@@ -45,6 +45,15 @@
  *          `ice_switchover.allow_switch_back` 打开。完整契约见
  *          `docs/modules/ice-switchover.md`。
  *
+ *          **中继续租**：处于 `kRelayed` 时，`Recv()` 所在线程按服务端返回的
+ *          allocation lifetime 的 1/3 周期性调用 `RelayClient::Refresh()`
+ *          （lifetime 未知时用 20s 保守值）。不续租的话，服务端
+ *          `ExpireAllocations()` 到期后会直接关掉 allocation：`Send()` 仍然
+ *          「成功」返回、`Recv()` 永远等不到数据——上层看到的是一次没有任何
+ *          错误码的静默断流。续租发起/失败次数见
+ *          `P2PStats::relay_refresh_sent` / `relay_refresh_failed`；失败同时
+ *          写入 `LastError()`。
+ *
  *          **弱网**：没有重传/拥塞控制/FEC，只提供 keepalive（保活 NAT 映射 +
  *          RTT 测量）、序列号缺口统计与对端静默超时。可靠传输应由上层负责。
  *
@@ -98,6 +107,10 @@ struct P2PStats {
     std::uint64_t dropped_packets = 0;
     std::uint64_t relayed_packets_sent = 0;
     std::uint64_t relayed_packets_received = 0;
+    /// 中继续租（Refresh）请求发起次数；只在 `kRelayed` 期间周期性增长。
+    std::uint64_t relay_refresh_sent = 0;
+    /// 中继续租失败次数（超时/被拒/分配已失效）；失败同时写入 `LastError()`。
+    std::uint64_t relay_refresh_failed = 0;
     std::uint32_t sequence_gaps = 0;  ///< 数据序列号缺口累计（近似丢包）。
     double rtt_ms = 0.0;              ///< 最近一次 keepalive 往返。
     double rtt_avg_ms = 0.0;          ///< keepalive RTT 滑动平均。

@@ -70,10 +70,14 @@ if (GO2CPP_WITH_P2P)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_p2p_peer_validation.cpp)
         add_executable(p2p_test_ice_switchover
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_ice_switchover.cpp)
+        # 中继 allocation 续租：服务端 lifetime 压到 1s，验证跨过 2 个 lifetime
+        # 后数据面仍然可用（不续租会静默断流，见 tests/p2p/test_relay_refresh.cpp）。
+        add_executable(p2p_test_relay_refresh
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_relay_refresh.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
-                p2p_test_ice_switchover)
+                p2p_test_ice_switchover p2p_test_relay_refresh)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)

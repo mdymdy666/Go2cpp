@@ -227,6 +227,22 @@ std::chrono::milliseconds ClampPoll(std::chrono::milliseconds remaining, int lim
     return std::max(remaining, std::chrono::milliseconds(1));
 }
 
+/// 中继续租间隔的下限：lifetime 极小时避免把中继服务器打成请求风暴。
+constexpr std::chrono::milliseconds kRelayRefreshMinInterval{100};
+/// 服务端没有返回 lifetime 时的保守续租间隔（远小于常见默认 lifetime 60s）。
+constexpr std::chrono::milliseconds kRelayRefreshDefaultInterval{20000};
+
+/// @brief 由服务端返回的 allocation lifetime 推出中继续租间隔。
+/// @details 取 1/3：到期前至少还留两次重试机会，又不会把控制面请求变密。
+///          lifetime 未知（0，旧服务端/未分配）时用 20s——默认 lifetime 是
+///          60s，20s 一定在到期前。下限 100ms 只防病态配置。
+std::chrono::milliseconds RelayRefreshInterval(std::uint32_t lifetime_ms) noexcept {
+    if (lifetime_ms == 0) {
+        return kRelayRefreshDefaultInterval;
+    }
+    return std::max(std::chrono::milliseconds(lifetime_ms / 3U), kRelayRefreshMinInterval);
+}
+
 }  // namespace
 
 const char* P2PStateName(P2PState state) noexcept {
@@ -595,6 +611,13 @@ public:
                 MaybeSendIceProbes(now_ns);
                 EvaluateSwitchover(now_ns);
             }
+            // 中继续租调度点必须在 Recv 线程：RelayClient 的控制面与数据面
+            // 共用同一个 socket，别处调用会和这里的 RecvFrom 抢包。
+            // 门控是一次 relaxed 原子读——直连态在每包热路径上等价于一条普通
+            // load，不取时钟、不做除法、不碰控制面。
+            if (m_relay_refresh_due_ns.load(std::memory_order_relaxed) != 0) {
+                MaybeRefreshRelay(now_ns);
+            }
             if (left.count() <= 0) {
                 return 0;
             }
@@ -722,6 +745,9 @@ public:
             m_stats.relayed_packets_sent.load(std::memory_order_relaxed);
         out.relayed_packets_received =
             m_stats.relayed_packets_received.load(std::memory_order_relaxed);
+        out.relay_refresh_sent = m_stats.relay_refresh_sent.load(std::memory_order_relaxed);
+        out.relay_refresh_failed =
+            m_stats.relay_refresh_failed.load(std::memory_order_relaxed);
         out.sequence_gaps = m_stats.sequence_gaps.load(std::memory_order_relaxed);
         out.rtt_ms = m_stats.rtt_ms.load(std::memory_order_relaxed);
         out.rtt_avg_ms = m_stats.rtt_avg_ms.load(std::memory_order_relaxed);
@@ -768,6 +794,8 @@ public:
             return;
         }
         PublishState(P2PState::kClosed, Endpoint());
+        // 停掉中继续租调度：Close 之后不再碰控制面（allocation 交给 Release）。
+        m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
         RelayClient* relay = m_relay.load(std::memory_order_acquire);
         if (relay != nullptr) {
             // 不销毁 relay 对象：Close 可能与 Send/Recv 并发，销毁会让在途
@@ -1305,6 +1333,111 @@ private:
         }
     }
 
+    /// @brief 按服务端 lifetime 的 1/3 安排下一次中继续租时刻。
+    ///
+    /// @param now_ns  [in] 当前 steady_clock 纳秒时间戳；调用方保证 > 0。
+    /// @param relayed [in] 本次连接是否走中继；中继时才排期，直连态清零。
+    ///
+    /// ## 定位
+    /// 中继续租的唯一排期点（`Establish` 调用）。漏排期 = 中继态从不续租，
+    /// allocation 到期后数据面静默断流；直连态漏清零 = 上一条中继路径的调度
+    /// 残留，重连后可能在非中继态误发控制面请求。
+    ///
+    /// ## 并发/失败语义
+    /// - 调用约束：Connect 线程调用；只写一个 relaxed 原子时刻。
+    /// - 失败语义：不抛异常；拿不到 RelayClient/lifetime 时按「未知 lifetime」
+    ///   用 20s 保守间隔，而不是不排期。
+    void ScheduleRelayRefresh(std::int64_t now_ns, bool relayed) {
+        if (!relayed) {
+            m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
+            return;
+        }
+        const RelayClient* relay = m_relay.load(std::memory_order_acquire);
+        const std::uint32_t lifetime = relay != nullptr ? relay->lifetime_ms() : 0U;
+        m_relay_refresh_due_ns.store(now_ns + ToNanos(RelayRefreshInterval(lifetime)),
+                                     std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief 中继 allocation 到期前周期性续租；失败只记错误，不打断数据面。
+     *
+     * @param now_ns [in] 当前 steady_clock 纳秒时间戳；<=0 表示调用方本轮没取
+     *        时钟（keepalive/peer_timeout/候选对探测全部关闭），由本函数自己
+     *        取一次。单位纳秒，取值来自 `NowNanos()`。
+     *
+     * ## 定位
+     * 中继态唯一的「保命」控制面操作。`RelayServer::ExpireAllocations()` 在
+     * allocation 到期（默认 60s）后直接关 fd，此后 `Send()` 仍能发出（服务器
+     * 回 kNoAllocation）但数据到不了对端、`Recv()` 永远静默——上层收不到任何
+     * 错误。不续租等于把「一次 60s 的静默断流」写进产品。
+     *
+     * ## 步骤
+     * step1. 门控：`m_relay_refresh_due_ns` 为 0（非中继/已关闭）或未到点直接
+     *        返回。调用方已用一次原子读挡掉绝大多数轮，这里是到点后的第二道检查；
+     * step2. 只在中继态续租：状态已变（Close/失败）就清零调度，绝不碰控制面；
+     * step3. **先排下一次再做请求**：`Refresh` 最坏阻塞一个 request_timeout，
+     *        失败/超时后不能每轮都重打服务器；
+     * step4. 成功按服务端可能下发的**新** lifetime 重算间隔；失败计数并写
+     *        `LastError()`，allocation 已失效时停止调度且不误报失败。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：只在 Recv 线程调用；与 Send 线程的 `RelayClient::SendTo`
+     *   并发安全（控制面用独立 scratch，`sendto` 本身是原子的）。
+     * - 阻塞语义：`Refresh` 在 Recv 线程上等响应（最多 `request_timeout`），
+     *   期间到达的数据报会被请求/响应循环取走并丢弃——这是控制面与数据面
+     *   共享 socket 的既有约束；间隔取 lifetime/3 让影响可以忽略。
+     * - 失败语义：不抛异常；失败后仍按同一间隔重试，数据面不因续租失败而
+     *   主动断开（上层要的是「能救就救，救不了至少 LastError 有线索」）。
+     * - 不变量：返回后 `m_relay_refresh_due_ns` 要么是 0（不再续租），要么是
+     *   `now_ns + 新间隔`，且间隔不小于 `kRelayRefreshMinInterval`。
+     */
+    void MaybeRefreshRelay(std::int64_t now_ns) {
+        // step1: 到点检查（0 = 没有待续租的 allocation）。
+        const std::int64_t due_ns = m_relay_refresh_due_ns.load(std::memory_order_relaxed);
+        if (due_ns == 0) {
+            return;
+        }
+        if (now_ns <= 0) {
+            now_ns = NowNanos();
+        }
+        if (now_ns < due_ns) {
+            return;
+        }
+        RelayClient* relay = m_relay.load(std::memory_order_acquire);
+        if (relay == nullptr) {
+            m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
+            return;
+        }
+        // step2: 状态已不是中继（Close / 连接失败）→ 停止调度。
+        if (CurrentSnapshot().state != P2PState::kRelayed) {
+            m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
+            return;
+        }
+        // step3: 先按当前 lifetime 排下一次；Refresh 失败也不会退化成每轮重试。
+        const std::uint32_t lifetime = relay->lifetime_ms();
+        m_relay_refresh_due_ns.store(now_ns + ToNanos(RelayRefreshInterval(lifetime)),
+                                     std::memory_order_relaxed);
+        Bump(m_stats.relay_refresh_sent);
+        std::string error;
+        if (relay->Refresh(&error)) {
+            // step4: 服务端可能下发新 lifetime，按新值重算以免续租过晚。
+            const std::uint32_t updated = relay->lifetime_ms();
+            if (updated != lifetime) {
+                m_relay_refresh_due_ns.store(now_ns + ToNanos(RelayRefreshInterval(updated)),
+                                             std::memory_order_relaxed);
+            }
+            return;
+        }
+        if (relay->allocated()) {
+            Bump(m_stats.relay_refresh_failed);
+            SetError("中继续租失败: " + error);
+            return;
+        }
+        // allocation 已不在（Close 并发/服务端已回收）：停止调度，且不把
+        // 「已关闭」误报成续租失败（那会让 LastError 失去诊断价值）。
+        m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
+    }
+
     bool SendDirect(const Endpoint& destination, const std::uint8_t* wire, std::size_t bytes) {
         DatagramTransport* transport = CurrentTransport();
         return transport != nullptr && transport->SendTo(destination, wire, bytes);
@@ -1642,14 +1775,16 @@ private:
      * ## 步骤
      * step1. 首次连接生成会话 ID，发布状态快照；
      * step2. 重置收包/keepalive/序列基线，避免沿用旧路径的陈旧时间戳；
-     * step3. 直连时把该对登记为候选对里的选定对（中继不登记）。
+     * step3. 中继态按 allocation lifetime 的 1/3 排第一次续租（直连态清零）——
+     *    漏排期的后果是「60s 后数据面无声断流」，见 MaybeRefreshRelay；
+     * step4. 直连时把该对登记为候选对里的选定对（中继不登记）。
      *
      * ## 并发/失败语义
      * - 调用约束：Connect 线程调用；状态先发布再做登记，读路径无锁。
      * - 失败语义：`Select()` 失败（地址不在候选对里）不报错，controller 保持
      *   「无选定对」，`Evaluate()` 恒返回 kNone —— 自动退化为不做切换。
-     * - 不变量：返回后 state 是 kConnected 或 kRelayed，且（直连时）
-     *   `SessionId() != 0`。
+     * - 不变量：返回后 state 是 kConnected 或 kRelayed；直连时
+     *   `SessionId() != 0`，中继时 `m_relay_refresh_due_ns != 0`（续租已排期）。
      */
     void Establish(const Endpoint& peer, bool relayed) {
         const std::int64_t now_ns = NowNanos();
@@ -1663,7 +1798,9 @@ private:
         m_last_keepalive_ns.store(now_ns, std::memory_order_relaxed);
         m_has_pending_keepalive.store(false, std::memory_order_relaxed);
         m_last_data_sequence.store(0, std::memory_order_relaxed);
-        // step3: 只有直连有候选对；中继的 peer 是 TURN 出口，不参与切换。
+        // step3: 中继态立刻排第一次续租；直连态清掉可能残留的旧调度。
+        ScheduleRelayRefresh(now_ns, relayed);
+        // step4: 只有直连有候选对；中继的 peer 是 TURN 出口，不参与切换。
         if (!relayed && m_ice_active.load(std::memory_order_relaxed)) {
             (void)m_ice.Select(peer, now_ns);
         }
@@ -1728,12 +1865,18 @@ private:
         std::atomic<double> rtt_avg_ms{0.0};
         std::atomic<std::uint64_t> ice_probes_sent{0};
         std::atomic<std::uint64_t> ice_pair_switches{0};
+        /// 中继续租计数：只由 Recv 线程在 lifetime/3 的节奏上写，不属热路径。
+        std::atomic<std::uint64_t> relay_refresh_sent{0};
+        std::atomic<std::uint64_t> relay_refresh_failed{0};
     };
     AtomicStats m_stats;
     /// steady_clock 纳秒时间戳（原子：收包线程写、任意线程读）。
     std::atomic<std::int64_t> m_last_receive_ns{NowNanos()};
     std::atomic<std::int64_t> m_last_keepalive_ns{NowNanos()};
     std::atomic<bool> m_has_pending_keepalive{false};
+    /// 下一次中继续租的 steady_clock 纳秒时刻；0 = 当前没有待续租的 allocation
+    /// （非中继态/已关闭）。只在 Recv 线程调度，Close 可以清零。
+    std::atomic<std::int64_t> m_relay_refresh_due_ns{0};
     std::atomic<std::uint32_t> m_last_data_sequence{0};
     std::atomic<bool> m_closed{false};
     // Send() 允许与 Recv() 在不同线程并发，序号必须是原子的。
