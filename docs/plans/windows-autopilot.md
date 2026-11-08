@@ -44,7 +44,10 @@ cmake --build .build-win -j8
 | **R1** | 工具链 + CMake toolchain + 本计划 | 探针编译出 `pei-x86-64` | ✅ 2026-11-08 18:22 |
 | **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
 | **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建 **exit 0**（主 agent 复跑） | ✅ `23b4164` 2026-11-08 19:25 |
-| **B1** | **G2 接线调研**（九阶段工作流阶段 1-2，只读） | 差距矩阵 + 每个改动点 `文件:行` + A/B 方案 | 🏃 子 agent `64c8bbbb` |
+| **B1** | **G2 接线调研**（阶段 1-2，只读） | `docs/reports/g2-reorder-wiring-plan.md`（69 行） | ✅ `5d0052c` |
+| **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` 全绿 + 乱序 A/B 数字 | 🏃 子 agent `ad2e1520` |
+| **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md` | ✅ 本提交 |
+| **B2'** | **G4 接线实装**（阶段 3-5，**必须等 B1' 提交后**，同改 channel.cpp 且 A/B 有语义耦合） | 0%/20% 丢包下冗余度自动匹配 + 默认 OFF 逐字节一致 | ⏳ 等 G2 收尾 |
 | **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
 | **R3b** | 其余 POSIX 头：`poll.h`(12)/`sys/uio.h`(7)/`sys/mman.h`(2)/`dlfcn.h`(1)/`ifaddrs.h`(2) + os/bento 两模块 | 同上 | ⏳ 下一轮 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
