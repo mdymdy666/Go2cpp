@@ -12,6 +12,18 @@
 | **代码同步** | ✅ | `rsync -a --exclude='.git' --exclude='.build-*' ... /UserData/CodexWorkSpace/Go2cpp/ /mnt/e/CodexWorkspace/Go2Cpp/`（152 MB） |
 | **真机构建** | ⚠️ configure OK（8.1 s），build 在 5% 暴露 3 个真 bug | `sha256.cpp` 的 `__builtin_cpu_supports("sha")`、`steady_clock.cpp` 的 `CreateWaitableTimerExW`/`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`、`winsock2.h` 必须先于 `windows.h` |
 | WSL 交叉编译（辅助） | ✅ | MinGW-w64 13-posix + `--sysroot ~/mingw-root`，用于快速 `-fsyntax-only` 批量扫描（244 cpp） |
+| **Windows 侧 MinGW** | ❌ **不可用** | `D:\MinGW_win64` 是 **GCC 8.1.0**：缺 `std::from_chars` 浮点（GCC 11+）、`std::filesystem` 不完整、`WSAPOLLFD`/`inet_pton` 未声明——编不了 C++17 项目 |
+| **MSVC（真机主路径）** | ✅ | `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207` + Windows SDK 10.0.26100；CMake generator `Visual Studio 17 2022 -A x64` |
+
+### 0.1 MSVC 首编暴露的三个根因（都证明「MSVC 分支从未被编译」）
+
+| # | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| M1 | `fec_controller.hpp:129` 报「语法错误: return」，连锁崩到 `corecrt.h`，**595 条 `error C`** | 源文件 UTF-8 无 BOM + 大量中文注释，**MSVC 默认按 GBK 解析** → 注释字节被当代码 | 加 **`/utf-8`**（加后 `error C` 归零） |
+| M2 | `cl : error D8021: 无效的数值参数"/Wextra"`（每个 vcxproj 一条） | CMake 把 **GCC 专用 `-Wall -Wextra -Wpedantic` 无条件传给 MSVC** | `if(MSVC)` 分支给 `/W4 /permissive-`；`cmake/*.cmake` 28 文件 197 处选项变量化 |
+| M3 | 72 条 `error C` 集中在 `ssize_t` | MSVC 的 CRT 不提供 POSIX `ssize_t` | `net_types.hpp` 补 `typedef SSIZE_T ssize_t` |
+| M4 | `LNK2001`（`hash::IEEETable` 等 `extern const` 表） | `WINDOWS_EXPORT_ALL_SYMBOLS` **不导出数据符号**，项目无 `dllexport` 宏体系 | MSVC 下 `BUILD_SHARED_LIBS=OFF`（**必须只作用于 MSVC**，否则会改变 Linux 的 `.so` 形态） |
+| M5 | `fiber.cpp` 的 `mmap/mprotect/munmap` 不存在 | Windows 无这类 API | `#if defined(_WIN32)` 内用 `VirtualAlloc/VirtualProtect/VirtualFree`；Linux 一行未动，growable stack 仍只在 Linux/x86_64 |
 | `tc netem` 公网注入 | ❌ | `id -u=1000`、`CapEff=0`、`sudo` 要密码 → 改用 `include/go2cpp/net/simulated_network.hpp`（用户态，107,187 checks） |
 
 > **结论修正（2026-11-08 18:38）**：此前「Windows 运行验证不可行」的结论**作废**——
@@ -54,7 +66,9 @@ cmake --build .build-win -j8
 | **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
 | **R3c** | `os`/`debug`/`distributed` 的 POSIX 部分 | Windows 交叉 19→0；Linux 30/31（1 项既有失败有基线对比） | ✅ `17655e1` 2026-11-08 20:58 |
 | **R3d** | bento(17)/app(3)/p2p(4) + `context_backend_win32.cpp` 的 `nothrow` 真 bug | Windows 交叉清零 + Linux bento/p2p 不回归 | 🏃 子 agent `a84b678d` |
-| **R3e** | **链接期缺口**：os 的 14 个 Windows 空 TU 但 CMake 未排除 → 全量链接会缺符号 | Windows **全量链接**（不再只 `-fsyntax-only`）通过 | ⏳ 等 R3d 提交（需完整树）|
+| **R4** | **MSVC 构建适配**（`/utf-8`、`/Wextra`、`ssize_t`、静态库、VirtualAlloc 栈、POSIX-only 排除） | MSVC **0 error** + `ctest -C Release` 首跑 | 🏃 子 agent `1e8ecfe5` |
+| **R3e** | **链接期缺口**：os 的 14 个 Windows 空 TU 但 CMake 未排除 → 全量链接会缺符号 | Windows **全量链接**（不再只 `-fsyntax-only`）通过 | ⏳ R4 之后 |
+| **R5** | **完整 Winsock 移植**（`rpc/transport.cpp` 25 处、`p2p/turn_server.cpp` 16 处、`p2p/transport.cpp`） | 这三个模块在 Windows 下真能用（不再排除） | ⏳ 独立多轮任务 |
 | **R3d** | bento 收尾（`link.hpp` 的 socket 头、`channel.cpp` 残余） | 同上 | ⏳ 后续轮次 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
