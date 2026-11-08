@@ -8,10 +8,16 @@
 
 | 项 | 结论 | 证据 |
 |---|---|---|
-| **Windows 交叉编译** | ✅ **可行** | 无 root 装 MinGW-w64 13-posix（`apt-get download` + `dpkg -x`），`--sysroot ~/mingw-root` 编出 `pei-x86-64`，`<windows.h>/<thread>/<filesystem>` 全过 |
-| **Windows 运行验证** | ❌ **不可行** | 无 wine（需 ~500 MB + X/运行库）、无 Windows 机器、MSVC 目录是空壳 |
-| clang 直用 | ❌ | `clang++ --target=x86_64-w64-windows-gnu` 报 `stdio.h not found`（无 Windows sysroot） |
+| **Windows 真机（宿主机）** | ✅ **可用，是主验收环境** | 宿主机即 Windows：CMake `D:\Program Files\CMake\bin\cmake.exe`、MinGW `D:\MinGW_win64\mingw64\bin\g++.exe`、**MSVC cl.exe** `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\cl.exe`、Windows SDK、Python 3.12、Git |
+| **代码同步** | ✅ | `rsync -a --exclude='.git' --exclude='.build-*' ... /UserData/CodexWorkSpace/Go2cpp/ /mnt/e/CodexWorkspace/Go2Cpp/`（152 MB） |
+| **真机构建** | ⚠️ configure OK（8.1 s），build 在 5% 暴露 3 个真 bug | `sha256.cpp` 的 `__builtin_cpu_supports("sha")`、`steady_clock.cpp` 的 `CreateWaitableTimerExW`/`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`、`winsock2.h` 必须先于 `windows.h` |
+| WSL 交叉编译（辅助） | ✅ | MinGW-w64 13-posix + `--sysroot ~/mingw-root`，用于快速 `-fsyntax-only` 批量扫描（244 cpp） |
 | `tc netem` 公网注入 | ❌ | `id -u=1000`、`CapEff=0`、`sudo` 要密码 → 改用 `include/go2cpp/net/simulated_network.hpp`（用户态，107,187 checks） |
+
+> **结论修正（2026-11-08 18:38）**：此前「Windows 运行验证不可行」的结论**作废**——
+> 那是只查了 `C:\Program Files\Microsoft Visual Studio\2022\`（空壳）就下的判断，
+> 实际 VS 2022 BuildTools 在 `C:\Program Files (x86)\...`、Community 在 `D:\Program Files\...`，
+> 且 MinGW 与 CMake 都在 PATH 上。**Windows 真机就是主验收环境**，交叉编译降级为辅助扫描手段。
 
 ## 1. 复现命令
 
@@ -37,7 +43,8 @@ cmake --build .build-win -j8
 |---|---|---|---|
 | **R1** | 工具链 + CMake toolchain + 本计划 | 探针编译出 `pei-x86-64` | ✅ 2026-11-08 18:22 |
 | **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
-| **R3** | **`platform/net_types.hpp` 统一 socket 头与类型**（架构级，覆盖 65/91 根因） | 替换后 A 类错误清零；`network`/`p2p` 模块 `-fsyntax-only` 通过 | ⏳ **下一轮** |
+| **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建通过 | 🏃 子 agent `8141ca44` 在做 |
+| **R3** | **`platform/net_types.hpp` 统一 socket 头与类型**（架构级，覆盖 65/91 根因） | 替换后 A 类错误清零；`network`/`p2p` 模块 `-fsyntax-only` 通过 | ⏳ 下一轮 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
 | **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
@@ -53,7 +60,7 @@ cmake --build .build-win -j8
 
 | # | 做不到的项 | 根因（实测） | 替代方案 / 后续 |
 |---|---|---|---|
-| W1 | **Windows 运行期验证**（跑 ctest、跑程序） | 无 wine；`apt-get download wine64` 需 ~500 MB 且依赖 X11/字体，容器内跑 GUI/Win32 程序不可行；无 Windows 机器 | ① 交叉编译 + 静态检查（`objdump -p` 看导入表、`--sysroot` 全量编译）；② 用户提供 Windows 机器时跑 `ctest`；③ 在 `docs/reports/` 记录「未运行验证」的模块清单 |
+| W1 | ~~Windows 运行期验证~~ **已解决（2026-11-08 18:38）** | 宿主机即 Windows，有 MinGW + MSVC + CMake + SDK | 直接在 `E:\CodexWorkspace\Go2Cpp` 构建并跑 `ctest`；WSL 侧 rsync 同步源码 |
 | W2 | **MSVC 专有行为**（`/W4`、`__declspec`、`#pragma warning`） | VS2022 目录是空壳（无 `cl.exe`） | MinGW 覆盖 `#if defined(_WIN32)` 分支；MSVC-only 差异写进文档，待真机验证 |
 | W3 | **`tc netem` 内核级公网注入** | `CapEff=0`、`sudo` 需密码 | 已用 `include/go2cpp/net/simulated_network.hpp` 替代（丢包/延迟/抖动/乱序/限速，同种子可复现） |
 | W4 | **SIGSEGV 增长栈在 Windows** | `fiber.cpp` 的 growable 栈依赖 Linux `SIGSEGV` + `sigaltstack`；Windows 用 `CreateFiber` 固定栈 | 文档标注「Windows 强制固定栈」；若需增长栈需改用 `VirtualAlloc` 保留 + `PAGE_GUARD`（独立任务） |
@@ -70,4 +77,9 @@ cmake --build .build-win -j8
 
 - **2026-11-08 18:15–18:25（R1）**：确认 Windows 交叉编译可行（MinGW 13-posix + `--sysroot`），
   落地 `scripts/windows/install_mingw_cross.py`、`cmake/toolchains/mingw-w64.cmake`、本计划；
-  探针 `pei-x86-64` 317 KB。运行验证不可行 → W1。
+  探针 `pei-x86-64` 317 KB。
+- **2026-11-08 18:25–18:35（R2）**：244 个 cpp `-fsyntax-only` 扫描 → 153 通过 / 91 失败，
+  错误分 A/B/C/D 四类（A 类 POSIX 头缺失 71 处为主因），报告 `docs/reports/windows-syntax-scan.md`。
+- **2026-11-08 18:36–18:40（R2.5）**：**修正结论**——宿主机就是 Windows 且工具链齐全
+  （CMake/MinGW/MSVC/SDK）。同步 152 MB 到 `E:\CodexWorkspace\Go2Cpp`，真机 configure 8.1 s 通过，
+  build 在 5% 暴露 3 个真 bug（都在「从未被编译过的 `_WIN32` 分支」里）。派子 agent 修。
