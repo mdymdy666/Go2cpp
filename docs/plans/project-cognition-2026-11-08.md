@@ -56,6 +56,14 @@ libc Hook + 网络协议栈（HTTP/1.1、HTTP/2、WS、SSE、QUIC 薄封装）+ 
 | frame | 729 | 通用帧编解码 | `go2cpp_frame` |
 | platform | **623** | `WakeEvent`/`LastError`/`SteadyClock`/`AtomicRename`/`SetReuseAddr`（**零依赖**） | `go2cpp_platform` |
 
+### 2.1 成熟度分档（2026-11-08 服务层调研，按测试覆盖 + 契约稳定性判）
+
+| 档 | 模块 | 判定依据 |
+|---|---|---|
+| **生产** | json / config / logging / metrics / os / tools | 有测试且契约稳定；`os` 仅 Linux（Windows 零实机） |
+| **有条件** | mcp / rpc / storage / media | 功能齐但缺关键能力：mcp 无 TLS/持久化（默认 OFF）、storage SQLite 单写者且默认 OFF、media 无生产级编码器 |
+| **原型** | app / distributed | app 是 demo 级（Gateway 一连接一请求、队列满静默 close）；distributed 重启即丢租约/epoch/fencing、无协议版本协商、单锁串行 |
+
 ## 3. 依赖分层（`docs/modules/low-dependency-architecture.md` 为契约）
 
 ```
@@ -130,6 +138,10 @@ ctest --test-dir .build-<name> -R p2p --output-on-failure                    # �
 | D8 | `docs_consistency` 红：实际 292 vs 登记 288，缺 4 个用例；且「N/N passed」需真跑绿才能改 | `ctest -N` + 脚本 6 组断言 | 中（不是单点改数） |
 | D9 | 并发/IO 域**没有 checks 数记录**（HANDOFF 里的 27631/1,150,892 是 `tests/json` 的） | `docs/HANDOFF-2026-11-08.md` §2.1 | 低 |
 | D10 | `fiber_stack_limit_full` 稳定失败、`monitor_capacity` 已知基线失败、`io_wait_many_demo` 并发 flaky | 本轮全量 ctest 292 项：288 passed / 4 failed | 中 |
+| D11 | **`APP`/`MEDIA`/`MCP`/`SQLITE`/`LEVELDB` 默认全 OFF**——不加 `-D` 改完不生效，且不会有编译错误提示 | `Go2CppApp.cmake:20`、`Go2CppMedia.cmake:17`、`CMakeLists.txt:52`、`Go2CppStorage.cmake:16`、`Go2CppLevelDb.cmake:19` | **高**（派活第一个坑） |
+| D12 | 测试盲区：`os` 的 Process/PTY/Pool 无 ctest；`tests/json` 18 测试未注册 ctest；`tools-{migration,cli,replay}` 是 SKIP **不是通过** | `user/deep/15-os.md:293`、`cmake/Go2CppTests.cmake` 无 json、ctest 4 项 SKIP | 中 |
+| D13 | `docs/modules.md` 附录说 `os`「无独立 target」，实际 `Go2CppModules.cmake:277` 已注册；`user/deep/12-app.md` 说 gateway/realtime 未进 ctest，实际 `Go2CppApp.cmake:128-205` 已注册 | 源码 vs 文档 | 低 |
+| D14 | distributed 重启丢租约/epoch/fencing、无协议版本协商、单锁串行 | `user/deep/09-distributed.md` §2.9 | 中（原型级，暂不阻塞主线） |
 
 ## 8. 任务池（按价值/风险排序，供派活）
 
@@ -153,3 +165,5 @@ ctest --test-dir .build-<name> -R p2p --output-on-failure                    # �
 6. **新增/删除 ctest 必须同步** `docs/testing.md`（表+标题+地图+构成）与 `README.md`，否则 `docs_consistency` 必红。
 7. **汇报**：≤8 行，五段式（结论/完成内容/证据/下一步/待确认）；不贴大段日志。
 8. **禁止**：PowerShell；WSL 内 `git push`（必失败，push 走 Windows 侧 Python 脚本）。
+9. **默认 OFF 的模块**（`app`/`media`/`mcp`/`sqlite`/`leveldb`）必须在 configure 时显式 `-D` 打开——否则「改完不生效」且没有任何报错（见 D11）。
+10. **动了 ctest 集合**（增删用例/新 target）必须同一次改动同步 `docs/testing.md` 与 `README.md`，否则 `docs_consistency` 必红（见 D8）。
