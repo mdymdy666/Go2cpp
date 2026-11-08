@@ -36,8 +36,12 @@ cmake --build .build-win -j8
 | 轮 | 任务 | 验收（可复跑） | 状态 |
 |---|---|---|---|
 | **R1** | 工具链 + CMake toolchain + 本计划 | 探针编译出 `pei-x86-64` | ✅ 2026-11-08 18:22 |
-| **R2** | 全模块 `-fsyntax-only` 扫描（30 个 src 模块分批） | 每模块错误清单落盘到 `docs/reports/windows-syntax-scan.md` | ⏳ |
-| **R3–R8** | 按清单修 `_WIN32` 分支（每轮 1–2 模块，子 agent 执行） | 该模块 0 error + 修因说明 | ⏳ |
+| **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
+| **R3** | **`platform/net_types.hpp` 统一 socket 头与类型**（架构级，覆盖 65/91 根因） | 替换后 A 类错误清零；`network`/`p2p` 模块 `-fsyntax-only` 通过 | ⏳ **下一轮** |
+| **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
+| **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
+| **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
+| **R7–R8** | 按模块收尾（os/bento/storage/tunnel/media），每轮 1–2 模块 | 各模块 0 error | ⏳ |
 | **R9** | CMake 全量交叉构建（先小 profile 再扩到 bento/mcp） | `.build-win` 生成 exe/dll，0 error | ⏳ |
 | **R10–R14** | **第一轮三件套**（代码/单测/文档）：每模块补 Windows 分支测试 + 文档 | 每模块三件齐；文档写清「哪些分支只在 Windows 编译」 | ⏳ |
 | **R15–R18** | **第二轮三件套**（复查后的版本：边界 + 静态检查 + 文档对齐） | 二次报告 | ⏳ |
