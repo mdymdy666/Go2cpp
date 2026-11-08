@@ -48,7 +48,7 @@ cmake --build .build-win -j8
 | **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` **63/63**；A/B：retx −8%、fast −7%、pto −12%、loss1 p99 52→8 ms；**但 loss10 255→310 ms 负收益 → 默认 OFF** | ✅ `5884ae2` 2026-11-08 19:26 |
 | **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md`（60 行） | ✅ `d11672d` |
 | **B2'** | **G4 接线实装**（阶段 3-5） | 默认 OFF 逐字节一致（groups 0/1250、bytes 0/435,000）；`ctest -R bento -j1` 63+1skip；0% 开销 14.5%→8.2%、10% p99 393→317 ms（**3 轮、轮间极差 20%，不作定论**） | ✅ `b2ee60a` 2026-11-08 19:57 |
-| **B3** | **G1-C1 协议层**（`kCapArrivalTime` + ACK 到达时间表编解码） | 旧格式逐字节一致 + 越界降级 + 新用例 | 🏃 子 agent `84b417bf` |
+| **B3** | **G1-C1 协议层**（`kCapArrivalTime` + ACK 到达时间表编解码） | 357 checks；`ctest -R bento` **65 项 100%**；旧格式六组输入 `diff` 为空 | ✅ `09b5eab` 2026-11-08 20:09 |
 | **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
 | **R3b-1** | **`sys/un.h` 8 个文件**（最大卡点：gateway/address/address_resolve/tls_transport/http/socket/sse/websocket） | Windows 交叉该 8 文件 `sys/un.h` 错误清零 + Linux `ctest -R 'network\|app'` 不回归 | 🏃 子 agent `650d2480` |
 | **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
@@ -113,4 +113,14 @@ cmake --build .build-win -j8
   Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12**；顺带修 2 个真 bug（WSAPoll 后端 5 处、`http.cpp` 跨平台）。
 - **2026-11-08 19:57（B2' 完成）**：`b2ee60a` G4 自适应 FEC，默认 OFF 逐字节一致；
   0% 丢包开销 14.5%→8.2%、10% p99 393→317 ms，但 **3 轮且轮间极差 20%，数据不作定论**。
+- **2026-11-08 20:09（B3 完成）**：`09b5eab` G1-C1 ACK 到达时间表——357 checks、`ctest -R bento` 65 项 100%、
+  旧格式六组输入 `diff -u` 为空。**设计偏差**：`kAckPayloadMaxBytes` 保持 73 未 +64B，改为
+  「SACK 块与时间表共享 16 个 4B 单元」（nblocks + m ≤ 16）——因为既有
+  `test_fast_retransmit.cpp:256/282` 锁定了 73 这个值，改 137 会挂 2 条断言且该文件不在授权内。
+  代价：SACK 打满 16 块时时间表 m=0（有意取舍，已写进注释）。
+- **2026-11-08 20:10（协作问题记录）**：G4 的提交 `b2ee60a` **夹带了** G1-C1 在
+  `cmake/Go2CppBento.cmake` 里的 3 行测试注册（并行 agent 同改一文件、提交时未按路径前缀过滤）。
+  当时该 commit 引用了尚未提交的 `test_protocol_ack_time.cpp`，历史不自洽；已由 `09b5eab`
+  补上源文件使 HEAD 自洽。**教训**：并行 agent 同改 `cmake/*.cmake` 时，提交必须按
+  「文件 + 内容块」核对，不能只看文件级 ownership。
 
