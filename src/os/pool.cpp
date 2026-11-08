@@ -1,3 +1,24 @@
+// ===========================================================================
+// Windows 空实现（设计性不支持）
+// ===========================================================================
+//
+// 进程池依赖 fork/execve/waitpid 与 SIGCHLD。
+//
+// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
+// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
+// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
+// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
+// 这里拿一个「看起来能用」的半成品。
+#if defined(_WIN32)
+
+namespace go2cpp::os::detail {
+// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
+// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
+inline constexpr bool kWin32Unsupported = true;
+}  // namespace go2cpp::os::detail
+
+#else
+
 /**
  * @file pool.cpp
  * @brief 固定大小进程池实现：有界队列、拒绝策略、缩扩容与优雅关闭。
@@ -487,3 +508,5 @@ void ProcessPool::Shutdown(std::chrono::milliseconds grace) {
 PoolStats ProcessPool::Stats() const { return m_impl->Stats(); }
 
 }  // namespace go2cpp::os
+
+#endif  // defined(_WIN32)

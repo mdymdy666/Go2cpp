@@ -1,3 +1,26 @@
+// ===========================================================================
+// Windows 空实现（设计性不支持）
+// ===========================================================================
+//
+// Doctor 使用 Unix domain socket + /proc + ELF build-id 解析；文件内已有
+// `#if !defined(__linux__) #error`（保留在 #else 分支）。CMake 已在 Windows
+// 排除本文件（cmake/Go2CppModules.cmake 的 `if (NOT WIN32)`）。
+//
+// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
+// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
+// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
+// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
+// 这里拿一个「看起来能用」的半成品。
+#if defined(_WIN32)
+
+namespace go2cpp::debug::detail {
+// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
+// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
+inline constexpr bool kWin32Unsupported = true;
+}  // namespace go2cpp::debug::detail
+
+#else
+
 /**
  * @file diagnostic_agent.cpp
  * @brief Doctor 实现：单线程命令平面 + 可插拔 transport + 白名单唤醒。
@@ -3492,3 +3515,5 @@ std::string DiagnosticAgent::HelpText() {
 }
 
 }  // namespace go2cpp::debug
+
+#endif  // defined(_WIN32)

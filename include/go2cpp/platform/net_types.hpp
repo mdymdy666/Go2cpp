@@ -54,9 +54,12 @@
  * 而不是「编译期不可用」。
  *
  * ## 边界：不覆盖什么
- * - **不伪装 POSIX 系统调用**：`read`/`write`/`close`/`recvmsg`/`sendmmsg`
- *   在 Windows 上名字或语义不同，本头**不**提供同名包装——调用方要么拿到
- *   明确的编译错误，要么拿到运行时 `ENOSYS`，绝不给「看起来能跑」的半成品。
+ * - **不伪装语义不同的 POSIX 系统调用**：`read`/`write`/`close`/`recvmsg`/
+ *   `sendmmsg` 在 Windows 上名字或语义不同，本头**不**提供同名包装——调用方要么
+ *   拿到明确的编译错误，要么拿到运行时 `ENOSYS`，绝不给「看起来能跑」的半成品。
+ *   例外是**语义可对齐且差异已在头内逐条标注**的三类：`poll`（仅 socket）、
+ *   `fsync`/`fdatasync`（`_commit`，仅文件 fd）、`pread`/`pwrite`（模拟，不原子）；
+ *   它们出现在「Windows 能力适配矩阵」里，调用方必须读对应的差异说明。
  *   本轮补的是**类型**（`iovec`/`msghdr`/`pollfd`）与**两个可安全降级的
  *   函数**（`poll` → `WSAPoll`；`readv`/`writev` → `ENOSYS`）。
  *   逐项支持/降级/不支持见文件末尾「Windows 能力适配矩阵」。
@@ -153,6 +156,10 @@ typedef ADDRESS_FAMILY sa_family_t;
 // | `TCP_NODELAY` | `<netinet/tcp.h>` | **原生可用**（`winsock2.h` 定义 `0x0001`） | 无需额外头；调用方删掉 `<netinet/tcp.h>` 后直接可用 |
 // | `SIGPIPE` | `<csignal>`（默认定义） | **无真实信号**：本头补 `SIGPIPE = 13` 仅为编译通过 | MinGW 的 `signal.h` 只在定义了 `_POSIX` 时才给 `SIGPIPE`，默认不可见。Windows 上向已关闭的连接写入返回 `WSAECONNRESET`/`WSAECONNABORTED`，**不会**产生进程级信号；因此 `signal(SIGPIPE, SIG_IGN)` 在 Windows 上是空操作，调用方应加 `#if !defined(_WIN32)` 守卫 |
 // | `getifaddrs` | `<ifaddrs.h>` | **不支持**（本头不提供） | 见上文「边界」一节；`src/p2p/transport.cpp` 用 `GetAdaptersAddresses` 单独实现 |
+// | `fsync` / `fdatasync` | 原生 `<unistd.h>` | **可对齐**：`_commit(fd)` | 对**文件 fd** 语义等价；Windows 不能用 CRT `open` 打开目录，因此「fsync 目录项」没有等价物，调用点必须 `#if !defined(_WIN32)` 跳过 |
+// | `pread` / `pwrite` | 原生 `<unistd.h>` | **模拟**：`_lseeki64 + _read/_write` | **不原子**：同一 fd 上的并发调用会互踩文件指针，只适用于单线程顺序访问（或多线程下由调用方加锁）；`count` 上限 `unsigned int`，超过返回 `EINVAL` |
+// | `uid_t` / `gid_t` | 原生 `<sys/types.h>` | **类型占位**：`unsigned int` | Windows 的进程身份是 SID，没有整数用户 ID；只保证 `std::optional<uid_t>` 之类的声明可编译，**不**提供 setuid 语义 |
+// | `O_CLOEXEC` / `O_DIRECTORY` / `O_NONBLOCK` / `O_NOFOLLOW` / `O_SYNC` | 原生 `<fcntl.h>` | **部分可用** | `O_CLOEXEC` 映射到 `O_NOINHERIT`（MinGW 的 `_open` 真正识别，实际生效）；其余无等价物，定义为 0（无害常量），调用点必须自己处理语义差异 |
 //
 // ## 使用约束（重要）
 //
@@ -171,6 +178,9 @@ typedef ADDRESS_FAMILY sa_family_t;
 
 #include <cerrno>
 #include <cstddef>
+#include <cstdio>   // SEEK_SET/SEEK_CUR：pread/pwrite 包装要用
+#include <fcntl.h>  // O_RDONLY/O_WRONLY/O_CREAT…（MinGW 的 <fcntl.h> 提供 POSIX 名）
+#include <io.h>     // _commit / _fileno：fsync / fdatasync 的 Windows 等价物
 #include <sys/types.h>
 
 // ---- SIGPIPE：仅为编译通过，Windows 无此信号 -----------------------------
@@ -240,6 +250,124 @@ using nfds_t = ULONG;
 /// @note 只支持 socket；传普通文件/管道句柄会返回 `WSAENOTSOCK`。
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
     return ::WSAPoll(descriptors, count, timeout_ms);
+}
+
+// ===========================================================================
+// POSIX 文件 / 进程基础类型与打开标志的 Windows 等价（uid_t / fsync / O_*）
+// ===========================================================================
+//
+// `os`、`distributed` 等模块按 POSIX 写法使用 `uid_t` / `fsync` / `O_DIRECTORY`。
+// Windows CRT 没有这些名字，其中一部分有**语义可对齐**的等价物，另一部分没有。
+// 本段只补能对齐的部分，并把「没有等价物」的标志明确定义为**无害常量**
+// （值为 0，即不产生任何效果），同时逐个写明语义差异与调用方义务——绝不让
+// 调用方以为「传了 O_DIRECTORY 就会按目录打开」。
+
+// ---- uid_t / gid_t：Windows 没有整数用户 ID ----
+// Windows 的进程身份是 SID（可变长二进制），CRT 也没有 setuid/setgid。
+// 这两个 typedef 只保证 `std::optional<uid_t>` 之类的**声明**可编译；不要把它
+// 当真实用户 ID：Windows 分支的降权调用点必须显式实现（或返回 ENOTSUP），
+// 本头不提供「假装能 setuid」的包装。
+using uid_t = unsigned int;
+using gid_t = unsigned int;
+
+// ---- fsync / fdatasync → CRT `_commit` ----
+// `_commit(fd)` 把 CRT 缓冲区刷到操作系统；对**文件 fd** 语义与 fsync 对齐
+// （调用方仍必须检查返回值）。差异：
+// 1. Windows 不能用 CRT `open` 打开**目录**（没有目录 fd 概念），因此
+//    「fsync 目录项」必须由调用方显式跳过或改用 `FlushFileBuffers`；
+// 2. `_commit` 不保证 NTFS 元数据（时间戳/文件大小）落盘，FAT 上会刷元数据。
+inline int fsync(int fd) noexcept { return ::_commit(fd); }
+inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
+
+// ---- POSIX open(2) 标志 ----
+// MinGW 的 <fcntl.h> 已提供 O_RDONLY/O_WRONLY/O_RDWR/O_APPEND/O_CREAT/
+// O_TRUNC/O_EXCL/O_BINARY/O_TEXT/O_NOINHERIT/O_ACCMODE；下面补其余：
+#ifndef O_CLOEXEC
+// **语义接近**：O_NOINHERIT 让句柄不被子进程继承（exec 后关闭的等价物），
+// 且 MinGW 的 _open 真正识别 _O_NOINHERIT，所以这不是空宏。
+#define O_CLOEXEC O_NOINHERIT
+#endif
+#ifndef O_NONBLOCK
+// 没有等价物：Windows 的文件/管道不能靠 open 标志设非阻塞；socket 用
+// ioctlsocket(FIONBIO)。定义为 0 = 不产生效果，调用方若依赖「open 返回的
+// 非阻塞 fd」必须自己用显式调用完成。
+#define O_NONBLOCK 0
+#endif
+#ifndef O_DIRECTORY
+// 没有等价物：CRT 的 _open 不能打开目录，带该标志会按普通文件打开并失败。
+// 定义为 0 只为源码可编译；依赖「目录 fd + fsync」的代码段必须在调用点
+// `#if !defined(_WIN32)` 排除。
+#define O_DIRECTORY 0
+#endif
+#ifndef O_NOFOLLOW
+// 没有等价物：Windows 的符号链接（reparse point）要在 CreateFile 传
+// FILE_FLAG_OPEN_REPARSE_POINT，CRT _open 做不到。定义为 0。
+#define O_NOFOLLOW 0
+#endif
+#ifndef O_SYNC
+// 没有等价物：用 _commit(fd) 显式刷盘代替（见上）。
+#define O_SYNC 0
+#endif
+#ifndef O_DSYNC
+#define O_DSYNC 0
+#endif
+#ifndef O_RSYNC
+#define O_RSYNC 0
+#endif
+
+// ---- pread / pwrite：Windows 用 `_lseeki64 + _read/_write` 模拟 ----
+// **不原子**：Windows CRT 没有「带偏移的读」原语，这里靠临时改文件指针实现。
+// 差异（调用方必须知道）：
+// 1. 同一 fd 上的**并发** pread/pwrite 会互相踩文件指针，因此只适用于
+//    「单线程顺序访问」的 fd（数据库 WAL 的装载路径就是这种）；多线程并发
+//    访问必须由调用方自行加锁，或改用 `ReadFile`/`WriteFile` + `OVERLAPPED`
+//    （真正的定位读写）；
+// 2. `count` 上限是 `unsigned int`（CRT 的 `_read/_write` 参数），超过直接
+//    `EINVAL`，不做静默截断；
+// 3. 失败时返回值与 errno 语义与 POSIX 对齐，但文件指针在失败路径上也会被
+//    恢复（POSIX pread 本来就不改文件指针）。
+inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noexcept {
+    if (count > static_cast<std::size_t>(0xFFFFFFFFu)) {
+        errno = EINVAL;
+        return -1;
+    }
+    const long long saved = ::_lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0) {
+        return -1;
+    }
+    if (::_lseeki64(fd, static_cast<long long>(offset), SEEK_SET) < 0) {
+        const int seek_errno = errno;
+        (void)::_lseeki64(fd, saved, SEEK_SET);
+        errno = seek_errno;
+        return -1;
+    }
+    const int got = ::_read(fd, buffer, static_cast<unsigned int>(count));
+    const int read_errno = errno;
+    (void)::_lseeki64(fd, saved, SEEK_SET);
+    errno = read_errno;
+    return static_cast<ssize_t>(got);
+}
+
+inline ssize_t pwrite(int fd, const void* buffer, std::size_t count, off_t offset) noexcept {
+    if (count > static_cast<std::size_t>(0xFFFFFFFFu)) {
+        errno = EINVAL;
+        return -1;
+    }
+    const long long saved = ::_lseeki64(fd, 0, SEEK_CUR);
+    if (saved < 0) {
+        return -1;
+    }
+    if (::_lseeki64(fd, static_cast<long long>(offset), SEEK_SET) < 0) {
+        const int seek_errno = errno;
+        (void)::_lseeki64(fd, saved, SEEK_SET);
+        errno = seek_errno;
+        return -1;
+    }
+    const int put = ::_write(fd, buffer, static_cast<unsigned int>(count));
+    const int write_errno = errno;
+    (void)::_lseeki64(fd, saved, SEEK_SET);
+    errno = write_errno;
+    return static_cast<ssize_t>(put);
 }
 
 #else

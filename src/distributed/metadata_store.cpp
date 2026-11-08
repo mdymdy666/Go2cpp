@@ -50,6 +50,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// `pread` / `fdatasync` / `O_CLOEXEC` 的平台等价（POSIX 直接由系统头提供，
+// Windows 由本头映射到 `_lseeki64+_read` 与 `_commit`，语义差异见头内注释）。
+#include "go2cpp/platform/net_types.hpp"
+
 namespace go2cpp::distributed {
 namespace {
 

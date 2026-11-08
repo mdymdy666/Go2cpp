@@ -51,6 +51,10 @@
 #pragma once
 
 #include <sys/types.h>
+// uid_t / gid_t：POSIX 由 <sys/types.h> 提供；Windows 由 net_types.hpp 用
+// `unsigned int` 补齐（只为让 `std::optional<uid_t>` 之类的**声明**可编译，
+// Windows 没有整数用户 ID 语义，降权字段在 Windows 上必须被忽略或拒绝）。
+#include "go2cpp/platform/net_types.hpp"
 
 #include <cassert>
 #include <chrono>

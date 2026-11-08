@@ -61,6 +61,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+// `fsync` / `O_DIRECTORY` / `O_CLOEXEC` 的平台等价：POSIX 直接暴露系统声明，
+// Windows 由本头把 fsync 映射到 `_commit`，并把无等价物的打开标志定义成
+// 无害常量（详见 net_types.hpp 的「Windows 等价」一节）。
+#include "go2cpp/platform/net_types.hpp"
+
 #include "go2cpp/platform/atomic_file.hpp"
 namespace go2cpp::distributed {
 namespace {
@@ -189,6 +194,14 @@ bool WriteWholeFileAtomic(const std::string &path, const std::string &blob,
         return false;
     }
     if (do_fsync) {
+        // 目录项持久化：POSIX 用「open(dir, O_DIRECTORY) + fsync(dir_fd)」。
+        // Windows **没有**目录 fd：CRT `_open` 打不开目录，也没有 fsync 目录项
+        // 的系统调用（等价物是 FlushFileBuffers(卷句柄)，但需要管理员权限，
+        // 且语义是刷整卷）。因此这里显式跳过，而不是拿一个假 fd 去 _commit。
+        // 结果：Windows 上「返回成功 = 掉电后仍在」只覆盖文件内容（上面的
+        // _commit），不覆盖最后一次 rename 的目录项——这是设计性限制，已在
+        // docs/reports 的 Windows 未支持清单登记。
+#if !defined(_WIN32)
         const std::string dir = DirNameOf(path);
         const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
         if (dir_fd < 0) {
@@ -205,6 +218,7 @@ bool WriteWholeFileAtomic(const std::string &path, const std::string &blob,
             *error = DescribeErrno("fsync snapshot dir");
             return false;
         }
+#endif  // !defined(_WIN32)
     }
     return true;
 }

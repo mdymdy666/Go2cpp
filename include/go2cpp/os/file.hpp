@@ -136,7 +136,8 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/uio.h>
+// iovec：POSIX 由 <sys/uio.h> 提供；Windows 由 net_types.hpp 按 POSIX 布局补齐。
+#include "go2cpp/platform/net_types.hpp"
 #include <vector>
 
 namespace go2cpp::os {

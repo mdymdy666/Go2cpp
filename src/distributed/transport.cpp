@@ -35,7 +35,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <netinet/tcp.h>
+// TCP_NODELAY：POSIX 由 <netinet/tcp.h> 提供，Windows 由 winsock2.h 提供，
+// 统一从 net_types.hpp 取（见该头「Windows 能力适配矩阵」）。
+#include "go2cpp/platform/net_types.hpp"
 #include <exception>
 #include <mutex>
 #include <thread>
