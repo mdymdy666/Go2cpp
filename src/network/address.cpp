@@ -1,68 +1,40 @@
 /**
  * @file address.cpp
- * @brief 实现地址族构造、DNS 查询和 IPv4/IPv6 掩码运算。
+ * @brief 实现地址族构造与 IPv4/IPv6 掩码运算（纯地址层，零 go2cpp 运行时依赖）。
  * @details 本实现只复制 sockaddr，不持有 Socket；所有长度和前缀都会先校验，
  *          避免 Unix 路径、IPv6 scope 或掩码计算越界。
  *
  * ## 模块定位
- * `address.hpp` 的实现：地址族工厂、DNS 查询与 IPv4/IPv6 子网运算。
+ * `address.hpp` 的**纯函数部分**：地址族工厂与 IPv4/IPv6 子网运算。
  * 只复制 sockaddr，不持有 Socket；所有长度与前缀都先校验再运算。
  *
+ * **DNS 解析不在本文件**：`Lookup()/LookupAny()/LookupAnyIPAddress()` 需要
+ * `Scheduler::BlockingRegion` 与日志（H-04），已搬到 `address_resolve.cpp`，
+ * 随 `go2cpp_network` 编译。因此本文件只剩 libc 依赖，可以单独构成
+ * `go2cpp_net_addr`（见 `docs/modules/low-dependency-architecture.md`）。
+ *
  * ## 本文件定义什么
- * - 匿名命名空间里的 `host:port` 拆分（`service_host` / `service_port`）；
- * - `Address::Create()` / `Lookup()` / `LookupAny()` / `LookupAnyIPAddress()`；
- * - 四个地址子类的构造、`to_string()`、端口与子网运算。
+ * - `Address::Create()` 的 family 分派与长度校验；
+ * - 四个地址子类的构造、`to_string()`、端口与子网运算；
+ * - `Address::operator<` / `operator==`。
  *
  * ## 阅读建议
- * 先看 `Create()` 的 family 分派与长度校验，再看 `Lookup()` 对 getaddrinfo 结果的
- * 保留顺序，最后看 IPv4/IPv6 的掩码位运算。
+ * 先看 `Create()` 的 family 分派与长度校验，再看 IPv4/IPv6 的掩码位运算。
  *
  * ## 边界与陷阱
- * - `Lookup()` 的 `AI_ADDRCONFIG` 会按本机配置过滤地址族（例如无 IPv6 网卡时
- *   不返回 AAAA），这是与「纯 DNS 查询」的区别；
  * - `UnixAddress` 的构造会校验 NUL 与填充字节，非法输入抛异常而非截断；
  * - IPv6 的 `%scope` 只接受十进制（`from_chars`），不解析接口名（如 `eth0`）。
  */
 #include "go2cpp/network/address.hpp"
 
-#include "go2cpp/concurrency/scheduler/scheduler.hpp"
-#include "go2cpp/log.hpp"
-#include "go2cpp/network/endian.hpp"
-
 #include <arpa/inet.h>
-#include <cstring>
-#include <netdb.h>
-#include <optional>
-#include <sstream>
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 
 namespace go2cpp::net {
-
-namespace {
-std::string service_host(const std::string& host) {
-    if (!host.empty() && host.front() == '[') {
-        const auto close = host.find(']');
-        return close == std::string::npos ? host : host.substr(1, close - 1);
-    }
-    const auto colon = host.rfind(':');
-    if (colon != std::string::npos && host.find(':') == colon) return host.substr(0, colon);
-    return host;
-}
-std::string service_port(const std::string& host) {
-    if (!host.empty() && host.front() == '[') {
-        const auto close = host.find(']');
-        if (close != std::string::npos && close + 1 < host.size() && host[close + 1] == ':')
-            return host.substr(close + 2);
-        return {};
-    }
-    const auto colon = host.rfind(':');
-    if (colon != std::string::npos && host.find(':') == colon) return host.substr(colon + 1);
-    return {};
-}
-}
 
 /**
  * @brief 从系统 sockaddr 复制出正确的地址子类。
@@ -109,78 +81,6 @@ Address::Ptr Address::Create(const sockaddr* address, socklen_t length) {
             break;
     }
     return std::make_shared<UnknownAddress>(address, length);
-}
-
-/**
- * @brief 解析 host:service，保留 getaddrinfo 返回的全部候选。
- *
- * ## 步骤
- * step1. 清空结果，按 family/type/protocol 填 hints（`AI_ADDRCONFIG`）；
- * step2. 用 `service_host()`/`service_port()` 拆 `host:port`（支持 `[v6]:port`）；
- * step3. `getaddrinfo()`，失败返回 false；
- * step4. 逐项 `Create()` 并 push（保持系统返回顺序）；
- * step5. `freeaddrinfo()`，返回结果是否非空。
- */
-bool Address::Lookup(std::vector<Ptr>& result, const std::string& host,
-                     int family, int type, int protocol) {
-    result.clear();
-    addrinfo hints{};
-    hints.ai_family = family;
-    hints.ai_socktype = type;
-    hints.ai_protocol = protocol;
-    hints.ai_flags = AI_ADDRCONFIG;
-    const std::string node = service_host(host);
-    const std::string service = service_port(host);
-    addrinfo* list = nullptr;
-    // H-04：getaddrinfo 是典型的不可中断同步调用——glibc resolver 内部直接
-    // 走 socket/connect/poll，不经过本库的 Hook；DNS 慢时当前 M 会被卡住
-    // 5–20s（默认 timeout:5 attempts:2），期间这个 P 上的其他 G 全部停摆。
-    // 受管 Fiber 里显式声明阻塞区：enter_blocking 把 M 标为 kBlocking、
-    // blocking_workers+1，sysmon 超过 long_syscall_threshold 后解绑 P 并
-    // 申请替代 M，排队的 G 才能继续运行。普通 OS 线程（current_task() 为空）
-    // 上构造是 no-op，不引入额外语义。region 只覆盖这一次 getaddrinfo，
-    // 不跨 Fiber park/yield，满足 BlockingRegion 的使用约束。
-    // step3: node/service 为空时传 nullptr（表示任意地址/端口）。
-    int error = 0;
-    {
-        std::optional<go2cpp::BlockingRegion> blocking_region;
-        if (go2cpp::Scheduler::current_task() != nullptr) {
-            blocking_region.emplace();
-        }
-        error = ::getaddrinfo(node.empty() ? nullptr : node.c_str(),
-                              service.empty() ? nullptr : service.c_str(),
-                              &hints, &list);
-    }
-    if (error != 0) {
-        // 失败原因在 errno 之外（gai_strerror），调用方只能看到 bool；
-        // 这里补一条 WARN，不改变返回值与结果清空语义。
-        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("net.address"))
-            << "getaddrinfo failed: host=" << host << " error=" << error
-            << " (" << ::gai_strerror(error) << ")";
-        return false;
-    }
-    for (auto* item = list; item; item = item->ai_next) {
-        auto address = Create(item->ai_addr, static_cast<socklen_t>(item->ai_addrlen));
-        if (address) result.push_back(std::move(address));
-    }
-    ::freeaddrinfo(list);
-    return !result.empty();
-}
-
-Address::Ptr Address::LookupAny(const std::string& host, int family, int type, int protocol) {
-    std::vector<Ptr> result;
-    return Lookup(result, host, family, type, protocol) ? result.front() : Ptr{};
-}
-
-std::shared_ptr<IPAddress> Address::LookupAnyIPAddress(const std::string& host,
-                                                        int family, int type,
-                                                        int protocol) {
-    std::vector<Ptr> result;
-    if (!Lookup(result, host, family, type, protocol)) return {};
-    for (auto& address : result) {
-        if (auto ip = std::dynamic_pointer_cast<IPAddress>(address)) return ip;
-    }
-    return {};
 }
 
 bool Address::operator<(const Address& other) const noexcept {

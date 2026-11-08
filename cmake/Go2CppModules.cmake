@@ -238,9 +238,16 @@ option(GO2CPP_WITH_TLS "Build the OpenSSL-backed TLS transport" ON)
 if (GO2CPP_WITH_TLS)
     find_package(OpenSSL REQUIRED)
 endif()
+# 地址层（Address 家族 + ByteArray）拆成独立 target：它只用 libc，而 network
+# 其余部分需要 io/context/scheduler/sync。DNS 解析（需要 BlockingRegion 与日志）
+# 留在本 target 的 address_resolve.cpp，因此不想拖调度器的使用者只链接
+# go2cpp_net_addr 即可（见 cmake/Go2CppNetAddr.cmake 与 examples/minimal/net_addr）。
+include(${PROJECT_SOURCE_DIR}/cmake/Go2CppNetAddr.cmake)
 add_library(go2cpp_network
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/network/address.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/network/byte_array.cpp
+    # 地址层由 go2cpp_net_addr 提供（下方 PUBLIC 链接）。
+    # H-04：getaddrinfo 要在受管 Fiber 里声明阻塞区，所以 DNS 解析不能进
+    # 零依赖 target，留在这里。
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/network/address_resolve.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/network/fd_manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/network/socket.cpp
     # SocketDebug 最小实现：OFF 时该 TU 为空（只有 include + #if），
@@ -470,6 +477,7 @@ set(GO2CPP_MODULE_TARGETS
     go2cpp_sync
     go2cpp_future
     go2cpp_io
+    go2cpp_net_addr
     go2cpp_network
     go2cpp_log
     go2cpp_config
@@ -548,6 +556,12 @@ if (GO2CPP_DEBUG_DUMP)
     target_link_libraries(go2cpp_fiber PUBLIC go2cpp_debug_event)
 endif()
 target_link_libraries(go2cpp_network PUBLIC go2cpp_io go2cpp_context go2cpp_scheduler go2cpp_sync)
+# 地址层是 network 的 PUBLIC 依赖：Address/ByteArray 的类型出现在 network 的
+# 公共头（socket.hpp 等）里，使用方必须能链接到实现。守卫让嵌入方可以整体
+# 删掉 net_addr target（例如只保留自定义地址实现）而不至于让 CMake 直接报错。
+if (TARGET go2cpp_net_addr)
+    target_link_libraries(go2cpp_network PUBLIC go2cpp_net_addr)
+endif()
 # SocketDebug 的编译期宏只注入 network 自身：socket_debug.cpp 与 socket.cpp
 # 同属这个 target，宏定义一致；不 include socket_debug.hpp 的其他模块不受
 # 影响（也不会因为一个调试开关触发全量重编译）。
