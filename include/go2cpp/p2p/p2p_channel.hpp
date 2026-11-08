@@ -188,6 +188,42 @@ public:
      */
     bool Connect(std::chrono::milliseconds timeout);
 
+    /**
+     * @brief 本地网络变化后重建本地 socket（WiFi→4G / 换网卡 / NAT 映射过期），会话保持。
+     *
+     * @param bind_endpoint [in] 新的本地绑定地址。`port() == 0` 时**自动沿用旧端口**：
+     *        换 IP 必须带旧端口——UDP 没有「换端口」的信令，对端的候选对里只会有旧端口，
+     *        换端口等于对端的包全部打到黑洞，双向可达性直接丢失。
+     *
+     * @return
+     * - true：新 socket 已接管、本地候选已重采集、候选对已按新本地地址重注册；
+     *   `SessionId()` / 发送序列号 / `state()` 全部不变——调用方**不要**重建上层流
+     *   （mux / WebSocket / RPC 会话），只需继续 Send/Recv；
+     * - false：**没有发生切换**（旧 socket 保持原状，或绑定失败后已回滚），
+     *   调用方**必须**读 `LastError()` 判断是「参数不对」还是「新地址不可用」，
+     *   **不要**据此断定连接已断。
+     *
+     * ## 定位
+     * 「WiFi→4G 不断线」的另一半：`EvaluateIceSwitchover()` 换「发给对端的哪个地址」，
+     * 本函数换「本端从哪个地址发」。缺了它，本地地址一变化就只能重建整个
+     * `P2PChannel`——上层 mux 重连、WS 重握手、RPC 流全断，用户看到的是掉线。
+     *
+     * ## 与热切换的分工
+     * | 变化 | 谁处理 |
+     * |---|---|
+     * | 对端地址变（NAT 重绑定 / 多宿主） | 候选对热切换（自动） |
+     * | **本端地址变（换网卡 / 换 IP）** | **本函数**（需上层检测网络变化后显式调用） |
+     * | 两端都变 | 先本函数，再等对端的候选对收敛（1–2 个探测周期） |
+     *
+     * ## 并发/失败语义
+     * - 调用约束：**不得与其他线程的 `Send`/`Recv` 并发**（内部会释放并替换 socket）。
+     * - 原子性：新 socket 绑定成功后才替换指针；失败路径回滚到旧端点。
+     * - 失败语义：不抛异常；失败写 `LastError()`，状态/候选/会话全部保持原样。
+     * - 不变量：返回 true 后 `LocalEndpoint()` 是新地址、`SessionId()` 与
+     *   `SwitchGeneration()` 不变、`state()` 仍是 `kConnected`。
+     */
+    bool RebindLocalSocket(const Endpoint& bind_endpoint);
+
     /// 发送一个数据报；未连接、长度为 0 或超过 `kP2PMaxPayload` 时返回 false。
     bool Send(const void* data, std::size_t length);
 

@@ -75,6 +75,7 @@
 | **FEC** | ❌ 无 | ✅ **已有 XOR / Cauchy-RS FEC** | **有，但无「按丢包率闭环调冗余度」** |
 | **Jitter Buffer** | ❌ 无 | ✅ **`src/media` 已有自适应**（`target = clamp(base + J×factor)`） | **已有** |
 | **NAT 穿透** | ❌ 无 | ✅ **`src/p2p` 已有 STUN/TURN/打洞** | **已有** |
+| **本端地址变化**（WiFi→4G 换网卡） | ❌ 无 | ✅ **2026-11-08 新增 `P2PChannel::RebindLocalSocket()`**（`docs/modules/ice-switchover.md` §9） | **有，但只覆盖「换 IP、沿用端口」**；换端口要 ICE restart |
 | **多路复用** | ✅ 已有 | ✅ `mux`（HTTP/2 风格） | 已有 |
 | **QoS 分级** | ❌ 无 | ❌ **仍无**（`http2/connection.hpp:37` 解析 PRIORITY 但不调度；`mux.hpp:24-27` 队列满即关流，应改丢旧保新） | **缺** |
 
@@ -95,7 +96,7 @@
 | **P0-2** | **重排直方图（NACK 抑制）** | WebRTC `nack_requester.cc` 的 **50% 分位** | 乱序场景下**重传率 < 5%**（当前会把乱序当丢包） | 需要 seq 记录 |
 | **P0-3** | **QoS 分级（三档）** | `docs/research/embodied-ai-qos.md`（`P0 control` <64B/20-50Hz/可靠但丢旧；`P1 state`；`P2 bulk`） | 关键流 **P99 不受大包影响** | 需要帧头加 `class`+`sent_at` |
 | **P0-4** | **自适应 FEC 冗余度** | WebRTC `fec_controller_default.cc`（按滤波丢包率闭环，**总开销 ≤50%**） | 1%/10% 丢包下**冗余度自动匹配** | 复用已有 FEC |
-| **P1-1** | **ICE restart / 候选对热切换** | WebRTC `basic_ice_controller.cc` | WiFi→4G **<1s 恢复**（当前要重连） | 复用已有 `src/p2p` |
+| **P1-1** | **ICE restart / 候选对热切换** | WebRTC `basic_ice_controller.cc` | WiFi→4G **<1s 恢复**——**2026-11-08 已落地**：候选对热切换（`b99da40`）+ 本端 socket 重建（`RebindLocalSocket`，实测**双向恢复 649–654 ms**）；**换端口仍需 ICE restart** | 复用已有 `src/p2p` |
 | **P1-2** | **快照插值** | `docs/research/game-framework-public-network.md`（**2 tick ≈ 33ms，不外推**） | 10Hz 快照视觉平滑 | — |
 | **P2** | **action chunking（批量预取）** | `docs/research/embodied-ai-qos.md`（π0 的 H=50） | 公网 >100ms 时**有效吞吐不塌** | — |
 

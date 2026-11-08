@@ -4,6 +4,8 @@
 > `include/go2cpp/p2p/p2p_channel.hpp`、`src/p2p/p2p_channel.cpp`
 > 测试：`tests/p2p/test_ice_switchover.cpp`
 > 目标：**网络切换（WiFi→4G、NAT 重绑定、端口映射过期）时换底层路径，而不是断连重连**。
+> 覆盖两条腿：**对端地址变**（候选对热切换，§1–§7）与**本端地址变**（本地 socket
+> 重建，§9）。
 
 ---
 
@@ -18,6 +20,11 @@
 - 发送序列号**不重置**（对端不会看到假缺口）。
 
 换句话说：**热切换改变的是「发给谁」，不是「有没有连接」**。
+
+**本地 socket 重建**（`P2PChannel::RebindLocalSocket()`，§9）是同一目标的另一条腿：
+上面这套机制换的是「发给谁」，它换的是「本端从哪个地址发」。WiFi→4G 本端 IP 变了
+以后旧 socket 绑在已经失效的地址上，只有重建 socket 才能继续发——契约同样要求
+`SessionId()` / 状态 / 发送序列号不变。
 
 ---
 
@@ -57,6 +64,7 @@
 | `CandidatePairs()` | 全部候选对快照（`writable`/`receiving`/`priority`/`rtt_ms`/计数） |
 | `SelectedPairRemote()` | 当前选定对的远端（未连接/中继返回无效端点） |
 | `EvaluateIceSwitchover()` | 外部驱动一次评估（无收发流量但仍需及时迁移的事件循环用） |
+| `RebindLocalSocket(bind)` | 本端地址变化后重建 socket；`port() == 0` 沿用旧端口，会话不变（§9） |
 | `P2PStats::ice_probes_sent` / `ice_pair_switches` | 探测包数 / 切换次数 |
 
 ---
@@ -114,7 +122,7 @@
 
 | 维度 | WebRTC | 本实现 | 影响 / 说明 |
 |------|--------|--------|-------------|
-| 候选对与 socket 的关系 | 每个网络（`Port`）有独立 socket，local candidate 对应独立收发端口 | 单 socket，多本地候选共享；按远端去重 | **本实现不能覆盖「本地地址变化」**（WiFi→4G 换网卡），只能换「发往对端的哪个远端地址」；本地绑定变化仍需重建通道 |
+| 候选对与 socket 的关系 | 每个网络（`Port`）有独立 socket，local candidate 对应独立收发端口；网络变化时新建 `Port` 并保留旧 `Port` 一段时间 | 单 socket，多本地候选共享；按远端去重；**本端地址变化时用 `RebindLocalSocket()` 显式重建**（§9） | 同端口换 IP 已覆盖；**换端口 / 凭据级 ICE restart 仍不支持**（需要信令传播新候选） |
 | 提名（nomination） | regular/aggressive nomination，`useCandidate` 位 | 无提名；`Connect()` 第一个成功的对即选定 | 初始选对可能不是全局最优（只看谁先回包） |
 | 切换判据 | `IceControllerEvent`（`REMOTE_CANDIDATE_ADDED` / `NETWORK_CHANGE` / `SELECTED_CONNECTION_NOT_RECEIVING` / `REMOTE_CANDIDATE_GENERATION_CHANGE`…）+ 综合比较 `writable`/`receiving`/RTT/优先级 | 仅「收包超时 → 最高优先级可写对」 | 不主动切到 RTT 更好的路径；弱网抖动时可能选到 RTT 稍差的路径 |
 | receiving 阈值 | `Connection::receiving_timeout_`，由 ping 周期推导（量级 1 s） | 固定 `1000ms`，可配 | 语义对齐；**具体上游常量值未在本地源码逐行核对**，本实现取同量级 |
@@ -129,10 +137,11 @@
 ## 6. 不适用范围
 
 1. **中继连接（`IsRelayed() == true`）**：不注册候选对、不切换；中继态断线只能重连。
-2. **本地地址变化**：本实现不重建 socket。WiFi→4G 换网卡/IP 后旧 socket 仍绑定
-   旧地址，通常表现为「对端收不到」，需要上层重建 `P2PChannel`（未来 ICE restart
-   才会覆盖）。**能覆盖的是**：对端地址变化（NAT 重绑定、多宿主、端口映射过期后
-   对端换端口）、对端多候选中的某条路径中断。
+2. **本地地址变化**：`RebindLocalSocket()`（§9）覆盖「**换 IP、沿用端口**」；
+   **换端口不覆盖**——对端的候选对里只有旧端口，没有信令传播新候选时它的包会全部
+   打到黑洞（UDP 没有端口迁移语义），需要 ICE restart。**能覆盖的是**：对端地址变化
+   （NAT 重绑定、多宿主、端口映射过期后对端换端口）、对端多候选中的某条路径中断、
+   本端换 IP（同端口）。
 3. **不提供可靠传输**：切换期间的丢包由上层负责（RTP/QUIC/RPC 自身的重传）。
 4. **对端必须是本模块**：对端若只接受固定源地址且不跑候选对探测，切换后的
    业务包会被它丢弃。
@@ -157,13 +166,21 @@
 | 6 | 探测调度 | 首轮全放行、`probe_interval` 生效、`kFailed` 对探测间隔翻倍 |
 | 7 | 快照/查询 API | 排序、`writable`/`receiving`、RTT EWMA、`Clear()` 语义 |
 | 8 | 真实双通道在线验证 | 切断 A 的当前路径入向后触发热切换；`SessionId()` 不变、`state()==kConnected`、`SelectedPairRemote()` 改变、切换后出向仍可达 |
+| 9 | 真实双通道：本端换 IP（同端口）+ `RebindLocalSocket()` | 重建返回 true；`SessionId()` 不变、`state()==kConnected`、`LocalEndpoint()` 换到新地址且**端口沿用**、`PeerEndpoint()` 不变、候选对全部按新本地地址重注册、重建后 `Send()` 立即可用、**双向恢复 ≤ 1 s** |
+| 10 | 重建失败（`192.0.2.1`，RFC 5737 TEST-NET-1）与未连接态 | 返回 false 且 `LastError()` 非空；SessionId/状态/端口/peer 全部不变；回滚后旧路径仍可用；未连接态直接拒绝 |
 
-实测（Linux 6.x，12 核，2026-11-08）：
+实测（Linux 6.x，12 核，2026-11-08 晚；含场景 9/10）：
 
-- `p2p_test_ice_switchover`：`checks=112 failures=0 skips=0`
-- 在线用例实测：5 条候选对，注入前 `selected=127.0.0.1:57202`，注入后
-  `selected=10.255.255.254:57202`，`代数=1`、`session` 不变、探测包 24 个；
-  切换在 8 s 预算内完成；该测试用例总耗时 0.55 s（含全部 8 个场景）。
+- `p2p_test_ice_switchover`：`checks=145 failures=0 skips=0`（加场景 9/10 前是 112）
+- 场景 9 实测：本机 5 个单播地址，重建前 `local=0.0.0.0:56222`、
+  重建后 `local=10.255.255.254:56222`（端口沿用）、候选对 5 条全部换 local、
+  `A→B=1 B→A=1`、**双向恢复 649–654 ms（5 轮）**、`SessionId` 不变、
+  代数 A=1 B=1（双方各自的热切换各切了一次，收敛到实际可达的那条）。
+- 场景 10 实测：`RebindLocalSocket(192.0.2.1)` 返回 false（`bind` 报
+  `Cannot assign requested address`），回滚后旧路径 `SendReceive` 仍成功。
+- 判别力反证：把 `RebindLocalSocket` 短路成 `return true`（不换 socket）后同一套
+  测试 **9 个断言失败**（本地端点、候选对 local、对端未切换、绑定失败必须 false 等），
+  说明这些断言抓的确实是「有没有真的重建」，不是空转。
 - `ctest -R p2p`：6/6 通过（基线 HEAD `7bc4208` 为 5/5，无新增失败）。
 
 ---
@@ -172,7 +189,88 @@
 
 1. **ICE restart / 凭据 generation**：NAT 映射过期后重新收集候选并让新候选优先，
    不动连接。
-2. **本地 socket 重建**：覆盖 WiFi→4G 的本地地址变化（这是当前最大的能力缺口）。
+2. **换端口迁移**：`RebindLocalSocket()` 只覆盖「同端口换 IP」；换端口需要把新候选
+   经信令传给对端（`AddRemoteCandidate` + 候选对重注册），再配合 ICE restart。
 3. **切换双写窗口**：切换后 3–5 s 内双发，验证新路径可用后再摘旧路径
    （见 `docs/research/webrtc-public-network.md` §5「新旧并存」建议）。
 4. **按 RTT 选优**：把 `rtt_ms` 纳入 `BestWritable` 的比较，而不只看静态优先级。
+
+---
+
+## 9. 本地 socket 重建（2026-11-08 新增）
+
+### 9.1 为什么需要
+
+热切换只能换「发给对端的哪个地址」。WiFi→4G 换网卡后**本端** IP 变了，旧 socket
+仍绑在已失效的地址上——对端的包打不到、本端的包发不出去，表现就是「连不上但
+状态还是 kConnected」。旧做法只能重建整个 `P2PChannel`，代价是 mux / WebSocket /
+RPC 会话全部重置（用户看到掉线）。
+
+### 9.2 API 与契约
+
+```cpp
+bool P2PChannel::RebindLocalSocket(const Endpoint& bind_endpoint);
+```
+
+| 输入 | 语义 |
+|------|------|
+| `bind_endpoint` 端口非 0 | 用它（调用方自己保证对端知道这个端口） |
+| `bind_endpoint` 端口为 0 | **沿用旧 socket 端口**——换 IP 的标准用法 |
+
+| 返回 | 语义 |
+|------|------|
+| `true` | 新 socket 已接管、本地候选已重采集、候选对已按新本地地址重注册；`SessionId()` / 状态 / 发送序列号不变 |
+| `false` | 没有发生切换（或绑定失败已回滚）；读 `LastError()` 区分「参数/状态不对」与「新地址不可用」；**不要**据此认定连接已断 |
+
+**前置条件**：`state() == kConnected`（中继态 / 失败态 / 未连接一律拒绝）。
+**并发约束**：不得与其他线程的 `Send`/`Recv` 并发（内部会关闭并替换 socket）。
+
+### 9.3 内部步骤（`Impl::RebindLocalSocket`）
+
+1. 前置校验（未关闭 / 直连态 / 有传输 / 端点有效）；
+2. 端口兜底：`port()==0` 时用旧端口；
+3. **先释放旧绑定再建新 socket**：依赖 `SO_REUSEADDR` 让两个 socket 共存虽然通常
+   可行，但「谁收包」由内核地址匹配规则决定、跨平台行为不可控；失败则
+   `RestoreTransportBinding(old_local)` 把旧端点绑回来回滚；
+4. 原子替换裸传输指针（`m_transport_raw`），旧 transport 退役到 Impl 析构
+   （`m_retired_transports`，防并发调用栈里的裸指针 UAF）；
+5. 中继客户端退役（`m_relay` 置空、对象移入 `m_retired_relays`）——它持有旧
+   transport 裸指针；
+6. 重采集本地候选（**不发布 kGathering**，状态保持 kConnected）；
+7. 按「新本地候选 × 现有远端候选」重注册候选对，并把当前 peer 重新设为选定对
+   （`RegisterCandidatePairs` 内部会 `Clear()`，不重新 `Select` 的话 controller 会
+   处于「无选定对」状态，`Evaluate()` 永远返回 `kNone`）；
+8. 计时基线重置到 now；`m_session_id` / `m_send_sequence` / `P2PState` 一律不动。
+
+### 9.4 双方收敛过程（实测 649–654 ms）
+
+```
+A 换 IP（旧端口 P）                     B（对端）
+  │ RebindLocalSocket(new_ip:P)          │
+  │  └ 新 socket 绑 new_ip:P             │
+  │  └ 候选对 local 全部换成 new_ip:P     │
+  │                                      │
+  ├── STUN 检查 → B 的候选地址 ─────────→ │ B 收到（源=new_ip:P），
+  │                                      │ IsKnownPair=true → 回 Success
+  │ ←──────────── Success ───────────────┤ 并把自己那条对标记 writable
+  │                                      │
+  │（A 的 selected 对指向 B 的旧地址，    │ B 的 selected 对指向 A 的旧地址，
+  │  收不到包 → no_receive_timeout 后    │  同样收不到包 → 超时后切到
+  │  切到「实际回包的那条」）             │  能收到 Success 的 new_ip:P）
+  │                                      │
+  └──────── 双向恢复（≈ 1 个 no_receive_timeout + 1 个探测周期）────────┘
+```
+
+**为什么双方都会切一次**：换网卡是「双向同时断」。A 的 selected 对（远端固定是
+B 的地址）因为收不到 B 的包被判死；B 的 selected 对（远端是 A 的旧地址）同理。
+两边各自收敛到「真的能收到包的那条」，这是正确行为，不是抖动——`SessionId` 全程不变。
+
+### 9.5 不覆盖的情况
+
+| 情况 | 后果 | 出路 |
+|------|------|------|
+| **换端口**（不是换 IP） | 对端候选对里只有旧端口，包全部打到黑洞 | ICE restart（新候选经信令交换） |
+| 中继态（`IsRelayed()`） | peer 是 TURN 出口，重建会拆掉 allocation | 重连 |
+| 对端也在换 IP 且**没有**预先交换候选 | 对端不认识新地址，需要信令补候选 | 信令 `AddRemoteCandidate` + 重建候选对 |
+| 新地址绑不上（地址消失/权限） | 返回 false 并回滚旧端点 | 上层降级（重建通道 / 提示网络不可用） |
+

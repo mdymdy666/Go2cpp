@@ -10,7 +10,10 @@
  *          6. 探测调度：间隔与失败对降频；
  *          7. 快照/查询 API（writable、receiving、排序、RTT）；
  *          8. 真实双通道在线验证：切断当前路径的入向收包 → 触发热切换，
- *             断言 `SessionId()` 不变、`state()` 仍是 kConnected、出向仍可达。
+ *             断言 `SessionId()` 不变、`state()` 仍是 kConnected、出向仍可达；
+ *          9. 本地地址变化（换网卡/IP）→ 重建 socket：会话不变、候选对换本地
+ *             端点、端口沿用、1.5s 内双向恢复；
+ *          10. 新地址绑不上 → 回滚：SessionId/状态/端口不变且旧路径仍可用。
  *
  *          运行：`.build-p2p-ice/p2p_test_ice_switchover`
  * @author go2cpp contributors
@@ -42,6 +45,7 @@ namespace {
 using namespace std::chrono_literals;
 
 using go2cpp::p2p::Candidate;
+using go2cpp::p2p::CandidateType;
 using go2cpp::p2p::DatagramTransport;
 using go2cpp::p2p::Endpoint;
 using go2cpp::p2p::IcePairController;
@@ -568,6 +572,241 @@ void TestLiveSwitchoverKeepsStream() {
     b.Close();
 }
 
+
+/// 一对已连接的通道 + 它们依赖的信令。
+/// @details `P2PConfig::signaling` 是非拥有指针，信令必须比通道活得久——
+///          所以这里把两个 `LoopbackSignaling` 和两个 channel 放在同一个结构体里，
+///          构造顺序保证析构时 channel 先走。
+struct LivePair {
+    std::unique_ptr<LoopbackSignaling> sig_a;
+    std::unique_ptr<LoopbackSignaling> sig_b;
+    std::unique_ptr<P2PChannel> a;
+    std::unique_ptr<P2PChannel> b;
+    std::size_t local_a = 0;
+    std::size_t local_b = 0;
+};
+
+/**
+ * @brief 建一对互相连通的通道（wildcard 绑定 → 每端都收集到多个本地地址）。
+ *
+ * @param pair  [out] 成功时写入已连接的通道；失败时保持默认值。
+ * @param error [out] 失败原因（socket/连接错误），供 Skip 输出。
+ *
+ * @return true 两端都进入直连态；false 建链失败（调用方应 Skip，不是断言失败）。
+ *
+ * ## 定位
+ * 场景 9/10 的前置：本地 socket 重建必须有「真实双端 + 多本地地址」才有判别力，
+ * 单端模拟测不到对端的候选对收敛。建链失败在本机（无多网卡/端口被占）是环境
+ * 问题，用 Skip 区分于功能回归。
+ */
+bool BuildLivePair(LivePair* pair, std::string* error) {
+    auto socket_a = MakeSocket(error);
+    auto socket_b = MakeSocket(error);
+    if (socket_a == nullptr || socket_b == nullptr) {
+        return false;
+    }
+    auto signaling = LoopbackSignaling::CreatePair();
+    pair->sig_a = std::move(signaling.first);
+    pair->sig_b = std::move(signaling.second);
+    pair->a = std::make_unique<P2PChannel>(MakeLiveConfig(pair->sig_a.get(), socket_a));
+    pair->b = std::make_unique<P2PChannel>(MakeLiveConfig(pair->sig_b.get(), socket_b));
+    pair->local_a = pair->a->GatherCandidates().size();
+    pair->local_b = pair->b->GatherCandidates().size();
+    if (pair->local_a < 2 || pair->local_b < 2) {
+        *error = "本机可用单播地址不足 2 个";
+        return false;
+    }
+    std::atomic<bool> ok_a{false};
+    std::atomic<bool> ok_b{false};
+    std::thread connect_a([&]() { ok_a.store(pair->a->Connect(5000ms)); });
+    std::thread connect_b([&]() { ok_b.store(pair->b->Connect(5000ms)); });
+    connect_a.join();
+    connect_b.join();
+    if (!ok_a.load() || !ok_b.load()) {
+        *error = "A=" + pair->a->LastError() + " B=" + pair->b->LastError();
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief 场景 9：本地地址变化 → 重建 socket → 会话不变、候选对换本地地址、双向恢复。
+ *
+ * ## 模拟的真实用法
+ * WiFi 断开切 4G：本端网卡/IP 变了，但业务会话（mux / WS / RPC）必须继续。
+ * 这里用同一台机器的两个真实单播地址模拟「两块网卡」，端口保持不变。
+ *
+ * ## 断言链
+ * 1. 重建返回 true，且**不需要**重新 Connect；
+ * 2. `SessionId()` 不变（上层流不重建）、`state()` 仍是 kConnected；
+ * 3. `LocalEndpoint()` 换到新地址、端口沿用旧端口；
+ * 4. `PeerEndpoint()` 不变（换的是本端出口，不是对端）；
+ * 5. 候选对全部按新本地地址重注册；
+ * 6. 1.5s 内双向可达（对端靠候选对探测/超时收敛到新地址）。
+ */
+void TestRebindLocalSocketKeepsSession() {
+    LivePair pair;
+    std::string error;
+    if (!BuildLivePair(&pair, &error)) {
+        p2p_test::Skip("建链失败: " + error);
+        return;
+    }
+    P2PChannel& a = *pair.a;
+    P2PChannel& b = *pair.b;
+
+    const std::uint64_t session_before = a.SessionId();
+    const Endpoint peer_before = a.PeerEndpoint();
+    const Endpoint local_before = a.LocalEndpoint();
+    const std::uint16_t port = local_before.port();
+    P2P_CHECK(session_before != 0);
+    P2P_CHECK(port != 0);
+    P2P_CHECK(a.state() == P2PState::kConnected);
+    P2P_CHECK_MSG(SendReceive(&a, &b, "rebind-baseline", 20, 20ms),
+                  "重建前数据面就不通，测试前提不成立");
+    std::printf("[INFO] 重建前 local=%s peer=%s session=%llu 候选对=%zu\n",
+                local_before.ToString().c_str(), peer_before.ToString().c_str(),
+                static_cast<unsigned long long>(session_before), a.CandidatePairs().size());
+
+    // 选一个「与对端当前选定地址不同」的本机 host 地址：
+    // 这样对端的当前路径一定失效，必须真的靠候选对探测收敛，而不是恰好还通着。
+    const Endpoint peer_on_b = b.PeerEndpoint();
+    Endpoint new_bind;
+    for (const Candidate& candidate : a.LocalCandidates()) {
+        if (candidate.type != CandidateType::kHost || candidate.endpoint.IsUnspecified()) {
+            continue;
+        }
+        if (candidate.endpoint.family() != peer_on_b.family()) {
+            continue;
+        }
+        if (candidate.endpoint == peer_on_b) {
+            continue;
+        }
+        new_bind = candidate.endpoint;
+        break;
+    }
+    if (!new_bind.valid()) {
+        p2p_test::Skip("找不到第二个同族本地地址");
+        return;
+    }
+    // 只换 IP：端口传 0，由实现沿用旧端口（端口是路径标识，换了对端找不到）。
+    const bool rebound = a.RebindLocalSocket(new_bind.WithPort(0));
+    P2P_CHECK_MSG(rebound, ("重建失败: " + a.LastError()).c_str());
+    if (!rebound) {
+        a.Close();
+        b.Close();
+        return;
+    }
+
+    P2P_CHECK_MSG(a.SessionId() == session_before, "重建不应改变会话 ID");
+    P2P_CHECK(a.state() == P2PState::kConnected);
+    const Endpoint local_after = a.LocalEndpoint();
+    P2P_CHECK_MSG(local_after.port() == port, "重建必须沿用旧端口");
+    P2P_CHECK_MSG(local_after == new_bind, "本地端点没有换到新地址");
+    P2P_CHECK_MSG(a.PeerEndpoint() == peer_before, "本端换出口不应改变对端地址");
+    const std::vector<IcePairSnapshot> pairs_after = a.CandidatePairs();
+    P2P_CHECK(!pairs_after.empty());
+    for (const IcePairSnapshot& snapshot : pairs_after) {
+        P2P_CHECK_MSG(snapshot.local == new_bind, "候选对的本地端点没有跟着重建");
+    }
+    // 重建后无需 Connect 就能发（同一会话、同一 peer）。
+    P2P_CHECK_MSG(a.Send("rebind-direct", 13), "重建后 Send 立刻不可用");
+
+    // 1s 验收线：换网卡后双向恢复必须在一秒内完成（契约写的是「<1s 恢复」）。
+    // 预算 1.5s 只给测量留余量；真正的断言是 elapsed_ms <= 1000。
+    const auto rebind_at = Clock::now();
+    char buffer[256] = {};
+    const auto deadline = rebind_at + 1500ms;
+    bool a_to_b = false;
+    bool b_to_a = false;
+    while (Clock::now() < deadline && !(a_to_b && b_to_a)) {
+        if (!a_to_b) {
+            a_to_b = SendReceive(&a, &b, "rebind-a2b", 1, 10ms);
+        }
+        if (!b_to_a) {
+            b_to_a = SendReceive(&b, &a, "rebind-b2a", 1, 10ms);
+        }
+        a.Recv(buffer, sizeof(buffer), 5ms);
+        b.Recv(buffer, sizeof(buffer), 5ms);
+    }
+    const auto recovered_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - rebind_at).count();
+    std::printf(
+        "[INFO] 重建后 local=%s 候选对=%zu A→B=%d B→A=%d 恢复=%lldms 代数 A=%llu B=%llu\n",
+        a.LocalEndpoint().ToString().c_str(), pairs_after.size(), a_to_b ? 1 : 0, b_to_a ? 1 : 0,
+        static_cast<long long>(recovered_ms),
+        static_cast<unsigned long long>(a.SwitchGeneration()),
+        static_cast<unsigned long long>(b.SwitchGeneration()));
+    P2P_CHECK_MSG(a_to_b, "重建后 A→B 不可达");
+    P2P_CHECK_MSG(b_to_a, "重建后 B→A 不可达（对端没有收敛到新地址）");
+    P2P_CHECK_MSG(recovered_ms <= 1000, "双向恢复超过 1s 验收线");
+    P2P_CHECK_MSG(b.SwitchGeneration() >= 1,
+                  "对端没有切换：说明选的新地址与对端当前路径重合，用例没有判别力");
+    P2P_CHECK(a.SessionId() == session_before);
+
+    a.Close();
+    b.Close();
+}
+
+/**
+ * @brief 场景 10：新地址绑不上时回滚，旧路径与会话都不能丢。
+ *
+ * @details `192.0.2.1` 是 RFC 5737 的 TEST-NET-1，本机永远不拥有它，
+ *          `bind` 必然失败——用它可以确定性地触发「重建失败」分支，
+ *          而不依赖端口占用之类会随环境变化的条件。
+ *
+ * ## 断言链
+ * 1. 返回 false 且 `LastError()` 非空（失败必须可诊断）；
+ * 2. SessionId / 状态 / 端口全部保持原样；
+ * 3. 回滚后旧路径仍然可用（不能把「换地址失败」变成「连接断」）。
+ */
+void TestRebindFailureKeepsOldPath() {
+    // 前置校验：未连接时重建没有意义（没有 peer 可收敛），必须直接拒绝而不是
+    // 悄悄换掉 socket——否则调用方会以为「重建成功」，实际连接状态是 idle。
+    {
+        std::string idle_error;
+        auto idle_socket = MakeSocket(&idle_error);
+        if (idle_socket != nullptr) {
+            P2PChannel idle(MakeLiveConfig(nullptr, idle_socket));
+            P2P_CHECK(!idle.RebindLocalSocket(Endpoint::Wildcard(0)));
+            P2P_CHECK(!idle.LastError().empty());
+        }
+    }
+
+    LivePair pair;
+    std::string error;
+    if (!BuildLivePair(&pair, &error)) {
+        p2p_test::Skip("建链失败: " + error);
+        return;
+    }
+    P2PChannel& a = *pair.a;
+    P2PChannel& b = *pair.b;
+
+    const std::uint64_t session_before = a.SessionId();
+    const std::uint16_t port_before = a.LocalEndpoint().port();
+    const Endpoint peer_before = a.PeerEndpoint();
+    P2P_CHECK_MSG(SendReceive(&a, &b, "rebind-fail-baseline", 20, 20ms),
+                  "重建前数据面就不通，测试前提不成立");
+
+    const auto bad_bind = Endpoint::Parse("192.0.2.1:0");
+    P2P_CHECK(bad_bind.has_value());
+    if (!bad_bind.has_value()) {
+        a.Close();
+        b.Close();
+        return;
+    }
+    P2P_CHECK_MSG(!a.RebindLocalSocket(*bad_bind), "绑定本机不拥有的地址必须失败");
+    P2P_CHECK_MSG(!a.LastError().empty(), "失败必须留下可诊断的 LastError");
+    P2P_CHECK(a.SessionId() == session_before);
+    P2P_CHECK(a.state() == P2PState::kConnected);
+    P2P_CHECK(a.LocalEndpoint().port() == port_before);
+    P2P_CHECK(a.PeerEndpoint() == peer_before);
+    P2P_CHECK_MSG(SendReceive(&a, &b, "rebind-fail-after", 20, 20ms),
+                  "重建失败回滚后旧路径不可用");
+
+    a.Close();
+    b.Close();
+}
+
 }  // namespace
 
 int main() {
@@ -579,5 +818,7 @@ int main() {
     TestProbeScheduling();
     TestSnapshotAndQueries();
     TestLiveSwitchoverKeepsStream();
+    TestRebindLocalSocketKeepsSession();
+    TestRebindFailureKeepsOldPath();
     return p2p_test::Summary("ice_switchover");
 }

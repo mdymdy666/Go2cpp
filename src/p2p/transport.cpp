@@ -42,7 +42,10 @@ std::string SocketErrorText(const std::string& what, int error_number) {
 
 UdpTransport::UdpTransport(UdpTransportConfig config) : m_config(std::move(config)) {}
 
-UdpTransport::~UdpTransport() {
+UdpTransport::~UdpTransport() { Stop(); }
+
+void UdpTransport::Stop() noexcept {
+    std::lock_guard<std::mutex> lock(m_local_mutex);
     if (m_fd >= 0) {
         ::close(m_fd);
         m_fd = -1;

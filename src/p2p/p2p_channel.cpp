@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -255,7 +256,7 @@ public:
         // 先发布初始快照：Send/Recv/state() 可在任何时刻无锁读取。
         PublishState(P2PState::kIdle, Endpoint());
         if (m_config.transport) {
-            m_transport = m_config.transport;
+            InstallTransport(m_config.transport);
             return;
         }
         auto socket = std::make_unique<UdpTransport>(BuildUdpConfig());
@@ -264,13 +265,13 @@ public:
             SetError("创建本地 UDP socket 失败: " + error);
             return;
         }
-        m_transport = std::shared_ptr<DatagramTransport>(std::move(socket));
+        InstallTransport(std::shared_ptr<DatagramTransport>(std::move(socket)));
     }
 
     ~Impl() { Close(); }
 
     std::vector<Candidate> GatherCandidates() {
-        if (!m_transport || m_closed.load(std::memory_order_acquire)) {
+        if (CurrentTransport() == nullptr || m_closed.load(std::memory_order_acquire)) {
             return {};
         }
         PublishStateIfOpen(P2PState::kGathering, Endpoint());
@@ -280,9 +281,45 @@ public:
             if (m_closed.load(std::memory_order_relaxed)) {
                 return {};
             }
-            m_local_candidates.clear();
-            m_error.clear();
-            const Endpoint local = m_transport->LocalEndpoint();
+            CollectLocalCandidatesLocked();
+            result = m_local_candidates;
+        }
+        PublishStateIfOpen(P2PState::kIdle, Endpoint());
+        return result;
+    }
+
+    /**
+     * @brief 采集本地候选（host + srflx + relay），重写 `m_local_candidates`。
+     *
+     * @details 要求调用方持 `m_mutex`；会阻塞在 STUN/TURN 上（最坏
+     *          `stun_servers.size() × gather_timeout + 中继超时`）。只写候选列表
+     *          与 `m_error`，**不发布连接状态**——采集段被 `GatherCandidates`
+     *          （发布 kGathering→kIdle）与 `RebindLocalSocket`（保持 kConnected）
+     *          共用，状态由各自调用方决定。写错会让一次「换 socket」被上层看成
+     *          「正在重连」，功能等于白做。
+     *
+     * ## 步骤
+     * step1. 清空上一轮候选与错误；
+     * step2. 按绑定地址决定 host 候选：绑定具体地址只收该地址，通配地址枚举本机
+     *        全部单播地址（**同一端口**）——这就是「一个 socket 多条本地路径」的来源；
+     * step3. 逐个 STUN 服务器取 srflx 映射；失败写 error 但不中断（host 仍可用）；
+     * step4. 配了 TURN 时补一条 relay 候选（它不参与候选对热切换）；
+     * step5. 按收集顺序赋优先级并降序排序。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：调用方持锁，内部不再加锁。
+     * - 失败语义：不抛异常；单个 STUN/TURN 失败只写 `m_error`。
+     * - 不变量：返回后 `m_local_candidates` 已按优先级降序排列。
+     */
+    void CollectLocalCandidatesLocked() {
+        // step1: 每次采集都从零开始，避免旧候选残留。
+        m_local_candidates.clear();
+        m_error.clear();
+        DatagramTransport* transport = CurrentTransport();
+        if (transport == nullptr) {
+            return;
+        }
+        const Endpoint local = transport->LocalEndpoint();
 
             if (m_config.gather_host_candidates) {
                 std::vector<Endpoint> addresses;
@@ -316,7 +353,7 @@ public:
                 if (!server.valid()) {
                     continue;
                 }
-                StunClient client(m_transport.get(), server);
+                StunClient client(transport, server);
                 std::string error;
                 const auto mapped = client.Binding(m_config.gather_timeout, &error);
                 if (!mapped.has_value()) {
@@ -353,10 +390,6 @@ public:
                     static_cast<std::uint32_t>(65535U - std::min<std::size_t>(index, 255U)));
             }
             SortCandidatesByPriority(&m_local_candidates);
-            result = m_local_candidates;
-        }
-        PublishStateIfOpen(P2PState::kIdle, Endpoint());
-        return result;
     }
 
     void AddRemoteCandidate(const Candidate& candidate) {
@@ -405,7 +438,7 @@ public:
      * - 不变量：返回 true 后 state 一定是 kConnected 或 kRelayed。
      */
     bool Connect(std::chrono::milliseconds timeout) {
-        if (!m_transport) {
+        if (CurrentTransport() == nullptr) {
             SetError("传输未初始化");
             return false;
         }
@@ -653,7 +686,8 @@ public:
     }
 
     Endpoint LocalEndpoint() const {
-        return m_transport ? m_transport->LocalEndpoint() : Endpoint();
+        const DatagramTransport* transport = CurrentTransport();
+        return transport != nullptr ? transport->LocalEndpoint() : Endpoint();
     }
 
     Endpoint PeerEndpoint() const {
@@ -742,7 +776,164 @@ public:
         }
     }
 
+    /**
+     * @brief 换掉本地 socket 并在新地址上重注册候选对，会话 ID / 序列号不变。
+     *
+     * @param bind_endpoint [in] 新绑定地址；`port() == 0` 时沿用旧端口。
+     *
+     * @return
+     * - true：新 socket 已接管、本地候选已重采集、候选对已重注册——
+     *   调用方**必须**继续用同一条通道收发，不要重建上层流；
+     * - false：没有发生切换（或绑定失败已回滚），调用方**必须**读 `LastError()`。
+     *
+     * ## 定位
+     * 「WiFi→4G 不断线」的另一半（另一半是候选对热切换）。判错的代价：
+     * 把可恢复的网络切换退化成会话重建——上层 mux 重连、WS 重握手、RPC 流全断。
+     *
+     * ## 步骤
+     * step1. 前置校验：未关闭、直连态（中继态的 peer 是 TURN 出口，换 socket
+     *        会让 allocation 失去意义）、有传输；
+     * step2. 端口兜底：`port()==0` 沿用旧端口（端口就是路径标识）；
+     * step3. 先释放旧绑定再建新 socket：依赖 `SO_REUSEADDR` 让两个 socket 共存
+     *        虽然通常可行，但「谁收包」由内核地址匹配规则决定，跨平台行为不可控；
+     *        失败则把旧端点绑回去回滚；
+     * step4. 替换裸指针 + owner，旧 transport 退役到析构（防 UAF）；
+     * step5. 中继客户端退役：它持有旧 transport 裸指针，继续用会打到已关闭的 fd；
+     * step6. 重采集本地候选——**不发布 kGathering**，状态保持 kConnected；
+     * step7. 按「新本地候选 × 现有远端候选」重注册候选对，并把当前 peer 重新
+     *        设为选定对（远端地址没变，只是本端出口变了）；
+     * step8. 计时基线重置到 now；`SessionId` / 发送序号 / `P2PState` 一律不动。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：**不得与其他线程的 Send/Recv 并发**（step3 会关闭旧 fd）。
+     * - 原子性：新 socket 绑定成功后才替换指针；任何失败路径都保证「要么旧路径
+     *   原样可用，要么已回滚到旧端点」。
+     * - 失败语义：不抛异常；失败只写 `LastError()`，状态/候选/会话保持原样。
+     * - 不变量：返回 true 后 `LocalEndpoint()` 是新地址、`SessionId()` 与
+     *   `SwitchGeneration()` 不变、`state() == kConnected`。
+     */
+    bool RebindLocalSocket(const Endpoint& bind_endpoint) {
+        // step1: 只允许直连态；中继/失败/关闭态一律拒绝。
+        if (m_closed.load(std::memory_order_acquire)) {
+            SetError("本地 socket 重建失败: 通道已关闭");
+            return false;
+        }
+        const P2PState current = CurrentSnapshot().state;
+        if (current != P2PState::kConnected) {
+            SetError(std::string("本地 socket 重建失败: 只在直连态可用，当前状态 ") +
+                     P2PStateName(current));
+            return false;
+        }
+        DatagramTransport* old_transport = CurrentTransport();
+        if (old_transport == nullptr) {
+            SetError("本地 socket 重建失败: 当前没有可用传输");
+            return false;
+        }
+        Endpoint target = bind_endpoint;
+        if (!target.valid()) {
+            SetError("本地 socket 重建失败: 新的绑定端点无效");
+            return false;
+        }
+        // step2: 未指定端口 = 只换地址，端口必须沿用（对端的候选对里只有旧端口）。
+        const Endpoint old_local = old_transport->LocalEndpoint();
+        if (target.port() == 0) {
+            target = target.WithPort(old_local.port());
+        }
+        // step3: 先释放旧绑定，再建新 socket；失败则把旧端点绑回来回滚。
+        RetireCurrentTransport();
+        UdpTransportConfig udp = BuildUdpConfig();
+        udp.bind_endpoint = target;
+        auto socket = std::make_unique<UdpTransport>(udp);
+        std::string error;
+        if (!socket->Start(&error)) {
+            RestoreTransportBinding(old_local);
+            SetError("本地 socket 重建失败: " + error);
+            return false;
+        }
+        // step4: 新 socket 就绪后才切换，收发线程读到的要么旧要么新，不会读到半状态。
+        InstallTransport(std::shared_ptr<DatagramTransport>(std::move(socket)));
+        // step5: 中继客户端指向旧传输，摘掉裸指针并退役对象（不销毁）。
+        m_relay.store(nullptr, std::memory_order_release);
+        if (m_relay_owner != nullptr) {
+            m_retired_relays.push_back(std::move(m_relay_owner));
+        }
+        // step6: 重采集本地候选；保持 kConnected，不发布 Gather 中间态。
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            CollectLocalCandidatesLocked();
+        }
+        // step7: 候选对按新本地地址重建；远端地址未变，语义仍是「同一连接换出口」。
+        const std::vector<Candidate> remote = RemoteCandidateSnapshot();
+        if (!remote.empty()) {
+            std::vector<Endpoint> direct_targets;
+            for (const Candidate& candidate : remote) {
+                if (candidate.type != CandidateType::kRelay) {
+                    direct_targets.push_back(candidate.endpoint);
+                }
+            }
+            SortEndpointsByRemotePriority(&direct_targets, remote);
+            RegisterCandidatePairs(direct_targets, remote);
+            // RegisterCandidatePairs 内部会 Clear()：必须把当前 peer 重新选为选定对，
+            // 否则 controller 处于「无选定对」，Evaluate() 永远返回 kNone。
+            if (m_ice_active.load(std::memory_order_relaxed)) {
+                const Endpoint peer = CurrentSnapshot().peer;
+                if (peer.valid()) {
+                    (void)m_ice.Select(peer, NowNanos());
+                }
+            }
+        }
+        // step8: 新出口从 now 起算；SessionId / m_send_sequence / 状态一律不碰。
+        const std::int64_t now_ns = NowNanos();
+        m_last_receive_ns.store(now_ns, std::memory_order_relaxed);
+        m_last_keepalive_ns.store(now_ns, std::memory_order_relaxed);
+        m_has_pending_keepalive.store(false, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_error.clear();
+        return true;
+    }
+
 private:
+    /// @brief 读当前传输（热路径，无锁）。未初始化/已退役返回 nullptr。
+    DatagramTransport* CurrentTransport() const noexcept {
+        return m_transport_raw.load(std::memory_order_acquire);
+    }
+
+    /// @brief 安装传输：owner 持有引用，热路径只读裸指针。
+    /// @details 先发布裸指针再移交 owner：两个 store 之间热路径看到旧指针也是安全的
+    ///          （旧 owner 仍在 m_retired_transports 里），反过来则可能读到 nullptr。
+    void InstallTransport(std::shared_ptr<DatagramTransport> transport) {
+        m_transport_raw.store(transport.get(), std::memory_order_release);
+        m_transport = std::move(transport);
+    }
+
+    /// @brief 退役当前传输：先切断热路径指针，再真正关闭旧 socket。
+    /// @details 对象移入 `m_retired_transports` 直到 Impl 析构——并发收发的线程
+    ///          可能已在调用栈里持有裸指针，提前释放就是 UAF。
+    void RetireCurrentTransport() {
+        DatagramTransport* raw = m_transport_raw.exchange(nullptr, std::memory_order_acq_rel);
+        if (auto* udp = dynamic_cast<UdpTransport*>(raw)) {
+            udp->Stop();
+        }
+        if (m_transport != nullptr) {
+            m_retired_transports.push_back(std::move(m_transport));
+        }
+        m_transport = nullptr;
+    }
+
+    /// @brief 回滚：重建失败时把旧端点重新绑上，避免把「换失败」变成「连接断」。
+    /// @details 失败是尽力而为：绑不回来就只能让通道没有传输（Send 返回 false），
+    ///          调用方看到的是 false + LastError，而不是一个假装可用的半死通道。
+    void RestoreTransportBinding(const Endpoint& old_local) {
+        UdpTransportConfig restore = BuildUdpConfig();
+        restore.bind_endpoint = old_local;
+        auto revived = std::make_unique<UdpTransport>(restore);
+        if (!revived->Start(nullptr)) {
+            return;
+        }
+        InstallTransport(std::shared_ptr<DatagramTransport>(std::move(revived)));
+        // 恢复后的 socket 是新对象、没有中继客户端，但候选对仍然有效（local 未变）。
+    }
+
     /// @brief 懒创建 RelayClient，并把裸指针原子发布给收发热路径。
     /// @details 只允许 Connect/GatherCandidates 线程调用；对象由
     ///          m_relay_owner 持有到 Impl 析构，因此读路径无需加锁/计数。
@@ -754,7 +945,7 @@ private:
         RelayClientConfig relay_config;
         relay_config.server = m_config.turn_server;
         relay_config.request_timeout = m_config.gather_timeout;
-        m_relay_owner = std::make_unique<RelayClient>(m_transport.get(), relay_config);
+        m_relay_owner = std::make_unique<RelayClient>(CurrentTransport(), relay_config);
         m_relay.store(m_relay_owner.get(), std::memory_order_release);
         return m_relay_owner.get();
     }
@@ -1115,7 +1306,8 @@ private:
     }
 
     bool SendDirect(const Endpoint& destination, const std::uint8_t* wire, std::size_t bytes) {
-        return m_transport != nullptr && m_transport->SendTo(destination, wire, bytes);
+        DatagramTransport* transport = CurrentTransport();
+        return transport != nullptr && transport->SendTo(destination, wire, bytes);
     }
 
     bool SendViaRelay(const Endpoint& destination, const std::uint8_t* wire, std::size_t bytes) {
@@ -1127,10 +1319,11 @@ private:
     }
 
     int RecvDirect(Endpoint* source, std::chrono::milliseconds timeout) {
-        if (m_transport == nullptr) {
+        DatagramTransport* transport = CurrentTransport();
+        if (transport == nullptr) {
             return -1;
         }
-        return m_transport->RecvFrom(source, m_recv_buffer.data(), m_recv_buffer.size(), timeout);
+        return transport->RecvFrom(source, m_recv_buffer.data(), m_recv_buffer.size(), timeout);
     }
 
     int RecvViaRelay(Endpoint* source, std::chrono::milliseconds timeout) {
@@ -1493,7 +1686,19 @@ private:
     std::atomic<std::uint64_t> m_session_id{0};
     /// 最近一次热切换后的代数（供上层观测「切过但没重建」）。
     std::atomic<std::uint64_t> m_ice_generation{0};
+    /// 传输 owner：只在控制线程（构造 / Gather / Rebind / Close）改写。
     std::shared_ptr<DatagramTransport> m_transport;
+    /// 热路径无锁读取的传输指针（与 m_transport 同源）。
+    /// @details 收发每包都读一次，不能走 `std::atomic_load(shared_ptr)`——那是
+    ///          带引用计数的原子操作，在 ~1μs 的收发包上会被观察到；裸指针的
+    ///          release/acquire 在 x86 上就是一次普通 load/store。
+    std::atomic<DatagramTransport*> m_transport_raw{nullptr};
+    /// 已退役的传输：`RebindLocalSocket` 换下来的旧 socket 保留到析构。
+    /// @details 与 `Close()` 对 RelayClient 的处理同因：并发收发线程可能已在调用栈里
+    ///          持有裸指针，提前释放就是 UAF；多留一个 fd 对象的代价可以忽略。
+    std::vector<std::shared_ptr<DatagramTransport>> m_retired_transports;
+    /// 已退役的中继客户端：它持有旧 transport 的裸指针，重建后不能继续用。
+    std::vector<std::unique_ptr<RelayClient>> m_retired_relays;
     /// 保护 error / 候选集合 / 快照历史；收发热路径不再使用它。
     mutable std::mutex m_mutex;
     std::vector<Candidate> m_local_candidates;
@@ -1560,6 +1765,10 @@ void P2PChannel::AddRemoteCandidate(const Candidate& candidate) {
 
 bool P2PChannel::Connect(std::chrono::milliseconds timeout) {
     return m_impl->Connect(timeout);
+}
+
+bool P2PChannel::RebindLocalSocket(const Endpoint& bind_endpoint) {
+    return m_impl->RebindLocalSocket(bind_endpoint);
 }
 
 bool P2PChannel::Send(const void* data, std::size_t length) {

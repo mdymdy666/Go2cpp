@@ -136,3 +136,22 @@
 | `go2cpp_network` | `hook`/`scheduler`/`fiber` | **可疑**：纯 socket 封装应该不需要 fiber（**待验证**） |
 | `go2cpp_os_monitor` | `network`/`scheduler`/`channel` | **可疑**：采集器为什么要 scheduler？ |
 | `go2cpp_http` | 待查 | 待查 |
+
+---
+
+## 七、公网 P0（`docs/plans/public-network-p0.md`）
+
+| # | 事项 | 优先级 | 状态 |
+|---|---|---|---|
+| **N1** | 延迟梯度 BWE（GCC / trendline） | P0 | ✅ `a2b2d78`（43 checks） |
+| **N2** | 重排直方图（NACK 误重传抑制） | P0 | ✅ `7bc4208`（117 checks） |
+| **N3** | 候选对热切换（连接迁移） | P0 | ✅ `b99da40`（112 checks） |
+| **N4** | 自适应 FEC 冗余度 | P0 | ✅ `450f395`（100 checks） |
+| **N5** | **本地 socket 重建**（WiFi→4G 换网卡，G3 的最后一块） | **P0** | ✅ **2026-11-08 晚**：`RebindLocalSocket()`；145 checks / 0 fail；双向恢复 **649–654 ms**（5 轮，< 1 s 验收线） |
+| N6 | 换端口迁移（需信令传播新候选 + ICE restart） | P1 | ⏳ 未做（`docs/modules/ice-switchover.md` §8 第 2 条） |
+| N7 | QoS 分级（控制/状态/大包三档） | P0 | ⏳ 未做（`public-network-p0.md` P0-3） |
+| N8 | 快照插值 / action chunking | P1 / P2 | ⏳ 未做 |
+
+> **2026-11-08 晚进度**：N5 完成——P0 缺口「G3 的本地 socket 重建」收口。
+> 契约、内部步骤、双方收敛过程与不覆盖范围见 `docs/modules/ice-switchover.md` §9。
+> 判别力已反证：把实现短路成 `return true` 后同一套测试 9 个断言失败。

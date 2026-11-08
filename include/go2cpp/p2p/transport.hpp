@@ -101,6 +101,25 @@ public:
     Endpoint LocalEndpoint() const override;
     bool SetReceiveBufferSize(std::size_t bytes) override;
 
+    /**
+     * @brief 立即关闭底层 socket（幂等）。
+     *
+     * @details 专门给「本地 socket 重建」（`P2PChannel::RebindLocalSocket`）用：
+     *          新 socket 要接管同一端口时，旧绑定必须先真正释放；只等
+     *          `shared_ptr` 归零做不到——旧传输可能仍被调用方或测试持有，
+     *          fd 不会及时归还，`bind` 会拿到 EADDRINUSE。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：**调用前必须确保没有其他线程在 `SendTo`/`RecvFrom`**。
+     *   fd 号在 `close` 后会被内核复用，并发使用等于把数据写进别人的 socket；
+     *   本类不做额外同步（加锁只会把竞态挪个位置，还把每包成本抬上去）。
+     * - 原子性：只关闭自己的 fd 并置 -1，重复调用安全。
+     * - 失败语义：`noexcept`；`close` 的错误被忽略（fd 已经不可用，报错没有动作可做）。
+     * - 不变量：返回后 `started() == false`，后续 `SendTo` 返回 false、
+     *   `RecvFrom` 返回 -1。
+     */
+    void Stop() noexcept;
+
     int fd() const noexcept { return m_fd; }
     bool started() const noexcept { return m_fd >= 0; }
 

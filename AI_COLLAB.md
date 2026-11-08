@@ -1801,3 +1801,37 @@ latest（服务重启）→ `resume_gap`，客户端走 REST 全量刷新。
 - 关键文件：`docs/plans/cross-platform-plan.md`、`docs/reports/cross-platform-syscall-audit.md`。
 - 后续状态：第二步（开发）前置条件已就绪——先补 `platform/` 三件基础件
   （`WakeEvent` / `LastError` / `SteadyClock`），再按 P0→P2 逐项适配，每项带单测 + Linux 无回归。
+
+## 2026-11-08 晚 本地 socket 重建（公网 P0 缺口「G3 换网卡」收口）
+
+- 触发：交接文档 §4 P0——热切换只换「发给谁」，本端 IP 变化（WiFi→4G）后旧 socket
+  绑在失效地址上，只能重建整个 `P2PChannel`（掉会话）。
+- 实现：
+  - `P2PChannel::RebindLocalSocket(bind_endpoint)`：新 socket 接管 → 重采集本地候选
+    → 候选对按新本地地址重注册 → 重新选中当前 peer；`SessionId` / `P2PState` /
+    发送序列号全部不动。`port()==0` 沿用旧端口（换 IP 的标准用法）。
+  - 传输热路径改无锁裸指针（`m_transport_raw`），旧 transport 退役到析构前不释放，
+    避免并发收发线程持有裸指针时的 UAF；中继客户端一并退役。
+  - `UdpTransport::Stop()`：确定性释放旧绑定（只等 shared_ptr 归零会让新 `bind`
+    拿到 EADDRINUSE）。
+  - 绑定失败时 `RestoreTransportBinding(old_local)` 回滚，**不把「换地址失败」变成
+    「连接断」**。
+- 契约与文档：`docs/modules/ice-switchover.md` 更新 §1/§2.3/§5/§6/§7/§8，新增 §9
+  （API、内部 8 步、双方收敛过程、不覆盖的 4 种情况）。
+- 关键文件：`include/go2cpp/p2p/p2p_channel.hpp`、`src/p2p/p2p_channel.cpp`、
+  `include/go2cpp/p2p/transport.hpp`、`src/p2p/transport.cpp`、
+  `tests/p2p/test_ice_switchover.cpp`。
+- 测试：
+  - `p2p_test_ice_switchover`：**145 checks / 0 failures / 0 skips**（加场景 9/10 前
+    为 112）；场景 9 双向恢复 **649–654 ms（5 轮）**；场景 10 绑定
+    `192.0.2.1` 返回 false 且回滚后旧路径仍可用。
+  - `ctest -R p2p`：**6/6 通过**（基线同为 6/6，无新增失败）。
+  - 判别力反证：把 `RebindLocalSocket` 短路成 `return true` 后同一套测试
+    **9 个断言失败**（本地端点、候选对 local、对端未切换、绑定失败必须 false）。
+- 后续状态：
+  - 剩余缺口：换端口迁移（需信令传播新候选 + ICE restart），见
+    `docs/modules/ice-switchover.md` §8 第 2 条；
+  - 已知行为：换网卡是「双向同时断」，A/B 各自的热切换会各切一次才收敛
+    （`SessionId` 不变），这是正确行为，已在 §9.4 写明，不是抖动；
+  - 未做：Windows 实机验收——本机无 MSVC `cl.exe` / CMake(Windows) / MinGW，
+    只有空的 `VS2022\` 目录，`cmake -B build-win` 无法起步。
