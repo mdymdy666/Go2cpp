@@ -1336,6 +1336,26 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_resilience_test COMMAND go2cpp_resilience_test)
     set_tests_properties(go2cpp_resilience_test PROPERTIES TIMEOUT 300)
 
+    # ---- 用户态网络模拟器（simulated_network）----
+    # tc netem 需要 CAP_NET_ADMIN；本机 uid=1000、CapEff=0 且 sudo 不可用，
+    # bento_netem 长期 SKIP。用 header-only 的进程内链路注入替代：
+    # 丢包/延迟/抖动/乱序/限速都不需要 root，同种子逐包可复现。
+    # 依赖 go2cpp_p2p（Endpoint / DatagramTransport），P2P 关闭时跳过。
+    # 注意：本文件在 Go2CppP2P.cmake 之前 include，此处无法用 TARGET 判断
+    # （目标尚未定义），只能看选项；链接语句可以前向引用后续定义的 target。
+    if (NOT DEFINED GO2CPP_WITH_P2P OR GO2CPP_WITH_P2P)
+        add_executable(go2cpp_simulated_network_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/net/test_simulated_network.cpp)
+        target_link_libraries(go2cpp_simulated_network_test PRIVATE go2cpp_p2p)
+        target_compile_options(go2cpp_simulated_network_test PRIVATE
+            -O2 -Wall -Wextra -Wpedantic -Werror)
+        add_test(NAME go2cpp_simulated_network_test
+                 COMMAND go2cpp_simulated_network_test)
+        set_tests_properties(go2cpp_simulated_network_test PROPERTIES TIMEOUT 300)
+    else()
+        message(STATUS "skip go2cpp_simulated_network_test (GO2CPP_WITH_P2P=OFF)")
+    endif()
+
 endif()
 
 # ---- 乱序直方图（P0-2）：纯计算模块，库与测试目标见该文件 ----
