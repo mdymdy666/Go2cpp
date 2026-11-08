@@ -47,6 +47,7 @@
 #include "go2cpp/bento/net/fec.hpp"
 #include "go2cpp/bento/net/protocol.hpp"
 #include "go2cpp/bento/net/relation.hpp"
+#include "go2cpp/net/fec_controller.hpp"
 #include "go2cpp/net/reorder_histogram.hpp"
 
 namespace go2cpp::bento {
@@ -352,6 +353,19 @@ class ReliableChannel final {
         /// 可选的前向纠错分组（默认关闭）。开启后每 k 个连续、非分片的
         /// STREAM 帧附带 m 个 kFec 校验帧，接收端用任意 k 个分片恢复丢失帧。
         FecConfig fec;
+        /// G4：按周期丢包率自适应调整 `fec.parity_shards`（默认 OFF）。
+        /// 开启后每个 `fec_window_ms` 用累计 acked/lost 差分算一次周期
+        /// 丢包率，喂 `FecController::OnLossSample`，再把推荐冗余换算成 m
+        /// 写入 `fec.parity_shards`（下一组生效）。`BENTO_ADAPTIVE_FEC=1`
+        /// 可一键开启；显式 `BENTO_ADAPTIVE_FEC=0` 关闭（便于同二进制 A/B）。
+        bool fec_adaptive = false;
+        /// 自适应控制器的参数（EWMA α / 冗余上下限 / 三道滞后闸门）。
+        go2cpp::net::FecControllerConfig fec_ctl;
+        /// 自适应采样窗口（毫秒）：必须固定，控制器按「采样数」计滞后。
+        std::uint32_t fec_window_ms = 1000;
+        /// 一个窗口内至少需要的包数（acked + lost）；不足则该周期不采样。
+        /// 20 包时最小可分辨丢包率是 5%，再少会被统计噪声带跑（文档 §1.2）。
+        std::uint64_t fec_min_packets = 20;
         /// 接收端保留的已交付载荷历史（FEC 解码需要组内已交付分片）。
         std::size_t fec_delivered_history = 64;
         /// 接收端同时跟踪的 FEC 组上限。
@@ -407,6 +421,16 @@ class ReliableChannel final {
 
     /// @brief 交付速率/丢包率快照（ABR 输入）。
     BandwidthStats bandwidth_stats() const noexcept;
+
+    /// @brief 当前生效的 FEC 校验分片数（自适应开启时会被周期改写）。
+    std::uint16_t fec_parity_shards() const noexcept {
+        return m_config.fec.parity_shards;
+    }
+    /// @brief 自适应 FEC 控制器（只读）：诊断采样数与变更次数。
+    /// @note 未开启自适应时 `samples()` 恒 0，`fec.parity_shards` 保持原值。
+    const go2cpp::net::FecController& fec_controller() const noexcept {
+        return m_fec_ctl;
+    }
 
     /// @brief 处理收到的 STREAM 帧（内部先应用捎带的 ACK）。
     void OnFrame(const FrameHeader& header, const std::uint8_t* payload, std::size_t bytes,
@@ -543,6 +567,10 @@ class ReliableChannel final {
     void FlushFecGroup();
     /// @brief 把待发校验帧交给 FrameSink。
     void SendFecOutbox(std::uint64_t now_ms);
+    /// @brief 自适应 FEC：窗口到期时用累计 acked/lost 差分算周期丢包率，
+    ///        推进控制器并把新 m 写回 `m_config.fec.parity_shards`。
+    ///        只在 `Config::fec_adaptive` 为真时工作（默认路径直接返回）。
+    void MaybeAdaptFec(std::uint64_t now_ms);
 
     // ---- FEC 接收侧（组跟踪与恢复） ----
     bool TryRecoverFec(std::uint32_t base_seq, std::uint64_t now_ms);
@@ -631,6 +659,14 @@ class ReliableChannel final {
     std::map<std::uint32_t, FecRecvGroup> m_fec_rx_groups;  ///< key = base_seq。
     std::map<std::uint32_t, std::vector<std::uint8_t>> m_fec_rx_payloads;
     std::map<std::uint32_t, std::vector<std::uint8_t>> m_fec_history;
+
+    // ---- 自适应 FEC（G4；默认 OFF） ----
+    /// 周期丢包率 → 冗余比例闭环（EWMA + 三道滞后闸门）。无锁，与
+    /// OnTimer 同一执行流串行访问。
+    go2cpp::net::FecController m_fec_ctl;
+    std::uint64_t m_fec_last_acked = 0;      ///< 上一样本点的累计确认包数。
+    std::uint64_t m_fec_last_lost = 0;       ///< 上一样本点的累计推断丢包数。
+    std::uint64_t m_fec_next_sample_ms = 0;  ///< 下个采样窗口的绝对毫秒。
 };
 
 /// @brief 不可靠通道（DATAGRAM）：乱序容忍窗口 + 严格单调交付。

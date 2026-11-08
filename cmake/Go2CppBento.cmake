@@ -90,6 +90,18 @@ if (GO2CPP_WITH_BENTO)
         target_sources(go2cpp_bento PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/net/reorder_histogram.cpp)
     endif()
+    # G4：自适应 FEC 冗余度控制器（P1-2）。可靠层的 MaybeAdaptFec 按周期
+    # 丢包率调 parity_shards。目标由 cmake/Go2CppFecController.cmake 定义
+    # （默认 ON，完整构建下先于本文件被 include）；standalone 只构建 Bento 时
+    # 该目标可能不存在，此时把源文件并入本目标（与 hash / reorder_histogram
+    # 的降级同款），保证 BENTO_ADAPTIVE_FEC 不拖到链接期才失败。
+    # GO2CPP_WITH_FEC_CONTROLLER=OFF 时同样走兜底分支。
+    if (TARGET go2cpp_fec_controller)
+        target_link_libraries(go2cpp_bento PUBLIC go2cpp_fec_controller)
+    else()
+        target_sources(go2cpp_bento PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/net/fec_controller.cpp)
+    endif()
     set_target_properties(go2cpp_bento PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(go2cpp::bento ALIAS go2cpp_bento)
 
@@ -428,6 +440,9 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_rtt_pto.cpp)
         add_executable(bento_test_fast_retransmit
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_fast_retransmit.cpp)
+        # G1 反馈通道 C1：kAck 到达时间表的编解码（纯本地，无网络依赖）。
+        add_executable(bento_test_protocol_ack_time
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_protocol_ack_time.cpp)
         add_executable(bento_test_stream_fragment
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_stream_fragment.cpp)
         add_executable(bento_test_crypto
@@ -454,6 +469,9 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_fec.cpp)
         add_executable(bento_test_fec_codec
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_fec_codec.cpp)
+        # G4：自适应 FEC 接线（FecController → ReliableChannel 窗口采样）。
+        add_executable(bento_test_fec_adaptive
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_fec_adaptive.cpp)
         add_executable(bento_test_pmtud
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_pmtud.cpp)
         add_executable(bento_test_zero_rtt
@@ -671,6 +689,7 @@ if (GO2CPP_WITH_BENTO)
                 bento_test_conn_migration
                 bento_test_fec
                 bento_test_fec_codec
+                bento_test_fec_adaptive
                 bento_test_pmtud
                 bento_test_zero_rtt
                 bento_test_peer_hub
@@ -687,7 +706,8 @@ if (GO2CPP_WITH_BENTO)
                 bento_test_session_table
                 bento_netem_probe
                 bento_test_udp_batch
-                bento_bench_weaknet)
+                bento_bench_weaknet
+                bento_test_protocol_ack_time)
             target_include_directories(${bento_test_target} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(${bento_test_target} PRIVATE go2cpp_bento)
@@ -713,6 +733,7 @@ if (GO2CPP_WITH_BENTO)
         add_test(NAME bento_conn_migration COMMAND bento_test_conn_migration)
         add_test(NAME bento_fec COMMAND bento_test_fec)
         add_test(NAME bento_fec_codec COMMAND bento_test_fec_codec)
+        add_test(NAME bento_fec_adaptive COMMAND bento_test_fec_adaptive)
         add_test(NAME bento_pmtud COMMAND bento_test_pmtud)
         add_test(NAME bento_zero_rtt COMMAND bento_test_zero_rtt)
         add_test(NAME bento_peer_hub COMMAND bento_test_peer_hub)
@@ -760,6 +781,7 @@ if (GO2CPP_WITH_BENTO)
         add_test(NAME bento_udp_transport COMMAND bento_test_udp_transport)
         add_test(NAME bento_udp_batch COMMAND bento_test_udp_batch)
         add_test(NAME bento_bench_weaknet COMMAND bento_bench_weaknet)
+        add_test(NAME bento_protocol_ack_time COMMAND bento_test_protocol_ack_time)
         add_test(NAME bento_x25519 COMMAND bento_test_x25519)
         add_test(NAME bento_x25519_handshake COMMAND bento_test_x25519_handshake)
         # 用户态弱网代理：无 CAP_NET_ADMIN 时替代 tc netem 的可重复版本。
@@ -779,7 +801,8 @@ if (GO2CPP_WITH_BENTO)
             bento_rtt_pto bento_fast_retransmit bento_stream_fragment
             bento_crypto bento_secure_link bento_secure_injection bento_congestion
             bento_flow_control bento_bandwidth bento_stats_json bento_ipv6
-            bento_concurrent_send bento_conn_migration bento_fec bento_pmtud
+            bento_concurrent_send bento_conn_migration bento_fec bento_fec_adaptive
+            bento_pmtud
             bento_zero_rtt bento_peer_hub bento_tcp_proxy
             bento_session_control bento_peer_hub_secure bento_default_encryption
             bento_log_hook

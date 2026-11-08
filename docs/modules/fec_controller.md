@@ -96,13 +96,63 @@ const std::uint16_t m = fec_ctl.RecommendedParityShards(k, /*max_m=*/16);
 > 模块**不**链接 `bento`、不改 `FecConfig`、不碰编码器；接线只需把 `m` 写进
 > 通道配置的 `fec.parity_shards`。
 >
-> ⚠️ **当前 `bento::Channel` 的 `config()` 是只读的**（`channel.hpp:115`），
-> 运行期改 `parity_shards` 需要 Channel 侧提供一个 setter —— 这属于后续接线
-> 工作（本次只交付纯计算模块，不改现有 FEC 实现）。在 setter 落地前，本模块
-> 仍可用于：连接建立前按历史丢包率算初始冗余、或给已支持动态配置的接入方使用。
+> ✅ **bento 接线已落地（G4，2026-11-08，默认 OFF）**：`ReliableChannel` 在
+> `OnTimer` 里按窗口采样，并把 `m` 写回 `m_config.fec.parity_shards`（下一组
+> FEC 生效）。开关、默认值与 A/B 数据见 §1.5；默认关闭时行为与接线前逐字节
+> 一致。模块本身仍不依赖 bento：也可以在连接建立前用它算初始冗余。
 >
 > 若使用 XOR（`FecKind::kXor`，m 必须为 1），传 `max_m=1`：冗余 >0 时得到 1，
 > 冗余不足半个包时得到 0（表示「该组不值得加校验」）。
+
+---
+
+### 1.5 与 bento 接线（G4，默认 OFF）
+
+| 环节 | 落点 | 说明 |
+|---|---|---|
+| 开关 | `ReliableChannel::Config::fec_adaptive`（默认 `false`） | 程序化开启；环境变量可覆盖 |
+| 环境变量 | ctor 读 `BENTO_ADAPTIVE_FEC` | 与 `BENTO_REORDER_FILTER` 同款：非空且非 `"0"` → 开启；显式 `"0"` → 关闭（覆盖程序化配置，便于同一个二进制做 A/B） |
+| 参数 | `Config::fec_ctl`（`FecControllerConfig`）、`fec_window_ms = 1000`、`fec_min_packets = 20` | 窗口必须固定：控制器的滞后参数以「采样数」计 |
+| 采样 | `BandwidthEstimator` 的累计 `acked_packets` / `lost_packets` 窗口差分 | `expected = acked + lost`、`loss = lost / expected`；`expected < fec_min_packets` 时跳过该周期（不喂噪声） |
+| 驱动 | `ReliableChannel::OnTimer` → `MaybeAdaptFec`（在 `PruneFecGroups` 之前） | **不在 `OnAck`**：单 ACK 噪声大；1Hz 窗口用累计差分已经足够 |
+| 生效 | 写 `m_config.fec.parity_shards` | `FlushFecGroup` 只在组完成时读 `k/m`；在途组按各自组头解码 |
+| 兜底 | 变更 `m` 时作废未满组 | `m = 0` 时 `AppendFecSource` 直接早退，不作废会让半满组永久滞留 |
+
+**XOR 约束**：`FecKind::kXor` 下必须传 `max_m = 1`（`fec_controller.cpp` 只允许
+`m = 1`，`fec.cpp` 的编码器构造也会校验），否则会写出 `m > 1` 的 XOR 配置让
+下一组编码失败。k=8 + XOR 只有 `m ∈ {0,1}` 两档（等价于 FEC 开/关）；要连续
+冗余必须换 `kReedSolomon`（m 1..16，传 `max_m = 16`）。
+
+**零副作用**：默认 `fec_adaptive = false` 时 `MaybeAdaptFec` 首行直接返回——
+不取快照、不构造控制器、不写 `parity_shards`。默认 OFF 实测的 FEC 计数器与
+接线前基线逐字节一致（§5.5）。
+
+**A/B 实测**（2026-11-08，HEAD `05a31ac` + G4 工作区改动，`.build-fec-adapt`；
+固定 `BENTO_REORDER_FILTER=0`，`--skip-bulk --weak-frames=10000`；各 3 轮取中位，
+轮间极差见注）。bench 为让 1Hz 默认窗口在 1 万帧（几百 ms）内生效，把场景的
+`fec_window_ms` 临时设为 100ms；生产默认仍是 1000ms。
+
+| 场景 | 指标 | 自适应 OFF（固定 k=8/m=1） | 自适应 ON | 变化 |
+|---|---|---|---|---|
+| `clean-fec`（0% 丢包） | FEC 字节 / 帧 | 435,000 / 1,250 | 246,384 / 708 | **−43.4%** |
+| | p99 | 3 ms | 3 ms | 0 |
+| `loss10-fec`（10% 丢包） | FEC 字节 / 帧 | 435,000 / 1,250 | 407,856 / 1,172 | −6.2% |
+| | retx | 1,740 | 1,513 | −13.0% |
+| | p99 | 393 ms | 317 ms | −19.3% |
+| `loss20-fec`（20% 丢包） | FEC 字节 / 帧 | 435,000 / 1,250 | 435,000 / 1,250 | 0（XOR 上限） |
+| | retx | 2,654 | 2,315 | −12.8% |
+| | p99 | 865 ms | 779 ms | −9.9% |
+
+注：
+
+- 媒体字节 = 10000 × 300 B = 3.0 MB；OFF 的 FEC 开销 435,000/3,000,000 ≈ **14.5%**
+  （m/k=12.5% + 每校验帧 16B 帧头与 FEC 子头），ON 在 0% 丢包时降到 ≈ **8.2%**。
+- ON 的 FEC 字节轮间极差：`clean-fec` 221,328~266,220、`loss10-fec`
+  361,224~426,300、`loss20-fec` 414,816~435,000；OFF 恒定 435,000 / 1,250。
+- 无 FEC 场景（`loss1` 等）的 retx 在 **92~2005** 之间波动，说明链路指标噪声大；
+  `retx`/`p99` 的差异只作方向参考，**FEC 字节是确定性的**，是 A/B 的主证据。
+- 20% 丢包时 XOR 的 `m` 回到 1，自适应与固定配置等价——这正是 §1.5 的档位
+  分辨率限制，连续冗余收益要靠 `kReedSolomon`。
 
 ---
 
@@ -302,6 +352,30 @@ g++ -std=c++17 -U__linux__ -Iinclude -Wall -Wextra -Wpedantic -Werror \
 
 ---
 
+### 5.5 bento 接线验证（G4）
+
+```bash
+cmake -S . -B .build-fec-adapt -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BUILD_TESTS=ON
+cmake --build .build-fec-adapt -j8
+ctest --test-dir .build-fec-adapt -R bento -j4 --output-on-failure
+```
+
+- `bento_test_fec_adaptive`：**85 checks / 0 failures**（假时钟）。覆盖
+  0% / 5% / 20% 三档收敛、升快降慢（升档第 1 个采样生效，降档前 2 个采样不动）、
+  1%↔10% 抖动 200 采样只变 3 次、XOR `m ∈ {0,1}`、`OnTimer` 窗口采样写回 m、
+  默认 OFF 零采样、`min_packets` 闸门。
+- 全量 `-R bento`：64 项注册，`-j1` 串行 **63 通过 + 1 skip + 0 失败**
+  （`bento_netem` 无 `CAP_NET_ADMIN`，总耗时 110s）。`-j4` 且并行任务同时
+  编译/测试时，`bento_link_server` / `bento_http_server` / `bento_ws_server` /
+  `bento_bench_weaknet` 会轮换出现超时或发送失败（单独或串行重跑均通过），
+  与本改动无关。
+- 默认 OFF 一致性：旧场景 `fec_groups_encoded` 0/1250 → 0/1250、
+  `fec_bytes_sent` 0/435,000 → 0/435,000（与基线 `05a31ac` 完全一致）；
+  `link.cpp` 的 `StatsJson` 零改动（字段集合与序列化代码不变）。
+
+---
+
 ## 6. 不适用范围
 
 | 场景 | 原因 | 应该用什么 |
@@ -324,7 +398,11 @@ g++ -std=c++17 -U__linux__ -Iinclude -Wall -Wextra -Wpedantic -Werror \
 | `include/go2cpp/net/fec_controller.hpp` | 配置结构 + `FecController` 类 |
 | `src/net/fec_controller.cpp` | EWMA + 分段线性映射 + 三道闸门 |
 | `tests/net/test_fec_controller.cpp` | 10 组测试：3 个丢包档位 / 抖动 / 闸门 / 闭环 / 边界 / 画像 / 100 万压力 / 带宽对照 |
+| `include/go2cpp/bento/net/channel.hpp` | **接线**：`Config::fec_adaptive` / `fec_ctl` / `fec_window_ms` / `fec_min_packets`、`m_fec_ctl`、`MaybeAdaptFec` 声明 |
+| `src/bento/net/channel.cpp` | **接线**：ctor 读 `BENTO_ADAPTIVE_FEC`；`OnTimer` 调 `MaybeAdaptFec`；窗口采样与 m 写回 |
+| `tests/bento/test_fec_adaptive.cpp` | bento 接线单测（假时钟，85 checks）：三档 / 闸门 / XOR 上界 / 窗口采样 / 默认 OFF |
 | `cmake/Go2CppFecController.cmake` | `go2cpp_fec_controller` 静态库 + `go2cpp_fec_controller_test` |
+| `cmake/Go2CppBento.cmake` | bento 链接 fec_controller（`if(TARGET)` 兜底）；注册 `bento_test_fec_adaptive` |
 | `cmake/Go2CppTests.cmake`（末尾一行 include） | 注册 |
 
 ```bash

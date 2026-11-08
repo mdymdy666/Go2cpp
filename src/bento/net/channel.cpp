@@ -306,6 +306,23 @@ ReliableChannel::ReliableChannel(std::uint8_t channel_id, Relation* relation, De
         std::strcmp(filter_text, "0") != 0) {
         m_config.reorder_filter = true;
     }
+    // G4 开关：默认 OFF。`BENTO_ADAPTIVE_FEC=1` 开启（与上面同款的测试/
+    // 排障开关）；显式 "0" 关闭程序化配置，方便同一个二进制做 A/B。
+    if (const char* adaptive_text = std::getenv("BENTO_ADAPTIVE_FEC");
+        adaptive_text != nullptr && *adaptive_text != '\0') {
+        m_config.fec_adaptive = std::strcmp(adaptive_text, "0") != 0;
+    }
+    if (m_config.fec_adaptive) {
+        // 不放进 init-list：逐个采样窗口的滞后参数由 Config 快照决定。
+        if (m_config.fec_window_ms == 0) {
+            m_config.fec_window_ms = 1;
+        }
+        if (m_config.fec_min_packets == 0) {
+            m_config.fec_min_packets = 1;
+        }
+        m_fec_ctl = go2cpp::net::FecController(m_config.fec_ctl);
+        m_fec_next_sample_ms = Now() + m_config.fec_window_ms;
+    }
     if (m_config.fast_retransmit_threshold == 0) {
         m_config.fast_retransmit_threshold = 1;
     }
@@ -1034,6 +1051,7 @@ void ReliableChannel::OnTimer(std::uint64_t now_ms) {
         m_cc.OnTimeout(loss_context);
         m_bandwidth.OnLoss(now_ms, retransmitted);
     }
+    MaybeAdaptFec(now_ms);
     PruneFecGroups(now_ms);
     SendFecOutbox(now_ms);
     const std::size_t dropped = m_reassembler.OnTimer(now_ms);
@@ -2076,6 +2094,56 @@ void ReliableChannel::FlushFecGroup() {
         m_fec_outbox.resize(outbox_before);
     }
     m_fec_send_group = FecSendGroup();
+}
+
+void ReliableChannel::MaybeAdaptFec(std::uint64_t now_ms) {
+    // step1: 默认路径（未开启或窗口未到）直接返回：不取快照、不改配置。
+    if (!m_config.fec_adaptive || now_ms < m_fec_next_sample_ms) {
+        return;
+    }
+    m_fec_next_sample_ms = now_ms + m_config.fec_window_ms;
+
+    // step2: 用累计 acked/lost 的差分算本窗口的期望到达数。取累计值而
+    //        不是快照里的窗口值，避免两个窗口边界不一致导致重复/漏计。
+    const BandwidthStats snapshot = m_bandwidth.Snapshot(now_ms);
+    const std::uint64_t acked_delta =
+        snapshot.acked_packets >= m_fec_last_acked
+            ? snapshot.acked_packets - m_fec_last_acked
+            : 0;
+    const std::uint64_t lost_delta = snapshot.lost_packets >= m_fec_last_lost
+                                         ? snapshot.lost_packets - m_fec_last_lost
+                                         : 0;
+    m_fec_last_acked = snapshot.acked_packets;
+    m_fec_last_lost = snapshot.lost_packets;
+
+    // step3: 包数不足的窗口不喂控制器：20 包以下最小可分辨丢包率是 5%，
+    //        统计噪声会直接变成冗余抖动（模块文档 §1.2）。
+    const std::uint64_t expected = acked_delta + lost_delta;
+    if (expected < m_config.fec_min_packets) {
+        return;
+    }
+
+    // step4: 原始周期丢包率（丢包数 / 期望到达数）推进闭环。
+    const double loss =
+        static_cast<double>(lost_delta) / static_cast<double>(expected);
+    m_fec_ctl.OnLossSample(loss);
+
+    // step5: 换算校验分片数。XOR 编码器只允许 m=1（fec.cpp 构造时校验），
+    //        必须传 max_parity=1，否则会写出越界配置让下一组编码失败。
+    const std::uint16_t max_parity =
+        m_config.fec.kind == FecKind::kXor ? 1 : 16;
+    const std::uint16_t parity =
+        m_fec_ctl.RecommendedParityShards(m_config.fec.data_shards, max_parity);
+    if (parity == m_config.fec.parity_shards) {
+        return;
+    }
+    m_config.fec.parity_shards = parity;
+    // 已积累的未满组按旧配置继续没有意义（m=0 时 AppendFecSource 会直接
+    // 早退，组会永久滞留），这里作废它，下一帧重新开组。
+    if (m_fec_send_group.filled > 0) {
+        ++m_stats.fec_groups_skipped;
+        m_fec_send_group = FecSendGroup();
+    }
 }
 
 void ReliableChannel::SendFecOutbox(std::uint64_t now_ms) {

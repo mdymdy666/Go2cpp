@@ -109,6 +109,8 @@ struct Scenario {
     int loss_percent;
     int delay_ms;
     bool fec;
+    /// G4：是否请求自适应冗余（仍受 BENTO_ADAPTIVE_FEC 开关控制）。
+    bool fec_adaptive;
 };
 
 struct ScenarioResult {
@@ -120,6 +122,8 @@ struct ScenarioResult {
     std::uint64_t pto_retransmits = 0;
     std::uint64_t fec_recovered = 0;
     std::uint64_t fec_groups = 0;
+    std::uint64_t fec_bytes_sent = 0;   ///< FEC 校验帧线上字节（开销）。
+    std::uint64_t fec_frames_sent = 0;  ///< FEC 校验帧数。
     std::uint64_t p50_ms = 0;
     std::uint64_t p99_ms = 0;
     std::uint32_t cwnd = 0;
@@ -147,6 +151,13 @@ bool RunScenario(const Scenario& scenario, std::uint32_t frames, ScenarioResult*
     server_config.peer_timeout_ms = 10000;
     server_config.reliable.congestion.algorithm = CongestionAlgorithm::kBbr;
     server_config.reliable.fec.enabled = scenario.fec;
+    server_config.reliable.fec_adaptive = scenario.fec_adaptive;
+    if (scenario.fec_adaptive) {
+        // bench 专用：1 万帧在几百 ms 内发完，默认 1s 窗口来不及生效。
+        // 生产默认仍是 1000ms（见 Config::fec_window_ms）。
+        server_config.reliable.fec_window_ms = 100;
+        server_config.reliable.fec_min_packets = 20;
+    }
     if (scenario.fec) {
         server_config.reliable.fec.kind = FecKind::kXor;
         server_config.reliable.fec.data_shards = 8;
@@ -170,6 +181,11 @@ bool RunScenario(const Scenario& scenario, std::uint32_t frames, ScenarioResult*
     client_config.random_seed = 0xBEEF0001U;
     client_config.reliable.congestion.algorithm = CongestionAlgorithm::kBbr;
     client_config.reliable.fec = server_config.reliable.fec;
+    client_config.reliable.fec_adaptive = scenario.fec_adaptive;
+    if (scenario.fec_adaptive) {
+        client_config.reliable.fec_window_ms = 100;
+        client_config.reliable.fec_min_packets = 20;
+    }
 
     std::unique_ptr<bento_test::UdpProxy> proxy;
     if (scenario.loss_percent > 0 || scenario.delay_ms > 0) {
@@ -247,6 +263,8 @@ bool RunScenario(const Scenario& scenario, std::uint32_t frames, ScenarioResult*
     result->pto_retransmits = sender.pto_retransmits;
     result->fec_recovered = receiver.fec_frames_recovered;
     result->fec_groups = sender.fec_groups_encoded;
+    result->fec_bytes_sent = sender.fec_bytes_sent;
+    result->fec_frames_sent = sender.fec_frames_sent;
     result->cwnd = client.congestion_stats(0).cwnd_packets;
     result->pacing_bps = client.congestion_stats(0).pacing_rate_bps;
     std::sort(latency_ms.begin(), latency_ms.end());
@@ -259,15 +277,19 @@ bool RunScenario(const Scenario& scenario, std::uint32_t frames, ScenarioResult*
     server.Close();
     const std::uint64_t elapsed = std::max<std::uint64_t>(NowMs() - start, 1);
     std::printf(
-        "[WEAK] %-14s loss=%2d%% delay=%3dms fec=%d delivered=%zu/%u retx=%llu "
-        "(fast=%llu pto=%llu) fec_rec=%llu groups=%llu cwnd=%u pacing=%lluB/s "
+        "[WEAK] %-14s loss=%2d%% delay=%3dms fec=%d adapt=%d delivered=%zu/%u "
+        "retx=%llu (fast=%llu pto=%llu) fec_rec=%llu groups=%llu "
+        "fec_bytes=%llu fec_frames=%llu cwnd=%u pacing=%lluB/s "
         "p50=%llums p99=%llums elapsed=%llums\n",
-        scenario.name, scenario.loss_percent, scenario.delay_ms, static_cast<int>(scenario.fec),
+        scenario.name, scenario.loss_percent, scenario.delay_ms,
+        static_cast<int>(scenario.fec), static_cast<int>(scenario.fec_adaptive),
         result->delivered, frames, static_cast<unsigned long long>(result->retransmits),
         static_cast<unsigned long long>(result->fast_retransmits),
         static_cast<unsigned long long>(result->pto_retransmits),
         static_cast<unsigned long long>(result->fec_recovered),
-        static_cast<unsigned long long>(result->fec_groups), result->cwnd,
+        static_cast<unsigned long long>(result->fec_groups),
+        static_cast<unsigned long long>(result->fec_bytes_sent),
+        static_cast<unsigned long long>(result->fec_frames_sent), result->cwnd,
         static_cast<unsigned long long>(result->pacing_bps),
         static_cast<unsigned long long>(result->p50_ms),
         static_cast<unsigned long long>(result->p99_ms),
@@ -277,9 +299,14 @@ bool RunScenario(const Scenario& scenario, std::uint32_t frames, ScenarioResult*
 
 void RunWeakMatrix(std::uint32_t frames_per_scenario) {
     const Scenario scenarios[] = {
-        {"clean", 0, 0, false},        {"loss1", 1, 0, false},
-        {"loss5", 5, 0, false},        {"loss10", 10, 0, false},
-        {"loss5-delay20", 5, 20, false}, {"loss5-fec", 5, 0, true},
+        {"clean", 0, 0, false, false},        {"loss1", 1, 0, false, false},
+        {"loss5", 5, 0, false, false},        {"loss10", 10, 0, false, false},
+        {"loss5-delay20", 5, 20, false, false}, {"loss5-fec", 5, 0, true, false},
+        // G4：自适应 FEC 三档。BENTO_ADAPTIVE_FEC=0 时退化为固定 k=8/m=1
+        // 的对照组（12.5% 开销），=1 时按丢包率升/降 m（XOR 只有 0/1）。
+        {"clean-fec", 0, 0, true, true},
+        {"loss10-fec", 10, 0, true, true},
+        {"loss20-fec", 20, 0, true, true},
     };
     std::uint32_t total_frames = 0;
     std::uint32_t total_delivered = 0;
@@ -295,7 +322,13 @@ void RunWeakMatrix(std::uint32_t frames_per_scenario) {
         if (scenario.loss_percent > 0) {
             BENTO_CHECK(result.retransmits >= 1U);
         }
-        if (scenario.fec) {
+        const char* adaptive_env = std::getenv("BENTO_ADAPTIVE_FEC");
+        const bool adaptive_on = adaptive_env != nullptr && *adaptive_env != '\0' &&
+                                 std::strcmp(adaptive_env, "0") != 0;
+        // 固定 FEC（adaptive 场景在 env 关闭时也是固定 m=1）必须真的编出
+        // 校验组并恢复出帧；自适应开启时 m 可能为 0（好网零冗余），不断言。
+        if (scenario.fec && scenario.loss_percent > 0 &&
+            (!scenario.fec_adaptive || !adaptive_on)) {
             BENTO_CHECK(result.fec_groups >= 1U);
             BENTO_CHECK(result.fec_recovered >= 1U);
         }
