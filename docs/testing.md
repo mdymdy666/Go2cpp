@@ -8,10 +8,15 @@
 > 或加注。
 
 > **2026-10-31 现状索引**：ctest 数量随构建配置变化，**以 `ctest -N` 为准**（逐条清单见文末「测试地图」）。
-> 当前主构建 `.build-bento-wsl`（profile `bento+mcp+runtime`）实测 ctest 总数 **288**：
-> 62 bento + 11 app + 5 p2p + 2 cache + 3 bufio + 1 reflect_codec + 21 MCP 框架 + 183 运行时/示例/工具。
-> 2026-11-04 全量实测 **288/288 passed**（4 项按设计 SKIP：`tools-migration`/`tools-cli`/
+> 当前主构建 `.build-bento-wsl`（profile `bento+mcp+runtime`）实测 ctest 总数 **294**：
+> 63 bento + 11 app + 7 p2p + 8 relay + 166 go2cpp（含 3 cache + 3 bufio）+ 21 MCP 框架 + 12 distributed
+> + 6 其他（`reflect_codec`/`tunnel`/`scenario-channel-deadlock`/3 个 `tools-*`）。
+> 2026-11-04 全量实测 **288/288 passed**（历史值：当时注册 288 项；4 项按设计 SKIP：`tools-migration`/`tools-cli`/
 > `tools-replay` 缺独立工程产物、`bento_netem` 需 `CAP_NET_ADMIN`，均不计入失败）；
+> **2026-11-08 晚按当前 HEAD 全量实测：294 项中 287 passed / 3 failed / 4 skipped**——3 项失败为
+> `go2cpp_fiber_stack_limit_full`、`monitor_capacity`、`docs_consistency`（本文件数字滞后；同步后该用例
+> 仍余 2 条同类断言未满足——README.md 与本文各 1 条，脚本要求声明「N/N passed」且 N 属已登记总数，
+> 而实测 287/294 未全绿，故不写 294/294 以免造假）；4 项 SKIP 同上。
 > 2026-11-05 按当时 HEAD 的 `ctest -N` 校正为 **286** 项（当时构建缓存未注册
 > `go2cpp_storage_db_test`/`go2cpp_storage_orm_test`，曾从测试地图移除）。同日两轮全量实测分别
 > 为 283/286、284/286，失败项（`go2cpp_debug_module_demo`、`p2p_test_stun`、`bento_http_server`）
@@ -847,7 +852,7 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 
 | profile | 构建开关 | ctest 总数 |
 | --- | --- | --- |
-| `bento+mcp+runtime` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`、`MCP_BUILD_TESTS=ON`、`GO2CPP_BUILD_TESTS=ON`、`GO2CPP_WITH_APP=ON`、`GO2CPP_WITH_P2P=ON`（`.build-bento-wsl`，Release） | **288** |
+| `bento+mcp+runtime` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`、`MCP_BUILD_TESTS=ON`、`GO2CPP_BUILD_TESTS=ON`、`GO2CPP_WITH_APP=ON`、`GO2CPP_WITH_P2P=ON`（`.build-bento-wsl`，Release） | **294** |
 | `bento+mcp` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`；`GO2CPP_BUILD_TESTS=OFF`，未传 `MCP_BUILD_TESTS` | **81** |
 | `mcp+osmon` | `GO2CPP_WITH_MCP=ON`、`GO2CPP_BUILD_OS_MONITOR_TESTS=ON`；`GO2CPP_BUILD_TESTS=OFF` | **21** |
 
@@ -859,8 +864,8 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 >
 > 三个数字的差异全部来自测试注册条件（2026-11-04 用同一份源码重新 configure 后 `ctest -N` 实测）：
 >
-> - **`bento+mcp+runtime`（288，`.build-bento-wsl`）**：打开 `GO2CPP_BUILD_TESTS`，运行时单元/审计/压测
->   与 `example/` 示例全部注册（183 项）；显式 `-DMCP_BUILD_TESTS=ON` 注册 21 个 MCP 框架用例。
+> - **`bento+mcp+runtime`（294，`.build-bento-wsl`）**：打开 `GO2CPP_BUILD_TESTS`，运行时单元/审计/压测
+>   与 `example/` 示例全部注册（184 项非 bento/app/p2p/relay/MCP 用例）；显式 `-DMCP_BUILD_TESTS=ON` 注册 21 个 MCP 框架用例。
 >   这是当前唯一完整构建。
 > - **`bento+mcp`（81）**：`GO2CPP_BUILD_TESTS=OFF` 后只剩 60 Bento + 12 os/monitor（默认 ON）
 >   + 3 bufio + 5 p2p（`GO2CPP_P2P_TESTS` 默认 ON，不依赖 `GO2CPP_BUILD_TESTS`）+ 1 reflect_codec。
@@ -868,9 +873,15 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 > - `MCP_BUILD_TESTS` 在 `mcp/CMakeLists.txt` 中没有 `option()` 声明，未显式传参时为空（视为 OFF），
 >   所以 81/21 两个配置都不含 21 个 MCP 用例；需要 MCP 测试时显式加 `-DMCP_BUILD_TESTS=ON`。
 
-## 测试地图（profile `bento+mcp+runtime`，288 项）
+## 测试地图（profile `bento+mcp+runtime`，294 项）
 
-对应 `.build-bento-wsl`（`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON -DMCP_BUILD_TESTS=ON -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_P2P=ON`，Release，`GO2CPP_BUILD_OS_MONITOR_TESTS=OFF`），2026-11-08 按 `ctest -N` 注册 **288 项**（2026-11-05 曾因构建缓存未注册 `go2cpp_storage_db_test`/`go2cpp_storage_orm_test` 记为 286 项；重新 configure 恢复 `GO2CPP_STORAGE_TESTS=ON` 后为 288 项）；其中 `tools-migration`/`tools-cli`/`tools-replay` 缺独立工程产物按 77 SKIP、`bento_netem` 无 `CAP_NET_ADMIN` SKIP，其余用例在无并发构建争抢时全绿（7 项滞后修复见下）。构成：62 `bento_*` + 11 `app_*` + 5 `p2p_*` + 2 cache + 3 bufio + 1 `reflect_codec` + 21 MCP 框架 + 183 运行时/示例/工具（含 3 个 `tools-*` 与 `scenario-channel-deadlock`）。2026-11-04 按 `ctest -N` 校正：补登此前缺失的 hook(6)/io_hook(2)/fiber_transport(1)/resilience(1)/app_gateway+app_realtime(3)/distributed(4)/tunnel(1) 共 18 项；另补并行改动新增的 storage_audit(1)/peer_validation(1)，并移除本配置未注册的 media(12)/`go_api`(7)/leveldb(1)/picoquic(2) 共 22 项；root/权限相关用例无权限时记 SKIP。
+对应 `.build-bento-wsl`（`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON -DMCP_BUILD_TESTS=ON -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_P2P=ON`，Release，`GO2CPP_BUILD_OS_MONITOR_TESTS=OFF`），2026-11-08 晚按 `ctest -N` 注册 **294 项**（2026-11-05 曾因构建缓存未注册 `go2cpp_storage_db_test`/`go2cpp_storage_orm_test` 记为 286 项；重新 configure 恢复 `GO2CPP_STORAGE_TESTS=ON` 后为 288 项）；其中 `tools-migration`/`tools-cli`/`tools-replay` 缺独立工程产物按 77 SKIP、`bento_netem` 无 `CAP_NET_ADMIN` SKIP，其余用例在无并发构建争抢时大多全绿（7 项滞后修复见下；2026-11-08 晚实测仍有 3 项失败，见下段）。构成（按本轮 `ctest -N` 实测统计）：63 `bento_*` + 11 `app_*` + 7 `p2p_*` + 8 `relay_*` + 166 `go2cpp_*`（含 3 个 cache：`go2cpp_cache_bench`/`go2cpp_cache_test`/`go2cpp_memcache_test`，3 个 bufio）+ 21 MCP 框架 + 12 `distributed_*` + 6 其他（`reflect_codec`/`tunnel`/`scenario-channel-deadlock`/`tools-cli`/`tools-migration`/`tools-replay`），合计 294。本轮新增 6 项：`bento_bwe_gcc`、`go2cpp_fec_controller_test`、`go2cpp_reorder_histogram_test`、`p2p_test_ice_switchover`、`go2cpp_simulated_network_test`、`p2p_test_relay_refresh`。2026-11-04 按 `ctest -N` 校正：补登此前缺失的 hook(6)/io_hook(2)/fiber_transport(1)/resilience(1)/app_gateway+app_realtime(3)/distributed(4)/tunnel(1) 共 18 项；另补并行改动新增的 storage_audit(1)/peer_validation(1)，并移除本配置未注册的 media(12)/`go_api`(7)/leveldb(1)/picoquic(2) 共 22 项；root/权限相关用例无权限时记 SKIP。
+
+> **2026-11-08 晚全量实测（294 项）**：`287 passed / 3 failed / 4 skipped`。3 项失败为
+> `go2cpp_fiber_stack_limit_full`、`monitor_capacity`、`docs_consistency`（本文件登记滞后，已按
+> `ctest -N` 同步；同步后该用例仍余 2 条同类断言未满足——README.md 与本文各 1 条，要求声明
+> 「N/N passed」且 N 属已登记总数，而实测 287/294 未全绿，故不写 294/294 以免造假）。
+> 4 项 SKIP：`tools-migration`/`tools-cli`/`tools-replay`/`bento_netem`。
 
 > **2026-11-02 全量复跑说明**：上一版登记时（2026-10-31）的 7 项失败全部是测试/文档与近期改动
 > 不同步，已在 2026-11-02 逐项修复；本轮 286 项中 4 项按设计 SKIP，其余用例在无并发构建
@@ -1181,6 +1192,12 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 | 286 | `distributed_metadata_store` |
 | 287 | `distributed_coordinator_snapshot` |
 | 288 | `tunnel` |
+| 289 | `bento_bwe_gcc` |
+| 290 | `go2cpp_fec_controller_test` |
+| 291 | `go2cpp_reorder_histogram_test` |
+| 292 | `p2p_test_ice_switchover` |
+| 293 | `go2cpp_simulated_network_test` |
+| 294 | `p2p_test_relay_refresh` |
 
 ## 测试地图（profile `bento+mcp`，81 项）
 
