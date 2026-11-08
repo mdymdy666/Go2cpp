@@ -24,6 +24,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(_WIN32)
+// _open/_close/_O_NOINHERIT：Windows 上等价于 POSIX 的 open/close/O_CLOEXEC。
+#include <io.h>
+#endif
 
 namespace go2cpp::http {
 
@@ -756,7 +760,20 @@ std::string query_escape(std::string_view value) { static const char* hex = "012
 bool query_unescape(std::string_view value, std::string& output) { output.clear(); for (std::size_t i = 0; i < value.size(); ++i) { if (value[i] == '+') output += ' '; else if (value[i] == '%') { if (i + 2 >= value.size()) return false; auto hex = [](char c) -> int { if (c >= '0' && c <= '9') return c - '0'; if (c >= 'a' && c <= 'f') return c - 'a' + 10; if (c >= 'A' && c <= 'F') return c - 'A' + 10; return -1; }; const int a = hex(value[i + 1]), b = hex(value[i + 2]); if (a < 0 || b < 0) return false; output += static_cast<char>((a << 4) | b); i += 2; } else output += value[i]; } return true; }
 std::string canonical_header_key(std::string_view value) { std::string result(value); bool upper = true; for (char& c : result) { if (c == '-') upper = true; else if (upper) { c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); upper = false; } else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); } return result; }
 bool parse_http_version(std::string_view value, int& major, int& minor) { if (value.rfind("HTTP/", 0) != 0) return false; const auto dot = value.find('.', 5); if (dot == std::string_view::npos) return false; try { major = std::stoi(std::string(value.substr(5, dot - 5))); minor = std::stoi(std::string(value.substr(dot + 1))); } catch (...) { return false; } return major >= 0 && minor >= 0; }
-bool parse_http_time(std::string_view value, std::chrono::system_clock::time_point& output) { std::tm tm{}; std::istringstream stream{std::string(value)}; stream >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT"); if (stream.fail()) return false; const std::time_t time = timegm(&tm); if (time < 0) return false; output = std::chrono::system_clock::from_time_t(time); return true; }
+/// @brief 把按 UTC 解释的 `std::tm` 转成 `time_t`（POSIX `timegm` / Windows `_mkgmtime`）。
+/// @param tm [in,out] 待转换的时间；按 UTC 解释，可能被规范化。
+/// @return 对应的 Unix 秒；失败返回 -1（调用方按「解析失败」处理）。
+/// @note 这是 `parse_http_time` 的跨平台底座：Windows 的 C 运行库只提供
+///       `_mkgmtime`，语义与 `timegm` 一致（都按 UTC 而非本地时区解释）。
+std::time_t timegm_compat(std::tm* tm) {
+#if defined(_WIN32)
+    return ::_mkgmtime(tm);
+#else
+    return ::timegm(tm);
+#endif
+}
+
+bool parse_http_time(std::string_view value, std::chrono::system_clock::time_point& output) { std::tm tm{}; std::istringstream stream{std::string(value)}; stream >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT"); if (stream.fail()) return false; const std::time_t time = timegm_compat(&tm); if (time < 0) return false; output = std::chrono::system_clock::from_time_t(time); return true; }
 std::string encode_query(const QueryValues& values) { std::string result; for (const auto& [key, list] : values) for (const auto& value : list) { if (!result.empty()) result += '&'; result += query_escape(key) + '=' + query_escape(value); } return result; }
 bool decode_query(std::string_view value, QueryValues& output) { output.clear(); while (!value.empty()) { const auto amp = value.find('&'); const auto item = value.substr(0, amp); const auto equal = item.find('='); const auto key_part = item.substr(0, equal); const auto value_part = equal == std::string_view::npos ? std::string_view{} : item.substr(equal + 1); std::string key, decoded; if (!query_unescape(key_part, key) || !query_unescape(value_part, decoded)) return false; output[key].push_back(std::move(decoded)); if (amp == std::string_view::npos) break; value.remove_prefix(amp + 1); } return true; }
 
@@ -1056,7 +1073,12 @@ net::Socket::Duration sanitize_timeout(net::Socket::Duration value,
 bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
                     net::Socket::Duration timeout) {
     if (file.length == 0) return true;
+#if defined(_WIN32)
+    // Windows 的 C 运行库没有 O_CLOEXEC；等价语义是 _O_NOINHERIT（句柄不继承）。
+    const int fd = ::_open(file.path.c_str(), _O_RDONLY | _O_NOINHERIT);
+#else
     const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (fd < 0) return false;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     off_t offset = static_cast<off_t>(file.offset);
@@ -1160,7 +1182,12 @@ const char* mime_type(std::string_view path) noexcept {
 /// 秒级时间 → IMF-fixdate（Last-Modified 用）。
 std::string http_date(std::time_t value) {
     std::tm tm{};
+#if defined(_WIN32)
+    // MinGW/MSVC 的 gmtime_s 参数顺序是 (tm*, time_t*)，返回 0 表示成功。
+    if (::gmtime_s(&tm, &value) != 0) return {};
+#else
     if (::gmtime_r(&value, &tm) == nullptr) return {};
+#endif
     char buffer[40];
     const std::size_t length =
         std::strftime(buffer, sizeof(buffer), "%a, %d %b %Y %H:%M:%S GMT", &tm);

@@ -15,13 +15,11 @@
 #include "go2cpp/platform/net_types.hpp"
 #include <cerrno>
 #include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/sendfile.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <netinet/tcp.h>
 #include <sys/ioctl.h>
 #include <algorithm>
 #include <cstdint>

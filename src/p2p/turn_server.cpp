@@ -8,9 +8,7 @@
 
 #include "go2cpp/p2p/turn.hpp"
 
-#include <poll.h>
-#include "go2cpp/platform/net_types.hpp"
-#include <sys/uio.h>
+#include "go2cpp/platform/net_types.hpp"  // pollfd/iovec（Windows 替身）
 #include <unistd.h>
 
 #include <algorithm>

@@ -54,14 +54,22 @@
  * 而不是「编译期不可用」。
  *
  * ## 边界：不覆盖什么
- * - **不封装 POSIX 函数**：`read`/`write`/`close`/`poll`/`socketpair`/
- *   `recvmmsg`/`sendmmsg` 在 Windows 上名字或语义不同，本头只统一**类型与
- *   地址解析**。需要这些函数的翻译单元仍然只在 POSIX 上可编译——它们的
- *   头缺失（`poll.h`、`sys/uio.h`、`sys/syscall.h`、`ifaddrs.h` …）属于
- *   后续轮次，不在本头职责内（见 `docs/reports/windows-syntax-scan.md`）。
+ * - **不伪装 POSIX 系统调用**：`read`/`write`/`close`/`recvmsg`/`sendmmsg`
+ *   在 Windows 上名字或语义不同，本头**不**提供同名包装——调用方要么拿到
+ *   明确的编译错误，要么拿到运行时 `ENOSYS`，绝不给「看起来能跑」的半成品。
+ *   本轮补的是**类型**（`iovec`/`msghdr`/`pollfd`）与**两个可安全降级的
+ *   函数**（`poll` → `WSAPoll`；`readv`/`writev` → `ENOSYS`）。
+ *   逐项支持/降级/不支持见文件末尾「Windows 能力适配矩阵」。
  * - `<sys/un.h>` 由本头统一提供（Windows 下等价物是 `<afunix.h>`，见上一节）；
- *   但**不提供** `<netinet/tcp.h>`（`TCP_NODELAY`）——Windows 无对应头，
- *   仍有 14 个文件需要专门适配。
+ * - `<netinet/tcp.h>` 不再需要：`TCP_NODELAY` 由 `winsock2.h` 直接提供（值为
+ *   `0x0001`，与 Linux 一致），调用方直接 include 本头即可使用；
+ * - `<ifaddrs.h>` **不提供**：Windows 的本地地址枚举必须用
+ *   `GetAdaptersAddresses`（`iphlpapi.h`），语义与 `getifaddrs` 不同
+ *   （返回顺序、`ifa_flags` 取值、链路本地地址过滤规则都不同），本头不做
+ *   假替身；`src/p2p/transport.cpp` 在本头之外单独实现 Windows 分支。
+ * - `<sys/epoll.h>`（`epoll_event`/`epoll_wait`）**不提供**：Windows 没有
+ *   epoll 语义，项目用 `WSAPoll` 后端（`src/network/io_backend_wsa_poll.cpp`）
+ *   或未来的 IOCP completion 后端；`hook.hpp` 只把 `epoll_event` 当前置声明用。
  * - 不提供 `SOCK_CLOEXEC` / `SOCK_NONBLOCK` 等 Linux 专有 socket 标志——
  *   Windows 的句柄默认不可继承，语义等价物需要调用方显式适配。
  * - **不重复 typedef** `socklen_t` / `ssize_t` / `sockaddr_storage`：
@@ -130,11 +138,122 @@ typedef struct sockaddr_un {
 #ifndef _SA_FAMILY_T_DEFINED
 typedef ADDRESS_FAMILY sa_family_t;
 #endif
+
+// ===========================================================================
+// POSIX IO 类型与函数的 Windows 适配（poll / iovec / msghdr / SIGPIPE）
+// ===========================================================================
+//
+// ## Windows 能力适配矩阵
+//
+// | 能力 | Linux | Windows（MinGW-w64 13） | 说明 |
+// |---|---|---|---|
+// | `struct iovec` | 原生 `<sys/uio.h>` | **类型可用**（本头补齐） | 布局与 POSIX 相同：`void* iov_base` + `size_t iov_len`，64 位下 16 字节。winsock 的 `WSABUF`（`char* buf` + `ULONG len`）字段名与长度类型不同，**不做强制转换**，需要时由调用方逐字段搬运 |
+// | `readv` / `writev` | 原生多缓冲系统调用 | **不支持**：返回 `-1`、`errno = ENOSYS` | Windows 的 socket 句柄是 64 位 `SOCKET`，POSIX 的 `int fd` 装不下高 32 位；MinGW 也没有 `writev` 符号。真正可用的多缓冲 API 是 `WSASend`/`WSARecv`（`WSABUF` 数组 + `DWORD` 计数），由 `net::Socket` 层实现。任何依赖 `writev` 原子提交的代码在 Windows 上会**明确失败**，不会静默降级为逐段 `send`（那会破坏「一次系统调用提交全部 iovec」的语义，例如隧道帧的原子性） |
+// | `poll` / `pollfd` / `nfds_t` | 原生 `<poll.h>` | **编译可用、运行时仅限 socket**：`pollfd` = `WSAPOLLFD`，`nfds_t` = `ULONG`，`poll()` = `WSAPoll` 包装 | `WSAPoll` 只接受 socket，不能监听普通文件/管道/`HANDLE`；事件常量数值与 Linux **不同**（`POLLIN=0x0300` vs Linux `0x001`），因此两端代码**必须用宏名而不是字面量**比较，且不能把 Linux 的 revents 数值带到 Windows |
+// | `TCP_NODELAY` | `<netinet/tcp.h>` | **原生可用**（`winsock2.h` 定义 `0x0001`） | 无需额外头；调用方删掉 `<netinet/tcp.h>` 后直接可用 |
+// | `SIGPIPE` | `<csignal>`（默认定义） | **无真实信号**：本头补 `SIGPIPE = 13` 仅为编译通过 | MinGW 的 `signal.h` 只在定义了 `_POSIX` 时才给 `SIGPIPE`，默认不可见。Windows 上向已关闭的连接写入返回 `WSAECONNRESET`/`WSAECONNABORTED`，**不会**产生进程级信号；因此 `signal(SIGPIPE, SIG_IGN)` 在 Windows 上是空操作，调用方应加 `#if !defined(_WIN32)` 守卫 |
+// | `getifaddrs` | `<ifaddrs.h>` | **不支持**（本头不提供） | 见上文「边界」一节；`src/p2p/transport.cpp` 用 `GetAdaptersAddresses` 单独实现 |
+//
+// ## 使用约束（重要）
+//
+// 1. 本头的 `poll()` 只是**语法层**等价：它把 `int` 句柄原样交给 `WSAPoll`。
+//    在 Windows 上 `SOCKET` 是 64 位无符号数，若调用方把句柄存进 `int`，
+//    高 32 位会被截断——那是**调用方的句柄类型错误**，不是本头的降级。
+//    项目内 `net::Socket` 用 `std::intptr_t` 承载句柄（见 socket.cpp 的
+//    `NativeSocket`/`ToNative`），因此不受影响。
+// 2. `readv`/`writev` 在 Windows 上**永远返回 -1 + ENOSYS**，包括 `fd` 无效、
+//    `iovcnt == 0` 等边界情形——不做参数校验，因为「不支持」是唯一事实。
+// 3. `msghdr` 只用于让 `Socket` 的头文件签名可编译；Windows 上没有对应的
+//    `sendmsg`/`recvmsg` 实现（`WSASendMsg` 需要运行时 `WSAIoctl` 取函数指针，
+//    且结构体是 `WSAMSG`），调用会在 `socket.cpp` 的 Windows 分支明确失败。
+// 4. 本头**不定义** `MSG_NOSIGNAL`/`MSG_DONTWAIT` 等 Linux 专有标志的替身：
+//    它们没有语义等价物，伪造只会让调用方误判。
+
+#include <cerrno>
+#include <cstddef>
+#include <sys/types.h>
+
+// ---- SIGPIPE：仅为编译通过，Windows 无此信号 -----------------------------
+// 用 `#if !defined(SIGPIPE)` 是因为它通常是宏；未来工具链若在 `_POSIX` 下暴露
+// 同名宏，本定义自动让位，不会重复定义。注意：这是**常量**不是宏，所以
+// `#ifdef SIGPIPE` 在未包含本头时仍为假——需要条件编译请用
+// `#if !defined(_WIN32)`（真正的行为差异），不要靠本常量探测。
+#if !defined(SIGPIPE)
+inline constexpr int SIGPIPE = 13;
+#endif
+
+// ---- iovec：MinGW 没有 <sys/uio.h>，按 POSIX 布局补齐 ---------------------
+// 布局与 Linux 完全一致（64 位：8 + 8 = 16 字节），因此可以安全地和
+// `struct iovec` 的 POD 语义互操作（memcpy/数组），但不能直接把 `WSABUF`
+// 数组 reinterpret_cast 过来（`ulen` 是 32 位，且字段顺序/名字不同）。
+struct iovec {
+    void* iov_base;    ///< 缓冲区首地址；长度 >0 时不可为 nullptr。
+    std::size_t iov_len;  ///< 缓冲区字节数。
+};
+
+// ---- msghdr：仅类型占位（Windows 无 sendmsg/recvmsg） ---------------------
+// POSIX 的 `msghdr` 字段顺序与类型被 `Socket::send_impl/recv_impl` 的签名引用。
+// Windows 的等价结构是 `WSAMSG`（`name`/`namelen`/`lpBuffers`/`dwBufferCount`/
+// `Control`/`dwFlags`），语义相同但字段名与类型不同，且收发要通过
+// `WSASendMsg`/`WSARecvMsg`（运行时经 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)`
+// 获取）。本头只补类型，让头文件可编译；**不提供 sendmsg/recvmsg 包装**，
+// 以免调用方以为它能在 Windows 上工作。
+struct msghdr {
+    void* msg_name;            ///< 目标/来源地址；可为 nullptr。
+    socklen_t msg_namelen;     ///< 地址长度（POSIX 同为 socklen_t → Windows int）。
+    struct iovec* msg_iov;     ///< 缓冲区数组；`msg_iovlen > 0` 时不可为 nullptr。
+    std::size_t msg_iovlen;    ///< 缓冲区个数。
+    void* msg_control;         ///< 控制消息（辅助数据）；本平台未实现。
+    std::size_t msg_controllen;///< 控制消息长度。
+    int msg_flags;             ///< 输入/输出标志；本平台未实现。
+};
+
+// ---- readv / writev：明确不支持 -------------------------------------------
+// 返回 -1 + ENOSYS 是**契约**，不是占位：调用方必须把它当「该平台没有这个
+// 能力」处理（例如隧道写路径回退到单段 send 由上层决定，而不是在这里偷偷拆）。
+// 之所以不实现成循环 `send()`：POSIX 的 writev 是**一次系统调用、部分写时前缀
+// 原子提交**；拆成多次 send 会让对端观察到半帧，破坏流式协议的帧边界假设。
+inline ssize_t readv(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    errno = ENOSYS;
+    return -1;
+}
+
+inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    errno = ENOSYS;
+    return -1;
+}
+
+// ---- poll：类型映射到 WSAPOLLFD，函数包装 WSAPoll -------------------------
+// `WSAPOLLFD` 的字段是 `SOCKET fd; SHORT events; SHORT revents;`，与 POSIX
+// `pollfd`（`int fd; short events; short revents;`）布局兼容（fd 更宽）。
+// `POLLIN/POLLOUT/POLLERR/POLLHUP/POLLNVAL/POLLPRI` 由 `winsock2.h` 提供，
+// **不重复定义**（数值是 Windows 自己的：POLLIN=0x0300，POLLERR=0x0001 …）。
+using pollfd = WSAPOLLFD;
+using nfds_t = ULONG;
+
+/// @brief POSIX `poll()` 的 Windows 替身：直接转发 `WSAPoll`。
+/// @param descriptors [in,out] 待等待的 socket 数组；`revents` 由内核写回。
+/// @param count [in] 数组元素个数（`ULONG`）。
+/// @param timeout_ms [in] 超时毫秒；0 立即返回，负数表示无限等待。
+/// @return >0 就绪个数；0 超时；-1 出错（Windows 错误码在 `WSAGetLastError()`，
+///         不在 `errno`——调用方若按 POSIX 方式读 `errno` 会拿到旧值）。
+/// @note 只支持 socket；传普通文件/管道句柄会返回 `WSAENOTSOCK`。
+inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+    return ::WSAPoll(descriptors, count, timeout_ms);
+}
+
 #else
+// POSIX 侧把 socket / 地址解析 / poll / 零散 iovec / TCP 选项聚合到一处：
+// 调用方只包含本头，删除各自的 <poll.h>、<sys/uio.h>、<netinet/tcp.h> 后
+// Linux 行为与原来逐字等价（都是系统头的直接暴露，无包装、无宏改写）。
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>
 #include <sys/un.h>
+#include <poll.h>       // pollfd / nfds_t / poll / POLLIN…
+#include <sys/uio.h>    // iovec / readv / writev
+#include <sys/select.h> // fd_set / select（hook.hpp 的 select_f 声明需要）
+#include <netinet/tcp.h>// TCP_NODELAY
 #endif

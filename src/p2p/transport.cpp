@@ -8,17 +8,26 @@
 
 #include "go2cpp/p2p/transport.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
-#include <fcntl.h>
-#include <ifaddrs.h>
+#include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
+#if !defined(_WIN32)
+#include <ifaddrs.h>  // Windows 侧用 GetAdaptersAddresses，见 EnumerateLocalAddresses
 #include <net/if.h>
-#include <poll.h>
+#endif
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cstdint>
 #include <cstring>
+
+#if defined(_WIN32)
+// Windows 没有 <ifaddrs.h>：本地地址枚举用 GetAdaptersAddresses（iphlpapi）。
+// 这是唯一官方等价的「枚举本机接口地址」API；GetAdaptersInfo 已过时且不支持 IPv6。
+#include <iphlpapi.h>
+#include <ipifcons.h>  // IF_TYPE_SOFTWARE_LOOPBACK
+#endif
 
 namespace go2cpp::p2p {
 namespace {
@@ -213,6 +222,128 @@ bool UdpTransport::SetReceiveBufferSize(std::size_t bytes) {
     return ::setsockopt(m_fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0;
 }
 
+#if defined(_WIN32)
+/**
+ * @brief 枚举本机可用单播地址（Windows 实现：`GetAdaptersAddresses`）。
+ *
+ * @param port [in] 附加到每个端点的端口；0 表示不指定（合法）。
+ * @param include_loopback [in] 为 true 时保留回环接口地址。
+ *
+ * @return
+ * - 非空：IPv4 在前、IPv6 在后的**去重**列表——调用方（ICE 候选收集）可直接
+ *   逐个构造 host candidate；
+ * - 空：Win32 调用失败或没有可用地址——调用方**不要**把它当致命错误，应由
+ *   STUN 反射地址兜底。
+ *
+ * ## 定位
+ * ICE 本地候选的唯一来源。POSIX 侧等价函数在 `#else` 分支，两者必须保证
+ * 「同一台机器列出的地址集合相同」，否则跨平台互通时的候选对不上。
+ * 错了会导致打洞永远失败（候选里缺了真实出口地址）。
+ *
+ * ## 与 POSIX 实现的差异（不是等价物，是语义映射）
+ * 1. `IfOperStatusUp` 对应 `IFF_UP`；Windows 没有 `ifa_flags` 位掩码；
+ * 2. `IF_TYPE_SOFTWARE_LOOPBACK` 对应 `IFF_LOOPBACK`；
+ * 3. `GetAdaptersAddresses` 按适配器返回链表，需先按 `ERROR_BUFFER_OVERFLOW`
+ *    扩容重试（两次调用之间适配器数量可能变化），最多 3 次；
+ * 4. 仍需剔除 `INADDR_ANY`、`in6addr_any` 与链路本地 IPv6（fe80::/10）——
+ *    它们不能作为 ICE host candidate。
+ *
+ * ## 步骤
+ * step1. 用 16 KiB 初始缓冲调用 GetAdaptersAddresses，按需扩容（≤3 次）；
+ * step2. 任一错误直接返回空列表（不抛异常）；
+ * step3. 遍历适配器，跳过非 Up 与非回环过滤；
+ * step4. 遍历单播地址，按 family 收集并去重；
+ * step5. IPv4 在前、IPv6 在后拼接返回。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：纯函数，无共享状态，可多线程并发调用；
+ * - 原子性：无——每次调用独立分配缓冲；
+ * - 失败语义：返回空 vector（不抛异常）；`port` 非法值（>65535 由 uint16_t
+ *   保证）不会出现；
+ * - 不变量：返回项一定 `Endpoint::valid()` 且去重。
+ */
+std::vector<Endpoint> EnumerateLocalAddresses(std::uint16_t port, bool include_loopback) {
+    std::vector<Endpoint> ipv4;
+    std::vector<Endpoint> ipv6;
+    // step1: 预留 16 KiB（经验值：常见机器 4~8 个适配器远小于此），按需扩容。
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                        GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    ULONG size = 16U * 1024U;
+    std::vector<std::uint8_t> storage(size);
+    ULONG rc = ERROR_BUFFER_OVERFLOW;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        rc = ::GetAdaptersAddresses(
+            AF_UNSPEC, flags, nullptr,
+            reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()), &size);
+        if (rc != ERROR_BUFFER_OVERFLOW) {
+            break;
+        }
+        storage.resize(size);
+    }
+    // step2: 失败即空（调用方用 STUN 反射地址兜底）。
+    if (rc != NO_ERROR) {
+        return {};
+    }
+    const auto* adapter =
+        reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(storage.data());
+    // step3: 只看 Up 的适配器；回环按参数过滤。
+    for (; adapter != nullptr; adapter = adapter->Next) {
+        if (adapter->OperStatus != IfOperStatusUp) {
+            continue;
+        }
+        const bool is_loopback = adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+        if (is_loopback && !include_loopback) {
+            continue;
+        }
+        // step4: 每条单播地址都要剔除「不可作为候选」的地址。
+        for (const IP_ADAPTER_UNICAST_ADDRESS* unicast = adapter->FirstUnicastAddress;
+             unicast != nullptr; unicast = unicast->Next) {
+            const LPSOCKADDR address = unicast->Address.lpSockaddr;
+            if (address == nullptr || unicast->Address.iSockaddrLength == 0) {
+                continue;
+            }
+            const sa_family_t family = address->sa_family;
+            if (family == AF_INET) {
+                const auto* v4 = reinterpret_cast<const sockaddr_in*>(address);
+                if (v4->sin_addr.s_addr == htonl(INADDR_ANY)) {
+                    continue;
+                }
+                Endpoint endpoint = Endpoint::FromSockaddr(
+                    address, static_cast<socklen_t>(unicast->Address.iSockaddrLength));
+                if (!endpoint.valid()) {
+                    continue;
+                }
+                const Endpoint with_port = endpoint.WithPort(port);
+                if (std::find(ipv4.begin(), ipv4.end(), with_port) == ipv4.end()) {
+                    ipv4.push_back(with_port);
+                }
+            } else if (family == AF_INET6) {
+                const auto* v6 = reinterpret_cast<const sockaddr_in6*>(address);
+                if (IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr) ||
+                    IN6_IS_ADDR_LINKLOCAL(&v6->sin6_addr)) {
+                    continue;
+                }
+                Endpoint endpoint = Endpoint::FromSockaddr(
+                    address, static_cast<socklen_t>(unicast->Address.iSockaddrLength));
+                if (!endpoint.valid()) {
+                    continue;
+                }
+                const Endpoint with_port = endpoint.WithPort(port);
+                if (std::find(ipv6.begin(), ipv6.end(), with_port) == ipv6.end()) {
+                    ipv6.push_back(with_port);
+                }
+            }
+        }
+    }
+    // step5: IPv4 在前，IPv6 在后（与 POSIX 实现顺序一致，便于对拍）。
+    std::vector<Endpoint> result;
+    result.reserve(ipv4.size() + ipv6.size());
+    result.insert(result.end(), ipv4.begin(), ipv4.end());
+    result.insert(result.end(), ipv6.begin(), ipv6.end());
+    return result;
+}
+
+#else  // POSIX：原 getifaddrs 实现，逐字保留（Linux 行为零回归）
 std::vector<Endpoint> EnumerateLocalAddresses(std::uint16_t port, bool include_loopback) {
     std::vector<Endpoint> ipv4;
     std::vector<Endpoint> ipv6;
@@ -268,5 +399,7 @@ std::vector<Endpoint> EnumerateLocalAddresses(std::uint16_t port, bool include_l
     result.insert(result.end(), ipv6.begin(), ipv6.end());
     return result;
 }
+
+#endif  // _WIN32
 
 }  // namespace go2cpp::p2p

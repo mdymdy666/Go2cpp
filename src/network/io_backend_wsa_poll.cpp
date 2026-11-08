@@ -24,6 +24,7 @@
 #if !defined(__linux__)
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <vector>
@@ -56,16 +57,16 @@ class WsaPollBackend final : public IOBackend {
 
   int add_or_modify(std::intptr_t fd, std::uint32_t interest,
                     std::uint64_t token, bool modify) noexcept override {
-    if (fd < 0) return WSAEINVAL;
+    if (fd < 0) return EINVAL;
     for (auto& entry : m_entries) {
       if (entry.fd == fd) {
-        if (!modify) return WSAEEXIST;
+        if (!modify) return EEXIST;
         entry.interest = interest;
         entry.token = token;
         return 0;
       }
     }
-    if (modify) return WSAENOENT;
+    if (modify) return ENOENT;
     m_entries.push_back(Entry{fd, interest, token});
     return 0;
   }
@@ -82,7 +83,7 @@ class WsaPollBackend final : public IOBackend {
 
   int wait(BackendEvent* output, std::size_t capacity,
            int timeout_ms) noexcept override {
-    if (output == nullptr || capacity == 0) return -WSAEINVAL;
+    if (output == nullptr || capacity == 0) return -EINVAL;
     // 分批：WSAPoll 一次最多处理 m_scratch.size() 个
     const std::size_t batch = std::min(capacity, m_entries.size());
     m_scratch.resize(batch);
@@ -90,7 +91,10 @@ class WsaPollBackend final : public IOBackend {
       // 句柄按位模式还原：`std::intptr_t` 与 `SOCKET`（UINT_PTR）同宽，
       // static_cast 走模转换、reinterpret_cast 走位模式，这里用后者避免
       // 符号位影响诊断输出；两者生成的指令相同。
-      m_scratch[i].fd = reinterpret_cast<SOCKET>(m_entries[i].fd);
+      // intptr_t 是有符号 64 位、SOCKET 是无符号 64 位：先转 uintptr_t 保留位模式，
+      // 再窄化到 SOCKET；直接 reinterpret_cast 会因符号性不同被 GCC 拒绝。
+      m_scratch[i].fd = static_cast<SOCKET>(
+          static_cast<std::uintptr_t>(m_entries[i].fd));
       m_scratch[i].events = InterestToEvents(m_entries[i].interest);
       m_scratch[i].revents = 0;
     }
@@ -137,7 +141,9 @@ class WsaPollBackend final : public IOBackend {
   void shutdown() noexcept override {
     m_entries.clear();
     m_scratch.clear();
-    m_wake = go2cpp::platform::WakeEvent{};
+    // 不重置 m_wake：WakeEvent 已删除拷贝/赋值（句柄唯一所有权），它的句柄
+    // 随成员析构关闭；Open() 是幂等的（已打开直接返回 true），shutdown 后
+    // 再 initialize 不会泄漏。
     if (m_wsa_ready) {
       WSACleanup();
       m_wsa_ready = false;

@@ -21,8 +21,8 @@
 #include "go2cpp/tunnel/mux.hpp"
 
 #include "go2cpp/logging/log.hpp"
-
-#include <sys/uio.h>
+// iovec 由平台适配头提供：Linux 直通 <sys/uio.h>，Windows 按 POSIX 布局补齐。
+#include "go2cpp/platform/net_types.hpp"
 
 #include <algorithm>
 #include <chrono>

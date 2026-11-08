@@ -14,7 +14,6 @@
 
 #include "go2cpp/platform/net_types.hpp"
 #include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>

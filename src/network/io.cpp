@@ -8,7 +8,8 @@
 #include <unistd.h>
 
 #include <fcntl.h>
-#include <poll.h>
+// pollfd/poll 由平台适配头提供（Windows → WSAPOLLFD/WSAPoll）。
+#include "go2cpp/platform/net_types.hpp"
 
 #include <algorithm>
 #include <array>

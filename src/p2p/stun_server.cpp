@@ -8,8 +8,7 @@
 
 #include "go2cpp/p2p/stun_server.hpp"
 
-#include <poll.h>
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
 #include <unistd.h>
 
 #include <algorithm>

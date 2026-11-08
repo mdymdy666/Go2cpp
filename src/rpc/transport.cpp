@@ -11,10 +11,8 @@
 
 #include "go2cpp/logging/log.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / poll
 #include <fcntl.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/types.h>
 #include <unistd.h>
 

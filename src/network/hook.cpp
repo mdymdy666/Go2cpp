@@ -68,8 +68,8 @@
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#include "go2cpp/platform/net_types.hpp"  // pollfd / poll / nfds_t（Windows 替身）
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
@@ -78,7 +78,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>

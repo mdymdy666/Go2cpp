@@ -29,7 +29,8 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
-#include <sys/uio.h>
+// iovec 由平台适配头统一提供（Windows 下按 POSIX 布局补齐）。
+#include "go2cpp/platform/net_types.hpp"
 
 namespace go2cpp::net {
 

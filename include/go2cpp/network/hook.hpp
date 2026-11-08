@@ -4,10 +4,15 @@
 #include "go2cpp/thread_policy.hpp"
 
 #include "go2cpp/platform/net_types.hpp"
-#include <sys/uio.h>
-#include <poll.h>
-#include <sys/select.h>
+// iovec / pollfd / nfds_t / fd_set / timespec 都已由 net_types.hpp 提供
+// （Windows 用 WSAPOLLFD/WSAPoll 等价物）。epoll 是 Linux 专有：这里只出现
+// `struct epoll_event*` 指针参数，Windows 下前置声明即可；真正的实现
+// hook.cpp 有 `#error` 守卫，不会在非 Linux 上编译。
+#if defined(_WIN32)
+struct epoll_event;  // 仅用于 epoll_wait_f 的指针形参；Windows 无 epoll。
+#else
 #include <sys/epoll.h>
+#endif
 #include <ctime>
 #include <chrono>
 #include <cstdint>

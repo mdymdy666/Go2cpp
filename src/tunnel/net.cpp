@@ -19,13 +19,10 @@
 
 #include "go2cpp/tunnel/net.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / iovec
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
