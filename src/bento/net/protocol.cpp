@@ -184,7 +184,10 @@ bool DecodeAck(const std::uint8_t* data, std::size_t size, AckState* out) noexce
     }
     out->ack_seq = ReadU32(data);
     out->ack_bits = ReadU32(data + 4);
+    // 8B 捎带段只承载 ack_seq/ack_bits：显式清空扩展字段，避免调用方复用
+    // 同一个 AckState 时残留上一帧的 SACK 块/时间表（会误导快速重传与 BWE）。
     out->sack_block_count = 0;
+    out->arrival_count = 0;
     return true;
 }
 
@@ -192,22 +195,36 @@ bool IsValidAckPayloadSize(std::size_t bytes) noexcept {
     if (bytes == kAckBytes) {
         return true;
     }
-    if (bytes < kAckExtHeaderBytes) {
+    // 扩展段 = 1B 块数 + 若干个 4B 单元（SACK 块与时间表条目共享 16 个
+    // 单元预算），所以合法长度仍是 9+4k（k ∈ [1,16]）——与改动前逐字相同。
+    // 长度本身无法区分「几块 + 几项」，那由第 9 字节的 nblocks 决定。
+    if (bytes < kAckExtHeaderBytes + kSackBlockBytes) {
         return false;
     }
     const std::size_t tail = bytes - kAckExtHeaderBytes;
     if (tail % kSackBlockBytes != 0) {
         return false;
     }
-    const std::size_t blocks = tail / kSackBlockBytes;
-    return blocks >= 1 && blocks <= kMaxSackBlocks;
+    const std::size_t units = tail / kSackBlockBytes;
+    return units >= 1 && units <= kAckExtUnitMax;
 }
 
 std::size_t AckPayloadBytes(const AckState& ack) noexcept {
-    if (ack.sack_block_count == 0 || ack.sack_block_count > kMaxSackBlocks) {
+    if (ack.sack_block_count > kMaxSackBlocks) {
         return kAckBytes;
     }
-    return kAckExtHeaderBytes + static_cast<std::size_t>(ack.sack_block_count) * kSackBlockBytes;
+    const std::size_t blocks = ack.sack_block_count;
+    std::size_t table = ack.arrival_count;
+    if (table > kMaxArrivalTimes || blocks + table > kAckExtUnitMax) {
+        // 项数越界或 4B 单元预算超限：丢弃时间表，只按 SACK 计长。
+        // 时间表是可选的 BWE 观测，不能因为它的预算问题让 SACK 也发不出去。
+        table = 0;
+    }
+    const std::size_t units = blocks + table;
+    if (units == 0) {
+        return kAckBytes;
+    }
+    return kAckExtHeaderBytes + units * kSackBlockBytes;
 }
 
 std::size_t EncodeAckPayload(const AckState& ack, std::uint8_t* out,
@@ -217,17 +234,25 @@ std::size_t EncodeAckPayload(const AckState& ack, std::uint8_t* out,
     }
     WriteU32(out, ack.ack_seq);
     WriteU32(out + 4, ack.ack_bits);
-    const std::size_t bytes = AckPayloadBytes(ack);
-    if (bytes == kAckBytes || capacity < bytes) {
-        // 无块、块数非法或缓冲不足：只写旧格式 8B。调用方拿到的永远是
-        // 旧端可解析的合法载荷，降级路径不会产生半截扩展。
+    if (ack.sack_block_count > kMaxSackBlocks) {
+        // 块数非法：只写 8B 旧格式（时间表一并丢弃，绝不发坏帧）。
         return kAckBytes;
     }
-    // 块自检：发送端生成非法块（0 偏移/0 长度/乱序/重叠/越界）时降级为
-    // 8B 位图。宁可少报信息，也不能让对端把整帧当非法帧丢掉——那会让
-    // 本已工作的累积确认一起失效。
+    const std::size_t blocks = ack.sack_block_count;
+    if (blocks == 0 && ack.arrival_count == 0) {
+        // 既无块也无时间表：与改动前的 8B 载荷逐字节一致。
+        return kAckBytes;
+    }
+    const std::size_t sack_bytes = kAckExtHeaderBytes + blocks * kSackBlockBytes;
+    if (capacity < sack_bytes) {
+        // 连块区都放不下：降级为 8B，绝不写半截扩展。
+        return kAckBytes;
+    }
+    // 块自检（与改动前相同）：0 偏移/0 长度/乱序/重叠/越界 -> 8B。宁可少报
+    // 信息，也不能让对端把整帧当非法帧丢掉——那会让本已工作的累积确认
+    // 一起失效。
     std::uint32_t previous_end = 0;
-    for (std::size_t i = 0; i < ack.sack_block_count; ++i) {
+    for (std::size_t i = 0; i < blocks; ++i) {
         const SackBlock& block = ack.sack_blocks[i];
         if (block.start_offset == 0 || block.length == 0) {
             return kAckBytes;
@@ -239,38 +264,72 @@ std::size_t EncodeAckPayload(const AckState& ack, std::uint8_t* out,
         }
         previous_end = end;
     }
-    out[8] = ack.sack_block_count;
+    // 时间表与 SACK 块共享 16 个 4B 单元预算：依次做「预算 / 容量 / 内容」
+    // 三重自检，任何一项不过都只丢时间表（保留块）；连块都没有时整体退化
+    // 为 8B。时间表不参与「哪些包已收到」的判定，丢它只损失 BWE 样本密度。
+    const std::size_t max_table = blocks < kAckExtUnitMax ? kAckExtUnitMax - blocks : 0;
+    std::size_t table = ack.arrival_count;
+    if (table == 0 || table > kMaxArrivalTimes || table > max_table ||
+        capacity < sack_bytes + table * kArrivalTimeEntryBytes) {
+        table = 0;
+    } else {
+        std::uint16_t previous_offset = 0;
+        for (std::size_t i = 0; i < table; ++i) {
+            const ArrivalTimeEntry& entry = ack.arrivals[i];
+            if (entry.seq_offset == 0 || entry.seq_offset <= previous_offset) {
+                table = 0;
+                break;
+            }
+            previous_offset = entry.seq_offset;
+        }
+    }
+    if (blocks == 0 && table == 0) {
+        // 只有时间表、但它容量或内容不合格：退化为 8B（9B 是非法形态）。
+        return kAckBytes;
+    }
+    out[8] = static_cast<std::uint8_t>(blocks);
     std::size_t offset = kAckExtHeaderBytes;
-    for (std::size_t i = 0; i < ack.sack_block_count; ++i) {
+    for (std::size_t i = 0; i < blocks; ++i) {
         WriteU16(out + offset, ack.sack_blocks[i].start_offset);
         WriteU16(out + offset + 2, ack.sack_blocks[i].length);
         offset += kSackBlockBytes;
     }
-    return bytes;
+    for (std::size_t i = 0; i < table; ++i) {
+        EncodeArrivalTimeEntry(ack.arrivals[i], out + offset);
+        offset += kArrivalTimeEntryBytes;
+    }
+    return offset;
 }
 
 bool DecodeAckPayload(const std::uint8_t* data, std::size_t size, AckState* out) noexcept {
-    if (out == nullptr || data == nullptr || !IsValidAckPayloadSize(size)) {
+    if (out == nullptr || data == nullptr || size < kAckBytes || size > kMaxFramePayload) {
         return false;
     }
     AckState ack;
     ack.ack_seq = ReadU32(data);
     ack.ack_bits = ReadU32(data + 4);
     if (size == kAckBytes) {
+        // 旧格式：逐字节与 v0.2 一致，无 SACK、无时间表。
         *out = ack;
         return true;
     }
-    const std::size_t count = data[8];
-    if (count == 0 || count > kMaxSackBlocks) {
+    if (size < kAckExtHeaderBytes + kSackBlockBytes) {
+        // 扩展段连一个 4B 单元（块或时间表条目）都放不下：长度自相矛盾。
         return false;
     }
-    if (size != kAckExtHeaderBytes + count * kSackBlockBytes) {
+    const std::size_t blocks = data[8];
+    if (blocks > kMaxSackBlocks) {
         return false;
     }
-    ack.sack_block_count = static_cast<std::uint8_t>(count);
+    const std::size_t sack_bytes = kAckExtHeaderBytes + blocks * kSackBlockBytes;
+    if (size < sack_bytes) {
+        // 声明 n 块但剩余字节不足 n 块：与旧版一致，整帧拒绝（不能猜）。
+        return false;
+    }
+    ack.sack_block_count = static_cast<std::uint8_t>(blocks);
     std::size_t offset = kAckExtHeaderBytes;
     std::uint32_t previous_end = 0;
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < blocks; ++i) {
         const std::uint16_t start = ReadU16(data + offset);
         const std::uint16_t length = ReadU16(data + offset + 2);
         // start_offset==0 表示 ack_seq 自身已收到，与「ack_seq 是下一个
@@ -290,7 +349,61 @@ bool DecodeAckPayload(const std::uint8_t* data, std::size_t size, AckState* out)
         ack.sack_blocks[i].length = length;
         offset += kSackBlockBytes;
     }
+
+    const std::size_t remainder = size - sack_bytes;
+    if (remainder == 0) {
+        if (blocks == 0) {
+            // 9B：既没有 SACK 块也没有时间表，与旧语义一致地拒绝（无信息量）。
+            return false;
+        }
+        *out = ack;
+        return true;
+    }
+    // 时间表：长度不合法（剩余非 4B 对齐 / 与块数相加超过 16 个 4B 单元
+    // 预算）一律降级为空表并返回成功。它不是「哪些包已收到」的判据，只是
+    // BWE 的可选观测；为一个可选尾部把整帧判非法，会让累积确认与 SACK 一起
+    // 失效（只能等 PTO 整批重传），代价远大于少几个延迟样本。
+    if (remainder % kArrivalTimeEntryBytes != 0) {
+        *out = ack;
+        return true;
+    }
+    const std::size_t entries = remainder / kArrivalTimeEntryBytes;
+    if (entries > kMaxArrivalTimes || blocks + entries > kAckExtUnitMax) {
+        *out = ack;
+        return true;
+    }
+    // 条目内容自检：offset 0 指向 ack_seq 自身（尚未收到）；非严格升序
+    // 会让 trendline 重复采样同一个包。任一条目坏 → 整表丢弃、SACK 保留。
+    std::uint16_t previous_offset = 0;
+    for (std::size_t i = 0; i < entries; ++i) {
+        const std::uint16_t seq_offset = ReadU16(data + offset);
+        const std::uint16_t delta_ms = ReadU16(data + offset + 2);
+        if (seq_offset == 0 || seq_offset <= previous_offset) {
+            *out = ack;
+            return true;
+        }
+        previous_offset = seq_offset;
+        ack.arrivals[i].seq_offset = seq_offset;
+        ack.arrivals[i].delta_ms = delta_ms;
+        offset += kArrivalTimeEntryBytes;
+    }
+    ack.arrival_count = static_cast<std::uint8_t>(entries);
     *out = ack;
+    return true;
+}
+
+void EncodeArrivalTimeEntry(const ArrivalTimeEntry& entry, std::uint8_t* out) noexcept {
+    WriteU16(out, entry.seq_offset);
+    WriteU16(out + 2, entry.delta_ms);
+}
+
+bool DecodeArrivalTimeEntry(const std::uint8_t* data, std::size_t size,
+                            ArrivalTimeEntry* out) noexcept {
+    if (out == nullptr || data == nullptr || size < kArrivalTimeEntryBytes) {
+        return false;
+    }
+    out->seq_offset = ReadU16(data);
+    out->delta_ms = ReadU16(data + 2);
     return true;
 }
 
