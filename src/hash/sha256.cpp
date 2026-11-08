@@ -356,12 +356,31 @@ __attribute__((target("sha,sse4.1"))) void CompressBlocksShaNi(
     }
 }
 
-/// @brief 进程内只探测一次 CPUID（`__builtin_cpu_supports` 依赖 libgcc 的
-///        `__cpu_model`，用函数局部静态量保证初始化顺序安全）。
+/// @brief 是否支持 SHA-NI 指令扩展（x86 CPUID leaf 7 的 EBX bit 29）。
+///
+/// 为什么手写 CPUID 而不用 `__builtin_cpu_supports("sha")`：MinGW GCC 13
+/// 不接受 `"sha"` 这个内置特性名（`error: Parameter to builtin not valid:
+/// sha`），但 SHA-NI 是 TLS/哈希的性能关键路径，不能因为探测手段不可用就
+/// 关掉加速。CPUID leaf 7 / subleaf 0 / EBX[29] 是 Intel SDM（CPUID.07H:EBX.SHA）
+/// 与 AMD 手册一致的 SHA 扩展位。
+///
+/// 语义与原实现一致：进程内只探测一次（函数局部静态量保证初始化顺序安全），
+/// 返回 bool 供调用方分支。
 bool ShaNiAvailable() noexcept {
     static const bool available = []() noexcept {
-        __builtin_cpu_init();
-        return __builtin_cpu_supports("sha") != 0;
+#if defined(_MSC_VER)
+        int info[4] = {0, 0, 0, 0};
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1u << 29)) != 0;
+#elif defined(__x86_64__) || defined(__i386__)
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        __asm__ __volatile__("cpuid"
+                             : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                             : "a"(7), "c"(0));
+        return (ebx & (1u << 29)) != 0;
+#else
+        return false;
+#endif
     }();
     return available;
 }
