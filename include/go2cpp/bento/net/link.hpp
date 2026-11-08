@@ -40,9 +40,7 @@
  * @copyright MIT License
  */
 
-#include <netinet/in.h>
-#include <sys/socket.h>
-
+#include "go2cpp/platform/net_types.hpp"
 #include <array>
 #include <atomic>
 #include <condition_variable>

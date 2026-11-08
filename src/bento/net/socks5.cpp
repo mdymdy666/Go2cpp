@@ -36,12 +36,8 @@
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/platform/socket_option.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>

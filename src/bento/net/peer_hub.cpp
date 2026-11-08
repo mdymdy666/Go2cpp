@@ -8,9 +8,7 @@
 
 #include "go2cpp/bento/net/peer_hub.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <unistd.h>
 
 #include <algorithm>

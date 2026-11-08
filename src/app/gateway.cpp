@@ -54,6 +54,22 @@ constexpr const char* kHealthPath = "/health";
 /// @brief 内建聚合健康路径。
 constexpr const char* kHealthAllPath = "/api/health/all";
 
+/// @brief socket 写 flags：Windows 没有 SIGPIPE，MSG_NOSIGNAL 不存在，传 0 语义等价。
+constexpr int kSendFlags =
+#if defined(_WIN32)
+    0;
+#else
+    MSG_NOSIGNAL;
+#endif
+
+/// @brief 半关闭常量：Windows 用 SD_BOTH，POSIX 用 SHUT_RDWR（语义相同）。
+constexpr int kShutdownBoth =
+#if defined(_WIN32)
+    SD_BOTH;
+#else
+    SHUT_RDWR;
+#endif
+
 /// @brief 把字符串按 `/` 切段（忽略前导 `/`，保留空段）。
 std::vector<std::string_view> SplitPath(std::string_view path) {
     std::vector<std::string_view> segments;
@@ -272,7 +288,7 @@ bool WriteAll(const net::Socket::Ptr& socket, std::string_view data) {
     std::size_t sent = 0;
     while (sent < data.size()) {
         const auto result = socket->send(data.data() + sent, data.size() - sent,
-                                         MSG_NOSIGNAL);
+                                         kSendFlags);
         if (!result.ok() || result.transferred <= 0) {
             return false;
         }
@@ -1423,7 +1439,7 @@ struct Gateway::Impl {
             std::lock_guard<std::mutex> lock(queue_mutex);
             queue_closed = true;
             for (auto& entry : active) {
-                entry.second->shutdown(SHUT_RDWR);
+                entry.second->shutdown(kShutdownBoth);
             }
         }
         queue_cv.notify_all();

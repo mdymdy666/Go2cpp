@@ -10,8 +10,7 @@
 
 #include "go2cpp/platform/socket_option.hpp"
 
-#include <sys/socket.h>
-
+#include "go2cpp/platform/net_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>

@@ -33,14 +33,11 @@
 #include "go2cpp/tools/strconv_core.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <fcntl.h>
 #if defined(__linux__)
 #include <linux/fs.h>  // RENAME_NOREPLACE：排他落盘标志
 #endif
-#include <netdb.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>

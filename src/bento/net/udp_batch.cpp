@@ -8,17 +8,12 @@
 
 #include "go2cpp/bento/net/udp_batch.hpp"
 
+#include "go2cpp/platform/net_types.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 
 #if defined(__linux__)
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/uio.h>
 #include <unistd.h>
 #endif
 

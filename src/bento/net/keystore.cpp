@@ -35,6 +35,11 @@
 #include <unistd.h>
 #include <utility>
 
+#if defined(_WIN32)
+#include "go2cpp/platform/net_types.hpp"  // winsock2 必须先于 windows.h；借用 SecureZeroMemory
+#include <io.h>                            // _O_NOINHERIT / _O_BINARY
+#endif
+
 namespace go2cpp::bento {
 namespace {
 
@@ -50,11 +55,25 @@ bool IsKeyLength(std::size_t bytes) noexcept {
 }
 
 /// 保证不被优化掉的内存清零（glibc `explicit_bzero`，按字写 + 编译器屏障）。
+/// @brief 只读打开且句柄不可继承：POSIX 用 O_CLOEXEC，Windows 用 _O_NOINHERIT。
+/// @note Windows 的 CRT 描述符默认可继承，漏掉 _O_NOINHERIT 会让密钥 fd
+///       泄漏给子进程——这是语义等价，不是降级。
+#if defined(_WIN32)
+constexpr int kReadOnlyNoInherit = _O_RDONLY | _O_NOINHERIT | _O_BINARY;
+#else
+constexpr int kReadOnlyNoInherit = O_RDONLY | O_CLOEXEC;
+#endif
+
 void SecureClear(void* data, std::size_t bytes) noexcept {
     if (data == nullptr || bytes == 0U) {
         return;
     }
+#if defined(_WIN32)
+    // SecureZeroMemory 是 Windows 官方的「编译器不得优化掉」清零，语义等价。
+    ::SecureZeroMemory(data, bytes);
+#else
     ::explicit_bzero(data, bytes);
+#endif
 }
 
 /// 大小写不敏感的前缀判断（委托 `AsciiHasPrefixIgnoreCase`）。
@@ -386,7 +405,7 @@ error::ErrorPtr KeyStore::LoadFromEnv(const std::string& variable) {
 }
 
 error::ErrorPtr KeyStore::LoadFromFile(const std::string& path) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(path.c_str(), kReadOnlyNoInherit);
     if (fd < 0) {
         const int saved_errno = errno;
         std::string message = "keystore: cannot open key file '";

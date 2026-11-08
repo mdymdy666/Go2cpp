@@ -41,12 +41,12 @@
  * `Open`/`Close` 必须与其它调用串行。
  */
 
+#include "go2cpp/platform/net_types.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
-#include <sys/socket.h>
 #include <sys/types.h>
 
 #include "go2cpp/bento/net/transport.hpp"

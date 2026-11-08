@@ -30,12 +30,82 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(_WIN32)
+#include <io.h>       // _get_osfhandle
+#include <windows.h>  // ReadFile / WriteFile / OVERLAPPED
+#endif
+
 namespace go2cpp::app {
 namespace {
 
 constexpr std::uint64_t kMaxChunkCount = 1u << 24;
 constexpr std::uint32_t kMaxChunkSize = 64u * 1024u * 1024u;
 constexpr std::size_t kScanBuffer = 1024u * 1024u;
+
+/// @brief 定位读：POSIX 用 pread，Windows 用 ReadFile 的显式偏移版本。
+/// @param fd [in] 由 ::open 打开的文件描述符（非 socket）。
+/// @param buffer [out] 读缓冲；成功时写入最多 count 字节。
+/// @param count [in] 期望字节数；必须 <= DWORD 上限（调用方最大 64 MiB）。
+/// @param offset [in] 文件内绝对偏移（字节）。
+/// @return >0 实际字节数；0 表示 EOF；-1 失败（errno 已设置）。
+///
+/// ## 为什么不用 _lseeki64 + _read
+/// 文件位置是进程级共享状态，块源可能被多线程并发读；seek+read 不是原子的，
+/// 会读到别人的偏移。OVERLAPPED.Offset 让内核按显式偏移读写，不碰共享文件指针。
+/// 失败必须返回 -1，不允许静默当成 EOF。
+#if defined(_WIN32)
+ssize_t PreadCompat(int fd, void* buffer, std::size_t count, std::uint64_t offset) {
+    const intptr_t os_handle = ::_get_osfhandle(fd);
+    if (os_handle == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    OVERLAPPED overlapped{};
+    overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFull);
+    overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+    DWORD read_bytes = 0;
+    if (::ReadFile(reinterpret_cast<HANDLE>(os_handle), buffer,
+                   static_cast<DWORD>(count), &read_bytes, &overlapped) == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return static_cast<ssize_t>(read_bytes);
+}
+#else
+ssize_t PreadCompat(int fd, void* buffer, std::size_t count, std::uint64_t offset) {
+    return ::pread(fd, buffer, count, static_cast<off_t>(offset));
+}
+#endif
+
+/// @brief 定位写：POSIX 用 pwrite，Windows 用 WriteFile 的显式偏移版本。
+/// @param fd [in] 由 ::open 打开的文件描述符（非 socket）。
+/// @param buffer [in] 待写数据；count > 0 时不可为 nullptr。
+/// @param count [in] 字节数；必须 <= DWORD 上限（调用方最大 64 MiB）。
+/// @param offset [in] 文件内绝对偏移（字节）。
+/// @return >0 实际写入字节数；-1 失败（errno 已设置；0 字节写不算成功）。
+#if defined(_WIN32)
+ssize_t PwriteCompat(int fd, const void* buffer, std::size_t count, std::uint64_t offset) {
+    const intptr_t os_handle = ::_get_osfhandle(fd);
+    if (os_handle == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    OVERLAPPED overlapped{};
+    overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFull);
+    overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+    DWORD written = 0;
+    if (::WriteFile(reinterpret_cast<HANDLE>(os_handle), buffer,
+                    static_cast<DWORD>(count), &written, &overlapped) == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return static_cast<ssize_t>(written);
+}
+#else
+ssize_t PwriteCompat(int fd, const void* buffer, std::size_t count, std::uint64_t offset) {
+    return ::pwrite(fd, buffer, count, static_cast<off_t>(offset));
+}
+#endif
 
 std::uint64_t NowMs() noexcept {
     return static_cast<std::uint64_t>(
@@ -365,7 +435,7 @@ std::size_t FileChunkSource::Read(std::uint64_t offset, std::uint8_t* out,
     std::size_t want = std::min(available, max_bytes);
     std::size_t done = 0;
     while (done < want) {
-        const ssize_t n = ::pread(m_fd, out + done, want - done,
+        const ssize_t n = PreadCompat(m_fd, out + done, want - done,
                                   static_cast<off_t>(offset + done));
         if (n < 0) {
             if (errno == EINTR) {
@@ -505,7 +575,7 @@ bool FileResourceSink::Write(std::uint64_t offset, const std::uint8_t* data,
     }
     std::size_t done = 0;
     while (done < size) {
-        const ssize_t n = ::pwrite(m_fd, data + done, size - done,
+        const ssize_t n = PwriteCompat(m_fd, data + done, size - done,
                                    static_cast<off_t>(offset + done));
         if (n < 0) {
             if (errno == EINTR) {

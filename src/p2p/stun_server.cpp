@@ -8,8 +8,8 @@
 
 #include "go2cpp/p2p/stun_server.hpp"
 
-#include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
-#include <unistd.h>
+#include "go2cpp/p2p/detail/socket_compat.hpp"  // socket 句柄/调用跨平台适配
+#include "go2cpp/platform/net_types.hpp"        // pollfd/poll（Windows → WSAPoll）
 
 #include <algorithm>
 #include <array>
@@ -27,10 +27,10 @@ namespace {
 constexpr int kPollTimeoutMs = 100;
 
 struct BoundSocket {
-    int fd = -1;
+    detail::SocketHandle fd = detail::kInvalidSocket;
     Endpoint endpoint;
 
-    bool valid() const noexcept { return fd >= 0; }
+    bool valid() const noexcept { return detail::IsValidSocket(fd); }
 };
 
 std::string ErrorText(const std::string& what, int error_number) {
@@ -45,8 +45,9 @@ bool BindSocket(const Endpoint& bind_endpoint, std::size_t receive_buffer_bytes,
         }
         return false;
     }
-    const int fd = ::socket(bind_endpoint.family(), SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
+    const detail::SocketHandle fd =
+        detail::CreateSocket(bind_endpoint.family(), SOCK_DGRAM, 0, false);
+    if (!detail::IsValidSocket(fd)) {
         if (error != nullptr) {
             *error = ErrorText("socket", errno);
         }
@@ -55,11 +56,12 @@ bool BindSocket(const Endpoint& bind_endpoint, std::size_t receive_buffer_bytes,
     if (receive_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             receive_buffer_bytes, static_cast<std::size_t>(1U << 30U)));
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+        (void)detail::SetSockOptInt(fd, SOL_SOCKET, SO_RCVBUF, bytes);
     }
-    if (::bind(fd, bind_endpoint.sockaddr_ptr(), bind_endpoint.sockaddr_length()) != 0) {
+    if (::bind(detail::ToNative(fd), bind_endpoint.sockaddr_ptr(),
+               bind_endpoint.sockaddr_length()) != 0) {
         const int saved = errno;
-        ::close(fd);
+        detail::CloseSocket(fd);
         if (error != nullptr) {
             *error = ErrorText("bind " + bind_endpoint.ToString(), saved);
         }
@@ -67,9 +69,9 @@ bool BindSocket(const Endpoint& bind_endpoint, std::size_t receive_buffer_bytes,
     }
     sockaddr_storage local{};
     socklen_t local_length = sizeof(local);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length) != 0) {
+    if (::getsockname(detail::ToNative(fd), reinterpret_cast<sockaddr*>(&local), &local_length) != 0) {
         const int saved = errno;
-        ::close(fd);
+        detail::CloseSocket(fd);
         if (error != nullptr) {
             *error = ErrorText("getsockname", saved);
         }
@@ -192,8 +194,8 @@ private:
     void CleanupSockets() {
         for (BoundSocket& socket : m_sockets) {
             if (socket.valid()) {
-                ::close(socket.fd);
-                socket.fd = -1;
+                detail::CloseSocket(socket.fd);
+                socket.fd = detail::kInvalidSocket;
             }
         }
         m_socket_count = 0;
@@ -207,7 +209,8 @@ private:
             }
             std::size_t count = 0;
             for (std::size_t index = 0; index < m_socket_count; ++index) {
-                descriptors[count].fd = m_sockets[index].fd;
+                descriptors[count].fd =
+                    static_cast<decltype(descriptors[count].fd)>(m_sockets[index].fd);
                 descriptors[count].events = POLLIN;
                 descriptors[count].revents = 0;
                 ++count;
@@ -230,9 +233,9 @@ private:
         std::uint8_t buffer[2048];
         sockaddr_storage client_address{};
         socklen_t client_length = sizeof(client_address);
-        const ssize_t received =
-            ::recvfrom(m_sockets[socket_index].fd, buffer, sizeof(buffer), 0,
-                       reinterpret_cast<sockaddr*>(&client_address), &client_length);
+        const std::ptrdiff_t received =
+            detail::RecvFrom(m_sockets[socket_index].fd, buffer, sizeof(buffer),
+                             reinterpret_cast<sockaddr*>(&client_address), &client_length);
         if (received <= 0) {
             return;
         }
@@ -288,9 +291,9 @@ private:
         if (wire_size == 0) {
             return;
         }
-        const ssize_t sent =
-            ::sendto(m_sockets[response_index].fd, m_response_buffer.data(), wire_size, 0,
-                     client.sockaddr_ptr(), client.sockaddr_length());
+        const std::ptrdiff_t sent =
+            detail::SendTo(m_sockets[response_index].fd, m_response_buffer.data(), wire_size,
+                           client.sockaddr_ptr(), client.sockaddr_length());
         if (sent == static_cast<ssize_t>(wire_size)) {
             ++m_responses;
         }

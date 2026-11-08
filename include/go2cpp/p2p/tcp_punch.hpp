@@ -90,7 +90,7 @@ private:
     bool RecreateSocket(const Endpoint& local, std::string* error);
     void ResetSocket();
 
-    int m_fd = -1;
+    std::intptr_t m_fd = -1;  ///< POSIX 是 int fd；Windows 是 64 位 SOCKET。
     Endpoint m_local;
     Endpoint m_remote;
     bool m_connected = false;

@@ -12,6 +12,7 @@
 #include "go2cpp/tools/strconv_core.hpp"
 #include "go2cpp/tools/strings.hpp"
 
+#include "go2cpp/platform/net_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -31,7 +32,6 @@
 #include <net/if.h>
 #include <sys/epoll.h>
 #include <sys/resource.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>

@@ -23,7 +23,7 @@
 #include "go2cpp/os/proc.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include <poll.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <signal.h>
 #include <unistd.h>
 

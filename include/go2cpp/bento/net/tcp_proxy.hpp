@@ -32,8 +32,7 @@
  * @copyright MIT License
  */
 
-#include <sys/socket.h>
-
+#include "go2cpp/platform/net_types.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <functional>

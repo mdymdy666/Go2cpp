@@ -36,6 +36,8 @@
 
 #include "go2cpp/concurrency/detail/context_backend.hpp"
 
+#include <new>  // std::nothrow（Windows 分支此前从未编译过，缺此头会报 nothrow 未声明）
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

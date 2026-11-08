@@ -8,9 +8,8 @@
 
 #include "go2cpp/p2p/tcp_punch.hpp"
 
-#include <fcntl.h>
-#include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
-#include <unistd.h>
+#include "go2cpp/p2p/detail/socket_compat.hpp"  // socket 句柄/调用跨平台适配
+#include "go2cpp/platform/net_types.hpp"        // pollfd/poll（Windows → WSAPoll）
 
 #include <algorithm>
 #include <cerrno>
@@ -38,11 +37,6 @@ std::string ErrorText(const std::string& what, int error_number) {
     return what + " 失败: " + std::strerror(error_number);
 }
 
-bool SetNonBlocking(int fd) {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
-}
-
 }  // namespace
 
 std::unique_ptr<TcpPuncher> TcpPuncher::Bind(const Endpoint& local, std::string* error) {
@@ -65,26 +59,25 @@ TcpPuncher::~TcpPuncher() {
 
 bool TcpPuncher::RecreateSocket(const Endpoint& local, std::string* error) {
     ResetSocket();
-    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
+    const detail::SocketHandle fd = detail::CreateSocket(AF_INET, SOCK_STREAM, 0, false);
+    if (!detail::IsValidSocket(fd)) {
         if (error != nullptr) {
             *error = ErrorText("socket", errno);
         }
         return false;
     }
-    const int one = 1;
-    (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    if (!SetNonBlocking(fd)) {
+    (void)detail::SetSockOptInt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+    if (!detail::SetNonBlocking(fd)) {
         const int saved = errno;
-        ::close(fd);
+        detail::CloseSocket(fd);
         if (error != nullptr) {
-            *error = ErrorText("fcntl(O_NONBLOCK)", saved);
+            *error = ErrorText("SetNonBlocking", saved);
         }
         return false;
     }
-    if (::bind(fd, local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
+    if (::bind(detail::ToNative(fd), local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
         const int saved = errno;
-        ::close(fd);
+        detail::CloseSocket(fd);
         if (error != nullptr) {
             *error = ErrorText("bind " + local.ToString(), saved);
         }
@@ -92,9 +85,9 @@ bool TcpPuncher::RecreateSocket(const Endpoint& local, std::string* error) {
     }
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+    if (::getsockname(detail::ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
         const int saved = errno;
-        ::close(fd);
+        detail::CloseSocket(fd);
         if (error != nullptr) {
             *error = ErrorText("getsockname", saved);
         }
@@ -108,9 +101,9 @@ bool TcpPuncher::RecreateSocket(const Endpoint& local, std::string* error) {
 }
 
 void TcpPuncher::ResetSocket() {
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (detail::IsValidSocket(m_fd)) {
+        detail::CloseSocket(m_fd);
+        m_fd = detail::kInvalidSocket;
     }
     m_connected = false;
 }
@@ -162,12 +155,13 @@ bool TcpPuncher::Connect(const Endpoint& remote, std::chrono::milliseconds timeo
     const Endpoint local = m_local;
     std::string last_error;
     while (Clock::now() < deadline) {
-        if (m_fd < 0 && !RecreateSocket(local, &last_error)) {
+        if (!detail::IsValidSocket(m_fd) && !RecreateSocket(local, &last_error)) {
             return false;
         }
         // connect 在非阻塞 socket 上返回 EINPROGRESS；如果上一次尝试已经
         // 收到 RST，则重建 socket 后重试。
-        const int rc = ::connect(m_fd, remote.sockaddr_ptr(), remote.sockaddr_length());
+        const int rc = ::connect(detail::ToNative(m_fd), remote.sockaddr_ptr(),
+                                 remote.sockaddr_length());
         if (rc == 0) {
             m_remote = remote;
             m_connected = true;
@@ -180,7 +174,7 @@ bool TcpPuncher::Connect(const Endpoint& remote, std::chrono::milliseconds timeo
         }
         // 等待套接字可写（连接完成）或出错。
         pollfd descriptor{};
-        descriptor.fd = m_fd;
+        descriptor.fd = static_cast<decltype(descriptor.fd)>(m_fd);
         descriptor.events = POLLOUT;
         const std::chrono::milliseconds left = Remaining(deadline);
         const int ready = ::poll(&descriptor, 1,
@@ -197,8 +191,7 @@ bool TcpPuncher::Connect(const Endpoint& remote, std::chrono::milliseconds timeo
             continue;
         }
         int socket_error = 0;
-        socklen_t error_length = sizeof(socket_error);
-        if (::getsockopt(m_fd, SOL_SOCKET, SO_ERROR, &socket_error, &error_length) != 0) {
+        if (!detail::GetSockOptInt(m_fd, SOL_SOCKET, SO_ERROR, &socket_error)) {
             last_error = ErrorText("getsockopt(SO_ERROR)", errno);
             ResetSocket();
             continue;
@@ -206,7 +199,8 @@ bool TcpPuncher::Connect(const Endpoint& remote, std::chrono::milliseconds timeo
         if (socket_error == 0) {
             sockaddr_storage storage{};
             socklen_t length = sizeof(storage);
-            if (::getpeername(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) == 0) {
+            if (::getpeername(detail::ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage),
+                              &length) == 0) {
                 m_remote = Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&storage), length);
                 m_connected = true;
                 return true;
@@ -237,20 +231,21 @@ bool TcpPuncher::connected() const noexcept {
 }
 
 bool TcpPuncher::Send(const void* data, std::size_t length) {
-    if (!m_connected || m_fd < 0) {
+    if (!m_connected || !detail::IsValidSocket(m_fd)) {
         return false;
     }
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::size_t offset = 0;
     while (offset < length) {
-        const ssize_t sent = ::send(m_fd, bytes + offset, length - offset, MSG_NOSIGNAL);
+        const std::ptrdiff_t sent =
+            detail::Send(m_fd, bytes + offset, length - offset, detail::kMsgNoSignal);
         if (sent > 0) {
             offset += static_cast<std::size_t>(sent);
             continue;
         }
         if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             pollfd descriptor{};
-            descriptor.fd = m_fd;
+            descriptor.fd = static_cast<decltype(descriptor.fd)>(m_fd);
             descriptor.events = POLLOUT;
             (void)::poll(&descriptor, 1, kPollSliceMs);
             continue;
@@ -261,11 +256,11 @@ bool TcpPuncher::Send(const void* data, std::size_t length) {
 }
 
 int TcpPuncher::Recv(void* buffer, std::size_t capacity, std::chrono::milliseconds timeout) {
-    if (!m_connected || m_fd < 0) {
+    if (!m_connected || !detail::IsValidSocket(m_fd)) {
         return -1;
     }
     pollfd descriptor{};
-    descriptor.fd = m_fd;
+    descriptor.fd = static_cast<decltype(descriptor.fd)>(m_fd);
     descriptor.events = POLLIN;
     const int ready = ::poll(&descriptor, 1,
                              static_cast<int>(std::min<long long>(timeout.count(), 60000)));
@@ -275,7 +270,7 @@ int TcpPuncher::Recv(void* buffer, std::size_t capacity, std::chrono::millisecon
     if (ready < 0) {
         return errno == EINTR ? 0 : -1;
     }
-    const ssize_t received = ::recv(m_fd, buffer, capacity, 0);
+    const std::ptrdiff_t received = detail::Recv(m_fd, buffer, capacity);
     if (received < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return 0;

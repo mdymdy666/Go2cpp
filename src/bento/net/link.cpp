@@ -8,12 +8,9 @@
 
 #include "go2cpp/bento/net/link.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <linux/errqueue.h>
-#include <netdb.h>
-#include <poll.h>
 #include <sys/eventfd.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
