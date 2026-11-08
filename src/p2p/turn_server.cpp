@@ -9,7 +9,7 @@
 #include "go2cpp/p2p/turn.hpp"
 
 #include <poll.h>
-#include <sys/socket.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <sys/uio.h>
 #include <unistd.h>
 

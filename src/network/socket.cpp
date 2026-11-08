@@ -12,7 +12,7 @@
 #include "go2cpp/fiber.hpp"
 #include "go2cpp/log.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <cerrno>
 #include <fcntl.h>
 #include <poll.h>

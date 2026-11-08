@@ -12,11 +12,10 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
-#include <sys/socket.h>
 #include <signal.h>
 #include <unistd.h>
 

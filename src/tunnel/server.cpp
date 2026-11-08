@@ -25,10 +25,8 @@
 
 #include "go2cpp/relay/splice_pipe.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <cerrno>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>

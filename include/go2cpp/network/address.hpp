@@ -30,8 +30,7 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <sys/socket.h>
-#include <netinet/in.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <sys/un.h>
 
 namespace go2cpp::net {

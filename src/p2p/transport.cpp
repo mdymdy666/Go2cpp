@@ -8,12 +8,11 @@
 
 #include "go2cpp/p2p/transport.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <poll.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>

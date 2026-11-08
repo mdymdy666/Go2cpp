@@ -28,7 +28,7 @@
 #include "go2cpp/concurrency/scheduler/scheduler.hpp"
 #include "go2cpp/log.hpp"
 
-#include <netdb.h>
+#include "go2cpp/platform/net_types.hpp"
 
 #include <optional>
 

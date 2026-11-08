@@ -54,9 +54,7 @@
 
 #include <picoquic.h>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <unistd.h>
 
 #include <algorithm>

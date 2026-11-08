@@ -3,7 +3,7 @@
 #include "go2cpp/io.hpp"
 #include "go2cpp/thread_policy.hpp"
 
-#include <sys/socket.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <sys/uio.h>
 #include <poll.h>
 #include <sys/select.h>

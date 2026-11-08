@@ -10,8 +10,7 @@
 
 #include "go2cpp/hash/fnv.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
+#include "go2cpp/platform/net_types.hpp"
 
 #include <algorithm>
 #include <cerrno>

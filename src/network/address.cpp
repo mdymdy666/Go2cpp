@@ -27,7 +27,7 @@
  */
 #include "go2cpp/network/address.hpp"
 
-#include <arpa/inet.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstring>

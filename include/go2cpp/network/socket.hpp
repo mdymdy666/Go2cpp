@@ -21,7 +21,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <string>
-#include <sys/socket.h>
+#include "go2cpp/platform/net_types.hpp"
 #include <sys/types.h>
 #include <sys/uio.h>
 
