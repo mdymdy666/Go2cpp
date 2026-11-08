@@ -155,3 +155,14 @@
 > **2026-11-08 晚进度**：N5 完成——P0 缺口「G3 的本地 socket 重建」收口。
 > 契约、内部步骤、双方收敛过程与不覆盖范围见 `docs/modules/ice-switchover.md` §9。
 > 判别力已反证：把实现短路成 `return true` 后同一套测试 9 个断言失败。
+
+| # | 事项 | 状态 | 结果 |
+|---|---|---|---|
+| **N9** | **p2p 中继续租**（修 60 s 静默断流） | ✅ `b2725b8` | `RelayClient::Refresh()` 由 Recv 线程按 lifetime/3 调度；新用例 46 checks；反证 12 FAIL |
+| **N10** | **用户态网络模拟器**（替代 tc netem） | ✅ `244ba5d` | 丢包 10% 实测 10.024%、带宽误差 0.03%、同种子逐包一致；107,187 checks |
+| **N11** | **G1 反馈通道方案定案** | ✅ `28bca10` | 推荐方案 C（复用 ACK + SACK 位图追加到达时间表），5 步落地 |
+| **N12** | **文档债 140 处**（行号/默认值/机制/接入状态） | ✅ `70e03f9` | 7 篇文档；`ET+ONESHOT` 清零、`collect_metrics=false`、按符号定位 |
+| **N13** | **`net_addr` 拆分**（可裁剪性 P0） | ✅ `76dbd9d` | `nm -u` 与 `ldd` 均 0；DNS 拆到 `address_resolve.cpp` 保住 H-04 |
+
+> **可裁剪性 P0 收口**：`net_addr` 已完成（L0 零依赖），`examples/minimal/net_addr/` 可单独构建；
+> 剩余 P0 是 `os_monitor` 去 `scheduler`（仍待验证）。
