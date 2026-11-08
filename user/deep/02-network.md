@@ -57,7 +57,7 @@
 | deadline | `SetDeadline` 一改全改 | 每次调用传 timeout | 更安全，但调用方必须逐次传 |
 | 关闭 | `Close` 幂等、唤醒阻塞方 | `m_inflight` 归零才真 close | close 可能短暂阻塞 |
 | 半关闭 | `CloseWrite` | `shutdown(how)` 直通 | 无协作等待 |
-| 读事件 | 边缘/水平对用户透明 | ET+ONESHOT，必须读到 EAGAIN | 少读一次就永久静默 |
+| 读事件 | 边缘/水平对用户透明 | **ET（`EPOLLET`）且无 `EPOLLONESHOT`**，必须读到 EAGAIN；无等待者时边沿记 `pending_*`，同 fd 多等待者须 `EPOLL_CTL_MOD` 重 arm | 少读一次就永久静默 |
 | 错误 | `error` | `SocketResult{transferred,error}` | 必须查 error |
 | HTTP pipeline | 运行时自动 | 应用层 `take_remaining` + bento 批量写 | 写错会丢第二条请求 |
 | TLS | 标准库 | 封装 OpenSSL，默认校验 | `verify_peer=false` 是自毁 |
@@ -90,9 +90,9 @@ Scheduler（park/wake）
 
 | 层 | 文件 | 规模（行） | 职责 |
 |---|---|---|---|
-| Socket | `include/go2cpp/network/socket.hpp` / `src/network/socket.cpp` | 346 / 1188 | fd 生命周期、在途计数、accept/connect/send/recv/sendfile |
-| IO | `include/go2cpp/network/io.hpp` / `src/network/io.cpp` | 360 / 2949 | epoll ET+ONESHOT、64 条带、deadline、批量唤醒 |
-| Hook | `include/go2cpp/network/hook.hpp` / `src/network/hook.cpp` | 405 / 2979 | 22 个操作、`__wrap_*`、进程级位图 |
+| Socket | `include/go2cpp/network/socket.hpp` / `src/network/socket.cpp` | 458 / 1436 | fd 生命周期、在途计数、accept/connect/send/recv/sendfile |
+| IO | `include/go2cpp/network/io.hpp` / `src/network/io.cpp` | 360 / 3299 | epoll ET（无 ONESHOT）、64 条带、deadline、批量唤醒 |
+| Hook | `include/go2cpp/network/hook.hpp` / `src/network/hook.cpp` | 405 / 3058 | 22 个操作、**LD_PRELOAD + `dlsym(RTLD_NEXT)`** 取真实 libc（不是 `__wrap_*` 链接器包装）、进程级位图 |
 | HTTP/1 | `include/go2cpp/network/http.hpp` / `src/network/http.cpp` | 585 / 1498 | Parser/Writer/Router/Client/Server/StaticFiles |
 | HTTP/2 | `src/network/http2/*.cpp` | 1444+651+786+267+753 | 帧、HPACK、流状态机、TLS 传输 |
 | TLS | `src/network/http2/tls_transport.cpp` | 753 | OpenSSL 封装、NoSignal BIO |
@@ -113,7 +113,7 @@ Scheduler（park/wake）
 | 条带 | 按 `fd & 63` 分片，降低锁竞争 |
 | waiter | 一次等待的节点（`WaitNode`），可被事件/超时/取消三方认领 |
 | arm | 把 fd 的 interest 注册进 epoll（ADD/MOD） |
-| rearm | ONESHOT 事件后重新注册 |
+| rearm | ET 下消费事件后按需 `EPOLL_CTL_MOD`；本后端没有 ONESHOT，内核不会自动 disarm |
 | 迟到事件 | 注册 id 不匹配的旧事件，必须丢弃 |
 | 半关闭 | `shutdown(SHUT_WR)`，本模块直通、不协作 |
 | close-delimited | 无 Content-Length 的响应，以 EOF 定界 |
@@ -151,7 +151,7 @@ IOManager 的交界处。
 │          interest,force_rearm,   │
 │          pending_read/write}     │
 │  deadline multimap（weak_ptr）    │
-│  epoll(EPOLLET|EPOLLONESHOT)     │
+│  epoll(EPOLLET，无 ONESHOT)      │
 └───────────────┬─────────────────┘
                 │ 就绪
 ┌───────────────▼─────────────────┐
@@ -170,7 +170,7 @@ IOManager 的交界处。
 | `m_waiter` | `m_mutex` | 可注入等待器（bento） | 注入后等待路径变了 |
 | `m_mutex` | 互斥 | close 与 keepalive 协调 | 只在冷路径 |
 
-**begin_operation 的五步**（`src/network/socket.cpp:228`）：
+**begin_operation 的五步**（`Socket::begin_operation`，`src/network/socket.cpp:288`）：
 
 ```
 1. m_inflight.fetch_add(1, acq_rel)
@@ -180,7 +180,7 @@ IOManager 的交界处。
 5. 把 fd 交给调用方
 ```
 
-**end_operation 的顺序**（`socket.cpp:285`）：
+**end_operation 的顺序**（`Socket::end_operation`，`socket.cpp:345`）：
 
 ```
 1. fetch_sub(1)；非 0 直接返回（还有别的在途操作）
@@ -194,14 +194,14 @@ IOManager 的交界处。
 
 ## 2.3 IOManager 的字段级结构
 
-`FdSlot`（`src/network/io.cpp:620` 附近）：
+`FdSlot`（`src/network/io.cpp:626`）：
 
 | 字段 | 作用 |
 |---|---|
 | `fd` / `generation` | 槽位归属 + 代际（拒绝迟到事件） |
 | `descriptor` | 强引用 token，跨多轮等待复用 |
 | `readers` / `writers` | FIFO 等待队列 |
-| `registered` / `armed` | 内核是否注册 / ONESHOT 后是否仍在监听 |
+| `registered` / `armed` | 内核是否注册 / 是否仍在布防（本后端无 ONESHOT，`armed` 只作记账） |
 | `interest` | 当前掩码；0 = 停用但保留注册 |
 | `registration_id` | 编码 fd + 序号 |
 | `force_rearm` | ET 下同 fd 还有等待者时必须 MOD |
@@ -217,19 +217,19 @@ s3 QPS 6,270 → 9,823（+56%）、P50 445 ms → 3.4 ms。这是**缓存友好�
 
 ```
 1. Server::serve_connection（http.cpp:1598）调 connection->recv
-2. Socket::recv（socket.cpp:895）→ recv_impl
+2. Socket::recv → recv_impl（`recv_impl` 见 `socket.cpp:774` 的注释与后续定义）
 3. begin_operation 固定 fd
 4. ::recvmsg → EAGAIN
-5. wait_ready（socket.cpp:743）：
+5. wait_ready（`Socket::wait_ready`，socket.cpp:809）：
      a. 取消/关闭先行检查
-     b. 受管 Fiber → IOManager::wait_for（io.cpp:2699），单次 ≤100 ms
+     b. 受管 Fiber → IOManager::wait_for（`IOManager::wait_for`，io.cpp:2706），单次 ≤100 ms
      c. 手动 Fiber → 100 ms 分片轮询
-6. IOManager::wait（io.cpp:2545）：
-     register_wait（io.cpp:840）→ 条带锁内入队 + update_interest_locked（:1374）
+6. IOManager::wait（`IOManager::wait`，io.cpp:2552）：
+     register_wait（io.cpp:847）→ 条带锁内入队 + update_interest_locked（:1381）
 7. park（Scheduler）
-8. 空闲 worker：poll_once（io.cpp:2122）→ epoll_wait
-9. process_event（:1607）→ process_event_locked（:1532）摘队首 waiter
-10. ET/ONESHOT：force_rearm + update_interest_locked 重新 arm
+8. 空闲 worker：poll_once（io.cpp:2129）→ epoll_wait
+9. process_event（:1614）→ process_event_locked（:1539）摘队首 waiter
+10. ET：force_rearm + update_interest_locked 重新 arm（没有 ONESHOT）
 11. wake_io_batch → Scheduler wake → G 恢复
 12. recv 重试，直到 EAGAIN 或读满
 ```
@@ -462,7 +462,7 @@ Closing ──────────────▶ Closed（::close 已执行
 
 ```
 未注册 ──register_wait──▶ registered, armed（EPOLL_CTL_ADD）
-                              │ 事件返回（ONESHOT 自动 disarm）
+                              │ 事件返回（ET 不会自动 disarm）
                               ▼
                         armed=false，interest 可能非 0
                               │
@@ -711,9 +711,11 @@ close 可能已经把它关掉并复用。正确做法是 `begin_operation`。
 **定位**：`ss -tnp` 看连接还在 ESTAB；`strace -f -e epoll_ctl,epoll_wait`
 发现该 fd 没有新的 `EPOLL_CTL_MOD`。
 
-**根因**：ET+ONESHOT 下事件被消费后没有重新 arm（或没有读到 EAGAIN）。
-修复点：`process_event_locked`（`io.cpp:1532`）之后的
-`update_interest_locked`（`io.cpp:1374`）必须执行；同 fd 还有 waiter 时
+**根因**：ET 下事件被消费后没有重新 arm（或没有读到 EAGAIN）。本项目后端
+**没有** ONESHOT（`src/network/io_backend.cpp:72` 的 `supports_one_shot()` 恒 false，
+`:87` 的掩码只有 `EPOLLET`），所以不存在「内核自动 disarm」这层保护。
+修复点：`process_event_locked`（`io.cpp:1539`）之后的
+`update_interest_locked`（`io.cpp:1381`）必须执行；同 fd 还有 waiter 时
 `force_rearm=true` 触发 MOD。
 
 **教训**：ET 的「必须读到 EAGAIN」不是建议，是正确性条件。
@@ -895,7 +897,7 @@ strace -f -c -p <server_pid>   # 稳态采样，不重启进程
 # 附：自检清单
 
 1. 能否画出「recv → EAGAIN → wait_ready → park → epoll → wake」全链，并说出每步的锁？
-2. 为什么 ET+ONESHOT 要求「每次重 arm」且「必须读到 EAGAIN」？
+2. 为什么 ET（无 ONESHOT）要求「每次重 arm」且「必须读到 EAGAIN」？
 3. `Socket::close()` 如何等在途归零？`fd()` 为什么不能跨操作持有？
 4. `consumed` 与 `take_remaining()` 的区别？pipeline 在 `http::Server` 慢在哪？
 5. TLS 写路径三级快路径是什么？只恢复掩码为什么会杀进程？

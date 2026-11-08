@@ -72,24 +72,31 @@
 运行时会话的测试还须在 `tests/test_main.cpp` 注册以支持 `GO2CPP_TEST_FILTER`，
 示例须登记进 `example/README.md` 的速查表。
 
-## 附：`os` 模块的接入状态（如实记录）
+## 附：`os` 模块的接入状态
 
-`os` 模块的代码（`include/go2cpp/os/` + `src/os/` + `tests/os/`）**已实现并有测试覆盖**
-（`go2cpp_os_test`、`go2cpp_os_dir_test`），但**尚未在 `cmake/Go2CppModules.cmake`
-里定义独立的库 target**：
+**现状（`HEAD e2a5dec` 实测）**：`os` 已是正式模块，早期待办的五个步骤全部落地：
 
-- 目前 `src/os/*.cpp` 只被 `cmake/Go2CppTests.cmake` 里的测试 target 直接编译；
-- 没有 `libgo2cpp_os.so` 产出，`go2cpp::runtime` umbrella 也不导出它；
-- 因此**下游若只 include 头文件而不编译源文件，会链接失败**。
+- `add_library(go2cpp_os ...)` 存在（`cmake/Go2CppModules.cmake`，定位
+  `grep -n 'add_library(go2cpp_os'`），源文件 13 个
+  （`proc/dir/file/os/config/raw_io/io_capability/channel/shm/mq/pty/supervisor/pool.cpp`）；
+- `go2cpp_os` 已加入 `GO2CPP_MODULE_TARGETS`（同一文件的列表里，定位 `grep -n '^    go2cpp_os$'`）；
+- `add_library(go2cpp::os ALIAS go2cpp_os)`（定位 `grep -n 'go2cpp::os ALIAS'`）；
+- `target_link_libraries(go2cpp_os PUBLIC go2cpp_config PRIVATE go2cpp_io)`
+  （定位 `grep -n 'target_link_libraries(go2cpp_os'`），与 §3 表中 `go2cpp_os` 一行一致；
+- `go2cpp::runtime` umbrella 已导出它（`target_link_libraries(go2cpp_runtime INTERFACE ...)`
+  的源列表里含 `go2cpp_os`，定位 `grep -n 'go2cpp_config go2cpp_os'`）。
 
-要把它变成正式模块，需要在 `Go2CppModules.cmake` 里：
-1. `add_library(go2cpp_os src/os/dir.cpp src/os/file.cpp src/os/os.cpp src/os/config.cpp)`
-2. 加进 `GO2CPP_MODULE_TARGETS` 列表
-3. `add_library(go2cpp::os ALIAS go2cpp_os)`
-4. `target_link_libraries(go2cpp_os PUBLIC go2cpp_config)`
-5. 把 `go2cpp_os` 加进 `go2cpp::runtime` 的导出
+> 这一节**不写死行号**：`cmake/Go2CppModules.cmake` 正在并行修改，行号持续漂移
+> （2026-11-08 实测 `add_library`/`target_link_libraries`/别名/列表/runtime 分别在
+> 284/298/414/488/597），一律用上面的 `grep -n` 定位。
 
-**验证方式**（不要只编译）：写一个只 `#include <go2cpp/os/file.hpp>` 而不编译源文件的
-小目标，链接 `-lgo2cpp_os` 能通过，才算真正接入。
-
-`os` 已完成接入：`go2cpp_os` 已在 `GO2CPP_MODULE_TARGETS` 与 `go2cpp::runtime` 中。
+> **历史口径（2026-10 早期，勿再引用）**：当时 `src/os/*.cpp` 只被
+> `cmake/Go2CppTests.cmake` 的测试 target 直接编译，没有独立库、没有
+> `libgo2cpp_os.so`，`go2cpp::runtime` 也不导出，因此下游只 include 头文件会链接失败。
+> 当时的接入清单是：1) `add_library(go2cpp_os src/os/dir.cpp src/os/file.cpp src/os/os.cpp src/os/config.cpp)`
+> 2) 加进 `GO2CPP_MODULE_TARGETS` 3) 加 `go2cpp::os` 别名
+> 4) `target_link_libraries(go2cpp_os PUBLIC go2cpp_config)` 5) 加进 `go2cpp::runtime`。
+> 其中第 1 步的旧源文件列表已被现行 13 个文件取代，**不要照抄**。
+>
+> **验证方式仍然有效**（不要只编译）：写一个只 `#include <go2cpp/os/file.hpp>`、
+> 不编译源文件的小目标，链接 `-lgo2cpp_os` 能通过，才算真正接入。

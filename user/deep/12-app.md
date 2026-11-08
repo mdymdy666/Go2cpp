@@ -60,13 +60,13 @@ WFQ 概念、实测数字）。本文**不重复**，只补浅层没展开的四
 | `frame` / `.cpp` | 398 / 510 | 9 B 帧头编解码、`FrameDecoder`（含零拷贝 `NextView`） | connection、bento_bridge |
 | `transport` / `.cpp` | 146 / 176 | `ITransport` 接口 + `MemoryTransport`（回环测试） | 全部传输适配 |
 | `stream_table` / `.cpp` | 500 / 1064 | 状态机、双窗口、就绪堆、WFQ、`FrameProducer` 调度 | connection |
-| `connection` / `.cpp` | 391 / 1663 | 握手、`Step` 驱动、帧分发、发送预算、事件队列、KV/资源入口 | 应用 |
+| `connection` / `.cpp` | 391 / 1670 | 握手、`Step` 驱动、帧分发、发送预算、事件队列、KV/资源入口 | 应用 |
 | `resource` / `.cpp` | 487 / 1043 | `ResourceMeta`、三种 `ChunkSource`/`ResourceSink`、生产者/接收者、索引 | connection、应用 |
 | `kv` / `.cpp` | 211 / 449 | `KvTable`（开放寻址、文本/二进制编解码） | kv_stream、connection |
 | `kv_stream` / `.cpp` | 234 / 298 | `KvProducer`（分区）、`KvAssembler`（重组）、`KvBatchCollector` | connection |
-| `gateway` / `.cpp` | 460 / 1466 | HTTP 反向代理：路由、中间件、上游转发、健康聚合、JSON 配置 | 应用 |
-| `realtime_room` / `.cpp` | 95 / 324 | `RoomHub`：房间广播、每连接发送线程、慢消费者踢出 | 应用 |
-| `http_tunnel` / `.cpp` | 144 / 189 | 把帧流塞进 HTTP 请求/响应 body | 应用 |
+| `gateway` / `.cpp` | 475 / 1790 | HTTP 反向代理：路由、中间件、上游转发、健康聚合、JSON 配置 | 应用 |
+| `realtime_room` / `.cpp` | 246 / 387 | `RoomHub`：房间广播、每连接发送线程、慢消费者踢出 | 应用 |
+| `http_tunnel` / `.cpp` | 144 / 220 | 把帧流塞进 HTTP 请求/响应 body | 应用 |
 | `bento_bridge` / `.cpp` | 118 / 211 | `app::Frame` ↔ `bento::net` 帧桥接编解码 | bento 场景 |
 | `bento_link_transport` / `.cpp` | 108 / 149 | `ITransport` 的 Link 实现（channel 多路 + 背压） | bento 场景 |
 | `sha256_ni.hpp`（无 cpp） | 72 | `Sha256Fast` 兼容壳，转调 `hash::Sha256` | resource |
@@ -87,11 +87,11 @@ WFQ 概念、实测数字）。本文**不重复**，只补浅层没展开的四
 | `ResourceReceiver::OnData` | `src/app/resource.cpp:611` | `HandleData` | 解析块头、校验、落 sink | bool |
 | `ResourceReceiver::Finish` | `src/app/resource.cpp:701` | `CompleteReceive` | sink 收尾 + SHA-256 比对 | bool |
 | `KvProducer::Produce` | `src/app/kv_stream.cpp:169` | `FillPending` | 首帧前 `Partition`，之后切片 | bool |
-| `Gateway::Create(config)` | `src/app/gateway.cpp:1241` | 应用 | 建监听 + 装内置中间件 | `Result<unique_ptr<Gateway>>` |
-| `Gateway::Run` | `src/app/gateway.cpp:1401` | 应用（阻塞线程） | accept → 有界队列 → worker | void（Stop 后返回） |
-| `Gateway::AddRoute(RouteSpec)` | `src/app/gateway.cpp:1278` | 应用（Run 前后均可） | 解析 pattern → 排序插入/同名覆盖 | `Result<void>` |
-| `Gateway::Use(Middleware)` | `src/app/gateway.cpp:1287` | 应用 | 追加中间件（**尾插**） | void |
-| `RoomHub::Join / Broadcast` | `src/app/realtime_room.cpp:209 / 255` | 应用 | 建 `Conn`+起线程 / 逐连接 `Enqueue` | `ConnId` / 入队条数 |
+| `Gateway::Create(config)` | `src/app/gateway.cpp:1530` | 应用 | 建监听 + 装内置中间件 | `Result<unique_ptr<Gateway>>` |
+| `Gateway::Run` | `src/app/gateway.cpp:1717` | 应用（阻塞线程） | accept → 有界队列 → worker | void（Stop 后返回） |
+| `Gateway::AddRoute(RouteSpec)` | `src/app/gateway.cpp:1570` | 应用（Run 前后均可） | 解析 pattern → 排序插入/同名覆盖 | `Result<void>` |
+| `Gateway::Use(Middleware)` | `src/app/gateway.cpp:1579` | 应用 | 追加中间件（**尾插**） | void |
+| `RoomHub::Join / Broadcast` | `src/app/realtime_room.cpp:235 / 318` | 应用 | 建 `Conn`+起线程 / 逐连接 `Enqueue` | `ConnId` / 入队条数 |
 | `HttpTunnelServer::HandleRequest` | `src/app/http_tunnel.cpp:165` | HTTP handler | Feed body → 循环 `Step` → 取响应 | `vector<uint8_t>` |
 | `bento_bridge::Decoder` | `src/app/bento_bridge.cpp:151` | bento 场景 | 桥接帧解码 | `Status` |
 
@@ -300,8 +300,8 @@ index 越界 → offset 不连续（`offset != m_chunk_buffer.size()`）→ 超�
   ——慢消费者整条踢掉，避免一条卡死的连接拖住整个房间。
 - `Broadcast`（`realtime_room.cpp:255`）锁内逐连接 `Enqueue`，锁外释放已结束的 `Conn`
   （`realtime_room.cpp:272`）——因为 `~Conn` 会 `join`，锁内析构就是持锁等线程。
-- `Join` 也是**锁外 `conn->Start()`**（`realtime_room.cpp:223`），避免线程启动被 hub 锁串行化。
-- `Leave` 幂等：`room_of` 找不到直接返回（`realtime_room.cpp:230-234`）。
+- `Join` 也是**锁外 `conn->Start()`**（`RoomHub::Join`，`realtime_room.cpp:235`），避免线程启动被 hub 锁串行化。
+- `Leave` 幂等：`room_of` 找不到直接返回（`RoomHub::Leave`，`realtime_room.cpp:270`）。
 
 ### 3.6 帧编解码与桥接（改协议时必看）
 
@@ -397,14 +397,18 @@ index 越界 → offset 不连续（`offset != m_chunk_buffer.size()`）→ 超�
 | `app_test_load.cpp` | 1 GiB 资源 + 1000 并发流 | ✅ `app_load`（TIMEOUT 900） |
 | `app_test_bento.cpp` | 帧桥 + Link 真实 UDP 回环 | ✅ `app_bento`（需 `TARGET go2cpp_bento`） |
 | `app_test_http.cpp` | `HttpServer` 真实 TCP 帧隧道 | ✅ `app_http`（需 `TARGET go2cpp_bento_http`） |
-| `test_gateway.cpp` | 路由/鉴权/透传/超时/502/健康聚合/中间件/Resolver/配置/压测 | ❌ **未进 CTest** |
-| `test_realtime_room.cpp` | 加入/离开/广播/慢消费者踢出 | ❌ **未进 CTest** |
+| `test_gateway.cpp` | 路由/鉴权/透传/超时/502/健康聚合/中间件/Resolver/配置/压测 | ✅ `app_gateway`（`cmake/Go2CppApp.cmake:153-154`，TIMEOUT 300） |
+| `test_realtime_room.cpp` | 加入/离开/广播/慢消费者踢出 | ✅ `app_realtime_room`（`cmake/Go2CppApp.cmake:176-177`，TIMEOUT 300） |
 | `bench_app_ready.cpp` | `ready()` 就绪耗时基准 | ❌ **未进 CTest** |
 | `app_test_support.hpp` / 两个 `build_and_run_*.sh` | 测试夹具 / 手工编译 gateway 与 realtime | — |
 
-「是否进 CTest」依据：`cmake/Go2CppApp.cmake:92-99` 核心列表只有 6 个，
-`:136`/`:146` 追加 bento 与 http；`grep -rn 'test_gateway\|test_realtime_room\|bench_app_ready'`
-在 `CMakeLists.txt` 与 `cmake/` 下 **0 命中**。所以这三个必须用脚本跑。
+「是否进 CTest」依据（`HEAD e2a5dec` 实测）：CORE 循环注册 7 条
+（`app_frame`/`app_stream_table`/`app_resource`/`app_kv`/`app_connection`/`app_load`/
+`app_realtime_resume`，`cmake/Go2CppApp.cmake:110-141`），bento/http 在条件分支追加
+（`:165-205`）；`app_gateway`（`:153-154`）与 `app_realtime_room`（`:176-177`）是**独立注册**，
+用 `GO2CPP_APP_*_TEST_REGISTERED` 哨兵变量防止重复 `add_test`（`:149-158`、`:174-177`）。
+只有 `bench_app_ready` **没有** `add_test`，仍用脚本跑。
+旧口径「gateway/realtime 未进 CTest、用脚本唯一入口」已失效——脚本现在是快速单文件入口。
 
 ### 6.2 运行命令
 
@@ -421,7 +425,9 @@ ctest --test-dir .build-app -R 'app_' --output-on-failure
 # 4) 单项
 ctest --test-dir .build-app -R app_stream_table -V
 
-# 5) gateway / realtime / bench（不在 CTest，用脚本）
+# 5) bench（不在 CTest）；gateway/realtime 已进 CTest，也可单跑
+ctest --test-dir .build-app -R 'app_gateway|app_realtime_room' -V
+# 快速单文件入口（不经 CMake 产物，宏配置可能不同，仅作冒烟）
 tests/app/build_and_run_gateway.sh
 GO2CPP_BUILD=/path/to/build tests/app/build_and_run_gateway.sh   # 指定已有构建目录
 tests/app/build_and_run_realtime.sh
@@ -429,9 +435,9 @@ tests/app/build_and_run_realtime.sh
 
 注意点：
 
-- `app_load` 的 TIMEOUT 是 900 s，其余 180 s（`cmake/Go2CppApp.cmake:110-128` 区间），跑全量别用默认超时。
+- `app_load` 的 TIMEOUT 是 900 s，其余 180 s（`cmake/Go2CppApp.cmake:158-161`），跑全量别用默认超时。
 - `app_bento` / `app_http` 是**条件目标**：没有 `go2cpp_bento` / `go2cpp_bento_http` 时静默不注册
-  （`:135-153`），`ctest -N` 里看不到，不是配置错了。
+  （`:165-205`），`ctest -N` 里看不到，不是配置错了。
 - `build_and_run_gateway.sh` 默认找 `.build-bento-wsl`（脚本第 11 行 `GO2CPP_BUILD:-$ROOT/.build-bento-wsl`），
   没有该目录直接报错退出；测试编译带 `-Wall -Wextra -Wpedantic -Werror`（`:104`），新文件必须零警告。
 
@@ -441,5 +447,6 @@ tests/app/build_and_run_realtime.sh
 - 动 `resource`/`sha256_ni` ⇒ `app_resource` + `app_load`。
 - 动 `kv`/`kv_stream` ⇒ `app_kv` + `app_connection`。
 - 动 `connection` ⇒ 全部 core 6 个（含 `app_load`）。
-- 动 `gateway`/`realtime_room` ⇒ 对应 shell 脚本（唯一入口，见 §6.1）。
+- 动 `gateway`/`realtime_room` ⇒ CTest 的 `app_gateway` / `app_realtime_room`
+  （shell 脚本只作快速单文件入口，见 §6.1）。
 - 动 `http_tunnel`/`bento_*` ⇒ `app_bento` + `app_http`（需 bento 目标）。

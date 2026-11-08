@@ -1,6 +1,7 @@
 # 模块文档：fiber（栈式 Fiber）
 
-> **状态：现行**。基线 `HEAD 1b46de8`（2026-10-26 核对）。
+> **状态：现行**。基线 `HEAD e2a5dec`（2026-11-08 重新核对：`fiber.cpp` 实测
+> 4,255 行、`fiber.hpp` 567 行）。
 > 本文是 `fiber` 模块的**唯一现行文档**。合并来源：`docs/fiber_guide.md`、
 > `docs/fiber-growable-stack-design.md`、`docs/fiber-migration.md`、
 > `docs/coost-comparison.md`（四篇顶部均已加合并标注，原文保留作追溯）。
@@ -10,9 +11,11 @@
 > **§6.2 跨进程快照迁移**（实验特性，`GO2CPP_MIGRATION_API`）。二者机制、API、
 > 限制完全不同，旧文档常混写，阅读时先分清。
 >
-> 旧文档的行号已全面漂移（`fiber.cpp` 从 1,502 行涨到 3,270 行，`fiber.hpp` 从
-> 228 行到 493 行）。本文所有 `file:line` 都是 2026-10-26 重新核对的；**不要**从旧
-> 文档抄行号。
+> **历史口径**：旧文档行号曾从 `fiber.cpp` 1,502 行漂到 3,270 行、`fiber.hpp` 228
+> 行到 493 行（2026-10-26 核对时的数字）；当前 `e2a5dec` 实测是 **4,255 / 567 行**。
+> **行号基准**：本文符号级行号已按 `e2a5dec` 核准，写成「符号名（`file:line`）」；
+> 只有区间、没有符号名的 `:NNN-NNN` 可能是 2026-10 历史定位，定位请用同句符号或
+> `git grep -n '<关键词>' -- src/concurrency/fiber.cpp`——**不要**从旧文档抄行号。
 
 ---
 
@@ -32,7 +35,7 @@ Fiber 是 G 的**执行载体**：一份独立栈 + 一份保存的寄存器上�
 | 谁不该直接用 | 在 managed G 里裸调 `Fiber::resume()` 会绕过调度器；普通用户代码应使用 Scheduler 提交任务 |
 
 `include/go2cpp/fiber.hpp` 是 4 行转发头，真身是
-`include/go2cpp/concurrency/fiber.hpp`（493 行）。
+`include/go2cpp/concurrency/fiber.hpp`（567 行）。
 
 ---
 
@@ -40,8 +43,8 @@ Fiber 是 G 的**执行载体**：一份独立栈 + 一份保存的寄存器上�
 
 | 文件 | 内容 |
 |---|---|
-| `include/go2cpp/concurrency/fiber.hpp` | `FiberState`/`SuspendReason`/`FiberExecutionBinding`/`FiberContextFrame`/`FiberStackDebugSnapshot`/`Fiber`，以及迁移 API（493 行） |
-| `src/concurrency/fiber.cpp` | `FiberStack`、SIGSEGV 增长 handler、栈缓存、`FiberBin`、`FiberRecord`、`Fiber::Impl`、迁移实现（3,270 行） |
+| `include/go2cpp/concurrency/fiber.hpp` | `FiberState`/`SuspendReason`/`FiberExecutionBinding`/`FiberContextFrame`/`FiberStackDebugSnapshot`/`Fiber`，以及迁移 API（567 行；3,270→567 的旧值见上） |
+| `src/concurrency/fiber.cpp` | `FiberStack`、SIGSEGV 增长 handler、栈缓存、`FiberBin`、`FiberRecord`、`Fiber::Impl`、迁移实现（4,255 行；旧值 3,270） |
 | `include/go2cpp/concurrency/detail/context_backend.hpp` | `MakeContext` / `JumpContext` 的 ABI 声明（`Context`、`Transfer`） |
 | `src/concurrency/context_x64.S` | x86_64 换栈汇编（83 行） |
 | `include/go2cpp/concurrency/fiber_local.hpp` | `FiberLocalCache<T>`（逻辑 G 局部存储，见 §8） |
@@ -70,7 +73,7 @@ f.resume();                        // 从 Suspend 之后继续，直到主体返
 // f.state() == FiberState::Completed
 ```
 
-- 首次 `resume()` 才分配栈并创建上下文（`initialize_context`，`fiber.cpp:1708-1740`）。
+- 首次 `resume()` 才分配栈并创建上下文（`Fiber::Impl::initialize_context`，`fiber.cpp:2466`）。
 - `Fiber::Suspend()` 在**非 Fiber 线程**返回 false；因此
   `GO2CPP_CHECK(!Fiber::Suspend())` 可以作为前置断言（`tests/concurrency/test_fiber.cpp:44`）。
 - 需要显式失败信息时用 `resume_result()`（`fiber.hpp:348`），返回
@@ -93,12 +96,12 @@ f.resume();                        // 从 Suspend 之后继续，直到主体返
 | 主体抛异常 | `Running` | `Failed`，异常存进 `failure()` |
 | 析构 `Ready` Fiber | `Ready` | 跳过主体，直接 `Completed`（`fiber.cpp:1256-1265`） |
 | 析构 `Suspended` Fiber | `Suspended` | 置取消 + 由固定父级 resume，等它自然结束（`fiber.cpp:1267-1290`） |
-| 析构时父级不可恢复 | `Suspended` | `abandon_suspended()` → `Failed`，**不伪造 Completed**（`fiber.cpp:1198-1230`） |
+| 析构时父级不可恢复 | `Suspended` | `abandon_suspended()` → `Failed`，**不伪造 Completed**（`fiber.cpp:1748`） |
 
 关键约束：
 
 1. **不能在 Fiber 自己的栈上析构它**：`Impl::~Impl()` 检测
-   `s_current_fiber == m_owner` 时 `std::terminate()`（`fiber.cpp:1232-1237`）。
+   `s_current_fiber == m_owner` 时 `std::terminate()`（`Fiber::Impl::~Impl`，`fiber.cpp:1865`）。
 2. **析构可能阻塞**：主体若忽略取消、永不返回，析构/`join`/`shutdown` 会一直等——
    这保证挂起栈上的 RAII 不被跳过（`fiber.hpp:322-328`）。
 3. **生命周期闸门是 `m_resume_claim`**：析构先取得 claim 再观察终态，避免
@@ -116,16 +119,18 @@ f.resume();                        // 从 Suspend 之后继续，直到主体返
 
 | 项 | 值 | 位置 |
 |---|---|---|
-| `Fiber::DefaultStackSize()` | 128 KiB | `fiber.hpp:281-283` |
-| `Fiber::DefaultStackReserveSize()` | 8 MiB | `fiber.hpp:288-290` |
-| Scheduler 默认初始提交 | `fiber_stack_size = 2048` → 页对齐 4096（**1 页**） | `scheduler.hpp:227`、`fiber.cpp:436-460` |
-| Scheduler 默认预留 | 8 MiB | `scheduler.hpp:231` |
-| 归一化下限 | `max(requested, page_size)`，即**至少 1 页** | `fiber.cpp:449` |
-| 上限检查 | `size + page` 加法在构造期检查，溢出抛 `std::length_error` | `fiber.cpp:409-417`、`:450-459` |
+| `Fiber::DefaultStackSize()` | **128 KiB** | `fiber.hpp:299-301` |
+| `Fiber::DefaultStackReserveSize()` | 8 MiB | `fiber.hpp:306-308` |
+| Scheduler 默认初始提交 | `SchedulerConfig::fiber_stack_size = Fiber::DefaultStackSize()`（**128 KiB**） | `scheduler.hpp:266`、`fiber.cpp:557-565`（归一化） |
+| Scheduler 默认预留 | 8 MiB | `scheduler.hpp:270` |
+| 归一化下限 | `max(requested, page_size)`，即**至少 1 页** | `fiber.cpp:557-565` |
+| 上限检查 | `size + page` 加法在构造期检查，溢出抛 `std::length_error` | `scheduler.hpp:257-266` 注释、`fiber.cpp:557-565` |
 
 > **旧文档的「最小 2 页」已失效**：当前归一化是 1 页，测试断言也改成
 > `stack_size() == page_size`（`tests/concurrency/test_fiber.cpp:54`）。
-> 直接构造 `Fiber(fn)` 仍默认 128 KiB；只有 Scheduler 路径默认 2048→1 页。
+> **旧口径**「直接构造 128 KiB、Scheduler 路径默认 2048→1 页」也已失效：两条路径
+> 现在同源，都取 `Fiber::DefaultStackSize()` = 128 KiB。`scheduler.hpp:257-266` 的注释
+> 记录了放弃 2048 的原因——页对齐后只有 4096 字节，会被一次稍大的栈帧踩穿。
 
 ### 5.2 固定栈布局（回退路径）
 
@@ -191,8 +196,8 @@ reserve = 8 MiB, 整段 mmap(PROT_NONE | MAP_NORESERVE)
 
 | 缓存 | 位置 | 上限 | 键 |
 |---|---|---|---|
-| 线程本地 | `s_thread_stack_pool`（`fiber.cpp:228`） | 32（`fiber.cpp:745`） | `(initial_usable, reserve)` |
-| 全局兜底 | `s_stack_pool` + `s_stack_pool_mutex`（`fiber.cpp:226-227`） | 512（`fiber.cpp:753`） | 同上 |
+| 线程本地 | `s_thread_stack_pool`（`fiber.cpp:284`） | 32（`fiber.cpp:1262`） | `(initial_usable, reserve)` |
+| 全局兜底 | `s_stack_pool` + `s_stack_pool_mutex`（`fiber.cpp:282-283`） | 512（`fiber.cpp:1270`） | 同上 |
 
 - 缓存的是**已解除映射语义的整段映射**（growable）或 `boost.stack_context`（回退）；
   缓存满则 `munmap`/`deallocate`；
@@ -228,7 +233,7 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 
 ### 6.2 resume 的执行路径
 
-`Fiber::Impl::resume_locked()`（`fiber.cpp:1491-1636`）是**整个 Fiber 机制的唯一切换点**：
+`Fiber::Impl::resume_locked()`（`fiber.cpp:2265`）是**整个 Fiber 机制的唯一切换点**：
 
 1. 可选校验调用者（`bind_caller`，`fiber.cpp:1402-1449`）——父子关系不符直接返回 false，
    防止「A 的父级被写成 B」的栈链损坏；
@@ -240,7 +245,7 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
    防止编译器跨线程缓存 `__errno_location()`）；
 6. `JumpContext`；返回后按状态清空 `m_context`/`m_stack`（终态）并恢复 TLS/errno。
 
-调度器路径 `resume_from_scheduler()`（`fiber.cpp:1376-1396`）额外做两件事：
+调度器路径 `resume_from_scheduler()`（`fiber.cpp:2743`）额外做两件事：
 父级只绑一次（`m_scheduler_parent_bound` 缓存），并走 `scheduler_fast`——跳过
 `last_thread` 的加锁写回（只在跨线程时用哈希比较更新，`fiber.cpp:1543-1553`）。
 
@@ -262,14 +267,16 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 
 - `thread_local FiberBin { std::vector<std::unique_ptr<Fiber>> }`（`fiber.cpp:234-238`）：
   一个 M 只访问自己的池，**不跨线程转移仍挂起的 Fiber**。
-- 容量：API 默认参数 **32**（`fiber.hpp:314`、`fiber.cpp:239`），
-  调度器配置 `fiber_bin_capacity` 默认 **128**（`scheduler.hpp:256`、`:280`），
-  硬上限 **4096**（`fiber.cpp:242`）。
-- 回收条件（`RecycleForScheduler`，`fiber.cpp:1845-1871`）：容量非 0；状态
+- 容量：API 默认参数 **32**（`kDefaultFiberBinCapacity`，`fiber.cpp:304`；
+  `Fiber::AcquireForScheduler` 见 `fiber.hpp:330`），
+  调度器配置 `fiber_bin_capacity` 默认 **128**（`scheduler.hpp:295`、
+  `TaskOptions` 同名字段 `scheduler.hpp:326`），硬上限 **4096**
+  （`kMaxFiberBinCapacity`，`fiber.cpp:307`）。
+- 回收条件（`Fiber::RecycleForScheduler`，`fiber.cpp:2679`）：容量非 0；状态
   `Completed/Failed`；不是当前 Fiber；`m_record.use_count() == 1`（没有子 Fiber 仍持有
   父 record）；否则**静默丢弃**，由 `unique_ptr` 正常析构（栈仍回栈缓存）。
 - 重绑定前 `reset_for_scheduler()` 会校验「终态 + 上下文已清空 + 无 resume claim」，
-  违反则抛 `std::logic_error`（`fiber.cpp:1133-1144`）。
+  违反则抛 `std::logic_error`（`Fiber::Impl::reset_for_scheduler`，`fiber.cpp:1664`）。
 
 ---
 
@@ -364,8 +371,8 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 
 - Scheduler 把 Fiber 当 G 在 M/P 上排队；Fiber 不知道 P 的存在。
 - `TaskOptions::stack_size` / `stack_reserve_size` / `stack_growable` 传入 Fiber
-  （`scheduler.hpp:275-288`）；`SchedulerConfig::fiber_stack_growable=false` 时
-  `spawn()` 会强制关闭（`scheduler.hpp:285-287`）。
+  （`scheduler.hpp:320-335`）；`SchedulerConfig::fiber_stack_growable=false` 时
+  `spawn()` 会强制关闭（`scheduler.hpp:331-333`）。
 - Fiber 用 `AcquireForScheduler` / `RecycleForScheduler` 与 M 的 FiberBin 对接；
   普通用户 Fiber 不经过此路径，行为不因池化改变（`fiber.hpp:304-321`）。
 - `resume_from_scheduler()` 与 `resume()` 的分工见 §6.2：前者信任 Task 的 execution
@@ -461,7 +468,9 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 2. **进程级 SIGSEGV 是独占资源**：与用户 handler、JIT、其他协程库冲突，只能通过
    `GO2CPP_GROWABLE_STACK=0` 规避。
 3. **大帧不增长**：>256 KiB 的 `alloca`/VLA 按 fatal 处理。
-4. **直接构造 `Fiber(fn)` 仍默认 128 KiB**：只有 Scheduler 路径默认 1 页 + 8 MiB 预留。
+4. **栈默认值全项目同源**：直接构造 `Fiber(fn)` 与 `SchedulerConfig::fiber_stack_size`
+   都是 `Fiber::DefaultStackSize()` = 128 KiB（`fiber.hpp:299`），再叠加 8 MiB 预留
+   （`scheduler.hpp:270`）；旧口径「Scheduler 路径 2048→1 页」仅作历史。
 5. **跨进程迁移是实验特性**：默认构建不含；只支持无缓冲单等待者；栈帧布局必须跨版本
    稳定；跨机器/跨架构未验证。
 6. **析构可能长时间阻塞**：忽略取消的主体无法被强制终止（这是为保证 C++ RAII 语义）。

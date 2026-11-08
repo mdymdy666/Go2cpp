@@ -1,6 +1,10 @@
 # 模块文档：io（IOManager / epoll）
 
-> **状态：现行**。基线 `HEAD 1b46de8`（2026-10-26 核对，`src/network/` 与 `include/go2cpp/network/` 相对 HEAD 无改动）。
+> **状态：现行**。基线 `HEAD e2a5dec`（2026-11-08 重新核对：`io.cpp` 实测 3299 行、
+> `hook.cpp` 3058 行、`io_backend.cpp` 232 行）。
+> **行号基准**：本文符号级行号已按 `e2a5dec` 核准，写成「符号名（`file:line`）」；
+> 只有区间、没有符号名的 `:NNN-NNN` 是 2026-10 历史定位，定位请用同句符号或
+> `git grep -n '<关键词>' -- src/network/io.cpp`。
 > 本文是 `io`（fd readiness / epoll）模块的**唯一现行文档**：接口、设计、边界、测试都在这里。
 > 旧文档 `docs/gmp-vs-thread-epoll-2026-10-18.md` 的 IOManager 结论已并入本文并在其顶部加了合并标注；
 > `docs/network.md` 的“线程、Fiber 和等待”一节只保留 Socket 层用法，IOManager 细节以本文为准。
@@ -32,11 +36,11 @@
 | 路径 | 内容 | 规模 |
 |---|---|---|
 | `include/go2cpp/network/io.hpp` | `DescriptorToken/Guard`、`IOEvent/WaitStatus`、`Wait*` 结果、`IOManager`、调试快照 | 360 行 |
-| `src/network/io.cpp` | `IOManager::State`（条带/队列/deadline/后端）、poller、事件处理、`wait*` | 2949 行 |
+| `src/network/io.cpp` | `IOManager::State`（条带/队列/deadline/后端）、poller、事件处理、`wait*` | 3299 行 |
 | `include/go2cpp/network/io_backend.hpp` | `IOBackend` 抽象、`BackendEvent`、后端注册表 | 87 行 |
-| `src/network/io_backend.cpp` | Linux `EpollBackend`（epoll + eventfd）、命名后端工厂 | 225 行 |
+| `src/network/io_backend.cpp` | Linux `EpollBackend`（epoll + eventfd）、命名后端工厂 | 232 行 |
 | `include/go2cpp/network/fd_manager.hpp` | `FdContext`/`FdManager`：用户/系统非阻塞与收发超时元数据 | 69 行 |
-| `include/go2cpp/network/hook.hpp` / `src/network/hook.cpp` | libc 拦截：`EAGAIN` 时转 `IOManager::wait_for` | 355 / 2832 行 |
+| `include/go2cpp/network/hook.hpp` / `src/network/hook.cpp` | libc 拦截：`EAGAIN` 时转 `IOManager::wait_for` | 405 / 3058 行 |
 | `include/go2cpp/io.hpp`、`io_backend.hpp`、`fd_manager.hpp`、`hook.hpp` | 兼容旧根路径的转发头（4~23 行） | — |
 
 > **路径澄清**：任务书写的 `include/go2cpp/io/**`、`src/io/**` 目录**不存在**；现行布局把
@@ -51,25 +55,25 @@
 
 | API | 语义 | 实现 |
 |---|---|---|
-| `IOManager(SchedulerConfig, IOBackendPtr)` | 构造时**立即**把 `poll_once/tickle` 装进内部 Scheduler，并把 `this` 登记进全局表 | `io.cpp:2155-2190` |
-| `start()` | 启动调度器与 poller 线程；可重复调用（幂等） | `io.cpp:2209-2227` |
-| `shutdown()` | 停止接收、唤醒并回收线程；可重复 | `io.cpp:2228-2237` |
+| `IOManager(SchedulerConfig, IOBackendPtr)` | 构造时**立即**把 `poll_once/tickle` 装进内部 Scheduler，并把 `this` 登记进全局表 | `IOManager::IOManager` `io.cpp:2429` |
+| `start()` | 启动调度器与 poller 线程；可重复调用（幂等） | `IOManager::start` `io.cpp:2485` |
+| `shutdown()` | 停止接收、唤醒并回收线程；可重复 | `IOManager::shutdown` `io.cpp:2504` |
 | `is_running()` | 生命周期标志 | `io.hpp:238` |
-| `go(fn)` | 提交一个由内部 Scheduler 跑的 Fiber | `io.cpp:2239-2241` |
-| `scheduler()` / `current()` | 内部调度器；当前线程绑定的 manager（经 Scheduler 上的原子指针，无全局锁） | `io.cpp:2940-2948` |
-| `DebugSnapshot()` | 逐条带加锁的只读快照（成本高于普通计数） | `io.cpp:2902-2937` |
+| `go(fn)` | 提交一个由内部 Scheduler 跑的 Fiber | `IOManager::go` `io.cpp:2515` |
+| `scheduler()` / `current()` | 内部调度器；当前线程绑定的 manager（经 Scheduler 上的原子指针，无全局锁） | `io.hpp:326-327` / `IOManager::current` `io.cpp:3290` |
+| `DebugSnapshot()` | 逐条带加锁的只读快照（成本高于普通计数） | `IOManager::DebugSnapshot` `io.cpp:3252` |
 
 ### 3.2 等待（`io.hpp:253-305`）
 
 | API | 返回 | 要点 |
 |---|---|---|
-| `wait(fd, event, deadline, ctx, token)` | `WaitResult{kReady,kTimeout,kCancelled,kClosed,kError}` | 只允许当前 manager 的 managed Fiber；普通线程返回 `kError/EPERM`（`io.cpp:2251-2254`） |
-| `wait_for(fd, event, timeout, ctx)` | 同上 | `timeout<=0` ⇒ deadline=now（立即探测）；溢出饱和到 `max()`（`io.cpp:2391-2400`） |
-| `wait_any(requests, deadline, ctx)` | `WaitAnyResult` | 实际调用 `wait_many` 并取 `ready_indices.front()`（`io.cpp:2815-2830`） |
+| `wait(fd, event, deadline, ctx, token)` | `WaitResult{kReady,kTimeout,kCancelled,kClosed,kError}` | 只允许当前 manager 的 managed Fiber；普通线程返回 `kError/EPERM`（`IOManager::wait` `io.cpp:2552`） |
+| `wait_for(fd, event, timeout, ctx)` | 同上 | `timeout<=0` ⇒ deadline=now（立即探测）；溢出饱和到 `max()`（`IOManager::wait_for` `io.cpp:2706`） |
+| `wait_any(requests, deadline, ctx)` | `WaitAnyResult` | 实际调用 `wait_many` 并取 `ready_indices.front()`（`IOManager::wait_any` `io.cpp:3165`） |
 | `wait_many(requests, deadline, ctx)` | `WaitManyResult.ready_indices` | **不是**“全部完成”的屏障；按请求顺序返回全部已就绪队头 |
-| `cancel(fd, event)` / `cancel_all(fd)` | bool | 唤醒等待者 `kCancelled/ECANCELED`，**不关闭 fd**（`io.cpp:1168-1176`） |
-| `notify_close(fd)` | bool | Hook 在真实 `close` 前调用：失效注册、唤醒 `kClosed/EBADF`、删槽（`io.cpp:2866-2887`） |
-| `NotifyCloseAll(fd)` | void | 跨 manager 路由；回调只持 `State` 弱引用（`io.cpp:2872-2900`） |
+| `cancel(fd, event)` / `cancel_all(fd)` | bool | 唤醒等待者 `kCancelled/ECANCELED`，**不关闭 fd**（`IOManager::cancel` `io.cpp:3208`、`cancel_all` `:3212`） |
+| `notify_close(fd)` | bool | Hook 在真实 `close` 前调用：失效注册、唤醒 `kClosed/EBADF`、删槽（`IOManager::notify_close` `io.cpp:3216`） |
+| `NotifyCloseAll(fd)` | void | 跨 manager 路由；回调只持 `State` 弱引用（`IOManager::NotifyCloseAll` `io.cpp:3222`） |
 
 ### 3.3 代际与后端
 
@@ -78,7 +82,7 @@
 | `DescriptorToken`（`io.hpp:30-47`） | 不拥有 fd；`fd()`/`generation()`/`valid()`；析构不影响 fd |
 | `DescriptorGuard`（`io.hpp:69-87`） | 按 fd 分条带的**递归锁** + `Capture(fd)` / `Invalidate(fd)`；绝不能跨阻塞系统调用或 park 持有 |
 | `IOBackend`（`io_backend.hpp:26-84`） | `initialize/add_or_modify/remove/wait/wake/drain_wake/shutdown` + 能力查询 `supports_zero_interest/supports_one_shot` |
-| `RegisterBackend/UnregisterBackend/CreateBackend/DefaultBackendName` | 进程级命名工厂；**默认后端不可注销**（`io_backend.cpp:186-215`） |
+| `RegisterBackend/UnregisterBackend/CreateBackend/DefaultBackendName` | 进程级命名工厂；**默认后端不可注销**（`io_backend.cpp:181-215`） |
 
 ---
 
@@ -89,7 +93,7 @@
 这是本次核对中最容易搞错的一点，源码里有**互相矛盾的注释**，以可执行行为为准：
 
 - `EpollBackend::add_or_modify` 注册的事件掩码是 `EPOLLERR|EPOLLHUP|EPOLLET`，读再加
-  `EPOLLIN|EPOLLRDHUP`，写再加 `EPOLLOUT`（`src/network/io_backend.cpp:85-100`）——
+  `EPOLLIN|EPOLLRDHUP`，写再加 `EPOLLOUT`（`src/network/io_backend.cpp:87-90`）——
   **没有 `EPOLLONESHOT`**；
 - `supports_one_shot()` **返回 false**（`io_backend.cpp:72`），尽管其注释写着“支持 EPOLLONESHOT”；
 - 因此 `IOManager` 的 `one_shot` 分支（`io.cpp:1324-1346`、`1484-1493`）在 Linux 默认后端上
@@ -101,7 +105,7 @@
 ET 下的三个必要动作：
 
 1. **同一 fd 还有等待者时必须 MOD 重 arm**：一次边沿只唤醒队头一个节点，若队列非空，
-   置 `force_rearm=true`（`io.cpp:1531-1535`），下一次 `update_interest_locked` 强制
+   置 `force_rearm=true`（`io.cpp:1601`），下一次 `update_interest_locked` 强制
    `EPOLL_CTL_MOD` 让内核重新产生边沿；
 2. **无等待者时的边沿不能丢**：`process_event_locked` 在没有等待者时把方向记入
    `pending_read/pending_write`（`io.cpp:1501-1526`），下一次 `register_wait` 直接消费，
@@ -111,17 +115,17 @@ ET 下的三个必要动作：
 
 ### 4.2 数据结构
 
-`IOManager::State`（`src/network/io.cpp:264-292`）：
+`IOManager::State`（`src/network/io.cpp:302`）：
 
 | 成员 | 角色 | 位置 |
 |---|---|---|
-| `m_stripes[64]` | fd → `FdSlot` 的分片表，`fd & 63` 定位，`alignas(64)` 独占 cacheline | `io.cpp:2043-2064` |
-| `m_deadline_order` | `multimap<time_point, node_id>`，IO 等待超时 | `io.cpp:2106` |
-| `m_deadline_index` | `unordered_map<node_id, TimerRecord{order, weak_ptr<WaitNode>}>`，O(1) 摘除 | `io.cpp:645-664` |
-| `m_backend` | `IOBackend`（默认 epoll，含 eventfd 唤醒） | `io.cpp:2101` |
+| `m_stripes[64]` | fd → `FdSlot` 的分片表，`fd & 63` 定位，`alignas(64)` 独占 cacheline | `io.cpp:194`（`std::array<Stripe, kStripeCount>`，`kStripeCount=64` 在 `:175`） |
+| `m_deadline_order` | `multimap<time_point, node_id>`，IO 等待超时 | `io.cpp:2380` |
+| `m_deadline_index` | `unordered_map<node_id, TimerRecord{order, weak_ptr<WaitNode>}>`，O(1) 摘除 | `io.cpp:2381` |
+| `m_backend` | `IOBackend`（默认 epoll，含 eventfd 唤醒） | `io.cpp:2285` |
 | `m_registrations`（token 编码） | epoll token = `(fd+1)<<32 | seq`，迟到事件靠序号拒绝 | `io.cpp:302-315` |
-| `WaitNode` | 一次等待：`id/fd/generation/event/task/descriptor/outcome(原子 CAS)/wake_mutex` | `io.cpp:317-520` |
-| `FdSlot` | 每 fd：`readers/writers` FIFO、`registered/armed/interest/registration_id/force_rearm/pending_*`、`generation` | `io.cpp:578-639` |
+| `WaitNode` | 一次等待：`id/fd/generation/event/task/descriptor/outcome(原子 CAS)/wake_mutex` | `io.cpp:355` |
+| `FdSlot` | 每 fd：`readers/writers` FIFO、`registered/armed/interest/registration_id/force_rearm/pending_*`、`generation` | `io.cpp:626` |
 
 > `io.cpp:264-292` 的成员表本身已**过期**：它写的 `m_deadline`/`m_registrations`/`m_eventfd`
 > 与现行成员名不对应（现行是 `m_deadline_order`/`m_deadline_index`，eventfd 在后端内部）。
@@ -135,13 +139,13 @@ ET 下的三个必要动作：
 **两条驱动路径共享同一个后端/同一个 epoll fd**：
 
 1. **独立 poller 线程**：`State::start` 在 `!m_worker_polling` 时创建 `m_poller`
-   （`io.cpp:721-731`），跑 `poll_loop()`（`io.cpp:1725-1790`）；
+   （`io.cpp:721-731`），跑 `poll_loop()`（`io.cpp:1792`）；
 2. **worker 空闲自 poll**：构造时 `set_worker_polling(true)` 并注入
    `Scheduler::set_io_idle_poller(poll_once, tickle)`（`io.cpp:2178-2190`），worker 无 G 可跑时
    自己 `epoll_wait`，就绪事件**在本线程**处理，G 直接投回本 P（`io.cpp:1828-1845`、
    `src/concurrency/scheduler.cpp:4387` 的调度器侧注释）。
 
-`poll_once`（`io.cpp:1878-1935`）的步骤：
+`poll_once`（`io.cpp:2129`）的步骤：
 
 1. 后端不可用/已停止 ⇒ 返回 -1，让调用方退回条件变量等待，避免忙循环；
 2. 有效超时 = `min(timeout_ms, poll_timeout_ms())`；有 deadline 已到期直接取 0；
@@ -155,7 +159,7 @@ ET 下的三个必要动作：
 
 ### 4.4 注册 → park → 唤醒（与 Fiber park 的集成）
 
-`wait()` 的完整链路（`src/network/io.cpp:2243-2390`）：
+`wait()` 的完整链路（`IOManager::wait`，`src/network/io.cpp:2552`）：
 
 1. 前置：必须是本 manager 的当前 G，否则 `EPERM`；`TimePoint::max()` 归一化为“无超时”，
    避免每条空闲连接都挂一个定时器节点把 `epoll_wait` 变成忙轮询（`io.cpp:2256-2261`）；
@@ -164,14 +168,13 @@ ET 下的三个必要动作：
    不进入 Hook、也不再注册（`io.cpp:84-130`）；
 4. `register_wait`：条带锁内二次校验 fd 代际 → 复用/新建 `WaitNode` → 入 FIFO →
    需要超时才在**同一临界区**登记 deadline（锁序：条带 → timer）→ `update_interest_locked`
-   发布 epoll 兴趣；只有**新增了更早的 deadline** 才 `tickle()`（`io.cpp:786-1036`）；
+   发布 epoll 兴趣；只有**新增了更早的 deadline** 才 `tickle()`（`register_wait`，`io.cpp:847`）；
 5. Context 回调：`Done().AddCallback` 里 `claim(kTimeout|kCancelled)`，
    与 epoll/超时路径竞争同一个 `outcome`；
 6. `park_io(node->task)` 循环：唤醒后先查 `outcome`，未完成则处理伪唤醒；
    若任务被取消、scheduler 变化或 scheduler 已停止，则 `claim(kCancelled/ECANCELED)` 兜底
    （`io.cpp:2343-2370`）；
-7. 结果解码；`RemoveCallback`；`recycle_node` 进 TLS 缓存（声明在 `io.cpp:544-547`，
-   回收在 `io.cpp:1079`）。
+7. 结果解码；`RemoveCallback`；`recycle_node` 进 TLS 缓存（`recycle_node`，`io.cpp:1146`）。
 
 **单赢家**：`claim()` 用 CAS 把 `outcome` 从 0 改成 `(status|errno)`，epoll 事件、
 `expire_timers`、`notify_close`、Context 取消四方只有第一个成功（`io.cpp:1211-1227`）。
@@ -180,12 +183,12 @@ ET 下的三个必要动作：
 
 ### 4.5 与 Hook 的集成
 
-- `hook::bind_io_manager(manager)` 把 manager 绑到当前线程（`hook.hpp:52-56`、
-  `hook.cpp:1523-1530`，RAII 版 `ScopedIOManagerBinding` 在 `hook.hpp:227-237`）；
+- `hook::bind_io_manager(manager)` 把 manager 绑到当前线程（`hook::bind_io_manager`，
+  `hook.cpp:1699`；RAII 版 `ScopedIOManagerBinding` 在 `hook.cpp:1763`/`:1768`）；
 - Hook 的 `read/write/recv/send/connect/accept` 统一走 `cooperative_io`：
   先做一次**真实 syscall**，`EAGAIN` 才注册 epoll 并 park，唤醒后**重试**（数据可能被别的读者取走）
-  （`src/network/hook.cpp:1054-1120`，步骤注释同段）；
-- `close` 路径先 `IOManager::NotifyCloseAll(fd)` 再真正关闭（`hook.cpp:807-811`），
+  （`cooperative_io`，`src/network/hook.cpp:1161`）；
+- `close` 路径先 `IOManager::NotifyCloseAll(fd)` 再真正关闭（`hook.cpp:811`），
   保证“close 后数字 fd 复用”不会把旧事件交给新连接；
 - `DescriptorGuard` 在 syscall 期间持有 fd 条带锁，**绝不跨 park 持有**（`io.hpp:60-68`）。
 
@@ -204,7 +207,7 @@ ET 下的三个必要动作：
 
 ### 5.2 ET 的四个坑
 
-1. **多等待者**：只唤醒队头，剩余必须 MOD 重 arm；漏掉就会“后面的 Fiber 永远等”（`io.cpp:1531-1535`）；
+1. **多等待者**：只唤醒队头，剩余必须 MOD 重 arm；漏掉就会“后面的 Fiber 永远等”（`io.cpp:1601`）；
 2. **无等待者**：边沿只能记 pending，不能丢；`pending_*` 与 `interest` 必须同步（`io.cpp:1501-1526`）；
 3. **interest 收缩**：必须精确 MOD，否则残留方向会持续报告（`io.cpp:1357-1363`）；
 4. **关闭后的 HUP/ERR**：`interest==0` 的保留注册仍可能收到 `EPOLLERR/EPOLLHUP`，
@@ -242,9 +245,9 @@ ET 下的三个必要动作：
 
 | 用例 | 内容 | 注册位置 |
 |---|---|---|
-| `go2cpp_io_audit` | 7 个 HUP/shutdown/cancel/close 审计场景，`TIMEOUT 300` | `cmake/Go2CppTests.cmake:817-825` |
-| `go2cpp_tests` + `GO2CPP_TEST_FILTER=io` | `run_io_tests()`：13 个场景（见下） | `cmake/Go2CppTests.cmake:216`、`tests/test_main.cpp:96` |
-| `go2cpp_hook_*`（hook 套件） | Hook 侧 park/close 行为，跨模块 | `cmake/Go2CppTests.cmake:455-495` |
+| `go2cpp_io_audit` | 7 个 HUP/shutdown/cancel/close 审计场景，`TIMEOUT 300` | `cmake/Go2CppTests.cmake:949-957` |
+| `go2cpp_tests` + `GO2CPP_TEST_FILTER=io` | `run_io_tests()`：13 个场景（见下） | `cmake/Go2CppTests.cmake:217`、`tests/test_main.cpp:107` |
+| `go2cpp_hook_*`（hook 套件） | Hook 侧 park/close 行为，跨模块 | `cmake/Go2CppTests.cmake:501-521` |
 
 ### 6.2 场景与规模（源码常量）
 
@@ -260,7 +263,7 @@ ET 下的三个必要动作：
 | `test_wait_any_and_wait_many` / `test_wait_any_cancellation_and_close` | 多 fd 语义、取消与关闭 |
 | 其余 6 个 | 单 P、shutdown 唤醒无限等待、嵌套 Fiber、伪唤醒、立即探测、后端工厂 |
 
-`tests/network/test_io_audit.cpp`（477 行）：
+`tests/network/test_io_audit.cpp`（478 行）：
 
 | 场景 | 规模 |
 |---|---|

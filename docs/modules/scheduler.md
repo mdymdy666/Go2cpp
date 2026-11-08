@@ -1,6 +1,12 @@
 # 模块文档：scheduler（GMP 调度器）
 
-> **状态：现行**。基线 `HEAD 1b46de8`（2026-10-26 核对）。
+> **状态：现行**。基线 `HEAD e2a5dec`（2026-11-08 重新核对：`scheduler.cpp` 实测
+> 6730 行、`scheduler/scheduler.hpp` 1377 行）。
+> **行号基准与漂移约定**：§3 的 API/符号级行号已按 `e2a5dec` 逐条核准，并写成
+> 「符号名（`file:line`）」；行号会随提交漂移，**定位以符号名为准**。§4/§5 中少数
+> 只有区间、没有符号名的 `:NNN-NNN`（如 `:3833-3857`）仍是 2026-10 基线（4597 行
+> 版本）的历史定位，不是当前行号；定位请用同句的符号或关键词
+> `git grep -n '<关键词>' -- src/concurrency/scheduler.cpp`。
 > 本文是 `scheduler` 模块的**唯一现行文档**：接口、设计、边界、测试都在这里。
 > 旧文档（`docs/scheduler.md`、`docs/gmp-optimization-log.md`、`docs/gmp-perf-analysis.md`、
 > `docs/gmp-scenario-analysis.md`、`docs/gmp-use-cases.md`、`docs/concurrency-park-points.md`、
@@ -21,17 +27,17 @@
 | P | 私有 `Scheduler::Impl::Processor` | 一个本地 runqueue + 活动/运行 M 计数 | `SchedulerConfig::processor_count`，默认硬件并发 |
 | M | 私有 `Scheduler::Impl::Machine` + `std::thread` | 真正执行字节码/代码的线程，及其首选 P | `min_workers`（常驻）+ 阻塞区补位，受 `max_workers` 封顶 |
 
-职责边界（`include/go2cpp/concurrency/scheduler/scheduler.hpp:572-586`）：
+职责边界（`include/go2cpp/concurrency/scheduler/scheduler.hpp:856-891`，`class Scheduler` 的类注释）：
 
 - **做**：任务生命周期、GMP 绑定、本地/全局队列、work stealing、park/wake 交接、
   取消与失败传播、sysmon 观测、有界 shutdown、指标与快照。
 - **不做**：不替换用户提供的同步原语；不异步抢占任意 C++ 栈；不拥有调用方保存的
   `Task` 句柄；不实现 IO/定时器轮询（由 `IOManager`、`TimerService` 注入）。
 - **关键前提**：所有阻塞原生调用必须通过 `BlockingRegion` 或 Hook 边界显式声明，
-  调度器**不能**从别的线程强行切断任意 C++ 调用栈（`scheduler.hpp:580`）。
+  调度器**不能**从别的线程强行切断任意 C++ 调用栈（`scheduler.hpp:861-862`）。
 
 `include/go2cpp/concurrency/scheduler.hpp` 只是转发头（18 行），真身在
-`include/go2cpp/concurrency/scheduler/scheduler.hpp`（968 行）。
+`include/go2cpp/concurrency/scheduler/scheduler.hpp`（1377 行）。
 
 ---
 
@@ -39,8 +45,8 @@
 
 | 文件 | 内容 |
 |---|---|
-| `include/go2cpp/concurrency/scheduler/scheduler.hpp` | 全部公开接口：状态枚举、`SchedulerConfig`、`Task`、`Scheduler`、快照与指标（968 行） |
-| `src/concurrency/scheduler.cpp` | 实现：`Task` 状态机、`Scheduler::Impl`（P/M/队列/分条）、worker_loop、sysmon、park/wake、shutdown（4597 行） |
+| `include/go2cpp/concurrency/scheduler/scheduler.hpp` | 全部公开接口：状态枚举、`SchedulerConfig`、`Task`、`Scheduler`、快照与指标（1377 行） |
+| `src/concurrency/scheduler.cpp` | 实现：`Task` 状态机、`Scheduler::Impl`（P/M/队列/分条）、worker_loop、sysmon、park/wake、shutdown（6730 行） |
 | `src/concurrency/fiber.cpp` / `context_x64.S` | G 的执行载体（见 [fiber.md](fiber.md)） |
 | `include/go2cpp/concurrency/thread_policy.hpp` | `ScopedThreadParticipation` 等线程策略元数据，仅影响线程亲和性提示 |
 | `include/go2cpp/concurrency/core/parking_condition.hpp` | worker 空转等待用的 futex 化条件变量 |
@@ -53,27 +59,27 @@
 
 | API | 位置 | 语义 |
 |---|---|---|
-| `Scheduler(SchedulerConfig config = {})` | `scheduler.hpp:614` | 构造；`Impl` 在构造期归一化配置并创建 P |
-| `Scheduler(std::size_t processor_count)` | `:615` | 便捷构造，等价于只设 P 数 |
-| `void start()` | `:621`，实现 `scheduler.cpp:2021` | 拉起 `min_workers` 个基础 M 与 sysmon |
-| `bool shutdown_for(duration)` | `:627`，实现 `scheduler.cpp:2075` | 有界收尾；超时/worker 自身调用返回 false，可稍后再试 |
-| `void shutdown()` | `:622`，实现 `scheduler.cpp:2286` | 无界收尾 |
-| `bool is_running()` | `:628` | 观测 |
-| `BlockingRegion`（RAII，不可移动） | `:593-612`，实现 `scheduler.cpp:3383-3404` | 声明「本 M 将进入原生阻塞调用」 |
+| `Scheduler(SchedulerConfig config = {})` | `scheduler.hpp:919` | 构造；`Impl` 在构造期归一化配置并创建 P |
+| `Scheduler(std::size_t processor_count)` | `scheduler.hpp:920` | 便捷构造，等价于只设 P 数 |
+| `void start()` | `scheduler.hpp:946`（`Scheduler::start`，实现 `scheduler.cpp:3327`） | 拉起 `min_workers` 个基础 M 与 sysmon |
+| `bool shutdown_for(duration)` | `scheduler.hpp:978`（`Scheduler::shutdown_for`，实现 `scheduler.cpp:3471`） | 有界收尾；超时/worker 自身调用返回 false，可稍后再试 |
+| `void shutdown()` | `scheduler.hpp:973`（`Scheduler::shutdown`，实现 `scheduler.cpp:3690`） | 无界收尾 |
+| `bool is_running()` | `scheduler.hpp:979` | 观测 |
+| `BlockingRegion`（RAII，不可移动） | `scheduler.hpp:898`（`Scheduler::BlockingRegion`，实现 `scheduler.cpp:5239`、`:5253`） | 声明「本 M 将进入原生阻塞调用」 |
 
-`SchedulerConfig` 关键字段与默认值（`scheduler.hpp:206-268`，归一化见
-`scheduler.cpp:1247-1316`）：
+`SchedulerConfig` 关键字段与默认值（`scheduler.hpp:241-312`，归一化在
+`Scheduler::Impl` 构造期，`scheduler.cpp:2219` 起）：
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `processor_count` | 0 → 硬件并发 | P 数 = 并行度；`default_processor_count()` 见 `scheduler.cpp:236` |
-| `max_workers` | 0 → `2*P`（允许超额时），并受 `min(P, max)` 约束 | `scheduler.cpp:1259-1281` |
+| `processor_count` | 0 → 硬件并发 | P 数 = 并行度；`default_processor_count()` 见 `scheduler.cpp:364` |
+| `max_workers` | 0 → `2*P`（允许超额时），并受 `min(P, max)` 约束 | `scheduler.cpp:2457-2479`（`effective_blocking` → `worker_ceiling`） |
 | `min_workers` | 0 → P | 常驻基础 M；**默认不允许空闲退出** |
 | `idle_wait` | 10 ms | worker 空转等待节拍 |
-| `local_queue_limit` | 256 | P 本地队列软上限；超过时入队改投全局队列（`scheduler.cpp:2637-2648`） |
+| `local_queue_limit` | 256 | P 本地队列软上限；超过时入队改投全局队列（`scheduler.cpp:4070-4080`） |
 | `terminal_collect_interval` | 256 | 每完成 N 个终态 G 回收一个注册表条带（共 16 条） |
 | `idle_worker_timeout` | 250 ms | 补充 M 复查阻塞是否结束的周期 |
-| `fiber_stack_size` | 2048 | 初始提交量；页对齐后最小 1 页（4096） |
+| `fiber_stack_size` | `Fiber::DefaultStackSize()` = **128 KiB**（`scheduler.hpp:266`） | 初始提交量；页对齐后最小 1 页。旧默认 2048（页对齐 4096）会被一次稍大栈帧踩穿，见 `scheduler.hpp:257-266` 注释 |
 | `fiber_stack_reserve_size` | 8 MiB | 每 Fiber 预留虚拟地址 |
 | `fiber_stack_growable` | true | 按需增长总开关 |
 | `fiber_bin_capacity` | 128（clamp 到 4096） | 每 M 的 Fiber 复用池上限 |
@@ -82,24 +88,24 @@
 | `allow_idle_shrink` | **false** | true 才恢复「空闲超时缩容到 min_workers」 |
 | `enable_sysmon` / `sysmon_interval` / `long_syscall_threshold` | true / 10 ms / 50 ms | 长阻塞监控 |
 | `pin_workers_to_cpu` | false | 把 M 绑到与 P 对应的 CPU（Linux） |
-| `collect_metrics` | true | 关闭后不再累计计时，语义不变 |
+| `collect_metrics` | **false**（`scheduler.hpp:301`） | 默认关闭；打开后才累计指标，代价是每任务两次取钟 |
 | `observer` | 空 | 生命周期事件观察者（见 §5.5） |
 
 ### 3.2 提交与执行
 
 | API | 位置 | 语义 |
 |---|---|---|
-| `spawn(Function)` / `spawn(Function, TaskOptions)` | `scheduler.hpp:677-678` | 创建 G 并入队；返回 `shared_ptr<Task>` |
-| `go(...)` / `Spawn` / `Go` / `add(...)` | `:697`、`:767-778` | 同义便捷入口；`add(task)` 返回入队结果或空指针 |
-| `enqueue(task)` | `:698`，实现 `scheduler.cpp:2443` | 重新发布一个已构造 G |
-| `schedule_at / schedule_after / schedule_every` | `:685-696` | 经 `TimerService` 在到期后提交 Fiber（定时器线程不直接恢复栈） |
-| `yield(task)` / `yield_current()` | `:717`、`:729` | 当前 G 让出执行权，回本 P 队列 |
-| `park(task)` / `park_current()` | `:718`、`:730` | 当前 G 进入等待态 |
-| `park_wait(task)` | `:722` | 同步原语等待的轻量挂起（避免每次 handoff 拿 admission 锁） |
-| `park_io(task)` | `:728` | IO 就绪等待；诊断帧保留 `SuspendReason::Io` |
-| `park_wait_for_cleanup(task)` | `:725` | 取消清理阶段专用：允许在 shutdown/draining 中 park |
-| `Task::wait() / wait_for(d)` | `:451-452` | 等待终态；Managed G 用 `ParkingCondition`，普通线程走原生条件变量 |
-| `Task::run()` | 实现 `scheduler.cpp:809` | worker 的执行入口（内部串行化执行权） |
+| `spawn(Function)` / `spawn(Function, TaskOptions)` | `scheduler.hpp:1040-1041` | 创建 G 并入队；返回 `shared_ptr<Task>` |
+| `go(...)` / `Spawn` / `Go` / `add(...)` | `scheduler.hpp:1060`、`:1130`（`Spawn`）、`:1133`（`Go`）、`:1065-1069` | 同义便捷入口；`add(task)` 返回入队结果或空指针 |
+| `enqueue(task)` | `scheduler.hpp:1061`（`Scheduler::enqueue`，实现 `scheduler.cpp:3905`） | 重新发布一个已构造 G |
+| `schedule_at / schedule_after / schedule_every` | `scheduler.hpp:1048-1057` | 经 `TimerService` 在到期后提交 Fiber（定时器线程不直接恢复栈） |
+| `yield(task)` / `yield_current()` | `scheduler.hpp:1080`、`:1092` | 当前 G 让出执行权，回本 P 队列 |
+| `park(task)` / `park_current()` | `scheduler.hpp:1081`、`:1093` | 当前 G 进入等待态 |
+| `park_wait(task)` | `scheduler.hpp:1085` | 同步原语等待的轻量挂起（避免每次 handoff 拿 admission 锁） |
+| `park_io(task)` | `scheduler.hpp:1091` | IO 就绪等待；诊断帧保留 `SuspendReason::Io` |
+| `park_wait_for_cleanup(task)` | `scheduler.hpp:1088` | 取消清理阶段专用：允许在 shutdown/draining 中 park |
+| `Task::wait() / wait_for(d)` | `scheduler.hpp:628-629` | 等待终态；Managed G 用 `ParkingCondition`，普通线程走原生条件变量 |
+| `Task::run()` | 实现 `scheduler.cpp:1721`（`Task::run`） | worker 的执行入口（内部串行化执行权） |
 
 `TaskOptions`（`scheduler.hpp:275-288`）：`stack_size`、`task_class`、
 `fiber_bin_capacity`、`stack_reserve_size`、`stack_growable`。
@@ -108,13 +114,13 @@
 
 | API | 位置 | 返回值语义 |
 |---|---|---|
-| `wake(task)` | `scheduler.hpp:734`，实现 `scheduler.cpp:2997` | `true` 已入队；`false` 仍可能已接受 pending 唤醒 |
-| `wake_registered(task)` | `:738`，实现 `scheduler.cpp:3001` | 已注册 G 的快速唤醒，跳过所有权校验 |
-| `wake_io(task)` | `:739`，实现 `scheduler.cpp:3105` | IO 轮询器专用；只发布状态/token，不碰 Fiber 栈 |
-| `wake_io_batch(tasks)` | `:747`，实现 `scheduler.cpp:3166` | 批量唤醒：先逐任务 `Waiting→Runnable`，再按最近 P 分桶入队；**只接受本调度器已注册的 G** |
-| `wake_or_cancel(task)` | `:750`，实现 `scheduler.cpp:3297` | 终态交接：跨越 shutdown/admission 竞态 |
-| `cancel(task)` | `:751`，实现 `scheduler.cpp:3350` | 协作取消；不等待 |
-| `Task::park_for_scheduler()` | 实现 `scheduler.cpp:577` | `kParked` / `kRequeued` / `kRejected`（见 §4.4） |
+| `wake(task)` | `scheduler.hpp:1097`（`Scheduler::wake`，实现 `scheduler.cpp:4736`） | `true` 已入队；`false` 仍可能已接受 pending 唤醒 |
+| `wake_registered(task)` | `scheduler.hpp:1101`（实现 `scheduler.cpp:4766`） | 已注册 G 的快速唤醒，跳过所有权校验 |
+| `wake_io(task)` | `scheduler.hpp:1102`（实现 `scheduler.cpp:4923`） | IO 轮询器专用；只发布状态/token，不碰 Fiber 栈 |
+| `wake_io_batch(tasks)` | `scheduler.hpp:1110`（实现 `scheduler.cpp:4992`） | 批量唤醒：先逐任务 `Waiting→Runnable`，再按最近 P 分桶入队；**只接受本调度器已注册的 G** |
+| `wake_or_cancel(task)` | `scheduler.hpp:1113`（实现 `scheduler.cpp:5119`） | 终态交接：跨越 shutdown/admission 竞态 |
+| `cancel(task)` | `scheduler.hpp:1114`（实现 `scheduler.cpp:5206`） | 协作取消；不等待 |
+| `Task::park_for_scheduler()` | 实现 `scheduler.cpp:1433`（`Task::park_for_scheduler`） | `kParked` / `kRequeued` / `kRejected`（见 §4.4） |
 
 `WakeAction`（`kRejected/kEnqueue/kPending`，`scheduler.hpp:62-66`）与
 `ParkAction`（`kRejected/kParked/kRequeued`，`:69-73`）是状态机的对外枚举。
@@ -123,21 +129,22 @@
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `processor_count()` / `worker_count()` / `runnable_count()` | `scheduler.hpp:788-790` | 标量计数 |
-| `global_runnable_count()` | `:791` | 全局队列长度（不含 incoming/P 本地） |
-| `processors()` / `machines()` | `:798-799`，实现 `scheduler.cpp:3557`、`:3658` | 只读快照，不授予队列所有权 |
-| `DebugSnapshotTasks()` | `:806`，实现 `scheduler.cpp:3573` | 枚举注册表中**非终态**的 G |
-| `IsTaskAlive(gid)` | `:817`，实现 `scheduler.cpp:3608` | 单条带查询，开销与历史任务数无关 |
-| `TaskTerminal(gid)` | `:828` | `kCompleted/kFailed/kCancelled`；`kUnknown` **不等于**已终止 |
-| `metrics()` | `:860` | `SchedulerMetrics` 累计计数器（见下） |
-| `sysmon_running()` / `sysmon_pass_count()` | `:856-859` | monitor 活性心跳 |
-| `ForceWakeIdle()` | `:853`，实现 `scheduler.cpp:3533` | 诊断用受控唤醒（转发 `notify_all_workers()`） |
-| `current_task()` / `current_task_ptr()` / `current_machine_id()` / `current_processor_id()` | `:868-887` | 线程局部观测 |
-| `current_scheduler()` | `:873` | 当前 worker 所属调度器 |
+| `processor_count()` / `worker_count()` / `runnable_count()` | `scheduler.hpp:1160-1162` | 标量计数 |
+| `global_runnable_count()` | `scheduler.hpp:1163` | 全局队列长度（不含 incoming/P 本地） |
+| `processors()` / `machines()` | `scheduler.hpp:1170-1171`，实现 `Scheduler::processors` `scheduler.cpp:5434`、`Scheduler::machines` `:5538` | 只读快照，不授予队列所有权 |
+| `DebugSnapshotTasks()` | `scheduler.hpp:1178`，实现 `scheduler.cpp:5450` | 枚举注册表中**非终态**的 G |
+| `IsTaskAlive(gid)` | `scheduler.hpp:1189`，实现 `scheduler.cpp:5486` | 单条带查询，开销与历史任务数无关 |
+| `TaskTerminal(gid)` | `scheduler.hpp:1200` | `kCompleted/kFailed/kCancelled`；`kUnknown` **不等于**已终止 |
+| `metrics()` | `scheduler.hpp:1232` | `SchedulerMetrics` 累计计数器（见下） |
+| `sysmon_running()` / `sysmon_pass_count()` | `scheduler.hpp:1228`、`:1231` | monitor 活性心跳 |
+| `ForceWakeIdle()` | `scheduler.hpp:1225`，实现 `scheduler.cpp:5410` | 诊断用受控唤醒（转发 `notify_all_workers()`） |
+| `current_task()` / `current_task_ptr()` / `current_machine_id()` / `current_processor_id()` | `scheduler.hpp:1240`、`:1244`、`:1258`、`:1259` | 线程局部观测 |
+| `current_scheduler()` | `scheduler.hpp:1245` | 当前 worker 所属调度器 |
 
-`SchedulerMetrics`（`scheduler.hpp:355-366`）字段：`task_runs`、`task_completions`、
+`SchedulerMetrics`（`scheduler.hpp:406`）字段：`task_runs`、`task_completions`、
 `fiber_resume_ns`、`local_queue_pops`、`steal_pops`。它们**只增不减、无时间窗**，
-适合看趋势与比例，不适合直接算 QPS（`:341-354`）。
+适合看趋势与比例，不适合直接算 QPS（结构体上方的字段注释；且 `collect_metrics`
+默认 false 时全为 0）。
 
 ---
 
@@ -145,20 +152,20 @@
 
 ### 4.1 G：`Task` 状态机
 
-`GState`（`scheduler.hpp:76-94`）：`kNew → kRunnable → kRunning →
+`GState`（`scheduler.hpp:83`）：`kNew → kRunnable → kRunning →
 kRunnable|kWaiting|kDead|kCancelled|kFailed`。别名 `New/Runnable/...` 供转译代码直接使用。
 
 不变量（`scheduler.cpp` 与 `docs/scheduler.md` 原有契约，已核对实现）：
 
-- 注册表（16 条带，`kRegistryStripeCount = 16`，`scheduler.cpp:1056`）强持有所有
+- 注册表（16 条带，`kRegistryStripeCount = 16`，`scheduler.cpp:2002`）强持有所有
   **非终态** G —— 包括已 park、不在任何队列里的 G，防止挂起栈被提前销毁
   （`scheduler.cpp:1686-1690`）；
 - 一个可运行 G 最多拥有一个队列节点：`m_queued` 是入队权；`m_execution_claim`
   是执行权；出队与 `Runnable→Running` 在 `try_mark_running()` 的同一临界区完成
-  （`scheduler.cpp:610-624`）；
+  （`Task::try_mark_running`，`scheduler.cpp:1481`）；
 - `runnable` 计数只统计已接纳的队列节点，pending wake 不计入；
 - 用户回调/捕获对象**绝不在**调度器锁内析构：回收路径先把条目搬到
-  `deferred_destruction`，锁外再 `release_callable()`（`scheduler.cpp:4300-4351`）。
+  `deferred_destruction`，锁外再 `release_callable()`（`scheduler.cpp:2710` 起 `deferred_destruction` 回收段）。
 
 ### 4.2 队列拓扑与取任务路径
 
@@ -171,7 +178,7 @@ kRunnable|kWaiting|kDead|kCancelled|kFailed`。别名 `New/Runnable/...` 供转�
 | `global_queue` | `std::deque`，admission 锁保护（`:1925`） | 本地队列满、shutdown 收尾、worker 侧入队 | admission 路径 |
 | 紧急救援链 `emergency_head/tail` | `Task` 内嵌 `m_emergency_next`（`:1926-1927`） | 分配失败、shutdown、取消收尾 | admission 路径优先取 |
 
-worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
+worker_loop（`Scheduler::worker_loop`，`scheduler.cpp:5663`）每轮按固定顺序取 G：
 
 1. **本地快路径**（`:3833-3857`）：只在 `runnable > P` 且自己 P 有货时执行，
    只拿 P 队列锁，不碰调度器总锁。取到后立刻 `try_mark_running()` claim。
@@ -186,7 +193,7 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
    `ParkingCondition` 上，按 `idle_wait`/`idle_worker_timeout` 超时醒来重检。
 
 `local_queue_limit` 只在 **admission 入队**路径生效：本地队列达到上限时把新 G 放进
-`global_queue`（`scheduler.cpp:2637-2648`），避免单个 P 无限膨胀。
+`global_queue`（`scheduler.cpp:4070-4080`），避免单个 P 无限膨胀。
 
 ### 4.3 work stealing
 
@@ -205,7 +212,7 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 
 ### 4.4 park / wake 协议
 
-**park 入口**（`Task::park_for_scheduler()`，`scheduler.cpp:577-607`）：
+**park 入口**（`Task::park_for_scheduler()`，`scheduler.cpp:1433`）：
 
 1. 契约检查（必须在状态转换前）：若当前 G 处于 `SpinMutex` 临界区
    （`no_park_depth > 0`）→ debug abort / release 降级并计数；
@@ -216,7 +223,8 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
    留在当前执行流（避免「先通知后挂起」丢唤醒）；
 5. 提交 `kWaiting` → `kParked`。
 
-**wake 入口**（`scheduler.cpp:492-530`）：`Waiting` → `Runnable` 并入队（`kEnqueue`）；
+**wake 入口**（`Task::wake_for_wait_impl`，`scheduler.cpp:1362`；三个包装入口
+`Task::wake_for_scheduler`:1328、`wake_for_io`:1350、`wake_for_wait`:1354）：`Waiting` → `Runnable` 并入队（`kEnqueue`）；
 若目标仍在 `Running`，只置 pending token（`kPending`），由下一次 park 消费。
 所有 wake 分支共用同一把转换锁，**不访问目标 Fiber 栈**；真正的 resume 由
 `m_execution_claim` 串行化，因此不存在两个 M 同时进入同一 Fiber。
@@ -224,10 +232,10 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 **三个专用 wake**：`wake_for_scheduler`（通用）、`wake_for_io`（IO 轮询器）、
 `wake_for_wait`（同步原语跨 M 等待）。后两者只发布状态/token，唤醒方不直接 resume。
 
-**交接与自愈**：`mark_yielded_fast()`（`:650`）是无锁 CAS 快路径；
-`resume_after_failed_park()`（`:718`）在 Fiber 拒绝挂起时把状态回滚为 `kRunning`；
-`recover_orphan_running()`（`:740`）在 `run()` 返回后修复「无执行者的 Running」；
-队列节点 claim 失败由 `recover_unclaimed`（`:3801-3823`）按状态条件清理或补发布。
+**交接与自愈**：`mark_yielded_fast()`（`scheduler.cpp:1547`）是无锁 CAS 快路径；
+`resume_after_failed_park()`（`:1620`）在 Fiber 拒绝挂起时把状态回滚为 `kRunning`；
+`recover_orphan_running()`（`:1642`）在 `run()` 返回后修复「无执行者的 Running」；
+队列节点 claim 失败由 `recover_unclaimed`（`scheduler.cpp:5709` 的 lambda）按状态条件清理或补发布。
 
 **resume 后的入队策略**：yield 回来的 G 放回**本 P** 且 `allow_notify=false`
 （`scheduler.cpp:4266`）。这是有意的：刚 yield 的 G 马上会被本 M 从队首取走，
@@ -245,7 +253,7 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 | 补充 M | true | `blocking_workers > 0` / sysmon 解绑时 | `blocking_workers == 0` 且无 detached 时**立即退休** |
 
 扩容上限 `worker_ceiling = min(max_workers, P + effective_blocking)`
-（`scheduler.cpp:1462-1467`）：普通 runnable 洪峰只把 M 增长到 P 有界；
+（`scheduler.cpp:2457-2479`：`effective_blocking` → `worker_ceiling`）：普通 runnable 洪峰只把 M 增长到 P 有界；
 每个显式声明的阻塞 M 额外给一个补位槽。`allow_worker_oversubscription = false`
 时 `max_workers` 被夹到 `P`，即严格一 M 一 P（`:1278-1281`）。
 
@@ -267,7 +275,7 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 5. 替代槽按 `min_workers + detached` 计算，不会因整机 P 多而无条件开 P 个线程
    （`:1474-1485`）。
 
-**BlockingRegion 契约**（`scheduler.hpp:589-612`、`scheduler.cpp:3383-3449`）：
+**BlockingRegion 契约**（`scheduler.hpp:898-917`、`scheduler.cpp:5239-5329`）：
 
 - 只有当前 M 处于 `kRunning` 且当前有 G 时才能进入（`:3425-3437`）；
 - 进入时发布 `MState::kBlocking` + `blocking_since_ns` + `blocking_task` +
@@ -323,9 +331,9 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 | `no_park_depth > 0` | `SpinMutex` 临界区 | 打印 G id/深度/调用栈 → `abort()` | 降级为 `Mutex` 语义 + `spin_mutex_park_degrade_total()` +1 + 一次性警告 |
 | `held_mutexes > 0` 且 `no_park_depth == 0` | 普通 `Mutex` 临界区 | 计数 + 一次性日志 | `mutex_held_park_total()` +1 |
 
-检测点在 `Task::park_for_scheduler()` 最前面（`scheduler.cpp:577-591`），所有 park
+检测点在 `Task::park_for_scheduler()` 最前面（`scheduler.cpp:1433`），所有 park
 路径（`park_wait`/`park_io`/`park_with_reason`/`park_wait_for_cleanup`）都汇聚于此。
-计数器接口见 `scheduler.hpp:923-942`。
+计数器接口见 `scheduler.hpp:1341`（`spin_mutex_park_degrade_total`）、`:1352`（`mutex_held_park_total`）。
 
 **会 park（临界区禁止）**：`read/recv/recvfrom/recvmsg`、`write/send/sendto/sendmsg`、
 `connect`、`accept/accept4`、FIFO/pipe 读写（非 `O_NONBLOCK` 时）；
@@ -360,8 +368,8 @@ worker_loop（`scheduler.cpp:3764`）每轮按固定顺序取 G：
 
 ### 5.5 观察者插件边界
 
-`SchedulerObserver`（`scheduler.hpp:185-199`）在 `SchedulerConfig::observer` 注入，或
-`set_observer()` 热替换。`emit_event()`（`scheduler.cpp:1223-1245`）先复制观察者指针、
+`SchedulerObserver`（`scheduler.hpp:192`）在 `SchedulerConfig::observer` 注入，或
+`set_observer()` 热替换。`emit_event()`（`scheduler.cpp:2187`）先复制观察者指针、
 释放锁，再回调；异常在边界隔离。没有观察者时走 `has_observer` 原子快路径，不取时钟、
 不加锁、不拷 `shared_ptr`（`:1897-1901`）。事件是只读快照，**不能**用它改变当前 G 的
 执行权；需要新队列/栈/IO 后端时应实现独立后端，再把结果以事件接入。
@@ -444,10 +452,10 @@ shutdown、析构重入、带 watchdog 的压力循环。
 |---|---|---|
 | `Scheduler(processor_count)` / benchmark `--workers` | 显式指定 P 数；曾因 benchmark 把 `processor_count` 写死为 0 而误判 GMP 能力 | `scheduler.hpp:615` |
 | `pin_workers_to_cpu` | 把 M 绑到与 P 对应的 CPU（历史实测 QPS 29,075→32,789、sys −35%） | `scheduler.hpp:252` |
-| `GO2CPP_NO_GROW=1` | 诊断旁路：跳过 `maybe_grow`/`reap_dead_workers`，用于判断扩容维护是否是劣化来源 | `scheduler.cpp:1426-1434` |
+| `GO2CPP_NO_GROW=1` | 诊断旁路：跳过 `maybe_grow`/`reap_dead_workers`，用于判断扩容维护是否是劣化来源 | `scheduler.cpp:2405-2409` |
 | `GO2CPP_SLEEP_BLOCKING=1` | 让 `usleep` 类调用真阻塞 M（走 `invoke_native_blocking`），用于对比 park 与真阻塞 | `src/network/hook.cpp:1301-1306` |
 | `GO2CPP_TEST_FILTER` | 选择 `go2cpp_tests` 模块；未匹配返回 2 | `tests/test_main.cpp:73-79` |
-| `GO2CPP_GROWABLE_STACK=0` | Fiber 栈退化为固定栈（见 fiber.md §5.4） | `src/concurrency/fiber.cpp:328-335` |
+| `GO2CPP_GROWABLE_STACK=0` | Fiber 栈退化为固定栈（见 fiber.md §5.4） | `src/concurrency/fiber.cpp:438`（读 `GO2CPP_GROWABLE_STACK`） |
 
 函数级入口：`Scheduler::set_io_idle_poller()`（worker 自己 `poll`，见 §4.2）与
 `Scheduler::ForceWakeIdle()`（诊断唤醒）。二者都不改变默认调度策略。

@@ -113,14 +113,14 @@
 
 | 词 | 含义 | 源码里的名字 |
 |---|---|---|
-| G / Task | 可调度任务，拥有独立栈 | `Task`（`scheduler.cpp:1717` 的 `run()`） |
-| M / Machine | OS 线程 | `Machine`（`scheduler.cpp:2042` 附近） |
-| P / Processor | 逻辑处理器，持有本地队列 | `Processor`（`scheduler.cpp:2017` 附近） |
-| park | G 主动挂起，让出 M | `Task::park_for_scheduler`（`scheduler.cpp:1429`） |
-| wake | 把 Waiting 的 G 改成 Runnable 并入队 | `Task::wake_for_wait_impl`（`scheduler.cpp:1358`） |
+| G / Task | 可调度任务，拥有独立栈 | `Task`（`scheduler.cpp:1721` 的 `run()`） |
+| M / Machine | OS 线程 | `Machine`（`scheduler.cpp:2076` 附近） |
+| P / Processor | 逻辑处理器，持有本地队列 | `Processor`（`scheduler.cpp:2028` 附近） |
+| park | G 主动挂起，让出 M | `Task::park_for_scheduler`（`scheduler.cpp:1433`） |
+| wake | 把 Waiting 的 G 改成 Runnable 并入队 | `Task::wake_for_wait_impl`（`scheduler.cpp:1362`） |
 | 令牌（token） | 状态字里的 bit8，表示「已有人在等你醒」 | `kWakePendingBit` |
 | 条带（stripe） | 按对象地址/ID 分片，降低锁竞争 | `incoming[16]`、`registry[16]` |
-| claim | 抢占执行权/队列节点所有权 | `claim_from_queue`（`scheduler.cpp:1494`） |
+| claim | 抢占执行权/队列节点所有权 | `claim_from_queue`（`scheduler.cpp:1498`） |
 
 ## 1.7 第一层小结 & 下一层看什么
 
@@ -189,7 +189,7 @@
 | `m_no_park_depth` | `atomic<uint32_t>` | SpinMutex | 原子 | park 契约检查（禁止区深度） |
 | `m_held_mutexes` | `atomic<uint32_t>` | Mutex | 原子 | 持锁 park 告警 |
 
-**为什么状态和令牌要打包**（`scheduler.cpp:1429` 的 `park_for_scheduler`）：
+**为什么状态和令牌要打包**（`scheduler.cpp:1433` 的 `park_for_scheduler`）：
 
 ```
 线程 A（park）                      线程 B（wake）
@@ -208,7 +208,7 @@
 
 ## 2.3 P（Processor）与本地队列
 
-`Processor`（`scheduler.cpp:2017` 附近）只有 6 个字段，但每个都有讲究：
+`Processor`（`scheduler.cpp:2028` 附近）只有 6 个字段，但每个都有讲究：
 
 | 字段 | 说明 | 不变量 |
 |---|---|---|
@@ -224,7 +224,7 @@
 
 **为什么窃取者不偷 runnext**：如果偷了，owner 下次取活会扑空，
 而 runnext 的语义是「本 P 的下一口」；偷它会破坏 `wake_policy=kRunNext` 的局部性。
-`publish_runnext`（`scheduler.cpp:4138`）被挤出者会回落到环尾。
+`publish_runnext`（`scheduler.cpp:4142`）被挤出者会回落到环尾。
 
 ```
 LocalRunQueue（256 槽环）:
@@ -257,7 +257,7 @@ sysmon 每 10 ms 扫一次（`enable_sysmon` 默认 true），只处理**已声�
 
 ## 2.5 主链：spawn → enqueue → 取活 → claim → run
 
-### spawn（`scheduler.cpp:3805` / 带 options 的 `:3824`）
+### spawn（`scheduler.cpp:3809` / 带 options 的 `:3828`）
 
 ```
 step1. 构造 Task（shared_ptr），此时不建 Fiber、不建栈
@@ -270,19 +270,19 @@ step4. 入队失败 → task->cancel()，返回终态句柄（不是永不运行
 而很多任务在排队期间就被取消/shutdown 了。这一取舍让 spawn 只付
 一次堆分配 + 引用计数（第 5 层会看到它的代价）。
 
-### enqueue（`scheduler.cpp:3901`）
+### enqueue（`scheduler.cpp:3905`）
 
 ```
 外部生产者：
   按 GId/地址选 16 条带之一 → 该条带的 incoming 队列（叶子锁）
   持锁期间禁止再调 enqueue（锁层次：admission → 条带 → P → Task）
 目标 P 的 M 正在跑：
-  publish_runnext（scheduler.cpp:4138）→ runnext 单槽，被挤出者回环尾
+  publish_runnext（scheduler.cpp:4142）→ runnext 单槽，被挤出者回环尾
 否则：
   本地环 push；失败则 global_queue
 ```
 
-### worker_loop（`scheduler.cpp:5651`）取活顺序
+### worker_loop（`scheduler.cpp:5663`）取活顺序
 
 ```
 step0  inbox（定向槽）
@@ -295,9 +295,9 @@ step5  都没有 → IO idle poller → 有界自旋 → 条件变量睡眠
 
 **顺序不是随便排的**：先拿「本 P 私有、最热」的，再拿「共享、要加锁」的。
 把 incoming 放到本地环之前会破坏局部性；放到 admission 之后会让外部
-生产者饿死。这个顺序在 `scheduler.cpp:5651` 起的循环里可以逐段对应。
+生产者饿死。这个顺序在 `scheduler.cpp:5663` 起的循环里可以逐段对应。
 
-### claim（`scheduler.cpp:1494`）
+### claim（`scheduler.cpp:1498`）
 
 ```
 for (;;) {
@@ -315,7 +315,7 @@ for (;;) {
 每次切换多 ~8ns」，所以合并成单 CAS。**这是「测量驱动设计」的典型例子**：
 教科书会先写 claim 再写 state，这里因为实测差 8 ns 而反过来。
 
-### run（`scheduler.cpp:1717`）
+### run（`scheduler.cpp:1721`）
 
 ```
 step1. m_run_claim CAS，防重入
@@ -323,9 +323,9 @@ step2. 首次：创建 Fiber（128 KiB 默认栈、8 MiB 预留）
        非首次：从 FiberBin 取复用（use_count()!=1 就丢弃）
 step3. Fiber::resume → 用户函数
 step4. 返回后清理 claim、按状态记账：
-       终态 → notify_terminal（scheduler.cpp:1115）+ RecycleForScheduler
+       终态 → notify_terminal（scheduler.cpp:1119）+ RecycleForScheduler
        Waiting → 记 kTaskSuspended 事件
-       Running（异常/未挂起）→ recover_orphan_running（scheduler.cpp:1638）
+       Running（异常/未挂起）→ recover_orphan_running（scheduler.cpp:1642）
 ```
 
 ## 2.6 park / wake 的完整时序
@@ -469,26 +469,26 @@ runnext 单槽、等待节点放栈上。它们分别解决原子性、局部性
 
 | 函数 | 位置 | 职责 | 失败返回 |
 |---|---|---|---|
-| `Task::park_for_scheduler` | `scheduler.cpp:1429` | 契约检查 + 状态字 CAS | `kRejected` / `kRequeued` / `kParked` |
-| `Task::claim_from_queue` | `scheduler.cpp:1494` | 单 CAS 抢执行权 | false（已被抢/非 Runnable） |
-| `Task::wake_for_wait_impl` | `scheduler.cpp:1358` | Waiting→Runnable，必要时延迟入队 | `WakeAction` |
-| `Task::resume_after_failed_park` | `scheduler.cpp:1616` | Fiber 拒绝挂起时回滚 Running | bool |
-| `Task::notify_terminal` | `scheduler.cpp:1115` | 终态通知（等待者/注册表） | — |
-| `Task::mark_runnable` | `scheduler.cpp:1520` | 把 G 放回可运行并发布 | bool |
-| `Task::recover_orphan_running` | `scheduler.cpp:1638` | 自愈：run 返回后仍 Running | bool |
-| `Task::run` | `scheduler.cpp:1717` | 建/复用 Fiber 并 resume | — |
-| `Scheduler::spawn` | `scheduler.cpp:3805` / `:3824` | 建 Task + 入队 | 终态句柄 |
-| `Scheduler::enqueue` | `scheduler.cpp:3901` | 选条带/投 runnext/本地环/全局 | bool |
-| `Scheduler::publish_runnext` | `scheduler.cpp:4138` | 单槽投递 + 挤出者回环 | bool |
-| `Scheduler::worker_loop` | `scheduler.cpp:5651` | 取活/执行/记账/休眠 | — |
-| `Scheduler::start` | `scheduler.cpp:3323` | 拉起基础 M + sysmon | void |
-| `Scheduler::run_main` | `scheduler.cpp:3382` | 当前线程当 m0 | bool |
-| `Scheduler::shutdown_for` | `scheduler.cpp:3467` | 关 admission → drain → 等终态 → join | bool（超时） |
-| `Scheduler::shutdown` | `scheduler.cpp:3686` | `shutdown_for(max)` | void |
-| `begin_shutdown_locked` | `scheduler.cpp:2792` | 排空所有队列、取消/唤醒 | — |
+| `Task::park_for_scheduler` | `scheduler.cpp:1433` | 契约检查 + 状态字 CAS | `kRejected` / `kRequeued` / `kParked` |
+| `Task::claim_from_queue` | `scheduler.cpp:1498` | 单 CAS 抢执行权 | false（已被抢/非 Runnable） |
+| `Task::wake_for_wait_impl` | `scheduler.cpp:1362` | Waiting→Runnable，必要时延迟入队 | `WakeAction` |
+| `Task::resume_after_failed_park` | `scheduler.cpp:1620` | Fiber 拒绝挂起时回滚 Running | bool |
+| `Task::notify_terminal` | `scheduler.cpp:1119` | 终态通知（等待者/注册表） | — |
+| `Task::mark_runnable` | `scheduler.cpp:1524` | 把 G 放回可运行并发布 | bool |
+| `Task::recover_orphan_running` | `scheduler.cpp:1642` | 自愈：run 返回后仍 Running | bool |
+| `Task::run` | `scheduler.cpp:1721` | 建/复用 Fiber 并 resume | — |
+| `Scheduler::spawn` | `scheduler.cpp:3809` / `:3828` | 建 Task + 入队 | 终态句柄 |
+| `Scheduler::enqueue` | `scheduler.cpp:3905` | 选条带/投 runnext/本地环/全局 | bool |
+| `Scheduler::publish_runnext` | `scheduler.cpp:4142` | 单槽投递 + 挤出者回环 | bool |
+| `Scheduler::worker_loop` | `scheduler.cpp:5663` | 取活/执行/记账/休眠 | — |
+| `Scheduler::start` | `scheduler.cpp:3327` | 拉起基础 M + sysmon | void |
+| `Scheduler::run_main` | `scheduler.cpp:3386` | 当前线程当 m0 | bool |
+| `Scheduler::shutdown_for` | `scheduler.cpp:3471` | 关 admission → drain → 等终态 → join | bool（超时） |
+| `Scheduler::shutdown` | `scheduler.cpp:3690` | `shutdown_for(max)` | void |
+| `begin_shutdown_locked` | `scheduler.cpp:2796` | 排空所有队列、取消/唤醒 | — |
 | `Channel::SendUntil` | `include/go2cpp/concurrency/channel.hpp:2881` | 直交/缓冲/等待三路 | `ChannelSendResult` |
 | `Channel::RecvUntil` | `include/go2cpp/concurrency/channel.hpp:3262` | 直交/取缓冲/等待三路 | `ChannelRecvResult` |
-| `Channel::Close` | `include/go2cpp/concurrency/channel.hpp:1821` | 置 closed + 分波唤醒 | `ChannelCloseResult` |
+| `Channel::Close` | `include/go2cpp/concurrency/channel.hpp:1887` | 置 closed + 分波唤醒 | `ChannelCloseResult` |
 | `Mutex::LockImpl` | `sync.cpp:1577` | 快路径/自旋/入队/park | bool（可取消） |
 | `Mutex::UnlockSlow` | `sync.cpp:1999` | 交接/唤醒/饥饿降级 | void |
 | `ConditionVariable::Wait` | `sync.cpp:2360` | 入队→解锁→park→重锁 | bool |
@@ -555,7 +555,7 @@ admission（Impl::mutex）
 | # | 失败 | 触发点 | 代码行为 | 调用方该做什么 |
 |---|---|---|---|---|
 | F1 | 入队失败 | `enqueue` 返回 false | `spawn` 内 `cancel()`，返回终态句柄 | 检查 `task->done()`，别当它还会跑 |
-| F2 | claim 失败 | `claim_from_queue` false | `recover_unclaimed`（`scheduler.cpp:5697` 的 lambda）判定是否补发布 | 无（内部自愈），但可观测计数 |
+| F2 | claim 失败 | `claim_from_queue` false | `recover_unclaimed`（`scheduler.cpp:5709` 的 lambda）判定是否补发布 | 无（内部自愈），但可观测计数 |
 | F3 | Fiber 拒绝挂起 | `park_for_scheduler` 返回 kRejected | `resume_after_failed_park` 回滚 Running | 重试或直接返回错误 |
 | F4 | 取消先于 park | 状态字已 Cancelled | `kRejected`，等待循环立即返回 | 检查 `kCancelled` |
 | F5 | 唤醒令牌先到 | bit8 已置 | 清令牌返回 `kRequeued`，**不挂起** | 继续执行（不要假设一定睡过） |
@@ -569,7 +569,7 @@ admission（Impl::mutex）
 
 ## 3.5 三个关键时序的逐行读法
 
-### 时序 1：park 的原子提交（`scheduler.cpp:1429`）
+### 时序 1：park 的原子提交（`scheduler.cpp:1433`）
 
 ```
 1. 读 no_park_depth / m_held_mutexes（只在当前 G 是 this 时）
@@ -584,7 +584,7 @@ admission（Impl::mutex）
 「状态 + token 在同一个字」。第 4 步是「唤醒先到」的快速路径，
 第 5 步失败说明有人并发改了状态，循环重读。
 
-### 时序 2：wake 的延迟入队（`scheduler.cpp:1358`）
+### 时序 2：wake 的延迟入队（`scheduler.cpp:1362`）
 
 ```
 1. CAS(Waiting → Runnable)
@@ -596,7 +596,7 @@ admission（Impl::mutex）
 此时立刻入队会被同一 M 取到并重入。延迟到 `run()` 退出后再发布，
 保证「一个 G 不会在自己还没退出时被再次执行」。
 
-### 时序 3：shutdown 的 12 步（`scheduler.cpp:3467` / `:2792`）
+### 时序 3：shutdown 的 12 步（`scheduler.cpp:3471` / `:2796`）
 
 ```
 1. 关 admission（set_accepting(false)、set_draining(true)）
@@ -797,7 +797,7 @@ G3: ctx.Cancel() → 回调按 token 找到 PendingSend，CAS signal=kCancelled
 
 - **F12 注册表泄漏**：某个 G 在 `Running` 状态但对应 M 已经死了
   （例如用户代码 `std::terminate` 前没有走 run 的收尾）。自愈路径
-  `recover_orphan_running`（`scheduler.cpp:1638`）只在 `run()` 正常返回时触发。
+  `recover_orphan_running`（`scheduler.cpp:1642`）只在 `run()` 正常返回时触发。
 - **在 `no_park_depth != 0` 的临界区里 park**：release 下会降级而不是
   abort，表现为「任务偶尔卡死」；开 debug 立刻暴露。
 
@@ -809,7 +809,7 @@ G3: ctx.Cancel() → 回调按 token 找到 PendingSend，CAS signal=kCancelled
 
 | 项 | 默认 | 出处 | 什么时候会坑你 |
 |---|---|---|---|
-| `collect_metrics` | **false** | `include/go2cpp/concurrency/scheduler/scheduler.hpp:240-308` | 想看指标发现全 0；打开后每任务多两次取钟 |
+| `collect_metrics` | **false** | `include/go2cpp/concurrency/scheduler/scheduler.hpp:241-312` | 想看指标发现全 0；打开后每任务多两次取钟 |
 | `enable_sysmon` | true，10 ms | 同上 | 以为长 syscall 会自动补 M，其实只补「已声明」的 |
 | `allow_idle_shrink` | false | 同上 | 空闲 M 不缩容，容器里 RSS 偏高 |
 | `fiber_stack_growable` | true | 同上 | 非 Linux/非原生后端自动退化固定栈 |
@@ -904,7 +904,7 @@ TSan 抓锁序（admission/条带/P 的反向嵌套）。
    短任务多时把预留调小（例如 1 MiB）可显著降 VA 压力，
    但要接受「栈增长到上限就崩」。
 3. **队列边界**：`local_queue_limit=256` 是实测最优点
-   （`scheduler.cpp:2009` 附近注释：把窃取移出全局锁实测 -34%），
+   （`scheduler.cpp:2019` 附近注释：把窃取移出全局锁实测 -34%），
    不要凭直觉调大。
 4. **wake_policy**：默认 `kRunNext`；跨 P 通信多时试 `kLastMachine`。
 5. **worker 数**：`min_workers=0 → P`、`max_workers=0 → 2P`；
