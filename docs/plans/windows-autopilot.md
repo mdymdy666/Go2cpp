@@ -45,11 +45,12 @@ cmake --build .build-win -j8
 | **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
 | **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建 **exit 0**（主 agent 复跑） | ✅ `23b4164` 2026-11-08 19:25 |
 | **B1** | **G2 接线调研**（阶段 1-2，只读） | `docs/reports/g2-reorder-wiring-plan.md`（69 行） | ✅ `5d0052c` |
-| **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` 全绿 + 乱序 A/B 数字 | 🏃 子 agent `ad2e1520` |
-| **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md` | ✅ 本提交 |
-| **B2'** | **G4 接线实装**（阶段 3-5，**必须等 B1' 提交后**，同改 channel.cpp 且 A/B 有语义耦合） | 0%/20% 丢包下冗余度自动匹配 + 默认 OFF 逐字节一致 | ⏳ 等 G2 收尾 |
+| **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` **63/63**；A/B：retx −8%、fast −7%、pto −12%、loss1 p99 52→8 ms；**但 loss10 255→310 ms 负收益 → 默认 OFF** | ✅ `5884ae2` 2026-11-08 19:26 |
+| **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md`（60 行） | ✅ `d11672d` |
+| **B2'** | **G4 接线实装**（阶段 3-5） | 默认 OFF 逐字节一致 + 0/10/20% 冗余度自适应数据 | 🏃 子 agent `0e6c1fa6` |
 | **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
-| **R3b** | 其余 POSIX 头：`poll.h`(12)/`sys/uio.h`(7)/`sys/mman.h`(2)/`dlfcn.h`(1)/`ifaddrs.h`(2) + os/bento 两模块 | 同上 | ⏳ 下一轮 |
+| **R3b-1** | **`sys/un.h` 8 个文件**（最大卡点：gateway/address/address_resolve/tls_transport/http/socket/sse/websocket） | Windows 交叉该 8 文件 `sys/un.h` 错误清零 + Linux `ctest -R 'network\|app'` 不回归 | 🏃 子 agent `650d2480` |
+| **R3b-2** | 其余 POSIX 头：`poll.h`(12)/`sys/uio.h`(7)/`sys/mman.h`(2)/`dlfcn.h`(1)/`ifaddrs.h`(2)/`netinet/tcp.h`(2)/`SIGPIPE`(2) + os/bento 两模块 | 同上 | ⏳ 后续轮次 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
 | **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
@@ -95,3 +96,10 @@ cmake --build .build-win -j8
 - **2026-11-08 19:28（R3a 启动 + B1 完成）**：G2 接线方案落盘 `5d0052c`（69 行，精确到行），
   实装 agent `ad2e1520` 在跑（先补 UdpProxy 乱序注入 → 5 点接线 → A/B）；
   R3a agent `f5a461dc` 在跑（socket 四件替换，避开 bento/os）。
+- **2026-11-08 19:24（R3a 完成）**：`491229e` 替换 18 文件 / 35 处 socket 四件头；
+  Linux `ctest -R 'network|p2p|rpc|tunnel'` **14/14**；Windows 交叉 **PASS 26→35 / FAIL 35→26**，0 回归。
+- **2026-11-08 19:26（B1' 完成）**：`5884ae2` G2 接入，`ctest -R bento` **63/63**；
+  A/B 有收益（retx −8%/fast −7%/pto −12%/loss1 p99 52→8 ms）但 loss10 与带延迟负收益，
+  **默认 OFF 是正确的**——这是「接了但默认不开」的诚实结论。
+- **2026-11-08 19:30（B2' + R3b-1 启动）**：G4 实装 `0e6c1fa6`（等 G2 提交后开盘，满足串行约束）、
+  R3b-1 `650d2480`（sys/un.h 8 文件，动 network/app，不碰 bento）。
