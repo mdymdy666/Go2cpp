@@ -299,6 +299,7 @@
 | [plans/reply-format.md](plans/reply-format.md) | 回复格式规范：五段固定结构（结论/完成内容/证据/下一步/待确认），2026-11-03 生效 | 现行 |
 | [plans/douyin-clone.md](plans/douyin-clone.md) | 抖音级应用分布式落地路线图（每一步可运行、可验证） | 现行（2026-11-03） |
 | [plans/autopilot-progress.md](plans/autopilot-progress.md) | Autopilot 自动推进进度板（15 分钟一轮、总目标三阶段） | 现行（滚动更新） |
+| [plans/project-cognition-2026-11-08.md](plans/project-cognition-2026-11-08.md) | **项目认知基线**：规模/模块地图/依赖分层/构建与门禁/主线状态/文档债/任务池（2026-11-08 实测） | 现行（2026-11-08） |
 
 > `docs/reports/` 内 2026-10-30 五篇为历史快照，定性见第十节「过时」；`asm-*.md`/`vs-*.md` 逐篇摘要见
 > `reports/README.md`，本索引不重复。
