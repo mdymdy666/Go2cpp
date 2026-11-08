@@ -43,9 +43,10 @@ cmake --build .build-win -j8
 |---|---|---|---|
 | **R1** | 工具链 + CMake toolchain + 本计划 | 探针编译出 `pei-x86-64` | ✅ 2026-11-08 18:22 |
 | **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
-| **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建通过 | 🏃 重派 `d661820d`（首个 `8141ca44` 被系统中止、零改动） |
+| **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建 **exit 0**（主 agent 复跑） | ✅ `23b4164` 2026-11-08 19:25 |
 | **B1** | **G2 接线调研**（九阶段工作流阶段 1-2，只读） | 差距矩阵 + 每个改动点 `文件:行` + A/B 方案 | 🏃 子 agent `64c8bbbb` |
-| **R3** | **`platform/net_types.hpp` 统一 socket 头与类型**（架构级，覆盖 65/91 根因） | 替换后 A 类错误清零；`network`/`p2p` 模块 `-fsyntax-only` 通过 | ⏳ 下一轮 |
+| **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
+| **R3b** | 其余 POSIX 头：`poll.h`(12)/`sys/uio.h`(7)/`sys/mman.h`(2)/`dlfcn.h`(1)/`ifaddrs.h`(2) + os/bento 两模块 | 同上 | ⏳ 下一轮 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
 | **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
@@ -84,3 +85,10 @@ cmake --build .build-win -j8
 - **2026-11-08 18:36–18:40（R2.5）**：**修正结论**——宿主机就是 Windows 且工具链齐全
   （CMake/MinGW/MSVC/SDK）。同步 152 MB 到 `E:\CodexWorkspace\Go2Cpp`，真机 configure 8.1 s 通过，
   build 在 5% 暴露 3 个真 bug（都在「从未被编译过的 `_WIN32` 分支」里）。派子 agent 修。
+- **2026-11-08 19:25（R2.5 完成）**：`23b4164` 修好 3 个 bug——SHA-NI 改 CPUID 手动检测
+  （`cpuid_sha_ni=1`、FIPS 标准摘要）、`SleepNanos` 改 `GetProcAddress` 动态解析
+  （5 ms→avg 5.191 ms / max_late 0.478 ms，退化会 ~15.6 ms）、新建 `platform/net_types.hpp`。
+  主 agent 复跑 Windows `go2cpp_platform`/`go2cpp_hash` 构建 exit 0。
+- **2026-11-08 19:28（R3a 启动 + B1 完成）**：G2 接线方案落盘 `5d0052c`（69 行，精确到行），
+  实装 agent `ad2e1520` 在跑（先补 UdpProxy 乱序注入 → 5 点接线 → A/B）；
+  R3a agent `f5a461dc` 在跑（socket 四件替换，避开 bento/os）。
