@@ -300,6 +300,7 @@
 | [plans/douyin-clone.md](plans/douyin-clone.md) | 抖音级应用分布式落地路线图（每一步可运行、可验证） | 现行（2026-11-03） |
 | [plans/autopilot-progress.md](plans/autopilot-progress.md) | Autopilot 自动推进进度板（15 分钟一轮、总目标三阶段） | 现行（滚动更新） |
 | [plans/project-cognition-2026-11-08.md](plans/project-cognition-2026-11-08.md) | **项目认知基线**：规模/模块地图/依赖分层/构建与门禁/主线状态/文档债/任务池（2026-11-08 实测） | 现行（2026-11-08） |
+| [plans/g1-feedback-design.md](plans/g1-feedback-design.md) | G1 延迟梯度 BWE 的反馈通道方案对比（ACK 单点 / 新帧 transport-cc / 复用 ACK 加到达时间表），含 5 步落地与未决问题 | 现行（2026-11-08） |
 
 > `docs/reports/` 内 2026-10-30 五篇为历史快照，定性见第十节「过时」；`asm-*.md`/`vs-*.md` 逐篇摘要见
 > `reports/README.md`，本索引不重复。
