@@ -52,7 +52,9 @@ cmake --build .build-win -j8
 | **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
 | **R3b-1** | **`sys/un.h` 8 个文件**（最大卡点：gateway/address/address_resolve/tls_transport/http/socket/sse/websocket） | Windows 交叉该 8 文件 `sys/un.h` 错误清零 + Linux `ctest -R 'network\|app'` 不回归 | 🏃 子 agent `650d2480` |
 | **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
-| **R3c** | `os` / `app` 两模块的 POSIX 部分（`poll.h` 12、`sys/mman.h` 2、`dlfcn.h` 1、`/proc` 依赖） | 同上 | ⏳ 后续轮次 |
+| **R3c** | `os`/`debug`/`distributed` 的 POSIX 部分 | Windows 交叉 19→0；Linux 30/31（1 项既有失败有基线对比） | ✅ `17655e1` 2026-11-08 20:58 |
+| **R3d** | bento(17)/app(3)/p2p(4) + `context_backend_win32.cpp` 的 `nothrow` 真 bug | Windows 交叉清零 + Linux bento/p2p 不回归 | 🏃 子 agent `a84b678d` |
+| **R3e** | **链接期缺口**：os 的 14 个 Windows 空 TU 但 CMake 未排除 → 全量链接会缺符号 | Windows **全量链接**（不再只 `-fsyntax-only`）通过 | ⏳ 等 R3d 提交（需完整树）|
 | **R3d** | bento 收尾（`link.hpp` 的 socket 头、`channel.cpp` 残余） | 同上 | ⏳ 后续轮次 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
@@ -118,6 +120,11 @@ cmake --build .build-win -j8
   「SACK 块与时间表共享 16 个 4B 单元」（nblocks + m ≤ 16）——因为既有
   `test_fast_retransmit.cpp:256/282` 锁定了 73 这个值，改 137 会挂 2 条断言且该文件不在授权内。
   代价：SACK 打满 16 块时时间表 m=0（有意取舍，已写进注释）。
+- **2026-11-08 20:58（R3c 完成）**：`17655e1` os/debug/distributed 交叉 19→0（22 文件 +530/−5）。
+  **基线对比**：`go2cpp_debug_module_demo` 的 `[FAIL] 应采集到事件` 在 `8fbb30a` 干净 worktree 上
+  8 次跑同样失败 6 次，改后也是 6/8 —— 证明是既有高频时序失败，非本次引入（不是「顺手放过」，
+  而是有对照）。**同时发现链接期缺口**：os 14 个文件在 Windows 是空 TU，但 CMake 未排除，
+  `-fsyntax-only` 看不出来、全量链接会缺符号 → 列为 R3e。
 - **2026-11-08 20:10（协作问题记录）**：G4 的提交 `b2ee60a` **夹带了** G1-C1 在
   `cmake/Go2CppBento.cmake` 里的 3 行测试注册（并行 agent 同改一文件、提交时未按路径前缀过滤）。
   当时该 commit 引用了尚未提交的 `test_protocol_ack_time.cpp`，历史不自洽；已由 `09b5eab`
