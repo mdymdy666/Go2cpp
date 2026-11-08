@@ -3,6 +3,8 @@
 > 模块路径：`include/go2cpp/net/reorder_histogram.hpp`、`src/net/reorder_histogram.cpp`、
 > `tests/net/test_reorder_histogram.cpp`
 > 构建接入：`cmake/Go2CppReorderHistogram.cmake`（`GO2CPP_WITH_REORDER_HISTOGRAM`，默认 ON）
+> 生产消费者：**bento 可靠层**（G2，`ReliableChannel::Config::reorder_filter`，默认 OFF；
+> 见第 6 节「与 bento 接线」）
 > 定位：**P0-2 / G2**——用 p 分位把「公网乱序」与「真丢包」分开，**抑制误重传**。
 > 纯计算：只依赖 C++17 标准库，**不依赖 fiber / scheduler / IO**，可裁剪。
 
@@ -166,19 +168,89 @@ WiFi 画像（10% 丢 / 20% 乱序）的误重传率是 **6.66%**（32894 → 13
 | 8 | 有 `nack_list`（重传次数上限 100、表上限 1000、序号存活 10000） | 无重传队列，只做「该不该重传」的判据 | 关注点分离：队列/限速/关键帧请求留给可靠层。 |
 | 9 | 序号是 `uint16_t`，用 `AheadOf/ReverseDiff` 处理回绕 | 要求调用方传入**单调递增** `uint64_t` | 见第 7 节「不适用范围」；回绕归一化留在上层。 |
 
-## 6. 接线方式（本任务未接线，按铁律留待后续）
+## 6. 与 bento 可靠层接线（G2，2026-11-08）
 
-现有可靠层在 `src/bento/net/channel.cpp:786` 的 `ReliableChannel::TryFastRetransmit`：
-判据是「SACK 空洞 + 重复 ACK 达阈值（默认 3）」。最小接入方式：
+### 6.1 落点（5 处）
 
-1. 在 `ReliableChannel` 增加成员 `go2cpp::net::ReorderHistogram m_reorder;`
-2. 收到数据包时 `m_reorder.OnPacket(seq, now_ms)`；
-3. 把 `sack_gap` 的判定改成「**且** `m_reorder.IsLikelyLost(first_unacked)`」，
-   或对每个 `<= m_max_sacked` 的未确认项逐条调用 `IsLikelyLost`；
-4. 快速恢复期间的重发也先过一层 `IsLikelyLost`，避免把「还在容忍度内」的缺口反复重发。
+| # | 位置 | 改动 |
+|---|---|---|
+| 1 | `include/go2cpp/bento/net/channel.hpp`（`ReliableChannel::Config`） | 新增 `bool reorder_filter = false;`。**默认 OFF**；`BENTO_REORDER_FILTER=1` 一键开启（与 `BENTO_CRYPTO_SIMD` 同款，`"0"`/空串视为关闭） |
+| 2 | `channel.hpp`（`Outgoing`）+ `src/bento/net/channel.cpp`（`TrySend`） | 每条消息并行分配 **u64 `hs_seq`**（`m_next_hs_seq`，永不回绕）。u32 `seq` 跨 0 回绕不会污染 gap |
+| 3 | `channel.cpp`（`OnAck` 的累积确认循环 + SACK 采纳循环） | 每个「被确认出队」的包调 `m_reorder.OnPacket(hs_seq, now_ms)`——这是发送侧唯一能观测到的「已到达对端」证据 |
+| 4 | `channel.cpp`（`TryFastRetransmit`） | `sack_gap` 追加 `&& m_reorder.IsLikelyLost(first_unacked_hs)`；批量补发循环内对容忍度内的项 `continue`，且**不计入 holes**（降窗规模） |
+| 5 | `cmake/Go2CppBento.cmake` | `if(TARGET go2cpp_reorder_histogram)` 守卫链接；目标不存在（standalone 构建 / `GO2CPP_WITH_REORDER_HISTOGRAM=OFF`）时把 `src/net/reorder_histogram.cpp` 并入 `go2cpp_bento` |
 
-本任务**未改** `src/bento/` / `src/tunnel/`（铁律：需先上报），因此模块目前
-无生产消费者；接线是下一步的独立改动。
+**只接 SACK 空洞判据**：`channel.cpp` 里「纯重复 ACK」路径（尾包恢复）与 `OnTimer`
+的 PTO/TLP 兜底**完全没动**——接上去会误杀尾包快速重传、破坏兜底。
+
+### 6.2 冷启动保护（实测必需）
+
+直方图没有样本时 `IsLikelyLost` 恒 false。若直接过滤，连接开始后的第一个
+SACK 空洞只能等 PTO：实测 loss=1% 场景 PTO 重传 **0 → 232 次**、p99 **8ms → 52ms**。
+因此接线额外要求 `m_reorder.has_packets()`：没有历史就没有判据，沿用原 SACK 判据。
+
+### 6.3 A/B（真实链路，UdpProxy 注入 5% 乱序）
+
+命令（`bento_bench_weaknet`，每场景 1 万帧 × 5 轮取中位；`BENTO_PROXY_REORDER=5` = 5% 相邻交换）：
+
+```bash
+cd .build-g2
+for i in 1 2 3 4 5; do
+  BENTO_PROXY_REORDER=5 BENTO_REORDER_FILTER=0 \
+    ./bento_bench_weaknet --skip-bulk --weak-frames=10000 2>&1 | grep '^\[WEAK\]'
+done
+# 换 BENTO_REORDER_FILTER=1 再跑 5 轮
+```
+
+| 场景 | retx OFF→ON | fast OFF→ON | pto OFF→ON | p50 OFF→ON | p99 OFF→ON |
+|---|---|---|---|---|---|
+| clean（无 proxy） | 0 → 0 | 0 → 0 | 0 → 0 | 2 → 2 | 3 → 3 |
+| loss1 | 355 → 93 | 248 → 93 | 107 → 0 | 2 → 2 | 52 → 8 |
+| loss5 | 1008 → 727 | 612 → 596 | 394 → 97 | 28 → 9 | 151 → 114 |
+| loss10 | 1297 → 1625 | 957 → 914 | 354 → 683 | 63 → 90 | 255 → 310 |
+| loss5-delay20 | 867 → 936 | 647 → 599 | 173 → 337 | 229 → 329 | 556 → 702 |
+| loss5-fec | 1283 → 1026 | 687 → 714 | 593 → 306 | 3 → 3 | 203 → 101 |
+| **合计** | **4810 → 4407（−8%）** | **3151 → 2916（−7%）** | **1621 → 1423（−12%）** | — | — |
+
+> `bento_bench_weaknet` 只输出 p50/p99，没有 p95 字段（未改该文件），故用 p99 报。
+
+结论（如实）：
+
+- **收益不稳定**：重传总量与 PTO 有温和下降（−8% / −12%），但 **10% 丢包与
+  20ms 延迟场景是负收益**（p99 +22% / +26%，PTO 重传翻倍）——过滤拦住的小 gap
+  本可以立刻快速重传，拦住后只能等 PTO，而 PTO 更贵；
+- **轮间方差极大**：同配置 5 轮的 retx 可差 3~5 倍（如 loss5-fec 530~2483），
+  1 万帧短流的 p99 不足以作为上线依据；
+- 因此**默认 OFF 保持不变**。要开必须在目标链路上做长流（≥10 万帧）多画像 A/B，
+  并优先评估「只在丢包率 ≤5% 且乱序率 ≥2% 时开启」的策略。
+
+### 6.4 适用 / 不适用
+
+- **适用**：已验证存在稳定乱序、丢包率低（≤5%）且流量足够长（直方图需收敛）的链路。
+- **不适用**：10%+ 丢包、带固定延迟（PTO 恢复代价高）、短连接（冷启动保护会绕过）、
+  对 p99 敏感的场景。
+- 开关是**进程级环境变量**，不支持 per-channel 配置；多链路生产场景需先改成
+  per-channel + 指标驱动。
+
+### 6.5 接口判据的固有局限（重要）
+
+发送端的 SACK 空洞判据已经要求「≥3 个新 SACK 证据」，这本身隐含 gap ≥ 3；
+而直方图在真实乱序下学到的容忍度通常只有 1~3。**可过滤的窗口非常窄**——它只能
+削掉「恰好 3 个证据、gap 刚好 3」的一小撮误判，这也是 A/B 收益不稳的根因。
+真正有效的用法是像 WebRTC 那样**在接收端对每个缺口判 NACK**（信息更全），
+发送端直方图只能做辅助。
+
+### 6.6 乱序注入（阶段 3 前置，已交付）
+
+`tests/bento/udp_proxy.hpp` 的 `UdpProxy` 新增 `reorder_rate`（0..1，第 5 个构造参数，
+默认 0 = 关闭）与 `BENTO_PROXY_REORDER`（百分比或 0..1）：
+
+- 每个方向一个「扣住槽」：按概率扣住当前包，下一个包到达后先发后到者、再发被
+  扣住者（相邻交换）；被扣住的包最多滞留 5ms（`kHoldFlushMs`），避免流尾卡包；
+- 乱序判定用**独立 mt19937**（种子由 `seed` 派生），开关乱序不改变 loss 随机序列，
+  A/B 的丢包条件完全一致；
+- 可复现性实测：同种子 `reorder_rate=0.05` 跑两次，`reorder_swaps()` 均为 **43**；
+  `rate=0` 时 0 次交换、0 逆序；`rate=0.30` 时 221 次交换。
 
 ## 7. 不适用范围
 
@@ -202,8 +274,10 @@ WiFi 画像（10% 丢 / 20% 乱序）的误重传率是 **6.66%**（32894 → 13
 
 - 目标：`go2cpp_reorder_histogram`（STATIC，`POSITION_INDEPENDENT_CODE ON`）；
 - 依赖：**只有** C++17 标准库（`<cstdint>`、`<cstddef>`、`<vector>`、`<algorithm>`、`<cmath>`）；
-- 关闭：`-DGO2CPP_WITH_REORDER_HISTOGRAM=OFF` 即完全移出构建，不影响
-  `go2cpp_runtime` / `go2cpp_bento` / `go2cpp_tunnel`；
+- 关闭：`-DGO2CPP_WITH_REORDER_HISTOGRAM=OFF` 即不再单独构建该库；`go2cpp_bento`
+  会把 `src/net/reorder_histogram.cpp` 直接并入自己（`Go2CppBento.cmake` 的
+  `if(TARGET ...)` 兜底分支），所以 G2 接线仍可编译，运行期开关仍是
+  `ReliableChannel::Config::reorder_filter`（默认 OFF，见第 6 节）；
 - 内存：每实例约 `num_buckets×4 + window×4 + received_window×1` 字节（默认约 1.6 KiB）。
 
 ## 9. 复现
@@ -252,3 +326,16 @@ ctest --test-dir .build-reorder -R reorder_histogram --output-on-failure
 
 已知边界：均匀 1–16 乱序模型下 WiFi 画像误重传率 6.66%（见 §4.4），
 真实长尾模型下 6 个画像均 ≤ 0.71%。
+
+### 11.1 G2 接线验证（2026-11-08，阶段 3–5）
+
+基线 `5d0052c`，独立构建目录 `.build-g2`（Release，Bento + 全量测试）。
+
+| 项 | 命令 / 条件 | 结果 |
+|---|---|---|
+| 配置 + 全量构建 | `cmake -S . -B .build-g2 -DCMAKE_BUILD_TYPE=Release -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BENTO_TESTS=ON -DGO2CPP_BUILD_TESTS=ON` → `cmake --build .build-g2 -j8` | **0 error / 0 warning**（`-Werror` 下编译通过） |
+| bento 全量回归 | `ctest --test-dir .build-g2 -R bento -j4 --output-on-failure` | **63/63 通过**，`bento_netem` 环境性 skip（与基线一致）；默认 OFF 不改变既有行为 |
+| 新增 A/B 用例 | `bento_test_fast_retransmit`（14358 checks） | **Passed**：乱序场景下 OFF 立刻误重传 1 次、ON 为 0；真丢包（gap 4 > 容忍度 3）ON 仍重传；纯重复 ACK 路径不受影响 |
+| 降级路径 | `.build-g2-off`：`-DGO2CPP_WITH_REORDER_HISTOGRAM=OFF` + `--target go2cpp_bento` | **通过**：`reorder_histogram: OFF`，bento 走兜底分支直接编 `src/net/reorder_histogram.cpp` |
+| 乱序注入 | `proxy_check`（临时程序，未入库）：1000 包 / seed 0x1234 | `rate=0` → 0 次交换、0 逆序；`rate=0.05` → `reorder_swaps()` **43**（两次完全一致，可复现）；`rate=0.30` → 221 次 |
+| 真实链路 A/B | `bento_bench_weaknet --skip-bulk --weak-frames=10000`，`BENTO_PROXY_REORDER=5`，各 5 轮取中位 | 见 §6.3：retx −8%、PTO −12%，但 10% 丢包 / 20ms 延迟场景 p99 +22%/+26%，判为**收益不稳，默认 OFF 不改为 ON** |

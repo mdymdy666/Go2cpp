@@ -79,6 +79,17 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/src/hash/crc32.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/src/hash/hash.cpp)
     endif()
+    # G2：乱序距离直方图（P0-2）。可靠层的快速重传用它过滤「乱序迟到被
+    # 当成丢包」。目标由 cmake/Go2CppReorderHistogram.cmake 定义（默认 ON，
+    # 完整构建下先于本文件被 include）；standalone 只构建 Bento 时该目标可能
+    # 不存在，此时把源文件并入本目标（与上面的 hash 降级同款），API 不悄悄
+    # 缺失。GO2CPP_WITH_REORDER_HISTOGRAM=OFF 时同样走兜底分支。
+    if (TARGET go2cpp_reorder_histogram)
+        target_link_libraries(go2cpp_bento PUBLIC go2cpp_reorder_histogram)
+    else()
+        target_sources(go2cpp_bento PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/net/reorder_histogram.cpp)
+    endif()
     set_target_properties(go2cpp_bento PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(go2cpp::bento ALIAS go2cpp_bento)
 

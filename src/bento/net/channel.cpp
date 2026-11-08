@@ -9,6 +9,7 @@
 #include "go2cpp/bento/net/channel.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -296,7 +297,15 @@ ReliableChannel::ReliableChannel(std::uint8_t channel_id, Relation* relation, De
       m_clock(std::move(clock)),
       m_rtt(m_config.rtt),
       m_cc(m_config.congestion),
-      m_bandwidth(m_config.bandwidth) {
+      m_bandwidth(m_config.bandwidth),
+      m_reorder() {
+    // G2 开关：默认 OFF。`BENTO_REORDER_FILTER=1` 一键开启（与
+    // BENTO_CRYPTO_SIMD 同款的测试/排障开关；"0" 与空串视为关闭）。
+    if (const char* filter_text = std::getenv("BENTO_REORDER_FILTER");
+        filter_text != nullptr && *filter_text != '\0' &&
+        std::strcmp(filter_text, "0") != 0) {
+        m_config.reorder_filter = true;
+    }
     if (m_config.fast_retransmit_threshold == 0) {
         m_config.fast_retransmit_threshold = 1;
     }
@@ -419,6 +428,9 @@ SendStatus ReliableChannel::TrySend(const std::uint8_t* data, std::size_t bytes,
         if (m_next_tx_seq == 0) {
             m_next_tx_seq = 1;  // seq 0 保留为「无效」。
         }
+        // hs_seq 永不回绕：乱序直方图按 u64 单调序号判 gap，u32 seq 跨 0
+        // 回绕时直接喂会把 gap 算成 4e9（见 net/reorder_histogram.hpp）。
+        message.hs_seq = m_next_hs_seq++;
         message.dep_seq = dep_seq;
         message.fragmented = fragmented;
         if (fragmented) {
@@ -688,6 +700,11 @@ void ReliableChannel::OnAck(const AckState& ack) {
     // 累积确认：ack_seq 之前的所有消息都已收到。
     while (!m_inflight.empty() && SeqGreater(ack.ack_seq, m_inflight.front().seq)) {
         m_sacked.erase(m_inflight.front().seq);
+        // G2：累积确认是「包已到达对端」的最强证据，喂给乱序直方图推进
+        // max_seq_seen（否则直方图永远学不到东西）。
+        if (m_config.reorder_filter) {
+            m_reorder.OnPacket(m_inflight.front().hs_seq, now_ms);
+        }
         Acknowledge(m_inflight.front(), now_ms);
         ++acked_now;
         m_inflight.pop_front();
@@ -751,6 +768,11 @@ void ReliableChannel::OnAck(const AckState& ack) {
             continue;
         }
         m_sacked.erase(it->seq);
+        // G2：SACK 是发送侧能观测到的唯一「该包已到达对端」证据。按 ACK
+        // 到达顺序喂 hs_seq，迟到包的乱序距离会被直方图采样。
+        if (m_config.reorder_filter) {
+            m_reorder.OnPacket(it->hs_seq, now_ms);
+        }
         Acknowledge(*it, now_ms);
         it = m_inflight.erase(it);
         ++new_sack;
@@ -824,11 +846,26 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
         return false;
     }
     const std::uint32_t first_unacked = m_inflight.front().seq;
+    const std::uint64_t first_unacked_hs = m_inflight.front().hs_seq;
     // 「最远已收 seq」超过队首，说明队首与它之间至少有 1 个空洞。旧实现
     // 只看 32 位位图（sacked_above），位图窗口外的已收 seq 不可见，只能等
     // PTO 整批兜底；扩展块把最远已收推进到发送窗口末端，空洞因此可判定。
-    const bool sack_gap = SeqGreater(m_max_sacked, first_unacked) &&
-                          m_sack_evidence >= m_config.fast_retransmit_threshold;
+    bool sack_gap = SeqGreater(m_max_sacked, first_unacked) &&
+                    m_sack_evidence >= m_config.fast_retransmit_threshold;
+    // G2：SACK 空洞只证明「比队首更晚的包到了」，不证明队首真丢——可能只是
+    // 乱序迟到。额外要求乱序直方图判定 gap 已超过历史 p50 容忍度。注意
+    // **只作用于这条 SACK 判据**：下面的纯重复 ACK 判据（尾包恢复）与
+    // OnTimer 的 PTO/TLP 兜底都不受影响。
+    //
+    // 冷启动保护：直方图还没有任何「到达」样本时（连接刚开始、首个空洞），
+    // `IsLikelyLost` 恒为 false；若直接用它过滤，第一个丢包只能等 PTO
+    // （实测 loss=1% 场景 PTO 重传 0 -> 232 次，p99 8ms -> 52ms）。
+    // 没有历史就没有判据，此时沿用原 SACK 判据。
+    if (sack_gap && m_config.reorder_filter && m_reorder.has_packets() &&
+        !m_reorder.IsLikelyLost(first_unacked_hs)) {
+        ++m_stats.reorder_suppressed;
+        sack_gap = false;
+    }
     bool trigger = sack_gap;
     if (!trigger && !ack_progressed && new_sack == 0) {
         // 只有「不推进累积确认、也没有新 SACK」的 ACK 才算重复 ACK。
@@ -851,6 +888,12 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
         for (const Outgoing& message : m_inflight) {
             if (SeqGreater(message.seq, m_max_sacked)) {
                 break;  // inflight 按 seq 递增，之后的只会更远。
+            }
+            // G2：仍在乱序容忍度内的项只是迟到，不是丢包，不能计入降窗规模
+            // （否则每次乱序都会让拥塞控制器误以为发生了批量丢包）。
+            if (m_config.reorder_filter && m_reorder.has_packets() &&
+                !m_reorder.IsLikelyLost(message.hs_seq)) {
+                continue;
             }
             ++holes;
         }
@@ -877,6 +920,12 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
             // 已由扩展块确认的项不是空洞：跳过而不是重传（旧实现会把
             // 它们当空洞补发，弱网下重传量虚高、接收端重复帧增加）。
             if (m_sacked.count(it->seq) != 0) {
+                continue;
+            }
+            // G2：还在乱序容忍度内的项只是迟到，不占本批重传名额
+            // （continue 不会递增 retransmitted，因此不挤压真正的空洞）。
+            if (m_config.reorder_filter && m_reorder.has_packets() &&
+                !m_reorder.IsLikelyLost(it->hs_seq)) {
                 continue;
             }
         } else if (it != m_inflight.begin()) {

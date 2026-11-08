@@ -47,6 +47,7 @@
 #include "go2cpp/bento/net/fec.hpp"
 #include "go2cpp/bento/net/protocol.hpp"
 #include "go2cpp/bento/net/relation.hpp"
+#include "go2cpp/net/reorder_histogram.hpp"
 
 namespace go2cpp::bento {
 
@@ -296,6 +297,9 @@ class ReliableChannel final {
         std::uint64_t pacing_deferrals = 0;    ///< 因令牌不足被延后的次数。
         std::uint64_t loss_events = 0;         ///< 快速重传/丢包降窗次数。
         std::uint64_t timeout_loss_events = 0; ///< PTO 超时降窗次数。
+        /// G2：SACK 空洞判据成立、但被乱序直方图判定为「仍在正常乱序
+        /// 范围内」而没有快速重传的次数（reorder_filter 关闭时恒 0）。
+        std::uint64_t reorder_suppressed = 0;
         std::uint64_t congestion_bytes_sent = 0;  ///< 拥塞层放行的字节数。
         bool slow_start = true;                ///< 当前是否处于慢启动。
 
@@ -328,6 +332,10 @@ class ReliableChannel final {
         RttEstimator::Config rtt;                 ///< SRTT/RTTVAR/PTO 参数。
         bool fast_retransmit = true;              ///< 是否启用快速重传。
         std::uint32_t fast_retransmit_threshold = 3;  ///< 重复 ACK 门限。
+        /// G2：用乱序距离直方图过滤「SACK 空洞但仍在正常乱序范围内」的
+        /// 快速重传（默认 OFF）。只影响 SACK 空洞判据：纯重复 ACK 路径与
+        /// PTO/TLP 兜底不受影响。`BENTO_REORDER_FILTER=1` 可一键开启。
+        bool reorder_filter = false;
         std::uint64_t reassembly_timeout_ms = StreamReassembler::kDefaultTimeoutMs;
         std::size_t max_reassembly = StreamReassembler::kDefaultMaxActive;
         /// 拥塞控制 + pacing（默认开启；enabled=false 可复现旧行为）。
@@ -483,6 +491,10 @@ class ReliableChannel final {
     const BandwidthEstimator& bandwidth_estimator() const noexcept {
         return m_bandwidth;
     }
+    /// @brief 乱序距离直方图（只读）：诊断 reorder_filter 学到的容忍度。
+    const go2cpp::net::ReorderHistogram& reorder_histogram() const noexcept {
+        return m_reorder;
+    }
     const CongestionController& congestion() const noexcept {
         return m_cc;
     }
@@ -501,6 +513,9 @@ class ReliableChannel final {
    private:
     struct Outgoing {
         std::uint32_t seq = 0;
+        /// 单调递增的 u64 序号（与 seq 并行分配、**不回绕**）。乱序直方图
+        /// 要求单调 u64：直接喂 u32 seq 会在跨 0 回绕时把 gap 变成 4e9。
+        std::uint64_t hs_seq = 0;
         std::uint32_t dep_seq = 0;
         std::vector<std::uint8_t> payload;
         std::uint64_t first_send_ms = 0;
@@ -551,6 +566,9 @@ class ReliableChannel final {
     RttEstimator m_rtt;
     CongestionController m_cc;
     BandwidthEstimator m_bandwidth;
+    /// 乱序距离直方图（G2）。只在 `m_config.reorder_filter` 为真时喂包与
+    /// 查询；与 OnAck 同一执行流，非线程安全。
+    go2cpp::net::ReorderHistogram m_reorder;
     StreamReassembler m_reassembler;
 
     // ---- 流控（RFC 9000 MAX_DATA） ----
@@ -562,6 +580,7 @@ class ReliableChannel final {
     std::uint64_t m_last_max_data_sent_ms = 0;
 
     std::uint32_t m_next_tx_seq = 1;
+    std::uint64_t m_next_hs_seq = 1;  ///< 单调 hs 序号分配器（不回绕）。
     std::uint32_t m_next_rx_seq = 1;
     std::uint32_t m_next_frame_id = 1;
     std::uint32_t m_highest_ack = 0;   ///< 收到过的最大累积 ack_seq。

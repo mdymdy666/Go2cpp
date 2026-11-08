@@ -517,6 +517,91 @@ void TestExtendedSackRemovesInflight() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// G2：乱序过滤（reorder_filter）——「SACK 空洞」不等于「真丢包」
+// ---------------------------------------------------------------------------
+
+/// 灌入一段「先乱序、后空洞」的 ACK 序列：seq6 是最小未确认，但对端先
+/// 报 seq7..9 到达（典型乱序），发送侧仅凭 SACK 无从区分「丢包」与「迟到」。
+/// @details 前三步顺带把「迟到距离 1~4」的真实样本喂进直方图，让容忍度
+///          收敛到 3；第四步才是一次 ACK 报 3 个 SACK（越过门限）。
+void FeedReorderThenGapAcks(Harness* harness) {
+    harness->now = 1050;
+    harness->Ack(1, 0x00000010U);  // SACK seq5（越过 seq1，但证据还不够 3）
+    harness->now = 1060;
+    harness->Ack(1, 0x00000002U);  // SACK seq2：迟到包 -> 直方图样本距离 3
+    harness->now = 1070;
+    harness->Ack(6, 0);            // 累积确认推进到 6，队首变成 seq6
+    harness->now = 1080;
+    harness->Ack(6, 0x0000000EU);  // 一次 ACK 报 3 个 SACK（seq7/8/9）
+}
+
+void TestReorderFilterSuppressesSpuriousFastRetransmit() {
+    // ① 对照（默认 OFF）：旧行为——3 个 SACK 证据立即把 seq6 当丢包重传。
+    {
+        ReliableChannel::Config config;
+        config.reorder_filter = false;
+        Harness harness(config);
+        harness.SendMessages(200);
+        FeedReorderThenGapAcks(&harness);
+        BENTO_CHECK_EQ(harness.channel->stats().fast_retransmits, 1U);
+        BENTO_CHECK_EQ(harness.RetransmitCount(), 1U);
+        BENTO_CHECK_EQ(LastRetransmitSeq(harness), 6U);
+        BENTO_CHECK_EQ(harness.channel->stats().reorder_suppressed, 0U);
+    }
+    // ② 实验（ON）：同一序列下 gap(3) 未超过容忍度(3)，判定为「只是乱序」。
+    {
+        ReliableChannel::Config config;
+        config.reorder_filter = true;
+        Harness harness(config);
+        harness.SendMessages(200);
+        FeedReorderThenGapAcks(&harness);
+        BENTO_CHECK_EQ(harness.channel->stats().fast_retransmits, 0U);
+        BENTO_CHECK_EQ(harness.RetransmitCount(), 0U);
+        BENTO_CHECK_EQ(harness.channel->stats().reorder_suppressed, 1U);
+        // 容忍度来自真实样本（距离 1~4 的 p50+1），不是硬编码常量。
+        BENTO_CHECK_EQ(harness.channel->reorder_histogram().tolerance(), 3U);
+    }
+}
+
+void TestReorderFilterStillRetransmitsRealLoss() {
+    // 过滤不能把真丢包也放过：SACK 报到 seq10，缺口 4 个序号 > 容忍度 3，
+    // 必须立即快速重传队首 seq6。
+    ReliableChannel::Config config;
+    config.reorder_filter = true;
+    Harness harness(config);
+    harness.SendMessages(200);
+    FeedReorderThenGapAcks(&harness);
+    BENTO_CHECK_EQ(harness.channel->stats().fast_retransmits, 0U);
+    harness.now = 1090;
+    harness.Ack(6, 0x00000010U);  // bit4 -> seq10：缺口 4 > 容忍度 3
+    BENTO_CHECK_EQ(harness.channel->stats().fast_retransmits, 1U);
+    BENTO_CHECK_EQ(LastRetransmitSeq(harness), 6U);
+    // 真丢包走的是 SACK 判据，不能记成「被乱序过滤」。
+    BENTO_CHECK_EQ(harness.channel->stats().reorder_suppressed, 1U);
+}
+
+void TestReorderFilterKeepsDuplicateAckPath() {
+    // 没有 SACK 证据的纯重复 ACK（尾包恢复）必须保持原样：直方图判据只接
+    // 在 SACK 空洞上，接错会让尾包恢复退化成纯 PTO（p95 明显上涨）。
+    ReliableChannel::Config config;
+    config.reorder_filter = true;
+    Harness harness(config);
+    harness.SendMessages(4);
+    harness.now = 1050;
+    harness.Ack(1, 0);
+    harness.now = 1060;
+    harness.Ack(1, 0);
+    harness.now = 1070;
+    harness.Ack(1, 0);
+    BENTO_CHECK_EQ(harness.RetransmitCount(), 0U);
+    harness.now = 1080;
+    harness.Ack(1, 0);  // 第 3 个重复 ACK
+    BENTO_CHECK_EQ(harness.RetransmitCount(), 1U);
+    BENTO_CHECK_EQ(LastRetransmitSeq(harness), 1U);
+    BENTO_CHECK_EQ(harness.channel->stats().fast_retransmits, 1U);
+}
+
 }  // namespace
 
 int main() {
@@ -532,5 +617,8 @@ int main() {
     TestFillAckSackBlocks();
     TestFillAckBlockSelection();
     TestExtendedSackRemovesInflight();
+    TestReorderFilterSuppressesSpuriousFastRetransmit();
+    TestReorderFilterStillRetransmitsRealLoss();
+    TestReorderFilterKeepsDuplicateAckPath();
     return bento_test::Finish("test_fast_retransmit");
 }
