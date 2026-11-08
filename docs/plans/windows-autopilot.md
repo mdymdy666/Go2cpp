@@ -47,10 +47,13 @@ cmake --build .build-win -j8
 | **B1** | **G2 接线调研**（阶段 1-2，只读） | `docs/reports/g2-reorder-wiring-plan.md`（69 行） | ✅ `5d0052c` |
 | **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` **63/63**；A/B：retx −8%、fast −7%、pto −12%、loss1 p99 52→8 ms；**但 loss10 255→310 ms 负收益 → 默认 OFF** | ✅ `5884ae2` 2026-11-08 19:26 |
 | **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md`（60 行） | ✅ `d11672d` |
-| **B2'** | **G4 接线实装**（阶段 3-5） | 默认 OFF 逐字节一致 + 0/10/20% 冗余度自适应数据 | 🏃 子 agent `0e6c1fa6` |
+| **B2'** | **G4 接线实装**（阶段 3-5） | 默认 OFF 逐字节一致（groups 0/1250、bytes 0/435,000）；`ctest -R bento -j1` 63+1skip；0% 开销 14.5%→8.2%、10% p99 393→317 ms（**3 轮、轮间极差 20%，不作定论**） | ✅ `b2ee60a` 2026-11-08 19:57 |
+| **B3** | **G1-C1 协议层**（`kCapArrivalTime` + ACK 到达时间表编解码） | 旧格式逐字节一致 + 越界降级 + 新用例 | 🏃 子 agent `84b417bf` |
 | **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
 | **R3b-1** | **`sys/un.h` 8 个文件**（最大卡点：gateway/address/address_resolve/tls_transport/http/socket/sse/websocket） | Windows 交叉该 8 文件 `sys/un.h` 错误清零 + Linux `ctest -R 'network\|app'` 不回归 | 🏃 子 agent `650d2480` |
-| **R3b-2** | 其余 POSIX 头：`poll.h`(12)/`sys/uio.h`(7)/`sys/mman.h`(2)/`dlfcn.h`(1)/`ifaddrs.h`(2)/`netinet/tcp.h`(2)/`SIGPIPE`(2) + os/bento 两模块 | 同上 | ⏳ 后续轮次 |
+| **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
+| **R3c** | `os` / `app` 两模块的 POSIX 部分（`poll.h` 12、`sys/mman.h` 2、`dlfcn.h` 1、`/proc` 依赖） | 同上 | ⏳ 后续轮次 |
+| **R3d** | bento 收尾（`link.hpp` 的 socket 头、`channel.cpp` 残余） | 同上 | ⏳ 后续轮次 |
 | **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
 | **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
 | **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
@@ -103,3 +106,11 @@ cmake --build .build-win -j8
   **默认 OFF 是正确的**——这是「接了但默认不开」的诚实结论。
 - **2026-11-08 19:30（B2' + R3b-1 启动）**：G4 实装 `0e6c1fa6`（等 G2 提交后开盘，满足串行约束）、
   R3b-1 `650d2480`（sys/un.h 8 文件，动 network/app，不碰 bento）。
+- **2026-11-08 19:40（R3b-1 完成）**：`04c1824` Windows Unix socket 适配——MinGW 13 **自带 `<afunix.h>`**
+  （布局与 POSIX 逐字节一致，sizeof=110），顺带发现 `windows.h` 的 `#define Yield() SwitchToThread()`
+  会劫持 `Scheduler::Yield` → `#undef Yield`。全树 Windows 交叉 PASS 166→168。
+- **2026-11-08 19:59（R3b-2 完成）**：`c6ae174` 5 类 POSIX 依赖清零；Linux 14/14；
+  Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12**；顺带修 2 个真 bug（WSAPoll 后端 5 处、`http.cpp` 跨平台）。
+- **2026-11-08 19:57（B2' 完成）**：`b2ee60a` G4 自适应 FEC，默认 OFF 逐字节一致；
+  0% 丢包开销 14.5%→8.2%、10% p99 393→317 ms，但 **3 轮且轮间极差 20%，数据不作定论**。
+
