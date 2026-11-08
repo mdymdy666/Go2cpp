@@ -22,6 +22,9 @@
  * ## 边界与陷阱
  * - `Lookup()` 用 `AI_ADDRCONFIG` 并保留**全部**候选（IPv4/IPv6 的选择与回退交给调用方）；
  * - `UnixAddress` 的长度规则：文件系统路径要留结尾 NUL，抽象命名空间的首 NUL 占一字节；
+ * - **Windows 不支持抽象命名空间**（`AF_UNIX` 只接受 NUL 结尾的文件系统路径）：
+ *   `UnixAddress` 在 `_WIN32` 下对以 NUL 开头的路径抛 `std::invalid_argument`，
+ *   不静默降级；文件系统路径在两个平台都能构造；
  * - `UnknownAddress` 会把超长输入截到 `sockaddr_storage` 大小；
  * - `Create()` 对长度不足的 sockaddr 返回空指针，而不是构造半个对象。
  */
@@ -30,8 +33,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+// 统一入口：`sockaddr_un` / `AF_UNIX` 由 net_types.hpp 按平台提供
+// （Windows 走 <afunix.h>），本文件不再直接包含 <sys/un.h>。
 #include "go2cpp/platform/net_types.hpp"
-#include <sys/un.h>
 
 namespace go2cpp::net {
 
@@ -178,6 +182,8 @@ private:
  * ## 不变量
  * - 文件系统路径不以 NUL 开头且长度 < `sizeof(sun_path)`；
  * - 抽象命名空间以 NUL 开头，长度不超过 `sizeof(sun_path)`；
+ *   **仅 POSIX**——`_WIN32` 下该分支抛 `std::invalid_argument`（Windows 的
+ *   `AF_UNIX` 没有抽象命名空间）；
  * - `addr_len()` 返回 `offsetof(sun_path) + 路径长度 (+1)`。
  */
 class UnixAddress final : public Address {

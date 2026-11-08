@@ -213,15 +213,24 @@ IPAddress::Ptr IPv6Address::subnet_mask(std::uint32_t prefix_len) const {
  * step3. `memcpy` 路径并计算 `m_length`（文件系统路径 +1 给结尾 NUL）。
  *
  * ## 失败语义
- * 路径过长/含内部 NUL 抛 `std::length_error`/`std::invalid_argument`（不静默截断）。
+ * 路径过长/含内部 NUL 抛 `std::length_error`/`std::invalid_argument`（不静默截断）；
+ * `_WIN32` 下抽象命名空间（首字节 NUL）直接抛 `std::invalid_argument`——Windows 的
+ * `AF_UNIX` 只支持文件系统路径，宁可构造失败也不产出 `bind` 必然报错的地址。
  */
 UnixAddress::UnixAddress(const std::string& path) : m_path(path) {
     m_addr.sun_family = AF_UNIX;
     const bool abstract = !path.empty() && path.front() == '\0';
     const std::size_t path_capacity = sizeof(m_addr.sun_path);
     if (abstract) {
+#if defined(_WIN32)
+        // Windows 的 AF_UNIX 只支持 NUL 结尾的文件系统路径，没有 Linux 抽象
+        // 命名空间。明确拒绝，而不是编出一个 bind 必然失败的半成品地址。
+        throw std::invalid_argument(
+            "abstract unix socket namespace is not supported on Windows");
+#else
         // 抽象命名空间中的首个 NUL 本身占用 sun_path 的一个字节。
         if (path.size() > path_capacity) throw std::length_error("unix abstract path too long");
+#endif
     } else {
         if (path.find('\0') != std::string::npos)
             throw std::invalid_argument("unix filesystem path contains NUL");
@@ -240,6 +249,12 @@ UnixAddress::UnixAddress(const sockaddr_un& address, socklen_t length) : m_addr(
         ? m_length - offsetof(sockaddr_un, sun_path) : 0;
     const std::size_t bounded_size = std::min(size, sizeof(m_addr.sun_path));
     m_path.assign(m_addr.sun_path, m_addr.sun_path + bounded_size);
+#if defined(_WIN32)
+    // 同前：Windows 不接受抽象命名空间地址（防御系统调用方传入）。
+    if (!m_path.empty() && m_path.front() == '\0')
+        throw std::invalid_argument(
+            "abstract unix socket namespace is not supported on Windows");
+#endif
     if (!m_path.empty() && m_path.front() != '\0') {
         const auto nul = m_path.find('\0');
         if (nul != std::string::npos) {
