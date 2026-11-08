@@ -147,7 +147,7 @@
 | **N2** | 重排直方图（NACK 误重传抑制） | P0 | ✅ `7bc4208`（117 checks） |
 | **N3** | 候选对热切换（连接迁移） | P0 | ✅ `b99da40`（112 checks） |
 | **N4** | 自适应 FEC 冗余度 | P0 | ✅ `450f395`（100 checks） |
-| **N5** | **本地 socket 重建**（WiFi→4G 换网卡，G3 的最后一块） | **P0** | ✅ **2026-11-08 晚**：`RebindLocalSocket()`；145 checks / 0 fail；双向恢复 **649–654 ms**（5 轮，< 1 s 验收线） |
+| **N5** | **本地 socket 重建**（WiFi→4G 换网卡，G3 的最后一块） | **P0** | ✅ **2026-11-08 晚**：`RebindLocalSocket()`（`182c50a`）；145 checks / 0 fail；双向恢复 **649–654 ms**（5 轮，< 1 s 验收线） |
 | N6 | 换端口迁移（需信令传播新候选 + ICE restart） | P1 | ⏳ 未做（`docs/modules/ice-switchover.md` §8 第 2 条） |
 | N7 | QoS 分级（控制/状态/大包三档） | P0 | ⏳ 未做（`public-network-p0.md` P0-3） |
 | N8 | 快照插值 / action chunking | P1 / P2 | ⏳ 未做 |

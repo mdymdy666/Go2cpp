@@ -1835,3 +1835,7 @@ latest（服务重启）→ `resume_gap`，客户端走 REST 全量刷新。
     （`SessionId` 不变），这是正确行为，已在 §9.4 写明，不是抖动；
   - 未做：Windows 实机验收——本机无 MSVC `cl.exe` / CMake(Windows) / MinGW，
     只有空的 `VS2022\` 目录，`cmake -B build-win` 无法起步。
+  - 提交：`182c50a`（9 文件，+693 −33）；全量 ctest 292 项中 288 passed / 4 failed
+    （`go2cpp_io_wait_many_demo` 并发 flaky、`go2cpp_fiber_stack_limit_full` 既有失败且
+    不链接 p2p、`monitor_capacity` 已知基线失败、`docs_consistency` 既有登记缺口
+    292 vs 288）。
