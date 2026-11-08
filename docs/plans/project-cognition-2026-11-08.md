@@ -130,17 +130,17 @@ ctest --test-dir .build-<name> -R p2p --output-on-failure                    # �
 |---|---|---|---|
 | D1 | **G1/G2/G4 有库没接线**：`BweGcc`/`ReorderHistogram`/`FecController` 只出现在自身 .cpp/.hpp，无外部调用者 | `grep -rn` 全仓；`congestion.cpp` 只跑 BBR | **高**（公网能力名存实亡） |
 | D2 | **G1 缺反馈通道**：`protocol.hpp` 只有 11 种帧，ACK 只带 `ack_seq`/`ack_bits`/SACK 位图，无逐包到达时间回显 | `include/go2cpp/bento/net/protocol.hpp:123-143` | **高**（GCC 无法闭环） |
-| D3 | **p2p 中继静默断流**：`RelayClient::Refresh()` 已实现但 `P2PChannel` 从不调用；服务端 allocation 到期（默认 60 s）即关 | `turn_client.cpp:242`、`turn_server.cpp:455` | **高**（可立即修） |
+| D3 | ~~p2p 中继静默断流~~ **已修 `b2725b8`**：Recv 线程按 lifetime/3 调 `Refresh()`，`P2PStats` 加 sent/failed；反证 12 FAIL | `p2p_channel.cpp`、`tests/p2p/test_relay_refresh.cpp` | 已闭环 |
 | D4 | 公网验收未做：所有数据都是 loopback，无 `tc netem`（1–20% 丢包 × 20–300 ms）矩阵 | 无报告 | 高 |
-| D5 | 文档行号漂移：`scheduler.cpp` 6730（文档 4597）、`fiber.cpp` 4255（3270）、`scheduler.hpp` 1377（968）、`io.cpp` 3299（2949） | `wc -l` 实测 | 中 |
-| D6 | 默认值文档写错：源码 `collect_metrics=false`（`scheduler.hpp:301`），`modules/scheduler.md:85` 写 `true`；`fiber_stack_size` 源码 128 KiB，文档写 2048 | 源码 vs 文档 | 中 |
-| D7 | `deep/02-network.md` 写「ET+ONESHOT」与 `__wrap_*`，实际是 ET 无 ONESHOT + LD_PRELOAD/dlsym | `io_backend.cpp:72/87`、`hook.cpp:267` | 中 |
-| D8 | `docs_consistency` 红：实际 292 vs 登记 288，缺 4 个用例；且「N/N passed」需真跑绿才能改 | `ctest -N` + 脚本 6 组断言 | 中（不是单点改数） |
+| D5 | ~~文档行号漂移~~ **已修 `70e03f9`**：按符号重锚 30+ 处，无符号区间标注「以符号为准」 | `docs/modules/*.md`、`user/deep/*.md` | 已闭环 |
+| D6 | ~~默认值文档写错~~ **已修 `70e03f9`**：`collect_metrics=false`、`fiber_stack_size=128 KiB` 均带源码行号 | `docs/modules/scheduler.md:82/91` | 已闭环 |
+| D7 | ~~`deep/02-network.md` 机制写错~~ **已修 `70e03f9`**：`ET+ONESHOT` 计数清零，`__wrap_*` 改 LD_PRELOAD+dlsym | `user/deep/02-network.md` | 已闭环 |
+| D8 | `docs_consistency` **部分修**：登记已同步到 294（6 个新用例入地图，28/30 断言过）；剩 2 条 `N/N passed` 因当前非全绿（287/294）无法诚实满足 → 需先修 `fiber_stack_limit_full`/`monitor_capacity` | `docs/testing.md`、`README.md`、`mcp/tests/test_docs_consistency.py` | 中（转绿依赖 T5） |
 | D9 | 并发/IO 域**没有 checks 数记录**（HANDOFF 里的 27631/1,150,892 是 `tests/json` 的） | `docs/HANDOFF-2026-11-08.md` §2.1 | 低 |
 | D10 | `fiber_stack_limit_full` 稳定失败、`monitor_capacity` 已知基线失败、`io_wait_many_demo` 并发 flaky | 本轮全量 ctest 292 项：288 passed / 4 failed | 中 |
-| D11 | **`APP`/`MEDIA`/`MCP`/`SQLITE`/`LEVELDB` 默认全 OFF**——不加 `-D` 改完不生效，且不会有编译错误提示 | `Go2CppApp.cmake:20`、`Go2CppMedia.cmake:17`、`CMakeLists.txt:52`、`Go2CppStorage.cmake:16`、`Go2CppLevelDb.cmake:19` | **高**（派活第一个坑） |
+| D11 | **`APP`/`MEDIA`/`MCP`/`SQLITE`/`LEVELDB` 默认全 OFF**——不加 `-D` 改完不生效，且不会有编译错误提示 | `Go2CppApp.cmake:20`、`Go2CppMedia.cmake:17`、`CMakeLists.txt:52`、`Go2CppStorage.cmake:16`、`Go2CppLevelDb.cmake:19` | **高**（派活第一个坑，仍未消除） |
 | D12 | 测试盲区：`os` 的 Process/PTY/Pool 无 ctest；`tests/json` 18 测试未注册 ctest；`tools-{migration,cli,replay}` 是 SKIP **不是通过** | `user/deep/15-os.md:293`、`cmake/Go2CppTests.cmake` 无 json、ctest 4 项 SKIP | 中 |
-| D13 | `docs/modules.md` 附录说 `os`「无独立 target」，实际 `Go2CppModules.cmake:277` 已注册；`user/deep/12-app.md` 说 gateway/realtime 未进 ctest，实际 `Go2CppApp.cmake:128-205` 已注册 | 源码 vs 文档 | 低 |
+| D13 | ~~`docs/modules.md` 附录与 `12-app.md` 的接入状态过时~~ **已修 `70e03f9`**：改为 grep 符号定位 | `docs/modules.md`、`user/deep/12-app.md` | 已闭环 |
 | D14 | distributed 重启丢租约/epoch/fencing、无协议版本协商、单锁串行 | `user/deep/09-distributed.md` §2.9 | 中（原型级，暂不阻塞主线） |
 
 ## 8. 任务池（按价值/风险排序，供派活）
@@ -148,8 +148,8 @@ ctest --test-dir .build-<name> -R p2p --output-on-failure                    # �
 | # | 任务 | 价值 | 风险 | 验收 |
 |---|---|---|---|---|
 | **T1** | **公网接线**：G2 接 `ReliableChannel` 判丢、G4 接 FEC 冗余度、G1 接 `CongestionController`（需先定反馈通道） | 把四个「名义完成」变成真实能力 | 高（动 bento 核心 + 协议） | netem 矩阵下重传率/吞吐/p99 有前后对比 |
-| **T2** | **p2p 中继续租**：`P2PChannel` 周期调 `Refresh()` | 修真 bug | 低 | 中继会话 >60 s 不断；单测覆盖 |
-| **T3** | **可裁剪性 P0**：拆 `go2cpp_net_addr`、`os_monitor` 去 scheduler、补 `examples/minimal/<module>` | 用户核心诉求 | 低 | `ldd` 零命中 scheduler/fiber |
+| **T2** | ~~p2p 中继续租~~（**已完成 `b2725b8`**）；相邻缺陷：`GatherCandidates→Connect` 超 lifetime 时 `allocated()` 仍 true、`TryRelay` 不重新 Allocate | 修真 bug | 低 | 中继会话 >60 s 不断；单测覆盖 |
+| **T3** | 可裁剪性 P0：~~拆 `go2cpp_net_addr`~~（**已完成 `76dbd9d`**，`nm -u`/`ldd` 均 0）；剩 `os_monitor` 去 scheduler + 补其余 `examples/minimal/<module>` | 用户核心诉求 | 低 | `ldd` 零命中 scheduler/fiber |
 | **T4** | **文档债**：D5/D6/D7 的行号与默认值、并发域补 checks 记录 | 防「按文档改代码」出错 | 低 | 逐条 `file:line` 复查 |
 | **T5** | **门禁转绿**：先修 D10 三个失败，再按 §4 登记 292 并写 `292/292 passed` | 工程健康 | 中 | `ctest -R docs_consistency` 绿 |
 | **T6** | **Windows 实机**：装 VS Build Tools + CMake 后 `cmake -B build-win` 小 profile | 唯一未验证的平台 | 阻塞（无工具链） | 记录编译器版本 + 完整命令行 |
