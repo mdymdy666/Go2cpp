@@ -47,46 +47,46 @@
 | `tests/bench` | 7 | 37 | DONE（tests-misc.md） |
 | `src/path` | 1 | 34 | DONE |
 | `tests/relay` | 3 | 31 | DONE（tests-misc.md） |
-| `src/platform` | 5 | 31 | TODO |
+| `src/platform` | 5 | 31 | DONE |
 | `src/storage` | 4 | 29 | DONE |
 | `src/rd_net` | 2 | 27 | DONE |
 | `src/media` | 3 | 27 | DONE |
 | `tests/bufio` | 4 | 26 | DONE（tests-misc.md） |
 | `tests/debug` | 8 | 23 | DONE（tests-misc.md） |
 | `tests/distributed` | 4 | 21 | DONE（tests-misc.md） |
-| `bpf` | 7 | 19 | TODO |
+| `bpf` | 7 | 19 | DONE（不可能等价×19） |
 | `tests/replay` | 7 | 19 | DONE（tests-misc.md） |
-| `examples` | 4 | 18 | TODO |
+| `examples` | 4 | 18 | DONE |
 | `tests/p2p` | 2 | 17 | DONE（tests-misc.md） |
 | `tests/config` | 4 | 16 | DONE（tests-misc.md） |
-| `src/p2p` | 2 | 12 | TODO |
+| `src/p2p` | 2 | 12 | DONE |
 | `tests/app` | 3 | 11 | DONE（tests-misc.md） |
-| `src/relay` | 1 | 11 | TODO |
-| `src/app` | 2 | 11 | TODO |
-| `src/tunnel` | 4 | 9 | TODO |
+| `src/relay` | 1 | 11 | DONE |
+| `src/app` | 2 | 11 | DONE |
+| `src/tunnel` | 4 | 9 | DONE |
 | `tests/compress` | 1 | 8 | DONE（tests-misc.md） |
 | `tests/go_api` | 1 | 8 | DONE（tests-misc.md） |
-| `src/distributed` | 2 | 8 | TODO |
+| `src/distributed` | 2 | 8 | DONE |
 | `tests/error` | 3 | 7 | DONE（tests-misc.md） |
 | `tests/json` | 1 | 7 | DONE（tests-misc.md） |
 | `tests/container` | 2 | 6 | DONE（tests-misc.md） |
 | `tests/rpc` | 2 | 6 | DONE（tests-misc.md） |
-| `collab` | 1 | 5 | TODO |
+| `collab` | 1 | 5 | DONE |
 | `tests/logging` | 2 | 4 | DONE（tests-misc.md） |
 | `tests/path` | 1 | 4 | DONE（tests-misc.md） |
 | `tests/scenarios` | 4 | 4 | DONE（tests-misc.md） |
-| `src/rpc` | 1 | 4 | TODO |
-| `src/logging` | 1 | 3 | TODO |
-| `src/config` | 2 | 3 | TODO |
+| `src/rpc` | 1 | 4 | DONE |
+| `src/logging` | 1 | 3 | DONE |
+| `src/config` | 2 | 3 | DONE |
 | `tests/encoding` | 1 | 2 | DONE（tests-misc.md） |
 | `tests/windows` | 1 | 2 | DONE（tests-misc.md） |
 | `tests/frame` | 1 | 2 | DONE（tests-misc.md） |
 | `tests/math` | 1 | 2 | DONE（tests-misc.md） |
 | `tests/hash` | 1 | 2 | DONE（tests-misc.md） |
 | `tests/media` | 2 | 2 | DONE（tests-misc.md） |
-| `src/encoding` | 1 | 2 | TODO |
-| `src/compress` | 1 | 1 | TODO |
-| `src/hash` | 1 | 1 | TODO |
+| `src/encoding` | 1 | 2 | DONE |
+| `src/compress` | 1 | 1 | DONE |
+| `src/hash` | 1 | 1 | DONE |
 
 ## 2. 逐文件清单
 
@@ -163,53 +163,53 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/bento/audit_capability_stress.cpp` | 35 | POSIX 头×12、目录/文件系统×9 | TODO |
-| `tests/bento/audit_fetch_support.hpp` | 24 | POSIX 头×10、线程×9 | TODO |
-| `tests/bento/audit_command_stress.cpp` | 13 | 目录/文件系统×6、POSIX 头×4 | TODO |
-| `tests/bento/audit_udp_transport_stress.cpp` | 13 | POSIX 头×8、目录/文件系统×3 | TODO |
-| `tests/bento/test_command.cpp` | 11 | 目录/文件系统×6、POSIX 头×3 | TODO |
-| `tests/bento/test_fetch.cpp` | 10 | POSIX 头×7、socket 相关×3 | TODO |
-| `tests/bento/tcp_probe.cpp` | 10 | POSIX 头×8、socket 相关×2 | TODO |
-| `tests/bento/test_tcp_proxy.cpp` | 10 | socket 相关×6、POSIX 头×4 | TODO |
-| `tests/bento/audit_peer_hub_stress.cpp` | 9 | POSIX 头×5、目录/文件系统×3 | TODO |
-| `tests/bento/test_transport.cpp` | 9 | POSIX 头×4、平台分支×3 | TODO |
-| `tests/bento/audit_transport_stress.cpp` | 9 | POSIX 头×5、proc/sysfs×4 | TODO |
-| `tests/bento/audit_file_browser_stress.cpp` | 9 | POSIX 头×5、proc/sysfs×2 | TODO |
-| `tests/bento/test_relay.cpp` | 9 | POSIX 头×5、目录/文件系统×3 | TODO |
-| `tests/bento/audit_zip_support.hpp` | 8 | POSIX 头×5、proc/sysfs×2 | TODO |
-| `tests/bento/bench_batch3_link_socket.cpp` | 8 | socket 相关×3、POSIX 头×3 | TODO |
-| `tests/bento/audit_relay_stress.cpp` | 8 | POSIX 头×3、目录/文件系统×3 | TODO |
-| `tests/bento/test_socks5.cpp` | 7 | POSIX 头×5、socket 相关×2 | TODO |
-| `tests/bento/bench_protocols.cpp` | 7 | POSIX 头×5、proc/sysfs×1 | TODO |
-| `tests/bento/loss_proxy.hpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `tests/bento/audit_session_stress.cpp` | 5 | 目录/文件系统×3、POSIX 头×1 | TODO |
-| `tests/bento/audit_pairing_stress.cpp` | 5 | 目录/文件系统×3、POSIX 头×1 | TODO |
-| `tests/bento/test_upload.cpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `tests/bento/udp_probe.cpp` | 5 | POSIX 头×5 | TODO |
-| `tests/bento/capability_fixture.hpp` | 5 | POSIX 头×4、文件/POSIX IO×1 | TODO |
-| `tests/bento/test_udp_transport.cpp` | 4 | 目录/文件系统×3、POSIX 头×1 | TODO |
-| `tests/bento/netem_probe.cpp` | 4 | POSIX 头×2、线程×2 | TODO |
-| `tests/bento/test_file_browser.cpp` | 4 | POSIX 头×4 | TODO |
-| `tests/bento/audit_keystore_stress.cpp` | 4 | POSIX 头×2、proc/sysfs×1 | TODO |
-| `tests/bento/test_peer_hub_secure.cpp` | 4 | POSIX 头×4 | TODO |
-| `tests/bento/audit_crypto_stress.cpp` | 4 | POSIX 头×2、时间×1 | TODO |
-| `tests/bento/test_default_encryption.cpp` | 4 | POSIX 头×4 | TODO |
-| `tests/bento/test_peer_hub.cpp` | 4 | POSIX 头×4 | TODO |
-| `tests/bento/audit_fetch_stress.cpp` | 3 | socket 相关×2、POSIX 头×1 | TODO |
-| `tests/bento/audit_backup_upload_stress.cpp` | 3 | POSIX 头×2、socket 相关×1 | TODO |
-| `tests/bento/test_capability.cpp` | 3 | POSIX 头×3 | TODO |
-| `tests/bento/test_keystore.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `tests/bento/test_file_transfer.cpp` | 2 | POSIX 头×2 | TODO |
-| `tests/bento/audit_session_table_stress.cpp` | 2 | proc/sysfs×2 | TODO |
-| `tests/bento/audit_session_control_stress.cpp` | 2 | 平台分支×1、proc/sysfs×1 | TODO |
-| `tests/bento/test_backup_support.hpp` | 1 | POSIX 头×1 | TODO |
-| `tests/bento/test_zip.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/bento/bench_heartbeat_backoff.cpp` | 1 | proc/sysfs×1 | TODO |
-| `tests/bento/audit_error_reflect.cpp` | 1 | proc/sysfs×1 | TODO |
-| `tests/bento/test_udp_batch.cpp` | 1 | socket 相关×1 | TODO |
-| `tests/bento/bench_weaknet.cpp` | 1 | socket 相关×1 | TODO |
-| `tests/bento/test_secure_random.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/bento/bench_frame_stress.cpp` | 1 | proc/sysfs×1 | TODO |
+| `tests/bento/audit_capability_stress.cpp` | 35 | POSIX 头×12、目录/文件系统×9 | DONE |
+| `tests/bento/audit_fetch_support.hpp` | 24 | POSIX 头×10、线程×9 | DONE |
+| `tests/bento/audit_command_stress.cpp` | 13 | 目录/文件系统×6、POSIX 头×4 | DONE |
+| `tests/bento/audit_udp_transport_stress.cpp` | 13 | POSIX 头×8、目录/文件系统×3 | DONE |
+| `tests/bento/test_command.cpp` | 11 | 目录/文件系统×6、POSIX 头×3 | DONE |
+| `tests/bento/test_fetch.cpp` | 10 | POSIX 头×7、socket 相关×3 | DONE |
+| `tests/bento/tcp_probe.cpp` | 10 | POSIX 头×8、socket 相关×2 | DONE |
+| `tests/bento/test_tcp_proxy.cpp` | 10 | socket 相关×6、POSIX 头×4 | DONE |
+| `tests/bento/audit_peer_hub_stress.cpp` | 9 | POSIX 头×5、目录/文件系统×3 | DONE |
+| `tests/bento/test_transport.cpp` | 9 | POSIX 头×4、平台分支×3 | DONE |
+| `tests/bento/audit_transport_stress.cpp` | 9 | POSIX 头×5、proc/sysfs×4 | DONE |
+| `tests/bento/audit_file_browser_stress.cpp` | 9 | POSIX 头×5、proc/sysfs×2 | DONE |
+| `tests/bento/test_relay.cpp` | 9 | POSIX 头×5、目录/文件系统×3 | DONE |
+| `tests/bento/audit_zip_support.hpp` | 8 | POSIX 头×5、proc/sysfs×2 | DONE |
+| `tests/bento/bench_batch3_link_socket.cpp` | 8 | socket 相关×3、POSIX 头×3 | DONE |
+| `tests/bento/audit_relay_stress.cpp` | 8 | POSIX 头×3、目录/文件系统×3 | DONE |
+| `tests/bento/test_socks5.cpp` | 7 | POSIX 头×5、socket 相关×2 | DONE |
+| `tests/bento/bench_protocols.cpp` | 7 | POSIX 头×5、proc/sysfs×1 | DONE |
+| `tests/bento/loss_proxy.hpp` | 5 | POSIX 头×4、socket 相关×1 | DONE |
+| `tests/bento/audit_session_stress.cpp` | 5 | 目录/文件系统×3、POSIX 头×1 | DONE |
+| `tests/bento/audit_pairing_stress.cpp` | 5 | 目录/文件系统×3、POSIX 头×1 | DONE |
+| `tests/bento/test_upload.cpp` | 5 | POSIX 头×4、socket 相关×1 | DONE |
+| `tests/bento/udp_probe.cpp` | 5 | POSIX 头×5 | DONE |
+| `tests/bento/capability_fixture.hpp` | 5 | POSIX 头×4、文件/POSIX IO×1 | DONE |
+| `tests/bento/test_udp_transport.cpp` | 4 | 目录/文件系统×3、POSIX 头×1 | DONE |
+| `tests/bento/netem_probe.cpp` | 4 | POSIX 头×2、线程×2 | DONE |
+| `tests/bento/test_file_browser.cpp` | 4 | POSIX 头×4 | DONE |
+| `tests/bento/audit_keystore_stress.cpp` | 4 | POSIX 头×2、proc/sysfs×1 | DONE |
+| `tests/bento/test_peer_hub_secure.cpp` | 4 | POSIX 头×4 | DONE |
+| `tests/bento/audit_crypto_stress.cpp` | 4 | POSIX 头×2、时间×1 | DONE |
+| `tests/bento/test_default_encryption.cpp` | 4 | POSIX 头×4 | DONE |
+| `tests/bento/test_peer_hub.cpp` | 4 | POSIX 头×4 | DONE |
+| `tests/bento/audit_fetch_stress.cpp` | 3 | socket 相关×2、POSIX 头×1 | DONE |
+| `tests/bento/audit_backup_upload_stress.cpp` | 3 | POSIX 头×2、socket 相关×1 | DONE |
+| `tests/bento/test_capability.cpp` | 3 | POSIX 头×3 | DONE |
+| `tests/bento/test_keystore.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE |
+| `tests/bento/test_file_transfer.cpp` | 2 | POSIX 头×2 | DONE |
+| `tests/bento/audit_session_table_stress.cpp` | 2 | proc/sysfs×2 | DONE |
+| `tests/bento/audit_session_control_stress.cpp` | 2 | 平台分支×1、proc/sysfs×1 | DONE |
+| `tests/bento/test_backup_support.hpp` | 1 | POSIX 头×1 | DONE |
+| `tests/bento/test_zip.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/bento/bench_heartbeat_backoff.cpp` | 1 | proc/sysfs×1 | DONE |
+| `tests/bento/audit_error_reflect.cpp` | 1 | proc/sysfs×1 | DONE |
+| `tests/bento/test_udp_batch.cpp` | 1 | socket 相关×1 | DONE |
+| `tests/bento/bench_weaknet.cpp` | 1 | socket 相关×1 | DONE |
+| `tests/bento/test_secure_random.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/bento/bench_frame_stress.cpp` | 1 | proc/sysfs×1 | DONE |
 
 ### `src/os`（22 文件 / 269 点）
 
@@ -367,19 +367,19 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/os/monitor/test_kernel_monitor.cpp` | 64 | futex/syscall×58、POSIX 头×6 | TODO |
-| `tests/os/monitor/test_tcp_io_monitor.cpp` | 48 | POSIX 头×14、epoll/io_uring×12 | TODO |
-| `tests/os/test_os_hook_conflict.cpp` | 19 | POSIX 头×9、epoll/io_uring×8 | TODO |
-| `tests/os/test_os_file.cpp` | 17 | POSIX 头×6、进程/信号×6 | TODO |
-| `tests/os/monitor/test_monitor_ebpf.cpp` | 10 | POSIX 头×7、目录/文件系统×3 | TODO |
-| `tests/os/monitor/test_monitor_ebpf_nonroot.cpp` | 9 | futex/syscall×8、POSIX 头×1 | TODO |
-| `tests/os/monitor/test_monitor_e2e.cpp` | 7 | futex/syscall×7 | TODO |
-| `tests/os/test_os_dir.cpp` | 4 | POSIX 头×2、平台分支×1 | TODO |
-| `tests/os/monitor/test_monitor_interfaces.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | TODO |
-| `tests/os/monitor/test_monitor_collectors.cpp` | 2 | POSIX 头×2 | TODO |
-| `tests/os/bench_vectored.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/os/monitor/test_monitor_stress.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/os/monitor/test_monitor_overhead.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/os/monitor/test_kernel_monitor.cpp` | 64 | futex/syscall×58、POSIX 头×6 | DONE |
+| `tests/os/monitor/test_tcp_io_monitor.cpp` | 48 | POSIX 头×14、epoll/io_uring×12 | DONE |
+| `tests/os/test_os_hook_conflict.cpp` | 19 | POSIX 头×9、epoll/io_uring×8 | DONE |
+| `tests/os/test_os_file.cpp` | 17 | POSIX 头×6、进程/信号×6 | DONE |
+| `tests/os/monitor/test_monitor_ebpf.cpp` | 10 | POSIX 头×7、目录/文件系统×3 | DONE |
+| `tests/os/monitor/test_monitor_ebpf_nonroot.cpp` | 9 | futex/syscall×8、POSIX 头×1 | DONE |
+| `tests/os/monitor/test_monitor_e2e.cpp` | 7 | futex/syscall×7 | DONE |
+| `tests/os/test_os_dir.cpp` | 4 | POSIX 头×2、平台分支×1 | DONE |
+| `tests/os/monitor/test_monitor_interfaces.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | DONE |
+| `tests/os/monitor/test_monitor_collectors.cpp` | 2 | POSIX 头×2 | DONE |
+| `tests/os/bench_vectored.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/os/monitor/test_monitor_stress.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/os/monitor/test_monitor_overhead.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `src/concurrency`（8 文件 / 135 点）
 
@@ -546,11 +546,11 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/platform/wake_event.cpp` | 11 | 平台分支×5、epoll/io_uring×4 | TODO |
-| `src/platform/steady_clock.cpp` | 7 | 平台分支×5、时间×2 | TODO |
-| `src/platform/last_error.cpp` | 6 | 平台分支×6 | TODO |
-| `src/platform/atomic_file.cpp` | 4 | 平台分支×4 | TODO |
-| `src/platform/socket_option.cpp` | 3 | 平台分支×2、POSIX 头×1 | TODO |
+| `src/platform/wake_event.cpp` | 11 | 平台分支×5、epoll/io_uring×4 | DONE |
+| `src/platform/steady_clock.cpp` | 7 | 平台分支×5、时间×2 | DONE |
+| `src/platform/last_error.cpp` | 6 | 平台分支×6 | DONE |
+| `src/platform/atomic_file.cpp` | 4 | 平台分支×4 | DONE |
+| `src/platform/socket_option.cpp` | 3 | 平台分支×2、POSIX 头×1 | DONE |
 
 ### `src/storage`（4 文件 / 29 点）
 
@@ -611,13 +611,13 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `bpf/futex_latency.bpf.c` | 6 | futex/syscall×3、POSIX 头×2 | TODO |
-| `bpf/fileio_monitor.bpf.c` | 4 | POSIX 头×2、proc/sysfs×2 | TODO |
-| `bpf/tcp_monitor.bpf.c` | 2 | POSIX 头×2 | TODO |
-| `bpf/sched_latency.bpf.c` | 2 | POSIX 头×2 | TODO |
-| `bpf/monitor_hist.h` | 2 | POSIX 头×1、futex/syscall×1 | TODO |
-| `bpf/syscall_latency.bpf.c` | 2 | POSIX 头×2 | TODO |
-| `bpf/net_stats.bpf.c` | 1 | POSIX 头×1 | TODO |
+| `bpf/futex_latency.bpf.c` | 6 | futex/syscall×3、POSIX 头×2 | DONE |
+| `bpf/fileio_monitor.bpf.c` | 4 | POSIX 头×2、proc/sysfs×2 | DONE |
+| `bpf/tcp_monitor.bpf.c` | 2 | POSIX 头×2 | DONE |
+| `bpf/sched_latency.bpf.c` | 2 | POSIX 头×2 | DONE |
+| `bpf/monitor_hist.h` | 2 | POSIX 头×1、futex/syscall×1 | DONE |
+| `bpf/syscall_latency.bpf.c` | 2 | POSIX 头×2 | DONE |
+| `bpf/net_stats.bpf.c` | 1 | POSIX 头×1 | DONE |
 
 ### `tests/replay`（7 文件 / 19 点）
 
@@ -635,10 +635,10 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `examples/file_transfer/file_transfer_demo.cpp` | 11 | POSIX 头×7、socket 相关×2 | TODO |
-| `examples/bounded_queue/bounded_queue_demo.cpp` | 4 | 平台分支×2、POSIX 头×1 | TODO |
-| `examples/sdl_render/media_capture_render_bench.cpp` | 2 | POSIX 头×1、proc/sysfs×1 | TODO |
-| `examples/audio_e2e/audio_e2e_demo.cpp` | 1 | 动态库×1 | TODO |
+| `examples/file_transfer/file_transfer_demo.cpp` | 11 | POSIX 头×7、socket 相关×2 | DONE |
+| `examples/bounded_queue/bounded_queue_demo.cpp` | 4 | 平台分支×2、POSIX 头×1 | DONE |
+| `examples/sdl_render/media_capture_render_bench.cpp` | 2 | POSIX 头×1、proc/sysfs×1 | DONE |
+| `examples/audio_e2e/audio_e2e_demo.cpp` | 1 | 动态库×1 | DONE |
 
 ### `tests/p2p`（2 文件 / 17 点）
 
@@ -660,8 +660,8 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/p2p/transport.cpp` | 8 | POSIX 头×4、平台分支×3 | TODO |
-| `src/p2p/turn_server.cpp` | 4 | socket 相关×3、POSIX 头×1 | TODO |
+| `src/p2p/transport.cpp` | 8 | POSIX 头×4、平台分支×3 | DONE |
+| `src/p2p/turn_server.cpp` | 4 | socket 相关×3、POSIX 头×1 | DONE |
 
 ### `tests/app`（3 文件 / 11 点）
 
@@ -675,23 +675,23 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/relay/splice_pipe.cpp` | 11 | 平台分支×6、socket 相关×2 | TODO |
+| `src/relay/splice_pipe.cpp` | 11 | 平台分支×6、socket 相关×2 | DONE |
 
 ### `src/app`（2 文件 / 11 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/app/resource.cpp` | 8 | POSIX 头×3、平台分支×3 | TODO |
-| `src/app/gateway.cpp` | 3 | 平台分支×2、socket 相关×1 | TODO |
+| `src/app/resource.cpp` | 8 | POSIX 头×3、平台分支×3 | DONE |
+| `src/app/gateway.cpp` | 3 | 平台分支×2、socket 相关×1 | DONE |
 
 ### `src/tunnel`（4 文件 / 9 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/tunnel/net.cpp` | 6 | socket 相关×3、POSIX 头×2 | TODO |
-| `src/tunnel/client_main.cpp` | 1 | 平台分支×1 | TODO |
-| `src/tunnel/server.cpp` | 1 | POSIX 头×1 | TODO |
-| `src/tunnel/server_main.cpp` | 1 | 平台分支×1 | TODO |
+| `src/tunnel/net.cpp` | 6 | socket 相关×3、POSIX 头×2 | DONE |
+| `src/tunnel/client_main.cpp` | 1 | 平台分支×1 | DONE |
+| `src/tunnel/server.cpp` | 1 | POSIX 头×1 | DONE |
+| `src/tunnel/server_main.cpp` | 1 | 平台分支×1 | DONE |
 
 ### `tests/compress`（1 文件 / 8 点）
 
@@ -709,8 +709,8 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/distributed/metadata_store.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | TODO |
-| `src/distributed/coordinator_snapshot.cpp` | 4 | POSIX 头×3、平台分支×1 | TODO |
+| `src/distributed/metadata_store.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | DONE |
+| `src/distributed/coordinator_snapshot.cpp` | 4 | POSIX 头×3、平台分支×1 | DONE |
 
 ### `tests/error`（3 文件 / 7 点）
 
@@ -744,7 +744,7 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `collab/examples/relay_pipe/main.cpp` | 5 | socket 相关×3、POSIX 头×2 | TODO |
+| `collab/examples/relay_pipe/main.cpp` | 5 | socket 相关×3、POSIX 头×2 | DONE |
 
 ### `tests/logging`（2 文件 / 4 点）
 
@@ -772,20 +772,20 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/rpc/transport.cpp` | 4 | POSIX 头×3、socket 相关×1 | TODO |
+| `src/rpc/transport.cpp` | 4 | POSIX 头×3、socket 相关×1 | DONE |
 
 ### `src/logging`（1 文件 / 3 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/logging/log.cpp` | 3 | 平台分支×3 | TODO |
+| `src/logging/log.cpp` | 3 | 平台分支×3 | DONE |
 
 ### `src/config`（2 文件 / 3 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/config/so_manifest.cpp` | 2 | 动态库×2 | TODO |
-| `src/config/so_reloader.cpp` | 1 | 动态库×1 | TODO |
+| `src/config/so_manifest.cpp` | 2 | 动态库×2 | DONE |
+| `src/config/so_reloader.cpp` | 1 | 动态库×1 | DONE |
 
 ### `tests/encoding`（1 文件 / 2 点）
 
@@ -828,19 +828,19 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/encoding/base64.cpp` | 2 | 平台分支×2 | TODO |
+| `src/encoding/base64.cpp` | 2 | 平台分支×2 | DONE |
 
 ### `src/compress`（1 文件 / 1 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/compress/deflate_writer.hpp` | 1 | 平台分支×1 | TODO |
+| `src/compress/deflate_writer.hpp` | 1 | 平台分支×1 | DONE |
 
 ### `src/hash`（1 文件 / 1 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/hash/sha256.cpp` | 1 | 平台分支×1 | TODO |
+| `src/hash/sha256.cpp` | 1 | 平台分支×1 | DONE |
 
 ## 3. 零代码点目录（**显式记录，避免被误报「漏收录」**）
 
