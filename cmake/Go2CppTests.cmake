@@ -1453,6 +1453,117 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_windows_smoke_test COMMAND go2cpp_windows_smoke_test)
     set_tests_properties(go2cpp_windows_smoke_test PROPERTIES TIMEOUT 300)
 
+    # ---- 独立工程 tests/error（6 用例）----
+    # tests/error 自带 CMakeLists（project() + add_test + 自己的源文件列表），
+    # 此前只能 `ctest --test-dir tests/error` 单独跑，根 ctest 完全看不到。
+    # 这里作为子目录并入：它不链接主库目标（自编 error/fiber/log 实现单元），
+    # 因此不改变主库依赖图，也不会与根工程的 target 重名。
+    add_subdirectory(
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/error
+        ${CMAKE_CURRENT_BINARY_DIR}/tests-error)
+
+    # ---- 独立工程 tests/rd_net（4 用例）----
+    # tests/rd_net/CMakeLists.txt 的注释明确要求根工程 `add_subdirectory`；
+    # 依赖 go2cpp_network / go2cpp_io / go2cpp_context / go2cpp_error，四者均在
+    # Go2CppModules.cmake 中、本文件（第 107 行 include）之前定义完毕。
+    add_subdirectory(
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/rd_net
+        ${CMAKE_CURRENT_BINARY_DIR}/tests-rd-net)
+
+    # ---- tests/enhanced：Python 聚合报告冒烟（1 用例）----
+    # tests/enhanced 是 Python/bash 增强工具集（不是 C++ 用例），其中只有
+    # report.py 无需 CLI/DebugServer 等构建产物：它把矩阵 TSV + 统计 TSV +
+    # defects.md 汇总成 Markdown。这里用合成的一行矩阵做冒烟，验证脚本可执行、
+    # 输出文件能落盘、汇总计数正确；缺 python3 时直接不注册（不伪造失败）。
+    # SKIP_RETURN_CODE=77 沿用仓库约定（脚本缺依赖时主动 skip）。
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if (Python3_Interpreter_FOUND)
+        set(GO2CPP_ENHANCED_MATRIX
+            ${CMAKE_CURRENT_BINARY_DIR}/enhanced-matrix.tsv)
+        file(WRITE ${GO2CPP_ENHANCED_MATRIX}
+            "capability\tcase\tkind\tstatus\tdetail\ncli\twiring-smoke\tnormal\tPASS\tctest wiring smoke\n")
+        add_test(NAME enhanced-report
+            COMMAND ${CMAKE_COMMAND} -E env
+                MATRIX_FILE=${GO2CPP_ENHANCED_MATRIX}
+                STATS_FILE=${CMAKE_CURRENT_BINARY_DIR}/enhanced-stats.tsv
+                REPORT_FILE=${CMAKE_CURRENT_BINARY_DIR}/enhanced-report.md
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/enhanced/report.py)
+        set_tests_properties(enhanced-report PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 120)
+    else()
+        message(STATUS "skip enhanced-report (python3 not found)")
+    endif()
+
+    # ---- tests/bench：仅 GO2CPP_BUILD_BENCHMARKS=ON 时接入 ----
+    # tests/bench 此前只有手工编译脚本（每个文件自带 main），根 ctest 零覆盖。
+    # 这里只注册**能独立运行、无参数、无外部驱动**的 13 个用例；其余 10 个：
+    #   - 需外部脚本组织多进程/多配置对照：concurrency_baseline / debug_overhead /
+    #     fiber_vs_thread_memory / channel_thread_mixed_retry / persistence_bench；
+    #   - 依赖第三方库或未入库生成代码：bench_tools_industry、bench_reflect_stage
+    #     （tools_bench.pb.h）、perf_uncovered/bench_orm（sqlite + db/orm 源）；
+    #   - perf_uncovered/bench_arena：需额外编 src/storage/arena.cpp；
+    #   - ops_bench：源码仍调用已改名的 File::WriteV/Statx，当前编译不过，
+    #     未注册（改名修复后可直接加回下面的列表）。
+    # 全部链接 go2cpp_runtime（INTERFACE 汇总库），C++20 是 perf_uncovered
+    # README 记录的口径（根工程默认 C++17，这里逐目标提升）。
+    if (GO2CPP_BUILD_BENCHMARKS)
+        # zlib：bench_gzip_crc 直接调 inflateEnd，主库的 compress 不传递
+        # libz（见 Go2CppModules.cmake 的说明），必须由本目标显式链接。
+        find_package(ZLIB QUIET)
+        set(GO2CPP_BENCH_TEST_CASES
+            gzip_crc=bench_gzip_crc.cpp
+            fiber_thread_switch=fiber_vs_thread_switch.cpp
+            sleep_nanos=p0b_sleep_nanos_concurrent_test.cpp
+            perf_json=perf_uncovered/bench_json.cpp
+            perf_error=perf_uncovered/bench_error.cpp
+            perf_resilience=perf_uncovered/bench_resilience.cpp
+            perf_trace=perf_uncovered/bench_trace.cpp
+            perf_metrics=perf_uncovered/bench_metrics.cpp
+            perf_config=perf_uncovered/bench_config.cpp
+            perf_log=perf_uncovered/bench_log.cpp
+            perf_io=perf_uncovered/bench_io.cpp
+            perf_relay=perf_uncovered/bench_relay.cpp
+            perf_hook=perf_uncovered/bench_hook.cpp)
+        foreach(bench_case IN LISTS GO2CPP_BENCH_TEST_CASES)
+            string(REPLACE "=" ";" bench_pair "${bench_case}")
+            list(GET bench_pair 0 bench_name)
+            list(GET bench_pair 1 bench_source)
+            if (bench_name STREQUAL "gzip_crc" AND NOT ZLIB_FOUND)
+                message(STATUS "skip go2cpp_bench_gzip_crc (zlib not found)")
+                continue()
+            endif()
+            add_executable(go2cpp_bench_${bench_name}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/${bench_source})
+            target_include_directories(go2cpp_bench_${bench_name} PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/include
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/perf_uncovered
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+            target_compile_features(go2cpp_bench_${bench_name} PRIVATE cxx_std_20)
+            target_link_libraries(go2cpp_bench_${bench_name} PRIVATE
+                go2cpp_runtime)
+            if (bench_name STREQUAL "gzip_crc" AND ZLIB_FOUND)
+                target_link_libraries(go2cpp_bench_${bench_name} PRIVATE
+                    ZLIB::ZLIB)
+            endif()
+            # perf_relay 用 Hub::Register/Lookup/Unregister 的实现单元；
+            # go2cpp_relay 由 Go2CppRelayHubLease.cmake 在本文件之前定义。
+            if (TARGET go2cpp_relay)
+                target_link_libraries(go2cpp_bench_${bench_name} PRIVATE
+                    go2cpp_relay)
+            endif()
+            target_compile_options(go2cpp_bench_${bench_name} PRIVATE
+                ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+            add_test(NAME go2cpp_bench_${bench_name}
+                     COMMAND go2cpp_bench_${bench_name})
+            # 是基准不是压测：单轮秒级；300s 只给慢机器留余量。
+            set_tests_properties(go2cpp_bench_${bench_name} PROPERTIES
+                TIMEOUT 300)
+        endforeach()
+    endif()
+
 endif()
 
 # ---- 乱序直方图（P0-2）：纯计算模块，库与测试目标见该文件 ----
