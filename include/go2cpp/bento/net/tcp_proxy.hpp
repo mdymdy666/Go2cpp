@@ -121,7 +121,7 @@ class TcpProxy final {
         return m_local_port;
     }
     bool is_open() const noexcept {
-        return m_listen_fd >= 0;
+        return IsValidSocket(m_listen_fd);
     }
     std::size_t connection_count() const noexcept {
         return m_connections.size();
