@@ -53,6 +53,7 @@
 #include <cstdint>
 
 #include "go2cpp/bento/net/transport.hpp"
+#include "go2cpp/platform/net_types.hpp"
 
 namespace go2cpp::bento::net {
 
@@ -137,7 +138,7 @@ public:
 
     /// socket 是否已打开（监听或已连接）。
     bool is_open() const noexcept {
-        return m_fd >= 0;
+        return IsValidSocket(m_fd);
     }
 
     /// 是否处于监听状态。
@@ -147,9 +148,9 @@ public:
 
 private:
     /// 接管一个已经设置好非阻塞标志的 fd。
-    Result Adopt(int fd) noexcept;
+    Result Adopt(SocketHandle fd) noexcept;
 
-    int m_fd = -1;                  ///< socket fd；-1 表示关闭。
+    SocketHandle m_fd = kInvalidSocket;  ///< socket 句柄；kInvalidSocket 表示关闭。
     bool m_listening = false;       ///< 是否由 Listen 创建。
     bool m_write_shutdown = false;  ///< 是否已发送 FIN。
 };

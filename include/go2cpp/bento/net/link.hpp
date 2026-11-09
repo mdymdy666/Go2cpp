@@ -216,10 +216,10 @@ class UdpSocket final {
 
     /// @brief 是否已绑定（无锁读原子快照，可在发送/接收线程任意调用）。
     bool IsOpen() const noexcept {
-        return m_fd_cache.load(std::memory_order_acquire) >= 0;
+        return IsValidSocket(m_fd_cache.load(std::memory_order_acquire));
     }
     /// @brief 当前 fd 的无锁快照（可能已是过期值，仅供诊断/系统调用快速路径）。
-    int fd() const noexcept {
+    SocketHandle fd() const noexcept {
         return m_fd_cache.load(std::memory_order_acquire);
     }
     std::uint16_t local_port() const noexcept {
@@ -280,12 +280,12 @@ class UdpSocket final {
     static bool SamePeer(const sockaddr_in& a, const sockaddr_in& b) noexcept;
 
    private:
-    int m_fd = -1;
+    SocketHandle m_fd = kInvalidSocket;
     std::uint16_t m_local_port = 0;
     int m_family = AF_UNSPEC;
     /// fd 的无锁只读快照：IsOpen()/fd() 在发送与接收线程每帧调用，不能取锁；
     /// 所有改 m_fd 的路径（Open/Close/移动赋值）都在独占锁内同步它。
-    std::atomic<int> m_fd_cache{-1};
+    std::atomic<SocketHandle> m_fd_cache{kInvalidSocket};
     /// fd 生命周期读写锁：poll/recv/send 取共享锁，Open/Close/Migrate 取独占锁。
     /// 发送持共享锁与 poll 共存（不互斥），因此「接收线程阻塞在 poll」不再
     /// 阻塞任何发送；Close 需要等 poll 返回（与原实现等锁的语义一致）。

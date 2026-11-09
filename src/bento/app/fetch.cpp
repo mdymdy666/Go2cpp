@@ -517,6 +517,24 @@ void CloseFd(int* fd) noexcept {
     }
 }
 
+/// 关闭 socket 句柄（忽略 EINTR）；kInvalidSocket 安全。
+/// @param fd [in,out] 句柄指针；不可为 nullptr，返回后置为 kInvalidSocket。
+void CloseSocketFd(SocketHandle* fd) noexcept {
+    if (fd == nullptr || !IsValidSocket(*fd)) {
+        return;
+    }
+#if defined(_WIN32)
+    (void)::closesocket(ToNative(*fd));
+#else
+    int ignored = 0;
+    while (::close(ToNative(*fd)) != 0 && errno == EINTR) {
+        ignored = 1;
+    }
+    (void)ignored;
+#endif
+    *fd = kInvalidSocket;
+}
+
 /**
  * @brief 建立 TCP 连接（非阻塞 connect + poll，支持 IPv4/IPv6）。
  * @param deadline 整次尝试的总截止时间。
@@ -524,11 +542,11 @@ void CloseFd(int* fd) noexcept {
  */
 FetchStatus ConnectTcp(const std::string& host, const std::string& port,
                        Clock::time_point deadline, std::uint32_t connect_timeout_ms,
-                       int* out_fd, std::string* message) {
+                       SocketHandle* out_fd, std::string* message) {
     if (out_fd == nullptr) {
         return FetchStatus::kInvalidArgument;
     }
-    *out_fd = -1;
+    *out_fd = kInvalidSocket;
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -554,40 +572,43 @@ FetchStatus ConnectTcp(const std::string& host, const std::string& port,
 #if defined(_WIN32)
         // Windows 没有 SOCK_CLOEXEC/SOCK_NONBLOCK：句柄默认不可继承，
         // 非阻塞在创建后用 ioctlsocket(FIONBIO) 显式设置。
-        const int fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-        if (fd >= 0 && !go2cpp::bento::compat::SetNonBlocking(fd)) {
+        const SocketHandle fd = static_cast<SocketHandle>(
+            ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol));
+        if (IsValidSocket(fd) && !go2cpp::bento::compat::SetNonBlocking(fd)) {
             last_errno = errno;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
 #else
-        const int fd = ::socket(entry->ai_family,
-                                entry->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK,
-                                entry->ai_protocol);
+        const SocketHandle fd =
+            static_cast<SocketHandle>(::socket(entry->ai_family,
+                                                         entry->ai_socktype | SOCK_CLOEXEC |
+                                                             SOCK_NONBLOCK,
+                                                         entry->ai_protocol));
 #endif
-        if (fd < 0) {
+        if (!IsValidSocket(fd)) {
             last_errno = errno;
             continue;
         }
-        if (::connect(fd, entry->ai_addr, entry->ai_addrlen) == 0) {
+        if (::connect(ToNative(fd), entry->ai_addr, entry->ai_addrlen) == 0) {
             *out_fd = fd;
             ::freeaddrinfo(results);
             return FetchStatus::kOk;
         }
         if (errno != EINPROGRESS) {
             last_errno = errno;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
 
         const int wait_ms = RemainingMs(std::min(connect_deadline, deadline));
         if (wait_ms <= 0) {
             saw_timeout = true;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
         pollfd pfd{};
-        pfd.fd = fd;
+        pfd.fd = ToNative(fd);
         pfd.events = POLLOUT;
         int poll_result = 0;
         do {
@@ -595,29 +616,29 @@ FetchStatus ConnectTcp(const std::string& host, const std::string& port,
         } while (poll_result < 0 && errno == EINTR);
         if (poll_result == 0) {
             saw_timeout = true;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
         if (poll_result < 0) {
             last_errno = errno;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
         int socket_error = 0;
         socklen_t length = sizeof(socket_error);
 #if defined(_WIN32)
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR,
+        if (::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR,
                          reinterpret_cast<char*>(&socket_error), &length) != 0) {
 #else
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
+        if (::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
 #endif
             last_errno = errno;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
         if (socket_error != 0) {
             last_errno = socket_error;
-            ::close(fd);
+            ::close(ToNative(fd));
             continue;
         }
         *out_fd = fd;
@@ -638,11 +659,12 @@ FetchStatus ConnectTcp(const std::string& host, const std::string& port,
 }
 
 /// 发送一段数据直到写完（poll POLLOUT 处理 EAGAIN）。
-FetchStatus SendAll(int fd, std::string_view data, Clock::time_point deadline,
+FetchStatus SendAll(SocketHandle fd, std::string_view data, Clock::time_point deadline,
                     std::uint32_t idle_timeout_ms, std::string* message) {
     std::size_t sent = 0;
     while (sent < data.size()) {
-        const ssize_t written = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        const ssize_t written =
+            ::send(ToNative(fd), data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
         if (written > 0) {
             sent += static_cast<std::size_t>(written);
             continue;
@@ -659,7 +681,7 @@ FetchStatus SendAll(int fd, std::string_view data, Clock::time_point deadline,
                 return FetchStatus::kTimeout;
             }
             pollfd pfd{};
-            pfd.fd = fd;
+            pfd.fd = ToNative(fd);
             pfd.events = POLLOUT;
             int poll_result = 0;
             do {
@@ -682,7 +704,8 @@ FetchStatus SendAll(int fd, std::string_view data, Clock::time_point deadline,
 /// 带空闲超时与总截止时间的行/字节读取器。
 class SocketReader final {
 public:
-    SocketReader(int fd, std::uint32_t idle_timeout_ms, Clock::time_point deadline)
+    SocketReader(SocketHandle fd, std::uint32_t idle_timeout_ms,
+                          Clock::time_point deadline)
         : m_fd(fd), m_idle_timeout_ms(idle_timeout_ms), m_deadline(deadline) {}
 
     /// 读一行（去掉 CRLF），`line` 不含 `\r\n`。
@@ -761,7 +784,7 @@ private:
                 return FetchStatus::kTimeout;
             }
             pollfd pfd{};
-            pfd.fd = m_fd;
+            pfd.fd = ToNative(m_fd);
             pfd.events = POLLIN;
             const int poll_result = ::poll(&pfd, 1, wait_ms);
             if (poll_result == 0) {
@@ -787,7 +810,7 @@ private:
             if (ready != FetchStatus::kOk) {
                 return ready;
             }
-            const ssize_t result = ::recv(m_fd, output, capacity, 0);
+            const ssize_t result = ::recv(ToNative(m_fd), output, capacity, 0);
             if (result > 0) {
                 *got = static_cast<std::size_t>(result);
                 return FetchStatus::kOk;
@@ -812,7 +835,8 @@ private:
             if (ready != FetchStatus::kOk) {
                 return ready;
             }
-            const ssize_t got = ::recv(m_fd, m_fill.data(), m_fill.size(), 0);
+            const ssize_t got =
+                ::recv(ToNative(m_fd), m_fill.data(), m_fill.size(), 0);
             if (got > 0) {
                 m_buffer.append(m_fill.data(), static_cast<std::size_t>(got));
                 return FetchStatus::kOk;
@@ -832,7 +856,7 @@ private:
     /// 至少这么大块时才走「直接读进调用方缓冲」的快路径。
     static constexpr std::size_t kDirectReadBytes = 16 * 1024;
 
-    int m_fd{-1};
+    SocketHandle m_fd{kInvalidSocket};
     std::uint32_t m_idle_timeout_ms{0};
     Clock::time_point m_deadline{};
     std::string m_buffer;
@@ -1008,7 +1032,7 @@ std::string BuildRequest(const UrlParts& url) {
 /// 逐段写临时文件并同步更新 SHA-256。
 class BodySink final {
 public:
-    BodySink(int fd, std::uint64_t max_bytes) : m_fd(fd), m_max_bytes(max_bytes) {}
+    BodySink(int fd, std::uint64_t max_bytes) : m_file_fd(fd), m_max_bytes(max_bytes) {}
 
     /// 追加一段 body；失败时把 errno 翻译成可读诊断（`message` 可为空）。
     FetchStatus Append(const char* data, std::size_t size, std::string* message) {
@@ -1017,7 +1041,7 @@ public:
         }
         std::size_t written = 0;
         while (written < size) {
-            const ssize_t result = ::write(m_fd, data + written, size - written);
+            const ssize_t result = ::write(m_file_fd, data + written, size - written);
             if (result > 0) {
                 written += static_cast<std::size_t>(result);
                 continue;
@@ -1046,7 +1070,7 @@ public:
     }
 
 private:
-    int m_fd{-1};
+    int m_file_fd{-1};  ///< 临时**文件**描述符——不是 socket，故不走 SocketHandle。
     std::uint64_t m_max_bytes{0};
     std::uint64_t m_bytes{0};
     go2cpp::hash::Sha256 m_hasher;
@@ -1186,7 +1210,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
     std::size_t redirects = 0;
 
     for (;;) {
-        int socket_fd = -1;
+        SocketHandle socket_fd = kInvalidSocket;
         std::string message;
         FetchStatus status = ConnectTcp(current.host, current.port, deadline,
                                         options.connect_timeout_ms, &socket_fd, &message);
@@ -1197,7 +1221,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
         status = SendAll(socket_fd, BuildRequest(current), deadline, options.read_timeout_ms,
                          &message);
         if (status != FetchStatus::kOk) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             result->message = message;
             return status;
         }
@@ -1206,7 +1230,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
         HttpResponseHead head;
         status = ReadHeaders(reader, &head, &message);
         if (status != FetchStatus::kOk) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             result->message = message;
             return status;
         }
@@ -1216,7 +1240,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
         // 也不能读到 EOF（keep-alive 连接不会半关闭，会一直等到读超时）。
         // 直接按「成功且 0 字节」完成（FETCH-02）。
         if (head.status == 204 || head.status == 205 || head.status == 304) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             BodySink empty_sink(*fd_io, options.max_bytes);
             result->bytes = 0;
             result->sha256 = empty_sink.Hex();
@@ -1231,7 +1255,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
             head.status == 301 || head.status == 302 || head.status == 303 ||
             head.status == 307 || head.status == 308;
         if (is_redirect) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             if (!options.allow_redirects) {
                 result->message = "服务器返回重定向，但调用方禁止跟随";
                 return FetchStatus::kHttpError;
@@ -1259,13 +1283,13 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
             continue;
         }
         if (head.status < 200 || head.status >= 300) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             result->message = "HTTP 状态码 " + std::to_string(head.status);
             return FetchStatus::kHttpError;
         }
 
         if (head.has_content_length && head.content_length > options.max_bytes) {
-            CloseFd(&socket_fd);
+            CloseSocketFd(&socket_fd);
             result->message = "响应体超过大小上限";
             return FetchStatus::kTooLarge;
         }
@@ -1278,7 +1302,7 @@ FetchStatus HttpGetToFile(const UrlParts& start, const FetchOptions& options,
         } else {
             status = ReadUntilEof(reader, sink, &message);
         }
-        CloseFd(&socket_fd);
+        CloseSocketFd(&socket_fd);
         if (status != FetchStatus::kOk) {
             result->message = message;
             return status;
@@ -1465,19 +1489,19 @@ FetchStatus PromoteHttpsOutput(const TempOutputDir& output, const std::string& t
     }
     struct stat info {};
     if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
-        ::close(fd);
+        ::close(ToNative(fd));
         result->message = "curl 输出不是普通文件";
         return FetchStatus::kIoError;
     }
     if (static_cast<std::uint64_t>(info.st_size) > options.max_bytes) {
-        ::close(fd);
+        ::close(ToNative(fd));
         result->message = "响应体超过大小上限";
         return FetchStatus::kTooLarge;
     }
     std::string hex;
     std::uint64_t bytes = 0;
     const bool hashed = HashFd(fd, &hex, &bytes);
-    ::close(fd);
+    ::close(ToNative(fd));
     if (!hashed) {
         result->message = "读取 curl 下载结果失败";
         return FetchStatus::kIoError;

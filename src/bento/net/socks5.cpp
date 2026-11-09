@@ -74,38 +74,51 @@ std::uint64_t NowMs() noexcept {
 }
 
 /// 设置非阻塞；失败返回 false（调用方应关闭 fd）。
-bool SetNonBlocking(int fd) noexcept {
+bool SetNonBlocking(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)。
     return go2cpp::bento::compat::SetNonBlocking(fd);
 #else
-    const int flags = ::fcntl(fd, F_GETFL, 0);
+    const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
     if (flags < 0) {
         return false;
     }
-    return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+    return ::fcntl(ToNative(fd), F_SETFL, flags | O_NONBLOCK) >= 0;
 #endif
 }
 
 /// 设置 close-on-exec；失败不致命（fd 只在 fork+exec 场景泄漏）。
-void SetCloExec(int fd) noexcept {
+void SetCloExec(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     // Windows 句柄默认不可继承，无需处理。
     go2cpp::bento::compat::SetCloExec(fd);
 #else
-    const int flags = ::fcntl(fd, F_GETFD, 0);
+    const int flags = ::fcntl(ToNative(fd), F_GETFD, 0);
     if (flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        (void)::fcntl(ToNative(fd), F_SETFD, flags | FD_CLOEXEC);
     }
 #endif
 }
 
-/// 关闭 fd 并置 -1；-1 安全。
-void CloseFd(int* fd) noexcept {
-    if (*fd >= 0) {
-        ::close(*fd);
-        *fd = -1;
+/// 关闭 socket（Windows 用 closesocket，POSIX 用 close）；kInvalidSocket 安全。
+void CloseSocket(SocketHandle fd) noexcept {
+    if (!IsValidSocket(fd)) {
+        return;
     }
+#if defined(_WIN32)
+    (void)::closesocket(ToNative(fd));
+#else
+    (void)::close(ToNative(fd));
+#endif
+}
+
+/// 关闭 socket 并置 kInvalidSocket；kInvalidSocket 安全。
+void CloseFd(SocketHandle* fd) noexcept {
+    if (fd == nullptr || !IsValidSocket(*fd)) {
+        return;
+    }
+    CloseSocket(*fd);
+    *fd = kInvalidSocket;
 }
 
 /// 按 `address_type` 把 4/16 字节地址格式化成文本。
@@ -226,15 +239,16 @@ enum class IoStatus : std::uint8_t {
 };
 
 /// 把 `buffer[offset..]` 尽量写到 fd（非阻塞，循环处理 EINTR）。
-IoStatus FlushTo(int fd, std::vector<std::uint8_t>& buffer, std::size_t& offset) {
+IoStatus FlushTo(SocketHandle fd, std::vector<std::uint8_t>& buffer, std::size_t& offset) {
     while (offset < buffer.size()) {
         const std::size_t remaining = buffer.size() - offset;
 #if defined(_WIN32)
         const ssize_t written =
-            ::send(fd, reinterpret_cast<const char*>(buffer.data() + offset),
+            ::send(ToNative(fd), reinterpret_cast<const char*>(buffer.data() + offset),
                    static_cast<int>(remaining), MSG_NOSIGNAL);
 #else
-        const ssize_t written = ::send(fd, buffer.data() + offset, remaining, MSG_NOSIGNAL);
+        const ssize_t written =
+            ::send(ToNative(fd), buffer.data() + offset, remaining, MSG_NOSIGNAL);
 #endif
         if (written > 0) {
             offset += static_cast<std::size_t>(written);
@@ -262,7 +276,7 @@ enum class ReadStatus : std::uint8_t {
 };
 
 /// 从 fd 读一块到 buffer 末尾；`chunk` 同时是单次上限。
-ReadStatus ReadInto(int fd, std::vector<std::uint8_t>& buffer, std::size_t chunk) {
+ReadStatus ReadInto(SocketHandle fd, std::vector<std::uint8_t>& buffer, std::size_t chunk) {
     if (chunk == 0) {
         chunk = 4096;
     }
@@ -284,9 +298,9 @@ ReadStatus ReadInto(int fd, std::vector<std::uint8_t>& buffer, std::size_t chunk
 }
 
 /// 非阻塞 connect 是否已有结论；返回 false 表示仍在进行。
-bool ConnectFinished(int fd, int& error) {
+bool ConnectFinished(SocketHandle fd, int& error) {
     pollfd entry{};
-    entry.fd = fd;
+    entry.fd = ToNative(fd);
     entry.events = POLLOUT;
     const int rc = ::poll(&entry, 1, 0);
     if (rc < 0) {
@@ -311,8 +325,8 @@ bool ConnectFinished(int fd, int& error) {
 /// @brief 一条连接的完整状态。只在驱动线程访问。
 struct Socks5Server::Connection {
     std::uint64_t id = 0;
-    int client_fd = -1;
-    int upstream_fd = -1;
+    SocketHandle client_fd = kInvalidSocket;
+    SocketHandle upstream_fd = kInvalidSocket;
     Phase phase = Phase::kGreeting;
 
     /// 握手/请求阶段累积的客户端输入；进入中继后清空（剩余字节转入 to_upstream）。
@@ -581,7 +595,7 @@ Socks5Server::~Socks5Server() {
 }
 
 bool Socks5Server::Open(std::string* error) {
-    if (m_listen_fd >= 0) {
+    if (IsValidSocket(m_listen_fd)) {
         if (error != nullptr) {
             *error = "socks5 server is already open";
         }
@@ -607,28 +621,29 @@ bool Socks5Server::Open(std::string* error) {
         return false;
     }
 
-    int listen_fd = -1;
+    SocketHandle listen_fd = kInvalidSocket;
     for (addrinfo* it = result; it != nullptr; it = it->ai_next) {
         if (it->ai_family != AF_INET && it->ai_family != AF_INET6) {
             continue;
         }
-        const int fd = ::socket(it->ai_family, SOCK_STREAM, IPPROTO_TCP);
-        if (fd < 0) {
+        const SocketHandle fd =
+            static_cast<SocketHandle>(::socket(it->ai_family, SOCK_STREAM, IPPROTO_TCP));
+        if (!IsValidSocket(fd)) {
             continue;
         }
         // Linux 用 SO_REUSEADDR（只复用 TIME_WAIT）；Windows 用
         // SO_EXCLUSIVEADDRUSE + SO_LINGER{1,0}，避免 SO_REUSEADDR 的端口劫持。
         // 原实现忽略设置失败（bind/listen 失败会继续试下一个地址），保持。
         (void)platform::SetReuseAddr(fd);
-        if (::bind(fd, it->ai_addr, it->ai_addrlen) == 0 &&
-            ::listen(fd, m_config.backlog) == 0) {
+        if (::bind(ToNative(fd), it->ai_addr, it->ai_addrlen) == 0 &&
+            ::listen(ToNative(fd), m_config.backlog) == 0) {
             listen_fd = fd;
             break;
         }
-        ::close(fd);
+        CloseSocket(fd);
     }
     ::freeaddrinfo(result);
-    if (listen_fd < 0) {
+    if (!IsValidSocket(listen_fd)) {
         if (error != nullptr) {
             *error = "bind/listen failed for " + m_config.listen_address + ":" +
                      std::to_string(m_config.listen_port) + ": " + std::strerror(errno);
@@ -637,7 +652,7 @@ bool Socks5Server::Open(std::string* error) {
     }
     if (!SetNonBlocking(listen_fd)) {
         const int saved_errno = errno;
-        ::close(listen_fd);
+        CloseSocket(listen_fd);
         if (error != nullptr) {
             *error = std::string("set non-blocking failed: ") + std::strerror(saved_errno);
         }
@@ -648,7 +663,7 @@ bool Socks5Server::Open(std::string* error) {
 
     sockaddr_storage bound{};
     socklen_t bound_length = sizeof(bound);
-    if (::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&bound), &bound_length) == 0) {
+    if (::getsockname(ToNative(listen_fd), reinterpret_cast<sockaddr*>(&bound), &bound_length) == 0) {
         if (bound.ss_family == AF_INET) {
             m_local_port = ntohs(reinterpret_cast<const sockaddr_in*>(&bound)->sin_port);
         } else if (bound.ss_family == AF_INET6) {
@@ -659,7 +674,7 @@ bool Socks5Server::Open(std::string* error) {
 }
 
 bool Socks5Server::Start(std::string* error) {
-    if (m_listen_fd < 0) {
+    if (!IsValidSocket(m_listen_fd)) {
         if (error != nullptr) {
             *error = "socks5 server is not open";
         }
@@ -750,20 +765,21 @@ void Socks5Server::RejectRequest(Connection& connection, Socks5ReplyCode code,
 
 void Socks5Server::AcceptReady() {
     for (;;) {
-        const int client_fd = ::accept(m_listen_fd, nullptr, nullptr);
-        if (client_fd < 0) {
+        const SocketHandle client_fd =
+            static_cast<SocketHandle>(::accept(ToNative(m_listen_fd), nullptr, nullptr));
+        if (!IsValidSocket(client_fd)) {
             if (errno == EINTR) {
                 continue;
             }
             return;  // EAGAIN/EWOULDBLOCK：队列已空。
         }
         if (m_connections.size() >= m_config.max_connections) {
-            ::close(client_fd);
+            CloseSocket(client_fd);
             ++m_stats.rejected;
             continue;
         }
         if (!SetNonBlocking(client_fd)) {
-            ::close(client_fd);
+            CloseSocket(client_fd);
             ++m_stats.rejected;
             continue;
         }
@@ -912,8 +928,9 @@ bool Socks5Server::StartConnect(Connection& connection, std::uint64_t now_ms) {
         return false;
     }
 
-    const int upstream_fd = ::socket(target.family, SOCK_STREAM, IPPROTO_TCP);
-    if (upstream_fd < 0) {
+    const SocketHandle upstream_fd =
+        static_cast<SocketHandle>(::socket(target.family, SOCK_STREAM, IPPROTO_TCP));
+    if (!IsValidSocket(upstream_fd)) {
         ++m_stats.connect_failed;
         RejectRequest(connection, Socks5ReplyCode::kGeneralFailure, now_ms);
         (void)ServiceClosing(connection);
@@ -921,7 +938,7 @@ bool Socks5Server::StartConnect(Connection& connection, std::uint64_t now_ms) {
     }
     if (!SetNonBlocking(upstream_fd)) {
         const int saved_errno = errno;
-        ::close(upstream_fd);
+        CloseSocket(upstream_fd);
         ++m_stats.connect_failed;
         RejectRequest(connection, MapConnectError(saved_errno), now_ms);
         (void)ServiceClosing(connection);
@@ -935,7 +952,8 @@ bool Socks5Server::StartConnect(Connection& connection, std::uint64_t now_ms) {
     }
     connection.upstream_fd = upstream_fd;
 
-    const int rc = ::connect(upstream_fd, reinterpret_cast<const sockaddr*>(&target.address),
+    const int rc = ::connect(ToNative(upstream_fd),
+                             reinterpret_cast<const sockaddr*>(&target.address),
                              target.length);
     if (rc == 0) {
         BeginRelay(connection, now_ms);
@@ -980,7 +998,8 @@ void Socks5Server::BeginRelay(Connection& connection, std::uint64_t now_ms) {
     std::uint8_t address_bytes[16] = {};
     std::size_t address_length = 0;
     std::uint16_t port = 0;
-    if (::getsockname(connection.upstream_fd, reinterpret_cast<sockaddr*>(&local),
+    if (::getsockname(ToNative(connection.upstream_fd),
+                      reinterpret_cast<sockaddr*>(&local),
                       &local_length) == 0) {
         if (local.ss_family == AF_INET) {
             const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(&local);
@@ -1091,12 +1110,12 @@ int Socks5Server::ServiceRelay(Connection& connection, std::uint64_t now_ms) {
     // 4. 半关闭传播：只有该方向 pending 排空后才发 FIN，避免截断响应。
     if (connection.client_eof && !connection.ToUpstreamPending() &&
         !connection.upstream_shutdown) {
-        (void)::shutdown(connection.upstream_fd, SHUT_WR);
+        (void)::shutdown(ToNative(connection.upstream_fd), SHUT_WR);
         connection.upstream_shutdown = true;
     }
     if (connection.upstream_eof && !connection.ToClientPending() &&
         !connection.client_shutdown) {
-        (void)::shutdown(connection.client_fd, SHUT_WR);
+        (void)::shutdown(ToNative(connection.client_fd), SHUT_WR);
         connection.client_shutdown = true;
     }
 
@@ -1190,7 +1209,7 @@ void Socks5Server::CheckTimeouts(std::uint64_t now_ms) {
 }
 
 int Socks5Server::Poll(int timeout_ms) {
-    if (m_listen_fd < 0) {
+    if (!IsValidSocket(m_listen_fd)) {
         return 0;
     }
     int transferred = 0;
@@ -1200,7 +1219,7 @@ int Socks5Server::Poll(int timeout_ms) {
     std::vector<pollfd> fds;
     fds.reserve(1 + m_connections.size() * 2);
     pollfd listen_entry{};
-    listen_entry.fd = m_listen_fd;
+    listen_entry.fd = ToNative(m_listen_fd);
     listen_entry.events = POLLIN;
     fds.push_back(listen_entry);
 
@@ -1253,13 +1272,13 @@ int Socks5Server::Poll(int timeout_ms) {
 
         if (client_events != 0) {
             pollfd entry{};
-            entry.fd = connection.client_fd;
+            entry.fd = ToNative(connection.client_fd);
             entry.events = client_events;
             fds.push_back(entry);
         }
         if (upstream_events != 0) {
             pollfd entry{};
-            entry.fd = connection.upstream_fd;
+            entry.fd = ToNative(connection.upstream_fd);
             entry.events = upstream_events;
             fds.push_back(entry);
         }

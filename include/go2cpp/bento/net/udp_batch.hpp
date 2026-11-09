@@ -154,7 +154,7 @@ class UdpBatchSocket final {
     /// @brief 把 sockaddr 还原成 Endpoint（IPv4/IPv6 字面量）。
     static Endpoint ToEndpoint(const sockaddr_storage& addr, socklen_t len);
 
-    std::vector<int> m_fds;
+    std::vector<SocketHandle> m_fds;
     Config m_config;
     std::uint16_t m_port = 0;
     std::size_t m_next_send_queue = 0;

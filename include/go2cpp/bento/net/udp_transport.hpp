@@ -89,6 +89,7 @@
 #include <cstdint>
 
 #include "go2cpp/bento/net/transport.hpp"
+#include "go2cpp/platform/net_types.hpp"
 
 namespace go2cpp::bento::net {
 
@@ -237,7 +238,7 @@ public:
 
     /// socket 是否已打开（已 Bind 或已 Connect）。
     bool is_open() const noexcept {
-        return m_fd >= 0;
+        return IsValidSocket(m_fd);
     }
 
     /// 是否已设置默认对端。
@@ -246,7 +247,7 @@ public:
     }
 
 private:
-    int m_fd = -1;                  ///< socket fd；-1 表示关闭。
+    SocketHandle m_fd = kInvalidSocket;  ///< socket 句柄；kInvalidSocket 表示关闭。
     int m_family = -1;              ///< 已绑定/已连接地址族；-1 表示未知。
     bool m_connected = false;       ///< 是否已 Connect。
     bool m_write_shutdown = false;  ///< 是否已本地半关闭。

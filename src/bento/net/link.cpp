@@ -50,17 +50,17 @@ namespace {
 // ---------------------------------------------------------------------------
 // 平台原语：只覆盖「Windows 与 POSIX 的系统调用/常量名不同」，不改语义。
 // 每一处 Linux 分支都与改动前逐字等价；Windows 分支的语义差异写在注释里。
-// 说明：`UdpSocket::m_fd` 是 `int`（link.hpp），Windows 的 `SOCKET` 是 64 位；
-// 内核句柄值实际很小，但严格来说存在截断风险——那是既有头文件的类型选择，
-// 本文件只在调用点 `static_cast<SOCKET>`，不假装类型等价。
+// 说明：`UdpSocket::m_fd` 是 `SocketHandle`（link.hpp）：Windows 为
+// 64 位 `uintptr_t`、POSIX 为 `int`。系统调用一律经 `ToNative()` 转
+// 原生句柄，有效性判断一律用 `IsValidSocket()`，不再把句柄塞回 int。
 // ---------------------------------------------------------------------------
 
 #if defined(_WIN32)
 /// @brief 关闭 socket：Windows 的 SOCKET 只能由 closesocket 释放。
 /// @note `::close` 对 socket 在 Winsock 上未定义；POSIX 的 close 对 fd 通用。
-void CloseSocketFd(int fd) noexcept {
-    if (fd >= 0) {
-        (void)::closesocket(static_cast<SOCKET>(fd));
+void CloseSocketFd(SocketHandle fd) noexcept {
+    if (IsValidSocket(fd)) {
+        (void)::closesocket(ToNative(fd));
     }
 }
 
@@ -120,9 +120,9 @@ void SetPlatformUnsupported(std::string* error, const char* ability, const char*
 /// @brief 进程 ID（会话随机种子的熵来源之一）。
 std::uint64_t ProcessId() noexcept { return static_cast<std::uint64_t>(::_getpid()); }
 #else
-void CloseSocketFd(int fd) noexcept {
-    if (fd >= 0) {
-        ::close(fd);
+void CloseSocketFd(SocketHandle fd) noexcept {
+    if (IsValidSocket(fd)) {
+        ::close(ToNative(fd));
     }
 }
 bool EnsureWinsockReady(std::string* /*error*/) { return true; }
@@ -301,8 +301,8 @@ UdpSocket::~UdpSocket() {
 UdpSocket::UdpSocket(UdpSocket&& other) noexcept
     : m_fd(other.m_fd), m_local_port(other.m_local_port), m_family(other.m_family) {
     m_fd_cache.store(other.m_fd, std::memory_order_relaxed);
-    other.m_fd = -1;
-    other.m_fd_cache.store(-1, std::memory_order_relaxed);
+    other.m_fd = kInvalidSocket;
+    other.m_fd_cache.store(kInvalidSocket, std::memory_order_relaxed);
     other.m_local_port = 0;
     other.m_family = AF_UNSPEC;
 }
@@ -314,8 +314,8 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
         m_fd_cache.store(other.m_fd, std::memory_order_relaxed);
         m_local_port = other.m_local_port;
         m_family = other.m_family;
-        other.m_fd = -1;
-        other.m_fd_cache.store(-1, std::memory_order_relaxed);
+        other.m_fd = kInvalidSocket;
+        other.m_fd_cache.store(kInvalidSocket, std::memory_order_relaxed);
         other.m_local_port = 0;
         other.m_family = AF_UNSPEC;
     }
@@ -374,7 +374,7 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
                      bool reuse_port) {
     // Open 与 Close/迁移互斥；发送/接收持共享锁，不会被 Open 阻塞。
     std::unique_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         if (error != nullptr) {
             *error = "socket already open";
         }
@@ -406,9 +406,10 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
 #if defined(_WIN32)
         // Winsock 没有 socket(2) 的 SOCK_NONBLOCK/SOCK_CLOEXEC：创建后单独设
         // 非阻塞（Windows 句柄默认不可继承，close-on-exec 无需处理）。
-        const int fd =
-            static_cast<int>(::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol));
-        if (fd < 0) {
+        const SocketHandle fd =
+            static_cast<SocketHandle>(
+                ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol));
+        if (!IsValidSocket(fd)) {
             last_error = "socket: " + SocketErrorText(SocketLastError());
             continue;
         }
@@ -418,10 +419,10 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
             continue;
         }
 #else
-        const int fd =
+        const SocketHandle fd =
             ::socket(entry->ai_family, entry->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC,
                      entry->ai_protocol);
-        if (fd < 0) {
+        if (!IsValidSocket(fd)) {
             last_error = std::string("socket: ") + std::strerror(errno);
             continue;
         }
@@ -475,7 +476,7 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
                                  sizeof(socket_buffer_bytes));
 #if defined(_WIN32)
         const int bind_result =
-            ::bind(static_cast<SOCKET>(fd), entry->ai_addr, static_cast<int>(entry->ai_addrlen));
+            ::bind(ToNative(fd), entry->ai_addr, static_cast<int>(entry->ai_addrlen));
 #else
         const int bind_result = ::bind(fd, entry->ai_addr, entry->ai_addrlen);
 #endif
@@ -488,7 +489,7 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
 #if defined(_WIN32)
         int local_length = static_cast<int>(sizeof(local));
         const int name_result = ::getsockname(
-            static_cast<SOCKET>(fd), reinterpret_cast<sockaddr*>(&local), &local_length);
+            ToNative(fd), reinterpret_cast<sockaddr*>(&local), &local_length);
 #else
         socklen_t local_length = sizeof(local);
         const int name_result =
@@ -525,11 +526,11 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
 void UdpSocket::Close() noexcept {
     // 独占锁：等在途的 poll/recv/sendto 退出后再关 fd，避免 fd 被复用。
     std::unique_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         CloseSocketFd(m_fd);
-        m_fd = -1;
+        m_fd = kInvalidSocket;
     }
-    m_fd_cache.store(-1, std::memory_order_release);
+    m_fd_cache.store(kInvalidSocket, std::memory_order_release);
     m_local_port = 0;
 }
 
@@ -556,20 +557,20 @@ bool UdpSocket::ConfigurePathMtu(bool enable, std::string* error) {
 #else
     (void)error;  // POSIX 分支没有失败路径：setsockopt 失败保持原有静默语义。
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return true;  // 未打开：没有可配置的 socket，不属于平台能力缺失。
     }
     // DF：PMTUD 开启时禁止内核分片，让超 MTU 的包立即失败并产生 ICMP。
     const int discover = enable ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
     if (m_family == AF_INET6) {
-        (void)::setsockopt(m_fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &discover, sizeof(discover));
+        (void)::setsockopt(ToNative(m_fd), IPPROTO_IPV6, IPV6_MTU_DISCOVER, &discover, sizeof(discover));
     } else {
-        (void)::setsockopt(m_fd, IPPROTO_IP, IP_MTU_DISCOVER, &discover, sizeof(discover));
+        (void)::setsockopt(ToNative(m_fd), IPPROTO_IP, IP_MTU_DISCOVER, &discover, sizeof(discover));
     }
     // 错误队列：接收 ICMP“fragmentation needed / unreachable”的 MTU 通知。
     const int on = 1;
-    (void)::setsockopt(m_fd, IPPROTO_IP, IP_RECVERR, &on, sizeof(on));
-    (void)::setsockopt(m_fd, IPPROTO_IPV6, IPV6_RECVERR, &on, sizeof(on));
+    (void)::setsockopt(ToNative(m_fd), IPPROTO_IP, IP_RECVERR, &on, sizeof(on));
+    (void)::setsockopt(ToNative(m_fd), IPPROTO_IPV6, IPV6_RECVERR, &on, sizeof(on));
     return true;
 #endif
 }
@@ -583,7 +584,7 @@ int UdpSocket::ReceiveMtuError(std::uint32_t* reported_mtu) noexcept {
     return -2;
 #else
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    if (m_fd < 0 || reported_mtu == nullptr) {
+    if (!IsValidSocket(m_fd) || reported_mtu == nullptr) {
         return -1;
     }
     alignas(cmsghdr) std::uint8_t control[512];
@@ -596,7 +597,7 @@ int UdpSocket::ReceiveMtuError(std::uint32_t* reported_mtu) noexcept {
     msg.msg_iovlen = 1;
     msg.msg_control = control;
     msg.msg_controllen = sizeof(control);
-    const ssize_t received = ::recvmsg(m_fd, &msg, MSG_ERRQUEUE | MSG_DONTWAIT);
+    const ssize_t received = ::recvmsg(ToNative(m_fd), &msg, MSG_ERRQUEUE | MSG_DONTWAIT);
     if (received < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return 0;
@@ -641,8 +642,8 @@ bool UdpSocket::SendTo(const sockaddr_storage& peer, socklen_t peer_len,
                        const std::uint8_t* data, std::size_t bytes) noexcept {
     // 共享锁：与接收线程的 poll/recv 并发（不互斥），只与 Close/Open 互斥。
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    const int fd = m_fd;
-    if (fd < 0 || data == nullptr || peer_len == 0 ||
+    const SocketHandle fd = m_fd;
+    if (!IsValidSocket(fd) || data == nullptr || peer_len == 0 ||
         (peer.ss_family != AF_INET && peer.ss_family != AF_INET6)) {
         return false;
     }
@@ -672,12 +673,12 @@ int UdpSocket::WaitReadable(int timeout_ms) noexcept {
     // 共享锁覆盖整个 poll：发送同样持共享锁，因此「接收线程阻塞在 poll」
     // 不再阻塞任何 sendto（这正是基线里发送被接收循环卡住的根因之一）。
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    const int fd = m_fd;
-    if (fd < 0) {
+    const SocketHandle fd = m_fd;
+    if (!IsValidSocket(fd)) {
         return -1;
     }
     pollfd descriptor{};
-    descriptor.fd = fd;
+    descriptor.fd = ToNative(fd);
     descriptor.events = POLLIN;
     for (;;) {
         const int result = ::poll(&descriptor, 1, timeout_ms);
@@ -697,8 +698,8 @@ int UdpSocket::WaitReadable(int timeout_ms) noexcept {
 int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_storage* from,
                         socklen_t* from_len) noexcept {
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    const int fd = m_fd;
-    if (fd < 0 || buffer == nullptr) {
+    const SocketHandle fd = m_fd;
+    if (!IsValidSocket(fd) || buffer == nullptr) {
         return -1;
     }
     for (;;) {
@@ -748,8 +749,8 @@ int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_in*
 int UdpSocket::RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram* out,
                          int max) noexcept {
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
-    const int fd = m_fd;
-    if (fd < 0 || storage == nullptr || out == nullptr || slot_bytes == 0 || max <= 0) {
+    const SocketHandle fd = m_fd;
+    if (!IsValidSocket(fd) || storage == nullptr || out == nullptr || slot_bytes == 0 || max <= 0) {
         return -1;
     }
     const int n = max < kMaxRecvBatch ? max : kMaxRecvBatch;
@@ -797,7 +798,7 @@ int UdpSocket::RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram
     }
     int received = 0;
     for (;;) {
-        received = ::recvmmsg(fd, messages, static_cast<unsigned int>(n), MSG_DONTWAIT, nullptr);
+        received = ::recvmmsg(ToNative(fd), messages, static_cast<unsigned int>(n), MSG_DONTWAIT, nullptr);
         if (received < 0 && errno == EINTR) {
             continue;
         }
@@ -1224,12 +1225,12 @@ void Link::RxLoop(std::size_t thread_index) {
     std::vector<pollfd> fds;
     std::vector<std::size_t> queue_of;
     for (std::size_t q = thread_index; q < m_rx_queue_count; q += m_rx_threads) {
-        const int fd = RxSocket(q).fd();
-        if (fd < 0) {
+        const SocketHandle fd = RxSocket(q).fd();
+        if (!IsValidSocket(fd)) {
             continue;
         }
         pollfd descriptor{};
-        descriptor.fd = fd;
+        descriptor.fd = ToNative(fd);
         descriptor.events = POLLIN;
         fds.push_back(descriptor);
         queue_of.push_back(q);
@@ -1352,11 +1353,11 @@ int Link::PollRxQueues(int timeout_ms) {
     std::size_t queue_of[16] = {};
     std::size_t n = 0;
     for (std::size_t q = 0; q < m_rx_queue_count && n < 16; ++q) {
-        const int fd = RxSocket(q).fd();
-        if (fd < 0) {
+        const SocketHandle fd = RxSocket(q).fd();
+        if (!IsValidSocket(fd)) {
             continue;
         }
-        fds[n].fd = fd;
+        fds[n].fd = ToNative(fd);
         fds[n].events = POLLIN;
         queue_of[n] = q;
         ++n;

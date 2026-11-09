@@ -60,7 +60,7 @@ namespace go2cpp::bento::compat {
 /**
  * @brief 把 socket 设为非阻塞（跨平台）。
  *
- * @param fd [in] socket 描述符（Linux `int fd` / Windows `SOCKET` 转 int）。
+ * @param fd [in] socket 句柄（`SocketHandle`：Windows 64 位 `SOCKET`、POSIX `int`）。
  * @return true=设置成功；false=失败——调用方**必须**关闭该 socket 并放弃本次连接，
  *         不要继续按非阻塞语义使用它。
  *
@@ -73,16 +73,16 @@ namespace go2cpp::bento::compat {
  * - 原子性：单个系统调用，无中间状态；
  * - 失败语义：`noexcept`，返回 false 时 socket 保持原状态（阻塞），由调用方关闭。
  */
-inline bool SetNonBlocking(int fd) noexcept {
+inline bool SetNonBlocking(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     u_long mode = 1;
-    return ::ioctlsocket(static_cast<SOCKET>(fd), FIONBIO, &mode) == 0;
+    return ::ioctlsocket(ToNative(fd), FIONBIO, &mode) == 0;
 #else
-    const int flags = ::fcntl(fd, F_GETFL, 0);
+    const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
     if (flags < 0) {
         return false;
     }
-    return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+    return ::fcntl(ToNative(fd), F_SETFL, flags | O_NONBLOCK) >= 0;
 #endif
 }
 
@@ -95,13 +95,13 @@ inline bool SetNonBlocking(int fd) noexcept {
  * Windows 句柄默认不可继承（除非显式 `SetHandleInformation`），因此这里是
  * 空操作；Linux 走 `fcntl(F_SETFD, FD_CLOEXEC)`。
  */
-inline void SetCloExec(int fd) noexcept {
+inline void SetCloExec(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     (void)fd;  // Windows 句柄默认不可继承，无需处理。
 #else
-    const int flags = ::fcntl(fd, F_GETFD, 0);
+    const int flags = ::fcntl(ToNative(fd), F_GETFD, 0);
     if (flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+        (void)::fcntl(ToNative(fd), F_SETFD, flags | FD_CLOEXEC);
     }
 #endif
 }
@@ -116,14 +116,14 @@ inline void SetCloExec(int fd) noexcept {
  * Linux 的 `setsockopt` 收 `const void*`，Windows 收 `const char*`；这里按平台
  * 传正确的指针类型，**不做** `reinterpret_cast` 之后的语义改写。
  */
-inline bool SetTcpNoDelay(int fd) noexcept {
+inline bool SetTcpNoDelay(SocketHandle fd) noexcept {
     const int enabled = 1;
 #if defined(_WIN32)
-    return ::setsockopt(static_cast<SOCKET>(fd), IPPROTO_TCP, TCP_NODELAY,
+    return ::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY,
                         reinterpret_cast<const char*>(&enabled),
                         static_cast<int>(sizeof(enabled))) == 0;
 #else
-    return ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) == 0;
+    return ::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) == 0;
 #endif
 }
 
@@ -136,13 +136,13 @@ inline bool SetTcpNoDelay(int fd) noexcept {
  * @brief `setsockopt` 跨平台包装（Windows 的 `optval` 是 `const char*`）。
  * @return 与 `setsockopt` 相同：0 成功，-1 失败（错误码在 errno / WSAGetLastError）。
  */
-inline int SetSockOpt(int fd, int level, int name, const void* value,
+inline int SetSockOpt(SocketHandle fd, int level, int name, const void* value,
                       socklen_t value_len) noexcept {
 #if defined(_WIN32)
-    return ::setsockopt(static_cast<SOCKET>(fd), level, name,
+    return ::setsockopt(ToNative(fd), level, name,
                         static_cast<const char*>(value), static_cast<int>(value_len));
 #else
-    return ::setsockopt(fd, level, name, value, value_len);
+    return ::setsockopt(ToNative(fd), level, name, value, value_len);
 #endif
 }
 
@@ -150,57 +150,57 @@ inline int SetSockOpt(int fd, int level, int name, const void* value,
  * @brief `getsockopt` 跨平台包装（Windows 的 `optval` 是 `char*`，长度是 `int*`）。
  * @param value_len [in,out] 传入缓冲区大小，返回实际长度；不可为 nullptr。
  */
-inline int GetSockOpt(int fd, int level, int name, void* value,
+inline int GetSockOpt(SocketHandle fd, int level, int name, void* value,
                       socklen_t* value_len) noexcept {
 #if defined(_WIN32)
-    return ::getsockopt(static_cast<SOCKET>(fd), level, name,
+    return ::getsockopt(ToNative(fd), level, name,
                         static_cast<char*>(value),
                         reinterpret_cast<int*>(value_len));
 #else
-    return ::getsockopt(fd, level, name, value, value_len);
+    return ::getsockopt(ToNative(fd), level, name, value, value_len);
 #endif
 }
 
 /** @brief `send` 跨平台包装（Windows 缓冲区是 `const char*`，长度 `int`）。 */
-inline ssize_t Send(int fd, const void* data, std::size_t bytes, int flags) noexcept {
+inline ssize_t Send(SocketHandle fd, const void* data, std::size_t bytes, int flags) noexcept {
 #if defined(_WIN32)
-    return ::send(static_cast<SOCKET>(fd), static_cast<const char*>(data),
+    return ::send(ToNative(fd), static_cast<const char*>(data),
                   static_cast<int>(bytes), flags);
 #else
-    return ::send(fd, data, bytes, flags);
+    return ::send(ToNative(fd), data, bytes, flags);
 #endif
 }
 
 /** @brief `recv` 跨平台包装（Windows 缓冲区是 `char*`，长度 `int`）。 */
-inline ssize_t Recv(int fd, void* data, std::size_t bytes, int flags) noexcept {
+inline ssize_t Recv(SocketHandle fd, void* data, std::size_t bytes, int flags) noexcept {
 #if defined(_WIN32)
-    return ::recv(static_cast<SOCKET>(fd), static_cast<char*>(data),
+    return ::recv(ToNative(fd), static_cast<char*>(data),
                   static_cast<int>(bytes), flags);
 #else
-    return ::recv(fd, data, bytes, flags);
+    return ::recv(ToNative(fd), data, bytes, flags);
 #endif
 }
 
 /** @brief `sendto` 跨平台包装（同上，另有 `socklen_t` → `int`）。 */
-inline ssize_t SendTo(int fd, const void* data, std::size_t bytes, int flags,
+inline ssize_t SendTo(SocketHandle fd, const void* data, std::size_t bytes, int flags,
                       const sockaddr* to, socklen_t to_len) noexcept {
 #if defined(_WIN32)
-    return ::sendto(static_cast<SOCKET>(fd), static_cast<const char*>(data),
+    return ::sendto(ToNative(fd), static_cast<const char*>(data),
                     static_cast<int>(bytes), flags, to, static_cast<int>(to_len));
 #else
-    return ::sendto(fd, data, bytes, flags, to, to_len);
+    return ::sendto(ToNative(fd), data, bytes, flags, to, to_len);
 #endif
 }
 
 /** @brief `recvfrom` 跨平台包装（同上）。 */
-inline ssize_t RecvFrom(int fd, void* data, std::size_t bytes, int flags,
+inline ssize_t RecvFrom(SocketHandle fd, void* data, std::size_t bytes, int flags,
                         sockaddr* from, socklen_t* from_len) noexcept {
 #if defined(_WIN32)
-    return ::recvfrom(static_cast<SOCKET>(fd), static_cast<char*>(data),
+    return ::recvfrom(ToNative(fd), static_cast<char*>(data),
                       static_cast<int>(bytes), flags, from,
                       reinterpret_cast<int*>(from_len));
 #else
-    return ::recvfrom(fd, data, bytes, flags, from, from_len);
+    return ::recvfrom(ToNative(fd), data, bytes, flags, from, from_len);
 #endif
 }
 

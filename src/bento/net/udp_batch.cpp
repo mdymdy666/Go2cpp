@@ -135,9 +135,9 @@ Endpoint UdpBatchSocket::ToEndpoint(const sockaddr_storage& addr, socklen_t len)
 
 void UdpBatchSocket::CloseFds() noexcept {
 #if defined(__linux__)
-    for (const int fd : m_fds) {
-        if (fd >= 0) {
-            ::close(fd);
+    for (const SocketHandle fd : m_fds) {
+        if (IsValidSocket(fd)) {
+            ::close(ToNative(fd));
         }
     }
 #endif
@@ -198,8 +198,9 @@ bool UdpBatchSocket::Open(const Endpoint& bind, Config config, std::string* erro
 
     bool reuse_ok = false;
     for (std::size_t i = 0; i < m_config.queues; ++i) {
-        const int fd = ::socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) {
+        const SocketHandle fd = static_cast<SocketHandle>(
+            ::socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+        if (!IsValidSocket(fd)) {
             if (i == 0) {
                 if (error != nullptr) {
                     *error = std::string("socket: ") + std::strerror(errno);
@@ -214,13 +215,13 @@ bool UdpBatchSocket::Open(const Endpoint& bind, Config config, std::string* erro
         // 队列 bind 失败，也会阻断多播/多实例——故 #if defined(_WIN32) 下同样
         // 保留 SO_REUSEADDR，不换成 platform::SetReuseAddr。
         int one = 1;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        (void)::setsockopt(ToNative(fd), SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         // 压测时窗口内一次灌入上千个小包，默认 212KB 接收缓冲不够。
         int socket_buffer = 4 * 1024 * 1024;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer, sizeof(socket_buffer));
-        (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer, sizeof(socket_buffer));
+        (void)::setsockopt(ToNative(fd), SOL_SOCKET, SO_RCVBUF, &socket_buffer, sizeof(socket_buffer));
+        (void)::setsockopt(ToNative(fd), SOL_SOCKET, SO_SNDBUF, &socket_buffer, sizeof(socket_buffer));
         if (m_config.reuse_port) {
-            if (::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) == 0) {
+            if (::setsockopt(ToNative(fd), SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) == 0) {
                 if (i == 0) {
                     reuse_ok = true;
                 }
@@ -252,7 +253,7 @@ bool UdpBatchSocket::Open(const Endpoint& bind, Config config, std::string* erro
         if (i == 0) {
             sockaddr_storage actual{};
             socklen_t actual_len = sizeof(actual);
-            if (::getsockname(fd, reinterpret_cast<sockaddr*>(&actual), &actual_len) == 0) {
+            if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&actual), &actual_len) == 0) {
                 m_port = GetPort(actual);
             }
         }
@@ -320,7 +321,7 @@ bool UdpBatchSocket::SendBatch(const Endpoint& peer,
         }
         const std::size_t queue = m_next_send_queue % m_fds.size();
         m_next_send_queue = (queue + 1) % m_fds.size();
-        const int written = ::sendmmsg(m_fds[queue], messages.data(),
+        const int written = ::sendmmsg(ToNative(m_fds[queue]), messages.data(),
                                        static_cast<unsigned int>(n), 0);
         if (written < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -375,7 +376,7 @@ std::size_t UdpBatchSocket::RecvBatch(std::vector<Datagram>* out, int timeout_ms
     }
     std::vector<pollfd> polled(m_fds.size());
     for (std::size_t i = 0; i < m_fds.size(); ++i) {
-        polled[i].fd = m_fds[i];
+        polled[i].fd = ToNative(m_fds[i]);
         polled[i].events = POLLIN;
         polled[i].revents = 0;
     }
@@ -412,7 +413,7 @@ std::size_t UdpBatchSocket::RecvBatch(std::vector<Datagram>* out, int timeout_ms
             messages[j].msg_hdr.msg_iov = &iovs[j];
             messages[j].msg_hdr.msg_iovlen = 1;
         }
-        const int received = ::recvmmsg(m_fds[i], messages.data(),
+        const int received = ::recvmmsg(ToNative(m_fds[i]), messages.data(),
                                         static_cast<unsigned int>(batch), 0, nullptr);
         if (received < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {

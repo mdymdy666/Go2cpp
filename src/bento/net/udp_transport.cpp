@@ -109,35 +109,36 @@ bool Resolve(const Endpoint& endpoint, bool passive, std::vector<AddrEntry>* add
 }
 
 /// 设置 O_NONBLOCK + FD_CLOEXEC；失败返回 false，errno 保留。
-bool SetNonBlocking(int fd) noexcept {
+bool SetNonBlocking(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承，
     // 不需要 CLOEXEC 步骤（platform_compat.hpp 有完整说明）。
     return go2cpp::bento::compat::SetNonBlocking(fd);
 #else
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
+    if (flags < 0 || ::fcntl(ToNative(fd), F_SETFL, flags | O_NONBLOCK) < 0) {
         return false;
     }
-    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+    const int fd_flags = ::fcntl(ToNative(fd), F_GETFD, 0);
     if (fd_flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+        (void)::fcntl(ToNative(fd), F_SETFD, fd_flags | FD_CLOEXEC);
     }
     return true;
 #endif
 }
 
-/// 创建非阻塞 UDP socket；失败返回 -1 并保留 errno。
-int OpenSocket(int family) noexcept {
-    const int fd = ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd < 0) {
-        return -1;
+/// 创建非阻塞 UDP socket；失败返回 kInvalidSocket 并保留 errno。
+SocketHandle OpenSocket(int family) noexcept {
+    const SocketHandle fd =
+        static_cast<SocketHandle>(::socket(family, SOCK_DGRAM, IPPROTO_UDP));
+    if (!IsValidSocket(fd)) {
+        return kInvalidSocket;
     }
     if (!SetNonBlocking(fd)) {
         const int error = errno;
-        (void)::close(fd);
+        (void)::close(ToNative(fd));
         errno = error;
-        return -1;
+        return kInvalidSocket;
     }
     return fd;
 }
@@ -155,7 +156,7 @@ enum class WaitStatus : std::uint8_t {
  *          先消费内核里已经就绪的数据报。`EINTR` 不视为错误：重新计算
  *          剩余时间后继续等待。
  */
-WaitStatus WaitFor(int fd, short events, Clock::time_point deadline, int* error) {
+WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, int* error) {
     for (;;) {
         int wait_ms = 0;
         const Clock::duration left = deadline - Clock::now();
@@ -168,7 +169,7 @@ WaitStatus WaitFor(int fd, short events, Clock::time_point deadline, int* error)
         }
 
         pollfd entry{};
-        entry.fd = fd;
+        entry.fd = ToNative(fd);
         entry.events = events;
         entry.revents = 0;
         const int rc = ::poll(&entry, 1, wait_ms);
@@ -229,7 +230,7 @@ UdpTransport::~UdpTransport() {
 }
 
 Result UdpTransport::Bind(const Endpoint& local, bool reuse_address) {
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         return Result{Code::kError, EALREADY, 0};
     }
 
@@ -241,8 +242,8 @@ Result UdpTransport::Bind(const Endpoint& local, bool reuse_address) {
 
     int last_error = EADDRINUSE;
     for (const AddrEntry& entry : addresses) {
-        const int fd = OpenSocket(entry.storage.ss_family);
-        if (fd < 0) {
+        const SocketHandle fd = OpenSocket(entry.storage.ss_family);
+        if (!IsValidSocket(fd)) {
             last_error = errno;
             continue;
         }
@@ -260,9 +261,9 @@ Result UdpTransport::Bind(const Endpoint& local, bool reuse_address) {
             (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
 
-        if (::bind(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
+        if (::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
             last_error = errno;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
 
@@ -294,16 +295,16 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
     int last_error = ECONNREFUSED;
     bool family_mismatch = false;
     for (const AddrEntry& entry : addresses) {
-        if (m_fd >= 0 && m_family >= 0 && entry.storage.ss_family != m_family) {
+        if (IsValidSocket(m_fd) && m_family >= 0 && entry.storage.ss_family != m_family) {
             family_mismatch = true;
             continue;
         }
 
         bool created = false;
-        int fd = m_fd;
-        if (fd < 0) {
+        SocketHandle fd = m_fd;
+        if (!IsValidSocket(fd)) {
             fd = OpenSocket(entry.storage.ss_family);
-            if (fd < 0) {
+            if (!IsValidSocket(fd)) {
                 last_error = errno;
                 continue;
             }
@@ -312,7 +313,7 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 
         int rc = 0;
         do {
-            rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
+            rc = ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
         } while (rc != 0 && errno == EINTR);
 
         if (rc != 0) {
@@ -322,14 +323,14 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
                 const WaitStatus status = WaitFor(fd, POLLOUT, deadline, &wait_error);
                 if (status == WaitStatus::kTimeout) {
                     if (created) {
-                        (void)::close(fd);
+                        (void)::close(ToNative(fd));
                     }
                     return Result{Code::kTimeout, ETIMEDOUT, 0};
                 }
                 if (status == WaitStatus::kError) {
                     last_error = wait_error;
                     if (created) {
-                        (void)::close(fd);
+                        (void)::close(ToNative(fd));
                     }
                     continue;
                 }
@@ -340,21 +341,21 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
                     0) {
                     last_error = errno;
                     if (created) {
-                        (void)::close(fd);
+                        (void)::close(ToNative(fd));
                     }
                     continue;
                 }
                 if (so_error != 0) {
                     last_error = so_error;
                     if (created) {
-                        (void)::close(fd);
+                        (void)::close(ToNative(fd));
                     }
                     continue;
                 }
             } else {
                 last_error = connect_error;
                 if (created) {
-                    (void)::close(fd);
+                    (void)::close(ToNative(fd));
                 }
                 continue;
             }
@@ -367,7 +368,7 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
         return Result{Code::kOk, 0, 0};
     }
 
-    if (m_fd >= 0 && family_mismatch) {
+    if (IsValidSocket(m_fd) && family_mismatch) {
         return Result{Code::kError, EAFNOSUPPORT, 0};
     }
     return Result{Code::kError, last_error, 0};
@@ -375,7 +376,7 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 
 Result UdpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
                           std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (capacity == 0) {
@@ -402,7 +403,7 @@ Result UdpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
         }
         if (status == WaitStatus::kError) {
             *failure =
-                m_fd < 0 ? Result{Code::kClosed, ENOTCONN, 0} : MapIoError(wait_error, 0);
+                !IsValidSocket(m_fd) ? Result{Code::kClosed, ENOTCONN, 0} : MapIoError(wait_error, 0);
             return false;
         }
         return true;
@@ -436,7 +437,7 @@ Result UdpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
 
 Result UdpTransport::Write(const std::uint8_t* data, std::size_t size,
                            std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (m_write_shutdown) {
@@ -474,7 +475,7 @@ Result UdpTransport::Write(const std::uint8_t* data, std::size_t size,
                 return Result{Code::kTimeout, ETIMEDOUT, 0};
             }
             if (status == WaitStatus::kError) {
-                if (m_fd < 0) {
+                if (!IsValidSocket(m_fd)) {
                     return Result{Code::kClosed, ENOTCONN, 0};
                 }
                 return MapIoError(wait_error, 0);
@@ -487,7 +488,7 @@ Result UdpTransport::Write(const std::uint8_t* data, std::size_t size,
 
 Result UdpTransport::SendTo(const Endpoint& peer, const std::uint8_t* data, std::size_t size,
                             std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (m_write_shutdown) {
@@ -539,7 +540,7 @@ Result UdpTransport::SendTo(const Endpoint& peer, const std::uint8_t* data, std:
                     return Result{Code::kTimeout, ETIMEDOUT, 0};
                 }
                 if (status == WaitStatus::kError) {
-                    if (m_fd < 0) {
+                    if (!IsValidSocket(m_fd)) {
                         return Result{Code::kClosed, ENOTCONN, 0};
                     }
                     last_error = wait_error;
@@ -562,7 +563,7 @@ Result UdpTransport::SendTo(const Endpoint& peer, const std::uint8_t* data, std:
 Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
                               std::chrono::milliseconds timeout, Endpoint* peer,
                               RecvInfo* info) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (buffer == nullptr && capacity > 0) {
@@ -583,7 +584,7 @@ Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
         }
         if (status == WaitStatus::kError) {
             *failure =
-                m_fd < 0 ? Result{Code::kClosed, ENOTCONN, 0} : MapIoError(wait_error, 0);
+                !IsValidSocket(m_fd) ? Result{Code::kClosed, ENOTCONN, 0} : MapIoError(wait_error, 0);
             return false;
         }
         return true;
@@ -621,7 +622,7 @@ Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
 
         // Linux 下 recvmsg 的 MSG_TRUNC 入参返回数据报真实长度；即使缓冲
         // 不足，调用方也能通过 RecvInfo 知道被截断了多少。
-        const ssize_t received = ::recvmsg(m_fd, &message, MSG_TRUNC);
+        const ssize_t received = ::recvmsg(ToNative(m_fd), &message, MSG_TRUNC);
 #endif
         if (received >= 0) {
             const std::size_t datagram_bytes = static_cast<std::size_t>(received);
@@ -668,7 +669,7 @@ Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
 }
 
 Result UdpTransport::ShutdownWrite() {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     m_write_shutdown = true;
@@ -676,9 +677,9 @@ Result UdpTransport::ShutdownWrite() {
 }
 
 Result UdpTransport::Close() {
-    if (m_fd >= 0) {
-        (void)::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        (void)::close(ToNative(m_fd));
+        m_fd = kInvalidSocket;
     }
     m_family = -1;
     m_connected = false;
@@ -690,13 +691,13 @@ Result UdpTransport::LocalEndpoint(Endpoint* endpoint) const {
     if (endpoint == nullptr) {
         return Result{Code::kError, EINVAL, 0};
     }
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
 
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getsockname(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+    if (::getsockname(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
         return Result{Code::kError, errno, 0};
     }
     if (!EndpointFromSockAddr(storage, length, endpoint)) {
@@ -709,7 +710,7 @@ Result UdpTransport::PeerEndpoint(Endpoint* endpoint) const {
     if (endpoint == nullptr) {
         return Result{Code::kError, EINVAL, 0};
     }
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (!m_connected) {
@@ -718,7 +719,7 @@ Result UdpTransport::PeerEndpoint(Endpoint* endpoint) const {
 
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getpeername(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+    if (::getpeername(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
         return Result{Code::kError, errno, 0};
     }
     if (!EndpointFromSockAddr(storage, length, endpoint)) {

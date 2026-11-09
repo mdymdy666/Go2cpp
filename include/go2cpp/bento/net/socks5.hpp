@@ -47,6 +47,8 @@
  *          测试因此可以并行跑多个实例，不依赖固定端口。
  */
 
+#include "go2cpp/platform/net_types.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -329,7 +331,7 @@ class Socks5Server final {
     /// @brief 循环 `Poll` 指定时长（阻塞当前线程）。
     void RunFor(int duration_ms);
 
-    bool is_open() const noexcept { return m_listen_fd >= 0; }
+    bool is_open() const noexcept { return IsValidSocket(m_listen_fd); }
 
     /// @brief 实际监听端口（`listen_port = 0` 时由内核分配）。
     std::uint16_t local_port() const noexcept { return m_local_port; }
@@ -385,7 +387,7 @@ class Socks5Server final {
     void CloseConnection(Connection& connection, const char* reason);
 
     Socks5ServerConfig m_config;
-    int m_listen_fd = -1;
+    SocketHandle m_listen_fd = kInvalidSocket;
     std::uint16_t m_local_port = 0;
     std::uint64_t m_next_connection_id = 1;
     std::vector<std::unique_ptr<Connection>> m_connections;

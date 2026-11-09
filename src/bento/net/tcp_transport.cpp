@@ -104,30 +104,30 @@ bool Resolve(const Endpoint& endpoint, bool passive, std::vector<AddrEntry>* add
 }
 
 /// 关闭 Nagle：本层承载帧/小消息，延迟优先于合并小包。
-void SetNoDelay(int fd) noexcept {
+void SetNoDelay(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     // Windows 的 setsockopt 要求 const char*（Linux 是 const void*）。
     (void)go2cpp::bento::compat::SetTcpNoDelay(fd);
 #else
     int enabled = 1;
-    (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+    (void)::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
 #endif
 }
 
 /// 设置 O_NONBLOCK + FD_CLOEXEC；失败返回 false，errno 保留。
-bool SetNonBlocking(int fd) noexcept {
+bool SetNonBlocking(SocketHandle fd) noexcept {
 #if defined(_WIN32)
     // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承，
     // 不需要 CLOEXEC 步骤（platform_compat.hpp 有完整说明）。
     return go2cpp::bento::compat::SetNonBlocking(fd);
 #else
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
+    if (flags < 0 || ::fcntl(ToNative(fd), F_SETFL, flags | O_NONBLOCK) < 0) {
         return false;
     }
-    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
+    const int fd_flags = ::fcntl(ToNative(fd), F_GETFD, 0);
     if (fd_flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+        (void)::fcntl(ToNative(fd), F_SETFD, fd_flags | FD_CLOEXEC);
     }
     return true;
 #endif
@@ -148,7 +148,7 @@ enum class WaitStatus : std::uint8_t {
  *
  * @param[out] error 超时写 `ETIMEDOUT`，poll 失败写 errno。
  */
-WaitStatus WaitFor(int fd, short events, Clock::time_point deadline, int* error) {
+WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, int* error) {
     for (;;) {
         int wait_ms = 0;
         const Clock::duration left = deadline - Clock::now();
@@ -161,7 +161,7 @@ WaitStatus WaitFor(int fd, short events, Clock::time_point deadline, int* error)
         }
 
         pollfd entry{};
-        entry.fd = fd;
+        entry.fd = ToNative(fd);
         entry.events = events;
         entry.revents = 0;
         const int rc = ::poll(&entry, 1, wait_ms);
@@ -206,7 +206,7 @@ TcpTransport::~TcpTransport() {
 }
 
 Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds timeout) {
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         return Result{Code::kError, EALREADY, 0};
     }
     if (endpoint.host.empty() || endpoint.port == 0) {
@@ -222,19 +222,19 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
     const Clock::time_point deadline = Clock::now() + NormalizeTimeout(timeout);
     int last_error = ECONNREFUSED;
     for (const AddrEntry& entry : addresses) {
-        const int fd = ::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP);
-        if (fd < 0) {
+        const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
+        if (!IsValidSocket(fd)) {
             last_error = errno;
             continue;
         }
         if (!SetNonBlocking(fd)) {
             last_error = errno;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
 
         const int rc =
-            ::connect(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
+            ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
         if (rc != 0) {
             const int connect_error = errno;
             // EINPROGRESS：连接异步进行；EINTR：被信号中断但连接仍在进行。
@@ -242,19 +242,19 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
             if (connect_error != EINPROGRESS && connect_error != EWOULDBLOCK &&
                 connect_error != EINTR) {
                 last_error = connect_error;
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 continue;
             }
 
             int wait_error = 0;
             const WaitStatus status = WaitFor(fd, POLLOUT, deadline, &wait_error);
             if (status == WaitStatus::kTimeout) {
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 return Result{Code::kTimeout, ETIMEDOUT, 0};
             }
             if (status == WaitStatus::kError) {
                 last_error = wait_error;
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 continue;
             }
 
@@ -262,12 +262,12 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
             socklen_t so_length = sizeof(so_error);
             if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
                 last_error = errno;
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 continue;
             }
             if (so_error != 0) {
                 last_error = so_error;
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 continue;
             }
         }
@@ -283,7 +283,7 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 }
 
 Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         return Result{Code::kError, EALREADY, 0};
     }
     if (backlog <= 0) {
@@ -298,14 +298,14 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
 
     int last_error = EADDRINUSE;
     for (const AddrEntry& entry : addresses) {
-        const int fd = ::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP);
-        if (fd < 0) {
+        const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
+        if (!IsValidSocket(fd)) {
             last_error = errno;
             continue;
         }
         if (!SetNonBlocking(fd)) {
             last_error = errno;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
 
@@ -317,7 +317,7 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         int reuse_error = 0;
         if (!go2cpp::platform::SetReuseAddr(fd, &reuse_error)) {
             last_error = reuse_error;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
         if (entry.storage.ss_family == AF_INET6) {
@@ -326,14 +326,14 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
             (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
 
-        if (::bind(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
+        if (::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
             last_error = errno;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
-        if (::listen(fd, backlog) != 0) {
+        if (::listen(ToNative(fd), backlog) != 0) {
             last_error = errno;
-            (void)::close(fd);
+            (void)::close(ToNative(fd));
             continue;
         }
 
@@ -350,10 +350,10 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
     if (accepted == nullptr || accepted == this) {
         return Result{Code::kError, EINVAL, 0};
     }
-    if (accepted->m_fd >= 0) {
+    if (IsValidSocket(accepted->m_fd)) {
         return Result{Code::kError, EALREADY, 0};
     }
-    if (m_fd < 0 || !m_listening) {
+    if (!IsValidSocket(m_fd) || !m_listening) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
 
@@ -368,11 +368,11 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
             return MapIoError(wait_error, 0);
         }
 
-        const int fd = ::accept(m_fd, nullptr, nullptr);
-        if (fd >= 0) {
+        const SocketHandle fd = static_cast<SocketHandle>(::accept(ToNative(m_fd), nullptr, nullptr));
+        if (IsValidSocket(fd)) {
             if (!SetNonBlocking(fd)) {
                 const int error = errno;
-                (void)::close(fd);
+                (void)::close(ToNative(fd));
                 return Result{Code::kError, error, 0};
             }
             return accepted->Adopt(fd);
@@ -387,7 +387,7 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
 
 Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
                           std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (capacity == 0) {
@@ -405,7 +405,7 @@ Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
             return Result{Code::kTimeout, ETIMEDOUT, 0};
         }
         if (status == WaitStatus::kError) {
-            if (m_fd < 0) {
+            if (!IsValidSocket(m_fd)) {
                 return Result{Code::kClosed, ENOTCONN, 0};
             }
             return MapIoError(wait_error, 0);
@@ -428,7 +428,7 @@ Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
 
 Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
                            std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (m_write_shutdown) {
@@ -464,7 +464,7 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
                 return Result{Code::kTimeout, ETIMEDOUT, written};
             }
             if (status == WaitStatus::kError) {
-                if (m_fd < 0) {
+                if (!IsValidSocket(m_fd)) {
                     return Result{Code::kClosed, ENOTCONN, written};
                 }
                 return MapIoError(wait_error, written);
@@ -477,7 +477,7 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
 }
 
 Result TcpTransport::ShutdownWrite() {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
     if (m_listening) {
@@ -487,7 +487,7 @@ Result TcpTransport::ShutdownWrite() {
         return Result{Code::kOk, 0, 0};
     }
 
-    if (::shutdown(m_fd, SHUT_WR) != 0) {
+    if (::shutdown(ToNative(m_fd), SHUT_WR) != 0) {
         // 对端已经关闭时 shutdown 可能返回 ENOTCONN/EPIPE；此时写方向本来
         // 就不可用，按「已经半关闭」处理，保证幂等。
         if (errno == ENOTCONN || errno == EPIPE) {
@@ -501,9 +501,9 @@ Result TcpTransport::ShutdownWrite() {
 }
 
 Result TcpTransport::Close() {
-    if (m_fd >= 0) {
-        (void)::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        (void)::close(ToNative(m_fd));
+        m_fd = kInvalidSocket;
     }
     m_listening = false;
     m_write_shutdown = false;
@@ -514,13 +514,13 @@ Result TcpTransport::LocalEndpoint(Endpoint* endpoint) const {
     if (endpoint == nullptr) {
         return Result{Code::kError, EINVAL, 0};
     }
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return Result{Code::kClosed, ENOTCONN, 0};
     }
 
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getsockname(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+    if (::getsockname(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
         return Result{Code::kError, errno, 0};
     }
 
@@ -538,9 +538,9 @@ Result TcpTransport::LocalEndpoint(Endpoint* endpoint) const {
     return Result{Code::kOk, 0, 0};
 }
 
-Result TcpTransport::Adopt(int fd) noexcept {
-    if (m_fd >= 0) {
-        (void)::close(fd);
+Result TcpTransport::Adopt(SocketHandle fd) noexcept {
+    if (IsValidSocket(m_fd)) {
+        (void)::close(ToNative(fd));
         return Result{Code::kError, EALREADY, 0};
     }
     SetNoDelay(fd);
