@@ -111,6 +111,54 @@ cmake --build .build-win -j8
 > **不接受**：`ENOSYS` 占位、`std::mutex` 替代 futex、非原子模拟原子、标志位静默置 0、
 > 循环调用掩盖边界差异。发现即打回重做。
 
+## 4.6 文档主线（2026-11-09 起，**当前重心**）
+
+> 用户定调：**语义完全一致是跨平台最高标准**；后续要求「参考越多越好 + 支持 Win7」，
+> 再要求「所有 Linux 相关代码都要在开源库（带版本）找到等价实现并给出迁移方案」。
+
+### 4.6.1 两套文档（分工明确，不重复）
+
+| 文档 | 粒度 | 规模 | 状态 |
+|---|---|---|---|
+| **`important_docs/platform_diff/`** | **API 语义层**（48 类系统调用 × Windows 等价 × 三档判定） | **15 章 + README + 台账 + 交叉检查 = 18 文件，约 4400 行** | R2.5 补全完成；R2.6 正在修 10 处矛盾/8 处过时 |
+| **`important_docs/platform_diff_code/`** | **代码点级**（3302 个 Linux 代码点 → 开源库 `文件:函数` → 迁移方案） | README + INVENTORY（844 行，452 文件逐文件清单） | 刚建；`src/concurrency` 135 点正在分析 |
+
+### 4.6.2 参考项目（9 个，源码在 `/tmp/refsrc/`）
+
+libuv **1.53.0**、SQLite **3.8.2**、SDL2 **2.32.4**、curl **8.5.0**、zlib **1.3.2**、
+libevent **2.1.8**、OpenSSL **4.0.3**、CPython **3.8.2**、boost **1.83**（含 Asio 1.28.2）。
+
+下载方式：`archive.ubuntu.com` 的 pool 目录 HTTP 直连（`deb-src` 未启用、WSL 内 GitHub 不通）。
+
+### 4.6.3 三档判定（**唯一合法**）
+
+`等价` / `近似等价（须论证）` / `不可能等价（须论证）`。
+第四档（「降级可接受」/「等价可选」/「部分等价」等）**一律非法**——R2.6 正在收敛残留。
+
+### 4.6.4 交叉审查发现的硬伤（R2.5）
+
+| 项 | 数量 |
+|---|---:|
+| 判定矛盾（同项在不同章判成不同档） | **10** |
+| 事实错误（行号/版本/算术） | **10** |
+| 过时数据（与当前代码相反） | **8** |
+| 行号抽查相符率 | **67%**（24 处仅 16 对） |
+| 三档外的措辞种类 | **9** |
+
+最严重的三条：① `timeBeginPeriod` 文档说「未使用」，实际 `futex.hpp:211-217` **无条件调用且不 `timeEndPeriod`**（代码 bug）；② 台账自称「第四档只在禁止说明」——自审失效；③ `13` 章「48+4=60」算术不成立。
+
+### 4.6.5 文档分析挖出的真实代码 bug（**文档的副产品**）
+
+| # | 位置 | 问题 |
+|---|---|---|
+| 1 | `cmake/Go2CppModules.cmake:355` | `if (CMAKE_SYSTEM_NAME STREQUAL "Linux")` 内层再判 `if(WIN32)` **永远不可达** → `hook_win32_stub.cpp` **从未被编进去** |
+| 2 | `src/debug/debug_server.cpp:1442` | `ProcessStats` 在 Windows 读 `/proc` 失败 → **返回全 0 假数据** |
+| 3 | `src/platform/steady_clock.cpp:102-141` | 高精度 timer 是**静态单例** → 并发 `SleepNanos` 互相取消、`INFINITE` 可能**永久挂住** |
+| 4 | `src/network/socket.cpp:1155/1229` | `accept`/`connect` 判 `errno`，但 Winsock 写 `WSAGetLastError()` → **非阻塞路径不可用** |
+| 5 | `src/platform/futex.hpp:211-217` | `timeBeginPeriod(1)` **无条件调用且不配对 `timeEndPeriod`** → 全局功耗副作用 |
+
+> 这 5 条都**不是**「编译错误」，而是**语义/逻辑 bug**——只有逐行读代码才能发现。
+
 ## 5. 轮次记录
 
 - **2026-11-08 18:15–18:25（R1）**：确认 Windows 交叉编译可行（MinGW 13-posix + `--sysroot`），
