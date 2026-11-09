@@ -1,6 +1,6 @@
 # 02 · eBPF / kprobe（内核态可编程探针）
 
-> **决策**：**空接口 + 记录**；所有探针入口在 Windows 返回 `ErrorCode::kPlatformUnsupported`。
+> **决策**：**返回错误**（不做空接口）；所有探针入口在 Windows 返回 `ErrorCode::kPlatformUnsupported` + log。
 > **关联**：[Q09](../../platform_diff_P0_questions/Q09-ebpf.md)、`../09-diagnostics.md` §13、`../13-equivalence-matrix.md`
 ## 1. 能力是什么（Linux 语义）
 
@@ -28,7 +28,7 @@
 | **libuv** | 1.53.0 | 不做内核探针。事件循环指标走 `include/uv.h:1406 uv_metrics_s`（`loop_count`/`events`/`events_waiting`）+ `uv_metrics_info()`（L1414）、`uv_metrics_idle_time()`（L1415）——**纯用户态计数** | 证明「库层观测 = 用户态计数器」，拿不到 syscall/futex 维度 |
 | **curl** | 8.5.0 | 不做探针。能力缺失的表达方式是 `CURLE_NOT_BUILT_IN`：`lib/asyn-ares.c:Curl_set_dns_servers`（L832，L835）、`Curl_set_dns_interface`（L891，L907）、`Curl_set_dns_local_ip4`（L911，L936）、`Curl_set_dns_local_ip6`（L940，L965） | **正面例子**：能力不存在就返回专用错误码，而不是「返回空数据、让调用方以为没有事件」——正是 `kPlatformUnsupported` 的工业先例 |
 | **CPython** | 3.8.2 | 无 eBPF（全树 grep `eBPF|bpf_probe|kprobe` 0 命中）；高精度计时走 `Python/pytime.c:_PyTime_GetPerfCounter`（L981，`QueryPerformanceCounter`） | 用户态计时是唯一可移植手段，给不出内核路径延迟 |
-## 4. 本项目的处理（用户最终决策：**空接口 + 记录**）
+## 4. 本项目的处理（用户最终决策：**返回错误**——`kPlatformUnsupported` + log，**不做空接口**）
 
 1. **接口保留、实现为空**：`KernelProbeStart/Stop/Read`（或现有 6 个 monitor 的统一入口）在 Windows 上
    `LOG_ERROR` 后返回 `kPlatformUnsupported`；**返回空 vector/空 map 是禁止的**——那等于告诉 UI「没有事件」；

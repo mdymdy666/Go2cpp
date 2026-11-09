@@ -69,4 +69,4 @@
 
 落地：(1) 统一能力位 `supports_kernel_probe() == false`，UI 显示「该平台无内核探针」而不是空白面板；(2) ETW 版只做 `tcp_retransmit` / `fileio` 两个只读视图，标注「采样式、非直方图」，不冒充 `tcp_monitor`；(3) `QueryThreadCycleTime`（Vista+，Win7 ✅）作为 CPU 采样补充，与 eBPF 指标**分开 API**，避免调用方误以为拿到了内核延迟。
 
-**用户最终决策（2026-11-10）**：**空接口 + 记录**——所有探针入口返回 `kPlatformUnsupported`（不许返回空数据），能力位 `supports_kernel_probe() == false`；ETW 只作 opt-in 插件、不冒充。详见 [`WindowsCantDo/02-ebpf.md`](../platform_diff/WindowsCantDo/02-ebpf.md)。
+**用户最终决策（2026-11-10）**：**返回错误**（`kPlatformUnsupported` + log，**不做空接口**）——所有探针入口返回 `kPlatformUnsupported`（不许返回空数据），能力位 `supports_kernel_probe() == false`；ETW 只作 opt-in 插件、不冒充。详见 [`WindowsCantDo/02-ebpf.md`](../platform_diff/WindowsCantDo/02-ebpf.md)。

@@ -1,6 +1,6 @@
 # 04 · `getloadavg`
 
-> **决策**：**空接口 + 记录**。Windows 上返回 `kPlatformUnsupported`，**绝不返回 0**
+> **决策**：**返回错误**（`kPlatformUnsupported` + log），**绝不返回 0、绝不做空实现**。
 > （0 会被读成「系统全空闲」，这是 libuv 的反模式）。
 > **关联**：[Q03](../../platform_diff_P0_questions/Q03-loadavg.md)、`../09-diagnostics.md` §10、`../13-equivalence-matrix.md` #48
 ## 1. 能力是什么（Linux 语义）
@@ -29,7 +29,7 @@
 | **CPython** | 3.8.2 | `Modules/posixmodule.c`：`#ifdef HAVE_GETLOADAVG`（**L11749**）→ `os_getloadavg_impl`（L11761，内部 `getloadavg(loadavg,3)`）；Windows 不定义该宏，方法表里**没有这一项** | **正面例子**：给不出就不提供（调用即 `AttributeError`），比返回 0 诚实 |
 | **curl** | 8.5.0 | 同一类「能力缺失」用专用码：`lib/asyn-ares.c` 4 处 `CURLE_NOT_BUILT_IN`（L835/L907/L936/L965） | 「明确报不支持」在工业库里是标准做法 |
 | **SDL2** | 2.32.4 | `src/cpuinfo/SDL_cpuinfo.c:SDL_GetCPUCount`（**L668**）——只暴露核数，全库无运行时负载接口 | 并发库用**核数**做静态配置，不做运行期负载反馈——「没有 loadavg 也能做并发库」 |
-## 4. 本项目的处理（用户最终决策：**空接口 + 记录**）
+## 4. 本项目的处理（用户最终决策：**返回错误**——`kPlatformUnsupported` + log，**不做空接口**）
 
 1. 接口保留：`Status LoadAverage(std::array<double,3>* out)` 在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
    **出参保持调用前原值**，一个字节都不许写；

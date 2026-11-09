@@ -45,9 +45,9 @@
 | # | 能力 | 对应问题 | 用户决策 | 上层感知 |
 |---|---|---|---|---|
 | [01](01-dir-fsync.md) | 目录 `fsync`（rename 的目录项持久化） | [Q07](../../platform_diff_P0_questions/Q07-dir-fsync.md) | **放弃**（Windows 侧整个废弃，参考 SQLite），但返回 `kPlatformUnsupported` + log | `kPlatformUnsupported` |
-| [02](02-ebpf.md) | eBPF / kprobe 内核态探针 | [Q09](../../platform_diff_P0_questions/Q09-ebpf.md) | **空接口 + 记录**；返回 `kPlatformUnsupported` | `kPlatformUnsupported` |
-| [03](03-proc-sys.md) | `/proc/sys/*` 内核参数调优 | [Q06](../../platform_diff_P0_questions/Q06-proc-sys.md) | **空接口 + 记录** | `kPlatformUnsupported` |
-| [04](04-getloadavg.md) | `getloadavg` | [Q03](../../platform_diff_P0_questions/Q03-loadavg.md) | **空接口 + 记录** | `kPlatformUnsupported` |
+| [02](02-ebpf.md) | eBPF / kprobe 内核态探针 | [Q09](../../platform_diff_P0_questions/Q09-ebpf.md) | **返回错误**（`kPlatformUnsupported` + log，**不做空接口**） | `kPlatformUnsupported` |
+| [03](03-proc-sys.md) | `/proc/sys/*` 内核参数调优 | [Q06](../../platform_diff_P0_questions/Q06-proc-sys.md) | **返回错误**（`kPlatformUnsupported` + log，**不做空接口**） | `kPlatformUnsupported` |
+| [04](04-getloadavg.md) | `getloadavg` | [Q03](../../platform_diff_P0_questions/Q03-loadavg.md) | **返回错误**（`kPlatformUnsupported` + log，**不做空接口**） | `kPlatformUnsupported` |
 | [05](05-file-lock-advisory.md) | 文件锁 **advisory** 语义 | [Q08](../../platform_diff_P0_questions/Q08-file-lock-advisory.md) | **上层 File 模块 errorcode `FileLocked`**（开发者按平台知道自己面对什么） | `FileErrorCode::FileLocked` |
 | [06](06-sigaltstack.md) | `sigaltstack` + `SA_ONSTACK` | [Q02](../../platform_diff_P0_questions/Q02-sigaltstack.md) | 归 `PlatformAbilityError`（崩溃可诊断性降级） | 能力位 + `PlatformAbilityError` |
 | [07](07-ld-preload.md) | `LD_PRELOAD` 透明拦截 | [Q01](../../platform_diff_P0_questions/Q01-ld-preload.md) | **能力可达、方式不同**（IOCP / `setsockopt`），只是不透明；业务走 `go2cpp::network` 显式 API | 能力位 `hook::enabled()==false` |

@@ -60,4 +60,4 @@
 
 **落地要求**：`os/monitor` 的负载曲线在 `nullopt` 时显示「不支持（Windows）」而不是 0；`13-equivalence-matrix.md` #48 的「近似等价」改为「已决策：CPU 利用率替代 + 能力位」。
 
-**用户最终决策（2026-11-10）**：**空接口 + 记录**——Windows 返回 `kPlatformUnsupported`，**绝不返回 0**（libuv 的 0 是反模式）。详见 [`WindowsCantDo/04-getloadavg.md`](../platform_diff/WindowsCantDo/04-getloadavg.md)。（上文的 `std::optional`/`nullopt` 是决策前的候选形态，以本行的 `kPlatformUnsupported` + 出参不变为准）
+**用户最终决策（2026-11-10）**：**返回错误**（`kPlatformUnsupported` + log，**不做空接口**）——Windows 返回 `kPlatformUnsupported`，**绝不返回 0**（libuv 的 0 是反模式）。详见 [`WindowsCantDo/04-getloadavg.md`](../platform_diff/WindowsCantDo/04-getloadavg.md)。（上文的 `std::optional`/`nullopt` 是决策前的候选形态，以本行的 `kPlatformUnsupported` + 出参不变为准）

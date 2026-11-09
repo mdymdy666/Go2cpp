@@ -69,4 +69,4 @@
 
 理由：curl 在 Vista+ 主动放弃 `SO_SNDBUF` 调参、libuv 从不碰系统参数，是两个独立项目的同向结论；而注册表方案要管理员 + 重启 + 跨版本键名，违反 `15-win7-compat.md` 的单二进制约束。落地细节：`listen()` 的 backlog 保持**参数透传**（不 clamp、不读系统值）；`SO_RCVBUF/SO_SNDBUF` 只在压测证明有收益时按 socket 设置，并在 API 文档写明「会关闭自动调优」；新增能力位 `supports_kernel_tuning() == false`，让上层 UI 不再承诺「可调 sysctl」。
 
-**用户最终决策（2026-11-10）**：**空接口 + 记录**——`SysctlGet/SysctlSet` 返回 `kPlatformUnsupported`，不做注册表模拟、不返回编造值。详见 [`WindowsCantDo/03-proc-sys.md`](../platform_diff/WindowsCantDo/03-proc-sys.md)。
+**用户最终决策（2026-11-10）**：**返回错误**（`kPlatformUnsupported` + log，**不做空接口**）——`SysctlGet/SysctlSet` 返回 `kPlatformUnsupported`，不做注册表模拟、不返回编造值。详见 [`WindowsCantDo/03-proc-sys.md`](../platform_diff/WindowsCantDo/03-proc-sys.md)。

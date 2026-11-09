@@ -1,6 +1,6 @@
 # 03 · `/proc/sys/*`（内核参数调优）
 
-> **决策**：**空接口 + 记录**。`SysctlGet/SysctlSet` 在 Windows 上返回 `kPlatformUnsupported`，
+> **决策**：**返回错误**（不做空接口）。`SysctlGet/SysctlSet` 在 Windows 上返回 `kPlatformUnsupported` + log，
 > **不做注册表模拟**、**不返回编造值**。
 > **关联**：[Q06](../../platform_diff_P0_questions/Q06-proc-sys.md)、`../09-diagnostics.md` §8、`../15-win7-compat.md`
 ## 1. 能力是什么（Linux 语义）
@@ -34,7 +34,7 @@
 | **curl** | 8.5.0 | `lib/cf-socket.c:set_ipv6_v6only`（**L92**）注释（L86–90）写明「Linux 由 `/proc/sys/net/ipv6/bindv6only` 控制，Windows Vista+ 默认 on」，代码只 `setsockopt(IPV6_V6ONLY)`；`Curl_sndbufset`（L364）在 Vista+（**L380**）**直接 return**，不改 `SO_SNDBUF` | 两个独立动作：**参数透传**、**主动放弃手调缓冲**——正是「不做全局调参」的工业结论 |
 | **CPython** | 3.8.2 | `Modules/socketmodule.c:sock_listen`（L3365）`int backlog = Py_MIN(SOMAXCONN, 128)`（**L3369**），纯编译期常量 | 无运行时探测；`SOMAXCONN` 在 Windows 是 `0x7fffffff`，不能当调参手段 |
 | **libevent** | 2.1.8-stable | `evutil.c:evutil_make_listen_socket_reuseable`（**L360**）用 `#if defined(SO_REUSEADDR) && !defined(_WIN32)`（**L362**）把该选项排除在 Windows 之外 | 同名选项在 Windows 语义危险（可强绑已占用端口）——跨平台不能按名字映射 |
-## 4. 本项目的处理（用户最终决策：**空接口 + 记录**）
+## 4. 本项目的处理（用户最终决策：**返回错误**——`kPlatformUnsupported` + log，**不做空接口**）
 
 1. `SysctlGet(name, string*)` / `SysctlSet(name, value)` 在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
    **不读注册表冒充** `/proc/sys`，**不返回默认值**（「读不到就返回 4096」= 编造）；
