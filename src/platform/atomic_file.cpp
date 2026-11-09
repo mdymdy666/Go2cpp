@@ -40,12 +40,35 @@ bool AtomicRename(const std::string& from, const std::string& to, int* error) {
     return false;
   }
   // MOVEFILE_REPLACE_EXISTING：目标存在时覆盖（对应 POSIX rename 语义）
-  if (::MoveFileExW(wfrom.c_str(), wto.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) {
-    if (error != nullptr) *error = static_cast<int>(::GetLastError());
-    return false;
+  // MOVEFILE_WRITE_THROUGH：改名返回前把目录项刷到盘上——缩小「改名后崩溃、文件在但名字丢」
+  //   的窗口（Windows 无「目录 fsync」，见 important_docs/platform_diff/WindowsCantDo/01-dir-fsync.md）。
+  constexpr DWORD kMoveFlags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+  // 目标被别的进程打开时，Windows 会**随机**返回 ERROR_ACCESS_DENIED（不像 POSIX 允许
+  // 「打开中改名」）。curl 在 lib/rename.c:41 用 1 s 重试窗口处理同一问题，这里对齐：
+  // 最多 10 次 × 100 ms，只对「可重试」的占用类错误重试，其他错误立刻失败（不掩盖真错）。
+  constexpr int kMaxAttempts = 10;
+  constexpr DWORD kRetryDelayMs = 100;
+  DWORD last_error = 0;
+  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+    if (::MoveFileExW(wfrom.c_str(), wto.c_str(), kMoveFlags) != 0) {
+      return true;
+    }
+    last_error = ::GetLastError();
+    const bool retryable = last_error == ERROR_ACCESS_DENIED ||
+                           last_error == ERROR_SHARING_VIOLATION ||
+                           last_error == ERROR_LOCK_VIOLATION;
+    if (!retryable) {
+      break;
+    }
+    if (attempt + 1 < kMaxAttempts) {
+      ::Sleep(kRetryDelayMs);
+    }
   }
-  return true;
+  if (error != nullptr) *error = static_cast<int>(last_error);
+  return false;
 #else
+  // POSIX rename 在同一挂载点内是原子的；跨挂载点返回 EXDEV（**不跨卷**）——
+  // 这与 Windows 的差别已记入 important_docs/platform_diff/13-equivalence-matrix.md。
   if (::rename(from.c_str(), to.c_str()) != 0) {
     if (error != nullptr) *error = errno;
     return false;
