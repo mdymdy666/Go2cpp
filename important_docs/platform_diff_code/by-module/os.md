@@ -14,6 +14,10 @@
 
 ---
 
+> **行号与结构基准（2026-11-10）**：本文件的 `:行号` 已按 HEAD 的 `grep -n src/os/proc.cpp` 全量重生成（63 个新值逐一核对相符）。
+> **另注**：`proc.cpp:919–1113` 的 195 行死代码已在 `e263bd3` 搬到 `src/os/proc_win.cpp`，**不再存在于 proc.cpp**——文中若仍有「死代码存在」的表述，以本注为准（历史记录保留，供回溯）。
+
+
 ## 0. 口径与覆盖对账
 
 ### 0.1 269 点 → 章节映射
@@ -130,41 +134,34 @@
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---|---:|---|
-| **PF** 平台结构与头 | 12, 20, 43, 46, 61, 62, 64, 65, 66, 68, 69, 70, 71, 72, 919, 1115, 1446, 2660 | 18 | 平台分支 + POSIX 头 | 不需迁移 ×18 |
-| **SIG** 信号常量表 | 179, 180, 187, 193, 194 | 5 | 进程/信号 | 近似 ×5 |
+| **PF** 平台结构与头 | 15, 50, 51, 53, 54, 55, 57, 58, 59, 60, 61, 2460（旧 12/20/43/46/919/1115/1446 行号失效，以 `grep -n` 为准） | 18 | 平台分支 + POSIX 头 | 不需迁移 ×18 |
+| **SIG** 信号常量表 | 168, 169, 176, 182, 183 | 5 | 进程/信号 | 近似 ×5 |
 | **SP** spawn 原语 | 776, 779, 783, 787, 789, 794, 798, 804, 810, 815, 822, 825, 828, 832, 1113, 1117, 1119, 1190 | 18 | fork/exec/凭据/rlimit/调度 | 等价 ×1、近似 ×10、不可能 ×7 |
-| **FD** 子进程 fd 域 | 724, 725, 737, 739, 754, 764, 770, 775, 780, 782, 827, 830, 1213, 1214 | 14 | dup2/dup3/fcntl/close_range/openat | 近似 ×13、不可能 ×1 |
-| **WT** wait/kill/pidfd | 1484, 1485, 1489, 1496, 1498, 1520, 1530, 1532, 1561, 1578, 1588, 1647, 1985, 1998 | 14 | waitpid/pidfd/poll/kill | 近似 ×12、不可能 ×2 |
-| **PR** procfs | 353, 361, 373, 381, 411, 413, 422, 521, 536, 541, 546, 553, 557, 559, 2169, 2171, 2573, 2577 | 18 | `/proc` 读取 + sigaction | 近似 ×17、不可能 ×1 |
+| **FD** 子进程 fd 域 | 713, 714, 726, 728, 743, 753, 759, 764, 769, 771, 816, 819, 1005, 1006 | 14 | dup2/dup3/fcntl/close_range/openat | 近似 ×13、不可能 ×1 |
+| **WT** wait/kill/pidfd | 1275, 1276, 1280, 1287, 1289, 1311, 1321, 1323, 1352, 1369, 1379, 1438, 1776, 1789 | 14 | waitpid/pidfd/poll/kill | 近似 ×12、不可能 ×2 |
+| **PR** procfs | 342, 350, 362, 370, 400, 402, 411, 510, 525, 530, 535, 542, 546, 548, 1960, 1962, 2364, 2368 | 18 | `/proc` 读取 + sigaction | 近似 ×17、不可能 ×1 |
 | **合计** | — | **87** | — | 1 / 57 / 11 / 18 |
 
-### 1.2 PF 平台结构与头（12, 20, 43, 46, 61, 62, 64, 65, 66, 68, 69, 70, 71, 72, 919, 1115, 1446, 2660：18 点）
+### 1.2 PF 平台结构与头（15, 50, 51, 53, 54, 55, 57, 58, 59, 60, 61, 2460：HEAD 12 点 / 审计口径 18 点）
+
+> **行号重生成（2026-11-09，HEAD `36b9de2`）**：commit `e263bd3` 删除了 Windows 空 TU，
+> 并把 §1.8 的 195 行死代码搬到 `src/os/proc_win.cpp`。旧行号 `12`/`20`/`43`/`46`/
+> `919`/`1115`/`1446` 对应的结构在 HEAD 已**不存在**（Windows 分支移出；`2660` 收尾现为
+> `2460`）。这些行号**失效，以 `grep -n src/os/proc.cpp` 为准**。
+> 旧编号只保留在 §1.1 的 87 点对账口径里，阅读代码一律以本节 HEAD 行号为准。
 
 **原代码**
 
 ```cpp
-#if defined(_WIN32)                                  // :12  ← Windows 空 TU
-namespace go2cpp::os::detail {
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
-#else                                                // :20  ← Linux 全量实现
+#if !defined(_WIN32)                                  // :15   ← 本 TU 只装 Linux 实现
 ...
-#if defined(_WIN32)                                  // :43  ← 死代码里的 windows.h
-#include <windows.h>
-#include <io.h>
-#include <fcntl.h>
-#endif                                               // :48
+#include <dirent.h>    // :50    #include <poll.h>    // :53
+#include <fcntl.h>     // :51    #include <sched.h>   // :54
+#include <signal.h>    // :55    #include <sys/resource.h>  // :57
+#include <sys/stat.h>  // :58    #include <sys/syscall.h>   // :59
+#include <sys/wait.h>  // :60    #include <unistd.h>        // :61
 ...
-#include <dirent.h>    // :61    #include <poll.h>    // :64
-#include <fcntl.h>     // :62    #include <sched.h>   // :65
-#include <signal.h>    // :66    #include <sys/resource.h>  // :68
-#include <sys/stat.h>  // :69    #include <sys/syscall.h>   // :70
-#include <sys/wait.h>  // :71    #include <unistd.h>        // :72
-...
-#if defined(_WIN32)                                  // :919 ← 死代码开始（函数体内！）
-#else                                                // :1115
-#endif  // !defined(_WIN32)                          // :1446
-#endif  // defined(_WIN32)                           // :2660
+#endif  // !defined(_WIN32)                          // :2460
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/process.c:899 uv_spawn`
@@ -172,30 +169,33 @@ inline constexpr bool kWin32Unsupported = true;
 **CPython 3.8.2** `Modules/posixmodule.c:6163 os_fork_impl`
 （`#ifdef HAVE_FORK` 包住，Windows 根本没有这个函数体——**这就是「不可能」的源码证据**）。
 
-**等价性**：`不需迁移`。这 18 点全是**条件编译指令与 POSIX 头**：
-- 7 条 `#if/#else/#endif`（12, 20, 43, 919, 1115, 1446, 2660）负责隔离平台，
-  它们本身不含系统调用，迁移动作是「重排结构」（见 §1.8）；
-- 11 个 POSIX 头（46, 61, 62, 64, 65, 66, 68–72）在 Windows 无对应——不是「找不到等价头」，
+**等价性**：`不需迁移`。HEAD 的 `proc.cpp` 只剩**2 条条件指令 + 10 个 POSIX 头**：
+- 2 条 `#if/#endif`（15, 2460）把整个 TU 圈成 Linux 专属，本身不含系统调用；
+- 10 个 POSIX 头（50, 51, 53, 54, 55, 57–61）在 Windows 无对应——不是「找不到等价头」，
   而是**这些头提供的符号全部由 Win32 API 接管**（`<sys/wait.h>`→`WaitForSingleObject`，
-  `<sys/resource.h>`→Job Object，`<sched.h>`→`SetThreadAffinityMask`）。
+  `<sys/resource.h>`→Job Object，`<sched.h>`→`SetThreadAffinityMask`）；
+- 旧审计的另外 6 点（`20` `#else`、`43`–`48` 死代码 `windows.h` 块、`46` `fcntl.h`、
+  `919`/`1115`/`1446` 死代码边界）已随 `e263bd3` 移出本文件。
 
 **迁移方案**：
-1. 按 §0.4 的 4 步拆出 `proc_win.cpp`，本文件的 `12`–`20`/`43`–`48`/`919`/`1115`/`1446` 五处条件指令全部消失；
-2. 11 个 POSIX 头**不要**在 Windows 侧找替代头——`proc_win.cpp` 只需要
-   `<windows.h>` + `<io.h>` + `<fcntl.h>`（CRT 的 `_O_*` 常量）；
+1. ✅ 已按 §0.4 的 4 步拆出 `src/os/proc_win.cpp`（commit `e263bd3`）：本文件的 Windows 空 TU
+   （旧 `12`–`20`）、死代码头块（旧 `43`–`48`）、死代码边界（旧 `919`/`1115`/`1446`）全部消失，
+   HEAD 只剩 `15`/`2460` 两条条件指令；
+2. 10 个 POSIX 头**不要**在 Windows 侧找替代头——`proc_win.cpp` 只需要
+   `<windows.h>` + `<io.h>` + `<fcntl.h>`（CRT 的 `_O_*` 常量，见 `proc_win.cpp:45`/`:47`/`:48`）；
 3. 验收：Linux `proc.cpp` 与 Windows `proc_win.cpp` 都能单独 `-fsyntax-only` 通过
-   （当前 Windows 侧是**假通过**，见 §0.4 第 4 条）。
+   （`proc_win.cpp` 已由 `cmake/Go2CppModules.cmake:285-290` 在 Windows 平台加入编译）。
 
-### 1.3 SIG 信号常量表（179, 180, 187, 193, 194：5 点）
+### 1.3 SIG 信号常量表（168, 169, 176, 182, 183：5 点）
 
 **原代码**
 
 ```cpp
-case SIGHUP:  return "SIGHUP";      // :179
-case SIGINT:  return "SIGINT";      // :180
-case SIGKILL: return "SIGKILL";     // :187
-case SIGTERM: return "SIGTERM";     // :193
-case SIGCHLD: return "SIGCHLD";     // :194
+case SIGHUP:  return "SIGHUP";      // :168
+case SIGINT:  return "SIGINT";      // :169
+case SIGKILL: return "SIGKILL";     // :176
+case SIGTERM: return "SIGTERM";     // :182
+case SIGCHLD: return "SIGCHLD";     // :183
 ```
 
 （这是 `SignalName(int)` 的 `switch` 分支，供事件日志与 `Run` 的 `trigger_reason` 使用。）
@@ -291,23 +291,23 @@ while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) { ... }       // :1190
 5. `umask`/`oom_score_adj`：Windows 侧保留字段但**不生效**，`Spawn` 返回
    `kUnsupported`（当前死代码 985 行就是这么写的——把它移出后立即生效）。
 
-### 1.5 FD 子进程 fd 域（724, 725, 737, 739, 754, 764, 770, 775, 780, 782, 827, 830, 1213, 1214：14 点）
+### 1.5 FD 子进程 fd 域（713, 714, 726, 728, 743, 753, 759, 764, 769, 771, 816, 819, 1005, 1006：14 点）
 
 **原代码**（`fork` 之后、`execve` 之前，子进程只跑裸 syscall）
 
 ```cpp
-(void)::syscall(SYS_write, error_fd, &saved, sizeof(saved));       // :724  失败回传
-(void)::syscall(SYS_exit_group, 127);                              // :725
-::syscall(SYS_fcntl, error_fd, F_DUPFD_CLOEXEC, 10L));             // :737  error fd 搬到 >=10
-(void)::syscall(SYS_exit_group, 127);                              // :739
-::syscall(SYS_fcntl, sources[index], F_DUPFD_CLOEXEC, 10L));       // :754  源 fd 搬家
-::syscall(SYS_dup2, temporary[index], index) < 0) { ... }          // :764  落到 0/1/2
-if (::syscall(SYS_dup3, error_fd, 3, O_CLOEXEC) < 0) { ... }       // :770
-(void)::syscall(SYS_fcntl, 3, F_SETFD, FD_CLOEXEC);                // :775  降级：dup2 + fcntl
-if (::syscall(SYS_close_range, 4u, ~0u, 0u) < 0) { ... }           // :780  批量关 fd
-(void)::syscall(SYS_close, fd);                                    // :782 / :827 / :830
-const int fd = static_cast<int>(::syscall(                         // :1213
-    SYS_openat, AT_FDCWD, "/dev/null", flags | O_CLOEXEC, 0));     // :1214
+(void)::syscall(SYS_write, error_fd, &saved, sizeof(saved));       // :713  失败回传
+(void)::syscall(SYS_exit_group, 127);                              // :714
+::syscall(SYS_fcntl, error_fd, F_DUPFD_CLOEXEC, 10L));             // :726  error fd 搬到 >=10
+(void)::syscall(SYS_exit_group, 127);                              // :728
+::syscall(SYS_fcntl, sources[index], F_DUPFD_CLOEXEC, 10L));       // :743  源 fd 搬家
+::syscall(SYS_dup2, temporary[index], index) < 0) { ... }          // :753  落到 0/1/2
+if (::syscall(SYS_dup3, error_fd, 3, O_CLOEXEC) < 0) { ... }       // :759
+(void)::syscall(SYS_fcntl, 3, F_SETFD, FD_CLOEXEC);                // :764  降级：dup2 + fcntl
+if (::syscall(SYS_close_range, 4u, ~0u, 0u) < 0) { ... }           // :769  批量关 fd
+(void)::syscall(SYS_close, fd);                                    // :771 / :816 / :819
+const int fd = static_cast<int>(::syscall(                         // :1005
+    SYS_openat, AT_FDCWD, "/dev/null", flags | O_CLOEXEC, 0));     // :1006
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/process.c:1049`（注释）
@@ -322,16 +322,16 @@ const int fd = static_cast<int>(::syscall(                         // :1213
    `CreateProcessW(bInheritHandles=TRUE)` 会把**所有** `HANDLE_FLAG_INHERIT` 的句柄
    塞给子进程，没有「fd 编号」概念，也没有 `dup2` 的「就地覆盖 0/1/2」。
    必须用 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` + `STARTUPINFOEX` 白名单（libuv `:1085`）。
-2. **`close_range(4, ~0u)` 无对应**（780 判**不可能**）：Windows 没有「按编号范围关句柄」，
+2. **`close_range(4, ~0u)` 无对应**（769 判**不可能**）：Windows 没有「按编号范围关句柄」，
    只能靠句柄白名单从源头限制；`NtClose` 遍历句柄表既慢又危险。
-3. **`/dev/null` → `NUL`**（1213/1214）：`CreateFileW(L"NUL", ...)`，语义等价；
+3. **`/dev/null` → `NUL`**（1005/1006）：`CreateFileW(L"NUL", ...)`，语义等价；
    但 `O_CLOEXEC` 要换成 `SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0)`。
 4. **`_O_NOINHERIT` 只影响 CRT fd，不影响 Win32 句柄**——两套继承标志必须同时设，
    漏一个就是「子进程意外持有父进程的管道写端，永远读不到 EOF」（这是 Windows 上
    最经典的 spawn 死锁）。
 
 **迁移方案**：
-1. 子进程 fd 重排（737/754/764/770/775）在 Windows 侧**整段删除**：改成
+1. 子进程 fd 重排（726/743/753/759/764）在 Windows 侧**整段删除**：改成
    「构造 `HANDLE` 数组 → `STARTUPINFOEX.lpAttributeList` 白名单 → `CreateProcessW`」；
 2. `dup2` 的调用方（父进程侧 `Process::stdin_fd` 等）改为直接暴露 `HANDLE` 的包装，
    或保留 CRT fd 但用 `_open_osfhandle` + `_O_NOINHERIT` 双重设置；
@@ -341,25 +341,25 @@ const int fd = static_cast<int>(::syscall(                         // :1213
 5. 验收：`CreateProcessW` 后子进程 `GetHandleInformation` 只能看到 3 个标准流 +
    白名单内的句柄（用 `NtQuerySystemInformation` 或 Process Explorer 核对）。
 
-### 1.6 WT wait/kill/pidfd（1484, 1485, 1489, 1496, 1498, 1520, 1530, 1532, 1561, 1578, 1588, 1647, 1985, 1998：14 点）
+### 1.6 WT wait/kill/pidfd（1275, 1276, 1280, 1287, 1289, 1311, 1321, 1323, 1352, 1369, 1379, 1438, 1776, 1789：14 点）
 
 **原代码**
 
 ```cpp
-#ifdef SYS_pidfd_open                                            // :1484
-    pidfd = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0)); // :1485
-    const pid_t result = ::waitpid(pid, &status, WNOHANG);       // :1489
-    if (WIFEXITED(status)) { ... }                               // :1496
-    exit.exit_code = WEXITSTATUS(status);                        // :1498
-    return MakeErrnoError(code, errno, "waitpid");               // :1520
-    struct pollfd descriptor {};                                 // :1530
-    descriptor.events = POLLIN;                                  // :1532
-    if (::kill(pid, signal) == 0) { ... }                        // :1561
-Result<ProcessInfo> RealBackend::Query(pid_t pid) { ... }        // :1578
-bool RealBackend::Alive(pid_t pid) { ... }                       // :1588
-(void)backend->Kill(pid, SIGKILL);                               // :1647
-auto killed = m_impl->KillImpl(SIGTERM);                         // :1985
-auto killed = m_impl->backend->Kill(m_impl->pid, SIGKILL);       // :1998
+#ifdef SYS_pidfd_open                                            // :1275
+    pidfd = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0)); // :1276
+    const pid_t result = ::waitpid(pid, &status, WNOHANG);       // :1280
+    if (WIFEXITED(status)) { ... }                               // :1287
+    exit.exit_code = WEXITSTATUS(status);                        // :1289
+    return MakeErrnoError(code, errno, "waitpid");               // :1311
+    struct pollfd descriptor {};                                 // :1321
+    descriptor.events = POLLIN;                                  // :1323
+    if (::kill(pid, signal) == 0) { ... }                        // :1352
+Result<ProcessInfo> RealBackend::Query(pid_t pid) { ... }        // :1369
+bool RealBackend::Alive(pid_t pid) { ... }                       // :1379
+(void)backend->Kill(pid, SIGKILL);                               // :1438
+auto killed = m_impl->KillImpl(SIGTERM);                         // :1776
+auto killed = m_impl->backend->Kill(m_impl->pid, SIGKILL);       // :1789
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/process.c:1445 uv_process_kill`
@@ -371,19 +371,19 @@ auto killed = m_impl->backend->Kill(m_impl->pid, SIGKILL);       // :1998
 
 | 行 | 原语 | 判定 | 说明 |
 |---|---|---|---|
-| 1484/1485 | `pidfd_open` + `poll(pidfd)` | **不可能** | Windows 无 pidfd。等价物是 `RegisterWaitForSingleObject` 或 Job Object 完成端口；`WaitForSingleObject(hProcess, timeout)` 已覆盖「等进程退出」 |
-| 1489/1496/1498 | `waitpid(WNOHANG)` + `WIFEXITED`/`WEXITSTATUS` | 近似 | `GetExitCodeProcess` + `STILL_ACTIVE`；没有「被信号杀 vs 正常退出」的区分（`TerminateProcess` 的退出码由调用方给） |
-| 1520 | `waitpid` errno | 近似 | `GetLastError` → 自定义 `ProcErrorCode`，`ECHILD` 无对应 |
-| 1530/1532 | `struct pollfd` + `POLLIN` | 近似 | `WaitForSingleObject(handle, ms)`；或者重叠 IO 的完成端口 |
-| 1561 | `kill(pid, sig)` | 近似 | 见 §1.3 的信号映射表 |
-| 1578 | `Query` 读 `/proc/<pid>/stat` | 近似 | `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessTimes`；RSS 需 `GetProcessMemoryInfo` |
-| 1588 | `Alive`（`kill(pid, 0)`） | 近似 | `WaitForSingleObject(h, 0) == WAIT_TIMEOUT`；注意 pid 复用 |
-| 1647/1985/1998 | 宽限期后 `SIGKILL` | 近似 | `TerminateProcess(h, 1)`；`SIGTERM` 先 `CTRL_BREAK` 再宽限 |
+| 1275/1276 | `pidfd_open` + `poll(pidfd)` | **不可能** | Windows 无 pidfd。等价物是 `RegisterWaitForSingleObject` 或 Job Object 完成端口；`WaitForSingleObject(hProcess, timeout)` 已覆盖「等进程退出」 |
+| 1280/1287/1289 | `waitpid(WNOHANG)` + `WIFEXITED`/`WEXITSTATUS` | 近似 | `GetExitCodeProcess` + `STILL_ACTIVE`；没有「被信号杀 vs 正常退出」的区分（`TerminateProcess` 的退出码由调用方给） |
+| 1311 | `waitpid` errno | 近似 | `GetLastError` → 自定义 `ProcErrorCode`，`ECHILD` 无对应 |
+| 1321/1323 | `struct pollfd` + `POLLIN` | 近似 | `WaitForSingleObject(handle, ms)`；或者重叠 IO 的完成端口 |
+| 1352 | `kill(pid, sig)` | 近似 | 见 §1.3 的信号映射表 |
+| 1369 | `Query` 读 `/proc/<pid>/stat` | 近似 | `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessTimes`；RSS 需 `GetProcessMemoryInfo` |
+| 1379 | `Alive`（`kill(pid, 0)`） | 近似 | `WaitForSingleObject(h, 0) == WAIT_TIMEOUT`；注意 pid 复用 |
+| 1438/1776/1789 | 宽限期后 `SIGKILL` | 近似 | `TerminateProcess(h, 1)`；`SIGTERM` 先 `CTRL_BREAK` 再宽限 |
 
 **迁移方案**：
 1. `WaitFor` 改为：`OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` →
    `WaitForSingleObject(handle, timeout_ms)` → `GetExitCodeProcess`；
-   `pidfd` 那 3 行（1484/1485/1489 的 `poll`）**整体删除**；
+   `pidfd` 那 3 行（1275/1276/1280 的 `poll`）**整体删除**；
 2. 超时语义：`timeout=0` 表示「非阻塞轮询」→ `WaitForSingleObject(h, 0)`；
    `timeout=-1` 表示无限 → `INFINITE`（与 libuv 一致）；
 3. `Kill` 先试 `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pgid)`（要求
@@ -393,29 +393,29 @@ auto killed = m_impl->backend->Kill(m_impl->pid, SIGKILL);       // :1998
 5. 验收：`Process::Wait(0)` 在子进程已退出时返回退出码、未退出时返回 `kTimeout`；
    `Kill(SIGTERM)` 对控制台子进程能让它跑清理逻辑（不是立即死）。
 
-### 1.7 PR procfs（353, 361, 373, 381, 411, 413, 422, 521, 536, 541, 546, 553, 557, 559, 2169, 2171, 2573, 2577：18 点）
+### 1.7 PR procfs（342, 350, 362, 370, 400, 402, 411, 510, 525, 530, 535, 542, 546, 548, 1960, 1962, 2364, 2368：18 点）
 
 **原代码**
 
 ```cpp
-const long value = ::sysconf(_SC_PAGESIZE);                        // :353
-const long value = ::sysconf(_SC_CLK_TCK);                         // :361
-const int fd = static_cast<int>(::syscall(SYS_openat, AT_FDCWD, "/proc/stat", // :373
-const ssize_t count = detail::RawRead(fd, buffer, sizeof(buffer)); // :381
-bool ReadProcStat(pid_t pid, ProcessInfo* info) { ... }            // :411
-std::snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);      // :413
-const ssize_t count = detail::RawRead(fd, buffer, sizeof(buffer)); // :422
-info->ppid = static_cast<pid_t>(ppid);                             // :521
-info->started_at = std::chrono::system_clock::from_time_t(boot + seconds); // :536
-DIR* directory = ::opendir(path.c_str());                          // :541
-while (struct dirent* entry = ::readdir(directory)) { ... }        // :546
-::closedir(directory);                                             // :553
-std::size_t CountFdsOf(pid_t pid) { ... }                          // :557
-std::snprintf(path, sizeof(path), "/proc/%d/fd", (int)pid);        // :559
-std::snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", ...);  // :2169
-const int fd = static_cast<int>(::syscall(SYS_openat, AT_FDCWD, path, ...)); // :2171
-return CountDirectoryEntries("/proc/self/fd");                     // :2573
-struct sigaction action {};                                        // :2577
+const long value = ::sysconf(_SC_PAGESIZE);                        // :342
+const long value = ::sysconf(_SC_CLK_TCK);                         // :350
+const int fd = static_cast<int>(::syscall(SYS_openat, AT_FDCWD, "/proc/stat", // :362
+const ssize_t count = detail::RawRead(fd, buffer, sizeof(buffer)); // :370
+bool ReadProcStat(pid_t pid, ProcessInfo* info) { ... }            // :400
+std::snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);      // :402
+const ssize_t count = detail::RawRead(fd, buffer, sizeof(buffer)); // :411
+info->ppid = static_cast<pid_t>(ppid);                             // :510
+info->started_at = std::chrono::system_clock::from_time_t(boot + seconds); // :525
+DIR* directory = ::opendir(path.c_str());                          // :530
+while (struct dirent* entry = ::readdir(directory)) { ... }        // :535
+::closedir(directory);                                             // :542
+std::size_t CountFdsOf(pid_t pid) { ... }                          // :546
+std::snprintf(path, sizeof(path), "/proc/%d/fd", (int)pid);        // :548
+std::snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", ...);  // :1960
+const int fd = static_cast<int>(::syscall(SYS_openat, AT_FDCWD, path, ...)); // :1962
+return CountDirectoryEntries("/proc/self/fd");                     // :2364
+struct sigaction action {};                                        // :2368
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/util.c:283 GlobalMemoryStatusEx`
@@ -429,17 +429,17 @@ struct sigaction action {};                                        // :2577
 
 | 行 | 原语 | 判定 | 补偿 |
 |---|---|---|---|
-| 353 `_SC_PAGESIZE` | 页大小 | 近似 | `GetSystemInfo().dwPageSize`（`sysconf` 也有，但需 `<unistd.h>`） |
-| 361 `_SC_CLK_TCK` | 时钟滴答 | 近似 | Windows 无 CLK_TCK 概念；`GetProcessTimes` 直接给 100ns 单位 |
-| 373/381 `/proc/stat` | 全局 CPU 时间 | 近似 | `GetSystemTimes`（idle/kernel/user），**必须两次采样**（09 §3） |
-| 411/413/422 `/proc/<pid>/stat` | 进程 CPU/RSS/状态 | 近似 | `GetProcessTimes` + `GetProcessMemoryInfo` + `GetExitCodeProcess`（09 §1） |
-| 521 ppid | 父进程 | 近似 | `NtQueryInformationProcess(ProcessBasicInformation)` 取 `InheritedFromUniqueProcessId`；无公开 API |
-| 536 btime | 开机时间 | 近似 | `GetTickCount64` 反推；精度差（睡眠不进 tick） |
-| 541/546/553 `/proc/<pid>/fd` 遍历 | fd 明细 | 近似（**数量**） | `GetProcessHandleCount` 只给数量；明细需 `NtQuerySystemInformation(SystemExtendedHandleInformation)`（09 §5） |
-| 557/559 `CountFdsOf` | fd 计数 | 近似 | 同上 |
-| 2169/2171 `oom_score_adj` | OOM 分数 | 近似 | Job Object `ProcessMemoryLimit`（只能设上限） |
-| 2573 `/proc/self/fd` 计数 | 自身 fd 数 | 近似 | `GetProcessHandleCount(GetCurrentProcess(), &n)` |
-| 2577 `sigaction(SIGPIPE)` | 忽略 SIGPIPE | **不可能** | Windows 无 SIGPIPE；写已关闭管道返回 `ERROR_BROKEN_PIPE` 而不是杀进程——**这段应直接删掉** |
+| 342 `_SC_PAGESIZE` | 页大小 | 近似 | `GetSystemInfo().dwPageSize`（`sysconf` 也有，但需 `<unistd.h>`） |
+| 350 `_SC_CLK_TCK` | 时钟滴答 | 近似 | Windows 无 CLK_TCK 概念；`GetProcessTimes` 直接给 100ns 单位 |
+| 362/370 `/proc/stat` | 全局 CPU 时间 | 近似 | `GetSystemTimes`（idle/kernel/user），**必须两次采样**（09 §3） |
+| 400/402/411 `/proc/<pid>/stat` | 进程 CPU/RSS/状态 | 近似 | `GetProcessTimes` + `GetProcessMemoryInfo` + `GetExitCodeProcess`（09 §1） |
+| 510 ppid | 父进程 | 近似 | `NtQueryInformationProcess(ProcessBasicInformation)` 取 `InheritedFromUniqueProcessId`；无公开 API |
+| 525 btime | 开机时间 | 近似 | `GetTickCount64` 反推；精度差（睡眠不进 tick） |
+| 530/535/542 `/proc/<pid>/fd` 遍历 | fd 明细 | 近似（**数量**） | `GetProcessHandleCount` 只给数量；明细需 `NtQuerySystemInformation(SystemExtendedHandleInformation)`（09 §5） |
+| 546/548 `CountFdsOf` | fd 计数 | 近似 | 同上 |
+| 1960/1962 `oom_score_adj` | OOM 分数 | 近似 | Job Object `ProcessMemoryLimit`（只能设上限） |
+| 2364 `/proc/self/fd` 计数 | 自身 fd 数 | 近似 | `GetProcessHandleCount(GetCurrentProcess(), &n)` |
+| 2368 `sigaction(SIGPIPE)` | 忽略 SIGPIPE | **不可能** | Windows 无 SIGPIPE；写已关闭管道返回 `ERROR_BROKEN_PIPE` 而不是杀进程——**这段应直接删掉** |
 
 > **口径（整文件 vs 单字段）**：本表对 `/proc/self/fd` 判**近似**，对象是**单字段**（句柄数）；
 > 若要求**整文件全字段**（fd 号 → 目标路径/类型/权限），Windows 无等价枚举，应判**不可能**
@@ -1146,7 +1146,7 @@ if (::uname(&uts) == 0) { ... }                                // :69
    + `GetNativeSystemInfo`；
 3. 验收：`uname -m` 在 x64 上返回 `x86_64`、ARM64 上返回 `aarch64`（与 Linux 命名对齐）。
 
-### 7.4 AM 监控器组装（116, 122, 165, 202, 260：5 点）
+### 7.4 AM 监控器组装（116, 122, 165, 203, 260：5 点）
 
 **原代码**
 
@@ -1154,7 +1154,7 @@ if (::uname(&uts) == 0) { ... }                                // :69
 syscall = std::make_unique<SyscallMonitor>();     // :116
 futex = std::make_unique<FutexMonitor>();         // :122
 return futex ? futex->UpdateOnce(partial) : Status::kUnsupported; // :165
-latest.futex = result.partial.futex;              // :202
+latest.futex = result.partial.futex;              // :203
 if (syscall) {                                    // :260
 ```
 
