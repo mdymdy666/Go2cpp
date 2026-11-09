@@ -107,7 +107,7 @@ GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 
 
 **为什么不可能**：Windows 没有 per-process fd 命名空间，句柄是全局内核对象表的索引且值可复用，`/proc/<pid>/fd/<n>`「打开即得路径」（含 `readlink` 拿已删除文件路径）无对应物。**最接近的替代**：数量用 `GetProcessHandleCount`，明细用 ETW `Kernel-Object`；**不要**用 `NtQueryObject(ObjectNameInformation)` 批量取名——对 mutex/event 等同步对象查询会**阻塞**。
 
-## 6. `/proc/<pid>/maps` → 模块可，匿名映射用途不可
+## 6. `/proc/<pid>/maps` → 近似等价（模块/文件映射可解，匿名区用途不可解）
 
 `VirtualQueryEx(h, addr, &mbi, sizeof(mbi))`（kernel32，Win2000+）逐段遍历 `MEMORY_BASIC_INFORMATION` 的 `BaseAddress`/`RegionSize`/`State`/`Protect`/`Type`；模块用 `EnumProcessModulesEx(h, &mods, cb, &needed, LIST_MODULES_ALL)`（psapi，Vista+）+ `GetModuleInformation` + `GetModuleFileNameExW`（跨位数要 `LIST_MODULES_32BIT`）。
 
