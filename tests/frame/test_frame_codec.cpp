@@ -23,6 +23,7 @@
  * 断言失败累计到 `g_failures`（不中断），`main` 汇总后返回非零。
  */
 
+#include "go2cpp/frame/error_bridge.hpp"
 #include "go2cpp/frame/frame_codec.hpp"
 
 #include <algorithm>
@@ -1098,6 +1099,128 @@ void TestScenarioMemoryAmplification() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// 方案 C 兼容层：frame::Error（值类型）→ go2cpp::error::ErrorPtr
+//
+// 覆盖点：
+// 1) 8 个失败码逐一映射，结果必须与设计表一致且**不是 kUnknown**
+//    （桥接的唯一目的就是让上层能程序化分类，落 kUnknown 等于白做）；
+// 2) Message() 里必须含**原始码名**，证明转换没有丢掉帧层语义
+//    （旧写法 go2cpp::NewError(err.message) 恰恰丢了它）；
+// 3) kOk 的选择：返回空 ErrorPtr —— error 体系里空指针即 kOk；
+// 4) 越界强转值必须退化为 kUnknown **但仍保留 `UNKNOWN` 码名文本**；
+// 5) 入参生命周期：转换后清空入参，错误对象仍自洽（值拷贝，不借用）。
+// ---------------------------------------------------------------------------
+
+void TestErrorBridge() {
+    Announce("error-bridge: frame::Error -> go2cpp::error::ErrorPtr");
+
+    struct Expectation {
+        ErrorCode frame_code;
+        go2cpp::error::ErrorCode unified_code;
+        const char* code_name;
+    };
+    static const Expectation kExpected[] = {
+        {ErrorCode::kInvalidArgument, go2cpp::error::ErrorCode::kInvalidArgument,
+         "kInvalidArgument"},
+        {ErrorCode::kInvalidSpec, go2cpp::error::ErrorCode::kInvalidArgument,
+         "kInvalidSpec"},
+        {ErrorCode::kPayloadTooLarge, go2cpp::error::ErrorCode::kOutOfRange,
+         "kPayloadTooLarge"},
+        {ErrorCode::kLengthExceeded, go2cpp::error::ErrorCode::kOutOfRange,
+         "kLengthExceeded"},
+        {ErrorCode::kBadMagic, go2cpp::error::ErrorCode::kFormatError, "kBadMagic"},
+        {ErrorCode::kBadVersion, go2cpp::error::ErrorCode::kFormatError,
+         "kBadVersion"},
+        {ErrorCode::kChecksumMismatch, go2cpp::error::ErrorCode::kCorruption,
+         "kChecksumMismatch"},
+        {ErrorCode::kOutOfMemory, go2cpp::error::ErrorCode::kResourceExhausted,
+         "kOutOfMemory"},
+    };
+
+    // 期望表必须覆盖除 kNone 外的**全部**帧层码：数量硬编码，将来新增码时这里
+    // 会失败提醒补映射（与头文件里 -Wswitch 的编译期保护形成双保险）。
+    CHECK_EQ(sizeof(kExpected) / sizeof(kExpected[0]), 8u);
+
+    for (const auto& expect : kExpected) {
+        // 文本里带上具体内容，模拟真实调用方写进日志的形态。
+        Error err;
+        err.code = expect.frame_code;
+        err.message = "detail for " + std::string(expect.code_name);
+
+        const go2cpp::error::ErrorPtr unified = go2cpp::frame::ToErrorPtr(err);
+        CHECK(unified != nullptr);
+        if (!unified) {
+            continue;
+        }
+        CHECK(unified->Code() == expect.unified_code);
+        // 关键：不允许落到 kUnknown —— 否则上层无法按类别处理。
+        CHECK(unified->Code() != go2cpp::error::ErrorCode::kUnknown);
+
+        const std::string text = unified->Message();
+        // 原始码名必须出现（信息不丢）。
+        CHECK(text.find(expect.code_name) != std::string::npos);
+        // 前缀格式固定为 frame(<码名>): <原文>，方便调用方解析。
+        CHECK(text.rfind("frame(", 0) == 0);
+        CHECK(text.find("): ") != std::string::npos);
+        // 原始文本也必须完整保留。
+        CHECK(text.find(err.message) != std::string::npos);
+    }
+
+    // kOk：返回空指针（本项目的选择：error 体系用空 ErrorPtr 表达成功，
+    // 不给「成功」分配堆对象）。调用方写 if (unified) 判断失败即可。
+    {
+        const Error ok_err;
+        CHECK(ok_err.Ok());
+        const go2cpp::error::ErrorPtr unified = go2cpp::frame::ToErrorPtr(ok_err);
+        CHECK(unified == nullptr);
+    }
+
+    // 越界强转：帧层码表之外的值不能静默变成「没问题」，也不能丢原始语义。
+    {
+        Error err;
+        err.code = static_cast<ErrorCode>(200);
+        err.message = "code out of range";
+        const go2cpp::error::ErrorPtr unified = go2cpp::frame::ToErrorPtr(err);
+        CHECK(unified != nullptr);
+        if (unified) {
+            CHECK(unified->Code() == go2cpp::error::ErrorCode::kUnknown);
+            CHECK(unified->Message().find("UNKNOWN") != std::string::npos);
+            CHECK(unified->Message().find("code out of range") != std::string::npos);
+        }
+    }
+
+    // 空 message：前缀仍要成立（不能因为文本为空就丢掉码名）。
+    {
+        Error err;
+        err.code = ErrorCode::kBadMagic;
+        const go2cpp::error::ErrorPtr unified = go2cpp::frame::ToErrorPtr(err);
+        CHECK(unified != nullptr);
+        if (unified) {
+            CHECK(unified->Message() == "frame(kBadMagic): ");
+        }
+    }
+
+    // 生命周期：转换是值拷贝，入参清空/析构后错误对象仍自洽。
+    {
+        go2cpp::error::ErrorPtr unified;
+        {
+            Error err;
+            err.code = ErrorCode::kChecksumMismatch;
+            err.message = "checksum 0xdeadbeef != 0x0badc0de";
+            unified = go2cpp::frame::ToErrorPtr(err);
+            err.Clear();
+            // err 现在已是 kNone，但已生成的对象不受影响。
+        }
+        CHECK(unified != nullptr);
+        if (unified) {
+            CHECK(unified->Code() == go2cpp::error::ErrorCode::kCorruption);
+            CHECK(unified->Message().find("kChecksumMismatch") != std::string::npos);
+            CHECK(unified->Message().find("0xdeadbeef") != std::string::npos);
+        }
+    }
+}
+
 int main() {
     std::printf("[frame] === FrameCodec 验收测试（REQ-001）===\n");
     std::fflush(stdout);
@@ -1117,6 +1240,7 @@ int main() {
     TestScenarioDualProtocol();
     TestScenarioReconnectAfterError();
     TestScenarioMemoryAmplification();
+    TestErrorBridge();
     TestStressMillionFrames();
 
     std::printf("[frame] checks=%zu failures=%d, VmHWM=%zu KB\n", g_checks,
