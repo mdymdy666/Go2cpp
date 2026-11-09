@@ -6,6 +6,11 @@
 # grep 无引用），主构建的 ctest 里没有 platform 用例。沿用 tests/error 的
 # 先例：自带最小工程，直接编译平台实现单元并注册 ctest。
 #
+# 覆盖范围（2026-11-10 起）：
+#   - 基础件：SleepNanos 契约 / LastError 文本与判据 / WakeEvent；
+#   - Loose API（TODO-1）：AtomicRename / DeleteFileIfExists / SetReuseAddr
+#     的严格/宽松双形态（失败码、nullptr 无诊断、成功清空、旧 int* 兼容）。
+#
 # 用法：
 #   tests/platform/run.sh
 # 或：
@@ -25,11 +30,16 @@ find_package(Threads REQUIRED)
 
 set(GO2CPP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 
+# 说明：本工程**直接编译** src/platform 的实现单元（不链接主库），因此新增
+# Loose API 用例依赖的 atomic_file / socket_option 必须显式列进来，否则会
+# 出现「测试用了新接口但目标没编」的孤岛。
 add_executable(go2cpp_platform_test
     test_platform.cpp
     ${GO2CPP_ROOT}/src/platform/last_error.cpp
     ${GO2CPP_ROOT}/src/platform/steady_clock.cpp
-    ${GO2CPP_ROOT}/src/platform/wake_event.cpp)
+    ${GO2CPP_ROOT}/src/platform/wake_event.cpp
+    ${GO2CPP_ROOT}/src/platform/atomic_file.cpp
+    ${GO2CPP_ROOT}/src/platform/socket_option.cpp)
 
 target_include_directories(go2cpp_platform_test PRIVATE ${GO2CPP_ROOT}/include)
 
