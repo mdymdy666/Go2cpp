@@ -48,12 +48,26 @@
 #include <thread>
 #include <vector>
 
-#if defined(__linux__)
 #include <cerrno>
+
+#if defined(__linux__)
 #include <ctime>
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+// Windows 没有 futex，但内核提供同构的 `WaitOnAddress` / `WakeByAddress*`
+// （Windows 8+）：原子比较 + 按地址唤醒、无所有权、内核按地址记账不丢唤醒。
+// 封装见 `platform/futex.hpp`（含与 futex 的逐项语义对齐表）。
+// **不**退回 std::mutex：它有所有权语义，Fiber 持锁后 park 会让同一条 OS
+// 线程上的另一个 Fiber 把整条线程阻塞，持锁者永远无法恢复 —— 死锁。
+#include "go2cpp/platform/futex.hpp"
+#else
+// 其它平台（macOS 等）既没有 futex 也没有 WaitOnAddress：保留原来的
+// mutex + condition_variable 回退（只保证可编译与语义正确，不保证性能；
+// 「notify 与 wait 入队之间丢唤醒」的窗口仍存在，见类型注释）。
+#include <condition_variable>
+#include <mutex>
 #endif
 
 namespace go2cpp {
@@ -155,6 +169,7 @@ inline void CpuRelax() noexcept {
 #endif
 }
 
+#if defined(__linux__)
 /// @brief 相对超时的 FUTEX_WAIT_PRIVATE。
 /// @return 0 被唤醒；-1 且 errno 为 EAGAIN/ETIMEDOUT/EINTR 时由调用方重检。
 int FutexWaitRelative(std::atomic<std::uint32_t>* word,
@@ -179,6 +194,104 @@ int FutexWaitRelative(std::atomic<std::uint32_t>* word,
                 FUTEX_WAIT_PRIVATE, expected, timeout, nullptr, 0));
 }
 
+#elif defined(_WIN32)
+
+/**
+ * @brief 相对超时 FUTEX_WAIT_PRIVATE 的 Windows 替身（WaitOnAddress）。
+ *
+ * 语义逐项对齐 Linux 分支（调用方 `ChannelWaitNative` 不需要平台分支）：
+ * - **快速路径**：值已变 → 不入睡，立即返回 -1/`EAGAIN`（`ERROR_NOT_FOUND`）。
+ *   与 futex 的 `EAGAIN` 同义：调用方重检谓词，不能当错误；
+ * - **被唤醒** → 0（对应 WaitOnAddress 返回 TRUE）；
+ * - **超时** → -1/`ETIMEDOUT`（`ERROR_TIMEOUT`）。注意 WaitOnAddress 在
+ *   「比较失败」与「超时」两种情况下**返回值都是 FALSE**，必须读
+ *   `GetLastError()` 区分——这是本函数最容易写错的一行；
+ * - **EINTR**：Windows 没有可打断等待的系统信号，**不会**返回 EINTR
+ *   （Linux 的 EINTR 分支在 Windows 上永远不会命中，保留判断无害）；
+ * - **其它错误** → -1/`EINVAL`，调用方保守返回，绝不空转。
+ *
+ * ## 为什么不用 std::mutex + condition_variable（旧实现）
+ * 1. `std::mutex` 有所有权：Fiber 持锁后 park 让出执行权，同一条 OS 线程上
+ *    的另一个 Fiber 抢同一把锁会阻塞整条线程，持锁者再也无法恢复 → 死锁；
+ * 2. 所有等待字共用一对 mutex+cv，只能 `notify_all`（广播）：每次唤醒
+ *    O(等待者数)，且会惊起无关地址的等待者；
+ * 3. `notify` 无需持锁即可调用，可落在「检查完 word」与「cv.wait 入队」之间
+ *    → 丢唤醒；无超时的等待将永久挂起。futex / WaitOnAddress 由内核按地址
+ *    比较与记账兜底，没有这个窗口。
+ *
+ * @param word [in] 等待字地址；不可为 nullptr，须与 `ChannelFutexWake` 一致。
+ * @param expected [in] 期望值；不等时立即返回，不入睡。
+ * @param deadline [in] 绝对超时（steady_clock）；`nullopt` = 无限（映射 INFINITE）。
+ * @return 0 被唤醒；-1 且 errno ∈ {EAGAIN, ETIMEDOUT, EINVAL}，调用方按原逻辑重检。
+ */
+int FutexWaitRelative(std::atomic<std::uint32_t>* word,
+                      std::uint32_t expected,
+                      const std::optional<ContextTimePoint>& deadline) noexcept {
+  switch (platform::FutexWaitWord(word, expected, deadline)) {
+    case platform::FutexWaitOutcome::kWoken:
+      return 0;
+    case platform::FutexWaitOutcome::kValueChanged:
+      errno = EAGAIN;
+      return -1;
+    case platform::FutexWaitOutcome::kTimedOut:
+      errno = ETIMEDOUT;
+      return -1;
+    case platform::FutexWaitOutcome::kUnavailable:
+      // 理论不可达：FutexWaitWord 在 API 缺失时已内部降级为有界退避。
+      // 保留显式分支，避免将来把降级移出封装层时静默返回 0（假唤醒）。
+      errno = ENOSYS;
+      return -1;
+    case platform::FutexWaitOutcome::kInvalidArgument:
+    default:
+      errno = EINVAL;
+      return -1;
+  }
+}
+
+#else  // 其它平台（macOS 等）：保留原 mutex + condition_variable 回退
+
+/// @brief 非 Linux 降级：全局 mutex + condition_variable 复现 futex 语义。
+/// @details 只要求语义正确、不要求 Windows 性能：所有等待者共享同一把
+///          互斥量与同一个 cv，`notify_all` 可能唤醒无关等待者，但每个
+///          等待者醒来后都会重检自己的 `word`，因此不会丢唤醒、也不会
+///          把「值未变」误判成「已被唤醒」。
+std::mutex& NativeWaitMutex() noexcept {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::condition_variable& NativeWaitCv() noexcept {
+  static std::condition_variable cv;
+  return cv;
+}
+
+/// @brief 相对超时的 futex 等待的非 Linux 替身。
+/// @return 0 值已变或被唤醒；-1 且 errno 为 EAGAIN/ETIMEDOUT（调用方重检）。
+int FutexWaitRelative(std::atomic<std::uint32_t>* word,
+                      std::uint32_t expected,
+                      const std::optional<ContextTimePoint>& deadline) noexcept {
+  std::unique_lock<std::mutex> lock(NativeWaitMutex());
+  if (word->load(std::memory_order_acquire) != expected) {
+    errno = EAGAIN;
+    return -1;
+  }
+  if (!deadline.has_value()) {
+    NativeWaitCv().wait(lock, [word, expected] {
+      return word->load(std::memory_order_acquire) != expected;
+    });
+    return 0;
+  }
+  if (!NativeWaitCv().wait_until(lock, *deadline, [word, expected] {
+        return word->load(std::memory_order_acquire) != expected;
+      })) {
+    errno = ETIMEDOUT;
+    return -1;
+  }
+  return 0;
+}
+
+#endif  // defined(__linux__) / defined(_WIN32) / 其它平台
+
 }  // namespace
 
 void ChannelFutexWait(std::atomic<std::uint32_t>* word,
@@ -188,8 +301,22 @@ void ChannelFutexWait(std::atomic<std::uint32_t>* word,
 }
 
 void ChannelFutexWake(std::atomic<std::uint32_t>* word) noexcept {
+#if defined(__linux__)
   (void)::syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(word),
                   FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+#elif defined(_WIN32)
+  // 单播：与 `FUTEX_WAKE_PRIVATE, 1` 等价。每个等待节点有**自己的**唤醒字
+  // （`WaitNode::seq`），按地址 `WakeByAddressSingle` 不会惊动其它节点的
+  // 等待者；广播只在 ParkingCondition 的广播字上需要（见 platform/futex.hpp）。
+  //
+  // 注意：futex 的 WAKE 返回「实际唤醒数」，`WakeByAddressSingle` 是 VOID。
+  // 本项目没有任何调用点依赖这个数字（已 grep 全仓），因此这里不伪造返回值。
+  platform::FutexWakeOne(word);
+#else
+  (void)word;
+  // 唤醒全部：没有 per-word 关联，唤醒多余者无害（醒来会重检自己的 word）。
+  NativeWaitCv().notify_all();
+#endif
 }
 
 void ChannelWaitNative(WaitNodeBase* node,

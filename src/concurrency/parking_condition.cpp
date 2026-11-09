@@ -58,6 +58,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+// Windows：futex 等价原语（`WaitOnAddress` / `WakeByAddress*`），
+// 逐项语义对齐表见该头文件。
+#include "go2cpp/platform/futex.hpp"
+#endif
+
 #if defined(__linux__)
 #include <cerrno>
 #include <climits>
@@ -406,6 +412,16 @@ namespace go2cpp::core
                 {
                     (void)FutexWake(&m_hot.futex_seq, 1);
                 }
+#elif defined(_WIN32)
+                // Windows 与 Linux 同构：`WaitOnAddress` 是「地址 + 期望值」语义，
+                // 推进节点自己的代际字即可唤醒它，**不持锁**、不像
+                // std::condition_variable 那样需要与谓词检查共用一把 mutex
+                // （那把 mutex 会把线程阻塞在所有权上，是 Fiber 死锁的来源）。
+                m_hot.futex_seq.fetch_add(1, std::memory_order_release);
+                if (m_hot.futex_waiters.load(std::memory_order_acquire) != 0)
+                {
+                    platform::FutexWakeOne(&m_hot.futex_seq);
+                }
 #else
                 std::lock_guard<FutexMutex> lock(m_wake_mutex);
                 m_native_cv.notify_one();
@@ -586,6 +602,103 @@ namespace go2cpp::core
             m_hot.futex_waiters.fetch_sub(1, std::memory_order_acq_rel);
             // 注意：不重新加锁。WaitOnce 的契约是「WaitNative 返回时外部锁仍处于
             // 解锁状态，由 WaitOnce 自己关锁」。
+            return result();
+#elif defined(_WIN32)
+            // Windows：节点代际字 + WaitOnAddress，与 Linux 分支同构。
+            // 自旋窗口保留（覆盖「唤醒已在路上」的窄窗口）；入睡时不持任何锁，
+            // 因此不存在 std::mutex 的所有权死锁。
+            //
+            // 与 Linux 的差异只有两点：
+            // 1. 只有**单个**等待字（没有 futex_waitv，必须逐节点唤醒）；
+            // 2. 超时是相对毫秒，由 `FutexWaitWord` 换算并向上取整——它比
+            //    真实 deadline 略长，所以 kTimedOut 之后必须再判一次 deadline，
+            //    未到期就继续等（见下方 `kTimedOut` 分支）。
+            std::uint32_t expected = m_hot.futex_seq.load(std::memory_order_acquire);
+            m_hot.futex_waiters.fetch_add(1, std::memory_order_acq_rel);
+            outer.unlock();
+            for (;;)
+            {
+                if (result() != Result::kWaiting)
+                {
+                    break;
+                }
+                if (deadline && Clock::now() >= *deadline)
+                {
+                    (void)Finish(Result::kTimedOut);
+                    break;
+                }
+                bool spun_through = false;
+                for (int spin = 0; spin < kSpinBudget; ++spin)
+                {
+                    if (result() != Result::kWaiting)
+                    {
+                        break;
+                    }
+                    if (m_hot.futex_seq.load(std::memory_order_acquire) != expected)
+                    {
+                        spun_through = true;
+                        break;
+                    }
+                    if (deadline && (spin & 127) == 0 && Clock::now() >= *deadline)
+                    {
+                        break;
+                    }
+                    std::atomic_signal_fence(std::memory_order_seq_cst);
+                }
+                if (result() != Result::kWaiting)
+                {
+                    break;
+                }
+                if (spun_through)
+                {
+                    expected = m_hot.futex_seq.load(std::memory_order_acquire);
+                    continue;
+                }
+                if (deadline && Clock::now() >= *deadline)
+                {
+                    (void)Finish(Result::kTimedOut);
+                    break;
+                }
+                expected = m_hot.futex_seq.load(std::memory_order_acquire);
+                if (result() != Result::kWaiting)
+                {
+                    break;
+                }
+                const platform::FutexWaitOutcome outcome =
+                    platform::FutexWaitWord(&m_hot.futex_seq, expected, deadline);
+                if (result() != Result::kWaiting)
+                {
+                    break;
+                }
+                if (outcome == platform::FutexWaitOutcome::kWoken)
+                {
+                    continue; // 被唤醒：重判终态
+                }
+                if (outcome == platform::FutexWaitOutcome::kValueChanged)
+                {
+                    // 代际已变（或比较失败）：重读期望值后继续等。
+                    expected = m_hot.futex_seq.load(std::memory_order_acquire);
+                    continue;
+                }
+                if (outcome == platform::FutexWaitOutcome::kTimedOut)
+                {
+                    // 毫秒向上取整可能让内核先返回：未真到期就再等一轮，
+                    // 真到期才终结为 kTimedOut。
+                    if (deadline && Clock::now() >= *deadline)
+                    {
+                        (void)Finish(Result::kTimedOut);
+                        break;
+                    }
+                    continue;
+                }
+                // 其它错误：保守地再判一次终态，仍等待就按超时结束，绝不空转。
+                if (result() == Result::kWaiting)
+                {
+                    (void)Finish(Result::kTimedOut);
+                }
+                break;
+            }
+            m_hot.futex_waiters.fetch_sub(1, std::memory_order_acq_rel);
             return result();
 #else
             std::unique_lock<FutexMutex> lock(m_wake_mutex);
@@ -773,6 +886,13 @@ namespace go2cpp::core
             {
                 (void)FutexWake(&m_hot.futex_seq, 1);
             }
+#elif defined(_WIN32)
+            // 与 Linux 同一套握手：推进代际（等待的期望字）后单播唤醒一个。
+            m_hot.futex_seq.fetch_add(1, std::memory_order_release);
+            if (m_hot.futex_waiters.load(std::memory_order_acquire) != 0)
+            {
+                platform::FutexWakeOne(&m_hot.futex_seq);
+            }
 #endif
         }
 
@@ -804,7 +924,7 @@ namespace go2cpp::core
             std::atomic<std::uint32_t> futex_waiters{0};
         } m_hot;
         FutexMutex m_wake_mutex;
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(_WIN32)
         std::condition_variable_any m_native_cv;
 #endif
         bool m_active{false};

@@ -58,6 +58,12 @@
 #include <immintrin.h>
 #endif
 
+#if defined(_WIN32)
+// Windows：futex 等价原语（`WaitOnAddress` / `WakeByAddress*`）。
+// 逐项语义对齐表见该头文件；这里只用到「按地址等待 + 单播唤醒」。
+#include "go2cpp/platform/futex.hpp"
+#endif
+
 
 #if defined(__linux__)
 #include <cerrno>
@@ -513,14 +519,16 @@ private:
      * 更弱的模型且验证不了，回退方式就是恢复「无条件 fetch_add」一行。
      */
     void WakeNativeLocked() noexcept {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
+        // Linux futex 与 Windows WaitOnAddress 共用同一套「代际字握手」：
+        // 等待者睡在 `m_hot.futex_seq` 上，唤醒方推进它并单播唤醒一个。
         if (m_hot.futex_waiters.load(std::memory_order_acquire) == 0U) {
             // 无 futex 等待者：终态已经发布，自旋者会自行看到。不碰代际字，
             // 省掉一次跨核 RMW 与随之而来的缓存行独占。
             return;
         }
-        // 有线程睡在 futex 上：推进代际（它同时是 FUTEX_WAIT 的期望字），
-        // 再唤醒一个。唤醒数 1 即可：每个等待者醒来后都会重判终态。
+        // 有线程睡在等待字上：推进代际（它同时是等待的期望字），再唤醒一个。
+        // 唤醒数 1 即可：每个等待者醒来后都会重判终态。
         AdvanceFutexSeqLocked();
 #endif
     }
@@ -530,6 +538,10 @@ private:
 #if defined(__linux__)
         m_hot.futex_seq.fetch_add(1, std::memory_order_release);
         (void)WakeFutex(&m_hot.futex_seq, 1);
+#elif defined(_WIN32)
+        m_hot.futex_seq.fetch_add(1, std::memory_order_release);
+        // 单播：与 `FUTEX_WAKE_PRIVATE, 1` 等价（per-node 字，不会惊动其它节点）。
+        platform::FutexWakeOne(&m_hot.futex_seq);
 #endif
     }
 
@@ -553,13 +565,20 @@ private:
                 // 谓词，因此 wait() 之前到达的通知不会丢失。
 #if defined(__linux__)
                 WakeNativeLocked();
+#elif defined(_WIN32)
+                // Windows 与 Linux 同构：`WaitOnAddress` 也是「地址 + 期望值」
+                // 语义，唤醒方推进代际字即可，**不需要**额外锁串行化 notify
+                // 与谓词检查——这正是从 std::mutex+cv 换过来的原因：旧回退
+                // 必须持锁 notify，否则「谓词已判 false、尚未入队」的窗口
+                // 会丢唤醒（无超时的等待永久睡死）。
+                WakeNativeLocked();
 #else
                 // P0（2026-11-05 丢唤醒专项 R2）：notify 必须与等待方的谓词检查
                 // 用同一把锁串行化。等待方是 unique_lock(m_native_mutex) +
                 // wait(lock, pred)；若这里锁外 notify，会撞上「谓词已判 false、
                 // 尚未挂 futex」的窗口——唤醒丢失、普通线程永久睡死。
-                // Linux 路径靠 futex 的 (seq, expected) 语义天然免疫，Windows/
-                // macOS 没有这层保护，必须显式持锁。
+                // Linux 路径靠 futex 的 (seq, expected) 语义天然免疫，macOS
+                // 没有这层保护，必须显式持锁。
                 {
                     std::lock_guard<std::mutex> native_lock(m_native_mutex);
                     m_native_condition.notify_one();
@@ -675,6 +694,72 @@ public:
                 expected = after_wake;
             }
         }
+#elif defined(_WIN32)
+        // Windows：与 Linux 同构的「节点代际字 + WaitOnAddress」等待。
+        // 自旋窗口保留（覆盖「唤醒已在路上」的窄窗口，避免白睡一次内核），
+        // 睡眠交给内核按地址等待——**不持任何锁**，因此不会出现 std::mutex
+        // 的所有权死锁（Fiber 持锁 park 后同线程的其它 Fiber 被阻塞）。
+        //
+        // 与 Linux 分支的差异：本函数是无限等待（sync::Mutex 没有超时接口），
+        // 直接传 `std::nullopt`（映射到 INFINITE）；毫秒/纳秒的换算不参与。
+        {
+            constexpr int kNativeSpinBudget = 2048;
+            constexpr long long kNativeSpinTotalBudget = 262144;
+            std::uint32_t expected =
+                m_hot.futex_seq.load(std::memory_order_acquire);
+            for (;;) {
+                if (result() != WaitResult::kWaiting) {
+                    return result();
+                }
+                const std::uint32_t spin_budget =
+                    m_spin_budget != 0U
+                        ? m_spin_budget
+                        : static_cast<std::uint32_t>(kNativeSpinBudget);
+                int idle_spins = 0;
+                long long total_spins = 0;
+                while (idle_spins < static_cast<int>(spin_budget) &&
+                       total_spins < kNativeSpinTotalBudget) {
+                    if (result() != WaitResult::kWaiting) {
+                        return result();
+                    }
+                    const std::uint32_t observed =
+                        m_hot.futex_seq.load(std::memory_order_acquire);
+                    if (observed != expected) {
+                        expected = observed;
+                        idle_spins = 0;
+                    } else {
+                        ++idle_spins;
+                    }
+                    ++total_spins;
+                    RelaxCpu();
+                }
+                if (result() != WaitResult::kWaiting) {
+                    return result();
+                }
+                // 发布「我将睡在等待字上」，再复核终态：与唤醒方的
+                // 「先 TryFinish 再读 futex_waiters」至少有一方能看到对方。
+                m_hot.futex_waiters.fetch_add(1U, std::memory_order_acq_rel);
+                if (result() != WaitResult::kWaiting) {
+                    m_hot.futex_waiters.fetch_sub(1U, std::memory_order_acq_rel);
+                    return result();
+                }
+                const std::uint32_t latest =
+                    m_hot.futex_seq.load(std::memory_order_acquire);
+                if (latest != expected) {
+                    expected = latest;
+                    m_hot.futex_waiters.fetch_sub(1U, std::memory_order_acq_rel);
+                    continue;
+                }
+                (void)platform::FutexWaitWord(&m_hot.futex_seq, expected,
+                                              std::nullopt);
+                m_hot.futex_waiters.fetch_sub(1U, std::memory_order_acq_rel);
+                const std::uint32_t after_wake =
+                    m_hot.futex_seq.load(std::memory_order_acquire);
+                if (after_wake != expected) {
+                    expected = after_wake;
+                }
+            }
+        }
 #else
         try {
             std::unique_lock<std::mutex> lock(m_native_mutex);
@@ -780,10 +865,10 @@ private:
     core::FutexMutex m_wake_mutex;
     /// @brief 本节点的自旋预算覆盖值（0 = 全局默认）；见 SetSpinBudget。
     std::uint32_t m_spin_budget{0U};
-#if !defined(__linux__)
-    // 非 Linux 平台没有 futex，native 等待者退回原生条件变量。Linux 下
-    // 这两个成员不参与编译：每个 WaitNode 少 88 字节，也省掉构造/析构
-    // pthread 对象的固定成本（Cond 每次 Wait 都要付一次）。
+#if !defined(__linux__) && !defined(_WIN32)
+    // 既没有 futex 也没有 WaitOnAddress 的平台（macOS 等）才退回原生条件
+    // 变量。Linux / Windows 下这两个成员不参与编译：每个 WaitNode 少 88 字节，
+    // 也省掉构造/析构 pthread 对象的固定成本（Cond 每次 Wait 都要付一次）。
     std::mutex m_native_mutex;
     std::condition_variable m_native_condition;
 #endif
