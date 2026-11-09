@@ -19,7 +19,11 @@
 | `platform_diff/`（API 语义层，15 章） | ✅ 完成（15 章 + R3 深入，禁词 0 / 0 断链） |
 | `platform_diff_code/`（代码点级，3302 点） | ✅ **100%**（19 份模块文档，四档和 = 点数，60/60 模块对账） |
 | 第二轮审查（一致性 + 可执行性） | ✅ 7 类问题已修（`36b9de2`） |
-| `platform_diff_P0_questions/` | 🏃 README（9 项索引）+ **Q01–Q05 已完成**（`038c074`）；**Q06–Q09 在写**（`775680d8`） |
+| `platform_diff/` | ✅ **R3 完成 6/6 章**（09/06/04/14/08/10）；禁词判定性 0、断链 0（`deabd8e`） |
+| `platform_diff/WindowsCantDo/` | ✅ **7 份能力缺口** + README（`76bf685`）|
+| `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
+| `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
+| `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
 | 待重构清单 | **36 条**（P0 已修 5：hook/proc/timer/errno/bento 部分） |
 | 在跑 agent | `775680d8`（Q06–Q09） |
 
