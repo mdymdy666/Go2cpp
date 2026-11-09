@@ -171,7 +171,9 @@ enum class LinkState : std::uint8_t {
 /// @brief 状态名（日志/测试用）。
 const char* LinkStateName(LinkState state) noexcept;
 
-/// @brief 通用（IPv4/IPv6）UDP socket 的 RAII 封装。非阻塞，Linux only。
+/// @brief 通用（IPv4/IPv6）UDP socket 的 RAII 封装。非阻塞。
+/// @note Linux 与 Windows（Winsock）都可构造/收/发；差异：Windows 没有
+///       `SO_REUSEPORT`、`recvmmsg`、`eventfd` 与 PMTUD（见各方法注释）。
 class UdpSocket final {
    public:
     UdpSocket() = default;
@@ -190,12 +192,23 @@ class UdpSocket final {
               bool reuse_port = false);
 
     /// @brief 配置 PMTUD 相关 socket 选项：DF 位（IP_MTU_DISCOVER）与
-    ///        ICMP 错误队列（IP_RECVERR）。幂等；失败时静默降级。
-    void ConfigurePathMtu(bool enable) noexcept;
+    ///        ICMP 错误队列（IP_RECVERR）。幂等。
+    /// @param enable [in] 是否启用路径 MTU 发现；false 时不产生任何系统调用。
+    /// @param error [out] 失败原因；可为 nullptr。Windows 且 `enable=true` 时写
+    ///        `ENOTSUP: platform ability 'path_mtu_discovery' unsupported: ...`
+    ///        （对应 `PlatformAbilityError` / `kPlatformUnsupported`）。
+    /// @return true=已配置（或未请求 PMTUD）；false=平台没有 PMTUD 机制。
+    ///         调用方**必须**在 false 时放弃该链路或显式降级到固定保守 MTU，
+    ///         不要继续按「PMTUD 已启用」记账。
+    /// @note Windows 没有 `IP_MTU_DISCOVER`/`IP_RECVERR`/`MSG_ERRQUEUE`：
+    ///       可行替代只有 `WSAIoctl(SIO_TCP_INFO)`（仅 TCP）或固定 1200B MTU。
+    /// @note 不是 noexcept：失败路径要构造错误文本（涉及分配）。
+    bool ConfigurePathMtu(bool enable, std::string* error = nullptr);
 
-    /// @brief 非阻塞读取 ICMP 错误队列中的 MTU 事件。
-    /// @param reported_mtu 输出内核报告的路径 MTU（UDP 载荷字节）。
-    /// @return 1 读到事件、0 无事件、-1 致命错误（应停止轮询）。
+    /// @brief 非阻塞读取 ICMP 错误队列中的 MTU 事件（仅 Linux）。
+    /// @param reported_mtu [out] 内核报告的路径 MTU（UDP 载荷字节）；失败时不写。
+    /// @return 1 读到事件、0 无事件、-1 致命错误（应停止轮询）、
+    ///         -2 平台不支持（Windows；调用方应停止轮询并记录一次原因）。
     int ReceiveMtuError(std::uint32_t* reported_mtu) noexcept;
 
     /// @brief 关闭 fd；幂等。

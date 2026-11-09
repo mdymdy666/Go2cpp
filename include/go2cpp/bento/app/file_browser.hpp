@@ -134,6 +134,11 @@ enum class FileBrowserStatus : std::uint8_t {
     kPermissionDenied = 7,  ///< EACCES/EPERM。
     kAlreadyExists = 8,     ///< 目标已存在且未允许覆盖。
     kTooManyEntries = 9,    ///< 目录条目超过 max_entries。
+    /// 该平台没有本模块依赖的 POSIX 文件系统语义（Windows：无目录 fd /
+    /// 无 `lstat` / 无纳秒 `st_mtim` / 无 `link()` 原子占位）。对应
+    /// `PlatformAbilityError`（`kPlatformUnsupported`），**不要**降级成
+    /// `kIoError` 重试：重试不会成功。
+    kPlatformUnsupported = 10,
 };
 
 /// 状态转文本（诊断/日志用，英文短名）。

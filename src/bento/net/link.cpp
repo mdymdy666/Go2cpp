@@ -8,10 +8,27 @@
 
 #include "go2cpp/bento/net/link.hpp"
 
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include "go2cpp/platform/net_types.hpp"
+
+#if defined(_WIN32)
+// Windows 没有 <linux/errqueue.h>（ICMP 错误队列）、<sys/eventfd.h>（计数唤醒）
+// 与 <unistd.h>（POSIX 进程/IO 原语）。对应的能力缺失逐个显式处理，**不用空
+// 实现顶替**：
+// - PMTUD：`ConfigurePathMtu` 返回 false 并写 `PlatformAbilityError` 文本
+//   （kPlatformUnsupported），`Link::Open` 因此失败，而不是假装配置成功；
+// - `eventfd`：收包线程模式需要「可被 poll 的唤醒对象」；Windows 的
+//   `CreateEvent` 是 HANDLE、`WSAPoll` 只接受 socket，二者不能互操作。
+//   这里显式退回单线程轮询（`ReceiveOnce` 已有的无线程分支），并告警一次；
+// - `recvmmsg`：`RecvBatch` 退化为逐包 `recvfrom`（数据报边界语义一致，只是
+//   少了单次系统调用的批量），不是伪造的批量能力。
+#include "go2cpp/error/error.hpp"
+#include <process.h>  // _getpid：Windows 的 getpid 等价物。
+#else
 #include <linux/errqueue.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -29,6 +46,93 @@
 
 namespace go2cpp::bento {
 namespace {
+
+// ---------------------------------------------------------------------------
+// 平台原语：只覆盖「Windows 与 POSIX 的系统调用/常量名不同」，不改语义。
+// 每一处 Linux 分支都与改动前逐字等价；Windows 分支的语义差异写在注释里。
+// 说明：`UdpSocket::m_fd` 是 `int`（link.hpp），Windows 的 `SOCKET` 是 64 位；
+// 内核句柄值实际很小，但严格来说存在截断风险——那是既有头文件的类型选择，
+// 本文件只在调用点 `static_cast<SOCKET>`，不假装类型等价。
+// ---------------------------------------------------------------------------
+
+#if defined(_WIN32)
+/// @brief 关闭 socket：Windows 的 SOCKET 只能由 closesocket 释放。
+/// @note `::close` 对 socket 在 Winsock 上未定义；POSIX 的 close 对 fd 通用。
+void CloseSocketFd(int fd) noexcept {
+    if (fd >= 0) {
+        (void)::closesocket(static_cast<SOCKET>(fd));
+    }
+}
+
+/// @brief 确保 Winsock 2.2 已初始化（进程级一次）。
+/// @param error [out] 失败文本；可为 nullptr。
+/// @return true=可用；false=WSAStartup 失败（所有 socket 调用都会失败）。
+bool EnsureWinsockReady(std::string* error) {
+    static std::once_flag once;
+    static int startup_error = 0;
+    std::call_once(once, [] {
+        WSADATA data{};
+        startup_error = ::WSAStartup(MAKEWORD(2, 2), &data);
+    });
+    if (startup_error == 0) {
+        return true;
+    }
+    if (error != nullptr) {
+        *error = "WSAStartup: " + std::to_string(startup_error);
+    }
+    return false;
+}
+
+/// @brief 最近一次 socket 错误：Winsock 的错误码不在 errno 里。
+int SocketLastError() noexcept { return ::WSAGetLastError(); }
+bool IsInterrupted(int error) noexcept { return error == WSAEINTR; }
+bool IsWouldBlock(int error) noexcept { return error == WSAEWOULDBLOCK; }
+bool IsMessageTooLong(int error) noexcept { return error == WSAEMSGSIZE; }
+
+/// @brief socket 错误码转文本（Winsock 用 FormatMessage，POSIX 用 strerror）。
+std::string SocketErrorText(int error) {
+    char buffer[256] = {};
+    const DWORD length = ::FormatMessageA(
+        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+        static_cast<DWORD>(error), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), buffer,
+        static_cast<DWORD>(sizeof(buffer)), nullptr);
+    if (length == 0) {
+        return "WSA error " + std::to_string(error);
+    }
+    std::string text(buffer, length);
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+/// @brief 构造平台能力缺失文本：`ENOTSUP: platform ability '...' unsupported: ...`。
+/// @details 与 udp_batch.cpp 的 `SetPlatformUnsupported` 同一格式，调用方按
+///          `ENOTSUP` 前缀或 `kPlatformUnsupported` 分类，不会误判为临时 IO 错误。
+void SetPlatformUnsupported(std::string* error, const char* ability, const char* detail) {
+    const go2cpp::error::ErrorPtr unsupported =
+        go2cpp::error::PlatformAbilityError(ability, detail);
+    if (error != nullptr) {
+        *error = "ENOTSUP: " + unsupported->Message();
+    }
+}
+
+/// @brief 进程 ID（会话随机种子的熵来源之一）。
+std::uint64_t ProcessId() noexcept { return static_cast<std::uint64_t>(::_getpid()); }
+#else
+void CloseSocketFd(int fd) noexcept {
+    if (fd >= 0) {
+        ::close(fd);
+    }
+}
+bool EnsureWinsockReady(std::string* /*error*/) { return true; }
+int SocketLastError() noexcept { return errno; }
+bool IsInterrupted(int error) noexcept { return error == EINTR; }
+bool IsWouldBlock(int error) noexcept { return error == EAGAIN || error == EWOULDBLOCK; }
+bool IsMessageTooLong(int error) noexcept { return error == EMSGSIZE; }
+std::string SocketErrorText(int error) { return std::strerror(error); }
+std::uint64_t ProcessId() noexcept { return static_cast<std::uint64_t>(::getpid()); }
+#endif
 
 /// 路径 MTU 的安全下限（RFC 791 最小重组缓冲 576B）。
 constexpr std::uint32_t kMinPathMtu = 576;
@@ -293,8 +397,27 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         }
         return false;
     }
+    if (!EnsureWinsockReady(error)) {
+        ::freeaddrinfo(result);
+        return false;
+    }
     std::string last_error;
     for (addrinfo* entry = result; entry != nullptr; entry = entry->ai_next) {
+#if defined(_WIN32)
+        // Winsock 没有 socket(2) 的 SOCK_NONBLOCK/SOCK_CLOEXEC：创建后单独设
+        // 非阻塞（Windows 句柄默认不可继承，close-on-exec 无需处理）。
+        const int fd =
+            static_cast<int>(::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol));
+        if (fd < 0) {
+            last_error = "socket: " + SocketErrorText(SocketLastError());
+            continue;
+        }
+        if (!compat::SetNonBlocking(fd)) {
+            last_error = "SetNonBlocking: " + SocketErrorText(SocketLastError());
+            CloseSocketFd(fd);
+            continue;
+        }
+#else
         const int fd =
             ::socket(entry->ai_family, entry->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC,
                      entry->ai_protocol);
@@ -302,10 +425,11 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
             last_error = std::string("socket: ") + std::strerror(errno);
             continue;
         }
+#endif
         if (entry->ai_family == AF_INET6) {
             // 双栈：绑定 "::" 时同时接受 IPv4-mapped 客户端。
             int v6_only = 0;
-            (void)::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+            (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
         // 跨平台「重启不失败」语义：Linux 用 SO_REUSEADDR（只复用 TIME_WAIT）；
         // Windows 用 SO_EXCLUSIVEADDRUSE + SO_LINGER{1,0}——Windows 的
@@ -314,8 +438,8 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         // 静默继续监听。
         int reuse_error = 0;
         if (!go2cpp::platform::SetReuseAddr(fd, &reuse_error)) {
-            last_error = std::string("SetReuseAddr: ") + std::strerror(reuse_error);
-            ::close(fd);
+            last_error = std::string("SetReuseAddr: ") + SocketErrorText(reuse_error);
+            CloseSocketFd(fd);
             continue;
         }
         if (reuse_port) {
@@ -323,9 +447,9 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
             // 多队列必须所有 socket 都设 REUSEPORT，否则第二个 bind 直接
             // EADDRINUSE。失败时明确报错，由 Link 回退单队列而不是静默半开。
             const int reuse = 1;
-            if (::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) != 0) {
-                last_error = std::string("SO_REUSEPORT: ") + std::strerror(errno);
-                ::close(fd);
+            if (compat::SetSockOpt(fd, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) != 0) {
+                last_error = "SO_REUSEPORT: " + SocketErrorText(SocketLastError());
+                CloseSocketFd(fd);
                 continue;
             }
 #else
@@ -345,20 +469,34 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         // 多 peer 场景下 150 个 80B 小包叠加 skb 开销就可能溢出。统一抬到
         // 1MB（内核按 rmem_max 截断），显著降低回环与弱网突发丢包。
         const int socket_buffer_bytes = 1 << 20;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer_bytes,
-                           sizeof(socket_buffer_bytes));
-        (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer_bytes,
-                           sizeof(socket_buffer_bytes));
-        if (::bind(fd, entry->ai_addr, entry->ai_addrlen) < 0) {
-            last_error = std::string("bind: ") + std::strerror(errno);
-            ::close(fd);
+        (void)compat::SetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer_bytes,
+                                 sizeof(socket_buffer_bytes));
+        (void)compat::SetSockOpt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer_bytes,
+                                 sizeof(socket_buffer_bytes));
+#if defined(_WIN32)
+        const int bind_result =
+            ::bind(static_cast<SOCKET>(fd), entry->ai_addr, static_cast<int>(entry->ai_addrlen));
+#else
+        const int bind_result = ::bind(fd, entry->ai_addr, entry->ai_addrlen);
+#endif
+        if (bind_result < 0) {
+            last_error = "bind: " + SocketErrorText(SocketLastError());
+            CloseSocketFd(fd);
             continue;
         }
         sockaddr_storage local{};
+#if defined(_WIN32)
+        int local_length = static_cast<int>(sizeof(local));
+        const int name_result = ::getsockname(
+            static_cast<SOCKET>(fd), reinterpret_cast<sockaddr*>(&local), &local_length);
+#else
         socklen_t local_length = sizeof(local);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length) < 0) {
-            last_error = std::string("getsockname: ") + std::strerror(errno);
-            ::close(fd);
+        const int name_result =
+            ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length);
+#endif
+        if (name_result < 0) {
+            last_error = "getsockname: " + SocketErrorText(SocketLastError());
+            CloseSocketFd(fd);
             continue;
         }
         m_fd = fd;
@@ -388,17 +526,38 @@ void UdpSocket::Close() noexcept {
     // 独占锁：等在途的 poll/recv/sendto 退出后再关 fd，避免 fd 被复用。
     std::unique_lock<std::shared_mutex> lifecycle(m_lifecycle);
     if (m_fd >= 0) {
-        ::close(m_fd);
+        CloseSocketFd(m_fd);
         m_fd = -1;
     }
     m_fd_cache.store(-1, std::memory_order_release);
     m_local_port = 0;
 }
 
-void UdpSocket::ConfigurePathMtu(bool enable) noexcept {
+bool UdpSocket::ConfigurePathMtu(bool enable, std::string* error) {
+#if defined(_WIN32)
+    // **Windows 没有路径 MTU 发现**。PMTUD 依赖两个 Linux 专有原语：
+    //  1. `IP_MTU_DISCOVER`/`IPV6_MTU_DISCOVER`——给数据报打 DF 位、禁止本机
+    //     分片，超 MTU 时让内核立即失败而不是静默分片；
+    //  2. `MSG_ERRQUEUE` + `IP_RECVERR`/`IPV6_RECVERR`——把 ICMP
+    //     “fragmentation needed”里的下一跳 MTU 交回用户态。
+    // Winsock 两者都没有：唯一的 MTU 反馈 `WSAIoctl(SIO_TCP_INFO)` 只覆盖
+    // TCP（且是当前连接的近似值，不是路径探测），UDP 上只剩「应用层固定
+    // 保守 MTU（1200B）」这一条路。那不是 PMTUD，因此这里返回
+    // `kPlatformUnsupported` 而不是静默假装配置成功。
+    if (!enable) {
+        return true;  // 未请求 PMTUD：不需要平台能力。
+    }
+    (void)m_fd;
+    SetPlatformUnsupported(
+        error, "path_mtu_discovery",
+        "Windows has no IP_MTU_DISCOVER/IP_RECVERR/MSG_ERRQUEUE; "
+        "only WSAIoctl(SIO_TCP_INFO) for TCP or a fixed 1200B UDP MTU");
+    return false;
+#else
+    (void)error;  // POSIX 分支没有失败路径：setsockopt 失败保持原有静默语义。
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
     if (m_fd < 0) {
-        return;
+        return true;  // 未打开：没有可配置的 socket，不属于平台能力缺失。
     }
     // DF：PMTUD 开启时禁止内核分片，让超 MTU 的包立即失败并产生 ICMP。
     const int discover = enable ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
@@ -411,9 +570,18 @@ void UdpSocket::ConfigurePathMtu(bool enable) noexcept {
     const int on = 1;
     (void)::setsockopt(m_fd, IPPROTO_IP, IP_RECVERR, &on, sizeof(on));
     (void)::setsockopt(m_fd, IPPROTO_IPV6, IPV6_RECVERR, &on, sizeof(on));
+    return true;
+#endif
 }
 
 int UdpSocket::ReceiveMtuError(std::uint32_t* reported_mtu) noexcept {
+#if defined(_WIN32)
+    // 见 ConfigurePathMtu：Windows 没有 ICMP 错误队列，永远读不到 MTU 事件。
+    // 返回专门的状态码（-2），调用方据此停止轮询并记录一次「平台不支持」，
+    // 而不是把它混进「本轮无事件（0）」里无限空转。
+    (void)reported_mtu;
+    return -2;
+#else
     std::shared_lock<std::shared_mutex> lifecycle(m_lifecycle);
     if (m_fd < 0 || reported_mtu == nullptr) {
         return -1;
@@ -466,6 +634,7 @@ int UdpSocket::ReceiveMtuError(std::uint32_t* reported_mtu) noexcept {
         }
     }
     return 0;
+#endif  // _WIN32
 }
 
 bool UdpSocket::SendTo(const sockaddr_storage& peer, socklen_t peer_len,
@@ -478,12 +647,14 @@ bool UdpSocket::SendTo(const sockaddr_storage& peer, socklen_t peer_len,
         return false;
     }
     for (;;) {
-        const ssize_t sent = ::sendto(fd, data, bytes, 0,
-                                      reinterpret_cast<const sockaddr*>(&peer), peer_len);
+        // compat::SendTo 只处理「Windows 缓冲区是 const char*、长度是 int」，
+        // 参数顺序/返回值/非阻塞语义与 POSIX sendto 完全一致。
+        const ssize_t sent = compat::SendTo(fd, data, bytes, 0,
+                                            reinterpret_cast<const sockaddr*>(&peer), peer_len);
         if (sent == static_cast<ssize_t>(bytes)) {
             return true;
         }
-        if (sent < 0 && errno == EINTR) {
+        if (sent < 0 && IsInterrupted(SocketLastError())) {
             continue;
         }
         return false;
@@ -510,7 +681,7 @@ int UdpSocket::WaitReadable(int timeout_ms) noexcept {
     descriptor.events = POLLIN;
     for (;;) {
         const int result = ::poll(&descriptor, 1, timeout_ms);
-        if (result < 0 && errno == EINTR) {
+        if (result < 0 && IsInterrupted(SocketLastError())) {
             continue;
         }
         if (result <= 0) {
@@ -533,8 +704,9 @@ int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_sto
     for (;;) {
         sockaddr_storage peer{};
         socklen_t peer_length = sizeof(peer);
-        const ssize_t received = ::recvfrom(fd, buffer, capacity, 0,
-                                            reinterpret_cast<sockaddr*>(&peer), &peer_length);
+        const ssize_t received =
+            compat::RecvFrom(fd, buffer, capacity, 0,
+                             reinterpret_cast<sockaddr*>(&peer), &peer_length);
         if (received >= 0) {
             if (from != nullptr) {
                 *from = peer;
@@ -544,10 +716,11 @@ int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_sto
             }
             return static_cast<int>(received);
         }
-        if (errno == EINTR) {
+        const int receive_error = SocketLastError();
+        if (IsInterrupted(receive_error)) {
             continue;
         }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (IsWouldBlock(receive_error)) {
             return 0;
         }
         return -1;
@@ -580,6 +753,37 @@ int UdpSocket::RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram
         return -1;
     }
     const int n = max < kMaxRecvBatch ? max : kMaxRecvBatch;
+#if defined(_WIN32)
+    // **Windows 没有 recvmmsg**（Winsock 一次 WSARecvFrom 只收一个数据报）。
+    // 逐包 recvfrom 的语义与 recvmmsg 一致：返回实际读到的包数、0 表示当前
+    // 无数据、-1 表示错误，每个数据报仍各占一个槽位。差别只在系统调用次数
+    // （N 次 vs 1 次），不改变调用方的正确性假设；单包失败时已读到的包照常
+    // 返回（部分成功），与 Linux 的 recvmmsg 一致。
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        sockaddr_storage peer{};
+        socklen_t peer_length = sizeof(peer);
+        const ssize_t received =
+            compat::RecvFrom(fd, storage + static_cast<std::size_t>(i) * slot_bytes, slot_bytes,
+                             0, reinterpret_cast<sockaddr*>(&peer), &peer_length);
+        if (received < 0) {
+            const int error = SocketLastError();
+            if (IsInterrupted(error)) {
+                --i;  // 重试同一个槽位：中断不算一个空包。
+                continue;
+            }
+            if (IsWouldBlock(error)) {
+                break;  // 已抽干。
+            }
+            return count > 0 ? count : -1;
+        }
+        out[i].bytes = static_cast<std::size_t>(received);
+        out[i].from = peer;
+        out[i].from_len = peer_length;
+        ++count;
+    }
+    return count;
+#else
     mmsghdr messages[kMaxRecvBatch] = {};
     iovec iovs[kMaxRecvBatch] = {};
     sockaddr_storage peers[kMaxRecvBatch] = {};
@@ -611,6 +815,7 @@ int UdpSocket::RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram
         out[i].from_len = messages[i].msg_hdr.msg_namelen;
     }
     return received;
+#endif  // _WIN32
 }
 
 bool UdpSocket::SamePeer(const sockaddr_storage& a, const sockaddr_storage& b) noexcept {
@@ -741,7 +946,17 @@ bool Link::Open(std::string* error) {
     m_have_retired_peer = false;
     m_retired_until_ms = 0;
     ResetPmtud(now);
-    m_socket.ConfigurePathMtu(m_config.enable_pmtud);
+    if (!m_socket.ConfigurePathMtu(m_config.enable_pmtud, &local_error)) {
+        // Windows + enable_pmtud：这是平台能力缺失（kPlatformUnsupported），
+        // 不是可重试的 IO 错误。按「不许静默降级」的约定让 Open 失败，把原因
+        // 交给调用方决定是否关掉 PMTUD 重来（LinkConfig.enable_pmtud=false 时
+        // 路径 MTU 固定为 1200B 的保守值，是显式选择而非偷偷降级）。
+        m_socket.Close();
+        if (error != nullptr) {
+            *error = local_error;
+        }
+        return false;
+    }
     if (!m_config.pre_shared_key.empty()) {
         if (!SetPreSharedKeyLocked(m_config.pre_shared_key.data(),
                                     m_config.pre_shared_key.size())) {
@@ -780,7 +995,7 @@ bool Link::Connect() {
             m_session_id = m_config.random_seed != 0
                                ? m_config.random_seed
                                : static_cast<std::uint32_t>(
-                                     now ^ (static_cast<std::uint64_t>(::getpid()) << 16));
+                                     now ^ (ProcessId() << 16));
         }
         // conn_id 由客户端提议、监听方在 HELLO_ACK 中确认；后续所有帧按它路由。
         if (m_conn_id == 0) {
@@ -955,6 +1170,22 @@ void Link::StartRxThreads() {
     if (m_rx_threads == 0 || m_rx_queue_count == 0) {
         return;
     }
+#if defined(_WIN32)
+    // **Windows 没有 eventfd**：收包线程要把「环里已有数据」这个提示交给调用
+    // 线程，而 `WSAPoll` 只接受 socket（`CreateEvent` 的 HANDLE 不能参与等待）。
+    // 真要做就得自建 socket pair 当 self-pipe（多一对 fd + 生命周期管理）；
+    // 本实现不糊这层，直接显式退回无线程轮询（`ReceiveOnce` 的 else 分支），
+    // 语义完整、只是少了并发收包。告警一次，避免调用方误以为 `rx_threads`
+    // 配置已经生效。
+    static std::once_flag rx_threads_warned;
+    std::call_once(rx_threads_warned, [] {
+        std::fprintf(stderr,
+                     "[bento][warn] rx_threads requires Linux eventfd; "
+                     "Link falls back to single-thread poll on Windows\n");
+    });
+    m_rx_threads = 0;
+    return;
+#else
     m_rx_event_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (m_rx_event_fd < 0) {
         // 拿不到 eventfd 就退回「调用线程轮询所有队列」，不影响正确性。
@@ -966,6 +1197,7 @@ void Link::StartRxThreads() {
         m_rx_queues[t]->thread = std::thread([this, t]() { RxLoop(t); });
         m_rx_queues[t]->thread_started = true;
     }
+#endif  // _WIN32
 }
 
 void Link::StopRxThreads() noexcept {
@@ -978,13 +1210,16 @@ void Link::StopRxThreads() noexcept {
             queue->thread_started = false;
         }
     }
+#if !defined(_WIN32)
     if (m_rx_event_fd >= 0) {
         ::close(m_rx_event_fd);
         m_rx_event_fd = -1;
     }
+#endif
     m_rx_threads = 0;
 }
 
+#if !defined(_WIN32)
 void Link::RxLoop(std::size_t thread_index) {
     std::vector<pollfd> fds;
     std::vector<std::size_t> queue_of;
@@ -1038,6 +1273,7 @@ void Link::RxLoop(std::size_t thread_index) {
         }
     }
 }
+#endif  // _WIN32
 
 bool Link::RxRingPush(RxQueue& queue, const std::uint8_t* data, std::size_t bytes,
                       const sockaddr_storage& from, socklen_t from_len) noexcept {
@@ -1179,6 +1415,7 @@ int Link::ReceiveOnce(int wait_ms, bool* rx_drained) {
         *rx_drained = false;
     }
 
+#if !defined(_WIN32)
     // step2: 先 drain 再 poll：收包线程 push 之后才写 eventfd，顺序反过来会丢唤醒。
     // ---- 线程模式：收包线程已经把数据报放进无锁环，这里只做协议处理 ----
     if (m_rx_threads > 0 && m_rx_event_fd >= 0) {
@@ -1209,6 +1446,7 @@ int Link::ReceiveOnce(int wait_ms, bool* rx_drained) {
         }
         return processed;
     }
+#endif  // _WIN32
 
     // step4: 无线程模式：一次 poll 后把就绪队列抽干，避免每 16 包重新 poll 一次。
     // ---- 无线程：poll 全部队列，就绪队列 recvmmsg 批量收包 ----
@@ -2095,7 +2333,7 @@ bool Link::SendRawPacket(const std::uint8_t* data, std::size_t bytes) {
     }
     if (!m_socket.SendTo(m_peer, m_peer_len, data, bytes)) {
         ++m_stats.send_errors;
-        if (m_config.enable_pmtud && errno == EMSGSIZE) {
+        if (m_config.enable_pmtud && IsMessageTooLong(SocketLastError())) {
             // DF 生效时内核会直接拒绝超路径 MTU 的包；按 UDP 载荷回退一档。
             const std::uint32_t overhead = m_peer.ss_family == AF_INET6 ? 48U : 28U;
             NotifyPathMtuErrorLocked(bytes > overhead

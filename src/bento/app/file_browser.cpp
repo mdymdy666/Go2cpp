@@ -29,6 +29,182 @@
 
 #include "go2cpp/bento/app/file_browser.hpp"
 
+#if defined(_WIN32)
+// ===========================================================================
+// Windows：POSIX 文件系统语义不可用——所有操作显式返回 kPlatformUnsupported
+// ===========================================================================
+//
+// 本模块的沙箱依赖下列 POSIX 语义，Windows **没有**等价物（不是"少写几行"）：
+//
+// | 依赖 | 用途 | Windows 的差距 |
+// |---|---|---|
+// | `lstat` | 逐段确认「不跟随符号链接」 | `GetFileAttributesW` +
+// |         |                          | `FILE_ATTRIBUTE_REPARSE_POINT` 只能判
+// |         |                          | "是重解析点"，分不清符号链接/junction/
+// |         |                          | 挂载点，也拿不到 `st_size`/`st_mtim` |
+// | `open(O_DIRECTORY)` + `fdopendir` | 遍历期间每个条目相对同一目录句柄取
+// |   + `fstatat(dirfd)` | 属性（防遍历中被替换） | Windows 没有目录 fd；
+// |         |                          | `FindFirstFileExW` 每次都要重开目录，
+// |         |                          | TOCTOU 窗口无法消除 |
+// | `st_mtim`（纳秒） | `mtime_ms` 精确到毫秒 | `GetFileInformationByHandleEx`
+// |         |                          | 只有 100ns，且 `file_time_type` 在
+// |         |                          | MinGW 转 Unix epoch 有损 |
+// | `link()` 硬链接占位 | `overwrite=false` 的无 TOCTOU 原子发布 |
+// |         |                          | `CreateHardLinkW` 可用但仅 NTFS，
+// |         |                          | 失败码不是 `EEXIST` |
+// | `renameat2(RENAME_NOREPLACE)` | 同上（Linux 优先路径） | Windows 无 |
+//
+// 这些差异会让「沙箱不逃逸 + 不跟随符号链接 + 原子不覆盖」三条安全属性同时
+// 失效，所以**不做近似实现**：统一返回 `kPlatformUnsupported`，并用
+// `PlatformAbilityError`（`kPlatformUnsupported`）在 stderr 告警一次。
+//
+// 若将来要支持 Windows，正确做法是另写一套基于
+// `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS)` +
+// `GetFinalPathNameByHandleW` + `GetFileInformationByHandleEx` 的实现，并对
+// 「重解析点」按白名单判定，而不是在 POSIX 代码上打补丁。
+
+#include "go2cpp/error/error.hpp"
+
+#include <cstdio>
+#include <mutex>
+#include <utility>
+
+namespace go2cpp::bento::app {
+namespace {
+
+/// @brief 一次性告警：把平台能力缺失写进 stderr（不静默）。
+void WarnPlatformUnsupportedOnce() noexcept {
+    static std::once_flag warned;
+    std::call_once(warned, [] {
+        const error::ErrorPtr unsupported = error::PlatformAbilityError(
+            "posix_file_semantics",
+            "file_browser requires lstat/fdopendir/fstatat/st_mtim/link; Windows has no "
+            "directory fd, no nanosecond mtime and no TOCTOU-free hard-link publish");
+        std::fprintf(stderr, "[bento][warn] %s\n", unsupported->Message().c_str());
+    });
+}
+
+}  // namespace
+
+const char* FileEntryTypeToString(FileEntryType type) noexcept {
+    switch (type) {
+        case FileEntryType::kFile:
+            return "file";
+        case FileEntryType::kDirectory:
+            return "directory";
+        case FileEntryType::kSymlink:
+            return "symlink";
+        case FileEntryType::kOther:
+            return "other";
+    }
+    return "unknown";
+}
+
+const char* FileBrowserStatusToString(FileBrowserStatus status) noexcept {
+    switch (status) {
+        case FileBrowserStatus::kOk:
+            return "ok";
+        case FileBrowserStatus::kInvalidArgument:
+            return "invalid_argument";
+        case FileBrowserStatus::kPathRejected:
+            return "path_rejected";
+        case FileBrowserStatus::kNotFound:
+            return "not_found";
+        case FileBrowserStatus::kNotRegular:
+            return "not_regular";
+        case FileBrowserStatus::kTooLarge:
+            return "too_large";
+        case FileBrowserStatus::kIoError:
+            return "io_error";
+        case FileBrowserStatus::kPermissionDenied:
+            return "permission_denied";
+        case FileBrowserStatus::kAlreadyExists:
+            return "already_exists";
+        case FileBrowserStatus::kTooManyEntries:
+            return "too_many_entries";
+        case FileBrowserStatus::kPlatformUnsupported:
+            return "platform_unsupported";
+    }
+    return "unknown";
+}
+
+FileBrowser::FileBrowser(std::string root, FileBrowserOptions options)
+    : m_options(std::move(options)) {
+    // 不假装根目录可用：valid()==false 已经明确告诉调用方这个对象不能工作，
+    // 后续每个操作仍然返回 kPlatformUnsupported（而不是 kPathRejected，
+    // 避免把「平台缺能力」误诊成「根目录坏了」）。
+    (void)root;
+    m_valid = false;
+    WarnPlatformUnsupportedOnce();
+}
+
+FileBrowserStatus FileBrowser::Resolve(std::string_view rel, bool allow_root,
+                                       std::string* resolved) const {
+    (void)rel;
+    (void)allow_root;
+    if (resolved != nullptr) {
+        resolved->clear();
+    }
+    WarnPlatformUnsupportedOnce();
+    return FileBrowserStatus::kPlatformUnsupported;
+}
+
+FileBrowserStatus FileBrowser::List(std::string_view rel,
+                                    std::vector<FileEntry>* entries) const {
+    (void)rel;
+    if (entries != nullptr) {
+        entries->clear();
+    }
+    WarnPlatformUnsupportedOnce();
+    return FileBrowserStatus::kPlatformUnsupported;
+}
+
+FileBrowserStatus FileBrowser::Get(std::string_view rel,
+                                   std::string_view local_path) const {
+    (void)rel;
+    (void)local_path;
+    WarnPlatformUnsupportedOnce();
+    return FileBrowserStatus::kPlatformUnsupported;
+}
+
+FileBrowserStatus FileBrowser::Put(std::string_view rel,
+                                   std::string_view local_path) const {
+    (void)rel;
+    (void)local_path;
+    WarnPlatformUnsupportedOnce();
+    return FileBrowserStatus::kPlatformUnsupported;
+}
+
+FileBrowserStatus FileBrowser::Stat(std::string_view rel, FileEntry* entry) const {
+    (void)rel;
+    if (entry != nullptr) {
+        *entry = FileEntry{};
+    }
+    WarnPlatformUnsupportedOnce();
+    return FileBrowserStatus::kPlatformUnsupported;
+}
+
+FileBrowserStatus List(const std::string& root, std::string_view rel,
+                       std::vector<FileEntry>* entries, const FileBrowserOptions& options) {
+    const FileBrowser browser(root, options);
+    return browser.List(rel, entries);
+}
+
+FileBrowserStatus Get(const std::string& root, std::string_view rel,
+                      const std::string& local_path, const FileBrowserOptions& options) {
+    const FileBrowser browser(root, options);
+    return browser.Get(rel, local_path);
+}
+
+FileBrowserStatus Put(const std::string& root, std::string_view rel,
+                      const std::string& local_path, const FileBrowserOptions& options) {
+    const FileBrowser browser(root, options);
+    return browser.Put(rel, local_path);
+}
+
+}  // namespace go2cpp::bento::app
+
+#else
 #include "go2cpp/platform/net_types.hpp"
 
 #include <dirent.h>
@@ -410,6 +586,9 @@ const char* FileBrowserStatusToString(FileBrowserStatus status) noexcept {
             return "already_exists";
         case FileBrowserStatus::kTooManyEntries:
             return "too_many_entries";
+        case FileBrowserStatus::kPlatformUnsupported:
+            // 仅 Windows 产生；Linux 上保留 case 让枚举 switch 完整（-Wswitch）。
+            return "platform_unsupported";
     }
     return "unknown";
 }
@@ -810,3 +989,4 @@ FileBrowserStatus Put(const std::string& root, std::string_view rel,
 }
 
 }  // namespace go2cpp::bento::app
+#endif  // _WIN32
