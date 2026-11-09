@@ -32,6 +32,7 @@
 
 | 主题 | 入口 | 适合谁 |
 | --- | --- | --- |
+| `important_docs/WORKING-NOTES.md` | **AI agent 工作笔记**（计划本/草稿本/卡点）——会话恢复时先读 |
 | 入门 | [getting_started.md](getting_started.md) → [compatibility.md](compatibility.md) → [design.md](design.md) | 第一次接触本项目 |
 | 核心设计 | [modules/scheduler.md](modules/scheduler.md)、[modules/fiber.md](modules/fiber.md)、[boundary_audit.md](boundary_audit.md)、[fiber-migration.md](fiber-migration.md) | 改运行时、评审架构 |
 | 使用指南 | [configuration.md](configuration.md)、[logging.md](logging.md)、[fiber_guide.md](fiber_guide.md)、[network.md](network.md) | 业务接入 |
