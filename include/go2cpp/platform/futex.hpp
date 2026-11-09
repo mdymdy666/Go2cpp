@@ -78,11 +78,14 @@
  *
  * ## 定时器精度
  *
- * `WaitOnAddress` 的毫秒超时受系统定时器分辨率影响（默认 15.6ms）。首次
- * 解析成功时调用一次 `timeBeginPeriod(1)`（winmm，同为动态解析；失败忽略），
- * 把**进程**定时器分辨率提到 1ms——与 `docs/plans/cross-platform-plan.md`
- * 的要求一致。这是进程级设置，本头**不**调用 `timeEndPeriod`：与 Go runtime /
- * JVM 的做法一致，避免库生命周期内反复升降造成抖动。
+ * `WaitOnAddress` 的毫秒超时受系统定时器分辨率影响（默认 ~15.6ms）。本头
+ * **不**调用 `timeBeginPeriod`：那是**进程级**设置，会把本进程所有线程（以及
+ * 同一台机器上其它进程）的定时器精度一起抬高，功耗副作用无法回收；而配对
+ * `timeEndPeriod` 又会与其它库的引用计数互相干扰（谁先结束谁把精度降回去，
+ * 结果取决于加载顺序）。需要亚毫秒睡眠的路径统一走 `platform::SleepNanos`：
+ * `steady_clock.cpp` 用 `CreateWaitableTimerEx(HIGH_RESOLUTION)`，不改变任何
+ * 全局状态。因此这里的超时只保证**不早醒**，晚醒最多一个系统时钟周期；
+ * 调用方按 deadline 语义处理，**不要**按 1ms 精度断言。
  *
  * ## 用法
  *
@@ -134,7 +137,6 @@ namespace detail {
 /// `__stdcall`，去掉会在调用时破坏栈；64 位下调用约定统一也不能省，保持签名一致）。
 using WaitOnAddressFn = BOOL(WINAPI*)(volatile VOID*, PVOID, SIZE_T, DWORD);
 using WakeByAddressFn = VOID(WINAPI*)(PVOID);
-using TimeBeginPeriodFn = UINT(WINAPI*)(UINT);
 
 /// @brief 从模块取函数指针。
 /// @details `GetProcAddress` 返回 `FARPROC`（`long long (*)()`），直接
@@ -159,7 +161,6 @@ struct WinFutexApi {
   WaitOnAddressFn wait_on_address{nullptr};
   WakeByAddressFn wake_by_address_single{nullptr};
   WakeByAddressFn wake_by_address_all{nullptr};
-  bool timer_resolution_raised{false};
 };
 
 /**
@@ -174,12 +175,11 @@ struct WinFutexApi {
  * ## 步骤
  * step1. 取 `KernelBase.dll`（Win8+ 的实际实现所在）；没有则退回 `kernel32.dll`。
  * step2. 解析三个入口；任意一个缺失都整体视为不可用（避免「能等不能醒」）。
- * step3. 解析 `winmm!timeBeginPeriod` 并把进程定时器分辨率提到 1ms；失败忽略。
  *
  * ## 并发/失败语义
  * - 线程安全：C++11 magic static 保证只初始化一次，其它线程阻塞到初始化完成；
- * - 不长持有任何资源：`LoadLibraryW(winmm)` 的引用计数**故意不释放**
- *   （进程级设置，与 Go runtime 一致），不构成临时对象泄漏；
+ * - 不长持有任何资源：只取模块句柄与函数指针，不额外加载 DLL，也不做任何
+ *   进程级设置（`timeBeginPeriod` 已移除，见文件头「定时器精度」）；
  * - noexcept：内部不抛异常；lambda 只有 POD 赋值与 Win32 调用。
  */
 inline WinFutexApi& WinFutexApiRef() noexcept {
@@ -206,16 +206,7 @@ inline WinFutexApi& WinFutexApiRef() noexcept {
         result.wake_by_address_all == nullptr) {
       return WinFutexApi{};
     }
-    // step3: 提升定时器分辨率（见文件头「定时器精度」）。动态解析 winmm
-    //        避免链接依赖；失败只是精度退化到 15.6ms，不影响正确性。
-    if (HMODULE winmm = ::LoadLibraryW(L"winmm.dll"); winmm != nullptr) {
-      const auto time_begin_period =
-          LoadProcedure<TimeBeginPeriodFn>(winmm, "timeBeginPeriod");
-      if (time_begin_period != nullptr) {
-        (void)time_begin_period(1);
-        result.timer_resolution_raised = true;
-      }
-    }
+    // 注意：这里**不**提升进程定时器分辨率（见文件头「定时器精度」）。
     return result;
   }();
   return api;

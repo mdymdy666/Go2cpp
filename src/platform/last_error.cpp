@@ -5,8 +5,13 @@
 #include "go2cpp/platform/last_error.hpp"
 
 #if defined(_WIN32)
-#include <windows.h>
+// winsock2.h 必须先于 windows.h：否则 windows.h 会先拉入旧 winsock.h，
+// 之后 winsock2.h 触发重定义/警告（MinGW 实测 "Please include winsock2.h
+// before windows.h"）。
 #include <winsock2.h>  // WSAGetLastError
+#include <windows.h>
+
+#include <cerrno>  // EPIPE/ECONNRESET/...：IsConnReset 的 errno 形态判据
 #else
 #include <cerrno>
 #include <cstring>
@@ -51,6 +56,12 @@ std::string LastErrorMessage(int code) {
     }
     ::LocalFree(buf);
   }
+  // FormatMessageW 返回的文本自带尾部换行（例如「拒绝访问。\r\n」），不裁剪
+  // 会让每条错误日志后面多出一个空行。libuv 的 src/win/error.c 同样在这里
+  // 去掉尾部 CR/LF；这里对 UTF-8 结果裁剪（CR/LF 是 ASCII，不受转码影响）。
+  while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) {
+    out.pop_back();
+  }
   if (out.empty()) {
     out = "error " + std::to_string(code);
   }
@@ -73,6 +84,34 @@ bool IsInterrupted(int code) noexcept {
   return code == WSAEINTR;
 #else
   return code == EINTR;
+#endif
+}
+
+bool IsConnReset(int code) noexcept {
+#if defined(_WIN32)
+  // 归一 WSA 码：Windows 的连接关闭/重置有四个来源——
+  // WSAECONNRESET（RST）、WSAECONNABORTED（本端中止）、WSAENOTCONN（未连接）、
+  // WSAESHUTDOWN（对端已 shutdown，写它等于 POSIX 的 EPIPE）。
+  switch (code) {
+    case WSAECONNRESET:
+    case WSAECONNABORTED:
+    case WSAENOTCONN:
+    case WSAESHUTDOWN:
+      return true;
+    default:
+      break;
+  }
+  // 调用方也可能传已经映射过的 errno（network 层 WsaToErrno 的输出），
+  // 因此再按 Linux 的同一组 errno 判断，保证两平台判据一致。
+  return code == EPIPE || code == ECONNRESET || code == ENOTCONN ||
+         code == ECONNABORTED;
+#else
+  // EPIPE：写已关闭连接（本端收到对端 FIN 后继续写）；
+  // ECONNRESET：对端 RST；
+  // ENOTCONN / ECONNABORTED：连接已不可用（未连接 / 本端被中止）。
+  // EAGAIN/EWOULDBLOCK/EINTR 不在此列：它们是可重试的临时错误。
+  return code == EPIPE || code == ECONNRESET || code == ENOTCONN ||
+         code == ECONNABORTED;
 #endif
 }
 

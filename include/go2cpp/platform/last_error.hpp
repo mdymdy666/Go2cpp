@@ -37,4 +37,19 @@ bool IsWouldBlock(int code) noexcept;
 /// @brief 是否是「被打断」（Linux `EINTR`；Windows `WSAEINTR`）。
 bool IsInterrupted(int code) noexcept;
 
+/// @brief 判断错误是否表示「对端已关闭/重置连接」。
+/// @param code [in] 平台错误码（Linux `errno` / Windows `WSA` 码）；Windows 也
+///        接受已经 `WsaToErrno` 映射过的 errno 值（两种形态都覆盖，调用方不必
+///        先判断平台）。
+/// @return
+/// - `true`：对端关闭/重置——Linux 为 `EPIPE`/`ECONNRESET`/`ENOTCONN`/
+///   `ECONNABORTED`，Windows 另含 `WSAECONNRESET`/`WSAECONNABORTED`/
+///   `WSAENOTCONN`/`WSAESHUTDOWN`。调用方**应该**清理连接，**不要**重试；
+/// - `false`：其它错误（含 `EAGAIN`/`EWOULDBLOCK`/`EINTR` 这些可重试的临时
+///   错误）——调用方按各自语义处理，**不要**把它当成连接已断。
+/// @note Windows 没有 SIGPIPE：向已关闭连接写返回 `WSAECONNRESET`
+///       （映射后可能是 `ECONNRESET` 或 `EPIPE`），所以 Windows 分支同时
+///       接受 WSA 码与 errno 两种输入。
+bool IsConnReset(int code) noexcept;
+
 }  // namespace go2cpp::platform

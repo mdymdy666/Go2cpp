@@ -1,0 +1,53 @@
+# go2cpp::platform 基础件单元测试（独立最小工程）
+#
+# 为什么独立：本任务的改动边界只覆盖 src/platform、include/go2cpp/platform、
+# tests/platform，不允许修改根 CMakeLists / cmake/Go2CppTests.cmake；而
+# tests/platform/test_platform.cpp 在当前主工程里**没有任何注册点**（全仓
+# grep 无引用），主构建的 ctest 里没有 platform 用例。沿用 tests/error 的
+# 先例：自带最小工程，直接编译平台实现单元并注册 ctest。
+#
+# 用法：
+#   tests/platform/run.sh
+# 或：
+#   cmake -S tests/platform -B .build-plat-tests -DCMAKE_BUILD_TYPE=Release
+#   cmake --build .build-plat-tests -j
+#   ctest --test-dir .build-plat-tests --output-on-failure
+
+cmake_minimum_required(VERSION 3.16)
+
+project(go2cpp_platform_tests LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Threads REQUIRED)
+
+set(GO2CPP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+
+add_executable(go2cpp_platform_test
+    test_platform.cpp
+    ${GO2CPP_ROOT}/src/platform/last_error.cpp
+    ${GO2CPP_ROOT}/src/platform/steady_clock.cpp
+    ${GO2CPP_ROOT}/src/platform/wake_event.cpp)
+
+target_include_directories(go2cpp_platform_test PRIVATE ${GO2CPP_ROOT}/include)
+
+# 零警告是验收条件：与主库同级，并升级为 -Werror。
+target_compile_options(go2cpp_platform_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+target_link_libraries(go2cpp_platform_test PRIVATE Threads::Threads)
+
+# Windows：WSAGetLastError 在 ws2_32；MinGW 默认不隐式链接。
+if (WIN32)
+    target_link_libraries(go2cpp_platform_test PRIVATE ws2_32)
+endif()
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(go2cpp_platform_test PRIVATE -O2)
+endif()
+
+enable_testing()
+
+add_test(NAME go2cpp_platform_test COMMAND go2cpp_platform_test)
+set_tests_properties(go2cpp_platform_test PROPERTIES TIMEOUT 300)

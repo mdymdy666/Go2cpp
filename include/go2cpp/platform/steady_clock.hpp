@@ -21,9 +21,12 @@ namespace go2cpp::platform {
 /// @brief 单调时钟的纳秒计数（零点任意，只用于做差）。
 std::int64_t SteadyNanos() noexcept;
 
-/// @brief 睡眠指定纳秒（可被信号打断，返回后调用方应检查剩余）。
+/// @brief 睡眠指定纳秒；内部处理 EINTR/早醒，**返回时保证已睡满**。
 /// @param ns [in] 纳秒；<=0 立即返回。
-/// @note Windows 上用高精度可等待定时器（Win10 1803+），否则退化 `Sleep`。
+/// @note Linux 用 `nanosleep` + `EINTR` 续睡（剩余时间回写）。
+/// @note Windows 用高精度可等待定时器（Win10 1803+）+「循环重算剩余时间」；
+///       定时器不可用时退化 `Sleep`，并在该局部作用域用 RAII 临时把进程定时器
+///       分辨率提到 1ms 并配对恢复（不留全局副作用）。
 void SleepNanos(std::int64_t ns) noexcept;
 
 }  // namespace go2cpp::platform

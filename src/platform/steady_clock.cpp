@@ -124,6 +124,94 @@ class ScopedSleepTimer {
  private:
   HANDLE m_handle;  ///< 本对象独占；nullptr = 创建失败。
 };
+
+/// winmm「提升/恢复定时器分辨率」入口的函数指针类型（签名相同，语义相反）。
+using TimePeriodFn = UINT(WINAPI*)(UINT);
+
+/// @brief winmm 的定时器分辨率入口表（惰性解析，进程内只解析一次）。
+struct WinmmTimerPeriodApi {
+  TimePeriodFn begin{nullptr};  ///< 提升入口（winmm）；nullptr = 不可用。
+  TimePeriodFn end{nullptr};    ///< 恢复入口（winmm）；nullptr = 不可用。
+};
+
+/// @brief 解析 winmm 的「提升/恢复定时器分辨率」入口；失败返回空表。
+///
+/// ## 定位
+/// 只被 `ScopedHighResTimer` 使用，调用点是 `SleepNanos` 的「高精度可等待
+/// 定时器不可用 → 退化 `Sleep`」路径。动态解析（而不是链接 winmm）保持本模块
+/// 零额外链接依赖；两个入口**必须同时存在**——只有 begin 没有 end 会造成
+/// 无法恢复的进程级副作用。
+///
+/// ## 并发/失败语义
+/// - 线程安全：C++11 magic static，只初始化一次，其它线程阻塞到初始化完成；
+/// - `LoadLibraryW` 的引用计数**故意不释放**：模块句柄在进程生命周期内有效，
+///   与「不新增链接依赖」的取舍一致，不构成临时对象泄漏；
+/// - noexcept：只有 Win32 调用与 POD 赋值。
+WinmmTimerPeriodApi ResolveWinmmTimerPeriodApi() noexcept {
+  static const WinmmTimerPeriodApi api = []() noexcept -> WinmmTimerPeriodApi {
+    WinmmTimerPeriodApi result;
+    const HMODULE winmm = ::LoadLibraryW(L"winmm.dll");
+    if (winmm == nullptr) {
+      return result;
+    }
+    const FARPROC begin_proc = ::GetProcAddress(winmm, "timeBeginPeriod");
+    const FARPROC end_proc = ::GetProcAddress(winmm, "timeEndPeriod");
+    // 函数指针与 FARPROC 位宽一致；用 memcpy 中转避免 -Wcast-function-type。
+    static_assert(sizeof(result.begin) == sizeof(FARPROC),
+                  "TimePeriodFn 与 FARPROC 位宽必须一致");
+    std::memcpy(&result.begin, &begin_proc, sizeof(result.begin));
+    std::memcpy(&result.end, &end_proc, sizeof(result.end));
+    if (result.begin == nullptr || result.end == nullptr) {
+      // 只有一半导出可用时整体放弃：绝不能只升不降。
+      return WinmmTimerPeriodApi{};
+    }
+    return result;
+  }();
+  return api;
+}
+
+/// @brief 进程定时器分辨率的 RAII 守卫：构造时提升到 1ms，析构时恢复
+///        原分辨率；winmm 不可用时两边都是 no-op。
+///
+/// ## 定位
+/// 只允许在「确实需要高精度、但已经无法用 `CreateWaitableTimerEx`
+/// (HIGH_RESOLUTION)」的**局部作用域**持有。当前唯一调用点是 `SleepNanos`
+/// 退化到 `Sleep` 的那条路径。绝不能进程启动时无条件持有：
+/// 提升定时器分辨率是进程级设置，会把本进程所有线程（乃至同机其它进程）的
+/// 等待精度一起抬高，功耗上升；不配对则副作用持续到进程退出——这正是本模块
+/// 修掉的历史缺陷（`futex.hpp` 曾无条件提频且没有恢复）。
+///
+/// ## 并发/失败语义
+/// - 线程安全：winmm 对 begin/end 做引用计数，多个实例可并存；
+/// - 失败：winmm/导出缺失时构造与析构都是 no-op，`Sleep` 精度退回 ~15.6ms，
+///   不影响正确性；
+/// - noexcept：不抛异常；析构不检查返回值（已尽力，无法补救）。
+class ScopedHighResTimer {
+ public:
+  ScopedHighResTimer() noexcept : m_active(Apply(/*raise=*/true)) {}
+  ~ScopedHighResTimer() {
+    if (m_active) {
+      (void)Apply(/*raise=*/false);
+    }
+  }
+  ScopedHighResTimer(const ScopedHighResTimer&) = delete;
+  ScopedHighResTimer& operator=(const ScopedHighResTimer&) = delete;
+
+ private:
+  /// @brief 调用 begin/end；true = 本次调用成功。
+  /// @note `TIMERR_NOERROR == 0`，这里直接比 0，避免依赖 <mmsystem.h>。
+  static bool Apply(bool raise) noexcept {
+    const WinmmTimerPeriodApi api = ResolveWinmmTimerPeriodApi();
+    if (api.begin == nullptr || api.end == nullptr) {
+      return false;
+    }
+    const UINT period = 1;  // 1ms：与 Sleep 的毫秒参数同粒度，副作用最小
+    const UINT rc = raise ? api.begin(period) : api.end(period);
+    return rc == 0;
+  }
+
+  bool m_active;  ///< true = 构造时提升成功，析构必须配对恢复。
+};
 #endif
 
 }  // namespace
@@ -154,26 +242,61 @@ void SleepNanos(std::int64_t ns) noexcept {
     return;
   }
 #if defined(_WIN32)
-  // step1: 本次调用独占一个定时器句柄。绝不能复用进程级单例：并发线程共享
-  // 同一句柄时，后一次 SetWaitableTimer 会重置前一次的到期时间，先到的等待
-  // 者只能等别人下一次到期（实测 8 线程各睡 1ms 会退化成串行排队）；句柄由
-  // ScopedSleepTimer 在本函数返回时关闭，不走进程级静态生命周期。
+  // step1: 先算绝对截止点。之后所有等待都以它为准：Windows 的等待原语可能
+  //        早醒（定时器提前 signal / 句柄异常），只看一次
+  //        WaitForSingleObject 的返回值会让 SleepNanos 提前返回；Linux 侧靠
+  //        nanosleep 的 EINTR 续睡，这里用「循环 + 剩余时间重算」达成同一
+  //        保证：只有 now >= deadline 才是成功出口。
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::nanoseconds(ns);
+  // step2: 本次调用独占一个定时器句柄。绝不能复用进程级单例：并发线程共享
+  //        同一句柄时，后一次 SetWaitableTimer 会重置前一次的到期时间，先到
+  //        的等待者只能等别人下一次到期（实测 8 线程各睡 1ms 会退化成串行
+  //        排队）；句柄由 ScopedSleepTimer 在本函数返回时关闭。
   ScopedSleepTimer timer;
   const HANDLE handle = timer.get();
   if (handle != nullptr) {
-    LARGE_INTEGER due{};
-    // 负值 = 相对时间，单位 100ns
-    due.QuadPart = -(ns / 100);
-    // step2: SetWaitableTimer 失败时绝不能继续 WaitForSingleObject(INFINITE)：
-    // 句柄从未被置位，定时器永远不会 signal，等待会永久挂住调用线程。
-    // 失败直接退化到 Sleep（精度差但保证返回）。
-    if (::SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE)) {
-      ::WaitForSingleObject(handle, INFINITE);
-      return;
+    for (;;) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        return;  // 真正到点：成功出口
+      }
+      // step3: 按**剩余时间**重设定时器；单位 100ns，至少 1 个单位。传 0 会
+      //        变成「绝对时刻 1601-01-01」而立即到期，退化成忙等。
+      const auto remain_ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now)
+              .count();
+      const std::int64_t due_100ns = remain_ns < 100 ? 1 : remain_ns / 100;
+      LARGE_INTEGER due{};
+      due.QuadPart = -due_100ns;  // 负值 = 相对时间
+      if (!::SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE)) {
+        break;  // 句柄从未置位，绝不能进入等待（INFINITE 会永久挂住）
+      }
+      // step4: 已成功置位，INFINITE 不会挂死。WAIT_OBJECT_0 之后**不直接
+      //        返回**：可能是早醒，回到循环按剩余时间重设（每次都比上次更
+      //        接近 deadline，必然收敛，不会忙等）。
+      if (::WaitForSingleObject(handle, INFINITE) != WAIT_OBJECT_0) {
+        break;  // WAIT_FAILED / WAIT_ABANDONED：句柄异常，走兜底
+      }
     }
   }
-  // step3: 定时器创建失败或设置失败时退化 Sleep（精度 15.6ms，但绝不挂死）。
-  ::Sleep(static_cast<DWORD>((ns + 999999) / 1000000));
+  // step5: 定时器创建/设置/等待失败 → 用**剩余时间**退化 Sleep，并用 RAII
+  //        临时把进程定时器分辨率提到 1ms（离开作用域立刻恢复原分辨率）。
+  //        默认粒度 ~15.6ms，不临时提升就睡不准；绝不在启动时无条件提升
+  //        （全局功耗副作用，且不配对会持续到进程退出）。
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return;
+    }
+    // 向上取整：Sleep 保证至少睡满毫秒数，向下取整会提前返回。
+    const auto remain_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now)
+            .count();
+    const std::int64_t sleep_ms = (remain_ns + 999999) / 1000000;
+    ScopedHighResTimer high_resolution;
+    ::Sleep(static_cast<DWORD>(sleep_ms > 0 ? sleep_ms : 1));
+  }
 #else
   struct timespec req{};
   req.tv_sec = static_cast<time_t>(ns / 1000000000LL);
