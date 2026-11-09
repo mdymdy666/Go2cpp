@@ -36,7 +36,7 @@
 | `tools` | 27 | 198 | TODO |
 | `tests/concurrency` | 29 | 187 | TODO |
 | `tests/os` | 13 | 185 | TODO |
-| `src/concurrency` | 8 | 135 | TODO |
+| `src/concurrency` | 8 | 135 | DONE |
 | `user` | 24 | 122 | TODO |
 | `src/bento` | 15 | 119 | TODO |
 | `mcp` | 23 | 78 | TODO |
@@ -385,14 +385,14 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/concurrency/fiber.cpp` | 46 | 内存映射×24、平台分支×10 | TODO |
-| `src/concurrency/sync.cpp` | 29 | futex/syscall×13、平台分支×13 | TODO |
-| `src/concurrency/parking_condition.cpp` | 26 | 平台分支×11、futex/syscall×9 | TODO |
-| `src/concurrency/channel.cpp` | 16 | futex/syscall×7、平台分支×6 | TODO |
-| `src/concurrency/scheduler.cpp` | 12 | epoll/io_uring×5、平台分支×3 | TODO |
-| `src/concurrency/context_backend.cpp` | 4 | 平台分支×4 | TODO |
-| `src/concurrency/context_backend_win32.cpp` | 1 | 平台分支×1 | TODO |
-| `src/concurrency/timer.cpp` | 1 | epoll/io_uring×1 | TODO |
+| `src/concurrency/fiber.cpp` | 46 | 内存映射×24、平台分支×10 | DONE |
+| `src/concurrency/sync.cpp` | 29 | futex/syscall×13、平台分支×13 | DONE |
+| `src/concurrency/parking_condition.cpp` | 26 | 平台分支×11、futex/syscall×9 | DONE |
+| `src/concurrency/channel.cpp` | 16 | futex/syscall×7、平台分支×6 | DONE |
+| `src/concurrency/scheduler.cpp` | 12 | epoll/io_uring×5、平台分支×3 | DONE |
+| `src/concurrency/context_backend.cpp` | 4 | 平台分支×4 | DONE |
+| `src/concurrency/context_backend_win32.cpp` | 1 | 平台分支×1 | DONE |
+| `src/concurrency/timer.cpp` | 1 | epoll/io_uring×1 | DONE |
 
 ### `user`（24 文件 / 122 点）
 
