@@ -1594,6 +1594,7 @@ Windows 侧用 `OVERLAPPED.Offset`/`ReadFile` 定位）；**CPython 3.8.2** `os.
 | 优先级 | 点 | 现状 | 动作 | 验收 |
 |---|---|---|---|---|
 | **P0** | `src/bento/**` 全部 13 个文件的无条件 POSIX 头（§0.4） | Windows 构建 **fatal error**（`<linux/errqueue.h>`/`<sys/eventfd.h>`/`<unistd.h>`） | 逐个包进 `#if !defined(_WIN32)`；`cmake/Go2CppBento.cmake` 加 `if (WIN32)` 分支或整模块排除 | Windows 上 `cmake --build` 能过（哪怕只是空实现） |
+| **更正（2026-11-09，`P0-5` 实测）** | **不是「头不存在」**——MinGW **本身有** `<unistd.h>`/`<fcntl.h>`；真实根因是**头里没有的符号**：`SHUT_*`、`fcntl()`、`lstat`、`SOCK_*`、`setsockopt` 的参数类型、`sendmmsg`。**机械替换 include 只能消掉一部分**，必须补**符号级适配层** | 已落地 `include/go2cpp/bento/net/platform_compat.hpp`（**207 行**，真实等价映射，注明待上移 `net_types.hpp`）；交叉失败 **12 → 3** | 剩 3 个是 Linux 专有能力（`link.cpp`/`capability.cpp`/`file_browser.cpp`），等 `platform/` 能力下沉 |
 | **P0** | `udp_batch.cpp:201`（★重点 1） | `SO_REUSEPORT` 无 `_WIN32` 分支；靠 `:164` 整函数禁用回避 | 按 `link.cpp:322` 补 `_WIN32` 分支：`reuse_port` 强制 `false` + 显式错误 | Windows 上 `Open(reuse_port=true)` 返回明确错误或 `queues==1`；**不得**出现「多绑但只有一个收包」 |
 | **P0** | `fetch.cpp:1562-1567` | 非 Linux 上 `CommitNoReplace` **空实现**，恒 `false` 且 `status` 未设 | 补 `MoveFileExW(...,0)` + `kTargetExists`/`kIoError` | 非 Linux 上 `overwrite=false` 到新目标**成功**，到已存在目标报 `kTargetExists` |
 | **P1** | `tcp_proxy.cpp:346` | `errno != EINPROGRESS` 判 connect | `WSAGetLastError` + `WSAEWOULDBLOCK`（**02 §5.1 #2**） | Windows 上代理 100 个目标（含不可达）全部得到正确结果 |
