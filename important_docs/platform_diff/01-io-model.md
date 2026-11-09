@@ -16,7 +16,7 @@
 | **CPython 3.8** | **`select`**（`FD_SETSIZE` 抬到 512） | **全树 0 处 `WSAPoll`**；`Modules/selectmodule.c:29-37` |
 
 **结论**：`WSAPoll` 在工业实践里被普遍认为**不可靠**（Win7 上有「连接失败不报 `POLLOUT`」「被删 socket 不通知」等 bug），
-本项目选它是**错误决策**，应改为 **`WSAEventSelect`（短期，保 reactor）→ IOCP（长期）**。
+本项目选它是**错误决策**。**2026-11-09 用户拍板：直上 IOCP**（不走 `WSAEventSelect` 过渡），详见 §6。
 
 ---
 
@@ -116,40 +116,174 @@
 
 ---
 
-## 6. 本项目的改造路径
+## 6. 改造路径：**直上 IOCP**（2026-11-09 用户决策）
 
-### 6.1 现状（`io_backend_wsa_poll.cpp`）
+> **决策**：不做 `WSAEventSelect` 的短期过渡，直接换 IOCP。
+> **理由**：`WSAEventSelect` 是 `O(n)` 遍历（大规模连接不可接受），且最终仍要换 IOCP——
+> 两次迁移的成本高于一次做对。IOCP 从 NT 3.5 就有，Win7 可用。
+> **代价**：这是**架构级变更**（`IOManager` 的 `add_or_modify(interest) + wait()` 是就绪形状，
+> IOCP 无法实现），必须一次拆对。
+
+### 6.1 现状问题（改造前的基线）
 
 | 问题 | 位置 | 后果 |
 |---|---|---|
-| 只轮询**前 N 个** fd | `:88-129` `batch = min(capacity, entries.size())` | 超出容量的连接**永不唤醒**（静默饿死） |
+| 只轮询**前 N 个** fd | `io_backend_wsa_poll.cpp:88-129` `batch = min(capacity, entries.size())` | 超出容量的连接**永不唤醒**（静默饿死） |
 | 唤醒靠 10 ms 轮询 | 同上 | CPU 空转 + 最高 10 ms 延迟 |
-| 用 `WSAPoll` | 全文件 | Win7 的已知 bug |
+| 用 `WSAPoll` | 全文件 | Win7 已知 bug（连接失败不报 `POLLOUT`） |
 
-### 6.2 短期改造（保 reactor，照 curl）
+### 6.2 接口拆分（照 Asio 的分层）
 
-```
-每个 reactor：
-  WSAEVENT ev = WSACreateEvent();          // 1 个 event 聚合所有 socket
-  for each socket: WSAEventSelect(fd, ev, mask);
-  WSAWaitForMultipleEvents(1, &ev, FALSE, timeout_ms, FALSE);
-  for each socket: WSAEnumNetworkEvents(fd, ev, &events);  // 逐 socket 收割
-                   map FD_READ|FD_ACCEPT|FD_CLOSE -> POLLIN
-                       FD_WRITE|FD_CONNECT|FD_CLOSE -> POLLOUT
-                       FD_OOB -> POLLPRI
-  WSAResetEvent(ev);
+**现状（就绪形状，IOCP 无法实现）**：
+```cpp
+backend->add_or_modify(fd, interest);   // 登记兴趣
+int n = backend->wait(timeout);         // 返回「哪些 fd 就绪」
 ```
 
-**要点**：
-- 每次 `wait()` 都**重建**注册集合（socket 增删）；
-- `FD_WRITE` 假就绪用 `send(fd, NULL, 0, 0)` 复位；
-- connect 成败**一律** `getsockopt(SO_ERROR)`（不信事件掩码）；
-- 唤醒用同一个 event：`WSASetEvent(ev)`（**不需要 socketpair**）。
+**目标（照 Asio）**：
+```cpp
+// 1) 调度器：只管完成包，不碰 IO
+class IOManager {
+ public:
+  void run();                 // 循环 GetQueuedCompletionStatus 并 dispatch
+  bool poll_one();            // 取一个已完成 op（语义降级，见 §6.6）
+  void post(std::function<void()>);   // 跨线程投递
+  void stop();                // 停止（限流，见 §6.5）
+  void work_started();        // 防 run 提前退出
+  void work_finished();
+};
 
-### 6.3 长期改造（换 IOCP，照 Asio）
+// 2) 各族 Service：由 IOManager 在编译期绑定（不是虚函数）
+class SocketService {
+ public:
+  void AsyncRead(SocketHandle, MutableBuffer, Handler);
+  void AsyncWrite(SocketHandle, ConstBuffer, Handler);
+  void Cancel(SocketHandle);            // 语义见 §6.7
+};
+class HandleService { /* 管道/console：RegisterWaitForSingleObject 线程池 */ };
+class TimerService  { /* 独立线程 + CreateWaitableTimer + PQS */ };
+```
 
-拆成 `IOManager`（run/poll/post/stop/work 计数）+ 各族 `Service`（submit/cancel），
-每个 op 自带 `OVERLAPPED` + 缓冲区，生命周期到回调。
+**关键点**：
+- `IOManager` 自己**不含任何 `#ifdef`**，只做 run/poll/post/stop/work 计数；
+- 平台差异由 **`Service` 的编译期 typedef** 决定（Asio 的做法：`io_context.hpp:53-58`）；
+- 上层 `AsyncRead`/`AsyncWrite` 完全不感知平台（Asio 的 `impl/read.hpp` 里 `BOOST_ASIO_HAS_IOCP` 零命中）。
+
+### 6.3 `OVERLAPPED` 与缓冲区的生命周期（**最容易错的地方**）
+
+```cpp
+struct Op : OVERLAPPED {          // OVERLAPPED 必须是第一个成员（或用 container_of）
+  WSABUF bufs[2];
+  Handler handler;
+  std::size_t bytes = 0;
+  DWORD error = 0;
+};
+```
+
+**四条铁律**：
+1. **缓冲区必须活到 completion**——不能在 `WSARecv` 返回后释放；
+2. **禁止栈上缓冲区**（`OVERLAPPED` 是内核对象，指向它的内存必须稳定）；
+3. **禁止在 submit 返回后立即复用缓冲区**（内核可能还在写）；
+4. **释放点唯一**：在 `do_complete` 回调里（Asio：`op::ptr::allocate` + placement new，
+   `do_complete` 里 `p.reset()`，`win_iocp_socket_service.hpp:359-362`）。
+
+**实现建议**：
+- 用 `std::unique_ptr<Op>` + 自定义 deleter（deleter 里 `delete`）；
+- 缓冲区用**对象池**（按大小分档），池只在 completion 归还；
+- 用 ASAN（`/fsanitize=address` 不可用于 MSVC，改用 `/RTC1` + Application Verifier）验证无 UAF。
+
+### 6.4 `ready_` 握手（Asio 的 `win_iocp_io_context.ipp:353-367`）
+
+**问题**：发起函数（`async_read`）返回前，如果 `run()` 线程立刻取到同一个 `OVERLAPPED` 的完成包，
+就会出现「回调先于发起函数返回」——调用方还没拿到 `Operation` 句柄就被回调，逻辑错乱。
+
+**Asio 的做法**：
+- `do_one()` 先检查 `ready_`（CAS 标志）；
+- 未就绪则 `Sleep(0)` / 重试，**不 dispatch**；
+- 发起函数在**所有准备完成后**才设 `ready_`。
+
+**本项目必须复刻**，否则上层会出现「回调里用未初始化的句柄」。
+
+### 6.5 `stop()` 的限流（PQS 耗 non-paged pool）
+
+`PostQueuedCompletionStatus` **每次消耗 non-paged pool**（Asio 注释：`win_iocp_io_context.hpp:266-269`）。
+唤醒 N 个 `run()` 线程不能简单投 N 个包：
+
+| 步骤 | 做法 |
+|---|---|
+| 1 | CAS `stop_event_posted_`（只让第一个线程投包） |
+| 2 | 投一个空包 |
+| 3 | **收到空包的线程级联转发**给下一个（Asio `:514`） |
+
+否则高并发 `stop()` 会耗尽内核 non-paged pool（系统级故障）。
+
+### 6.6 `poll_one()` 的语义降级（**必须文档化**）
+
+| 平台 | `poll()` 语义 |
+|---|---|
+| epoll | `epoll_wait(timeout=0)` → 返回**就绪 fd 列表** |
+| IOCP | `do_one(0)` → **只能「取一个已完成 op」**；**探测不到「未提交但数据已到」** |
+
+**影响**：任何依赖「`poll()` 能发现未提交数据」的代码在 IOCP 上都会行为不同。
+**对策**：上层**不要**用 `poll()` 做「探测」；只用它做「非阻塞取一个完成」。
+
+### 6.7 取消语义（**不等价，必须写进 API 文档**）
+
+| 平台 | `Cancel()` 做了什么 | 数据会丢吗 |
+|---|---|---|
+| epoll | 从兴趣集移除 + 标记 `operation_aborted` | **不丢**（数据仍在 socket 缓冲区，下次还能读） |
+| IOCP | `CancelIoEx(handle, NULL)` | **会丢**（已完成的 op 可能已把数据取走） |
+
+**Asio 只统一了「回调收到 `operation_aborted`」**，没统一数据语义（官方文档 `implementation.qbk:312`
+也承认 Windows Runtime 下 `cancel()` 不支持）。
+
+**本项目必须在 API 文档写明**：`Cancel()` 之后**不能假设「数据还在、可重试」**。
+
+### 6.8 非 socket 句柄（管道 / console / 文件）
+
+IOCP **只收 overlapped 句柄**。普通 `HANDLE` 的处理：
+
+| 对象 | 做法 |
+|---|---|
+| 文件（`FILE_FLAG_OVERLAPPED` 打开） | 直接 `ReadFile/WriteFile` + `OVERLAPPED` → IOCP |
+| 管道的**命名管道**（`PIPE_ACCESS_...OVERLAPPED`） | 同上 |
+| console / 普通 `HANDLE` | **不能**用 IOCP → `RegisterWaitForSingleObject` 线程池 + `PostQueuedCompletionStatus` 回主循环（Asio `win_object_handle_service.ipp:381`） |
+
+### 6.9 定时器
+
+IOCP **没有「超时完成」**这个概念。Asio 的做法（`win_iocp_io_context.ipp:63-80`）：
+
+- **一个独立线程** + `CreateWaitableTimer` + `WaitForSingleObject`；
+- 超时到了 → `PostQueuedCompletionStatus(wake_for_dispatch)` 唤醒主循环；
+- 高精度（Win10 1607+）用 `CreateWaitableTimerEx(HIGH_RESOLUTION)`；
+  **Win7** 用普通 timer + `timeBeginPeriod(1)`（全局副作用，见 `05-time.md`）。
+
+**代价**：每个 `IOManager` 多一个线程（Asio 官方承认 `implementation.qbk:261-297`「额外线程 timer 1 个」）。
+
+### 6.10 迁移步骤（5 阶段，每阶段可独立验收）
+
+| 阶段 | 内容 | 验收 | 预估 |
+|---|---|---|---|
+| **1** | 抽出 `IOManager` 接口（run/poll/post/stop/work），**Linux 用 epoll 实现** | Linux 全量回归绿 | 小 |
+| **2** | Windows `win_iocp_io_context`（主循环 + 唤醒 + `stop()` 限流 + `ready_` 握手） | 单连接 echo 跑通 | 中 |
+| **3** | `SocketService`（`WSARecv/WSASend` + `OVERLAPPED` 池 + 取消） | UDP 批量 + TCP echo + 取消语义测试 | 大 |
+| **4** | `HandleService`（文件/管道）+ `TimerService` | 文件异步读写 + 定时器精度测试 | 中 |
+| **5** | 全量回归 + 与 epoll 版**对照测试**（同用例、同断言） | 对照表全绿 | 中 |
+
+> **每一步都必须带「Linux 对照测试」**：同一用例在 epoll 后端与 IOCP 后端跑出相同结果
+> （对齐 `correctness-standards.md` §六的验收标准）。
+
+### 6.11 风险清单
+
+| 风险 | 后果 | 缓解 |
+|---|---|---|
+| `OVERLAPPED` 生命周期错误 | **UAF / 内核写已释放内存**（最难查） | `unique_ptr` + 对象池 + Application Verifier |
+| 缓冲区泄漏/重复释放 | 内存增长或崩溃 | 引用计数 + 池化 + 压测（≥100 万次操作） |
+| `stop()` 耗尽 non-paged pool | **系统级故障** | CAS 限流 + 级联转发（§6.5） |
+| 取消后数据丢失 | 上层逻辑错（以为可重试） | **API 文档写明**（§6.7） |
+| `poll()` 语义不同 | 上层探测逻辑失效 | 禁用 `poll()` 探测（§6.6） |
+| 忘记 `ready_` 握手 | 回调先于发起返回 | 单元测试专测这个顺序 |
+| 单 `IOManager` 多线程 | 完成包分发竞争 | 照 Asio：每个 `run()` 线程一个 `GetQueuedCompletionStatus` |
 
 ---
 
@@ -198,4 +332,5 @@
 | §6 改造路径 | ✅ 短期（curl 方案）+ 长期（IOCP） |
 | §7 Win7 | ✅ |
 | §8 索引 | ✅ |
+| §6 改造路径 | ✅ **直上 IOCP** 的完整方案（接口拆分/生命周期/`ready_` 握手/限流/取消/定时器/5 阶段迁移/风险清单） |
 | **待补** | AFD 的完整实现细节（libuv 的 `uv__fast_poll_submit_poll_req` 未逐行读） |
