@@ -1,6 +1,6 @@
 # Q03 · `getloadavg`
 
-> **状态**：待决策 ｜ **关联**：`platform_diff/09-diagnostics.md` §10、`13-equivalence-matrix.md` #48、`platform_diff_code/by-module/tooling.md:772`
+> **状态**：已决策（见 `WindowsCantDo/`）｜ **关联**：`platform_diff/09-diagnostics.md` §10、`13-equivalence-matrix.md` #48/#48a、`platform_diff_code/by-module/tooling.md:772`
 > **一句话**：Linux 的 load average 是「可运行 + 不可中断睡眠」任务数的 1/5/15 分钟指数衰减平均；Windows **没有「可运行队列长度」的公开指标**，libuv 直接返回 0，CPython 干脆不提供这个函数。
 
 ## 1. Linux 语义（精确定义）
@@ -58,6 +58,6 @@
 
 理由：(a) §3 三家证据一致——libuv 放弃、CPython 不提供、SDL2 只用核数，说明在 Windows 上重建 loadavg 的**成本/收益不成立**；(b) 本项目用到 loadavg 的地方是「自适应参数」而不是对外指标，CPU 利用率是**决策等价**输入；(c) ② 只需 `GetSystemTimes`（Windows 2000+），而 ① 会把 `pdh.dll` 拖进最小依赖集，违反 L0–L4 分层「`ldd` 零无关库」的要求；(d) 接口必须**能表达「给不出」**：`std::optional<std::array<double,3>> loadavg()`，Windows 返回 `nullopt`，**绝不返回 0**——与 `uv_loadavg` 的做法明确切割。
 
-**落地要求**：`os/monitor` 的负载曲线在 `nullopt` 时显示「不支持（Windows）」而不是 0；`13-equivalence-matrix.md` #48 的「近似等价」改为「已决策：CPU 利用率替代 + 能力位」。
+**落地要求**：`os/monitor` 的负载曲线在 `nullopt` 时显示「不支持（Windows）」而不是 0；`13-equivalence-matrix.md` #48 已按 R5 拆成 **#48（`/proc/stat`+`getrusage`，近似等价）/ #48a（`getloadavg`，**不可能等价**）**——「CPU 使用率替代」是**替代方案**，不是近似。
 
 **用户最终决策（2026-11-10）**：**返回错误**（`kPlatformUnsupported` + log，**不做空接口**）——Windows 返回 `kPlatformUnsupported`，**绝不返回 0**（libuv 的 0 是反模式）。详见 [`WindowsCantDo/04-getloadavg.md`](../platform_diff/WindowsCantDo/04-getloadavg.md)。（上文的 `std::optional`/`nullopt` 是决策前的候选形态，以本行的 `kPlatformUnsupported` + 出参不变为准）

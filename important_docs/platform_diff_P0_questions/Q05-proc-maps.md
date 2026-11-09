@@ -1,6 +1,6 @@
 # Q05 · `/proc/self/maps` 匿名映射用途 + build-id
 
-> **状态**：待决策 ｜ **关联**：`platform_diff/09-diagnostics.md` §2、`13-equivalence-matrix.md` #49、`platform_diff_code/by-module/concurrency.md:1564`、`tooling.md:850`
+> **状态**：已决策（见 `WindowsCantDo/`）｜ **关联**：`platform_diff/09-diagnostics.md` §2、`13-equivalence-matrix.md` #49、`platform_diff_code/by-module/concurrency.md:1564`、`tooling.md:850`
 > **一句话**：`/proc/self/maps` 每行自带「谁映射的」（pathname + inode）；Windows 的 `VirtualQuery` 只给 `MEM_PRIVATE`/`MEM_IMAGE`/`MEM_MAPPED`——**匿名区一律不知用途**，且 PE **没有 build-id**。
 
 ## 1. Linux 语义（精确定义）
@@ -59,10 +59,13 @@
 
 **选 ①+②，③ 只在「没带 PDB」的发布形态下降级。**
 
-理由：这一步**查证后发现有解，判定要改**——模块基址与文件映射的名字可以用 `EnumProcessModulesEx`（Vista+）/`GetMappedFileNameW`（XP+）拿到，真正无解的只有 `MEM_PRIVATE` 的**用途**。所以 `13-equivalence-matrix.md` #49 的「近似等价（须论证）」应改成「**部分可解 + 匿名区降级**」，并写清降级边界。
+理由：这一步**查证后发现有解，判定要改**——模块基址与文件映射的名字可以用 `EnumProcessModulesEx`（Vista+）/`GetMappedFileNameW`（XP+）拿到，真正无解的只有 `MEM_PRIVATE` 的**用途**。所以 `13-equivalence-matrix.md` #49 **保持「近似等价（须论证）」**，只把降级边界写进括注：「模块/文件映射可解，匿名区用途不可解」——判定不升档（**三档之外没有第四档**）。
 
 - ① 立刻可落地：`VirtualQueryEx` 过滤条件改 `State != MEM_FREE`（顺带关掉 `concurrency.md:1564` 的 P1）；
 - ② build-id 用 **PDB GUID+Age** 作替代键：`diagnostic_agent` 的 `build_id` 字段在 Windows 上填 GUID（而不是留空/编一个），发布流程加一条「必须带 PDB」；
 - ③ 仅当发布物没 PDB 时，`build_id` 返回 `nullopt` 并显式标注，**不允许填 0 或空串冒充**。
 
-**用户最终决策（2026-11-10）**：**部分可解，按本文推荐落地**——模块基址/文件映射名按 ① 实现，build-id 用 PDB GUID+Age 按 ②；唯一真正无解的 **`MEM_PRIVATE` 用途**显式报 `kPlatformUnsupported` + log，不静默。无解子项不单列文件，见 [`WindowsCantDo/README.md`](../platform_diff/WindowsCantDo/README.md) §1 的不入清单。
+**用户最终决策（2026-11-10）**：**近似等价（须论证）：模块基址与文件映射名可解，`MEM_PRIVATE` 匿名区用途 + PE build-id 不可解**。
+- **可解部分**（按 ①）：`EnumProcessModulesEx`（Vista+）+ `GetMappedFileNameW`（XP+）覆盖模块与文件映射；`VirtualQueryEx` 过滤条件改 `State != MEM_FREE`（顺带关掉 `concurrency.md` §1.8.10 的 P1）；
+- **不可解部分**：`MEM_PRIVATE` 的**用途**（堆/fiber 栈/JIT 无法区分）显式报 `kPlatformUnsupported` + log；ELF build-id 在 PE 上不存在，替代键为 **PDB GUID + Age**（按 ②），无 PDB 时返回 `nullopt` 并显式标注。
+无解子项作为**能力缺口**记入 [`WindowsCantDo/09-proc-maps.md`](../platform_diff/WindowsCantDo/09-proc-maps.md)。

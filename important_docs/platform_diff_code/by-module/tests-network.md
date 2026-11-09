@@ -48,6 +48,8 @@
 | **测试不迁移（SKIP）** | 测试**测的是 Linux 专属能力**（`LD_PRELOAD` hook 拦截、`/proc/self/fd`、`memfd_create`+`sendfile`、`SIGPIPE`、`fork+waitpid`、`AF_UNIX` 抽象命名空间） | `test_hook_sleep.cpp` **整个文件**（34 点）；`test_hook*.cpp` 全族；`test_http2_stress.cpp` 的 `/proc` |
 | **不需迁移** | **纯逻辑测试**（无平台 API），或该行是条件编译指令/注释 | 本模块 **0 点**——每个被扫描到的点都真实引用平台 API；纯逻辑部分（如 HPACK 编解码）未被扫描器计入 204 |
 
+> **已决策（见 `Q01`）**：hook 族整族 SKIP 是**定案**——`LD_PRELOAD` 是 `ld.so` 的符号插入，PE 的 IAT 绑定没有这一层；替代是业务显式走 `go2cpp::network`。
+
 > **红线**：凡「测 Linux 专属能力」的，一律进 `SKIP` 并给四要素，**不得写「不需迁移」掩盖**（`README.md` §7）。
 > **本模块的 SKIP 全部集中在 hook 族与 `/proc`/`fork` 类**，判定依据是 `network.md` §1.2 **H1**：`hook.cpp` 整文件 `#ifndef __linux__ #error`，
 > Windows 侧只有 `hook_win32_stub.cpp`（2 点的空实现）——**hook 测试在 Windows 上不是「结果不同」，而是「前提不存在」**。
@@ -108,6 +110,8 @@
 
 **判定**：`测试不迁移（SKIP）`（34/34）。
 **SKIP 条件**：**`#if !defined(_WIN32)` 包裹整个文件**（不是运行期探测——因为文件一开头 `#include <unistd.h>`、`:115` 直接调 `::nanosleep`，
+
+> **已决策（见 `Q01`）**：`test_hook_sleep` 的替代断言是「`io::SleepFor(100ms)` 期间心跳计数仍增长」，测同一契约（不阻塞调度器），不是同一机制。
 在 Windows 上连编译都过不去）；Windows 侧 `main()` 打印 `[SKIP] 无 LD_PRELOAD：sleep 拦截测试不适用` 并 `return 0`。
 （若坚持要「运行期探测」：`GetModuleHandleW(L"go2cpp_hook.dll") == nullptr` 即打印 SKIP——但**编译期门更诚实**，避免出现「二进制里带着一个永假的测试」。）
 **替代测试建议**（Windows 上测「同一件事」= **sleep 让出 M，而不是阻塞 worker**）：
@@ -199,6 +203,8 @@ Windows 打印 `[SKIP] sockaddr_un 短路径/抽象命名空间语义仅 Linux`�
 
 ## 4. hook 全族（56 点）：**本模块 SKIP 的主体**
 
+
+> **已决策（见 `Q01`）**：这 6 个文件的共同根因按定案处理——**不实现 Windows hook 层**，整族 `#if !defined(_WIN32)`；不要逐个文件造 IAT hook 兼容层。
 > **共同前提**：这 6 个文件测的都是 `LD_PRELOAD` 拦截后的行为。Windows **没有** `LD_PRELOAD`、**没有** `dlsym(RTLD_NEXT)`、
 > Windows 的 DLL 符号不能靠「同名导出」覆盖（见 `network.md` §1.2 H1、§1.3 H2）。因此**凡以 hook 生效为前提的断言，一律 SKIP**；
 > 只有「不依赖拦截、只依赖 socket/pipe 语义」的点才判近似。
@@ -342,6 +348,8 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 - `/proc/self/fd` 枚举 → `GetProcessHandleCount`（只有计数）或 `NtQuerySystemInformation`（要提权）；
 - `SIGPIPE` 在 Windows **不存在**（Winsock 用 `WSAECONNRESET`/`WSAENOTCONN`，`send` 不会杀进程）——所以 `:806` 是 Linux 专用兜底。
 
+> **已决策（见 `Q04`）**：泄漏检测改「句柄计数差值 ≤ 8」；`NtQuerySystemInformation` 只进排障工具，不进测试默认路径（未文档化，不能当契约）。
+
 **判定**：`近似等价`（5 点：`:14/16` 头、`:435/459` 的 `sendfile` 慢读/EOF 断言可改用 `TransmitFile`、`:723` 场景入口）；
 `测试不迁移（SKIP）`（6 点：`/proc/self/fd` 泄漏检测 2 点、`SIGPIPE` 2 点、`memfd_create`+`sendfile` 的对端关闭/EPIPE 语义 2 点）。
 **SKIP 条件**：`:258-300`（fd 泄漏检测）与 `:800-810`（SIGPIPE）`#if defined(__linux__)`；sendfile 用例 `#if !defined(_WIN32)`。
@@ -384,6 +392,8 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 行号：`28`、`68`（`/proc/self/status` 的 `VmRSS`）、`83`（`/proc/loadavg` 的 1 分钟负载）
 **测试什么**：pipeline 吞吐、串行延迟 p50/p90/p99、大 body 流控、连接复用（HPACK 动态表）、HPACK 压力、CONTINUATION 压力（`:196-630`）；
 **每次压测前后读 `/proc` 记录 RSS 与负载**，用于判断「内存放大」与「机器是否空闲」。
+
+> **已决策（见 `Q03`）**：`test_http2_stress` 的 `ReadLoad1` 在 Windows 上删掉（`getloadavg` 不可能等价），负载门禁改用 `GetSystemTimes` 的 CPU 利用率。
 **开源库对照**：**libuv 1.53.0** `src/win/util.c:486 uv_resident_set_memory`（`GetProcessMemoryInfo`）——RSS 可替代；**loadavg 无等价**（见 `tests-concurrency.md` §12.5）。
 **判定**：`测试不迁移（SKIP）`（3/3）。
 **SKIP 条件**：`#if defined(__linux__)` 包住 `ReadVmRss()`/`ReadLoad1()`；Windows 用 `GetProcessMemoryInfo` 取 RSS，负载改用 `GetSystemTimes` 自算 CPU 占用并**重新标定门禁阈值**。
@@ -510,6 +520,8 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 | 10 | `test_http2_stress.cpp` | 3 | `/proc/self/status` 的 VmRSS、`/proc/loadavg` | 无 `/proc`；无 loadavg 派生量 | `#if defined(__linux__)` 包住 `ReadVmRss/ReadLoad1` | `GetProcessMemoryInfo`；`GetSystemTimes` 自算 CPU 占用（阈值重标定） | §7.3 |
 | 11 | `test_io_audit.cpp` | 2 | 裸 `SYS_close`/`SYS_write` | 无 `syscall(2)` | 两处 `#if defined(__linux__)` | `closesocket`/`send`（**最易恢复的一组**） | §8 |
 | 12 | `test_network.cpp` | 2 | `sockaddr_un` 短路径/填充语义 | Windows `afunix.h` 只支持文件系统路径，无抽象命名空间，`offsetof` 布局不保证 | `:88-115` `#if defined(__linux__)` | 命名管道路径的长度/填充/前缀校验（负数断言保留 3 条） | §3.1 |
+
+> **已决策（见 `Q04`）**：`test_net_batch` 的 `/proc/self/fd` 泄漏检测在 Windows 上改 `GetProcessHandleCount` 差值；要「哪个 fd 泄漏」的断言直接删（明细不可能）。
 
 > **合计 SKIP**：34+10+14+11+5+2+2+6+2+3+2+2 = **93** ✓
 > **注意**：`test_hook*.cpp` 全族（§4，56 点）的共同根因是**同一个架构级差异**（无 `LD_PRELOAD`），不是 6 个独立问题；代码阶段应**一次性**决定 hook 层的 Windows 策略。

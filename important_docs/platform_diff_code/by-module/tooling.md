@@ -784,6 +784,10 @@ int SetAffinity(int cpu) {
 | `channel_vs_queue_benchmark.cpp` | 1 | `:151` `/proc/cpuinfo` | `GetLogicalProcessorInformationEx` + `__cpuid` |
 | `sync_mutex_contention_benchmark.cpp` | 1 | `:48` `/proc/loadavg` | `GetSystemTimes` |
 
+> **已决策（见 `Q03`）**：上表三个 `/proc/loadavg` 门禁统一走 CPU 利用率；`/proc/stat` 的 `procs_running` **不可能等价**（无 run queue 长度公开指标），门禁阈值必须重标定。
+
+> **已决策（见 `Q03`）**：`/proc/loadavg` 无等价——`getloadavg()` 在 Windows 返回 `nullopt` + `supports_loadavg()==false`；门禁改用 `GetSystemTimes` 算出的 **CPU 利用率**（替代方案，不是近似）。
+
 > 迁移后这 5 个基准**可以原样在 Windows 上跑**——它们测的是 `std::mutex`/项目锁/无锁队列，
 > 与平台无关；只有「数据可信度门禁」需要换实现。
 
@@ -857,6 +861,8 @@ int SetAffinity(int cpu) {
   代替），且 Windows 的栈有 `TEB.StackBase/StackLimit` 与 `_resetstkoflw` 语义，
   「把栈搬到另一个进程再恢复」**不可能等价**。同一件事改为「**进程内** Fiber 快照/恢复」
   压测（`src/concurrency/fiber.cpp` 已有 Export/Import 能力，见 `os.md`/`concurrency.md`）。
+
+> **已决策（见 `Q05`）**：`/proc/self/maps` 的模块/文件映射用 `VirtualQuery` + `GetMappedFileNameW` 可解；`MEM_PRIVATE` 用途不可解。工具侧只做「进程内快照/恢复」压测，**跨进程迁 Fiber 不实现**。
 
 #### 6. `tools/migration/src/safepoints.cpp`（5 点）
 
@@ -1213,6 +1219,9 @@ CPython **3.8.2** `Modules/mmapmodule.c:501/509`（以及 `:1440/1447` 的文件
     `GetFileType`/`GetFinalPathNameByHandleW`（需 `ntdll`，非公开 API）。
   - `TCP_INFO` 等价：`WSAIoctl(SIO_TCP_INFO, &tcp_info_v0, ...)`（Windows 10 1709+，
     结构名 `TCP_INFO_v0`，字段与 Linux `tcp_info` 不同）。
+
+> **已决策（见 `Q04`）**：`/proc/self/fd` 的明细工具不迁移（跨进程枚举无公开 API）；Windows 侧只做「本进程句柄计数 + `GetFinalPathNameByHandleW` 取名」，跨进程请求显式报不支持。
+
   测同一件事：**MCP 能否列出/关闭「本进程自己的」socket**；Windows 上要重新设计
   「白名单」（句柄表 + PID 归属），**不可能等价**。
 - **结论**：`工具不迁移（N/A）`。Windows 版 `socket_*` 工具应**不注册**（返回
@@ -1250,6 +1259,8 @@ CPython **3.8.2** `Modules/mmapmodule.c:501/509`（以及 `:1440/1447` 的文件
 
 - **为什么 Linux 专用**：工具入口的说明字符串直接描述 `/proc/self/fd` 白名单（`:310`）。
 - **Windows 替代测法**：同 §7.1-1；`工具不迁移（N/A）`。
+
+> **已决策（见 `Q04`）**：`socket_registry` 的 `/proc/self/fd` 扫描在 Windows 只保留 `GetProcessHandleCount` 计数（口径 = 全部句柄）；`socket:[inode]` 身份校验改用「注册表 + 创建序号」。
 
 ### 7.2 B 类（8 文件 / 35 点）——可迁移
 

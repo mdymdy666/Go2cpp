@@ -1,6 +1,6 @@
 # Q01 · `LD_PRELOAD` 透明 IO 拦截
 
-> **状态**：待决策 ｜ **关联**：`platform_diff/10-build-and-linking.md` §2、`13-equivalence-matrix.md` #55、`platform_diff_code/by-module/network.md` §1.3
+> **状态**：已决策（见 `WindowsCantDo/`）｜ **关联**：`platform_diff/10-build-and-linking.md` §2、`13-equivalence-matrix.md` #55、`platform_diff_code/by-module/network.md` §1.3
 > **一句话**：Linux 上「业务一行不改，阻塞 `read/write/recv/send/poll/nanosleep` 自动变 fiber park」靠的是**动态链接器的符号插入**；PE 没有这一层，**查过的 9 个工业库没有一个做透明拦截**——它们全部要求业务显式调用自己的异步 API。
 
 ## 1. Linux 语义（精确定义）

@@ -747,9 +747,12 @@ Windows 对应是 `ReadFile(h, buf, n, &got, &overlapped)`，其中
 
 ### 5.4 文件锁：advisory 语义（跨模块决策）
 
-storage 自身**没有**跨进程文件锁调用点（§0 已实测：`kv/seglog/sstable/wal` 无 `flock`/`fcntl` 锁），
-但上层业务若用 `flock` 做互斥，Windows 上没有 advisory 语义可用（`LockFileEx` 是强制锁，
-被锁字节别人读直接 `ERROR_LOCK_VIOLATION`）。本条按 P0 问题的决策统一：
+**判定：不可能等价（须论证）**——`fcntl(F_SETLK)` 是 **advisory**（不加锁的进程照样读写），
+`LockFileEx` 是 **mandatory**（别人读被锁区间直接 `ERROR_LOCK_VIOLATION`）。这是**语义相反**，
+不是精度差异，三档里只能落「不可能等价」。storage 自身**没有**跨进程锁调用点
+（§0 已实测：`kv/seglog/sstable/wal` 无 `flock`/`fcntl` 锁）；该判定约束的是上层业务与
+`os/file` 的锁封装（见 `03-file-system.md` §6、[`Q08`](../../platform_diff_P0_questions/Q08-file-lock-advisory.md)）。
+本条按 P0 问题的决策统一：
 
 > **已决策（见 [`Q08`](../../platform_diff_P0_questions/Q08-file-lock-advisory.md)）**：**两边都用强制锁**（Linux `fcntl(F_SETLK)` / Windows `LockFileEx`，锁同一段**独立 lock byte**（文件尾，不放数据）），并**文档写明「第三方工具读不到被锁区间」**。
 > 代码落地要求：封装 `FileLock`，能力位 `supports_advisory_lock()==false` 并在 API 文档警示；将来需要「第三方也能读」的互斥时**另开** `LeaseLock`（锁文件 + 原子 rename + TTL/pid 校验），不要混进 `FileLock`；**不允许静默降级**。

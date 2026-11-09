@@ -68,6 +68,8 @@
 
 ## 1. monitor eBPF / tracepoint 族（135 点）
 
+
+> **已决策（见 `Q09`）**：eBPF/tracepoint 族**不构建、不测**——`available()==false` + `reason` 是契约，用「恒定不支持」断言，不用 `geteuid()` 做运行期探测。
 > 本族是 `tests/os` 的 SKIP 主体：eBPF、tracepoint、`/proc` 采集器都是 Linux 内核能力，Windows 没有同一件事可测。
 > **替代方向统一为 ETW**（`StartTraceW` + `EnableTraceEx2` + `Microsoft-Windows-Kernel-*` provider），
 > 但 ETW **不提供**「用户态地址级 futex 等待直方图」，故替代测试只能覆盖**计数/区间**，不能覆盖**内核等待点字符串**。
@@ -100,6 +102,8 @@
    内核侧是 `KEYED_EVENT`，不暴露等待地址）。
 3. **SKIP 条件**：`#if defined(__linux__)`（文件顶部 6 个 linux 头已是硬门）；Windows 下整文件编译为
    `printf("[SKIP] test_kernel_monitor: eBPF tracepoint 仅 Linux 可测\n"); return 0;`。
+
+> **已决策（见 `Q09`）**：`TcpMonitor` 的 eBPF 采集在 Windows 上走「无 eBPF」降级分支（空 TU + 错误串），测试只断言降级契约，不模拟内核探针。
    **不用** `geteuid()` 运行期探测——没有 eBPF 能力是**恒定**的，不是权限问题。
 4. **替代测试建议**（Windows 侧新建 `test_kernel_monitor_win.cpp`）：
    - syscall 计数：ETW `Microsoft-Windows-Kernel-Process` + `Microsoft-Windows-Kernel-Audit-API-Calls`
@@ -171,6 +175,8 @@
 2. **为什么 Windows 没有**：无 eBPF/tc/XDP；无 `AF_PACKET`（`SOCK_RAW` 需管理员且语义不同）；无 `/sys`。
 3. **SKIP 条件**：`#if defined(__linux__)`（文件顶部 7 个 linux 头已是硬门）；Windows 下打印
    `[SKIP] eBPF/tc/XDP 仅 Linux 可测`，保留 `CheckUnsupported` 降级契约。
+
+> **已决策（见 `Q09`）**：XDP/tc/`AF_PACKET` 全部不迁移；包级统计改 `GetIpStatisticsEx`/`GetTcpStatisticsEx`，与 eBPF map 不是同一件事。
 4. **替代测试建议**：`GetIpStatisticsEx`/`GetTcpStatisticsEx` 断言「收发包/字节数 >0」；接口枚举用
    `GetAdaptersAddresses`（`iphlpapi`）；原始帧用 `SOCK_RAW` + `SIO_RCVALL`（需管理员），**只测单播计数**。
 
@@ -209,6 +215,8 @@
 **开源库对照**：**libuv 1.53.0** `src/win/util.c:486 uv_resident_set_memory`（`GetProcessMemoryInfo`）只给进程 RSS，
 不给系统级 cpu/mem/disk/net 四件套；`src/win/` 无 `/proc` 读取。
 
+
+> **已决策（见 `Q04`）**：`/proc` 采集器族里只有 fd 计数可近似（`GetProcessHandleCount`）；cpu/mem/disk/net 四件套走 `GetSystemTimes`/`GlobalMemoryStatusEx`/`GetDiskFreeSpaceEx`/`GetIfTable2`。
 **判定**：`测试不迁移（SKIP）`（2 点——虽然只有 2 个平台头，但**整个测试的对象**是 `/proc` 采集器）。
 **四要素**：
 1. **测什么能力**：从 `/proc/stat`、`/proc/meminfo`、`/proc/diskstats`、`/proc/net/dev` 解析系统指标。

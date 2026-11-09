@@ -12,15 +12,19 @@
 | `platform_diff_P0_questions/` | 「这个能力在 Windows 上有没有等价？」→ **问题分析 + 选项 + 推荐** | 决策依据（保留原文供回溯） |
 | **`WindowsCantDo/`（本目录）** | 「**已经定了**：Windows 没有，我们这么办」→ **定案的能力缺口清单** | 执行口径（代码按此落地） |
 
-判定为「有解/部分可解」的不进本目录（如 Q04 `/proc/<pid>/fd` 的自身明细、Q05 的模块基址与文件映射名），
-它们留在模块文档里按「近似等价 + 补偿」处理。本目录只有 **7 项**。
+判定为「近似等价（有解）」的**整项**不进本目录（如 Q04 `/proc/<pid>/fd` 的**自身明细**、
+Q05 的模块基址与文件映射名），它们留在模块文档里按「近似等价 + 补偿」处理。
+
+但 Q04/Q05 是「一半可解、一半不可解」：**无解的那一半**（Q04 的跨进程句柄枚举、
+Q05 的 `MEM_PRIVATE` 用途 + PE 无 build-id）仍按能力缺口记入本目录
+（[08](08-proc-fd.md) / [09](09-proc-maps.md)）。本目录共 **9 项**。
 
 ## 2. 我们的统一处理（**用户已定，不再讨论**）
 
 1. **返回明确错误码**：`ErrorCode::kPlatformUnsupported`（值 23，紧接 `kLastBuiltinCode = 22`），
    由 `PlatformAbilityError`（`final : public Error`，`error.hpp:664`）携带：
    `PlatformAbilityError("<ability>", "<detail>")`，`Ability()` 返回能力名
-   （`dir_fsync` / `ebpf` / `proc_sys` / `getloadavg` / `file_lock_advisory` / `sigaltstack` / `ld_preload`）；
+   （`dir_fsync` / `ebpf` / `proc_sys` / `getloadavg` / `file_lock_advisory` / `sigaltstack` / `ld_preload`；Q04/Q05 的无解子项另用 `proc_fd_cross_process` / `proc_maps_private`（建议值，落地时以构造函数实参为准））；
 2. **log error，但绝不静默**：`LogPlatformAbilityAndShouldContinue()`（`error.hpp:1391`）写 stderr，
    前缀 `[go2cpp][platform-ability]`，含能力名 + detail；禁止「返回成功」「返回 0/空」「返回空 TU」三种静默形态；
 3. **开关**：config/环境变量 `GO2CPP_PLATFORM_ABILITY_LOG_ONLY` ∈ {`1`,`true`,`yes`,`on`} 时该函数返回 `true`
@@ -40,7 +44,7 @@
 > `kUnimplemented`（19）**不能复用**：它表示「本版本没做」（可以补代码）；
 > 本目录的语义是「这个平台根本没有」（补代码无效）。两者混用会让「待办清单」和「永久缺口」分不开。
 
-## 4. 七项索引
+## 4. 九项索引
 
 | # | 能力 | 对应问题 | 用户决策 | 上层感知 |
 |---|---|---|---|---|
@@ -51,8 +55,10 @@
 | [05](05-file-lock-advisory.md) | 文件锁 **advisory** 语义 | [Q08](../../platform_diff_P0_questions/Q08-file-lock-advisory.md) | **上层 File 模块 errorcode `FileLocked`**（开发者按平台知道自己面对什么） | `FileErrorCode::FileLocked` |
 | [06](06-sigaltstack.md) | `sigaltstack` + `SA_ONSTACK` | [Q02](../../platform_diff_P0_questions/Q02-sigaltstack.md) | 归 `PlatformAbilityError`（崩溃可诊断性降级） | 能力位 + `PlatformAbilityError` |
 | [07](07-ld-preload.md) | `LD_PRELOAD` 透明拦截 | [Q01](../../platform_diff_P0_questions/Q01-ld-preload.md) | **能力可达、方式不同**（IOCP / `setsockopt`），只是不透明；业务走 `go2cpp::network` 显式 API | 能力位 `hook::enabled()==false` |
+| [08](08-proc-fd.md) | `/proc/<pid>/fd` 的**跨进程**句柄枚举 | [Q04](../../platform_diff_P0_questions/Q04-proc-fd.md) | **返回错误**（跨进程序举报 `kPlatformUnsupported` + log）；自身明细走近似等价 | `kPlatformUnsupported` |
+| [09](09-proc-maps.md) | `/proc/self/maps` 的 `MEM_PRIVATE` 用途 + PE build-id | [Q05](../../platform_diff_P0_questions/Q05-proc-maps.md) | **返回错误/替代键**（匿名区用途报 `kPlatformUnsupported` + log；build-id 用 PDB GUID+Age） | `kPlatformUnsupported` / `nullopt` |
 
-> **05 与其余六项的差别**：「文件锁」这个能力本身**存在**（`LockFileEx`），缺的是 **advisory** 这一种语义。
+> **05 与其余八项的差别**：「文件锁」这个能力本身**存在**（`LockFileEx`），缺的是 **advisory** 这一种语义。
 > 所以它不返回 `kPlatformUnsupported`，而是用 File 模块自己的 `FileLocked`，让调用方按 errorcode 处理冲突。
 
 ## 5. 每份记录的七段（格式固定，缺一段视为未完成）

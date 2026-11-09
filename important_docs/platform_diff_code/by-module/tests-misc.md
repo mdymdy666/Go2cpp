@@ -306,6 +306,8 @@ tsock::Handle MakeListener(std::uint16_t* port_out) {
 | `concurrency_baseline.cpp` | 1 | **SKIP** | `VmRSS`/`VmHWM`(:109-111) |
 | `ops_bench.cpp` | 1 | **不需迁移** | 单线程纯 ops 计时，无平台调用（:8 只是注释里的 `-pthread`） |
 
+> **已决策（见 `Q03`）**：该基准的 loadavg 指标在 Windows 上整段删掉；`VmRSS` 用 `GetProcessMemoryInfo` 替代，`CLOCK_MONOTONIC_RAW` 无对应（见 13 #24）。
+
 **SKIP 四要素（以 `fiber_vs_thread_memory.cpp` 为族代表，30 点共用）**：
 
 1. **测什么能力**：量化「fiber 栈 vs OS 线程」的**三种内存视角**——物理驻留（`VmRSS`/`Pss`）、
@@ -316,6 +318,8 @@ tsock::Handle MakeListener(std::uint16_t* port_out) {
    - `VmSize`（`VirtualSize`）可由 `GetProcessMemoryInfo().PagefileUsage` 近似，但 `PagefileUsage` 混入
      提交页语义，与「地址空间预留」**不是同一个量**（fiber 的 8 MiB 预留根本不计入 `PagefileUsage`）→
      **正好把本基准要证明的东西测没了**；
+
+> **已决策（见 `Q03`）**：`tests/bench` 的 `/proc/loadavg` 门禁在 Windows 上删除（`nullopt`），改用 CPU 利用率；`cut -f1 /proc/loadavg` 这类 shell 片段必须显式报错，不能静默输出空。
    - `loadavg` 无等价（`GetSystemTimes` 只能算 CPU 利用率，不能算 runnable 队列长度）。
 3. **SKIP 条件**：`tests/bench/CMakeLists.txt` 里对该 target 加 `if(NOT WIN32)`；`run_memory_bench.sh`
    在 Windows 上不存在（`.sh` 网关）。CI 的 Windows job **不注册**这 6 个 target，且**在
@@ -382,6 +386,8 @@ Sample TakeSample() {
 
 **统计行**：`等价 0` ｜ `近似等价 11` ｜ `SKIP 20` ｜ `不需迁移 0`
 
+
+> **已决策（见 `Q01`）**：`tests/relay` 的 `LD_PRELOAD` 垫片**不迁移**——假时钟改成「注入 `Clock` 接口」（`lease.hpp` 已可注入），不再依赖动态链接器。
 **判定理由**：这个模块的 **20 点（65%）靠 `LD_PRELOAD` 工作**——Windows 的 PE 加载器**没有**「符号插入」
 机制（导入表在加载时静态绑定，不存在 `RTLD_NEXT` 的「下一个定义」概念），所以 `fake_clock_jump.cpp`(15)
 与 `test_lease_clockjump.cpp`(5) **必须 SKIP**；`test_relay_review.cpp`(11) 的 `RelayPipe` 部分是纯抽象流
@@ -413,6 +419,9 @@ Sample TakeSample() {
    - Windows 上**不要**把 `test_lease_clockjump` 编进构建（当前 :163 是「打印 skipped 并 return 0」——
      这在 Windows 上会**伪装成通过**，必须改成 `return 77`（CTest SKIP 码）或直接从构建里摘掉，
      见 §6 待重构条目 #5/#22）。
+
+> **已决策（见 `Q01`）**：Win 侧用 MinHook（1.3.3）做 inline hook 也不行——它覆盖不了 `GetProcAddress` 动态解析；结论是**改测试注入点**，不是加 hook 层。
+
 4. **替代测试建议**（按优先级）：
    - **(a) 依赖注入（首选，零平台依赖）**：把 `Lease` 的时钟源从硬编码 `steady_clock` 改成构造参数
      `std::function<TimePoint()>`（生产传 `steady_clock::now`），测试传 `FakeMonotonicClock` 直接推进
@@ -487,7 +496,7 @@ void TestSpliceCancel() {  // :300  fcntl(F_GETFD) 验 fd 未被关闭
 只支持 **文件→socket**；`WSADuplicateSocket` 只是传句柄不改数据路径。
 Go **1.22** 的 netpoll 也是同样结论：只有 `src/internal/poll/splice_linux.go`，**没有 `splice_windows.go`**
 （对比 `splice_darwin.go` 存在）——这就是「Windows 无 splice」的上游证据。
-**等价性**：`不可能等价`（SKIP）——`splice(2)` 依赖 Linux 的 `pipe_buffer` 页引用传递，
+**等价性**：`近似等价（须论证）`，但**零拷贝用例 SKIP**——`splice(2)` 的零拷贝依赖 Linux 的 `pipe_buffer` 页引用传递，
 Windows 的 AFD 没有「把 socket 缓冲区页挂到另一个 socket」的内核原语。
 **迁移方案**：
 1. `SplicePipe` 的**产品实现**在 Windows 上走「`WSARecv` 到 buffer → `WSASend`」双拷贝路径（`RelayPipe` 就是），

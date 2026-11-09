@@ -2,7 +2,7 @@
 
 > **本文档层级**：**代码点 → 开源库 `文件:函数`（带版本）→ 等价性 → 迁移方案**。
 > `/proc` 自省、Unix domain socket、`SO_*` 超时、`dup` 的**语义层论证**分别见
-> [`../../platform_diff/08-procfs.md`](../../platform_diff/08-procfs.md)（下称 **08**）、
+> [`../../platform_diff/09-diagnostics.md`](../../platform_diff/09-diagnostics.md)（下称 **09**）、
 > [`../../platform_diff/02-socket.md`](../../platform_diff/02-socket.md)（下称 **02**）、
 > [`../../platform_diff/01-io-model.md`](../../platform_diff/01-io-model.md)（下称 **01**）。
 > **本项目真树**：`/UserData/CodexWorkSpace/Go2cpp`（Windows 侧 `\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
@@ -34,7 +34,7 @@
 |---|---|---|
 | **等价** | 目标平台 1:1，零补偿 | 本模块**没有**——连 `_getpid` 都算「不需迁移」（已条件化）而非「等价」 |
 | **近似等价** | 主语义可对齐，但**对象模型 / 权限模型 / 类型宽度 / 版本门槛**至少一项不同 | `AF_UNIX`→Win10 1803+ 或 named pipe（§1.3）；`SO_RCVTIMEO` 的 `timeval`→`DWORD`（§1.6）；`accept4`→三步（§2.4） |
-| **不可能等价** | 目标平台**没有对应能力**，只能换模型或显式禁用 | `SO_DOMAIN`（Winsock 无此选项）；`dup(socket)`（`_dup` 不适用于 `SOCKET`）；`/proc/self/status`、`/proc/self/fd`（**08 §2**）；`<execinfo.h>` 的 `backtrace_symbols`（§3.2） |
+| **不可能等价** | 目标平台**没有对应能力**，只能换模型或显式禁用 | `SO_DOMAIN`（Winsock 无此选项）；`dup(socket)`（`_dup` 不适用于 `SOCKET`）；`/proc/self/status`、`/proc/self/fd`（**09 §1/§5**）；`<execinfo.h>` 的 `backtrace_symbols`（§3.2） |
 | **不需迁移** | 条件编译指令 / 平台分支起点 / 平台头；或该点**已条件化且正确** | `debug_dump.cpp` 的 `_getpid`/`getpid` 二分支；`debug_server.cpp` 的 10 个 Linux 头 + 整文件平台门 |
 
 ### 0.3 引用约定（开源库版本必须带版本）
@@ -768,14 +768,14 @@ Json ProcessStats() {
 | 5 | `GetProcessHandleCount` 与 `/proc/self/fd` 的数值关系 | 两者语义不同（句柄 vs fd），**未做相关性测量** | 同一进程开 100 个文件，分别读两个数，看差值是否稳定 |
 | 6 | `debug_dump.cpp:836` 的退化路径在 Windows 上的触发率 | 按 C 标准推断「目标存在必失败」，**未在 MSVC 上跑** | MSVC 上 `std::rename("a","b")`（b 已存在），断言返回 `-1` |
 
-### 5.6 与 `02-socket.md` / `08-procfs.md` / `01-io-model.md` 的分工（避免重复）
+### 5.6 与 `02-socket.md` / `09-diagnostics.md` / `01-io-model.md` 的分工（避免重复）
 
 | 问题 | 去哪看 |
 |---|---|
 | `SOCKET` 是 64 位、`int fd` 截断 | **02 §1** |
 | `SO_REUSEADDR` 语义相反、`SO_REUSEPORT` 不存在 | **02 §4.1 / §4.2** |
 | `errno` vs `WSAGetLastError` 的 23 条映射 | **02 §5.1** |
-| `/proc` 各文件的 Windows 替代能力表 | **08 §2** |
+| `/proc` 各文件的 Windows 替代能力表 | **09 §1–§8** |
 | `WSAPoll` 的 Win7 bug、「四家都不用」 | **01 §0 / 02 §7.1** |
 | IOCP 的四条铁律 | **01 §6.3** |
 | **某个 `文件:行` 对应哪个库函数、怎么改** | **本文档** |

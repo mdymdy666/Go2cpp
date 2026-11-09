@@ -45,7 +45,7 @@
 |---|---|---|
 | **等价** | 目标平台有 **1:1 语义**的 API/类型，替换后调用方无需补偿 | `ssize_t`→`SSIZE_T`；`SOCK_STREAM`/`SOCK_DGRAM` 数值相同；`sa_family_t`→`ADDRESS_FAMILY` |
 | **近似等价（须论证）** | 能对齐主语义，但**参数/返回值/对象模型/超时基准/句柄宽度**至少一项不同，必须写补偿 | `poll`→`WSAPoll`；`iovec`→`WSABUF`；`inotify`→`ReadDirectoryChangesW`；`eventfd`→`CreateEvent` |
-| **不可能等价（须论证）** | 目标平台**没有对应能力**，只能改写算法、降级或显式不移植 | `epoll`（无就绪模型）；`splice(2)`（无零拷贝管道）；`futex_waitv`（无多地址等待）；eBPF futex tracepoint |
+| **不可能等价（须论证）** | 目标平台**没有对应能力**，只能改写算法、降级或显式不移植 | `epoll`（无就绪模型，替代 IOCP）；`futex_waitv`（无多地址等待）；eBPF futex tracepoint |
 | **不需迁移（已收口）** | 该点是**纯 include / 平台门 / 前向声明 / 纯文档声明**，且平台差异已由某个收口点处理 | `#include <sys/socket.h>`（`net_types.hpp:410`）；`#if defined(_WIN32)`；`struct epoll_event;` |
 
 **三条本模块特有的计数约定**：
@@ -86,9 +86,9 @@
 | **纯声明/文档/门（不需迁移）** | 其余 54 个文件 | 174 | 只需给收口位置；**不要**为它们编造实现 |
 
 **本文的最重要结论**：`include/go2cpp` 的 365 点里，**108 点根本不需要迁移**
-（纯 include/门/声明/注释），**200 点近似等价**且绝大多数已在 `src/` 侧有对应实现，
+（纯 include/门/声明/注释），**201 点近似等价**且绝大多数已在 `src/` 侧有对应实现，
 **45 点等价**（`socket_compat` 的句柄/错误域、`futex` 的动态解析为主），
-**只有 12 点不可能等价**（`epoll`、`splice(2)`、`futex_waitv`、eBPF futex、`mq_notify` 等）。
+**只有 11 点不可能等价**（`epoll`、`futex_waitv`、eBPF futex、`/proc/loadavg`、`mq_notify`、`fork` 等）。
 真正的风险不是「头文件没适配」，而是**头文件注释承诺的语义与 `src/` 实现不一致**
 （§8.3 列出 8 条，例如 `socket_compat.hpp` 的 `Send` 声称「Windows 单次上限 INT_MAX」，
 但 `send()` 的 `int` 长度参数在 64 位下仍是 32 位——注释正确，但**截断发生在调用方**）。
@@ -756,6 +756,8 @@ int poll_f(struct pollfd* descriptors, nfds_t count, int timeout);              
 
 ---
 
+> **已决策（见 `Q01`）**：`LD_PRELOAD` 透明拦截在 PE 上不可复现——hook 族不迁移，业务统一走 `go2cpp::network` 显式 park；`*_f` 原始函数指针只保留空实现/`ENOSYS`，不复活。
+
 ### 2.3 `network/bufio_socket.hpp`（8 点）
 
 #### 2.3.1 本文件代码点汇总表
@@ -1249,8 +1251,8 @@ Windows 只能 `WakeAllConditionVariable`（全唤醒）或 N 次 `WakeByAddress
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---:|---|---|
-| **SP** splice 零拷贝 | 3, 31 | 2 | `splice(2)` | 不可能 ×2 |
-| **合计** | — | **2** | — | **0 / 0 / 2 / 0** |
+| **SP** splice 零拷贝 | 3, 31 | 2 | `splice(2)` | 近似 ×2 |
+| **合计** | — | **2** | — | **0 / 2 / 0 / 0** |
 
 #### 3.5.2 SP splice 零拷贝（3, 31：2 点）
 
@@ -1265,16 +1267,25 @@ Windows 只能 `WakeAllConditionVariable`（全唤醒）或 N 次 `WakeByAddress
 不是内核零拷贝）；**boost 1.83** Asio 无；Windows 的 `TransmitFile` 只支持
 「文件 → socket」，不支持「socket → socket」。
 
-**等价性**：`不可能等价`。Linux `splice(2)` 的内核语义是「在两个 fd 之间搬页」，
-要求至少一端是 pipe；Windows 没有「内核页在 socket 之间直接搬运」的 API：
-- `TransmitFile`：文件 → socket（单向，且要文件句柄）；
-- `WSASend`/`WSARecv`：数据必须经过用户态缓冲（两次拷贝）；
-- `SIO_LOOPBACK_FAST_PATH`：只对 loopback TCP 有效，且不是通用零拷贝。
+**等价性**：`近似等价（须论证）`——**数据语义可保，零拷贝不可保**。
+Linux `splice(2)` 实际做两件事：① 在两个 fd 之间**按字节搬数据**（可观察：返回字节数、顺序、消息边界）；
+② 用管道页引用做**零拷贝**（不可观察，只体现为吞吐/CPU）。Windows 没有 ②，但 ① 可以用
+「`recv` + `send` 用户态中转」完整复现——**返回字节数、顺序、半关闭/RST 行为**都能对齐，丢的只是拷贝次数。
+所以判 **近似等价**，不是「不可能」：`splice` 的契约里没有「必须零拷贝」这条可观察断言。
 
-**迁移方案**：Windows 上**不提供** `SplicePipe`，`relay` 层退回
-「`recv` + `send` 用户态中转」（两次拷贝）；若必须是零拷贝，改用
-`TransmitFile`（文件→socket 场景）或 `WSASend` 的 `WSABUF` 直接引用
-`MapViewOfFile` 的映射（仍是用户态地址，但省一次拷贝）。
+- `TransmitFile`：覆盖「文件 → socket」这一半（支持重叠 IO）；
+- 用户态中转：覆盖 socket↔socket 与「socket → 文件」，两次拷贝；
+- `SIO_LOOPBACK_FAST_PATH`：只对 loopback TCP 有效，不算通用零拷贝。
+
+**为什么不分能力判「`SPLICE_F_MOVE` 不可能」**：`SPLICE_F_MOVE` 是**性能提示**（允许内核搬页而非拷贝），
+不影响返回值/数据内容/消息边界；`SPLICE_F_NONBLOCK` 的 `EAGAIN` 语义由非阻塞 socket +
+`WSAEWOULDBLOCK → EAGAIN` 归一保住。两者都属于「差异要写进 API 文档 + 补偿」的范畴，按
+[`00-method.md`](../../platform_diff/00-method.md) §3 落**近似等价**，不单列「不可能」。
+
+**迁移方案**：Windows 上 `SplicePipe` 保留接口，实现退「`recv` + `send` 用户态中转」；
+文件→socket 场景按 `TransmitFile` 走快路径；**flags 只接受并记录、不承诺零拷贝**
+（`SPLICE_F_MOVE` 无效，`SPLICE_F_NONBLOCK` 用非阻塞句柄模拟）；吞吐必须重测，
+并在 API 文档写明「比 Linux 多一次拷贝」。
 
 ---
 
@@ -1639,6 +1650,8 @@ std::condition_variable m_fallback_cv; // :222
 
 ---
 
+> **已决策（见 `Q02`）**：`sigaltstack` + `SA_ONSTACK` 无对应（VEH 在已耗尽的原栈上跑）——**关闭 growable stack**（本项目已做），栈溢出只做记录/终止，不承诺续跑。
+
 ### 4.5 `concurrency/channel.hpp`（1 点）
 
 #### 4.5.1 本文件代码点汇总表
@@ -1897,6 +1910,8 @@ FileStatus Truncate(off_t size) noexcept;                // :468
 
 ---
 
+> **已决策（见 `Q07`）**：文件 `fsync` 用 `FlushFileBuffers` 可等价；**目录** `fsync` 无任何 API（`FlushFileBuffers` 对目录句柄失败）——`SyncDirectory` 显式返回 `kPlatformUnsupported`，不做 no-op。
+
 ### 5.2 `os/proc.hpp`（14 点）
 
 #### 5.2.1 本文件代码点汇总表
@@ -2041,6 +2056,8 @@ int signal{0};      // :769
 
 ---
 
+> **已决策（见 `Q04`）**：`/proc/<pid>/fd` 的**自身明细**用 `GetFinalPathNameByHandleW` + 进程内注册表（近似）；**跨进程序举**不可能（公开 API 没有），返回 `kPlatformUnsupported`；`open_fds` 改名/改语义为 `open_handles`。
+
 ### 5.3 `os/dir.hpp`（5 点）
 
 #### 5.3.1 本文件代码点汇总表
@@ -2169,8 +2186,8 @@ nullptr, PAGE_READWRITE, size_hi, size_lo, L"Local\\name")`；`Unlink` 用
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---:|---|---|
-| **OM** POSIX 消息队列 | 15, 25, 37, 42 | 4 | `mq_open`/`CLOCK_REALTIME`/`/proc/sys`/`epoll` | 近似 ×3、不可能 ×1 |
-| **合计** | — | **4** | — | **0 / 3 / 1 / 0** |
+| **OM** POSIX 消息队列 | 15, 25, 37, 42 | 4 | `mq_open`/`CLOCK_REALTIME`/`/proc/sys`/`epoll` | 近似 ×2、不可能 ×2 |
+| **合计** | — | **4** | — | **0 / 2 / 2 / 0** |
 
 #### 5.6.2 OM POSIX 消息队列（15, 25, 37, 42：4 点）
 
@@ -2193,7 +2210,7 @@ nullptr, PAGE_READWRITE, size_hi, size_lo, L"Local\\name")`；`Unlink` 用
 |---|---|---|---|
 | 15 | `mq_open(O_CREAT|O_EXCL)` | 近似 | boost `message_queue(create_only, ...)` 同语义；名字是 `Local\` 命名空间 |
 | 25 | `CLOCK_REALTIME` 绝对超时 | 近似 | boost `timed_receive` 用相对 `boost::posix_time`；Windows 没有「绝对时钟超时」的等待原语（`WaitForSingleObject` 是相对毫秒） |
-| 37 | `/proc/sys/fs/mqueue/msgsize_max` | 近似 | Windows 无 `/proc`；上限由 `message_queue` 的 `max_msg_size` 参数决定（没有全局限制） |
+| 37 | `/proc/sys/fs/mqueue/msgsize_max` | **不可能** | Windows 无 `/proc`（见 `09-diagnostics.md` §8 / Q06）；`message_queue` 的 `max_msg_size` 是**库参数**，不是内核上限，不能冒充「读到了系统上限」 |
 | 42 | `epoll` 等 mq fd | **不可能** | Windows 没有「把消息队列 fd 注册到 epoll」的机制；`mq_notify` 也没有对应（boost 用信号量等待） |
 
 **迁移方案**：整个 `os::MessageQueue` 在 Windows 上用 boost `message_queue`
@@ -2202,6 +2219,8 @@ POSIX 签名（`mqd_t` 在 Windows 不存在）；异步等待用 `CreateSemapho
 `WaitForSingleObject`，不要假装能 `epoll`。
 
 ---
+
+> **已决策（见 `Q06`）**：`/proc/sys/*` 没有等价文件系统——不做运行期调参，能力位 `supports_kernel_tuning()==false`，注册表/`netsh` 步骤只进部署文档。
 
 ### 5.7 `os/pool.hpp`（2 点）
 
@@ -2349,14 +2368,16 @@ signalfd）在 Windows 上不存在，对应的是独立的内核对象类型。
 
 ---
 
+> **已决策（见 `Q04`）**：`monitor` 里的 fd 计数只保留「句柄总数」口径（`GetProcessHandleCount`），字段改名 `open_handles`；要求明细的调用方被告知 `kPlatformUnsupported`。
+
 ### 5.10 `os/monitor/monitor.hpp`（3 点）
 
 #### 5.10.1 本文件代码点汇总表
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---:|---|---|
-| **MON** procfs 与 futex 字段 | 60, 69, 413 | 3 | `/proc/loadavg`/`/proc/meminfo`/`FutexStats` | 近似 ×3 |
-| **合计** | — | **3** | — | **0 / 3 / 0 / 0** |
+| **MON** procfs 与 futex 字段 | 60, 69, 413 | 3 | `/proc/loadavg`/`/proc/meminfo`/`FutexStats` | 近似 ×2、不可能 ×1 |
+| **合计** | — | **3** | — | **0 / 2 / 1 / 0** |
 
 #### 5.10.2 MON procfs 与 futex 字段（60, 69, 413：3 点）
 
@@ -2372,15 +2393,17 @@ FutexStats futex;                                          // :413
 `:866 uv_getrusage`（CPU/内存的 Windows 来源）↔ **CPython 3.8.2**
 `Modules/posixmodule.c` 的 `os_getloadavg_impl`（Windows 无实现）。
 
-**等价性**：`近似等价`：`/proc/loadavg` → `GetSystemTimes`（算不出 Linux 的
-1/5/15 分钟负载，只能给「CPU 使用率」）；`/proc/meminfo` → `GlobalMemoryStatusEx`；
-`FutexStats` 是纯数据结构（eBPF 不可用时 `available=false`）。
+**等价性**：逐点——`/proc/loadavg`（`:60`）**不可能等价**（Windows 无 load average，`uv_loadavg` 恒 0；`GetSystemTimes` 只能给 CPU 使用率，那是**替代方案**，不是近似）；
+`/proc/meminfo`（`:69`）**近似等价**（`GlobalMemoryStatusEx` 字段名/口径不同）；
+`FutexStats`（`:413`）**近似等价**（纯数据结构，eBPF 不可用时 `available=false`）。
 
-**迁移方案**：`MonitorSnapshot` 的 `loadavg` 在 Windows 上填 `{0,0,0}`
-+ `available=false`；`meminfo` 用 `GlobalMemoryStatusEx` 的
+**迁移方案**：`MonitorSnapshot` 的 `loadavg` 在 Windows 上填 `nullopt`
++ `available=false`（**不填 `{0,0,0}`**——0 是反模式）；`meminfo` 用 `GlobalMemoryStatusEx` 的
 `ullTotalPhys/ullAvailPhys`；`futex` 恒不可用（§5.16）。
 
 ---
+
+> **已决策（见 `Q03`）**：`getloadavg` **不可能等价**（Windows 无 load average，`uv_loadavg` 恒 0）——`loadavg()` 返回 `nullopt` + `supports_loadavg()==false`；「CPU 使用率」是**替代方案**，不是近似。
 
 ### 5.11 `os/monitor/manager.hpp`（2 点）
 
@@ -2418,8 +2441,8 @@ JSON 消费端要能解析）。这不是「迁移 futex」，而是「保留字
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---:|---|---|
-| **CM** /proc/stat、/proc/loadavg | 26, 27 | 2 | procfs 路径 | 近似 ×2 |
-| **合计** | — | **2** | — | **0 / 2 / 0 / 0** |
+| **CM** /proc/stat、/proc/loadavg | 26, 27 | 2 | procfs 路径 | 近似 ×1、不可能 ×1 |
+| **合计** | — | **2** | — | **0 / 1 / 1 / 0** |
 
 #### 5.12.2 CM /proc/stat、/proc/loadavg（26, 27：2 点）
 
@@ -2434,14 +2457,15 @@ explicit CpuMonitor(std::string stat_path = "/proc/stat",       // :26
 （`GetSystemTimes` + `NtQuerySystemInformation`）↔ **CPython 3.8.2**
 `Modules/posixmodule.c` 的 `os_getloadavg_impl`（Windows 无实现）。
 
-**等价性**：`近似等价`：`/proc/stat` → `GetSystemTimes`；`/proc/loadavg` 无对应
-（Windows 没有「可运行队列长度」的公开 API）。`stat_path`/`loadavg_path`
-在 Windows 上无意义，但**构造参数保留**（测试注入用）。
+**等价性**：逐点——`/proc/stat`（`:26`）**近似等价**（`GetSystemTimes` 两次采样）；
+`/proc/loadavg`（`:27`）**不可能等价**（Windows 没有「可运行队列长度」的公开 API，`getloadavg()` 返回 `nullopt`）。`stat_path`/`loadavg_path` 在 Windows 上无意义，但**构造参数保留**（测试注入用）。
 
 **迁移方案**：`CpuMonitor` 的 Windows 实现用 `GetSystemTimes` 算「total/idle」，
-`loadavg` 返回 `available=false`；构造参数保留但忽略路径。
+`loadavg` 返回 `nullopt` + `available=false`；构造参数保留但忽略路径。
 
 ---
+
+> **已决策（见 `Q03`）**：`/proc/loadavg` 的路径参数在 Windows 上忽略并返回 `available=false`；`/proc/stat` 用 `GetSystemTimes` 两次采样替代（近似）——两者判定不同，不能合并。
 
 ### 5.13 `os/monitor/disk_monitor.hpp`（2 点）
 
@@ -2559,6 +2583,8 @@ explicit MemMonitor(std::string meminfo_path = "/proc/meminfo");   // :14
 
 ---
 
+> **已决策（见 `Q09`）**：eBPF futex tracepoint 不可能——`FutexMonitor` 在 Windows 上 `available()==false` + `reason`，**不注册空接口**。
+
 ### 5.17 `os/monitor/aggregator.hpp`（1 点）
 
 #### 5.17.1 本文件代码点汇总表
@@ -2589,6 +2615,8 @@ explicit MemMonitor(std::string meminfo_path = "/proc/meminfo");   // :14
 `Start`/`Stop` 的幂等语义不变。
 
 ---
+
+> **已决策（见 `Q09`）**：五个 eBPF 采集器（syscall/sched/futex/tcp/fileio）在 Windows 上整体不构建，`Stop()` 只收尾已注册的非 eBPF 采集器。
 
 ## 6. `bento/`（7 文件 / 31 点）
 
@@ -2889,6 +2917,8 @@ socklen_t m_target_addr_len = 0;      // :163
 
 ---
 
+> **已决策（见 `Q04`）**：`capability` 的 `/proc/self/fd` 探测改 `GetProcessHandleCount`（只给数量）；跨进程明细请求返回 `kPlatformUnsupported`，**不填 0**。
+
 ## 7. `config/` + `logging/` + `debug/` + `media/` + `tools/` + `go/`（12 文件 / 92 点）
 
 ### 7.1 `config/watch.hpp`（22 点）
@@ -2901,10 +2931,10 @@ socklen_t m_target_addr_len = 0;      // :163
 
 | 组 | 行号 | 点数 | 类别 | 判定 |
 |---|---|---:|---|---|
-| **CW1** 头/平台门 | 134, 135, 136, 137, 138, 139, 140, 141 | 8 | `inotify.h`/`poll.h` | 不需迁移 ×7、不可能 ×1 |
+| **CW1** 头/平台门 | 134, 135, 136, 137, 138, 139, 140, 141 | 8 | `inotify.h`/`poll.h` | 不需迁移 ×7、近似 ×1 |
 | **CW2** inotify 语义 | 179, 180, 190, 192, 197, 206, 238, 249 | 8 | `IN_*` 事件 | 近似 ×8 |
 | **CW3** 事件循环 | 1518, 1536, 1549, 1554, 1562, 1582 | 6 | `poll`/`read`/`close` | 近似 ×3、不需迁移 ×3 |
-| **合计** | — | **22** | — | **0 / 11 / 1 / 10** |
+| **合计** | — | **22** | — | **0 / 12 / 0 / 10** |
 
 #### 7.1.2 CW1 头/平台门（134–141：8 点）
 
@@ -2931,7 +2961,7 @@ socklen_t m_target_addr_len = 0;      // :163
 |---|---|---|---|
 | 134 | `#if defined(__linux__)` | 不需迁移 | 平台门 |
 | 135 | `<poll.h>` | 不需迁移 | 由 `net_types.hpp:416` 收口（Windows 用 `WSAPoll`） |
-| 136 | `<sys/inotify.h>` | **不可能** | Windows 没有 inotify；`ReadDirectoryChangesW` 是**目录级**通知，不是 per-file watch |
+| 136 | `<sys/inotify.h>` | **近似** | 头换 `<windows.h>`；`ReadDirectoryChangesW` 只到**目录级**（不 per-file），事件序列也不同 → 近似等价：差异写进 API 文档 + 轮询兜底 |
 | 137 | `<sys/stat.h>` | 不需迁移 | MSVC 同名头（`_stat`） |
 | 138 | `<unistd.h>` | 不需迁移 | 由 `net_types.hpp:414` 收口 |
 | 139 | `#else` | 不需迁移 | 平台门 |
@@ -3180,6 +3210,8 @@ static constexpr int kSignal = SIGUSR1;        // :238
 `kSignal` 改为 `SIGBREAK`；`PollOnce` 的原子置位不变。
 
 ---
+
+> **已决策（见 `Q02`）**：`debug_signal_dump` 的 `sigaltstack` 备用栈路径在 Windows **不可用**——转储走 VEH + `MiniDumpWriteDump`，不承诺「栈溢出后继续执行」。
 
 ### 7.6 `debug/debug_cli.hpp`（3 点）
 
@@ -3494,6 +3526,8 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 
 ---
 
+> **已决策（见 `Q02`）**：`go/os_signal` 只保留 `SIGSEGV` 的**捕获**（VEH 能捕获同一个访问违例）；**恢复/续跑**（`siglongjmp` 到备用栈）不可能等价，不实现。
+
 ### 7.12 `go/net.go.hpp`（2 点）
 
 #### 7.12.1 本文件代码点汇总表
@@ -3537,7 +3571,7 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 |---:|---|---:|---|---|
 | 1 | `p2p/detail/socket_compat.hpp` | 26 | §3.1 | 19 / 7 / 0 / 0 |
 | 2 | `platform/net_types.hpp` | 24 | §1.1 | 3 / 10 / 0 / 11 |
-| 3 | `config/watch.hpp` | 22 | §7.1 | 0 / 11 / 1 / 10 |
+| 3 | `config/watch.hpp` | 22 | §7.1 | 0 / 12 / 0 / 10 |
 | 4 | `network/socket.hpp` | 21 | §2.1 | 2 / 14 / 0 / 5 |
 | 5 | `platform/futex.hpp` | 20 | §1.2 | 6 / 13 / 1 / 0 |
 | 6 | `go/os_signal.hpp` | 18 | §7.11 | 4 / 8 / 0 / 6 |
@@ -3572,16 +3606,16 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 | 35 | `concurrency/core/parking_condition.hpp` | 3 | §4.3 | 0 / 1 / 1 / 1 |
 | 36 | `concurrency/scheduler/scheduler.hpp` | 3 | §4.4 | 0 / 3 / 0 / 0 |
 | 37 | `bento/net/command.hpp` | 3 | §6.6 | 0 / 2 / 0 / 1 |
-| 38 | `os/monitor/monitor.hpp` | 3 | §5.10 | 0 / 3 / 0 / 0 |
+| 38 | `os/monitor/monitor.hpp` | 3 | §5.10 | 0 / 2 / 1 / 0 |
 | 39 | `go/net.go.hpp` | 2 | §7.12 | 0 / 1 / 0 / 1 |
-| 40 | `relay/splice_pipe.hpp` | 2 | §3.5 | 0 / 0 / 2 / 0 |
+| 40 | `relay/splice_pipe.hpp` | 2 | §3.5 | 0 / 2 / 0 / 0 |
 | 41 | `relay/lease.hpp` | 2 | §3.6 | 1 / 0 / 0 / 1 |
 | 42 | `path/filepath.hpp` | 2 | §3.8 | 0 / 0 / 0 / 2 |
 | 43 | `platform/steady_clock.hpp` | 2 | §1.3 | 2 / 0 / 0 / 0 |
 | 44 | `os/shm.hpp` | 2 | §5.5 | 0 / 1 / 0 / 1 |
 | 45 | `os/pool.hpp` | 2 | §5.7 | 0 / 1 / 1 / 0 |
 | 46 | `bento/net/udp_transport.hpp` | 2 | §6.2 | 0 / 2 / 0 / 0 |
-| 47 | `os/monitor/cpu_monitor.hpp` | 2 | §5.12 | 0 / 2 / 0 / 0 |
+| 47 | `os/monitor/cpu_monitor.hpp` | 2 | §5.12 | 0 / 1 / 1 / 0 |
 | 48 | `os/monitor/manager.hpp` | 2 | §5.11 | 0 / 2 / 0 / 0 |
 | 49 | `os/monitor/futex_monitor.hpp` | 2 | §5.16 | 0 / 0 / 2 / 0 |
 | 50 | `os/monitor/disk_monitor.hpp` | 2 | §5.13 | 0 / 2 / 0 / 0 |
@@ -3599,18 +3633,18 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 | 62 | `os/monitor/aggregator.hpp` | 1 | §5.17 | 0 / 0 / 1 / 0 |
 | 63 | `os/monitor/net_monitor.hpp` | 1 | §5.14 | 0 / 1 / 0 / 0 |
 | 64 | `os/monitor/mem_monitor.hpp` | 1 | §5.15 | 0 / 1 / 0 / 0 |
-| **合计** | **64 文件** | **365** | — | **45 / 200 / 12 / 108** |
+| **合计** | **64 文件** | **365** | — | **45 / 201 / 11 / 108** |
 
-> 64 行「结算」逐列求和：等价 45、近似 200、不可能 12、不需 108，
-> **45 + 200 + 12 + 108 = 365**；每节的「合计」行与上表一致，可逐行对账。
+> 64 行「结算」逐列求和：等价 45、近似 201、不可能 11、不需 108，
+> **45 + 201 + 11 + 108 = 365**；每节的「合计」行与上表一致，可逐行对账。
 
 ### 8.2 三档分布（合计 365）
 
 | 判定 | 点数 | 占比 | 主要构成 |
 |---|---:|---:|---|
 | **等价** | **45** | 12.3% | socket_compat 的句柄/错误域 19、futex 动态解析 6、`ssize_t`/`sa_family_t`/`SOCK_*` 3、`steady_clock`/QPC 2、os_signal 名字表 4、hook 的 `connect/accept` 3、其余 8 |
-| **近似等价** | **200** | 54.8% | socket 14、net_types 10、watch 11、futex 13、file 13、proc 13、udp_batch 11、channel 8、os_signal 8、其余 99 |
-| **不可能等价** | **12** | 3.3% | `epoll`（hook:14、capability:29）、`futex_waitv`（parking:21）、`splice(2)`（splice_pipe:3/31）、eBPF futex（futex_monitor:3/12、aggregator:85）、`mq_notify`（mq:42）、`fork`（pool:11）、`inotify` 头（watch:136）、`FUTEX_REQUEUE`（futex:42） |
+| **近似等价** | **201** | 55.1% | socket 14、net_types 10、watch 12、futex 13、file 13、proc 13、udp_batch 11、channel 8、os_signal 8、其余 99 |
+| **不可能等价** | **11** | 3.0% | `epoll`（hook:14、capability:29）、`futex_waitv`（parking:21）、eBPF futex（futex_monitor:3/12、aggregator:85）、`/proc/loadavg`（monitor:60、cpu_monitor:27）、`mq_notify`（mq:42）、`fork`（pool:11）、`FUTEX_REQUEUE`（futex:42） |
 | **不需迁移** | **108** | 29.6% | POSIX 头 include（约 55）、平台门（约 35）、纯声明/注释（约 18） |
 | **合计** | **365** | 100% | — |
 
@@ -3618,9 +3652,9 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 
 - 「等价」45 点里 19 点是 `socket_compat.hpp` 的**句柄/错误域**——这是本模块
   唯一「1:1 可替换」的大块；6 点是 `futex.hpp` 的**动态解析**（链接方式，
-  不改语义）。**不要把「近似」的 200 点也报成等价**，否则会掩盖
+  不改语义）。**不要把「近似」的 201 点也报成等价**，否则会掩盖
   `iovec`/`poll`/`inotify`/`eventfd` 的补偿成本。
-- 「不可能」12 点**全部有明确处置**：`epoll` 改 IOCP、`splice` 退回用户态中转、
+- 「不可能」11 点**全部有明确处置**：`epoll` 改 IOCP、`futex_waitv` 逐节点唤醒、eBPF futex 恒不可用、`/proc/loadavg` 返回 `nullopt`、`mq_notify` 换信号量、`fork` 换 `CreateProcessW`、`FUTEX_REQUEUE` 改逐节点唤醒。**`splice` 与 `inotify` 已按「近似等价」处理**（补偿见 §3.5 / §7.1）——没有一处是「假装能迁」。
   `futex_waitv` 逐节点唤醒、eBPF futex 恒不可用、`mq_notify` 换信号量、
   `fork` 换 `CreateProcessW`。没有一处是「假装能迁」。
 - 「不需迁移」108 点里 **90 点是头/门**——它们存在的意义就是隔离差异，
@@ -3675,7 +3709,7 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 | 覆盖代码点 | 365 / 365；64 行对账表逐列求和 = 365 |
 | 四件齐 | 365 / 365（每个点都有 `文件:行` + 原代码 + 库引用 + 等价性 + 迁移方案） |
 | 「不需迁移」的收口位置 | 108 / 108（每个点都给了 `net_types.hpp:行` / `futex.hpp:行` / 「本文件即收口」/ `src/` 实现文件） |
-| 三档分布 | 等价 45 / 近似 200 / 不可能 12 / 不需 108 |
+| 三档分布 | 等价 45 / 近似 201 / 不可能 11 / 不需 108 |
 | 未核实项 | 8 条（§8.3），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），8 个库的真实源码 |
 

@@ -522,6 +522,8 @@ while (std::getline(maps, line)) {
 }
 ```
 
+
+> **已决策（见 `Q05`）**：`fiber.cpp:3328` 的 `/proc/self/maps` 用 `VirtualQuery` 遍历替代，过滤条件改 `State != MEM_FREE`（arena 的 `MEM_RESERVE` 预留不能判野指针）；**匿名区用途**不可解，只按区间判定。
 **开源库等价实现**：**CPython 3.8.2** `Modules/_winapi.c:1647 _winapi_VirtualQuerySize_impl`
 （`VirtualQuery(address, &mem_basic_info, sizeof(mem_basic_info))`，逐个 region 走）。
 本项目 `:3315-3325` 已有 Windows 版（`VirtualQuery` 循环 + `MEM_COMMIT` 过滤）。
@@ -532,6 +534,8 @@ while (std::getline(maps, line)) {
 ② maps 每行还带权限/偏移/路径，`MEMORY_BASIC_INFORMATION` 只有 `Protect`/`Type`/`AllocationBase`；
 ③ 性能：maps 是一次 `read` + 解析（~几十 µs），`VirtualQuery` 循环要遍历整个地址空间（几十万次，
 **毫秒级**）——两者都是冷路径（指针审计），可接受。
+
+> **已决策（见 `Q05`）**：模块/文件映射的归属用 `EnumProcessModulesEx` + `GetMappedFileNameW` 可解；`MEM_PRIVATE` 的「谁映射的」不可解——API 文档写清「只保证区间与权限，不保证用途」。
 
 **迁移方案**：`MigrationReadMappedRanges` 的 Windows 分支**保留**，但把过滤条件从
 `mbi.State == MEM_COMMIT` 改为 `mbi.State != MEM_FREE`（含 RESERVE），并在调用方
@@ -576,6 +580,8 @@ if (!MigrationReadMappedRanges(&mapped_ranges)) {
 调用方 `OSError`）；**libevent 2.1.8** `event_iocp.c:66 loop`（IOCP 取包失败即 `break` 并 `event_warnx`，
 同样是「失败即降级 + 告警」的写法）。
 
+
+> **已决策（见 `Q05`）**：失败文案按平台改写（Windows = `VirtualQuery` 遍历失败 + `GetLastError`）；判定仍是**近似等价**（模块/文件映射可解，匿名区用途不可解），不升级为「不可能」。
 **等价性**：`近似等价`——文案与失败语义都是「平台专属」的：Linux 读不到 maps 意味着
 `/proc` 未挂载或权限异常；Windows 的 `VirtualQuery` 失败意味着地址空间遍历异常（几乎不会发生）。
 两者的降级动作相同（`fail(...)`，审计不可用），但**文案必须改**，否则会在 Windows 上误导排查方向。

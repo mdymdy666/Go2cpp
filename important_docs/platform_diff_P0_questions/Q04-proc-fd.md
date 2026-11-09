@@ -1,6 +1,6 @@
 # Q04 · `/proc/<pid>/fd` 明细
 
-> **状态**：待决策 ｜ **关联**：`platform_diff/09-diagnostics.md` §2、`platform_diff_code/by-module/os.md:441`、`debug.md:761`、`13-equivalence-matrix.md` #49 附近
+> **状态**：已决策（见 `WindowsCantDo/`）｜ **关联**：`platform_diff/09-diagnostics.md` §2、`platform_diff_code/by-module/os.md:441`、`debug.md:761`、`13-equivalence-matrix.md` #50
 > **一句话**：`/proc/<pid>/fd` 给的是「fd 号 → 目标」的**明细**；Windows 的公开 API 只能给**数量**（`GetProcessHandleCount`），要明细只能自己登记，或走未文档化的 `NtQuerySystemInformation`。
 
 ## 1. Linux 语义（精确定义）
@@ -63,4 +63,6 @@
 
 **落地要求**：`open_fds` 字段在 Windows 上必须改名/改语义为 `handle_count`（或标 `unavailable`），API 文档写清口径差异；`debug.md:761` 的未核实项（句柄数 vs fd 数的差值分布）要么测出结论、要么删掉，不许留模糊表述。
 
-**用户最终决策（2026-11-10）**：**部分可解，按本文推荐落地**——自身明细（`GetFinalPathNameByHandleW` + 进程内注册表）实现，ETW 只进 `--diagnose`；唯一真正无解的**跨进程句柄枚举**显式报 `kPlatformUnsupported` + log，不静默。无解子项不单列文件，见 [`WindowsCantDo/README.md`](../platform_diff/WindowsCantDo/README.md) §1 的不入清单。
+**用户最终决策（2026-11-10）**：**不可能等价（须论证）——「跨进程句柄枚举」这一部分**：Windows 公开 API 只给数量（`GetProcessHandleCount`），要给**别人**的 fd 明细只能走未文档化的 `NtQuerySystemInformation`，按 `00-method.md` §3 不算等价；该子项显式报 `kPlatformUnsupported` + log，不静默。
+**能解的那一半**判**近似等价（须论证）**：自身明细用 `GetFinalPathNameByHandleW`（Vista+）+ 进程内注册表（open/socket 时登记，带创建序号防 ABA）；ETW 只进 `--diagnose`。补偿点两条：① `open_fds` 改名/改语义为 `handle_count`（句柄 vs fd 口径差异）；② 注册表覆盖不到第三方库打开的 fd，API 文档必须写明。
+无解子项作为**能力缺口**记入 [`WindowsCantDo/08-proc-fd.md`](../platform_diff/WindowsCantDo/08-proc-fd.md)。

@@ -849,6 +849,8 @@ Windows 侧只留 `net_types.hpp` + `std::filesystem`。**这是编译前提，�
 | **C2** 能力探测调用 | 104, 109, 118, 305, 348, 509, 551, 566, 633 | 9 | `open`/`fstat`/`read`（读 `/proc`）· `opendir`（`/proc/self/fd`）· `epoll_create1` · `getifaddrs` · `statfs` · `statvfs` · `uname` | 近似 ×7 / **不可能 ×2** |
 | **合计** | — | **20** | — | **0 / 7 / 2 / 11** |
 
+> **已决策（见 `Q04`）**：`capability.cpp` 的 `/proc/self/fd` 类探测只保留计数口径；要明细的调用方得到 `kPlatformUnsupported`，不做「看起来有、其实没有」的降级。
+
 ### 4.2 C1 Linux 头（29–40：11 点）
 
 **原代码**
@@ -942,6 +944,8 @@ Windows 侧只留 `net_types.hpp` + `std::filesystem`。**这是编译前提，�
    两个 API 拼；
 5. `uname` → `uv_os_uname` 同款（`RtlGetVersion` 动态取，**不要** `GetVersionEx`——它在 Win8.1+
    会谎报 6.2）。
+
+> **已决策（见 `Q04`）**：`ProbeSelfFd`（`:305`）改 `GetProcessHandleCount`，能力项报 `available=false` + `reason`（**不填 0**）；跨进程 fd 明细不在能力探测的承诺范围内。
 
 ### 4.4 本文件合计
 

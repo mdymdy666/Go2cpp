@@ -245,6 +245,8 @@
 2. **卡死诊断**：改用 `MiniDumpWriteDump`（dbghelp，`MiniDumpNormal`）或 `AddVectoredExceptionHandler` + `CaptureStackBackTrace`，替代 `backtrace()`+`SIGUSR1`；
 3. **低负载门禁**：改用 `GetSystemTimes` 算 CPU 占用率，替代 `/proc/loadavg`。
 
+> **已决策（见 `Q03`）**：`/proc/loadavg` 门禁在 Windows 上**没有等价指标**——`getloadavg()` 返回 `nullopt`，测试门禁改用 CPU 利用率（替代方案），阈值重标定。
+
 ### 5.3 说明性行（`:23`，1 点 = 不需迁移）
 
 `:23` 是文件头注释「S2 网络通信：socketpair(AF_UNIX) 帧收发…」——测试说明，不含待迁移逻辑。
@@ -419,6 +421,8 @@ watchdog 判定卡死时**逐线程 `pthread_kill(SIGUSR1)` 打印栈**（`Print
 **开源库对照**：**libuv 1.53.0** `src/win/` 全文无 `sigaltstack`（零命中）；Windows 用 **SEH**（`AddVectoredExceptionHandler` + `EXCEPTION_STACK_OVERFLOW`）实现栈溢出处理，机制完全不同。
 **判定**：`:70` 等价；`:32` 近似；`:183` **SKIP**（`sigaltstack` 是 POSIX 专属；`SIGSEGV` 栈增长在 Windows 走 SEH，语义不等价）。
 **SKIP 条件**：`#if defined(__linux__) && defined(__x86_64__)`（文件 `:282` 已有）；Windows 分支保留「128 KiB 默认栈」断言，跳过深递归增长用例，打印 `[SKIP] sigaltstack/SIGSEGV 栈增长仅 POSIX`。
+
+> **已决策（见 `Q02`）**：`:183` 的 `sigaltstack` 补装**不迁移**——growable stack 已关闭；Windows 分支只断言「128 KiB 默认栈 + VEH 能记录栈溢出」，不测「续跑」。
 **替代测试建议**：Windows 侧改用 `AddVectoredExceptionHandler` 捕获 `EXCEPTION_STACK_OVERFLOW`，断言「handler 被调用且 Fiber 能恢复到 64 KiB 初始栈之后继续跑」——测的是**同一契约**（可增长），不是同一机制。
 **合计**：3 点 = 等价 **1** / 近似 **1** / SKIP **1** / 不需 0。
 
@@ -562,6 +566,8 @@ watchdog 判定卡死时**逐线程 `pthread_kill(SIGUSR1)` 打印栈**（`Print
 | 16 | `fiber_switch_stress.cpp` | 2 | `/proc/self/statm` | 无 `/proc` | `#if defined(__linux__)` | `GetProcessMemoryInfo` | §10.4 |
 | 17 | `fiber_arena_stress.cpp` | 1 | `/proc` 观测 | 无 `/proc` | `#if defined(__linux__)` | `GetProcessMemoryInfo` | §10.5 |
 | 18 | `fiber_opt_scenarios.cpp` | 1 | `/proc` 观测 | 无 `/proc` | `#if defined(__linux__)` | `GetProcessMemoryInfo` | §10.6 |
+
+> **已决策（见 `Q03`）**：`stress_final` 的 loadavg 断言在 Windows 上删掉（`nullopt`），改断言 CPU 利用率门禁；`/proc/status` 的 RSS 用 `GetProcessMemoryInfo` 替代。
 
 > **合计 SKIP**：15+13+7+5+2+1+9+1+9+9+7+1+4+2+1+2+1+1 = **90** ✓
 

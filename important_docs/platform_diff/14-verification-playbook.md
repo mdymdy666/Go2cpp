@@ -366,25 +366,26 @@ assert(after <= before + 8);                // 容差覆盖 CRT/线程池的一�
 | §7 常见陷阱 | ✅（七条） |
 | §8 本项目清单 | ✅（按章列出必测项） |
 | §9 可跑模板 | ✅（`ctest` 骨架 + 10 条假验证清单 + 双跑脚本 + 句柄泄漏门禁） |
-| §11 现有测试盘点 | ✅（208 个 ctest 用例 + 484 个测试源文件实测扫描；缺口 11 个目录） |
+| §11 现有测试盘点 | ✅（默认配置 **239** / 全开 **318** 个 ctest 用例 + 484 个测试源文件实测扫描；缺口见 §11.3） |
 
 ---
 
 ## 11. 本项目现有测试盘点（R4 实测扫描）
 
-> **扫描在 `84b980b` 上执行**（2026-11-09；`.build-pa/CTestTestfile.cmake` 生成于 15:34，HEAD 那次提交只改文档）。
+> **扫描在 `6967848` 上执行**（2026-11-09）：`.build-t2`（默认配置：`GO2CPP_WITH_BENTO=OFF`、`GO2CPP_BUILD_BENCHMARKS=OFF`）**239** 条；`.build-t2-full`（`BENTO=ON`、`BENCHMARKS=ON`）**318** 条。两个 `CTestTestfile.cmake` 均生成于 18:37，与 HEAD 的 T2 接线提交同步。
 > 环境：WSL Linux + GCC 13，配置 `-DGO2CPP_BUILD_TESTS=ON`。
-> **口径**：「已进根 ctest」= 该目录的用例出现在 `ctest -N` 的 208 条清单里；**模块开关关闭**与**独立工程**都算「否」并注明原因——不把「代码存在」当「测试在跑」。
+> **口径**：「已进根 ctest」= 该目录的用例出现在 `ctest -N` 的清单里（默认 239 / 全开 318，两套分别统计）；**模块开关关闭**与**独立工程**都算「否」并注明原因——不把「代码存在」当「测试在跑」。**数字随接线变化，以 `ctest -N` 实测为准**，不要抄本节的数字。
 
 ### 11.1 扫描命令（可一键复现）
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-ctest --test-dir .build-pa -N | grep -E '^  Test +#[0-9]+:' | wc -l    # 208（注意 <100 的编号是 "Test  #7"，两个空格）
+ctest --test-dir .build-t2 -N | grep -cE '^  Test +#[0-9]+'       # 239（默认配置）
+ctest --test-dir .build-t2-full -N | grep -cE '^  Test +#[0-9]+'  # 318（BENTO/BENCHMARKS 全开）
 find tests -name '*.cpp' | wc -l                                      # 484
 find tests -name '*.cpp' | cut -d/ -f2 | sort | uniq -c | sort -rn    # 每目录文件数
-grep -rn 'tests/json' cmake/ CMakeLists.txt                           # 0 行 = 未接线
-grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-pa/CMakeCache.txt   # 哪些模块被开关关掉
+grep -rn 'tests/json' cmake/ CMakeLists.txt                           # T2 后应 >0（已接线）
+grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-t2/CMakeCache.txt    # 哪些模块被开关关掉
 ```
 
 ### 11.2 目录清单（39 个目录 + 根入口）
@@ -403,12 +404,12 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-pa/CMakeCache.txt   # 哪些�
 | `tests/debug` | 22 | 是 | Fiber 调试器、断点、事件、转储 |
 | `tests/distributed` | 14 | 是（12 个用例） | registry / lock / election / transport / snapshot / 多进程 |
 | `tests/encoding` | 8 | 是 | base64 / hex / binary / csv |
-| `tests/enhanced` | 1 | 否（Python 脚本，`GO2CPP_BUILD_ENHANCED=OFF`） | 增强工具：cli / doctor / 迁移 / 回放（非 C++ 用例） |
-| `tests/error` | 6 | 否（**独立工程**，自带 6 个 ctest 用例） | 错误码词表、映射、类型链、`ErrorLocal` Fiber 迁移 |
+| `tests/enhanced` | 1 | 是（`enhanced-report`，Python 脚本，不计 C++ 用例） | 增强工具：cli / doctor / 迁移 / 回放（非 C++ 用例） |
+| `tests/error` | 6 | 是（6 个用例；独立可执行已接根 ctest） | 错误码词表、映射、类型链、`ErrorLocal` Fiber 迁移 |
 | `tests/frame` | 1 | 是 | 帧编解码 |
 | `tests/go_api` | 7 | 否（`GO2CPP_WITH_GO_API=OFF`） | Go 风格 API 兼容层 |
 | `tests/hash` | 6 | 是 | crc32 / md5 / sha |
-| `tests/json` | 18 | 否（**未接线**：cmake 零引用） | JSON 解析、流式、数字契约、反射转换 |
+| `tests/json` | 18 | 是（18 个 `go2cpp_json_test_*` 用例） | JSON 解析、流式、数字契约、反射转换 |
 | `tests/logging` | 4 | 是 | 日志缓冲、轮转、配置 |
 | `tests/math` | 2 | 是 | math + rand |
 | `tests/media` | 15 | 否（`GO2CPP_WITH_MEDIA=OFF`） | 音频、采集、编解码、降级、E2E |
@@ -418,8 +419,8 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-pa/CMakeCache.txt   # 哪些�
 | `tests/os` | 13 | 是 | 目录、进程、hook 冲突、监控采集 |
 | `tests/p2p` | 10 | 是（7 个用例） | STUN、打洞、ICE、中继刷新、互进程 |
 | `tests/path` | 2 | 是 | 路径词法、filepath |
-| `tests/platform` | 1 | 否（**未接线**：cmake 零引用） | last_error / steady_clock / wake_event |
-| `tests/rd_net` | 4 | 否（**独立工程**，根工程未 `add_subdirectory`） | socket / event_loop / protocol / reliability |
+| `tests/platform` | 1 | 是（`go2cpp_platform_test`） | last_error / steady_clock / wake_event |
+| `tests/rd_net` | 4 | 是（4 个用例；独立可执行已接根 ctest） | socket / event_loop / protocol / reliability |
 | `tests/reflect` | 1 | 是 | 反射编解码 |
 | `tests/relay` | 10 | 是（8 个用例） | relay 管道、hub、租约、心跳、场景 |
 | `tests/replay` | 11 | 是 | 录制回放 v5、资源、定时器、IO |
@@ -429,22 +430,22 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-pa/CMakeCache.txt   # 哪些�
 | `tests/storage` | 15 | 是 | KV、leveldb、memcache、队列、ORM、审计 |
 | `tests/tools` | 9 | 是 | strings / strconv / fmt / errors / 时间 |
 | `tests/tunnel` | 2 | 是 | 隧道 |
-| `tests/windows` | 1 | 否（**未接线**：cmake 零引用） | Windows 冒烟 |
+| `tests/windows` | 1 | 是（`go2cpp_windows_smoke_test`） | Windows 冒烟 |
 | `tests/test_main.cpp`（根） | 1 | 是 | 巨型 `go2cpp_tests` 入口（多模块共用） |
 
-合计：**39 个目录 + 1 个根入口 = 484 个 `*.cpp`**；其中已进根 ctest 的目录占 **307 个**，未进 **177 个**（12+23+89+1+6+7+18+15+1+4+1）。
+合计：**39 个目录 + 1 个根入口 = 484 个 `*.cpp`**；其中已进根 ctest 的目录占 **338 个**，未进 **146 个**（12+23+89+15+7，全是模块开关关闭）。
 
 ### 11.3 缺口分析
 
-**（1）测试在仓库里，但根 ctest 完全不跑（未接线）——20 个 cpp**
+**（1）原「未接线」的 3 个目录已随 T2 接线——20 个 cpp**
 
 | 目录 | 文件数 | 证据 |
 |---|---:|---|
-| `tests/json` | 18 | `grep -rn 'tests/json' cmake/ CMakeLists.txt` 零命中 |
-| `tests/platform` | 1 | 同上零命中 |
-| `tests/windows` | 1 | 同上零命中 |
+| `tests/json` | 18 | 已接线：`ctest -N` 里有 18 条 `go2cpp_json_test_*` |
+| `tests/platform` | 1 | 已接线：`go2cpp_platform_test` |
+| `tests/windows` | 1 | 已接线：`go2cpp_windows_smoke_test` |
 
-风险是「以为有测试，其实 CI 从未执行」——`tests/json` 的 18 个文件覆盖解析、流式、数字契约、反射转换，全部空转。
+`tests/json` 18、`tests/platform` 1、`tests/windows` 1 现已全部进根 ctest（`go2cpp_json_test_*` / `go2cpp_platform_test` / `go2cpp_windows_smoke_test`），「代码在、CI 不跑」的盲区已消除（证据：`ctest --test-dir .build-t2 -N`）。
 
 **（2）模块开关关闭导致整块测试不构建——146 个 cpp**
 
@@ -458,14 +459,14 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-pa/CMakeCache.txt   # 哪些�
 
 `src/media/audio.cpp` 正是 13 章违规 #14（直调 `::dlopen/::dlsym`）与 #19（SIGPIPE 无守卫）的所在文件；开关关闭意味着这两条**永远不会被测试拦住**。
 
-**（3）独立工程，不在根 ctest——10 个 cpp / 10 个用例**
+**（3）原「独立工程」已并入根 ctest——10 个 cpp / 10 个用例**
 
 | 目录 | 文件数 | 自带用例 | 证据 |
 |---|---:|---:|---|
 | `tests/error` | 6 | 6 | `tests/error/CMakeLists.txt` 注释原文：「本任务的改动边界只允许把测试放在 tests/** 下……因此这里自带一个最小工程」 |
-| `tests/rd_net` | 4 | 4 | `tests/rd_net/CMakeLists.txt`：「用法（在根工程里）：`add_subdirectory(tests/rd_net)`」——根 `CMakeLists.txt` 没有这一行 |
+| `tests/rd_net` | 4 | 4 | 已并入根 ctest：`ctest -N` 里有 4 条 `rd_net_*`（独立 `ctest --test-dir tests/rd_net` 仍可单跑） |
 
-CI 只跑根 ctest 时，这两块是盲区，必须单独 `ctest --test-dir`。
+两块现在都出现在根 ctest（`error_*` 6 条 + `rd_net_*` 4 条）；若单独构建，仍可 `ctest --test-dir tests/error` / `tests/rd_net` 复跑。
 
 **（4）在 ctest 但覆盖薄（按 13 章 P0 对齐）**
 
@@ -479,64 +480,7 @@ CI 只跑根 ctest 时，这两块是盲区，必须单独 `ctest --test-dir`。
 
 ### 11.4 补测试优先级（Top 5）
 
-| 序 | 模块 | 为什么先补 | 最小动作 |
-|---:|---|---|---|
-| 1 | `src/platform` | 13 章每一条「近似等价」的补偿（errno 归一、QPC 单调、wake_event）都落在这三个文件，却零 ctest 覆盖 | 把 `tests/platform/test_platform.cpp` 接进 `cmake/Go2CppTests.cmake`；补 WSA→errno 表、QPC 回退、跨版本唤醒三组 |
-| 2 | `src/json` | 18 个测试文件已写好，接线即可获得覆盖——投入最小、收益最大 | `add_executable` + `add_test` 接进根 ctest，先在 Linux 跑通 |
-| 3 | `src/os`（`proc`/`file`/`dir`） | 13 章 P0-2；`file.cpp`/`dir.cpp` 是空 TU，进程层是死代码 | 补「子进程读父进程全局变量必须失败」「同卷 `rename` 原子」「目录 `fsync` 显式拒绝」三个用例 |
-| 4 | `src/network`（`sendmsg` 族） | 13 章 P0-1；Windows 运行时零证据 | L3 对照：32 包逐字节 + `MSG_TRUNC` 归一 + 部分成功语义 |
-| 5 | `src/media`（`audio.cpp`） | 违规 #14/#19 都在此文件，开关 OFF 使其永不暴露 | 打开 `GO2CPP_WITH_MEDIA` 的最小构建，或单独给 `audio.cpp` 加编译 + 行为用例 |
-
-### 11.5 未核实项（如实标注）
-
-- 本节只执行了 `ctest -N`（**列清单**），**没有运行** 208 个用例：「进 ctest」只证明注册，不证明通过。
-- MSVC/Windows 配置未扫（`.build-p0a-win` 存在，但未确认是否为当前源码的配置）。
-- `tests/enhanced` 是 Python 增强脚本（`GO2CPP_BUILD_ENHANCED=OFF`），不计入 C++ 用例统计。
-
-### 11.3 缺口分析
-
-**（1）测试在仓库里，但根 ctest 完全不跑（未接线）——20 个 cpp**
-
-| 目录 | 文件数 | 证据 |
-|---|---:|---|
-| `tests/json` | 18 | `grep -rn 'tests/json' cmake/ CMakeLists.txt` 零命中 |
-| `tests/platform` | 1 | 同上零命中 |
-| `tests/windows` | 1 | 同上零命中 |
-
-风险是「以为有测试，其实 CI 从未执行」——`tests/json` 的 18 个文件覆盖解析、流式、数字契约、反射转换，全部空转。
-
-**（2）模块开关关闭导致整块测试不构建——146 个 cpp**
-
-| 目录 | 文件数 | 关闭它的是 |
-|---|---:|---|
-| `tests/bento` | 89 | `GO2CPP_WITH_BENTO=OFF` |
-| `tests/bench` | 23 | `GO2CPP_BUILD_BENCHMARKS=OFF`（且无 `add_test`） |
-| `tests/media` | 15 | `GO2CPP_WITH_MEDIA=OFF` |
-| `tests/app` | 12 | `GO2CPP_WITH_APP=OFF` |
-| `tests/go_api` | 7 | `GO2CPP_WITH_GO_API=OFF` |
-
-`src/media/audio.cpp` 正是 13 章违规 #14（直调 `::dlopen/::dlsym`）与 #19（SIGPIPE 无守卫）的所在文件；开关关闭意味着这两条**永远不会被测试拦住**。
-
-**（3）独立工程，不在根 ctest——10 个 cpp / 10 个用例**
-
-| 目录 | 文件数 | 自带用例 | 证据 |
-|---|---:|---:|---|
-| `tests/error` | 6 | 6 | `tests/error/CMakeLists.txt` 注释原文：「本任务的改动边界只允许把测试放在 tests/** 下……因此这里自带一个最小工程」 |
-| `tests/rd_net` | 4 | 4 | `tests/rd_net/CMakeLists.txt`：「用法（在根工程里）：`add_subdirectory(tests/rd_net)`」——根 `CMakeLists.txt` 没有这一行 |
-
-CI 只跑根 ctest 时，这两块是盲区，必须单独 `ctest --test-dir`。
-
-**（4）在 ctest 但覆盖薄（按 13 章 P0 对齐）**
-
-| 模块 | 现状 | 缺什么 |
-|---|---|---|
-| `src/os` 进程/文件/目录层 | `tests/os` 有 13 个 cpp，但 `test_os_dir.cpp` 明确打印 SKIP | `proc.cpp`（P0-2，空 TU + 死代码）、`file.cpp`/`dir.cpp`（空 TU）、`shm.cpp`、`pty.cpp`、`mq.cpp` 无有效用例 |
-| `src/network` 的 `sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg` | Linux 侧有用例，Windows 路径只有静态判定 | 13 章 §6 记的「运行时仍未知」——没有 Windows demo/CI 记录 |
-| `src/platform` | 1 个测试文件，且未接线 | `last_error`（WSA→errno）、`steady_clock`（QPC 单调回退）、`wake_event` 三件全无 ctest 覆盖 |
-
-**（5）`src` 的 30 个顶层目录全部有同名 `tests` 目录**——所以「缺测试」不是缺目录，而是**缺开关、缺接线、缺 Windows 侧执行**。
-
-### 11.4 补测试优先级（Top 5）
+> **T2 接线后**：序 1（`src/platform`）与序 2（`src/json`）已进根 ctest（`go2cpp_platform_test` / 18 个 `go2cpp_json_test_*`），下表保留原优先级供回溯。
 
 | 序 | 模块 | 为什么先补 | 最小动作 |
 |---:|---|---|---|
@@ -548,6 +492,6 @@ CI 只跑根 ctest 时，这两块是盲区，必须单独 `ctest --test-dir`。
 
 ### 11.5 未核实项（如实标注）
 
-- 本节只执行了 `ctest -N`（**列清单**），**没有运行** 208 个用例：「进 ctest」只证明注册，不证明通过。
+- 本节只执行了 `ctest -N`（**列清单**），**没有运行** 这 239 / 318 个用例：「进 ctest」只证明注册，不证明通过。
 - MSVC/Windows 配置未扫（`.build-p0a-win` 存在，但未确认是否为当前源码的配置）。
 - `tests/enhanced` 是 Python 增强脚本（`GO2CPP_BUILD_ENHANCED=OFF`），不计入 C++ 用例统计。

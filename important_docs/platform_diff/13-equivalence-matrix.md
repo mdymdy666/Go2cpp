@@ -10,12 +10,12 @@
 
 | 判定 | 行数 | 含义 | 代码层该做什么 |
 |---|---:|---|---|
-| **等价** | **10** | 五维可观察结果全一致 | 直接映射，仍要一条对照测试 |
+| **等价** | **9** | 五维可观察结果全一致 | 直接映射，仍要一条对照测试 |
 | **近似等价（须论证）** | **43** | 有可量化差异，必须补偿 | 差异定义 + 补偿手段 + 调用方感知方式，写进 API 文档 |
-| **不可能等价（须论证）** | **16** | 物理上做不到 | **显式拒绝**（`ENOTSUP`）+ 能力位 + 文档，**绝不静默降级** |
-| 合计 | **69** | 48 类调查表净落点 54 行 + audit 遗漏新增 3 行 + 表外补充 3 行 = 60 行；R2.6 再补 7 行（6 个新能力 + `munmap` 拆行）；R4 再拆 2 行（#54 → #54/#54a、#60 → #60/#60a）——**拆的是合并行里两个判定不同的能力**，不新增覆盖 | — |
+| **不可能等价（须论证）** | **19** | 物理上做不到 | **显式拒绝**（`ENOTSUP`）+ 能力位 + 文档，**绝不静默降级** |
+| 合计 | **71** | 48 类调查表净落点 54 行 + audit 遗漏新增 3 行 + 表外补充 3 行 = 60 行；R2.6 再补 7 行（6 个新能力 + `munmap` 拆行）；R4 再拆 2 行（#54 → #54/#54a、#60 → #60/#60a）；R5 再拆 1 行（#48 → #48/#48a，`getloadavg` 与 `/proc/stat` 判定不同）并补 1 行（#48b `/proc/sys/*`）——**拆/补的都是判定不同的能力** | — |
 
-> **三档合计：10 + 43 + 16 = 69（共 69 行）**；16 项「不可能」不是「偷懒清单」——每一项在 §2 都给了核心论据、最接近替代与论证位置；
+> **三档合计：9 + 43 + 19 = 71（共 71 行）**；19 项「不可能」不是「偷懒清单」——每一项在 §2 都给了核心论据、最接近替代与论证位置；
 > 论证不在本表的，必须回对应章节看完整模板（[`00-method.md`](00-method.md) §3.3 的六段式）。
 
 ### 0.1 怎么读一行
@@ -40,7 +40,7 @@
 
 ---
 
-## 1. 主表（共 69 行）
+## 1. 主表（共 71 行）
 
 > 逐行可查。**能力**列按「Linux 调用名」排序，同一族合并不超过 3 个 API（合多了会丢差异）。
 
@@ -48,7 +48,7 @@
 
 | # | 能力 | Linux 语义 | Windows 语义 | 差异 | 等价方案（真实 API） | 参考依据（项目 文件:函数） | 本项目现状 | 判定 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | `epoll_create1/ctl/wait` | 注册 fd + 兴趣位，`wait` 返回**就绪**列表；水平/边缘触发；`EPOLLONESHOT` | `CreateIoCompletionPort` + `GetQueuedCompletionStatus(Ex)`：**完成**模型，只有「投递的 op 完成了」，无兴趣位、无 oneshot | 就绪 vs 完成；无兴趣集；取消会丢已取走的数据；`poll()` 探测不可实现 | IOCP 三件套（`CreateIoCompletionPort`/`GetQueuedCompletionStatus`/`PostQueuedCompletionStatus`）；就绪语义用 AFD（`\\.\AFD`）或 `WSAEventSelect` | Asio `detail/impl/win_iocp_io_context.ipp:437`；libuv `src/win/poll.c:77` | 违规 #1（`io_backend_wsa_poll.cpp:88-129` 只轮询前 N 个）；已决策直上 IOCP（01 §6） | 近似等价（须论证） |
+| 1 | `epoll_create1/ctl/wait` | 注册 fd + 兴趣位，`wait` 返回**就绪**列表；水平/边缘触发；`EPOLLONESHOT` | `CreateIoCompletionPort` + `GetQueuedCompletionStatus(Ex)`：**完成**模型，只有「投递的 op 完成了」，无兴趣位、无 oneshot | 就绪 vs 完成；无兴趣集；取消会丢已取走的数据；`poll()` 探测不可实现 | IOCP 三件套（`CreateIoCompletionPort`/`GetQueuedCompletionStatus`/`PostQueuedCompletionStatus`）；就绪语义用 AFD（`\\.\AFD`）或 `WSAEventSelect` | Asio `detail/impl/win_iocp_io_context.ipp:437`；libuv `src/win/poll.c:77` | 违规 #1（`io_backend_wsa_poll.cpp:88-129` 只轮询前 N 个）；已决策直上 IOCP（01 §6）；**IOCP 是替代不是等价** | 不可能等价（须论证），替代 IOCP |
 | 2 | `poll/ppoll` + `select` | 就绪列表；可等**任意** fd（管道/eventfd/tty）；`FD_SETSIZE=1024` | `WSAPoll`（仅 socket，Win7 有 bug）；`select`（`fd_set` 是 SOCKET 数组，默认 64） | 只支持 socket；`WSAPoll` 连接失败不报 `POLLOUT`、被删 socket 不通知；`select` 有 64 上限 | `WSAPoll` + `getsockopt(SO_ERROR)` 兜底；或 `WSAEventSelect` + `WSAWaitForMultipleEvents` + `WSAEnumNetworkEvents`（无上限） | curl `lib/select.c:272`、`lib/multi.c:1239-1370`；CPython `Modules/selectmodule.c:29-37` | 违规 #1（WSAPoll 后端）；`tunnel/net.cpp:158,182`、`http2/tls_transport.cpp:407` 在用 poll | 近似等价（须论证） |
 | 3 | `eventfd` | 8 字节内核计数器：`write` 累加、`read` 清零；**可被 poll/epoll 等待**；`EFD_NONBLOCK` 满则 `EAGAIN` | 无；`CreateEvent` 的 HANDLE **不能**被 `WSAPoll` 等；`WSACreateEvent`+`WSASetEvent` 可被 `WSAWaitForMultipleEvents` 等 | 不是 fd；不能与普通 fd 同集等待；语义是「计数器」而非「事件」 | reactor：`WSACreateEvent`/`WSASetEvent`/`WSAResetEvent`；IOCP：`PostQueuedCompletionStatus` 伪完成包 | curl `lib/multi.c:1239-1370`；libuv `src/win/async.c:uv__async_notify` | 违规 #2（`wake_event.cpp:44-51` 用 `CreateEventW`） | 近似等价（须论证） |
 
@@ -58,7 +58,7 @@
 |---|---|---|---|---|---|---|---|---|
 | 4 | `socket/accept/close` 句柄 | `int fd`，与文件同一空间；`-1`；`close()` 通用；`accept4` 原子设 `NONBLOCK+CLOEXEC` | `SOCKET`=`UINT_PTR`（64 位），与 `HANDLE` 不同空间；`INVALID_SOCKET`；**必须** `closesocket`；`accept` 无 flags | 宽度（`static_cast<int>` 截断）、无效值、关闭函数、accept 不原子 | 句柄用 `SOCKET`/`std::intptr_t` + `closesocket`；accept 后立刻 `ioctlsocket(FIONBIO)` | libuv `src/win/poll.c:406 uv_poll_init`；CPython `Modules/socketmodule.c` | 违规 #3（`p2p/transport.cpp:78,106`、`udp_batch.cpp:179,209` 仍 `int fd`+`::close`）、#4（`socket.cpp:2172` 截断） | 近似等价（须论证） |
 | 5 | `connect` 完成判定 | 非阻塞 connect → `EINPROGRESS` → `poll(POLLOUT)` + `getsockopt(SO_ERROR)` | 同左，但 `WSAPoll` 可能**不报** `POLLOUT`/`POLLERR`（Win7 尤其） | 不能只看 `POLLOUT`，必须查 `SO_ERROR` | `WSAPoll`/`select` + `getsockopt(SOL_SOCKET, SO_ERROR)` | curl `lib/select.c:272`；02 §4.3 | `socket.cpp:1239`、`tunnel/net.cpp:235` 已补 | 等价 |
-| 6 | `sendmsg` | 一次提交 iovec 数组；UDP 拼成**一个数据报**；返回字节数；段数受 `UIO_MAXIOV` | `WSASendMsg`（`WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` 取指针）→ 降级 `WSASend`（多 WSABUF）/`WSASendTo`（单段） | `dwBufferCount` 是 `DWORD`；单段 `ULONG` ≤4GiB−1；`WSASendTo` 只 1 段；`iovec` 与 `WSABUF` **字段顺序相反** | `WSASendMsg`（进程级缓存指针）+ 降级路径；`iovec`→`WSABUF` 逐项搬运 | libevent `event_iocp.c:113,148`；libuv `src/win/udp.c` | 违规 #17/P0-1：`socket.cpp:960-997` 曾 `ENOSYS`，现 `:1461` 已实现（Windows 运行时未测） | 等价 |
+| 6 | `sendmsg` | 一次提交 iovec 数组；UDP 拼成**一个数据报**；返回字节数；段数受 `UIO_MAXIOV` | `WSASendMsg`（`WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` 取指针）→ 降级 `WSASend`（多 WSABUF）/`WSASendTo`（单段） | `dwBufferCount` 是 `DWORD`；单段 `ULONG` ≤4GiB−1；`WSASendTo` 只 1 段；`iovec` 与 `WSABUF` **字段顺序相反** | `WSASendMsg`（进程级缓存指针）+ 降级路径；`iovec`→`WSABUF` 逐项搬运 | libevent `event_iocp.c:113,148`；libuv `src/win/udp.c` | 违规 #17/P0-1：`socket.cpp:960-997` 曾 `ENOSYS`，现 `:1461` 已实现（Windows 运行时未测）；`WSASendMsg` 需运行期取指针、失败要降级 | 近似等价（须论证） |
 | 7 | `recvmsg` 截断语义 | 一次一个数据报；缓冲不足返回**已复制字节数** + `msg_flags` 置 `MSG_TRUNC`（不是错误） | `WSARecvMsg` 缓冲不足返回 **`WSAEMSGSIZE` 错误码** | 截断是「成功+标志」还是「错误」；`MSG_TRUNC` 数值不同（Linux `0x20` / Winsock `0x0100`） | `WSARecvMsg` + 把 `WSAEMSGSIZE` 归一成「成功 + MSG_TRUNC + 已复制字节数」 | libuv `src/win/udp.c:uv__process_udp_recv_req`、`include/uv.h:675-677` | `socket.cpp:1521`（1524-1552）已归一 | 等价 |
 | 8 | `sendmmsg/recvmmsg` | 一次 N 个；返回**已发送/已收条数**（部分成功）；首包 `EAGAIN` 才等待 | 无 → 循环 `WSASendMsg`/`WSARecvMsg` | N 次系统调用 vs 1 次（性能）；部分成功语义**可保持** | 循环调用 + **一包一消息**（绝不合并/拆分） | libuv `src/win/udp.c`；02 §2.4 | `send_batch_impl`/`recv_batch_impl` 已循环实现（`socket.cpp:1904`/`:1777`） | 近似等价（须论证） |
 | 9 | `shutdown` | `SHUT_RD=0/SHUT_WR=1/SHUT_RDWR=2` | `SD_RECEIVE/SD_SEND/SD_BOTH`，**值相同、名字不同**；SDK 无 `SHUT_*` 宏 | 仅宏名不同 | `constexpr SHUT_RD=SD_RECEIVE` 等（放 `net_types.hpp`） | 02 §3 | 违规 #6（`socket.cpp:806-810` 直接转发 `how`） | 等价 |
@@ -127,12 +127,14 @@
 | 46 | 文件锁 `fcntl` / `LockFileEx` | `fcntl(F_SETLK)` 是 **advisory**——不加锁的进程照样读写 | `LockFileEx` 是 **mandatory**——别人读被锁区间直接 `ERROR_LOCK_VIOLATION` | 强制 vs 建议；**锁住的字节不能存数据也不能被读** | 两边都用；文档写明「Windows 上未加锁的第三方工具读不到被锁区间」 | SQLite `src/os_win.c:2851`、`src/os.h:203-216` | 未使用（跨进程互斥方案待定） | 不可能等价（须论证） |
 | 47 | `opendir/readdir` + `stat/lstat/symlink/chmod` | 返回 `.`/`..`；`lstat` 不跟随；`S_ISLNK`；`chmod` 设权限 | `FindFirstFile/FindNextFile` **不返回** `.`/`..`；`FILE_FLAG_OPEN_REPARSE_POINT` + `FILE_ATTRIBUTE_REPARSE_POINT`；`chmod` 只有只读位 | `.`/`..` 要自己补；重解析点不止符号链接（还有 junction）；`st_ino` 需 `FILE_ID_INFO` | `FindFirstFile` 封装 + 自补 `.`/`..`；重解析点按 tag 区分；`chmod` 文档化降级 | libuv `src/win/fs.c:1626 fs__opendir`；03 §7 | 未实现 #3（`os/dir.cpp` 空 TU；`tests/os/test_os_dir.cpp` 打印 SKIP） | 近似等价（须论证） |
 
-### H. 诊断与系统信息（6 行）
+### H. 诊断与系统信息（8 行）
 
 | # | 能力 | Linux 语义 | Windows 语义 | 差异 | 等价方案（真实 API） | 参考依据（项目 文件:函数） | 本项目现状 | 判定 |
 |---|---|---|---|---|---|---|---|---|
-| 48 | `/proc/stat` + `getloadavg` + `getrusage` | 文本伪文件（jiffies）；load 1/5/15 分钟；`getrusage` 微秒 | `GetSystemTimes`（100 ns）、`GetProcessTimes`、`GetProcessMemoryInfo`；**无 load average 概念**（最接近的是 PDH `\System\Processor Queue Length`） | 无统一文本接口；单位不同；load 需自算 | `GetSystemTimes` + `GetProcessTimes` + PDH；**不可得指标返回「不支持」而不是 0** | plan §1.3.5；`docs/reports/cross-platform-syscall-audit.md` TOP5 | 未实现 #6（`os/monitor/cpu_monitor.cpp:12`、`os/proc.cpp:345,385` 死代码） | 近似等价（须论证） |
-| 49 | `/proc/self/maps` | 枚举全部映射（匿名/权限/offset） | `VirtualQuery`（只能枚举**已提交**区间）+ `EnumProcessModules`；匿名映射来源不可得 | 匿名映射无法归属 | `VirtualQuery` 遍历 + 文档明确「匿名映射无法归属」 | plan §1.3.5 | 未实现 #7（`fiber.cpp:3229-3233` 仍 `dl_iterate_phdr`） | 近似等价（须论证） |
+| 48 | `/proc/stat` + `getrusage` | 文本伪文件（jiffies）；`getrusage` 微秒 | `GetSystemTimes`（100 ns）、`GetProcessTimes`、`GetProcessMemoryInfo` | 无统一文本接口；单位不同（jiffies vs 100 ns，µs vs 100 ns） | `GetSystemTimes` + `GetProcessTimes` + `GetProcessMemoryInfo`，字段逐个换算 | plan §1.3.5；`docs/reports/cross-platform-syscall-audit.md` TOP5 | 未实现 #6（`os/monitor/cpu_monitor.cpp:12`、`os/proc.cpp:345,385` 死代码） | 近似等价（须论证） |
+| 48a | `getloadavg` | 1/5/15 分钟**可运行队列**长度的指数衰减均值；D 状态任务计入 | **无 load average 概念**（最接近 PDH `\System\Processor Queue Length`，但那是瞬时值） | 指标本身不存在；`uv_loadavg` 恒 0；CPU 使用率衡量「忙」不衡量「排队」，是**另一维度** | **不作为等价项**：`getloadavg()` 返回 `nullopt` + `supports_loadavg()==false`；自适应输入改用 CPU 使用率（**替代方案**，非近似） | 09 §10；libuv 1.53.0 `src/win/util.c:273`（`uv_loadavg` 恒 0）；`WindowsCantDo/04-getloadavg.md` | 未实现 #6（`os/monitor/cpu_monitor.cpp:12`）；已决策见 Q03（`os.md:462`） | 不可能等价（须论证） |
+| 48b | `/proc/sys/*` | 内核参数伪文件（`somaxconn`/`rmem_*`/`tcp_*`），**读写即调参** | **无对应文件系统**；注册表只有部分键，多数**需重启**、键名跨版本迁移、无统一命名 | 参数集合不一致；无「读-改-写」原子语义；权限模型不同（管理员 vs root） | 显式 `kPlatformUnsupported` + log；仅部署文档给注册表/`netsh` 手工步骤，**不做运行期调参** | 09 §8；`WindowsCantDo/03-proc-sys.md`；Q06 | 未实现 #6（`os/proc.cpp:159` 探测）；已决策见 Q06（`os.md:1751`） | 不可能等价（须论证） |
+| 49 | `/proc/self/maps` | 枚举全部映射（匿名/权限/offset） | `VirtualQuery`（只能枚举**已提交**区间）+ `EnumProcessModules`；匿名映射来源不可得 | 匿名映射无法归属 | `VirtualQuery` 遍历 + 文档明确「匿名映射无法归属」 | plan §1.3.5 | 未实现 #7（`fiber.cpp:3229-3233` 仍 `dl_iterate_phdr`） | 近似等价（须论证：模块/文件映射可解，匿名区用途不可解） |
 | 50 | `/proc/<pid>/fd` | 目录符号链接，可枚举**别人**的 fd 及其目标 | **无等价**：`GetFinalPathNameByHandle` 需要先有句柄；`NtQuerySystemInformation` 未文档化 | 无法枚举他人 fd | 未文档化 API（`SystemExtendedHandleInformation`）**不算等价**；或声明不支持 | plan §1.3.5；audit TOP5 | 未实现 #6（`debug/debug_server.cpp:1422,1442`） | 不可能等价（须论证） |
 | 51 | `statvfs` / `uname` / `sysconf` | `statvfs` 块信息；`uname` 内核版本；`sysconf(_SC_NPROCESSORS_ONLN/_SC_PAGESIZE/_SC_OPEN_MAX)` | `GetDiskFreeSpaceEx`；`GetVersionEx`（**受兼容性清单影响，会撒谎**）/`RtlGetVersion`；`GetSystemInfo`/`GetActiveProcessorCount`；无 OPEN_MAX 概念 | 版本 API 不可信；无 fd 上限；页大小不保证 4096 | `GetDiskFreeSpaceEx`/`GetNativeSystemInfo`；版本用 `RtlGetVersion`；`OPEN_MAX` 用保守固定值 | 15-win7 §3（禁止用 `GetVersionEx` 判版本）；plan §1.3.2 | `fiber.cpp:356,3315`（页大小）；`proc.cpp:1321`（`_SC_OPEN_MAX`；`ChildRun` 在 `:729`） | 近似等价（须论证） |
 | 52 | `inotify` | `inotify_init1` + `inotify_add_watch`，事件 `IN_MODIFY/IN_MOVED_TO` 等 | `ReadDirectoryChangesW`：**只能监控目录**，重命名/覆盖的事件序列不同 | 事件模型；粒度 | `ReadDirectoryChangesW`；或轮询回退（已有） | plan §1.3.6 | 已条件化（`include/go2cpp/config/watch.hpp:134-142`：`:134` 的 `#if defined(__linux__)` 覆盖 `:136` 的 include）—— 原「违规 #15」不成立（R2.6 核实） | 近似等价（须论证） |
@@ -171,13 +173,14 @@
 
 ---
 
-## 2. 「不可能等价」清单（16 项）
+## 2. 「不可能等价」清单（19 项）
 
 > 每项给**一句话核心论据**；「论证位置」是可点开的完整模板（[`00-method.md`](00-method.md) §3.3 六段式）。
 > 判定「不可能」的前提是**四步法走完**（官方 API → 三个参考项目 → SDK 头文件 → demo），不是「没找到」。
 
 | # | 能力 | 为什么不可能（核心论据） | 最接近的替代 | 严格论证位置 |
 |---|---|---|---|---|
+| 1 | `epoll` | 「注册兴趣位 + 一次 `wait` 返回**就绪**列表」是内核就绪模型；IOCP 只有「投递的 op 完成了」，兴趣集/水平边缘触发/`ONESHOT`/`poll()` 探测都不存在；AFD 与 `WSAEventSelect` 只覆盖 socket 子集 | IOCP 三件套（`CreateIoCompletionPort`/`GetQueuedCompletionStatus`/`PostQueuedCompletionStatus`）**替换**就绪模型；`WSAPoll` 仅作退化 | [`01-io-model.md`](01-io-model.md) §1/§6.6 |
 | 11 | `SO_REUSEPORT` | 「内核按流哈希分发到多个监听 socket」是内核行为，用户态分发无法复制其**同一时刻的公平性与无锁性** | `SO_REUSEADDR` + 用户态 flow hash 单接收线程派发；或 `ENOTSUP` | [`02-socket.md`](02-socket.md) §4.2 |
 | 24 | `CLOCK_MONOTONIC_RAW` | 「不受 NTP 频率调整的原始计数器」不存在对应物：`GetTickCount64` 是 uptime，QPC 会被校准 | BOOTTIME 部分用 `GetTickCount64`；RAW 声明不支持 | [`05-time.md`](05-time.md) §6 |
 | 27 | `timerfd` | Windows 没有「可被 IO 多路复用等待的定时器 fd」——IOCP 与 `WSAPoll` 都不接受 timer 句柄 | 独立线程 + `CreateWaitableTimer` + PQS；或用 `wait()` 超时 | [`05-time.md`](05-time.md) §5 |
@@ -187,6 +190,8 @@
 | 40 | `SIGSEGV` + `sigaltstack`（growable stack） | Windows 异常分发时**运行时栈已耗尽**，没有备用栈（sigaltstack）机制；VEH 扩栈做不到可靠 | 关闭 growable stack（本项目已做）；VEH 兜底（风险高） | [`07-memory.md`](07-memory.md) §7；[`08-signals.md`](08-signals.md) §3 |
 | 45 | 目录 `fsync` | Windows **没有**对目录句柄的持久化 API（`FlushFileBuffers` 对目录失败），`rename` 的目录项落盘无法保证 | `MoveFileEx(WRITE_THROUGH)` 缩小窗口 + **显式拒绝** `SyncDirectory` | [`03-file-system.md`](03-file-system.md) §5.2 |
 | 46 | 文件锁 advisory 语义 | `LockFileEx` 是 **mandatory**——没有「加了锁但别人仍能读写」的模式；且锁住的字节不可读写 | 两边都用同一套锁协议；文档写明第三方工具会失败 | [`03-file-system.md`](03-file-system.md) §6 |
+| 48a | `getloadavg` | Windows **没有 load average 概念**：没有「可运行队列长度的 1/5/15 分钟指数衰减均值」，也没有 D 状态；`uv_loadavg` 恒 0（libuv 1.53.0 `src/win/util.c:273`）；PDH `\System\Processor Queue Length` 是**瞬时**队列且要两次采样 | `getloadavg()` 返回 `nullopt` + `supports_loadavg()==false`；自适应输入改用 **CPU 使用率**（`GetSystemTimes` 差分）——那是**替代方案**，不是近似 | [`09-diagnostics.md`](09-diagnostics.md) §10；`WindowsCantDo/04-getloadavg.md` |
+| 48b | `/proc/sys/*` | Windows 没有内核参数伪文件系统；注册表只有部分键、多数需**重启**生效、键名跨版本迁移，且没有「读-改-写」的统一命名与原子语义 | 显式 `kPlatformUnsupported` + log；注册表/`netsh` 调参只进部署文档，不做运行期调参 | [`09-diagnostics.md`](09-diagnostics.md) §8；`WindowsCantDo/03-proc-sys.md` |
 | 50 | `/proc/<pid>/fd` | 无法枚举**其他进程**的句柄表：公开 API 没有；`NtQuerySystemInformation` 未文档化（随版本变、可能被拦） | 只能枚举自身（`GetFinalPathNameByHandle`）；或声明不支持 | plan §1.3.5（「需适配」→ 本章收敛为不可能） |
 | 53 | eBPF | Windows 没有「加载内核探针程序」的能力；ETW 是事件日志，不能挂 eBPF 程序 | 不构建该模块，能力关闭并文档标注 | plan §1.3.5（「无需适配：不构建」） |
 | 54a | 数据符号导出（自动） | `WINDOWS_EXPORT_ALL_SYMBOLS` 只扫函数、**不导出数据符号**；PE 没有「数据符号默认自动导出」的等价机制，必须逐符号 `dllexport` 或 `.def DATA` | C++17 `inline` 变量 / 静态库 / `.def` 手写 `DATA` / `GO2CPP_API` 宏体系 | [`10-build-and-linking.md`](10-build-and-linking.md) §0/§3 |
@@ -261,7 +266,7 @@
 | `mbind` / `set_mempolicy` | NUMA 内存节点绑定策略 | 只能选 processor group（`SetThreadGroupAffinity`），**不能绑内存节点** | **不可能等价** | 不实现；多路机器上内存局部性不可控 |
 | `rt_sigqueueinfo` | 带 `siginfo_t` 的**排队**信号投递 | 无信号、无信号队列 | **不可能等价** | 用 IPC 消息替代；信号语义不模拟 |
 
-> **口径**：以上 9 项与主表 69 行不重复计数；它们回答的是「为什么主表没有这一行」，避免「没见过 = 已覆盖」的误判。
+> **口径**：以上 9 项与主表 71 行不重复计数；它们回答的是「为什么主表没有这一行」，避免「没见过 = 已覆盖」的误判。
 
 ## 4. 变更记录
 
@@ -285,6 +290,8 @@
 | 2026-11-09 | `inotify` 违规 #15 | 「无条件 include」 | **已条件化，不构成违规** | `watch.hpp:134` 的 `#if defined(__linux__)` 覆盖 `:136` | `include/go2cpp/config/watch.hpp:134-142` |
 | 2026-11-09 | 8 处失效行号 | `socket.cpp:1365-1369`/`:1516`、`proc.cpp:1090`、SQLite `os_win.c:2626`、`10 §2.4` | `:2018-2025`/`:2172`、`:1321`（`ChildRun` `:729`）、`:4732`、`10 §2` | 逐处 `read` 核实；03 §10 的 4732 原文已正确 | 本表 §3 / §2 对应行 |
 | 2026-11-09 | **R4 拆 2 处合并行** | `#54` 合并判「近似等价」、`#60` 合并判「不可能等价」（67 行口径） | **`#54`/`#54a`、`#60`/`#60a` 各拆两行；总数 69 行（10/43/16）** | 合并行里混了两个判定不同的能力，与 08/10 章原始判定冲突：`SIGSEGV` 捕获 vs 续跑、函数导出 vs 数据符号导出 | [`08-signals.md`](08-signals.md) §9.5；[`10-build-and-linking.md`](10-build-and-linking.md) §0/§3 |
+| 2026-11-09 | **R5 判定收敛（8 处对齐）** | `epoll` 近似 / `sendmsg` 等价 / `getloadavg` 近似 / `/proc/sys` 无行 / `splice`（`include` 判不可能）/ `inotify`（`include` 判不可能）/ `/proc/self/maps` 无括注 / 文件锁（`storage` 无判定档） | `epoll` **不可能等价**（替代 IOCP）、`sendmsg` **近似等价**、`getloadavg` **不可能等价**（拆 #48a）、`/proc/sys` 补行 **#48b 不可能等价**、`splice` 统一 **近似等价**、`inotify` 统一 **近似等价**、`/proc/self/maps` 加括注（模块/文件映射可解，匿名区用途不可解）、`storage` 补 **不可能等价** | 三档是唯一合法判定：就绪 vs 完成不是精度差；`WSASendMsg` 要运行期取指针且失败要降级；Windows 无 load average（CPU 使用率是**替代方案**不是近似）；`/proc/sys` 无文件系统；`splice` 的用户态拷贝保住数据语义、丢的是零拷贝（性能）；`ReadDirectoryChangesW` 只到目录级；`LockFileEx` 是 mandatory | `01 §1/§6.6`、`02 §2.1`、`09 §8/§10`、`include` §3.5/§7.1、`storage` §5.4 |
+| 2026-11-09 | `getloadavg` 拆行 | #48 合并行判「近似等价」（笼统） | **#48（`/proc/stat`+`getrusage`）近似等价 / #48a（`getloadavg`）不可能等价** | 合并行里两个判定不同；「CPU 使用率替代」是替代方案，不构成近似 | 本表 §0/§1-H/§2；`09-diagnostics.md` §10；[`Q03`](../platform_diff_P0_questions/Q03-loadavg.md) |
 
 ---
 
@@ -304,7 +311,7 @@
 | audit §0 新增遗漏 | 4 族 | #6~#8 | 3 行（`sendmsg`/`recvmsg` 各 1；`sendmmsg`+`recvmmsg` 合并 1） |
 | 本表补充（48 类未列） | — | #55、#59~#60a | 4 行（`LD_PRELOAD`、`SIGPIPE`、`SIGSEGV` 捕获、`SIGSEGV` 续跑/`SIGCHLD`） |
 | **R2.6 覆盖缺口补充** | — | #61~#66 + #35b | 7 行（PTY/`mq_open`/`AF_UNIX`/`SIGINT`/`SIGALRM`/`SIGHUP` + `munmap` 拆行） |
-| **合计** | — | **69 行** | **54 + 3 + 3 + 7 = 67**，R4 拆 2 行（#54/#60）→ **69**（R2.5 口径为 60 行） |
+| **合计** | — | **71 行** | **54 + 3 + 3 + 7 = 67**，R4 拆 2 行（#54/#60）→ **69**；R5 拆 1 行（#48→#48/#48a）+ 补 1 行（#48b）→ **71**（R2.5 口径为 60 行） |
 
 > 去重原则：同一 Windows API 服务多个 Linux 调用时**可以合行**（如 `SRWLOCK` 同时服务 mutex 与 rwlock），
 > 但**差异不同就必须分行**（mutex 是递归性、rwlock 是写饥饿）；**判定不同绝不合并**（`SO_REUSEADDR` 近似等价 / `SO_REUSEPORT` 不可能等价）。

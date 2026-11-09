@@ -1,6 +1,6 @@
 # Q02 · `sigaltstack` + `SA_ONSTACK`
 
-> **状态**：待决策 ｜ **关联**：`platform_diff_code/by-module/concurrency.md`（fiber 栈）、`13-equivalence-matrix.md` #59~60（SIGSEGV）、`09-diagnostics.md`
+> **状态**：已决策（见 `WindowsCantDo/`）｜ **关联**：`platform_diff_code/by-module/concurrency.md`（fiber 栈）、`13-equivalence-matrix.md` #59~60（SIGSEGV）、`09-diagnostics.md`
 > **一句话**：Linux 能在**栈已经耗尽**时把 `SIGSEGV` 投递到一块备用栈上，所以 handler 还能打日志、扩栈；Windows 的 VEH 在**同一块已耗尽的原栈**上运行，只有 `_resetstkoflw()`，没有备用栈。
 
 ## 1. Linux 语义（精确定义）

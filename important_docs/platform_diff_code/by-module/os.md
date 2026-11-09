@@ -459,7 +459,7 @@ struct sigaction action {};                                        // :2368
    的未文档化结构——只保留「数量」，文档标注降级；
 5. 验收：同一进程在 Linux/Windows 的 RSS 误差 < 5%（用固定分配量对比）。
 
-> **已决策（见 [`Q03`](../../platform_diff_P0_questions/Q03-loadavg.md)）**：不追求 load average，`os/monitor` 的负载自适应输入改用 **CPU 使用率替代**（`GetSystemTimes` 差分，Windows 2000+，与 §1.7 的 `/proc/stat` 采集同源）。
+> **判定：不可能等价（见 [`Q03`](../../platform_diff_P0_questions/Q03-loadavg.md)）**——Windows 无 load average（`uv_loadavg` 恒 0）；**已决策**：不追求 load average，`os/monitor` 的负载自适应输入改用 **CPU 使用率替代**（`GetSystemTimes` 差分，Windows 2000+，与 §1.7 的 `/proc/stat` 采集同源）。
 > 代码落地要求：`loadavg()` 返回 `std::optional<std::array<double,3>>`，Windows 返回 `nullopt`、**绝不返回 0**（`uv_loadavg` 恒 0 是反例）；能力位 `supports_loadavg()==false`；负载曲线在 `nullopt` 时显示「不支持（Windows）」；**不允许静默降级**。
 
 ### 1.8 P0-2 死代码解剖（919–1113，195 行）——**已于 `e263bd3` 修复**

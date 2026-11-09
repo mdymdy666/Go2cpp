@@ -186,12 +186,16 @@ UDP 无重传/无拥塞控制，数值直接反映链路丢包/排队。
 随机分块、写错误与小缓冲边界。
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/tcp.c:769/1007`（收发）、`src/win/util.c:486`（`GetProcessMemoryInfo`）；
+
+> **已决策（见 `Q04`）**：`CountFds` 在 Windows 上就是 `GetProcessHandleCount`（口径 = 全部句柄），断言从「fd 数」改成「句柄数增量 ≤ 8」。
 `/proc/self/fd` 计数的等价物是 `GetProcessHandleCount`（`kernel32`）。
 **判定**：`近似等价`（9/9）。**改法**：
 1. `:110/126` 的 `opendir("/proc/self/fd")+readdir` → `GetProcessHandleCount(GetCurrentProcess(), &count)`；
 2. 其余换 winsock 头；断言（吞吐、背压水位、fd 数不增长）不变。
 
 **合计**：9 点 = 等价 0 / 近似 **9** / SKIP 0 / 不需 0。
+
+> **已决策（见 `Q04`）**：这两点按计数口径迁移即可；**跨进程序举**不测（能力不存在，测出来只会是假通过）。
 
 ### 1.6 `test_transport.cpp`（9 点 = 近似 6 / 不需 3）
 
@@ -348,6 +352,8 @@ Windows 的 QoS（`New-NetQosPolicy`/`tc` 的替代）是**策略级限速**，�
 rlimit 阈值、epoll/ifaddrs/statfs 探测、容器限制、畸形输入、探测开关、随机环境组合。
 
 **开源库等价实现**：**无同构实现**。libuv 1.53.0 `src/win/util.c:486`（`GetProcessMemoryInfo`）只覆盖 RSS；
+
+> **已决策（见 `Q04`）**：审计里的 `/proc/self/fd` 维度改「句柄计数」；`/proc/sys` 维度整段删（见 `Q06`：无文件系统，不做运行期调参）。
 `/proc`、cgroup、`epoll`、`getifaddrs`、`statfs` 在 `src/win/` 全部没有对应物。
 
 **判定**：`测试不迁移（SKIP）`（35 点）。
