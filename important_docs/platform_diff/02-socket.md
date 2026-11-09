@@ -173,8 +173,72 @@ Windows 侧 MinGW 13 与 MSVC 14.44 均编译通过（运行时批量收发**未
 | `EAGAIN`/`EWOULDBLOCK` | 同一值 | `WSAEWOULDBLOCK` |
 
 **做法**：`platform::LastSocketErrorCode()` 统一收口 + **WSA→errno 映射表**；
-本项目 `last_error.cpp:17-31` 有入口、`socket_compat.hpp:73-102` 有完整表，
-但 `socket.cpp` 仍有多处直接读 `errno`（**待收口**）。
+现有资产见 §5.1（入口 `last_error.cpp:25-31`、主表 `socket.cpp:238-289`），
+但 `socket.cpp` 仍有多处直接读 `errno`——**收口清单与完整映射见 §5.1**。
+
+### 5.1 错误域收口清单（必须改的位置 + 完整映射）
+
+**判定标准**（任一不满足 = 未收口）：① **单一入口**——Windows 上只从 `WSAGetLastError()` 取错误（经 `LastSocketErrorCode()` 或 `WsaToErrno()`），**禁止直接读 `errno`**；② **返回值契约是 errno**——对外返回错误码的路径（`SocketResult::error`、`wait_ready` 返回值）必须已映射，调用方不必再判平台；③ **不吞错**——`default` 落 `EIO` 并把原始 WSA 码打进日志，不许返回 0、不许透传 WSA 数值。
+
+**现有资产**：`src/platform/last_error.cpp:25-31`（`LastSocketErrorCode()`）；`socket.cpp:238-289`（`WsaToErrno()`，23 条 + `default`）；`p2p/detail/socket_compat.hpp:73-102`（P2P 专用精简版，10 条，**不要**给 socket 层复用）。
+
+**必须改的位置**（行号按 2026-11-09 的 `src/network/socket.cpp`；漂移后按函数名定位）：
+
+| # | 位置 | 函数 | 现状 | Windows 上的后果 | 判定 |
+|---|---|---|---|---|---|
+| 1 | `socket.cpp:1155-1156` | `Socket::accept` | 失败后读 `errno` 判 `EINTR`/`EAGAIN` | `::accept` 失败只写 `WSAGetLastError()`，`errno` 是**陈旧值** → 非阻塞 accept **永不进入等待**，直接返回空 | **必须重做（P0）** |
+| 2 | `socket.cpp:1229` | `Socket::connect` | `errno != EINPROGRESS && errno != EALREADY` | 非阻塞 connect 返回 `WSAEWOULDBLOCK`，`errno` 未写 → **判定为立即失败**，连接永远走不通 | **必须重做（P0）** |
+| 3 | `socket.cpp:991` | `Socket::last_error` | `get_option` 失败时 `return errno` | `getsockopt` 失败只写 WSA 码 → 返回**陈旧 errno**，违背「返回 SO_ERROR」契约 | 必须改 |
+| 4 | `socket.cpp:1039-1054` | `Socket::bind` / `listen` | 失败日志读 `saved_errno = errno` | 日志里是上次残留值，Windows 排障被误导（`net_types.hpp:281-282` 自己就注明过） | 必须改 |
+| 5 | `socket.cpp:1248-1253` | `Socket::connect` 的 `SO_ERROR` 收尾 | `getsockopt` 自身失败且 `error==0` 时未设 errno | 返回 `false` 但 `errno` 未定义，调用方拿到随机值 | 必须改 |
+| 6 | `socket.cpp:664` | `poll_wait`（Linux 分支） | `if (errno != EINTR) return errno;` | 在 `#else` 内；Windows 走 627-649，已用 `WsaToErrno` | 不需改（确认边界） |
+| 7 | `socket.cpp:1488/1547/1831/1955` | `send_impl`/`recv_impl`/批量 | 已用 `WsaToErrno(error)` | 正确 | 不需改 |
+| 8 | `socket.cpp:1507/1565/1866/1985/2044` | Linux 重试分支 | `errno == EINTR/EAGAIN` | 全部在 `#else` 内 | 不需改 |
+
+**改法**（#1/#2 的正确形态，可直接抄）：
+
+```cpp
+#if defined(_WIN32)
+    const int wsa = ::WSAGetLastError();             // 不是 errno
+    if (wsa == WSAEINTR) continue;                   // 对齐 Linux 的 EINTR 重试
+    if (wsa == WSAEWOULDBLOCK) { /* 转入等待 */ }     // 对齐 EAGAIN，但不能写成 errno==EAGAIN
+    return {-1, WsaToErrno(wsa)};
+#else
+    if (errno == EINTR) continue;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) return {-1, errno};
+#endif
+```
+
+**WSA→errno 完整映射（`socket.cpp:238-289` 现值，23 条 + 兜底）**：
+
+| WSA 码 | 数值 | errno | 备注 |
+|---|---|---|---|
+| `WSAEWOULDBLOCK` | 10035 | `EAGAIN` | **不能映成 `EWOULDBLOCK`**：Windows `<cerrno>` 里 11 ≠ 140，上层统一按 `EAGAIN` 判 |
+| `WSAEINTR` | 10004 | `EINTR` | Windows 无信号，正常不出现；防 LSP 注入 |
+| `WSAECONNRESET` | 10054 | `ECONNRESET` | 对端 RST / 写已关闭连接 |
+| `WSAECONNABORTED` | 10053 | `ECONNABORTED` | 本端中止 |
+| `WSAECONNREFUSED` | 10061 | `ECONNREFUSED` | 端口未监听 |
+| `WSAETIMEDOUT` | 10060 | `ETIMEDOUT` | 连接超时（不是 `SO_RCVTIMEO`） |
+| `WSAENOTSOCK` / `WSAEBADF` | 10038 / 10009 | `EBADF` | 句柄无效/已关闭；文件句柄号错 |
+| `WSAEINVAL` | 10022 | `EINVAL` | 含「传了 Linux 的 `MSG_*` 数值」 |
+| `WSAEMSGSIZE` | 10040 | `EMSGSIZE` | **接收路径先归一成「成功 + `MSG_TRUNC`」**（§2.4） |
+| `WSAEAFNOSUPPORT` | 10047 | `EAFNOSUPPORT` | Win7 上的 `AF_UNIX` |
+| `WSAENOBUFS` | 10055 | `ENOBUFS` | 内核缓冲耗尽，高并发常见，应退避 |
+| `WSAEADDRINUSE` | 10048 | `EADDRINUSE` | 绑定冲突 |
+| `WSAEADDRNOTAVAIL` | 10049 | `EADDRNOTAVAIL` | 地址不可用 |
+| `WSAENETUNREACH` | 10051 | `ENETUNREACH` | 网络不可达 |
+| `WSAEHOSTUNREACH` | 10065 | `EHOSTUNREACH` | 主机不可达 |
+| `WSAEACCES` | 10013 | `EACCES` | 权限 / 广播被拒 |
+| `WSAEOPNOTSUPP` | 10045 | `EOPNOTSUPP` | `SO_REUSEPORT` 之类 |
+| `WSAENOTCONN` | 10057 | `ENOTCONN` | 未连接就收发 |
+| `WSAESHUTDOWN` | 10058 | `EPIPE` | 对齐 Linux `EPIPE`（Windows 无 SIGPIPE） |
+| `WSAEFAULT` / `WSAEMFILE` | 10014 / 10024 | `EFAULT` / `EMFILE` | 地址非法 / 句柄耗尽 |
+| 其他 | — | `EIO` | 兜底；**必须**把原始 WSA 码打进日志 |
+
+**现表还缺 5 个常用码（收口时必须补）**：`WSAEINPROGRESS`(10036)→`EINPROGRESS`、`WSAEALREADY`(10037)→`EALREADY`、`WSAEISCONN`(10056)→`EISCONN`、`WSAENETDOWN`(10050)→`ENETDOWN`、`WSAENETRESET`(10052)→`ENETRESET`——不补则 #2 修完仍分不清「进行中」和「真失败」，只会落到 `EIO`。
+
+> **判定**：差异分析没错，但**收口未完成**（#1–#5 + 缺 5 码）；其中 **#1 `accept`、#2 `connect` 是 P0**——
+> 静态读码即可确认 Windows 非阻塞连接/接受不可用，与 §2.5「Windows 运行时未测」一致。**本轮只补文档，未改代码。**
 
 ---
 
@@ -193,15 +257,49 @@ Windows 侧 MinGW 13 与 MSVC 14.44 均编译通过（运行时批量收发**未
 
 | 能力 | 最低版本 | Win7 上是否可用 | 备注 |
 |---|---|---|---|
-| `WSAPoll` | Vista+ | ⚠️ **可用但有已知 bug**（连接失败不报 `POLLOUT`；被删 socket 不通知） | 必须补 `getsockopt(SO_ERROR)`；参见 §4.3 |
+| `WSAPoll` | Vista+ | ⚠️ **可用但有已知 bug**（连接失败不报 `POLLOUT`；被删 socket 不通知） | 本项目**不应依赖**（§7.1）；若保留必须补 `getsockopt(SO_ERROR)`（§4.3） |
 | `WSASendMsg`/`WSARecvMsg` | Vista+（经 `WSAIoctl`） | ✅ | 运行时取指针，无静态依赖 |
 | `WSASendMsg` 的降级路径 | 全版本 | ✅ | `WSASend`/`WSARecv`/`WSASendTo`/`WSARecvFrom` |
 | `AF_UNIX` | **Win10 1803+** | ❌ | Win7 无；Unix socket 必须条件化 |
 | `GetAdaptersAddresses` | Win2000+ | ✅ | 本地地址枚举 |
 | `SO_EXCLUSIVEADDRUSE` | Win2000+ | ✅ | 必须用 |
 
-> **本节待 curl/CPython 调研补充**：`WSAPoll` 的 Win7 bug 在 curl 里怎么规避、
-> CPython 3.8 的 `selectmodule.c` 是否直接回退到 `select`。
+> **调研结论（已补，见 §7.1）**：curl 8.5.0 与 CPython 3.8.2 全树 **0 处 `WSAPoll`**——
+> 两家都不用，所以「`WSAPoll` 的 Win7 兜底」这个问题不存在；做法是换掉默认后端。
+
+### 7.1 WSAPoll 的 Win7 兜底：工业界的答案是「不用它」
+
+> 原问题「`WSAPoll` 在 Win7 有 bug，怎么兜底？」——调研结论是**这个问题不存在**：
+> 主流实现根本不用 `WSAPoll`，而是换掉整套等待后端。
+
+| 项目 | `grep -rn WSAPoll` 全树 | Windows 上实际用什么 | 源码位置 |
+|---|---|---|---|
+| **curl 8.5.0** | **0 命中** | `Curl_poll` → `select()`（`our_select`）；`curl_multi_wait` → `WSAEventSelect` + `WSAWaitForMultipleEvents` + `WSAEnumNetworkEvents` | `lib/select.c:272-403`；`lib/multi.c:1239-1370` |
+| **CPython 3.8.2** | **0 命中** | `select.select()`（Winsock `select`）；`select.poll` **整块编译掉**（Windows 无 `poll.h`，`HAVE_POLL` 未定义） | `Modules/selectmodule.c:29-37`、`:389`、`:2203`、`:244-387` |
+
+**curl 的事件模型**（`multi.c:1294-1370` 压缩，可对照实现）：
+
+```cpp
+for (i = 0; i < nfds; ++i)                       // 注册：绑到同一个 WSA event（不是 poll）
+    ::WSAEventSelect(sock[i], event, (ev[i] & POLLIN  ? FD_READ|FD_ACCEPT|FD_CLOSE : 0)
+                                    | (ev[i] & POLLOUT ? FD_WRITE|FD_CONNECT|FD_CLOSE : 0));
+if (::select(0, &rd, &wr, &ex, &zero) == 0)      // 0 超时预检（rd/wr/ex 由 Curl_poll 填好）
+    ::WSAWaitForMultipleEvents(1, &event, FALSE, timeout_ms, FALSE);
+for (i = 0; i < nfds; ++i) {                     // 收割 + 解绑（不解绑会持续触发）
+    WSANETWORKEVENTS ne{};
+    ::WSAEnumNetworkEvents(sock[i], nullptr, &ne);   // ne.lNetworkEvents = FD_*
+    ::WSAEventSelect(sock[i], event, 0);
+}
+::WSAResetEvent(event);
+```
+
+**本项目结论**：
+1. **不要用 `WSAPoll`**：`src/network/socket.cpp:639`（`poll_wait`）与 `net_types.hpp:285`（`poll()` 包装）仍用它，而 `net_types.hpp:281-282` 自己注明「失败码在 `WSAGetLastError()`，按 POSIX 读 `errno` 会拿到旧值」——这是 §5.1 之外的另一处错误域陷阱；
+2. Win7 两条可用路线：**`select()`**（简单，受 `FD_SETSIZE`=64 限制，需按 CPython 重定义）或 **`WSAEventSelect` 事件模型**（curl 路线，无 64 上限，但每 socket 注册/注销 + 手工翻译 `FD_*`→`POLL*`）；
+3. 若坚持 `WSAPoll`：必须补 `SO_ERROR` 二次确认（§4.3）并接受「被删 socket 不通知」；**这是把已知缺陷留在热路径，不是兜底**；
+4. **工业实践**：libuv、curl、CPython、Asio **都不用 `WSAPoll`**（curl/CPython 已在本机 `refsrc` 全树 grep **0 命中**；libuv 走 IOCP、Asio 的 Windows 反应堆走 `select`/IOCP——这两份源码本机未存，未逐字核实）。
+
+> **判定**：`WSAPoll` 后端在 Win7 目标下**必须重做**（换 `select` 或 `WSAEventSelect`）。
 
 ---
 
@@ -214,7 +312,8 @@ Windows 侧 MinGW 13 与 MSVC 14.44 均编译通过（运行时批量收发**未
 | libuv | `include/uv.h:675-677` | 原文 "remainder was discarded by the OS" |
 | libuv | `src/win/udp.c:uv__udp_maybe_bind` | 无 `SO_REUSEPORT` → `UV_ENOTSUP` |
 | SQLite | `src/os_win.c:2751-2762` | `LockFileEx` 的 mandatory 锁 |
-| （待补） | curl `lib/select.c`、CPython `Modules/selectmodule.c` | WSAPoll 的 Win7 兜底 |
+| **curl 8.5.0** | `lib/select.c:272-403` `Curl_poll`；`lib/multi.c:1239-1370` `curl_multi_wait` | **全仓库 0 处 `WSAPoll`**：等待走 `select()`（`our_select`）或 `WSAEventSelect` + `WSAWaitForMultipleEvents` + `WSAEnumNetworkEvents`（§7.1） |
+| **CPython 3.8.2** | `Modules/selectmodule.c:29-37`、`:389`、`:2203` | **全树 0 处 `WSAPoll`**：Windows 无 `poll.h` → `select.poll` 整块被 `#if defined(HAVE_POLL)` 编译掉，只剩 `select.select`（`FD_SETSIZE` 抬到 512） |
 
 ---
 
@@ -226,6 +325,6 @@ Windows 侧 MinGW 13 与 MSVC 14.44 均编译通过（运行时批量收发**未
 | §2 `sendmsg` 族 | ✅ **完整**（映射表/扩展指针/iovec 转换/边界/截断归一/现状/验收） |
 | §3 shutdown/close | ✅ |
 | §4 SO_* | ✅（`SO_REUSEADDR`/`SO_REUSEPORT`/`SO_ERROR`） |
-| §5 错误域 | 🟡 差异清楚，收口清单待补 |
+| §5 错误域 | ✅ **已补**（§5.1：8 处定位 + 23 条映射 + 5 个缺失码，含 2 个 P0） |
 | §6 `MSG_*` | ✅ |
-| §7 Win7 | 🟡 已列能力矩阵，WSAPoll bug 的规避方案待 curl 调研 |
+| §7 Win7 | ✅ **已补**（§7.1：curl/CPython 均 0 处 WSAPoll，改 `select`/`WSAEventSelect`） |

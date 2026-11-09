@@ -72,6 +72,28 @@
 > 但**代码路径应该是显式 stub**，而不是「条件写错导致根本没编」。修法：把内层 `if(WIN32)`
 > 提到外层，或改成 `if (WIN32)` / `elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")`。
 
+## 2.7 04/02 章发现（2026-11-09，线程配方 + 错误域）
+
+### P0 代码 bug：`accept`/`connect` 读错错误域
+
+| 位置 | 问题 | 后果 |
+|---|---|---|
+| `src/network/socket.cpp:1155-1156`（`Socket::accept`） | 判 `errno == EAGAIN/EWOULDBLOCK`，但 `::accept` 只写 `WSAGetLastError()` | **非阻塞 accept 永远不会进入「无连接可接受」分支** → 可能误判为致命错误 |
+| `src/network/socket.cpp:1229`（`Socket::connect`） | 同上，判 `errno` | **非阻塞 connect 被判为立即失败**（Windows 返回 `WSAEWOULDBLOCK`，`errno` 未变） |
+
+**另有三处同源**：`last_error.cpp:991`、`bind`/`listen` 日志 `:1039-1054`、`connect` 的 `SO_ERROR` 收尾 `:1248-1253`。
+
+**根因**：`socket.cpp` 全文件读 `errno`，而 Winsock 的错误在 `WSAGetLastError()`。
+**修法**：统一走 `platform::LastSocketErrorCode()`（把 WSA 码映射成 errno），映射表已在
+`socket_compat.hpp:73-102` 有完整实现，需上移到公共头。
+
+### 04 章两个精确的坑（写进文档）
+
+| 坑 | 说明 |
+|---|---|
+| **`condvar` 的绝对→相对超时 clamp** | 必须 clamp 到 `0xFFFFFFFE`；否则传 `INFINITE`（`0xFFFFFFFF`）会**永不超时**（`SleepConditionVariableSRW` 把 `INFINITE` 当无限等待） |
+| **`FlsAlloc` 的 fiber 维度** | `FlsAlloc` 有析构回调，但其「fiber」维度对**自研 Fiber** 为空（它跟的是 OS fiber），不能用 |
+
 ## 3. 未实现清单（15 项，功能缺口而非语义错）
 
 | # | 项 | 现状 |

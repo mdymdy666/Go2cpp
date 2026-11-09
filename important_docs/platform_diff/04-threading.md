@@ -228,7 +228,7 @@ Windows 真机原语级 probe `failures=0`（fast-path 0 ms、timeout 29 ms、gr
 | **TLS** | `pthread_key_t` + 析构函数 | `TlsAlloc`/`TlsSetValue`（**无析构回调**） | Windows 不自动调析构 | **近似等价**（需自行用 `FlsAlloc` 才有回调） |
 | **thread id** | `pthread_t`（不透明） | `GetCurrentThreadId()`（**同线程所有 Fiber 相同**） | 在 Fiber 模型下不可用于判 owner | **不可用于 owner 判定**（见 §1.4 #4） |
 
-### 2.2 关键判据：什么时候能用 OS 原语
+### 2.2 关键判据与实现配方
 
 | 场景 | 能否用 OS 原语 |
 |---|---|
@@ -236,6 +236,106 @@ Windows 真机原语级 probe `failures=0`（fast-path 0 ms、timeout 29 ms、gr
 | Fiber 层需要「互斥」 | **不能**——同线程两 Fiber 会因 thread id 相同而静默失效 |
 | M 层内部（调度器自身）需要锁 | **可以**（用 `SRWLOCK`，非递归、最快） |
 | 跨进程同步 | **可以**（`CreateSemaphore`/`CreateMutex` + 命名对象） |
+
+#### 2.2.1 mutex —— `SRWLOCK`（非递归）
+
+```cpp
+struct SrwMutex {
+    SRWLOCK lock = SRWLOCK_INIT;                        // 进程内、不可命名
+    void Lock()    noexcept { ::AcquireSRWLockExclusive(&lock); }
+    void Unlock()  noexcept { ::ReleaseSRWLockExclusive(&lock); }
+};
+```
+
+**语义差异**：① **非递归但不检测重入**——同线程重复 `Acquire` 会**自死锁**（pthread 默认属性也只是「未定义/可能死锁」，两边都不能依赖报错）；② **不可命名、不可跨进程**（pthread 可 `pthread_mutexattr_setpshared`）；③ **无超时接口**（`pthread_mutex_timedlock` 无对应，要超时只能按 §1.5 自建）。
+
+**何时不能用**：Fiber 层（§1.4 #4：同线程两个 Fiber 的 `GetCurrentThreadId()` 相同 → 第二次加锁被当成重入放行 → **静默互斥失效**）。**递归的唯一出口**是 `CRITICAL_SECTION`（`InitializeCriticalSection`/`EnterCriticalSection`/`LeaveCriticalSection`/`DeleteCriticalSection`），它天然可递归、有 owner——**正因如此绝对禁止给 Fiber 用**，且 `Delete` 前必须无人持有。
+
+#### 2.2.2 condvar —— `CONDITION_VARIABLE` + `SleepConditionVariableSRW`
+
+```cpp
+// 仅 M 层：绝对 deadline → 相对毫秒；返回 true 只表示「被唤醒」，不代表谓词成立
+bool CondWaitUntil(CONDITION_VARIABLE* cv, SRWLOCK* lock,
+                   std::chrono::steady_clock::time_point deadline) noexcept {
+    const auto left = deadline - std::chrono::steady_clock::now();          // step1: 绝对→相对
+    if (left <= std::chrono::nanoseconds::zero()) return false;             // 等价 ETIMEDOUT
+    const auto ms = (left.count() + 999'999) / 1'000'000;                   // 向上取整（1ns≠0ms）
+    const DWORD dw = static_cast<DWORD>(std::min<std::int64_t>(ms, 0xFFFFFFFELL));  // 不能传 INFINITE
+    // step2: 原子「释放 SRW → 睡 → 返回前重新持有」由 API 保证（与 pthread 一致）
+    return ::SleepConditionVariableSRW(cv, lock, dw, 0) != FALSE;           // FALSE + ERROR_TIMEOUT = 超时
+}
+```
+
+**语义差异**：① **超时基准**——pthread 绝对 `CLOCK_REALTIME`（可 `pthread_condattr_setclock(CLOCK_MONOTONIC)`），Windows **只有相对毫秒**、无 clock 选择 → 每次重算 `deadline - now`；② 精度 ms 量级（受 `timeBeginPeriod` 影响）；③ 无销毁函数；④ **虚假唤醒两边都可能**，`while` 谓词循环是调用方义务（§1.3 铁律 1）。
+
+**何时不能用**：Fiber 层（§1.4 #2 无条件睡、缺值守卫；#3 跨线程 park 把锁重持到 B 线程，owner 语义崩坏）。**不能**拿它当 futex 替代品。
+
+#### 2.2.3 semaphore —— 用户态 `WaitOnAddress` 版 vs 内核 `CreateSemaphore`
+
+两条路线：**A（进程内，推荐）** `InterlockedIncrement` + `WakeByAddressSingle` + `WaitOnAddress`——无内核对象、fast path 0 系统调用、上限是 `LONG`（需防溢出）；**B（命名/跨进程）** `CreateSemaphore` / `WaitForSingleObject` / `ReleaseSemaphore`——每次 wait 一次内核切换、上限 **32767**（超限 `ERROR_TOO_MANY_POSTS`）、可命名。
+
+```cpp
+// 路线 A：SDL2 SDL_syssem.c:130-202 同构；无内核对象，fast path 0 系统调用
+// 成员：volatile LONG m_count;（构造时 = 信号量初值）
+void Post() noexcept { ::InterlockedIncrement(&m_count); ::WakeByAddressSingle(&m_count); }
+bool Wait(DWORD timeout_ms) noexcept {                    // INFINITE = 不限
+    const ULONGLONG deadline = ::GetTickCount64() + (timeout_ms == INFINITE ? 0 : timeout_ms);
+    for (;;) {
+        LONG count = m_count;                              // 期望值 = 进入等待前读到的值
+        while (count == 0) {
+            DWORD left = INFINITE;
+            if (timeout_ms != INFINITE) {
+                const ULONGLONG now = ::GetTickCount64();
+                if (now >= deadline) return false;
+                left = static_cast<DWORD>(deadline - now);   // 每次重算：虚假唤醒吃预算
+            }
+            (void)::WaitOnAddress(&m_count, &count, sizeof(count), left);
+            count = m_count;                               // 被唤醒 ≠ 有令牌
+        }
+        if (::InterlockedCompareExchange(&m_count, count - 1, count) == count) return true;
+    }
+}
+```
+
+**语义差异**：① `sem_t` 上限 `SEM_VALUE_MAX`（Linux 2^31−1），`CreateSemaphore` 只有 32767；② `sem_open` 命名 ↔ `CreateSemaphore` 命名对象（还有 `Global\` 会话隔离）；③ `sem_getvalue` 与 `m_count` 都只能当**瞬时 hint**；④ `WakeByAddressSingle` **不保证 FIFO**，可能惊群/饿死。
+**何时不能用**：Fiber 层（阻塞整条 OS 线程）；需要「一次唤醒 N 个且严格公平」的调度语义。
+
+#### 2.2.4 RWLock —— 同一把 `SRWLOCK` 的 shared/exclusive
+
+```cpp
+// 读多写少；shared 可按次数重入，exclusive 不可重入
+struct SrwRwLock {
+    SRWLOCK lock = SRWLOCK_INIT;
+    void LockShared()     noexcept { ::AcquireSRWLockShared(&lock); }
+    void UnlockShared()   noexcept { ::ReleaseSRWLockShared(&lock); }
+    void LockExclusive()  noexcept { ::AcquireSRWLockExclusive(&lock); }
+    void UnlockExclusive() noexcept { ::ReleaseSRWLockExclusive(&lock); }
+};
+```
+
+**语义差异**：① **无写优先、无公平性**——SRW 不保证 FIFO/写优先；`pthread_rwlock_t` 在 glibc 默认 `PTHREAD_RWLOCK_PREFER_READER_NP` 同样**写饥饿**，两边都不能把「写者最终能进」当保证（要保证必须自己加「写者票据 + 到票后禁止新读者」闸门）；② **exclusive 不可递归**；③ 无 `pthread_rwlock_timedrdlock/timedwrlock` 对应；④ 无销毁函数。
+**何时不能用**：Fiber 层；写路径延迟有 SLA 的场景——裸 SRW 的写饥饿会让写 p99 无界。
+
+#### 2.2.5 TLS —— `TlsAlloc`（无回调）vs `FlsAlloc`（有回调）
+
+| 项 | `TlsAlloc` 系 | `FlsAlloc` 系 |
+|---|---|---|
+| API | `TlsAlloc`/`TlsSetValue`/`TlsGetValue`/`TlsFree` | `FlsAlloc`/`FlsSetValue`/`FlsGetValue`/`FlsFree` |
+| 析构回调 | **无**：`TlsFree` 只还索引，各线程已存值**不清理 → 泄漏** | **有**：`PFLS_CALLBACK_FUNCTION`，线程退出 / `FlsFree` / `DeleteFiber` 时调用 |
+
+```cpp
+// 仅 M 层：要「线程退出自动 delete」就只能用 FLS（TlsAlloc 无回调，TlsFree 不清理）
+void NTAPI FlsDestroy(void* v) noexcept { delete static_cast<MyCtx*>(v); }
+struct ThreadCtxSlot {
+    DWORD index = ::FlsAlloc(&FlsDestroy);                    // 失败 = FLS_OUT_OF_INDEXES
+    ~ThreadCtxSlot() noexcept { if (index != FLS_OUT_OF_INDEXES) (void)::FlsFree(index); }
+    MyCtx* Get() const noexcept { return static_cast<MyCtx*>(::FlsGetValue(index)); }
+    bool Set(MyCtx* v) noexcept { return ::FlsSetValue(index, v) != FALSE; }
+};
+```
+
+**语义差异**：① `pthread_key` 的 destructor 是**必选语义**，Windows 要「有析构」必须选 FLS；② **FLS 的「fiber」维度对本项目是空的**——它随 Windows `SwitchToFiber`/`DeleteFiber` 切换，而本项目 Fiber 用户态自研、从不调用 `SwitchToFiber` → 实际等价 per-OS-thread；③ 同线程所有 Fiber 共享同一份值 → **不能做 per-Fiber 存储**（须用 `Fiber::id()` 索引的 map 或调度器切换时手动 swap）；④ 索引稀缺（TLS 保证 ≥64、实际约 1088，FLS 约 128），**不要按 Fiber 数量分配**。
+**何时不能用**：需要 per-Fiber 状态，或「Fiber 销毁时自动释放」的资源（用户态 Fiber 没有 Windows 的 fiber 析构钩子）。**共用判据**：API 语义里只要出现「当前线程」（owner / destructor / 回调线程 / `GetCurrentThreadId`），就不能跨越 Fiber 边界。
 
 ---
 
@@ -281,7 +381,7 @@ Windows 真机原语级 probe `failures=0`（fast-path 0 ms、timeout 29 ms、gr
 |---|---|
 | §0 分层 | ✅ 完整 |
 | §1 futex | ✅ **完整**（语义/等价/铁律/6 条不可替代理由/实现伪代码/验证方法/现状） |
-| §2 mutex 等 | 🟡 差异表已给，各原语的「实现配方」待补 |
+| §2 mutex 等 | ✅ **已补**（§2.2 实现配方，2.2.1–2.2.5：mutex/condvar/semaphore/RWLock/TLS） |
 | §3 亲和 | 🟡 差异表已给 |
 | §4 反模式 | ✅ 6 条 |
 | §5 索引 | ✅ |
