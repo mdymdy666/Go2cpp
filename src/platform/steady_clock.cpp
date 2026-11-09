@@ -74,6 +74,56 @@ CreateWaitableTimerExWFn ResolveCreateWaitableTimerExW() noexcept {
   }();
   return fn;
 }
+
+/// @brief 为**一次** `SleepNanos` 调用创建独占的高精度可等待定时器。
+///
+/// ## 定位
+/// 定时器句柄**绝不能**在进程内/线程间共享：`SetWaitableTimer` 对同一句柄是
+/// 「重置到期时间」语义，多个线程共用一个句柄时，后一次设置会推迟甚至吞掉
+/// 前一次的到期，先到的等待者只能等到别人下一次到期（旧实现用进程级静态
+/// 句柄，8 线程并发睡 1 ms 会退化成每秒约 1 次唤醒的串行排队）；更糟的是，
+/// 若 `SetWaitableTimer` 失败而句柄从未被设置，`WaitForSingleObject(INFINITE)`
+/// 会永久挂住整个线程。
+///
+/// @return
+/// - 非空句柄：本次调用独占，调用方**必须**在结束前 `CloseHandle`；
+/// - nullptr：创建失败——调用方**必须**退化到 `Sleep`，绝不能进入等待。
+HANDLE CreateSleepTimer() noexcept {
+  // step1: 优先高精度定时器（Win10 1803+）。CreateWaitableTimerExW 由运行期
+  // 动态解析，老系统没有该导出时解析结果为 nullptr。
+  if (const auto create_ex = ResolveCreateWaitableTimerExW();
+      create_ex != nullptr) {
+    const HANDLE high_resolution =
+        create_ex(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                  TIMER_ALL_ACCESS);
+    if (high_resolution != nullptr) {
+      return high_resolution;
+    }
+  }
+  // step2: 旧系统兜底（Win7 等无 CreateWaitableTimerExW 导出，或高精度创建
+  // 被拒）：普通定时器没有高分辨率语义，精度回到系统定时器分辨率
+  // （约 15.6 ms），但句柄独占性与失败语义和高精度路径完全一致。
+  return ::CreateWaitableTimerW(nullptr, FALSE, nullptr);
+}
+
+/// @brief 定时器句柄的 RAII 守卫：析构即 `CloseHandle`，任何出口都不泄漏。
+class ScopedSleepTimer {
+ public:
+  ScopedSleepTimer() noexcept : m_handle(CreateSleepTimer()) {}
+  ~ScopedSleepTimer() {
+    if (m_handle != nullptr) {
+      ::CloseHandle(m_handle);
+    }
+  }
+  ScopedSleepTimer(const ScopedSleepTimer&) = delete;
+  ScopedSleepTimer& operator=(const ScopedSleepTimer&) = delete;
+
+  /// @return 本对象独占的定时器句柄；nullptr 表示创建失败（调用方必须退化）。
+  HANDLE get() const noexcept { return m_handle; }
+
+ private:
+  HANDLE m_handle;  ///< 本对象独占；nullptr = 创建失败。
+};
 #endif
 
 }  // namespace
@@ -104,29 +154,25 @@ void SleepNanos(std::int64_t ns) noexcept {
     return;
   }
 #if defined(_WIN32)
-  // 静态初始化一次：优先高精度可等待定时器（Win10 1803+），
-  // 取不到 CreateWaitableTimerExW 的旧系统退化为普通可等待定时器。
-  static const HANDLE timer = []() noexcept -> HANDLE {
-    if (const auto create_ex = ResolveCreateWaitableTimerExW();
-        create_ex != nullptr) {
-      return create_ex(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                       TIMER_ALL_ACCESS);
-    }
-    // 旧系统兜底（Win7 等无 CreateWaitableTimerExW 导出）：普通定时器没有
-    // 高分辨率语义，精度回到系统定时器分辨率（约 15.6ms），但句柄只创建
-    // 一次、循环复用，等待流程与高精度路径完全一致。
-    return ::CreateWaitableTimerW(nullptr, FALSE, nullptr);
-  }();
-  if (timer != nullptr) {
+  // step1: 本次调用独占一个定时器句柄。绝不能复用进程级单例：并发线程共享
+  // 同一句柄时，后一次 SetWaitableTimer 会重置前一次的到期时间，先到的等待
+  // 者只能等别人下一次到期（实测 8 线程各睡 1ms 会退化成串行排队）；句柄由
+  // ScopedSleepTimer 在本函数返回时关闭，不走进程级静态生命周期。
+  ScopedSleepTimer timer;
+  const HANDLE handle = timer.get();
+  if (handle != nullptr) {
     LARGE_INTEGER due{};
     // 负值 = 相对时间，单位 100ns
     due.QuadPart = -(ns / 100);
-    if (::SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-      ::WaitForSingleObject(timer, INFINITE);
+    // step2: SetWaitableTimer 失败时绝不能继续 WaitForSingleObject(INFINITE)：
+    // 句柄从未被置位，定时器永远不会 signal，等待会永久挂住调用线程。
+    // 失败直接退化到 Sleep（精度差但保证返回）。
+    if (::SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE)) {
+      ::WaitForSingleObject(handle, INFINITE);
       return;
     }
   }
-  // 最终兜底：Sleep 精度 15.6ms
+  // step3: 定时器创建失败或设置失败时退化 Sleep（精度 15.6ms，但绝不挂死）。
   ::Sleep(static_cast<DWORD>((ns + 999999) / 1000000));
 #else
   struct timespec req{};

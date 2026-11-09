@@ -565,7 +565,10 @@ if (GO2CPP_DEBUG_DUMP)
     # OFF 构建宏空展开，不建立这条链接。
     target_link_libraries(go2cpp_fiber PUBLIC go2cpp_debug_event)
 endif()
-target_link_libraries(go2cpp_network PUBLIC go2cpp_io go2cpp_context go2cpp_scheduler go2cpp_sync)
+# go2cpp_platform：socket.cpp 的错误码收口用 platform::LastSocketErrorCode()
+# （Windows 走 WSA→errno 映射）。此前 network 没链它也能过，是因为没有 TU 用到
+# platform 的符号；P0-4 收口后必须显式链接，否则 shared 下 31 个 target 全部链接失败。
+target_link_libraries(go2cpp_network PUBLIC go2cpp_io go2cpp_context go2cpp_scheduler go2cpp_sync go2cpp_platform)
 # 地址层是 network 的 PUBLIC 依赖：Address/ByteArray 的类型出现在 network 的
 # 公共头（socket.hpp 等）里，使用方必须能链接到实现。守卫让嵌入方可以整体
 # 删掉 net_addr target（例如只保留自定义地址实现）而不至于让 CMake 直接报错。

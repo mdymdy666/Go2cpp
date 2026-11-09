@@ -13,6 +13,7 @@
 #include "go2cpp/log.hpp"
 
 #include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/last_error.hpp"
 #include <cerrno>
 #include <fcntl.h>
 #if defined(__linux__)
@@ -243,6 +244,13 @@ int WsaToErrno(int error) noexcept {
             return EAGAIN;
         case WSAEINTR:
             return EINTR;
+        // Winsock 的非阻塞 connect 可能报 WSAEINPROGRESS/WSAEALREADY；
+        // POSIX 的同义错误是 EINPROGRESS/EALREADY，映射后上层才能按同一判据
+        // 处理（否则 default 会把它们吞成 EIO，非阻塞 connect 被判立即失败）。
+        case WSAEINPROGRESS:
+            return EINPROGRESS;
+        case WSAEALREADY:
+            return EALREADY;
         case WSAECONNRESET:
             return ECONNRESET;
         case WSAECONNABORTED:
@@ -623,6 +631,26 @@ int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension
 }
 #endif  // defined(_WIN32)
 
+/// @brief 读最近一次 socket 系统调用的错误码，并统一到 `errno` 语义。
+///
+/// ## 定位
+/// Linux 的 `accept`/`connect`/`bind`/`listen`/`getsockopt` 失败都写 `errno`；
+/// Winsock 的同名调用**只写** `WSAGetLastError()`，`errno` 保持旧值。直接比较
+/// `errno == EAGAIN` 会让非阻塞 `accept` 永远进不了「暂无连接」分支、非阻塞
+/// `connect` 被判成立即失败。本函数是 socket.cpp 里唯一允许读 socket 错误码的
+/// 入口，必须在失败调用之后**立即**调用（中间任何函数调用都可能覆盖它）。
+///
+/// @return errno 语义的错误码（Windows 经 `WsaToErrno` 映射；非阻塞 connect 的
+///         `WSAEWOULDBLOCK` 映射为 `EAGAIN`）。
+int LastSocketErrno() noexcept {
+#if defined(_WIN32)
+    // 复用 platform 层：它保证 Windows 读 WSAGetLastError()、Linux 读 errno。
+    return WsaToErrno(platform::LastSocketErrorCode());
+#else
+    return errno;
+#endif
+}
+
 int poll_wait(std::intptr_t fd, short events, std::chrono::milliseconds timeout) {
 #if defined(_WIN32)
     // Windows 分支不能用 POSIX 的 `pollfd{int, short, short}` 初始化：WSAPOLLFD
@@ -988,8 +1016,17 @@ bool Socket::init_nonblock() {
 }
 int Socket::last_error() const noexcept {
     int error = 0; socklen_t length = sizeof(error);
-    if (!get_option(SOL_SOCKET, SO_ERROR, &error, &length)) return errno;
+    const bool got_option = get_option(SOL_SOCKET, SO_ERROR, &error, &length);
+    // get_option 在系统调用失败后立刻把错误码落到 errno（Windows 已完成
+    // Winsock → errno 映射，见 get_option）；这里读 errno 才是正确错误域。
+    if (!got_option) return errno;
+#if defined(_WIN32)
+    // Windows 的 SO_ERROR 写回的是 Winsock 错误码（如 WSAECONNREFUSED=10061），
+    // 不是 errno；调用方用 strerror/错误分类器，必须映射回 errno 域。
+    return WsaToErrno(error);
+#else
     return error;
+#endif
 }
 std::intptr_t Socket::release() noexcept {
     std::unique_lock<std::mutex> lock(m_mutex);
@@ -1036,8 +1073,11 @@ bool Socket::bind(const Address& address) {
     std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
     const bool result = ::bind(ToNative(fd), address.addr(), address.addr_len()) == 0;
     if (!result) {
-        // 先固化 errno：to_string() 可能分配内存并覆盖它。
-        const int saved_errno = errno;
+        // 先固化错误码：Windows 的 bind 只写 WSAGetLastError()，errno 是旧值。
+        // 读出来后回写 errno，保证「失败时 errno 已设置」的对外契约两端一致；
+        // to_string()/日志会分配内存，必须在此之前完成。
+        const int saved_errno = LastSocketErrno();
+        errno = saved_errno;
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("net.socket"))
             << "bind failed: " << address.to_string()
             << " errno=" << saved_errno;
@@ -1048,7 +1088,9 @@ bool Socket::listen(int backlog) {
     std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
     const bool result = ::listen(ToNative(fd), backlog) == 0;
     if (!result) {
-        const int saved_errno = errno;
+        // 同 bind：Winsock 只写 WSAGetLastError()，errno 是旧值。
+        const int saved_errno = LastSocketErrno();
+        errno = saved_errno;
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("net.socket"))
             << "listen failed: fd=" << fd << " backlog=" << backlog
             << " errno=" << saved_errno;
@@ -1152,8 +1194,16 @@ Socket::Ptr Socket::accept(Duration timeout) {
             GO2CPP_SOCKET_DEBUG_RECORD(SocketDebug::RecordAccept(accepted));
             end_operation(); return result;
         }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) { end_operation(); return {}; }
+        // 失败分支先固化错误码，之后再调用任何函数：Windows 的 accept 只写
+        // WSAGetLastError()，errno 是旧值；直接比较 errno 会让非阻塞 accept
+        // 永远进不了「暂无连接」分支（每次都当成系统错误返回空）。
+        const int accept_error = LastSocketErrno();
+        if (accept_error == EINTR) continue;
+        if (accept_error != EAGAIN && accept_error != EWOULDBLOCK) {
+            errno = accept_error;
+            end_operation();
+            return {};
+        }
         // step4: 按剩余预算 wait_ready；预算耗尽置 ETIMEDOUT，等待失败则结束操作返回空。
         auto left = remaining(timeout, start);
         if (left.count() == 0 && timeout != Duration::max()) { errno = ETIMEDOUT; end_operation(); return {}; }
@@ -1226,9 +1276,23 @@ bool Socket::connect(const Address& address, Duration timeout) {
 #endif
         end_operation(); return true;
     }
-    if (errno != EINPROGRESS && errno != EALREADY) {
+    // 失败分支先固化错误码：Windows 的 connect 只写 WSAGetLastError()，errno
+    // 是旧值。且 Winsock 的非阻塞 connect 报 WSAEWOULDBLOCK（映射后落在
+    // EAGAIN），POSIX 报 EINPROGRESS——两者都必须视为「连接进行中」，否则
+    // 非阻塞 connect 会被判成立即失败。
+    const int connect_error = LastSocketErrno();
+#if defined(_WIN32)
+    const bool connect_in_progress = connect_error == EINPROGRESS ||
+                                     connect_error == EALREADY ||
+                                     connect_error == EAGAIN;
+#else
+    const bool connect_in_progress = connect_error == EINPROGRESS ||
+                                     connect_error == EALREADY;
+#endif
+    if (!connect_in_progress) {
+        errno = connect_error;
 #if GO2CPP_DEBUG_SOCKET
-        record_connect(errno);
+        record_connect(connect_error);
 #endif
         end_operation(); return false;
     }
@@ -1245,12 +1309,22 @@ bool Socket::connect(const Address& address, Duration timeout) {
     }
     int error = 0; socklen_t length = sizeof(error);
     // step5: 就绪后用 SO_ERROR 取最终结果；非零即失败，否则才提交 m_connected=true。
-    if (::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR,
-                     reinterpret_cast<char*>(&error), &length) != 0 ||
-        error != 0) {
-        if (error) errno = error;
+    const int so_result = ::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR,
+                                       reinterpret_cast<char*>(&error), &length);
+    if (so_result != 0 || error != 0) {
+        // getsockopt 本身失败：Windows 只写 WSAGetLastError()；成功时 Windows
+        // 的 SO_ERROR 写回的是 Winsock 错误码（如 WSAECONNREFUSED=10061），
+        // 不是 errno——两者都必须映射到 errno 域再交给上层。
+#if defined(_WIN32)
+        const int socket_error = so_result != 0
+                                     ? WsaToErrno(platform::LastSocketErrorCode())
+                                     : WsaToErrno(error);
+#else
+        const int socket_error = so_result != 0 ? errno : error;
+#endif
+        if (socket_error) errno = socket_error;
 #if GO2CPP_DEBUG_SOCKET
-        record_connect(error != 0 ? error : errno);
+        record_connect(socket_error != 0 ? socket_error : errno);
 #endif
         end_operation();
         return false;
@@ -2114,6 +2188,12 @@ bool Socket::get_option(int level, int option, void* value, socklen_t* length) c
     const bool result =
         ::getsockopt(ToNative(fd), level, option,
                      reinterpret_cast<char*>(value), length) == 0;
+#if defined(_WIN32)
+    // Winsock 的 getsockopt 失败只写 WSAGetLastError()：立刻映射回 errno，既满足
+    // 「失败时 errno 已设置」的契约，也避免随后的 end_operation（关闭路径可能
+    // closesocket）覆盖 WSA 错误码。
+    if (!result) errno = WsaToErrno(platform::LastSocketErrorCode());
+#endif
     const_cast<Socket*>(this)->end_operation(); return result;
 }
 // 发布读取消代际，并尽可能通知当前线程的 IOManager；代际检查覆盖跨线程调用。
