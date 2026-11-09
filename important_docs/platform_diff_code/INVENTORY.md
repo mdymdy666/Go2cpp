@@ -40,50 +40,50 @@
 | `user` | 24 | 122 | DONE（L3 分类） |
 | `src/bento` | 15 | 119 | DONE |
 | `mcp` | 23 | 78 | DONE（L3 分类） |
-| `tests/storage` | 10 | 58 | TODO |
+| `tests/storage` | 10 | 58 | DONE（tests-misc.md） |
 | `src/debug` | 4 | 50 | DONE |
-| `tests/rd_net` | 3 | 48 | TODO |
+| `tests/rd_net` | 3 | 48 | DONE（tests-misc.md） |
 | `app` | 8 | 44 | DONE（L3 分类） |
-| `tests/bench` | 7 | 37 | TODO |
+| `tests/bench` | 7 | 37 | DONE（tests-misc.md） |
 | `src/path` | 1 | 34 | DONE |
-| `tests/relay` | 3 | 31 | TODO |
+| `tests/relay` | 3 | 31 | DONE（tests-misc.md） |
 | `src/platform` | 5 | 31 | TODO |
 | `src/storage` | 4 | 29 | DONE |
 | `src/rd_net` | 2 | 27 | DONE |
 | `src/media` | 3 | 27 | DONE |
-| `tests/bufio` | 4 | 26 | TODO |
-| `tests/debug` | 8 | 23 | TODO |
-| `tests/distributed` | 4 | 21 | TODO |
+| `tests/bufio` | 4 | 26 | DONE（tests-misc.md） |
+| `tests/debug` | 8 | 23 | DONE（tests-misc.md） |
+| `tests/distributed` | 4 | 21 | DONE（tests-misc.md） |
 | `bpf` | 7 | 19 | TODO |
-| `tests/replay` | 7 | 19 | TODO |
+| `tests/replay` | 7 | 19 | DONE（tests-misc.md） |
 | `examples` | 4 | 18 | TODO |
-| `tests/p2p` | 2 | 17 | TODO |
-| `tests/config` | 4 | 16 | TODO |
+| `tests/p2p` | 2 | 17 | DONE（tests-misc.md） |
+| `tests/config` | 4 | 16 | DONE（tests-misc.md） |
 | `src/p2p` | 2 | 12 | TODO |
-| `tests/app` | 3 | 11 | TODO |
+| `tests/app` | 3 | 11 | DONE（tests-misc.md） |
 | `src/relay` | 1 | 11 | TODO |
 | `src/app` | 2 | 11 | TODO |
 | `src/tunnel` | 4 | 9 | TODO |
-| `tests/compress` | 1 | 8 | TODO |
-| `tests/go_api` | 1 | 8 | TODO |
+| `tests/compress` | 1 | 8 | DONE（tests-misc.md） |
+| `tests/go_api` | 1 | 8 | DONE（tests-misc.md） |
 | `src/distributed` | 2 | 8 | TODO |
-| `tests/error` | 3 | 7 | TODO |
-| `tests/json` | 1 | 7 | TODO |
-| `tests/container` | 2 | 6 | TODO |
-| `tests/rpc` | 2 | 6 | TODO |
+| `tests/error` | 3 | 7 | DONE（tests-misc.md） |
+| `tests/json` | 1 | 7 | DONE（tests-misc.md） |
+| `tests/container` | 2 | 6 | DONE（tests-misc.md） |
+| `tests/rpc` | 2 | 6 | DONE（tests-misc.md） |
 | `collab` | 1 | 5 | TODO |
-| `tests/logging` | 2 | 4 | TODO |
-| `tests/path` | 1 | 4 | TODO |
-| `tests/scenarios` | 4 | 4 | TODO |
+| `tests/logging` | 2 | 4 | DONE（tests-misc.md） |
+| `tests/path` | 1 | 4 | DONE（tests-misc.md） |
+| `tests/scenarios` | 4 | 4 | DONE（tests-misc.md） |
 | `src/rpc` | 1 | 4 | TODO |
 | `src/logging` | 1 | 3 | TODO |
 | `src/config` | 2 | 3 | TODO |
-| `tests/encoding` | 1 | 2 | TODO |
-| `tests/windows` | 1 | 2 | TODO |
-| `tests/frame` | 1 | 2 | TODO |
-| `tests/math` | 1 | 2 | TODO |
-| `tests/hash` | 1 | 2 | TODO |
-| `tests/media` | 2 | 2 | TODO |
+| `tests/encoding` | 1 | 2 | DONE（tests-misc.md） |
+| `tests/windows` | 1 | 2 | DONE（tests-misc.md） |
+| `tests/frame` | 1 | 2 | DONE（tests-misc.md） |
+| `tests/math` | 1 | 2 | DONE（tests-misc.md） |
+| `tests/hash` | 1 | 2 | DONE（tests-misc.md） |
+| `tests/media` | 2 | 2 | DONE（tests-misc.md） |
 | `src/encoding` | 1 | 2 | TODO |
 | `src/compress` | 1 | 1 | TODO |
 | `src/hash` | 1 | 1 | TODO |
@@ -475,16 +475,16 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/storage/kv_recovery_test.cpp` | 15 | 进程/信号×8、POSIX 头×4 | TODO |
-| `tests/storage/storage_audit_test.cpp` | 15 | 进程/信号×10、POSIX 头×4 | TODO |
-| `tests/storage/test_leveldb_kv.cpp` | 10 | 进程/信号×5、POSIX 头×3 | TODO |
-| `tests/storage/queue_test.cpp` | 5 | POSIX 头×2、进程/信号×2 | TODO |
-| `tests/storage/kv_bench.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | TODO |
-| `tests/storage/features_bench.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `tests/storage/kv_concurrent_test.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | TODO |
-| `tests/storage/kv_test.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | TODO |
-| `tests/storage/watch_test.cpp` | 1 | 文件/POSIX IO×1 | TODO |
-| `tests/storage/memcache_test.cpp` | 1 | 文件/POSIX IO×1 | TODO |
+| `tests/storage/kv_recovery_test.cpp` | 15 | 进程/信号×8、POSIX 头×4 | DONE |
+| `tests/storage/storage_audit_test.cpp` | 15 | 进程/信号×10、POSIX 头×4 | DONE |
+| `tests/storage/test_leveldb_kv.cpp` | 10 | 进程/信号×5、POSIX 头×3 | DONE |
+| `tests/storage/queue_test.cpp` | 5 | POSIX 头×2、进程/信号×2 | DONE |
+| `tests/storage/kv_bench.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | DONE |
+| `tests/storage/features_bench.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE |
+| `tests/storage/kv_concurrent_test.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | DONE |
+| `tests/storage/kv_test.cpp` | 2 | POSIX 头×1、文件/POSIX IO×1 | DONE |
+| `tests/storage/watch_test.cpp` | 1 | 文件/POSIX IO×1 | DONE |
+| `tests/storage/memcache_test.cpp` | 1 | 文件/POSIX IO×1 | DONE |
 
 ### `src/debug`（4 文件 / 50 点）
 
@@ -499,9 +499,9 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/rd_net/test_socket.cpp` | 34 | 平台分支×19、POSIX 头×7 | TODO |
-| `tests/rd_net/test_event_loop.cpp` | 13 | 平台分支×8、目录/文件系统×3 | TODO |
-| `tests/rd_net/test_reliability.cpp` | 1 | proc/sysfs×1 | TODO |
+| `tests/rd_net/test_socket.cpp` | 34 | 平台分支×19、POSIX 头×7 | DONE |
+| `tests/rd_net/test_event_loop.cpp` | 13 | 平台分支×8、目录/文件系统×3 | DONE |
+| `tests/rd_net/test_reliability.cpp` | 1 | proc/sysfs×1 | DONE |
 
 ### `app`（8 文件 / 44 点）
 
@@ -520,13 +520,13 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/bench/fiber_vs_thread_memory.cpp` | 18 | 线程×9、POSIX 头×4 | TODO |
-| `tests/bench/persistence_bench.cpp` | 8 | POSIX 头×4、时间×2 | TODO |
-| `tests/bench/perf_uncovered/bench_hook.cpp` | 4 | POSIX 头×3、socket 相关×1 | TODO |
-| `tests/bench/debug_overhead.cpp` | 3 | proc/sysfs×3 | TODO |
-| `tests/bench/channel_thread_mixed_retry.cpp` | 2 | POSIX 头×2 | TODO |
-| `tests/bench/ops_bench.cpp` | 1 | 文件/POSIX IO×1 | TODO |
-| `tests/bench/concurrency_baseline.cpp` | 1 | proc/sysfs×1 | TODO |
+| `tests/bench/fiber_vs_thread_memory.cpp` | 18 | 线程×9、POSIX 头×4 | DONE |
+| `tests/bench/persistence_bench.cpp` | 8 | POSIX 头×4、时间×2 | DONE |
+| `tests/bench/perf_uncovered/bench_hook.cpp` | 4 | POSIX 头×3、socket 相关×1 | DONE |
+| `tests/bench/debug_overhead.cpp` | 3 | proc/sysfs×3 | DONE |
+| `tests/bench/channel_thread_mixed_retry.cpp` | 2 | POSIX 头×2 | DONE |
+| `tests/bench/ops_bench.cpp` | 1 | 文件/POSIX IO×1 | DONE |
+| `tests/bench/concurrency_baseline.cpp` | 1 | proc/sysfs×1 | DONE |
 
 ### `src/path`（1 文件 / 34 点）
 
@@ -538,9 +538,9 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/relay/fake_clock_jump.cpp` | 15 | 时间×8、POSIX 头×3 | TODO |
-| `tests/relay/test_relay_review.cpp` | 11 | socket 相关×5、POSIX 头×3 | TODO |
-| `tests/relay/test_lease_clockjump.cpp` | 5 | 动态库×4、POSIX 头×1 | TODO |
+| `tests/relay/fake_clock_jump.cpp` | 15 | 时间×8、POSIX 头×3 | DONE |
+| `tests/relay/test_relay_review.cpp` | 11 | socket 相关×5、POSIX 头×3 | DONE |
+| `tests/relay/test_lease_clockjump.cpp` | 5 | 动态库×4、POSIX 头×1 | DONE |
 
 ### `src/platform`（5 文件 / 31 点）
 
@@ -580,32 +580,32 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/bufio/bench_bufio_batch.cpp` | 10 | POSIX 头×5、socket 相关×3 | TODO |
-| `tests/bufio/test_bufio_batch.cpp` | 10 | POSIX 头×5、socket 相关×3 | TODO |
-| `tests/bufio/test_bufio_stress.cpp` | 3 | POSIX 头×2、平台分支×1 | TODO |
-| `tests/bufio/test_bufio.cpp` | 3 | POSIX 头×2、平台分支×1 | TODO |
+| `tests/bufio/bench_bufio_batch.cpp` | 10 | POSIX 头×5、socket 相关×3 | DONE |
+| `tests/bufio/test_bufio_batch.cpp` | 10 | POSIX 头×5、socket 相关×3 | DONE |
+| `tests/bufio/test_bufio_stress.cpp` | 3 | POSIX 头×2、平台分支×1 | DONE |
+| `tests/bufio/test_bufio.cpp` | 3 | POSIX 头×2、平台分支×1 | DONE |
 
 ### `tests/debug`（8 文件 / 23 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/debug/test_debug_dump.cpp` | 11 | 平台分支×4、POSIX 头×4 | TODO |
-| `tests/debug/test_diagnostic.cpp` | 4 | POSIX 头×3、socket 相关×1 | TODO |
-| `tests/debug/test_resource_history_stress.cpp` | 2 | futex/syscall×2 | TODO |
-| `tests/debug/test_debug_signal_dump.cpp` | 2 | 平台分支×2 | TODO |
-| `tests/debug/resource_history_demo.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/debug/debug_subscribe_demo.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/debug/test_debug_cli.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/debug/diagnostic_deadlock_demo.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/debug/test_debug_dump.cpp` | 11 | 平台分支×4、POSIX 头×4 | DONE |
+| `tests/debug/test_diagnostic.cpp` | 4 | POSIX 头×3、socket 相关×1 | DONE |
+| `tests/debug/test_resource_history_stress.cpp` | 2 | futex/syscall×2 | DONE |
+| `tests/debug/test_debug_signal_dump.cpp` | 2 | 平台分支×2 | DONE |
+| `tests/debug/resource_history_demo.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/debug/debug_subscribe_demo.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/debug/test_debug_cli.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/debug/diagnostic_deadlock_demo.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `tests/distributed`（4 文件 / 21 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/distributed/test_multiprocess.cpp` | 18 | 进程/信号×7、POSIX 头×5 | TODO |
-| `tests/distributed/test_metadata_store.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/distributed/test_transport.cpp` | 1 | 进程/信号×1 | TODO |
-| `tests/distributed/test_coordinator_snapshot.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/distributed/test_multiprocess.cpp` | 18 | 进程/信号×7、POSIX 头×5 | DONE |
+| `tests/distributed/test_metadata_store.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/distributed/test_transport.cpp` | 1 | 进程/信号×1 | DONE |
+| `tests/distributed/test_coordinator_snapshot.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `bpf`（7 文件 / 19 点）
 
@@ -623,13 +623,13 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/replay/test_io_replay.cpp` | 5 | futex/syscall×3、POSIX 头×2 | TODO |
-| `tests/replay/resource_v5_demo.cpp` | 4 | POSIX 头×2、futex/syscall×2 | TODO |
-| `tests/replay/test_resources_v5.cpp` | 4 | POSIX 头×2、futex/syscall×2 | TODO |
-| `tests/replay/replay_v5_test_support.hpp` | 3 | proc/sysfs×2、POSIX 头×1 | TODO |
-| `tests/replay/test_timer_replay.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/replay/resource_replay_demo.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/replay/test_resource_replay.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/replay/test_io_replay.cpp` | 5 | futex/syscall×3、POSIX 头×2 | DONE |
+| `tests/replay/resource_v5_demo.cpp` | 4 | POSIX 头×2、futex/syscall×2 | DONE |
+| `tests/replay/test_resources_v5.cpp` | 4 | POSIX 头×2、futex/syscall×2 | DONE |
+| `tests/replay/replay_v5_test_support.hpp` | 3 | proc/sysfs×2、POSIX 头×1 | DONE |
+| `tests/replay/test_timer_replay.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/replay/resource_replay_demo.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/replay/test_resource_replay.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `examples`（4 文件 / 18 点）
 
@@ -644,17 +644,17 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/p2p/test_p2p_interprocess.cpp` | 11 | 进程/信号×8、POSIX 头×2 | TODO |
-| `tests/p2p/mock_nat.hpp` | 6 | POSIX 头×4、socket 相关×2 | TODO |
+| `tests/p2p/test_p2p_interprocess.cpp` | 11 | 进程/信号×8、POSIX 头×2 | DONE |
+| `tests/p2p/mock_nat.hpp` | 6 | POSIX 头×4、socket 相关×2 | DONE |
 
 ### `tests/config`（4 文件 / 16 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/config/test_config_registry_macro.cpp` | 5 | 平台分支×4、POSIX 头×1 | TODO |
-| `tests/config/test_so_manifest.cpp` | 4 | 平台分支×2、动态库×1 | TODO |
-| `tests/config/test_config_watch.cpp` | 4 | 平台分支×3、文件/POSIX IO×1 | TODO |
-| `tests/config/test_config_reflect.cpp` | 3 | 平台分支×2、POSIX 头×1 | TODO |
+| `tests/config/test_config_registry_macro.cpp` | 5 | 平台分支×4、POSIX 头×1 | DONE |
+| `tests/config/test_so_manifest.cpp` | 4 | 平台分支×2、动态库×1 | DONE |
+| `tests/config/test_config_watch.cpp` | 4 | 平台分支×3、文件/POSIX IO×1 | DONE |
+| `tests/config/test_config_reflect.cpp` | 3 | 平台分支×2、POSIX 头×1 | DONE |
 
 ### `src/p2p`（2 文件 / 12 点）
 
@@ -667,9 +667,9 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/app/test_gateway.cpp` | 8 | POSIX 头×6、socket 相关×2 | TODO |
-| `tests/app/bench_app_ready.cpp` | 2 | 时间×1、proc/sysfs×1 | TODO |
-| `tests/app/app_test_resource.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/app/test_gateway.cpp` | 8 | POSIX 头×6、socket 相关×2 | DONE |
+| `tests/app/bench_app_ready.cpp` | 2 | 时间×1、proc/sysfs×1 | DONE |
+| `tests/app/app_test_resource.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `src/relay`（1 文件 / 11 点）
 
@@ -697,13 +697,13 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/compress/compress_test_support.cpp` | 8 | 平台分支×5、POSIX 头×1 | TODO |
+| `tests/compress/compress_test_support.cpp` | 8 | 平台分支×5、POSIX 头×1 | DONE |
 
 ### `tests/go_api`（1 文件 / 8 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/go_api/test_go_signal.cpp` | 8 | 进程/信号×5、POSIX 头×3 | TODO |
+| `tests/go_api/test_go_signal.cpp` | 8 | 进程/信号×5、POSIX 头×3 | DONE |
 
 ### `src/distributed`（2 文件 / 8 点）
 
@@ -716,29 +716,29 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/error/test_error_fiber.cpp` | 3 | POSIX 头×2、futex/syscall×1 | TODO |
-| `tests/error/test_control_flow_fiber.cpp` | 3 | POSIX 头×2、futex/syscall×1 | TODO |
-| `tests/error/test_error_scope.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/error/test_error_fiber.cpp` | 3 | POSIX 头×2、futex/syscall×1 | DONE |
+| `tests/error/test_control_flow_fiber.cpp` | 3 | POSIX 头×2、futex/syscall×1 | DONE |
+| `tests/error/test_error_scope.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `tests/json`（1 文件 / 7 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/json/test_stream.cpp` | 7 | 平台分支×4、POSIX 头×2 | TODO |
+| `tests/json/test_stream.cpp` | 7 | 平台分支×4、POSIX 头×2 | DONE |
 
 ### `tests/container`（2 文件 / 6 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/container/test_random.cpp` | 4 | 文件/POSIX IO×4 | TODO |
-| `tests/container/test_scenarios.cpp` | 2 | 文件/POSIX IO×2 | TODO |
+| `tests/container/test_random.cpp` | 4 | 文件/POSIX IO×4 | DONE |
+| `tests/container/test_scenarios.cpp` | 2 | 文件/POSIX IO×2 | DONE |
 
 ### `tests/rpc`（2 文件 / 6 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/rpc/test_rpc_websocket.cpp` | 5 | socket 相关×4、POSIX 头×1 | TODO |
-| `tests/rpc/bench_rpc.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/rpc/test_rpc_websocket.cpp` | 5 | socket 相关×4、POSIX 头×1 | DONE |
+| `tests/rpc/bench_rpc.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `collab`（1 文件 / 5 点）
 
@@ -750,23 +750,23 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/logging/test_log_rotate.cpp` | 3 | 平台分支×2、文件/POSIX IO×1 | TODO |
-| `tests/logging/test_log_config.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/logging/test_log_rotate.cpp` | 3 | 平台分支×2、文件/POSIX IO×1 | DONE |
+| `tests/logging/test_log_config.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `tests/path`（1 文件 / 4 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/path/test_path_filepath.cpp` | 4 | POSIX 头×2、平台分支×2 | TODO |
+| `tests/path/test_path_filepath.cpp` | 4 | POSIX 头×2、平台分支×2 | DONE |
 
 ### `tests/scenarios`（4 文件 / 4 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/scenarios/full_trace/full_trace_scenario.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/scenarios/ctx_cancel_rollback/ctx_cancel_rollback_demo.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/scenarios/deadlock_routes/deadlock_routes_server.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/scenarios/channel_deadlock/channel_deadlock_demo.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/scenarios/full_trace/full_trace_scenario.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/scenarios/ctx_cancel_rollback/ctx_cancel_rollback_demo.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/scenarios/deadlock_routes/deadlock_routes_server.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/scenarios/channel_deadlock/channel_deadlock_demo.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `src/rpc`（1 文件 / 4 点）
 
@@ -791,38 +791,38 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/encoding/test_scenarios.cpp` | 2 | 平台分支×1、POSIX 头×1 | TODO |
+| `tests/encoding/test_scenarios.cpp` | 2 | 平台分支×1、POSIX 头×1 | DONE |
 
 ### `tests/windows`（1 文件 / 2 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/windows/test_windows_smoke.cpp` | 2 | 时间×2 | TODO |
+| `tests/windows/test_windows_smoke.cpp` | 2 | 时间×2 | DONE |
 
 ### `tests/frame`（1 文件 / 2 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/frame/test_frame_codec.cpp` | 2 | 平台分支×1、proc/sysfs×1 | TODO |
+| `tests/frame/test_frame_codec.cpp` | 2 | 平台分支×1、proc/sysfs×1 | DONE |
 
 ### `tests/math`（1 文件 / 2 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/math/test_math_env.hpp` | 2 | proc/sysfs×1、平台分支×1 | TODO |
+| `tests/math/test_math_env.hpp` | 2 | proc/sysfs×1、平台分支×1 | DONE |
 
 ### `tests/hash`（1 文件 / 2 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/hash/test_hash_scenarios.cpp` | 2 | 平台分支×1、POSIX 头×1 | TODO |
+| `tests/hash/test_hash_scenarios.cpp` | 2 | 平台分支×1、POSIX 头×1 | DONE |
 
 ### `tests/media`（2 文件 / 2 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/media/test_audio.cpp` | 1 | 动态库×1 | TODO |
-| `tests/media/test_h264.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/media/test_audio.cpp` | 1 | 动态库×1 | DONE |
+| `tests/media/test_h264.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `src/encoding`（1 文件 / 2 点）
 

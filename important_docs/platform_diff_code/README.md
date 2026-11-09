@@ -145,6 +145,15 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 15 | **`capture_x11` 不受 `MEDIA_HAVE_X11` 控制**——**无 X11 的 Linux 上也编不过**（不只 Windows） | `src/media/capture_x11.cpp`、`cmake/Go2CppMedia.cmake` | 构建 | **P0** | `media.md` |
 | 16 | **`fdatasync` 被 `#if defined(__linux__)` 包住**：非 Linux **静默不刷盘就 rename** | `src/storage/sstable.cpp:296-300` | 正确性 | **P1** | `storage.md` |
 | 17 | **Windows 上设 `SO_REUSEADDR`**：libuv 明确**不设**（会允许端口劫持） | `src/rd_net/socket.cpp:1507` | 正确性 | **P1** | `rd_net.md` |
+| 18 | **测试侧也设了 `SO_REUSEADDR`**：应改 `SO_EXCLUSIVEADDRUSE`（Windows 上 `REUSEADDR` 允许端口劫持） | `tests/rd_net/test_socket.cpp:376/1078` | 正确性 | **P1** | `tests-misc.md` |
+| 19 | **`tests/storage` 整模块 Windows 编不过**：10 文件零 `_WIN32` 门，`mkdtemp("/tmp")` 编译期就死；崩溃恢复用 `fork` | `tests/storage/**` | 构建 | **P1** | `tests-misc.md` |
+| 20 | **bench 脚本静默输出空值**：`cut -f1 /proc/loadavg` 在 Windows 上输出空串，**报告会被采信** | `tests/bench/run_*.sh` | 正确性 | **P2** | `tests-misc.md` |
+| 21 | `test_debug_dump` 在非 Linux 上**静默消失**（既不编译也不 SKIP 提示） | `tests/debug/` | 可观测性 | **P2** | `tests-misc.md` |
+| 22 | `test_lease_clockjump` **「假通过」**（条件不满足时直接返回成功） | `tests/relay/test_lease_clockjump.cpp` | 正确性 | **P2** | `tests-misc.md` |
+| 23 | `temp_dir` 逻辑**复制 13 份**（各处各写一遍） | `tests/**` | 重复 | **P2** | `tests-misc.md` |
+| 24 | `WaitReadable` **两处各写一份** | `tests/**` | 重复 | **P2** | `tests-misc.md` |
+| 25 | `tests/path` **缺中文路径用例**（UTF-8/UTF-16 转换未被测） | `tests/path/` | 覆盖 | **P2** | `tests-misc.md` |
+| 26 | INVENTORY 把 `tests/container` **误分类** | `INVENTORY.md` | 文档 | **P3** | `tests-misc.md` |
 
 ### 修法要点（按优先级）
 
