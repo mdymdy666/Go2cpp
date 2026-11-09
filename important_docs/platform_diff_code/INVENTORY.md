@@ -28,14 +28,14 @@
 | 模块 | 文件数 | 代码点 | 状态 |
 |---|---:|---:|---|
 | `include/go2cpp` | 64 | 365 | DONE |
-| `tests/bento` | 47 | 297 | TODO |
+| `tests/bento` | 47 | 297 | DONE |
 | `src/os` | 22 | 269 | DONE |
 | `benchmarks` | 14 | 222 | DONE（L3 分类） |
 | `tests/network` | 20 | 204 | DONE |
 | `src/network` | 10 | 199 | DONE |
 | `tools` | 27 | 198 | DONE（L3 分类） |
 | `tests/concurrency` | 29 | 187 | DONE |
-| `tests/os` | 13 | 185 | TODO |
+| `tests/os` | 13 | 185 | DONE |
 | `src/concurrency` | 8 | 135 | DONE |
 | `user` | 24 | 122 | DONE（L3 分类） |
 | `src/bento` | 15 | 119 | DONE |

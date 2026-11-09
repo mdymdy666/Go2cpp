@@ -107,6 +107,12 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | `src/rd_net` | 4 | 27 | **27** | ✅ DONE | 本提交 |
 | `src/media` | 4 | 27 | **27** | ✅ DONE | 本提交 |
 | `include/go2cpp` | 64 | 365 | **365** | ✅ DONE | 本提交 |
+| `tests/concurrency` | 29 | 187 | **187** | ✅ DONE（L2） | `00a4fac` |
+| `tests/network` | 20 | 204 | **204** | ✅ DONE（L2） | `00a4fac` |
+| `tests/bento` | 47 | 297 | **297** | ✅ DONE（L2） | 本提交 |
+| `tests/os` | 13 | 185 | **185** | ✅ DONE（L2） | 本提交 |
+| `tests/*` 其余 26 子模块 | 79 | 373 | **373** | ✅ DONE（L2） | `08a7f71` |
+| L3 工具/基准/示例 | 96 | 664 | **664** | ✅ DONE（L3） | `00a4fac` |
 
 ---
 
