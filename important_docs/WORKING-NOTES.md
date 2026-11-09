@@ -17,15 +17,15 @@
 | 项 | 状态 |
 |---|---|
 | `platform_diff/`（API 语义层，15 章） | ✅ 完成（15 章 + R3 深入，禁词 0 / 0 断链） |
-| `platform_diff_code/`（代码点级，3302 点） | ✅ **100%**（19 份模块文档，四档和 = 点数，60/60 模块对账） |
+| `platform_diff_code/`（代码点级，3302 点） | ✅ **100%**（**17 份**模块文档，四档和 = 点数，60/60 模块对账） |
 | 第二轮审查（一致性 + 可执行性） | ✅ 7 类问题已修（`36b9de2`） |
 | `platform_diff/` | ✅ **R3 完成 6/6 章**（09/06/04/14/08/10）；禁词判定性 0、断链 0（`deabd8e`） |
 | `platform_diff/WindowsCantDo/` | ✅ **7 份能力缺口** + README（`76bf685`）|
 | `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
 | `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
 | `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
-| 待重构清单 | **36 条**（P0 已修 5：hook/proc/timer/errno/bento 部分） |
-| 在跑 agent | `775680d8`（Q06–Q09） |
+| 待重构清单 | **39 条**：**38 已处理**（P0 6 条全修），仅 `#5` 的 2 个 Linux 专有文件在跑 |
+| 在跑 agent | `ec77c99a`（#5 的 2 文件）、`3a860037`（TODO-1 Error 宽松 API）、`dddac568`（TODO-2 测试接线） |
 
 ---
 
@@ -33,7 +33,10 @@
 
 | 任务 | 负责 | 状态 | 备注 |
 |---|---|---|---|
-| Q06–Q09（`/proc/sys`/目录 fsync/文件锁/eBPF） | `775680d8` | 🏃 在跑 | 每份七段 + ≥3 个工业实现 |
+| #5 的 2 文件（`link.cpp`/`file_browser.cpp`） | `ec77c99a` | 🏃 在跑 | Linux 专有能力，需 `platform/` 下沉 |
+| TODO-1 Error 宽松 API | `3a860037` | 🏃 在跑 | `ErrorPtr* err = nullptr` + ⚠️ 警告 + `// TODO(loose-api)` |
+| TODO-2 测试接线 | `dddac568` | 🏃 在跑 | `json`/`platform`/`windows` 接进根 ctest |
+| Q06–Q09（`/proc/sys`/目录 fsync/文件锁/eBPF） | `775680d8` | ✅ `51657f4` | 9/9 已决策 |
 | Q01–Q05 | `9a654410` | ✅ `038c074` | 5 份 61–67 行；Q04/Q05 已标「部分可解」 |
 | `os.md` 行号 + 死代码表述 | `498d41e1` | ✅ `34420a3` + `dade72d` | 69 个行号全需改；63 个新值 63/63 相符 |
 
@@ -54,30 +57,27 @@
 
 | 时间 | 内容 | commit |
 |---|---|---|
-| 16:30 | **#36/#37/#39**（小模块 3 条）在跑 | — |
-| 16:25 | **#18–#26**（tests 8 条）在跑 | — |
+| 17:10 | `windows-autopilot.md` R5 记录（待重构 38/39 + 文档 100%） | `98312a4` |
+| 16:47 | 工作笔记更新（38/39 已处理） | `3bba617` |
+| 16:46 | **#29 `AtomicRename` 重试 + `MOVEFILE_WRITE_THROUGH`（最后一个 P0）** | `5fcf1b3` |
+| 16:45 | **#36/#37/#39**（时区名 / ARM64 SHA / eBPF 降级统一） | `cb84e5f` |
+| 16:41 | 撤回误提交的 3 个他人文件 | `74388b0` |
+| 16:41 | **#18–#26**（tests 8 条） | `04fc20e` |
+| 16:36 | **#32 收尾**（2 个示例补 `net_types.hpp`） | `367d1d3` |
 | 16:22 | **#13/#14/#16/#38**（storage/distributed/media 4 条） | `56f23cf` |
 | 16:22 | **#10/#8/#9/#6/#11/#12/#17**（debug/path/bento/network/rd_net 7 条） | `09341a9` |
 | 16:22 | **#31/#30/#32/#34/#35**（app/tunnel/relay 5 条） | `795d33b` |
-| 16:50 | **#29 `AtomicRename` 重试 + `MOVEFILE_WRITE_THROUGH`（最后一个 P0）** | `5fcf1b3` |
-| 16:45 | **#36/#37/#39**（时区名 / ARM64 SHA / eBPF 降级统一） | `cb84e5f` |
-| 16:40 | **#18–#26**（tests 8 条：SO_EXCLUSIVEADDRUSE / SKIP 门 / bench 门禁 / temp_dir / wait_readable / 中文路径 / INVENTORY） | `04fc20e` |
-| 16:35 | **#32 收尾**（2 个示例文件补 `net_types.hpp`） | `367d1d3` |
 | 16:22 | **#7/#27/#28/#33**（platform 4 条） | `565e4ae` |
-| 14:50 | **Q01–Q05**（5 份七段记录，引用 3–9 个工业实现；Q04/Q05 改判「部分可解」） | `038c074` |
+| 15:59 | 待用户决策清单 + 自主决策记录 | `e4fce90` |
+| 14:50 | **Q01–Q05**（5 份七段记录） | `038c074` |
 | 14:45 | `os.md` 死代码表述改「已修」（4 处） | `dade72d` |
-| 14:42 | `os.md` 行号全量重生成（69 处，63 个新值 63/63 相符） | `34420a3` |
-| 14:20 | **工作笔记**（`WORKING-NOTES.md` + `AI_COLLAB`/`docs/INDEX` 登记） | `0051096` |
-| 14:00 | `platform_diff_code` 达 100%（3302/3302） | `b04467f` |
-| 00:31 | 第二轮审查 7 类问题修复（60/60 对账） | `36b9de2` |
-| 00:04 | `P0_questions/README.md`（9 项索引） | `69f2cdd` |
-| 23:40 | `#7` capture_x11 CMake 条件 + `#8` SKIP 伪装 PASS | `b5e12ec` |
-| 23:10 | P0-3 timer / P0-4 errno + 既有链接缺陷 | `1c60b5c` |
-| 22:50 | P0-1 hook / P0-2 proc 死代码 | `e263bd3` |
-| 22:30 | L2 全部完成（tests-bento/os 482 点） | `7227546` |
-| 22:20 | tests 其余子模块（373 点） | `08a7f71` |
-| — | L1 收尾（storage/rd_net/media 83 点） | `8a3b9da` |
-| — | `include/go2cpp`（365 点 / 64 头文件） | `bd0d607` |
+| 14:42 | `os.md` 行号全量重生成（69 处，63/63 相符） | `34420a3` |
+| 14:20 | **工作笔记**（`WORKING-NOTES.md`） | `0051096` |
+| 14:16 | `platform_diff_code` 达 100%（3302/3302） | `b04467f` |
+| 14:10 | R3 收尾（`14`/`08`/`10` 三章） | `deabd8e` |
+| 14:05 | `platform_diff_code` 审查台账 `AUDIT-R2.md` | `1836762` |
+| 14:00 | `PlatformAbilityError` 代码落地（38 checks） | `7daabd5` |
+| 13:55 | `WindowsCantDo/` 7 份能力缺口 | `76bf685` |
 
 ---
 
