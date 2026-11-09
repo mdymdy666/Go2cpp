@@ -117,3 +117,44 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | Linux 专属功能 | `bpf/` eBPF 程序、`/proc/sys` 调优 | 标 `不可能等价` + 给能力位/显式拒绝方案 |
 | 测试代码里的 Linux 专属断言 | `tests/os/monitor/` 读 `/proc` | 标 `测试不迁移` + Windows 侧 SKIP 理由 |
 | 工具/基准 | `tools/startup_cost/` 用 futex 测 park 延迟 | 标 `工具不迁移` + 给 Windows 替代测法 |
+
+---
+
+## 8. 待重构清单（文档阶段发现，**统一在代码阶段处理**）
+
+> 这些是**逐行读代码**发现的真实问题——都不是编译错误，Linux 上也都能跑。
+> 它们**不在文档范围**（文档只记录），但必须在代码阶段逐条修掉。
+> 每条都有精确位置与修法；来源标注在「发现于」列。
+
+| # | 问题 | 位置 | 类型 | 优先级 | 发现于 |
+|---|---|---|---|---|---|
+| 1 | **`hook_win32_stub.cpp` 从未被编译**：`if(WIN32)` 嵌在 `if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)` 内，恒假 | `cmake/Go2CppModules.cmake:355-362` | 构建 | **P0** | `network.md` §1.10 |
+| 2 | **`proc.cpp` 死代码**：`RealBackend::Spawn` **函数体内**定义 `namespace {`（非法语法），被外层 `#if _WIN32` 排除故从未编译 | `src/os/proc.cpp:919-1113`（195 行） | 架构 | **P0** | `os.md` §0.4 |
+| 3 | **高精度 timer 是静态单例**：并发 `SleepNanos` 互相取消，`WaitForSingleObject(INFINITE)` 可能永久挂住 | `src/platform/steady_clock.cpp:102-141` | 并发 | **P0** | 早期审计 §2 |
+| 4 | **`accept`/`connect` 读错错误域**：判 `errno` 但 Winsock 写 `WSAGetLastError()` → 非阻塞路径不可用 | `src/network/socket.cpp:1155`、`:1229` | 正确性 | **P0** | `02-socket.md` §5.1 |
+| 5 | **`bento` 整模块 Windows 编不过**：13 个文件**顶层无条件** POSIX 头 + `Go2CppBento.cmake` 无 `WIN32` | `src/bento/**`、`cmake/Go2CppBento.cmake` | 构建 | **P0** | `bento.md` §0.6 |
+| 6 | **`capability.cpp` 分层泄漏**：底座职责（`epoll_create1`/`getifaddrs`/`statfs`）放在应用层 | `src/bento/app/capability.cpp:348/509/550` | 架构 | **P1** | `bento.md` §0.6 |
+| 7 | **`timeBeginPeriod` 无配对 `timeEndPeriod`**：无条件调用 → 全局功耗副作用 | `src/platform/futex.hpp:211-217` | 资源 | **P1** | `05-time.md` §7 |
+| 8 | **`ProcessStats` 返回全 0 假数据**：`/proc` 打不开时 `fd_count` 无条件写 0（违反「不编造」自述） | `src/debug/debug_server.cpp:1445/1465/1473` | 正确性 | **P1** | `debug.md` §1.5 |
+| 9 | **`CommitNoReplace` 在非 Linux 是空实现**：恒 `false`、`status` 未设 → 静默失效 | `src/bento/app/fetch.cpp:1562` | 正确性 | **P1** | `bento.md` §5 |
+| 10 | **`Abs` 用 ANSI `_getcwd`**：非 UTF-8 路径乱码 | `src/path/filepath.cpp:957` | 正确性 | **P1** | `path.md` §1.5 |
+| 11 | **`io_backend` 的 ONESHOT/ET 三处矛盾**：注释说 ONESHOT、`:87` 是 `EPOLLET`、`supports_one_shot()` 返回 false、`io.cpp:346` 又写 ONESHOT | `src/network/io_backend.cpp:66-72/87`、`io.cpp:346` | 注释一致性 | **P2** | `network.md` §1.10 |
+| 12 | **`udp_batch.cpp` 靠整函数门「假装不支持」**：非 Linux 整函数 `#if` 掉，`Open`/`SendBatch`/`RecvBatch` 全 `return false` | `src/bento/net/udp_batch.cpp:164/201` | 架构 | **P2** | `bento.md` §2.3 |
+
+### 修法要点（按优先级）
+
+| # | 修法 |
+|---|---|
+| 1 | 把内层 `if(WIN32)` 提到外层，或改 `if (WIN32) … elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")` |
+| 2 | 拆 `src/os/proc_win.cpp`（搬 920–1112）、`proc.cpp` 收窄为 `#if !defined(_WIN32)`、CMake 分平台、Windows CI 加 `-fsyntax-only` |
+| 5 | 逐个文件把头改成 `#include "go2cpp/platform/net_types.hpp"`，`Go2CppBento.cmake` 加 `WIN32` 分支 |
+| 6 | 下沉到 `src/platform/capability_probe.cpp`（`ProbeEpoll`/`ProbeGetifaddrs`/`ProbeTmpfs`/`ProbeUnixSocket`） |
+| 7 | 改为按需启用 + `timeEndPeriod` 配对（或用 `CreateWaitableTimerEx(HIGH_RESOLUTION)` 免副作用） |
+| 8 | 用 `GetProcessMemoryInfo`/`GetProcessHandleCount` 填真实值；**拿不到就不写字段** |
+| 9 | 补非 Linux 实现：返回明确的「不支持」或走跨平台的 rename 方案 |
+| 10 | 改两阶段 `GetCurrentDirectoryW` + `WC_ERR_INVALID_CHARS`（CPython `posixmodule.c:3431`） |
+| 11 | 三处统一（建议按实际行为 `EPOLLET` 改注释与 `supports_one_shot()`） |
+| 12 | `reuse_port` 强制 `false` + 显式 `ENOTSUP`，去掉整函数门 |
+
+> **为什么单列**：这些问题**互相独立**，散落在 7 个模块文档里；代码阶段若按模块推进，
+> 很容易「只修了本模块看到的那个」。统一清单保证**一条不漏**。
