@@ -29,6 +29,7 @@
  * @copyright MIT License
  */
 
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative
 #include "go2cpp/relay/relay_pipe.hpp"
 
 #include <atomic>
@@ -136,8 +137,8 @@ public:
     /// 是否已调用过 `Shutdown()`（或对端关闭导致内部标记）。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
-    /// 底层 fd（仅诊断；关闭后不可再用）。
-    int fd() const noexcept { return m_fd; }
+    /// 底层 fd（仅诊断；关闭后不可再用；无效时返回 -1）。
+    int fd() const noexcept { return ToNative(m_fd); }
 
     /// 对端地址文本 `ip:port`；取不到时返回空串。
     std::string PeerText() const;
@@ -147,17 +148,17 @@ public:
 
     /**
      * @brief 等待 fd 就绪（`poll(2)` 封装，供监听器复用）。
-     * @param fd 文件描述符。
+     * @param fd [in] socket 句柄；**调用方保证有效**（内部经 `ToNative` 转换）。
      * @param events `POLLIN` / `POLLOUT`。
      * @param timeout_ms 超时；负数表示无限（EINTR 会重试）。
      * @return 0 就绪；`ETIMEDOUT` 超时；其它 errno 失败。
      */
-    static int PollFd(int fd, short events, int timeout_ms);
+    static int PollFd(SocketHandle fd, short events, int timeout_ms);
 
 private:
-    explicit TcpConn(int fd) : m_fd(fd) {}
+    explicit TcpConn(SocketHandle fd) : m_fd(fd) {}
 
-    int m_fd = -1;
+    SocketHandle m_fd = kInvalidSocket;
     std::atomic<bool> m_closed{false};
     std::mutex m_write_mutex;
 };
@@ -197,11 +198,12 @@ public:
     /// 实际绑定端口（`port` 传 0 时用于回读内核分配的端口）。
     std::uint16_t BoundPort() const noexcept { return m_port; }
 
-    bool valid() const noexcept { return m_fd >= 0; }
+    bool valid() const noexcept { return IsValidSocket(m_fd); }
 
 private:
-    TcpListener(int fd, std::uint16_t port) : m_fd(fd), m_port(port) {}
-    int m_fd = -1;
+    TcpListener(SocketHandle fd, std::uint16_t port)
+        : m_fd(fd), m_port(port) {}
+    SocketHandle m_fd = kInvalidSocket;
     std::uint16_t m_port = 0;
     std::atomic<bool> m_closed{false};
 };

@@ -64,6 +64,19 @@ int RemainingMillis(Clock::time_point deadline) noexcept {
 /// @brief 端口文本。
 std::string PortText(std::uint16_t port) { return std::to_string(static_cast<unsigned>(port)); }
 
+/// 关闭 socket：POSIX 用 `close`、Windows 用 `closesocket`。
+/// @param fd [in] 内部句柄；无效值安全忽略。
+void CloseSocketHandle(SocketHandle fd) noexcept {
+    if (!IsValidSocket(fd)) {
+        return;
+    }
+#if defined(_WIN32)
+    (void)::closesocket(ToNative(fd));
+#else
+    (void)::close(ToNative(fd));
+#endif
+}
+
 }  // namespace
 
 bool Endpoint::Parse(std::string_view text, Endpoint* out) {
@@ -214,16 +227,16 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
     return transport;
 }
 
-TcpTransport::TcpTransport(int fd) noexcept : m_fd(fd) {
-    if (m_fd >= 0) {
-        SetNoDelay(m_fd);
+TcpTransport::TcpTransport(SocketHandle fd) noexcept : m_fd(fd) {
+    if (IsValidSocket(m_fd)) {
+        SetNoDelay(ToNative(m_fd));
     }
 }
 
 TcpTransport::~TcpTransport() {
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        CloseSocketHandle(m_fd);
+        m_fd = kInvalidSocket;
     }
 }
 
@@ -237,7 +250,7 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
     const auto* cursor = static_cast<const std::uint8_t*>(data);
     std::size_t remaining = size;
     while (remaining > 0) {
-        const ssize_t written = ::send(m_fd, cursor, remaining, MSG_NOSIGNAL);
+        const ssize_t written = ::send(ToNative(m_fd), cursor, remaining, MSG_NOSIGNAL);
         if (written > 0) {
             cursor += written;
             remaining -= static_cast<std::size_t>(written);
@@ -248,7 +261,7 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
         }
         if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             pollfd poll_fd{};
-            poll_fd.fd = m_fd;
+            poll_fd.fd = ToNative(m_fd);
             poll_fd.events = POLLOUT;
             int rc = 0;
             do {
@@ -276,7 +289,7 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
 
 std::ptrdiff_t TcpTransport::Read(void* data, std::size_t size, Status* status) {
     for (;;) {
-        const ssize_t received = ::recv(m_fd, data, size, 0);
+        const ssize_t received = ::recv(ToNative(m_fd), data, size, 0);
         if (received >= 0) {
             if (status != nullptr) {
                 *status = Status::Ok();
@@ -288,7 +301,7 @@ std::ptrdiff_t TcpTransport::Read(void* data, std::size_t size, Status* status) 
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             pollfd poll_fd{};
-            poll_fd.fd = m_fd;
+            poll_fd.fd = ToNative(m_fd);
             poll_fd.events = POLLIN;
             int rc = 0;
             do {
@@ -311,8 +324,8 @@ void TcpTransport::Close() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    if (m_fd >= 0) {
-        (void)::shutdown(m_fd, SHUT_RDWR);
+    if (IsValidSocket(m_fd)) {
+        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
     }
 }
 
@@ -385,14 +398,15 @@ std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int bac
 
 TcpListener::~TcpListener() {
     Close();
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        CloseSocketHandle(m_fd);
+        m_fd = kInvalidSocket;
     }
 }
 
 std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status) {
-    if (m_fd < 0 || m_closed.load(std::memory_order_acquire)) {
+    if (!IsValidSocket(m_fd) ||
+        m_closed.load(std::memory_order_acquire)) {
         if (status != nullptr) {
             *status = Status(StatusCode::kUnavailable, "listener closed");
         }
@@ -400,7 +414,7 @@ std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status
     }
     if (timeout_ms >= 0) {
         pollfd poll_fd{};
-        poll_fd.fd = m_fd;
+        poll_fd.fd = ToNative(m_fd);
         poll_fd.events = POLLIN;
         int rc = 0;
         do {
@@ -419,7 +433,7 @@ std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status
             return nullptr;
         }
     }
-    const int fd = ::accept(m_fd, nullptr, nullptr);
+    const int fd = ::accept(ToNative(m_fd), nullptr, nullptr);
     if (fd < 0) {
         if (status != nullptr) {
             *status = (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
@@ -440,8 +454,8 @@ void TcpListener::Close() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    if (m_fd >= 0) {
-        (void)::shutdown(m_fd, SHUT_RDWR);
+    if (IsValidSocket(m_fd)) {
+        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
     }
 }
 

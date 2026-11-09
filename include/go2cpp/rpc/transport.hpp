@@ -44,6 +44,7 @@
 #include <string>
 #include <string_view>
 
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative
 #include "go2cpp/rpc/status.hpp"
 
 namespace go2cpp::rpc {
@@ -123,7 +124,7 @@ class TcpTransport final : public Transport {
      * @brief 接管一个已连接的 fd（accept 之后）。
      * @param fd 已连接 socket；本类拥有它。
      */
-    explicit TcpTransport(int fd) noexcept;
+    explicit TcpTransport(SocketHandle fd) noexcept;
 
     ~TcpTransport() override;
     TcpTransport(const TcpTransport&) = delete;
@@ -132,13 +133,13 @@ class TcpTransport final : public Transport {
     bool WriteAll(const void* data, std::size_t size, Status* status) override;
     std::ptrdiff_t Read(void* data, std::size_t size, Status* status) override;
     void Close() noexcept override;
-    int fd() const noexcept override { return m_fd; }
+    int fd() const noexcept override { return ToNative(m_fd); }
 
     /// @brief 是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
    private:
-    int m_fd{-1};                          ///< socket fd；-1 表示无效。
+    SocketHandle m_fd{kInvalidSocket};  ///< socket 句柄（内部存储）。
     std::atomic<bool> m_closed{false};     ///< 关闭标志（Close 后写路径快速失败）。
 };
 
@@ -173,18 +174,18 @@ class TcpListener {
     std::uint16_t port() const noexcept { return m_port; }
 
     /// @brief 监听 fd。
-    int fd() const noexcept { return m_fd; }
+    int fd() const noexcept { return ToNative(m_fd); }
 
     /// @brief 是否有效。
-    bool valid() const noexcept { return m_fd >= 0; }
+    bool valid() const noexcept { return IsValidSocket(m_fd); }
 
     /// @brief 关闭监听（可从其他线程调用以唤醒 `Accept`）。
     void Close() noexcept;
 
    private:
-    TcpListener(int fd, std::uint16_t port) noexcept : m_fd(fd), m_port(port) {}
-
-    int m_fd{-1};                        ///< 监听 fd。
+    TcpListener(SocketHandle fd, std::uint16_t port) noexcept
+        : m_fd(fd), m_port(port) {}
+    SocketHandle m_fd{kInvalidSocket};  ///< 监听句柄（内部存储）。
     std::uint16_t m_port{0};             ///< 实际端口。
     std::atomic<bool> m_closed{false};   ///< 关闭标志。
 };

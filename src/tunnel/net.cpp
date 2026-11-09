@@ -140,16 +140,29 @@ std::string FormatSockaddr(const sockaddr* address, socklen_t length) {
     return std::string(host) + ":" + std::to_string(port);
 }
 
+/// 关闭 socket：POSIX 用 `close`、Windows 用 `closesocket`。
+/// @param fd [in] 内部句柄；无效值安全忽略。
+void CloseSocketHandle(SocketHandle fd) noexcept {
+    if (!IsValidSocket(fd)) {
+        return;
+    }
+#if defined(_WIN32)
+    (void)::closesocket(ToNative(fd));
+#else
+    (void)::close(ToNative(fd));
+#endif
+}
+
 }  // namespace
 
 // ============================================================================
 // TcpConn
 // ============================================================================
 
-int TcpConn::PollFd(int fd, short events, int timeout_ms) {
+int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
     if (timeout_ms < 0) {
         for (;;) {
-            pollfd entry{fd, events, 0};
+            pollfd entry{ToNative(fd), events, 0};
             const int rc = ::poll(&entry, 1, -1);
             if (rc < 0 && errno == EINTR) {
                 continue;
@@ -173,7 +186,7 @@ int TcpConn::PollFd(int fd, short events, int timeout_ms) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    deadline - now)
                                    .count();
-        pollfd entry{fd, events, 0};
+        pollfd entry{ToNative(fd), events, 0};
         const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
         if (rc < 0 && errno == EINTR) {
             continue;
@@ -259,9 +272,9 @@ TcpConn::Ptr TcpConn::FromFd(int fd) {
 
 TcpConn::~TcpConn() {
     Shutdown();
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        CloseSocketHandle(m_fd);
+        m_fd = kInvalidSocket;
     }
 }
 
@@ -307,7 +320,7 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
             return result;
         }
         const ssize_t received =
-            ::recv(m_fd, bytes + offset, length - offset, 0);
+            ::recv(ToNative(m_fd), bytes + offset, length - offset, 0);
         if (received > 0) {
             result.count = offset + static_cast<std::size_t>(received);
             result.error = 0;
@@ -355,7 +368,7 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
             return false;
         }
         const ssize_t sent =
-            ::send(m_fd, bytes + offset, length - offset, MSG_NOSIGNAL);
+            ::send(ToNative(m_fd), bytes + offset, length - offset, MSG_NOSIGNAL);
         if (sent > 0) {
             offset += static_cast<std::size_t>(sent);
             continue;
@@ -425,7 +438,7 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
             }
             return false;
         }
-        const ssize_t sent = ::writev(m_fd, local + first, remaining);
+        const ssize_t sent = ::writev(ToNative(m_fd), local + first, remaining);
         if (sent > 0) {
             auto left = static_cast<std::size_t>(sent);
             while (remaining > 0 &&
@@ -475,15 +488,15 @@ void TcpConn::Shutdown() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    if (m_fd >= 0) {
-        (void)::shutdown(m_fd, SHUT_RDWR);
+    if (IsValidSocket(m_fd)) {
+        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
     }
 }
 
 std::string TcpConn::PeerText() const {
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getpeername(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) !=
+    if (::getpeername(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) !=
         0) {
         return {};
     }
@@ -493,7 +506,7 @@ std::string TcpConn::PeerText() const {
 std::string TcpConn::LocalText() const {
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
-    if (::getsockname(m_fd, reinterpret_cast<sockaddr*>(&storage), &length) !=
+    if (::getsockname(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) !=
         0) {
         return {};
     }
@@ -550,9 +563,9 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
 
 TcpListener::~TcpListener() {
     Close();
-    if (m_fd >= 0) {
-        ::close(m_fd);
-        m_fd = -1;
+    if (IsValidSocket(m_fd)) {
+        CloseSocketHandle(m_fd);
+        m_fd = kInvalidSocket;
     }
 }
 
@@ -572,7 +585,7 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
         const int accepted =
-            ::accept4(m_fd, reinterpret_cast<sockaddr*>(&storage), &length,
+            ::accept4(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length,
                       SOCK_CLOEXEC);
         if (accepted < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -591,8 +604,8 @@ void TcpListener::Close() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    if (m_fd >= 0) {
-        (void)::shutdown(m_fd, SHUT_RDWR);
+    if (IsValidSocket(m_fd)) {
+        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
     }
 }
 
