@@ -66,7 +66,8 @@ cmake --build .build-win -j8
 | **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
 | **R3c** | `os`/`debug`/`distributed` 的 POSIX 部分 | Windows 交叉 19→0；Linux 30/31（1 项既有失败有基线对比） | ✅ `17655e1` 2026-11-08 20:58 |
 | **R3d** | bento(17)/app(3)/p2p(4) + `context_backend_win32.cpp` 的 `nothrow` 真 bug | Windows 交叉清零 + Linux bento/p2p 不回归 | 🏃 子 agent `a84b678d` |
-| **R4** | **MSVC 构建适配**（`/utf-8`、`/Wextra`、`ssize_t`、静态库、VirtualAlloc 栈、POSIX-only 排除） | MSVC **0 error** + `ctest -C Release` 首跑 | 🏃 子 agent `1e8ecfe5` |
+| **R4** | **MSVC 构建适配**（`/utf-8`、`/Wextra`、`ssize_t`、静态库、VirtualAlloc 栈、POSIX-only 排除） | 错误 **595 → 17**（CMake 层清零 D8021/LNK）；剩余 4 类见下 | 🔄 主体完成（`1e8ecfe5` 产出 44 文件，主 agent 接手验收） |
+| **R4b** | 剩余 17 个：futex(8)/poll(5)/syscall.h(1)/unistd.h(3) | MSVC **0 error** + `ctest -C Release` 首跑 | 🏃 子 agent `bdb1b47b` |
 | **R3e** | **链接期缺口**：os 的 14 个 Windows 空 TU 但 CMake 未排除 → 全量链接会缺符号 | Windows **全量链接**（不再只 `-fsyntax-only`）通过 | ⏳ R4 之后 |
 | **R5** | **完整 Winsock 移植**（`rpc/transport.cpp` 25 处、`p2p/turn_server.cpp` 16 处、`p2p/transport.cpp`） | 这三个模块在 Windows 下真能用（不再排除） | ⏳ 独立多轮任务 |
 | **R3d** | bento 收尾（`link.hpp` 的 socket 头、`channel.cpp` 残余） | 同上 | ⏳ 后续轮次 |
@@ -134,6 +135,15 @@ cmake --build .build-win -j8
   「SACK 块与时间表共享 16 个 4B 单元」（nblocks + m ≤ 16）——因为既有
   `test_fast_retransmit.cpp:256/282` 锁定了 73 这个值，改 137 会挂 2 条断言且该文件不在授权内。
   代价：SACK 打满 16 块时时间表 m=0（有意取舍，已写进注释）。
+- **2026-11-09 09:12（R4 主体验收）**：`1e8ecfe5` 结束但无最终汇报（按「无产出结束」规则接手）——
+  工作区 44 文件成果有效：CMake 28 文件 197 处选项变量化、`net_types.hpp` 补 `ssize_t`、
+  `fiber.cpp` 用 VirtualAlloc 替代 mmap、`filepath.cpp`/`base64.cpp`/`deflate_writer.hpp` 修 MSVC 兼容。
+  MSVC 错误 **595+78+1+2 → 17**。
+- **2026-11-09 09:35（R4b 启动）**：剩余 17 个全是「POSIX 设施缺条件编译」：
+  futex 8（`channel.cpp:178/191`，Windows 降级 `std::mutex`，**Linux 分支不动**）、
+  poll 5（`relay/splice_pipe.cpp`，改用 net_types 的 `poll→WSAPoll`）、
+  `sys/syscall.h` 1（`network/io.cpp`，epoll 部分 `#if __linux__`）、
+  `unistd.h` 3（tests/config）。派 `bdb1b47b`。
 - **2026-11-08 20:58（R3c 完成）**：`17655e1` os/debug/distributed 交叉 19→0（22 文件 +530/−5）。
   **基线对比**：`go2cpp_debug_module_demo` 的 `[FAIL] 应采集到事件` 在 `8fbb30a` 干净 worktree 上
   8 次跑同样失败 6 次，改后也是 6/8 —— 证明是既有高频时序失败，非本次引入（不是「顺手放过」，
