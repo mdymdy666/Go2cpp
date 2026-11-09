@@ -326,7 +326,7 @@ class Registry {
      *         未注册返回 `"<unknown>"`。
      */
     std::string_view CodeName(std::uint32_t code) const {
-        // 只有 0–22 是枚举的合法取值；23–999 是保留空洞，直接归为 UNKNOWN，
+        // 只有 0–23 是枚举的合法取值；24–999 是保留空洞，直接归为 UNKNOWN，
         // 避免把越界值 static_cast 成枚举（那是未定义行为）。
         if (code <= static_cast<std::uint32_t>(kLastBuiltinCode)) {
             return ErrorCodeName(static_cast<ErrorCode>(code));
@@ -440,6 +440,12 @@ class Registry {
         Register<CorruptionError>();
         Register<WrappedError>();
         Register<JoinError>();
+        // 工厂与类型同名（非限定名字查找会命中函数），因此用显式
+        // Register + 工厂，而不是 Register<T>()；默认实例的能力名为空。
+        Register("go2cpp.PlatformAbilityError", "go2cpp.Error", 1,
+                 []() -> ErrorPtr {
+                     return PlatformAbilityError(std::string_view(), std::string_view());
+                 });
 
         // 按码找类型只对“代表类型”有意义，同一码不允许多个类型抢占。
         // 这里只绑定有专属类型的码；其余内置码（kAlreadyExists/kUnavailable/
@@ -461,6 +467,8 @@ class Registry {
         BindCode("go2cpp.IOError", static_cast<std::int32_t>(ErrorCode::kIOError));
         BindCode("go2cpp.CorruptionError", static_cast<std::int32_t>(ErrorCode::kCorruption));
         BindCode("go2cpp.WrappedError", static_cast<std::int32_t>(ErrorCode::kWrappedError));
+        BindCode("go2cpp.PlatformAbilityError",
+                 static_cast<std::int32_t>(ErrorCode::kPlatformUnsupported));
     }
 
     Registry(const Registry&) = delete;

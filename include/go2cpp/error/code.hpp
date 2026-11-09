@@ -2,7 +2,7 @@
 
 /**
  * @file code.hpp
- * @brief Go2Cpp 自研错误码：23 个内置语义码 + 语义分类 + 稳定短名。
+ * @brief Go2Cpp 自研错误码：24 个内置语义码 + 语义分类 + 稳定短名。
  *
  * @details 本枚举**不是** gRPC canonical codes 的副本。设计目标有两条：
  *
@@ -15,7 +15,7 @@
  *    0 和 1 特意保留为 `kOk`/`kUnknown`，与旧词表、与「0 = 成功」的
  *    通用约定兼容。
  *
- * 取值布局（0–22 为内置码，1000 起为业务私有码）：
+ * 取值布局（0–23 为内置码，1000 起为业务私有码）：
  *
  * | 区段 | 语义组 | 码 |
  * |------|--------|----|
@@ -29,6 +29,7 @@
  * | 18–19 | 内部   | kInternal / kUnimplemented |
  * | 20–21 | 并发   | kWouldBlock / kDeadlock |
  * | 22    | 包装   | kWrappedError（WrappedError/JoinError 的 Code） |
+ * | 23    | 平台   | kPlatformUnsupported（该平台没有此机制） |
  *
  * 业务私有码从 `kFirstCustomCode` 起，用 `static_cast<ErrorCode>` 携带；
  * 公共词表不替它解释语义，`ErrorCodeName()` 对私有码返回 `"UNKNOWN"`。
@@ -79,16 +80,20 @@ enum class ErrorCode : std::int32_t {
     kIOError = 16,           ///< IO 错误：读写失败、短写、设备错误（非超时/非取消）。
     kCorruption = 17,        ///< 数据损坏：校验和不符、截断、非法编码、内容被篡改。
     kInternal = 18,          ///< 内部错误：不变量被破坏、实现缺陷、不该发生的分支。
-    kUnimplemented = 19,     ///< 未实现：接口存在但当前平台/版本未提供。
+    kUnimplemented = 19,     ///< 功能未实现：接口存在但尚未提供实现，补代码可解决。
     kWouldBlock = 20,        ///< 未就绪：非阻塞操作当前无法完成，稍后重试即可。
     kDeadlock = 21,          ///< 死锁：检测到循环等待（锁顺序/等待图成环）。
     kWrappedError = 22,      ///< 包装节点：WrappedError/JoinError 自身的 Code。
+    kPlatformUnsupported = 23, ///< 平台能力缺失：该平台**根本没有**这个机制（如目录
+                               ///< fsync、LD_PRELOAD、getloadavg），补代码也解决不了；
+                               ///< 与 kUnimplemented（功能未实现，补代码可解决）区分，
+                               ///< 见 important_docs/platform_diff/WindowsCantDo/。
 };
 
 /// @brief 最后一个内置码的数值；用于区分内置码与保留空洞/私有码。
-inline constexpr std::int32_t kLastBuiltinCode = 22;
+inline constexpr std::int32_t kLastBuiltinCode = 23;
 
-/// @brief 私有错误码起始值；0–22 归公共词表，23–999 为保留空洞。
+/// @brief 私有错误码起始值；0–23 归公共词表，24–999 为保留空洞。
 inline constexpr std::int32_t kFirstCustomCode = 1000;
 
 /**
@@ -107,7 +112,7 @@ enum class ErrorCategory : std::uint8_t {
     kTransient = 5, ///< 暂态失败（超时/取消/资源/不可用）：可能可重试。
     kState = 6,     ///< 状态冲突（前置条件/中止/死锁）：需要外部干预或重排时序。
     kData = 7,      ///< 数据面（IO/损坏）：要检查存储、链路或输入内容。
-    kInternal = 8,  ///< 实现问题（内部/未实现）。
+    kInternal = 8,  ///< 实现问题（内部/未实现/平台能力缺失）。
     kWrapped = 9,   ///< 包装节点（不是失败本身，真正的码在原因里）。
 };
 
@@ -148,6 +153,7 @@ constexpr ErrorCategory ErrorCategoryOf(ErrorCode code) noexcept {
             return ErrorCategory::kData;
         case ErrorCode::kInternal:
         case ErrorCode::kUnimplemented:
+        case ErrorCode::kPlatformUnsupported:
             return ErrorCategory::kInternal;
         case ErrorCode::kWrappedError:
             return ErrorCategory::kWrapped;
@@ -243,6 +249,8 @@ constexpr std::string_view ErrorCodeName(ErrorCode code) noexcept {
             return "DEADLOCK";
         case ErrorCode::kWrappedError:
             return "WRAPPED";
+        case ErrorCode::kPlatformUnsupported:
+            return "PLATFORM_UNSUPPORTED";
     }
     // 私有码与越界值统一归为 UNKNOWN：公共词表无法也不应该替它解释语义。
     return "UNKNOWN";
@@ -256,7 +264,7 @@ constexpr bool IsWrappedCode(ErrorCode code) noexcept {
     return code == ErrorCode::kWrappedError;
 }
 
-/// @brief 是否为内置码（0–22）；保留空洞与私有码都返回 false。
+/// @brief 是否为内置码（0–23）；保留空洞与私有码都返回 false。
 constexpr bool IsBuiltinCode(ErrorCode code) noexcept {
     const std::int32_t value = static_cast<std::int32_t>(code);
     return value >= 0 && value <= kLastBuiltinCode;

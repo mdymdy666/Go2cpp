@@ -54,12 +54,15 @@
  * @copyright MIT License
  */
 
+#include "go2cpp/config/env.hpp"
 #include "go2cpp/error/code.hpp"
 #include "go2cpp/error/error_local.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -642,6 +645,67 @@ class CorruptionError final : public Error {
     std::string m_source;  ///< 数据来源。
 };
 
+/**
+ * @brief 平台能力缺失：`kPlatformUnsupported`，该平台**根本没有**该机制。
+ *
+ * @details 与 `kUnimplemented` 的分工是本类型的核心契约：
+ *
+ * - `kUnimplemented`：功能未实现——补代码/换版本可以解决；
+ * - `kPlatformUnsupported`：平台没有该机制——补代码也解决不了（Windows
+ *   没有目录 fsync、没有 `LD_PRELOAD`、没有 `getloadavg`），调用方只能
+ *   换策略或显式降级。平台差异清单见
+ *   `important_docs/platform_diff/WindowsCantDo/`。
+ *
+ * ## 不静默
+ * 错误一旦产生就表示「某条能力链在这个平台断了」。调用方**必须**记录或
+ * 向上返回；只有业务明确允许降级时，才可用
+ * `LogPlatformAbilityAndShouldContinue()` 显式决定继续，不得直接丢弃。
+ */
+class PlatformAbilityError final : public Error {
+ public:
+    GO2CPP_ERROR_TYPE("go2cpp.PlatformAbilityError", Error)
+
+    PlatformAbilityError() = default;
+
+    /**
+     * @brief 创建平台能力缺失错误。
+     * @param ability 能力名（如 `"dir_fsync"`、`"ld_preload"`、`"getloadavg"`），
+     *                应为非空；空名只用于注册表的默认构造探针。
+     * @param detail 人读说明（如 `"Windows has no API to flush a directory entry"`），
+     *               可空；非空时 `Message()` 追加 `": <detail>"`。
+     */
+    explicit PlatformAbilityError(std::string ability, std::string detail = {})
+        : m_ability(std::move(ability)), m_detail(std::move(detail)) {}
+
+    std::string Message() const override {
+        std::string result = "platform ability '";
+        result += m_ability;
+        result += "' unsupported";
+        if (!m_detail.empty()) {
+            result += ": ";
+            result += m_detail;
+        }
+        return result;
+    }
+    ErrorCode Code() const noexcept override { return ErrorCode::kPlatformUnsupported; }
+
+    /// @brief 能力名；构造时设置。
+    const std::string& Ability() const noexcept { return m_ability; }
+    /// @brief 人读说明；未提供时为空。
+    const std::string& Detail() const noexcept { return m_detail; }
+
+ private:
+    std::string m_ability; ///< 能力名。
+    std::string m_detail;  ///< 人读说明。
+};
+
+namespace detail {
+
+/// @brief 工厂与类型同名会隐藏类型名；工厂/模板实现通过本别名引用类型。
+using PlatformAbilityErrorValue = PlatformAbilityError;
+
+} // namespace detail
+
 namespace detail {
 
 /**
@@ -944,6 +1008,23 @@ template <typename T, typename... Args>
 std::shared_ptr<const T> MakeError(Args&&... args) {
     static_assert(std::is_base_of<Error, T>::value, "T 必须派生自 go2cpp::error::Error");
     return std::make_shared<const T>(std::forward<Args>(args)...);
+}
+
+/**
+ * @brief 构造「平台能力缺失」错误。
+ *
+ * @param ability [in] 能力名（如 `"dir_fsync"`、`"ld_preload"`、`"getloadavg"`），
+ *                **非空**；借用，函数内复制。
+ * @param detail  [in] 人读说明（如 `"Windows has no API to flush a directory entry"`），
+ *                可空；借用，函数内复制。
+ * @return 非空 `ErrorPtr`，`Code() == ErrorCode::kPlatformUnsupported`；
+ *         消息形如 `"platform ability 'dir_fsync' unsupported: <detail>"`。
+ * @note **不静默**：调用方必须 log 或向上返回；若业务允许降级，用
+ *       `PlatformAbilityError(...)` 后**显式**决定降级，不得丢弃。
+ */
+inline ErrorPtr PlatformAbilityError(std::string_view ability, std::string_view detail) {
+    return MakeError<detail::PlatformAbilityErrorValue>(std::string(ability),
+                                                        std::string(detail));
 }
 
 /**
@@ -1275,6 +1356,59 @@ inline void SetCurrentError(ErrorPtr error) {
 inline ErrorPtr CurrentError() noexcept {
     ErrorPtr* const slot = CurrentErrorSlot().TryGet();
     return slot != nullptr ? *slot : ErrorPtr();
+}
+
+// ---------------------------------------------------------------------------
+// 平台能力缺失的降级策略
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief 记录「平台能力缺失」，并按开关决定调用方是否应继续。
+ *
+ * @details 这是「能降级就降级」场景的唯一决策点：错误本身不静默，是否
+ *          继续由调用方在**读到这里**时显式决定，而不是在各调用点各写一套
+ *          `#ifdef`。
+ *
+ * ## 开关来源
+ * 读环境变量 `GO2CPP_PLATFORM_ABILITY_LOG_ONLY`：`1` / `true` / `yes` /
+ * `on`（大小写不敏感）为 log-only 模式；未设置、空串或其他值为默认模式。
+ *
+ * 为什么不用 `Config`：本头是零链接依赖的底层错误体系（可被任意模块单独
+ * include），不能反向链接 `go2cpp_config`；但读取仍走 `config/env.hpp`
+ * 这个项目唯一环境变量入口，不直接调用 `getenv`。
+ *
+ * @param err [in] 待记录的错误；借用，不接管所有权，可为空。
+ * @return
+ * - `true`：log-only 模式，调用方**应继续**（已记录，降级由业务承担）；
+ * - `false`：默认模式（或 `err` 为空/不是平台能力错误），调用方**应失败**，
+ *   按错误链向上返回。
+ *
+ * @note 每次调用都重新读环境变量：本函数不在热路径，缓存会让测试与运行期
+ *       的开关切换不可预测。日志写入 `stderr`（错误体系不链接 logging），
+ *       需要结构化日志的调用方可再包一层。
+ */
+inline bool LogPlatformAbilityAndShouldContinue(const ErrorPtr& err) {
+    // step1: 只处理平台能力缺失；其他错误交回调用方原有逻辑，避免误吞。
+    if (!err || err->Code() != ErrorCode::kPlatformUnsupported) {
+        return false;
+    }
+    // step2: 记录。错误一旦产生就要可观测，log-only 只是「不返回失败」，
+    // 不是「不记录」。
+    const std::string message = err->Message();
+    std::fprintf(stderr, "[go2cpp][platform-ability] %s\n", message.c_str());
+
+    // step3: 读开关。未设置/空串 = 默认模式（失败）。
+    const auto flag = config::GetEnv("GO2CPP_PLATFORM_ABILITY_LOG_ONLY");
+    if (!flag.has_value() || flag->empty()) {
+        return false;
+    }
+    // step4: 解析布尔值；未知取值一律按 false（失败方向），不猜测。
+    std::string lowered;
+    lowered.reserve(flag->size());
+    for (const char ch : *flag) {
+        lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
 }
 
 } // namespace go2cpp::error

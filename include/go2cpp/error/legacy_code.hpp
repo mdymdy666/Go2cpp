@@ -170,6 +170,8 @@ constexpr ErrorCode FromLegacyCode(std::int32_t code) noexcept {
  *          - 数据损坏 → DATA_LOSS；
  *          - 中止 / 死锁 → FAILED_PRECONDITION（状态冲突）；
  *          - 未就绪 → UNAVAILABLE（稍后重试）；
+ *          - 平台能力缺失 → UNIMPLEMENTED（旧词表无独立码，对旧调用方
+ *            语义上仍是「该能力不可用」）；
  *          - 包装节点 → WRAPPED_ERROR。
  *          往返无损的码见 `IsLegacyLossless()`。
  */
@@ -221,6 +223,11 @@ constexpr LegacyErrorCode ToLegacyCode(ErrorCode code) noexcept {
             return LegacyErrorCode::kFailedPrecondition;
         case ErrorCode::kWrappedError:
             return LegacyErrorCode::kWrappedError;
+        case ErrorCode::kPlatformUnsupported:
+            // 有损：旧词表没有「平台根本不提供该机制」的码，退化为
+            // UNIMPLEMENTED；旧调用方对它的处理（不支持 → 降级/换路径）
+            // 与平台能力缺失一致。
+            return LegacyErrorCode::kUnimplemented;
     }
     return LegacyErrorCode::kUnknown;
 }
@@ -284,5 +291,6 @@ static_assert(!IsLegacyLossless(ErrorCode::kAborted));
 static_assert(!IsLegacyLossless(ErrorCode::kIOError));
 static_assert(!IsLegacyLossless(ErrorCode::kWouldBlock));
 static_assert(!IsLegacyLossless(ErrorCode::kDeadlock));
+static_assert(!IsLegacyLossless(ErrorCode::kPlatformUnsupported));
 
 } // namespace go2cpp::error

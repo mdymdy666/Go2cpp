@@ -69,6 +69,21 @@ add_test(NAME error_local_thread COMMAND error_local_thread_test)
 set_tests_properties(error_local_thread PROPERTIES TIMEOUT 60)
 
 # ---------------------------------------------------------------------------
+# 「平台能力缺失」：错误码 23 / 工厂 / 分类 / 注册表 / 降级开关。
+# 纯 header-only 目标，不链接旧 error 实现单元。
+# ---------------------------------------------------------------------------
+add_executable(error_platform_ability_test test_platform_ability.cpp)
+target_include_directories(error_platform_ability_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_platform_ability_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(error_platform_ability_test PRIVATE -O2)
+endif()
+target_link_libraries(error_platform_ability_test PRIVATE Threads::Threads)
+
+add_test(NAME error_platform_ability COMMAND error_platform_ability_test)
+set_tests_properties(error_platform_ability PROPERTIES TIMEOUT 60)
+
+# ---------------------------------------------------------------------------
 # Fiber 迁移测试：需要原生 context 后端，只在 Linux x86_64 构建。
 # ---------------------------------------------------------------------------
 set(GO2CPP_ERROR_NATIVE_CONTEXT OFF)

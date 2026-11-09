@@ -2,8 +2,8 @@
  * @file test_error_enhanced.cpp
  * @brief go2cpp::error 验收测试：自研错误码、类型链、错误图、注册表、互操作、并发。
  *
- * @details 覆盖范围（22 个用例，含随机/压测/6 个真实场景）：
- *  1. 23 个内置码的数值、名字、分类与谓词；
+ * @details 覆盖范围（23 个用例，含随机/压测/6 个真实场景）：
+ *  1. 24 个内置码的数值、名字、分类与谓词；
  *  2. 旧 csvp/gRPC 16 码 ↔ 新码映射（含无损判定与越界值）；
  *  3. 内置类型链元数据（TypeName/ParentTypeName/InheritanceDepth）；
  *  4. Is / IsA 的类型链语义（含反向不成立）；
@@ -229,7 +229,8 @@ void TestErrorCodes() {
     CHECK_EQ(static_cast<int>(ErrorCode::kWouldBlock), 20);
     CHECK_EQ(static_cast<int>(ErrorCode::kDeadlock), 21);
     CHECK_EQ(static_cast<int>(ErrorCode::kWrappedError), 22);
-    CHECK_EQ(kLastBuiltinCode, 22);
+    CHECK_EQ(static_cast<int>(ErrorCode::kPlatformUnsupported), 23);
+    CHECK_EQ(kLastBuiltinCode, 23);
     CHECK_EQ(kFirstCustomCode, 1000);
 
     CHECK_EQ(ErrorCodeName(ErrorCode::kOk), std::string_view("OK"));
@@ -237,17 +238,19 @@ void TestErrorCodes() {
     CHECK_EQ(ErrorCodeName(ErrorCode::kTimeout), std::string_view("TIMEOUT"));
     CHECK_EQ(ErrorCodeName(ErrorCode::kIOError), std::string_view("IO_ERROR"));
     CHECK_EQ(ErrorCodeName(ErrorCode::kWrappedError), std::string_view("WRAPPED"));
-    CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(23)), std::string_view("UNKNOWN"));
+    CHECK_EQ(ErrorCodeName(ErrorCode::kPlatformUnsupported),
+             std::string_view("PLATFORM_UNSUPPORTED"));
+    CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(24)), std::string_view("UNKNOWN"));
     CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(1000)), std::string_view("UNKNOWN"));
 
-    // 23 个名字两两不同，避免日志/监控标签撞名。
+    // 24 个名字两两不同，避免日志/监控标签撞名。
     std::set<std::string_view> names;
     for (int value = 0; value <= kLastBuiltinCode; ++value) {
         const std::string_view name = ErrorCodeName(static_cast<ErrorCode>(value));
         CHECK(!name.empty());
         names.insert(name);
     }
-    CHECK_EQ(names.size(), std::size_t{23});
+    CHECK_EQ(names.size(), std::size_t{24});
 
     // 分类：每类至少一个码，且只有 kUnknown 落进 kUnknown。
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kOk), ErrorCategory::kOk);
@@ -265,6 +268,8 @@ void TestErrorCodes() {
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kIOError), ErrorCategory::kData);
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kCorruption), ErrorCategory::kData);
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kUnimplemented), ErrorCategory::kInternal);
+    CHECK_EQ(ErrorCategoryOf(ErrorCode::kPlatformUnsupported),
+             ErrorCategory::kInternal);
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kWrappedError), ErrorCategory::kWrapped);
     CHECK_EQ(ErrorCategoryOf(static_cast<ErrorCode>(1000)), ErrorCategory::kUnknown);
 
@@ -282,7 +287,8 @@ void TestErrorCodes() {
     CHECK(IsWrappedCode(ErrorCode::kWrappedError));
     CHECK(IsBuiltinCode(ErrorCode::kInternal));
     CHECK(IsBuiltinCode(ErrorCode::kWrappedError));
-    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(23)));
+    CHECK(IsBuiltinCode(ErrorCode::kPlatformUnsupported));
+    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(24)));
     CHECK(!IsBuiltinCode(static_cast<ErrorCode>(1000)));
     CHECK(IsCustomCode(static_cast<ErrorCode>(1000)));
     CHECK(!IsCustomCode(ErrorCode::kInternal));
@@ -323,6 +329,9 @@ void TestLegacyCodeMapping() {
     CHECK(!IsLegacyLossless(ErrorCode::kIOError));
     CHECK(!IsLegacyLossless(ErrorCode::kWouldBlock));
     CHECK(!IsLegacyLossless(ErrorCode::kDeadlock));
+    // 平台能力缺失：旧词表无独立码，退化为 UNIMPLEMENTED（有损）。
+    CHECK_EQ(ToLegacyCode(ErrorCode::kPlatformUnsupported), LegacyErrorCode::kUnimplemented);
+    CHECK(!IsLegacyLossless(ErrorCode::kPlatformUnsupported));
 
     // 越界/非法旧码统一退化为 kUnknown，不抛异常。
     CHECK_EQ(FromLegacyCode(16), ErrorCode::kUnknown);
@@ -846,7 +855,8 @@ void TestRegistryCodes() {
     CHECK_EQ(registry.CodeName(6), std::string_view("NOT_FOUND"));
     CHECK_EQ(registry.CodeName(10), std::string_view("TIMEOUT"));
     CHECK_EQ(registry.CodeName(22), std::string_view("WRAPPED"));
-    CHECK_EQ(registry.CodeName(23), std::string_view("UNKNOWN"));
+    CHECK_EQ(registry.CodeName(23), std::string_view("PLATFORM_UNSUPPORTED"));
+    CHECK_EQ(registry.CodeName(24), std::string_view("UNKNOWN"));
     CHECK_EQ(registry.CodeName(999), std::string_view("UNKNOWN"));
     CHECK_EQ(registry.CodeName(999999), std::string_view("<unknown>"));
     CHECK(registry.CodeCount() >= std::size_t{2});
@@ -867,9 +877,13 @@ void TestRegistryCodes() {
              std::string_view("go2cpp.IOError"));
     CHECK_EQ(registry.TypeNameOf(static_cast<std::int32_t>(ErrorCode::kUnavailable)),
              std::string_view());
+    CHECK_EQ(registry.TypeNameOf(static_cast<std::int32_t>(ErrorCode::kPlatformUnsupported)),
+             std::string_view("go2cpp.PlatformAbilityError"));
     CHECK_EQ(registry.CodeOf("go2cpp.NotFoundError"),
              static_cast<std::int32_t>(ErrorCode::kNotFound));
     CHECK_EQ(registry.CodeOf("go2cpp.FileNotFoundError"), kNoCode);
+    CHECK_EQ(registry.CodeOf("go2cpp.PlatformAbilityError"),
+             static_cast<std::int32_t>(ErrorCode::kPlatformUnsupported));
     CHECK_EQ(registry.CodeOf("demo.Unknown"), kNoCode);
 
     CHECK(registry.BindCode("go2cpp.NotFoundError",
@@ -1080,7 +1094,10 @@ void TestBentoBridge() {
              ::go2cpp::bento::error::ErrorCode::kDeadlineExceeded);
     CHECK_EQ(::go2cpp::bento::error::ToBentoCode(ErrorCode::kIOError),
              ::go2cpp::bento::error::ErrorCode::kUnavailable);
+    CHECK_EQ(::go2cpp::bento::error::ToBentoCode(ErrorCode::kPlatformUnsupported),
+             ::go2cpp::bento::error::ErrorCode::kUnimplemented);
     CHECK(!::go2cpp::bento::error::IsBentoCodeLossless(ErrorCode::kTypeMismatch));
+    CHECK(!::go2cpp::bento::error::IsBentoCodeLossless(ErrorCode::kPlatformUnsupported));
 
     const ::go2cpp::bento::error::ErrorPtr bento_join = ::go2cpp::bento::error::Join(
         {::go2cpp::bento::error::NewError("a", ::go2cpp::bento::error::ErrorCode::kNotFound),
@@ -1276,7 +1293,7 @@ struct CodeScenario {
 };
 
 void TestEveryCodeHasScenario() {
-    const std::array<CodeScenario, 23> scenarios = {{
+    const std::array<CodeScenario, 24> scenarios = {{
         {ErrorCode::kOk, "无错误：空 ErrorPtr", []() -> ErrorPtr { return nullptr; }},
         {ErrorCode::kUnknown, "未知：默认 StringError",
          []() -> ErrorPtr { return NewError("unknown"); }},
@@ -1323,9 +1340,11 @@ void TestEveryCodeHasScenario() {
          []() -> ErrorPtr { return NewError("cycle", ErrorCode::kDeadlock); }},
         {ErrorCode::kWrappedError, "包装节点：Wrap 上下文",
          []() -> ErrorPtr { return Wrap(NewError("cause"), "ctx"); }},
+        {ErrorCode::kPlatformUnsupported, "平台能力缺失：Windows 没有目录 fsync",
+         []() -> ErrorPtr { return PlatformAbilityError("dir_fsync", "no API"); }},
     }};
 
-    CHECK_EQ(scenarios.size(), std::size_t{23});
+    CHECK_EQ(scenarios.size(), std::size_t{24});
     std::set<int> covered;
     for (const auto& entry : scenarios) {
         covered.insert(static_cast<int>(entry.code));
@@ -1337,7 +1356,7 @@ void TestEveryCodeHasScenario() {
         }
         CHECK(!std::string_view(entry.scenario).empty());
     }
-    CHECK_EQ(covered.size(), std::size_t{23});
+    CHECK_EQ(covered.size(), std::size_t{24});
 }
 
 // ---------------------------------------------------------------------------

@@ -57,7 +57,7 @@ inline constexpr std::size_t kMaxBridgeDepth = 64;
  */
 struct LegacyCodeBridgeEntry {
     ErrorCode legacy;                   ///< Bento/csvp 错误码（0–15）。
-    ::go2cpp::error::ErrorCode current; ///< Go2Cpp 错误码（0–22）。
+    ::go2cpp::error::ErrorCode current; ///< Go2Cpp 错误码（0–23）。
     std::string_view note;              ///< 语义说明。
 };
 
@@ -104,7 +104,8 @@ constexpr ::go2cpp::error::ErrorCode ToGo2CppCode(ErrorCode code) noexcept {
  * @details 旧词表装不下的新码按语义就近退化：类型/格式错误 →
  *          INVALID_ARGUMENT；未认证 → PERMISSION_DENIED；IO 错误/未就绪 →
  *          UNAVAILABLE；中止/死锁 → FAILED_PRECONDITION；数据损坏 →
- *          DATA_LOSS。无损性可用 `IsBentoCodeLossless()` 判断。
+ *          DATA_LOSS；平台能力缺失 → UNIMPLEMENTED。无损性可用
+ *          `IsBentoCodeLossless()` 判断。
  * @note 这是跨体系边界的最后手段；能直接传新码时不要先退化成 Bento 码。
  */
 constexpr ErrorCode ToBentoCode(::go2cpp::error::ErrorCode code) noexcept {
@@ -155,6 +156,9 @@ constexpr ErrorCode ToBentoCode(::go2cpp::error::ErrorCode code) noexcept {
             return ErrorCode::kFailedPrecondition;
         case ::go2cpp::error::ErrorCode::kWrappedError:
             return ErrorCode::kWrappedError;
+        case ::go2cpp::error::ErrorCode::kPlatformUnsupported:
+            // 有损：Bento/csvp 16 码里没有平台能力维度，按「不支持」退化。
+            return ErrorCode::kUnimplemented;
     }
     return ErrorCode::kUnknown;
 }
