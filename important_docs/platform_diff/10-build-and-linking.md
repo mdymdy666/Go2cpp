@@ -200,7 +200,125 @@ dumpbin /headers Release\go2cpp.exe | findstr /i "subsystem version"
 
 > 版本策略（`_WIN32_WINNT` 钉 0x0601、运行时探测）见 [`15-win7-compat.md`](15-win7-compat.md) §1–§2，本章不重复。
 
-## 10. 参考项目索引
+---
+
+## 10. 跨平台构建的可执行配方（R3 补）
+
+### 10.1 `_WIN32_WINNT`：MSVC 与 MinGW 都必须钉 `0x0601`
+
+`_WIN32_WINNT` 是**编译期**宏，决定 `windows.h` 暴露哪些 API 声明（不钉时 MSVC 14.44 默认 `0x0A00`、MinGW-w64 13 默认 `0x0603`）。
+
+```cmake
+if(WIN32)   # 顶层 CMakeLists.txt，必须在 add_library/add_executable 之前
+    add_compile_definitions(
+        _WIN32_WINNT=0x0601    # Windows 7
+        WINVER=0x0601          # 必须与 _WIN32_WINNT 一致
+        NTDDI_VERSION=0x06010000)
+endif()
+```
+
+**实测：钉低到底拦住了什么**（SDK 10.0.19041/26100 + MinGW-w64 13）：
+
+| API | MSVC SDK 守卫 | MinGW 13 | 钉 `0x0601` 后 |
+|---|---|---|---|
+| `GetSystemTimePreciseAsFileTime` | `#if (_WIN32_WINNT >= _WIN32_WINNT_WIN8)` | **无** | MSVC 编译期不可见；MinGW 仍可见 |
+| `WaitOnAddress` / `PathCchCombineEx` | **无守卫** | **无** | 两边都可见 → **钉低无效**，只能靠 §10.2 |
+
+**结论：必要但不充分**——它只作用于带 `#if` 守卫的 API。`WaitOnAddress` 这类无守卫的照样编过、MSVC
+链接也成功（`kernel32.lib` 有导入项），到 Win7 才 `STATUS_ENTRYPOINT_NOT_FOUND`；MinGW 声明一律可见，
+但**链接期** `undefined reference`（实测导入库无该符号）——比运行期崩好，仍不是编译期。三件事必须一起做：
+**钉 `0x0601` + `dumpbin /imports`（§10.2，唯一兜底）+ `GetProcAddress` 动态解析**。
+
+### 10.2 `dumpbin /imports` 检查脚本：自动发现静态导入 Win8+ API
+
+**判据**：导入表出现名单内任一符号 → **失败**（不是警告）。名单只列 Win8+ 独有的名字。
+
+```bat
+@echo off
+REM tools\check_imports.bat —— CI 里跑，退出码非 0 即失败
+set BIN=%~1
+if "%BIN%"=="" (echo usage: check_imports.bat ^<exe^|dll^> & exit /b 2)
+set OUT=%TEMP%\imports_%RANDOM%.txt
+dumpbin /imports "%BIN%" > "%OUT%" 2>&1 || (echo dumpbin failed & exit /b 2)
+set BAD=WaitOnAddress WakeByAddressSingle WakeByAddressAll GetSystemTimePreciseAsFileTime ^
+CreateWaitableTimerExW GetOverlappedResultEx SetThreadDescription GetDpiForWindow ^
+PathCchCombineEx GetFinalPathNameByHandleW
+set FOUND=0
+for %%S in (%BAD%) do (
+    findstr /i /c:"%%S" "%OUT%" >nul && (echo [FAIL] static import: %%S & set FOUND=1)
+)
+if %FOUND%==1 exit /b 1
+echo [OK] no Win8+ static imports
+exit /b 0
+```
+
+**预期输出**：通过 `[OK] no Win8+ static imports` + 退出码 0；失败 `[FAIL] static import: WaitOnAddress` + 退出码 1。
+**三条失败判据**：① 名单内符号出现 → 改成 `GetProcAddress` 动态解析（`futex.hpp:185-222`）；② `dumpbin /dependents`
+出现 `api-ms-win-core-*` 的 Win8+ 转发 DLL；③ `dumpbin /headers` 的 `subsystem version` > `6.01`。
+
+```bash
+x86_64-w64-mingw32-objdump -p build-win/app.exe | grep -i "DLL Name" | sort -u   # 依赖的 DLL
+x86_64-w64-mingw32-objdump -p build-win/app.exe | grep -iE "WaitOnAddress|GetSystemTimePrecise"  # 应为空
+```
+
+> 这条检查**只能看静态导入**：`GetProcAddress` 动态取的它看不见（CPython/curl 正是靠这个规避），必须与「钉低 `_WIN32_WINNT` + 代码审查」一起用。
+
+### 10.3 `windows.h` 模板：`NOMINMAX` / `WIN32_LEAN_AND_MEAN` 与顺序陷阱
+
+```cpp
+// include/go2cpp/platform/win_headers.hpp —— 全项目唯一允许直接 include <windows.h> 的地方
+#ifndef GO2CPP_PLATFORM_WIN_HEADERS_HPP_
+#define GO2CPP_PLATFORM_WIN_HEADERS_HPP_
+#if defined(_WIN32)
+// ① 顺序：三个宏必须在 <windows.h> 之前，且在任何可能间接 include 它的头之前
+#ifndef WIN32_LEAN_AND_MEAN   // 去掉 winsock1/crypt32/ole 等；本项目只用 winsock2
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX              // 不定义 → <windows.h> 定义 min/max 宏，与 std::min/std::max 冲突
+#define NOMINMAX
+#endif
+#ifndef _WIN32_WINNT          // 兜底：CMake 没传时也不许工具链默认值漏进来
+#define _WIN32_WINNT 0x0601
+#endif
+#include <winsock2.h>         // 必须在 <windows.h> 之前，否则旧 winsock.h 先被拉入 → 重定义
+#include <ws2tcpip.h>
+#include <windows.h>
+#endif  // _WIN32
+#endif  // GO2CPP_PLATFORM_WIN_HEADERS_HPP_
+```
+
+| 陷阱 | 现象 | 规则 |
+|---|---|---|
+| `#define NOMINMAX` 写在 `#include <windows.h>` **之后** | 完全无效；`std::min(a,b)` 报「宏参数不足」 | 宏必须在 include 之前 |
+| 先 `#include <windows.h>` 再 `#include <winsock2.h>` | `winsock.h` 已被拉入 → `redefinition of 'fd_set'` 等数百条 | `<winsock2.h>` 永远在前 |
+| 公共头里 `#define WIN32_LEAN_AND_MEAN` 却不集中管理 | 下游 TU 拿不到 `CreateWindowEx` 等声明 | 用独立头集中管理，业务只 include 它 |
+
+### 10.4 静态库 vs DLL：导出宏与 `GenerateExportHeader`
+
+| 维度 | Linux `.so` | Windows `.dll` |
+|---|---|---|
+| 默认可见性 | **全导出**（`-fvisibility=default`） | **全隐藏**，除非 `__declspec(dllexport)` |
+| 收窄手段 | `-fvisibility=hidden` + `__attribute__((visibility("default")))` | 只能逐个加 `dllexport`，无「批量隐藏」开关 |
+| 数据符号 | 自然导出 | 必须显式 `dllexport` 或 `.def` 的 `DATA`（§3） |
+| 导入侧 | 无需声明 | `__declspec(dllimport)` 才走优化导入 |
+
+**最小可用写法**（CMake 生成，不手写宏）：
+
+```cmake
+include(GenerateExportHeader)
+add_library(go2cpp_net SHARED src/net.cpp)
+generate_export_header(go2cpp_net BASE_NAME GO2CPP_NET EXPORT_MACRO_NAME GO2CPP_NET_API
+    EXPORT_FILE_NAME include/go2cpp/net/export.hpp)
+```
+
+生成的 `export.hpp` 在 Windows 上给出 `__declspec(dllexport/dllimport)`，在 Linux 上给出 `visibility("default")`；
+业务头只需 `class GO2CPP_NET_API TcpSocket { ... };`，两边同一份代码。**本项目为什么不用**（§7）：MSVC 分支
+选静态库 `BUILD_SHARED_LIBS=OFF`，没有导入/导出边界，它的价值为零；但它是「将来做 DLL 插件」时的正确
+起点——比 `WINDOWS_EXPORT_ALL_SYMBOLS` 精确（后者漏数据符号，还把内部函数一起导出）。
+
+---
+
+## 11. 参考项目索引
 
 | 项目 | 文件:函数 | 内容 |
 |---|---|---|
@@ -218,7 +336,7 @@ dumpbin /headers Release\go2cpp.exe | findstr /i "subsystem version"
 | 本项目 | `include/go2cpp/hash/crc32.hpp:184`、`src/hash/crc32.cpp:45-47` | `extern const` 三张表（LNK2001 的根源） |
 | 本项目 | `include/go2cpp/platform/net_types.hpp:159-171` | `ssize_t` / `mode_t` typedef 守卫 |
 
-## 11. 本章状态
+## 12. 本章状态
 
 | 节 | 状态 |
 |---|---|
@@ -230,4 +348,5 @@ dumpbin /headers Release\go2cpp.exe | findstr /i "subsystem version"
 | §6 编译选项 | ✅ 逐项映射（含 `D8021` 教训） |
 | §7 静态/动态 | ✅ 决策与两条硬约束 |
 | §8 `dumpbin` | ✅ 四类检查 + 「为什么是唯一手段」 |
-| 未核实 | Windows 上 `/MT` 全量构建、`dumpbin` CI 脚本**尚未实跑**（无流水线记录） |
+| §10 构建配方 | ✅（`_WIN32_WINNT` **实测守卫表** + `dumpbin` 脚本 + `windows.h` 模板 + `GenerateExportHeader`；代码 6 段过 MinGW/g++ `-fsyntax-only`） |
+| 未核实 | Windows 上 `/MT` 全量构建、`dumpbin` 脚本**未在 MSVC 实跑**（无流水线记录） |

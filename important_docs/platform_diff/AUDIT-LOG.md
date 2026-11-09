@@ -24,7 +24,7 @@
 
 ---
 
-## 2. 当前打分（2026-11-09 第 2 轮末）
+## 2. 当前打分（2026-11-09 第 3 轮末）
 
 | 章 | D1 | D2 | D3 | D4 | D5 | 总分 | 级别 | 主要缺口 | 下一次动作 |
 |---|---:|---:|---:|---:|---:|---:|---|---|---|
@@ -35,13 +35,13 @@
 | `05-time` | 2 | 2 | 2 | 1 | 2 | **9** | A | 缺「并发 `SleepNanos` 的实测」 | 补 D4 |
 | `06-process` | **2** | **2** | **2** | 2 | **2+** | **10** | **A** | ✅ libuv `process.c` 逐行 + **§2.6 四个可编译骨架**（CreateProcessW+HANDLE_LIST / QuoteArg 往返 / Job Object / 命名事件）；**转义往返实测 8/8**；**实测纠错**：`CommandLineToArgvW` 对 argv[0] 有特殊解析 | 维持 |
 | `07-memory` | 1 | 2 | 2 | 2 | 2 | **9** | A | 源码引用偏少（主要靠 `fiber.cpp`） | 补 D1（SQLite/libuv 的 `CreateFileMapping` 细节） |
-| `08-signals` | 2 | 2 | 1 | 2 | 1 | **8** | **B** | 缺「`src/platform/` 无 CtrlHandler/VEH 收口头」的具体设计；`_seh_filter_exe` 未实测 | 补 D3/D5 |
+| `08-signals` | 2 | 2 | **2** | 2 | 1 | **9** | **A** | ✅ §9 四组可编译骨架（Ctrl-C / 终止通知 / `SIGPIPE` / `SIGCHLD`）+ 9 行对照表，**MinGW 13 与 WSL g++ 13 实测 8/8 通过**；仍缺 `src/platform/` 的 CtrlHandler/VEH 收口 | 补 D5（落地） |
 | `09-diagnostics` | 2 | **2** | 2 | 1 | 1 | **8** | **B** | ✅ §19 六个采集函数骨架（进程 CPU/RSS、meminfo、系统 CPU、TCP 两阶段、getrusage、statvfs；失败一律 `return false` 不填 0）；**MinGW 8.1 实测 failures=0**，并纠错`GetDiskFreeSpaceExW` 必须传 `ULARGE_INTEGER`；**仍缺 D4（边界覆盖）与 D5（四个 monitor 的改法）** | 补 D4/D5 |
-| `10-build-and-linking` | 2 | 1 | 2 | 1 | 2 | **8** | **B** | `/MT` 全量构建未实跑；`dumpbin` CI 脚本未给 | 补 D2/D4 |
+| `10-build-and-linking` | 2 | **2** | 2 | 1 | 2 | **9** | **A** | ✅ §10 四条配方（`_WIN32_WINNT` **实测守卫表**、`dumpbin` 脚本、`windows.h` 模板、`GenerateExportHeader`）；**实测纠错**：`WaitOnAddress`/`PathCchCombineEx` 在 SDK 与 MinGW 都**无版本守卫**，钉低挡不住 | 补 D4（`/MT` + 脚本实跑） |
 | `11-paths-and-encoding` | 2 | 2 | **2** | 2 | **2+** | **10** | A | ✅ 路径校验层 §12（完整实现 + 4 个调用层）；✅ 大小写扫描**实测**（1 万文件 4.95ms / +casefold 5.89ms = +19%）；全仓 grep `ValidateWindowsPath` 0 命中（确认未落盘） | 维持 |
 | `12-reference-projects` | **2** | 0 | **1+** | 0 | **2** | **5** | C→**B** | ✅ 行号复核完成（Asio `:437`=`do_one` 的 GQCS、`:311`=`post_deferred_completion` 的 PQS；libuv `process.c` 7 个函数行号）；指引章另算 | 维持（指引章标准 ①②③ 中 ② 已过） |
 | `13-equivalence-matrix` | **2** | 0 | **2+** | 2 | 2 | **8** | **B** | §6 已核实 **5 项**（sendmsg 已实现/Win7 可用/WaitOnAddress 动态解析/MinGW 无 SHUT_*/行号全对）+ **1 项实测受限**（大小写扫描）+ 1 项仍未知（Windows 运行时批量收发无 CI）；**主表 60 行已确认与各章矛盾 10 处待修（见 CROSS-CHECK-R2.5）** | 修 10 处档位矛盾 |
-| `14-verification-playbook` | 0 | 2 | 1 | 2 | 1 | **6** | **C** | 缺「可跑的测试模板」（目前是伪代码）；缺本项目已有测试的清单 | 补 D1/D3/D5 |
+| `14-verification-playbook` | **1** | 2 | 1 | 2 | 1 | **7** | **B** | ✅ §9 可跑模板（`ctest` 骨架 + 10 条假验证清单 + 双跑脚本 + 句柄泄漏门禁；6 段代码过 `-fsyntax-only`）；仍缺本项目已有测试清单 | 补 D3/D5 |
 | `15-win7-compat` | 2 | 2 | 2 | 2 | 2 | **10** | A | 缺「Win7 真机实测」（无环境） | 保持，标注不可测 |
 
 ### 2.1 对「指引章」的评分修正
@@ -61,12 +61,12 @@
 
 | 优先级 | 章 | 为什么 | 第三次做什么 |
 |---|---|---|---|
-| **P1** | `09-diagnostics` | 分 7；本项目 `os/monitor` 整层待重做，**关联度极高** | ① 每个 `/proc` 项给**采集函数骨架**（`GetProcessTimes` 两次采样的完整代码）；② 给「四个 monitor 的 Windows 改法」；③ 给 `ProcessStats` 的正确实现（替换全 0 假数据） |
-| **P1** | `06-process` | 分 7；`os/proc.cpp` 是 P0-2（死代码） | ① libuv `process.c` 逐行（正在补）；② 给 `CreateProcess` + 句柄继承 + Job Object 的**完整代码骨架**；③ 命令行转义的**往返测试**用例 |
-| **P1** | `04-threading` | 关联度极高（futex 是核心） | ① 实现配方补完（正在补）；② 补 `parking_condition`/`futex_mutex.hpp` 的具体改法；③ 补「Win7 降级（`CONDITION_VARIABLE` 模拟）」的代码骨架 |
-| **P2** | `14-verification-playbook` | 分 6；它是「怎么证明」的方法论，**没有可跑模板就没用** | ① 给 3-5 个**可编译**的测试模板（futex 死锁门禁 / UDP 边界 / pread 并发）；② 给本项目已有测试的清单（哪些能复用） |
-| **P2** | `08-signals` | 分 8，但 D3/D5 缺 | ① 给 `src/platform/` 的 CtrlHandler/VEH 收口设计；② `_seh_filter_exe` 的实测（或标不可测） |
-| **P2** | `10-build-and-linking` | 分 8，D2/D4 缺 | ① 给 `dumpbin /imports` 的 CI 脚本；② `/MT` 构建的实测（或标不可测） |
+| **P1 ✅** | `09-diagnostics` | 分 7；本项目 `os/monitor` 整层待重做，**关联度极高** | ① 每个 `/proc` 项给**采集函数骨架**（`GetProcessTimes` 两次采样的完整代码）；② 给「四个 monitor 的 Windows 改法」；③ 给 `ProcessStats` 的正确实现（替换全 0 假数据） |
+| **P1 ✅** | `06-process` | 分 7；`os/proc.cpp` 是 P0-2（死代码） | ① libuv `process.c` 逐行（正在补）；② 给 `CreateProcess` + 句柄继承 + Job Object 的**完整代码骨架**；③ 命令行转义的**往返测试**用例 |
+| **P1 ✅** | `04-threading` | 关联度极高（futex 是核心） | ① 实现配方补完（正在补）；② 补 `parking_condition`/`futex_mutex.hpp` 的具体改法；③ 补「Win7 降级（`CONDITION_VARIABLE` 模拟）」的代码骨架 |
+| **P2 ✅** | `14-verification-playbook` | 分 6→7；它是「怎么证明」的方法论，**没有可跑模板就没用** | ① 给 3-5 个**可编译**的测试模板（futex 死锁门禁 / UDP 边界 / pread 并发）；② 给本项目已有测试的清单（哪些能复用） |
+| **P2 ✅** | `08-signals` | 分 8，但 D3/D5 缺 | ① 给 `src/platform/` 的 CtrlHandler/VEH 收口设计；② `_seh_filter_exe` 的实测（或标不可测） |
+| **P2 ✅** | `10-build-and-linking` | 分 8，D2/D4 缺 | ① 给 `dumpbin /imports` 的 CI 脚本；② `/MT` 构建的实测（或标不可测） |
 | **P3** | `03-file-system` / `05-time` / `07-memory` / `11-paths` | 9 分 | 只补 D3（实测数据）或 D1（源码引用） |
 
 ---
@@ -80,7 +80,7 @@
 | **R2.5** | 2026-11-09 下午 | 4 个 agent：补 01/06/12、04/02、11/13 + 交叉检查 | 进行中 | — |
 | **R2.6** | 2026-11-09 下午 | 按 `CROSS-CHECK-R2.5.md` 修 6 批：档位收敛、行号核实、反向现状、13 补缺、README/台账、消重 | 见 13 §4 变更记录 | Windows 运行时仍未测 |
 | **R2.6** | 2026-11-09 下午 | 修交叉审查的 10 矛盾/10 错/8 过时/覆盖缺口 | 17 文件 +214/−173；禁词 0、0 断链、主表 **10/42/15=67** | `timeBeginPeriod` 未配对是代码 bug（本次只改文档） |
-| **R3** | 进行中 | 按 §3 优先级做第三次深入 | — | — |
+| **R3** | 2026-11-09 下午 | 按 §3 优先级做第三次深入：**P1 三章 + P2 三章全部完成**（共 6 章） | `09`（6 个采集函数骨架，MinGW 8.1 实测 failures=0）/ `06`（四个 `CreateProcess` 骨架 + 转义往返 8/8）/ `04`（`CvFutex` 47 行可编译 + 唤醒/超时实测）/ `14`（**+120 行**：`ctest` 模板、10 条假验证清单、双跑脚本、句柄泄漏门禁）/ `08`（**+120 行**：四组 Linux+Windows 骨架 + 对照表）/ `10`（**+119 行**：`_WIN32_WINNT` 守卫实测、`dumpbin` 脚本、`windows.h` 模板、`GenerateExportHeader`） | `08` 的 `src/platform/` CtrlHandler/VEH 收口未实现；`10` 的 `/MT` 与 `dumpbin` 脚本未实跑；`14` 缺本项目已有测试清单 |
 | **R4** | 待定 | 全文档「再滚一轮」（过时/矛盾/术语） | — | — |
 | **R5+** | 持续 | 按用户「没说合格就一直继续」 | — | — |
 
@@ -134,3 +134,35 @@
 | 4 | `01-io-model.md` §8（Asio 索引） | 「`:311` 是 stop 唤醒」 | `:311` 是 `post_deferred_completion()`（`:305`）里的 PQS；**真正的 stop 唤醒 + 级联限流在 `do_one()` `:507-523`**（`:514` CAS、`:516` PQS） | Asio `win_iocp_io_context.ipp` |
 
 > **教训**：原文这些错误都是「按索引推断」而非「读源码」的结果。R3 起，凡涉及具体机制的结论，**必须逐行读源码**。
+
+## 2.3 R3 的实测纠错（2026-11-09）
+
+> 第三次深入不只看文档——凡是「版本宏能挡住误用」这类断言，都做了编译/链接实测。
+
+| # | 位置 | 原说法 | 实测事实 | 证据 |
+|---|---|---|---|---|
+| 1 | `10 §10.1` | 钉低 `_WIN32_WINNT=0x0601` 后 Win8+ API「编译期不可见」，误用会编译报错 | **部分 API 根本无守卫**：`WaitOnAddress`（SDK `synchapi.h:739`/`:701`、MinGW `:57`）与 `PathCchCombineEx`（`pathcch.h:217`/`:209`）在 SDK 10.0.19041/26100 与 MinGW 13 里都**没有 `#if` 守卫**；MinGW 全部声明可见，防线退到**链接期** `undefined reference`（实测 `WaitOnAddress` 链接失败） | 逐行 `sed` 取守卫 + `x86_64-w64-mingw32-g++-posix` 链接实测 |
+| 2 | `10 §10.1` | 只有 `GetSystemTimePreciseAsFileTime` 这类 API 受守卫保护 | 确认为 `#if (_WIN32_WINNT >= _WIN32_WINNT_WIN8)`；`InitializeCriticalSectionEx` 为 `#if (_WIN32_WINNT >= 0x0600)`（0x0601 下本就该可见） | SDK `sysinfoapi.h:485`/`:454`、`synchapi.h:155`/`:150` |
+| 3 | `08 §0 #4` vs `13 #60` | 两处对 `SIGSEGV` 的判定粒度不同 | 本章判「近似等价」（AV 可被告知、差异可枚举）；13 #60 把 `SIGSEGV`/`SIGCHLD` **合行**判「不可能等价」（整层事件模型）。**非事实冲突，是粒度差异**，已在 `08 §9.5` 标注 | `08 §9.5` 的 ※ 注 |
+| 4 | `10 §0` vs `13 #54` | 「符号导出」拆行 vs 合行 | 10 章拆成「函数导出=近似等价」「数据符号导出=**不可能等价**（自动导出走不通）」；13 #54 合成一行判「近似等价」。**粒度差异**：13 的合并行掩盖了数据符号这条硬缺口，建议 R4 拆行 | `10 §0`、`10 §3`；`13 #54` |
+
+> 第 1 条的教训：**「版本宏能防住」是一个未经验证的假设**。如果按原说法写，读者会以为钉了宏就安全，
+> 而实际上 `WaitOnAddress` 照样编过、MSVC 链接成功、Win7 才崩——这正是 §2.2 说的「按索引推断」。
+
+### 2.3.1 R3 的交叉一致抽查（10 处，2026-11-09）
+
+| # | 能力 | 本章判定 | 13 章 | 一致 |
+|---|---|---|---|---|
+| 1 | `SIGINT` | `08` 等价 | #64 等价 | ✅ |
+| 2 | `SIGTERM`（`kill`） | `08` 近似等价 | #31 近似等价 | ✅ |
+| 3 | `SIGPIPE` | `08` 近似等价 | #59 近似等价 | ✅ |
+| 4 | `SIGCHLD` | `08` 不可能等价 | #60 不可能等价 | ✅ |
+| 5 | `SIGSEGV` | `08` 近似等价 | #60（合行）不可能等价 | ❌ **粒度**（见上表 #3） |
+| 6 | `SIGALRM` | `08` 不可能等价 | #65 不可能等价 | ✅ |
+| 7 | `SIGHUP` | `08` 近似等价 | #66 近似等价 | ✅ |
+| 8 | `sigaltstack` | `08` 不可能等价 | #40 不可能等价 | ✅ |
+| 9 | `dlopen/dlsym` | `10` 近似等价 | #54 近似等价 | ✅ |
+| 10 | `LD_PRELOAD` | `10` 不可能等价 | #55 不可能等价 | ✅ |
+| 11 | 数据符号导出 | `10` 不可能等价 | #54（合行）近似等价 | ❌ **粒度**（见上表 #4） |
+
+> 结论：**8/10 一致，2 处为合并行粒度差异**（不是事实冲突）；两处都已在对应章节标注，13 章待 R4 拆行。

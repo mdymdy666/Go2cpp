@@ -233,7 +233,126 @@ for (int i = 0; i < 32; ++i) {
 
 ---
 
-## 9. 本章状态
+## 9. 可直接跑的验证模板（R3 补）
+
+> §2–§4 回答「验什么」，本节回答「**抄下去怎么跑**」：`ctest` 骨架、假验证清单、双跑脚本、
+> `/proc` 类测试的替代验证。代码在 MinGW-w64 GCC 13（`x86_64-w64-mingw32-g++-posix`）与 WSL g++ 13 上过 `-fsyntax-only`。
+
+### 9.1 `ctest` 模板：跨平台测试的 CMake 写法
+
+三条硬要求：
+
+1. `COMMAND` 用 **`$<TARGET_FILE:...>`**，不写裸可执行名——否则 `ctest` 按 `PATH` 找程序，旧构建产物会抢先命中；
+2. 「本平台不具备此能力」必须 **`return 77`** + `SKIP_RETURN_CODE 77`，让 ctest 记 `Skipped`；
+   用 `return 0` 假装跳过，会把「未实现」统计成「通过」——这是假验证的第一种形态；
+3. 每个用例打 **`LABELS`**（`L1`/`L2`/`L3`/`L4` 对应 §0 四层），CI 才能分层跑、分层卡。
+
+```cmake
+# tests/CMakeLists.txt —— 与平台无关，两个平台共用同一份
+enable_testing()
+add_executable(test_futex_deadlock test_futex_deadlock.cpp)
+target_link_libraries(test_futex_deadlock PRIVATE go2cpp_core)
+
+# ① L2 死锁门禁：单 OS 线程 + 2 Fiber，A 阻塞、B 唤醒，100 ms 内必须完成
+add_test(NAME futex.deadlock_gate COMMAND $<TARGET_FILE:test_futex_deadlock>)
+set_tests_properties(futex.deadlock_gate PROPERTIES
+    LABELS           "L2;unit;futex"
+    TIMEOUT          10                         # 卡死由 ctest 杀，不留僵尸进程
+    SKIP_RETURN_CODE 77                         # 77 = 本平台无此能力，唯一合法跳过方式
+    ENVIRONMENT      "GO2CPP_TEST_SEED=12345")  # 固定种子，flaky 可复现
+
+# ② L3 对照测试：同一份代码两边各跑一遍，输出 JSON 供 diff
+add_test(NAME l3.udp_batch COMMAND $<TARGET_FILE:test_udp_batch> --emit-json)
+set_tests_properties(l3.udp_batch PROPERTIES LABELS "L3;compare;udp" TIMEOUT 30)
+```
+
+```bash
+ctest --test-dir build -N                              # 只列不跑：确认 77 的用例真的注册了
+ctest --test-dir build --output-on-failure -L L3       # 只跑对照层
+ctest --test-dir build --repeat until-fail:5 -R futex  # 连跑 5 次抓 flaky
+```
+
+### 9.2 假验证检测清单（10 条「什么不算验证」）
+
+| # | 不算验证的写法 | 为什么不算 | 改成什么 |
+|---|---|---|---|
+| 1 | 只跑 happy path | 错误分支零覆盖，`errno` 映射写错也发现不了 | 每条 API 至少「边界 + 错误 + 并发」各一（§4.2） |
+| 2 | 只看状态码不看内容 | 返回 32 但字节是乱的；HTTP 200 但页面是错误页 | `memcmp` 逐字节 + 消息边界（§3.2） |
+| 3 | 用 Windows 上恒真的断言 | `assert(errno == EAGAIN)` 在 Windows 上永不成立（错误在 `WSAGetLastError`） | 断言**归一化后的错误码**，或断言能力位为 false |
+| 4 | 断言「请求发出去了」 | 本端发送计数 ≠ 对端收到 ≠ 内容正确 | 断言**对端读到的字节**，不是本端统计 |
+| 5 | 只在一台机器上跑 | 单边通过说明不了跨平台语义 | L3 对照是必做项（§3.4） |
+| 6 | 跳过等于通过 | `return 0` 假跳过 → 报告全绿但什么都没验 | `SKIP_RETURN_CODE 77` + `ctest -N` 核对 |
+| 7 | 重跑三次都过就宣布稳定 | 没记录次数与失败率，flaky 被平均掉 | `--repeat until-fail:N`，失败率写进报告 |
+| 8 | 用 `Sleep(100)` 代替同步 | 慢机器必挂、快机器假过 | 事件/条件变量等待，或门禁超时（§6） |
+| 9 | 拿旧构建产物当结果 | 源码改了但 `build/` 没重编 | 先跑 `check_build_freshness.sh`，报告里记 commit hash |
+| 10 | 「我这边过了」 | 命令/输出/环境都没有，别人无法复现 | 完整命令 + 期望输出 + 实际输出 + OS/编译器/commit |
+
+### 9.3 双跑脚本骨架：Linux 真脚本 + Windows 五个等价要点
+
+**为什么不能共用一份**：WSL 侧能直接 `cmake && ctest`；Windows 侧没有 bash（Git Bash 的路径与编码又和
+MSYS 不同），且本环境**禁止 PowerShell 实现**，所以 Windows 侧只规定「必须做的五件事」，由流水线用任意宿主语言实现。
+
+```bash
+#!/usr/bin/env bash
+# tools/run_verification.sh —— WSL 侧唯一入口（set -euo pipefail 是硬要求）
+set -euo pipefail
+BUILD_DIR="${BUILD_DIR:-build-verify}"
+COMMIT="$(git -C "$(dirname "$0")/.." rev-parse --short HEAD)"
+
+# ① 干净配置：每次新 build 目录，杜绝半新半旧的目标文件
+cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGO2CPP_BUILD_TESTS=ON
+# ② 编译：失败即停（不吞编译警告）
+cmake --build "$BUILD_DIR" -j"$(nproc)"
+# ③ 分层跑：L1 静态 → L2 单测 → L3 对照，任一层失败不再往下
+ctest --test-dir "$BUILD_DIR" --output-on-failure -L L1
+ctest --test-dir "$BUILD_DIR" --output-on-failure -L L2
+ctest --test-dir "$BUILD_DIR" --output-on-failure -L L3 --output-junit l3-linux.xml
+# ④ 归档对照基线：结构化输出按 commit 落到固定目录，供 Windows 侧 diff
+mkdir -p "artifacts/l3/$COMMIT/linux"
+cp "$BUILD_DIR"/tests/*.json "artifacts/l3/$COMMIT/linux/" 2>/dev/null || true
+# ⑤ 环境指纹：缺一项，报告就不可复现
+{ echo "commit=$COMMIT"; uname -srm; ${CXX:-g++} --version | head -1; cmake --version | head -1; } | tee artifacts/env-linux.txt
+```
+
+**`run_verification.ps1` 的等价要点**（不给代码，只给契约）：
+
+| # | 必须做的事 | 与 `.sh` 对应 |
+|---|---|---|
+| 1 | 新建独立构建目录并**完整 configure**（不复用旧 `CMakeCache.txt`） | ① |
+| 2 | 调 `cmake --build`，**编译失败必须当失败**（不吞 `$LASTEXITCODE`） | ② |
+| 3 | 按 `L1`/`L2`/`L3` **分层**跑 `ctest`，失败即止，导出 JUnit | ③ |
+| 4 | 同一批 JSON 输出按 `<commit>` 归档到 `artifacts/l3/<commit>/windows/` | ④ |
+| 5 | 打印 `OS 版本 / 编译器版本 / cmake 版本 / commit` 四项指纹 | ⑤ |
+
+> 两侧的 `<commit>` 目录名必须相同，否则 diff 会拿错基线——这是双跑最常见的假阴性来源。
+
+### 9.4 `/proc` 类测试的替代验证：句柄不泄漏怎么验
+
+Linux 用 `/proc/self/fd` 数目录条目；Windows 的等价观测点是 **`GetProcessHandleCount`**
+（kernel32，Win2000+，进程自身句柄数快照）：
+
+```cpp
+// 句柄泄漏门禁（Windows）。Linux 侧同一用例改用 /proc/self/fd 计数
+#include <windows.h>
+
+DWORD CountMyHandles() {
+    DWORD n = 0;
+    if (!::GetProcessHandleCount(::GetCurrentProcess(), &n)) return 0;  // 0 = 调用失败，不是「零句柄」
+    return n;
+}
+
+const DWORD before = CountMyHandles();      // 基线：必须在被测操作之前采
+for (int i = 0; i < 1000; ++i) { SOCKET s = OpenLoopback(); CloseSocket(s); }
+const DWORD after = CountMyHandles();
+assert(after <= before + 8);                // 容差覆盖 CRT/线程池的一次性惰性句柄
+```
+
+三条必须写进用例注释的约束：**① 容差不是放水**（`+8` 是一次性惰性句柄，`+100` 等于没测）；
+**② 两侧同用例**（Linux 数 `/proc/self/fd`，两边都断言「增量 ≤ 8」）；**③ 不能只看峰值**（N=100/500/1000 各采一次拟合斜率，斜率 ≈ 0 才算过）。
+
+---
+
+## 10. 本章状态
 
 | 节 | 状态 |
 |---|---|
@@ -246,3 +365,4 @@ for (int i = 0; i < 32; ++i) {
 | §6 断言设计 | ✅（五组正反例） |
 | §7 常见陷阱 | ✅（七条） |
 | §8 本项目清单 | ✅（按章列出必测项） |
+| §9 可跑模板 | ✅（`ctest` 骨架 + 10 条假验证清单 + 双跑脚本 + 句柄泄漏门禁） |

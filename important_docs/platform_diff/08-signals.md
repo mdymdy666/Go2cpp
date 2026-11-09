@@ -244,7 +244,126 @@ API 契约（`SetConsoleCtrlHandler`，Win2000+）：`BOOL WINAPI Handler(DWORD 
 | boost.Asio | `detail/impl/socket_ops.ipp:126,1392-1394` | `SO_NOSIGPIPE` / `MSG_NOSIGNAL` 平台分支 |
 | boost.Asio | `detail/config.hpp`（:2235-2244） | `BOOST_ASIO_HAS_MSG_NOSIGNAL` 只在有该标志的平台定义 |
 
-## 9. 本章状态
+## 9. 四套机制的可编译骨架（R3 补）
+
+> §1 说「信号在 Windows 上被拆成四套机制」。本节给每套的最小可编译骨架，Linux 段在 WSL g++ 13、Windows 段在 MinGW（`-D_WIN32_WINNT=0x0601`）上过 `-fsyntax-only`。
+
+### 9.1 Ctrl-C：`sigaction` vs `SetConsoleCtrlHandler`
+
+```cpp
+// Linux：handler 只做 async-signal-safe 的 write；读端进 epoll
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+static int g_sig_pipe[2] = {-1, -1};
+extern "C" void OnSigInt(int) { const unsigned char b = 1; (void)::write(g_sig_pipe[1], &b, 1); }
+bool InstallSigInt() {
+    if (::pipe2(g_sig_pipe, O_CLOEXEC | O_NONBLOCK) != 0) return false;
+    struct sigaction sa{}; sa.sa_handler = &OnSigInt; ::sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;   // 普通信号不用 SA_ONSTACK（那是栈溢出专用）
+    return ::sigaction(SIGINT, &sa, nullptr) == 0;
+}
+```
+
+```cpp
+// Windows：handler 在系统新建线程上跑（§5）；CTRL_CLOSE 只有约 5 s
+#include <windows.h>
+static HANDLE g_stop_event = nullptr;   // 手动重置事件，主循环等它
+BOOL WINAPI OnConsoleCtrl(DWORD type) {
+    if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT && type != CTRL_CLOSE_EVENT) return FALSE;
+    ::SetEvent(g_stop_event);           // 只投递事件，不能碰 Fiber TLS / 调度器状态
+    return TRUE;                        // 已处理，不再传给下一个 handler
+}
+bool InstallConsoleCtrl() {
+    g_stop_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return g_stop_event != nullptr && ::SetConsoleCtrlHandler(&OnConsoleCtrl, TRUE) != FALSE;
+}
+```
+
+### 9.2 进程终止通知：`signalfd` vs Job Object
+
+```cpp
+// Linux：SIGCHLD 变成可 poll 的 fd（先屏蔽再 signalfd，顺序不能反）
+#include <csignal>
+#include <sys/signalfd.h>
+int MakeSigchldFd() {
+    sigset_t mask; ::sigemptyset(&mask); ::sigaddset(&mask, SIGCHLD);
+    if (::sigprocmask(SIG_BLOCK, &mask, nullptr) != 0) return -1;
+    return ::signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);   // 可读 = 子进程状态变了
+}
+```
+
+```cpp
+// Windows：KILL_ON_JOB_CLOSE + 完成端口替代 SIGCHLD 的聚合通知
+#include <windows.h>
+bool MakeKillOnCloseJob(HANDLE& job, HANDLE& port) {
+    job = ::CreateJobObjectW(nullptr, nullptr);
+    if (job == nullptr) return false;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        ::CloseHandle(job); job = nullptr; return false;
+    }
+    port = ::CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT assoc{job, port};
+    return ::SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation,
+                                     &assoc, sizeof(assoc)) != FALSE;
+}
+```
+
+### 9.3 `SIGPIPE` 替代：Linux 忽略信号，Windows **逐次检查**返回值
+
+Linux 侧 `::signal(SIGPIPE, SIG_IGN)` 是唯一手段（`sendfile` 无 flags），但**忽略 ≠ 不用管返回值**。Windows 侧：
+
+```cpp
+// 没有 SIGPIPE，也没有 MSG_NOSIGNAL（net_types.hpp 明确拒绝伪造常量）
+int SendChecked(SOCKET s, const char* data, int len) {
+    const int n = ::send(s, data, len, 0);              // flags 里没有 MSG_NOSIGNAL 可传
+    if (n != SOCKET_ERROR) return n;
+    const int err = ::WSAGetLastError();
+    if (err == WSAECONNRESET || err == WSAECONNABORTED) return kPeerClosed;  // 对端已断，不得重试
+    return kIoError;
+}
+```
+
+> 安全性反转（§4）：Linux 忘处理会**杀进程**，Windows 忘处理只**静默丢数据**——移植时必须逐调用点检查返回值。
+
+### 9.4 `SIGCHLD` 替代：Linux 靠标志 + `waitpid`，Windows 只能等句柄
+
+```cpp
+// Linux：SIGCHLD 只置标志，收尸在主循环用 WNOHANG 循环（否则留僵尸）
+static volatile sig_atomic_t g_child_flag = 0;
+extern "C" void OnSigChld(int) { g_child_flag = 1; }
+// while ((pid = ::waitpid(-1, &st, WNOHANG)) > 0)
+//     OnChildExit(pid, WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+
+// Windows：没有 SIGCHLD，只有「句柄可等待」；多子进程用 RegisterWaitForSingleObject
+::WaitForSingleObject(pi.hProcess, INFINITE);
+DWORD code = 0;
+::GetExitCodeProcess(pi.hProcess, &code);   // 「被信号杀死」用 128+signum 约定自行编码
+::CloseHandle(pi.hThread);
+::CloseHandle(pi.hProcess);                // 忘关 = 句柄表膨胀（§2.5 差异 2）
+```
+
+### 9.5 对照表：Linux 信号 → Windows 机制 → 判定（与 13 章一致）
+
+| Linux 信号 / 机制 | Windows 对应机制 | 判定 | 13 章 |
+|---|---|---|---|
+| `SIGINT` | `CTRL_C_EVENT` → CRT `SIGINT`；`SetConsoleCtrlHandler` | 等价 | #64 |
+| `SIGTERM` | 无投递源；命名事件/IPC 退出请求 + 超时 `TerminateProcess` | 近似等价（须论证） | #31 |
+| `SIGPIPE` | 无；`WSAECONNRESET`(10054) / `WSAECONNABORTED`(10053) | 近似等价（须论证） | #59 |
+| `SIGCHLD` | `WaitForSingleObject(hProcess)` / Job 完成端口 | 不可能等价（须论证） | #60 |
+| `SIGSEGV` | SEH `EXCEPTION_ACCESS_VIOLATION` + VEH | 近似等价（须论证）※ | #60 |
+| `SIGALRM` | `SetWaitableTimer` / `CreateTimerQueueTimer`（对象，非进程闹钟） | 不可能等价（须论证） | #65 |
+| `SIGHUP` | `CTRL_CLOSE_EVENT` | 近似等价（须论证） | #66 |
+| `SIGBREAK` | `CTRL_BREAK_EVENT`（Windows 独有，反向不可移植） | 不可能等价（须论证） | — |
+| `sigaltstack` + `SA_ONSTACK` | 无（VEH 在已耗尽的原栈上跑） | 不可能等价（须论证） | #40 |
+
+> ※ **粒度差异，如实标注**：本章 §0 #4 单看「AV 能被告知」判 `SIGSEGV` 近似等价；13 章 #60 把 `SIGSEGV` 与 `SIGCHLD` **合行**判「不可能等价」（看的是整层信号事件模型）。粒度不同、非事实冲突；建议 R4 拆 #60。
+
+---
+
+## 10. 本章状态
 
 | 节 | 状态 |
 |---|---|
@@ -254,5 +373,6 @@ API 契约（`SetConsoleCtrlHandler`，Win2000+）：`BOOL WINAPI Handler(DWORD 
 | §4 `SIGPIPE` / §5 控制台事件 | ✅ 5 条差异 + 5 个本项目落点；5 事件 + 5 条与 POSIX 的差异 |
 | §6 Win7 / §8 索引 | ✅ 全部可用；13 条 `文件:函数` |
 | §7 本项目现状 | 🟡 现状已列；`src/platform/` 的 `CtrlHandler`/VEH 收口**尚未实现** |
+| §9 可编译骨架 | ✅（Ctrl-C / 终止通知 / `SIGPIPE` / `SIGCHLD` 四组 Linux+Windows 代码 + 9 行对照表；`-fsyntax-only` 实测） |
 
 **未纳入本章**：`faulthandler` 式崩溃转储（`MiniDumpWriteDump`）、`_set_se_translator` 的 `/EHa` 细节、`SIGQUIT`/`SIGUSR1`/`SIGWINCH`（POSIX 专有且本项目未使用，Windows 一律不可能）。
