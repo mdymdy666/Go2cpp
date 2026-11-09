@@ -78,7 +78,7 @@ bool ResolveStream(const std::string& host, std::uint16_t port, sockaddr_storage
 }
 
 /// 关闭 fd；-1 安全。
-void CloseFd(int* fd) noexcept {
+void CloseFd(SocketHandle* fd) noexcept {
     if (*fd >= 0) {
         ::close(*fd);
         *fd = -1;
@@ -96,7 +96,7 @@ std::uint64_t Deadline(std::uint64_t now_ms, std::uint32_t timeout_ms) noexcept 
 struct TcpProxy::Connection {
     std::uint64_t id = 0;
     int client_fd = -1;
-    int target_fd = -1;
+    SocketHandle target_fd = kInvalidSocket;
 
     /// true 表示 target_fd 的 connect 尚未完成（等 POLLOUT 后看 SO_ERROR）。
     bool connecting = false;
@@ -172,7 +172,7 @@ bool TcpProxy::SetNonBlocking(int fd) noexcept {
 }
 
 bool TcpProxy::Open(std::string* error) {
-    if (m_listen_fd >= 0) {
+    if (IsValidSocket(m_listen_fd)) {
         return true;
     }
     if (m_config.target_port == 0) {
@@ -208,8 +208,8 @@ bool TcpProxy::Open(std::string* error) {
         reinterpret_cast<sockaddr_in6*>(&listen_addr)->sin6_port = htons(m_config.listen_port);
     }
 
-    const int listen_fd = ::socket(listen_addr.ss_family, SOCK_STREAM, IPPROTO_TCP);
-    if (listen_fd < 0) {
+    const SocketHandle listen_fd = static_cast<SocketHandle>(::socket(listen_addr.ss_family, SOCK_STREAM, IPPROTO_TCP));
+    if (!IsValidSocket(listen_fd)) {
         if (error != nullptr) {
             *error = std::string("socket: ") + std::strerror(errno);
         }
@@ -224,38 +224,38 @@ bool TcpProxy::Open(std::string* error) {
         // 双栈监听：允许 IPv4 客户端连 :: 端口（测试与真实部署都常需要）。
         int v6only = 0;
 #if defined(_WIN32)
-        (void)::setsockopt(listen_fd, IPPROTO_IPV6, IPV6_V6ONLY,
+        (void)::setsockopt(ToNative(listen_fd), IPPROTO_IPV6, IPV6_V6ONLY,
                            reinterpret_cast<const char*>(&v6only),
                            static_cast<int>(sizeof(v6only)));
 #else
-        (void)::setsockopt(listen_fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+        (void)::setsockopt(ToNative(listen_fd), IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
 #endif
     }
-    if (::bind(listen_fd, reinterpret_cast<const sockaddr*>(&listen_addr), listen_len) != 0) {
+    if (::bind(ToNative(listen_fd), reinterpret_cast<const sockaddr*>(&listen_addr), listen_len) != 0) {
         if (error != nullptr) {
             *error = std::string("bind: ") + std::strerror(errno);
         }
-        (void)::close(listen_fd);
+        (void)::close(ToNative(listen_fd));
         return false;
     }
-    if (::listen(listen_fd, m_config.backlog) != 0) {
+    if (::listen(ToNative(listen_fd), m_config.backlog) != 0) {
         if (error != nullptr) {
             *error = std::string("listen: ") + std::strerror(errno);
         }
-        (void)::close(listen_fd);
+        (void)::close(ToNative(listen_fd));
         return false;
     }
     if (!SetNonBlocking(listen_fd)) {
         if (error != nullptr) {
             *error = std::string("fcntl: ") + std::strerror(errno);
         }
-        (void)::close(listen_fd);
+        (void)::close(ToNative(listen_fd));
         return false;
     }
 
     sockaddr_storage actual{};
     socklen_t actual_len = sizeof(actual);
-    if (::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&actual), &actual_len) == 0) {
+    if (::getsockname(ToNative(listen_fd), reinterpret_cast<sockaddr*>(&actual), &actual_len) == 0) {
         if (actual.ss_family == AF_INET) {
             m_local_port = ntohs(reinterpret_cast<sockaddr_in*>(&actual)->sin_port);
         } else if (actual.ss_family == AF_INET6) {
@@ -313,8 +313,8 @@ void TcpProxy::AcceptReady() {
     for (;;) {
         sockaddr_storage peer{};
         socklen_t peer_len = sizeof(peer);
-        const int client_fd = ::accept(m_listen_fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
-        if (client_fd < 0) {
+        const SocketHandle client_fd = static_cast<SocketHandle>(::accept(ToNative(m_listen_fd), reinterpret_cast<sockaddr*>(&peer), &peer_len));
+        if (!IsValidSocket(client_fd)) {
             if (errno == EINTR) {
                 continue;
             }
@@ -327,12 +327,12 @@ void TcpProxy::AcceptReady() {
         if (m_connections.size() >= m_config.max_connections) {
             // 超出上限：立即关闭，避免 fd 留在半开状态（JinShan AX-023）。
             ++m_stats.rejected;
-            (void)::close(client_fd);
+            (void)::close(ToNative(client_fd));
             continue;
         }
         if (!SetNonBlocking(client_fd)) {
             ++m_stats.rejected;
-            (void)::close(client_fd);
+            (void)::close(ToNative(client_fd));
             continue;
         }
         // 代理承载的多是握手/控制帧等小包；不关 Nagle 会被延迟 ACK 压成
@@ -345,25 +345,25 @@ void TcpProxy::AcceptReady() {
                 ++m_stats.nodelay_failed;
             }
         }
-        const int target_fd = ::socket(m_target_addr.ss_family, SOCK_STREAM, IPPROTO_TCP);
-        if (target_fd < 0) {
+        const SocketHandle target_fd = static_cast<SocketHandle>(::socket(m_target_addr.ss_family, SOCK_STREAM, IPPROTO_TCP));
+        if (!IsValidSocket(target_fd)) {
             ++m_stats.dial_failed;
-            (void)::close(client_fd);
+            (void)::close(ToNative(client_fd));
             continue;
         }
         if (!SetNonBlocking(target_fd)) {
             ++m_stats.dial_failed;
-            (void)::close(target_fd);
-            (void)::close(client_fd);
+            (void)::close(ToNative(target_fd));
+            (void)::close(ToNative(client_fd));
             continue;
         }
-        const int rc = ::connect(target_fd, reinterpret_cast<const sockaddr*>(&m_target_addr),
+        const int rc = ::connect(ToNative(target_fd), reinterpret_cast<const sockaddr*>(&m_target_addr),
                                  m_target_addr_len);
         if (rc != 0 && errno != EINPROGRESS) {
             // 立即失败（如 ECONNREFUSED）：与异步失败走同一条清理路径。
             ++m_stats.dial_failed;
-            (void)::close(target_fd);
-            (void)::close(client_fd);
+            (void)::close(ToNative(target_fd));
+            (void)::close(ToNative(client_fd));
             continue;
         }
         auto connection = std::make_unique<Connection>();

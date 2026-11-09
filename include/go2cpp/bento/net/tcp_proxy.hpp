@@ -154,7 +154,7 @@ class TcpProxy final {
     static bool SetNonBlocking(int fd) noexcept;
 
     TcpProxyConfig m_config;
-    int m_listen_fd = -1;
+    SocketHandle m_listen_fd = kInvalidSocket;
     std::uint16_t m_local_port = 0;
     std::uint64_t m_next_connection_id = 1;
     std::vector<std::unique_ptr<Connection>> m_connections;
