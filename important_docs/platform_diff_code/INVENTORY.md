@@ -841,3 +841,27 @@
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
 | `src/hash/sha256.cpp` | 1 | 平台分支×1 | TODO |
+
+## 3. 零代码点目录（**显式记录，避免被误报「漏收录」**）
+
+> 以下 9 个 `tests/` 子目录经**重新全量扫描**确认：**0 个 Linux 相关代码点**（纯逻辑测试，
+> 不含任何 POSIX/平台 API）。它们**不是漏收录**，而是无需迁移。
+> 复核命令：对每个目录跑 13 类正则（平台分支/POSIX 头/epoll/futex/进程信号/mmap/POSIX IO/
+> 目录/`/proc`/socket/时间/dlopen/pthread），命中数均为 0。
+
+| 目录 | 文件数 | 代码点 | 结论 |
+|---|---:|---:|---|
+| `tests/cache` | — | **0** | 纯逻辑（缓存） |
+| `tests/enhanced` | — | **0** | 纯逻辑 |
+| `tests/metrics` | — | **0** | 纯逻辑（指标计算） |
+| `tests/net` | 4 | **0** | 纯逻辑（`BweGcc`/`FecController`/`ReorderHistogram`/用户态网络模拟器） |
+| `tests/platform` | — | **0** | 纯逻辑（平台抽象的 mock） |
+| `tests/reflect` | — | **0** | 纯逻辑（反射） |
+| `tests/resilience` | — | **0** | 纯逻辑 |
+| `tests/tools` | — | **0** | 纯逻辑 |
+| `tests/tunnel` | — | **0** | 纯逻辑（mux 编解码） |
+
+> **注意**：`tests/net` 与 `tests/network` 是**两个不同目录**，名字相近但内容无关：
+> `tests/network`（20 文件 / 204 点，含 `test_hook_sleep.cpp`）需要迁移分析；
+> `tests/net`（4 文件 / 0 点，纯逻辑）不需要。此前有 agent 把 `tests/net/test_simulated_network.cpp`
+> 误归入 `tests/network` 的 204 点，已修正。
