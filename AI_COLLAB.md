@@ -1839,3 +1839,19 @@ latest（服务重启）→ `resume_gap`，客户端走 REST 全量刷新。
     （`go2cpp_io_wait_many_demo` 并发 flaky、`go2cpp_fiber_stack_limit_full` 既有失败且
     不链接 p2p、`monitor_capacity` 已知基线失败、`docs_consistency` 既有登记缺口
     292 vs 288）。
+
+## 2026-11-09 项目级定调：跨平台语义必须完全一致（绝对标准）
+
+- 触发：用户审查 Windows 适配时指出两处硬伤——① `channel.cpp` 用 `std::mutex` 替代
+  futex（Fiber 持锁 park 后同线程另一 Fiber 抢锁 → 死锁）；② `socket.cpp` 把
+  `sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg` 直接返回 `ENOSYS`（UDP 多缓冲收发不可用，
+  而 Windows 有 `WSASendMsg`/`WSARecvMsg`）。用户明确定调：**语义完全一致是跨平台
+  的最高标准，绝对不允许跨平台语义差距**，语义偏差全部打回重做。
+- 落规范：`docs/correctness-standards.md` 新增 **§六「跨平台语义等价（最高标准，强制）」**：
+  定义（返回值/时序/消息边界/生命周期/并发）、5 条禁止反模式、5 项验收标准、
+  强制审查流程、以及 2026-11-09 的打回重做清单。
+- 直接后果：**所有 Windows 改动至少要审查一遍**，「编译通过」不再算通过；
+  commit 必须附「语义等价审查」结论。
+- 已打回重做：futex（`WaitOnAddress`）、UDP 多缓冲收发（`WSASendMsg`/`WSARecvMsg`）；
+  待重做：`pread/pwrite` 原子性、`O_*` 标志语义。
+- 关键教训：**跨平台适配的验收标准不是「能编」，而是「同一输入在两边可观察结果相同」**。
