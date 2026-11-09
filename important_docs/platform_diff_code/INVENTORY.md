@@ -29,10 +29,10 @@
 |---|---:|---:|---|
 | `include/go2cpp` | 64 | 365 | TODO |
 | `tests/bento` | 47 | 297 | TODO |
-| `src/os` | 22 | 269 | TODO |
+| `src/os` | 22 | 269 | DONE |
 | `benchmarks` | 14 | 222 | TODO |
 | `tests/network` | 20 | 204 | TODO |
-| `src/network` | 10 | 199 | TODO |
+| `src/network` | 10 | 199 | DONE |
 | `tools` | 27 | 198 | TODO |
 | `tests/concurrency` | 29 | 187 | TODO |
 | `tests/os` | 13 | 185 | TODO |
@@ -215,28 +215,28 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/os/proc.cpp` | 87 | futex/syscall×39、进程/信号×23 | TODO |
-| `src/os/file.cpp` | 30 | futex/syscall×22、POSIX 头×5 | TODO |
-| `src/os/raw_io.cpp` | 22 | futex/syscall×16、POSIX 头×4 | TODO |
-| `src/os/dir.cpp` | 17 | 目录/文件系统×6、POSIX 头×4 | TODO |
-| `src/os/shm.cpp` | 14 | 内存映射×9、POSIX 头×4 | TODO |
-| `src/os/monitor/manager.cpp` | 13 | futex/syscall×10、POSIX 头×2 | TODO |
-| `src/os/monitor/aggregator.cpp` | 12 | futex/syscall×9、POSIX 头×2 | TODO |
-| `src/os/mq.cpp` | 9 | 内存映射×4、POSIX 头×2 | TODO |
-| `src/os/channel.cpp` | 9 | socket 相关×5、POSIX 头×3 | TODO |
-| `src/os/io_capability.cpp` | 9 | POSIX 头×4、futex/syscall×3 | TODO |
-| `src/os/supervisor.cpp` | 7 | POSIX 头×5、平台分支×1 | TODO |
-| `src/os/monitor/net_ebpf_monitor.cpp` | 7 | POSIX 头×4、目录/文件系统×3 | TODO |
-| `src/os/pty.cpp` | 6 | POSIX 头×5、平台分支×1 | TODO |
-| `src/os/monitor/fileio_monitor.cpp` | 5 | proc/sysfs×2、epoll/io_uring×2 | TODO |
-| `src/os/raw_syscall.hpp` | 4 | futex/syscall×2、POSIX 头×2 | TODO |
-| `src/os/raw_io.hpp` | 4 | POSIX 头×2、futex/syscall×1 | TODO |
-| `src/os/pool.cpp` | 3 | 平台分支×1、POSIX 头×1 | TODO |
-| `src/os/monitor/futex_monitor.cpp` | 3 | futex/syscall×3 | TODO |
-| `src/os/monitor/monitor.cpp` | 3 | futex/syscall×3 | TODO |
-| `src/os/monitor/tcp_monitor.cpp` | 3 | POSIX 头×2、平台分支×1 | TODO |
-| `src/os/monitor/kernel_ebpf.cpp` | 1 | POSIX 头×1 | TODO |
-| `src/os/monitor/disk_monitor.cpp` | 1 | POSIX 头×1 | TODO |
+| `src/os/proc.cpp` | 87 | futex/syscall×39、进程/信号×23 | DONE |
+| `src/os/file.cpp` | 30 | futex/syscall×22、POSIX 头×5 | DONE |
+| `src/os/raw_io.cpp` | 22 | futex/syscall×16、POSIX 头×4 | DONE |
+| `src/os/dir.cpp` | 17 | 目录/文件系统×6、POSIX 头×4 | DONE |
+| `src/os/shm.cpp` | 14 | 内存映射×9、POSIX 头×4 | DONE |
+| `src/os/monitor/manager.cpp` | 13 | futex/syscall×10、POSIX 头×2 | DONE |
+| `src/os/monitor/aggregator.cpp` | 12 | futex/syscall×9、POSIX 头×2 | DONE |
+| `src/os/mq.cpp` | 9 | 内存映射×4、POSIX 头×2 | DONE |
+| `src/os/channel.cpp` | 9 | socket 相关×5、POSIX 头×3 | DONE |
+| `src/os/io_capability.cpp` | 9 | POSIX 头×4、futex/syscall×3 | DONE |
+| `src/os/supervisor.cpp` | 7 | POSIX 头×5、平台分支×1 | DONE |
+| `src/os/monitor/net_ebpf_monitor.cpp` | 7 | POSIX 头×4、目录/文件系统×3 | DONE |
+| `src/os/pty.cpp` | 6 | POSIX 头×5、平台分支×1 | DONE |
+| `src/os/monitor/fileio_monitor.cpp` | 5 | proc/sysfs×2、epoll/io_uring×2 | DONE |
+| `src/os/raw_syscall.hpp` | 4 | futex/syscall×2、POSIX 头×2 | DONE |
+| `src/os/raw_io.hpp` | 4 | POSIX 头×2、futex/syscall×1 | DONE |
+| `src/os/pool.cpp` | 3 | 平台分支×1、POSIX 头×1 | DONE |
+| `src/os/monitor/futex_monitor.cpp` | 3 | futex/syscall×3 | DONE |
+| `src/os/monitor/monitor.cpp` | 3 | futex/syscall×3 | DONE |
+| `src/os/monitor/tcp_monitor.cpp` | 3 | POSIX 头×2、平台分支×1 | DONE |
+| `src/os/monitor/kernel_ebpf.cpp` | 1 | POSIX 头×1 | DONE |
+| `src/os/monitor/disk_monitor.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `benchmarks`（14 文件 / 222 点）
 
@@ -286,16 +286,16 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/network/hook.cpp` | 77 | epoll/io_uring×20、时间×18 | TODO |
-| `src/network/socket.cpp` | 46 | 平台分支×18、socket 相关×13 | TODO |
-| `src/network/io.cpp` | 26 | epoll/io_uring×16、futex/syscall×4 | TODO |
-| `src/network/io_backend.cpp` | 24 | epoll/io_uring×11、平台分支×5 | TODO |
-| `src/network/http.cpp` | 10 | 平台分支×5、POSIX 头×3 | TODO |
-| `src/network/http2/tls_transport.cpp` | 9 | POSIX 头×4、进程/信号×2 | TODO |
-| `src/network/address.cpp` | 2 | 平台分支×2 | TODO |
-| `src/network/hook_win32_stub.cpp` | 2 | 动态库×1、平台分支×1 | TODO |
-| `src/network/io_backend_wsa_poll.cpp` | 2 | epoll/io_uring×1、平台分支×1 | TODO |
-| `src/network/quic/picoquic_connection.cpp` | 1 | POSIX 头×1 | TODO |
+| `src/network/hook.cpp` | 77 | epoll/io_uring×20、时间×18 | DONE |
+| `src/network/socket.cpp` | 46 | 平台分支×18、socket 相关×13 | DONE |
+| `src/network/io.cpp` | 26 | epoll/io_uring×16、futex/syscall×4 | DONE |
+| `src/network/io_backend.cpp` | 24 | epoll/io_uring×11、平台分支×5 | DONE |
+| `src/network/http.cpp` | 10 | 平台分支×5、POSIX 头×3 | DONE |
+| `src/network/http2/tls_transport.cpp` | 9 | POSIX 头×4、进程/信号×2 | DONE |
+| `src/network/address.cpp` | 2 | 平台分支×2 | DONE |
+| `src/network/hook_win32_stub.cpp` | 2 | 动态库×1、平台分支×1 | DONE |
+| `src/network/io_backend_wsa_poll.cpp` | 2 | epoll/io_uring×1、平台分支×1 | DONE |
+| `src/network/quic/picoquic_connection.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `tools`（27 文件 / 198 点）
 
