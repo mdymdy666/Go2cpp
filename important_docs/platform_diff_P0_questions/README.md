@@ -60,8 +60,8 @@
 | [Q01](Q01-ld-preload.md) | `LD_PRELOAD` 透明 IO 拦截 | 把阻塞调用变 fiber park，业务零改动 | Windows 无进程级符号拦截；IAT/inline hook 覆盖不了 `GetProcAddress` 动态解析 | 待决策 |
 | [Q02](Q02-sigaltstack.md) | `sigaltstack` + `SA_ONSTACK` | 栈溢出时在备用栈上处理 `SIGSEGV`，实现 growable stack | Windows 的 VEH 在**已耗尽的原栈**上运行，无备用栈机制 | 待决策 |
 | [Q03](Q03-loadavg.md) | `getloadavg` | 负载均衡、自适应参数 | Windows 无 load average 概念（无「可运行队列长度」的公开指标） | 待决策 |
-| [Q04](Q04-proc-fd.md) | `/proc/<pid>/fd` 明细 | 句柄审计、泄漏排查 | 公开 API 无法枚举**其他进程**的句柄表；`NtQuerySystemInformation` 未文档化 | 待决策 |
-| [Q05](Q05-proc-maps.md) | `/proc/self/maps` 匿名映射用途 + build-id | 内存审计、符号化崩溃栈 | PE 无 build-id；`VirtualQuery` 只给 `MEM_PRIVATE`，不知用途 | 待决策 |
+| [Q04](Q04-proc-fd.md) | `/proc/<pid>/fd` 明细 | 句柄审计、泄漏排查 | **自身**可解（`GetFinalPathNameByHandleW`+进程内注册表）；**跨进程**确无公开 API（`NtQuerySystemInformation` 未文档化） | 待决策（**部分可解**） |
+| [Q05](Q05-proc-maps.md) | `/proc/self/maps` 匿名映射用途 + build-id | 内存审计、符号化崩溃栈 | **模块与文件映射可解**（`EnumProcessModulesEx` Vista+ / `GetMappedFileNameW` XP+）；真正无解仅 **`MEM_PRIVATE` 的用途** + **PE 无 build-id**（改用 PDB GUID+Age） | 待决策（**部分可解**） |
 | [Q06](Q06-proc-sys.md) | `/proc/sys/*` | 内核参数调优（somaxconn、rmem 等） | Windows 无对应文件系统；注册表只有部分、且不可移植 | 待决策 |
 | [Q07](Q07-dir-fsync.md) | 目录 `fsync` | 保证 `rename` 的目录项落盘（崩溃后不丢名字） | `FlushFileBuffers` 对目录句柄失败；**无任何 API** 能刷目录项 | 待决策 |
 | [Q08](Q08-file-lock-advisory.md) | 文件锁 **advisory** 语义 | 跨进程协作锁（不加锁的进程仍可读写） | `LockFileEx` 是 **mandatory**（锁住的字节别人读写直接失败） | 待决策 |
