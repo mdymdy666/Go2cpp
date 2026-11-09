@@ -929,8 +929,43 @@ FileStatus SetTimes(const std::string& path, const struct timespec& atime,   // 
 **等价性**：`不需迁移`（头 + 分支）。`<sys/mman.h>` 的 `PROT_*`/`MAP_*`
 在 Windows 换成 `PAGE_*`/`FILE_MAP_*` 常量。
 
-**迁移方案**：`shm_win.cpp` 用 `<windows.h>`；`PROT_READ|PROT_WRITE`→`PAGE_READWRITE`，
-`MAP_SHARED`→`FILE_MAP_ALL_ACCESS`。
+**迁移方案**：`shm_win.cpp` 用 `<windows.h>`；常量为 `PROT_READ|PROT_WRITE`→`PAGE_READWRITE`、
+`MAP_SHARED`→`FILE_MAP_ALL_ACCESS`。四步骨架（与 §5.3 的 `ShmCreate` 同一套，先做名字规范化）：
+
+```cpp
+// step1: 名字规范化——POSIX 的 "/go2cpp_shm_xxx" 不能直接当内核对象名
+std::wstring NormalizeShmName(const std::string& posix_name) {
+    std::string s = posix_name;
+    while (!s.empty() && s.front() == '/') s.erase(s.begin());   // 去掉前导 '/'
+    if (s.empty()) return L"";                                    // 空名 -> 调用方报 EINVAL
+    return L"Local\\" + Utf8ToWide(s);                            // Local\ = 仅本会话可见
+}
+
+// step2: 创建命名映射对象——大小一次给定，等价 shm_open + ftruncate 两步合一
+HANDLE h = ::CreateFileMappingW(
+    INVALID_HANDLE_VALUE,                 // pagefile 后备，等价 tmpfs 匿名对象
+    /*lpAttributes=*/nullptr,             // POSIX 0600 要控权时改传带 DACL 的 SECURITY_ATTRIBUTES
+    PAGE_READWRITE,                       // 等价 PROT_READ | PROT_WRITE
+    0, static_cast<DWORD>(size),          // size 低 32 位；>4GiB 时高位放上一参数
+    L"Local\\go2cpp_shm_worker_0");       // 必须是规范化名字；含 '/' 直接 ERROR_INVALID_NAME
+if (h == nullptr) return StatusFromLastError();   // ERROR_ALREADY_EXISTS 时转打开路径
+
+// step3: 映射视图——等价 mmap(nullptr, size, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)
+void* p = ::MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
+if (p == nullptr) { ::CloseHandle(h); return StatusFromLastError(); }
+
+// step4: 释放——UnmapViewOfFile 等价 munmap，CloseHandle 等价 close
+::UnmapViewOfFile(p);
+::CloseHandle(h);   // 最后一个句柄关闭时命名对象销毁（≈ shm_unlink 的最终效果）
+```
+
+**双进程验收**（必须两个进程；单进程自测会漏掉命名空间与名字规范化错误）：
+1. 进程 A `ShmCreate("/go2cpp_shm_audit", 4096)` 写入 `0x5A` 后 `Sleep(2000)` 不退出；
+2. 进程 B `ShmOpen("/go2cpp_shm_audit")` 读到 `0x5A` 且 `get_size() == 4096`；
+3. 反例：名字不调 `NormalizeShmName`（仍带 `/`）→ A 侧 `ERROR_INVALID_NAME`(123)，
+   B 拿不到对象——证明「去 `/` 加 `Local\`」这步不能省；
+4. 反例：A 建在 `Local\`、B 用 `Global\` 打开 → `ERROR_FILE_NOT_FOUND`，
+   证明两端命名空间前缀必须一致。
 
 ### 5.3 SC 创建与映射（116, 121, 128, 180：4 点）
 

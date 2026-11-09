@@ -964,6 +964,59 @@ graph `:433`、doctor `:108`）+ `sockaddr_un` + `fcntl(O_NONBLOCK)` + `<sys/un.
 （`uv_pipe_t`）；`doctor`/`graph`/`transport` 三处共用。注意 `transport.cpp` 已有
 `#if defined(_WIN32)` 痕迹 2 处（`:38-41` 的注释门），说明作者预留了分支。
 
+接口签名（两个平台同一份头文件，`listen` 返回实际端点名供客户端连接）：
+
+```cpp
+// include/go2cpp/tools/debug_transport.hpp
+class DebugTransport {
+public:
+    virtual ~DebugTransport() = default;
+    // Linux: bind(AF_UNIX) 成功后将路径写回 *name；Windows: 建命名管道并返回 \\.\pipe\...
+    virtual bool Listen(std::wstring* name) = 0;
+    // Linux: connect(sockaddr_un)；Windows: WaitNamedPipeW + CreateFileW(name)
+    virtual bool Connect(const std::wstring& name) = 0;
+    virtual bool Read(void* buf, std::size_t len) = 0;
+    virtual bool Write(const void* buf, std::size_t len) = 0;
+};
+
+// Windows 端点名：\\.\pipe\go2cpp-debug-<pid>，pid 保证同机多实例不撞名
+std::wstring MakeDebugPipeName() {
+    return L"\\\\.\\pipe\\go2cpp-debug-" + std::to_wstring(::GetCurrentProcessId());
+}
+
+// Windows 实现：建管道 + 等客户端（等价 AF_UNIX 的 bind + listen + accept）
+bool WinDebugTransport::Listen(std::wstring* name) {
+    const std::wstring pipe_name = MakeDebugPipeName();
+    HANDLE h = ::CreateNamedPipeW(
+        pipe_name.c_str(),
+        PIPE_ACCESS_DUPLEX,                  // 调试通道双向
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        /*nMaxInstances=*/1,
+        64 * 1024, 64 * 1024, 0, nullptr);   // 与请求/响应缓冲同量级
+    if (h == INVALID_HANDLE_VALUE) return false;
+    if (!::ConnectNamedPipe(h, nullptr) && ::GetLastError() != ERROR_PIPE_CONNECTED) {
+        ::CloseHandle(h);
+        return false;
+    }
+    *name = pipe_name;
+    return true;
+}
+```
+
+三个调用点改法（只换传输，不改业务逻辑）：
+1. `tools/cli/transport.cpp:182`：`::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)` 删除，
+   改持有一个 `DebugTransport` 实例；服务端调 `Listen(&name)`，客户端调 `Connect(name)`，
+   名字来源从 `sockaddr_un.sun_path` 改为 `--debug-endpoint` 或 `MakeDebugPipeName()`；
+2. `tools/cli/graph.cpp:433`：删掉自建的 `sockaddr_un` 填路径代码，改为
+   `transport->Connect(endpoint)`；端点打印改成接口返回的 `name`（Windows 上是 `\\.\pipe\...`），
+   不要把 Linux 路径直接打印出来误导用户；
+3. `tools/cli/doctor.cpp:108`：自检从「建 socket 再 connect」改为
+   `Listen(&name)` → `Connect(name)` → 收发 1 字节，验证管道可建、可连、可读写；
+   失败时输出 `GetLastError()`（命名管道错误码与 `errno` 不同，不能直接透传 `EACCES`）。
+
+**验收**：Linux 下行为与现状逐字节一致（回归 `tools/cli` 现有测试）；Windows 下
+`doctor --debug` 自检通过，且两个进程同时调试时端点名不冲突（pid 后缀）。
+
 #### `tools/persistence/src/reader.cpp`（7 点）
 
 **原代码平台点**：`mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0)`（`:61`）+

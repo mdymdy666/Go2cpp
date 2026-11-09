@@ -477,7 +477,7 @@ inline void FutexWakeAll(std::atomic<std::uint32_t>* word) noexcept { ... }  // 
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/async.c`（`uv_async_send` =
 `PostQueuedCompletionStatus`/`SetEvent` 的组合）↔ **libevent 2.1.8**
-`event_iocp.c:77/106`（`PostQueuedCompletionStatus` 唤醒 IOCP）↔
+`event_iocp.c:241/282`（`PostQueuedCompletionStatus` 唤醒 IOCP）↔
 **boost 1.83** `libs/asio/include/boost/asio/detail/win_iocp_io_context.hpp`
 （`PostQueuedCompletionStatus`）。
 
@@ -2256,7 +2256,7 @@ worker 之间不共享内存；`Kill` 用 `TerminateJobObject`（整池）或 `T
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/process.c:899 uv_spawn`
 （子进程 stdout/stderr 用命名管道 + IOCP）↔ **libevent 2.1.8**
-`event_iocp.c:77/106`（`PostQueuedCompletionStatus` 唤醒）↔
+`event_iocp.c:241/282`（`PostQueuedCompletionStatus` 唤醒）↔
 **boost 1.83** `win_iocp_io_context.hpp`。
 
 **等价性**：`近似等价`：
@@ -2268,6 +2268,50 @@ worker 之间不共享内存；`Kill` 用 `TerminateJobObject`（整池）或 `T
 子进程 stdout/stderr 重定向到命名管道（`CreateNamedPipeW` + `OVERLAPPED`），
 `timerfd` 用 `CreateWaitableTimerW`，`eventfd` 用 `PostQueuedCompletionStatus`。
 **不要**用 `WaitForMultipleObjects` 轮询超过 64 个句柄。
+
+循环骨架（`ppoll` 的「一次等 N 个 fd」由 IOCP 的批量完成替换）：
+
+```cpp
+// step1: 每个子进程一路命名管道；OVERLAPPED 是挂到 IOCP 的前提
+HANDLE pipe = ::CreateNamedPipeW(
+    L"\\\\.\\pipe\\go2cpp-sup-<pid>-<child>",
+    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,   // 双工 + 异步（等价 O_NONBLOCK 的读端）
+    PIPE_TYPE_BYTE | PIPE_WAIT,                  // 字节流，等价 ppoll 看到的 pipe
+    /*nMaxInstances=*/1,
+    64 * 1024, 64 * 1024,                        // out/in 缓冲各 64 KiB
+    0, nullptr);
+if (pipe == INVALID_HANDLE_VALUE) return StatusFromLastError();
+
+// step2: 管道绑到完成端口；timer 句柄不能直接绑 IOCP，到点后由等待线程投递一个完成包
+HANDLE iocp = ::CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
+::CreateIoCompletionPort(pipe, iocp, /*completionKey=*/kPipeKey, 0);
+
+// step3: 先投递第一次读——IOCP 是「先投递、后收完成」，不是 epoll 的「先注册、后等事件」
+OVERLAPPED ov{};
+char buf[64 * 1024];
+if (!::ReadFile(pipe, buf, sizeof(buf), nullptr, &ov) &&
+    ::GetLastError() != ERROR_IO_PENDING) return StatusFromLastError();
+
+// step4: 一次最多取 64 条完成，等价 ppoll 一次返回多个就绪 fd
+OVERLAPPED_ENTRY entries[64];
+ULONG n = 0;
+if (!::GetQueuedCompletionStatusEx(iocp, entries, 64, &n, INFINITE, FALSE))
+    return StatusFromLastError();
+for (ULONG i = 0; i < n; ++i) {
+    // entries[i].lpCompletionKey 区分 pipe / timer / stop；
+    // 处理完必须重新 ReadFile 投递下一次（水平触发靠重投递模拟）
+}
+
+// step5: timerfd_settime 的 it_value 是「相对 now」；SetWaitableTimerEx 负值 = 相对，
+//        单位 100ns，所以 ns -> 100ns 要除以 100（非整除时向上取整，避免早醒）
+LARGE_INTEGER due;
+due.QuadPart = -((rel_ns + 99) / 100);   // rel_ns 是 int64 纳秒
+::SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0);
+```
+
+**验收**：子进程 stdout/stderr 各 64 KiB 突发写不丢字节；`Stop()` 在 100 ms 内唤醒
+`GetQueuedCompletionStatusEx`；同时挂 100 路管道（>64）不退化——这正是禁用
+`WaitForMultipleObjects` 的原因。
 
 ---
 
@@ -2952,7 +2996,7 @@ Windows 没有 `IN_CLOSE_WRITE`，必须在收到 `MODIFIED` 后**延迟 50-100m
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/fs-event.c:43 ReadDirectoryChangesW` /
 `:161 uv_fs_event_start`（`GetQueuedCompletionStatus` 等完成）↔
-**libevent 2.1.8** `event_iocp.c:77/106`（IOCP 唤醒）。
+**libevent 2.1.8** `event_iocp.c:241/282`（IOCP 唤醒）。
 
 **等价性**：逐点：
 

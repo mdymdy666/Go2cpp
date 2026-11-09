@@ -13,6 +13,9 @@
 
 ---
 
+> **引用更正（2026-11-10，已 read 核实）**：boost `socket_types.hpp` 第 **33 行是 `#include <winsock2.h>`**、第 **77 行是 `#include <sys/socket.h>`**——它们是「**平台头二选一**」的范例，**不是** `sa_family_t` 的 typedef（该文件 429 行里根本没有 `sa_family_t`/`ADDRESS_FAMILY`）。此前本文写「`:33` 给出 `sa_family_t`」是错的，已全部改为准确描述。
+
+
 ## 0. 口径与覆盖对账
 
 ### 0.1 199 点 → 章节映射
@@ -131,7 +134,7 @@ src/network/websocket.cpp
 #include <unistd.h>
 ```
 
-**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`
+**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）
 （`# include <winsock2.h>`）↔ 同文件 `:77`（`# include <sys/socket.h>`）——**同一份头按平台二选一**；
 **libuv 1.53.0** `src/unix/internal.h` ↔ `src/win/internal.h`（两份平台头，`src/*.c` 里零 `#ifdef`）。
 
@@ -407,7 +410,7 @@ return S_ISFIFO(status.st_mode) != 0;
 #ifdef MSG_WAITALL
 ```
 
-**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33/77`
+**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（Windows 分支 `#include <winsock2.h>`）与 `:77`（POSIX 分支 `#include <sys/socket.h>`）
 （同一份常量集合按平台二选一，业务代码零 `#ifdef`）；**libuv 1.53.0** `src/win/internal.h`
 （把「Windows 有/没有」的能力宏收敛在平台头）；**curl 8.5.0** `lib/curl_setup.h`
 （`#ifdef MSG_NOSIGNAL` 一类能力探测的集中处）。
@@ -511,7 +514,7 @@ Windows 从第一天就走显式路径。
 #include <sys/ioctl.h>
 ```
 
-**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33/77`
+**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（Windows 分支 `#include <winsock2.h>`）与 `:77`（POSIX 分支 `#include <sys/socket.h>`）
 （`winsock2.h` ↔ `sys/socket.h` 同文件二选一）；**libuv 1.53.0** 的 `src/unix/*` ↔ `src/win/*` 双份实现
 （如 `src/unix/tcp.c:453 uv__tcp_nodelay` ↔ `src/win/tcp.c:40 uv__tcp_nodelay`）。
 
@@ -838,7 +841,7 @@ class EpollBackend final : public IOBackend {
     return "wsa_poll";
 ```
 
-**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33/77`
+**开源库等价实现**：**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（Windows 分支 `#include <winsock2.h>`）与 `:77`（POSIX 分支 `#include <sys/socket.h>`）
 （平台头二选一）；**libuv 1.53.0** `src/unix/internal.h` ↔ `src/win/internal.h`；
 **libevent 2.1.8** `epoll.c`（Linux 后端）↔ `event_iocp.c`（Windows 后端）——同一 `eventop` 接口两份实现。
 
@@ -1000,7 +1003,7 @@ if (m_epoll_fd >= 0) { (void)::syscall(SYS_close, m_epoll_fd); m_epoll_fd = -1; 
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/fs.c:3606 uv_fs_stat`（`uv_fs_*` 的 Windows 实现，
-句柄用 `HANDLE` + `CreateFileW`）；**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33/77`；
+句柄用 `HANDLE` + `CreateFileW`）；**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（Windows 分支 `#include <winsock2.h>`）与 `:77`（POSIX 分支 `#include <sys/socket.h>`）；
 **CPython 3.8.2** `Modules/posixmodule.c:8512 os_close_impl`（`:8512` 内部 `CloseHandle`，
 POSIX 版 `close` 在 `#else` 分支）。
 
@@ -1031,7 +1034,7 @@ POSIX 版 `close` 在 `#else` 分支）。
 **开源库等价实现**：**libuv 1.53.0** `src/win/fs.c:fs__stat_assign_statbuf`（`:1955`
 `statbuf->st_mode |= _S_IFDIR;`、`:1958` `statbuf->st_mode |= _S_IFREG;`——**同一套 `_S_IF*` 位**，
 libuv 也是靠这组位把 Windows 文件属性翻译成 POSIX `st_mode`）；**boost 1.83**
-`libs/asio/include/boost/asio/detail/socket_types.hpp:33/77`（同一手法：把平台差异收进一个头，业务零 `#ifdef`）。
+`libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（Windows 分支 `#include <winsock2.h>`）与 `:77`（POSIX 分支 `#include <sys/socket.h>`）（同一手法：把平台差异收进一个头，业务零 `#ifdef`）。
 
 **等价性**：`等价`。`_S_IFMT`/`_S_IFDIR`/`_S_IFREG` 在 MSVC CRT 与 POSIX 的 `S_IFMT`/`S_IFDIR`/`S_IFREG`
 **位值相同**（`_S_IFMT=0xF000`、`_S_IFDIR=0x4000`、`_S_IFREG=0x8000`），`S_ISDIR` 的定义式也完全一致。
@@ -1079,7 +1082,7 @@ libuv 也是靠这组位把 Windows 文件属性翻译成 POSIX `st_mode`）；*
 
 **开源库等价实现**：**OpenSSL 4.0.3** `crypto/bio/bss_sock.c:130 sock_write`
 （Windows 侧用 Winsock 的 `send`，不引 `<pthread.h>`/`<signal.h>`）；
-**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（`winsock2.h`）。
+**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）（`winsock2.h`）。
 
 **等价性**：`不需迁移`——4 个头都是「为 T2 的 SIGPIPE 屏蔽服务」：`<pthread.h>` 给 `pthread_sigmask`，
 `<signal.h>` 给 `sigset_t`/`SIG_BLOCK`，`<unistd.h>` 给 `read`/`write`，`<fcntl.h>` 给 `O_NONBLOCK` 判定。
@@ -1325,7 +1328,7 @@ class WsaPollBackend final : public IOBackend {   // :46
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/fs.c:3285 uv_fs_close`（句柄关闭走 `CloseHandle`）；
-**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`
+**boost 1.83** `libs/asio/include/boost/asio/detail/socket_types.hpp:33`（Windows 分支 `#include <winsock2.h>`）
 （Windows 侧不引 `<unistd.h>`，用 `<winsock2.h>` + `<windows.h>`）。
 
 **等价性**：`不需迁移`——`<unistd.h>` 在本文件只提供 `close` 的声明，而 `close` 的调用点在
