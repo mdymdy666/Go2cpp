@@ -7,6 +7,7 @@
 > 本项目真树：`/UserData/CodexWorkSpace/Go2cpp`（`\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`），
 > **不是** `E:\CodexWorkspace\Go2Cpp`（旧副本，无 `src/`）。
 > **计数依据**：`INVENTORY.md` §1/§2 的逐文件点数；本文 §0.1 逐模块对账，总和 **138**。
+> **本文档引用了 `P0_questions` 的决策**：Q09（eBPF / kprobe）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -658,6 +659,9 @@ grep -rn 'AtomicRename' src/ --include=*.cpp | grep -v 'src/platform/'
 > （c）能读内核结构的验证器。ETW 是**内核里预埋的静态探针**（provider/event 由微软定义），
 > 只能观测「已经埋点的事件」，**不能**像 kprobe 那样「对任意函数任意加桩」。
 > 因此 19 点全部标 `不可能等价`，替代方案只能是**换观测手段 + 明确能力缺口**。
+
+> **已决策（见 [`Q09`](../../platform_diff_P0_questions/Q09-ebpf.md)）**：**保持拒绝**——19 点全部维持「不可能等价」，Windows 侧不加载任何 BPF 程序、不拿 ETW 硬凑等价；统一能力位 `supports_kernel_probe()==false`，ETW 只作 **opt-in** 只读插件（`tcp_retransmit`/`fileio`，标注「采样式、非直方图」）。
+> 代码落地要求：`bpf/` 的 7 个程序在 Windows 构建里**不编译**（CMake 排除 + `GO2CPP_HAVE_EBPF=0`）；`tcp_monitor.cpp:17` 的空 TU 与 `net_ebpf_monitor.cpp:440` 的错误串统一为「`kUnsupported` + 可操作 `reason`」，UI 显示「该平台无内核探针」而不是空白面板；**不允许静默降级**。
 
 ### 2.2 组 B1：syscall 追踪（`syscall_latency` 2 + `monitor_hist` 2 + `fileio_monitor` 4 = 8 点）
 

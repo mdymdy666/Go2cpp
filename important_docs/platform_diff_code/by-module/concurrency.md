@@ -7,6 +7,7 @@
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）；
 > 本项目真树：`/UserData/CodexWorkSpace/Go2cpp`（`\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
 > **计数依据**：`INVENTORY.md` §`src/concurrency`（8 文件 / 135 点），逐文件对账见 §0.1。
+> **本文档引用了 `P0_questions` 的决策**：Q02（`sigaltstack` / growable stack）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -369,6 +370,9 @@ handler 没有栈可用」；Windows 对应的手段是「VEH + 保证故障栈�
 1. `GO2CPP_FIBER_GROWABLE_STACK` 已限定 `__linux__ && __x86_64__`（`:85`），所以 `:527/:537` 在 Windows 根本不编译——**这是正确的处置**，不要为了「全平台一致」硬造一个 Windows 备用栈；
 2. 若将来要在 Windows 做「栈按需增长」，正确路线是 **VEH + `PAGE_GUARD`**（`EXCEPTION_GUARD_PAGE` 异常里 `VirtualAlloc(MEM_COMMIT)` 后返回 `EXCEPTION_CONTINUE_EXECUTION`），参考 boost 的 `PAGE_GUARD` 用法（`windows/protected_fixedsize_stack.hpp`）与 CPython 的 VEH 注册；
 3. 文档需明确：Windows 固定栈（默认 128KiB，`fiber.cpp:90-97`）是**能力上限**，不是缺陷。
+
+> **已决策（见 [`Q02`](../../platform_diff_P0_questions/Q02-sigaltstack.md)）**：固定栈 + 大初始栈（reserve 8 MiB / commit 128 KiB 起步，**已是现状**），文档化「深递归会爆栈」；Windows 不追求 growable stack（`sigaltstack` 类备用栈机制**结构性不可得**）。
+> 代码落地要求：`SchedulerConfig::fiber_stack_growable` 在 Windows 上**回读为 false**，能力位 `supports_growable_stack()` 返回 false；文档不得再宣称 Windows 有 8 MiB 可用栈（`windows-semantics-audit.md:57` 的「静默撒谎」是同类教训）；溢出前探针（`alloca` + `__except(STATUS_STACK_OVERFLOW)` + `_resetstkoflw`）只作 `stack_overflow` 错误上报的可选补充；**不允许静默降级**。
 
 #### 1.8.5 `src/concurrency/fiber.cpp:568`（`sigaction(SIGSEGV)`）
 

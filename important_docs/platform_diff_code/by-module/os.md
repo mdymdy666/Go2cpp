@@ -11,6 +11,7 @@
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）；
 > 本项目真树：`/UserData/CodexWorkSpace/Go2cpp`（`\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
 > **计数依据**：`INVENTORY.md` §`src/os`（22 文件 / 269 点），逐文件对账见 §0.1。
+> **本文档引用了 `P0_questions` 的决策**：Q03（`getloadavg`）、Q04（`/proc/<pid>/fd`）、Q05（`/proc/self/maps`）、Q06（`/proc/sys/*`）、Q09（eBPF）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -445,6 +446,9 @@ struct sigaction action {};                                        // :2368
 > 若要求**整文件全字段**（fd 号 → 目标路径/类型/权限），Windows 无等价枚举，应判**不可能**
 > （`debug.md` §1.5 即按整文件口径判不可能）。两者口径不同，不矛盾。
 
+> **已决策（见 [`Q04`](../../platform_diff_P0_questions/Q04-proc-fd.md)）**：**自身**句柄明细用 `GetFinalPathNameByHandleW`（Vista+）+ 进程内注册表（open/socket 时登记，带创建序号防 ABA）；**跨进程**句柄枚举**声明不支持**（`NtQuerySystemInformation` 未文档化，只进 `--diagnose` 可选后端）。
+> 代码落地要求：`open_fds` 字段改名/改语义为 `handle_count`（或标 `unavailable`），API 文档写清「句柄 vs fd」口径差异；`CountFdsOf`/`CountDirectoryEntries("/proc/self/fd")` 在 Windows 给 `kUnsupported` + `reason`，**不填 0**；**不允许静默降级**。
+
 **迁移方案**：
 1. `os/procfs_win.cpp` 提供与 `ReadProcStat`/`CountFdsOf` 同签名的实现，
    内部改 `GetProcessTimes`/`GetProcessMemoryInfo`/`GetProcessHandleCount`；
@@ -454,6 +458,9 @@ struct sigaction action {};                                        // :2368
 4. `/proc/<pid>/fd` 的明细（09 §5 已论证不可能）不要尝试 `NtQuerySystemInformation`
    的未文档化结构——只保留「数量」，文档标注降级；
 5. 验收：同一进程在 Linux/Windows 的 RSS 误差 < 5%（用固定分配量对比）。
+
+> **已决策（见 [`Q03`](../../platform_diff_P0_questions/Q03-loadavg.md)）**：不追求 load average，`os/monitor` 的负载自适应输入改用 **CPU 使用率替代**（`GetSystemTimes` 差分，Windows 2000+，与 §1.7 的 `/proc/stat` 采集同源）。
+> 代码落地要求：`loadavg()` 返回 `std::optional<std::array<double,3>>`，Windows 返回 `nullopt`、**绝不返回 0**（`uv_loadavg` 恒 0 是反例）；能力位 `supports_loadavg()==false`；负载曲线在 `nullopt` 时显示「不支持（Windows）」；**不允许静默降级**。
 
 ### 1.8 P0-2 死代码解剖（919–1113，195 行）——**已于 `e263bd3` 修复**
 
@@ -992,6 +999,9 @@ if (::shm_unlink(name.c_str()) != 0) { ... }                                // :
    调用方必须用「名字 + 版本号」避免半旧数据；
 4. 验收：`unlink` 后旧映射仍可读写；所有句柄关闭后对象消失（用
    `OpenFileMappingW` 验证 `ERROR_FILE_NOT_FOUND`）。
+
+> **已决策（见 [`Q05`](../../platform_diff_P0_questions/Q05-proc-maps.md)）**：内存映射的**区间归属**（`/proc/self/maps` 语义）只用 `EnumProcessModulesEx`（Vista+）+ `GetMappedFileNameW`（XP+）覆盖**模块与文件映射**；`MEM_PRIVATE` 匿名区**只标 `MEM_PRIVATE`**，不猜「堆/栈/JIT」用途。
+> 代码落地要求：`VirtualQueryEx` 过滤条件用 `State != MEM_FREE`（只收 `MEM_COMMIT` 会漏 arena 的 `PROT_NONE` 预留）；能力位 `supports_maps_attribution()` 对匿名区返回 false；**不允许静默降级**。
 
 ### 5.5 SX 扩缩与释放（218, 232：2 点）
 
@@ -1573,6 +1583,9 @@ Windows 是「一次 API 调用返回数组」：
    不要用 ETW 假装等价；
 3. 验收：网卡名列表与 `ipconfig` 一致；`operstate` 与「网线拔掉」同步。
 
+> **已决策（见 [`Q09`](../../platform_diff_P0_questions/Q09-ebpf.md)）**：**保持拒绝**（eBPF/kprobe 在 Windows 无对应，不拿 ETW 硬凑等价）；统一能力位 `supports_kernel_probe()==false`，ETW 只作 **opt-in** 只读插件（`tcp_retransmit`/`fileio`，标注「采样式、非直方图」）。
+> 代码落地要求：`syscall`/`futex`/`sched`/`net` 四个 monitor 在 Windows 一律返回 `Status::kUnsupported` + 可操作 `reason`（不是空字符串、不是空面板）；`QueryThreadCycleTime`（Vista+）只作 `DebugTooling` 的 CPU 采样，与 eBPF 指标**分开 API**；**不允许静默降级**。
+
 ---
 
 ## 13. `src/os/pty.cpp`（6 点）
@@ -1702,6 +1715,9 @@ if (::stat("/proc/self/ns/pid", &ns_stat) != 0) { ... }                      // 
 | 109 | `/proc/<pid>/status` | 近似 | `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessMemoryInfo`/`GetProcessTimes`；`Threads:` 用 `NtQueryInformationProcess` 或 `CreateToolhelp32Snapshot` 数线程 |
 | 159 | `/proc/sys/kernel/io_uring_disabled` | **不可能** | Windows 无 io_uring，也没有 `/proc/sys`（09 §8）；这段应改成「io_uring 维度恒为不可用」 |
 | 302 | `/proc/self/ns/pid` | **不可能** | Linux namespace 无对应；Windows 的隔离单位是 Job Object/Container/Silo，**没有 PID namespace 文件** |
+
+> **已决策（见 [`Q06`](../../platform_diff_P0_questions/Q06-proc-sys.md)）**：不调内核参数——Windows 无 `/proc/sys` 文件系统，注册表方案要管理员 + 多数重启生效 + 键名跨版本迁移，违反「钉 `_WIN32_WINNT=0x0601`、一个二进制跑 Win7–Win11」的约束。
+> 代码落地要求：`159` 的 `io_uring_disabled` 探测整段改为「io_uring 维度恒不可用」；能力位 `supports_kernel_tuning()==false`；注册表调参只进部署文档；**不允许静默降级**。
 
 **迁移方案**：
 1. `/proc/<pid>/status` 改 `GetProcessMemoryInfo`（`WorkingSetSize`/`PagefileUsage`）+

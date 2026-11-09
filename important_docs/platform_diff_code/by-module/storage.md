@@ -10,6 +10,7 @@
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）；
 > 本项目真树：`/UserData/CodexWorkSpace/Go2cpp`（`\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
 > **计数依据**：`INVENTORY.md` §`src/storage`（4 文件 / 29 点）。
+> **本文档引用了 `P0_questions` 的决策**：Q07（目录 `fsync`）、Q08（文件锁 advisory 语义）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -542,6 +543,9 @@ for (int i = 0; i < 10; ++i) {
 //    **未在真机验证**（§6.4 未核实项 3），失败必须降级为告警而不是崩溃。
 ```
 
+> **注（与 Q07 对齐）**：上面注释里的「失败降级为告警」已被 §5.1 的**已决策（Q07）**取代——
+> Windows 上 `SyncDirectory` 必须**显式返回 `ENOTSUP`**（不是告警）；代码块只保留「打开目录句柄」的写法参考。
+
 **不要**为了「模拟原子 rename」去用 `ReplaceFileW`：它要求目标存在、
 且会保留备份文件，语义与 `rename` 更远。
 
@@ -715,9 +719,10 @@ FlushOut() → fdatasync(fd) → close(fd) → rename(tmp, final)
 `.sst`/`.log` 扩展名（`kv.cpp:531-535`），**tmp 文件会被忽略并永久残留**。
 Windows 上还要额外保证 `rename` 前目标文件以 `FILE_SHARE_DELETE` 打开。
 
-**处置**：`SSTableBuilder::Finish` 末尾加 `os::SyncDir(parent)`；Windows 上
-`SyncDir` 用 `FILE_FLAG_BACKUP_SEMANTICS` 打开目录 + `FlushFileBuffers`，
-失败只告警（NTFS 上无契约，见 §6.4 未核实项 3）。
+**处置**：`SSTableBuilder::Finish` 末尾加 `os::SyncDir(parent)`。
+
+> **已决策（见 [`Q07`](../../platform_diff_P0_questions/Q07-dir-fsync.md)）**：目录 `fsync` 在 Windows **显式 `ENOTSUP`**（`SyncDirectory` 返回 `false` + `ENOTSUP`），并用 `MoveFileEx(..., MOVEFILE_WRITE_THROUGH)`（Win2000+，Win7 ✅）缩小「rename 已返回但目录项未落盘」的窗口——**只作补偿，不作保证**。
+> 代码落地要求：新增能力位 `supports_dir_fsync()==false`；`atomic_file.cpp` 的 `MoveFileEx` 加 `MOVEFILE_WRITE_THROUGH` 并做同卷校验；`coordinator_snapshot.cpp:204` 的 `#if !_WIN32` 改为**调用 `SyncDirectory` 并处理 `ENOTSUP`**（不再靠预处理器静默跳过）；**不允许静默降级**（SQLite `UNUSED_PARAMETER(syncDir)` 是反例）。
 
 ### 5.2 `pread` 的 Windows 等价（影响 seglog/sstable 两处）
 
@@ -739,6 +744,15 @@ Windows 对应是 `ReadFile(h, buf, n, &got, &overlapped)`，其中
 但 `WriteFile` 不会）。迁移时必须把 `errno` 判断整体换成
 `os::Error` 枚举（`kInterrupted`/`kNotFound`/`kNoSpace`），由
 `src/os/file.cpp` 统一 `GetLastError() → os::Error` 映射。
+
+### 5.4 文件锁：advisory 语义（跨模块决策）
+
+storage 自身**没有**跨进程文件锁调用点（§0 已实测：`kv/seglog/sstable/wal` 无 `flock`/`fcntl` 锁），
+但上层业务若用 `flock` 做互斥，Windows 上没有 advisory 语义可用（`LockFileEx` 是强制锁，
+被锁字节别人读直接 `ERROR_LOCK_VIOLATION`）。本条按 P0 问题的决策统一：
+
+> **已决策（见 [`Q08`](../../platform_diff_P0_questions/Q08-file-lock-advisory.md)）**：**两边都用强制锁**（Linux `fcntl(F_SETLK)` / Windows `LockFileEx`，锁同一段**独立 lock byte**（文件尾，不放数据）），并**文档写明「第三方工具读不到被锁区间」**。
+> 代码落地要求：封装 `FileLock`，能力位 `supports_advisory_lock()==false` 并在 API 文档警示；将来需要「第三方也能读」的互斥时**另开** `LeaseLock`（锁文件 + 原子 rename + TTL/pid 校验），不要混进 `FileLock`；**不允许静默降级**。
 
 ---
 

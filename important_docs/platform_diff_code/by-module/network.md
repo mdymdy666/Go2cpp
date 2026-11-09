@@ -9,6 +9,7 @@
 > **本项目真树**：`/UserData/CodexWorkSpace/Go2cpp`（Windows 侧 `\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）。
 > **计数依据**：`INVENTORY.md` §`src/network`（10 文件 / 199 点），逐文件对账见 §0.1。
+> **本文档引用了 `P0_questions` 的决策**：Q01（`LD_PRELOAD` 透明拦截）、Q06（`/proc/sys/*` 内核参数调优）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -179,6 +180,9 @@ void* symbol = ::dlsym(RTLD_NEXT, name);
 2. Windows 侧只保留 `hook_win32_stub.cpp` 的**空实现**（`enabled()` 恒 `false`），且必须**真的接进构建**（§1.10）；
 3. 业务改走显式 API：`go2cpp::network::Socket` 的 `wait_ready` + `IOManager`（Linux 侧 hook 做的
    「`EAGAIN` → 注册 epoll → park」在 Windows 由调用方显式发起，见 §1.10）。
+
+> **已决策（见 [`Q01`](../../platform_diff_P0_questions/Q01-ld-preload.md)）**：业务强制走显式 API（`go2cpp::network`），不做 IAT hook；`hook::enabled()` 保持 `false` 并作为**能力位**暴露，Windows 不提供 `LD_PRELOAD` 式透明拦截。
+> 代码落地要求：IAT hook 只作**默认关闭**的可选兼容层（`GO2CPP_WIN32_IAT_HOOK=1`，不承诺等价）；`hook_win32_stub.cpp` 的空实现必须真的接进构建；`tests-network.md` 的 78 点 SKIP 定为「已决策：显式 API」；**不允许静默降级**。
 
 ### 1.4 H3 时间族（1437, 1453, 1492, 2093, 2118, 2146, 2204, 2944, 2953, 2962：10 点）
 
@@ -587,6 +591,9 @@ const ssize_t sent = ::sendfile(ToNative(fd), ToNative(in_fd), offset, count);  
    若要补，必须按 **01 §6.3** 管理 `OVERLAPPED`（`TransmitFile` 是异步的，缓冲区要活到完成）；
 3. **未落地 1 处**：`:969` 的 `SYS_fcntl` 兜底在 Windows 无对应（不需要——没有 hook 递归问题），
    Windows 分支已用 `init_nonblock`（`socket.cpp:961-981`）的 `FIONBIO` 路径。
+
+> **已决策（见 [`Q06`](../../platform_diff_P0_questions/Q06-proc-sys.md)）**：不调内核参数（`/proc/sys/*` 在 Windows 无对应）；只允许 socket 级 `SO_RCVBUF`/`SO_SNDBUF` 作 **opt-in**（Vista+ 设置它会**关闭接收窗口自动调优**，API 文档必须注明），`listen()` 的 backlog 保持**参数透传**（不 clamp、不读系统值）。
+> 代码落地要求：新增能力位 `supports_kernel_tuning()==false`，上层 UI 不再承诺「可调 sysctl」；`:2108/:2115` 的 `setsockopt`/`getsockopt` 只放行白名单（`TCP_NODELAY`/`IPV6_V6ONLY`/`SO_RCVBUF`/`SO_SNDBUF`），其余返回 `WSAENOPROTOOPT`；**不允许静默降级**。
 
 ### 2.4 P4 errno 域与重试分支（9 点）
 

@@ -8,6 +8,7 @@
 > **本项目真树**：`/UserData/CodexWorkSpace/Go2cpp`（Windows 侧 `\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\`）。
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）。
 > **计数依据**：`INVENTORY.md` §`src/debug`（4 文件 / 50 点），逐文件对账见 §0.1。
+> **本文档引用了 `P0_questions` 的决策**：Q04（`/proc/<pid>/fd` 明细）、Q05（`/proc/self/maps` + build-id）——决策原文见 [`../../platform_diff_P0_questions/README.md`](../../platform_diff_P0_questions/README.md)。
 
 ---
 
@@ -284,6 +285,9 @@ Json ProcessStats() {
 > `fd_limit` 等，Windows 无等价枚举）；若只判**单字段**（句柄数），`GetProcessHandleCount` 可判**近似**
 > （`os.md` §1.7 即按单字段口径判近似）。两处口径不同，不矛盾。
 
+> **已决策（见 [`Q04`](../../platform_diff_P0_questions/Q04-proc-fd.md)）**：**自身**句柄明细用 `GetFinalPathNameByHandleW`（Vista+）+ 进程内注册表；**跨进程**枚举**声明不支持**（公开 API 确实没有）。
+> 代码落地要求：`fd_count` 改名为 `handle_count`（或标 `unavailable`）并写清「句柄 ≠ fd」；`opendir("/proc/self/fd")` 的失败路径**不得无条件写 0**（`:1473` 的假数据必须修）；`fd_limit` 标 `unavailable`；**不允许静默降级**。
+
 **这个代码点最严重的地方不是「读不到」，而是「读不到时输出 0」**：
 1. `std::ifstream status("/proc/self/status")` **没有检查 `is_open()`**——文件不存在时
    `getline` 循环**一次都不执行**，`out` 里没有 4 个字段（这部分符合注释「留空」）；
@@ -480,6 +484,9 @@ Json ProcessStats() {
    `build-id` 的读取（`/proc/self/exe` 的 ELF note）在 Windows 上要改读 **PE 的 `IMAGE_DIRECTORY_ENTRY_DEBUG`**
    （CodeView/PDB 的 GUID+Age 就是 build-id 的等价物）——**这是功能级改动**，不是 API 替换；
 2. 建链三件同 §1.3。
+
+> **已决策（见 [`Q05`](../../platform_diff_P0_questions/Q05-proc-maps.md)）**：build-id 用 **PE CodeView 的 PDB GUID+Age** 替代（`IMAGE_DIRECTORY_ENTRY_DEBUG` 的 `RSDS` 记录）；模块/文件映射用 `EnumProcessModulesEx`（Vista+）+ `GetMappedFileNameW`（XP+），**匿名区只标 `MEM_PRIVATE`**。
+> 代码落地要求：发布流程必须「随包带 PDB」；`build_id` 字段在 Windows 填 **GUID**（不是空串/0），没带 PDB 的发布形态返回 `nullopt` 并显式标注；**不允许静默降级**。
 
 ### 2.4 A3 轮询/接受/路径（787, 844, 941：3 点）
 
