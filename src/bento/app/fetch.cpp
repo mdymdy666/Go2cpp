@@ -34,6 +34,17 @@
 #include "go2cpp/tools/strings.hpp"
 
 #include "go2cpp/bento/net/platform_compat.hpp"
+#if defined(_WIN32)
+// windows.h 必须排在 winsock2.h（platform_compat.hpp -> net_types.hpp 已引入）
+// 之后，否则会拉入旧的 winsock.h 与 winsock2 冲突。MoveFileExW 需要它。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <fcntl.h>
 #if defined(__linux__)
 #include <linux/fs.h>  // RENAME_NOREPLACE：排他落盘标志
@@ -67,6 +78,33 @@ namespace go2cpp::bento::app {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+#if defined(_WIN32)
+/**
+ * @brief UTF-8 -> UTF-16（不含结尾 NUL）。
+ * @param text [in] UTF-8 字节串；借用。
+ * @return 成功返回宽串；空输入或非法 UTF-8 返回空串——调用方**必须**把空串
+ *         当作「路径不可转换」失败处理，不能拿空串去调用 Win32 API。
+ */
+std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int needed = ::MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+        nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                              static_cast<int>(text.size()), wide.data(), needed) !=
+        needed) {
+        return {};
+    }
+    return wide;
+}
+#endif
 
 /// 临时文件序号；只在同一进程内保证唯一。
 std::atomic<std::uint64_t> g_temp_seq{0};
@@ -1579,7 +1617,8 @@ FetchStatus PerformHttpsAttempt(const UrlParts& url, const FetchOptions& options
  */
 bool CommitNoReplace(const std::string& temp_path, const std::string& target,
                      FetchResult* result) {
-#if defined(__linux__) && defined(RENAME_NOREPLACE)
+#if defined(__linux__)
+#if defined(RENAME_NOREPLACE)
     if (::renameat2(AT_FDCWD, temp_path.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) ==
         0) {
         return true;
@@ -1595,12 +1634,43 @@ bool CommitNoReplace(const std::string& temp_path, const std::string& target,
         result->message = std::string("落盘 rename 失败: ") + std::strerror(rename_errno);
         return false;
     }
+#endif  // defined(RENAME_NOREPLACE)
+    // 没有 RENAME_NOREPLACE（内核头过旧），或内核/文件系统不支持该标志：
+    // 返回 false 且不设 status，调用方回退到普通 rename。
+    return false;
+#elif defined(_WIN32)
+    // MoveFileExW 不带 MOVEFILE_REPLACE_EXISTING：目标已存在时失败
+    // （ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS），与 renameat2(RENAME_NOREPLACE)
+    // 的排他语义一致，且绝不会覆盖已有文件。
+    const std::wstring temp_wide = Utf8ToWide(temp_path);
+    const std::wstring target_wide = Utf8ToWide(target);
+    if (temp_wide.empty() || target_wide.empty()) {
+        result->status = FetchStatus::kIoError;
+        result->message = "落盘路径不是合法 UTF-8（无法转换为 UTF-16）";
+        return false;
+    }
+    if (::MoveFileExW(temp_wide.c_str(), target_wide.c_str(), 0) != 0) {
+        return true;
+    }
+    const DWORD win_error = ::GetLastError();
+    if (win_error == ERROR_ALREADY_EXISTS || win_error == ERROR_FILE_EXISTS) {
+        result->status = FetchStatus::kTargetExists;
+        result->message = "目标已存在且未允许覆盖（并发落盘时后到者被拒绝）";
+        return false;
+    }
+    result->status = FetchStatus::kIoError;
+    result->message =
+        "落盘 MoveFileExW 失败: Win32 错误 " + std::to_string(win_error);
+    return false;
 #else
+    // 其它平台（macOS/BSD 等）没有可用的排他 rename：显式报告而不是
+    // 返回 false 却把 status 留空，让调用方误以为「可以回退到普通 rename」。
     (void)temp_path;
     (void)target;
-    (void)result;
-#endif
+    result->status = FetchStatus::kIoError;
+    result->message = "该平台没有排他 rename 实现（无 renameat2/MoveFileExW）";
     return false;
+#endif
 }
 
 // ---------------------------------------------------------------------------

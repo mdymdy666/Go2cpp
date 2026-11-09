@@ -87,6 +87,47 @@ void WriteFile(const std::string& path, const std::string& content) {
     Check(out.good(), ("写文件失败: " + path).c_str());
 }
 
+/// 简易 UTF-8 合法性检查：只用于断言 Abs 的输出是合法 UTF-8（ANSI 乱码会失败）。
+bool IsValidUtf8(const std::string& text) {
+    std::size_t index = 0;
+    while (index < text.size()) {
+        const unsigned char lead = static_cast<unsigned char>(text[index]);
+        std::size_t extra = 0;
+        if (lead < 0x80) {
+            ++index;
+            continue;
+        }
+        if ((lead & 0xE0) == 0xC0) {
+            extra = 1;
+        } else if ((lead & 0xF0) == 0xE0) {
+            extra = 2;
+        } else if ((lead & 0xF8) == 0xF0) {
+            extra = 3;
+        } else {
+            return false;
+        }
+        if (index + extra >= text.size()) {
+            return false;
+        }
+        for (std::size_t offset = 1; offset <= extra; ++offset) {
+            if ((static_cast<unsigned char>(text[index + offset]) & 0xC0) != 0x80) {
+                return false;
+            }
+        }
+        index += extra + 1;
+    }
+    return true;
+}
+
+/// 按 UTF-8 路径写文件：Windows 上 u8path 会转成 UTF-16 再开文件。
+void WriteFileUtf8(const std::string& utf8_path, const std::string& content) {
+    std::ofstream out(std::filesystem::u8path(utf8_path),
+                      std::ios::binary | std::ios::trunc);
+    out << content;
+    out.close();
+    Check(out.good(), ("写文件失败（UTF-8 路径）: " + utf8_path).c_str());
+}
+
 void MakeSymlink(const std::string& target, const std::string& link) {
     ::unlink(link.c_str());
 #if defined(_WIN32)
@@ -272,6 +313,59 @@ void ScenarioAbs() {
     CheckEq(out, fp::Join(cwd, "../a"), "场景2 Abs .. 前缀拼接");
     Check(out.find("/../") == std::string::npos,
           "场景2 Abs 结果必须是规范化的");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 2b：中文工作目录（Windows 形如 C:\用户\测试，Linux 形如 /home/用户/测试）
+// ---------------------------------------------------------------------------
+//
+// 验收点：Abs 必须用 UTF-16 取 cwd 再转 UTF-8，不能走 ANSI 代码页。否则中文
+// 目录名会变成乱码，把这个字符串再交给文件系统就打不开同一个文件。
+void ScenarioAbsNonAsciiCwd() {
+    namespace fp = go2cpp::path::Filepath;
+
+    const std::string chinese_dir = Root() + "/用户/测试";
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(chinese_dir), ec);
+    Check(!ec, "场景2b 创建中文目录");
+    WriteFileUtf8(chinese_dir + "/文件.txt", "utf8-path");
+
+    // 保存并切换到中文目录；结束时无条件恢复，避免影响后续场景。
+    const std::filesystem::path previous = std::filesystem::current_path(ec);
+    Check(!ec, "场景2b 保存当前目录");
+    std::filesystem::current_path(std::filesystem::u8path(chinese_dir), ec);
+    Check(!ec, "场景2b 切换到中文目录");
+
+    std::string out;
+    std::string error;
+    Check(fp::Abs("文件.txt", &out, &error), "场景2b 中文 cwd 下 Abs 应成功");
+    Check(IsValidUtf8(out), "场景2b Abs 输出必须是合法 UTF-8");
+    Check(out.find("用户") != std::string::npos,
+          "场景2b Abs 输出必须保留中文目录名「用户」");
+    Check(out.find("测试") != std::string::npos,
+          "场景2b Abs 输出必须保留中文目录名「测试」");
+    Check(out.find("文件.txt") != std::string::npos,
+          "场景2b Abs 输出必须保留中文文件名");
+
+    // 往返 1：把 Abs 返回的 UTF-8 字节直接交给文件系统，必须能找到刚写的文件。
+    std::error_code exists_ec;
+    Check(std::filesystem::exists(std::filesystem::u8path(out), exists_ec) &&
+              !exists_ec,
+          "场景2b Abs 结果必须能按 UTF-8 往返访问");
+
+    // 往返 2：绝对路径再 Abs 一次必须幂等（Clean 后不变）。
+    std::string again;
+    Check(fp::Abs(out, &again, &error), "场景2b 绝对路径再 Abs 应成功");
+    CheckEq(again, out, "场景2b Abs 必须幂等");
+
+    // 往返 3：cwd 本身 + Join 还原同一条路径。
+    std::string cwd_abs;
+    Check(fp::Abs("", &cwd_abs, &error), "场景2b Abs 空串取中文 cwd");
+    CheckEq(fp::Join(cwd_abs, "文件.txt"), out, "场景2b Abs = Join(cwd, name)");
+    Check(cwd_abs.find("用户") != std::string::npos, "场景2b cwd 含中文目录名");
+
+    std::filesystem::current_path(previous, ec);
+    Check(!ec, "场景2b 恢复原当前目录");
 }
 
 // ---------------------------------------------------------------------------
@@ -603,6 +697,7 @@ int main() {
     TestSplitListVolumeSlashLocalize();
     ScenarioConfigPath();
     ScenarioAbs();
+    ScenarioAbsNonAsciiCwd();
     ScenarioRel();
     ScenarioWalk();
     ScenarioGlob();

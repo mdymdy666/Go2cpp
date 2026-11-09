@@ -6,18 +6,69 @@
 // （cmake/Go2CppModules.cmake 的 `if (NOT WIN32)`），这里补编译期空实现只是
 // 为了让逐文件语法扫描不再报 fatal error。
 //
-// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
-// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
-// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
-// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
-// 这里拿一个「看起来能用」的半成品。
+// 依据：CMake 已在 Windows 上排除本文件；保留平台分支只是让逐文件
+// `-fsyntax-only` 扫描能过。Windows 分支仅提供 `ProcessStats` 的 Win32 采集
+// （GetProcessMemoryInfo / GetProcessHandleCount，见下方），DebugServer 本体
+// （Unix domain socket + /proc）**不提供**实现；需要该能力的 Windows 代码
+// 必须显式判断平台并自带实现，而不是链接到这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
+
+#include "go2cpp/json.hpp"
+
+#include <cstdint>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
 
 namespace go2cpp::debug::detail {
 // 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
 // C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
 inline constexpr bool kWin32Unsupported = true;
 }  // namespace go2cpp::debug::detail
+
+namespace go2cpp::debug {
+namespace {
+
+/**
+ * @brief 进程内省（Windows）：没有 /proc，改用 Win32 计数器。
+ *
+ * @details 每一项独立探测，**取不到就不写该字段**——不把「拿不到」伪装成 0。
+ *          与 Linux 分支的 fd_count 语义一致（libuv 的 uv_resident_set_memory /
+ *          uv_get_handle_count 也是「失败不填值」）。
+ *          需要链接 psapi（-lpsapi）；本 TU 在 Windows 构建中被 CMake 排除，
+ *          因此这里只保证语法与语义正确，接入 Windows 构建时补链接项。
+ *
+ * @return 仅含真实采集到的字段的 JSON 对象；全部失败时返回空对象。
+ */
+[[maybe_unused]] Json ProcessStats() {
+    Json out = Json::object();
+    // step1: 工作集 / 提交大小 / 峰值工作集（GetProcessMemoryInfo）。
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = static_cast<DWORD>(sizeof(counters));
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(),
+                               reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                               static_cast<DWORD>(sizeof(counters))) != 0) {
+        out["vm_rss_kb"] = static_cast<std::uint64_t>(counters.WorkingSetSize) / 1024U;
+        out["vm_size_kb"] = static_cast<std::uint64_t>(counters.PagefileUsage) / 1024U;
+        out["vm_hwm_kb"] =
+            static_cast<std::uint64_t>(counters.PeakWorkingSetSize) / 1024U;
+    }
+    // step2: 句柄数（等价于 Linux 的 fd_count）；失败则保持字段缺失。
+    DWORD handles = 0;
+    if (::GetProcessHandleCount(::GetCurrentProcess(), &handles) != 0) {
+        out["fd_count"] = static_cast<std::uint64_t>(handles);
+    }
+    return out;
+}
+
+}  // namespace
+}  // namespace go2cpp::debug
 
 #else
 
@@ -1461,16 +1512,17 @@ Json ProcessStats() {
         take_kb(line, "VmHWM:", "vm_hwm_kb");
         take_kb(line, "Threads:", "threads");
     }
-    std::size_t fd_count = 0;
+    // fd_count 只在 /proc/self/fd 真的可读时写入；打不开就**不写这个字段**，
+    // 不把「拿不到」伪装成 0（与上方 RSS/线程数同样的「不编造」契约）。
     if (DIR* dir = ::opendir("/proc/self/fd")) {
+        std::size_t fd_count = 0;
         while (::readdir(dir) != nullptr) {
             ++fd_count;
         }
         ::closedir(dir);
         // 去掉 "." 与 ".." 两个目录项。
-        fd_count = fd_count >= 2 ? fd_count - 2 : 0;
+        out["fd_count"] = fd_count >= 2 ? fd_count - 2 : 0;
     }
-    out["fd_count"] = fd_count;
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) == 0) {
         out["fd_limit"] = static_cast<std::uint64_t>(limit.rlim_cur);

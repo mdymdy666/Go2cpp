@@ -64,11 +64,12 @@ public:
      */
     bool supports_zero_interest() const noexcept override { return true; }
     /**
-     * @brief 返回 epoll 后端支持 EPOLLONESHOT。
-     * @details IOManager 事件消费后显式重新 arm，减少重复就绪通知。
+     * @brief 返回 epoll 后端是否支持一次性布防（ONESHOT 语义）。
+     * @details 本后端实际注册的是边缘触发（`EPOLLET`），不是一次性布防：
+     *          FD 在事件消费后仍保持注册，下一次等待按需 `EPOLL_CTL_MOD`
+     *          更新兴趣位。因此返回 false，IOManager 走「消费后不自动 disarm」
+     *          的路径；边沿不丢由「单等待者 + 读到 EAGAIN」保证。
      */
-    // Linux epoll 使用 ONESHOT，IOManager 在每次消费后显式重新布防。
-    // 这样无等待者时不会反复收到同一就绪边沿，下一次等待只需一次 MOD。
     bool supports_one_shot() const noexcept override { return false; }
 
     /// 将统一读写兴趣转换为 epoll 事件并注册代际 token。
@@ -76,7 +77,8 @@ public:
                       std::uint64_t token, bool modify) noexcept override {
         if (m_epoll_fd < 0 || fd < 0 || token == kWakeToken) return EINVAL;
         // IOManager 每次只唤醒一个等待者，剩余等待者仍需要收到下一次就绪通知。
-        // 水平触发可保证可读/可写状态仍然存在时重复发送事件。
+        // 边缘触发下不能依赖「状态仍在」重复上报：消费事件的一方必须读到
+        // EAGAIN，再由 IOManager 用 EPOLL_CTL_MOD 重新 arm 下一个等待者。
         epoll_event event{};
         // interest==0 是一个有意的“停用注册”：保留 fd 在 epoll 实例中，
         // 但暂时不监听任何普通就绪事件。这样同一个 fd 的等待者频繁

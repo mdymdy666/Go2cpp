@@ -343,7 +343,7 @@ thread_local bool t_inside_poll = false;
  * | `m_stripes`（64 条带） | fd → `FdSlot`（等待队列 + 内核注册状态） |
  * | `m_deadline`（multimap） | 到期时间 → `TimerRecord`（IO 等待超时） |
  * | `m_registrations` | 注册令牌表（fd + 序号），用于忽略内核队列里的迟到事件 |
- * | `m_backend` | epoll 实例（`EPOLLONESHOT`） |
+ * | `m_backend` | epoll 实例（`EPOLLET` 边缘触发） |
  * | `m_eventfd` | `tickle()` 唤醒 `epoll_wait` 的管道 |
  *
  * ## 与 Scheduler 的关系（没有独立 poller 线程）
@@ -360,7 +360,7 @@ thread_local bool t_inside_poll = false;
  * ## 关键不变式
  *
  * - 一个 fd 的 slot 存在时，其 `generation` 必须与该 fd 的 `DescriptorToken` 一致；
- * - `interest == 0 && registered == true` 是**合法状态**（ONESHOT 后停用但保留注册）；
+ * - `interest == 0 && registered == true` 是**合法状态**（停用后保留注册）；
  * - `armed` 只在「内核仍在监听」时为真（一次性后端事件返回后会自动 disarm）。
  */
 struct IOManager::State : public std::enable_shared_from_this<State> {
@@ -2118,7 +2118,7 @@ private:
      * worker 无 G 可跑时直接调用本函数：epoll_wait、就绪事件处理、G 入队
      * 全部发生在同一个 M 上，因此不再需要「poller 线程 -> 条件变量 ->
      * worker」的跨线程唤醒。poller 线程仍在运行，两者共用同一个后端；内核
-     * 的 EPOLLONESHOT 保证一个就绪事件只会交给其中一个等待者。
+     * 的条带锁 + 单事件队列保证一个就绪事件只会交给其中一个等待者。
      *
      * @param timeout_ms 最长等待毫秒数（>=0）。调用方传入调度器的 idle_wait；
      *                   这里再与最近的定时器截止时间取较小值，保证 sleep/

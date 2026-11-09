@@ -12,7 +12,6 @@
 #include "go2cpp/tools/strconv_core.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -26,6 +25,9 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include "go2cpp/platform/net_types.hpp"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -38,9 +40,16 @@
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#else
+// Windows 分支只需要错误类型：把平台能力缺失写成 PlatformAbilityError
+// （kPlatformUnsupported），而不是伪造一套「可用/不可用」。
+#include "go2cpp/error/error.hpp"
+#endif
 
 namespace go2cpp::bento::app {
 namespace {
+
+#if !defined(_WIN32)
 
 /// tmpfs 的 `statfs.f_type`（Linux 上稳定；不 include <linux/magic.h>，
 /// 避免把内核私有头带进公共构建）。
@@ -637,6 +646,7 @@ void ProbeKernel(CapabilityItem* item) {
     SetAvailable(item, std::string(info.sysname) + " " + info.release + " " + info.machine);
 }
 
+#endif  // !defined(_WIN32)
 }  // namespace
 
 const char* CapabilityStatusName(CapabilityStatus status) noexcept {
@@ -705,6 +715,35 @@ std::string CapabilityMatrix::Summary() const {
     return summary;
 }
 
+#if defined(_WIN32)
+CapabilityMatrix Probe(const ProbeOptions& /*options*/) {
+    // 本文件的探测实现全部依赖 Linux 接口（/proc、epoll_create1、getifaddrs、
+    // statfs/statvfs、getrlimit）。Windows 上不伪造「可用」，也不做半套探测：
+    // 每一项都按平台能力缺失上报（PlatformAbilityError / kPlatformUnsupported），
+    // 真实探测待后续下沉 `platform/` 时补。
+    static constexpr const char* kNames[] = {
+        "proc.meminfo",   "proc.cpuinfo",    "proc.self.status", "proc.self.fd",
+        "unix.privilege", "ipc.epoll",       "cgroup.version",   "cgroup.memory",
+        "cgroup.cpu",     "net.interfaces",  "fs.tmpfs",         "fs.root_readonly",
+        "rlimit.nofile",  "rlimit.nproc",    "kernel.info",
+    };
+    const error::ErrorPtr unsupported = error::PlatformAbilityError(
+        "capability_probe",
+        "需要 Linux /proc、epoll、getifaddrs、statfs 与 rlimit；Windows 分支尚未实现");
+    const std::string reason = unsupported->Message();
+
+    CapabilityMatrix matrix;
+    matrix.items.reserve(sizeof(kNames) / sizeof(kNames[0]));
+    for (const char* name : kNames) {
+        CapabilityItem item;
+        item.name = name;
+        item.status = CapabilityStatus::kUnavailable;
+        item.reason = reason;
+        matrix.items.push_back(std::move(item));
+    }
+    return matrix;
+}
+#else
 CapabilityMatrix Probe(const ProbeOptions& options) {
     CapabilityMatrix matrix;
     matrix.items.reserve(15);
@@ -782,5 +821,6 @@ CapabilityMatrix Probe(const ProbeOptions& options) {
 
     return matrix;
 }
+#endif  // defined(_WIN32)
 
 }  // namespace go2cpp::bento::app

@@ -15,6 +15,8 @@
 
 #if defined(__linux__)
 #include <unistd.h>
+#else
+#include "go2cpp/error/error.hpp"
 #endif
 
 namespace go2cpp::bento::net {
@@ -41,6 +43,22 @@ std::uint16_t GetPort(const sockaddr_storage& addr) noexcept {
     }
     return 0;
 }
+
+#if !defined(__linux__)
+/// @brief 非 Linux 的批量 UDP：显式报「平台没有这个机制」。
+/// @details 与「运行时打开/收发失败」区分开：文本以 `ENOTSUP` 开头，并附带
+///          `go2cpp.PlatformAbilityError` 的完整消息（`kPlatformUnsupported`）。
+///          调用方据此决定换 UdpTransport 还是直接降级，而不是盲目重试。
+void SetPlatformUnsupported(std::string* error, const char* operation) {
+    const go2cpp::error::ErrorPtr unsupported = go2cpp::error::PlatformAbilityError(
+        "udp_batch",
+        std::string(operation) + " 需要 Linux recvmmsg/sendmmsg 与 SO_REUSEPORT");
+    if (error != nullptr) {
+        *error = "ENOTSUP: " + unsupported->Message();
+    }
+    errno = ENOTSUP;
+}
+#endif
 
 }  // namespace
 
@@ -162,9 +180,13 @@ bool UdpBatchSocket::Open(const Endpoint& bind, Config config, std::string* erro
     m_config = config;
 
 #if !defined(__linux__)
-    if (error != nullptr) {
-        *error = "UdpBatchSocket is only implemented on Linux";
-    }
+    // 非 Linux 没有 recvmmsg/sendmmsg，也没有 SO_REUSEPORT：先把配置纠正成
+    // 真实能力（reuse_port 强制 false、单队列），再以 ENOTSUP 显式拒绝，
+    // 而不是返回一个没有原因的 false 让调用方误判为可重试的运行时错误。
+    config.reuse_port = false;
+    config.queues = 1;
+    m_config = config;
+    SetPlatformUnsupported(error, "UdpBatchSocket::Open");
     return false;
 #else
     sockaddr_storage addr{};
@@ -255,9 +277,7 @@ bool UdpBatchSocket::SendBatch(const Endpoint& peer,
 #if !defined(__linux__)
     (void)peer;
     (void)payloads;
-    if (error != nullptr) {
-        *error = "UdpBatchSocket is only implemented on Linux";
-    }
+    SetPlatformUnsupported(error, "UdpBatchSocket::SendBatch");
     return false;
 #else
     if (m_fds.empty()) {
@@ -341,9 +361,7 @@ std::size_t UdpBatchSocket::RecvBatch(std::vector<Datagram>* out, int timeout_ms
         return 0;
     }
 #if !defined(__linux__)
-    if (error != nullptr) {
-        *error = "UdpBatchSocket is only implemented on Linux";
-    }
+    SetPlatformUnsupported(error, "UdpBatchSocket::RecvBatch");
     return 0;
 #else
     if (m_fds.empty()) {

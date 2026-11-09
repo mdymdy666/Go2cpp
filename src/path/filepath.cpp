@@ -55,6 +55,17 @@
 #include <vector>
 
 #ifdef _WIN32
+// GetCurrentDirectoryW / WideCharToMultiByte：Abs 用 UTF-16 取当前目录再转
+// UTF-8。先压掉 windows.h 的 min/max 宏与不必要子头，避免污染本 TU 的
+// std::min/std::max 调用。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <direct.h>
 #include <filesystem>
 
@@ -953,14 +964,52 @@ bool Abs(std::string_view path, std::string* out, std::string* error) {
         return true;
     }
 #ifdef _WIN32
-    std::vector<char> buffer(4096);
-    if (::_getcwd(buffer.data(), static_cast<int>(buffer.size())) == nullptr) {
+    // step1: 两阶段取当前目录。先问所需 UTF-16 长度（含结尾 NUL），再按长度
+    //        分配并取内容；固定 4096 缓冲会截断长路径。ANSI 版 _getcwd 会做
+    //        ANSI 代码页转换，中文/非系统代码页目录名在这里变成乱码——与
+    //        CPython posixmodule.c 的 GetCurrentDirectoryW 两阶段做法一致。
+    const DWORD needed = ::GetCurrentDirectoryW(0, nullptr);
+    if (needed == 0) {
         if (error != nullptr) {
-            *error = "Abs 失败: _getcwd 调用失败";
+            *error = "Abs 失败: GetCurrentDirectoryW 查询长度失败（Win32 错误 " +
+                     std::to_string(::GetLastError()) + "）";
         }
         return false;
     }
-    *out = Join(std::string_view(buffer.data()), path);
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    const DWORD written = ::GetCurrentDirectoryW(needed, wide.data());
+    // 取到的长度 >= 缓冲区说明期间目录变长（极罕见）：按失败处理，不返回截断串。
+    if (written == 0 || written >= needed) {
+        if (error != nullptr) {
+            *error = "Abs 失败: GetCurrentDirectoryW 读取失败（Win32 错误 " +
+                     std::to_string(::GetLastError()) + "）";
+        }
+        return false;
+    }
+    wide.resize(static_cast<std::size_t>(written));
+    // step2: UTF-16 -> UTF-8。WC_ERR_INVALID_CHARS 让非法代理对显式失败，
+    //        而不是用 U+FFFD 替换后返回一个「看起来正常」的错误路径。
+    const int required = ::WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), static_cast<int>(wide.size()),
+        nullptr, 0, nullptr, nullptr);
+    if (required <= 0) {
+        if (error != nullptr) {
+            *error = "Abs 失败: 当前目录不是合法 UTF-16（Win32 错误 " +
+                     std::to_string(::GetLastError()) + "）";
+        }
+        return false;
+    }
+    std::string cwd(static_cast<std::size_t>(required), '\0');
+    if (::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(),
+                              static_cast<int>(wide.size()), cwd.data(), required,
+                              nullptr, nullptr) != required) {
+        if (error != nullptr) {
+            *error = "Abs 失败: UTF-16 -> UTF-8 转换失败（Win32 错误 " +
+                     std::to_string(::GetLastError()) + "）";
+        }
+        return false;
+    }
+    *out = Join(std::string_view(cwd), path);
     return true;
 #else
     std::string cwd;

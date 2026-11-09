@@ -1475,7 +1475,7 @@ DatagramSocket& DatagramSocket::operator=(DatagramSocket&& other) noexcept {
  * ## 步骤
  * step1. 确保 Winsock 已初始化（进程级一次）；
  * step2. 解析 Endpoint 并按地址族建 UDP socket；
- * step3. 依序应用 REUSEADDR/BROADCAST/收发缓冲（任一失败即整体失败）；
+ * step3. 应用独占地址（EXCLUSIVEADDRUSE）/BROADCAST/收发缓冲（任一失败即整体失败）；
  * step4. bind，然后 ioctlsocket(FIONBIO) 置非阻塞；
  * step5. 组装对象：句柄移交，getsockname 回填 local_。
  *
@@ -1503,8 +1503,11 @@ Result<DatagramSocket> DatagramSocket::Open(const Endpoint& local,
         return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
     }
     // step3: 依序应用选项；任一失败立即返回，SocketGuard 负责关闭。
-    if (options.reuse_address &&
-        !SetIntOption(guard.get(), SOL_SOCKET, SO_REUSEADDR, 1)) {
+    // Windows 的复用地址选项允许别的进程抢绑同一端口（端口劫持），libuv 在
+    // Windows 上因此明确不设它。这里改设独占绑定（必须在 bind 之前）：
+    // `reuse_address` 在 Windows 上没有安全等价物，宁可让 bind 冲突显式失败，
+    // 也不静默打开劫持面。
+    if (!SetIntOption(guard.get(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1)) {
         return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
     }
     if (options.broadcast && !SetIntOption(guard.get(), SOL_SOCKET, SO_BROADCAST, 1)) {

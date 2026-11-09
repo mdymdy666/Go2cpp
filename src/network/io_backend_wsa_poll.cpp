@@ -13,7 +13,7 @@
  * |---|---|---|
  * | 唤醒 poller | `eventfd` 可被 `epoll_wait` 监听 | **`WSAPoll` 无法监听 `HANDLE`** → 用 **10ms 短超时轮询**（最大唤醒延迟 10ms） |
  * | 边缘触发 | 支持 | **不支持**（`WSAPoll` 只有水平触发） |
- * | 一次性 | 支持 `EPOLLONESHOT` | 不支持 |
+ * | 一次性布防 | 支持 | 不支持 |
  * | 最大 fd 数 | 大 | `WSAPoll` 单次上限受 `FD_SETSIZE` 影响（本实现分批） |
  *
  * ## 边界与陷阱
