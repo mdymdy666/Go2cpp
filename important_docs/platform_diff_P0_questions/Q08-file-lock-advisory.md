@@ -60,3 +60,5 @@
 1. 封装 `FileLock`：Linux 用 `fcntl(F_SETLK)`，Windows 用 `LockFileEx`，两边锁同一段**独立 lock byte**（文件尾，不放数据，避免 mandatory 把数据字节锁死）；
 2. API 文档 + `supports_advisory_lock()` 明确说明「Windows 上第三方工具读被锁区间会失败」；
 3. 若未来需要「第三方也能读」的互斥，用 ② 作为**独立 API**（`LeaseLock`），不要混进 `FileLock` —— 一条 API 不能同时承诺两种语义。
+
+**用户最终决策（2026-11-10）**：**上层 File 模块 errorcode `FileLocked`**——冲突时上层统一判 error，开发者按平台知道自己面对advisory（Linux）还是 mandatory（Windows）；不返回 `kPlatformUnsupported`（文件锁能力本身存在）。详见 [`WindowsCantDo/05-file-lock-advisory.md`](../platform_diff/WindowsCantDo/05-file-lock-advisory.md)。

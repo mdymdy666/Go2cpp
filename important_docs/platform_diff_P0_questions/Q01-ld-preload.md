@@ -65,3 +65,5 @@
 理由：① 9 个工业实现无一尝试透明拦截（§3），说明这不是本项目工程量问题，而是平台没有这层机制；② 即使做也**不等价**（`GetProcAddress` 漏、静态/动态链接行为不同），却要把「杀软兼容 + 注入稳定性」变成长期负担；③ ① 的前提已具备——`include/go2cpp/network/hook.hpp:344` 已记录「绕过 hook 直调原函数」的路径，`scheduler.hpp:276-278` 已有 `BlockingRegion` 声明机制，业务改造成本可控。
 
 **落地要求**：`hook::enabled()` 保持 `false` 并作为**能力位**暴露（README §3 第 2 条，禁止静默降级）；`tests-network.md` 的 78 点 SKIP 改判为「已决策：显式 API」，而不是「等待迁移」。
+
+**用户最终决策（2026-11-10）**：**能力可达、方式不同**——异步服务用 IOCP（`go2cpp::network` 显式 API）、socket 属性用 `setsockopt`，**只是不透明**；业务须走 `go2cpp::network` 显式 API，不接受 IAT hook（默认关、不承诺）。详见 [`WindowsCantDo/07-ld-preload.md`](../platform_diff/WindowsCantDo/07-ld-preload.md)。

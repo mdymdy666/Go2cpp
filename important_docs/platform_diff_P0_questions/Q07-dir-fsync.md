@@ -64,3 +64,5 @@ fsync(dirfd); close(dirfd);                      // ② 目录项落盘
 **①。** 理由：(a) `03-file-system.md:203` 已定「显式拒绝 + 文档化」，本条只是补齐决策依据；(b) SQLite 的 `UNUSED_PARAMETER(syncDir)` 正是反例 —— 它的用户永远不知道 Windows 上少了一次 fsync；(c) `MOVEFILE_WRITE_THROUGH`（Win2000+，Win7 ✅）能在**不撒谎**的前提下缩小窗口。
 
 落地：`bool SyncDirectory(path, Error*)` 在 Windows 返回 `false` + `ENOTSUP`；`atomic_file.cpp` 的 `MoveFileEx` 加 `MOVEFILE_WRITE_THROUGH`；新增能力位 `supports_dir_fsync() == false`；把 `coordinator_snapshot.cpp:204` 的 `#if !_WIN32` 改成**调用 `SyncDirectory` 并处理 `ENOTSUP`**，不再靠预处理器静默跳过。
+
+**用户最终决策（2026-11-10）**：**放弃**——Windows 侧目录 `fsync` 整个废弃（参考 SQLite 的「直接放弃」），但必须返回 `kPlatformUnsupported` + log error，**绝不静默**（不学 SQLite 的 `UNUSED_PARAMETER`）。详见 [`WindowsCantDo/01-dir-fsync.md`](../platform_diff/WindowsCantDo/01-dir-fsync.md)。（上文的 `ENOTSUP` 是决策前的候选形态，以本行的 `kPlatformUnsupported` 为准）

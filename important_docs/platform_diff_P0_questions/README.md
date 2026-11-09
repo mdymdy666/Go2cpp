@@ -57,15 +57,15 @@
 
 | # | 能力 | Linux 用处 | 为什么无解（一句话） | 状态 |
 |---|---|---|---|---|
-| [Q01](Q01-ld-preload.md) | `LD_PRELOAD` 透明 IO 拦截 | 把阻塞调用变 fiber park，业务零改动 | Windows 无进程级符号拦截；IAT/inline hook 覆盖不了 `GetProcAddress` 动态解析 | 待决策 |
-| [Q02](Q02-sigaltstack.md) | `sigaltstack` + `SA_ONSTACK` | 栈溢出时在备用栈上处理 `SIGSEGV`，实现 growable stack | Windows 的 VEH 在**已耗尽的原栈**上运行，无备用栈机制 | 待决策 |
-| [Q03](Q03-loadavg.md) | `getloadavg` | 负载均衡、自适应参数 | Windows 无 load average 概念（无「可运行队列长度」的公开指标） | 待决策 |
-| [Q04](Q04-proc-fd.md) | `/proc/<pid>/fd` 明细 | 句柄审计、泄漏排查 | **自身**可解（`GetFinalPathNameByHandleW`+进程内注册表）；**跨进程**确无公开 API（`NtQuerySystemInformation` 未文档化） | 待决策（**部分可解**） |
-| [Q05](Q05-proc-maps.md) | `/proc/self/maps` 匿名映射用途 + build-id | 内存审计、符号化崩溃栈 | **模块与文件映射可解**（`EnumProcessModulesEx` Vista+ / `GetMappedFileNameW` XP+）；真正无解仅 **`MEM_PRIVATE` 的用途** + **PE 无 build-id**（改用 PDB GUID+Age） | 待决策（**部分可解**） |
-| [Q06](Q06-proc-sys.md) | `/proc/sys/*` | 内核参数调优（somaxconn、rmem 等） | Windows 无对应文件系统；注册表只有部分、且不可移植 | 待决策 |
-| [Q07](Q07-dir-fsync.md) | 目录 `fsync` | 保证 `rename` 的目录项落盘（崩溃后不丢名字） | `FlushFileBuffers` 对目录句柄失败；**无任何 API** 能刷目录项 | 待决策 |
-| [Q08](Q08-file-lock-advisory.md) | 文件锁 **advisory** 语义 | 跨进程协作锁（不加锁的进程仍可读写） | `LockFileEx` 是 **mandatory**（锁住的字节别人读写直接失败） | 待决策 |
-| [Q09](Q09-ebpf.md) | eBPF / kprobe | 内核态观测 syscall/sched/net/futex 延迟 | Windows 无「加载内核探针程序」能力；ETW 是事件日志，不能挂 eBPF 程序。**项目侧新事实**：`bpf/` 已有 **7 个探针 / 49 处 `SEC()`**，Windows 侧**两种降级混用**（`tcp_monitor.cpp:17` 空 TU + `net_ebpf_monitor.cpp:440` 错误串） | 待决策 |
+| [Q01](Q01-ld-preload.md) | `LD_PRELOAD` 透明 IO 拦截 | 把阻塞调用变 fiber park，业务零改动 | Windows 无进程级符号拦截；IAT/inline hook 覆盖不了 `GetProcAddress` 动态解析 | 已决策（见 `WindowsCantDo/`） |
+| [Q02](Q02-sigaltstack.md) | `sigaltstack` + `SA_ONSTACK` | 栈溢出时在备用栈上处理 `SIGSEGV`，实现 growable stack | Windows 的 VEH 在**已耗尽的原栈**上运行，无备用栈机制 | 已决策（见 `WindowsCantDo/`） |
+| [Q03](Q03-loadavg.md) | `getloadavg` | 负载均衡、自适应参数 | Windows 无 load average 概念（无「可运行队列长度」的公开指标） | 已决策（见 `WindowsCantDo/`） |
+| [Q04](Q04-proc-fd.md) | `/proc/<pid>/fd` 明细 | 句柄审计、泄漏排查 | **自身**可解（`GetFinalPathNameByHandleW`+进程内注册表）；**跨进程**确无公开 API（`NtQuerySystemInformation` 未文档化） | 已决策（见 `WindowsCantDo/`） |
+| [Q05](Q05-proc-maps.md) | `/proc/self/maps` 匿名映射用途 + build-id | 内存审计、符号化崩溃栈 | **模块与文件映射可解**（`EnumProcessModulesEx` Vista+ / `GetMappedFileNameW` XP+）；真正无解仅 **`MEM_PRIVATE` 的用途** + **PE 无 build-id**（改用 PDB GUID+Age） | 已决策（见 `WindowsCantDo/`） |
+| [Q06](Q06-proc-sys.md) | `/proc/sys/*` | 内核参数调优（somaxconn、rmem 等） | Windows 无对应文件系统；注册表只有部分、且不可移植 | 已决策（见 `WindowsCantDo/`） |
+| [Q07](Q07-dir-fsync.md) | 目录 `fsync` | 保证 `rename` 的目录项落盘（崩溃后不丢名字） | `FlushFileBuffers` 对目录句柄失败；**无任何 API** 能刷目录项 | 已决策（见 `WindowsCantDo/`） |
+| [Q08](Q08-file-lock-advisory.md) | 文件锁 **advisory** 语义 | 跨进程协作锁（不加锁的进程仍可读写） | `LockFileEx` 是 **mandatory**（锁住的字节别人读写直接失败） | 已决策（见 `WindowsCantDo/`） |
+| [Q09](Q09-ebpf.md) | eBPF / kprobe | 内核态观测 syscall/sched/net/futex 延迟 | Windows 无「加载内核探针程序」能力；ETW 是事件日志，不能挂 eBPF 程序。**项目侧新事实**：`bpf/` 已有 **7 个探针 / 49 处 `SEC()`**，Windows 侧**两种降级混用**（`tcp_monitor.cpp:17` 空 TU + `net_ebpf_monitor.cpp:440` 错误串） | 已决策（见 `WindowsCantDo/`） |
 
 > **未列入的「不可能等价」**：`fork`（有 `CreateProcess`）、`epoll`（有 IOCP）、`splice`（有用户态拷贝）、
 > `/proc` 的 CPU/内存类（有 `GetProcessTimes`/`GetProcessMemoryInfo`）、`SO_REUSEPORT`（有用户态分发）、

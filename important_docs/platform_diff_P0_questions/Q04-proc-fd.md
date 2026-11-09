@@ -62,3 +62,5 @@
 理由：本项目所有 fd 都从 `go2cpp::network` / `os` 层创建，注册表能覆盖；`GetFinalPathNameByHandleW`（Vista+）对文件句柄能给最终路径，socket 用 `getsockname/getpeername` + 创建序号替代 `socket:[inode]` 的身份校验——**这是「有解」的那一半**，真正无解的是「枚举别人进程的句柄」（公开 API 确实没有）。
 
 **落地要求**：`open_fds` 字段在 Windows 上必须改名/改语义为 `handle_count`（或标 `unavailable`），API 文档写清口径差异；`debug.md:761` 的未核实项（句柄数 vs fd 数的差值分布）要么测出结论、要么删掉，不许留模糊表述。
+
+**用户最终决策（2026-11-10）**：**部分可解，按本文推荐落地**——自身明细（`GetFinalPathNameByHandleW` + 进程内注册表）实现，ETW 只进 `--diagnose`；唯一真正无解的**跨进程句柄枚举**显式报 `kPlatformUnsupported` + log，不静默。无解子项不单列文件，见 [`WindowsCantDo/README.md`](../platform_diff/WindowsCantDo/README.md) §1 的不入清单。

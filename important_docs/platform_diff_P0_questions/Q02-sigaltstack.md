@@ -61,3 +61,5 @@
 理由：② 的代价与 goroutine 数量级不匹配（10 万级 fiber 不可能一线程一个）；Windows 没有可换的异常栈（§2），所以「growable stack」在 Windows **结构性不可得**，只能退到「够大的固定栈 + 溢出前探针」。① 用 reserve/commit 分离，既保留 8 MiB 虚拟上限又只提交 128 KiB 起步；③ 采用 CPython 已验证的 `alloca + __except(STATUS_STACK_OVERFLOW) + _resetstkoflw` 模式，在调度边界（resume 前后）探测，溢出前抛 `stack_overflow` 让 fiber 失败而不是进程死。
 
 **落地要求**：`SchedulerConfig::fiber_stack_growable` 在 Windows 上必须**回读为 false** 并作为能力位暴露；`supports_growable_stack()` 返回 false 时文档不得再宣称 8 MiB 可用栈——这是「静默撒谎」，比报错更糟（`windows-semantics-audit.md:57` 已有同类教训）。
+
+**用户最终决策（2026-11-10）**：归 **`PlatformAbilityError`**（崩溃可诊断性降级）——`supports_growable_stack() == false`，文档不得再宣称「Windows 上可用 8 MiB 栈」。详见 [`WindowsCantDo/06-sigaltstack.md`](../platform_diff/WindowsCantDo/06-sigaltstack.md)。

@@ -64,3 +64,5 @@
 - ① 立刻可落地：`VirtualQueryEx` 过滤条件改 `State != MEM_FREE`（顺带关掉 `concurrency.md:1564` 的 P1）；
 - ② build-id 用 **PDB GUID+Age** 作替代键：`diagnostic_agent` 的 `build_id` 字段在 Windows 上填 GUID（而不是留空/编一个），发布流程加一条「必须带 PDB」；
 - ③ 仅当发布物没 PDB 时，`build_id` 返回 `nullopt` 并显式标注，**不允许填 0 或空串冒充**。
+
+**用户最终决策（2026-11-10）**：**部分可解，按本文推荐落地**——模块基址/文件映射名按 ① 实现，build-id 用 PDB GUID+Age 按 ②；唯一真正无解的 **`MEM_PRIVATE` 用途**显式报 `kPlatformUnsupported` + log，不静默。无解子项不单列文件，见 [`WindowsCantDo/README.md`](../platform_diff/WindowsCantDo/README.md) §1 的不入清单。
