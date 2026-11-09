@@ -116,6 +116,33 @@
 | 2 | `fetch.cpp:1562 CommitNoReplace` 在非 Linux 是**空实现**（恒 `false`、`status` 未设） | `src/bento/app/fetch.cpp:1562` | **静默失效**（调用方拿 false 但不知原因） |
 | 3 | SQLite 3.8.2 **无 `xRename`**（之前已记），本次改用 **curl 8.5.0 `lib/rename.c:41`** 作参考 | — | 参考点修正 |
 
+## 2.9 架构分层问题（2026-11-09，用户质疑触发）
+
+### 发现：底座职责漏到应用层
+
+| 位置 | 代码 | 本应在 |
+|---|---|---|
+| `src/bento/app/capability.cpp:348` | `::epoll_create1(EPOLL_CLOEXEC)` | `src/platform/capability_probe.cpp` |
+| `:509` | `::getifaddrs(&addresses)` | 同上 |
+| `:550` | `::statfs(tmp_path, &info)`（tmpfs 检测） | 同上 |
+| `:36-37` | `#include <sys/statfs.h>`、`<sys/statvfs.h>` | 同上 |
+
+**后果**：其他模块要用同样的探测时只能重复实现或不知道存在；Windows 适配时随 bento（最后适配层）
+一起被推迟，底座能力缺位。
+
+### 对照：`scheduler` 的分层是**正确的**
+
+| 位置 | 做法 | 判定 |
+|---|---|---|
+| `concurrency/scheduler.cpp:2136-2139` | `IoIdlePoller{ std::function<int(int)> poll; std::function<void()> wake; }` | ✅ 只依赖注入的抽象 |
+| `network/io.cpp:2517` | `m_scheduler.set_io_idle_poller(...)` 注入实现 | ✅ 实现方在 IOManager |
+
+→ **换 epoll/IOCP 后端时 `scheduler` 零改动**。此前文档写「scheduler 的 IOCP 映射属跨模块未实测」
+是**方向错误**——它不需要跨模块改。
+
+> **教训**：「跨模块」有两种：靠抽象解耦（正确，不用改）与职责放错地方（需要搬）。
+> 不能都笼统写成「跨模块，需一起改」。
+
 ## 3. 未实现清单（15 项，功能缺口而非语义错）
 
 | # | 项 | 现状 |

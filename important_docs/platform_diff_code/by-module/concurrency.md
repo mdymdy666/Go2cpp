@@ -1272,7 +1272,11 @@ if (deadline.has_value()) {
 | **合计** | — | **12** | — | 0 / 7 / 0 / 5 |
 
 > **说明**：本文件的 5 个 epoll 点是**注释级代码点**（`INVENTORY` 按词命中，实际实现位于
-> `src/network/io_backend*`，不在本模块）。这里仍按四件给分析——因为它们是**跨模块契约**：
+> `src/network/io_backend*`，不在本模块）。这里仍按四件给分析——因为它们是**注入式契约**：
+> **`Scheduler` 只持有 `IoIdlePoller{ poll, wake }` 两个 `std::function`（`scheduler.cpp:2136-2139`），
+> 由 `IOManager`（`io.cpp:2517`）注入实现 → 换 epoll/IOCP 后端时 `scheduler` 零改动**。
+> （2026-11-09 用户质疑后核实并修正：此前误表述为「跨模块，需随 scheduler 一起改」。）
+> 以下分析的是**被注入的那一侧**（`IOManager` 的 `poll`/`wake` 语义），不是 scheduler 自身的平台依赖：
 > worker 睡在 `epoll_wait` 上、唤醒必须写 `eventfd`，这两件事在 Windows 上必须换成 IOCP 语义，
 > 否则调度器会把 worker 睡死。
 

@@ -92,6 +92,56 @@ src/bento/net/relay.cpp     src/bento/net/websocket.cpp ...
 
 ---
 
+---
+
+## 0.6 分层问题：`capability.cpp` 是**底座职责漏到应用层**（2026-11-09 用户质疑触发）
+
+> 用户原话：「这个和 bento 有什么关系，跨模块不是基层底座的事情吗」
+
+### 事实
+
+`src/bento/app/capability.cpp`（20 点）里有 **4 处是纯平台能力探测**：
+
+| 行 | 代码 | 探测什么 |
+|---|---|---|
+| `:348` | `::epoll_create1(EPOLL_CLOEXEC)` | epoll 是否可用 |
+| `:509` | `::getifaddrs(&addresses)` | 本地网卡枚举是否可用 |
+| `:550` | `::statfs(options.tmp_path.c_str(), &info)` | 临时目录是否 tmpfs（`f_type`） |
+| `:36-37` | `#include <sys/statfs.h>`、`<sys/statvfs.h>` | 上述两个的头 |
+
+### 问题：这些与 bento **无关**
+
+- 它们是**平台能力**，任何模块（`network`/`os`/`concurrency`/`bento`）都可能需要；
+- 放在 `src/bento/app/` 下 → 其他模块要么**重复实现**、要么**根本不知道存在**；
+- Windows 适配时，这段会**随 bento（最后适配的应用层）一起被推迟**，导致底座能力缺位。
+
+### 正确分层
+
+```
+src/platform/capability_probe.cpp        ← 应该在这里（底座）
+  ├─ ProbeEpoll()       → bool + 失败原因
+  ├─ ProbeGetifaddrs()  → bool + 失败原因
+  ├─ ProbeTmpfs(path)   → enum { kTmpfs, kOther, kUnknown }
+  └─ ProbeUnixSocket()  → bool（一并补上，Win10 1803 前不可用）
+src/bento/app/capability.cpp             ← 只做「把探测结果映射到 bento 的功能开关」
+```
+
+### 对本模块判定的影响
+
+这 4 点从 `近似等价` 改判为：**`不可能等价`（能力本身跨平台不同）+ 分层问题（应下沉到 `platform/`）**。
+迁移方案不是「给 Windows 等价实现」，而是**先下沉、再在底座里给 Windows 实现**——
+否则同一段探测会在每个模块里出现一次。
+
+### 与 `scheduler` 的对比（**两类不同的问题**）
+
+| 模块 | 做法 | 判定 |
+|---|---|---|
+| `concurrency/scheduler.cpp:2136-2139` | 定义 `IoIdlePoller{ std::function<int(int)> poll; std::function<void()> wake; }`，由 `IOManager`（`io.cpp:2517`）**注入实现** | ✅ **分层正确**：scheduler 不依赖 epoll/IOCP，换后端时 scheduler **零改动** |
+| `bento/app/capability.cpp:348` | 直接 `#include <sys/epoll.h>` + `::epoll_create1()` | ❌ **分层泄漏**：应用层直接写平台调用，无注入点 |
+
+> 这正是用户质疑的价值：**「跨模块」有两种——一种是靠抽象解耦（正确），一种是职责放错地方（需要搬）**。
+> 我在早期报告里把 `scheduler` 的事说成「跨模块未实测」，方向错了：它根本不需要跨模块改动。
+
 ## 1. `src/bento/net/link.cpp`（16 点）
 
 ### 1.1 本文件代码点汇总表
