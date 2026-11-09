@@ -71,7 +71,7 @@ else()
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_os_monitor PUBLIC cxx_std_17)
-    target_compile_options(go2cpp_os_monitor PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_os_monitor PRIVATE ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_os_monitor
         PUBLIC go2cpp_network go2cpp_scheduler go2cpp_channel go2cpp_json
         PRIVATE Threads::Threads)
@@ -179,7 +179,7 @@ if (GO2CPP_BUILD_OS_MONITOR_TESTS)
             # 测试自身不引用 hook 符号而丢弃 DSO，显式关闭。
             target_link_options(${name} PRIVATE "LINKER:--no-as-needed")
         endif()
-        target_compile_options(${name} PRIVATE -O2 -Wall -Wextra -Wpedantic)
+        target_compile_options(${name} PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout_seconds})
     endfunction()

@@ -4,12 +4,27 @@
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 
+#if defined(__linux__)
+// Linux：零超时探测走裸 syscall(SYS_poll/SYS_fcntl) 绕过 Hook，
+// 需要 SYS_* 常量与 syscall() 声明；Windows 没有这两个头。
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 #include <fcntl.h>
 // pollfd/poll 由平台适配头提供（Windows → WSAPOLLFD/WSAPoll）。
 #include "go2cpp/platform/net_types.hpp"
+
+// MSVC 的 <cerrno> 没有 Linux 的 ESHUTDOWN/ESTALE（它们不是 Windows
+// 错误码）。这两个值只在本项目内部作为「等待注册失败的原因」传递
+// （只做相等性比较，再映射成 WaitStatus），不会传给系统调用；借用
+// Linux 数值只为让日志与错误码在跨平台下保持稳定。
+#ifndef ESHUTDOWN
+#define ESHUTDOWN 108
+#endif
+#ifndef ESTALE
+#define ESTALE 116
+#endif
 
 #include <algorithm>
 #include <array>
@@ -70,6 +85,7 @@ bool descriptor_is_open(std::intptr_t fd) noexcept {
     }
     // 只有 F_GETFD 成功才能证明描述符仍然有效。将 EIO/EINTR 等其余
     // 错误误判为“仍打开”会把无效 fd 注册到 epoll，最终造成永久等待。
+#if defined(__linux__)
     for (;;) {
 #ifdef SYS_fcntl
         const long result = ::syscall(SYS_fcntl, static_cast<int>(fd), F_GETFD);
@@ -80,6 +96,53 @@ bool descriptor_is_open(std::intptr_t fd) noexcept {
         if (errno == EINTR) continue;
         return false;
     }
+#else
+    // Windows：fd 由 intptr_t 承载（可能是 SOCKET 句柄），WSAPoll 只接受
+    // socket，因此「能被等待的有效描述符」就是有效 socket。用
+    // getsockopt(SO_TYPE) 探测：无效句柄返回 WSAENOTSOCK，非 socket 句柄
+    // 同样视为不可等待——与 Windows 后端的实际能力一致。
+    int socket_type = 0;
+    int length = static_cast<int>(sizeof(socket_type));
+    if (::getsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_TYPE,
+                     reinterpret_cast<char*>(&socket_type), &length) == 0) {
+        return true;
+    }
+    errno = EBADF;
+    return false;
+#endif
+}
+
+/**
+ * @brief 零超时探测一组 fd 就绪状态（不进 Hook、不注册等待节点）。
+ *
+ * @param descriptors [in,out] pollfd 数组；revents 由内核写回，调用方负责
+ *        提供足够长的数组，不可为 nullptr（count 为 0 时也不得为 nullptr）。
+ * @param count [in] 数组元素个数——必须是 `descriptors` 的实际长度。
+ *
+ * @return
+ * - >0：就绪描述符个数，调用方**必须**逐个检查 `revents`；
+ * - 0：全部未就绪（零超时）；
+ * - -1：系统调用失败，错误码在 errno——调用方**不要**把它当成超时。
+ *
+ * ## 定位
+ * Linux 上必须用裸 `syscall(SYS_poll)`：项目在 poll 上装了 Hook，走 libc
+ * 的 `poll()` 会在探测路径里递归注册 Fiber 等待（与「零超时立即返回」的
+ * 契约冲突）。Windows 没有这个 Hook，直接走 net_types.hpp 的 `poll`
+ * （= `WSAPoll`）。
+ *
+ * ## 并发/失败语义
+ * - 线程约束：任意线程可调；不持有任何项目锁。
+ * - 失败语义：noexcept；Windows 侧 `WSAPoll` 失败时错误码在
+ *   `WSAGetLastError()` 而非 errno，调用方已有的 `errno == 0 ? EIO` 兜底
+ *   仍然成立。
+ */
+int PollOnceNow(pollfd* descriptors, std::size_t count) noexcept {
+#if defined(__linux__)
+    return static_cast<int>(
+        ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
+#else
+    return ::poll(descriptors, static_cast<nfds_t>(count), 0);
+#endif
 }
 
 std::uint32_t event_mask(IOEvent event) noexcept {
@@ -113,7 +176,7 @@ WaitResult probe_immediate(std::intptr_t fd, IOEvent event,
     descriptor.events = event == IOEvent::kRead
                             ? static_cast<short>(POLLIN | POLLPRI)
                             : POLLOUT;
-    const long result = ::syscall(SYS_poll, &descriptor, 1, 0);
+    const int result = PollOnceNow(&descriptor, 1);
     if (result < 0) {
         return {WaitStatus::kError, errno == 0 ? EIO : errno};
     }
@@ -1006,8 +1069,7 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                     probe.events = event == IOEvent::kRead
                                        ? static_cast<short>(POLLIN | POLLPRI)
                                        : POLLOUT;
-                    const long probe_result =
-                        ::syscall(SYS_poll, &probe, 1, 0);
+                    const int probe_result = PollOnceNow(&probe, 1);
                     if (probe_result < 0 && errno != EINTR) {
                         pending_ready = false;
                         (void)claim(*node, WaitStatus::kError,
@@ -2820,8 +2882,7 @@ WaitManyResult IOManager::wait_many(
             fail(WaitStatus::kError, ENOMEM);
             return result;
         }
-        const long poll_result = ::syscall(
-            SYS_poll, probes.data(), static_cast<nfds_t>(probes.size()), 0);
+        const int poll_result = PollOnceNow(probes.data(), probes.size());
         if (poll_result < 0) {
             fail(WaitStatus::kError, errno == 0 ? EIO : errno);
             return result;
@@ -3002,8 +3063,7 @@ WaitManyResult IOManager::wait_many(
             probe_indices.push_back(index);
         }
         if (!probes.empty()) {
-            const long poll_result = ::syscall(
-                SYS_poll, probes.data(), static_cast<nfds_t>(probes.size()), 0);
+            const int poll_result = PollOnceNow(probes.data(), probes.size());
             if (poll_result > 0) {
                 for (std::size_t probe_index = 0;
                      probe_index < probes.size(); ++probe_index) {
@@ -3085,8 +3145,7 @@ WaitManyResult IOManager::wait_many(
         if (!probes.empty()) {
             // 这里只做零超时的内部补探测，不能经过本项目导出的 poll Hook，
             // 否则 Hook-on 构建会再次进入阻塞封装并可能递归 park 当前 Fiber。
-            const long poll_result = ::syscall(
-                SYS_poll, probes.data(), static_cast<nfds_t>(probes.size()), 0);
+            const int poll_result = PollOnceNow(probes.data(), probes.size());
             if (poll_result > 0) {
                 for (std::size_t probe_index = 0;
                      probe_index < probes.size(); ++probe_index) {

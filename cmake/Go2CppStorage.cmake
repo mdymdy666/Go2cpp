@@ -61,7 +61,7 @@ target_include_directories(go2cpp_storage
         ${GO2CPP_SQLITE3_INCLUDE_DIRS})
 target_compile_features(go2cpp_storage PUBLIC cxx_std_17)
 # 零警告是验收条件：存储层是新增模块，-Werror 把回归挡在构建期。
-target_compile_options(go2cpp_storage PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(go2cpp_storage PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 # 热路径选项与 Go2CppModules.cmake 对模块库的处理保持一致：
 #   -fno-stack-protector：Step/Bind 这类函数含取地址局部变量，GCC 默认
 #     -fstack-protector-strong 会给它们插 canary（实测 2–5ns/次）；
@@ -103,7 +103,7 @@ if (GO2CPP_STORAGE_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/test_db.cpp)
     target_link_libraries(go2cpp_storage_db_test PRIVATE go2cpp_storage)
     target_compile_options(go2cpp_storage_db_test PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_storage_db_test
              COMMAND go2cpp_storage_db_test)
     set_tests_properties(go2cpp_storage_db_test PROPERTIES TIMEOUT 900)
@@ -118,7 +118,7 @@ if (GO2CPP_STORAGE_TESTS)
     target_include_directories(go2cpp_storage_bench PRIVATE
         ${GO2CPP_SQLITE3_INCLUDE_DIRS})
     target_compile_options(go2cpp_storage_bench PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
 
     # ORM 层测试：映射 / CRUD（1e6 行）/ 迁移 / 事务 / 查询 / 边界。
     add_executable(go2cpp_storage_orm_test
@@ -131,7 +131,7 @@ if (GO2CPP_STORAGE_TESTS)
         target_link_libraries(go2cpp_storage_orm_test PRIVATE go2cpp_reflect)
     endif()
     target_compile_options(go2cpp_storage_orm_test PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_storage_orm_test
              COMMAND go2cpp_storage_orm_test)
     set_tests_properties(go2cpp_storage_orm_test PROPERTIES TIMEOUT 900)
@@ -145,5 +145,5 @@ if (GO2CPP_STORAGE_TESTS)
     target_include_directories(go2cpp_storage_orm_bench PRIVATE
         ${GO2CPP_SQLITE3_INCLUDE_DIRS})
     target_compile_options(go2cpp_storage_orm_bench PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
 endif()

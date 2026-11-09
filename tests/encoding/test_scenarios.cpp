@@ -33,7 +33,11 @@
 #include <random>
 #include <string>
 #include <string_view>
+#if defined(_WIN32)
+#include <process.h>  // getpid 的 POSIX 旧名
+#else
 #include <unistd.h>
+#endif
 #include <utility>
 #include <vector>
 

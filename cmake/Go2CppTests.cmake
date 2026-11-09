@@ -15,7 +15,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tools/replay/include)
     target_link_libraries(go2cpp_replay_core PUBLIC go2cpp_runtime)
     target_compile_options(go2cpp_replay_core PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     # 测试构建总是链接 go2cpp_runtime：打开资源事件桥，让 Recorder
     # 能录制 sync/channel 的资源事件（v4）。
     target_compile_definitions(go2cpp_replay_core PRIVATE
@@ -79,7 +79,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook.cpp)
         target_compile_definitions(go2cpp_tests PRIVATE GO2CPP_TEST_HOOK=1)
     endif()
-    target_compile_options(go2cpp_tests PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_tests PRIVATE ${GO2CPP_WARN_FLAGS})
     # v5 资源事件录制/回放 demo：只在 GO2CPP_REPLAY=ON 的构建里编译
     # （OFF 构建没有运行时录制点，demo 只会记录 0 条事件）。
     # 不注册 ctest 用例，因此默认构建的用例数不变。
@@ -89,7 +89,7 @@ if (GO2CPP_BUILD_TESTS)
         target_link_libraries(go2cpp_resources_v5_demo PRIVATE
             go2cpp_runtime go2cpp_replay_core)
         target_compile_options(go2cpp_resources_v5_demo PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
     # Doctor 测试只在 GO2CPP_DIAGNOSTIC=ON 时编译。默认 OFF 构建既没有
     # DiagnosticAgent 符号，也没有这些测试（保证 ctest 用例数与默认构建
@@ -109,7 +109,7 @@ if (GO2CPP_BUILD_TESTS)
         target_include_directories(go2cpp_ctx_cancel_test PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/tests)
         target_compile_options(go2cpp_ctx_cancel_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_ctx_cancel_test COMMAND go2cpp_ctx_cancel_test)
         set_tests_properties(go2cpp_ctx_cancel_test PROPERTIES TIMEOUT 120)
 
@@ -119,7 +119,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/diagnostic_deadlock_demo.cpp)
         target_link_libraries(go2cpp_diagnostic_demo PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_diagnostic_demo PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
 
     # 并发原语补强：10 类结构压测 / 取消超时 / park-wake 配对 / 资源历史压力。
@@ -129,7 +129,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_primitives_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_primitives_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_primitives_stress COMMAND go2cpp_primitives_stress)
     set_tests_properties(go2cpp_primitives_stress PROPERTIES TIMEOUT 300)
 
@@ -139,7 +139,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_primitives_cancel PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_primitives_cancel PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_primitives_cancel COMMAND go2cpp_primitives_cancel)
     set_tests_properties(go2cpp_primitives_cancel PROPERTIES TIMEOUT 300)
 
@@ -149,7 +149,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_park_wake_pair PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_park_wake_pair PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_park_wake_pair COMMAND go2cpp_park_wake_pair)
     set_tests_properties(go2cpp_park_wake_pair PROPERTIES TIMEOUT 300)
 
@@ -159,7 +159,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_resource_history_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_resource_history_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_resource_history_stress COMMAND go2cpp_resource_history_stress)
     set_tests_properties(go2cpp_resource_history_stress PROPERTIES TIMEOUT 120)
 
@@ -171,7 +171,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/debug_subscribe_demo.cpp)
         target_link_libraries(go2cpp_debug_subscribe_demo PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_debug_subscribe_demo PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
     # ---- 全链路追踪场景（仅 GO2CPP_DEBUG_DUMP=ON）----
     # ≥4 Fiber × channel/mutex/timer/select/PC，跑 10s 后抓取 6 个 JSON 视图。
@@ -182,7 +182,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/full_trace/full_trace_scenario.cpp)
         target_link_libraries(go2cpp_full_trace_scenario PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_full_trace_scenario PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
     # ---- 真实场景：100+ HTTP client 并发 → 锁顺序死锁 → Doctor 受控解锁 ----
     # 需要 DebugServer（dump/事件环）与 Doctor（等待图/force-unlock）同时在线。
@@ -193,7 +193,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/deadlock_routes/deadlock_routes_server.cpp)
         target_link_libraries(go2cpp_deadlock_routes PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_deadlock_routes PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
     # ---- 场景：锁顺序死锁 → Doctor ctx.cancel → ContextRollback undo 解死锁 ----
     # 演示「取消等待 + 回滚释放已持锁」，与 mutex-unlock --force 的 stale 路径
@@ -204,7 +204,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/ctx_cancel_rollback/ctx_cancel_rollback_demo.cpp)
         target_link_libraries(go2cpp_ctx_cancel_rollback PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_ctx_cancel_rollback PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
     endif()
     # ---- 场景：channel 互等死锁 → select 语义恢复（timeout / multi / default）----
     # 不依赖 Doctor；只用 channel + select。默认构建只编译 demo、不注册 ctest；
@@ -213,7 +213,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/channel_deadlock/channel_deadlock_demo.cpp)
     target_link_libraries(go2cpp_channel_deadlock PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_channel_deadlock PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_tests COMMAND go2cpp_tests)
 
     # ---- 场景：channel 互等死锁 → select 语义恢复（timeout / multi / default）----
@@ -242,7 +242,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_replay_v5_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_replay_v5_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_replay_v5_stress COMMAND go2cpp_replay_v5_stress)
 
     # 并发原语复杂场景 / 随机 fuzz / 死锁检测（正确性）。
@@ -252,7 +252,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_concurrency_combinations PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_concurrency_combinations PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_concurrency_combinations COMMAND go2cpp_concurrency_combinations)
     set_tests_properties(go2cpp_concurrency_combinations PROPERTIES TIMEOUT 120)
 
@@ -262,7 +262,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_concurrency_fuzz PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_concurrency_fuzz PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_concurrency_fuzz COMMAND go2cpp_concurrency_fuzz)
     set_tests_properties(go2cpp_concurrency_fuzz PROPERTIES TIMEOUT 180)
 
@@ -272,7 +272,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_deadlock_detection PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_deadlock_detection PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_deadlock_detection COMMAND go2cpp_deadlock_detection)
     set_tests_properties(go2cpp_deadlock_detection PROPERTIES TIMEOUT 120)
 
@@ -283,7 +283,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_debug_record_correctness PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_debug_record_correctness PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_debug_record_correctness COMMAND go2cpp_debug_record_correctness)
     set_tests_properties(go2cpp_debug_record_correctness PROPERTIES TIMEOUT 120)
     set_tests_properties(go2cpp_replay_v5_stress PROPERTIES TIMEOUT 300)
@@ -332,7 +332,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_scheduler_smoke PRIVATE go2cpp_runtime)
     target_include_directories(go2cpp_scheduler_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_scheduler_smoke PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_scheduler_smoke COMMAND go2cpp_scheduler_smoke)
     set_tests_properties(go2cpp_scheduler_smoke PROPERTIES TIMEOUT 30)
 
@@ -341,14 +341,14 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_high_load_stress PRIVATE go2cpp_runtime)
     target_include_directories(go2cpp_high_load_stress PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_high_load_stress PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_high_load_stress COMMAND go2cpp_high_load_stress)
 
     add_executable(go2cpp_timer_stress
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_timer_stress.cpp)
     target_link_libraries(go2cpp_timer_stress PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_timer_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_timer_stress COMMAND go2cpp_timer_stress)
     set_tests_properties(go2cpp_timer_stress PROPERTIES TIMEOUT 300)
 
@@ -356,7 +356,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_state_machine.cpp)
     target_link_libraries(go2cpp_state_machine PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_state_machine PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_state_machine COMMAND go2cpp_state_machine)
     set_tests_properties(go2cpp_state_machine PROPERTIES TIMEOUT 300)
 
@@ -364,7 +364,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_scheduler_queue_latency.cpp)
     target_link_libraries(go2cpp_scheduler_queue_latency PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_scheduler_queue_latency PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_scheduler_queue_latency
              COMMAND go2cpp_scheduler_queue_latency)
     set_tests_properties(go2cpp_scheduler_queue_latency PROPERTIES TIMEOUT 300)
@@ -376,7 +376,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_hpack_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_hpack_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_hpack_test COMMAND go2cpp_hpack_test)
     set_tests_properties(go2cpp_hpack_test PROPERTIES TIMEOUT 180)
 
@@ -386,7 +386,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_frame_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_frame_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_frame_test COMMAND go2cpp_frame_test)
     set_tests_properties(go2cpp_frame_test PROPERTIES TIMEOUT 180)
 
@@ -396,7 +396,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_stream_state_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_stream_state_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_stream_state_test COMMAND go2cpp_stream_state_test)
     set_tests_properties(go2cpp_stream_state_test PROPERTIES TIMEOUT 180)
 
@@ -407,7 +407,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_tls_alpn.cpp)
     target_link_libraries(go2cpp_tls_alpn_test PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_tls_alpn_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     add_executable(go2cpp_connection_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_connection.cpp
@@ -419,7 +419,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_connection_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_connection_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_connection_test COMMAND go2cpp_connection_test)
     set_tests_properties(go2cpp_connection_test PROPERTIES TIMEOUT 180)
 
@@ -430,7 +430,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_os_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_os_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_os_test PRIVATE go2cpp_os go2cpp_config)
     add_test(NAME go2cpp_os_test COMMAND go2cpp_os_test)
     set_tests_properties(go2cpp_os_test PROPERTIES TIMEOUT 180)
@@ -441,7 +441,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_os_dir_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_os_dir_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_os_dir_test PRIVATE go2cpp_os go2cpp_config)
     add_test(NAME go2cpp_os_dir_test COMMAND go2cpp_os_dir_test)
     set_tests_properties(go2cpp_os_dir_test PROPERTIES TIMEOUT 180)
@@ -453,7 +453,7 @@ if (GO2CPP_BUILD_TESTS)
         target_link_libraries(go2cpp_os_hook_conflict_test PRIVATE
             go2cpp_os go2cpp_config go2cpp_hook)
     target_compile_options(go2cpp_os_hook_conflict_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_os_hook_conflict_test COMMAND go2cpp_os_hook_conflict_test)
     set_tests_properties(go2cpp_os_hook_conflict_test PROPERTIES TIMEOUT 120)
     else()
@@ -474,7 +474,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_definitions(go2cpp_socket_debug_test PRIVATE
         GO2CPP_DEBUG_SOCKET=$<BOOL:${GO2CPP_DEBUG_SOCKET}>)
     target_compile_options(go2cpp_socket_debug_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_socket_debug_test COMMAND go2cpp_socket_debug_test)
     set_tests_properties(go2cpp_socket_debug_test PROPERTIES TIMEOUT 180)
 
@@ -485,7 +485,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_net_batch.cpp)
     target_link_libraries(go2cpp_net_batch_test PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_net_batch_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_net_batch_test COMMAND go2cpp_net_batch_test)
     set_tests_properties(go2cpp_net_batch_test PROPERTIES TIMEOUT 300)
 
@@ -495,14 +495,14 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/bench_net_batch.cpp)
     target_link_libraries(bench_net_batch PRIVATE go2cpp_runtime)
     target_compile_options(bench_net_batch PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     if (TARGET go2cpp_hook)
         add_executable(go2cpp_hook_ops_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_ops.cpp)
         target_link_libraries(go2cpp_hook_ops_test PRIVATE go2cpp_hook)
         target_compile_options(go2cpp_hook_ops_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_hook_ops_test COMMAND go2cpp_hook_ops_test)
         set_tests_properties(go2cpp_hook_ops_test PROPERTIES TIMEOUT 120)
     else()
@@ -519,7 +519,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_p0.cpp)
         target_link_libraries(go2cpp_hook_p0_test PRIVATE go2cpp_hook)
     target_compile_options(go2cpp_hook_p0_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_hook_p0_test COMMAND go2cpp_hook_p0_test)
         set_tests_properties(go2cpp_hook_p0_test PROPERTIES TIMEOUT 120)
     else()
@@ -535,7 +535,7 @@ if (GO2CPP_BUILD_TESTS)
         go2cpp_hook go2cpp_io go2cpp_scheduler go2cpp_fiber
         go2cpp_sync go2cpp_error)
     target_compile_options(go2cpp_hook_raw_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_hook_raw_test COMMAND go2cpp_hook_raw_test)
     set_tests_properties(go2cpp_hook_raw_test PROPERTIES TIMEOUT 120)
     else()
@@ -554,7 +554,7 @@ if (GO2CPP_BUILD_TESTS)
         go2cpp_hook go2cpp_os go2cpp_io go2cpp_network go2cpp_config
         go2cpp_scheduler go2cpp_fiber go2cpp_sync go2cpp_error)
     target_compile_options(go2cpp_hook_correctness_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_hook_correctness_test COMMAND go2cpp_hook_correctness_test)
     set_tests_properties(go2cpp_hook_correctness_test PROPERTIES TIMEOUT 180)
     else()
@@ -592,7 +592,7 @@ if (GO2CPP_BUILD_TESTS)
             go2cpp_scheduler go2cpp_network go2cpp_io go2cpp_hook
             go2cpp_fiber go2cpp_sync)
         target_compile_options(go2cpp_fiber_transport_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_fiber_transport_test
                  COMMAND go2cpp_fiber_transport_test)
         set_tests_properties(go2cpp_fiber_transport_test PROPERTIES TIMEOUT 180)
@@ -610,10 +610,14 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/stream_state.cpp)
     target_include_directories(go2cpp_http2_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(go2cpp_http2_stress PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_http2_stress PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_http2_stress COMMAND go2cpp_http2_stress)
     set_tests_properties(go2cpp_http2_stress PROPERTIES TIMEOUT 300)
 
+    # TODO(windows): test_http2_boundary.cpp 用 fork/waitpid/kill 在子进程里
+    # 跑「必须不崩溃」的用例；MSVC 没有这些 API，需要改用 CreateProcess 或
+    # Job Object 重写隔离逻辑。见 docs/plans/windows-autopilot.md 的 R5。
+    if (NOT MSVC)
     add_executable(go2cpp_http2_boundary
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_http2_boundary.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/connection.cpp
@@ -623,9 +627,10 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/stream_state.cpp)
     target_include_directories(go2cpp_http2_boundary PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(go2cpp_http2_boundary PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_http2_boundary PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_http2_boundary COMMAND go2cpp_http2_boundary)
     set_tests_properties(go2cpp_http2_boundary PROPERTIES TIMEOUT 180)
+    endif()
 
     # ---- 状态机穷举矩阵（状态机正确性 + 并发风险审查新增）----
     # 说明：矩阵测试按「N 状态 x M 事件」逐格断言合法/非法转移；复现测试
@@ -634,7 +639,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_state_machine_matrix.cpp)
     target_link_libraries(go2cpp_state_matrix PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_state_matrix PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_state_matrix COMMAND go2cpp_state_matrix)
     set_tests_properties(go2cpp_state_matrix PROPERTIES TIMEOUT 300)
 
@@ -649,7 +654,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(go2cpp_http2_state_matrix PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_http2_state_matrix PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_http2_state_matrix COMMAND go2cpp_http2_state_matrix)
     set_tests_properties(go2cpp_http2_state_matrix PROPERTIES TIMEOUT 300)
 
@@ -664,7 +669,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(go2cpp_http2_state_desync_repro PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_http2_state_desync_repro PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_http2_state_desync_repro
              COMMAND go2cpp_http2_state_desync_repro)
     # R1/R2/R13 修复后已转正：本测试从"缺陷复现"变成"回归测试"，
@@ -678,7 +683,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp)
     target_include_directories(go2cpp_log_buffer_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(go2cpp_log_buffer_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_log_buffer_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_log_buffer_test COMMAND go2cpp_log_buffer_test)
     set_tests_properties(go2cpp_log_buffer_test PROPERTIES TIMEOUT 120)
 
@@ -690,14 +695,14 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_math_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/math/test_math.cpp)
     target_link_libraries(go2cpp_math_test PRIVATE go2cpp_math)
-    target_compile_options(go2cpp_math_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_math_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_math_test COMMAND go2cpp_math_test)
     set_tests_properties(go2cpp_math_test PROPERTIES TIMEOUT 300)
 
     add_executable(go2cpp_rand_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/math/test_rand.cpp)
     target_link_libraries(go2cpp_rand_test PRIVATE go2cpp_rand)
-    target_compile_options(go2cpp_rand_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_rand_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_rand_test COMMAND go2cpp_rand_test)
     set_tests_properties(go2cpp_rand_test PROPERTIES TIMEOUT 300)
 
@@ -711,7 +716,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_definitions(go2cpp_path_test PRIVATE
         GO2CPP_PATH_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/path/testdata")
     target_compile_options(go2cpp_path_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_path_test COMMAND go2cpp_path_test)
     set_tests_properties(go2cpp_path_test PROPERTIES TIMEOUT 300)
 
@@ -719,7 +724,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/path/test_path_filepath.cpp)
     target_link_libraries(go2cpp_path_filepath_test PRIVATE go2cpp_path)
     target_compile_options(go2cpp_path_filepath_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_path_filepath_test COMMAND go2cpp_path_filepath_test)
     set_tests_properties(go2cpp_path_filepath_test PROPERTIES TIMEOUT 300)
 
@@ -737,7 +742,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(go2cpp_container_test PRIVATE go2cpp_container)
     target_compile_options(go2cpp_container_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_container_test COMMAND go2cpp_container_test)
     set_tests_properties(go2cpp_container_test PROPERTIES TIMEOUT 300)
 
@@ -745,7 +750,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_registry_macro.cpp)
     target_link_libraries(go2cpp_config_registry_macro_test PRIVATE go2cpp_config)
     target_compile_options(go2cpp_config_registry_macro_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_config_registry_macro_test
              COMMAND go2cpp_config_registry_macro_test)
     set_tests_properties(go2cpp_config_registry_macro_test PROPERTIES TIMEOUT 120)
@@ -756,7 +761,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_reflect.cpp)
     target_link_libraries(go2cpp_config_reflect_test PRIVATE go2cpp_config)
     target_compile_options(go2cpp_config_reflect_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_config_reflect_test
              COMMAND go2cpp_config_reflect_test)
     set_tests_properties(go2cpp_config_reflect_test PROPERTIES TIMEOUT 180)
@@ -767,7 +772,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_so_manifest.cpp)
     target_link_libraries(go2cpp_so_manifest_test PRIVATE go2cpp_config)
     target_compile_options(go2cpp_so_manifest_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_so_manifest_test COMMAND go2cpp_so_manifest_test)
     set_tests_properties(go2cpp_so_manifest_test PROPERTIES TIMEOUT 180)
 
@@ -778,7 +783,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_fiber_select_test PRIVATE
         go2cpp_channel go2cpp_context go2cpp_scheduler go2cpp_fiber go2cpp_error)
     target_compile_options(go2cpp_fiber_select_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_fiber_select_test COMMAND go2cpp_fiber_select_test)
     set_tests_properties(go2cpp_fiber_select_test PROPERTIES TIMEOUT 120)
 
@@ -790,7 +795,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_select_lockorder_test PRIVATE
         go2cpp_channel go2cpp_context go2cpp_scheduler go2cpp_fiber go2cpp_error)
     target_compile_options(go2cpp_select_lockorder_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_select_lockorder_test COMMAND go2cpp_select_lockorder_test)
     set_tests_properties(go2cpp_select_lockorder_test PROPERTIES TIMEOUT 300)
 
@@ -813,7 +818,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress)
     target_link_libraries(go2cpp_compress_test PRIVATE go2cpp_compress)
     target_compile_options(go2cpp_compress_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_compress_test COMMAND go2cpp_compress_test)
     # 300s：压测 + 随机测试在 -O2 下约 10s，留足慢机器/Sanitizer 余量。
     set_tests_properties(go2cpp_compress_test PROPERTIES TIMEOUT 300)
@@ -838,7 +843,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_definitions(go2cpp_encoding_test PRIVATE
         GO2CPP_ENCODING_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/encoding/testdata")
     target_compile_options(go2cpp_encoding_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_encoding_test COMMAND go2cpp_encoding_test)
     set_tests_properties(go2cpp_encoding_test PROPERTIES TIMEOUT 300)
 
@@ -857,7 +862,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_definitions(go2cpp_hash_test PRIVATE
         GO2CPP_HASH_ORACLE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/hash/testdata/oracle.tsv
         GO2CPP_HASH_ORACLE_RANDOM_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/hash/testdata/oracle_random.tsv)
-    target_compile_options(go2cpp_hash_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_hash_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_hash_test COMMAND go2cpp_hash_test)
     set_tests_properties(go2cpp_hash_test PROPERTIES TIMEOUT 300)
 
@@ -869,7 +874,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_metrics_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_metrics_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_metrics_test COMMAND go2cpp_metrics_test)
     set_tests_properties(go2cpp_metrics_test PROPERTIES TIMEOUT 300)
 
@@ -889,7 +894,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_channel_concurrency PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_channel_concurrency PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_channel_concurrency
              COMMAND go2cpp_channel_concurrency)
     set_tests_properties(go2cpp_channel_concurrency PROPERTIES TIMEOUT 300)
@@ -908,7 +913,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_channel_thread_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_channel_thread_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_channel_thread_stress
              COMMAND go2cpp_channel_thread_stress
                  --rounds=2 --msgs=20000 --scenario=all
@@ -921,7 +926,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_worker_lifecycle PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_worker_lifecycle PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_worker_lifecycle COMMAND go2cpp_worker_lifecycle)
     set_tests_properties(go2cpp_worker_lifecycle PROPERTIES TIMEOUT 300)
 
@@ -931,7 +936,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_future_audit PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_future_audit PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_future_audit COMMAND go2cpp_future_audit)
     set_tests_properties(go2cpp_future_audit PROPERTIES TIMEOUT 300)
 
@@ -941,7 +946,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_sync_cancel_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_sync_cancel_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_sync_cancel_stress COMMAND go2cpp_sync_cancel_stress)
     # 复现器默认 5000 轮；慢机器 + TSan 下余量到 300s。
     set_tests_properties(go2cpp_sync_cancel_stress PROPERTIES TIMEOUT 300)
@@ -952,7 +957,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_io_audit PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_io_audit PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_io_audit COMMAND go2cpp_io_audit)
     set_tests_properties(go2cpp_io_audit PROPERTIES TIMEOUT 300)
 
@@ -966,7 +971,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_parking_condition_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_parking_condition_stress PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_parking_condition_stress
              COMMAND go2cpp_parking_condition_stress)
     set_tests_properties(go2cpp_parking_condition_stress PROPERTIES TIMEOUT 300)
@@ -981,7 +986,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_resource_history_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_resource_history_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_resource_history_test
              COMMAND go2cpp_resource_history_test)
     set_tests_properties(go2cpp_resource_history_test PROPERTIES TIMEOUT 120)
@@ -1088,7 +1093,7 @@ endif()
     target_link_libraries(go2cpp_bufio_test PRIVATE go2cpp_bufio)
     target_include_directories(go2cpp_bufio_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_options(go2cpp_bufio_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_bufio_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_bufio_test COMMAND go2cpp_bufio_test)
     set_tests_properties(go2cpp_bufio_test PROPERTIES TIMEOUT 180)
 
@@ -1097,17 +1102,22 @@ endif()
     target_link_libraries(go2cpp_bufio_stress PRIVATE go2cpp_bufio)
     target_include_directories(go2cpp_bufio_stress PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_options(go2cpp_bufio_stress PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_bufio_stress PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_bufio_stress COMMAND go2cpp_bufio_stress)
     set_tests_properties(go2cpp_bufio_stress PROPERTIES TIMEOUT 300)
 
+    # TODO(windows): 这两个测试走真实 TCP（MSG_NOSIGNAL / SHUT_WR / SHUT_RDWR /
+    # setsockopt 的 const void* 参数）并需要 WSAStartup，MSVC 下语义不对齐，
+    # 跳过；见 docs/plans/windows-autopilot.md 的 R5。文件 I/O 版的
+    # go2cpp_bufio_test / go2cpp_bufio_stress 仍构建。
+    if (NOT MSVC)
     # ---- bufio 批量 flush：策略/段/部分写/并发/TCP 真实写入 ----
     add_executable(go2cpp_bufio_batch_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/bufio/test_bufio_batch.cpp)
     target_link_libraries(go2cpp_bufio_batch_test PRIVATE go2cpp_bufio)
     target_include_directories(go2cpp_bufio_batch_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_options(go2cpp_bufio_batch_test PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_bufio_batch_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_bufio_batch_test COMMAND go2cpp_bufio_batch_test)
     set_tests_properties(go2cpp_bufio_batch_test PROPERTIES TIMEOUT 180)
 
@@ -1116,7 +1126,8 @@ endif()
     add_executable(go2cpp_bufio_batch_bench
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/bufio/bench_bufio_batch.cpp)
     target_link_libraries(go2cpp_bufio_batch_bench PRIVATE go2cpp_bufio)
-    target_compile_options(go2cpp_bufio_batch_bench PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_bufio_batch_bench PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    endif()
 
 if (GO2CPP_BUILD_EXAMPLES)
     # 示例按模块目录维护；目标名取文件名以保持旧版构建接口稳定.
@@ -1204,7 +1215,7 @@ if (GO2CPP_BUILD_EXAMPLES)
             ${CMAKE_CURRENT_SOURCE_DIR}/user/modules/${example_name}.cpp)
         target_link_libraries(go2cpp_${example_target} PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_${example_target} PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
         if (GO2CPP_BUILD_TESTS)
             add_test(NAME go2cpp_${example_target} COMMAND go2cpp_${example_target})
             set_tests_properties(go2cpp_${example_target} PROPERTIES TIMEOUT 30)
@@ -1220,51 +1231,51 @@ if (GO2CPP_BUILD_BENCHMARKS)
     add_executable(go2cpp_debug_observer_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/debug_observer_overhead_benchmark.cpp)
     target_link_libraries(go2cpp_debug_observer_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_debug_observer_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_debug_observer_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_debug_lock_selector_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/debug_lock_selector_overhead_benchmark.cpp)
     target_link_libraries(go2cpp_debug_lock_selector_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_debug_lock_selector_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_debug_lock_selector_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_debug_event_collector_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/debug_event_collector_benchmark.cpp)
     target_link_libraries(go2cpp_debug_event_collector_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_debug_event_collector_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_debug_event_collector_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_parking_condition_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/parking_condition_benchmark.cpp)
     target_link_libraries(go2cpp_parking_condition_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_parking_condition_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_parking_condition_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_sync_mutex_contention_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/sync_mutex_contention_benchmark.cpp)
     target_link_libraries(go2cpp_sync_mutex_contention_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_sync_mutex_contention_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_sync_mutex_contention_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_futex_mutex_contention_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/futex_mutex_contention_benchmark.cpp)
     target_link_libraries(go2cpp_futex_mutex_contention_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_futex_mutex_contention_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_futex_mutex_contention_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     # X-36：FutexMutex 与 std::mutex 的临界区长度 × 线程数开销矩阵。
     add_executable(go2cpp_lock_overhead_matrix_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/lock_overhead_matrix_benchmark.cpp)
     target_link_libraries(go2cpp_lock_overhead_matrix_benchmark PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_lock_overhead_matrix_benchmark PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     # X-36：GMP 环境下 FutexMutex（线程级）vs sync::Mutex（协程级）。
     add_executable(go2cpp_futex_mutex_fiber_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/futex_mutex_fiber_benchmark.cpp)
     target_link_libraries(go2cpp_futex_mutex_fiber_benchmark PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_futex_mutex_fiber_benchmark PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     target_compile_options(go2cpp_channel_vs_queue_benchmark PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_executable(go2cpp_timer_task_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/timer_task_benchmark.cpp)
     target_link_libraries(go2cpp_timer_task_benchmark PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_timer_task_benchmark PRIVATE -O2 -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_timer_task_benchmark PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     add_executable(go2cpp_gmp_compute_benchmark
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/gmp_compute_benchmark.cpp)
     target_link_libraries(go2cpp_gmp_compute_benchmark PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_gmp_compute_benchmark PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     add_executable(go2cpp_fiber_stack_probe
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/fiber_stack_probe.cpp)
@@ -1274,30 +1285,30 @@ if (GO2CPP_BUILD_BENCHMARKS)
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/spin_mutex_benchmark.cpp)
     target_link_libraries(go2cpp_spin_mutex_benchmark PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_spin_mutex_benchmark PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_fiber_stack_probe PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_fiber_stack_probe PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(go2cpp_io_epoll_fair_benchmark
             ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/io_epoll_fair_benchmark.cpp)
         target_link_libraries(go2cpp_io_epoll_fair_benchmark PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_io_epoll_fair_benchmark PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
         add_executable(go2cpp_mixed_random_benchmark
             ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/mixed_random_benchmark.cpp)
         target_link_libraries(go2cpp_mixed_random_benchmark PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_mixed_random_benchmark PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
         # GMP 协程 vs thread+epoll 的多场景对比（fork 子进程隔离，需要 Linux）
         add_executable(go2cpp_gmp_vs_thread_epoll_benchmark
             ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/gmp_vs_thread_epoll_benchmark.cpp)
         target_link_libraries(go2cpp_gmp_vs_thread_epoll_benchmark PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_gmp_vs_thread_epoll_benchmark PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     endif()
 
 
@@ -1313,7 +1324,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_fast_channel_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_fast_channel_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_fast_channel_test COMMAND go2cpp_fast_channel_test)
     set_tests_properties(go2cpp_fast_channel_test PROPERTIES TIMEOUT 300)
 
@@ -1321,7 +1332,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_fast_channel.cpp)
     target_link_libraries(go2cpp_fast_channel_bench PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_fast_channel_bench PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     # ---- 韧性三件套（resilience：Retry / CircuitBreaker / RateLimiter）----
     # header-only，不链接 go2cpp_runtime。此前只由
@@ -1331,8 +1342,8 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_resilience_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_options(go2cpp_resilience_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic -Werror -pthread)
-    target_link_options(go2cpp_resilience_test PRIVATE -pthread)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-pthread>)
+    target_link_options(go2cpp_resilience_test PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-pthread>)
     add_test(NAME go2cpp_resilience_test COMMAND go2cpp_resilience_test)
     set_tests_properties(go2cpp_resilience_test PROPERTIES TIMEOUT 300)
 
@@ -1348,7 +1359,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/net/test_simulated_network.cpp)
         target_link_libraries(go2cpp_simulated_network_test PRIVATE go2cpp_p2p)
         target_compile_options(go2cpp_simulated_network_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic -Werror)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
         add_test(NAME go2cpp_simulated_network_test
                  COMMAND go2cpp_simulated_network_test)
         set_tests_properties(go2cpp_simulated_network_test PROPERTIES TIMEOUT 300)

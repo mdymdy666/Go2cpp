@@ -21,10 +21,23 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>  // _getpid：Windows CRT 没有 unistd.h
+#else
 #include <unistd.h>
+#endif
 
 namespace go2cpp::debug {
 namespace {
+
+/// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
+long CurrentPid() noexcept {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 std::uint64_t SteadyNs() {
     return static_cast<std::uint64_t>(
@@ -770,7 +783,7 @@ DumpPayload DumpRuntimeInfo() {
     text.Head("go2cpp.dump.runtime/1");
     text.Key("consistent", "per_call");
     AppendConsistency(text, stamp);
-    text.Key("pid", static_cast<std::int64_t>(::getpid()));
+    text.Key("pid", static_cast<std::int64_t>(CurrentPid()));
     text.Key("debug_dump_enabled", EventRing::Enabled());
     text.Key("event_ring_enabled", EventRing::Enabled());
     text.Key("event_ring_threads", EventRing::ThreadCount());
@@ -779,7 +792,7 @@ DumpPayload DumpRuntimeInfo() {
     std::string json = "{\"schema\":\"go2cpp.dump.runtime/1\",\"version\":1";
     json += ",\"consistent\":\"per_call\"";
     json += JsonConsistency(stamp);
-    json += ",\"pid\":" + std::to_string(::getpid());
+    json += ",\"pid\":" + std::to_string(CurrentPid());
     json += ",\"debug_dump_enabled\":" + BoolText(EventRing::Enabled());
     json += ",\"event_ring_enabled\":" + BoolText(EventRing::Enabled());
     json += ",\"event_ring_threads\":" +

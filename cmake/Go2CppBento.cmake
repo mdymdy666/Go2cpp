@@ -26,7 +26,7 @@ if (GO2CPP_WITH_BENTO)
     # ChaCha20/Poly1305 在 -O0 下达不到；只给本模块与其测试加 -O2，
     # 不改变项目其他目标的默认优化级别。
     if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-        set(BENTO_OPT_FLAGS -O2)
+        set(BENTO_OPT_FLAGS ${GO2CPP_OPT_FLAGS})
     else()
         set(BENTO_OPT_FLAGS)
     endif()
@@ -65,7 +65,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento PUBLIC cxx_std_17)
     # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
-    target_compile_options(go2cpp_bento PRIVATE -Wall -Wextra -Wpedantic -Werror
+    target_compile_options(go2cpp_bento PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS}
         ${BENTO_OPT_FLAGS})
     # link.cpp 复用 platform::SetReuseAddr（SO_REUSEADDR 语义反转）。
     target_link_libraries(go2cpp_bento PUBLIC Threads::Threads go2cpp_platform)
@@ -116,7 +116,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bwe_gcc PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bwe_gcc PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     set_target_properties(go2cpp_bwe_gcc PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(go2cpp::bwe_gcc ALIAS go2cpp_bwe_gcc)
 
@@ -139,7 +139,7 @@ if (GO2CPP_WITH_BENTO)
                 $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
         target_compile_features(go2cpp_bento_app PUBLIC cxx_std_17)
         target_compile_options(go2cpp_bento_app PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         target_link_libraries(go2cpp_bento_app
             PUBLIC go2cpp_bento go2cpp_os go2cpp_hash Threads::Threads)
         set_target_properties(go2cpp_bento_app PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -165,7 +165,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento_transport PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bento_transport PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     # tcp_transport.cpp 复用 platform::SetReuseAddr。
     target_link_libraries(go2cpp_bento_transport PUBLIC Threads::Threads go2cpp_platform)
     set_target_properties(go2cpp_bento_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -183,7 +183,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento_capability PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bento_capability PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     set_target_properties(go2cpp_bento_capability PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(go2cpp::bento_capability ALIAS go2cpp_bento_capability)
 
@@ -199,7 +199,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento_session PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bento_session PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     target_link_libraries(go2cpp_bento_session
         PUBLIC go2cpp_bento go2cpp_bento_transport Threads::Threads)
     set_target_properties(go2cpp_bento_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -221,7 +221,7 @@ if (GO2CPP_WITH_BENTO)
         target_compile_features(go2cpp_bento_omni PUBLIC cxx_std_17)
         # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
         target_compile_options(go2cpp_bento_omni PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         target_link_libraries(go2cpp_bento_omni
             PUBLIC go2cpp_bento_transport go2cpp_channel go2cpp_bento Threads::Threads)
         set_target_properties(go2cpp_bento_omni PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -243,7 +243,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento_error PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bento_error PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     target_link_libraries(go2cpp_bento_error PUBLIC Threads::Threads)
     set_target_properties(go2cpp_bento_error PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(go2cpp::bento_error ALIAS go2cpp_bento_error)
@@ -259,7 +259,7 @@ if (GO2CPP_WITH_BENTO)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_bento_keystore PUBLIC cxx_std_17)
     target_compile_options(go2cpp_bento_keystore PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     target_link_libraries(go2cpp_bento_keystore
         PUBLIC go2cpp_bento_error Threads::Threads)
     # base64 解码复用 encoding/base64（不再自写一套）；目标由 Go2CppModules.cmake
@@ -284,7 +284,7 @@ if (GO2CPP_WITH_BENTO)
         target_compile_features(go2cpp_bento_http PUBLIC cxx_std_17)
         # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
         target_compile_options(go2cpp_bento_http PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         target_link_libraries(go2cpp_bento_http
             PUBLIC go2cpp_bento go2cpp_network Threads::Threads)
         set_target_properties(go2cpp_bento_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -315,7 +315,7 @@ if (GO2CPP_WITH_BENTO)
         target_compile_features(go2cpp_bento_ws PUBLIC cxx_std_17)
         # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
         target_compile_options(go2cpp_bento_ws PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         target_link_libraries(go2cpp_bento_ws
             PUBLIC go2cpp_bento go2cpp_network Threads::Threads)
         set_target_properties(go2cpp_bento_ws PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -337,7 +337,7 @@ if (GO2CPP_WITH_BENTO)
     target_compile_features(go2cpp_bento_socks PUBLIC cxx_std_17)
     # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
     target_compile_options(go2cpp_bento_socks PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
     # socks5 的 TCP_NODELAY 复用 net::Socket 的标准实现（accept 后设），
     # 因此需要链接 go2cpp_network；否则 Socket::SetTcpNoDelay 未定义。
     # socks5.cpp 复用 platform::SetReuseAddr（SO_REUSEADDR 语义反转）：
@@ -358,7 +358,7 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/net/test_bwe_gcc.cpp)
         target_link_libraries(bento_test_bwe_gcc PRIVATE go2cpp_bwe_gcc go2cpp_bento)
         target_compile_options(bento_test_bwe_gcc PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         add_test(NAME bento_bwe_gcc COMMAND bento_test_bwe_gcc)
         set_tests_properties(bento_bwe_gcc PROPERTIES TIMEOUT 120)
         # SOCKS5 骨架：纯协议编解码 + 真实回环（握手/无认证/CONNECT/域名/
@@ -369,7 +369,7 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
         target_link_libraries(bento_test_socks5 PRIVATE go2cpp_bento_socks)
         target_compile_options(bento_test_socks5 PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         add_test(NAME bento_socks5 COMMAND bento_test_socks5)
         set_tests_properties(bento_socks5 PROPERTIES TIMEOUT 120)
 
@@ -384,7 +384,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(${bento_error_test} PRIVATE go2cpp_bento_error)
             target_compile_options(${bento_error_test} PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         endforeach()
         add_test(NAME bento_error COMMAND bento_test_error)
         add_test(NAME bento_reflect COMMAND bento_test_reflect)
@@ -398,7 +398,7 @@ if (GO2CPP_WITH_BENTO)
         target_link_libraries(bento_test_keystore PRIVATE
             go2cpp_bento_keystore go2cpp_bento)
         target_compile_options(bento_test_keystore PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         add_test(NAME bento_keystore COMMAND bento_test_keystore)
         set_tests_properties(bento_keystore PROPERTIES TIMEOUT 180)
 
@@ -411,7 +411,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(bento_test_http_server PRIVATE go2cpp_bento_http)
             target_compile_options(bento_test_http_server PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_http_server COMMAND bento_test_http_server)
             set_tests_properties(bento_http_server PROPERTIES TIMEOUT 120)
         endif()
@@ -425,7 +425,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(bento_test_ws_server PRIVATE go2cpp_bento_ws)
             target_compile_options(bento_test_ws_server PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_ws_server COMMAND bento_test_ws_server)
             set_tests_properties(bento_ws_server PROPERTIES TIMEOUT 180)
         endif()
@@ -534,7 +534,7 @@ if (GO2CPP_WITH_BENTO)
             target_include_directories(${bento_app_module_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_compile_options(${bento_app_module_test} PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         endforeach()
         target_link_libraries(bento_test_capability PRIVATE go2cpp_bento_capability)
         target_link_libraries(bento_test_session PRIVATE go2cpp_bento_session)
@@ -546,7 +546,7 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
         target_link_libraries(bento_test_transport PRIVATE go2cpp_bento_transport go2cpp_bento)
         target_compile_options(bento_test_transport PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
 
         # MOD-15：通用字节中继。真实 TCP 回环 + 内存编排传输，覆盖背压/
         # 慢客户端/半关闭/超时；不依赖外部端口。
@@ -556,7 +556,7 @@ if (GO2CPP_WITH_BENTO)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
         target_link_libraries(bento_test_relay PRIVATE go2cpp_bento_transport)
         target_compile_options(bento_test_relay PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
 
         # UDP 数据报与 X25519 独立测试：数据报边界/截断/超时 + RFC 7748 向量。
         add_executable(bento_test_udp_transport
@@ -574,7 +574,7 @@ if (GO2CPP_WITH_BENTO)
             target_include_directories(${bento_primitive_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_compile_options(${bento_primitive_test} PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         endforeach()
         target_link_libraries(bento_test_udp_transport PRIVATE go2cpp_bento_transport)
         target_link_libraries(bento_test_udp_batch PRIVATE go2cpp_bento_transport)
@@ -590,7 +590,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(bento_test_omni_server PRIVATE go2cpp_bento_omni)
             target_compile_options(bento_test_omni_server PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_omni_server COMMAND bento_test_omni_server)
             set_tests_properties(bento_omni_server PROPERTIES TIMEOUT 120)
         endif()
@@ -605,7 +605,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(bento_test_omni_server_m1 PRIVATE go2cpp_bento_omni)
             target_compile_options(bento_test_omni_server_m1 PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_omni_server_m1 COMMAND bento_test_omni_server_m1)
             set_tests_properties(bento_omni_server_m1 PROPERTIES TIMEOUT 180)
         endif()
@@ -624,7 +624,7 @@ if (GO2CPP_WITH_BENTO)
             target_link_libraries(bento_bench_protocols PRIVATE
                 go2cpp_bento_omni go2cpp_bento_ws go2cpp_bento_socks go2cpp_bufio)
             target_compile_options(bento_bench_protocols PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_bench_protocols COMMAND bento_bench_protocols --correctness)
             set_tests_properties(bento_bench_protocols PROPERTIES TIMEOUT 900)
         endif()
@@ -653,7 +653,7 @@ if (GO2CPP_WITH_BENTO)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
                 target_link_libraries(${bento_app_test} PRIVATE go2cpp_bento_app)
                 target_compile_options(${bento_app_test} PRIVATE
-                    -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                    ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             endforeach()
             add_test(NAME bento_command COMMAND bento_test_command)
             add_test(NAME bento_file_transfer COMMAND bento_test_file_transfer)
@@ -712,7 +712,7 @@ if (GO2CPP_WITH_BENTO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(${bento_test_target} PRIVATE go2cpp_bento)
             target_compile_options(${bento_test_target} PRIVATE
-                -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         endforeach()
 
         add_test(NAME bento_link_loopback COMMAND bento_test_link_loopback)
@@ -751,7 +751,7 @@ if (GO2CPP_WITH_BENTO)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
                 target_link_libraries(${bento_optional_test} PRIVATE go2cpp_bento)
                 target_compile_options(${bento_optional_test} PRIVATE
-                    -Wall -Wextra -Wpedantic -Werror ${BENTO_OPT_FLAGS})
+                    ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
             endif()
         endforeach()
         if (TARGET bento_test_mqtt)
@@ -828,7 +828,7 @@ if (GO2CPP_WITH_BENTO)
             target_link_libraries(bento_channel_thread_stress PRIVATE
                 go2cpp_runtime)
             target_compile_options(bento_channel_thread_stress PRIVATE
-                -Wall -Wextra -Wpedantic ${BENTO_OPT_FLAGS})
+                ${GO2CPP_WARN_FLAGS} ${BENTO_OPT_FLAGS})
             add_test(NAME bento_channel_thread_stress
                      COMMAND bento_channel_thread_stress
                          --rounds=2 --msgs=20000 --scenario=all

@@ -93,7 +93,7 @@ target_include_directories(go2cpp_distributed
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_features(go2cpp_distributed PUBLIC cxx_std_17)
-target_compile_options(go2cpp_distributed PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(go2cpp_distributed PRIVATE ${GO2CPP_WARN_FLAGS})
 set_target_properties(go2cpp_distributed PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     VERSION ${PROJECT_VERSION}
@@ -121,7 +121,7 @@ if (GO2CPP_DISTRIBUTED_TESTS)
         add_executable(${target} ${ARGN})
         target_link_libraries(${target} PRIVATE go2cpp_distributed)
         target_include_directories(${target} PRIVATE ${GO2CPP_DISTRIBUTED_ROOT}/tests)
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target} PRIVATE ${GO2CPP_WARN_FLAGS})
     endfunction()
 
     go2cpp_distributed_add_test(go2cpp_distributed_registry_test

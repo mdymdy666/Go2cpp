@@ -32,7 +32,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/cache/test_stress.cpp)
     target_link_libraries(go2cpp_cache_test PRIVATE go2cpp_cache)
     target_compile_options(go2cpp_cache_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_cache_test COMMAND go2cpp_cache_test)
     set_tests_properties(go2cpp_cache_test PROPERTIES TIMEOUT 900)
 
@@ -42,7 +42,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/cache/cache_bench.cpp)
     target_link_libraries(go2cpp_cache_bench PRIVATE go2cpp_cache)
     target_compile_options(go2cpp_cache_bench PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_cache_bench COMMAND go2cpp_cache_bench --quick)
     set_tests_properties(go2cpp_cache_bench PROPERTIES TIMEOUT 600)
 endif()

@@ -57,6 +57,10 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <filesystem>
+
+// Windows 分支的 MatchChecked 用到 detail::MatchWithSeparator（match_impl.hpp）；
+// 该分支在 Linux 下不参与编译，此前漏了 include（见下方 925 行）。
+#include "match_impl.hpp"
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -922,7 +926,7 @@ std::string Join(const std::vector<std::string>& elems) {
 
 MatchResult MatchChecked(std::string_view pattern, std::string_view name) {
 #ifdef _WIN32
-    return detail::MatchWithSeparator(pattern, name, '\\', false);
+    return go2cpp::path::detail::MatchWithSeparator(pattern, name, '\\', false);
 #else
     return go2cpp::path::MatchChecked(pattern, name);
 #endif

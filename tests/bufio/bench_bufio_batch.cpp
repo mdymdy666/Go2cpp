@@ -47,14 +47,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <string>
 #include <string_view>
+#include <thread>
+#if defined(_WIN32)
+#include "go2cpp/platform/net_types.hpp"  // winsock2/ws2tcpip/iovec/ssize_t
+#include <process.h>                      // getpid
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
-#include <thread>
 #include <unistd.h>
+#endif
 #include <utility>
 #include <vector>
 

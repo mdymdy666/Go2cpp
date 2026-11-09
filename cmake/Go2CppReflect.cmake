@@ -35,7 +35,7 @@ if (GO2CPP_WITH_REFLECT)
                 $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
         target_compile_features(go2cpp_reflect PUBLIC cxx_std_17)
         # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
-        target_compile_options(go2cpp_reflect PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_compile_options(go2cpp_reflect PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
         set_target_properties(go2cpp_reflect PROPERTIES POSITION_INDEPENDENT_CODE ON)
         add_library(go2cpp::reflect ALIAS go2cpp_reflect)
     endif()

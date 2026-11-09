@@ -52,7 +52,12 @@
 #include <fcntl.h>
 #include <string>
 #include <string_view>
+#if defined(_WIN32)
+#include "go2cpp/platform/net_types.hpp"  // ssize_t；<io.h> 提供 read/write/close 旧名
+#include <process.h>                      // getpid
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace {

@@ -2,6 +2,74 @@ cmake_minimum_required(VERSION 3.20)
 
 project(go2cpp_runtime VERSION 0.1.0 LANGUAGES CXX)
 
+# ---------------------------------------------------------------------------
+# 编译器选项兼容层（MSVC / GCC 分支）
+#
+# 历史原因：本仓库长期只在 GCC/Clang 下构建，-Wall/-Wextra/-Wpedantic 与
+# -O2/-O3 是直接写进各 target_compile_options 的字面量。MSVC 收到 "-Wextra"
+# 会把它当作 /W 的数值参数，编译期直接报
+#   cl : error D8021: 无效的数值参数"/Wextra"
+# 因此把「警告级别 / 局部优化档 / 零警告门禁」收敛为三个变量，各 target 只
+# 引用变量，不再写死 GCC 选项：
+#   GO2CPP_WARN_FLAGS   —— 警告级别（GCC: -Wall -Wextra -Wpedantic；MSVC: /W4 /permissive-）
+#   GO2CPP_OPT_FLAGS    —— 局部优化档位（GCC: -O2；MSVC: /O2）
+#   GO2CPP_WERROR_FLAGS —— 零警告门禁（GCC: -Werror；MSVC 暂不设 /WX：
+#                          /W4 会暴露大量既有警告，先保证能编过，清完再加）
+#
+# 这里用 add_compile_options（追加语义），不会覆盖各 target 已有的
+# target_compile_options。MSVC 的 /utf-8 必须对**所有** TU 生效：源文件是
+# UTF-8 无 BOM 且含大量中文注释，缺它会被按 GBK 解析，报「语法错误: return」
+# 并连锁崩到 corecrt.h。
+# ---------------------------------------------------------------------------
+if (MSVC)
+    add_compile_options(
+        /utf-8
+        /DNOMINMAX
+        /DWIN32_LEAN_AND_MEAN
+        /D_CRT_SECURE_NO_WARNINGS)
+    set(GO2CPP_WARN_FLAGS /W4 /permissive-)
+    set(GO2CPP_OPT_FLAGS /O2)
+    # MSVC 下 DLL 只导出带 __declspec(dllexport) 的符号；本仓库没有导出宏，
+    # 于是 DLL 链接成功却不生成导入库（.lib），所有依赖它的可执行文件报
+    # `LNK1181: 无法打开输入文件 "Release\go2cpp_error.lib"`。用 CMake 官方
+    # 变量自动导出全部全局符号，等价 GCC 的默认「全部可见」行为。
+    set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # 但 WINDOWS_EXPORT_ALL_SYMBOLS 只导出函数、不导出**数据符号**：
+    # go2cpp::hash::IEEETable/CastagnoliTable/KoopmanTable 是 extern const
+    # 全局表，compress 与 hash_test 链接它们时报 LNK2001。项目没有
+    # __declspec(dllexport) 宏体系，因此 MSVC 下统一用静态库，绕开导入/
+    # 导出边界（Windows 上也是更常见的分发形态）。显式 SHARED 的目标
+    # （如 relay 的 LD_PRELOAD 垫片）不受该变量影响。
+    set(BUILD_SHARED_LIBS OFF)
+    # hook 是 Linux syscall interposer（要求所有模块共享同一份 TLS/FD 注册表，
+    # 因此只支持 BUILD_SHARED_LIBS=ON）；MSVC 下既用不到它，也与上面的静态库
+    # 冲突（Go2CppModules.cmake:23 会直接 FATAL_ERROR）。
+    set(GO2CPP_BUILD_HOOK OFF)
+    # Windows 系统库：htonl/htons/ntohl/ntohs/inet_pton/inet_ntop/WSAPoll
+    # 在 ws2_32.lib；GetAdaptersAddresses（p2p 本地地址枚举）在 iphlpapi.lib。
+    # GCC/Linux 下这些符号由 libc 提供，无需显式链接；MSVC 不链就报
+    # `LNK2019: 无法解析的外部符号 __imp_htonl`。
+    # link_libraries 是目录级命令，对之后创建的全部 target 生效
+    # （模块库、测试、示例），避免逐 target 重复声明。
+    link_libraries(ws2_32 iphlpapi)
+    set(GO2CPP_WERROR_FLAGS)
+else()
+    set(GO2CPP_WARN_FLAGS -Wall -Wextra -Wpedantic)
+    set(GO2CPP_OPT_FLAGS -O2)
+    set(GO2CPP_WERROR_FLAGS -Werror)
+endif()
+
+# TODO(windows): P2P / RPC 的传输层是纯 POSIX 实现（`socket`/`bind`/`recvfrom`/
+# `::close` 等系统调用：rpc/transport.cpp 25 处、p2p/turn_server.cpp 16 处、
+# p2p/transport.cpp 3 处），Windows 分支从未实现，完整 Winsock 移植属于独立
+# 任务。这里在 MSVC 下跳过这两个 target；见 docs/plans/windows-autopilot.md 的 R5。
+# 注意：option() 不覆盖已存在的普通变量，所以下面的 set() 能生效。
+if (MSVC)
+    message(STATUS "windows: skip go2cpp_p2p / go2cpp_rpc (POSIX-only; TODO R5)")
+    set(GO2CPP_WITH_P2P OFF)
+    set(GO2CPP_WITH_RPC OFF)
+endif()
+
 # 立即绑定所有 PLT/GOT 重定位（等价 LD_BIND_NOW=1）。
 #
 # 共享库默认使用懒绑定：首次调用某个跨库符号时，ld.so 的
@@ -65,6 +133,26 @@ include(cmake/Go2CppMetricsPrometheus.cmake)
 # app/CMakeLists.txt 内部按 TARGET 存在性判断，Bento 关闭时只打印跳过原因。
 if (GO2CPP_BUILD_EXAMPLES)
     add_subdirectory(user/modules/app)
+endif()
+
+# user/modules/app 的 CMakeLists 自带一份 GCC 警告选项（第 13 行
+# `set(GO2CPP_APP_WARNINGS -Wall -Wextra -Wpedantic)`）；MSVC 会把 "-Wextra"
+# 当成 /W 的数值参数并报 `cl : error D8021: 无效的数值参数"/Wextra"`。
+# 该文件不在本次改动的授权范围内，故在顶层把该目录已建目标 COMPILE_OPTIONS
+# 中的 GCC 专用项过滤掉（语义等价于 MSVC 分支不传这些选项）。
+if (MSVC AND GO2CPP_BUILD_EXAMPLES)
+    get_property(GO2CPP_APP_TARGETS DIRECTORY
+        "${CMAKE_CURRENT_SOURCE_DIR}/user/modules/app"
+        PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(GO2CPP_APP_TGT IN LISTS GO2CPP_APP_TARGETS)
+        get_target_property(GO2CPP_APP_TGT_OPTS ${GO2CPP_APP_TGT} COMPILE_OPTIONS)
+        if (GO2CPP_APP_TGT_OPTS)
+            list(FILTER GO2CPP_APP_TGT_OPTS EXCLUDE REGEX "^-W")
+            list(FILTER GO2CPP_APP_TGT_OPTS EXCLUDE REGEX "^-O[0-3s]$")
+            set_target_properties(${GO2CPP_APP_TGT} PROPERTIES
+                COMPILE_OPTIONS "${GO2CPP_APP_TGT_OPTS}")
+        endif()
+    endforeach()
 endif()
 
 # Reflect 测试（帧对接测试优先复用 go2cpp_bento，因此必须在 Bento 之后）。

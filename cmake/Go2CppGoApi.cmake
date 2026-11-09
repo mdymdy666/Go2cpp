@@ -33,7 +33,7 @@ if (TARGET go2cpp_socket_bufio_standalone)
         # 依赖源码有既存警告，本目标保持与 socket_bufio_standalone 相同的策略：
         # 只开常规警告，不把既有问题升级为构建失败。
         target_compile_options(go2cpp_go_api_channel PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
         target_link_libraries(go2cpp_go_api_channel
             PUBLIC go2cpp_socket_bufio_standalone Threads::Threads)
     endif()
@@ -118,7 +118,7 @@ foreach(go_api_test ${GO_API_TESTS})
     # include/go2cpp/concurrency/rwmutex.hpp 里既存的未使用变量警告留的出口
     # （该文件不在本任务变更范围内）。
     target_compile_options(${go_api_test} PRIVATE
-        -Wall -Wextra -Wpedantic -Werror -Wno-unused-variable)
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     add_test(NAME ${go_api_test} COMMAND ${go_api_test})
     set_tests_properties(${go_api_test} PROPERTIES TIMEOUT 180)
 endforeach()

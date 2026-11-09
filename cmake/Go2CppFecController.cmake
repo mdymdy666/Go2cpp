@@ -43,7 +43,7 @@ if (MSVC)
         /W4 /WX /permissive- /Zc:__cplusplus)
 else()
     target_compile_options(go2cpp_fec_controller PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
 endif()
 
 if (GO2CPP_BUILD_TESTS)
@@ -62,7 +62,7 @@ if (GO2CPP_BUILD_TESTS)
     else()
         # -Werror：模块是新增纯计算代码，警告必须当场清零，不留给后续。
         target_compile_options(go2cpp_fec_controller_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic -Werror)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     endif()
 
     add_test(NAME go2cpp_fec_controller_test

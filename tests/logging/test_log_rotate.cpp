@@ -42,6 +42,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#if defined(_WIN32)
+#include <direct.h>  // _mkdir
+#include <stdlib.h>  // _mktemp_s
+#endif
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -77,6 +81,17 @@ void Check(bool condition, const char* expression, const char* file, int line) {
 class TempDir final {
 public:
     explicit TempDir(const char* tag) {
+#if defined(_WIN32)
+        // Windows CRT 没有 mkdtemp：_mktemp_s 生成唯一名后 _mkdir 建目录。
+        char tmpl[260];
+        std::snprintf(tmpl, sizeof(tmpl),
+                      "%s\\go2cpp-log-rotate-%s-XXXXXX",
+                      std::filesystem::temp_directory_path().string().c_str(),
+                      tag);
+        if (::_mktemp_s(tmpl, sizeof(tmpl)) == 0 && ::_mkdir(tmpl) == 0) {
+            m_path = tmpl;
+        }
+#else
         std::string pattern = std::string("/tmp/go2cpp-log-rotate-") + tag +
                               "-XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -85,6 +100,7 @@ public:
         if (created != nullptr) {
             m_path = created;
         }
+#endif
     }
 
     ~TempDir() {

@@ -250,6 +250,11 @@ public:
      * @note 非阻塞语义：只取「当前内核队列里已到达」的包，不承诺凑满 count。
      *       这正是批量场景要的——一次系统调用带走所有已就绪数据报。
      *       返回后第 i 个槽位的 `received` / `from` 才有效（i < transferred）。
+     * @note **平台差异（Windows）**：Linux 是一次 `recvmmsg(2)`；Windows 没有
+     *       `recvmmsg`，实现为**循环 `WSARecvMsg`**（每个槽位一次系统调用），
+     *       但语义等价：仍然「一包一槽位」保持数据报边界、遇到无数据立即返回
+     *       已收条数、一条都没收到才等 timeout。性能低于 Linux 的单次批量调用，
+     *       这是已知代价；不要依赖「一次调用只陷入内核一次」做容量估算。
      */
     SocketResult recv_batch(RecvBatchEntry* entries, std::size_t count,
                             int flags = 0, Duration timeout = Duration::max());
@@ -264,6 +269,10 @@ public:
      *         调用方应把 [transferred, count) 作为下一批继续。只有一条都
      *         没发出时才返回 -1，`error` 给出 errno。
      * @note 部分成功不重试：重试会重复发送已经进入内核的数据报。
+     * @note **平台差异（Windows）**：Linux 是一次 `sendmmsg(2)`；Windows 实现为
+     *       **循环 `WSASendMsg`**（每条一次系统调用），语义等价：每 entry 独立
+     *       成一个数据报（UDP 边界不变）、部分成功返回已提交条数、第一条就
+     *       缓冲区满时按 timeout 等待后重试。性能低于 Linux 的批量系统调用。
      */
     SocketResult send_batch(const SendBatchEntry* entries, std::size_t count,
                             int flags = 0, Duration timeout = Duration::max());

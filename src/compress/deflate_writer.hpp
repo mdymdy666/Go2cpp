@@ -576,7 +576,16 @@ private:
             std::memcpy(&b, rhs + length, sizeof(b));
             const std::uint64_t diff = a ^ b;
             if (diff != 0) {
-#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if defined(_MSC_VER)
+                // MSVC 既不定义 __BYTE_ORDER__ 也没有 __builtin_clzll：逐位扫描
+                // 最低有效位。deflate 匹配长度不是热点，正确性优先；Linux 仍走
+                // 下面的 ctzll 快路径。
+                std::size_t bit = 0;
+                while (bit < 64 && ((diff >> bit) & 1u) == 0) {
+                    ++bit;
+                }
+                return length + (bit >> 3);
+#elif defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
                 return length + static_cast<std::size_t>(__builtin_ctzll(diff) >> 3);
 #else
                 return length + static_cast<std::size_t>(__builtin_clzll(diff) >> 3);

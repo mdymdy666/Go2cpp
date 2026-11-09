@@ -27,6 +27,49 @@
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+#if defined(_WIN32)
+// Windows 没有 mmap/mprotect/munmap。Fiber 栈只用到三种操作：整段保留
+// （PROT_NONE）、提交/回退顶部窗口（RW <-> PROT_NONE）、整体释放。这里用
+// VirtualAlloc/VirtualProtect/VirtualFree 提供最小的同名实现，只覆盖本文件
+// 实际用到的参数形态；Linux 分支仍走真正的系统调用，行为零变化。
+// 注意：growable stack（SIGSEGV 按需增长）只在 Linux/x86_64 启用，Windows
+// 走固定栈，因此 `m_reserve == 0`，不会进入 arena 的按段提交逻辑。
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_PRIVATE 0
+#define MAP_ANONYMOUS 0
+#define MAP_NORESERVE 0
+#define MAP_FAILED nullptr
+
+inline void* mmap(void* /*hint*/, std::size_t length, int prot, int /*flags*/,
+                  int /*fd*/, long long /*offset*/) noexcept {
+    if (prot == PROT_NONE) {
+        return ::VirtualAlloc(nullptr, length, MEM_RESERVE, PAGE_NOACCESS);
+    }
+    return ::VirtualAlloc(nullptr, length, MEM_COMMIT | MEM_RESERVE,
+                          PAGE_READWRITE);
+}
+
+inline int mprotect(void* addr, std::size_t length, int prot) noexcept {
+    DWORD old = 0;
+    if (!::VirtualProtect(addr, length,
+                          prot == PROT_NONE ? PAGE_NOACCESS : PAGE_READWRITE,
+                          &old)) {
+        return -1;
+    }
+    if (prot != PROT_NONE && old == PAGE_NOACCESS) {
+        // VirtualProtect 只改保护属性，不会把 MEM_RESERVE 变成 MEM_COMMIT；
+        // 首次从 PROT_NONE 转 RW 时必须显式提交物理页。
+        return ::VirtualAlloc(addr, length, MEM_COMMIT, PAGE_READWRITE) ? 0 : -1;
+    }
+    return 0;
+}
+
+inline int munmap(void* addr, std::size_t /*length*/) noexcept {
+    return ::VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1;
+}
+#endif  // _WIN32
 
 #include "go2cpp/debug/debug_resources.hpp"
 #include "go2cpp/error/error_fiber.hpp"
@@ -47,11 +90,17 @@
 // 编译期显式告警，避免调用方误以为默认栈仍会按需增长。固定栈容量取
 // Fiber::DefaultStackSize()（128 KiB，与调度器任务同源），可被
 // SchedulerConfig::fiber_stack_size / Fiber 构造参数覆盖。
+#if defined(_MSC_VER)
+#pragma message("go2cpp: growable fiber stack requires Linux/x86_64; falling back to fixed-size stacks (default 128 KiB)")
+#else
 #warning "go2cpp: growable fiber stack requires Linux/x86_64; falling back to fixed-size stacks (default 128 KiB)"
 #endif
+#endif
 
-#include <sys/mman.h>
+#if !defined(_WIN32)
+#include <sys/mman.h>  // mprotect/mmap：growable stack 后端（Linux only）
 #include <unistd.h>
+#endif
 #if defined(__has_include)
 #if __has_include(<valgrind/valgrind.h>)
 #include <valgrind/valgrind.h>
@@ -356,6 +405,13 @@ inline void store_errno(int value) noexcept { *errno_slot() = value; }
 //    否则会把无关的 errno 泄漏给调用方；
 // 2. 结果要检查能否放进 `size_t`（32 位平台上 long 可能更宽）。
 std::size_t query_native_page_size() {
+#if defined(_WIN32)
+    // Windows 没有 sysconf(_SC_PAGESIZE)：GetSystemInfo 给出同一语义的页大小
+    // （栈映射按 dwPageSize 对齐；dwAllocationGranularity 是保留粒度，不用于此）。
+    SYSTEM_INFO info{};
+    ::GetSystemInfo(&info);
+    return static_cast<std::size_t>(info.dwPageSize);
+#else
     const int saved_errno = errno;
     const long raw_page_size = ::sysconf(_SC_PAGESIZE);
     if (raw_page_size <= 0) {
@@ -370,7 +426,15 @@ std::size_t query_native_page_size() {
         throw std::length_error("fiber page size is not representable");
     }
     return static_cast<std::size_t>(page_size);
+#endif
 }
+
+#if !defined(GO2CPP_FIBER_GROWABLE_STACK)
+// growable stack 只在 Linux/x86_64 启用；其它平台（含 Windows 固定栈）没有
+// 对应的线程支持安装逻辑。这里给一个恒 false 的桩，让共用调用点保持单一写法
+// （m_stack_hot 在非 growable 下恒为 nullptr，短路不会真正调用）。
+inline bool ensure_growable_thread_support() noexcept { return false; }
+#endif
 
 /// @brief 进程页大小（生命周期内不变，缓存一次）。
 /// @details 每次 Fiber 构造都要用页大小做对齐；sysconf 虽被 glibc 缓存，

@@ -30,13 +30,32 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>  // _getpid：Windows CRT 没有 unistd.h
+#else
 #include <unistd.h>
+#endif
+
+namespace {
+
+/// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
+long TestProcessId() noexcept {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // 被反射的结构体：字段表由 GO2CPP_REFLECT_FIELD 生成。
@@ -400,8 +419,10 @@ void ScenarioHotReload() {
     if (!pool) {
         return;
     }
-    const std::string path = "/tmp/go2cpp_config_reflect_" +
-                             std::to_string(static_cast<long>(::getpid())) + ".ini";
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("go2cpp_config_reflect_" + std::to_string(TestProcessId()) + ".ini"))
+            .string();
     Check(WriteFile(path, "[reload]\npool={\"threads\":3}\n"), "写初始配置");
 
     std::atomic<int> notified{0};

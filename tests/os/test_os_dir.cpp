@@ -1,3 +1,17 @@
+#if defined(_WIN32)
+// TODO(windows): 见 docs/plans/windows-autopilot.md 的「无法实现清单」W6。
+// Windows 没有 symlink/readlink/ftruncate/d_type 等 POSIX 目录语义，本测试
+// 整体跳过：打印原因并返回 0，便于 ctest 区分「未跑」与「设计上不支持」。
+#include <cstdio>
+
+int main() {
+    std::printf(
+        "[SKIP] test_os_dir: Windows 无 symlink/readlink/ftruncate/d_type 语义（Linux 专属）\n");
+    return 0;
+}
+
+#else  // !defined(_WIN32)
+
 /**
  * @file test_os_dir.cpp
  * @brief `os` 模块的目录 / 符号链接 / 时间戳 / Sync / Truncate 测试。
@@ -566,3 +580,5 @@ int main() {
     }
     return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

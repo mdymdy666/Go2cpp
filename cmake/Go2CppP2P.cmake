@@ -47,7 +47,7 @@ if (GO2CPP_WITH_P2P)
             ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p)
     target_compile_features(go2cpp_p2p PUBLIC cxx_std_17)
     # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
-    target_compile_options(go2cpp_p2p PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(go2cpp_p2p PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     target_link_libraries(go2cpp_p2p PUBLIC Threads::Threads)
     set_target_properties(go2cpp_p2p PROPERTIES
         EXPORT_NAME p2p
@@ -82,7 +82,7 @@ if (GO2CPP_WITH_P2P)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
             target_compile_options(${p2p_test} PRIVATE
-                -O2 -Wall -Wextra -Wpedantic)
+                ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
             add_test(NAME ${p2p_test} COMMAND ${p2p_test})
             # 测试含 3~5s 的连接超时与压测；慢机器留足余量。
             set_tests_properties(${p2p_test} PROPERTIES TIMEOUT 300)
@@ -93,21 +93,21 @@ if (GO2CPP_WITH_P2P)
         add_executable(p2p_bench
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/bench_p2p.cpp)
         target_link_libraries(p2p_bench PRIVATE go2cpp_p2p)
-        target_compile_options(p2p_bench PRIVATE -O2 -Wall -Wextra -Wpedantic)
+        target_compile_options(p2p_bench PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
         # 每包固定税压测（1e7 包，真实 UDP 回环）：仅构建，不进 ctest。
         add_executable(p2p_bench_fixed_tax
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/bench_p2p_fixed_tax.cpp)
         target_link_libraries(p2p_bench_fixed_tax PRIVATE go2cpp_p2p)
         target_compile_options(p2p_bench_fixed_tax PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
         # 每包用户态开销微基准（内存 transport，无内核 syscall）。
         add_executable(p2p_bench_memory
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/bench_p2p_memory.cpp)
         target_link_libraries(p2p_bench_memory PRIVATE go2cpp_p2p)
         target_compile_options(p2p_bench_memory PRIVATE
-            -O2 -Wall -Wextra -Wpedantic)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     endif()
 
     message(STATUS "P2P NAT traversal: ON (tests=${GO2CPP_P2P_TESTS})")

@@ -33,6 +33,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#endif
+#if defined(_WIN32)
+#include <direct.h>  // _mkdir
+#include <stdlib.h>  // _mktemp_s
+#endif
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -63,6 +70,21 @@ void Check(bool condition, const char* expression, const char* file, int line) {
 class TempDir final {
 public:
     explicit TempDir(const char* tag) {
+#if defined(_WIN32)
+        // Windows CRT 没有 mkdtemp：在临时目录下按 pid+序号试建唯一目录。
+        std::error_code ec;
+        const auto base = std::filesystem::temp_directory_path(ec);
+        const std::string prefix = std::string("go2cpp-config-watch-") + tag +
+                                   "-" + std::to_string(::_getpid()) + "-";
+        for (unsigned attempt = 0; attempt < 256 && !ec; ++attempt) {
+            const auto candidate = base / (prefix + std::to_string(attempt));
+            if (std::filesystem::create_directory(candidate, ec) && !ec) {
+                m_path = candidate.string();
+                break;
+            }
+            ec.clear();
+        }
+#else
         std::string pattern = std::string("/tmp/go2cpp-config-watch-") + tag +
                               "-XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -71,6 +93,7 @@ public:
         if (created != nullptr) {
             m_path = created;
         }
+#endif
     }
 
     ~TempDir() {

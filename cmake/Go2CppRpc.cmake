@@ -40,7 +40,7 @@ target_include_directories(go2cpp_rpc
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(go2cpp_rpc PUBLIC cxx_std_17)
 # 新增目标按零警告维护：模块内全部代码都在本次变更范围内。
-target_compile_options(go2cpp_rpc PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(go2cpp_rpc PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 set_target_properties(go2cpp_rpc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # 编解码失败、handler 异常、连接断开走统一日志；log 不反向依赖 rpc，无环。
 target_link_libraries(go2cpp_rpc PUBLIC go2cpp_frame go2cpp_reflect go2cpp_log
@@ -62,7 +62,7 @@ if (GO2CPP_BUILD_TESTS AND GO2CPP_RPC_TESTS)
     foreach(rpc_test go2cpp_rpc_protocol_test go2cpp_rpc_test go2cpp_rpc_stream_test)
         target_include_directories(${rpc_test} PRIVATE ${GO2CPP_RPC_TEST_DIR})
         target_link_libraries(${rpc_test} PRIVATE go2cpp_rpc)
-        target_compile_options(${rpc_test} PRIVATE -O2 -Wall -Wextra -Wpedantic -Werror)
+        target_compile_options(${rpc_test} PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     endforeach()
 
     add_test(NAME go2cpp_rpc_protocol_test COMMAND go2cpp_rpc_protocol_test)
@@ -77,7 +77,7 @@ if (GO2CPP_BUILD_TESTS AND GO2CPP_RPC_TESTS)
     add_executable(go2cpp_rpc_bench ${GO2CPP_RPC_TEST_DIR}/bench_rpc.cpp)
     target_include_directories(go2cpp_rpc_bench PRIVATE ${GO2CPP_RPC_TEST_DIR})
     target_link_libraries(go2cpp_rpc_bench PRIVATE go2cpp_rpc)
-    target_compile_options(go2cpp_rpc_bench PRIVATE -O3 -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(go2cpp_rpc_bench PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 
     # WebSocket 适配器端到端（只在 network 目标存在时构建；不拉入额外默认依赖）。
     if (TARGET go2cpp_network)
@@ -87,7 +87,7 @@ if (GO2CPP_BUILD_TESTS AND GO2CPP_RPC_TESTS)
         target_link_libraries(go2cpp_rpc_websocket_test PRIVATE
             go2cpp_rpc go2cpp_network)
         target_compile_options(go2cpp_rpc_websocket_test PRIVATE
-            -O2 -Wall -Wextra -Wpedantic -Werror)
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
         add_test(NAME go2cpp_rpc_websocket_test COMMAND go2cpp_rpc_websocket_test)
         set_tests_properties(go2cpp_rpc_websocket_test PROPERTIES TIMEOUT 300)
     endif()

@@ -27,7 +27,12 @@
 #include "go2cpp/path/path.hpp"
 
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <io.h>       // unlink 的 POSIX 旧名
+#include <process.h>  // getpid
+#else
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -84,8 +89,16 @@ void WriteFile(const std::string& path, const std::string& content) {
 
 void MakeSymlink(const std::string& target, const std::string& link) {
     ::unlink(link.c_str());
+#if defined(_WIN32)
+    // Windows 没有 symlink(2)：std::filesystem::create_symlink 底层走
+    // CreateSymbolicLinkW（创建目录符号链接需要开发者模式/管理员权限）。
+    std::error_code error;
+    std::filesystem::create_symlink(target, link, error);
+    Check(!error, ("创建符号链接失败: " + link).c_str());
+#else
     Check(::symlink(target.c_str(), link.c_str()) == 0,
           ("创建符号链接失败: " + link).c_str());
+#endif
 }
 
 /// 测试根目录的规范形式（/tmp 本身可能是符号链接，比较时要先解析）。

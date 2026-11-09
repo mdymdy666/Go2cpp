@@ -30,7 +30,7 @@ target_include_directories(go2cpp_frame PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(go2cpp_frame PUBLIC cxx_std_17)
 # 新增目标按零警告维护：本模块全部代码都在本次变更范围内。
-target_compile_options(go2cpp_frame PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(go2cpp_frame PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 target_link_libraries(go2cpp_frame PUBLIC go2cpp_hash)
 
 if (GO2CPP_BUILD_TESTS)
@@ -38,7 +38,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/frame/test_frame_codec.cpp)
     target_link_libraries(go2cpp_frame_codec_test PRIVATE go2cpp_frame)
     target_compile_options(go2cpp_frame_codec_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic -Werror)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     add_test(NAME go2cpp_frame_codec_test COMMAND go2cpp_frame_codec_test)
     set_tests_properties(go2cpp_frame_codec_test PROPERTIES TIMEOUT 900)
 endif()

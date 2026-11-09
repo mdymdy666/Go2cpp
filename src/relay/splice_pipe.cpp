@@ -34,11 +34,24 @@
 #include <thread>
 #include <utility>
 
+// socket / poll / shutdown 的类型与函数统一由平台适配头提供：
+// - Linux：本头聚合 <poll.h> + <sys/socket.h> + <unistd.h>（与原先逐字等价）；
+// - Windows：winsock2.h 的 WSAPOLLFD / WSAPoll / POLLERR / POLLNVAL。
+// Windows 侧 `WaitFd` 与 `Loop` 一样在运行时不可达（`Supported()` 为假），
+// 但它仍必须编译通过——因此不能把整套 poll 类型留在 `#if __linux__` 内。
+#include "go2cpp/platform/net_types.hpp"
+
+// 兜底：winsock2.h 与 <poll.h> 都定义了这两个宏；仅防「工具链裁剪」的
+// 极小概率情形。数值取自 winsock2.h（POLLERR=0x0001 / POLLNVAL=0x0004）。
+#ifndef POLLERR
+#define POLLERR 0x0001
+#endif
+#ifndef POLLNVAL
+#define POLLNVAL 0x0004
+#endif
+
 #if defined(__linux__)
 #include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #endif
 
 namespace go2cpp {
@@ -186,7 +199,7 @@ struct SplicePipe::State final
      */
     static bool WaitFd(int fd, short events, int budget_ms) {
         for (;;) {
-            struct pollfd entry{};
+            pollfd entry{};
             entry.fd = fd;
             entry.events = events;
             const int ready = ::poll(&entry, 1, budget_ms);

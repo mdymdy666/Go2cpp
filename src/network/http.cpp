@@ -23,10 +23,21 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 #if defined(_WIN32)
 // _open/_close/_O_NOINHERIT：Windows 上等价于 POSIX 的 open/close/O_CLOEXEC。
+// Windows CRT 没有 unistd.h；close 的替身是 _close（上面已引入 <io.h>）。
 #include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+// MSVC 的 <sys/stat.h> 只有 _S_IFMT/_S_IFDIR/_S_IFREG，没有 POSIX 的
+// S_ISDIR/S_ISREG 宏；静态文件服务要按目录/普通文件分流，这里补等价宏。
+#if !defined(S_ISDIR)
+#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
+#endif
+#if !defined(S_ISREG)
+#define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
 #endif
 
 namespace go2cpp::http {
@@ -1098,7 +1109,11 @@ bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
         }
         remaining -= static_cast<std::uint64_t>(written.transferred);
     }
+#if defined(_WIN32)
+    (void)::_close(fd);
+#else
     (void)::close(fd);
+#endif
     return ok;
 }
 

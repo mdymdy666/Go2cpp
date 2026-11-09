@@ -55,7 +55,7 @@ else()
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_target_properties(go2cpp_relay PROPERTIES INSTALL_RPATH "$ORIGIN")
     endif()
-    target_compile_options(go2cpp_relay PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_relay PRIVATE ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_relay PUBLIC go2cpp_context Threads::Threads)
 endif()
 
@@ -65,7 +65,7 @@ if (GO2CPP_BUILD_TESTS)
         add_executable(${target} ${ARGN})
         target_link_libraries(${target} PRIVATE go2cpp_relay)
         target_include_directories(${target} PRIVATE ${GO2CPP_RELAY_ROOT}/tests)
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target} PRIVATE ${GO2CPP_WARN_FLAGS})
     endfunction()
 
     go2cpp_relay_add_test_target(go2cpp_relay_hub_test
@@ -81,16 +81,21 @@ if (GO2CPP_BUILD_TESTS)
     go2cpp_relay_add_test_target(go2cpp_relay_lease_90s_test
         ${GO2CPP_RELAY_TESTS_DIR}/test_lease_90s.cpp)
 
+    # TODO(windows): 墙钟跳变垫片靠 LD_PRELOAD + dlsym(RTLD_NEXT) 拦截
+    # clock_gettime；MSVC/Windows 无 dlopen/LD_PRELOAD 等价机制，跳过该用例。
+    # 见 docs/plans/windows-autopilot.md 的 R5。
+    if (NOT MSVC)
     # 墙钟跳变垫片：只在测试进程内通过 LD_PRELOAD 生效，不链接 relay 库。
     add_library(go2cpp_relay_fake_clock SHARED
         ${GO2CPP_RELAY_TESTS_DIR}/fake_clock_jump.cpp)
     target_link_libraries(go2cpp_relay_fake_clock PRIVATE ${CMAKE_DL_LIBS})
-    target_compile_options(go2cpp_relay_fake_clock PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_relay_fake_clock PRIVATE ${GO2CPP_WARN_FLAGS})
 
     go2cpp_relay_add_test_target(go2cpp_relay_lease_clockjump_test
         ${GO2CPP_RELAY_TESTS_DIR}/test_lease_clockjump.cpp)
     target_link_libraries(go2cpp_relay_lease_clockjump_test PRIVATE ${CMAKE_DL_LIBS})
     add_dependencies(go2cpp_relay_lease_clockjump_test go2cpp_relay_fake_clock)
+    endif()
 
     # 压测/基准：只构建，不注册 ctest（避免把计时噪声带进回归）。
     go2cpp_relay_add_test_target(go2cpp_relay_bench
@@ -101,15 +106,17 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME relay_heartbeat COMMAND go2cpp_relay_heartbeat_test)
     add_test(NAME relay_scenarios COMMAND go2cpp_relay_scenarios_test)
     add_test(NAME relay_lease_90s COMMAND go2cpp_relay_lease_90s_test)
-    add_test(NAME relay_lease_clockjump
-        COMMAND ${CMAKE_COMMAND} -E env
-            "LD_PRELOAD=$<TARGET_FILE:go2cpp_relay_fake_clock>"
-            "GO2CPP_RELAY_FAKE_CLOCK=1"
-            $<TARGET_FILE:go2cpp_relay_lease_clockjump_test>)
-
     set_tests_properties(relay_hub relay_lease relay_heartbeat relay_scenarios
         PROPERTIES LABELS relay TIMEOUT 180)
-    set_tests_properties(relay_lease_clockjump PROPERTIES LABELS relay TIMEOUT 180)
+    # 墙钟跳变用例依赖 LD_PRELOAD 垫片，MSVC 下该 target 不构建（见上方 TODO）。
+    if (NOT MSVC)
+        add_test(NAME relay_lease_clockjump
+            COMMAND ${CMAKE_COMMAND} -E env
+                "LD_PRELOAD=$<TARGET_FILE:go2cpp_relay_fake_clock>"
+                "GO2CPP_RELAY_FAKE_CLOCK=1"
+                $<TARGET_FILE:go2cpp_relay_lease_clockjump_test>)
+        set_tests_properties(relay_lease_clockjump PROPERTIES LABELS relay TIMEOUT 180)
+    endif()
     set_tests_properties(relay_lease_90s PROPERTIES LABELS "relay;long" TIMEOUT 150)
 
     # TSan：Hub 的 1e5 并发用例用同一份源码单独编译一份带 -fsanitize=thread
@@ -125,7 +132,7 @@ if (GO2CPP_BUILD_TESTS)
                 ${GO2CPP_RELAY_ROOT}/tests)
             target_compile_options(go2cpp_relay_hub_tsan_test PRIVATE
                 -O1 -g -fsanitize=thread -fno-omit-frame-pointer
-                -Wall -Wextra -Wpedantic)
+                ${GO2CPP_WARN_FLAGS})
             target_link_options(go2cpp_relay_hub_tsan_test PRIVATE -fsanitize=thread)
             target_link_libraries(go2cpp_relay_hub_tsan_test PRIVATE Threads::Threads)
 

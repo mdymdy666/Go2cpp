@@ -16,7 +16,7 @@ if (GO2CPP_WITH_REFLECT AND GO2CPP_REFLECT_TESTS)
     add_executable(go2cpp_reflect_codec_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflect/test_reflect_codec.cpp)
     target_compile_options(go2cpp_reflect_codec_test PRIVATE
-        -Wall -Wextra -Wpedantic -Werror)
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     target_link_libraries(go2cpp_reflect_codec_test PRIVATE
         go2cpp_reflect Threads::Threads)
 

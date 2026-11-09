@@ -1,3 +1,17 @@
+#if defined(_WIN32)
+// TODO(windows): 见 docs/plans/windows-autopilot.md 的「无法实现清单」W6。
+// Windows 没有 sys/time.h、S_ISSOCK、pread/pwrite 的 POSIX 语义，本测试
+// 整体跳过：打印原因并返回 0，便于 ctest 区分「未跑」与「设计上不支持」。
+#include <cstdio>
+
+int main() {
+    std::printf(
+        "[SKIP] test_os_file: Windows 无 sys/time.h/S_ISSOCK/pread/pwrite 语义（os::File 边界不同）\n");
+    return 0;
+}
+
+#else  // !defined(_WIN32)
+
 /**
  * @file test_os_file.cpp
  * @brief `go2cpp::os` 模块测试（开荒版）。
@@ -1060,3 +1074,5 @@ int main() {
     }
     return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

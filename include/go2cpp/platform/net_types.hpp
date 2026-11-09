@@ -57,6 +57,9 @@
  * - **不伪装语义不同的 POSIX 系统调用**：`read`/`write`/`close`/`recvmsg`/
  *   `sendmmsg` 在 Windows 上名字或语义不同，本头**不**提供同名包装——调用方要么
  *   拿到明确的编译错误，要么拿到运行时 `ENOSYS`，绝不给「看起来能跑」的半成品。
+ *   例外：`net::Socket` 在 `socket.cpp` 内部用 `WSASendMsg`/`WSARecvMsg` 实现了
+ *   `sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg` 的等价语义（UDP 保持数据报边界），
+ *   那是 `Socket` 的实现细节，不是本头导出的同名包装。
  *   例外是**语义可对齐且差异已在头内逐条标注**的三类：`poll`（仅 socket）、
  *   `fsync`/`fdatasync`（`_commit`，仅文件 fd）、`pread`/`pwrite`（模拟，不原子）；
  *   它们出现在「Windows 能力适配矩阵」里，调用方必须读对应的差异说明。
@@ -105,6 +108,13 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+// WSAMSG / MSG_TRUNC / LPFN_WSASENDMSG / LPFN_WSARECVMSG 的权威来源是 mswsock.h：
+// MSVC 的 winsock2.h 只到 ws2def.h（WSAMSG 在那里），MinGW 的 winsock2.h 自带
+// WSAMSG 但 MSG_TRUNC 在 mswsock.h。两种工具链都包含它，语义一致。
+// 注意：**不要**直接用其中的 LPFN_WSASENDMSG/LPFN_WSARECVMSG——前者被
+// _WIN32_WINNT >= 0x0600 守卫，后者在 MinGW-w64 13 里少了 lpFlags 参数
+// （头文件 bug）。net::Socket 在 socket.cpp 里用自定义签名 + 自定 GUID 实现。
+#include <mswsock.h>
 
 // windows.h（winbase.h）定义了 `#define Yield() SwitchToThread()`，会劫持本项目
 // 的协程让出函数 `Scheduler::Yield(task)`，报
@@ -142,6 +152,24 @@ typedef struct sockaddr_un {
 typedef ADDRESS_FAMILY sa_family_t;
 #endif
 
+// MSVC 的 <sys/types.h> 不提供 POSIX 的 ssize_t（MinGW-w64 提供）。
+// Windows 的等价类型是 SSIZE_T（BaseTsd.h：Win64 下 LONG_PTR，与 size_t 同宽，
+// 同为「有符号字节计数」）；本头 readv/writev/pread/pwrite 包装的返回类型依赖它。
+// 用本项目独立守卫，避免与将来引入的、同样 typedef ssize_t 的第三方头冲突。
+#if defined(_MSC_VER) && !defined(GO2CPP_SSIZE_T_DEFINED)
+#define GO2CPP_SSIZE_T_DEFINED 1
+typedef SSIZE_T ssize_t;
+#endif
+
+// MSVC 的 <sys/types.h> 不提供 POSIX 的 mode_t（MinGW-w64 提供）。
+// Windows 的权限位由 _S_IFMT/_S_IFDIR 表达，语义与 POSIX 一致，仅类型名缺；
+// os::File::Open/Create 与 os::MkdirAll 的默认参数需要它。
+// 用本项目独立守卫，避免与将来引入的、同样 typedef mode_t 的第三方头冲突。
+#if defined(_MSC_VER) && !defined(GO2CPP_MODE_T_DEFINED)
+#define GO2CPP_MODE_T_DEFINED 1
+typedef unsigned short mode_t;
+#endif
+
 // ===========================================================================
 // POSIX IO 类型与函数的 Windows 适配（poll / iovec / msghdr / SIGPIPE）
 // ===========================================================================
@@ -160,6 +188,7 @@ typedef ADDRESS_FAMILY sa_family_t;
 // | `pread` / `pwrite` | 原生 `<unistd.h>` | **模拟**：`_lseeki64 + _read/_write` | **不原子**：同一 fd 上的并发调用会互踩文件指针，只适用于单线程顺序访问（或多线程下由调用方加锁）；`count` 上限 `unsigned int`，超过返回 `EINVAL` |
 // | `uid_t` / `gid_t` | 原生 `<sys/types.h>` | **类型占位**：`unsigned int` | Windows 的进程身份是 SID，没有整数用户 ID；只保证 `std::optional<uid_t>` 之类的声明可编译，**不**提供 setuid 语义 |
 // | `O_CLOEXEC` / `O_DIRECTORY` / `O_NONBLOCK` / `O_NOFOLLOW` / `O_SYNC` | 原生 `<fcntl.h>` | **部分可用** | `O_CLOEXEC` 映射到 `O_NOINHERIT`（MinGW 的 `_open` 真正识别，实际生效）；其余无等价物，定义为 0（无害常量），调用点必须自己处理语义差异 |
+// | `sendmsg` / `recvmsg` / `sendmmsg` / `recvmmsg` | 原生多缓冲数据报收发 | **等价实现，在 `net::Socket` 内部**：`WSASendMsg`/`WSARecvMsg`（运行时 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` 取函数指针）；取不到时降级 `WSASend`/`WSARecv`/`WSASendTo`/`WSARecvFrom`，仍是一次调用提交全部 `WSABUF` | 本头**不提供同名包装**（见「边界」一节）。`iovec`→`WSABUF` 必须**逐项转换**（字段顺序相反：`{base,len}` vs `{len,buf}`，`reinterpret_cast` 必错）。UDP 上保持「一次调用 = 一个数据报」的消息边界，缓冲区不足按 `MSG_TRUNC` 语义返回已复制字节数。`sendmmsg`/`recvmmsg` 在 Windows 上是**循环**（一次一条），部分成功返回已处理条数（与 Linux 一致），但性能低于 Linux 的单次系统调用批量 |
 //
 // ## 使用约束（重要）
 //
@@ -170,9 +199,12 @@ typedef ADDRESS_FAMILY sa_family_t;
 //    `NativeSocket`/`ToNative`），因此不受影响。
 // 2. `readv`/`writev` 在 Windows 上**永远返回 -1 + ENOSYS**，包括 `fd` 无效、
 //    `iovcnt == 0` 等边界情形——不做参数校验，因为「不支持」是唯一事实。
-// 3. `msghdr` 只用于让 `Socket` 的头文件签名可编译；Windows 上没有对应的
-//    `sendmsg`/`recvmsg` 实现（`WSASendMsg` 需要运行时 `WSAIoctl` 取函数指针，
-//    且结构体是 `WSAMSG`），调用会在 `socket.cpp` 的 Windows 分支明确失败。
+// 3. `msghdr` 是 `net::Socket` 收发实现所需的 POSIX 结构（Windows 的等价物
+//    是 `WSAMSG`）。`net::Socket` 在 `socket.cpp` 里用 `WSASendMsg`/`WSARecvMsg`
+//    （运行时函数指针）实现 `sendmsg`/`recvmsg` 语义，指针取不到时降级到
+//    `WSASend`/`WSARecv`/`WSASendTo`/`WSARecvFrom`——**不再返回 ENOSYS**。
+//    本头仍**不导出** `sendmsg`/`recvmsg` 同名函数：那会让调用方绕开
+//    `Socket` 的生命周期（begin_operation / close）与等待（timeout/cancel）协议。
 // 4. 本头**不定义** `MSG_NOSIGNAL`/`MSG_DONTWAIT` 等 Linux 专有标志的替身：
 //    它们没有语义等价物，伪造只会让调用方误判。
 
@@ -201,13 +233,14 @@ struct iovec {
     std::size_t iov_len;  ///< 缓冲区字节数。
 };
 
-// ---- msghdr：仅类型占位（Windows 无 sendmsg/recvmsg） ---------------------
+// ---- msghdr：POSIX 收发结构的 Windows 占位 -------------------------------
 // POSIX 的 `msghdr` 字段顺序与类型被 `Socket::send_impl/recv_impl` 的签名引用。
 // Windows 的等价结构是 `WSAMSG`（`name`/`namelen`/`lpBuffers`/`dwBufferCount`/
-// `Control`/`dwFlags`），语义相同但字段名与类型不同，且收发要通过
+// `Control`/`dwFlags`），语义相同但字段名与类型不同，收发通过
 // `WSASendMsg`/`WSARecvMsg`（运行时经 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)`
-// 获取）。本头只补类型，让头文件可编译；**不提供 sendmsg/recvmsg 包装**，
-// 以免调用方以为它能在 Windows 上工作。
+// 获取）。**字段映射在 `socket.cpp` 里逐项完成**（`iovec`↔`WSABUF` 字段顺序
+// 相反，禁止 `reinterpret_cast`）。本头只补类型；`net::Socket` 的
+// `sendmsg`/`recvmsg` 等价语义由 socket.cpp 提供，本头不导出同名包装。
 struct msghdr {
     void* msg_name;            ///< 目标/来源地址；可为 nullptr。
     socklen_t msg_namelen;     ///< 地址长度（POSIX 同为 socklen_t → Windows int）。

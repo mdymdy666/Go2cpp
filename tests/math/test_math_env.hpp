@@ -37,8 +37,13 @@ inline std::string CpuModel() {
 /// 打印一行环境信息；`tag` 是测试名（math / rand）。
 inline void PrintEnvironment(const char* tag) {
     std::printf("[%s][env] CPU: %s\n", tag, CpuModel().c_str());
+#if defined(_MSC_VER)
+    const char* compiler = "MSVC";
+#else
+    const char* compiler = __VERSION__;
+#endif
     std::printf("[%s][env] hardware_concurrency=%u, compiler=%s\n", tag,
-                std::thread::hardware_concurrency(), __VERSION__);
+                std::thread::hardware_concurrency(), compiler);
 #if defined(__OPTIMIZE__)
     std::printf("[%s][env] optimization: on (-O2/-O3)\n", tag);
 #else

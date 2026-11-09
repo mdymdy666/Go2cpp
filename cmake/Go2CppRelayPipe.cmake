@@ -36,7 +36,7 @@ target_include_directories(go2cpp_relay_pipe
 target_compile_features(go2cpp_relay_pipe PUBLIC cxx_std_17)
 target_link_libraries(go2cpp_relay_pipe
     PUBLIC go2cpp_error go2cpp_context Threads::Threads)
-target_compile_options(go2cpp_relay_pipe PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(go2cpp_relay_pipe PRIVATE ${GO2CPP_WARN_FLAGS})
 
 set_target_properties(go2cpp_relay_pipe PROPERTIES
     EXPORT_NAME relay_pipe
@@ -66,7 +66,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_relay_pipe_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/relay)
     target_compile_options(go2cpp_relay_pipe_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME relay_pipe COMMAND go2cpp_relay_pipe_test)
     # 1e8 双向 + 40 轮随机 + 慢 peer/超时场景；慢机器/Sanitizer 留足余量。
     set_tests_properties(relay_pipe PROPERTIES LABELS relay TIMEOUT 900)

@@ -38,10 +38,23 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#if defined(_WIN32)
+#include <process.h>  // _getpid：Windows CRT 没有 unistd.h
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace {
+
+/// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
+long TestProcessId() noexcept {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 int g_failures = 0;
 
@@ -59,7 +72,7 @@ struct TempDir final {
     TempDir() {
         static std::atomic<int> sequence{0};
         path = (std::filesystem::temp_directory_path() /
-                ("go2cpp_so_manifest_" + std::to_string(::getpid()) + "_" +
+                ("go2cpp_so_manifest_" + std::to_string(TestProcessId()) + "_" +
                  std::to_string(sequence.fetch_add(1))))
                    .string();
         std::error_code error;

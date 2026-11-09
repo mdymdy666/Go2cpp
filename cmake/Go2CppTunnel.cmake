@@ -59,7 +59,7 @@ target_include_directories(go2cpp_tunnel
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(go2cpp_tunnel PUBLIC cxx_std_17)
-target_compile_options(go2cpp_tunnel PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(go2cpp_tunnel PRIVATE ${GO2CPP_WARN_FLAGS})
 target_link_libraries(go2cpp_tunnel
     PUBLIC go2cpp_frame go2cpp_relay_pipe go2cpp_hash go2cpp_error go2cpp_log go2cpp_platform
            Threads::Threads)
@@ -77,12 +77,12 @@ endif()
 add_executable(tunnel_server ${CMAKE_CURRENT_SOURCE_DIR}/src/tunnel/server_main.cpp)
 set_target_properties(tunnel_server PROPERTIES OUTPUT_NAME tunnel-server)
 target_link_libraries(tunnel_server PRIVATE go2cpp_tunnel)
-target_compile_options(tunnel_server PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(tunnel_server PRIVATE ${GO2CPP_WARN_FLAGS})
 
 add_executable(tunnel_client ${CMAKE_CURRENT_SOURCE_DIR}/src/tunnel/client_main.cpp)
 set_target_properties(tunnel_client PROPERTIES OUTPUT_NAME tunnel-client)
 target_link_libraries(tunnel_client PRIVATE go2cpp_tunnel)
-target_compile_options(tunnel_client PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(tunnel_client PRIVATE ${GO2CPP_WARN_FLAGS})
 
 # 自行安装（不进导出集，见文件头说明）。
 if (NOT WIN32)
@@ -99,7 +99,7 @@ if (GO2CPP_BUILD_TESTS)
     target_include_directories(go2cpp_tunnel_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tunnel)
     target_compile_options(go2cpp_tunnel_test PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME tunnel COMMAND go2cpp_tunnel_test)
     set_tests_properties(tunnel PROPERTIES LABELS tunnel TIMEOUT 900)
 
@@ -109,6 +109,6 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tunnel/bench_tunnel.cpp)
     target_link_libraries(bench_tunnel PRIVATE go2cpp_tunnel)
     target_compile_options(bench_tunnel PRIVATE
-        -O2 -Wall -Wextra -Wpedantic)
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     message(STATUS "tunnel: ON (go2cpp_tunnel, tunnel-server/client, test=tunnel, bench=bench_tunnel)")
 endif()

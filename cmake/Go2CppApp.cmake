@@ -24,7 +24,7 @@ find_package(Threads REQUIRED)
 
 if (GO2CPP_WITH_APP)
     if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-        set(APP_OPT_FLAGS -O2)
+        set(APP_OPT_FLAGS ${GO2CPP_OPT_FLAGS})
     else()
         set(APP_OPT_FLAGS)
     endif()
@@ -48,7 +48,7 @@ if (GO2CPP_WITH_APP)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_app PUBLIC cxx_std_17)
     target_compile_options(go2cpp_app PRIVATE
-        -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
     # 连接/流异常与 gateway 转发失败需要统一日志；standalone 构建没有 log 目标时
     # 把日志实现并入本目标（与下方 go2cpp_hash 的 fallback 同一模式）。
     if (TARGET go2cpp_log)
@@ -122,7 +122,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
         target_include_directories(${app_test} PRIVATE ${GO2CPP_APP_TEST_DIR})
         target_link_libraries(${app_test} PRIVATE go2cpp_app)
         target_compile_options(${app_test} PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
     endforeach()
 
     add_test(NAME app_frame COMMAND app_test_frame)
@@ -144,7 +144,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
             ${GO2CPP_APP_TEST_DIR})
         target_link_libraries(app_test_gateway PRIVATE go2cpp_app)
         target_compile_options(app_test_gateway PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
     endif()
     # `app_gateway` 是 test 名，不是 add_library/add_executable 的产物；
     # `if (NOT TARGET app_gateway)` 恒为真（TARGET 谓词只认 target），
@@ -170,7 +170,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
             ${GO2CPP_APP_TEST_DIR})
         target_link_libraries(app_test_realtime_room PRIVATE go2cpp_app)
         target_compile_options(app_test_realtime_room PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
     endif()
     if (NOT GO2CPP_APP_REALTIME_ROOM_TEST_REGISTERED)
         add_test(NAME app_realtime_room COMMAND app_test_realtime_room)
@@ -186,7 +186,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
             ${GO2CPP_APP_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
         target_link_libraries(app_test_bento PRIVATE go2cpp_app go2cpp_bento)
         target_compile_options(app_test_bento PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
         add_test(NAME app_bento COMMAND app_test_bento)
         set_tests_properties(app_bento PROPERTIES TIMEOUT 300)
     endif()
@@ -199,7 +199,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
         target_link_libraries(app_test_http PRIVATE
             go2cpp_app go2cpp_bento_http go2cpp_network)
         target_compile_options(app_test_http PRIVATE
-            -Wall -Wextra -Wpedantic -Werror ${APP_OPT_FLAGS})
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
         add_test(NAME app_http COMMAND app_test_http)
         set_tests_properties(app_http PROPERTIES TIMEOUT 300)
     endif()
@@ -219,7 +219,7 @@ if (GO2CPP_WITH_APP AND GO2CPP_BUILD_EXAMPLES AND EXISTS
         ${CMAKE_CURRENT_SOURCE_DIR}/user/modules/app/stream_demo/main.cpp)
     target_link_libraries(go2cpp_stream_demo PRIVATE go2cpp_app)
     target_compile_options(go2cpp_stream_demo PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     # 与其他 user/app 示例保持同一输出位置，README 里的路径统一为
     # .build-bento-wsl/user/app/go2cpp_stream_demo。
     set_target_properties(go2cpp_stream_demo PROPERTIES

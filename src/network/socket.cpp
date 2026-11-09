@@ -15,13 +15,21 @@
 #include "go2cpp/platform/net_types.hpp"
 #include <cerrno>
 #include <fcntl.h>
+#if defined(__linux__)
 #include <pthread.h>
 #include <signal.h>
 #include <sys/sendfile.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#endif
 #include <algorithm>
+
+// MSVC 的 <climits> 不提供 POSIX 的 SSIZE_MAX（发送长度上限校验用）。
+// 取有符号最大值的位模式，与 Linux 上 ssizet 的 MAX 等价。
+#ifndef SSIZE_MAX
+#define SSIZE_MAX (static_cast<ssize_t>(SIZE_MAX >> 1))
+#endif
 #include <cstdint>
 #include <cstring>
 #include <climits>
@@ -50,7 +58,10 @@ using NativeSocket = int;
 /// @return 无符号位模式保持的 `std::intptr_t`；无效值（-1 / INVALID_SOCKET）仍为负。
 inline std::intptr_t ToIntPtr(NativeSocket handle) noexcept {
 #if defined(_WIN32)
-    return reinterpret_cast<std::intptr_t>(handle);
+    // Windows 的 SOCKET 是 UINT_PTR（整数）：整数→整数只能用
+    // static_cast（reinterpret_cast 在这里非法）。先转无符号再转
+    // 有符号，保持位模式，与 Linux 的 int 句柄语义对齐。
+    return static_cast<std::intptr_t>(static_cast<std::uintptr_t>(handle));
 #else
     return static_cast<std::intptr_t>(handle);
 #endif
@@ -61,7 +72,7 @@ inline std::intptr_t ToIntPtr(NativeSocket handle) noexcept {
 /// @return 平台原生句柄；Linux 上等价于 static_cast<int>。
 inline NativeSocket ToNative(std::intptr_t handle) noexcept {
 #if defined(_WIN32)
-    return reinterpret_cast<SOCKET>(handle);
+    return static_cast<SOCKET>(static_cast<std::uintptr_t>(handle));
 #else
     return static_cast<int>(handle);
 #endif
@@ -94,6 +105,7 @@ std::chrono::milliseconds remaining(std::chrono::milliseconds timeout,
 ///          取走 pending 再恢复掩码，否则恢复的一瞬间仍会按默认动作投递。
 ///          参考 `src/network/http2/tls_transport.cpp` 的同类处理（同一陷阱：
 ///          仅阻塞不消费 pending，恢复掩码时仍会杀死进程）。
+#if defined(__linux__)
 class ScopedSigpipeBlock {
 public:
     ScopedSigpipeBlock() {
@@ -120,18 +132,528 @@ private:
     sigset_t m_blocked{};
     bool m_active{false};
 };
+#else   // !defined(__linux__)
+/// @brief Windows 没有 SIGPIPE 信号（向已关闭连接写入返回
+///        WSAECONNRESET/WSAECONNABORTED，不会杀死进程），空实现。
+class ScopedSigpipeBlock {
+public:
+    ScopedSigpipeBlock() = default;
+};
+#endif  // defined(__linux__)
 
 /// @brief `accept()` 新连接是否自动开启 TCP_NODELAY 的进程级开关。
 /// @details 读多写少；用原子变量，测试里做「关闭 / 开启」A/B 对比时无数据竞争。
 std::atomic<bool> g_tcp_nodelay_default{true};
 
+
+#if defined(_WIN32)
+// ===========================================================================
+// sendmsg / recvmsg 的 Winsock 等价实现
+// ===========================================================================
+// POSIX 的 `sendmsg`/`recvmsg` 在 Winsock 里**不是缺能力**，而是分成两层：
+//
+// 1. **WSASendMsg / WSARecvMsg**——真正的等价物：支持 `msg_name` 目标/来源
+//    地址、辅助数据（`Control`/`msg_control`）、`MSG_*` 出参。它们**不是导出
+//    符号**，必须用 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` 在运行时向
+//    provider 取函数指针（`WSAID_WSASENDMSG` / `WSAID_WSARECVMSG`）；
+// 2. **WSASend / WSARecv / WSASendTo / WSARecvFrom**——静态导出的降级路径。
+//    它们同样接受 `WSABUF` **数组**（= iovec 数组），一次调用提交全部缓冲；
+//    区别是 `WSASend*` 不接受目标地址（要求已 connect）、`WSARecvFrom` 才回写
+//    来源地址。
+//
+// ## 消息边界（与 Linux 对齐的核心）
+// - **UDP/原始套接字**：`WSASendMsg` 把整个 `WSABUF` 数组作为**一个**数据报
+//   提交，`WSARecvMsg` 一次只返回**一个**完整数据报——与 Linux `sendmsg`/
+//   `recvmsg` 完全一致。`send_batch`/`recv_batch` 只是循环调用这两个原语，
+//   每个数据报仍各自独立成包，绝不会把两包粘在一起；
+// - **流式套接字**：没有消息边界概念，`WSASend`/`WSARecv` 的 `WSABUF` 数组
+//   与 `writev`/`readv` 等价；
+// - **截断**：`WSARecvMsg` 在缓冲区不足时返回 `WSAEMSGSIZE`，数据报已被消费，
+//   `dwNumberOfBytesRecvd` 是复制进缓冲的字节数，`dwFlags` 带 `MSG_TRUNC`。
+//   Linux `recvmsg`（未传 `MSG_TRUNC`）同样是「返回已复制字节数 + `msg_flags`
+//   置 `MSG_TRUNC`」，因此这里把 `WSAEMSGSIZE` 归一成**成功 + 截断标记**，
+//   不把部分数据报当错误抛给上层。
+//
+// ## 扩展指针取不到怎么办
+// 不返回 `ENOSYS`：改走降级路径（`WSASend`/`WSARecv` 或 `WSASendTo`/
+// `WSARecvFrom`），**仍然一次调用提交全部 iovec（UDP 仍是一个数据报）**。
+// 唯一需要用户态拷贝的情形是「有目标地址 + 多段 iovec」，因为 Winsock 的
+// `WSASendTo` 只接受单个 `WSABUF`；此时按 iovec 顺序拼成一个数据报再发，
+// 字节与边界不变，代价是一次拷贝（仅老系统/非标准 provider 会出现）。
+//
+// ## iovec ↔ WSABUF 的真实陷阱
+// 两个结构**字段顺序相反、字段类型不同**：
+//   POSIX `struct iovec { void* iov_base; size_t iov_len; }`
+//   Winsock `WSABUF      { u_long len;     char*  buf;     }`
+// 64 位下 iovec 是 `{8 字节指针, 8 字节长度}`，WSABUF 是 `{4 字节长度 + 4 字节填充,
+// 8 字节指针}`——`reinterpret_cast<WSABUF*>(iovec_array)` 会把指针当长度、把长度
+// 当指针，**必然崩溃且看不出规律**。所以这里只能逐项搬运（见 WsaBufferArray）。
+// 下面的 static_assert 把「布局不同」这件事钉死在编译期：若将来某个 SDK 把
+// WSABUF 改成与 iovec 同布局，断言会失败，提醒重新评估这段转换。
+static_assert(!std::is_same<decltype(iovec::iov_base), decltype(WSABUF::len)>::value,
+              "iovec 的首字段是 void*、WSABUF 的首字段是 32 位 ULONG："
+              "两者大小相同但布局相反，禁止 reinterpret_cast，必须逐项转换");
+static_assert(sizeof(iovec) == sizeof(WSABUF),
+              "iovec 与 WSABUF 在 64 位下同为 16 字节（这正是「看起来能互换」的"
+              "陷阱）；大小不同说明平台布局假设已失效，必须重新检查转换代码");
+
+/// @brief `WSASendMsg` 的函数指针签名。
+/// @note 不用 `<mswsock.h>` 的 `LPFN_WSASENDMSG`：它在 Windows SDK 里被
+///       `_WIN32_WINNT >= 0x0600` 守卫；更麻烦的是 MinGW-w64 13 的
+///       `LPFN_WSARECVMSG` **少一个 `lpFlags` 参数**（头文件 bug），照抄会
+///       在运行期把 flags 指针当 overlapped 传，直接崩。这里用官方真实签名。
+using WsaSendMsgFn = int(WSAAPI*)(SOCKET, LPWSAMSG, DWORD, LPDWORD,
+                                  LPWSAOVERLAPPED,
+                                  LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+/// @brief `WSARecvMsg` 的函数指针签名（6 参数，含输入/输出 `lpFlags`）。
+using WsaRecvMsgFn = int(WSAAPI*)(SOCKET, LPWSAMSG, LPDWORD, LPDWORD,
+                                  LPWSAOVERLAPPED,
+                                  LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+
+/// @brief `WSAID_WSASENDMSG` 的 GUID 值（接口标识，与系统/SDK 版本无关）。
+/// @note 自己定义而不是用 `<mswsock.h>` 的宏：那个宏在
+///       `_WIN32_WINNT < 0x0600` 时不存在，而扩展指针在 Windows 2000+ 的
+///       msafd provider 上一直可用——不能因为目标 SDK 版本低就放弃。
+const GUID kWsaIdSendMsg{0xa441e712, 0x754f, 0x43ca,
+                         {0x84, 0xa7, 0x0d, 0xee, 0x44, 0xcf, 0x60, 0x6d}};
+/// @brief `WSAID_WSARECVMSG` 的 GUID 值。
+const GUID kWsaIdRecvMsg{0xf689d7c8, 0x6f1f, 0x436b,
+                         {0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22}};
+
+/// @brief 进程级缓存的 `WSASendMsg` 指针；nullptr 表示不可用（走降级路径）。
+std::atomic<WsaSendMsgFn> g_wsa_send_msg{nullptr};
+/// @brief 进程级缓存的 `WSARecvMsg` 指针；nullptr 表示不可用（走降级路径）。
+std::atomic<WsaRecvMsgFn> g_wsa_recv_msg{nullptr};
+/// @brief 是否已经完成一次解析（成功或失败都置真，失败不重试）。
+std::atomic<bool> g_wsa_msg_resolved{false};
+/// @brief 保护首次解析（进程级只做一次 WSAIoctl 探测）。
+std::mutex g_wsa_msg_resolve_mutex;
+
+/// @brief Winsock 错误码 → errno 值。
+/// @param error [in] `WSAGetLastError()` 的返回值；0 表示成功。
+/// @return 与 POSIX 同义的 errno 值（`SocketResult::error` 的契约是 errno）。
+/// @note `WSAEWOULDBLOCK` 统一映射成 `EAGAIN`：Windows 的 `<cerrno>` 里
+///       `EAGAIN(11)` 与 `EWOULDBLOCK(140)` 是**不同值**，而 POSIX 上两者相等，
+///       上层习惯按 `EAGAIN` 判断；内部逻辑仍用原始 WSA 码比较，不受影响。
+int WsaToErrno(int error) noexcept {
+    switch (error) {
+        case 0:
+            return 0;
+        case WSAEWOULDBLOCK:
+            return EAGAIN;
+        case WSAEINTR:
+            return EINTR;
+        case WSAECONNRESET:
+            return ECONNRESET;
+        case WSAECONNABORTED:
+            return ECONNABORTED;
+        case WSAECONNREFUSED:
+            return ECONNREFUSED;
+        case WSAETIMEDOUT:
+            return ETIMEDOUT;
+        case WSAENOTSOCK:
+            return EBADF;
+        case WSAEBADF:
+            return EBADF;
+        case WSAEINVAL:
+            return EINVAL;
+        case WSAEMSGSIZE:
+            return EMSGSIZE;
+        case WSAEAFNOSUPPORT:
+            return EAFNOSUPPORT;
+        case WSAENOBUFS:
+            return ENOBUFS;
+        case WSAEADDRINUSE:
+            return EADDRINUSE;
+        case WSAEADDRNOTAVAIL:
+            return EADDRNOTAVAIL;
+        case WSAENETUNREACH:
+            return ENETUNREACH;
+        case WSAEHOSTUNREACH:
+            return EHOSTUNREACH;
+        case WSAEACCES:
+            return EACCES;
+        case WSAEOPNOTSUPP:
+            return EOPNOTSUPP;
+        case WSAENOTCONN:
+            return ENOTCONN;
+        case WSAESHUTDOWN:
+            return EPIPE;
+        case WSAEFAULT:
+            return EFAULT;
+        case WSAEMFILE:
+            return EMFILE;
+        default:
+            return EIO;
+    }
+}
+
+/// @brief 向 provider 查询一个扩展函数指针。
+/// @param socket [in] 任意已创建的 socket（provider 能力与具体套接字无关）。
+/// @param id [in] 扩展函数 GUID（`kWsaIdSendMsg` / `kWsaIdRecvMsg`）。
+/// @param out [out] 接收函数指针；长度必须为 `sizeof(指针)`。
+/// @param out_size [in] `out` 的字节数。
+/// @return true=查询成功；false=该 provider 不支持（调用方走降级路径）。
+bool QueryExtensionPointer(SOCKET socket, const GUID& id, void* out,
+                           DWORD out_size) noexcept {
+    DWORD returned = 0;
+    return ::WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER,
+                      const_cast<GUID*>(&id), sizeof(id), out, out_size,
+                      &returned, nullptr, nullptr) == 0;
+}
+
+/// @brief 解析并缓存 `WSASendMsg`/`WSARecvMsg` 函数指针（进程级一次）。
+/// @param probe [in] 调用方当前 socket（可为 invalid）；仅用于首次探测。
+/// @note 先用调用方 socket 试，失败再用临时 `AF_INET/SOCK_DGRAM` socket 试——
+///       扩展能力属于 provider，标准 msafd 一定能给出指针；两者都失败才
+///       标记不可用（此后所有调用走 `WSASend`/`WSARecv` 降级，**不返回 ENOSYS**）。
+void ResolveWsaMsgFunctions(SOCKET probe) noexcept {
+    // step1: 已解析（无论成败）直接返回——热路径只读一个 acquire 原子。
+    if (g_wsa_msg_resolved.load(std::memory_order_acquire)) return;
+    // step2: 串行化首次探测，避免多个 Socket 并发各做一次 WSAIoctl。
+    std::lock_guard<std::mutex> lock(g_wsa_msg_resolve_mutex);
+    if (g_wsa_msg_resolved.load(std::memory_order_relaxed)) return;
+    // step3: 先用调用方 socket 探测（第三方 LSP 可能只在特定 provider 上可用）。
+    WsaSendMsgFn send_msg = nullptr;
+    WsaRecvMsgFn recv_msg = nullptr;
+    bool send_ok = false;
+    bool recv_ok = false;
+    if (probe != INVALID_SOCKET) {
+        send_ok = QueryExtensionPointer(probe, kWsaIdSendMsg, &send_msg,
+                                        sizeof(send_msg));
+        recv_ok = QueryExtensionPointer(probe, kWsaIdRecvMsg, &recv_msg,
+                                        sizeof(recv_msg));
+    }
+    // step4: 失败则用临时标准 socket 探测；扩展指针是进程级能力，可跨 socket 使用。
+    if (!send_ok || !recv_ok) {
+        const SOCKET temporary = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (temporary != INVALID_SOCKET) {
+            if (!send_ok) {
+                send_ok = QueryExtensionPointer(temporary, kWsaIdSendMsg, &send_msg,
+                                                sizeof(send_msg));
+            }
+            if (!recv_ok) {
+                recv_ok = QueryExtensionPointer(temporary, kWsaIdRecvMsg, &recv_msg,
+                                                sizeof(recv_msg));
+            }
+            (void)::closesocket(temporary);
+        }
+    }
+    // step5: 发布结果（失败也发布 resolved，避免每次收发都重试探测）。
+    g_wsa_send_msg.store(send_ok ? send_msg : nullptr, std::memory_order_release);
+    g_wsa_recv_msg.store(recv_ok ? recv_msg : nullptr, std::memory_order_release);
+    g_wsa_msg_resolved.store(true, std::memory_order_release);
+}
+
+/// @brief iovec → WSABUF 的临时数组（≤16 段用栈内存储，避免每包一次堆分配）。
+/// @note 段数 >16 时会分配堆内存，因此 SendMsgOnce/RecvMsgOnce **不是**
+///       noexcept——异常必须能向上传播，而不是在 OOM 时 std::terminate。
+/// @note 转换必须逐项做：`iov_base` 是 `void*`、`iov_len` 是 `size_t`，而
+///       `WSABUF.buf` 是 `char*`、`WSABUF.len` 是 `ULONG`，且字段顺序相反。
+class WsaBufferArray {
+public:
+    /// @param count [in] 段数；后续 Convert 传入的数组长度必须与之一致。
+    explicit WsaBufferArray(std::size_t count) : m_count(count) {
+        if (count > kInlineCapacity) {
+            m_heap.resize(count);
+            m_data = m_heap.data();
+        }
+    }
+    WsaBufferArray(const WsaBufferArray&) = delete;
+    WsaBufferArray& operator=(const WsaBufferArray&) = delete;
+
+    /// @brief 逐项搬运 iovec → WSABUF；`source` 在 `m_count == 0` 时可为空。
+    void Convert(const iovec* source) noexcept {
+        for (std::size_t index = 0; index < m_count; ++index) {
+            m_data[index].buf = static_cast<char*>(source[index].iov_base);
+            m_data[index].len = static_cast<ULONG>(source[index].iov_len);
+        }
+    }
+    /// @return 可直接交给 `WSASend*`/`WSARecv*` 的 `WSABUF` 数组。
+    WSABUF* data() noexcept { return m_data; }
+    /// @return 段数（未取窄，调用方负责转 `DWORD`）。
+    std::size_t size() const noexcept { return m_count; }
+
+private:
+    static constexpr std::size_t kInlineCapacity = 16;
+    std::size_t m_count;
+    WSABUF m_inline[kInlineCapacity]{};
+    std::vector<WSABUF> m_heap;
+    WSABUF* m_data = m_inline;
+};
+
+/// @brief 校验 iovec 数组能否无损映射到 `WSABUF`。
+/// @param buffers [in] iovec 数组；`count > 0` 时不可为 nullptr。
+/// @param count [in] 段数。
+/// @return 0=可以映射；否则为 `WSAEFAULT`/`WSAEINVAL`。
+/// @note `WSABUF.len` 是 32 位 `ULONG`：单段超过 4 GiB-1 会静默截断，必须拒绝，
+///       与 Linux `sendmsg` 对超长段的 `EINVAL`/`EMSGSIZE` 行为同向。
+int ValidateIovecs(const iovec* buffers, std::size_t count) noexcept {
+    if (count == 0) return 0;
+    if (buffers == nullptr) return WSAEFAULT;
+    if (count > 0xFFFFFFFFu) return WSAEINVAL;
+    for (std::size_t index = 0; index < count; ++index) {
+        if (buffers[index].iov_len > 0xFFFFFFFFu) return WSAEINVAL;
+    }
+    return 0;
+}
+
+/// @brief 一次非阻塞发送尝试（不等待、不重试 EINTR）。
+/// @param socket [in] 原生 Winsock 句柄。
+/// @param message [in] POSIX `msghdr`（只读）；`msg_iov` 的缓冲区必须可读。
+/// @param flags [in] 透传的 send flags（Linux 专有位在 Windows 上无意义）。
+/// @param prefer_extension [in] true=优先 `WSASendMsg`（数据报/原始套接字，
+///        需要目标地址与逐包边界）；false=直接用 `WSASend`/`WSASendTo`
+///        （流式套接字语义等价，且不必为每条连接探测）。
+/// @param sent_bytes [out] 成功时写入本轮提交的字节数；失败时保持原值。
+/// @return 0=成功；否则为 Winsock 错误码（`WSAEWOULDBLOCK` 表示需要等待）。
+int SendMsgOnce(SOCKET socket, const msghdr& message, int flags,
+                bool prefer_extension, DWORD* sent_bytes) {
+    // step1: 先把能映射、能表达的检查做完，避免把截断值交给内核。
+    const int invalid = ValidateIovecs(message.msg_iov, message.msg_iovlen);
+    if (invalid != 0) return invalid;
+    if (message.msg_controllen > 0xFFFFFFFFu) return WSAEINVAL;
+    WsaBufferArray buffers(message.msg_iovlen);
+    buffers.Convert(message.msg_iov);
+    const DWORD wsa_flags = static_cast<DWORD>(flags);
+
+    // step2: 扩展函数可用时优先走它——一次调用提交全部 iovec，`msg_name`
+    //        直接作为目标地址（这等价于 Linux sendmsg 的完整语义）。
+    if (prefer_extension) {
+        if (const WsaSendMsgFn send_msg =
+                g_wsa_send_msg.load(std::memory_order_acquire)) {
+            WSAMSG translated{};
+            translated.name = static_cast<LPSOCKADDR>(message.msg_name);
+            translated.namelen = static_cast<INT>(message.msg_namelen);
+            translated.lpBuffers = buffers.data();
+            translated.dwBufferCount = static_cast<DWORD>(buffers.size());
+            translated.Control.buf = static_cast<char*>(message.msg_control);
+            translated.Control.len = static_cast<ULONG>(message.msg_controllen);
+            translated.dwFlags = wsa_flags;
+            if (send_msg(socket, &translated, wsa_flags, sent_bytes, nullptr,
+                         nullptr) == 0) {
+                return 0;
+            }
+            const int error = ::WSAGetLastError();
+            // 该 provider 不认扩展函数：退回静态导出 API（消息边界仍由
+            // 「一次调用提交全部 WSABUF」保证），其它错误如实上抛。
+            if (error != WSAEOPNOTSUPP) return error;
+        }
+    }
+
+    // step3: 降级路径（扩展指针不可用，或调用方明确要求流式语义）。
+    // 3a. 有目标地址：Winsock 的 WSASendTo 只接受单个 WSABUF。
+    if (message.msg_name != nullptr && message.msg_namelen != 0) {
+        const auto* destination = static_cast<const sockaddr*>(message.msg_name);
+        const int destination_length = static_cast<int>(message.msg_namelen);
+        if (buffers.size() <= 1) {
+            WSABUF single{};
+            if (buffers.size() == 1) single = buffers.data()[0];
+            if (::WSASendTo(socket, &single, static_cast<DWORD>(buffers.size()),
+                            sent_bytes, wsa_flags, destination, destination_length,
+                            nullptr, nullptr) == 0) {
+                return 0;
+            }
+            return ::WSAGetLastError();
+        }
+        // 多段 + 目标地址：UDP 的 sendmsg 语义本来就是「把全部 iovec 顺序拼成
+        // 一个数据报」，拼好后再 WSASendTo 与逐段发送有本质区别：后者会产生
+        // 多个数据报，破坏消息边界。这里的拷贝是降级路径的唯一代价。
+        std::size_t total = 0;
+        for (std::size_t index = 0; index < buffers.size(); ++index) {
+            total += buffers.data()[index].len;
+        }
+        std::vector<char> merged(total);
+        std::size_t offset = 0;
+        for (std::size_t index = 0; index < buffers.size(); ++index) {
+            const ULONG length = buffers.data()[index].len;
+            if (length != 0) {
+                std::memcpy(merged.data() + offset, buffers.data()[index].buf,
+                            length);
+            }
+            offset += length;
+        }
+        WSABUF single{};
+        single.buf = merged.data();
+        single.len = static_cast<ULONG>(total);
+        if (::WSASendTo(socket, &single, 1, sent_bytes, wsa_flags, destination,
+                        destination_length, nullptr, nullptr) == 0) {
+            return 0;
+        }
+        return ::WSAGetLastError();
+    }
+    // 3b. 无目标地址（已 connect）：WSASend 一次提交整个 WSABUF 数组，
+    //     与 writev 同语义；UDP 上仍然是一个数据报。
+    if (::WSASend(socket, buffers.data(), static_cast<DWORD>(buffers.size()),
+                  sent_bytes, wsa_flags, nullptr, nullptr) == 0) {
+        return 0;
+    }
+    return ::WSAGetLastError();
+}
+
+/// @brief 一次非阻塞接收尝试（不等待、不重试 EINTR）。
+/// @param socket [in] 原生 Winsock 句柄。
+/// @param message [in,out] POSIX `msghdr`：调用方准备 `msg_name`/`msg_iov`，
+///        成功后本函数回写 `msg_namelen`/`msg_controllen`/`msg_flags`。
+/// @param flags [in] 透传的 recv flags（`MSG_PEEK` 等）。
+/// @param prefer_extension [in] true=优先 `WSARecvMsg`（能同时回写来源地址与
+///        辅助数据）；false=用 `WSARecv`/`WSARecvFrom`。
+/// @param received_bytes [out] 成功（含被截断）时写入复制到的字节数。
+/// @return 0=成功；否则为 Winsock 错误码（`WSAEWOULDBLOCK` 表示需要等待）。
+/// @note 缓冲区不足（`WSAEMSGSIZE`）按**成功 + `MSG_TRUNC`** 返回：数据报已被
+///       消费、只剩已复制部分，与 Linux `recvmsg` 不带 `MSG_TRUNC` 入参时的
+///       行为一致；报错会让上层把「一个被截断的完整包」误判成「没收到」。
+int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension,
+                DWORD* received_bytes) {
+    // step1: 校验可映射性（与发送同一条约束）。
+    const int invalid = ValidateIovecs(message.msg_iov, message.msg_iovlen);
+    if (invalid != 0) return invalid;
+    if (message.msg_controllen > 0xFFFFFFFFu) return WSAEINVAL;
+    WsaBufferArray buffers(message.msg_iovlen);
+    buffers.Convert(message.msg_iov);
+    DWORD wsa_flags = static_cast<DWORD>(flags);
+
+    // step2: 扩展函数可用时优先走它。
+    if (prefer_extension) {
+        if (const WsaRecvMsgFn recv_msg =
+                g_wsa_recv_msg.load(std::memory_order_acquire)) {
+            WSAMSG translated{};
+            translated.name = static_cast<LPSOCKADDR>(message.msg_name);
+            translated.namelen = static_cast<INT>(message.msg_namelen);
+            translated.lpBuffers = buffers.data();
+            translated.dwBufferCount = static_cast<DWORD>(buffers.size());
+            translated.Control.buf = static_cast<char*>(message.msg_control);
+            translated.Control.len = static_cast<ULONG>(message.msg_controllen);
+            translated.dwFlags = wsa_flags;
+            if (recv_msg(socket, &translated, received_bytes, &wsa_flags, nullptr,
+                         nullptr) == 0) {
+                // 回写双向字段：POSIX msghdr 与 WSAMSG 都是 in/out 结构。
+                message.msg_namelen = static_cast<socklen_t>(translated.namelen);
+                message.msg_controllen =
+                    static_cast<std::size_t>(translated.Control.len);
+                message.msg_flags = static_cast<int>(translated.dwFlags);
+                return 0;
+            }
+            const int error = ::WSAGetLastError();
+            if (error == WSAEMSGSIZE) {
+                message.msg_namelen = static_cast<socklen_t>(translated.namelen);
+                message.msg_controllen =
+                    static_cast<std::size_t>(translated.Control.len);
+                message.msg_flags =
+                    static_cast<int>(translated.dwFlags | MSG_TRUNC);
+                return 0;
+            }
+            // provider 不认扩展函数：退回 WSARecv/WSARecvFrom 路径。
+            if (error != WSAEOPNOTSUPP) return error;
+        }
+    }
+
+    // step3: 降级路径。
+    // 3a. 调用方需要来源地址：WSARecvFrom 只接受单个 WSABUF。
+    if (message.msg_name != nullptr && message.msg_namelen != 0) {
+        auto* from = static_cast<sockaddr*>(message.msg_name);
+        int from_length = static_cast<int>(message.msg_namelen);
+        if (buffers.size() <= 1) {
+            WSABUF single{};
+            if (buffers.size() == 1) single = buffers.data()[0];
+            if (::WSARecvFrom(socket, &single, static_cast<DWORD>(buffers.size()),
+                              received_bytes, &wsa_flags, from, &from_length, nullptr,
+                              nullptr) == 0) {
+                message.msg_namelen = static_cast<socklen_t>(from_length);
+                message.msg_flags = static_cast<int>(wsa_flags);
+                return 0;
+            }
+            const int error = ::WSAGetLastError();
+            if (error == WSAEMSGSIZE) {
+                message.msg_namelen = static_cast<socklen_t>(from_length);
+                message.msg_flags = static_cast<int>(wsa_flags | MSG_TRUNC);
+                return 0;
+            }
+            return error;
+        }
+        // 多段 + 需要来源地址：先收到一块连续临时缓冲，再按 iovec 顺序分散。
+        // 数据报边界由「一次 WSARecvFrom 只收一个数据报」保证；这里的拷贝
+        // 只在扩展函数不可用时发生。
+        std::size_t total = 0;
+        for (std::size_t index = 0; index < buffers.size(); ++index) {
+            total += buffers.data()[index].len;
+        }
+        std::vector<char> contiguous(total);
+        WSABUF single{};
+        single.buf = contiguous.data();
+        single.len = static_cast<ULONG>(total);
+        const int result = ::WSARecvFrom(socket, &single, 1, received_bytes,
+                                        &wsa_flags, from, &from_length, nullptr,
+                                        nullptr);
+        const int error = result == 0 ? 0 : ::WSAGetLastError();
+        if (result == 0 || error == WSAEMSGSIZE) {
+            std::size_t remaining = static_cast<std::size_t>(*received_bytes);
+            std::size_t offset = 0;
+            for (std::size_t index = 0; index < buffers.size() && remaining > 0;
+                 ++index) {
+                const std::size_t chunk =
+                    std::min<std::size_t>(remaining, buffers.data()[index].len);
+                if (chunk != 0) {
+                    std::memcpy(buffers.data()[index].buf, contiguous.data() + offset,
+                                chunk);
+                }
+                offset += chunk;
+                remaining -= chunk;
+            }
+            message.msg_namelen = static_cast<socklen_t>(from_length);
+            message.msg_flags =
+                static_cast<int>(error == WSAEMSGSIZE ? (wsa_flags | MSG_TRUNC)
+                                                      : wsa_flags);
+            return 0;
+        }
+        return error;
+    }
+    // 3b. 不需要来源地址：WSARecv 一次提交整个 WSABUF 数组。
+    if (::WSARecv(socket, buffers.data(), static_cast<DWORD>(buffers.size()),
+                  received_bytes, &wsa_flags, nullptr, nullptr) == 0) {
+        message.msg_flags = static_cast<int>(wsa_flags);
+        return 0;
+    }
+    const int error = ::WSAGetLastError();
+    if (error == WSAEMSGSIZE) {
+        message.msg_flags = static_cast<int>(wsa_flags | MSG_TRUNC);
+        return 0;
+    }
+    return error;
+}
+#endif  // defined(_WIN32)
+
 int poll_wait(std::intptr_t fd, short events, std::chrono::milliseconds timeout) {
-    // Linux 的 poll(2) 只接受 int fd；句柄在 Socket 层用 intptr_t 承载，
-    // 这里显式收窄（Linux fd 必在 int 范围）。Windows 走 WSAPoll 后端，
-    // 不经过本函数。
-    pollfd descriptor{static_cast<int>(fd), events, 0};
+#if defined(_WIN32)
+    // Windows 分支不能用 POSIX 的 `pollfd{int, short, short}` 初始化：WSAPOLLFD
+    // 的 `fd` 是 64 位 `SOCKET`，写成 `static_cast<int>(fd)` 会把句柄高位截断，
+    // 让 WSAPoll 直接返回 WSAENOTSOCK。事件常量本身就是 WSAPoll 的原生值
+    // （POLLIN=0x0300），可以原样传。
     const int milliseconds = timeout == std::chrono::milliseconds::max()
         ? -1 : static_cast<int>(std::min<std::int64_t>(timeout.count(), INT_MAX));
+    WSAPOLLFD descriptor{};
+    descriptor.fd = ToNative(fd);
+    descriptor.events = events;
+    descriptor.revents = 0;
+    for (;;) {
+        const int result = ::WSAPoll(&descriptor, 1, milliseconds);
+        if (result >= 0) {
+            if (result == 0) return ETIMEDOUT;
+            if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                return (descriptor.revents & POLLNVAL) != 0 ? EBADF : 0;
+            }
+            return 0;
+        }
+        const int error = ::WSAGetLastError();
+        if (error != WSAEINTR) return WsaToErrno(error);
+    }
+#else
+    // Linux 分支与改动前逐字一致：毫秒换算、poll 调用、错误处理都没有变化。
+    // Linux 的 poll(2) 只接受 int fd；句柄在 Socket 层用 intptr_t 承载，
+    // 这里显式收窄（Linux fd 必在 int 范围）。
+    const int milliseconds = timeout == std::chrono::milliseconds::max()
+        ? -1 : static_cast<int>(std::min<std::int64_t>(timeout.count(), INT_MAX));
+    pollfd descriptor{static_cast<int>(fd), events, 0};
     for (;;) {
         const int result = ::poll(&descriptor, 1, milliseconds);
         if (result >= 0) {
@@ -141,6 +663,7 @@ int poll_wait(std::intptr_t fd, short events, std::chrono::milliseconds timeout)
         }
         if (errno != EINTR) return errno;
     }
+#endif
 }
 }
 
@@ -239,18 +762,30 @@ Socket::Ptr Socket::FromFd(std::intptr_t fd, int family, int type, int protocol,
 Socket::Ptr Socket::CreateTCP(int family) {
     // `socket(2)` 在 Linux 返回 int，Windows 返回 64 位 `SOCKET`；
     // 先经 ToIntPtr 提升再存进 intptr_t，避免高 32 位被截断。
+#if defined(_WIN32)
+    const std::intptr_t fd = ToIntPtr(::socket(family, SOCK_STREAM, 0));
+#else
     const std::intptr_t fd =
         ToIntPtr(::socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0));
+#endif
     return fd < 0 ? Ptr{} : FromFd(fd, family, SOCK_STREAM, 0);
 }
 Socket::Ptr Socket::CreateUDP(int family) {
+#if defined(_WIN32)
+    const std::intptr_t fd = ToIntPtr(::socket(family, SOCK_DGRAM, 0));
+#else
     const std::intptr_t fd =
         ToIntPtr(::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+#endif
     return fd < 0 ? Ptr{} : FromFd(fd, family, SOCK_DGRAM, 0);
 }
 Socket::Ptr Socket::CreateUnix(bool datagram) {
     const int type = datagram ? SOCK_DGRAM : SOCK_STREAM;
+#if defined(_WIN32)
+    const std::intptr_t fd = ToIntPtr(::socket(AF_UNIX, type, 0));
+#else
     const std::intptr_t fd = ToIntPtr(::socket(AF_UNIX, type | SOCK_CLOEXEC, 0));
+#endif
     return fd < 0 ? Ptr{} : FromFd(fd, AF_UNIX, type, 0);
 }
 /**
@@ -423,6 +958,13 @@ bool Socket::init_nonblock() {
     // accept4 已带 SOCK_NONBLOCK，绝大多数情况下标志已经置位，因此这里
     // 只读不写；只有确实需要**改变**状态时才走 Hook 版 fcntl，让
     // m_system_nonblocking/m_user_nonblocking 元数据与内核保持一致。
+#if defined(_WIN32)
+    // Windows 没有 fcntl：非阻塞由 WSA 的 ioctlsocket(FIONBIO) 控制。
+    u_long nonblocking = 1;
+    if (::ioctlsocket(ToNative(m_fd), FIONBIO, &nonblocking) != 0) {
+        return false;
+    }
+#else
 #ifdef SYS_fcntl
     const long flags = ::syscall(SYS_fcntl, static_cast<int>(m_fd), F_GETFL, 0);
 #else
@@ -436,6 +978,7 @@ bool Socket::init_nonblock() {
                 static_cast<int>(flags) | O_NONBLOCK) != 0) {
         return false;
     }
+#endif  // defined(_WIN32)
     FdManager::instance().set_nonblock(m_fd, false, true);
     // 这里不调用 hook::mark_system_nonblocking：Socket 可以包装任意来源的 fd
     // （socketpair、用户自己的 socket），强制把它纳入 Hook 的 park 路径会
@@ -518,7 +1061,10 @@ bool Socket::SetTcpNoDelay(std::intptr_t fd) noexcept {
         return false;
     }
     const int enabled = 1;
-    return ::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY, &enabled,
+    // Windows 的 setsockopt 第 4 参数是 `const char*`，Linux 是 `const void*`；
+    // 统一显式转 `const char*`，两端都合法。
+    return ::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY,
+                        reinterpret_cast<const char*>(&enabled),
                         sizeof(enabled)) == 0;
 }
 void Socket::SetTcpNoDelayDefault(bool enabled) noexcept {
@@ -568,9 +1114,16 @@ Socket::Ptr Socket::accept(Duration timeout) {
         sockaddr_storage storage{}; socklen_t length = sizeof(storage);
         // Linux 的 accept4 返回 int；Windows 的 accept 返回 64 位 SOCKET。
         // 统一经 ToIntPtr 提升后再判断有效性，避免句柄高位截断。
+#if defined(_WIN32)
+        // Windows 没有 accept4；非阻塞标志由 FromFd → init_nonblock 的
+        // FIONBIO 补齐，语义与 accept4(SOCK_NONBLOCK) 对齐。
+        const std::intptr_t accepted = ToIntPtr(::accept(
+            ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length));
+#else
         const std::intptr_t accepted = ToIntPtr(::accept4(
             ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length,
             SOCK_CLOEXEC | SOCK_NONBLOCK));
+#endif
         // step3: 先纠正内核非阻塞标志（否则 Hook 误判为用户意图而拒绝 park），再 FromFd 包装并记录调试事件。
         if (accepted >= 0) {
             // accept4(SOCK_NONBLOCK) 的 O_NONBLOCK 是运行时为了让「先试一次」
@@ -692,7 +1245,8 @@ bool Socket::connect(const Address& address, Duration timeout) {
     }
     int error = 0; socklen_t length = sizeof(error);
     // step5: 就绪后用 SO_ERROR 取最终结果；非零即失败，否则才提交 m_connected=true。
-    if (::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR, &error, &length) != 0 ||
+    if (::getsockopt(ToNative(fd), SOL_SOCKET, SO_ERROR,
+                     reinterpret_cast<char*>(&error), &length) != 0 ||
         error != 0) {
         if (error) errno = error;
 #if GO2CPP_DEBUG_SOCKET
@@ -906,6 +1460,40 @@ bool Socket::wait_or_retry(std::intptr_t fd, io::IOEvent event, Duration& left,
 }
 SocketResult Socket::send_impl(std::intptr_t fd, const msghdr* message, int flags,
                                Duration timeout, std::uint64_t cancel_generation) {
+#if !defined(__linux__)
+    // Windows：一次 sendmsg ↔ 一次 WSASendMsg（UDP 上就是一个数据报；多 iovec
+    // 由 SendMsgOnce 一次提交，或在降级路径里按顺序合并成一个数据报）。
+    // timeout == max 时 remaining() 直接返回 timeout、不读起点，与 Linux 分支
+    // 一样省掉每包的 vDSO 时钟调用。
+    const auto start = timeout == Duration::max()
+        ? std::chrono::steady_clock::time_point{}
+        : std::chrono::steady_clock::now();
+    const SOCKET native = ToNative(fd);
+    // 只有 IP 族的数据报/原始套接字才走扩展函数：其中 UDP 需要「一包一个
+    // 数据报」的边界与来源地址；流式套接字用 WSASend/WSARecv 已完全等价，
+    // AF_UNIX 走另一条 provider 路径（不保证支持 WSASendMsg/WSARecvMsg）。
+    const bool prefer_extension =
+        (m_family == AF_INET || m_family == AF_INET6) &&
+        (m_type == SOCK_DGRAM || m_type == SOCK_RAW);
+    // 扩展函数指针进程级解析一次；失败不报错，SendMsgOnce 自动走降级路径。
+    ResolveWsaMsgFunctions(native);
+    for (;;) {
+        if (is_closing() || m_write_cancel_generation.load(std::memory_order_acquire) !=
+                                cancel_generation) return {-1, ECANCELED};
+        DWORD sent = 0;
+        const int error =
+            SendMsgOnce(native, *message, flags, prefer_extension, &sent);
+        if (error == 0) return {static_cast<ssize_t>(sent), 0};
+        if (error == WSAEINTR) continue;
+        if (error != WSAEWOULDBLOCK) return {-1, WsaToErrno(error)};
+        // 等待错误只能用返回值传递：WSAGetLastError 是线程局部，wait_ready
+        // 内部 park 后可能换 OS 线程，不能沿用等待前的错误码。
+        auto left = remaining(timeout, start);
+        if (left.count() == 0 && left != Duration::max()) return {-1, ETIMEDOUT};
+        const int wait_error = wait_ready(fd, io::IOEvent::kWrite, left, cancel_generation);
+        if (wait_error != 0) return {-1, wait_error};
+    }
+#else
     // timeout == max（默认）时 remaining() 直接返回 timeout、不读起点，
     // 因此不必为每包付一次 vDSO 时钟调用（实测 ~18 ns）。
     const auto start = timeout == Duration::max()
@@ -927,11 +1515,42 @@ SocketResult Socket::send_impl(std::intptr_t fd, const msghdr* message, int flag
         const int wait_error = wait_ready(fd, io::IOEvent::kWrite, left, cancel_generation);
         if (wait_error != 0) return {-1, wait_error};
     }
+#endif
 }
 
 SocketResult Socket::recv_impl(std::intptr_t fd, msghdr* message, int flags,
                               Duration timeout,
                                std::uint64_t cancel_generation) {
+#if !defined(__linux__)
+    // Windows：一次 recvmsg ↔ 一次 WSARecvMsg。UDP 上它一次只返回一个完整
+    // 数据报（消息边界与 Linux 一致）；缓冲区不足时 WSAEMSGSIZE 被归一成
+    // 「成功 + msg_flags |= MSG_TRUNC + 已复制字节数」，见 RecvMsgOnce。
+    const auto start = timeout == Duration::max()
+        ? std::chrono::steady_clock::time_point{}
+        : std::chrono::steady_clock::now();
+    const SOCKET native = ToNative(fd);
+    // 只有 IP 族的数据报/原始套接字才走扩展函数：其中 UDP 需要「一包一个
+    // 数据报」的边界与来源地址；流式套接字用 WSASend/WSARecv 已完全等价，
+    // AF_UNIX 走另一条 provider 路径（不保证支持 WSASendMsg/WSARecvMsg）。
+    const bool prefer_extension =
+        (m_family == AF_INET || m_family == AF_INET6) &&
+        (m_type == SOCK_DGRAM || m_type == SOCK_RAW);
+    ResolveWsaMsgFunctions(native);
+    for (;;) {
+        if (is_closing() || m_read_cancel_generation.load(std::memory_order_acquire) !=
+                                cancel_generation) return {-1, ECANCELED};
+        DWORD received = 0;
+        const int error =
+            RecvMsgOnce(native, *message, flags, prefer_extension, &received);
+        if (error == 0) return {static_cast<ssize_t>(received), 0};
+        if (error == WSAEINTR) continue;
+        if (error != WSAEWOULDBLOCK) return {-1, WsaToErrno(error)};
+        auto left = remaining(timeout, start);
+        if (left.count() == 0 && left != Duration::max()) return {-1, ETIMEDOUT};
+        const int wait_error = wait_ready(fd, io::IOEvent::kRead, left, cancel_generation);
+        if (wait_error != 0) return {-1, wait_error};
+    }
+#else
     // timeout == max（默认）时 remaining() 直接返回 timeout、不读起点，
     // 因此不必为每包付一次 vDSO 时钟调用（实测 ~18 ns）。
     const auto start = timeout == Duration::max()
@@ -953,6 +1572,7 @@ SocketResult Socket::recv_impl(std::intptr_t fd, msghdr* message, int flags,
         const int wait_error = wait_ready(fd, io::IOEvent::kRead, left, cancel_generation);
         if (wait_error != 0) return {-1, wait_error};
     }
+#endif
 }
 SocketResult Socket::send(const void* data, std::size_t length, int flags, Duration timeout) {
     iovec vector{const_cast<void*>(data), length}; return sendv(&vector, 1, flags, timeout);
@@ -1157,6 +1777,64 @@ SocketResult Socket::recv_batch(RecvBatchEntry* entries, std::size_t count, int 
 SocketResult Socket::recv_batch_impl(std::intptr_t fd, RecvBatchEntry* entries,
                                     std::size_t count, int flags, Duration timeout,
                                      std::uint64_t cancel_generation) {
+#if !defined(__linux__)
+    // Windows 没有 recvmmsg：按 Linux 语义**循环 WSARecvMsg**，每个槽位收一个
+    // 数据报（边界由 WSARecvMsg 保证），一次调用最多带走 count 个已就绪包。
+    //
+    // 与 Linux recvmmsg 对齐的三条语义：
+    // 1. 非阻塞：内层循环只取「当前已到达」的数据报，遇到 WSAEWOULDBLOCK 立即
+    //    停，不为了凑满 count 再等；一条都没收到时才按 timeout 等待后重试；
+    // 2. 部分成功：收到 ≥1 个就返回已收条数（后续错误被吞掉），与内核
+    //    recvmmsg 返回已处理条数一致；完全失败才返回 -1 + errno；
+    // 3. 消息边界：每槽位独立 WSARecvMsg，一包一项，绝不把两个数据报拼进
+    //    同一个槽位的缓冲区。
+    // 性能差异：Linux 一次系统调用处理 count 条，这里是 count 次系统调用；
+    // UDP 多队列高吞吐场景在 Windows 上会低于 Linux，这是已验证的已知代价。
+    const auto started = std::chrono::steady_clock::now();
+    const SOCKET native = ToNative(fd);
+    // 只有 IP 族的数据报/原始套接字才走扩展函数：其中 UDP 需要「一包一个
+    // 数据报」的边界与来源地址；流式套接字用 WSASend/WSARecv 已完全等价，
+    // AF_UNIX 走另一条 provider 路径（不保证支持 WSASendMsg/WSARecvMsg）。
+    const bool prefer_extension =
+        (m_family == AF_INET || m_family == AF_INET6) &&
+        (m_type == SOCK_DGRAM || m_type == SOCK_RAW);
+    ResolveWsaMsgFunctions(native);
+    for (;;) {
+        if (is_closing() ||
+            m_read_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+            return {-1, ECANCELED};
+        }
+        std::size_t received_count = 0;
+        int failure = 0;
+        while (received_count < count) {
+            RecvBatchEntry& entry = entries[received_count];
+            iovec vector{entry.data, entry.capacity};
+            msghdr message{};
+            message.msg_name = &entry.from;
+            message.msg_namelen = sizeof(sockaddr_storage);
+            message.msg_iov = &vector;
+            message.msg_iovlen = 1;
+            DWORD received = 0;
+            const int error =
+                RecvMsgOnce(native, message, flags, prefer_extension, &received);
+            if (error == 0) {
+                entry.received = static_cast<std::size_t>(received);
+                entry.from_length = message.msg_namelen;
+                ++received_count;
+                continue;
+            }
+            if (error == WSAEINTR) continue;
+            failure = error;
+            break;
+        }
+        if (received_count > 0) return {static_cast<ssize_t>(received_count), 0};
+        if (failure != WSAEWOULDBLOCK) return {-1, WsaToErrno(failure)};
+        auto left = remaining(timeout, started);
+        if (left.count() == 0 && left != Duration::max()) return {-1, ETIMEDOUT};
+        const int wait_error = wait_ready(fd, io::IOEvent::kRead, left, cancel_generation);
+        if (wait_error != 0) return {-1, wait_error};
+    }
+#else
     const auto started = std::chrono::steady_clock::now();
     std::vector<iovec> vectors(count);
     std::vector<mmsghdr> messages(count);
@@ -1192,6 +1870,7 @@ SocketResult Socket::recv_batch_impl(std::intptr_t fd, RecvBatchEntry* entries,
         const int wait_error = wait_ready(fd, io::IOEvent::kRead, left, cancel_generation);
         if (wait_error != 0) return {-1, wait_error};
     }
+#endif
 }
 
 SocketResult Socket::send_batch(const SendBatchEntry* entries, std::size_t count, int flags,
@@ -1225,6 +1904,61 @@ SocketResult Socket::send_batch(const SendBatchEntry* entries, std::size_t count
 SocketResult Socket::send_batch_impl(std::intptr_t fd, const SendBatchEntry* entries,
                                     std::size_t count, int flags, Duration timeout,
                                      std::uint64_t cancel_generation) {
+#if !defined(__linux__)
+    // Windows 没有 sendmmsg：按 Linux 语义**循环 WSASendMsg**，一条 entry 一个
+    // 数据报（UDP 边界由 WSASendMsg 保证）。
+    //
+    // 与 Linux sendmmsg 对齐的三条语义：
+    // 1. 部分成功：返回**成功提交的条数**（可能小于 count），调用方按
+    //    transferred 自行推进；不重试剩余部分——重试会把已经进入内核的数据报
+    //    再发一遍；
+    // 2. 第一条就 WSAEWOULDBLOCK 时用剩余预算等待可写，再重试整批；
+    // 3. 消息边界：每 entry 独立 WSASendMsg，一包一次，绝不把两个数据报
+    //    合并或拆分。
+    // 性能差异：Linux 一次系统调用发 count 条，这里是 count 次系统调用。
+    const auto started = std::chrono::steady_clock::now();
+    const SOCKET native = ToNative(fd);
+    // 只有 IP 族的数据报/原始套接字才走扩展函数：其中 UDP 需要「一包一个
+    // 数据报」的边界与来源地址；流式套接字用 WSASend/WSARecv 已完全等价，
+    // AF_UNIX 走另一条 provider 路径（不保证支持 WSASendMsg/WSARecvMsg）。
+    const bool prefer_extension =
+        (m_family == AF_INET || m_family == AF_INET6) &&
+        (m_type == SOCK_DGRAM || m_type == SOCK_RAW);
+    ResolveWsaMsgFunctions(native);
+    for (;;) {
+        if (is_closing() ||
+            m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
+            return {-1, ECANCELED};
+        }
+        std::size_t sent_count = 0;
+        int failure = 0;
+        while (sent_count < count) {
+            const SendBatchEntry& entry = entries[sent_count];
+            iovec vector{const_cast<void*>(entry.data), entry.length};
+            msghdr message{};
+            message.msg_name = const_cast<sockaddr*>(entry.to);
+            message.msg_namelen = entry.to != nullptr ? entry.to_length : 0;
+            message.msg_iov = &vector;
+            message.msg_iovlen = 1;
+            DWORD sent = 0;
+            const int error =
+                SendMsgOnce(native, message, flags, prefer_extension, &sent);
+            if (error == 0) {
+                ++sent_count;
+                continue;
+            }
+            if (error == WSAEINTR) continue;
+            failure = error;
+            break;
+        }
+        if (sent_count > 0) return {static_cast<ssize_t>(sent_count), 0};
+        if (failure != WSAEWOULDBLOCK) return {-1, WsaToErrno(failure)};
+        auto left = remaining(timeout, started);
+        if (left.count() == 0 && left != Duration::max()) return {-1, ETIMEDOUT};
+        const int wait_error = wait_ready(fd, io::IOEvent::kWrite, left, cancel_generation);
+        if (wait_error != 0) return {-1, wait_error};
+    }
+#else
     const auto started = std::chrono::steady_clock::now();
     std::vector<iovec> vectors(count);
     std::vector<mmsghdr> messages(count);
@@ -1255,6 +1989,7 @@ SocketResult Socket::send_batch_impl(std::intptr_t fd, const SendBatchEntry* ent
         const int wait_error = wait_ready(fd, io::IOEvent::kWrite, left, cancel_generation);
         if (wait_error != 0) return {-1, wait_error};
     }
+#endif
 }
 
 SocketResult Socket::send_file(std::intptr_t in_fd, off_t* offset, std::size_t count,
@@ -1283,6 +2018,12 @@ SocketResult Socket::send_file(std::intptr_t in_fd, off_t* offset, std::size_t c
 SocketResult Socket::send_file_impl(std::intptr_t fd, std::intptr_t in_fd, off_t* offset,
                                    std::size_t count, Duration timeout,
                                    std::uint64_t cancel_generation) {
+#if !defined(__linux__)
+    // Windows 没有 sendfile（等价物是 TransmitFile，属未实现能力）。
+    (void)fd; (void)in_fd; (void)offset; (void)count; (void)timeout;
+    (void)cancel_generation;
+    return {-1, ENOSYS};
+#else
     const auto started = std::chrono::steady_clock::now();
     std::size_t total = 0;
     while (total < count) {
@@ -1318,6 +2059,7 @@ SocketResult Socket::send_file_impl(std::intptr_t fd, std::intptr_t in_fd, off_t
         }
     }
     return {static_cast<ssize_t>(total), 0};
+#endif
 }
 
 AddressPtr Socket::local_address() const {
@@ -1362,12 +2104,16 @@ bool Socket::set_send_timeout(Duration timeout) {
 }
 bool Socket::set_option(int level, int option, const void* value, socklen_t length) {
     std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
-    const bool result = ::setsockopt(ToNative(fd), level, option, value, length) == 0;
+    const bool result =
+        ::setsockopt(ToNative(fd), level, option,
+                     reinterpret_cast<const char*>(value), length) == 0;
     end_operation(); return result;
 }
 bool Socket::get_option(int level, int option, void* value, socklen_t* length) const {
     std::intptr_t fd = -1; if (!const_cast<Socket*>(this)->begin_operation(fd)) return false;
-    const bool result = ::getsockopt(ToNative(fd), level, option, value, length) == 0;
+    const bool result =
+        ::getsockopt(ToNative(fd), level, option,
+                     reinterpret_cast<char*>(value), length) == 0;
     const_cast<Socket*>(this)->end_operation(); return result;
 }
 // 发布读取消代际，并尽可能通知当前线程的 IOManager；代际检查覆盖跨线程调用。

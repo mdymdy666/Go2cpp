@@ -19,7 +19,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics/test_prometheus.cpp)
     target_link_libraries(go2cpp_metrics_prometheus_test PRIVATE go2cpp_metrics)
     target_compile_options(go2cpp_metrics_prometheus_test PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_metrics_prometheus_test
              COMMAND go2cpp_metrics_prometheus_test)
     set_tests_properties(go2cpp_metrics_prometheus_test PROPERTIES TIMEOUT 300)
@@ -31,7 +31,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/metrics/bench_prometheus.cpp)
     target_link_libraries(go2cpp_metrics_prometheus_bench PRIVATE go2cpp_metrics)
     target_compile_options(go2cpp_metrics_prometheus_bench PRIVATE
-        -Wall -Wextra -Wpedantic)
+        ${GO2CPP_WARN_FLAGS})
 
     # ---- HTTP /metrics 端到端测试：需要真实 HttpServer（go2cpp_bento_http） ----
     if (GO2CPP_WITH_BENTO AND TARGET go2cpp_bento_http)
@@ -40,7 +40,7 @@ if (GO2CPP_BUILD_TESTS)
         target_link_libraries(go2cpp_metrics_endpoint_test PRIVATE
             go2cpp_metrics go2cpp_bento_http)
         target_compile_options(go2cpp_metrics_endpoint_test PRIVATE
-            -Wall -Wextra -Wpedantic)
+            ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_metrics_endpoint_test
                  COMMAND go2cpp_metrics_endpoint_test)
         set_tests_properties(go2cpp_metrics_endpoint_test PROPERTIES TIMEOUT 120)

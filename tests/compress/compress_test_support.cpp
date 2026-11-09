@@ -7,7 +7,16 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#endif
+#if defined(_WIN32)
+#include <direct.h>  // _mkdir
+#include <stdlib.h>  // _mktemp_s
+#endif
+#if !defined(_WIN32)
 #include <sys/wait.h>
+#endif
 
 namespace go2cpp_compress_test {
 
@@ -197,10 +206,26 @@ std::string DecompressBytes(Format format, const std::string& input,
 }
 
 TempDir::TempDir() {
+#if defined(_WIN32)
+  // Windows CRT 没有 mkdtemp：在临时目录下按 pid+序号试建唯一目录。
+  std::error_code ec;
+  const auto base = std::filesystem::temp_directory_path(ec);
+  const std::string prefix =
+      "go2cpp-compress-" + std::to_string(::_getpid()) + "-";
+  for (unsigned attempt = 0; attempt < 256 && !ec; ++attempt) {
+    const auto candidate = base / (prefix + std::to_string(attempt));
+    if (std::filesystem::create_directory(candidate, ec) && !ec) {
+      m_path = candidate.string();
+      break;
+    }
+    ec.clear();
+  }
+#else
   char name_template[] = "/tmp/go2cpp-compress-XXXXXX";
   if (char* const created = ::mkdtemp(name_template)) {
     m_path = created;
   }
+#endif
 }
 
 TempDir::~TempDir() {
@@ -241,10 +266,15 @@ int RunCommand(const std::string& command) {
   if (status == -1) {
     return -1;
   }
+#if defined(_WIN32)
+  // Windows 的 std::system 直接返回子进程退出码，没有 POSIX 的 wait 状态编码。
+  return status;
+#else
   if (WIFEXITED(status)) {
     return WEXITSTATUS(status);
   }
   return -1;
+#endif
 }
 
 bool CommandExists(const std::string& name) {

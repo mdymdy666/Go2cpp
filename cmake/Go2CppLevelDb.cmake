@@ -89,7 +89,7 @@ target_include_directories(go2cpp_leveldb
 target_include_directories(go2cpp_leveldb SYSTEM PRIVATE ${LEVELDB_INCLUDE})
 target_compile_features(go2cpp_leveldb PUBLIC cxx_std_17)
 # 零警告是验收条件。
-target_compile_options(go2cpp_leveldb PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(go2cpp_leveldb PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
     CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -105,7 +105,7 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_leveldb_kv_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/test_leveldb_kv.cpp)
     target_link_libraries(go2cpp_leveldb_kv_test PRIVATE go2cpp_leveldb)
-    target_compile_options(go2cpp_leveldb_kv_test PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_leveldb_kv_test PRIVATE ${GO2CPP_WARN_FLAGS})
     # 对拍需要自研 KV 作对照；GO2CPP_WITH_KV=OFF 时只跑 LevelDB 单侧。
     if (TARGET go2cpp_kv)
         target_link_libraries(go2cpp_leveldb_kv_test PRIVATE go2cpp_kv)

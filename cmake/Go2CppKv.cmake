@@ -45,7 +45,7 @@ target_include_directories(go2cpp_kv
         ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
 target_compile_features(go2cpp_kv PUBLIC cxx_std_17)
 # 零警告是验收条件：新模块用 -Werror 把回归挡在构建期。
-target_compile_options(go2cpp_kv PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(go2cpp_kv PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 
 # 热路径编译选项与其余模块保持一致：
 #   -fno-semantic-interposition：库内调用不走 PLT/GOT；
@@ -76,7 +76,7 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_kv_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/kv_test.cpp)
     target_link_libraries(go2cpp_kv_test PRIVATE go2cpp_kv)
-    target_compile_options(go2cpp_kv_test PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_kv_test PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_kv_test COMMAND go2cpp_kv_test)
     set_tests_properties(go2cpp_kv_test PROPERTIES TIMEOUT 600)
 
@@ -84,7 +84,7 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_kv_recovery_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/kv_recovery_test.cpp)
     target_link_libraries(go2cpp_kv_recovery_test PRIVATE go2cpp_kv)
-    target_compile_options(go2cpp_kv_recovery_test PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_kv_recovery_test PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_kv_recovery_test COMMAND go2cpp_kv_recovery_test)
     set_tests_properties(go2cpp_kv_recovery_test PROPERTIES TIMEOUT 600)
 
@@ -92,7 +92,7 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_kv_concurrent_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/kv_concurrent_test.cpp)
     target_link_libraries(go2cpp_kv_concurrent_test PRIVATE go2cpp_kv)
-    target_compile_options(go2cpp_kv_concurrent_test PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_kv_concurrent_test PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_kv_concurrent_test COMMAND go2cpp_kv_concurrent_test)
     set_tests_properties(go2cpp_kv_concurrent_test PROPERTIES TIMEOUT 600)
 
@@ -102,7 +102,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_kv_bench PRIVATE go2cpp_kv)
     target_include_directories(go2cpp_kv_bench PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
-    target_compile_options(go2cpp_kv_bench PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_kv_bench PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_kv_bench COMMAND go2cpp_kv_bench --n=1000000)
     set_tests_properties(go2cpp_kv_bench PROPERTIES TIMEOUT 900)
 
@@ -110,7 +110,7 @@ if (GO2CPP_BUILD_TESTS)
     add_executable(go2cpp_storage_audit_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/storage_audit_test.cpp)
     target_link_libraries(go2cpp_storage_audit_test PRIVATE go2cpp_kv)
-    target_compile_options(go2cpp_storage_audit_test PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_storage_audit_test PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_storage_audit_test COMMAND go2cpp_storage_audit_test)
     set_tests_properties(go2cpp_storage_audit_test PROPERTIES TIMEOUT 600)
 
@@ -122,7 +122,7 @@ if (GO2CPP_BUILD_TESTS)
         target_link_libraries(go2cpp_${feature}_test PRIVATE go2cpp_kv)
         target_include_directories(go2cpp_${feature}_test PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
-        target_compile_options(go2cpp_${feature}_test PRIVATE -Wall -Wextra)
+        target_compile_options(go2cpp_${feature}_test PRIVATE ${GO2CPP_WARN_FLAGS})
         add_test(NAME go2cpp_${feature}_test COMMAND go2cpp_${feature}_test)
         set_tests_properties(go2cpp_${feature}_test PROPERTIES TIMEOUT 900)
     endforeach()
@@ -133,7 +133,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_storage_features_bench PRIVATE go2cpp_kv)
     target_include_directories(go2cpp_storage_features_bench PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
-    target_compile_options(go2cpp_storage_features_bench PRIVATE -Wall -Wextra)
+    target_compile_options(go2cpp_storage_features_bench PRIVATE ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_storage_features_bench
              COMMAND go2cpp_storage_features_bench --n=1000000)
     set_tests_properties(go2cpp_storage_features_bench PROPERTIES TIMEOUT 900)

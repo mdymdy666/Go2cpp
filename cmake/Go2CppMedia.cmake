@@ -46,7 +46,7 @@ if (GO2CPP_WITH_MEDIA)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_features(go2cpp_media_bento_core PUBLIC cxx_std_17)
     target_compile_options(go2cpp_media_bento_core PRIVATE
-        -Wall -Wextra -Wpedantic -Werror -O2)
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${GO2CPP_OPT_FLAGS})
     target_link_libraries(go2cpp_media_bento_core PUBLIC Threads::Threads)
     set_target_properties(go2cpp_media_bento_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -101,7 +101,7 @@ if (GO2CPP_WITH_MEDIA)
     target_include_directories(go2cpp_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/media)
     target_compile_features(go2cpp_media PUBLIC cxx_std_17)
     # 零警告是验收条件：与 Bento 一致，-Werror 把回归挡在构建期。
-    target_compile_options(go2cpp_media PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(go2cpp_media PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     target_link_libraries(go2cpp_media PUBLIC go2cpp_media_bento_core Threads::Threads)
 
     # 信令的 ICE 候选与 P2P 模块互转（candidate.hpp）。P2P 默认 ON；显式关掉时
@@ -163,7 +163,7 @@ if (GO2CPP_WITH_MEDIA)
                 media_test_degradation media_test_audio)
             target_include_directories(${media_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/media)
             target_link_libraries(${media_test} PRIVATE go2cpp_media)
-            target_compile_options(${media_test} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            target_compile_options(${media_test} PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
         endforeach()
 
         add_test(NAME media_frame COMMAND media_test_frame)

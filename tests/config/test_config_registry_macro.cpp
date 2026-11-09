@@ -18,8 +18,13 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#if defined(_WIN32)
+#include <process.h>  // _getpid：Windows CRT 没有 unistd.h
+#else
 #include <unistd.h>
+#endif
 #include <sstream>
 #include <string>
 #include <thread>
@@ -36,6 +41,33 @@ GO2CPP_CONFIG_REGISTER("tmp", int, removed_one, 42, "这一项会被注销");
 GO2CPP_CONFIG_CANCEL("tmp", removed_one);
 
 namespace {
+
+/// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
+long TestProcessId() noexcept {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+/// @brief 写环境变量：Windows 走 CRT 的 `_putenv_s`，POSIX 走 `setenv`。
+void SetEnvVar(const char* name, const char* value) {
+#if defined(_WIN32)
+    (void)::_putenv_s(name, value);
+#else
+    (void)::setenv(name, value, 1);
+#endif
+}
+
+/// @brief 删除环境变量（Windows 用空串，等价于删除）。
+void UnsetEnvVar(const char* name) {
+#if defined(_WIN32)
+    (void)::_putenv_s(name, "");
+#else
+    (void)::unsetenv(name);
+#endif
+}
 
 int g_failures = 0;
 
@@ -159,8 +191,10 @@ void ScenarioDumpRoundTrip() {
 // ---------------------------------------------------------------------------
 void ScenarioSaveToFile() {
     auto& cfg = go2cpp::config::Config::Instance();
-    const std::string path = "/tmp/go2cpp_app_test_" +
-                             std::to_string(::getpid()) + ".ini";
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("go2cpp_app_test_" + std::to_string(TestProcessId()) + ".ini"))
+            .string();
     std::string error;
     Check(cfg.SaveToFile(path, &error), "SaveToFile failed");
 
@@ -223,7 +257,7 @@ void ScenarioFromEnv() {
     }
 
     // 10.1 未设置：不覆盖默认值，返回 0，error 为空。
-    ::unsetenv("GO2CPP_ENVTEST_SVC_PORT");
+    UnsetEnvVar("GO2CPP_ENVTEST_SVC_PORT");
     const int before = port->GetValue();
     std::string error = "sentinel";
     const std::size_t unset_applied = cfg.FromEnv("envtest", &error);
@@ -232,20 +266,20 @@ void ScenarioFromEnv() {
     Check(error.empty(), "FromEnv reported error while env unset");
 
     // 10.2 设置后生效：prefix 大小写不敏感，完整名转大写 + '.' -> '_'。
-    ::setenv("GO2CPP_ENVTEST_SVC_PORT", "9090", 1);
+    SetEnvVar("GO2CPP_ENVTEST_SVC_PORT", "9090");
     const std::size_t applied = cfg.FromEnv("envtest", &error);
     Check(applied == 1, "FromEnv apply count wrong");
     Check(port->GetValue() == 9090, "FromEnv value not applied");
 
     // 10.3 非法值：该项保持旧值，error 记录原因，其余项不受影响。
-    ::setenv("GO2CPP_ENVTEST_SVC_PORT", "not-an-int", 1);
+    SetEnvVar("GO2CPP_ENVTEST_SVC_PORT", "not-an-int");
     std::string bad_error;
     const std::size_t bad_applied = cfg.FromEnv("envtest", &bad_error);
     Check(bad_applied == 0, "FromEnv applied invalid value");
     Check(port->GetValue() == 9090, "invalid env value overwrote config");
     Check(!bad_error.empty(), "invalid env value did not set error");
 
-    ::unsetenv("GO2CPP_ENVTEST_SVC_PORT");
+    UnsetEnvVar("GO2CPP_ENVTEST_SVC_PORT");
     (void)port->FromString("8080");
 }
 

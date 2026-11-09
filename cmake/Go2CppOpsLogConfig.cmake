@@ -37,7 +37,7 @@ add_executable(go2cpp_log_rotate_test
 target_link_libraries(go2cpp_log_rotate_test PRIVATE
     go2cpp_log go2cpp_compress)
 target_compile_options(go2cpp_log_rotate_test PRIVATE
-    -O2 -Wall -Wextra -Wpedantic -Werror)
+    ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 add_test(NAME go2cpp_log_rotate_test COMMAND go2cpp_log_rotate_test)
 set_tests_properties(go2cpp_log_rotate_test PROPERTIES TIMEOUT 600)
 
@@ -49,6 +49,6 @@ target_include_directories(go2cpp_config_watch_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(go2cpp_config_watch_test PRIVATE Threads::Threads)
 target_compile_options(go2cpp_config_watch_test PRIVATE
-    -O2 -Wall -Wextra -Wpedantic -Werror)
+    ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 add_test(NAME go2cpp_config_watch_test COMMAND go2cpp_config_watch_test)
 set_tests_properties(go2cpp_config_watch_test PROPERTIES TIMEOUT 300)

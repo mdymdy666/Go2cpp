@@ -13,7 +13,7 @@ add_library(go2cpp_migration_format STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/migration/src/symbol_table.cpp)
 target_include_directories(go2cpp_migration_format PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/migration/include)
-target_compile_options(go2cpp_migration_format PRIVATE -Wall -Wextra)
+target_compile_options(go2cpp_migration_format PRIVATE ${GO2CPP_WARN_FLAGS})
 set_target_properties(go2cpp_migration_format PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(go2cpp_migration_format PUBLIC ${CMAKE_DL_LIBS})
@@ -40,7 +40,7 @@ add_executable(go2cpp_fiber_adopt_demo
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/migration/adopt_demo.cpp)
 target_link_libraries(go2cpp_fiber_adopt_demo PRIVATE go2cpp_runtime)
 target_compile_options(go2cpp_fiber_adopt_demo PRIVATE
-    -Wall -Wextra -fno-stack-protector -fno-omit-frame-pointer)
+    ${GO2CPP_WARN_FLAGS})
 
 # 反例二进制：内容不同（build-id 不同），用于验证跨可执行文件的快照拒绝。
 add_executable(go2cpp_fiber_adopt_demo_alt
@@ -49,4 +49,4 @@ target_link_libraries(go2cpp_fiber_adopt_demo_alt PRIVATE go2cpp_runtime)
 target_compile_definitions(go2cpp_fiber_adopt_demo_alt PRIVATE
     GO2CPP_ADOPT_DEMO_ALT=1)
 target_compile_options(go2cpp_fiber_adopt_demo_alt PRIVATE
-    -Wall -Wextra -fno-stack-protector -fno-omit-frame-pointer)
+    ${GO2CPP_WARN_FLAGS})

@@ -516,7 +516,7 @@ foreach(module_target IN LISTS GO2CPP_MODULE_TARGETS)
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_target_properties(${module_target} PROPERTIES INSTALL_RPATH "$ORIGIN")
     endif()
-    target_compile_options(${module_target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(${module_target} PRIVATE ${GO2CPP_WARN_FLAGS})
     target_link_libraries(${module_target} PUBLIC Threads::Threads)
 endforeach()
 
@@ -668,7 +668,7 @@ if (GO2CPP_WITH_PICOQUIC)
         ${PICOQUIC_ROOT}/picoquic
         ${PICOQUIC_ROOT}/picohttp
         ${PICOTLS_ROOT}/include)
-    target_compile_options(go2cpp_http3_picoquic PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(go2cpp_http3_picoquic PRIVATE ${GO2CPP_WARN_FLAGS})
     target_link_libraries(go2cpp_http3_picoquic
         PUBLIC go2cpp_quic_picoquic
         PRIVATE
