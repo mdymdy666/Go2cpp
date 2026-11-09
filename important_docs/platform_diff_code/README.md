@@ -101,12 +101,12 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | `src/os` | 22 | 269 | **269** | ✅ DONE | 本提交 |
 | `src/platform` | — | 31 | 0 | TODO | — |
 | `src/storage` | — | 29 | 0 | TODO | — |
-| `src/path` | — | 34 | 0 | TODO | — |
-| `src/debug` | — | 50 | 0 | TODO | — |
-| `src/bento` | — | 119 | 0 | TODO | — |
+| `src/path` | 5 | 34 | **34** | ✅ DONE | 本提交 |
+| `src/debug` | 10 | 50 | **50** | ✅ DONE | 本提交 |
+| `src/bento` | 13 | 119 | **119** | ✅ DONE | 本提交 |
 | `src/rd_net` | — | 27 | 0 | TODO | — |
 | `src/media` | — | 27 | 0 | TODO | — |
-| `include/go2cpp` | — | 365 | 0 | TODO | — |
+| `include/go2cpp` | — | 365 | 0 | 🏃 进行中 | — |
 
 ---
 

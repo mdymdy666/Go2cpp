@@ -27,7 +27,7 @@
 
 | 模块 | 文件数 | 代码点 | 状态 |
 |---|---:|---:|---|
-| `include/go2cpp` | 64 | 365 | TODO |
+| `include/go2cpp` | 64 | 365 | DONE |
 | `tests/bento` | 47 | 297 | TODO |
 | `src/os` | 22 | 269 | DONE |
 | `benchmarks` | 14 | 222 | TODO |
@@ -38,14 +38,14 @@
 | `tests/os` | 13 | 185 | TODO |
 | `src/concurrency` | 8 | 135 | DONE |
 | `user` | 24 | 122 | TODO |
-| `src/bento` | 15 | 119 | TODO |
+| `src/bento` | 15 | 119 | DONE |
 | `mcp` | 23 | 78 | TODO |
 | `tests/storage` | 10 | 58 | TODO |
-| `src/debug` | 4 | 50 | TODO |
+| `src/debug` | 4 | 50 | DONE |
 | `tests/rd_net` | 3 | 48 | TODO |
 | `app` | 8 | 44 | TODO |
 | `tests/bench` | 7 | 37 | TODO |
-| `src/path` | 1 | 34 | TODO |
+| `src/path` | 1 | 34 | DONE |
 | `tests/relay` | 3 | 31 | TODO |
 | `src/platform` | 5 | 31 | TODO |
 | `src/storage` | 4 | 29 | TODO |
@@ -94,70 +94,70 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `include/go2cpp/p2p/detail/socket_compat.hpp` | 26 | 平台分支×17、socket 相关×6 | TODO |
-| `include/go2cpp/platform/net_types.hpp` | 24 | POSIX 头×11、socket 相关×4 | TODO |
-| `include/go2cpp/config/watch.hpp` | 22 | epoll/io_uring×12、平台分支×5 | TODO |
-| `include/go2cpp/network/socket.hpp` | 21 | socket 相关×17、文件/POSIX IO×3 | TODO |
-| `include/go2cpp/platform/futex.hpp` | 20 | futex/syscall×19、平台分支×1 | TODO |
-| `include/go2cpp/go/os_signal.hpp` | 18 | 进程/信号×7、epoll/io_uring×4 | TODO |
-| `include/go2cpp/os/file.hpp` | 16 | epoll/io_uring×7、futex/syscall×5 | TODO |
-| `include/go2cpp/bento/net/udp_batch.hpp` | 16 | socket 相关×15、POSIX 头×1 | TODO |
-| `include/go2cpp/os/proc.hpp` | 14 | 进程/信号×10、proc/sysfs×2 | TODO |
-| `include/go2cpp/concurrency/core/futex_mutex.hpp` | 14 | futex/syscall×6、平台分支×5 | TODO |
-| `include/go2cpp/network/hook.hpp` | 9 | epoll/io_uring×4、socket 相关×2 | TODO |
-| `include/go2cpp/config/so_manifest.hpp` | 9 | 动态库×9 | TODO |
-| `include/go2cpp/go/crypto_rand.hpp` | 8 | 平台分支×4、POSIX 头×4 | TODO |
-| `include/go2cpp/network/bufio_socket.hpp` | 8 | 文件/POSIX IO×4、socket 相关×4 | TODO |
-| `include/go2cpp/os/channel.hpp` | 8 | socket 相关×8 | TODO |
-| `include/go2cpp/tools/time.hpp` | 8 | 时间×5、epoll/io_uring×2 | TODO |
-| `include/go2cpp/debug/debug_signal_dump.hpp` | 7 | 平台分支×6、POSIX 头×1 | TODO |
-| `include/go2cpp/bento/app/capability.hpp` | 7 | proc/sysfs×3、epoll/io_uring×3 | TODO |
-| `include/go2cpp/logging/rotate.hpp` | 5 | 平台分支×4、POSIX 头×1 | TODO |
-| `include/go2cpp/network/http.hpp` | 5 | 文件/POSIX IO×5 | TODO |
-| `include/go2cpp/os/dir.hpp` | 5 | futex/syscall×4、POSIX 头×1 | TODO |
-| `include/go2cpp/container/list.hpp` | 4 | 文件/POSIX IO×4 | TODO |
-| `include/go2cpp/rd_net/socket.hpp` | 4 | 平台分支×4 | TODO |
-| `include/go2cpp/config/so_reloader.hpp` | 4 | 动态库×4 | TODO |
-| `include/go2cpp/os/supervisor.hpp` | 4 | epoll/io_uring×4 | TODO |
-| `include/go2cpp/os/io_capability.hpp` | 4 | epoll/io_uring×3、socket 相关×1 | TODO |
-| `include/go2cpp/os/mq.hpp` | 4 | 时间×1、epoll/io_uring×1 | TODO |
-| `include/go2cpp/concurrency/fast_channel.hpp` | 3 | futex/syscall×3 | TODO |
-| `include/go2cpp/network/io.hpp` | 3 | epoll/io_uring×2、futex/syscall×1 | TODO |
-| `include/go2cpp/bufio/writer.hpp` | 3 | socket 相关×3 | TODO |
-| `include/go2cpp/debug/debug_cli.hpp` | 3 | 平台分支×2、POSIX 头×1 | TODO |
-| `include/go2cpp/media/avi.hpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `include/go2cpp/media/audio.hpp` | 3 | 动态库×3 | TODO |
-| `include/go2cpp/platform/wake_event.hpp` | 3 | epoll/io_uring×3 | TODO |
-| `include/go2cpp/concurrency/core/parking_condition.hpp` | 3 | futex/syscall×3 | TODO |
-| `include/go2cpp/concurrency/scheduler/scheduler.hpp` | 3 | epoll/io_uring×2、futex/syscall×1 | TODO |
-| `include/go2cpp/bento/net/command.hpp` | 3 | 进程/信号×2、POSIX 头×1 | TODO |
-| `include/go2cpp/os/monitor/monitor.hpp` | 3 | futex/syscall×2、proc/sysfs×1 | TODO |
-| `include/go2cpp/go/net.go.hpp` | 2 | socket 相关×2 | TODO |
-| `include/go2cpp/relay/splice_pipe.hpp` | 2 | 文件/POSIX IO×1、socket 相关×1 | TODO |
-| `include/go2cpp/relay/lease.hpp` | 2 | 时间×2 | TODO |
-| `include/go2cpp/path/filepath.hpp` | 2 | 平台分支×2 | TODO |
-| `include/go2cpp/platform/steady_clock.hpp` | 2 | 时间×2 | TODO |
-| `include/go2cpp/os/shm.hpp` | 2 | POSIX 头×1、时间×1 | TODO |
-| `include/go2cpp/os/pool.hpp` | 2 | 进程/信号×2 | TODO |
-| `include/go2cpp/bento/net/udp_transport.hpp` | 2 | socket 相关×2 | TODO |
-| `include/go2cpp/os/monitor/cpu_monitor.hpp` | 2 | proc/sysfs×2 | TODO |
-| `include/go2cpp/os/monitor/manager.hpp` | 2 | futex/syscall×2 | TODO |
-| `include/go2cpp/os/monitor/futex_monitor.hpp` | 2 | futex/syscall×2 | TODO |
-| `include/go2cpp/os/monitor/disk_monitor.hpp` | 2 | proc/sysfs×2 | TODO |
-| `include/go2cpp/tunnel/mux.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/tunnel/net.hpp` | 1 | 文件/POSIX IO×1 | TODO |
-| `include/go2cpp/distributed/types.hpp` | 1 | 时间×1 | TODO |
-| `include/go2cpp/concurrency/rwmutex.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/concurrency/channel.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/concurrency/locks.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/concurrency/spin_mutex.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/bufio/batch.hpp` | 1 | socket 相关×1 | TODO |
-| `include/go2cpp/bento/net/tcp_transport.hpp` | 1 | socket 相关×1 | TODO |
-| `include/go2cpp/bento/net/tcp_proxy.hpp` | 1 | socket 相关×1 | TODO |
-| `include/go2cpp/bento/net/http_server.hpp` | 1 | 文件/POSIX IO×1 | TODO |
-| `include/go2cpp/os/monitor/aggregator.hpp` | 1 | futex/syscall×1 | TODO |
-| `include/go2cpp/os/monitor/net_monitor.hpp` | 1 | proc/sysfs×1 | TODO |
-| `include/go2cpp/os/monitor/mem_monitor.hpp` | 1 | proc/sysfs×1 | TODO |
+| `include/go2cpp/p2p/detail/socket_compat.hpp` | 26 | 平台分支×17、socket 相关×6 | DONE |
+| `include/go2cpp/platform/net_types.hpp` | 24 | POSIX 头×11、socket 相关×4 | DONE |
+| `include/go2cpp/config/watch.hpp` | 22 | epoll/io_uring×12、平台分支×5 | DONE |
+| `include/go2cpp/network/socket.hpp` | 21 | socket 相关×17、文件/POSIX IO×3 | DONE |
+| `include/go2cpp/platform/futex.hpp` | 20 | futex/syscall×19、平台分支×1 | DONE |
+| `include/go2cpp/go/os_signal.hpp` | 18 | 进程/信号×7、epoll/io_uring×4 | DONE |
+| `include/go2cpp/os/file.hpp` | 16 | epoll/io_uring×7、futex/syscall×5 | DONE |
+| `include/go2cpp/bento/net/udp_batch.hpp` | 16 | socket 相关×15、POSIX 头×1 | DONE |
+| `include/go2cpp/os/proc.hpp` | 14 | 进程/信号×10、proc/sysfs×2 | DONE |
+| `include/go2cpp/concurrency/core/futex_mutex.hpp` | 14 | futex/syscall×6、平台分支×5 | DONE |
+| `include/go2cpp/network/hook.hpp` | 9 | epoll/io_uring×4、socket 相关×2 | DONE |
+| `include/go2cpp/config/so_manifest.hpp` | 9 | 动态库×9 | DONE |
+| `include/go2cpp/go/crypto_rand.hpp` | 8 | 平台分支×4、POSIX 头×4 | DONE |
+| `include/go2cpp/network/bufio_socket.hpp` | 8 | 文件/POSIX IO×4、socket 相关×4 | DONE |
+| `include/go2cpp/os/channel.hpp` | 8 | socket 相关×8 | DONE |
+| `include/go2cpp/tools/time.hpp` | 8 | 时间×5、epoll/io_uring×2 | DONE |
+| `include/go2cpp/debug/debug_signal_dump.hpp` | 7 | 平台分支×6、POSIX 头×1 | DONE |
+| `include/go2cpp/bento/app/capability.hpp` | 7 | proc/sysfs×3、epoll/io_uring×3 | DONE |
+| `include/go2cpp/logging/rotate.hpp` | 5 | 平台分支×4、POSIX 头×1 | DONE |
+| `include/go2cpp/network/http.hpp` | 5 | 文件/POSIX IO×5 | DONE |
+| `include/go2cpp/os/dir.hpp` | 5 | futex/syscall×4、POSIX 头×1 | DONE |
+| `include/go2cpp/container/list.hpp` | 4 | 文件/POSIX IO×4 | DONE |
+| `include/go2cpp/rd_net/socket.hpp` | 4 | 平台分支×4 | DONE |
+| `include/go2cpp/config/so_reloader.hpp` | 4 | 动态库×4 | DONE |
+| `include/go2cpp/os/supervisor.hpp` | 4 | epoll/io_uring×4 | DONE |
+| `include/go2cpp/os/io_capability.hpp` | 4 | epoll/io_uring×3、socket 相关×1 | DONE |
+| `include/go2cpp/os/mq.hpp` | 4 | 时间×1、epoll/io_uring×1 | DONE |
+| `include/go2cpp/concurrency/fast_channel.hpp` | 3 | futex/syscall×3 | DONE |
+| `include/go2cpp/network/io.hpp` | 3 | epoll/io_uring×2、futex/syscall×1 | DONE |
+| `include/go2cpp/bufio/writer.hpp` | 3 | socket 相关×3 | DONE |
+| `include/go2cpp/debug/debug_cli.hpp` | 3 | 平台分支×2、POSIX 头×1 | DONE |
+| `include/go2cpp/media/avi.hpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE |
+| `include/go2cpp/media/audio.hpp` | 3 | 动态库×3 | DONE |
+| `include/go2cpp/platform/wake_event.hpp` | 3 | epoll/io_uring×3 | DONE |
+| `include/go2cpp/concurrency/core/parking_condition.hpp` | 3 | futex/syscall×3 | DONE |
+| `include/go2cpp/concurrency/scheduler/scheduler.hpp` | 3 | epoll/io_uring×2、futex/syscall×1 | DONE |
+| `include/go2cpp/bento/net/command.hpp` | 3 | 进程/信号×2、POSIX 头×1 | DONE |
+| `include/go2cpp/os/monitor/monitor.hpp` | 3 | futex/syscall×2、proc/sysfs×1 | DONE |
+| `include/go2cpp/go/net.go.hpp` | 2 | socket 相关×2 | DONE |
+| `include/go2cpp/relay/splice_pipe.hpp` | 2 | 文件/POSIX IO×1、socket 相关×1 | DONE |
+| `include/go2cpp/relay/lease.hpp` | 2 | 时间×2 | DONE |
+| `include/go2cpp/path/filepath.hpp` | 2 | 平台分支×2 | DONE |
+| `include/go2cpp/platform/steady_clock.hpp` | 2 | 时间×2 | DONE |
+| `include/go2cpp/os/shm.hpp` | 2 | POSIX 头×1、时间×1 | DONE |
+| `include/go2cpp/os/pool.hpp` | 2 | 进程/信号×2 | DONE |
+| `include/go2cpp/bento/net/udp_transport.hpp` | 2 | socket 相关×2 | DONE |
+| `include/go2cpp/os/monitor/cpu_monitor.hpp` | 2 | proc/sysfs×2 | DONE |
+| `include/go2cpp/os/monitor/manager.hpp` | 2 | futex/syscall×2 | DONE |
+| `include/go2cpp/os/monitor/futex_monitor.hpp` | 2 | futex/syscall×2 | DONE |
+| `include/go2cpp/os/monitor/disk_monitor.hpp` | 2 | proc/sysfs×2 | DONE |
+| `include/go2cpp/tunnel/mux.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/tunnel/net.hpp` | 1 | 文件/POSIX IO×1 | DONE |
+| `include/go2cpp/distributed/types.hpp` | 1 | 时间×1 | DONE |
+| `include/go2cpp/concurrency/rwmutex.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/concurrency/channel.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/concurrency/locks.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/concurrency/spin_mutex.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/bufio/batch.hpp` | 1 | socket 相关×1 | DONE |
+| `include/go2cpp/bento/net/tcp_transport.hpp` | 1 | socket 相关×1 | DONE |
+| `include/go2cpp/bento/net/tcp_proxy.hpp` | 1 | socket 相关×1 | DONE |
+| `include/go2cpp/bento/net/http_server.hpp` | 1 | 文件/POSIX IO×1 | DONE |
+| `include/go2cpp/os/monitor/aggregator.hpp` | 1 | futex/syscall×1 | DONE |
+| `include/go2cpp/os/monitor/net_monitor.hpp` | 1 | proc/sysfs×1 | DONE |
+| `include/go2cpp/os/monitor/mem_monitor.hpp` | 1 | proc/sysfs×1 | DONE |
 
 ### `tests/bento`（47 文件 / 297 点）
 
@@ -427,21 +427,21 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/bento/app/file_browser.cpp` | 21 | 文件/POSIX IO×11、POSIX 头×6 | TODO |
-| `src/bento/app/capability.cpp` | 20 | POSIX 头×12、目录/文件系统×5 | TODO |
-| `src/bento/net/link.cpp` | 16 | socket 相关×8、epoll/io_uring×4 | TODO |
-| `src/bento/net/udp_batch.cpp` | 15 | socket 相关×7、平台分支×7 | TODO |
-| `src/bento/app/fetch.cpp` | 10 | POSIX 头×5、平台分支×2 | TODO |
-| `src/bento/net/keystore.cpp` | 6 | POSIX 头×3、平台分支×3 | TODO |
-| `src/bento/net/socks5.cpp` | 6 | socket 相关×4、POSIX 头×2 | TODO |
-| `src/bento/net/tcp_proxy.cpp` | 5 | socket 相关×3、POSIX 头×2 | TODO |
-| `src/bento/net/udp_transport.cpp` | 5 | socket 相关×3、POSIX 头×2 | TODO |
-| `src/bento/net/tcp_transport.cpp` | 4 | POSIX 头×2、socket 相关×2 | TODO |
-| `src/bento/net/peer_hub.cpp` | 3 | socket 相关×2、POSIX 头×1 | TODO |
-| `src/bento/net/command.cpp` | 3 | POSIX 头×2、进程/信号×1 | TODO |
-| `src/bento/net/http_server.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `src/bento/net/coap.cpp` | 1 | POSIX 头×1 | TODO |
-| `src/bento/app/backup.cpp` | 1 | POSIX 头×1 | TODO |
+| `src/bento/app/file_browser.cpp` | 21 | 文件/POSIX IO×11、POSIX 头×6 | DONE |
+| `src/bento/app/capability.cpp` | 20 | POSIX 头×12、目录/文件系统×5 | DONE |
+| `src/bento/net/link.cpp` | 16 | socket 相关×8、epoll/io_uring×4 | DONE |
+| `src/bento/net/udp_batch.cpp` | 15 | socket 相关×7、平台分支×7 | DONE |
+| `src/bento/app/fetch.cpp` | 10 | POSIX 头×5、平台分支×2 | DONE |
+| `src/bento/net/keystore.cpp` | 6 | POSIX 头×3、平台分支×3 | DONE |
+| `src/bento/net/socks5.cpp` | 6 | socket 相关×4、POSIX 头×2 | DONE |
+| `src/bento/net/tcp_proxy.cpp` | 5 | socket 相关×3、POSIX 头×2 | DONE |
+| `src/bento/net/udp_transport.cpp` | 5 | socket 相关×3、POSIX 头×2 | DONE |
+| `src/bento/net/tcp_transport.cpp` | 4 | POSIX 头×2、socket 相关×2 | DONE |
+| `src/bento/net/peer_hub.cpp` | 3 | socket 相关×2、POSIX 头×1 | DONE |
+| `src/bento/net/command.cpp` | 3 | POSIX 头×2、进程/信号×1 | DONE |
+| `src/bento/net/http_server.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE |
+| `src/bento/net/coap.cpp` | 1 | POSIX 头×1 | DONE |
+| `src/bento/app/backup.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `mcp`（23 文件 / 78 点）
 
@@ -490,10 +490,10 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/debug/debug_server.cpp` | 22 | POSIX 头×10、socket 相关×7 | TODO |
-| `src/debug/diagnostic_agent.cpp` | 16 | POSIX 头×7、socket 相关×4 | TODO |
-| `src/debug/debug_event_ring.cpp` | 6 | 平台分支×5、POSIX 头×1 | TODO |
-| `src/debug/debug_dump.cpp` | 6 | epoll/io_uring×3、平台分支×2 | TODO |
+| `src/debug/debug_server.cpp` | 22 | POSIX 头×10、socket 相关×7 | DONE |
+| `src/debug/diagnostic_agent.cpp` | 16 | POSIX 头×7、socket 相关×4 | DONE |
+| `src/debug/debug_event_ring.cpp` | 6 | 平台分支×5、POSIX 头×1 | DONE |
+| `src/debug/debug_dump.cpp` | 6 | epoll/io_uring×3、平台分支×2 | DONE |
 
 ### `tests/rd_net`（3 文件 / 48 点）
 
@@ -532,7 +532,7 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/path/filepath.cpp` | 34 | 平台分支×23、文件/POSIX IO×5 | TODO |
+| `src/path/filepath.cpp` | 34 | 平台分支×23、文件/POSIX IO×5 | DONE |
 
 ### `tests/relay`（3 文件 / 31 点）
 

@@ -94,6 +94,28 @@
 | **`condvar` 的绝对→相对超时 clamp** | 必须 clamp 到 `0xFFFFFFFE`；否则传 `INFINITE`（`0xFFFFFFFF`）会**永不超时**（`SleepConditionVariableSRW` 把 `INFINITE` 当无限等待） |
 | **`FlsAlloc` 的 fiber 维度** | `FlsAlloc` 有析构回调，但其「fiber」维度对**自研 Fiber** 为空（它跟的是 OS fiber），不能用 |
 
+## 2.8 代码级分析纠正的误判（2026-11-09，bento/debug/path）
+
+### 纠正：`udp_batch.cpp:201` 的 `SO_REUSEPORT` **不是**编译失败
+
+| 项 | 内容 |
+|---|---|
+| 原判定（§2 违规 #7） | 「`udp_batch.cpp:201` 无平台分支，**Windows 编译失败**」 |
+| **实际** | `:164` 的 `#if !defined(__linux__)` 是**整函数门**，已把 `:201` 剔除 → **不会编译失败** |
+| 真实后果 | `Open`/`SendBatch`/`RecvBatch` 在非 Linux 上**全部 `return false`**（功能静默不可用） |
+| 修法 | `reuse_port` 强制 `false` + 显式返回 `ENOTSUP`（**不假装成功**），而不是靠整函数门 |
+
+> **教训**：审计时只看了「`:201` 缺少平台分支」，没看**外层已有整函数门** → 判定错了一级
+> （从「编译失败」降级为「功能不可用」）。代码级分析逐个读上下文才纠正过来。
+
+### 新增硬发现（比 udp_batch 严重）
+
+| # | 问题 | 位置 | 性质 |
+|---|---|---|---|
+| 1 | **`src/bento` 整模块 Windows 编不过**：13 个文件**顶层无条件** POSIX 头 + `Go2CppBento.cmake` 无 `WIN32` 分支 | `src/bento/**` | 之前所有审计都以为「bento 已适配」——实际只有部分头改过 |
+| 2 | `fetch.cpp:1562 CommitNoReplace` 在非 Linux 是**空实现**（恒 `false`、`status` 未设） | `src/bento/app/fetch.cpp:1562` | **静默失效**（调用方拿 false 但不知原因） |
+| 3 | SQLite 3.8.2 **无 `xRename`**（之前已记），本次改用 **curl 8.5.0 `lib/rename.c:41`** 作参考 | — | 参考点修正 |
+
 ## 3. 未实现清单（15 项，功能缺口而非语义错）
 
 | # | 项 | 现状 |
