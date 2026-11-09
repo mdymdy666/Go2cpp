@@ -4,6 +4,8 @@
  */
 #include "go2cpp/platform/atomic_file.hpp"
 
+#include "error_support.hpp"
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -103,6 +105,44 @@ bool DeleteFileIfExists(const std::string& path, int* error) {
   }
   return true;
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// ErrorPtr 形态（Loose API 示范）：严格/宽松共用上面的 int* 核心
+// ---------------------------------------------------------------------------
+
+bool AtomicRename(const std::string& from, const std::string& to,
+                  error::ErrorPtr* err) {
+  int code = 0;
+  // step1: 平台逻辑只有一份：复用旧 int* 形态（Windows 重试 / POSIX rename）。
+  if (AtomicRename(from, to, &code)) {
+    // step2: 成功时清空出口，释放调用方可能持有的旧错误。
+    if (err != nullptr) {
+      err->reset();
+    }
+    return true;
+  }
+  // step3: 宽松语义：err == nullptr 时**不构造**错误对象（不分配、不格式化
+  //        系统文本），只返回 false——这是「传 nullptr 不产生任何诊断」的实现。
+  if (err != nullptr) {
+    *err = detail::MakeSystemError("AtomicRename", code,
+                                   "from=" + from + ", to=" + to);
+  }
+  return false;
+}
+
+bool DeleteFileIfExists(const std::string& path, error::ErrorPtr* err) {
+  int code = 0;
+  if (DeleteFileIfExists(path, &code)) {
+    if (err != nullptr) {
+      err->reset();
+    }
+    return true;
+  }
+  if (err != nullptr) {
+    *err = detail::MakeSystemError("DeleteFileIfExists", code, "path=" + path);
+  }
+  return false;
 }
 
 }  // namespace go2cpp::platform

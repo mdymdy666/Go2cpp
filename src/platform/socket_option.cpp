@@ -4,6 +4,8 @@
  */
 #include "go2cpp/platform/socket_option.hpp"
 
+#include "error_support.hpp"
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #else
@@ -41,6 +43,24 @@ bool SetReuseAddr(int fd, int* error) {
   }
   return true;
 #endif
+}
+
+bool SetReuseAddr(int fd, error::ErrorPtr* err) {
+  int code = 0;
+  // step1: 平台逻辑只有一份：复用旧 int* 形态（两平台选项差异都在那里）。
+  if (SetReuseAddr(fd, &code)) {
+    // step2: 成功时清空出口，释放调用方可能持有的旧错误。
+    if (err != nullptr) {
+      err->reset();
+    }
+    return true;
+  }
+  // step3: 宽松语义：err == nullptr 时**不构造**错误对象，只返回 false。
+  if (err != nullptr) {
+    *err = detail::MakeSystemError("SetReuseAddr", code,
+                                   "fd=" + std::to_string(fd));
+  }
+  return false;
 }
 
 }  // namespace go2cpp::platform
