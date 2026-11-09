@@ -60,6 +60,30 @@ Go2Cpp 是 **M:N 调度**（M 个 OS 线程上跑 N 个 Fiber）：
 → **不能只判 `== FALSE` 就当作超时**；必须结合 `GetLastError()` 与「值是否已变」区分
 「被唤醒」「快速路径」「真超时」三种情况。
 
+### 1.2.1 真机实测：`WaitOnAddress` 的返回行为与 MSDN 文档**不一致**
+
+> 2026-11-09 在本机（Win10 + MinGW 8.1，原语级 probe）实测：
+
+| 情况 | MSDN 文档 | **实测** |
+|---|---|---|
+| 比较失败（值已变，不进入等待） | 返回 `FALSE`，`GetLastError() == ERROR_NOT_FOUND` | **返回 `TRUE`，`GetLastError() == 0`** |
+
+**因此**：**不要依赖 `WaitOnAddress` 的返回值来区分「快速路径」与「被唤醒」**。
+正确做法是**先做用户态比较**：
+
+```cpp
+if (addr->load(relaxed) != expected) return /* 值已变，等价 futex 的 EAGAIN */;
+// 只有确认值仍相等，才进入等待
+::WaitOnAddress(addr, &expected, sizeof(expected), ms);
+// 返回后不管 TRUE/FALSE，一律回到循环重读值
+```
+
+这条差异直接决定实现能否通过「快速路径 0 系统调用」的验收：若依赖返回值，
+快速路径会被误判成「已被唤醒」，多走一轮循环。
+
+> **方法论教训**：这是「四步法第 4 步（小 demo 验证）」价值的直接证据——
+> MSDN 写错了，参考项目也未必覆盖这个分支，只有真机 probe 能发现。
+
 ### 1.3 三条铁律（SDL2 源码注释原文）
 
 > `SDL2-2.32.4/src/thread/windows/SDL_syssem.c:170-173`：
@@ -163,14 +187,31 @@ void FutexWake(std::atomic<std::uint32_t>* addr, int count) {
 会**阻塞整条 OS 线程** → A 永远无法被调度 → 测试超时。这是唯一能区分「真 futex」与
 「mutex 假装」的用例形态。
 
-### 1.8 现状（本项目）
+### 1.7.1 死锁门禁的实测数据（2026-11-09，Linux 6.x / 12 核）
+
+| 断言 | 实测 |
+|---|---|
+| 无丢唤醒（2000 轮） | 197 ms 完成，0 丢失 |
+| 惊群：w2 等满 150 ms | 未被误唤醒（per-address 单播生效） |
+| 单线程双 Fiber | done=1、value=42（A 被 B 唤醒后正确恢复） |
+| 总耗时 | 0.4 s < 1 s 门禁 |
+| **旧实现对照** | 复刻 `std::mutex + condition_variable` 版本**第 4 轮即永久挂起**（丢唤醒） |
+
+→ 门禁确实能抓到旧实现的 bug，不是「跑通就算过」的空测试。
+
+### 1.8 现状（本项目，2026-11-09 更新）
 
 | 位置 | 当前实现 | 判定 |
 |---|---|---|
-| `src/concurrency/channel.cpp:196-229` | 非 Linux 用全局 `std::mutex` + `condition_variable` | **必须重做**（§1.4 第 3/4 条） |
-| `src/concurrency/futex_mutex.hpp:117-161` | 同上 | **必须重做** |
-| `src/concurrency/sync.cpp:91/101/670` | Linux futex；非 Linux 分支待核 | 待核实 |
-| `src/concurrency/parking_condition.cpp:170` | 待核 | 待核实 |
+| `include/go2cpp/platform/futex.hpp`（新增） | `WaitOnAddress`/`WakeByAddress*`，**动态解析**（`GetProcAddress(KernelBase!...)`，因 MinGW 静态链接可编译但运行时报 `STATUS_ENTRYPOINT_NOT_FOUND`） | ✅ 已完成（`6ed6de3`） |
+| `src/concurrency/channel.cpp:194-290` | 已换 `WaitOnAddress`（原 `std::mutex` 分支已删） | ✅ 已完成 |
+| `src/concurrency/sync.cpp:697-762` | 已换（`WakeNativeLocked` 守卫扩为 `linux\|\|_WIN32` 共用同一代码体，Linux 逐字未变） | ✅ 已完成 |
+| `src/concurrency/parking_condition.cpp:606-703` | 已换 | ✅ 已完成 |
+| `src/concurrency/futex_mutex.hpp:117-161` | **仍是 `std::mutex` 回退**——它的唤醒链依赖 `FUTEX_WAKE` 的**返回值**（唤醒数），`WaitOnAddress` 无此返回值，不能直接替换 | ⏳ **待单独重写** |
+
+**验收数据**：Linux `ctest -R 'channel|sync|scheduler|primitives|park|wake'` **21/21**；
+死锁门禁见 §1.7.1（旧实现第 4 轮挂起，新实现 2000 轮无损）；
+Windows 真机原语级 probe `failures=0`（fast-path 0 ms、timeout 29 ms、granularity 29/149 ms）。
 
 ---
 
