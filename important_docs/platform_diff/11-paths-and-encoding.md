@@ -123,7 +123,7 @@ bool IsReservedBase(std::wstring_view base) {      // base 不含目录
 |---|---|---|
 | 非法字符 / 尾随空格点 | `/` 与 `\0` 非法 | `< > : " / \| ? *` 与 `0x00-0x1F`；**Win32 静默去掉**尾随空格与点（`"foo. "` → `"foo"`），`\\?\` 下保留 |
 
-写路径前把「非法字符 / 保留名 / 尾随空格点」三类一起校验并返回明确错误码——**不要**替换成 `_`，那会让两个不同输入映射到同一文件。本项目当前**没有**这层校验（`os::File`/`config` 直接透传路径），属待补项。
+写路径前把「非法字符 / 保留名 / 尾随空格点」三类一起校验并返回明确错误码——**不要**替换成 `_`，那会让两个不同输入映射到同一文件。本项目当前**没有**这层校验（`os::File`/`config` 直接透传路径；只有 `File::Open` 拦了内嵌 `\0`），见 §12（待实现）。
 
 ## 7. 符号链接 / junction
 
@@ -228,11 +228,95 @@ if (argv == nullptr) return 1;
 | `Abs` | `_getcwd`（ANSI，`:957`）+ `Join` | ❌ 非 ASCII 乱码、受 `MAX_PATH` 限制 → 应改 `GetCurrentDirectoryW` + `ToUtf8` |
 | `EvalSymlinks` | `std::filesystem::weakly_canonical`（`:1100-1102`） | 🟡 近似：MSVC 实现走 `GetFinalPathNameByHandleW`，但不保证解析全部 reparse point，`weakly_*` 也不要求存在 |
 | `Walk` / `Glob` | `directory_iterator` + `u8path`（`:638`、`:1203-1216`） | 🟡 编码正确（`u8path` 按 UTF-8 解释），reparse point 未特判 |
-| 长路径 / 保留名 / 非法字符 | **无** | ❌ 未实现（§4/§5/§6） |
+| 长路径 / 保留名 / 非法字符 | **无** | ❌ 未实现（§4/§5/§6；校验层设计见 §12） |
 
 文件头自述「Windows 分支用 `std::filesystem` 近似实现，**未在真机验证**」（`:15`）——词法可信、fs 层待验证。另有一条实测坑（`docs/modules/portability-plan.md:434`）：`std::filesystem` 在受限令牌下 `create_directory` 报 `ACCESS_DENIED`，改用 `CreateDirectoryW` 可绕过——这是 ACL/令牌问题，**别误判成 `u8path` 编码错**。
 
-## 12. 参考项目索引
+## 12. 路径校验层的设计（本项目待实现）
+
+§6 的三类校验目前**没有实现**：`File::Open` 只拦了内嵌 `\0`（`src/os/file.cpp:250` 的 `ContainsNul`，防「静默截断到另一个路径」），非法字符 / 保留名 / 尾随空格点仍原样交给 `CreateFileW`——`C:\tmp\CON` 会打开控制台（写进去的内容消失）、`a:b` 要等内核报错、`"foo. "` 会**成功但落在 `foo`**。全仓 `grep ValidateWindowsPath` 0 命中，本节是可落地的设计，代码尚未落盘。
+
+### 12.1 三类校验与「不许替换」原则
+
+| 类别 | 判据 | 为什么必须拒绝而不是修正 |
+|---|---|---|
+| 非法字符 | 段内出现 `< > : " \| ? *` 或 `0x00-0x1F`（`/`、`\` 是分隔符，拆段后不会出现在段内） | 替换成 `_` 会让 `a:b` 与 `a_b` 落到**同一个文件**：两个不同输入静默合并，调用方永远不知道自己写错了 |
+| 保留名 | 去目录、去扩展名、去尾随空格点后，主干大写 ∈ {`CON`,`PRN`,`AUX`,`NUL`} ∪ {`COM`,`LPT`}+`1..9`；**带扩展名也算**（`NUL.txt` 仍是设备） | Win32 在对象管理器层解析设备名，`CreateFileW` **不报错**：写进 `NUL` 的数据消失，打开 `CON` 读到的是控制台 |
+| 尾随空格/点 | 段尾是 `' '` 或 `'.'` | Win32 **静默**去掉（`"foo. "` → `"foo"`）：调用方以为创建了 `foo. `，实际是 `foo`，下次按原名打不开 |
+
+**统一原则**：校验失败返回**明确错误码**（`EINVAL` / `ENAMETOOLONG`），由调用方决定报错还是改名；**禁止**在校验层做字符替换或截断——那是把错误藏起来，违反 [`00-method.md`](00-method.md) §3 的「不可能等价必须显式拒绝」。
+
+### 12.2 接口与实现
+
+```cpp
+// include/go2cpp/path/validate.hpp（新增；纯词法、无系统调用，可表驱动单测）
+enum class PathError : std::uint8_t {
+  kNone = 0,
+  kEmpty,               // 空路径
+  kIllegalCharacter,    // < > : " | ? * 或 0x00-0x1F（'/'、'\' 是分隔符）
+  kReservedName,        // CON/PRN/AUX/NUL/COM1-9/LPT1-9（带扩展名也算）
+  kTrailingSpaceOrDot,  // 段尾空格或点（Win32 会静默去掉）
+  kComponentTooLong,    // 单段 > 255 个 UTF-16 码元
+  kPathTooLong,         // 总长 > 32767
+};
+
+/// @brief 校验「将来要在 Windows 上打开/创建」的路径是否会被 Win32 层改写、
+///        或解析成设备；**只做词法检查，不访问文件系统**。
+/// @param path [in] 待校验路径；'/' 与 '\' 都按 Windows 语义拆段。
+/// @param error [out] 失败原因；可为 nullptr；成功写 kNone，失败写具体码。
+/// @return true=可原样交给 CreateFileW/CreateDirectoryW；
+///         false=**必须**拒绝（EINVAL/ENAMETOOLONG），不要替换字符后重试。
+bool ValidateWindowsPath(const std::filesystem::path& path, PathError* error);
+
+bool IsIllegalCharacter(wchar_t c) {
+  switch (c) {
+    case L'<': case L'>': case L':': case L'"': case L'|':
+    case L'?': case L'*': return true;
+    default: return c < 0x20;          // 含内嵌 '\0'
+  }
+}
+
+// 本函数在 _WIN32 下编译；非 Windows 的「预检版」先把 UTF-8 按 '\' 拆段再
+// ToWide（§1），然后复用同一套 IsIllegalCharacter / IsReservedBase。
+bool ValidateWindowsPath(const std::filesystem::path& path, PathError* error) {
+  PathError local = PathError::kNone;
+  PathError& err = error != nullptr ? *error : local;
+  err = PathError::kNone;
+  if (path.empty()) { err = PathError::kEmpty; return false; }
+  if (path.native().size() > 32767U) { err = PathError::kPathTooLong; return false; }
+  // relative_path() 已剥掉 root_name/root_directory：盘符的 ':'、UNC 的
+  // \\server 不参与段校验（share 名由 \\?\UNC 层单独校验）。
+  for (const std::filesystem::path& part : path.relative_path()) {
+    const std::wstring name = part.native();
+    if (name.empty() || name == L"." || name == L"..") continue;   // 相对成分
+    if (name.size() > 255U) { err = PathError::kComponentTooLong; return false; }
+    if (name.back() == L' ' || name.back() == L'.') {
+      err = PathError::kTrailingSpaceOrDot;
+      return false;
+    }
+    for (const wchar_t c : name) {
+      if (IsIllegalCharacter(c)) { err = PathError::kIllegalCharacter; return false; }
+    }
+    if (IsReservedBase(name)) { err = PathError::kReservedName; return false; }
+  }
+  return true;
+}
+```
+
+`IsReservedBase` 直接复用 §5 的实现（已含「去扩展名 + 去尾随空格点 + 大写」）；`0x00-0x1F` 用 `c < 0x20` 一次覆盖。**性能**：纯词法、O(路径长度)、无系统调用；与大小写冲突检测的目录扫描不是一个量级（见 [`13-equivalence-matrix.md`](13-equivalence-matrix.md) §6 第 5 项）。
+
+### 12.3 在哪一层调用
+
+| 调用点 | 位置 | 失败返回 |
+|---|---|---|
+| `os::File::Open` / `Create` | `src/os/file.cpp:234`（`ContainsNul` 之后、`RawOpen` 之前） | `kInvalidArgument` + `EINVAL` |
+| `os::Dir::MkdirAll` | `include/go2cpp/os/dir.hpp:131`（逐段校验待创建部分） | `kInvalidArgument` + `EINVAL` |
+| `AtomicRename` 目标名 | `src/platform/atomic_file.cpp:34`（临时名与目标名都校验） | `EINVAL`，不调 `MoveFileExW` |
+| `config` 加载/写回 | 解析路径字段处 | 带**字段名 + 原值**的配置错误，fail fast |
+
+**只做一次**：校验放最外层入口，内部函数不再重复（避免每层一次 `wstring` 拷贝）；但**读也要校验**——`CreateFileW(L"CON")` 不报错，打开成功后会读到控制台，`stat("NUL")` 同样返回成功。
+
+## 13. 参考项目索引
 
 | 项目 | 文件:函数 | 内容 |
 |---|---|---|
@@ -247,12 +331,13 @@ if (argv == nullptr) return 1;
 | curl | `lib/system_win32.c:196` | 注释：API 层同时接受 `\` 与 `/`，命令行不支持 |
 | 本项目 | `src/path/filepath.cpp:80-200`、`:701-812`、`:943-973`；`src/platform/atomic_file.cpp:20-48` | Windows 词法（`CleanWindows`/`Split`/`IsAbs`/`Abs`）；`ToWide` + `MoveFileExW` 正确样板 |
 
-## 13. 本章状态
+## 14. 本章状态
 
 | 节 | 状态 |
 |---|---|
-| §1–§6 编码/分隔符/大小写/长路径/保留名/非法字符 | ✅ 含 `ToWide`/`ToUtf8`、WTF-8、两步 rename、`ToLongPath`、三类拒绝 |
+| §1–§6 编码/分隔符/大小写/长路径/保留名/非法字符 | ✅ 含 `ToWide`/`ToUtf8`、WTF-8、两步 rename、`ToLongPath`、三类拒绝（设计见 §12） |
 | §7–§8 symlink/realpath | ✅ 含 tag 数值、`GetFinalPathNameByHandleW` 与前缀剥离 |
 | §9–§10 环境变量/`argv` | ✅ 含环境块遍历、`;`、`wmain`/`CommandLineToArgvW` |
 | §11 本项目 | 🟡 词法「符合」已核实；fs 层（`_getcwd`、长路径、保留名）**待修** |
+| §12 路径校验层 | 🟡 **设计完成、代码待实现**：`ValidateWindowsPath` 全仓 0 命中；§6 的三类拒绝仍靠调用方自觉 |
 | 未核实 | 真机上 `Walk`/`Glob` 对 junction 与长路径的行为（文件头自述未验证） |

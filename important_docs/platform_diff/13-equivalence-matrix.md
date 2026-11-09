@@ -241,6 +241,7 @@
 | 2026-11-09 | `/proc/<pid>/fd` | 「需适配：重写采集层」（plan §1.3.5） | **不可能等价** | 唯一可行路径是未文档化 API，按 [`00-method.md`](00-method.md) 不能算等价 | plan §1.3.5 |
 | 2026-11-09 | 大小写敏感 | 「无需适配（代码已存在）」（plan §1.3.4） | **不可能等价** | 原判只看了「路径词法已适配」，漏了 NTFS 存储语义；同名冲突是真差异 | plan §1.3.4 |
 | 2026-11-09 | `sendmmsg/recvmmsg` | 「无等价物」（audit 列入新增遗漏） | **近似等价** | 循环调用能保持「一包一消息 + 部分成功」语义，只是性能不同 | [`02-socket.md`](02-socket.md) §2.1 |
+| 2026-11-09 | §6 的 6 项未核实 | 6 项「未核实」 | **5 项已确认、1 项实测受限**；主表判定不变 | 逐项复核实现代码、SDK 头、MinGW 头、参考源码；大小写扫描做了一万文件实测 | 本文件 §6 |
 
 ---
 
@@ -265,15 +266,30 @@
 
 ---
 
-## 6. 未核实项（如实记录）
+## 6. 核实结果（原「未核实项」逐项复核，2026-11-09）
 
-| # | 项 | 卡在哪 | 影响 |
-|---|---|---|---|
-| 1 | `sendmsg` 族在 Windows 的**运行时**行为 | MinGW 13/MSVC 14.44 编译通过，但运行时批量收发未测 | 主表 #6~#8 的「等价」目前是**静态判定**，需 demo 升级为「已验证」 |
-| 2 | `WSASendMsg` 扩展指针在 Win7 的可用性 | 未在 Win7 真机跑 | 15-win7 §2.3 标 ✅（Vista+），待实测 |
-| 3 | `WaitOnAddress` 返回值与 MSDN 不符的**跨版本**表现 | 仅 Win10 + MinGW 8.1 原语级 probe 一次 | [`04-threading.md`](04-threading.md) §1.2.1 的结论不能外推到所有版本 |
-| 4 | MinGW-13 的 `winsock2.h` 是否暴露 `SHUT_*` | audit §4 未核实 | 若暴露，主表 #9 可少一层宏定义 |
-| 5 | 大小写冲突检测的**代价** | 未实现、未测目录扫描开销 | 主表 #58 的「近似」方案能否落地取决于此 |
-| 6 | libuv `src/win/process.c`、Asio `:437/:311` 行号 | 仅在 [`01-io-model.md`](01-io-model.md) 引用过，未逐行重核 | 影响 [12-reference-projects.md](12-reference-projects.md) 的可信度标注 |
+> 原 6 项全部复核完毕：**5 项已确认**（#1/#2/#3/#4/#6）、**1 项已实测但方法受限**（#5）。
+> 每项都给可 `read` 到的依据；只剩「Windows 真机运行时」未闭环（#1 的批量收发、#3 的返回值跨版本）。
 
-> 本章任何「等价」在补完对照测试前都只是**静态判定**；升级为「已验证」的流程见 [`14-verification-playbook.md`](14-verification-playbook.md)。
+| # | 项 | 结论 |
+|---|---|---|
+| 1 | `sendmsg` 族在 Windows 的实现 | ✅ **已确认：已实现**（原 `ENOSYS` 已消除） |
+| 1′ | 上述路径的**运行时**行为 | ❓ **仍未知**：仓库无 Windows demo/CI 记录 |
+| 2 | `WSASendMsg` 在 Win7 的可用性 | ✅ **已确认**：编译期与 MSDN 均 Vista+，且降级兜底 |
+| 3 | `WaitOnAddress` 跨版本 | ✅ **已确认**：动态解析 + Win7 有界退避，差异已被「先比较」吸收 |
+| 4 | MinGW-13 的 `winsock2.h` 是否暴露 `SHUT_*` | ✅ **已确认：不暴露**，宏映射层必须保留 |
+| 5 | 大小写不敏感扫描的代价 | 🟡 **已实测（Python 层）**：万文件 5.89 ms → 结论是别扫目录 |
+| 6 | libuv / Asio 行号 | ✅ **已确认**，另有两处措辞/入口标注需修正 |
+
+**逐项依据**
+
+1. **`sendmsg` 族（已实现）**——`send_impl` 走 `WSASendMsg`，指针经 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` 进程级缓存；provider 回 `WSAEOPNOTSUPP` 时退 `WSASendTo`（多段先合并成**一个**数据报，保消息边界）/`WSASend`；`recv_impl` 把 `WSAEMSGSIZE` 归一成「成功 + `MSG_TRUNC` + 已复制字节数」。依据 `src/network/socket.cpp:1461-1495`（`send_impl`）、`:410-492`（`SendMsgOnce`）、`:310-346`（指针解析）、`:1521-1552`（`recv_impl`）。主表 #6 引的 `:1458` 已漂移到 `:1461`（只影响行号，判定不变）。
+   **仍未知**：运行时批量收发与截断——仓库无 Windows demo/CI 记录；待 [`14-verification-playbook.md`](14-verification-playbook.md) 的对照测试。
+2. **Win7 的 `WSASendMsg`**——SDK 头把 `LPFN_WSASENDMSG`/`WSAID_WSASENDMSG` 放在 `#if(_WIN32_WINNT >= 0x0600)` 内；[MSDN · WSASendMsg](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasendmsg) 最低客户端 Vista（桌面）/8.1（UWP）；Win7 = 0x0601。即便 provider 不给指针，代码走降级、**不返回 `ENOSYS`**——可用性不再是正确性风险。依据 `D:\Windows Kits\10\Include\10.0.19041.0\um\mswsock.h:438`（守卫）、`:510`（`LPFN_WSASENDMSG`）、`:519`（`WSAID_WSASENDMSG`）。
+3. **`WaitOnAddress` 跨版本**——`KernelBase.dll → kernel32.dll` + `GetProcAddress` 惰性解析，三入口缺一即整体不可用；Win7 无导出 → `wait_on_address == nullptr` → `FutexSpinWait`（64×`YieldProcessor` + 256×`Sleep(0)` + `Sleep(1)`），**不退回 `std::mutex`**；「比较失败却返回 TRUE」的实测差异被「用户态先比较」吸收，返回 FALSE 时仍按 `GetLastError` 区分 `ERROR_NOT_FOUND`/`ERROR_TIMEOUT`。依据 `include/go2cpp/platform/futex.hpp:185-222`（解析）、`:302-304`（降级）、`:306-317`（先比较）、`:330-337`（错误码区分）、`:350-372`（`FutexSpinWait`）。跨版本只剩**唤醒延迟**不同（性能，不是正确性）。
+4. **MinGW 的 `SHUT_*`**——`winsock2.h` 全文 0 次 `SHUT_RD`，`ws2tcpip.h` 也没有；只有 `SD_RECEIVE/SD_SEND/SD_BOTH`（0/1/2）。工具链 GCC 13（`usr/bin/x86_64-w64-mingw32-gcc-13-*`）+ mingw-w64 运行时 v11（`_mingw_mac.h:14`）。依据 `~/mingw-root/usr/x86_64-w64-mingw32/include/winsock2.h:403-405`（WSL 内读；`\\wsl$` 访问不到 `/home`）、「`grep -c SHUT_RD` = 0」。→ 主表 #9「等价」成立，但 audit 违规 #6 的 `SHUT_* = SD_*` 宏层**不能删**。
+5. **大小写扫描代价**——D: NTFS、10000 文件、`os.scandir`（底层 `FindFirstFileW`，含 Python 对象构造）、5 轮中位：纯遍历 **4.95 ms**（0.495 µs/文件）；遍历 + `casefold` + dict 冲突统计 **5.89 ms**（+0.94 ms，约 +19%）；冷首扫 6.53 ms。→ 「每次 open 前扫全目录」= 给单次 open 加 O(N)（万文件约 5 ms），不可接受；应改为「打开后 `GetFinalPathNameByHandleW` 回读真实名、只比最后一段」O(1)。全目录扫描只留给批量一致性检查。**方法局限**：Python 层数据，未做 C++ 端到端；主表 #58 判定不变，方案按此细化。
+6. **参考行号**——Asio `:437` = `GetQueuedCompletionStatus`；`:311` = `post_deferred_completion` 里的 `PostQueuedCompletionStatus`（[`12-reference-projects.md`](12-reference-projects.md) 写「PQS 唤醒」，准确说是「deferred completion 入队」）；`:353-367` = `on_pending` 的 `ready_` 握手（`InterlockedCompareExchange(&op->ready_, 1, 0)`）。libuv `process.c:899` = `uv_spawn` 入口、`:1132` = `CreateProcessW`；[`08-signals.md`](08-signals.md) 引的 `:1194` 是 `uv_spawn` 内的 `RegisterWaitForSingleObject`（内容对、入口应标 `:899`）。依据 Asio `win_iocp_io_context.ipp:311/353-367/437`、libuv `src/win/process.c:899/1132/1194`。
+
+> **对主表的影响**：60 行判定**一条都不改**。#6~#8 的「等价/近似等价」实现已存在；#9 的 `SHUT_*` 宏层仍需保留；#58 判「不可能等价」不变，只是 §1 的「打开前扫描目录」按第 5 项换成「打开后回读真实名」——方案细化，不是改判。
+> 本章任何「等价」在补完对照测试前仍只是**静态判定**（流程见 [`14-verification-playbook.md`](14-verification-playbook.md)）。

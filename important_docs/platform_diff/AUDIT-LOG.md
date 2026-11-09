@@ -38,9 +38,9 @@
 | `08-signals` | 2 | 2 | 1 | 2 | 1 | **8** | **B** | 缺「`src/platform/` 无 CtrlHandler/VEH 收口头」的具体设计；`_seh_filter_exe` 未实测 | 补 D3/D5 |
 | `09-diagnostics` | 2 | 1 | 2 | 1 | 1 | **7** | **B** | 缺代码骨架（每个 `/proc` 项的采集函数）；缺「四个 monitor 怎么改」的具体方案 | 补 D2/D4/D5 |
 | `10-build-and-linking` | 2 | 1 | 2 | 1 | 2 | **8** | **B** | `/MT` 全量构建未实跑；`dumpbin` CI 脚本未给 | 补 D2/D4 |
-| `11-paths-and-encoding` | 2 | 2 | 1 | 2 | 2 | **9** | A | 路径校验层正在补（`4abc4e38`）；缺实测 | 补 D3 |
+| `11-paths-and-encoding` | 2 | 2 | **2** | 2 | **2+** | **10** | A | ✅ 路径校验层 §12（完整实现 + 4 个调用层）；✅ 大小写扫描**实测**（1 万文件 4.95ms / +casefold 5.89ms = +19%）；全仓 grep `ValidateWindowsPath` 0 命中（确认未落盘） | 维持 |
 | `12-reference-projects` | **2** | 0 | **1+** | 0 | **2** | **5** | C→**B** | ✅ 行号复核完成（Asio `:437`=`do_one` 的 GQCS、`:311`=`post_deferred_completion` 的 PQS；libuv `process.c` 7 个函数行号）；指引章另算 | 维持（指引章标准 ①②③ 中 ② 已过） |
-| `13-equivalence-matrix` | 1 | 0 | 2 | 2 | 2 | **7** | **B** | 它是索引章，D1/D2 天然低；**核心问题是「每行的论证是否有出处」** | 改为「抽查每行能否回指到章节」 |
+| `13-equivalence-matrix` | **2** | 0 | **2+** | 2 | 2 | **8** | **B** | §6 已核实 **5 项**（sendmsg 已实现/Win7 可用/WaitOnAddress 动态解析/MinGW 无 SHUT_*/行号全对）+ **1 项实测受限**（大小写扫描）+ 1 项仍未知（Windows 运行时批量收发无 CI）；**主表 60 行已确认与各章矛盾 10 处待修（见 CROSS-CHECK-R2.5）** | 修 10 处档位矛盾 |
 | `14-verification-playbook` | 0 | 2 | 1 | 2 | 1 | **6** | **C** | 缺「可跑的测试模板」（目前是伪代码）；缺本项目已有测试的清单 | 补 D1/D3/D5 |
 | `15-win7-compat` | 2 | 2 | 2 | 2 | 2 | **10** | A | 缺「Win7 真机实测」（无环境） | 保持，标注不可测 |
 
