@@ -24,8 +24,8 @@
 | `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
 | `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
 | `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
-| 待重构清单 | **41 条**：**全部处理**（P0 6 条全修；`#40`/`#41` 的 `m_fd` 截断已全部 `SocketHandle` 化，socket 类「与 0 比较」残留 **0**） |
-| 在跑 agent | **无**（全部完成；4 个 TODO/迁移都已提交） |
+| 待重构清单 | **43 条**：**41 已处理**（P0 6 条全修；`#40`/`#41` 的 `m_fd` 截断全 `SocketHandle` 化，`network` 的 **189 处 `intptr_t` → 0**）；`#42`/`#43` 是**上游 API 限制**（token 32 位编码 / `SSL_set_fd(int)`），不修 |
+| 在跑 agent | `9eb4a0ea`（测试接线延伸：`error`/`rd_net`/`bento`/`bench`/`media`/`app`/`go_api`）、`bf505dcf`（`#137` 源文件定位 + 改可复现断言） |
 
 ---
 
@@ -59,6 +59,10 @@
 
 | 时间 | 内容 | commit |
 |---|---|---|
+| 18:20 | 撤回第 3 次误提交的 `http_loadgen.go` | `3144c8e` |
+| 18:15 | **`network` 的 `std::intptr_t` → `SocketHandle`（189 → 0）** + 记 #42/#43 | `bf60ada` |
+| 18:00 | `tcp_proxy` 最后 1 处 `int client_fd` | `95b36bf` |
+| 17:55 | `tcp_proxy.hpp` 的 `is_listening()` 判断 | `511fef7` |
 | 17:45 | **方案 B 第一步**：`SocketHandle`/`kInvalidSocket`/`ToNative`/`IsValidSocket` 提升到 `platform/net_types.hpp` | `0225c5e` |
 | 17:40 | **#5 收尾**（`link.cpp`/`file_browser.cpp` 加 `_WIN32` 门，bento 全目录交叉 **0 失败**）+ 新记 #40 | `c9d10c9` |
 | 17:30 | 修 WORKING-NOTES 过期（19→17 份、36→39 条） | `83fa3d0` |
