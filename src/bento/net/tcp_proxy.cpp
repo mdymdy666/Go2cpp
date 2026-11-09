@@ -95,7 +95,7 @@ std::uint64_t Deadline(std::uint64_t now_ms, std::uint32_t timeout_ms) noexcept 
 /// @brief 一条双向管道。两个方向各自持有「读到但未写完」的有界缓冲。
 struct TcpProxy::Connection {
     std::uint64_t id = 0;
-    int client_fd = -1;
+    SocketHandle client_fd = kInvalidSocket;
     SocketHandle target_fd = kInvalidSocket;
 
     /// true 表示 target_fd 的 connect 尚未完成（等 POLLOUT 后看 SO_ERROR）。
