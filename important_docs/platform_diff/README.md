@@ -35,20 +35,20 @@
 | 章 | 主题 | 覆盖的 Linux 能力 | 状态 |
 |---|---|---|---|
 | [`00-method.md`](00-method.md) | 方法论：如何判定「等价」、如何穷尽 | —（元方法） | ✅ 初稿 |
-| [`01-io-model.md`](01-io-model.md) | IO 事件模型 | epoll / poll / select / eventfd / timerfd | 待写 |
-| [`02-socket.md`](02-socket.md) | Socket 全生命周期 | socket/connect/accept/send/recv/**sendmsg 族**/shutdown/SO_* /MSG_* | 待写 |
-| [`03-file-system.md`](03-file-system.md) | 文件与持久化 | open/read/write/**pread**/rename/unlink/fsync/目录 fsync/文件锁/stat | 待写 |
-| [`04-threading.md`](04-threading.md) | 线程与同步原语 | **futex**/mutex/condvar/sem/RWLock/TLS/affinity | 待写 |
-| [`05-time.md`](05-time.md) | 时间与定时 | clock_gettime/**nanosleep**/timerfd/单调时钟 | 待写 |
-| [`06-process.md`](06-process.md) | 进程模型 | fork/execve/waitpid/kill/setsid/uid/gid | 待写 |
-| [`07-memory.md`](07-memory.md) | 内存 | mmap/mprotect/munmap/shm/madvise/大页 | 待写 |
-| [`08-signals.md`](08-signals.md) | 信号 | SIGSEGV/SIGPIPE/SIGCHLD/sigaltstack/sigaction | 待写 |
-| [`09-diagnostics.md`](09-diagnostics.md) | 诊断与观测 | `/proc`/sysfs/eBPF/perf → ETW/PDH/WMI | 待写 |
-| [`10-build-and-linking.md`](10-build-and-linking.md) | 构建与链接 | 共享库/LD_PRELOAD/符号可见性/CRT 差异/编码 | 待写 |
-| [`11-paths-and-encoding.md`](11-paths-and-encoding.md) | 路径与编码 | UTF-8/UTF-16/分隔符/大小写/长路径/UNC | 待写 |
-| [`12-reference-projects.md`](12-reference-projects.md) | 参考项目索引 | libuv / SQLite / SDL2 / …（源码级） | 待写 |
-| [`13-equivalence-matrix.md`](13-equivalence-matrix.md) | **总矩阵** | 全部 Linux API → Windows 等价 → 差异 → 验证 | 待写 |
-| [`14-verification-playbook.md`](14-verification-playbook.md) | 验证手册 | 对照测试模板 / 断言 / demo 规范 | 待写 |
+| [`01-io-model.md`](01-io-model.md) | IO 事件模型 | epoll / poll / select / eventfd / timerfd | ✅ 完整 |
+| [`02-socket.md`](02-socket.md) | Socket 全生命周期 | socket/connect/accept/send/recv/**sendmsg 族**/shutdown/SO_* /MSG_* | ✅ 完整 |
+| [`03-file-system.md`](03-file-system.md) | 文件与持久化 | open/read/write/**pread**/rename/unlink/fsync/目录 fsync/文件锁/stat | ✅ 完整 |
+| [`04-threading.md`](04-threading.md) | 线程与同步原语 | **futex**/mutex/condvar/sem/RWLock/TLS/affinity | ✅ 完整 |
+| [`05-time.md`](05-time.md) | 时间与定时 | clock_gettime/**nanosleep**/timerfd/单调时钟 | ✅ 完整 |
+| [`06-process.md`](06-process.md) | 进程模型 | fork/execve/waitpid/kill/setsid/uid/gid | ✅ 完整 |
+| [`07-memory.md`](07-memory.md) | 内存 | mmap/mprotect/munmap/shm/madvise/大页 | ✅ 完整 |
+| [`08-signals.md`](08-signals.md) | 信号 | SIGSEGV/SIGPIPE/SIGCHLD/sigaltstack/sigaction | ✅ 完整 |
+| [`09-diagnostics.md`](09-diagnostics.md) | 诊断与观测 | `/proc`/sysfs/eBPF/perf → ETW/PDH/WMI | ✅ 完整 |
+| [`10-build-and-linking.md`](10-build-and-linking.md) | 构建与链接 | 共享库/LD_PRELOAD/符号可见性/CRT 差异/编码 | ✅ 完整 |
+| [`11-paths-and-encoding.md`](11-paths-and-encoding.md) | 路径与编码 | UTF-8/UTF-16/分隔符/大小写/长路径/UNC | ✅ 完整 |
+| [`12-reference-projects.md`](12-reference-projects.md) | 参考项目索引 | libuv / SQLite / SDL2 / …（源码级） | ✅ 完整 |
+| [`13-equivalence-matrix.md`](13-equivalence-matrix.md) | **总矩阵** | 全部 Linux API → Windows 等价 → 差异 → 验证 | ✅ 完整 |
+| [`14-verification-playbook.md`](14-verification-playbook.md) | 验证手册 | 对照测试模板 / 断言 / demo 规范 | ✅ 完整 |
 
 ---
 
