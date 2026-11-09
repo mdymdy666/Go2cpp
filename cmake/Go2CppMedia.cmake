@@ -79,7 +79,6 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/codec_delta.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/ffmpeg_codec.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/capture_synthetic.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/capture_x11.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/transport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/render.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/pipeline.cpp
@@ -115,6 +114,12 @@ if (GO2CPP_WITH_MEDIA)
     endif()
 
     if (MEDIA_HAVE_X11)
+        # capture_x11.cpp 直接 #include <X11/Xlib.h>（无 #if 保护），所以**只有在
+        # X11 头/库都找到时才能进源列表**。此前它被无条件列进 add_library，导致
+        # `-DGO2CPP_WITH_MEDIA=ON` 且系统缺 X11 开发包时 go2cpp_media 直接编译失败
+        # （CMake 只会 message "X11 capture OFF"，却照样去编这个文件）。
+        target_sources(go2cpp_media PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/media/capture_x11.cpp)
         target_include_directories(go2cpp_media PRIVATE ${MEDIA_X11_INCLUDE_DIR})
         target_link_libraries(go2cpp_media PUBLIC ${MEDIA_X11_LIBRARY} ${MEDIA_XEXT_LIBRARY})
         target_compile_definitions(go2cpp_media PUBLIC GO2CPP_MEDIA_HAVE_X11=1)

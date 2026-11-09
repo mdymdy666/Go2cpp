@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 
@@ -158,10 +159,22 @@ int main() {
 
     const FakeClock fake = LoadFakeClock();
     if (!fake.Available()) {
+        // 区分两种「不可用」：
+        //  - 直接运行（没设 GO2CPP_RELAY_FAKE_CLOCK）：属于预期内的跳过 → 返回 77
+        //    （ctest 的 SKIP_RETURN_CODE，见 cmake/Go2CppRelayHubLease.cmake）。
+        //  - **ctest 环境已设 GO2CPP_RELAY_FAKE_CLOCK=1，但垫片仍不可用**：说明
+        //    LD_PRELOAD 没生效（库加载失败/路径错）。此时四个用例一个都没跑，**必须失败**，
+        //    否则 ctest 会把「没测」报成 PASS —— 这是会被采信的假绿。
+        if (std::getenv("GO2CPP_RELAY_FAKE_CLOCK") != nullptr) {
+            std::fprintf(stderr,
+                         "relay_lease_clockjump_test: FAIL —— GO2CPP_RELAY_FAKE_CLOCK 已设，"
+                         "但 fake_clock 垫片不可用（LD_PRELOAD 失效？）\n");
+            return 1;
+        }
         std::printf(
             "relay_lease_clockjump_test: skipped（需通过 ctest 以 "
             "LD_PRELOAD=libgo2cpp_relay_fake_clock.so 运行）\n");
-        return 0;
+        return 77;
     }
 
     TestForwardJumpDuringLease(fake);

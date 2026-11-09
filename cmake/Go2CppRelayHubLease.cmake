@@ -115,7 +115,10 @@ if (GO2CPP_BUILD_TESTS)
                 "LD_PRELOAD=$<TARGET_FILE:go2cpp_relay_fake_clock>"
                 "GO2CPP_RELAY_FAKE_CLOCK=1"
                 $<TARGET_FILE:go2cpp_relay_lease_clockjump_test>)
-        set_tests_properties(relay_lease_clockjump PROPERTIES LABELS relay TIMEOUT 180)
+        # SKIP_RETURN_CODE 77：程序在「无残留环境」时返回 77 表示跳过，
+        # 让 ctest 报 SKIP 而不是 PASS（否则「没测」会被当成绿）。
+        set_tests_properties(relay_lease_clockjump PROPERTIES
+            LABELS relay TIMEOUT 180 SKIP_RETURN_CODE 77)
     endif()
     set_tests_properties(relay_lease_90s PROPERTIES LABELS "relay;long" TIMEOUT 150)
 
