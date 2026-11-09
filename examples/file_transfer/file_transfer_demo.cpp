@@ -79,6 +79,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "go2cpp/platform/net_types.hpp"
 
 namespace {
 

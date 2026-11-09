@@ -12,6 +12,7 @@
 
 #include "go2cpp/hash/sha256.hpp"
 #include "go2cpp/relay/relay_pipe.hpp"
+#include "go2cpp/platform/net_types.hpp"
 
 namespace h = go2cpp::hash;
 namespace r = go2cpp::relay;
