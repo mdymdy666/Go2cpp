@@ -42,7 +42,7 @@
 
 ## 5. 产品影响
 
-- `src/os/proc.cpp:2364 CountDirectoryEntries("/proc/self/fd")` → Windows 只能换成 `GetProcessHandleCount`，**数量口径变了**（`os.md:441` 判「近似」，`debug.md:761` 把「句柄 vs fd 的数值关系」列为未核实项）。
+- `src/os/proc.cpp:2364 CountDirectoryEntries("/proc/self/fd")` → Windows 只能换成 `GetProcessHandleCount`，**数量口径变了**（`os.md:441` 判「近似」，`debug.md §5.5` 把「句柄 vs fd 的数值关系」标为 **⚠️ 不可验证（无 Windows 计数对比）**——差値分布需真机，静态无法推断）。
 - `src/debug/debug_server.cpp:1465 opendir("/proc/self/fd")` 的 `ProcessStats.open_fds`：Windows 上要么给句柄数（口径不同），要么标 `unavailable`——**不能填 0**（`09-diagnostics.md` 已点名这是「静默撒谎」）。
 - **明细用途无法替代的部分**：`mcp/src/tools/socket_registry.cpp` 的 `readlink("/proc/self/fd/<fd>")` → `socket:[inode]` 身份校验。Windows 没有 inode，只能用「注册表里的 `SOCKET` 值 + 创建序号 + `getsockname/getpeername`」重做身份校验。
 - **用户可见**：诊断面板不能「列出所有打开的文件/套接字」，只能给数量；泄漏排查从「看明细」退化为「看计数趋势」。
@@ -61,7 +61,7 @@
 
 理由：本项目所有 fd 都从 `go2cpp::network` / `os` 层创建，注册表能覆盖；`GetFinalPathNameByHandleW`（Vista+）对文件句柄能给最终路径，socket 用 `getsockname/getpeername` + 创建序号替代 `socket:[inode]` 的身份校验——**这是「有解」的那一半**，真正无解的是「枚举别人进程的句柄」（公开 API 确实没有）。
 
-**落地要求**：`open_fds` 字段在 Windows 上必须改名/改语义为 `handle_count`（或标 `unavailable`），API 文档写清口径差异；`debug.md:761` 的未核实项（句柄数 vs fd 数的差值分布）要么测出结论、要么删掉，不许留模糊表述。
+**落地要求**：`open_fds` 字段在 Windows 上必须改名/改语义为 `handle_count`（或标 `unavailable`），API 文档写清口径差异；`debug.md §5.5` 已把「句柄数 vs fd 数的差值分布」标为 **不可验证（无 Windows 计数对比）**——项目自述「`GetProcessHandleCount` 口径含非 socket 句柄、比 Linux fd 宽」（`tests/rd_net/test_socket.cpp:12-16`），**差值分布需真机**，不留模糊表述。
 
 **用户最终决策（2026-11-10）**：**不可能等价（须论证）——「跨进程句柄枚举」这一部分**：Windows 公开 API 只给数量（`GetProcessHandleCount`），要给**别人**的 fd 明细只能走未文档化的 `NtQuerySystemInformation`，按 `00-method.md` §3 不算等价；该子项显式报 `kPlatformUnsupported` + log，不静默。
 **能解的那一半**判**近似等价（须论证）**：自身明细用 `GetFinalPathNameByHandleW`（Vista+）+ 进程内注册表（open/socket 时登记，带创建序号防 ABA）；ETW 只进 `--diagnose`。补偿点两条：① `open_fds` 改名/改语义为 `handle_count`（句柄 vs fd 口径差异）；② 注册表覆盖不到第三方库打开的 fd，API 文档必须写明。
