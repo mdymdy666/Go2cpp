@@ -128,3 +128,69 @@ grep -rh 'TODO(loose-api):' include/go2cpp/platform/ | wc -l   # → 3
 | 日期 | 变更 | 验证 |
 |---|---|---|
 | 2026-11-10 | 建立本清单；`platform` 3 个接口落地严格/宽松双形态 + `std::nullptr_t` 转发 + 警告块 + `TODO(loose-api)` 标记；新增 `src/platform/error_support.hpp` 错误码映射；`tests/platform` 补 Loose API 用例 | `grep` 条数 3/3；`tests/platform` 独立工程 532 checks / 0 failures；根 `.build-todo1` 构建与 ctest 见交付报告 |
+
+
+---
+
+## 5. 新接口的正确范式：`Result<T>` + 结构化绑定（**优先**）
+
+> **用户 2026-11-10 指出**：C++ 里表达「Go 的 `v, err := f()`」**不应该**用
+> `f(..., ErrorPtr* err)` 输出参数——那只是**改造旧接口**时的兼容手段。
+> 新接口应该直接返回可解构的类型。
+
+### 5.1 项目已有先例（不要另造）
+
+| 位置 | 形态 | 用法 |
+|---|---|---|
+| `include/go2cpp/go/error.go.hpp:186` | `template <typename T> struct Result { T value{}; error err; ... }` | `auto [v, err] = f();` |
+| `include/go2cpp/go/chan.go.hpp:119` | `std::pair<T, bool> Recv()` | `auto [v, ok] = ch.Recv();` |
+| `include/go2cpp/go/context.go.hpp:83` | `Context::WithCancel` 返回可解构类型 | `auto [ctx, cancel] = ...;` |
+
+### 5.2 新接口写法（**推荐**）
+
+```cpp
+// 声明：返回 Result<T>，调用方一句解构
+namespace go2cpp::net {
+Result<Listener> Listen(std::string_view network, std::string_view address);
+}
+
+// 调用：
+auto [ln, err] = go2cpp::net::Listen("tcp4", "127.0.0.1:8080");
+if (err) {
+    LOG(ERROR) << "listen failed: " << err->Message();
+    return;
+}
+// ln 有效
+```
+
+**为什么优于 `ErrorPtr*` 输出参数**：
+1. **编译器强制**：漏判 `err` 时（未使用变量）`-Wunused-variable` 会警告——**比输出参数的「可以无视」更安全**；
+2. **无「可空指针」歧义**：不需要 `nullptr` 语义约定；
+3. **链式/`if` 初始化可用**：`if (auto [v, err] = f(); !err) { ... }`；
+4. **和 Go 源码一一对应**：`go2cpp` 是 Go→C++ 转换项目，**保留多返回值形状**便于人工对照。
+
+### 5.3 两套并存的分工（**必须写清**）
+
+| 场景 | 用哪个 | 理由 |
+|---|---|---|
+| **新接口** | `Result<T>` / `std::pair<T,E>` + 结构化绑定 | 上面 4 条优势 |
+| **改造旧接口**（不能改签名，如 `AtomicRename` 已有 `int*` 调用方） | `ErrorPtr* err = nullptr` 宽松重载 | 零破坏迁移；旧调用方一行不改 |
+| **void 结果** | `Status`（`go/error.go.hpp` 里的 `struct Status { error err; }`） | 对应 Go 的 `func f() error` |
+| **纯查询/无失败** | 直接返回值 | 不要为了统一而套 `Result` |
+
+### 5.4 迁移建议（按优先级）
+
+1. **新增的 `platform`/`os`/`network` 接口** → 直接 `Result<T>`（**不要**再用 `ErrorPtr*`）；
+2. **已有 `ErrorPtr*` 的旧接口**（`tunnel`/`relay`/`frame`/`bento`）→ 保留，但**新增的兄弟接口**走 `Result<T>`；
+3. **`go::Result<T>` 与 `error::ErrorPtr` 的桥接**（两套错误类型）→ 单独立项，别在本次混做。
+
+### 5.5 反例（**不要这样写**）
+
+```cpp
+// ❌ 硬搬 Go 到 C++：调用方必须记得传一个指针，且 nullptr 语义靠约定
+bool Listen(std::string_view network, std::string_view address,
+            Listener* out, ErrorPtr* err = nullptr);
+
+// ✅ C++ 的做法：返回值可解构
+Result<Listener> Listen(std::string_view network, std::string_view address);
+```
