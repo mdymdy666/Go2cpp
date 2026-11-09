@@ -215,10 +215,63 @@ typedef unsigned short mode_t;
 
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>   // SEEK_SET/SEEK_CUR：pread/pwrite 包装要用
 #include <fcntl.h>  // O_RDONLY/O_WRONLY/O_CREAT…（MinGW 的 <fcntl.h> 提供 POSIX 名）
 #include <io.h>     // _commit / _fileno：fsync / fdatasync 的 Windows 等价物
 #include <sys/types.h>
+
+// ---- Socket 句柄类型（**唯一权威定义**）----------------------------------
+//
+// 为什么需要它：Windows 的 `SOCKET` 是 `UINT_PTR`（64 位），POSIX 的 fd 是 `int`（32 位）。
+// 把句柄存进 `int` 会在 Windows 上**截断高 32 位**，句柄永远无效（历史 P0）。
+//
+// 约定（全项目统一）：
+//   - `SocketHandle` 是**内部存储类型**：Windows `std::uintptr_t`、POSIX `int`；
+//   - 传给系统调用**必须**经 `ToNative()` 转回原生类型（Windows `SOCKET` / POSIX `int`）；
+//   - 判断有效性用 `IsValidSocket()`，**不要**写 `fd >= 0`（Windows 的 `SOCKET` 无符号，
+//     `INVALID_SOCKET` 是 `~0`，`>= 0` 恒真）；
+//   - 无效值用 `kInvalidSocket`，**不要**写 `-1`（Windows 上是 `INVALID_SOCKET`）。
+//
+// 迁移来源：本类型原在 `p2p/detail/socket_compat.hpp`（p2p 先落地），2026-11-10 提升到
+// `platform` 供 `bento`/`tunnel`/`rpc` 共用，`socket_compat.hpp` 已改为引用本头。
+#if defined(_WIN32)
+/// @brief socket 句柄的内部存储类型（Windows：64 位 `SOCKET`）。
+using SocketHandle = std::uintptr_t;
+/// @brief 无效 socket 句柄（Windows：`INVALID_SOCKET`）。
+inline constexpr SocketHandle kInvalidSocket =
+    static_cast<SocketHandle>(static_cast<std::uintptr_t>(~static_cast<std::uintptr_t>(0)));
+#else
+/// @brief socket 句柄的内部存储类型（POSIX：`int` fd）。
+using SocketHandle = int;
+/// @brief 无效 socket 句柄（POSIX：`-1`）。
+inline constexpr SocketHandle kInvalidSocket = -1;
+#endif
+
+/// @brief 内部存储类型 → 平台原生句柄。
+/// @param fd [in] 内部句柄；**调用方保证有效**（无效值请先判 `IsValidSocket`）。
+/// @return Windows 返回 `SOCKET`、POSIX 返回 `int`；位模式保持不变。
+inline auto ToNative(SocketHandle fd) noexcept
+#if defined(_WIN32)
+    -> SOCKET
+#else
+    -> int
+#endif
+{
+#if defined(_WIN32)
+    return static_cast<SOCKET>(fd);
+#else
+    return static_cast<int>(fd);
+#endif
+}
+
+/// @brief 判断句柄是否有效（≠ `kInvalidSocket`）。
+/// @param fd [in] 内部句柄。
+/// @return true = 有效；false = 未初始化或已关闭。
+/// @note **不要**用 `fd >= 0`：Windows 的 `SOCKET` 无符号，`INVALID_SOCKET` 是 `~0`。
+inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocket; }
+
+
 
 // ---- SIGPIPE：仅为编译通过，Windows 无此信号 -----------------------------
 // 用 `#if !defined(SIGPIPE)` 是因为它通常是宏；未来工具链若在 `_POSIX` 下暴露
