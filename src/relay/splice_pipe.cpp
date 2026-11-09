@@ -27,6 +27,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -472,6 +473,18 @@ std::string SplicePipe::UnsupportedReason() {
 }
 
 bool SpliceEnabledFromEnv() {
+    // 非 Linux 上 `SplicePipe::Supported()` 恒为 false：此时环境变量没有任何
+    // 作用，读它只会让运维误以为「已开启 splice」。先判平台能力，直接返回
+    // false，并用一次进程级日志说明原因（避免每次调用都刷屏）。
+    if (!SplicePipe::Supported()) {
+        static std::once_flag logged;
+        std::call_once(logged, [] {
+            std::fprintf(stderr,
+                         "go2cpp: GO2CPP_TUNNEL_SPLICE 已忽略——%s\n",
+                         SplicePipe::UnsupportedReason().c_str());
+        });
+        return false;
+    }
     return ParseTruthy(std::getenv("GO2CPP_TUNNEL_SPLICE"));
 }
 

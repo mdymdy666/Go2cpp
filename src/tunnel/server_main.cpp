@@ -17,6 +17,7 @@
  */
 
 #include "go2cpp/logging/log.hpp"
+#include "go2cpp/platform/sigpipe.hpp"
 #include "go2cpp/tunnel/server.hpp"
 
 #include <csignal>
@@ -218,10 +219,8 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
-#if !defined(_WIN32)
-    // 同 client_main：Windows 无 SIGPIPE，写失败以 WSAECONNRESET 返回。
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
+    // 同 client_main：平台差异由 platform/sigpipe.hpp 统一处理。
+    go2cpp::platform::IgnoreSigpipeForWrite();
 
     go2cpp::tunnel::TunnelServer server(config);
     server.set_event_handler([](const std::string& message) {

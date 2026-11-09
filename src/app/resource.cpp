@@ -18,6 +18,9 @@
 #include "go2cpp/hash/sha256.hpp"
 #include "go2cpp/tools/strconv_core.hpp"
 
+#include "go2cpp/app/win32_errno.hpp"
+#include "go2cpp/platform/net_types.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -28,11 +31,12 @@
 #include <limits>
 #include <string>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #if defined(_WIN32)
-#include <io.h>       // _get_osfhandle
+#include <io.h>       // _get_osfhandle / _chsize_s
 #include <windows.h>  // ReadFile / WriteFile / OVERLAPPED
+#else
+#include <unistd.h>   // pread / pwrite / ftruncate
 #endif
 
 namespace go2cpp::app {
@@ -66,7 +70,8 @@ ssize_t PreadCompat(int fd, void* buffer, std::size_t count, std::uint64_t offse
     DWORD read_bytes = 0;
     if (::ReadFile(reinterpret_cast<HANDLE>(os_handle), buffer,
                    static_cast<DWORD>(count), &read_bytes, &overlapped) == 0) {
-        errno = EIO;
+        // 必须紧接着 GetLastError()：任何中间调用都可能覆盖这个线程局部值。
+        errno = Win32ErrorToErrno(static_cast<unsigned long>(::GetLastError()));
         return -1;
     }
     return static_cast<ssize_t>(read_bytes);
@@ -96,7 +101,8 @@ ssize_t PwriteCompat(int fd, const void* buffer, std::size_t count, std::uint64_
     DWORD written = 0;
     if (::WriteFile(reinterpret_cast<HANDLE>(os_handle), buffer,
                     static_cast<DWORD>(count), &written, &overlapped) == 0) {
-        errno = EIO;
+        // 同 PreadCompat：先固化 Win32 错误码，再翻译成 errno。
+        errno = Win32ErrorToErrno(static_cast<unsigned long>(::GetLastError()));
         return -1;
     }
     return static_cast<ssize_t>(written);
@@ -106,6 +112,28 @@ ssize_t PwriteCompat(int fd, const void* buffer, std::size_t count, std::uint64_
     return ::pwrite(fd, buffer, count, static_cast<off_t>(offset));
 }
 #endif
+
+/// @brief 把文件截断/扩展到指定长度：Windows 用 `_chsize_s`，POSIX 用 `ftruncate`。
+/// @param fd [in] 由 ::open 打开的可写文件描述符。
+/// @param size [in] 目标字节数。
+/// @return 0 成功；-1 失败（errno 已设置）。
+int TruncateCompat(int fd, std::uint64_t size) {
+#if defined(_WIN32)
+    if (size > static_cast<std::uint64_t>(std::numeric_limits<__int64>::max())) {
+        errno = EINVAL;
+        return -1;
+    }
+    // _chsize_s 返回 errno_t（0 成功），失败时不保证设置 errno，这里显式回填。
+    const errno_t result = ::_chsize_s(fd, static_cast<__int64>(size));
+    if (result != 0) {
+        errno = result;
+        return -1;
+    }
+    return 0;
+#else
+    return ::ftruncate(fd, static_cast<off_t>(size));
+#endif
+}
 
 std::uint64_t NowMs() noexcept {
     return static_cast<std::uint64_t>(
@@ -559,8 +587,8 @@ bool FileResourceSink::Open(const ResourceMeta& meta, std::string* error) {
         SetError(error, "open failed: " + std::string(std::strerror(errno)));
         return false;
     }
-    if (m_size > 0 && ::ftruncate(m_fd, static_cast<off_t>(m_size)) != 0) {
-        SetError(error, "ftruncate failed");
+    if (m_size > 0 && TruncateCompat(m_fd, m_size) != 0) {
+        SetError(error, "ftruncate failed: " + std::string(std::strerror(errno)));
         ::close(m_fd);
         m_fd = -1;
         return false;

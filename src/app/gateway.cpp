@@ -16,6 +16,8 @@
 
 #include "go2cpp/app/gateway.hpp"
 
+#include "go2cpp/platform/net_types.hpp"
+
 #include "go2cpp/logging/log.hpp"
 
 #include "go2cpp/network/socket.hpp"
@@ -54,21 +56,11 @@ constexpr const char* kHealthPath = "/health";
 /// @brief 内建聚合健康路径。
 constexpr const char* kHealthAllPath = "/api/health/all";
 
-/// @brief socket 写 flags：Windows 没有 SIGPIPE，MSG_NOSIGNAL 不存在，传 0 语义等价。
-constexpr int kSendFlags =
-#if defined(_WIN32)
-    0;
-#else
-    MSG_NOSIGNAL;
-#endif
+/// @brief socket 写 flags：由平台头统一给出（Windows 上为 0）。
+constexpr int kSendFlags = MSG_NOSIGNAL;
 
-/// @brief 半关闭常量：Windows 用 SD_BOTH，POSIX 用 SHUT_RDWR（语义相同）。
-constexpr int kShutdownBoth =
-#if defined(_WIN32)
-    SD_BOTH;
-#else
-    SHUT_RDWR;
-#endif
+/// @brief 半关闭常量：由平台头统一映射到 SHUT_RDWR / SD_BOTH。
+constexpr int kShutdownBoth = SHUT_RDWR;
 
 /// @brief 把字符串按 `/` 切段（忽略前导 `/`，保留空段）。
 std::vector<std::string_view> SplitPath(std::string_view path) {

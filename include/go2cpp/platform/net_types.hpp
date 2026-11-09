@@ -205,8 +205,13 @@ typedef unsigned short mode_t;
 //    `WSASend`/`WSARecv`/`WSASendTo`/`WSARecvFrom`——**不再返回 ENOSYS**。
 //    本头仍**不导出** `sendmsg`/`recvmsg` 同名函数：那会让调用方绕开
 //    `Socket` 的生命周期（begin_operation / close）与等待（timeout/cancel）协议。
-// 4. 本头**不定义** `MSG_NOSIGNAL`/`MSG_DONTWAIT` 等 Linux 专有标志的替身：
-//    它们没有语义等价物，伪造只会让调用方误判。
+// 4. 本头**定义** `MSG_NOSIGNAL` / `SHUT_RD` / `SHUT_WR` / `SHUT_RDWR` 四个
+//    写语义常量（见下方「写语义常量」段）。Windows 没有 SIGPIPE，`MSG_NOSIGNAL`
+//    定义为 0 与 Linux「写失败返回错误而不是杀进程」的行为等价；`SHUT_*` 映射
+//    到 winsock 的 `SD_RECEIVE`/`SD_SEND`/`SD_BOTH`（数值相同、名字不同）。
+//    它们不是「伪造的 Linux 语义」：只消除调用点的平台分支，Linux 侧仍用系统头
+//    的原生定义（POSIX 分支不重复定义）。`MSG_DONTWAIT` 仍然不定义：Windows 的
+//    非阻塞语义由 socket 层显式管理。
 
 #include <cerrno>
 #include <cstddef>
@@ -222,6 +227,31 @@ typedef unsigned short mode_t;
 // `#if !defined(_WIN32)`（真正的行为差异），不要靠本常量探测。
 #if !defined(SIGPIPE)
 inline constexpr int SIGPIPE = 13;
+#endif
+
+// ---- 写语义常量：MSG_NOSIGNAL / SHUT_* ------------------------------------
+// 这两组常量原先散落在 app/tunnel/rpc 等 6 个文件里，各自写一份
+// `#if defined(_WIN32)` 分支；收敛到这里后调用点只有一份写法。
+//
+// - `MSG_NOSIGNAL`：Linux 的 `send(2)` 用它在对端关闭时返回 `EPIPE` 而不投递
+//   SIGPIPE；Windows 根本不产生 SIGPIPE（写失败返回 `WSAECONNRESET` /
+//   `WSAECONNABORTED`），传 0 与「不杀进程」的语义等价，**不是**伪造标志位。
+//   POSIX 侧由 `<sys/socket.h>` 提供，本头不重复定义。
+// - `SHUT_RD` / `SHUT_WR` / `SHUT_RDWR`：`shutdown(2)` 的方向参数。winsock 的
+//   `SD_RECEIVE` / `SD_SEND` / `SD_BOTH` 数值相同（0/1/2）但名字不同，映射后
+//   调用点不需要平台分支。用 `#ifndef` 守卫，兼容未来在 `_POSIX` 下暴露
+//   `SHUT_*` 的 MinGW 版本。
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+#ifndef SHUT_RD
+#define SHUT_RD SD_RECEIVE
+#endif
+#ifndef SHUT_WR
+#define SHUT_WR SD_SEND
+#endif
+#ifndef SHUT_RDWR
+#define SHUT_RDWR SD_BOTH
 #endif
 
 // ---- iovec：MinGW 没有 <sys/uio.h>，按 POSIX 布局补齐 ---------------------

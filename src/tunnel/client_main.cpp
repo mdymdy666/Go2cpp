@@ -15,6 +15,7 @@
  */
 
 #include "go2cpp/logging/log.hpp"
+#include "go2cpp/platform/sigpipe.hpp"
 #include "go2cpp/tunnel/client.hpp"
 
 #include <csignal>
@@ -248,12 +249,9 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
-#if !defined(_WIN32)
-    // POSIX：向已关闭的连接写入会产生 SIGPIPE，默认动作是杀进程。Socket 层
-    // 已用 MSG_NOSIGNAL 兜底，这里再把进程级默认动作设为忽略作为最后保险。
-    // Windows 没有 SIGPIPE（写失败返回 WSAECONNRESET/WSAECONNABORTED），跳过。
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
+    // SIGPIPE 的平台差异收敛在 platform/sigpipe.hpp：POSIX 忽略，
+    // Windows 空操作（写失败返回 WSAECONNRESET/WSAECONNABORTED）。
+    go2cpp::platform::IgnoreSigpipeForWrite();
 
     go2cpp::tunnel::TunnelClient client(config);
     if (!quiet) {
