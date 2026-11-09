@@ -61,6 +61,17 @@
 > 处理方向：`ProcessStats` 要么返回明确错误、要么用 `GetProcessMemoryInfo`/`GetProcessHandleCount` 填**真实值**；
 > 四个 monitor 用 `#if defined(_WIN32)` 显式返回 `kUnsupported`（**不要 `kError` 冒充**；`kError` 会被当成暂时失败重试）。
 
+## 2.6 10 章发现（2026-11-09，构建与链接）
+
+| 问题 | 位置 | 性质 |
+|---|---|---|
+| **`hook_win32_stub.cpp` 实际未接线**：`if (CMAKE_SYSTEM_NAME STREQUAL "Linux")` 内层再判 `if(WIN32)` **永远不可达** | `cmake/Go2CppModules.cmake:355` | **真 bug**（Windows 上 hook 模块根本没编进去，`enabled()` 恒 false 是巧合而非设计） |
+| `filepath.cpp:957` 的 `Abs` 用 ANSI `_getcwd` | 非 UTF-8 路径会乱码 | 需改 `_wgetcwd` + 转换 |
+
+> `hook` 未接线的影响：Windows 上「透明 IO 拦截」本就不可移植（`LD_PRELOAD` 架构级不可能），
+> 但**代码路径应该是显式 stub**，而不是「条件写错导致根本没编」。修法：把内层 `if(WIN32)`
+> 提到外层，或改成 `if (WIN32)` / `elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")`。
+
 ## 3. 未实现清单（15 项，功能缺口而非语义错）
 
 | # | 项 | 现状 |

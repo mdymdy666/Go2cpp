@@ -27,6 +27,8 @@
 
 ## 1. `dlopen` / `dlsym`：能加载，但要换扩展名与搜索策略
 
+**判定**：`dlopen`/`dlsym` = **等价**；加载 `.so` = **不可能**（PE 格式限制）；搜索顺序 = **近似等价**。
+
 ```cpp
 // Linux:  void* h = dlopen("libfoo.so", RTLD_NOW | RTLD_LOCAL);
 HMODULE h = ::LoadLibraryExW(L"foo.dll", nullptr,
@@ -90,6 +92,8 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON`（本项目 `CMakeLists.txt:36`）会扫描目标文件，为**所有全局函数**生成 `.def` 并传给链接器；**它不导出数据符号**（CMake 文档：「Global data symbols must be explicitly exported」）。
 本项目 `include/go2cpp/hash/crc32.hpp:184` 的 `extern const Table IEEETable;`（定义在 `src/hash/crc32.cpp:45-47`，共 `IEEETable`/`CastagnoliTable`/`KoopmanTable` 三张）因此全部缺失 → `LNK2001`（`windows-autopilot.md:25` 的 M4）。
 
+**判定**：函数导出 = **近似等价**（`WINDOWS_EXPORT_ALL_SYMBOLS` 兜底）；数据符号导出 = **不可能自动**——除非改 `inline` 变量（C++17）或手写 `.def` 的 `DATA`。
+
 四条出路（按推荐度）：
 1. **C++17 `inline` 变量**（最优）：`inline const Table IEEETable = MakeTable(IEEE);` 放头文件，链接器合并同一实体，DLL 边界不再需要导出数据（前提：`MakeTable` 可在动态初始化期调用，当前实现即如此）。
 2. **静态库**（本项目选择，见 §7）：没有导入/导出边界。
@@ -150,7 +154,7 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 | 部署 / 体积 | 随包发 `.so` + RPATH；小 | 单 exe 无运行时依赖；大（每个 exe 一份） |
 | 跨边界对象 | 共享同一 CRT | 无边界，无 CRT 混用风险 |
 
-本项目决策（`CMakeLists.txt:37-43`）：
+**判定**：这是**取舍**，不是等价——静态库消除导入/导出边界，代价是体积与「无法热插拔」。本项目决策（`CMakeLists.txt:37-43`）：
 
 ```cmake
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)   # 自动导出函数
