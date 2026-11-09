@@ -10,7 +10,7 @@
 ## 0. 一句话结论
 
 Windows **有** `sendmsg`/`recvmsg` 的等价物（`WSASendMsg`/`WSARecvMsg`，经 `WSAIoctl` 取扩展函数指针），
-**没有** `sendmmsg`/`recvmmsg` 的等价物（只能循环，语义等价、性能不同）。
+**没有** `sendmmsg`/`recvmmsg` 的等价物（只能循环，**近似等价**：语义可保持、性能不同）。
 把它们判成「无法实现」是**既有分析的遗漏**——`docs/plans/cross-platform-plan.md` §1.3 与
 `docs/reports/cross-platform-syscall-audit.md` 对该族的 `grep` 命中均为 **0**。
 
@@ -34,12 +34,12 @@ Windows **有** `sendmsg`/`recvmsg` 的等价物（`WSASendMsg`/`WSARecvMsg`，�
 
 ### 2.1 语义映射表
 
-| 调用 | Linux 契约 | Windows 对应 | 契约差异 | 判�� |
+| 调用 | Linux 契约 | Windows 对应 | 契约差异 | 判定 |
 |---|---|---|---|---|
 | `sendmsg` | 一次提交 iovec 数组；UDP 拼成一个数据报；返回提交字节数；`EAGAIN` 可等待；段数受 `UIO_MAXIOV` | **`WSASendMsg`**（扩展指针）→ 降级 `WSASend`（多 WSABUF）/`WSASendTo`（单 WSABUF） | `dwBufferCount` 是 `DWORD`；单段 `ULONG` ≤ 4 GiB−1；`WSASendTo` **只收 1 段** | **等价**（降级时按序合并、一次拷贝、保边界） |
 | `recvmsg` | 一次一个数据报；缓冲不足返回**已复制字节数** + `msg_flags` 置 `MSG_TRUNC`；`EAGAIN` | **`WSARecvMsg`** → 降级 `WSARecv`/`WSARecvFrom` | `WSAEMSGSIZE` 原本是**错误码**，需归一成「成功 + `MSG_TRUNC` + 已复制字节数」；`MSG_TRUNC` **数值不同**（Linux `0x20` / Winsock `0x0100`）；拿不到真实数据报长度 | **等价** |
-| `sendmmsg` | 一次发 N 个；**返回已发送条数**（部分成功）；首包 `EAGAIN` 才等待 | **无** → 循环 `WSASendMsg` | 性能：N 次系统调用 vs 1 次；部分成功语义一致、不重试已入内核的包 | **语义等价，性能不同** |
-| `recvmmsg` | 一次收 N 个；`MSG_DONTWAIT` 非阻塞；返回已收条数 | **无** → 循环 `WSARecvMsg` | 同上；一包一槽位，边界不变 | **语义等价，性能不同** |
+| `sendmmsg` | 一次发 N 个；**返回已发送条数**（部分成功）；首包 `EAGAIN` 才等待 | **无** → 循环 `WSASendMsg` | 性能：N 次系统调用 vs 1 次；部分成功语义可保持、不重试已入内核的包 | **近似等价**（语义可保持、性能不同） |
+| `recvmmsg` | 一次收 N 个；`MSG_DONTWAIT` 非阻塞；返回已收条数 | **无** → 循环 `WSARecvMsg` | 同上；一包一槽位，边界不变 | **近似等价**（语义可保持、性能不同） |
 
 ### 2.2 扩展函数指针的获取（关键前提）
 
@@ -102,7 +102,7 @@ len = static_cast<ULONG>(iov_len);       // 还要校验 ≤ 4GiB-1，否则 ULO
 
 | 函数 | 位置 | 实现 |
 |---|---|---|
-| `send_impl` | `socket.cpp:1458`（Windows 1460-1495） | `WSASendMsg` + 降级 |
+| `send_impl` | `socket.cpp:1461`（Windows 1461-1495） | `WSASendMsg` + 降级 |
 | `recv_impl` | `socket.cpp:1521`（1524-1552） | `WSARecvMsg` + `WSAEMSGSIZE` 归一 |
 | `recv_batch_impl` | `socket.cpp:1777`（1780-1836） | 循环 `WSARecvMsg` |
 | `send_batch_impl` | `socket.cpp:1904`（1907-1960） | 循环 `WSASendMsg` |

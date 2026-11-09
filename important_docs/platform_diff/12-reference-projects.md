@@ -8,20 +8,20 @@
 
 四条硬标准：**① 真的在 Windows 上跑**（有 `src/win/` 或成规模 `_WIN32` 分支，交叉编译不算）；**② 同仓库有两套实现**（能并排对照 `unix` ↔ `win`）；**③ 经生产验证、仍在维护**；**④ 合起来覆盖本项目全部难点**（IO / 文件持久化 / 线程原语 / 时间 / 进程 / 内存 / 诊断 / 构建）。
 
-> **交叉验证法**（[`00-method.md`](00-method.md) §2）：三个项目用同一个 Windows API，那基本就是它；做法**相反**时（如「删除打开中的文件」：libuv 用 `FILE_SHARE_DELETE`，SQLite 用「删除重试」），说明存在真实取舍，必须写清理由，不能随手挑一个。
+> **交叉验证法**（[`00-method.md`](00-method.md) §2）：三个项目用同一个 Windows API，那基本就是它；做法**相反**时（如「删除打开中的文件」：libuv 用 `FILE_SHARE_DELETE`，SQLite 用「删除重试」），说明存在真实**实现分歧**，必须写清选择理由，不能随手挑一个。
 
 ## 1. 元信息表
 
 | 项目 | 版本 | 本地路径（WSL） | 许可证 | 为什么选它 | 最擅长回答什么问题 |
 |---|---|---|---|---|---|
 | **libuv** | 1.53.0 | `/tmp/refsrc/libuv-libuv-b2f1760/` | MIT | 唯一在 Windows 上**从零重建「就绪语义」**的工业级事件循环；`src/unix/` 与 `src/win/` 逐文件对应 | 在 IOCP/AFD 上模拟 epoll、跨线程唤醒、UDP 边界、文件 offset 原子性 |
-| **SQLite** | 3.8.2 | `/tmp/refsrc/sqlite3-3.8.2/` | Public Domain | VFS 是**显式能力位接口**，`os_unix.c`/`os_win.c` 两套完整实现（13 个 xMethod） | 文件锁（advisory vs mandatory）、删除打开中的文件、目录 fsync 的取舍 |
+| **SQLite** | 3.8.2 | `/tmp/refsrc/sqlite3-3.8.2/` | Public Domain | VFS 是**显式能力位接口**，`os_unix.c`/`os_win.c` 两套完整实现（13 个 xMethod） | 文件锁（advisory vs mandatory）、删除打开中的文件、目录 fsync 的**差异** |
 | **SDL2** | 2.32.4 | `/tmp/refsrc/SDL2-2.32.4/` | zlib | 线程原语与定时器在 Win32 上的**逐函数**映射，且保留 Win7 降级路径 | futex 等价（`WaitOnAddress`）、condvar、semaphore、`timeBeginPeriod` 代价 |
 | **curl** | 8.5.0 | `/tmp/refsrc/curl-8.5.0/` | curl（MIT/X 派生） | **全仓库 0 处 `WSAPoll`**，是「不用 WSAPoll 也能等 socket」的活样本 | `WSAEventSelect` 事件循环、`FD_WRITE` 假就绪复位、`socketpair` 替代 |
 | **zlib** | 1.3.2 | `/tmp/refsrc/zlib-1.3.dfsg+really1.3.2/` | zlib | 平台分支**极端克制**：Windows 特化集中在 `gzguts.h` 与 `gzlib.c` 两处 | 平台差异怎么收口、二进制文件 IO（`O_BINARY`）、宽字符路径 |
 | **libevent** | 2.1.8 | `/tmp/refsrc/libevent-2.1.8-stable/` | BSD-3-Clause | 同时有 epoll 后端与 IOCP 后端，**可并排对照**；Vista+ 原语动态解析 | 两套后端如何共存、旧系统降级、`WSASendMsg` 扩展指针获取 |
 | **OpenSSL** | 4.0.3 | `/tmp/refsrc/openssl-4.0.3/` | Apache-2.0 | 大型 C 库在 Windows 上的**文件 IO / 熵源 / 导出**工程实践 | BIO 二进制模式（CRLF 陷阱）、熵源、DLL 符号导出 |
-| **CPython** | 3.8.2 | `/tmp/refsrc/Python-3.8.2/` | PSF-2.0 | 钉低 `_WIN32_WINNT` + 手工声明新 API 的**教科书范例** | Win7 兼容策略、时间 API 取舍、WSA 错误码、`FD_SETSIZE` |
+| **CPython** | 3.8.2 | `/tmp/refsrc/Python-3.8.2/` | PSF-2.0 | 钉低 `_WIN32_WINNT` + 手工声明新 API 的**教科书范例** | Win7 兼容策略、时间 API **选择**、WSA 错误码、`FD_SETSIZE` |
 | **Boost.Asio** | 1.83（内置 Asio 1.28.2） | `/tmp/refsrc/boost/` | BSL-1.0 | 把 IOCP 当「一等公民」的 C++ 库，`win_iocp_*` 是 IOCP 语义的权威注脚 | IOCP 主循环、`ready_` 握手、PQS 限流、定时器、scatter-gather |
 
 > **版本核验**：`zlib.h:44`（`ZLIB_VERSION "1.3.2"`）、`boost/libs/config/include/boost/version.hpp:22`（`BOOST_VERSION 108300`）、`boost/libs/asio/include/boost/asio/version.hpp:21`（`102802 // 1.28.2`）、`PC/pyconfig.h:139`（`Py_WINVER`）。libuv/SQLite/SDL2 路径沿用 [`README.md`](README.md) §5，且目录可 `read`。
@@ -99,11 +99,11 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 - `src/win/fs.c:1137` `fs__unlink_rmdir` † — `FileDispositionInformationEx(POSIX_SEMANTICS)`，失败回退 delete-on-close
 - `src/win/async.c:uv__async_notify` — 跨线程唤醒 = 往 IOCP 投**伪完成包**（不是 fd）
 
-**4.2 SQLite 3.8.2 —— 文件语义的取舍样本**
+**4.2 SQLite 3.8.2 —— 文件语义的差异样本**
 
 - `src/os_win.c:4430` `winOpen` † — `dwShareMode` **不含** `FILE_SHARE_DELETE` → 打开中的文件删不掉
 - `src/os_win.c:2392` `winRead` † — `ReadFile` + `OVERLAPPED.Offset`（与 Unix 侧 `lseek+read` 的**前提不同**）
-- `src/os_win.c:2626` `winSync` † — `FlushFileBuffers`；目录同步处 `UNUSED_PARAMETER(syncDir)`（**静默丢弃**，本项目不学）
+- `src/os_win.c:2626` `winSync` † — `FlushFileBuffers`；目录同步处 `UNUSED_PARAMETER(syncDir)` 在 `:4732`（**静默丢弃**，本项目不学）
 - `src/os_win.c:2851` `winLock` † — `LockFileEx` = **mandatory** 锁，锁住区间别人读不到
 - `src/os_win.c:4721` `winDelete` † — 删除重试（10 次 / 25 ms 递增），注释自认 "a hack intended for Windows only"
 
@@ -152,7 +152,7 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 - `PC/pyconfig.h:139` `Py_WINVER` † — 钉 `0x0600`（Vista）：**全局只允许一处定义版本基准**
 - `Modules/posixmodule.c:12344-12346` — 手工声明 + 静态调用 Win7 的 `GetActiveProcessorCount`（"avoid pulling in all of the Win7 APIs"）
 - `Include/internal/pycore_condvar.h:45-53` — `_PY_EMULATED_WIN_CV=1`：`CRITICAL_SECTION`+`Semaphore` 模拟 CV
-- `Python/pytime.c:661` — 墙钟直接用 `GetSystemTimeAsFileTime`（**放弃** Precise → 15.6 ms 的取舍）；`:767-800` `GetTickCount64` 服务 `monotonic`；`:937-1006` QPC 服务 `perf_counter`
+- `Python/pytime.c:661` — 墙钟直接用 `GetSystemTimeAsFileTime`（**放弃** Precise → 15.6 ms 的**选择**）；`:767-800` `GetTickCount64` 服务 `monotonic`；`:937-1006` QPC 服务 `perf_counter`
 - `Modules/selectmodule.c:29-37` / `Objects/exceptions.c:839-842` — `FD_SETSIZE` 抬到 512；WSA 码 `>=10000` **不转** errno
 
 **4.9 Boost.Asio 1.83 —— IOCP 的权威注脚**
@@ -175,8 +175,8 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 | **4** | libuv `src/win/poll.c:77-196` | 若短期仍需「就绪」语义（`poll()` 探测、非 socket 句柄），AFD 是唯一工业级答案 | 1 h |
 | **5** | libuv `src/win/fs.c:444,849,1137` | `pread` 原子化 + 打开中删除——两个 P0 级文件问题 | 40 min |
 | **6** | curl `lib/multi.c:1239-1370` + `lib/select.c:272` | 若要走 `WSAEventSelect` 过渡或做兜底后端，这是可抄的完整流程 | 1 h |
-| **7** | SQLite `os_win.c:4430,2392,2626,2851,4721` | 五个 VFS 函数连起来看，理解「文件锁为什么变 mandatory」 | 40 min |
-| **8** | CPython `pyconfig.h:139` + `pytime.c:661,767-800` | Win7 兼容与时间取舍的**决策样本**（同为「支持旧系统」的项目） | 30 min |
+| **7** | SQLite `os_win.c:4430,2392,2626,2851,4721,4732` | 六个 VFS 函数连起来看，理解「文件锁为什么变 mandatory」 | 40 min |
+| **8** | CPython `pyconfig.h:139` + `pytime.c:661,767-800` | Win7 兼容与时间**选择**的**决策样本**（同为「支持旧系统」的项目） | 30 min |
 | **9** | libevent `event_iocp.c:176-250` + `evthread_win32.c:98-103` | 对照「两套后端如何共存」「扩展函数指针怎么缓存」 | 40 min |
 | **10** | zlib `gzguts.h:20-54` + `gzlib.c:87,233,316`；OpenSSL `bss_file.c:274-296`、`rand_win.c:128` | 平台分支**收口**与二进制 IO 的样板；写 `platform/` 层时照这个克制程度 | 30 min |
 

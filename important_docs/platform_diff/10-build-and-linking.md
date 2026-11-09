@@ -8,26 +8,26 @@
 
 | 能力 | 判定 | Windows 等价 / 结论 | 最低版本 |
 |---|---|---|---|
-| `dlopen` | **等价** | `LoadLibraryExW`（先 UTF-8→UTF-16） | Win2000 / XP |
-| `dlsym` | **等价** | `GetProcAddress`（返回 `FARPROC`，需转函数指针） | Win2000 |
+| `dlopen` | **近似等价** | `LoadLibraryExW`（先 UTF-8→UTF-16）；搜索顺序与 `dlerror` 不同（§1） | Win2000 / XP |
+| `dlsym` | **近似等价** | `GetProcAddress`（返回 `FARPROC`，需转函数指针；名字必须是导出名） | Win2000 |
 | `dlerror` / `dlclose` | **近似等价** | `GetLastError`+`FormatMessageW` / `FreeLibrary` | Win2000 |
 | 加载 `.so` | **不可能** | PE 加载器只认 PE/COFF；`.so` 改名后仍 `ERROR_BAD_EXE_FORMAT`(193) | —— |
 | 库搜索顺序 | **近似等价** | 默认顺序不同；`LOAD_WITH_ALTERED_SEARCH_PATH` / `AddDllDirectory` 可收紧 | XP / Win8+（Win7 需 KB2533623） |
-| `RTLD_NOW` | **天然等价** | PE 无懒绑定，导入表在加载期全部解析（`-Wl,-z,now` 无需对应物） | —— |
+| `RTLD_NOW` | **等价** | PE 无懒绑定，导入表在加载期全部解析（`-Wl,-z,now` 无需对应物） | —— |
 | `RTLD_NODELETE` | **等价** | `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN)` | XP |
 | `RTLD_NEXT` | **不可能** | 无「调用者模块」概念 | —— |
-| `LD_PRELOAD` | **不可能（架构级）** | 无环境变量级拦截；只能 IAT/inline hook | —— |
+| `LD_PRELOAD` | **不可能等价**（架构级） | 无环境变量级拦截；只能 IAT/inline hook | —— |
 | 符号默认导出 | **近似等价** | `WINDOWS_EXPORT_ALL_SYMBOLS`（**仅函数**）/ `__declspec(dllexport)` / `.def` | VS2015+ |
-| 数据符号导出 | **不可能自动** | 必须 `dllexport` 或 `.def` 的 `DATA` | —— |
+| 数据符号导出 | **不可能等价**（自动导出） | 必须 `dllexport` 或 `.def` 的 `DATA` | —— |
 | `-Wall -Wextra -Wpedantic` | **等价** | `/W4 /permissive-` | VS2017 15.5（`/permissive-`） |
 | `-O2` / `-Werror` | **等价** | `/O2` / `/WX` | 全版本 |
 | `/utf-8` | **必须** | 源文件 UTF-8 无 BOM 时的唯一正确选项 | VS2015（19.0） |
 | `ssize_t` | **近似等价** | `typedef SSIZE_T ssize_t`（`net_types.hpp:159`） | 全版本 |
-| 静态 vs 动态库 | **取舍** | 本项目 MSVC 下 `BUILD_SHARED_LIBS=OFF` | —— |
+| 静态 vs 动态库 | **工程选择（非语义判定）** | 本项目 MSVC 下 `BUILD_SHARED_LIBS=OFF` | —— |
 
 ## 1. `dlopen` / `dlsym`：能加载，但要换扩展名与搜索策略
 
-**判定**：`dlopen`/`dlsym` = **等价**；加载 `.so` = **不可能**（PE 格式限制）；搜索顺序 = **近似等价**。
+**判定**：`dlopen`/`dlsym` = **近似等价**（搜索顺序、错误域与导出规则有差异，见 §1 表）；加载 `.so` = **不可能等价**（PE 格式限制）；搜索顺序 = **近似等价**。
 
 ```cpp
 // Linux:  void* h = dlopen("libfoo.so", RTLD_NOW | RTLD_LOCAL);
@@ -77,7 +77,7 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 | **未接线** | `cmake/Go2CppModules.cmake:355` 的条件是 `CMAKE_SYSTEM_NAME STREQUAL "Linux"`，其内层 `if(WIN32)` **不可达**；MSVC 下 `go2cpp_hook` 目标根本不会创建 |
 | 同类牺牲品 | relay 墙钟垫片 `go2cpp_relay_fake_clock`（`LD_PRELOAD` 注入）：`cmake/Go2CppRelayHubLease.cmake:87-98` 只在 `NOT MSVC` 下构建，`relay_lease_clockjump` 用例 Windows 上**不注册** |
 
-**判定**：`LD_PRELOAD` = **不可能**；`hook` 模块 = **显式拒绝（模式 C）**——`enabled()==false` 是能力位，不是 `ENOSYS` 占位。
+**判定**：`LD_PRELOAD` = **不可能等价**；`hook` 模块 = **显式拒绝（模式 C）**——`enabled()==false` 是能力位，不是 `ENOSYS` 占位。
 **调用方适配**：Windows 上必须用显式异步 API（`AsyncRead`/`AsyncWrite`），不能依赖「同步调用自动 fiber 化」。
 
 ## 3. 符号可见性：GCC 全导出 vs MSVC 白名单
@@ -92,7 +92,7 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON`（本项目 `CMakeLists.txt:36`）会扫描目标文件，为**所有全局函数**生成 `.def` 并传给链接器；**它不导出数据符号**（CMake 文档：「Global data symbols must be explicitly exported」）。
 本项目 `include/go2cpp/hash/crc32.hpp:184` 的 `extern const Table IEEETable;`（定义在 `src/hash/crc32.cpp:45-47`，共 `IEEETable`/`CastagnoliTable`/`KoopmanTable` 三张）因此全部缺失 → `LNK2001`（`windows-autopilot.md:25` 的 M4）。
 
-**判定**：函数导出 = **近似等价**（`WINDOWS_EXPORT_ALL_SYMBOLS` 兜底）；数据符号导出 = **不可能自动**——除非改 `inline` 变量（C++17）或手写 `.def` 的 `DATA`。
+**判定**：函数导出 = **近似等价**（`WINDOWS_EXPORT_ALL_SYMBOLS` 兜底）；数据符号导出 = **不可能等价**（自动导出这条路走不通）——除非改 `inline` 变量（C++17）或手写 `.def` 的 `DATA`。
 
 四条出路（按推荐度）：
 1. **C++17 `inline` 变量**（最优）：`inline const Table IEEETable = MakeTable(IEEE);` 放头文件，链接器合并同一实体，DLL 边界不再需要导出数据（前提：`MakeTable` 可在动态初始化期调用，当前实现即如此）。
@@ -154,7 +154,7 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 | 部署 / 体积 | 随包发 `.so` + RPATH；小 | 单 exe 无运行时依赖；大（每个 exe 一份） |
 | 跨边界对象 | 共享同一 CRT | 无边界，无 CRT 混用风险 |
 
-**判定**：这是**取舍**，不是等价——静态库消除导入/导出边界，代价是体积与「无法热插拔」。本项目决策（`CMakeLists.txt:37-43`）：
+**判定**：这是**工程选择**，不是语义等价判定——静态库消除导入/导出边界，代价是体积与「无法热插拔」。本项目决策（`CMakeLists.txt:37-43`）：
 
 ```cmake
 set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)   # 自动导出函数
@@ -223,7 +223,7 @@ dumpbin /headers Release\go2cpp.exe | findstr /i "subsystem version"
 | 节 | 状态 |
 |---|---|
 | §1 `dlopen`/`dlsym` | ✅ 映射 + `.so` 不可加载 + 搜索顺序 + 错误码 |
-| §2 `LD_PRELOAD` | ✅ **判「不可能」**（含 hook stub 与构建脚本不可达分支） |
+| §2 `LD_PRELOAD` | ✅ **判「不可能等价」**（含 hook stub 与构建脚本不可达分支） |
 | §3 符号可见性 | ✅ 含 `WINDOWS_EXPORT_ALL_SYMBOLS` 数据符号缺口与四条出路 |
 | §4 `/utf-8` | ✅ 含 595 条 `error C` 实测记录 |
 | §5 CRT | 🟡 差异已列；`/MT` 尚未在 CMake 落地（当前默认 `/MD`） |

@@ -2,7 +2,7 @@
 
 > **覆盖**：`fork` / `vfork` / `execve` / `execvp` / `waitpid` / `kill` / `setsid` / `setuid` / `setrlimit` / `getpid` / 进程组
 > **判定标准**：见 [`00-method.md`](00-method.md)
-> **本章是全文档唯一一处「真正不可能等价」**——`fork`。按 §3.3 的模板给出严格论证与替代方案。
+> **本章唯一一处「不可能等价」**是 `fork`（全文档共 15 项，见 [`13-equivalence-matrix.md`](13-equivalence-matrix.md) §2）。按 §3.3 的模板给出严格论证与替代方案。
 
 ---
 
@@ -12,13 +12,13 @@
 |---|---|---|
 | `getpid` | `GetCurrentProcessId()` | **等价** |
 | `execve`/`execvp` | `CreateProcessW` + 命令行转义 | **近似等价**（需处理引号/环境块/句柄继承） |
-| `waitpid` | `WaitForSingleObject` + `GetExitCodeProcess` | **等价** |
+| `waitpid` | `WaitForSingleObject` + `GetExitCodeProcess` | **近似等价**（退出码是单个 DWORD，无「被信号杀死」；见 §2.2） |
 | `kill(SIGTERM)` | `GenerateConsoleCtrlEvent(CTRL_BREAK)` + 超时 `TerminateProcess` | **近似等价**（需目标进程有控制台） |
 | `kill(SIGKILL)` | `TerminateProcess` | **近似等价**（无清理机会） |
 | 进程组 | **Job Object**（`CreateJobObject` + `AssignProcessToJobObject`） | **近似等价**（比 POSIX 进程组更强） |
 | `setsid` | `DETACHED_PROCESS` / `CREATE_NEW_PROCESS_GROUP` | **近似等价**（无会话概念） |
-| `setuid`/`setgid` | **无等价** | **显式拒绝** |
-| `setrlimit` | **无等价**（Job Object 有部分限制） | **显式拒绝**（部分可近似） |
+| `setuid`/`setgid` | **无等价** | **不可能等价**（显式拒绝） |
+| `setrlimit` | **无等价**（Job Object 有部分限制） | **不可能等价**（部分可由 Job Object 覆盖；显式拒绝） |
 | **`fork`** | **无等价** | **不可能等价**（§3 严格论证） |
 
 ---
@@ -239,7 +239,7 @@ libuv 注释（`:1048-1051`）写明动机：关掉「并发 `uv_spawn` 时 A �
 - `uv_kill(pid, sig)`（`:1463`）用 `OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE)`，
   `pid == 0` 取 `GetCurrentProcess()`；`uv_process_kill`（`:1445`）先查 `UV_HANDLE_ESRCH`。
 
-> **对本项目的含义**：libuv 的取舍是「**宁可硬杀，不做优雅**」——`GenerateConsoleCtrlEvent` 要求目标有控制台、且不能点名单个进程组。
+> **对本项目的含义**：libuv 的选择是「**宁可硬杀，不做优雅**」——`GenerateConsoleCtrlEvent` 要求目标有控制台、且不能点名单个进程组。
 > 本项目要「先礼后兵」**不能照抄**：按 §2.3 加「命名事件 / IPC 退出请求 + 超时 `TerminateProcess`」，把 libuv 这段当**超时之后的兜底**。
 
 **（6）`uv_spawn` 的错误路径：单出口 + 「先杀再回头」（`:899`）**

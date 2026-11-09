@@ -47,7 +47,7 @@ Win8+/Win10+ 的三个关键能力（`WaitOnAddress`、`GetSystemTimePreciseAsFi
 | `CRITICAL_SECTION` | WinNT 3.1 | ✅ | —— | 天然可递归、有 owner |
 | `SRWLOCK` | **Vista** | ✅ | —— | 非递归，最快 |
 | `CONDITION_VARIABLE` | **Vista** | ✅ | —— | 与 `SRWLOCK`/`CRITICAL_SECTION` 配对 |
-| **`WaitOnAddress`/`WakeByAddress`** | **Win8** | ❌ | **① `CONDITION_VARIABLE` 模拟**（CPython 3.8 的做法：`CRITICAL_SECTION` + `Semaphore`）；**② 自旋 + `Sleep(0)` 有界退避** | 无「按地址原子比较」；唤醒粒度变粗；亚毫秒超时不可得 |
+| **`WaitOnAddress`/`WakeByAddress`** | **Win8** | ❌ | **① 自旋 + `Sleep(0)` 有界退避**（**本项目已实现**：`futex.hpp:342-372` 的 `FutexSpinWait`，64×`YieldProcessor` + 256×`Sleep(0)` + `Sleep(1)`）；**② `CONDITION_VARIABLE` 模拟**（CPython 3.8 的做法：`CRITICAL_SECTION` + `Semaphore`，备选） | 无「按地址原子比较」；唤醒粒度变粗；唤醒延迟最多 1 ms、等待期间有 CPU 占用；亚毫秒超时不可得 |
 | `CreateEvent`/`CreateSemaphore` | WinNT 3.1 | ✅ | —— | 内核对象，重量级 |
 
 **futex 在 Win7 上的可行方案**（按优先级）：
@@ -81,7 +81,7 @@ Win8+/Win10+ 的三个关键能力（`WaitOnAddress`、`GetSystemTimePreciseAsFi
 用 `GetSystemTimeAsFileTime` 的**整秒边界**校准 QPC 到墙钟的偏移，之后用 QPC 增量推算墙钟。
 精度可达 ~100 ns，但**跨休眠/跨核可能漂移**，需要周期性重校准。
 
-> **CPython 3.8 的取舍值得注意**：它**根本不用** `GetSystemTimePreciseAsFileTime`
+> **CPython 3.8 的选择值得注意**：它**根本不用** `GetSystemTimePreciseAsFileTime`
 > （`pytime.c:661` 直接 `GetSystemTimeAsFileTime`），所以 `time.time()` 精度就是 15.6 ms。
 > 这是「为了 Vista 兼容而放弃精度」的选择——**本项目不要学**，我们钉 Win7，可以做得更好。
 
@@ -139,7 +139,7 @@ static PfnWaitOnAddress g_wait_on_address = ResolveKernel32<PfnWaitOnAddress>("W
 
 | 函数 | DLL | 失败时降级 |
 |---|---|---|
-| `WaitOnAddress` | `KernelBase.dll` | `CONDITION_VARIABLE` 模拟 |
+| `WaitOnAddress` | `KernelBase.dll` | 本项目走 `FutexSpinWait` 有界退避（`futex.hpp:342-372`）；`CONDITION_VARIABLE` 模拟是备选 |
 | `WakeByAddressSingle/All` | `KernelBase.dll` | 同上 |
 | `GetSystemTimePreciseAsFileTime` | `KernelBase.dll` | QPC 校准法 或 `GetSystemTimeAsFileTime` |
 | `CreateWaitableTimerExW` + `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` | `KernelBase.dll` | `CreateWaitableTimerW` + `timeBeginPeriod(1)` |
@@ -167,7 +167,7 @@ static PfnWaitOnAddress g_wait_on_address = ResolveKernel32<PfnWaitOnAddress>("W
 
 | 能力 | 现状 | 需做什么 |
 |---|---|---|
-| `WaitOnAddress` | 已用**动态解析**（`platform/futex.hpp`，见 `04-threading.md`） | ✅ 已符合；**但缺降级路径**（Win7 上会失败） |
+| `WaitOnAddress` | 已用**动态解析**（`platform/futex.hpp`，见 `04-threading.md`） | ✅ 已符合；**已有降级**：Win7 无导出时走 `futex.hpp:342-372` 的 `FutexSpinWait`（有界退避），可用但唤醒延迟最多 1 ms、等待期间有 CPU 占用 |
 | `GetSystemTimePreciseAsFileTime` | `platform/steady_clock.cpp` 用 `GetProcAddress` 探测 | ✅ 已符合 |
 | `CreateWaitableTimerEx(HIGH_RESOLUTION)` | 已探测 + 退化 `CreateWaitableTimerW` | ✅ 已符合 |
 | `WSAPoll` 的 Win7 bug | 部分处理（`SO_ERROR` 已补；轮转窗口未做） | ⏳ `io_backend_wsa_poll` 需改 |

@@ -9,7 +9,7 @@
 | 能力 | 判定 | 正确做法 | 最低版本 |
 |---|---|---|---|
 | 路径编码 | **近似等价** | 内部一律 UTF-8 `std::string`；**只在调 Win32 前**转 UTF-16，用 `W` 版 API | Win2000 / XP |
-| `CreateFileA` 系列 | **不等价（禁用）** | 受 `CP_ACP` 影响，中文 Windows 下非 ASCII 路径必错 | —— |
+| `CreateFileA` 系列 | **不可能等价（禁用）** | 受 `CP_ACP` 影响，中文 Windows 下非 ASCII 路径必错 | —— |
 | 分隔符 | **近似等价** | Win32 API 同时接受 `/` 与 `\`；`cmd.exe`/命令行只认 `\` | —— |
 | 大小写 | **不可能等价** | Linux 区分、Windows 不区分；`rename` 只改大小写需两步 | —— |
 | 长路径 | **近似等价** | `\\?\` 前缀（全 `\`、无 `.`/`..`、必须绝对路径） | Win2000+；Win10 1607+ 可免前缀 |
@@ -17,7 +17,7 @@
 | symlink / junction | **近似等价** | `FILE_ATTRIBUTE_REPARSE_POINT` + `FSCTL_GET_REPARSE_POINT` | Win2000 / Vista（symlink） |
 | `realpath` | **近似等价** | `GetFinalPathNameByHandleW` + 剥 `\\?\` 前缀 | Vista+ |
 | 环境变量 | **近似等价** | `GetEnvironmentVariableW`；环境块 `\0` 分隔、`\0\0` 结尾；`PATH` 用 `;` | Win2000 |
-| `argv` | **不等价** | `main(char**)` 是 ANSI → `wmain` 或 `GetCommandLineW`+`CommandLineToArgvW` | Win2000 |
+| `argv` | **不可能等价** | `main(char**)` 是 ANSI → `wmain` 或 `GetCommandLineW`+`CommandLineToArgvW` | Win2000 |
 
 ## 1. 编码：只有 `W` 版是对的
 
@@ -76,7 +76,7 @@ Linux 区分 `Foo`/`foo`；NTFS **不区分但保留大小写**。后果：`stat
 ::MoveFileExW(L"a.txt.tmp", L"A.txt", MOVEFILE_REPLACE_EXISTING);
 ```
 
-本项目 `AtomicRename`（`src/platform/atomic_file.cpp:34-48`）已用 `MoveFileExW(REPLACE_EXISTING)`，仅大小写场景仍建议走两步。另注意 `filepath.cpp:1006` 的 `Rel` 用字节比较 `base == target`——与 Go `filepath.Rel` 一致，但**不等价于文件系统语义**（`C:\Foo` 与 `c:\foo` 是同一目录却会算出 `..`）。
+本项目 `AtomicRename`（`src/platform/atomic_file.cpp:34-48`）已用 `MoveFileExW(REPLACE_EXISTING)`，仅大小写场景仍建议走两步。另注意 `filepath.cpp:1006` 的 `Rel` 用字节比较 `base == target`——与 Go `filepath.Rel` 一致，但**与文件系统语义不一致**（`C:\Foo` 与 `c:\foo` 是同一目录却会算出 `..`）。
 
 ## 4. 长路径：`MAX_PATH=260` 与 `\\?\`
 
@@ -226,11 +226,11 @@ if (argv == nullptr) return 1;
 |---|---|---|
 | 词法 | `IsWinSep`(80)、`WinVolumeLen`(83)、`CleanWindows`(126)、`Split`(701)、`IsAbs`(763)、`VolumeName`、`Rel`(989) | ✅ **符合**：盘符/UNC/反斜杠、`..` 回溯、跨盘符 `Rel` 失败均与 Go 一致 |
 | `Abs` | `_getcwd`（ANSI，`:957`）+ `Join` | ❌ 非 ASCII 乱码、受 `MAX_PATH` 限制 → 应改 `GetCurrentDirectoryW` + `ToUtf8` |
-| `EvalSymlinks` | `std::filesystem::weakly_canonical`（`:1100-1102`） | 🟡 近似：MSVC 实现走 `GetFinalPathNameByHandleW`，但不保证解析全部 reparse point，`weakly_*` 也不要求存在 |
+| `EvalSymlinks` | `std::filesystem::weakly_canonical`（`:1100-1102`） | 🟡 近似等价：MSVC 实现走 `GetFinalPathNameByHandleW`，但不保证解析全部 reparse point，`weakly_*` 也不要求存在 |
 | `Walk` / `Glob` | `directory_iterator` + `u8path`（`:638`、`:1203-1216`） | 🟡 编码正确（`u8path` 按 UTF-8 解释），reparse point 未特判 |
 | 长路径 / 保留名 / 非法字符 | **无** | ❌ 未实现（§4/§5/§6；校验层设计见 §12） |
 
-文件头自述「Windows 分支用 `std::filesystem` 近似实现，**未在真机验证**」（`:15`）——词法可信、fs 层待验证。另有一条实测坑（`docs/modules/portability-plan.md:434`）：`std::filesystem` 在受限令牌下 `create_directory` 报 `ACCESS_DENIED`，改用 `CreateDirectoryW` 可绕过——这是 ACL/令牌问题，**别误判成 `u8path` 编码错**。
+文件头自述「Windows 分支用 `std::filesystem` 接近实现，**未在真机验证**」（`:15`）——词法可信、fs 层待验证。另有一条实测坑（`docs/modules/portability-plan.md:434`）：`std::filesystem` 在受限令牌下 `create_directory` 报 `ACCESS_DENIED`，改用 `CreateDirectoryW` 可绕过——这是 ACL/令牌问题，**别误判成 `u8path` 编码错**。
 
 ## 12. 路径校验层的设计（本项目待实现）
 

@@ -11,10 +11,10 @@
 | 能力 | Linux | Windows | 判定 |
 |---|---|---|---|
 | **墙钟（实时）** | `CLOCK_REALTIME` | `GetSystemTimePreciseAsFileTime`（**Win8+**）/ `GetSystemTimeAsFileTime`（15.6 ms） | **近似等价**（Win8+ 精确；Win7 需 QPC 校准法） |
-| **单调时钟** | `CLOCK_MONOTONIC` | `GetTickCount64`（Vista+，**毫秒**）/ QPC（**更高精度**） | **等价**（`GetTickCount64` 无 49.7 天回绕） |
-| **高精度计数** | `clock_gettime`（ns） | `QueryPerformanceCounter`（10 MHz → 100 ns 或 3.579545 MHz → 279 ns） | **等价**（但 QPC **跨核/跨 socket 可能不单调**） |
+| **单调时钟** | `CLOCK_MONOTONIC` | `GetTickCount64`（Vista+，**毫秒**）/ QPC（**更高精度**） | **近似等价**（QPC 跨核可能倒流；Windows uptime 含休眠，与 `CLOCK_MONOTONIC` 的「休眠停走」不一致） |
+| **高精度计数** | `clock_gettime`（ns） | `QueryPerformanceCounter`（10 MHz → 100 ns 或 3.579545 MHz → 279 ns） | **近似等价**（QPC **跨核/跨 socket 可能不单调**，必须加单调性检查） |
 | **睡眠** | `nanosleep`（ns 精度，`EINTR` 续睡） | `Sleep`（15.6 ms）/ **`CreateWaitableTimerEx(HIGH_RESOLUTION)`**（**Win10 1607+**，~0.5 ms） | **近似等价**（Win7 只能 ~1 ms） |
-| `timerfd` | 可进 epoll | **无** | **不等价**（需独立线程） |
+| `timerfd` | 可进 epoll | **无** | **不可能等价**（需独立线程） |
 
 ---
 
@@ -75,7 +75,7 @@ void WallClockNow(FILETIME* out) {
 
 **建议**：本项目**不要**自己实现 QPC 校准法，而是
 - Win8+ 用 `GetSystemTimePreciseAsFileTime`；
-- Win7 上**明确文档化「墙钟精度 15.6 ms」**（对齐 CPython 3.8 的取舍）。
+- Win7 上**明确文档化「墙钟精度 15.6 ms」**（对齐 CPython 3.8 的选择）。
 
 ---
 
@@ -151,6 +151,8 @@ HANDLE CreateHighResolutionTimer() {
 - Win10 1607+ 优先用 `CreateWaitableTimerEx(HIGH_RESOLUTION)`——它**不需要** `timeBeginPeriod`，
   也就没有全局副作用。
 
+> **本项目现状与上述建议相反**：`futex.hpp:211-217` 在首次解析 `WaitOnAddress` 成功时调用 `timeBeginPeriod(1)`，全仓无 `timeEndPeriod`（`futex.hpp:84` 注释以「与 Go runtime/JVM 一致、避免反复升降抖动」为由**有意不配对**）。后果是定时器分辨率抬升持续到进程退出，属于**进程级全局副作用**——**判定：代码 bug 待修**：要么按引用计数成对 `timeEndPeriod`，要么把它明确成「进程级一次性初始化」并在文档与 API 上承认。
+
 ---
 
 ## 4. QPC 的坑：跨核、跨 socket、非单调
@@ -191,8 +193,8 @@ HANDLE CreateHighResolutionTimer() {
 
 | Linux 时钟 | 语义 | Windows 等价 | 判定 |
 |---|---|---|---|
-| `CLOCK_MONOTONIC` | 单调，**休眠时停走** | `GetTickCount64`（含休眠？**含**——它是 uptime） | **近似**（Windows 的 uptime 含休眠） |
-| `CLOCK_MONOTONIC_RAW` | 单调，**不受 NTP 频率调整** | 无直接等价 | **不等价**（QPC 可近似，但不是「raw」语义） |
+| `CLOCK_MONOTONIC` | 单调，**休眠时停走** | `GetTickCount64`（uptime，**含休眠**） | **近似等价**（Linux 休眠停走 / Windows uptime 含休眠） |
+| `CLOCK_MONOTONIC_RAW` | 单调，**不受 NTP 频率调整** | 无直接等价 | **不可能等价**（QPC 可接近，但不是「raw」语义） |
 | `CLOCK_BOOTTIME` | 单调，**含休眠** | `GetTickCount64` | **等价** |
 
 > **SDL2 的 Unix 侧有非单调回退**：`clock_gettime` 失败时 `has_monotonic_time=FALSE` 转 `gettimeofday`
@@ -206,11 +208,11 @@ HANDLE CreateHighResolutionTimer() {
 | 项 | 现状 | 判定 |
 |---|---|---|
 | `platform/steady_clock.cpp:81-100` | QPC → ns（`double` 换算，~百 ns 误差） | ✅ 可用 |
-| `platform/steady_clock.cpp:102-141` | 高精度 timer 路径存在（`GetProcAddress` 探测） | ✅ 可用 |
+| `platform/steady_clock.cpp:102-141` | 高精度 timer 路径存在（`GetProcAddress` 探测） | ✅ **功能可用**（实现缺陷见下一行） |
 | **但 timer 是静态单例** | 并发 `SleepNanos` 时 `SetWaitableTimer` **互相取消**；`WaitForSingleObject(INFINITE)` 可**永久挂住** | **必须重做**（§3.2 的每调用一个 timer） |
 | `_WIN32_WINNT` | `0x0A00`（Win10） | ⚠️ 需降到 `0x0601`（Win7，见 `15-win7-compat.md`） |
 | Win7 墙钟精度 | 未文档化 | 需在文档写明「15.6 ms」 |
-| `timeBeginPeriod` | 未使用 | ✅ 正确（不引入全局副作用） |
+| `timeBeginPeriod` | **已使用**：`futex.hpp:211-217` 在 `WinFutexApi` 初始化时动态解析 `winmm!timeBeginPeriod` 并调用 `(1)`；全仓无 `timeEndPeriod`（`futex.hpp:84` 注释明说「本头不调用」） | ⚠️ **代码 bug 待修**：全局定时器频率抬升持续到进程退出，违反 §3.3「必须成对」 |
 
 **实测数据**（本项目 `steady_clock` 探针，Win10）：
 - 5 ms 请求 → `avg 5.191 ms`、`max_late 0.478 ms`（高精度路径）；

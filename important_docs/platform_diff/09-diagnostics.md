@@ -10,26 +10,26 @@
 
 | `/proc` 项 | Windows 等价 | 库 | 判定 | 采样方式 |
 |---|---|---|---|---|
-| `<pid>/stat`（CPU） | `GetProcessTimes` | kernel32 | 近似 | **两次**差值（单次只有累计） |
-| `<pid>/stat`/`status`（RSS/VmHWM） | `GetProcessMemoryInfo` + `PROCESS_MEMORY_COUNTERS_EX` | psapi | 近似 | **一次** |
-| `meminfo` | `GlobalMemoryStatusEx` | kernel32 | 近似（字段丢一半） | **一次** |
-| `stat`（CPU 使用率） | `GetSystemTimes` | kernel32 | 近似（只有 user/sys/idle） | **两次**差值 |
-| `loadavg` / `getloadavg` | **无**（libuv 注释 "Can't be implemented"） | — | **不可能** | 最接近：PDH `\System\Processor Queue Length` |
-| `net/dev` | `GetIfTable2`（`MIB_IF_ROW2`） | iphlpapi | 近似 | **两次**差值算速率 |
-| `net/tcp`、`net/udp` | `GetExtendedTcpTable`/`GetExtendedUdpTable` | iphlpapi | 近似 | **一次**快照（API 本身调两次取大小） |
-| `net/snmp` | `GetIpStatistics`/`GetTcpStatistics` | iphlpapi | 近似 | **一次**（累计值） |
-| `diskstats` | `IOCTL_DISK_PERFORMANCE` | kernel32 + `winioctl` | 近似（需管理员） | **两次**差值 |
-| `<pid>/fd`（数量） | `GetProcessHandleCount` | kernel32 | 近似 | **一次** |
-| `<pid>/fd`（明细） | **无**（`NtQuerySystemInformation` 未文档化） | ntdll | **不可能** | 最接近：ETW `Kernel-Object` |
-| `<pid>/maps`（模块） | `VirtualQueryEx` + `EnumProcessModulesEx` | kernel32/psapi | 近似 | **一次** |
-| `<pid>/maps`（匿名映射用途 + build-id） | **无** | — | **不可能** | 只知 `MEM_PRIVATE`；PE 无 build-id |
+| `<pid>/stat`（CPU） | `GetProcessTimes` | kernel32 | 近似等价 | **两次**差值（单次只有累计） |
+| `<pid>/stat`/`status`（RSS/VmHWM） | `GetProcessMemoryInfo` + `PROCESS_MEMORY_COUNTERS_EX` | psapi | 近似等价 | **一次** |
+| `meminfo` | `GlobalMemoryStatusEx` | kernel32 | 近似等价（字段丢一半） | **一次** |
+| `stat`（CPU 使用率） | `GetSystemTimes` | kernel32 | 近似等价（只有 user/sys/idle） | **两次**差值 |
+| `loadavg` / `getloadavg` | **无**（libuv 注释 "Can't be implemented"） | — | **不可能等价** | 最接近：PDH `\System\Processor Queue Length` |
+| `net/dev` | `GetIfTable2`（`MIB_IF_ROW2`） | iphlpapi | 近似等价 | **两次**差值算速率 |
+| `net/tcp`、`net/udp` | `GetExtendedTcpTable`/`GetExtendedUdpTable` | iphlpapi | 近似等价 | **一次**快照（API 本身调两次取大小） |
+| `net/snmp` | `GetIpStatistics`/`GetTcpStatistics` | iphlpapi | 近似等价 | **一次**（累计值） |
+| `diskstats` | `IOCTL_DISK_PERFORMANCE` | kernel32 + `winioctl` | 近似等价（需管理员） | **两次**差值 |
+| `<pid>/fd`（数量） | `GetProcessHandleCount` | kernel32 | 近似等价 | **一次** |
+| `<pid>/fd`（明细） | **无**（`NtQuerySystemInformation` 未文档化） | ntdll | **不可能等价** | 最接近：ETW `Kernel-Object` |
+| `<pid>/maps`（模块） | `VirtualQueryEx` + `EnumProcessModulesEx` | kernel32/psapi | 近似等价 | **一次** |
+| `<pid>/maps`（匿名映射用途 + build-id） | **无** | — | **不可能等价** | 只知 `MEM_PRIVATE`；PE 无 build-id |
 | `self/exe` | `GetModuleFileNameW` | kernel32 | **等价**（`fiber.cpp:3155` 已实现） | **一次** |
-| `sys/*` | **无**（注册表仅部分对应） | advapi32 | **不可能** | 逐 tunable 单独评估 |
-| `getrusage` | `GetProcessTimes`+`GetProcessMemoryInfo`+`GetProcessIoCounters` | kernel32/psapi | 近似（缺 4 字段） | **一次**（累计） |
-| `statvfs` | `GetDiskFreeSpaceEx` | kernel32 | 近似（`f_files` 无） | **一次** |
-| `uname` | `RtlGetVersion` / `GetVersionEx`（会撒谎） | ntdll/kernel32 | 近似 | **一次** |
-| `inotify` | `ReadDirectoryChangesW` | kernel32 | 近似（配对/溢出/递归不同） | 阻塞或 OVERLAPPED |
-| eBPF / perf | **无**（ETW 是另一个模型） | advapi32 | **不可能** | 最接近：ETW 内核 provider |
+| `sys/*` | **无**（注册表仅部分对应） | advapi32 | **不可能等价** | 逐 tunable 单独评估 |
+| `getrusage` | `GetProcessTimes`+`GetProcessMemoryInfo`+`GetProcessIoCounters` | kernel32/psapi | 近似等价（缺 4 字段） | **一次**（累计） |
+| `statvfs` | `GetDiskFreeSpaceEx` | kernel32 | 近似等价（`f_files` 无） | **一次** |
+| `uname` | `RtlGetVersion` / `GetVersionEx`（会撒谎） | ntdll/kernel32 | 近似等价 | **一次** |
+| `inotify` | `ReadDirectoryChangesW` | kernel32 | 近似等价（配对/溢出/递归不同） | 阻塞或 OVERLAPPED |
+| eBPF / perf | **无**（ETW 是另一个模型） | advapi32 | **不可能等价** | 最接近：ETW 内核 provider |
 
 ## 1. `/proc/<pid>/stat`：进程 CPU 与 RSS
 
@@ -96,7 +96,7 @@ GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 
 
 **全局统计与磁盘**：`GetIpStatistics(&MIB_IPSTATS)`（Win2000+）、`GetIpStatisticsEx(..., AF_INET6)`（Vista+）、`GetTcpStatistics`/`GetTcpStatisticsEx` 给 `dwInSegs`/`dwOutSegs`/`dwRetransSegs`/`dwCurrEstab`，**累计、一次调用**，但 `dwRetransSegs` 是全系统值，替代不了 per-connection RTT 直方图。`/proc/diskstats` 用 `DeviceIoControl(IOCTL_DISK_PERFORMANCE)` 取 `DISK_PERFORMANCE` 的 `BytesRead`/`BytesWritten`/`ReadCount`/`WriteCount`，**需管理员**打开 `\\.\PhysicalDriveN`，同样**两次差值**。
 
-## 5. `/proc/<pid>/fd` → 明细**不可能**，数量近似
+## 5. `/proc/<pid>/fd` → 明细**不可能等价**，数量**近似等价**
 
 | 能力 | Windows |
 |---|---|
@@ -129,7 +129,7 @@ GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 
 
 注册表只有部分对应：`HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters`（`Tcp1323Opts`、`MaxUserPort`）、`...\Control\Session Manager\Memory Management`（`LargeSystemCache`）。但键名与 sysctl 不一一对应，大量项根本不存在（`vm.swappiness`；拥塞控制只有 `SIO_TCP_SET_...` ioctl 或 `Set-NetTCPSetting` cmdlet，无 Win32 API），且改注册表通常要重启。**结论**：不能做通用 `/proc/sys` 抽象，只能按具体 tunable 逐项评估。本项目 `fileio_monitor.cpp:159` 读 `/proc/sys/kernel/io_uring_disabled`——Windows 无 io_uring，这是**不适用**，不是「需要等价」。
 
-## 9. `getrusage` → 近似（libuv 是范例，但**有一处不能照抄**）
+## 9. `getrusage` → 近似等价（libuv 是范例，但**有一处不能照抄**）
 
 `src/win/util.c:866-923` 的 `uv_getrusage` 组合 `GetProcessTimes` + `GetProcessMemoryInfo` + `GetProcessIoCounters`（kernel32/psapi，Win2000+）。
 
@@ -156,7 +156,7 @@ void uv_loadavg(double avg[3]) {
 
 **最接近的替代**：PDH `\System\Processor Queue Length`（瞬时值，**非**指数衰减）+ `\System\Context Switches/sec`；或 `NtQuerySystemInformation(SystemProcessInformation)` 数「`State == Waiting` 且 `WaitReason == Executive`」的线程。本项目 `cpu_monitor.cpp:13-41` 读 `/proc/loadavg` 的 3 个负载 + `runnable/total_threads`：Windows 上只能给 `runnable`，**3 个负载值必须标 unavailable，不能填 0**——0 会被读成「系统全空闲」，实际是「不知道」。这与 libuv 返回 0 是同一个反模式（00-method §5 第 4 条）。
 
-## 11. `statvfs` → `GetDiskFreeSpaceEx`（近似）
+## 11. `statvfs` → `GetDiskFreeSpaceEx`（近似等价）
 
 ```cpp
 ULONGLONG free_to_caller = 0, total = 0, total_free = 0;
@@ -180,7 +180,7 @@ GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, W
 - `GetVersionExW(&OSVERSIONINFOW)`（kernel32）：**受应用兼容性清单影响**——manifest 未声明 `<supportedOS>` 时，Win8.1+ 一律返回 **6.2**，Win10 也是 6.2，版本号是假的；VS2013+ 还报 deprecated。
 - `RtlGetVersion(&RTL_OSVERSIONINFOW)`（**ntdll，未文档化但可靠**）：不受 manifest 影响，`GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")` 动态取。
 
-**仍不等价**：Win10 与 Win11 都报 **10.0**，只能靠 `dwBuildNumber >= 22000` 区分；`uname -v`（内核编译时间）无对应。**采样**：一次（可缓存）。
+**仍不可能等价**：Win10 与 Win11 都报 **10.0**，只能靠 `dwBuildNumber >= 22000` 区分；`uname -v`（内核编译时间）无对应。**采样**：一次（可缓存）。
 
 ## 13. eBPF / perf → **不可能**
 
@@ -193,7 +193,7 @@ GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, W
 
 **`tcp_monitor.cpp:1-18` 的 Windows 分支是空 TU（`kWin32Unsupported`），这是正确的显式拒绝**，应保持，不要用 ETW 硬凑半成品（00-method §5 第 1 条）。
 
-## 14. `inotify` → `ReadDirectoryChangesW`（近似）
+## 14. `inotify` → `ReadDirectoryChangesW`（近似等价）
 
 用 `CreateFileW(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ|WRITE|DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr)` 打开目录，再 `ReadDirectoryChangesW(...)`（kernel32，Win2000+）。
 

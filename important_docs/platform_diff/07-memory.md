@@ -13,12 +13,12 @@
 |---|---|---|
 | `mmap(anon, private)` | `VirtualAlloc`（**两段式**：RESERVE → COMMIT） | **近似等价**（Linux 一步、Windows 两步） |
 | `mprotect` | `VirtualProtect` | **近似等价**，但**必须先 `MEM_COMMIT`**（§2） |
-| `munmap` | `VirtualFree(addr, 0, MEM_RELEASE)` | **等价**（注意 `dwSize` 必须 0） |
+| `munmap` | `VirtualFree(addr, 0, MEM_RELEASE)` | **等价**（前提 `dwSize=0`；与 Linux `munmap(addr,len)` 的整段释放一致） |
 | `MAP_SHARED`（匿名） | `CreateFileMapping(INVALID_HANDLE_VALUE)` + `MapViewOfFile` | **近似等价** |
 | `MAP_SHARED`（文件） | `CreateFileMapping(hFile)` + `MapViewOfFile` | **等价** |
-| `madvise(MADV_DONTNEED)` | `VirtualFree(MEM_DECOMMIT)` | **不等价**（语义不同，§5） |
+| `madvise(MADV_DONTNEED)` | `VirtualFree(MEM_DECOMMIT)` | **不可能等价**（语义相反，§5） |
 | `mlock` | `VirtualLock` | **近似等价**（有工作集配额） |
-| 透明大页（`MADV_HUGEPAGE`） | `MEM_LARGE_PAGES` | **近似**（需 `SeLockMemoryPrivilege` 特权） |
+| 透明大页（`MADV_HUGEPAGE`） | `MEM_LARGE_PAGES` | **近似等价**（需 `SeLockMemoryPrivilege` 特权） |
 | 栈 NX | `PAGE_NOACCESS` + `PAGE_READWRITE` | **等价** |
 
 ---
@@ -143,14 +143,14 @@ munmap(addr, len);
 
 ---
 
-## 5. `madvise` 的差异（**不等价**）
+## 5. `madvise` 的差异（**不可能等价**）
 
 | `madvise` 建议 | Linux 语义 | Windows 等价 | 判定 |
 |---|---|---|---|
-| `MADV_DONTNEED` | **提示**内核可丢弃（下次访问：匿名页→零页；文件映射→**重新从文件读**） | `VirtualFree(MEM_DECOMMIT)` | **不等价**：Windows 是**立即释放**，且文件映射**不会重新读** |
-| `MADV_WILLNEED` | 预读 | `PrefetchVirtualMemory`（Win8+） | **近似**（Win8+；Win7 无） |
-| `MADV_SEQUENTIAL` / `MADV_RANDOM` | 访问模式提示 | 无 | **不等价**（无等价物） |
-| `MADV_HUGEPAGE` | 透明大页 | `MEM_LARGE_PAGES` | **近似**（需特权，§6） |
+| `MADV_DONTNEED` | **提示**内核可丢弃（下次访问：匿名页→零页；文件映射→**重新从文件读**） | `VirtualFree(MEM_DECOMMIT)` | **不可能等价**：Windows 是**立即释放**，且文件映射**不会重新读** |
+| `MADV_WILLNEED` | 预读 | `PrefetchVirtualMemory`（Win8+） | **近似等价**（Win8+；Win7 无） |
+| `MADV_SEQUENTIAL` / `MADV_RANDOM` | 访问模式提示 | 无 | **不可能等价**（无等价物） |
+| `MADV_HUGEPAGE` | 透明大页 | `MEM_LARGE_PAGES` | **近似等价**（需特权，§6） |
 
 **`MADV_DONTNEED` 的关键差异**（本项目 WAL/快照可能用到）：
 
@@ -191,7 +191,7 @@ munmap(addr, len);
 **本项目现状**：`fiber.cpp:35,1177` 明确**报错关闭 growable stack**（Windows 上），
 因为需要 `SIGSEGV` + `sigaltstack`（Windows 无等价）。
 
-> 这是 `08-signals.md` 的主题：Windows 的异常处理（SEH/VEH）与 POSIX 信号**不等价**。
+> 这是 `08-signals.md` 的主题：Windows 的异常处理（SEH/VEH）与 POSIX 信号**不可能等价**。
 
 ---
 
@@ -247,7 +247,7 @@ munmap(addr, len);
 | §2 `mprotect` 陷阱 | ✅（**必须先 COMMIT** + 本项目 `fiber.cpp` 的处理） |
 | §3 `munmap` | ✅（`dwSize` 必须 0） |
 | §4 共享内存 | ✅（命名空间 `Local\` vs `Global\`） |
-| §5 `madvise` | ✅（`MADV_DONTNEED` **不等价**，语义不同） |
+| §5 `madvise` | ✅（`MADV_DONTNEED` **不可能等价**，语义相反） |
 | §6 大页 | ✅（Windows 需特权，Linux 是建议） |
 | §7 栈保护 / NX | ✅（指向 `08-signals.md`） |
 | §8 Win7 | ✅（全部可用，两个 Win8+ 优化 API 除外） |

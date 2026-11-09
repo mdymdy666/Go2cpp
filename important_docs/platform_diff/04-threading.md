@@ -169,8 +169,8 @@ void FutexWake(std::atomic<std::uint32_t>* addr, int count) {
 `GetModuleHandle("api-ms-win-core-synch-l1-2-0.dll")` 探测（`SDL_syssem.c:392-401`），
 失败退回内核 semaphore。
 
-本项目建议：**明确不支持 Win7**（与项目其余能力下限一致），并在 `platform/` 里
-`#if _WIN32_WINNT < 0x0602` 编译期报错，而不是运行时静默降级。
+本项目**已有降级**：`WaitOnAddress` 动态解析失败（Win7 无导出，见 `futex.hpp:185-222`）时走 `futex.hpp:342-372` 的 `FutexSpinWait`
+（64×`YieldProcessor` + 256×`Sleep(0)` + `Sleep(1)`）。**Win7 可用**，代价是唤醒延迟最多 1 ms、等待期间 CPU 有占用；不需要编译期报错，也不静默退回 `std::mutex`。
 
 ### 1.7 验证：必须有一个「能抓死锁」的测试
 
@@ -207,7 +207,7 @@ void FutexWake(std::atomic<std::uint32_t>* addr, int count) {
 | `src/concurrency/channel.cpp:194-290` | 已换 `WaitOnAddress`（原 `std::mutex` 分支已删） | ✅ 已完成 |
 | `src/concurrency/sync.cpp:697-762` | 已换（`WakeNativeLocked` 守卫扩为 `linux\|\|_WIN32` 共用同一代码体，Linux 逐字未变） | ✅ 已完成 |
 | `src/concurrency/parking_condition.cpp:606-703` | 已换 | ✅ 已完成 |
-| `src/concurrency/futex_mutex.hpp:117-161` | **仍是 `std::mutex` 回退**——它的唤醒链依赖 `FUTEX_WAKE` 的**返回值**（唤醒数），`WaitOnAddress` 无此返回值，不能直接替换 | ⏳ **待单独重写** |
+| `include/go2cpp/concurrency/core/futex_mutex.hpp:117-161` | **仍是 `std::mutex` 回退**——它的唤醒链依赖 `FUTEX_WAKE` 的**返回值**（唤醒数），`WaitOnAddress` 无此返回值，不能直接替换 | ⏳ **待单独重写** |
 
 **验收数据**：Linux `ctest -R 'channel|sync|scheduler|primitives|park|wake'` **21/21**；
 死锁门禁见 §1.7.1（旧实现第 4 轮挂起，新实现 2000 轮无损）；
@@ -221,9 +221,9 @@ Windows 真机原语级 probe `failures=0`（fast-path 0 ms、timeout 29 ms、gr
 
 | 原语 | pthread（Linux） | Win32 | 差异 | 判定 |
 |---|---|---|---|---|
-| **mutex** | `pthread_mutex_t`，默认**非递归** | `SRWLOCK`（**非递归**）/ `CRITICAL_SECTION`（**天然可递归**、有 owner） | 递归性不同；`CRITICAL_SECTION` 有所有权 | **等价可选**（本项目要非递归 → 用 `SRWLOCK`） |
+| **mutex** | `pthread_mutex_t`，默认**非递归** | `SRWLOCK`（**非递归**）/ `CRITICAL_SECTION`（**天然可递归**、有 owner） | 递归性不同；`CRITICAL_SECTION` 有所有权 | **等价**（本项目要非递归 → 用 `SRWLOCK`） |
 | **condvar** | `pthread_cond_t`，超时是**绝对** `CLOCK_REALTIME` | `CONDITION_VARIABLE` + `SleepConditionVariableSRW`，超时是**相对**毫秒 | 超时基准不同；原子释放/重获**两边都有** | **近似等价**（相对↔绝对要换算；虚假唤醒两边都不保证不出现） |
-| **semaphore** | `sem_t`（可跨进程、无计数上限） | `CreateSemaphore`(内核对象、计数上限 32K) / `WaitOnAddress` 用户态版 | 内核对象重量级、有上限 | **等价可选**（进程内用 WaitOnAddress 版；跨进程用 `CreateSemaphore`） |
+| **semaphore** | `sem_t`（可跨进程、无计数上限） | `CreateSemaphore`(内核对象、计数上限 32K) / `WaitOnAddress` 用户态版 | 内核对象重量级、有上限 | **等价**（进程内用 WaitOnAddress 版；跨进程用 `CreateSemaphore`） |
 | **RWLock** | `pthread_rwlock_t` | `SRWLOCK`（`AcquireSRWLockShared/Exclusive`） | 语义接近；Windows **无写优先**保证 | **近似等价**（须接受写饥饿差异） |
 | **TLS** | `pthread_key_t` + 析构函数 | `TlsAlloc`/`TlsSetValue`（**无析构回调**） | Windows 不自动调析构 | **近似等价**（需自行用 `FlsAlloc` 才有回调） |
 | **thread id** | `pthread_t`（不透明） | `GetCurrentThreadId()`（**同线程所有 Fiber 相同**） | 在 Fiber 模型下不可用于判 owner | **不可用于 owner 判定**（见 §1.4 #4） |

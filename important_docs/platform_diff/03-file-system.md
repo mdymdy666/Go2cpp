@@ -14,7 +14,7 @@
 | `rename` 覆盖 | **近似等价**：`MoveFileEx(REPLACE_EXISTING\|WRITE_THROUGH)`；**SQLite VFS 根本没有 xRename**，不能抄它 |
 | 删除打开中的文件 | **两种方案**（libuv / SQLite 相反），本项目**分层**：Win10 用 `FileDispositionInformationEx(POSIX_SEMANTICS)`，Win7 用「关闭后删 + 重试」 |
 | 目录 `fsync` | **不可能等价**（Windows 无 API）→ **显式拒绝 + 文档化**（不学 SQLite 的静默丢弃） |
-| 文件锁 | **不等价**：Unix `fcntl` 是 **advisory**，Windows `LockFileEx` 是 **mandatory**（别人读会被拒） |
+| 文件锁 | **不可能等价**：Unix `fcntl` 是 **advisory**，Windows `LockFileEx` 是 **mandatory**（别人读会被拒） |
 
 ---
 
@@ -137,7 +137,7 @@ bool AtomicReplace(const wchar_t* from, const wchar_t* to) {
 
 ### 3.3 本项目现状
 
-`src/distributed/atomic_file.cpp:43` 只用了 `REPLACE_EXISTING`，**缺 `WRITE_THROUGH`、无同卷校验** → 待修。
+`src/platform/atomic_file.cpp:43` 只用了 `REPLACE_EXISTING`，**缺 `WRITE_THROUGH`、无同卷校验** → 待修。
 
 ---
 
@@ -205,7 +205,7 @@ bool Unlink(const wchar_t* path) {
 - 调用方（`coordinator_snapshot`）必须知道「Windows 上 rename 后没有目录级持久性保证」；
 - 补偿手段：`MoveFileEx(WRITE_THROUGH)` 提高数据落盘概率，但**仍不保证目录项**。
 
-> 这是 `docs/correctness-standards.md` §3「必须承认不等价」的典型条目。
+> 这是 `docs/correctness-standards.md` §3「必须承认不可能等价」的典型条目。
 
 ---
 
@@ -216,7 +216,7 @@ bool Unlink(const wchar_t* path) {
 | Linux | `fcntl(F_SETLK)` | **advisory**（建议性）——不加锁的进程照样能读写 |
 | Windows | `LockFileEx` | **mandatory**（强制性）——**别人读写会直接失败**（`ERROR_LOCK_VIOLATION`） |
 
-**这是最容易被忽略的不等价**：
+**这是最容易被忽略的不可能等价**：
 - Linux 上「忘记加锁」的代码照样能跑；
 - Windows 上会**突然失败**（在别人持锁期间）；
 - 且 `LockFileEx` **锁定的是字节范围**，锁住的范围**不能被读**（SQLite 的注释 `os.h:203-216` 承认
@@ -263,7 +263,7 @@ bool Unlink(const wchar_t* path) {
 | `pread/pwrite` | `net_types.hpp:347-389` 用 `_lseeki64 + _read`（**非原子**） | **必须重做** |
 | `app/resource.cpp:56-103` | 已有正确的 `PreadCompat`（`OVERLAPPED.Offset`） | ✅ 可作模板 |
 | `atomic_file.cpp:43` | `MoveFileEx` 缺 `WRITE_THROUGH` + 无同卷校验 | **必须重做** |
-| `O_*` 标志 | `net_types.hpp:303-334` 全定义 `0` | **必须重做** |
+| `O_*` 标志 | `net_types.hpp:303-334`：`O_CLOEXEC` 已映到 `O_NOINHERIT`，`O_NONBLOCK`/`O_DIRECTORY`/`O_NOFOLLOW`/`O_SYNC` **4 个定义为 0** | **必须重做**（4 个归零标志） |
 | `os/file.cpp` | Windows 是**空 TU**（无实现） | **未实现**（P0-2） |
 | `os/dir.cpp` | 同上 | **未实现** |
 | 目录 fsync | `coordinator_snapshot.cpp:204` 已 `#if !_WIN32` 跳过 | 🟡 需改成**显式拒绝**（不静默） |
@@ -297,7 +297,7 @@ bool Unlink(const wchar_t* path) {
 | §3 `rename` | ✅（`WRITE_THROUGH` + 跨卷报错 + SQLite 无 xRename） |
 | §4 删除打开中文件 | ✅（三种方案 + 分层 + 临时文件） |
 | §5 fsync / 目录 fsync | ✅（目录 fsync **不可能等价** → 显式拒绝） |
-| §6 文件锁 | ✅（advisory vs mandatory 的不等价） |
+| §6 文件锁 | ✅（advisory vs mandatory 的不可能等价） |
 | §7 stat/lstat | ✅ |
 | §8 Win7 | ✅ |
 | §9 现状 | ✅ |

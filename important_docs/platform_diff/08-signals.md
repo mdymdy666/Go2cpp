@@ -9,17 +9,17 @@
 
 | # | 机制 / 信号 | Linux 语义 | Windows 真实 API | 判定 | 依据 |
 |---|---|---|---|---|---|
-| 1 | `signal()` / `sigaction` | 任意信号可注册，`sigaction` 带 `sa_mask`/`sa_flags` | **只有 CRT `signal()`，没有 `sigaction`**；可注册 7 个：`SIGABRT` `SIGBREAK` `SIGFPE` `SIGILL` `SIGINT` `SIGSEGV` `SIGTERM` | **部分等价** | Python `signalmodule.c:458-476`、`pylifecycle.c:2374-2390` |
+| 1 | `signal()` / `sigaction` | 任意信号可注册，`sigaction` 带 `sa_mask`/`sa_flags` | **只有 CRT `signal()`，没有 `sigaction`**；可注册 7 个：`SIGABRT` `SIGBREAK` `SIGFPE` `SIGILL` `SIGINT` `SIGSEGV` `SIGTERM` | **近似等价** | Python `signalmodule.c:458-476`、`pylifecycle.c:2374-2390` |
 | 2 | `SIGINT` | 终端 `Ctrl-C`（`ISIG`） | `CTRL_C_EVENT` → CRT 投递 `SIGINT` | **等价** | libuv `win/signal.c:118-119` |
-| 3 | `SIGTERM` | `kill -TERM` | **无投递源**；`CTRL_BREAK` 走的是 `SIGBREAK` 不是 `SIGTERM` | **不可能** | libuv `win/signal.c:121-122` |
-| 4 | `SIGSEGV` | 硬件异常的信号化 | `EXCEPTION_ACCESS_VIOLATION`（0xC0000005，SEH 异常码） | **近似** | `winnt.h`；§2.3 |
-| 5 | `SIGPIPE` | 写已关闭连接 → 默认**杀进程** | **不存在**；`send` 返回 `WSAECONNRESET`(10054) / `WSAECONNABORTED`(10053) | **不存在（更安全）** | libuv `win/error.c:95` |
-| 6 | `SIGCHLD` | 子进程退出异步通知 | **无信号**；`WaitForSingleObject(hProcess)` / `RegisterWaitForSingleObject` | **不可能** | libuv `win/process.c:1194` |
-| 7 | `SIGALRM` | `alarm()` / `setitimer()` | **无**；`SetWaitableTimer` / `CreateTimerQueueTimer` | **不可能** | §2.7 |
-| 8 | `SIGHUP` | 终端挂断 | `CTRL_CLOSE_EVENT`（控制台窗口关闭） | **近似** | libuv `win/signal.c:124-133` |
-| 9 | `SIGBREAK` | POSIX 无此信号 | `CTRL_BREAK_EVENT` → `SIGBREAK` | **Windows 独有** | libuv `win/signal.c:121-122` |
-| 10 | `sigaltstack` + `SA_ONSTACK` | 栈溢出在**独立备用栈**上处理 | **无等价**：VEH 在耗尽的原栈上跑 | **不可能** | §3 |
-| 11 | 控制台事件 | 无对应（TTY 的 `SIGINT`/`SIGHUP`） | `SetConsoleCtrlHandler` / `GenerateConsoleCtrlEvent` | **Windows 独有** | §5 |
+| 3 | `SIGTERM` | `kill -TERM` | **无投递源**；`CTRL_BREAK` 走的是 `SIGBREAK` 不是 `SIGTERM` | **近似等价**（命名事件/IPC 可复现「可捕获的优雅终止」） | libuv `win/signal.c:121-122` |
+| 4 | `SIGSEGV` | 硬件异常的信号化 | `EXCEPTION_ACCESS_VIOLATION`（0xC0000005，SEH 异常码） | **近似等价** | `winnt.h`；§2.3 |
+| 5 | `SIGPIPE` | 写已关闭连接 → 默认**杀进程** | **不存在**；`send` 返回 `WSAECONNRESET`(10054) / `WSAECONNABORTED`(10053) | **近似等价**（更安全，但会掩盖未检查返回值的 bug） | libuv `win/error.c:95` |
+| 6 | `SIGCHLD` | 子进程退出异步通知 | **无信号**；`WaitForSingleObject(hProcess)` / `RegisterWaitForSingleObject` | **不可能等价** | libuv `win/process.c:1194` |
+| 7 | `SIGALRM` | `alarm()` / `setitimer()` | **无**；`SetWaitableTimer` / `CreateTimerQueueTimer` | **不可能等价** | §2.6 |
+| 8 | `SIGHUP` | 终端挂断 | `CTRL_CLOSE_EVENT`（控制台窗口关闭） | **近似等价** | libuv `win/signal.c:124-133` |
+| 9 | `SIGBREAK` | POSIX 无此信号 | `CTRL_BREAK_EVENT` → `SIGBREAK` | **不可能等价**（Windows 独有，反向不可移植） | libuv `win/signal.c:121-122` |
+| 10 | `sigaltstack` + `SA_ONSTACK` | 栈溢出在**独立备用栈**上处理 | **无等价**：VEH 在耗尽的原栈上跑 | **不可能等价** | §3 |
+| 11 | 控制台事件 | 无对应（TTY 的 `SIGINT`/`SIGHUP`） | `SetConsoleCtrlHandler` / `GenerateConsoleCtrlEvent` | **不可能等价**（Linux 无对应机制） | §5 |
 
 **一句话**：Linux 的「信号」在 Windows 上被拆成**四套互不相干的机制**（CRT 信号 / SEH / VEH / 控制台事件），任何按「信号」抽象做移植的代码都会在某一层漏掉语义。
 
@@ -59,9 +59,11 @@
 
 **判据**：Python 在 Windows 上就是靠 `PyOS_setsig(SIGINT, signal_handler)`（`signalmodule.c:1403-1407`）实现 `KeyboardInterrupt`，证明 CRT 的 `SIGINT` 通路真实可用。
 
-### 2.2 `SIGTERM` → **无投递源**（不可能等价）
+### 2.2 `SIGTERM` → **无投递源**（近似等价：命名事件/IPC 可复现「可捕获的优雅终止」）
 
 `signal(SIGTERM, h)` 在 Windows 上**注册成功**（在白名单内），但系统**不会产生** `SIGTERM`：`Ctrl-Break` 被 CRT 投递为 `SIGBREAK`，任务管理器的"结束任务"是 `TerminateProcess`（无任何回调）。libuv 的证据最直接：`win/signal.c:116-144` 的控制台处理器只 dispatch `SIGINT`/`SIGBREAK`/`SIGHUP`，`SIGTERM` 永不触发；而 `uv__signal_start`（`:193-231`）只校验 `0 < signum < NSIG`，**不校验可投递性** → 调用方拿到 `0` 却永远等不到回调。
+
+**判定：近似等价**——系统不产生 `SIGTERM`，但「可捕获的优雅终止」可用**命名事件/IPC 退出请求 + 超时 `TerminateProcess`** 复现（06 §2.3）；差异是投递通道与超时语义，不是可观察语义的完全缺失。
 
 | # | 差异 | 影响 | 补偿 |
 |---|---|---|---|
@@ -70,7 +72,7 @@
 | 3 | `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` 要求同控制台 + 进程组 | 不能像 `kill` 那样跨会话定向 | 用命名事件或管道 |
 | 4 | `TerminateProcess` 无清理 | 日志/临时文件残留 | 禁止用它做正常退出 |
 
-### 2.3 `SIGSEGV` → `EXCEPTION_ACCESS_VIOLATION`（近似，0xC0000005）
+### 2.3 `SIGSEGV` → `EXCEPTION_ACCESS_VIOLATION`（近似等价，0xC0000005）
 
 | # | 差异 | 说明 | 依据 |
 |---|---|---|---|
@@ -79,15 +81,15 @@
 | 3 | 栈溢出是**另一个码** | `EXCEPTION_STACK_OVERFLOW`（0xC00000FD），不是 AV | §3 |
 | 4 | `EXCEPTION_CONTINUE_EXECUTION` 可重试指令 | VEH 返回它 → 内核重试 faulting 指令（唯一"修复后继续"的正路） | `AddVectoredExceptionHandler` 契约 |
 
-### 2.4 `SIGFPE` / `SIGILL` / `SIGABRT`（近似）
+### 2.4 `SIGFPE` / `SIGILL` / `SIGABRT`（近似等价）
 
 | 信号 | Windows 源 | 判定 |
 |---|---|---|
-| `SIGFPE` | `EXCEPTION_INT_DIVIDE_BY_ZERO` / `EXCEPTION_FLT_*` → CRT 映射 | 近似：整数除零默认直接终止，handler 拿不到可恢复的上下文 |
-| `SIGILL` | `EXCEPTION_ILLEGAL_INSTRUCTION` → CRT 映射 | 近似；SDL2 用它探测 AltiVec（`SDL_cpuinfo.c:CPU_haveAltiVec`：`signal(SIGILL)` + `setjmp`） |
+| `SIGFPE` | `EXCEPTION_INT_DIVIDE_BY_ZERO` / `EXCEPTION_FLT_*` → CRT 映射 | 近似等价：整数除零默认直接终止，handler 拿不到可恢复的上下文 |
+| `SIGILL` | `EXCEPTION_ILLEGAL_INSTRUCTION` → CRT 映射 | 近似等价；SDL2 用它探测 AltiVec（`SDL_cpuinfo.c:CPU_haveAltiVec`：`signal(SIGILL)` + `setjmp`） |
 | `SIGABRT` | `abort()` → `RaiseException` / `_invoke_watson` | 等价（进程必死，只能装崩溃上报） |
 
-### 2.5 `SIGCHLD` → `WaitForSingleObject`（不可能）
+### 2.5 `SIGCHLD` → `WaitForSingleObject`（不可能等价）
 
 Windows 的子进程退出**不产生任何信号**，只有句柄可等待。libuv 的做法是 `win/process.c:1194` 在 `uv_spawn` 里 `RegisterWaitForSingleObject`：
 
@@ -103,11 +105,11 @@ Windows 的子进程退出**不产生任何信号**，只有句柄可等待。li
 | 2 | 句柄必须 `CloseHandle` | 泄漏 = 句柄表膨胀 | RAII 包装 |
 | 3 | 无 `waitpid(-1)` 语义 | 无法"收任意一个" | 维护 句柄→回调 映射表 |
 
-### 2.6 `SIGALRM` → **无**（不可能）
+### 2.6 `SIGALRM` → **无**（不可能等价）
 
 `alarm()`/`setitimer()` 没有等价物；Windows 的定时器是**对象**而非进程级单次闹钟：`SetWaitableTimer`（Win2000+，`CreateWaitableTimerEx` 可提高精度）、`CreateTimerQueueTimer`（Win2000+，线程池回调）。差异：无 `EINTR`（不存在"系统调用被闹钟打断"），超时必须以返回值/事件表达。
 
-### 2.7 `SIGHUP` → `CTRL_CLOSE_EVENT`（近似）
+### 2.7 `SIGHUP` → `CTRL_CLOSE_EVENT`（近似等价）
 
 libuv 的映射（`win/signal.c:124-133`）：`CTRL_CLOSE_EVENT` → dispatch `SIGHUP`，且**故意 `Sleep(INFINITE)`** 拖住，因为"处理器返回后 Windows 立刻终止进程，主循环来不及处理"。
 
@@ -116,7 +118,7 @@ libuv 的映射（`win/signal.c:124-133`）：`CTRL_CLOSE_EVENT` → dispatch `S
 | 1 | 只在控制台程序 + 关窗口/注销时产生 | 服务收不到（服务用 `SERVICE_CONTROL_STOP`） |
 | 2 | 系统只给有限时间（约 5 秒），处理器返回即终止 | 清理必须快速；超时必须像 libuv 那样阻塞 |
 
-### 2.8 `SIGBREAK`（Windows 独有）
+### 2.8 `SIGBREAK`（Windows 独有 → 反向不可能等价）
 
 MSVC `<signal.h>` 扩展，对应 `CTRL_BREAK_EVENT`。POSIX 无此编号，**跨平台代码不能假设它存在**（`#ifdef SIGBREAK` 守卫，Python `signalmodule.c:1025-1031` 的 `valid_signals` 就这么做）。
 
@@ -247,7 +249,7 @@ API 契约（`SetConsoleCtrlHandler`，Win2000+）：`BOOL WINAPI Handler(DWORD 
 | 节 | 状态 |
 |---|---|
 | §0 结论表 / §1 四套机制 | ✅ 11 项判定；分发顺序 + MinGW 不支持 SEH 的实证 |
-| §2 逐信号 | ✅ 9 个信号：2 等价 / 4 近似 / 3 不可能 / 1 Windows 独有（外加 §0 的 `sigaltstack` 与 `SIGPIPE`） |
+| §2 逐信号 | ✅ 10 个信号：2 等价 / 5 近似等价 / 3 不可能等价（外加 §0 的 `sigaltstack` 与 `SIGPIPE`） |
 | §3 `sigaltstack` | ✅ **完整**（语义 / 四块拼图 / 差异清单 / 本项目决策与代价） |
 | §4 `SIGPIPE` / §5 控制台事件 | ✅ 5 条差异 + 5 个本项目落点；5 事件 + 5 条与 POSIX 的差异 |
 | §6 Win7 / §8 索引 | ✅ 全部可用；13 条 `文件:函数` |

@@ -32,7 +32,7 @@
 | `poll()` 语义 | 返回「哪些 fd 就绪」 | **无法实现**（只能「取一个已完成 op」） |
 
 > **Asio 官方承认**（`doc/overview/implementation.qbk:312`）：Windows Runtime 下 `cancel()` 不支持，只能 close。
-> **取消语义不等价**是本项目若换 IOCP 必须写进文档的第一条。
+> **取消语义不可能等价**是本项目若换 IOCP 必须写进文档的第一条。
 
 ---
 
@@ -189,7 +189,7 @@ provider 是 4 个硬编码 GUID（`:31-40`），不在名单 → 慢路径。`u
 
 ---
 
-## 5. 取消语义（**最容易被忽略的不等价**）
+## 5. 取消语义（**最容易被忽略的不可能等价**）
 
 | 平台 | 取消做了什么 | 数据会丢吗 |
 |---|---|---|
@@ -312,17 +312,9 @@ struct Op : OVERLAPPED {          // OVERLAPPED 必须是第一个成员（或�
 **影响**：任何依赖「`poll()` 能发现未提交数据」的代码在 IOCP 上都会行为不同。
 **对策**：上层**不要**用 `poll()` 做「探测」；只用它做「非阻塞取一个完成」。
 
-### 6.7 取消语义（**不等价，必须写进 API 文档**）
+### 6.7 取消语义（见 §5）
 
-| 平台 | `Cancel()` 做了什么 | 数据会丢吗 |
-|---|---|---|
-| epoll | 从兴趣集移除 + 标记 `operation_aborted` | **不丢**（数据仍在 socket 缓冲区，下次还能读） |
-| IOCP | `CancelIoEx(handle, NULL)` | **会丢**（已完成的 op 可能已把数据取走） |
-
-**Asio 只统一了「回调收到 `operation_aborted`」**，没统一数据语义（官方文档 `implementation.qbk:312`
-也承认 Windows Runtime 下 `cancel()` 不支持）。
-
-**本项目必须在 API 文档写明**：`Cancel()` 之后**不能假设「数据还在、可重试」**。
+> 取消的数据丢失语义**已在 §5 讲完**，此处不再重复表格。调用约束只有一条：`Cancel()` 之后**不能假设「数据还在、可重试」**，必须写进 API 文档。Asio 只统一了「回调收到 `operation_aborted`」，没统一数据语义（官方文档 `implementation.qbk:312` 也承认 Windows Runtime 下 `cancel()` 不支持）。
 
 ### 6.8 非 socket 句柄（管道 / console / 文件）
 
@@ -336,12 +328,10 @@ IOCP **只收 overlapped 句柄**。普通 `HANDLE` 的处理：
 
 ### 6.9 定时器
 
-IOCP **没有「超时完成」**这个概念。Asio 的做法（`win_iocp_io_context.ipp:63-80`）：
+IOCP **没有「超时完成」**：实现形态、精度阶梯与 Win7 降级见 §4 与 [`05-time.md`](05-time.md) §3，此处只保留 IOCP 侧的两个设计点：
 
-- **一个独立线程** + `CreateWaitableTimer` + `WaitForSingleObject`；
-- 超时到了 → `PostQueuedCompletionStatus(wake_for_dispatch)` 唤醒主循环；
-- 高精度（Win10 1607+）用 `CreateWaitableTimerEx(HIGH_RESOLUTION)`；
-  **Win7** 用普通 timer + `timeBeginPeriod(1)`（全局副作用，见 `05-time.md`）。
+- **一个独立线程** + `CreateWaitableTimer` + `WaitForSingleObject`；到期后 `PostQueuedCompletionStatus(wake_for_dispatch)` 唤醒主循环（Asio `win_iocp_io_context.ipp:63-80`）；
+- **高精度**（Win10 1607+）用 `CreateWaitableTimerEx(HIGH_RESOLUTION)`；Win7 用普通 timer——`timeBeginPeriod(1)` 的全局副作用与「必须成对」要求见 [`05-time.md`](05-time.md) §3.3。
 
 **代价**：每个 `IOManager` 多一个线程（Asio 官方承认 `implementation.qbk:261-297`「额外线程 timer 1 个」）。
 
@@ -414,7 +404,7 @@ IOCP **没有「超时完成」**这个概念。Asio 的做法（`win_iocp_io_co
 | §2 四种方案 | ✅ 含「为什么不用 WSAPoll」的源码级证据 |
 | §3 唤醒 | ✅ 三种方案对比 |
 | §4 定时器 | ✅ |
-| §5 取消语义 | ✅（**不等价**，最易忽略） |
+| §5 取消语义 | ✅（**不可能等价**，最易忽略） |
 | §6 改造路径 | ✅ 短期（curl 方案）+ 长期（IOCP） |
 | §7 Win7 | ✅ |
 | §8 索引 | ✅ |
