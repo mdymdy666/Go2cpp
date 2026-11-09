@@ -455,7 +455,9 @@ struct sigaction action {};                                        // :2368
    的未文档化结构——只保留「数量」，文档标注降级；
 5. 验收：同一进程在 Linux/Windows 的 RSS 误差 < 5%（用固定分配量对比）。
 
-### 1.8 P0-2 死代码解剖（919–1113，195 行）
+### 1.8 P0-2 死代码解剖（919–1113，195 行）——**已于 `e263bd3` 修复**
+
+> 本节保留**解剖记录**（供回溯）：这 195 行曾位于 `RealBackend::Spawn` 函数体内、被 `#if _WIN32` 排除，**从未被编译**。`e263bd3` 已把它搬到 `src/os/proc_win.cpp`（394 行），并首次真机交叉编译（修了 6 类错误）。当前 HEAD **不存在** `proc.cpp:919–1113`。
 
 **它写了什么**（逐段）：
 
@@ -2074,7 +2076,7 @@ FromJson(j["futex"], v.futex);     // :837
 
 | 优先级 | 点 | 现状 | 动作 | 验收 |
 |---|---|---|---|---|
-| **P0** | `proc.cpp:919–1113`（195 行死代码） | Windows 实现写在 `#else` 里的函数体内，**从未编译过**（§0.4/§1.8） | 拆 `proc_win.cpp`，去掉三层条件指令，补 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` | `proc_win.cpp` 进 Windows CI 的 `-fsyntax-only`；`Spawn` 能起 `cmd.exe /c echo hi` |
+| **P0** | ✅ **已修（`e263bd3`）** `proc.cpp:919–1113`（195 行死代码）→ 已搬为 `src/os/proc_win.cpp`（394 行），首次交叉编译修 6 类错误 | Windows 实现曾写在 `#else` 的函数体内，**从未编译过**（§0.4/§1.8） | ~~拆 `proc_win.cpp`~~ 已完成，补 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` | `proc_win.cpp` 进 Windows CI 的 `-fsyntax-only`；`Spawn` 能起 `cmd.exe /c echo hi` |
 | **P0** | `proc.cpp` SP 组 18 点（fork/exec/uid/gid/rlimit） | 只有 Linux 实现 | `CREATE_PROCESS` 路线（libuv `uv_spawn`）+ Job Object + 令牌；凭据类显式 `kUnsupported` | `CreateProcessW` 起子进程、拿到退出码、`TerminateProcess` 生效；uid/gid/rlimit 返回 `kUnsupported` |
 | **P1** | `raw_io.cpp` RR 组 16 点 | 全是 `syscall(SYS_*)` | 按 §3.3 的表逐函数换 Win32；`poll/ppoll/dup3/close_range` 返回 `ENOSYS` | 单测只跳过 4 组，其余 12 组在 Windows 通过 |
 | **P1** | `file.cpp` FO/FR/FV 共 24 点 | `openat`/`pread64`/`pwrite64`/`sendfile` | `CreateFileW` + `OVERLAPPED` + `TransmitFile`（§2.3–§2.5） | 两进程同开不冲突；`ReadAt` 不改文件指针；append 句柄 `WriteAt` 返回 `EINVAL` |
@@ -2137,7 +2139,7 @@ FromJson(j["futex"], v.futex);     // :837
 | 覆盖文件 | 22 / 22（`src/os` 全部有代码点的文件） |
 | 覆盖代码点 | 269 / 269（`INVENTORY.md` §`src/os`） |
 | 四件齐 | 269 / 269（每个点都有 `文件:行` + 原代码 + 库引用 + 等价性 + 迁移方案） |
-| 死代码定位 | `proc.cpp:919–1113`（含 §0.4 的移出 4 步、§1.8 的逐段解剖） |
+| 死代码定位 | ✅ **已搬至 `src/os/proc_win.cpp`**（原 `proc.cpp:919–1113`；§0.4 的移出 4 步、§1.8 的逐段解剖为历史记录） |
 | 三档分布 | 等价 2 / 近似 139 / 不可能 21 / 不需 107 |
 | 未核实项 | 8 条（§23.3），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），9 个库的真实源码 |
