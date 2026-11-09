@@ -159,8 +159,9 @@ void uv_loadavg(double avg[3]) {
 ## 11. `statvfs` → `GetDiskFreeSpaceEx`（近似等价）
 
 ```cpp
-ULONGLONG free_to_caller = 0, total = 0, total_free = 0;
+ULARGE_INTEGER free_to_caller{}, total{}, total_free{};
 GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, Win2000+
+// 参数是 PULARGE_INTEGER：传 ULONGLONG* 编译不过（MinGW 8.1 实测报 cannot convert）；用 .QuadPart 取值
 ```
 
 | `statvfs` | Windows |
@@ -264,7 +265,272 @@ GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, W
 | 本项目 | `src/os/monitor/cpu_monitor.cpp:49` `CpuMonitor::UpdateOnce` | `/proc/stat` 两次差值 + 饱和减（可复用骨架） |
 | 本项目 | `src/os/monitor/mem_monitor.cpp:36` `MemMonitor::UpdateOnce` | `/proc/meminfo` 字段语义与兜底 |
 
-## 19. 本章状态
+## 19. 采集函数骨架（可直接编译）
+
+> **用途**：把 §17 表里「Windows 静默 `kError` / 全 0 假数据」的采集路径换成能跑的代码。
+> **共同铁律**：**拿不到就 `return false`，绝不写 0**——0 会被上层读成「无连接 / 缓存为 0 / CPU 空闲」，结论与事实相反（`00-method.md` §5 第 4 条）。
+> **公共前置**：`#include <winsock2.h>`（必须在 `windows.h` 之前）→ `<windows.h>` → `<psapi.h>` → `<iphlpapi.h>`；
+> C++ 侧 `<atomic> <chrono> <cstdint> <optional> <vector>`；链接 `psapi.lib iphlpapi.lib ws2_32.lib`。
+> `HANDLE` 一律由调用方持有并关闭，下列函数**不** `CloseHandle`。
+
+### 19.1 公共工具
+
+```cpp
+namespace go2cpp::os::monitor::win32 {
+
+// FILETIME → 100ns 计数：直接拼 64 位，不经过 SYSTEMTIME（避开 §9 的 24h 回绕）。
+inline std::uint64_t FileTimeTo100ns(const FILETIME& ft) noexcept {
+    return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+struct ProcessCpuSample {
+    std::uint64_t user_ns = 0, kernel_ns = 0;          // 累计，对应 utime/stime
+    std::uint64_t rss_bytes = 0, peak_rss_bytes = 0;   // 对应 rss/VmHWM，单位字节
+};
+struct ProcessCpuState { std::uint64_t user_ns = 0, kernel_ns = 0, wall_ns = 0; };
+
+}  // namespace go2cpp::os::monitor::win32
+```
+
+### 19.2 `/proc/<pid>/stat` → `GetProcessTimes` + `GetProcessMemoryInfo`
+
+最低版本：`GetProcessTimes` Win2000+；`GetProcessMemoryInfo` + `PROCESS_MEMORY_COUNTERS_EX` **Vista+（Win7 可用）**。
+
+```cpp
+// 两次采样算 CPU%：首帧没有基线 → cpu_percent 为 nullopt，**不填 0**（0 = 空闲，是假结论）。
+bool SampleProcessCpu(HANDLE process, ProcessCpuState& state, ProcessCpuSample& out,
+                      std::optional<double>& cpu_percent) {
+    FILETIME creation{}, exit_time{}, kernel_ft{}, user_ft{};
+    if (!::GetProcessTimes(process, &creation, &exit_time, &kernel_ft, &user_ft)) return false;
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (!::GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                                sizeof(pmc))) return false;   // 不降级：宁可失败，不写 RSS=0
+
+    ProcessCpuSample cur{};
+    cur.user_ns = FileTimeTo100ns(user_ft) * 100ULL;          // 100ns → ns
+    cur.kernel_ns = FileTimeTo100ns(kernel_ft) * 100ULL;
+    cur.rss_bytes = pmc.WorkingSetSize;                       // 含共享页，通常 > Linux RSS
+    cur.peak_rss_bytes = pmc.PeakWorkingSetSize;
+
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const std::uint64_t wall_ns =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    cpu_percent.reset();                                      // 无基线 = 无结论
+    if (state.wall_ns != 0 && wall_ns > state.wall_ns) {
+        const auto delta = [](std::uint64_t now_v, std::uint64_t before) {
+            return now_v >= before ? now_v - before : 0ULL;   // 饱和减：休眠恢复后可能回退
+        };
+        const std::uint64_t busy =
+            delta(cur.user_ns, state.user_ns) + delta(cur.kernel_ns, state.kernel_ns);
+        cpu_percent = 100.0 * static_cast<double>(busy) /
+                      static_cast<double>(wall_ns - state.wall_ns);
+    }
+    state = {cur.user_ns, cur.kernel_ns, wall_ns};
+    out = cur;
+    return true;
+}
+```
+
+> CPU% 可以 **>100**（多线程累计），**不要 clamp 到 100**——这里的语义是「用了几个核」。
+> **实测**（MinGW 8.1 + Win10，`-O2`）：500 ms 忙循环读出 user 453 ms + kernel 46 ms = **100.00%**；
+> 进程 CPU 时间按 ~15.6 ms tick 累加，采样间隔 <50 ms 时可能读到 `0.000%` → **监控周期取 ≥200 ms**。
+
+### 19.3 `/proc/meminfo` → `GlobalMemoryStatusEx`
+
+最低版本：`GlobalMemoryStatusEx` Win2000+（**Win7 可用**）。一次采样。
+
+| `/proc/meminfo` | `MEMORYSTATUSEX` | 说明 |
+|---|---|---|
+| `MemTotal` | `ullTotalPhys` | 直接对应（已扣硬件保留） |
+| `MemAvailable` | `ullAvailPhys` | 语义最接近；**不是** `MemFree` |
+| `SwapTotal`/`SwapFree` | **无** | `ullTotalPageFile` 是「物理+页面文件」提交上限，**不得**当 swap（§2） |
+| `Buffers`/`Cached`/`Dirty` | **无** | 必须走能力位标 unavailable，不许填 0 |
+| — | `dwMemoryLoad` | 0–100，MSDN 明写 "approximate" |
+
+```cpp
+struct MemoryStatus {
+    std::uint64_t total_phys = 0, avail_phys = 0;
+    std::uint64_t total_commit = 0, avail_commit = 0;   // 提交上限，**不是** swap
+    std::uint32_t load_percent = 0;
+};
+
+bool ReadMemoryStatus(MemoryStatus& out) {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);              // 不设 = ERROR_INVALID_PARAMETER
+    if (!::GlobalMemoryStatusEx(&ms)) return false;
+    MemoryStatus s{};
+    s.total_phys = ms.ullTotalPhys;        // MemTotal
+    s.avail_phys = ms.ullAvailPhys;        // MemAvailable
+    s.total_commit = ms.ullTotalPageFile;  // 提交上限 → 单独字段，不映射到 swap
+    s.avail_commit = ms.ullAvailPageFile;
+    s.load_percent = static_cast<std::uint32_t>(ms.dwMemoryLoad);
+    out = s;
+    return true;
+}
+```
+
+### 19.4 `/proc/stat` → `GetSystemTimes`
+
+最低版本：`GetSystemTimes` XP+（**Win7 可用**）。**必须两次采样**（API 只有开机累计值）。
+
+```cpp
+struct SystemCpuState { std::uint64_t idle_100ns = 0, kernel_100ns = 0, user_100ns = 0; };
+
+bool SampleSystemCpu(SystemCpuState& state, std::optional<double>& usage_percent) {
+    FILETIME idle_ft{}, kernel_ft{}, user_ft{};
+    if (!::GetSystemTimes(&idle_ft, &kernel_ft, &user_ft)) return false;
+    const std::uint64_t idle = FileTimeTo100ns(idle_ft);
+    const std::uint64_t kernel = FileTimeTo100ns(kernel_ft);   // **含 idle**
+    const std::uint64_t user = FileTimeTo100ns(user_ft);
+    usage_percent.reset();
+    if (state.kernel_100ns != 0 || state.user_100ns != 0) {
+        const auto delta = [](std::uint64_t now_v, std::uint64_t before) {
+            return now_v >= before ? now_v - before : 0ULL;    // 计数器重置 → 饱和减
+        };
+        const std::uint64_t d_idle = delta(idle, state.idle_100ns);
+        const std::uint64_t total =
+            delta(kernel, state.kernel_100ns) + delta(user, state.user_100ns);  // Δkernel 已含 Δidle
+        if (total != 0) {
+            const std::uint64_t busy = d_idle < total ? total - d_idle : 0;
+            const double pct = 100.0 * static_cast<double>(busy) / static_cast<double>(total);
+            usage_percent = pct > 100.0 ? 100.0 : pct;         // 归一化到 100%
+        }
+    }
+    state = {idle, kernel, user};
+    return true;
+}
+```
+
+> 采样间隔建议 **≥200 ms**：内核按 ~15.6 ms tick 更新，间隔太短噪声大于信号（§3）。
+
+### 19.5 `/proc/net/tcp` → `GetExtendedTcpTable`（**两阶段调用**）
+
+最低版本：`GetExtendedTcpTable` XP SP2+（**Win7 可用**）。
+
+```cpp
+struct TcpConnection {
+    std::uint32_t state = 0;                          // MIB_TCP_STATE_*，编码与 Linux 01/0A 不同
+    std::uint32_t local_ip = 0;                       // 网络序，保留原始值
+    std::uint16_t local_port = 0;                     // 已 ntohs
+    std::uint32_t remote_ip = 0;
+    std::uint16_t remote_port = 0;
+    std::uint32_t pid = 0;                            // Linux 要 inode 反查，这里 API 直接给
+};
+
+bool SnapshotTcpConnections(std::vector<TcpConnection>& out) {
+    // 阶段 1：pTable=nullptr → 预期 ERROR_INSUFFICIENT_BUFFER 并写回所需字节数
+    DWORD size = 0;
+    if (::GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) !=
+            ERROR_INSUFFICIENT_BUFFER || size == 0) {
+        return false;                                  // 其他错误码 = API 不可用，不是「0 条连接」
+    }
+    std::vector<BYTE> buf(size);
+    auto* table = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buf.data());
+    // 阶段 2：表在两次调用之间可能变大 → 非 NO_ERROR 一律失败，绝不返回半张表
+    if (::GetExtendedTcpTable(table, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) !=
+            NO_ERROR) {
+        return false;
+    }
+    out.clear();
+    out.reserve(table->dwNumEntries);
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const MIB_TCPROW_OWNER_PID& row = table->table[i];
+        TcpConnection conn{};
+        conn.state = row.dwState;
+        conn.local_ip = row.dwLocalAddr;
+        conn.local_port = static_cast<std::uint16_t>(::ntohs(static_cast<u_short>(row.dwLocalPort)));
+        conn.remote_ip = row.dwRemoteAddr;
+        conn.remote_port = static_cast<std::uint16_t>(::ntohs(static_cast<u_short>(row.dwRemotePort)));
+        conn.pid = row.dwOwningPid;
+        out.push_back(conn);
+    }
+    return true;
+}
+```
+
+> **端口是网络序且塞在 `DWORD` 低 16 位**——不 `ntohs` 会得到 0x5000 这类值（§4）。
+
+### 19.6 `getrusage` → 三 API 组合
+
+最低版本：`GetProcessTimes`/`GetProcessIoCounters` Win2000+；`GetProcessMemoryInfo` Vista+（**Win7 可用**）。
+
+```cpp
+struct ResourceUsage {
+    std::uint64_t user_ns = 0, kernel_ns = 0;        // ru_utime / ru_stime（累计）
+    std::uint64_t max_rss_kb = 0;                    // ru_maxrss（KB，与 Linux 单位对齐）
+    std::uint64_t page_faults = 0;                   // ru_majflt 替身，但**含软缺页**
+    std::uint64_t read_ops = 0, write_ops = 0;       // 调用次数，**不是**块数
+    bool has_switch_counts = false;                  // nvcsw/nivcsw/minflt 无对应，显式标不可用
+};
+
+bool ReadResourceUsage(HANDLE process, ResourceUsage& out) {
+    FILETIME creation{}, exit_time{}, kernel_ft{}, user_ft{};
+    if (!::GetProcessTimes(process, &creation, &exit_time, &kernel_ft, &user_ft)) return false;
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (!::GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                                sizeof(pmc))) return false;
+    IO_COUNTERS io{};
+    if (!::GetProcessIoCounters(process, &io)) return false;   // 三段任一失败 = 整帧失败
+
+    ResourceUsage r{};
+    r.user_ns = FileTimeTo100ns(user_ft) * 100ULL;   // 不用 SYSTEMTIME 拼秒（§9 的 24h 回绕）
+    r.kernel_ns = FileTimeTo100ns(kernel_ft) * 100ULL;
+    r.max_rss_kb = pmc.PeakWorkingSetSize / 1024ULL;
+    r.page_faults = pmc.PageFaultCount;              // 含软缺页 ⇒ 不能与 Linux majflt 直接比
+    r.read_ops = io.ReadOperationCount;
+    r.write_ops = io.WriteOperationCount;
+    r.has_switch_counts = false;                     // 不填 0：0 会被读成「没有上下文切换」
+    out = r;
+    return true;
+}
+```
+
+### 19.7 `statvfs` → `GetDiskFreeSpaceExW`
+
+最低版本：`GetDiskFreeSpaceExW` / `GetDiskFreeSpaceW` Win2000+（**Win7 可用**）。一次采样。
+
+```cpp
+struct FilesystemSpace {
+    std::uint64_t total_bytes = 0, free_bytes = 0, avail_bytes = 0;
+    std::uint64_t fragment_size = 0;      // f_frsize；**0 = 未知**，不是 512
+    bool fragment_size_known = false;
+};
+
+bool QueryFilesystemSpace(const wchar_t* path, FilesystemSpace& out) {
+    ULARGE_INTEGER free_to_caller{}, total{}, total_free{};
+    if (!::GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free)) return false;
+    FilesystemSpace fs{};
+    fs.total_bytes = total.QuadPart;            // f_blocks * f_frsize
+    fs.free_bytes = total_free.QuadPart;        // f_bfree
+    fs.avail_bytes = free_to_caller.QuadPart;   // f_bavail；配额场景下与 free_bytes 不同
+    DWORD sectors_per_cluster = 0, bytes_per_sector = 0, free_clusters = 0, total_clusters = 0;
+    if (::GetDiskFreeSpaceW(path, &sectors_per_cluster, &bytes_per_sector,
+                            &free_clusters, &total_clusters)) {
+        // f_bsize = 扇区×簇；**不要**用簇总数（32 位，>2 TB 溢出）
+        fs.fragment_size = static_cast<std::uint64_t>(sectors_per_cluster) * bytes_per_sector;
+        fs.fragment_size_known = true;
+    }
+    out = fs;
+    return true;                        // 簇信息拿不到仍可用字节数；调用方必须看 fragment_size_known
+}
+```
+
+### 19.8 版本与落点
+
+| 函数 | 关键 API | 最低版本 | 替换 §17 的哪一处 |
+|---|---|---|---|
+| `SampleProcessCpu` | `GetProcessTimes` / `GetProcessMemoryInfo` | Win2000 / Vista | `debug_server.cpp:1442` 的 RSS=0 |
+| `ReadMemoryStatus` | `GlobalMemoryStatusEx` | Win2000 | `mem_monitor.cpp:36` 的 `kError` |
+| `SampleSystemCpu` | `GetSystemTimes` | XP | `cpu_monitor.cpp:49` 的 `kError` |
+| `SnapshotTcpConnections` | `GetExtendedTcpTable` | XP SP2 | `tcp_monitor.cpp` 空 TU（连接明细整层缺失） |
+| `ReadResourceUsage` | 三 API 组合 | Win2000 / Vista | `getrusage` 调用点 |
+| `QueryFilesystemSpace` | `GetDiskFreeSpaceExW` | Win2000 | `capability.cpp:565` 的 `statvfs` |
+
+**六个 API 全部 Win7 可用**，无需分层降级（与 §16 结论一致）。
+
+## 20. 本章状态
 
 | 节 | 状态 |
 |---|---|
@@ -274,3 +540,4 @@ GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, W
 | §9–§12 通用接口 | ✅ `getrusage`/`getloadavg`/`statvfs`/`uname`，含 libuv 回绕坑 |
 | §13–§15 追踪与观测栈 | ✅ eBPF 不可能、`inotify` 五差异、PDH/WMI/ETW 分工 |
 | §16–§18 版本/现状/索引 | ✅ 全部 Win7 可用；4 处待改；15 条 `文件:函数` |
+| §19 采集函数骨架 | ✅ **已补**（6 个可编译函数：进程 CPU/RSS、`meminfo`、系统 CPU、TCP 表、`getrusage`、`statvfs`；全部「失败返回 false、不填假值」+ 最低版本 + MinGW 8.1 编译/运行实测） |

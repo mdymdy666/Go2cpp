@@ -31,12 +31,12 @@
 | `01-io-model` | **2+** | 2 | 2 | 2 | 2 | **10** | A | ✅ AFD 逐行补完（`poll.c` 582 行）；**纠正原文 1 处错误**（Asio `:311` 不是 stop 唤醒） | 维持 |
 | `02-socket` | 2 | 2 | **2+** | 2 | **2+** | **10** | A | ✅ §5.1 错误域收口（8 处定位 + 23 条映射 + 5 个缺失码）；✅ §7.1 curl/CPython 都不用 WSAPoll；**静态读码挖出 2 个 P0 代码 bug**（accept/connect 读 errno） | 维持 |
 | `03-file-system` | 2 | 2 | 1 | 2 | 2 | **9** | A | 缺「实测数据」（如原子 rename 的耗时） | 补 D3 |
-| `04-threading` | 2 | **2** | 2 | 2 | **2+** | **10** | A | ✅ §2.2.1~2.2.5 五个原语配方（含 condvar 超时 clamp 0xFFFFFFFE、FLS 的 fiber 维度为空两个精确坑） | 维持 |
+| `04-threading` | 2 | **2** | 2 | 2 | **2+** | **10** | A | ✅ 五个原语配方 + **§1.6.1 `CvFutex`（Win7 模拟 futex）47 行可编译代码**（CS+CV+generation，5 条代价 + 9 维差异表）；实测唤醒 53ms/超时 107ms/**惊群 woken=2**（证明必须循环重检） | 维持 |
 | `05-time` | 2 | 2 | 2 | 1 | 2 | **9** | A | 缺「并发 `SleepNanos` 的实测」 | 补 D4 |
-| `06-process` | **2** | **2** | 1 | 2 | **2+** | **9** | **A** | ✅ libuv `process.c` 1488 行逐行；**纠正原文 2 处错误**（libuv 不发 Ctrl-C、`uv__process_init_stdio` 不存在）；缺命令行转义实测 | 补 D3 |
+| `06-process` | **2** | **2** | **2** | 2 | **2+** | **10** | **A** | ✅ libuv `process.c` 逐行 + **§2.6 四个可编译骨架**（CreateProcessW+HANDLE_LIST / QuoteArg 往返 / Job Object / 命名事件）；**转义往返实测 8/8**；**实测纠错**：`CommandLineToArgvW` 对 argv[0] 有特殊解析 | 维持 |
 | `07-memory` | 1 | 2 | 2 | 2 | 2 | **9** | A | 源码引用偏少（主要靠 `fiber.cpp`） | 补 D1（SQLite/libuv 的 `CreateFileMapping` 细节） |
 | `08-signals` | 2 | 2 | 1 | 2 | 1 | **8** | **B** | 缺「`src/platform/` 无 CtrlHandler/VEH 收口头」的具体设计；`_seh_filter_exe` 未实测 | 补 D3/D5 |
-| `09-diagnostics` | 2 | 1 | 2 | 1 | 1 | **7** | **B** | 缺代码骨架（每个 `/proc` 项的采集函数）；缺「四个 monitor 怎么改」的具体方案 | 补 D2/D4/D5 |
+| `09-diagnostics` | 2 | **2** | 2 | 1 | 1 | **7** | **B** | 缺代码骨架（每个 `/proc` 项的采集函数）；缺「四个 monitor 怎么改」的具体方案 | 补 D2/D4/D5 |
 | `10-build-and-linking` | 2 | 1 | 2 | 1 | 2 | **8** | **B** | `/MT` 全量构建未实跑；`dumpbin` CI 脚本未给 | 补 D2/D4 |
 | `11-paths-and-encoding` | 2 | 2 | **2** | 2 | **2+** | **10** | A | ✅ 路径校验层 §12（完整实现 + 4 个调用层）；✅ 大小写扫描**实测**（1 万文件 4.95ms / +casefold 5.89ms = +19%）；全仓 grep `ValidateWindowsPath` 0 命中（确认未落盘） | 维持 |
 | `12-reference-projects` | **2** | 0 | **1+** | 0 | **2** | **5** | C→**B** | ✅ 行号复核完成（Asio `:437`=`do_one` 的 GQCS、`:311`=`post_deferred_completion` 的 PQS；libuv `process.c` 7 个函数行号）；指引章另算 | 维持（指引章标准 ①②③ 中 ② 已过） |

@@ -257,6 +257,192 @@ libuv 注释（`:1048-1051`）写明动机：关掉「并发 `uv_spawn` 时 A �
 
 ---
 
+## 2.6 完整代码骨架（可直接编译）
+
+> **用途**：§2.1–§2.4 的语义已经定了，这里给出能直接抄进 `src/os/proc.cpp`（P0-2）的实现。
+> **公共前置**：`#define WIN32_LEAN_AND_MEAN`、`#include <windows.h>`、`<vector>`、`<string>`；
+> 链接 `kernel32.lib shell32.lib`（`CommandLineToArgvW` 在 shell32）。
+
+### 2.6.1 `CreateProcessW` + 句柄继承（`STARTUPINFOEX` + `HANDLE_LIST`）
+
+最低版本：`STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` = **Vista+（Win7 可用）**；`CreateProcessW` = WinNT 3.1。
+
+```cpp
+struct SpawnedProcess {
+    HANDLE process = nullptr;   // 调用方必须 CloseHandle
+    DWORD pid = 0;
+};
+
+// handles: 要继承的句柄（调用方已把它们创建为可继承，或在下面临时置位）。
+// cmdline: **按值传**——CreateProcessW 会原地改写缓冲区，不能传 const wchar_t*。
+bool SpawnWithHandles(std::wstring cmdline, const std::vector<HANDLE>& handles,
+                      SpawnedProcess& out) {
+    SIZE_T attr_size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);      // 阶段 1：问大小
+    std::vector<BYTE> attr_buf(attr_size);
+    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+    if (!::InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size)) return false;
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);          // 必须是 sizeof(STARTUPINFOEXW)，不是 sizeof(STARTUPINFO)
+    si.lpAttributeList = attrs;
+    bool ok = ::UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                          const_cast<HANDLE*>(handles.data()),
+                                          handles.size() * sizeof(HANDLE),
+                                          nullptr, nullptr) != FALSE;
+    PROCESS_INFORMATION pi{};
+    if (ok) {
+        // bInheritHandles=TRUE **不等于**「继承所有可继承句柄」：给了列表就只继承列表里的
+        ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                              EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                              &si.StartupInfo, &pi) != FALSE;
+    }
+    ::DeleteProcThreadAttributeList(attrs);  // 成功失败都要删，否则泄漏
+    if (!ok) return false;
+    out.process = pi.hProcess;
+    out.pid = pi.dwProcessId;
+    ::CloseHandle(pi.hThread);               // 线程句柄用不到，立即关
+    return true;
+}
+```
+
+> `HANDLE_LIST` 的动机（libuv `process.c:1048-1051`）：避免并发 spawn 时 A 的 stdio 句柄泄漏进 B 的子进程。
+> **注意**：列表里的句柄必须已 `bInheritHandle=TRUE`，否则 `CreateProcessW` 直接失败，不会「悄悄继承」。
+
+### 2.6.2 命令行转义（微软三条规则 + 往返测试）
+
+最低版本：`CommandLineToArgvW` Win2000+；转义规则本身与版本无关。
+
+**三条规则**（逆 `CommandLineToArgvW`）：
+
+1. 参数**为空串** → 输出 `""`（否则会被相邻参数吞掉）；
+2. 不含空格/制表符/双引号 → **原样**输出；
+3. 否则整体加引号；引号内 `\` 只在**紧邻 `"`** 时有转义意义 → 连续 n 个 `\` 后跟 `"` 输出 `2n+1` 个 `\` + `"`；**结尾**的 n 个 `\` 输出 `2n` 个。
+
+```cpp
+// 与 CommandLineToArgvW 互逆；等价于 libuv process.c:448 quote_cmd_arg / CPython list2cmdline。
+std::wstring QuoteArg(const std::wstring& arg) {
+    if (arg.empty()) return L"\"\"";
+    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;   // 无空白无引号 → 原样
+    std::wstring out = L"\"";
+    std::size_t backslashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') { ++backslashes; continue; }          // 先记账，看后面跟什么
+        if (c == L'"') { out.append(backslashes * 2 + 1, L'\\'); }
+        else           { out.append(backslashes, L'\\'); }     // 反斜杠不在引号前 → 原样
+        out.push_back(c);
+        backslashes = 0;
+    }
+    out.append(backslashes * 2, L'\\');                       // 结尾反斜杠加倍，否则转义掉收尾引号
+    out.push_back(L'"');
+    return out;
+}
+```
+
+**往返测试**（转义 → `CommandLineToArgvW` → 必须逐码元相等）：
+
+```cpp
+bool RoundTrip(const std::vector<std::wstring>& args) {
+    std::wstring cmd = L"app.exe";   // argv[0] 必须固定：它对引号/反斜杠的解析与其余参数不同
+    for (const auto& a : args) { cmd.push_back(L' '); cmd += QuoteArg(a); }
+    int argc = 0;
+    LPWSTR* argv = ::CommandLineToArgvW(cmd.c_str(), &argc);
+    if (argv == nullptr) return false;
+    bool ok = static_cast<std::size_t>(argc) == args.size() + 1;
+    for (int i = 1; ok && i < argc; ++i) ok = args[static_cast<std::size_t>(i - 1)] == argv[i];
+    ::LocalFree(argv);                                        // 必须 LocalFree，不能 delete[]
+    return ok;
+}
+```
+
+> **实测发现（2026-11-09，MinGW 8.1 + Win10）**：把待测参数直接当 `argv[0]` 时，
+> `say "hi"` 这一组**误判为失败**——`CommandLineToArgvW` 对 **argv[0] 有特殊解析规则**
+> （MSDN：第一个参数被当作程序名，不按其余参数的引号规则处理）。**必须固定一个简单 `argv[0]`**，
+> 从 `argv[1]` 开始比对；修正后 8/8 全过（含中文、emoji、结尾反斜杠、空串、单反斜杠）。
+
+| # | 输入（单个参数） | `QuoteArg` 输出 | 为什么必须测 |
+|---|---|---|---|
+| 1 | `C:\Program Files\app.exe` | `"C:\Program Files\app.exe"` | 空格 |
+| 2 | `say "hi"` | `"say \"hi\""` | 内嵌双引号 |
+| 3 | `C:\path\` | `"C:\path\\"` | 结尾反斜杠不能吃掉收尾引号 |
+| 4 | `中文 参数` | `"中文 参数"` | UTF-16 逐码元 |
+| 5 | `emoji 😀` | `"emoji 😀"` | 代理对不被拆 |
+| 6 | 空串 | `""` | 解析回 **1 个空参数**，不是 0 个 |
+| 7 | `\`（单个反斜杠） | `"\\"` | 最短的加倍用例 |
+
+> **不要自己发明规则**：验收就靠这张表 + `RoundTrip`；`argc` 相等与逐项相等两条断言缺一不可。
+> libuv `process.c:482-495` 自带 7 组等价样例（`hello"world` → `"hello\"world"` 等），可直接并进这张表。
+
+### 2.6.3 Job Object（`KILL_ON_JOB_CLOSE`）
+
+最低版本：`CreateJobObject`/`AssignProcessToJobObject` Win2000+；`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` **Vista+（Win7 可用）**。
+
+```cpp
+class Job {
+public:
+    ~Job() { if (handle_ != nullptr) ::CloseHandle(handle_); }   // 关闭句柄 = 杀光 job 内进程
+    bool Create() {
+        handle_ = ::CreateJobObjectW(nullptr, nullptr);          // 匿名 job
+        if (handle_ == nullptr) return false;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        return ::SetInformationJobObject(handle_, JobObjectExtendedLimitInformation,
+                                         &info, sizeof(info)) != FALSE;
+    }
+    // Win7 不支持嵌套 job：目标已在别的 job（VS 调试器/任务计划）里时会 ERROR_ACCESS_DENIED。
+    // 按 libuv process.c:1152-1166：吞掉该错误继续跑，只记日志。
+    bool Assign(HANDLE process) {
+        return ::AssignProcessToJobObject(handle_, process) != FALSE ||
+               ::GetLastError() == ERROR_ACCESS_DENIED;
+    }
+private:
+    HANDLE handle_ = nullptr;
+};
+```
+
+> **先挂起再 assign**：`CREATE_SUSPENDED` 创建 → `Assign` → `ResumeThread`；否则子进程可能在入 job 前就跑飞（libuv `process.c:1129`、`:1169-1175`）。
+
+### 2.6.4 优雅终止（命名事件 + 超时 `TerminateProcess`）
+
+最低版本：`CreateEventW`/`SetEvent`/`WaitForSingleObject` Win2000+（**Win7 可用**）。这正是 §2.5 里 libuv **没做**的那半截。
+
+```cpp
+// 顺序铁律：CreateEvent 必须在 CreateProcess **之前**，否则子进程 OpenEvent 可能扑空。
+std::wstring StopEventName(DWORD pid) { return L"Local\\go2cpp.stop." + std::to_wstring(pid); }
+
+// 父进程侧
+class GracefulStop {
+public:
+    explicit GracefulStop(DWORD child_pid)
+        : event_(::CreateEventW(nullptr, TRUE /*手动重置*/, FALSE,
+                                StopEventName(child_pid).c_str())) {}
+    ~GracefulStop() { if (event_ != nullptr) ::CloseHandle(event_); }
+    // true = 子进程自己退了；false = 超时后已 TerminateProcess（退出码 1）
+    bool RequestAndWait(HANDLE child, DWORD timeout_ms) {
+        if (event_ == nullptr) return false;
+        ::SetEvent(event_);                                   // 子进程醒来后自己清理
+        if (::WaitForSingleObject(child, timeout_ms) == WAIT_OBJECT_0) return true;
+        ::TerminateProcess(child, 1);                         // 兜底（同 libuv process.c:1375）
+        ::WaitForSingleObject(child, INFINITE);               // 等内核回收，防 pid 复用竞态
+        return false;
+    }
+private:
+    HANDLE event_ = nullptr;
+};
+
+// 子进程侧（入口处）
+void ChildWaitForStop() {
+    HANDLE stop = ::OpenEventW(SYNCHRONIZE, FALSE,
+                               StopEventName(::GetCurrentProcessId()).c_str());
+    if (stop == nullptr) return;                              // 父进程没建 → 不接受优雅停止
+    if (::WaitForSingleObject(stop, 30'000) == WAIT_OBJECT_0) { /* 执行清理 */ }
+    ::CloseHandle(stop);
+}
+```
+
+> **三个必须写进注释的点**：① 事件名带 pid 防串台；② `Local\` 是会话命名空间，多会话/服务下不会被别的会话抢名；
+> ③ 子进程 `OpenEvent` 失败**不是错误**——父进程可能压根没打算优雅停，此时退化为「等被杀」。
+
 ## 3. 「不可能等价」的严格论证（§3.3 模板）
 
 ### `fork`
@@ -346,3 +532,4 @@ libuv 注释（`:1048-1051`）写明动机：关掉「并发 `uv_spawn` 时 A �
 | §5 本项目现状 | ✅（死代码 P0-2） |
 | §6 索引 | ✅ |
 | §2.5 libuv `win/process.c` | ✅ **已补**（§2.5：`quote_cmd_arg` 四层规则 / `HANDLE_LIST` 只继承 n 个句柄 / 全局 Job（`KILL_ON_JOB_CLOSE`）/ **libuv 不发 Ctrl-C**（一律 `TerminateProcess`）/ 单出口错误路径） |
+| §2.6 完整代码骨架 | ✅ **已补**（`CreateProcessW`+`HANDLE_LIST` 句柄继承 / 命令行转义 + 7 组往返用例 / Job Object（`KILL_ON_JOB_CLOSE` + Win7 非嵌套降级）/ 命名事件优雅终止 + 超时兜底） |

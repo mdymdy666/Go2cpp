@@ -172,6 +172,107 @@ void FutexWake(std::atomic<std::uint32_t>* addr, int count) {
 本项目**已有降级**：`WaitOnAddress` 动态解析失败（Win7 无导出，见 `futex.hpp:185-222`）时走 `futex.hpp:342-372` 的 `FutexSpinWait`
 （64×`YieldProcessor` + 256×`Sleep(0)` + `Sleep(1)`）。**Win7 可用**，代价是唤醒延迟最多 1 ms、等待期间 CPU 有占用；不需要编译期报错，也不静默退回 `std::mutex`。
 
+### 1.6.1 Win7 降级实现：用 `CONDITION_VARIABLE` 模拟 futex（可直接编译）
+
+`WaitOnAddress` 是 **Win8+**。Win7 上 `futex.hpp:301-304` 目前退到 `FutexSpinWait`（有界退避轮询），
+代价是唤醒延迟最多 1 ms、等待期间仍占 CPU。**第二条降级路线**：用一个 `CRITICAL_SECTION` + 一个
+`CONDITION_VARIABLE` + 一个代值 `generation` 模拟 futex——能真正睡下去，代价是惊群（见下）。
+
+最低版本：`InitializeCriticalSection`/`EnterCriticalSection`/`LeaveCriticalSection` Win2000+；
+`CONDITION_VARIABLE` 全家 + `SleepConditionVariableCS`/`WakeAllConditionVariable` **Vista+（Win7 可用）**；
+`GetTickCount64` **Vista+**。
+
+```cpp
+// 一个等待域 = 一把 CS + 一个 CV + 一个代值。等待域可以是「全进程一个」（最省内存、最易惊群），
+// 也可以「每个 Channel/ParkingCondition 一个」（减少无关唤醒）；**不要**给每个 futex 地址建一个。
+class CvFutex {
+public:
+    CvFutex() { ::InitializeCriticalSection(&cs_); }
+    ~CvFutex() { ::DeleteCriticalSection(&cs_); }
+    CvFutex(const CvFutex&) = delete;
+    CvFutex& operator=(const CvFutex&) = delete;
+
+    // true = 值可能已变/被唤醒（**必须**重检谓词）；false = 超时。
+    bool Wait(std::atomic<std::uint32_t>* addr, std::uint32_t expected, DWORD timeout_ms) {
+        ::EnterCriticalSection(&cs_);
+        if (addr->load(std::memory_order_relaxed) != expected) {   // 快速路径：不进内核
+            ::LeaveCriticalSection(&cs_);
+            return true;                                           // 等价 futex 的 EAGAIN
+        }
+        const ULONGLONG generation = generation_;                  // 入队前记录代值
+        const ULONGLONG deadline = timeout_ms == INFINITE ? 0 : ::GetTickCount64() + timeout_ms;
+        BOOL ok = TRUE;
+        while (generation_ == generation && addr->load(std::memory_order_relaxed) == expected) {
+            DWORD left = INFINITE;
+            if (timeout_ms != INFINITE) {
+                const ULONGLONG now = ::GetTickCount64();
+                if (now >= deadline) { ok = FALSE; break; }        // 预算耗尽
+                left = static_cast<DWORD>(deadline - now);         // 每次重算：虚假唤醒吃预算
+            }
+            // 原子「释放 CS → 睡 → 重新持有」由 API 保证；FALSE 只表示没等到代值变化
+            if (!::SleepConditionVariableCS(&cv_, &cs_, left)) { ok = FALSE; break; }
+        }
+        ::LeaveCriticalSection(&cs_);
+        return ok != FALSE;
+    }
+
+    // 共享等待域**只能广播**：单 CV 不区分地址，单播会唤醒错的等待者 → 丢唤醒。
+    void Wake(int count) {
+        (void)count;                                               // n 在这里没有意义，见下表
+        ::EnterCriticalSection(&cs_);
+        ++generation_;                                             // 代值自增 = 「有人该醒了」
+        ::WakeAllConditionVariable(&cv_);
+        ::LeaveCriticalSection(&cs_);
+    }
+private:
+    CRITICAL_SECTION cs_{};
+    CONDITION_VARIABLE cv_ = CONDITION_VARIABLE_INIT;
+    ULONGLONG generation_ = 0;
+};
+```
+
+**代价（必须写进实现注释，不许省略）**：
+
+1. **内核进出更多**：无竞争时 `EnterCriticalSection` 只是两条 interlocked（用户态），但**一旦有竞争就进内核**；
+   `SleepConditionVariableCS` 本身必然一次内核等待。所以最坏情况比 `WaitOnAddress` **多 2 次内核进出**
+   （一次 CS 争用 + 一次 CV 入睡），快路径也从「0 系统调用」退化为「2 条 interlocked」。
+2. **唤醒粒度是整个 CV，不是按地址**：对 `addr1` 的 `Wake` 会惊起同一等待域里等 `addr2` 的线程 → **惊群**。
+   因此 `Wake(addr, n)` 的 `n` 在共享等待域下**无意义**，只能 `WakeAllConditionVariable`；
+   调用方**必须**在循环里重检谓词，把「白醒」当正常路径而不是异常。
+3. **丢唤醒风险**：若强行用 `WakeConditionVariable`（单播），被唤醒的可能是无关地址的等待者，
+   真正的目标仍睡着 → **丢唤醒**。只有在「一个等待地址独占一个 `CvFutex` 实例」时才允许单播。
+4. **没有唤醒数**：`FUTEX_WAKE` 返回实际唤醒数，`WakeAllConditionVariable` 无返回值 →
+   `futex_mutex.hpp:117-161` 依赖「唤醒数」的链路不能直接迁移（§1.8 已标「待单独重写」）。
+5. **不能跨进程**：CV 是进程内对象；非 `PRIVATE` 的跨进程 futex 无对应。
+
+| 维度 | `WaitOnAddress`（Win8+） | `CvFutex`（Win7 降级） |
+|---|---|---|
+| 值比较位置 | 内核原子比较（值守卫） | 临界区内用户态比较 |
+| 快路径 | **0 系统调用** | 2 条 interlocked（无竞争不进内核） |
+| 阻塞成本 | 1 次内核等待 | `SleepConditionVariableCS` + CS 争用，**最坏多 2 次内核进出** |
+| 唤醒粒度 | **按 8 字节地址** | **整个 CV**（惊群） |
+| 精确唤醒 n 个 | `WakeByAddressSingle` | 做不到；只能全唤醒 + 调用方重检 |
+| 额外内存 | 0（内核哈希表） | CS ≈ 40 B + CV 8 B + 代值 8 B / 等待域 |
+| 超时 | DWORD 毫秒 | DWORD 毫秒（相同） |
+| 生命周期 | 无对象 | 有对象：CS 不可复制/移动，销毁前必须无人等待 |
+| 公平性 | 无保证 | 无保证 |
+
+**实测（2026-11-09，MinGW 8.1 + Win10，`-O2`）**：
+
+| 场景 | 结果 |
+|---|---|
+| 值改动 + `Wake(1)` | 等待者 **53 ms** 内返回 `true`（含人为 50 ms 延迟） |
+| 纯超时 100 ms、不 `Wake` | 返回 `false`，实测 **107 ms**（+7 ms = 定时器粒度） |
+| 两个等待者等不同地址，只 `Wake(1)` 一次 | **两个都被唤醒**（`woken=2`）→ 惊群是实测事实，不是理论担忧 |
+
+**互操作（本项目怎么接）**：
+
+- `futex.hpp:301-304` 的降级分支：`FutexSpinWait(...)` → `CvFutex::Wait(...)`，实例放在
+  `ParkingCondition` / `Channel` 成员里（**不要**用全局单例，否则所有 Channel 互相惊群）；
+- **仍在用 `FutexSpinWait` 的场景**：等待窗口大概率 < 1 ms 的热路径（自旋命中率高）——轮询比
+  「进 CS + 睡 CV」更快；长等待（无界 / 数十 ms 以上）一律走 CV 版；
+- 两条降级路径都必须保留「`addr` 值守卫 + 循环重检」，这是 §1.3 三条铁律的第一条，与用哪个 API 无关。
+
 ### 1.7 验证：必须有一个「能抓死锁」的测试
 
 单靠单元测试断言「返回值正确」抓不到死锁，必须构造**会让错误实现挂死**的用例：
@@ -381,6 +482,7 @@ struct ThreadCtxSlot {
 |---|---|
 | §0 分层 | ✅ 完整 |
 | §1 futex | ✅ **完整**（语义/等价/铁律/6 条不可替代理由/实现伪代码/验证方法/现状） |
+| §1.6.1 Win7 降级 | ✅ **已补**（`CvFutex`：CS + CV + 代值，完整 `Wait`/`Wake`；惊群与丢唤醒的代价、与 `WaitOnAddress` 的 9 维差异表、接入 `futex.hpp:301-304` 的改法） |
 | §2 mutex 等 | ✅ **已补**（§2.2 实现配方，2.2.1–2.2.5：mutex/condvar/semaphore/RWLock/TLS） |
 | §3 亲和 | 🟡 差异表已给 |
 | §4 反模式 | ✅ 6 条 |
