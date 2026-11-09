@@ -1,0 +1,92 @@
+# Windows 平台分支语义审计（唯一重做清单）
+
+> 基准：`docs/plans/cross-platform-plan.md:109-204`（§1.3 的 48 类）+
+> `docs/reports/cross-platform-syscall-audit.md`（TOP10）。
+> 判定：**符合 / 违反 / 未实现**。日期 2026-11-09，审计时 HEAD `892950c`。
+> 规范：`docs/correctness-standards.md` §六「跨平台语义等价（最高标准，强制）」。
+
+## 0. 结论
+
+| 判定 | 数量 |
+|---|---:|
+| 符合 | **13** |
+| **违反** | **20** |
+| 未实现 | **15** |
+| 新增遗漏项（文档没分析过） | **4**（`sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg`） |
+
+**事故根因**：既没按文档给的适配方向做（如 futex 文档写 `WaitOnAddress`，实现却用 `std::mutex`），
+又把**文档从未分析过**的 `sendmsg` 族当成「无法实现」直接返回 `ENOSYS`。
+
+## 1. 三个 P0（Windows 上功能直接不可用）
+
+| # | 问题 | 证据 | 影响 |
+|---|---|---|---|
+| **P0-1** | `sendmsg`/`recvmsg` 返回 `ENOSYS`，而 **`Socket::send`/`recv` 都经 `sendv → send_impl`** | `src/network/socket.cpp:960-997` | **Windows 上 TCP 与 UDP 收发全部不可用**（不只是 UDP 批量） |
+| **P0-2** | `os/*` 整层是空 TU（file/dir/pty/shm/mq）；**`os/proc.cpp` 的 Windows 实现写在 `#else`（Linux 分支）里，是死代码** | `src/os/file.cpp:12-18`、`dir.cpp:12-18`、`pty.cpp:12-18`、`shm.cpp:12`、`mq.cpp:12`；`proc.cpp:919` 起在死代码区 | Windows 上没有文件/目录/进程/PTY/共享内存/消息队列 |
+| **P0-3** | `io_backend_wsa_poll` 只轮询**前 N 个** fd，其余永不唤醒；唤醒靠 10 ms 轮询 | `src/network/io_backend_wsa_poll.cpp:88-129` | 高并发下连接静默饿死（无报错） |
+
+## 2. 违规清单（20 项，按严重度）
+
+| # | §1.3 项 | 当前实现 | 违反点 | 正确做法 |
+|---|---|---|---|---|
+| 1 | epoll | `io_backend_wsa_poll.cpp:88-129` | 只轮询前 N 个 fd；10 ms 空转 | 游标轮转窗口 + loopback socket 自唤醒 |
+| 2 | eventfd | `wake_event.cpp:44-51` 用 `CreateEventW` | `WSAPoll` 等不了 `HANDLE` | reactor 用 loopback `WSASocket`；`CreateEvent` 只留给 completion 后端 |
+| 3 | socket/close | `p2p/transport.cpp:78,106`、`bento/net/udp_batch.cpp:179,209` 仍 `int fd` + `::close` | 句柄宽度/关闭函数错 | 改 `SocketHandle`(uintptr_t) + `closesocket`（参照 `socket_compat.hpp:55-159`） |
+| 4 | SO_REUSEADDR | `socket.cpp:1516` `static_cast<int>(fd)` 截断 64 位 SOCKET；另有 8 处直调 | 截断 + 未走封装 | `platform::SetReuseAddr` 签名改 `std::intptr_t`；8 处全部走封装 |
+| 5 | SO_REUSEPORT | `bento/net/udp_batch.cpp:201` 无平台分支 | Windows 编译失败 | 加平台分支或直接拒绝多队列 |
+| 6 | shutdown | `socket.cpp:806-810` 直接转发 `how`；`SHUT_*` 在 Windows SDK 无定义 | 编译失败/语义错 | `net_types.hpp` 补 `SHUT_RD=SD_RECEIVE`/`SHUT_WR=SD_SEND`/`SHUT_RDWR=SD_BOTH` |
+| 7 | accept4 | `socket.cpp:614-623` 后按 `errno==EAGAIN/EINTR` 判定 | 错误域错（见 #9） | 用 `platform::LastSocketErrorCode()` |
+| 8 | sendfile/splice | `socket.cpp:1365-1369` ENOSYS；`relay/splice_pipe.cpp` 无 Windows 分支 | 功能缺失 | `TransmitFile`（`Mswsock.h`）；relay 用户态拷贝并重测吞吐 |
+| 9 | errno | `socket.cpp:652/978/1010/1189` 仍读 `errno` | WSA 错误域不会被读到 | `socket.cpp` 全改 `platform::LastSocketErrorCode()`；WSA→errno 表上移公共头 |
+| 10 | futex | `channel.cpp:196-229` `std::mutex+CV`；`futex_mutex.hpp:117-161` 同；**全仓无 `WaitOnAddress`** | Fiber 下死锁（用户已指出） | `WaitOnAddress`/`WakeByAddressSingle/All`，保留 per-word 语义 |
+| 11 | nanosleep | `steady_clock.cpp:102-141` 的 timer 是**静态单例** | 并发 `SleepNanos` 互相取消；`WaitForSingleObject(INFINITE)` 可永久挂住 | 每线程/每次调用建 timer，或 `Sleep` + `timeBeginPeriod(1)` |
+| 12 | open 标志 | `net_types.hpp:303-334` 把 `O_NONBLOCK`/`O_DIRECTORY`/`O_NOFOLLOW`/`O_SYNC` 全定义 0 | 标志被静默吃掉 | `CreateFileW` + `FILE_FLAG_OPEN_REPARSE_POINT`/`BACKUP_SEMANTICS`；不得归零 |
+| 13 | rename 原子替换 | `atomic_file.cpp:43` 只用 `REPLACE_EXISTING` | 缺 `MOVEFILE_WRITE_THROUGH`，无同卷校验 | 补 `WRITE_THROUGH`；跨卷退回「临时文件+拷贝」并报错 |
+| 14 | dlopen/dlsym | `media/audio.cpp:602,610` 直接 `::dlopen/::dlsym` | Windows 编译失败 | `LoadLibraryW`+`GetProcAddress`，扩展名按平台 |
+| 15 | inotify | `config/watch.hpp:135-136` **无条件** `#include <sys/inotify.h>` | Windows 编译失败（轮询逻辑 :1665 已存在但走不到） | include 与 inotify 实现加 `#if !_WIN32`，Windows 走轮询 |
+| 16 | pread/pwrite | `net_types.hpp:347-389` `_lseeki64+_read/_write` | **非原子** | `ReadFile/WriteFile`+`OVERLAPPED.Offset`（项目内已有正确样例 `app/resource.cpp:56-103`） |
+| 17 | sendmsg 族（新增） | `socket.cpp:960-997/1225-1229/1300-1304` ENOSYS | **P0-1** | `WSASendMsg`/`WSARecvMsg`；`sendmmsg`/`recvmmsg` 循环 + 部分成功语义 |
+| 18 | mmap 的 `mprotect` | `fiber.cpp:31-90` | `VirtualProtect` 后补 `MEM_COMMIT` 的差异已在 `:54-66` 处理 | 符合（此处仅记录已核对） |
+| 19 | SIGPIPE（audio） | `media/audio.cpp:332` 无守卫 | `signal(SIGPIPE)` 在 Windows 是空操作（net_types 已定义常量） | 补 `#if !defined(_WIN32)` 守卫 |
+| 20 | 绑核 | `scheduler.cpp:5677-5687` 仅 `__linux__` | Windows 不绑核 | 文档标可选；如需用 `SetThreadGroupAffinity` |
+
+## 3. 未实现清单（15 项，功能缺口而非语义错）
+
+| # | 项 | 现状 |
+|---|---|---|
+| 1 | `os` 进程子层（fork/execve/waitpid/kill/getpid） | `proc.cpp` Windows 是空 TU；实现写在 `#else` 死代码区 |
+| 2 | `os/file`（open/read/write） | 空 TU |
+| 3 | `os/dir`（opendir/readdir） | 空 TU |
+| 4 | `os/pty` | 空 TU（需 ConPTY） |
+| 5 | `os/shm`、`os/mq` | 空 TU（需 `CreateFileMappingW`/命名管道） |
+| 6 | `/proc` 采集（os::monitor） | Windows 空实现 + CMake 仅 INTERFACE |
+| 7 | `/proc/self/maps` | `fiber.cpp:3229-3233` 仍 `dl_iterate_phdr` |
+| 8 | LD_PRELOAD 的「fiber 化白名单」契约 | `hook_win32_stub.cpp` enabled 恒 false（方向对），但白名单未落地 |
+| 9 | 绑核 | 仅 `__linux__` |
+| 10 | umask/权限 | 无 Windows 说明 |
+| 11 | 目录 fsync | 已 `#if !_WIN32` 跳过并文档化（符合项，列此供追踪） |
+| 12 | eBPF | 不构建（符合） |
+| 13 | timerfd/gettimeofday | 未使用（符合） |
+| 14 | pidfd | 不实现（文档允许） |
+| 15 | `SIGSEGV` growable 栈 | 已明确关闭并文档化（符合） |
+
+## 4. 未核实（审计自述）
+
+1. MinGW-13 的 `winsock2.h` 是否已暴露 `SHUT_*`（若暴露，#6 可降级）；
+2. `http2/tls_transport.cpp:162-171` 的 `sigaction` 是否被 `#if !_WIN32` 包住；
+3. `parking_condition.cpp` 的 `WaitNative` 全文；
+4. 未在 MSVC/MinGW 下实际编译（「哪些真的编译不过」是按 include/符号推断）。
+
+## 5. 重做顺序（按 P0 → P1）
+
+| 序 | 项 | 对应 P0 |
+|---|---|---|
+| 1 | `sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg` → `WSASendMsg`/`WSARecvMsg` | **P0-1** |
+| 2 | `os` 进程层死代码移出 + file/dir 最小实现 | **P0-2** |
+| 3 | `io_backend_wsa_poll` 轮转窗口 + loopback 自唤醒 | **P0-3** |
+| 4 | futex → `WaitOnAddress`（含 `futex_mutex.hpp`/`sync.cpp`/`parking_condition.cpp`） | 违规 #10 |
+| 5 | `pread/pwrite` 原子化；`O_*` 不归零；`SHUT_*` 映射；errno 域 | 违规 #12/#16/#6/#9 |
+| 6 | `SetReuseAddr` 签名 intptr_t + 8 处直调收口 | 违规 #4 |
+| 7 | `atomic_file` 补 `MOVEFILE_WRITE_THROUGH` | 违规 #13 |
+| 8 | `config/watch.hpp` inotify 条件化；`media/audio.cpp` dlopen 条件化 | 违规 #15/#14 |
+| 9 | `steady_clock` timer 单例 → 每调用 | 违规 #11 |
