@@ -23,7 +23,9 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
+// 注意：不用 <filesystem>——MinGW-w64 8.1 的 libstdc++ 在 -std=c++17 下
+// fs_path.h 自身编译不过（缺 path::operator!=），导致本模块无法做 Windows
+// 交叉语法检查。目录创建改用 mkdir(2) 递归（见 EnsureDirectory），语义等价。
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -37,6 +39,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(_WIN32)
+#include <direct.h>  // _mkdir：POSIX mkdir 的 CRT 等价物
+#endif
 
 #include "format.hpp"
 #include "memtable.hpp"
@@ -74,6 +80,54 @@ std::string JoinPath(const std::string& dir, const std::string& name) {
     return dir + name;
   }
   return dir + "/" + name;
+}
+
+/**
+ * @brief 递归创建目录（`std::filesystem::create_directories` 的最小等价物）。
+ *
+ * @param path [in] 目标目录；空串返回 false。允许相对/绝对路径。
+ * @return true = 已存在且是目录，或创建成功；false = 已存在但不是目录、
+ *         或创建失败（权限/磁盘/父路径是文件）。调用方**必须**检查返回值，
+ *         失败时目录不可用。
+ *
+ * ## 定位
+ * `KV::Impl::Open()` 的唯一目录准备工作，等价原 `create_directories` +
+ * `is_directory` 的语义。改用 `mkdir(2)` 是为了避开 MinGW 8.1 的
+ * `<filesystem>` 头缺陷（见文件头注释）。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：单线程（Open 期间）；多线程同时建同一目录也安全（EEXIST 分支处理）；
+ * - 失败语义：返回 false 时不留下半成品以外的副作用（最多创建了部分父目录）；
+ * - 不变量：返回 true 时 `path` 一定是可访问目录。
+ */
+bool EnsureDirectory(const std::string& path) {
+  if (path.empty()) {
+    return false;
+  }
+  struct stat st;
+  if (::stat(path.c_str(), &st) == 0) {
+    return S_ISDIR(st.st_mode);
+  }
+  // 先递归创建父目录（`/a`、`.`、`..` 这类不需要额外创建父级）。
+  const std::size_t slash = path.find_last_of('/');
+  if (slash != std::string::npos && slash > 0) {
+    const std::string parent = path.substr(0, slash);
+    if (parent != "." && parent != "..") {
+      (void)EnsureDirectory(parent);
+    }
+  }
+#if defined(_WIN32)
+  const int rc = ::_mkdir(path.c_str());
+#else
+  const int rc = ::mkdir(path.c_str(), 0755);
+#endif
+  if (rc == 0) {
+    return true;
+  }
+  if (errno == EEXIST) {
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+  }
+  return false;
 }
 
 std::string FileName(std::uint64_t no, const char* ext) {
@@ -493,11 +547,12 @@ void KV::Impl::SetError(const std::string& what) {
 }
 
 bool KV::Impl::Open() {
-  std::error_code ec;
-  if (opt_.create_if_missing) {
-    std::filesystem::create_directories(dir_, ec);
+  if (opt_.create_if_missing && !EnsureDirectory(dir_)) {
+    SetError("cannot create directory: " + dir_);
+    return false;
   }
-  if (!std::filesystem::is_directory(dir_)) {
+  struct stat st;
+  if (::stat(dir_.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
     SetError("directory not found: " + dir_);
     return false;
   }
@@ -1193,10 +1248,19 @@ void KV::Impl::MaybeCompactLocked() {
   next->sstables.erase(next->sstables.begin() +
                        static_cast<std::ptrdiff_t>(first) + 1);
   PublishSnapshot(std::move(next));
-  // 旧文件可以立即 unlink：已经 mmap 的读者仍持有 inode，新读者从新快照
-  // 读不到它们。不删会让目录里的 .sst 随合并次数无限增长（实测 2.6 万）。
+  // 旧文件删除：不删会让目录里的 .sst 随合并次数无限增长（实测 2.6 万）。
+  // 两条路径语义不同（WindowsCantDo）：
+  // - POSIX：立即 unlink 合法——已经 mmap 的读者仍持有 inode，新读者从新
+  //   快照读不到它们；磁盘空间在最后一个读者释放后回收；
+  // - Windows：`DeleteFileW` 对打开中的文件返回 ERROR_ACCESS_DENIED，**不能**
+  //   在打开时删。改为标记「关闭后删除」，由 `~SSTable()` 在 close 之后删；
+  //   代价是旧段会滞留到最后一个读者释放（删除时机不确定）。
   for (const auto& t : inputs) {
+#if defined(_WIN32)
+    t->MarkForDeletionOnClose();
+#else
     ::unlink(t->path().c_str());
+#endif
   }
   counters_.Add(Counters::kCompactions);
   counters_.Add(Counters::kBytesWritten,

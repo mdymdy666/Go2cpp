@@ -3,6 +3,10 @@
 
 #include "go2cpp/storage/kv.hpp"
 
+// 内部头（不在公开 include 路径里）：验证延迟删除（#13）需要直接构造 SSTable。
+// 用相对路径是因为 go2cpp_kv 只把 include/ 暴露给测试 target，src/storage 是私有目录。
+#include "../../src/storage/sstable.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -361,6 +365,40 @@ void TestReopenAfterKill() {
 
 }  // namespace
 
+/**
+ * #13 回归：`MarkForDeletionOnClose()` 必须「标记时不删、关闭后才删」。
+ *
+ * 这正是 Windows 分支的语义（打开时 DeleteFileW 会 ERROR_ACCESS_DENIED），
+ * 在 POSIX 上跑同一份代码可以验证延迟删除机制本身；两个平台共用
+ * `~SSTable()` 的删除实现，只有 compaction 的触发点按平台分流。
+ */
+void TestSSTableDeleteOnClose() {
+  const std::string dir = TempDir("sst_del");
+  CHECK(!dir.empty());
+  const std::string path = dir + "/000001.sst";
+  go2cpp::storage::Options opt;
+  opt.block_size = 512;
+  {
+    go2cpp::storage::SSTableBuilder builder(opt, path);
+    CHECK(builder.Open());
+    CHECK(builder.Add("a", go2cpp::storage::internal::ValueType::kValue, "1"));
+    CHECK(builder.Add("b", go2cpp::storage::internal::ValueType::kValue, "2"));
+    CHECK(builder.Finish());
+  }
+  CHECK(std::filesystem::exists(path));
+
+  auto table = go2cpp::storage::SSTable::Open(path, opt);
+  CHECK(table != nullptr);
+  table->MarkForDeletionOnClose();
+  CHECK(table->delete_on_close());
+  // 关键断言：标记之后、关闭之前，文件必须仍在（Windows 语义）。
+  CHECK(std::filesystem::exists(path));
+  table.reset();
+  // 关闭之后文件必须真的被删。
+  CHECK(!std::filesystem::exists(path));
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   TestBasic();
   TestBoundary();
@@ -370,6 +408,7 @@ int main() {
   TestPersistence();
   TestOverwriteDeleteReverse();
   TestReopenAfterKill();
+  TestSSTableDeleteOnClose();
   std::printf("kv_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

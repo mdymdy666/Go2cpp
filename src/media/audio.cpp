@@ -27,6 +27,117 @@
  * @copyright MIT License
  */
 
+#if defined(_WIN32)
+
+// ===========================================================================
+// Windows：**未移植**（本文件依赖 ALSA/PulseAudio 子进程、dlopen、POSIX spawn）
+// ===========================================================================
+// 整个 go2cpp_media 目标在 WIN32 下由 cmake/Go2CppMedia.cmake 跳过，因此这里
+// 不需要为每个类方法提供 Windows 实现；但**入口级**能力探测与工厂必须给出
+// 明确原因，不能静默失败、也不能返回「看似可用」的空实现。错误码使用
+// `ErrorCode::kPlatformUnsupported`（见 include/go2cpp/error/error.hpp）。
+//
+// 语义差异（WindowsCantDo）：Linux 上这些入口失败时返回「具体原因」（没装
+// pulseaudio、arecord 不存在……），调用方可以降级到合成源；Windows 上
+// 整个音频链路不存在，降级目标本身也不存在，因此每个入口都报告平台能力缺失。
+
+#include "go2cpp/error/error.hpp"
+#include "go2cpp/media/audio.hpp"
+
+#include <memory>
+#include <string>
+
+namespace go2cpp::media {
+namespace {
+
+/// @brief 把「平台能力缺失」写成可读原因；文本来自 PlatformAbilityError。
+std::string PlatformUnsupportedReason(const char* ability) {
+    auto error = ::go2cpp::error::PlatformAbilityError(
+        ability, "Windows 未移植：ALSA/PulseAudio 子进程与 dlopen 只有 Linux 实现");
+    if (error) {
+        return error->Message();
+    }
+    return "kPlatformUnsupported (media.audio)";
+}
+
+bool SetPlatformError(std::string* error, const char* ability) {
+    if (error != nullptr) {
+        *error = PlatformUnsupportedReason(ability);
+    }
+    return false;
+}
+
+}  // namespace
+
+// 能力探测：一律 false，并由 ProbeAudioCodecs().detail 给出原因。
+bool PulseAudioAvailable() {
+    return false;
+}
+bool PulseCaptureAvailable() {
+    return false;
+}
+bool PulsePlaybackAvailable() {
+    return false;
+}
+bool AlsaCaptureAvailable() {
+    return false;
+}
+bool AlsaPlaybackAvailable() {
+    return false;
+}
+
+// 采集工厂：返回 nullptr，并把 kPlatformUnsupported 的原因写进 error。
+std::unique_ptr<AudioSource> CreatePulseAudioCapture(const AudioCaptureConfig& config,
+                                                     std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.pulse_capture");
+    return nullptr;
+}
+
+std::unique_ptr<AudioSource> CreateAlsaAudioCapture(const AudioCaptureConfig& config,
+                                                    std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.alsa_capture");
+    return nullptr;
+}
+
+std::unique_ptr<AudioSource> CreateSyntheticAudioSource(const AudioCaptureConfig& config,
+                                                        std::string* error) {
+    // 合成源的波形生成是纯计算，但它依赖的 AudioSource/JitterBuffer 运行时
+    // 在 Windows 分支未移植；返回错误而不是「看起来能用、实际不可用」的半成品。
+    (void)config;
+    SetPlatformError(error, "media.audio.synthetic_capture");
+    return nullptr;
+}
+
+std::unique_ptr<AudioSource> CreateAudioSource(const AudioCaptureConfig& config,
+                                               std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.capture");
+    return nullptr;
+}
+
+// 编解码探测：G.711/PCM 直通是纯查表实现，理论上可移植；Opus 走 dlopen。
+// 在补齐 Windows 实现之前，只报告「Opus 不可用」并保留纯计算编解码的可用性，
+// 避免把「能算的东西」也说成不能算。
+AudioCodecAvailability ProbeAudioCodecs() {
+    AudioCodecAvailability result;
+    result.opus = false;
+    result.pcmu = true;
+    result.pcma = true;
+    result.pcm_s16le = true;
+    result.detail = PlatformUnsupportedReason("media.audio.opus_probe");
+    return result;
+}
+
+AudioCodec PreferredAudioCodec() {
+    return AudioCodec::kPcmu;
+}
+
+}  // namespace go2cpp::media
+
+#else  // !defined(_WIN32)
+
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/media/audio.hpp"
 
@@ -2850,3 +2961,5 @@ double AudioSession::jitter_ms() const noexcept {
 }
 
 }  // namespace go2cpp::media
+
+#endif  // defined(_WIN32)

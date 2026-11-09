@@ -6,9 +6,18 @@
 #include <cstring>
 
 #include <fcntl.h>
-#include <sys/mman.h>
+#if !defined(_WIN32)
+#include <sys/mman.h>  // mmap：POSIX 零拷贝读；Windows 没有对应头（改用 pread）
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(_WIN32)
+#include <io.h>  // _commit：FlushFileBuffers 的 CRT 入口（见 Finish 的持久化屏障）
+
+// POSIX 打开标志在 Windows 的等价常量（O_CLOEXEC 等）。
+#include "go2cpp/platform/net_types.hpp"
+#endif
 
 #include "go2cpp/storage/kv.hpp"
 
@@ -20,6 +29,22 @@ namespace {
 constexpr std::uint64_t kMagic = 0x314B5650324F4F47ull;  // "GO2OPVK1"
 constexpr std::size_t kFooterSize = 48;
 constexpr std::size_t kOutLimit = 256 * 1024;
+
+/// @brief 把整个文件读进堆缓冲（Windows 无 mmap 时的回退路径）。
+/// @return true 成功；false 读取失败/短读（调用方应放弃打开这个表）。
+bool ReadAllInto(int fd, std::size_t size, std::string* buffer) {
+  buffer->resize(size);
+  std::size_t off = 0;
+  while (off < size) {
+    const ssize_t n =
+        ::pread(fd, &(*buffer)[off], size - off, static_cast<off_t>(off));
+    if (n <= 0) {
+      return false;
+    }
+    off += static_cast<std::size_t>(n);
+  }
+  return true;
+}
 
 inline int Compare(std::string_view a, std::string_view b) {
   const std::size_t n = a.size() < b.size() ? a.size() : b.size();
@@ -293,8 +318,29 @@ bool SSTableBuilder::Finish() {
   if (!FlushOut()) {
     return false;
   }
-#if defined(__linux__)
+  // 持久化屏障：必须先把数据落到介质，再 rename 覆盖正式文件名，否则崩溃
+  // 可能让目录项指向一个内容还没写完的 inode。
+  //
+  // 三条路径语义不同，不能互相替代：
+  // - Linux：`fdatasync` 只刷数据 + 定位所需的元数据（不刷 atime/mtime），
+  //   比 `fsync` 快，是写放大最小时的正确选择；
+  // - 其他 POSIX（macOS/FreeBSD）：没有 `fdatasync`，用 `fsync`；
+  // - Windows：CRT `_commit` 内部即 `FlushFileBuffers`（文件级），但 Windows
+  //   CRT **打不开目录**，因此「rename 之后刷目录项」没有等价物。本函数只能
+  //   承诺「文件内容已落盘」，不能承诺「掉电后目录项一定指向新文件」——这是
+  //   平台能力缺失（`kPlatformUnsupported` 的语义），不是可以静默跳过的优化。
+  //   调用方若需要更强的 rename 持久性，只能在 Windows 上改用
+  //   `MoveFileExW(MOVEFILE_WRITE_THROUGH)`（见 docs/WindowsCantDo）。
+#if defined(_WIN32)
+  if (::_commit(fd_) != 0) {
+    return false;
+  }
+#elif defined(__linux__)
   if (::fdatasync(fd_) != 0) {
+    return false;
+  }
+#else
+  if (::fsync(fd_) != 0) {
     return false;
   }
 #endif
@@ -315,11 +361,23 @@ bool SSTableBuilder::Finish() {
 // ---------------------------------------------------------------------------
 
 SSTable::~SSTable() {
+#if !defined(_WIN32)
   if (mapped_ && data_ != nullptr) {
     ::munmap(const_cast<char*>(data_), size_);
   }
+#endif
   if (fd_ >= 0) {
     ::close(fd_);
+    fd_ = -1;
+  }
+  if (delete_on_close_) {
+    // #13 延迟删除：**先关闭句柄/解除映射，再删文件**。
+    // - Windows：`DeleteFileW` 对打开中的文件返回 ERROR_ACCESS_DENIED，所以
+    //   绝不能在打开期间 unlink（`kv.cpp` 的 compaction 已按平台分流）；
+    // - POSIX：此刻删也合法，语义一致（只是比「打开时立即删」晚一些）。
+    // 删除失败（ENOENT/仍被其他句柄占用）不改变析构语义：残留文件只多占盘，
+    // 不会读到旧数据——新快照已不引用它。
+    ::unlink(path_.c_str());
   }
 }
 
@@ -338,22 +396,25 @@ std::unique_ptr<SSTable> SSTable::Open(const std::string& path,
   table->size_ = static_cast<std::size_t>(st.st_size);
 
   if (options.use_mmap) {
+#if defined(_WIN32)
+    // Windows 没有 `<sys/mman.h>`（MinGW/CRT 都不提供）。零拷贝是读路径的
+    // 性能优化而非正确性要求，这里回退到 pread 读入堆缓冲：API 语义不变，
+    // 只影响吞吐（见文件头「读路径默认 mmap」）。
+    if (!ReadAllInto(table->fd_, table->size_, &table->heap_buf_)) {
+      return nullptr;
+    }
+    table->data_ = table->heap_buf_.data();
+#else
     void* m = ::mmap(nullptr, table->size_, PROT_READ, MAP_PRIVATE, table->fd_, 0);
     if (m == MAP_FAILED) {
       return nullptr;
     }
     table->data_ = static_cast<const char*>(m);
     table->mapped_ = true;
+#endif
   } else {
-    table->heap_buf_.resize(table->size_);
-    std::size_t off = 0;
-    while (off < table->size_) {
-      const ssize_t n = ::pread(table->fd_, &table->heap_buf_[off],
-                                table->size_ - off, static_cast<off_t>(off));
-      if (n <= 0) {
-        return nullptr;
-      }
-      off += static_cast<std::size_t>(n);
+    if (!ReadAllInto(table->fd_, table->size_, &table->heap_buf_)) {
+      return nullptr;
     }
     table->data_ = table->heap_buf_.data();
   }

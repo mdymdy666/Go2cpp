@@ -17,6 +17,18 @@
 option(GO2CPP_WITH_MEDIA "Build go2cpp media (X11 capture -> encode -> Bento -> decode -> render)" OFF)
 
 if (GO2CPP_WITH_MEDIA)
+    # --- Windows：暂不支持（能力降级，不 FATAL）---
+    # media 的三块 Linux 专属依赖在 Windows 上都没有实现：
+    #   ① 采集 capture_x11.cpp：X11/XShm（Windows 无 X11）；
+    #   ② 音频 audio.cpp：ALSA/PulseAudio 子进程 + POSIX spawn/dlfcn；
+    #   ③ 渲染/编码依赖的 POSIX 进程与文件语义。
+    # 用户显式 -DGO2CPP_WITH_MEDIA=ON 时给出明确原因并跳过整个目标，其余模块
+    # 照常配置/构建；既不是静默忽略，也不是把整个配置直接打断（FATAL）。
+    if (WIN32)
+        message(STATUS "media: Windows 暂不支持（X11/ALSA/PulseAudio/POSIX spawn 均无实现），已跳过 go2cpp_media")
+        return()
+    endif()
+
     # media 只用到 Bento 的「帧编解码 + VideoChannel 分片/重组」这一条最小链路
     # （protocol/relation/congestion/bandwidth/channel 五个 TU），因此单独组一个
     # 子集目标而不是链接完整的 go2cpp_bento：

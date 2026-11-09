@@ -31,8 +31,11 @@
  * ## 持久化与失败语义
  *
  * - `wal_path` 为空 = 纯内存 store（测试/单进程缓存）；
- * - 非空时每次写追加一条 WAL 记录，`fsync_on_write=true`（默认）时写完
- *   `fdatasync`，保证「Put 返回成功 = 崩溃后能读回」；
+ * - 非空时每次写追加一条 WAL 记录；落盘时机由 `durable_mode` 决定：
+ *   `kAlways` 每条 `fdatasync`（Put 返回成功 = 崩溃后能读回），`kPeriodic`
+ *   （默认）按字节/条数攒批刷（崩溃最多丢最后一个窗口），`kOff` 交给 OS。
+ *   Windows 上 `fdatasync` 映射到 `_commit`（内部 `FlushFileBuffers`），
+ *   默认的 `kPeriodic` 因此不会每条写都同步刷盘；
  * - WAL 尾部不完整（断电写一半）在恢复时**截断到最后一条完整记录**并
  *   继续启动；中间的 CRC 错误视为损坏，`Open` 返回失败（不能静默跳过，
  *   否则 revision 会断裂）。
@@ -81,12 +84,38 @@ struct MetadataEvent {
     bool deleted{false};
 };
 
+/// WAL 落盘策略：决定「什么时候」把追加的数据真正刷到存储介质。
+/// @details `fdatasync`（Windows 上由 `platform/net_types.hpp` 映射到 CRT
+///          `_commit`，内部即 `FlushFileBuffers`）是 WAL 追加路径上最贵的调用。
+///          每条都刷等于把一次顺序追加变成一次同步 IO，NTFS 上实测吞吐掉一个
+///          数量级；攒批刷则是「崩溃最多丢一个窗口」换吞吐。
+enum class DurableMode : std::uint8_t {
+    /// 每条写都刷盘：`Put`/`Delete` 返回成功即保证崩溃后能读回（原
+    /// `fsync_on_write=true`）。
+    kAlways = 0,
+    /// 按 `fsync_interval_bytes` / `fsync_interval_records` 攒批刷盘（**默认**）。
+    /// 崩溃最多丢最后一个未刷窗口；`Sync()` 与析构/`CloseWal()` 会强制刷。
+    kPeriodic = 1,
+    /// 不主动刷，交给内核/OS 缓存回写；崩溃可能丢最后一段（原
+    /// `fsync_on_write=false`）。
+    kOff = 2,
+};
+
 /// `MetadataStore` 打开参数。
 struct MetadataStoreOptions {
     /// WAL 文件路径；空 = 纯内存（不持久化）。
     std::string wal_path;
-    /// true：每次写 `fdatasync`（崩溃不丢已返回成功的写）；false：由内核回写。
+    /// 兼容旧字段：仅在 `durable_mode` 保持默认值且本字段为 `false` 时生效
+    /// （等价 `kOff`，保留「显式关掉刷盘」的旧写法）。显式设置 `durable_mode`
+    /// 时以它为准；新代码请直接用 `durable_mode`。
     bool fsync_on_write{true};
+    /// WAL 落盘策略。默认 `kPeriodic`：Windows 上不再每条 `_commit`。
+    DurableMode durable_mode{DurableMode::kPeriodic};
+    /// `kPeriodic` 的字节阈值：未刷数据累计到该值就刷一次（默认 1 MiB）。
+    std::size_t fsync_interval_bytes{1u << 20};
+    /// `kPeriodic` 的记录数阈值（默认 64 条）：1000 条小记录只刷 ~16 次，
+    /// 同时把掉电窗口限制在 64 条以内。
+    std::uint32_t fsync_interval_records{64};
     /// 内存中保留的可重放事件条数上限（0 = 不保留历史，`Replay` 只能重放游标之后的新事件）。
     std::size_t max_events{4096};
     /// true：回调在写线程内同步执行（顺序最强，禁止回调内写）；false：后台线程派发。
@@ -106,6 +135,7 @@ struct MetadataStoreStats {
     std::uint64_t recover_records{0};  ///< 启动时从 WAL 恢复的记录数。
     std::uint64_t recovered_bytes{0};  ///< 启动时读取的 WAL 字节数。
     std::uint64_t truncated_bytes{0};  ///< 恢复时被截断的不完整尾部字节数。
+    std::uint64_t wal_fsyncs{0};       ///< WAL 实际刷盘次数（验证攒批效果）。
     std::uint64_t last_revision{0};
     std::size_t subscriptions{0};
     std::size_t entries{0};
@@ -271,6 +301,23 @@ class MetadataStore {
      */
     bool Flush();
 
+    /**
+     * @brief 把 WAL 中尚未刷盘的数据强制刷到存储介质（checkpoint 屏障）。
+     *
+     * @return true = 已刷（或内存模式无需刷）；false = 刷盘失败，`LastError()` 有原因。
+     *
+     * ## 定位
+     * `kPeriodic`/`kOff` 下唯一的「主动持久化」入口：调用方在 checkpoint、
+     * 优雅关闭或跨进程交接前调用它，把「最多丢一个窗口」收紧到「此刻之前的
+     * 写已落盘」。不调用也不会损坏数据，只是崩溃时可能丢最近一个窗口。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：任意线程；内部持 `m_mutex`，会与写路径串行；
+     * - 失败语义：返回 false 时攒批计数不回退（下次刷盘会重试整段）；
+     * - 不变量：返回 true 后，此前所有成功返回的写都已在介质上。
+     */
+    bool Sync();
+
     /// @brief 统计快照。
     MetadataStoreStats GetStats() const;
 
@@ -292,8 +339,12 @@ class MetadataStore {
 
     /// @brief 打开并恢复 WAL；失败返回 false 并写 `m_last_error`。
     bool OpenWal();
-    /// @brief 追加一条记录并（可选）fdatasync；调用方必须持有 `m_mutex`。
+    /// @brief 追加一条记录并按 `durable_mode` 决定是否刷盘；调用方必须持有 `m_mutex`。
     bool AppendWalLocked(const MetadataEvent &event);
+    /// @brief 立即 `fdatasync` 当前 WAL 并清零攒批窗口；调用方必须持有 `m_mutex`。
+    bool SyncWalLocked();
+    /// @brief 按 `durable_mode` 与阈值判断是否要刷盘，需要则调用 `SyncWalLocked()`。
+    bool MaybeSyncWalLocked();
     /// @brief 关闭 WAL 文件（幂等）。
     void CloseWal();
     /// @brief 异步派发线程主体。
@@ -336,6 +387,9 @@ class MetadataStore {
     bool m_closed{false};
 
     int m_wal_fd{-1};
+    std::uint64_t m_wal_fsyncs{0};               ///< 实际刷盘次数（统计/测试用）。
+    std::uint64_t m_wal_bytes_since_fsync{0};    ///< 上次刷盘后累计的 WAL 字节。
+    std::uint32_t m_wal_records_since_fsync{0};  ///< 上次刷盘后累计的记录条数。
     std::uint64_t m_recover_records{0};
     std::uint64_t m_recovered_bytes{0};
     std::uint64_t m_truncated_bytes{0};

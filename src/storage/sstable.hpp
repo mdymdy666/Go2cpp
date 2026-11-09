@@ -98,7 +98,7 @@ class SSTableBuilder {
   bool finished_ = false;
 };
 
-// 只读 SSTable（mmap）。
+// 只读 SSTable（mmap；Windows 无 mmap，回退 pread）。
 class SSTable {
  public:
   static std::unique_ptr<SSTable> Open(const std::string& path,
@@ -117,6 +117,35 @@ class SSTable {
   std::uint64_t num_entries() const { return num_entries_; }
   std::uint64_t file_size() const { return size_; }
   const std::string& path() const { return path_; }
+
+  /**
+   * @brief 标记「最后一个读者关闭后删除文件」（Windows 兼容的延迟删除）。
+   *
+   * ## 为什么需要
+   * Compaction 完成后旧段不再被新快照引用，但**可能仍有读者持有它**。
+   * POSIX 允许 `unlink` 一个已打开的文件（inode 由 fd/mmap 引用保活），
+   * 所以 `kv.cpp` 在 POSIX 上立即删；Windows 的 `DeleteFileW` 对打开中的
+   * 文件返回 `ERROR_ACCESS_DENIED`，**不能**在打开时删。这里把删除推迟到
+   * `~SSTable()`：先关闭句柄/解除映射，再删文件。
+   *
+   * ## 语义差异（WindowsCantDo）
+   * - POSIX：调用方可以直接 `unlink`（立即释放目录项，磁盘空间在最后一个
+   *   读者释放后回收）；
+   * - Windows：必须走本接口，删除时机取决于最后一个 `shared_ptr` 释放，
+   *   期间目录项与磁盘空间都还在。这是平台能力缺失，不是可以静默跳过的
+   *   优化——调用方必须知道 Windows 上旧段可能滞留。
+   *
+   * ## 并发/失败语义
+   * - 调用约束：任意线程，但**必须在发布新快照之后**调用（否则新读者仍可能
+   *   拿到旧表）；重复调用幂等；
+   * - 失败语义：析构中的删除失败被忽略（文件残留只多占盘，不会读到旧数据：
+   *   新快照已不引用它）；
+   * - 不变量：返回后不再有**新**读者能打开该文件（调用方负责先摘除引用）。
+   */
+  void MarkForDeletionOnClose() { delete_on_close_ = true; }
+
+  /// @brief 是否已标记「关闭后删除」（测试/诊断用）。
+  bool delete_on_close() const { return delete_on_close_; }
   bool MayContain(std::string_view key) const;
   // 复用调用方算好的哈希（多段查询时省掉重复的 Hash32）。
   bool MayContain(std::string_view key, std::uint32_t hash) const;
@@ -144,6 +173,7 @@ class SSTable {
   const char* bloom_ = nullptr;
   std::size_t bloom_size_ = 0;
   std::uint64_t num_entries_ = 0;
+  bool delete_on_close_ = false;  ///< 关闭后删除（Windows 延迟删除，见上）。
 };
 
 // 顺序迭代一个 SSTable（Compaction 的 k 路归并输入）。

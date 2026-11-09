@@ -19,6 +19,43 @@
  * @copyright MIT License
  */
 
+#if defined(_WIN32)
+
+// ===========================================================================
+// Windows：**未移植**（X11 / XShm 只有 Linux 实现；Windows 无 X11 头与库）
+// ===========================================================================
+// 整个 go2cpp_media 目标在 WIN32 下由 cmake/Go2CppMedia.cmake 跳过。这里保留
+// 入口级桩：`X11Available()` 返回 false，`CreateX11Capture()` 返回 nullptr 并把
+// `kPlatformUnsupported` 的原因写进 `error`——调用方可以据此显式降级到合成源，
+// 而不是拿到一个「看似创建成功、实际抓不到帧」的对象。
+
+#include "go2cpp/error/error.hpp"
+#include "go2cpp/media/capture.hpp"
+
+#include <memory>
+#include <string>
+
+namespace go2cpp::media {
+
+bool X11Available() {
+    return false;
+}
+
+std::unique_ptr<VideoSource> CreateX11Capture(const X11CaptureConfig& config, std::string* error) {
+    (void)config;
+    auto platform_error = ::go2cpp::error::PlatformAbilityError(
+        "media.capture.x11", "Windows 未移植：X11/XShm 采集只有 Linux 实现");
+    if (error != nullptr) {
+        *error = platform_error ? platform_error->Message()
+                                : std::string("kPlatformUnsupported (media.capture.x11)");
+    }
+    return nullptr;
+}
+
+}  // namespace go2cpp::media
+
+#else  // !defined(_WIN32)
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
@@ -374,3 +411,5 @@ std::unique_ptr<VideoSource> CreateX11Capture(const X11CaptureConfig& config, st
 }
 
 }  // namespace go2cpp::media
+
+#endif  // defined(_WIN32)

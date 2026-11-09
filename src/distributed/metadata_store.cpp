@@ -123,7 +123,13 @@ void BestEffortTruncate(int fd, off_t offset) {
 
 } // namespace
 
-MetadataStore::MetadataStore(MetadataStoreOptions options) : m_options(std::move(options)) {}
+MetadataStore::MetadataStore(MetadataStoreOptions options) : m_options(std::move(options)) {
+    // 兼容旧字段：显式 `fsync_on_write=false` 且没显式给 durable_mode 时，
+    // 保持旧语义「不主动刷」（kOff）。显式设置的 durable_mode 优先。
+    if (!m_options.fsync_on_write && m_options.durable_mode == DurableMode::kPeriodic) {
+        m_options.durable_mode = DurableMode::kOff;
+    }
+}
 
 Result<std::unique_ptr<MetadataStore>> MetadataStore::Open(
     const MetadataStoreOptions &options) {
@@ -308,6 +314,9 @@ bool MetadataStore::OpenWal() {
 
 void MetadataStore::CloseWal() {
     if (m_wal_fd >= 0) {
+        // 关闭前强制刷一次：即使 kPeriodic/kOff 也把已确认的写落到介质，
+        // 否则「Close 之后重开恢复」会丢掉最后一段（优雅关闭必须无窗口）。
+        (void)SyncWalLocked();
         ::close(m_wal_fd);
         m_wal_fd = -1;
     }
@@ -328,12 +337,63 @@ bool MetadataStore::AppendWalLocked(const MetadataEvent &event) {
         BestEffortTruncate(m_wal_fd, start);
         return false;
     }
-    if (m_options.fsync_on_write && ::fdatasync(m_wal_fd) != 0) {
-        m_last_error = DescribeErrno("fdatasync wal");
+    m_wal_bytes_since_fsync += record.size();
+    ++m_wal_records_since_fsync;
+    if (!MaybeSyncWalLocked()) {
+        // 刷盘失败：回滚这条记录，让调用方看到明确的失败，而不是「写成功但没落盘」。
         BestEffortTruncate(m_wal_fd, start);
+        m_wal_bytes_since_fsync -= record.size();
+        if (m_wal_records_since_fsync > 0) {
+            --m_wal_records_since_fsync;
+        }
         return false;
     }
     return true;
+}
+
+bool MetadataStore::SyncWalLocked() {
+    if (m_wal_fd < 0) {
+        return true;  // 纯内存模式：没有需要刷的东西。
+    }
+#if defined(_WIN32)
+    // Windows：`fdatasync` 由 platform/net_types.hpp 映射到 CRT `_commit`，
+    // 内部即 `FlushFileBuffers(文件句柄)`——文件级语义与 POSIX 对齐。
+    // 差异：Windows CRT 打不开目录，所以「rename 之后刷目录项」没有等价物；
+    // 本模块只承诺「文件内容已落盘」，目录项持久化交给 NTFS 日志/卷缓存。
+#endif
+    if (::fdatasync(m_wal_fd) != 0) {
+        m_last_error = DescribeErrno("fdatasync wal");
+        return false;
+    }
+    ++m_wal_fsyncs;
+    m_wal_bytes_since_fsync = 0;
+    m_wal_records_since_fsync = 0;
+    return true;
+}
+
+bool MetadataStore::MaybeSyncWalLocked() {
+    bool need = false;
+    switch (m_options.durable_mode) {
+        case DurableMode::kAlways:
+            need = true;
+            break;
+        case DurableMode::kPeriodic:
+            need = m_wal_bytes_since_fsync >= m_options.fsync_interval_bytes ||
+                   m_wal_records_since_fsync >= m_options.fsync_interval_records;
+            break;
+        case DurableMode::kOff:
+            need = false;
+            break;
+    }
+    if (!need) {
+        return true;
+    }
+    return SyncWalLocked();
+}
+
+bool MetadataStore::Sync() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return SyncWalLocked();
 }
 
 void MetadataStore::EnqueueLocked(const MetadataEvent &event) {
@@ -668,6 +728,7 @@ MetadataStoreStats MetadataStore::GetStats() const {
         stats.recover_records = m_recover_records;
         stats.recovered_bytes = m_recovered_bytes;
         stats.truncated_bytes = m_truncated_bytes;
+        stats.wal_fsyncs = m_wal_fsyncs;
     }
     {
         std::lock_guard<std::mutex> lock(m_queue_mutex);

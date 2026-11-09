@@ -32,6 +32,7 @@
 
 namespace {
 
+using go2cpp::distributed::DurableMode;
 using go2cpp::distributed::MetadataEvent;
 using go2cpp::distributed::MetadataStore;
 using go2cpp::distributed::MetadataStoreOptions;
@@ -413,6 +414,95 @@ void TestOpenErrorMapping() {
     std::filesystem::remove_all(dir, error);
 }
 
+/**
+ * #38 回归：默认 `kPeriodic` 下批量写 1000 条只应刷少数几次（而不是 1000 次）。
+ * 按 64 条阈值：1000/64 = 15 次；再显式 `Sync()` 一次 = 16。断言用区间
+ * [10, 20]，既能抓住「退化成每条刷」（=1000）也能抓住「完全不刷」（=0）。
+ * 同时验证 Sync 之后的写全部可恢复。
+ */
+void TestDurablePeriodicBatches() {
+    go2cpp_tests::announce("metadata_store.durable_periodic");
+    const std::string dir = MakeTempDir("go2cpp_metadata_periodic");
+    const std::string path = dir + "/wal";
+    MetadataStoreOptions options;
+    options.wal_path = path;  // 默认 durable_mode = kPeriodic
+    options.sync_callbacks = true;
+    {
+        auto opened = MetadataStore::Open(options);
+        GO2CPP_CHECK(opened.ok());
+        auto store = std::move(opened.value);
+        for (int i = 0; i < 1000; ++i) {
+            GO2CPP_CHECK(store->Put("k" + std::to_string(i), "v", nullptr).ok());
+        }
+        const auto stats = store->GetStats();
+        GO2CPP_CHECK(stats.wal_fsyncs >= 10);
+        GO2CPP_CHECK(stats.wal_fsyncs <= 20);
+        GO2CPP_CHECK(stats.wal_fsyncs < 100);  // 绝不允许退化成每条一刷
+        const std::uint64_t before = stats.wal_fsyncs;
+        GO2CPP_CHECK(store->Sync());
+        GO2CPP_CHECK(store->GetStats().wal_fsyncs == before + 1);
+    }
+    {
+        auto reopened = MetadataStore::Open(options);
+        GO2CPP_CHECK(reopened.ok());
+        auto store = std::move(reopened.value);
+        auto got = store->Get("k999");
+        GO2CPP_CHECK(got.ok());
+        GO2CPP_CHECK(got.value.value == "v");
+        GO2CPP_CHECK(store->GetStats().recover_records == 1000);
+    }
+    std::error_code error;
+    std::filesystem::remove_all(dir, error);
+}
+
+/// `kAlways`：每条写都刷盘（与旧 `fsync_on_write=true` 语义一致）。
+void TestDurableAlways() {
+    go2cpp_tests::announce("metadata_store.durable_always");
+    const std::string dir = MakeTempDir("go2cpp_metadata_always");
+    MetadataStoreOptions options;
+    options.wal_path = dir + "/wal";
+    options.sync_callbacks = true;
+    options.durable_mode = DurableMode::kAlways;
+    auto opened = MetadataStore::Open(options);
+    GO2CPP_CHECK(opened.ok());
+    auto store = std::move(opened.value);
+    for (int i = 0; i < 100; ++i) {
+        GO2CPP_CHECK(store->Put("a" + std::to_string(i), "1", nullptr).ok());
+    }
+    GO2CPP_CHECK(store->GetStats().wal_fsyncs == 100);
+    std::error_code error;
+    std::filesystem::remove_all(dir, error);
+}
+
+/// `kOff`：写路径不主动刷（旧 `fsync_on_write=false`）；Close 时兜底刷一次。
+void TestDurableOff() {
+    go2cpp_tests::announce("metadata_store.durable_off");
+    const std::string dir = MakeTempDir("go2cpp_metadata_off");
+    MetadataStoreOptions options;
+    options.wal_path = dir + "/wal";
+    options.sync_callbacks = true;
+    options.durable_mode = DurableMode::kOff;
+    {
+        auto opened = MetadataStore::Open(options);
+        GO2CPP_CHECK(opened.ok());
+        auto store = std::move(opened.value);
+        for (int i = 0; i < 100; ++i) {
+            GO2CPP_CHECK(store->Put("b" + std::to_string(i), "2", nullptr).ok());
+        }
+        GO2CPP_CHECK(store->GetStats().wal_fsyncs == 0);
+        GO2CPP_CHECK(store->Sync());  // 显式屏障即使 kOff 也必须真刷
+        GO2CPP_CHECK(store->GetStats().wal_fsyncs == 1);
+    }
+    {
+        auto reopened = MetadataStore::Open(options);
+        GO2CPP_CHECK(reopened.ok());
+        auto store = std::move(reopened.value);
+        GO2CPP_CHECK(store->GetStats().recover_records == 100);
+    }
+    std::error_code error;
+    std::filesystem::remove_all(dir, error);
+}
+
 } // namespace
 
 int main() {
@@ -428,6 +518,9 @@ int main() {
     TestOpenErrorMapping();
     TestBackpressureNoDeadlock();
     TestWatchGapNeedsReplay();
+    TestDurablePeriodicBatches();
+    TestDurableAlways();
+    TestDurableOff();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {
