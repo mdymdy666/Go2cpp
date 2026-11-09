@@ -65,7 +65,7 @@
 | [Q06](Q06-proc-sys.md) | `/proc/sys/*` | 内核参数调优（somaxconn、rmem 等） | Windows 无对应文件系统；注册表只有部分、且不可移植 | 待决策 |
 | [Q07](Q07-dir-fsync.md) | 目录 `fsync` | 保证 `rename` 的目录项落盘（崩溃后不丢名字） | `FlushFileBuffers` 对目录句柄失败；**无任何 API** 能刷目录项 | 待决策 |
 | [Q08](Q08-file-lock-advisory.md) | 文件锁 **advisory** 语义 | 跨进程协作锁（不加锁的进程仍可读写） | `LockFileEx` 是 **mandatory**（锁住的字节别人读写直接失败） | 待决策 |
-| [Q09](Q09-ebpf.md) | eBPF / kprobe | 内核态观测 syscall/sched/net/futex 延迟 | Windows 无「加载内核探针程序」能力；ETW 是事件日志，不能挂 eBPF 程序 | 待决策 |
+| [Q09](Q09-ebpf.md) | eBPF / kprobe | 内核态观测 syscall/sched/net/futex 延迟 | Windows 无「加载内核探针程序」能力；ETW 是事件日志，不能挂 eBPF 程序。**项目侧新事实**：`bpf/` 已有 **7 个探针 / 49 处 `SEC()`**，Windows 侧**两种降级混用**（`tcp_monitor.cpp:17` 空 TU + `net_ebpf_monitor.cpp:440` 错误串） | 待决策 |
 
 > **未列入的「不可能等价」**：`fork`（有 `CreateProcess`）、`epoll`（有 IOCP）、`splice`（有用户态拷贝）、
 > `/proc` 的 CPU/内存类（有 `GetProcessTimes`/`GetProcessMemoryInfo`）、`SO_REUSEPORT`（有用户态分发）、
