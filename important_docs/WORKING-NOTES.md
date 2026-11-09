@@ -24,8 +24,8 @@
 | `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
 | `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
 | `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
-| 待重构清单 | **39 条**：**38 已处理**（P0 6 条全修），仅 `#5` 的 2 个 Linux 专有文件在跑 |
-| 在跑 agent | `ec77c99a`（#5 的 2 文件）、`3a860037`（TODO-1 Error 宽松 API）、`dddac568`（TODO-2 测试接线） |
+| 待重构清单 | **40 条**：**39 已处理**（P0 6 条全修 + `#5` 收尾），剩 **#40 `m_fd` 截断**（方案 B 进行中） |
+| 在跑 agent | `3a860037`（TODO-1）、`dddac568`（TODO-2）、`9638c3f0`（bento SocketHandle）、`a1a7b200`（tunnel+rpc SocketHandle） |
 
 ---
 
@@ -33,7 +33,9 @@
 
 | 任务 | 负责 | 状态 | 备注 |
 |---|---|---|---|
-| #5 的 2 文件（`link.cpp`/`file_browser.cpp`） | `ec77c99a` | 🏃 在跑 | Linux 专有能力，需 `platform/` 下沉 |
+| **#40 `m_fd` 截断（方案 B）**：`bento` | `9638c3f0` | 🏃 在跑 | 6 文件 / 116 处 / 4 声明 |
+| **#40 `m_fd` 截断（方案 B）**：`tunnel`+`rpc` | `a1a7b200` | 🏃 在跑 | 4 文件 / 40 处 / 4 声明 |
+| `#5` 的 2 文件（`link.cpp`/`file_browser.cpp`） | `ec77c99a` | ✅ `c9d10c9` | bento 全目录交叉 0 失败 |
 | TODO-1 Error 宽松 API | `3a860037` | 🏃 在跑 | `ErrorPtr* err = nullptr` + ⚠️ 警告 + `// TODO(loose-api)` |
 | TODO-2 测试接线 | `dddac568` | 🏃 在跑 | `json`/`platform`/`windows` 接进根 ctest |
 | Q06–Q09（`/proc/sys`/目录 fsync/文件锁/eBPF） | `775680d8` | ✅ `51657f4` | 9/9 已决策 |
@@ -57,6 +59,9 @@
 
 | 时间 | 内容 | commit |
 |---|---|---|
+| 17:45 | **方案 B 第一步**：`SocketHandle`/`kInvalidSocket`/`ToNative`/`IsValidSocket` 提升到 `platform/net_types.hpp` | `0225c5e` |
+| 17:40 | **#5 收尾**（`link.cpp`/`file_browser.cpp` 加 `_WIN32` 门，bento 全目录交叉 **0 失败**）+ 新记 #40 | `c9d10c9` |
+| 17:30 | 修 WORKING-NOTES 过期（19→17 份、36→39 条） | `83fa3d0` |
 | 17:10 | `windows-autopilot.md` R5 记录（待重构 38/39 + 文档 100%） | `98312a4` |
 | 16:47 | 工作笔记更新（38/39 已处理） | `3bba617` |
 | 16:46 | **#29 `AtomicRename` 重试 + `MOVEFILE_WRITE_THROUGH`（最后一个 P0）** | `5fcf1b3` |
