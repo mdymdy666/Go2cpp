@@ -25,8 +25,44 @@
 ### 1.1 libuv：在「完成」模型上模拟「就绪」抽象
 （待填：IOCP ↔ epoll 的抽象边界、`uv_poll_t` 的 Windows 实现与代价、`uv_async_t` 为何不能用 `CreateEvent`）
 
-### 1.2 SQLite VFS：文件/锁/删除/同步的两套完整实现
-（待填：`FILE_SHARE_DELETE`、打开中文件删除、目录 fsync 的弱化、`LockFileEx` vs `fcntl`、`xRead/xWrite` 的 offset 原子性）
+### 1.2 SQLite VFS：文件/锁/删除/同步的两套完整实现（已核实，版本 3.8.2）
+
+> 源码：`/tmp/refsrc/sqlite3-3.8.2/src/{os_win.c,os_unix.c,os.h,pager.c,wal.c}`。
+> **两个预设被源码推翻**（原任务描述有误，以本节为准）：
+> 1. `winOpen` 的 `dwShareMode` 是 `FILE_SHARE_READ|FILE_SHARE_WRITE`（`os_win.c:4572`），
+>    **全库无 `FILE_SHARE_DELETE`**；
+> 2. Unix 的 WAL 不是 `shm_open`，是普通 `<db>-shm` 文件 + `mmap(MAP_SHARED)`（`os_unix.c:4233/4415`）。
+
+**核心手法：平台差异只做「能力位上报」，不做 `#ifdef` 渗透。**
+
+| 做法 | 证据 |
+|---|---|
+| Windows 返回能力位 `SQLITE_IOCAP_UNDELETABLE_WHEN_OPEN`，Unix **不返回** | `os_win.c:3192-3195`、`os_unix.c:3953-3964` |
+| 上层 pager 据此决定「journal 何时必须关闭」——**一份逻辑，两套行为** | `pager.c:1778-1795`、`4842-4844` |
+| 删除打开中的文件：**不用共享模式**，而是「保留名字到 close + 删除重试 10 次/25 ms 递增」 | `os_win.c:1844-1863`、`4742-4785` |
+
+**逐项结论**
+
+| 能力 | Unix（file:func） | Windows（file:func） | 差异 | SQLite 的等价方案 |
+|---|---|---|---|---|
+| 文件锁 | `fcntl(F_SETLK)` 非阻塞（注释明说 `F_SETLKW` 从不调用，`os_unix.c:780-788`、`:1451`） | `LOCKFILE_FAIL_IMMEDIATELY`（`os_win.c:2751-2762`） | **粒度**：Unix 进程级（close 任一 fd 丢该 inode 全部锁 → 有未清锁时挂起 fd 不真 close，`os_unix.c:1949-1959`）；Windows 句柄级 + **mandatory** | 两边都非阻塞；崩溃后内核释放，无 stale lock |
+| 目录 fsync | 有，但**只在新建 journal/WAL 时做一次**（`os_unix.c:3568-3584`、`5842-5861`），AIX 等不支持时忽略错误 | **完全没有**：`UNUSED_PARAMETER(syncDir)`（`os_win.c:4732`），`winSync` 只有 `FlushFileBuffers`（`:2674`） | 持久性弱化 | **静默丢弃**（我们不应学它，见 §3） |
+| 带 offset 读写 | **默认 `lseek`+`read`，不是 `pread`**（`os_unix.c:3115-3140`） | `ReadFile` + `OVERLAPPED.Offset`（`os_win.c:2437-2440`） | Unix 侧本就非原子，靠「一连接一串行」保证 | 短读必须补零（`os_win.c:2451-2455`） |
+| WAL 共享内存 | `mmap(MAP_SHARED)` | `CreateFileMappingW` + `MapViewOfFile` | 可见性同源（同一物理页） | 屏障两边都实现为「进/出全局 mutex」；Windows 注释**自认 `MemoryBarrier()` 无效**（`os_win.c:3682` `// does not work -- do not know why not`） |
+| 原子替换 rename | —— | —— | **VFS 没有 `xRename`**（`sqlite.h.in:722-746`） | SQLite 靠**回避覆盖式 rename** 跨平台 → **本项目 `coordinator_snapshot` 的原子替换不能抄它**，只能自封装 `MoveFileExW(REPLACE_EXISTING\|WRITE_THROUGH)` + 重试 |
+| Truncate | —— | `ERROR_USER_MAPPED_FILE` 视为成功并缩小 mmapSize（`os_win.c:2593-2607`） | 错误码差异 | 可抄 |
+| 临时文件 | `open` 后立即 `unlink`（`os_unix.c:5732-5738`） | `FILE_FLAG_DELETE_ON_CLOSE`（`os_win.c:4574-4582`） | 生命周期语义不同 | 可抄 |
+
+**SQLite 自认的 10 条弱化**（写进代码注释/文档，供我们引以为戒）：
+1. `SYNC_NORMAL/FULL` 只有 mac 有区别（`sqlite.h.in:599-609`）；2. AIX 无法目录 fsync；
+3. `SQLITE_DISABLE_DIRSYNC` 可关；4. `winDelete` 注释写「100 ms」实际 25 ms；
+5. **「do not copy this retry logic, it is a hack intended for Windows only」**（`os_win.c:2890-2894`）；
+6. `MemoryBarrier()` 无效；7. mandatory 锁导致锁字节不能存数据（`os.h:203-216`）；
+8. `WIN32_AV_RETRY` 为杀毒软件让路（`sqlite.h.in:797-812`）；
+9. POSIX `close` 丢锁只能延迟关闭；10. WAL 需 NT 内核否则 `#error`（`os_win.c:32-35`）。
+
+**结论**：SQLite 是「能力位 + 回避 + 静默弱化」的组合；我们可以抄它的**能力位模式**与**删除重试策略**，
+但**不能抄它的目录 fsync 静默丢弃**（§3 要求显式拒绝），也**不能指望它给 rename 提供答案**。
 
 ### 1.3 SDL2：线程原语与时间的语义映射
 （待填：`CONDITION_VARIABLE` vs `pthread_cond` 的虚假唤醒/原子释放锁/超时语义、`SRWLOCK` vs `CRITICAL_SECTION`、高精度睡眠的副作用）
@@ -53,9 +89,9 @@
 | 4 | sendmsg/recvmsg | scatter-gather + 消息边界 | `WSASendMsg`/`WSARecvMsg` | 需 `WSAIoctl` 取指针；`iovec`↔`WSABUF` 布局相反 | `WSASendMsg`/`WSARecvMsg` | （libuv 待填） | **ENOSYS（TCP/UDP 全不可用）** | **必须重做** |
 | 5 | sendmmsg/recvmmsg | 一次 N 个数据报，部分成功 | 无直接对应 | 需循环 | 循环 `WSASendMsg`/`WSARecvMsg` | （libuv 待填） | ENOSYS | **必须重做** |
 | 6 | pread/pwrite | 带 offset 的原子读写 | `ReadFile`+`OVERLAPPED.Offset` | `_lseeki64+_read` 非原子 | `ReadFile`/`WriteFile`+OVERLAPPED | （SQLite 待填） | `net_types.hpp` 非原子实现 | **必须重做** |
-| 7 | rename 原子替换 | 覆盖目标、原子 | 目标存在即失败 | 持久性需 `WRITE_THROUGH` | `MoveFileEx(REPLACE_EXISTING\|WRITE_THROUGH)` | （SQLite 待填） | `atomic_file.cpp` 缺 WRITE_THROUGH | **必须重做** |
-| 8 | unlink 打开中文件 | 立即成功（名字消失） | 默认失败 | 需 `FILE_SHARE_DELETE` | `CreateFileW(..., FILE_SHARE_DELETE, ...)` | （SQLite 待填） | 无 Windows 打开实现 | **必须重做** |
-| 9 | 目录 fsync | `fsync(dirfd)` 保证 rename 落盘 | 无 API | 持久性弱化 | 跳过 + 文档化 + 用 `WRITE_THROUGH` 补偿 | （SQLite 待填） | 已 `#if !_WIN32` 跳过 | 显式拒绝（文档化） |
+| 7 | rename 原子替换 | 覆盖目标、原子 | 目标存在即失败 | 持久性需 `WRITE_THROUGH` | `MoveFileEx(REPLACE_EXISTING\|WRITE_THROUGH)` | SQLite VFS **无 xRename**（`sqlite.h.in:722-746`），靠回避，不能抄 | `atomic_file.cpp` 缺 WRITE_THROUGH | **必须重做** |
+| 8 | unlink 打开中文件 | 立即成功（名字消失） | 默认失败 | **无 `FILE_SHARE_DELETE`**（SQLite 3.8.2 实测无此用法） | 保留名字到 close + 删除重试（10 次/25 ms 递增，`os_win.c:1844-1863`），或 `FILE_FLAG_DELETE_ON_CLOSE`（临时文件） | `os_win.c:1844-1863/4742-4785/4574-4582` | 无 Windows 打开实现 | **必须重做** |
+| 9 | 目录 fsync | `fsync(dirfd)` 保证 rename 落盘 | 无 API | 持久性弱化 | **显式拒绝**（返回「不支持」）+ `WRITE_THROUGH` 补偿 | SQLite 是**静默丢弃**（`UNUSED_PARAMETER(syncDir)`，`os_win.c:4732`）——**我们不学它** | 已 `#if !_WIN32` 跳过（静默，需改成显式） | 显式拒绝（文档化） |
 | 10 | shutdown | `SHUT_RD/WR/RDWR` | `SD_RECEIVE/SEND/BOTH`（值相同、名不同） | 名不同 | `net_types.hpp` 补映射 | — | `socket.cpp` 直接转发 | **必须重做** |
 | 11 | errno vs WSA | 线程局部 errno | 两套错误域（WSA/GetLastError） | EINTR 不存在 | `platform::LastSocketErrorCode()` + 映射表 | — | `socket.cpp` 仍读 errno | **必须重做** |
 | 12 | SO_REUSEADDR | 只复用 TIME_WAIT | 允许抢占已监听端口 | **语义相反** | `SO_EXCLUSIVEADDRUSE` | — | 已实现，但 8 处直调 + 签名截断 | **必须重做** |
