@@ -178,7 +178,7 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 41 | **`bento/net/tcp_proxy` 的 3 个 fd 仍是 `int`**（`m_listen_fd`/`listen_fd`/`target_fd`）：与 #40 同类截断风险，`#40` 修复时未在清单内故未动 | `src/bento/net/tcp_proxy.cpp`、`tcp_proxy.hpp` | 正确性 | **P1** | `#40` 修复时发现 |
 | 42 | **`io.cpp` 的 registration token 高 32 位编码限制**：token 用 32 位打包 `(slot << 16) | generation`，Windows 64 位 `SOCKET` 的完整句柄无法装进 token 路由（原有已知项，本次 `intptr_t` 修复未扩大） | `src/network/io.cpp` | 架构 | **P2** | `network` 句柄修复时确认 |
 | 43 | **OpenSSL `SSL_set_fd(int)` 只收 `int`**：Windows 的 `SOCKET` 无法原样传入（上游 API 限制，只能传低 32 位或改用 `BIO_new_socket` 的 `int` 通道） | `src/network/http2/tls_transport.cpp` | 上游限制 | **P2** | `network` 句柄修复时确认 |
-| 44 | **`Json` 析构的 `flat_array_1000` 性能退化 +44%**：根因是「用户声明析构」让 `~vector<Json>` 的销毁从 out-of-line 变内联展开；已用 `always_inline`/`noinline` 压掉大部分，**彻底消除需把 `array_t`/`object_t` 换成自定义容器**（超出「只改析构」的授权范围） | `include/go2cpp/tools/json.hpp` | **性能** | **P2** | `#137` 根治时发现 |
+| 44 | **`Json` 析构的 `flat_array_1000` 性能**：**实测已压到 +25%**（1809 vs 1452 ns，`g++13.3 -O2` 绑核中位；此前报的 +44% 是未绑核/单次的粗测）。**根治需把 `array_t` 换自定义容器**（`B-min`，约 30 处改动，**收益上限 -20%**）；`~Json` 移出 header 的方案**实测反而慢 59% 且破坏 header-only**。**现阶段维持现状**（P2 + 非热路径），见 `RESEARCH-error-and-json-dtor.md` | `include/go2cpp/tools/json.hpp` | **性能** | **P2** | `#137` 根治时发现 + 2026-11-10 复测 |
 
 ### 修法要点（按优先级）
 
