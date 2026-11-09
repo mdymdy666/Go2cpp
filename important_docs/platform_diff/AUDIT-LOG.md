@@ -36,7 +36,7 @@
 | `06-process` | **2** | **2** | **2** | 2 | **2+** | **10** | **A** | ✅ libuv `process.c` 逐行 + **§2.6 四个可编译骨架**（CreateProcessW+HANDLE_LIST / QuoteArg 往返 / Job Object / 命名事件）；**转义往返实测 8/8**；**实测纠错**：`CommandLineToArgvW` 对 argv[0] 有特殊解析 | 维持 |
 | `07-memory` | 1 | 2 | 2 | 2 | 2 | **9** | A | 源码引用偏少（主要靠 `fiber.cpp`） | 补 D1（SQLite/libuv 的 `CreateFileMapping` 细节） |
 | `08-signals` | 2 | 2 | 1 | 2 | 1 | **8** | **B** | 缺「`src/platform/` 无 CtrlHandler/VEH 收口头」的具体设计；`_seh_filter_exe` 未实测 | 补 D3/D5 |
-| `09-diagnostics` | 2 | **2** | 2 | 1 | 1 | **7** | **B** | 缺代码骨架（每个 `/proc` 项的采集函数）；缺「四个 monitor 怎么改」的具体方案 | 补 D2/D4/D5 |
+| `09-diagnostics` | 2 | **2** | 2 | 1 | 1 | **8** | **B** | ✅ §19 六个采集函数骨架（进程 CPU/RSS、meminfo、系统 CPU、TCP 两阶段、getrusage、statvfs；失败一律 `return false` 不填 0）；**MinGW 8.1 实测 failures=0**，并纠错`GetDiskFreeSpaceExW` 必须传 `ULARGE_INTEGER`；**仍缺 D4（边界覆盖）与 D5（四个 monitor 的改法）** | 补 D4/D5 |
 | `10-build-and-linking` | 2 | 1 | 2 | 1 | 2 | **8** | **B** | `/MT` 全量构建未实跑；`dumpbin` CI 脚本未给 | 补 D2/D4 |
 | `11-paths-and-encoding` | 2 | 2 | **2** | 2 | **2+** | **10** | A | ✅ 路径校验层 §12（完整实现 + 4 个调用层）；✅ 大小写扫描**实测**（1 万文件 4.95ms / +casefold 5.89ms = +19%）；全仓 grep `ValidateWindowsPath` 0 命中（确认未落盘） | 维持 |
 | `12-reference-projects` | **2** | 0 | **1+** | 0 | **2** | **5** | C→**B** | ✅ 行号复核完成（Asio `:437`=`do_one` 的 GQCS、`:311`=`post_deferred_completion` 的 PQS；libuv `process.c` 7 个函数行号）；指引章另算 | 维持（指引章标准 ①②③ 中 ② 已过） |
