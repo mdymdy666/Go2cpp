@@ -16,9 +16,9 @@
 
 | # | 模块 | 文件数 | INVENTORY 点数 | 本文小节 | 四档（等价/近似/不可能/不需） |
 |---|---|---:|---:|---|---|
-| 1 | **`src/platform`** | 5 | **31** | §1.2–§1.6 | 11 / 6 / 0 / 14 |
+| 1 | **`src/platform`** | 5 | **31** | §1.2–§1.6 | 10 / 7 / 0 / 14 |
 | 2 | `bpf` | 7 | 19 | §2.2–§2.5 | 0 / 0 / **19** / 0 |
-| 3 | `examples` | 4 | 18 | §3.2–§3.5 | 1 / 14 / 0 / 3 |
+| 3 | `examples` | 4 | 18 | §3.2–§3.5 | 0 / 15 / 0 / 3 |
 | 4 | `src/p2p` | 2 | 12 | §4.2–§4.3 | 2 / 5 / 0 / 5 |
 | 5 | `src/relay` | 1 | 11 | §5.2 | 0 / 2 / **2** / 7 |
 | 6 | `src/app` | 2 | 11 | §6.2–§6.3 | 3 / 3 / 0 / 5 |
@@ -31,7 +31,7 @@
 | 13 | `src/encoding` | 1 | 2 | §13.2 | 2 / 0 / 0 / 0 |
 | 14 | `src/compress` | 1 | 1 | §14.2 | 1 / 0 / 0 / 0 |
 | 15 | `src/hash` | 1 | 1 | §15.2 | 1 / 0 / 0 / 0 |
-| **合计** | — | **35** | **138** | 16 节 | **39 / 37 / 22 / 40** |
+| **合计** | — | **35** | **138** | 16 节 | **37 / 39 / 22 / 40** |
 
 > 每节都带「行号清单」，**行号个数 = 该文件 INVENTORY 点数**；可逐行对账，不存在「抽样代表」。
 > 对账脚本见 §16.1（`grep -c` 直接跑）。
@@ -92,9 +92,9 @@
 | `src/platform/wake_event.cpp` | 11 | 平台分支×5、epoll/io_uring×4、POSIX 头×2 | 1 | 3 | 0 | 7 | 近似等价（已双平台） |
 | `src/platform/steady_clock.cpp` | 7 | 平台分支×5、时间×2 | 1 | 1 | 0 | 5 | 近似等价（已双平台） |
 | `src/platform/last_error.cpp` | 6 | 平台分支×6 | 6 | 0 | 0 | 0 | 等价 |
-| `src/platform/atomic_file.cpp` | 4 | 平台分支×4 | 2 | 2 | 0 | 0 | 等价 / 近似 |
+| `src/platform/atomic_file.cpp` | 4 | 平台分支×4 | 1 | 3 | 0 | 0 | 近似等价（rename 需补偿） |
 | `src/platform/socket_option.cpp` | 3 | 平台分支×2、POSIX 头×1 | 1 | 0 | 0 | 2 | 等价 |
-| **合计** | **31** | — | **11** | **6** | **0** | **14** | — |
+| **合计** | **31** | — | **10** | **7** | **0** | **14** | — |
 
 > **底座依赖图**（谁在用这 5 个文件）：
 > `wake_event.cpp` ← `src/network/io_backend.cpp`（loop 唤醒）、`src/concurrency/scheduler.cpp`；
@@ -469,9 +469,9 @@ const int need = ::WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), n
 |---|---|---|---:|---|
 | **A1** 头选择分支 | 7 | 1 | 平台分支 | 近似 ×1 |
 | **A2** 宽字符转换块 | 16 | 1 | 平台分支 | 近似 ×1 |
-| **A3** `AtomicRename` | 35 | 1 | 平台分支 | 等价 ×1 |
+| **A3** `AtomicRename` | 35 | 1 | 平台分支 | 近似 ×1 |
 | **A4** `DeleteFileIfExists` | 58 | 1 | 平台分支 | 等价 ×1 |
-| **合计** | — | **4** | — | 2 / 2 / 0 / 0 |
+| **合计** | — | **4** | — | 1 / 3 / 0 / 0 |
 
 #### A3 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`（:35/:43）
 
@@ -499,7 +499,7 @@ const int need = ::WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(len), n
 **SQLite 3.8.2** 只用于 `fsync`（`src/os_win.c:2626 winSync` / `:2674 osFlushFileBuffers`），
 **rename 不引它**（本参考树无该实现，见 §0.3）。
 
-**等价性**：`等价`（主语义），**但三条 Windows 特有的失败语义必须补偿**：
+**等价性**：`近似等价`——主语义相同，**但三条 Windows 特有的失败语义必须补偿**：
 
 | 项 | `rename(2)` | `MoveFileExW(REPLACE_EXISTING)` |
 |---|---|---|
@@ -632,7 +632,7 @@ grep -rn 'wake_event\|WakeEvent' src/ --include=*.cpp | grep -v 'src/platform/'
 grep -rn 'AtomicRename' src/ --include=*.cpp | grep -v 'src/platform/'
 ```
 
-**结论**：`src/platform` **31/31 已分析**，四档 11/6/0/14。底座**已具备** Windows 可运行性，
+**结论**：`src/platform` **31/31 已分析**，四档 10/7/0/14。底座**已具备** Windows 可运行性，
 剩 3 条待重构（§16.3 #27/#28/#29）都是「语义精度」而非「能不能编」。
 
 ---
@@ -1052,8 +1052,8 @@ return resident * static_cast<long>(sysconf(_SC_PAGESIZE) / 1024);
 
 | 行号 | 点数 | 类别 | 判定 |
 |---|---:|---|---|
-| 7 | 1 | 动态库（`dlopen libopus`） | 等价 ×1 |
-| **合计** | **1** | — | 1 / 0 / 0 / 0 |
+| 7 | 1 | 动态库（`dlopen libopus`） | 近似 ×1 |
+| **合计** | **1** | — | 0 / 1 / 0 / 0 |
 
 **原代码**
 
@@ -1066,8 +1066,10 @@ return resident * static_cast<long>(sysconf(_SC_PAGESIZE) / 1024);
 `LoadLibraryExW(filename_w, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)`）+ `:uv_dlsym`（`GetProcAddress`）
 ↔ `src/unix/dl.c:uv_dlopen`（`dlopen`）。
 
-**等价性**：`等价`。`dlopen → uv_dlopen/LoadLibraryExW`，`dlsym → GetProcAddress`，
-`dlclose → FreeLibrary`，`dlerror → uv_dlerror`。**差异**在搜索路径：
+**等价性**：`近似等价`。`dlopen → uv_dlopen/LoadLibraryExW`，`dlsym → GetProcAddress`，
+`dlclose → FreeLibrary`，`dlerror → uv_dlerror`。**两处必须补偿**：
+① `dlopen(RTLD_LOCAL)` 在 `LoadLibraryExW` 上**没有对应开关**（默认会把依赖 DLL 并入全局搜索路径，
+需 `LOAD_LIBRARY_SEARCH_*` 收紧）；② **`.so` 文件名与搜索规则不同**：
 `dlopen("libopus.so.0")` 按 `LD_LIBRARY_PATH`/`ld.so.cache` 找，Windows 要显式 `.dll` 路径或
 依赖 `PATH`（`LOAD_WITH_ALTERED_SEARCH_PATH` 会以**该 DLL 所在目录**为基准，比默认更可控）。
 
@@ -1081,8 +1083,8 @@ return resident * static_cast<long>(sysconf(_SC_PAGESIZE) / 1024);
 | `file_transfer_demo.cpp` | 11 | 0 | 11 | 0 | 0 |
 | `bounded_queue_demo.cpp` | 4 | 0 | 2 | 0 | 2 |
 | `media_capture_render_bench.cpp` | 2 | 0 | 1 | 0 | 1 |
-| `audio_e2e_demo.cpp` | 1 | 1 | 0 | 0 | 0 |
-| **合计** | **18** | **1** | **14** | **0** | **3** |
+| `audio_e2e_demo.cpp` | 1 | 0 | 1 | 0 | 0 |
+| **合计** | **18** | **0** | **15** | **0** | **3** |
 
 **L3 结论**：`examples` **不随产品移植**（README §2 L3：抽样 + 分类说明）。
 本节的 18 点已全部**定位 + 判定 + 给替代写法**，满足「标注」要求；
@@ -2387,14 +2389,14 @@ done
 
 | 档 | 点数 | 占比 | 主要来源 |
 |---|---:|---:|---|
-| **等价** | **39** | 28.3% | `last_error` 6、`distributed` 6、`platform` 11、`logging` 3、`config` 3 |
-| **近似等价** | **37** | 26.8% | `examples` 14、`platform` 6、`p2p` 5、`rpc` 4 |
+| **等价** | **37** | 26.8% | `last_error` 6、`distributed` 6、`platform` 10、`logging` 3、`config` 3 |
+| **近似等价** | **39** | 28.3% | `examples` 15、`platform` 7、`p2p` 5、`rpc` 4 |
 | **不可能等价** | **22** | 15.9% | `bpf` 19、`relay` 2、`distributed` 1 |
 | **不需迁移** | **40** | 29.0% | `platform` 14、`relay` 7、`app` 5、`p2p` 5、`tunnel` 5 |
 | **合计** | **138** | 100% | — |
 
-> **怎么读这张表**：39% 的「等价 + 不需迁移」是「已经能过」的部分；
-> 37 个「近似」是**有明确等价物但要写补偿**的部分（工作量主要在这里）；
+> **怎么读这张表**：等价 + 不需迁移 = 77/138（55.8%）是「已经能过」的部分；
+> 39 个「近似」是**有明确等价物但要写补偿**的部分（工作量主要在这里）；
 > 22 个「不可能」是**必须换观测/换实现**的部分（`bpf` 占 19 个，且**不影响产品可运行性**——
 > 监控在 Windows 上换 ETW 即可，不阻塞主功能）。
 
@@ -2436,7 +2438,7 @@ done
 - **`src/platform` 逐文件四件齐**：5/5 文件（§1.2–§1.6 各含「原代码 / 开源库等价 / 等价性 / 迁移方案」）。
 - **`bpf` 按程序类型分组**：4 组（syscall 8 / futex 6 / sched 2 / net 3），每组有
   「为什么 Windows 没有 + ETW 替代」。
-- **四档分布**：等价 39 / 近似 37 / 不可能 22 / 不需 40 = **138**。
+- **四档分布**：等价 37 / 近似 39 / 不可能 22 / 不需 40 = **138**。
 
 **下一步（代码阶段，按优先级）**：
 1. **P0**：`resource.cpp:31` 裸 `<unistd.h>`（MSVC 编不过）+ `atomic_file.cpp:43` rename 重试（数据面正确性）；

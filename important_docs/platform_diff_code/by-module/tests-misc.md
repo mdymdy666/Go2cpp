@@ -19,7 +19,7 @@
 | 4 个重点模块（storage/rd_net/bench/relay）承载真正的平台难点 | 这 4 个给**完整四件齐**（§3.1–§3.4） |
 | 其余 22 个小模块 | 给**模块级判定 + 1 个代表点四件齐**，按模块归并 |
 
-**先给结论**：373 点里 **71 点（19.0%）已等价**、**242 点（64.9%）近似等价（有具体改法）**、
+**先给结论**：373 点里 **70 点（18.8%）已等价**、**243 点（65.1%）近似等价（有具体改法）**、
 **53 点（14.2%）必须 SKIP**、**7 点（1.9%）纯逻辑不需迁移**。SKIP 只集中在 **7 个文件**（§4），
 根因只有三个：Linux `/proc` 计量面、`LD_PRELOAD` 动态链接器注入、Unix 专有信号。
 
@@ -52,7 +52,7 @@
 | 3.7 | `tests/distributed` | 4 | 21 | 3 | 18 | 0 | 0 | `fork + execv("/proc/self/exe")` + 共享内存 → `CreateProcessW` + `CreateFileMappingW` |
 | 3.8 | `tests/replay` | 7 | 19 | 3 | 16 | 0 | 0 | 4 文件用 `pipe(2)` + `/proc/self/status`，其余只 `unistd.h` |
 | 3.9 | `tests/p2p` | 2 | 17 | 6 | 11 | 0 | 0 | 跨进程打洞要 `fork`+`readlink("/proc/self/exe")` |
-| 3.10 | `tests/config` | 4 | 16 | 16 | 0 | 0 | 0 | 4 文件全部已有 `_WIN32`（`_getpid`/`_mkdir`/`_mktemp_s`） |
+| 3.10 | `tests/config` | 4 | 16 | 15 | 1 | 0 | 0 | 4 文件全部已有 `_WIN32`；`test_config_watch` 的 inotify 语义只到目录级 → 近似 |
 | 3.11 | `tests/app` | 3 | 11 | 3 | 8 | 0 | 0 | `test_gateway` 无条件 POSIX 头；其余 3 点已可移植 |
 | 3.12 | `tests/compress` | 1 | 8 | 8 | 0 | 0 | 0 | 支撑层已有 `_WIN32`（含 `sys/wait.h` 门控） |
 | 3.13 | `tests/go_api` | 1 | 8 | 0 | 5 | 3 | 0 | `kill(2)` 跨进程发信号；SIGUSR1/2 在 Windows 根本不存在 |
@@ -69,7 +69,7 @@
 | 3.24 | `tests/math` | 1 | 2 | 0 | 2 | 0 | 0 | 读 `/proc/cpuinfo` 拿 CPU 型号 |
 | 3.25 | `tests/hash` | 1 | 2 | 2 | 0 | 0 | 0 | 已 `_WIN32`（`_getpid`） |
 | 3.26 | `tests/media` | 2 | 2 | 0 | 2 | 0 | 0 | `sys/wait.h` 冗余 + PulseAudio/dlopen 能力面 |
-| — | **合计** | **79** | **373** | **71** | **242** | **53** | **7** | — |
+| — | **合计** | **79** | **373** | **70** | **243** | **53** | **7** | — |
 
 ---
 
@@ -132,7 +132,10 @@ void WriteThenAbort(const std::string& dir, const char* value) {
   但本测试的子进程自己 `KV::Open(dir)`，**不依赖继承**，故差异不影响断言；
 - 异：`_exit(0)` 后的 `WEXITSTATUS` 语义 → `GetExitCodeProcess` 的 `DWORD`，`CHECK` 要改成比较 `== 0`；
 - 异：`fork` 零成本，`CreateProcessW` 约 5–20 ms，15 点里 4 次创建 × 几十次循环会显著变慢 → 需要把
-  「子进程二进制」做成同一可执行文件的 `--crash-child` 子命令（避免依赖外部 exe）。
+  「子进程二进制」做成同一可执行文件的 `--crash-child` 子命令（避免依赖外部 exe）；
+- **口径**：这里是**用法级近似**（用 `CreateProcessW` 复刻测试要的「新地址空间 + 崩溃后回收退出码」），
+  **不等于 API 等价**——`fork(2)` 的「复制地址空间 + 返回两次」在 Windows 上没有 API 级等价物
+  （`os.md` §1.4 按 API 级判**不可能**）。**用法级近似 ≠ API 等价**。
 
 **迁移方案**：
 1. `main(int argc, char** argv)` 增加 `--crash-child=<dir>,<value>` 分支：走 `KV::Open`→`Put`→`_exit(0)`，
@@ -623,8 +626,9 @@ Windows 每一项都有等价物，且**能力必须测**（多进程互斥是�
 **统计行**：`等价 3` ｜ `近似等价 16` ｜ `SKIP 0` ｜ `不需迁移 0`
 
 **判定理由**：录制/回放的核心是**事件格式与重放语义**（纯逻辑），平台依赖只有两处：
-`pipe(2)`（真实 IO 事件源，4 个文件共 6 处）与 `/proc/self/status`（压测 RSS，1 处）。
-`pipe` → `CreatePipe` 是**完全等价**的匿名管道（只是句柄类型不同），`/proc` → `GetProcessMemoryInfo` 近似。
+`pipe(2)`（真实 IO 事件源，3 个文件各 1 处）与 `/proc/self/status`（压测 RSS，1 处）。
+`pipe` → `CreatePipe` 判**近似**（同：单向字节流；异：`HANDLE` 不是 `int` fd、无 `fcntl(O_NONBLOCK)`，
+见下方代表点），`/proc` → `GetProcessMemoryInfo` 近似；3 个 `::getpid()` → `_getpid()` 才是 1:1 等价。
 
 **代表点**：`pipe(2)` 驱动的真实 IO 录制
 **原代码**（`tests/replay/test_io_replay.cpp:15-16`、`:85`）
@@ -642,6 +646,19 @@ Windows 每一项都有等价物，且**能力必须测**（多进程互斥是�
 或 `PeekNamedPipe` 探测。
 **迁移方案**：把 `pipe(fds)` 换成 `go2cpp::os::Pipe(fds)`（产品层应有此封装；若无则新增，内部 `#if` 两分支），
 测试只改一行；`/proc/self/status`（`replay_v5_test_support.hpp:275-277`）换成 `GetProcessMemoryInfo`。
+
+**逐文件对账（7 文件 / 19 点）**：
+
+| # | 文件 | 点数 | 等价 | 近似 | SKIP | 不需 | 依据 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | `test_io_replay.cpp` | 5 | 0 | 5 | 0 | 0 | `pipe(2)` + `syscall(SYS_read/write)`（:85/:129/:135/:155）→ `CreatePipe` + `ReadFile/WriteFile` |
+| 2 | `resource_v5_demo.cpp` | 4 | 0 | 4 | 0 | 0 | `<unistd.h>`/`<sys/syscall.h>`（:25/:26）+ `pipe`（:146）+ `syscall`（:154/:158） |
+| 3 | `test_resources_v5.cpp` | 4 | 0 | 4 | 0 | 0 | `<unistd.h>`/`<sys/syscall.h>`（:32/:33）+ `pipe`（:595）+ `syscall`（:602/:606） |
+| 4 | `replay_v5_test_support.hpp` | 3 | 0 | 3 | 0 | 0 | `/proc/self/status` 读 RSS（:275-277）→ `GetProcessMemoryInfo` |
+| 5 | `test_timer_replay.cpp` | 1 | 1 | 0 | 0 | 0 | `::getpid()`（:92）→ `_getpid()`，1:1 |
+| 6 | `resource_replay_demo.cpp` | 1 | 1 | 0 | 0 | 0 | `::getpid()`（:227）→ `_getpid()`，1:1 |
+| 7 | `test_resource_replay.cpp` | 1 | 1 | 0 | 0 | 0 | `::getpid()`（:33）→ `_getpid()`，1:1 |
+| **合计** | — | **19** | **3** | **16** | **0** | **0** | 3 + 16 = 19 ✓ |
 
 ---
 
@@ -676,21 +693,23 @@ Windows 每一项都有等价物，且**能力必须测**（多进程互斥是�
 
 ### 3.10 `tests/config`（4 文件 / 16 点）
 
-**统计行**：`等价 16` ｜ `近似等价 0` ｜ `SKIP 0` ｜ `不需迁移 0`
+**统计行**：`等价 15` ｜ `近似等价 1` ｜ `SKIP 0` ｜ `不需迁移 0`
 
 **判定理由**：**4 个文件全部已有 `_WIN32` 分支**（`test_config_watch.cpp:36-42`、`:73`；
 `test_config_registry_macro.cpp:23-26`、`:47/:56/:65`；`test_so_manifest.cpp:41-44`、`:52`；
 `test_config_reflect.cpp:41-44`、`:51`），Windows 侧是 `_getpid` + `_mkdir` + `_mktemp_s`。
 **唯一要核实的**：`test_config_watch` 第 3 项断言「写 `.tmp` 再 `rename` → 验证 `IN_MOVED_TO` 路径」——
 `IN_MOVED_TO` 是 **inotify 事件名**（`watch.hpp` 的抽象层），Windows 侧应映射到
-`ReadDirectoryChangesW` 的 `FILE_ACTION_RENAMED_TO`。若产品层 `watch_win32` 已实现该映射，则本点真等价；
-否则要标「Windows 走轮询回退」（测试第 7 项 `prefer_inotify=false` 已覆盖轮询路径）。
+`ReadDirectoryChangesW` 的 `FILE_ACTION_RENAMED_TO`。**但 `ReadDirectoryChangesW` 只有目录级**，
+即使映射完成也要按文件名过滤、拿不到 per-file watch 语义，故统一判**近似等价**
+（测试第 7 项 `prefer_inotify=false` 的轮询路径作为兜底）。
 **代表点**：`rename` 原子替换的监听
 **开源库等价实现**：libuv **1.53.0** `src/win/fs-event.c:uv_fs_event_start`（`ReadDirectoryChangesW`，
 `FILE_NOTIFY_CHANGE_FILE_NAME | LAST_WRITE | SIZE`）——libuv 明确在 Windows 上**只有目录级监听**，
 没有「按单个文件」的 inotify 等价。
-**等价性**：`等价`（测试已用 `prefer_inotify=false` 覆盖轮询路径）+ 一条备注：Windows 的目录监听
-会**多报**同目录其它文件的事件，测试的回调要按文件名过滤（`watch.hpp` 应已做）。
+**等价性**：`近似等价`——`ReadDirectoryChangesW` **只有目录级**（libuv 1.53.0 同样如此），没有
+「按单个文件」的 inotify 等价；Windows 的目录监听会**多报**同目录其它文件的事件，测试的回调必须
+按文件名过滤（`watch.hpp` 应已做），`prefer_inotify=false` 的轮询路径要作为兜底保留。
 **迁移方案**：无需改测试；核实 `FileWatchOptions.prefer_inotify` 在 Windows 上恒为 `false`（轮询），
 并在 `watch_win32` 里保证「目录级事件 → 单文件过滤」不丢事件。
 
@@ -921,6 +940,16 @@ socket 路径 → 命名管道（同 §3.6 改法）；`.sh` → **跨平台 Pyt
 ② 4 个 `.sh` 改成 `tests/scenarios/runner.py`（`subprocess` + `glob` + `socket` 替代 `nc`/`sed`），
    一份脚本跑两平台；③ 断言（`verify_coverage.py` 的事件覆盖）**不变**——那是纯日志解析。
 
+**逐文件对账（4 文件 / 4 点，全部近似）**：
+
+| # | 文件 | 点数 | 等价 | 近似 | SKIP | 不需 | 依据 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | `full_trace/full_trace_scenario.cpp` | 1 | 0 | 1 | 0 | 0 | `/tmp/...sock` + `::getpid()`（:135/:231）→ 命名管道 |
+| 2 | `channel_deadlock/channel_deadlock_demo.cpp` | 1 | 0 | 1 | 0 | 0 | Unix socket 路径驱动（`run_channel_deadlock.sh:85`）→ 命名管道 |
+| 3 | `ctx_cancel_rollback/ctx_cancel_rollback_demo.cpp` | 1 | 0 | 1 | 0 | 0 | `--socket /tmp/...sock`（`run_ctx_cancel_rollback.sh:74/108/132`）→ 命名管道 |
+| 4 | `deadlock_routes/deadlock_routes_server.cpp` | 1 | 0 | 1 | 0 | 0 | `/tmp/go2cpp-scenario-*.sock`（`run_deadlock_scenario.sh:90-97`）→ 命名管道 |
+| **合计** | — | **4** | **0** | **4** | **0** | **0** | 0 + 4 = 4 ✓ |
+
 ---
 
 ### 3.21 `tests/encoding`（1 文件 / 2 点）
@@ -1042,7 +1071,7 @@ Linux `model name` 是内核整理后的串 → 打印可以，**不要用它做
 | distributed | 21 | 3+18+0+0 = **21** ✓ |
 | replay | 19 | 3+16+0+0 = **19** ✓ |
 | p2p | 17 | 6+11+0+0 = **17** ✓ |
-| config | 16 | 16+0+0+0 = **16** ✓ |
+| config | 16 | 15+1+0+0 = **16** ✓ |
 | app | 11 | 3+8+0+0 = **11** ✓ |
 | compress | 8 | 8+0+0+0 = **8** ✓ |
 | go_api | 8 | 0+5+3+0 = **8** ✓ |
@@ -1059,12 +1088,12 @@ Linux `model name` 是内核整理后的串 → 打印可以，**不要用它做
 | math | 2 | 0+2+0+0 = **2** ✓ |
 | hash | 2 | 2+0+0+0 = **2** ✓ |
 | media | 2 | 0+2+0+0 = **2** ✓ |
-| **合计** | **373** | **71 + 242 + 53 + 7 = 373** ✓ |
+| **合计** | **373** | **70 + 243 + 53 + 7 = 373** ✓ |
 
 **文件数**：10+3+7+3+4+8+4+7+2+4+3+1+1+3+1+2+2+2+1+4+1+1+1+1+1+2 = **79** ✓
 （与 INVENTORY 各模块「文件数」之和一致。）
 
-**四档占比**：等价 `19.0%`｜近似等价 `64.9%`｜SKIP `14.2%`｜不需迁移 `1.9%`。
+**四档占比**：等价 `18.8%`｜近似等价 `65.1%`｜SKIP `14.2%`｜不需迁移 `1.9%`。
 
 ---
 
@@ -1092,9 +1121,9 @@ Linux `model name` 是内核整理后的串 → 打印可以，**不要用它做
 |---|---|---|---|
 | 1 | `curl 8.5.0 lib/select.c` 的具体函数边界（`Curl_select` 是否 8.5.0 已拆出 `Curl_pselect`） | 本机无 curl 源码树，只按公开 API 与版本历史引用；**未 read 原文件** | 迁移方案本身不依赖函数名，只依赖「curl 用 select 统一 poll 语义」这一事实 |
 | 2 | libuv 1.53.0 `src/win/tcp.c` 是否在 `uv__tcp_bind` 里设 `SO_EXCLUSIVEADDRUSE`（而非别处） | 同上；本文件依据是「libuv 在 Windows 不设 `SO_REUSEADDR`」这一**已被本项目 `rd_net.md` 记录**的结论 | 若位置不同，修法不变（改测试侧 `SetOpt`） |
-| 3 | `go2cpp/config/watch.hpp` 的 Windows 后端是否已实现 `FILE_ACTION_RENAMED_TO` 映射 | 未读 `src/config/` 的 Windows 后端（该模块状态为 `TODO`，可能尚未写） | §3.10 判「等价」的前提是它已实现；若未实现应降为「近似等价」 |
+| 3 | `go2cpp/config/watch.hpp` 的 Windows 后端是否已实现 `FILE_ACTION_RENAMED_TO` 映射 | 未读 `src/config/` 的 Windows 后端（该模块状态为 `TODO`，可能尚未写） | §3.10 已按统一口径判「近似等价」（`ReadDirectoryChangesW` 仅目录级），该映射只影响补偿细节 |
 | 4 | `go2cpp::os::Pipe` 是否已存在（§3.8 迁移方案提到） | 未在 `include/` 全量检索 | 若不存在，需要新增封装（约 40 行） |
 | 5 | `src/concurrency/context_backend_win32.cpp`（1 点 DONE）是否覆盖 fiber 的**完整切换**（不只是初始化） | 未读该文件；`tests/windows/test_windows_smoke.cpp:15-17` 只说「lease 能编译不能链接」 | 影响 §3.22 的附加约束：Windows 上 `Lease` 测试的前置条件 |
 | 6 | 目标平台是否**必须含 Win7** | 从 `tests/rd_net/test_socket.cpp:12`「Win7 SP1 可用」推断，不是显式声明 | 若只支持 Win10+，§3.6/§3.17 的 AF_UNIX 可直接用，改法更短 |
 | 7 | `tests/bench/ops_bench.cpp` 的「纯逻辑」判断 | 只读了文件头（:1-20），未逐行确认无隐藏 `syscall` | 1 点，影响极小 |
-| 8 | `tests/storage/watch_test.cpp` 是否依赖 inotify（1 点） | 只看了 `mkdtemp`（:49-50），未读全文 | 若依赖 inotify，该点应升为「近似等价（轮询回退）」 |
+| 8 | ~~`tests/storage/watch_test.cpp` 是否依赖 inotify（1 点）~~ | 已按 §3.10 统一口径处理（文件监听走「目录级 + 轮询回退」判近似），本条已闭环 | 已闭环 |

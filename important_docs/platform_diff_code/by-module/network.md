@@ -1,4 +1,4 @@
-# network · `src/network` 代码级迁移分析（22 文件 / 199 点）
+# network · `src/network` 代码级迁移分析（10 文件 / 199 点）
 
 > **本文档层级**：**代码点 → 开源库 `文件:函数`（带版本）→ 等价性 → 迁移方案**。
 > `epoll`/`sendmsg`/`MSG_*`/`errno` 的**语义层论证**（就绪 vs 完成、`WSASendMsg` 契约、
@@ -143,7 +143,7 @@ src/network/websocket.cpp
 
 **迁移方案**：
 1. **不改这 15 行**；
-2. 修 CMake 让 Windows 走 stub（§1.10 的 bug）；
+2. ✅ **已修（`e263bd3`）**：CMake 把 `if (WIN32)` 提到外层，Windows 走 `hook_win32_stub.cpp`（§1.10 保留旧接线记录供回溯）；
 3. 若将来要把 hook 骨架保留成「跨平台空壳」，照 boost 的 `socket_types.hpp` 手法：
    把 `sys/socket.h`/`arpa/inet.h`/`netinet/*` 收敛进 `platform/net_types.hpp` 的 `#if`，
    `hook.cpp` 顶层不再出现任何 POSIX 头（现在已经有 1 个，还差 11 个）。
@@ -430,8 +430,8 @@ return S_ISFIFO(status.st_mode) != 0;
 `LD_PRELOAD` + `dlsym(RTLD_NEXT)`，而这两个机制在 Windows 上**结构性缺失**（§1.3）。
 **迁移方案只有一条**：放弃透明拦截，业务显式走 `go2cpp::network` 的 park 路径。
 
-**已核实的接线 bug（不是推测）**：`cmake/Go2CppModules.cmake:355-362`
-（下面为节选，`...` 是省略的 `${CMAKE_CURRENT_SOURCE_DIR}`）
+**已修（`e263bd3`）的接线 bug（记录供回溯，不是推测）**：`cmake/Go2CppModules.cmake:355-362`
+（下面为**修复前**节选，`...` 是省略的 `${CMAKE_CURRENT_SOURCE_DIR}`）
 
 ```cmake
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)
@@ -443,11 +443,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)
 endif()
 ```
 
-后果：Windows 上 **`go2cpp_hook` 目标根本不存在**，`hook_win32_stub.cpp` **从未被任何构建配置编译**；
-`include/go2cpp/network/hook.hpp:48/50` 声明了 `set_enabled`/`enabled`，Windows 侧**无定义**。
-任何链接 `go2cpp_hook` 的 Windows 目标会失败（或静默缺符号）。
-**修法**（一行级）：把 `if(WIN32)` 提到外层，或改成
-`if(GO2CPP_BUILD_HOOK) if(WIN32) stub else hook endif()`。
+**已修（`e263bd3`）**：把 `if (WIN32)` 提到外层，Windows 恒建 `go2cpp_hook`（`hook_win32_stub.cpp`），Linux 仍由 `GO2CPP_BUILD_HOOK` 控制。
+MinGW 交叉已真编出 `libgo2cpp_hook.dll`（**496,989 字节 / 约 497 KB**，`.build-p0a-win/libgo2cpp_hook.dll`），`hook::enabled()` 有定义、Windows 目标不再缺符号。
+修复前的后果（记录供回溯）：Windows 上 `go2cpp_hook` 目标根本不存在、`hook_win32_stub.cpp` **从未被任何构建配置编译**；
+`include/go2cpp/network/hook.hpp:48/50` 声明了 `set_enabled`/`enabled`，Windows 侧无定义，任何链接 `go2cpp_hook` 的 Windows 目标会失败（或静默缺符号）。
 
 **迁移后的调用链（目标态）**：
 
@@ -892,6 +891,10 @@ if (value & (EPOLLHUP)) mask |= kHangup;                                       /
 | `epoll_wait`（`:120`） | `GetQueuedCompletionStatusEx` | 返回「完成」不是「就绪」（**01 §1** 表） |
 | `EPOLLERR/EPOLLHUP`（`:128-129`） | 完成包的 `Status` 字段 | 错误随完成包返回，不是独立事件位 |
 
+> **口径（层次）**：这里判「不可能」的是 **`epoll` 语义本身**（就绪模型、兴趣集、ET/ONESHOT、mmap ring）；
+> 若按 **`IOManager` 接口层**（`poll`/`wake` 两个 `std::function`）看，IOCP 后端可把这层实现到**近似**
+> （`concurrency.md` §5.1 即按接口层判近似）。层次不同，两者不矛盾。
+
 **⚠ 现状矛盾（代码与注释不一致，已核实）**：
 `:66-72` 的注释写「Linux epoll 使用 ONESHOT，IOManager 在每次消费后显式重新布防」，
 但 `supports_one_shot()` **返回 `false`**，且 `:87` 设的是 `EPOLLET`（边沿）而**没有** `EPOLLONESHOT` 位；
@@ -1237,14 +1240,14 @@ bool enabled() noexcept { return false; }        // :31
 - `:22`（编译门）→ `不需迁移`：stub 已经存在且语义正确（`enabled()` 恒 `false`、
   `OpFromString` 返回 `false` 且**不写 out**，`:48` 注释说明「调用方看到 false 就不该读它」）。
 
-**⚠ 但 stub 没有被接进构建**：`cmake/Go2CppModules.cmake:355-362` 的 `if(WIN32)` 嵌在
-`if(CMAKE_SYSTEM_NAME STREQUAL "Linux" ...)` 里，永远为假（详见 §1.10）。
-所以这 2 点的真实状态是「**代码正确、构建缺失**」——迁移动作不是改这个文件，是修 CMake。
+**✅ 已修（`e263bd3`）**：stub 已接进 Windows 构建（`cmake/Go2CppModules.cmake` 顶层 `if (WIN32)`，MinGW 交叉真编出 `libgo2cpp_hook.dll` 496,989 字节）；下面记录**修复前**的状态供回溯：
+`if(WIN32)` 曾嵌在 `if(CMAKE_SYSTEM_NAME STREQUAL "Linux" ...)` 里永远为假（详见 §1.10），
+那 2 点的真实状态曾是「**代码正确、构建缺失**」——当时迁移动作不是改这个文件，是修 CMake。
 
 **迁移方案**：
-1. 修 CMake（§1.10）；
+1. ✅ 已修（`e263bd3`）：CMake 顶层 `if (WIN32)` 走 stub（§1.10，旧接线记录供回溯）；
 2. 在 CI 里加一条 Windows 链接冒烟：`target_link_libraries(<exe> go2cpp_hook)`，
-   确保 `hook::enabled()` 有定义（现在是**未定义符号**风险）；
+   确保 `hook::enabled()` 有定义（修复前是**未定义符号**风险）；
 3. `:31` 的 `enabled() == false` 要在 `include/go2cpp/network/hook.hpp` 的注释里同步说明
    「Windows 上恒 false，不是 bug 是能力边界」。
 
@@ -1414,7 +1417,7 @@ Windows 侧 `<unistd.h>` 不存在，但也不需要：`net_types.hpp` 已经把
 | 1 | `socket.cpp` 的 13 个 socket 调用在 Windows 上的**运行时**行为 | 只在 MinGW 13 / MSVC 14.44 **编译**通过（**02 §2.5** 自述「运行时批量收发未测」） | Windows 上跑 `go2cpp_net_batch_test`（Linux 侧 46156 checks 已过）+ `ctest -R 'net_batch\|socket\|p2p'` |
 | 2 | `sendfile` → `TransmitFile` 的 `OVERLAPPED` 生命周期 | **未实现**，只有方案（§2.3 第 2 条） | 最小 demo：大文件 + 取消 + 对端关闭三种路径，Application Verifier 查 UAF |
 | 3 | `IocpBackend` | **未写**；01 §6.2 是接口方案，不是代码 | 按 **01 §6.10** 五阶段逐段验收 |
-| 4 | `hook_win32_stub.cpp` 从未被编译 | 已核实 CMake 文本（§1.10），**未在 Windows 上实际构建验证「链接失败」** | Windows 上 `cmake --build` + 链接一个调用 `hook::enabled()` 的 exe |
+| 4 | ~~`hook_win32_stub.cpp` 从未被编译~~ **已修（`e263bd3`）**，旧状态记录供回溯 | 曾核实 CMake 文本（§1.10）；`e263bd3` 后 MinGW 交叉真编出 `libgo2cpp_hook.dll`（496,989 字节） | 已闭环：`cmake --build` 后 DLL 存在、`hook::enabled()` 有定义 |
 | 5 | `pthread_sigmask` 删除后 OpenSSL 路径是否仍安全 | Windows 无 SIGPIPE 是**语言/平台事实**，但本项目自定义 BIO（`:325`）是否被 `SSL_write` 依赖**未实测** | Windows 上删 `ScopedSigpipeBlock` 后跑 TLS 双向传输 + 对端 RST |
 | 6 | `io_backend.cpp` 的 ONESHOT/ET 矛盾对行为的影响 | 只核对了文本（§4.3 ⚠），**未跑对照** | 同一压测在 `EPOLLET` 与 `EPOLLONESHOT` 两种 arm 策略下对比 p99 与丢唤醒次数 |
 | 7 | `quic/picoquic_connection.cpp` 的 Windows 可编译性 | 依赖 picoquic 上游，本项目未在 Windows 编过该后端 | 开 `GO2CPP_WITH_QUIC` 在 Windows 编一次（预期失败，需上游支持） |

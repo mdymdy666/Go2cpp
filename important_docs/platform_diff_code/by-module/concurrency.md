@@ -1279,6 +1279,10 @@ if (deadline.has_value()) {
 > 以下分析的是**被注入的那一侧**（`IOManager` 的 `poll`/`wake` 语义），不是 scheduler 自身的平台依赖：
 > worker 睡在 `epoll_wait` 上、唤醒必须写 `eventfd`，这两件事在 Windows 上必须换成 IOCP 语义，
 > 否则调度器会把 worker 睡死。
+>
+> **口径（层次）**：这 5 点按 **`IOManager` 接口层**（scheduler 只看到 `poll`/`wake` 两个 `std::function`）
+> 判**近似**；**`epoll` 语义本身**（就绪模型/兴趣集/ET/ONESHOT）在 Windows **不可能等价**
+> （`network.md` §4.1）。层次不同，两者不矛盾。
 
 ### 5.2 SC1 平台分支指令（60, 114, 5677：3 点）
 

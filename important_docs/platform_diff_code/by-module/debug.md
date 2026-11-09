@@ -280,6 +280,10 @@ Json ProcessStats() {
 | `fd_limit` | **无**（`_setmaxstdio` 只管 CRT fd，默认 512） | **不可能等价** |
 | 整个 `/proc/self/status` | **无** | **不可能等价** |
 
+> **口径（整文件 vs 单字段）**：这里判**不可能**的对象是**整个文件的全字段**（fd 号 → 目标路径/类型/权限、
+> `fd_limit` 等，Windows 无等价枚举）；若只判**单字段**（句柄数），`GetProcessHandleCount` 可判**近似**
+> （`os.md` §1.7 即按单字段口径判近似）。两处口径不同，不矛盾。
+
 **这个代码点最严重的地方不是「读不到」，而是「读不到时输出 0」**：
 1. `std::ifstream status("/proc/self/status")` **没有检查 `is_open()`**——文件不存在时
    `getline` 循环**一次都不执行**，`out` 里没有 4 个字段（这部分符合注释「留空」）；

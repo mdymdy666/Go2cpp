@@ -97,15 +97,16 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 模块 | 文件数 | 代码点数 | 已完成 | 状态 | commit |
 |---|---:|---:|---:|---|---|
 | `src/concurrency` | 8 | 135 | **135** | ✅ DONE | `7586fe7` |
-| `src/network` | 22 | 199 | **199** | ✅ DONE | `d7c21d9` |
+| `src/network` | 10 | 199 | **199** | ✅ DONE | `d7c21d9` |
 | `src/os` | 22 | 269 | **269** | ✅ DONE | 本提交 |
-| `src/platform` | — | 31 | 0 | TODO | — |
-| `src/storage` | 6 | 29 | **29** | ✅ DONE | 本提交 |
-| `src/path` | 5 | 34 | **34** | ✅ DONE | 本提交 |
-| `src/debug` | 10 | 50 | **50** | ✅ DONE | 本提交 |
-| `src/bento` | 13 | 119 | **119** | ✅ DONE | 本提交 |
-| `src/rd_net` | 4 | 27 | **27** | ✅ DONE | 本提交 |
-| `src/media` | 4 | 27 | **27** | ✅ DONE | 本提交 |
+| `src/platform` | 5 | 31 | **31** | ✅ DONE | `b04467f` |
+| 其余 14 模块（`misc-modules.md`） | 30 | 107 | **107** | ✅ DONE | `b04467f` |
+| `src/storage` | 4 | 29 | **29** | ✅ DONE | 本提交 |
+| `src/path` | 1 | 34 | **34** | ✅ DONE | 本提交 |
+| `src/debug` | 4 | 50 | **50** | ✅ DONE | 本提交 |
+| `src/bento` | 15 | 119 | **119** | ✅ DONE | 本提交 |
+| `src/rd_net` | 2 | 27 | **27** | ✅ DONE | 本提交 |
+| `src/media` | 3 | 27 | **27** | ✅ DONE | 本提交 |
 | `include/go2cpp` | 64 | 365 | **365** | ✅ DONE | 本提交 |
 | `tests/concurrency` | 29 | 187 | **187** | ✅ DONE（L2） | `00a4fac` |
 | `tests/network` | 20 | 204 | **204** | ✅ DONE（L2） | `00a4fac` |

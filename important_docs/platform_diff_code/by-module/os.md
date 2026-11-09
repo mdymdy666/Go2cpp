@@ -132,7 +132,7 @@
 |---|---|---|---:|---|
 | **PF** 平台结构与头 | 12, 20, 43, 46, 61, 62, 64, 65, 66, 68, 69, 70, 71, 72, 919, 1115, 1446, 2660 | 18 | 平台分支 + POSIX 头 | 不需迁移 ×18 |
 | **SIG** 信号常量表 | 179, 180, 187, 193, 194 | 5 | 进程/信号 | 近似 ×5 |
-| **SP** spawn 原语 | 787, 790, 794, 798, 800, 805, 809, 815, 820, 826, 833, 836, 839, 843, 1321, 1325, 1327, 1398 | 18 | fork/exec/凭据/rlimit/调度 | 等价 ×1、近似 ×10、不可能 ×7 |
+| **SP** spawn 原语 | 776, 779, 783, 787, 789, 794, 798, 804, 810, 815, 822, 825, 828, 832, 1113, 1117, 1119, 1190 | 18 | fork/exec/凭据/rlimit/调度 | 等价 ×1、近似 ×10、不可能 ×7 |
 | **FD** 子进程 fd 域 | 724, 725, 737, 739, 754, 764, 770, 775, 780, 782, 827, 830, 1213, 1214 | 14 | dup2/dup3/fcntl/close_range/openat | 近似 ×13、不可能 ×1 |
 | **WT** wait/kill/pidfd | 1484, 1485, 1489, 1496, 1498, 1520, 1530, 1532, 1561, 1578, 1588, 1647, 1985, 1998 | 14 | waitpid/pidfd/poll/kill | 近似 ×12、不可能 ×2 |
 | **PR** procfs | 353, 361, 373, 381, 411, 413, 422, 521, 536, 541, 546, 553, 557, 559, 2169, 2171, 2573, 2577 | 18 | `/proc` 读取 + sigaction | 近似 ×17、不可能 ×1 |
@@ -225,30 +225,31 @@ case SIGCHLD: return "SIGCHLD";     // :194
 4. 单测：`SIGKILL` 后 `GetExitCodeProcess == 1`；`SIGTERM` 对无控制台子进程返回
    `kUnsupported` 而不是假装成功。
 
-### 1.4 SP spawn 原语（787, 790, 794, 798, 800, 805, 809, 815, 820, 826, 833, 836, 839, 843, 1321, 1325, 1327, 1398：18 点）
+### 1.4 SP spawn 原语（776, 779, 783, 787, 789, 794, 798, 804, 810, 815, 822, 825, 828, 832, 1113, 1117, 1119, 1190：18 点）
 
 **原代码**（子进程侧的属性设置 + `fork`/`execve` 主体）
 
 ```cpp
-if (plan.new_session && ::syscall(SYS_setsid) < 0) { ... }            // :787
-if (plan.cwd != nullptr && ::syscall(SYS_chdir, plan.cwd) < 0) { ... } // :790
-(void)::syscall(SYS_umask, static_cast<unsigned>(plan.umask_value));   // :794
-limit.rlim_cur = static_cast<rlim_t>(plan.rlimits[index].soft);        // :798
-if (::syscall(SYS_setrlimit, plan.rlimits[index].resource, &limit) < 0) { ... } // :800
-::syscall(SYS_setpriority, PRIO_PROCESS, 0, plan.nice_value) < 0)      // :805
-::syscall(SYS_sched_setaffinity, 0, sizeof(cpu_set_t), &plan.affinity) < 0) // :809
-if (::syscall(SYS_sched_setscheduler, 0, plan.sched_policy, &parameter) < 0) // :815
-const int fd = static_cast<int>(::syscall(                             // :820
-    SYS_openat, AT_FDCWD, "/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC, 0));
-if (::syscall(SYS_write, fd, plan.oom_text, length) < 0) { ... }       // :826
-::syscall(SYS_setgroups, plan.group_count, plan.groups) < 0)           // :833
-if (plan.set_gid && ::syscall(SYS_setgid, plan.gid_value) < 0) { ... } // :836
-if (plan.set_uid && ::syscall(SYS_setuid, plan.uid_value) < 0) { ... } // :839
-(void)::syscall(SYS_execve, plan.exec_path, plan.argv, plan.envp);     // :843
-const long open_max = ::sysconf(_SC_OPEN_MAX);                         // :1321
-const pid_t pid = ::fork();                                            // :1325
-return MakeErrnoError(SpawnErrnoCode(errno), errno, "fork");           // :1327
-while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) { ... }       // :1398
+// 行号以 HEAD 的 grep -n src/os/proc.cpp 为准（2026-11-09 重生成；旧文档 +11 / +208 两段漂移）
+if (plan.new_session && ::syscall(SYS_setsid) < 0) { ... }            // :776
+if (plan.cwd != nullptr && ::syscall(SYS_chdir, plan.cwd) < 0) { ... } // :779
+(void)::syscall(SYS_umask, static_cast<unsigned>(plan.umask_value));   // :783
+limit.rlim_cur = static_cast<rlim_t>(plan.rlimits[index].soft);        // :787
+if (::syscall(SYS_setrlimit, plan.rlimits[index].resource, &limit) < 0) { ... } // :789
+::syscall(SYS_setpriority, PRIO_PROCESS, 0, plan.nice_value) < 0)      // :794
+::syscall(SYS_sched_setaffinity, 0, sizeof(cpu_set_t), &plan.affinity) < 0) // :798
+if (::syscall(SYS_sched_setscheduler, 0, plan.sched_policy, &parameter) < 0) // :804
+const int fd = static_cast<int>(::syscall(
+    SYS_openat, AT_FDCWD, "/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC, 0));  // :810
+if (::syscall(SYS_write, fd, plan.oom_text, length) < 0) { ... }       // :815
+::syscall(SYS_setgroups, plan.group_count, plan.groups) < 0)           // :822
+if (plan.set_gid && ::syscall(SYS_setgid, plan.gid_value) < 0) { ... } // :825
+if (plan.set_uid && ::syscall(SYS_setuid, plan.uid_value) < 0) { ... } // :828
+(void)::syscall(SYS_execve, plan.exec_path, plan.argv, plan.envp);     // :832
+const long open_max = ::sysconf(_SC_OPEN_MAX);                         // :1113
+const pid_t pid = ::fork();                                            // :1117
+return MakeErrnoError(SpawnErrnoCode(errno), errno, "fork");           // :1119
+while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) { ... }       // :1190
 ```
 
 **开源库等价实现**：**libuv 1.53.0** `src/win/process.c:899 uv_spawn`
@@ -263,24 +264,24 @@ while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) { ... }       // :1398
 
 | 行 | 原语 | 等价性 | 补偿 |
 |---|---|---|---|
-| 1325/1327 | `fork` | **不可能** | `CreateProcessW` 重新加载映像，无地址空间复制（06 §1.1–§1.4） |
-| 843 | `execve` | 近似（**只能新建进程，不能替换自身**） | `CreateProcessW`；若语义要求「exec 后同 pid」，无解（06 §2.1） |
-| 1321 | `sysconf(_SC_OPEN_MAX)` | 近似 | `GetProcessHandleCount` 观测；上限用 Job Object `ActiveProcessLimit` 而非 fd 数 |
-| 1398 | `waitpid(...EINTR)` | 近似 | `WaitForSingleObject(INFINITE)`；EINTR 概念消失（无信号中断） |
-| 833/836/839 | `setgroups`/`setgid`/`setuid` | **不可能** | 令牌模型：`CreateProcessAsUserW`/`LogonUserW` + `DuplicateTokenEx`（06 §2.4 只覆盖进程组，凭据需另做） |
-| 798/800 | `setrlimit` | **不可能** | Job Object：`ProcessMemoryLimit`/`ActiveProcessLimit`/`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` |
-| 787 | `setsid` | 近似 | `DETACHED_PROCESS` + `CREATE_NEW_PROCESS_GROUP`（libuv `:1128` 同款） |
-| 790 | `chdir` | **等价** | `SetCurrentDirectoryW`（`CreateProcessW` 的 `lpCurrentDirectory` 可直接传，不必单独 chdir） |
-| 794 | `umask` | 近似 | Windows 无 umask；等价物是 ACL（`SetNamedSecurityInfoW`），粒度不同 |
-| 805 | `setpriority` | 近似 | `SetPriorityClass`（只有 6 档，不是 -20..19 连续值） |
-| 809 | `sched_setaffinity` | 近似 | `SetProcessAffinityMask`（>64 核需 processor group） |
-| 815 | `sched_setscheduler` | 近似 | `SetPriorityClass(REALTIME_PRIORITY_CLASS)`；`SCHED_OTHER/BATCH` 无 1:1 |
-| 820/826 | `/proc/self/oom_score_adj` | 近似 | Job Object `JOB_OBJECT_LIMIT_PROCESS_MEMORY`（只能设上限，不能设「被 OOM 优先杀」的分数） |
+| 1117/1119 | `fork` | **不可能**（API 级） | `CreateProcessW` 重新加载映像，无地址空间复制（06 §1.1–§1.4）。**口径**：API 级不可能；测试代码用 `CreateProcessW` 复刻「用法」判**近似**（`tests-misc.md` §3.1），**用法级近似 ≠ API 等价** |
+| 832 | `execve` | 近似（**只能新建进程，不能替换自身**） | `CreateProcessW`；若语义要求「exec 后同 pid」，无解（06 §2.1） |
+| 1113 | `sysconf(_SC_OPEN_MAX)` | 近似 | `GetProcessHandleCount` 观测；上限用 Job Object `ActiveProcessLimit` 而非 fd 数 |
+| 1190 | `waitpid(...EINTR)` | 近似 | `WaitForSingleObject(INFINITE)`；EINTR 概念消失（无信号中断） |
+| 822/825/828 | `setgroups`/`setgid`/`setuid` | **不可能** | 令牌模型：`CreateProcessAsUserW`/`LogonUserW` + `DuplicateTokenEx`（06 §2.4 只覆盖进程组，凭据需另做） |
+| 787/789 | `setrlimit` | **不可能** | Job Object：`ProcessMemoryLimit`/`ActiveProcessLimit`/`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` |
+| 776 | `setsid` | 近似 | `DETACHED_PROCESS` + `CREATE_NEW_PROCESS_GROUP`（libuv `:1128` 同款） |
+| 779 | `chdir` | **等价** | `SetCurrentDirectoryW`（`CreateProcessW` 的 `lpCurrentDirectory` 可直接传，不必单独 chdir） |
+| 783 | `umask` | 近似 | Windows 无 umask；等价物是 ACL（`SetNamedSecurityInfoW`），粒度不同 |
+| 794 | `setpriority` | 近似 | `SetPriorityClass`（只有 6 档，不是 -20..19 连续值） |
+| 798 | `sched_setaffinity` | 近似 | `SetProcessAffinityMask`（>64 核需 processor group） |
+| 804 | `sched_setscheduler` | 近似 | `SetPriorityClass(REALTIME_PRIORITY_CLASS)`；`SCHED_OTHER/BATCH` 无 1:1 |
+| 810/815 | `/proc/self/oom_score_adj` | 近似 | Job Object `JOB_OBJECT_LIMIT_PROCESS_MEMORY`（只能设上限，不能设「被 OOM 优先杀」的分数） |
 
 **迁移方案**：
 1. `fork`/`execve` 统一改 `CreateProcessW`（libuv `uv_spawn` 的 5 步：命令行构造 → 环境块 →
    三条标准流 → `STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` → `CreateProcessW`）；
-2. **凭据类（833/836/839）在 Windows 侧显式返回 `kUnsupported`**，不要用
+2. **凭据类（822/825/828）在 Windows 侧显式返回 `kUnsupported`**，不要用
    `CreateProcessAsUserW` 假装等价——它要求调用方持 `SE_ASSIGNPRIMARYTOKEN`，
    普通服务进程拿不到（这条必须写进 API 契约）；
 3. `rlimit` 改 Job Object：`Process` 创建时先 `CreateJobObjectW`，把子进程
@@ -439,6 +440,10 @@ struct sigaction action {};                                        // :2577
 | 2169/2171 `oom_score_adj` | OOM 分数 | 近似 | Job Object `ProcessMemoryLimit`（只能设上限） |
 | 2573 `/proc/self/fd` 计数 | 自身 fd 数 | 近似 | `GetProcessHandleCount(GetCurrentProcess(), &n)` |
 | 2577 `sigaction(SIGPIPE)` | 忽略 SIGPIPE | **不可能** | Windows 无 SIGPIPE；写已关闭管道返回 `ERROR_BROKEN_PIPE` 而不是杀进程——**这段应直接删掉** |
+
+> **口径（整文件 vs 单字段）**：本表对 `/proc/self/fd` 判**近似**，对象是**单字段**（句柄数）；
+> 若要求**整文件全字段**（fd 号 → 目标路径/类型/权限），Windows 无等价枚举，应判**不可能**
+> （`debug.md` §1.5 即按整文件口径判不可能）。两者口径不同，不矛盾。
 
 **迁移方案**：
 1. `os/procfs_win.cpp` 提供与 `ReadProcStat`/`CountFdsOf` 同签名的实现，
@@ -2048,9 +2053,9 @@ FromJson(j["futex"], v.futex);     // :837
 
 | 判定 | 点数 | 占比 | 主要构成 |
 |---|---:|---:|---|
-| **等价** | **2** | 0.7% | `chdir`→`SetCurrentDirectoryW`（proc:790）、`lseek`→`SetFilePointerEx`（file:532） |
+| **等价** | **2** | 0.7% | `chdir`→`SetCurrentDirectoryW`（proc:779）、`lseek`→`SetFilePointerEx`（file:532） |
 | **近似等价** | **139** | 51.7% | `open/read/write/pread/pwrite`（file 23）、`opendir/readdir/stat/unlink`（dir 12）、`shm_open/mmap`（shm 9）、`fork/exec/uid/rlimit` 的可替代部分（proc 57）、`mq_*`（mq 5）、`eventfd`（supervisor 1）等 |
-| **不可能等价** | **21** | 7.8% | `fork`（proc:1325/1327）、`setuid/setgid/setgroups`（833/836/839）、`setrlimit`（798/800）、`sigaction`（2577）、`pidfd_open`（1484/1485）、`close_range`（proc:780 / raw_io:102）、`poll/ppoll`（raw_io:52/56）、`dup3`（74）、`pollfd`（channel:571/573）、`grantpt`（pty:138）、`/proc/sys/*`（fileio:159）、`/proc/self/ns/pid`（fileio:302）、`syscall` 汇编（raw_syscall:50） |
+| **不可能等价** | **21** | 7.8% | `fork`（proc:1117/1119）、`setuid/setgid/setgroups`（822/825/828）、`setrlimit`（787/789）、`sigaction`（2577）、`pidfd_open`（1484/1485）、`close_range`（proc:780 / raw_io:102）、`poll/ppoll`（raw_io:52/56）、`dup3`（74）、`pollfd`（channel:571/573）、`grantpt`（pty:138）、`/proc/sys/*`（fileio:159）、`/proc/self/ns/pid`（fileio:302）、`syscall` 汇编（raw_syscall:50） |
 | **不需迁移** | **107** | 39.8% | 22 个文件的 `#if/#else/#endif`（51 行）、POSIX 头 include（44 行）、JSON 字段/类名/纯结构（12 行） |
 | **合计** | **269** | 100% | — |
 

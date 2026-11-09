@@ -2833,7 +2833,7 @@ socklen_t m_target_addr_len = 0;      // :163
 | 24 | `proc.meminfo` | 近似 | `GlobalMemoryStatusEx` |
 | 25 | `proc.cpuinfo` | 近似 | `GetSystemInfo`/`GetLogicalProcessorInformation` |
 | 26 | `proc.self.status` | 近似 | `GetProcessMemoryInfo`/`GetProcessTimes` |
-| 27 | `proc.self.fd` | 近似 | `GetProcessHandleCount`（句柄数，不是 fd 数） |
+| 27 | `proc.self.fd` | 近似 | `GetProcessHandleCount`（句柄数，不是 fd 数）；**口径**：单字段（句柄数）判近似，整文件全字段判不可能（`debug.md` §1.5） |
 | 29 | `ipc.epoll` | **不可能** | Windows 没有 epoll；IOCP 的可用性用 `CreateIoCompletionPort` 探测（失败=不可用） |
 | 30 | `cgroup.version` | 近似 | Windows 没有 cgroup；用 Job Object 的 `IsProcessInJob` 替代「容器限制」探测 |
 | 35 | `fs.root_readonly` | 近似 | `GetVolumeInformationW` 的 `FILE_READ_ONLY_VOLUME` |

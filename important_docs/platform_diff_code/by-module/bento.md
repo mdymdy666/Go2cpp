@@ -470,9 +470,19 @@ std::uint64_t ticks = m_rx_ticks.exchange(0, std::memory_order_acquire);   // �
 `UdpBatchSocket` 在 Windows 上**整个类不可用**（`Resolve`/`Open`/`SendBatch`/`RecvBatch`
 全部 `return false`），不是「慢一点」。
 
-**迁移方案**：1. 门不改；2. 但要在 `udp_batch.hpp` 里给 `static constexpr bool kSupported =
-!defined(__linux__)` 之类的**编译期能力位**，让调用方（`link.cpp` 的 `UdpBatch` 路径）
-`if constexpr` 就分支掉，而不是运行时拿到 `false` 再猜；3. 文档化「Windows 上多队列 UDP 不存在」。
+**迁移方案**：1. 门不改；2. 但要在 `udp_batch.hpp` 里给一个**编译期能力位**——`defined()` 只能用于
+`#if`，**不能写进 `constexpr`**（`!defined(__linux__)` 在 MSVC/MinGW 上直接编译失败）：
+
+```cpp
+#if defined(__linux__)
+inline constexpr bool kMultiQueueUdpSupported = true;
+#else
+inline constexpr bool kMultiQueueUdpSupported = false;
+#endif
+```
+
+让调用方（`link.cpp` 的 `UdpBatch` 路径）`if constexpr` 就分支掉，而不是运行时拿到 `false` 再猜；
+3. 文档化「Windows 上多队列 UDP 不存在」。
 
 ### 2.3 U2 建 socket 与 `SO_REUSEPORT`（179, 195, 201, 218：4 点）★ 重点问题
 
