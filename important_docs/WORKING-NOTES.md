@@ -97,3 +97,52 @@
 - **谁读**：AI agent（会话恢复时第一件事）、人类（快速了解进度）；
 - **谁写**：AI agent（每完成/开始/卡住一项就更新）；
 - **不要写**：长篇过程复述（那是 commit message 的活）、密钥、无关内容。
+
+---
+
+## 8. 需求 TODO 池（用户提出、**先记录不实现**）
+
+> 这里是**用户明确要求「先记 TODO」**的需求。开工前先读这里，做完一项移到 §4。
+
+### TODO-1 · Error 宽松 API 约定（2026-11-10，用户提出）
+
+**背景**：底层模块接口都要接受 `Error`，但 Go 风格的
+`if err := f(); err != nil { ... }` 很啰嗦。
+
+**方案**：对**宽松接口**提供 `func(..., ErrorPtr* err = nullptr)` 重载——
+传 `nullptr` 就**显式忽略错误**。
+
+**必须做的三件事**：
+1. **头文件加统一警告块**（每个宽松重载上方）：
+   > **⚠️ Loose API**：传 `nullptr` 会**吞掉错误**——失败时只返回 `false`/空值且**无原因**。
+   > 只在「确实不关心失败」时用（best-effort 清理/关闭），**业务路径必须用严格 API**。
+2. 每个宽松重载加 `// TODO(loose-api):` 注释，便于 grep 出全部 Loose API；
+3. 文档里维护「**Loose API 清单**」（哪些接口有宽松版本、哪些没有）。
+
+**现状核对（2026-11-10 已 grep）**：
+| 模块 | 现有形态 | 有 `ErrorPtr*` 吗 | 有 `= nullptr` 默认值吗 |
+|---|---|---|---|
+| `tunnel`/`relay`/`frame`/`bento` | `bool func(..., ErrorPtr* err)` | ✅ 有 | ❌ **没有** |
+| `os` | `OsError` / `ProcErrorCode` / `Result<T>` | ❌ 无 | — |
+| `network` | `int error` + `ok()` + `Result` | ❌ 无 | — |
+
+**结论**：**部分做了**——输出参数有，但**缺**「`nullptr` 默认值 + 警告 + TODO 标记 + 清单」。
+
+**范围建议**：先做「**约定 + 文档 + 1 个示范模块**」（建议 `platform` 或 `os`），
+其余模块后续逐个跟进。
+
+### TODO-2 · 测试接线与覆盖补强（2026-11-10，`14 §11` 实测）
+
+**实测缺口**（`14-verification-playbook.md` §11）：
+- **11 个 `tests/` 目录不在根 ctest**：未接线 3（`json` 18 / `platform` 1 / `windows` 1）、
+  开关 OFF 5（`bento` 89 / `bench` 23 / `media` 15 / `app` 12 / `go_api` 7）、
+  独立工程 2（`error` 6 / `rd_net` 4）、Python 1（`enhanced`）；
+- **覆盖薄 3 处**：`src/os` 的 proc/file/dir、`src/network` 的 sendmsg 族、**`src/platform`（零 ctest）**。
+
+**优先级（`14 §11` 的 Top3）**：
+1. **`src/platform`**——13 章所有跨平台补偿方案的落点，却**零 ctest**；
+2. **`src/json`**——18 个测试**已写好**，只差接线（`grep 'tests/json' cmake/` = 0 行）；
+3. **`src/os`** 的 proc/file/dir——P0-2 的空 TU 修复后需要覆盖。
+
+**验收**：`ctest --test-dir <build> -N` 的用例数从 **208** 上升；新增模块的用例**真的跑过**
+（不是只注册）。
