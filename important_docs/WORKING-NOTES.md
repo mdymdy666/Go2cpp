@@ -59,6 +59,7 @@
 
 | 时间 | 内容 | commit |
 |---|---|---|
+| 18:30 | **`#137 fiber_stack_limit_full` 修复**（真根因是析构递归爆栈，非栈大小）→ **全量 0 failed** | 待提交 |
 | 18:20 | 撤回第 3 次误提交的 `http_loadgen.go` | `3144c8e` |
 | 18:15 | **`network` 的 `std::intptr_t` → `SocketHandle`（189 → 0）** + 记 #42/#43 | `bf60ada` |
 | 18:00 | `tcp_proxy` 最后 1 处 `int client_fd` | `95b36bf` |
@@ -206,29 +207,36 @@
 
 ---
 
-### D-6 · `#137 go2cpp_fiber_stack_limit_full` 是**环境相关失败**（**需你决定要不要修**）
+### D-6 · `#137 go2cpp_fiber_stack_limit_full` —— **已修**（我此前误判为「环境相关」）
 
-- **现象**：全量 ctest 的**唯一稳定失败**（`exit=1`），但**输出里没有任何 `FAIL` 行**，只有
-  stderr 末行 `[full] 存在失败场景`；全部 32 行输出里的断言都打印 `=1`（通过）。
-- **测试在测什么**（从它的输出看）：
-  - 「解析 200000 层 = **被信号杀死**（上游解析器用堆上的 `states` 显式栈，非递归）」；
-  - 「同一文档 `dump()` = **被信号杀死**，拷贝 = **被信号杀死**（**预期都是被信号杀死**）」；
-  - 「128 KiB 栈上的临界深度：`dump()` = **910 层**，拷贝 = **2042 层**」。
-- **根因判断**：这个 `[full]` 用例**故意用「进程被信号杀死」当预期**（证明「解析成功 ≠ 安全」）。
-  但**实际会不会被杀，取决于进程栈大小**（`ulimit -s` / 线程栈），
-  在**栈更大的环境里 `dump()`/拷贝可能不被杀** → 与预期不符 → `g_failures` 非 0，
-  而**失败详情没被打印**（输出在 `fork` 隔离/信号路径里丢了）。
-- **为什么没修**：
-  1. 它**不是代码 bug**——`dump()`/拷贝的递归是 JSON 库的既有行为，测试本身就是在**测量**这个边界；
-  2. 把「被信号杀死」写成预期，在任何环境都**不可靠**（栈大小、ASLR、`fork` 继承都会影响）；
-  3. 正确修法是**改测试**（把「崩溃」改为「限深后不崩溃」这类**可复现断言**），
-     但 `tests/concurrency/fiber_stack_limit_full.cpp` **在仓库里找不到源文件**
-     （`cmake/Go2CppTests.cmake:1183` 引用了 `concurrency/fiber_stack_limit_full`，
-     `tests/concurrency/` 下只有 `bench_fiber_stack_opt.cpp`）——**源文件位置存疑**。
-- **我暂定**：**标为「环境相关基线失败」**，不硬修；全量验收时按「失败数 ≤ 2 且含 `#137`」判定。
-- **需确认**：你要不要我**找到源文件并改成可复现断言**？（可能是生成文件或别处 `#include`）
+> **⚠️ 本节是我 2026-11-10 写错的判断，已被 `bf505dcf` 推翻并修复，保留作教训。**
 
----
+**我当时的错判**：说它是「环境相关（栈大小）」，且说「源文件找不到」。
+
+**真相（agent 实测）**：
+- **源文件真实存在**：`user/modules/concurrency/fiber_stack_limit_full.cpp`（28 KB）。
+  `cmake/Go2CppTests.cmake:1183` 属 **`GO2CPP_EXAMPLES`** 列表，消费方是
+  `add_executable(go2cpp_${name} user/modules/${name}.cpp)`（`:1213-1219`）——
+  **不是 `tests/` 路径、不是死条目、无 `configure_file` 生成**。
+- **真根因**：场景 5 的 `parse_only` 断言期望 `kOk`，但 **200000 层 `Json` 结果在 Fiber 内析构递归爆栈**
+  → `kCrash`。其余断言全过，所以 `exit=1` 却**没有任何 `FAIL` 行**。
+  我把那行「解析 200000 层 = 被信号杀死」**误读成了预期**。
+
+**修法**（`bf505dcf`，只改该测试文件）：
+1. `parse` 结果**故意泄漏**（`new` + `_exit`，不跑析构）——断言只覆盖「**解析 + 构建**」，
+   不碰「析构递归」这个**已知会爆栈**的点；
+2. `WIFSIGNALED` 精确到 **`WTERMSIG == SIGSEGV`**（不再只判「被信号杀死」）；
+3. 子进程显式 `setrlimit(RLIMIT_STACK, 128 KiB)`——**结果可复现**；
+4. 每个场景失败打印 `[full][FAIL]`（此前失败是静默的）；
+5. 场景 1/5 补打印此前不显示的布尔值。
+
+**验证**：
+- `ctest -R fiber_stack_limit_full` **连跑 3 次 Passed**（2.55 / 2.66 / 2.83 s），单跑 `exit=0`；
+- **全量 `ctest -j4`：239 tests，0 failed，3 skipped**（`tools-migration`/`cli`/`replay`），
+  `#137` 在其中 **Passed 1.35 s**。
+
+**建议**：**不要删** `cmake` 那行注册（它是正常的 examples 注册）。
+
 
 ## 10. 用户离场期间的自主决策记录
 

@@ -51,6 +51,7 @@
 #include <unistd.h>
 
 #include <alloca.h>
+#include <csignal>
 #include <pthread.h>
 
 #include <cstdlib>
@@ -77,16 +78,27 @@ constexpr std::size_t kProbeCeiling = 200000U;               // 深度搜索上�
 
 // ============================================================ 公共工具
 
-/** @brief 一次隔离探深的结局。 */
-enum class Outcome { kOk, kCrash, kOther };
+/**
+ * @brief 一次隔离探深的结局。
+ *
+ * @details 本项目没有 SIGSEGV handler、没有 sigaltstack，所以**爆栈的唯一
+ *          内核表现是 SIGSEGV**。因此把「被信号杀死」拆成两档：
+ *          - `kSegv`：`WIFSIGNALED && WTERMSIG == SIGSEGV` —— 才判定为爆栈；
+ *          - `kCrash`：被**其它**信号杀死（SIGABRT/SIGBUS…）—— 不是爆栈，
+ *            必须当成失败暴露出来，不能被「只要是信号就算崩」蒙混通过。
+ *          旧实现只判 `WIFSIGNALED`，会把一次 `abort()` 误判成爆栈。
+ */
+enum class Outcome { kOk, kSegv, kCrash, kOther };
 
 /// 结局的中文描述（输出用）。
 const char* describe(Outcome outcome) {
     switch (outcome) {
         case Outcome::kOk:
             return "正常返回";
+        case Outcome::kSegv:
+            return "被 SIGSEGV 杀死";
         case Outcome::kCrash:
-            return "被信号杀死";
+            return "被其它信号杀死";
         case Outcome::kOther:
             return "其它结局";
     }
@@ -122,6 +134,14 @@ Outcome run_isolated(Body&& body) {
         return Outcome::kOther;
     }
     if (pid == 0) {
+        // 把子进程的栈上限钉死在 128 KiB：本测试对「爆栈」的判定只依赖
+        // **显式指定**的栈大小（Fiber 的 kDefaultStack / pthread 的 attr），
+        // 与父进程继承的 `ulimit -s` 无关；这里再兜底一次，保证即使换到
+        // 栈更大的环境，子进程内的默认线程栈也不会改变结论。
+        struct rlimit stack_limit;
+        stack_limit.rlim_cur = static_cast<rlim_t>(kDefaultStack);
+        stack_limit.rlim_max = static_cast<rlim_t>(kDefaultStack);
+        (void)::setrlimit(RLIMIT_STACK, &stack_limit);
         const int devnull = ::open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             (void)::dup2(devnull, STDOUT_FILENO);
@@ -136,7 +156,8 @@ Outcome run_isolated(Body&& body) {
         return Outcome::kOther;
     }
     if (WIFSIGNALED(status)) {
-        return Outcome::kCrash;
+        // 只有 SIGSEGV 才是「栈溢出」；其它信号说明是别的 bug，必须暴露。
+        return WTERMSIG(status) == SIGSEGV ? Outcome::kSegv : Outcome::kCrash;
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         return Outcome::kOk;
@@ -290,6 +311,7 @@ bool scenario_probe_depth() {
               << per_depth_thread << " B）\n"
               << "  关系校验：帧越大越浅=" << frame_monotone
               << " 线程栈远深于 Fiber=" << thread_much_deeper
+              << " 临界深度在合理区间=" << fiber_reasonable
               << "（Release 基准实测：1022 / 340 / 65497）\n";
     return ok;
 }
@@ -497,18 +519,26 @@ bool scenario_parse_vs_recursion() {
 
     constexpr std::size_t kDeep = 200000;  // 远超任何递归操作能承受的深度
 
-    // ① 只解析（结果在子进程里析构，不 dump、不拷贝）
+    // ① 只解析：结果**故意泄漏**在堆上。
+    //    深 Json 树的析构是递归的（vector<Json> 逐层析构），200000 层在
+    //    128 KiB Fiber 栈上必然 SIGSEGV；那测到的是「析构爆栈」而不是
+    //    「解析爆栈」。`new` + `_exit()`（不跑析构）才能把断言收敛到
+    //    「解析 + 结果构建」阶段本身。
     const Outcome parse_only = run_isolated([&] {
         go2cpp::Fiber fiber(
             [&] {
                 const std::string text = nested_json(kDeep, false);
-                const go2cpp::JsonParseResult result = go2cpp::ParseJson(text, kDeep);
-                if (!result.ok()) {
+                auto* result =
+                    new go2cpp::JsonParseResult(go2cpp::ParseJson(text, kDeep));
+                if (!result->ok()) {
                     ::_exit(3);
                 }
+                // 故意不 delete：泄漏 200000 层 Json 树，避免析构递归爆栈。
             },
             kDefaultStack);
-        (void)fiber.resume();
+        if (!fiber.resume()) {
+            ::_exit(5);
+        }
     });
 
     // ② 同一份深文档上 dump()；③ 拷贝一份
@@ -521,14 +551,18 @@ bool scenario_parse_vs_recursion() {
     const std::size_t copy_limit =
         find_critical_depth([&](std::size_t d) { return probe_copy(d); });
 
-    const bool ok = parse_only == Outcome::kOk && dump_crash == Outcome::kCrash &&
-                    copy_crash == Outcome::kCrash &&
-                    dump_limit >= 100 && dump_limit <= 6000;
+    const bool dump_is_segv = dump_crash == Outcome::kSegv;
+    const bool copy_is_segv = copy_crash == Outcome::kSegv;
+    const bool dump_limit_in_range = dump_limit >= 100 && dump_limit <= 6000;
+    const bool ok = parse_only == Outcome::kOk && dump_is_segv && copy_is_segv &&
+                    dump_limit_in_range;
 
     std::cout << "  解析 " << kDeep << " 层 = " << describe(parse_only)
-              << "（上游解析器用堆上的 states 显式栈，非递归）\n"
+              << "（预期正常返回：解析与结果构建都用显式栈，不递归；"
+                 "结果已故意泄漏以免析构爆栈）\n"
               << "  同一文档 dump() = " << describe(dump_crash) << "，拷贝 = "
-              << describe(copy_crash) << "（预期都是被信号杀死）\n"
+              << describe(copy_crash) << "（预期都是被 SIGSEGV 杀死）\n"
+              << "  临界深度区间校验=" << dump_limit_in_range << "（要求 100..6000）\n"
               << "  128 KiB 栈上的临界深度：dump() = " << dump_limit
               << " 层，拷贝 = " << copy_limit << " 层\n"
               << "  ★ 结论：「解析成功」不等于「安全」—— 深文档进入程序后，"
@@ -637,12 +671,22 @@ int main() {
     disable_core_dumps();  // 探深会故意让子进程爆栈
 
     bool ok = true;
-    ok = scenario_probe_depth() && ok;
-    ok = scenario_recursion_to_iteration() && ok;
-    ok = scenario_switch_fiber() && ok;
-    ok = scenario_bounded_depth() && ok;
-    ok = scenario_parse_vs_recursion() && ok;
-    ok = scenario_json_nesting() && ok;
+    // 每个场景独立执行、独立报错：任何场景失败都打一行 `[full][FAIL]`，
+    // 杜绝「exit=1 但输出里没有任何 FAIL 行」这种不可诊断的失败。
+    const auto run = [&ok](int index, const char* name, bool (*scenario)()) {
+        const bool passed = scenario();
+        if (!passed) {
+            std::clog << "[full][FAIL] 场景" << index << "（" << name
+                      << "）断言不成立\n";
+        }
+        ok = passed && ok;
+    };
+    run(1, "探深", &scenario_probe_depth);
+    run(2, "递归改迭代", &scenario_recursion_to_iteration);
+    run(3, "换 Fiber 续跑", &scenario_switch_fiber);
+    run(4, "显式限深", &scenario_bounded_depth);
+    run(5, "解析与递归", &scenario_parse_vs_recursion);
+    run(6, "JSON 深层嵌套", &scenario_json_nesting);
 
     std::clog << (ok ? "[full] 6 个场景全部通过\n" : "[full] 存在失败场景\n");
     return ok ? 0 : 1;
