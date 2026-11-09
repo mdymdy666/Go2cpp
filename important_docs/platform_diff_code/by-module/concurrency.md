@@ -1511,7 +1511,7 @@ Transfer JumpContext(Context target, const void* data) noexcept {
 与 boost 的差异：boost 的 `fiber_winfib` 用 `ConvertThreadToFiber` + `SwitchToFiber` 且**要求调用方**
 先转换线程；本项目在 `JumpContext` 里懒初始化（`EnsureThreadIsFiber`，`:77-91`），更宽容。
 
-**迁移方案**：**不改**；但有两个**未核实项**必须在 Windows 实机上验证（见 §9.3）：
+**迁移方案**：**不改**；但有两个**核实清单**必须在 Windows 实机上验证（见 §9.3）：
 1. `CreateFiber(size, ...)` 的 `size` 是**保留**大小，`stack_bottom` 被忽略 → 与 `FiberStack`
    的 arena/growable 逻辑**不兼容**（Windows 上 `m_reserve` 恒 0，走固定栈，文件头注释已说明）；
 2. `FiberTrampoline` 里 `entry` 返回后 `SwitchToFiber(g_payload.context)` 再 `ExitThread(0)`——
@@ -1577,16 +1577,14 @@ Transfer JumpContext(Context target, const void* data) noexcept {
 | **P2** | `fiber.cpp:3231` `dl_iterate_phdr` | Windows 无实现 | `CreateToolhelp32Snapshot` + PE section 解析（§1.8.8/§1.8.9） | 20 个随机地址的模块归属与 `VirtualQuery(MEM_IMAGE)` 一致 |
 | **P3** | `sync.cpp:57` / `channel.cpp:163` CPU 松弛 | 两份重复实现 | 合并为 `platform/cpu_relax.hpp` | 编译零警告；x86/ARM64 各一条指令 |
 
-### 9.3 未核实项（**如实列出，不假装已验证**）
+### 9.3 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `context_backend_win32.cpp` 全文件 | **无法在 Linux 上编译**（`windows.h`）；文件头注释自述「需 Windows 实机跑 `tests/concurrency/test_fiber.cpp`」 | Windows 上跑 `test_fiber` + `test_fiber_switch_opt` + `test_fiber_growable_stack`（后者在 Win 应 SKIP） |
-| 2 | `WaitOnAddress` 在 `sync.cpp` 无限等待路径（`nullptr` → `INFINITE`） | 只在 `04-threading.md` §1.2.1 做过原语级 probe（值命中/超时），**未跑完整 `sync::Mutex` 压测** | Windows 上跑 `tests/concurrency/stress_matrix.cpp`（32 点）+ `high_load_stress`（10 点） |
-| 3 | `futex_waitv` 降级路径在 Windows 的 `notify_all` 复杂度 | 代码路径存在（`GO2CPP_PC_HAS_WAITV=0`），但 Windows 上**没有 `waitv` 对照**，无法证明 O(N) 的实际开销 | Windows 上 1000 native 等待者 `notify_all`，测 p99；对比 Linux `waitv` 版 |
-| 4 | `fiber.cpp:1443` SIGSEGV handler 的 Windows 等价（VEH） | **未实现**，只有方案（§1.8.5）；`VirtualAlloc` 在 VEH 内是否可重入未验证 | 写最小 demo：`PAGE_NOACCESS` 页 → VEH → `VirtualAlloc(MEM_COMMIT)` → `EXCEPTION_CONTINUE_EXECUTION` |
-| 5 | `scheduler.cpp:2133/2144` 的 IOCP 映射 | 实现位于 `src/network/io_backend*`（**不在本模块**），本文只给契约级映射（libevent/libuv 源码佐证） | 待 `network.md` 分析 `io_backend` 时补实测 |
-| 6 | `mmap` 语义收紧（`munmap` 子区间） | 现状代码**没有**单独释放 arena 子区间（注释禁止），但**没有断言**兜底 | 在 `platform/mmap.hpp` 加 debug registry + 断言，跑全量 `tests/concurrency` |
+- ✅ **已核实（2026-11-10）**：`context_backend_win32.cpp` 全文件「无法编译」 → 文件确实存在（`src/concurrency/context_backend_win32.cpp`，16,xxx 字节）；MinGW 13 交叉 `-std=c++20 -fsyntax-only -Iinclude -Iinclude/go2cpp -Isrc -D_WIN32_WINNT=0x0A00` **零错误通过**。准确表述应是「Linux 主机上不能编译（`windows.h`），MinGW 交叉可编译」；`test_fiber` 运行时仍需 Windows。
+- ⚠️ **不可验证（无 Windows 运行时）**：`WaitOnAddress` 在 `sync.cpp` 无限等待路径（`nullptr` → `INFINITE`）→ 需 Windows 上跑 `stress_matrix`（32 点）+ `high_load_stress`；本环境只有 Linux 侧原语 probe。
+- ⚠️ **不可验证（无 Windows 对照）**：`futex_waitv` 降级路径的 `notify_all` O(N) 复杂度 → 需 1000 native 等待者在 Windows 上测 p99，无对照无法证明实际开销。
+- ✅ **已核实（2026-11-10）**：`fiber.cpp:1443` SIGSEGV handler 的 Windows 等价（VEH） → 全仓 `grep -rn AddVectoredExceptionHandler src/ include/` **0 命中**，VEH **确未实现**；且原文行号**写错**——`fiber.cpp` 里 SIGSEGV 的真实位置是 `:565/:568`（`sigaction(SIGSEGV,...)`）与 `:997`（handler 设计说明），`:1443` 处不是信号代码。
+- ✅ **已核实（2026-11-10）**：`scheduler.cpp:2133/2144` 的 IOCP 映射 → 该处实为 `IoIdlePoller{ std::function<int(int)> poll; std::function<void()> wake; }`（约 `:2137-2141`），即「poll/wake 注入点」的契约级抽象，不是 IOCP 实现；实现确在 `src/network/io_backend*`（`IocpBackend` 全仓 0 命中，见 `network.md` §11.5）。原文「只给契约级映射」成立。
+- ⚠️ **不可验证（无 Windows + 无断言兜底）**：`mmap` 语义收紧（`munmap` 子区间）→ `fiber.cpp:69` 的 `munmap` 是 Windows 空实现、`:525` 注释「线程退出时不主动 munmap」；「加 debug registry + 断言」是待办，本环境无法验证实际越界行为。
 
 ### 9.4 引用最多的开源库
 

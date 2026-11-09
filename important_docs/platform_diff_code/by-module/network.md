@@ -1420,18 +1420,16 @@ Windows 侧 `<unistd.h>` 不存在，但也不需要：`net_types.hpp` 已经把
 | **P2** | `io_backend.cpp:66-72` 注释矛盾 | 注释说 ONESHOT，代码是 ET 且 `supports_one_shot()==false` | **只改注释**，统一口径 | 三处（`io.cpp:346`/`io_backend.cpp:66-72`/`:87`）说法一致 |
 | **P3** | `tls_transport.cpp` 的 `ScopedSigpipeBlock` | Windows 无 SIGPIPE，整段多余 | Windows 不编译；用默认 `BIO_s_socket` | Windows TLS 握手/传输通过，无信号相关分支 |
 
-### 11.5 未核实项（如实列出，不假装已验证）
+### 11.5 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `socket.cpp` 的 13 个 socket 调用在 Windows 上的**运行时**行为 | 只在 MinGW 13 / MSVC 14.44 **编译**通过（**02 §2.5** 自述「运行时批量收发未测」） | Windows 上跑 `go2cpp_net_batch_test`（Linux 侧 46156 checks 已过）+ `ctest -R 'net_batch\|socket\|p2p'` |
-| 2 | `sendfile` → `TransmitFile` 的 `OVERLAPPED` 生命周期 | **未实现**，只有方案（§2.3 第 2 条） | 最小 demo：大文件 + 取消 + 对端关闭三种路径，Application Verifier 查 UAF |
-| 3 | `IocpBackend` | **未写**；01 §6.2 是接口方案，不是代码 | 按 **01 §6.10** 五阶段逐段验收 |
-| 4 | ~~`hook_win32_stub.cpp` 从未被编译~~ **已修（`e263bd3`）**，旧状态记录供回溯 | 曾核实 CMake 文本（§1.10）；`e263bd3` 后 MinGW 交叉真编出 `libgo2cpp_hook.dll`（496,989 字节） | 已闭环：`cmake --build` 后 DLL 存在、`hook::enabled()` 有定义 |
-| 5 | `pthread_sigmask` 删除后 OpenSSL 路径是否仍安全 | Windows 无 SIGPIPE 是**语言/平台事实**，但本项目自定义 BIO（`:325`）是否被 `SSL_write` 依赖**未实测** | Windows 上删 `ScopedSigpipeBlock` 后跑 TLS 双向传输 + 对端 RST |
-| 6 | `io_backend.cpp` 的 ONESHOT/ET 矛盾对行为的影响 | 只核对了文本（§4.3 ⚠），**未跑对照** | 同一压测在 `EPOLLET` 与 `EPOLLONESHOT` 两种 arm 策略下对比 p99 与丢唤醒次数 |
-| 7 | `quic/picoquic_connection.cpp` 的 Windows 可编译性 | 依赖 picoquic 上游，本项目未在 Windows 编过该后端 | 开 `GO2CPP_WITH_QUIC` 在 Windows 编一次（预期失败，需上游支持） |
-| 8 | `address.cpp` 的 `AF_UNIX` 在 Win10 1803+ 的实际行为 | 只按 **02 §7** 的能力表推断，未在 Win10 上跑抽象命名空间用例 | Win10 上构造抽象命名空间地址 → 断言抛 `invalid_argument`；文件系统路径 → `bind` 成功 |
+- ⚠️ **不可验证（无 Windows 运行时）**：`socket.cpp` 的 13 个 socket 调用在 Windows 上的运行时行为 → 本环境无 Windows 运行栈；**替代证据**：MinGW 13 交叉 `-std=c++20 -fsyntax-only src/network/socket.cpp` **零错误**（含 `_WIN32` 分支），编译面成立、行为面未验。
+- ✅ **已核实（2026-11-10）**：`sendfile` → `TransmitFile` 的 `OVERLAPPED` 生命周期 → 全仓 `grep -rn TransmitFile src/ include/` **仅 1 处命中**：`src/network/socket.cpp:2066` 注释「Windows 没有 sendfile（等价物是 TransmitFile，属未实现能力）」。原文「未实现，只有方案」成立。
+- ✅ **已核实（2026-11-10）**：`IocpBackend` → 全仓 `grep -rn IocpBackend src/ include/` **0 命中**，确认「未写」；01 §6.2 只是接口方案。
+- ✅ **已核实（2026-11-10）**：`hook_win32_stub.cpp` 曾「从未被编译」 → commit `e263bd3` 存在；`.build-p0a-win/CMakeFiles/go2cpp_hook.dir/src/network/hook_win32_stub.cpp.obj` 与 `.build-p0a-win/libgo2cpp_hook.dll.a` 均存在 → MinGW 交叉确已编出该目标（原文「已闭环」成立，且证据比原文更硬：有 obj 与导入库）。
+- ⚠️ **不可验证（无 Windows TLS 运行时）**：`pthread_sigmask` 删除后 OpenSSL 路径是否仍安全 → 需 Windows 上 TLS 双向传输 + 对端 RST；本环境无 OpenSSL/Winsock 运行栈。
+- ✅ **已核实（2026-11-10）**：`io_backend.cpp` 的 ONESHOT/ET 矛盾 → 现文件 `src/network/io_backend.cpp:72` 的 `supports_one_shot()` 注释自述「本后端实际注册的是边缘触发（`EPOLLET`），不是一次性布防」并 `return false`，`:88` 处 `event.events = EPOLLERR|EPOLLHUP|EPOLLET` **与注释自洽**。原文所述「注释说 ONESHOT、代码是 ET」的矛盾**已不存在**（已被修掉），仅剩「两种 arm 策略的 p99 对照」未跑。
+- ⚠️ **不可验证（无 picoquic 上游 + 无 Windows 构建）**：`quic/picoquic_connection.cpp` 的 Windows 可编译性 → 文件存在（`src/network/quic/picoquic_connection.cpp`），但 picoquic 依赖不在仓库，无法在本环境编。
+- ⚠️ **不可验证（无 Win10 运行时）**：`address.cpp` 的 `AF_UNIX` 在 Win10 1803+ 的实际行为 → 静态证据已足（`net_types.hpp:42-44` 声明抽象命名空间抛 `invalid_argument`），运行时未验。
 
 ### 11.6 与 `01-io-model.md` / `02-socket.md` 的分工（避免重复）
 
@@ -1461,4 +1459,4 @@ Windows 侧 `<unistd.h>` 不存在，但也不需要：`net_types.hpp` 已经把
 | 模块总表 + 三档分布 | ✅ §11.1 / §11.2（2+28+88+81 = 199） |
 | `hook.cpp` 按拦截函数族分组、不逐点重复 | ✅ H1–H8（§1.2–§1.9），每族给 API 清单 + 行号 + 不可移植原因 + 迁移方案 |
 | 与 01/02 不重复（只引用） | ✅ §11.6 分工表；正文只引 §号，不重抄映射表 |
-| 未核实项如实列出 | ✅ §11.5（8 项） |
+| 核实清单如实列出 | ✅ §11.5（8 项） |

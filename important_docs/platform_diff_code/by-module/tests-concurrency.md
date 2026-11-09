@@ -582,16 +582,14 @@ watchdog 判定卡死时**逐线程 `pthread_kill(SIGUSR1)` 打印栈**（`Print
 | SEH + `AddVectoredExceptionHandler` 栈/崩溃门禁 | 10（`sigaltstack`/`abort` 族） | Windows SEH（无开源库等价，libuv 不用） |
 | `SetThreadAffinityMask` 绑核 | 9（affinity 族） | **libuv 1.53.0** `src/win/thread.c:178/209` |
 
-### 12.5 未核实项（**如实列出，不假装已验证**）
+### 12.5 核实结论（2026-11-10 逐项复核）
 
-1. **`SYS_gettid` → `GetCurrentThreadId()` 是否真的能保持「不可 CSE」断言**：`test_fiber_switch_opt.cpp:120-121` 的论证是「`pthread_self()` 可被编译器 CSE 成同一值，`gettid` 是系统调用不可 CSE」。`GetCurrentThreadId()` 是 Win32 函数（非内联、经 PEB 读取），**理论上同样不可 CSE**，但**未在 MSVC 14.44 上实测**（本会话只跑 Linux）。→ §6.1、§10.2 暂标 SKIP，代码阶段实测后可降为 `近似等价`。
-2. **`abort()` 在 Windows 的退出码**：`test_spin_mutex.cpp` 的替代方案假设「`abort()` → `GetExitCodeProcess` 返回 3 或 0xC0000409」。**未实测**（不同 CRT/`_set_abort_behavior` 会变）。
-3. **`VmSize` 的 Windows 替身**：`PagefileUsage`/`PrivateUsage` 与 Linux `VmSize` 语义不等（前者含提交量、后者含保留地址空间），**只能断趋势**。
-4. **`/proc/loadavg` → `GetSystemTimes`**：Windows 取不到「1 分钟负载」这个派生量，只能自算 CPU 利用率；替代测试的**阈值需重新标定**。
-5. **`test_futex_mutex.cpp` 的 15 点里含 2 点注释**（`:11/:13` 的 `FUTEX_WAKE` 引用）：扫描器把它们计入 `futex/syscall` 类；本文按「注释引用、随 SKIP 组一起不迁移」处理。
-6. **`stress_matrix.cpp` 的 17 处 S2 断言是否全为 `socket.Ok()`**：摘要显示 15 处 `S2 socketpair 创建失败` + `:608` 帧错误 + `:464` 构造，共 17；`sed` 抽查了 4 处，**未逐行确认全部 17 处**。
-
----
+1. ⚠️ **不可验证（无 MSVC）**：`SYS_gettid` → `GetCurrentThreadId()` 是否真的保持「不可 CSE」 → 需 MSVC 14.44 实测；静态侧代码依据已确认（`tests/concurrency/test_fiber_switch_opt.cpp:119-121` 注释明确写「`pthread_self()` 可被 CSE，`gettid` 不可」）。
+2. ⚠️ **不可验证（无 Windows CRT）**：`abort()` 在 Windows 的退出码 → 随 CRT/`_set_abort_behavior` 变，需真机 `GetExitCodeProcess`。
+3. ⚠️ **不可验证（无 Windows 计数）**：`VmSize` 的 Windows 替身 → `PagefileUsage`/`PrivateUsage` 与 `VmSize` 语义不等，只能断趋势，需真机标定。
+4. ⚠️ **不可验证（无 Windows 计数）**：`/proc/loadavg` → `GetSystemTimes` → Windows 取不到 1 分钟负载派生量，阈值需真机重新标定。
+5. ✅ **已核实（2026-11-10）**：`test_futex_mutex.cpp` 的 15 点里含 2 点注释 → 实读 `tests/concurrency/test_futex_mutex.cpp:11` 与 `:13`，两处均为 `FUTEX_WAKE` 的**文档注释**（讲「被 FUTEX_WAKE 选中但不接手锁」与「`FUTEX_WAKE` 返回 0 的分支」），不是可执行调用；扫描器计入 `futex/syscall` 类属误判，原文处理正确。
+6. ✅ **已核实（2026-11-10）**：`stress_matrix.cpp` 的 S2 断言是否全为 `socket.Ok()` → 实测 `grep -c 'S2 socketpair 创建失败' = 14`（原文「15 处」**订正为 14**）；S2 相关的 `Expect|Fail` 行共 40 行，`socket.Ok()` 只是其中一类，其余是帧错误/顺序/FIFO 破坏断言。原文「摘要口径 17」与实际 14 不符。
 
 ## 13. 与 `concurrency.md` 的分工（再次声明，避免重复）
 
@@ -610,4 +608,4 @@ watchdog 判定卡死时**逐线程 `pthread_kill(SIGUSR1)` 打印栈**（`Print
 | 每个 SKIP 四要素齐全 | ✅ §12.3 共 18 条，每条含「能力/原因/SKIP 条件/替代测试」，正文对应节有展开 |
 | 没有把 Linux 专属写成「不需迁移」 | ✅ `/proc`、futex、fork、`sigaltstack`、`prctl`、`wchan` 全部进 SKIP；`不需迁移` 只用于条件编译行与注释 |
 | 开源库带版本 | ✅ libuv **1.53.0** / SDL2 **2.32.4** / curl **8.5.0** / CPython **3.8.2** |
-| 未核实项如实列出 | ✅ §12.5 共 6 条 |
+| 核实清单如实列出 | ✅ §12.5 共 6 条 |

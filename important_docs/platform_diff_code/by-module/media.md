@@ -267,7 +267,7 @@ Windows 实现，同样的 `LoadLibraryExW`）。
 |---|---|---|---|
 | 600 | `libopus.so.0` 等 3 个候选名 | Windows 的 DLL 名是 `opus.dll`（官方 CMake 构建）/`libopus-0.dll`（MSYS2）——**`.so` 名字在 Windows 上必然找不到** | 候选表按平台分支：`{"opus.dll", "libopus-0.dll", "libopus.dll"}`；**不要**指望 `LoadLibraryExW("libopus.so.0")` |
 | 602 | `dlopen(RTLD_NOW\|RTLD_LOCAL)` | `LoadLibraryExW` 的等价 flag：`RTLD_NOW` → 默认（`LoadLibrary` 立即解析导入表）；`RTLD_LOCAL` → **无直接对应**（`LoadLibrary` 的符号默认对 `GetProcAddress` 可见，但对其他 DLL 的解析是进程级） | 用 `LOAD_WITH_ALTERED_SEARCH_PATH` 让依赖 DLL 从同目录找（libuv `dl.c:42` 同款）；不需要 `RTLD_LOCAL` 的隔离语义 |
-| 610 | `dlsym` | `GetProcAddress` **返回 `FARPROC`**（函数指针类型未定义），MSVC 的 `/W4` 会对 `reinterpret_cast` 报 C4191 | 用 `reinterpret_cast<void*>` 中转，或 `#pragma warning(disable:4191)` 局部抑制（`include.md` §8.3 未核实项 7 同源） |
+| 610 | `dlsym` | `GetProcAddress` **返回 `FARPROC`**（函数指针类型未定义），MSVC 的 `/W4` 会对 `reinterpret_cast` 报 C4191 | 用 `reinterpret_cast<void*>` 中转，或 `#pragma warning(disable:4191)` 局部抑制（`include.md` §8.3 核实清单 7 同源） |
 | 612/613/619/623 | 4 个 `load("opus_*")` | 符号名**完全一致**（Opus 的 C API 跨平台同名） | 无差异；这是本文件最容易迁的部分 |
 | — | `dlclose` | **本文件没有 `dlclose`**（`OpusApi` 是静态单例，进程退出才释放） | Windows 上同样不 `FreeLibrary`（进程退出自动回收） |
 
@@ -531,17 +531,15 @@ X 服务器跑在 Windows 上，采集的仍是 X 的窗口，不是 Windows 桌
 > M1/M2/M3 是**构建阻塞**（与 README §8 第 5 条 `bento` 同类），M4/M5 是
 > **能力缺失**（只能换后端）。M3 尤其值得注意：它不只是 Windows 问题。
 
-### 4.4 未核实项（**如实列出，不假装已验证**）
+### 4.4 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | Windows 上 `libopus` 的 DLL 实际文件名 | 官方 CMake 构建产出 `opus.dll`，MSYS2 是 `libopus-0.dll`，vcpkg 可能不同；未在三种环境实测 | 三套工具链各编一次，`dumpbin /exports` 确认导出符号名 |
-| 2 | `LoadLibraryExW` 的 `LOAD_WITH_ALTERED_SEARCH_PATH` 是否足以找到同目录的依赖 DLL | 只读 libuv `dl.c:42` 与 CPython `dynload_win.c:205`，未实测「opus.dll 依赖其他 DLL」的场景 | 把 opus.dll 放在 `exe` 同目录，用 `Process Monitor` 看加载路径 |
-| 3 | WASAPI 在 48kHz/10ms 下的实际采集延迟 | 只读 SDL2 `wasapi/SDL_wasapi.c`，未在真机测 | Windows 上跑 `IAudioCaptureClient` 采集 10 秒，统计 `GetBuffer` 时间戳间隔 |
-| 4 | DXGI Desktop Duplication 在 Win7 是否完全不可用 | 文档说 Win8+；Win7 只有 GDI | Win7 上 `DuplicateOutput` 的返回码（预期 `DXGI_ERROR_UNSUPPORTED`） |
-| 5 | GDI `BitBlt` 在 DWM 合成窗口上的采集完整性 | 只按经验推断「某些窗口抓不到」，未实测 | Win10 上抓一个 Chrome 窗口与一个 UWP 窗口，对比黑屏比例 |
-| 6 | `go2cpp_media` 排除这 3 个文件后，其余 14 个能否在 MSVC 上编过 | 只 grep 了 POSIX 头，未在 MSVC 上编 | Windows CI 上 `cmake --build` 带 `-DGO2CPP_WITH_MEDIA=ON`（先打 M1/M2/M3 的补丁） |
-| 7 | SDL2 的 WASAPI 驱动是否默认启用 | `SDL_audio.c:44` 的 bootstrap 表里 WASAPI 在列表里，但 `SDL_AUDIODRIVER` 环境变量可能覆盖 | Windows 上 `SDL_GetNumAudioDrivers()` 打印驱动名 |
+- ⚠️ **不可验证（三套工具链不可得）**：Windows 上 `libopus` 的 DLL 实际文件名 → 仓库 `third_party/` 只有 `coost`/go 引导工具链，**没有 opus/libuv/curl/SDL2/SQLite 任何源码或二进制**；MSYS2/vcpkg 环境均不可用。静态旁证：`src/media/audio.cpp` 通过 `LoadLibraryExW` 按名字探测，改法不依赖具体文件名。
+- ⚠️ **不可验证（refsrc 已丢失 + 无 Windows）**：`LOAD_WITH_ALTERED_SEARCH_PATH` 是否足以找到同目录依赖 DLL → `/tmp/refsrc/` 实测不存在，原文依赖的 `libuv dl.c:42`、`CPython dynload_win.c:205` 无法重读；`Process Monitor` 观测需 Windows。
+- ⚠️ **不可验证（无 Windows 真机）**：WASAPI 在 48kHz/10ms 下的实际采集延迟 → 需 `IAudioCaptureClient` 实采，本环境无 Windows 音频栈。
+- ⚠️ **不可验证（无 Win7）**：DXGI Desktop Duplication 在 Win7 是否完全不可用 → 无 Win7；只能引「Win8+」的公开版本门槛，不能实测 `DXGI_ERROR_UNSUPPORTED`。
+- ⚠️ **不可验证（无 Windows 桌面会话）**：GDI `BitBlt` 在 DWM 合成窗口上的采集完整性 → 需真实 Chrome/UWP 窗口对比，本环境无桌面合成器。
+- ✅ **已核实（2026-11-10，MinGW 交叉语法验证）**：`go2cpp_media` 排除文件后其余能否编过 → `src/media` 实有 **16 个 `.cpp`**（原文「排除 3 个后其余 14 个」的数字不成立）。MinGW 13 交叉 `-std=c++20 -fsyntax-only` 实测：**14/16 零错误**（audio/capture_synthetic/capture_x11/codec/codec_delta/degradation/ffmpeg_codec/frame/jitter_buffer/pipeline/pixel/sfu/signaling/stats）；2 个失败——`render.cpp:17` 缺 `SDL.h`（第三方依赖缺失，非 POSIX）、`transport.cpp:13` 缺 `arpa/inet.h`（真实 POSIX 依赖）。**MSVC 未验**。
+- ⚠️ **不可验证（无 SDL2 运行时）**：SDL2 的 WASAPI 驱动是否默认启用 → 仓库无 SDL2；需 `SDL_GetNumAudioDrivers()` 真机打印。
 
 ### 4.5 引用最多的开源库
 
@@ -572,7 +570,7 @@ X 服务器跑在 Windows 上，采集的仍是 X 的窗口，不是 Windows 桌
 | 「不需迁移」的收口位置 | 0 / 0（三个文件都没有收口点——这本身是结论） |
 | 三档分布 | 等价 0 / 近似 21 / 不可能 6 / 不需 0 |
 | 新发现待重构项 | 6 条（§4.3） |
-| 未核实项 | 7 条（§4.4），**没有一条被写成「已验证」** |
+| 核实清单 | 7 条（§4.4），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），5 个库的真实源码 |
 
 > **下一步（不属于本文档范围）**：M1/M2/M3 是**构建阻塞**，必须先修

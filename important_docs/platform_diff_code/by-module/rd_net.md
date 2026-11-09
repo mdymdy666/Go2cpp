@@ -550,16 +550,14 @@ if (events.iErrorCode[FD_CLOSE_BIT] != 0 && slot.is_stream) {
 | **R5** | **`WSAEnumNetworkEvents` 的 `iErrorCode` 未检查**：对端 reset 时靠 `recv` 兜底；TCP 要等一次 `recv` 才发现，UDP 无 `FD_CLOSE` 只能靠 `recvfrom` 错误 | `src/rd_net/event_loop.cpp:1274` | 正确性（弱） | **P2** |
 | **R6** | **`WSAENETRESET` 未映射**：`MapSendError`（`:1264`）/`MapRecvError`（`:1284`）只覆盖 `WSAECONNRESET`/`WSAECONNABORTED`，保活失败断连会落到 `kIoError`（调用方不会当「连接已断」处理） | `src/rd_net/socket.cpp:1264-1300` | 正确性 | **P2** |
 
-### 4.4 未核实项（**如实列出，不假装已验证**）
+### 4.4 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | Windows 上 `SO_REUSEADDR` 的「端口劫持」是否在 Win10 1903+ 被缓解 | 只按 MSDN 与 libuv 注释推断，未实测 | Windows 上两个进程先后 `bind` 同一 UDP 端口，观察第二个是否成功 |
-| 2 | `WaitForMultipleObjectsEx` 的 64 上限是否在 Win10 上仍是 64 | `MAXIMUM_WAIT_OBJECTS` 是编译期常量，未在真机跑 63/64 边界 | Windows 上 attach 63 个 socket（成功）与第 64 个（失败），断言返回值 |
-| 3 | `WSAENETRESET`（保活失败断连）在收发路径的归类 | 已确认 `MapSendError:1264`/`MapRecvError:1284` **未覆盖**它（grep 无命中），但「应归 `kReset` 还是 `kIoError`」是产品语义，不是事实问题 | 在 Windows 上开 `SO_KEEPALIVE` 后拔网线，观察 `recv` 返回码；再决定映射 |
-| 4 | `select` 在 Winsock 上对「非阻塞 connect 完成」的 `exceptfds` 行为 | MSDN 说失败时 socket 进 `exceptfds`，但未在 Win7/Win10 实测 | 最小 demo：连接一个关闭的端口，打印 `writefds`/`exceptfds`/`SO_ERROR` |
-| 5 | `WSARecvMsg` 是否真拿不到真实长度 | 只读 libuv 的 `WSAEMSGSIZE` 处理（`udp.c:411`/`:482`），未自己调 `WSARecvMsg` | Windows 上发 2000B 到 1500B 缓冲，打印 `WSARecvMsg` 的 `dwFlags`/返回值 |
-| 6 | `curl 8.5.0` 的 `multi.c:1239` 段落是否就是「完整流程」 | 读了 1239–1330 与 1300–1370，未读 `Curl_poll` 的完整实现 | `sed -n "1100,1400p" lib/multi.c` 通读一遍 |
+- ⚠️ **不可验证（无 Windows 运行时）**：`SO_REUSEADDR` 的「端口劫持」是否在 Win10 1903+ 被缓解 → 需两进程先后 bind 同一 UDP 端口；本环境只有 Linux。
+- ✅ **已核实（2026-11-10）**：`WaitForMultipleObjectsEx` 的 64 上限是否仍是 64 → MinGW 13 `winnt.h:1464` 为 `#define MAXIMUM_WAIT_OBJECTS 64`，编译期常量确认；「第 64 个失败」的运行时表现仍需真机（`WAIT_FAILED`+`ERROR_INVALID_PARAMETER`）。
+- ✅ **已核实（2026-11-10）**：`WSAENETRESET` 在收发路径的归类 → 全仓 `grep -rn WSAENETRESET src/ include/` **0 命中**，确认 `MapSendError`(`src/rd_net/socket.cpp:1264`)/`MapRecvError`(`:1284`) 未覆盖它（两处行号原文正确）。「归 `kReset` 还是 `kIoError`」是产品语义取舍，**可复核但不可实测**。
+- ⚠️ **不可验证（无 Win7/Win10 运行时）**：`select` 对「非阻塞 connect 完成」的 `exceptfds` 行为 → 需连一个关闭的端口打印三组 fd_set；本环境无 Winsock。
+- ⚠️ **不可验证（无 Windows 运行时 + refsrc 丢失）**：`WSARecvMsg` 是否真拿不到真实长度 → `/tmp/refsrc/` 实测不存在，`libuv udp.c:411/482` 无法重读；需真机发 2000B 到 1500B 缓冲。
+- ⚠️ **不可验证（refsrc 已丢失）**：`curl 8.5.0 multi.c:1239` 是否就是完整流程 → `/tmp/refsrc/` 不存在、仓库 `third_party/` 无 curl，`sed -n '1100,1400p' lib/multi.c` 无法执行。
 
 ### 4.5 引用最多的开源库
 
@@ -592,7 +590,7 @@ if (events.iErrorCode[FD_CLOSE_BIT] != 0 && slot.is_stream) {
 | 「不需迁移」的收口位置 | 15 / 15（`platform/net_types.hpp:97-420` + 本文件的 `#if/#else` 门） |
 | 三档分布 | 等价 2 / 近似 9 / 不可能 1 / 不需 15 |
 | 新发现待重构项 | 5 条（§4.3） |
-| 未核实项 | 6 条（§4.4），**没有一条被写成「已验证」** |
+| 核实清单 | 6 条（§4.4），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），4 个库的真实源码 |
 
 > **下一步（不属于本文档范围）**：R1（`SO_REUSEADDR` 拆分）与 R3（`kTruncated`

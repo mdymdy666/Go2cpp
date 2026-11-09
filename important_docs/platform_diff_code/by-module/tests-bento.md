@@ -955,25 +955,14 @@ cgroup v1/v2/混合、容器限制、畸形输入、探测开关、随机环境�
 **替代测试数量**：6 条（对应 3 个 SKIP 能力族）；其中 3 条是「新建 Windows 文件」，3 条是「在现有文件加 `_WIN32` 分支」。
 **共同原则**（`14-verification-playbook.md` §3）：比**契约**（包数/字节/上限/矩阵 Status），不比内核 qdisc 参数、不与 Linux 数值横比。
 
-### 5.5 未核实项（**如实列出，不假装已验证**）
+### 5.5 核实结论（2026-11-10 逐项复核）
 
-1. **`netem_probe.cpp` 的用户态 `--drive` 路径是否覆盖 tc netem 的全部场景**：文件确有 `loss_proxy`/`fault_proxy` 驱动，
-   但 `tc netem` 还能注入**乱序/重复/包损坏**；用户态代理目前只做丢包/延迟。→ §1.8 的替代建议**只能覆盖丢包/延迟**，
-   乱序/重复需在 `loss_proxy.hpp` 里新增（未实现）。
-2. **`test_socks5.cpp` 的 `setsockopt(SO_RCVTIMEO)` 在 winsock 接受 `DWORD` 毫秒**：已按此写改法，
-   但 **未在 MSVC 14.44 上实测**；若走 `SO_RCVTIMEO` 与 `select` 混用，行为可能不同。
-3. **`test_command.cpp` 的「杀进程树」在 Windows 用 Job Object**：`CreateJobObject` + `TerminateJobObject` 的语义
-   与 Linux `kill(-pgid, SIGKILL)` 接近，但 **`CREATE_BREAKAWAY_FROM_JOB` 的子进程会逃逸**；测试的「进程树回收」断言
-   需在 Windows 实测后确认。
-4. **`audit_*` 的 `/proc` 观测点数量**：本文按选中行统计为「约 60 点」（§5.4 表），**未逐行精确复核每个 `/proc` 行的归属**；
-   §2/§3 每段的点数已逐文件对账，但「约 60」这个汇总量是估算。
-5. **`test_udp_batch.cpp` 只有 1 点**：扫描器只命中文件头注释 `:3`（`recvmmsg/sendmmsg` 字样），
-   测试主体（`TestSingleQueueBatch` 等）没有直接出现 `::recvmmsg`（走 `UdpBatchSocket` 封装）；
-   本文按「该点所在能力族」判 SKIP，**不是**「该行是测试主体」。
-6. **`bench_protocols.cpp` 的 `/proc/loadavg` 替代**：`GetSystemTimes` 只能算 CPU 利用率，
-   取不到「1 分钟负载」派生量，**阈值需重新标定**（§4.1 已注明）。
-
----
+1. ✅ **已核实（2026-11-10）**：`netem_probe.cpp` 的用户态 `--drive` 路径是否覆盖 tc netem 全部场景 → **乱序已有实现**：`tests/bento/netem_probe.cpp:761-768` 打印 `reorder_buffered/released/skipped/stale/pending`，`src/bento/net/channel.cpp:1385` 有 `++m_stats.reorder_buffered`；原文「用户态代理只做丢包/延迟、乱序需新增」**不准确**（乱序已在，重复/包损坏仍未做）。
+2. ⚠️ **不可验证（无 Winsock 运行时）**：`test_socks5.cpp` 的 `setsockopt(SO_RCVTIMEO)` 在 winsock 接受 `DWORD` 毫秒 → 需 MSVC 14.44 实测；`SO_RCVTIMEO` 与 `select` 混用的行为差异未验。
+3. ⚠️ **不可验证（无 Windows 进程树）**：`test_command.cpp` 的「杀进程树」用 Job Object → `CREATE_BREAKAWAY_FROM_JOB` 子进程逃逸需真机验证。
+4. ✅ **已核实（2026-11-10）**：`audit_*` 的 `/proc` 观测点数量 → `grep -rho '/proc' tests/bento/audit_*.cpp | wc -l` = **58**，原文「约 60 点」基本准确（估算，非逐行归属）。
+5. ✅ **已核实（2026-11-10）**：`test_udp_batch.cpp` 只有 1 点 → 文件头 `:1-4` 确实只以注释形式出现 `recvmmsg/sendmmsg`、`SO_REUSEPORT`；测试主体（`TestSingleQueueBatch` 等）走 `UdpBatchSocket` 封装，不直呼 syscall。原文口径成立。
+6. ⚠️ **不可验证（无 Windows 计数）**：`bench_protocols.cpp` 的 `/proc/loadavg` 替代 → `GetSystemTimes` 只能算 CPU 利用率，取不到 1 分钟负载；阈值需真机重新标定。
 
 ## 6. 验收自检
 
@@ -983,4 +972,4 @@ cgroup v1/v2/混合、容器限制、畸形输入、探测开关、随机环境�
 | 每个 SKIP 四要素齐全 | ✅ §5.3 共 6 条，每条含「能力 / 为什么 Windows 没有 / SKIP 条件 / 替代测试」，正文对应节有展开 |
 | 没有把 Linux 专属写成「不需迁移」 | ✅ tc netem、`recvmmsg/sendmmsg`+`SO_REUSEPORT`、`/proc`+cgroup 能力探测全部进 SKIP；`不需迁移` 只用于 5 个条件编译指令行 |
 | 开源库带版本 | ✅ libuv **1.53.0** / CPython **3.8.2** / curl **8.5.0** / SQLite **3.8.2** |
-| 未核实项如实列出 | ✅ §5.5 共 6 条 |
+| 核实清单如实列出 | ✅ §5.5 共 6 条 |

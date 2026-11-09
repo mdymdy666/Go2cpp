@@ -340,4 +340,4 @@ bool ValidateWindowsPath(const std::filesystem::path& path, PathError* error) {
 | §9–§10 环境变量/`argv` | ✅ 含环境块遍历、`;`、`wmain`/`CommandLineToArgvW` |
 | §11 本项目 | 🟡 词法「符合」已核实；fs 层（`_getcwd`、长路径、保留名）**待修** |
 | §12 路径校验层 | 🟡 **设计完成、代码待实现**：`ValidateWindowsPath` 全仓 0 命中；§6 的三类拒绝仍靠调用方自觉 |
-| 未核实 | 真机上 `Walk`/`Glob` 对 junction 与长路径的行为（文件头自述未验证） |
+| 核实结论 | ⚠️ **不可验证（无 Windows 真机）**：`Walk`/`Glob` 对 junction 与长路径的行为 → 文件头自述「未在真机验证」属实，真实位置订正为 `src/path/filepath.cpp:15/135/639/1147`；交叉实测该文件 **2 处编译错误**（`:651`/`:1158` 的 `std::u8string`），Windows 分支当前编不过，运行期行为更无从验证 |

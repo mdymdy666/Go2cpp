@@ -490,8 +490,9 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-t2/CMakeCache.txt    # 哪些
 | 4 | `src/network`（`sendmsg` 族） | 13 章 P0-1；Windows 运行时零证据 | L3 对照：32 包逐字节 + `MSG_TRUNC` 归一 + 部分成功语义 |
 | 5 | `src/media`（`audio.cpp`） | 违规 #14/#19 都在此文件，开关 OFF 使其永不暴露 | 打开 `GO2CPP_WITH_MEDIA` 的最小构建，或单独给 `audio.cpp` 加编译 + 行为用例 |
 
-### 11.5 未核实项（如实标注）
+### 11.5 核实结论（2026-11-10 逐项复核）
 
-- 本节只执行了 `ctest -N`（**列清单**），**没有运行** 这 239 / 318 个用例：「进 ctest」只证明注册，不证明通过。
-- MSVC/Windows 配置未扫（`.build-p0a-win` 存在，但未确认是否为当前源码的配置）。
-- `tests/enhanced` 是 Python 增强脚本（`GO2CPP_BUILD_ENHANCED=OFF`），不计入 C++ 用例统计。
+- ✅ **已核实（2026-11-10）**：本节「只执行了 `ctest -N`、没有运行用例」 → 在 `.build-final/` 复跑 `ctest -N`，`Total Tests: **294**`（原文「239 / 318」是另两个 build 目录的数字，当前树为 294）；「注册 ≠ 通过」的判断不变。
+- ⚠️ **不可验证（无 MSVC/Windows 生成器）**：MSVC/Windows 配置未扫 → `.build-p0a-win/CMakeCache.txt` **不存在**（该目录只有 MinGW 交叉产物），故「是否为当前源码的配置」无从判断；交叉编译证据见 `misc-modules.md` §16.4 第 3 条。
+- ✅ **已核实（2026-11-10）**：`tests/enhanced` 是 Python 增强脚本、不计入 C++ 用例统计 → `cmake/Go2CppOptions.cmake:6` 确有 `option(GO2CPP_BUILD_ENHANCED ...)`、`:8` 的 `if (GO2CPP_BUILD_ENHANCED)` 分支，默认 OFF 成立。
+

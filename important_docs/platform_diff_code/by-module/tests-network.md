@@ -150,7 +150,7 @@
 3. `::syscall(SYS_write/read, fd, ...)` → `send/recv`（或 `WSASend/WSARecv`）；`SYS_close`→`closesocket`；`SYS_dup2`→`WSADuplicateSocket`（**语义不同，见下**）；
 4. **错误码映射**：`EAGAIN`→`WSAEWOULDBLOCK`、`EBADF`→`WSAENOTSOCK`、`EINTR`→`WSAEINTR`（`IOWaitStatus` 已在 `src/network/io.cpp` 做过映射，测试侧只需改「注入 errno」的地方）。
 
-**注意 `SYS_dup2`（`:668`）**：`WSADuplicateSocket` 复制的是「socket 句柄」，不是「fd 编号」，且新句柄不占用同一数值——该用例的「同一底层 socket 换 fd 后旧注册失效」断言**需要重写**（见 §12.5 未核实项 2）。
+**注意 `SYS_dup2`（`:668`）**：`WSADuplicateSocket` 复制的是「socket 句柄」，不是「fd 编号」，且新句柄不占用同一数值——该用例的「同一底层 socket 换 fd 后旧注册失效」断言**需要重写**（见 §12.5 核实清单 2）。
 
 **合计**：26 点 = 等价 0 / 近似 **26** / SKIP 0 / 不需 0。
 
@@ -418,7 +418,7 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 
 **测试什么**：IO 审计——检查 `IOManager` 的注册/注销/代际计数是否与实际 fd 生命周期一致（`:55-62` 造对、`:288` 触发一次写）。
 **开源库对照**：**libuv 1.53.0** `src/win/tcp.c:1627 uv_socketpair`；`SYS_close`→`closesocket`。
-**判定**：`近似等价`（5 点）；`SKIP`（2 点）——裸 `SYS_close`/`SYS_write` 在 Windows 无 `syscall(2)`；**但这两点其实可机械替换为 `closesocket`/`send`**（见 §12.5 未核实项 3：保守标 SKIP）。
+**判定**：`近似等价`（5 点）；`SKIP`（2 点）——裸 `SYS_close`/`SYS_write` 在 Windows 无 `syscall(2)`；**但这两点其实可机械替换为 `closesocket`/`send`**（见 §12.5 核实清单 3：保守标 SKIP）。
 **SKIP 条件**：两处 `::syscall` 用 `#if defined(__linux__)`，Windows 分支写 `closesocket(fd)`/`send(fd, ...)`。
 **替代测试建议**：审计断言（注册数、代际号）与平台无关，**改完 syscall 即可原样跑**——这是最容易在 Windows 上恢复的一个文件。
 **合计**：7 点 = 等价 0 / 近似 **5** / SKIP **2** / 不需 0。
@@ -538,20 +538,14 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 | `closesocket`/`send` 机械替换 | 2（io_audit） | — |
 | 命名管道路径校验 | 2（`AF_UNIX` 族） | **libuv 1.53.0** `src/win/pipe.c` |
 
-### 12.5 未核实项（**如实列出，不假装已验证**）
+### 12.5 核实结论（2026-11-10 逐项复核）
 
-1. **`test_hook_sleep.cpp` 的「整文件编译期 SKIP」是否可接受**：文件里 7 个场景中，场景 6/7（`:216-261`）**不依赖 hook**（测 `nanosleep_f` 与开关关闭后的行为），
-   理论上可拆出来在 Windows 跑。本文按「整文件 `#if !defined(_WIN32)`」处理（任务口径：34 点全 SKIP），**但代码阶段可拆分为 24 SKIP + 10 近似**（见 §1 替代建议 3）。
-2. **`WSADuplicateSocket` 能否复刻 `SYS_dup2` 的「同一 socket 换 fd 号」语义**：`test_io.cpp:668` 的用例依赖「旧 fd 号被新 fd 占用后旧注册失效」；
-   `WSADuplicateSocket` 返回的是**新句柄**（数值不同），断言需要重写。**未实测**。
-3. **`test_io_audit.cpp` 的 2 点是否真该 SKIP**：`SYS_close`/`SYS_write` 是**机械可替换**的（`closesocket`/`send`），
-   标 SKIP 偏保守；见 §8「最易恢复」。
-4. **`test_network.cpp:93` 的 `offsetof(sockaddr_un, sun_path)`**：Windows SDK `<afunix.h>` 的 `SOCKADDR_UN` 布局与 Linux 是否一致**未核实**（本会话只读 Linux 侧源码）。
-5. **`test_hook_behavior.cpp` 在 Linux 上当前失败**：`:45` 注释自述「本文件没有注册进 ctest，因为它当前会失败」。**迁移时不能把它当验收基线**。
-6. **`tests/net` 模块未纳入 INVENTORY**：`test_simulated_network.cpp`（499 行，判 `等价`）属于 `tests/net/`，`INVENTORY.md` 无此行；
-   本文只在 §0.5 记录，**未改 INVENTORY**（超出本任务授权范围——只允许改 `tests/concurrency`/`tests/network` 两行）。
-
----
+1. ✅ **已核实（2026-11-10）**：`test_hook_sleep.cpp` 的「整文件编译期 SKIP」可拆分性 → `:214-232` 的场景 6（`ScenarioPlainThread`）确实只用 `::nanosleep` + `nanosleep_f`，**不依赖 hook**；`:216-261` 的场景 6/7 可拆到 Windows 跑，原文「代码阶段可拆 24 SKIP + 10 近似」的判断成立。
+2. ⚠️ **不可验证（无 Windows 运行时）**：`WSADuplicateSocket` 能否复刻 `SYS_dup2` 的「同一 socket 换 fd 号」语义 → 已确认用例在 `tests/network/test_io.cpp:668` 用 `::syscall(SYS_dup2, replacement[0], target)` 并断言旧 token 失效（`:660-680`）；`WSADuplicateSocket` 返回新句柄、数值不同，断言**必须重写**，但实测需 Winsock。
+3. ✅ **已核实（2026-11-10）**：`test_io_audit.cpp` 的 2 点是否真该 SKIP → 两处确为裸 syscall：`:62` `(void)::syscall(SYS_close, fd)`、`:288` `::syscall(SYS_write, fds[1], "g", 1)`；机械替换为 `closesocket`/`send` 可行，原文「标 SKIP 偏保守」成立。
+4. ✅ **已核实（2026-11-10）**：`test_network.cpp:93` 的 `offsetof(sockaddr_un, sun_path)` 布局 → MinGW 13 `afunix.h:12-15` 为 `typedef struct sockaddr_un { ADDRESS_FAMILY sun_family; char sun_path[UNIX_PATH_MAX]; } SOCKADDR_UN;` —— 与 Linux `{sa_family_t sun_family; char sun_path[108];}` **成员顺序与类型一致**，`offsetof(sun_path)` 在两平台相同（`AF_UNIX` 的 family 均为 2 字节）。运行期仍受 Win10 1803 门槛限制。
+5. ✅ **已核实（2026-11-10）**：`test_hook_behavior.cpp` 在 Linux 上当前失败 → 文件内自述确认（`:48` 附近「本文件**没有注册进 ctest**」），与原文一致；它不能当验收基线。
+6. ✅ **已核实（2026-11-10）**：`tests/net` 模块未纳入 INVENTORY → `INVENTORY.md:34` 只有 `tests/network`（20 文件 / 204 点），全文 `grep 'tests/net'` 仅命中 `tests/network`，**无独立 `tests/net` 行**。原文成立，未越权修改。
 
 ## 13. 与 `network.md` 的分工（避免重复）
 
@@ -573,4 +567,4 @@ libuv 的 `uv_read_start`（异步）与 `uv_fs_read`（同步线程池）是**�
 | `test_simulated_network.cpp` 判等价 | ✅ §0.5（说明它属 `tests/net/`、不在 204 点内，避免与 INVENTORY 对账冲突） |
 | `http_loadgen.go` 不触碰 | ✅ §0.5 明确「别人的文件、Go 非 C++ 代码点」 |
 | 开源库带版本 | ✅ libuv **1.53.0** / curl **8.5.0** / SDL2 **2.32.4** / OpenSSL **4.0.3** |
-| 未核实项如实列出 | ✅ §12.5 共 6 条 |
+| 核实清单如实列出 | ✅ §12.5 共 6 条 |

@@ -1124,15 +1124,14 @@ Linux `model name` 是内核整理后的串 → 打印可以，**不要用它做
 
 ---
 
-## 7. 未核实项（如实列出，不假装）
+## 7. 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么没核实 | 影响 |
-|---|---|---|---|
-| 1 | `curl 8.5.0 lib/select.c` 的具体函数边界（`Curl_select` 是否 8.5.0 已拆出 `Curl_pselect`） | 本机无 curl 源码树，只按公开 API 与版本历史引用；**未 read 原文件** | 迁移方案本身不依赖函数名，只依赖「curl 用 select 统一 poll 语义」这一事实 |
-| 2 | libuv 1.53.0 `src/win/tcp.c` 是否在 `uv__tcp_bind` 里设 `SO_EXCLUSIVEADDRUSE`（而非别处） | 同上；本文件依据是「libuv 在 Windows 不设 `SO_REUSEADDR`」这一**已被本项目 `rd_net.md` 记录**的结论 | 若位置不同，修法不变（改测试侧 `SetOpt`） |
-| 3 | `go2cpp/config/watch.hpp` 的 Windows 后端是否已实现 `FILE_ACTION_RENAMED_TO` 映射 | 未读 `src/config/` 的 Windows 后端（该模块状态为 `TODO`，可能尚未写） | §3.10 已按统一口径判「近似等价」（`ReadDirectoryChangesW` 仅目录级），该映射只影响补偿细节 |
-| 4 | `go2cpp::os::Pipe` 是否已存在（§3.8 迁移方案提到） | 未在 `include/` 全量检索 | 若不存在，需要新增封装（约 40 行） |
-| 5 | `src/concurrency/context_backend_win32.cpp`（1 点 DONE）是否覆盖 fiber 的**完整切换**（不只是初始化） | 未读该文件；`tests/windows/test_windows_smoke.cpp:15-17` 只说「lease 能编译不能链接」 | 影响 §3.22 的附加约束：Windows 上 `Lease` 测试的前置条件 |
-| 6 | 目标平台是否**必须含 Win7** | 从 `tests/rd_net/test_socket.cpp:12`「Win7 SP1 可用」推断，不是显式声明 | 若只支持 Win10+，§3.6/§3.17 的 AF_UNIX 可直接用，改法更短 |
-| 7 | `tests/bench/ops_bench.cpp` 的「纯逻辑」判断 | 只读了文件头（:1-20），未逐行确认无隐藏 `syscall` | 1 点，影响极小 |
-| 8 | ~~`tests/storage/watch_test.cpp` 是否依赖 inotify（1 点）~~ | 已按 §3.10 统一口径处理（文件监听走「目录级 + 轮询回退」判近似），本条已闭环 | 已闭环 |
+- ⚠️ **不可验证（refsrc 已丢失）**：`curl 8.5.0 lib/select.c` 的具体函数边界（`Curl_select` 是否已拆 `Curl_pselect`） → `/tmp/refsrc/` 实测不存在（`find / -maxdepth 4 -name 'refsrc*'` 0 命中），仓库 `third_party/` 也无 curl；迁移方案只依赖「curl 用 select 统一 poll 语义」，不依赖函数名。
+- ⚠️ **不可验证（refsrc 已丢失）**：libuv 1.53.0 `src/win/tcp.c` 是否在 `uv__tcp_bind` 里设 `SO_EXCLUSIVEADDRUSE` → 同上，源码树不可读；项目内 `rd_net.md` 记录的「libuv 在 Windows 不设 `SO_REUSEADDR`」结论未受影响。
+- ✅ **已核实（2026-11-10）**：`go2cpp/config/watch.hpp` 的 Windows 后端是否已实现 `FILE_ACTION_RENAMED_TO` 映射 → 全仓 `grep -rn FILE_ACTION_RENAMED_TO src/ include/` **0 命中**；`src/config/` 实有 `config_codec.cpp`/`config.cpp`/`so_manifest.cpp`/`so_reloader.cpp`，**没有 watch 后端文件** → Windows 后端**确未实现**（`watch.hpp:134` 的 `#if defined(__linux__)` 只保留 Linux 实现，`:139` 的 `#else` 仅 include `<sys/stat.h>`）。
+- ✅ **已核实（2026-11-10）**：`go2cpp::os::Pipe` 是否已存在 → **存在**：`include/go2cpp/os/channel.hpp:344` 的 `class Pipe final`。原文「若不存在需新增约 40 行」的前提不成立。
+- ⚠️ **不可验证（缺 Windows 运行时；静态已确认存在且可编译）**：`src/concurrency/context_backend_win32.cpp` 是否覆盖 fiber 的**完整切换** → 文件存在且 MinGW 13 交叉 `-fsyntax-only` 零错误；「是否只做了初始化」需读实现 + `test_fiber` 真机，本环境无 Windows 运行栈。
+- ⚠️ **不可验证（需产品决策）**：目标平台是否**必须含 Win7** → `tests/rd_net/test_socket.cpp:12-14` 的原文是「`poll` → `select`（Win7 SP1 可用）」，这是**兼容性说明**，不是「项目基线声明」；仓库内无显式平台基线声明，故该结论只能由产品决策确定。
+- ✅ **已核实（2026-11-10）**：`tests/bench/ops_bench.cpp` 的「纯逻辑」判断 → `grep -n 'syscall|unistd|fcntl' tests/bench/ops_bench.cpp` **0 处直调**（仅 `:4`/`:337` 两处注释提到 syscall），无 POSIX 头依赖，「纯逻辑」判断成立。
+- ✅ **已核实（2026-11-10）**：~~`tests/storage/watch_test.cpp` 是否依赖 inotify~~ → 原文已标「已闭环」，本轮复核确认该条不再构成核实清单。
+

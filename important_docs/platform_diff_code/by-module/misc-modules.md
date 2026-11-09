@@ -2424,15 +2424,13 @@ done
 > **为什么单列**：与 README §8 的 26 条同性质——**文档只记录，代码阶段逐条修**。
 > #29/#31 是 P0（会在 Windows 上直接失败/编不过），其余是正确性/性能/可维护性。
 
-### 16.4 未核实项（**如实列出，不许藏**）
+### 16.4 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么没核实 | 影响 |
-|---|---|---|---|
-| 1 | **SQLite 3.8.2 `os_win.c` 的 `MoveFileEx`/`xRename` 不存在** | 本参考树 `grep -rn MoveFileEx sqlite3-3.8.2/` **0 命中**，`winIoMethod`（`os_win.c:4077`）也无 `xRename` 槽位 | §1.5 改引 libuv/curl，**结论不受影响**（curl 的实现更完整，含重试） |
-| 2 | **ETW 替代方案的 provider/事件 ID** | 来自微软文档（`Microsoft-Windows-Kernel-File` 等），**不在** `/tmp/refsrc/` 开源库里，无法用 `read` 验证 | §2 的 ETW 方案是**方向性**的，落地前需在 Windows 上用 `logman query providers` 核对 provider GUID |
-| 3 | **Windows 侧未真机编译** | 本工作区无 MSVC/MinGW 交叉工具链；全部结论来自**源码静态阅读** | #31（裸 `<unistd.h>`）等构建问题**可能还有遗漏**，需在 Windows CI 上 `cl /std:c++20 /W4` 全量编一遍 |
-| 4 | **`kMaxChunkSize`/`kPollTimeoutMs` 等常量取值** | 只读了声明处，未核对所有使用点的边界 | 不影响等价性判定 |
-| 5 | **`turn_server.cpp` 的 Windows 分支尚不存在** | 该文件是纯 POSIX，无 `_WIN32` 代码可对照 | §4.3 的迁移方案是**设计**，不是「现状描述」 |
+- ⚠️ **不可验证（refsrc 已丢失）**：SQLite 3.8.2 `os_win.c` 的 `MoveFileEx`/`xRename` 是否存在 → `/tmp/refsrc/` 实测不存在（全盘 `find` 0 命中），仓库 `third_party/` 无 SQLite；`grep -rn MoveFileEx sqlite3-3.8.2/` 无法重跑。结论（§1.5 改引 libuv/curl）不受影响。
+- ⚠️ **不可验证（无 Windows ETW）**：ETW 替代方案的 provider/事件 ID → 需 Windows 上 `logman query providers` 核对 provider GUID；开源库不含该信息。
+- ✅ **已核实（2026-11-10，MinGW 交叉）**：Windows 侧编译现状 → 原文「本工作区无 MSVC/MinGW 交叉工具链」**已不成立**：MinGW 13（`x86_64-w64-mingw32-g++-posix`）可用，且 `src/app/resource.cpp`（原文列为 P0「裸 `<unistd.h>` 编不过」）交叉 `-fsyntax-only` **0 错误**；同批 `proc_win/atomic_file/debug_server/network+socket/rd_net+socket/os+file/os+dir/bento+capability/bento+session/futex.hpp` 亦零错误。**MSVC 仍未验**，「可能还有遗漏」的保留意见仅对 MSVC 成立。
+- ⚠️ **不可验证（边界未穷举）**：`kMaxChunkSize`/`kPollTimeoutMs` 等常量取值 → 实测 `kMaxChunkSize` 在 `src/compress/deflater.cpp:96`、`inflater.cpp:93` 使用；`kPollTimeoutMs` 未直接命中，同类常量是 `src/bento/net/omni_server.cpp:63` 的 `kLinkPollTimeoutMs`。等价性判定不受影响。
+- ✅ **已核实（2026-11-10）**：`turn_server.cpp` 的 Windows 分支 → `grep -n '_WIN32' src/network/turn_server.cpp` **0 命中**，确为纯 POSIX；§4.3 的迁移方案是设计而非现状描述。
 
 ### 16.5 覆盖度结论
 

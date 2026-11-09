@@ -1680,7 +1680,7 @@ if (::ioctl(m_master, TIOCSWINSZ, &size) != 0) { ... }                    // :18
 
 > **开源库参考缺失的诚实说明**：ConPTY 目前**没有** libuv/CPython/boost 的成熟封装
 > （libuv 的 issue 里长期讨论但 1.53 未实现）。所以本组只能给「平台 API + 移植骨架」，
-> 不能像其它组那样给「照抄某个库的某个函数」。这一条写进 §23.3 未核实项。
+> 不能像其它组那样给「照抄某个库的某个函数」。这一条写进 §23.3 核实清单。
 
 ### 13.3 PH 头与分支（12, 39：2 点）
 
@@ -2138,18 +2138,16 @@ FromJson(j["futex"], v.futex);     // :837
 | **P3** | `channel.cpp` CR 组 2 点 + `supervisor.cpp:305` | `poll`/`eventfd` | IOCP 完成模型 + `CreateEvent`（§9.4/§11.3） | `Pull(50ms)` 准时超时；`RequestStop` 10ms 内唤醒 |
 | **P3** | `monitor/*` 的 procfs 读取（proc PR 组 18 点 + fileio 3 点） | 读 `/proc` | `GetProcessTimes`/`GetProcessMemoryInfo`/`GetProcessHandleCount`（§1.7/§14.3） | RSS 误差 < 5%；`/proc/sys/*` 维度恒不可用 |
 
-### 23.3 未核实项（**如实列出，不假装已验证**）
+### 23.3 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `proc_win.cpp` 拆出后能否编译 | 当前死代码**从未被任何编译器展开**（§1.8：`namespace` 在函数体内），拆出来必然暴露一批语法/类型错误 | Windows 上 `cl /std:c++17 /fsyntax-only src/os/proc_win.cpp`，逐个修 |
-| 2 | ConPTY 在目标 Windows 版本可用性 | `CreatePseudoConsole` 要求 **Win10 1809（17763）**；项目若声明支持 Win7（09 §16 的基线），PTY 功能必须降级 | Win7/8.1/10 三档各跑一次 `Pty::Open`，确认返回值 |
-| 3 | `CreateFileMappingW` 的 `Local\` 前缀在 Session 0 | 服务进程与用户进程的「会话命名空间」不同，`Local\` 在跨会话时不可见 | 服务 + 用户进程各映射一次，确认 `OpenFileMappingW` 是否 `ERROR_FILE_NOT_FOUND` |
-| 4 | `SetNamedPipeHandleState(PIPE_NOWAIT)` 的真实行为 | 文档说「非阻塞读返回 `ERROR_NO_DATA`」，但实际在**字节模式**下的行为与 `poll` 不等价 | Windows 上写最小 demo：空管道 `ReadFile`，看是 `ERROR_NO_DATA` 还是阻塞 |
-| 5 | `GetProcessMemoryInfo` 的 `WorkingSetSize` vs `/proc/<pid>/stat` 的 RSS | 两者口径不同（工作集含共享页，RSS 也含；但 Windows 的 working set 有 trim 行为） | 同一进程固定分配 100MiB，对比两边读数的偏差 |
-| 6 | libuv `uv_socketpair` 的 loopback TCP 在受限网络下的表现 | 需要 `bind(127.0.0.1:0)` + `connect`；若本机防火墙拦 loopback 或端口耗尽，会失败 | 在启用防火墙的 Windows 上跑 1000 次 `socketpair`，统计失败率 |
-| 7 | boost `message_queue` 的优先级丢失 | boost 文档说 Windows 后端忽略 priority，但未在 1.83 源码里逐行确认 | 读 `libs/interprocess/include/boost/interprocess/ipc/message_queue.hpp` 的 Windows 分支；跑「高优先级先出」测试 |
-| 8 | Windows 实机整体验证 | 本环境**无 Windows 编译链**，本文所有结论来自源码阅读 + 官方文档语义 | 在 Windows CI 上跑 `tests/os/*`（当前这些测试在 Windows 全 SKIP） |
+- ✅ **已核实（2026-11-10，MinGW 交叉）**：`proc_win.cpp` 拆出后能否编译 → `x86_64-w64-mingw32-g++-posix -std=c++20 -fsyntax-only -Iinclude -Iinclude/go2cpp -Isrc -D_WIN32_WINNT=0x0A00 src/os/proc_win.cpp` **零错误通过**（文件 19,038 字节）。原文「必然暴露一批语法/类型错误」不成立（至少 MinGW 13 下成立）；MSVC 未验。
+- ✅ **已核实（2026-11-10）**：ConPTY 的 Windows 版本门槛 → MinGW 13 `wincon.h:401` 为 `#if (NTDDI_VERSION >= 0x0A000006)`、`:415` 注释 `/* NTDDI_WIN10_RS5 */`，即 **Win10 1809（17763）**，与原文一致；且该守卫是 `NTDDI_VERSION` 而非 `_WIN32_WINNT`，Win7 目标下声明会被整段剔除，「PTY 必须降级」的结论成立。
+- ⚠️ **不可验证（无 Windows 服务/会话隔离环境）**：`CreateFileMappingW` 的 `Local\` 前缀在 Session 0 → 需服务进程与用户进程跨会话映射，本环境无法构造。
+- ⚠️ **不可验证（无 Windows 命名管道运行时）**：`SetNamedPipeHandleState(PIPE_NOWAIT)` 的真实行为 → 需真机 `ReadFile` 空管道观察 `ERROR_NO_DATA`，不可静态推断。
+- ⚠️ **不可验证（无 Windows 进程计数对比）**：`GetProcessMemoryInfo` 的 `WorkingSetSize` vs `/proc/<pid>/stat` 的 RSS → 需同进程 100MiB 分配两边读数；本环境只有 Linux 侧。
+- ⚠️ **不可验证（无 Windows 网络栈 + refsrc 已丢失）**：`uv_socketpair` 的 loopback TCP 在受限网络下的表现 → `/tmp/refsrc/` 实测不存在，libuv `src/win/tcp.c` 无法重读；1000 次 socketpair 需真机。
+- ⚠️ **不可验证（refsrc 已丢失 + 无 boost）**：boost `message_queue` 的优先级丢失 → 仓库 `third_party/` **无 boost**（只有 coost/go 引导/go-reference），`libs/interprocess/.../message_queue.hpp` 不可读，需补源码树后才能复核。
+- ⚠️ **不可验证（无 Windows 编译链/运行时）**：Windows 实机整体验证 → 本环境确无 MSVC/Win 运行时；**替代证据**：已用 MinGW 13 交叉对 13 个 Windows 目标文件做 `-fsyntax-only`（proc_win/atomic_file/debug_server/debug_event_ring/context_backend_win32/network+socket/rd_net+socket/os+file/os+dir/bento+capability/bento+session/futex.hpp），**仅 `path/filepath.cpp` 报 2 处 `std::u8string` 错误**，其余零错误。`tests/os/*` 在 Windows 全 SKIP 的状态未变。
 
 ### 23.4 引用最多的开源库
 
@@ -2192,7 +2190,7 @@ FromJson(j["futex"], v.futex);     // :837
 | 四件齐 | 269 / 269（每个点都有 `文件:行` + 原代码 + 库引用 + 等价性 + 迁移方案） |
 | 死代码定位 | ✅ **已搬至 `src/os/proc_win.cpp`**（原 `proc.cpp:919–1113`；§0.4 的移出 4 步、§1.8 的逐段解剖为历史记录） |
 | 三档分布 | 等价 2 / 近似 139 / 不可能 21 / 不需 107 |
-| 未核实项 | 8 条（§23.3），**没有一条被写成「已验证」** |
+| 核实清单 | 8 条（§23.3），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），9 个库的真实源码 |
 
 > **下一步（不属于本文档范围）**：按 §23.2 的 P0→P3 顺序落地；

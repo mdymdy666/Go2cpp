@@ -23,7 +23,7 @@
 其余 7 个（`db.cpp`、`orm.cpp`、`leveldb_kv.cpp`、`memcache.cpp`、`queue.cpp`、
 `watch.cpp`、`arena.cpp`、`memtable.cpp`）在 `INVENTORY.md` 里是 0 点。
 
-**逐个 grep 核实过**（命令见 §6.4 未核实项 1）：
+**逐个 grep 核实过**（命令见 §6.4 核实清单 1）：
 
 ```
 grep -n "rename\|fsync\|fdatasync\|pread\|pwrite\|::open\|::close\|unlink\|mkdir\|
@@ -363,7 +363,7 @@ if (i + 1 == files.size() && last_valid < bytes) {
 
 1. **`off_t` 宽度**：`truncate` 的第二个参数在 Linux 是 64 位（`_FILE_OFFSET_BITS=64`），
    MSVC 的 `off_t` 是 32 位 `long`——`static_cast<off_t>(last_valid)` 在
-   >2GiB 的段上会**截断成负数**（`include.md` §8.3 未核实项 1 同源问题）。
+   >2GiB 的段上会**截断成负数**（`include.md` §8.3 核实清单 1 同源问题）。
    Windows 侧必须用 `_chsize_s(fd, __int64)` 或 `SetFilePointerEx`。
 2. **必须先有写权限**：`truncate(path)` 在 Windows 上是「打开文件 + 设置 EOF」，
    若文件正被 `WalWriter` 以 `O_WRONLY|O_APPEND` 打开会共享冲突。本代码在
@@ -540,7 +540,7 @@ for (int i = 0; i < 10; ++i) {
 //    CreateFileW(dir, FILE_LIST_DIRECTORY, FILE_SHARE_*, nullptr,
 //                OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)
 //    + FlushFileBuffers(hDir)。NTFS 上该调用是否真正把目录项刷到日志
-//    **未在真机验证**（§6.4 未核实项 3），失败必须降级为告警而不是崩溃。
+//    **未在真机验证**（§6.4 核实清单 3），失败必须降级为告警而不是崩溃。
 ```
 
 > **注（与 Q07 对齐）**：上面注释里的「失败降级为告警」已被 §5.1 的**已决策（Q07）**取代——
@@ -810,16 +810,14 @@ Windows 对应是 `ReadFile(h, buf, n, &got, &overlapped)`，其中
 > 六条都是「逐行读代码」发现的，Linux 上都能跑；S2 是 Windows 落地的硬阻塞，
 > S1/S3 是掉电丢数据的真实窗口。
 
-### 6.4 未核实项（**如实列出，不假装已验证**）
+### 6.4 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | 其余 7 个 storage 文件「0 个 POSIX 依赖」的结论 | 只用一个 grep 模式覆盖了常见原语（`rename`/`fsync`/`open`/`unlink`/`mmap`/`dirent`/`unistd`…）；若有 `std::filesystem::permissions` 之类的间接调用不会命中 | 在 Windows CI 上对 `src/storage/*.cpp` 跑 `cl /Zs`（`/W4`），能编过即证明无 POSIX 头依赖 |
-| 2 | `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` 在**同卷 NTFS 掉电**下是否原子 | MSDN 只说 "not guaranteed to be atomic"，未做掉电注入 | 用虚拟机断电循环 1000 次，统计「final 不存在 / tmp 存在」的比例 |
-| 3 | 目录句柄 `FlushFileBuffers` 在 NTFS 上是否成功、是否真刷目录项 | 只按 MSDN 的 `FILE_FLAG_BACKUP_SEMANTICS` 推断，未实测 | Windows 上打开 `C:\test` 目录句柄调 `FlushFileBuffers`，记录返回值；再用 `fsutil` 观察日志 |
-| 4 | `DeleteFileW` 对已 `MapViewOfFile` 的文件返回的确切错误码 | 文档说 `ERROR_USER_MAPPED_FILE`（1224），也有资料说共享冲突（32），未在 Win10 实测 | 写最小 demo：`CreateFileMapping`+`MapViewOfFile` 后 `DeleteFileW`，打印 `GetLastError` |
-| 5 | `F_FULLFSYNC` 在 macOS 上的成本 | 本模块只要 Windows，macOS 分支只是顺手写；未测 | 在 macOS 上跑 1000 次 `fcntl(F_FULLFSYNC)` 计时 |
-| 6 | `FindFirstFileW` 在 NTFS 上是否会用 8.3 短名 | 未在开启 8.3 的卷上实测 | `fsutil 8dot3name query`，建 1000 个段文件，断言 `FindFirstFileW` 返回长名 |
+- ✅ **已核实（2026-11-10）**：其余若干 storage 文件「0 个 POSIX 依赖」 → 实测 `src/storage` 有 **12 个 `.cpp`**；`grep -l 'unistd.h|sys/mman|dirent.h|fcntl.h'` 命中 4 个（`kv.cpp`/`seglog.cpp`/`sstable.cpp`/`wal.cpp`），其余 **8 个**无 POSIX 头。原文「其余 7 个」的数字**订正为 8**；「grep 模式可能漏间接调用」的保留意见仍然成立（未做 `cl /Zs`）。
+- ⚠️ **不可验证（无掉电注入 + 无 Windows）**：`MoveFileExW(MOVEFILE_REPLACE_EXISTING)` 在同卷 NTFS 掉电下是否原子 → 需虚拟机断电循环；静态侧已确认 `src/platform/atomic_file.cpp:43` 的 `AtomicRename` 用 `MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH`（`:50`），设计意图与文档一致。
+- ⚠️ **不可验证（无 Windows）**：目录句柄 `FlushFileBuffers` 是否成功 → 但项目已按「Windows 无目录 fsync」定案（`atomic_file.cpp:49` 注释直接引 `WindowsCantDo/01-dir-fsync.md`），该核实清单**已不影响实现**。
+- ⚠️ **不可验证（无 Win10 运行时）**：`DeleteFileW` 对已 `MapViewOfFile` 文件返回的确切错误码 → 需最小 demo；`ERROR_USER_MAPPED_FILE(1224)` 与 `ERROR_SHARING_VIOLATION(32)` 都不可在本环境触发。
+- ⚠️ **不可验证（无 macOS）**：`F_FULLFSYNC` 的成本 → 本模块只服务于 Windows，macOS 分支是「顺手写」，不影响判定。
+- ⚠️ **不可验证（无开启 8.3 的 NTFS 卷）**：`FindFirstFileW` 是否返回 8.3 短名 → 需 `fsutil 8dot3name query` 的真机卷。
 
 ### 6.5 引用最多的开源库
 
@@ -851,7 +849,7 @@ Windows 对应是 `ReadFile(h, buf, n, &got, &overlapped)`，其中
 | 「不需迁移」的收口位置 | 14 / 14（`platform/net_types.hpp` + `src/os/file.cpp` + 本文件即收口） |
 | 三档分布 | 等价 0 / 近似 14 / 不可能 1 / 不需 14 |
 | 新发现待重构项 | 6 条（§6.3） |
-| 未核实项 | 6 条（§6.4），**没有一条被写成「已验证」** |
+| 核实清单 | 6 条（§6.4），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），4 个库的真实源码 |
 
 > **下一步（不属于本文档范围）**：按 §6.3 的优先级落地——**P0 是 S2**

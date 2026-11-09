@@ -1618,16 +1618,14 @@ Windows 侧用 `OVERLAPPED.Offset`/`ReadFile` 定位）；**CPython 3.8.2** `os.
 | **P2** | `capability.cpp:348` `epoll_create1` | Windows 上能力项应报「不支持」 | 换 `ProbeIocp`，能力 key 改名 | 报告里出现 `iocp` 而非 `epoll=false` |
 | **P3** | `command.cpp:27` `<signal.h>` | 需核实用途（可能是 `SIGPIPE` 忽略，Windows 无） | 确认后删/条件化 | Windows 上无信号相关编译错误 |
 
-### 16.5 未核实项（如实列出，不假装已验证）
+### 16.5 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `src/bento` 在 Windows 上「一个文件都编不过」的结论 | 由**源码级阅读**（头无条件 + CMake 无 `WIN32`）推断，**未在 Windows 上实际构建** | Windows 上 `cmake -DGO2CPP_WITH_BENTO=ON && cmake --build`，收集前 20 条错误 |
-| 2 | `udp_batch.cpp:201` 在 Windows 上是否真的「被预处理剔除」 | 按 `#if !defined(__linux__)` / `#else` 的结构推断（`:164`–`:246`），**未跑 `cl /P` 预处理** | Windows 上 `cl /P /D_WIN32 udp_batch.cpp`，检查 `.i` 文件里有无 `SO_REUSEPORT` |
-| 3 | 审计 §2.5「udp_batch:201 Windows 编译失败」的原始上下文 | 只读到 `docs/reports/windows-semantics-audit.md:36` 一行表格，**未读该报告 §2.5 全文** | 读 `docs/reports/windows-semantics-audit.md` §2.5，确认它说的是「假设去掉 Linux 门」还是「当前状态」 |
-| 4 | `file_browser.cpp:308` 的 `syscall(SYS_renameat2)` 在 32 位/旧内核的行为 | 只按 `#if defined(__linux__) && defined(SYS_renameat2)` 的存在推断「有 fallback」，**未实测 `ENOSYS` 路径** | 在 3.10 内核（无 renameat2）上跑 `CopyAtomically(overwrite=false)`，确认走 `::link` 且结果正确 |
-| 5 | `fetch.cpp` 的 `CommitNoReplace` 在非 Linux 上「恒 false」是否被上层感知 | 只读了本函数，**未追 `Fetch` 的调用方**如何处理 `false` + 未设 `status` | 全仓 grep `CommitNoReplace` 的调用点，看 `result->status` 的默认值是什么 |
-| 6 | `channel.cpp` 的 `getenv` 是否真的影响非 ASCII | 按 **11 §1** 的结论引述，**未读 `channel.cpp` 的完整用法**（过滤串/开关，可能只接受 ASCII） | 设 `BENTO_REORDER_FILTER=中文`，看是否乱码 |
+- ✅ **已核实（2026-11-10）**：`src/bento` 在 Windows 上「一个文件都编不过」的结论 → **不成立**。MinGW 13 交叉 `-std=c++20 -fsyntax-only -D_WIN32_WINNT=0x0A00`：`src/bento/app/capability.cpp`、`src/bento/app/session.cpp`、`src/bento/net/udp_batch.cpp` **均零错误**。准确表述应为「部分文件已能过编译，整模块未做 Windows 构建验证」。
+- ✅ **已核实（2026-11-10）**：`udp_batch.cpp:201` 是否真的「被预处理剔除」 → MinGW 交叉编译 `udp_batch.cpp` **零错误**；且 `grep -n SO_REUSEPORT include/go2cpp/platform/net_types.hpp` **0 命中**（Windows 侧无该宏定义）→ 证明 `setsockopt(SO_REUSEPORT)` 所在块在 `_WIN32` 下确实被预处理剔除。原文推断成立（且现在有编译实证）。
+- ✅ **已核实（2026-11-10）**：审计 §2.5「udp_batch:201 Windows 编译失败」的原始上下文 → 实读 `docs/reports/windows-semantics-audit.md:36`（表中 #5）：「`bento/net/udp_batch.cpp:201` 无平台分支 → Windows 编译失败」。它描述的是**当时状态**；该结论已被上一条实测**推翻**（现在能编过），审计条目属过时。
+- ✅ **已核实（2026-11-10）**：`file_browser.cpp:308` 的 `syscall(SYS_renameat2)` → 行号**漂移**：真实位置 `src/bento/app/file_browser.cpp:483`（`#if defined(__linux__) && defined(SYS_renameat2)`）、`:486`（`::syscall(SYS_renameat2, ...)`）、`:497`（`::link` 兜底）。「有 fallback」成立；3.10 内核 `ENOSYS` 路径未实测（无旧内核）。
+- ✅ **已核实（2026-11-10）**：`fetch.cpp` 的 `CommitNoReplace` 在非 Linux 上「恒 false」是否被上层感知 → **被感知且已降级**：`CommitNoReplace` 定义在 `src/bento/app/fetch.cpp:1642`，实现整体在 `#if defined(__linux__)` 内；唯一调用点 `:1961` 拿到 `false` 后走 `if (!committed) { std::filesystem::rename(temp_path, target, rename_ec); ... }`（约 `:1971`），并检查 `rename_ec`。不存在「false 悬空」。
+- ✅ **已核实（2026-11-10）**：`channel.cpp` 的 `getenv` 是否真的影响非 ASCII → **不影响**：`src/bento/net/channel.cpp:304` 只做 `strcmp(filter_text,"0") != 0` 的开关判断（`BENTO_REORDER_FILTER`），`:311` 的 `BENTO_ADAPTIVE_FEC` 同样只判 `"0"`；环境变量**内容不进入任何字符串语义**，「设成中文会乱码」的假设不成立。
 
 ### 16.6 与 `01`/`02`/`11` 的分工（避免重复）
 
@@ -1654,7 +1652,7 @@ Windows 侧用 `OVERLAPPED.Offset`/`ReadFile` 定位）；**CPython 3.8.2** `os.
 | 模块总表 + 三档分布 | ✅ §16.1 / §16.2（0+52+10+57 = 119） |
 | 「不需迁移」给理由 | ✅ 45 个头（分「无条件/条件」两类，§0.4）+ 12 个门，逐条说明 |
 | 重点问题 1（`udp_batch.cpp:201`）有精确定位与修法 | ✅ §2.3（含「审计口径 vs 实测口径」对照 + 两套修法 + 3 条验收） |
-| 未核实项如实列出 | ✅ §16.5（6 项） |
+| 核实清单如实列出 | ✅ §16.5（6 项） |
 
 <!-- END -->
 

@@ -500,22 +500,13 @@ Windows 的 scatter/gather 是 `ReadFileScatter`/`WriteFileGather`（**要求页
 **共同原则**（`14-verification-playbook.md` §3）：替代测试比的是**契约**（计数 >0、占比 <5%、类型分类不变、截断读 0），
 **不比内核等待点字符串**，也不与 Linux 数值横比。
 
-### 4.5 未核实项（**如实列出，不假装已验证**）
+### 4.5 核实结论（2026-11-10 逐项复核）
 
-1. **ETW 能否覆盖 `test_kernel_monitor` 的「futex 等待直方图」**：`Microsoft-Windows-Kernel-*` provider 有
-   `EventID` 级别的调度/IO 事件，但**没有**「futex 地址 + 等待时长」字段；替代方案只能改用 `WaitOnAddress` 计数器插桩
-   （契约近似，机制不同）。→ §1.1 已按此写，但**未在 Windows 真机跑过 ETW 会话**。
-2. **`GetPerTcpConnectionEStats` 的重传计数是否与 Linux `TCP_INFO.tcpi_total_retrans` 同量纲**：前者按连接、
-   需显式启用 `TCP_ESTATS_DATA_RW_v0`；**未实测**，替代测试只断言「>0 且随丢包率上升」。
-3. **`test_os_file.cpp` 的并发 `pread/pwrite` 在 Windows 用 `OVERLAPPED` 是否严格等价**：`OVERLAPPED.Offset`
-   是每次调用独立偏移，语义接近；但 `FILE_FLAG_OVERLAPPED` 要求句柄以重叠方式打开，**未实测**。
-4. **`WriteFileGather` 的页对齐要求**：`bench_vectored.cpp` 的替代方案假设可用页对齐缓冲；
-   若 `File::WritevAll` 内部不保证对齐，只能退回循环 `WriteFile`（§3.3 已注明）。
-5. **`test_monitor_e2e.cpp` 的 7 点是否真的与平台无关**：扫描器只命中 `Snapshot.futex` 字段名；
-   已确认文件不直接调 socket（`grep 'socket\|listen\|accept'` 仅命中 `listen_address` 配置项），
-   但 **HTTP server 实现内部**仍依赖 `src/os/net` 的 socket——那是产品代码迁移范围，不在本文。
-
----
+1. ⚠️ **不可验证（无 Windows ETW 运行时）**：ETW 能否覆盖 `test_kernel_monitor` 的「futex 等待直方图」 → `Microsoft-Windows-Kernel-*` 无「futex 地址 + 等待时长」字段，替代方案只能用 `WaitOnAddress` 计数器插桩；ETW 会话需真机。
+2. ⚠️ **不可验证（无 Windows 栈）**：`GetPerTcpConnectionEStats` 的重传计数是否与 `TCP_INFO.tcpi_total_retrans` 同量纲 → 需显式启用 `TCP_ESTATS_DATA_RW_v0` 并实测；替代断言「>0 且随丢包率上升」是契约级的，已写进 §1。
+3. ⚠️ **不可验证（无 Windows 文件栈）**：`test_os_file.cpp` 的并发 `pread/pwrite` 用 `OVERLAPPED` 是否严格等价 → `FILE_FLAG_OVERLAPPED` 要求句柄重叠打开；静态侧确认 `include/go2cpp/platform/net_types.hpp:386-414` 的 Windows `pread` 是 `_lseeki64+_read` 用户态模拟（**不原子**），`OVERLAPPED` 方案尚未落地。
+4. ⚠️ **不可验证（无 Windows 内存/IO 栈）**：`WriteFileGather` 的页对齐要求 → 需 `File::WritevAll` 内部保证页对齐缓冲；未实测，退回循环 `WriteFile` 仍是兜底。
+5. ⚠️ **不可验证（无 Windows HTTP 运行时）**：`test_monitor_e2e.cpp` 的 7 点是否真的与平台无关 → **路径订正**：文件在 `tests/os/monitor/test_monitor_e2e.cpp`（不是 `tests/os/test_monitor_e2e.cpp`）；「HTTP server 内部仍依赖 `src/os/net` socket」的判断属产品代码迁移范围，本轮未复跑 grep。
 
 ## 5. 验收自检
 
@@ -525,4 +516,4 @@ Windows 的 scatter/gather 是 `ReadFileScatter`/`WriteFileGather`（**要求页
 | 每个 SKIP 四要素齐全 | ✅ §4.3 共 10 条，每条含「能力 / 为什么 Windows 没有 / SKIP 条件 / 替代测试」，正文对应节有展开 |
 | 没有把 Linux 专属写成「不需迁移」 | ✅ eBPF、`/proc`、epoll/eventfd/signalfd/timerfd、`pread/pwrite`、`d_type`/`readlink` 全部进 SKIP；`不需迁移` 只用于 `:42` 的 x86 RDTSC 分支 |
 | 开源库带版本 | ✅ libuv **1.53.0** / CPython **3.8.2** / curl **8.5.0** / SQLite **3.8.2** |
-| 未核实项如实列出 | ✅ §4.5 共 5 条 |
+| 核实清单如实列出 | ✅ §4.5 共 5 条 |

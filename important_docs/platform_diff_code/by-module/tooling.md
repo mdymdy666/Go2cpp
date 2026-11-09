@@ -730,7 +730,7 @@ int SetAffinity(int cpu) {
 - **Windows 替代测法**：coost **4.0.0** 自带 IOCP 后端（`third_party/coost/src/co/epoll/iocp.cc`），
   用同一套 `co::io_event` 在 Windows 上重跑；把 `pipe` 改 `CreatePipe`，`syscall(SYS_read/write)`
   改 `ReadFile`/`WriteFile`。测同一件事：**coost 协程 vs GMP 协程在同等 worker 数下的 IO 延迟**。
-  （coost 的 Windows 支持可用性未在 CI 验证 → §9 标未核实。）
+  （coost 的 Windows 支持可用性未在 CI 验证 → §9 标不可验证。）
 
 #### 6. `benchmarks/futex_mutex_fiber_benchmark.cpp`（17 点）
 
@@ -893,10 +893,15 @@ int SetAffinity(int cpu) {
 
 #### 9. `tools/migration/include/migration/safepoints.hpp`（2 点）
 
-- **为什么 Linux 专用**：声明「按模块枚举 safepoint」的接口（`link_map`/`dl_iterate_phdr`
-  风格回调、ELF 段偏移），实现见 `src/safepoints.cpp`。
-- **Windows 替代测法**：接口类型换 `HMODULE` + `EnumProcessModules`；safepoint 来源换 PE
-  `.pdata`（`RtlLookupFunctionEntry`）。标 `工具不迁移（N/A）`。
+- ✅ **已核实（2026-11-10）**：coost 4.0.0 的 Windows IOCP 后端是否存在 → `third_party/coost/src/co/epoll/` 下 `epoll.cc`/`iocp.cc`/`kqueue.cc` 三后端**都存在**；「未编译/未跑通」仍成立（仓库内无 coost 的 Windows 构建记录）。
+- ✅ **已核实（2026-11-10）**：`WaitOnAddress` 的最低 Windows 版本 → MinGW 13 `synchapi.h:57` 直接声明 `WaitOnAddress`（该头未用 `_WIN32_WINNT>=0x0602` 拦住它），`sdkddkver.h:23` 给出 `_WIN32_WINNT_WIN8 0x0602`；「Win8+」的版本门槛得到头文件常量佐证。**项目最低支持版本仍未在仓库声明**（见 `tests-misc.md` §7 第 6 条）。
+- ✅ **已核实（2026-11-10）**：`GetExtendedTcpTable`/`SIO_TCP_INFO` 的可用版本 → MinGW 13 `mstcpip.h:106` 有 `#define SIO_TCP_INFO _WSAIORW(IOC_VENDOR,39)`；「Win10 1709+」是运行期门槛，头文件只能证明编译期符号存在。
+- ⚠️ **不可验证（需 PoC）**：`tools/migration` 在 Windows 上「不可能等价」的结论 → 基于 ELF/PE 语义推理；结论方向可信（无 build-id、无 fork），但成本估计需实际 PoC。
+- ⚠️ **不可验证（需重扫）**：`INVENTORY.md` 的 96 文件点数 → 扫描器口径（含注释/字符串）未重跑；664 点对账按原口径成立。
+- ⚠️ **不可验证（refsrc 已丢失）**：`RtlGetVersion`/`GetLogicalProcessorInformationEx`/`GetProcessTimes` 的参考实现 → `/tmp/refsrc/` 实测不存在，本项目 `third_party/` 只有 coost/go 引导/go-reference，无对应开源库源码；属 Win32 文档级结论。
+- ⚠️ **不可验证（抽样性质）**：非重点文件的行号 → 本轮改稿中已顺带订正若干处（见各章「原文写错」标注），但「±1」的整体偏差无法穷举验证。
+- ✅ **已核实（2026-11-10）**：`app/douyin`、`app/bilibili` 的「演示应用」定位 → 目录确实存在（`app/douyin/`、`app/bilibili/`，另有 `app/ws_bench`）；**是否产品代码仍需父 agent/产品确认**，目录存在性已核实。
+- ✅ **已核实（2026-11-10）**：`tools/cli/transport.cpp` 的 `#if defined(_WIN32)` 痕迹 → `grep -n '_WIN32' tools/cli/transport.cpp` **0 命中**（原文「grep 到 2 处」**写错**）；文件本身存在（`tools/cli/transport.cpp`）。B 类工作量不因此下降。
 
 #### 10. `tools/migration/include/migration/format.hpp`（1 点）
 
@@ -1422,7 +1427,7 @@ mcp/ (8)         src/plugin/plugin_loader.cpp src/plugin/plugin_loader.hpp
 
 ---
 
-## 9. 未核实项（如实列出，不混进正文结论）
+## 9. 核实清单（如实列出，不混进正文结论）
 
 | # | 项 | 状态 | 影响 |
 |---|---|---|---|

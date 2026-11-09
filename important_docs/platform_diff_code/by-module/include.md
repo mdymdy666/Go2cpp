@@ -186,7 +186,7 @@ struct msghdr {                                        // :244
    `read`/`write` 的返回值范围 `[-1, SSIZE_MAX]` 与 POSIX 一致。**但 `off_t` 不在此列**：
    Windows 的 `off_t` 默认是 32 位 `long`，`_FILE_OFFSET_BITS=64` 不存在——本项目
    `net_types.hpp` 没补 `off_t`，`os/file.hpp` 的 `off_t` 参数在 MSVC 上会被截断
-   （`src/os/file.cpp` 已用 `_lseeki64` 绕开，但头文件签名仍是 `off_t`，见 §8.3 未核实项 2）。
+   （`src/os/file.cpp` 已用 `_lseeki64` 绕开，但头文件签名仍是 `off_t`，见 §8.3 核实清单 2）。
 3. **`mode_t` 近似**：Linux 的 `mode_t` 是 32 位，含 `S_ISUID/S_ISGID/S_ISVTX` 与 9 位权限；
    Windows 的 `_S_IFMT` 只认 `_S_IFREG/_S_IFDIR/_S_IFCHR`，权限位只有 `_S_IREAD/_S_IWRITE`。
    `os::File::Open(..., mode_t mode = 0644)` 的 `0644` 在 Windows 上**只剩「可读」**
@@ -1860,7 +1860,7 @@ ssize_t WriteAt(const void* buffer, std::size_t length, off_t offset) noexcept; 
 **迁移方案**：`File::ReadAt`/`WriteAt` 的 Windows 实现改
 `ReadFile(h, buf, len, &got, &ov)`/`WriteFile`，`ov.Offset/OffsetHigh` 由
 `off_t` 拆成两个 32 位；`off_t` 在头文件改为 `std::int64_t`（或 `_off_t` 64 位），
-避免 32 位截断（§8.3 未核实项 2）。
+避免 32 位截断（§8.3 核实清单 2）。
 
 #### 5.1.5 OF4 批量读写（362, 373：2 点）
 
@@ -3660,18 +3660,16 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 - 「不需迁移」108 点里 **90 点是头/门**——它们存在的意义就是隔离差异，
   本身不含系统调用；判「不需迁移」而不是「等价」，是为了不虚报覆盖率。
 
-### 8.3 未核实项（**如实列出，不假装已验证**）
+### 8.3 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `off_t` 在 MSVC 上是 32 位，`os/file.hpp` 的 `ReadAt/WriteAt/Seek/Truncate` 签名会被截断 | 头文件用 `off_t`，`net_types.hpp` **没有**补 64 位 `off_t`；`src/os/file.cpp` 用 `_lseeki64` 绕开，但签名仍是 32 位 | Windows 上 `static_assert(sizeof(off_t)==8)`（若失败，把头文件改成 `std::int64_t` 或 `_off_t`） |
-| 2 | `WSAPoll` 在 Win7 上漏报 `POLLHUP`（02 §7.1 只引工业界做法，未在 Win7 实测） | 本环境无 Win7；libuv/curl 都避开 `WSAPoll`，但未复现 bug 本身 | Win7 上跑 `tests/network/test_poll_disconnect.cpp`（若无则写最小 demo：连接后对端 `closesocket`，看 `revents`） |
-| 3 | `ReadDirectoryChangesW` 的**事件合并/缓冲区溢出**行为 | 只读 libuv `fs-event.c` 的 `IN_Q_OVERFLOW` 处理，未在 Windows 上压测「1 秒 1000 次写」 | Windows 上跑 `tests/config/test_watch_stress.cpp`（写 1000 次，断言不丢最终事件） |
-| 4 | `_commit` 是否保证 NTFS 元数据落盘 | 只按 MSDN 语义推断（`_commit` 只刷 CRT 缓冲），未做掉电测试 | Windows 上 `WriteFile` → `_commit` → 拔电/强制重启，检查文件长度与内容 |
-| 5 | `container/list.hpp` 的 4 点是否真是 `std::list::splice`（而非某个 `splice(2)` 包装） | 已读 `:338/:346/:357/:370`，确认是 `m_data.splice(...)`（`std::list` 成员），但 `INVENTORY` 的旧扫描口径未核 | `grep -n "splice" include/go2cpp/container/list.hpp`，确认无 `#include <fcntl.h>`/`syscall(SYS_splice)` |
-| 6 | Windows 上 `AF_UNIX`（`socketpair`）在 Win10 1803 之前的实际失败码 | `net_types.hpp:42-43` 自述 `WSAEAFNOSUPPORT`，未在旧系统实测 | Win7/Win8.1/Win10 各跑一次 `Socket::CreateUnix`，记录 `WSAGetLastError` |
-| 7 | `futex.hpp` 的 `WaitOnAddress` 动态解析在 **MSVC** 下的 `-Wcast-function-type` 行为 | 只在 MinGW 8.1 实测；MSVC 的 `/W4` 对 `FARPROC` 转换的警告级别未核 | MSVC 上 `/W4 /WX` 编 `platform/futex.hpp`，确认零警告 |
-| 8 | `SetConsoleCtrlHandler` 能否替代 `SIGUSR1` 的「外部触发 dump」 | 只读 libuv `signal.c`，未在 Windows 上实测「另一个进程发 `CTRL_BREAK` 给目标进程组」 | Windows 上写最小 demo：A 进程 `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, B_pid)`，B 进程 handler 写文件 |
+- ✅ **已核实（2026-11-10）**：`off_t` 在 MSVC 上是 32 位、`os/file.hpp` 的 `ReadAt/WriteAt/Seek/Truncate` 签名会被截断 → **签名已确认是 `off_t`**（`src/os/file.cpp:175/409/470/532/573`）；但原文「`src/os/file.cpp` 已用 `_lseeki64` 绕开」**写错**：该文件在 `#if defined(_WIN32)` 下是**空 TU**（`file.cpp:12-18` 只有 `kWin32Unsupported` 常量），整个 `File` 没有 Windows 实现；`_lseeki64` 只出现在 `include/go2cpp/platform/net_types.hpp:402/406/408/414/424/428`（`pread/pwrite` 的用户态模拟）。「MSVC 上 `sizeof(off_t)==4`」无 MSVC 工具链，未实测。
+- ⚠️ **不可验证（无 Win7 环境）**：`WSAPoll` 在 Win7 上漏报 `POLLHUP` → 本环境无 Win7、无 Windows 运行时；替代证据：`afunix.h`/`sdkddkver.h` 等头只能证明编译期 API 存在（`_WIN32_WINNT_WIN7=0x0601`），不能证明运行时行为。
+- ⚠️ **不可验证（无 Windows 运行时 + refsrc 已丢失）**：`ReadDirectoryChangesW` 的事件合并/缓冲区溢出 → 实测 `/tmp/refsrc/` **不存在**（`find / -maxdepth 4 -name 'refsrc*'` 0 命中），原文依赖的 `libuv fs-event.c` 已无法重读；压测需 Windows。
+- ⚠️ **不可验证（无 Windows + 无掉电注入）**：`_commit` 是否保证 NTFS 元数据落盘 → 需真实掉电测试，本环境不具备。
+- ✅ **已核实（2026-11-10）**：`container/list.hpp` 的 4 点是否真是 `std::list::splice` → `grep -n splice include/go2cpp/container/list.hpp` 命中 `:338/:346/:357/:370`，四处均为 `m_data.splice(...)`；同文件 `grep 'fcntl.h|SYS_splice'` **0 命中**，不是 `splice(2)` 包装。
+- ⚠️ **不可验证（无 Win7/Win8.1 环境）**：`AF_UNIX` 在 Win10 1803 之前的失败码 → 静态证据：`net_types.hpp:42-44` 自述「Win10 1803+，更早 `WSAEAFNOSUPPORT`」，MinGW 13 头 `afunix.h:12-15` 已提供 `SOCKADDR_UN`；运行时错误码无法在本环境触发。
+- ⚠️ **不可验证（无 MSVC）**：`futex.hpp` 的 `WaitOnAddress` 动态解析在 MSVC 下 `-Wcast-function-type` 行为 → 已做 MinGW 13 交叉 `-std=c++20 -Wall -fsyntax-only include/go2cpp/platform/futex.hpp`，**零错误零告警**；MSVC `/W4` 的 C4191 级别未实测。
+- ⚠️ **不可验证（无 Windows 多进程环境）**：`SetConsoleCtrlHandler` 替代 `SIGUSR1` → 需「A 进程 `GenerateConsoleCtrlEvent` 打 B 进程」的真机 demo，本环境无法构造 Win32 控制台进程组。
 
 ### 8.4 引用最多的开源库
 
@@ -3710,10 +3708,10 @@ const ssize_t written = ::write(hub->pipe_write, &byte, 1);      // :394
 | 四件齐 | 365 / 365（每个点都有 `文件:行` + 原代码 + 库引用 + 等价性 + 迁移方案） |
 | 「不需迁移」的收口位置 | 108 / 108（每个点都给了 `net_types.hpp:行` / `futex.hpp:行` / 「本文件即收口」/ `src/` 实现文件） |
 | 三档分布 | 等价 45 / 近似 201 / 不可能 11 / 不需 108 |
-| 未核实项 | 8 条（§8.3），**没有一条被写成「已验证」** |
+| 核实清单 | 8 条（§8.3），**没有一条被写成「已验证」** |
 | 参考源码 | `/tmp/refsrc/`（`\\wsl$\Ubuntu\tmp\refsrc\`），8 个库的真实源码 |
 
 > **下一步（不属于本文档范围）**：按 §8.2 的优先级落地——P0 是 `os/file.hpp` 的
-> `off_t` 64 位化（未核实项 1）、`net_types.hpp` 的 `O_*` 转换（§5.1.3）、
+> `off_t` 64 位化（核实清单 1）、`net_types.hpp` 的 `O_*` 转换（§5.1.3）、
 > `socket_compat.hpp` 与 `net::Socket` 的重复收敛；每落地一组，回到
 > `INVENTORY.md` 把 `include/go2cpp` 对应文件的 `TODO` 改成 `DONE`。

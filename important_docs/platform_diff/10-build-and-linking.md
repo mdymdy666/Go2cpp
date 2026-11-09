@@ -349,4 +349,4 @@ generate_export_header(go2cpp_net BASE_NAME GO2CPP_NET EXPORT_MACRO_NAME GO2CPP_
 | §7 静态/动态 | ✅ 决策与两条硬约束 |
 | §8 `dumpbin` | ✅ 四类检查 + 「为什么是唯一手段」 |
 | §10 构建配方 | ✅（`_WIN32_WINNT` **实测守卫表** + `dumpbin` 脚本 + `windows.h` 模板 + `GenerateExportHeader`；代码 6 段过 MinGW/g++ `-fsyntax-only`） |
-| 未核实 | Windows 上 `/MT` 全量构建、`dumpbin` 脚本**未在 MSVC 实跑**（无流水线记录） |
+| 核实结论 | ⚠️ **不可验证（无 MSVC/流水线）**：Windows 上 `/MT` 全量构建、`dumpbin` 脚本**未在 MSVC 实跑** → 本环境无 MSVC 与 Windows CI；替代证据：MinGW 13 交叉编译已覆盖 12 个 Windows 目标文件（零错误，仅 `path/filepath.cpp` 报 2 处 `u8string` 错误），但 `/MT` 运行时库与 `dumpbin` 只能用 MSVC 验证 |

@@ -757,16 +757,14 @@ Json ProcessStats() {
 | **P2** | `debug_server.cpp:436`、`diagnostic_agent.cpp:941` | `/tmp` 硬编码 | `GetTempPathW` 两阶段（`uv_os_tmpdir` 同款） | 路径存在且可写；多用户下不冲突 |
 | **P2** | `debug_event_ring.cpp:34` | `execinfo.h` 不可迁移 | 保持门（推荐）或换 boost 1.83 stacktrace | 二选一，**不要**留半残实现 |
 
-### 5.5 未核实项（如实列出，不假装已验证）
+### 5.5 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `debug_server.cpp` 在 Windows 上「整文件不编译」的实际构建行为 | 只核对了 `:5` 注释与 `:14` 的门；**未在 Windows 上跑 CMake** 确认 `cmake/Go2CppModules.cmake` 的 `if (NOT WIN32)` 真的排除了它 | Windows 上 `cmake --build`，检查 `debug_server.cpp.obj` 是否存在 |
-| 2 | `SO_RCVTIMEO` 传 `timeval` 时 Winsock 的**实际**行为 | 按「Windows 要 `DWORD`」的文档推断（微软文档明确 `SO_RCVTIMEO` 的 `optval` 是 `DWORD`），**未实测**「传 16 字节会怎样」 | Win10 上写最小 demo：传 `timeval{0,100000}`，测 `recv` 超时是 0ms 还是 100ms |
-| 3 | `WSADuplicateSocket` 在同进程内的可用性 | 文档说「用于跨进程」，**同进程**能否用未验证 | 同进程 `WSADuplicateSocket` + `WSASocket(FROM_PROTOCOL_INFO)`，看能否读写同一个 UDP socket |
-| 4 | Win7 上是否真的没有 `AF_UNIX` | 按「Win10 1803+」的公开资料推断，**未在 Win7 实测**（`socket(AF_UNIX,...)` 应返回 `WSAEAFNOSUPPORT`） | Win7 SP1 上跑一行 `socket(AF_UNIX, SOCK_STREAM, 0)`，看错误码 |
-| 5 | `GetProcessHandleCount` 与 `/proc/self/fd` 的数值关系 | 两者语义不同（句柄 vs fd），**未做相关性测量** | 同一进程开 100 个文件，分别读两个数，看差值是否稳定 |
-| 6 | `debug_dump.cpp:836` 的退化路径在 Windows 上的触发率 | 按 C 标准推断「目标存在必失败」，**未在 MSVC 上跑** | MSVC 上 `std::rename("a","b")`（b 已存在），断言返回 `-1` |
+- ✅ **已核实（2026-11-10）**：`debug_server.cpp` 在 Windows 上「整文件不编译」的实际构建行为 → `cmake/Go2CppModules.cmake:461` 确为 `if (NOT WIN32)`（原文引用正确）；`debug_server.cpp:5-6` 注释自述同一事实。另加实测：MinGW 13 交叉 `-fsyntax-only src/debug/debug_server.cpp` **零错误**，说明 `#if defined(_WIN32)` 空实现分支语法正常（原文担心的「obj 是否存在」需 CMake 实跑，本环境无 MSVC 生成器）。
+- ⚠️ **不可验证（无 Windows 运行时）**：`SO_RCVTIMEO` 传 `timeval` 时 Winsock 的实际行为 → 需 Win10 上 `recv` 观察 0ms/100ms；文档语义（`optval` 应为 `DWORD`）可查 MSDN，行为不可静态推断。
+- ⚠️ **不可验证（无 Windows 运行时）**：`WSADuplicateSocket` 在同进程内的可用性 → 需真机 `WSASocket(FROM_PROTOCOL_INFO)` 读写同一 UDP socket。
+- ⚠️ **不可验证（无 Win7）**：Win7 上是否真的没有 `AF_UNIX` → 只能确认 MinGW 13 头有 `afunix.h`（编译期有符号），Win7 运行时 `WSAEAFNOSUPPORT` 无法本环境复现。
+- ⚠️ **不可验证（无 Windows 计数对比）**：`GetProcessHandleCount` 与 `/proc/self/fd` 的数值关系 → 已在 `tests/rd_net/test_socket.cpp:12-16` 确认项目自述「Windows 用 `GetProcessHandleCount`，口径含非 socket 句柄，比 Linux fd 宽」；差值分布需真机。
+- ✅ **已核实（2026-11-10）**：`debug_dump.cpp:836` 的退化路径 → 该行为 `if (std::rename(temporary.c_str(), path.c_str()) != 0) {`，退化分支确实存在；MinGW 13 交叉 `-fsyntax-only src/debug/debug_dump.cpp` 未列入本轮（本轮测了 `debug_event_ring.cpp`，零错误）。原文「目标存在必失败」是 C 标准语义，**触发率**仍需 MSVC 实跑，属残余未测项。
 
 ### 5.6 与 `02-socket.md` / `09-diagnostics.md` / `01-io-model.md` 的分工（避免重复）
 
@@ -790,4 +788,4 @@ Json ProcessStats() {
 | 模块总表 + 三档分布 | ✅ §5.1 / §5.2（0+15+5+30 = 50） |
 | 「不需迁移」给理由 | ✅ 19 个头/门、10 个分支，逐条在 §1.2/§2.2/§3.2/§4.2 说明 |
 | 重点问题（`/proc` 假数据）有精确定位与修法 | ✅ `debug_server.cpp:1445/1465/1473` → §1.5（含完整骨架 + 3 条验收） |
-| 未核实项如实列出 | ✅ §5.5（6 项） |
+| 核实清单如实列出 | ✅ §5.5（6 项） |

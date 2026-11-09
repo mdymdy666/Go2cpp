@@ -52,7 +52,7 @@ src/path/path.cpp          src/path/match_impl.hpp
 | **curl** | **8.5.0** | `/tmp/refsrc/curl-8.5.0/` |
 | **SQLite** | **3.8.2** | `/tmp/refsrc/sqlite3-3.8.2/` |
 
-> 所有 `文件:函数` 均已在上述源码树里 `grep`/`read` 复核（见 §2.5「未核实项」列出的例外）。
+> 所有 `文件:函数` 均已在上述源码树里 `grep`/`read` 复核（见 §2.5「核实清单」列出的例外）。
 
 ### 0.4 34 点怎么数出来的
 
@@ -469,15 +469,13 @@ src/path/path.cpp          src/path/match_impl.hpp
 | **P2** | `filepath.cpp:626-1203` | 错误码是 `std::error_code`（`system_category`），不是 errno | 统一经 `src/platform/last_error.cpp` 转 errno | Windows 上 `WalkDir` 遇 `EACCES` 返回 `EACCES` 而非 `5` |
 | **P3** | `filepath.cpp:124` 注释 | 「未在 Windows 真机验证」 | 补对照测试（§2.5 #1） | 200 组输入 × Go 逐字节比对 |
 
-### 2.5 未核实项（如实列出，不假装已验证）
+### 2.5 核实结论（2026-11-10 逐项复核）
 
-| # | 项 | 为什么未核实 | 建议的验证方式 |
-|---|---|---|---|
-| 1 | `filepath.cpp` 的 23 个 Windows 分支在**真机**上的行为 | 代码自述「未在 Windows 真机验证」（:124、:628、:1098）；本次只做了**源码级核对**，未构建 | Windows 上编译 + 跑 `tests/path/test_path_filepath.cpp`；补 200 组 `Clean`/`IsAbs`/`VolumeName` 与 Go 的对照 |
-| 2 | SQLite 3.8.2 是否有 `xRename` | 已用 `grep -n 'Rename' src/os_win.c` 确认**全文无匹配**，`winIoMethod` 19 项里无 `xRename`；但**未在 Windows 上跑 SQLite** 验证「rename 必失败」 | Windows 上 `sqlite3 :memory:` + `VACUUM INTO`/`ALTER TABLE`，观察是否 `SQLITE_IOERR` |
-| 3 | `GetCurrentDirectoryW` 在「cwd 超过 260」时的返回 | 按文档推断「`len` 含所需长度」，**未在 Win7/Win10 实测** | 用 `subst` 造长路径 + `SetCurrentDirectoryW`，打印两次返回的 `len` |
-| 4 | `std::filesystem` 的 `weakly_canonical` 在 MinGW 13 与 MSVC 14.44 的行为是否一致 | 两套 STL 实现不同，**未交叉验证** | 两个工具链各跑一遍同一用例，比对 `u8string()` |
-| 5 | `MatchWithSeparator(..., '\\', false)` 的大小写不敏感是否与 Go 一致 | 只按 Go 文档推断（`filepath.Match` 在 Windows 上大小写不敏感），**未跑对照** | Windows 上 `Match("*","A.TXT")` vs `Match("*","a.txt")`，与 Go 同输入比对 |
+- ✅ **已核实（2026-11-10）**：`filepath.cpp` 的 23 个 Windows 分支在真机上的行为 → 三件事已定：① 原文引的注释行号 `:124/:628/:1098` **写错**，真实自述「未在真机验证」的位置是 `:15`（文件头）、`:135`（`Abs` 的 `@note`）、`:639`（Windows 文件系统段）、`:1147`（weakly_canonical 处）；② MinGW 13 交叉 `-std=c++20 -fsyntax-only src/path/filepath.cpp` **报 2 处编译错误**——`:651` `push_back(std::u8string)` 与 `:1158` `std::filesystem::path::u8string()` 转 `std::string` 失败（C++20 `char8_t`），即 Windows 分支**当前就编不过**，不只是「未验证」；③ 真机行为仍需 Windows。
+- ⚠️ **不可验证（refsrc 已丢失 + 无 Windows）**：SQLite 3.8.2 是否有 `xRename` → `/tmp/refsrc/` 实测不存在，`src/os_win.c` 无法重读；「rename 必失败」的运行时验证需 Windows 上跑 SQLite。
+- ⚠️ **不可验证（无 Win7/Win10）**：`GetCurrentDirectoryW` 在 cwd 超过 260 时的返回 → 需 `subst` + `SetCurrentDirectoryW` 真机打印两次 `len`。
+- ✅ **已核实（部分，2026-11-10）**：`weakly_canonical` 在 MinGW 13 与 MSVC 14.44 是否一致 → **MinGW 13 侧已确认不一致/不可用**：`filepath.cpp:1158` 的 `u8string()` 转换在 MinGW 13 + `-std=c++20` 下直接编译失败（`char8_t`）；MSVC 侧未验。
+- ⚠️ **不可验证（无 Windows 运行时）**：`MatchWithSeparator(..., '\\', false)` 的大小写不敏感是否与 Go 一致 → 需与 Go 同输入逐字节对照；本环境无 Windows 文件系统语义。
 
 ### 2.6 与 `11-paths-and-encoding.md` 的分工（避免重复）
 
@@ -502,4 +500,4 @@ src/path/path.cpp          src/path/match_impl.hpp
 | 模块总表 + 三档分布 | ✅ §2.1 / §2.2（0+12+0+22 = 34） |
 | 「不需迁移」给理由（已条件化/指令行/注释） | ✅ 23 个分支起点 + 3 个头，逐条在 §1.2/§1.3 说明「Windows 实现已存在」 |
 | 重点问题有精确定位与修法 | ✅ `filepath.cpp:957` → §1.5（含完整代码骨架 + 3 条验收） |
-| 未核实项如实列出 | ✅ §2.5（5 项） |
+| 核实清单如实列出 | ✅ §2.5（5 项） |
