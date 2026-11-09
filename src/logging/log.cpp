@@ -93,7 +93,11 @@ void AppendSigned(std::string& out, std::int64_t value) {
  * ## 正确性
  * - 缓存键是整秒，时间戳回退（同一线程内乱序）也会重算；
  * - `localtime_r` 仍然每秒调用一次，因此时区/DST 变更最多延迟一秒生效；
- * - `strftime` 失败时输出空（与旧实现一致），不写毫秒。
+ * - `strftime` 失败时输出空（与旧实现一致），不写毫秒；
+ * - **不输出时区名**：默认格式固定为「秒级 + 毫秒」。时区名在 Windows 上是
+ *   本地化文本（如「中国标准时间」）、Linux 上是 `CST`，跨平台不一致，因此
+ *   本文件与 `DateItem` 都不使用它；需要时区时用数字偏移（如 `+0800`），
+ *   或调用方显式传含 `%z` 的自定义格式，两端输出一致。
  */
 void AppendTime(std::string& out, std::uint64_t timestamp_ms) {
     struct Cache {

@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+// 平台能力缺失（kPlatformUnsupported）的统一表达；零外部依赖，可单独 include。
+#include "go2cpp/error/error.hpp"
 // 序列化用自研 JSON：写侧 JsonBuilder，读侧只读 Value（Document 句柄）。
 #include "go2cpp/json/json_build.hpp"
 #include "go2cpp/json/parser.hpp"
@@ -31,6 +33,63 @@ enum class Status : std::uint8_t {
 
 /** @brief 状态转字符串，便于日志与 JSON 输出。 */
 const char* StatusName(Status status) noexcept;
+
+/**
+ * @brief 平台能力位：本平台是否具备内核探针（eBPF / kprobe / tracepoint）机制。
+ *
+ * @return
+ * - `true`：平台**有**该机制（Linux）。运行时是否真的可用（权限、内核版本、
+ *   构建时是否链接 libbpf）由各采集器的 `available()` 表达；
+ * - `false`：平台**根本没有**该机制（Windows）。采集器必须返回
+ *   `Status::kUnsupported`，并用 `KernelProbeUnsupportedReason()` 写 `reason()`。
+ *
+ * ## 定位
+ * 这是「平台有没有这个机制」的唯一判断入口，与 `available()` 的职责严格分开：
+ * 前者是编译期事实（补代码也解决不了），后者是运行时降级（缺 root、内核裁剪）。
+ * 混用会让 UI 把「没权限」显示成「平台不支持」，或反之。Windows 没有 eBPF VM，
+ * 也没有「加载受限内核程序」的公开 API，依据见
+ * `important_docs/platform_diff/WindowsCantDo/02-ebpf.md`。
+ *
+ * ## 并发/失败语义
+ * 编译期常量，`noexcept`、无副作用；任意线程/任意时刻可调用，不需要同步。
+ */
+inline constexpr bool supports_kernel_probe() noexcept {
+#if defined(_WIN32)
+    return false;
+#else
+    return true;
+#endif
+}
+
+/**
+ * @brief 内核探针在当前平台的统一拒绝说明（写入 `reason()` / `*_reason`）。
+ *
+ * @param component [in] 采集器名（如 `"tcp_monitor"`）；借用，函数内复制；
+ *                  可为 `nullptr`，此时能力名退化为 `"kernel_probe"`。
+ * @return 非空字符串，形如
+ *         `"platform ability 'kernel_probe.tcp_monitor' unsupported: ..."`，
+ *         由 `error::PlatformAbilityError` 生成（`Code() == kPlatformUnsupported`）。
+ *
+ * ## 定位
+ * 所有内核探针采集器的拒绝分支必须共用本函数：此前「空 TU」与「错误串」
+ * 两种降级混用，调用方无法判断是「平台不支持」还是「构建缺 libbpf」。
+ *
+ * ## 并发/失败语义
+ * 纯函数、不加锁、不做 IO；内部构造 `std::string` 可能抛 `std::bad_alloc`，
+ * 按普通内存分配失败向上传播。
+ */
+inline std::string KernelProbeUnsupportedReason(const char* component) {
+    std::string ability = "kernel_probe";
+    if (component != nullptr && component[0] != '\0') {
+        ability += '.';
+        ability += component;
+    }
+    return ::go2cpp::error::PlatformAbilityError(
+               ability,
+               "Windows has no eBPF VM, kprobe, or loadable restricted-kernel "
+               "program")
+        ->Message();
+}
 
 /** @brief 单核 CPU 原始累计时间（jiffies）与由相邻两次采样算出的占比。 */
 struct CpuCore {

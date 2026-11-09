@@ -27,9 +27,66 @@
 #define GO2CPP_HASH_SHA_NI 0
 #endif
 
+// ARM64：本仓库的 SHA-256 压缩路径**尚未接入** ARMv8 Crypto Extensions，
+// 即使 CPU 支持也走标量（已知限制 #37，见 ArmSha2Available()）。这里保留
+// 能力探测与显式标注，接入 intrinsics 后只需补 CompressBlocks() 的分支，
+// 不改任何公开接口。
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define GO2CPP_HASH_ARM64 1
+#else
+#define GO2CPP_HASH_ARM64 0
+#endif
+
+#if GO2CPP_HASH_ARM64 && defined(__linux__)
+// getauxval() 的来源；aarch64 上 AT_HWCAP 的 SHA2 位由内核 ELF hwcap 提供。
+#include <sys/auxv.h>
+#endif
+
 namespace go2cpp::hash {
 
 namespace {
+
+/// @brief ARM64 是否具备 SHA-256 扩展（ARMv8 Crypto Extensions）。
+///
+/// @return
+/// - `true`：CPU/内核报告支持 SHA-256 指令（Linux 读 `AT_HWCAP` 的
+///   `HWCAP_SHA2` 位）；仅用于诊断与能力报告；
+/// - `false`：非 ARM64，或 ARM64 上未报告该扩展。
+///
+/// ## 定位（已知限制 #37）
+/// 本仓库的压缩路径**尚未接入** `vsha256hq_u32` 等 intrinsic，ARM64 上
+/// SHA-256 仍由 `CompressScalar` 完成；即使本函数返回 true，
+/// `Sha256::HardwareAccelerated()` 也返回 false。接入条件：有 ARM64 实机
+/// （或 qemu-aarch64）能跑 tests/hash 的 FIPS 已知向量，否则未验证的加密
+/// 指令路径禁止进入 TLS 关键路径（错误哈希比慢更糟）。
+///
+/// ## 并发/失败语义
+/// 进程内只探测一次（函数局部静态量），首次调用可能读 auxv；之后无系统
+/// 调用、无分配、`noexcept`，任意线程安全。
+// x86 构建下 HardwareAccelerated() 走 ShaNiEnabled()，不会调用本函数；
+// 加 [[maybe_unused]] 保持零警告，ARM64 构建下它仍被显式调用。
+[[maybe_unused]] bool ArmSha2Available() noexcept {
+#if GO2CPP_HASH_ARM64
+    static const bool available = []() noexcept {
+#if defined(__linux__)
+        // ARM64 ELF HWCAP 的 SHA2 位：KERNEL_HWCAP_SHA2 = 1 << 6
+        // （arch/arm64/include/uapi/asm/hwcap.h）。用 <sys/auxv.h> 而不是
+        // <asm/hwcap.h>，避免引入内核 uapi 的架构相关声明。
+        constexpr unsigned long kHwcapSha2 = 1UL << 6;
+        return (::getauxval(AT_HWCAP) & kHwcapSha2) != 0;
+#else
+        // Windows ARM64：SDK 没有独立的 SHA2 feature id（只有
+        // PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE 之类的近似位），且本仓库没有
+        // ARM64 Windows 的编译/运行验证环境。保守返回 false，等 intrinsics
+        // 路径一起接入（见 #37 已知限制）。
+        return false;
+#endif
+    }();
+    return available;
+#else
+    return false;
+#endif
+}
 
 inline std::uint32_t Rotr(std::uint32_t value, int shift) noexcept {
     return (value >> shift) | (value << (32 - shift));
@@ -424,7 +481,15 @@ void CompressBlocks(std::uint32_t* state, const std::uint8_t* data,
 }  // namespace
 
 bool Sha256::HardwareAccelerated() noexcept {
+#if GO2CPP_HASH_ARM64
+    // 已知限制 #37：ARM64 的 SHA-256 仍走标量实现。ArmSha2Available() 只做
+    // 诊断（Linux 读 HWCAP_SHA2），未验证的 ARMv8 Crypto intrinsics 不进入
+    // TLS 关键路径——错误哈希比慢更糟。这里如实返回 false，不谎报加速。
+    static_cast<void>(ArmSha2Available());
+    return false;
+#else
     return ShaNiEnabled();
+#endif
 }
 
 void Sha256::Reset() {

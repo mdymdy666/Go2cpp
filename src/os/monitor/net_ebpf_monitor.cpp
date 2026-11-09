@@ -10,6 +10,86 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+
+// ===========================================================================
+// Windows 实现：显式拒绝（设计性不支持）
+// ===========================================================================
+//
+// eBPF TC hook 没有 Windows 等价物：ETW 是「provider + 事件 ID」的预定义事件
+// 日志，不是「在任意内核函数上挂受限程序」，也没有内核内自定义聚合。依据
+// `important_docs/platform_diff/WindowsCantDo/02-ebpf.md` 返回
+// kPlatformUnsupported，不做空接口、不返回空数据。
+//
+// 与 tcp_monitor 共用 `KernelProbeUnsupportedReason` 的同一条文案，调用方
+// 不会因为「走的是哪个采集器」而看到两种不同说法。
+
+namespace go2cpp::os::monitor {
+namespace {
+
+constexpr const char* kMonitorName = "net_ebpf_monitor";
+
+static_assert(!supports_kernel_probe(),
+              "Windows 分支必须报告没有内核探针能力");
+
+}  // namespace
+
+struct NetEbpfMonitor::Impl {
+    mutable std::mutex mutex;
+    bool available{false};
+    std::string reason{KernelProbeUnsupportedReason(kMonitorName)};
+    /// 成功读数次数；Windows 恒为 0（接口契约要求可查询）。
+    std::atomic<std::uint64_t> sample_count{0};
+};
+
+NetEbpfMonitor::NetEbpfMonitor() : impl_(std::make_unique<Impl>()) {}
+
+NetEbpfMonitor::~NetEbpfMonitor() = default;
+
+Status NetEbpfMonitor::UpdateOnce(Snapshot& snapshot) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    // 不能留下调用方 Snapshot 里的旧 ebpf_nets：Stop 后复用 Snapshot 的
+    // 调用方会看到过期计数（与 Linux 实现相同的契约）。
+    snapshot.ebpf_nets.clear();
+    snapshot.ebpf_active = false;
+    snapshot.ebpf_reason = impl_->reason;
+    return Status::kUnsupported;
+}
+
+void NetEbpfMonitor::Stop() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->available = false;
+    impl_->reason = KernelProbeUnsupportedReason(kMonitorName);
+}
+
+bool NetEbpfMonitor::available() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->available;
+}
+
+std::string NetEbpfMonitor::reason() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->reason;
+}
+
+std::size_t NetEbpfMonitor::RefreshInterfaces() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return 0;
+}
+
+std::uint64_t NetEbpfMonitor::sample_count() const noexcept {
+    return impl_->sample_count.load(std::memory_order_relaxed);
+}
+
+std::vector<std::string> NetEbpfMonitor::attached_interfaces() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return {};
+}
+
+}  // namespace go2cpp::os::monitor
+
+#else  // !defined(_WIN32)
+
 #if defined(GO2CPP_HAVE_EBPF)
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -551,3 +631,5 @@ std::vector<std::string> NetEbpfMonitor::attached_interfaces() const {
 }
 
 }  // namespace go2cpp::os::monitor
+
+#endif  // !defined(_WIN32)

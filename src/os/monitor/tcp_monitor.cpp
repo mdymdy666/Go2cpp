@@ -1,21 +1,107 @@
 // ===========================================================================
-// Windows 空实现（设计性不支持）
+// Windows 行为：显式拒绝（设计性不支持）
 // ===========================================================================
 //
-// TCP 监控解析 /proc/net/tcp 与 Linux socket inode。
+// TCP 监控解析 /proc/net/tcp 与 Linux socket inode，内核侧是 eBPF tracepoint。
 //
-// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
-// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
-// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
-// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
-// 这里拿一个「看起来能用」的半成品。
+// 平台依据：Windows 没有 eBPF VM，也没有 kprobe 等价物（见
+// important_docs/platform_diff/WindowsCantDo/02-ebpf.md）。因此 Windows 分支
+// **提供完整符号**：每个入口返回 Status::kUnsupported，并把
+// PlatformAbilityError（ErrorCode::kPlatformUnsupported）的 Message() 写进
+// reason()——不是空 TU、不是空数据。Linux 实现原样保留在 #else 分支。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// ===========================================================================
+// Windows 实现：显式拒绝（设计性不支持）
+// ===========================================================================
+//
+// TCP 重传/RTT 依赖 eBPF tracepoint（tcp_retransmit_skb / tcp_probe）。Windows
+// 没有 eBPF VM，也没有 kprobe 的等价物，依据
+// `important_docs/platform_diff/WindowsCantDo/02-ebpf.md`：**返回错误**，不做
+// 空接口、不返回空数据。
+//
+// 为什么不再用「空 TU」：空 TU 只保证 -fsyntax-only 通过，调用方链接不到任何
+// 符号，或误以为「可用但没数据」；两种都违反「不静默」。现在每个入口都构造
+// `error::PlatformAbilityError`（`ErrorCode::kPlatformUnsupported`）并把
+// `Message()` 写进 `reason()`，与 net_ebpf_monitor 的 Windows 分支共用同一条
+// 文案（`KernelProbeUnsupportedReason`）。能力位 `supports_kernel_probe()`
+// 是同一事实的编译期判断。
+
+#include "go2cpp/os/monitor/tcp_monitor.hpp"
+
+#include <atomic>
+#include <mutex>
+#include <string>
+
+#include "go2cpp/error/error.hpp"
+
+namespace go2cpp::os::monitor {
+namespace {
+
+/// 能力名后缀；`KernelProbeUnsupportedReason` 会拼成
+/// "kernel_probe.tcp_monitor"，与 net_ebpf_monitor 保持同一格式。
+constexpr const char* kMonitorName = "tcp_monitor";
+
+// 能力位与平台事实必须一致：Windows 分支一旦能编译，就说明平台没有内核探针。
+static_assert(!supports_kernel_probe(),
+              "Windows 分支必须报告没有内核探针能力");
+
+}  // namespace
+
+struct TcpMonitor::Impl {
+    explicit Impl(std::size_t n) : top_n(n) {}
+
+    std::size_t top_n{10};  ///< 与 Linux 实现同构；Windows 分支不读它。
+    bool available{false};
+    std::string reason{KernelProbeUnsupportedReason(kMonitorName)};
+    /// 成功读数次数；Windows 恒为 0（接口契约要求可查询）。
+    std::atomic<std::uint64_t> samples{0};
+    mutable std::mutex mutex;
+};
+
+TcpMonitor::TcpMonitor(std::size_t top_n)
+    : impl_(std::make_unique<Impl>(top_n)) {}
+
+TcpMonitor::~TcpMonitor() = default;
+
+Status TcpMonitor::UpdateOnce(Snapshot& snapshot) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    // 不能把调用方 Snapshot 里的旧 tcp 字段留在原地：Stop 后复用 Snapshot
+    // 的调用方会看到过期计数（与 Linux 实现相同的契约）。
+    snapshot.tcp = TcpStats{};
+    snapshot.tcp.active = false;
+    snapshot.tcp.reason = impl_->reason;
+    return Status::kUnsupported;
+}
+
+void TcpMonitor::Stop() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->available = false;
+    impl_->reason = KernelProbeUnsupportedReason(kMonitorName);
+}
+
+bool TcpMonitor::available() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->available;
+}
+
+std::string TcpMonitor::reason() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->reason;
+}
+
+std::uint64_t TcpMonitor::sample_count() const noexcept {
+    return impl_->samples.load(std::memory_order_relaxed);
+}
+
+void TcpMonitor::ProgramCost(std::uint64_t* run_time_ns,
+                             std::uint64_t* run_cnt) const {
+    // 没有 attach 任何程序：显式写 0，不留下未定义值。
+    if (run_time_ns != nullptr) *run_time_ns = 0;
+    if (run_cnt != nullptr) *run_cnt = 0;
+}
+
+}  // namespace go2cpp::os::monitor
 
 #else
 
