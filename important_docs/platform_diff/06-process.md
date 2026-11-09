@@ -169,6 +169,92 @@ int WaitProcess(HANDLE proc, int timeout_ms) {
 **Job Object 是本项目该用的**：它比 POSIX 进程组强（能限制资源、能自动清理），
 而且**Win7 完全可用**（Vista+）。
 
+### 2.5 libuv 的 `win/process.c` 做法（逐行）
+
+> **依据**：libuv 1.53 `src/win/process.c`（1488 行全文 `read` 核验）、`src/win/process-stdio.c:169/416`。行号均为该文件内行号。
+
+**（1）命令行转义 `quote_cmd_arg`（`process.c:448`）** —— 比 §2.1 的三条规则更细，源码有 **4 个出口**：
+
+| 输入 | 输出 | 依据 |
+|---|---|---|
+| 空串 | `""` | `:454` 空参数必须给一对引号，否则会被相邻参数吞掉 |
+| 不含空格/制表符/双引号 | **原样**（不加引号） | `:461` `wcspbrk(source, L" \t\"")` 为 NULL |
+| 含空白但**不含** `"` 与 `\` | 整体加一对引号 | `:468-477` |
+| 含 `"` 或 `\` | 逐字符转义 + 整体加引号 | `:498-517` |
+
+**逐字符规则**（`:502-513`，**从后往前**扫、写完后 `_wcsrev`）：遇到 `\` 且「刚写过的也是 `\`」（`quote_hit`）→ **补一个 `\`**；
+遇到 `"` → 补 `\` 并置 `quote_hit = 1`；其他 → `quote_hit = 0`。源码自带 7 组样例（`:482-495`）可直接当验收用例：
+`hello"world` → `"hello\"world"`、`hello\"world` → `"hello\\\"world"`、`hello world\` → `"hello world\\"`。
+`make_program_args`（`:521`）先按「每字符都可能被转义」**预留 `2×len + 2N + 1`**（`:549`），再逐个转义，
+参数间空格分隔（`:586`）；`UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS` 时整段原样拷贝（`:577-580`）。
+
+**（2）环境块 `make_program_env`（`:648`）**：`required_vars`（`:50-62`）列出**必须补齐**的 11 个键
+（`HOMEDRIVE/HOMEPATH/LOGONSERVER/PATH/SYSTEMDRIVE/SYSTEMROOT/TEMP/USERDOMAIN/USERNAME/USERPROFILE/WINDIR`）——
+POSIX 的 `envp` 可以任意精简，**Windows 不行**：环境块缺 `SystemRoot` 时子进程里 `LoadLibrary` 找系统 DLL 会失败。
+其余要点：`env_strncmp`（`:603`）做大小写不敏感去重、`qsort_wcscmp`（`:625`）排序（Windows 要求环境块有序）、
+UTF-8→UTF-16 后拼 `\0` 分隔 + `\0\0` 结尾。
+
+**（3）句柄继承 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`（`:1048-1095`）**：
+
+```c
+startup.StartupInfo.cb = sizeof(startup);                     // 必须是 sizeof(STARTUPINFOEXW)
+InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);    // 先问大小，再分配、再初始化
+UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                          handle_list, n * sizeof(HANDLE), NULL, NULL);
+startup.lpAttributeList = attr_list;
+CreateProcessW(..., TRUE /* bInheritHandles */, EXTENDED_STARTUPINFO_PRESENT | ..., &startup.StartupInfo, &info);
+```
+
+**关键**：`bInheritHandles = TRUE` **不等于**「继承所有可继承句柄」——带 `HANDLE_LIST` 后**只继承列表里那 n 个**。
+libuv 注释（`:1048-1051`）写明动机：关掉「并发 `uv_spawn` 时 A 的 stdio 句柄泄漏进 B 的子进程」的竞态。
+列表来自 `uv__stdio_create`（`process-stdio.c:169`）产出的 stdio buffer，只收非 `INVALID_HANDLE_VALUE` 的句柄（`:1066-1070`）。
+
+> **纠正**：`uv__process_init_stdio` 在 libuv 里**不存在**（本章旧索引的笔误）。stdio 的函数是
+> `process-stdio.c:169` `uv__stdio_create` 与 `:416` `uv__stdio_handle`，句柄经 `STARTUPINFO.cbReserved2/lpReserved2` 传给子进程 CRT。
+
+**（4）Job Object：全局一个 + `KILL_ON_JOB_CLOSE`（`:69`、`:1149-1167`）**
+`uv__init_global_job_handle`（`:69`，`uv_once` 只初始化一次）建**不可继承**的全局 job，限制位
+`BREAKAWAY_OK | SILENT_BREAKAWAY_OK | DIE_ON_UNHANDLED_EXCEPTION | KILL_ON_JOB_CLOSE`（`:92-96`）。两个设计点值得抄：
+- **`KILL_ON_JOB_CLOSE`**：父进程退出 → 句柄关闭 → 内核杀光 job 内所有进程（**防孤儿**，比 `PR_SET_PDEATHSIG` 更强）；
+- **`SILENT_BREAKAWAY_OK`**：只影响**显式加入**的子进程，**子进程再 spawn 的孙进程不受限**——
+  这样 Win8 之前（不支持嵌套 job）也不会剥夺子进程的 job 控制能力（`:77-83` 有完整解释）。
+
+`uv_spawn:1149` 只对**非 `UV_PROCESS_DETACHED`** 的进程 assign；失败且错误为 `ERROR_ACCESS_DENIED` 时
+**吞掉错误继续**（`:1152-1166`，注释：否则「在 job 控制下运行的程序将完全无法 spawn」）。
+
+**（5）「优雅终止」：libuv 根本不做——`uv__kill` 一律 `TerminateProcess`（`:1241`）**
+
+> **最容易误传的一条**：很多人以为 libuv 用 `GenerateConsoleCtrlEvent` 给子进程发 Ctrl-C——**它不发**。源码依据见下。
+
+| `signum` | 行为 | 依据 |
+|---|---|---|
+| `SIGQUIT`/`SIGTERM`/`SIGKILL`/`SIGINT` | **无条件 `TerminateProcess(handle, 1)`** | `:1375-1386`，注释原文「Unconditionally terminate the process. On Windows, killed processes normally return 1.」 |
+| `0` | **健康检查**：`GetExitCodeProcess != STILL_ACTIVE` → `UV_ESRCH`；再 `WaitForSingleObject(0)` 兜底 | `:1416-1436` |
+| 其他 | `UV_ENOSYS` | `:1438-1440` |
+
+- `SIGQUIT` 额外写 **minidump**（`:1253-1373`）：读 `HKLM\...\Windows Error Reporting\LocalDumps` 的 `DumpFolder`，
+  用 `MiniDumpWithFullMemory` 写 `<name>.<pid>.dmp`，写失败则 `FILE_DISPOSITION_INFO{DeleteOnClose}` 删掉半成品；
+- `TerminateProcess` 返回 `ERROR_ACCESS_DENIED` 时不能直接报错（进程可能已退出）：先 `GetExitCodeProcess` 判
+  `!= STILL_ACTIVE`，再 `WaitForSingleObject(h, 0) == WAIT_OBJECT_0`，任一成立返回 `UV_ESRCH`（`:1391-1411`）；
+- `uv_kill(pid, sig)`（`:1463`）用 `OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE)`，
+  `pid == 0` 取 `GetCurrentProcess()`；`uv_process_kill`（`:1445`）先查 `UV_HANDLE_ESRCH`。
+
+> **对本项目的含义**：libuv 的取舍是「**宁可硬杀，不做优雅**」——`GenerateConsoleCtrlEvent` 要求目标有控制台、且不能点名单个进程组。
+> 本项目要「先礼后兵」**不能照抄**：按 §2.3 加「命名事件 / IPC 退出请求 + 超时 `TerminateProcess`」，把 libuv 这段当**超时之后的兜底**。
+
+**（6）`uv_spawn` 的错误路径：单出口 + 「先杀再回头」（`:899`）**
+两个标签收口：`done:` 做 `uv_translate_sys_error(err)`（`:1212-1213`）；`done_uv:` 释放全部临时缓冲
+（`application/application_path/arguments/cwd/env/alloc_path`）+ `DeleteProcThreadAttributeList`（`:1223-1228`）
++ `uv__stdio_destroy`（`:1231-1235`）。三个易漏点：
+
+1. **先挂起再 assign job**：`DETACHED_PROCESS` 分支额外加 `CREATE_SUSPENDED`（`:1129`），`AssignProcessToJobObject`
+   成功后才 `ResumeThread`（`:1169-1175`）——否则子进程可能在入 job 前就跑飞；
+2. **`ResumeThread` 失败要先 `TerminateProcess(info.hProcess, 1)` 再 `goto done`**（`:1170-1174`）——
+   此时进程已创建但还挂着，不杀就是孤儿；
+3. **`CreateProcessW` 成功后到 `RegisterWaitForSingleObject` 之间的失败走 `uv_fatal_error`**（`:1193-1199`），
+   不返回错误码——注释 `:1177`「Spawn succeeded. Beyond this point, failure is reported asynchronously」：
+   一旦创建成功，同步返回值必须是 0，否则调用方会去清理一个实际已存在的子进程。
+
 ---
 
 ## 3. 「不可能等价」的严格论证（§3.3 模板）
@@ -238,11 +324,13 @@ int WaitProcess(HANDLE proc, int timeout_ms) {
 | CPython 3.8 | `PC/launcher.c` | **完整的命令行转义 `quote()` 实现**（可参考） |
 | CPython 3.8 | `Modules/_winapi.c` | `CreateProcess` 的 CPython 封装（句柄继承） |
 | **SQLite** | — | 无进程管理（不适用） |
-| **libuv** | `src/win/process.c` | `uv_spawn`/`uv_process_kill` 的完整实现（含 Job Object） |
+| **libuv** | `src/win/process.c:899` `uv_spawn` / `:1445` `uv_process_kill` | 进程创建 + 句柄继承 + 全局 Job Object（§2.5 逐行） |
 | libuv | `src/unix/process.c` | `fork`/`execvp` 侧对照 |
 
 > **libuv 的 `win/process.c` 是最值得读的**：它完整处理了「命令行转义 + 句柄继承 +
-> Job Object + 优雅终止 + 退出码」，而且 libuv 是**真正跨平台**的（`uv_spawn` 两边同签名）。
+> Job Object + 退出码」，而且 libuv 是**真正跨平台**的（`uv_spawn` 两边同签名）。
+> **但它不做优雅终止**：`uv__kill` 对 `SIGTERM`/`SIGINT` 一律 `TerminateProcess`（§2.5），
+> 「先礼后兵」那半截必须本项目自己补，**不能从 libuv 抄**。
 
 ---
 
@@ -257,4 +345,4 @@ int WaitProcess(HANDLE proc, int timeout_ms) {
 | §4 Win7 | ✅（全部可用） |
 | §5 本项目现状 | ✅（死代码 P0-2） |
 | §6 索引 | ✅ |
-| **待补** | libuv `win/process.c` 的逐行细节（未读） |
+| §2.5 libuv `win/process.c` | ✅ **已补**（§2.5：`quote_cmd_arg` 四层规则 / `HANDLE_LIST` 只继承 n 个句柄 / 全局 Job（`KILL_ON_JOB_CLOSE`）/ **libuv 不发 Ctrl-C**（一律 `TerminateProcess`）/ 单出口错误路径） |

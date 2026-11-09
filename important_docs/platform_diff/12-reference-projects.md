@@ -32,7 +32,7 @@
 
 | 我想知道…… | 查这个项目 | 具体位置（`文件:函数`） |
 |---|---|---|
-| **IOCP 主循环 / 发起-完成握手 / PQS 限流** | Boost.Asio | `detail/impl/win_iocp_io_context.ipp:437`（`GetQueuedCompletionStatus`）、`:353-367`（`ready_` 握手）、`:311`（PQS 唤醒）；`.hpp:266-269`（必须限流） |
+| **IOCP 主循环 / 发起-完成握手 / PQS 限流** | Boost.Asio | `detail/impl/win_iocp_io_context.ipp:437` —— `do_one()`（定义在 `:414`）内的 `::GetQueuedCompletionStatus`；`:353-367` `on_pending()` —— `ready_` 握手（`:355` CAS，完成包先到则补投递）；`:311` `post_deferred_completion()` —— PQS 把 `ready_=1` 的 op 回投；**`stop()` 的唤醒 + 级联限流在 `do_one()` `:507-523`**（`:514` CAS `stop_event_posted_`、`:516` PQS）；`.hpp:266-269` —— `stop_event_posted_` 注释：PQS 耗 non-paged pool，故限流 |
 | IOCP 上的定时器 | Boost.Asio | 同上 `:63-80`（独立线程 + `CreateWaitableTimer` + PQS） |
 | **在完成端口上模拟「fd 就绪」** | libuv | `src/win/poll.c:77` `uv__fast_poll_submit_poll_req`、`:139` `uv__fast_poll_process_poll_req` † |
 | **跨线程唤醒（eventfd 等价）** | libuv / curl | libuv `src/win/async.c:uv__async_notify`（PQS 伪完成包）；curl `lib/multi.c:1239-1370`（`WSACreateEvent`+`WSASetEvent`） |
@@ -45,7 +45,7 @@
 | **`pread` 怎么做到原子** | libuv / SQLite | libuv `src/win/fs.c:849` `fs__read`、`:1059` `fs__write` †；SQLite `src/os_win.c:2392` `winRead` † |
 | 删除打开中的文件的两条路线 | libuv / SQLite | libuv `src/win/fs.c:1137` `fs__unlink_rmdir`（POSIX 语义删除 + 回退）†；SQLite `src/os_win.c:4721` `winDelete`（重试）† |
 | **文件锁为什么变了语义、rename 为什么没有可抄实现** | SQLite | `src/os_win.c:2851` `winLock`（`LockFileEx`，mandatory）†；`sqlite.h.in:722-746`（**VFS 无 `xRename`**） |
-| **进程创建 + 命令行转义 / 杀整棵进程树** | CPython / libuv | CPython `PC/launcher.c`（`quote()`）、`Modules/_winapi.c`；libuv `src/win/process.c`（`uv_spawn` + Job Object） |
+| **进程创建 + 命令行转义 / 杀整棵进程树** | CPython / libuv | CPython `PC/launcher.c`（`quote()`）、`Modules/_winapi.c`；libuv `src/win/process.c:899` `uv_spawn`（Job Object）+ `:448` `quote_cmd_arg` + `:1241` `uv__kill` † |
 | **高精度墙钟 / 单调时钟 / `timeBeginPeriod` 代价** | CPython / SDL2 | CPython `Python/pytime.c:661`（墙钟）、`:767-800`（`GetTickCount64`）、`:937-1006`（QPC）；SDL2 `src/timer/windows/SDL_systimer.c:41-58,84-85`（引用《Megawatts Wasted》） |
 | **平台分支怎么收口（几乎零分支）** | zlib | `gzguts.h:20,45,49,54` †、`gzlib.c:87` `gz_open` † |
 | 二进制文件 IO / CRLF 陷阱 | zlib / OpenSSL | zlib `gzlib.c:233-234`（`O_BINARY`）†；OpenSSL `crypto/bio/bss_file.c:57` `BIO_new_file`、`:279-296`（`_setmode(_O_BINARY)`）† |
@@ -157,8 +157,8 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 
 **4.9 Boost.Asio 1.83 —— IOCP 的权威注脚**
 
-- `libs/asio/include/boost/asio/detail/impl/win_iocp_io_context.ipp:437` — 主循环 `GetQueuedCompletionStatus`
-- 同上 `:311` — `PostQueuedCompletionStatus` 唤醒；`:353-367` `ready_` 握手（发起函数返回前不 dispatch）
+- `libs/asio/include/boost/asio/detail/impl/win_iocp_io_context.ipp:414` `do_one()` — 主循环；`:437` 是其内部的 `::GetQueuedCompletionStatus` †
+- 同上 `:305` `post_deferred_completion()` — `:311` 的 `::PostQueuedCompletionStatus`（回投已 `ready_` 的 op）†；**`stop()` 的唤醒与级联限流在 `do_one()` `:507-523`**（`:514` CAS、`:516` PQS）†；`:353` `on_pending()` — `ready_` 握手（`:355` CAS）†
 - 同上 `:63-80` — IOCP 定时器 = 独立线程 + `CreateWaitableTimer` + PQS
 - `detail/impl/win_iocp_socket_service_base.ipp:400,454` — `WSASend/WSARecv` 投递
 - `detail/win_iocp_io_context.hpp:266-269` — 注释：PQS 耗 non-paged pool，**必须限流**；`doc/overview/implementation.qbk:261-297` 官方承认的限制（额外线程数、scatter-gather ≤64、Windows Runtime 不支持 `cancel`）
@@ -182,4 +182,4 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 
 **不要做的事**：❌ 一上来读 Chromium/WebRTC（代码量大、抽象层与线程模型不同，容易照搬错）；❌ 只读一个项目就下结论（[`00-method.md`](00-method.md) §2 要求三个以上交叉验证）；❌ 把「它这么写」当成「语义等价」——参考项目也会有 bug，结论仍要按 [`13-equivalence-matrix.md`](13-equivalence-matrix.md) 判定 + [`14-verification-playbook.md`](14-verification-playbook.md) 验证。
 
-**本章自检**：✅ 9 个项目都有版本/路径/许可证/选型理由/最擅长问题；✅ 每个项目 ≥5 条 `文件:函数` 且标了核验状态；✅ 下载方法可复现（列目录 → 下载 → 解包 → 版本自检）；⚠️ 待补：libuv `src/win/process.c`、Asio 的 437/311 行号未逐行复核（沿用 01 章索引）。
+**本章自检**：✅ 9 个项目都有版本/路径/许可证/选型理由/最擅长问题；✅ 每个项目 ≥5 条 `文件:函数` 且标了核验状态；✅ 下载方法可复现（列目录 → 下载 → 解包 → 版本自检）；✅ **行号复核（2026-11-09，`read` 逐行）**：Asio `win_iocp_io_context.ipp` 的 **437 = `do_one()` 里的 `::GetQueuedCompletionStatus`、311 = `post_deferred_completion()` 里的 `::PostQueuedCompletionStatus`**（与原文一致）；**更正一处语义**——`stop()` 的唤醒/级联限流实际在 `do_one()` `:507-523`（`:514` CAS `stop_event_posted_`、`:516` PQS），`:311` 只是「已就绪 op 回投」。libuv `src/win/process.c` 关键函数行号：`:448 quote_cmd_arg`、`:521 make_program_args`、`:648 make_program_env`、`:899 uv_spawn`、`:1241 uv__kill`、`:1445 uv_process_kill`、`:1463 uv_kill`（细节见 [06-process.md](06-process.md) §2.5）；stdio 在 `src/win/process-stdio.c:169 uv__stdio_create` / `:416 uv__stdio_handle`（**`uv__process_init_stdio` 在 libuv 里不存在**，早期索引笔误）。

@@ -28,18 +28,18 @@
 
 | 章 | D1 | D2 | D3 | D4 | D5 | 总分 | 级别 | 主要缺口 | 下一次动作 |
 |---|---:|---:|---:|---:|---:|---:|---|---|---|
-| `01-io-model` | 2 | 2 | 2 | 2 | 2 | **10** | A | AFD 正在补（`d1b110cc`） | 补完后复核 D1 |
+| `01-io-model` | **2+** | 2 | 2 | 2 | 2 | **10** | A | ✅ AFD 逐行补完（`poll.c` 582 行）；**纠正原文 1 处错误**（Asio `:311` 不是 stop 唤醒） | 维持 |
 | `02-socket` | 2 | 2 | 2 | 2 | 2 | **10** | A | 错误域收口清单正在补（`cf681a29`） | 补完后复核 D5 |
 | `03-file-system` | 2 | 2 | 1 | 2 | 2 | **9** | A | 缺「实测数据」（如原子 rename 的耗时） | 补 D3 |
 | `04-threading` | 2 | 1 | 2 | 2 | 2 | **9** | A | 实现配方正在补（`cf681a29`） | 补完后复核 D2 |
 | `05-time` | 2 | 2 | 2 | 1 | 2 | **9** | A | 缺「并发 `SleepNanos` 的实测」 | 补 D4 |
-| `06-process` | 1 | 1 | 1 | 2 | 2 | **7** | **B** | libuv `process.c` 正在补（`d1b110cc`）；缺命令行转义的实测 | 补 D1/D2/D3 |
+| `06-process` | **2** | **2** | 1 | 2 | **2+** | **9** | **A** | ✅ libuv `process.c` 1488 行逐行；**纠正原文 2 处错误**（libuv 不发 Ctrl-C、`uv__process_init_stdio` 不存在）；缺命令行转义实测 | 补 D3 |
 | `07-memory` | 1 | 2 | 2 | 2 | 2 | **9** | A | 源码引用偏少（主要靠 `fiber.cpp`） | 补 D1（SQLite/libuv 的 `CreateFileMapping` 细节） |
 | `08-signals` | 2 | 2 | 1 | 2 | 1 | **8** | **B** | 缺「`src/platform/` 无 CtrlHandler/VEH 收口头」的具体设计；`_seh_filter_exe` 未实测 | 补 D3/D5 |
 | `09-diagnostics` | 2 | 1 | 2 | 1 | 1 | **7** | **B** | 缺代码骨架（每个 `/proc` 项的采集函数）；缺「四个 monitor 怎么改」的具体方案 | 补 D2/D4/D5 |
 | `10-build-and-linking` | 2 | 1 | 2 | 1 | 2 | **8** | **B** | `/MT` 全量构建未实跑；`dumpbin` CI 脚本未给 | 补 D2/D4 |
 | `11-paths-and-encoding` | 2 | 2 | 1 | 2 | 2 | **9** | A | 路径校验层正在补（`4abc4e38`）；缺实测 | 补 D3 |
-| `12-reference-projects` | 2 | 0 | 1 | 0 | 1 | **4** | **C** | 它是指引章，**本身不需要代码骨架**；但「关键文件清单」可加**摘录** | 重新定义其评分标准（指引章另算） |
+| `12-reference-projects` | **2** | 0 | **1+** | 0 | **2** | **5** | C→**B** | ✅ 行号复核完成（Asio `:437`=`do_one` 的 GQCS、`:311`=`post_deferred_completion` 的 PQS；libuv `process.c` 7 个函数行号）；指引章另算 | 维持（指引章标准 ①②③ 中 ② 已过） |
 | `13-equivalence-matrix` | 1 | 0 | 2 | 2 | 2 | **7** | **B** | 它是索引章，D1/D2 天然低；**核心问题是「每行的论证是否有出处」** | 改为「抽查每行能否回指到章节」 |
 | `14-verification-playbook` | 0 | 2 | 1 | 2 | 1 | **6** | **C** | 缺「可跑的测试模板」（目前是伪代码）；缺本项目已有测试的清单 | 补 D1/D3/D5 |
 | `15-win7-compat` | 2 | 2 | 2 | 2 | 2 | **10** | A | 缺「Win7 真机实测」（无环境） | 保持，标注不可测 |
@@ -117,3 +117,18 @@
 2. **发现新缺口立即记入 §3**（不要等下一轮）；
 3. **评分上调必须有依据**（如「补了 3 个代码骨架」），不能自己说好；
 4. **用户未说「合格」前不停止**。
+
+---
+
+## 2.2 第二次滚动（R2.5）**纠正的原文错误**（这是「深度」的直接证据）
+
+> 逐行读源码后发现的**原文错误**——证明「只看文档/索引」是不够的。
+
+| # | 位置 | 原文错误 | 源码事实 | 证据 |
+|---|---|---|---|---|
+| 1 | `01-io-model.md` §2（AFD 取消） | 「从等待队列删掉」 | 发 `Events=AFD_POLL_ALL` + `Exclusive=TRUE` **把在途 2 个请求顶回**；`WSAEINTR` 按正常中断吞掉；该请求用 dummy `OVERLAPPED`（`hEvent=event\|1`）使 `ApcContext=NULL`，内核不投完成包 | libuv `src/win/poll.c:533-571`、`winsock.c:477-483` |
+| 2 | `06-process.md` §2.3（优雅终止） | 「照 libuv 发 Ctrl-C」 | **libuv 根本不发 Ctrl-C**：`uv__kill` 对 SIGQUIT/SIGTERM/SIGKILL/SIGINT 一律 `TerminateProcess(h,1)`，SIGQUIT 只多写 minidump → **「优雅终止」不能从 libuv 抄** | libuv `src/win/process.c:1241`、`:1375-1386` |
+| 3 | `06-process.md` §2.5（stdio） | 引用 `uv__process_init_stdio` | **该函数不存在**；实为 `process-stdio.c:169 uv__stdio_create` / `:416 uv__stdio_handle` | libuv `src/win/process-stdio.c` |
+| 4 | `01-io-model.md` §8（Asio 索引） | 「`:311` 是 stop 唤醒」 | `:311` 是 `post_deferred_completion()`（`:305`）里的 PQS；**真正的 stop 唤醒 + 级联限流在 `do_one()` `:507-523`**（`:514` CAS、`:516` PQS） | Asio `win_iocp_io_context.ipp` |
+
+> **教训**：原文这些错误都是「按索引推断」而非「读源码」的结果。R3 起，凡涉及具体机制的结论，**必须逐行读源码**。

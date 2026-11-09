@@ -72,6 +72,91 @@
 | `poll()` | 语义降级为「取一个已完成 op」 |
 | 非 socket 句柄 | IOCP 只收 overlapped 句柄；`HANDLE` 要走 `RegisterWaitForSingleObject` 线程池 |
 
+### 2.3 AFD 的实现细节（`src/win/poll.c` 逐行）
+
+> **依据**：libuv 1.53 `src/win/poll.c`（582 行全文 `read` 核验）、`src/win/winsock.c:463` `uv__msafd_poll`、`src/win/winsock.h:116-175`（AFD 常量 / `IOCTL_AFD_POLL`）。
+
+**一句话**：AFD 不是「Windows 版 epoll」，而是**在完成模型上伪造就绪**——每个 `uv_poll_t` 常驻 **2 个** `IOCTL_AFD_POLL`，谁先回来就用谁报就绪，另一个继续挂着。
+
+**`AFD_POLL_INFO`**——每次请求的载体（`poll.c:106-123`）：
+
+| 字段 | 取值 | 作用 |
+|---|---|---|
+| `Timeout` | `INT64_MAX` | 相对时间（100 ns 单位），给最大值 = 无限等 |
+| `NumberOfHandles` | `1` | 一次只 poll 一个 socket（数组长度 1 的柔性结构） |
+| `Exclusive` | `TRUE` | **新请求一提交，同 socket 上的在途请求立即以 `WSAEINTR` 返回** |
+| `Handles[0].Handle` | `handle->socket` | **被 poll 的目标**（不是发起 IOCTL 的句柄，见下） |
+| `Handles[0].Events` | 见下表 | 关心的 AFD 事件位（`winsock.h:116-140`，`AFD_POLL_ALL = (1<<11)-1`） |
+
+| 用户兴趣 | 提交的 `Events`（`poll.c:113-123`） |
+|---|---|
+| `UV_READABLE` | `AFD_POLL_RECEIVE \| AFD_POLL_DISCONNECT \| AFD_POLL_ACCEPT \| AFD_POLL_ABORT` |
+| `UV_DISCONNECT`（无 READABLE） | `AFD_POLL_DISCONNECT` |
+| `UV_WRITABLE` | `AFD_POLL_SEND \| AFD_POLL_CONNECT_FAIL` |
+
+> `UV_READABLE` 顺带订了 `ACCEPT`/`ABORT`——**监听 socket 的就绪也走同一个 watcher**，`WSAPoll` 的 `POLLIN` 覆盖不到。
+
+**双请求 + mask 去重**（`uv__fast_poll_submit_poll_req:77`、`uv_poll_init_socket:470-477`）：
+选槽时若 `submitted_events_1 == 0` 用槽 1 并置 `mask_events_1=0 / mask_events_2=handle->events`，否则用槽 2；
+**两个都在途就什么都不做**（等其中一个回来）。原因：只有一个请求时「返回 → 处理 → 重新提交」之间有**无请求窗口**，
+窗口内到达的事件会丢（内核不保存兴趣）；2 个请求保证**始终有一个在途**，而 `mask_events_*` 保证
+「另一个请求已注册的事件位不重复报」（`:180` `events &= handle->events & ~mask_events`）。
+
+**发起句柄是 `peer_socket` 而不是目标 socket**（`:127`）：
+
+```c
+uv__msafd_poll((SOCKET) handle->peer_socket, afd_poll_info, afd_poll_info, &req->u.io.overlapped);
+```
+
+`IOCTL_AFD_POLL` 的完成包**只投给已 `CreateIoCompletionPort` 的句柄**，而用户交来的 socket 未必注册过
+（`uv_poll` 可作用任意 socket）。于是 libuv 为**每个 loop × 每个 MSAFD provider** 建一个已绑 IOCP 的 peer socket
+（`uv__fast_poll_create_peer_socket:205`，槽位 `loop->poll_peer_sockets[4]`），复用它发起所有 poll；
+provider 是 4 个硬编码 GUID（`:31-40`），不在名单 → 慢路径。`uv_poll_init_socket:430` 还先做
+`WSAIoctl(SIO_BASE_HANDLE)` 取 base handle，**绕过 LSP/分层 provider** 提高命中率。
+
+**完成包 → 就绪位**（`uv__fast_poll_process_poll_req:139`）：
+
+| 回来的 `Handles[0].Events` | 翻译成 |
+|---|---|
+| `RECEIVE`/`DISCONNECT`/`ACCEPT`/`ABORT` 任一 | `UV_READABLE`；含 `DISCONNECT` 再加 `UV_DISCONNECT` |
+| `SEND`/`CONNECT_FAIL` 任一 | `UV_WRITABLE` |
+| `LOCAL_CLOSE` | **停 watcher**（`handle->events=0` + `uv__handle_stop`），不回调 |
+| 请求失败且错误 = `WSAEINTR` | **静默丢弃**（被 `Exclusive` 顶回的正常现象，`:160`） |
+| 其他失败 | 停 watcher + `poll_cb(err, 0)` |
+
+翻译完再 `events &= handle->events & ~mask_events` 去重，然后 `poll_cb(handle, 0, events)`；若仍有未注册的兴趣位
+→ 立即补提交（`:194-196`）；若正在 close 且两个请求都已归零 → `uv__want_endgame`。
+
+**取消 = 发新请求把在途请求顶回来**（`uv__poll_close:533`）：
+`WSAPoll` 的取消是「从数组拿掉」，AFD 没有这个动作（请求已交给内核）。libuv 的做法是：
+① 先 `handle->events=0` + `uv__handle_closing` 断掉回调；② 若两请求都已回来 → 直接 endgame；
+③ 否则发一个 `Events = AFD_POLL_ALL`、`Exclusive = TRUE`、`Timeout = INT64_MAX` 的请求（`:552-562`），
+**`Exclusive` 让在途两个请求立刻返回**（`WSAEINTR`，按正常中断处理）；④ 这个「顶人」的请求自己**不产生完成包**——
+输出用静态 dummy（`uv__get_afd_poll_info_dummy`），`OVERLAPPED` 是 `overlapped_dummy_` 且 `hEvent = event | 1`（tag 位，`:62`）；
+`uv__msafd_poll` 见 tag 位就把 `ApcContext` 置 `NULL`（`winsock.c:477-483`），**`ApcContext` 为 `NULL` 时内核不投递完成包**（只 signal event）。
+
+**fallback**（`uv__slow_poll_submit_poll_req:334`）：协议不在 GUID 白名单 → 设 `UV_HANDLE_POLL_SLOW`，改用
+`QueueUserWorkItem(uv__slow_poll_thread_proc, req, WT_EXECUTELONGFUNCTION)`（`:353-355`），线程里
+`select(1, &rfds, &wfds, &efds, &timeout)`（`:298`），超时 **3 分钟**（`:295`，防「socket 被关后 select 永久挂住」），
+结果写 `overlapped.InternalHigh` 后 `POST_COMPLETION_FOR_REQ` 投回 IOCP（`:326-328`）。
+**代价**：每个 watcher 占 **2 个线程池线程**（阻塞最长 3 min）→ 高并发下线程池耗尽。
+
+**代价与可靠性**：
+
+| 项 | 代价 |
+|---|---|
+| 每 fd 内核态 | **2 个** in-flight `AFD_POLL_INFO`（每个 ~40 B + 内核对象） |
+| 每 fd 用户态 | 2 个 `uv_req_t` + 2 个 `AFD_POLL_INFO` + 4 个 bookkeeping 字段 |
+| 每 loop | 最多 4 个 peer socket（按 provider 分）+ 1 个 dummy `OVERLAPPED`/`AFD_POLL_INFO` |
+| 依赖 | **未文档化**：`IOCTL_AFD_POLL`、`NtDeviceIoControlFile`、`SIO_BASE_HANDLE`、4 个 provider GUID |
+
+比 `WSAPoll` 可靠的关键是三条**内核级**能力：① `AFD_POLL_LOCAL_CLOSE`（`:182`）补上 Win7「socket 被关不通知」；
+② `AFD_POLL_CONNECT_FAIL` 补上 Win7「连接失败不报 `POLLOUT`」；③ 请求生命周期在内核、且恒有 2 个在途，
+不存在 `WSAPoll` 那种「用户态数组快照 ↔ 内核状态」不一致的窗口。
+
+> **对本项目的含义**：AFD 证明「Windows 上做就绪语义」可行，但成本是每 fd 2 个内核请求 + 未文档化依赖。
+> 已拍板直上 IOCP（§6）；AFD 只在「必须保留 `poll()` 探测语义」时当最后手段。
+
 ---
 
 ## 3. 跨线程唤醒（`eventfd` 的等价物）
@@ -307,12 +392,13 @@ IOCP **没有「超时完成」**这个概念。Asio 的做法（`win_iocp_io_co
 | curl | `lib/multi.c:1118-1131` | `FD_WRITE` 假就绪的复位：`send(s, NULL, 0, 0)` |
 | curl | `lib/select.c:272-398` | `Curl_poll` 的 Windows 映射（`POLL*`↔`fd_set`） |
 | curl | `lib/socketpair.c:64-191` | loopback TCP 对实现 socketpair（含随机校验） |
-| **libuv** | `src/win/poll.c:uv__fast_poll_submit_poll_req` | AFD 双请求（每 fd 2 个 in-flight） |
+| **libuv** | `src/win/poll.c:77` `uv__fast_poll_submit_poll_req` | AFD 双请求（每 fd 2 个 in-flight，§2.3） |
+| libuv | `src/win/poll.c:533` `uv__poll_close` | **AFD 取消**：发 `AFD_POLL_ALL` 把在途请求顶回来（§2.3） |
 | libuv | `src/win/async.c:uv__async_notify` | IOCP 伪完成包唤醒 |
 | libuv | `src/win/core.c` | IOCP 主循环 |
-| **Asio** | `detail/impl/win_iocp_io_context.ipp:437` | IOCP 主循环 `GetQueuedCompletionStatus` |
+| **Asio** | `detail/impl/win_iocp_io_context.ipp:437`（`do_one()`，`:414`） | IOCP 主循环 `::GetQueuedCompletionStatus` |
 | Asio | `detail/impl/win_iocp_socket_service_base.ipp:400,454` | `WSASend/WSARecv` 投递 |
-| Asio | `detail/impl/win_iocp_io_context.ipp:311` | `PostQueuedCompletionStatus` 唤醒 |
+| Asio | `detail/impl/win_iocp_io_context.ipp:311`（`post_deferred_completion()`） | `::PostQueuedCompletionStatus` 回投已就绪 op；**`stop()` 唤醒/级联限流在 `:507-523`**（`:516` PQS + `:514` CAS） |
 | Asio | `detail/impl/win_iocp_io_context.hpp:266-269` | 注释：PQS 耗 non-paged pool，**必须限流** |
 | Asio | `doc/overview/implementation.qbk:261-297` | 官方承认的限制（async_connect 用 select、额外线程数、scatter-gather ≤64） |
 | CPython | `Modules/selectmodule.c:29-37` | `FD_SETSIZE` 抬到 512 |
@@ -333,4 +419,4 @@ IOCP **没有「超时完成」**这个概念。Asio 的做法（`win_iocp_io_co
 | §7 Win7 | ✅ |
 | §8 索引 | ✅ |
 | §6 改造路径 | ✅ **直上 IOCP** 的完整方案（接口拆分/生命周期/`ready_` 握手/限流/取消/定时器/5 阶段迁移/风险清单） |
-| **待补** | AFD 的完整实现细节（libuv 的 `uv__fast_poll_submit_poll_req` 未逐行读） |
+| §2.3 AFD 实现细节 | ✅ **已补**（§2.3：`poll.c` 582 行逐行——`AFD_POLL_INFO` / 双请求去重 / `Exclusive` 顶回取消 / 慢路径 / 代价） |
