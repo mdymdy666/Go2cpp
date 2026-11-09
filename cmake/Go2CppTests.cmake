@@ -1367,6 +1367,92 @@ if (GO2CPP_BUILD_TESTS)
         message(STATUS "skip go2cpp_simulated_network_test (GO2CPP_WITH_P2P=OFF)")
     endif()
 
+    # ---- JSON 引擎（tests/json）：18 个自带 main 的独立用例 ----
+    # 背景：这 18 个文件此前在 cmake 里零引用（14-verification-playbook §11.3
+    # 实测确认），测试写在仓库里但根 ctest 从不执行。逐文件注册为独立 ctest，
+    # 失败时能直接定位到 parser / decimal / escape / pointer / stream / writer
+    # 某一项能力，而不是一个巨型二进制的整体失败。
+    # 依赖：全部只需 go2cpp_json（PUBLIC 带 go2cpp_error）；其中
+    # core_conversion / reflect_cache / error_reflect_slim 三个另用到 reflect
+    # 头（ReadJson/WriteJson/DeserializeCompact），故统一链接 go2cpp_reflect
+    # （含 src/reflect/json.cpp）；reflect 恒 ON（Go2CppReflect.cmake 对 OFF
+    # 直接 FATAL_ERROR），这里无需条件判断。
+    set(GO2CPP_JSON_TEST_CASES
+        test_core_conversion
+        test_core_decimal
+        test_deep_nesting
+        test_error_reflect_slim
+        test_escape
+        test_integration
+        test_json_parser
+        test_json_reader
+        test_json_scan
+        test_k_inline_stack
+        test_k_inline_vector
+        test_number_contract
+        test_number_dense
+        test_pointer
+        test_reflect_cache
+        test_scenarios
+        test_stream
+        test_writer)
+    foreach(json_case IN LISTS GO2CPP_JSON_TEST_CASES)
+        add_executable(go2cpp_json_${json_case}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/json/${json_case}.cpp)
+        target_include_directories(go2cpp_json_${json_case} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(go2cpp_json_${json_case} PRIVATE
+            go2cpp_json go2cpp_reflect)
+        target_compile_options(go2cpp_json_${json_case} PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+        add_test(NAME go2cpp_json_${json_case}
+                 COMMAND go2cpp_json_${json_case})
+        # 300s：test_json_parser（100 KB 源，含深层嵌套/随机）与 test_stream
+        # 最慢，-O2 下实测秒级；余量留给慢机器 / Sanitizer 构建。
+        set_tests_properties(go2cpp_json_${json_case} PROPERTIES TIMEOUT 300)
+    endforeach()
+
+    # ---- go2cpp::platform 基础件（tests/platform）：睡眠契约 / 错误码 / 唤醒事件 ----
+    # 此前只有 tests/platform/CMakeLists.txt 这个独立最小工程（带 -Werror），
+    # 根 ctest 看不到。这里把同一个 test_platform.cpp 接进根工程并**链接已有的
+    # go2cpp_platform**（wake_event / last_error / steady_clock / atomic_file /
+    # socket_option），避免维护第二份源文件列表与主库漂移。
+    # 覆盖：SleepNanos 早醒重算剩余时间（#27）、错误文本尾部 CR/LF 裁剪（#28）、
+    # IsConnReset 的 EPIPE/ECONNRESET 判定（#33）、并发睡眠契约。独立工程
+    # tests/platform/CMakeLists.txt 保持不变，仍可单独构建。
+    # 前置条件：无（不依赖 GO2CPP_DEBUG_DUMP 等开关，默认构建即可跑）。
+    add_executable(go2cpp_platform_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/test_platform.cpp)
+    target_include_directories(go2cpp_platform_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_platform_test PRIVATE go2cpp_platform)
+    target_compile_options(go2cpp_platform_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_platform_test COMMAND go2cpp_platform_test)
+    set_tests_properties(go2cpp_platform_test PROPERTIES TIMEOUT 300)
+
+    # ---- Windows 平台冒烟（tests/windows）：6 个 Linux-free 模块的真实场景 ----
+    # 文件名是 windows，但内容是「这些模块在 Windows 上可编译/可链接/可运行」
+    # 的冒烟（time 的 UTC 格式化、frame 往返/半包/粘包/坏 CRC、LRU、error、
+    # reflect/json 往返、Sleep 下界），Linux 上同样编译并运行，是跨平台回归。
+    # include 顺序约束：本文件在根 CMakeLists 第 129 行 include，而
+    # Go2CppCache.cmake（168 行）与 Go2CppFrame.cmake（177 行）在其后——此刻
+    # go2cpp_frame / go2cpp_cache 目标尚不存在，`if (TARGET ...)` 恒假、
+    # 直接 link 会被当成 -l 名字到链接期才报错。因此这里直接编 frame 实现源
+    # 文件（cache 本身是 header-only INTERFACE），不引用这两个目标。
+    # 前置条件：无（默认构建即可跑）。
+    add_executable(go2cpp_windows_smoke_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/windows/test_windows_smoke.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/frame/frame_codec.cpp)
+    target_include_directories(go2cpp_windows_smoke_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_windows_smoke_test PRIVATE
+        go2cpp_reflect go2cpp_error go2cpp_hash)
+    target_compile_options(go2cpp_windows_smoke_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_windows_smoke_test COMMAND go2cpp_windows_smoke_test)
+    set_tests_properties(go2cpp_windows_smoke_test PROPERTIES TIMEOUT 300)
+
 endif()
 
 # ---- 乱序直方图（P0-2）：纯计算模块，库与测试目标见该文件 ----
