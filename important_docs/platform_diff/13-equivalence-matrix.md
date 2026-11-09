@@ -11,11 +11,11 @@
 | 判定 | 行数 | 含义 | 代码层该做什么 |
 |---|---:|---|---|
 | **等价** | **10** | 五维可观察结果全一致 | 直接映射，仍要一条对照测试 |
-| **近似等价（须论证）** | **42** | 有可量化差异，必须补偿 | 差异定义 + 补偿手段 + 调用方感知方式，写进 API 文档 |
-| **不可能等价（须论证）** | **15** | 物理上做不到 | **显式拒绝**（`ENOTSUP`）+ 能力位 + 文档，**绝不静默降级** |
-| 合计 | **67** | 48 类调查表净落点 54 行 + audit 遗漏新增 3 行 + 表外补充 3 行 = 60 行；R2.6 再补 7 行（6 个新能力 + `munmap` 拆行） | — |
+| **近似等价（须论证）** | **43** | 有可量化差异，必须补偿 | 差异定义 + 补偿手段 + 调用方感知方式，写进 API 文档 |
+| **不可能等价（须论证）** | **16** | 物理上做不到 | **显式拒绝**（`ENOTSUP`）+ 能力位 + 文档，**绝不静默降级** |
+| 合计 | **69** | 48 类调查表净落点 54 行 + audit 遗漏新增 3 行 + 表外补充 3 行 = 60 行；R2.6 再补 7 行（6 个新能力 + `munmap` 拆行）；R4 再拆 2 行（#54 → #54/#54a、#60 → #60/#60a）——**拆的是合并行里两个判定不同的能力**，不新增覆盖 | — |
 
-> 15 项「不可能」不是「偷懒清单」——每一项在 §2 都给了核心论据、最接近替代与论证位置；
+> **三档合计：10 + 43 + 16 = 69（共 69 行）**；16 项「不可能」不是「偷懒清单」——每一项在 §2 都给了核心论据、最接近替代与论证位置；
 > 论证不在本表的，必须回对应章节看完整模板（[`00-method.md`](00-method.md) §3.3 的六段式）。
 
 ### 0.1 怎么读一行
@@ -28,7 +28,7 @@
 | **等价方案** | 落到具体 API + 参数，禁止「封装一下」 | 「写个适配层」 |
 | **参考依据** | `项目 文件:函数`，能 `read` 到 | 「网上说」 |
 | **本项目现状** | 引用 audit 编号 + 行号；没有就写「未实现 #N」 | 「应该没问题」 |
-| **判定** | 三档之一，**不许第四档** | 「降级可接受」 |
+| **判定** | 三档之一，**不许第四档** | 「差异可以接受，不用补偿」 |
 
 ### 0.2 三档判定在代码里的落地形式
 
@@ -40,7 +40,7 @@
 
 ---
 
-## 1. 主表（67 行）
+## 1. 主表（共 69 行）
 
 > 逐行可查。**能力**列按「Linux 调用名」排序，同一族合并不超过 3 个 API（合多了会丢差异）。
 
@@ -103,7 +103,7 @@
 | 33 | `setuid/setgid/setrlimit` | uid/gid 降权；`RLIMIT_NOFILE/AS/CPU` 按进程限制 | 无 uid/gid（ACL + Token）；Job Object 有部分限制（内存/CPU/进程数） | 权限模型完全不同；rlimit 只能部分覆盖 | **显式拒绝**（返回不支持 + 日志）；确需资源限制另走 Job Object | 06 §0；plan §1.3.3 | 未实现 #1（`proc.cpp:729` 的 `ChildRun` 设置段在 Windows 全无效（`_SC_OPEN_MAX` 在 `:1321`）） | 不可能等价（须论证） |
 | 34 | `getpid` / `pidfd_open` | `getpid`；`pidfd` 可 epoll 等进程退出 | `GetCurrentProcessId`；进程 `HANDLE` 可 `WaitForSingleObject`（能力等价） | pid 复用时机不同；无 pidfd 形态 | `GetCurrentProcessId` + `HANDLE` 等待；pidfd 代码整体 `#ifdef` 掉 | 06 §0；plan §1.3.3 | `getpid` 多处仅作唯一后缀 ✅ | 等价 |
 
-### F. 内存映射（6 行｜详见 [`07-memory.md`](07-memory.md)）
+### F. 内存映射（7 行｜详见 [`07-memory.md`](07-memory.md)）
 
 | # | 能力 | Linux 语义 | Windows 语义 | 差异 | 等价方案（真实 API） | 参考依据（项目 文件:函数） | 本项目现状 | 判定 |
 |---|---|---|---|---|---|---|---|---|
@@ -138,22 +138,24 @@
 | 52 | `inotify` | `inotify_init1` + `inotify_add_watch`，事件 `IN_MODIFY/IN_MOVED_TO` 等 | `ReadDirectoryChangesW`：**只能监控目录**，重命名/覆盖的事件序列不同 | 事件模型；粒度 | `ReadDirectoryChangesW`；或轮询回退（已有） | plan §1.3.6 | 已条件化（`include/go2cpp/config/watch.hpp:134-142`：`:134` 的 `#if defined(__linux__)` 覆盖 `:136` 的 include）—— 原「违规 #15」不成立（R2.6 核实） | 近似等价（须论证） |
 | 53 | eBPF | 内核态追踪 syscall/sched/net/futex 延迟 | **无对应**（ETW 只能事件日志，不能挂内核探针程序） | 能力级缺失 | **不构建**该模块（`cmake/Go2CppMonitor.cmake` 已有「仅 /proc 采集」降级路径） | plan §1.3.5 | 未实现 #12（不构建 ✅） | 不可能等价（须论证） |
 
-### I. 构建 / 链接 / 编码 / 路径（5 行）
+### I. 构建 / 链接 / 编码 / 路径（6 行）
 
 | # | 能力 | Linux 语义 | Windows 语义 | 差异 | 等价方案（真实 API） | 参考依据（项目 文件:函数） | 本项目现状 | 判定 |
 |---|---|---|---|---|---|---|---|---|
-| 54 | `dlopen/dlsym` + 符号导出 | `.so`；`RTLD_NOW/LOCAL`；**默认全导出**；`dlerror` | `LoadLibraryW`/`GetProcAddress`；`.dll`；**必须显式导出**（`__declspec(dllexport)` 或 `.def`）；`GetLastError` | 扩展名/搜索路径；导出规则 | `DynamicLibrary` 封装（`LoadLibraryW`+`GetProcAddress`+`GetLastError`）；DLL 侧加导出宏 | plan §1.3.6；OpenSSL（DLL 导出实践） | 违规 #14（`media/audio.cpp:602,610` 直调 `::dlopen/::dlsym`） | 近似等价（须论证） |
+| 54 | `dlopen/dlsym` + **函数**符号默认导出 | `.so`；`RTLD_NOW/LOCAL`；**函数默认进 `.dynsym`**；`dlerror` | `LoadLibraryW`/`GetProcAddress`；`.dll`；函数**默认不导出**，可由 `WINDOWS_EXPORT_ALL_SYMBOLS` 扫目标文件生成 `.def`（**仅函数**）或 `__declspec(dllexport)` 补上；`GetLastError` | 扩展名/搜索路径；导出从「默认全导」变成「白名单」 | `DynamicLibrary` 封装（`LoadLibraryW`+`GetProcAddress`+`GetLastError`）；DLL 侧对函数加导出宏 | plan §1.3.6；OpenSSL（DLL 导出实践）；[`10-build-and-linking.md`](10-build-and-linking.md) §0/§3 | 违规 #14（`media/audio.cpp:602,610` 直调 `::dlopen/::dlsym`） | 近似等价（须论证） |
+| 54a | **数据**符号导出（`extern const` 表） | 数据符号与函数一样默认进 `.dynsym`，`dlsym` 可直接取地址 | `WINDOWS_EXPORT_ALL_SYMBOLS` **不导出数据符号**（CMake 文档：Global data symbols must be explicitly exported）；必须 `__declspec(dllexport)` 或 `.def` 的 `EXPORTS name DATA` | 「自动导出」这条路在 PE 上没有等价物；漏声明即 `LNK2001`（本项目 `IEEETable` 三张表实证） | 四条出路：C++17 `inline` 变量（最优）/ 静态库（本项目选择）/ `.def` 手写 `DATA` / `GO2CPP_API` 宏体系 | [`10-build-and-linking.md`](10-build-and-linking.md) §0/§3；`hash/crc32.hpp:184`、`src/hash/crc32.cpp:45-47`；`windows-autopilot.md:25` | `CMakeLists.txt:36` 已开 `WINDOWS_EXPORT_ALL_SYMBOLS`，三张表仍缺导出（`LNK2001`）；本项目选静态库规避 | 不可能等价（须论证） |
 | 55 | `LD_PRELOAD` 透明 IO 拦截 | 进程级符号拦截，接管 `read/write/recv/send/poll/nanosleep` → 「阻塞调用变 fiber park」 | **无进程级符号拦截**；只能 IAT/inline hook（可被安全软件拦、对 `GetProcAddress` 动态解析无效） | 架构级：协程化的前提消失 | 放弃透明拦截，业务统一走 `go2cpp::network` 显式 park；IAT hook 只作可选兼容层 | plan §1.3.1；`cross-platform-syscall-audit.md` TOP1 | 未实现 #8（`hook.cpp:64` `#error`；`hook_win32_stub.cpp` enabled 恒 false，方向对但白名单未落地） | 不可能等价（须论证） |
 | 56 | UTF-8 / 宽字符 / CRT 文本模式 | UTF-8 字节流；文件名即字节；无 CRLF 转换 | 双 API（`*A` 受代码页影响 / `*W` UTF-16）；CRT 文本模式自动 CRLF↔LF | 编码边界；`*A` 不可靠 | 一律走 `*W` + UTF-8↔UTF-16 显式转换；`_setmode(_fd, _O_BINARY)` | zlib `gzlib.c:316 gzopen_w`；OpenSSL `bss_file.c:279-296` | `path/filepath.cpp` 有 `_WIN32` 词法实现；**未真机验证** | 近似等价（须论证） |
 | 57 | 路径分隔符 / 长路径 / UNC | `/`；长度基本无限制 | `\`（多数 API 也收 `/`）；`MAX_PATH=260`，需 `\\?\` 前缀或 longPathAware manifest；UNC `\\server\share` | 分隔符；260 限制；UNC 前缀 | 内部统一 `/`、边界转 `\`；超长路径加 `\\?\`；UNC 单独解析 | plan §1.3.4；`src/path/filepath.cpp:57,204,622,690` | 已有 Windows 分支，**未测 260 边界与大小写冲突** | 近似等价（须论证） |
 | 58 | 大小写（敏感 vs 不敏感） | 大小写**敏感**：`a.txt` ≠ `A.txt` | 不敏感（NTFS 默认）：两者**同名** | 可观察行为不同（同名文件被覆盖/读错） | 打开前扫描目录检测大小写冲突并报错（接近等价）；或文档声明不支持同名不同大小写 | plan §1.3.4 | 未处理 | 不可能等价（须论证） |
 
-### J. 信号（2 行）
+### J. 信号（3 行）
 
 | # | 能力 | Linux 语义 | Windows 语义 | 差异 | 等价方案（真实 API） | 参考依据（项目 文件:函数） | 本项目现状 | 判定 |
 |---|---|---|---|---|---|---|---|---|
 | 59 | `SIGPIPE` | 写已关闭 socket **默认杀进程**；必须 `signal(SIGPIPE, SIG_IGN)` | **无 SIGPIPE**：写已关闭 socket 返回 `WSAECONNRESET`，进程不受影响 | 信号不存在；错误码不同 | `#ifndef _WIN32` 忽略 SIGPIPE；Windows 按 `WSAECONNRESET` 走错误分支 | plan §1.3.2 | 违规 #19（`media/audio.cpp:332` 无守卫） | 近似等价（须论证） |
-| 60 | `SIGSEGV` / SEH / `SIGCHLD` | `sigaction(SIGSEGV)` + `sigaltstack`；`SIGCHLD` 异步通知子进程退出 | SEH + `AddVectoredExceptionHandler`；**无 SIGCHLD**（用 `HANDLE`/Job 通知） | 异常分发模型；无信号 | VEH 处理异常；子进程退出用 `HANDLE` 等待 + Job 通知 | 07 §7；plan §1.3.2 | growable stack 已关闭 ✅（未实现 #15） | 不可能等价（须论证） |
+| 60 | `SIGSEGV` 的**捕获**（AV 可被告知） | `sigaction(SIGSEGV)` 捕获访问违例；处理器可记录/终止进程（`SA_ONSTACK` 与续跑见 #60a） | SEH `EXCEPTION_ACCESS_VIOLATION`(0xC0000005) + `AddVectoredExceptionHandler` 能捕获**同一个事件** | 形态不同：不是信号，是进程内异常分发（可重入、可嵌套）；`siginfo.si_addr` 对应 `ExceptionInformation[1]`；「能捕获」这件事成立 | VEH 捕获 + 转成项目内事件/日志；只做**记录 + 终止**，不做续跑 | [`08-signals.md`](08-signals.md) §2.3、§9.5（※）；MSDN · VectoredExceptionHandler | growable stack 已关闭 ✅（未实现 #15） | 近似等价（须论证） |
+| 60a | `SIGSEGV` 的**恢复/续跑** + `SIGCHLD` 异步通知 | `sigaltstack` + `siglongjmp` 在备用栈上从处理器续跑；`SIGCHLD` 异步通知子进程退出 | **无 `sigaltstack`**（异常分发时原栈已耗尽，VEH 跑在耗尽栈上）；**无 `SIGCHLD`**（只有可等待的 `HANDLE` / Job 完成端口） | 恢复路径缺物理基础（没有备用栈可切）；子进程退出是**同步对象**，没有异步信号队列 | 关闭 growable stack（本项目已做）；子进程退出用 `WaitForSingleObject`/Job 通知 | [`08-signals.md`](08-signals.md) §2.5、§3、§9.5；[`07-memory.md`](07-memory.md) §7 | growable stack 已关闭 ✅（未实现 #15） | 不可能等价（须论证） |
 
 ### K. 覆盖缺口补充（6 行｜R2.6）
 
@@ -169,7 +171,7 @@
 
 ---
 
-## 2. 「不可能等价」清单（15 项）
+## 2. 「不可能等价」清单（16 项）
 
 > 每项给**一句话核心论据**；「论证位置」是可点开的完整模板（[`00-method.md`](00-method.md) §3.3 六段式）。
 > 判定「不可能」的前提是**四步法走完**（官方 API → 三个参考项目 → SDK 头文件 → demo），不是「没找到」。
@@ -187,9 +189,10 @@
 | 46 | 文件锁 advisory 语义 | `LockFileEx` 是 **mandatory**——没有「加了锁但别人仍能读写」的模式；且锁住的字节不可读写 | 两边都用同一套锁协议；文档写明第三方工具会失败 | [`03-file-system.md`](03-file-system.md) §6 |
 | 50 | `/proc/<pid>/fd` | 无法枚举**其他进程**的句柄表：公开 API 没有；`NtQuerySystemInformation` 未文档化（随版本变、可能被拦） | 只能枚举自身（`GetFinalPathNameByHandle`）；或声明不支持 | plan §1.3.5（「需适配」→ 本章收敛为不可能） |
 | 53 | eBPF | Windows 没有「加载内核探针程序」的能力；ETW 是事件日志，不能挂 eBPF 程序 | 不构建该模块，能力关闭并文档标注 | plan §1.3.5（「无需适配：不构建」） |
+| 54a | 数据符号导出（自动） | `WINDOWS_EXPORT_ALL_SYMBOLS` 只扫函数、**不导出数据符号**；PE 没有「数据符号默认自动导出」的等价机制，必须逐符号 `dllexport` 或 `.def DATA` | C++17 `inline` 变量 / 静态库 / `.def` 手写 `DATA` / `GO2CPP_API` 宏体系 | [`10-build-and-linking.md`](10-build-and-linking.md) §0/§3 |
 | 55 | `LD_PRELOAD` 透明拦截 | Windows 无「进程级符号拦截」机制；IAT hook 覆盖不了 `GetProcAddress` 动态解析，且可被安全软件拦截 | 业务走 `go2cpp::network` 显式 park；IAT hook 仅可选层 | [`10-build-and-linking.md`](10-build-and-linking.md) §2（LD_PRELOAD 架构级不可能）；plan §1.3.1 |
 | 58 | 大小写敏感 | 大小写不敏感是 **NTFS 的存储语义**，不是某个 API 的参数；无法让 Windows 变敏感 | 打开前扫目录检测冲突并报错；或文档声明限制 | plan §1.3.4（原判「无需适配」，本章改判） |
-| 60 | `SIGSEGV` / `SIGCHLD` 事件模型 | 无进程信号：SEH/VEH 是异常、`HANDLE` 是同步对象；没有「异步信号 + 信号队列」这一层 | VEH + `WaitForSingleObject`/Job 通知 | [`08-signals.md`](08-signals.md) §2.5（SIGCHLD 无信号）+ §3（sigaltstack 无等价）；plan §1.3.2 |
+| 60a | `SIGSEGV` 的恢复/续跑 + `SIGCHLD` 事件模型 | 无进程信号：SEH/VEH 是异常、`HANDLE` 是同步对象；没有「异步信号 + 信号队列」这一层；且**没有备用栈**（`sigaltstack` 无对应），异常时无法续跑 | VEH + `WaitForSingleObject`/Job 通知；关闭 growable stack | [`08-signals.md`](08-signals.md) §2.5（SIGCHLD 无信号）+ §3（sigaltstack 无等价）+ §9.5；plan §1.3.2 |
 | 65 | `SIGALRM` | `alarm()/setitimer()` 是「到期向进程投递信号、可打断系统调用（`EINTR`）」；Windows 定时器是**对象**，没有进程级单次闹钟，也没有可打断的 `EINTR` | `CreateWaitableTimer` + 等待/回调；调用方改成检查超时返回值 | [`08-signals.md`](08-signals.md) §2.6 |
 
 > **两项论证已在本目录落笔**（2026-11-09 补齐）：`LD_PRELOAD` 见 [`10-build-and-linking.md`](10-build-and-linking.md) §2；
@@ -258,7 +261,7 @@
 | `mbind` / `set_mempolicy` | NUMA 内存节点绑定策略 | 只能选 processor group（`SetThreadGroupAffinity`），**不能绑内存节点** | **不可能等价** | 不实现；多路机器上内存局部性不可控 |
 | `rt_sigqueueinfo` | 带 `siginfo_t` 的**排队**信号投递 | 无信号、无信号队列 | **不可能等价** | 用 IPC 消息替代；信号语义不模拟 |
 
-> **口径**：以上 9 项与主表 67 行不重复计数；它们回答的是「为什么主表没有这一行」，避免「没见过 = 已覆盖」的误判。
+> **口径**：以上 9 项与主表 69 行不重复计数；它们回答的是「为什么主表没有这一行」，避免「没见过 = 已覆盖」的误判。
 
 ## 4. 变更记录
 
@@ -281,6 +284,7 @@
 | 2026-11-09 | `timeBeginPeriod` | 「未使用 ✅」 | **已使用且未配对 `timeEndPeriod`（代码 bug 待修）** | `futex.hpp:211-217` 动态解析 winmm 后调用 `(1)`；全局副作用持续到进程退出 | `futex.hpp:84/211-217`；05 §7 |
 | 2026-11-09 | `inotify` 违规 #15 | 「无条件 include」 | **已条件化，不构成违规** | `watch.hpp:134` 的 `#if defined(__linux__)` 覆盖 `:136` | `include/go2cpp/config/watch.hpp:134-142` |
 | 2026-11-09 | 8 处失效行号 | `socket.cpp:1365-1369`/`:1516`、`proc.cpp:1090`、SQLite `os_win.c:2626`、`10 §2.4` | `:2018-2025`/`:2172`、`:1321`（`ChildRun` `:729`）、`:4732`、`10 §2` | 逐处 `read` 核实；03 §10 的 4732 原文已正确 | 本表 §3 / §2 对应行 |
+| 2026-11-09 | **R4 拆 2 处合并行** | `#54` 合并判「近似等价」、`#60` 合并判「不可能等价」（67 行口径） | **`#54`/`#54a`、`#60`/`#60a` 各拆两行；总数 69 行（10/43/16）** | 合并行里混了两个判定不同的能力，与 08/10 章原始判定冲突：`SIGSEGV` 捕获 vs 续跑、函数导出 vs 数据符号导出 | [`08-signals.md`](08-signals.md) §9.5；[`10-build-and-linking.md`](10-build-and-linking.md) §0/§3 |
 
 ---
 
@@ -295,12 +299,12 @@
 | plan §1.3 进程 | 7 | #28~#34 | 7 行（`pidfd` 并入 #34） |
 | plan §1.3 文件 | 7 | #41~#47、#56~#58 | 10 行（路径/长路径/大小写拆 3 行） |
 | plan §1.3 诊断/系统信息 | 6 | #48~#53 | 6 行（`/proc/self/exe` 并入 #51；PTY 原表未列，R2.6 补 #61） |
-| plan §1.3 杂项 | 5 | #54（其余并入 #22/#27/#41/#52） | 1 行 |
+| plan §1.3 杂项 | 5 | #54、#54a（其余并入 #22/#27/#41/#52） | 2 行（`dlopen` 与数据符号拆两行） |
 | **48 类小计** | **48** | **#1~#54、#56~#58** | **57 行**；扣除 audit 遗漏的 3 行后，48 类净落点 **54 行** |
 | audit §0 新增遗漏 | 4 族 | #6~#8 | 3 行（`sendmsg`/`recvmsg` 各 1；`sendmmsg`+`recvmmsg` 合并 1） |
-| 本表补充（48 类未列） | — | #55、#59~#60 | 3 行（`LD_PRELOAD`、`SIGPIPE`、`SIGSEGV`/`SIGCHLD`） |
+| 本表补充（48 类未列） | — | #55、#59~#60a | 4 行（`LD_PRELOAD`、`SIGPIPE`、`SIGSEGV` 捕获、`SIGSEGV` 续跑/`SIGCHLD`） |
 | **R2.6 覆盖缺口补充** | — | #61~#66 + #35b | 7 行（PTY/`mq_open`/`AF_UNIX`/`SIGINT`/`SIGALRM`/`SIGHUP` + `munmap` 拆行） |
-| **合计** | — | **67 行** | **54 + 3 + 3 + 7 = 67**（R2.5 口径为 60 行） |
+| **合计** | — | **69 行** | **54 + 3 + 3 + 7 = 67**，R4 拆 2 行（#54/#60）→ **69**（R2.5 口径为 60 行） |
 
 > 去重原则：同一 Windows API 服务多个 Linux 调用时**可以合行**（如 `SRWLOCK` 同时服务 mutex 与 rwlock），
 > 但**差异不同就必须分行**（mutex 是递归性、rwlock 是写饥饿）；**判定不同绝不合并**（`SO_REUSEADDR` 近似等价 / `SO_REUSEPORT` 不可能等价）。
