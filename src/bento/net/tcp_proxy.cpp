@@ -533,7 +533,7 @@ int TcpProxy::ServiceConnection(std::size_t index, std::uint64_t now_ms) {
 }
 
 int TcpProxy::Poll(int timeout_ms) {
-    if (m_listen_fd < 0) {
+    if (!IsValidSocket(m_listen_fd)) {
         return 0;
     }
     std::vector<pollfd> fds;
