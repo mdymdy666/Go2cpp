@@ -30,6 +30,8 @@ Windows **有** `sendmsg`/`recvmsg` 的等价物（`WSASendMsg`/`WSARecvMsg`，�
 
 ---
 
+> **口径说明（与 `13-equivalence-matrix.md` 的差异）**：本章判 `sendmsg` **「等价」**，指的是**语义层面**——`WSASendMsg` 取不到时降级 `WSASend`/`WSASendTo`，**仍一次提交多个 `WSABUF`、按序合并、保 UDP 消息边界**。`13` 判 **「近似等价（须论证）」**，指的是**实现层面**——`WSASendMsg` 需要 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` **运行时取指针**、取不到要降级。**两者不矛盾**：`02` 说「能力可达」，`13` 说「实现有前提」。
+
 ## 2. `sendmsg` 族（本章核心）
 
 ### 2.1 语义映射表
