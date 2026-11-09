@@ -24,8 +24,8 @@
 | `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
 | `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
 | `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
-| 待重构清单 | **43 条**：**41 已处理**（P0 6 条全修；`#40`/`#41` 的 `m_fd` 截断全 `SocketHandle` 化，`network` 的 **189 处 `intptr_t` → 0**）；`#42`/`#43` 是**上游 API 限制**（token 32 位编码 / `SSL_set_fd(int)`），不修 |
-| 在跑 agent | `9eb4a0ea`（测试接线延伸：`error`/`rd_net`/`bento`/`bench`/`media`/`app`/`go_api`）、`bf505dcf`（`#137` 源文件定位 + 改可复现断言） |
+| 待重构清单 | **44 条**：**42 已处理**（P0 6 条全修；`#40`/`#41` `m_fd` 全 `SocketHandle`；`network` **189 处 `intptr_t` → 0**）；`#42`/`#43` **上游 API 限制**；`#44` **`Json` 析构 `flat_array_1000` +44%**（P2，需改容器） |
+| 在跑 agent | `14831c48`（修终审 6 项：判定 8 / 归属 9 / 回写 41 / 第四档 3 / 数字 / 断链） |
 
 ---
 
@@ -60,6 +60,10 @@
 | 时间 | 内容 | commit |
 |---|---|---|
 | 18:30 | **`#137 fiber_stack_limit_full` 修复**（真根因是析构递归爆栈，非栈大小）→ **全量 0 failed** | 待提交 |
+| 20:05 | **`Json` 析构改迭代式**（200000 层自然析构通过 + ASAN 通过，性能 +7%/+44%） | `839f16c` |
+| 19:50 | **纠正「文档 100%」的错误结论**（终审推翻） | `8fee2d7` |
+| 19:20 | T2 接线（默认配置 **228 → 239 用例，11/11 Passed**） | `6967848` |
+| 18:50 | 测试接线延伸（`error`/`rd_net`/`enhanced`/`bench`）在跑 | — |
 | 18:20 | 撤回第 3 次误提交的 `http_loadgen.go` | `3144c8e` |
 | 18:15 | **`network` 的 `std::intptr_t` → `SocketHandle`（189 → 0）** + 记 #42/#43 | `bf60ada` |
 | 18:00 | `tcp_proxy` 最后 1 处 `int client_fd` | `95b36bf` |
