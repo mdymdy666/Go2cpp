@@ -50,6 +50,17 @@
 | 19 | SIGPIPE（audio） | `media/audio.cpp:332` 无守卫 | `signal(SIGPIPE)` 在 Windows 是空操作（net_types 已定义常量） | 补 `#if !defined(_WIN32)` 守卫 |
 | 20 | 绑核 | `scheduler.cpp:5677-5687` 仅 `__linux__` | Windows 不绑核 | 文档标可选；如需用 `SetThreadGroupAffinity` |
 
+## 2.5 09 章新增发现（2026-11-09，诊断与观测）
+
+| 问题 | 位置 | 性质 |
+|---|---|---|
+| **`ProcessStats` 在 Windows 返回全 0 假数据**（读 `/proc/self/status`、`/proc/self/fd` 打不开 → RSS/线程/fd 全 0） | `src/debug/debug_server.cpp:1442` | **静默撒谎**，比报错更糟 |
+| 四个 monitor **无 `#if _WIN32` 分支**，Windows 上运行时静默 `kError` | `src/os/monitor/{cpu,mem,net,disk}_monitor.cpp` | **不是显式拒绝**（违反 `correctness-standards.md` §六） |
+| `getloadavg` 无等价（libuv 注释 "Can't be implemented"） | — | 已判「不可能」，须显式拒绝 |
+
+> 处理方向：`ProcessStats` 要么返回明确错误、要么用 `GetProcessMemoryInfo`/`GetProcessHandleCount` 填**真实值**；
+> 四个 monitor 用 `#if defined(_WIN32)` 显式返回 `kUnsupported`（**不要 `kError` 冒充**；`kError` 会被当成暂时失败重试）。
+
 ## 3. 未实现清单（15 项，功能缺口而非语义错）
 
 | # | 项 | 现状 |
