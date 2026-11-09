@@ -51,36 +51,17 @@ cmake --build .build-win -j8
 
 ## 2. 轮次队列（每轮只做一项，做完更新本文件）
 
-| 轮 | 任务 | 验收（可复跑） | 状态 |
-|---|---|---|---|
-| **R1** | 工具链 + CMake toolchain + 本计划 | 探针编译出 `pei-x86-64` | ✅ 2026-11-08 18:22 |
-| **R2** | 全模块 `-fsyntax-only` 扫描（244 个 cpp） | 报告 `docs/reports/windows-syntax-scan.md`：**153 通过 / 91 失败** | ✅ 2026-11-08 18:35 |
-| **R2.5** | **真机构建修 3 个 bug**：`sha256` 的 `__builtin_cpu_supports("sha")`、`steady_clock` 的 `CreateWaitableTimerExW`/宏、`winsock2` 顺序 | Windows 侧 `go2cpp_platform`/`go2cpp_hash` 构建 **exit 0**（主 agent 复跑） | ✅ `23b4164` 2026-11-08 19:25 |
-| **B1** | **G2 接线调研**（阶段 1-2，只读） | `docs/reports/g2-reorder-wiring-plan.md`（69 行） | ✅ `5d0052c` |
-| **B1'** | **G2 接线实装**（阶段 3-5） | `ctest -R bento` **63/63**；A/B：retx −8%、fast −7%、pto −12%、loss1 p99 52→8 ms；**但 loss10 255→310 ms 负收益 → 默认 OFF** | ✅ `5884ae2` 2026-11-08 19:26 |
-| **B2** | **G4 接线调研**（阶段 1-2，只读） | `docs/reports/g4-fec-adaptive-plan.md`（60 行） | ✅ `d11672d` |
-| **B2'** | **G4 接线实装**（阶段 3-5） | 默认 OFF 逐字节一致（groups 0/1250、bytes 0/435,000）；`ctest -R bento -j1` 63+1skip；0% 开销 14.5%→8.2%、10% p99 393→317 ms（**3 轮、轮间极差 20%，不作定论**） | ✅ `b2ee60a` 2026-11-08 19:57 |
-| **B3** | **G1-C1 协议层**（`kCapArrivalTime` + ACK 到达时间表编解码） | 357 checks；`ctest -R bento` **65 项 100%**；旧格式六组输入 `diff` 为空 | ✅ `09b5eab` 2026-11-08 20:09 |
-| **R3a** | **socket 四件替换**（`sys/socket.h`/`netinet/in.h`/`arpa/inet.h`/`netdb.h` → `platform/net_types.hpp`），范围限 network/p2p/tunnel/rpc（**避开 bento/os** 以免与 G2 冲突） | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` 全绿 + Windows 交叉失败数下降 | 🏃 子 agent `f5a461dc` |
-| **R3b-1** | **`sys/un.h` 8 个文件**（最大卡点：gateway/address/address_resolve/tls_transport/http/socket/sse/websocket） | Windows 交叉该 8 文件 `sys/un.h` 错误清零 + Linux `ctest -R 'network\|app'` 不回归 | 🏃 子 agent `650d2480` |
-| **R3b-2** | 5 类 POSIX 依赖清零（`sys/uio.h`/`poll.h`/`ifaddrs.h`/`netinet/tcp.h`/`SIGPIPE`）+ 顺带修 WSAPoll 后端 5 bug、`http.cpp` 跨平台 | Linux `ctest -R 'network\|p2p\|rpc\|tunnel'` **14/14**；Windows 交叉 49 cpp **PASS 28→37 / FAIL 21→12** | ✅ `c6ae174` 2026-11-08 19:59 |
-| **R3c** | `os`/`debug`/`distributed` 的 POSIX 部分 | Windows 交叉 19→0；Linux 30/31（1 项既有失败有基线对比） | ✅ `17655e1` 2026-11-08 20:58 |
-| **R3d** | bento(17)/app(3)/p2p(4) + `context_backend_win32.cpp` 的 `nothrow` 真 bug | Windows 交叉清零 + Linux bento/p2p 不回归 | 🏃 子 agent `a84b678d` |
-| **R4** | **MSVC 构建适配**（`/utf-8`、`/Wextra`、`ssize_t`、静态库、VirtualAlloc 栈、POSIX-only 排除） | 错误 **595 → 17**（CMake 层清零 D8021/LNK）；剩余 4 类见下 | 🔄 主体完成（`1e8ecfe5` 产出 44 文件，主 agent 接手验收） |
-| **R4b** | 剩余 17 个：futex(8)/poll(5)/syscall.h(1)/unistd.h(3) | MSVC **0 error** + `ctest -C Release` 首跑 | 🏃 子 agent `bdb1b47b` |
-| **R3e** | **链接期缺口**：os 的 14 个 Windows 空 TU 但 CMake 未排除 → 全量链接会缺符号 | Windows **全量链接**（不再只 `-fsyntax-only`）通过 | ⏳ R4 之后 |
-| **R5** | **完整 Winsock 移植**（`rpc/transport.cpp` 25 处、`p2p/turn_server.cpp` 16 处、`p2p/transport.cpp`） | 这三个模块在 Windows 下真能用（不再排除） | ⏳ 独立多轮任务 |
-| **R3d** | bento 收尾（`link.hpp` 的 socket 头、`channel.cpp` 残余） | 同上 | ⏳ 后续轮次 |
-| **R4** | B 类符号：`platform/posix_compat`（`O_CLOEXEC`/`pread`/`S_ISLNK`/`SIGPIPE`/`uid_t`） | B 类清零 | ⏳ |
-| **R5** | D 类真 bug：`context_backend_win32.cpp` 缺 `<new>`、`filepath.cpp` `detail`、`SplicePipe` | 5 处全修 | ⏳ |
-| **R6** | C 类：第三方库 `#if` 排除 + 文档记「需 Windows 版」 | 相关文件不再因缺库失败 | ⏳ |
-| **R7–R8** | 按模块收尾（os/bento/storage/tunnel/media），每轮 1–2 模块 | 各模块 0 error | ⏳ |
-| **R9** | CMake 全量交叉构建（先小 profile 再扩到 bento/mcp） | `.build-win` 生成 exe/dll，0 error | ⏳ |
-| **R10–R14** | **第一轮三件套**（代码/单测/文档）：每模块补 Windows 分支测试 + 文档 | 每模块三件齐；文档写清「哪些分支只在 Windows 编译」 | ⏳ |
-| **R15–R18** | **第二轮三件套**（复查后的版本：边界 + 静态检查 + 文档对齐） | 二次报告 | ⏳ |
-| **并行 A** | 公网 G2 重排直方图接线（`ReliableChannel` 判丢） | 模拟器矩阵：丢包 1/5/10% 重传率下降 | ⏳ |
-| **并行 B** | 公网 G4 FEC 控制器接线（自适应冗余度） | 0%/10% 丢包冗余度自动匹配 | ⏳ |
-| **并行 C** | G1 反馈通道 C1（`kCapArrivalTime` + ACK 时间表编解码） | 单测：往返一致 + 旧格式兼容 | ⏳ |
+> **2026-11-09 17:10 更新**：待重构已清到 38/39，文档 100%。后续队列：
+>
+> | # | 任务 | 状态 |
+> |---|---|---|
+> | 1 | `#5` 剩余 2 文件（`link.cpp`/`file_browser.cpp`）—— Linux 专有能力，需 `platform/` 下沉 | 🏃 在跑 |
+> | 2 | `TODO-1` Error 宽松 API（`ErrorPtr* err = nullptr` + ⚠️ 警告 + `// TODO(loose-api)`） | 待做（`WORKING-NOTES §8`） |
+> | 3 | `TODO-2` 测试接线（`src/platform` 零 ctest、`src/json` 18 测试未接线、`src/os` proc/file/dir） | 待做（`WORKING-NOTES §8`） |
+> | 4 | **Windows 真机全量构建**（当前只有 MinGW 交叉 `-fsyntax-only`） | **环境限制**（需 MSVC） |
+> | 5 | 公网 P0（G1-C2~C5 / P0-3 QoS / P0-4 自适应 FEC） | **用户明确暂停** |
+>
+> **待用户决策 5 条**见 `important_docs/WORKING-NOTES.md §9`。
 
 ## 3. 无法实现清单（如实记录，不粉饰）
 
@@ -215,3 +196,23 @@ libevent **2.1.8**、OpenSSL **4.0.3**、CPython **3.8.2**、boost **1.83**（�
   补上源文件使 HEAD 自洽。**教训**：并行 agent 同改 `cmake/*.cmake` 时，提交必须按
   「文件 + 内容块」核对，不能只看文件级 ownership。
 
+- **2026-11-09 17:10（R5 · 待重构清仓 + 文档收尾）**：两套文档**达 100%** + 待重构 **38/39 处理**。
+  - **文档**：`platform_diff/` **19 文件 / 5817 行**（R3 深入 **6/6 章**：`09`/`06`/`04`/`14`/`08`/`10`，
+    三档术语**判定性 0**、断链 **0**）；`platform_diff_code/` **17 份 / 21651 行 / 3302 点 = 100%**
+    （四档和 **211/211**、行号 **15/15**、可执行性 **C/E 均 0**，台账 `AUDIT-R2.md`）；
+    `platform_diff_P0_questions/` **9/9 已决策**；`platform_diff/WindowsCantDo/` **7 份能力缺口**。
+  - **代码（待重构）**：**P0 6 条全修**（`#1` hook 未接线 / `#2` proc 死代码 / `#3` timer 单例 /
+    `#4` accept-connect 错误域 / `#13` kv mmap unlink / `#14` media 无平台门 / `#29` AtomicRename 无重试）；
+    P1/P2/P3 全修（20+ 条）；`#32` 常量收口全仓 0 处；`#37` ARM64 SHA **如实标已知限制**（无 ARM64 环境，
+    不写未验证的加密指令）。
+  - **验证铁律**：先建**干净 HEAD worktree** 跑基线（**208 用例 / 2 failed**：
+    `#19 kernel_monitor_root`、`#137 fiber_stack_limit_full`），合并后再跑——
+    **2 failed（同一对）→ 新增失败 0**。
+  - **新增基础设施**：`kPlatformUnsupported = 23` + `PlatformAbilityError(ability, detail)` +
+    `LogPlatformAbilityAndShouldContinue()`（`GO2CPP_PLATFORM_ABILITY_LOG_ONLY` 可控）；
+    **统一处理**：Windows 能力缺失 → **返回错误（不空接口、不静默）**。
+  - **唯一剩余**：`#5`（bento）交叉失败 **12→3**，剩 `link.cpp`（PMTLS/errqueue/eventfd/recvmmsg）、
+    `file_browser.cpp`（`lstat`/`fdopendir`/`fstatat`）——**Linux 专有能力**，需 `platform/` 下沉。
+  - **我的一个错（已补救）**：提交 `04fc20e` 时脚本用 `git status --short -- tests/` 收集 untracked，
+    **误扫进 3 个他人文件**（`tests/bench/gen/*`、`http_loadgen.go`）；已用 `74388b0` `git rm --cached`
+    移除（**磁盘保留**）。教训：**按 agent 报告的精确文件清单提交，不用 `git status` 全量扫**。
