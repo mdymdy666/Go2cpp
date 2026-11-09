@@ -54,6 +54,8 @@
 #include <thread>
 #include <vector>
 
+#include "../common/temp_dir.hpp"
+
 namespace {
 
 using go2cpp::log::GzipCodec;
@@ -77,51 +79,6 @@ void Check(bool condition, const char* expression, const char* file, int line) {
 
 #define CHECK(condition) Check((condition), #condition, __FILE__, __LINE__)
 
-/// 每个场景一个独立临时目录；析构时整体删除，保证无残留。
-class TempDir final {
-public:
-    explicit TempDir(const char* tag) {
-#if defined(_WIN32)
-        // Windows CRT 没有 mkdtemp：_mktemp_s 生成唯一名后 _mkdir 建目录。
-        char tmpl[260];
-        std::snprintf(tmpl, sizeof(tmpl),
-                      "%s\\go2cpp-log-rotate-%s-XXXXXX",
-                      std::filesystem::temp_directory_path().string().c_str(),
-                      tag);
-        if (::_mktemp_s(tmpl, sizeof(tmpl)) == 0 && ::_mkdir(tmpl) == 0) {
-            m_path = tmpl;
-        }
-#else
-        std::string pattern = std::string("/tmp/go2cpp-log-rotate-") + tag +
-                              "-XXXXXX";
-        std::vector<char> buffer(pattern.begin(), pattern.end());
-        buffer.push_back('\0');
-        char* created = ::mkdtemp(buffer.data());
-        if (created != nullptr) {
-            m_path = created;
-        }
-#endif
-    }
-
-    ~TempDir() {
-        if (!m_path.empty()) {
-            std::error_code error;
-            std::filesystem::remove_all(m_path, error);
-        }
-    }
-
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-
-    const std::string& path() const { return m_path; }
-
-    std::string file(const std::string& name) const {
-        return m_path + "/" + name;
-    }
-
-private:
-    std::string m_path;
-};
 
 std::string ReadFile(const std::string& path) {
     std::ifstream input(path, std::ios::binary);
@@ -297,7 +254,7 @@ std::string MakeLine(std::uint64_t index, std::size_t payload = 24) {
 // ---------------------------------------------------------------------------
 void ScenarioSizeAndGzip() {
     Announce("size-rotation + gzip + retention");
-    TempDir temp("size");
+    go2cpp_test::TempDir temp("size");
     const std::string base = temp.file("app.log");
     RotationOptions options;
     options.max_bytes = 4u * 1024u;
@@ -346,7 +303,7 @@ void ScenarioSizeAndGzip() {
 // ---------------------------------------------------------------------------
 void ScenarioDailyRotation() {
     Announce("daily rotation with injected clock");
-    TempDir temp("daily");
+    go2cpp_test::TempDir temp("daily");
     const std::string base = temp.file("daily.log");
     std::atomic<int> day{0};
     const auto origin = std::chrono::system_clock::from_time_t(1767225600);
@@ -386,7 +343,7 @@ void ScenarioDailyRotation() {
 // ---------------------------------------------------------------------------
 void ScenarioRetention() {
     Announce("retention keeps newest N archives");
-    TempDir temp("retention");
+    go2cpp_test::TempDir temp("retention");
     const std::string base = temp.file("retain.log");
     RotationOptions options;
     options.max_bytes = 200;
@@ -428,7 +385,7 @@ void ScenarioRetention() {
 // ---------------------------------------------------------------------------
 void ScenarioSinkWithoutCompression() {
     Announce("RotatingLogSink without compression");
-    TempDir temp("sink");
+    go2cpp_test::TempDir temp("sink");
     const std::string base = temp.file("sink.log");
     RotationOptions options;
     options.max_bytes = 0;  // 不轮转，只验证 Sink 路径
@@ -467,7 +424,7 @@ void ScenarioSinkWithoutCompression() {
 // ---------------------------------------------------------------------------
 void ScenarioConcurrentWrites() {
     Announce("8 threads x 5000 records with frequent rotation");
-    TempDir temp("concurrent");
+    go2cpp_test::TempDir temp("concurrent");
     const std::string base = temp.file("concurrent.log");
     RotationOptions options;
     // 40000 条 × 约 50 字节 ≈ 2 MB；256 KB 一轮转约 8 次，保留 16 份以覆盖全部。
@@ -540,7 +497,7 @@ void ScenarioConcurrentWrites() {
 // ---------------------------------------------------------------------------
 void ScenarioFailureRecovery() {
     Announce("open failure keeps buffered records, recovers later");
-    TempDir temp("failure");
+    go2cpp_test::TempDir temp("failure");
     const std::string base = temp.file("blocked.log");
     std::filesystem::create_directories(base);  // fopen 必失败（EISDIR）
 
@@ -578,7 +535,7 @@ void ScenarioFailureRecovery() {
 // ---------------------------------------------------------------------------
 void ScenarioMillionRecords() {
     Announce("bench: 1e6 records, >=10 rotations");
-    TempDir temp("million");
+    go2cpp_test::TempDir temp("million");
     const std::string base = temp.file("million.log");
     RotationOptions options;
     options.max_bytes = 3u * 1024u * 1024u;
@@ -638,7 +595,7 @@ void ScenarioMillionRecords() {
 void ScenarioRandomized() {
     Announce("randomized record sizes and rotation limits");
     for (int round = 0; round < 3; ++round) {
-        TempDir temp("random");
+        go2cpp_test::TempDir temp("random");
         const std::string base = temp.file("random.log");
         RotationOptions options;
         std::uint32_t seed = 0x9e3779b9u ^ static_cast<std::uint32_t>(round);

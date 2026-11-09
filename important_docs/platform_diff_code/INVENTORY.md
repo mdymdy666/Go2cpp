@@ -728,10 +728,15 @@
 
 ### `tests/container`（2 文件 / 6 点）
 
+> 分类修正（#26）：该模块测的是**纯内存容器原语**（`go2cpp::container::Heap` /
+> `List` / `Ring`），六个代码点均为算法/迭代器/并发语义验证，**没有任何文件或
+> POSIX IO 调用**（`grep -rn 'fopen\|fstream\|unistd\|sys/' tests/container/` 为空）。
+> 原先的「文件/POSIX IO」是扫描器按文件名关键词误判。
+
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/container/test_random.cpp` | 4 | 文件/POSIX IO×4 | DONE |
-| `tests/container/test_scenarios.cpp` | 2 | 文件/POSIX IO×2 | DONE |
+| `tests/container/test_random.cpp` | 4 | 容器原语（heap/list/ring 随机对拍） | DONE |
+| `tests/container/test_scenarios.cpp` | 2 | 容器原语（优先队列/LRU/环形调度场景） | DONE |
 
 ### `tests/rpc`（2 文件 / 6 点）
 

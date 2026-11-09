@@ -291,6 +291,13 @@ bool JsonParses(const std::string& text, const char* expected_schema) {
 }  // namespace
 
 void run_debug_dump_tests() {
+#if !defined(__linux__)
+    // #21：Linux 专属场景（Unix socket 端到端 / SUBSCRIBE 推送 / /proc 采集）
+    // 在非 Linux 上不能无声消失，必须让跑测试的人看见跳过原因。
+    std::printf(
+        "[SKIP] test_debug_dump：Linux 专属场景（socket 端到端 / SUBSCRIBE 推送 / "
+        "/proc 采集）在当前平台跳过；通用 dump 断言仍会执行。\n");
+#endif
     go2cpp_tests::announce("debug dump: unified read-only interfaces");
     using namespace go2cpp;
     using namespace go2cpp::debug;

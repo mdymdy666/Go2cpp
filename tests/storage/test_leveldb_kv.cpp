@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/test_leveldb_kv.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // LevelDB 集成测试。
 //
@@ -42,6 +52,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../common/temp_dir.hpp"
+
 namespace ldb = go2cpp::storage::ldb;
 
 namespace {
@@ -64,13 +76,6 @@ double NowNs() {
   return std::chrono::duration<double, std::nano>(
              Clock::now().time_since_epoch())
       .count();
-}
-
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_leveldb_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
 }
 
 std::string Key(int i) {
@@ -373,8 +378,8 @@ void CheckSameState(Engine& left, Engine& right, const char* phase) {
 }
 
 void DifferentialTest() {
-  const std::string leveldb_dir = TempDir("ldb_diff");
-  const std::string kv_dir = TempDir("kv_diff");
+  const std::string leveldb_dir = go2cpp_test::MakeTempDir("ldb_diff");
+  const std::string kv_dir = go2cpp_test::MakeTempDir("kv_diff");
   LevelDbEngine leveldb_engine(leveldb_dir);
   KvEngine kv_engine(kv_dir);
   CHECK(leveldb_engine.valid());
@@ -447,7 +452,7 @@ void DifferentialTest() {
 // ---------------------------------------------------------------------------
 
 void TestLevelDbEdges() {
-  const std::string dir = TempDir("ldb_edges");
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_edges");
   CHECK(!dir.empty());
 
   std::string binary_key("bin\0key", 7);
@@ -566,7 +571,7 @@ void TestLevelDbEdges() {
 // ---------------------------------------------------------------------------
 
 void TestIteratorLifetime() {
-  const std::string dir = TempDir("ldb_iter_life");
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_iter_life");
   CHECK(!dir.empty());
   ldb::Options options;
   options.create_if_missing = true;
@@ -609,7 +614,7 @@ void TestIteratorLifetime() {
 // ---------------------------------------------------------------------------
 
 void TestCrashRecovery() {
-  const std::string dir = TempDir("ldb_crash");
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_crash");
   CHECK(!dir.empty());
   constexpr int kSynced = 500;
 
@@ -913,8 +918,8 @@ void PrintBenchRow(const char* name, const BenchResult& result) {
 void RunBench(std::uint64_t n) {
   std::printf("== %llu 条 Put/Get 对比（单线程，key 20B / value 22B）==\n",
               static_cast<unsigned long long>(n));
-  const std::string leveldb_dir = TempDir("ldb_bench");
-  const std::string kv_dir = TempDir("kv_bench");
+  const std::string leveldb_dir = go2cpp_test::MakeTempDir("ldb_bench");
+  const std::string kv_dir = go2cpp_test::MakeTempDir("kv_bench");
   CHECK(!leveldb_dir.empty());
   CHECK(!kv_dir.empty());
 
@@ -950,7 +955,7 @@ void RunBench(std::uint64_t n) {
 void RunMemTest(std::uint64_t n) {
   std::printf("== %llu 条写入的 RSS 有界验证（8B key / 8B value）==\n",
               static_cast<unsigned long long>(n));
-  const std::string dir = TempDir("ldb_mem");
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_mem");
   CHECK(!dir.empty());
 
   ldb::Options options;
@@ -1045,7 +1050,7 @@ void RunMemTest(std::uint64_t n) {
 // ---------------------------------------------------------------------------
 
 void TestLevelDbBasics() {
-  const std::string dir = TempDir("ldb_basic");
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_basic");
   CHECK(!dir.empty());
   ldb::Options options;
   options.create_if_missing = true;
@@ -1133,3 +1138,5 @@ int main(int argc, char** argv) {
   std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

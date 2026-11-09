@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/queue_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // Queue 正确性测试：1e6 append/consume/ack、游标持久化、崩溃恢复、段滚动。
 
@@ -16,6 +26,8 @@
 
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "../common/temp_dir.hpp"
 
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
@@ -48,13 +60,6 @@ int g_checks = 0;
     }                                                                     \
   } while (0)
 
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_queue_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
-
 std::string Payload(std::uint64_t i) {
   char buf[48];
   std::snprintf(buf, sizeof(buf), "msg-%016llu-body",
@@ -86,7 +91,7 @@ bool OpenEnv(Env* env, const QueueOptions& opt) {
 
 void TestBasicRoundTrip() {
   Env env;
-  env.dir = TempDir("basic");
+  env.dir = go2cpp_test::MakeTempDir("basic");
   QueueOptions opt;
   CHECK(OpenEnv(&env, opt));
   if (env.queue == nullptr) {
@@ -127,7 +132,7 @@ void TestBasicRoundTrip() {
 
 void TestMultiConsumer() {
   Env env;
-  env.dir = TempDir("multi_consumer");
+  env.dir = go2cpp_test::MakeTempDir("multi_consumer");
   QueueOptions opt;
   CHECK(OpenEnv(&env, opt));
   if (env.queue == nullptr) {
@@ -162,7 +167,7 @@ void TestMultiConsumer() {
 
 void TestMultiTopic() {
   Env env;
-  env.dir = TempDir("multi_topic");
+  env.dir = go2cpp_test::MakeTempDir("multi_topic");
   QueueOptions opt;
   CHECK(OpenEnv(&env, opt));
   if (env.queue == nullptr) {
@@ -193,7 +198,7 @@ void TestMultiTopic() {
 // 1e6：append 全部后逐条 consume + ack，验证 offset 严格 0..n-1（无丢失/无重复）。
 void TestLargeVolume(std::uint64_t n) {
   Env env;
-  env.dir = TempDir("large");
+  env.dir = go2cpp_test::MakeTempDir("large");
   QueueOptions opt;
   opt.cursor_flush_interval = 1u << 16;
   CHECK(OpenEnv(&env, opt));
@@ -252,7 +257,7 @@ void TestLargeVolume(std::uint64_t n) {
 
 // 游标持久化：写入一批、ack、Sync，重开同一 KV 目录后游标不回退。
 void TestCursorPersistence() {
-  const std::string dir = TempDir("cursor");
+  const std::string dir = go2cpp_test::MakeTempDir("cursor");
   {
     auto kv = KV::Open(dir);
     CHECK(kv != nullptr);
@@ -305,7 +310,7 @@ void TestCursorPersistence() {
 
 // 段滚动：小段阈值下应产生多个段，且恢复后消息完整。
 void TestSegmentRoll() {
-  const std::string dir = TempDir("roll");
+  const std::string dir = go2cpp_test::MakeTempDir("roll");
   QueueOptions opt;
   opt.segment_size = 256 * 1024;
   opt.index_interval = 64;
@@ -368,7 +373,7 @@ void TestSegmentRoll() {
 // 冷读路径：retain 很小，强制消息被回收后仍能从日志读到。
 void TestColdRead() {
   Env env;
-  env.dir = TempDir("cold");
+  env.dir = go2cpp_test::MakeTempDir("cold");
   QueueOptions opt;
   opt.retain = 16;
   CHECK(OpenEnv(&env, opt));
@@ -410,7 +415,7 @@ void TestColdRead() {
 
 // 崩溃恢复：子进程 append 1e5 条 + Sync 后 kill -9；父进程重开验证不丢。
 void TestCrashRecovery() {
-  const std::string dir = TempDir("crash");
+  const std::string dir = go2cpp_test::MakeTempDir("crash");
   {
     auto kv = KV::Open(dir);
     CHECK(kv != nullptr);
@@ -482,7 +487,7 @@ void TestCrashRecovery() {
 
 // 未 Sync 的写不应破坏已 Sync 的前缀（尾部可能丢，但已在盘上的不能坏）。
 void TestTruncatedTail() {
-  const std::string dir = TempDir("truncated");
+  const std::string dir = go2cpp_test::MakeTempDir("truncated");
   {
     auto kv = KV::Open(dir);
     auto q = Queue::Open(kv.get(), dir + "/queue");
@@ -551,3 +556,5 @@ int main(int argc, char** argv) {
               g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

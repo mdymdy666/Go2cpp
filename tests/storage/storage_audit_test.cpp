@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/storage_audit_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // storage 异常路径 / 生命周期 / 并发审计测试（2026-11-04）。
 //
@@ -24,6 +34,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../common/temp_dir.hpp"
+
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
 
@@ -40,13 +52,6 @@ int g_checks = 0;
       ++g_failures;                                                        \
     }                                                                      \
   } while (0)
-
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_storage_audit_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
 
 // 子进程：写入 k=value 后 _exit(0)，模拟崩溃（WAL 未刷、无 SST）。
 void WriteThenAbort(const std::string& dir, const char* value) {
@@ -67,7 +72,7 @@ void WriteThenAbort(const std::string& dir, const char* value) {
 
 // 场景 1：崩溃 -> 恢复 -> 写新值并 Flush -> 再重启必须读新值。
 void TestStaleWalAfterRestart() {
-  const std::string dir = TempDir("stale_wal");
+  const std::string dir = go2cpp_test::MakeTempDir("stale_wal");
   WriteThenAbort(dir, "v1");
 
   {
@@ -101,7 +106,7 @@ void TestStaleWalAfterRestart() {
 
 // 场景 2：半写尾部 WAL -> 恢复 -> 写新值并刷盘 -> 再重启不得回滚。
 void TestTruncatedWalAfterRestart() {
-  const std::string dir = TempDir("trunc_wal");
+  const std::string dir = go2cpp_test::MakeTempDir("trunc_wal");
   WriteThenAbort(dir, "old");
   std::string wal;
   for (const auto& entry : std::filesystem::directory_iterator(dir)) {
@@ -145,7 +150,7 @@ void TestTruncatedWalAfterRestart() {
 
 // 场景 3：只读目录（0555）——非 root 子进程必须得到可见失败。
 void TestReadOnlyDirectory() {
-  const std::string dir = TempDir("readonly");
+  const std::string dir = go2cpp_test::MakeTempDir("readonly");
   CHECK(::chmod(dir.c_str(), 0555) == 0);
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -171,7 +176,7 @@ void TestReadOnlyDirectory() {
 
 // 场景 4：8 线程读写 + 强制 flush/compaction。
 void TestConcurrentFlushCompaction() {
-  const std::string dir = TempDir("concurrent_flush");
+  const std::string dir = go2cpp_test::MakeTempDir("concurrent_flush");
   Options opt;
   opt.memtable_size = 64 * 1024;
   opt.max_sstables = 2;
@@ -234,7 +239,7 @@ void TestConcurrentFlushCompaction() {
 // 场景 5：刷盘失败（目录 0555）后写路径必须报错并进入故障态；恢复权限后
 // 一次成功 Flush 应把失败前已确认的写全部落盘，重启不得丢数据（P1-1）。
 void TestFlushFailureKeepsData() {
-  const std::string dir = TempDir("flush_fail");
+  const std::string dir = go2cpp_test::MakeTempDir("flush_fail");
   CHECK(!dir.empty());
   if (dir.empty()) {
     return;
@@ -313,7 +318,7 @@ void TestFlushFailureKeepsData() {
 // 场景 6：WAL 部分写失败（RLIMIT_FSIZE 截断）后重试，已落盘前缀不得重写：
 // 重启后 WAL 必须能完整解析，k9/k10 不得因重复前缀而损坏丢失（P1-2）。
 void TestWalPartialWriteRetry() {
-  const std::string dir = TempDir("wal_partial");
+  const std::string dir = go2cpp_test::MakeTempDir("wal_partial");
   CHECK(!dir.empty());
   if (dir.empty()) {
     return;
@@ -390,7 +395,7 @@ void TestWalPartialWriteRetry() {
 // 场景 7：刷盘时 WAL Close 失败（尾部写不进，RLIMIT_FSIZE）必须被上抛：
 // 错误可见、写路径进入故障态；本次数据已进 SST，重启不得回滚（P1-3）。
 void TestWalCloseFailureVisible() {
-  const std::string dir = TempDir("wal_close_fail");
+  const std::string dir = go2cpp_test::MakeTempDir("wal_close_fail");
   CHECK(!dir.empty());
   if (dir.empty()) {
     return;
@@ -477,3 +482,5 @@ int main() {
               g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/kv_recovery_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // 崩溃恢复测试：kill -9 后 WAL 重放、WAL 截断、WAL 位翻转。
 
@@ -16,6 +26,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../common/temp_dir.hpp"
+
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
 
@@ -32,13 +44,6 @@ int g_checks = 0;
       ++g_failures;                                                        \
     }                                                                      \
   } while (0)
-
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_kv_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
 
 std::string Key(int i) {
   char buf[32];
@@ -65,7 +70,7 @@ std::string FindFile(const std::string& dir, const std::string& ext) {
 }
 
 void TestCrashWithSync() {
-  const std::string dir = TempDir("crash_sync");
+  const std::string dir = go2cpp_test::MakeTempDir("crash_sync");
   const int kN = 1000;
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -110,7 +115,7 @@ void TestCrashWithSync() {
 }
 
 void TestTruncatedWal() {
-  const std::string dir = TempDir("crash_trunc");
+  const std::string dir = go2cpp_test::MakeTempDir("crash_trunc");
   const int kN = 200;
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -160,7 +165,7 @@ void TestTruncatedWal() {
 }
 
 void TestCorruptedWalByte() {
-  const std::string dir = TempDir("crash_corrupt");
+  const std::string dir = go2cpp_test::MakeTempDir("crash_corrupt");
   const int kN = 100;
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -220,7 +225,7 @@ void TestCorruptedWalByte() {
 void TestCrashDuringFlush() {
   // 大数据量 + 小 memtable：写到一半 kill，重开后数据要么在 sstable、
   // 要么在 WAL，不能丢也不能错。
-  const std::string dir = TempDir("crash_flush");
+  const std::string dir = go2cpp_test::MakeTempDir("crash_flush");
   const int kN = 20000;
   const pid_t pid = ::fork();
   if (pid == 0) {
@@ -278,3 +283,5 @@ int main() {
               g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

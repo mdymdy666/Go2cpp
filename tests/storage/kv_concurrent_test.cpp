@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/kv_concurrent_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // 并发测试：多线程写、读写混合、flush/compaction 期间的读一致性。
 
@@ -14,6 +24,8 @@
 #include <vector>
 
 #include <unistd.h>
+
+#include "../common/temp_dir.hpp"
 
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
@@ -32,13 +44,6 @@ int g_checks = 0;
     }                                                                      \
   } while (0)
 
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_kv_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
-
 std::string Key(int i) {
   char buf[32];
   std::snprintf(buf, sizeof(buf), "key-%08d", i);
@@ -52,7 +57,7 @@ std::string Value(int i) {
 }
 
 void TestConcurrentWrites() {
-  const std::string dir = TempDir("conc_w");
+  const std::string dir = go2cpp_test::MakeTempDir("conc_w");
   Options opt;
   opt.memtable_size = 256 * 1024;  // 频繁刷盘，压并发路径
   opt.max_sstables = 8;
@@ -98,7 +103,7 @@ void TestConcurrentWrites() {
 }
 
 void TestReadWriteMix() {
-  const std::string dir = TempDir("conc_rw");
+  const std::string dir = go2cpp_test::MakeTempDir("conc_rw");
   Options opt;
   opt.memtable_size = 512 * 1024;
   auto db = KV::Open(dir, opt);
@@ -150,7 +155,7 @@ void TestReadWriteMix() {
 }
 
 void TestConcurrentDeletes() {
-  const std::string dir = TempDir("conc_d");
+  const std::string dir = go2cpp_test::MakeTempDir("conc_d");
   auto db = KV::Open(dir);
   CHECK(db != nullptr);
   if (!db) {
@@ -188,7 +193,7 @@ void TestConcurrentDeletes() {
 }
 
 void TestIterateWhileWriting() {
-  const std::string dir = TempDir("conc_iter");
+  const std::string dir = go2cpp_test::MakeTempDir("conc_iter");
   Options opt;
   opt.memtable_size = 128 * 1024;
   auto db = KV::Open(dir, opt);
@@ -241,3 +246,5 @@ int main() {
               g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

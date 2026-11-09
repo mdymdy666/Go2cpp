@@ -47,6 +47,8 @@
 #include <thread>
 #include <vector>
 
+#include "../common/temp_dir.hpp"
+
 namespace {
 
 using go2cpp::config::ConfigStore;
@@ -67,52 +69,6 @@ void Check(bool condition, const char* expression, const char* file, int line) {
 
 #define CHECK(condition) Check((condition), #condition, __FILE__, __LINE__)
 
-class TempDir final {
-public:
-    explicit TempDir(const char* tag) {
-#if defined(_WIN32)
-        // Windows CRT 没有 mkdtemp：在临时目录下按 pid+序号试建唯一目录。
-        std::error_code ec;
-        const auto base = std::filesystem::temp_directory_path(ec);
-        const std::string prefix = std::string("go2cpp-config-watch-") + tag +
-                                   "-" + std::to_string(::_getpid()) + "-";
-        for (unsigned attempt = 0; attempt < 256 && !ec; ++attempt) {
-            const auto candidate = base / (prefix + std::to_string(attempt));
-            if (std::filesystem::create_directory(candidate, ec) && !ec) {
-                m_path = candidate.string();
-                break;
-            }
-            ec.clear();
-        }
-#else
-        std::string pattern = std::string("/tmp/go2cpp-config-watch-") + tag +
-                              "-XXXXXX";
-        std::vector<char> buffer(pattern.begin(), pattern.end());
-        buffer.push_back('\0');
-        char* created = ::mkdtemp(buffer.data());
-        if (created != nullptr) {
-            m_path = created;
-        }
-#endif
-    }
-
-    ~TempDir() {
-        if (!m_path.empty()) {
-            std::error_code error;
-            std::filesystem::remove_all(m_path, error);
-        }
-    }
-
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-
-    std::string file(const std::string& name) const {
-        return m_path + "/" + name;
-    }
-
-private:
-    std::string m_path;
-};
 
 /// 测试配置：`a + b == sum` 是跨字段一致性不变量。
 struct Settings {
@@ -240,7 +196,7 @@ void Announce(const char* name) {
 // ---------------------------------------------------------------------------
 void ScenarioBasicReload() {
     Announce("single change reloads atomically");
-    TempDir temp("basic");
+    go2cpp_test::TempDir temp("basic");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 1));
 
@@ -293,7 +249,7 @@ void ScenarioBasicReload() {
 // ---------------------------------------------------------------------------
 void ScenarioTenThousandChanges() {
     Announce("10000 sequential changes");
-    TempDir temp("tenk");
+    go2cpp_test::TempDir temp("tenk");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 1));
 
@@ -346,7 +302,7 @@ void ScenarioTenThousandChanges() {
 // ---------------------------------------------------------------------------
 void ScenarioAtomicReplace() {
     Announce("atomic replace via rename");
-    TempDir temp("rename");
+    go2cpp_test::TempDir temp("rename");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettingsAtomic(path, 1));
 
@@ -372,7 +328,7 @@ void ScenarioAtomicReplace() {
 // ---------------------------------------------------------------------------
 void ScenarioInvalidConfigKeepsOldValue() {
     Announce("invalid config keeps previous snapshot");
-    TempDir temp("invalid");
+    go2cpp_test::TempDir temp("invalid");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 7));
 
@@ -429,7 +385,7 @@ void ScenarioInvalidConfigKeepsOldValue() {
 // ---------------------------------------------------------------------------
 void ScenarioDeleteAndRecreate() {
     Announce("delete keeps old value, recreate reloads");
-    TempDir temp("delete");
+    go2cpp_test::TempDir temp("delete");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 3));
 
@@ -461,7 +417,7 @@ void ScenarioDeleteAndRecreate() {
 // ---------------------------------------------------------------------------
 void ScenarioConcurrentReaders() {
     Announce("4 readers x 2000 published configs, no torn reads");
-    TempDir temp("concurrent");
+    go2cpp_test::TempDir temp("concurrent");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 1));
 
@@ -526,7 +482,7 @@ void ScenarioConcurrentReaders() {
 // ---------------------------------------------------------------------------
 void ScenarioPollingFallback() {
     Announce("polling fallback (prefer_inotify=false)");
-    TempDir temp("polling");
+    go2cpp_test::TempDir temp("polling");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 1));
 
@@ -635,7 +591,7 @@ void ScenarioReadBenchmark() {
 // ---------------------------------------------------------------------------
 void ScenarioStop() {
     Announce("stop prevents further reloads");
-    TempDir temp("stop");
+    go2cpp_test::TempDir temp("stop");
     const std::string path = temp.file("app.ini");
     CHECK(WriteSettings(path, 1));
 

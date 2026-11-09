@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/features_bench.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // 功能层基准：Queue ops/s、Watch 回调开销、MemCache Get/Set ops/s + 实测下限。
 //
@@ -30,6 +40,8 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+
+#include "../common/temp_dir.hpp"
 
 using go2cpp::storage::KV;
 using go2cpp::storage::MemCache;
@@ -88,13 +100,6 @@ void Report(const std::string& name, std::uint64_t n, double elapsed_ns,
   std::fflush(stdout);
 }
 
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_feat_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
-
 std::string Key16(std::uint64_t i) {
   char buf[32];
   std::snprintf(buf, sizeof(buf), "key-%016llu",
@@ -121,7 +126,7 @@ std::string Message(std::uint64_t i) {
 // --------------------------------------------------------------------------
 
 void BenchQueueAppend(std::uint64_t n, bool topic_cache) {
-  const std::string dir = TempDir("q_append");
+  const std::string dir = go2cpp_test::MakeTempDir("q_append");
   auto kv = KV::Open(dir + "/kv");
   if (kv == nullptr) {
     return;
@@ -152,7 +157,7 @@ void BenchQueueAppend(std::uint64_t n, bool topic_cache) {
 }
 
 void BenchQueueConsume(std::uint64_t n) {
-  const std::string dir = TempDir("q_consume");
+  const std::string dir = go2cpp_test::MakeTempDir("q_consume");
   auto kv = KV::Open(dir + "/kv");
   if (kv == nullptr) {
     return;
@@ -189,7 +194,7 @@ void BenchQueueConsume(std::uint64_t n) {
 }
 
 void BenchQueueColdReplay(std::uint64_t n) {
-  const std::string dir = TempDir("q_cold");
+  const std::string dir = go2cpp_test::MakeTempDir("q_cold");
   auto kv = KV::Open(dir + "/kv");
   if (kv == nullptr) {
     return;
@@ -230,7 +235,7 @@ void BenchQueueColdReplay(std::uint64_t n) {
 
 // WAL 顺序写下限：直接往 SegLog 追加同样大小的记录（不含 Queue 的索引/队列）。
 void BenchSegLogAppend(std::uint64_t n) {
-  const std::string dir = TempDir("seglog");
+  const std::string dir = go2cpp_test::MakeTempDir("seglog");
   SegLog log;
   SegLogOptions opt;
   opt.segment_size = 512u << 20;
@@ -252,7 +257,7 @@ void BenchSegLogAppend(std::uint64_t n) {
   log.Close();
 
   // 4KB 记录：WAL 顺序写的带宽上限（同样走 CRC + 缓冲 + 分块）
-  const std::string dir2 = TempDir("seglog_big");
+  const std::string dir2 = go2cpp_test::MakeTempDir("seglog_big");
   SegLog big;
   SegLogOptions big_opt;
   big_opt.segment_size = 512u << 20;
@@ -287,7 +292,7 @@ void BenchWatch(std::uint64_t n) {
   }
   // 场景 1：1 个订阅者（前缀 key-），同步回调
   {
-    const std::string dir = TempDir("watch_sync");
+    const std::string dir = go2cpp_test::MakeTempDir("watch_sync");
     auto kv = KV::Open(dir + "/kv");
     if (kv == nullptr) {
       return;
@@ -318,7 +323,7 @@ void BenchWatch(std::uint64_t n) {
   }
   // 场景 2：无订阅者（同一批写，独立 KV）
   {
-    const std::string dir = TempDir("watch_nosub");
+    const std::string dir = go2cpp_test::MakeTempDir("watch_nosub");
     auto kv = KV::Open(dir + "/kv");
     if (kv == nullptr) {
       return;
@@ -338,7 +343,7 @@ void BenchWatch(std::uint64_t n) {
   }
   // 场景 3：纯 KV::Put 基线（独立 KV）
   {
-    const std::string dir = TempDir("kvput");
+    const std::string dir = go2cpp_test::MakeTempDir("kvput");
     auto kv = KV::Open(dir + "/kv");
     if (kv == nullptr) {
       return;
@@ -360,7 +365,7 @@ void BenchWatchAsync(std::uint64_t n) {
     keys[i] = Key16(i);
     vals[i] = Value16(i);
   }
-  const std::string dir = TempDir("watch_async");
+  const std::string dir = go2cpp_test::MakeTempDir("watch_async");
   auto kv = KV::Open(dir + "/kv");
   if (kv == nullptr) {
     return;
@@ -599,7 +604,7 @@ void BenchLowerBounds(std::uint64_t n, bool skip_disk) {
   }
   // fdatasync 单次延迟
   {
-    const std::string path = TempDir("fsync") + "/data.bin";
+    const std::string path = go2cpp_test::MakeTempDir("fsync") + "/data.bin";
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
                           0644);
     if (fd >= 0) {
@@ -660,3 +665,5 @@ int main(int argc, char** argv) {
   PrintSummary();
   return 0;
 }
+
+#endif  // !defined(_WIN32)

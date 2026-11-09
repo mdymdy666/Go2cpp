@@ -397,7 +397,7 @@ bool WriteAll(WriterT& writer, const std::string& data) {
 // 文件 / 子进程工具（互操作与真实场景用）
 // ============================================================================
 
-/// 临时目录：构造时 `mkdtemp`，析构时递归删除（测试不留残留）。
+/// 临时目录：构造委托 tests/common/temp_dir.hpp，析构时递归删除。
 class TempDir {
  public:
   TempDir();

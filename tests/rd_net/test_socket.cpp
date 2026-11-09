@@ -57,6 +57,9 @@
 #include <unistd.h>
 #endif
 
+// 等句柄可读的唯一实现（#24）；本文件只保留两处引用。
+#include "../common/wait_readable.hpp"
+
 namespace {
 
 int g_checks = 0;
@@ -199,6 +202,19 @@ inline int SetOpt(Handle fd, int level, int name, const void* value, std::size_t
 #endif
 }
 
+/// @brief 允许监听端口快速重绑；两平台语义必须不同（#18）。
+/// @note Windows 的端口复用选项允许其他进程抢占同一端口（端口劫持），
+///       测试监听器必须用 SO_EXCLUSIVEADDRUSE 独占绑定；
+///       Linux 用端口复用选项只为绕开上一轮 TIME_WAIT。
+inline int SetReuse(const Handle fd) {
+    const int one = 1;
+#if defined(_WIN32)
+    return SetOpt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &one, sizeof(one));
+#else
+    return SetOpt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
+}
+
 /// @brief 关闭写方向（POSIX SHUT_WR / Windows SD_SEND）。
 inline int ShutdownWrite(Handle fd) {
 #if defined(_WIN32)
@@ -217,40 +233,6 @@ inline int Close(Handle fd) {
 #endif
 }
 
-/// @brief 等待句柄可读（有数据或 EOF）。返回 >0 可读、0 超时、<0 错误。
-/// @note POSIX 用 poll(POLLIN)；Windows 用 select（等价「可读」语义，且不会像
-///       WSAPoll 那样在连接重置/非阻塞 connect 上给出与 poll 不同的 revents）。
-inline int WaitReadable(Handle fd, int timeout_ms) {
-#if defined(_WIN32)
-    for (;;) {
-        fd_set read_set;
-        FD_ZERO(&read_set);
-        FD_SET(Native(fd), &read_set);
-        timeval timeout{};
-        timeout.tv_sec = timeout_ms / 1000;
-        timeout.tv_usec = static_cast<long>((timeout_ms % 1000) * 1000);
-        const int rc = ::select(0, &read_set, nullptr, nullptr, &timeout);
-        if (rc < 0 && IsInterrupted(LastError())) {
-            continue;
-        }
-        return rc;
-    }
-#else
-    pollfd pfd{};
-    pfd.fd = Native(fd);
-    pfd.events = POLLIN;
-    for (;;) {
-        const int rc = ::poll(&pfd, 1, timeout_ms);
-        if (rc > 0) {
-            return rc;
-        }
-        if (rc < 0 && IsInterrupted(LastError())) {
-            continue;
-        }
-        return rc;
-    }
-#endif
-}
 
 /// @brief 非阻塞接收一段数据（不消费未就绪的数据）。
 /// @return >0 字节数；0 对端关闭；-1 无数据可读或出错（LastError 给出原因）。
@@ -260,11 +242,7 @@ inline int WaitReadable(Handle fd, int timeout_ms) {
 ///       （ReadSome）使用。
 inline std::ptrdiff_t RecvNonBlocking(Handle fd, void* buf, std::size_t len) {
 #if defined(_WIN32)
-    fd_set read_set;
-    FD_ZERO(&read_set);
-    FD_SET(Native(fd), &read_set);
-    timeval timeout{0, 0};
-    const int ready = ::select(0, &read_set, nullptr, nullptr, &timeout);
+    const int ready = go2cpp_test::WaitReadable(fd, 0);
     if (ready == 0) {
         ::WSASetLastError(WSAEWOULDBLOCK);
         return -1;
@@ -363,7 +341,7 @@ int CountOpenFds() { return tsock::CountOpenHandles(); }
 
 /// @brief 等句柄可读。原先是 poll(POLLIN)，Windows 分支用 select 等价实现。
 int WaitEvents(tsock::Handle fd, int timeout_ms) {
-    return tsock::WaitReadable(fd, timeout_ms);
+    return go2cpp_test::WaitReadable(fd, timeout_ms);
 }
 
 /// @brief 建一个只监听 127.0.0.1 的 TCP listener（端口由内核分配）。失败返回无效句柄。
@@ -372,8 +350,7 @@ tsock::Handle MakeListener(std::uint16_t* port_out) {
     if (!tsock::Valid(fd)) {
         return tsock::kInvalidHandle;
     }
-    const int one = 1;
-    tsock::SetOpt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    tsock::SetReuse(fd);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -1074,8 +1051,7 @@ void BatchComparison() {
     {
         const tsock::Handle lfd = tsock::TcpSocket();
         if (tsock::Valid(lfd)) {
-            int one = 1;
-            tsock::SetOpt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+            tsock::SetReuse(lfd);
             sockaddr_in la{};
             la.sin_family = AF_INET;
             la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

@@ -16,6 +16,8 @@
 #endif
 #if !defined(_WIN32)
 #include <sys/wait.h>
+
+#include "../common/temp_dir.hpp"
 #endif
 
 namespace go2cpp_compress_test {
@@ -205,29 +207,7 @@ std::string DecompressBytes(Format format, const std::string& input,
   return {};
 }
 
-TempDir::TempDir() {
-#if defined(_WIN32)
-  // Windows CRT 没有 mkdtemp：在临时目录下按 pid+序号试建唯一目录。
-  std::error_code ec;
-  const auto base = std::filesystem::temp_directory_path(ec);
-  const std::string prefix =
-      "go2cpp-compress-" + std::to_string(::_getpid()) + "-";
-  for (unsigned attempt = 0; attempt < 256 && !ec; ++attempt) {
-    const auto candidate = base / (prefix + std::to_string(attempt));
-    if (std::filesystem::create_directory(candidate, ec) && !ec) {
-      m_path = candidate.string();
-      break;
-    }
-    ec.clear();
-  }
-#else
-  char name_template[] = "/tmp/go2cpp-compress-XXXXXX";
-  if (char* const created = ::mkdtemp(name_template)) {
-    m_path = created;
-  }
-#endif
-}
-
+TempDir::TempDir() : m_path(go2cpp_test::MakeTempDir("compress")) {}
 TempDir::~TempDir() {
   if (m_path.empty()) {
     return;

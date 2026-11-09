@@ -369,6 +369,135 @@ void ScenarioAbsNonAsciiCwd() {
 }
 
 // ---------------------------------------------------------------------------
+// 场景 2c：非 ASCII 扩展（emoji / 混合编码 / 超长路径，#25）
+// ---------------------------------------------------------------------------
+//
+// 场景 2b 只覆盖中文（3 字节 UTF-8）。这里补三类更严的输入：
+//   - emoji（4 字节 UTF-8，最容易被 ANSI / UCS-2 转换截断成乱码）；
+//   - 混合编码（中文 + 日文 + 希腊 + 拉丁重音 + emoji 同段）；
+//   - 超长路径（>1000 字节，验证 Clean/Abs/Join 不截断）。
+void ScenarioAbsNonAsciiExtended() {
+    namespace fp = go2cpp::path::Filepath;
+
+    std::error_code ec;
+    const std::filesystem::path previous = std::filesystem::current_path(ec);
+    Check(!ec, "场景2c 保存当前目录");
+
+    // --- 2c-1：emoji 目录 + 文件名（真实文件系统往返）---
+    const std::string emoji_dir = Root() + "/emoji/😀🚀";
+    std::filesystem::create_directories(std::filesystem::u8path(emoji_dir), ec);
+    Check(!ec, "场景2c 创建 emoji 目录");
+    WriteFileUtf8(emoji_dir + "/数据😀.txt", "emoji");
+
+    std::filesystem::current_path(std::filesystem::u8path(emoji_dir), ec);
+    Check(!ec, "场景2c 切换到 emoji 目录");
+
+    std::string out;
+    std::string error;
+    Check(fp::Abs("数据😀.txt", &out, &error), "场景2c emoji cwd 下 Abs 应成功");
+    Check(IsValidUtf8(out), "场景2c emoji 路径必须是合法 UTF-8");
+    Check(out.find("😀") != std::string::npos,
+          "场景2c Abs 必须保留 emoji 目录名");
+    Check(out.find("数据😀.txt") != std::string::npos,
+          "场景2c Abs 必须保留 emoji 文件名");
+    std::error_code emoji_ec;
+    const bool emoji_roundtrip =
+        std::filesystem::exists(std::filesystem::u8path(out), emoji_ec) &&
+        !emoji_ec;
+    Check(emoji_roundtrip, "场景2c emoji Abs 结果必须能按 UTF-8 往返访问");
+
+    // 绝对路径再 Abs 幂等（emoji 字节不得被改写）。
+    std::string again;
+    Check(fp::Abs(out, &again, &error), "场景2c emoji 绝对路径再 Abs 应成功");
+    CheckEq(again, out, "场景2c emoji Abs 必须幂等");
+
+    std::filesystem::current_path(previous, ec);
+    Check(!ec, "场景2c 恢复原当前目录");
+
+    // --- 2c-2：混合编码同段（中文/日文/希腊/拉丁重音/emoji）---
+    const std::string mixed = "中文-日本語-αβγ-naïve-😀";
+    const std::string mixed_dir = Root() + "/mixed/" + mixed;
+    std::filesystem::create_directories(std::filesystem::u8path(mixed_dir), ec);
+    Check(!ec, "场景2c 创建混合编码目录");
+    WriteFileUtf8(mixed_dir + "/" + mixed + ".txt", "mixed");
+
+    std::string mixed_abs;
+    Check(fp::Abs(mixed_dir + "/" + mixed + ".txt", &mixed_abs, &error),
+          "场景2c 混合编码 Abs 应成功");
+    Check(IsValidUtf8(mixed_abs), "场景2c 混合编码路径必须是合法 UTF-8");
+    // 字节级保真：每个片段都必须原样出现在结果里。
+    Check(mixed_abs.find("中文") != std::string::npos, "混合编码保留中文");
+    Check(mixed_abs.find("日本語") != std::string::npos, "混合编码保留日文");
+    Check(mixed_abs.find("αβγ") != std::string::npos, "混合编码保留希腊字母");
+    Check(mixed_abs.find("naïve") != std::string::npos, "混合编码保留重音拉丁");
+    Check(mixed_abs.find("😀") != std::string::npos, "混合编码保留 emoji");
+    std::error_code mixed_ec;
+    const bool mixed_roundtrip =
+        std::filesystem::exists(std::filesystem::u8path(mixed_abs), mixed_ec) &&
+        !mixed_ec;
+    Check(mixed_roundtrip, "场景2c 混合编码路径必须能按 UTF-8 往返访问");
+
+    // Rel 对混合编码必须字节保真（不能做任何编码转换）。
+    std::string mixed_rel;
+    Check(fp::Rel(Root(), mixed_abs, &mixed_rel, &error),
+          "场景2c 混合编码 Rel 应成功");
+    CheckEq(mixed_rel, "mixed/" + mixed + "/" + mixed + ".txt",
+            "场景2c Rel 保留混合编码字节");
+
+    // --- 2c-3：超长路径（纯字符串算法，>1000 字节）---
+    std::string deep_relative;
+    for (int i = 0; i < 60; ++i) {
+        deep_relative += "目录" + std::to_string(i) + "_";
+        deep_relative.append(16, static_cast<char>('a' + (i % 26)));
+        deep_relative += "/";
+    }
+    deep_relative += "leaf.txt";
+    std::string deep_abs;
+    Check(fp::Abs(deep_relative, &deep_abs, &error),
+          "场景2c 超长相对路径 Abs 应成功");
+    Check(IsValidUtf8(deep_abs), "场景2c 超长路径必须是合法 UTF-8");
+    Check(deep_abs.size() > 1000, "场景2c 超长路径长度应 > 1000 字节");
+    Check(deep_abs.size() >= deep_relative.size(),
+          "场景2c 超长路径不得被截断");
+    Check(fp::Clean(deep_abs).size() == deep_abs.size(),
+          "场景2c 超长路径 Clean 不得丢末尾");
+
+#if !defined(_WIN32)
+    // Linux 真实文件系统：24 层 × 约 49 字节 ≈ 1.2KB，验证内核写读不截断。
+    // Windows 受 MAX_PATH=260 限制，真实目录部分跳过（纯算法部分两平台都跑）。
+    std::string deep_real = Root() + "/deep";
+    for (int i = 0; i < 24; ++i) {
+        deep_real += "/";
+        deep_real.append(48, static_cast<char>('a' + (i % 26)));
+    }
+    std::filesystem::create_directories(std::filesystem::u8path(deep_real), ec);
+    Check(!ec, "场景2c 创建超长真实目录");
+    if (!ec) {
+        WriteFileUtf8(deep_real + "/leaf.txt", "deep");
+        std::string real_abs;
+        Check(fp::Abs(deep_real + "/leaf.txt", &real_abs, &error),
+              "场景2c 超长真实路径 Abs 应成功");
+        std::error_code real_ec;
+        Check(std::filesystem::exists(std::filesystem::u8path(real_abs),
+                                      real_ec) &&
+                  !real_ec,
+              "场景2c 超长真实路径必须能访问");
+    }
+#endif
+
+    std::printf(
+        "[场景2c] emoji=%s mixed=%s long_len=%zu real_deep=%s\n",
+        emoji_roundtrip ? "ok" : "FAIL", mixed_roundtrip ? "ok" : "FAIL",
+        deep_abs.size(),
+#if defined(_WIN32)
+        "skip(MAX_PATH)"
+#else
+        "ok"
+#endif
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 场景 3：两路径的相对关系
 // ---------------------------------------------------------------------------
 
@@ -698,6 +827,7 @@ int main() {
     ScenarioConfigPath();
     ScenarioAbs();
     ScenarioAbsNonAsciiCwd();
+    ScenarioAbsNonAsciiExtended();
     ScenarioRel();
     ScenarioWalk();
     ScenarioGlob();

@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/memcache_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // MemCache 正确性测试：1e7 Get/Set、TTL 过期、LRU 淘汰、写穿 LSM、多线程。
 
@@ -13,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../common/temp_dir.hpp"
 
 using go2cpp::storage::KV;
 using go2cpp::storage::MemCache;
@@ -42,13 +54,6 @@ int g_checks = 0;
       ++g_failures;                                                       \
     }                                                                     \
   } while (0)
-
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_memcache_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
 
 // 32B 内联：key 16B + value 16B。基准与测试都用这个形状。
 std::string Key(std::uint64_t i) {
@@ -273,7 +278,7 @@ void TestMultiThread() {
 }
 
 void TestPersist() {
-  const std::string dir = TempDir("persist");
+  const std::string dir = go2cpp_test::MakeTempDir("persist");
   auto kv = KV::Open(dir);
   CHECK(kv != nullptr);
   if (kv == nullptr) {
@@ -359,3 +364,5 @@ int main(int argc, char** argv) {
               g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

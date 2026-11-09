@@ -1343,7 +1343,7 @@ void RandomVariants(int count) {
     for (int index = 0; index < count; ++index) {
         Fixture fixture;
         if (!fixture.tree.valid()) {
-            Fail("random", "mkdtemp failed");
+            Fail("random", "临时目录创建失败");
             break;
         }
         const std::string tag = "random#" + std::to_string(index);

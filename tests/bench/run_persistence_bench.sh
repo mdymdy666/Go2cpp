@@ -28,6 +28,17 @@
 
 set -u
 
+# ---- #20：/proc/loadavg 可读性门禁 -------------------------------------
+# /proc/loadavg 是 Linux 专有接口；Windows/macOS 上 `cut` 会输出空串，而
+# 汇总脚本会把空中位数当成有效数据采信。不可读时显式 SKIP（退出码 77），
+# 绝不生成「load 为空」的假报告；需要模拟时传 LOADAVG_PATH=/nonexistent。
+LOADAVG_PATH="${LOADAVG_PATH:-/proc/loadavg}"
+if [ ! -r "$LOADAVG_PATH" ]; then
+    echo "[SKIP] $LOADAVG_PATH 不可读：无法记录 loadavg，未生成任何基准报告（#20）" >&2
+    exit 77
+fi
+
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="${WORK_DIR:-/tmp/go2cpp-persistence-bench}"
 BUILD_DIR="${BUILD_DIR:-/tmp/go2cpp-persistence-build}"
@@ -97,7 +108,7 @@ fi
 # 原始 TSV：label, kind, rc, load, valid, payload
 printf 'label\tkind\trc\tload\tvalid\tpayload\n' >"$RAW"
 
-current_load() { cut -d' ' -f1 /proc/loadavg; }
+current_load() { cut -d' ' -f1 "$LOADAVG_PATH"; }
 
 wait_for_load() {
     local waited=0 load

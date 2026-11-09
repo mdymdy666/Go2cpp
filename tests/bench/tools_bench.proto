@@ -1,0 +1,27 @@
+// 工业库对标用的 protobuf 消息定义（仅基准使用，不进入运行库）。
+syntax = "proto3";
+
+package toolsbench;
+
+message Login {
+  string user = 1;
+  string token = 2;
+  int64 timestamp = 3;
+  bool remember = 4;
+}
+
+message Chat {
+  string room = 1;
+  string sender = 2;
+  string text = 3;
+  int64 sent_at = 4;
+}
+
+message Player {
+  uint64 player_id = 1;
+  double x = 2;
+  double y = 3;
+  int32 hp = 4;
+  string name = 5;
+  uint32 flags = 6;
+}

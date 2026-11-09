@@ -1,3 +1,13 @@
+// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
+// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] storage/watch_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
+    return 0;
+}
+#else
+
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // Watch 正确性测试：1e5 写触发回调、顺序/无丢失、异步、Replay、游标持久化。
 
@@ -13,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../common/temp_dir.hpp"
 
 using go2cpp::storage::KV;
 using go2cpp::storage::WatchEvent;
@@ -44,13 +56,6 @@ int g_checks = 0;
     }                                                                     \
   } while (0)
 
-std::string TempDir(const char* tag) {
-  char tmpl[256];
-  std::snprintf(tmpl, sizeof(tmpl), "/tmp/go2cpp_watch_%s_XXXXXX", tag);
-  char* dir = ::mkdtemp(tmpl);
-  return dir != nullptr ? std::string(dir) : std::string();
-}
-
 std::string Key(int i) {
   char buf[32];
   std::snprintf(buf, sizeof(buf), "evt/%08d", i);
@@ -58,7 +63,7 @@ std::string Key(int i) {
 }
 
 void TestBasicMatch() {
-  const std::string dir = TempDir("basic");
+  const std::string dir = go2cpp_test::MakeTempDir("basic");
   auto kv = KV::Open(dir);
   CHECK(kv != nullptr);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
@@ -101,7 +106,7 @@ void TestBasicMatch() {
 }
 
 void TestMultiSubscriber() {
-  const std::string dir = TempDir("multi_sub");
+  const std::string dir = go2cpp_test::MakeTempDir("multi_sub");
   auto kv = KV::Open(dir);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
   CHECK(watcher != nullptr);
@@ -124,7 +129,7 @@ void TestMultiSubscriber() {
 
 // 1e5 次写：验证回调次数、seq 连续、key 顺序、无丢失。
 void TestManyWrites(int n) {
-  const std::string dir = TempDir("many");
+  const std::string dir = go2cpp_test::MakeTempDir("many");
   auto kv = KV::Open(dir);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
   CHECK(watcher != nullptr);
@@ -165,7 +170,7 @@ void TestManyWrites(int n) {
 }
 
 void TestBatchWrite() {
-  const std::string dir = TempDir("batch");
+  const std::string dir = go2cpp_test::MakeTempDir("batch");
   auto kv = KV::Open(dir);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
   CHECK(watcher != nullptr);
@@ -187,7 +192,7 @@ void TestBatchWrite() {
 }
 
 void TestAsync() {
-  const std::string dir = TempDir("async");
+  const std::string dir = go2cpp_test::MakeTempDir("async");
   auto kv = KV::Open(dir);
   WatchOptions opt;
   opt.sync_callbacks = false;
@@ -223,7 +228,7 @@ void TestAsync() {
 }
 
 void TestReplay() {
-  const std::string dir = TempDir("replay");
+  const std::string dir = go2cpp_test::MakeTempDir("replay");
   auto kv = KV::Open(dir);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
   CHECK(watcher != nullptr);
@@ -253,7 +258,7 @@ void TestReplay() {
 }
 
 void TestCursorPersistence() {
-  const std::string dir = TempDir("cursor");
+  const std::string dir = go2cpp_test::MakeTempDir("cursor");
   const std::uint64_t stable = 4242;
   {
     auto kv = KV::Open(dir);
@@ -300,7 +305,7 @@ void TestCursorPersistence() {
 
 // 没有订阅者时，写路径不应产生事件、不应写变更日志。
 void TestNoSubscriberFastPath() {
-  const std::string dir = TempDir("nosub");
+  const std::string dir = go2cpp_test::MakeTempDir("nosub");
   auto kv = KV::Open(dir);
   auto watcher = Watcher::Open(kv.get(), dir + "/watch");
   CHECK(watcher != nullptr);
@@ -338,3 +343,5 @@ int main(int argc, char** argv) {
               g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
+
+#endif  // !defined(_WIN32)

@@ -40,6 +40,17 @@
 
 set -u
 
+# ---- #20：/proc/loadavg 可读性门禁 -------------------------------------
+# /proc/loadavg 是 Linux 专有接口；Windows/macOS 上 `cut` 会输出空串，而
+# 汇总脚本会把空中位数当成有效数据采信。不可读时显式 SKIP（退出码 77），
+# 绝不生成「load 为空」的假报告；需要模拟时传 LOADAVG_PATH=/nonexistent。
+LOADAVG_PATH="${LOADAVG_PATH:-/proc/loadavg}"
+if [ ! -r "$LOADAVG_PATH" ]; then
+    echo "[SKIP] $LOADAVG_PATH 不可读：无法记录 loadavg，未生成任何基准报告（#20）" >&2
+    exit 77
+fi
+
+
 # 串行化：同一时间只允许一个压测实例（编译与采集共用一把锁）。
 # 用 flock 避免并发构建/采集互相污染性能数据。
 exec 9>/tmp/go2cpp-debug-overhead.lock
@@ -151,7 +162,7 @@ run_one() {
     local bin="$BIN/debug_overhead_$variant"
     local log="$LOGS/${variant}_${scenario}_r${round}.log"
     local load valid rc out
-    load="$(cut -d' ' -f1 /proc/loadavg)"
+    load="$(cut -d' ' -f1 "$LOADAVG_PATH")"
     valid=1
     if awk -v l="$load" -v m="$LOAD_MAX" 'BEGIN { exit !(l > m) }'; then
         valid=0
