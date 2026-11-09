@@ -57,6 +57,25 @@
 #include "go2cpp/json/parser.hpp"
 #include "go2cpp/json/value.hpp"
 
+// 禁止内联：只被 `~Json` 调用一次的函数在 -O2 下会被
+// `-finline-functions-called-once` 内联回去，把析构函数的快路径重新撑大，
+// 导致它无法内联进 `~vector<Json>` 的销毁循环（实测 1000 元素数组的
+// 构造+析构退化 ~88%）。C++17 没有标准的 noinline 属性，因此按编译器声明。
+//
+// 反向的 `ALWAYS_INLINE` 用于析构函数本身：它必须被内联进
+// `vector<Json>::push_back` 的临时对象析构与 `~vector` 的销毁循环，否则每个
+// 标量元素多一次函数调用（实测 small_object 构造+析构 257→340 ns，退化 ~33%）。
+#if defined(_MSC_VER)
+#define GO2CPP_JSON_NOINLINE __declspec(noinline)
+#define GO2CPP_JSON_ALWAYS_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define GO2CPP_JSON_NOINLINE __attribute__((noinline))
+#define GO2CPP_JSON_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define GO2CPP_JSON_NOINLINE
+#define GO2CPP_JSON_ALWAYS_INLINE inline
+#endif
+
 namespace go2cpp {
 
 /**
@@ -139,6 +158,62 @@ public:
         : m_value(std::is_signed_v<T>
                       ? Storage{static_cast<std::int64_t>(value)}
                       : Storage{static_cast<std::uint64_t>(value)}) {}
+
+    // -----------------------------------------------------------------
+    // 生命周期
+    // -----------------------------------------------------------------
+
+    // 用户声明析构会**抑制**隐式移动构造/移动赋值的生成——不写这四行，
+    // `Json` 的移动会静默退化深拷贝（对深树就是递归爆栈 + O(n) 复制）。
+    // 因此这里把四个特殊成员显式恢复成编译器默认实现（移动仍是 variant 的
+    // O(1) 指针搬运；拷贝仍是递归深拷贝，属已知且接受的语义）。
+    Json(const Json&) = default;
+    Json(Json&&) = default;
+    Json& operator=(const Json&) = default;
+    Json& operator=(Json&&) = default;
+
+    /**
+     * @brief 迭代式析构：把「深树递归析构」改成「显式栈逐层排空」。
+     *
+     * ## 定位
+     * `Json` 的数组/对象是**递归值类型**（`vector<Json>` / `map<string, Json>`），
+     * 编译器生成的析构会把「销毁一棵 N 层树」翻译成 N 层嵌套的 `~vector`
+     * 调用。128 KiB 的 Fiber 栈上 N≈1500 就吃满整栈、写进 guard page
+     * （SIGSEGV）。解析器是迭代的，但**解析成功的结果迟早要被析构**——本
+     * 函数是唯一把这一步的递归深度从 O(N) 压到 O(1) 的地方。
+     *
+     * ## 步骤
+     * step1. 快路径：标量/字符串只做一次「备选下标」比较后返回——宽而浅的
+     *        大数组（API 返回的列表）每个元素都走这条路径，函数体必须小到
+     *        能被编译器内联进 `~vector<Json>` 的销毁循环；
+     * step2. 容器节点交给 `DestroyContainerSlow()`（预算内清空 / 超预算迭代
+     *        排空）。拆成独立函数是为了把 step1 的代码量压到最低。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：任意线程 / Fiber 均可；预算计数器是 `thread_local`，不做
+     *   跨线程同步（`Json` 本身不是线程安全容器，析构亦无需同步）；
+     * - 异常：`noexcept`。慢路径的分配失败由 `DrainDeepTree` 内部吞掉并回退
+     *   到成员析构（旧行为），绝不让异常逃出析构函数；
+     * - 不变量：返回后本节点的容器必为空（size==0），子节点全部已释放；容器
+     *   自身（含 buffer）由编译器随后的成员析构释放。
+     *
+     * @note 为什么用「线程局部预算」而不是「先迭代算一遍最大深度」：后者是
+     *       O(n) 判定，而析构对**每个**容器节点都会调用一次，浅树会被反复
+     *       遍历（O(n·深度)），宽而浅的树也要先扫一遍才能判定。预算判据是
+     *       O(1)、零分配：浅树（绝大多数配置 / API 响应 < 10 层）完全走原
+     *       路径，只有真正逼近栈上限的深树才付出一次堆分配。
+     */
+    GO2CPP_JSON_ALWAYS_INLINE ~Json() noexcept {
+        // step1: 快路径——标量 / 字符串没有子节点，成员析构即结束。
+        //        `variant_npos`（valueless_by_exception）同样当作无子节点处理：
+        //        走到冷路径会对 valueless 的 variant 做 `std::get` 而抛异常。
+        const std::size_t alternative = m_value.index();
+        if (alternative < kFirstContainerAlternative || alternative == std::variant_npos) {
+            return;
+        }
+        // step2: 容器节点转冷路径（放在独立函数里，避免撑大上面的快路径）。
+        DestroyContainerSlow();
+    }
 
     // -----------------------------------------------------------------
     // 工厂与解析
@@ -606,8 +681,173 @@ private:
         return static_cast<std::uint64_t>(std::get<double>(m_value));
     }
 
+    /// @brief `Storage` 里第一个容器备选（`array_t`）的下标；`object_t` 紧随其后。
+    static constexpr std::size_t kFirstContainerAlternative =
+        std::variant_size_v<Storage> - 2U;
+
+    /// @brief 析构递归预算：超过该层数改用显式栈排空。
+    /// @details 64 层 × 每层几十字节的 `~Json` 栈帧，远小于 128 KiB 的 Fiber
+    ///          栈；也正好等于解析入口的 `kDefaultJsonMaxDepth`（64）——正常
+    ///          走 `ParseJson` 的文档根本触达不到这里。
+    static constexpr std::size_t kJsonDestructorDepthBudget = 64U;
+
+    /// @brief 当前线程**正在进行中**的 `~Json` 递归层数（0 = 不在析构递归里）。
+    /// @note 用线程局部而不是成员字段：它描述的是「调用栈状态」，不是值状态；
+    ///       `Json` 是值类型，为它加字段会改变 `sizeof(Json)` 与 ABI。
+    static inline thread_local std::size_t s_destructor_depth = 0;
+
+    /// @brief 当前值是否为空容器（调用方必须先确认 `m_value` 是数组/对象）。
+    bool ContainerIsEmpty() const noexcept {
+        if (const auto* array = std::get_if<array_t>(&m_value)) {
+            return array->empty();
+        }
+        return std::get<object_t>(m_value).empty();
+    }
+
+    /**
+     * @brief 容器节点的析构冷路径：预算内就地清空 → 超预算迭代排空。
+     *
+     * ## 定位
+     * 从 `~Json` 里拆出来的唯一原因：让析构函数的快路径只剩一次「备选下标」
+     * 比较，从而能被内联进 `~vector<Json>` / `~map` 的销毁循环。实测把这个
+     * 函数体留在 `~Json` 内，1000 元素平坦数组的构造+析构会退化 ~88%
+     * （每个元素多一次无法内联的调用）；拆开后回到基线。
+     *
+     * ## 步骤
+     * step1. 预算内：在本函数体内清空容器（`vector::clear` / `map::clear`）。
+     *        子节点是在本函数体内被递归析构的，此时预算已 +1，所以下一层看到
+     *        的是「已用掉一层」——链式深树会在第 `kJsonDestructorDepthBudget`
+     *        层切到慢路径，栈深度被硬性截断；
+     * step2. 预算耗尽：`DrainDeepTree()` 用堆上的 `vector` 逐层排空。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：仅从 `~Json` 调用，单线程；
+     * - 异常：`noexcept`，失败路径同 `DrainDeepTree`（吞掉 `bad_alloc` 回退）；
+     * - 不变量：返回后本节点容器必为空（size==0），子节点全部已释放；
+     *   容器自身（含 buffer）仍由随后的成员析构释放。
+     */
+    GO2CPP_JSON_NOINLINE void DestroyContainerSlow() noexcept {
+        // step1: 预算内 → 就地清空；子节点在此递归时预算已 +1。
+        //        注意这里**不**用 `m_value = nullptr`：那会触发 variant 的
+        //        `_M_reset()`（out-of-line 调用）再重建 nullptr 备选，实测
+        //        每个容器节点多 ~10ns；`clear()` 与旧实现的析构走同一条路径，
+        //        只是把「递归深度」记账插在了中间。
+        if (s_destructor_depth < kJsonDestructorDepthBudget) {
+            ++s_destructor_depth;
+            if (auto* array = std::get_if<array_t>(&m_value)) {
+                array->clear();
+            } else {
+                std::get<object_t>(m_value).clear();
+            }
+            --s_destructor_depth;
+            return;
+        }
+        // step2: 预算耗尽 → 先判空：`DrainDeepTree()` 内部会分配显式栈，
+        //        而迭代排空过程中每弹出一个节点都会析构一个**容器已空**的
+        //        Json（move 后的空壳）。不判空就会给每个空壳各分配一次栈，
+        //        200000 层链实测多出 ~60 万次分配。
+        if (ContainerIsEmpty()) {
+            return;
+        }
+        DrainDeepTree();
+    }
+
+    /**
+     * @brief 把本节点的直接子节点 move 进 `out`，并清空本节点的容器。
+     *
+     * ## 定位
+     * 递归转迭代的**唯一搬移点**：move + `clear()` 之后源容器为空，本节点
+     * （以及栈上 moved-from 的空壳）析构时不再产生任何递归。漏掉 `clear()`
+     * 就等于把递归原样留在原地——这一步错了整个修复就是假的。
+     *
+     * ## 步骤
+     * step1. 数组：逐个 move 元素进 `out`，再 `clear()` 源容器；
+     * step2. 对象：逐个 move 值（键随 `clear()` 一起释放），再 `clear()`；
+     * step3. 此后 `~vector` / `~map` 只释放自己的 buffer，不再访问子节点。
+     *
+     * @param out [in,out] 显式栈（调用方持有）。所有权：本函数只**暂存**子节点，
+     *        它们由调用方逐个弹出并析构；`out` 不能与本函数重置的容器别名。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：仅由 `~Json` 在单线程内调用，`out` 不与其它线程共享；
+     * - 失败语义：`out` 扩容失败时抛 `std::bad_alloc`，由 `DrainDeepTree()`
+     *   捕获并回退到成员析构；抛出时本节点容器可能只被部分搬空，但已搬出的
+     *   元素归 `out` 所有，不会双重释放。
+     */
+    void DrainChildrenInto(std::vector<Json>& out) {
+        if (auto* array = std::get_if<array_t>(&m_value)) {
+            ReserveForPending(out, array->size());
+            for (auto& child : *array) {
+                out.push_back(std::move(child));
+            }
+            array->clear();  // 关键：清空后 ~vector 不再递归
+            return;
+        }
+        auto* object = std::get_if<object_t>(&m_value);
+        if (object == nullptr) {
+            return;
+        }
+        ReserveForPending(out, object->size());
+        for (auto& entry : *object) {
+            out.push_back(std::move(entry.second));
+        }
+        object->clear();
+    }
+
+    /// @brief 为显式栈预留空间：**按指数扩容**。
+    /// @details 不能写成「精确 reserve 到 size + count」——链式深树每层只
+    ///          push 一个元素，精确 reserve 会在每次 push 前重分配到刚好够用，
+    ///          vector 退化成每次 realloc + 搬移（O(n²)）。
+    static void ReserveForPending(std::vector<Json>& out, std::size_t count) {
+        const std::size_t needed = out.size() + count;
+        if (needed <= out.capacity()) {
+            return;
+        }
+        const std::size_t doubled = out.capacity() * 2U;
+        out.reserve(needed > doubled ? needed : doubled);
+    }
+
+    /**
+     * @brief 用堆上的显式栈排空整棵子树：把「调用栈」换成 `vector`。
+     *
+     * ## 定位
+     * 深树的唯一兜底路径（递归预算耗尽后进入）。每轮「move 出一个节点 →
+     * 把它的子节点搬进栈 → 该节点析构（容器已空）」把调用栈深度钉死在 O(1)，
+     * 与树的深度无关。
+     *
+     * ## 步骤
+     * step1. 建栈并搬入本节点的直接子节点；
+     * step2. 循环弹栈：先 `move` 出节点再 `pop_back`（`pop_back` 只析构
+     *        moved-from 的空壳），然后把它的子节点搬回栈，直到栈空。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：仅从 `~Json` 调用，单线程；
+     * - 异常：`noexcept`。内部 `try/catch` 吞掉 `bad_alloc` 后回退到成员析构
+     *   （旧行为，可能递归），绝不让异常逃出析构函数；
+     * - 不变量：正常返回时本节点的所有后代都已释放，本节点容器为空。
+     */
+    void DrainDeepTree() noexcept {
+        try {
+            std::vector<Json> pending;
+            pending.reserve(64);
+            DrainChildrenInto(pending);
+            while (!pending.empty()) {
+                // 必须先 move 出来再弹栈：`DrainChildrenInto` 会继续 push 到
+                // pending 上，若持有 `pending.back()` 的引用会因扩容而失效。
+                Json node = std::move(pending.back());
+                pending.pop_back();
+                node.DrainChildrenInto(pending);
+            }
+        } catch (...) {
+            // 分配失败：放弃迭代清理，交回成员析构（与修复前的行为一致）。
+        }
+    }
+
     Storage m_value;
 };
+
+#undef GO2CPP_JSON_NOINLINE
+#undef GO2CPP_JSON_ALWAYS_INLINE
 
 namespace detail {
 
