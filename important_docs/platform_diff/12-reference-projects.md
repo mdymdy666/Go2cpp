@@ -4,6 +4,13 @@
 > **用法**：§2 定位「我想知道 X」→ §4 看该项目的关键文件 → §5 决定先读哪个。
 > **依据**：[`00-method.md`](00-method.md) §2 第 2 步要求「查三个以上参考项目的实现」。**状态**：9 个项目已落地在 WSL 的 `/tmp/refsrc/`，路径与版本经 `read`/`grep` 核验（见 §1 脚注）。
 
+> **⚠️ 重要事实（2026-11-10 核实）**：`/tmp/refsrc/` 在真机上**已不存在**
+> （`/tmp` 下只有 `go2cpp-*` 临时文件；`find / -name '*libuv*'` 0 命中）。
+> `third_party/` 只有 `coost`/`go1.23.0`。**因此本文档所有「`文件:函数`」引用
+> 都是从下载时的源码树读出来的，当前无法就地复现**——重新下载后行号可能随版本微调。
+> 下载方式见本文 §下载方式（`archive.ubuntu.com` pool HTTP 直连）。
+
+
 ## 0. 选型原则
 
 四条硬标准：**① 真的在 Windows 上跑**（有 `src/win/` 或成规模 `_WIN32` 分支，交叉编译不算）；**② 同仓库有两套实现**（能并排对照 `unix` ↔ `win`）；**③ 经生产验证、仍在维护**；**④ 合起来覆盖本项目全部难点**（IO / 文件持久化 / 线程原语 / 时间 / 进程 / 内存 / 诊断 / 构建）。
@@ -183,3 +190,82 @@ grep -n 'Py_WINVER' Python-3.8.2/PC/pyconfig.h                         # 期望 
 **不要做的事**：❌ 一上来读 Chromium/WebRTC（代码量大、抽象层与线程模型不同，容易照搬错）；❌ 只读一个项目就下结论（[`00-method.md`](00-method.md) §2 要求三个以上交叉验证）；❌ 把「它这么写」当成「语义等价」——参考项目也会有 bug，结论仍要按 [`13-equivalence-matrix.md`](13-equivalence-matrix.md) 判定 + [`14-verification-playbook.md`](14-verification-playbook.md) 验证。
 
 **本章自检**：✅ 9 个项目都有版本/路径/许可证/选型理由/最擅长问题；✅ 每个项目 ≥5 条 `文件:函数` 且标了核验状态；✅ 下载方法可复现（列目录 → 下载 → 解包 → 版本自检）；✅ **行号复核（2026-11-09，`read` 逐行）**：Asio `win_iocp_io_context.ipp` 的 **437 = `do_one()` 里的 `::GetQueuedCompletionStatus`、311 = `post_deferred_completion()` 里的 `::PostQueuedCompletionStatus`**（与原文一致）；**更正一处语义**——`stop()` 的唤醒/级联限流实际在 `do_one()` `:507-523`（`:514` CAS `stop_event_posted_`、`:516` PQS），`:311` 只是「已就绪 op 回投」。libuv `src/win/process.c` 关键函数行号：`:448 quote_cmd_arg`、`:521 make_program_args`、`:648 make_program_env`、`:899 uv_spawn`、`:1241 uv__kill`、`:1445 uv_process_kill`、`:1463 uv_kill`（细节见 [06-process.md](06-process.md) §2.5）；stdio 在 `src/win/process-stdio.c:169 uv__stdio_create` / `:416 uv__stdio_handle`（**`uv__process_init_stdio` 在 libuv 里不存在**，早期索引笔误）。
+
+
+---
+
+## 附录 A · 如何**重新获取** `/tmp/refsrc/`（源码树已丢失后的复现步骤）
+
+> **背景**：`/tmp/refsrc/` 在 2026-11-10 已不存在（见本文头部说明）。本文所有「`文件:函数`」引用
+> 都是**下载时读出来的**。要精确复核行号，按下面步骤重取——**不写死 URL**，因为 Ubuntu pool 的
+> 文件名/路径会随版本调整，写死容易过期。
+
+### A.1 首选：用 `apt-get source`（最简单、版本可控）
+
+```bash
+# 若 deb-src 未启用，先加源（Ubuntu 22.04/24.04 通用）
+sudo sed -i 's/^deb /deb-src /' /etc/apt/sources.list 2>/dev/null || true
+ls /etc/apt/sources.list.d/*.sources 2>/dev/null && \
+  sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/*.sources
+
+sudo apt-get update
+cd /tmp && mkdir -p refsrc && cd refsrc
+
+# 9 个项目的**源包名**（与本文 §0 的版本列对应）
+sudo apt-get source libuv1        # 1.53.0  → libuv-libuv-<hash>/
+sudo apt-get source sqlite3       # 3.8.2   → sqlite3-3.8.2/
+sudo apt-get source libsdl2       # 2.32.4  → SDL2-2.32.4/
+sudo apt-get source curl          # 8.5.0   → curl-8.5.0/
+sudo apt-get source zlib          # 1.3.2   → zlib-1.3.dfsg+really1.3.2/
+sudo apt-get source libevent      # 2.1.8   → libevent-2.1.8-stable/
+sudo apt-get source openssl       # 4.0.3   → openssl-4.0.3/
+sudo apt-get source python3.8     # 3.8.2   → Python-3.8.2/（若源里没有 3.8，用 A.2）
+sudo apt-get source boost1.83     # 1.83    → boost/（若源里没有，用 A.2）
+```
+
+> **注意**：发行版源里的版本**可能高于**本文钉的版本（如 `sqlite3` 现在已是 3.4x）。
+> 若版本不匹配，**要么接受「新版行号可能偏移」**，要么用 A.2 按精确版本下载。
+
+### A.2 备选：`archive.ubuntu.com` pool 目录（按精确版本）
+
+**不要猜 URL**——先**列目录**看真实文件名：
+
+```bash
+# 以 libuv 为例：先列 pool 目录（HTTPS 直连，不需要浏览器）
+BASE=https://archive.ubuntu.com/ubuntu/pool/main
+curl -s "$BASE/libu/libuv1/" | grep -oE 'libuv1_[^"]*\.orig\.tar\.[a-z]+' | sort -u
+# 输出里找 `1.53.0` 那一行，再 curl -O 下它
+```
+
+**各项目的 pool 前缀**（**目录名**是确定的，**文件名**用上面的 `grep` 现取）：
+
+| 项目 | pool 路径 |
+|---|---|
+| libuv | `main/libu/libuv1/` |
+| SQLite | `main/s/sqlite3/` |
+| SDL2 | `main/libs/libsdl2/` |
+| curl | `main/c/curl/` |
+| zlib | `main/z/zlib/` |
+| libevent | `main/libe/libevent/` |
+| OpenSSL | `main/o/openssl/` |
+| CPython 3.8 | `main/p/python3.8/` |
+| boost 1.83 | `main/b/boost1.83/` |
+
+### A.3 旧版本找不到时
+
+- **Ubuntu 只保留当前发行版的版本**——老版本（如 SQLite 3.8.2、CPython 3.8.2）可能已从 pool 移除；
+- **替代源**：`old-releases.ubuntu.com`、项目的官方 release 页（`sqlite.org/download.html`、
+  `python.org/ftp/python/3.8.2/`）、或 `gitee` 镜像；
+- **若实在拿不到**：把对应引用标为「**版本不可复现**」，**不要**凭记忆改行号。
+
+### A.4 重新获取后要做的事
+
+1. **解压**：`tar -xf <file>`（`.tar.xz` 用 `tar -xJf`）；
+2. **核对版本**（本文 §0 的「版本核验」列有**具体文件:行**）：
+   - `zlib.h:44`（`ZLIB_VERSION`）
+   - `boost/libs/config/include/boost/version.hpp:22`（`BOOST_VERSION`）
+   - `boost/libs/asio/include/boost/asio/version.hpp:21`（`102802`）
+   - `PC/pyconfig.h:139`（`Py_WINVER`）
+3. **逐条复核**本文/`platform_diff_code`/`WindowsCantDo` 里的 `文件:函数` 引用——
+   行号可能有 ±几行偏移（同一版本的不同打包可能不同）；
+4. **把复核结果写回**对应文档（改行号或标「已复核」）。
