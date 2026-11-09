@@ -8,7 +8,7 @@
 
 #include "go2cpp/bento/net/peer_hub.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <unistd.h>
 
 #include <algorithm>
@@ -628,6 +628,11 @@ void PeerHub::FlushTxBatch() {
     std::size_t index = 0;
     while (index < total) {
         const std::size_t count = std::min(kBatchChunk, total - index);
+#if defined(_WIN32)
+        // Windows 没有 sendmmsg：置 sent=-1，走下方「批量失败后逐帧回退」
+        // 的同一条 SendTo 路径，保证每帧的发送结果都被记录。
+        const int sent = -1;
+#else
         struct mmsghdr messages[kBatchChunk];
         struct iovec iovecs[kBatchChunk];
         std::memset(messages, 0, sizeof(messages));
@@ -642,6 +647,7 @@ void PeerHub::FlushTxBatch() {
         }
         const int sent =
             ::sendmmsg(m_socket.fd(), messages, static_cast<unsigned int>(count), 0);
+#endif
         for (std::size_t i = 0; i < count; ++i) {
             PendingDatagram& item = m_tx_batch[index + i];
             bool ok = sent >= 0 && i < static_cast<std::size_t>(sent);

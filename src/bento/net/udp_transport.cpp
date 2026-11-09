@@ -8,7 +8,7 @@
 
 #include "go2cpp/bento/net/udp_transport.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -110,6 +110,11 @@ bool Resolve(const Endpoint& endpoint, bool passive, std::vector<AddrEntry>* add
 
 /// 设置 O_NONBLOCK + FD_CLOEXEC；失败返回 false，errno 保留。
 bool SetNonBlocking(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承，
+    // 不需要 CLOEXEC 步骤（platform_compat.hpp 有完整说明）。
+    return go2cpp::bento::compat::SetNonBlocking(fd);
+#else
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         return false;
@@ -119,6 +124,7 @@ bool SetNonBlocking(int fd) noexcept {
         (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
     }
     return true;
+#endif
 }
 
 /// 创建非阻塞 UDP socket；失败返回 -1 并保留 errno。
@@ -246,12 +252,12 @@ Result UdpTransport::Bind(const Endpoint& local, bool reuse_address) {
             // 「复用 TIME_WAIT」；Windows 的 SO_EXCLUSIVEADDRUSE 会直接阻止
             // 第二个绑定，因此 #if defined(_WIN32) 下也保留 SO_REUSEADDR。
             int reuse = 1;
-            (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            (void)compat::SetSockOpt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
         }
         if (entry.storage.ss_family == AF_INET6) {
             // 通配绑定时同时接受 IPv4 映射地址；显式 ::1 不受影响。
             int v6_only = 0;
-            (void)::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+            (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
 
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
@@ -330,7 +336,8 @@ Result UdpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 
                 int so_error = 0;
                 socklen_t so_length = sizeof(so_error);
-                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
+                if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) !=
+                    0) {
                     last_error = errno;
                     if (created) {
                         (void)::close(fd);
@@ -408,7 +415,7 @@ Result UdpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
             }
         }
 
-        const ssize_t received = ::recv(m_fd, buffer, capacity, 0);
+        const ssize_t received = compat::Recv(m_fd, buffer, capacity, 0);
         if (received >= 0) {
             return Result{Code::kOk, 0, static_cast<std::size_t>(received)};
         }
@@ -447,7 +454,7 @@ Result UdpTransport::Write(const std::uint8_t* data, std::size_t size,
 
     const Clock::time_point deadline = Clock::now() + NormalizeTimeout(timeout);
     for (;;) {
-        const ssize_t sent = ::send(m_fd, data, size, MSG_NOSIGNAL);
+        const ssize_t sent = compat::Send(m_fd, data, size, MSG_NOSIGNAL);
         if (sent >= 0) {
             const std::size_t written = static_cast<std::size_t>(sent);
             if (written == size) {
@@ -510,8 +517,9 @@ Result UdpTransport::SendTo(const Endpoint& peer, const std::uint8_t* data, std:
 
         for (;;) {
             const ssize_t sent =
-                ::sendto(m_fd, data, size, MSG_NOSIGNAL,
-                         reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
+                compat::SendTo(m_fd, data, size, MSG_NOSIGNAL,
+                               reinterpret_cast<const sockaddr*>(&entry.storage),
+                               entry.length);
             if (sent >= 0) {
                 const std::size_t written = static_cast<std::size_t>(sent);
                 if (written == size) {
@@ -588,6 +596,19 @@ Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
             }
         }
 
+#if defined(_WIN32)
+        // Windows 没有 recvmsg：用 recvfrom 取数据报与来源地址。Winsock 没有
+        // MSG_TRUNC，**拿不到**数据报真实长度，datagram_bytes 只能等于实际复制
+        // 的字节数、truncated 恒为 false（语义降级，调用方需知）。
+        sockaddr_storage storage{};
+        msghdr message{};
+        message.msg_name = &storage;
+        socklen_t storage_len = sizeof(storage);
+        const ssize_t received =
+            compat::RecvFrom(m_fd, buffer, capacity, 0,
+                             reinterpret_cast<sockaddr*>(&storage), &storage_len);
+        message.msg_namelen = storage_len;
+#else
         sockaddr_storage storage{};
         iovec iov{};
         iov.iov_base = buffer;
@@ -601,6 +622,7 @@ Result UdpTransport::RecvFrom(std::uint8_t* buffer, std::size_t capacity,
         // Linux 下 recvmsg 的 MSG_TRUNC 入参返回数据报真实长度；即使缓冲
         // 不足，调用方也能通过 RecvInfo 知道被截断了多少。
         const ssize_t received = ::recvmsg(m_fd, &message, MSG_TRUNC);
+#endif
         if (received >= 0) {
             const std::size_t datagram_bytes = static_cast<std::size_t>(received);
             const std::size_t copied = std::min(datagram_bytes, capacity);

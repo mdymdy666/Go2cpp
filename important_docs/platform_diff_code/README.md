@@ -132,7 +132,7 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 2 | ✅ **已修（`P0-2`）** `proc.cpp` 死代码搬出为 `src/os/proc_win.cpp`（394 行），**首次编译修了 6 类错误** | `src/os/proc_win.cpp` | 架构 | ~~P0~~ 已修 | `os.md` §0.4 |
 | 3 | **高精度 timer 是静态单例**：并发 `SleepNanos` 互相取消，`WaitForSingleObject(INFINITE)` 可能永久挂住 | `src/platform/steady_clock.cpp:102-141` | 并发 | **P0** | 早期审计 §2 |
 | 4 | **`accept`/`connect` 读错错误域**：判 `errno` 但 Winsock 写 `WSAGetLastError()` → 非阻塞路径不可用 | `src/network/socket.cpp:1155`、`:1229` | 正确性 | **P0** | `02-socket.md` §5.1 |
-| 5 | **`bento` 整模块 Windows 编不过**：13 个文件**顶层无条件** POSIX 头 + `Go2CppBento.cmake` 无 `WIN32` | `src/bento/**`、`cmake/Go2CppBento.cmake` | 构建 | **P0** | `bento.md` §0.6 |
+| 5 | 🟡 **部分已修（`P0-5`）** `bento` 交叉失败 **12 → 3**：新增符号级适配层 `bento/net/platform_compat.hpp`；**仍 3 个失败**属 Linux 专有能力（`link.cpp` errqueue/eventfd/recvmmsg、`capability.cpp` ifaddrs/epoll/statfs、`file_browser.cpp` lstat/fdopendir/fstatat），等 `platform/` 能力下沉 | `src/bento/**`、`cmake/Go2CppBento.cmake` | 构建 | P0 部分修 | `bento.md` §0.6 |
 | 6 | **`capability.cpp` 分层泄漏**：底座职责（`epoll_create1`/`getifaddrs`/`statfs`）放在应用层 | `src/bento/app/capability.cpp:348/509/550` | 架构 | **P1** | `bento.md` §0.6 |
 | 7 | **`timeBeginPeriod` 无配对 `timeEndPeriod`**：无条件调用 → 全局功耗副作用 | `src/platform/futex.hpp:211-217` | 资源 | **P1** | `05-time.md` §7 |
 | 8 | **`ProcessStats` 返回全 0 假数据**：`/proc` 打不开时 `fd_count` 无条件写 0（违反「不编造」自述） | `src/debug/debug_server.cpp:1445/1465/1473` | 正确性 | **P1** | `debug.md` §1.5 |

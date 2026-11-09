@@ -29,6 +29,8 @@
 
 #include "go2cpp/bento/app/file_browser.hpp"
 
+#include "go2cpp/platform/net_types.hpp"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>

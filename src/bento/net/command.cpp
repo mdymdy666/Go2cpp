@@ -23,9 +23,17 @@
 #include "go2cpp/os/proc.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <signal.h>
 #include <unistd.h>
+
+// MinGW 的 <signal.h> 只在定义了 _POSIX 时才暴露 SIGKILL（POSIX 扩展）。
+// Windows 没有真正的 SIGKILL：os::proc 的 Windows 后端把 signal 当作
+// TerminateProcess 的退出码（见 src/os/proc_win.cpp 的待接线清单），因此这里
+// 补标准值 9 只保证「意图参数可传递」，不代表 Windows 会发信号。
+#if !defined(SIGKILL)
+constexpr int SIGKILL = 9;
+#endif
 
 #include <algorithm>
 #include <array>

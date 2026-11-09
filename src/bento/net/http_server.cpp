@@ -11,7 +11,7 @@
 #include "go2cpp/network/bufio_socket.hpp"
 #include "go2cpp/platform/socket_option.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 

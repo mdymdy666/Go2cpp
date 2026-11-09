@@ -8,7 +8,7 @@
 
 #include "go2cpp/bento/net/tcp_transport.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -105,12 +105,22 @@ bool Resolve(const Endpoint& endpoint, bool passive, std::vector<AddrEntry>* add
 
 /// 关闭 Nagle：本层承载帧/小消息，延迟优先于合并小包。
 void SetNoDelay(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 的 setsockopt 要求 const char*（Linux 是 const void*）。
+    (void)go2cpp::bento::compat::SetTcpNoDelay(fd);
+#else
     int enabled = 1;
     (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
+#endif
 }
 
 /// 设置 O_NONBLOCK + FD_CLOEXEC；失败返回 false，errno 保留。
 bool SetNonBlocking(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承，
+    // 不需要 CLOEXEC 步骤（platform_compat.hpp 有完整说明）。
+    return go2cpp::bento::compat::SetNonBlocking(fd);
+#else
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         return false;
@@ -120,6 +130,7 @@ bool SetNonBlocking(int fd) noexcept {
         (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
     }
     return true;
+#endif
 }
 
 enum class WaitStatus : std::uint8_t {
@@ -249,7 +260,7 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 
             int so_error = 0;
             socklen_t so_length = sizeof(so_error);
-            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
+            if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
                 last_error = errno;
                 (void)::close(fd);
                 continue;
@@ -312,7 +323,7 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         if (entry.storage.ss_family == AF_INET6) {
             // 双栈监听：绑定 :: 时同时接受 IPv4 映射地址，部署更省事。
             int v6_only = 0;
-            (void)::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+            (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
 
         if (::bind(fd, reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
@@ -400,7 +411,7 @@ Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
             return MapIoError(wait_error, 0);
         }
 
-        const ssize_t received = ::recv(m_fd, buffer, capacity, 0);
+        const ssize_t received = compat::Recv(m_fd, buffer, capacity, 0);
         if (received > 0) {
             return Result{Code::kOk, 0, static_cast<std::size_t>(received)};
         }
@@ -434,7 +445,7 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
     std::size_t written = 0;
     while (written < size) {
         const ssize_t sent =
-            ::send(m_fd, data + written, size - written, MSG_NOSIGNAL);
+            compat::Send(m_fd, data + written, size - written, MSG_NOSIGNAL);
         if (sent > 0) {
             written += static_cast<std::size_t>(sent);
             continue;

@@ -36,7 +36,7 @@
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/platform/socket_option.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -75,19 +75,29 @@ std::uint64_t NowMs() noexcept {
 
 /// 设置非阻塞；失败返回 false（调用方应关闭 fd）。
 bool SetNonBlocking(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)。
+    return go2cpp::bento::compat::SetNonBlocking(fd);
+#else
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0) {
         return false;
     }
     return ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+#endif
 }
 
 /// 设置 close-on-exec；失败不致命（fd 只在 fork+exec 场景泄漏）。
 void SetCloExec(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 句柄默认不可继承，无需处理。
+    go2cpp::bento::compat::SetCloExec(fd);
+#else
     const int flags = ::fcntl(fd, F_GETFD, 0);
     if (flags >= 0) {
         (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
     }
+#endif
 }
 
 /// 关闭 fd 并置 -1；-1 安全。
@@ -219,7 +229,13 @@ enum class IoStatus : std::uint8_t {
 IoStatus FlushTo(int fd, std::vector<std::uint8_t>& buffer, std::size_t& offset) {
     while (offset < buffer.size()) {
         const std::size_t remaining = buffer.size() - offset;
+#if defined(_WIN32)
+        const ssize_t written =
+            ::send(fd, reinterpret_cast<const char*>(buffer.data() + offset),
+                   static_cast<int>(remaining), MSG_NOSIGNAL);
+#else
         const ssize_t written = ::send(fd, buffer.data() + offset, remaining, MSG_NOSIGNAL);
+#endif
         if (written > 0) {
             offset += static_cast<std::size_t>(written);
             continue;
@@ -252,7 +268,7 @@ ReadStatus ReadInto(int fd, std::vector<std::uint8_t>& buffer, std::size_t chunk
     }
     const std::size_t old_size = buffer.size();
     buffer.resize(old_size + chunk);
-    const ssize_t count = ::recv(fd, buffer.data() + old_size, chunk, 0);
+    const ssize_t count = compat::Recv(fd, buffer.data() + old_size, chunk, 0);
     if (count > 0) {
         buffer.resize(old_size + static_cast<std::size_t>(count));
         return ReadStatus::kOk;
@@ -282,7 +298,7 @@ bool ConnectFinished(int fd, int& error) {
     }
     int socket_error = 0;
     socklen_t length = sizeof(socket_error);
-    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
+    if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
         error = errno;
         return true;
     }

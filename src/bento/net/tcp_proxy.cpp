@@ -8,7 +8,7 @@
 
 #include "go2cpp/bento/net/tcp_proxy.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -27,8 +27,13 @@ namespace {
 /// @note `go2cpp_bento` 是 core 协议库，不链接 `network` 模块（否则会把
 ///       HTTP/WS/TLS 整条依赖链拖进来），因此在这里直接做一次 setsockopt。
 bool SetTcpNoDelayCompat(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 的 setsockopt 要求 const char*（Linux 是 const void*）。
+    return go2cpp::bento::compat::SetTcpNoDelay(fd);
+#else
     const int enabled = 1;
     return ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) == 0;
+#endif
 }
 
 /// 解析地址（SOCK_STREAM）。返回第一条可用地址；失败时写 error。
@@ -150,6 +155,10 @@ TcpProxy::~TcpProxy() {
 }
 
 bool TcpProxy::SetNonBlocking(int fd) noexcept {
+#if defined(_WIN32)
+    // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承。
+    return go2cpp::bento::compat::SetNonBlocking(fd);
+#else
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         return false;
@@ -159,6 +168,7 @@ bool TcpProxy::SetNonBlocking(int fd) noexcept {
         (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
     }
     return true;
+#endif
 }
 
 bool TcpProxy::Open(std::string* error) {
@@ -213,7 +223,13 @@ bool TcpProxy::Open(std::string* error) {
     if (listen_addr.ss_family == AF_INET6) {
         // 双栈监听：允许 IPv4 客户端连 :: 端口（测试与真实部署都常需要）。
         int v6only = 0;
+#if defined(_WIN32)
+        (void)::setsockopt(listen_fd, IPPROTO_IPV6, IPV6_V6ONLY,
+                           reinterpret_cast<const char*>(&v6only),
+                           static_cast<int>(sizeof(v6only)));
+#else
         (void)::setsockopt(listen_fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+#endif
     }
     if (::bind(listen_fd, reinterpret_cast<const sockaddr*>(&listen_addr), listen_len) != 0) {
         if (error != nullptr) {
@@ -428,7 +444,8 @@ int TcpProxy::ServiceConnection(std::size_t index, std::uint64_t now_ms) {
         // 非阻塞 connect 完成判定：可写 + SO_ERROR == 0。
         int socket_error = 0;
         socklen_t length = sizeof(socket_error);
-        if (::getsockopt(connection.target_fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
+        if (compat::GetSockOpt(connection.target_fd, SOL_SOCKET, SO_ERROR, &socket_error,
+                               &length) != 0) {
             socket_error = errno;
         }
         if (socket_error == 0) {

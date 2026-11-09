@@ -33,7 +33,7 @@
 #include "go2cpp/tools/strconv_core.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/bento/net/platform_compat.hpp"
 #include <fcntl.h>
 #if defined(__linux__)
 #include <linux/fs.h>  // RENAME_NOREPLACE：排他落盘标志
@@ -513,9 +513,20 @@ FetchStatus ConnectTcp(const std::string& host, const std::string& port,
             saw_timeout = true;
             break;
         }
+#if defined(_WIN32)
+        // Windows 没有 SOCK_CLOEXEC/SOCK_NONBLOCK：句柄默认不可继承，
+        // 非阻塞在创建后用 ioctlsocket(FIONBIO) 显式设置。
+        const int fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+        if (fd >= 0 && !go2cpp::bento::compat::SetNonBlocking(fd)) {
+            last_errno = errno;
+            ::close(fd);
+            continue;
+        }
+#else
         const int fd = ::socket(entry->ai_family,
                                 entry->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK,
                                 entry->ai_protocol);
+#endif
         if (fd < 0) {
             last_errno = errno;
             continue;
@@ -556,7 +567,12 @@ FetchStatus ConnectTcp(const std::string& host, const std::string& port,
         }
         int socket_error = 0;
         socklen_t length = sizeof(socket_error);
+#if defined(_WIN32)
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR,
+                         reinterpret_cast<char*>(&socket_error), &length) != 0) {
+#else
         if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) != 0) {
+#endif
             last_errno = errno;
             ::close(fd);
             continue;
@@ -1352,6 +1368,25 @@ class TempOutputDir final {
                               std::to_string(static_cast<long long>(::getpid())) + "." +
                               std::to_string(static_cast<unsigned long long>(sequence)) +
                               ".XXXXXX";
+#if defined(_WIN32)
+        // Windows CRT 没有 mkdtemp：用 std::filesystem 逐个尝试唯一目录名，
+        // 语义与 mkdtemp（原子创建成功才返回路径）一致。
+        const std::string prefix = pattern.substr(0, pattern.size() - 6);
+        for (int attempt = 0; attempt < 1000; ++attempt) {
+            const std::string candidate = prefix + std::to_string(attempt);
+            std::error_code ec;
+            if (std::filesystem::create_directory(candidate, ec)) {
+                m_dir = candidate;
+                return true;
+            }
+            if (ec && ec != std::errc::file_exists) {
+                *message = std::string("创建临时目录失败: ") + ec.message();
+                return false;
+            }
+        }
+        *message = "创建临时目录失败: 无法生成唯一目录名";
+        return false;
+#else
         std::vector<char> buffer(pattern.begin(), pattern.end());
         buffer.push_back('\0');
         char* created = ::mkdtemp(buffer.data());
@@ -1361,6 +1396,7 @@ class TempOutputDir final {
         }
         m_dir = created;
         return true;
+#endif
     }
 
     /// curl 的输出路径（目录内固定单段名，不会与目标同 URL 段冲突）。
