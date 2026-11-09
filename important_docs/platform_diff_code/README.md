@@ -161,6 +161,19 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 24 | `WaitReadable` **两处各写一份** | `tests/**` | 重复 | **P2** | `tests-misc.md` |
 | 25 | `tests/path` **缺中文路径用例**（UTF-8/UTF-16 转换未被测） | `tests/path/` | 覆盖 | **P2** | `tests-misc.md` |
 | 26 | INVENTORY 把 `tests/container` **误分类** | `INVENTORY.md` | 文档 | **P3** | `tests-misc.md` |
+| 27 | `WaitForSingleObject(INFINITE)` 早醒（APC）不重算剩余时间，比 `nanosleep` 的 `EINTR` 续睡少一层保护 | `src/platform/steady_clock.cpp:170-172` | 正确性 | **P1** | `misc-modules.md` |
+| 28 | `FormatMessageW` 文本自带 `\r\n` 未裁剪 → 日志出现空行（libuv `error.c:49` 专门处理过） | `src/platform/last_error.cpp:52` | 正确性 | **P2** | `misc-modules.md` |
+| 29 | **`AtomicRename` 无重试**：目标被打开时随机 `ERROR_ACCESS_DENIED`（curl `lib/rename.c:41` 重试 1 s）；跨卷时 `MoveFileEx` 退化成拷贝+删、**不再原子** | `src/platform/atomic_file.cpp:43` | 正确性 | **P0** | `misc-modules.md` |
+| 30 | `ReadFile`/`WriteFile` 失败一律转 `EIO`，丢掉 `GetLastError()` → 排障看不出权限/磁盘满/句柄无效 | `src/app/resource.cpp:64`、`:94` | 可观测性 | **P2** | `misc-modules.md` |
+| 31 | **裸 `<unistd.h>`** 在 MSVC 上不存在；MinGW 有所以没炸，**MSVC 直接编不过** | `src/app/resource.cpp:31` | 构建 | **P0** | `misc-modules.md` |
+| 32 | `MSG_NOSIGNAL`/`SHUT_*` 常量在 **6 个文件**里各写一遍 | `gateway.cpp:59`、`net.cpp:358`、`transport.cpp:240`、`main.cpp:41/57`、`file_transfer_demo.cpp:294` | 重复 | **P2** | `misc-modules.md` |
+| 33 | `last_error.hpp` **缺 `IsConnReset`**：对端关闭 Linux 返 `EPIPE`/`ECONNRESET`、Windows 返 `WSAECONNRESET`，调用方无处判断 | `src/platform/last_error.hpp` | 正确性 | **P1** | `misc-modules.md` |
+| 34 | `SIGPIPE` 忽略逻辑**复制两份**，应抽 `platform::IgnoreSigpipeForWrite()` | `src/tunnel/*_main.cpp:251`、`:221` | 重复 | **P2** | `misc-modules.md` |
+| 35 | `SpliceEnabledFromEnv()` 在 Windows 仍读 `GO2CPP_TUNNEL_SPLICE`，即使 `Supported()` 为 false → 环境变量误导运维 | `src/relay/splice_pipe.cpp:473` | 可观测性 | **P2** | `misc-modules.md` |
+| 36 | 日志用 `%Z` 时 Windows `strftime` 返回**本地化时区名**（「中国标准时间」），与 Linux `CST` 不一致 | `src/logging/log.cpp` 使用方 | 正确性 | **P3** | `misc-modules.md` |
+| 37 | Windows on **ARM64** 的 SHA-256 加密扩展未启用（`#elif defined(__x86_64__)` 不覆盖 ARM64） | `src/hash/sha256.cpp:375` | 性能 | **P3** | `misc-modules.md` |
+| 38 | `metadata_store.cpp` 的 `_commit` 等价于**全量刷** `fsync` → Windows 上 WAL 追加吞吐掉一个数量级 | `src/distributed/metadata_store.cpp:331` | 性能 | **P1** | `misc-modules.md` |
+| 39 | **eBPF 探针的 Windows 降级两种混用**：`tcp_monitor.cpp:17` 空 TU、`net_ebpf_monitor.cpp:440` 错误串——同一能力两套降级、且都没有能力位 | `bpf/`（7 探针/49 处 `SEC()`） | 架构 | **P1** | `Q09-ebpf.md` |
 
 ### 修法要点（按优先级）
 
