@@ -30,27 +30,27 @@
 | `include/go2cpp` | 64 | 365 | DONE |
 | `tests/bento` | 47 | 297 | TODO |
 | `src/os` | 22 | 269 | DONE |
-| `benchmarks` | 14 | 222 | TODO |
-| `tests/network` | 20 | 204 | TODO |
+| `benchmarks` | 14 | 222 | DONE（L3 分类） |
+| `tests/network` | 20 | 204 | DONE |
 | `src/network` | 10 | 199 | DONE |
-| `tools` | 27 | 198 | TODO |
-| `tests/concurrency` | 29 | 187 | TODO |
+| `tools` | 27 | 198 | DONE（L3 分类） |
+| `tests/concurrency` | 29 | 187 | DONE |
 | `tests/os` | 13 | 185 | TODO |
 | `src/concurrency` | 8 | 135 | DONE |
-| `user` | 24 | 122 | TODO |
+| `user` | 24 | 122 | DONE（L3 分类） |
 | `src/bento` | 15 | 119 | DONE |
-| `mcp` | 23 | 78 | TODO |
+| `mcp` | 23 | 78 | DONE（L3 分类） |
 | `tests/storage` | 10 | 58 | TODO |
 | `src/debug` | 4 | 50 | DONE |
 | `tests/rd_net` | 3 | 48 | TODO |
-| `app` | 8 | 44 | TODO |
+| `app` | 8 | 44 | DONE（L3 分类） |
 | `tests/bench` | 7 | 37 | TODO |
 | `src/path` | 1 | 34 | DONE |
 | `tests/relay` | 3 | 31 | TODO |
 | `src/platform` | 5 | 31 | TODO |
-| `src/storage` | 4 | 29 | TODO |
-| `src/rd_net` | 2 | 27 | TODO |
-| `src/media` | 3 | 27 | TODO |
+| `src/storage` | 4 | 29 | DONE |
+| `src/rd_net` | 2 | 27 | DONE |
+| `src/media` | 3 | 27 | DONE |
 | `tests/bufio` | 4 | 26 | TODO |
 | `tests/debug` | 8 | 23 | TODO |
 | `tests/distributed` | 4 | 21 | TODO |
@@ -242,45 +242,45 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `benchmarks/gmp_vs_thread_epoll_benchmark.cpp` | 69 | epoll/io_uring×23、进程/信号×14 | TODO |
-| `benchmarks/gmp_vs_epoll_fair_benchmark.cpp` | 42 | epoll/io_uring×28、POSIX 头×8 | TODO |
-| `benchmarks/io_epoll_fair_benchmark.cpp` | 22 | epoll/io_uring×11、POSIX 头×6 | TODO |
-| `benchmarks/audit_concurrency_benchmark.cpp` | 20 | epoll/io_uring×12、POSIX 头×4 | TODO |
-| `benchmarks/io_coost_fair_benchmark.cpp` | 18 | epoll/io_uring×12、POSIX 头×4 | TODO |
-| `benchmarks/futex_mutex_fiber_benchmark.cpp` | 17 | 进程/信号×7、POSIX 头×4 | TODO |
-| `benchmarks/fiber_stack_probe.cpp` | 16 | 线程×8、进程/信号×5 | TODO |
-| `benchmarks/coost_echo_server.cpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `benchmarks/lock_overhead_matrix_benchmark.cpp` | 4 | 线程×1、futex/syscall×1 | TODO |
-| `benchmarks/futex_mutex_contention_benchmark.cpp` | 3 | futex/syscall×1、POSIX 头×1 | TODO |
-| `benchmarks/parking_condition_benchmark.cpp` | 2 | futex/syscall×2 | TODO |
-| `benchmarks/spin_mutex_benchmark.cpp` | 2 | proc/sysfs×2 | TODO |
-| `benchmarks/channel_vs_queue_benchmark.cpp` | 1 | proc/sysfs×1 | TODO |
-| `benchmarks/sync_mutex_contention_benchmark.cpp` | 1 | proc/sysfs×1 | TODO |
+| `benchmarks/gmp_vs_thread_epoll_benchmark.cpp` | 69 | epoll/io_uring×23、进程/信号×14 | DONE（L3） |
+| `benchmarks/gmp_vs_epoll_fair_benchmark.cpp` | 42 | epoll/io_uring×28、POSIX 头×8 | DONE（L3） |
+| `benchmarks/io_epoll_fair_benchmark.cpp` | 22 | epoll/io_uring×11、POSIX 头×6 | DONE（L3） |
+| `benchmarks/audit_concurrency_benchmark.cpp` | 20 | epoll/io_uring×12、POSIX 头×4 | DONE（L3） |
+| `benchmarks/io_coost_fair_benchmark.cpp` | 18 | epoll/io_uring×12、POSIX 头×4 | DONE（L3） |
+| `benchmarks/futex_mutex_fiber_benchmark.cpp` | 17 | 进程/信号×7、POSIX 头×4 | DONE（L3） |
+| `benchmarks/fiber_stack_probe.cpp` | 16 | 线程×8、进程/信号×5 | DONE（L3） |
+| `benchmarks/coost_echo_server.cpp` | 5 | POSIX 头×4、socket 相关×1 | DONE（L3） |
+| `benchmarks/lock_overhead_matrix_benchmark.cpp` | 4 | 线程×1、futex/syscall×1 | DONE（L3） |
+| `benchmarks/futex_mutex_contention_benchmark.cpp` | 3 | futex/syscall×1、POSIX 头×1 | DONE（L3） |
+| `benchmarks/parking_condition_benchmark.cpp` | 2 | futex/syscall×2 | DONE（L3） |
+| `benchmarks/spin_mutex_benchmark.cpp` | 2 | proc/sysfs×2 | DONE（L3） |
+| `benchmarks/channel_vs_queue_benchmark.cpp` | 1 | proc/sysfs×1 | DONE（L3） |
+| `benchmarks/sync_mutex_contention_benchmark.cpp` | 1 | proc/sysfs×1 | DONE（L3） |
 
 ### `tests/network`（20 文件 / 204 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/network/test_hook_sleep.cpp` | 34 | 时间×33、POSIX 头×1 | TODO |
-| `tests/network/test_io.cpp` | 26 | futex/syscall×21、POSIX 头×3 | TODO |
-| `tests/network/test_network.cpp` | 22 | socket 相关×19、POSIX 头×3 | TODO |
-| `tests/network/test_hook_p0.cpp` | 16 | POSIX 头×8、socket 相关×6 | TODO |
-| `tests/network/test_hook.cpp` | 16 | POSIX 头×9、socket 相关×2 | TODO |
-| `tests/network/test_hook_correctness.cpp` | 13 | socket 相关×9、POSIX 头×3 | TODO |
-| `tests/network/bench_tls.cpp` | 11 | POSIX 头×8、socket 相关×2 | TODO |
-| `tests/network/test_net_batch.cpp` | 11 | POSIX 头×7、目录/文件系统×3 | TODO |
-| `tests/network/test_http2_boundary.cpp` | 9 | 进程/信号×7、POSIX 头×2 | TODO |
-| `tests/network/test_io_audit.cpp` | 7 | POSIX 头×3、socket 相关×2 | TODO |
-| `tests/network/test_hook_raw.cpp` | 7 | socket 相关×4、POSIX 头×3 | TODO |
-| `tests/network/test_sse.cpp` | 6 | socket 相关×4、POSIX 头×2 | TODO |
-| `tests/network/test_fiber_transport.cpp` | 6 | socket 相关×4、POSIX 头×2 | TODO |
-| `tests/network/test_http2_state_matrix.cpp` | 5 | socket 相关×4、POSIX 头×1 | TODO |
-| `tests/network/bench_net_batch.cpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `tests/network/test_http2_stress.cpp` | 3 | proc/sysfs×3 | TODO |
-| `tests/network/test_hook_fifo.cpp` | 2 | POSIX 头×2 | TODO |
-| `tests/network/test_hook_behavior.cpp` | 2 | 时间×1、POSIX 头×1 | TODO |
-| `tests/network/net_perf_server.cpp` | 2 | socket 相关×1、POSIX 头×1 | TODO |
-| `tests/network/test_http_e2e.cpp` | 1 | POSIX 头×1 | TODO |
+| `tests/network/test_hook_sleep.cpp` | 34 | 时间×33、POSIX 头×1 | DONE |
+| `tests/network/test_io.cpp` | 26 | futex/syscall×21、POSIX 头×3 | DONE |
+| `tests/network/test_network.cpp` | 22 | socket 相关×19、POSIX 头×3 | DONE |
+| `tests/network/test_hook_p0.cpp` | 16 | POSIX 头×8、socket 相关×6 | DONE |
+| `tests/network/test_hook.cpp` | 16 | POSIX 头×9、socket 相关×2 | DONE |
+| `tests/network/test_hook_correctness.cpp` | 13 | socket 相关×9、POSIX 头×3 | DONE |
+| `tests/network/bench_tls.cpp` | 11 | POSIX 头×8、socket 相关×2 | DONE |
+| `tests/network/test_net_batch.cpp` | 11 | POSIX 头×7、目录/文件系统×3 | DONE |
+| `tests/network/test_http2_boundary.cpp` | 9 | 进程/信号×7、POSIX 头×2 | DONE |
+| `tests/network/test_io_audit.cpp` | 7 | POSIX 头×3、socket 相关×2 | DONE |
+| `tests/network/test_hook_raw.cpp` | 7 | socket 相关×4、POSIX 头×3 | DONE |
+| `tests/network/test_sse.cpp` | 6 | socket 相关×4、POSIX 头×2 | DONE |
+| `tests/network/test_fiber_transport.cpp` | 6 | socket 相关×4、POSIX 头×2 | DONE |
+| `tests/network/test_http2_state_matrix.cpp` | 5 | socket 相关×4、POSIX 头×1 | DONE |
+| `tests/network/bench_net_batch.cpp` | 5 | POSIX 头×4、socket 相关×1 | DONE |
+| `tests/network/test_http2_stress.cpp` | 3 | proc/sysfs×3 | DONE |
+| `tests/network/test_hook_fifo.cpp` | 2 | POSIX 头×2 | DONE |
+| `tests/network/test_hook_behavior.cpp` | 2 | 时间×1、POSIX 头×1 | DONE |
+| `tests/network/net_perf_server.cpp` | 2 | socket 相关×1、POSIX 头×1 | DONE |
+| `tests/network/test_http_e2e.cpp` | 1 | POSIX 头×1 | DONE |
 
 ### `src/network`（10 文件 / 199 点）
 
@@ -301,67 +301,67 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tools/startup_cost/park_wake.cpp` | 56 | 线程×27、futex/syscall×17 | TODO |
-| `tools/cli/commands.cpp` | 23 | 进程/信号×17、POSIX 头×4 | TODO |
-| `tools/startup_cost/main.cpp` | 12 | POSIX 头×5、进程/信号×3 | TODO |
-| `tools/cli/transport.cpp` | 10 | POSIX 头×5、socket 相关×3 | TODO |
-| `tools/migration/src/runtime.cpp` | 10 | 动态库×4、POSIX 头×3 | TODO |
-| `tools/startup_cost/measure.hpp` | 9 | 时间×5、proc/sysfs×4 | TODO |
-| `tools/persistence/tests/platform_probe.cpp` | 9 | POSIX 头×4、平台分支×2 | TODO |
-| `tools/cli/graph.cpp` | 7 | POSIX 头×5、socket 相关×2 | TODO |
-| `tools/cli/doctor.cpp` | 7 | POSIX 头×5、socket 相关×2 | TODO |
-| `tools/persistence/src/reader.cpp` | 7 | POSIX 头×4、内存映射×2 | TODO |
-| `tools/migration/adopt_demo.cpp` | 6 | 进程/信号×3、POSIX 头×2 | TODO |
-| `tools/persistence/src/writer.cpp` | 6 | POSIX 头×4、时间×1 | TODO |
-| `tools/migration/src/safepoints.cpp` | 5 | POSIX 头×3、proc/sysfs×2 | TODO |
-| `tools/migration/src/symbol_table.cpp` | 5 | POSIX 头×4、动态库×1 | TODO |
-| `tools/migration/src/format.cpp` | 4 | POSIX 头×3、proc/sysfs×1 | TODO |
-| `tools/persistence/tests/persistence_tests.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | TODO |
-| `tools/cli/formats.cpp` | 3 | POSIX 头×3 | TODO |
-| `tools/persistence/bench/persist_bench.cpp` | 3 | proc/sysfs×2、时间×1 | TODO |
-| `tools/startup_cost/report.cpp` | 2 | futex/syscall×1、进程/信号×1 | TODO |
-| `tools/startup_cost/pools.cpp` | 2 | 时间×1、进程/信号×1 | TODO |
-| `tools/migration/include/migration/safepoints.hpp` | 2 | 动态库×2 | TODO |
-| `tools/replay/replay.cpp` | 1 | POSIX 头×1 | TODO |
-| `tools/cli/tests/debug_longrun_demo.cpp` | 1 | POSIX 头×1 | TODO |
-| `tools/migration/demo_lib/demo_body_v1.cpp` | 1 | 动态库×1 | TODO |
-| `tools/migration/include/migration/format.hpp` | 1 | proc/sysfs×1 | TODO |
-| `tools/migration/include/migration/symbol_table.hpp` | 1 | 动态库×1 | TODO |
-| `tools/migration/include/migration/runtime.hpp` | 1 | 动态库×1 | TODO |
+| `tools/startup_cost/park_wake.cpp` | 56 | 线程×27、futex/syscall×17 | DONE（L3） |
+| `tools/cli/commands.cpp` | 23 | 进程/信号×17、POSIX 头×4 | DONE（L3） |
+| `tools/startup_cost/main.cpp` | 12 | POSIX 头×5、进程/信号×3 | DONE（L3） |
+| `tools/cli/transport.cpp` | 10 | POSIX 头×5、socket 相关×3 | DONE（L3） |
+| `tools/migration/src/runtime.cpp` | 10 | 动态库×4、POSIX 头×3 | DONE（L3） |
+| `tools/startup_cost/measure.hpp` | 9 | 时间×5、proc/sysfs×4 | DONE（L3） |
+| `tools/persistence/tests/platform_probe.cpp` | 9 | POSIX 头×4、平台分支×2 | DONE（L3） |
+| `tools/cli/graph.cpp` | 7 | POSIX 头×5、socket 相关×2 | DONE（L3） |
+| `tools/cli/doctor.cpp` | 7 | POSIX 头×5、socket 相关×2 | DONE（L3） |
+| `tools/persistence/src/reader.cpp` | 7 | POSIX 头×4、内存映射×2 | DONE（L3） |
+| `tools/migration/adopt_demo.cpp` | 6 | 进程/信号×3、POSIX 头×2 | DONE（L3） |
+| `tools/persistence/src/writer.cpp` | 6 | POSIX 头×4、时间×1 | DONE（L3） |
+| `tools/migration/src/safepoints.cpp` | 5 | POSIX 头×3、proc/sysfs×2 | DONE（L3） |
+| `tools/migration/src/symbol_table.cpp` | 5 | POSIX 头×4、动态库×1 | DONE（L3） |
+| `tools/migration/src/format.cpp` | 4 | POSIX 头×3、proc/sysfs×1 | DONE（L3） |
+| `tools/persistence/tests/persistence_tests.cpp` | 4 | POSIX 头×3、文件/POSIX IO×1 | DONE（L3） |
+| `tools/cli/formats.cpp` | 3 | POSIX 头×3 | DONE（L3） |
+| `tools/persistence/bench/persist_bench.cpp` | 3 | proc/sysfs×2、时间×1 | DONE（L3） |
+| `tools/startup_cost/report.cpp` | 2 | futex/syscall×1、进程/信号×1 | DONE（L3） |
+| `tools/startup_cost/pools.cpp` | 2 | 时间×1、进程/信号×1 | DONE（L3） |
+| `tools/migration/include/migration/safepoints.hpp` | 2 | 动态库×2 | DONE（L3） |
+| `tools/replay/replay.cpp` | 1 | POSIX 头×1 | DONE（L3） |
+| `tools/cli/tests/debug_longrun_demo.cpp` | 1 | POSIX 头×1 | DONE（L3） |
+| `tools/migration/demo_lib/demo_body_v1.cpp` | 1 | 动态库×1 | DONE（L3） |
+| `tools/migration/include/migration/format.hpp` | 1 | proc/sysfs×1 | DONE（L3） |
+| `tools/migration/include/migration/symbol_table.hpp` | 1 | 动态库×1 | DONE（L3） |
+| `tools/migration/include/migration/runtime.hpp` | 1 | 动态库×1 | DONE（L3） |
 
 ### `tests/concurrency`（29 文件 / 187 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `tests/concurrency/stress_matrix.cpp` | 32 | socket 相关×18、POSIX 头×6 | TODO |
-| `tests/concurrency/test_futex_mutex.cpp` | 18 | futex/syscall×11、平台分支×3 | TODO |
-| `tests/concurrency/bench_asm_rest.cpp` | 16 | futex/syscall×10、平台分支×3 | TODO |
-| `tests/concurrency/stress_final.cpp` | 14 | socket 相关×6、POSIX 头×3 | TODO |
-| `tests/concurrency/test_spin_mutex.cpp` | 12 | 进程/信号×7、POSIX 头×3 | TODO |
-| `tests/concurrency/high_load_stress.cpp` | 10 | futex/syscall×6、POSIX 头×4 | TODO |
-| `tests/concurrency/test_deadlock_detection.cpp` | 10 | 进程/信号×7、POSIX 头×3 | TODO |
-| `tests/concurrency/test_random_5rounds.cpp` | 9 | 线程×5、POSIX 头×2 | TODO |
-| `tests/concurrency/test_futex_deadlock_gate.cpp` | 9 | futex/syscall×9 | TODO |
-| `tests/concurrency/test_fiber.cpp` | 6 | POSIX 头×2、futex/syscall×2 | TODO |
-| `tests/concurrency/bench_rwmutex_opt.cpp` | 5 | 线程×3、POSIX 头×2 | TODO |
-| `tests/concurrency/test_concurrency_fuzz.cpp` | 4 | futex/syscall×4 | TODO |
-| `tests/concurrency/test_fiber_switch_opt.cpp` | 4 | POSIX 头×2、futex/syscall×2 | TODO |
-| `tests/concurrency/stress_mixed_billion.cpp` | 4 | proc/sysfs×2、POSIX 头×1 | TODO |
-| `tests/concurrency/bench_handoff_floor.cpp` | 4 | POSIX 头×2、线程×2 | TODO |
-| `tests/concurrency/test_bounded_queue.cpp` | 4 | 平台分支×2、POSIX 头×1 | TODO |
-| `tests/concurrency/test_parking_condition_stress.cpp` | 3 | futex/syscall×3 | TODO |
-| `tests/concurrency/test_channel_thread_stress.cpp` | 3 | POSIX 头×3 | TODO |
-| `tests/concurrency/test_fiber_growable_stack.cpp` | 3 | 进程/信号×1、POSIX 头×1 | TODO |
-| `tests/concurrency/bench_park_wake_opt.cpp` | 3 | 平台分支×2、POSIX 头×1 | TODO |
-| `tests/concurrency/fiber_switch_stress.cpp` | 3 | proc/sysfs×2、POSIX 头×1 | TODO |
-| `tests/concurrency/bench_fiber_stack_opt.cpp` | 2 | 时间×1、proc/sysfs×1 | TODO |
-| `tests/concurrency/bench_scheduler_submit.cpp` | 2 | futex/syscall×1、proc/sysfs×1 | TODO |
-| `tests/concurrency/bench_scheduler_task_opt.cpp` | 2 | 时间×1、proc/sysfs×1 | TODO |
-| `tests/concurrency/test_worker_lifecycle.cpp` | 1 | POSIX 头×1 | TODO |
-| `tests/concurrency/stress_top_opt.cpp` | 1 | proc/sysfs×1 | TODO |
-| `tests/concurrency/fiber_opt_scenarios.cpp` | 1 | proc/sysfs×1 | TODO |
-| `tests/concurrency/test_locks.cpp` | 1 | proc/sysfs×1 | TODO |
-| `tests/concurrency/fiber_arena_stress.cpp` | 1 | proc/sysfs×1 | TODO |
+| `tests/concurrency/stress_matrix.cpp` | 32 | socket 相关×18、POSIX 头×6 | DONE |
+| `tests/concurrency/test_futex_mutex.cpp` | 18 | futex/syscall×11、平台分支×3 | DONE |
+| `tests/concurrency/bench_asm_rest.cpp` | 16 | futex/syscall×10、平台分支×3 | DONE |
+| `tests/concurrency/stress_final.cpp` | 14 | socket 相关×6、POSIX 头×3 | DONE |
+| `tests/concurrency/test_spin_mutex.cpp` | 12 | 进程/信号×7、POSIX 头×3 | DONE |
+| `tests/concurrency/high_load_stress.cpp` | 10 | futex/syscall×6、POSIX 头×4 | DONE |
+| `tests/concurrency/test_deadlock_detection.cpp` | 10 | 进程/信号×7、POSIX 头×3 | DONE |
+| `tests/concurrency/test_random_5rounds.cpp` | 9 | 线程×5、POSIX 头×2 | DONE |
+| `tests/concurrency/test_futex_deadlock_gate.cpp` | 9 | futex/syscall×9 | DONE |
+| `tests/concurrency/test_fiber.cpp` | 6 | POSIX 头×2、futex/syscall×2 | DONE |
+| `tests/concurrency/bench_rwmutex_opt.cpp` | 5 | 线程×3、POSIX 头×2 | DONE |
+| `tests/concurrency/test_concurrency_fuzz.cpp` | 4 | futex/syscall×4 | DONE |
+| `tests/concurrency/test_fiber_switch_opt.cpp` | 4 | POSIX 头×2、futex/syscall×2 | DONE |
+| `tests/concurrency/stress_mixed_billion.cpp` | 4 | proc/sysfs×2、POSIX 头×1 | DONE |
+| `tests/concurrency/bench_handoff_floor.cpp` | 4 | POSIX 头×2、线程×2 | DONE |
+| `tests/concurrency/test_bounded_queue.cpp` | 4 | 平台分支×2、POSIX 头×1 | DONE |
+| `tests/concurrency/test_parking_condition_stress.cpp` | 3 | futex/syscall×3 | DONE |
+| `tests/concurrency/test_channel_thread_stress.cpp` | 3 | POSIX 头×3 | DONE |
+| `tests/concurrency/test_fiber_growable_stack.cpp` | 3 | 进程/信号×1、POSIX 头×1 | DONE |
+| `tests/concurrency/bench_park_wake_opt.cpp` | 3 | 平台分支×2、POSIX 头×1 | DONE |
+| `tests/concurrency/fiber_switch_stress.cpp` | 3 | proc/sysfs×2、POSIX 头×1 | DONE |
+| `tests/concurrency/bench_fiber_stack_opt.cpp` | 2 | 时间×1、proc/sysfs×1 | DONE |
+| `tests/concurrency/bench_scheduler_submit.cpp` | 2 | futex/syscall×1、proc/sysfs×1 | DONE |
+| `tests/concurrency/bench_scheduler_task_opt.cpp` | 2 | 时间×1、proc/sysfs×1 | DONE |
+| `tests/concurrency/test_worker_lifecycle.cpp` | 1 | POSIX 头×1 | DONE |
+| `tests/concurrency/stress_top_opt.cpp` | 1 | proc/sysfs×1 | DONE |
+| `tests/concurrency/fiber_opt_scenarios.cpp` | 1 | proc/sysfs×1 | DONE |
+| `tests/concurrency/test_locks.cpp` | 1 | proc/sysfs×1 | DONE |
+| `tests/concurrency/fiber_arena_stress.cpp` | 1 | proc/sysfs×1 | DONE |
 
 ### `tests/os`（13 文件 / 185 点）
 
@@ -398,30 +398,30 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `user/modules/concurrency/fiber_stack_limit_full.cpp` | 21 | 进程/信号×8、线程×8 | TODO |
-| `user/modules/http/03-partial-body.cpp` | 11 | socket 相关×8、POSIX 头×3 | TODO |
-| `user/modules/network/io_wait_many_demo.cpp` | 7 | socket 相关×5、POSIX 头×2 | TODO |
-| `user/modules/http/02-server-slowloris.cpp` | 7 | POSIX 头×5、socket 相关×2 | TODO |
-| `user/modules/network/02-connection-reset.cpp` | 6 | POSIX 头×5、socket 相关×1 | TODO |
-| `user/modules/network/01-timeout.cpp` | 6 | POSIX 头×5、socket 相关×1 | TODO |
-| `user/modules/network/03-partial-write.cpp` | 6 | POSIX 头×5、socket 相关×1 | TODO |
-| `user/modules/network/picoquic_hq_client.cpp` | 6 | POSIX 头×6 | TODO |
-| `user/modules/network/websocket_full.cpp` | 5 | socket 相关×3、POSIX 头×2 | TODO |
-| `user/modules/network/sse_demo.cpp` | 5 | socket 相关×4、POSIX 头×1 | TODO |
-| `user/modules/http/01-client-timeout.cpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `user/modules/network/io_hook_full.cpp` | 4 | POSIX 头×2、socket 相关×2 | TODO |
-| `user/modules/network/io_hook_demo.cpp` | 4 | POSIX 头×2、socket 相关×2 | TODO |
-| `user/modules/app/p2p_demo/main.cpp` | 4 | POSIX 头×2、线程×2 | TODO |
-| `user/modules/storage/02-read-miss.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `user/modules/storage/01-write-failure.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | TODO |
-| `user/modules/app/web_server_simple/main.cpp` | 3 | 线程×2、POSIX 头×1 | TODO |
-| `user/modules/app/chat_server_simple/main.cpp` | 3 | 线程×2、POSIX 头×1 | TODO |
-| `user/modules/app/chat_server_full/main.cpp` | 3 | 线程×2、POSIX 头×1 | TODO |
-| `user/modules/app/web_server_full/main.cpp` | 3 | 线程×2、POSIX 头×1 | TODO |
-| `user/modules/concurrency/02-blocking-in-thread.cpp` | 2 | futex/syscall×2 | TODO |
-| `user/modules/concurrency/fiber_stack_limit_demo.cpp` | 2 | 进程/信号×2 | TODO |
-| `user/modules/network/websocket_demo.cpp` | 2 | socket 相关×2 | TODO |
-| `user/modules/concurrency/futex_mutex_demo.cpp` | 1 | futex/syscall×1 | TODO |
+| `user/modules/concurrency/fiber_stack_limit_full.cpp` | 21 | 进程/信号×8、线程×8 | DONE（L3） |
+| `user/modules/http/03-partial-body.cpp` | 11 | socket 相关×8、POSIX 头×3 | DONE（L3） |
+| `user/modules/network/io_wait_many_demo.cpp` | 7 | socket 相关×5、POSIX 头×2 | DONE（L3） |
+| `user/modules/http/02-server-slowloris.cpp` | 7 | POSIX 头×5、socket 相关×2 | DONE（L3） |
+| `user/modules/network/02-connection-reset.cpp` | 6 | POSIX 头×5、socket 相关×1 | DONE（L3） |
+| `user/modules/network/01-timeout.cpp` | 6 | POSIX 头×5、socket 相关×1 | DONE（L3） |
+| `user/modules/network/03-partial-write.cpp` | 6 | POSIX 头×5、socket 相关×1 | DONE（L3） |
+| `user/modules/network/picoquic_hq_client.cpp` | 6 | POSIX 头×6 | DONE（L3） |
+| `user/modules/network/websocket_full.cpp` | 5 | socket 相关×3、POSIX 头×2 | DONE（L3） |
+| `user/modules/network/sse_demo.cpp` | 5 | socket 相关×4、POSIX 头×1 | DONE（L3） |
+| `user/modules/http/01-client-timeout.cpp` | 5 | POSIX 头×4、socket 相关×1 | DONE（L3） |
+| `user/modules/network/io_hook_full.cpp` | 4 | POSIX 头×2、socket 相关×2 | DONE（L3） |
+| `user/modules/network/io_hook_demo.cpp` | 4 | POSIX 头×2、socket 相关×2 | DONE（L3） |
+| `user/modules/app/p2p_demo/main.cpp` | 4 | POSIX 头×2、线程×2 | DONE（L3） |
+| `user/modules/storage/02-read-miss.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE（L3） |
+| `user/modules/storage/01-write-failure.cpp` | 3 | POSIX 头×2、文件/POSIX IO×1 | DONE（L3） |
+| `user/modules/app/web_server_simple/main.cpp` | 3 | 线程×2、POSIX 头×1 | DONE（L3） |
+| `user/modules/app/chat_server_simple/main.cpp` | 3 | 线程×2、POSIX 头×1 | DONE（L3） |
+| `user/modules/app/chat_server_full/main.cpp` | 3 | 线程×2、POSIX 头×1 | DONE（L3） |
+| `user/modules/app/web_server_full/main.cpp` | 3 | 线程×2、POSIX 头×1 | DONE（L3） |
+| `user/modules/concurrency/02-blocking-in-thread.cpp` | 2 | futex/syscall×2 | DONE（L3） |
+| `user/modules/concurrency/fiber_stack_limit_demo.cpp` | 2 | 进程/信号×2 | DONE（L3） |
+| `user/modules/network/websocket_demo.cpp` | 2 | socket 相关×2 | DONE（L3） |
+| `user/modules/concurrency/futex_mutex_demo.cpp` | 1 | futex/syscall×1 | DONE（L3） |
 
 ### `src/bento`（15 文件 / 119 点）
 
@@ -447,29 +447,29 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `mcp/src/tools/socket_registry.cpp` | 17 | POSIX 头×9、proc/sysfs×3 | TODO |
-| `mcp/src/plugin/plugin_loader.cpp` | 13 | 动态库×12、POSIX 头×1 | TODO |
-| `mcp/tests/test_monitor_boundaries.cpp` | 7 | POSIX 头×5、socket 相关×2 | TODO |
-| `mcp/tests/socket_test_util.hpp` | 5 | POSIX 头×4、socket 相关×1 | TODO |
-| `mcp/tests/test_socket_tools.cpp` | 4 | POSIX 头×3、socket 相关×1 | TODO |
-| `mcp/include/mcp/tools/socket_registry.hpp` | 4 | proc/sysfs×4 | TODO |
-| `mcp/src/tools/robot_control.cpp` | 4 | POSIX 头×4 | TODO |
-| `mcp/tests/test_socket_whitelist.cpp` | 3 | POSIX 头×3 | TODO |
-| `mcp/src/tools/monitor_tools.cpp` | 3 | futex/syscall×3 | TODO |
-| `mcp/include/mcp/plugin/plugin_api.h` | 2 | 动态库×1、平台分支×1 | TODO |
-| `mcp/include/mcp/tools/socket_autoregister.hpp` | 2 | socket 相关×1、proc/sysfs×1 | TODO |
-| `mcp/src/plugin/plugin_loader.hpp` | 2 | 动态库×2 | TODO |
-| `mcp/src/vector/embedding.cpp` | 2 | 文件/POSIX IO×2 | TODO |
-| `mcp/tests/test_monitor_tools.cpp` | 1 | futex/syscall×1 | TODO |
-| `mcp/tests/test_plugin_notify.cpp` | 1 | 动态库×1 | TODO |
-| `mcp/tests/test_robot_control.cpp` | 1 | POSIX 头×1 | TODO |
-| `mcp/tests/test_monitor_concurrent_tools.cpp` | 1 | futex/syscall×1 | TODO |
-| `mcp/tests/test_monitor_client.cpp` | 1 | futex/syscall×1 | TODO |
-| `mcp/include/mcp/tools/monitor_tools.hpp` | 1 | futex/syscall×1 | TODO |
-| `mcp/include/mcp/server/registry.hpp` | 1 | 动态库×1 | TODO |
-| `mcp/src/transport/http_transport.cpp` | 1 | POSIX 头×1 | TODO |
-| `mcp/src/tools/socket_tools.cpp` | 1 | proc/sysfs×1 | TODO |
-| `mcp/src/tools/monitor_client.cpp` | 1 | futex/syscall×1 | TODO |
+| `mcp/src/tools/socket_registry.cpp` | 17 | POSIX 头×9、proc/sysfs×3 | DONE（L3） |
+| `mcp/src/plugin/plugin_loader.cpp` | 13 | 动态库×12、POSIX 头×1 | DONE（L3） |
+| `mcp/tests/test_monitor_boundaries.cpp` | 7 | POSIX 头×5、socket 相关×2 | DONE（L3） |
+| `mcp/tests/socket_test_util.hpp` | 5 | POSIX 头×4、socket 相关×1 | DONE（L3） |
+| `mcp/tests/test_socket_tools.cpp` | 4 | POSIX 头×3、socket 相关×1 | DONE（L3） |
+| `mcp/include/mcp/tools/socket_registry.hpp` | 4 | proc/sysfs×4 | DONE（L3） |
+| `mcp/src/tools/robot_control.cpp` | 4 | POSIX 头×4 | DONE（L3） |
+| `mcp/tests/test_socket_whitelist.cpp` | 3 | POSIX 头×3 | DONE（L3） |
+| `mcp/src/tools/monitor_tools.cpp` | 3 | futex/syscall×3 | DONE（L3） |
+| `mcp/include/mcp/plugin/plugin_api.h` | 2 | 动态库×1、平台分支×1 | DONE（L3） |
+| `mcp/include/mcp/tools/socket_autoregister.hpp` | 2 | socket 相关×1、proc/sysfs×1 | DONE（L3） |
+| `mcp/src/plugin/plugin_loader.hpp` | 2 | 动态库×2 | DONE（L3） |
+| `mcp/src/vector/embedding.cpp` | 2 | 文件/POSIX IO×2 | DONE（L3） |
+| `mcp/tests/test_monitor_tools.cpp` | 1 | futex/syscall×1 | DONE（L3） |
+| `mcp/tests/test_plugin_notify.cpp` | 1 | 动态库×1 | DONE（L3） |
+| `mcp/tests/test_robot_control.cpp` | 1 | POSIX 头×1 | DONE（L3） |
+| `mcp/tests/test_monitor_concurrent_tools.cpp` | 1 | futex/syscall×1 | DONE（L3） |
+| `mcp/tests/test_monitor_client.cpp` | 1 | futex/syscall×1 | DONE（L3） |
+| `mcp/include/mcp/tools/monitor_tools.hpp` | 1 | futex/syscall×1 | DONE（L3） |
+| `mcp/include/mcp/server/registry.hpp` | 1 | 动态库×1 | DONE（L3） |
+| `mcp/src/transport/http_transport.cpp` | 1 | POSIX 头×1 | DONE（L3） |
+| `mcp/src/tools/socket_tools.cpp` | 1 | proc/sysfs×1 | DONE（L3） |
+| `mcp/src/tools/monitor_client.cpp` | 1 | futex/syscall×1 | DONE（L3） |
 
 ### `tests/storage`（10 文件 / 58 点）
 
@@ -507,14 +507,14 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `app/ws_bench/load.cpp` | 22 | epoll/io_uring×9、POSIX 头×8 | TODO |
-| `app/douyin/tests/test_upload_timeout.cpp` | 8 | POSIX 头×5、socket 相关×3 | TODO |
-| `app/douyin/scripts/loadgen.cpp` | 4 | POSIX 头×4 | TODO |
-| `app/douyin/include/douyin_shutdown.hpp` | 3 | 进程/信号×3 | TODO |
-| `app/bilibili/include/bili_http.hpp` | 2 | POSIX 头×1、socket 相关×1 | TODO |
-| `app/bilibili/src/danmaku_service.cpp` | 2 | POSIX 头×1、socket 相关×1 | TODO |
-| `app/douyin/include/douyin_http.hpp` | 2 | POSIX 头×1、socket 相关×1 | TODO |
-| `app/ws_bench/server.cpp` | 1 | POSIX 头×1 | TODO |
+| `app/ws_bench/load.cpp` | 22 | epoll/io_uring×9、POSIX 头×8 | DONE（L3） |
+| `app/douyin/tests/test_upload_timeout.cpp` | 8 | POSIX 头×5、socket 相关×3 | DONE（L3） |
+| `app/douyin/scripts/loadgen.cpp` | 4 | POSIX 头×4 | DONE（L3） |
+| `app/douyin/include/douyin_shutdown.hpp` | 3 | 进程/信号×3 | DONE（L3） |
+| `app/bilibili/include/bili_http.hpp` | 2 | POSIX 头×1、socket 相关×1 | DONE（L3） |
+| `app/bilibili/src/danmaku_service.cpp` | 2 | POSIX 头×1、socket 相关×1 | DONE（L3） |
+| `app/douyin/include/douyin_http.hpp` | 2 | POSIX 头×1、socket 相关×1 | DONE（L3） |
+| `app/ws_bench/server.cpp` | 1 | POSIX 头×1 | DONE（L3） |
 
 ### `tests/bench`（7 文件 / 37 点）
 
@@ -556,25 +556,25 @@
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/storage/kv.cpp` | 10 | 目录/文件系统×6、POSIX 头×4 | TODO |
-| `src/storage/seglog.cpp` | 8 | POSIX 头×4、目录/文件系统×3 | TODO |
-| `src/storage/sstable.cpp` | 8 | POSIX 头×4、内存映射×2 | TODO |
-| `src/storage/wal.cpp` | 3 | POSIX 头×2、平台分支×1 | TODO |
+| `src/storage/kv.cpp` | 10 | 目录/文件系统×6、POSIX 头×4 | DONE |
+| `src/storage/seglog.cpp` | 8 | POSIX 头×4、目录/文件系统×3 | DONE |
+| `src/storage/sstable.cpp` | 8 | POSIX 头×4、内存映射×2 | DONE |
+| `src/storage/wal.cpp` | 3 | POSIX 头×2、平台分支×1 | DONE |
 
 ### `src/rd_net`（2 文件 / 27 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/rd_net/socket.cpp` | 21 | socket 相关×10、POSIX 头×8 | TODO |
-| `src/rd_net/event_loop.cpp` | 6 | POSIX 头×3、平台分支×2 | TODO |
+| `src/rd_net/socket.cpp` | 21 | socket 相关×10、POSIX 头×8 | DONE |
+| `src/rd_net/event_loop.cpp` | 6 | POSIX 头×3、平台分支×2 | DONE |
 
 ### `src/media`（3 文件 / 27 点）
 
 | 文件 | 代码点 | 主要类别 | 状态 |
 |---|---:|---|---|
-| `src/media/audio.cpp` | 19 | POSIX 头×9、动态库×7 | TODO |
-| `src/media/transport.cpp` | 5 | POSIX 头×5 | TODO |
-| `src/media/capture_x11.cpp` | 3 | POSIX 头×2、内存映射×1 | TODO |
+| `src/media/audio.cpp` | 19 | POSIX 头×9、动态库×7 | DONE |
+| `src/media/transport.cpp` | 5 | POSIX 头×5 | DONE |
+| `src/media/capture_x11.cpp` | 3 | POSIX 头×2、内存映射×1 | DONE |
 
 ### `tests/bufio`（4 文件 / 26 点）
 

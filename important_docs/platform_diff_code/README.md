@@ -100,12 +100,12 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | `src/network` | 22 | 199 | **199** | ✅ DONE | `d7c21d9` |
 | `src/os` | 22 | 269 | **269** | ✅ DONE | 本提交 |
 | `src/platform` | — | 31 | 0 | TODO | — |
-| `src/storage` | — | 29 | 0 | TODO | — |
+| `src/storage` | 6 | 29 | **29** | ✅ DONE | 本提交 |
 | `src/path` | 5 | 34 | **34** | ✅ DONE | 本提交 |
 | `src/debug` | 10 | 50 | **50** | ✅ DONE | 本提交 |
 | `src/bento` | 13 | 119 | **119** | ✅ DONE | 本提交 |
-| `src/rd_net` | — | 27 | 0 | TODO | — |
-| `src/media` | — | 27 | 0 | TODO | — |
+| `src/rd_net` | 4 | 27 | **27** | ✅ DONE | 本提交 |
+| `src/media` | 4 | 27 | **27** | ✅ DONE | 本提交 |
 | `include/go2cpp` | 64 | 365 | **365** | ✅ DONE | 本提交 |
 
 ---
@@ -140,6 +140,11 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 10 | **`Abs` 用 ANSI `_getcwd`**：非 UTF-8 路径乱码 | `src/path/filepath.cpp:957` | 正确性 | **P1** | `path.md` §1.5 |
 | 11 | **`io_backend` 的 ONESHOT/ET 三处矛盾**：注释说 ONESHOT、`:87` 是 `EPOLLET`、`supports_one_shot()` 返回 false、`io.cpp:346` 又写 ONESHOT | `src/network/io_backend.cpp:66-72/87`、`io.cpp:346` | 注释一致性 | **P2** | `network.md` §1.10 |
 | 12 | **`udp_batch.cpp` 靠整函数门「假装不支持」**：非 Linux 整函数 `#if` 掉，`Open`/`SendBatch`/`RecvBatch` 全 `return false` | `src/bento/net/udp_batch.cpp:164/201` | 架构 | **P2** | `bento.md` §2.3 |
+| 13 | **`kv.cpp` mmap 后立即 `unlink`**：Windows 上打开中的文件删不掉，此路径**必然失败** | `src/storage/kv.cpp:1196-1199` | 正确性 | **P0** | `storage.md` |
+| 14 | **`media` 三文件无 `_WIN32` 门 + CMake 无条件编译** | `src/media/*`、`cmake/Go2CppMedia.cmake:74-95` | 构建 | **P0** | `media.md` |
+| 15 | **`capture_x11` 不受 `MEDIA_HAVE_X11` 控制**——**无 X11 的 Linux 上也编不过**（不只 Windows） | `src/media/capture_x11.cpp`、`cmake/Go2CppMedia.cmake` | 构建 | **P0** | `media.md` |
+| 16 | **`fdatasync` 被 `#if defined(__linux__)` 包住**：非 Linux **静默不刷盘就 rename** | `src/storage/sstable.cpp:296-300` | 正确性 | **P1** | `storage.md` |
+| 17 | **Windows 上设 `SO_REUSEADDR`**：libuv 明确**不设**（会允许端口劫持） | `src/rd_net/socket.cpp:1507` | 正确性 | **P1** | `rd_net.md` |
 
 ### 修法要点（按优先级）
 
