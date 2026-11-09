@@ -1,23 +1,18 @@
 // ===========================================================================
-// Windows 空实现（设计性不支持）
+// 平台拆分：本 TU 只装 Linux 实现（Windows 见 src/os/proc_win.cpp）
 // ===========================================================================
 //
-// 进程管理依赖 fork/execve/waitpid/setuid/setgid/RLIMIT/terminal 控制。
+// 进程管理依赖 fork/execve/waitpid/setuid/setgid/RLIMIT/terminal 控制，
+// 这些在 Windows 上没有等价物（见 important_docs/platform_diff_code/
+// by-module/os.md §0.4 与 §1.8）。
 //
-// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
-// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
-// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
-// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
-// 这里拿一个「看起来能用」的半成品。
-#if defined(_WIN32)
-
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
-
-#else
+// 历史上这里用 `#if defined(_WIN32)` 把 Windows 版 CreateProcessW 实现写在
+// RealBackend::Spawn 的**函数体内**，而外层 `#else` 早已把它判成非 Windows，
+// 于是那 195 行从未被编译过（函数体内定义 namespace，一旦展开即语法错误）。
+// 现在 Windows 版整段搬到 src/os/proc_win.cpp，由 CMake 在
+// $<PLATFORM_ID:Windows> 下加入 go2cpp_os；本 TU 在 Windows 构建里只留一个
+// 非空替身（避免 -Wpedantic 的空 TU 警告），不定义任何 go2cpp::os 符号。
+#if !defined(_WIN32)
 
 /**
  * @file proc.cpp
@@ -40,12 +35,6 @@ inline constexpr bool kWin32Unsupported = true;
  */
 #include "go2cpp/os/proc.hpp"
 
-#if defined(_WIN32)
-#include <windows.h>
-#include <io.h>
-#include <fcntl.h>
-#include <cstdint>
-#endif
 
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/logging/log.hpp"
@@ -916,203 +905,6 @@ private:
  * - 不变量：成功返回的句柄中 pid 有效且 stdio 通道已就绪。
  */
 Result<SpawnedProcess> RealBackend::Spawn(const ProcessOptions& options) {
-#if defined(_WIN32)
-namespace {
-
-/// @brief 把一个 Win32 管道句柄转成 CRT fd（失败返回 -1）。
-int HandleToFd(HANDLE handle, int flags) noexcept {
-  if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
-    return -1;
-  }
-  const int fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(handle), flags);
-  if (fd < 0) {
-    ::CloseHandle(handle);
-  }
-  return fd;
-}
-
-/// @brief 按 Windows 命令行规则给单个参数加引号（含空格/制表/引号时）。
-std::wstring QuoteArg(const std::wstring& arg) {
-  if (arg.find_first_of(L" \t\"") == std::wstring::npos) {
-    return arg;
-  }
-  std::wstring out;
-  out.push_back(L'"');
-  for (wchar_t ch : arg) {
-    if (ch == L'"') {
-      out.push_back(L'\\');
-    }
-    out.push_back(ch);
-  }
-  out.push_back(L'"');
-  return out;
-}
-
-/// @brief UTF-8 → UTF-16。
-std::wstring ToWide(const std::string& s) {
-  if (s.empty()) {
-    return {};
-  }
-  const int need = ::MultiByteToWideChar(CP_UTF8, 0, s.data(),
-                                         static_cast<int>(s.size()), nullptr, 0);
-  if (need <= 0) {
-    return {};
-  }
-  std::wstring out(static_cast<std::size_t>(need), L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()),
-                        out.data(), need);
-  return out;
-}
-
-}  // namespace
-
-Result<SpawnedProcess> RealBackend::Spawn(const ProcessOptions& options) {
-  if (options.argv.empty() || options.argv[0].empty()) {
-    return MakeError(ProcErrorCode::kInvalidArgument, EINVAL, "argv 不能为空",
-                     "Process::Spawn");
-  }
-  // step1: 拒绝不支持的选项（明确报错，不静默忽略）
-  if (!options.cpu_affinity.empty() || options.sched_policy != -1 ||
-      options.nice != 0) {
-    return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
-                     "Windows 不支持 nice/cpu_affinity/sched_policy",
-                     "Process::Spawn");
-  }
-  if (options.new_session || options.set_umask ||
-      options.oom_score_adj != -2147483647 - 1 || options.uid.has_value() ||
-      options.gid.has_value() || options.set_groups ||
-      !options.rlimits.empty()) {
-    return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
-                     "Windows 不支持 new_session/umask/oom/uid/gid/rlimits",
-                     "Process::Spawn");
-  }
-  if (options.stdin_mode == StdioMode::kPty ||
-      options.stdout_mode == StdioMode::kPty ||
-      options.stderr_mode == StdioMode::kPty) {
-    return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
-                     "Windows 无 PTY（posix_openpt）", "Process::Spawn");
-  }
-
-  // step2: 构造命令行（argv[0] 作为 lpApplicationName，整串作为 lpCommandLine）
-  std::wstring cmdline;
-  for (std::size_t i = 0; i < options.argv.size(); ++i) {
-    if (i != 0) cmdline.push_back(L' ');
-    cmdline += QuoteArg(ToWide(options.argv[i]));
-  }
-  const std::wstring app = ToWide(options.argv[0]);
-
-  // step3: 构造环境块（\0 分隔 + \0\0 结尾）
-  std::wstring env_block;
-  if (!options.env_clear) {
-    // 继承父环境：GetEnvironmentStringsW 已带结尾双 \0
-    LPWCH parent = ::GetEnvironmentStringsW();
-    if (parent != nullptr) {
-      env_block.assign(parent);
-      ::FreeEnvironmentStringsW(parent);
-      if (!env_block.empty() && env_block.back() == L'\0') {
-        env_block.pop_back();  // 去掉一个 \0，下面统一补
-      }
-    }
-  }
-  for (const auto& kv : options.env) {
-    env_block += ToWide(kv);
-    env_block.push_back(L'\0');
-  }
-  if (env_block.empty() || env_block.back() != L'\0') {
-    env_block.push_back(L'\0');
-  }
-  env_block.push_back(L'\0');
-
-  // step4: 建三条标准流（kPipe: CreatePipe；kInherit: 用父句柄；kNull: NUL）
-  SECURITY_ATTRIBUTES sa{};
-  sa.nLength = sizeof(sa);
-  sa.bInheritHandle = TRUE;
-  sa.lpSecurityDescriptor = nullptr;
-
-  HANDLE child_in = nullptr, child_out = nullptr, child_err = nullptr;
-  HANDLE parent_in = nullptr, parent_out = nullptr, parent_err = nullptr;
-  auto make_pipe = [&](HANDLE* read_end, HANDLE* write_end) -> bool {
-    if (!::CreatePipe(read_end, write_end, &sa, 0)) return false;
-    ::SetHandleInformation(*write_end, HANDLE_FLAG_INHERIT, 0);
-    return true;
-  };
-
-  if (options.stdin_mode == StdioMode::kPipe) {
-    if (!make_pipe(&child_in, &parent_in)) {
-      return MakeError(ProcErrorCode::kSpawn, static_cast<int>(::GetLastError()),
-                       "CreatePipe(stdin) 失败", "Process::Spawn");
-    }
-  } else if (options.stdin_mode == StdioMode::kNull) {
-    child_in = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ, &sa,
-                             OPEN_EXISTING, 0, nullptr);
-  } else {
-    child_in = ::GetStdHandle(STD_INPUT_HANDLE);
-  }
-  if (options.stdout_mode == StdioMode::kPipe) {
-    if (!make_pipe(&parent_out, &child_out)) {
-      return MakeError(ProcErrorCode::kSpawn, static_cast<int>(::GetLastError()),
-                       "CreatePipe(stdout) 失败", "Process::Spawn");
-    }
-  } else if (options.stdout_mode == StdioMode::kNull) {
-    child_out = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa,
-                              OPEN_EXISTING, 0, nullptr);
-  } else {
-    child_out = ::GetStdHandle(STD_OUTPUT_HANDLE);
-  }
-  if (options.stderr_mode == StdioMode::kPipe) {
-    if (!make_pipe(&parent_err, &child_err)) {
-      return MakeError(ProcErrorCode::kSpawn, static_cast<int>(::GetLastError()),
-                       "CreatePipe(stderr) 失败", "Process::Spawn");
-    }
-  } else if (options.stderr_mode == StdioMode::kNull) {
-    child_err = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa,
-                              OPEN_EXISTING, 0, nullptr);
-  } else {
-    child_err = ::GetStdHandle(STD_ERROR_HANDLE);
-  }
-
-  // step5: CreateProcessW
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdInput = child_in;
-  si.hStdOutput = child_out;
-  si.hStdError = child_err;
-  PROCESS_INFORMATION pi{};
-  const std::wstring cwd = ToWide(options.cwd);
-  const DWORD flags = options.use_path_search ? 0 : 0;  // lpApplicationName 已给出路径
-  const BOOL ok = ::CreateProcessW(
-      app.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags,
-      env_block.empty() ? nullptr : env_block.data(),
-      cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
-  if (!ok) {
-    const int err = static_cast<int>(::GetLastError());
-    if (parent_in) ::CloseHandle(parent_in);
-    if (parent_out) ::CloseHandle(parent_out);
-    if (parent_err) ::CloseHandle(parent_err);
-    return MakeError(ProcErrorCode::kSpawn, err, "CreateProcessW 失败",
-                     "Process::Spawn");
-  }
-  ::CloseHandle(pi.hThread);
-  ::CloseHandle(pi.hProcess);  // Wait/Kill 用 OpenProcess(pid) 重新打开
-
-  // step6: 组装 SpawnedProcess（父侧管道转 fd）
-  SpawnedProcess out{};
-  out.pid = static_cast<pid_t>(pi.dwProcessId);
-  out.ppid = static_cast<pid_t>(::GetCurrentProcessId());
-  out.pgid = out.pid;  // Windows 无进程组；用 pid 占位
-  out.stdin_fd = parent_in ? HandleToFd(parent_in, _O_WRONLY | _O_BINARY) : -1;
-  out.stdout_fd = parent_out ? HandleToFd(parent_out, _O_RDONLY | _O_BINARY) : -1;
-  out.stderr_fd = parent_err ? HandleToFd(parent_err, _O_RDONLY | _O_BINARY) : -1;
-  out.pty = false;
-  out.started_monotonic = std::chrono::steady_clock::now();
-  out.started_wall = std::chrono::system_clock::now();
-  // /proc/<pid>/stat 快照：Windows 无 /proc，has_stat=false
-  out.has_stat = false;
-  return out;
-}
-
-#else
     if (options.argv.empty() || options.argv[0].empty()) {
         return MakeError(ProcErrorCode::kInvalidArgument, EINVAL, "argv 不能为空",
                          "Process::Spawn");
@@ -1443,7 +1235,6 @@ Result<SpawnedProcess> RealBackend::Spawn(const ProcessOptions& options) {
     }
     return spawned;
 }
-#endif  // !defined(_WIN32)
 
 /**
  * @brief 等待指定子进程退出，支持超时与 pidfd 事件驱动。
@@ -2657,4 +2448,13 @@ ProcessDefaults LoadProcessDefaults() {
 
 }  // namespace go2cpp::os
 
-#endif  // defined(_WIN32)
+#else
+
+// Windows：进程实现见 src/os/proc_win.cpp（CreateProcessW 后端）。
+// 本分支只提供非空 TU 的替身——Windows 上的 go2cpp_os 仍缺 Process/Run 等
+// 符号，需要进程能力时请显式依赖 proc_win.cpp 并补齐其待接线清单。
+namespace go2cpp::os::detail {
+inline constexpr bool kProcWindowsImplInSeparateTu = true;
+}  // namespace go2cpp::os::detail
+
+#endif  // !defined(_WIN32)

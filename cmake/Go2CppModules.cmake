@@ -281,8 +281,13 @@ add_library(go2cpp_rand ${CMAKE_CURRENT_SOURCE_DIR}/src/math/rand.cpp)
 # 依赖 config（src/os/config.cpp 用 Config::SaveToFile 导出 app.ini）。
 # os 模块：文件/目录/环境变量/参数 + 多进程/IPC（R1-R31）。走裸 syscall
 # 绕过 Hook（见 os/proc.hpp 的边界论证），依赖 config 与 io（IOManager 异步适配）。
+# 进程后端按平台分 TU（P0-2）：Linux 的 fork/exec 实现在 proc.cpp，Windows 的
+# CreateProcessW 实现在 proc_win.cpp。后者原来写在 proc.cpp 的 Spawn 函数体内、
+# 被外层 #else 判死，从未编译过（见 important_docs/platform_diff_code/by-module/os.md §0.4）。
+# 用 generator expression 与 src/concurrency/context_backend_win32.cpp 的既有做法一致。
 add_library(go2cpp_os
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/proc.cpp
+    $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/src/os/proc_win.cpp>
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/dir.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/file.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/os/os.cpp
@@ -352,17 +357,22 @@ add_library(go2cpp_hash
 set_target_properties(go2cpp_hash PROPERTIES EXPORT_NAME hash)
 add_library(go2cpp::hash ALIAS go2cpp_hash)
 
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)
+# hook 目标按平台分派（P0-1）：原先外层是 `Linux AND GO2CPP_BUILD_HOOK`，
+# 内层再判 `if(WIN32)`——内层永远为假，于是 hook_win32_stub.cpp 从未被编译。
+# 现在 Windows 分支提到外层：Windows 恒建 stub 目标（enabled() 恒 false、
+# 所有系统调用直通），不参与 LD_PRELOAD；Linux 仍由 GO2CPP_BUILD_HOOK 控制。
+if (WIN32)
     # Windows 上没有 LD_PRELOAD 等价物：用空实现 stub（enabled() 恒 false，
     # 所有系统调用直通、不 fiber 化）。见 docs/reports/go-cross-platform-study.md
-    if(WIN32)
-        add_library(go2cpp_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/network/hook_win32_stub.cpp)
-    else()
-        add_library(go2cpp_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/network/hook.cpp)
-    endif()
+    add_library(go2cpp_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/network/hook_win32_stub.cpp)
     # hook 是 LD_PRELOAD 拦截器：拦截语义依赖「调用方经 PLT 走动态符号解析」。
     # LTO 可能把库内调用改写为直接调用/内联而绕过拦截点，所以它是全项目
     # 唯一显式关闭 IPO 的目标（见 cmake/Go2CppLto.cmake）。
+    set_target_properties(go2cpp_hook PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION OFF)
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)
+    add_library(go2cpp_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/network/hook.cpp)
+    # 同上：LD_PRELOAD 拦截器必须关 IPO，否则库内调用被内联后绕过拦截点。
     set_target_properties(go2cpp_hook PROPERTIES
         INTERPROCEDURAL_OPTIMIZATION OFF)
 endif()
@@ -588,7 +598,14 @@ else()
     target_compile_definitions(go2cpp_network PRIVATE GO2CPP_WITH_TLS=0)
     message(STATUS "TLS transport: OFF (TlsTransport stubs; OpenSSL not linked)")
 endif()
-if (TARGET go2cpp_hook)
+# hook 的链接依赖只在 Linux 需要：interposer 要 park 到 IOManager（go2cpp_io）
+# 并用 fiber（go2cpp_fiber）接管系统调用；Windows 的 stub 只是符号占位，
+# 不调用任何 io/fiber 函数，链进去反而会迫使 MinGW 去构建 POSIX-only 的 io
+# （P0-1 的直接后果：hook_win32_stub 一被真正编译，链接就撞上 go2cpp_io 的
+#  WSA/ws2_32 依赖）。
+if (WIN32)
+    # Windows stub 无额外链接依赖（enabled() 恒 false，不触达 IOManager）。
+elseif (TARGET go2cpp_hook)
     target_link_libraries(go2cpp_hook PUBLIC go2cpp_io go2cpp_fiber
                           go2cpp_config ${CMAKE_DL_LIBS})
 endif()
