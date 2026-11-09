@@ -216,3 +216,16 @@ libevent **2.1.8**、OpenSSL **4.0.3**、CPython **3.8.2**、boost **1.83**（�
   - **我的一个错（已补救）**：提交 `04fc20e` 时脚本用 `git status --short -- tests/` 收集 untracked，
     **误扫进 3 个他人文件**（`tests/bench/gen/*`、`http_loadgen.go`）；已用 `74388b0` `git rm --cached`
     移除（**磁盘保留**）。教训：**按 agent 报告的精确文件清单提交，不用 `git status` 全量扫**。
+
+- **2026-11-09 18:10（R6 · 待重构全清 + TODO 全清）**：
+  - **`#40`/`#41` `m_fd` 截断全部修完**（方案 B，`SocketHandle`）：`platform/net_types.hpp` 提升
+    `SocketHandle`/`kInvalidSocket`/`ToNative`/`IsValidSocket`（`b8185bf` 修 POSIX 可见性）；
+    `bento` 12 文件 256 处（`13343e2`）、`tunnel`+`rpc` 4 文件 40 处（`1c5a956`）、
+    `tcp_proxy` 33 处（`db12bc6` + 3 个补漏 `083dea1`/`511fef7`/`95b36bf`）。
+    **验收**：`socket 类「与 0 比较」残留 0 处**；`int m_fd` 残留 0（`fetch` 的 `m_file_fd` 是文件 fd，合法）。
+  - **`TODO-1` Error 宽松 API**（`2274cc9`）：3 接口 + `docs/modules/loose-api.md`（196 行）
+    + **532 checks** + **变异测试**（改回旧映射能抓 1 失败）；用户随后指出「新接口应用 `Result<T>`
+    + 结构化绑定」→ 已补 §5（`9882746`）。
+  - **`TODO-2` 测试接线**（`0725604`）：根 ctest **208 → 228（+20）**，新增 20 个全 Passed。
+  - **教训**：`SocketHandle` 第一次插到 `_WIN32` 分支内导致 POSIX 构建失败（`a1a7b200` 发现，我修）；
+    `tcp_proxy` 的 `fd >= 0` 判断改了 4 轮才干净——**无符号句柄类型必须全局扫「与 0 比较」**。

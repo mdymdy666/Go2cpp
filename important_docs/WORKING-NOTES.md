@@ -24,8 +24,8 @@
 | `P0_questions/` | ✅ **9/9 已决策**（`待决策` 残留 0）；空接口全部改「返回错误」（`d1b2b6b`）|
 | `PlatformAbilityError` | ✅ 代码落地（`7daabd5`）：`kPlatformUnsupported=23` + 工厂 + log-only 开关；**38 checks 全过** |
 | `platform_diff_code/AUDIT-R2` | ✅ 审查台账落盘；四档 **211/211**、行号 **15/15**、可执行性 **C/E=0**（`1836762`）|
-| 待重构清单 | **40 条**：**39 已处理**（P0 6 条全修 + `#5` 收尾），剩 **#40 `m_fd` 截断**（方案 B 进行中） |
-| 在跑 agent | `3a860037`（TODO-1）、`dddac568`（TODO-2）、`9638c3f0`（bento SocketHandle）、`a1a7b200`（tunnel+rpc SocketHandle） |
+| 待重构清单 | **41 条**：**全部处理**（P0 6 条全修；`#40`/`#41` 的 `m_fd` 截断已全部 `SocketHandle` 化，socket 类「与 0 比较」残留 **0**） |
+| 在跑 agent | **无**（全部完成；4 个 TODO/迁移都已提交） |
 
 ---
 
