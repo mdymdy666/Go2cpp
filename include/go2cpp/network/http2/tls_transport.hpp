@@ -58,6 +58,8 @@
  */
 #pragma once
 
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative / IsValidSocket
+
 #include "go2cpp/network/http2/transport.hpp"
 #include "go2cpp/network/socket.hpp"
 
@@ -235,8 +237,9 @@ private:
     /// 保护 m_last_error；RecordSslError() 写、LastErrorString() 读。
     mutable std::mutex m_error_mutex;
     /// socket 句柄副本；构造时取，WaitFor() 与自定义 BIO 使用。
-    /// 用 `std::intptr_t`：Windows 的 `SOCKET` 是 64 位，int 会截断。
-    std::intptr_t m_fd{-1};
+    /// 用 `SocketHandle`：Windows 的 `SOCKET` 是 64 位无符号，int 会截断；
+    /// 无效值用 `kInvalidSocket`。
+    SocketHandle m_fd{kInvalidSocket};
     /// 是否已挂上 send(MSG_NOSIGNAL) 的自定义 BIO：true 时 SSL_* 不再
     /// 产生 SIGPIPE，写路径跳过 ScopedSigpipeBlock 的信号系统调用。
     bool m_nosignal_bio{false};

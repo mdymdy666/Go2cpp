@@ -25,7 +25,7 @@
 
 class BlockingSocketWaiter final : public go2cpp::net::SocketWaiter {
 public:
-    int wait(std::intptr_t, go2cpp::io::IOEvent,
+    int wait(SocketHandle, go2cpp::io::IOEvent,
              std::chrono::milliseconds) override {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_entered = true;

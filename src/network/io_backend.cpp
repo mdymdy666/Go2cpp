@@ -44,11 +44,11 @@ public:
 
     /// 创建 epoll 和跨线程唤醒 eventfd，并安装内部唤醒事件。
     bool initialize(int* error) noexcept override {
-        if (m_epoll_fd >= 0) { if (error) *error = 0; return true; }
+        if (m_epoll_fd != -1) { if (error) *error = 0; return true; }
         m_epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
-        if (m_epoll_fd < 0) { if (error) *error = errno ? errno : EIO; return false; }
+        if (m_epoll_fd == -1) { if (error) *error = errno ? errno : EIO; return false; }
         m_wake_fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-        if (m_wake_fd < 0) { const int e = errno ? errno : EIO; close_fds(); if (error) *error = e; return false; }
+        if (m_wake_fd == -1) { const int e = errno ? errno : EIO; close_fds(); if (error) *error = e; return false; }
         epoll_event event{}; event.events = EPOLLIN; event.data.u64 = kWakeToken;
         if (::epoll_ctl(m_epoll_fd, EPOLL_CTL_ADD, m_wake_fd, &event) != 0) {
             const int e = errno ? errno : EIO; close_fds(); if (error) *error = e; return false;
@@ -73,9 +73,9 @@ public:
     bool supports_one_shot() const noexcept override { return false; }
 
     /// 将统一读写兴趣转换为 epoll 事件并注册代际 token。
-    int add_or_modify(std::intptr_t fd, std::uint32_t interest,
+    int add_or_modify(SocketHandle fd, std::uint32_t interest,
                       std::uint64_t token, bool modify) noexcept override {
-        if (m_epoll_fd < 0 || fd < 0 || token == kWakeToken) return EINVAL;
+        if (m_epoll_fd == -1 || !IsValidSocket(fd) || token == kWakeToken) return EINVAL;
         // IOManager 每次只唤醒一个等待者，剩余等待者仍需要收到下一次就绪通知。
         // 边缘触发下不能依赖「状态仍在」重复上报：消费事件的一方必须读到
         // EAGAIN，再由 IOManager 用 EPOLL_CTL_MOD 重新 arm 下一个等待者。
@@ -93,8 +93,8 @@ public:
         event.data.u64 = token;
         int operation = modify ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
         // epoll 的 `epfd`/`fd` 参数在 Linux 上就是 int：句柄由 IOManager
-        // 以 std::intptr_t 承载，进入内核边界时显式收窄（Linux fd 必为 int 范围）。
-        const int native_fd = static_cast<int>(fd);
+        // 以 SocketHandle 承载，进入内核边界时必须经 ToNative 转回 int。
+        const int native_fd = ToNative(fd);
         if (::epoll_ctl(m_epoll_fd, operation, native_fd, &event) == 0) return 0;
         const int first = errno ? errno : EIO;
         if (!modify && first == EEXIST) operation = EPOLL_CTL_MOD;
@@ -105,16 +105,16 @@ public:
     }
 
     /// 删除 fd 的 epoll 注册；fd 已关闭时按幂等删除处理。
-    int remove(std::intptr_t fd) noexcept override {
-        if (m_epoll_fd < 0 || fd < 0) return EINVAL;
-        if (::epoll_ctl(m_epoll_fd, EPOLL_CTL_DEL, static_cast<int>(fd), nullptr) == 0) return 0;
+    int remove(SocketHandle fd) noexcept override {
+        if (m_epoll_fd == -1 || !IsValidSocket(fd)) return EINVAL;
+        if (::epoll_ctl(m_epoll_fd, EPOLL_CTL_DEL, ToNative(fd), nullptr) == 0) return 0;
         return errno == ENOENT || errno == EBADF ? 0 : (errno ? errno : EIO);
     }
 
     /// 阻塞等待 epoll 事件并转换为平台无关的事件位。
     int wait(BackendEvent* output, std::size_t capacity,
              int timeout_ms) noexcept override {
-        if (m_epoll_fd < 0 || output == nullptr || capacity == 0) return -EINVAL;
+        if (m_epoll_fd == -1 || output == nullptr || capacity == 0) return -EINVAL;
         constexpr std::size_t kMaxEvents = 256;
         const int bounded = static_cast<int>(capacity > kMaxEvents ? kMaxEvents : capacity);
         epoll_event events[kMaxEvents]{};
@@ -136,13 +136,13 @@ public:
 
     /// 向 eventfd 写入唤醒计数，使 poller 重新计算超时和注册表。
     void wake() noexcept override {
-        if (m_wake_fd < 0) return;
+        if (m_wake_fd == -1) return;
         const std::uint64_t value = 1;
         (void)::syscall(SYS_write, m_wake_fd, &value, sizeof(value));
     }
     /// 由 poller 线程排空 eventfd，合并多个待处理唤醒。
     void drain_wake() noexcept override {
-        if (m_wake_fd < 0) return;
+        if (m_wake_fd == -1) return;
         std::uint64_t value = 0;
         while (::syscall(SYS_read, m_wake_fd, &value, sizeof(value)) ==
                static_cast<long>(sizeof(value))) {}
@@ -153,8 +153,8 @@ public:
 private:
     /// 以原始系统调用关闭描述符，避免被用户 hook 再次拦截。
     void close_fds() noexcept {
-        if (m_wake_fd >= 0) { (void)::syscall(SYS_close, m_wake_fd); m_wake_fd = -1; }
-        if (m_epoll_fd >= 0) { (void)::syscall(SYS_close, m_epoll_fd); m_epoll_fd = -1; }
+        if (m_wake_fd != -1) { (void)::syscall(SYS_close, m_wake_fd); m_wake_fd = -1; }
+        if (m_epoll_fd != -1) { (void)::syscall(SYS_close, m_epoll_fd); m_epoll_fd = -1; }
     }
     int m_epoll_fd{-1};
     int m_wake_fd{-1};

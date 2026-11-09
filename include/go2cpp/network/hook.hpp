@@ -80,10 +80,10 @@ inline IOManager* BoundIOManager() noexcept { return bound_io_manager(); }
  * 构造函数里调用：任意来源的 fd（socketpair、用户自己的 socket）可能依赖
  * `set_waiter()` 注册的自定义等待器，强制 park 会改变该语义。
  *
- * @param fd 目标文件描述符；负值或未接管时无操作。
+ * @param fd 目标 socket 句柄（SocketHandle）；无效值或未接管时无操作。
  * @note 只影响 Hook 的 park 判定，不改变内核 fd 标志。
  */
-void mark_system_nonblocking(std::intptr_t fd) noexcept;
+void mark_system_nonblocking(SocketHandle fd) noexcept;
 
 /** @brief 设置 Hook connect 调用使用的默认超时。 */
 void set_connect_timeout(std::chrono::milliseconds timeout) noexcept;

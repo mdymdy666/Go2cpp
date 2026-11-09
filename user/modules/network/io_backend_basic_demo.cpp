@@ -26,12 +26,12 @@ public:
         }
         return true;
     }
-    int add_or_modify(std::intptr_t, std::uint32_t, std::uint64_t,
+    int add_or_modify(SocketHandle, std::uint32_t, std::uint64_t,
                       bool) noexcept override {
         ++add_calls;
         return 0;
     }
-    int remove(std::intptr_t) noexcept override { return 0; }
+    int remove(SocketHandle) noexcept override { return 0; }
     int wait(go2cpp::io::BackendEvent*, std::size_t, int) noexcept override { return 0; }
     void wake() noexcept override { ++wake_calls; }
     void drain_wake() noexcept override {}

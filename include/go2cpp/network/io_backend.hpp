@@ -1,4 +1,6 @@
 #pragma once
+
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative / IsValidSocket
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -45,14 +47,15 @@ public:
     virtual bool supports_one_shot() const noexcept { return false; }
     /**
      * @brief 注册或修改 fd 的 readiness。
-     * @param fd 文件描述符。 @param interest 统一读写位（读 0x01、写 0x02）。
+     * @param fd 内部 socket 句柄（SocketHandle，传系统调用前用 ToNative）。
+     * @param interest 统一读写位（读 0x01、写 0x02）。
      * @param token 一次性代际令牌。 @param modify 是否修改已有注册。
      * @return 成功 0，否则 errno 风格错误码。
      */
-    virtual int add_or_modify(std::intptr_t fd, std::uint32_t interest,
+    virtual int add_or_modify(SocketHandle fd, std::uint32_t interest,
                               std::uint64_t token, bool modify) noexcept = 0;
-    /** @brief 移除 fd 注册；目标已不存在时也返回 0。 */
-    virtual int remove(std::intptr_t fd) noexcept = 0;
+    /** @brief 移除 fd 注册（SocketHandle）；目标已不存在时也返回 0。 */
+    virtual int remove(SocketHandle fd) noexcept = 0;
     /**
      * @brief 等待就绪事件。
      * @param output 输出数组（容量必须大于 0）。 @param capacity 数组容量。

@@ -55,9 +55,9 @@ class WsaPollBackend final : public IOBackend {
     return m_wake.Open();
   }
 
-  int add_or_modify(std::intptr_t fd, std::uint32_t interest,
+  int add_or_modify(SocketHandle fd, std::uint32_t interest,
                     std::uint64_t token, bool modify) noexcept override {
-    if (fd < 0) return EINVAL;
+    if (!IsValidSocket(fd)) return EINVAL;
     for (auto& entry : m_entries) {
       if (entry.fd == fd) {
         if (!modify) return EEXIST;
@@ -71,7 +71,7 @@ class WsaPollBackend final : public IOBackend {
     return 0;
   }
 
-  int remove(std::intptr_t fd) noexcept override {
+  int remove(SocketHandle fd) noexcept override {
     for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
       if (it->fd == fd) {
         m_entries.erase(it);
@@ -88,13 +88,9 @@ class WsaPollBackend final : public IOBackend {
     const std::size_t batch = std::min(capacity, m_entries.size());
     m_scratch.resize(batch);
     for (std::size_t i = 0; i < batch; ++i) {
-      // 句柄按位模式还原：`std::intptr_t` 与 `SOCKET`（UINT_PTR）同宽，
-      // static_cast 走模转换、reinterpret_cast 走位模式，这里用后者避免
-      // 符号位影响诊断输出；两者生成的指令相同。
-      // intptr_t 是有符号 64 位、SOCKET 是无符号 64 位：先转 uintptr_t 保留位模式，
-      // 再窄化到 SOCKET；直接 reinterpret_cast 会因符号性不同被 GCC 拒绝。
-      m_scratch[i].fd = static_cast<SOCKET>(
-          static_cast<std::uintptr_t>(m_entries[i].fd));
+      // 内部句柄统一经 ToNative 转回原生 `SOCKET`（UINT_PTR），
+      // 由 platform/net_types.hpp 保证位模式不变。
+      m_scratch[i].fd = ToNative(m_entries[i].fd);
       m_scratch[i].events = InterestToEvents(m_entries[i].interest);
       m_scratch[i].revents = 0;
     }
@@ -152,7 +148,7 @@ class WsaPollBackend final : public IOBackend {
 
  private:
   struct Entry {
-    std::intptr_t fd;
+    SocketHandle fd;
     std::uint32_t interest;
     std::uint64_t token;
   };

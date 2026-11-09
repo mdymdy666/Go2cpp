@@ -493,8 +493,8 @@ std::array<DescriptorStripe, kDescriptorStripeCount>& descriptor_stripes() {
     return stripes;
 }
 
-/// 返回 fd 所属的描述符表条带。负数 fd 会落到某个条带但必然查不到，
-/// 调用方在此之前都已经做过 fd < 0 判断。
+/// 返回 fd 所属的描述符表条带。负值 fd 会落到某个条带但必然查不到，
+/// 调用方在此之前都已经做过 fd == -1 判断。
 DescriptorStripe& descriptor_stripe_for(int fd) noexcept {
     return descriptor_stripes()[static_cast<std::size_t>(
                                     static_cast<unsigned int>(fd)) &
@@ -555,7 +555,7 @@ bool inspect_socket(int fd) noexcept {
 
 std::shared_ptr<Descriptor> adopt_socket(int fd) {
     DescriptorGuard lifecycle(fd);
-    if (fd < 0 || !s_originals.m_fcntl || !inspect_socket(fd)) {
+    if (fd == -1 || !s_originals.m_fcntl || !inspect_socket(fd)) {
         return {};
     }
 
@@ -627,7 +627,7 @@ bool inspect_fifo(int fd) noexcept {
 // EAGAIN 才去 epoll 等），并且 fcntl hook 会对用户隐藏这个内部位。
 std::shared_ptr<Descriptor> adopt_fifo(int fd) {
     DescriptorGuard lifecycle(fd);
-    if (fd < 0 || !s_originals.m_fcntl || !inspect_fifo(fd)) {
+    if (fd == -1 || !s_originals.m_fcntl || !inspect_fifo(fd)) {
         return {};
     }
 
@@ -682,7 +682,7 @@ std::shared_ptr<Descriptor> try_adopt_fifo(int fd) noexcept {
 
 void register_new_socket(int fd, bool user_nonblocking) {
     DescriptorGuard lifecycle(fd);
-    if (fd < 0 || !s_originals.m_fcntl) {
+    if (fd == -1 || !s_originals.m_fcntl) {
         return;
     }
     const int flags = invoke_real(s_originals.m_fcntl, fd, F_GETFL);
@@ -890,7 +890,7 @@ void restore_failed_replacement(
 }
 
 bool source_fd_is_valid(int fd) noexcept {
-    if (fd < 0 || !s_originals.m_fcntl) {
+    if (fd == -1 || !s_originals.m_fcntl) {
         return false;
     }
     return invoke_real(s_originals.m_fcntl, fd, F_GETFD) >= 0;
@@ -1487,10 +1487,10 @@ SleepOutcome cooperative_sleep_for(Duration duration) {
     }
 
     int fd = t_sleep_eventfd;
-    if (fd < 0) {
+    if (fd == -1) {
         fd = static_cast<int>(
             ::syscall(SYS_eventfd2, 0, EFD_NONBLOCK | EFD_CLOEXEC));
-        if (fd < 0) {
+        if (fd == -1) {
             return SleepOutcome::Unavailable;
         }
         t_sleep_eventfd = fd;
@@ -1661,13 +1661,13 @@ namespace go2cpp::hook {
  *          退化成 Socket 层的 100ms 分片轮询（每片一次 DEL+ADD）。
  * @param fd 目标描述符；负值或无法接管时静默返回。
  */
-void mark_system_nonblocking(std::intptr_t handle) noexcept {
+void mark_system_nonblocking(SocketHandle handle) noexcept {
     // hook 层是 Linux 专有实现（LD_PRELOAD），Linux 的 fd 必在 int 范围；
-    // 内部仍按 int 处理，避免把 x86-64 的 64 位收窄动作扩散到整个文件。
-    const int fd = static_cast<int>(handle);
-    if (fd < 0) {
+    // 内部按原生 int 处理，避免把 64 位句柄的收窄动作扩散到整个文件。
+    if (!IsValidSocket(handle)) {
         return;
     }
+    const int fd = ToNative(handle);
     try {
         // 允许懒接管：Socket::accept() 在 Linux 上可能在普通线程里调用
         // （benchmark/服务器主循环就是这样），此时 Hook 的 accept4 分支因为
@@ -2339,7 +2339,7 @@ int socket(int domain, int type, int protocol) {
         return -1;
     }
     const int fd = invoke_real(s_originals.m_socket, domain, type, protocol);
-    if (fd >= 0 && cooperative_manager()) {
+    if (fd != -1 && cooperative_manager()) {
         try_register_new_socket(fd, (type & SOCK_NONBLOCK) != 0);
     }
     return fd;
@@ -2594,7 +2594,7 @@ int dup(int old_fd) {
     }
     DescriptorGuard lifecycle(old_fd);
     const int new_fd = invoke_real(s_originals.m_dup, old_fd);
-    if (new_fd >= 0) {
+    if (new_fd != -1) {
         try_clone_descriptor(old_fd, new_fd);
     }
     return new_fd;
@@ -2609,7 +2609,7 @@ int dup2(int old_fd, int new_fd) {
     DescriptorGuard lifecycle(new_fd);
     // dup2(old, old) 按文档是空操作。此时不要使描述符 token 失效，也不要
     // 唤醒无关的 waiter。
-    if (old_fd == new_fd || new_fd < 0 || !source_fd_is_valid(old_fd)) {
+    if (old_fd == new_fd || new_fd == -1 || !source_fd_is_valid(old_fd)) {
         return invoke_real(s_originals.m_dup2, old_fd, new_fd);
     }
 
@@ -2638,7 +2638,7 @@ int dup3(int old_fd, int new_fd, int flags) {
     DescriptorGuard lifecycle(new_fd);
     // dup3 会在不触碰目标的情况下拒绝相同描述符和未知标志。对这些确定性失败
     // 不要发出伪关闭通知；源校验也让 dup3(-1, target, ...) 保持透明。
-    if (old_fd == new_fd || new_fd < 0 ||
+    if (old_fd == new_fd || new_fd == -1 ||
         (flags & ~O_CLOEXEC) != 0 || !source_fd_is_valid(old_fd)) {
         return invoke_real(s_originals.m_dup3, old_fd, new_fd, flags);
     }

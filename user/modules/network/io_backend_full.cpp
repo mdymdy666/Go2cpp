@@ -34,7 +34,7 @@ public:
         }
         return true;
     }
-    int add_or_modify(std::intptr_t fd, std::uint32_t events,
+    int add_or_modify(SocketHandle fd, std::uint32_t events,
                       std::uint64_t data, bool enable) noexcept override {
         ++add_calls;
         last_fd = fd;
@@ -43,7 +43,7 @@ public:
         last_enable = enable;
         return 0;
     }
-    int remove(std::intptr_t fd) noexcept override {
+    int remove(SocketHandle fd) noexcept override {
         ++remove_calls;
         last_removed_fd = fd;
         return 0;
@@ -66,11 +66,11 @@ public:
     int wake_calls{0};
     int drain_calls{0};
     int shutdown_calls{0};
-    std::intptr_t last_fd{-1};
+    SocketHandle last_fd{kInvalidSocket};
     std::uint32_t last_events{0};
     std::uint64_t last_data{0};
     bool last_enable{false};
-    std::intptr_t last_removed_fd{-1};
+    SocketHandle last_removed_fd{kInvalidSocket};
     std::size_t last_wait_capacity{0};
     int last_wait_timeout{0};
 };

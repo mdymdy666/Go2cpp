@@ -1090,7 +1090,7 @@ bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
 #else
     const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC);
 #endif
-    if (fd < 0) return false;
+    if (fd == -1) return false;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     off_t offset = static_cast<off_t>(file.offset);
     std::uint64_t remaining = file.length;

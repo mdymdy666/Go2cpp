@@ -176,6 +176,8 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 39 | **eBPF 探针的 Windows 降级两种混用**：`tcp_monitor.cpp:17` 空 TU、`net_ebpf_monitor.cpp:440` 错误串——同一能力两套降级、且都没有能力位 | `bpf/`（7 探针/49 处 `SEC()`） | 架构 | **P1** | `Q09-ebpf.md` |
 | 40 | **`bento` 的 `m_fd` 是 `int`**：Win64 的 `SOCKET` 是 `UINT_PTR`（8 字节），存进 `int` 会截断——高句柄值场景会失效 | `include/go2cpp/bento/net/link.hpp`（`m_fd` 声明） | 正确性 | **P1** | `#5` 修复时发现 |
 | 41 | **`bento/net/tcp_proxy` 的 3 个 fd 仍是 `int`**（`m_listen_fd`/`listen_fd`/`target_fd`）：与 #40 同类截断风险，`#40` 修复时未在清单内故未动 | `src/bento/net/tcp_proxy.cpp`、`tcp_proxy.hpp` | 正确性 | **P1** | `#40` 修复时发现 |
+| 42 | **`io.cpp` 的 registration token 高 32 位编码限制**：token 用 32 位打包 `(slot << 16) | generation`，Windows 64 位 `SOCKET` 的完整句柄无法装进 token 路由（原有已知项，本次 `intptr_t` 修复未扩大） | `src/network/io.cpp` | 架构 | **P2** | `network` 句柄修复时确认 |
+| 43 | **OpenSSL `SSL_set_fd(int)` 只收 `int`**：Windows 的 `SOCKET` 无法原样传入（上游 API 限制，只能传低 32 位或改用 `BIO_new_socket` 的 `int` 通道） | `src/network/http2/tls_transport.cpp` | 上游限制 | **P2** | `network` 句柄修复时确认 |
 
 ### 修法要点（按优先级）
 

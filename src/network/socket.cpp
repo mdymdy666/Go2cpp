@@ -44,45 +44,15 @@ namespace {
 // ---------------------------------------------------------------------------
 // 原生句柄边界
 // ---------------------------------------------------------------------------
-// Socket 层对外只用 `std::intptr_t` 承载句柄：Linux 的 `fd` 是 int，Windows 的
-// `SOCKET` 是 64 位 `UINT_PTR`。用 int 存储会在 Windows 上截断高 32 位，使
-// 句柄永远无效（P0）。这里把「平台原生类型 ↔ intptr_t」的转换与关闭分派
-// 收敛到两个函数，调用点不再各写一次 static_cast。
-#if defined(_WIN32)
-using NativeSocket = SOCKET;
-#else
-using NativeSocket = int;
-#endif
-
-/// @brief 原生句柄 → 内部存储类型。
-/// @param handle [in] 平台原生句柄；Linux int / Windows `SOCKET`。
-/// @return 无符号位模式保持的 `std::intptr_t`；无效值（-1 / INVALID_SOCKET）仍为负。
-inline std::intptr_t ToIntPtr(NativeSocket handle) noexcept {
-#if defined(_WIN32)
-    // Windows 的 SOCKET 是 UINT_PTR（整数）：整数→整数只能用
-    // static_cast（reinterpret_cast 在这里非法）。先转无符号再转
-    // 有符号，保持位模式，与 Linux 的 int 句柄语义对齐。
-    return static_cast<std::intptr_t>(static_cast<std::uintptr_t>(handle));
-#else
-    return static_cast<std::intptr_t>(handle);
-#endif
-}
-
-/// @brief 内部存储类型 → 平台原生句柄（系统调用边界使用）。
-/// @param handle [in] 内部句柄；调用方保证来自 ToIntPtr 或 >= 0。
-/// @return 平台原生句柄；Linux 上等价于 static_cast<int>。
-inline NativeSocket ToNative(std::intptr_t handle) noexcept {
-#if defined(_WIN32)
-    return static_cast<SOCKET>(static_cast<std::uintptr_t>(handle));
-#else
-    return static_cast<int>(handle);
-#endif
-}
-
+// 句柄类型与「内部类型 ↔ 原生类型」的转换统一由 `platform/net_types.hpp`
+// 提供：`SocketHandle` 是平台原生宽度的句柄（Windows `SOCKET` 为 64 位
+// `UINT_PTR`，POSIX 为 `int`）；有效性一律用 `IsValidSocket` 判定，无效值
+// 一律用 `kInvalidSocket`。这里只保留**关闭动作**的分派：Linux `close`、
+// Windows `closesocket`。
 /// @brief 关闭原生 socket 句柄（Linux `close` / Windows `closesocket`）。
-/// @param handle [in] 要关闭的句柄；-1 视为已关闭。
+/// @param handle [in] 要关闭的句柄；调用方保证 `IsValidSocket(handle)`。
 /// @return true=关闭成功；false=失败（errno/WSAGetLastError 已设置）。
-inline bool CloseNative(std::intptr_t handle) noexcept {
+inline bool CloseNative(SocketHandle handle) noexcept {
 #if defined(_WIN32)
     return ::closesocket(ToNative(handle)) == 0;
 #else
@@ -651,7 +621,7 @@ int LastSocketErrno() noexcept {
 #endif
 }
 
-int poll_wait(std::intptr_t fd, short events, std::chrono::milliseconds timeout) {
+int poll_wait(SocketHandle fd, short events, std::chrono::milliseconds timeout) {
 #if defined(_WIN32)
     // Windows 分支不能用 POSIX 的 `pollfd{int, short, short}` 初始化：WSAPOLLFD
     // 的 `fd` 是 64 位 `SOCKET`，写成 `static_cast<int>(fd)` 会把句柄高位截断，
@@ -677,11 +647,11 @@ int poll_wait(std::intptr_t fd, short events, std::chrono::milliseconds timeout)
     }
 #else
     // Linux 分支与改动前逐字一致：毫秒换算、poll 调用、错误处理都没有变化。
-    // Linux 的 poll(2) 只接受 int fd；句柄在 Socket 层用 intptr_t 承载，
-    // 这里显式收窄（Linux fd 必在 int 范围）。
+    // Linux 的 poll(2) 只接受 int fd；句柄在 Socket 层用 SocketHandle 承载，
+    // 这里经 ToNative 转回 int（Linux fd 必在 int 范围）。
     const int milliseconds = timeout == std::chrono::milliseconds::max()
         ? -1 : static_cast<int>(std::min<std::int64_t>(timeout.count(), INT_MAX));
-    pollfd descriptor{static_cast<int>(fd), events, 0};
+    pollfd descriptor{ToNative(fd), events, 0};
     for (;;) {
         const int result = ::poll(&descriptor, 1, milliseconds);
         if (result >= 0) {
@@ -728,8 +698,8 @@ using SocketObserverFn = void (*)(int fd, int event);
 std::atomic<SocketObserverFn> g_socket_observer{nullptr};
 
 /// 通知观察者；观察者抛出的异常绝不允许打断 socket 生命周期。
-void NotifySocketObserver(std::intptr_t fd, int event) noexcept {
-    if (fd < 0) return;
+void NotifySocketObserver(SocketHandle fd, int event) noexcept {
+    if (!IsValidSocket(fd)) return;
     const SocketObserverFn observer =
         g_socket_observer.load(std::memory_order_acquire);
     if (observer == nullptr) return;
@@ -753,9 +723,9 @@ extern "C" void go2cpp_network_set_socket_observer(void (*observer)(int, int)) {
 #endif
 }
 
-Socket::Socket(int family, int type, int protocol, std::intptr_t fd, bool owner)
+Socket::Socket(int family, int type, int protocol, SocketHandle fd, bool owner)
     : m_fd(fd), m_family(family), m_type(type), m_protocol(protocol), m_owner(owner) {
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         const int saved_errno = errno;
         if (!init_nonblock()) {
             const int error = errno == 0 ? EIO : errno;
@@ -764,7 +734,7 @@ Socket::Socket(int family, int type, int protocol, std::intptr_t fd, bool owner)
             if (m_owner) {
                 (void)CloseNative(m_fd);
             }
-            m_fd = -1;
+            m_fd = kInvalidSocket;
             errno = error;
             return;
         }
@@ -780,41 +750,41 @@ Socket::Socket(int family, int type, int protocol, std::intptr_t fd, bool owner)
     }
 }
 Socket::~Socket() { close(); }
-Socket::Ptr Socket::FromFd(std::intptr_t fd, int family, int type, int protocol,
+Socket::Ptr Socket::FromFd(SocketHandle fd, int family, int type, int protocol,
                            bool owner) {
-    if (fd < 0) return {};
+    if (!IsValidSocket(fd)) return {};
     auto socket = Ptr(new Socket(family, type, protocol, fd, owner));
     if (!socket->valid()) return {};
     return socket;
 }
 Socket::Ptr Socket::CreateTCP(int family) {
     // `socket(2)` 在 Linux 返回 int，Windows 返回 64 位 `SOCKET`；
-    // 先经 ToIntPtr 提升再存进 intptr_t，避免高 32 位被截断。
+    // 直接以 SocketHandle 承接原生句柄，避免高 32 位被截断。
 #if defined(_WIN32)
-    const std::intptr_t fd = ToIntPtr(::socket(family, SOCK_STREAM, 0));
+    const SocketHandle fd = static_cast<SocketHandle>(::socket(family, SOCK_STREAM, 0));
 #else
-    const std::intptr_t fd =
-        ToIntPtr(::socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    const SocketHandle fd =
+        static_cast<SocketHandle>(::socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0));
 #endif
-    return fd < 0 ? Ptr{} : FromFd(fd, family, SOCK_STREAM, 0);
+    return !IsValidSocket(fd) ? Ptr{} : FromFd(fd, family, SOCK_STREAM, 0);
 }
 Socket::Ptr Socket::CreateUDP(int family) {
 #if defined(_WIN32)
-    const std::intptr_t fd = ToIntPtr(::socket(family, SOCK_DGRAM, 0));
+    const SocketHandle fd = static_cast<SocketHandle>(::socket(family, SOCK_DGRAM, 0));
 #else
-    const std::intptr_t fd =
-        ToIntPtr(::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    const SocketHandle fd =
+        static_cast<SocketHandle>(::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0));
 #endif
-    return fd < 0 ? Ptr{} : FromFd(fd, family, SOCK_DGRAM, 0);
+    return !IsValidSocket(fd) ? Ptr{} : FromFd(fd, family, SOCK_DGRAM, 0);
 }
 Socket::Ptr Socket::CreateUnix(bool datagram) {
     const int type = datagram ? SOCK_DGRAM : SOCK_STREAM;
 #if defined(_WIN32)
-    const std::intptr_t fd = ToIntPtr(::socket(AF_UNIX, type, 0));
+    const SocketHandle fd = static_cast<SocketHandle>(::socket(AF_UNIX, type, 0));
 #else
-    const std::intptr_t fd = ToIntPtr(::socket(AF_UNIX, type | SOCK_CLOEXEC, 0));
+    const SocketHandle fd = static_cast<SocketHandle>(::socket(AF_UNIX, type | SOCK_CLOEXEC, 0));
 #endif
-    return fd < 0 ? Ptr{} : FromFd(fd, AF_UNIX, type, 0);
+    return !IsValidSocket(fd) ? Ptr{} : FromFd(fd, AF_UNIX, type, 0);
 }
 /**
  * @brief 登记一次在途操作，并把当前 fd 交给调用方。
@@ -846,7 +816,7 @@ Socket::Ptr Socket::CreateUnix(bool datagram) {
  * 必须与 `end_operation()` 成对；漏掉会让 `release()` 永远等不到 inflight 归零，
  * 关闭路径卡死。
  */
-bool Socket::begin_operation(std::intptr_t& fd) noexcept {
+bool Socket::begin_operation(SocketHandle& fd) noexcept {
     const std::size_t prev = m_inflight.fetch_add(1, std::memory_order_acq_rel);
     if (m_closing_flag.load(std::memory_order_seq_cst)) {
         end_operation();  // 走统一归零路径：可能正是关闭者等待的最后一次递减。
@@ -858,8 +828,8 @@ bool Socket::begin_operation(std::intptr_t& fd) noexcept {
         errno = EBADF;
         return false;
     }
-    const std::intptr_t snapshot = m_fd_fast.load(std::memory_order_acquire);
-    if (snapshot < 0) {
+    const SocketHandle snapshot = m_fd_fast.load(std::memory_order_acquire);
+    if (!IsValidSocket(snapshot)) {
         end_operation();
         errno = EBADF;
         return false;
@@ -930,23 +900,23 @@ void Socket::end_operation() noexcept {
 bool Socket::wait_close_state(bool wait_fd_closed) noexcept {
     std::unique_lock<std::mutex> lock(m_mutex);
     return m_operation_condition.wait(lock, [this, wait_fd_closed] {
-        return wait_fd_closed ? (m_fd < 0)
+        return wait_fd_closed ? (!IsValidSocket(m_fd))
                               : (m_inflight.load(std::memory_order_acquire) == 0);
     });
 }
 void Socket::finalize_deferred_close() noexcept {
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     bool owner = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_close_pending || m_inflight.load(std::memory_order_acquire) != 0 || m_fd < 0) {
+        if (!m_close_pending || m_inflight.load(std::memory_order_acquire) != 0 || !IsValidSocket(m_fd)) {
             return;
         }
         // 在状态锁内一次性摘除 fd，保证只有一个最终关闭者。
         fd = m_fd;
         owner = m_owner;
-        m_fd = -1;
-        m_fd_fast.store(-1, std::memory_order_release);
+        m_fd = kInvalidSocket;
+        m_fd_fast.store(kInvalidSocket, std::memory_order_release);
         m_owner = false;
         m_connected = false;
         m_close_pending = false;
@@ -962,16 +932,16 @@ void Socket::finalize_deferred_close() noexcept {
     m_operation_condition.notify_all();
 }
 bool Socket::is_closing() const noexcept {
-    // 关闭标记一旦为真就永久为真，且所有把 m_fd 置 -1 的路径都先置位它，
+    // 关闭标记一旦为真就永久为真，且所有把 m_fd 置 kInvalidSocket 的路径都先置位它，
     // 因此单次 acquire 读即可回答「还能不能用」，不必再抢 m_mutex。
     return m_closing_flag.load(std::memory_order_acquire);
 }
-std::intptr_t Socket::fd() const noexcept {
+SocketHandle Socket::fd() const noexcept {
     // 无锁快照（与 begin_operation 取到的是同一个发布点）；语义仍是「瞬时值」，
     // 调用方不应跨系统调用持有它。
     return m_fd_fast.load(std::memory_order_acquire);
 }
-bool Socket::valid() const noexcept { return fd() >= 0; }
+bool Socket::valid() const noexcept { return IsValidSocket(fd()); }
 bool Socket::connected() const noexcept { std::lock_guard<std::mutex> lock(m_mutex); return m_connected; }
 Socket::Duration Socket::recv_timeout() const noexcept { return Duration(m_recv_timeout.load(std::memory_order_relaxed)); }
 Socket::Duration Socket::send_timeout() const noexcept { return Duration(m_send_timeout.load(std::memory_order_relaxed)); }
@@ -994,15 +964,15 @@ bool Socket::init_nonblock() {
     }
 #else
 #ifdef SYS_fcntl
-    const long flags = ::syscall(SYS_fcntl, static_cast<int>(m_fd), F_GETFL, 0);
+    const long flags = ::syscall(SYS_fcntl, ToNative(m_fd), F_GETFL, 0);
 #else
-    const long flags = ::fcntl(static_cast<int>(m_fd), F_GETFL, 0);
+    const long flags = ::fcntl(ToNative(m_fd), F_GETFL, 0);
 #endif
     if (flags < 0) {
         return false;
     }
     if ((flags & O_NONBLOCK) == 0 &&
-        ::fcntl(static_cast<int>(m_fd), F_SETFL,
+        ::fcntl(ToNative(m_fd), F_SETFL,
                 static_cast<int>(flags) | O_NONBLOCK) != 0) {
         return false;
     }
@@ -1028,37 +998,37 @@ int Socket::last_error() const noexcept {
     return error;
 #endif
 }
-std::intptr_t Socket::release() noexcept {
+SocketHandle Socket::release() noexcept {
     std::unique_lock<std::mutex> lock(m_mutex);
-    if (m_fd < 0) { m_owner = false; return -1; }
+    if (!IsValidSocket(m_fd)) { m_owner = false; return kInvalidSocket; }
     if (m_closing) {
         lock.unlock();
         (void)wait_close_state(true);
         lock.lock();
         m_owner = false;
-        return -1;
+        return kInvalidSocket;
     }
-    const std::intptr_t fd = m_fd;
+    const SocketHandle fd = m_fd;
     m_closing = true;
     m_closing_flag.store(true, std::memory_order_release);
     ++m_generation;
     lock.unlock();
     io::IOManager::NotifyCloseAll(fd);
     if (!wait_close_state(false)) {
-        // 无法同步等待时不能把 fd 返回给调用方。返回 -1，并由最后一个
+        // 无法同步等待时不能把 fd 返回给调用方。返回 kInvalidSocket，并由最后一个
         // 在途操作或此处负责最终关闭，避免 fd 所有权无人承接。
         {
             std::lock_guard<std::mutex> pending_lock(m_mutex);
             m_close_pending = true;
         }
         finalize_deferred_close();
-        return -1;
+        return kInvalidSocket;
     }
     lock.lock();
-    m_fd = -1; m_owner = false; m_connected = false;
-    m_fd_fast.store(-1, std::memory_order_release);
+    m_fd = kInvalidSocket; m_owner = false; m_connected = false;
+    m_fd_fast.store(kInvalidSocket, std::memory_order_release);
     lock.unlock();
-    if (fd >= 0) FdManager::instance().erase(fd);
+    if (IsValidSocket(fd)) FdManager::instance().erase(fd);
 #if GO2CPP_SOCKET_OBSERVER
     // 所有权移交给调用方：本对象不再管理该 fd，通知观察者移出白名单；
     // detached 不标记「已关闭」，因为 fd 仍存活、可能被业务继续使用。
@@ -1070,7 +1040,7 @@ std::intptr_t Socket::release() noexcept {
 void Socket::set_waiter(std::shared_ptr<SocketWaiter> waiter) noexcept { std::lock_guard<std::mutex> lock(m_mutex); m_waiter = std::move(waiter); }
 
 bool Socket::bind(const Address& address) {
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result = ::bind(ToNative(fd), address.addr(), address.addr_len()) == 0;
     if (!result) {
         // 先固化错误码：Windows 的 bind 只写 WSAGetLastError()，errno 是旧值。
@@ -1085,7 +1055,7 @@ bool Socket::bind(const Address& address) {
     end_operation(); return result;
 }
 bool Socket::listen(int backlog) {
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result = ::listen(ToNative(fd), backlog) == 0;
     if (!result) {
         // 同 bind：Winsock 只写 WSAGetLastError()，errno 是旧值。
@@ -1097,8 +1067,8 @@ bool Socket::listen(int backlog) {
     }
     end_operation(); return result;
 }
-bool Socket::SetTcpNoDelay(std::intptr_t fd) noexcept {
-    if (fd < 0) {
+bool Socket::SetTcpNoDelay(SocketHandle fd) noexcept {
+    if (!IsValidSocket(fd)) {
         errno = EBADF;
         return false;
     }
@@ -1145,7 +1115,7 @@ Socket::Ptr Socket::accept(Duration timeout) {
     const auto start = std::chrono::steady_clock::now();
     // step1: begin_operation 固化 fd 并记录读取消代际，close 与 accept 竞争时据此判定取消。
     const auto cancel_generation = m_read_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return {};
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return {};
     if (m_read_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         errno = ECANCELED;
         end_operation();
@@ -1155,19 +1125,19 @@ Socket::Ptr Socket::accept(Duration timeout) {
         // step2: 循环 accept4；EINTR 重试，EAGAIN 转入等待，其它错误结束操作返回空。
         sockaddr_storage storage{}; socklen_t length = sizeof(storage);
         // Linux 的 accept4 返回 int；Windows 的 accept 返回 64 位 SOCKET。
-        // 统一经 ToIntPtr 提升后再判断有效性，避免句柄高位截断。
+        // 统一提升为 SocketHandle 后再判断有效性，避免句柄高位截断。
 #if defined(_WIN32)
         // Windows 没有 accept4；非阻塞标志由 FromFd → init_nonblock 的
         // FIONBIO 补齐，语义与 accept4(SOCK_NONBLOCK) 对齐。
-        const std::intptr_t accepted = ToIntPtr(::accept(
+        const SocketHandle accepted = static_cast<SocketHandle>(::accept(
             ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length));
 #else
-        const std::intptr_t accepted = ToIntPtr(::accept4(
+        const SocketHandle accepted = static_cast<SocketHandle>(::accept4(
             ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length,
             SOCK_CLOEXEC | SOCK_NONBLOCK));
 #endif
         // step3: 先纠正内核非阻塞标志（否则 Hook 误判为用户意图而拒绝 park），再 FromFd 包装并记录调试事件。
-        if (accepted >= 0) {
+        if (IsValidSocket(accepted)) {
             // accept4(SOCK_NONBLOCK) 的 O_NONBLOCK 是运行时为了让「先试一次」
             // 不阻塞 M 而设置的，不是用户要的 EAGAIN 语义。Hook 会把内核标志
             // 误归因为用户意图并拒绝 park，让 Socket 层退化成 100ms 分片轮询
@@ -1243,7 +1213,7 @@ Socket::Ptr Socket::accept(Duration timeout) {
 bool Socket::connect(const Address& address, Duration timeout) {
     // step1: begin_operation 固化 fd 并记录写取消代际，已取消则 ECANCELED 直接失败。
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
 #if GO2CPP_DEBUG_SOCKET
     // connect 的端到端耗时（含 EINPROGRESS 等待与 SO_ERROR 查询）。每个出口
     // 都必须调用一次，保证 connects == connect_ok + 失败次数 的守恒关系。
@@ -1343,12 +1313,12 @@ bool Socket::reconnect(Duration timeout) {
 }
 bool Socket::close() noexcept {
     std::unique_lock<std::mutex> lock(m_mutex);
-    if (m_fd < 0) return true;
+    if (!IsValidSocket(m_fd)) return true;
     if (m_closing) {
         lock.unlock();
         return wait_close_state(true);
     }
-    const std::intptr_t fd = m_fd;
+    const SocketHandle fd = m_fd;
     m_closing = true;
     m_closing_flag.store(true, std::memory_order_release);
     ++m_generation;
@@ -1366,8 +1336,8 @@ bool Socket::close() noexcept {
         return false;
     }
     lock.lock();
-    m_fd = -1; m_connected = false;
-    m_fd_fast.store(-1, std::memory_order_release);
+    m_fd = kInvalidSocket; m_connected = false;
+    m_fd_fast.store(kInvalidSocket, std::memory_order_release);
     lock.unlock();
     FdManager::instance().erase(fd);
     m_operation_condition.notify_all();
@@ -1381,7 +1351,7 @@ bool Socket::close() noexcept {
     return !owner || CloseNative(fd);
 }
 bool Socket::shutdown(int how) noexcept {
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result = ::shutdown(ToNative(fd), how) == 0;
     end_operation(); return result;
 }
@@ -1432,7 +1402,7 @@ bool Socket::shutdown(int how) noexcept {
  * - 本函数**不改 `m_fd`**，fd 的生命周期由调用方的 `begin_operation` /
  *   `end_operation` 保证。
  */
-int Socket::wait_ready(std::intptr_t fd, io::IOEvent event, Duration timeout,
+int Socket::wait_ready(SocketHandle fd, io::IOEvent event, Duration timeout,
                        std::uint64_t cancel_generation) {
     // step1: 构造取消谓词——比较「当前代号」与「发起等待时的代号」。
     const auto cancelled = [this, event, cancel_generation] {
@@ -1447,7 +1417,7 @@ int Socket::wait_ready(std::intptr_t fd, io::IOEvent event, Duration timeout,
         waiter = m_waiter;
     }
     // step2: 三项前置检查——fd 无效 / 已取消 / 正在关闭（关闭优先于等待）。
-    if (fd < 0) { errno = EBADF; return EBADF; }
+    if (!IsValidSocket(fd)) { errno = EBADF; return EBADF; }
     if (cancelled()) { errno = ECANCELED; return ECANCELED; }
     if (is_closing()) { errno = ECANCELED; return ECANCELED; }
     // step3: 有专用 waiter 就交给它（返回前再查一次取消）。
@@ -1523,7 +1493,7 @@ int Socket::wait_ready(std::intptr_t fd, io::IOEvent event, Duration timeout,
         }
     }
 }
-bool Socket::wait_or_retry(std::intptr_t fd, io::IOEvent event, Duration& left,
+bool Socket::wait_or_retry(SocketHandle fd, io::IOEvent event, Duration& left,
                            std::chrono::steady_clock::time_point started,
                            std::uint64_t cancel_generation) {
     left = remaining(left, started);
@@ -1532,7 +1502,7 @@ bool Socket::wait_or_retry(std::intptr_t fd, io::IOEvent event, Duration& left,
     if (error != 0) { errno = error; return false; }
     left = remaining(left, started); return true;
 }
-SocketResult Socket::send_impl(std::intptr_t fd, const msghdr* message, int flags,
+SocketResult Socket::send_impl(SocketHandle fd, const msghdr* message, int flags,
                                Duration timeout, std::uint64_t cancel_generation) {
 #if !defined(__linux__)
     // Windows：一次 sendmsg ↔ 一次 WSASendMsg（UDP 上就是一个数据报；多 iovec
@@ -1592,7 +1562,7 @@ SocketResult Socket::send_impl(std::intptr_t fd, const msghdr* message, int flag
 #endif
 }
 
-SocketResult Socket::recv_impl(std::intptr_t fd, msghdr* message, int flags,
+SocketResult Socket::recv_impl(SocketHandle fd, msghdr* message, int flags,
                               Duration timeout,
                                std::uint64_t cancel_generation) {
 #if !defined(__linux__)
@@ -1659,7 +1629,7 @@ SocketResult Socket::sendv(const iovec* buffers, std::size_t count, int flags, D
     // 负数当成「预算已耗尽」变成 ETIMEDOUT——必须在这里先拦，不能靠下游。
     if (timeout.count() < 0) return {-1, EINVAL};
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return {-1, errno};
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return {-1, errno};
     if (m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
         return {-1, ECANCELED};
@@ -1683,7 +1653,7 @@ SocketResult Socket::SendAll(const void* data, std::size_t length, int flags,
     if (length > static_cast<std::size_t>(SSIZE_MAX)) return {-1, EINVAL};
     if (timeout.count() < 0) return {-1, EINVAL};
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!begin_operation(fd)) return {-1, errno};
     if (m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
@@ -1747,7 +1717,7 @@ SocketResult Socket::recvv(iovec* buffers, std::size_t count, int flags, Duratio
     // 负数会被 remaining() 降级成 ETIMEDOUT（数据就绪时甚至直接成功）。
     if (timeout.count() < 0) return {-1, EINVAL};
     const auto cancel_generation = m_read_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return {-1, errno};
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return {-1, errno};
     if (m_read_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
         return {-1, ECANCELED};
@@ -1764,7 +1734,7 @@ SocketResult Socket::recvv(iovec* buffers, std::size_t count, int flags, Duratio
 }
 SocketResult Socket::send_to(const void* data, std::size_t length, const Address& to, int flags, Duration timeout) {
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return {-1, errno};
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return {-1, errno};
     if (m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
         return {-1, ECANCELED};
@@ -1782,7 +1752,7 @@ SocketResult Socket::send_to(const void* data, std::size_t length, const Address
 }
 SocketResult Socket::recv_from(void* data, std::size_t length, AddressPtr& from, int flags, Duration timeout) {
     const auto cancel_generation = m_read_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return {-1, errno};
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return {-1, errno};
     if (m_read_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
         return {-1, ECANCELED};
@@ -1826,7 +1796,7 @@ SocketResult Socket::recv_batch(RecvBatchEntry* entries, std::size_t count, int 
         }
     }
     const auto cancel_generation = m_read_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!begin_operation(fd)) return {-1, errno};
     if (m_read_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
@@ -1848,7 +1818,7 @@ SocketResult Socket::recv_batch(RecvBatchEntry* entries, std::size_t count, int 
     return result;
 }
 
-SocketResult Socket::recv_batch_impl(std::intptr_t fd, RecvBatchEntry* entries,
+SocketResult Socket::recv_batch_impl(SocketHandle fd, RecvBatchEntry* entries,
                                     std::size_t count, int flags, Duration timeout,
                                      std::uint64_t cancel_generation) {
 #if !defined(__linux__)
@@ -1954,7 +1924,7 @@ SocketResult Socket::send_batch(const SendBatchEntry* entries, std::size_t count
         if (entries[index].data == nullptr) return {-1, EINVAL};
     }
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!begin_operation(fd)) return {-1, errno};
     if (m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
@@ -1975,7 +1945,7 @@ SocketResult Socket::send_batch(const SendBatchEntry* entries, std::size_t count
     return result;
 }
 
-SocketResult Socket::send_batch_impl(std::intptr_t fd, const SendBatchEntry* entries,
+SocketResult Socket::send_batch_impl(SocketHandle fd, const SendBatchEntry* entries,
                                     std::size_t count, int flags, Duration timeout,
                                      std::uint64_t cancel_generation) {
 #if !defined(__linux__)
@@ -2066,14 +2036,14 @@ SocketResult Socket::send_batch_impl(std::intptr_t fd, const SendBatchEntry* ent
 #endif
 }
 
-SocketResult Socket::send_file(std::intptr_t in_fd, off_t* offset, std::size_t count,
+SocketResult Socket::send_file(SocketHandle in_fd, off_t* offset, std::size_t count,
                                Duration timeout) {
-    if (in_fd < 0) return {-1, EBADF};
+    if (!IsValidSocket(in_fd)) return {-1, EBADF};
     // 文件传输可能持续很久，整段调用都在屏蔽 SIGPIPE 的作用域内。
     ScopedSigpipeBlock sigpipe_block;
     if (count == 0) return {0, 0};
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!begin_operation(fd)) return {-1, errno};
     if (m_write_cancel_generation.load(std::memory_order_acquire) != cancel_generation) {
         end_operation();
@@ -2089,7 +2059,7 @@ SocketResult Socket::send_file(std::intptr_t in_fd, off_t* offset, std::size_t c
     return result;
 }
 
-SocketResult Socket::send_file_impl(std::intptr_t fd, std::intptr_t in_fd, off_t* offset,
+SocketResult Socket::send_file_impl(SocketHandle fd, SocketHandle in_fd, off_t* offset,
                                    std::size_t count, Duration timeout,
                                    std::uint64_t cancel_generation) {
 #if !defined(__linux__)
@@ -2137,7 +2107,7 @@ SocketResult Socket::send_file_impl(std::intptr_t fd, std::intptr_t in_fd, off_t
 }
 
 AddressPtr Socket::local_address() const {
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!const_cast<Socket*>(this)->begin_operation(fd)) return {};
     sockaddr_storage storage{}; socklen_t length = sizeof(storage);
     const bool ok =
@@ -2147,7 +2117,7 @@ AddressPtr Socket::local_address() const {
     return address;
 }
 AddressPtr Socket::remote_address() const {
-    std::intptr_t fd = -1;
+    SocketHandle fd = kInvalidSocket;
     if (!const_cast<Socket*>(this)->begin_operation(fd)) return {};
     sockaddr_storage storage{}; socklen_t length = sizeof(storage);
     const bool ok =
@@ -2161,7 +2131,7 @@ bool Socket::set_recv_timeout(Duration timeout) {
     // clear_recv_timeout()（= max = 无限），避免把 POSIX/Go 的 0=清除习惯
     // 带进来后得到「每次读立即 ETIMEDOUT」的秒断。
     if (timeout.count() <= 0) return false;
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     m_recv_timeout.store(timeout.count(), std::memory_order_relaxed);
     FdManager::instance().set_timeout(fd, true, timeout);
     end_operation();
@@ -2170,21 +2140,21 @@ bool Socket::set_recv_timeout(Duration timeout) {
 bool Socket::set_send_timeout(Duration timeout) {
     // H-02：同 set_recv_timeout，0 与负数都拒绝；清除用 clear_send_timeout()。
     if (timeout.count() <= 0) return false;
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     m_send_timeout.store(timeout.count(), std::memory_order_relaxed);
     FdManager::instance().set_timeout(fd, false, timeout);
     end_operation();
     return true;
 }
 bool Socket::set_option(int level, int option, const void* value, socklen_t length) {
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result =
         ::setsockopt(ToNative(fd), level, option,
                      reinterpret_cast<const char*>(value), length) == 0;
     end_operation(); return result;
 }
 bool Socket::get_option(int level, int option, void* value, socklen_t* length) const {
-    std::intptr_t fd = -1; if (!const_cast<Socket*>(this)->begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!const_cast<Socket*>(this)->begin_operation(fd)) return false;
     const bool result =
         ::getsockopt(ToNative(fd), level, option,
                      reinterpret_cast<char*>(value), length) == 0;
@@ -2199,7 +2169,7 @@ bool Socket::get_option(int level, int option, void* value, socklen_t* length) c
 // 发布读取消代际，并尽可能通知当前线程的 IOManager；代际检查覆盖跨线程调用。
 bool Socket::cancel_read() noexcept {
     m_read_cancel_generation.fetch_add(1, std::memory_order_acq_rel);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     auto* manager = io::IOManager::current();
     if (manager) {
         (void)manager->cancel(fd, io::IOEvent::kRead);
@@ -2210,7 +2180,7 @@ bool Socket::cancel_read() noexcept {
 // 发布写取消代际，并尽可能通知当前线程的 IOManager；没有 IOManager 时由分片等待退出。
 bool Socket::cancel_write() noexcept {
     m_write_cancel_generation.fetch_add(1, std::memory_order_acq_rel);
-    std::intptr_t fd = -1; if (!begin_operation(fd)) return false;
+    SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     auto* manager = io::IOManager::current();
     if (manager) {
         (void)manager->cancel(fd, io::IOEvent::kWrite);
@@ -2248,7 +2218,7 @@ Socket::Ptr ListenTCP(const std::string& host, std::uint16_t port, int backlog) 
     auto socket = Socket::CreateTCP(address->family()); if (!socket) return {};
     // 已知跨模块冲突：`platform::SetReuseAddr` 的形参仍是 int（platform 层已定稿，
     // 本轮不越权修改）。Windows 上这里会截断 64 位 SOCKET —— 已上报父 agent，
-    // platform 层改 std::intptr_t 后此行即可去掉显式转换。
+    // platform 层改 SocketHandle 后此行即可去掉显式转换。
     (void)go2cpp::platform::SetReuseAddr(static_cast<int>(socket->fd()));
     return socket->bind(*address) && socket->listen(backlog) ? socket : Socket::Ptr{};
 }
