@@ -302,13 +302,23 @@ class FrameCodec {
      * @brief 编码一帧（自动填 magic/version/length/校验和）。
      * @param frame 待编码帧；只读取 `type`/`flags`/`payload`。
      * @param out 输出缓冲；**会被清空后写入**，失败时保持为空（不会留下半帧）。
-     * @param err 错误出参，可为 `nullptr`；进入函数时先清空。
+     * @param err 错误出参；**可为 `nullptr`（宽松用法，见下）**；进入函数时先清空。
      * @return 成功 `true`；失败 `false` 且 `err`（若非空）带错误码与文本。
      *
      * @note 载荷超过 `max_payload` 返回 `kPayloadTooLarge`，**不截断**。
+     *
+     * ## ⚠️ Loose API
+     * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**
+     * （不写 `frame::Error`）。
+     * @note 本模块的 `err` 是 `frame::Error`（含 `ErrorCode` + 文本的**值类型**），
+     *          不是 `go2cpp::error::ErrorPtr`；宽松形态只是省略诊断出口，不涉及
+     *          堆分配。**允许忽略的场景**：仅测试里只关心「能不能编码」；编码失败
+     *          是编码方参数错误（`kPayloadTooLarge` / `kInvalidArgument`），
+     *          **业务路径必须传 err**。
      */
+    // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
     bool Encode(const Frame& frame, std::vector<std::uint8_t>* out,
-                Error* err) const;
+                Error* err = nullptr) const;
 
     /**
      * @brief 喂入字节，解出所有已完整的帧。
@@ -317,15 +327,25 @@ class FrameCodec {
      * @param frames 输出：**追加**已解出的完整帧（调用方负责先清理要复用的容器）。
      * @param consumed 输出：本次从 `data` 接管的字节数；成功时恒等于 `len`，
      *                 失败时是出错前已处理的字节数（出错帧的帧头不计入）。
-     * @param err 错误出参，可为 `nullptr`；进入函数时先清空。
+     * @param err 错误出参；**可为 `nullptr`（宽松用法，见下）**；进入函数时先清空。
      * @return 成功（含「只是半包，还没有完整帧」）返回 `true`；字节流畸形返回
      *         `false`，此时内部缓冲已清空，调用方必须断开连接。
      *
      * @note 半包是正常路径：返回 `true`、`*frames` 为空、`*consumed == len`，
      *       剩余字节留在内部缓冲等下次 `Feed()`。
+     *
+     * ## ⚠️ Loose API
+     * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**
+     * （不写 `frame::Error`）。
+     * @note 本模块的 `err` 是 `frame::Error`（值类型），不是
+     *          `go2cpp::error::ErrorPtr`。**允许忽略的场景**：接收循环已经决定
+     *          「畸形就断开整条连接」、不需要区分 `kBadMagic`/`kChecksumMismatch`
+     *          的具体种类；**排障与需要区分畸形种类的路径必须传 err**。
      */
+    // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
     bool Feed(const std::uint8_t* data, std::size_t len,
-              std::vector<Frame>* frames, std::size_t* consumed, Error* err);
+              std::vector<Frame>* frames, std::size_t* consumed,
+              Error* err = nullptr);
 
     /**
      * @brief 丢弃半包并释放内部缓冲（重连 / 换协议 / 错误后重新开始）。

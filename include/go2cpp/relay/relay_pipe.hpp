@@ -250,15 +250,27 @@ public:
      * @brief 双向转发，直到两端 EOF、任一方向失败或 `ctx` 取消。
      *
      * @param ctx 取消上下文；空指针等价于 `Context::Background()`。
-     * @param err 输出第一条失败；成功时为 null。允许传 nullptr。
+     * @param err 输出第一条失败；成功时为 null。**可为 `nullptr`
+     *            （宽松用法，见下）**。
      * @return 两个方向都干净 EOF 时 true；否则 false。
      *
      * @note 阻塞调用，直到两个方向都结束（或取消后强制关闭两端并回收线程）。
      * @note 重复/并发调用返回 false，`*err` 为 "relay: Run already called"。
+     *
+     * ## ⚠️ Loose API
+     * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**
+     * （不构造错误对象、不格式化文本）。`false` 可能是「对端重置」「本端写失败」
+     * 「重复调用」或「取消」，吞掉后无法区分。
+     * **允许的场景**：连接拆除 / 进程退出时的 best-effort 转发收尾（只关心
+     * 「跑完了没」）；**业务路径必须传有效 `ErrorPtr*`**。
+     *
+     * @note 省略 `err` 与显式 `Run(ctx, nullptr)` 等价；`Run(&err)` 仍选下面的
+     *       一参便捷重载（等价 `Run(Background(), &err)`，**不是宽松形态**）。
      */
-    bool Run(const ContextPtr& ctx, ErrorPtr* err);
+    // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+    bool Run(const ContextPtr& ctx, ErrorPtr* err = nullptr);
 
-    /// 便捷重载：使用永不取消的 Background 上下文。
+    /// 便捷重载：使用永不取消的 Background 上下文（显式传 `err`，可为空）。
     bool Run(ErrorPtr* err) { return Run(ContextPtr(), err); }
 
     /// 返回统计快照（原子读，允许在 Run 运行期调用）。

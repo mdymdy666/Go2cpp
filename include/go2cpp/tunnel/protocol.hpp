@@ -235,25 +235,102 @@ struct Close {
 // 编解码（每个函数都做边界检查，绝不按声明长度预分配）
 // ============================================================================
 
-/// 编码 `HELLO` 载荷；字段超长时返回 false 并写 `*err`。
+/**
+ * @brief 编码 `HELLO` 载荷；字段超长时返回 false 并写 `*err`。
+ * @param hello [in] 待编码载荷。借用，函数返回后不再引用。
+ * @param out   [out] 输出缓冲；**先清空再写入**，失败时保持为空。
+ * @param err   [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ *              严格用法下失败写非空 `ErrorPtr`，成功保持原值。
+ * @return 成功 `true`；字符串字段超长/参数非法 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool EncodeHello(const Hello& hello, std::vector<std::uint8_t>* out,
-                 ErrorPtr* err);
-/// 解码 `HELLO` 载荷；畸形/超长返回 false。
+                 ErrorPtr* err = nullptr);
+/**
+ * @brief 解码 `HELLO` 载荷；畸形/超长返回 false。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；失败时内容未定义。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；畸形/超长 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeHello(const std::uint8_t* data, std::size_t length, Hello* out,
-                 ErrorPtr* err);
+                 ErrorPtr* err = nullptr);
 
-/// 编码 `HELLO_ACK` 载荷。
+/**
+ * @brief 编码 `HELLO_ACK` 载荷；字段超长时返回 false 并写 `*err`。
+ * @param ack [in] 待编码载荷。借用，函数返回后不再引用。
+ * @param out [out] 输出缓冲；**先清空再写入**，失败时保持为空。
+ * @param err [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；字符串字段超长/参数非法 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool EncodeHelloAck(const HelloAck& ack, std::vector<std::uint8_t>* out,
-                    ErrorPtr* err);
-/// 解码 `HELLO_ACK` 载荷。
+                    ErrorPtr* err = nullptr);
+/**
+ * @brief 解码 `HELLO_ACK` 载荷；畸形/超长返回 false。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；失败时内容未定义。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；畸形/超长 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeHelloAck(const std::uint8_t* data, std::size_t length, HelloAck* out,
-                    ErrorPtr* err);
+                    ErrorPtr* err = nullptr);
 
-/// 编码 `OPEN` 载荷。
-bool EncodeOpen(const Open& open, std::vector<std::uint8_t>* out, ErrorPtr* err);
-/// 解码 `OPEN` 载荷。
+/**
+ * @brief 编码 `OPEN` 载荷；字段超长时返回 false 并写 `*err`。
+ * @param open [in] 待编码载荷。借用，函数返回后不再引用。
+ * @param out  [out] 输出缓冲；**先清空再写入**，失败时保持为空。
+ * @param err  [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；`peer_ip` 超长/参数非法 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+bool EncodeOpen(const Open& open, std::vector<std::uint8_t>* out,
+                ErrorPtr* err = nullptr);
+/**
+ * @brief 解码 `OPEN` 载荷；畸形/超长返回 false。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；失败时内容未定义。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；畸形/超长 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeOpen(const std::uint8_t* data, std::size_t length, Open* out,
-                ErrorPtr* err);
+                ErrorPtr* err = nullptr);
 
 /**
  * @brief 把 `stream_id` 与一段 body 拼成 `DATA` 载荷。
@@ -261,22 +338,66 @@ bool DecodeOpen(const std::uint8_t* data, std::size_t length, Open* out,
  * @param body 数据首地址；`length == 0` 时可为 `nullptr`。
  * @param length 数据字节数，必须 ≤ `kMaxDataChunk`。
  * @param out 输出载荷（被清空后写入）。
- * @param err 错误出参，可为 `nullptr`。
+ * @param err 错误出参；**可为 `nullptr`（宽松用法，见下）**。
  * @return 成功 true；`length` 过大或 `body` 为空且 `length > 0` 返回 false。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**——`length` 超限是调用方参数错误。
  */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool EncodeData(std::uint32_t stream_id, const std::uint8_t* body,
                 std::size_t length, std::vector<std::uint8_t>* out,
-                ErrorPtr* err);
-/// 解析 `DATA` 载荷；`body` 指向 `data` 内部，生命周期随入参。
+                ErrorPtr* err = nullptr);
+/**
+ * @brief 解析 `DATA` 载荷；`body` 指向 `data` 内部，生命周期随入参。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；`body` 只在本函数返回前有效（指向 `data`）。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；长度不足 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeData(const std::uint8_t* data, std::size_t length, DataFrame* out,
-                ErrorPtr* err);
+                ErrorPtr* err = nullptr);
 
-/// 编码 `CLOSE` 载荷。
+/**
+ * @brief 编码 `CLOSE` 载荷。
+ * @param close [in] 待编码载荷。借用，函数返回后不再引用。
+ * @param out   [out] 输出缓冲；**先清空再写入**。
+ * @param err   [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；参数非法 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool EncodeClose(const Close& close, std::vector<std::uint8_t>* out,
-                 ErrorPtr* err);
-/// 解码 `CLOSE` 载荷。
+                 ErrorPtr* err = nullptr);
+/**
+ * @brief 解码 `CLOSE` 载荷；畸形返回 false。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；失败时内容未定义。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；畸形 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeClose(const std::uint8_t* data, std::size_t length, Close* out,
-                 ErrorPtr* err);
+                 ErrorPtr* err = nullptr);
 
 /// 编码 `PING`/`PONG` 的 8 字节 nonce 载荷。
 std::vector<std::uint8_t> EncodeNonce(std::uint64_t nonce);
@@ -331,11 +452,38 @@ std::vector<std::uint8_t> EncodeAuth(const std::uint8_t* tag);
 bool DecodeAuth(const std::uint8_t* data, std::size_t length,
                 std::uint8_t* out);
 
-/// 编码/解码 `GOAWAY` 载荷。
+/**
+ * @brief 编码 `GOAWAY` 载荷（关闭原因）。
+ * @param goaway [in] 待编码载荷。借用，函数返回后不再引用。
+ * @param out    [out] 输出缓冲；**先清空再写入**，失败时保持为空。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；字符串字段超长/参数非法 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
+ *          必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool EncodeGoAway(const GoAway& goaway, std::vector<std::uint8_t>* out,
-                  ErrorPtr* err);
+                  ErrorPtr* err = nullptr);
+
+/**
+ * @brief 解码 `GOAWAY` 载荷；畸形/超长返回 false。
+ * @param data   [in] 载荷首字节；`length == 0` 时可为 `nullptr`。借用。
+ * @param length [in] 载荷字节数。
+ * @param out    [out] 解出的载荷；失败时内容未定义。
+ * @param err    [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+ * @return 成功 `true`；畸形/超长 `false`。
+ *
+ * @warning **⚠️ Loose API**：`err` 传 `nullptr` 会**吞掉错误**——失败时只返回
+ *          `false`，且**不产生任何诊断**（不构造错误对象、不格式化文本）。
+ *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
+ *          路径必须传有效 `ErrorPtr*`**。
+ */
+// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
 bool DecodeGoAway(const std::uint8_t* data, std::size_t length, GoAway* out,
-                  ErrorPtr* err);
+                  ErrorPtr* err = nullptr);
 
 /**
  * @brief 校验子域名合法性：只允许 `[a-z0-9-]`，长度 1..63，不以 `-` 开头/结尾。

@@ -116,9 +116,20 @@ public:
 
     /**
      * @brief 启动后台连接线程（立即返回）。
-     * @param err 失败原因（可为空）。
+     * @param err [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+     *            严格用法传 `&err`：失败时写入非空 `ErrorPtr`（已启动 /
+     *            线程创建失败）。
+     * @return 成功 true；已启动或线程创建失败返回 false。
+     *
+     * ## ⚠️ Loose API
+     * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**
+     * （不构造错误对象、不格式化系统错误文本）。
+     * `false` 无法区分「已经启动过」与「线程创建失败」，后者意味着客户端根本
+     * 不会重连。**允许忽略的场景：无**（仅测试夹具在只断言 false 时可用）；
+     * **业务路径必须传有效 `ErrorPtr*`**。
      */
-    bool Start(ErrorPtr* err);
+    // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+    bool Start(ErrorPtr* err = nullptr);
 
     /// 停止并等待后台线程与本地转发线程退出。
     void Stop();

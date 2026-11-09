@@ -131,10 +131,20 @@ public:
 
     /**
      * @brief 绑定两个端口并启动 accept 线程。
-     * @param err 失败原因（可为空）。
-     * @return 成功 true。
+     * @param err [out] 失败原因；**可为 `nullptr`（宽松用法，见下）**。
+     *            严格用法传 `&err`：失败时写入非空 `ErrorPtr`（控制端口监听 /
+     *            公网端口监听 / 线程启动各自带系统错误文本）。
+     * @return 成功 true；端口占用、权限不足或线程创建失败返回 false。
+     *
+     * ## ⚠️ Loose API
+     * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**
+     * （不构造错误对象、不格式化系统错误文本；连 errno 都可能已被覆盖）。
+     * **服务启动是本进程唯一的失败出口**：`false` 时运维必须知道是哪个端口、
+     * 什么原因（`EADDRINUSE` / `EACCES` / 线程失败），吞掉原因等于不可运维。
+     * **允许忽略的场景：无**；**业务路径必须传有效 `ErrorPtr*`**。
      */
-    bool Start(ErrorPtr* err);
+    // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+    bool Start(ErrorPtr* err = nullptr);
 
     /// 停止服务：关闭监听、断开所有隧道与公网连接、等待工作线程退出。
     void Stop();
