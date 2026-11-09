@@ -1,0 +1,246 @@
+# 04 · 线程与同步原语
+
+> **覆盖**：`futex` / `pthread_mutex` / `pthread_cond` / `sem_t` / `pthread_rwlock` / `pthread_key` / `sched_setaffinity`
+> **Windows 对应**：`WaitOnAddress`+`WakeByAddress*` / `SRWLOCK` / `CONDITION_VARIABLE` / `CreateSemaphore` / `SRWLOCK`（读写）/ `TlsAlloc` / `SetThreadAffinityMask`
+> **判定标准**：见 [`00-method.md`](00-method.md)
+> **本项目最痛的坑**：futex 被 `std::mutex` 替代 → Fiber 下死锁（本章 §1.4 有源码级论证）
+
+---
+
+## 0. 先决条件：本项目的 M:N 模型决定了原语的分层
+
+Go2Cpp 是 **M:N 调度**（M 个 OS 线程上跑 N 个 Fiber）：
+
+- 一个 Fiber 阻塞 **≠** 一个 OS 线程阻塞——Fiber park 时必须让出 M 去跑别的 Fiber；
+- 因此**任何「阻塞整条 OS 线程」的原语都不能出现在 Fiber 层**。
+
+| 层 | 允许的原语 | 禁止 |
+|---|---|---|
+| **Fiber 层**（用户态） | 原子 CAS、用户态 park/入队、无锁队列 | 任何 OS 阻塞调用（`mutex`/`condvar`/`semaphore`/`WaitOnAddress`/`Sleep`） |
+| **M 层**（OS 线程） | `futex`/`WaitOnAddress`、`SRWLOCK`、`CONDITION_VARIABLE` | — |
+
+**判据**：一个原语如果「持有它时 Fiber 会 park」，而它又能阻塞同线程其他 Fiber → **必须下移到 M 层**。
+
+> 这一条是本章所有结论的根。SDL2 没有 Fiber，所以它可以把原语放在任意层；本项目不行。
+
+---
+
+## 1. futex（本项目最核心）
+
+### 1.1 Linux 语义的精确定义
+
+`futex(FUTEX_WAIT, uaddr, val, timeout, ...)`：
+
+1. **原子地**比较 `*uaddr == val`；
+2. 相等 → 睡眠，直到 `FUTEX_WAKE(uaddr)` 唤醒或超时；
+3. 不等 → **立即返回 `EAGAIN`**（快速路径，不进内核）；
+4. `timeout` 是**相对时间**（`struct timespec`，纳秒粒度）；
+5. `FUTEX_WAKE(uaddr, n)` 唤醒最多 n 个等待者，**返回实际唤醒数**；
+6. `PRIVATE` 变体不参与跨进程哈希表，纯进程内更快；
+7. **无所有权**：任何线程可 wait/wake 任意地址，没有「持有者」概念。
+
+### 1.2 Windows 等价：`WaitOnAddress` / `WakeByAddress*`（Win8+）
+
+| Linux | Windows | 差异 |
+|---|---|---|
+| `FUTEX_WAIT(uaddr, val, timeout)` | `WaitOnAddress(uaddr, &val, size, timeout_ms)` | ① timeout 是 **DWORD 毫秒**（非纳秒）；② **返回值语义不同**（见下）；③ `size` 只能 1/2/4/8 |
+| `FUTEX_WAKE(uaddr, 1)` | `WakeByAddressSingle(uaddr)` | **无返回值**（Linux 返回实际唤醒数） |
+| `FUTEX_WAKE(uaddr, INT_MAX)` | `WakeByAddressAll(uaddr)` | 同上 |
+| `FUTEX_WAIT_PRIVATE` | 无对应（`WaitOnAddress` 本身仅进程内） | — |
+
+**返回值语义对照（最容易错的地方）**：
+
+| 情况 | `futex` | `WaitOnAddress` |
+|---|---|---|
+| 值不等（快速路径） | `-1`, `errno=EAGAIN` | **返回 TRUE**（表示「没有睡，因为值已变」） |
+| 被唤醒 | `0` | TRUE |
+| 超时 | `-1`, `errno=ETIMEDOUT` | FALSE + `GetLastError()==ERROR_TIMEOUT` |
+| 出错 | `-1`, 其他 errno | FALSE + 其他错误码 |
+
+→ **不能只判 `== FALSE` 就当作超时**；必须结合 `GetLastError()` 与「值是否已变」区分
+「被唤醒」「快速路径」「真超时」三种情况。
+
+### 1.3 三条铁律（SDL2 源码注释原文）
+
+> `SDL2-2.32.4/src/thread/windows/SDL_syssem.c:170-173`：
+> "WaitOnAddress is subject to **spurious and stolen wakeups** so we need to recalculate
+> the effective timeout before every wait"
+
+1. **唤醒 ≠ 条件成立**：被唤醒后必须重新读值并 CAS 重试（`while` 循环）；
+2. **超时每次重算**：用 `deadline - now`，不能只算一次（虚假唤醒会吃掉预算）；
+3. **期望值必须与等待前读到的值一致**：否则会丢失唤醒（唤醒可能发生在「读值」与
+   `WaitOnAddress` 之间）。
+
+### 1.4 为什么**不能**用 `std::mutex` / `SRWLOCK` / `CONDITION_VARIABLE` 替代
+
+| # | 缺什么 | 说明 | 源码级依据 |
+|---|---|---|---|
+| 1 | **缺「按地址」** | `SRWLOCK`/`CONDITION_VARIABLE` 是**预创建对象**；futex 作用于任意 `int*`（Channel 的 seq/状态字）。对象化还要管生命周期 | `SDL2/src/thread/windows/SDL_sysmutex_c.h:64-70` |
+| 2 | **缺「值守卫」** | `FUTEX_WAIT` 在**内核里**比较值；`SleepConditionVariableSRW` **无条件睡眠**，SDK 只能靠外部 mutex + 计数器握手模拟 | `SDL2/src/thread/windows/SDL_syscond_cv.c:161` |
+| 3 | **缺「跨线程 park」** | `SleepConditionVariableSRW` 的契约是「同线程原子释放锁 → 睡 → **返回前重新持有**」。M:N 下 Fiber 在 A 线程 park、B 线程 unpark，「返回前重新持有」会锁到 B 线程上，owner 语义直接崩坏 | `SDL2/src/thread/windows/SDL_syscond_cv.c:171-174` |
+| 4 | **缺「无 owner」** | `std::mutex`/`SRWLOCK`/`CRITICAL_SECTION` 都有线程所有者；**同线程两个 Fiber 拿到同一 thread id** → 第二个 Fiber 的 lock 被当成递归重入**直接放行** → **静默互斥失效**（比死锁更难查） | `SDL2/src/thread/windows/SDL_sysmutex.c:83-85,124`（用 `GetCurrentThreadId()` 判 owner） |
+| 5 | **缺亚毫秒超时** | `WaitOnAddress` 是 `DWORD` 毫秒，精度还依赖 `timeBeginPeriod`；futex 是纳秒 `timespec` | `SDL2/src/thread/windows/SDL_syscond_cv.c:147` |
+| 6 | **返回值陷阱** | 见 §1.2 对照表 | `SDL2/src/thread/windows/SDL_syssem.c:187`（只判 `== FALSE`） |
+
+> **第 4 条是本项目最危险的一条**：不是性能问题，是**正确性静默失效**。
+> 任何用 thread id 判所有者的 OS 原语，都不能直接给 Fiber 用。
+
+### 1.5 正确实现（伪代码，可落地）
+
+```cpp
+// 只允许在 M 层调用（调度器判定本 M 已无 Fiber 可跑时才进来）
+bool FutexWait(std::atomic<std::uint32_t>* addr, std::uint32_t expected,
+               std::chrono::nanoseconds timeout) {
+#if defined(__linux__)
+    struct timespec ts = ToRelativeTimespec(timeout);
+    const long rc = ::syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(addr),
+                              FUTEX_WAIT_PRIVATE, expected, &ts, nullptr, 0);
+    return rc == 0;                       // 0 = 被唤醒；-1 + errno 区分 EAGAIN/ETIMEDOUT
+#elif defined(_WIN32)
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        // step1: 快速路径——值已变则不必等待（对齐 futex 的 EAGAIN）
+        if (addr->load(std::memory_order_relaxed) != expected) return false;
+
+        // step2: 超时每次重算（虚假唤醒会消耗预算）
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= std::chrono::nanoseconds::zero()) return false;
+        const DWORD ms = ToMillisecondsCeil(left);   // 向上取整，避免 1ns→0ms
+
+        // step3: 原子比较后等待；expected 必须是「等待前读到的值」
+        if (!::WaitOnAddress(addr, &expected, sizeof(expected), ms)) {
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_TIMEOUT) return false;
+            // 其他错误必须记录并上报，不许静默
+            return false;
+        }
+        // step4: 返回 TRUE 不代表条件成立（可能虚假/偷唤醒）——回到循环重读
+    }
+#else
+#error "不支持的平台"
+#endif
+}
+
+void FutexWake(std::atomic<std::uint32_t>* addr, int count) {
+#if defined(__linux__)
+    (void)::syscall(SYS_futex, reinterpret_cast<std::uint32_t*>(addr),
+                    FUTEX_WAKE_PRIVATE, count, nullptr, nullptr, 0);
+#elif defined(_WIN32)
+    if (count == 1) ::WakeByAddressSingle(addr);
+    else            ::WakeByAddressAll(addr);
+#endif
+}
+```
+
+**四个必须遵守的细节**：
+
+1. `expected` 传**进入等待前读到的值**（不是常量）；
+2. 循环里**重新读值**（否则丢失唤醒）；
+3. 超时**每次重算**；
+4. 毫秒转换**向上取整**（否则 1 ns 超时变成 0 ms = 不等待）。
+
+### 1.6 Fallback（Win7 兼容）
+
+`WaitOnAddress` 是 **Win8+**。SDL2 用
+`GetModuleHandle("api-ms-win-core-synch-l1-2-0.dll")` 探测（`SDL_syssem.c:392-401`），
+失败退回内核 semaphore。
+
+本项目建议：**明确不支持 Win7**（与项目其余能力下限一致），并在 `platform/` 里
+`#if _WIN32_WINNT < 0x0602` 编译期报错，而不是运行时静默降级。
+
+### 1.7 验证：必须有一个「能抓死锁」的测试
+
+单靠单元测试断言「返回值正确」抓不到死锁，必须构造**会让错误实现挂死**的用例：
+
+```
+单 OS 线程 + 2 个 Fiber：
+  Fiber A 在 Channel 上阻塞（走 futex 等待）
+  Fiber B 发送消息唤醒 A
+  断言：A 在 100ms 内恢复（超时 = 失败）
+```
+
+**为什么能抓死锁**：若用 `std::mutex` 实现，A 持有 mutex 后 park，B 抢同一 mutex
+会**阻塞整条 OS 线程** → A 永远无法被调度 → 测试超时。这是唯一能区分「真 futex」与
+「mutex 假装」的用例形态。
+
+### 1.8 现状（本项目）
+
+| 位置 | 当前实现 | 判定 |
+|---|---|---|
+| `src/concurrency/channel.cpp:196-229` | 非 Linux 用全局 `std::mutex` + `condition_variable` | **必须重做**（§1.4 第 3/4 条） |
+| `src/concurrency/futex_mutex.hpp:117-161` | 同上 | **必须重做** |
+| `src/concurrency/sync.cpp:91/101/670` | Linux futex；非 Linux 分支待核 | 待核实 |
+| `src/concurrency/parking_condition.cpp:170` | 待核 | 待核实 |
+
+---
+
+## 2. mutex / condvar / semaphore / RWLock
+
+### 2.1 语义差异总表
+
+| 原语 | pthread（Linux） | Win32 | 差异 | 判定 |
+|---|---|---|---|---|
+| **mutex** | `pthread_mutex_t`，默认**非递归** | `SRWLOCK`（**非递归**）/ `CRITICAL_SECTION`（**天然可递归**、有 owner） | 递归性不同；`CRITICAL_SECTION` 有所有权 | **等价可选**（本项目要非递归 → 用 `SRWLOCK`） |
+| **condvar** | `pthread_cond_t`，超时是**绝对** `CLOCK_REALTIME` | `CONDITION_VARIABLE` + `SleepConditionVariableSRW`，超时是**相对**毫秒 | 超时基准不同；原子释放/重获**两边都有** | **近似等价**（相对↔绝对要换算；虚假唤醒两边都不保证不出现） |
+| **semaphore** | `sem_t`（可跨进程、无计数上限） | `CreateSemaphore`(内核对象、计数上限 32K) / `WaitOnAddress` 用户态版 | 内核对象重量级、有上限 | **等价可选**（进程内用 WaitOnAddress 版；跨进程用 `CreateSemaphore`） |
+| **RWLock** | `pthread_rwlock_t` | `SRWLOCK`（`AcquireSRWLockShared/Exclusive`） | 语义接近；Windows **无写优先**保证 | **近似等价**（须接受写饥饿差异） |
+| **TLS** | `pthread_key_t` + 析构函数 | `TlsAlloc`/`TlsSetValue`（**无析构回调**） | Windows 不自动调析构 | **近似等价**（需自行用 `FlsAlloc` 才有回调） |
+| **thread id** | `pthread_t`（不透明） | `GetCurrentThreadId()`（**同线程所有 Fiber 相同**） | 在 Fiber 模型下不可用于判 owner | **不可用于 owner 判定**（见 §1.4 #4） |
+
+### 2.2 关键判据：什么时候能用 OS 原语
+
+| 场景 | 能否用 OS 原语 |
+|---|---|
+| Fiber 层需要「等待条件」 | **不能**——必须走 Fiber 的 park/wake（用户态） |
+| Fiber 层需要「互斥」 | **不能**——同线程两 Fiber 会因 thread id 相同而静默失效 |
+| M 层内部（调度器自身）需要锁 | **可以**（用 `SRWLOCK`，非递归、最快） |
+| 跨进程同步 | **可以**（`CreateSemaphore`/`CreateMutex` + 命名对象） |
+
+---
+
+## 3. 线程与 CPU 亲和
+
+| 项 | Linux | Windows | 差异 | 判定 |
+|---|---|---|---|---|
+| 绑核 | `pthread_setaffinity_np` + `cpu_set_t`（任意核） | `SetThreadAffinityMask`（≤64 核）/ `SetThreadGroupAffinity`（>64 核需分组） | 掩码宽度 64 位；超过 64 逻辑核必须用 processor group | **近似等价**（本项目文档标「可选」，Windows 不做绑核也可接受，但必须显式记录） |
+| 线程优先级 | `pthread_setschedparam`（绝对 `sched_priority`） | `SetThreadPriority`（相对进程优先级类的偏移） | 绝对 vs 相对，不可精确映射 | **近似等价**（不做，且文档标注） |
+| 栈大小 | `pthread_attr_setstacksize`（已提交/映射） | `CreateThread` 的 `STACK_SIZE_PARAM_IS_A_RESERVATION`（**保留**大小） | 同参数语义不同 | **近似等价**（须显式说明是「保留」不是「提交」） |
+
+---
+
+## 4. 反模式清单（出现即不合格）
+
+| # | 反模式 | 为什么错 | 正确做法 |
+|---|---|---|---|
+| 1 | 用 `std::mutex`/`SRWLOCK` 替 futex | 有所有权、阻塞整线程、同线程 Fiber 静默失效 | `WaitOnAddress` + 值守卫循环（§1.5） |
+| 2 | 用 `GetCurrentThreadId()` 判 Fiber 的 owner | 同线程所有 Fiber 的 id 相同 → 静默互斥失效 | 用 Fiber id 或用户态 owner 字段 |
+| 3 | `WaitOnAddress` 只判 `== FALSE` 当超时 | 快速路径也返回 TRUE，误判 | 结合 `GetLastError()` + 值是否变化 |
+| 4 | 超时只算一次 | 虚假唤醒消耗预算 → 实际等待远超预期 | 每次循环重算 `deadline - now` |
+| 5 | `expected` 传常量 | 丢失唤醒 | 传「等待前读到的值」 |
+| 6 | 用 `CRITICAL_SECTION` 当非递归锁 | 它**天然可递归**，重复加锁不报错 → 隐藏逻辑错误 | 用 `SRWLOCK`（非递归） |
+
+---
+
+## 5. 参考项目索引（源码级）
+
+| 项目 | 文件:函数 | 内容 |
+|---|---|---|
+| **SDL2** | `src/thread/windows/SDL_syssem.c:130-202` `SDL_SemWait_atom` | **futex 的 Windows 等价实现**（`WaitOnAddress` + `InterlockedCompareExchange` + 三条铁律） |
+| SDL2 | `src/thread/windows/SDL_syscond_cv.c:150-174` | condvar 的原子释放/重获；相对超时 |
+| SDL2 | `src/thread/windows/SDL_sysmutex.c:83-85,124` | 用 `GetCurrentThreadId()` 判 owner（Fiber 模型下的反证） |
+| SDL2 | `src/thread/windows/SDL_sysmutex_c.h:64-70` | 「SRW Locks are not recursive, that has to be handled by SDL」 |
+| libuv | `src/win/thread.c:uv_mutex_init` | `CRITICAL_SECTION` 天然可递归 vs pthread 非递归 |
+| SQLite | `src/os_win.c:2751-2762` | `LockFileEx` 的 **mandatory** 锁语义 |
+
+---
+
+## 6. 本章状态
+
+| 节 | 状态 |
+|---|---|
+| §0 分层 | ✅ 完整 |
+| §1 futex | ✅ **完整**（语义/等价/铁律/6 条不可替代理由/实现伪代码/验证方法/现状） |
+| §2 mutex 等 | 🟡 差异表已给，各原语的「实现配方」待补 |
+| §3 亲和 | 🟡 差异表已给 |
+| §4 反模式 | ✅ 6 条 |
+| §5 索引 | ✅ |
