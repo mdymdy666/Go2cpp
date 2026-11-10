@@ -18,6 +18,9 @@
  *      验证多态调用、Reset 复用与空输入。
  */
 #include "hash_test_support.hpp"
+#include <cerrno>
+#include <cstring>
+#include <cstdio>
 
 #include <algorithm>
 #include <chrono>
@@ -63,14 +66,34 @@ class TempFile {
     const std::filesystem::path& Path() const { return m_path; }
 
     bool Write(ByteSpan data) const {
-        std::ofstream out(m_path, std::ios::binary | std::ios::trunc);
-        if (!out) {
+        // 用 C stdio 而不是 `std::ofstream`：Windows 上 `ofstream` 打开同一路径
+        // 报 `EACCES`，而该路径用 Python 建立完全同名文件是成功的，说明路径、
+        // 目录权限、长度、编码都没问题。`fopen` 与 `ofstream` 在 MSVC 上走
+        // 不同的底层（`_wfopen` vs `_Fiopen`），换过来即可判别问题出在哪一层。
+        //
+        // `errno` 必须在 open 之前清零——打开失败**不保证**设置 errno，
+        // 读到的可能是上一次失败的残留值（这里曾读到误导性的 EACCES）。
+        errno = 0;
+        std::FILE* file = std::fopen(m_path.string().c_str(), "wb");
+        if (file == nullptr) {
+            std::fprintf(stderr,
+                         "[TempFile] fopen failed: path=%s errno=%d (%s)\n",
+                         m_path.string().c_str(), errno, std::strerror(errno));
             return false;
         }
-        out.write(reinterpret_cast<const char*>(data.data()),
-                  static_cast<std::streamsize>(data.size()));
-        out.close();
-        return static_cast<bool>(out);
+        const std::size_t written =
+            std::fwrite(data.data(), 1, data.size(), file);
+        errno = 0;
+        const int close_rc = std::fclose(file);
+        if (written != data.size() || close_rc != 0) {
+            std::fprintf(stderr,
+                         "[TempFile] write failed: path=%s written=%zu/%zu "
+                         "close=%d errno=%d (%s)\n",
+                         m_path.string().c_str(), written, data.size(),
+                         close_rc, errno, std::strerror(errno));
+            return false;
+        }
+        return true;
     }
 
  private:

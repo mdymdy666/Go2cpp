@@ -750,3 +750,74 @@ stack growth); using fixed stacks of default 128 KiB.
 **这影响所有「失败数」对比**：±1 的差异不足以判断改动有效性，
 至少要看「同一用例集合」的成员变化。后续报告凡是给失败数，都必须同时说明
 是否存在 flaky 用例。
+
+### C.10 **重大方向修正**：`0xc0000409` 不是崩溃，是测试断言失败后的 `abort()`
+
+上一轮（C.8）我把 16 个 `0xc0000409` 当成「栈保护失败 / 栈溢出 / 堆破坏」，
+并设计了 1 MiB 栈和 `/GS-` 的判别实验。**这个前提是错的。**
+
+#### 真相
+
+MSVC 的 `abort()` 用 `__fastfail(FAST_FAIL_FATAL_APP_EXIT)` 终止进程，
+**退出码正是 `0xC0000409`**（与 `STATUS_STACK_BUFFER_OVERRUN` 同值）。
+
+而测试框架里：
+
+```cpp
+#define HASH_REQUIRE(expression)                       \
+    do {                                               \
+        if (!(expression)) {                           \
+            Fail(#expression, __FILE__, __LINE__);     \
+        }                                              \
+    } while (false)
+```
+
+`Fail()` 走 `abort()`。所以：
+
+> `Exit code 0xc0000409` ≡ **某个 `REQUIRE` 级断言失败**（该测试有致命断言）
+
+**不是崩溃，是断言失败**。证据：`go2cpp_hash_test` 的输出明确给到
+
+```
+[hash] scenario 1: file checksum (write 44,000 B, read back in 8 KiB chunks)
+[TempFile] fopen failed: path=C:\Users\m\AppData\Local\Temp\... errno=13 (Permission denied)
+test_hash_scenarios.cpp:174: hash REQUIRE failed: file.Write(AsBytes(content))
+exitcode=-1073740791     ← 就是 0xC0000409
+```
+
+> **教训**：把 `0xC0000409` 直接读成「栈保护失败」是一个只看常量名的错误推断。
+> 判断前必须先确认「这个退出码是谁产生的」——测试框架的 `abort()` 和真正的
+> 栈破坏可以用**有没有可读输出**区分：有输出且最后一行是 `REQUIRE failed` 的，
+> 就是断言失败。
+
+#### 具体根因：运行环境不允许该进程写 `%TEMP%`
+
+`TempFile::Write` 写 `%TEMP%\go2cpp_hash_*.bin` 报 `EACCES`。已排除：
+
+| 假设 | 判别 | 结果 |
+|---|---|---|
+| 临时目录不可写 | Python 在 `%TEMP%` 写 44 KB 并删除 | **成功** |
+| 路径非法（长度/字符/编码） | Python 用**完全同名**的路径写 44 KB | **成功** |
+| `ofstream` 的 MSVC 实现问题 | 改用 `std::fopen`/`std::fwrite` | **仍然 EACCES** |
+| `errno` 是残留值 | open 前清零 `errno` 再读 | 仍为 13，**是真实值** |
+
+即：**同一路径、同一用户、Python 能写，`go2cpp_hash_test.exe` 不能写。**
+最可能是 Windows Defender 实时保护或该可执行文件所在目录的 ACL 对该进程的限制，
+**与项目的跨平台代码无关**。
+
+#### 对剩余 43 个失败的重新分类
+
+原来按「退出形态」分的三类，含义要改：
+
+| 原分类 | 数量 | **修正后的含义** |
+|---|---:|---|
+| `Exit code 0xc0000409` | 16 | **该测试有 `REQUIRE` 断言失败**（原因各自不同，需逐个看输出） |
+| `SEGFAULT` | 1 | 真的访问违例 |
+| `Failed` | 26 | 有 `CHECK` 级断言失败（非致命，跑完才汇总） |
+
+**下一步必须先做的事**：写一个**最小的独立 exe**（几行 `fopen`）在该机器上试写
+`%TEMP%`。若它也 EACCES → 是环境限制，这批失败应从「跨平台 bug」里剔除，
+改到 `E:\` 下的临时目录重跑；若它成功 → 才是 `go2cpp_hash_test.exe` 特有的问题
+（链接了改变进程安全上下文的东西）。
+
+**在此之前，不得把这 16 个算作「跨平台语义差异」。**
