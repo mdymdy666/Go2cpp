@@ -176,3 +176,54 @@
   （135 通过，76%，`644438f`）。
 - **下一步**：剩余 43 = 16 个 `0xc0000409`（`/GS` 栈保护，疑 fiber 栈尺寸/
   `CreateFiber` 保留提交不匹配）+ 1 SEGFAULT + 26 个普通 `Failed`。
+
+## 5. 暂停状态（2026-11-10 18:35，用户要求「先停止任务」）
+
+**定时任务已暂停**（`schedule-73c82977` 状态 `paused`），不再自动推进。
+恢复时把它 `active: true` 即可，本节的「下一步待办」就是恢复点。
+
+### 当前基线（可复跑）
+
+| 项 | 值 |
+|---|---|
+| HEAD | `3c3c117` |
+| Windows 构建 | **通过**，0 编译错误 / 0 链接错误 |
+| Windows ctest | 178 用例 / **135 通过 / 43 失败**（含 1 个 flaky：`go2cpp_primitives_cancel`） |
+| Linux 基线 | `ctest -j1` 268 用例 / 0–2 失败 / 3 skipped |
+
+复跑命令（Windows）：
+```
+python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\win_f2.py
+```
+它做三件事：`robocopy /IS` 同步真树 → `cmake` VS2022 构建 → `ctest -C Release -j4`。
+
+### 已确认的事实
+
+1. 本机**一直有** MSVC 14.44 + VS2022 Generator —— 此前所有「跨平台」只在 MinGW
+   `-fsyntax-only` 层面验证过，从未真机构建。K1 卡点（「无 MSVC 运行环境」）已作废。
+2. 首个真 bug 已修：`FiberTrampoline` 读 `EntryContext::initial`（恒空）而非
+   `thread_local g_payload`，导致所有协程路径 NULL 解引用 → 修后 **69 → 43 失败**。
+3. `Exit code 0xC0000409` **不是崩溃**：MSVC 的 `abort()` 退出码就是它，而测试框架的
+   `REQUIRE` 失败即 `abort()`。所以那 16 个是「有 REQUIRE 断言失败」。
+4. 至少 `go2cpp_hash_test` 的失败根因是**环境**：同一路径、同一用户，Python 能写
+   `%TEMP%`，而该 exe 用 `ofstream` 和 `fopen` **都**报 `EACCES`。路径本身合法
+   （Python 用完全同名路径写成功）。疑为 Defender/ACL 拦截。
+
+### 下一步待办（按优先级，恢复后从这里继续）
+
+| # | 任务 | 判据 |
+|---|---|---|
+| 1 | 写一个**最小独立 exe**（几行 `fopen`）试写 `%TEMP%` | 它也 EACCES → 环境限制，把这批从「跨平台 bug」剔除，改到 `E:\` 下临时目录重跑；它成功 → 才是该 exe 特有 |
+| 2 | 逐个看 16 个 `0xC0000409` 用例的**输出末行**（`REQUIRE failed: ...`） | 每个都要给「哪条断言 + 为什么」，不允许笼统归类 |
+| 3 | 26 个 `Failed` 里的明确项：`go2cpp_platform_test`（`TempDir` 创建失败）、`go2cpp_json_test_number_contract`（Decimal 解析）、`go2cpp_io_backend_demo`（输出正常但退出码非零） | 各自定位到具体断言 |
+| 4 | `go2cpp_sync_full` 的**真 SEGFAULT**（唯一一个） | 单跑拿崩溃点 |
+| 5 | 旧实现删除（`tools/json.hpp`、`tools/error.hpp`、49 个死头文件、9 个死 .cpp） | `grep` = 0 |
+
+### 未验证 / 不得声称的
+
+- **Windows 侧性能数据**：一个都没有，仍为空白。
+- **43 个失败的性质**：只有 `hash_test` 那条确认是环境，其余未逐个确认，
+  不能笼统说「都是环境问题」，也不能说「都是跨平台 bug」。
+- **Linux 侧回归**：本轮改动（`context_backend_win32.cpp` 只在 Windows 编译；
+  `test_hash_scenarios.cpp` 改了 `TempFile::Write`）**未跑 Linux 全量回归**，
+  恢复后应补一次 `ctest -j1` 确认 268 用例基线不变。
