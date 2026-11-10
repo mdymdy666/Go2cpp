@@ -30,6 +30,11 @@ int main() {
  * 8. 环境变量（`Getenv`/`Setenv`/`Unsetenv`/`Environ`）
  * 9. `SetArgs`/`Args`/`ProgramName`
  * 10. 压测：10 万次小读写 + 随机偏移 `pread`
+ * 11–17. 配置集成 / 审计回归 / 1e6 次往返 / readv-writev / CopyTo 零拷贝 /
+ *        EINTR / 大小边界
+ * 18. **`os/error_bridge.hpp`**：`OsError` 7 值 + `ProcErrorCode` 19 值的全表
+ *     映射、`Result<T>` 的 `ErrorPtr` 桥接、平台能力位（见
+ *     `test_os_error_bridge.hpp`）
  *
  * ## 为什么特意测「拒绝 socket」
  *
@@ -39,6 +44,10 @@ int main() {
  */
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/os/os.hpp"
+
+// 场景 18：`os/error_bridge.hpp` 的全枚举映射 / ErrorPtr 桥接 / 能力位。
+// 以头文件形式挂在既有测试二进制里（本任务不改 cmake/）。
+#include "test_os_error_bridge.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -1066,6 +1075,8 @@ int main() {
     ScenarioEintr();
     std::printf("[os][场景17] 大小边界\n");
     ScenarioSizeBoundaries();
+    std::printf("[os][场景18] error_bridge 桥接与能力位\n");
+    g_failures += go2cpp::os::bridge_test::RunErrorBridgeTests().failures;
 
     if (g_failures == 0) {
         std::printf("\n[os] failures=0\n");
