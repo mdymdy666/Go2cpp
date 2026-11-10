@@ -278,6 +278,22 @@ inline detail::Transfer JumpContextFast(detail::Context target,
 #endif
 }
 
+/// @brief 归还一个上下文后端句柄。
+/// @details Windows 的 `CreateFiber` 每次都会分配一份独立栈与内核对象，
+/// 必须用 `DeleteFiber` 归还。`include/**` 不归本域（不能新增 `DestroyContext`
+/// API），所以在 fiber.cpp 内本地化这段平台适配。
+/// @param context [in] 由 `MakeContext` 返回的句柄；可为 nullptr（无操作）。
+/// @note 只能在创建它的线程上调用；上层保证 fiber 完成/析构发生在 owner 线程。
+inline void ReleaseFiberContext(detail::Context context) noexcept {
+#if defined(_WIN32)
+  if (context != nullptr) {
+    ::DeleteFiber(context);
+  }
+#else
+  (void)context;
+#endif
+}
+
 std::atomic<std::uint64_t> s_next_fiber_id{1};
 
 // 析构等待 resume 权超时的累计次数（FIBER-02 诊断 API 的数据源）。
@@ -1831,6 +1847,7 @@ struct Fiber::Impl {
         }
         m_function = {};
         m_caller = nullptr;
+        ReleaseFiberContext(m_context);
         m_context = nullptr;
 #if defined(GO2CPP_MIGRATION_API) && GO2CPP_MIGRATION_API
         m_migration_wait_active.store(false, std::memory_order_release);
@@ -2409,6 +2426,10 @@ struct Fiber::Impl {
 #endif
         if (state == FiberState::Completed || state == FiberState::Failed) {
             // entry() 已经展开全部用户栈帧，上下文不再可恢复。
+            // 必须先归还后端句柄：Windows 的 CreateFiber 分配了独立栈，
+            // 直接置空会泄漏（实测 go2cpp_tests 泄漏到 CreateFiber 报
+            // ERROR_NO_SYSTEM_RESOURCES=1455，之后全部协程路径失效）。
+            ReleaseFiberContext(m_context);
             m_context = nullptr;
             m_stack_hot = nullptr;
             m_stack_growable_active = false;

@@ -95,8 +95,13 @@ JobObjectBasicUIRestrictions = 4
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
 
-CPU_SECONDS = 120
+# 内核 CPU 配额只用于防死循环，不能当「测试超时」用：
+# 实测 5s 配额会把死循环杀成 0xC0000144（STATUS_INSUFFICIENT_RESOURCES）——
+# 这个错误码很容易被误读成「测试自己资源耗尽」。120s 曾经把 config_watch、
+# select_lockorder 这类本来就慢的用例误杀，污染了失败归因。
+CPU_SECONDS = 600
 PROC_MEM = 512 * 1024 * 1024
+WALL_TIMEOUT_SECONDS = 300
 JOB_MEM = 1024 * 1024 * 1024
 MAX_PROCS = 8
 
@@ -170,7 +175,9 @@ def main() -> int:
         print(f"[isolate] pid={proc.pid} 已进入 job")
 
     try:
-        out, _ = proc.communicate(timeout=CPU_SECONDS + 30)
+        # 外层用独立的墙钟超时：真死等的用例才判 TIMEOUT，
+        # 不要让它和内核 CPU 配额共用一个数字。
+        out, _ = proc.communicate(timeout=WALL_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         proc.kill()
         out, _ = proc.communicate()

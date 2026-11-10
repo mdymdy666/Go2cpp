@@ -1203,3 +1203,79 @@ C 报告「实测 Job 的 120 s CPU 配额对一个跑了 130 s CPU 的 python �
 - 若 `AssignProcessToJobObject` 失败，我的 `isolate.py` 会打印 `WARN`——C 未提到该警告；
 - 可能 C 用的是自己写的 `_run_iso.py`（它保留了该脚本），而非 `tools/test_isolation/isolate.py`；
 - **必须用一个死循环进程实测 120 s 后是否被杀**，再决定是否信任这条限制。
+
+### C.19 两个真 bug：`CreateFiber` 句柄泄漏 + 隔离器配额污染
+
+#### bug 1：Windows 后端**从不 `DeleteFiber`** → 句柄/栈泄漏
+
+`src/concurrency/fiber.cpp` 的 Windows 路径只 `CreateFiber`、从不归还。
+实测后果：`go2cpp_tests` 里 `CreateFiber failed: GetLastError=1455`
+（`ERROR_NO_SYSTEM_RESOURCES`）**反复出现**，之后所有协程路径失效。
+
+**判别证据**：把隔离器内存上限提到 2 GiB 后**仍然失败** → 与内存无关，是**句柄/内核对象泄漏**。
+
+**修法**：新增 `ReleaseFiberContext()`（Windows = `DeleteFiber`），在两个位置归还：
+fiber `reset` 时、fiber 进入 `Completed`/`Failed` 且 `entry()` 已展开全部用户栈帧之后。
+
+**独立复验**（我重建 `go2cpp_tests` 后跑）：
+
+| 指标 | 修前 | 修后 |
+|---|---:|---:|
+| `CreateFiber failed` 次数 | **621** | **0** |
+
+#### bug 2（新暴露，未修）：`CreateFiber` 泄漏修好后，`go2cpp_tests` 从 `0xC0000409` 变成 **`0xC0000005`**
+
+同一份 `go2cpp_tests`：
+
+| 版本 | 退出码 |
+|---|---|
+| 修 leak 前 | `3221226505`（`0xC0000409` / `terminate`） |
+| 修 leak 后 | **`3221225477`（`0xC0000005` / `ACCESS_VIOLATION`）** |
+
+两种可能，**必须查清后再判断这次改动是净改善还是引入新问题**：
+
+1. **`DeleteFiber` 引入 use-after-free**：如果某个 fiber 的 `m_caller` 仍指向已删除的上下文，
+   之后 `SwitchToFiber` 过去就是访问已释放内存。这条尤其可疑，因为 agent 实测到
+   `SwitchToFiber NO-OP target=... before=... after=<同一地址>`。
+2. 泄漏被修掉后，**原先被「句柄耗尽」掩盖的下一层问题浮出来了**。
+
+**结论暂记为「泄漏已修（621→0 是净改善），但 `0xC0000005` 是新暴露的独立问题，
+性质未定」**——不能因为泄漏计数归零就说这个用例修好了。
+
+#### `/entry` 尾 `std::terminate()` 的根因（agent 用调试 API 实证）
+
+`0xC0000409` 在 `ucrtbase`，`FAST_FAIL subcode=7`，栈符号定位到
+`Fiber::Impl::entry` 的 **`fiber.cpp:2069 std::terminate()`**。
+
+实证输出：`SwitchToFiber NO-OP target=... before=... after=<同一地址>`。
+
+> **关键**：`SwitchToFiber` **没有返回值、失败也不设 `LastError`**。目标上下文
+> 已结束/不可达时它**什么都不做**，调用方却以为已经切走，继续在错误的栈上执行，
+> 最终走进 `std::terminate()`。这是 Windows 与 POSIX `swapcontext` 的一个
+> **语义陷阱**：POSIX 的 `swapcontext` 返回 int 可以判断失败，Windows 没有。
+
+**未修**：`entry` 尾的 terminate（试过 `ExitThread` → 挂起；caller 线程守卫 → 无效；
+需要 scheduler 层约束「G 不跨 M」才能根治）。
+
+#### 隔离器配额污染了两个失败归因
+
+隔离器原先 `CPU_SECONDS = 120`。实测：把配额设成 5 秒跑死循环，
+进程在 **6.6 秒**被杀、退出码 **`0xC0000144`（`STATUS_INSUFFICIENT_RESOURCES`）**
+—— **和 `config_watch` / `select_lockorder` 报的错误码一模一样**。
+
+**意味着**：这两个用例的 `0xC0000144` **是我的隔离器杀的**，不是它们自己资源耗尽。
+120 s 对慢用例太紧，污染了归因。
+
+**修法**：内核 CPU 配额 `120 → 600`（只防死循环），**外层墙钟超时独立为 300 s**
+（真死等才判 TIMEOUT），两者不再共用同一个数字。
+
+**修后的真实结论**（重跑）：
+
+| 用例 | 旧归因 | 新实测 |
+|---|---|---|
+| `go2cpp_config_watch_test` | `0xC0000144`（疑资源耗尽） | **`PASS (12.48s)`，exit 0** |
+| `go2cpp_select_lockorder_test` | `0xC0000144`（疑 fiber 栈不足） | **`[FAIL] L3 fiber 反向 select：超过 40 秒未完成`** —— 真实死锁/挂起，不是资源问题 |
+| `go2cpp_scheduler_queue_latency` | 120 s CPU 上限 | **300 s 墙钟超时，无输出** —— 真死等 |
+
+**教训**：隔离器的资源上限本身会制造假的失败归因。给测试加配额时，
+**配额超限的退出码必须和真实失败区分开**，否则会把「我杀的你」记成「你不行」。

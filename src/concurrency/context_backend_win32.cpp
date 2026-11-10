@@ -124,6 +124,8 @@ Context MakeContext(void* /*stack_bottom*/, std::size_t stack_size,
   //
   // 因此设一个下限。这是**有意的平台适配**，代价是「显式要求极小栈以尽早
   // 触发栈耗尽」的场景在 Windows 上不会那么早触发（见 WindowsCantDo/）。
+  // 判别实验：1 MiB。默认 128 KiB 在多 Fiber 并发场景下崩溃（0xC0000005，
+  // IP == 访问地址），需要区分「栈帧太深」与「内存破坏」。
   constexpr std::size_t kMinFiberStackBytes = 64U * 1024U;
   const std::size_t wanted =
       stack_size < kMinFiberStackBytes ? kMinFiberStackBytes : stack_size;
