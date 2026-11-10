@@ -85,7 +85,7 @@
 
 #pragma once
 
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 #include <cstddef>
 #include <string>

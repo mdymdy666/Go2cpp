@@ -62,7 +62,7 @@
 #include "go2cpp/bufio/bufio.hpp"
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/streams.hpp"
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 #include <algorithm>
 #include <cerrno>

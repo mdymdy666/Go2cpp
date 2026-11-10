@@ -132,7 +132,7 @@ cmake --build /tmp/build-user --target go2cpp_fmt_demo -j && /tmp/build-user/go2
 | strconv | `include/go2cpp/tools/strconv.hpp` | header-only |
 | streams | `include/go2cpp/tools/streams.hpp` | header-only |
 | time | `include/go2cpp/tools/time.hpp` | header-only |
-| error | `include/go2cpp/tools/error.hpp` | `src/tools/error.cpp` |
+| error | `include/go2cpp/error/legacy.hpp` | `src/tools/error.cpp` |
 | defer/panic/recover | `include/go2cpp/tools/control_flow.hpp` | `src/tools/control_flow.cpp` |
 | json / sort / bytes | `include/go2cpp/tools/json.hpp`、`sort.hpp`、`bytes.hpp` | header-only |
 

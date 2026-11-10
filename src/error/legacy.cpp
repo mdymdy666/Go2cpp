@@ -1,6 +1,6 @@
 /**
- * @file error.cpp
- * @brief `tools/error.hpp` 的实现：错误图遍历、深链安全析构与消息展平。
+ * @file legacy.cpp
+ * @brief `go2cpp/error/legacy.hpp` 的实现：错误图遍历、深链安全析构与消息展平。
  *
  * ## 模块定位
  *
@@ -24,7 +24,7 @@
  * 析构期间不能再递归释放 `shared_ptr` 成员，否则深链会耗尽原生栈；所有
  * `noexcept` 查询（`WalkErrors`/`Is`）必须把自定义错误的异常吞掉并返回失败。
  */
-#include "go2cpp/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 #include <sstream>
 #include <unordered_set>

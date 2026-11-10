@@ -31,12 +31,12 @@
  * - Go 的 `errors.Join`（Go 1.20）对应 `go2cpp::Join`，可聚合多条原因。
  * - Go 的 `fmt.Errorf("%w")` 对应 `Wrap`；`%v` 对应 `New`。
  *
- * @note 本文件只依赖 `go2cpp/tools/error.hpp`，可被 net/io/context 等复用。
+ * @note 本文件只依赖 `go2cpp/error/legacy.hpp`，可被 net/io/context 等复用。
  */
 
 #pragma once
 
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 #include <memory>
 #include <string>

@@ -38,7 +38,7 @@
 #include <vector>
 
 #include "go2cpp/json/core/decimal.hpp"
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 #include "go2cpp/json/config.hpp"
 #include "go2cpp/json/document.hpp"
 #include "go2cpp/json/error.hpp"

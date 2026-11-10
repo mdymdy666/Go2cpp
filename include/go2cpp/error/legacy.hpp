@@ -1,36 +1,22 @@
 /**
- * @file error.hpp
- * @brief 不可变错误值、错误链/错误图遍历，以及 Go `errors` 风格的薄封装。
+ * @file legacy.hpp
+ * @brief Go 风格错误值层：不可变错误值、错误链/错误图遍历，以及 `errors` 薄封装。
  *
- * ## 模块定位
+ * ## 与 `error/error.hpp` 的分工
  *
- * 全项目的错误基础设施：所有模块用 `ErrorPtr`（`shared_ptr<const Error>`）
- * 返回失败，用 `Is()`/`As()`/`WalkErrors()` 做身份、类型与全图判断。它位于
- * 最底层，只依赖标准库；`bufio`、`encoding`、`compress`、`os`、`network`
- * 等都建立在它之上。
+ * 本文件是原 `include/go2cpp/tools/` 下错误头的正式归宿（2026-11 遗留清理）。
+ * 它提供全项目既有的 `go2cpp::ErrorPtr`（Go `error` 等价物，
+ * `shared_ptr<const Error>`）与 `NewError`/`Wrap`/`Join`/`Is`/`As`/`WalkErrors`：
  *
- * ## 本文件定义什么
+ * - **本层**：以「文本 + 原因」为中心，`Is` 按对象身份匹配，`WalkErrors` 用
+ *   `bool` 表示是否完整遍历——全项目既有模块的返回类型都指向这里，语义未改；
+ * - **类型链层**（`go2cpp/error/error.hpp`）：在文本之外增加 `ErrorCode`、
+ *   `TypeName`/`ParentTypeName`/`InheritanceDepth`/`IsA`，`Is` 判「是不是某类
+ *   错误」，`WalkErrors` 返回 `WalkResult`。
  *
- * - `Error` / `ErrorPtr`：不可变错误节点接口与共享指针；
- * - `StringError` / `WrappedError` / `JoinError`：叶子、单原因包装、多原因聚合；
- * - `WalkErrors` / `Is` / `As` / `Unwrap`：环安全的遍历与查询；
- * - `NewError` / `Wrap` / `Join`：工厂；
- * - `errors` 命名空间：Go 风格别名（`errors::New`/`Wrap`/`Is`/`As`）。
- *
- * ## 阅读建议
- *
- * 先读 `Error` 的不可变契约与 `WrappedError::Message` 的展平规则，再看
- * `Is`/`As`/`WalkErrors` 如何用地址去重处理错误图（而不是错误链）。
- *
- * ## 边界与陷阱
- *
- * `ErrorPtr` 是 `shared_ptr<const Error>`，错误对象构造后不可修改；`AsMutable`
- * 只是显式适配出口，共享时修改并不安全。深链/深 Join 的析构与文本展开都用
- * 迭代而不是递归，避免爆栈。
- */
-/**
- * @file error.hpp
- * @brief 不可变错误值、错误链/错误图遍历，以及 Go `errors` 风格的薄封装。
+ * 两套 `ErrorPtr` 是不同 C++ 类型，`Error` 的 `Is`/`WalkErrors` 语义也不同，
+ * 不能隐式互转、也不能只换 include 就混用。跨层时按文本显式叶子化：
+ * `go2cpp::error::NewError(go2cpp::ErrorMessage(err))`。
  *
  * ## 模块定位
  *

@@ -54,8 +54,8 @@ void check_as() {
  */
 /**
  * @brief 空 target 的特殊语义：`Is(error, nullptr)` 等价于「error 是否为空」。
- * @details 源码 `src/tools/error.cpp:392-394` 明确 `if (!target) return !error;`。
- *          头文件 `include/go2cpp/tools/error.hpp:136` 只有裸声明、没有任何注释，
+ * @details 源码 `src/error/legacy.cpp:392-394` 明确 `if (!target) return !error;`。
+ *          头文件 `include/go2cpp/error/legacy.hpp:136` 只有裸声明、没有任何注释，
  *          调用方无从得知这条与常规「身份匹配」完全不同的语义（台账 D-14）。
  */
 void check_null_target_semantics() {
@@ -81,7 +81,7 @@ void check_identity_semantics() {
 
 /**
  * @brief 验证 go2cpp::errors 命名空间这层 Go 风格薄封装。
- * @details 它是用户在途改动新增的 API（`include/go2cpp/tools/error.hpp:204-246`），
+ * @details 它是用户在途改动新增的 API（`include/go2cpp/error/legacy.hpp:204-246`），
  *          此前无任何测试与示例引用（台账 T-05）。按台账默认建议保留并补测。
  * @return 无；失败项由测试支持代码累计。
  */

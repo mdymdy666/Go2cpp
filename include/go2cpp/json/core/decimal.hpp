@@ -32,7 +32,7 @@
  * 再逐位比较，零值也天然只有一种形态（`-0` 解析后就是正零）。
  */
 
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 #include <cstdint>
 #include <string>

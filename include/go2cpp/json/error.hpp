@@ -19,7 +19,7 @@
 #include <cstdint>
 #include <string>
 
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 
 namespace go2cpp::json {
 

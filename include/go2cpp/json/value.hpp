@@ -53,7 +53,7 @@
 #include "go2cpp/json/core/conversion.hpp"
 #include "go2cpp/json/core/decimal.hpp"
 #include "go2cpp/json/core/text.hpp"
-#include "go2cpp/tools/error.hpp"
+#include "go2cpp/error/legacy.hpp"
 #include "go2cpp/reflect/type.hpp"
 
 namespace go2cpp::json {

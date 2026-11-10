@@ -18,7 +18,7 @@
  * 13. 动态错误码注册、按码查类型、绑定冲突；
  * 14. 并发注册表访问（8 线程 × 500 次创建/查询）；
  * 15. 并发共享错误图的只读查询；
- * 16. 旧体系 ToLegacy / FromLegacy 往返；
+ * 16. 类型链层与 Go 风格错误值层的文本叶子化边界；
  * 17. Bento 桥双向转换与新映射表；
  * 18. 十万层深链的构造/消息/析构（不爆栈）；
  * 19. 随机错误树 + 注册表压测；
@@ -1012,53 +1012,6 @@ void TestConcurrentErrorGraph() {
 }
 
 // ---------------------------------------------------------------------------
-// 16. 旧体系互操作
-// ---------------------------------------------------------------------------
-void TestLegacyCompat() {
-    const auto error = Wrap(MakeError<FileNotFoundError>("missing", "/tmp/a"), "load config");
-    const ::go2cpp::ErrorPtr legacy = ToLegacy(error);
-    CHECK(legacy != nullptr);
-    CHECK_EQ(legacy->Message(), error->Message());
-
-    const auto adapter = ::go2cpp::As<LegacyAdapter>(legacy);
-    CHECK(adapter != nullptr);
-    CHECK(adapter->Inner() == error);
-    CHECK_EQ(legacy->UnwrapAll().size(), std::size_t{1});
-    CHECK(legacy->Unwrap() != nullptr);
-    CHECK_EQ(legacy->Unwrap()->Message(), std::string("missing [path=/tmp/a]"));
-
-    const ::go2cpp::ErrorPtr outer = ::go2cpp::Wrap(legacy, "outer");
-    CHECK_EQ(::go2cpp::ErrorMessage(outer),
-             std::string("outer: load config: missing [path=/tmp/a]"));
-    CHECK(::go2cpp::Is(outer, legacy));
-
-    const ::go2cpp::ErrorPtr legacy_join =
-        ::go2cpp::Join({::go2cpp::NewError("first"), ::go2cpp::NewError("second")});
-    const ErrorPtr converted = FromLegacy(legacy_join);
-    CHECK(converted != nullptr);
-    CHECK_EQ(converted->UnwrapAll().size(), std::size_t{2});
-    CHECK_EQ(converted->Message(), std::string("first\nsecond"));
-
-    const ::go2cpp::ErrorPtr legacy_wrapped =
-        ::go2cpp::Wrap(::go2cpp::NewError("cause"), "context");
-    const ErrorPtr converted_wrapped = FromLegacy(legacy_wrapped);
-    CHECK(converted_wrapped != nullptr);
-    CHECK_EQ(converted_wrapped->Message(), std::string("context: cause"));
-    CHECK_EQ(converted_wrapped->UnwrapAll().size(), std::size_t{0});
-
-    CHECK(ToLegacy(ErrorPtr()) == ::go2cpp::ErrorPtr());
-    CHECK(FromLegacy(::go2cpp::ErrorPtr()) == ErrorPtr());
-
-    ErrorPtr deep = NewError("leaf");
-    for (int index = 0; index < 1000; ++index) {
-        deep = Wrap(deep, "layer");
-    }
-    const ::go2cpp::ErrorPtr deep_legacy = ToLegacy(deep);
-    CHECK(deep_legacy != nullptr);
-    CHECK(!deep_legacy->Message().empty());
-}
-
-// ---------------------------------------------------------------------------
 // 17. Bento 桥
 // ---------------------------------------------------------------------------
 void TestBentoBridge() {
@@ -1455,10 +1408,6 @@ void TestRealScenarios() {
     // 场景 6：跨体系（旧模块 + Bento 服务端）统一处理同一错误。
     {
         const ErrorPtr error = Wrap(MakeError<PermissionError>("denied", "/root/secret"), "open");
-        const ::go2cpp::ErrorPtr legacy = ToLegacy(error);
-        CHECK_EQ(::go2cpp::ErrorMessage(legacy), error->Message());
-        CHECK(::go2cpp::As<LegacyAdapter>(legacy) != nullptr);
-
         const ::go2cpp::bento::error::ErrorPtr bento_error =
             ::go2cpp::bento::error::FromGo2Cpp(error);
         CHECK_EQ(bento_error->Message(), error->Message());
@@ -1519,7 +1468,6 @@ int main() {
     RunTest("registry_codes", TestRegistryCodes);
     RunTest("concurrent_registry", TestConcurrentRegistry);
     RunTest("concurrent_error_graph", TestConcurrentErrorGraph);
-    RunTest("legacy_compat", TestLegacyCompat);
     RunTest("bento_bridge", TestBentoBridge);
     RunTest("deep_chain", TestDeepChain);
     RunTest("random_trees", TestRandomTrees);

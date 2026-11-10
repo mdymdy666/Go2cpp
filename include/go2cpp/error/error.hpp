@@ -17,12 +17,13 @@
  *   （自定义 `UnwrapAll()` 造成的环）不会死循环；
  * - **零外部依赖**：只依赖标准库，可被任意模块（含 Bento）单独 include。
  *
- * ## 与旧错误体系的关系
+ * ## 与 Go 风格错误值层的关系
  *
- * 项目已有的 `go2cpp::Error`（`go2cpp/tools/error.hpp`）是 Go `error`
- * 接口的等价物，只承载文本与原因；本文件是**新增**的类型链层，两者通过
- * `go2cpp/error/compat.hpp` 的 `ToLegacy()` / `FromLegacy()` 互转，
- * 不改动旧接口的任何语义。
+ * `go2cpp::Error`（`go2cpp/error/legacy.hpp`）是 Go `error` 接口的等价物，
+ * 只承载文本与原因；本文件是类型链层，额外提供错误码、类型名与祖先链。
+ * 两套 `ErrorPtr` 是不同 C++ 类型，`Is`/`WalkErrors` 的语义也不同，不能
+ * 隐式互转；跨层时按文本显式叶子化：
+ * `NewError(::go2cpp::ErrorMessage(err))`。
  *
  * ## 类型链的写法
  *
@@ -1410,5 +1411,54 @@ inline bool LogPlatformAbilityAndShouldContinue(const ErrorPtr& err) {
     }
     return lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on";
 }
+
+
+/**
+ * @brief Go 风格错误函数命名空间。
+ *
+ * @details 与 `go2cpp::errors`（Go 风格错误值层）**同名对齐**的薄封装：只是
+ *          现有 `NewError`/`Wrap`/`Join`/`Unwrap`/`Is`/`As` 的别名，不改变
+ *          类型链语义。跨层调用时注意：本层的 `Is` 判「是不是某类错误」，
+ *          而不是 `go2cpp::errors::Is` 的对象身份匹配。
+ */
+namespace errors {
+
+/// @brief 创建一条文本错误，等价于 `NewError`。
+inline ErrorPtr New(std::string message) {
+    return NewError(std::move(message));
+}
+
+/// @brief 在 cause 外增加一层描述，等价于 `Wrap`。
+inline ErrorPtr Wrap(ErrorPtr cause, std::string message) {
+    return go2cpp::error::Wrap(std::move(cause), std::move(message));
+}
+
+/// @brief 聚合多条错误，等价于 `Join`。
+inline ErrorPtr Join(std::vector<ErrorPtr> causes) {
+    return go2cpp::error::Join(std::move(causes));
+}
+
+/// @brief 以初始化列表聚合多条错误。
+inline ErrorPtr Join(std::initializer_list<ErrorPtr> causes) {
+    return go2cpp::error::Join(causes);
+}
+
+/// @brief 读取直接包装原因，等价于 `Error::Unwrap()`。
+inline ErrorPtr Unwrap(const ErrorPtr& error) noexcept {
+    return error ? error->Unwrap() : ErrorPtr();
+}
+
+/// @brief 判断错误链是否属于某类型，等价于 `Is`。
+inline bool Is(const ErrorPtr& error, const Error& ancestor) noexcept {
+    return go2cpp::error::Is(error, ancestor);
+}
+
+/// @brief 按类型提取错误，等价于 `As<T>`。
+template <typename T>
+inline std::shared_ptr<const T> As(const ErrorPtr& error) noexcept {
+    return go2cpp::error::As<T>(error);
+}
+
+}  // namespace errors
 
 } // namespace go2cpp::error
