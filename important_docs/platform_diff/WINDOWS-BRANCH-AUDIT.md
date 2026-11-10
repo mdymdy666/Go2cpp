@@ -1005,3 +1005,62 @@ python tools/test_isolation/isolate.py <测试.exe> [参数...]
 > **方法论教训**：把「测试崩了」和「汇总进程被拖垮」分开看。
 > 前者是测试的 bug，后者是**运行方式**的 bug。混在一起会导致错误地
 > 去改测试代码，而真正该做的是给测试加资源约束。
+
+### C.15 隔离跑基线 + `/tmp/` 硬编码（85 处，系统性缺陷）
+
+#### 隔离跑的干净基线（每个测试独占一个受限 job）
+
+| 指标 | 值 |
+|---|---:|
+| 枚举到的 exe | 175 |
+| 通过 | **140** |
+| 失败 | **35** |
+| 耗时 | 551 s |
+| 主机影响 | **无**（每个测试只占 1 核、IDLE 优先级、UI 全禁） |
+
+失败按退出码分布：
+
+| rc | 含义 | 数量 |
+|---|---|---:|
+| `3221226505`（`0xC0000409`） | `abort()` → 有 `REQUIRE` 断言失败 | **17** |
+| `1` | 普通断言失败（有可读输出） | 12 |
+| `3221225540`（`0xC0000144`） | `STATUS_INSUFFICIENT_RESOURCES` | 2 |
+| `3221225477`（`0xC0000005`） | `ACCESS_VIOLATION` | 2 |
+| `3221225725`（`0xC00000FD`） | **`STACK_OVERFLOW`** | 1 |
+| `TIMEOUT` | 超过 150 s | 1 |
+
+#### `/tmp/` 硬编码：85 处
+
+`grep -rn '"/tmp/' tests/ --include=*.cpp --include=*.hpp | wc -l` → **85**。
+
+Windows 上没有 `/tmp`，于是这些用例要么直接失败、要么在建临时文件时 abort：
+
+```
+[go2cpp_bufio_stress] rc=1
+    [stress] 无法创建临时文件 /tmp/go2cpp_bufio_stress_21708.bin
+```
+
+项目**已经有**跨平台辅助 `tests/common/temp_dir.hpp`（Windows 走
+`GetTempPathA` + `_mktemp_s` + `_mkdir`），但只有部分用例用了。
+**新用例一律用它，不要手写 `/tmp/`。**
+
+#### 本轮修掉的两处（已验证）
+
+| 文件 | 改法 |
+|---|---|
+| `tests/bufio/test_bufio_stress.cpp` | `"/tmp/go2cpp_bufio_stress_" + pid` → `std::filesystem::temp_directory_path() / (...)` |
+| `tests/encoding/test_scenarios.cpp` | 同上（`TempPath()`） |
+
+`std::filesystem::temp_directory_path()` 在 Linux 返回 `/tmp`，**语义等价**，
+所以这不是「给 Windows 打补丁」，而是把两处硬编码换成本来就该用的标准 API。
+
+**验证**（`tools/test_isolation/isolate.py`，重建后单跑）：
+
+| 用例 | 修前 | 修后 |
+|---|---|---|
+| `go2cpp_encoding_test` | `0xC0000409`（`WriteFile(path, payload)` 失败 → abort） | **`all checks passed`，exitcode=0** |
+| `go2cpp_bufio_stress` | `无法创建临时文件 /tmp/...` | 能完整跑完压测；仍 exitcode=1，但已**不是文件问题**（余下是性能阈值断言，待查） |
+
+**剩余 83 处**按同样方式处理即可，属机械工作，但**必须逐个验证**，
+不能一把 sed 替换——有些地方是 `char path[] = "/tmp/...XXXXXX"`
+（`mkstemp` 模板），替换方式不同。

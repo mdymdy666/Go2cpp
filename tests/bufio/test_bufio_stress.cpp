@@ -42,6 +42,7 @@
  * ```
  */
 #include "go2cpp/bufio/bufio.hpp"
+#include <filesystem>
 
 #include <algorithm>
 #include <chrono>
@@ -317,8 +318,12 @@ Options ParseOptions(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     const Options options = ParseOptions(argc, argv);
-    const std::string path = "/tmp/go2cpp_bufio_stress_" +
-                             std::to_string(::getpid()) + ".bin";
+    // 不能硬编码 `/tmp/`：Windows 没有这个目录。用系统临时目录
+    // （Linux 上 temp_directory_path() 返回的正是 /tmp，语义等价）。
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("go2cpp_bufio_stress_" + std::to_string(::getpid()) + ".bin"))
+            .string();
 
     std::printf("[stress] ===== bufio 压测开始 =====\n");
     std::printf("[stress] 数据规模=%zu 字节, 轮数=%d, 模式=%s\n", options.size,

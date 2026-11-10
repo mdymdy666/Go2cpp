@@ -16,6 +16,7 @@
  */
 
 #include "encoding_test_support.hpp"
+#include <filesystem>
 
 #include "go2cpp/encoding/base64.hpp"
 #include "go2cpp/encoding/binary.hpp"
@@ -49,7 +50,10 @@ using go2cpp::Is;
 namespace {
 
 std::string TempPath(const char* tag) {
-    return "/tmp/go2cpp_encoding_" + std::to_string(::getpid()) + "_" + tag;
+    // 同上：不能硬编码 `/tmp/`。
+    return (std::filesystem::temp_directory_path() /
+            ("go2cpp_encoding_" + std::to_string(::getpid()) + "_" + tag))
+        .string();
 }
 
 bool WriteFile(const std::string& path, const std::string& data) {
