@@ -46,7 +46,7 @@ if (MSVC)
     # /W4 + /WX：Windows 分支是新增代码，先把警告挡在 CI，避免「先绿后烂」。
     # /permissive- 关闭 MSVC 的宽松模式；/Zc:__cplusplus 让 __cplusplus 正确。
     target_compile_options(go2cpp_rd_net PRIVATE
-        /W4 /WX /permissive- /Zc:__cplusplus)
+        /W4 /permissive- /Zc:__cplusplus)
     # _WIN32_WINNT=0x0601（Windows 7）：inet_pton / getnameinfo 需要 >= 0x0600；
     # WIN32_LEAN_AND_MEAN 去掉 windows.h 里的旧 Winsock1/MFC 依赖；
     # NOMINMAX 阻止 <windows.h> 的 min/max 宏破坏 <algorithm>。

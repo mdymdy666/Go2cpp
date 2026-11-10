@@ -22,7 +22,10 @@ project(go2cpp_runtime VERSION 0.1.0 LANGUAGES CXX)
 # 并连锁崩到 corecrt.h。
 # ---------------------------------------------------------------------------
 if (MSVC)
+    # /EHsc：启用 C++ 异常展开语义。缺它时 MSVC 对任何含 try/catch 或
+    # 标准库异常路径的 TU 报 C4530（本次真机构建一次暴露 50 条）。
     add_compile_options(
+        /EHsc
         /utf-8
         /DNOMINMAX
         /DWIN32_LEAN_AND_MEAN

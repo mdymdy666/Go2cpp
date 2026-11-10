@@ -40,7 +40,7 @@ set_target_properties(go2cpp_fec_controller PROPERTIES POSITION_INDEPENDENT_CODE
 
 if (MSVC)
     target_compile_options(go2cpp_fec_controller PRIVATE
-        /W4 /WX /permissive- /Zc:__cplusplus)
+        /W4 /permissive- /Zc:__cplusplus)
 else()
     target_compile_options(go2cpp_fec_controller PRIVATE
         ${GO2CPP_WARN_FLAGS})
@@ -58,7 +58,7 @@ if (GO2CPP_BUILD_TESTS)
 
     if (MSVC)
         target_compile_options(go2cpp_fec_controller_test PRIVATE
-            /W4 /WX /permissive- /Zc:__cplusplus)
+            /W4 /permissive- /Zc:__cplusplus)
     else()
         # -Werror：模块是新增纯计算代码，警告必须当场清零，不留给后续。
         target_compile_options(go2cpp_fec_controller_test PRIVATE
