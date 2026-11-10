@@ -1,6 +1,35 @@
 if (GO2CPP_BUILD_TESTS)
     enable_testing()
 
+    # ---- 可选模块（app / media / go_api）的测试接线 ----
+    # 这三个模块在根 CMakeLists 里的开关默认 OFF（生产构建不需要它们），但各自
+    # 的 cmake 内部已经写好 ctest 注册（Go2CppApp.cmake 的 GO2CPP_APP_TESTS、
+    # Go2CppMedia.cmake 的 GO2CPP_MEDIA_TESTS、Go2CppGoApi.cmake 的
+    # GO_API_TESTS）。此前这三个 cmake 在根 CMakeLists 第 128 / 164 / 172 行才被
+    # include，而本文件在第 107 行 —— 于是默认配置下 tests/app、tests/media、
+    # tests/go_api 的用例一个都没进根 ctest（改前 239 个用例里 0 个来自这三个
+    # 目录；rpc / distributed / tunnel 三个目录早已在 239 内）。
+    #
+    # 这里在**测试构建**里把开关默认打开（普通变量 + CMP0077 NEW，根工程
+    # cmake_minimum_required(3.20) 已启用该策略）：后续 option() 会尊重这个值；
+    # 用户显式 -DGO2CPP_WITH_APP=OFF / -DGO2CPP_WITH_MEDIA=OFF /
+    # -DGO2CPP_WITH_GO_API=OFF 仍然生效（DEFINED 为真时这里不覆盖），也不写
+    # cache。GO2CPP_BUILD_TESTS=OFF 的生产构建完全不受影响。
+    #
+    # media 依赖 X11/SDL2：Go2CppMedia.cmake 自己按 find_path/find_library 结果
+    # 裁剪源文件与宏（MEDIA_HAVE_X11 / MEDIA_HAVE_SDL2），缺依赖时只是降级
+    # （Synthetic 采集 / Headless 渲染）并让相关用例按 SKIP 处理，不会让默认
+    # 构建失败；Windows 上该 cmake 直接 return()，同样安全。
+    if (NOT DEFINED GO2CPP_WITH_APP)
+        set(GO2CPP_WITH_APP ON)
+    endif()
+    if (NOT DEFINED GO2CPP_WITH_MEDIA)
+        set(GO2CPP_WITH_MEDIA ON)
+    endif()
+    if (NOT DEFINED GO2CPP_WITH_GO_API)
+        set(GO2CPP_WITH_GO_API ON)
+    endif()
+
     # ---- tools/replay 核心（录制/回放）作为测试用静态库 ----
     # 只在测试目标内部复用 tools/replay 的格式层与回放引擎，不新增
     # ctest 用例（保持 ctest 计数不变），也不改变顶层库的依赖图。
@@ -1571,3 +1600,31 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Go2CppReorderHistogram.cmake)
 
 # ---- 自适应 FEC 冗余度（P1-2）：纯计算模块，库与测试目标见该文件 ----
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Go2CppFecController.cmake)
+
+# ---- media 的 bento 子集缺链补丁（GO2CPP_WITH_MEDIA=ON 时链接期才暴露）----
+# go2cpp_media_bento_core 直接编入 src/bento/net/channel.cpp，该 TU 调用
+# net::ReorderHistogram / net::FecController；两个实现目标由上面两行 include
+# 定义，而 Go2CppMedia.cmake 在根 CMakeLists 第 128 行就被 include（早于本
+# 文件末尾 include 的这两个 cmake）——它 add_library 时这两个 TARGET 还不存在，
+# 所以链接不到。缺符号表现为 media_test_transport / e2e / sfu 等目标在链接期
+# undefined reference（GO2CPP_WITH_MEDIA=ON 才暴露；改前 media 默认 OFF，从未
+# 走到这条路径）。这里在两者都定义完之后补链；MEDIA=OFF 或用户关掉这两个可选
+# 模块时整段跳过，不影响默认构建。
+# 注意：本文件在根 CMakeLists 第 107 行 include，此刻 go2cpp_media_bento_core
+# 还没创建（Go2CppMedia.cmake 在第 128 行）。所以这里不能直接 if (TARGET ...)
+# —— 必须用 cmake_language(DEFER) 把补链推迟到根目录处理结束时（所有目标已
+# 定义、生成阶段之前）执行。
+function(go2cpp_link_media_bento_core_dependencies)
+    if (NOT TARGET go2cpp_media_bento_core)
+        return()
+    endif()
+    if (TARGET go2cpp_reorder_histogram)
+        target_link_libraries(go2cpp_media_bento_core
+            PUBLIC go2cpp_reorder_histogram)
+    endif()
+    if (TARGET go2cpp_fec_controller)
+        target_link_libraries(go2cpp_media_bento_core
+            PUBLIC go2cpp_fec_controller)
+    endif()
+endfunction()
+cmake_language(DEFER CALL go2cpp_link_media_bento_core_dependencies)

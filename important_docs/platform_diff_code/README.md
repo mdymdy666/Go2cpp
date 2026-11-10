@@ -179,6 +179,7 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 42 | **`io.cpp` 的 registration token 高 32 位编码限制**：token 用 32 位打包 `(slot << 16) | generation`，Windows 64 位 `SOCKET` 的完整句柄无法装进 token 路由（原有已知项，本次 `intptr_t` 修复未扩大） | `src/network/io.cpp` | 架构 | **P2** | `network` 句柄修复时确认 |
 | 43 | **OpenSSL `SSL_set_fd(int)` 只收 `int`**：Windows 的 `SOCKET` 无法原样传入（上游 API 限制，只能传低 32 位或改用 `BIO_new_socket` 的 `int` 通道） | `src/network/http2/tls_transport.cpp` | 上游限制 | **P2** | `network` 句柄修复时确认 |
 | 44 | **`Json` 析构的 `flat_array_1000` 性能：实测溢价 `+15.6%`**（base 1740.80 ns / CV 4.62% vs ctrl 1506.49 / 4.63%，倍率 1.1555，**绑核 10 + 5 轮 + 逐轮 load1 门禁**）。**两次订正史**：+44%（未绑核粗测）→ +25%（绑核单次）→ **+15.6%（本表，合格基准）**。**根治需把 `array_t` 换自定义容器**（`B-min`，约 30 处改动，收益上限 -20%）；`~Json` 移出 header 实测**反而慢 59% 且破坏 header-only**。**现阶段维持现状**（P2 + 非热路径），见 `platform_diff/RESEARCH-error-and-json-dtor.md` | `include/go2cpp/tools/json.hpp` | **性能** | **P2** | `#137` 根治时发现 + 2026-11-10 三次复测 |
+| 45 | **`media_capture` 在 `ctest -j4` 全量下偶发失败**（`borrowed->last_capture_borrowed()`=0，X11 并发竞争；单跑与 `-j1` 均通过）。**建议给 `media_*` 加 `RESOURCE_LOCK`** | `tests/media/*` + `cmake/Go2CppTests.cmake` | **测试稳定性** | **P2** | 测试接线时发现（2026-11-10） |
 
 ### 修法要点（按优先级）
 
