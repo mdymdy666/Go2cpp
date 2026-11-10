@@ -12,19 +12,30 @@ void run_scheduler_tests();
 void run_scheduler_stress_tests();
 void run_terminal_reclaim_tests();
 void run_dynamic_scheduler_tests();
+// POSIX-only 测试入口：对应源文件在 Windows 上不编译
+// （cmake/Go2CppTests.cmake 的 `if (NOT WIN32) target_sources`）。
+// 声明与调用一并排除，否则会出现「未声明就调用」或 LNK2019。
+#if !defined(_WIN32)
 void run_fiber_tests();
 void run_fiber_growable_stack_tests();
+#endif
 void run_sync_tests();
 void run_locks_tests();
 void run_future_tests();
+#if !defined(_WIN32)
 void run_io_tests();
+#endif
 void run_timer_tests();
 void run_beginner_api_tests();
+#if !defined(_WIN32)
 void run_log_config_tests();
+#endif
 void run_config_transaction_tests();
+#if !defined(_WIN32)
 void run_network_tests();
 void run_socket_observer_tests();
 void run_sse_tests();
+#endif
 void run_futex_mutex_tests();
 void run_parking_condition_tests();
 void run_thread_policy_tests();
@@ -40,23 +51,31 @@ void run_time_tests();
 void run_hook_tests();
 void run_debug_fiber_tests();
 void run_debug_scheduler_tests();
+#if !defined(_WIN32)
 void run_debug_cli_tests();
+#endif
 void run_debug_sync_tests();
 void run_debug_lock_selector_tests();
 void run_debug_events_tests();
 void run_debug_breakpoints_tests();
 void run_debug_signal_dump_tests();
+#if !defined(_WIN32)
 void run_debug_dump_tests();
+#endif
 void run_debug_config_tests();
+#if !defined(_WIN32)
 void run_resource_replay_tests();
 void run_resources_v5_tests();
 void run_timer_debug_tests();
 void run_timer_replay_tests();
+#endif
 #if defined(GO2CPP_DIAGNOSTIC) && GO2CPP_DIAGNOSTIC
 void run_diagnostic_tests();
 #endif
+#if !defined(_WIN32)
 void run_spin_mutex_tests();
 void run_spin_mutex_child(const char* scenario);
+#endif
 
 /**
  * @brief 统一运行默认测试集并根据过滤器选择测试模块。
@@ -66,7 +85,9 @@ int main() {
     // SpinMutex 的 debug abort 场景由父进程 fork + exec 本程序运行。
     // 必须在 filter 之前分派，否则子进程会重复运行父进程的模块。
     if (const char* child_scenario = std::getenv("GO2CPP_SPIN_MUTEX_CHILD")) {
+    #if !defined(_WIN32)
         run_spin_mutex_child(child_scenario);
+    #endif
         return 3;
     }
     const char* const filter_value = std::getenv("GO2CPP_TEST_FILTER");
@@ -99,19 +120,27 @@ int main() {
     if (selected("scheduler_stress", true)) run_scheduler_stress_tests();
     if (selected("terminal_reclaim", true)) run_terminal_reclaim_tests();
     if (selected("dynamic", true)) run_dynamic_scheduler_tests();
+    #if !defined(_WIN32)
     if (selected("fiber", true)) run_fiber_tests();
     if (selected("fiber_growable", true)) run_fiber_growable_stack_tests();
+    #endif
     if (selected("sync", true)) run_sync_tests();
     if (selected("locks", true)) run_locks_tests();
     if (selected("future", true)) run_future_tests();
+    #if !defined(_WIN32)
     if (selected("io")) run_io_tests();
+    #endif
     if (selected("timer", true)) run_timer_tests();
     if (selected("beginner", true)) run_beginner_api_tests();
+    #if !defined(_WIN32)
     if (selected("log")) run_log_config_tests();
+    #endif
     if (selected("config_transaction")) run_config_transaction_tests();
+    #if !defined(_WIN32)
     if (selected("network")) run_network_tests();
     if (selected("socket_observer")) run_socket_observer_tests();
     if (selected("sse")) run_sse_tests();
+    #endif
     if (selected("futex_mutex", true)) run_futex_mutex_tests();
     if (selected("parking_condition", true)) run_parking_condition_tests();
     if (selected("thread_policy", true)) run_thread_policy_tests();
@@ -126,22 +155,30 @@ int main() {
     if (selected("time")) run_time_tests();
     if (selected("debug_fiber")) run_debug_fiber_tests();
     if (selected("debug_scheduler")) run_debug_scheduler_tests();
+    #if !defined(_WIN32)
     if (selected("debug_cli")) run_debug_cli_tests();
+    #endif
     if (selected("debug_sync")) run_debug_sync_tests();
     if (selected("debug_lock_selector")) run_debug_lock_selector_tests();
     if (selected("debug_events")) run_debug_events_tests();
     if (selected("debug_breakpoints")) run_debug_breakpoints_tests();
     if (selected("debug_signal_dump")) run_debug_signal_dump_tests();
+    #if !defined(_WIN32)
     if (selected("debug_dump")) run_debug_dump_tests();
+    #endif
     if (selected("debug_config")) run_debug_config_tests();
+    #if !defined(_WIN32)
     if (selected("resource_replay")) run_resource_replay_tests();
     if (selected("resources_v5")) run_resources_v5_tests();
     if (selected("timer_debug")) run_timer_debug_tests();
     if (selected("timer_replay")) run_timer_replay_tests();
+    #endif
 #if defined(GO2CPP_DIAGNOSTIC) && GO2CPP_DIAGNOSTIC
     if (selected("diagnostic")) run_diagnostic_tests();
 #endif
+    #if !defined(_WIN32)
     if (selected("spin_mutex", true)) run_spin_mutex_tests();
+    #endif
 #ifdef GO2CPP_TEST_HOOK
     if (selected("hook")) run_hook_tests();
 #endif

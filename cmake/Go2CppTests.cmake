@@ -60,18 +60,11 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_scheduler_stress.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_terminal_reclaim.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_dynamic_scheduler.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_growable_stack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_sync.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_locks.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_spin_mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_future.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_io.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_network.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_sse.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_timer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_beginner_api.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/logging/test_log_config.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_transaction.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_errors_ns.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_strings.cpp
@@ -87,19 +80,36 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_fd_manager.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_fiber.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_scheduler.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_sync.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_lock_selector.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_events.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_breakpoints.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_signal_dump.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_dump.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_timer_debug.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_timer_replay.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_config.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_resource_replay.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_resources_v5.cpp
     )
+
+    # ---- Windows 侧排除：这些测试直接使用 POSIX 头 / POSIX-only 系统调用 ----
+    # 上面 add_executable(go2cpp_tests ...) 的列表里已删掉它们，这里在 Linux
+    # （以及任何非 Windows 平台）补回去——**同一个 target、同一批源文件，语义等价**。
+    # 排除是显式的：Windows 的 go2cpp_tests 里**不存在**这些用例，
+    # 不是「跑了但 SKIP」，也不是「编译期静默丢弃」。
+    # 明细见 important_docs/platform_diff/WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
+        target_sources(go2cpp_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_growable_stack.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_spin_mutex.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_dump.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_timer_debug.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/logging/test_log_config.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_io.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_network.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_sse.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_resource_replay.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_resources_v5.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_timer_replay.cpp)
+    endif()
     target_link_libraries(go2cpp_tests PRIVATE go2cpp_runtime
         go2cpp_replay_core)
     target_include_directories(go2cpp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
