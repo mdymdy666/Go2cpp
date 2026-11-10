@@ -884,3 +884,63 @@ ctest -C Release --output-on-failure -j 4
 
 **下一步**：对 16 个 `0xc0000409` 逐个取「输出末行的 `REQUIRE failed: ...`」，
 每一条都要给出「哪条断言 + 为什么」，不允许再用「崩溃」笼统概括。
+
+### C.13 **`ALL_OK` 是假的**：`ctest.exe` 自己被 bash 测试带崩了
+
+在把 fiber 栈下限提到 1 MiB 后，我的验证脚本打印了 `ALL_OK`，我差点据此宣布
+「Windows 全绿」。**这是假的**，两处独立的问题：
+
+#### (1) `cmd` 的 `if errorlevel 1` 对**负的崩溃码**判断失败
+
+bat 里写的是：
+
+```bat
+ctest -C Release --output-on-failure -j 4
+if errorlevel 1 ( echo CTEST_FAILED & exit /b 5 )
+echo ALL_OK
+```
+
+`if errorlevel 1` 的真实语义是 **「errorlevel >= 1」**。而进程崩溃的退出码是
+**负数**（`0xC0000409` 表现为 `-1073740791`），**不满足 >= 1**，于是：
+
+```
+CTEST_EXITCODE=-1073740791   ← ctest 崩了
+ALL_OK                       ← 却打印了成功
+```
+
+**正确写法**（已改）：
+
+```bat
+set CTEST_RC=%errorlevel%
+if not "%CTEST_RC%"=="0" ( echo CTEST_FAILED rc=%CTEST_RC% & exit /b 5 )
+```
+
+> **教训**：任何「用退出码判成功」的地方，都必须考虑**崩溃码是负数**。
+> 这类假成功比测试失败危险得多——它会让整轮工作在错误结论上继续。
+
+#### (2) `ctest.exe` 崩溃的根因：`tools-*` 测试拉起 WSL bash
+
+`tools-migration` / `tools-cli` / `tools-replay` 的定义是：
+
+```cmake
+add_test(NAME tools-cli
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_cli.sh)
+```
+
+Windows 上没有原生 `bash`，CMake 解析到 **WSL 的 bash**。ctest 启动它之后：
+
+- 拉起一个 WSL 实例；
+- 管道里出现 UTF-16 乱码碎片（日志里能看到 `/ 0 x 8 0 0 7 2 7 4 6` 这种单字符行）；
+- **`ctest.exe` 自己以 `0xC0000409` 退出**（日志只有 314 行，正常 1300+；
+  `Test #` 汇总行一条都没有，`***Failed` 只有 4 条）。
+
+**修法**：这三个用例是 POSIX shell 工具链测试（`build-cli` / `build-migration` /
+`build-replay`），Windows 无等价物，也不做 WSL 依赖 —— 包进 `if (NOT WIN32)`。
+**显式排除**，不是「跑了但 SKIP」。
+
+#### 因此：栈上限 1 MiB 的效果**尚未验证**
+
+那次运行的数据（`ALL_OK` / 0 失败）**不可信**，因为 ctest 在汇总前就崩了。
+「1 MiB 栈让 37 个失败归零」这个结论**必须重新验证后才能成立**。
+
+**记住这条**：`CTEST_EXITCODE != 0` 时，任何「失败数」统计都无意义。

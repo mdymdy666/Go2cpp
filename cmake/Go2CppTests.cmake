@@ -1164,21 +1164,29 @@ if (GO2CPP_BUILD_TESTS)
     #   - 找不到 → 打印构建命令并以 77 退出（SKIP_RETURN_CODE=77 记 SKIP）。
     # 这样默认 build-work 即使没有 build-cli/build-migration/build-replay，
     # ctest 也不会 FAIL，但也不会把缺失伪造成 PASS。
-    add_test(NAME tools-migration
-             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_migration.sh)
-    set_tests_properties(tools-migration PROPERTIES
-        SKIP_RETURN_CODE 77
-        TIMEOUT 900)
-    add_test(NAME tools-cli
-             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_cli.sh)
-    set_tests_properties(tools-cli PROPERTIES
-        SKIP_RETURN_CODE 77
-        TIMEOUT 900)
-    add_test(NAME tools-replay
-             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_replay.sh)
-    set_tests_properties(tools-replay PROPERTIES
-        SKIP_RETURN_CODE 77
-        TIMEOUT 900)
+    # Windows 上排除：这三个用例是 **bash 脚本**测试（`COMMAND bash ...`）。
+    # 没有原生 bash 时 CMake 会解析到 WSL 的 bash，于是拉起一个 WSL 实例、
+    # 往管道里吐 UTF-16 乱码，**把 ctest.exe 自己带崩**（实测 ctest 以
+    # 0xC0000409 退出、日志里出现 `/ 0 x 8 0 0 7 2 7 4 6` 这类碎片）。
+    # 它们验的是 POSIX shell 工具链（build-cli / build-migration / build-replay），
+    # Windows 无等价物，也不做 WSL 依赖——显式排除，不是「跑了但 SKIP」。
+    if (NOT WIN32)
+        add_test(NAME tools-migration
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_migration.sh)
+        set_tests_properties(tools-migration PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 900)
+        add_test(NAME tools-cli
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_cli.sh)
+        set_tests_properties(tools-cli PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 900)
+        add_test(NAME tools-replay
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/run_replay.sh)
+        set_tests_properties(tools-replay PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 900)
+    endif()
 
     # 未注册（实跑不通过，原因如实记录；见 /tmp/test_fix.md）：
     # - tests/network/test_hook_fifo.cpp：场景 3 用 raw write 在**主线程**把
