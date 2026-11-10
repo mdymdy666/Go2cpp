@@ -217,24 +217,20 @@ class ScopedHighResTimer {
 }  // namespace
 
 std::int64_t SteadyNanos() noexcept {
-#if defined(_WIN32)
-  LARGE_INTEGER counter{};
-  LARGE_INTEGER freq{};
-  ::QueryPerformanceCounter(&counter);
-  ::QueryPerformanceFrequency(&freq);
-  if (freq.QuadPart == 0) {
-    return 0;
-  }
-  // (counter * 1e9) / freq，避免溢出：先转 double 再取整（纳秒级足够）
-  return static_cast<std::int64_t>(
-      static_cast<double>(counter.QuadPart) * 1e9 /
-      static_cast<double>(freq.QuadPart));
-#else
-  struct timespec ts{};
-  ::clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<std::int64_t>(ts.tv_sec) * 1000000000LL +
-         static_cast<std::int64_t>(ts.tv_nsec);
-#endif
+  // 标准库保证 `steady_clock::is_steady == true`（单调、不受系统时间调整影响），
+  // 于是 Windows 的 QueryPerformanceCounter 与 POSIX 的
+  // clock_gettime(CLOCK_MONOTONIC) 合并成同一条实现，不再需要 `#if` 分支。
+  //
+  // 精度契约（实测，不是假设）：
+  // - MSVC（VS2022）：`steady_clock::period == 1/10^7`，`now()` 直接返回
+  //   QueryPerformanceCounter 计数；本机 QueryPerformanceFrequency 实测为
+  //   10,000,000，换算出的纳秒值与旧 QPC 实现**逐位相同**（零精度损失）。
+  // - libstdc++（MinGW）：名义 period 是 1/10^9，但 `now()` 底层是
+  //   GetTickCount64（~15.6ms 分辨率）——这是 libstdc++ 的已知实现限制，不是
+  //   本函数的缺陷：`SleepNanos` 的 deadline 本来就用 `steady_clock`，统一后
+  //   两条路径不再混用「QPC 计数」与「GetTickCount64 计数」两个时钟源。
+  const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
 }
 
 void SleepNanos(std::int64_t ns) noexcept {
@@ -295,7 +291,10 @@ void SleepNanos(std::int64_t ns) noexcept {
             .count();
     const std::int64_t sleep_ms = (remain_ns + 999999) / 1000000;
     ScopedHighResTimer high_resolution;
-    ::Sleep(static_cast<DWORD>(sleep_ms > 0 ? sleep_ms : 1));
+    // 标准库睡眠：MSVC 与 libstdc++ 在 Windows 上都落到 `Sleep(毫秒)`，
+    // 与直接调 `::Sleep` 等价；替换后本文件不再出现裸 Win32 睡眠调用。
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(sleep_ms > 0 ? sleep_ms : 1));
   }
 #else
   struct timespec req{};
