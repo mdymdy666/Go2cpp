@@ -61,6 +61,67 @@
 
 ## 2. 任务队列
 
+### 任务 0 · Windows 真机跨平台修复（**当前主线**，用户 2026-11-10 直接指令）
+
+> 为什么插在 1.1 前面：用户原话「为什么之前这么多轮次的跨平台任务，做的还是如何垃圾」
+> 「旧的实现全部都是垃圾，赶紧全部删掉」「在现在的基础上打回重做」。
+> 根因是**本机一直有 MSVC，但从来没跑过 Windows 真机构建**，跨平台只活在文档里。
+
+#### 已完成（按 commit 记录，数字可复跑）
+
+| 项 | 结果 | commit |
+|---|---|---|
+| Windows 真机构建打通 | 0 编译 / 0 链接错误 | `660f3b1` |
+| `FiberTrampoline` 读错 Transfer 源 | 失败 69 → 43 | `644438f` |
+| `E:` 盘 exe 不能写 `C:` 盘 `%TEMP%` | 43 → 37 | `95df0a7` |
+| `tools-*` 把 ctest 带崩 + `if errorlevel` 假绿灯 | ctest 可用 | `a729e23` |
+| **测试隔离器**（Job Object：1 核 / IDLE / 内存 / UI / 超时） | 主机不再被拖垮 | `133de71` + `3a32311` |
+| `/tmp` 硬编码（85 处中已修 4 处） | encoding/bufio 转绿 | `d08d988` / `102130e` |
+| `path` + `io_backend`（3 个真 bug，含 `wsa_poll` 从未注册） | 3 个用例转绿 | `fdc86f7` |
+| JSON 4 个 + `config_watch` | 5 个用例转绿 | `7e4cbb1` |
+| `CreateFiber` 从不 `DeleteFiber`（句柄泄漏 621→0） | 显著减少失败 | `8a78153` |
+| **`net` 层从未 `WSAStartup`** | 3 个 distributed 转绿 | `5c0ed17` |
+| fiber 线程绑定 × G 跨 M 迁移（双信号判 NO-OP + 拒绝跨线程 resume） | 崩溃 14 → 3 | `48741cd` |
+| Go 1.4 源码调研（该学什么 / 不该照搬什么） | — | `5a86421` / `e1fd511` |
+| 自研栈切换 POC（**跨线程迁移 PASS**） | 方案成立 | `e1fd511` |
+| `WindowsCantDo/`（实测限制 + 10 条接入硬约束） | — | `50e1672` / `c78a45c` / `0b103eb` |
+| **R1 永久忙循环**（修前 5s 内 CPU 5000ms，修后 5µs） | 消除整机卡死 | `9b8eb21` |
+| R6 前缀饥饿（300 fd 时永远收不到第 300 个） | 778ms → 22ms | `9b8eb21` |
+| `WSAPoll` 收敛（业务层不再直连） | — | `93a6114` |
+| `DeleteFileIfExists` 的 `ERROR_PATH_NOT_FOUND` 误判 | — | `bba1c11` |
+| `steady_clock` 改 `std::chrono`（消除双时钟源） | — | `5e645a6` |
+
+#### 当前基线
+
+| 指标 | 值 |
+|---|---|
+| 测试数（隔离跑，每测试独占 Job） | 175 |
+| 通过 | **154（88%）** |
+| 失败 | 21（`0xC0000409` 从 14 降到 3，`TIMEOUT` 从 1 升到 4） |
+
+#### 待办（按 ROI 排序）
+
+| # | 项 | 估算 | 说明 |
+|---|---|---|---|
+| 0.1 | **验证 R1 是否消掉 4 个 `TIMEOUT`** | 1 轮回归 | `channel_full`/`sync_demo`/`sync_full`/`tests` |
+| 0.2 | **MASM 栈切换接入** | ~400 行 | POC 已验证跨线程 PASS；需遵守 10 条接入硬约束 |
+| 0.3 | **失败传播** | ~100 行 | 让挂起的 fiber 报错而不是静默等待（`sync` 现在 300s 超时） |
+| 0.4 | `go_api_net` 的 `accept()` 返回 nullptr | 待查 | `test_go_net.cpp:157` |
+| 0.5 | R2（`wait` 返回 WSA 码 vs `EINTR` 域不一致） | 待评估 | |
+| 0.6 | Linux 全量回归（本轮改了 6 个共享文件） | 1 轮 | **必须补**：`net_types.hpp`/`io.cpp`/`socket.cpp`/`steady_clock`/`atomic_file` |
+| **延后** | **IOCP 后端** | ~400 行 | `wsa_poll` 能用；IOCP 是性能优化；`Scheduler`/`IOManager` **不用改**（接口已支持 `one_shot`），**但监听 fd 需 `AcceptEx` 才能进 IOCP** |
+| **延后** | **Windows 进程后端** | **~2200 行** | Windows 上 `Process`/`Run` **完全缺失**（`proc.cpp` 2455 行全在 `#if !defined(_WIN32)` 里）。**但不影响任何现有测试**，属功能缺口而非 bug |
+| 延后 | `WSAPoll` → IOCP 的性能对比 | — | 先测 `wsa_poll` 的真实性能，再决定值不值 400 行 |
+
+#### 本轮明确否决的两件事（避免后来者重走）
+
+1. **不允许用 10ms `WSAPoll` 轮询监听 fd 来实现 IOCP**——那正是 R1 忙循环的同类问题；
+   要么 `AcceptEx`，要么监听 fd 不进 `io_backend`。
+2. **不允许把 `futex.hpp` 换成 `std::condition_variable`**——它已用 `WaitOnAddress`
+   （Win8+ 内核级 futex）+ 动态探测 + Win7 降级，**优于 Go 1.4 的事件模拟**；
+   且 `wake_event.cpp` 的 `NativeHandle` 被 `io_backend_wsa_poll.cpp` 当内核句柄用，
+   `condition_variable` 没有句柄可返回。
+
 ### 任务 1.1 · Linux 遗留测试全检查 + 修
 
 | 子项 | 状态 |
