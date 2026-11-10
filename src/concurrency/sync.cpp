@@ -30,6 +30,12 @@
  *
  * 因此这块的注释会特别强调**锁契约**，不要随意简化。
  */
+// windows.h 的 min/max 宏会破坏 std::min/std::max（MSVC C2589）；
+// 必须在任何可能引入 windows.h 的头之前定义。
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/sync.hpp"
 

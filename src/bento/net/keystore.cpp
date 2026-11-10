@@ -36,8 +36,11 @@
 // Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
 #include <utility>
 
+// 两平台都要（POSIX 分支带来 <unistd.h> 的 ::close/::read；Windows 分支带来 winsock2
+// 的 include 顺序约束与 SecureZeroMemory）。此前它被误放进 #if defined(_WIN32)，
+// 导致 Linux 下 ::close/::read 未声明（回归）。
+#include "go2cpp/platform/net_types.hpp"
 #if defined(_WIN32)
-#include "go2cpp/platform/net_types.hpp"  // winsock2 必须先于 windows.h；借用 SecureZeroMemory
 #include <io.h>                            // _O_NOINHERIT / _O_BINARY
 #endif
 

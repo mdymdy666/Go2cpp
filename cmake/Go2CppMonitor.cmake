@@ -99,7 +99,15 @@ if (GO2CPP_MONITOR_EBPF_AVAILABLE)
     # 编译一个 .bpf.c，并把 ELF 以 <symbol>_elf 符号嵌入 go2cpp_os_monitor。
     # 每个监控器一个独立 ELF：某个 tracepoint 在内核缺失时只影响对应监控器，
     # 不会因为一个程序加载失败拖垮另外两个。
-    function(go2cpp_embed_bpf name source symbol)
+    # CMake 3.28 不支持在 add_custom_command 的 COMMAND 里用生成器表达式；
+# 用普通变量在配置期决定（clang 编 eBPF 目标，不是 MSVC）。
+if (MSVC)
+    set(GO2CPP_CLANG_WARN_FLAGS "")
+else()
+    set(GO2CPP_CLANG_WARN_FLAGS "-Wall" "-Werror")
+endif()
+
+function(go2cpp_embed_bpf name source symbol)
         set(object ${CMAKE_CURRENT_BINARY_DIR}/${name}.bpf.o)
         set(embedded ${CMAKE_CURRENT_BINARY_DIR}/${name}_elf.cpp)
         add_custom_command(
@@ -108,7 +116,7 @@ if (GO2CPP_MONITOR_EBPF_AVAILABLE)
                     -O2 -g -target bpf -D__TARGET_ARCH_x86
                     -I${GO2CPP_BPF_ARCH_INCLUDE}
                     -I${CMAKE_CURRENT_SOURCE_DIR}/bpf
-                    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Werror>
+                    ${GO2CPP_CLANG_WARN_FLAGS}
                     -c ${source} -o ${object}
             DEPENDS ${source} ${CMAKE_CURRENT_SOURCE_DIR}/bpf/monitor_hist.h
             COMMENT "Compiling eBPF program ${name}"

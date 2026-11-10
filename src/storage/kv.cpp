@@ -35,10 +35,11 @@
 #include <utility>
 #include <vector>
 
-#include <dirent.h>
+#include <filesystem>
+#include "go2cpp/platform/dirent_compat.hpp"  // ForEachDirEntry（std::filesystem）
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#include "go2cpp/platform/net_types.hpp"  // POSIX 头平台聚合点
 
 #if defined(_WIN32)
 #include <direct.h>  // _mkdir：POSIX mkdir 的 CRT 等价物
@@ -567,29 +568,27 @@ bool KV::Impl::Recover() {
   std::vector<std::pair<std::uint64_t, std::string>> sst_files;
   std::vector<std::pair<std::uint64_t, std::string>> log_files;
 
-  DIR* dir = ::opendir(dir_.c_str());
-  if (dir == nullptr) {
+  // Windows 无 POSIX 的 opendir/readdir：统一走 platform/dirent_compat.hpp 的
+  // ForEachDirEntry（std::filesystem 实现，两平台一致，不返回 "." / ".."）。
+  const std::error_code dir_ec = go2cpp::platform::ForEachDirEntry(
+      dir_, [&](const std::filesystem::directory_entry& entry) {
+        const std::string name = entry.path().filename().string();
+        std::uint64_t no = 0;
+        std::string ext;
+        if (!ParseFileName(name, &no, &ext)) {
+          return true;  // 继续
+        }
+        if (ext == "sst") {
+          sst_files.emplace_back(no, name);
+        } else if (ext == "log") {
+          log_files.emplace_back(no, name);
+        }
+        return true;
+      });
+  if (dir_ec) {
     SetError("opendir failed");
     return false;
   }
-  struct dirent* ent;
-  while ((ent = ::readdir(dir)) != nullptr) {
-    const std::string name(ent->d_name);
-    if (name == "." || name == "..") {
-      continue;
-    }
-    std::uint64_t no = 0;
-    std::string ext;
-    if (!ParseFileName(name, &no, &ext)) {
-      continue;
-    }
-    if (ext == "sst") {
-      sst_files.emplace_back(no, name);
-    } else if (ext == "log") {
-      log_files.emplace_back(no, name);
-    }
-  }
-  ::closedir(dir);
 
   std::sort(sst_files.begin(), sst_files.end());
   std::sort(log_files.begin(), log_files.end());
@@ -1417,19 +1416,11 @@ std::string KV::Impl::StatsString() const {
 
 std::vector<std::string> KV::Impl::Files() const {
   std::vector<std::string> out;
-  DIR* dir = ::opendir(dir_.c_str());
-  if (dir == nullptr) {
-    return out;
-  }
-  struct dirent* ent;
-  while ((ent = ::readdir(dir)) != nullptr) {
-    const std::string name(ent->d_name);
-    if (name == "." || name == "..") {
-      continue;
-    }
-    out.push_back(name);
-  }
-  ::closedir(dir);
+  (void)go2cpp::platform::ForEachDirEntry(
+      dir_, [&](const std::filesystem::directory_entry& entry) {
+        out.push_back(entry.path().filename().string());
+        return true;
+      });
   std::sort(out.begin(), out.end());
   return out;
 }

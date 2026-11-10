@@ -10,14 +10,14 @@
 #include <sys/mman.h>  // mmap：POSIX 零拷贝读；Windows 没有对应头（改用 pread）
 #endif
 #include <sys/stat.h>
-#include <unistd.h>
+#include "go2cpp/platform/net_types.hpp"  // POSIX 头平台聚合点
 
 #if defined(_WIN32)
 #include <io.h>  // _commit：FlushFileBuffers 的 CRT 入口（见 Finish 的持久化屏障）
+#endif
 
 // POSIX 打开标志在 Windows 的等价常量（O_CLOEXEC 等）。
 #include "go2cpp/platform/net_types.hpp"
-#endif
 
 #include "go2cpp/storage/kv.hpp"
 
