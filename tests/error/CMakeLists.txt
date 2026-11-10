@@ -31,18 +31,25 @@ find_package(Threads REQUIRED)
 set(GO2CPP_ERROR_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 
 # 新错误体系是 header-only（不改 cmake/ 也能被主库用户直接 include）；
-# 旧 error 体系与 Bento error 各有实现单元，compat.hpp / bridge.hpp 的适配器
+# 旧 error 体系与 Bento error 各有实现单元，bridge.hpp 的适配器
 # 需要它们的 vtable/typeinfo 与工厂/遍历实现，因此一并编译。
 add_executable(error_enhanced_test
     test_error_enhanced.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/tools/error.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/error/legacy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/bento/error/error.cpp)
 
 target_include_directories(error_enhanced_test PRIVATE
     ${GO2CPP_ERROR_INCLUDE_DIR})
 
 # 零警告是验收条件：与主库同级的 -Wall -Wextra -Wpedantic，并升级为 -Werror。
-target_compile_options(error_enhanced_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+# MSVC 不认 -Wall/-Wextra/-Wpedantic/-Werror（会报 D8021）；用 /W4 /permissive- 等价。
+if (MSVC)
+    set(GO2CPP_TEST_WARN_FLAGS /W4 /permissive-)
+else()
+    set(GO2CPP_TEST_WARN_FLAGS -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+target_compile_options(error_enhanced_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 
 # 主库默认构建类型为空（-O0）；独立工程在未指定时用 -O2，让深链/压测
 # 的耗时更接近真实发布配置，同时不改变调用方的显式选择。
@@ -62,7 +69,7 @@ set_tests_properties(error_enhanced PROPERTIES TIMEOUT 300)
 # ---------------------------------------------------------------------------
 add_executable(error_local_thread_test test_error_local_thread.cpp)
 target_include_directories(error_local_thread_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
-target_compile_options(error_local_thread_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(error_local_thread_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 target_link_libraries(error_local_thread_test PRIVATE Threads::Threads)
 
 add_test(NAME error_local_thread COMMAND error_local_thread_test)
@@ -74,7 +81,7 @@ set_tests_properties(error_local_thread PROPERTIES TIMEOUT 60)
 # ---------------------------------------------------------------------------
 add_executable(error_platform_ability_test test_platform_ability.cpp)
 target_include_directories(error_platform_ability_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
-target_compile_options(error_platform_ability_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_compile_options(error_platform_ability_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     target_compile_options(error_platform_ability_test PRIVATE -O2)
 endif()
@@ -102,7 +109,7 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/concurrency/context_x64.S
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/debug/debug_event_ring.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/logging/log.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/tools/error.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/error/legacy.cpp)
 
     target_include_directories(error_fiber_test PRIVATE
         ${GO2CPP_ERROR_INCLUDE_DIR}
@@ -111,7 +118,7 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
 
     # fiber/debug 是既有实现，可能带历史告警（-Wall 下存在未使用函数）；
     # 这里只对测试源码本身强制 -Werror，保证新增代码零警告。
-    target_compile_options(error_fiber_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(error_fiber_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
     set_source_files_properties(test_error_fiber.cpp PROPERTIES COMPILE_OPTIONS "-Werror")
     if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         target_compile_options(error_fiber_test PRIVATE -O2)
@@ -159,7 +166,7 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/concurrency/context_backend.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/concurrency/context_x64.S
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/debug/debug_event_ring.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/tools/error.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/error/legacy.cpp)
 
     target_include_directories(error_scope_test PRIVATE
         ${GO2CPP_ERROR_INCLUDE_DIR}

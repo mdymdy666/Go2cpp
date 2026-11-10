@@ -108,7 +108,7 @@ if (GO2CPP_MONITOR_EBPF_AVAILABLE)
                     -O2 -g -target bpf -D__TARGET_ARCH_x86
                     -I${GO2CPP_BPF_ARCH_INCLUDE}
                     -I${CMAKE_CURRENT_SOURCE_DIR}/bpf
-                    -Wall -Werror
+                    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Werror>
                     -c ${source} -o ${object}
             DEPENDS ${source} ${CMAKE_CURRENT_SOURCE_DIR}/bpf/monitor_hist.h
             COMMENT "Compiling eBPF program ${name}"
