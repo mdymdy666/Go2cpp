@@ -234,8 +234,8 @@ void TestStringEscapes() {
   CHECK(written == expected);
 
   // 引号、反斜杠、斜杠。
-  CHECK(RoundTrip(R"("a\"b\\c\/d")", &written));
-  CHECK(written == R"("a\"b\\c/d")");  // `/` 不需要转义。
+  CHECK(RoundTrip("\"a\\\"b\\\\c\\/d\"", &written));
+  CHECK(written == "\"a\\\"b\\\\c/d\"");  // `/` 不需要转义。
 
   // 非 ASCII 默认原样 UTF-8。
   CHECK(RoundTrip("\"caf\xC3\xA9\"", &written));
@@ -265,7 +265,7 @@ void TestStringEscapes() {
     CHECK(parser.Parse("{\"\\u4E2D\":1}", document, error));
     CHECK(document.Root().MemberName(0) == "\xE4\xB8\xAD");
     const std::string escaped = Write(document, WriterOptions{0, true});
-    CHECK(escaped == R"({"\u4E2D":1})");
+    CHECK(escaped == "{\"\\u4E2D\":1}");
   }
 
   // 非法 UTF-8 字节：默认原样保留；转义模式也保留（不丢数据）。
@@ -353,7 +353,7 @@ void TestRoundTripFixed() {
       "\"hello \\u4E2D\\u6587 \\uD83D\\uDE00\"",
       R"({"long":123456789012345678901234567890})",
       R"({"float":1.2345678901234567})",
-      R"({"ctrl":"\u0000\u001F\n\t"})",
+      "{\"ctrl\":\"\\u0000\\u001F\\n\\t\"}",
       R"({"a":0.000001,"b":1e30,"c":-0.0,"d":1234567890123})",
   };
   for (const char* text : cases) {
@@ -454,8 +454,8 @@ void ScenarioConfigRewrite() {
 void ScenarioApiResponse() {
   std::printf("\n[8] 场景：API 响应（嵌套 + 中文 + 转义）...\n");
   const char* text =
-      R"({"code":0,"msg":"\u6210\u529F","data":{"items":[{"id":1,"name":"\u5F20\u4E09"},)"
-      R"({"id":2,"name":"\u674E\u56DB"}],"total":2}})";
+      "{\"code\":0,\"msg\":\"\\u6210\\u529F\",\"data\":{\"items\":[{\"id\":1,\"name\":\"\\u5F20\\u4E09\"},"
+      "{\"id\":2,\"name\":\"\\u674E\\u56DB\"}],\"total\":2}}";
   Parser parser;
   Document document;
   go2cpp::ErrorPtr error;
@@ -469,18 +469,18 @@ void ScenarioApiResponse() {
   CHECK(SameValue(document.Root(), reparsed.Root()));
   // 可读与可转义两种形态。
   const std::string escaped = Write(document, WriterOptions{0, true});
-  CHECK(escaped.find(R"(\u6210\u529F)") != std::string::npos);
+  CHECK(escaped.find("\\u6210\\u529F") != std::string::npos);
 }
 
 void ScenarioLogField() {
   std::printf("\n[9] 场景：日志字段（换行/制表/引号必须转义）...\n");
-  const char* text = R"({"level":"error","message":"line1\nline2\t\"quoted\""})";
+  const char* text = "{\"level\":\"error\",\"message\":\"line1\\nline2\\t\\\"quoted\\\"\"}";
   Parser parser;
   Document document;
   go2cpp::ErrorPtr error;
   CHECK(parser.Parse(text, document, error));
   const std::string written = Write(document);
-  CHECK(written == R"({"level":"error","message":"line1\nline2\t\"quoted\""})");
+  CHECK(written == "{\"level\":\"error\",\"message\":\"line1\\nline2\\t\\\"quoted\\\"\"}");
   // 单行保证：写出文本里没有裸换行。
   CHECK(written.find('\n') == std::string::npos);
 }
@@ -490,11 +490,11 @@ void ScenarioEmojiNickname() {
   Parser parser;
   Document document;
   go2cpp::ErrorPtr error;
-  CHECK(parser.Parse(R"({"nick":"\uD83D\uDE00\uD83D\uDC4D"})", document, error));
+  CHECK(parser.Parse("{\"nick\":\"\\uD83D\\uDE00\\uD83D\\uDC4D\"}", document, error));
   const std::string plain = Write(document);
   CHECK(plain == "{\"nick\":\"\xF0\x9F\x98\x80\xF0\x9F\x91\x8D\"}");
   const std::string escaped = Write(document, WriterOptions{0, true});
-  CHECK(escaped == R"({"nick":"\uD83D\uDE00\uD83D\uDC4D"})");
+  CHECK(escaped == "{\"nick\":\"\\uD83D\\uDE00\\uD83D\\uDC4D\"}");
 }
 
 void ScenarioMoney() {

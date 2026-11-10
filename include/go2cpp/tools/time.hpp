@@ -346,11 +346,11 @@ public:
         const auto point = SystemClock::time_point(
             std::chrono::duration_cast<SystemClock::duration>(
                 std::chrono::seconds(seconds) + std::chrono::nanoseconds(nanoseconds)));
-        return Time(point, SteadyClock::time_point{});
+        return Time(point, SteadyClock::time_point());
     }
 
     /// 从 `system_clock` 时间点构造（无单调读数）。
-    static Time FromSystemClock(SystemClock::time_point point) { return Time(point, SteadyClock::time_point{}); }
+    static Time FromSystemClock(SystemClock::time_point point) { return Time(point, SteadyClock::time_point()); }
 
     /// 对应 `Time.Unix()`（秒）。
     std::int64_t Unix() const {
@@ -376,7 +376,7 @@ public:
     Time Add(Duration delta) const {
         const auto wall = m_wall + std::chrono::nanoseconds(delta.Nanoseconds());
         // 单调读数只在"非零 Time"时才有意义；零值 Time 的 Add 结果仍无单调读数。
-        if (!m_has_monotonic) return Time(wall, SteadyClock::time_point{});
+        if (!m_has_monotonic) return Time(wall, SteadyClock::time_point());
         return Time(wall, m_monotonic + std::chrono::nanoseconds(delta.Nanoseconds()));
     }
 

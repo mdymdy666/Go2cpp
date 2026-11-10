@@ -274,7 +274,7 @@ void TestBasicTypes() {
 void TestStrings() {
   Document document;
   const Value& root = document.Root();
-  CHECK(ParseText(R"("a\"b\\c\/d\be\ff\ng\rh\ti")", document));
+  CHECK(ParseText("\"a\\\"b\\\\c\\/d\\be\\ff\\ng\\rh\\ti\"", document));
   CHECK(root.AsText() == "a\"b\\c/d\be\ff\ng\rh\ti");
 
   CHECK(ParseText("\"\\u0041\\u00E9\\u4E2D\\u6587\"", document));
@@ -431,7 +431,7 @@ void TestInvalidInput() {
   CheckError("[[[", JsonFailure::kDepthExceeded, 2, 1, 3, automatic);
 
   // 非法转义
-  CheckError(R"("a\q")", JsonFailure::kInvalidEscape, 3, 1, 4);
+  CheckError("\"a\\q\"", JsonFailure::kInvalidEscape, 3, 1, 4);
   CheckError("\"\\u12G4\"", JsonFailure::kInvalidEscape, 5, 1, 6);
   CheckError("\"\\uD800\"", JsonFailure::kInvalidEscape, 7, 1, 8);
   CheckError("\"\\uDC00\"", JsonFailure::kInvalidEscape, 7, 1, 8);
@@ -522,7 +522,7 @@ void TestPolicyEquivalence() {
       // 深度超过 InlinePolicy 的内联容量（8），强制切堆。
       "[[[[[[[[[[[[1]]]]]]]]]]]]",
       // 宽数组 + 转义字符串 + 数字。
-      R"([0,1,-2,3.5,4e2,"a\nb","\u4E2D",true,false,null,{"k":"v"},[1,[2,[3]]]])",
+      "[0,1,-2,3.5,4e2,\"a\\nb\",\"\\u4E2D\",true,false,null,{\"k\":\"v\"},[1,[2,[3]]]]",
   };
 
   for (const std::string& input : inputs) {
@@ -577,7 +577,7 @@ void TestPolicyEquivalence() {
 // ---------------------------------------------------------------------------
 
 void TestZeroCopy() {
-  const std::string input = R"({"key":"hello","escaped":"a\nb","n":1})";
+  const std::string input = "{\"key\":\"hello\",\"escaped\":\"a\\nb\",\"n\":1}";
   Document document;
   CHECK(ParseText(input, document));
   const Value& root = document.Root();
@@ -1025,7 +1025,7 @@ void ScenarioApiResponse() {
 /// @brief 场景 3：日志事件，验证转义引号与换行。
 void ScenarioLogEvent() {
   const char text[] =
-      R"({"ts":1700000000,"level":"warn","message":"disk \"full\" at /var\nretry","tags":["disk","urgent"]})";
+      "{\"ts\":1700000000,\"level\":\"warn\",\"message\":\"disk \\\"full\\\" at /var\\nretry\",\"tags\":[\"disk\",\"urgent\"]}";
   Document document;
   const Value& event = document.Root();
   CHECK(ParseText(text, document));
@@ -1066,7 +1066,7 @@ void ScenarioBigIdentifiers() {
 
 /// @brief 场景 6：多语言文本（\u 转义与代理对）。
 void ScenarioUnicode() {
-  const char text[] = R"({"zh":"\u4E2D\u6587","emoji":"\uD83D\uDE00","raw":"h\u00E9llo"})";
+  const char text[] = "{\"zh\":\"\\u4E2D\\u6587\",\"emoji\":\"\\uD83D\\uDE00\",\"raw\":\"h\\u00E9llo\"}";
   Document document;
   const Value& localized = document.Root();
   CHECK(ParseText(text, document));
@@ -1150,7 +1150,7 @@ void TestDuplicateKeys() {
   // 转义 key 按解码后的字节比较：`"\u0061"` 与 `"a"` 是同一个 key。
   {
     Document document;
-    CHECK(ParseText(R"({"\u0061":1,"a":2})", document));
+    CHECK(ParseText("{\"\\u0061\":1,\"a\":2}", document));
     const Value& root = document.Root();
     CHECK(root.Size() == 2);
     CHECK(root["a"].As<std::int64_t>() == 1);
@@ -1198,7 +1198,7 @@ void TestDuplicateKeys() {
     ParserConfig config;
     config.duplicate_key = DuplicateKeyPolicy::kLast;
     Document document;
-    CHECK(ParseText(R"({"o":{"k":1,"k":2},"b":3,"\u0061":1,"a":2})", document, config));
+    CHECK(ParseText("{\"o\":{\"k\":1,\"k\":2},\"b\":3,\"\\u0061\":1,\"a\":2}", document, config));
     const Value& root = document.Root();
     CHECK(root.Size() == 3);
     CHECK(root["o"].Size() == 1);
@@ -1962,7 +1962,7 @@ void TestErrorRecoverySkipValue() {
     Parser parser;
     Document document;
     ErrorPtr error;
-    CHECK(parser.Parse(R"({"s":"a\qb","n":2})", document, error,
+    CHECK(parser.Parse("{\"s\":\"a\\qb\",\"n\":2}", document, error,
                        MakeRecoveryConfig(ErrorPolicy::kSkipValue)));
     CHECK(document.Root().Size() == 2);
     CHECK(document.Root()["s"].IsNull());
@@ -2018,7 +2018,7 @@ void TestErrorRecoveryCollect() {
     Parser parser;
     Document document;
     ErrorPtr error;
-    CHECK(parser.Parse(R"({"n":01,"s":"\q","t":tru,"ok":1})", document, error,
+    CHECK(parser.Parse("{\"n\":01,\"s\":\"\\q\",\"t\":tru,\"ok\":1}", document, error,
                        MakeRecoveryConfig(ErrorPolicy::kCollect)));
     CHECK(document.Root().Size() == 4);
     CHECK(document.Root()["n"].IsNull());
@@ -2133,7 +2133,7 @@ void TestErrorRecoveryLimits() {
   };
   const FailureCase cases[] = {
       {"@abc", JsonFailure::kUnexpectedChar},              // 根值本身坏
-      {R"({"a":1,"\q":2})", JsonFailure::kInvalidEscape},  // 键不是合法字符串
+      {"{\"a\":1,\"\\q\":2}", JsonFailure::kInvalidEscape},  // 键不是合法字符串
       {R"({"a":1 "b":2})", JsonFailure::kUnexpectedChar},  // 值后缺逗号
       {R"({"a":[1,2})", JsonFailure::kUnexpectedChar},     // 坏值延伸到输入末尾
       {R"({"a":"oops})", JsonFailure::kUnclosedString},    // 字符串未闭合

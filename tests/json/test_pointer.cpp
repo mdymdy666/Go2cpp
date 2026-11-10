@@ -178,7 +178,7 @@ void TestEscapes() {
 
   // 特殊字符 key（含空格、引号、反斜杠）。
   Document special;
-  CHECK(parser.Parse(R"({"a b":1,"c\"d":2,"e\\f":3})", special, parse_error));
+  CHECK(parser.Parse("{\"a b\":1,\"c\\\"d\":2,\"e\\\\f\":3}", special, parse_error));
   Value value;
   PointerError error;
   CHECK(Find(special, "/a b", &value, &error) && value.As<std::int64_t>() == 1);
@@ -397,8 +397,8 @@ void TestRandomTrees() {
 void ScenarioApiResponse() {
   std::printf("\n[6] 场景：API 响应取字段...\n");
   const char* text =
-      R"({"code":0,"data":{"users":[{"id":1,"name":"\u5F20\u4E09","tags":["a","b"]},)"
-      R"({"id":2,"name":"\u674E\u56DB","tags":[]}]}})";
+      "{\"code\":0,\"data\":{\"users\":[{\"id\":1,\"name\":\"\\u5F20\\u4E09\",\"tags\":[\"a\",\"b\"]},"
+      "{\"id\":2,\"name\":\"\\u674E\\u56DB\",\"tags\":[]}]}}";
   Parser parser;
   Document document;
   go2cpp::ErrorPtr parse_error;

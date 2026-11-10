@@ -355,7 +355,7 @@ void TestStringAndNesting() {
   {
     std::vector<std::string> elements;
     ErrorPtr error;
-    CHECK(CollectElements(R"(["a\"b","c"])", elements, error) == 2);
+    CHECK(CollectElements("[\"a\\\"b\",\"c\"]", elements, error) == 2);
     CHECK(elements.size() == 2);
     CHECK(elements[0] == "\"a\"b\"");
     CHECK(elements[1] == "\"c\"");
@@ -364,7 +364,7 @@ void TestStringAndNesting() {
   {
     std::vector<std::string> elements;
     ErrorPtr error;
-    CHECK(CollectElements(R"(["a\\","b"])", elements, error) == 2);
+    CHECK(CollectElements("[\"a\\\\\",\"b\"]", elements, error) == 2);
     CHECK(elements.size() == 2);
     CHECK(elements[0] == "\"a\\\"");
   }
@@ -409,7 +409,7 @@ void TestStringAndNesting() {
   {
     std::vector<std::string> elements;
     ErrorPtr error;
-    CHECK(CollectElements(R"([{"k":"a\"}]"},"tail"])", elements, error) == 2);
+    CHECK(CollectElements("[{\"k\":\"a\\\"}]\"},\"tail\"]", elements, error) == 2);
     CHECK(elements.size() == 2);
     CHECK(elements[0] == "{\"k\":\"a\"}]\"}");  // 序列化不转义：值为 a"}] 共 4 字节
     CHECK(elements[1] == "\"tail\"");
@@ -549,7 +549,7 @@ void TestInvalidInput() {
   // 元素内部语法错误：偏移必须换算成整份输入的绝对位置。
   CheckStreamError("[1, tru, 3]", JsonFailure::kUnexpectedEnd, 7, 1, 8, 1);
   CheckStreamError("[01]", JsonFailure::kInvalidNumber, 2, 1, 3, 0);
-  CheckStreamError(R"(["a\q"])", JsonFailure::kInvalidEscape, 4, 1, 5, 0);
+  CheckStreamError("[\"a\\q\"]", JsonFailure::kInvalidEscape, 4, 1, 5, 0);
   CheckStreamError(R"(["abc)", JsonFailure::kUnclosedString, 5, 1, 6, 0);
 
   // 多行输入：错误位置的行列必须按整份输入重放（不是按元素切片）。
@@ -725,7 +725,7 @@ void TestCallbackSemantics() {
   }
   // 有转义时才落进文档字符串池：视图只在回调期间有效，必须在回调内拷走。
   {
-    const std::string input = R"(["a\"b"])";
+    const std::string input = "[\"a\\\"b\"]";
     ErrorPtr error;
     std::string decoded;
     std::size_t seen = 0;
@@ -1040,7 +1040,7 @@ void ScenarioGeoCoordinates() {
 
 /// @brief 场景 5：名单（字符串数组：逗号、转义引号、中文、空串）。
 void ScenarioAllowList() {
-  constexpr std::string_view kInput = R"(["admin,ops","say \"hi\"","你好，世界","","a\\b"])";
+  constexpr std::string_view kInput = "[\"admin,ops\",\"say \\\"hi\\\"\",\"你好，世界\",\"\",\"a\\\\b\"]";
 
   std::vector<std::string> names;
   ErrorPtr error;

@@ -356,7 +356,7 @@ void TestParserIntegration() {
   CHECK(document.Root().AsText() == Bytes({0xEA, 0xAF, 0x8D}));  // U+ABCD
 
   // key 里的 \u 也解码（`"\u0061"` 与 `"a"` 是同一个 key）。
-  CHECK(parser.Parse(R"({"\u0061":1})", document, error));
+  CHECK(parser.Parse("{\"\\u0061\":1}", document, error));
   CHECK(document.Root().MemberName(0) == "a");
 
   // 非法：孤立高代理、孤立低代理、高代理+非低代理、残缺序列。
