@@ -1627,3 +1627,67 @@ RESULT: PASS (fiber migrated across threads, same stack)
 - **C++ 源文件也不要留非 ASCII**：无 BOM 的 UTF-8 在 936 代码页下被按 GBK 解析（`C4819`），
   本项目实测导致 `ctx.h` 的 `extern "C"` 块解析失败、符号全部找不到。
   **新加的 `.asm` / 测试 `.cpp` 一律纯 ASCII。**
+
+### C.25 IOCP 后端：设计已完成、实测有硬结论，但**决定延后**
+
+Agent 交了完整设计（未写实现），并用隔离探针做了实测。设计本身可复用，
+但**结论是延后**——理由在最后。
+
+#### 实测硬结论（这些比设计更重要）
+
+| 实验 | 结果 |
+|---|---|
+| **监听 socket 上零字节 `WSARecv`** | 返回 **`10057` `WSAENOTCONN`**（关联 IOCP 后也一样）→ **零字节 recv 不能用于监听 fd** |
+| 已连接 socket 零字节 `recv` | `997` pending；1 字节到达时完成、`qty=0` ✓ |
+| 零字节 `send`（空闲） | **立即完成** → 有伪唤醒风险 |
+| 零字节 `send`（发送缓冲满） | `997` pending，可写后完成 ✓ |
+| 对端正常 close 时在飞零字节 `recv` | 成功、`qty=0` ✓ |
+
+#### 与 Go 的对照（决定性）
+
+| 层 | Go 1.4 | 项目现状 | agent 的方案 |
+|---|---|---|---|
+| **监听 fd** | **`AcceptEx`**（`net/fd_windows.go:535`，真异步、挂 IOCP） | 阻塞 `::accept`/`::accept4`（`socket.cpp:1164`） | ⚠️ **10 ms `WSAPoll` 轮询** |
+| 已连接 fd | 零字节 `WSARecv`/`WSASend` | `WSAPoll` 就绪通知 | 零字节投递 ✓ |
+
+**agent 的「10 ms 轮询监听 fd」正是已知的坏方案**：`io_backend_wsa_poll` 的忙循环 bug
+（R1）就出在这类「短超时轮询」上。**Go 用 `AcceptEx` 把它彻底解决了**。
+
+#### 设计里值得保留的部分
+
+- **每 fd 一个 `FdState`**：`{SOCKET, token, interest, is_listener, read_op, write_op}`；
+  **token 存 `FdState` 而非 `Op`**，完成包返回时读最新 token → `modify` 换 token 不丢唤醒；
+- **`Op` 独立堆节点**：`remove` 时取消并摘除、`FdState` 立即删；完成包到达时用
+  `fd_state.read_op == op` 判归属，已删则丢弃归池 → **不会 UAF**；
+- **`GetQueuedCompletionStatusEx` 动态解析**（`GetProcAddress`）+ 失败回退
+  `GetQueuedCompletionStatus`；`wake` 用 `PostQueuedCompletionStatus(port, 0, kWakeKey, nullptr)`；
+  **不抬 `_WIN32_WINNT`** ✓
+- 声明 `supports_one_shot() = true`，由 `IOManager` 的 `process_event_locked` /
+  `update_interest_locked` 负责重新 arm。
+
+#### 决策：延后，且监听 fd 必须用 `AcceptEx` 而非轮询
+
+1. **不允许 10 ms 轮询监听 fd**。要么用 `AcceptEx`，要么监听 fd 不进 `io_backend`。
+   理由：轮询会重现 R1 那类忙循环，而 `AcceptEx` 是 Windows 的标准解，也是 Go 的选择。
+2. **IOCP 整体延后**。当前 `wsa_poll` 能工作（`io_backend_demo`/`_full` 全绿、
+   `distributed_*` 全绿），IOCP 是**性能优化**不是**正确性修复**。
+3. **先修 R1（约 10 行）**：`timeout_ms == 0 → slice = 0 → WSAPoll 立即返回 0 →
+   `remaining` 不递减 → 永久忙循环`。这是**当前唯一会让整机卡死的 bug**，
+   ROI 远高于 400 行的 IOCP。
+4. **`AcceptEx` 改造是独立战役**：它要动 `socket.cpp` 的 accept 路径 + 新 socket 的
+   `SO_UPDATE_ACCEPT_CONTEXT`，与「只加一个后端」不是同一件事。
+
+#### 需要项目侧配合的两件事（记录在此，等真正开工时执行）
+
+1. `cmake/Go2CppModules.cmake` 的 `add_library(go2cpp_io ...)` 内加：
+   `$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/src/network/io_backend_iocp.cpp>`
+   （注意 target 是 **`go2cpp_io`**，不是 `go2cpp_network`；`ws2_32` 已由根 CMakeLists 全局链接）
+2. `src/network/io.cpp` 加 `GO2CPP_IO_BACKEND` 环境变量选择后端（默认 `iocp`，
+   设 `wsa_poll` 可回切做 A/B）——**同意**，这比重编两次强。
+
+#### 验证目标清单修正
+
+`go2cpp_network_test` 在 Windows **不存在**（`test_network.cpp`/`test_io.cpp` 被
+`if (NOT WIN32)` 排除）。实际可用：`go2cpp_io_backend_demo` / `go2cpp_io_backend_full` /
+`go2cpp_io_backend_basic_demo` / `go2cpp_distributed_transport_test` /
+`go2cpp_distributed_scenarios_test`。
