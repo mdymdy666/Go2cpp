@@ -481,3 +481,66 @@ cl /nologo /c /std:c++17 /EHsc /W3 /utf-8 /DNDEBUG /DGO2CPP_WITH_TLS=0 /I includ
 ```
 
 **注意**：`cd /d "\\wsl$\..."` **是可行的**（`cl.exe` 能编 UNC 路径），**只有 MSBuild 的 SARIF 输出不行**。
+
+
+---
+
+## 附录 B · **真副本 `cl.exe` 全量扫描**（2026-11-10，**修正附录 A 的方法错误**）
+
+### B.1 ⚠️ 附录 A 的扫描方法有根本错误
+
+**附录 A 的「OK 178 / FAIL 40」以及后续「OK 209 / FAIL 9」都不可信**——
+它们的 `cl.exe` 命令是 `cd /d "\\wsl$\Ubuntu\...\Go2cpp"` 后编相对路径，但：
+
+```
+C:\> cmd /c cd /d "\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp" && cd
+'\\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\'
+CMD does not support UNC paths as current directories.
+（exit=1，cwd 保持在上一个目录）
+```
+
+**`cmd` 不支持 UNC 作为当前目录**，所以 `cl.exe` 的 cwd 是**上一个目录**
+`E:\CodexWorkspace\Go2Cpp`（**旧副本，244 个 `.cpp`**），**编的全是旧副本的源码**。
+这解释了「改了源码但 `cl.exe` 仍报旧错」——它**根本没读改后的文件**。
+
+### B.2 修正方法
+
+1. **同步真树到 Windows 本地**（`robocopy` + 排除 `.build-*`，**1 秒完成**，403 `.hpp` / 245 `.cpp`）：
+
+   ```bat
+   robocopy "\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp\src" "E:\CodexWorkspace\Go2Cpp-sync\src" /E /NFL /NDL /NJH /NJS /MT:32 /R:1 /W:1
+   ```
+
+2. **`cl.exe` 在本地目录编**（`cd /d E:\CodexWorkspace\Go2Cpp-sync`，**本地路径可 `cd`**）。
+
+### B.3 真实结果
+
+| 项 | 数量 |
+|---|---:|
+| 待编 `.cpp`（排除 `tunnel`/`rpc`/`p2p`） | **218** |
+| **OK** | **212（97.2%）** |
+| **FAIL** | **6** |
+
+**6 个失败全部不是「代码错误」**：
+
+| 文件 | 原因 | 性质 |
+|---|---|---|
+| `src/network/hook.cpp` | `#error "go2cpp hook interposition currently requires Linux"` | **设计如此**（`hook_win32_stub.cpp` 是 Windows 替代） |
+| `src/network/http3/client.cpp` | `h3zero.h` 缺失 | **第三方库缺失** |
+| `src/network/quic/picoquic_connection.cpp` | `picoquic.h` 缺失 | **第三方库缺失** |
+| `src/storage/db.cpp` | `sqlite3.h` 缺失 | **第三方库缺失** |
+| `src/storage/leveldb_kv.cpp` | `leveldb/cache.h` 缺失 | **第三方库缺失** |
+| `src/storage/orm.cpp` | `sqlite3.h` 缺失 | **第三方库缺失** |
+
+### B.4 结论
+
+**MSVC 19.44 下，本项目 97.2% 的 `.cpp` 可以编译通过**（212/218）。
+剩余 6 个：**1 个是刻意的平台分流**（hook）+ **5 个是「本机没装第三方库」**（sqlite3 / leveldb / h3zero / picoquic）。
+
+**这说明「跨平台代码」本身是站得住的**——**此前的「172 条错误」「FAIL 40」全是
+（a）MSBuild 的 SARIF 假阳性 + （b）编了旧副本** 两个方法错误叠加的结果。
+
+**仍待补**：
+1. **5 个第三方库**：需要 `vcpkg` 或源码本地编译（`sqlite3` / `leveldb` / `h3zero` / `picoquic`）；
+2. **Windows 侧 `ctest`**：编译通过后要跑测试；
+3. **`tunnel`/`rpc`/`p2p` 三个模块**：CMake 明示 Windows 跳过（POSIX-only），未纳入本扫描。
