@@ -55,6 +55,8 @@ thread_local bool g_thread_is_fiber = false;
 /// @brief 创建上下文时打包给 trampoline 的参数。
 struct EntryContext {
   Entry entry;
+  // 保留字段仅为结构稳定；**不要**用它给 entry 传初始 Transfer——
+  // 创建时还不知道第一个 resume 者是谁，见 FiberTrampoline 的注释。
   Transfer initial;
 };
 
@@ -62,7 +64,15 @@ struct EntryContext {
 void CALLBACK FiberTrampoline(void* param) {
   auto* ec = static_cast<EntryContext*>(param);
   if (ec != nullptr && ec->entry != nullptr) {
-    ec->entry(ec->initial);
+    // 第一次进入时，`EntryContext::initial` 必然是空的：`MakeContext` 执行时还
+    // 不知道谁会第一个 resume 这个上下文，只能填 {nullptr, nullptr}。
+    // 真正的「调用者句柄 + data」由 `JumpContext` 在 `SwitchToFiber` **之前**
+    // 写进 thread_local `g_payload`——所以这里必须读 TLS。
+    //
+    // 早期实现读的是 `ec->initial`，导致上层 entry 收到全空的 Transfer，
+    // 把 `transfer.data`（期望是 `Fiber*`）解引用成空指针：Windows 上凡是走
+    // 协程路径的用例（约 40 个，含全部 `*_demo` / `*_full` 示例）一律 SEGFAULT。
+    ec->entry(g_payload);
   }
   // 正常情况 entry 永不返回（上层用 SwitchToFiber 切走）；若返回了，
   // 说明上层逻辑异常——切回 g_payload.context（上一次的调用者）。

@@ -642,3 +642,56 @@ CMD does not support UNC paths as current directories.
 **这些失败的性质尚未逐一确认**，下一轮的首要任务是：拿到 69 个失败的完整
 `--output-on-failure` 输出，区分「真跨平台语义差异」与「Windows 环境差异
 （路径分隔符 / 控制台代码页 / 时序）」——**不允许笼统归因为「环境问题」**。
+
+### C.6 首轮 69 个失败的第一根因：`FiberTrampoline` 丢了第一次 `Transfer`
+
+`src/concurrency/context_backend_win32.cpp` 用原生 Fiber API
+（`CreateFiber`/`SwitchToFiber`）实现栈切换。`FiberTrampoline` 原本写：
+
+```cpp
+auto* ec = static_cast<EntryContext*>(param);
+ec->entry(ec->initial);        // ← initial 恒为 {nullptr, nullptr}
+```
+
+`EntryContext::initial` 在 `MakeContext` 时被填成 `{nullptr, nullptr}`——
+**创建上下文的时刻还不知道谁会第一个 resume 它**，只能填空。真正的
+「调用者句柄 + data」由 `JumpContext` 在 `SwitchToFiber` **之前**写进
+`thread_local g_payload`。
+
+于是上层 `entry` 收到的 `Transfer` 全空；它把 `transfer.data`（约定是
+`Fiber*`）解引用成空指针 → **NULL 解引用**。
+
+**症状与这行代码完全吻合**：崩溃的不是某个功能，而是**所有走协程路径的用例**——
+`go2cpp_runtime_demo`/`_full`、`go2cpp_channel_demo`/`_full`、`go2cpp_sync_demo`、
+`go2cpp_fiber_*`、`go2cpp_park_wake_pair`、`go2cpp_state_machine`… 共约 40 个。
+
+**修法**（1 行）：
+
+```cpp
+ec->entry(g_payload);          // JumpContext 在 SwitchToFiber 前写好的 TLS
+```
+
+| 指标 | 修前 | 修后 |
+|---|---:|---:|
+| ctest passed | 109 / 178（61%） | **135 / 178（76%）** |
+| ctest failed | **69** | **43** |
+
+**一处逻辑错误 → 26 个用例恢复**。这也说明「40 个 SEGFAULT」不是一个泛泛的
+「Windows 环境问题」，而是单一的确定性 bug。
+
+### C.7 剩余 43 个失败的构成（下一步的分类基础）
+
+| 退出形态 | 数量 | 含义 |
+|---|---:|---|
+| `Exit code 0xc0000409` | **16** | `STATUS_STACK_BUFFER_OVERRUN` —— `/GS` 栈保护检查失败（`__fastfail`），也可能是 CRT 检测到栈/堆破坏 |
+| `SEGFAULT` | **1** | `go2cpp_sync_full` |
+| `Failed`（普通非零退出） | **26** | 断言失败或 `main` 返回非零，有可读输出 |
+
+**`0xc0000409` 这一组高度可疑**：`/GS` 的栈 cookie 与栈指针相关，而 fiber 栈由
+`CreateFiber` 自行分配、大小来自上层的 `FiberStack::size()`。若该值小于
+`CreateFiber` 的最小保留/提交要求，或 guard page 与上层「自管栈」的边界假设冲突，
+就会表现为栈保护/栈溢出类失败。**下一轮必须先确认这一点，再决定是调栈大小、
+对 fiber 相关 TU 用 `/GS-`，还是改用 `CreateFiberEx` 显式指定保留/提交尺寸。**
+
+**已确认**：`0xc0000409` 不是「环境噪声」——它是确定性可复现的，且集中在
+并发相关的 16 个用例上。
