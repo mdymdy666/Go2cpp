@@ -334,6 +334,15 @@ public:
 
     constexpr Time() noexcept = default;
 
+    /// @brief 从墙钟构造（无单调读数）。对应 `time.Unix` / `FromSystemClock` 的公共路径。
+    /// @note 单独立这个重载是为了绕开 MSVC 的重载决议问题：
+    ///       `Time(wall, SteadyClock::time_point{})` 在 MSVC 下被当「聚合并初始化」，
+    ///       `Time(wall, SteadyClock::time_point())` 是 most vexing parse（函数声明），
+    ///       两者都报 C2440。单参版本没有二义性。
+    Time(SystemClock::time_point wall) noexcept  // NOLINT(google-explicit-constructor)：时间构造需隐式
+        : Time(wall, SteadyClock::time_point{}) {}
+
+
     /// 对应 `time.Now()`：同时取墙钟与单调读数。
     static Time Now() {
         return Time(SystemClock::now(), SteadyClock::now());
@@ -463,13 +472,6 @@ public:
     bool operator>=(const Time& other) const { return After(other) || Equal(other); }
 
 private:
-    /// @brief 从墙钟构造（无单调读数）。
-    /// @note 单独立这个重载是为了绕开 MSVC 的一个重载决议问题：
-    ///       `Time(wall, SteadyClock::time_point{})` 与 `Time(wall, time_point())`
-    ///       在 MSVC 下分别被解析成「聚合初始化」和「函数声明」（C2440 / most vexing parse），
-    ///       两者都编不过。单参版本没有二义性。
-    explicit Time(SystemClock::time_point wall) noexcept
-        : Time(wall, SteadyClock::time_point{}) {}
 
     Time(SystemClock::time_point wall, SteadyClock::time_point monotonic) noexcept
         : m_wall(wall),

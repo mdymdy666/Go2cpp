@@ -21,7 +21,9 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <ucontext.h>
+#if !defined(_WIN32)
+#include <ucontext.h>   // POSIX 专有；Windows 用下面的桩
+#endif
 #include <utility>
 #include <vector>
 
