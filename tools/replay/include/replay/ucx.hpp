@@ -25,6 +25,47 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+
+// Windows 没有 <ucontext.h>。replay 的「记录驱动单线程切换」需要一个
+// **独立于 Scheduler** 的有栈协程（不能用 go2cpp::Fiber——它的 resume/yield
+// 归 Scheduler 的 M 所有，手动 resume 会与 GMP 状态机冲突）。
+// Windows 的等价物是原生 Fiber API（CreateFiber/SwitchToFiber），
+// 但**尚未移植**——这里显式返回错误（不静默降级），并在 error() 里说明。
+// 见 important_docs/platform_diff/WindowsCantDo/。
+class UcontextScheduler {
+public:
+    enum class State { kNew, kRunning, kParked, kDone };
+
+    static constexpr std::size_t kStackSize = 512U * 1024U;
+    static constexpr std::uint32_t kNoFiber = 0xFFFFFFFFU;
+
+    UcontextScheduler() = default;
+    UcontextScheduler(const UcontextScheduler&) = delete;
+    UcontextScheduler& operator=(const UcontextScheduler&) = delete;
+
+    std::uint32_t Create(std::function<void()> entry) {
+        (void)entry;
+        m_error =
+            "UcontextScheduler: Windows 上未实现（需要独立于 Scheduler 的 Fiber，"
+            "对应 Windows 原生 CreateFiber/SwitchToFiber；见 WindowsCantDo）";
+        return kNoFiber;
+    }
+    void Resume(std::uint32_t fid) { (void)fid; }
+    void Park() {}
+    void ExitCurrent() {}
+    State state(std::uint32_t fid) const { (void)fid; return State::kNew; }
+    bool done(std::uint32_t fid) const { (void)fid; return true; }
+    std::uint32_t current() const noexcept { return kNoFiber; }
+    std::size_t size() const noexcept { return 0; }
+    const std::string& error() const noexcept { return m_error; }
+
+private:
+    std::string m_error;
+};
+
+#else  // !_WIN32——原 ucontext 实现
+
 namespace go2cpp::replay {
 
 /**
@@ -164,3 +205,5 @@ private:
 inline thread_local UcontextScheduler* UcontextScheduler::s_current = nullptr;
 
 }  // namespace go2cpp::replay
+
+#endif  // !_WIN32（原 ucontext 实现）
