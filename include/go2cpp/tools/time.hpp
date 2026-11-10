@@ -348,14 +348,12 @@ public:
                 std::chrono::seconds(seconds) + std::chrono::nanoseconds(nanoseconds)));
         // 不能写 `Time(point, SteadyClock::time_point())`——most vexing parse
         // （被解析成函数声明）。也不能写 `{}`——MSVC 当聚合并初始化，重载决议落错。
-        const SteadyClock::time_point no_monotonic{};
-        return Time(point, no_monotonic);
+        return Time(point);
     }
 
     /// 从 `system_clock` 时间点构造（无单调读数）。
     static Time FromSystemClock(SystemClock::time_point point) {
-        const SteadyClock::time_point no_monotonic{};
-        return Time(point, no_monotonic);
+        return Time(point);
     }
 
     /// 对应 `Time.Unix()`（秒）。
@@ -383,8 +381,7 @@ public:
         const auto wall = m_wall + std::chrono::nanoseconds(delta.Nanoseconds());
         // 单调读数只在"非零 Time"时才有意义；零值 Time 的 Add 结果仍无单调读数。
         if (!m_has_monotonic) {
-            const SteadyClock::time_point no_monotonic{};
-            return Time(wall, no_monotonic);
+            return Time(wall);
         }
         return Time(wall, m_monotonic + std::chrono::nanoseconds(delta.Nanoseconds()));
     }
@@ -466,6 +463,14 @@ public:
     bool operator>=(const Time& other) const { return After(other) || Equal(other); }
 
 private:
+    /// @brief 从墙钟构造（无单调读数）。
+    /// @note 单独立这个重载是为了绕开 MSVC 的一个重载决议问题：
+    ///       `Time(wall, SteadyClock::time_point{})` 与 `Time(wall, time_point())`
+    ///       在 MSVC 下分别被解析成「聚合初始化」和「函数声明」（C2440 / most vexing parse），
+    ///       两者都编不过。单参版本没有二义性。
+    explicit Time(SystemClock::time_point wall) noexcept
+        : Time(wall, SteadyClock::time_point{}) {}
+
     Time(SystemClock::time_point wall, SteadyClock::time_point monotonic) noexcept
         : m_wall(wall),
           m_monotonic(monotonic),
