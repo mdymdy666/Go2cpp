@@ -85,6 +85,11 @@ UI = {
     "EXITWINDOWS": 0x00000080,
 }
 IDLE_PRIORITY_CLASS = 0x00000040
+
+# 默认只绑 CPU0。多个 agent 并行跑测试时，用 GO2CPP_TEST_CPU=<索引> 各占一个核，
+# 否则它们全部挤在 CPU0 上互相争抢，测出来的耗时也不可信。
+_CPU_INDEX = max(0, min(63, int(__import__("os").environ.get("GO2CPP_TEST_CPU", "0"))))
+_AFFINITY_MASK = 1 << _CPU_INDEX
 JobObjectExtendedLimitInformation = 9
 JobObjectBasicUIRestrictions = 4
 PROCESS_SET_QUOTA = 0x0100
@@ -119,7 +124,7 @@ def make_job() -> int:
     info.BasicLimitInformation.PerProcessUserTimeLimit = CPU_SECONDS * 10_000_000
     info.BasicLimitInformation.ActiveProcessLimit = MAX_PROCS
     # 只给 1 个逻辑核；IDLE 优先级 —— 这两条是「不拖垮主机」的关键
-    info.BasicLimitInformation.Affinity = 1
+    info.BasicLimitInformation.Affinity = _AFFINITY_MASK
     info.BasicLimitInformation.PriorityClass = IDLE_PRIORITY_CLASS
     info.ProcessMemoryLimit = PROC_MEM
     if not k32.SetInformationJobObject(h, JobObjectExtendedLimitInformation,
@@ -150,7 +155,7 @@ def main() -> int:
     env["TMP"] = env["TEMP"] = str(tmp)
 
     job = make_job()
-    print(f"[isolate] job=0x{job:X}  affinity=CPU0  prio=IDLE  "
+    print(f"[isolate] job=0x{job:X}  affinity=CPU{_CPU_INDEX}  prio=IDLE  "
           f"cpu<={CPU_SECONDS}s  mem<={PROC_MEM>>20}MiB  procs<={MAX_PROCS}  UI=all-blocked")
 
     proc = subprocess.Popen([str(exe), *sys.argv[2:]], env=env,
