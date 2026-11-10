@@ -387,7 +387,14 @@ public:
 
     /// 对应 `Time.Add(d)`（保留单调读数）。
     Time Add(Duration delta) const {
-        const auto wall = m_wall + std::chrono::nanoseconds(delta.Nanoseconds());
+        // `m_wall + nanoseconds` 的 common_type 是「纳秒周期」的 time_point，与
+        // SystemClock::time_point **不是同一类型**。Linux 上 system_clock 周期本就是
+        // nanoseconds，两者恰好相同；MSVC 的 Win32 system_clock 周期是 100ns，
+        // nano→100ns 属收窄，time_point 的转换构造要求 is_convertible=false，于是报 C2440。
+        // 显式 duration_cast 回本平台周期——这正是该平台墙钟的真实精度。
+        const SystemClock::time_point wall =
+            m_wall + std::chrono::duration_cast<SystemClock::duration>(
+                         std::chrono::nanoseconds(delta.Nanoseconds()));
         // 单调读数只在"非零 Time"时才有意义；零值 Time 的 Add 结果仍无单调读数。
         if (!m_has_monotonic) {
             return Time(wall);

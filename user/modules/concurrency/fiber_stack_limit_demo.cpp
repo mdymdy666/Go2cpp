@@ -35,7 +35,13 @@ volatile std::uint64_t g_sink = 0;
  * @details `noinline` 是必须的：否则编译器可能把递归折叠成循环，
  *          那样就不消耗栈了，示例也就失去意义。
  */
-__attribute__((noinline)) std::uint64_t walk(std::size_t depth) {
+// MSVC 没有 `__attribute__((noinline))`（会报 C4430）；等价物是 `__declspec(noinline)`。
+#if defined(_MSC_VER)
+#define GO2CPP_DEMO_NOINLINE __declspec(noinline)
+#else
+#define GO2CPP_DEMO_NOINLINE __attribute__((noinline))
+#endif
+GO2CPP_DEMO_NOINLINE std::uint64_t walk(std::size_t depth) {
     volatile char pad[32];
     pad[0] = static_cast<char>(depth & 0x7F);
     if (depth == 0) {

@@ -1476,8 +1476,11 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/frame/frame_codec.cpp)
     target_include_directories(go2cpp_windows_smoke_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    # go2cpp_platform 是必须的：include/go2cpp/tools/time.hpp 的 `Sleep`
+    # 在 _WIN32 下走 `platform::SleepNanos`（POSIX 侧走 ::nanosleep），
+    # 少了它 Windows 链接期报 LNK2019。
     target_link_libraries(go2cpp_windows_smoke_test PRIVATE
-        go2cpp_reflect go2cpp_error go2cpp_hash)
+        go2cpp_reflect go2cpp_error go2cpp_hash go2cpp_platform)
     target_compile_options(go2cpp_windows_smoke_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_windows_smoke_test COMMAND go2cpp_windows_smoke_test)

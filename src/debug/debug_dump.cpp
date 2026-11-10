@@ -2998,9 +2998,18 @@ bool RegisterTimer(const std::string& name, core::TimerService& service) {
     if (name.empty()) {
         return false;
     }
+#if defined(_WIN32)
+    // Windows：DebugServer（Unix domain socket + /proc 内省）未移植，
+    // RegisterTimer 无处挂载。返回 false 表示**未注册**——调用方可据此知道
+    // dump 里不会有该 timer，而不是假装成功。对应能力缺失记录见
+    // important_docs/platform_diff/WindowsCantDo/。
+    (void)service;
+    return false;
+#else
     return DebugServer::Instance().Register(
         name, "TimerService active/next-deadline/source stats/thread state",
         [&service]() { return DumpTimer(service); });
+#endif
 }
 
 }  // namespace go2cpp::debug

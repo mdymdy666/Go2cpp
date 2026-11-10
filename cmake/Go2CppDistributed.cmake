@@ -149,10 +149,12 @@ if (GO2CPP_DISTRIBUTED_TESTS)
         go2cpp_distributed_add_test(go2cpp_distributed_coordinator_snapshot_test
             ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_coordinator_snapshot.cpp)
     endif()
-    if (TARGET go2cpp_rpc)
-        # trace 透传用例直接验证 rpc 请求帧编解码（P0）。
-        target_link_libraries(go2cpp_distributed_trace_test PRIVATE go2cpp_rpc)
-    endif()
+    # trace 透传用例直接验证 rpc 请求帧编解码（P0）。
+    # 不能用 `if (TARGET go2cpp_rpc)`：本文件在 Go2CppRpc.cmake 之前被 include，
+    # 此刻 go2cpp_rpc 尚不存在，条件恒假，链接期才报 LNK2019/undefined reference。
+    # $<TARGET_NAME_IF_EXISTS:> 延迟到生成期求值，目标不存在时展开为空。
+    target_link_libraries(go2cpp_distributed_trace_test PRIVATE
+        $<TARGET_NAME_IF_EXISTS:go2cpp_rpc>)
 
     add_test(NAME distributed_registry COMMAND go2cpp_distributed_registry_test)
     add_test(NAME distributed_lock COMMAND go2cpp_distributed_lock_test)
