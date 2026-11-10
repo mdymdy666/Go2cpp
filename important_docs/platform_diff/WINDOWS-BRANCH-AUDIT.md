@@ -544,3 +544,54 @@ CMD does not support UNC paths as current directories.
 1. **5 个第三方库**：需要 `vcpkg` 或源码本地编译（`sqlite3` / `leveldb` / `h3zero` / `picoquic`）；
 2. **Windows 侧 `ctest`**：编译通过后要跑测试；
 3. **`tunnel`/`rpc`/`p2p` 三个模块**：CMake 明示 Windows 跳过（POSIX-only），未纳入本扫描。
+
+---
+
+## 附录 C — Windows 真机构建进度（滚动更新）
+
+> **方法**：`robocopy /IS` 把真树同步到 `E:\CodexWorkspace\Go2Cpp-sync`，
+> `vcvars64.bat` + `cmake -G "Visual Studio 17 2022" -A x64`，
+> `-DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_BENTO=OFF -DGO2CPP_BUILD_BENCHMARKS=OFF
+> -DGO2CPP_WITH_TLS=OFF -DGO2CPP_ENABLE_EBPF=OFF`，构建目录 `E:\CodexWorkspace\Go2Cpp-sync-build`。
+> **不用** `cmake --build` 的 MSBuild 错误解析（`MSB8084` 会把 1 个真错误放大成 ~10 条假错误），
+> 错误数按 `cl.exe` 原始 `error C####` / `error LNK####` 行统计。
+
+### C.1 提交与错误数轨迹
+
+| 提交 | 关键改动 | 错误数 | 源文件数 |
+|---|---|---:|---:|
+| `25fb3fa` | `time_point{}` → `time_point()`；32 个 raw string 去反斜杠 | ~104 | 20 |
+| `0c9e3e4` | `time.hpp` 3 处 most vexing parse；`ucx.hpp` 的 `ucontext.h` 加门 | 48 | 20 |
+| `8c45127` | `Time` 加单参构造（绕 MSVC 重载决议） | 48 | 20 |
+| `46a5f58` | 单参构造移到 `public`；`ucx.hpp` 的 `#include` 加门 | 79 | 20 |
+| `c7a9722` | `time.hpp` `Add()` 的 `duration_cast`；`__attribute__((noinline))` 跨平台；smoke test 补链 `go2cpp_platform`；`RegisterTimer` 加 Windows 门 | **51** | 20 |
+| `80f97ca` | `go2cpp_distributed_trace_test` 整个排除（rpc 不存在） | 待重建 | — |
+
+**48 → 79 是修了前置阻塞后的正常现象**：`time.hpp` / `ucx.hpp` 不通过时，依赖它们的 TU
+根本进不了编译，修通后更多 TU 才开始暴露自己的错误。**错误数不是单调下降的**，
+必须以「源文件清单」而非「行数」判断进展。
+
+### C.2 已确证的真平台差异（非工具链噪声）
+
+| # | 现象 | 真因 | 修法 |
+|---|---|---|---|
+| 1 | `time.hpp` `C2440` 无法从 time_point 转 `Time` | `m_wall + nanoseconds` 的 `common_type` 是**纳秒周期** time_point，与 `SystemClock::time_point`（MSVC 上 100ns 周期）**不是同一类型**；nano→100ns 收窄，`is_convertible=false`。Linux 上 `system_clock::duration` 本就是 nanoseconds，两者恰好相同 | 显式 `duration_cast<SystemClock::duration>` |
+| 2 | `Time(wall, SteadyClock::time_point())` `C2440` | **most vexing parse**：实参位置的 `time_point()` 被解析成函数声明。`time_point{}` 又被 MSVC 当聚合并初始化 | 用局部变量 + 单参构造 |
+| 3 | `explicit Time(...)` 加了仍报 `C2440` | 构造被插进 `private:` 段，重载决议不可达 | 移到 `public:` 并去掉 `explicit` |
+| 4 | `__attribute__((noinline))` `C4430` | GCC/Clang 专有语法 | `_MSC_VER` 分支用 `__declspec(noinline)` |
+| 5 | `platform::SleepNanos` `LNK2019` | `tools/time.hpp` 的 `Sleep` 在 `_WIN32` 下改用 `platform::SleepNanos`（POSIX 侧走 `::nanosleep`），但 `go2cpp_windows_smoke_test` 没链 `go2cpp_platform` | 补链 |
+| 6 | `DebugServer::Instance` `LNK2019` | `debug_dump.cpp` 的 `RegisterTimer` 调 `DebugServer`，而 `debug_server.cpp`（Unix socket + `/proc`）在 Windows 被排除 | `_WIN32` 下 `return false`（**未注册**，不假装成功） |
+| 7 | `rpc::EncodeRequest` `LNK2019` | `CMakeLists.txt:70` 在 MSVC 下 `set(GO2CPP_WITH_RPC OFF)`——rpc 传输层纯 POSIX，Windows 分支从未实现，`go2cpp_rpc` **目标不存在** | 整个测试排除（含 `add_test`） |
+| 8 | `#include <ucontext.h>` `C1083` | `replay/ucx.hpp` 要的是「记录驱动的单线程有栈协程」，Windows 等价物是 `CreateFiber`/`SwitchToFiber`，**尚未移植** | `#if` 提供同 API 桩，`Create()` 返回 `kNoFiber` 且 `error()` 写明原因 |
+
+### C.3 剩余错误的两类归属（截至 `c7a9722` 的 51 条）
+
+| 类 | 条数 | 说明 | 处置 |
+|---|---:|---|---|
+| **测试/示例直接用 POSIX 头** | ~45 | `<unistd.h>` / `<sys/socket.h>` / `<sys/prctl.h>` / `<sys/wait.h>` / `<sys/syscall.h>` / `<sys/resource.h>` / `<arpa/inet.h>` / `<poll.h>` / `socketpair`；含 `user/modules/**` 的 6 个示例 | **CMake 层显式排除**（Windows 的 ctest 里**不存在**这些测试，不是「跑了但跳过」） |
+| **库代码** | ~6 | `EncodeRequest`(3)、`compress_test_support.cpp` 的 `go2cpp_test::MakeTempDir`(2) 等 | 逐个修 |
+
+### C.4 尚缺的验证
+
+- **Windows 侧 `ctest` 从未跑过**——构建至今未通过，这一项是**空白**，不得声称已验。
+- Windows 侧排除的测试数量会在构建通过后与 Linux 的 **268** 个做差值，**差值本身是跨平台覆盖缺口的量化指标**。
