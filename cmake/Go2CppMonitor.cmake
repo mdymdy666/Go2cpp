@@ -167,7 +167,9 @@ endif()
 # ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------
-if (GO2CPP_BUILD_OS_MONITOR_TESTS)
+# Windows 上 go2cpp_os_monitor 是空 INTERFACE 库（/proc + eBPF 不可用），
+# 测试源码直接 include <unistd.h>/<linux/futex.h>，必须在 Windows 跳过。
+if (GO2CPP_BUILD_OS_MONITOR_TESTS AND NOT WIN32)
     enable_testing()
     set(GO2CPP_OS_MONITOR_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/os/monitor)
 

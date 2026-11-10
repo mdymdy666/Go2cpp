@@ -142,10 +142,13 @@ if (GO2CPP_DISTRIBUTED_TESTS)
         ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_node_id.cpp)
     go2cpp_distributed_add_test(go2cpp_distributed_trace_test
         ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_trace.cpp)
-    go2cpp_distributed_add_test(go2cpp_distributed_metadata_store_test
-        ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_metadata_store.cpp)
-    go2cpp_distributed_add_test(go2cpp_distributed_coordinator_snapshot_test
-        ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_coordinator_snapshot.cpp)
+    # 这两个测试用 <unistd.h>（文件锁 / fsync / getpid），Windows 上跳过。
+    if (NOT WIN32)
+        go2cpp_distributed_add_test(go2cpp_distributed_metadata_store_test
+            ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_metadata_store.cpp)
+        go2cpp_distributed_add_test(go2cpp_distributed_coordinator_snapshot_test
+            ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_coordinator_snapshot.cpp)
+    endif()
     if (TARGET go2cpp_rpc)
         # trace 透传用例直接验证 rpc 请求帧编解码（P0）。
         target_link_libraries(go2cpp_distributed_trace_test PRIVATE go2cpp_rpc)
