@@ -32,6 +32,9 @@
 #include "go2cpp/network/io_backend.hpp"
 #include "go2cpp/platform/wake_event.hpp"
 
+// 进程级 Winsock 初始化的唯一入口（与 socket/address 共用同一个 call_once）。
+#include "winsock_init.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -46,12 +49,11 @@ constexpr int kPollSliceMs = 10;  // 短超时轮询：wake 的最大延迟
 class WsaPollBackend final : public IOBackend {
  public:
   bool initialize(int* error) noexcept override {
-    WSADATA data{};
-    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-      if (error != nullptr) *error = WSAGetLastError();
+    // 与 socket()/getaddrinfo() 共用同一个进程级初始化：WSAStartup 只调一次。
+    if (!go2cpp::net::EnsureWinsock()) {
+      if (error != nullptr) *error = errno;
       return false;
     }
-    m_wsa_ready = true;
     return m_wake.Open();
   }
 
@@ -83,6 +85,7 @@ class WsaPollBackend final : public IOBackend {
 
   int wait(BackendEvent* output, std::size_t capacity,
            int timeout_ms) noexcept override {
+    if (!go2cpp::net::EnsureWinsock()) return -ENETDOWN;
     if (output == nullptr || capacity == 0) return -EINVAL;
     // 分批：WSAPoll 一次最多处理 m_scratch.size() 个
     const std::size_t batch = std::min(capacity, m_entries.size());
@@ -140,10 +143,8 @@ class WsaPollBackend final : public IOBackend {
     // 不重置 m_wake：WakeEvent 已删除拷贝/赋值（句柄唯一所有权），它的句柄
     // 随成员析构关闭；Open() 是幂等的（已打开直接返回 true），shutdown 后
     // 再 initialize 不会泄漏。
-    if (m_wsa_ready) {
-      WSACleanup();
-      m_wsa_ready = false;
-    }
+    // 也不 WSACleanup：Winsock 引用计数由进程级 EnsureWinsock() 独占；
+    // 这里配对清理会把计数减到 0，让其他仍在使用的 socket 变回 10093。
   }
 
  private:
@@ -171,7 +172,6 @@ class WsaPollBackend final : public IOBackend {
   std::vector<WSAPOLLFD> m_scratch;
   go2cpp::platform::WakeEvent m_wake;
   std::atomic<bool> m_wakeup_pending{false};
-  bool m_wsa_ready = false;
 };
 
 }  // namespace

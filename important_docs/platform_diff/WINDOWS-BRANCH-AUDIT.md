@@ -1320,3 +1320,90 @@ Agent A 的 fiber 句柄泄漏（部分）。
 
 **给测试加资源约束时，必须同时保证「约束不制造假失败」和「不同实例不互相影响」**，
 否则基线不可信，后续所有修复都在错误的数字上做判断。
+
+### C.21 **Windows 上 `net` 层从未 `WSAStartup`** —— 影响面最大的一处
+
+#### 症状与误判过程
+
+3 个 distributed 用例都报 `[watchdog] timed out: server.Start().ok()`。
+**这条文案把我带偏了两轮**——它听起来像超时，实际根本不是。
+
+实测：三个 exe 分别 **1.69 s / 1.16 s / 0.31 s 就 abort**，既不是卡住也不是慢。
+`[watchdog] timed out:` 只是 `tests/test_support.hpp:71` 里 `watchdog_abort()` 的
+`fprintf` 文案，由 `tests/test_support.hpp:80` 的 `require()` 在条件为假时调用
+（宏在 `:145-147`）——**是断言失败立即 abort，没有任何超时阈值**。
+
+#### 根因
+
+`dumpbin` 显示三个 exe 的**导入表里都没有 `WSAStartup`**：
+
+```
+Start() → net::ListenTCP → ResolveTCPAddr → Address::Lookup → getaddrinfo
+        → 未初始化返回 10093 (WSANOTINITIALISED)
+        → ListenTCP 返回 nullptr → Start() 返回 kUnavailable
+```
+
+在 Windows 上，**`getaddrinfo` / `socket` / `WSAPoll` 全都要求进程先调用过
+`WSAStartup`**，否则统一返回 10093。而 `src/network/socket.cpp` 与
+`address_resolve.cpp` **都没有调用**。
+
+全项目 `WSAStartup` 只有 4 处（改造前）：
+
+| 位置 | 归属 |
+|---|---|
+| `src/network/io_backend_wsa_poll.cpp:50` | `src/network` 内唯一一处，且只在 io_backend 初始化时 |
+| `src/bento/net/link.cpp:75` | bento 自管 |
+| `src/rd_net/socket.cpp:1143` | rd_net 自管 |
+| `src/rd_net/event_loop.cpp:731` | rd_net 自管 |
+
+**即每个子系统各自初始化，而 `src/network` 的核心 socket 路径没有任何一处。**
+
+#### 修法：进程级唯一入口
+
+新增 `src/network/winsock_init.hpp`（**不进公开 `include/**`**），
+`EnsureWinsock()` 契约：
+
+- `std::call_once` 只初始化一次；
+- 失败置 `errno` + `WSASetLastError`，返回 false，调用方走原有错误路径；
+- **不配对 `WSACleanup`**（见下）。
+
+接入点（`src/network/socket.cpp` 内 9 处 + `address_resolve.cpp` 1 处）：
+`CreateTCP` / `CreateUDP` / `CreateUnix` / `bind` / `listen` / `accept` /
+`connect` / `poll_wait`（`WSAPoll`）/ `ResolveWsaMsgFunctions` / `Address::Lookup`。
+
+#### 关键陷阱：`WSACleanup` 会把引用计数减到 0
+
+改造前 `io_backend_wsa_poll.cpp:144` 有一处 `WSACleanup()`。如果新的
+`EnsureWinsock()` 只 `call_once` 不 Cleanup，而 io_backend 在 `shutdown()` 里
+Cleanup，**Winsock 引用计数会被减到 0** —— 之后任何模块再 `socket()` 又是 10093，
+表现为「跑一段时间后突然全部连不上」。
+
+所以一并删除了 `WSACleanup()` 与 `m_wsa_ready` 成员，让 `EnsureWinsock()` **独占
+进程级生命周期**（进程退出由系统回收）。`bento`/`rd_net` 各自的 `WSAStartup`
+只增加引用计数、不清理，与本入口不冲突。
+
+#### 验证（我独立重建后跑，`GO2CPP_TEST_CPU=10`）
+
+| 用例 | 结果 |
+|---|---|
+| `go2cpp_distributed_transport_test` | **PASS** |
+| `go2cpp_distributed_scenarios_test` | **PASS** |
+| `go2cpp_distributed_bench` | **PASS**（`tcp_register 8.6k ops/s`、`tcp_renew 17.5k`、`tcp_acquire 11.1k` —— **TCP 真的起来了**，不只是「不报错」） |
+| `go2cpp_distributed_registry_test` | **PASS** |
+| `go2cpp_windows_smoke_test` | **PASS** |
+
+回归 5/5。**注意 `bench` 的数字可以证明连接确实建立**，这比「exit 0」更有说服力。
+
+#### 未完成（如实记录）
+
+- **Linux 侧只验证了 `go2cpp_network` 能编译，没有跑 Linux 测试**。
+  `EnsureWinsock()` 在非 Windows 恒返回 true，理论上零影响，但**没有实测证据**，
+  下次全量回归时要覆盖。
+- `go2cpp_io_audit` 是 POSIX-only（CMake `NOT WIN32`），Windows 上无此 target。
+
+#### 流程教训（第二次同类）
+
+`[watchdog] timed out:` 这个文案把「断言失败」写成了「超时」。
+**误导性日志的成本很高**：它让我先去查超时阈值、再查 watchdog 实现，
+两轮之后才发现根本没有超时机制。**日志文案必须准确描述触发条件**，
+否则它会持续消耗每个后来者的排查时间。

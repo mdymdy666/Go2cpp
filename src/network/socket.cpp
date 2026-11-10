@@ -9,6 +9,9 @@
 #include "go2cpp/network/hook.hpp"
 #include "go2cpp/network/socket_debug.hpp"
 
+// 内部头（不进公开 include/）：进程级 Winsock 初始化的唯一入口。
+#include "winsock_init.hpp"
+
 #include "go2cpp/fiber.hpp"
 #include "go2cpp/log.hpp"
 
@@ -25,6 +28,8 @@
 #include <sys/ioctl.h>
 #endif
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 
 // MSVC 的 <climits> 不提供 POSIX 的 SSIZE_MAX（发送长度上限校验用）。
 // 取有符号最大值的位模式，与 Linux 上 ssizet 的 MAX 等价。
@@ -39,6 +44,56 @@
 
 #include "go2cpp/platform/socket_option.hpp"
 namespace go2cpp::net {
+
+// ---------------------------------------------------------------------------
+// Winsock 进程级初始化：唯一实现点（契约见 winsock_init.hpp）。
+// ---------------------------------------------------------------------------
+#if defined(_WIN32)
+namespace {
+std::once_flag g_winsock_once;
+std::atomic<bool> g_winsock_ready{false};
+std::atomic<int> g_winsock_error{0};
+}  // namespace
+#endif
+
+/**
+ * @brief 保证当前进程已完成 WSAStartup（详见 winsock_init.hpp）。
+ *
+ * ## 定位
+ * Windows 上所有原生 Winsock 入口（socket/getaddrinfo/WSAPoll）的共同前置条件；
+ * 漏调一处就会出现 10093（WSANOTINITIALISED），且调用点通常只看到「失败」。
+ *
+ * ## 步骤
+ * step1. `std::call_once` 内调用一次 `WSAStartup(2.2)`，成功/失败均发布；
+ * step2. 成功后直接返回；失败时把错误码同时写入 `errno` 与 `WSAGetLastError()`，
+ *        让调用方两种错误读取方式都能拿到同一个原因。
+ *
+ * ## 并发/失败语义
+ * - 线程安全：`std::call_once` 是唯一同步点；失败后不重试；
+ * - 不配对 `WSACleanup`：引用计数归零会让其他仍在用的 socket 变回 10093；
+ * - noexcept：失败只通过返回值报告。
+ */
+bool EnsureWinsock() noexcept {
+#if defined(_WIN32)
+    // step1: 只初始化一次；失败也发布，避免每次调用都重试 WSAStartup。
+    std::call_once(g_winsock_once, [] {
+        WSADATA data{};
+        const int result = ::WSAStartup(MAKEWORD(2, 2), &data);
+        g_winsock_error.store(result, std::memory_order_release);
+        g_winsock_ready.store(result == 0, std::memory_order_release);
+    });
+    // step2: 成功直接返回；失败统一错误码（errno 与 WSAGetLastError 一致）。
+    if (g_winsock_ready.load(std::memory_order_acquire)) {
+        return true;
+    }
+    const int error = g_winsock_error.load(std::memory_order_acquire);
+    errno = error;
+    ::WSASetLastError(error);
+    return false;
+#else
+    return true;
+#endif
+}
 
 namespace {
 // ---------------------------------------------------------------------------
@@ -291,6 +346,9 @@ void ResolveWsaMsgFunctions(SOCKET probe) noexcept {
     // step2: 串行化首次探测，避免多个 Socket 并发各做一次 WSAIoctl。
     std::lock_guard<std::mutex> lock(g_wsa_msg_resolve_mutex);
     if (g_wsa_msg_resolved.load(std::memory_order_relaxed)) return;
+    // Winsock 未初始化时 socket()/WSAIoctl 必然失败：不发布 resolved，
+    // 下次调用再重试（避免把「未初始化」误判成「扩展能力不可用」）。
+    if (!EnsureWinsock()) return;
     // step3: 先用调用方 socket 探测（第三方 LSP 可能只在特定 provider 上可用）。
     WsaSendMsgFn send_msg = nullptr;
     WsaRecvMsgFn recv_msg = nullptr;
@@ -623,6 +681,8 @@ int LastSocketErrno() noexcept {
 
 int poll_wait(SocketHandle fd, short events, std::chrono::milliseconds timeout) {
 #if defined(_WIN32)
+    // WSAPoll 与 socket 一样要求进程已 WSAStartup；失败时 errno 已设置。
+    if (!EnsureWinsock()) return errno;
     // Windows 分支不能用 POSIX 的 `pollfd{int, short, short}` 初始化：WSAPOLLFD
     // 的 `fd` 是 64 位 `SOCKET`，写成 `static_cast<int>(fd)` 会把句柄高位截断，
     // 让 WSAPoll 直接返回 WSAENOTSOCK。事件常量本身就是 WSAPoll 的原生值
@@ -758,6 +818,8 @@ Socket::Ptr Socket::FromFd(SocketHandle fd, int family, int type, int protocol,
     return socket;
 }
 Socket::Ptr Socket::CreateTCP(int family) {
+    // Windows 的 socket() 要求先 WSAStartup；失败时 errno 已设置。
+    if (!EnsureWinsock()) return {};
     // `socket(2)` 在 Linux 返回 int，Windows 返回 64 位 `SOCKET`；
     // 直接以 SocketHandle 承接原生句柄，避免高 32 位被截断。
 #if defined(_WIN32)
@@ -769,6 +831,7 @@ Socket::Ptr Socket::CreateTCP(int family) {
     return !IsValidSocket(fd) ? Ptr{} : FromFd(fd, family, SOCK_STREAM, 0);
 }
 Socket::Ptr Socket::CreateUDP(int family) {
+    if (!EnsureWinsock()) return {};
 #if defined(_WIN32)
     const SocketHandle fd = static_cast<SocketHandle>(::socket(family, SOCK_DGRAM, 0));
 #else
@@ -778,6 +841,7 @@ Socket::Ptr Socket::CreateUDP(int family) {
     return !IsValidSocket(fd) ? Ptr{} : FromFd(fd, family, SOCK_DGRAM, 0);
 }
 Socket::Ptr Socket::CreateUnix(bool datagram) {
+    if (!EnsureWinsock()) return {};
     const int type = datagram ? SOCK_DGRAM : SOCK_STREAM;
 #if defined(_WIN32)
     const SocketHandle fd = static_cast<SocketHandle>(::socket(AF_UNIX, type, 0));
@@ -1040,6 +1104,7 @@ SocketHandle Socket::release() noexcept {
 void Socket::set_waiter(std::shared_ptr<SocketWaiter> waiter) noexcept { std::lock_guard<std::mutex> lock(m_mutex); m_waiter = std::move(waiter); }
 
 bool Socket::bind(const Address& address) {
+    if (!EnsureWinsock()) return false;
     SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result = ::bind(ToNative(fd), address.addr(), address.addr_len()) == 0;
     if (!result) {
@@ -1055,6 +1120,7 @@ bool Socket::bind(const Address& address) {
     end_operation(); return result;
 }
 bool Socket::listen(int backlog) {
+    if (!EnsureWinsock()) return false;
     SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;
     const bool result = ::listen(ToNative(fd), backlog) == 0;
     if (!result) {
@@ -1112,6 +1178,7 @@ bool Socket::TcpNoDelayDefault() noexcept {
  * - 不变量：返回非空时该 Socket 的 m_connected 已置真且 fd 有效；返回空时监听 fd 未被本函数关闭。
  */
 Socket::Ptr Socket::accept(Duration timeout) {
+    if (!EnsureWinsock()) return {};
     const auto start = std::chrono::steady_clock::now();
     // step1: begin_operation 固化 fd 并记录读取消代际，close 与 accept 竞争时据此判定取消。
     const auto cancel_generation = m_read_cancel_generation.load(std::memory_order_acquire);
@@ -1211,6 +1278,7 @@ Socket::Ptr Socket::accept(Duration timeout) {
  * - 不变量：返回 true 时 SO_ERROR 为 0；返回 false 时 errno 必被设置且 m_connected 为 false。
  */
 bool Socket::connect(const Address& address, Duration timeout) {
+    if (!EnsureWinsock()) return false;
     // step1: begin_operation 固化 fd 并记录写取消代际，已取消则 ECANCELED 直接失败。
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
     SocketHandle fd = kInvalidSocket; if (!begin_operation(fd)) return false;

@@ -30,6 +30,9 @@
 
 #include "go2cpp/platform/net_types.hpp"
 
+// 内部头（不进公开 include/）：Windows 上 getaddrinfo 也要求先 WSAStartup。
+#include "winsock_init.hpp"
+
 #include <optional>
 
 namespace go2cpp::net {
@@ -69,6 +72,8 @@ std::string service_port(const std::string& host) {
  */
 bool Address::Lookup(std::vector<Ptr>& result, const std::string& host,
                      int family, int type, int protocol) {
+    // Windows 的 getaddrinfo 要求进程已完成 Winsock 初始化；失败时 errno 已设置。
+    if (!EnsureWinsock()) return false;
     result.clear();
     addrinfo hints{};
     hints.ai_family = family;
