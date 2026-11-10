@@ -4,6 +4,9 @@
  */
 #include "go2cpp/platform/atomic_file.hpp"
 
+#include <chrono>
+#include <thread>
+
 #include "error_support.hpp"
 
 #if defined(_WIN32)
@@ -63,7 +66,8 @@ bool AtomicRename(const std::string& from, const std::string& to, int* error) {
       break;
     }
     if (attempt + 1 < kMaxAttempts) {
-      ::Sleep(kRetryDelayMs);
+      // 标准库睡眠：Windows 上等价于 `::Sleep(100)`（同一次毫秒睡眠）。
+      std::this_thread::sleep_for(std::chrono::milliseconds(kRetryDelayMs));
     }
   }
   if (error != nullptr) *error = static_cast<int>(last_error);
