@@ -44,7 +44,13 @@ add_executable(go2cpp_platform_test
 target_include_directories(go2cpp_platform_test PRIVATE ${GO2CPP_ROOT}/include)
 
 # 零警告是验收条件：与主库同级，并升级为 -Werror。
-target_compile_options(go2cpp_platform_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+if (MSVC)
+    set(_GO2CPP_TEST_WARN /W4 /permissive-)
+else()
+    set(_GO2CPP_TEST_WARN -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+target_compile_options(go2cpp_platform_test PRIVATE ${_GO2CPP_TEST_WARN})
 
 target_link_libraries(go2cpp_platform_test PRIVATE Threads::Threads)
 

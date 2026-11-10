@@ -49,6 +49,12 @@ else()
     set(GO2CPP_TEST_WARN_FLAGS -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+if (MSVC)
+    set(_GO2CPP_TEST_WARN /W4 /permissive-)
+else()
+    set(_GO2CPP_TEST_WARN -Wall -Wextra -Wpedantic -Werror)
+endif()
+
 target_compile_options(error_enhanced_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 
 # 主库默认构建类型为空（-O0）；独立工程在未指定时用 -O2，让深链/压测
@@ -145,7 +151,7 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
         ${GO2CPP_ERROR_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party)
     target_compile_definitions(error_control_flow_fiber_test PRIVATE GO2CPP_USE_NATIVE_CONTEXT=1)
-    target_compile_options(error_control_flow_fiber_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(error_control_flow_fiber_test PRIVATE ${_GO2CPP_TEST_WARN})
     set_source_files_properties(test_control_flow_fiber.cpp PROPERTIES COMPILE_OPTIONS "-Werror")
     if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         target_compile_options(error_control_flow_fiber_test PRIVATE -O2)
@@ -172,7 +178,7 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
         ${GO2CPP_ERROR_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party)
     target_compile_definitions(error_scope_test PRIVATE GO2CPP_USE_NATIVE_CONTEXT=1)
-    target_compile_options(error_scope_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(error_scope_test PRIVATE ${_GO2CPP_TEST_WARN})
     set_source_files_properties(test_error_scope.cpp PROPERTIES COMPILE_OPTIONS "-Werror")
     if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         target_compile_options(error_scope_test PRIVATE -O2)
