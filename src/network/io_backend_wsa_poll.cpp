@@ -176,8 +176,13 @@ class WsaPollBackend final : public IOBackend {
 
 }  // namespace
 
+/// 供默认后端注册点使用的工厂（实现类型仍是本 TU 私有的）。
+IOBackendFactory WsaPollBackendFactory() {
+  return [] { return std::make_shared<WsaPollBackend>(); };
+}
+
 bool RegisterWsaPollBackend() {
-  return RegisterBackend("wsa_poll", [] { return std::make_shared<WsaPollBackend>(); });
+  return RegisterBackend("wsa_poll", WsaPollBackendFactory());
 }
 
 }  // namespace go2cpp::io

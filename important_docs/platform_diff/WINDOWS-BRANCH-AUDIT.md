@@ -1113,3 +1113,51 @@ Windows 上没有 `/tmp`，于是这些用例要么直接失败、要么在建�
 
 **`ACCESS_VIOLATION` 是这一组里最该先查的**——语义差异只会让断言失败，
 不该让进程崩。
+
+### C.17 `path` + `io_backend`：修好 3 个 exe，顺带查出 3 个**真实实现 bug**
+
+隔离环境下实测（`isolate.py`，`GO2CPP_TEST_CPU=2`，`Release`）：
+
+| 用例 | 修前 | 修后 |
+|---|---|---|
+| `go2cpp_path_filepath_test` | 86 处 `FAILED`，rc=`0xC0000005` | **`all checks passed`，exit 0** |
+| `go2cpp_io_backend_demo` | `all=false`，rc=1 | **`all=true`，exit 0** |
+| `go2cpp_io_backend_full` | 多个场景不符，rc=1 | **7 个场景全过，exit 0** |
+
+（Linux 侧同源改动同样跑过：path 10000 条对拍 0 不一致。）
+
+#### 三个**真实的实现 bug**（不只是测试预期问题）
+
+| # | 位置 | bug | 影响 |
+|---|---|---|---|
+| 1 | `CleanWindows`（`src/path/filepath.cpp`） | `..` 回退时**残留分隔符**，产出 `a\\c` | Windows 上 `path.Clean` 结果带双分隔符，与 Go 不一致 |
+| 2 | `ScanChunk`（`src/path/match_impl.hpp`） | **无条件**把 `\` 当转义符 | Windows 上**所有含 `\` 的 Glob 模式返回空**——`filepath.Match("C:\\a\\b", ...)` 恒假 |
+| 3 | **`wsa_poll` 从未注册**（`src/network/io_backend.cpp`） | `ensure_builtin_backend()` **只有 `#ifdef __linux__` 分支** | `DefaultBackendName()` 返回 `"wsa_poll"`，但注册表里没有它 → `CreateBackend()` **静默返回 nullptr**，Windows 上整个 io 后端是空的 |
+
+**第 3 个最严重**：它意味着 Windows 上所有依赖 `io_backend` 的路径都在「后端不存在」
+的状态下运行，而错误被静默吞掉（`CreateBackend()` 返回 nullptr 没人检查）。
+
+修法要点（`io_backend.cpp`）：
+- 新增 `#elif defined(_WIN32)` 分支，直接 `backend_factories().emplace("wsa_poll", ...)`；
+- **不能走 `RegisterBackend`**——后者内部会再次调用 `ensure_builtin_backend()`，
+  static 局部初始化守卫会造成**自锁**；
+- `WsaPollBackendFactory()` 声明必须在匿名命名空间**之外**，否则是内部链接；
+- 同时把工厂从 `RegisterWsaPollBackend()` 里提出来复用，避免两份 lambda。
+- **必须在 `io_backend.cpp` 里注册**：`io_backend_wsa_poll.cpp` 无法自注册——
+  静态库不会拉入未被引用的 TU。
+
+#### 三条「测试预期问题」的处理方式（正确示范）
+
+| 项 | 判定 | 处理 |
+|---|---|---|
+| `Clean`/`Join` 输出 `\` 而非 `/` | **平台正确行为**（Go 的 `filepath` 在 Windows 就用 `\`） | 测试侧加 `Nat()` 把预期值按平台规范化，**不改实现** |
+| `SplitList` 用 `:` | **不是实现 bug**（实现已用 `ListSeparator`，Windows 已是 `;`） | 测试硬编码 `:` 改为按平台取值 |
+| `Match 不跨分隔符` + `ACCESS_VIOLATION` | 断言部分是预期问题；**崩溃是另一回事** | `list[1]/list[3]` **未查 size 的越界读**才是崩溃根因，已改为先查 size |
+
+> **这条值得记住**：`ACCESS_VIOLATION` 和「断言不符」**不是同一个问题**。
+> 前者是真 bug（越界读），后者可能只是测试预期没按平台写。混在一起会误判。
+
+#### 覆盖率缺口（如实记录）
+
+`[场景7] EvalSymlinks=skip(Windows 无创建符号链接权限)` —— 普通用户态无法创建
+符号链接，此场景在 Windows 上**跳过而非通过**。这是真实覆盖缺口，不是已修复。

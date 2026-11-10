@@ -13,6 +13,13 @@
 #endif
 
 namespace go2cpp::io {
+
+#ifdef _WIN32
+/// 由 `io_backend_wsa_poll.cpp` 提供：Windows 默认后端的工厂。
+/// @note 声明必须放在匿名命名空间之外，否则会得到内部链接符号。
+IOBackendFactory WsaPollBackendFactory();
+#endif
+
 namespace {
 constexpr std::uint64_t kWakeToken = 0;
 constexpr std::uint32_t kRead = 0x01U;
@@ -167,6 +174,15 @@ void ensure_builtin_backend() {
 #ifdef __linux__
         std::lock_guard<std::mutex> lock(backend_mutex());
         backend_factories().emplace("epoll", [] { return std::make_shared<EpollBackend>(); });
+#elif defined(_WIN32)
+        // Windows 的默认后端是 `wsa_poll`（见 io_backend_wsa_poll.cpp）。
+        // 此前这个注册点只有 Linux 分支，导致 DefaultBackendName() 返回
+        // "wsa_poll" 而注册表里没有它：CreateBackend() 静默返回 nullptr，
+        // demo 场景 6/7 因此失败。
+        // 这里直接登记工厂，不能走 RegisterBackend：后者内部会再次调用
+        // ensure_builtin_backend()，static 局部初始化守卫会造成自锁。
+        std::lock_guard<std::mutex> lock(backend_mutex());
+        backend_factories().emplace("wsa_poll", WsaPollBackendFactory());
 #endif
         return true;
     }();

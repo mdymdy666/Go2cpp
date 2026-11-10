@@ -66,6 +66,44 @@ void CheckEq(const std::string& actual, const std::string& expected,
     }
 }
 
+/// 平台路径分隔符（Linux `/`，Windows `\`），与 `Filepath::Separator` 同源。
+constexpr char kSep = go2cpp::path::Filepath::Separator;
+
+/// 把按 POSIX 写法（`/`）书写的路径/期望值转成当前平台形式。
+///
+/// @details Windows 上 `Filepath` 的分隔符是 `\`（Go `path/filepath` 亦然），
+///          因此测试里的**期望值**必须经本函数转换；**不能**反过来把实现
+///          统一成 `/`，那是在制造跨平台差异。
+std::string Nat(std::string text) {
+#if defined(_WIN32)
+    for (char& c : text) {
+        if (c == '/') {
+            c = kSep;
+        }
+    }
+#endif
+    return text;
+}
+
+/// 当前平台的根前缀：Windows 形如 `E:`，Linux 为空串。
+std::string Drive() {
+#if defined(_WIN32)
+    static const std::string drive = [] {
+        std::error_code ec;
+        const auto root = std::filesystem::temp_directory_path(ec).root_name();
+        return ec ? std::string{} : root.string();
+    }();
+    return drive;
+#else
+    return {};
+#endif
+}
+
+/// 把 POSIX 绝对路径（`/etc/x`）变成当前平台的绝对路径（Windows 补盘符）。
+std::string WithDrive(const std::string& posix_abs) {
+    return Drive() + posix_abs;
+}
+
 std::string Root() {
     // 用系统临时目录：Linux 上是 /tmp，Windows 上是 %TEMP%。
     return (std::filesystem::temp_directory_path() /
@@ -74,7 +112,7 @@ std::string Root() {
 }
 
 std::string Under(const std::string& relative) {
-    return Root() + "/" + relative;
+    return Nat(Root() + "/" + relative);
 }
 
 void MakeDir(const std::string& path) {
@@ -161,40 +199,83 @@ std::string CanonicalRoot() {
 // ---------------------------------------------------------------------------
 // SplitList / VolumeName / ToSlash / FromSlash / IsLocal / Localize
 // ---------------------------------------------------------------------------
+
+/// 当前平台的列表分隔符（Linux `:`，Windows `;`）。
+std::string ListSep() {
+    return std::string(1, go2cpp::path::Filepath::ListSeparator);
+}
+
 void TestSplitListVolumeSlashLocalize() {
     namespace fp = go2cpp::path::Filepath;
 
-    // SplitList：空串 -> 空列表；连续/首尾分隔符产生空段。
+    // SplitList：按**平台**列表分隔符拆分（Windows `;`，Linux `:`）。
+    // 注意：先检查 size 再索引——此前直接写 list[1]/list[3]，在 Windows 上
+    // 只拆出 1 段时是越界读（UB），实测会把进程打成 0xC0000005。
     {
-        const std::vector<std::string> list = fp::SplitList("/bin:/usr/bin::/opt/x");
+        const std::string ls = ListSep();
+        const std::vector<std::string> list =
+            fp::SplitList("/bin" + ls + "/usr/bin" + ls + ls + "/opt/x");
         Check(list.size() == 4, "SplitList 段数");
-        CheckEq(list[0], "/bin", "SplitList[0]");
-        CheckEq(list[1], "/usr/bin", "SplitList[1]");
-        CheckEq(list[2], "", "SplitList[2] 空段");
-        CheckEq(list[3], "/opt/x", "SplitList[3]");
+        if (list.size() == 4) {
+            CheckEq(list[0], "/bin", "SplitList[0]");
+            CheckEq(list[1], "/usr/bin", "SplitList[1]");
+            CheckEq(list[2], "", "SplitList[2] 空段");
+            CheckEq(list[3], "/opt/x", "SplitList[3]");
+        }
         Check(fp::SplitList("").empty(), "SplitList 空串应为空列表");
         const std::vector<std::string> single = fp::SplitList("/only");
         Check(single.size() == 1 && single[0] == "/only", "SplitList 单段");
-        const std::vector<std::string> two_empty = fp::SplitList(":");
-        Check(two_empty.size() == 2 && two_empty[0].empty() &&
-                  two_empty[1].empty(),
-              "SplitList(':') 应为两个空段");
+        const std::vector<std::string> two_empty = fp::SplitList(ls);
+        Check(two_empty.size() == 2, "SplitList(单分隔符) 应为两个空段");
+        if (two_empty.size() == 2) {
+            Check(two_empty[0].empty() && two_empty[1].empty(),
+                  "SplitList(单分隔符) 两段都为空");
+        }
+        // 平台对照：另一个平台的列表分隔符只是普通字符，不能拆开。
+        const char foreign = (fp::ListSeparator == ':') ? ';' : ':';
+        const std::string foreign_input = std::string("/a") + foreign + "/b";
+        const std::vector<std::string> foreign_list =
+            fp::SplitList(foreign_input);
+        Check(foreign_list.size() == 1, "非本平台列表分隔符不应拆分");
+        if (foreign_list.size() == 1) {
+            CheckEq(foreign_list[0], foreign_input,
+                    "非本平台列表分隔符应原样保留");
+        }
     }
 
-    // VolumeName：Unix 恒为空。
+    // VolumeName：Windows 认盘符/UNC，Unix 恒为空。
+#if defined(_WIN32)
+    CheckEq(fp::VolumeName("C:/x"), "C:", "VolumeName 盘符");
+    CheckEq(fp::VolumeName("C:\\x"), "C:", "VolumeName 盘符（反斜杠）");
+    CheckEq(fp::VolumeName("\\\\host\\share\\x"), "\\\\host\\share",
+            "VolumeName UNC");
+    CheckEq(fp::VolumeName("a/b"), "", "VolumeName 相对路径");
+#else
     CheckEq(fp::VolumeName("/a/b"), "", "VolumeName 绝对路径");
     CheckEq(fp::VolumeName("C:/x"), "", "VolumeName 盘符（Unix 不认）");
+#endif
     CheckEq(fp::VolumeName(""), "", "VolumeName 空串");
 
-    // ToSlash / FromSlash：Unix 是恒等变换（反斜杠是普通字符）。
+    // ToSlash / FromSlash / Localize：按平台语义。
+#if defined(_WIN32)
+    CheckEq(fp::ToSlash("a\\b/c"), "a/b/c", "ToSlash Windows");
+    CheckEq(fp::FromSlash("a/b\\c"), "a\\b\\c", "FromSlash Windows");
+    CheckEq(fp::Localize("C:\\x\\y"), "\\x\\y", "Localize Windows 去盘符");
+#else
     CheckEq(fp::ToSlash("a\\b/c"), "a\\b/c", "ToSlash Unix 恒等");
     CheckEq(fp::FromSlash("a\\b/c"), "a\\b/c", "FromSlash Unix 恒等");
     CheckEq(fp::Localize("/a/b"), "/a/b", "Localize Unix 恒等");
+#endif
     CheckEq(fp::Localize(""), "", "Localize 空串");
 
-    // IsLocal：与 Go unixIsLocal 的判据逐项对齐。
+    // IsLocal：与 Go 的 `unixIsLocal` 判据逐项对齐；Windows 上 IsAbs 另有一套
+    // 语义（无盘符的 `/a` 不算绝对），因此单列。
     Check(!fp::IsLocal(""), "IsLocal 空串为 false");
+#if defined(_WIN32)
+    Check(fp::IsLocal("/a"), "Windows 上无盘符 /a 不是绝对路径，IsLocal 为 true");
+#else
     Check(!fp::IsLocal("/a"), "IsLocal 绝对路径为 false");
+#endif
     Check(!fp::IsLocal(".."), "IsLocal('..') 为 false");
     Check(!fp::IsLocal("../a"), "IsLocal('../a') 为 false");
     Check(!fp::IsLocal("a/../../b"), "IsLocal('a/../../b') 为 false");
@@ -207,58 +288,115 @@ void TestSplitListVolumeSlashLocalize() {
 
     // 真实场景：遍历 PATH 段并判断每个相对项是否可安全 Join 到安装根。
     {
-        const std::vector<std::string> entries =
-            fp::SplitList("/usr/local/bin:/usr/bin:relative/bin:../escape");
+        const std::string ls = ListSep();
+        const std::vector<std::string> entries = fp::SplitList(
+            "/usr/local/bin" + ls + "/usr/bin" + ls + "relative/bin" + ls +
+            "../escape");
         Check(entries.size() == 4, "PATH 解析段数");
+#if defined(_WIN32)
+        // Windows 上 `/usr/...` 没有盘符，IsAbs 为 false → IsLocal 为 true。
+        static const bool kExpected[] = {true, true, true, false};
+#else
         static const bool kExpected[] = {false, false, true, false};
-        for (std::size_t i = 0; i < entries.size(); ++i) {
+#endif
+        for (std::size_t i = 0; i < entries.size() && i < 4; ++i) {
             Check(fp::IsLocal(entries[i]) == kExpected[i],
                   "PATH 段的 IsLocal 判定");
         }
-        CheckEq(fp::Join("/install", "relative/bin"), "/install/relative/bin",
+        const std::string install = WithDrive("/install");
+        CheckEq(fp::Join(install, "relative/bin"),
+                Nat(WithDrive("/install/relative/bin")),
                 "IsLocal 的 Join 场景");
     }
 }
 
 // ---------------------------------------------------------------------------
-// 词法函数：Linux 上与 path 完全一致
+// 词法函数：Linux 与 path 完全一致；Windows 用 filepath 自己的语义
 // ---------------------------------------------------------------------------
 
 void TestLexicalDelegation() {
-    Check(go2cpp::path::Filepath::Separator == '/', "Linux 分隔符应为 /");
-    Check(go2cpp::path::Filepath::ListSeparator == ':', "Linux 列表分隔符应为 :");
+    namespace fp = go2cpp::path::Filepath;
+    Check(fp::Separator == kSep, "路径分隔符应为平台值");
+#if defined(_WIN32)
+    Check(fp::ListSeparator == ';', "列表分隔符应为 ;");
+#else
+    Check(fp::ListSeparator == ':', "列表分隔符应为 :");
+#endif
 
     static const char* const kPaths[] = {
         "", "/", "a/b", "a//b/./c/../d", "../a", "/a/../../b",
         "目录/文件.txt", "a\\b/c",
     };
+#if defined(_WIN32)
+    // Windows：`filepath` 的分隔符是 `\`，与 `path` 的 `/` **有意不同**
+    // （Go 在 Windows 上也是这样，不是缺陷）。这里按 Go `filepath` 语义
+    // 写死期望值，并额外验证 Clean 的幂等性与「不产生重复分隔符」。
+    struct WinCase final {
+        const char* input;
+        const char* clean;
+        const char* base;
+        const char* dir;
+    };
+    static const WinCase kWins[] = {
+        {"", ".", ".", "."},
+        {"/", "\\", "\\", "\\"},
+        {"a/b", "a\\b", "b", "a"},
+        {"a//b/./c/../d", "a\\b\\d", "d", "a\\b"},
+        {"../a", "..\\a", "a", ".."},
+        {"/a/../../b", "\\b", "b", "\\"},
+        {"目录/文件.txt", "目录\\文件.txt", "文件.txt", "目录"},
+        {"a\\b/c", "a\\b\\c", "c", "a\\b"},
+    };
+    for (const WinCase& c : kWins) {
+        CheckEq(fp::Clean(c.input), c.clean, "Windows Clean 语义", c.input);
+        CheckEq(fp::Base(c.input), c.base, "Windows Base", c.input);
+        CheckEq(fp::Dir(c.input), c.dir, "Windows Dir", c.input);
+        const std::string once = fp::Clean(c.input);
+        CheckEq(fp::Clean(once), once, "Windows Clean 必须幂等", c.input);
+        Check(once.find("\\\\") == std::string::npos,
+              "Windows Clean 不得留下重复分隔符");
+    }
+    Check(fp::IsAbs("C:/x"), "Windows IsAbs('C:/x')");
+    Check(!fp::IsAbs("/x"),
+          "Windows 无盘符 rooted 路径按 Go 语义不算绝对路径");
+#else
+    // Linux：`filepath` 转发 `path`，两者必须逐字节一致。
     for (const char* p : kPaths) {
-        CheckEq(go2cpp::path::Filepath::Clean(p), go2cpp::path::Clean(p),
+        CheckEq(fp::Clean(p), go2cpp::path::Clean(p),
                 "Filepath::Clean 与 path::Clean 不一致", p);
-        CheckEq(go2cpp::path::Filepath::Base(p), go2cpp::path::Base(p),
-                "Filepath::Base", p);
-        CheckEq(go2cpp::path::Filepath::Dir(p), go2cpp::path::Dir(p),
-                "Filepath::Dir", p);
-        CheckEq(go2cpp::path::Filepath::Ext(p), go2cpp::path::Ext(p),
-                "Filepath::Ext", p);
-        const auto [fd, ff] = go2cpp::path::Filepath::Split(p);
+        CheckEq(fp::Base(p), go2cpp::path::Base(p), "Filepath::Base", p);
+        CheckEq(fp::Dir(p), go2cpp::path::Dir(p), "Filepath::Dir", p);
+        CheckEq(fp::Ext(p), go2cpp::path::Ext(p), "Filepath::Ext", p);
+        const auto [fd, ff] = fp::Split(p);
         const auto [pd, pf] = go2cpp::path::Split(p);
         Check(fd == pd && ff == pf, "Filepath::Split");
-        Check(go2cpp::path::Filepath::IsAbs(p) == go2cpp::path::IsAbs(p),
-              "Filepath::IsAbs");
+        Check(fp::IsAbs(p) == go2cpp::path::IsAbs(p), "Filepath::IsAbs");
     }
+#endif
 
-    CheckEq(go2cpp::path::Filepath::Join("a", "", "b"), "a/b",
-            "Filepath::Join");
-    CheckEq(go2cpp::path::Filepath::Join(), "", "Filepath::Join 空参数");
-    CheckEq(go2cpp::path::Filepath::Join("", ""), "", "Filepath::Join 全空");
-    CheckEq(go2cpp::path::Filepath::Join(std::vector<std::string>{"a", "b"}),
-            "a/b", "Filepath::Join vector");
+    // Join：按平台分隔符拼接并 Clean；全空返回空串（不是 `.`）。
+    CheckEq(fp::Join("a", "", "b"), Nat("a/b"), "Filepath::Join");
+    CheckEq(fp::Join(), "", "Filepath::Join 空参数");
+    CheckEq(fp::Join("", ""), "", "Filepath::Join 全空");
+    CheckEq(fp::Join(std::vector<std::string>{"a", "b"}), Nat("a/b"),
+            "Filepath::Join vector");
+    CheckEq(fp::Join("a", "b", "c"), Nat("a/b/c"), "Filepath::Join 多段");
+    // 不变量：Join 的结果等于「用平台分隔符拼起来再 Clean」。
+    CheckEq(fp::Join("a", "..", "b"),
+            fp::Clean(std::string("a") + kSep + ".." + kSep + "b"),
+            "Filepath::Join 必须 Clean");
 
-    Check(go2cpp::path::Filepath::Match("*.cpp", "a.cpp"), "Filepath::Match");
-    Check(!go2cpp::path::Filepath::Match("a*b", "a/b"),
+    // Match：`*` 不跨平台路径分隔符（Windows 上 `/` 不是 filepath 分隔符）。
+    Check(fp::Match("*.cpp", "a.cpp"), "Filepath::Match");
+    Check(!fp::Match("a*b", std::string("a") + kSep + "b"),
           "Filepath::Match 不跨分隔符");
-    Check(go2cpp::path::Filepath::MatchChecked("[", "a").bad_pattern,
+#if defined(_WIN32)
+    Check(fp::Match("a*b", "a/b"),
+          "Windows 上 / 不是 filepath 分隔符，* 可以跨过");
+#else
+    Check(!fp::Match("a*b", "a/b"), "Unix 上 / 是分隔符");
+#endif
+    Check(fp::MatchChecked("[", "a").bad_pattern,
           "Filepath::MatchChecked 非法模式");
 }
 
@@ -268,23 +406,26 @@ void TestLexicalDelegation() {
 
 void ScenarioConfigPath() {
     namespace fp = go2cpp::path::Filepath;
-    const std::string base = "/etc/go2cpp";
+    const std::string base = WithDrive("/etc/go2cpp");
     const std::string full = fp::Join(base, "conf", "app.ini");
-    CheckEq(full, "/etc/go2cpp/conf/app.ini", "场景1 Join 配置路径");
-    CheckEq(fp::Clean(full + "/./"), "/etc/go2cpp/conf/app.ini",
+    CheckEq(full, Nat(WithDrive("/etc/go2cpp/conf/app.ini")),
+            "场景1 Join 配置路径");
+    CheckEq(fp::Clean(full + "/./"), Nat(WithDrive("/etc/go2cpp/conf/app.ini")),
             "场景1 Clean 配置路径");
     CheckEq(fp::Base(full), "app.ini", "场景1 Base");
-    CheckEq(fp::Dir(full), "/etc/go2cpp/conf", "场景1 Dir");
+    CheckEq(fp::Dir(full), Nat(WithDrive("/etc/go2cpp/conf")), "场景1 Dir");
     CheckEq(fp::Ext(full), ".ini", "场景1 Ext");
     const auto [dir, file] = fp::Split(full);
-    CheckEq(dir, "/etc/go2cpp/conf/", "场景1 Split.dir");
+    CheckEq(dir, Nat(WithDrive("/etc/go2cpp/conf/")), "场景1 Split.dir");
     CheckEq(file, "app.ini", "场景1 Split.file");
     Check(fp::IsAbs(full), "场景1 配置路径应为绝对路径");
 
     // 相对 base + 空元素 + 重复斜杠 + `..` 回退。
     CheckEq(fp::Join("config", "", "conf//", "../conf/app.ini"),
-            "config/conf/app.ini", "场景1 相对 base 拼接");
-    CheckEq(fp::Join(base, ""), base, "场景1 空元素被忽略");
+            Nat("config/conf/app.ini"), "场景1 相对 base 拼接");
+    // Join 会对结果做 Clean：Windows 上 base 里的 `/` 会变成 `\`，
+    // 所以期望值必须过 Nat()，不能直接拿未 Clean 的 base 比。
+    CheckEq(fp::Join(base, ""), Nat(base), "场景1 空元素被忽略");
     CheckEq(fp::Join("", ""), "", "场景1 全空仍为空串");
 }
 
@@ -297,8 +438,9 @@ void ScenarioAbs() {
     std::string out;
     std::string error;
 
-    Check(fp::Abs("/a/./b/../c", &out, &error), "场景2 Abs 绝对路径应成功");
-    CheckEq(out, "/a/c", "场景2 Abs 绝对路径 Clean");
+    Check(fp::Abs(WithDrive("/a/./b/../c"), &out, &error),
+          "场景2 Abs 绝对路径应成功");
+    CheckEq(out, Nat(WithDrive("/a/c")), "场景2 Abs 绝对路径 Clean");
 
     Check(fp::Abs("rel/../x", &out, &error), "场景2 Abs 相对路径应成功");
     std::string cwd;
@@ -314,7 +456,7 @@ void ScenarioAbs() {
 
     Check(fp::Abs("../a", &out, &error), "场景2 Abs .. 前缀");
     CheckEq(out, fp::Join(cwd, "../a"), "场景2 Abs .. 前缀拼接");
-    Check(out.find("/../") == std::string::npos,
+    Check(out.find(Nat("/../")) == std::string::npos,
           "场景2 Abs 结果必须是规范化的");
 }
 
@@ -444,7 +586,7 @@ void ScenarioAbsNonAsciiExtended() {
     std::string mixed_rel;
     Check(fp::Rel(Root(), mixed_abs, &mixed_rel, &error),
           "场景2c 混合编码 Rel 应成功");
-    CheckEq(mixed_rel, "mixed/" + mixed + "/" + mixed + ".txt",
+    CheckEq(mixed_rel, Nat("mixed/" + mixed + "/" + mixed + ".txt"),
             "场景2c Rel 保留混合编码字节");
 
     // --- 2c-3：超长路径（纯字符串算法，>1000 字节）---
@@ -529,9 +671,17 @@ void ScenarioRel() {
         {"/a/b", "../a", nullptr},
     };
     for (const RelCase& test : kCases) {
+        // 以 `/` 开头的字面量是 POSIX 绝对路径；Windows 上要补盘符才是
+        // 绝对路径（否则 `/a/b` 是 root-relative，Rel 语义完全不同）。
+        const std::string base = test.base[0] == '/'
+                                     ? WithDrive(test.base)
+                                     : std::string(test.base);
+        const std::string target = test.target[0] == '/'
+                                       ? WithDrive(test.target)
+                                       : std::string(test.target);
         std::string out;
         std::string error;
-        const bool ok = fp::Rel(test.base, test.target, &out, &error);
+        const bool ok = fp::Rel(base, target, &out, &error);
         if (test.expected == nullptr) {
             Check(!ok, "场景3 Rel 应失败");
             Check(!error.empty(), "场景3 Rel 失败时必须写诊断");
@@ -539,14 +689,14 @@ void ScenarioRel() {
         }
         Check(ok, "场景3 Rel 应成功");
         if (!ok) {
-            std::fprintf(stderr, "  base=%s target=%s error=%s\n", test.base,
-                         test.target, error.c_str());
+            std::fprintf(stderr, "  base=%s target=%s error=%s\n",
+                         base.c_str(), target.c_str(), error.c_str());
             continue;
         }
-        CheckEq(out, test.expected, "场景3 Rel 结果",
-                std::string(test.base) + " -> " + test.target);
+        CheckEq(out, Nat(test.expected), "场景3 Rel 结果",
+                base + " -> " + target);
         // 核心不变量：Join(base, Rel(base,target)) == Clean(target)
-        CheckEq(fp::Join(test.base, out), fp::Clean(test.target),
+        CheckEq(fp::Join(base, out), fp::Clean(target),
                 "场景3 Rel 拼接不变量");
     }
 }
@@ -565,7 +715,13 @@ void ScenarioWalk() {
     WriteFile(root + "/a_dir/nested/n1.txt", "333");
     WriteFile(root + "/b_dir/b1.txt", "4444");
     WriteFile(root + "/c.txt", "55555");
+#if defined(_WIN32)
+    // Windows 创建符号链接需要管理员/开发者模式，测试进程没有该权限；
+    // 链接语义由 Linux 分支覆盖（本平台跳过，不是放宽断言）。
+    std::printf("[场景4] symlink=skip(需要开发者模式)\n");
+#else
     MakeSymlink("a_dir", root + "/link_to_a");
+#endif
 
     struct Visit final {
         std::string path;
@@ -583,7 +739,7 @@ void ScenarioWalk() {
         int depth = 0;
         if (path.size() > root.size()) {
             for (std::size_t i = root.size(); i < path.size(); ++i) {
-                if (path[i] == '/') {
+                if (path[i] == kSep) {
                     ++depth;
                 }
             }
@@ -595,7 +751,6 @@ void ScenarioWalk() {
 
     std::string error;
     Check(fp::Walk(root, callback, &error), "场景4 Walk 应成功");
-    Check(visits.size() == 10, "场景4 Walk 条目数应为 10（含根）");
 
     static const char* const kExpected[] = {
         "",
@@ -609,21 +764,30 @@ void ScenarioWalk() {
         "/c.txt",
         "/link_to_a",
     };
-    for (std::size_t i = 0; i < visits.size() && i < 10; ++i) {
-        CheckEq(visits[i].path, root + kExpected[i], "场景4 Walk 顺序");
+    static const int kDepths[] = {0, 1, 2, 2, 2, 3, 1, 2, 1, 1};
+    // Windows 没有 link_to_a（无法创建符号链接），条目数少 1。
+#if defined(_WIN32)
+    const std::size_t expected_count = 9U;
+#else
+    const std::size_t expected_count = 10U;
+#endif
+    Check(visits.size() == expected_count, "场景4 Walk 条目数");
+    for (std::size_t i = 0; i < visits.size() && i < expected_count; ++i) {
+        CheckEq(visits[i].path, Nat(root + kExpected[i]), "场景4 Walk 顺序");
         Check(visits[i].error_code == 0, "场景4 Walk 不应有错误");
     }
-    if (visits.size() == 10) {
-        static const int kDepths[] = {0, 1, 2, 2, 2, 3, 1, 2, 1, 1};
-        for (std::size_t i = 0; i < 10; ++i) {
+    if (visits.size() == expected_count) {
+        for (std::size_t i = 0; i < expected_count; ++i) {
             Check(visits[i].depth == kDepths[i], "场景4 Walk 深度");
         }
         Check(visits[0].is_dir, "场景4 根应为目录");
         Check(visits[2].is_regular && visits[2].size == 1,
               "场景4 a1.txt 应为普通文件且 size=1");
+        Check(!visits[6].is_link, "场景4 b_dir 不是链接");
+#if !defined(_WIN32)
         Check(visits[9].is_link && !visits[9].is_dir,
               "场景4 符号链接应作为链接条目回调、不跟随");
-        Check(!visits[6].is_link, "场景4 b_dir 不是链接");
+#endif
     }
     for (const Visit& visit : visits) {
         Check(visit.path.find("link_to_a/") == std::string::npos,
@@ -640,9 +804,14 @@ void ScenarioWalk() {
                    ? fp::WalkAction::SkipDir
                    : fp::WalkAction::Continue;
     });
-    Check(skipped.size() == 6, "场景4 SkipDir 后条目数应为 6");
+#if defined(_WIN32)
+    const std::size_t skipped_expected = 5U;
+#else
+    const std::size_t skipped_expected = 6U;
+#endif
+    Check(skipped.size() == skipped_expected, "场景4 SkipDir 后条目数");
     Check(std::find(skipped.begin(), skipped.end(),
-                    root + "/a_dir/nested") == skipped.end(),
+                    root + Nat("/a_dir/nested")) == skipped.end(),
           "场景4 SkipDir 必须跳过子树");
 
     // SkipAll：只访问前 3 个条目。
@@ -688,33 +857,35 @@ void ScenarioGlob() {
 
     std::vector<std::string> matches;
     std::string error;
-    Check(fp::Glob(root + "/*.cpp", &matches, &error), "场景5 Glob 单层应成功");
+    Check(fp::Glob(root + Nat("/*.cpp"), &matches, &error),
+          "场景5 Glob 单层应成功");
     const std::vector<std::string> expected_cpp = {
-        root + "/.hidden.cpp", root + "/main.cpp", root + "/util.cpp"};
+        Nat(root + "/.hidden.cpp"), Nat(root + "/main.cpp"),
+        Nat(root + "/util.cpp")};
     Check(matches == expected_cpp, "场景5 Glob 单层结果/顺序");
     Check(matches.empty() || matches.front().find(root) == 0,
           "场景5 Glob 结果是完整路径");
 
-    Check(fp::Glob(root + "/*/*.cpp", &matches, &error),
+    Check(fp::Glob(root + Nat("/*/*.cpp"), &matches, &error),
           "场景5 Glob 跨目录应成功");
-    Check(matches == std::vector<std::string>{root + "/sub/impl.cpp"},
+    Check(matches == std::vector<std::string>{Nat(root + "/sub/impl.cpp")},
           "场景5 Glob 跨目录结果");
 
-    Check(fp::Glob(root + "/sub/*.h", &matches, &error),
+    Check(fp::Glob(root + Nat("/sub/*.h"), &matches, &error),
           "场景5 Glob 子目录头文件");
-    Check(matches == std::vector<std::string>{root + "/sub/impl.h"},
+    Check(matches == std::vector<std::string>{Nat(root + "/sub/impl.h")},
           "场景5 Glob 子目录结果");
 
-    Check(fp::Glob(root + "/nomatch*", &matches, &error),
+    Check(fp::Glob(root + Nat("/nomatch*"), &matches, &error),
           "场景5 Glob 无匹配应成功");
     Check(matches.empty(), "场景5 Glob 无匹配返回空列表");
 
-    Check(fp::Glob(root + "/*", &matches, &error), "场景5 Glob *");
+    Check(fp::Glob(root + Nat("/*"), &matches, &error), "场景5 Glob *");
     Check(matches.size() == 5, "场景5 Glob * 应有 5 个条目");
     Check(std::is_sorted(matches.begin(), matches.end()),
           "场景5 Glob 结果按词典序");
 
-    Check(!fp::Glob(root + "/[", &matches, &error),
+    Check(!fp::Glob(root + Nat("/["), &matches, &error),
           "场景5 Glob 非法模式应失败");
     Check(!error.empty(), "场景5 Glob 非法模式应写诊断");
     Check(matches.empty(), "场景5 Glob 失败时结果为空");
@@ -726,7 +897,7 @@ void ScenarioGlob() {
 
 void ScenarioStaticServer() {
     namespace fp = go2cpp::path::Filepath;
-    const std::string doc_root = "/srv/www";
+    const std::string doc_root = WithDrive("/srv/www");
 
     struct Request final {
         const char* raw_path;
@@ -748,7 +919,7 @@ void ScenarioStaticServer() {
         bool inside = false;
         if (fp::Rel(doc_root, joined, &relative, &error)) {
             inside = fp::Clean(relative) != ".." &&
-                     fp::Clean(relative).rfind("../", 0) != 0;
+                     fp::Clean(relative).rfind(Nat("../"), 0) != 0;
         }
         // 只允许 .html/.js/.css 等静态资源（对文件名匹配，不是整条路径）。
         const std::string base = fp::Base(joined);
@@ -757,7 +928,8 @@ void ScenarioStaticServer() {
                                   fp::Match("*.css", base);
         const bool allowed = inside && extension_ok;
         Check(allowed == request.expected_allowed, "场景6 静态资源放行判断");
-        CheckEq(joined, request.expected_path, "场景6 解析后的文件路径");
+        CheckEq(joined, Nat(WithDrive(request.expected_path)),
+                "场景6 解析后的文件路径");
     }
 
     // 典型穿越：不带前导 / 的 `../etc/passwd` 会把根拼到 /srv/etc/passwd，
@@ -765,11 +937,11 @@ void ScenarioStaticServer() {
     std::string relative;
     std::string error;
     const std::string escaped = fp::Join(doc_root, "../etc/passwd");
-    CheckEq(escaped, "/srv/etc/passwd", "场景6 穿越拼接结果");
+    CheckEq(escaped, Nat(WithDrive("/srv/etc/passwd")), "场景6 穿越拼接结果");
     Check(fp::Rel(doc_root, escaped, &relative, &error),
           "场景6 Rel 跨根仍可给出相对路径");
-    Check(relative == "../etc/passwd", "场景6 跨根相对路径应以 .. 开头");
-    Check(relative.rfind("../", 0) == 0, "场景6 穿越必须可被识别");
+    CheckEq(relative, Nat("../etc/passwd"), "场景6 跨根相对路径应以 .. 开头");
+    Check(relative.rfind(Nat("../"), 0) == 0, "场景6 穿越必须可被识别");
 }
 
 // ---------------------------------------------------------------------------
@@ -778,6 +950,11 @@ void ScenarioStaticServer() {
 
 void ScenarioEvalSymlinks() {
     namespace fp = go2cpp::path::Filepath;
+#if defined(_WIN32)
+    // Windows 创建符号链接需要管理员/开发者模式；本用例的链接解析语义
+    // 只在 Linux 上验证（不是放宽断言，见 MakeSymlink 注释）。
+    std::printf("[场景7] EvalSymlinks=skip(Windows 无创建符号链接权限)\n");
+#else
     const std::string root = Under("links");
     MakeDir(root + "/real");
     WriteFile(root + "/real/file.txt", "payload");
@@ -793,15 +970,15 @@ void ScenarioEvalSymlinks() {
 
     Check(fp::EvalSymlinks(root + "/link2/file.txt", &out, &error),
           "场景7 相对链接链应成功");
-    CheckEq(out, canonical_root + "/real/file.txt", "场景7 相对链接链结果");
+    CheckEq(out, Nat(canonical_root + "/real/file.txt"), "场景7 相对链接链结果");
 
     Check(fp::EvalSymlinks(root + "/abs_link/file.txt", &out, &error),
           "场景7 绝对链接应成功");
-    CheckEq(out, canonical_root + "/real/file.txt", "场景7 绝对链接结果");
+    CheckEq(out, Nat(canonical_root + "/real/file.txt"), "场景7 绝对链接结果");
 
     Check(fp::EvalSymlinks(root + "/real/file.txt", &out, &error),
           "场景7 普通路径应成功");
-    CheckEq(out, canonical_root + "/real/file.txt", "场景7 普通路径结果");
+    CheckEq(out, Nat(canonical_root + "/real/file.txt"), "场景7 普通路径结果");
 
     Check(!fp::EvalSymlinks(root + "/dangling", &out, &error),
           "场景7 悬空链接应失败");
@@ -814,6 +991,7 @@ void ScenarioEvalSymlinks() {
 
     Check(!fp::EvalSymlinks(Under("no/such/file"), &out, &error),
           "场景7 不存在路径应失败");
+#endif
 }
 
 }  // namespace

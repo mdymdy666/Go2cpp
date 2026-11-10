@@ -77,7 +77,11 @@ inline RuneDecode DecodeRune(std::string_view s) noexcept {
 }
 
 /// 取下一个模式 chunk：可能带前导 `*`，`chunk` 是不含 `*` 的单字符算子串。
-inline void ScanChunk(std::string_view pattern, bool* star,
+///
+/// @param escape_enabled `\` 是否为转义符。Windows `filepath` 传 false：
+///        那里的 `\` 是路径分隔符，**不能**吞掉后面的字符。Go 的
+///        `scanChunk` 用 `runtime.GOOS != "windows"` 做同一判断。
+inline void ScanChunk(std::string_view pattern, bool escape_enabled, bool* star,
                       std::string_view* chunk, std::string_view* rest) {
     *star = false;
     while (!pattern.empty() && pattern.front() == '*') {
@@ -88,8 +92,10 @@ inline void ScanChunk(std::string_view pattern, bool* star,
     for (std::size_t i = 0; i < pattern.size(); ++i) {
         const char c = pattern[i];
         if (c == '\\') {
-            // 转义是否合法交给 MatchChunk 判断。
-            if (i + 1 < pattern.size()) {
+            // 转义是否合法交给 MatchChunk 判断；Windows 上 `\` 不是转义符，
+            // 否则 `...\glob\*.cpp` 里的 `*` 会被当成被转义字符，整个模式
+            // 退化成字面量（实测：Windows Glob 全部返回空）。
+            if (escape_enabled && i + 1 < pattern.size()) {
                 ++i;
             }
         } else if (c == '[') {
@@ -237,7 +243,7 @@ inline MatchResult MatchWithSeparator(std::string_view pattern,
         bool star = false;
         std::string_view chunk;
         std::string_view rest;
-        ScanChunk(pattern, &star, &chunk, &rest);
+        ScanChunk(pattern, escape_enabled, &star, &chunk, &rest);
         pattern = rest;
         if (star && chunk.empty()) {
             // 尾随 *：匹配剩余全部内容，但不能含分隔符。
@@ -283,7 +289,7 @@ inline MatchResult MatchWithSeparator(std::string_view pattern,
             bool star2 = false;
             std::string_view chunk2;
             std::string_view rest2;
-            ScanChunk(pattern, &star2, &chunk2, &rest2);
+            ScanChunk(pattern, escape_enabled, &star2, &chunk2, &rest2);
             (void)star2;
             pattern = rest2;
             bool bad2 = false;

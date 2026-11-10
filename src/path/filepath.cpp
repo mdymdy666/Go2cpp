@@ -205,6 +205,14 @@ std::string CleanWindows(std::string_view original) {
                 while (out.size() > dotdot && !IsWinSep(out.back())) {
                     out.pop_back();
                 }
+                // Go 的 lazybuf 把写指针停在分隔符上，后续元素直接覆盖它；
+                // 这里必须显式删掉尾部残留的分隔符，否则下一个元素追加时
+                // 会再补一个 `\`，产生 `a\\b` 这样的重复分隔符。
+                // 实测：`Join("/a/b", "..\\c")` 曾得到 `\a\\c`，且该错误会沿
+                // Abs（cwd + rooted 路径）扩散成 `E:\...\\a\c`。
+                if (out.size() > dotdot && IsWinSep(out.back())) {
+                    out.pop_back();
+                }
             } else if (!rooted) {
                 if (!out.empty()) {
                     out.push_back('\\');
