@@ -104,7 +104,9 @@ endif()
 # ---------------------------------------------------------------------------
 option(GO2CPP_APP_TESTS "Build app framework tests" ON)
 
-if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
+# Windows 上 app 测试源码直接 include <unistd.h>/<arpa/inet.h>/<sys/socket.h>，
+# 整块跳过（app 库本身仍编，只是不建测试）。
+if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS AND NOT WIN32)
     enable_testing()
     set(GO2CPP_APP_TEST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/app)
 
@@ -138,9 +140,6 @@ if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS)
     # target / test 名被注册两次（CORE 循环 + 单独 add_executable，或重复
     # include 本文件）。这里先判 TARGET 再注册，二次配置保持幂等。
     if (NOT TARGET app_test_gateway)
-        # Windows 上 app 测试源码直接 include <unistd.h>/<arpa/inet.h>，跳过。
-if (NOT WIN32)
-
 add_executable(app_test_gateway
             ${GO2CPP_APP_TEST_DIR}/test_gateway.cpp)
         target_include_directories(app_test_gateway PRIVATE
@@ -230,5 +229,3 @@ if (GO2CPP_WITH_APP AND GO2CPP_BUILD_EXAMPLES AND EXISTS
 elseif (GO2CPP_WITH_APP AND GO2CPP_BUILD_EXAMPLES)
     message(STATUS "user/app: stream_demo 跳过（源文件不存在）")
 endif()
-
-endif()  # NOT WIN32（app 测试）

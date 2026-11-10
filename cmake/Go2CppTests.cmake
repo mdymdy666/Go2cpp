@@ -103,7 +103,7 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_tests PRIVATE go2cpp_runtime
         go2cpp_replay_core)
     target_include_directories(go2cpp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         target_sources(go2cpp_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook.cpp)
         target_compile_definitions(go2cpp_tests PRIVATE GO2CPP_TEST_HOOK=1)
@@ -476,7 +476,7 @@ if (GO2CPP_BUILD_TESTS)
     set_tests_properties(go2cpp_os_dir_test PROPERTIES TIMEOUT 180)
 
     # 链接 go2cpp_os 库（含 proc/io_capability 等多进程依赖），不再直接编 os 源。
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_os_hook_conflict_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/os/test_os_hook_conflict.cpp)
         target_link_libraries(go2cpp_os_hook_conflict_test PRIVATE
@@ -526,7 +526,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(bench_net_batch PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_hook_ops_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_ops.cpp)
         target_link_libraries(go2cpp_hook_ops_test PRIVATE go2cpp_hook)
@@ -543,7 +543,7 @@ if (GO2CPP_BUILD_TESTS)
     #   - 白名单外 ioctl 必须透传内核，不得伪造 ENOTSUP；
     #   - EINTR 重试预算有限（kEintrRetryLimit）。
     # 链接 go2cpp_hook 即可让测试进程的 recv/send/ioctl 解析到 interposer。
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_hook_p0_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_p0.cpp)
         target_link_libraries(go2cpp_hook_p0_test PRIVATE go2cpp_hook)
@@ -555,7 +555,7 @@ if (GO2CPP_BUILD_TESTS)
         message(STATUS "skip go2cpp_hook_p0_test (GO2CPP_WITH_HOOK=OFF)")
     endif()
 
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
     add_executable(go2cpp_hook_raw_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_raw.cpp)
     target_include_directories(go2cpp_hook_raw_test PRIVATE
@@ -574,7 +574,7 @@ if (GO2CPP_BUILD_TESTS)
     # hook 正确性验证：结合 os::File / hook / 网络 socket，用心跳 Fiber 判定
     # 「park 了 Fiber」还是「阻塞了 worker」。验证使用者的红线：
     # hook 绝不能影响正常的系统调用（非 socket fd 必须零影响）。
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
     add_executable(go2cpp_hook_correctness_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_correctness.cpp)
     target_include_directories(go2cpp_hook_correctness_test PRIVATE
@@ -593,7 +593,7 @@ if (GO2CPP_BUILD_TESTS)
 
     # nanosleep / usleep / clock_nanosleep 的 hook 行为：Fiber 里应 park，
     # 普通线程里真阻塞；clock_nanosleep 还要验证 TIMER_ABSTIME 的两种分支。
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_hook_sleep_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_hook_sleep.cpp)
         target_link_libraries(go2cpp_hook_sleep_test PRIVATE
@@ -607,7 +607,7 @@ if (GO2CPP_BUILD_TESTS)
     endif()
 
 
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_fiber_transport_test
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_fiber_transport.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/connection.cpp
@@ -1234,7 +1234,7 @@ if (GO2CPP_BUILD_EXAMPLES)
         tools/streams_full
         tools/time_demo
         tools/time_full)
-    if (TARGET go2cpp_hook)
+    if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         list(APPEND GO2CPP_EXAMPLES network/io_hook_demo)
         list(APPEND GO2CPP_EXAMPLES network/io_hook_full)
     endif()
