@@ -428,3 +428,56 @@ $M/usr/bin/x86_64-w64-mingw32-g++-posix --sysroot=$M -std=c++20 -fsyntax-only \
 
 *生成方式：一次性 Python 脚本做特征扫描与表格生成（审计后已清理）；交叉编译用 MinGW-w64 13（-fsyntax-only）；审计时 HEAD = 55ed7e3。*
 *统计：A=145，B1=59，B2=3，C1=4，C2=25，D=9，合计 245。*
+
+
+---
+
+## 附录 A · **`cl.exe` 真机全量编译结果**（2026-11-10，`cl` 19.44.35222）
+
+> **方法**：`cl /nologo /c /std:c++17 /EHsc /W3 /utf-8 /DNDEBUG /DGO2CPP_WITH_TLS=0 /I include /I .`，
+> **逐个 `.cpp` 单 TU 编译**（4 并发，123 秒）。**绕过 MSBuild**。
+> **为什么不用 MSBuild**：`cmake --build` 会走 MSBuild，而 MSBuild 的 SARIF 输出**无法解析 `\\wsl$\` 的 URI**
+> （`error MSB8084: 无效的 URI: 未能分析主机名`），**一次报 172 条「错误」，其中绝大多数是假阳性**——
+> 它把「警告」也塞进 SARIF，解析失败后每条都变成 `MSB8084`。**真实错误必须用 `cl.exe` 直接编才能看到**。
+
+### A.1 总览
+
+| 项 | 数量 |
+|---|---:|
+| 待编 `.cpp`（排除 `tunnel`/`rpc`/`p2p` 三个 CMake 明示 Windows 跳过的模块） | **218** |
+| **OK** | **178**（**81.7%**） |
+| **FAIL** | **40** |
+
+**这是本项目**第一次**在 MSVC 19.44 下真机编译**——此前只有 MinGW `-fsyntax-only`。
+
+### A.2 失败分类（6 类根因）
+
+| 类 | 文件数 | 根因 | 典型错误 |
+|---|---:|---|---|
+| **1. 缺 POSIX 头** | **12** | `unistd.h` / `dirent.h` / `dlfcn.h` / `X11/Xlib.h` / `linux/errqueue.h` | `fatal error C1083: 无法打开包括文件` |
+| **2. `pid_t` 未声明** | **3** | `platform/` **没有 `pid_t` 别名**（Windows 无此类型） | `C3646: "pid": 未知重写说明符`（连带 48/48/51 条连锁） |
+| **3. GCC 内建** | **2** | `__builtin_cpu_supports` / `__builtin_cpu_init` | `C3861: 找不到标识符`（连带 34/16 条） |
+| **4. `SHUT_RDWR` 未声明** | **1** | `platform/net_types.hpp` 的 Windows 分支**缺 `SHUT_*` 映射** | `C2065: "SHUT_RDWR": 未声明的标识符` |
+| **5. `min`/`max` 宏** | **1** | `windows.h` 的 `min`/`max` 宏破坏 `std::min(...)` | `C2589: "(":"::"右边的非法标记`（连带 33 条） |
+| **6. `popen`** | **1** | Windows 只有 `_popen` | `C2039: "popen": 不是 "global namespace" 的成员` |
+
+### A.3 关键教训
+
+1. **`MSB8084` 是「假阳性放大器」**——它把 SARIF 解析失败包装成 `error`，**一条代码错误可能变成 10 条 `MSB8084`**；
+   **看到 `MSB8084` 必须换 `cl.exe` 单编**，否则会对着假错误改代码；
+2. **`pid_t` 是「一个类型缺失引发 147 条连锁」的典型**——`proc.hpp:296` 的 `pid`/`ppid`/`pgid` 三个字段
+   各触发 `C3646` + `C2059`，加上 `command.hpp:257` 的 `pid_t`，**3 个文件共 147 条错误**；
+3. **`min`/`max` 宏**同理——`fiber.cpp` 一处 `std::min` 被宏展开，连带 **33 条**；
+4. **`unistd.h` 类 12 个文件**里，**只有 `media/audio.cpp`（`dlfcn`）和 `bento/net/link.cpp`（`errqueue`）
+   是真能力缺口**，其余都是「该 include `platform/net_types.hpp` 却直接 include POSIX 头」。
+
+### A.4 复现命令
+
+```bat
+:: Windows 侧
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+cd /d "\\wsl$\Ubuntu\UserData\CodexWorkSpace\Go2cpp"
+cl /nologo /c /std:c++17 /EHsc /W3 /utf-8 /DNDEBUG /DGO2CPP_WITH_TLS=0 /I include /I . src\json\parser.cpp /Fo:%TEMP%\o.obj
+```
+
+**注意**：`cd /d "\\wsl$\..."` **是可行的**（`cl.exe` 能编 UNC 路径），**只有 MSBuild 的 SARIF 输出不行**。
