@@ -1487,3 +1487,74 @@ Cleanup，**Winsock 引用计数会被减到 0** —— 之后任何模块再 `s
 
 两者都是**架构级**改动，不是「修 bug」。当前状态（拒绝跨线程 + 切线程根 fiber）
 已经把**崩溃**降级为**挂起**，属于净改善，但不是终局。
+
+### C.23 Go 1.4 源码调研：该学什么，不该照搬什么
+
+依据 `/UserData/CodexWorkSpace/GoSrc/go14/`（Go 1.4 是最后一代带 C runtime 的版本）。
+
+#### Go 在三块上的真实做法
+
+| 层 | Go 1.4 的实现 | 文件 | 项目现状 | 判断 |
+|---|---|---|---|---|
+| **协程切换** | **自研汇编**：`gosave` 存 SP/PC/g，`gogo` 用 `MOVQ gobuf_sp(BX), SP` + `JMP BX` 换栈。**零 OS API** | `runtime/asm_amd64.s:128/143` | `CreateFiber`/`SwitchToFiber` | **该改** |
+| **网络轮询** | **IOCP**：`CreateIoCompletionPort` + `GetQueuedCompletionStatus(Ex)`，`#pragma dynimport` 动态加载，运行时探测 | `runtime/netpoll_windows.c` | `WSAPoll` 散在 18 个文件 | **该学** |
+| **等待/唤醒** | `CreateEvent` + `WaitForSingleObject` + `NtWaitForSingleObject`（ntdll） | `runtime/os_windows.c:242/258` | **`WaitOnAddress`** + 动态解析 + `FutexAvailable()` 探测 + Win7 降级 | **不该照搬** |
+
+#### Go 的三个真正可学之处（都不是「不用 Windows API」）
+
+1. **能自己实现的就自己实现**
+   协程切换用汇编换 SP，完全不碰 OS 线程/fiber 机制 → 天然没有「线程绑定」问题。
+   这是唯一真正该「去 Windows API」的地方。
+
+2. **必须用平台 API 的，关进极少数文件 + 统一接口**
+   `netpoll` 只暴露 5 个函数（`init`/`open`/`close`/`reset`/`wait`），
+   所有 IOCP 细节关在 `netpoll_windows.c`（约 150 行）里。
+   **对照项目**：`WSAPoll` 分布在 18 个文件 —— 这才是「语义分析很麻烦」的真正原因。
+
+3. **动态加载 + 运行时探测，一套二进制跑多版本 Windows**
+   `#pragma dynimport` 把符号解析推迟到运行时；`if(GetQueuedCompletionStatusEx != nil)`
+   探测新 API 是否存在。**项目已经在做**（`_WIN32_WINNT = 0x0601` + `GetProcAddress`），
+   而且做得更彻底（`futex.hpp` 有 `FutexAvailable()` 显式探测 + 降级路径）。
+
+#### 不该照搬的：`futex` 降级到事件对象
+
+Go 1.4 用 `CreateEvent` + `WaitForSingleObject` **模拟** futex，这是 2014 年的妥协
+（要兼容没有 `WaitOnAddress` 的系统）。而项目的 `futex.hpp` 用的是：
+
+- **`WaitOnAddress`** —— Windows 8+ 的**内核级 futex**，与 Linux futex 同代；
+- 动态解析（避开 `_WIN32_WINNT < 0x0602` 的编译期限制）；
+- `FutexAvailable()` 运行时探测 + Win7 降级。
+
+**照搬 Go 就是主动退回十年前的实现**。这条教训值得记住：
+
+> **参考开源实现时，要区分「它的架构选择」和「它受时代限制的妥协」。**
+> 架构（自研栈切换 / 关进少数文件 / 动态探测）值得学；
+> 具体 API 选择要看它当时的约束今天是否还存在。
+
+#### 对项目的行动映射
+
+| 行动 | 依据 | 状态 |
+|---|---|---|
+| Windows 协程切换改自研汇编 | Go `gogo`/`gosave` | MASM POC 进行中 |
+| Windows 网络后端改 IOCP + 动态加载 + 运行时探测 | Go `netpoll_windows.c` | 进行中 |
+| 把散落的 `WSAPoll` 收敛到少数文件 | Go `netpoll` 的 5 函数边界 | 审计中 |
+| **`futex` 保持 `WaitOnAddress`，不降级** | 项目已优于 Go 1.4 | **已确认不改** |
+| Windows 进程后端补齐 `DefaultProcessBackend()` | Go `os/exec_windows.go` | 进行中 |
+
+#### 为什么 Windows 进程这块「不能不用 Windows API」
+
+`fork`/`exec` 在 Windows 上**不存在**，`CreateProcess` 是唯一途径，Go 也用同一套。
+所以这块的目标不是「去掉 Windows API」，而是：
+**语义如实对齐 + 差距必须写清楚**（例如 POSIX 的 `Kill(SIGTERM)` 是「请求退出」，
+Windows 的 `TerminateProcess` 是「立即强杀、不可捕获」——不能假装等价）。
+
+#### 一个结构性结论：`CreateFiber` 方案的「失败传播」缺口不值得补
+
+跨线程 resume 被拒后，`mark_context_switch_aborted` 只标记 `Failed` + 泄漏句柄，
+**没有任何终态通知**（项目没有 `notify_terminal` 这类机制）。
+后果：`sync` 从 `0xC0000409` 变成 **300 秒静默挂起**。
+
+**但这个缺口是 `CreateFiber` 方案独有的**：Go 不用 OS fiber，所以 Go 根本没有这个问题。
+如果自研栈切换 POC 成功，补这个补丁就失去意义。
+**因此：先等 POC 结论，不在这里投入大力气。** 这个判断本身要记下来，
+避免后来者又去补一个即将被淘汰的机制。
