@@ -821,3 +821,66 @@ exitcode=-1073740791     ← 就是 0xC0000409
 （链接了改变进程安全上下文的东西）。
 
 **在此之前，不得把这 16 个算作「跨平台语义差异」。**
+
+### C.11 **环境真相**：`E:` 盘上的可执行文件不能写 `C:` 盘的 `%TEMP%`
+
+C.10 里我确认「同一路径 Python 能写、我们的 exe 不能写」，但当时无法判定是
+「该 exe 特有」还是「机器策略」。本轮用**最小独立 exe**（不链接项目任何代码，
+只 `std::filesystem::temp_directory_path()` + `fopen`）做了三组实验：
+
+#### 实验 1：同一 exe 从不同盘运行
+
+| 运行位置 | `fopen` 写 `%TEMP%` | 退出码 |
+|---|---|---|
+| `E:\CodexWorkspace\Go2Cpp\.dsh_tmp\` | **EACCES** | 1 |
+| `C:\Users\m\go2cpp_probe\` | OK（44000 B，close=0） | 0 |
+| `D:\go2cpp_probe\` | OK | 0 |
+| `C:\Users\m\AppData\Local\Temp\go2cpp_probe\` | OK | 0 |
+
+#### 实验 2：从 `E:` 运行，但把 `TMP`/`TEMP` 指向 `E:` 盘自己的目录
+
+| 配置 | 结果 |
+|---|---|
+| `E:` 的 exe + `TMP=E:\...\Go2Cpp-sync-build\tmp` | **OK**（44000 B） |
+
+#### 结论
+
+**这台机器上，「从 `E:` 盘运行的程序」被禁止写 `C:` 盘的 `%TEMP%`**，
+但可以写 `E:` 盘自己的目录。这是策略层面的限制（AppLocker / SRP /
+Defender ASR 一类），**与项目的跨平台代码无关**，也和 DSH 沙箱无关
+（同一沙箱里 Python 写 `%TEMP%` 是成功的）。
+
+#### 修法（不改任何项目代码）
+
+在跑 `ctest` 前把测试进程的 `TMP`/`TEMP` 指到构建目录下的 `tmp/`：
+
+```bat
+if not exist "E:\CodexWorkspace\Go2Cpp-sync-build\tmp" mkdir "...\tmp"
+set "TMP=E:\CodexWorkspace\Go2Cpp-sync-build\tmp"
+set "TEMP=%TMP%"
+ctest -C Release --output-on-failure -j 4
+```
+
+#### 成效
+
+| 指标 | 改前 | 改后 |
+|---|---:|---:|
+| ctest failed | 43 | **37** |
+| ctest passed | 135（76%） | **141（79%）** |
+
+**这 6 个不是跨平台 bug，是环境**：`go2cpp_hash_test` 已从失败列表消失。
+把环境造成的失败算进「跨平台语义差异」会严重误导后续工作量和优先级。
+
+### C.12 剩余 37 个的真实构成（`TMP` 修复之后）
+
+| 形态 | 数量 | 说明 |
+|---|---:|---|
+| `Exit code 0xc0000409` | **16** | 有 `REQUIRE` 断言失败（**多数与文件无关**，需逐个看末行） |
+| `Failed` | **19** | 有 `CHECK` 断言失败 |
+| `SEGFAULT` | **2** | `go2cpp_future_audit`、`go2cpp_json_test_writer` |
+
+注意 `0xc0000409` 的**成员变了**：`go2cpp_hash_test` 退出、`distributed_scenarios`
+进入。**总数相同不代表同一批**——这一点在 C.9 已提醒过，本轮再次验证。
+
+**下一步**：对 16 个 `0xc0000409` 逐个取「输出末行的 `REQUIRE failed: ...`」，
+每一条都要给出「哪条断言 + 为什么」，不允许再用「崩溃」笼统概括。
