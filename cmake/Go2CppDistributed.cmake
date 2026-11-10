@@ -165,18 +165,28 @@ if (GO2CPP_DISTRIBUTED_TESTS)
     add_test(NAME distributed_transport COMMAND go2cpp_distributed_transport_test)
     add_test(NAME distributed_scenarios COMMAND go2cpp_distributed_scenarios_test)
     add_test(NAME distributed_node_id COMMAND go2cpp_distributed_node_id_test)
-    if (TARGET go2cpp_rpc)
-        add_test(NAME distributed_trace COMMAND go2cpp_distributed_trace_test)
-    endif()
-    add_test(NAME distributed_metadata_store
-             COMMAND go2cpp_distributed_metadata_store_test)
-    add_test(NAME distributed_coordinator_snapshot
-             COMMAND go2cpp_distributed_coordinator_snapshot_test)
-    set_tests_properties(
+    # Windows 侧的测试集合与 Linux 不同，所以标签/超时**必须按实际注册的测试**设置：
+    # set_tests_properties 会校验测试名存在，列一个没注册的名字直接 configure 失败。
+    set(GO2CPP_DISTRIBUTED_REGISTERED_TESTS
         distributed_registry distributed_lock distributed_election
         distributed_random distributed_concurrent distributed_transport
-        distributed_scenarios distributed_node_id distributed_trace
-        distributed_metadata_store distributed_coordinator_snapshot
+        distributed_scenarios distributed_node_id)
+    if (TARGET go2cpp_rpc)
+        add_test(NAME distributed_trace COMMAND go2cpp_distributed_trace_test)
+        list(APPEND GO2CPP_DISTRIBUTED_REGISTERED_TESTS distributed_trace)
+    endif()
+    # metadata_store / coordinator_snapshot 用 <unistd.h>（文件锁 / fsync / getpid），
+    # 上面已在 `if (NOT WIN32)` 里排除目标；这里的 add_test 也必须同条件，
+    # 否则 Windows 的 ctest 会指向不存在的 exe（报 127）。
+    if (NOT WIN32)
+        add_test(NAME distributed_metadata_store
+                 COMMAND go2cpp_distributed_metadata_store_test)
+        add_test(NAME distributed_coordinator_snapshot
+                 COMMAND go2cpp_distributed_coordinator_snapshot_test)
+        list(APPEND GO2CPP_DISTRIBUTED_REGISTERED_TESTS
+             distributed_metadata_store distributed_coordinator_snapshot)
+    endif()
+    set_tests_properties(${GO2CPP_DISTRIBUTED_REGISTERED_TESTS}
         PROPERTIES LABELS distributed TIMEOUT 180)
 
     if (UNIX AND GO2CPP_DISTRIBUTED_MULTIPROCESS_TESTS)
