@@ -137,3 +137,26 @@ POC 里加了 `src/tls_trap.cpp`（target `ctx_tls_trap`），同一份源码两
 POC 在 `E:\CodexWorkspace\Go2Cpp-poc`（不在仓库），项目的 CTest 跑不到它。
 **接入 `src/concurrency/` 时，这个测试的等价物应落在
 `tests/concurrency/test_context_switch.cpp`**，并在那时接进 CTest。
+
+### 失败时的诊断信息（接入时照抄这个做法）
+
+`ctx_tls_trap` 在 Release 下 `naive` 失败时，不是只打印「读到 `0x1111` 而不是 `0x2222`」，
+而是直接给出根因与修法：
+
+```
+[fail] naive(裸 thread_local): thread_local 读到了别的线程的值(0x1111,期望 0x2222)。
+       这几乎一定是 /O2 把「当前线程 TLS 数组基址」缓存在非易失寄存器里,
+       而 ctx_jump 会把非易失寄存器原样保存/恢复 —— fiber 迁移到 T2 后
+       仍在用 T1 的 TLS 基址,于是读到了 T1 的 thread_local 实例。
+       修法:跨 ctx_jump 的 thread_local 访问必须走 __declspec(noinline)
+       访问器(每次调用重新取基址),不要用裸 thread_local 变量;
+       JumpContext 本身也必须 noinline,两侧加 _ReadWriteBarrier()。
+       详见 docs/windows-stack-switch-limits.md 第 3 节。
+```
+
+`fixed` 万一也失败，会打印**另一段**诊断并明确说「连 `noinline` 也失败，
+问题不止 TLS 基址缓存」——避免把读者引向错误方向。
+
+> **这条做法值得推广到整个项目**：这类陷阱的失败现象（「某个 `thread_local` 值不对」）
+> 与根因（`/O2` 缓存 TLS 基址）之间距离极远，**没有诊断的话几乎不可能定位**。
+> 失败信息应该直接指向根因和修法，而不是让人从数字差异去猜。
