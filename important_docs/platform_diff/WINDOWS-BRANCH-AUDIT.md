@@ -1558,3 +1558,72 @@ Windows 的 `TerminateProcess` 是「立即强杀、不可捕获」——不能�
 如果自研栈切换 POC 成功，补这个补丁就失去意义。
 **因此：先等 POC 结论，不在这里投入大力气。** 这个判断本身要记下来，
 避免后来者又去补一个即将被淘汰的机制。
+
+### C.24 自研栈切换 POC：**跨线程迁移实测 PASS**（方案成立）
+
+POC 位于 `E:\CodexWorkspace\Go2Cpp-poc\`（独立 CMake + MASM，未接入项目）。
+接 Go 1.4 的 `gogo`/`gosave` 思路，汇编 181 行（代码 97 / 指令 87）。
+
+#### 决定性验证：fiber 跨线程迁移
+
+这是**整个方案存在的理由**——OS fiber（`CreateFiber`/`SwitchToFiber`）是线程绑定的，
+跨 M 迁移会静默 NO-OP。若自研栈也不能跨线程，方案就不解决原问题。
+
+实测（`ctx_xthread.exe`）：
+
+```
+[T1]    tid=38888  fiber stack=[000001569FE50000,000001569FF50000) sp=000001569FF4FEE8
+[fiber] run #1  tid=38888  local=000001569FF4FFE0
+[T1]    tid=38888  fiber suspended, signalling T2
+[T2]    tid=39796  got suspend signal, switching in
+[fiber] run #2  tid=39796  same local still=000001569FF4FFE0
+[T2]    tid=39796  fiber switched back
+
+run#1 tid=38888 (expect 38888)  run#2 tid=39796 (expect 39796)
+RESULT: PASS (fiber migrated across threads, same stack)
+退出码 0
+```
+
+**三条结论**：
+
+1. fiber 在 **T1**（`38888`）进入，挂起后由 **T2**（`39796`）切入继续执行；
+2. 第二次运行**确实在 T2 上**（`GetCurrentThreadId()` 变了）；
+3. **同一个局部变量地址不变**（`000001569FF4FFE0`）→ 证明两次用的是**同一块 fiber 栈**，
+   不是「重新开始」也不是「新建了栈」。
+
+**这正是 `CreateFiber` 做不到的**，也是 11 个 `0xC0000409` + 2 个挂起的结构性根因所在。
+
+#### POC 的其他实测结论
+
+| 项 | 结论 |
+|---|---|
+| **基本切换** | 主→A→B→主，20002 次切换、`B 命中 10000`、`失败检查 0` |
+| **寄存器保存** | `dumpbin` 反汇编确认 `fiber_a_entry` 真用了 `RBX/RSI/RDI/R12-R15` + `XMM6/7/8`（不是「值落栈上」的假测试） |
+| **TLS** | 主写 `0x1234` → A 读到并改 `0x5A5A` → B 读到 `0x5A5A` → 切回主仍 `0x5A5A` |
+| **SEH 默认** | **不可用**：自管栈上 `try{throw}catch` 失败，退出码 `0xE06D7363` |
+| **SEH 修复** | **可用**：进入 fiber 后临时改写 TEB 三字段（`gs:0x08` StackBase、`gs:0x10` StackLimit、`gs:0x1478` DeallocationStack），跨 5 层捕获、RAII 析构 6 次、二次 `throw(int)=42` 全过 |
+| **栈溢出** | **无法检测**：`none`/`PAGE_GUARD`/改写 TEB 后都是 `0xC0000005`，**VEH 完全不触发**，OS 不给 `STATUS_STACK_OVERFLOW` |
+
+#### 三条硬限制（必须记进 `WindowsCantDo/`）
+
+1. **C++ 异常不能跨上下文传播**（不同栈）。项目用 `ErrorPtr` 不用异常传错误，**影响可控**；
+2. **栈耗尽无法与野指针写坏区分**（都是 `0xC0000005`）。只能靠**软件 stackguard**
+   （POC 实测能做到：命中 `depth=5`、`exit 70`）。Go 也是这个路子；
+3. **growable stack 在 Windows 上接不上**：Linux 靠 SIGSEGV 按需提交，Windows 的 VEH 不触发、
+   `PAGE_GUARD` 也只是 AV。只能预分配或软件检查——**这是与 Linux 的真实语义差距**。
+
+#### 接入要点（已批准方向）
+
+- `MakeContext` 改用调用方 `stack_bottom`（不再 `CreateFiber`），返回自建 `Ctx{sp,lo,hi}`；
+- `JumpContext` = 写 `g_payload` → `set_teb_range(target)` → `go2cpp_ctx_jump(&cur->sp, target->sp)` → 返回 `g_payload`；
+- `thread_local g_current`（首次用 TEB 栈范围初始化）；
+- `SwitchToThreadRoot` 重写为「切到本线程根上下文」；
+- **`CreateFiber` 的 64 KiB 下限与 NO-OP 诊断随之删除**；
+- **TEB 改写必须做成 RAII**（进入改写、离开含异常路径恢复），否则污染主线程 SEH。
+
+#### 工程陷阱（实测踩到）
+
+- **MASM 源文件必须纯 ASCII**：UTF-8 中文注释会让 `ml64` 报 `A2008`/`A2044`；
+- **C++ 源文件也不要留非 ASCII**：无 BOM 的 UTF-8 在 936 代码页下被按 GBK 解析（`C4819`），
+  本项目实测导致 `ctx.h` 的 `extern "C"` 块解析失败、符号全部找不到。
+  **新加的 `.asm` / 测试 `.cpp` 一律纯 ASCII。**
