@@ -335,15 +335,15 @@ void TestParserIntegration() {
   go2cpp::ErrorPtr error;
 
   // 基本：\u00e9 → é。
-  CHECK(parser.Parse(R"("\u00e9")", document, error));
+  CHECK(parser.Parse("\"\\u00e9\"", document, error));
   CHECK(document.Root().AsText() == Bytes({0xC3, 0xA9}));
 
   // 中文：\u4E2D\u6587。
-  CHECK(parser.Parse(R"("\u4E2D\u6587")", document, error));
+  CHECK(parser.Parse("\"\\u4E2D\\u6587\"", document, error));
   CHECK(document.Root().AsText() == Bytes({0xE4, 0xB8, 0xAD, 0xE6, 0x96, 0x87}));
 
   // 代理对：\uD83D\uDE00 → U+1F600。
-  CHECK(parser.Parse(R"("\uD83D\uDE00")", document, error));
+  CHECK(parser.Parse("\"\\uD83D\\uDE00\"", document, error));
   CHECK(document.Root().AsText() == Bytes({0xF0, 0x9F, 0x98, 0x80}));
 
   // 混合：ASCII + 转义 + 原样 UTF-8 共存。
@@ -352,7 +352,7 @@ void TestParserIntegration() {
         std::string("aB") + Bytes({0xE4, 0xB8, 0xAD, 0xF0, 0x9F, 0x98, 0x80}));
 
   // 大小写 hex 混写。
-  CHECK(parser.Parse(R"("\uAbCd")", document, error));
+  CHECK(parser.Parse("\"\\uAbCd\"", document, error));
   CHECK(document.Root().AsText() == Bytes({0xEA, 0xAF, 0x8D}));  // U+ABCD
 
   // key 里的 \u 也解码（`"\u0061"` 与 `"a"` 是同一个 key）。
@@ -375,15 +375,15 @@ void TestParserIntegration() {
       ++g_failures;
     }
   };
-  check_failure(R"("\uD800")", JsonFailure::kInvalidEscape);
-  check_failure(R"("\uDC00")", JsonFailure::kInvalidEscape);
-  check_failure(R"("\uD800\u0041")", JsonFailure::kInvalidEscape);
-  check_failure(R"("\uD800\uD800")", JsonFailure::kInvalidEscape);
-  check_failure(R"("\u12")", JsonFailure::kUnclosedString);
-  check_failure(R"("\uXYZ")", JsonFailure::kInvalidEscape);
+  check_failure("\"\\uD800\"", JsonFailure::kInvalidEscape);
+  check_failure("\"\\uDC00\"", JsonFailure::kInvalidEscape);
+  check_failure("\"\\uD800\\u0041\"", JsonFailure::kInvalidEscape);
+  check_failure("\"\\uD800\\uD800\"", JsonFailure::kInvalidEscape);
+  check_failure("\"\\u12\"", JsonFailure::kUnclosedString);
+  check_failure("\"\\uXYZ\"", JsonFailure::kInvalidEscape);
 
   // 合法 NUL：\u0000 是字符串内容，不是 C 字符串终止符。
-  CHECK(parser.Parse(R"("\u0000")", document, error));
+  CHECK(parser.Parse("\"\\u0000\"", document, error));
   CHECK(document.Root().AsText().size() == 1 && document.Root().AsText()[0] == '\0');
 }
 
@@ -442,7 +442,7 @@ void ScenarioChineseLog() {
 
 void ScenarioHtmlEscapes() {
   std::printf("\n[12] 场景：HTML/JSON 双转义字符...\n");
-  const char* text = R"("\u003Cscript\u003E\u0026\u0022x\u0022\u003C/script\u003E")";
+  const char* text = "\"\\u003Cscript\\u003E\\u0026\\u0022x\\u0022\\u003C/script\\u003E\"";
   Parser parser;
   Document document;
   go2cpp::ErrorPtr error;

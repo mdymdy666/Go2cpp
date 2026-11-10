@@ -277,11 +277,11 @@ void TestStrings() {
   CHECK(ParseText(R"("a\"b\\c\/d\be\ff\ng\rh\ti")", document));
   CHECK(root.AsText() == "a\"b\\c/d\be\ff\ng\rh\ti");
 
-  CHECK(ParseText(R"("\u0041\u00E9\u4E2D\u6587")", document));
+  CHECK(ParseText("\"\\u0041\\u00E9\\u4E2D\\u6587\"", document));
   CHECK(root.AsText() == "A\xC3\xA9\xE4\xB8\xAD\xE6\x96\x87");
-  CHECK(ParseText(R"("\uD83D\uDE00")", document));
+  CHECK(ParseText("\"\\uD83D\\uDE00\"", document));
   CHECK(root.AsText() == "\xF0\x9F\x98\x80");
-  CHECK(ParseText(R"("\u0000")", document) && root.AsText().size() == 1 &&
+  CHECK(ParseText("\"\\u0000\"", document) && root.AsText().size() == 1 &&
         root.AsText()[0] == '\0');
 
   // 空字符串：借用，且内容为空。
@@ -432,10 +432,10 @@ void TestInvalidInput() {
 
   // 非法转义
   CheckError(R"("a\q")", JsonFailure::kInvalidEscape, 3, 1, 4);
-  CheckError(R"("\u12G4")", JsonFailure::kInvalidEscape, 5, 1, 6);
-  CheckError(R"("\uD800")", JsonFailure::kInvalidEscape, 7, 1, 8);
-  CheckError(R"("\uDC00")", JsonFailure::kInvalidEscape, 7, 1, 8);
-  CheckError(R"("\uD800\u0041")", JsonFailure::kInvalidEscape, 13, 1, 14);
+  CheckError("\"\\u12G4\"", JsonFailure::kInvalidEscape, 5, 1, 6);
+  CheckError("\"\\uD800\"", JsonFailure::kInvalidEscape, 7, 1, 8);
+  CheckError("\"\\uDC00\"", JsonFailure::kInvalidEscape, 7, 1, 8);
+  CheckError("\"\\uD800\\u0041\"", JsonFailure::kInvalidEscape, 13, 1, 14);
 
   // 裸控制字符
   CheckError("\"a\x01" "b\"", JsonFailure::kUnescapedControl, 2, 1, 3);
@@ -1422,9 +1422,9 @@ void TestStringTooLarge() {
   // ---- 转义口径：按**原始**字节计（防转义膨胀），不按解码后长度 -------------
   {
     // `"\u4E2D"` 原始 6 字节、解码后 3 字节：上限 3 必须拒绝。
-    CheckError(R"("\u4E2D")", JsonFailure::kStringTooLarge, 0, 1, 1, LimitConfig(3));
+    CheckError("\"\\u4E2D\"", JsonFailure::kStringTooLarge, 0, 1, 1, LimitConfig(3));
     Document document;
-    CHECK(ParseText(R"("\u4E2D")", document, LimitConfig(6)));
+    CHECK(ParseText("\"\\u4E2D\"", document, LimitConfig(6)));
     CHECK(document.Root().AsText() == "\xE4\xB8\xAD");
   }
 
@@ -1576,10 +1576,10 @@ void TestUtf8Validation() {
   // ---- 转义序列不受 UTF-8 校验影响（解码结果天然合法） ---------------------
   {
     Document document;
-    CHECK(ParseText(R"("\u4E2D\uD83D\uDE00")", document, strict));
+    CHECK(ParseText("\"\\u4E2D\\uD83D\\uDE00\"", document, strict));
     CHECK(document.Root().AsText() == "\xE4\xB8\xAD\xF0\x9F\x98\x80");
     // 非法转义仍报 kInvalidEscape（与 validate_utf8 无关）。
-    CheckError(R"("\uD800")", JsonFailure::kInvalidEscape, 7, 1, 8, strict);
+    CheckError("\"\\uD800\"", JsonFailure::kInvalidEscape, 7, 1, 8, strict);
   }
 
   // ---- 与 allow_bom 组合：输入开头的 BOM 归 allow_bom 管，与内容校验无关 ----

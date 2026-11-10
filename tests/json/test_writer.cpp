@@ -250,7 +250,7 @@ void TestStringEscapes() {
     go2cpp::ErrorPtr error;
     CHECK(parser.Parse("\"caf\xC3\xA9 \xF0\x9F\x98\x80\"", document, error));
     const std::string escaped = Write(document, WriterOptions{0, true});
-    CHECK(escaped == R"("caf\u00E9 \uD83D\uDE00")");
+    CHECK(escaped == "\"caf\\u00E9 \\uD83D\\uDE00\"");
     // 转义结果必须能解析回同样的 UTF-8。
     Document reparsed;
     CHECK(parser.Parse(escaped, reparsed, error));
@@ -350,7 +350,7 @@ void TestRoundTripFixed() {
       "[1,2,3]",
       R"({"a":1,"b":2.5,"c":"x","d":true,"e":null})",
       R"({"nested":{"arr":[1,{"k":"v"},[2,3]]},"empty":[],"nul":null})",
-      R"("hello \u4E2D\u6587 \uD83D\uDE00")",
+      "\"hello \\u4E2D\\u6587 \\uD83D\\uDE00\"",
       R"({"long":123456789012345678901234567890})",
       R"({"float":1.2345678901234567})",
       R"({"ctrl":"\u0000\u001F\n\t"})",

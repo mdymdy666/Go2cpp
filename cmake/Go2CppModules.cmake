@@ -19,13 +19,16 @@ include(CheckIncludeFileCXX)
 check_include_file_cxx(valgrind/valgrind.h GO2CPP_HAVE_VALGRIND_HEADER)
 
 option(BUILD_SHARED_LIBS "Build shared runtime modules" ON)
-option(GO2CPP_BUILD_HOOK "Build the Linux syscall interposer" ON)
 # hook 是 Linux 专有（LD_PRELOAD/syscall interposition）；Windows 上只有
-# hook_win32_stub.cpp，强行编译会让依赖它的测试（test_hook_*）编到 POSIX 头。
-# 用户在命令行显式 -DGO2CPP_BUILD_HOOK=ON 时仍尊重（CMP0077）。
-if (WIN32 AND NOT DEFINED CACHE{GO2CPP_BUILD_HOOK})
-    set(GO2CPP_BUILD_HOOK OFF CACHE BOOL "Build the Linux syscall interposer" FORCE)
+# hook_win32_stub.cpp。**默认值按平台**（不能用 `if (WIN32) set(... FORCE)`——
+# `option()` 会先定义 cache 变量，那个 if 永远不成立）。
+# 用户显式 `-DGO2CPP_BUILD_HOOK=ON` 时仍可覆盖。
+if (WIN32)
+    set(GO2CPP_BUILD_HOOK_DEFAULT OFF)
+else()
+    set(GO2CPP_BUILD_HOOK_DEFAULT ON)
 endif()
+option(GO2CPP_BUILD_HOOK "Build the Linux syscall interposer" ${GO2CPP_BUILD_HOOK_DEFAULT})
 if (GO2CPP_BUILD_HOOK AND NOT BUILD_SHARED_LIBS)
     message(FATAL_ERROR "The hook requires shared runtime modules to keep one TLS/FD registry; use GO2CPP_BUILD_HOOK=OFF for a static runtime")
 endif()
