@@ -944,3 +944,64 @@ Windows 上没有原生 `bash`，CMake 解析到 **WSL 的 bash**。ctest 启动
 「1 MiB 栈让 37 个失败归零」这个结论**必须重新验证后才能成立**。
 
 **记住这条**：`CTEST_EXITCODE != 0` 时，任何「失败数」统计都无意义。
+
+### C.14 测试必须跑在受限 Job Object 里（否则会拖垮主机）
+
+#### 为什么 `io_backend` 会「严重影响主机其他程序」
+
+`src/network/io_backend_wsa_poll.cpp` 的唤醒机制是：
+
+```cpp
+// 唤醒 poller：WSAPoll 无法监听 HANDLE → 用 10ms 短超时轮询
+```
+
+**10 ms 短超时忙轮询**。`WSAPoll` 不能像 Linux 那样把 `eventfd` 加进等待集合，
+于是每个 poller 线程每 10 ms 醒一次；`processor_count` 个 worker 就是持续的
+唤醒风暴。测试一跑：
+
+- CPU 被持续抢占，无法进低功耗；
+- 主机上的交互程序明显卡顿；
+- `ctest.exe` 在汇总时被拖到 `0xC0000409`（**不是测试崩，是汇总进程崩**）。
+
+这是文档里自己标注的「短期方案」，但**对主机的实际影响是真实的**。
+
+#### 隔离方案：受限 Job Object
+
+`tools/test_isolation/isolate.py`，纯 `ctypes`（无第三方依赖），由 Windows
+内核强制执行以下几项，测试内部无法绕过：
+
+| 维度 | 设置 | 作用 |
+|---|---|---|
+| **CPU 亲和** | `Affinity = 1`（仅 CPU 0） | 其余核对主机程序完全可用 |
+| **优先级** | `IDLE_PRIORITY_CLASS` | 交互程序永远优先 |
+| **CPU 时间** | 单进程 120 s | 超了内核直接杀 |
+| **内存** | 单进程 512 MiB | 防止 OOM 拖垮主机 |
+| **进程数** | job 内 ≤ 8 | 防止 fork 炸弹 |
+| **UI** | 剪贴板/桌面/系统参数/显示设置/全局原子/退出 Windows 全禁 | 测试不能弹窗、不能碰桌面状态 |
+| **生命周期** | `KILL_ON_JOB_CLOSE` | 主进程异常退出时 job 内全部杀干净 |
+
+用法：
+
+```
+python tools/test_isolation/isolate.py <测试.exe> [参数...]
+```
+
+#### 隔离后的第一个真实结果：`go2cpp_io_backend_demo`
+
+```
+[isolate] job=0x234  affinity=CPU0  prio=IDLE  cpu<=120s  mem<=512MiB  procs<=8  UI=all-blocked
+[io_backend][场景五] unregister_default_rejected=1（预期 true）
+[io_backend][汇总] all=false
+[isolate] exitcode=1
+```
+
+**它并没有崩溃**：隔离下正常跑完、退出码 1、主机无感。之前把 `ctest` 带崩是
+忙轮询拖垮汇总进程的副作用。
+
+真实问题因此收敛成**一条具体的语义断言**：场景五的
+`unregister_default_rejected` 与预期不符——`WSAPoll` 后端在「注销默认后端」
+这条路径上与 Linux 的 `epoll` 后端行为不一致。
+
+> **方法论教训**：把「测试崩了」和「汇总进程被拖垮」分开看。
+> 前者是测试的 bug，后者是**运行方式**的 bug。混在一起会导致错误地
+> 去改测试代码，而真正该做的是给测试加资源约束。
