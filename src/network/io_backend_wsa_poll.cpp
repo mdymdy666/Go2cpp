@@ -41,6 +41,11 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+// Sleep/DWORD：WSAPoll 无法等待 WakeEvent 的 HANDLE，无注册 fd 时用短睡眠
+// 保持 wait() 的阻塞契约（R1b）。windows.h 必须在 winsock2.h 之后包含，
+// 否则会拉入旧版 winsock.h 造成重定义。
+#include <windows.h>
+
 namespace go2cpp::io {
 namespace {
 
@@ -69,7 +74,15 @@ class WsaPollBackend final : public IOBackend {
       }
     }
     if (modify) return ENOENT;
+    const bool was_empty = m_entries.empty();
     m_entries.push_back(Entry{fd, interest, token});
+    if (was_empty) {
+      // poller 在空表时阻塞在 WaitForSingleObject(WakeEvent) 上，看不到
+      // 注册表变化；首注册必须通知一次，否则新 fd 要等到超时才会被 poll。
+      // 只 SetEvent、不置 m_wakeup_pending：后者代表「一次逻辑 wake」，
+      // 首注册只是提示 poller 重看注册表，提前置位会让下一次 wait 误返回 0。
+      m_wake.Notify();
+    }
     return 0;
   }
 
@@ -83,47 +96,166 @@ class WsaPollBackend final : public IOBackend {
     return 0;  // 不存在也成功（契约）
   }
 
+  /**
+   * @brief 等待一批 socket 就绪，按 10ms 片轮询并检查跨线程唤醒。
+   *
+   * @param output [out] 就绪事件数组；写入不超过 capacity 个。
+   * @param capacity [in] output 的容量；必须大于 0。
+   * @param timeout_ms [in] 超时毫秒：0 = 非阻塞立即返回；负值 = 无限等待
+   *        （仍按 10ms 片检查 wake）；正值 = 最多等待该毫秒数。
+   *
+   * @return 就绪个数（>=0）；失败返回负 errno 风格码。
+   *
+   * ## 定位
+   * Windows 后端唯一的阻塞点。写错会表现为「poller 永远不返回」（忙循环）
+   * 或「wake 丢失 / 尾部 fd 饥饿」，两者都让 IOManager 停摆。
+   *
+   * ## 0 超时为什么不能进切片循环（R1）
+   * `WSAPoll(..., 0)` 立即返回 0，而切片循环只有在 `remaining > 0` 时才递减；
+   * `timeout_ms == 0` 会让 `remaining` 永远停在 0 -> `continue` 永久忙循环。
+   * `poll_once()` 会把负超时归零，并在最近定时器已到期时改用 0，因此这条
+   * 路径在真实负载下必然走到（100ms 等待片到期即触发）。
+   * 0 超时在这里单独处理为「一次非阻塞探测」。
+   *
+   * ## 轮转窗口必须在循环内（R6）
+   * 注册数超过 capacity 时只取一批 fd。若窗口只在入口选一次，一次长等待
+   * 会始终轮询同一批 fd，尾部 fd 永远收不到事件（实测 300 个注册、capacity
+   * 256 时第 300 个永不触发）。因此每片重新按 m_scan_cursor 选窗口。
+   *
+   * ## 并发/失败语义
+   * - 调用约束：同一后端实例只允许一个线程进入 wait（IOManager 的 poller）；
+   *   add_or_modify/remove 的线程安全见 R7 注释。
+   * - 失败语义：noexcept；WSAPoll 失败返回负错误码；WSAEINTR 重试当前片。
+   * - 不变量：返回 >=0 时本轮没有残留的 slice 计时；wake 计数至多消费一次。
+   */
   int wait(BackendEvent* output, std::size_t capacity,
            int timeout_ms) noexcept override {
     if (!go2cpp::net::EnsureWinsock()) return -ENETDOWN;
     if (output == nullptr || capacity == 0) return -EINVAL;
-    // 分批：WSAPoll 一次最多处理 m_scratch.size() 个
-    const std::size_t batch = std::min(capacity, m_entries.size());
-    m_scratch.resize(batch);
-    for (std::size_t i = 0; i < batch; ++i) {
-      // 内部句柄统一经 ToNative 转回原生 `SOCKET`（UINT_PTR），
-      // 由 platform/net_types.hpp 保证位模式不变。
-      m_scratch[i].fd = ToNative(m_entries[i].fd);
-      m_scratch[i].events = InterestToEvents(m_entries[i].interest);
-      m_scratch[i].revents = 0;
+
+    // 无注册 fd：WSAPoll(NULL, 0, .) 返回 WSAEINVAL，不能当作「等到超时」。
+    // 这里退化为「等 WakeEvent（或分片睡眠）」，保持 wait() 的阻塞契约。
+    if (m_entries.empty()) {
+      if (timeout_ms == 0) {
+        (void)m_wakeup_pending.exchange(false);
+        return 0;
+      }
+      // WakeEvent 在 Windows 是自动重置 HANDLE：WaitForSingleObject 既能
+      // 精确等到超时，也能被 wake() 的 SetEvent 立即打断，不需要 10ms 分片。
+      const HANDLE wake_handle =
+          reinterpret_cast<HANDLE>(m_wake.NativeHandle());
+      if (wake_handle != nullptr && wake_handle != INVALID_HANDLE_VALUE) {
+        const DWORD wait_ms =
+            (timeout_ms < 0) ? INFINITE : static_cast<DWORD>(timeout_ms);
+        const DWORD wait_result = ::WaitForSingleObject(wake_handle, wait_ms);
+        if (wait_result == WAIT_OBJECT_0) {
+          (void)m_wakeup_pending.exchange(false);
+          return 0;
+        }
+        if (wait_result == WAIT_TIMEOUT) return 0;
+      }
+      // 句柄不可用或 WaitForSingleObject 失败：退回分片睡眠，保持阻塞契约。
+      int fallback_remaining = timeout_ms;
+      for (;;) {
+        const int slice = (fallback_remaining < 0)
+                              ? kPollSliceMs
+                              : std::max(1, std::min(fallback_remaining,
+                                                     kPollSliceMs));
+        ::Sleep(static_cast<DWORD>(slice));
+        if (m_wakeup_pending.exchange(false)) return 0;
+        if (fallback_remaining > 0) {
+          fallback_remaining -= slice;
+          if (fallback_remaining <= 0) return 0;
+        }
+      }
     }
-    // 把用户超时切成 10ms 片，保证 wake() 最多 10ms 生效
+
+    // 每片重新选择窗口：R6 轮转必须发生在片与片之间。token 复制到本地
+    // 数组，poll 期间注册表变化（R7 未加锁）也不会把事件映射到错的 token。
+    const auto prepare = [&]() -> std::size_t {
+      const std::size_t total = m_entries.size();
+      const std::size_t batch = std::min(capacity, total);
+      const std::size_t start = (total == 0) ? 0 : (m_scan_cursor % total);
+      m_scratch.resize(batch);
+      m_batch_tokens.resize(batch);
+      for (std::size_t i = 0; i < batch; ++i) {
+        const std::size_t index = (start + i) % total;
+        // 内部句柄统一经 ToNative 转回原生 `SOCKET`（UINT_PTR），
+        // 由 platform/net_types.hpp 保证位模式不变。
+        m_scratch[i].fd = ToNative(m_entries[index].fd);
+        m_scratch[i].events = InterestToEvents(m_entries[index].interest);
+        m_scratch[i].revents = 0;
+        m_batch_tokens[i] = m_entries[index].token;
+      }
+      if (total != 0) {
+        m_scan_cursor = (start + batch) % total;
+      }
+      return batch;
+    };
+    // 把 revents 转成统一事件位；只写 capacity 个（水平触发下剩余就绪事件
+    // 会在下一轮再次上报，不会丢唤醒）。
+    const auto collect = [&](std::size_t batch) -> int {
+      std::size_t n = 0;
+      for (std::size_t i = 0; i < batch && n < capacity; ++i) {
+        if (m_scratch[i].revents != 0) {
+          output[n].token = m_batch_tokens[i];
+          output[n].events = EventsToReady(m_scratch[i].revents);
+          ++n;
+        }
+      }
+      return static_cast<int>(n);
+    };
+
+    // timeout_ms == 0：一次非阻塞探测后立即返回。绝不能进入切片循环——
+    // 0 超时会让 WSAPoll 立即返回且 remaining 不递减，形成永久忙循环（R1）。
+    if (timeout_ms == 0) {
+      const std::size_t batch = prepare();
+      if (batch == 0) {
+        (void)m_wakeup_pending.exchange(false);
+        return 0;
+      }
+      const int rc = ::WSAPoll(m_scratch.data(), static_cast<ULONG>(batch), 0);
+      if (rc > 0) return collect(batch);
+      if (rc == 0) {
+        (void)m_wakeup_pending.exchange(false);
+        return 0;
+      }
+      return -WSAGetLastError();
+    }
+
+    // 把用户超时切成 10ms 片，保证 wake() 最多 10ms 生效。slice 下限 1ms：
+    // 0 会让本循环失去时间推进（见上）。
     int remaining = timeout_ms;
     for (;;) {
-      const int slice = (remaining < 0) ? kPollSliceMs
-                                        : std::min(remaining, kPollSliceMs);
-      const int rc = ::WSAPoll(m_scratch.data(), static_cast<ULONG>(batch), slice);
-      if (rc > 0) {
-        std::size_t n = 0;
-        for (std::size_t i = 0; i < batch && n < capacity; ++i) {
-          if (m_scratch[i].revents != 0) {
-            output[n].token = m_entries[i].token;
-            output[n].events = EventsToReady(m_scratch[i].revents);
-            ++n;
-          }
+      const int slice = (remaining < 0)
+                            ? kPollSliceMs
+                            : std::max(1, std::min(remaining, kPollSliceMs));
+      const std::size_t batch = prepare();
+      if (batch == 0) {
+        // 注册表在等待期间被清空：用一个最短睡眠片，不能空转。
+        ::Sleep(static_cast<DWORD>(std::max(1, std::min(slice, kPollSliceMs))));
+        if (m_wakeup_pending.exchange(false)) return 0;
+        if (remaining > 0) {
+          remaining -= slice;
+          if (remaining <= 0) return 0;
         }
-        return static_cast<int>(n);
+        continue;
       }
+      const int rc = ::WSAPoll(m_scratch.data(), static_cast<ULONG>(batch), slice);
+      if (rc > 0) return collect(batch);
       if (rc == 0) {
         // 超时片到了：检查是否被 wake
         if (m_wakeup_pending.exchange(false)) return 0;
         if (remaining > 0) {
           remaining -= slice;
-          if (remaining == 0) return 0;
+          if (remaining <= 0) return 0;
         }
         continue;
       }
-      return -WSAGetLastError();
+      const int error = ::WSAGetLastError();
+      // 被信号/APC 打断：重试当前片，不消耗时间预算之外的状态。
+      if (error == WSAEINTR) continue;
+      return -error;
     }
   }
 
@@ -140,6 +272,8 @@ class WsaPollBackend final : public IOBackend {
   void shutdown() noexcept override {
     m_entries.clear();
     m_scratch.clear();
+    m_batch_tokens.clear();
+    m_scan_cursor = 0;
     // 不重置 m_wake：WakeEvent 已删除拷贝/赋值（句柄唯一所有权），它的句柄
     // 随成员析构关闭；Open() 是幂等的（已打开直接返回 true），shutdown 后
     // 再 initialize 不会泄漏。
@@ -168,8 +302,18 @@ class WsaPollBackend final : public IOBackend {
     return ready;
   }
 
+  // R7（已知并发缺陷，本轮只记录不硬改）：IOManager 的
+  // update_interest_locked 用 try_lock 保护 m_epoll_mutex，竞争时仍会直连
+  // add_or_modify/remove；而这里是无锁 std::vector。多 worker 并发注册时
+  // 存在数据竞争（Linux 的 epoll_ctl 由内核保证线程安全，Windows 没有等价
+  // 保证）。彻底修复需要后端级锁或「注册命令队列 + poller 单线程应用」，
+  // 改动面较大，先记录待单独处理。
   std::vector<Entry> m_entries;
   std::vector<WSAPOLLFD> m_scratch;
+  /// @brief R6：下一次 wait 从该下标开始轮转，避免尾部 fd 固定饥饿。
+  std::size_t m_scan_cursor{0};
+  /// @brief 本轮 WSAPoll 对应的 token 副本（与 m_scratch 同下标）。
+  std::vector<std::uint64_t> m_batch_tokens;
   go2cpp::platform::WakeEvent m_wake;
   std::atomic<bool> m_wakeup_pending{false};
 };
