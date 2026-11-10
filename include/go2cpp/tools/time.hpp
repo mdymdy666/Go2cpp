@@ -53,6 +53,7 @@
 #pragma once
 
 #include <cerrno>
+#include "go2cpp/platform/steady_clock.hpp"  // SleepNanos（Windows 路径）
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -340,13 +341,16 @@ public:
 
     /// 对应 `time.Unix(sec, nsec)`。
     static Time FromUnix(std::int64_t seconds, std::int64_t nanoseconds = 0) {
-        const auto point = SystemClock::time_point(std::chrono::seconds(seconds) +
-                                                   std::chrono::nanoseconds(nanoseconds));
-        return Time(point, {});
+        // MSVC 的 system_clock::duration 在 Win32 上是 100ns 周期（不是 nanoseconds），
+        // 直接 time_point(seconds + nanoseconds) 会报 C2440；先 duration_cast 到目标周期。
+        const auto point = SystemClock::time_point(
+            std::chrono::duration_cast<SystemClock::duration>(
+                std::chrono::seconds(seconds) + std::chrono::nanoseconds(nanoseconds)));
+        return Time(point, SteadyClock::time_point{});
     }
 
     /// 从 `system_clock` 时间点构造（无单调读数）。
-    static Time FromSystemClock(SystemClock::time_point point) { return Time(point, {}); }
+    static Time FromSystemClock(SystemClock::time_point point) { return Time(point, SteadyClock::time_point{}); }
 
     /// 对应 `Time.Unix()`（秒）。
     std::int64_t Unix() const {
@@ -372,7 +376,7 @@ public:
     Time Add(Duration delta) const {
         const auto wall = m_wall + std::chrono::nanoseconds(delta.Nanoseconds());
         // 单调读数只在"非零 Time"时才有意义；零值 Time 的 Add 结果仍无单调读数。
-        if (!m_has_monotonic) return Time(wall, {});
+        if (!m_has_monotonic) return Time(wall, SteadyClock::time_point{});
         return Time(wall, m_monotonic + std::chrono::nanoseconds(delta.Nanoseconds()));
     }
 
@@ -489,6 +493,14 @@ inline void Sleep(Duration duration) {
     // 非正时长立即返回；Hook 启用时 nanosleep 会被转成协作式等待。
     if (duration <= Duration{}) return;                 // Go：非正时长立即返回
     const std::int64_t total = duration.Nanoseconds();
+#if defined(_WIN32)
+    // Windows 没有 ::nanosleep；且 hook 是 Linux 专有（hook_win32_stub.cpp），
+    // 这里就是真实睡眠。platform::SleepNanos 在 Win10 1803+ 用高精度可等待定时器
+    // （CREATE_WAITABLE_TIMER_HIGH_RESOLUTION），退化路径才是 Sleep（15.6ms 粒度）。
+    ::go2cpp::platform::SleepNanos(total);
+#else
+    // POSIX：保留 ::nanosleep —— 项目的 Hook 会拦截它并转成协作式等待
+    // （src/network/hook.cpp 的 cooperative_sleep_for），换掉会丢失该语义。
     timespec request{};
     request.tv_sec = static_cast<std::time_t>(total / 1000000000LL);
     request.tv_nsec = static_cast<long>(total % 1000000000LL);
@@ -496,6 +508,7 @@ inline void Sleep(Duration duration) {
     while (::nanosleep(&request, &remaining) == -1 && errno == EINTR) {
         request = remaining;                            // 被信号打断则继续睡剩余时间
     }
+#endif
 }
 
 }  // namespace go2cpp::time
