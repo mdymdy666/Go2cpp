@@ -527,6 +527,9 @@ inline ssize_t pwrite(int fd, const void* buffer, std::size_t count, off_t offse
 #include <unistd.h>
 #include <sys/un.h>
 #include <poll.h>       // pollfd / nfds_t / poll / POLLIN…
+#if defined(__linux__)
+#include <sys/syscall.h>  // SYS_poll：零超时探测必须用裸 syscall 绕过项目 poll Hook
+#endif
 #include <sys/uio.h>    // iovec / readv / writev
 #include <sys/select.h> // fd_set / select（hook.hpp 的 select_f 声明需要）
 #include <netinet/tcp.h>// TCP_NODELAY
@@ -583,6 +586,65 @@ inline auto ToNative(SocketHandle fd) noexcept
 /// @return true = 有效；false = 未初始化或已关闭。
 /// @note **不要**用 `fd >= 0`：Windows 的 `SOCKET` 无符号，`INVALID_SOCKET` 是 `~0`。
 inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocket; }
+
+/// @brief 单 socket 就绪等待：`poll` 语义并带回 `revents`。
+///
+/// @param fd [in] socket 句柄；借用。
+/// @param events [in] `POLLIN` / `POLLOUT` 位掩码（Windows 数值与 Linux 不同，
+///        必须用宏名）。
+/// @param timeout_ms [in] 超时毫秒；0 立即返回，负值无限等待。
+/// @param revents [out] 可为 nullptr；非空时写入内核返回的 `revents`。
+///
+/// @return >0 就绪；0 超时；-1 失败（错误码在 `errno` / `WSAGetLastError()`）。
+///
+/// ## 平台差异
+/// Windows 走 `WSAPoll`（只接受 socket，不能等普通文件/`HANDLE`）；POSIX 走
+/// `poll(2)`——**会被项目 Hook 接管**，这正是 socket 层等待的既有语义（park 到
+/// IOManager）。
+inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
+                          short* revents) noexcept {
+#if defined(_WIN32)
+    WSAPOLLFD descriptor{};
+    descriptor.fd = ToNative(fd);
+    descriptor.events = events;
+    descriptor.revents = 0;
+    const int result = ::WSAPoll(&descriptor, 1, timeout_ms);
+    if (revents != nullptr) *revents = descriptor.revents;
+    return result;
+#else
+    pollfd descriptor{ToNative(fd), events, 0};
+    const int result = ::poll(&descriptor, 1, timeout_ms);
+    if (revents != nullptr) *revents = descriptor.revents;
+    return result;
+#endif
+}
+
+/// @brief 零超时探测一组 socket 的当前就绪状态（Linux **绕过 poll Hook**）。
+///
+/// @param descriptors [in,out] `pollfd` 数组；`revents` 由内核写回。
+/// @param count [in] 元素个数；必须与数组实际长度一致。
+///
+/// @return >0 就绪个数；0 全未就绪；-1 失败（错误码在 `errno` /
+///         `WSAGetLastError()`）。
+///
+/// ## 定位
+/// `io.cpp` 的零超时探测（`probe_immediate` / `WaitMany` 预探测与补探测）的
+/// **唯一实现点**。Linux 必须用裸 `syscall(SYS_poll)`：项目在 `poll` 上装了
+/// Hook，走 libc `poll` 会在探测路径递归注册 Fiber 等待，与「零超时立即返回」
+/// 的契约冲突。Windows 没有这个 Hook，直接走 `WSAPoll`。
+///
+/// ## 语义约束
+/// 只支持 socket（`WSAPoll` 不接受普通文件/`HANDLE`）；水平触发，无边缘语义。
+inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
+#if defined(__linux__)
+    return static_cast<int>(
+        ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
+#elif defined(_WIN32)
+    return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
+#else
+    return ::poll(descriptors, static_cast<nfds_t>(count), 0);
+#endif
+}
 
 // ===========================================================================
 // socket 调用包装：只抹平「Windows 与 POSIX 的指针/长度类型不同」

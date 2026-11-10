@@ -112,39 +112,6 @@ bool descriptor_is_open(SocketHandle fd) noexcept {
 #endif
 }
 
-/**
- * @brief 零超时探测一组 fd 就绪状态（不进 Hook、不注册等待节点）。
- *
- * @param descriptors [in,out] pollfd 数组；revents 由内核写回，调用方负责
- *        提供足够长的数组，不可为 nullptr（count 为 0 时也不得为 nullptr）。
- * @param count [in] 数组元素个数——必须是 `descriptors` 的实际长度。
- *
- * @return
- * - >0：就绪描述符个数，调用方**必须**逐个检查 `revents`；
- * - 0：全部未就绪（零超时）；
- * - -1：系统调用失败，错误码在 errno——调用方**不要**把它当成超时。
- *
- * ## 定位
- * Linux 上必须用裸 `syscall(SYS_poll)`：项目在 poll 上装了 Hook，走 libc
- * 的 `poll()` 会在探测路径里递归注册 Fiber 等待（与「零超时立即返回」的
- * 契约冲突）。Windows 没有这个 Hook，直接走 net_types.hpp 的 `poll`
- * （= `WSAPoll`）。
- *
- * ## 并发/失败语义
- * - 线程约束：任意线程可调；不持有任何项目锁。
- * - 失败语义：noexcept；Windows 侧 `WSAPoll` 失败时错误码在
- *   `WSAGetLastError()` 而非 errno，调用方已有的 `errno == 0 ? EIO` 兜底
- *   仍然成立。
- */
-int PollOnceNow(pollfd* descriptors, std::size_t count) noexcept {
-#if defined(__linux__)
-    return static_cast<int>(
-        ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
-#else
-    return ::poll(descriptors, static_cast<nfds_t>(count), 0);
-#endif
-}
-
 std::uint32_t event_mask(IOEvent event) noexcept {
     switch (event) {
         case IOEvent::kRead:
@@ -177,7 +144,7 @@ WaitResult probe_immediate(SocketHandle fd, IOEvent event,
     descriptor.events = event == IOEvent::kRead
                             ? static_cast<short>(POLLIN | POLLPRI)
                             : POLLOUT;
-    const int result = PollOnceNow(&descriptor, 1);
+    const int result = ::PollSocketsOnce(&descriptor, 1);
     if (result < 0) {
         return {WaitStatus::kError, errno == 0 ? EIO : errno};
     }
@@ -1071,7 +1038,7 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                     probe.events = event == IOEvent::kRead
                                        ? static_cast<short>(POLLIN | POLLPRI)
                                        : POLLOUT;
-                    const int probe_result = PollOnceNow(&probe, 1);
+                    const int probe_result = ::PollSocketsOnce(&probe, 1);
                     if (probe_result < 0 && errno != EINTR) {
                         pending_ready = false;
                         (void)claim(*node, WaitStatus::kError,
@@ -2885,7 +2852,7 @@ WaitManyResult IOManager::wait_many(
             fail(WaitStatus::kError, ENOMEM);
             return result;
         }
-        const int poll_result = PollOnceNow(probes.data(), probes.size());
+        const int poll_result = ::PollSocketsOnce(probes.data(), probes.size());
         if (poll_result < 0) {
             fail(WaitStatus::kError, errno == 0 ? EIO : errno);
             return result;
@@ -3066,7 +3033,7 @@ WaitManyResult IOManager::wait_many(
             probe_indices.push_back(index);
         }
         if (!probes.empty()) {
-            const int poll_result = PollOnceNow(probes.data(), probes.size());
+            const int poll_result = ::PollSocketsOnce(probes.data(), probes.size());
             if (poll_result > 0) {
                 for (std::size_t probe_index = 0;
                      probe_index < probes.size(); ++probe_index) {
@@ -3148,7 +3115,7 @@ WaitManyResult IOManager::wait_many(
         if (!probes.empty()) {
             // 这里只做零超时的内部补探测，不能经过本项目导出的 poll Hook，
             // 否则 Hook-on 构建会再次进入阻塞封装并可能递归 park 当前 Fiber。
-            const int poll_result = PollOnceNow(probes.data(), probes.size());
+            const int poll_result = ::PollSocketsOnce(probes.data(), probes.size());
             if (poll_result > 0) {
                 for (std::size_t probe_index = 0;
                      probe_index < probes.size(); ++probe_index) {

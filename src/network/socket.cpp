@@ -683,45 +683,29 @@ int poll_wait(SocketHandle fd, short events, std::chrono::milliseconds timeout) 
 #if defined(_WIN32)
     // WSAPoll 与 socket 一样要求进程已 WSAStartup；失败时 errno 已设置。
     if (!EnsureWinsock()) return errno;
-    // Windows 分支不能用 POSIX 的 `pollfd{int, short, short}` 初始化：WSAPOLLFD
-    // 的 `fd` 是 64 位 `SOCKET`，写成 `static_cast<int>(fd)` 会把句柄高位截断，
-    // 让 WSAPoll 直接返回 WSAENOTSOCK。事件常量本身就是 WSAPoll 的原生值
-    // （POLLIN=0x0300），可以原样传。
+#endif
     const int milliseconds = timeout == std::chrono::milliseconds::max()
         ? -1 : static_cast<int>(std::min<std::int64_t>(timeout.count(), INT_MAX));
-    WSAPOLLFD descriptor{};
-    descriptor.fd = ToNative(fd);
-    descriptor.events = events;
-    descriptor.revents = 0;
+    // 轮询原语统一走 net_types.hpp 的 PollSocketOnce：Windows 内部是 WSAPoll，
+    // POSIX 内部是 poll(2)（Hook 接管，保持 park 语义）。本文件不再直接出现
+    // WSAPoll/poll 调用，错误码映射与 revents 判定保持原样。
     for (;;) {
-        const int result = ::WSAPoll(&descriptor, 1, milliseconds);
+        short revents = 0;
+        const int result = ::PollSocketOnce(fd, events, milliseconds, &revents);
         if (result >= 0) {
             if (result == 0) return ETIMEDOUT;
-            if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-                return (descriptor.revents & POLLNVAL) != 0 ? EBADF : 0;
+            if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                return (revents & POLLNVAL) != 0 ? EBADF : 0;
             }
             return 0;
         }
+#if defined(_WIN32)
         const int error = ::WSAGetLastError();
         if (error != WSAEINTR) return WsaToErrno(error);
-    }
 #else
-    // Linux 分支与改动前逐字一致：毫秒换算、poll 调用、错误处理都没有变化。
-    // Linux 的 poll(2) 只接受 int fd；句柄在 Socket 层用 SocketHandle 承载，
-    // 这里经 ToNative 转回 int（Linux fd 必在 int 范围）。
-    const int milliseconds = timeout == std::chrono::milliseconds::max()
-        ? -1 : static_cast<int>(std::min<std::int64_t>(timeout.count(), INT_MAX));
-    pollfd descriptor{ToNative(fd), events, 0};
-    for (;;) {
-        const int result = ::poll(&descriptor, 1, milliseconds);
-        if (result >= 0) {
-            if (result == 0) return ETIMEDOUT;
-            if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) return descriptor.revents & POLLNVAL ? EBADF : 0;
-            return 0;
-        }
         if (errno != EINTR) return errno;
-    }
 #endif
+    }
 }
 }
 
