@@ -59,7 +59,8 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
+// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
+// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
 
 // `fsync` / `O_DIRECTORY` / `O_CLOEXEC` 的平台等价：POSIX 直接暴露系统声明，
 // Windows 由本头把 fsync 映射到 `_commit`，并把无等价物的打开标志定义成

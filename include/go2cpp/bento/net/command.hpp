@@ -80,6 +80,12 @@
  * @copyright MIT License
  */
 
+// pid_t 的权威定义在 net_types.hpp（MSVC 的 CRT 没有该类型）。本头必须自己
+// 引入它：command.hpp 会被不经过 platform_compat 的 TU 直接包含，靠调用方
+// 事先包含某个平台头是不可靠的约定。net_types 自身保证 winsock2 先于
+// windows.h，放在这里不会破坏包含顺序。
+#include "go2cpp/platform/net_types.hpp"
+
 #include <sys/types.h>
 
 #include <cstddef>

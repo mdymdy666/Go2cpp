@@ -48,7 +48,8 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
+// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
+// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
 
 // `pread` / `fdatasync` / `O_CLOEXEC` 的平台等价（POSIX 直接由系统头提供，
 // Windows 由本头映射到 `_lseeki64+_read` 与 `_commit`，语义差异见头内注释）。

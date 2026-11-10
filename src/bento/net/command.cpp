@@ -25,7 +25,8 @@
 
 #include "go2cpp/bento/net/platform_compat.hpp"
 #include <signal.h>
-#include <unistd.h>
+// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
+// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
 
 // MinGW 的 <signal.h> 只在定义了 _POSIX 时才暴露 SIGKILL（POSIX 扩展）。
 // Windows 没有真正的 SIGKILL：os::proc 的 Windows 后端把 signal 当作

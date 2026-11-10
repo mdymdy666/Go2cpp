@@ -21,6 +21,18 @@
 #include "go2cpp/media/pixel.hpp"
 #include "go2cpp/media/render.hpp"
 
+// Windows CRT 没有全局 `popen`/`pclose`，等价物是 `<cstdio>` 的 `_popen`/
+// `_pclose`：同样返回 `FILE*`、同样只用 "r" 读取子进程 stdout。本文件只用单向
+// 读取（执行探测命令取首行），语义完全一致；**不**提供双向管道——那需要
+// CreatePipe + CreateProcess，超出 RunCommand 的用途，也不是本文件的契约。
+#if defined(_WIN32)
+#define GO2CPP_POPEN _popen
+#define GO2CPP_PCLOSE _pclose
+#else
+#define GO2CPP_POPEN ::popen
+#define GO2CPP_PCLOSE ::pclose
+#endif
+
 namespace go2cpp::media {
 namespace {
 
@@ -338,7 +350,7 @@ class RawBgraDecoder final : public VideoDecoder {
 /// @brief 执行命令并取首行输出（无 shell 注入：命令串是编译期常量）。
 std::string RunCommand(const char* command) {
     std::string result;
-    FILE* pipe = ::popen(command, "r");
+    FILE* pipe = GO2CPP_POPEN(command, "r");
     if (pipe == nullptr) {
         return result;
     }
@@ -349,7 +361,7 @@ std::string RunCommand(const char* command) {
             break;
         }
     }
-    ::pclose(pipe);
+    GO2CPP_PCLOSE(pipe);
     return result;
 }
 

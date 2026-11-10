@@ -78,6 +78,30 @@
 #include <unistd.h>
 #endif
 
+#ifdef _WIN32
+namespace {
+
+/// 把 `std::filesystem::path` 转成 UTF-8 字节串。
+///
+/// @details C++17 的 `path::u8string()` 返回 `std::string`；C++20 起返回
+///          `std::u8string`（元素类型 `char8_t`），直接塞进
+///          `std::vector<std::string>` 或传给 `std::string_view` 都编不过。
+///          项目标准是 C++17，但 MSVC/GCC 一旦切到 C++20 就会暴露该问题，
+///          所以这里按 `__cpp_char8_t` 统一成 UTF-8 字节串（内容不变）。
+/// @param p [in] 路径；借用，函数返回后不再引用。
+/// @return UTF-8 编码的字节串（Windows 上把宽字符路径转回 UTF-8）。
+std::string PathToUtf8(const std::filesystem::path& p) {
+#if defined(__cpp_char8_t)
+    const std::u8string u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    return p.u8string();
+#endif
+}
+
+}  // namespace
+#endif  // _WIN32
+
 namespace go2cpp::path::Filepath {
 
 namespace {
@@ -648,7 +672,7 @@ int WalkRecursiveWin(const std::string& path, const WalkInfo& info,
     std::error_code ec;
     for (fs::directory_iterator it(fs::u8path(path), ec), end; !ec && it != end;
          it.increment(ec)) {
-        names.push_back(it->path().filename().u8string());
+        names.push_back(PathToUtf8(it->path().filename()));
     }
     if (ec) {
         read_error = ec.value();
@@ -1155,7 +1179,7 @@ bool EvalSymlinks(std::string_view path, std::string* out,
         }
         return false;
     }
-    *out = Clean(resolved.u8string());
+    *out = Clean(PathToUtf8(resolved));
     return true;
 #else
     return EvalSymlinksPosix(std::string(path), out, error);

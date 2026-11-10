@@ -6,8 +6,9 @@
 #include <cstring>
 #include <string>
 
-#include <fcntl.h>
-#include <unistd.h>
+// O_CLOEXEC / fsync / fdatasync 的平台差异统一由 platform 头吸收：
+// POSIX 分支带来 <unistd.h>/<fcntl.h>，Windows 分支提供 O_NOINHERIT / _commit。
+#include "go2cpp/platform/file_io.hpp"
 
 #include "format.hpp"
 #include "go2cpp/storage/kv.hpp"
@@ -290,10 +291,13 @@ bool WalWriter::Sync() {
   if (!FlushBuffer()) {
     return false;
   }
+  // Linux 用 fdatasync（不刷元数据，WAL 只需保证数据落盘）；
+  // 其它平台退化为 Fsync：Windows 的 _commit 没有「只刷数据」的独立原语，
+  // 多刷元数据是安全方向（不会少刷数据）。
 #if defined(__linux__)
-  const int sync_rc = ::fdatasync(fd_);
+  const int sync_rc = platform::Fdatasync(fd_);
 #else
-  const int sync_rc = ::fsync(fd_);
+  const int sync_rc = platform::Fsync(fd_);
 #endif
   if (sync_rc != 0) {
     // 同步失败 = WAL 记录可能未落盘，崩溃后数据丢失，必须可见。

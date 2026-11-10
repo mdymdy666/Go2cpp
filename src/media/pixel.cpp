@@ -29,9 +29,21 @@
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #define GO2CPP_MEDIA_X86 1
 #include <immintrin.h>
+#if defined(_MSC_VER)
+// MSVC 不支持 __attribute__((target))：SSE2/SSSE3 的 intrinsics 直接生成对应
+// 指令，运行期安全由 platform::CpuSupports 的分派保证（只在支持的 CPU 上调用）。
+#define GO2CPP_TARGET_SSE2
+#define GO2CPP_TARGET_SSSE3
+#else
+#define GO2CPP_TARGET_SSE2 __attribute__((target("sse2")))
+#define GO2CPP_TARGET_SSSE3 __attribute__((target("ssse3")))
+#endif
 #else
 #define GO2CPP_MEDIA_X86 0
 #endif
+
+#include "go2cpp/platform/cpu_features.hpp"
+
 
 namespace go2cpp::media {
 namespace {
@@ -135,8 +147,8 @@ namespace detail {
 PixelKernelLevel SelectedPixelKernel() noexcept {
     static const PixelKernelLevel kLevel = []() noexcept {
 #if GO2CPP_MEDIA_X86
-        __builtin_cpu_init();
-        if (__builtin_cpu_supports("ssse3")) {
+        // CPU 特性探测统一走 platform/cpu_features.hpp（GCC 内建 / MSVC CPUID）。
+        if (platform::CpuSupports(platform::CpuFeature::kSsse3)) {
             return PixelKernelLevel::kSimd;
         }
 #endif
@@ -182,7 +194,7 @@ void BgraToI420Scalar(const std::uint8_t* bgra, int width, int height, int bgra_
 #if GO2CPP_MEDIA_X86
 
 /// @brief SSE2 Y 平面：每批 4 像素，`_mm_madd_epi16` 精确复现定点表达式。
-__attribute__((target("sse2"))) void BgraToI420Y_SSE2(const std::uint8_t* bgra, int width, int height,
+GO2CPP_TARGET_SSE2 void BgraToI420Y_SSE2(const std::uint8_t* bgra, int width, int height,
                                                        int bgra_stride,
                                                        std::uint8_t* plane_y) noexcept {
     // 标量公式是 66*R + 129*G + 25*B；lane 顺序是 B,G,R,A，因此系数按 (25,129,66,0) 排列。
@@ -243,7 +255,7 @@ void BgraToI420Simd(const std::uint8_t* bgra, int width, int height, int bgra_st
 }
 
 /// @brief SSSE3 逆向：每批 4 像素，`_mm_madd_epi16` + `_mm_shuffle_epi8` 交错成 BGRA。
-__attribute__((target("ssse3"))) void I420ToBgraRow_SSSE3(const std::uint8_t* row_y,
+GO2CPP_TARGET_SSSE3 void I420ToBgraRow_SSSE3(const std::uint8_t* row_y,
                                                           const std::uint8_t* row_u,
                                                           const std::uint8_t* row_v, int width,
                                                           std::uint8_t* out) noexcept {

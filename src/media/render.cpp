@@ -14,16 +14,23 @@
 
 #include "go2cpp/media/render.hpp"
 
-#include <SDL.h>
-
 #include <cstring>
 #include <string>
 
 #include "go2cpp/media/pixel.hpp"
 
+#if defined(_WIN32)
+// Windows 没有 SDL2 开发包（cmake 的 WIN32 分支不链接 SDL2）。SDL 窗口渲染是
+// Linux/WSLg 的能力：Windows 上显式报告平台能力缺失，**不**返回一个「创建成功
+// 但看不见」的假渲染器。无头渲染器不依赖 SDL，仍可用。
+#include "go2cpp/error/error.hpp"
+#else
+#include <SDL.h>
+#endif
 namespace go2cpp::media {
 namespace {
 
+#if !defined(_WIN32)
 /// @brief SDL 视频子系统的引用计数（多渲染器共享一次 Init）。
 int g_sdl_refs = 0;
 
@@ -48,6 +55,7 @@ void ReleaseSdl() {
         }
     }
 }
+#endif  // !_WIN32
 
 /// @brief 无头渲染器：只做计数与校验和。
 class HeadlessRenderer final : public FrameRenderer {
@@ -79,6 +87,7 @@ class HeadlessRenderer final : public FrameRenderer {
     std::uint64_t m_last_checksum = 0;
 };
 
+#if !defined(_WIN32)
 /// @brief SDL2 渲染器。
 class SdlRenderer final : public FrameRenderer {
    public:
@@ -249,25 +258,45 @@ class SdlRenderer final : public FrameRenderer {
     std::uint64_t m_presented = 0;
     std::uint64_t m_last_checksum = 0;
 };
+#endif  // !_WIN32
 
 }  // namespace
 
 bool SdlAvailable() {
+#if defined(_WIN32)
+    return false;
+#else
     std::string error;
     if (!AcquireSdl(&error)) {
         return false;
     }
     ReleaseSdl();
     return true;
+#endif
 }
 
 std::unique_ptr<FrameRenderer> CreateSdlRenderer(int width, int height, bool headless,
                                                  std::string* error) {
+#if defined(_WIN32)
+    (void)width;
+    (void)height;
+    (void)headless;
+    // 真能力缺口：SDL2 窗口/离屏纹理只有 Linux/WSLg 实现。返回 nullptr 并写
+    // kPlatformUnsupported 原因，调用方据此降级到 CreateHeadlessRenderer()。
+    auto platform_error = ::go2cpp::error::PlatformAbilityError(
+        "media.render.sdl", "Windows 未移植：SDL2 窗口渲染只有 Linux/WSLg 实现");
+    if (error != nullptr) {
+        *error = platform_error ? platform_error->Message()
+                                : std::string("kPlatformUnsupported (media.render.sdl)");
+    }
+    return nullptr;
+#else
     auto renderer = std::make_unique<SdlRenderer>();
     if (!renderer->Init(width, height, headless, error)) {
         return nullptr;
     }
     return renderer;
+#endif
 }
 
 std::unique_ptr<FrameRenderer> CreateHeadlessRenderer() {

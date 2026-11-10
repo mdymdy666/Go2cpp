@@ -11,10 +11,12 @@
 #include <cstring>
 #include <filesystem>
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
+
+// O_CLOEXEC / pread / fsync 的平台差异统一由 platform 头吸收：
+// POSIX 分支带来 <unistd.h>，Windows 分支提供 O_NOINHERIT / _commit / 模拟 pread。
+#include "go2cpp/platform/file_io.hpp"
 
 #include "format.hpp"
 #include "go2cpp/storage/kv.hpp"
@@ -146,9 +148,11 @@ bool SegLog::Scanner::LoadBlock(std::uint64_t block_offset) {
   block_.resize(want);
   std::size_t got = 0;
   while (got < want) {
+    // Windows 上是 _lseeki64 + _read 的模拟（不原子）：Scanner 只在单线程
+    // 顺序装载路径使用，满足该前提。
     const ssize_t n =
-        ::pread(fd_, &block_[got], want - got,
-                static_cast<off_t>(block_offset + got));
+        platform::Pread(fd_, &block_[got], want - got,
+                        static_cast<off_t>(block_offset + got));
     if (n < 0) {
       if (errno == EINTR) {
         continue;
@@ -315,20 +319,22 @@ bool SegLog::Open(const std::string& dir, const SegLogOptions& options) {
   }
 
   std::vector<std::pair<std::uint32_t, std::string>> files;
-  DIR* d = ::opendir(dir_.c_str());
-  if (d == nullptr) {
-    return Fail("opendir failed: " + dir_);
+  // std::filesystem 替代 POSIX <dirent.h>：MSVC 的 CRT 没有 DIR/readdir，
+  // 而 C++17 <filesystem> 在 MSVC 与 libstdc++ 上都是标准接口，语义等价。
+  // 目录项顺序本就不保证，下面仍显式 sort。
+  std::error_code dir_ec;
+  std::filesystem::directory_iterator it(dir_, dir_ec);
+  if (dir_ec) {
+    return Fail("opendir failed: " + dir_ + " (" + dir_ec.message() + ")");
   }
-  struct dirent* ent;
-  while ((ent = ::readdir(d)) != nullptr) {
-    const std::string name(ent->d_name);
+  for (const std::filesystem::directory_entry& entry : it) {
+    const std::string name = entry.path().filename().string();
     std::uint32_t no = 0;
     std::string ext;
     if (ParseSegmentName(name, &no, &ext) && ext == "seg") {
       files.emplace_back(no, name);
     }
   }
-  ::closedir(d);
   std::sort(files.begin(), files.end());
 
   segments_.clear();
@@ -348,7 +354,9 @@ bool SegLog::Open(const std::string& dir, const SegLogOptions& options) {
     // 最后一段若尾部有不完整记录（kill -9 的典型残留），截断到最后一个
     // 完整记录的末尾再继续追加；否则新记录会被尾部垃圾挡住读不出来。
     if (i + 1 == files.size() && last_valid < bytes) {
-      if (::truncate(path.c_str(), static_cast<off_t>(last_valid)) != 0) {
+      // POSIX 的 truncate；Windows 走 _open + _chsize_s（见 platform/file_io.hpp）。
+      if (platform::Truncate(path.c_str(),
+                             static_cast<std::int64_t>(last_valid)) != 0) {
         return Fail("truncate failed: " + f.second);
       }
       bytes = last_valid;

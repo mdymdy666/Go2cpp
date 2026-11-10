@@ -25,6 +25,12 @@
 #include "go2cpp/fiber.hpp"
 
 #if defined(_WIN32)
+// windows.h 默认把 min/max 定义成宏，会劫持 std::min/std::max 与
+// std::numeric_limits<T>::max()：本文件的栈大小计算用了后者，展开后报
+// error C2589（"::" 右边的非法标记）。必须在包含 windows.h 之前取消。
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 #if defined(_WIN32)

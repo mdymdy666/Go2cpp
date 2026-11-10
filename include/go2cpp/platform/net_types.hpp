@@ -94,6 +94,12 @@
  */
 #pragma once
 
+// 公共 C++ 头：本头末尾的 SocketHandle / socket 调用包装在两个分支之外，POSIX 的
+// 系统头不提供 std::size_t/std::uintptr_t 的 C++ 命名空间版本，因此这里
+// 无条件引入（重复 include 有守卫，无副作用）。
+#include <cstddef>
+#include <cstdint>
+
 #if defined(_WIN32)
 // winsock2.h 必须先于 windows.h：否则 windows.h 会拉入旧 winsock.h 造成重定义。
 #ifndef WIN32_LEAN_AND_MEAN
@@ -122,6 +128,32 @@
 // 没有任何 API 叫 Yield，也不会有人依赖该宏。
 #ifdef Yield
 #undef Yield
+#endif
+
+// winnt.h 还把 RotateLeft8/16/32/64 定义成**函数宏**（`_rotl8`/`_rotl16`/`_rotl`/
+// `_rotl64`），会劫持同名的普通函数与模板。本项目 `src/storage/format.hpp` 有
+// `RotateLeft32`，在 Windows 目标下会被替换成 `_rotl(...)` 而报
+// "expected primary-expression before 'v'"。取消这组宏：windows.h 自己的内联函数
+// 在包含时已经展开完毕，取消后不影响任何 Win32 API 的使用。
+#ifdef RotateLeft8
+#undef RotateLeft8
+#endif
+#ifdef RotateLeft16
+#undef RotateLeft16
+#endif
+#ifdef RotateLeft32
+#undef RotateLeft32
+#endif
+#ifdef RotateLeft64
+#undef RotateLeft64
+#endif
+
+// winuser.h 把 `SendMessage` 定义成 `SendMessageA`/`SendMessageW` 宏（取决于是否
+// 定义 UNICODE）。它会劫持同名成员函数：`CoapServer::SendMessage` 的定义被展开成
+// `CoapServer::SendMessageA`，MSVC 报 C2039（不是类成员）。本项目是跨平台库，
+// 不使用 Win32 的消息发送 API，取消该宏无损。
+#ifdef SendMessage
+#undef SendMessage
 #endif
 
 // Unix domain socket：`AF_UNIX`（=1）已由 winsock2.h 给出；`sockaddr_un` /
@@ -218,7 +250,9 @@ typedef unsigned short mode_t;
 #include <cstdint>
 #include <cstdio>   // SEEK_SET/SEEK_CUR：pread/pwrite 包装要用
 #include <fcntl.h>  // O_RDONLY/O_WRONLY/O_CREAT…（MinGW 的 <fcntl.h> 提供 POSIX 名）
-#include <io.h>     // _commit / _fileno：fsync / fdatasync 的 Windows 等价物
+#include <direct.h>  // _rmdir：rmdir 的 Windows 等价物（见下方文件系统段）
+#include <io.h>      // _commit / _fileno：fsync / fdatasync 的 Windows 等价物
+#include <process.h>  // _getpid：getpid 的 Windows 等价物（见文件末尾）
 #include <sys/types.h>
 
 
@@ -347,6 +381,45 @@ using gid_t = unsigned int;
 inline int fsync(int fd) noexcept { return ::_commit(fd); }
 inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
 
+// ---- 文件类型 / 权限位宏：MSVC 只提供下划线版本 ----
+// `_S_IFMT`/`_S_IFREG`/`_S_IFDIR` 由 <sys/stat.h> 提供（本头已包含），与 POSIX 的
+// `S_IFMT`/`S_IFREG` 数值相同。`S_ISREG`/`S_ISDIR` 是 POSIX 的取值宏，CRT 没有。
+#ifndef S_ISREG
+#define S_ISREG(mode) (((mode) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
+#endif
+#ifndef S_IRWXU
+#define S_IRWXU 0700
+#endif
+// Windows 的权限模型是 ACL，没有组/其他用户的权限位；`_stat` 也不填这两位。
+// 定义为 0 = 「该检查在 Windows 上恒不触发」，而不是假装 0600 检查生效——
+// 真正的访问控制必须由调用方用 ACL 实现（keystore 的告警因此只在 POSIX 有意义）。
+#ifndef S_IRWXG
+#define S_IRWXG 0
+#endif
+#ifndef S_IRWXO
+#define S_IRWXO 0
+#endif
+
+// ---- ftruncate：Windows 用 _chsize_s(fd, size) ----
+// 语义对齐：把文件截断/扩展到 length 字节，失败返回 -1 并设 errno。
+// 差异：`_chsize_s` 的 size 是 64 位有符号，超出 off_t 范围时 POSIX 会 EFBIG，
+// 这里同样先做 EINVAL 检查。
+inline int ftruncate(int fd, off_t length) noexcept {
+    if (length < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return ::_chsize_s(fd, static_cast<long long>(length)) == 0 ? 0 : -1;
+}
+
+// ---- rmdir：Windows 的 <direct.h> 已导出 POSIX 别名 rmdir ----
+// 本头包含 <direct.h> 后调用点可直接用 ::rmdir（与 _rmdir 同义，MSVC 默认
+// 开启 _CRT_DECLARE_NONSTDC_NAMES）。**不要**在这里重复定义：CRT 的声明带
+// 不同的异常规范，重复定义会报 C2382。
+
 // ---- POSIX open(2) 标志 ----
 // MinGW 的 <fcntl.h> 已提供 O_RDONLY/O_WRONLY/O_RDWR/O_APPEND/O_CREAT/
 // O_TRUNC/O_EXCL/O_BINARY/O_TEXT/O_NOINHERIT/O_ACCMODE；下面补其余：
@@ -381,6 +454,11 @@ inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
 #endif
 #ifndef O_RSYNC
 #define O_RSYNC 0
+#endif
+#ifndef F_OK
+// `access(path, F_OK)` 的 mode 常量：Windows 的 `<io.h>` 提供 `_access` 与 POSIX
+// 别名 `access`，但没有 `F_OK`（值为 0）。这里补 0，与 POSIX 完全一致。
+#define F_OK 0
 #endif
 
 // ---- pread / pwrite：Windows 用 `_lseeki64 + _read/_write` 模拟 ----
@@ -505,3 +583,109 @@ inline auto ToNative(SocketHandle fd) noexcept
 /// @return true = 有效；false = 未初始化或已关闭。
 /// @note **不要**用 `fd >= 0`：Windows 的 `SOCKET` 无符号，`INVALID_SOCKET` 是 `~0`。
 inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocket; }
+
+// ===========================================================================
+// socket 调用包装：只抹平「Windows 与 POSIX 的指针/长度类型不同」
+// ===========================================================================
+//
+// 语义、参数顺序、返回值与原生调用完全一致，**不做任何降级**：POSIX 侧直接转发
+// 系统函数，Windows 侧只把 `const void*` 转成 winsock 要求的 `const char*`、把
+// `size_t` 转成 `int`。调用点因此可以统一写 `Send(fd, ...)` 而不散落 `#if`。
+//
+// 与 `go2cpp::bento::compat` 的同名包装暂时重复：那一层是 bento 的历史适配层，
+// 平台层才是这些映射的正确归宿（新代码请直接用本头）。
+
+/// @brief 关闭 socket（Windows `closesocket`；POSIX `close`）。
+/// @return 0 成功；-1 失败（错误码在 errno / WSAGetLastError）。
+inline int CloseSocket(SocketHandle fd) noexcept {
+#if defined(_WIN32)
+    return ::closesocket(ToNative(fd));
+#else
+    return ::close(ToNative(fd));
+#endif
+}
+
+/// @brief `send(2)` 的跨平台包装（Windows 缓冲区是 `const char*`、长度 `int`）。
+inline ssize_t Send(SocketHandle fd, const void* data, std::size_t bytes, int flags) noexcept {
+#if defined(_WIN32)
+    return ::send(ToNative(fd), static_cast<const char*>(data), static_cast<int>(bytes), flags);
+#else
+    return ::send(ToNative(fd), data, bytes, flags);
+#endif
+}
+
+/// @brief `recv(2)` 的跨平台包装（Windows 缓冲区是 `char*`、长度 `int`）。
+inline ssize_t Recv(SocketHandle fd, void* data, std::size_t bytes, int flags) noexcept {
+#if defined(_WIN32)
+    return ::recv(ToNative(fd), static_cast<char*>(data), static_cast<int>(bytes), flags);
+#else
+    return ::recv(ToNative(fd), data, bytes, flags);
+#endif
+}
+
+/// @brief `sendto(2)` 的跨平台包装（另有 `socklen_t` → `int`）。
+inline ssize_t SendTo(SocketHandle fd, const void* data, std::size_t bytes, int flags,
+                      const sockaddr* to, socklen_t to_len) noexcept {
+#if defined(_WIN32)
+    return ::sendto(ToNative(fd), static_cast<const char*>(data), static_cast<int>(bytes), flags,
+                    to, static_cast<int>(to_len));
+#else
+    return ::sendto(ToNative(fd), data, bytes, flags, to, to_len);
+#endif
+}
+
+/// @brief `recvfrom(2)` 的跨平台包装（同上，`from_len` 是 `int*`）。
+inline ssize_t RecvFrom(SocketHandle fd, void* data, std::size_t bytes, int flags, sockaddr* from,
+                        socklen_t* from_len) noexcept {
+#if defined(_WIN32)
+    return ::recvfrom(ToNative(fd), static_cast<char*>(data), static_cast<int>(bytes), flags, from,
+                      reinterpret_cast<int*>(from_len));
+#else
+    return ::recvfrom(ToNative(fd), data, bytes, flags, from, from_len);
+#endif
+}
+
+/// @brief `setsockopt(2)` 的跨平台包装（Windows 的 `optval` 是 `const char*`）。
+inline int SetSockOpt(SocketHandle fd, int level, int name, const void* value,
+                      socklen_t value_len) noexcept {
+#if defined(_WIN32)
+    return ::setsockopt(ToNative(fd), level, name, static_cast<const char*>(value),
+                        static_cast<int>(value_len));
+#else
+    return ::setsockopt(ToNative(fd), level, name, value, value_len);
+#endif
+}
+
+/// @brief `getsockopt(2)` 的跨平台包装（Windows 的 `optlen` 是 `int*`）。
+inline int GetSockOpt(SocketHandle fd, int level, int name, void* value,
+                      socklen_t* value_len) noexcept {
+#if defined(_WIN32)
+    return ::getsockopt(ToNative(fd), level, name, static_cast<char*>(value),
+                        reinterpret_cast<int*>(value_len));
+#else
+    return ::getsockopt(ToNative(fd), level, name, value, value_len);
+#endif
+}
+
+// ===========================================================================
+// pid_t / getpid：MSVC 的 CRT 没有 POSIX 的进程 ID 类型与函数
+// ===========================================================================
+//
+// `os::ProcessInfo`（proc.hpp）与 `bento::net::Command`（command.hpp）用 `pid_t`
+// 表达进程号。Windows 的进程 ID 是 `DWORD`（`GetProcessId` 文档保证范围
+// 0..0xFFFFFF），用 32 位有符号 `int` 承载与 POSIX 的 `pid_t` 同宽、同语义：
+// 本项目只做相等比较、打印与传参，不做算术。
+//
+// 守卫宏与 MinGW-w64 的 `<sys/types.h>` 一致（它 typedef 后置 `_PID_T_DEFINED`），
+// 因此 MinGW 下本段自动让位，不会重复 typedef；MSVC 的 `<sys/types.h>` 不提供
+// `pid_t`，本段生效。
+#if defined(_WIN32) && !defined(_PID_T_DEFINED)
+#define _PID_T_DEFINED
+using pid_t = int;
+#endif
+
+// `getpid()`：POSIX 在 `<unistd.h>`；Windows 的 CRT 通过 `<process.h>` 的
+// POSIX 别名同样导出 `getpid`（`_CRT_DECLARE_NONSTDC_NAMES` 默认开启），本头
+// 已包含 `<process.h>`，调用点（`bento/net/coap.cpp`、`bento/net/peer_hub.cpp`
+// 生成会话 ID）因此不需要平台分支。**不要**在这里重复定义：MSVC 的声明不带
+// `noexcept`，重复定义会报 C2382（重定义；不同的异常规范）。

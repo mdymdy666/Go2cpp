@@ -32,7 +32,8 @@
 #include <string>
 #include <sys/stat.h>
 #include <system_error>
-#include <unistd.h>
+// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
+// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
 #include <utility>
 
 #if defined(_WIN32)

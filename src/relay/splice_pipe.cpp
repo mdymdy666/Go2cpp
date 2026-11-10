@@ -41,6 +41,7 @@
 // Windows 侧 `WaitFd` 与 `Loop` 一样在运行时不可达（`Supported()` 为假），
 // 但它仍必须编译通过——因此不能把整套 poll 类型留在 `#if __linux__` 内。
 #include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/sigpipe.hpp"  // 进程级 SIGPIPE 忽略（Windows 为空操作）
 
 // 兜底：winsock2.h 与 <poll.h> 都定义了这两个宏；仅防「工具链裁剪」的
 // 极小概率情形。数值取自 winsock2.h（POLLERR=0x0001 / POLLNVAL=0x0004）。
@@ -343,6 +344,12 @@ void SplicePipe::State::Loop(int index, int in_fd, int out_fd) {
 }
 
 bool SplicePipe::State::Run(const ContextPtr& context, ErrorPtr* err) {
+    // 本类在 Linux 上直接往 socket 里 splice：对端提前关闭时内核会投递
+    // SIGPIPE，默认动作是终止整个进程。socket 层已用 MSG_NOSIGNAL 从源头
+    // 规避，这里再补一次进程级保险（幂等；Windows 上是空操作，因为 Windows
+    // 没有 SIGPIPE，写失败返回 WSAECONNRESET）。审计文档里的 sigaction 缺口
+    // 就是这一处，统一收敛到 platform/sigpipe.hpp。
+    platform::IgnoreSigpipeForWrite();
     bool expected = false;
     if (!run_started.compare_exchange_strong(expected, true)) {
         if (err != nullptr) {

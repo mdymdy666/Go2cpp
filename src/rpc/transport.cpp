@@ -12,6 +12,7 @@
 #include "go2cpp/logging/log.hpp"
 
 #include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / poll
+#include "go2cpp/platform/socket_compat.hpp"  // fcntl/setsockopt 的跨平台封装
 #include <fcntl.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -29,26 +30,22 @@ using Clock = std::chrono::steady_clock;
 
 /// @brief 打开 close-on-exec（失败不致命，只是不继承到子进程）。
 void SetCloseOnExec(int fd) noexcept {
-    const int flags = ::fcntl(fd, F_GETFD, 0);
-    if (flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
-    }
+    // POSIX: fcntl(F_SETFD)；Windows: 清 HANDLE_FLAG_INHERIT（本模块在 Windows
+    // 上不参与构建，但语法门禁要求同一份代码可解析）。
+    (void)platform::SetCloExecSocket(static_cast<SocketHandle>(fd));
 }
 
 /// @brief 设置阻塞/非阻塞。
 bool SetNonBlocking(int fd, bool non_blocking) noexcept {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0) {
-        return false;
-    }
-    const int updated = non_blocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
-    return ::fcntl(fd, F_SETFL, updated) == 0;
+    const SocketHandle handle = static_cast<SocketHandle>(fd);
+    return non_blocking ? platform::SetNonBlockingSocket(handle)
+                        : platform::SetBlockingSocket(handle);
 }
 
 /// @brief 开启 TCP_NODELAY（RPC 小消息延迟的关键）。
 void SetNoDelay(int fd) noexcept {
-    const int enable = 1;
-    (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
+    (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                       IPPROTO_TCP, TCP_NODELAY, 1);
 }
 
 /// @brief 计算剩余超时毫秒（至少 0）。
@@ -183,8 +180,9 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
                 last_error = SocketErrorStatus("poll", errno);
             } else {
                 int socket_error = 0;
-                socklen_t length = sizeof(socket_error);
-                if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &length) == 0 &&
+                if (platform::GetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                                 SOL_SOCKET, SO_ERROR,
+                                                 &socket_error) &&
                     socket_error == 0) {
                     connected = true;
                 } else {
@@ -250,7 +248,8 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
     const auto* cursor = static_cast<const std::uint8_t*>(data);
     std::size_t remaining = size;
     while (remaining > 0) {
-        const ssize_t written = ::send(ToNative(m_fd), cursor, remaining, MSG_NOSIGNAL);
+        const ssize_t written =
+            platform::Send(m_fd, cursor, remaining, MSG_NOSIGNAL);
         if (written > 0) {
             cursor += written;
             remaining -= static_cast<std::size_t>(written);
@@ -289,7 +288,7 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
 
 std::ptrdiff_t TcpTransport::Read(void* data, std::size_t size, Status* status) {
     for (;;) {
-        const ssize_t received = ::recv(ToNative(m_fd), data, size, 0);
+        const ssize_t received = platform::Recv(m_fd, data, size, 0);
         if (received >= 0) {
             if (status != nullptr) {
                 *status = Status::Ok();
@@ -362,8 +361,11 @@ std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int bac
             continue;
         }
         SetCloseOnExec(fd);
-        const int enable = 1;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+        // 监听端口复用：本模块是 POSIX-only（cmake/Go2CppRpc.cmake 在 WIN32
+        // 直接 return），这里保持 SO_REUSEADDR 语义；Windows 侧的语义反转由
+        // platform/socket_option.hpp 的 SetReuseAddr 负责。
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                           SOL_SOCKET, SO_REUSEADDR, 1);
         if (::bind(fd, entry->ai_addr, entry->ai_addrlen) != 0) {
             last_error = SocketErrorStatus("bind", errno);
             ::close(fd);
@@ -433,8 +435,8 @@ std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status
             return nullptr;
         }
     }
-    const int fd = ::accept(ToNative(m_fd), nullptr, nullptr);
-    if (fd < 0) {
+    const SocketHandle accepted = platform::Accept(m_fd, nullptr, nullptr);
+    if (!IsValidSocket(accepted)) {
         if (status != nullptr) {
             *status = (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                           ? Status::Ok()
@@ -442,12 +444,12 @@ std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status
         }
         return nullptr;
     }
-    SetCloseOnExec(fd);
-    SetNoDelay(fd);
+    SetCloseOnExec(static_cast<int>(accepted));
+    SetNoDelay(static_cast<int>(accepted));
     if (status != nullptr) {
         *status = Status::Ok();
     }
-    return std::unique_ptr<TcpTransport>(new TcpTransport(fd));
+    return std::unique_ptr<TcpTransport>(new TcpTransport(accepted));
 }
 
 void TcpListener::Close() noexcept {

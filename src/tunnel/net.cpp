@@ -20,6 +20,7 @@
 #include "go2cpp/tunnel/net.hpp"
 
 #include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / iovec
+#include "go2cpp/platform/socket_compat.hpp"  // 非阻塞 / CLOEXEC / setsockopt
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -104,17 +105,17 @@ int Resolve(const std::string& host, std::uint16_t port, bool passive,
 
 /// 设置非阻塞、CLOEXEC、TCP_NODELAY、SO_KEEPALIVE。
 bool ConfigureFd(int fd) {
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    // 四项设置全部走 platform 封装：POSIX 侧是 fcntl，Windows 侧是
+    // ioctlsocket / SetHandleInformation / 类型正确的 setsockopt。
+    // 本模块在 Windows 上整体不参与构建（cmake/Go2CppTunnel.cmake），但同一份
+    // 代码必须能被 Windows 目标解析（MinGW -fsyntax-only 门禁）。
+    const SocketHandle handle = static_cast<SocketHandle>(fd);
+    if (!platform::SetNonBlockingSocket(handle)) {
         return false;
     }
-    const int fd_flags = ::fcntl(fd, F_GETFD, 0);
-    if (fd_flags >= 0) {
-        (void)::fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
-    }
-    int enable = 1;
-    (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
-    (void)::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
+    (void)platform::SetCloExecSocket(handle);
+    (void)platform::SetSocketOptionInt(handle, IPPROTO_TCP, TCP_NODELAY, 1);
+    (void)platform::SetSocketOptionInt(handle, SOL_SOCKET, SO_KEEPALIVE, 1);
     return true;
 }
 
@@ -244,9 +245,10 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             return nullptr;
         }
         int pending = 0;
-        socklen_t pending_length = sizeof(pending);
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &pending, &pending_length) <
-                0 ||
+        // SO_ERROR 的读取走 platform 封装：Windows 的 getsockopt 值指针是
+        // char*、长度是 int*，直接传 int*/socklen_t* 编不过。
+        if (!platform::GetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                          SOL_SOCKET, SO_ERROR, &pending) ||
             pending != 0) {
             if (err != nullptr) {
                 *err = "connect " + host + ":" + std::to_string(port) + ": " +
@@ -320,7 +322,7 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
             return result;
         }
         const ssize_t received =
-            ::recv(ToNative(m_fd), bytes + offset, length - offset, 0);
+            platform::Recv(m_fd, bytes + offset, length - offset, 0);
         if (received > 0) {
             result.count = offset + static_cast<std::size_t>(received);
             result.error = 0;
@@ -368,7 +370,7 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
             return false;
         }
         const ssize_t sent =
-            ::send(ToNative(m_fd), bytes + offset, length - offset, MSG_NOSIGNAL);
+            platform::Send(m_fd, bytes + offset, length - offset, MSG_NOSIGNAL);
         if (sent > 0) {
             offset += static_cast<std::size_t>(sent);
             continue;
@@ -584,16 +586,18 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
         }
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
-        const int accepted =
-            ::accept4(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length,
-                      SOCK_CLOEXEC);
-        if (accepted < 0) {
+        // platform::Accept 在 Linux 上用 accept4(SOCK_CLOEXEC)，其它平台用
+        // accept + fcntl，Windows 用 accept（句柄默认不可继承）。
+        const SocketHandle accepted = platform::Accept(
+            m_fd, reinterpret_cast<sockaddr*>(&storage), &length);
+        if (!IsValidSocket(accepted)) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                 continue;
             }
             return nullptr;
         }
-        TcpConn::Ptr conn = TcpConn::FromFd(accepted);
+        TcpConn::Ptr conn =
+            TcpConn::FromFd(static_cast<int>(accepted));
         if (conn) {
             return conn;
         }

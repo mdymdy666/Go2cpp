@@ -9,7 +9,7 @@
 
 #include "go2cpp/bento/net/coap.hpp"
 
-#include <unistd.h>
+#include "go2cpp/platform/net_types.hpp"  // POSIX 头聚合（unistd.h 等）
 
 #include <algorithm>
 #include <atomic>

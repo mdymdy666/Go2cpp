@@ -10,11 +10,7 @@
 
 #include "go2cpp/media/transport.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "go2cpp/platform/net_types.hpp"  // socket / poll / unistd 的跨平台聚合点
 
 #include <algorithm>
 #include <cstring>
@@ -40,22 +36,29 @@ UdpEndpoint::~UdpEndpoint() {
 
 bool UdpEndpoint::Open(std::string* error) {
     Close();
-    m_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (m_fd < 0) {
+    // `m_fd` 是 int（transport.hpp 的既有成员类型）：Windows 的 SOCKET 是 64 位，
+    // 内核分配的句柄值实际远小于 INT_MAX，这里显式窄化并在本函数内用完整的
+    // SocketHandle 完成全部设置，后续调用点再按同样方式转回。
+    const SocketHandle handle = static_cast<SocketHandle>(::socket(AF_INET, SOCK_DGRAM, 0));
+    if (!IsValidSocket(handle)) {
         if (error != nullptr) {
             *error = "socket(AF_INET, SOCK_DGRAM) failed";
         }
         return false;
     }
+    m_fd = static_cast<int>(handle);
     int buffer = kSocketBufferBytes;
-    ::setsockopt(m_fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer));
-    ::setsockopt(m_fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+    (void)SetSockOpt(handle, SOL_SOCKET, SO_RCVBUF, &buffer,
+                     static_cast<socklen_t>(sizeof(buffer)));
+    (void)SetSockOpt(handle, SOL_SOCKET, SO_SNDBUF, &buffer,
+                     static_cast<socklen_t>(sizeof(buffer)));
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    if (::bind(m_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    if (::bind(ToNative(handle), reinterpret_cast<const sockaddr*>(&address),
+               static_cast<socklen_t>(sizeof(address))) != 0) {
         if (error != nullptr) {
             *error = "bind(127.0.0.1:0) failed";
         }
@@ -63,8 +66,8 @@ bool UdpEndpoint::Open(std::string* error) {
         return false;
     }
     sockaddr_in bound{};
-    socklen_t length = sizeof(bound);
-    if (::getsockname(m_fd, reinterpret_cast<sockaddr*>(&bound), &length) != 0) {
+    socklen_t length = static_cast<socklen_t>(sizeof(bound));
+    if (::getsockname(ToNative(handle), reinterpret_cast<sockaddr*>(&bound), &length) != 0) {
         if (error != nullptr) {
             *error = "getsockname failed";
         }
@@ -83,7 +86,9 @@ bool UdpEndpoint::Send(const std::uint8_t* data, std::size_t bytes) noexcept {
     peer.sin_family = AF_INET;
     peer.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     peer.sin_port = htons(m_peer_port);
-    const ssize_t sent = ::sendto(m_fd, data, bytes, 0, reinterpret_cast<sockaddr*>(&peer), sizeof(peer));
+    const ssize_t sent = SendTo(static_cast<SocketHandle>(m_fd), data, bytes, 0,
+                                reinterpret_cast<const sockaddr*>(&peer),
+                                static_cast<socklen_t>(sizeof(peer)));
     return sent == static_cast<ssize_t>(bytes);
 }
 
@@ -92,7 +97,8 @@ int UdpEndpoint::Recv(std::uint8_t* buffer, std::size_t capacity, int timeout_ms
         return -1;
     }
     pollfd entry{};
-    entry.fd = m_fd;
+    // POLLIN/POLLOUT 的数值两平台不同，必须用宏名（net_types.hpp 的适配矩阵有说明）。
+    entry.fd = static_cast<decltype(entry.fd)>(m_fd);
     entry.events = POLLIN;
     const int ready = ::poll(&entry, 1, timeout_ms < 0 ? 0 : timeout_ms);
     if (ready == 0) {
@@ -101,7 +107,8 @@ int UdpEndpoint::Recv(std::uint8_t* buffer, std::size_t capacity, int timeout_ms
     if (ready < 0) {
         return -1;
     }
-    const ssize_t received = ::recv(m_fd, buffer, capacity, 0);
+    // 限定全局命名空间：成员函数 UdpEndpoint::Recv 会屏蔽同名的平台包装。
+    const ssize_t received = ::Recv(static_cast<SocketHandle>(m_fd), buffer, capacity, 0);
     if (received < 0) {
         return -1;
     }
@@ -110,7 +117,7 @@ int UdpEndpoint::Recv(std::uint8_t* buffer, std::size_t capacity, int timeout_ms
 
 void UdpEndpoint::Close() noexcept {
     if (m_fd >= 0) {
-        ::close(m_fd);
+        (void)CloseSocket(static_cast<SocketHandle>(m_fd));
         m_fd = -1;
     }
     m_port = 0;

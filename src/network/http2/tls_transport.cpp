@@ -6,7 +6,13 @@
 
 // TLS 是可选的：GO2CPP_WITH_TLS=OFF 时本文件只编译下面的 stub，不 include
 // 任何 OpenSSL 头、也不要求链接 libssl/libcrypto。未定义宏时默认保持旧行为。
-#if !defined(GO2CPP_WITH_TLS) || GO2CPP_WITH_TLS
+// Windows 目标当前没有 OpenSSL 交叉工具链（MinGW 13 sysroot 无 openssl 头，
+// 见 important_docs/platform_diff/WINDOWS-BRANCH-AUDIT.md 附录 B），而
+// go2cpp_network 在 Windows 上无条件编译——因此 Windows 必须走文件末尾的
+// 「TLS 未编译」stub 分支：CreateClient 返回 nullptr、Handshake 返回错误文本，
+// 并记录一条 PlatformAbilityError。真正的 Windows TLS（Schannel 或 MSVC 版
+// OpenSSL）属于后续移植工作，不能用「假装编译通过」掩盖。
+#if (!defined(GO2CPP_WITH_TLS) || GO2CPP_WITH_TLS) && !defined(_WIN32)
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -670,18 +676,27 @@ std::size_t TlsTransport::Write(const std::uint8_t* data, std::size_t length) {
 
 }  // namespace go2cpp::net::http2
 
-#else  // GO2CPP_WITH_TLS == 0
+#else  // GO2CPP_WITH_TLS == 0 或 Windows（无 OpenSSL 交叉工具链）
 
 #include <string>
 #include <utility>
+
+#include "go2cpp/error/error.hpp"   // error::PlatformAbilityError（类型链层，不依赖 legacy 头）
+#include "go2cpp/logging/log.hpp"
 
 namespace go2cpp::net::http2 {
 
 namespace {
 
 /// 编译期关闭 TLS 时的统一诊断文本。
+#if defined(_WIN32)
+constexpr const char* kTlsDisabledMessage =
+    "TLS 支持未编译：Windows 目标当前没有 OpenSSL 交叉工具链（待 Schannel 或 "
+    "MSVC 版 OpenSSL 移植）";
+#else
 constexpr const char* kTlsDisabledMessage =
     "TLS 支持未编译：请在 CMake 中设置 -DGO2CPP_WITH_TLS=ON 并安装 OpenSSL";
+#endif
 
 }  // namespace
 
@@ -699,6 +714,11 @@ std::unique_ptr<TlsTransport> TlsTransport::CreateClient(
     (void)timeout;
     (void)ca_file;
     (void)ca_path;
+    // 能力缺失必须可见：返回 nullptr 是「没法建 TLS 会话」，不是「建好了」。
+    GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("network.tls"))
+        << go2cpp::error::PlatformAbilityError("openssl_tls",
+                                               kTlsDisabledMessage)
+               ->Message();
     return nullptr;
 }
 

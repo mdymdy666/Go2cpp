@@ -9,6 +9,8 @@
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/bento/net/crypto.hpp"
 
+#include "go2cpp/platform/cpu_features.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -582,15 +584,16 @@ SimdBackend ParseSimdBackend(const char* text) noexcept {
 SimdBackend DetectSimdBackend() noexcept {
     SimdBackend detected = SimdBackend::kScalar;
 #if BENTO_CRYPTO_X86_SIMD
-#if defined(__GNUC__) && !defined(__clang__)
-    // GCC 需要显式初始化 CPU 特性表（共享库里首次调用可能早于构造器）。
-    __builtin_cpu_init();
-#endif
-    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
-        __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl")) {
-        detected = __builtin_cpu_supports("avx512ifma") ? SimdBackend::kAvx512Ifma
-                                                       : SimdBackend::kAvx512;
-    } else if (__builtin_cpu_supports("avx2")) {
+    // CPU 特性探测统一走 platform/cpu_features.hpp：GCC/Clang 用
+    // __builtin_cpu_supports（内部按需 __builtin_cpu_init），MSVC 用 CPUID +
+    // XGETBV（同时校验 OS 的 XSAVE 状态）。业务文件不再直接写编译器内建。
+    using go2cpp::platform::CpuFeature;
+    using go2cpp::platform::CpuSupports;
+    if (CpuSupports(CpuFeature::kAvx512f) && CpuSupports(CpuFeature::kAvx512dq) &&
+        CpuSupports(CpuFeature::kAvx512bw) && CpuSupports(CpuFeature::kAvx512vl)) {
+        detected = CpuSupports(CpuFeature::kAvx512ifma) ? SimdBackend::kAvx512Ifma
+                                                        : SimdBackend::kAvx512;
+    } else if (CpuSupports(CpuFeature::kAvx2)) {
         detected = SimdBackend::kAvx2;
     }
 #endif
@@ -616,11 +619,20 @@ SimdBackend ActiveSimdBackend() noexcept {
 
 #if BENTO_CRYPTO_X86_SIMD
 
+#if defined(_MSC_VER)
+// MSVC 不支持 __attribute__((target))：intrinsics 直接生成对应指令，函数级
+// 指令集由编译器按 /arch 决定；运行期安全**只**由 DetectSimdBackend 的本机
+// 探测保证（只在本机支持时调用对应内核）。因此这里不附加编译期 target 属性。
+#define BENTO_CRYPTO_TARGET_AVX2
+#define BENTO_CRYPTO_TARGET_AVX512
+#define BENTO_CRYPTO_TARGET_AVX512IFMA
+#else
 #define BENTO_CRYPTO_TARGET_AVX2 __attribute__((target("avx2")))
 #define BENTO_CRYPTO_TARGET_AVX512 \
     __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl")))
 #define BENTO_CRYPTO_TARGET_AVX512IFMA \
     __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl,avx512ifma")))
+#endif
 
 #define BENTO_CRYPTO_AVX2_ROTL16(value) _mm256_shuffle_epi8((value), rotate16)
 #define BENTO_CRYPTO_AVX2_ROTL8(value) _mm256_shuffle_epi8((value), rotate8)

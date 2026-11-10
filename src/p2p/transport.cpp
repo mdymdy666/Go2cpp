@@ -9,6 +9,7 @@
 #include "go2cpp/p2p/transport.hpp"
 
 #include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
+#include "go2cpp/platform/socket_compat.hpp"  // socket 创建/选项/关闭/等待
 #if !defined(_WIN32)
 #include <ifaddrs.h>  // Windows 侧用 GetAdaptersAddresses，见 EnumerateLocalAddresses
 #include <net/if.h>
@@ -55,7 +56,8 @@ UdpTransport::~UdpTransport() { Stop(); }
 void UdpTransport::Stop() noexcept {
     std::lock_guard<std::mutex> lock(m_local_mutex);
     if (m_fd >= 0) {
-        ::close(m_fd);
+        // socket 在 Windows 上必须 closesocket；::close 对 SOCKET 无效。
+        platform::CloseSocket(static_cast<SocketHandle>(m_fd));
         m_fd = -1;
     }
 }
@@ -75,7 +77,10 @@ bool UdpTransport::Start(std::string* error) {
         }
         return false;
     }
-    const int fd = ::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    // platform::CreateSocket 内部处理 SOCK_CLOEXEC（POSIX）与「句柄不可继承」
+    // （Windows）。本模块的 m_fd 仍是历史接口的 int；Windows 的 SOCKET 是 64 位，
+    // 这里显式收窄与既有代码一致——Windows 下句柄模型迁移不在本次范围。
+    const int fd = static_cast<int>(platform::CreateSocket(family, SOCK_DGRAM, 0));
     if (fd < 0) {
         if (error != nullptr) {
             *error = SocketErrorText("socket", errno);
@@ -83,23 +88,25 @@ bool UdpTransport::Start(std::string* error) {
         return false;
     }
     if (m_config.reuse_address) {
-        const int one = 1;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                           SOL_SOCKET, SO_REUSEADDR, 1);
     }
     if (family == AF_INET6) {
         // 显式绑定 IPv6 端点时只收 v6，避免 v4-mapped 地址混进候选。
-        const int one = 1;
-        (void)::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                           IPPROTO_IPV6, IPV6_V6ONLY, 1);
     }
     if (m_config.receive_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             m_config.receive_buffer_bytes, static_cast<std::size_t>(INT_MAX)));
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                           SOL_SOCKET, SO_RCVBUF, bytes);
     }
     if (m_config.send_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             m_config.send_buffer_bytes, static_cast<std::size_t>(INT_MAX)));
-        (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+                                           SOL_SOCKET, SO_SNDBUF, bytes);
     }
     if (::bind(fd, bind_endpoint.sockaddr_ptr(), bind_endpoint.sockaddr_length()) != 0) {
         const int saved = errno;
@@ -132,8 +139,9 @@ bool UdpTransport::SendTo(const Endpoint& destination, const void* data, std::si
     std::size_t remaining = length;
     // UDP 一次 sendto 就是一条数据报，不能拆包；这里只在 EINTR 上重试。
     for (;;) {
-        const ssize_t sent = ::sendto(m_fd, bytes, remaining, 0, destination.sockaddr_ptr(),
-                                     destination.sockaddr_length());
+        const ssize_t sent = platform::SendTo(
+            static_cast<SocketHandle>(m_fd), bytes, remaining, 0,
+            destination.sockaddr_ptr(), destination.sockaddr_length());
         if (sent < 0) {
             if (errno == EINTR) {
                 continue;
@@ -179,10 +187,10 @@ int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
     if (m_fd < 0) {
         return -1;
     }
-    pollfd descriptor{};
-    descriptor.fd = m_fd;
-    descriptor.events = POLLIN;
-    const int rc = ::poll(&descriptor, 1, ToPollTimeout(timeout));
+    // socket 等待统一走 platform::WaitSocket：Windows 侧是 WSAPoll。
+    // 注意 POLLIN 在 Windows 上数值不同（0x0300），只能按宏名比较。
+    const int rc = platform::WaitSocket(static_cast<SocketHandle>(m_fd), POLLIN,
+                                        ToPollTimeout(timeout));
     if (rc == 0) {
         return 0;
     }
@@ -194,8 +202,9 @@ int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
     }
     sockaddr_storage address{};
     socklen_t address_length = sizeof(address);
-    const ssize_t received = ::recvfrom(m_fd, buffer, capacity, 0,
-                                        reinterpret_cast<sockaddr*>(&address), &address_length);
+    const ssize_t received = platform::RecvFrom(
+        static_cast<SocketHandle>(m_fd), buffer, capacity, 0,
+        reinterpret_cast<sockaddr*>(&address), &address_length);
     if (received < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return 0;
@@ -219,7 +228,8 @@ bool UdpTransport::SetReceiveBufferSize(std::size_t bytes) {
     }
     const int size = static_cast<int>(
         std::min<std::size_t>(bytes, static_cast<std::size_t>(INT_MAX)));
-    return ::setsockopt(m_fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0;
+    return platform::SetSocketOptionInt(static_cast<SocketHandle>(m_fd),
+                                        SOL_SOCKET, SO_RCVBUF, size);
 }
 
 #if defined(_WIN32)

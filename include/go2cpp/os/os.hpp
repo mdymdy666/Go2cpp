@@ -20,7 +20,9 @@
  * - `ReadFile` / `WriteFile`：整文件读写的便利函数；
  * - `Getenv` / `Setenv` / `Unsetenv` / `Environ`：环境变量（返回值一律**拷贝**）；
  * - `SetArgs` / `Args` / `ProgramName`：命令行参数（**拷贝** `argv` 内容）；
- * - `Exit`：见下方警告。
+ * - `Exit`：见下方警告；
+ * - `error_bridge.hpp`：`OsError`/`ProcErrorCode`/`Result<T>` → 统一
+ *   `error::ErrorPtr` 的桥接（header-only），以及 `supports_*` 平台能力位。
  *
  * ## 明确不负责的事
  *
@@ -57,6 +59,7 @@
 #pragma once
 
 #include "go2cpp/os/dir.hpp"
+#include "go2cpp/os/error_bridge.hpp"
 #include "go2cpp/os/file.hpp"
 
 #include <string>
