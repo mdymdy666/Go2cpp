@@ -1,0 +1,430 @@
+# Windows 分支审计（2026-11-10）
+
+> 审计对象：`/UserData/CodexWorkSpace/Go2cpp`（真树，非 `E:\CodexWorkspace\Go2Cpp` 旧副本）。
+> 口径：`src/**/*.cpp` 共 **245** 个；其中文本级**不含 `_WIN32`** 的 **186** 个 + 含 `_WIN32` 的 **59** 个。
+> 证据来源：① 全量脚本特征扫描；② MinGW-w64 13 交叉编译（`-fsyntax-only`，245 个 TU，**229 OK / 16 FAIL**）；③ 关键文件逐段阅读。
+
+## 总览
+
+| 类 | 数量 | 行数 | 说明 |
+|---|---:|---:|---|
+| **A. 纯算法/纯逻辑** | 145 | 73093 | 无 POSIX 头、无 syscall、无平台宏；**不需要 Windows 分支** |
+| **B1. 已含 `_WIN32` 分支** | 59 | 65101 | 平台差异已写进代码；其中 **4 个分支本身编译不过/伪完备**（见 §B1.1） |
+| **B2. 纯 POSIX + 有替代** | 3 | 3299 | hook.cpp ↔ stub；另两个是 Windows 侧实现本身 |
+| **C1. 真缺口（会阻断构建）** | 4 | 2488 | POSIX 头/调用 + Windows 无条件编译 → **MSVC 构建失败** |
+| **C2. 真缺口（模块级跳过）** | 25 | 13785 | POSIX 依赖 + CMake 在 Windows 整模块跳过，**功能缺失** |
+| **D. 跨平台但无 `_WIN32`** | 9 | 16650 | 逐个读代码：**9 个全部判定「不需要新增 OS 分支」** |
+| **合计** | **245** | **174416** | 一个不漏 |
+
+**一句话结论**：186 个「无 `_WIN32`」文件里，**145 个是纯算法/纯逻辑（安全）**，**29 个是真缺口**
+（4 个会直接让 MSVC 构建失败：`seglog.cpp`、`wal.cpp`、`splice_pipe.cpp`、`tls_transport.cpp`）；
+**9 个「可疑大文件」经读代码全部证明不需要 `_WIN32` 分支**（平台差异已被 `__linux__` 守卫或 `platform/` 适配层吸收）。
+真正危险的是 **B1 里 4 个「看起来有 Windows 分支、实际编译不过」** 的文件：`path/filepath.cpp`、
+`p2p/transport.cpp`、`tunnel/net.cpp`、`rpc/transport.cpp` —— 它们从未在 Windows 目标上编译过。
+
+## 审计方法（可复现）
+
+```bash
+# 1) 全量特征：行数 / _WIN32 / POSIX 头 / 同目录 win 替代 / CMake 注册
+# 一次性 Python 脚本（审计后已清理）：遍历 src/**/*.cpp，去注释后统计行数 / _WIN32 / POSIX 头 / 同目录 win 替代 / CMake 条件
+# 2) Windows 目标交叉编译（MinGW-w64 13，只读语法检查）
+M=/home/ubunturoot/mingw-root
+$M/usr/bin/x86_64-w64-mingw32-g++-posix --sysroot=$M -std=c++20 -fsyntax-only \
+  -Iinclude -Isrc -D_WIN32_WINNT=0x0601 -DWIN32_LEAN_AND_MEAN src/<file>.cpp
+# 3) 结果：245 个 TU → 229 OK / 16 FAIL（清单见附录 B）
+```
+
+**判据说明**
+
+- 「有 POSIX 头」以 `#include <unistd.h>` 等 **MSVC 不提供**的头为准；被 `#if defined(__linux__)`/`_WIN32` 包住的不算。
+- 「Windows 会编」以 `cmake/*.cmake` 的注册与条件为准（`$<PLATFORM_ID:Windows>`、`if (WIN32) return()`、`if (MSVC)` 关闭 option）。
+- 「不需要分支」的判据是：平台差异已由 ① `#if defined(__linux__)` 分支、② `include/go2cpp/platform/*.hpp` 适配层、③ `net::Socket`/`io::IOBackend` 抽象吸收。
+
+## A. 纯算法 / 纯逻辑（145 个，不需要 Windows 分支）
+
+判据：无 POSIX 头、无 syscall、无平台宏（部分含 `std::thread`/`std::chrono`/`std::filesystem`，均为标准库跨平台设施）。
+
+| 文件 | 行数 | 判据 |
+|---|---:|---|
+| `src/concurrency/context.cpp` | 2733 | 调度/同步逻辑（std::thread/condvar） |
+| `src/bento/net/channel.cpp` | 2401 | Bento 协议/会话逻辑 |
+| `src/p2p/p2p_channel.cpp` | 1986 | P2P 协议逻辑（socket 层另计） |
+| `src/app/gateway.cpp` | 1798 | 业务逻辑（网关/连接），走抽象层 |
+| `src/media/signaling.cpp` | 1767 | 媒体处理逻辑（采集/渲染另计） |
+| `src/app/connection.cpp` | 1670 | 业务逻辑（网关/连接），走抽象层 |
+| `src/bento/net/omni_server.cpp` | 1568 | Bento 协议/会话逻辑 |
+| `src/network/http2/connection.cpp` | 1444 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/config/config.cpp` | 1384 | 配置解析（std::filesystem） |
+| `src/bento/net/mqtt.cpp` | 1380 | Bento 协议/会话逻辑 |
+| `src/network/http3/client.cpp` | 1348 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/concurrency/timer.cpp` | 1343 | 调度/同步逻辑（std::thread/condvar） |
+| `src/bento/app/session.cpp` | 1293 | Bento 协议/会话逻辑 |
+| `src/storage/orm.cpp` | 1205 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/distributed/transport.cpp` | 1203 | 分布式协调逻辑 |
+| `src/metrics/metrics.cpp` | 1201 | 指标注册/序列化 |
+| `src/storage/db.cpp` | 1172 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/app/stream_table.cpp` | 1064 | 业务逻辑（网关/连接），走抽象层 |
+| `src/network/websocket.cpp` | 1051 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/relay/relay_pipe.cpp` | 988 | 中继逻辑（pipe 层另计） |
+| `src/tunnel/mux.cpp` | 961 | 隧道协议逻辑（net 层另计） |
+| `src/media/sfu.cpp` | 943 | 媒体处理逻辑（采集/渲染另计） |
+| `src/bento/net/congestion.cpp` | 937 | Bento 协议/会话逻辑 |
+| `src/rpc/client.cpp` | 903 | RPC 编解码/状态机（传输层另计） |
+| `src/rpc/server.cpp` | 850 | RPC 编解码/状态机（传输层另计） |
+| `src/metrics/prometheus.cpp` | 846 | 指标注册/序列化 |
+| `src/network/sse.cpp` | 808 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/reflect/json.cpp` | 805 | 纯反射/序列化 |
+| `src/distributed/coordinator.cpp` | 764 | 分布式协调逻辑 |
+| `src/network/http2/hpack.cpp` | 749 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/bento/net/pairing.cpp` | 723 | Bento 协议/会话逻辑 |
+| `src/tunnel/protocol.cpp` | 711 | 隧道协议逻辑（net 层另计） |
+| `src/p2p/stun_message.cpp` | 710 | P2P 协议逻辑（socket 层另计） |
+| `src/network/quic/picoquic_connection.cpp` | 696 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/config/so_manifest.cpp` | 689 | 配置解析（std::filesystem） |
+| `src/storage/queue.cpp` | 683 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/bento/net/protocol.cpp` | 679 | Bento 协议/会话逻辑 |
+| `src/network/http2/frame.cpp` | 651 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/storage/memcache.cpp` | 608 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/storage/leveldb_kv.cpp` | 603 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/bento/net/link_server.cpp` | 594 | Bento 协议/会话逻辑 |
+| `src/bento/net/session_control.cpp` | 592 | Bento 协议/会话逻辑 |
+| `src/storage/watch.cpp` | 592 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/json/core/decimal.cpp` | 560 | 纯算法（解析/序列化） |
+| `src/media/degradation.cpp` | 547 | 媒体处理逻辑（采集/渲染另计） |
+| `src/media/codec.cpp` | 525 | 媒体处理逻辑（采集/渲染另计） |
+| `src/config/so_reloader.cpp` | 521 | 配置解析（std::filesystem） |
+| `src/media/pixel.cpp` | 518 | 媒体处理逻辑（采集/渲染另计） |
+| `src/bento/net/bwe_gcc.cpp` | 517 | Bento 协议/会话逻辑 |
+| `src/media/pipeline.cpp` | 517 | 媒体处理逻辑（采集/渲染另计） |
+| `src/app/frame.cpp` | 510 | 业务逻辑（网关/连接），走抽象层 |
+| `src/media/codec_delta.cpp` | 501 | 媒体处理逻辑（采集/渲染另计） |
+| `src/json/parser.cpp` | 485 | 纯算法（解析/序列化） |
+| `src/bento/net/fec.cpp` | 466 | Bento 协议/会话逻辑 |
+| `src/app/kv.cpp` | 449 | 业务逻辑（网关/连接），走抽象层 |
+| `src/rd_net/protocol.cpp` | 440 | rd::net 协议层 |
+| `src/rpc/protocol.cpp` | 434 | RPC 编解码/状态机（传输层另计） |
+| `src/network/socket_debug.cpp` | 431 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/bento/error/error.cpp` | 430 | Bento 协议/会话逻辑 |
+| `src/math/rand.cpp` | 427 | 纯数学 |
+| `src/bento/net/frame.cpp` | 425 | Bento 协议/会话逻辑 |
+| `src/p2p/ice_pair.cpp` | 425 | P2P 协议逻辑（socket 层另计） |
+| `src/bento/net/relay.cpp` | 424 | Bento 协议/会话逻辑 |
+| `src/encoding/csv.cpp` | 419 | 纯算法（编解码） |
+| `src/tools/error.cpp` | 415 | 错误/控制流工具 |
+| `src/p2p/turn_client.cpp` | 408 | P2P 协议逻辑（socket 层另计） |
+| `src/p2p/endpoint.cpp` | 392 | P2P 协议逻辑（socket 层另计） |
+| `src/app/realtime_room.cpp` | 387 | 业务逻辑（网关/连接），走抽象层 |
+| `src/media/jitter_buffer.cpp` | 386 | 媒体处理逻辑（采集/渲染另计） |
+| `src/p2p/stun_client.cpp` | 383 | P2P 协议逻辑（socket 层另计） |
+| `src/frame/frame_codec.cpp` | 369 | 帧编解码 |
+| `src/reflect/codec.cpp` | 361 | 纯反射/序列化 |
+| `src/encoding/binary.cpp` | 359 | 纯算法（编解码） |
+| `src/tools/control_flow.cpp` | 354 | 错误/控制流工具 |
+| `src/bento/net/session_table.cpp` | 333 | Bento 协议/会话逻辑 |
+| `src/bento/net/x25519.cpp` | 307 | Bento 协议/会话逻辑 |
+| `src/app/kv_stream.cpp` | 298 | 业务逻辑（网关/连接），走抽象层 |
+| `src/json/writer.cpp` | 298 | 纯算法（解析/序列化） |
+| `src/path/path.cpp` | 292 | 路径字符串处理 |
+| `src/tunnel/client_main.cpp` | 292 | 隧道协议逻辑（net 层另计） |
+| `src/p2p/candidate.cpp` | 289 | P2P 协议逻辑（socket 层另计） |
+| `src/bento/net/memory_transport.cpp` | 286 | Bento 协议/会话逻辑 |
+| `src/relay/lease.cpp` | 278 | 中继逻辑（pipe 层另计） |
+| `src/media/render.cpp` | 277 | 媒体处理逻辑（采集/渲染另计） |
+| `src/bento/error/mapping.cpp` | 273 | Bento 协议/会话逻辑 |
+| `src/distributed/election.cpp` | 272 | 分布式协调逻辑 |
+| `src/network/http2/stream_state.cpp` | 267 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/tunnel/server_main.cpp` | 266 | 隧道协议逻辑（net 层另计） |
+| `src/net/reorder_histogram.cpp` | 260 | 地址/字节缓冲 |
+| `src/bento/net/token_pairing.cpp` | 255 | Bento 协议/会话逻辑 |
+| `src/bento/error/registry.cpp` | 249 | Bento 协议/会话逻辑 |
+| `src/rpc/registry.cpp` | 247 | RPC 编解码/状态机（传输层另计） |
+| `src/distributed/lease_session.cpp` | 234 | 分布式协调逻辑 |
+| `src/p2p/relay_protocol.cpp` | 227 | P2P 协议逻辑（socket 层另计） |
+| `src/math/math.cpp` | 223 | 纯数学 |
+| `src/app/http_tunnel.cpp` | 220 | 业务逻辑（网关/连接），走抽象层 |
+| `src/hash/md5.cpp` | 213 | 纯算法（摘要/校验和） |
+| `src/app/bento_bridge.cpp` | 211 | 业务逻辑（网关/连接），走抽象层 |
+| `src/bufio/bufio.cpp` | 211 | 缓冲 IO 逻辑 |
+| `src/distributed/registry.cpp` | 207 | 分布式协调逻辑 |
+| `src/json/pointer.cpp` | 204 | 纯算法（解析/序列化） |
+| `src/distributed/lock.cpp` | 197 | 分布式协调逻辑 |
+| `src/network/byte_array.cpp` | 196 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/net/fec_controller.cpp` | 194 | 地址/字节缓冲 |
+| `src/json/escape.cpp` | 183 | 纯算法（解析/序列化） |
+| `src/app/transport.cpp` | 176 | 业务逻辑（网关/连接），走抽象层 |
+| `src/storage/memtable.cpp` | 174 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/hash/sha1.cpp` | 171 | 纯算法（摘要/校验和） |
+| `src/concurrency/fiber_local.cpp` | 169 | 调度/同步逻辑（std::thread/condvar） |
+| `src/concurrency/thread_policy.cpp` | 168 | 调度/同步逻辑（std::thread/condvar） |
+| `src/concurrency/future.cpp` | 162 | 调度/同步逻辑（std::thread/condvar） |
+| `src/network/http2/huffman.cpp` | 162 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/reflect/compress.cpp` | 152 | 纯反射/序列化 |
+| `src/app/bento_link_transport.cpp` | 149 | 业务逻辑（网关/连接），走抽象层 |
+| `src/distributed/node_id.cpp` | 149 | 分布式协调逻辑 |
+| `src/media/capture_synthetic.cpp` | 149 | 媒体处理逻辑（采集/渲染另计） |
+| `src/reflect/type.cpp` | 146 | 纯反射/序列化 |
+| `src/config/config_codec.cpp` | 143 | 配置解析（std::filesystem） |
+| `src/compress/deflater.cpp` | 135 | 纯算法（DEFLATE） |
+| `src/bento/net/bandwidth.cpp` | 134 | Bento 协议/会话逻辑 |
+| `src/network/address_resolve.cpp` | 132 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/bento/net/transport.cpp` | 126 | Bento 协议/会话逻辑 |
+| `src/os/config.cpp` | 121 | os 抽象封装（后端另计） |
+| `src/encoding/hex.cpp` | 117 | 纯算法（编解码） |
+| `src/storage/arena.cpp` | 116 | 存储逻辑（std::fstream / 抽象 KV） |
+| `src/hash/adler32.cpp` | 115 | 纯算法（摘要/校验和） |
+| `src/json/reader.cpp` | 115 | 纯算法（解析/序列化） |
+| `src/compress/inflater.cpp` | 114 | 纯算法（DEFLATE） |
+| `src/relay/hub.cpp` | 112 | 中继逻辑（pipe 层另计） |
+| `src/bento/net/heartbeat.cpp` | 106 | Bento 协议/会话逻辑 |
+| `src/p2p/random.cpp` | 94 | P2P 协议逻辑（socket 层另计） |
+| `src/bento/net/backoff.cpp` | 84 | Bento 协议/会话逻辑 |
+| `src/media/stats.cpp` | 83 | 媒体处理逻辑（采集/渲染另计） |
+| `src/p2p/signaling.cpp` | 81 | P2P 协议逻辑（socket 层另计） |
+| `src/network/fd_manager.cpp` | 74 | 协议/HTTP 状态机（走 net::Socket / io 抽象） |
+| `src/rpc/status.cpp` | 69 | RPC 编解码/状态机（传输层另计） |
+| `src/media/frame.cpp` | 66 | 媒体处理逻辑（采集/渲染另计） |
+| `src/metrics/endpoint.cpp` | 66 | 指标注册/序列化 |
+| `src/compress/errors.cpp` | 62 | 纯算法（DEFLATE） |
+| `src/compress/compress.cpp` | 61 | 纯算法（DEFLATE） |
+| `src/bento/net/relation.cpp` | 53 | Bento 协议/会话逻辑 |
+| `src/media/ffmpeg_codec.cpp` | 49 | 媒体处理逻辑（采集/渲染另计） |
+| `src/container/container.cpp` | 39 | 纯数据结构（模板） |
+| `src/os/os.cpp` | 34 | os 抽象封装（后端另计） |
+| `src/hash/hash.cpp` | 25 | 纯算法（摘要/校验和） |
+
+## B. 平台已处理（62 个）
+
+### B1. 含 `_WIN32` 分支（59 个）
+
+| 文件 | 行数 | `_WIN32` 处数 | 备注 |
+|---|---:|---:|---|
+| `src/concurrency/fiber.cpp` | 4319 | 8 | 已有平台分支 |
+| `src/bento/net/link.cpp` | 3732 | 18 | 已有平台分支 |
+| `src/debug/diagnostic_agent.cpp` | 3519 | 2 | 已有平台分支 |
+| `src/concurrency/sync.cpp` | 3288 | 6 | 已有平台分支 |
+| `src/media/audio.cpp` | 2965 | 3 | 已有平台分支 |
+| `src/debug/debug_dump.cpp` | 2801 | 2 | 已有平台分支 |
+| `src/os/proc.cpp` | 2460 | 3 | 已有平台分支 |
+| `src/network/socket.cpp` | 2230 | 17 | 已有平台分支 |
+| `src/bento/net/peer_hub.cpp` | 2215 | 1 | 已有平台分支 |
+| `src/rd_net/socket.cpp` | 2163 | 5 | 已有平台分支 |
+| `src/bento/app/fetch.cpp` | 2010 | 7 | 已有平台分支 |
+| `src/debug/debug_server.cpp` | 1990 | 2 | 已有平台分支 |
+| `src/network/http.cpp` | 1808 | 5 | 已有平台分支 |
+| `src/storage/kv.cpp` | 1479 | 3 | 已有平台分支 |
+| `src/rd_net/event_loop.cpp` | 1378 | 6 | 已有平台分支 |
+| `src/os/file.cpp` | 1317 | 2 | 已有平台分支 |
+| `src/bento/net/socks5.cpp` | 1314 | 4 | 已有平台分支 |
+| `src/concurrency/parking_condition.cpp` | 1311 | 5 | 已有平台分支 |
+| `src/path/filepath.cpp` | 1299 | 27 | **编译失败**：`WalkRecursiveWin`（`#ifdef _WIN32` 分支）L651 `filename().u8string()` 返回 `std::u8string`(char8_t)，`push_back` 到 `vector<std::string>` 无重载；L1158 同类 |
+| `src/logging/log.cpp` | 1248 | 3 | 已有平台分支 |
+| `src/app/resource.cpp` | 1141 | 4 | 已有平台分支 |
+| `src/os/channel.cpp` | 1130 | 2 | 已有平台分支 |
+| `src/os/supervisor.cpp` | 1044 | 2 | 已有平台分支 |
+| `src/bento/app/file_browser.cpp` | 992 | 2 | 已有平台分支 |
+| `src/concurrency/channel.cpp` | 990 | 4 | 已有平台分支 |
+| `src/bento/app/capability.cpp` | 826 | 5 | 已有平台分支 |
+| `src/distributed/metadata_store.cpp` | 750 | 1 | 已有平台分支 |
+| `src/bento/net/udp_transport.cpp` | 731 | 3 | 已有平台分支 |
+| `src/tunnel/net.cpp` | 719 | 1 | **伪完备**：仅 L149 一处 `_WIN32`（closesocket）；`ConfigureFd` L107/L112 仍用 `::fcntl`，Windows 编译失败 |
+| `src/storage/sstable.cpp` | 651 | 5 | 已有平台分支 |
+| `src/bento/net/keystore.cpp` | 644 | 3 | 已有平台分支 |
+| `src/os/monitor/net_ebpf_monitor.cpp` | 635 | 3 | 已有平台分支 |
+| `src/bento/net/tcp_proxy.cpp` | 625 | 3 | 已有平台分支 |
+| `src/os/mq.cpp` | 624 | 2 | 已有平台分支 |
+| `src/os/monitor/manager.cpp` | 607 | 2 | 已有平台分支 |
+| `src/os/shm.cpp` | 600 | 2 | 已有平台分支 |
+| `src/os/monitor/aggregator.cpp` | 582 | 2 | 已有平台分支 |
+| `src/bento/net/tcp_transport.cpp` | 553 | 2 | 已有平台分支 |
+| `src/distributed/coordinator_snapshot.cpp` | 516 | 2 | 已有平台分支 |
+| `src/os/pool.cpp` | 512 | 2 | 已有平台分支 |
+| `src/os/dir.cpp` | 499 | 2 | 已有平台分支 |
+| `src/rpc/transport.cpp` | 462 | 1 | **伪完备**：仅 L73 一处 `_WIN32`（closesocket）；`SetCloseOnExec` L32 仍用 `::fcntl`，Windows 编译失败 |
+| `src/bento/net/udp_batch.cpp` | 452 | 1 | 已有平台分支 |
+| `src/os/pty.cpp` | 444 | 2 | 已有平台分支 |
+| `src/os/monitor/tcp_monitor.cpp` | 433 | 2 | 已有平台分支 |
+| `src/media/capture_x11.cpp` | 415 | 3 | 已有平台分支 |
+| `src/p2p/transport.cpp` | 405 | 4 | **编译失败**：L78 `::socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0)` 在 Windows 目标下 `SOCK_CLOEXEC` 未声明 |
+| `src/os/proc_win.cpp` | 394 | 6 | 已有平台分支 |
+| `src/platform/steady_clock.cpp` | 312 | 8 | 已有平台分支 |
+| `src/network/address.cpp` | 285 | 3 | 已有平台分支 |
+| `src/os/io_capability.cpp` | 274 | 2 | 已有平台分支 |
+| `src/network/io_backend.cpp` | 234 | 1 | 已有平台分支 |
+| `src/os/raw_io.cpp` | 154 | 2 | 已有平台分支 |
+| `src/platform/atomic_file.cpp` | 148 | 4 | 已有平台分支 |
+| `src/concurrency/context_backend_win32.cpp` | 128 | 2 | 已有平台分支 |
+| `src/platform/last_error.cpp` | 118 | 7 | 已有平台分支 |
+| `src/platform/wake_event.cpp` | 95 | 5 | 已有平台分支 |
+| `src/platform/socket_option.cpp` | 66 | 2 | 已有平台分支 |
+| `src/concurrency/context_backend.cpp` | 65 | 2 | 已有平台分支 |
+
+#### B1.1 含 `_WIN32` 但**实际不可用**的 4 个（本次交叉编译实测）
+
+| 文件 | 现象 | 根因 |
+|---|---|---|
+| `src/path/filepath.cpp` | mingw 交叉编译 **FAIL** | `WalkRecursiveWin` 用 `path::u8string()`（C++20 返回 `std::u8string`）塞进 `vector<std::string>`；`#ifdef _WIN32` 分支从未编译过 |
+| `src/p2p/transport.cpp` | mingw 交叉编译 **FAIL** | L78 用 `SOCK_DGRAM \| SOCK_CLOEXEC`；`SOCK_CLOEXEC` 是 Linux 专有，Windows 无此标志 |
+| `src/tunnel/net.cpp` | **伪完备**（仅 1 处 `_WIN32`） | L149 只把 `closesocket` vs `close` 分叉；`ConfigureFd`（L107/L112）仍 `::fcntl` |
+| `src/rpc/transport.cpp` | **伪完备**（仅 1 处 `_WIN32`） | L73 同上；`SetCloseOnExec`（L32）仍 `::fcntl` |
+
+> 这 4 个说明：**`_WIN32` 的存在不等于 Windows 分支可用**——只要没在 Windows 目标上编译过，`#ifdef _WIN32` 里就可能是 Linux 代码。
+> 建议：把 `cmake/toolchains/mingw-w64.cmake` 的语法检查纳入 CI（本次已验证 245 个 TU 只需一次 `-fsyntax-only`，成本约 3 分钟）。
+
+### B2. 纯 POSIX + 有替代（3 个）
+
+| POSIX 文件 | 行数 | Windows 替代 | 触发条件 |
+|---|---:|---|---|
+| `src/network/hook.cpp` | 3057 | `hook_win32_stub.cpp` | `#ifndef __linux__ #error`（L63-65）；WIN32 下由 stub 替代（Go2CppModules.cmake:364 `if (WIN32)`） |
+| `src/network/io_backend_wsa_poll.cpp` | 185 | —（Windows 侧实现本身） | Go2CppModules.cmake:231 `$<$<PLATFORM_ID:Windows>>` 选中，POSIX 侧为 io_backend.cpp（含 _WIN32） |
+| `src/network/hook_win32_stub.cpp` | 57 | —（Windows 侧实现本身） | CMake:364 `if (WIN32)` 恒建；`enabled()` 恒 false，所有 syscall 直通、不 fiber 化 |
+
+> 说明：`hook.cpp` 是唯一「纯 POSIX 实现 ↔ Windows stub」的真配对；`hook_win32_stub.cpp` / `io_backend_wsa_poll.cpp` 本身就是 Windows 侧实现（在 Linux 上不编译），列在此处是为了让配对完整。
+
+## C. 真缺口（29 个）
+
+### C1. Windows 会编译但编译失败（4 个，优先级 P0）
+
+这 4 个文件所在的 CMake target 在 Windows 上**无条件编译**，因此不是「功能缺失」而是「整个 Windows 构建失败」。
+
+| 文件 | 行数 | 用的 syscall / 头 | Windows 等价物（`platform/` 已有封装） | 现状 | 优先级 |
+|---|---:|---|---|---|---|
+| `src/storage/seglog.cpp` | 779 | open/pread/close/stat、`O_CLOEXEC`、`<dirent.h>`、`<unistd.h>` | `os::File`（src/os/file.cpp `_WIN32`→`ReadFile`/`WriteFile`）+ `os::Dir`（`FindFirstFile`）；`O_CLOEXEC` 无等价 → `SetHandleInformation(HANDLE_FLAG_INHERIT, 0)`；`pread`→`OVERLAPPED`+`ReadFile` | storage 目标无 WIN32 判断，MSVC 构建**直接失败** | P0 |
+| `src/network/http2/tls_transport.cpp` | 764 | `<pthread.h>`/`<unistd.h>`、`sigaction`+SIGPIPE、`::poll`、`O_NONBLOCK` | SIGPIPE 在 Windows **不存在**（send 直接返回 `WSAECONNRESET`）→ `sigaction` 整段 `#if defined(_WIN32)` 跳过；pthread 仅用于已废弃的 `pthread_sigmask`；`poll`→`WSAPoll` | `go2cpp_network` 无条件编译，核心 TLS 栈 **MSVC 构建直接失败** | P0 |
+| `src/relay/splice_pipe.cpp` | 492 | `::poll()` 轮询、fd 生命周期（pipe 语义） | `platform/net_types.hpp` 的 `poll` → `WSAPoll`（**仅 socket**）；pipe 句柄用 `CreatePipe`（`HANDLE` 非 `SOCKET`，WSAPoll 不支持）→ 需 `WaitForMultipleObjectsEx` 或 IOCP | `go2cpp_relay_pipe` 无 WIN32 判断，MSVC 构建**直接失败** | P0 |
+| `src/storage/wal.cpp` | 453 | open/read/write/close、`O_CLOEXEC`、fsync、`<unistd.h>` | `os::File::Sync()`（L161，`_WIN32`→`FlushFileBuffers`）替代 fsync；`pread/pwrite`→`OVERLAPPED`（无位移游标副作用）；`O_CLOEXEC` 同左 | 同上 | P0 |
+
+**`platform/` 已具备的 Windows 能力（可直接复用，不必重写）**
+
+| 能力 | 文件 | Linux | Windows |
+|---|---|---|---|
+| 唤醒事件 | `src/platform/wake_event.cpp` | `eventfd` | `CreateEventW(FALSE)`（合并语义，见头注释表格） |
+| 单调时钟 | `src/platform/steady_clock.cpp` | `clock_gettime(CLOCK_MONOTONIC)` | `QueryPerformanceCounter` |
+| 错误码 | `src/platform/last_error.cpp` | `errno` | `GetLastError()` / `WSAGetLastError()` |
+| 原子替换 | `src/platform/atomic_file.cpp` | `rename` | `MoveFileExW` |
+| socket 选项 | `src/platform/socket_option.cpp` | `setsockopt` | `setsockopt`（SOCKET 版） |
+| 文件 IO | `src/os/file.cpp`（L12 `_WIN32`） | `open/read/write/fsync` | `ReadFile`/`WriteFile`/`FlushFileBuffers`（`File::Sync()` L161） |
+| 目录遍历 | `src/os/dir.cpp`（含 `_WIN32`） | `opendir/readdir` | `FindFirstFile`/`FindNextFile` |
+| 进程 | `src/os/proc_win.cpp`（B1 之外） | `fork/exec` | `CreateProcessW` |
+| IO 多路复用 | `src/network/io_backend_wsa_poll.cpp` | `epoll` | `WSAPoll` |
+| 协程上下文 | `src/concurrency/context_backend_win32.cpp` | `context_x64.S` | `CreateFiber`/`SwitchToFiber` |
+| 事件等待 | `include/go2cpp/platform/futex.hpp` | `futex` | `WaitOnAddress`/`WakeByAddress` |
+| socket 类型/地址 | `include/go2cpp/platform/net_types.hpp` | 4 个 POSIX 头 | `winsock2.h`+`ws2tcpip.h`；`poll`→`WSAPoll`、`MSG_NOSIGNAL`→0、`SHUT_RDWR`→`SD_BOTH` |
+
+> 结论：C1 的 4 个缺口**都不需要从零造轮子**——`pread/pwrite` 之外的读写、fsync、目录、进程、事件、socket 类型都已有封装；缺的是**把 `storage`/`relay`/`network` 三个模块的直调 POSIX 改成走封装**。
+
+### C2. 模块级跳过（25 个，优先级 P2）
+
+这些文件有 POSIX 依赖，但 CMake 已在 Windows 上**整模块跳过**：配置不会失败，代价是**功能缺失**。
+它们不是「新发现」，而是「已知待移植」；列全是为了让缺口有账可查。
+
+| 文件 | 行数 | 缺失能力 | Windows 处置（CMake） | 优先级 |
+|---|---:|---|---|---|
+| `src/tunnel/server.cpp` | 1696 | unistd.h、`::close` | Go2CppTunnel.cmake:28 `if (WIN32) ... return()` | P2 |
+| `src/bento/app/zip.cpp` | 1236 | open/read/write/close（POSIX 直调） | Go2CppBento.cmake:38 同上 | P2 |
+| `src/bento/app/backup.cpp` | 1090 | unistd.h、`getpid` | Go2CppBento.cmake:38 同上 | P2 |
+| `src/bento/net/file_transfer.cpp` | 984 | open/read/write/close | Go2CppBento.cmake:38 `if (WIN32)` 只建 error/reflect 后 return | P2 |
+| `src/bento/net/coap.cpp` | 976 | unistd.h、`getpid` | Go2CppBento.cmake:38 `if (WIN32)` 只建 error/reflect 后 return | P2 |
+| `src/os/monitor/monitor.cpp` | 934 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/bento/net/command.cpp` | 889 | unistd.h、`::poll`/`::read`、`execv` | Go2CppBento.cmake:38 `if (WIN32)` 只建 error/reflect 后 return | P2 |
+| `src/bento/net/http_server.cpp` | 814 | unistd.h、open/pread、`O_CLOEXEC` | Go2CppBento.cmake:38 `if (WIN32)` 只建 error/reflect 后 return | P2 |
+| `src/tunnel/client.cpp` | 729 | `::pipe`、fd 直传 | Go2CppTunnel.cmake:28 `if (WIN32) ... return()` | P2 |
+| `src/bento/net/ws_server.cpp` | 605 | `SHUT_RDWR`、`close` | Go2CppBento.cmake:38 `if (WIN32)` 只建 error/reflect 后 return | P2 |
+| `src/os/monitor/fileio_monitor.cpp` | 526 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/p2p/turn_server.cpp` | 520 | unistd.h、`SOCK_CLOEXEC`、`::poll` | CMakeLists.txt:67 `if (MSVC)` 关闭 GO2CPP_WITH_P2P | P2 |
+| `src/p2p/stun_server.cpp` | 349 | `::poll` 轮询 | CMakeLists.txt:67 `if (MSVC)` 关闭 GO2CPP_WITH_P2P | P2 |
+| `src/media/transport.cpp` | 303 | `<arpa/inet.h>`/`<netinet/in.h>`/`<poll.h>`/`<sys/socket.h>` | Go2CppMedia.cmake:27 `if (WIN32) ... return()` | P2 |
+| `src/p2p/tcp_punch.cpp` | 288 | `::poll` 轮询 | CMakeLists.txt:67 `if (MSVC)` 关闭 GO2CPP_WITH_P2P | P2 |
+| `src/os/monitor/kernel_ebpf.cpp` | 259 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/futex_monitor.cpp` | 242 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/interfaces.cpp` | 222 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/sched_monitor.cpp` | 217 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/disk_monitor.cpp` | 209 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/syscall_monitor.cpp` | 195 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/cpu_monitor.cpp` | 147 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/net_monitor.cpp` | 139 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/mem_monitor.cpp` | 121 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+| `src/os/monitor/pusher.cpp` | 95 | 依赖 `/proc` + eBPF/tracepoint（Linux 内核专属，不可等价移植） | Go2CppMonitor.cmake:40 Windows 建空 INTERFACE 库 | P2 |
+
+> `os/monitor/*` 的 12 个文件是同一类：数据源是 `/proc`、`/sys`、eBPF tracepoint，Windows 无对应物；CMake 用空 INTERFACE 库保住链接面（Go2CppMonitor.cmake:40）。这属于「不可移植」而非「漏做」，报告只登记不排期。
+
+## D. 跨平台但无 `_WIN32`（9 个，逐个读代码判定）
+
+> 用户点名的「大文件可疑清单」全部落在这里或 A 类。**结论：9 个全部不需要新增 OS 分支**——
+> 平台差异要么已被 `#if defined(__linux__)` 守卫吸收，要么由 `platform/` 适配层/`net::Socket`/`io::IOBackend` 承担，要么本身就是 CPU 架构分支而非 OS 分支。
+
+| 文件 | 行数 | 读了哪段代码 | 判断 | 理由 |
+|---|---:|---|---|---|
+| `src/concurrency/scheduler.cpp` | 6730 | L60-64、L5677-5690 | **不需要** | `#if defined(__linux__)` 已包住 `<pthread.h>`/`<sched.h>` 与 `pthread_setaffinity_np`，其余全 `std::thread`；Windows 上编译通过、仅缺 CPU 绑核（功能降级） |
+| `src/network/io.cpp` | 3363 | L82-118、L146-152 | **不需要** | `descriptor_is_open` 有 `__linux__`/`#else`（Windows→`getsockopt(SO_TYPE)`），`PollOnceNow` 有 `__linux__`/`#else ::poll`（`net_types`→`WSAPoll`）；多路复用后端由 io_backend_wsa_poll.cpp 提供 |
+| `src/bento/net/crypto.cpp` | 2458 | SIMD 选择段 | **不需要** | `BENTO_CRYPTO_X86_SIMD`/`__GNUC__`/`__clang__` 是 CPU/编译器分支而非 OS 分支，标量路径已存在 |
+| `src/debug/debug_event_ring.cpp` | 2255 | L32-33、L1939、L2021-2086 | **不需要** | `<dlfcn.h>` 与 `backtrace()` 全在 `#if defined(__linux__)` 内；Windows 上栈回溯降级为无符号，事件环本身跨平台 |
+| `src/hash/sha256.cpp` | 619 | SIMD 选择段 | **不需要** | `__x86_64__`/`__i386__`/`GO2CPP_HASH_ARM64`/`_MSC_VER` 多路选择，已显式判断 MSVC，标量兜底完整 |
+| `src/encoding/base64.cpp` | 369 | `#if defined(_MSC_VER)` 段 | **不需要** | 已显式判断 MSVC，SIMD 内建与标量路径并存 |
+| `src/hash/crc32.cpp` | 343 | CRC 实现选择段 | **不需要** | `__x86_64__ && __GNUC__` 的 PCLMULQDQ 分支 + 通用表驱动兜底 |
+| `src/json/core/conversion.cpp` | 323 | `__GNUC__ && !__clang__` 段 | **不需要** | 编译器内建分支，标量兜底存在 |
+| `src/json/scan.cpp` | 190 | `__AVX2__ && __GNUC__` 段 | **不需要** | CPU 特性分支，标量扫描兜底存在 |
+
+### D 类复核要点：为什么「大 ≠ 需要 Windows 分支」
+
+- `scheduler.cpp` 6730 行里真正的平台代码只有 **2 段**（头包含 + 绑核），都已 `#if defined(__linux__)`；其余是 GMP 调度算法。
+- `network/io.cpp` 3363 行的平台差异只有 **2 个函数**（fd 有效性探测、零超时 poll），且都有 `#else` 分支；epoll 本体在 `io_backend.cpp`（已含 `_WIN32`）。
+- `context.cpp` 2733 行是**纯取消树/DoneSignal 逻辑**（`std::condition_variable`），与平台无关。
+- `debug_event_ring.cpp` 2255 行的 `dlfcn`/`backtrace` 全部在 `#if defined(__linux__)` 内。
+- `bento/net/crypto.cpp` 2458 行是 **CPU SIMD 分支**（x86/ARM、GCC/Clang/MSVC），不是 OS 分支。
+
+## 附录 A：用户点名的 11 个大文件逐一结论
+
+| 文件 | 行数 | 归类 | 结论 |
+|---|---:|---|---|
+| `src/concurrency/scheduler.cpp` | 6730 | D | 已有 `__linux__` 守卫（3 处），Windows 可编译；缺 CPU 绑核（降级，非缺口） |
+| `src/network/io.cpp` | 3363 | D | `__linux__`/`#else` 双分支 + `net_types`；Windows 后端由 `io_backend_wsa_poll.cpp` 提供 |
+| `src/concurrency/context.cpp` | 2733 | A | 纯 Context 取消树/DoneSignal 逻辑，`std::condition_variable`，与平台无关 |
+| `src/bento/net/crypto.cpp` | 2458 | D | CPU SIMD 分支（x86/ARM、GCC/Clang/MSVC），非 OS 分支 |
+| `src/bento/net/channel.cpp` | 2401 | A | 纯 QUIC channel 逻辑；bento 模块 Windows 整体跳过（Go2CppBento.cmake:38） |
+| `src/debug/debug_event_ring.cpp` | 2255 | D | `dlfcn`/`backtrace` 全在 `#if defined(__linux__)` 内；Windows 栈回溯降级 |
+| `src/p2p/p2p_channel.cpp` | 1986 | A | 纯协议状态机；p2p 在 MSVC 下关闭（CMakeLists.txt:67） |
+| `src/app/gateway.cpp` | 1798 | A | 走 `net::Socket`；`MSG_NOSIGNAL`/`SHUT_RDWR` 由 `net_types.hpp` 映射（`#define MSG_NOSIGNAL 0`、`SHUT_RDWR→SD_BOTH`） |
+| `src/media/signaling.cpp` | 1767 | A | 纯信令逻辑（`std::chrono`）；media 模块 Windows 跳过（Go2CppMedia.cmake:27） |
+| `src/tunnel/server.cpp` | 1696 | C2 | `<unistd.h>`/`::close` + tunnel 模块 Windows 跳过 → **真缺口但被 CMake 掩盖** |
+| `src/app/connection.cpp` | 1670 | A | 纯连接状态机（`std::mutex`/`std::chrono`），无 POSIX 调用 |
+
+## 附录 B：MinGW-w64 交叉编译实证（245 TU：229 OK / 16 FAIL）
+
+| # | 文件 | 错误摘要 | 归类 |
+|---:|---|---|---|
+| 1 | `src/media/render.cpp` | `SDL.h` 不存在 | 第三方依赖 |
+| 2 | `src/media/transport.cpp` | `arpa/inet.h` 不存在 | C2 |
+| 3 | `src/network/hook.cpp` | `#error "requires Linux"` | B2（预期） |
+| 4 | `src/network/http2/tls_transport.cpp` | `openssl/err.h` 不存在（另有 pthread/unistd 直包含） | C1 |
+| 5 | `src/network/http3/client.cpp` | `h3zero.h` 不存在 | 第三方依赖 |
+| 6 | `src/network/quic/picoquic_connection.cpp` | `picoquic.h` 不存在 | 第三方依赖 |
+| 7 | `src/p2p/transport.cpp` | `SOCK_CLOEXEC` 未声明 | B1 缺陷 |
+| 8 | `src/p2p/turn_server.cpp` | `SOCK_CLOEXEC` 未声明 | C2 |
+| 9 | `src/path/filepath.cpp` | `std::u8string` → `vector<std::string>` 无重载 | B1 缺陷 |
+| 10 | `src/rpc/transport.cpp` | `::fcntl` 未声明 | B1 伪完备 |
+| 11 | `src/storage/db.cpp` | `sqlite3.h` 不存在 | 第三方依赖 |
+| 12 | `src/storage/leveldb_kv.cpp` | `leveldb/cache.h` 不存在 | 第三方依赖 |
+| 13 | `src/storage/orm.cpp` | `sqlite3.h` 不存在 | 第三方依赖 |
+| 14 | `src/storage/seglog.cpp` | `O_CLOEXEC`/`::pread` 未声明 | C1 |
+| 15 | `src/storage/wal.cpp` | `O_CLOEXEC`/`::fsync` 未声明 | C1 |
+| 16 | `src/tunnel/net.cpp` | `::fcntl` 未声明 | B1 伪完备 |
+
+> 判读：16 个 FAIL 里只有 **4 个是「第三方库在 Linux 上没装 Windows 版」**（SDL/SQLite/LevelDB/HTTP3/QUIC），
+> 其余 12 个是**平台代码问题**；其中 4 个（`seglog`/`wal`/`splice_pipe`/`tls_transport`）会阻断 MSVC 构建。
+> 注意：`splice_pipe.cpp` 在 mingw 下 **OK**（mingw 提供 `poll`），但 MSVC 没有 `poll`——这正说明「mingw 通过 ≠ MSVC 通过」，
+> C1 的判定必须结合「MSVC 缺哪些头/符号」而不是只看交叉编译结果。
+
+## 附录 C：优先级与建议
+
+| 优先级 | 范围 | 动作 | 预估 |
+|---|---|---|---|
+| **P0** | `storage/seglog.cpp`、`storage/wal.cpp`、`relay/splice_pipe.cpp`、`network/http2/tls_transport.cpp` | 改走 `os::File`/`platform/net_types.hpp`；`tls_transport` 的 SIGPIPE 段用 `#if defined(_WIN32)` 跳过 | 4 个文件、约 300 行改动 |
+| **P0** | `path/filepath.cpp`、`p2p/transport.cpp` | 修 Windows 分支的编译错误（u8string、`SOCK_CLOEXEC`）；**这两处证明 Windows 分支从未编译过** | 2 处小改 |
+| **P1** | `tunnel/net.cpp`、`rpc/transport.cpp` | 把 `::fcntl` 改成 `net_types`/`socket_option` 封装；或明确标注 Windows 不支持并补 `#error` | 2 个文件 |
+| **P1** | CI | 把 `mingw-w64.cmake` 的 `-fsyntax-only` 全量扫描纳入 CI（3 分钟，可拦住 B1 缺陷） | 1 个 job |
+| **P2** | `tunnel/`、`media/`、`bento/net|app/`、`p2p/`、`rpc/`、`os/monitor/` | 按模块移植；`os/monitor` 属「不可移植」，建议维持跳过并写清降级说明 | 按模块排期 |
+
+---
+
+*生成方式：一次性 Python 脚本做特征扫描与表格生成（审计后已清理）；交叉编译用 MinGW-w64 13（-fsyntax-only）；审计时 HEAD = 55ed7e3。*
+*统计：A=145，B1=59，B2=3，C1=4，C2=25，D=9，合计 245。*
