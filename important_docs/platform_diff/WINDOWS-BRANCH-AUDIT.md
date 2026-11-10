@@ -1407,3 +1407,83 @@ Cleanup，**Winsock 引用计数会被减到 0** —— 之后任何模块再 `s
 **误导性日志的成本很高**：它让我先去查超时阈值、再查 watchdog 实现，
 两轮之后才发现根本没有超时机制。**日志文案必须准确描述触发条件**，
 否则它会持续消耗每个后来者的排查时间。
+
+### C.22 **架构级根因**：Windows 的 fiber 是线程绑定的，而 G 会跨 M 迁移
+
+两个 agent **独立**得出了同一结论，证据互相印证。
+
+#### 现象
+
+14 个 `0xC0000409` 全部指向 `Fiber::Impl::entry` 的 `std::terminate()`。
+`SwitchToFiber` **静默 NO-OP**（无返回值、失败不设 `LastError`），调用方以为已切走。
+
+#### 证据（两条独立链）
+
+| 来源 | 证据 |
+|---|---|
+| agent A | NO-OP 打印 `target` 由**别的线程创建**（`created_on=40108` vs 当前 `tid=25656`）；Python 调试器抓到 `read AV @ 0xd19ecffcb8`（**栈地址**） |
+| agent B | 挂起时库打印 `SwitchToFiber NO-OP target=... current=... tid=...`，`target` 一条是 `created_on=0` 的 root fiber、另一条由**另一 tid** 的 `CreateFiber` 创建 |
+
+#### 根因
+
+**Windows 的 fiber 是线程绑定的**：`SwitchToFiber` 只能切到**当前线程**创建的 fiber。
+而 G 会在调度器里**跨 M（线程）迁移** —— 迁移后 `m_caller` / `m_context` 仍指向
+**旧 M 的语境**，于是：
+
+- `SwitchToFiber` 静默失败；
+- 要么 G 永久卡住（`select_lockorder` L3 死锁 40 s、`sync` 300 s 超时）；
+- 要么继续在**错误的栈**上执行（`park_wake_pair` 的栈破坏、AV）。
+
+**这与「栈太小」「隔离器配额」「`DeleteFiber` UAF」都无关**——三个假设都被实测排除。
+
+#### 修法
+
+1. **`JumpContext` 用双信号判 NO-OP**：「切前/切后 `GetCurrentFiber()` 相同」
+   且「TLS 载荷未被覆盖」，两条同时成立即判定切换未发生，返回
+   `{nullptr, nullptr}`，**不假装成功**。
+2. **拒绝跨线程 resume**：`m_context_thread_hash` 记录创建线程，不匹配则拒绝。
+   这是**正确**的方向——`SwitchToFiber` 物理上不能跨线程。
+3. **`entry`/`suspend` 侧改切「线程根 fiber」**（新增 `SwitchToThreadRoot`），
+   **不再 `std::terminate()`**。
+4. **`resume` 侧**标记 `Failed` 而不是继续当 `Running`。
+
+#### 验证（agent 用 `GO2CPP_TEST_FILTER` 逐模块跑）
+
+| 用例 | 修前 | 修后 |
+|---|---|---|
+| `debug_scheduler` | `0xC0000409` | **rc=0 全过** |
+| `scheduler_stress` | `0xC0000409` | **rc=0**（内部 1 个 stress FAIL，非崩溃） |
+| `scheduler`（连跑 2 次） | — | **rc=0 / rc=0** |
+| `channel` / `timer` / `beginner` / `fiber_local` / `parking` | — | **rc=0** |
+| `dynamic` | `0xC0000409` | rc=1（48 个断言失败，不再是崩溃） |
+
+#### 未完成（如实记录）
+
+| 用例 | 状态 |
+|---|---|
+| `sync` | 原 `0xC0000409` → 现在 **rc=124（300 s 超时）**，**形态变差**：被拒后等待链没人唤醒 |
+| `locks` | 仍 watchdog abort（`test_locks.cpp:512`） |
+
+**两条 agent 建议的分歧，我的判断**：
+
+- agent B 建议「**不要拒绝**跨 M resume」；agent A 建议「**拒绝**」。
+- **我采纳「拒绝」** ——因为 MSDN 明确 `SwitchToFiber` 只能切到当前线程的 fiber，
+  跨线程切换物理上不可能，允许只会让失败更晚、更难查。
+- **但 agent B 的后半句是对的**：既然拒绝，就**必须补失败传播**——
+  把 Task 置 `Failed` + `notify_terminal()`，并**唤醒该 G 在 channel / ParkingCondition
+  上的等待节点**。否则就是现在 `sync` 的样子：不崩溃了，但**永远等下去**。
+- **这是下一步的首要任务**：失败传播比「不崩溃」更重要——静默挂起会伪装成超时。
+
+#### 试过并回退的方案（记录下来避免重走）
+
+`initialize_context` 里把 G **锁到当前 M**（`locked_machine`）：
+`scheduler_stress` / `dynamic` / `sync` 全过，但 `test_scheduler` 的「**Join 取消**」
+5 s 饿死（3/3 复现），已回退。
+
+#### 根治方案（超出本轮授权，需要决策）
+
+- **a)** 调度器 Windows 路径给 G 做 **M 亲和 + await 侧可重投**（改 `scheduler.cpp`）；
+- **b)** 自研 Windows x64 上下文切换（参照 `boost::context`，需在 CMake 注册 MASM）。
+
+两者都是**架构级**改动，不是「修 bug」。当前状态（拒绝跨线程 + 切线程根 fiber）
+已经把**崩溃**降级为**挂起**，属于净改善，但不是终局。

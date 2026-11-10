@@ -253,15 +253,29 @@ void TestNativeReversedOrder() {
 
 void TestFiberReversedOrder(Scheduler& scheduler) {
   Watchdog watchdog(40s, "L3 fiber 反向 select");
-  constexpr int kRounds = 5000;
+  // 诊断开关：GO2CPP_L3_ROUNDS 覆盖轮数（默认 5000）。单核 + IDLE 优先级下
+  // 5000 轮可能需要更久；轮数降到 100 仍然卡住才能判定「真死锁」。
+  int rounds = 5000;
+  if (const char* env = std::getenv("GO2CPP_L3_ROUNDS")) {
+    const int parsed = std::atoi(env);
+    if (parsed > 0) {
+      rounds = parsed;
+    }
+  }
+  std::printf("[trace] L3 rounds=%d\n", rounds);
+  std::fflush(stdout);
   auto first = MakeChannel<int>(0);
   auto second = MakeChannel<int>(0);
   auto completed = std::make_shared<std::atomic<int>>(0);
   auto failed = std::make_shared<std::atomic<int>>(0);
 
   auto make_worker = [&](bool reversed) {
-    return go(scheduler, [first, second, reversed, completed, failed] {
-      for (int i = 0; i < kRounds; ++i) {
+    return go(scheduler, [first, second, reversed, completed, failed, rounds] {
+      for (int i = 0; i < rounds; ++i) {
+        if (i % 1000 == 0) {
+          std::printf("[trace] L3 %s i=%d\n", reversed ? "rev" : "fwd", i);
+          std::fflush(stdout);
+        }
         std::vector<SelectCase> cases;
         if (!reversed) {
           cases.push_back(RecvCase(first));
@@ -283,7 +297,7 @@ void TestFiberReversedOrder(Scheduler& scheduler) {
   auto second_worker = make_worker(true);
   first_worker->wait();
   second_worker->wait();
-  Check(failed->load() == 0 && completed->load() == kRounds * 2,
+  Check(failed->load() == 0 && completed->load() == rounds * 2,
         "L3 Fiber 以相反 case 顺序 select 同一组 channel 不死锁");
 }
 
@@ -521,7 +535,18 @@ int main() {
   TestLockSetOrdering();
   TestNativeReversedOrder();
 
-  Scheduler scheduler(4);
+  // 诊断开关：GO2CPP_SELECT_P 覆盖 P（worker）数量（默认 4）。用来验证
+  // 「多 M 并发/迁移」是否为挂起的必要条件。
+  std::size_t processors = 4;
+  if (const char* env = std::getenv("GO2CPP_SELECT_P")) {
+    const int parsed = std::atoi(env);
+    if (parsed > 0) {
+      processors = static_cast<std::size_t>(parsed);
+    }
+  }
+  std::printf("[trace] select P=%zu\n", processors);
+  std::fflush(stdout);
+  Scheduler scheduler(processors);
   scheduler.start();
   TestFiberReversedOrder(scheduler);
   TestSameChannelTwice(scheduler);

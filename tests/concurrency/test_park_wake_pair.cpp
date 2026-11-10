@@ -42,6 +42,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdio>
 #include <memory>
@@ -419,15 +420,36 @@ void TestRepeatedPairing() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // 崩溃定位用：stdout 重定向到管道时默认全缓冲，进程被 0xC0000005 杀掉
+    // 会丢掉全部未刷新的输出，只剩「崩了」这一个事实。改成无缓冲后，崩溃前
+    // 打印的最后一条信息（场景名/场景内进度）就是现场。
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::printf("=== Fiber park/wake 配对测试（GMP + Channel/ParkingCondition）===\n");
     const auto total_started = Clock::now();
 
-    TestChannelParkWakePairing();
-    TestParkingConditionParkWakePairing();
-    TestChannelDroppedWake();
-    TestParkingConditionDroppedWake();
-    TestRepeatedPairing();
+    // 可选场景筛选：`go2cpp_park_wake_pair <n>` 只跑第 n 个场景（1..5），
+    // 便于把崩溃/挂起钉在单个场景上；不带参数跑全部，与 ctest 行为一致。
+    int only = 0;
+    if (argc > 1) {
+        only = std::atoi(argv[1]);
+        std::printf("[scenario] only=%d\n", only);
+    }
+    auto run = [only](int index, void (*scenario)()) {
+        if (only != 0 && only != index) {
+            return;
+        }
+        std::printf("[scenario %d] begin\n", index);
+        scenario();
+        std::printf("[scenario %d] end\n", index);
+    };
+
+    run(1, &TestChannelParkWakePairing);
+    run(2, &TestParkingConditionParkWakePairing);
+    run(3, &TestChannelDroppedWake);
+    run(4, &TestParkingConditionDroppedWake);
+    run(5, &TestRepeatedPairing);
 
     const int failures = go2cpp_tests::g_failures.load();
     const double seconds =

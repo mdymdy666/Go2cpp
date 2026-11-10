@@ -36,6 +36,7 @@
 
 #include "go2cpp/concurrency/detail/context_backend.hpp"
 
+#include <atomic>   // NO-OP 诊断限流（只在失败路径计数）
 #include <cstdio>   // std::fprintf（CreateFiber 失败诊断）
 #include <new>      // std::nothrow（Windows 分支此前从未编译过，缺此头会报 nothrow 未声明）
 
@@ -52,6 +53,33 @@ thread_local Transfer g_payload{nullptr, nullptr};
 
 /// @brief 当前线程是否已 ConvertThreadToFiber（每线程只能转一次）。
 thread_local bool g_thread_is_fiber = false;
+
+/// @brief 当前线程的「根 fiber」——`ConvertThreadToFiber` 返回的句柄。
+/// @details 线程把自己从 OS 栈转成 fiber 后，这个句柄就是线程调度循环
+/// 所在的 fiber。fiber 的 entry 结束时若切不回原调用者（句柄已失效），
+/// 回落到它可以安全地把控制权还给线程，而不是 `std::terminate()`。
+thread_local void* g_thread_root_fiber = nullptr;
+
+/// @brief NO-OP 诊断的输出限流：失败路径不应刷屏。
+std::atomic<int> g_noop_reports{0};
+
+/// @brief 报告一次「SwitchToFiber 什么都没做」。
+/// @param target [in] 传给 `SwitchToFiber` 的目标句柄（不得解引用）。
+/// @param current [in] 切换前后都读到的当前线程 fiber 句柄。
+void ReportSwitchNoOp(void* target, void* current) noexcept {
+  const int seen = g_noop_reports.fetch_add(1, std::memory_order_relaxed);
+  if (seen >= 8) {
+    return;
+  }
+  std::fprintf(stderr,
+               "[go2cpp] SwitchToFiber NO-OP target=%p current=%p "
+               "tid=%lu last_error=%lu (context switch did not happen: "
+               "target context is deleted or belongs to another "
+               "thread)\n",
+               target, current,
+               static_cast<unsigned long>(::GetCurrentThreadId()),
+               static_cast<unsigned long>(::GetLastError()));
+}
 
 /// @brief 创建上下文时打包给 trampoline 的参数。
 struct EntryContext {
@@ -89,19 +117,53 @@ bool EnsureThreadIsFiber() noexcept {
   if (g_thread_is_fiber) {
     return true;
   }
-  if (::ConvertThreadToFiber(nullptr) == nullptr) {
-    // 已转换过（ERROR_ALREADY_FIBER）也算成功
+  void* const fiber = ::ConvertThreadToFiber(nullptr);
+  if (fiber == nullptr) {
+    // 已转换过（ERROR_ALREADY_FIBER）也算成功。此时当前执行流可能已经
+    // 是某个派生 fiber，能知道的只是「当前句柄」，把它当根 fiber 兜底。
     if (::GetLastError() == ERROR_ALREADY_FIBER) {
       g_thread_is_fiber = true;
+      g_thread_root_fiber = ::GetCurrentFiber();
       return true;
     }
     return false;
   }
   g_thread_is_fiber = true;
+  g_thread_root_fiber = fiber;
   return true;
 }
 
 }  // namespace
+
+/**
+ * @brief 把控制权交还本线程的根 fiber（调度循环）；仅在上下文失效时用。
+ *
+ * @return
+ * - **不返回**：切换成功，根 fiber 会继续执行它自己的调度循环；
+ * - false：根 fiber 不存在或已失效（线程尚未转换，或已 ExitThread）——
+ *   调用方必须自行 fail-fast，**不要**在当前栈上继续执行。
+ *
+ * ## 定位
+ * fiber 的 `entry` 结束、或 `suspend()` 要回调用者时，若 `JumpContext`
+ * 报告「切换没有发生」，执行流就留在了 fiber 栈上：调用者收不到任何信号，
+ * 继续执行只会破坏别的 Fiber 的栈。本函数是该场景唯一的**安全出口**。
+ * 写错会怎样：回到一个正在执行别的代码的 fiber → 双栈交错 → 内存破坏。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：只能在当前线程自己的 fiber 上调用。
+ * - 不变量：返回 false 时执行流没有任何变化，调用方必须 fail-fast。
+ */
+bool SwitchToThreadRoot() noexcept {
+  void* const root = g_thread_root_fiber;
+  if (root == nullptr || root == ::GetCurrentFiber()) {
+    return false;
+  }
+  ::SetLastError(ERROR_SUCCESS);
+  ::SwitchToFiber(root);
+  // 根 fiber 若真的存在并接管，本函数不会返回。
+  ReportSwitchNoOp(root, ::GetCurrentFiber());
+  return false;
+}
 
 Context MakeContext(void* /*stack_bottom*/, std::size_t stack_size,
                     Entry entry) noexcept {
@@ -151,9 +213,24 @@ Transfer JumpContext(Context target, const void* data) noexcept {
     return {nullptr, nullptr};
   }
   // 把「我要给对方的」放进 TLS：对方被切回来时会读到（并覆盖）。
-  g_payload.context = ::GetCurrentFiber();
+  void* const before = ::GetCurrentFiber();
+  g_payload.context = before;
   g_payload.data = data;
+  ::SetLastError(ERROR_SUCCESS);
   ::SwitchToFiber(target);
+  // `SwitchToFiber` 没有返回值，失败也不设 `LastError`：目标句柄已删除
+  // （`DeleteFiber`）或属于另一个线程时，它**什么都不做**。此处用两个
+  // 独立信号确认切换确实发生过：
+  //   1. 当前 fiber 是否变了（切到别的 fiber 又立刻切回也算「变过」）；
+  //   2. TLS 载荷是否被对方覆盖（对方切换前一定会写它自己的句柄）。
+  // 两者都没变，说明执行流从未离开本函数——绝不能假装成功返回载荷，否则
+  // 调用方会以为已经挂起，继续在错误的栈上执行，最终 `std::terminate`。
+  const void* const after = ::GetCurrentFiber();
+  if (after == before && g_payload.context == before &&
+      g_payload.data == data) {
+    ReportSwitchNoOp(target, before);
+    return {nullptr, nullptr};
+  }
   // 被切回：g_payload 已被对方覆盖为「对方给我的」
   return g_payload;
 }

@@ -109,6 +109,8 @@ void ScenarioBacklogLatency() {
             started.store(true, std::memory_order_release);
         });
 
+        std::printf("[latency][场景2] sample %d/%d submitted\n", sample + 1,
+                    kSamples);
         Check(WaitUntil([&] { return started.load(std::memory_order_acquire); }, 60s),
               "marker task never started");
         Check(WaitUntil([&] { return backlog_done.load() >= kBacklog; }, 60s),
@@ -179,6 +181,11 @@ void ScenarioIdleLatency() {
 }  // namespace
 
 int main() {
+    // 输出改为无缓冲：该用例在句柄耗尽的旧构建上会挂到墙钟超时（300s），
+    // 全缓冲会把「跑到哪一步」全部吞掉，只剩「无任何输出」。无缓冲后，
+    // 即使被 kill 也能看到最后完成的场景。
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::printf("=== 调度队列延迟测试（runnext 必要性评估）===\n");
     std::printf("[latency][场景1] 空队列启动延迟（基线）\n");
     ScenarioIdleLatency();

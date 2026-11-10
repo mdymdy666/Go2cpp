@@ -1704,6 +1704,14 @@ void PublishFiberDebugMeta(FiberRecord& record) {
 
 }  // namespace
 
+#if defined(_WIN32)
+namespace detail {
+/// Windows 后端的线程级兜底切换点（定义在 context_backend_win32.cpp）。
+/// 成功时不会返回；返回 false 表示线程根 fiber 不可用。
+bool SwitchToThreadRoot() noexcept;
+}  // namespace detail
+#endif
+
 // Impl 只在 fiber.cpp 内使用；保留默认可见性（GCC 对类内定义的成员函数
 // 仍生成 weak 符号，pragma visibility 在这里不改变绑定方式，见 2026-10 实测）。
 struct Fiber::Impl {
@@ -1829,6 +1837,41 @@ struct Fiber::Impl {
         m_asan_caller_bottom = nullptr;
         m_asan_caller_size = 0;
 #endif
+    }
+
+    /// @brief 目标上下文不可达时的收尾：发布 Failed 并放弃句柄。
+    /// @details `JumpContext` 在 Windows 上没有返回值、失败也不设
+    /// `LastError`，失败时后端返回 `Transfer{nullptr,nullptr}` 表示
+    /// 「切换没有发生」。此时调用方仍留在自己的栈上，**绝不能**把它
+    /// 当成挂起：必须发布 Failed 让恢复侧走失败收尾，否则会在错误的栈上
+    /// 继续执行（Windows 上表现为 std::terminate / 0xC0000409）。
+    /// @param message [in] 写入 m_failure 的诊断文本；nullptr 表示不写。
+    GO2CPP_FIBER_NOINLINE void mark_context_switch_aborted(
+        const char* message) noexcept {
+      if (message != nullptr) {
+        try {
+          std::lock_guard<std::mutex> lock(m_failure_mutex);
+          if (!m_failure) {
+            m_failure =
+                std::make_exception_ptr(std::runtime_error(message));
+          }
+        } catch (...) {
+          // 诊断对象分配失败时仍必须完成状态隔离。
+        }
+      }
+      m_function = {};
+      // 句柄既不能再切进去（切换已失败），也不能 DeleteFiber：它可能
+      // 属于另一个线程（fiber 不能跨线程切换），删除会破坏那个线程。
+      // 置空并泄漏这一个句柄，安全优先。
+      m_context = nullptr;
+      m_stack_hot = nullptr;
+      m_stack_growable_active = false;
+      m_record->reason.store(SuspendReason::None,
+                             std::memory_order_release);
+      m_record->state.store(FiberState::Failed,
+                            std::memory_order_release);
+      m_switch.store(StateBits(FiberState::Failed),
+                     std::memory_order_release);
     }
 
     GO2CPP_FIBER_NOINLINE void abandon_suspended(const char* message) noexcept {
@@ -2083,6 +2126,13 @@ struct Fiber::Impl {
         // 把调用者栈上的 fault 误判成这个已完成的 Fiber 栈。
         t_current_growable_stack = nullptr;
         JumpContextFast(self->m_caller, self);
+        // 只有切换失败才会走到这里：m_caller 指向的上下文已失效（父
+        // fiber 已完成/线程已退出），`SwitchToFiber` 什么都没做。此时
+        // 本 fiber 的栈仍在脚下，不能 delete 自己；把控制权交还线程的
+        // 根 fiber（调度循环），由它在 resume 返回处完成收尾。
+#if defined(_WIN32)
+        (void)detail::SwitchToThreadRoot();
+#endif
         std::terminate();
     }
 
@@ -2401,6 +2451,21 @@ struct Fiber::Impl {
         if (GO2CPP_FIBER_UNLIKELY(
                 thread_hash != m_last_resume_thread_hash.load(
                                    std::memory_order_relaxed))) {
+#if defined(_WIN32)
+            // Windows：fiber 的上下文只能在创建它的线程上切换。
+            // 跨线程恢复必须在这里拒绝——切进去会踩另一线程的栈
+            // （实测 0xC0000005），或者被系统静默忽略（NO-OP）后让
+            // 调用方在错误的栈上继续执行。
+            if (m_context_thread_hash != 0 &&
+                thread_hash != m_context_thread_hash) {
+                mark_context_switch_aborted(
+                    "fiber context cannot be resumed on another thread");
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
+                store_errno(caller_errno);
+                return StateBits(FiberState::Failed);
+            }
+#endif
             update_last_thread(thread_hash);
         }
         t_current_growable_stack = m_stack_hot;
@@ -2418,6 +2483,17 @@ struct Fiber::Impl {
         transfer = JumpContextFast(m_context, this);
         // 切回调用者后立即恢复栈边界；随后 m_stack 可能被释放。
         t_current_growable_stack = previous_growable;
+
+        if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
+                                  transfer.data == nullptr)) {
+          // 后端明确表示「切换没有发生」。仍然把自己当成挂起就是灾难：
+          // 恢复侧收不到任何信号，本线程会在错误的栈上继续执行。
+          mark_context_switch_aborted(
+              "fiber context switch did not happen");
+          s_current_fiber = original_caller;
+          store_errno(caller_errno);
+          return StateBits(FiberState::Failed);
+        }
 
         const std::uint32_t after = m_switch.load(std::memory_order_acquire);
         const FiberState state = StateOf(after);
@@ -2536,6 +2612,17 @@ struct Fiber::Impl {
         // 调用者栈上的 fault 被误判为本 Fiber 的栈增长。
         t_current_growable_stack = nullptr;
         const detail::Transfer transfer = JumpContextFast(m_caller, this);
+        if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
+                                  transfer.data == nullptr)) {
+          // 没能切回调用者：把本次挂起撤回为 Failed，并把控制权交还
+          // 线程根 fiber；绝不能假装挂起成功继续执行。
+          mark_context_switch_aborted(
+              "fiber suspend could not reach caller");
+#if defined(_WIN32)
+          (void)detail::SwitchToThreadRoot();
+#endif
+          std::terminate();
+        }
         finish_switch_to_fiber();
         m_caller = transfer.context;
         return true;
@@ -2574,6 +2661,11 @@ struct Fiber::Impl {
             }
             m_context = detail::MakeContext(const_cast<void*>(m_stack->bottom()),
                                             m_stack->usable_size(), &Impl::entry);
+#if defined(_WIN32)
+            // 记录「这个上下文属于哪个线程」：Windows 只能在创建线程上
+            // 恢复它（见 m_context_thread_hash 的注释）。
+            m_context_thread_hash = InitThreadHash();
+#endif
             // 固化一次「实际是否按需增长」；resume/suspend 热路径不再解引用
             // unique_ptr 调用 growable()。
             m_stack_growable_active = m_stack->growable();
@@ -2617,6 +2709,11 @@ struct Fiber::Impl {
     detail::Context m_context{nullptr};
     /// @brief 切换前的调用方上下文；Suspend 时切回它。
     detail::Context m_caller{nullptr};
+    /// @brief 创建当前上下文的线程哈希（仅 Windows 使用）。
+    /// @details Windows 的 fiber 数据块与创建它的线程绑定，跨线程
+    /// `SwitchToFiber` 是未定义行为（实测：静默 NO-OP，或切进另一线程的
+    /// 栈后 0xC0000005）。resume 前用它校验线程归属。
+    std::size_t m_context_thread_hash{0};
     /// @brief 嵌套 Fiber 的父指针（手工父子链）；顶层为 nullptr。
     /// @details 只在首次 resume 时由 `bind_caller` 写入，热路径用 relaxed
     ///          读它跳过重复的加锁父链刷新。

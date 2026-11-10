@@ -88,8 +88,28 @@ bool DeleteFileIfExists(const std::string& path, int* error) {
   }
   if (::DeleteFileW(wpath.c_str()) == 0) {
     const DWORD err = ::GetLastError();
-    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-      return true;  // 幂等
+    if (err == ERROR_FILE_NOT_FOUND) {
+      return true;  // 幂等：文件确实不存在
+    }
+    if (err == ERROR_PATH_NOT_FOUND) {
+      // Windows 把 POSIX 的两种不同语义合并成同一个错误码：
+      //   POSIX ENOENT  （父目录在、文件不在）→ 幂等成功
+      //   POSIX ENOTDIR （父路径是个普通文件）→ **失败**
+      // 这里用父路径的文件属性把两者分开，否则 `a/b/child`（a/b 是文件）
+      // 会被误判成「不存在→成功」，与 Linux 行为不一致。
+      const auto sep = wpath.find_last_of(L"\\/");
+      const std::wstring parent =
+          sep == std::wstring::npos ? std::wstring() : wpath.substr(0, sep);
+      if (!parent.empty()) {
+        const DWORD attr = ::GetFileAttributesW(parent.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+          // 父路径存在但不是目录 → 等价 POSIX ENOTDIR
+          if (error != nullptr) *error = ERROR_DIRECTORY;
+          return false;
+        }
+      }
+      return true;  // 父目录存在或也不存在 → 等价 POSIX ENOENT，幂等
     }
     if (error != nullptr) *error = static_cast<int>(err);
     return false;
