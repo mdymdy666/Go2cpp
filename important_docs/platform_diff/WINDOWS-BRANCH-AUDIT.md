@@ -695,3 +695,58 @@ ec->entry(g_payload);          // JumpContext 在 SwitchToFiber 前写好的 TLS
 
 **已确认**：`0xc0000409` 不是「环境噪声」——它是确定性可复现的，且集中在
 并发相关的 16 个用例上。
+
+### C.8 `0xc0000409` 的两个**负结果**（已排除的假设，避免后人重走）
+
+`0xc0000409` = `STATUS_STACK_BUFFER_OVERRUN`，16 个并发用例挂在它上面。
+本轮做了两个判别实验，**都推翻了我上一轮的猜测**，如实记录：
+
+#### 负结果 1：不是「fiber 栈太小」
+
+假设：`normalize_stack_size` 允许小到 1 页（4 KiB），Windows 的 `CreateFiber`
+不增长栈，于是 `_chkstk` 失败。
+
+**实测反证**：崩溃用例自己打印了
+
+```
+[go2cpp] warning: growable fiber stack unavailable (platform has no SIGSEGV-backed
+stack growth); using fixed stacks of default 128 KiB.
+```
+
+即**它们跑的是 128 KiB 固定栈**，不是 4 KiB。给 `CreateFiber` 加 64 KiB 下限后
+失败数 **43 → 43，零变化**，与此一致。
+
+> 保留该下限仍然有价值（防止真有人传 2048 得到 4 KiB），但它**不是**本 bug 的解。
+
+#### 负结果 2：不是 `CreateFiber` 失败
+
+假设：fiber 数 × 128 KiB 耗尽内存 → `CreateFiber` 返回 NULL → 上层静默存成
+空 `m_context` → `JumpContext` 返回空 Transfer。
+
+**实测反证**：给 `MakeContext` 的失败路径加了 stderr 诊断后重跑，
+`CreateFiber(size=...) failed` **出现 0 次**。
+
+> 这条诊断仍然保留——它把「创建失败」从「静默」变成「可见」，属于永久改进。
+
+#### 由此收敛的方向
+
+排除上面两条后，`0xc0000409` 只剩三种可能，且都指向**同一处**：
+
+| 可能 | 判别实验 | 代价 |
+|---|---|---|
+| 128 KiB 对某些用例**真的不够**（深递归 / 大栈帧） | 把下限从 64 KiB 提到 1 MiB，看是否消失 | 极低 |
+| `/GS` 栈 cookie 在 `CreateFiber` 栈上校验失败 | 对 fiber 相关 TU 试 `/GS-` | 中（降低安全性） |
+| CRT 检测到堆破坏（`__fastfail` 的另一来源） | 用 `Application Verifier` / 页堆 | 中 |
+
+**注意崩溃时机**：用例是「跑 3.8~4.2 秒后」才崩，不是启动即崩。这更像
+「累积到某个规模后越过边界」，而不是「机制一开始就不成立」——倾向于栈不够深
+或堆破坏，**不是** `/GS` 机制性失效。
+
+### C.9 失败集合里的 flaky 成分
+
+`go2cpp_primitives_cancel` 的表现：69 失败那轮**失败**、43 失败那轮**通过**、
+本轮又**失败**。它是**间歇性**的，不是确定性回归。
+
+**这影响所有「失败数」对比**：±1 的差异不足以判断改动有效性，
+至少要看「同一用例集合」的成员变化。后续报告凡是给失败数，都必须同时说明
+是否存在 flaky 用例。

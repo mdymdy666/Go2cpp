@@ -36,7 +36,8 @@
 
 #include "go2cpp/concurrency/detail/context_backend.hpp"
 
-#include <new>  // std::nothrow（Windows 分支此前从未编译过，缺此头会报 nothrow 未声明）
+#include <cstdio>   // std::fprintf（CreateFiber 失败诊断）
+#include <new>      // std::nothrow（Windows 分支此前从未编译过，缺此头会报 nothrow 未声明）
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -111,10 +112,32 @@ Context MakeContext(void* /*stack_bottom*/, std::size_t stack_size,
   if (ec == nullptr) {
     return nullptr;
   }
-  // 注意：CreateFiber 自己分配栈；stack_bottom/stack_size 仅作提示。
-  const SIZE_T size = stack_size == 0 ? 0 : static_cast<SIZE_T>(stack_size);
+  // `CreateFiber` 自己分配栈（`stack_bottom` 被忽略）；传多少就是多少，
+  // **不会像 Linux 的 growable stack 那样按需提交**。
+  //
+  // 上层 `normalize_stack_size` 允许小到 1 页（4 KiB）：调度器历史默认
+  // `fiber_stack_size = 2048` 归一化后正是 4 KiB。在 Linux 上这没问题——
+  // SIGSEGV handler 会把未提交区按需补上；在 Windows 上 4 KiB 连一个带
+  // `/GS` cookie 的中等栈帧都放不下，`_chkstk` 直接 `__fastfail`，表现为
+  // `Exit code 0xc0000409`（STATUS_STACK_BUFFER_OVERRUN）。首轮 ctest 里
+  // 16 个并发用例正是这样挂的。
+  //
+  // 因此设一个下限。这是**有意的平台适配**，代价是「显式要求极小栈以尽早
+  // 触发栈耗尽」的场景在 Windows 上不会那么早触发（见 WindowsCantDo/）。
+  constexpr std::size_t kMinFiberStackBytes = 64U * 1024U;
+  const std::size_t wanted =
+      stack_size < kMinFiberStackBytes ? kMinFiberStackBytes : stack_size;
+  const SIZE_T size = static_cast<SIZE_T>(wanted);
   void* fiber = ::CreateFiber(size, &FiberTrampoline, ec);
   if (fiber == nullptr) {
+    // 静默返回 nullptr 的代价极高：上层 `Fiber::Impl` 会把它存成 m_context，
+    // 之后 `JumpContext(nullptr, ...)` 直接返回空 Transfer，表现为「跑几秒后
+    // 莫名的 __fastfail / 访问违例」，从症状完全看不出是创建失败。
+    // CreateFiber 失败几乎只有两种原因：内存不足（fiber 数 × 栈大小）或 size 非法。
+    std::fprintf(stderr,
+                 "[go2cpp] CreateFiber(size=%zu) failed: GetLastError=%lu\n",
+                 static_cast<std::size_t>(size),
+                 static_cast<unsigned long>(::GetLastError()));
     delete ec;
     return nullptr;
   }
