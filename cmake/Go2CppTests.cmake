@@ -248,11 +248,16 @@ if (GO2CPP_BUILD_TESTS)
     # ---- 场景：channel 互等死锁 → select 语义恢复（timeout / multi / default）----
     # 不依赖 Doctor；只用 channel + select。默认构建只编译 demo、不注册 ctest；
     # 增强构建下由 scenario-channel-deadlock 执行（见文件末尾注册段）。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_channel_deadlock
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenarios/channel_deadlock/channel_deadlock_demo.cpp)
     target_link_libraries(go2cpp_channel_deadlock PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_channel_deadlock PRIVATE
         ${GO2CPP_WARN_FLAGS})
+    endif()
     add_test(NAME go2cpp_tests COMMAND go2cpp_tests)
 
     # ---- 场景：channel 互等死锁 → select 语义恢复（timeout / multi / default）----
@@ -269,6 +274,10 @@ if (GO2CPP_BUILD_TESTS)
 
     # 回放 v5 压力/一致性测试（独立入口）：合成场景默认构建可跑；真实原语
     # 场景需要 GO2CPP_REPLAY=ON（否则测试内部自动 skip 并记为 PASS）。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_replay_v5_stress
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_rwmutex_replay.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay/test_cv_replay.cpp
@@ -283,6 +292,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_replay_v5_stress PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_replay_v5_stress COMMAND go2cpp_replay_v5_stress)
+    endif()
 
     # 并发原语复杂场景 / 随机 fuzz / 死锁检测（正确性）。
     add_executable(go2cpp_concurrency_combinations
@@ -305,6 +315,10 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_concurrency_fuzz COMMAND go2cpp_concurrency_fuzz)
     set_tests_properties(go2cpp_concurrency_fuzz PROPERTIES TIMEOUT 180)
 
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_deadlock_detection
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_deadlock_detection.cpp)
     target_link_libraries(go2cpp_deadlock_detection PRIVATE go2cpp_runtime)
@@ -314,6 +328,7 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_deadlock_detection COMMAND go2cpp_deadlock_detection)
     set_tests_properties(go2cpp_deadlock_detection PROPERTIES TIMEOUT 120)
+    endif()
 
     # debug 记录正确性（ON 构建验证事件守恒/配对/采样语义；OFF 构建验证零记录契约）。
     add_executable(go2cpp_debug_record_correctness
@@ -325,7 +340,12 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_debug_record_correctness COMMAND go2cpp_debug_record_correctness)
     set_tests_properties(go2cpp_debug_record_correctness PROPERTIES TIMEOUT 120)
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     set_tests_properties(go2cpp_replay_v5_stress PROPERTIES TIMEOUT 300)
+    endif()
     # 超时从 30 -> 60 -> 120：go2cpp_tests 是全部单元测试的集合。
     # 随调试模块陆续新增测试（debug_* 七个）后整体耗时约 18~30s，且**偶发**更高：
     # 实测撞过两次 Timeout（一次与 build-bench 并行、一次原因不明），
@@ -375,6 +395,10 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_scheduler_smoke COMMAND go2cpp_scheduler_smoke)
     set_tests_properties(go2cpp_scheduler_smoke PROPERTIES TIMEOUT 30)
 
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_high_load_stress
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/high_load_stress.cpp)
     target_link_libraries(go2cpp_high_load_stress PRIVATE go2cpp_runtime)
@@ -382,6 +406,7 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_high_load_stress PRIVATE
         ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_high_load_stress COMMAND go2cpp_high_load_stress)
+    endif()
 
     add_executable(go2cpp_timer_stress
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_timer_stress.cpp)
@@ -520,6 +545,10 @@ if (GO2CPP_BUILD_TESTS)
     # ---- 批量 syscall（recvmmsg/sendmmsg）与零拷贝（sendfile）----
     # 独立可执行：自带 main，覆盖批量收发、超时/取消、Fiber 内使用、
     # 300 轮随机与 5 个真实场景；不并入 go2cpp_tests，失败时能单独定位。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_net_batch_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_net_batch.cpp)
     target_link_libraries(go2cpp_net_batch_test PRIVATE go2cpp_runtime)
@@ -527,14 +556,20 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_net_batch_test COMMAND go2cpp_net_batch_test)
     set_tests_properties(go2cpp_net_batch_test PROPERTIES TIMEOUT 300)
+    endif()
 
     # 批量/零拷贝基准：不注册 ctest（耗时、随机器负载变化），需要时手动
     # `ninja bench_net_batch && ./bench_net_batch`，结果写 /tmp/net_batch_bench.tsv。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(bench_net_batch
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/bench_net_batch.cpp)
     target_link_libraries(bench_net_batch PRIVATE go2cpp_runtime)
     target_compile_options(bench_net_batch PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    endif()
 
     if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         add_executable(go2cpp_hook_ops_test
@@ -682,6 +717,10 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_state_matrix COMMAND go2cpp_state_matrix)
     set_tests_properties(go2cpp_state_matrix PROPERTIES TIMEOUT 300)
 
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_http2_state_matrix
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_http2_state_matrix.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/connection.cpp
@@ -696,6 +735,7 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_http2_state_matrix COMMAND go2cpp_http2_state_matrix)
     set_tests_properties(go2cpp_http2_state_matrix PROPERTIES TIMEOUT 300)
+    endif()
 
     add_executable(go2cpp_http2_state_desync_repro
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_http2_state_desync_repro.cpp
@@ -842,6 +882,10 @@ if (GO2CPP_BUILD_TESTS)
     # 一个可执行文件包含全部测试段：单元、随机、系统 gzip 互操作、8 个真实场景
     # 与低熵/高熵压测。拆成多个 target 只会重复编译模板实例，没有收益。
     # 依赖：ZLIB 由 go2cpp_compress 的 PUBLIC 依赖传递（ZLIB::ZLIB）。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_compress_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/compress_test_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/compress_test_support.cpp
@@ -861,6 +905,7 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_compress_test COMMAND go2cpp_compress_test)
     # 300s：压测 + 随机测试在 -O2 下约 10s，留足慢机器/Sanitizer 余量。
     set_tests_properties(go2cpp_compress_test PROPERTIES TIMEOUT 300)
+    endif()
 
     # ---- encoding 模块：base64 / hex / binary / csv ----
     # 四个子模块只依赖 error；测试是单个可执行文件，内含单元 / 随机 /
@@ -917,7 +962,11 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_metrics_test COMMAND go2cpp_metrics_test)
     set_tests_properties(go2cpp_metrics_test PROPERTIES TIMEOUT 300)
 
+    # 超时设置跟着目标走：target 被 `if (NOT WIN32)` 排除时，这条也必须排除
+    # —— set_tests_properties 引用不存在的测试会让 configure 直接失败。
+    if (NOT WIN32)
     set_tests_properties(go2cpp_high_load_stress PROPERTIES TIMEOUT 180)
+    endif()
 
     # ---- 孤儿并发/IO 审计测试（2026-10-21 测试固化）----
     # 这 7 个文件长期存在于 tests/ 但没有任何 target 引用（见
@@ -946,6 +995,10 @@ if (GO2CPP_BUILD_TESTS)
     # 二进制直接加参数：--rounds=100 --msgs=100000 --no-gdb。
     # 自带 main，自行汇总 g_errors 并返回非零；挂起由 watchdog（--hang-sec）
     # 判定后 _exit(3)，不会被 TIMEOUT 静默吞掉。
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_channel_thread_stress
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_channel_thread_stress.cpp)
     target_link_libraries(go2cpp_channel_thread_stress PRIVATE go2cpp_runtime)
@@ -958,7 +1011,12 @@ if (GO2CPP_BUILD_TESTS)
                  --rounds=2 --msgs=20000 --scenario=all
                  --hang-sec=60 --no-gdb)
     set_tests_properties(go2cpp_channel_thread_stress PROPERTIES TIMEOUT 300)
+    endif()
 
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_worker_lifecycle
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_worker_lifecycle.cpp)
     target_link_libraries(go2cpp_worker_lifecycle PRIVATE go2cpp_runtime)
@@ -968,6 +1026,7 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_worker_lifecycle COMMAND go2cpp_worker_lifecycle)
     set_tests_properties(go2cpp_worker_lifecycle PROPERTIES TIMEOUT 300)
+    endif()
 
     add_executable(go2cpp_future_audit
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_future_audit.cpp)
@@ -990,6 +1049,10 @@ if (GO2CPP_BUILD_TESTS)
     # 复现器默认 5000 轮；慢机器 + TSan 下余量到 300s。
     set_tests_properties(go2cpp_sync_cancel_stress PROPERTIES TIMEOUT 300)
 
+    # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
+    # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
+    # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
     add_executable(go2cpp_io_audit
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_io_audit.cpp)
     target_link_libraries(go2cpp_io_audit PRIVATE go2cpp_runtime)
@@ -999,6 +1062,7 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_io_audit COMMAND go2cpp_io_audit)
     set_tests_properties(go2cpp_io_audit PROPERTIES TIMEOUT 300)
+    endif()
 
     # ParkingCondition 并发压测（futex 代际字丢唤醒护栏）。
     # 源文件原先只有 run_* 函数没有 main、也没有 target 引用；本轮补 main
@@ -1197,11 +1261,7 @@ if (GO2CPP_BUILD_EXAMPLES)
         config/config_center_full
         tools/control_flow_demo
         tools/control_flow_full
-        network/io_wait_many_demo
         network/network_demo
-        network/websocket_demo
-        network/websocket_full
-        network/sse_demo
         network/sse_basic_demo
         network/sse_full
         concurrency/context_rollback_demo
@@ -1219,7 +1279,6 @@ if (GO2CPP_BUILD_EXAMPLES)
         concurrency/fiber_local_demo
         concurrency/fiber_local_full
         concurrency/fiber_stack_limit_demo
-        concurrency/fiber_stack_limit_full
         concurrency/future_demo
         concurrency/futex_mutex_demo
         network/fd_manager_demo
@@ -1247,6 +1306,18 @@ if (GO2CPP_BUILD_EXAMPLES)
     if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
         list(APPEND GO2CPP_EXAMPLES network/io_hook_demo)
         list(APPEND GO2CPP_EXAMPLES network/io_hook_full)
+    endif()
+    # POSIX-only 示例：源码直接用 <sys/socket.h> / <sys/resource.h> / socketpair，
+    # Windows 无等价实现，也不做 Winsock 仿真移植——与上面的 io_hook_* 同一处理。
+    # Windows 上这些目标**不存在**（ctest 里也没有），不是「跑了但 SKIP」。
+    # 明细见 important_docs/platform_diff/WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    if (NOT WIN32)
+        list(APPEND GO2CPP_EXAMPLES
+            network/io_wait_many_demo
+            network/websocket_demo
+            network/websocket_full
+            network/sse_demo
+            concurrency/fiber_stack_limit_full)
     endif()
     foreach(example_name IN LISTS GO2CPP_EXAMPLES)
         get_filename_component(example_target ${example_name} NAME_WE)

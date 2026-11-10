@@ -565,7 +565,10 @@ CMD does not support UNC paths as current directories.
 | `8c45127` | `Time` 加单参构造（绕 MSVC 重载决议） | 48 | 20 |
 | `46a5f58` | 单参构造移到 `public`；`ucx.hpp` 的 `#include` 加门 | 79 | 20 |
 | `c7a9722` | `time.hpp` `Add()` 的 `duration_cast`；`__attribute__((noinline))` 跨平台；smoke test 补链 `go2cpp_platform`；`RegisterTimer` 加 Windows 门 | **51** | 20 |
-| `80f97ca` | `go2cpp_distributed_trace_test` 整个排除（rpc 不存在） | 待重建 | — |
+| `80f97ca` | `go2cpp_distributed_trace_test` 整个排除（rpc 不存在） | — | — |
+| `5621266` | distributed 的 `add_test`/`set_tests_properties` 按平台重排 | 47 | 20 |
+| `15bb6ce` | `go2cpp_tests` 的 13 个 POSIX-only 源文件 + `test_main.cpp` 入口门 | 38 | 16 |
+| （本轮末） | 5 个 POSIX-only 示例 + 11 个独立测试目标整块 `if (NOT WIN32)` | **0** | **0** |
 
 **48 → 79 是修了前置阻塞后的正常现象**：`time.hpp` / `ucx.hpp` 不通过时，依赖它们的 TU
 根本进不了编译，修通后更多 TU 才开始暴露自己的错误。**错误数不是单调下降的**，
@@ -595,3 +598,47 @@ CMD does not support UNC paths as current directories.
 
 - **Windows 侧 `ctest` 从未跑过**——构建至今未通过，这一项是**空白**，不得声称已验。
 - Windows 侧排除的测试数量会在构建通过后与 Linux 的 **268** 个做差值，**差值本身是跨平台覆盖缺口的量化指标**。
+
+### C.5 Windows 侧 `ctest` 首跑结果（2026-11-10，构建首次通过后）
+
+**这是本项目第一次在 Windows 真机上把构建跑完并执行 `ctest`。** 在此之前
+「Windows 侧测试」完全是空白，任何「跨平台已验证」的说法都缺这一块证据。
+
+| 指标 | 数值 |
+|---|---|
+| 构建结果 | **成功**（0 编译错误 / 0 链接错误） |
+| ctest 用例数 | **178** |
+| 通过 | **109**（61%） |
+| 失败 | **69** |
+| 总耗时 | 113.54 s |
+
+**与 Linux 的对比（这是跨平台覆盖缺口的量化）**：
+
+| 平台 | ctest 用例数 | 说明 |
+|---|---:|---|
+| Linux（`ctest -j1`） | **268** | 基线：0–2 失败 / 3 skipped |
+| Windows | **178** | 差 **90** 个用例 |
+
+**差值的构成**（已确证，不是猜测）：
+
+- `go2cpp_tests` 内部少了 **13 个 POSIX-only 测试文件**（→ 15 个 `run_*` 入口）
+- **11 个独立测试目标**整块排除
+- **5 个 POSIX-only 示例**排除
+- `go2cpp_distributed_trace_test`、`distributed_metadata_store`、
+  `distributed_coordinator_snapshot` 排除（rpc / `<unistd.h>`）
+- `go2cpp_p2p` / `go2cpp_rpc` / `go2cpp_tunnel` 三个模块在 MSVC 下整体 `OFF`
+
+**失败用例的分类（首轮可见 20 个，其余需 `--output-on-failure` 完整日志）**：
+
+| 类 | 数量 | 代表用例 |
+|---|---:|---|
+| `io` / `bufio` | 4 | `go2cpp_bufio_test`、`go2cpp_bufio_stress`、`go2cpp_io_backend_demo/full` |
+| `json` | 3 | `go2cpp_json_test_core_conversion`、`go2cpp_json_test_json_parser`、`go2cpp_json_test_number_contract` |
+| `tools`（CLI/migration/replay） | 3 | `tools-cli`、`tools-migration`、`tools-replay` |
+| `go_api` | 3 | `go_api_net`、`go_api_stress`、`go_api_flag` |
+| `platform` | 1 | `go2cpp_platform_test` |
+| 示例 / 其它 | 6+ | `go2cpp_config_center_full`、`go2cpp_so_manifest_test` 等 |
+
+**这些失败的性质尚未逐一确认**，下一轮的首要任务是：拿到 69 个失败的完整
+`--output-on-failure` 输出，区分「真跨平台语义差异」与「Windows 环境差异
+（路径分隔符 / 控制台代码页 / 时序）」——**不允许笼统归因为「环境问题」**。
