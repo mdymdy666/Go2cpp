@@ -110,3 +110,30 @@ T2 上 TLS 读到 T2 的值、SEH 成功,T1 的 TEB 与 SEH 无污染 —— **�
 - growable stack **接不上** → 显式降级为固定栈，并在 `Scheduler` 初始化时**打印已知警告**
   （现有实现已这样做：`[go2cpp] warning: growable fiber stack unavailable ...`）；
 - 跨上下文异常 → `JumpContext` 不承诺能捕获目标上下文的异常，文档写明。
+
+## 3.1 回归测试 `ctx_tls_trap`：守住「裸 `thread_local` 跨切换」
+
+POC 里加了 `src/tls_trap.cpp`（target `ctx_tls_trap`），同一份源码两种配置实测：
+
+| 配置 | `naive`（裸 `thread_local`） | `fixed`（`noinline` 访问器） | 判定 |
+|---|---|---|---|
+| **Release `/O2`** | 在 T2 上读到 **`0x1111`**（期望 `0x2222`）→ **错误，复现了陷阱** | `0x2222` → 正确 | **符合预期** |
+| **Debug `/Od`** | `0x2222` → 通过 | `0x2222` → 通过 | **符合预期** |
+
+**作用**：有人把跨切换的 TLS 访问改回裸 `thread_local` 时，**Release 下会立刻红**。
+
+### 必须如实说明的覆盖边界（变异验证）
+
+把 `fixed` 的 `noinline` 去掉后，**Release 下 `fixed` 仍读到 `0x2222`，用例仍然 PASS**。
+
+**所以这个测试守住的是「裸 `thread_local` 跨切换」这个根因，它守不住「`noinline` 被删」。**
+后者仍需**代码审查**。
+
+> 这条边界比测试本身更重要：它防止了「有测试就放心」的错觉。
+> 接入时如果只依赖这个回归测试，而没人审查 `noinline`，陷阱仍会重新出现。
+
+### 接入时的等价物
+
+POC 在 `E:\CodexWorkspace\Go2Cpp-poc`（不在仓库），项目的 CTest 跑不到它。
+**接入 `src/concurrency/` 时，这个测试的等价物应落在
+`tests/concurrency/test_context_switch.cpp`**，并在那时接进 CTest。
