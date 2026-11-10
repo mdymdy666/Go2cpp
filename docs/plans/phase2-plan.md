@@ -76,7 +76,7 @@
 |---|---|
 | 1.2.1 **建分平台性能文档骨架**：`docs/perf/README.md` + `linux.md` + `windows.md` | ⏳ |
 | 1.2.2 **Linux 基线**：跑现有 benchmark，按「100ms–1s / 5 轮 / CV<5% / 绑核」记录 | ⏳ |
-| 1.2.3 **Windows 数据**：⚠️ **卡点 K1**——无 Windows 真机，只能写「待测 + 预期方法」 | ⏳ |
+| 1.2.3 **Windows 数据**：**K1 已解除**（MSVC 14.44 + VS2022 可用，构建已通过）。性能数据待测 | 🔄 |
 | 1.2.4 **性能文档与 `#44` 等已有数据对齐** | ⏳ |
 
 ### 任务 1.3 · 上层接口规范化（Error / 日志 / 能力对齐）
@@ -148,7 +148,7 @@
 
 | # | 卡点 | 影响 | 处理 |
 |---|---|---|---|
-| **K1** | **Windows 真机**（无 MSVC 运行环境） | 任务 1.2.3 **无法产出真实 Windows 性能数据** | 文档写「待测 + 方法」，**不编数据** |
+| **K1** ✅ | ~~Windows 真机（无 MSVC 运行环境）~~ **已于 2026-11-10 证伪** | MSVC 一直在 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`，此前只做 MinGW `-fsyntax-only` 从未真机构建 | **已解除**：真机构建 0 错误通过，`ctest` 178 用例（135 通过 / 43 失败），见 `WINDOWS-BRANCH-AUDIT.md` 附录 C |
 | **K2** | `/tmp/refsrc/` 已丢失 | 「开源库对比」无法就地复核 | 按 `12-reference-projects.md 附录 A` 重下 |
 | **K3** | `#42`/`#43` 上游 API 限制 | `io.cpp` token / `SSL_set_fd(int)` | 不修，记录 |
 | **K4** | 55 个 build 目录占磁盘 | 可能影响构建 | 清理到 3-5 个 |
@@ -163,3 +163,16 @@
 | **R1** | 11-10 13:50 | 验收矩阵骨架（60 模块 × 文档判定 × 测试覆盖）+ 3 个 agent 并行（1.1 接线 / 1.2 性能 / 1.3 os 桥接） | 待提交 |
 | **R2** | 11-10 14:20 | 接线完成 **239 → 267**（`255f34b`）；分平台性能文档 **936 行**（`f643b78`）；`os` 桥接 **1090 行**（`5f1c70c`）；`json` 1 MB 对标（`5841b07`） | 已提交 |
 | **R3** | 11-10 14:25 | **`json` SIMD 真相查清**：`json/parser.hpp` 有 SSE2 在用；`json/scan.cpp` 的 AVX2 **是死代码**（无 `-mavx2`、无调用方）；`ParseJson` = Parser(SIMD) + **转 `Json` 树**（慢在这步） | 待提交 |
+
+### 轮次记录 · 2026-11-10 18:00（Windows 真机构建打通）
+
+- **K1 解除**：本机一直有 MSVC（`...2\BuildTools\VC\Tools\MSVC.44.35207`），
+  此前所有「跨平台」只在 MinGW `-fsyntax-only` 层面验证过，从未真机构建。
+- **构建**：`cmake -G "Visual Studio 17 2022" -A x64` + `--build --config Release`
+  → **0 编译错误 / 0 链接错误**（`660f3b1`）。
+- **ctest 首跑**：178 用例 / 109 通过（`660f3b1`）。
+- **首个真 bug**：`FiberTrampoline` 读 `EntryContext::initial`（恒空）而非
+  `thread_local g_payload`，导致所有协程路径 NULL 解引用 → **69 → 43 失败**
+  （135 通过，76%，`644438f`）。
+- **下一步**：剩余 43 = 16 个 `0xc0000409`（`/GS` 栈保护，疑 fiber 栈尺寸/
+  `CreateFiber` 保留提交不匹配）+ 1 SEGFAULT + 26 个普通 `Failed`。
