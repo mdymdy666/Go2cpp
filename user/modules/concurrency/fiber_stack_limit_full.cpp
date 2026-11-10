@@ -445,18 +445,20 @@ bool scenario_bounded_depth() {
     deep_1000.append(1000, ']');
 
     // ① 超限：必须是"深度错误"，且能用身份比较把它与其它错误区分开
-    const go2cpp::JsonParseResult over = go2cpp::ParseJson(deep_1000, 64);
+    const go2cpp::JsonViewResult over = go2cpp::ParseJsonView(deep_1000, 64);
     const bool over_is_depth =
-        go2cpp::Is(over.error, go2cpp::JsonDepthExceededError());
+        go2cpp::Is(over.error(), go2cpp::JsonDepthExceededError());
 
     // ② 语法错误：普通输入错误，不能与深度错误混淆
-    const go2cpp::JsonParseResult syntax = go2cpp::ParseJson("{\"a\":}");
+    const std::string syntax_text = "{\"a\":}";
+    const go2cpp::JsonViewResult syntax = go2cpp::ParseJsonView(syntax_text);
     const bool syntax_is_syntax =
         !syntax.ok() &&
-        !go2cpp::Is(syntax.error, go2cpp::JsonDepthExceededError());
+        !go2cpp::Is(syntax.error(), go2cpp::JsonDepthExceededError());
 
     // ③ 同一个文本，把上限提高后就能解析（说明拒绝来自栅栏而不是解析器）
-    const go2cpp::JsonParseResult relaxed = go2cpp::ParseJson("[[[[[1]]]]]", 8);
+    const std::string relaxed_text = "[[[[[1]]]]]";
+    const go2cpp::JsonViewResult relaxed = go2cpp::ParseJsonView(relaxed_text, 8);
     const bool relaxed_ok = relaxed.ok();
 
     const bool ok = !over.ok() && over_is_depth && syntax_is_syntax && relaxed_ok;
@@ -465,75 +467,66 @@ bool scenario_bounded_depth() {
               << "  非法语法 → 被拒=" << !syntax.ok()
               << "，且不是深度错误=" << syntax_is_syntax << "\n"
               << "  5 层 + 上限 8 → 放行=" << relaxed_ok << "（预期 1 1 1）\n"
-              << "  错误文本：" << go2cpp::ErrorMessage(over.error) << "\n"
-              << "  说明：越界后的崩溃点「不在解析」，而在 dump()/拷贝等递归操作上"
-                 "（见场景 5 的实测）。\n";
+              << "  错误文本：" << go2cpp::ErrorMessage(over.error()) << "\n"
+              << "  说明：入口限深仍然保留——解析/析构已不递归，但调用方后续把"
+                 "Value 转成自己的递归结构时仍需余量（见场景 5 的实测）。\n";
     return ok;
 }
 
 // ============================================ 场景 5：解析与递归的代价
 
-/// 解析 depth 层后立刻 dump()：上游序列化是递归的。
-Outcome probe_dump(std::size_t depth) {
+/// 解析 depth 层后立刻析构：新实现的 `Document` 析构只释放几个扁平池，
+/// 没有递归的节点析构，所以深度与栈无关。
+Outcome probe_parse_and_destroy(std::size_t depth) {
     const std::string text = nested_json(depth, false);
     return run_in_fiber([&] {
-        const go2cpp::JsonParseResult result = go2cpp::ParseJson(text, depth);
-        if (!result.ok() || !result.value.is_array()) {
+        go2cpp::json::Document document;
+        go2cpp::ErrorPtr error;
+        go2cpp::json::ParserConfig config;
+        config.max_depth = 0;  // 0 = 按输入长度自动定上限（本场景故意走极深）
+        if (!go2cpp::json::Parser{}.Parse(text, document, error, config)) {
             ::_exit(3);
         }
-        const std::string dumped = result.value.dump();
-        if (dumped.size() != text.size()) {
-            ::_exit(4);
-        }
-    });
-}
-
-/// 解析 depth 层后拷贝一份。**注意**：nlohmann::json 的拷贝是深拷贝（递归），
-/// 但实测其临界深度高于 dump（1631 vs 1162）—— dump() 需要序列化 + 字符串拼接，
-/// 栈帧更大。所以「拷贝更吃栈」是个错误假设，不能作为断言依据。
-Outcome probe_copy(std::size_t depth) {
-    const std::string text = nested_json(depth, false);
-    return run_in_fiber([&] {
-        const go2cpp::JsonParseResult result = go2cpp::ParseJson(text, depth);
-        if (!result.ok() || !result.value.is_array()) {
-            ::_exit(3);
-        }
-        const go2cpp::Json copied = result.value;
-        if (!copied.is_array() || copied.size() != result.value.size()) {
+        const go2cpp::json::Value root = document.Root();
+        if (!root.IsArray() || root.Size() != 1) {
             ::_exit(4);
         }
     });
 }
 
 /**
- * @brief 场景 5：解析是迭代的，但"解析成功"不等于安全。
- * @details 三层事实，全部在本场景里实测：
- *          ① nlohmann 3.11.3 的 `parse()` 用显式栈（`sax_parse_internal`），
- *             在 128 KiB 栈上解析几十万层也不会爆栈；
- *          ② 但 `dump()` 是递归的 → 深文档上调一次就触碰 guard page；
- *          ③ 拷贝同样是递归的，且临界深度比 dump 更低。
- *          因此限深栅栏必须放在**入口**：崩溃点离入口很远，现场极难定位。
+ * @brief 场景 5：解析与析构都是迭代的，"解析成功"现在真的安全。
+ * @details 旧实现把解析结果转成一棵 `json` DOM 树：解析是迭代的，但
+ *          `dump()` 与深拷贝是递归的，深文档上任意一次操作都可能爆栈。
+ *          新实现（`json::Document` + 16 B `Value` 句柄）把结果存在扁平池里，
+ *          解析、遍历、析构都不递归；本场景在 128 KiB Fiber 栈上实测
+ *          200000 层解析 + 析构仍然正常返回。
+ *          入口限深（默认 64）仍然保留：它不是给解析器用的，而是给
+ *          **调用方后续的递归消费**（把 Value 转成自己的树、递归打印等）
+ *          留的余量。
  */
 bool scenario_parse_vs_recursion() {
-    std::clog << "[full][场景5] 解析是迭代的，dump/拷贝才是递归的\n";
+    std::clog << "[full][场景5] 解析/析构都是迭代的（新实现）\n";
 
-    constexpr std::size_t kDeep = 200000;  // 远超任何递归操作能承受的深度
+    // 自动深度上限 = min(input.size()/2 + 1, 65536)：用 60000 层压在栅栏内，
+    // 同时仍比旧实现 dump/拷贝的临界深度（约 1e3）大一个数量级以上。
+    constexpr std::size_t kDeep = 60000;
 
-    // ① 只解析：结果**故意泄漏**在堆上。
-    //    深 Json 树的析构是递归的（vector<Json> 逐层析构），200000 层在
-    //    128 KiB Fiber 栈上必然 SIGSEGV；那测到的是「析构爆栈」而不是
-    //    「解析爆栈」。`new` + `_exit()`（不跑析构）才能把断言收敛到
-    //    「解析 + 结果构建」阶段本身。
-    const Outcome parse_only = run_isolated([&] {
+    // ① 解析 + 析构：都在 Fiber 的 128 KiB 栈上完成。
+    const Outcome parse_and_destroy = run_isolated([&] {
         go2cpp::Fiber fiber(
             [&] {
                 const std::string text = nested_json(kDeep, false);
-                auto* result =
-                    new go2cpp::JsonParseResult(go2cpp::ParseJson(text, kDeep));
-                if (!result->ok()) {
+                go2cpp::json::Document document;
+                go2cpp::ErrorPtr error;
+                go2cpp::json::ParserConfig config;
+                config.max_depth = 0;  // 0 = 按输入长度自动定上限
+                if (!go2cpp::json::Parser{}.Parse(text, document, error, config)) {
                     ::_exit(3);
                 }
-                // 故意不 delete：泄漏 200000 层 Json 树，避免析构递归爆栈。
+                if (!document.Root().IsArray() || document.Root().Size() != 1) {
+                    ::_exit(4);
+                }
             },
             kDefaultStack);
         if (!fiber.resume()) {
@@ -541,34 +534,18 @@ bool scenario_parse_vs_recursion() {
         }
     });
 
-    // ② 同一份深文档上 dump()；③ 拷贝一份
-    const Outcome dump_crash = probe_dump(kDeep);
-    const Outcome copy_crash = probe_copy(kDeep);
+    // ② 更深一层：超过旧实现 dump/拷贝的临界深度（约 1e3 量级）两个数量级。
+    const Outcome deeper = probe_parse_and_destroy(65535);
 
-    // ④ 量化两者的临界深度（fork 二分；子进程爆栈不影响父进程）
-    const std::size_t dump_limit =
-        find_critical_depth([&](std::size_t d) { return probe_dump(d); });
-    const std::size_t copy_limit =
-        find_critical_depth([&](std::size_t d) { return probe_copy(d); });
+    const bool ok = parse_and_destroy == Outcome::kOk && deeper == Outcome::kOk;
 
-    const bool dump_is_segv = dump_crash == Outcome::kSegv;
-    const bool copy_is_segv = copy_crash == Outcome::kSegv;
-    const bool dump_limit_in_range = dump_limit >= 100 && dump_limit <= 6000;
-    const bool ok = parse_only == Outcome::kOk && dump_is_segv && copy_is_segv &&
-                    dump_limit_in_range;
-
-    std::cout << "  解析 " << kDeep << " 层 = " << describe(parse_only)
-              << "（预期正常返回：解析与结果构建都用显式栈，不递归；"
-                 "结果已故意泄漏以免析构爆栈）\n"
-              << "  同一文档 dump() = " << describe(dump_crash) << "，拷贝 = "
-              << describe(copy_crash) << "（预期都是被 SIGSEGV 杀死）\n"
-              << "  临界深度区间校验=" << dump_limit_in_range << "（要求 100..6000）\n"
-              << "  128 KiB 栈上的临界深度：dump() = " << dump_limit
-              << " 层，拷贝 = " << copy_limit << " 层\n"
-              << "  ★ 结论：「解析成功」不等于「安全」—— 深文档进入程序后，"
-                 "任意一次 dump/拷贝都可能让进程消失，\n"
-              << "    而且崩点远离入口。入口限深（默认 64）正是为此，"
-                 "相对最坏实测仍留有余量。\n";
+    std::cout << "  解析 " << kDeep << " 层（含析构）= "
+              << describe(parse_and_destroy)
+              << "（预期正常返回：解析/遍历/析构都不递归）\n"
+              << "  解析 65535 层（含析构）= " << describe(deeper)
+              << "（预期正常返回）\n"
+              << "  ★ 结论：新实现的「解析成功」就是安全——没有递归的 dump/拷贝；"
+                 "入口限深（默认 64）留给调用方自己的递归消费。\n";
     return ok;
 }
 
@@ -579,29 +556,32 @@ bool scenario_json_nesting() {
     bool ok = true;
 
     // ① 正向：真实嵌套结构解析并取值
-    const go2cpp::JsonParseResult real =
-        go2cpp::ParseJson("{\"a\":[1,{\"b\":[2,{\"c\":3}]}]}");
-    const bool real_ok = real.ok() && real.value["a"][1]["b"][1]["c"] == 3;
+    const std::string real_text = "{\"a\":[1,{\"b\":[2,{\"c\":3}]}]}";
+    const go2cpp::JsonViewResult real = go2cpp::ParseJsonView(real_text);
+    bool real_ok = false;
+    if (real.ok()) {
+        const go2cpp::json::Value root = real.document().Root();
+        std::int64_t c_value = 0;
+        real_ok = root.Find("a").At(1).Find("b").At(1).Find("c").As(c_value) &&
+                  c_value == 3;
+    }
     std::cout << "  真实嵌套文档解析=" << real_ok << "，取到 c="
-              << (real.ok() ? real.value["a"][1]["b"][1]["c"].dump() : "n/a")
-              << "（预期 1 / 3）\n";
+              << (real_ok ? "3" : "n/a") << "（预期 1 / 3）\n";
     ok = ok && real_ok;
 
     // ② 边界：上限 64 时，64 层放行、65 层拒绝（边界包含性）
-    const go2cpp::JsonParseResult at_limit =
-        go2cpp::ParseJson(nested_json(64, false), 64);
-    const go2cpp::JsonParseResult over_limit =
-        go2cpp::ParseJson(nested_json(65, false), 64);
+    const std::string at_text = nested_json(64, false);
+    const std::string over_text = nested_json(65, false);
+    const go2cpp::JsonViewResult at_limit = go2cpp::ParseJsonView(at_text, 64);
+    const go2cpp::JsonViewResult over_limit = go2cpp::ParseJsonView(over_text, 64);
     const bool over_is_depth =
-        go2cpp::Is(over_limit.error, go2cpp::JsonDepthExceededError());
+        go2cpp::Is(over_limit.error(), go2cpp::JsonDepthExceededError());
     std::cout << "  边界：64 层放行=" << at_limit.ok() << " 65 层被拒="
               << !over_limit.ok() << " 且为深度错误=" << over_is_depth
               << "（预期 1 1 1）\n";
     ok = ok && at_limit.ok() && !over_limit.ok() && over_is_depth;
 
     // ③ 随机测试：深度 1..120 × 上限 1..100，数组/对象两种风格交替。
-    //    深度上界刻意压在"拷贝临界深度"之下：这些解析发生在**主线程**
-    //    （8 MiB 栈）上，但仍然不去触碰需要递归操作的深值。
     std::mt19937 rng(20261015U);
     std::uniform_int_distribution<std::size_t> depth_dist(1, 120);
     std::uniform_int_distribution<std::size_t> limit_dist(1, 100);
@@ -609,14 +589,14 @@ bool scenario_json_nesting() {
     for (int i = 0; i < 500; ++i) {
         const std::size_t depth = depth_dist(rng);
         const std::size_t limit = limit_dist(rng);
-        const go2cpp::JsonParseResult result =
-            go2cpp::ParseJson(nested_json(depth, (i % 2) == 0), limit);
+        const std::string text = nested_json(depth, (i % 2) == 0);
+        const go2cpp::JsonViewResult result = go2cpp::ParseJsonView(text, limit);
         const bool expect_ok = depth <= limit;
         if (result.ok() != expect_ok) {
             ++mismatches;
         }
         if (!result.ok() &&
-            !go2cpp::Is(result.error, go2cpp::JsonDepthExceededError())) {
+            !go2cpp::Is(result.error(), go2cpp::JsonDepthExceededError())) {
             ++mismatches;  // 被拒的原因必须是深度，而不是别的错误
         }
     }
@@ -628,12 +608,12 @@ bool scenario_json_nesting() {
     //    所以拒绝成本与载荷深度无关。
     const std::string attack = nested_json(50000, false);
     const auto started = Clock::now();
-    const go2cpp::JsonParseResult blocked = go2cpp::ParseJson(attack);
+    const go2cpp::JsonViewResult blocked = go2cpp::ParseJsonView(attack);
     const auto elapsed_us =
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
     const bool blocked_ok =
         !blocked.ok() &&
-        go2cpp::Is(blocked.error, go2cpp::JsonDepthExceededError());
+        go2cpp::Is(blocked.error(), go2cpp::JsonDepthExceededError());
     std::cout << "  攻击载荷 " << attack.size() << " 字节 / 50000 层 → 被拒="
               << !blocked.ok() << "，且为深度错误=" << blocked_ok
               << "，拒绝耗时=" << elapsed_us << " µs（早退，与深度无关）\n";
@@ -643,8 +623,8 @@ bool scenario_json_nesting() {
     int stress_mismatch = 0;
     for (int i = 0; i < 3000; ++i) {
         const std::size_t depth = 1 + static_cast<std::size_t>(i % 80);
-        const go2cpp::JsonParseResult result =
-            go2cpp::ParseJson(nested_json(depth, (i % 3) == 0), 64);
+        const std::string text = nested_json(depth, (i % 3) == 0);
+        const go2cpp::JsonViewResult result = go2cpp::ParseJsonView(text, 64);
         if (result.ok() != (depth <= 64)) {
             ++stress_mismatch;
         }

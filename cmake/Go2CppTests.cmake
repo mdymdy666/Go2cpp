@@ -1420,6 +1420,7 @@ if (GO2CPP_BUILD_TESTS)
         test_k_inline_vector
         test_number_contract
         test_number_dense
+        test_parse_view
         test_pointer
         test_reflect_cache
         test_scenarios
@@ -1546,6 +1547,7 @@ if (GO2CPP_BUILD_TESTS)
             fiber_thread_switch=fiber_vs_thread_switch.cpp
             sleep_nanos=p0b_sleep_nanos_concurrent_test.cpp
             perf_json=perf_uncovered/bench_json.cpp
+            perf_split=perf_uncovered/bench_split_pv.cpp
             perf_error=perf_uncovered/bench_error.cpp
             perf_resilience=perf_uncovered/bench_resilience.cpp
             perf_trace=perf_uncovered/bench_trace.cpp

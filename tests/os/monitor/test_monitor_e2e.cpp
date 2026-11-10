@@ -11,7 +11,8 @@
 
 #include <chrono>
 
-#include "go2cpp/tools/json.hpp"#include <cstdio>
+#include "go2cpp/json.hpp"
+#include <cstdio>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,7 +25,6 @@
 
 namespace {
 
-using go2cpp::Json;
 using go2cpp::http::Client;
 using go2cpp::http::Status;
 using go2cpp::os::monitor::Aggregator;
@@ -100,30 +100,37 @@ void TestManagerPushAndQuery() {
     GO2CPP_CHECK(latest.ok());
     if (latest.ok()) {
         GO2CPP_CHECK(latest.response->status == Status::OK);
-        const Json body = Json::parse(latest.response->body);
-        GO2CPP_CHECK(body.is_array());
-        GO2CPP_CHECK(body.size() == 2);
-        GO2CPP_CHECK(body[0]["host"].get<std::string>() == "e2e-host-a");
-        GO2CPP_CHECK(body[1]["host"].get<std::string>() == "e2e-host-b");
-        GO2CPP_CHECK(body[1]["mem"]["total_kb"].get<std::uint64_t>() > 0);
-        GO2CPP_CHECK(!body[1]["cpus"].empty());
+        const auto view = go2cpp::ParseJsonView(latest.response->body);
+        GO2CPP_CHECK(view.ok());
+        const auto body = view.document().Root();
+        GO2CPP_CHECK(body.IsArray());
+        GO2CPP_CHECK(body.Size() == 2);
+        GO2CPP_CHECK(body.At(0).Find("host").AsText() == "e2e-host-a");
+        GO2CPP_CHECK(body.At(1).Find("host").AsText() == "e2e-host-b");
+        std::uint64_t total_kb = 0;
+        GO2CPP_CHECK(body.At(1).Find("mem").Find("total_kb").As(total_kb) &&
+                     total_kb > 0);
+        GO2CPP_CHECK(body.At(1).Find("cpus").Size() != 0);
     }
 
     // 查询主机摘要：两台主机各一条，按评分降序。
     auto stats = client.get(BaseUrl(port) + "/api/query/stats");
     GO2CPP_CHECK(stats.ok());
     if (stats.ok()) {
-        const Json body = Json::parse(stats.response->body);
-        GO2CPP_CHECK(body.is_array());
-        GO2CPP_CHECK(body.size() == 2);
-        for (const auto& item : body) {
-            const double score = item["score"].get<double>();
+        const auto view = go2cpp::ParseJsonView(stats.response->body);
+        GO2CPP_CHECK(view.ok());
+        const auto body = view.document().Root();
+        GO2CPP_CHECK(body.IsArray());
+        GO2CPP_CHECK(body.Size() == 2);
+        for (std::size_t i = 0; i < body.Size(); ++i) {
+            const auto item = body.At(i);
+            const double score = item.Find("score").As<double>();
             GO2CPP_CHECK(score >= 0.0);
             GO2CPP_CHECK(score <= 100.0);
-            GO2CPP_CHECK(item["cpu_percent"].get<double>() >= 0.0);
+            GO2CPP_CHECK(item.Find("cpu_percent").As<double>() >= 0.0);
         }
-        const double first_score = body[0]["score"].get<double>();
-        const double second_score = body[1]["score"].get<double>();
+        const double first_score = body.At(0).Find("score").As<double>();
+        const double second_score = body.At(1).Find("score").As<double>();
         GO2CPP_CHECK(first_score >= second_score);
     }
 
@@ -132,25 +139,30 @@ void TestManagerPushAndQuery() {
     GO2CPP_CHECK(kernel.ok());
     if (kernel.ok()) {
         GO2CPP_CHECK(kernel.response->status == Status::OK);
-        const Json body = Json::parse(kernel.response->body);
-        GO2CPP_CHECK(body.is_array());
-        GO2CPP_CHECK(body.size() == 2);
+        const auto view = go2cpp::ParseJsonView(kernel.response->body);
+        GO2CPP_CHECK(view.ok());
+        const auto body = view.document().Root();
+        GO2CPP_CHECK(body.IsArray());
+        GO2CPP_CHECK(body.Size() == 2);
         bool found = false;
-        for (const auto& item : body) {
-            if (item["host"].get<std::string>() != "e2e-host-a") {
+        for (std::size_t i = 0; i < body.Size(); ++i) {
+            const auto item = body.At(i);
+            if (item.Find("host").AsText() != "e2e-host-a") {
                 continue;
             }
             found = true;
-            GO2CPP_CHECK(item["syscall"]["active"].get<bool>());
-            GO2CPP_CHECK(item["syscall"]["total"].get<std::uint64_t>() == 1234);
-            GO2CPP_CHECK(item["syscall"]["top"].size() == 1);
-            GO2CPP_CHECK(item["syscall"]["top"][0]["name"].get<std::string>() ==
-                         "write");
-            GO2CPP_CHECK(item["sched"]["switches"].get<std::uint64_t>() == 42);
-            GO2CPP_CHECK(item["sched"]["wait_count"].get<std::uint64_t>() == 10);
-            GO2CPP_CHECK(item["futex"]["wait_count"].get<std::uint64_t>() == 7);
-            GO2CPP_CHECK(item["futex"]["wake_count"].get<std::uint64_t>() == 5);
-            GO2CPP_CHECK(item["futex"]["wait_wake_ratio"].get<double>() > 1.3);
+            const auto syscall = item.Find("syscall");
+            GO2CPP_CHECK(syscall.Find("active").As<bool>());
+            GO2CPP_CHECK(syscall.Find("total").As<std::uint64_t>() == 1234);
+            GO2CPP_CHECK(syscall.Find("top").Size() == 1);
+            GO2CPP_CHECK(syscall.Find("top").At(0).Find("name").AsText() == "write");
+            const auto sched = item.Find("sched");
+            GO2CPP_CHECK(sched.Find("switches").As<std::uint64_t>() == 42);
+            GO2CPP_CHECK(sched.Find("wait_count").As<std::uint64_t>() == 10);
+            const auto futex = item.Find("futex");
+            GO2CPP_CHECK(futex.Find("wait_count").As<std::uint64_t>() == 7);
+            GO2CPP_CHECK(futex.Find("wake_count").As<std::uint64_t>() == 5);
+            GO2CPP_CHECK(futex.Find("wait_wake_ratio").As<double>() > 1.3);
         }
         GO2CPP_CHECK(found);
     }
@@ -159,9 +171,11 @@ void TestManagerPushAndQuery() {
     auto health = client.get(BaseUrl(port) + "/api/health");
     GO2CPP_CHECK(health.ok());
     if (health.ok()) {
-        const Json body = Json::parse(health.response->body);
-        GO2CPP_CHECK(body["status"].get<std::string>() == "ok");
-        GO2CPP_CHECK(body["received"].get<std::uint64_t>() >= 2);
+        const auto view = go2cpp::ParseJsonView(health.response->body);
+        GO2CPP_CHECK(view.ok());
+        const auto body = view.document().Root();
+        GO2CPP_CHECK(body.Find("status").AsText() == "ok");
+        GO2CPP_CHECK(body.Find("received").As<std::uint64_t>() >= 2);
     }
 
     // 非法 JSON：400，并计入 rejected。

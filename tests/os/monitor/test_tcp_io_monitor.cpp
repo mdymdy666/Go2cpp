@@ -24,7 +24,8 @@
 
 #include <arpa/inet.h>
 
-#include "go2cpp/tools/json.hpp"#include <fcntl.h>
+#include "go2cpp/json.hpp"
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
@@ -68,7 +69,6 @@
 
 namespace {
 
-using go2cpp::Json;
 using go2cpp::os::monitor::Aggregator;
 using go2cpp::os::monitor::AggregatorConfig;
 using go2cpp::os::monitor::FileIoMonitor;
@@ -1766,24 +1766,25 @@ void TestManagerKernelEndpoint() {
     auto response = client.get(url);
     GO2CPP_CHECK(response.ok());
     if (response.ok()) {
-        const Json body = Json::parse(response.response->body);
-        GO2CPP_CHECK(body.is_array());
-        GO2CPP_CHECK(body.size() == 1);
-        if (body.is_array() && !body.empty()) {
-            const Json& item = body[0];
-            GO2CPP_CHECK(item["host"].get<std::string>() == "tcp-io-host");
-            GO2CPP_CHECK(item["tcp"]["active"].get<bool>());
-            GO2CPP_CHECK(item["tcp"]["rtt_source"].get<std::string>() ==
-                         "tcp_probe");
-            GO2CPP_CHECK(item["tcp"]["retransmits"].get<std::uint64_t>() == 9);
-            GO2CPP_CHECK(item["tcp"]["top"].size() == 1);
-            GO2CPP_CHECK(item["tcp"]["top"][0]["retransmits"]
-                             .get<std::uint64_t>() == 4);
-            GO2CPP_CHECK(item["fileio"]["active"].get<bool>());
-            GO2CPP_CHECK(item["fileio"]["read_count"].get<std::uint64_t>() == 30);
-            GO2CPP_CHECK(item["fileio"]["top"].size() == 1);
-            GO2CPP_CHECK(item["fileio"]["top"][0]["comm"].get<std::string>() ==
-                         "worker");
+        const auto view = go2cpp::ParseJsonView(response.response->body);
+        GO2CPP_CHECK(view.ok());
+        const auto body = view.document().Root();
+        GO2CPP_CHECK(body.IsArray());
+        GO2CPP_CHECK(body.Size() == 1);
+        if (body.IsArray() && body.Size() != 0) {
+            const auto item = body.At(0);
+            GO2CPP_CHECK(item.Find("host").AsText() == "tcp-io-host");
+            const auto tcp = item.Find("tcp");
+            GO2CPP_CHECK(tcp.Find("active").As<bool>());
+            GO2CPP_CHECK(tcp.Find("rtt_source").AsText() == "tcp_probe");
+            GO2CPP_CHECK(tcp.Find("retransmits").As<std::uint64_t>() == 9);
+            GO2CPP_CHECK(tcp.Find("top").Size() == 1);
+            GO2CPP_CHECK(tcp.Find("top").At(0).Find("retransmits").As<std::uint64_t>() == 4);
+            const auto fileio = item.Find("fileio");
+            GO2CPP_CHECK(fileio.Find("active").As<bool>());
+            GO2CPP_CHECK(fileio.Find("read_count").As<std::uint64_t>() == 30);
+            GO2CPP_CHECK(fileio.Find("top").Size() == 1);
+            GO2CPP_CHECK(fileio.Find("top").At(0).Find("comm").AsText() == "worker");
         }
     }
     manager.Stop();

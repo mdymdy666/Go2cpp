@@ -274,11 +274,13 @@ void TestStatusAndQueue() {
 
     // JSON 版本可被项目 JSON 解析。
     GO2CPP_CHECK(harness.RoundTrip("status json", 8, &payload, &kind));
-    const auto parsed = go2cpp::ParseJson(payload);
+    const auto parsed = go2cpp::ParseJsonView(payload);
     GO2CPP_CHECK(parsed.ok());
-    GO2CPP_CHECK(parsed.value["schema"] == "go2cpp.diagnostic.status/1");
-    GO2CPP_CHECK(parsed.value["schedulers"].is_array());
-    GO2CPP_CHECK(parsed.value["modules"].is_array());
+    const auto status_root = parsed.document().Root();
+    GO2CPP_CHECK(status_root.Find("schema").AsText() ==
+                 "go2cpp.diagnostic.status/1");
+    GO2CPP_CHECK(status_root.Find("schedulers").IsArray());
+    GO2CPP_CHECK(status_root.Find("modules").IsArray());
 
     // 未知命令 -> error 帧。
     GO2CPP_CHECK(harness.RoundTrip("no-such-command", 9, &payload, &kind));
@@ -730,7 +732,7 @@ void TestDiagnosticFiber() {
     GO2CPP_CHECK(harness.RoundTrip("inject-fiber fn=traverse json=1", 1,
                                    &payload, &kind));
     GO2CPP_CHECK(kind == DiagnosticFrameKind::kResponse);
-    const auto parsed = go2cpp::ParseJson(payload);
+    const auto parsed = go2cpp::ParseJsonView(payload);
     GO2CPP_CHECK(parsed.ok());
     if (!parsed.ok()) {
         harness.Stop();
@@ -739,12 +741,14 @@ void TestDiagnosticFiber() {
         scheduler.shutdown();
         return;
     }
-    GO2CPP_CHECK(parsed.value["schema"] == "go2cpp.diagnostic.inject-fiber/1");
-    GO2CPP_CHECK(parsed.value["result"]["context"]["managed"].get<bool>());
-    GO2CPP_CHECK(parsed.value["result"]["context"]["gid"].get<std::int64_t>() >
-                 0);
-    GO2CPP_CHECK(parsed.value["result"]["tasks"].is_array());
-    GO2CPP_CHECK(parsed.value["result"]["processors"].is_array());
+    const auto inject_root = parsed.document().Root();
+    GO2CPP_CHECK(inject_root.Find("schema").AsText() ==
+                 "go2cpp.diagnostic.inject-fiber/1");
+    const auto context = inject_root.Find("result").Find("context");
+    GO2CPP_CHECK(context.Find("managed").As<bool>());
+    GO2CPP_CHECK(context.Find("gid").As<std::int64_t>() > 0);
+    GO2CPP_CHECK(inject_root.Find("result").Find("tasks").IsArray());
+    GO2CPP_CHECK(inject_root.Find("result").Find("processors").IsArray());
 
     // 未注册函数 -> 错误。
     GO2CPP_CHECK(harness.RoundTrip("inject-fiber fn=nope", 2, &payload, &kind));

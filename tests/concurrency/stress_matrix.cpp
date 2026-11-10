@@ -62,7 +62,6 @@
 #include "go2cpp/concurrency/timed_mutex.hpp"
 #include "go2cpp/context.hpp"
 #include "go2cpp/error.hpp"
-#include "go2cpp/error/compat.hpp"
 #include "go2cpp/fiber.hpp"
 #include "go2cpp/future.hpp"
 #include "go2cpp/go.hpp"
@@ -442,18 +441,21 @@ std::uint64_t SeedFor(const StructureInfo& info, Scenario scenario, int round) {
            static_cast<std::uint64_t>(round);
 }
 
-/** @brief 旧版 ErrorPtr 没有 Code()，经 compat 适配到类型链体系后取错误码。 */
+/** @brief 旧版 ErrorPtr 没有 Code()，按文本叶子化到类型链体系后取错误码。 */
 go2cpp::error::ErrorCode CodeOf(const ErrorPtr& error) {
     if (!error) {
         return go2cpp::error::ErrorCode::kUnknown;
     }
-    const auto typed = go2cpp::error::FromLegacy(error);
+    const auto typed = go2cpp::error::NewError(error->Message());
     return typed ? typed->Code() : go2cpp::error::ErrorCode::kUnknown;
 }
 
-/** @brief 旧版错误适配后的类型名与继承深度（用于类型链断言）。 */
+/** @brief 旧版错误叶子化后的类型名（用于类型链断言）。 */
 std::string TypeNameOf(const ErrorPtr& error) {
-    const auto typed = go2cpp::error::FromLegacy(error);
+    if (!error) {
+        return {};
+    }
+    const auto typed = go2cpp::error::NewError(error->Message());
     return typed ? std::string(typed->TypeName()) : std::string();
 }
 

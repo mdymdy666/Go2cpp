@@ -157,11 +157,9 @@ void run_debug_cli_tests() {
         std::string json_text;
         GO2CPP_CHECK(RunDump(json_command, *fixture.scheduler, &json_text, &error));
         bool parsed = false;
-        try {
-            const auto value = go2cpp::Json::parse(json_text);
-            parsed = value.contains("scheduler");
-        } catch (...) {
-            parsed = false;
+        {
+            const auto view = go2cpp::ParseJsonView(json_text);
+            parsed = view.ok() && !view.document().Root().Find("scheduler").IsNull();
         }
         GO2CPP_CHECK(parsed);
 
@@ -262,11 +260,11 @@ void run_debug_cli_tests() {
         std::string json_text;
         GO2CPP_CHECK(RunEventsDump(json_cmd, collector, &json_text, &error));
         bool parsed = false;
-        try {
-            const auto value = go2cpp::Json::parse(json_text);
-            parsed = value.contains("events") && value["events"].size() == 7;
-        } catch (...) {
-            parsed = false;
+        {
+            const auto view = go2cpp::ParseJsonView(json_text);
+            const auto root = view.document().Root();
+            parsed = view.ok() && !root.Find("events").IsNull() &&
+                     root.Find("events").Size() == 7;
         }
         GO2CPP_CHECK(parsed);
 

@@ -13,9 +13,10 @@
 // 必须显式判断平台并自带实现，而不是链接到这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-#include "go2cpp/json.hpp"
+#include "go2cpp/json/json_build.hpp"
 
 #include <cstdint>
+#include <string>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,27 +45,29 @@ namespace {
  *          需要链接 psapi（-lpsapi）；本 TU 在 Windows 构建中被 CMake 排除，
  *          因此这里只保证语法与语义正确，接入 Windows 构建时补链接项。
  *
- * @return 仅含真实采集到的字段的 JSON 对象；全部失败时返回空对象。
+ * @return 仅含真实采集到的字段的 JSON 对象文本；全部失败时返回 `{}`。
  */
-[[maybe_unused]] Json ProcessStats() {
-    Json out = Json::object();
+[[maybe_unused]] std::string ProcessStats() {
+    json::JsonBuilder out;
+    out.BeginObject();
     // step1: 工作集 / 提交大小 / 峰值工作集（GetProcessMemoryInfo）。
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = static_cast<DWORD>(sizeof(counters));
     if (::GetProcessMemoryInfo(::GetCurrentProcess(),
                                reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
                                static_cast<DWORD>(sizeof(counters))) != 0) {
-        out["vm_rss_kb"] = static_cast<std::uint64_t>(counters.WorkingSetSize) / 1024U;
-        out["vm_size_kb"] = static_cast<std::uint64_t>(counters.PagefileUsage) / 1024U;
-        out["vm_hwm_kb"] =
-            static_cast<std::uint64_t>(counters.PeakWorkingSetSize) / 1024U;
+        out.Key("vm_rss_kb").Uint(static_cast<std::uint64_t>(counters.WorkingSetSize) / 1024U);
+        out.Key("vm_size_kb").Uint(static_cast<std::uint64_t>(counters.PagefileUsage) / 1024U);
+        out.Key("vm_hwm_kb").Uint(
+            static_cast<std::uint64_t>(counters.PeakWorkingSetSize) / 1024U);
     }
     // step2: 句柄数（等价于 Linux 的 fd_count）；失败则保持字段缺失。
     DWORD handles = 0;
     if (::GetProcessHandleCount(::GetCurrentProcess(), &handles) != 0) {
-        out["fd_count"] = static_cast<std::uint64_t>(handles);
+        out.Key("fd_count").Uint(static_cast<std::uint64_t>(handles));
     }
-    return out;
+    out.EndObject();
+    return out.Take();
 }
 
 }  // namespace
@@ -91,7 +94,11 @@ namespace {
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -1209,43 +1216,47 @@ std::string DebugServer::HandleJsonCommand(const std::string& line) {
                JsonEscape(code) + "\",\"message\":\"" + JsonEscape(message) +
                "\"}}\n";
     };
-    const auto parsed = go2cpp::ParseJson(line);
-    if (!parsed.ok()) {
+    // 只读解析：结果直接留在 Document 的扁平池里，不再转成一棵 DOM 树。
+    json::Document request_doc;
+    ErrorPtr request_error;
+    if (!json::Parser{}.Parse(line, request_doc, request_error)) {
         return fail("protocol", "invalid JSON request");
     }
-    const Json& request = parsed.value;
-    if (!request.is_object()) {
+    const json::Value request = request_doc.Root();
+    if (!request.IsObject()) {
         return fail("protocol", "request must be a JSON object");
     }
-    if (request.contains("id")) {
-        if (!request["id"].is_number_integer()) {
+    const json::Value id_value = request.Find("id");
+    if (!id_value.IsNull()) {
+        if (!id_value.IsInt()) {
             return fail("protocol", "id must be an integer");
         }
-        id = request["id"].get<std::int64_t>();
+        id = id_value.As<std::int64_t>();
     }
-    const std::string cmd = request.value("cmd", std::string{});
+    std::string cmd;
+    request.Find("cmd").As(cmd);
     try {
         if (cmd == "status") {
-            Json data = Json::object();
-            data["pid"] = static_cast<std::int64_t>(::getpid());
-            Json goroutines = Json::object();
-            Json runqueue = Json::object();
             std::int64_t running = 0;
             std::int64_t waiting = 0;
             std::int64_t total = 0;
             std::int64_t runnable_total = 0;
             std::int64_t runnable_global = 0;
-            Json per_processor = Json::array();
+            std::vector<std::int64_t> per_processor;
+            std::string scheduler_fragment;
             const DumpPayload scheduler_payload = Dump("scheduler");
             if (scheduler_payload.available) {
-                const auto snapshot = go2cpp::ParseJson(scheduler_payload.json);
-                if (snapshot.ok()) {
-                    const Json& sched = snapshot.value;
-                    if (sched.contains("tasks") && sched["tasks"].is_array()) {
-                        total = static_cast<std::int64_t>(sched["tasks"].size());
-                        for (const auto& task : sched["tasks"]) {
-                            const std::string state =
-                                task.value("state", std::string{});
+                json::Document scheduler_doc;
+                ErrorPtr scheduler_error;
+                if (json::Parser{}.Parse(scheduler_payload.json, scheduler_doc,
+                                         scheduler_error)) {
+                    const json::Value sched = scheduler_doc.Root();
+                    const json::Value tasks = sched.Find("tasks");
+                    if (tasks.IsArray()) {
+                        total = static_cast<std::int64_t>(tasks.Size());
+                        for (std::size_t i = 0; i < tasks.Size(); ++i) {
+                            std::string state;
+                            tasks.At(i).Find("state").As(state);
                             if (state == "kRunning") {
                                 ++running;
                             } else if (state == "kWaiting") {
@@ -1253,52 +1264,69 @@ std::string DebugServer::HandleJsonCommand(const std::string& line) {
                             }
                         }
                     }
-                    runnable_total = sched.value("runnable_total", 0);
-                    runnable_global = sched.value("runnable_global", 0);
-                    if (sched.contains("processors") &&
-                        sched["processors"].is_array()) {
-                        for (const auto& processor : sched["processors"]) {
-                            per_processor.push_back(
-                                processor.value("queued", 0));
+                    sched.Find("runnable_total").As(runnable_total);
+                    sched.Find("runnable_global").As(runnable_global);
+                    const json::Value processors = sched.Find("processors");
+                    if (processors.IsArray()) {
+                        for (std::size_t i = 0; i < processors.Size(); ++i) {
+                            std::int64_t queued = 0;
+                            processors.At(i).Find("queued").As(queued);
+                            per_processor.push_back(queued);
                         }
                     }
-                    data["scheduler"] = sched;
-                } else {
-                    data["scheduler"] = nullptr;
+                    std::string text;
+                    if (json::Write(sched, &text)) {
+                        scheduler_fragment = std::move(text);
+                    }
                 }
-            } else {
-                data["scheduler"] = nullptr;
             }
-            goroutines["total"] = total;
-            goroutines["running"] = running;
-            goroutines["runnable"] = runnable_total;
-            goroutines["blocked"] = waiting;
-            runqueue["total"] = runnable_total;
-            runqueue["global"] = runnable_global;
-            runqueue["per_p"] = std::move(per_processor);
-            data["goroutines"] = std::move(goroutines);
-            data["runqueue"] = std::move(runqueue);
+            json::JsonBuilder data;
+            data.BeginObject();
+            data.Key("pid").Int(static_cast<std::int64_t>(::getpid()));
+            data.Key("scheduler");
+            if (scheduler_fragment.empty()) {
+                data.Null();
+            } else {
+                data.RawJson(scheduler_fragment);
+            }
+            data.Key("goroutines").BeginObject();
+            data.Key("total").Int(total);
+            data.Key("running").Int(running);
+            data.Key("runnable").Int(runnable_total);
+            data.Key("blocked").Int(waiting);
+            data.EndObject();
+            data.Key("runqueue").BeginObject();
+            data.Key("total").Int(runnable_total);
+            data.Key("global").Int(runnable_global);
+            data.Key("per_p").BeginArray();
+            for (const std::int64_t queued : per_processor) {
+                data.Int(queued);
+            }
+            data.EndArray();
+            data.EndObject();
+            data.EndObject();
             return "{\"id\":" + std::to_string(id) +
-                   ",\"ok\":true,\"data\":" + data.dump() + "}\n";
+                   ",\"ok\":true,\"data\":" + data.Take() + "}\n";
         }
         if (cmd == "dump") {
             std::string component = "all";
-            if (request.contains("sections") &&
-                request["sections"].is_array()) {
-                for (const auto& section : request["sections"]) {
-                    if (!section.is_string()) {
+            const json::Value sections = request.Find("sections");
+            if (sections.IsArray()) {
+                for (std::size_t i = 0; i < sections.Size(); ++i) {
+                    const json::Value section = sections.At(i);
+                    if (!section.IsString()) {
                         continue;
                     }
                     const std::string mapped =
-                        MapSectionToComponent(section.get<std::string>());
+                        MapSectionToComponent(std::string(section.AsText()));
                     if (!mapped.empty()) {
                         component = mapped;
                         break;
                     }
                 }
             }
-            const std::string format =
-                request.value("format", std::string("text"));
+            std::string format = "text";
+            request.Find("format").As(format);
             const DumpPayload payload = Dump(component);
             std::string data;
             if (format == "json") {
@@ -1455,44 +1483,45 @@ std::size_t HttpQuerySize(const std::string& query, const std::string& key,
     }
 }
 
-Json ParseJsonOrNull(const std::string& text) {
-    const JsonParseResult parsed = ParseJson(text);
-    if (!parsed.ok()) {
-        return Json();
-    }
-    return parsed.value;
-}
-
-std::string ComponentSchema(const Json& value) {
-    if (!value.is_object() || !value.contains("schema") ||
-        !value["schema"].is_string()) {
+std::string ComponentSchema(const json::Value& value) {
+    if (!value.IsObject()) {
         return {};
     }
-    return value["schema"].get<std::string>();
+    const json::Value schema = value.Find("schema");
+    if (!schema.IsString()) {
+        return {};
+    }
+    return std::string(schema.AsText());
 }
 
-bool SchemaMentions(const Json& value, const char* needle) {
+bool SchemaMentions(const json::Value& value, const char* needle) {
     return ComponentSchema(value).find(needle) != std::string::npos;
 }
 
 /// 资源注册表按 kind 的存活计数（只读；不保存对象指针）。
-Json ResourceKindCounts() {
-    Json counts = Json::object();
+std::string ResourceKindCounts() {
+    std::map<std::string, std::size_t> counts;
     const std::vector<ResourceInfo> resources = SnapshotResources();
     for (const ResourceInfo& info : resources) {
         if (!info.alive) {
             continue;
         }
         const char* name = ResourceKindName(info.kind);
-        const std::string key = name == nullptr ? "kUnknown" : name;
-        counts[key] = counts.value(key, 0U) + 1U;
+        ++counts[name == nullptr ? "kUnknown" : name];
     }
-    return counts;
+    json::JsonBuilder out;
+    out.BeginObject();
+    for (const auto& entry : counts) {
+        out.Key(entry.first).Uint(entry.second);
+    }
+    out.EndObject();
+    return out.Take();
 }
 
 /// 读 /proc/self 的 RSS/VSZ/线程/fd；失败字段留空（不编造）。
-Json ProcessStats() {
-    Json out = Json::object();
+std::string ProcessStats() {
+    json::JsonBuilder out;
+    out.BeginObject();
     std::ifstream status("/proc/self/status");
     std::string line;
     const auto take_kb = [&out](const std::string& text, const char* prefix,
@@ -1502,7 +1531,9 @@ Json ProcessStats() {
         }
         const std::string rest = text.substr(std::strlen(prefix));
         try {
-            out[field] = std::stoull(rest);
+            // 先取到值再写 key：stoull 失败时不能留下「key 有个冒号没值」的半截 JSON。
+            const std::uint64_t value = std::stoull(rest);
+            out.Key(field).Uint(value);
         } catch (...) {
         }
     };
@@ -1521,13 +1552,14 @@ Json ProcessStats() {
         }
         ::closedir(dir);
         // 去掉 "." 与 ".." 两个目录项。
-        out["fd_count"] = fd_count >= 2 ? fd_count - 2 : 0;
+        out.Key("fd_count").Uint(fd_count >= 2 ? fd_count - 2 : 0);
     }
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) == 0) {
-        out["fd_limit"] = static_cast<std::uint64_t>(limit.rlim_cur);
+        out.Key("fd_limit").Uint(static_cast<std::uint64_t>(limit.rlim_cur));
     }
-    return out;
+    out.EndObject();
+    return out.Take();
 }
 
 /// 读满一个 HTTP 请求头（最多 kMaxHttpRequestBytes / 1s）。
@@ -1769,100 +1801,157 @@ std::string DebugServer::HandleHttpRequest(const std::string& target) const {
     const std::string query =
         question == std::string::npos ? std::string() : target.substr(question + 1);
     const std::uint64_t now = NowNs();
+    const std::int64_t pid = static_cast<std::int64_t>(::getpid());
+    const std::uint64_t uptime = m_started_ns == 0U ? 0U : now - m_started_ns;
 
-    Json out = Json::object();
-    out["version"] = 1;
-    out["pid"] = static_cast<std::int64_t>(::getpid());
-    out["steady_ns"] = now;
-    out["uptime_ns"] = m_started_ns == 0U ? 0U : now - m_started_ns;
-    out["endpoint"] = path;
+    // 公共信封：每个端点都带 version/pid/steady_ns/uptime_ns/endpoint/schema。
+    const auto begin = [&](json::JsonBuilder& out, const char* schema) {
+        out.BeginObject();
+        out.Key("version").Int(1);
+        out.Key("pid").Int(pid);
+        out.Key("steady_ns").Uint(now);
+        out.Key("uptime_ns").Uint(uptime);
+        out.Key("endpoint").String(path);
+        out.Key("schema").String(schema);
+    };
+    // 组件值只在 payload 存活期内可读（Document 借用输入缓冲），因此解析后
+    // 立刻序列化成片段，后续只拼接文本，不保留 Value。
+    const auto serialize = [](const json::Value& value) {
+        std::string text;
+        if (!json::Write(value, &text)) {
+            return std::string();
+        }
+        return text;
+    };
 
     if (path == "/debug/fibers") {
-        out["schema"] = "go2cpp.debug.fibers/1";
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.fibers/1");
         const auto entries = DebugRegistry::Instance().Snapshot();
-        Json fibers = Json::array();
+        out.Key("fibers").BeginArray();
         for (const auto& entry : entries) {
-            Json item = Json::object();
-            item["id"] = entry.first;
-            item["name"] = entry.second.name;
-            item["description"] = entry.second.description;
-            item["file"] = entry.second.file;
-            item["line"] = entry.second.line;
-            item["present"] = entry.second.present;
-            fibers.push_back(std::move(item));
+            out.BeginObject();
+            out.Key("id").Uint(static_cast<std::uint64_t>(entry.first));
+            out.Key("name").String(entry.second.name);
+            out.Key("description").String(entry.second.description);
+            out.Key("file").String(entry.second.file);
+            out.Key("line").Uint(static_cast<std::uint64_t>(entry.second.line));
+            out.Key("present").Bool(entry.second.present);
+            out.EndObject();
         }
+        out.EndArray();
         std::size_t fiber_count = entries.size();
-        Json components = Json::object();
-        Json scheduler_summary = Json::object();
+        std::vector<std::pair<std::string, std::string>> components;
+        std::string scheduler_summary;
         for (const std::string& name : Components()) {
             const DumpPayload payload = Dump(name);
             if (!payload.available) {
                 continue;
             }
-            const Json value = ParseJsonOrNull(payload.json);
-            if (value.is_null()) {
+            json::Document doc;
+            ErrorPtr parse_error;
+            if (!json::Parser{}.Parse(payload.json, doc, parse_error)) {
+                continue;
+            }
+            const json::Value value = doc.Root();
+            if (value.IsNull()) {
                 continue;
             }
             if (!SchemaMentions(value, "scheduler") &&
                 !SchemaMentions(value, "fiber")) {
                 continue;
             }
-            components[name] = value;
-            if (value.contains("tasks") && value["tasks"].is_array()) {
-                fiber_count = std::max(fiber_count, value["tasks"].size());
+            const std::string fragment = serialize(value);
+            if (fragment.empty()) {
+                continue;
+            }
+            components.emplace_back(name, fragment);
+            const json::Value tasks = value.Find("tasks");
+            if (tasks.IsArray()) {
+                fiber_count = std::max(fiber_count, tasks.Size());
             }
             if (SchemaMentions(value, "scheduler")) {
-                scheduler_summary = value;
+                scheduler_summary = fragment;
             }
         }
-        out["ok"] = true;
-        out["fiber_count"] = fiber_count;
-        out["registry_count"] = entries.size();
-        out["fibers"] = std::move(fibers);
-        out["scheduler_summary"] = std::move(scheduler_summary);
-        out["components"] = std::move(components);
-        if (fiber_count == 0) {
-            out["hint"] =
-                "没有可观测 fiber：业务需创建 Fiber/DebugFiber 并注册 "
-                "DebugRegistry，或用 RegisterScheduler 注册 scheduler 组件";
+        out.Key("ok").Bool(true);
+        out.Key("fiber_count").Uint(fiber_count);
+        out.Key("registry_count").Uint(entries.size());
+        out.Key("scheduler_summary");
+        if (scheduler_summary.empty()) {
+            out.BeginObject().EndObject();
+        } else {
+            out.RawJson(scheduler_summary);
         }
-        return out.dump(2);
+        out.Key("components").BeginObject();
+        for (const auto& entry : components) {
+            out.Key(entry.first).RawJson(entry.second);
+        }
+        out.EndObject();
+        if (fiber_count == 0) {
+            out.Key("hint").String(
+                "没有可观测 fiber：业务需创建 Fiber/DebugFiber 并注册 "
+                "DebugRegistry，或用 RegisterScheduler 注册 scheduler 组件");
+        }
+        out.EndObject();
+        return out.Take();
     }
 
     if (path == "/debug/scheduler") {
-        out["schema"] = "go2cpp.debug.scheduler/1";
-        Json components = Json::object();
-        Json primary = Json::object();
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.scheduler/1");
+        std::vector<std::pair<std::string, std::string>> components;
+        std::string primary;
         for (const std::string& name : Components()) {
             const DumpPayload payload = Dump(name);
             if (!payload.available) {
                 continue;
             }
-            const Json value = ParseJsonOrNull(payload.json);
-            if (value.is_null() || !SchemaMentions(value, "scheduler")) {
+            json::Document doc;
+            ErrorPtr parse_error;
+            if (!json::Parser{}.Parse(payload.json, doc, parse_error)) {
                 continue;
             }
-            components[name] = value;
+            const json::Value value = doc.Root();
+            if (value.IsNull() || !SchemaMentions(value, "scheduler")) {
+                continue;
+            }
+            const std::string fragment = serialize(value);
+            if (fragment.empty()) {
+                continue;
+            }
+            components.emplace_back(name, fragment);
             if (primary.empty()) {
-                primary = value;
+                primary = fragment;
             }
         }
         const bool has_components = !components.empty();
-        out["ok"] = true;
-        out["scheduler"] = std::move(primary);
-        out["components"] = std::move(components);
-        out["available"] = has_components;
-        if (!has_components) {
-            out["hint"] =
-                "未注册 scheduler 组件：进程内调用 "
-                "debug::RegisterScheduler(\"scheduler\", scheduler)";
+        out.Key("ok").Bool(true);
+        out.Key("scheduler");
+        if (primary.empty()) {
+            out.BeginObject().EndObject();
+        } else {
+            out.RawJson(primary);
         }
-        return out.dump(2);
+        out.Key("components").BeginObject();
+        for (const auto& entry : components) {
+            out.Key(entry.first).RawJson(entry.second);
+        }
+        out.EndObject();
+        out.Key("available").Bool(has_components);
+        if (!has_components) {
+            out.Key("hint").String(
+                "未注册 scheduler 组件：进程内调用 "
+                "debug::RegisterScheduler(\"scheduler\", scheduler)");
+        }
+        out.EndObject();
+        return out.Take();
     }
 
     if (path == "/debug/sync") {
-        out["schema"] = "go2cpp.debug.sync/1";
-        Json components = Json::object();
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.sync/1");
+        std::vector<std::pair<std::string, std::string>> components;
         std::size_t primitives = 0;
         std::uint64_t total_waiters = 0;
         for (const std::string& name : Components()) {
@@ -1870,8 +1959,13 @@ std::string DebugServer::HandleHttpRequest(const std::string& target) const {
             if (!payload.available) {
                 continue;
             }
-            const Json value = ParseJsonOrNull(payload.json);
-            if (value.is_null()) {
+            json::Document doc;
+            ErrorPtr parse_error;
+            if (!json::Parser{}.Parse(payload.json, doc, parse_error)) {
+                continue;
+            }
+            const json::Value value = doc.Root();
+            if (value.IsNull()) {
                 continue;
             }
             if (!SchemaMentions(value, "mutex") &&
@@ -1881,77 +1975,115 @@ std::string DebugServer::HandleHttpRequest(const std::string& target) const {
                 continue;
             }
             ++primitives;
-            if (value.contains("waiters") && value["waiters"].is_number_unsigned()) {
-                total_waiters += value["waiters"].get<std::uint64_t>();
+            std::uint64_t waiters = 0;
+            if (value.Find("waiters").As(waiters)) {
+                total_waiters += waiters;
             }
-            components[name] = value;
+            const std::string fragment = serialize(value);
+            if (!fragment.empty()) {
+                components.emplace_back(name, fragment);
+            }
         }
-        out["ok"] = true;
-        out["primitives"] = primitives;
-        out["total_waiters"] = total_waiters;
-        out["components"] = std::move(components);
-        out["resources"] = ResourceKindCounts();
-        out["resource_alive"] = ResourceAliveCount();
+        out.Key("ok").Bool(true);
+        out.Key("primitives").Uint(primitives);
+        out.Key("total_waiters").Uint(total_waiters);
+        out.Key("components").BeginObject();
+        for (const auto& entry : components) {
+            out.Key(entry.first).RawJson(entry.second);
+        }
+        out.EndObject();
+        out.Key("resources").RawJson(ResourceKindCounts());
+        out.Key("resource_alive").Uint(ResourceAliveCount());
         if (primitives == 0) {
-            out["hint"] =
+            out.Key("hint").String(
                 "未注册同步原语组件：用 debug::RegisterMutex / "
-                "RegisterConditionVariable / RegisterParkingCondition 注册";
+                "RegisterConditionVariable / RegisterParkingCondition 注册");
         }
         // 慢查询保护：只读资源注册表，不等待任何锁；本端点不会阻塞同步原语。
-        return out.dump(2);
+        out.EndObject();
+        return out.Take();
     }
 
     if (path == "/debug/resources") {
-        out["schema"] = "go2cpp.debug.resources/1";
-        out["process"] = ProcessStats();
-        Json registry = Json::object();
-        registry["alive_count"] = ResourceAliveCount();
-        registry["by_kind"] = ResourceKindCounts();
-        registry["stack_samples"] = StackSampleCount();
-        registry["fiber_chain_samples"] = FiberChainCount();
-        out["resources"] = std::move(registry);
-        Json ring = Json::object();
-        ring["enabled"] = EventRing::Enabled();
-        ring["threads"] = EventRing::ThreadCount();
-        ring["dropped_threads"] = static_cast<std::uint64_t>(EventRing::DroppedThreads());
-        ring["published_events"] = EventRing::PublishedEvents();
-        out["event_ring"] = std::move(ring);
-        out["ok"] = true;
-        return out.dump(2);
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.resources/1");
+        out.Key("process").RawJson(ProcessStats());
+        out.Key("resources").BeginObject();
+        out.Key("alive_count").Uint(ResourceAliveCount());
+        out.Key("by_kind").RawJson(ResourceKindCounts());
+        out.Key("stack_samples").Uint(StackSampleCount());
+        out.Key("fiber_chain_samples").Uint(FiberChainCount());
+        out.EndObject();
+        out.Key("event_ring").BeginObject();
+        out.Key("enabled").Bool(EventRing::Enabled());
+        out.Key("threads").Uint(EventRing::ThreadCount());
+        out.Key("dropped_threads").Uint(
+            static_cast<std::uint64_t>(EventRing::DroppedThreads()));
+        out.Key("published_events").Uint(EventRing::PublishedEvents());
+        out.EndObject();
+        out.Key("ok").Bool(true);
+        out.EndObject();
+        return out.Take();
     }
 
     if (path == "/debug/events") {
-        out["schema"] = "go2cpp.debug.events/1";
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.events/1");
         const std::size_t limit = HttpQuerySize(query, "limit", 64, 1024);
-        const Json events = ParseJsonOrNull(EventRing::DumpJson(limit));
-        out["ok"] = true;
-        out["limit"] = limit;
-        out["enabled"] = EventRing::Enabled();
-        out["published_events"] = EventRing::PublishedEvents();
-        out["events"] = events.is_null() ? Json::object() : events;
-        return out.dump(2);
+        const std::string events_text = EventRing::DumpJson(limit);
+        json::Document doc;
+        ErrorPtr parse_error;
+        const bool parsed =
+            json::Parser{}.Parse(events_text, doc, parse_error) && !doc.Root().IsNull();
+        out.Key("ok").Bool(true);
+        out.Key("limit").Uint(limit);
+        out.Key("enabled").Bool(EventRing::Enabled());
+        out.Key("published_events").Uint(EventRing::PublishedEvents());
+        out.Key("events");
+        const std::string events = parsed ? serialize(doc.Root()) : std::string();
+        if (events.empty()) {
+            out.BeginObject().EndObject();
+        } else {
+            out.RawJson(events);
+        }
+        out.EndObject();
+        return out.Take();
     }
 
     if (path == "/debug/dump") {
-        out["schema"] = "go2cpp.debug.dump/1";
+        json::JsonBuilder out;
+        begin(out, "go2cpp.debug.dump/1");
         const DumpPayload payload = Dump("all");
-        const Json data = ParseJsonOrNull(payload.json);
-        out["ok"] = !data.is_null();
-        if (data.is_null()) {
-            out["error"] = "dump-json-invalid";
-            out["text"] = payload.text;
+        json::Document doc;
+        ErrorPtr parse_error;
+        const bool parsed =
+            json::Parser{}.Parse(payload.json, doc, parse_error) && !doc.Root().IsNull();
+        const std::string data = parsed ? serialize(doc.Root()) : std::string();
+        out.Key("ok").Bool(!data.empty());
+        if (data.empty()) {
+            out.Key("error").String("dump-json-invalid");
+            out.Key("text").String(payload.text);
         } else {
-            out["dump"] = data;
+            out.Key("dump").RawJson(data);
         }
         if (HttpQueryValue(query, "format") == "text") {
-            out["text"] = payload.text;
+            out.Key("text").String(payload.text);
         }
-        return out.dump(2);
+        out.EndObject();
+        return out.Take();
     }
 
-    out["ok"] = false;
-    out["error"] = "unknown-endpoint";
-    return out.dump(2);
+    json::JsonBuilder out;
+    out.BeginObject();
+    out.Key("version").Int(1);
+    out.Key("pid").Int(pid);
+    out.Key("steady_ns").Uint(now);
+    out.Key("uptime_ns").Uint(uptime);
+    out.Key("endpoint").String(path);
+    out.Key("ok").Bool(false);
+    out.Key("error").String("unknown-endpoint");
+    out.EndObject();
+    return out.Take();
 }
 
 #else  // GO2CPP_DEBUG_DUMP=OFF

@@ -280,9 +280,9 @@ std::string TrimTrailingNewlines(std::string value) {
 
 bool JsonParses(const std::string& text, const char* expected_schema) {
     try {
-        const auto value = go2cpp::Json::parse(text);
-        return value.contains("schema") &&
-               value["schema"].get<std::string>() == expected_schema;
+        const auto view = go2cpp::ParseJsonView(text);
+        return view.ok() && view.document().Root().Find("schema").AsText() ==
+                                expected_schema;
     } catch (...) {
         return false;
     }
@@ -564,39 +564,42 @@ void run_debug_dump_tests() {
         const std::string status = TrimTrailingNewlines(
             server.HandleJsonCommand(
                 "{\"id\":7,\"cmd\":\"status\"}"));
-        const auto status_parsed = go2cpp::ParseJson(status);
+        const auto status_parsed = go2cpp::ParseJsonView(status);
         GO2CPP_CHECK(status_parsed.ok());
         if (status_parsed.ok()) {
-            GO2CPP_CHECK(status_parsed.value["id"].get<int>() == 7);
-            GO2CPP_CHECK(status_parsed.value["ok"].get<bool>());
-            GO2CPP_CHECK(status_parsed.value["data"].contains("goroutines"));
-            GO2CPP_CHECK(status_parsed.value["data"].contains("runqueue"));
-            GO2CPP_CHECK(
-                status_parsed.value["data"]["goroutines"].contains("total"));
+            const auto root = status_parsed.document().Root();
+            int id_value = 0;
+            bool ok_value = false;
+            GO2CPP_CHECK(root.Find("id").As(id_value) && id_value == 7);
+            GO2CPP_CHECK(root.Find("ok").As(ok_value) && ok_value);
+            const auto data = root.Find("data");
+            GO2CPP_CHECK(!data.Find("goroutines").IsNull());
+            GO2CPP_CHECK(!data.Find("runqueue").IsNull());
+            GO2CPP_CHECK(!data.Find("goroutines").Find("total").IsNull());
         }
 
         const std::string dump = TrimTrailingNewlines(
             server.HandleJsonCommand(
                 "{\"id\":8,\"cmd\":\"dump\",\"format\":\"json\","
                 "\"sections\":[\"scheduler\"]}"));
-        const auto dump_parsed = go2cpp::ParseJson(dump);
+        const auto dump_parsed = go2cpp::ParseJsonView(dump);
         GO2CPP_CHECK(dump_parsed.ok());
         if (dump_parsed.ok()) {
             GO2CPP_CHECK(
-                dump_parsed.value["data"]["schema"].get<std::string>() ==
+                dump_parsed.document().Root().Find("data").Find("schema").AsText() ==
                 "go2cpp.dump.scheduler/1");
         }
 
         const std::string migrate = TrimTrailingNewlines(
             server.HandleJsonCommand(
                 "{\"id\":9,\"cmd\":\"migrate.dump\",\"gid\":42}"));
-        const auto migrate_parsed = go2cpp::ParseJson(migrate);
+        const auto migrate_parsed = go2cpp::ParseJsonView(migrate);
         GO2CPP_CHECK(migrate_parsed.ok());
         if (migrate_parsed.ok()) {
-            GO2CPP_CHECK(!migrate_parsed.value["ok"].get<bool>());
-            GO2CPP_CHECK(
-                migrate_parsed.value["error"]["code"].get<std::string>() ==
-                "not_supported");
+            const auto root = migrate_parsed.document().Root();
+            bool ok_value = true;
+            GO2CPP_CHECK(root.Find("ok").As(ok_value) && !ok_value);
+            GO2CPP_CHECK(root.Find("error").Find("code").AsText() == "not_supported");
         }
 
         GO2CPP_CHECK(server.Unregister("scheduler"));
@@ -660,12 +663,15 @@ void run_debug_dump_tests() {
         // JSON 协议（CLI 占位协议）端到端
         const std::string raw_json = TrimTrailingNewlines(SendSocketRaw(
             path, "{\"id\":5,\"cmd\":\"status\"}"));
-        const auto json_parsed = go2cpp::ParseJson(raw_json);
+        const auto json_parsed = go2cpp::ParseJsonView(raw_json);
         GO2CPP_CHECK(json_parsed.ok());
         if (json_parsed.ok()) {
-            GO2CPP_CHECK(json_parsed.value["id"].get<int>() == 5);
-            GO2CPP_CHECK(json_parsed.value["ok"].get<bool>());
-            GO2CPP_CHECK(json_parsed.value["data"].contains("pid"));
+            const auto root = json_parsed.document().Root();
+            int id_value = 0;
+            bool ok_value = false;
+            GO2CPP_CHECK(root.Find("id").As(id_value) && id_value == 5);
+            GO2CPP_CHECK(root.Find("ok").As(ok_value) && ok_value);
+            GO2CPP_CHECK(!root.Find("data").Find("pid").IsNull());
         }
         server.Stop();
         GO2CPP_CHECK(!server.running());

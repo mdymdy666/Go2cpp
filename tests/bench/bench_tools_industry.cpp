@@ -333,7 +333,7 @@ void BenchReflect(int iters) {
     const std::string batch_text = "[]";
     (void)batch;
 
-    // 纯解析器：同一份 JSON 文本（go2cpp::Json / rapidjson 同输入）。
+    // 纯解析器：同一份 JSON 文本（go2cpp / rapidjson 同输入）。
     const std::string doc = R"({"v":1,"id":101,"type":"LoginRequest","payload":{"user":"alice","token":"7f3a9c2e5b8d1f4a6c0e2b9d7f5a3c1e","timestamp":1730600000123,"remember":true}})";
     go2cpp::reflect::JsonValue value;
     const double parse_ns = TimeNs([&] {
@@ -366,26 +366,25 @@ void BenchReflect(int iters) {
     }, iters);
     Report("protobuf_login_parse", pbp_ns, static_cast<double>(pb_bytes.size()), iters);
 
-    // go2cpp::Json / rapidjson 对同一登录对象的生成 + 解析。
-    go2cpp::Json nj;
-    nj["user"] = login.user;
-    nj["token"] = login.token;
-    nj["timestamp"] = login.timestamp;
-    nj["remember"] = login.remember;
-    const std::string ntext = nj.dump();
-    const double nj_dump_ns = TimeNs([&] {
-        go2cpp::Json out;
-        out["user"] = login.user;
-        out["token"] = login.token;
-        out["timestamp"] = login.timestamp;
-        out["remember"] = login.remember;
-        (void)out.dump();
-    }, iters);
+    // go2cpp::json（JsonBuilder + Parser）/ rapidjson 对同一登录对象的生成 + 解析。
+    const auto build_login = [&login]() {
+        go2cpp::json::JsonBuilder out;
+        out.BeginObject();
+        out.Key("user").String(login.user);
+        out.Key("token").String(login.token);
+        out.Key("timestamp").Int(static_cast<std::int64_t>(login.timestamp));
+        out.Key("remember").Bool(login.remember);
+        out.EndObject();
+        return out.Take();
+    };
+    const std::string ntext = build_login();
+    const double nj_dump_ns = TimeNs([&] { (void)build_login(); }, iters);
     Report("go2cpp_dump_login", nj_dump_ns, static_cast<double>(ntext.size()), iters);
-    const double nj_parse_ns = TimeNs([&] { (void)go2cpp::Json::parse(ntext); }, iters);
+    const double nj_parse_ns = TimeNs([&] { (void)go2cpp::ParseJsonView(ntext); }, iters);
     Report("go2cpp_parse_login", nj_parse_ns, static_cast<double>(ntext.size()), iters);
 
-    const double nj_doc_parse_ns = TimeNs([&] { (void)go2cpp::Json::parse(doc); }, iters / 4);
+    const double nj_doc_parse_ns =
+        TimeNs([&] { (void)go2cpp::ParseJsonView(doc); }, iters / 4);
     Report("go2cpp_parse_doc", nj_doc_parse_ns, static_cast<double>(doc.size()), iters / 4);
 
     rapidjson::Document rd;

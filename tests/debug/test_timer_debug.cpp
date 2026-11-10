@@ -248,12 +248,11 @@ void ScenarioDumpFormats() {
     GO2CPP_CHECK(Contains(payload.json, "\"thread\":{"));
     bool parsed = false;
     try {
-        const auto value = go2cpp::Json::parse(payload.json);
-        parsed = value.contains("schema") &&
-                 value["schema"].get<std::string>() ==
-                     "go2cpp.dump.timer/1" &&
-                 value.contains("active") &&
-                 value.contains("sources") && value.contains("thread");
+        const auto view = go2cpp::ParseJsonView(payload.json);
+        const auto value = view.document().Root();
+        parsed = view.ok() && value.Find("schema").AsText() == "go2cpp.dump.timer/1" &&
+                 !value.Find("active").IsNull() && !value.Find("sources").IsNull() &&
+                 !value.Find("thread").IsNull();
     } catch (...) {
         parsed = false;
     }

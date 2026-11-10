@@ -871,17 +871,15 @@ bool WriteDumpFile(const std::string& path, const DumpPayload& payload,
 
 namespace {
 
-using ViewJson = go2cpp::Json;
-
-ViewJson ParseViewJson(const std::string& text) {
+/// 把组件 JSON 解析进调用方的 `Document`（只读视图，不建 DOM 树）。
+/// 空文本或解析失败时 `document` 保持/回到空（`Root().IsNull()`），与旧的
+/// 「返回空对象」语义等价（后续 Find/IsObject 都得到「不存在」）。
+void ParseViewInto(const std::string& text, json::Document& document) {
     if (text.empty()) {
-        return ViewJson::object();
+        return;
     }
-    const auto parsed = go2cpp::ParseJson(text);
-    if (!parsed.ok()) {
-        return ViewJson::object();
-    }
-    return parsed.value;
+    ErrorPtr error;
+    (void)json::Parser{}.Parse(text, document, error);
 }
 
 bool IsTimerEventCode(SchedEventCode code) noexcept {
@@ -1096,59 +1094,62 @@ std::string EventDetail(SchedEventCode code, const EventRecord& event) {
     }
 }
 
-ViewJson EventToJson(const EventRecord& event) {
+/// 只写事件字段（不包 `{}`）：`WriteEvent` 与时间线视图都会追加字段。
+void WriteEventFields(json::JsonBuilder& item, const EventRecord& event) {
     const auto code = static_cast<SchedEventCode>(event.code);
-    ViewJson item;
-    item["seq"] = event.seq;
-    item["ts_ns"] = event.ts_ns;
-    item["thread_id"] = event.thread_id;
-    item["tid"] = event.tid;
+    item.Key("seq").Uint(event.seq);
+    item.Key("ts_ns").Uint(event.ts_ns);
+    item.Key("thread_id").Uint(event.thread_id);
+    item.Key("tid").Uint(event.tid);
     if (event.pid == kInvalidProcessorId) {
-        item["pid"] = nullptr;
+        item.Key("pid").Null();
     } else {
-        item["pid"] = event.pid;
+        item.Key("pid").Uint(event.pid);
     }
-    item["code"] = SchedEventCodeName(code);
-    item["code_value"] = event.code;
-    item["gid"] = event.gid;
-    item["arg2"] = event.arg2;
-    item["arg3"] = event.arg3;
-    item["arg4"] = event.arg4;
+    item.Key("code").String(SchedEventCodeName(code));
+    item.Key("code_value").Uint(event.code);
+    item.Key("gid").Uint(event.gid);
+    item.Key("arg2").Uint(event.arg2);
+    item.Key("arg3").Uint(event.arg3);
+    item.Key("arg4").Uint(event.arg4);
     const bool has_primitive =
         code == SchedEventCode::kParkEnter || IsWakeEventCode(code);
-    item["primitive_reason"] =
-        has_primitive
-            ? PrimitiveReasonName(
-                  static_cast<PrimitiveReasonCode>(event.arg3))
-            : "";
-    item["park_context"] =
-        code == SchedEventCode::kParkEnter ? event.arg4 : 0;
-    item["critical"] = SchedEventCodeIsCritical(code);
-    item["resource_id"] = event.resource_id;
-    item["target_gid"] = event.target_gid;
-    item["result"] = event.result;
-    item["result_name"] =
-        ResourceResultName(static_cast<ResourceResult>(event.result));
-    item["waiter_depth"] = event.waiters;
-    item["value"] = event.value;
-    item["value_known"] = (event.flags & kResourceFlagValueKnown) != 0U;
-    item["stack_id"] = event.stack_id;
-    item["chain_id"] = event.chain_id;
-    item["flags"] = event.flags;
-    item["detail"] = EventDetail(code, event);
-    return item;
+    item.Key("primitive_reason")
+        .String(has_primitive
+                    ? PrimitiveReasonName(static_cast<PrimitiveReasonCode>(event.arg3))
+                    : "");
+    item.Key("park_context").Uint(code == SchedEventCode::kParkEnter ? event.arg4 : 0);
+    item.Key("critical").Bool(SchedEventCodeIsCritical(code));
+    item.Key("resource_id").Uint(event.resource_id);
+    item.Key("target_gid").Uint(event.target_gid);
+    item.Key("result").Uint(event.result);
+    item.Key("result_name")
+        .String(ResourceResultName(static_cast<ResourceResult>(event.result)));
+    item.Key("waiter_depth").Uint(event.waiters);
+    item.Key("value").Uint(event.value);
+    item.Key("value_known").Bool((event.flags & kResourceFlagValueKnown) != 0U);
+    item.Key("stack_id").Uint(event.stack_id);
+    item.Key("chain_id").Uint(event.chain_id);
+    item.Key("flags").Uint(event.flags);
+    item.Key("detail").String(EventDetail(code, event));
 }
 
-ViewJson WindowJson(const std::vector<EventRecord>& events,
-                    std::uint64_t seq_start, std::uint64_t seq_end) {
-    ViewJson window;
-    window["event_count"] = events.size();
+void WriteEvent(json::JsonBuilder& item, const EventRecord& event) {
+    item.BeginObject();
+    WriteEventFields(item, event);
+    item.EndObject();
+}
+
+void WriteWindow(json::JsonBuilder& window, const std::vector<EventRecord>& events,
+                 std::uint64_t seq_start, std::uint64_t seq_end) {
+    window.BeginObject();
+    window.Key("event_count").Uint(events.size());
     // v6：seq 是 per-thread 序号，跨线程不可直接相减；
     // first_seq/last_seq 保留为首尾条目的本线程序号，另给出时间戳。
-    window["first_seq"] = events.empty() ? 0 : events.front().seq;
-    window["last_seq"] = events.empty() ? 0 : events.back().seq;
-    window["first_ts_ns"] = events.empty() ? 0 : events.front().ts_ns;
-    window["last_ts_ns"] = events.empty() ? 0 : events.back().ts_ns;
+    window.Key("first_seq").Uint(events.empty() ? 0 : events.front().seq);
+    window.Key("last_seq").Uint(events.empty() ? 0 : events.back().seq);
+    window.Key("first_ts_ns").Uint(events.empty() ? 0 : events.front().ts_ns);
+    window.Key("last_ts_ns").Uint(events.empty() ? 0 : events.back().ts_ns);
     // 按 thread_id 分组检测跳号（ring 覆盖/窗口截断）；
     // 首条不计，同线程的 normal/critical 两段共享同一计数器。
     std::map<std::uint32_t, std::uint64_t> last_seq_by_thread;
@@ -1162,21 +1163,22 @@ ViewJson WindowJson(const std::vector<EventRecord>& events,
         last_seq_by_thread[event.thread_id] = event.seq;
     }
     const std::uint64_t total_published = EventRing::TotalCountAll();
-    window["gaps"] = gaps;
-    window["truncated"] =
-        gaps != 0 || total_published > static_cast<std::uint64_t>(events.size());
-    window["total_published"] = total_published;
-    window["capacity_per_thread"] = EventRing::kCapacity;
-    window["critical_capacity_per_thread"] = EventRing::kCriticalCapacity;
-    window["threads"] = EventRing::ThreadCount();
-    window["dropped_threads"] = EventRing::DroppedThreads();
-    window["seq_at_start"] = seq_start;
-    window["seq_at_end"] = seq_end;
-    window["changed_during_snapshot"] = seq_start != seq_end;
-    return window;
+    window.Key("gaps").Uint(gaps);
+    window.Key("truncated")
+        .Bool(gaps != 0 ||
+              total_published > static_cast<std::uint64_t>(events.size()));
+    window.Key("total_published").Uint(total_published);
+    window.Key("capacity_per_thread").Uint(EventRing::kCapacity);
+    window.Key("critical_capacity_per_thread").Uint(EventRing::kCriticalCapacity);
+    window.Key("threads").Uint(EventRing::ThreadCount());
+    window.Key("dropped_threads").Uint(EventRing::DroppedThreads());
+    window.Key("seq_at_start").Uint(seq_start);
+    window.Key("seq_at_end").Uint(seq_end);
+    window.Key("changed_during_snapshot").Bool(seq_start != seq_end);
+    window.EndObject();
 }
 
-ViewJson TotalsJson() {
+void WriteTotals(json::JsonBuilder& totals) {
     struct Entry {
         const char* key;
         SchedEventCode code;
@@ -1221,11 +1223,11 @@ ViewJson TotalsJson() {
         {"worker_unpark", SchedEventCode::kWorkerUnpark},
         {"sysmon_pass", SchedEventCode::kSysmonPass},
     };
-    ViewJson totals = ViewJson::object();
+    totals.BeginObject();
     for (const auto& entry : kEntries) {
-        totals[entry.key] = EventRing::TotalCount(entry.code);
+        totals.Key(entry.key).Uint(EventRing::TotalCount(entry.code));
     }
-    return totals;
+    totals.EndObject();
 }
 
 /// parking / wake 配对结果。
@@ -1305,196 +1307,276 @@ std::string PairStatus(const ParkPair& pair) {
     return "open";
 }
 
-ViewJson PairToJson(const ParkPair& pair) {
-    ViewJson item;
-    item["gid"] = pair.gid;
-    item["park_seq"] = pair.park_seq;
-    item["park_ts_ns"] = pair.park_ts;
-    item["suspend_reason"] =
-        SuspendReasonNameStable(static_cast<SuspendReason>(pair.suspend_reason));
-    item["reason"] = PrimitiveReasonName(
-        static_cast<PrimitiveReasonCode>(pair.primitive_reason));
-    item["status"] = PairStatus(pair);
+void WritePair(json::JsonBuilder& item, const ParkPair& pair) {
+    item.BeginObject();
+    item.Key("gid").Uint(pair.gid);
+    item.Key("park_seq").Uint(pair.park_seq);
+    item.Key("park_ts_ns").Uint(pair.park_ts);
+    item.Key("suspend_reason")
+        .String(SuspendReasonNameStable(static_cast<SuspendReason>(pair.suspend_reason)));
+    item.Key("reason").String(PrimitiveReasonName(
+        static_cast<PrimitiveReasonCode>(pair.primitive_reason)));
+    item.Key("status").String(PairStatus(pair));
     if (pair.wake_seq != 0) {
-        item["wake_seq"] = pair.wake_seq;
-        item["wake_ts_ns"] = pair.wake_ts;
-        item["wake_code"] = SchedEventCodeName(
-            static_cast<SchedEventCode>(pair.wake_code));
-        item["wake_reason"] = PrimitiveReasonName(
-            static_cast<PrimitiveReasonCode>(pair.wake_reason));
-        item["wake_latency_ns"] =
-            pair.wake_ts > pair.park_ts ? pair.wake_ts - pair.park_ts : 0;
+        item.Key("wake_seq").Uint(pair.wake_seq);
+        item.Key("wake_ts_ns").Uint(pair.wake_ts);
+        item.Key("wake_code").String(SchedEventCodeName(
+            static_cast<SchedEventCode>(pair.wake_code)));
+        item.Key("wake_reason").String(PrimitiveReasonName(
+            static_cast<PrimitiveReasonCode>(pair.wake_reason)));
+        item.Key("wake_latency_ns")
+            .Uint(pair.wake_ts > pair.park_ts ? pair.wake_ts - pair.park_ts : 0);
     } else {
-        item["wake_seq"] = 0;
-        item["wake_ts_ns"] = 0;
-        item["wake_code"] = "";
-        item["wake_reason"] = "";
-        item["wake_latency_ns"] = 0;
+        item.Key("wake_seq").Uint(0);
+        item.Key("wake_ts_ns").Uint(0);
+        item.Key("wake_code").String("");
+        item.Key("wake_reason").String("");
+        item.Key("wake_latency_ns").Uint(0);
     }
     if (pair.returned) {
-        item["return_seq"] = pair.return_seq;
-        item["resume_delay_ns"] =
-            pair.return_ts > pair.park_ts ? pair.return_ts - pair.park_ts : 0;
+        item.Key("return_seq").Uint(pair.return_seq);
+        item.Key("resume_delay_ns")
+            .Uint(pair.return_ts > pair.park_ts ? pair.return_ts - pair.park_ts : 0);
     } else {
-        item["return_seq"] = 0;
-        item["resume_delay_ns"] = 0;
+        item.Key("return_seq").Uint(0);
+        item.Key("resume_delay_ns").Uint(0);
     }
-    return item;
+    item.EndObject();
 }
 
-std::string TaskStateFromScheduler(const ViewJson& scheduler,
+std::string TaskStateFromScheduler(const json::Value& scheduler,
                                    std::uint64_t gid) {
-    if (!scheduler.is_object() || !scheduler.contains("tasks") ||
-        !scheduler["tasks"].is_array()) {
+    const json::Value tasks = scheduler.Find("tasks");
+    if (!scheduler.IsObject() || !tasks.IsArray()) {
         return "";
     }
-    for (const auto& task : scheduler["tasks"]) {
-        if (task.value("id", std::uint64_t{0}) == gid) {
-            return task.value("state", std::string{});
+    for (std::size_t i = 0; i < tasks.Size(); ++i) {
+        const json::Value task = tasks.At(i);
+        std::uint64_t id = 0;
+        task.Find("id").As(id);
+        if (id == gid) {
+            std::string state;
+            task.Find("state").As(state);
+            return state;
         }
     }
     return "";
 }
 
-bool SchedulerTaskStarted(const ViewJson& scheduler, std::uint64_t gid) {
-    if (!scheduler.is_object() || !scheduler.contains("tasks") ||
-        !scheduler["tasks"].is_array()) {
+bool SchedulerTaskStarted(const json::Value& scheduler, std::uint64_t gid) {
+    const json::Value tasks = scheduler.Find("tasks");
+    if (!scheduler.IsObject() || !tasks.IsArray()) {
         return false;
     }
-    for (const auto& task : scheduler["tasks"]) {
-        if (task.value("id", std::uint64_t{0}) == gid) {
-            return task.value("started", false);
+    for (std::size_t i = 0; i < tasks.Size(); ++i) {
+        const json::Value task = tasks.At(i);
+        std::uint64_t id = 0;
+        task.Find("id").As(id);
+        if (id == gid) {
+            bool started = false;
+            task.Find("started").As(started);
+            return started;
         }
     }
     return false;
 }
 
-ViewJson SchedulerSummary(const ViewJson& scheduler) {
-    ViewJson summary = ViewJson::object();
-    if (!scheduler.is_object() || scheduler.empty()) {
-        summary["available"] = false;
-        return summary;
+void WriteSchedulerSummary(json::JsonBuilder& summary, const json::Value& scheduler) {
+    summary.BeginObject();
+    if (!scheduler.IsObject() || scheduler.Size() == 0) {
+        summary.Key("available").Bool(false);
+        summary.EndObject();
+        return;
     }
-    summary["available"] = true;
-    summary["running"] = scheduler.value("running", false);
-    summary["processor_count"] =
-        scheduler.value("processor_count", std::uint64_t{0});
-    summary["worker_count"] = scheduler.value("worker_count", std::uint64_t{0});
-    summary["runnable_total"] =
-        scheduler.value("runnable_total", std::uint64_t{0});
-    summary["runnable_global"] =
-        scheduler.value("runnable_global", std::uint64_t{0});
-    summary["runqueue"] = scheduler.contains("runqueue")
-                              ? scheduler["runqueue"]
-                              : ViewJson::object();
-    summary["sysmon_passes"] =
-        scheduler.value("sysmon_passes", std::uint64_t{0});
-    if (scheduler.contains("metrics")) {
-        summary["metrics"] = scheduler["metrics"];
+    summary.Key("available").Bool(true);
+    bool running = false;
+    scheduler.Find("running").As(running);
+    summary.Key("running").Bool(running);
+    std::uint64_t processor_count = 0;
+    scheduler.Find("processor_count").As(processor_count);
+    summary.Key("processor_count").Uint(processor_count);
+    std::uint64_t worker_count = 0;
+    scheduler.Find("worker_count").As(worker_count);
+    summary.Key("worker_count").Uint(worker_count);
+    std::uint64_t runnable_total = 0;
+    scheduler.Find("runnable_total").As(runnable_total);
+    summary.Key("runnable_total").Uint(runnable_total);
+    std::uint64_t runnable_global = 0;
+    scheduler.Find("runnable_global").As(runnable_global);
+    summary.Key("runnable_global").Uint(runnable_global);
+    summary.Key("runqueue");
+    const json::Value runqueue = scheduler.Find("runqueue");
+    if (runqueue.IsObject()) {
+        std::string text;
+        if (json::Write(runqueue, &text)) {
+            summary.RawJson(text);
+        } else {
+            summary.BeginObject().EndObject();
+        }
+    } else {
+        summary.BeginObject().EndObject();
     }
-    return summary;
+    std::uint64_t sysmon_passes = 0;
+    scheduler.Find("sysmon_passes").As(sysmon_passes);
+    summary.Key("sysmon_passes").Uint(sysmon_passes);
+    const json::Value metrics = scheduler.Find("metrics");
+    if (!metrics.IsNull()) {
+        std::string text;
+        if (json::Write(metrics, &text)) {
+            summary.Key("metrics").RawJson(text);
+        }
+    }
+    summary.EndObject();
 }
 
-ViewJson GmpView(const ViewJson& scheduler,
-                 const std::vector<ParkPair>& pairs) {
-    ViewJson gmp = ViewJson::object();
-    gmp["summary"] = SchedulerSummary(scheduler);
+void WriteGmp(json::JsonBuilder& gmp, const json::Value& scheduler,
+              const std::vector<ParkPair>& pairs) {
+    gmp.BeginObject();
+    gmp.Key("summary");
+    WriteSchedulerSummary(gmp, scheduler);
 
-    ViewJson processors = ViewJson::array();
-    if (scheduler.contains("processors") && scheduler["processors"].is_array()) {
-        for (const auto& processor : scheduler["processors"]) {
-            ViewJson item;
-            item["id"] = processor.value("id", std::uint64_t{0});
-            item["state"] = processor.value("state", std::string{});
-            item["queued"] = processor.value("queued", std::uint64_t{0});
-            processors.push_back(item);
+    gmp.Key("processors").BeginArray();
+    const json::Value processors = scheduler.Find("processors");
+    if (processors.IsArray()) {
+        for (std::size_t i = 0; i < processors.Size(); ++i) {
+            const json::Value processor = processors.At(i);
+            std::uint64_t id = 0;
+            processor.Find("id").As(id);
+            std::string state;
+            processor.Find("state").As(state);
+            std::uint64_t queued = 0;
+            processor.Find("queued").As(queued);
+            gmp.BeginObject();
+            gmp.Key("id").Uint(id);
+            gmp.Key("state").String(state);
+            gmp.Key("queued").Uint(queued);
+            gmp.EndObject();
         }
     }
-    gmp["processors"] = processors;
+    gmp.EndArray();
 
-    ViewJson machines = ViewJson::array();
-    if (scheduler.contains("machines") && scheduler["machines"].is_array()) {
-        for (const auto& machine : scheduler["machines"]) {
-            ViewJson item;
-            item["id"] = machine.value("id", std::uint64_t{0});
-            item["state"] = machine.value("state", std::string{});
-            item["processor"] = machine.value("processor", std::uint64_t{0});
-            item["blocking_task"] =
-                machine.value("blocking_task", std::uint64_t{0});
-            item["long_syscall_count"] =
-                machine.value("long_syscall_count", std::uint64_t{0});
-            item["replacement"] = machine.value("replacement", false);
-            machines.push_back(item);
+    gmp.Key("machines").BeginArray();
+    const json::Value machines = scheduler.Find("machines");
+    if (machines.IsArray()) {
+        for (std::size_t i = 0; i < machines.Size(); ++i) {
+            const json::Value machine = machines.At(i);
+            std::uint64_t id = 0;
+            machine.Find("id").As(id);
+            std::string state;
+            machine.Find("state").As(state);
+            std::uint64_t processor_id = 0;
+            machine.Find("processor").As(processor_id);
+            std::uint64_t blocking_task = 0;
+            machine.Find("blocking_task").As(blocking_task);
+            std::uint64_t long_syscall_count = 0;
+            machine.Find("long_syscall_count").As(long_syscall_count);
+            bool replacement = false;
+            machine.Find("replacement").As(replacement);
+            gmp.BeginObject();
+            gmp.Key("id").Uint(id);
+            gmp.Key("state").String(state);
+            gmp.Key("processor").Uint(processor_id);
+            gmp.Key("blocking_task").Uint(blocking_task);
+            gmp.Key("long_syscall_count").Uint(long_syscall_count);
+            gmp.Key("replacement").Bool(replacement);
+            gmp.EndObject();
         }
     }
-    gmp["machines"] = machines;
+    gmp.EndArray();
 
-    ViewJson globals = ViewJson::array();
-    ViewJson by_state = ViewJson::object();
-    if (scheduler.contains("tasks") && scheduler["tasks"].is_array()) {
-        for (const auto& task : scheduler["tasks"]) {
-            ViewJson item;
-            item["gid"] = task.value("id", std::uint64_t{0});
-            item["state"] = task.value("state", std::string{});
-            item["started"] = task.value("started", false);
-            item["last_processor_id"] =
-                task.value("last_processor_id", std::uint64_t{0});
-            item["failed"] = task.value("failed", false);
-            item["cancellation_requested"] =
-                task.value("cancellation_requested", false);
-            globals.push_back(item);
-            const std::string state = item["state"].get<std::string>();
-            by_state[state] = by_state.value(state, std::uint64_t{0}) + 1;
+    gmp.Key("g").BeginArray();
+    std::map<std::string, std::uint64_t> by_state;
+    const json::Value tasks = scheduler.Find("tasks");
+    if (tasks.IsArray()) {
+        for (std::size_t i = 0; i < tasks.Size(); ++i) {
+            const json::Value task = tasks.At(i);
+            std::uint64_t id = 0;
+            task.Find("id").As(id);
+            std::string state;
+            task.Find("state").As(state);
+            bool started = false;
+            task.Find("started").As(started);
+            std::uint64_t last_processor_id = 0;
+            task.Find("last_processor_id").As(last_processor_id);
+            bool failed = false;
+            task.Find("failed").As(failed);
+            bool cancellation_requested = false;
+            task.Find("cancellation_requested").As(cancellation_requested);
+            gmp.BeginObject();
+            gmp.Key("gid").Uint(id);
+            gmp.Key("state").String(state);
+            gmp.Key("started").Bool(started);
+            gmp.Key("last_processor_id").Uint(last_processor_id);
+            gmp.Key("failed").Bool(failed);
+            gmp.Key("cancellation_requested").Bool(cancellation_requested);
+            gmp.EndObject();
+            ++by_state[state];
         }
     }
-    gmp["g"] = globals;
-    gmp["g_by_state"] = by_state;
+    gmp.EndArray();
+    gmp.Key("g_by_state").BeginObject();
+    for (const auto& entry : by_state) {
+        gmp.Key(entry.first).Uint(entry.second);
+    }
+    gmp.EndObject();
 
     // 阻塞图：窗口内未配对的 park + 当前仍处于 kWaiting 的 G。
-    std::map<std::uint64_t, ViewJson> blocked;
+    // 每个条目先由 JsonBuilder 序列化成片段（对象仍动态拼，但不建 DOM 树）。
+    std::map<std::uint64_t, std::string> blocked;
+    std::map<std::string, std::uint64_t> blocked_by_reason;
     for (const auto& pair : pairs) {
         const std::string status = PairStatus(pair);
         if (status == "open" || status == "woken_pending_resume") {
-            blocked[pair.gid] = PairToJson(pair);
+            json::JsonBuilder item;
+            WritePair(item, pair);
+            blocked[pair.gid] = item.Take();
+            ++blocked_by_reason[PrimitiveReasonName(
+                static_cast<PrimitiveReasonCode>(pair.primitive_reason))];
         }
     }
-    if (scheduler.contains("tasks") && scheduler["tasks"].is_array()) {
-        for (const auto& task : scheduler["tasks"]) {
-            const std::string state = task.value("state", std::string{});
-            const std::uint64_t gid = task.value("id", std::uint64_t{0});
+    if (tasks.IsArray()) {
+        for (std::size_t i = 0; i < tasks.Size(); ++i) {
+            const json::Value task = tasks.At(i);
+            std::string state;
+            task.Find("state").As(state);
+            std::uint64_t gid = 0;
+            task.Find("id").As(gid);
             if (state == "kWaiting" && blocked.find(gid) == blocked.end()) {
-                ViewJson item;
-                item["gid"] = gid;
-                item["park_seq"] = 0;
-                item["park_ts_ns"] = 0;
-                item["suspend_reason"] = "kUnknown";
-                item["reason"] = "kWindowMissing";
-                item["status"] = "waiting_no_park_in_window";
-                item["wake_seq"] = 0;
-                item["wake_ts_ns"] = 0;
-                item["wake_code"] = "";
-                item["wake_reason"] = "";
-                item["wake_latency_ns"] = 0;
-                item["return_seq"] = 0;
-                item["resume_delay_ns"] = 0;
-                blocked[gid] = item;
+                json::JsonBuilder item;
+                item.BeginObject();
+                item.Key("gid").Uint(gid);
+                item.Key("park_seq").Uint(0);
+                item.Key("park_ts_ns").Uint(0);
+                item.Key("suspend_reason").String("kUnknown");
+                item.Key("reason").String("kWindowMissing");
+                item.Key("status").String("waiting_no_park_in_window");
+                item.Key("wake_seq").Uint(0);
+                item.Key("wake_ts_ns").Uint(0);
+                item.Key("wake_code").String("");
+                item.Key("wake_reason").String("");
+                item.Key("wake_latency_ns").Uint(0);
+                item.Key("return_seq").Uint(0);
+                item.Key("resume_delay_ns").Uint(0);
+                item.EndObject();
+                blocked[gid] = item.Take();
+                ++blocked_by_reason["kWindowMissing"];
             }
         }
     }
-    ViewJson blocked_items = ViewJson::array();
-    ViewJson blocked_by_reason = ViewJson::object();
-    for (auto& entry : blocked) {
-        blocked_items.push_back(entry.second);
-        const std::string reason = entry.second.value("reason", std::string{});
-        blocked_by_reason[reason] =
-            blocked_by_reason.value(reason, std::uint64_t{0}) + 1;
+    gmp.Key("blocked").BeginObject();
+    gmp.Key("count").Uint(blocked.size());
+    gmp.Key("by_reason").BeginObject();
+    for (const auto& entry : blocked_by_reason) {
+        gmp.Key(entry.first).Uint(entry.second);
     }
-    ViewJson blocked_view;
-    blocked_view["count"] = blocked_items.size();
-    blocked_view["by_reason"] = blocked_by_reason;
-    blocked_view["items"] = blocked_items;
-    gmp["blocked"] = blocked_view;
-    return gmp;
+    gmp.EndObject();
+    gmp.Key("items").BeginArray();
+    for (const auto& entry : blocked) {
+        gmp.RawJson(entry.second);
+    }
+    gmp.EndArray();
+    gmp.EndObject();
+    gmp.EndObject();
 }
 
 // GCC 13 在 -O3 下会针对 std::variant 递归存储的移动构造报
@@ -1504,35 +1586,45 @@ ViewJson GmpView(const ViewJson& scheduler,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
-ViewJson TimerView(const ViewJson& timer_service,
-                   const std::vector<EventRecord>& events) {
-    ViewJson view = ViewJson::object();
-    ViewJson summary = ViewJson::object();
-    if (timer_service.is_object() && !timer_service.empty()) {
-        summary["available"] = true;
-        summary["active"] = timer_service.value("active", std::uint64_t{0});
-        summary["next_deadline_in_ns"] =
-            timer_service.value("next_deadline_in_ns", std::uint64_t{0});
-        summary["armed_total"] =
-            timer_service.value("armed_total", std::uint64_t{0});
-        summary["fired"] =
-            timer_service.value("stats", ViewJson::object())
-                .value("fired", std::uint64_t{0});
-        summary["cancelled"] =
-            timer_service.value("stats", ViewJson::object())
-                .value("cancelled", std::uint64_t{0});
-        summary["rescheduled"] =
-            timer_service.value("stats", ViewJson::object())
-                .value("rescheduled", std::uint64_t{0});
-        summary["running"] = timer_service.value("running", false);
-        if (timer_service.contains("sources")) {
-            summary["sources"] = timer_service["sources"];
+void WriteTimerService(json::JsonBuilder& summary,
+                       const json::Value& timer_service) {
+    summary.BeginObject();
+    if (timer_service.IsObject() && timer_service.Size() > 0) {
+        summary.Key("available").Bool(true);
+        const auto number = [&timer_service, &summary](const char* key) {
+            std::uint64_t value = 0;
+            timer_service.Find(key).As(value);
+            summary.Key(key).Uint(value);
+        };
+        number("active");
+        number("next_deadline_in_ns");
+        number("armed_total");
+        const json::Value stats = timer_service.Find("stats");
+        const auto stat = [&stats, &summary](const char* key) {
+            std::uint64_t value = 0;
+            stats.Find(key).As(value);
+            summary.Key(key).Uint(value);
+        };
+        stat("fired");
+        stat("cancelled");
+        stat("rescheduled");
+        bool running = false;
+        timer_service.Find("running").As(running);
+        summary.Key("running").Bool(running);
+        const json::Value sources = timer_service.Find("sources");
+        if (!sources.IsNull()) {
+            std::string text;
+            if (json::Write(sources, &text)) {
+                summary.Key("sources").RawJson(text);
+            }
         }
     } else {
-        summary["available"] = false;
+        summary.Key("available").Bool(false);
     }
-    view["service"] = summary;
+    summary.EndObject();
+}
 
+void WriteTimerBody(json::JsonBuilder& view, const std::vector<EventRecord>& events) {
     struct TimerState {
         std::uint64_t timer_id{0};
         std::uint64_t arm_seq{0};
@@ -1552,7 +1644,7 @@ ViewJson TimerView(const ViewJson& timer_service,
         std::vector<std::uint64_t> gids;
     };
     std::map<std::uint64_t, TimerState> timers;
-    ViewJson timeline = ViewJson::array();
+    std::vector<std::string> timeline;
     std::uint64_t fire_with_callback = 0;
     std::uint64_t fire_total = 0;
     std::uint64_t fire_with_enqueue = 0;
@@ -1579,11 +1671,13 @@ ViewJson TimerView(const ViewJson& timer_service,
             code != SchedEventCode::kTimerEnqueue) {
             continue;
         }
-        ViewJson item = EventToJson(event);
-        item["timer_id"] = IsTimerEventCode(code) ? event.gid : event.arg2;
-        item["kind"] = IsTimerEventCode(code) ? event.arg3 : 0;
-        item["deadline_ns"] = IsTimerEventCode(code) ? event.arg2 : 0;
-        item["source_gid"] = IsTimerEventCode(code) ? event.arg4 : event.gid;
+        json::JsonBuilder item;
+        item.BeginObject();
+        WriteEventFields(item, event);
+        item.Key("timer_id").Uint(IsTimerEventCode(code) ? event.gid : event.arg2);
+        item.Key("kind").Uint(IsTimerEventCode(code) ? event.arg3 : 0);
+        item.Key("deadline_ns").Uint(IsTimerEventCode(code) ? event.arg2 : 0);
+        item.Key("source_gid").Uint(IsTimerEventCode(code) ? event.arg4 : event.gid);
         if (code == SchedEventCode::kTimerArm ||
             code == SchedEventCode::kTimerFire ||
             code == SchedEventCode::kTimerCancel ||
@@ -1613,44 +1707,43 @@ ViewJson TimerView(const ViewJson& timer_service,
                 // 的 repeat_callback 只能拿到回调本身）；单独计数，不能
                 // 伪造成 timer_id=0 的定时器。
                 ++callbacks_without_timer_id;
-                item["timer_id_known"] = false;
+                item.Key("timer_id_known").Bool(false);
             } else {
                 TimerState& state = timers[event.arg2];
                 state.timer_id = event.arg2;
                 ++state.callback_count;
                 state.last_callback_ts = event.ts_ns;
                 state.saw_callback = true;
-                item["timer_id_known"] = true;
+                item.Key("timer_id_known").Bool(true);
             }
-            if (has_last_fire &&
-                current_index - last_fire_index <= 128) {
+            if (has_last_fire && current_index - last_fire_index <= 128) {
                 ++fire_events_with_callback;
             }
             last_callback_index = current_index;
             has_last_callback = true;
             last_callback_gid = event.gid;
-            item["source_gid"] = event.gid;
+            item.Key("source_gid").Uint(event.gid);
         } else {
             if (event.arg2 == 0) {
                 // 执行器把回调交给 Scheduler 时只能拿到新 G，拿不到 timer_id；
                 // 单独计数，不能伪造一个 timer_id=0 的定时器。
                 ++g_enqueue_without_timer_id;
-                item["timer_id_known"] = false;
+                item.Key("timer_id_known").Bool(false);
             } else {
                 TimerState& state = timers[event.arg2];
                 state.timer_id = event.arg2;
                 ++state.g_enqueue_count;
                 state.gids.push_back(event.gid);
                 state.saw_enqueue = true;
-                item["timer_id_known"] = true;
+                item.Key("timer_id_known").Bool(true);
             }
-            item["source_gid"] = last_callback_gid;
-            if (has_last_callback &&
-                current_index - last_callback_index <= 128) {
+            item.Key("source_gid").Uint(last_callback_gid);
+            if (has_last_callback && current_index - last_callback_index <= 128) {
                 ++fire_events_with_enqueue;
             }
         }
-        timeline.push_back(item);
+        item.EndObject();
+        timeline.push_back(item.Take());
     }
 
     fire_total = 0;
@@ -1668,71 +1761,80 @@ ViewJson TimerView(const ViewJson& timer_service,
             }
         }
     }
-    ViewJson timer_map = ViewJson::object();
+    view.Key("timers").BeginObject();
     for (const auto& entry : timers) {
         const auto& state = entry.second;
-        ViewJson item;
-        item["timer_id"] = state.timer_id;
-        item["arm_seq"] = state.arm_seq;
-        item["fire_count"] = state.fire_count;
-        item["cancel_seq"] = state.cancel_seq;
-        item["reschedule_count"] = state.reschedule_count;
-        item["callback_count"] = state.callback_count;
-        item["g_enqueue_count"] = state.g_enqueue_count;
-        item["source_gid"] = state.source_gid;
-        item["kind"] = state.kind;
-        item["last_deadline_ns"] = state.last_deadline_ns;
-        ViewJson gids = ViewJson::array();
+        view.Key(std::to_string(entry.first)).BeginObject();
+        view.Key("timer_id").Uint(state.timer_id);
+        view.Key("arm_seq").Uint(state.arm_seq);
+        view.Key("fire_count").Uint(state.fire_count);
+        view.Key("cancel_seq").Uint(state.cancel_seq);
+        view.Key("reschedule_count").Uint(state.reschedule_count);
+        view.Key("callback_count").Uint(state.callback_count);
+        view.Key("g_enqueue_count").Uint(state.g_enqueue_count);
+        view.Key("source_gid").Uint(state.source_gid);
+        view.Key("kind").Uint(state.kind);
+        view.Key("last_deadline_ns").Uint(state.last_deadline_ns);
+        view.Key("g_enqueued").BeginArray();
         for (const auto gid : state.gids) {
-            gids.push_back(gid);
+            view.Uint(gid);
         }
-        item["g_enqueued"] = gids;
-        timer_map[std::to_string(entry.first)] = item;
+        view.EndArray();
+        view.EndObject();
     }
-    view["timers"] = timer_map;
-    view["timeline"] = timeline;
-    ViewJson pairing;
-    pairing["fire_total"] = fire_total;
-    pairing["fire_with_callback"] = fire_with_callback;
-    pairing["fire_with_g_enqueue"] = fire_with_enqueue;
-    const std::uint64_t fire_total_all =
-        EventRing::TotalCount(SchedEventCode::kTimerFire);
+    view.EndObject();
+    view.Key("timeline").BeginArray();
+    for (const std::string& fragment : timeline) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    const std::uint64_t fire_total_all = EventRing::TotalCount(SchedEventCode::kTimerFire);
     const std::uint64_t callback_total_all =
         EventRing::TotalCount(SchedEventCode::kTimerCallback);
-    pairing["fire_total_all"] = fire_total_all;
-    pairing["callback_total_all"] = callback_total_all;
-    pairing["callback_without_fire_total"] =
-        callback_total_all > fire_total_all
-            ? callback_total_all - fire_total_all
-            : 0;
-    pairing["g_enqueue_total_all"] =
-        EventRing::TotalCount(SchedEventCode::kTimerEnqueue);
-    pairing["callbacks_without_timer_id"] = callbacks_without_timer_id;
-    pairing["fire_events"] = fire_events;
-    pairing["fire_events_with_callback"] = fire_events_with_callback;
-    pairing["fire_events_with_enqueue"] = fire_events_with_enqueue;
-    pairing["g_enqueues_without_timer_id"] = g_enqueue_without_timer_id;
-    view["pairing"] = pairing;
-    return view;
+    view.Key("pairing").BeginObject();
+    view.Key("fire_total").Uint(fire_total);
+    view.Key("fire_with_callback").Uint(fire_with_callback);
+    view.Key("fire_with_g_enqueue").Uint(fire_with_enqueue);
+    view.Key("fire_total_all").Uint(fire_total_all);
+    view.Key("callback_total_all").Uint(callback_total_all);
+    view.Key("callback_without_fire_total")
+        .Uint(callback_total_all > fire_total_all ? callback_total_all - fire_total_all : 0);
+    view.Key("g_enqueue_total_all").Uint(EventRing::TotalCount(SchedEventCode::kTimerEnqueue));
+    view.Key("callbacks_without_timer_id").Uint(callbacks_without_timer_id);
+    view.Key("fire_events").Uint(fire_events);
+    view.Key("fire_events_with_callback").Uint(fire_events_with_callback);
+    view.Key("fire_events_with_enqueue").Uint(fire_events_with_enqueue);
+    view.Key("g_enqueues_without_timer_id").Uint(g_enqueue_without_timer_id);
+    view.EndObject();
+}
+
+void WriteTimer(json::JsonBuilder& view, const json::Value& timer_service,
+                const std::vector<EventRecord>& events) {
+    view.BeginObject();
+    view.Key("service");
+    WriteTimerService(view, timer_service);
+    WriteTimerBody(view, events);
+    view.EndObject();
 }
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
 
-ViewJson ParkView(const std::vector<ParkPair>& pairs,
-                  const ViewJson& scheduler) {
-    ViewJson view = ViewJson::object();
-    ViewJson by_reason = ViewJson::object();
-    ViewJson items = ViewJson::array();
+void WritePark(json::JsonBuilder& view, const std::vector<ParkPair>& pairs,
+               const json::Value& scheduler) {
+    std::map<std::string, std::uint64_t> by_reason;
+    std::vector<std::string> items;
     std::uint64_t paired = 0;
     std::uint64_t woken_not_resumed = 0;
     std::uint64_t returned_without_wake = 0;
     std::uint64_t open = 0;
     for (const auto& pair : pairs) {
-        items.push_back(PairToJson(pair));
+        json::JsonBuilder item;
+        WritePair(item, pair);
+        items.push_back(item.Take());
         const std::string reason = PrimitiveReasonName(
             static_cast<PrimitiveReasonCode>(pair.primitive_reason));
-        by_reason[reason] = by_reason.value(reason, std::uint64_t{0}) + 1;
+        ++by_reason[reason];
         const std::string status = PairStatus(pair);
         if (status == "paired") {
             ++paired;
@@ -1744,44 +1846,54 @@ ViewJson ParkView(const std::vector<ParkPair>& pairs,
             ++open;
         }
     }
-    ViewJson pairing;
-    pairing["checked"] = pairs.size();
-    pairing["paired"] = paired;
-    pairing["woken_pending_resume"] = woken_not_resumed;
-    pairing["returned_without_wake"] = returned_without_wake;
-    pairing["open"] = open;
-    pairing["park_total"] = EventRing::TotalCount(SchedEventCode::kParkEnter);
-    pairing["wake_total"] =
-        EventRing::TotalCount(SchedEventCode::kWakeEnqueued);
-    pairing["park_minus_wake_total"] =
-        pairing["park_total"].get<std::uint64_t>() >=
-                pairing["wake_total"].get<std::uint64_t>()
-            ? pairing["park_total"].get<std::uint64_t>() -
-                  pairing["wake_total"].get<std::uint64_t>()
-            : 0;
-    view["pairing"] = pairing;
-    view["by_reason"] = by_reason;
-    view["items"] = items;
+    const std::uint64_t park_total = EventRing::TotalCount(SchedEventCode::kParkEnter);
+    const std::uint64_t wake_total = EventRing::TotalCount(SchedEventCode::kWakeEnqueued);
+    view.BeginObject();
+    view.Key("pairing").BeginObject();
+    view.Key("checked").Uint(pairs.size());
+    view.Key("paired").Uint(paired);
+    view.Key("woken_pending_resume").Uint(woken_not_resumed);
+    view.Key("returned_without_wake").Uint(returned_without_wake);
+    view.Key("open").Uint(open);
+    view.Key("park_total").Uint(park_total);
+    view.Key("wake_total").Uint(wake_total);
+    view.Key("park_minus_wake_total").Uint(park_total >= wake_total ? park_total - wake_total : 0);
+    view.EndObject();
+    view.Key("by_reason").BeginObject();
+    for (const auto& entry : by_reason) {
+        view.Key(entry.first).Uint(entry.second);
+    }
+    view.EndObject();
+    view.Key("items").BeginArray();
+    for (const std::string& fragment : items) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
 
     // 明确 stuck：窗口内 open 的 park 且当前 G 仍处于 kWaiting。
-    ViewJson stuck = ViewJson::array();
+    view.Key("stuck").BeginArray();
     for (const auto& pair : pairs) {
         if (PairStatus(pair) != "open") {
             continue;
         }
         if (TaskStateFromScheduler(scheduler, pair.gid) == "kWaiting") {
-            stuck.push_back(PairToJson(pair));
+            WritePair(view, pair);
         }
     }
-    view["stuck"] = stuck;
-    return view;
+    view.EndArray();
+    view.EndObject();
 }
 
-ViewJson TimelineView(std::uint64_t gid, const std::vector<EventRecord>& events,
-                      const ViewJson& scheduler) {
-    ViewJson view = ViewJson::object();
-    ViewJson timeline = ViewJson::array();
-    ViewJson lifecycle = ViewJson::object();
+void WriteTimeline(json::JsonBuilder& view, std::uint64_t gid,
+                   const std::vector<EventRecord>& events,
+                   const json::Value& scheduler) {
+    struct Marker {
+        std::uint64_t seq{0};
+        std::uint64_t ts_ns{0};
+        std::string code;
+    };
+    std::vector<std::string> timeline;
+    std::map<std::string, Marker> lifecycle;
     std::uint64_t park = 0;
     std::uint64_t wake = 0;
     std::uint64_t resume = 0;
@@ -1794,7 +1906,9 @@ ViewJson TimelineView(std::uint64_t gid, const std::vector<EventRecord>& events,
             continue;
         }
         const auto code = static_cast<SchedEventCode>(event.code);
-        timeline.push_back(EventToJson(event));
+        json::JsonBuilder item;
+        WriteEvent(item, event);
+        timeline.push_back(item.Take());
         if (code == SchedEventCode::kParkEnter) {
             ++park;
         } else if (code == SchedEventCode::kWakeEnqueued) {
@@ -1814,10 +1928,10 @@ ViewJson TimelineView(std::uint64_t gid, const std::vector<EventRecord>& events,
                    code == SchedEventCode::kGCompleted ||
                    code == SchedEventCode::kGFailed ||
                    code == SchedEventCode::kGCancelled) {
-            ViewJson marker;
-            marker["seq"] = event.seq;
-            marker["ts_ns"] = event.ts_ns;
-            marker["code"] = SchedEventCodeName(code);
+            Marker marker;
+            marker.seq = event.seq;
+            marker.ts_ns = event.ts_ns;
+            marker.code = SchedEventCodeName(code);
             switch (code) {
                 case SchedEventCode::kGCreated: lifecycle["created"] = marker; break;
                 case SchedEventCode::kGStarted: lifecycle["started"] = marker; break;
@@ -1827,40 +1941,51 @@ ViewJson TimelineView(std::uint64_t gid, const std::vector<EventRecord>& events,
             }
         }
     }
-    ViewJson counts;
-    counts["events"] = timeline.size();
-    counts["park"] = park;
-    counts["wake"] = wake;
-    counts["resume"] = resume;
-    counts["runqueue_push"] = push;
-    counts["runqueue_pop"] = pop;
-    counts["claim_ok"] = claim_ok;
-    counts["claim_fail"] = claim_fail;
-    view["gid"] = gid;
-    view["found_in_window"] = !timeline.empty();
     std::string current_state = TaskStateFromScheduler(scheduler, gid);
-    if (current_state.empty() && lifecycle.contains("completed")) {
+    if (current_state.empty() && lifecycle.count("completed") != 0) {
         current_state = "kDead";
-    } else if (current_state.empty() && lifecycle.contains("failed")) {
+    } else if (current_state.empty() && lifecycle.count("failed") != 0) {
         current_state = "kFailed";
-    } else if (current_state.empty() && lifecycle.contains("cancelled")) {
+    } else if (current_state.empty() && lifecycle.count("cancelled") != 0) {
         current_state = "kCancelled";
     }
-    view["current_state"] = current_state;
-    view["started"] = SchedulerTaskStarted(scheduler, gid);
-    view["lifecycle"] = lifecycle;
-    view["counts"] = counts;
-    view["events"] = timeline;
-    return view;
+    view.BeginObject();
+    view.Key("gid").Uint(gid);
+    view.Key("found_in_window").Bool(!timeline.empty());
+    view.Key("current_state").String(current_state);
+    view.Key("started").Bool(SchedulerTaskStarted(scheduler, gid));
+    view.Key("lifecycle").BeginObject();
+    for (const auto& entry : lifecycle) {
+        view.Key(entry.first).BeginObject();
+        view.Key("seq").Uint(entry.second.seq);
+        view.Key("ts_ns").Uint(entry.second.ts_ns);
+        view.Key("code").String(entry.second.code);
+        view.EndObject();
+    }
+    view.EndObject();
+    view.Key("counts").BeginObject();
+    view.Key("events").Uint(timeline.size());
+    view.Key("park").Uint(park);
+    view.Key("wake").Uint(wake);
+    view.Key("resume").Uint(resume);
+    view.Key("runqueue_push").Uint(push);
+    view.Key("runqueue_pop").Uint(pop);
+    view.Key("claim_ok").Uint(claim_ok);
+    view.Key("claim_fail").Uint(claim_fail);
+    view.EndObject();
+    view.Key("events").BeginArray();
+    for (const std::string& fragment : timeline) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.EndObject();
 }
 
-ViewJson SchedView(const std::vector<EventRecord>& events,
-                   const std::vector<ParkPair>& pairs,
-                   const ViewJson& scheduler) {
-    ViewJson view = ViewJson::object();
-    ViewJson flow = ViewJson::array();
-    ViewJson chains = ViewJson::array();
-    ViewJson counts = ViewJson::object();
+void WriteSched(json::JsonBuilder& view, const std::vector<EventRecord>& events,
+                const std::vector<ParkPair>& pairs,
+                const json::Value& scheduler) {
+    std::vector<std::string> flow;
+    std::vector<std::string> chains;
     std::uint64_t enqueue = 0;
     std::uint64_t enqueue_rejected = 0;
     std::uint64_t push = 0;
@@ -1897,7 +2022,9 @@ ViewJson SchedView(const std::vector<EventRecord>& events,
         if (event.ts_ns > max_ts_in_window) {
             max_ts_in_window = event.ts_ns;
         }
-        flow.push_back(EventToJson(event));
+        json::JsonBuilder item;
+        WriteEvent(item, event);
+        flow.push_back(item.Take());
         switch (code) {
             case SchedEventCode::kEnqueue: ++enqueue; break;
             case SchedEventCode::kEnqueueRejected: ++enqueue_rejected; break;
@@ -1973,80 +2100,93 @@ ViewJson SchedView(const std::vector<EventRecord>& events,
         candidates.resize(64);
     }
     for (const Chain* chain : candidates) {
-        ViewJson item;
-        item["gid"] = chain->gid;
-        item["enqueue_count"] = chain->enqueue_count;
-        item["claim_count"] = chain->claim_count;
-        item["park_count"] = chain->park_count;
-        item["wake_count"] = chain->wake_count;
-        item["enqueue_seq"] = chain->enqueue_seq;
-        item["push_seq"] = chain->push_seq;
-        item["pop_seq"] = chain->pop_seq;
-        item["claim_seq"] = chain->claim_seq;
-        item["resume_seq"] = chain->resume_seq;
-        item["park_seq"] = chain->park_seq;
-        item["wake_seq"] = chain->wake_seq;
-        item["state"] = TaskStateFromScheduler(scheduler, chain->gid);
-        ViewJson missing = ViewJson::array();
+        json::JsonBuilder item;
+        item.BeginObject();
+        item.Key("gid").Uint(chain->gid);
+        item.Key("enqueue_count").Uint(chain->enqueue_count);
+        item.Key("claim_count").Uint(chain->claim_count);
+        item.Key("park_count").Uint(chain->park_count);
+        item.Key("wake_count").Uint(chain->wake_count);
+        item.Key("enqueue_seq").Uint(chain->enqueue_seq);
+        item.Key("push_seq").Uint(chain->push_seq);
+        item.Key("pop_seq").Uint(chain->pop_seq);
+        item.Key("claim_seq").Uint(chain->claim_seq);
+        item.Key("resume_seq").Uint(chain->resume_seq);
+        item.Key("park_seq").Uint(chain->park_seq);
+        item.Key("wake_seq").Uint(chain->wake_seq);
+        item.Key("state").String(TaskStateFromScheduler(scheduler, chain->gid));
+        item.Key("missing").BeginArray();
+        std::size_t missing_count = 0;
         if (chain->enqueue_count > chain->claim_count) {
-            missing.push_back("claim");
+            item.String("claim");
+            ++missing_count;
         }
         if (chain->claim_count != 0 && chain->pop_seq == 0) {
-            missing.push_back("pop");
+            item.String("pop");
+            ++missing_count;
         }
         if (chain->park_count > chain->wake_count) {
-            missing.push_back("wake");
+            item.String("wake");
+            ++missing_count;
         }
-        item["missing"] = missing;
-        item["status"] = missing.empty() ? "complete" : "incomplete";
-        chains.push_back(item);
+        item.EndArray();
+        item.Key("status").String(missing_count == 0 ? "complete" : "incomplete");
+        item.EndObject();
+        chains.push_back(item.Take());
     }
 
-    ViewJson pairing;
-    pairing["enqueue_total"] =
-        EventRing::TotalCount(SchedEventCode::kEnqueue);
-    pairing["enqueue_rejected_total"] =
-        EventRing::TotalCount(SchedEventCode::kEnqueueRejected);
-    pairing["claim_ok_total"] =
-        EventRing::TotalCount(SchedEventCode::kRunQueueClaimOk);
-    pairing["claim_fail_total"] =
-        EventRing::TotalCount(SchedEventCode::kRunQueueClaimFail);
-    pairing["window_enqueue"] = enqueue;
-    pairing["window_claim_ok"] = claim_ok;
-    pairing["window_enqueue_pending"] =
-        enqueue > enqueue_rejected + claim_ok + claim_fail
-            ? enqueue - enqueue_rejected - claim_ok - claim_fail
-            : 0;
-    pairing["park_pairs"] = pairs.size();
-    counts["enqueue"] = enqueue;
-    counts["enqueue_rejected"] = enqueue_rejected;
-    counts["runqueue_push"] = push;
-    counts["runqueue_pop"] = pop;
-    counts["claim_ok"] = claim_ok;
-    counts["claim_fail"] = claim_fail;
-    counts["steal_ok"] = steal_ok;
-    counts["worker_park"] = worker_park;
-    counts["worker_unpark"] = worker_unpark;
-    counts["sysmon_pass"] = sysmon;
-    counts["max_ts_ns"] = max_ts_in_window;
+    view.BeginObject();
+    view.Key("counts").BeginObject();
+    view.Key("enqueue").Uint(enqueue);
+    view.Key("enqueue_rejected").Uint(enqueue_rejected);
+    view.Key("runqueue_push").Uint(push);
+    view.Key("runqueue_pop").Uint(pop);
+    view.Key("claim_ok").Uint(claim_ok);
+    view.Key("claim_fail").Uint(claim_fail);
+    view.Key("steal_ok").Uint(steal_ok);
+    view.Key("worker_park").Uint(worker_park);
+    view.Key("worker_unpark").Uint(worker_unpark);
+    view.Key("sysmon_pass").Uint(sysmon);
+    view.Key("max_ts_ns").Uint(max_ts_in_window);
     // 兼容旧字段名：v6 下该值已无意义，固定为 0。
-    counts["max_seq_in_window"] = 0;
-    view["counts"] = counts;
-    view["pairing"] = pairing;
-    view["chains"] = chains;
-    view["flow"] = flow;
-    return view;
+    view.Key("max_seq_in_window").Uint(0);
+    view.EndObject();
+    view.Key("pairing").BeginObject();
+    view.Key("enqueue_total").Uint(EventRing::TotalCount(SchedEventCode::kEnqueue));
+    view.Key("enqueue_rejected_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kEnqueueRejected));
+    view.Key("claim_ok_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kRunQueueClaimOk));
+    view.Key("claim_fail_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kRunQueueClaimFail));
+    view.Key("window_enqueue").Uint(enqueue);
+    view.Key("window_claim_ok").Uint(claim_ok);
+    view.Key("window_enqueue_pending")
+        .Uint(enqueue > enqueue_rejected + claim_ok + claim_fail
+                  ? enqueue - enqueue_rejected - claim_ok - claim_fail
+                  : 0);
+    view.Key("park_pairs").Uint(pairs.size());
+    view.EndObject();
+    view.Key("chains").BeginArray();
+    for (const std::string& fragment : chains) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("flow").BeginArray();
+    for (const std::string& fragment : flow) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.EndObject();
 }
 
-ViewJson PrimitivesView(const std::vector<EventRecord>& events,
-                        const std::vector<ParkPair>& pairs) {
-    ViewJson view = ViewJson::object();
-    ViewJson flow = ViewJson::array();
-    ViewJson counts = ViewJson::object();
-    ViewJson selects = ViewJson::array();
-    ViewJson mutex_items = ViewJson::array();
-    ViewJson channel_items = ViewJson::array();
-    ViewJson pc_items = ViewJson::array();
+void WritePrimitives(json::JsonBuilder& view, const std::vector<EventRecord>& events,
+                     const std::vector<ParkPair>& pairs) {
+    std::vector<std::string> flow;
+    std::vector<std::string> selects;
+    std::vector<std::string> mutex_items;
+    std::vector<std::string> channel_items;
+    std::vector<std::string> pc_items;
     std::uint64_t mutex_lock = 0;
     std::uint64_t mutex_unlock = 0;
     std::uint64_t mutex_fast = 0;
@@ -2062,7 +2202,9 @@ ViewJson PrimitivesView(const std::vector<EventRecord>& events,
         if (!IsPrimitiveCode(code)) {
             continue;
         }
-        ViewJson item = EventToJson(event);
+        json::JsonBuilder builder;
+        WriteEvent(builder, event);
+        const std::string item = builder.Take();
         flow.push_back(item);
         switch (code) {
             case SchedEventCode::kMutexLock: {
@@ -2097,15 +2239,18 @@ ViewJson PrimitivesView(const std::vector<EventRecord>& events,
                 break;
             case SchedEventCode::kChannelSelect: {
                 ++select_count;
-                ViewJson select_item;
-                select_item["seq"] = event.seq;
-                select_item["gid"] = event.gid;
-                select_item["chosen"] =
-                    event.arg2 == kNoSelectCase
-                        ? ViewJson(nullptr)
-                        : ViewJson(event.arg2);
-                select_item["none"] = event.arg2 == kNoSelectCase;
-                selects.push_back(select_item);
+                json::JsonBuilder select_builder;
+                select_builder.BeginObject();
+                select_builder.Key("seq").Uint(event.seq);
+                select_builder.Key("gid").Uint(event.gid);
+                if (event.arg2 == kNoSelectCase) {
+                    select_builder.Key("chosen").Null();
+                } else {
+                    select_builder.Key("chosen").Uint(event.arg2);
+                }
+                select_builder.Key("none").Bool(event.arg2 == kNoSelectCase);
+                select_builder.EndObject();
+                selects.push_back(select_builder.Take());
                 break;
             }
             case SchedEventCode::kPCWait:
@@ -2121,87 +2266,66 @@ ViewJson PrimitivesView(const std::vector<EventRecord>& events,
                 break;
         }
     }
-    counts["mutex_lock"] = mutex_lock;
-    counts["mutex_unlock"] = mutex_unlock;
-    counts["mutex_fast_lock"] = mutex_fast;
-    counts["channel_send_block"] = channel_send;
-    counts["channel_recv_block"] = channel_recv;
-    counts["channel_send_ok"] = channel_send_ok;
-    counts["channel_recv_ok"] = channel_recv_ok;
-    counts["channel_select"] = select_count;
-    counts["pc_wait"] = pc_wait;
-    counts["pc_notify"] = pc_notify;
-    view["counts"] = counts;
-    ViewJson park_by_reason = ViewJson::object();
+    std::map<std::string, std::uint64_t> park_by_reason;
     for (const auto& pair : pairs) {
         const std::string reason = PrimitiveReasonName(
             static_cast<PrimitiveReasonCode>(pair.primitive_reason));
-        park_by_reason[reason] =
-            park_by_reason.value(reason, std::uint64_t{0}) + 1;
+        ++park_by_reason[reason];
     }
-    view["park_reason_mix"] = park_by_reason;
-    view["selects"] = selects;
-    view["mutex"] = mutex_items;
-    view["channel"] = channel_items;
-    view["parking_condition"] = pc_items;
-    view["flow"] = flow;
-    return view;
+    view.BeginObject();
+    view.Key("counts").BeginObject();
+    view.Key("mutex_lock").Uint(mutex_lock);
+    view.Key("mutex_unlock").Uint(mutex_unlock);
+    view.Key("mutex_fast_lock").Uint(mutex_fast);
+    view.Key("channel_send_block").Uint(channel_send);
+    view.Key("channel_recv_block").Uint(channel_recv);
+    view.Key("channel_send_ok").Uint(channel_send_ok);
+    view.Key("channel_recv_ok").Uint(channel_recv_ok);
+    view.Key("channel_select").Uint(select_count);
+    view.Key("pc_wait").Uint(pc_wait);
+    view.Key("pc_notify").Uint(pc_notify);
+    view.EndObject();
+    view.Key("park_reason_mix").BeginObject();
+    for (const auto& entry : park_by_reason) {
+        view.Key(entry.first).Uint(entry.second);
+    }
+    view.EndObject();
+    view.Key("selects").BeginArray();
+    for (const std::string& fragment : selects) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("mutex").BeginArray();
+    for (const std::string& fragment : mutex_items) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("channel").BeginArray();
+    for (const std::string& fragment : channel_items) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("parking_condition").BeginArray();
+    for (const std::string& fragment : pc_items) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("flow").BeginArray();
+    for (const std::string& fragment : flow) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.EndObject();
 }
 
-void AppendCoverage(ViewJson& root, const std::vector<ParkPair>& pairs) {
-    ViewJson coverage = ViewJson::object();
-    const std::uint64_t park_total =
-        EventRing::TotalCount(SchedEventCode::kParkEnter);
-    const std::uint64_t wake_total =
-        EventRing::TotalCount(SchedEventCode::kWakeEnqueued);
-    coverage["park_total"] = park_total;
-    coverage["wake_total"] = wake_total;
-    coverage["park_minus_wake"] =
-        park_total >= wake_total ? park_total - wake_total : 0;
-    coverage["wake_pending_total"] =
-        EventRing::TotalCount(SchedEventCode::kWakePending);
-    coverage["wake_rejected_total"] =
-        EventRing::TotalCount(SchedEventCode::kWakeRejected);
-    coverage["park_return_total"] =
-        EventRing::TotalCount(SchedEventCode::kParkReturn);
-    coverage["park_rejected_total"] =
-        EventRing::TotalCount(SchedEventCode::kParkRejected);
-    coverage["enqueue_total"] =
-        EventRing::TotalCount(SchedEventCode::kEnqueue);
-    coverage["enqueue_rejected_total"] =
+void WriteCoverage(json::JsonBuilder& root, const std::vector<ParkPair>& pairs) {
+    const std::uint64_t park_total = EventRing::TotalCount(SchedEventCode::kParkEnter);
+    const std::uint64_t wake_total = EventRing::TotalCount(SchedEventCode::kWakeEnqueued);
+    const std::uint64_t enqueue_total = EventRing::TotalCount(SchedEventCode::kEnqueue);
+    const std::uint64_t enqueue_rejected_total =
         EventRing::TotalCount(SchedEventCode::kEnqueueRejected);
-    coverage["claim_ok_total"] =
+    const std::uint64_t claim_ok_total =
         EventRing::TotalCount(SchedEventCode::kRunQueueClaimOk);
-    coverage["claim_fail_total"] =
-        EventRing::TotalCount(SchedEventCode::kRunQueueClaimFail);
-    const std::uint64_t admitted = coverage["enqueue_total"].get<std::uint64_t>();
-    const std::uint64_t rejected =
-        coverage["enqueue_rejected_total"].get<std::uint64_t>();
-    const std::uint64_t claimed =
-        coverage["claim_ok_total"].get<std::uint64_t>();
-    coverage["enqueue_pending_total"] =
-        admitted > rejected + claimed ? admitted - rejected - claimed : 0;
-    coverage["steal_ok_total"] =
-        EventRing::TotalCount(SchedEventCode::kStealOk);
-    coverage["g_created_total"] =
-        EventRing::TotalCount(SchedEventCode::kGCreated);
-    coverage["g_completed_total"] =
-        EventRing::TotalCount(SchedEventCode::kGCompleted);
-    coverage["g_failed_total"] =
-        EventRing::TotalCount(SchedEventCode::kGFailed);
-    coverage["g_cancelled_total"] =
-        EventRing::TotalCount(SchedEventCode::kGCancelled);
-    coverage["timer_fire_total"] =
-        EventRing::TotalCount(SchedEventCode::kTimerFire);
-    coverage["timer_callback_total"] =
-        EventRing::TotalCount(SchedEventCode::kTimerCallback);
-    coverage["timer_enqueue_total"] =
-        EventRing::TotalCount(SchedEventCode::kTimerEnqueue);
-    coverage["pc_wait_total"] =
-        EventRing::TotalCount(SchedEventCode::kPCWait);
-    coverage["pc_notify_total"] =
-        EventRing::TotalCount(SchedEventCode::kPCNotify);
-    coverage["window_pairs_checked"] = pairs.size();
     std::uint64_t paired = 0;
     std::uint64_t open = 0;
     for (const auto& pair : pairs) {
@@ -2211,9 +2335,41 @@ void AppendCoverage(ViewJson& root, const std::vector<ParkPair>& pairs) {
             ++open;
         }
     }
-    coverage["window_pairs_paired"] = paired;
-    coverage["window_pairs_open"] = open;
-    root["coverage"] = coverage;
+    root.Key("coverage").BeginObject();
+    root.Key("park_total").Uint(park_total);
+    root.Key("wake_total").Uint(wake_total);
+    root.Key("park_minus_wake").Uint(park_total >= wake_total ? park_total - wake_total : 0);
+    root.Key("wake_pending_total").Uint(EventRing::TotalCount(SchedEventCode::kWakePending));
+    root.Key("wake_rejected_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kWakeRejected));
+    root.Key("park_return_total").Uint(EventRing::TotalCount(SchedEventCode::kParkReturn));
+    root.Key("park_rejected_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kParkRejected));
+    root.Key("enqueue_total").Uint(enqueue_total);
+    root.Key("enqueue_rejected_total").Uint(enqueue_rejected_total);
+    root.Key("claim_ok_total").Uint(claim_ok_total);
+    root.Key("claim_fail_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kRunQueueClaimFail));
+    root.Key("enqueue_pending_total")
+        .Uint(enqueue_total > enqueue_rejected_total + claim_ok_total
+                  ? enqueue_total - enqueue_rejected_total - claim_ok_total
+                  : 0);
+    root.Key("steal_ok_total").Uint(EventRing::TotalCount(SchedEventCode::kStealOk));
+    root.Key("g_created_total").Uint(EventRing::TotalCount(SchedEventCode::kGCreated));
+    root.Key("g_completed_total").Uint(EventRing::TotalCount(SchedEventCode::kGCompleted));
+    root.Key("g_failed_total").Uint(EventRing::TotalCount(SchedEventCode::kGFailed));
+    root.Key("g_cancelled_total").Uint(EventRing::TotalCount(SchedEventCode::kGCancelled));
+    root.Key("timer_fire_total").Uint(EventRing::TotalCount(SchedEventCode::kTimerFire));
+    root.Key("timer_callback_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kTimerCallback));
+    root.Key("timer_enqueue_total")
+        .Uint(EventRing::TotalCount(SchedEventCode::kTimerEnqueue));
+    root.Key("pc_wait_total").Uint(EventRing::TotalCount(SchedEventCode::kPCWait));
+    root.Key("pc_notify_total").Uint(EventRing::TotalCount(SchedEventCode::kPCNotify));
+    root.Key("window_pairs_checked").Uint(pairs.size());
+    root.Key("window_pairs_paired").Uint(paired);
+    root.Key("window_pairs_open").Uint(open);
+    root.EndObject();
 }
 
 // ---------------------------------------------------------------------------
@@ -2267,67 +2423,69 @@ bool IsLockReleaseCode(SchedEventCode code) noexcept {
            code == SchedEventCode::kRecursiveUnlock;
 }
 
-ViewJson StackSampleJson(StackSampleId id) {
-    ViewJson out = ViewJson::object();
+void WriteStackSample(json::JsonBuilder& out, StackSampleId id) {
     StackSample sample;
+    out.BeginObject();
     if (!LookupStackSample(id, &sample)) {
-        out["id"] = id;
-        out["available"] = false;
-        return out;
+        out.Key("id").Uint(id);
+        out.Key("available").Bool(false);
+        out.EndObject();
+        return;
     }
-    out["id"] = id;
-    out["available"] = true;
-    out["thread_id"] = sample.thread_id;
-    out["gid"] = sample.gid;
-    out["ts_ns"] = sample.ts_ns;
-    out["refs"] = sample.refs;
-    ViewJson frames = ViewJson::array();
+    out.Key("id").Uint(id);
+    out.Key("available").Bool(true);
+    out.Key("thread_id").Uint(sample.thread_id);
+    out.Key("gid").Uint(sample.gid);
+    out.Key("ts_ns").Uint(sample.ts_ns);
+    out.Key("refs").Uint(sample.refs);
+    out.Key("frames").BeginArray();
     for (auto& frame : ResolveStackSample(id)) {
-        ViewJson item;
-        item["address"] = static_cast<std::uint64_t>(frame.address);
-        item["symbol"] = frame.symbol;
-        item["module"] = frame.module;
-        item["offset"] = static_cast<std::uint64_t>(frame.offset);
-        item["resolved"] = frame.resolved;
-        frames.push_back(item);
+        out.BeginObject();
+        out.Key("address").Uint(static_cast<std::uint64_t>(frame.address));
+        out.Key("symbol").String(frame.symbol);
+        out.Key("module").String(frame.module);
+        out.Key("offset").Uint(static_cast<std::uint64_t>(frame.offset));
+        out.Key("resolved").Bool(frame.resolved);
+        out.EndObject();
     }
-    out["frames"] = frames;
-    return out;
+    out.EndArray();
+    out.EndObject();
 }
 
-ViewJson FiberChainJson(FiberChainId id) {
-    ViewJson out = ViewJson::object();
+void WriteFiberChain(json::JsonBuilder& out, FiberChainId id) {
     FiberChainSample sample;
+    out.BeginObject();
     if (!LookupFiberChain(id, &sample)) {
-        out["id"] = id;
-        out["available"] = false;
-        return out;
+        out.Key("id").Uint(id);
+        out.Key("available").Bool(false);
+        out.EndObject();
+        return;
     }
-    out["id"] = id;
-    out["available"] = true;
-    out["thread_id"] = sample.thread_id;
-    out["gid"] = sample.gid;
-    out["ts_ns"] = sample.ts_ns;
-    out["refs"] = sample.refs;
-    ViewJson nodes = ViewJson::array();
+    out.Key("id").Uint(id);
+    out.Key("available").Bool(true);
+    out.Key("thread_id").Uint(sample.thread_id);
+    out.Key("gid").Uint(sample.gid);
+    out.Key("ts_ns").Uint(sample.ts_ns);
+    out.Key("refs").Uint(sample.refs);
+    out.Key("nodes").BeginArray();
     for (const auto& node : sample.nodes) {
-        ViewJson item;
-        item["fiber_id"] = node.fiber_id;
-        item["gid"] = node.gid;
-        item["state"] = node.state;
-        item["state_name"] = FiberStateNameForDebug(node.state);
-        item["suspend_reason"] = node.suspend_reason;
-        item["depth"] = node.depth;
-        item["alive"] = node.alive;
-        item["main_fiber"] = node.main_fiber;
-        item["function"] = node.function;
-        item["stack_low"] = static_cast<std::uint64_t>(node.stack_low);
-        item["stack_high"] = static_cast<std::uint64_t>(node.stack_high);
-        item["stack_known"] = node.stack_known;
-        nodes.push_back(item);
+        out.BeginObject();
+        out.Key("fiber_id").Uint(node.fiber_id);
+        out.Key("gid").Uint(node.gid);
+        out.Key("state").Uint(node.state);
+        out.Key("state_name").String(FiberStateNameForDebug(node.state));
+        out.Key("suspend_reason").Uint(node.suspend_reason);
+        out.Key("depth").Uint(node.depth);
+        out.Key("alive").Bool(node.alive);
+        out.Key("main_fiber").Bool(node.main_fiber);
+        out.Key("function").String(node.function);
+        out.Key("stack_low").Uint(static_cast<std::uint64_t>(node.stack_low));
+        out.Key("stack_high").Uint(static_cast<std::uint64_t>(node.stack_high));
+        out.Key("stack_known").Bool(node.stack_known);
+        out.EndObject();
     }
-    out["nodes"] = nodes;
-    return out;
+    out.EndArray();
+    out.EndObject();
 }
 
 /// 单资源累计统计（视图中按资源 id 聚合）。
@@ -2429,42 +2587,46 @@ void AccumulateResourceEvent(ResourceStats& stats, const EventRecord& event) {
     }
 }
 
-ViewJson ResourceStatsJson(const ResourceStats& stats) {
-    ViewJson out = ViewJson::object();
-    out["events"] = stats.events;
-    out["holds"] = stats.holds;
-    out["hold_ns_total"] = stats.hold_ns_total;
-    out["hold_ns_max"] = stats.hold_ns_max;
-    out["waits"] = stats.waits;
-    out["wait_ns_total"] = stats.wait_ns_total;
-    out["wait_ns_max"] = stats.wait_ns_max;
-    out["wakes"] = stats.wakes;
-    out["timeouts"] = stats.timeouts;
-    out["cancels"] = stats.cancels;
-    out["max_waiters"] = stats.max_waiters;
-    out["sends"] = stats.sends;
-    out["recvs"] = stats.recvs;
-    out["send_blocked"] = stats.send_blocked;
-    out["recv_blocked"] = stats.recv_blocked;
-    out["value_known"] = stats.value_known;
-    out["last_value"] = stats.last_value;
-    return out;
+void WriteResourceStats(json::JsonBuilder& out, const ResourceStats& stats) {
+    out.BeginObject();
+    out.Key("events").Uint(stats.events);
+    out.Key("holds").Uint(stats.holds);
+    out.Key("hold_ns_total").Uint(stats.hold_ns_total);
+    out.Key("hold_ns_max").Uint(stats.hold_ns_max);
+    out.Key("waits").Uint(stats.waits);
+    out.Key("wait_ns_total").Uint(stats.wait_ns_total);
+    out.Key("wait_ns_max").Uint(stats.wait_ns_max);
+    out.Key("wakes").Uint(stats.wakes);
+    out.Key("timeouts").Uint(stats.timeouts);
+    out.Key("cancels").Uint(stats.cancels);
+    out.Key("max_waiters").Uint(stats.max_waiters);
+    out.Key("sends").Uint(stats.sends);
+    out.Key("recvs").Uint(stats.recvs);
+    out.Key("send_blocked").Uint(stats.send_blocked);
+    out.Key("recv_blocked").Uint(stats.recv_blocked);
+    out.Key("value_known").Uint(stats.value_known);
+    out.Key("last_value").Uint(stats.last_value);
+    out.EndObject();
 }
 
-ViewJson ResourceInfoJson(const ResourceInfo& info) {
-    ViewJson out = ViewJson::object();
-    out["id"] = info.id;
-    out["kind"] = ResourceKindName(info.kind);
-    out["kind_code"] = static_cast<std::uint32_t>(info.kind);
-    out["name"] = info.name;
-    out["address"] = static_cast<std::uint64_t>(
-        reinterpret_cast<std::uintptr_t>(info.address));
-    out["alive"] = info.alive;
-    out["created_seq"] = info.created_seq;
-    out["created_ts_ns"] = info.created_ts_ns;
-    out["destroyed_seq"] = info.destroyed_seq;
-    out["destroyed_ts_ns"] = info.destroyed_ts_ns;
-    return out;
+void WriteResourceInfoFields(json::JsonBuilder& out, const ResourceInfo& info) {
+    out.Key("id").Uint(info.id);
+    out.Key("kind").String(ResourceKindName(info.kind));
+    out.Key("kind_code").Uint(static_cast<std::uint32_t>(info.kind));
+    out.Key("name").String(info.name);
+    out.Key("address").Uint(static_cast<std::uint64_t>(
+        reinterpret_cast<std::uintptr_t>(info.address)));
+    out.Key("alive").Bool(info.alive);
+    out.Key("created_seq").Uint(info.created_seq);
+    out.Key("created_ts_ns").Uint(info.created_ts_ns);
+    out.Key("destroyed_seq").Uint(info.destroyed_seq);
+    out.Key("destroyed_ts_ns").Uint(info.destroyed_ts_ns);
+}
+
+void WriteResourceInfo(json::JsonBuilder& out, const ResourceInfo& info) {
+    out.BeginObject();
+    WriteResourceInfoFields(out, info);
+    out.EndObject();
 }
 
 /// 全部资源的累计统计（按 resource_id 聚合事件）。
@@ -2481,10 +2643,9 @@ std::map<ResourceId, ResourceStats> AggregateResourceStats(
     return stats;
 }
 
-ViewJson ResourceHistoryView(std::uint64_t resource_id,
-                             const std::vector<EventRecord>& events) {
-    ViewJson view = ViewJson::object();
-    ViewJson timeline = ViewJson::array();
+void WriteResourceHistory(json::JsonBuilder& view, std::uint64_t resource_id,
+                          const std::vector<EventRecord>& events) {
+    std::vector<std::string> timeline;
     ResourceStats stats;
     for (const auto& event : events) {
         const auto code = static_cast<SchedEventCode>(event.code);
@@ -2498,53 +2659,57 @@ ViewJson ResourceHistoryView(std::uint64_t resource_id,
         } else if (event.resource_id != resource_id) {
             continue;
         }
-        ViewJson item = EventToJson(event);
-        item["actor_gid"] = event.gid;
-        item["target_gid"] = event.target_gid;
-        item["resource_id"] = event.resource_id;
-        item["result"] = event.result;
-        item["result_name"] =
-            ResourceResultName(static_cast<ResourceResult>(event.result));
-        item["waiters"] = event.waiters;
-        item["value"] = event.value;
-        item["value_known"] =
-            (event.flags & kResourceFlagValueKnown) != 0U;
+        json::JsonBuilder item;
+        item.BeginObject();
+        WriteEventFields(item, event);
+        item.Key("actor_gid").Uint(event.gid);
+        item.Key("waiters").Uint(event.waiters);
         if (event.stack_id != 0) {
-            item["stack"] = StackSampleJson(event.stack_id);
+            item.Key("stack");
+            WriteStackSample(item, event.stack_id);
         }
         if (event.chain_id != 0) {
-            item["fiber_chain"] = FiberChainJson(event.chain_id);
+            item.Key("fiber_chain");
+            WriteFiberChain(item, event.chain_id);
         }
-        timeline.push_back(item);
+        item.EndObject();
+        timeline.push_back(item.Take());
         AccumulateResourceEvent(stats, event);
     }
 
+    view.BeginObject();
     ResourceInfo info;
     if (resource_id != 0 && LookupResource(resource_id, &info)) {
-        view["resource"] = ResourceInfoJson(info);
+        view.Key("resource");
+        WriteResourceInfo(view, info);
     } else if (resource_id != 0) {
-        ViewJson missing;
-        missing["id"] = resource_id;
-        missing["known"] = false;
-        view["resource"] = missing;
+        view.Key("resource").BeginObject();
+        view.Key("id").Uint(resource_id);
+        view.Key("known").Bool(false);
+        view.EndObject();
     }
-    view["resource_id"] = resource_id;
-    view["events"] = timeline;
-    view["count"] = timeline.size();
-    view["summary"] = ResourceStatsJson(stats);
-    view["stack_samples"] = StackSampleCount();
-    view["fiber_chain_samples"] = FiberChainCount();
-    return view;
+    view.Key("resource_id").Uint(resource_id);
+    view.Key("events").BeginArray();
+    for (const std::string& fragment : timeline) {
+        view.RawJson(fragment);
+    }
+    view.EndArray();
+    view.Key("count").Uint(timeline.size());
+    view.Key("summary");
+    WriteResourceStats(view, stats);
+    view.Key("stack_samples").Uint(StackSampleCount());
+    view.Key("fiber_chain_samples").Uint(FiberChainCount());
+    view.EndObject();
 }
 
-ViewJson LocksView(const std::vector<EventRecord>& events) {
+void WriteLocks(json::JsonBuilder& view, const std::vector<EventRecord>& events) {
     const auto stats = AggregateResourceStats(events);
-    ViewJson view = ViewJson::object();
-    ViewJson items = ViewJson::array();
     std::uint64_t lock_resources = 0;
     std::uint64_t holds = 0;
     std::uint64_t waits = 0;
     std::uint64_t wakes = 0;
+    view.BeginObject();
+    view.Key("locks").BeginArray();
     for (const auto& info : SnapshotResources()) {
         switch (info.kind) {
             case ResourceKind::kMutex:
@@ -2556,127 +2721,143 @@ ViewJson LocksView(const std::vector<EventRecord>& events) {
                 continue;
         }
         ++lock_resources;
-        ViewJson item = ResourceInfoJson(info);
+        view.BeginObject();
+        WriteResourceInfoFields(view, info);
         const auto it = stats.find(info.id);
         if (it != stats.end()) {
-            const ViewJson numbers = ResourceStatsJson(it->second);
-            for (const auto& key : {"events", "holds", "hold_ns_total",
-                                    "hold_ns_max", "waits", "wait_ns_total",
-                                    "wait_ns_max", "wakes", "timeouts",
-                                    "cancels", "max_waiters"}) {
-                item[key] = numbers[key];
-            }
-            holds += it->second.holds;
-            waits += it->second.waits;
-            wakes += it->second.wakes;
+            const ResourceStats& numbers = it->second;
+            view.Key("events").Uint(numbers.events);
+            view.Key("holds").Uint(numbers.holds);
+            view.Key("hold_ns_total").Uint(numbers.hold_ns_total);
+            view.Key("hold_ns_max").Uint(numbers.hold_ns_max);
+            view.Key("waits").Uint(numbers.waits);
+            view.Key("wait_ns_total").Uint(numbers.wait_ns_total);
+            view.Key("wait_ns_max").Uint(numbers.wait_ns_max);
+            view.Key("wakes").Uint(numbers.wakes);
+            view.Key("timeouts").Uint(numbers.timeouts);
+            view.Key("cancels").Uint(numbers.cancels);
+            view.Key("max_waiters").Uint(numbers.max_waiters);
+            holds += numbers.holds;
+            waits += numbers.waits;
+            wakes += numbers.wakes;
         } else {
-            item["events"] = 0;
-            item["holds"] = 0;
-            item["waits"] = 0;
-            item["wakes"] = 0;
-            item["max_waiters"] = 0;
+            view.Key("events").Uint(0);
+            view.Key("holds").Uint(0);
+            view.Key("waits").Uint(0);
+            view.Key("wakes").Uint(0);
+            view.Key("max_waiters").Uint(0);
         }
-        items.push_back(item);
+        view.EndObject();
     }
-    view["locks"] = items;
-    ViewJson counts;
-    counts["resources"] = lock_resources;
-    counts["holds"] = holds;
-    counts["waits"] = waits;
-    counts["wakes"] = wakes;
-    view["counts"] = counts;
-    return view;
+    view.EndArray();
+    view.Key("counts").BeginObject();
+    view.Key("resources").Uint(lock_resources);
+    view.Key("holds").Uint(holds);
+    view.Key("waits").Uint(waits);
+    view.Key("wakes").Uint(wakes);
+    view.EndObject();
+    view.EndObject();
 }
 
-ViewJson ChannelsView(const std::vector<EventRecord>& events) {
+void WriteChannels(json::JsonBuilder& view, const std::vector<EventRecord>& events) {
     const auto stats = AggregateResourceStats(events);
-    ViewJson view = ViewJson::object();
-    ViewJson items = ViewJson::array();
     std::uint64_t channel_resources = 0;
     std::uint64_t sends = 0;
     std::uint64_t recvs = 0;
     std::uint64_t blocked = 0;
     std::uint64_t wakes = 0;
+    view.BeginObject();
+    view.Key("channels").BeginArray();
     for (const auto& info : SnapshotResources()) {
         if (info.kind != ResourceKind::kChannel) {
             continue;
         }
         ++channel_resources;
-        ViewJson item = ResourceInfoJson(info);
+        view.BeginObject();
+        WriteResourceInfoFields(view, info);
         const auto it = stats.find(info.id);
         if (it != stats.end()) {
-            const ViewJson numbers = ResourceStatsJson(it->second);
-            for (const auto& key : {"events", "sends", "recvs",
-                                    "send_blocked", "recv_blocked", "wakes",
-                                    "max_waiters", "value_known",
-                                    "last_value"}) {
-                item[key] = numbers[key];
-            }
-            sends += it->second.sends;
-            recvs += it->second.recvs;
-            blocked += it->second.send_blocked + it->second.recv_blocked;
-            wakes += it->second.wakes;
+            const ResourceStats& numbers = it->second;
+            view.Key("events").Uint(numbers.events);
+            view.Key("sends").Uint(numbers.sends);
+            view.Key("recvs").Uint(numbers.recvs);
+            view.Key("send_blocked").Uint(numbers.send_blocked);
+            view.Key("recv_blocked").Uint(numbers.recv_blocked);
+            view.Key("wakes").Uint(numbers.wakes);
+            view.Key("max_waiters").Uint(numbers.max_waiters);
+            view.Key("value_known").Uint(numbers.value_known);
+            view.Key("last_value").Uint(numbers.last_value);
+            sends += numbers.sends;
+            recvs += numbers.recvs;
+            blocked += numbers.send_blocked + numbers.recv_blocked;
+            wakes += numbers.wakes;
         } else {
-            item["events"] = 0;
-            item["sends"] = 0;
-            item["recvs"] = 0;
-            item["wakes"] = 0;
-            item["max_waiters"] = 0;
+            view.Key("events").Uint(0);
+            view.Key("sends").Uint(0);
+            view.Key("recvs").Uint(0);
+            view.Key("wakes").Uint(0);
+            view.Key("max_waiters").Uint(0);
         }
-        items.push_back(item);
+        view.EndObject();
     }
-    view["channels"] = items;
-    ViewJson counts;
-    counts["resources"] = channel_resources;
-    counts["sends"] = sends;
-    counts["recvs"] = recvs;
-    counts["blocked"] = blocked;
-    counts["wakes"] = wakes;
-    view["counts"] = counts;
-    return view;
+    view.EndArray();
+    view.Key("counts").BeginObject();
+    view.Key("resources").Uint(channel_resources);
+    view.Key("sends").Uint(sends);
+    view.Key("recvs").Uint(recvs);
+    view.Key("blocked").Uint(blocked);
+    view.Key("wakes").Uint(wakes);
+    view.EndObject();
+    view.EndObject();
 }
 
-ViewJson ResourcesView(const std::vector<EventRecord>& events) {
+void WriteResources(json::JsonBuilder& view, const std::vector<EventRecord>& events) {
     const auto stats = AggregateResourceStats(events);
-    ViewJson view = ViewJson::object();
-    ViewJson items = ViewJson::array();
-    ViewJson by_kind = ViewJson::object();
+    std::map<std::string, std::uint64_t> by_kind;
     std::uint64_t alive = 0;
+    std::size_t count = 0;
+    view.BeginObject();
+    view.Key("resources").BeginArray();
     for (const auto& info : SnapshotResources()) {
-        ViewJson item = ResourceInfoJson(info);
+        ++count;
+        view.BeginObject();
+        WriteResourceInfoFields(view, info);
         const auto it = stats.find(info.id);
-        item["event_count"] = it == stats.end() ? 0 : it->second.events;
+        view.Key("event_count").Uint(it == stats.end() ? 0 : it->second.events);
         if (it != stats.end()) {
-            item["holds"] = it->second.holds;
-            item["waits"] = it->second.waits;
-            item["wakes"] = it->second.wakes;
-            item["max_waiters"] = it->second.max_waiters;
+            view.Key("holds").Uint(it->second.holds);
+            view.Key("waits").Uint(it->second.waits);
+            view.Key("wakes").Uint(it->second.wakes);
+            view.Key("max_waiters").Uint(it->second.max_waiters);
         }
-        items.push_back(item);
-        const std::string kind = ResourceKindName(info.kind);
-        by_kind[kind] = by_kind.value(kind, std::uint64_t{0}) + 1;
+        view.EndObject();
+        ++by_kind[ResourceKindName(info.kind)];
         if (info.alive) {
             ++alive;
         }
     }
-    view["resources"] = items;
-    view["count"] = items.size();
-    view["alive"] = alive;
-    view["by_kind"] = by_kind;
-    view["stack_samples"] = StackSampleCount();
-    view["stack_dropped"] = StackSampleDropped();
-    view["fiber_chain_samples"] = FiberChainCount();
-    view["fiber_chain_dropped"] = FiberChainDropped();
+    view.EndArray();
+    view.Key("count").Uint(count);
+    view.Key("alive").Uint(alive);
+    view.Key("by_kind").BeginObject();
+    for (const auto& entry : by_kind) {
+        view.Key(entry.first).Uint(entry.second);
+    }
+    view.EndObject();
+    view.Key("stack_samples").Uint(StackSampleCount());
+    view.Key("stack_dropped").Uint(StackSampleDropped());
+    view.Key("fiber_chain_samples").Uint(FiberChainCount());
+    view.Key("fiber_chain_dropped").Uint(FiberChainDropped());
 
     // 项目内共有 10 类并发结构；明确列出覆盖状态，不静默跳过。
-    ViewJson coverage = ViewJson::array();
-    const auto add_kind = [&coverage](const char* kind, bool instrumented,
-                                      const char* reason) {
-        ViewJson item;
-        item["kind"] = kind;
-        item["instrumented"] = instrumented;
-        item["reason"] = reason;
-        coverage.push_back(item);
+    view.Key("coverage").BeginArray();
+    const auto add_kind = [&view](const char* kind, bool instrumented,
+                                  const char* reason) {
+        view.BeginObject();
+        view.Key("kind").String(kind);
+        view.Key("instrumented").Bool(instrumented);
+        view.Key("reason").String(reason);
+        view.EndObject();
     };
     add_kind("sync::Mutex", true, "");
     add_kind("sync::RWMutex", true, "");
@@ -2692,8 +2873,8 @@ ViewJson ResourcesView(const std::vector<EventRecord>& events) {
     add_kind("core::FutexMutex", false,
              "最底层门闩：所有原语内部都经过它；逐次插桩会产生事件风暴并"
              "污染上层原语的资源归因，故只通过上层原语观测");
-    view["coverage"] = coverage;
-    return view;
+    view.EndArray();
+    view.EndObject();
 }
 
 }  // namespace
@@ -2709,83 +2890,107 @@ std::string BuildViewJson(std::string_view name, std::uint64_t gid,
                           const std::string& scheduler_json,
                           const std::string& timer_json,
                           const std::string& io_json) {
-    ViewJson root = ViewJson::object();
+    json::JsonBuilder root;
+    const auto write_error = [&root, name](const char* error) {
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.dump.view.error/1");
+        root.Key("version").Int(1);
+        root.Key("ok").Bool(false);
+        root.Key("error").String(error);
+        root.Key("view").String(name);
+        root.EndObject();
+        return root.Take() + "\n";
+    };
     if (!IsKnownViewName(name)) {
-        root["schema"] = "go2cpp.dump.view.error/1";
-        root["version"] = 1;
-        root["ok"] = false;
-        root["error"] = "unknown-view";
-        root["view"] = std::string(name);
-        return root.dump() + "\n";
+        return write_error("unknown-view");
     }
     if (name == "timeline" && gid == 0) {
-        root["schema"] = "go2cpp.dump.view.error/1";
-        root["version"] = 1;
-        root["ok"] = false;
-        root["error"] = "missing-gid";
-        root["view"] = std::string(name);
-        return root.dump() + "\n";
+        return write_error("missing-gid");
     }
 
     const std::uint64_t seq_start = EventRing::PublishedEvents();
     const std::vector<EventRecord> events = EventRing::Snapshot(0);
     const std::uint64_t seq_end = EventRing::PublishedEvents();
-    const ViewJson scheduler = ParseViewJson(scheduler_json);
-    const ViewJson timer_service = ParseViewJson(timer_json);
-    const ViewJson io_manager = ParseViewJson(io_json);
+    json::Document scheduler_doc;
+    json::Document timer_doc;
+    json::Document io_doc;
+    ParseViewInto(scheduler_json, scheduler_doc);
+    ParseViewInto(timer_json, timer_doc);
+    ParseViewInto(io_json, io_doc);
     const std::vector<ParkPair> pairs = PairParks(events);
 
-    root["schema"] = "go2cpp.dump.view." + std::string(name) + "/1";
-    root["version"] = 1;
-    root["ok"] = true;
-    root["view"] = std::string(name);
-    root["gid"] = gid;
-    root["generated_seq"] = seq_end;
-    root["event_ring_enabled"] = EventRing::Enabled();
-    root["window"] = WindowJson(events, seq_start, seq_end);
-    root["totals"] = TotalsJson();
-    AppendCoverage(root, pairs);
+    root.BeginObject();
+    root.Key("schema").String("go2cpp.dump.view." + std::string(name) + "/1");
+    root.Key("version").Int(1);
+    root.Key("ok").Bool(true);
+    root.Key("view").String(name);
+    root.Key("gid").Uint(gid);
+    root.Key("generated_seq").Uint(seq_end);
+    root.Key("event_ring_enabled").Bool(EventRing::Enabled());
+    root.Key("window");
+    WriteWindow(root, events, seq_start, seq_end);
+    root.Key("totals");
+    WriteTotals(root);
+    WriteCoverage(root, pairs);
 
     if (name == "gmp") {
-        root["gmp"] = GmpView(scheduler, pairs);
-        ViewJson resources = ViewJson::object();
-        resources["timer"] =
-            TimerView(timer_service, events).value("service", ViewJson::object());
-        resources["io"] = io_manager.is_object() && !io_manager.empty()
-                              ? io_manager
-                              : ViewJson(nullptr);
-        root["resources"] = resources;
+        root.Key("gmp");
+        WriteGmp(root, scheduler_doc.Root(), pairs);
+        root.Key("resources").BeginObject();
+        root.Key("timer");
+        WriteTimerService(root, timer_doc.Root());
+        root.Key("io");
+        const json::Value io = io_doc.Root();
+        if (io.IsObject() && io.Size() > 0) {
+            std::string text;
+            if (json::Write(io, &text)) {
+                root.RawJson(text);
+            } else {
+                root.Null();
+            }
+        } else {
+            root.Null();
+        }
+        root.EndObject();
     } else if (name == "timeline") {
-        root["timeline"] = TimelineView(gid, events, scheduler);
-        ViewJson park_pairs = ViewJson::array();
+        root.Key("timeline");
+        WriteTimeline(root, gid, events, scheduler_doc.Root());
+        root.Key("parks").BeginArray();
         for (const auto& pair : pairs) {
             if (pair.gid == gid) {
-                park_pairs.push_back(PairToJson(pair));
+                WritePair(root, pair);
             }
         }
-        root["parks"] = park_pairs;
+        root.EndArray();
     } else if (name == "sched") {
-        ViewJson sched = SchedView(events, pairs, scheduler);
-        root["sched"] = sched;
+        root.Key("sched");
+        WriteSched(root, events, pairs, scheduler_doc.Root());
     } else if (name == "park") {
-        root["park"] = ParkView(pairs, scheduler);
+        root.Key("park");
+        WritePark(root, pairs, scheduler_doc.Root());
     } else if (name == "timer") {
-        ViewJson timer_view = TimerView(timer_service, events);
-        root["timer"] = timer_view;
+        root.Key("timer");
+        WriteTimer(root, timer_doc.Root(), events);
     } else if (name == "primitives") {
-        root["primitives"] = PrimitivesView(events, pairs);
+        root.Key("primitives");
+        WritePrimitives(root, events, pairs);
     } else if (name == "history") {
         // history 复用 `VIEW <name> [n]` 的数值参数：对 history 它是
         // ResourceId，而不是 gid（服务端无需新增协议字段）。
-        root["history"] = ResourceHistoryView(gid, events);
+        root.Key("history");
+        WriteResourceHistory(root, gid, events);
     } else if (name == "locks") {
-        root["locks"] = LocksView(events);
+        root.Key("locks");
+        WriteLocks(root, events);
     } else if (name == "channels") {
-        root["channels"] = ChannelsView(events);
+        root.Key("channels");
+        WriteChannels(root, events);
     } else if (name == "resources") {
-        root["resources"] = ResourcesView(events);
+        root.Key("resources");
+        WriteResources(root, events);
     }
-    return root.dump() + "\n";
+    root.EndObject();
+    return root.Take() + "\n";
 }
 
 

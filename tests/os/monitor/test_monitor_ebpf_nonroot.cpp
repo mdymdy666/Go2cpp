@@ -182,19 +182,22 @@ void CheckAggregator() {
            "连续 20 次采集应全部稳定，实际 " + std::to_string(stable));
 
     // 4) JSON 透传：Manager/工具层看到的是 active=false + 非空 reason。
-    const go2cpp::Json parsed =
-        go2cpp::Json::parse(go2cpp::os::monitor::SnapshotToJson(snapshot));
-    Expect(parsed["ebpf_active"].get<bool>() == false,
+    const std::string snapshot_json = go2cpp::os::monitor::SnapshotToJson(snapshot);
+    const auto parsed_view = go2cpp::ParseJsonView(snapshot_json);
+    Expect(parsed_view.ok(), "Snapshot JSON 应可解析");
+    const auto parsed = parsed_view.document().Root();
+    Expect(parsed.Find("ebpf_active").As<bool>() == false,
            "Snapshot JSON 的 ebpf_active 应为 false");
-    Expect(!parsed["ebpf_reason"].get<std::string>().empty(),
+    Expect(!parsed.Find("ebpf_reason").AsText().empty(),
            "Snapshot JSON 的 ebpf_reason 应非空");
     for (const char* key : {"syscalls", "sched", "futex", "tcp", "fileio"}) {
-        Expect(parsed.contains(key) && parsed[key].is_object(),
+        const auto entry = parsed.Find(key);
+        Expect(!entry.IsNull() && entry.IsObject(),
                std::string("Snapshot JSON 应包含 ") + key + " 对象");
-        if (parsed.contains(key) && parsed[key].is_object()) {
-            Expect(parsed[key]["active"].get<bool>() == false,
+        if (!entry.IsNull() && entry.IsObject()) {
+            Expect(entry.Find("active").As<bool>() == false,
                    std::string(key) + ".active 应为 false");
-            Expect(!parsed[key]["reason"].get<std::string>().empty(),
+            Expect(!entry.Find("reason").AsText().empty(),
                    std::string(key) + ".reason 应非空");
         }
     }

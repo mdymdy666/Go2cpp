@@ -79,6 +79,8 @@ inline constexpr bool kWin32Unsupported = true;
 #include <sstream>
 #include <string_view>
 #include <utility>
+#include <vector>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -194,14 +196,6 @@ Arguments ParseArguments(const std::string& text) {
         }
     }
     return arguments;
-}
-
-std::string JsonText(const Json& value) {
-    try {
-        return value.dump();
-    } catch (...) {
-        return "{}";
-    }
 }
 
 const char* VerdictName(DeadlockVerdict verdict) noexcept {
@@ -1427,54 +1421,57 @@ bool DiagnosticAgent::InstallDiagnosticFiber(const std::string& name,
     // 内置 `traverse`：只读遍历、输出当前 GMP 坐标。它必须在 Fiber 内执行，
     // 因此不能放进普通命令表。
     auto traverse = [&scheduler]() -> std::string {
-        Json out = Json::object();
-        out["schema"] = "go2cpp.diagnostic.traverse/1";
+        json::JsonBuilder out;
+        out.BeginObject();
+        out.Key("schema").String("go2cpp.diagnostic.traverse/1");
+        out.Key("context").BeginObject();
         if (const auto current = Scheduler::current_task()) {
-            out["context"]["gid"] = static_cast<std::int64_t>(current->id());
+            out.Key("gid").Int(static_cast<std::int64_t>(current->id()));
         } else {
-            out["context"]["gid"] = 0;
+            out.Key("gid").Int(0);
         }
-        out["context"]["managed"] =
-            Scheduler::current_task() != nullptr;
-        out["context"]["processor_id"] = static_cast<std::int64_t>(
-            Scheduler::current_processor_id());
-        out["context"]["machine_id"] = static_cast<std::int64_t>(
-            Scheduler::current_machine_id());
-        Json processors = Json::array();
+        out.Key("managed").Bool(Scheduler::current_task() != nullptr);
+        out.Key("processor_id").Int(static_cast<std::int64_t>(
+            Scheduler::current_processor_id()));
+        out.Key("machine_id").Int(static_cast<std::int64_t>(
+            Scheduler::current_machine_id()));
+        out.EndObject();
+        out.Key("processors").BeginArray();
         for (const auto& processor : scheduler.processors()) {
-            Json item = Json::object();
-            item["id"] = static_cast<std::int64_t>(processor.id);
-            item["state"] = PStateNameStable(processor.state);
-            item["queued"] = static_cast<std::int64_t>(processor.queued);
-            processors.push_back(std::move(item));
+            out.BeginObject();
+            out.Key("id").Int(static_cast<std::int64_t>(processor.id));
+            out.Key("state").String(PStateNameStable(processor.state));
+            out.Key("queued").Int(static_cast<std::int64_t>(processor.queued));
+            out.EndObject();
         }
-        out["processors"] = std::move(processors);
-        Json machines = Json::array();
+        out.EndArray();
+        out.Key("machines").BeginArray();
         for (const auto& machine : scheduler.machines()) {
-            Json item = Json::object();
-            item["id"] = static_cast<std::int64_t>(machine.id);
-            item["state"] = MStateNameStable(machine.state);
-            item["processor"] = static_cast<std::int64_t>(machine.processor);
-            machines.push_back(std::move(item));
+            out.BeginObject();
+            out.Key("id").Int(static_cast<std::int64_t>(machine.id));
+            out.Key("state").String(MStateNameStable(machine.state));
+            out.Key("processor").Int(static_cast<std::int64_t>(machine.processor));
+            out.EndObject();
         }
-        out["machines"] = std::move(machines);
-        Json tasks = Json::array();
+        out.EndArray();
+        out.Key("tasks").BeginArray();
         std::size_t waiting = 0;
         for (const auto& task : scheduler.DebugSnapshotTasks()) {
-            Json item = Json::object();
-            item["gid"] = static_cast<std::int64_t>(task.id);
-            item["state"] = GStateNameStable(task.state);
-            item["queued"] = task.queued;
-            item["last_processor_id"] =
-                static_cast<std::int64_t>(task.last_processor_id);
+            out.BeginObject();
+            out.Key("gid").Int(static_cast<std::int64_t>(task.id));
+            out.Key("state").String(GStateNameStable(task.state));
+            out.Key("queued").Uint(static_cast<std::uint64_t>(task.queued));
+            out.Key("last_processor_id").Int(
+                static_cast<std::int64_t>(task.last_processor_id));
+            out.EndObject();
             if (task.state == GState::kWaiting) {
                 ++waiting;
             }
-            tasks.push_back(std::move(item));
         }
-        out["tasks"] = std::move(tasks);
-        out["tasks_waiting"] = static_cast<std::int64_t>(waiting);
-        return out.dump();
+        out.EndArray();
+        out.Key("tasks_waiting").Int(static_cast<std::int64_t>(waiting));
+        out.EndObject();
+        return out.Take();
     };
     (void)RegisterFiberFunction("traverse", std::move(traverse));
     return true;
@@ -1701,14 +1698,28 @@ bool DiagnosticAgent::SendResult(const DiagnosticEnvelope& request,
                                  const DiagnosticCommandResult& result) {
     std::string payload = result.payload;
     if (result.json) {
-        const auto parsed = ParseJson(payload);
-        if (parsed.ok() && parsed.value.is_object()) {
-            Json data = parsed.value;
-            data["doctor_duration_us"] =
-                static_cast<std::int64_t>(result.duration_us);
-            data["doctor_queue_wait_us"] =
-                static_cast<std::int64_t>(result.queue_wait_us);
-            payload = JsonText(data);
+        // 只读解析原 payload，再把两个耗时字段追加后重新序列化：
+        // 不保留 Value（Document 借用 payload 的文本），逐个成员立即写进 builder。
+        json::Document doc;
+        ErrorPtr parse_error;
+        if (json::Parser{}.Parse(payload, doc, parse_error) &&
+            doc.Root().IsObject()) {
+            const json::Value root = doc.Root();
+            json::JsonBuilder data;
+            data.BeginObject();
+            for (std::size_t i = 0; i < root.Size(); ++i) {
+                std::string member_text;
+                if (!json::Write(root.At(i), &member_text)) {
+                    member_text = "null";
+                }
+                data.Key(root.MemberName(i)).RawJson(member_text);
+            }
+            data.Key("doctor_duration_us")
+                .Int(static_cast<std::int64_t>(result.duration_us));
+            data.Key("doctor_queue_wait_us")
+                .Int(static_cast<std::int64_t>(result.queue_wait_us));
+            data.EndObject();
+            payload = data.Take();
         }
     } else {
         payload += "\n[doctor duration_us=" +
@@ -1788,45 +1799,55 @@ DiagnosticCommandResult DiagnosticAgent::CmdStatus(const std::string& argument) 
         mutexes = m_mutexes;
     }
 
-    Json root = Json::object();
-    root["schema"] = "go2cpp.diagnostic.status/1";
-    root["version"] = 1;
-    root["protocol"] = kDiagnosticProtocol;
-    root["pid"] = static_cast<std::int64_t>(::getpid());
     const std::uint64_t uptime_ms =
         m_start_ns == 0U ? 0U : ToMs(ElapsedNs(m_start_ns));
-    root["uptime_ms"] = static_cast<std::int64_t>(uptime_ms);
-    root["doctor"] = Json::object();
-    root["doctor"]["running"] = running();
-    root["doctor"]["transport"] = transport_name();
-    root["doctor"]["queue_depth"] =
-        static_cast<std::int64_t>(agent_stats.queue_depth);
-    root["doctor"]["accepted"] =
-        static_cast<std::int64_t>(agent_stats.accepted);
-    root["doctor"]["executed"] =
-        static_cast<std::int64_t>(agent_stats.executed);
-    root["doctor"]["failed"] = static_cast<std::int64_t>(agent_stats.failed);
-    root["doctor"]["rejected"] =
-        static_cast<std::int64_t>(agent_stats.rejected);
-    root["doctor"]["dropped"] = static_cast<std::int64_t>(agent_stats.dropped);
-    root["doctor"]["max_queue_depth"] =
-        static_cast<std::int64_t>(agent_stats.max_queue_depth);
-    root["doctor"]["concurrent_peak"] =
-        static_cast<std::int64_t>(agent_stats.concurrent_peak);
-    root["doctor"]["deadlock_events"] =
-        static_cast<std::int64_t>(agent_stats.deadlock_events);
-    root["doctor"]["context_cancels"] =
-        static_cast<std::int64_t>(agent_stats.context_cancels);
-    root["doctor"]["deadlock_verdict"] = VerdictName(deadlock_verdict());
-    root["doctor"]["no_progress_ms"] =
-        static_cast<std::int64_t>(no_progress_ms());
-    root["doctor"]["diagnostic_fiber"] = diagnostic_fiber_installed();
-    root["doctor"]["fiber_functions"] = FiberFunctions();
 
-    Json schedulers_json = Json::array();
-    Json processors_json = Json::array();
-    Json machines_json = Json::array();
-    Json per_processor = Json::array();
+    // 结构化快照：JSON 与文本两条输出路径共用，文本路径不再依赖 DOM 树。
+    struct ProcessorSnapshot {
+        std::int64_t id{0};
+        std::string state;
+        std::int64_t queued{0};
+    };
+    struct MachineSnapshot {
+        std::int64_t id{0};
+        std::string state;
+        std::int64_t processor{0};
+        bool detached{false};
+        bool replacement{false};
+        std::int64_t blocking_task{0};
+        std::int64_t index{0};
+    };
+    struct SchedulerSnapshot {
+        std::string name;
+        std::int64_t processors{0};
+        std::int64_t workers{0};
+        std::int64_t runnable{0};
+        std::int64_t runnable_global{0};
+        bool running{false};
+        bool sysmon_running{false};
+        std::int64_t task_runs{0};
+        std::int64_t task_completions{0};
+        std::int64_t fiber_resume_ns{0};
+        std::vector<ProcessorSnapshot> processor_list;
+        std::vector<MachineSnapshot> machine_list;
+        std::int64_t tasks_waiting{0};
+    };
+    struct WaitSnapshot {
+        std::string kind;
+        bool retryable{false};
+        std::string describe;
+    };
+    struct ModuleSnapshot {
+        std::string role;
+        std::string path;
+        std::string base;
+        std::string build_id;
+    };
+
+    std::vector<SchedulerSnapshot> scheduler_snapshots;
+    std::vector<ProcessorSnapshot> processors_flat;
+    std::vector<MachineSnapshot> machines_flat;
+    std::vector<std::int64_t> per_processor;
     std::size_t goroutine_total = 0;
     std::size_t goroutine_running = 0;
     std::size_t goroutine_runnable = 0;
@@ -1840,57 +1861,44 @@ DiagnosticCommandResult DiagnosticAgent::CmdStatus(const std::string& argument) 
         if (scheduler == nullptr) {
             continue;
         }
-        Json item = Json::object();
-        item["name"] = entry.first;
-        item["processors"] =
-            static_cast<std::int64_t>(scheduler->processor_count());
-        item["workers"] =
-            static_cast<std::int64_t>(scheduler->worker_count());
-        item["runnable"] =
-            static_cast<std::int64_t>(scheduler->runnable_count());
-        item["runnable_global"] =
+        SchedulerSnapshot snapshot;
+        snapshot.name = entry.first;
+        snapshot.processors = static_cast<std::int64_t>(scheduler->processor_count());
+        snapshot.workers = static_cast<std::int64_t>(scheduler->worker_count());
+        snapshot.runnable = static_cast<std::int64_t>(scheduler->runnable_count());
+        snapshot.runnable_global =
             static_cast<std::int64_t>(scheduler->global_runnable_count());
-        item["running"] = scheduler->is_running();
-        item["sysmon_running"] = scheduler->sysmon_running();
+        snapshot.running = scheduler->is_running();
+        snapshot.sysmon_running = scheduler->sysmon_running();
         const auto metrics = scheduler->metrics();
-        item["metrics"] = Json::object();
-        item["metrics"]["task_runs"] =
-            static_cast<std::int64_t>(metrics.task_runs);
-        item["metrics"]["task_completions"] =
+        snapshot.task_runs = static_cast<std::int64_t>(metrics.task_runs);
+        snapshot.task_completions =
             static_cast<std::int64_t>(metrics.task_completions);
-        item["metrics"]["fiber_resume_ns"] =
+        snapshot.fiber_resume_ns =
             static_cast<std::int64_t>(metrics.fiber_resume_ns);
-        Json scheduler_processors = Json::array();
         for (const auto& processor : scheduler->processors()) {
-            Json entry_processor = Json::object();
-            entry_processor["id"] = static_cast<std::int64_t>(processor.id);
-            entry_processor["state"] = PStateNameStable(processor.state);
-            entry_processor["queued"] =
-                static_cast<std::int64_t>(processor.queued);
-            scheduler_processors.push_back(entry_processor);
-            processors_json.push_back(std::move(entry_processor));
-            per_processor.push_back(
-                static_cast<std::int64_t>(processor.queued));
+            ProcessorSnapshot entry_processor;
+            entry_processor.id = static_cast<std::int64_t>(processor.id);
+            entry_processor.state = PStateNameStable(processor.state);
+            entry_processor.queued = static_cast<std::int64_t>(processor.queued);
+            snapshot.processor_list.push_back(entry_processor);
+            processors_flat.push_back(entry_processor);
+            per_processor.push_back(entry_processor.queued);
             runqueue_local += processor.queued;
         }
-        item["processors_detail"] = std::move(scheduler_processors);
-        Json scheduler_machines = Json::array();
         for (const auto& machine : scheduler->machines()) {
-            Json entry_machine = Json::object();
-            entry_machine["id"] = static_cast<std::int64_t>(machine.id);
-            entry_machine["state"] = MStateNameStable(machine.state);
-            entry_machine["processor"] =
-                static_cast<std::int64_t>(machine.processor);
-            entry_machine["detached"] = machine.processor_detached;
-            entry_machine["replacement"] = machine.replacement;
-            entry_machine["blocking_task"] =
+            MachineSnapshot entry_machine;
+            entry_machine.id = static_cast<std::int64_t>(machine.id);
+            entry_machine.state = MStateNameStable(machine.state);
+            entry_machine.processor = static_cast<std::int64_t>(machine.processor);
+            entry_machine.detached = machine.processor_detached;
+            entry_machine.replacement = machine.replacement;
+            entry_machine.blocking_task =
                 static_cast<std::int64_t>(machine.blocking_task);
-            entry_machine["index"] =
-                static_cast<std::int64_t>(machine_sequence++);
-            scheduler_machines.push_back(entry_machine);
-            machines_json.push_back(std::move(entry_machine));
+            entry_machine.index = static_cast<std::int64_t>(machine_sequence++);
+            snapshot.machine_list.push_back(entry_machine);
+            machines_flat.push_back(entry_machine);
         }
-        item["machines_detail"] = std::move(scheduler_machines);
         std::size_t scheduler_waiting = 0;
         for (const auto& task : scheduler->DebugSnapshotTasks()) {
             ++goroutine_total;
@@ -1907,96 +1915,214 @@ DiagnosticCommandResult DiagnosticAgent::CmdStatus(const std::string& argument) 
                 case GState::kFailed: ++goroutine_dead; break;
             }
         }
-        item["tasks_waiting"] =
-            static_cast<std::int64_t>(scheduler_waiting);
+        snapshot.tasks_waiting = static_cast<std::int64_t>(scheduler_waiting);
         runqueue_global += scheduler->global_runnable_count();
-        schedulers_json.push_back(std::move(item));
+        scheduler_snapshots.push_back(std::move(snapshot));
     }
-    root["schedulers"] = std::move(schedulers_json);
-    root["processors"] = std::move(processors_json);
-    root["machines"] = std::move(machines_json);
-    root["goroutines"] = Json::object();
-    root["goroutines"]["total"] = static_cast<std::int64_t>(goroutine_total);
-    root["goroutines"]["running"] =
-        static_cast<std::int64_t>(goroutine_running);
-    root["goroutines"]["runnable"] =
-        static_cast<std::int64_t>(goroutine_runnable);
-    root["goroutines"]["waiting"] =
-        static_cast<std::int64_t>(goroutine_waiting);
-    root["goroutines"]["dead"] = static_cast<std::int64_t>(goroutine_dead);
-    root["runqueue"] = Json::object();
-    root["runqueue"]["local_total"] =
-        static_cast<std::int64_t>(runqueue_local);
-    root["runqueue"]["global"] = static_cast<std::int64_t>(runqueue_global);
-    root["runqueue"]["per_p"] = std::move(per_processor);
 
-    Json waits = Json::object();
+    std::map<std::string, WaitSnapshot> waits;
     for (const auto& target : targets) {
         if (!target) {
             continue;
         }
-        Json item = Json::object();
+        WaitSnapshot snapshot;
         switch (target->support) {
             case WakeSupport::kSchedulerIdle:
-                item["kind"] = kWakeScopeSchedulerIdle;
-                item["retryable"] = true;
+                snapshot.kind = kWakeScopeSchedulerIdle;
+                snapshot.retryable = true;
                 break;
             case WakeSupport::kParkingCondition:
-                item["kind"] = kWakeScopeParkingCondition;
-                item["retryable"] = true;
+                snapshot.kind = kWakeScopeParkingCondition;
+                snapshot.retryable = true;
                 break;
             case WakeSupport::kChannel:
-                item["kind"] = kWakeScopeChannel;
-                item["retryable"] = true;
+                snapshot.kind = kWakeScopeChannel;
+                snapshot.retryable = true;
                 break;
             default:
-                item["kind"] = "unsupported";
-                item["retryable"] = false;
+                snapshot.kind = "unsupported";
+                snapshot.retryable = false;
                 break;
         }
         try {
-            item["describe"] = target->describe ? target->describe() : "";
+            snapshot.describe = target->describe ? target->describe() : "";
         } catch (...) {
-            item["describe"] = "unavailable";
+            snapshot.describe = "unavailable";
         }
-        waits[target->name] = std::move(item);
+        waits[target->name] = std::move(snapshot);
     }
     for (const auto& registration : mutexes) {
         if (registration.mutex == nullptr) {
             continue;
         }
-        Json item = Json::object();
-        item["kind"] = "mutex";
-        item["retryable"] = false;
+        WaitSnapshot snapshot;
+        snapshot.kind = "mutex";
+        snapshot.retryable = false;
         try {
-            item["describe"] = DescribeMutex(*registration.mutex);
+            snapshot.describe = DescribeMutex(*registration.mutex);
         } catch (...) {
-            item["describe"] = "unavailable";
+            snapshot.describe = "unavailable";
         }
-        waits[registration.name] = std::move(item);
+        waits[registration.name] = std::move(snapshot);
     }
-    root["waits"] = std::move(waits);
 
-    Json modules = Json::array();
+    std::vector<ModuleSnapshot> module_snapshots;
     try {
         for (const auto& module : CollectModules()) {
-            Json item = Json::object();
-            item["role"] = module.role;
-            item["path"] = module.path;
-            item["base"] = HexAddress(module.base);
-            item["build_id"] =
+            ModuleSnapshot snapshot;
+            snapshot.role = module.role;
+            snapshot.path = module.path;
+            snapshot.base = HexAddress(module.base);
+            snapshot.build_id =
                 module.build_id_known ? module.build_id : "unavailable";
-            modules.push_back(std::move(item));
+            module_snapshots.push_back(std::move(snapshot));
         }
     } catch (...) {
     }
-    root["modules"] = std::move(modules);
+
+    std::string root_text;
+    if (want_json) {
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.status/1");
+        root.Key("version").Int(1);
+        root.Key("protocol").String(kDiagnosticProtocol);
+        root.Key("pid").Int(static_cast<std::int64_t>(::getpid()));
+        root.Key("uptime_ms").Int(static_cast<std::int64_t>(uptime_ms));
+        root.Key("doctor").BeginObject();
+        root.Key("running").Bool(running());
+        root.Key("transport").String(transport_name());
+        root.Key("queue_depth").Int(static_cast<std::int64_t>(agent_stats.queue_depth));
+        root.Key("accepted").Int(static_cast<std::int64_t>(agent_stats.accepted));
+        root.Key("executed").Int(static_cast<std::int64_t>(agent_stats.executed));
+        root.Key("failed").Int(static_cast<std::int64_t>(agent_stats.failed));
+        root.Key("rejected").Int(static_cast<std::int64_t>(agent_stats.rejected));
+        root.Key("dropped").Int(static_cast<std::int64_t>(agent_stats.dropped));
+        root.Key("max_queue_depth")
+            .Int(static_cast<std::int64_t>(agent_stats.max_queue_depth));
+        root.Key("concurrent_peak")
+            .Int(static_cast<std::int64_t>(agent_stats.concurrent_peak));
+        root.Key("deadlock_events")
+            .Int(static_cast<std::int64_t>(agent_stats.deadlock_events));
+        root.Key("context_cancels")
+            .Int(static_cast<std::int64_t>(agent_stats.context_cancels));
+        root.Key("deadlock_verdict").String(VerdictName(deadlock_verdict()));
+        root.Key("no_progress_ms").Int(static_cast<std::int64_t>(no_progress_ms()));
+        root.Key("diagnostic_fiber").Bool(diagnostic_fiber_installed());
+        root.Key("fiber_functions").BeginArray();
+        for (const std::string& function : FiberFunctions()) {
+            root.String(function);
+        }
+        root.EndArray();
+        root.EndObject();
+
+        root.Key("schedulers").BeginArray();
+        for (const SchedulerSnapshot& snapshot : scheduler_snapshots) {
+            root.BeginObject();
+            root.Key("name").String(snapshot.name);
+            root.Key("processors").Int(snapshot.processors);
+            root.Key("workers").Int(snapshot.workers);
+            root.Key("runnable").Int(snapshot.runnable);
+            root.Key("runnable_global").Int(snapshot.runnable_global);
+            root.Key("running").Bool(snapshot.running);
+            root.Key("sysmon_running").Bool(snapshot.sysmon_running);
+            root.Key("metrics").BeginObject();
+            root.Key("task_runs").Int(snapshot.task_runs);
+            root.Key("task_completions").Int(snapshot.task_completions);
+            root.Key("fiber_resume_ns").Int(snapshot.fiber_resume_ns);
+            root.EndObject();
+            root.Key("processors_detail").BeginArray();
+            for (const ProcessorSnapshot& processor : snapshot.processor_list) {
+                root.BeginObject();
+                root.Key("id").Int(processor.id);
+                root.Key("state").String(processor.state);
+                root.Key("queued").Int(processor.queued);
+                root.EndObject();
+            }
+            root.EndArray();
+            root.Key("machines_detail").BeginArray();
+            for (const MachineSnapshot& machine : snapshot.machine_list) {
+                root.BeginObject();
+                root.Key("id").Int(machine.id);
+                root.Key("state").String(machine.state);
+                root.Key("processor").Int(machine.processor);
+                root.Key("detached").Bool(machine.detached);
+                root.Key("replacement").Bool(machine.replacement);
+                root.Key("blocking_task").Int(machine.blocking_task);
+                root.Key("index").Int(machine.index);
+                root.EndObject();
+            }
+            root.EndArray();
+            root.Key("tasks_waiting").Int(snapshot.tasks_waiting);
+            root.EndObject();
+        }
+        root.EndArray();
+        root.Key("processors").BeginArray();
+        for (const ProcessorSnapshot& processor : processors_flat) {
+            root.BeginObject();
+            root.Key("id").Int(processor.id);
+            root.Key("state").String(processor.state);
+            root.Key("queued").Int(processor.queued);
+            root.EndObject();
+        }
+        root.EndArray();
+        root.Key("machines").BeginArray();
+        for (const MachineSnapshot& machine : machines_flat) {
+            root.BeginObject();
+            root.Key("id").Int(machine.id);
+            root.Key("state").String(machine.state);
+            root.Key("processor").Int(machine.processor);
+            root.Key("detached").Bool(machine.detached);
+            root.Key("replacement").Bool(machine.replacement);
+            root.Key("blocking_task").Int(machine.blocking_task);
+            root.Key("index").Int(machine.index);
+            root.EndObject();
+        }
+        root.EndArray();
+        root.Key("goroutines").BeginObject();
+        root.Key("total").Int(static_cast<std::int64_t>(goroutine_total));
+        root.Key("running").Int(static_cast<std::int64_t>(goroutine_running));
+        root.Key("runnable").Int(static_cast<std::int64_t>(goroutine_runnable));
+        root.Key("waiting").Int(static_cast<std::int64_t>(goroutine_waiting));
+        root.Key("dead").Int(static_cast<std::int64_t>(goroutine_dead));
+        root.EndObject();
+        root.Key("runqueue").BeginObject();
+        root.Key("local_total").Int(static_cast<std::int64_t>(runqueue_local));
+        root.Key("global").Int(static_cast<std::int64_t>(runqueue_global));
+        root.Key("per_p").BeginArray();
+        for (const std::int64_t queued : per_processor) {
+            root.Int(queued);
+        }
+        root.EndArray();
+        root.EndObject();
+        root.Key("waits").BeginObject();
+        for (const auto& entry : waits) {
+            root.Key(entry.first).BeginObject();
+            root.Key("kind").String(entry.second.kind);
+            root.Key("retryable").Bool(entry.second.retryable);
+            root.Key("describe").String(entry.second.describe);
+            root.EndObject();
+        }
+        root.EndObject();
+        root.Key("modules").BeginArray();
+        for (const ModuleSnapshot& snapshot : module_snapshots) {
+            root.BeginObject();
+            root.Key("role").String(snapshot.role);
+            root.Key("path").String(snapshot.path);
+            root.Key("base").String(snapshot.base);
+            root.Key("build_id").String(snapshot.build_id);
+            root.EndObject();
+        }
+        root.EndArray();
+        root.EndObject();
+        root_text = root.Take();
+    }
 
     DiagnosticCommandResult result;
     result.ok = true;
     result.json = want_json;
     if (want_json) {
-        result.payload = JsonText(root);
+        result.payload = std::move(root_text);
         return result;
     }
 
@@ -2042,11 +2168,11 @@ DiagnosticCommandResult DiagnosticAgent::CmdStatus(const std::string& argument) 
     text.Key("runqueue.local_total", runqueue_local);
     text.Key("runqueue.global", runqueue_global);
     std::string per_processor_text;
-    for (const auto& value : root["runqueue"]["per_p"]) {
+    for (const std::int64_t value : per_processor) {
         if (!per_processor_text.empty()) {
             per_processor_text.push_back(',');
         }
-        per_processor_text += std::to_string(value.get<std::int64_t>());
+        per_processor_text += std::to_string(value);
     }
     text.Key("runqueue.per_p",
              per_processor_text.empty() ? "-" : per_processor_text);
@@ -2288,15 +2414,17 @@ DiagnosticCommandResult DiagnosticAgent::CmdForceWake(
                            arguments.Get("json") == "1";
     result.json = want_json;
     if (want_json) {
-        Json root = Json::object();
-        root["schema"] = "go2cpp.diagnostic.force-wake/1";
-        root["version"] = 1;
-        root["scope"] = scope;
-        root["verdict"] = verdict;
-        root["woken_total"] = static_cast<std::int64_t>(woken);
-        root["refused_reason"] = reason;
-        root["detail"] = detail;
-        result.payload = JsonText(root);
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.force-wake/1");
+        root.Key("version").Int(1);
+        root.Key("scope").String(scope);
+        root.Key("verdict").String(verdict);
+        root.Key("woken_total").Int(static_cast<std::int64_t>(woken));
+        root.Key("refused_reason").String(reason);
+        root.Key("detail").String(detail);
+        root.EndObject();
+        result.payload = root.Take();
     } else {
         result.payload = "schema=go2cpp.diagnostic.force-wake/1\n";
         result.payload += "version=1\n";
@@ -2339,17 +2467,37 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
         }
     }
 
-    Json root = Json::object();
-    root["schema"] = "go2cpp.diagnostic.deadlock-report/1";
-    root["version"] = 1;
-    root["verdict"] = VerdictName(deadlock_verdict());
-    root["no_progress_ms"] = static_cast<std::int64_t>(no_progress_ms());
-    root["threshold_ms"] =
-        static_cast<std::int64_t>(m_config.deadlock_threshold.count());
-    root["auto_force_wake"] = m_config.auto_force_wake;
-    root["detection_enabled"] = m_config.enable_deadlock_detection;
-    Json edges = Json::array();
-    Json schedulers_json = Json::array();
+    struct SchedulerEdgeSummary {
+        std::string name;
+        std::int64_t runnable{0};
+        std::int64_t runnable_global{0};
+        std::int64_t workers{0};
+        std::int64_t parked_machines{0};
+        std::int64_t running_machines{0};
+        std::int64_t blocking_machines{0};
+    };
+    struct EdgeView {
+        std::string from;
+        std::string kind;
+        bool retryable{false};
+        bool has_describe{false};
+        std::string describe;
+        bool has_owner{false};
+        std::int64_t owner_gid{0};
+        bool owner_known{false};
+        bool owner_alive{false};
+        std::int64_t waiters{0};
+        bool held{false};
+        std::int64_t native_waiters{0};
+        std::int64_t fiber_waiters{0};
+        bool has_machines{false};
+        std::int64_t parked_machines{0};
+        std::int64_t running_machines{0};
+        std::int64_t runnable{0};
+        std::string waiter_ids;
+    };
+    std::vector<SchedulerEdgeSummary> scheduler_summaries;
+    std::vector<EdgeView> edges;
 
     for (const auto& entry : schedulers) {
         Scheduler* scheduler = entry.second;
@@ -2368,32 +2516,25 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
                 default: break;
             }
         }
-        Json item = Json::object();
-        item["name"] = entry.first;
-        item["runnable"] =
-            static_cast<std::int64_t>(scheduler->runnable_count());
-        item["runnable_global"] =
+        SchedulerEdgeSummary summary;
+        summary.name = entry.first;
+        summary.runnable = static_cast<std::int64_t>(scheduler->runnable_count());
+        summary.runnable_global =
             static_cast<std::int64_t>(scheduler->global_runnable_count());
-        item["workers"] =
-            static_cast<std::int64_t>(scheduler->worker_count());
-        item["parked_machines"] =
-            static_cast<std::int64_t>(parked_machines);
-        item["running_machines"] =
-            static_cast<std::int64_t>(running_machines);
-        item["blocking_machines"] =
-            static_cast<std::int64_t>(blocking_machines);
-        schedulers_json.push_back(item);
+        summary.workers = static_cast<std::int64_t>(scheduler->worker_count());
+        summary.parked_machines = static_cast<std::int64_t>(parked_machines);
+        summary.running_machines = static_cast<std::int64_t>(running_machines);
+        summary.blocking_machines = static_cast<std::int64_t>(blocking_machines);
+        scheduler_summaries.push_back(summary);
 
-        Json edge = Json::object();
-        edge["from"] = "scheduler:" + entry.first;
-        edge["kind"] = kWakeScopeSchedulerIdle;
-        edge["parked_machines"] =
-            static_cast<std::int64_t>(parked_machines);
-        edge["running_machines"] =
-            static_cast<std::int64_t>(running_machines);
-        edge["runnable"] =
-            static_cast<std::int64_t>(scheduler->runnable_count());
-        edge["retryable"] = true;
+        EdgeView edge;
+        edge.from = "scheduler:" + entry.first;
+        edge.kind = kWakeScopeSchedulerIdle;
+        edge.parked_machines = static_cast<std::int64_t>(parked_machines);
+        edge.running_machines = static_cast<std::int64_t>(running_machines);
+        edge.runnable = static_cast<std::int64_t>(scheduler->runnable_count());
+        edge.retryable = true;
+        edge.has_machines = true;
         edges.push_back(std::move(edge));
     }
 
@@ -2401,30 +2542,31 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
         if (!target) {
             continue;
         }
-        Json edge = Json::object();
-        edge["from"] = target->name;
+        EdgeView edge;
+        edge.from = target->name;
         switch (target->support) {
             case WakeSupport::kSchedulerIdle:
-                edge["kind"] = kWakeScopeSchedulerIdle;
-                edge["retryable"] = true;
+                edge.kind = kWakeScopeSchedulerIdle;
+                edge.retryable = true;
                 break;
             case WakeSupport::kParkingCondition:
-                edge["kind"] = kWakeScopeParkingCondition;
-                edge["retryable"] = true;
+                edge.kind = kWakeScopeParkingCondition;
+                edge.retryable = true;
                 break;
             case WakeSupport::kChannel:
-                edge["kind"] = kWakeScopeChannel;
-                edge["retryable"] = true;
+                edge.kind = kWakeScopeChannel;
+                edge.retryable = true;
                 break;
             default:
-                edge["kind"] = "unsupported";
-                edge["retryable"] = false;
+                edge.kind = "unsupported";
+                edge.retryable = false;
                 break;
         }
+        edge.has_describe = true;
         try {
-            edge["describe"] = target->describe ? target->describe() : "";
+            edge.describe = target->describe ? target->describe() : "";
         } catch (...) {
-            edge["describe"] = "unavailable";
+            edge.describe = "unavailable";
         }
         edges.push_back(std::move(edge));
     }
@@ -2434,17 +2576,15 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
             continue;
         }
         const auto snapshot = registration.mutex->DebugSnapshotInternal();
-        Json edge = Json::object();
-        edge["from"] = registration.name;
-        edge["kind"] = "mutex";
-        edge["held"] = snapshot.held;
-        edge["waiters"] = static_cast<std::int64_t>(snapshot.waiters);
-        edge["native_waiters"] =
-            static_cast<std::int64_t>(snapshot.native_waiters);
-        edge["fiber_waiters"] =
-            static_cast<std::int64_t>(snapshot.fiber_waiters);
-        edge["owner_gid"] = static_cast<std::int64_t>(snapshot.owner_gid);
-        edge["owner_known"] = snapshot.owner_known;
+        EdgeView edge;
+        edge.from = registration.name;
+        edge.kind = "mutex";
+        edge.held = snapshot.held;
+        edge.waiters = static_cast<std::int64_t>(snapshot.waiters);
+        edge.native_waiters = static_cast<std::int64_t>(snapshot.native_waiters);
+        edge.fiber_waiters = static_cast<std::int64_t>(snapshot.fiber_waiters);
+        edge.owner_gid = static_cast<std::int64_t>(snapshot.owner_gid);
+        edge.owner_known = snapshot.owner_known;
         bool owner_alive = false;
         if (snapshot.owner_known && snapshot.owner_gid != 0U) {
             const auto found = live_tasks.find(snapshot.owner_gid);
@@ -2461,36 +2601,92 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
                 }
             }
         }
-        edge["owner_alive"] = owner_alive;
-        edge["retryable"] = false;
-        edge["waiter_ids"] = "unavailable";
+        edge.owner_alive = owner_alive;
+        edge.retryable = false;
+        edge.waiter_ids = "unavailable";
+        edge.has_owner = true;
         edges.push_back(std::move(edge));
     }
-    root["schedulers"] = std::move(schedulers_json);
-    root["edges"] = std::move(edges);
-    root["live_tasks"] = static_cast<std::int64_t>(live_tasks.size());
-    Json events = Json::array();
-    if (EventRing::Enabled()) {
-        for (const auto& record : EventRing::Snapshot(20)) {
-            Json item = Json::object();
-            item["seq"] = static_cast<std::int64_t>(record.seq);
-            item["ts_ns"] = static_cast<std::int64_t>(record.ts_ns);
-            item["gid"] = static_cast<std::int64_t>(record.gid);
-            item["code"] = static_cast<std::int64_t>(record.code);
-            item["code_name"] =
-                SchedEventCodeName(static_cast<SchedEventCode>(record.code));
-            item["arg2"] = static_cast<std::int64_t>(record.arg2);
-            item["pid"] = static_cast<std::int64_t>(record.pid);
-            item["critical"] = SchedEventCodeIsCritical(
-                static_cast<SchedEventCode>(record.code));
-            events.push_back(std::move(item));
+
+    std::string root_text;
+    if (json) {
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.deadlock-report/1");
+        root.Key("version").Int(1);
+        root.Key("verdict").String(VerdictName(deadlock_verdict()));
+        root.Key("no_progress_ms").Int(static_cast<std::int64_t>(no_progress_ms()));
+        root.Key("threshold_ms")
+            .Int(static_cast<std::int64_t>(m_config.deadlock_threshold.count()));
+        root.Key("auto_force_wake").Bool(m_config.auto_force_wake);
+        root.Key("detection_enabled").Bool(m_config.enable_deadlock_detection);
+        root.Key("schedulers").BeginArray();
+        for (const SchedulerEdgeSummary& summary : scheduler_summaries) {
+            root.BeginObject();
+            root.Key("name").String(summary.name);
+            root.Key("runnable").Int(summary.runnable);
+            root.Key("runnable_global").Int(summary.runnable_global);
+            root.Key("workers").Int(summary.workers);
+            root.Key("parked_machines").Int(summary.parked_machines);
+            root.Key("running_machines").Int(summary.running_machines);
+            root.Key("blocking_machines").Int(summary.blocking_machines);
+            root.EndObject();
         }
+        root.EndArray();
+        root.Key("edges").BeginArray();
+        for (const EdgeView& edge : edges) {
+            root.BeginObject();
+            root.Key("from").String(edge.from);
+            root.Key("kind").String(edge.kind);
+            if (edge.has_machines) {
+                root.Key("parked_machines").Int(edge.parked_machines);
+                root.Key("running_machines").Int(edge.running_machines);
+                root.Key("runnable").Int(edge.runnable);
+            }
+            if (edge.has_describe) {
+                root.Key("describe").String(edge.describe);
+            }
+            if (edge.has_owner) {
+                root.Key("held").Bool(edge.held);
+                root.Key("waiters").Int(edge.waiters);
+                root.Key("native_waiters").Int(edge.native_waiters);
+                root.Key("fiber_waiters").Int(edge.fiber_waiters);
+                root.Key("owner_gid").Int(edge.owner_gid);
+                root.Key("owner_known").Bool(edge.owner_known);
+                root.Key("owner_alive").Bool(edge.owner_alive);
+                root.Key("waiter_ids").String(edge.waiter_ids);
+            }
+            root.Key("retryable").Bool(edge.retryable);
+            root.EndObject();
+        }
+        root.EndArray();
+        root.Key("live_tasks").Int(static_cast<std::int64_t>(live_tasks.size()));
+        root.Key("events").BeginArray();
+        if (EventRing::Enabled()) {
+            for (const auto& record : EventRing::Snapshot(20)) {
+                root.BeginObject();
+                root.Key("seq").Int(static_cast<std::int64_t>(record.seq));
+                root.Key("ts_ns").Int(static_cast<std::int64_t>(record.ts_ns));
+                root.Key("gid").Int(static_cast<std::int64_t>(record.gid));
+                root.Key("code").Int(static_cast<std::int64_t>(record.code));
+                root.Key("code_name")
+                    .String(SchedEventCodeName(static_cast<SchedEventCode>(record.code)));
+                root.Key("arg2").Int(static_cast<std::int64_t>(record.arg2));
+                root.Key("pid").Int(static_cast<std::int64_t>(record.pid));
+                root.Key("critical")
+                    .Bool(SchedEventCodeIsCritical(static_cast<SchedEventCode>(record.code)));
+                root.EndObject();
+            }
+        }
+        root.EndArray();
+        root.EndObject();
+        root_text = root.Take();
     }
-    root["events"] = std::move(events);
 
     if (json) {
-        return JsonText(root);
+        return root_text;
     }
+
 
     TextDump text;
     text.Head("go2cpp.diagnostic.deadlock-report/1");
@@ -2502,31 +2698,23 @@ std::string DiagnosticAgent::BuildDeadlockText(bool json) {
     text.Key("detection_enabled", m_config.enable_deadlock_detection);
     text.Key("live_tasks", static_cast<std::uint64_t>(live_tasks.size()));
     std::size_t edge_index = 0;
-    for (const auto& edge : root["edges"]) {
+    for (const EdgeView& edge : edges) {
         const std::string prefix = "edge." + std::to_string(edge_index++) + ".";
-        text.Key(prefix + "from", edge.value("from", std::string{}));
-        text.Key(prefix + "kind", edge.value("kind", std::string{}));
-        text.Key(prefix + "retryable",
-                 edge.value("retryable", false));
-        if (edge.contains("describe")) {
-            text.Key(prefix + "describe",
-                     edge.value("describe", std::string{}));
+        text.Key(prefix + "from", edge.from);
+        text.Key(prefix + "kind", edge.kind);
+        text.Key(prefix + "retryable", edge.retryable);
+        if (edge.has_describe) {
+            text.Key(prefix + "describe", edge.describe);
         }
-        if (edge.contains("owner_gid")) {
-            text.Key(prefix + "owner_gid",
-                     edge.value("owner_gid", static_cast<std::int64_t>(0)));
-            text.Key(prefix + "owner_known",
-                     edge.value("owner_known", false));
-            text.Key(prefix + "owner_alive",
-                     edge.value("owner_alive", false));
-            text.Key(prefix + "waiters",
-                     edge.value("waiters", static_cast<std::int64_t>(0)));
+        if (edge.has_owner) {
+            text.Key(prefix + "owner_gid", edge.owner_gid);
+            text.Key(prefix + "owner_known", edge.owner_known);
+            text.Key(prefix + "owner_alive", edge.owner_alive);
+            text.Key(prefix + "waiters", edge.waiters);
         }
-        if (edge.contains("parked_machines")) {
-            text.Key(prefix + "parked_machines",
-                     edge.value("parked_machines", static_cast<std::int64_t>(0)));
-            text.Key(prefix + "running_machines",
-                     edge.value("running_machines", static_cast<std::int64_t>(0)));
+        if (edge.has_machines) {
+            text.Key(prefix + "parked_machines", edge.parked_machines);
+            text.Key(prefix + "running_machines", edge.running_machines);
         }
     }
     for (const auto& record : EventRing::Snapshot(20)) {
@@ -2653,23 +2841,23 @@ DiagnosticCommandResult DiagnosticAgent::CmdMutexUnlock(
                                arguments.Get("json") == "1";
         result.json = want_json;
         if (want_json) {
-            Json root = Json::object();
-            root["schema"] = "go2cpp.diagnostic.mutex-unlock/1";
-            root["version"] = 1;
-            root["name"] = name;
-            root["verdict"] = "forced";
-            root["audit"] = true;
-            root["force"] = true;
-            root["reason"] = force_reason;
-            root["owner_gid"] =
-                static_cast<std::int64_t>(snapshot.owner_gid);
-            root["owner_known"] = snapshot.owner_known;
-            root["waiters_before"] =
-                static_cast<std::int64_t>(snapshot.waiters);
-            root["waiters_after"] = static_cast<std::int64_t>(after.waiters);
-            root["held_after"] = after.held;
-            root["forced_total"] = static_cast<std::int64_t>(forced_total);
-            result.payload = JsonText(root);
+            json::JsonBuilder root;
+            root.BeginObject();
+            root.Key("schema").String("go2cpp.diagnostic.mutex-unlock/1");
+            root.Key("version").Int(1);
+            root.Key("name").String(name);
+            root.Key("verdict").String("forced");
+            root.Key("audit").Bool(true);
+            root.Key("force").Bool(true);
+            root.Key("reason").String(force_reason);
+            root.Key("owner_gid").Int(static_cast<std::int64_t>(snapshot.owner_gid));
+            root.Key("owner_known").Bool(snapshot.owner_known);
+            root.Key("waiters_before").Int(static_cast<std::int64_t>(snapshot.waiters));
+            root.Key("waiters_after").Int(static_cast<std::int64_t>(after.waiters));
+            root.Key("held_after").Bool(after.held);
+            root.Key("forced_total").Int(static_cast<std::int64_t>(forced_total));
+            root.EndObject();
+            result.payload = root.Take();
         } else {
             result.payload = "schema=go2cpp.diagnostic.mutex-unlock/1\n";
             result.payload += "name=" + name + "\n";
@@ -2805,20 +2993,20 @@ DiagnosticCommandResult DiagnosticAgent::CmdMutexUnlock(
                            arguments.Get("json") == "1";
     result.json = want_json;
     if (want_json) {
-        Json root = Json::object();
-        root["schema"] = "go2cpp.diagnostic.mutex-unlock/1";
-        root["version"] = 1;
-        root["name"] = name;
-        root["verdict"] = kVerdictOk;
-        root["reason"] = "owner-gone";
-        root["owner_gid"] = static_cast<std::int64_t>(snapshot.owner_gid);
-        root["owner_state"] = GStateNameStable(owner_state);
-        root["waiters_before"] =
-            static_cast<std::int64_t>(snapshot.waiters);
-        root["waiters_after"] =
-            static_cast<std::int64_t>(after.waiters);
-        root["held_after"] = after.held;
-        result.payload = JsonText(root);
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.mutex-unlock/1");
+        root.Key("version").Int(1);
+        root.Key("name").String(name);
+        root.Key("verdict").String(kVerdictOk);
+        root.Key("reason").String("owner-gone");
+        root.Key("owner_gid").Int(static_cast<std::int64_t>(snapshot.owner_gid));
+        root.Key("owner_state").String(GStateNameStable(owner_state));
+        root.Key("waiters_before").Int(static_cast<std::int64_t>(snapshot.waiters));
+        root.Key("waiters_after").Int(static_cast<std::int64_t>(after.waiters));
+        root.Key("held_after").Bool(after.held);
+        root.EndObject();
+        result.payload = root.Take();
     } else {
         result.payload = "schema=go2cpp.diagnostic.mutex-unlock/1\n";
         result.payload += "name=" + name + "\n";
@@ -3037,33 +3225,34 @@ DiagnosticCommandResult DiagnosticAgent::CmdContextCancel(
     result.ok = true;
     result.json = want_json;
     if (want_json) {
-        Json root = Json::object();
-        root["schema"] = "go2cpp.diagnostic.ctx-cancel/1";
-        root["version"] = 1;
-        root["verdict"] = "cancelled";
-        root["audit"] = true;
-        root["context"] = Json::object();
-        root["context"]["name"] = matched_name;
-        root["context"]["gid"] = static_cast<std::int64_t>(matched_gid);
-        root["context"]["gid_known"] = matched_gid != 0U;
-        root["context"]["address"] = HexAddress(matched_address);
-        root["context"]["matched_by"] = matched_by;
-        root["context"]["was_done"] = was_done;
-        root["context"]["now_done"] = now_done;
-        root["audit_detail"] = Json::object();
-        root["audit_detail"]["actor"] = "doctor";
-        root["audit_detail"]["pid"] =
-            static_cast<std::int64_t>(::getpid());
-        root["audit_detail"]["ts_ns"] =
-            static_cast<std::int64_t>(ts_ns);
-        root["audit_detail"]["wall_ms"] =
-            static_cast<std::int64_t>(wall_ms);
-        root["audit_detail"]["command"] = "ctx.cancel";
-        root["audit_detail"]["cancel_thread"] = "doctor-executor";
-        root["contexts_registered"] =
-            static_cast<std::int64_t>(contexts.size());
-        root["cancels_total"] = static_cast<std::int64_t>(cancels_total);
-        result.payload = JsonText(root);
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.ctx-cancel/1");
+        root.Key("version").Int(1);
+        root.Key("verdict").String("cancelled");
+        root.Key("audit").Bool(true);
+        root.Key("context").BeginObject();
+        root.Key("name").String(matched_name);
+        root.Key("gid").Int(static_cast<std::int64_t>(matched_gid));
+        root.Key("gid_known").Bool(matched_gid != 0U);
+        root.Key("address").String(HexAddress(matched_address));
+        root.Key("matched_by").String(matched_by);
+        root.Key("was_done").Bool(was_done);
+        root.Key("now_done").Bool(now_done);
+        root.EndObject();
+        root.Key("audit_detail").BeginObject();
+        root.Key("actor").String("doctor");
+        root.Key("pid").Int(static_cast<std::int64_t>(::getpid()));
+        root.Key("ts_ns").Int(static_cast<std::int64_t>(ts_ns));
+        root.Key("wall_ms").Int(static_cast<std::int64_t>(wall_ms));
+        root.Key("command").String("ctx.cancel");
+        root.Key("cancel_thread").String("doctor-executor");
+        root.EndObject();
+        root.Key("contexts_registered")
+            .Int(static_cast<std::int64_t>(contexts.size()));
+        root.Key("cancels_total").Int(static_cast<std::int64_t>(cancels_total));
+        root.EndObject();
+        result.payload = root.Take();
     } else {
         TextDump text;
         text.Head("go2cpp.diagnostic.ctx-cancel/1");
@@ -3130,20 +3319,29 @@ DiagnosticCommandResult DiagnosticAgent::CmdInjectFiber(
                            arguments.Get("json") == "1";
     result.json = want_json;
     if (want_json) {
-        Json root = Json::object();
-        root["schema"] = "go2cpp.diagnostic.inject-fiber/1";
-        root["version"] = 1;
-        root["function"] = function_name;
-        root["duration_us"] =
-            static_cast<std::int64_t>(ToUs(ElapsedNs(start_ns)));
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.inject-fiber/1");
+        root.Key("version").Int(1);
+        root.Key("function").String(function_name);
+        root.Key("duration_us")
+            .Int(static_cast<std::int64_t>(ToUs(ElapsedNs(start_ns))));
         // 函数自己返回 JSON（traverse）时嵌入；否则作为字符串。
-        const auto parsed = ParseJson(output);
-        if (parsed.ok() && parsed.value.is_object()) {
-            root["result"] = parsed.value;
-        } else {
-            root["result"] = output;
+        json::Document doc;
+        ErrorPtr parse_error;
+        std::string fragment;
+        if (json::Parser{}.Parse(output, doc, parse_error) &&
+            doc.Root().IsObject()) {
+            json::Write(doc.Root(), &fragment);
         }
-        result.payload = JsonText(root);
+        root.Key("result");
+        if (fragment.empty()) {
+            root.String(output);
+        } else {
+            root.RawJson(fragment);
+        }
+        root.EndObject();
+        result.payload = root.Take();
     } else {
         result.payload = "schema=go2cpp.diagnostic.inject-fiber/1\n";
         result.payload += "function=" + function_name + "\n";
@@ -3170,35 +3368,36 @@ DiagnosticCommandResult DiagnosticAgent::CmdStats(const std::string& argument) {
                            arguments.Get("json") == "1";
     result.json = want_json;
     if (want_json) {
-        Json root = Json::object();
-        root["schema"] = "go2cpp.diagnostic.stats/1";
-        root["version"] = 1;
-        root["accepted"] = static_cast<std::int64_t>(snapshot.accepted);
-        root["executed"] = static_cast<std::int64_t>(snapshot.executed);
-        root["failed"] = static_cast<std::int64_t>(snapshot.failed);
-        root["rejected"] = static_cast<std::int64_t>(snapshot.rejected);
-        root["dropped"] = static_cast<std::int64_t>(snapshot.dropped);
-        root["queue_depth"] =
-            static_cast<std::int64_t>(snapshot.queue_depth);
-        root["max_queue_depth"] =
-            static_cast<std::int64_t>(snapshot.max_queue_depth);
-        root["concurrent_peak"] =
-            static_cast<std::int64_t>(snapshot.concurrent_peak);
-        root["deadlock_events"] =
-            static_cast<std::int64_t>(snapshot.deadlock_events);
-        root["auto_force_wakes"] =
-            static_cast<std::int64_t>(snapshot.auto_force_wakes);
-        root["forced_unlocks"] =
-            static_cast<std::int64_t>(snapshot.forced_unlocks);
-        root["context_cancels"] =
-            static_cast<std::int64_t>(snapshot.context_cancels);
-        root["fiber_jobs"] = static_cast<std::int64_t>(snapshot.fiber_jobs);
-        root["fiber_failures"] =
-            static_cast<std::int64_t>(snapshot.fiber_failures);
-        root["deadlock_verdict"] = VerdictName(deadlock_verdict());
-        root["no_progress_ms"] =
-            static_cast<std::int64_t>(no_progress_ms());
-        result.payload = JsonText(root);
+        json::JsonBuilder root;
+        root.BeginObject();
+        root.Key("schema").String("go2cpp.diagnostic.stats/1");
+        root.Key("version").Int(1);
+        root.Key("accepted").Int(static_cast<std::int64_t>(snapshot.accepted));
+        root.Key("executed").Int(static_cast<std::int64_t>(snapshot.executed));
+        root.Key("failed").Int(static_cast<std::int64_t>(snapshot.failed));
+        root.Key("rejected").Int(static_cast<std::int64_t>(snapshot.rejected));
+        root.Key("dropped").Int(static_cast<std::int64_t>(snapshot.dropped));
+        root.Key("queue_depth")
+            .Int(static_cast<std::int64_t>(snapshot.queue_depth));
+        root.Key("max_queue_depth")
+            .Int(static_cast<std::int64_t>(snapshot.max_queue_depth));
+        root.Key("concurrent_peak")
+            .Int(static_cast<std::int64_t>(snapshot.concurrent_peak));
+        root.Key("deadlock_events")
+            .Int(static_cast<std::int64_t>(snapshot.deadlock_events));
+        root.Key("auto_force_wakes")
+            .Int(static_cast<std::int64_t>(snapshot.auto_force_wakes));
+        root.Key("forced_unlocks")
+            .Int(static_cast<std::int64_t>(snapshot.forced_unlocks));
+        root.Key("context_cancels")
+            .Int(static_cast<std::int64_t>(snapshot.context_cancels));
+        root.Key("fiber_jobs").Int(static_cast<std::int64_t>(snapshot.fiber_jobs));
+        root.Key("fiber_failures")
+            .Int(static_cast<std::int64_t>(snapshot.fiber_failures));
+        root.Key("deadlock_verdict").String(VerdictName(deadlock_verdict()));
+        root.Key("no_progress_ms").Int(static_cast<std::int64_t>(no_progress_ms()));
+        root.EndObject();
+        result.payload = root.Take();
     } else {
         result.payload = "schema=go2cpp.diagnostic.stats/1\n";
         result.payload += "accepted=" + std::to_string(snapshot.accepted) + "\n";

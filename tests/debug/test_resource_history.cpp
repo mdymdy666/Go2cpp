@@ -38,7 +38,7 @@ bool Contains(const std::string& text, const std::string& needle) {
 }
 
 /// JSON 字段匹配：兼容紧凑（`"k":v`）与非紧凑（`"k": v`）两种序列化。
-/// 视图走 Json::dump() 紧凑输出；这里两种都接受，避免格式变化即误报。
+/// 视图走紧凑 JSON 输出；这里两种都接受，避免格式变化即误报。
 bool HasField(const std::string& json, const std::string& key,
               const std::string& value) {
     return Contains(json, "\"" + key + "\":" + value) ||

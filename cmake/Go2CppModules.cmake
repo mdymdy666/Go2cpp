@@ -24,7 +24,7 @@ if (GO2CPP_BUILD_HOOK AND NOT BUILD_SHARED_LIBS)
     message(FATAL_ERROR "The hook requires shared runtime modules to keep one TLS/FD registry; use GO2CPP_BUILD_HOOK=OFF for a static runtime")
 endif()
 
-add_library(go2cpp_error ${CMAKE_CURRENT_SOURCE_DIR}/src/tools/error.cpp)
+add_library(go2cpp_error ${CMAKE_CURRENT_SOURCE_DIR}/src/error/legacy.cpp)
 
 # 自研 JSON 引擎（include/go2cpp/json + src/json）：monitor 的 Snapshot
 # 序列化与 tools/json.hpp 的解析入口都基于它，不依赖任何第三方 JSON 单头。

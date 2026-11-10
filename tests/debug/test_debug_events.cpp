@@ -210,11 +210,13 @@ void run_debug_events_tests() {
         GO2CPP_CHECK(Contains(json, "\"schema\": \"go2cpp.dump.events/1\""));
         bool parsed = false;
         try {
-            const auto value = go2cpp::Json::parse(json);
-            parsed = value.contains("events") && value.contains("dropped") &&
-                     value["events"].is_array() && value["events"].size() == 5;
+            const auto view = go2cpp::ParseJsonView(json);
+            const auto value = view.document().Root();
+            const auto events = value.Find("events");
+            parsed = view.ok() && !events.IsNull() && !value.Find("dropped").IsNull() &&
+                     events.IsArray() && events.Size() == 5;
             if (parsed) {
-                parsed = value["events"][0]["type"].get<std::string>() == "kTaskStarted";
+                parsed = events.At(0).Find("type").AsText() == "kTaskStarted";
             }
         } catch (...) {
             parsed = false;

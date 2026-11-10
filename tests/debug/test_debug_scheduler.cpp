@@ -157,12 +157,17 @@ void run_debug_scheduler_tests() {
         GO2CPP_CHECK(Contains(text, "\"cross_machine_aligned\": false"));
         bool parsed = false;
         try {
-            const auto value = go2cpp::Json::parse(text);
-            parsed = value.contains("scheduler") && value.contains("processors") &&
-                     value.contains("machines");
+            const auto view = go2cpp::ParseJsonView(text);
+            const auto value = view.document().Root();
+            parsed = view.ok() && !value.Find("scheduler").IsNull() &&
+                     !value.Find("processors").IsNull() &&
+                     !value.Find("machines").IsNull();
             if (parsed) {
-                parsed = value["scheduler"]["processor_count"].get<std::size_t>() ==
-                         fixture.scheduler->processor_count();
+                std::size_t processor_count = 0;
+                parsed = value.Find("scheduler")
+                             .Find("processor_count")
+                             .As(processor_count) &&
+                         processor_count == fixture.scheduler->processor_count();
             }
         } catch (...) {
             parsed = false;
@@ -286,9 +291,10 @@ void run_debug_scheduler_tests() {
         const std::string json = proxy.DumpJson(with_fibers);
         bool parsed = false;
         try {
-            const auto value = go2cpp::Json::parse(json);
-            parsed = value.contains("fibers") && value["fibers"].is_array() &&
-                     !value["fibers"].empty();
+            const auto view = go2cpp::ParseJsonView(json);
+            const auto fibers = view.document().Root().Find("fibers");
+            parsed = view.ok() && !fibers.IsNull() && fibers.IsArray() &&
+                     fibers.Size() != 0;
         } catch (...) {
             parsed = false;
         }

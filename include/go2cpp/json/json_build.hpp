@@ -198,6 +198,31 @@ class JsonBuilder final {
     return *this;
   }
 
+  /**
+   * @brief 原样写入一段**已经序列化好的 JSON 文本**（不做语法校验）。
+   *
+   * @param json [in] 合法 JSON 值文本（如 `json::Write(Value)` 的输出）；借用，
+   *        本函数内复制进输出缓冲。空串视为调用方错误，直接进入失败态。
+   * @return 自身引用（链式调用）；`ok()` 为 false 时是 no-op。
+   *
+   * @details 用途：把「解析出来的只读子树」嵌进流式构建的输出里——`Value` 是
+   *          只读句柄、无法直接塞进 builder，先 `json::Write(value, &text)`
+   *          再 `RawJson(text)` 即可。**本函数不校验、不转义**：传进来的必须
+   *          是完整合法值，否则产出的整体 JSON 也非法。
+   */
+  JsonBuilder& RawJson(std::string_view json) {
+    if (!m_ok) {
+      return *this;
+    }
+    if (json.empty()) {
+      Fail("JsonBuilder::RawJson: empty fragment");
+      return *this;
+    }
+    MaybeComma();
+    m_out.append(json);
+    return *this;
+  }
+
   /// @brief 取出结果（`std::move` 后 builder 不可再用）；失败时是半截 JSON。
   std::string Take() { return std::move(m_out); }
 

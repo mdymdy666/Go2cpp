@@ -314,18 +314,20 @@ void BenchJsonNlohmann(std::size_t iterations) {
     const std::string text = MakeJsonText();
     std::size_t checksum = 0;
     for (int i = 0; i < 100; ++i) {
-        auto parsed = go2cpp::Json::parse(text);
-        checksum += parsed["scheduler"]["key7"].get<std::string>().size();
+        const auto parsed = go2cpp::ParseJsonView(text);
+        checksum += parsed.document().Root().Find("scheduler").Find("key7")
+                        .AsText().size();
     }
     double best = 1e30;
     for (int round = 0; round < 3; ++round) {
         checksum = 0;
         const double start = NowNs();
         for (std::size_t i = 0; i < iterations; ++i) {
-            auto parsed = go2cpp::Json::parse(text);
-            checksum += parsed["scheduler"]["key7"].get<std::string>().size();
-            checksum += parsed["log"]["log_key3"].get<std::string>().size();
-            checksum += parsed["timer"].contains("timer_key9") ? 1u : 0u;
+            const auto parsed = go2cpp::ParseJsonView(text);
+            const auto root = parsed.document().Root();
+            checksum += root.Find("scheduler").Find("key7").AsText().size();
+            checksum += root.Find("log").Find("log_key3").AsText().size();
+            checksum += root.Find("timer").Find("timer_key9").IsNull() ? 0u : 1u;
         }
         best = std::min(best, NowNs() - start);
     }

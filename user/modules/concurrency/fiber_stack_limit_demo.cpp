@@ -87,33 +87,38 @@ bool scenario_recursion_to_iteration() {
 
 /**
  * @brief 场景 3：显式限深 —— 深层 JSON 被拒绝，而不是让进程消失。
- * @details `go2cpp::ParseJson` 先做**迭代**深度扫描（不递归、不分配），
- *          超限直接在入口返回 `Wrap(JsonDepthExceededError(), ...)`。
+ * @details `go2cpp::ParseJsonView` 用**迭代**解析器（不递归、结果存进
+ *          `json::Document` 的扁平池），超限直接在入口返回
+ *          `Wrap(JsonDepthExceededError(), ...)`。
  *          错误种类用**身份比较**判定（文本里带具体上限，不能拿文本比）。
  *
- *          ⚠️ 被拦住的真正风险不在解析：上游 3.11.3 的解析器本身用显式栈
- *          （迭代），但**解析之后的 `dump()` 与拷贝仍是递归的** ——
- *          深文档进入程序后，任意一次 dump/拷贝都会让进程消失。
- *          实测临界深度见 `fiber_stack_limit_full.cpp` 场景 5。
+ *          ⚠️ 入口限深保留的意义：解析、遍历、析构都已不递归（`Value` 只是
+ *          16 B 句柄），但调用方把结果转成自己的递归结构时仍需余量。
+ *          深嵌套实测见 `fiber_stack_limit_full.cpp` 场景 5。
  */
 bool scenario_json_depth_guard() {
     std::clog << "[fiber_stack_limit][场景3] 显式限深：深层 JSON 返回错误而不是崩栈\n";
 
     std::string deep(1000, '[');
     deep.append(1000, ']');
-    const go2cpp::JsonParseResult rejected = go2cpp::ParseJson(deep);
+    const go2cpp::JsonViewResult rejected = go2cpp::ParseJsonView(deep);
     const bool is_depth_error =
-        go2cpp::Is(rejected.error, go2cpp::JsonDepthExceededError());
+        go2cpp::Is(rejected.error(), go2cpp::JsonDepthExceededError());
 
-    const go2cpp::JsonParseResult shallow = go2cpp::ParseJson("{\"a\":[1,2,3]}");
-    const bool shallow_ok = shallow.ok() && shallow.value["a"][2] == 3;
+    const std::string shallow_text = "{\"a\":[1,2,3]}";
+    const go2cpp::JsonViewResult shallow = go2cpp::ParseJsonView(shallow_text);
+    std::int64_t third = 0;
+    const bool shallow_ok =
+        shallow.ok() && shallow.document().Root().Find("a").At(2).As(third) &&
+        third == 3;
 
     const bool ok = !rejected.ok() && is_depth_error && shallow_ok;
     std::cout << "  1000 层嵌套被拒=" << !rejected.ok()
               << " 错误身份匹配=" << is_depth_error
               << " 浅层文档解析=" << shallow_ok << "（预期 1 1 1）\n";
     if (!rejected.ok()) {
-        std::cout << "  拒绝原因：" << go2cpp::ErrorMessage(rejected.error) << "\n";
+        std::cout << "  拒绝原因：" << go2cpp::ErrorMessage(rejected.error())
+                  << "\n";
     }
     return ok;
 }
