@@ -24,6 +24,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "go2cpp/json/core/decimal.hpp"
@@ -65,66 +66,101 @@ bool RoundTrip(std::string_view text, std::string* written) {
   return true;
 }
 
-/// @brief 递归比较两棵值树（类型 + 顺序 + 位级数值）。
+/**
+ * @brief 比较两棵值树（类型 + 顺序 + 位级数值）。
+ *
+ * ## 为什么是迭代而不是递归
+ * `TestDeepNesting` 构造 5000 层嵌套。递归版本每层要在栈上放两个 `Value`
+ * 句柄 + 局部量，MSVC 默认栈预留 1 MiB，5000 层实测直接
+ * `STATUS_STACK_OVERFLOW`（0xC00000FD）——爆栈点不在 writer（writer 用堆上
+ * 显式栈），而在这个测试辅助函数里。辅助函数必须和被测代码一样用显式栈，
+ * 否则深嵌套用例会被自己的比较器打死。
+ *
+ * @param lhs [in] 左树根句柄；借用，调用期间 `Document` 必须存活。
+ * @param rhs [in] 右树根句柄；同上。
+ * @return 完全一致返回 true；类型/顺序/位级数值任一不同返回 false。
+ */
 bool SameValue(const Value& lhs, const Value& rhs) {
-  if (lhs.IsNull() != rhs.IsNull()) {
-    return false;
-  }
-  if (lhs.IsNull()) {
-    return true;
-  }
-  if (lhs.IsBool() != rhs.IsBool()) {
-    return false;
-  }
-  if (lhs.IsBool()) {
-    return lhs.As<bool>() == rhs.As<bool>();
-  }
-  if (lhs.IsInt() != rhs.IsInt()) {
-    return false;
-  }
-  if (lhs.IsInt()) {
-    return lhs.As<std::int64_t>() == rhs.As<std::int64_t>();
-  }
-  if (lhs.IsDouble() != rhs.IsDouble()) {
-    return false;
-  }
-  if (lhs.IsDouble()) {
-    const double left = lhs.As<double>();
-    const double right = rhs.As<double>();
-    return left == right && std::signbit(left) == std::signbit(right);
-  }
-  if (lhs.IsDecimal() != rhs.IsDecimal()) {
-    return false;
-  }
-  if (lhs.IsDecimal()) {
-    Decimal left;
-    Decimal right;
-    return lhs.As(left) && rhs.As(right) && left == right;
-  }
-  if (lhs.IsString() != rhs.IsString()) {
-    return false;
-  }
-  if (lhs.IsString()) {
-    return lhs.AsText() == rhs.AsText();
-  }
-  if (lhs.IsArray() != rhs.IsArray()) {
-    return false;
-  }
-  if (lhs.IsObject() != rhs.IsObject()) {
-    return false;
-  }
-  if (!lhs.IsArray() && !lhs.IsObject()) {
-    return false;  // 未知节点类型。
-  }
-  if (lhs.Size() != rhs.Size()) {
-    return false;
-  }
-  for (std::size_t index = 0; index < lhs.Size(); ++index) {
-    if (lhs.IsObject() && lhs.MemberName(index) != rhs.MemberName(index)) {
+  std::vector<std::pair<Value, Value>> pending;
+  pending.emplace_back(lhs, rhs);
+  while (!pending.empty()) {
+    const Value left = pending.back().first;
+    const Value right = pending.back().second;
+    pending.pop_back();
+    if (left.IsNull() != right.IsNull()) {
       return false;
     }
-    if (!SameValue(lhs.At(index), rhs.At(index))) {
+    if (left.IsNull()) {
+      continue;
+    }
+    if (left.IsBool() != right.IsBool()) {
       return false;
+    }
+    if (left.IsBool()) {
+      if (left.As<bool>() != right.As<bool>()) {
+        return false;
+      }
+      continue;
+    }
+    if (left.IsInt() != right.IsInt()) {
+      return false;
+    }
+    if (left.IsInt()) {
+      if (left.As<std::int64_t>() != right.As<std::int64_t>()) {
+        return false;
+      }
+      continue;
+    }
+    if (left.IsDouble() != right.IsDouble()) {
+      return false;
+    }
+    if (left.IsDouble()) {
+      const double left_number = left.As<double>();
+      const double right_number = right.As<double>();
+      if (left_number != right_number ||
+          std::signbit(left_number) != std::signbit(right_number)) {
+        return false;
+      }
+      continue;
+    }
+    if (left.IsDecimal() != right.IsDecimal()) {
+      return false;
+    }
+    if (left.IsDecimal()) {
+      Decimal left_decimal;
+      Decimal right_decimal;
+      if (!left.As(left_decimal) || !right.As(right_decimal) ||
+          left_decimal != right_decimal) {
+        return false;
+      }
+      continue;
+    }
+    if (left.IsString() != right.IsString()) {
+      return false;
+    }
+    if (left.IsString()) {
+      if (left.AsText() != right.AsText()) {
+        return false;
+      }
+      continue;
+    }
+    if (left.IsArray() != right.IsArray()) {
+      return false;
+    }
+    if (left.IsObject() != right.IsObject()) {
+      return false;
+    }
+    if (!left.IsArray() && !left.IsObject()) {
+      return false;  // 未知节点类型。
+    }
+    if (left.Size() != right.Size()) {
+      return false;
+    }
+    for (std::size_t index = 0; index < left.Size(); ++index) {
+      if (left.IsObject() && left.MemberName(index) != right.MemberName(index)) {
+        return false;
+      }
+      pending.emplace_back(left.At(index), right.At(index));
     }
   }
   return true;

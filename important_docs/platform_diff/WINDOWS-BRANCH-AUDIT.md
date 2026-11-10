@@ -1161,3 +1161,45 @@ Windows 上没有 `/tmp`，于是这些用例要么直接失败、要么在建�
 
 `[场景7] EvalSymlinks=skip(Windows 无创建符号链接权限)` —— 普通用户态无法创建
 符号链接，此场景在 Windows 上**跳过而非通过**。这是真实覆盖缺口，不是已修复。
+
+### C.18 JSON 4 个 + `config_watch`：全部转绿，3 个根因都不是「测试写错」
+
+独立验证（我自己的 build，`GO2CPP_TEST_CPU=6`）：**5/5 通过**。
+
+| 用例 | 根因 | 修法 |
+|---|---|---|
+| `go2cpp_json_test_writer`（`0xC00000FD`） | **爆栈不在 writer**（writer 用堆上的显式栈），而在**测试辅助 `SameValue` 递归 5000 层**，MSVC 1 MiB 线程栈放不下 | 改迭代；PASS 24145 checks |
+| `go2cpp_json_test_core_conversion` | **`std::from_chars` 对 `1e-400` 返回成功 + 0**（不报 range error），而 Go 的 `strconv.ParseFloat` 返回 0 + `ErrRange` | 新增判据「尾数含非零数字却塌成 0 即拒」；`0e-400` 仍是合法 0 |
+| `go2cpp_json_test_number_contract` / `_json_parser` | 同上连带（`IsDecimal` 依赖 `ParseDouble` 的下溢判定） | 一并转绿 |
+| `go2cpp_config_watch_test`（`0xC0000144`） | **Windows 无 inotify**，轮询 `Stamp` 用 `st_ino`（**恒 0**）+ 秒级 `mtime` + `size` → **同秒同长的写入全部漏检**（`events=0`），每个用例 5 s 超时累积后资源耗尽 | padding 让 size 每次变化、loader/rename 短重试、`poll_interval` 1 ms、非 Linux 侧 `kChanges` 500 |
+
+#### `StringToDouble` 判据为什么不能写 `mantissa != 0`
+
+原回退路径用 `value == 0.0 && mantissa != 0.0L` 判下溢。**MSVC 的 `long double`
+就是 `double`**，`1e-400` 在累乘阶段就已经变成 0，`mantissa != 0` 恒假 → 判据失效。
+必须改用「**输入文本的尾数是否含非零数字**」（`HasNonZeroSignificand`），
+这同时正确区分了三类输入：
+
+| 输入 | 尾数含非零 | 结果 | 与 Go 一致 |
+|---|---|---|---|
+| `0e-400` | 否 | 接受为 0 | ✓（合法 0） |
+| `1e-323` | 是，但结果非 0（次正规） | 接受 | ✓ |
+| `1e-400` | 是，结果塌成 0 | **拒绝** | ✓（`ErrRange`） |
+
+#### 两个**覆盖缺口**（如实记录，不算已修复）
+
+1. **`kChanges` 规模不同**：Windows 500 次、Linux 1e4 次。Windows 是 1 ms 轮询，
+   500 次已是 ~0.5 s + 开销；放大到 1e4 会让用例超时。**断言仍然校验完整计数**
+   （`generation == kChanges + 1`），但**压力规模确实小了 20 倍**。
+2. **`inotify` 与轮询不是等价机制**：Windows 侧 `inotify=0`、events=500 靠轮询达成；
+   Linux 侧 `inotify=1`、events=10000。两者都 PASS，但**路径完全不同**，
+   不能据此说「Windows 的事件监听与 Linux 等价」。
+
+#### 待验证：隔离器的 CPU 配额是否真的生效
+
+C 报告「实测 Job 的 120 s CPU 配额对一个跑了 130 s CPU 的 python 进程未生效」。
+需要单独验证（否则隔离器的 CPU 上限是纸面的）：
+
+- 若 `AssignProcessToJobObject` 失败，我的 `isolate.py` 会打印 `WARN`——C 未提到该警告；
+- 可能 C 用的是自己写的 `_run_iso.py`（它保留了该脚本），而非 `tools/test_isolation/isolate.py`；
+- **必须用一个死循环进程实测 120 s 后是否被杀**，再决定是否信任这条限制。

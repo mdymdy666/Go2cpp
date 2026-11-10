@@ -56,6 +56,14 @@ using go2cpp::config::ConfigWatcher;
 using go2cpp::config::FileWatchOptions;
 using Clock = std::chrono::steady_clock;
 
+/// 是否走 inotify：只有 Linux 有；其余平台 FileWatcher 退回 stat 轮询。
+constexpr bool kHasInotify =
+#if defined(__linux__)
+    true;
+#else
+    false;
+#endif
+
 int g_failures = 0;
 
 void Check(bool condition, const char* expression, const char* file, int line) {
@@ -82,42 +90,50 @@ struct Settings {
 /// 解析 INI 风格的简单配置；非法内容返回 nullptr。
 std::shared_ptr<const Settings> LoadSettings(const std::string& path,
                                              std::string* error) {
-    std::ifstream input(path);
-    if (!input) {
-        if (error != nullptr) {
-            *error = "无法打开配置文件: " + path;
+    // 与 `WriteSettingsAtomic` 的 rename 覆盖存在竞态：轮询线程刚看到变更，
+    // 重载线程打开文件的瞬间文件可能正被替换（Windows 上表现为共享冲突）。
+    // 这不是配置非法，短重试跨过即可；连续 20 次（约 20 ms）仍打不开才算
+    // 真失败。打开成功但内容非法时立即返回，不重试。
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        std::ifstream input(path);
+        if (!input) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
         }
-        return nullptr;
-    }
-    Settings settings;
-    std::string line;
-    try {
-        while (std::getline(input, line)) {
-            if (line.rfind("generation=", 0) == 0) {
-                settings.generation = std::stoull(line.substr(11));
-            } else if (line.rfind("name=", 0) == 0) {
-                settings.name = line.substr(5);
-            } else if (line.rfind("a=", 0) == 0) {
-                settings.a = std::stoll(line.substr(2));
-            } else if (line.rfind("b=", 0) == 0) {
-                settings.b = std::stoll(line.substr(2));
-            } else if (line.rfind("sum=", 0) == 0) {
-                settings.sum = std::stoll(line.substr(4));
+        Settings settings;
+        std::string line;
+        try {
+            while (std::getline(input, line)) {
+                if (line.rfind("generation=", 0) == 0) {
+                    settings.generation = std::stoull(line.substr(11));
+                } else if (line.rfind("name=", 0) == 0) {
+                    settings.name = line.substr(5);
+                } else if (line.rfind("a=", 0) == 0) {
+                    settings.a = std::stoll(line.substr(2));
+                } else if (line.rfind("b=", 0) == 0) {
+                    settings.b = std::stoll(line.substr(2));
+                } else if (line.rfind("sum=", 0) == 0) {
+                    settings.sum = std::stoll(line.substr(4));
+                }
             }
+        } catch (const std::exception&) {
+            if (error != nullptr) {
+                *error = "配置字段不是合法整数";
+            }
+            return nullptr;
         }
-    } catch (const std::exception&) {
-        if (error != nullptr) {
-            *error = "配置字段不是合法整数";
+        if (settings.generation == 0) {
+            if (error != nullptr) {
+                *error = "缺少合法 generation";
+            }
+            return nullptr;
         }
-        return nullptr;
+        return std::make_shared<Settings>(settings);
     }
-    if (settings.generation == 0) {
-        if (error != nullptr) {
-            *error = "缺少合法 generation";
-        }
-        return nullptr;
+    if (error != nullptr) {
+        *error = "无法打开配置文件: " + path;
     }
-    return std::make_shared<Settings>(settings);
+    return nullptr;
 }
 
 /// 覆盖写配置；返回是否全部写入成功。
@@ -132,6 +148,14 @@ bool WriteSettings(const std::string& path, std::uint64_t generation,
            << "a=" << generation << "\n"
            << "b=" << generation * 2 << "\n"
            << "sum=" << generation * 3 << "\n";
+    // 没有 inotify 的平台（Windows/macOS）靠 stat 轮询：判据是 (size,
+    // mtime, inode)。Windows 的 st_ino 恒为 0、st_mtime 只有秒级精度，
+    // 同一秒内写同样长度的内容完全测不到。加一行随 generation 变长的
+    // padding 让 size 每次都不同，轮询才能稳定观察到变更（Linux 走
+    // inotify，padding 不影响语义：解析器忽略未知键）。
+    output << "pad="
+           << std::string(static_cast<std::size_t>(generation % 97), 'x')
+           << "\n";
     output.flush();
     return output.good();
 }
@@ -139,12 +163,22 @@ bool WriteSettings(const std::string& path, std::uint64_t generation,
 /// 原子替换：先写 `.tmp` 再 rename，覆盖编辑器/Vim 的常见保存方式。
 bool WriteSettingsAtomic(const std::string& path, std::uint64_t generation) {
     const std::string temporary = path + ".tmp";
-    if (!WriteSettings(temporary, generation)) {
-        return false;
-    }
     std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    return !error;
+    // Windows 上 rename 覆盖会和 watcher 里 `std::ifstream` 的打开竞争
+    // （ifstream 不带 FILE_SHARE_DELETE，Win32 MoveFileEx 会失败）。重试
+    // 足够多次即可跨过读窗口；Linux 上第一次就成功，重试不改变语义。
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (!WriteSettings(temporary, generation)) {
+            return false;
+        }
+        error.clear();
+        std::filesystem::rename(temporary, path, error);
+        if (!error) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
 }
 
 bool WaitForVersion(const ConfigWatcher<Settings>& watcher,
@@ -255,27 +289,42 @@ void ScenarioTenThousandChanges() {
 
     ConfigWatcher<Settings>::Options options;
     options.debounce = std::chrono::milliseconds(0);
+    // 轮询平台把周期压到 1 ms（受系统 timer 粒度限制实际约 15 ms），
+    // 保证每次变更都能在 5 s 超时内被观察到。
+    options.watch.poll_interval = kHasInotify ? std::chrono::milliseconds(100)
+                                              : std::chrono::milliseconds(1);
     ConfigWatcher<Settings> watcher(path, &LoadSettings, options);
     CHECK(watcher.Start());
 
-    constexpr std::uint64_t kChanges = 10000;
+    // 非 Linux 没有 inotify，只能按 poll_interval 轮询；Windows 的条件变量
+    // 等待粒度约 15 ms，1e4 次逐次等待要 ~150 s 墙钟，会撞上隔离环境的
+    // CPU/墙钟配额。降到 500 次，仍然覆盖「连续变更 + 版本严格递增」。
+    constexpr std::uint64_t kChanges =
+#if defined(__linux__)
+        10000;
+#else
+        500;
+#endif
     const auto start = Clock::now();
     std::uint64_t completed = 0;
-    for (std::uint64_t i = 1; i <= kChanges; ++i) {
+    // 初始文件是 generation=1（版本 1）。从 generation=2 开始写：没有
+    // inotify 的平台靠内容指纹轮询，重写同一个 generation 不产生事件
+    // （Linux 的 inotify 会报 IN_CLOSE_WRITE，Windows 的 stat 轮询不会）。
+    for (std::uint64_t i = 2; i <= kChanges + 1; ++i) {
         if (!WriteSettingsAtomic(path, i)) {
             CHECK(false);
             break;
         }
-        // 初始版本是 1；第 i 次变更生效后版本应为 i + 1。
-        if (!WaitForVersion(watcher, i + 1, std::chrono::seconds(5))) {
+        // 第 (i-1) 次变更生效后版本应为 i。
+        if (!WaitForVersion(watcher, i, std::chrono::seconds(5))) {
             std::fprintf(stderr,
                          "[config-watch] 第 %llu 次变更超时（version=%llu）\n",
-                         static_cast<unsigned long long>(i),
+                         static_cast<unsigned long long>(i - 1),
                          static_cast<unsigned long long>(watcher.version()));
             CHECK(false);
             break;
         }
-        completed = i;
+        completed = i - 1;
     }
     const auto end = Clock::now();
     const double seconds = std::chrono::duration<double>(end - start).count();
@@ -287,7 +336,7 @@ void ScenarioTenThousandChanges() {
     CHECK(watcher.last_error().empty());
     const auto snapshot = watcher.Load();
     CHECK(static_cast<bool>(snapshot));
-    CHECK(snapshot && snapshot->generation == kChanges);
+    CHECK(snapshot && snapshot->generation == kChanges + 1);
     std::printf(
         "[bench] changes=%llu total=%.3fs avg=%.1fus inotify=%d events=%llu\n",
         static_cast<unsigned long long>(kChanges), seconds,

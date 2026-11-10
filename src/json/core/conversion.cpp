@@ -30,6 +30,30 @@ namespace {
 /// @brief 只认 ASCII 数字；与 `Decimal` 的解析保持同一判定。
 bool IsDigit(char value) noexcept { return value >= '0' && value <= '9'; }
 
+/**
+ * @brief 尾数（指数标记之前）是否含非零有效数字。
+ *
+ * @param text [in] 已通过语法校验的数字文本；指数部分不计入。
+ * @return 含 `1`..`9` 返回 true；纯零尾数（`0`、`0.000`、`0e5`）返回 false。
+ *
+ * ## 定位
+ * 区分「真下溢」和「本来就是 0」的唯一判据：`1e-400` 与 `0e-400` 的
+ * 解析结果都是 0，但前者必须按 Go `strconv.ParseFloat` 的 ErrRange 拒绝，
+ * 后者是合法的 0。判据不能用 `mantissa != 0`：MSVC 的 `long double`
+ * 就是 double，下溢在累积阶段已经变成 0。
+ */
+bool HasNonZeroSignificand(std::string_view text) noexcept {
+  for (const char value : text) {
+    if (value == 'e' || value == 'E') {
+      return false;
+    }
+    if (value >= '1' && value <= '9') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// @brief 32 位有符号整数解析：范围检查用无符号累加，避免 INT_MIN 先溢出。
 bool ParseInt(std::string_view text, int& out) {
   if (text.empty()) {
@@ -82,6 +106,13 @@ bool ParseDouble(std::string_view text, double& out) {
       const std::from_chars_result result =
           std::from_chars(text.data(), text.data() + text.size(), value);
       if (result.ec == std::errc{} && result.ptr == text.data() + text.size()) {
+        // from_chars 的 fast_float 系实现对下溢**不报错**，直接返回 0；Go 的
+        // strconv.ParseFloat 对同一输入（如 "1e-400"）返回 0 + ErrRange。
+        // 尾数含非零数字却塌成 0 属于超范围，必须拒绝；纯零尾数（"0e-400"）
+        // 仍是合法 0。
+        if (value == 0.0 && HasNonZeroSignificand(text)) {
+          return false;
+        }
         out = value;
         return true;
       }
@@ -98,12 +129,16 @@ bool ParseDouble(std::string_view text, double& out) {
 
   long double mantissa = 0.0L;
   bool has_digit = false;
+  bool has_nonzero_significand = false;
   bool after_point = false;
   int fraction_digits = 0;
   for (; pos < text.size(); ++pos) {
     const char value = text[pos];
     if (IsDigit(value)) {
       mantissa = mantissa * 10.0L + static_cast<long double>(value - '0');
+      if (value != '0') {
+        has_nonzero_significand = true;
+      }
       if (after_point) {
         ++fraction_digits;
       }
@@ -163,8 +198,12 @@ bool ParseDouble(std::string_view text, double& out) {
   if (!std::isfinite(value)) {
     return false;
   }
-  // 非零输入完全下溢到 0 时按超范围处理，与 strtod 的 ERANGE 语义一致。
-  if (value == 0.0 && mantissa != 0.0L) {
+  // 非零输入完全下溢到 0 时按超范围处理：与 Go strconv.ParseFloat 对
+  // "1e-400" 返回 0 + ErrRange 一致（Go 在 decimal 指数过小处直接判 range
+  // error，见 strconv/atof.go 的 atof64 下溢分支）。判据用「输入尾数含非零
+  // 数字」而不是 mantissa 是否为 0：MSVC 的 long double 就是 double，
+  // 1e-400 在累积阶段已经变成 0。
+  if (value == 0.0 && has_nonzero_significand) {
     return false;
   }
   out = value;
