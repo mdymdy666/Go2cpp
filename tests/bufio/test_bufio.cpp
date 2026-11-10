@@ -29,6 +29,7 @@
  * ```
  */
 #include "go2cpp/bufio/bufio.hpp"
+#include <filesystem>
 
 #include <algorithm>
 #include <chrono>
@@ -1533,9 +1534,13 @@ void ScenarioLogWrite() {
     Announce("场景3：写日志（Writer 批量写 1 万行 -> Flush -> 回读校验）");
     // 并发 ctest 会让两个测试进程共享 /tmp；固定名字会互相截断/删除。
     const std::string process_tag = std::to_string(::getpid());
-    const std::string path = "/tmp/go2cpp_bufio_log_" + process_tag + ".txt";
+    const std::string path = (std::filesystem::temp_directory_path() /
+         ("go2cpp_bufio_log_" + process_tag + ".txt"))
+            .string();
     const std::string unflushed_path =
-        "/tmp/go2cpp_bufio_log_unflushed_" + process_tag + ".txt";
+        (std::filesystem::temp_directory_path() /
+         ("go2cpp_bufio_log_unflushed_" + process_tag + ".txt"))
+            .string();
     ::unlink(path.c_str());
     ::unlink(unflushed_path.c_str());
 

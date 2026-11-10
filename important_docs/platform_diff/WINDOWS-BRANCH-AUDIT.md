@@ -1064,3 +1064,52 @@ Windows 上没有 `/tmp`，于是这些用例要么直接失败、要么在建�
 **剩余 83 处**按同样方式处理即可，属机械工作，但**必须逐个验证**，
 不能一把 sed 替换——有些地方是 `char path[] = "/tmp/...XXXXXX"`
 （`mkstemp` 模板），替换方式不同。
+
+### C.16 35 个失败的真实归因：只有 4 个与 `/tmp` 有关
+
+对 35 个失败逐个查「其源文件是否含硬编码 `/tmp`」，结果：
+
+| 类 | 数量 | 说明 |
+|---|---:|---|
+| 源文件含 `/tmp` | **5** | 其中 `encoding_test` 本轮前已修好 → 实际剩 **4** |
+| 不含 `/tmp` | **30** | 协程/并发/JSON/IO/`go_api`/`distributed`，另有原因 |
+
+**结论：`/tmp` 只占 4 个**。指望「批量修 `/tmp` 就能大幅降失败数」是错的，
+必须逐个看 30 个非 `/tmp` 用例。
+
+已修并验证：
+
+| 用例 | 修前 | 修后 |
+|---|---|---|
+| `go2cpp_encoding_test` | `0xC0000409`（`WriteFile` 失败→abort） | **`all checks passed`，exit 0** |
+| `go2cpp_bufio_test` | 失败 | **`all checks passed`，252696 checks / 0 failures，exit 0** |
+
+（`test_sync_cancel_stress.cpp` 里的 `/tmp` 只出现在**注释的命令示例**中，不是代码。）
+
+### C.16.1 `go2cpp_path_filepath_test`：暴露 6 个**真正的跨平台语义差异**
+
+修掉 `/tmp` 后它不再因建目录失败，于是露出底下真正的差异：
+
+```
+[filepath] FAILED: Filepath::Clean 与 path::Clean 不一致 input="a\b/c" actual="a\b\c" expected="a\b/c"
+[filepath] FAILED: Filepath::Join input="" actual="a\b" expected="a/b"
+[filepath] FAILED: Filepath::Join vector input="" actual="a\b" expected="a/b"
+[filepath] FAILED: Filepath::Match 不跨分隔符
+[filepath] FAILED: SplitList 段数
+[filepath] FAILED: SplitList[0] input="" actual="/bin:/usr/bin::/opt/x" expected="/bin"
+[filepath] exitcode=3221225477   (= 0xC0000005 ACCESS_VIOLATION)
+```
+
+**这里是三个不同性质的问题，必须分开处理**：
+
+| # | 现象 | 性质 | 该怎么对齐 |
+|---|---|---|---|
+| 1 | `Clean`/`Join` 用 `\` 而不是 `/` | **平台正确行为**：Go 的 `path/filepath` 在 Windows 上就用 `\` | **测试的预期值要按平台区分**，不是改实现 |
+| 2 | `SplitList` 用 `:` 而不是 `;` | **真 bug**：Windows 的 `PATH` 分隔符是 `;`，与 `path/filepath` 的 `listSeparator` 一致 | 改实现（按平台选分隔符） |
+| 3 | `Match 不跨分隔符` 失败 + 随后 `ACCESS_VIOLATION` | 需查：`Match` 的分隔符判定 + **崩溃** | 单独定位 |
+
+**不要一把改成 `/`**：Go 语义在 Windows 上就是 `\`，强行统一成 `/` 是**制造**
+跨平台差异而不是消除它。测试侧的预期值必须按平台写。
+
+**`ACCESS_VIOLATION` 是这一组里最该先查的**——语义差异只会让断言失败，
+不该让进程崩。

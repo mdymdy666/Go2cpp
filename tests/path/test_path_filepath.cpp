@@ -67,7 +67,10 @@ void CheckEq(const std::string& actual, const std::string& expected,
 }
 
 std::string Root() {
-    return "/tmp/go2cpp_path_test_" + std::to_string(::getpid());
+    // 用系统临时目录：Linux 上是 /tmp，Windows 上是 %TEMP%。
+    return (std::filesystem::temp_directory_path() /
+            ("go2cpp_path_test_" + std::to_string(::getpid())))
+        .string();
 }
 
 std::string Under(const std::string& relative) {
