@@ -425,3 +425,16 @@ Windows 崩溃消失（`errno` 正确变成 11/EWOULDBLOCK），测试从「进�
   ②请求根本没走到这个 wrapper（走了别的路由，如 SSE / 静态文件 / 未注册路径）。
   下一轮从「测试实际注册了哪些 handler、客户端发了什么路径」对齐。
 
+**R33 已排除的候选（3 个，omni_server_m1 的 `http_requests` 计数不足）**
+
+1. **不是「测试用了别的注册入口」**：`test_omni_server_m1.cpp:799` 用
+   `http.OnRequest(...)`，而 `HttpServer::OnRequest`（`omni_server.cpp:1522`）
+   **就是**转调 `m_impl->SetHttpHandler(...)` —— 所以计数 wrapper 一定会装上。
+2. **不是 `weak_from_this()` 为空**：`OmniServerImpl`（`omni_server.cpp:316`）
+   确实继承 `std::enable_shared_from_this<OmniServerImpl>`。
+3. **不是 `http_backend == nullptr` 提前返回**：测试在 `:795` 断言了
+   `http.backend() != nullptr`。
+
+剩下最可能的假设：**HTTP 层存在多个 backend 实例**（例如每 worker 一个），
+`SetHttpHandler` 只装到其中一个，其余实例的请求不经过 wrapper。
+R34 从 `http_backend` 的构造点（以及 `worker_threads = 4` 的分配方式）验证。
