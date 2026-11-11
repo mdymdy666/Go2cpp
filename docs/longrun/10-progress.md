@@ -522,6 +522,22 @@ not_connected=2 failed=1`——即使 30s 超时也被 54s 的用例时长超过
 
 ---
 
+## 本轮（L21 · 2026-11-12 08:10）
+
+**改动（已提交，仅测试）**：case7 恢复预算 5s→**25s**、`PumpUntil` 10s→**30s**（匹配 L20 实测 18–25s）。
+
+**Windows 5 次：0/5**：
+- run4/run5：case7 **524ms / 584ms**（正常）；run1：case7 23193ms（慢）；
+- run2/run3：90s 超时卡在 case4/5；run5 的失败转到 **case6**（`restart_send != kOk`）。
+
+**观察**：失败在 **case4 / case6 / case7 之间游走**，且同一用例时快时慢——不是单 case 逻辑错误，
+而是**系统性时序不稳定**。`link.cpp:479` 已把 SO_RCVBUF/SO_SNDBUF 抬到 1MB，**缓冲区不是原因**。
+
+**下一轮**：给 case7 的慢路径加时间戳（记录 `accepted` 随时间的变化：窗口何时开始恢复、每 100ms 涨多少），
+区分「窗口完全不恢复」与「恢复很慢」；同时给 case6 的 restart Send 失败打印 stats 增量。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。

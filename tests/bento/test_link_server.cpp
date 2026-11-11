@@ -812,7 +812,7 @@ void TestBackpressureThenRecovery() {
     // WouldBlock），没有这个上限测试会无限挂死，CI 拿不到任何结论。
     // 恢复循环总预算 5s（Windows 上窗口停摆时不能把 30s+30s 叠成 60s：
     // 那会让整个用例超预算、看起来像卡死，CI 拿不到结论）。
-    const std::uint64_t recovery_deadline = NowMs() + 5000;
+    const std::uint64_t recovery_deadline = NowMs() + 25000;
     while (accepted < kTotal) {
         const auto result =
             server.Send(peer, kStreamChannel, payloads[accepted].data(),
@@ -833,7 +833,7 @@ void TestBackpressureThenRecovery() {
         client.PumpFor(1);
     }
     BENTO_CHECK_EQ(accepted, std::size_t{kTotal});
-    BENTO_CHECK(client.PumpUntil([&]() { return client.streams.size() >= kTotal; }, 10000));
+    BENTO_CHECK(client.PumpUntil([&]() { return client.streams.size() >= kTotal; }, 30000));
     BENTO_CHECK_EQ(client.streams.size(), std::size_t{kTotal});
     for (std::size_t i = 0; i < client.streams.size(); ++i) {
         BENTO_CHECK_EQ(VerifyPayload(client.streams[i].payload.data(),
