@@ -72,15 +72,17 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 - **A3a ✅（`d8b3ace`）**：`unistd.h` 条件化；Dial/Listen 改用 `platform::CreateSocket` +
   `SocketHandle`（原先 `int fd` 在 Windows 会截断）、关闭走 `CloseSocketHandle`；
   `socket_compat.hpp` 的 `CreateSocket` 内建 `EnsureWinsockOnce()`；测试 setenv 跨平台。
-- **A3b ⏳（下一轮）**：**错误域适配**。当前 Windows 失败信息是
-  `connect 127.0.0.1:xxxx: No error` —— 说明代码用 `errno`/`strerror`，
-  而 Windows 的 socket 错误在 `WSAGetLastError()`。平台层已有
-  `platform::LastSocketErrorCode()` / `IsWouldBlock()`，需：
-  1. `net.cpp` 所有 `errno` 读取改 `LastSocketErrorCode()`；`strerror` 改平台错误串；
-  2. `connect` 的 `errno != EINPROGRESS` 改 `IsWouldBlock(code)`（Windows `WSAEWOULDBLOCK`）；
-  3. `PollFd` 的 `errno == EINTR` 同样要跨平台（Windows 无 EINTR）；
-  4. 再删 `cmake/Go2CppTunnel.cmake` 的 `if (WIN32) return()` 并跑 `ctest -R tunnel`。
-- **验收**：Windows `go2cpp_tunnel_test` 至少与 Linux 同检查数通过；Linux 回归。
+- **A3b ✅（`45b3cb3`）**：`WsaToErrno` 下沉到 `platform/last_error`（network 转发）；
+  `net.cpp` 新增 `SockErrno()`/`SockErrText()`，25 处 errno 判据全部跨平台；
+  `connect` 同时接受 `EINPROGRESS`（Linux）与 `EAGAIN`（Windows `WSAEWOULDBLOCK`）。
+  实测 Windows checks **119→169**，「No error」变成真实原因。
+- **A3c ⏳（下一轮）**：**HTTP 数据面**。剩余 18 failures 全是「隧道转发后的
+  HTTP 响应不对」：`ResponseStatus != 200`、`body` 不匹配、`ok_count != 10`、
+  `third_status != 503`（raw 流限流）。排查顺序：
+  1. `SocketStream::Read/Write` 的部分写/部分读（Windows `send` 返回 `WSAEWOULDBLOCK` 后的重试）；
+  2. `PollFd` 的 `WSAPoll` 事件常量（`POLLIN=0x0300` vs Linux `0x001`，必须用宏名）；
+  3. `splice` 降级后 copy 路径的边界（测试输出已提示 `GO2CPP_TUNNEL_SPLICE 已忽略`）。
+- **验收**：Windows `go2cpp_tunnel_test` 与 Linux 同检查数通过，再删 CMake 门。
 
 #### A4 · p2p 拆门（2 轮）
 - **改动**：`transport.cpp:18`、`turn_server.cpp:12` 的 `unistd.h`；`p2p_channel.cpp:55` 的 `__builtin_bswap16` → MSVC 用 `_byteswap_ushort`（`<intrin.h>`）；删 `CMakeLists.txt:70-74` 的 `if (MSVC) GO2CPP_WITH_P2P=OFF`。
@@ -205,7 +207,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R1 | 11-11 18:40 | A1：media 拆门（含 bento 6 TU 探测 + capture_x11 源修复） | ✅ `04e68bb` |
 | R2 | 11-11 19:05 | A2：debug-server 拆门（17 公开方法 + 7 便捷注册全符号显式失败） | ✅ `ab027d6` |
 | R3 | 11-11 19:40 | A3a：tunnel 前置修复（SocketHandle + WSA 初始化 + setenv 跨平台） | 🟡 `d8b3ace` |
-| R4 | ⏳ | A3b：tunnel 错误域适配（`errno` → `LastSocketErrorCode`/`IsWouldBlock`）+ 拆门 | ⏳ |
+| R3b | 11-11 20:10 | A3b：错误域跨平台化（`WsaToErrno` 下沉 + `SockErrno`；checks 119→169） | 🟡 `45b3cb3` |
+| R4 | ⏳ | A3c：tunnel HTTP 数据面（18 failures：ResponseStatus/body 不匹配） | ⏳ |
 
 ---
 
@@ -219,6 +222,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 20:10 | A3b 错误域 | `WsaToErrno` 下沉 platform（network 转发）；tunnel 25 处 errno 全部 `SockErrno`；connect 接受 EAGAIN；Windows checks **119→169**、错误文本变真实原因；仍 18 failures（HTTP 数据面），故不拆门 | `45b3cb3` |
 
 ---
 
