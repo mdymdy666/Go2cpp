@@ -1,0 +1,221 @@
+# 阶段三：Windows 跨平台收尾 + 全模块二次审查（15 分钟/轮 自动驾驶）
+
+> **本文是每轮的唯一入口**。开工：读 §6「当前轮次」，取第一个 `⏳`，只做这一项，做完更新 §6 与 §7 并提交。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（判据只有 `git rev-parse --show-toplevel`）。
+> 建立：2026-11-11 18:00，基线 HEAD `c9aea88`。
+> 定时：`schedule-4b46480f`，每 15 分钟一轮。
+
+---
+
+## 0. 目标与验收（不可协商）
+
+| # | 目标 | 验收（必须可复跑） |
+|---|---|---|
+| G1 | **6 个 Windows 零目标模块全部收口** | 每个模块二选一：① 真实构建 + 测试通过；② 显式能力位（`kPlatformUnsupported`）+ `WindowsCantDo/` 条目 + 调用方降级说明。**不允许「CMake 跳过所以没测试」** |
+| G2 | **17 个跨平台模块全部有跨平台测试** | `tests/<模块>/` 存在含 `_WIN32` 断言的测试，且两平台都跑过；缺的 3 个（bento/rpc/tunnel）补齐 |
+| G3 | **底层模块错误路径全部与 Error 体系联动** | 审计矩阵里每个「返回 bool/nullptr 无错误码」的底层入口都改为 `Result<T>` / `ErrorPtr` / 结构化错误；无「静默失败」 |
+| G4 | **无冗余模块** | 死文件/死代码/未接线算法库三项清零或登记为「保留理由」 |
+| G5 | **文档零漏洞** | `platform_diff*` 每条判定与代码一致；`WindowsCantDo/` 的能力位与代码一致；断链 0 |
+| G6 | **正式验收报告** | `docs/reports/cross-platform-acceptance-2026-11.md`：模块 × 平台 × 测试数 × 结论 × 复跑命令 |
+| G7 | **二次增强测试** | ≥5 真实场景、≥100 万随机数据、5 轮中位 + **CV<5%**、混合场景 |
+
+**本轮阶段的完成定义**：G1–G2 全绿 + G3 审计矩阵 100% 有结论 + G6 报告落盘。
+G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
+
+---
+
+## 1. 事实基线（2026-11-11 18:00 实测）
+
+| 项 | 值 |
+|---|---|
+| HEAD | `c9aea88`（含 `f06415a` kv 拆门、`57676fe` fiber 测试分流） |
+| Linux 基线 | `.build-p3`（BENTO=OFF）**284 tests / 283 passed / 1 flaky / 3 skipped** |
+| Linux 全量 | `.build-p3-bento`（BENTO=ON+APP）**352 tests / 349 passed / 3 flaky / 3 skipped** |
+| Windows 构建 | `E:\CodexWorkspace\Go2Cpp-sync`（源）+ `Go2Cpp-sync-build`（VS2022，`GO2CPP_FIBER_BACKEND=asm`） |
+| Windows 已知限制 | **E: 盘 exe 不能写 `C:\%TEMP\%`** → 跑 ctest 必须 `TMP`/`TEMP` 指到 E: 盘 |
+| Windows 已收口 | `kv`（`f06415a`，52675 checks） |
+| Windows 零目标 | `media` `debug-server` `p2p` `rpc` `tunnel` |
+| 跨平台测试缺口 | `bento` `rpc` `tunnel`（14/17） |
+
+**逐 TU 探测结果**（`_probe_win_compile.py`，26 TU / 6 FAIL）：
+
+| 模块 | 可编译 | 失败原因 |
+|---|---|---|
+| media | 6/6 | — |
+| kv | 6/6 | —（已收口） |
+| debug | 3/3 | — |
+| tunnel | 1/3 | `net.cpp:27`、`server.cpp:30` `unistd.h` |
+| p2p | 2/5 | `transport.cpp:18`、`turn_server.cpp:12` `unistd.h`；`p2p_channel.cpp:55` `__builtin_bswap16` |
+| rpc | 2/3 | `transport.cpp:18` `unistd.h` |
+
+---
+
+## 2. 工作分解（WBS，一项 = 一轮）
+
+### 批次 A：剩余 5 个零目标模块
+
+#### A1 · media 拆门（预计 2–3 轮）
+- **前置决策**：media 依赖 `bento` 的 5 个 TU（protocol/relation/congestion/bandwidth/fec/channel）。
+  Windows 上 `Go2CppBento.cmake:38-57` 只建 `go2cpp_bento_error`。**先决定 bento 的 Windows 子集边界**：
+  - 方案 A（推荐）：在 Windows 上额外建 `go2cpp_bento_core`（上述 6 个 TU），media 链它；
+  - 方案 B：media 在 Windows 上用 `kPlatformUnsupported` 全模块显式失败（放弃真实能力）。
+- **改动**：`cmake/Go2CppMedia.cmake:27-30` 删 WIN32 return；按方案补依赖；`capture_x11.cpp`/`render.cpp`/`audio.cpp`/`codec.cpp` 的桩已存在，验证运行期返回 `kPlatformUnsupported` 且文案带文档指引。
+- **验收**：Windows `go2cpp_media` 构建 + `ctest -R media`（能跑的都跑）；Linux `ctest -R media` 零回归。
+- **风险**：X11/SDL2 头缺失 → 已由 `#if defined(_WIN32)` 桩隔离（探测 6/6 OK 证明）。
+
+#### A2 · debug-server 拆门（1 轮）
+- **改动**：`cmake/Go2CppModules.cmake:498` 的 `if (NOT WIN32)` 只包 `debug_server.cpp`；`diagnostic_agent.cpp` 保留。
+- **验收**：Windows `go2cpp_debug` 链接通过 + `ctest -R debug`；`ProcessStats` 在 Windows 返回 `kPlatformUnsupported` 而不是全 0。
+- **风险**：`debug_server.cpp` 的 Unix socket 在 Windows 是 `afunix.h`（MinGW 自带），需确认 MSVC SDK 也有。
+
+#### A3 · tunnel 拆门（2 轮）
+- **改动**：修 `src/tunnel/net.cpp:27`、`server.cpp:30` 的 `unistd.h` → 包 `#if !defined(_WIN32)`，`::close`/`::poll` 走 `platform/net_types.hpp` 的 `closesocket`/`WSAPoll`；删 `cmake/Go2CppTunnel.cmake:28-30` 的 WIN32 return。
+- **验收**：Windows `go2cpp_tunnel` 构建 + `ctest -R tunnel`；Linux 回归。
+- **参考**：`rpc/transport.cpp:70-78` 已有 `closesocket` 分支，照抄结构。
+
+#### A4 · p2p 拆门（2 轮）
+- **改动**：`transport.cpp:18`、`turn_server.cpp:12` 的 `unistd.h`；`p2p_channel.cpp:55` 的 `__builtin_bswap16` → MSVC 用 `_byteswap_ushort`（`<intrin.h>`）；删 `CMakeLists.txt:70-74` 的 `if (MSVC) GO2CPP_WITH_P2P=OFF`。
+- **验收**：Windows `go2cpp_p2p` 构建 + `ctest -R p2p`；Linux 回归。
+- **注意**：`CMakeLists.txt:70` 是 `if (MSVC)` 不是 `if (WIN32)`——**MinGW 下 p2p/rpc 从未被关闭**，仍是隐患，一并改成 `if (WIN32)`。
+
+#### A5 · rpc 拆门（1 轮）
+- **改动**：`rpc/transport.cpp:18` 的 `unistd.h`；删 `CMakeLists.txt:70-74` 的 `GO2CPP_WITH_RPC=OFF`。
+- **验收**：Windows `go2cpp_rpc` 构建 + `ctest -R rpc`；Linux 回归。
+
+### 批次 B：跨平台测试补缺（3 项）
+
+#### B1 · `tests/bento/` 跨平台测试
+- 现状：108 个测试文件零 `_WIN32`；`test_transport.cpp:38` 只有 `__linux__` 分支。
+- 做法：先补 `test_bento_cross.cpp`：① 帧编解码字节一致；② `VideoChannel` 分片/重组的边界（0/1/1200/1201/64KB）；③ 有损链路（`simulated_network.hpp`）下的重传计数；④ 两平台断言同一值。
+- **前提**：A1 的 bento Windows 子集必须先落地。
+
+#### B2 · `tests/rpc/` 跨平台测试
+- 做法：`test_rpc_cross.cpp`：编码器字节一致 + 错误码映射（`mapped_errno`）+ 半包重组。
+
+#### B3 · `tests/tunnel/` 跨平台测试
+- 做法：`test_tunnel_cross.cpp`：12B `TUNL` 帧头字节序 + 连接状态机（不依赖真实网络，用 Memory 传输）。
+
+### 批次 C：Error 体系联动（先审计后修）
+
+#### C1 · 产出「Error 联动矩阵」（1–2 轮，只读）
+- 扫描 `src/` 每个对外函数：返回类型 × 失败时是否带错误码 × 是否可诊断。
+- 输出 `docs/reports/error-linkage-matrix.md`：模块 / 入口 / 当前形态 / 缺口 / 最小改法。
+- **判定「不合格」的四类**：
+  1. 返回 `bool` 但无 `ErrorPtr`/`LastError`；
+  2. 返回 `nullptr` 但无原因；
+  3. 返回裸 `int errno` 且与项目 `ErrorCode` 段不对应；
+  4. `kUnsupported` 只 log 不返回（`GO2CPP_PLATFORM_ABILITY_LOG_ONLY`）。
+
+#### C2–C6 · 逐模块修（每模块 1 轮）
+- 顺序：`platform` → `os` → `network` → `storage` → `rpc`/`p2p`/`tunnel`/`media`。
+- 每轮：改接口 + 修所有调用点 + 补错误码断言测试 + Linux/Windows 双回归。
+- **禁止**：为了让调用方好过而返回 `nullptr` 不报错；禁止用 `bool` 掩盖可恢复/不可恢复的区别。
+
+### 批次 D：冗余清理（1–3 轮）
+
+#### D1 · 死文件/死符号审计
+- `grep` 全仓引用计数 = 0 的 `include/**` 头文件、`src/**` 的 .cpp、未被任何 target 引用的 target。
+- 产出 `docs/reports/dead-code-audit-2026-11.md`：文件 / 引用数 / 判定（删 / 保留 + 理由）。
+
+#### D2 · 未接线算法库收口
+- 已知：G1/G2/G4（`BentoGcc`/`ReorderHistogram`/`FecController`）默认 OFF、未接入传输路径。
+- 决策二选一：接线（带 A/B 数据）或删除（在 `WindowsCantDo` 之外的决策文档里写明理由）。
+- **不允许**保留「有库没调用方」的中间态。
+
+### 批次 E：二次审查 + 增强测试
+
+#### E1 · 只读审查（2 轮）
+- 文档 vs 代码逐条（`platform_diff*` 每章、`WindowsCantDo` 每份、`codex.md` 每个约束）。
+- Go 1.27 对照：`net`/`os`/`path` 的 API 缺口清单逐项结论。
+- 产出 `docs/reports/second-review-2026-11.md`。
+
+#### E2 · 增强测试（3–4 轮）
+- 5 个真实场景（网络/存储/并发/进程/混合）；
+- ≥100 万随机数据；
+- 5 轮中位 + **CV<5%**（当前全仓没有一处给 CV，这是硬缺口）；
+- 混合场景：并发 + IO + 存储同时压。
+
+### 批次 F：正式验收报告（1 轮）
+
+- `docs/reports/cross-platform-acceptance-2026-11.md`：
+  模块 × Linux/Windows × 测试数 × 通过数 × 结论 × 复跑命令 × commit。
+- 必须包含「不存在模块不会失败」的显式声明与 6 个模块的最终归属。
+
+---
+
+## 3. 每轮执行模板（SOP，照抄）
+
+```
+1) 核树：wsl bash -lc "cd /UserData/CodexWorkSpace/Go2cpp && git rev-parse --show-toplevel && git log --oneline -1 && git status --short"
+   - HEAD 与 §7 记录不一致 -> 先报告，判断是否被并发 agent 推进。
+2) 取项：读 §6，取第一个 ⏳。
+3) 只读侦察：先把该模块的真实代码读一遍（不凭文档）。
+4) 动手：一次只改一个逻辑单元。
+5) 验证：
+   Linux:  cmake --build .build-p3 --target all -j8 && ctest --test-dir .build-p3 -j4
+   Windows: 同步 -> 构建 -> ctest（TMP/TEMP 指 E: 盘）
+   新测试：变异验证（改坏 -> 红 -> git checkout 恢复 -> 绿）
+6) 提交：git add <具体文件> + git commit -m "..." <具体文件>；先 git status 核对。
+7) 更新 §6/§7 + AI_COLLAB.md 追加一条（≤10 行）。
+```
+
+---
+
+## 4. 质量门禁（违反即返工）
+
+1. **不许「CMake 跳过了所以没测试」**——不存在的模块不会失败，这是本项目最贵的假绿。
+2. 并行失败必须单跑复验；单跑三次全过才判 flaky。
+3. 新测试必须变异验证，且「红」必须是真红（不是断言写错）。
+4. 提交只 add 自己的文件；`git status` 暂存区核对。
+5. Windows 侧验证必须写清 TMP/TEMP 指向，否则 `_mkdir` 失败会被误判为代码 bug。
+6. 文档说「已修复」必须 grep 到代码；代码说「已支持」必须有测试。
+7. 平台分支改动必须给「Linux 语义 → Windows 语义 → 零差异理由」三行映射。
+8. 性能数字必须 5 轮中位 + CV<5% + 同窗口 A/B；没有 CV 的数字不进报告。
+9. 任何「零符号」缺陷按 `os` 模板修（符号齐全 + `kUnsupported` + 文档指引），不留 LNK2019。
+10. `.asm` 与新增测试 `.cpp` 纯 ASCII。
+11. 参考 Go 行为以 **1.27** 为准（`/usr/local/go/src`），1.4 只用于「看不懂实现时」。
+12. 每个模块收口必须有 Linux + Windows 双平台证据，缺一不算完成。
+
+---
+
+## 5. 并发与冲突
+
+- 真树上有其他 agent 在提交（2026-11-11 17:20 的 `57676fe` 不是本 agent）。
+- **本 agent 的文件所有权**：`cmake/Go2CppKv.cmake`、`tests/storage/kv_test.cpp`、`docs/plans/phase3-plan.md`、`AI_COLLAB.md`（追加）、`important_docs/PROJECT-COGNITION-2026-11-11.md`。
+- 进入 `cmake/*.cmake` / `CMakeLists.txt` 前，先 `git log --oneline -1` 确认 HEAD 未变；变了先报告。
+- 共享头（`error.hpp`/`reflect.hpp`/`json/parser.hpp`）同一时刻只 1 个 agent 改。
+- 子 agent 只做**只读审计**或**独立文件**的实现，不 commit；每轮最多 2 个并行。
+
+---
+
+## 6. 当前轮次（每轮更新）
+
+| 轮 | 时间 | 项 | 状态 |
+|---|---|---|---|
+| R0 | 11-11 18:00 | 建计划 + 定时任务 + 目标 | ✅ |
+| R1 | 11-11 18:40 | A1：media 拆门（含 bento 6 TU 探测 + capture_x11 源修复） | ✅ `04e68bb` |
+| R2 | ⏳ | A2：debug-server 拆门（`debug_server.cpp` 进 Windows） | ⏳ |
+
+---
+
+## 7. 进度台账（每轮追加一行，不许删）
+
+| 时间 | 项 | 结果 | commit |
+|---|---|---|---|
+| 11-11 17:45 | kv 拆门 + 测试修复 | Windows 52675 checks / 0 failures；变异红；Linux Passed | `f06415a` |
+| 11-11 17:50 | 文档记录 kv 实证 | — | `c9aea88` |
+| 11-11 18:00 | 阶段三计划 + 定时任务 | 本文 | 待提交 |
+| 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
+
+---
+
+## 8. 已知风险（每轮复查）
+
+| # | 风险 | 缓解 |
+|---|---|---|
+| K1 | ~~media/bento 依赖边界不清~~ **已解**：media 自带 `go2cpp_media_bento_core`，6 个 TU MSVC 全过；拆门后唯一缺口是 `capture_x11.cpp` 的 Windows 桩需进源列表（已修） | — |
+| K2 | p2p/rpc 是 `if (MSVC)` 不是 `if (WIN32)`，MinGW 仍会编 POSIX 代码 | A4/A5 一并改成 `if (WIN32)` |
+| K3 | Error 联动改造面大（可能 100+ 接口） | 先 C1 出矩阵，按「调用方感知」排序，不做无差别重构 |
+| K4 | 全仓无 CV<5% 数据 | E2 统一用 5 轮中位 + 绑核 + 同窗口 |
+| K5 | 并发 agent 同改 cmake | 每轮先核 HEAD；冲突立即报告 |
+| K6 | Windows 全量 ctest 耗时 25+ 分钟 | 拆成「模块子集」验证，全量只在大里程碑跑 |
