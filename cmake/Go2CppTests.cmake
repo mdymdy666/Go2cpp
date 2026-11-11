@@ -315,6 +315,22 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_concurrency_fuzz COMMAND go2cpp_concurrency_fuzz)
     set_tests_properties(go2cpp_concurrency_fuzz PROPERTIES TIMEOUT 180)
 
+    # Cross-platform fiber guard tests: the same source file is compiled and
+    # executed on Windows and Linux (platform differences live in #if blocks).
+    add_executable(go2cpp_fiber_cross_platform
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_cross_platform.cpp)
+    target_link_libraries(go2cpp_fiber_cross_platform PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_fiber_cross_platform PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(go2cpp_fiber_cross_platform PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    if (WIN32)
+        target_link_libraries(go2cpp_fiber_cross_platform PRIVATE psapi)
+    endif()
+    add_test(NAME go2cpp_fiber_cross_platform
+             COMMAND go2cpp_fiber_cross_platform)
+    set_tests_properties(go2cpp_fiber_cross_platform PROPERTIES TIMEOUT 180)
+
     # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
     # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
     # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
@@ -340,6 +356,23 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_debug_record_correctness COMMAND go2cpp_debug_record_correctness)
     set_tests_properties(go2cpp_debug_record_correctness PROPERTIES TIMEOUT 120)
+
+    # Cross-platform debug contract tests (uses no POSIX headers, so it is
+    # built on Windows as well):
+    # - Windows: RegisterTimer must fail explicitly (DebugServer has no
+    #   implementation there); its declaration is checked at compile time.
+    # - POSIX: DebugServer is callable; OFF builds report "debug-dump-disabled".
+    # - EventRing overwrite semantics run in both GO2CPP_DEBUG_DUMP configs
+    #   (disabled contract vs. enabled 256/64 ring overwrite).
+    add_executable(go2cpp_debug_platform_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_platform.cpp)
+    target_link_libraries(go2cpp_debug_platform_test PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_debug_platform_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(go2cpp_debug_platform_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_debug_platform_test COMMAND go2cpp_debug_platform_test)
+    set_tests_properties(go2cpp_debug_platform_test PROPERTIES TIMEOUT 120)
     # POSIX-only：源码直接用 POSIX 头 / POSIX 系统调用，Windows 无等价实现，
     # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
     # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
@@ -824,6 +857,23 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_path_filepath_test COMMAND go2cpp_path_filepath_test)
     set_tests_properties(go2cpp_path_filepath_test PROPERTIES TIMEOUT 300)
+
+    # ---- path 跨平台测试（第三个目标）----
+    # 补 test_path_filepath.cpp 未守住的平台语义：CleanWindows 的 `..` 回退
+    # （曾产出 `a\\c`）、Match 的 escape_enabled（Windows 上 `\` 是分隔符不是
+    # 转义符，曾让所有含 `\` 的 Glob 返回空）、SplitList 的 `;`/`:`、Abs 的
+    # GetCurrentDirectoryW 两阶段 + UTF-8 转换、盘符/UNC 的 VolumeName/Dir/
+    # Base/Ext。同一份源码两平台都编、都跑，平台差异在测试内部用
+    # #if defined(_WIN32) 处理；6 处与 Go 1.4 的边界差异标为 known-diff C.28
+    # （断言当前行为，注释里写明 Go 期望值，修实现后翻转即可）。
+    # 前置条件：无。
+    add_executable(go2cpp_path_cross_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/path/test_path_cross.cpp)
+    target_link_libraries(go2cpp_path_cross_test PRIVATE go2cpp_path)
+    target_compile_options(go2cpp_path_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_path_cross_test COMMAND go2cpp_path_cross_test)
+    set_tests_properties(go2cpp_path_cross_test PROPERTIES TIMEOUT 300)
 
     # ---- container 模块：Heap / List / Ring ----
     # 纯模板容器，测试直接编译头文件；含单元、随机、6 个真实场景与 1M 规模压测。
@@ -1620,6 +1670,62 @@ if (GO2CPP_BUILD_TESTS)
     # 实测 Linux/Windows 均 < 5s，余量留给慢机器与 Sanitizer 构建。
     set_tests_properties(go2cpp_network_cross_test PROPERTIES TIMEOUT 600)
 
+    # ---- go2cpp::storage 跨平台测试（tests/storage/test_storage_cross.cpp）----
+    # 背景：Go2CppKv.cmake 顶部是 `if (NOT UNIX) return()`，Windows 上
+    # go2cpp_kv 目标根本不存在；而 tests/storage 现有的 10 个用例在编译期就用
+    # mkdtemp("/tmp") / fork()，整目录在 Windows 编不过。本目标把同一份源码
+    # 两平台都编、都跑，平台差异在测试内部用 #if defined(_WIN32) 处理：
+    #   1. DeleteFileIfExists 的父路径判定：父是普通文件 -> 必须失败
+    #      （POSIX ENOTDIR / Windows ERROR_DIRECTORY，都映射 kInvalidArgument）；
+    #      父路径不存在 -> 幂等成功（POSIX ENOENT）。防「两种错误被合并」回归；
+    #   2. AtomicRename 目标只读：Windows 重试 10x100ms 后失败（实测 971-985ms），
+    #      POSIX 立即成功（rename 只看目录写权限）；
+    #   3. KV close-then-delete：Windows 打开中的 WAL 删不掉，必须 Close 后删；
+    #      POSIX 可立即 unlink 且读者仍持 inode。Close 后重开数据必须完整；
+    #   4. SSTable 持久化屏障：Finish() 的 fdatasync/fsync/_commit 之后 rename，
+    #      close 再 open 必须读回全部条目。
+    # 依赖直接编 src/storage 源码：Windows 上没有 go2cpp_kv 可链，复制源文件
+    # 会漂移，所以用绝对路径把同一批 .cpp 加进本目标。不含 leveldb_kv.cpp
+    # （它依赖第三方 leveldb，不在本测试范围）。
+    # 前置条件：无（默认构建即可跑）。
+    set(GO2CPP_STORAGE_CROSS_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/arena.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/memtable.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/wal.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/sstable.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/kv.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/seglog.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/queue.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/watch.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage/memcache.cpp)
+    add_executable(go2cpp_storage_cross_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/test_storage_cross.cpp
+        ${GO2CPP_STORAGE_CROSS_SOURCES})
+    target_include_directories(go2cpp_storage_cross_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/storage)
+    target_compile_options(go2cpp_storage_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    # 主库按需链接：go2cpp_log 在 Go2CppModules.cmake 已定义（本文件在其后
+    # include）；standalone 配置下把日志实现并入本目标，保持可独立编译。
+    if (TARGET go2cpp_log)
+        target_link_libraries(go2cpp_storage_cross_test PRIVATE
+            go2cpp_platform go2cpp_log Threads::Threads)
+    else()
+        target_sources(go2cpp_storage_cross_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp)
+        target_link_libraries(go2cpp_storage_cross_test PRIVATE
+            go2cpp_platform Threads::Threads)
+    endif()
+    if (WIN32)
+        # go2cpp_platform 的 socket_option/wake_event 在 Windows 走 ws2_32。
+        target_link_libraries(go2cpp_storage_cross_test PRIVATE ws2_32)
+    endif()
+    add_test(NAME go2cpp_storage_cross_test
+             COMMAND go2cpp_storage_cross_test)
+    # 600s：Windows 只读目标重试约 1s + 600 条 SSTable + KV 重开；实测 < 2s。
+    set_tests_properties(go2cpp_storage_cross_test PROPERTIES TIMEOUT 600)
+
     # ---- Windows 平台冒烟（tests/windows）：6 个 Linux-free 模块的真实场景 ----
     # 文件名是 windows，但内容是「这些模块在 Windows 上可编译/可链接/可运行」
     # 的冒烟（time 的 UTC 格式化、frame 往返/半包/粘包/坏 CRC、LRU、error、
@@ -1792,3 +1898,24 @@ function(go2cpp_link_media_bento_core_dependencies)
     endif()
 endfunction()
 cmake_language(DEFER CALL go2cpp_link_media_bento_core_dependencies)
+
+# ---- media 跨平台测试（jitter/capture/signaling/codec 的平台语义守卫）----
+# Go2CppMedia.cmake 在根 CMakeLists 第 131 行才 include（本文件在第 110 行），
+# 此刻 go2cpp_media 还不存在，无法直接 target_link_libraries。用 DEFER 推迟到
+# 根目录处理结束时注册（与上面 go2cpp_link_media_bento_core_dependencies 同法）。
+# Windows 上 Go2CppMedia.cmake 直接 return()，测试目标自然不存在。
+function(go2cpp_add_media_cross_test source_root)
+    if (NOT TARGET go2cpp_media)
+        return()
+    endif()
+    add_executable(media_test_cross
+        ${source_root}/tests/media/test_media_cross.cpp)
+    target_include_directories(media_test_cross PRIVATE
+        ${source_root}/tests/media)
+    target_link_libraries(media_test_cross PRIVATE go2cpp_media)
+    target_compile_options(media_test_cross PRIVATE
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME media_cross COMMAND media_test_cross)
+    set_tests_properties(media_cross PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_media_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
