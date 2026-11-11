@@ -348,6 +348,29 @@ run1 case4 30.8s + 12 failures、run3 case6 **34.8s + `restart_send != kOk`**、
 
 ---
 
+## 本轮（L13 · 2026-11-12 04:50）
+
+**目标**：抓 `SendNow` sink 失败的具体错误码。
+
+**改动（已回滚）**：`link.cpp` SendTo 失败时把 WSA 码搬进 `errno`；`channel.cpp` 的
+`sink` 返回 false 时打印 `[sink] sendto fail errno=%d frame=%zu`。
+
+**Windows 5 次（60s 预算）**：**3/5 PASS**（2.1s / 51.1s / 23.4s），1 次 60s 零输出、
+1 次 60s + 12 failures（case4 `stream_delivered<3`）。**5 次运行 `sinks=0`——一次都没触发。**
+
+**结论：sink 从未失败，排除 `SendNow`/`sendto` 失败路径。**
+于是 `Send` 非 kOk 只剩两条：`kWouldBlock`（帧窗口 256 / 流控 1MiB）或
+`kNotConnected`（`PeerKnown` 的 m_connected 视图）。子 agent 已给出完整可观测链：
+`peer_hub.cpp:539`（state≠kConnected → SendBuiltFrame false）会走 sink 失败（本次已排除）；
+`peer_hub.cpp:582` 失败会 ++send_errors；窗口满则 `channel.cpp:432-436`。
+
+**下一轮（一次定位）**：case4 的 `stream_delivered` 失败分支打印
+`Stats()` 的 `sends_would_block / sends_not_connected / sends_failed` 增量 +
+`server.Stats().active_peers` + `hub_stats().peers_created/timeouts/send_errors`，
+直接区分「窗口满」与「peer 视图不一致」。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
