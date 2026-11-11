@@ -206,7 +206,9 @@ void RunTest(const char* name, void (*function)()) {
 // 1. 错误码词表
 // ---------------------------------------------------------------------------
 void TestErrorCodes() {
-    CHECK_EQ(static_cast<int>(ErrorCode::kOk), 0);
+    // 2026-11-11 重排：0 让给 kWrappedError，kOk 挪到内置段末尾（22）。
+    CHECK_EQ(static_cast<int>(ErrorCode::kWrappedError), 0);
+    CHECK_EQ(static_cast<int>(ErrorCode::kOk), 22);
     CHECK_EQ(static_cast<int>(ErrorCode::kUnknown), 1);
     CHECK_EQ(static_cast<int>(ErrorCode::kTypeMismatch), 2);
     CHECK_EQ(static_cast<int>(ErrorCode::kInvalidArgument), 3);
@@ -247,8 +249,10 @@ void TestErrorCodes() {
     // 1000 是 POSIX 段基址本身（不在 `(kPosixErrnoBase, kPosixErrnoMax]` 内），
     // 所以仍应是 UNKNOWN；1001 才是 EPERM。
     CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(1000)), std::string_view("UNKNOWN"));
-    CHECK_EQ(ErrorCode::FromPosixErrno(1), static_cast<ErrorCode>(1001));
-    CHECK_EQ(ErrorCode::ToPosixErrno(ErrorCode::FromPosixErrno(133)), 133);
+    // FromPosixErrno / ToPosixErrno 是自由函数（go2cpp::error 命名空间），
+    // 不是 ErrorCode 的静态成员。
+    CHECK_EQ(FromPosixErrno(1), static_cast<ErrorCode>(1001));
+    CHECK_EQ(ToPosixErrno(FromPosixErrno(133)), 133);
 
     // 24 个名字两两不同，避免日志/监控标签撞名。
     std::set<std::string_view> names;
@@ -295,9 +299,15 @@ void TestErrorCodes() {
     CHECK(IsBuiltinCode(ErrorCode::kInternal));
     CHECK(IsBuiltinCode(ErrorCode::kWrappedError));
     CHECK(IsBuiltinCode(ErrorCode::kPlatformUnsupported));
-    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(24)));
-    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(1000)));
-    CHECK(IsCustomCode(static_cast<ErrorCode>(1000)));
+    // 内置段已扩到 [0, 65535]，所以 24/1000 都在段内；
+    // 段外才是「非内置」（如 65536 空洞、65537 起的自定义码）。
+    CHECK(IsBuiltinCode(static_cast<ErrorCode>(24)));
+    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(65536)));
+    // 1000 现在是 POSIX errno 段的**基址**（段内是 1001~1200），
+    // 它既不是内置码也不是自定义码；自定义码从 65537 起。
+    CHECK(IsBuiltinCode(static_cast<ErrorCode>(1000)));
+    CHECK(!IsCustomCode(static_cast<ErrorCode>(1000)));
+    CHECK(IsCustomCode(static_cast<ErrorCode>(65537)));
     CHECK(!IsCustomCode(ErrorCode::kInternal));
 }
 
@@ -857,11 +867,12 @@ void TestRegistryCodes() {
     CHECK_EQ(registry.LookupCode("demo.code.a"), code_a);
     CHECK_EQ(registry.LookupCode("demo.code.not_registered"), std::uint32_t{0});
     CHECK_EQ(registry.CodeName(code_a), std::string_view("demo.code.a"));
-    CHECK_EQ(registry.CodeName(0), std::string_view("OK"));
+    // 2026-11-11 重排：0 = kWrappedError，22 = kOk。
+    CHECK_EQ(registry.CodeName(0), std::string_view("WRAPPED"));
     CHECK_EQ(registry.CodeName(3), std::string_view("INVALID_ARGUMENT"));
     CHECK_EQ(registry.CodeName(6), std::string_view("NOT_FOUND"));
     CHECK_EQ(registry.CodeName(10), std::string_view("TIMEOUT"));
-    CHECK_EQ(registry.CodeName(22), std::string_view("WRAPPED"));
+    CHECK_EQ(registry.CodeName(22), std::string_view("OK"));
     CHECK_EQ(registry.CodeName(23), std::string_view("PLATFORM_UNSUPPORTED"));
     CHECK_EQ(registry.CodeName(24), std::string_view("UNKNOWN"));
     CHECK_EQ(registry.CodeName(999), std::string_view("UNKNOWN"));
