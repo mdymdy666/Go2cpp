@@ -485,6 +485,23 @@ case4 的 datagram 广播失败时打印 `delivered/active/not_conn/failed`。
 
 ---
 
+## 本轮（L19 · 2026-11-12 07:20）
+
+**改动（已回滚）**：case4 `peer_timeout_ms` 10000→30000。
+
+**Windows 5 次：0/5**。run2 的 case4 **54417ms** + `[c4] broadcast delivered=0/3 active=0
+not_connected=2 failed=1`——即使 30s 超时也被 54s 的用例时长超过，**peer_timeout 不是根因**。
+
+**真正问题**：case4 在 Windows 上 **12–54s**（Linux 0.9s）——每个 `PumpClientsUntil(5s)` 都吃满，
+说明 **3 客户端场景下数据到不了**（单客户端的 case2/case3 都正常，<20ms）。
+`sinks=0` 又说明不是发送侧失败——包发出去但客户端没处理/没收到。
+
+**下一轮**：查 `PeerHub::RunOnce` 的 `kMaxFramesPerRun` 与 3 peer 的分发上限；
+并在 `TestClient` 的 on_stream/on_datagram 回调里打点（收到计数），确认「服务端发了、客户端没收到」
+还是「客户端收到但 RunOnce 没分发」。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
