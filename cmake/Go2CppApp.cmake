@@ -229,3 +229,19 @@ if (GO2CPP_WITH_APP AND GO2CPP_BUILD_EXAMPLES AND EXISTS
 elseif (GO2CPP_WITH_APP AND GO2CPP_BUILD_EXAMPLES)
     message(STATUS "user/app: stream_demo 跳过（源文件不存在）")
 endif()
+
+# ---------------------------------------------------------------------------
+# Bit-level frame codec round trips + bento_bridge status mapping.
+# Unlike the older app tests this file uses only standard C++ headers, so it is
+# registered on Windows too; its `_WIN32` branch asserts the protocol-code ABI.
+if (GO2CPP_WITH_APP AND GO2CPP_APP_TESTS AND NOT TARGET app_test_frame_bits)
+    add_executable(app_test_frame_bits
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/app/app_test_frame_bits.cpp)
+    target_include_directories(app_test_frame_bits PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/app)
+    target_link_libraries(app_test_frame_bits PRIVATE go2cpp_app)
+    target_compile_options(app_test_frame_bits PRIVATE
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
+    add_test(NAME app_frame_bits COMMAND app_test_frame_bits)
+    set_tests_properties(app_frame_bits PROPERTIES LABELS app TIMEOUT 120)
+endif()

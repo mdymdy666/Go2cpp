@@ -212,3 +212,17 @@ if (GO2CPP_DISTRIBUTED_TESTS)
 
     message(STATUS "distributed: ON (tests: registry/lock/election/random/concurrent/transport/scenarios)")
 endif()
+
+# ---------------------------------------------------------------------------
+# Cross-process trace propagation + ServiceRegistry snapshot consistency.
+# The test body carries its own `#if defined(_WIN32)` process-spawn branch and
+# asserts the Win32 directory-fsync contract, so it is registered on Windows as
+# well as POSIX.
+if (GO2CPP_DISTRIBUTED_TESTS AND NOT TARGET go2cpp_distributed_cross_process_trace_test)
+    go2cpp_distributed_add_test(go2cpp_distributed_cross_process_trace_test
+        ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_cross_process_trace.cpp)
+    add_test(NAME distributed_cross_process_trace
+             COMMAND go2cpp_distributed_cross_process_trace_test)
+    set_tests_properties(distributed_cross_process_trace
+        PROPERTIES LABELS "distributed;long" TIMEOUT 180)
+endif()
