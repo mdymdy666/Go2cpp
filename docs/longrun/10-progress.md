@@ -51,8 +51,16 @@
 **未决**：
 - `link_server` Windows 卡在 backpressure 用例（>240s 不退出）。已给该循环补 30s 预算
   （挂死→显式失败），但该补丁**尚未双平台验证**，未提交。
+  **L02 末复测**：带补丁重构建后在 Windows 仍 >240s 不退出（`cmd /c` 捕获，超时即杀），
+  说明挂死点不在该循环的「WouldBlock 重试」判断里（或输出被缓冲吞掉、无法定位）。
+  下一轮改用「exe 输出重定向到文件 + 轮询读取」定位到具体行/用例；补丁仍留在工作区。
 - `omni_server_m1`：Linux **273 checks / 0 failures**；Windows 上 1 失败 → **确认是平台差异**，不是 Linux 也红。
   失败断言 `http_requests >= 40`，而 `failures==0`（40 个请求都成功）→ 计数点与响应路径不一致，待定位。
+
+**WebRTC 专项（大任务 2）本轮启动**：文档 agent 产出 `important_docs/webRTC/` v1 四份 1309 行
+（README / 01-overview / 02-ice-stun-turn / 03-dtls-srtp），36 个引用 URL 核验（28 libwebrtc + 8 RFC），
+404 共 6 个已登记；项目引用抽查一致（`p2p_channel.cpp:1676`、`signaling.cpp:229`、`stun_message.cpp` 仅 SOFTWARE）。
+提交 `8245b8d`。**未完成**：NACK/jitter/FEC/pacer 章（v2 滚动）、RFC 3711 附录 B 测试向量。
 
 **验证命令**：
 - `./.build-bento-wsl/bento_test_ws_server` → `83 checks, 0 failures`
