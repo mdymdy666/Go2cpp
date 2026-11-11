@@ -101,6 +101,22 @@ std::string JoinPath(const std::string& dir, const std::string& name) {
  * - 失败语义：返回 false 时不留下半成品以外的副作用（最多创建了部分父目录）；
  * - 不变量：返回 true 时 `path` 一定是可访问目录。
  */
+/// @brief POSIX 上把目录 fsync 一次；Windows 返回 true（无等价原语）。
+bool SyncDirectoryPath(const std::string& dir) {
+#if defined(_WIN32)
+  (void)dir;
+  return true;
+#else
+  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  const int rc = ::fsync(fd);
+  ::close(fd);
+  return rc == 0;
+#endif
+}
+
 bool EnsureDirectory(const std::string& path) {
   if (path.empty()) {
     return false;
@@ -488,8 +504,14 @@ class KV::Impl {
   void Flush();
   void Close();
 
-  bool ok() const { return last_error_.empty(); }
-  const std::string& LastError() const { return last_error_; }
+  bool ok() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_error_.empty();
+  }
+  std::string LastError() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_error_;
+  }
   Stats GetStats() const;
   std::string StatsString() const;
   std::vector<std::string> Files() const;
@@ -683,6 +705,14 @@ bool KV::Impl::Recover() {
       return false;
     }
   }
+#if !defined(_WIN32)
+  // 与 RotateWalLocked 同理：删完 WAL 必须钉住目录项，否则崩溃后旧 log
+  // 复活会在下次恢复时覆盖刚重放落盘的 SST（回滚）。
+  if (!log_files.empty() && !SyncDirectoryPath(dir_)) {
+    SetError("cannot fsync dir after removing recovered wal");
+    return false;
+  }
+#endif
   return true;
 }
 
@@ -854,6 +884,10 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
       std::lock_guard<std::mutex> lk(mu_);
       writer = wal_;
       if (writer == nullptr || !writer->FlushBuffer()) {
+        // 错误必须可见：调用方只能看到 Put 返回 false，没有 LastError
+        // 就无从判断是磁盘错误还是逻辑拒绝（sync 失败不写错误在审查中
+        // 实测为 `ok()==true` + 大量写失败）。
+        SetError("wal flush failed");
         sync_failed_.store(true, std::memory_order_release);
         return false;
       }
@@ -861,6 +895,27 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
     }
     // 锁外只做 fdatasync：不碰 buf_，与持锁写路径无数据竞争。
     if (!writer->SyncRaw()) {
+      // 竞态：另一个线程可能在本线程出 mu_ 之后完成 FlushLocked ->
+      // RotateWalLocked，把同一个 writer Close 掉（fd_ = -1），于是这里的
+      // SyncRaw 立即失败。这不是数据丢失：FlushLocked 的 SST 已经
+      // fdatasync + rename，而本线程写进旧 WAL 的记录在被 Close 前已
+      // FlushBuffer 到内核并被收进该 SST；sync_done_ 可以安全推进。
+      // 只有 writer 仍是当前 wal_ 时才是真正的同步失败（磁盘错误）。
+      bool rotated = false;
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        rotated = (wal_.get() != writer.get());
+      }
+      if (rotated) {
+        sync_done_.store(target, std::memory_order_release);
+        continue;
+      }
+      // 真失败（磁盘错误）：同样要让 LastError 可见。SetError 只写
+      // last_error_，那把锁保护的是它与 LastError() 的并发。
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        SetError("wal sync failed");
+      }
       sync_failed_.store(true, std::memory_order_release);
       return false;
     }
@@ -871,6 +926,13 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
 
 bool KV::Impl::Get(std::string_view key, std::string* value) const {
   counters_.Add(Counters::kGets);
+  // 快速路径也必须注册 epoch，且注册必须早于 mutable_ptr_ 的 load：
+  // FlushLocked 先把新表发布到 mutable_ptr_，再把旧表交给 epoch 回收；
+  // 读者若不注册，Reclaim 会认为「没有活跃读者」，在 Lookup 进行中 delete
+  // 旧表（ASan 实测 heap-use-after-free，释放点是 FlushLocked 末尾的
+  // epoch_.Reclaim）。注册放在 load 之前是 epoch 的时序约定：读到
+  // epoch >= Retire 的值时，mutable_ptr_ 一定已经是新指针。
+  EpochManager::Guard guard(epoch_);
   MemTable* m = mutable_ptr_.load(std::memory_order_acquire);
   if (m != nullptr) {
     const internal::Lookup r = m->Lookup(key, value);
@@ -884,7 +946,6 @@ bool KV::Impl::Get(std::string_view key, std::string* value) const {
     }
   }
 
-  EpochManager::Guard guard(epoch_);
   const Snapshot* snap = snapshot_.load(std::memory_order_acquire);
   if (snap == nullptr) {
     return false;
@@ -1149,6 +1210,15 @@ bool KV::Impl::RotateWalLocked() {
     GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
         << "cannot remove old wal: " << wal_path_ << " errno=" << errno;
   }
+#if !defined(_WIN32)
+  // unlink 的目录项也要落盘：否则崩溃后旧 log 可能复活，下次恢复把旧值
+  // 重放到刚写好的 SST 之上（数据回滚）。失败只告警——文件已删，无法回退；
+  // 且 SST 已持久，最坏情况只是读放大。
+  if (!wal_path_.empty() && !SyncDirectoryPath(dir_)) {
+    GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+        << "cannot fsync dir after wal unlink: " << dir_;
+  }
+#endif
   wal_path_ = next_path;
   return true;
 }
@@ -1272,6 +1342,15 @@ void KV::Impl::MaybeCompactLocked() {
     ::unlink(t->path().c_str());
 #endif
   }
+#if !defined(_WIN32)
+  // 删除旧段也要把目录项钉住：否则崩溃后可能「新段目录项未落盘 + 旧段
+  // 已删」→ 数据丢失。新段的 rename 已在 SSTableBuilder::Finish 里补过
+  // 目录 fsync；这里补的是 unlink 的持久性。失败只告警（旧文件残留无害）。
+  if (!SyncDirectoryPath(dir_)) {
+    GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+        << "cannot fsync dir after compaction unlink: " << dir_;
+  }
+#endif
   counters_.Add(Counters::kCompactions);
   counters_.Add(Counters::kBytesWritten,
                 static_cast<std::uint64_t>(builder.file_size()));
@@ -1367,6 +1446,14 @@ void KV::Impl::Close() {
       }
       if (ok) {
         ::unlink(wal_path_.c_str());
+#if !defined(_WIN32)
+        // Close 也删 WAL：目录项不持久会让旧 log 在下次启动时复活并重放，
+        // 把本次已刷进 SST 的新值盖回旧值。
+        if (!wal_path_.empty() && !SyncDirectoryPath(dir_)) {
+          GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+              << "cannot fsync dir after close unlink: " << dir_;
+        }
+#endif
       }
       wal_.reset();
     }
@@ -1384,6 +1471,11 @@ void KV::Impl::Close() {
 
 Stats KV::Impl::GetStats() const {
   Stats s = counters_.Snapshot();
+  // mutable_ 是非原子 unique_ptr，FlushLocked 会在 mu_ 内重新赋值；snapshot_
+  // 指针也可能在换段后被 epoch 回收。Stats 是诊断接口，不在热路径上，直接
+  // 借写锁取得一致视图（TSAN 实测：无锁读 mutable_->MemoryUsage() 与写路径
+  // 的 Arena::AllocateFallback 构成 data race）。
+  std::lock_guard<std::mutex> lk(mu_);
   const Snapshot* snap = snapshot_.load(std::memory_order_acquire);
   if (snap != nullptr) {
     s.immutable_count = snap->immutables.size();
@@ -1472,7 +1564,7 @@ void KV::Flush() { impl_->Flush(); }
 void KV::Close() { impl_->Close(); }
 
 bool KV::ok() const { return impl_->ok(); }
-const std::string& KV::LastError() const { return impl_->LastError(); }
+std::string KV::LastError() const { return impl_->LastError(); }
 Stats KV::GetStats() const { return impl_->GetStats(); }
 std::string KV::StatsString() const { return impl_->StatsString(); }
 std::vector<std::string> KV::Files() const { return impl_->Files(); }

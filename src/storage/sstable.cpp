@@ -21,6 +21,8 @@
 
 #include "go2cpp/storage/kv.hpp"
 
+#include "go2cpp/logging/log.hpp"
+
 namespace go2cpp {
 namespace storage {
 
@@ -38,6 +40,30 @@ constexpr int kBinaryFlag = 0;
 constexpr std::uint64_t kMagic = 0x314B5650324F4F47ull;  // "GO2OPVK1"
 constexpr std::size_t kFooterSize = 48;
 constexpr std::size_t kOutLimit = 256 * 1024;
+
+/// @brief 把文件所在父目录 fsync 一次，让 rename/unlink 的**目录项**落盘。
+///
+/// POSIX：`open(dir, O_DIRECTORY) + fsync`。Windows：CRT 打不开目录，
+/// 没有等价原语（`MoveFileExW(MOVEFILE_WRITE_THROUGH)` 只覆盖文件数据，
+/// 不保证目录项）；这里返回 true 表示「本平台没有可执行的动作」，
+/// 由调用方在文档里标注能力缺口，**不伪造屏障**。
+bool SyncParentDirectory(const std::string& file_path) {
+#if defined(_WIN32)
+  (void)file_path;
+  return true;
+#else
+  const std::size_t slash = file_path.find_last_of('/');
+  const std::string dir =
+      (slash == std::string::npos) ? std::string(".") : file_path.substr(0, slash);
+  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  const int rc = ::fsync(fd);
+  ::close(fd);
+  return rc == 0;
+#endif
+}
 
 /// @brief 把整个文件读进堆缓冲（Windows 无 mmap 时的回退路径）。
 /// @return true 成功；false 读取失败/短读（调用方应放弃打开这个表）。
@@ -362,6 +388,16 @@ bool SSTableBuilder::Finish() {
   fd_ = -1;
   if (::rename(tmp_path_.c_str(), path_.c_str()) != 0) {
     return false;
+  }
+  // rename 只改了目录项指向，**目录项本身**仍在页缓存里：掉电后可能出现
+  // 「新文件数据已落盘、目录项还是旧的」→ 重启看不到新 SST（compaction
+  // 已删旧段时就是永久丢数据）。POSIX 用「父目录 fsync」钉住。
+  //
+  // 失败**不返回 false**：rename 已成功、内容已落盘，此时让调用方按
+  // 「构建失败」去 unlink 反而把好文件删掉。只告警，把缺口显式化。
+  if (!SyncParentDirectory(path_)) {
+    GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+        << "cannot fsync parent dir after rename: " << path_;
   }
   finished_ = true;
   return true;
