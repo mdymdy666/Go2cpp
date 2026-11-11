@@ -239,7 +239,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R19 | 11-12 04:40 | bento 全量测试：Windows **38/44 通过**（6 红已分类）；Linux 66/66 | ✅ |
 | R20 | 11-12 05:00 | bento 6 红：`pmtud`/`udp_batch` → 能力位 SKIP（rc=77 + 原因）；剩 4 个真 bug | ✅ `51593c6` |
 | R21 | 11-12 05:40 | bento `transport`(44/358) 尝试修复**失败并回退**：两个方向都不成立，根因线索已记录 | ❌ 无代码变更 |
-| R22 | ⏳ | `bento_transport` 的 `listener.Listen: errno=110` 根因（见 §6 备注） | ⏳ |
+| R22 | 11-12 06:00 | **确认 110 = MSVC 的 `EHOSTUNREACH`**（`Resolve` 的 `getaddrinfo` 失败）；两次 WSA 修复均导致 `0xC0000409`，三击规则触发换方案 | ❌ 无代码变更 |
+| R23 | ⏳ | 换方案：文件作用域静态对象做 WSA 初始化（asio 的 `winsock_init<>` 模式），**不再**在函数里用静态局部 lambda | ⏳ |
 
 ---
 
@@ -319,6 +320,19 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 **派发规则（防冲突）**：每个 agent 只改自己模块；`io_backend_wsa_poll.cpp` 的 `m_entries` 唯一 owner = network agent；
 platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）；四个 agent 各自独立 build 目录，禁止用 `Go2Cpp-sync-build`。
 **修复硬要求**：每项先「自证」（nm/dumpbin/最小复现），再改；每项变异验证；Windows 与 Linux 双回归。
+
+**R22 进展：110 的含义已确认**
+
+- MSVC 的 `EHOSTUNREACH == 110`（POSIX 上是 113）。`Resolve` 在 `getaddrinfo` 失败时
+  写 `*error = EHOSTUNREACH` —— 所以测试里的 `errno=110` 就是**「解析失败」**，
+  根因是 **WSA 未初始化**（`getaddrinfo` 返回 WSANOTINITIALISED）。
+- 两次修复尝试都导致 Windows 进程 `0xC0000409`：
+  1. `Resolve` 开头调 `platform::EnsureWinsockOnce()`（inline 静态局部 lambda）；
+  2. 同上但改成 TU 内的静态局部 lambda。
+  两者都崩，且**崩在诊断输出之前**（`[diag]` 0 行），指向「静态局部初始化时机」问题。
+- **三击规则**：同一方法失败 2 次 → 换方案。R23 改为文件作用域的静态对象
+  （`struct WinsockInit { WinsockInit(){ WSAStartup(...) } }`，asio 的 `winsock_init<>`
+  模式），在 CRT 初始化阶段完成，不在函数内首次调用。
 
 **R21 备注（bento_transport 的 44 个失败，未解决）**
 
