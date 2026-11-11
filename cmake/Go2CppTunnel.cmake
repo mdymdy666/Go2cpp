@@ -25,10 +25,7 @@ if (NOT GO2CPP_WITH_TUNNEL)
     return()
 endif()
 
-if (WIN32)
-    message(STATUS "tunnel: skipped on Windows (POSIX sockets only)")
-    return()
-endif()
+# Windows: 已拆门（A3c/A3e）
 
 if (NOT TARGET go2cpp_frame OR NOT TARGET go2cpp_relay_pipe)
     message(FATAL_ERROR
