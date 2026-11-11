@@ -158,6 +158,26 @@ ReadStatus ReadWholeFile(const std::string &path, std::string *content,
 /// @brief 原子替换写：临时文件 + fsync + rename + fsync 目录。
 bool WriteWholeFileAtomic(const std::string &path, const std::string &blob,
                           bool do_fsync, std::string *error) {
+  // Windows 没有目录 fd，也就没有「fsync 目录项」的机制（等价物
+  // FlushFileBuffers(卷句柄) 需要管理员权限且刷整卷，语义不同）。
+  //
+  // 这里必须在**任何写操作之前**拒绝：若等到 rename 之后再报失败，调用方会
+  // 以为「没写成」而重试，但文件其实已经替换了——那是半提交状态，比直接拒绝更糟。
+  //
+  // 这是**显式失败**而非静默降级：返回 true 会让调用方以为「掉电后仍在」，
+  // 而这个承诺在 Windows 上无法兑现。调用方若要接受该限制，应显式把
+  // `snapshot_fsync` 设为 false（那时不做目录 fsync，语义是明确的）。
+  if (do_fsync) {
+#if defined(_WIN32)
+    if (error != nullptr) {
+      *error =
+          "snapshot dir fsync unsupported on Windows "
+          "(set snapshot_fsync=false to explicitly accept this limitation)";
+    }
+    return false;
+#endif
+  }
+
     const std::string tmp = path + ".tmp";
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
