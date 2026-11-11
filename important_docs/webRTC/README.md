@@ -25,6 +25,7 @@
 | `06-sdp-signaling.md` | SDP offer/answer、BUNDLE、ufrag/pwd、fingerprint、setup、mid、trickle ICE + 本项目 signaling/p2p 对照 | 我们的 SDP/信令离「能互通」差哪些字段与状态？ |
 | `07-media-pipeline.md` | VideoSource/VideoSink/VideoEncoder 抽象、发送/接收时序 + 本项目 media pipeline 对照 | 采集→编码→打包、接收→解码→渲染，我们缺哪几段接口？ |
 | `08-gap-plan.md` | 01–07 差距总表（50 条）+ 依赖 DAG + 最小实现清单 G1–G15 + 里程碑/风险/未核实清单 | 按什么顺序落地？每项的验收命令是什么？ |
+| `09-turn-relay-impl.md` | TURN 中继在本项目的最小实现路径：已有能力 26 条、P0 集合 8 条、复用方案与验收 | 中继怎么落地？能复用 tunnel 的什么？ |
 
 ---
 
@@ -38,6 +39,7 @@
 - `06-sdp-signaling.md`：SDP offer/answer（RFC 3264）、BUNDLE（RFC 8843）、`a=ice-ufrag/pwd`、`a=fingerprint`、`a=setup`、`a=mid`、trickle ICE（RFC 8839），libwebrtc `pc/sdp_offer_answer.cc`/`peer_connection.cc`/`jsep_transport_controller.cc` 入口。
 - `07-media-pipeline.md`：`VideoSourceInterface`/`VideoSinkInterface`/`VideoEncoder` 抽象、发送时序（`webrtc_video_engine.cc`/`video_stream_encoder.cc`）与接收时序（`video_receive_stream2.cc`），对照本项目 `media/pipeline.cpp`。
 - `08-gap-plan.md`：01–07 差距总表 **50 条（P0 16 / P1 18 / P2 16）**、依赖 DAG、**最小实现清单 G1–G15**（目标/改动文件/可跑验收命令/工作量/依赖）、工业库对照（15 行）、公网联调方式、里程碑与退出标准、风险回滚、未核实 11 项（U1–U11）。
+- `09-turn-relay-impl.md`：TURN 中继最小实现路径——已有能力 **26 条**（turn_server 18 / turn_client 8）、最小 P0 集合 **8 条**、复用结论（数据面复用 `turn_server.cpp` 的 poll+每 allocation socket，协议层复用 `stun_message.cpp` 的 method 无关 TLV，服务面抄 tunnel 的鉴权骨架；tunnel 的 RelayPipe 是 TCP 字节流，不能承载 TURN UDP 数据面）、验收与风险、未核实 U12–U18。
 
 后续轮次新增的文件在本节登记，不覆盖上式。
 
