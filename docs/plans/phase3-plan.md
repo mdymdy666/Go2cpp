@@ -247,6 +247,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
 | 11-12 01:45 | R3 platform | agent 失败无汇报但留下完整改动（SO_LINGER 污染 accepted 连接的真 bug + 618 行测试）；我验收：`--target all -j4` 100% + `ctest -R "platform|tunnel|network"` 13/13 | `d5f2377` |
+| 11-12 02:00 | R3 kv | P0×2 + P1×3 全修；ASan 复现 Get 快路径 UAF、目录 fsync 用 strace 证实；与 os agent 的 SyncDirectoryPath 合并（重复函数已撤回）；Linux storage **8/8**、Windows 4/5 | `adb83dc` |
 | 11-12 01:45 | R3 tunnel | P0×2 + P1×3 全修 + 515 行新测试；Linux 216/0、Windows 215/0；agent 建议收敛 | `7f5d906` |
 | 11-12 01:30 | A4g 诊断 | 临时诊断抓出 Windows sendto 失败码 **10047 WSAEAFNOSUPPORT**；SendTo 的 errno 判据改平台错误域（永久修正）；Linux ice_switchover **145/0** | `538f4c8` |
 | 11-12 01:05 | network 修复验收 | agent 修 P0×2 + P1×5；我补 Windows 验证：`io_backend_demo`/`_full`/`_basic_demo` 全过、`network_cross` **50/0**；顺带发现 `io_hook_demo` 在 Windows 上未被 CMake 排除（既有问题） | `5bd655a` |
@@ -290,6 +291,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | network | io.cpp/IOManager/FdSlot/socket.cpp/wsa_poll | 2 | 7 | 8 | 原 agent `73ae9186` | ✅ P0×2 + P1×5（`5bd655a`）：事件映射、注册锁、token 槽表、错误域、MSG 白名单、ABBA、ListenTCP；P2 全留 |
 | os/storage | os 6 组 API + LSM 崩溃一致性 | 5 | 5 | 10 | 原 agent `1c198ad1` | 🔄 GroupSync ✅（`d0671d5`）+ 目录 fsync ✅（待提交）+ io_capability/seglog/make_pipe ✅；proc/channel/raw_io 补桩未开始 |
 | tunnel | RelayBytes/mux/帧发送/半关闭 | 2 | 3 | 8 | 原 agent `915e042e`（R3 新 agent） | ✅ **R3 收敛**（`7f5d906`）：RelayBytes 空闲超时、半关闭语义、句柄截断、零长 WriteV/Read；4/4 变异红；Linux 216/0、Windows 215/0 |
+| kv | LSM 崩溃一致性 + Get 快路径 + GroupSync | 2 | 3 | 9 | 原 agent `33ad3cab`（R3 新 agent） | ✅ **R3 收敛**（`adb83dc`）：Get 快路径 epoch UAF（ASan 12s 内复现）、rename/unlink 后目录 fsync、GetStats 竞态（TSAN 2）、GroupSync 窗口（变异 16070 失败 → 0）、LastError 可见；Linux storage 8/8、Windows 4/5 |
 
 **我的抽查结论（不盲信 agent）**：
 
