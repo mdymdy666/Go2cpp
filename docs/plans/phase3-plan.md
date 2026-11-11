@@ -236,7 +236,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R16 | 11-12 03:10 | **p2p 拆门**：根 CMakeLists 不再关闭任何模块 | ✅ `39f2379` |
 | R17 | 11-12 03:30 | **bento 全量构建**：44/44 TU MSVC 实测可编译，删「仅 error」子集分支 | ✅ `ee89933` |
 | R18 | 11-12 04:10 | bento 测试首轮（5 个）：3 通 2 红；修 `SetReuseAddr` 64 位截断（P2→P0）+ WSA 顺序 | 🟡 `444311d` |
-| R19 | ⏳ | `bento_test_link_loopback` 完整通过 + `bento_test_stats_json` 的 1 个断言 | ⏳ |
+| R19 | 11-12 04:40 | bento 全量测试：Windows **38/44 通过**（6 红已分类）；Linux 66/66 | ✅ |
+| R20 | ⏳ | bento 6 红：`pmtud`/`udp_batch` 改能力位 SKIP；`link_server`(2)/`transport`(44)/`ws_server`(7)/`omni_server_m1`(1) 修真 bug | ⏳ |
 
 ---
 
@@ -252,6 +253,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
 | 11-12 01:45 | R3 platform | agent 失败无汇报但留下完整改动（SO_LINGER 污染 accepted 连接的真 bug + 618 行测试）；我验收：`--target all -j4` 100% + `ctest -R "platform|tunnel|network"` 13/13 | `d5f2377` |
 | 11-12 02:30 | scheduler 修复验收 | P0 跨 M resume + P1×4（`d34bb18`）；Linux `ctest -R fiber` **11/11**；A/B 基线 32/32 | `d34bb18` |
+| 11-12 04:40 | **bento 测试全量** | Windows **38/44 通过**（token_pairing 348969、session_control 53539、mqtt 36232、reflect 16396、frame 13482…全过）；6 红：`pmtud`/`udp_batch` 是显式能力位缺失（应 SKIP）、`link_server`(2/1468)、`transport`(44/358)、`ws_server`(7)、`omni_server_m1`(1) 是真 bug。Linux 66/66（1 skip） | 待提交 |
 | 11-12 04:10 | bento 测试首轮 | Windows 5 个测试：error 1326 通、protocol_ack_time 357 通、crypto 5482 通；link_loopback 首红是 WSA 未初始化、修后红在 `SetReuseAddr` 报未知选项 → **platform 的 `SetReuseAddr(int)` 把 64 位 SOCKET 截断**（R3 列为 P2，实测变 P0），改 SocketHandle 重载；Linux 全量 100% | `444311d` |
 | 11-12 03:30 | **bento 全量构建** | 逐 TU 探测 **44/44 MSVC 可编译**（cmake 原注释的「3 个 Linux 专属」已被各自 `#if _WIN32` 覆盖）；删 Windows 子集分支；Windows `go2cpp_bento.lib` **11.78 MB**；Linux `bento_http_server` 单跑 0.27s 通过（一次超时是并发噪声） | `ee89933` |
 | 11-12 03:10 | **p2p 收口** | 地址族防御（`1ca9d9c`）+ 拆门（`39f2379`）；Windows 八测试：stun 2005/0、cross 289/0、relay_refresh 46/0、peer_validation、tcp_punch skip、interprocess SKIP、p2p 94/0、ice 147/0；Linux 8/8 | `39f2379` |
