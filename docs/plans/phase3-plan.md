@@ -245,6 +245,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R25 | 11-12 07:30 | 细 trace 排除了 3 个候选：`NI_MAXHOST=1025`、`connect` 参数 `fd=268 len=16 family=2` 全正常、**`::connect` 正常返回 `rc=-1`** → 崩在返回之后 | 🟡 |
 | R26 | 11-12 08:20 | **0xC0000409 真根因**：对 SOCKET 调 CRT `::close()`（13 处）→ 改成 `platform::CloseSocket`；connect 错误域改 `LastSocketError()`；崩溃消失 | ✅ `8d2a04a` |
 | R27 | 11-12 08:50 | bento_test_transport **44 → 26** 失败（崩溃+errno 的连锁收益）；顺带修我自己的 C2059（孤儿参数）；剩余在 IPv6 connect | 🟡 5fe9c37 |
+| R28 | 11-12 09:10 | 派 3 个并行 agent（transport 26 / os 补桩 / link_server+ws_server）；我侧只读定位 `omni_server_m1` | 🔄 |
+| R29 | ⏳ | `omni_server_m1` 的 `http_requests` 计数不足（见 §6 备注） | ⏳ |
 
 ---
 
@@ -402,3 +404,14 @@ Windows 崩溃消失（`errno` 正确变成 11/EWOULDBLOCK），测试从「进�
   映射成 `ETIMEDOUT(110)`（这条映射存在）。下一轮从「Listen 的哪个分支产出 110」
   单步定位，不要再整段替换。
 - 状态：`tcp_transport.cpp` 已 `git checkout` 回退，工作区无残留。
+
+**R28 备注（omni_server_m1 的 1 个失败，待修）**
+
+- 失败断言：`BENTO_CHECK(server->Stats().http_requests >= kClients * kRequestsPerClient);`
+  —— 计数**不足**，即并发下有的请求没走到计数点。
+- 已排除：`http_requests` 是 `std::atomic<std::uint64_t>`（`omni_server.cpp:299`），
+  累加用 `fetch_add(relaxed)`（`:697`），**不是竞态**。
+- 所以要么有个分支在计数前 return，要么 keep-alive 复用连接时只记一次。
+  下一轮从 `:697` 的上下文查「哪些路径绕过了计数」。
+- `bento/net` 当前有 2 个 agent 在改（transport / link_server+ws_server），按
+  「同目录 ≤2」本轮不并行改它。
