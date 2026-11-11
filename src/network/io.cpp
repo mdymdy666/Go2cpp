@@ -245,14 +245,12 @@ DescriptorToken::DescriptorToken(
     : m_fd(fd), m_generation(generation), m_registry(std::move(registry)) {}
 
 DescriptorToken::~DescriptorToken() {
-    if (const auto registry = m_registry.lock()) {
-        auto& stripe = registry->stripe_for(m_fd);
-        std::lock_guard<std::recursive_mutex> lock(stripe.mutex);
-        const auto found = stripe.tokens.find(m_fd);
-        if (found != stripe.tokens.end() && found->second.expired()) {
-            stripe.tokens.erase(found);
-        }
-    }
+    // 刻意不在这里回写注册表：析构可能发生在 FdSlot 被删除的条带锁内
+    // （complete / process_event / notify_close 都可能在持锁时释放
+    // slot.descriptor 的最后一个强引用）。若析构再去取注册表条带锁，就与
+    // IOManager::notify_close() 的「先持 registry 条带锁、再取 IO 条带锁」
+    // 形成 ABBA 死锁。过期弱引用由 Capture() 覆盖同 fd 条目（以及
+    // Invalidate() 的显式 erase）清理，表项上限是历史 fd 数。
 }
 
 DescriptorGuard::DescriptorGuard(SocketHandle fd)
@@ -336,28 +334,99 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
     // 权限与所在成员函数相同，因此这里放开给 IOManager。
     friend class IOManager;
 
-    // epoll token 直接编码 fd 与注册序号，避免每次 ONESHOT rearm 都在
-    // m_registrations 哈希表中分配/释放节点。序号用于拒绝已经从内核
-    // 队列迟到的旧事件；fd 仍在 State::m_mutex 下重新查找，关闭后复用
-    // 时不会解引用悬空指针。token=0 保留给内部 eventfd。
+    // 事件路由 token：高 32 位承载「fd 定位信息」、低 32 位承载注册序号，
+    // 序号用于拒绝已经从内核队列迟到的旧事件。token=0 保留给内部 eventfd。
+    //
+    // 两平台的定位信息不同：
+    // - Linux：fd 必然落在 int 范围，高 32 位直接编码 fd+1（零分配、热路径无锁）；
+    // - Windows：SOCKET 是 64 位，无法塞进 32 位。改用固定槽表
+    //   m_registration_slots：高 32 位编码槽号+1，槽内保存完整 fd 与序号。
+    //   注销时槽序号归零；槽被复用后序号不同，迟到的旧 token 查不到 fd，
+    //   事件被安全丢弃（不再静默截断成错误句柄）。
     static constexpr std::uint64_t kRegistrationSequenceMask = 0xffffffffULL;
-    /// @warning token 只有 64 位：高 32 位编码 fd、低 32 位编码注册序号。
-    ///          Linux 的 fd 必然是 int 范围，因此无损；**Windows 的 `SOCKET` 是
-    ///          64 位，无法塞进 32 位** —— 该平台的 IOManager 事件路由需要改成
-    ///          「节点 id / 指针」载荷（后端已经把 token 原样回传，改法是局部的，
-    ///          但与句柄类型无关，尚未在本轮完成）。这里保留 Linux 语义不变。
+#if defined(_WIN32)
+    static constexpr std::size_t kRegistrationSlotCount = 1U << 16;
+    /// @brief 槽被占用但新 fd 尚未写入时的占位序号；find 必须拒绝它。
+    static constexpr std::uint32_t kRegistrationSlotPending = 0xFFFFFFFFU;
+    struct RegistrationSlot {
+        std::atomic<SocketHandle> fd{kInvalidSocket};
+        std::atomic<std::uint32_t> sequence{0};
+    };
+    std::array<RegistrationSlot, kRegistrationSlotCount> m_registration_slots;
+
+    /// @brief 为 fd 占一个注册槽，返回 slot+1；0 表示槽表耗尽。
+    /// @note 持条带锁调用；不同条带的 fd 之间用 CAS 竞争同一个槽。
+    std::uint32_t acquire_registration_slot(SocketHandle fd) noexcept {
+        const auto seed = static_cast<std::size_t>(
+            (static_cast<std::uintptr_t>(fd) * 0x9E3779B97F4A7C15ULL) >> 16) &
+            (kRegistrationSlotCount - 1);
+        for (std::size_t probe = 0; probe < kRegistrationSlotCount; ++probe) {
+            const std::size_t index = (seed + probe) & (kRegistrationSlotCount - 1);
+            RegistrationSlot& candidate = m_registration_slots[index];
+            std::uint32_t expected = 0;
+            if (candidate.sequence.compare_exchange_strong(
+                    expected, kRegistrationSlotPending,
+                    std::memory_order_acq_rel, std::memory_order_acquire)) {
+                candidate.fd.store(fd, std::memory_order_release);
+                return static_cast<std::uint32_t>(index) + 1U;
+            }
+        }
+        return 0;
+    }
+    /// @brief 发布槽的新序号（arm 成功后由调用方在同一临界区调用）。
+    void publish_registration_token(std::uint32_t slot_plus_one,
+                                    std::uint32_t sequence) noexcept {
+        if (slot_plus_one == 0) return;
+        m_registration_slots[slot_plus_one - 1U].sequence.store(
+            sequence == 0 ? 1U : sequence, std::memory_order_release);
+    }
+    /// @brief 注销槽：序号归零，随后到达的旧事件查不到 fd。
+    void release_registration_slot(std::uint32_t slot_plus_one) noexcept {
+        if (slot_plus_one == 0) return;
+        m_registration_slots[slot_plus_one - 1U].sequence.store(
+            0, std::memory_order_release);
+    }
+    SocketHandle lookup_event_fd(std::uint64_t token) const noexcept {
+        const auto slot_plus_one = static_cast<std::uint32_t>(token >> 32U);
+        const auto sequence =
+            static_cast<std::uint32_t>(token & kRegistrationSequenceMask);
+        if (slot_plus_one == 0 || slot_plus_one > kRegistrationSlotCount ||
+            sequence == 0 || sequence == kRegistrationSlotPending) {
+            return kInvalidSocket;
+        }
+        const RegistrationSlot& slot = m_registration_slots[slot_plus_one - 1U];
+        if (slot.sequence.load(std::memory_order_acquire) != sequence) {
+            return kInvalidSocket;
+        }
+        return slot.fd.load(std::memory_order_acquire);
+    }
+    std::uint64_t make_registration_token(SocketHandle,
+                                          std::uint32_t slot_plus_one,
+                                          std::uint64_t sequence) const noexcept {
+        const auto bits = sequence & kRegistrationSequenceMask;
+        return (static_cast<std::uint64_t>(slot_plus_one) << 32U) |
+               (bits == 0 ? 1U : bits);
+    }
+#else
     static std::uint64_t make_registration_token(SocketHandle fd,
+                                                  std::uint32_t,
                                                   std::uint64_t sequence) noexcept {
         const auto fd_bits = static_cast<std::uint64_t>(
             static_cast<std::uint32_t>(fd) + 1U);
         const auto sequence_bits = sequence & kRegistrationSequenceMask;
         return (fd_bits << 32U) | (sequence_bits == 0 ? 1U : sequence_bits);
     }
-    static SocketHandle token_fd(std::uint64_t token) noexcept {
+    static SocketHandle lookup_event_fd(std::uint64_t token) noexcept {
         const auto fd_bits = static_cast<std::uint32_t>(token >> 32U);
         return fd_bits == 0 ? kInvalidSocket
                             : static_cast<SocketHandle>(fd_bits - 1U);
     }
+    static std::uint32_t acquire_registration_slot(SocketHandle) noexcept {
+        return 1U;
+    }
+    static void publish_registration_token(std::uint32_t, std::uint32_t) noexcept {}
+    static void release_registration_slot(std::uint32_t) noexcept {}
+#endif
     /**
      * @brief 一个 fd 等待请求（挂在 `FdSlot::readers` / `writers` 队列里）。
      *
@@ -678,6 +747,8 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
         std::uint32_t interest{0};
         /// @brief 当前注册的 token（编码 fd + 序号）；用于忽略旧注册的迟到事件。
         std::uint64_t registration_id{0};
+        /// @brief Windows 事件路由槽（slot+1，0=未分配）；Linux 恒为空操作。
+        std::uint32_t registration_slot{0};
         /// @brief EPOLLET 下同一 fd 还有等待者时必须强制 MOD 重新产生边沿。
         bool force_rearm{false};
         /// @brief 最近事件报告了可读但当时没有等待者；下一次 wait 直接消费它。
@@ -1373,10 +1444,16 @@ private:
     }
 
     std::uint64_t next_registration_id_locked() noexcept {
-        const auto next =
-            m_next_registration_id.fetch_add(1, std::memory_order_relaxed) + 1;
-        const auto sequence = next & kRegistrationSequenceMask;
-        return sequence == 0 ? 1U : sequence;
+        for (;;) {
+            const auto next =
+                m_next_registration_id.fetch_add(1, std::memory_order_relaxed) + 1;
+            const auto sequence = next & kRegistrationSequenceMask;
+            // 0 表示槽空闲/未发布，0xFFFFFFFF 是 Windows 槽表的占位序号：
+            // 两者都不能作为真实 token 发布，否则迟到事件可能匹配占位槽。
+            if (sequence != 0 && sequence != 0xFFFFFFFFULL) {
+                return sequence;
+            }
+        }
     }
 
     /// 调用者必须已持有该节点所属 fd 的条带锁（锁顺序：条带 -> 定时器）。
@@ -1406,6 +1483,8 @@ private:
         slot.registered = false;
         slot.armed = false;
         slot.interest = 0;
+        release_registration_slot(slot.registration_slot);
+        slot.registration_slot = 0;
         slot.registration_id = 0;
         slot.force_rearm = false;
     }
@@ -1462,8 +1541,18 @@ private:
             return 0;
         }
 
-        const std::uint64_t registration_id =
-            make_registration_token(slot.fd, next_registration_id_locked());
+        std::uint32_t token_slot = slot.registration_slot;
+        if (token_slot == 0) {
+            token_slot = acquire_registration_slot(slot.fd);
+            if (token_slot == 0) {
+                return ENOSPC;
+            }
+            slot.registration_slot = token_slot;
+        }
+        const std::uint32_t registration_sequence =
+            static_cast<std::uint32_t>(next_registration_id_locked());
+        const std::uint64_t registration_id = make_registration_token(
+            slot.fd, token_slot, registration_sequence);
 
         int result;
         {
@@ -1486,6 +1575,7 @@ private:
         slot.armed = !one_shot || interest != 0;
         slot.interest = interest;
         slot.registration_id = registration_id;
+        publish_registration_token(token_slot, registration_sequence);
         slot.force_rearm = false;
         return 0;
     }
@@ -1571,7 +1661,10 @@ private:
     void process_event_locked(std::uint64_t registration_id,
                               std::uint32_t events,
                               WakeList& wake) noexcept {
-            const SocketHandle fd = token_fd(registration_id);
+            const SocketHandle fd = lookup_event_fd(registration_id);
+            if (!IsValidSocket(fd)) {
+                return;
+            }
             SlotStripe& stripe = stripe_for(fd);
             const auto registration = stripe.slots.find(fd);
             if (registration == stripe.slots.end()) {
@@ -1647,7 +1740,10 @@ private:
                        std::uint32_t events) noexcept {
         WakeList wake;
         {
-            const SocketHandle fd = token_fd(registration_id);
+            const SocketHandle fd = lookup_event_fd(registration_id);
+            if (!IsValidSocket(fd)) {
+                return;
+            }
             SlotStripe& stripe = stripe_for(fd);
             std::lock_guard<std::mutex> lock(stripe.mutex);
             process_event_locked(registration_id, events, wake);
@@ -1705,7 +1801,10 @@ private:
             if (events[index].token == kWakeRegistration) {
                 continue;
             }
-            const SocketHandle event_fd = token_fd(events[index].token);
+            const SocketHandle event_fd = lookup_event_fd(events[index].token);
+            if (!IsValidSocket(event_fd)) {
+                continue;
+            }
             SlotStripe& stripe = stripe_for(event_fd);
             std::lock_guard<std::mutex> lock(stripe.mutex);
             process_event_locked(events[index].token, events[index].events,

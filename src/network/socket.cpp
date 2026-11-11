@@ -115,6 +115,36 @@ inline bool CloseNative(SocketHandle handle) noexcept {
 #endif
 }
 
+/// @brief 监听 socket 的地址复用设置，句柄类型全程为 SocketHandle。
+/// @details 不复用 `platform::SetReuseAddr(int)`：它的形参仍是 int，Windows
+///          上会把 64 位 SOCKET 截断成错误句柄（`WSAENOTSOCK`，甚至改到别的
+///          socket 上）。platform 层本轮不在改动范围内，因此这里按同一平台
+///          语义就地实现：Windows 用 SO_EXCLUSIVEADDRUSE + SO_LINGER{1,0}
+///          （与 platform 实现一致，避免 SO_REUSEADDR 的端口劫持），Linux 用
+///          SO_REUSEADDR。
+/// @param fd [in] 已创建的 socket；不可为 kInvalidSocket。
+/// @return true=设置成功；false=失败（错误码在 errno / WSAGetLastError）。
+bool SetReuseAddrForListen(SocketHandle fd) noexcept {
+#if defined(_WIN32)
+    BOOL exclusive = TRUE;
+    if (::setsockopt(ToNative(fd), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char*>(&exclusive),
+                     sizeof(exclusive)) != 0) {
+        return false;
+    }
+    struct linger linger_option {};
+    linger_option.l_onoff = 1;
+    linger_option.l_linger = 0;
+    return ::setsockopt(ToNative(fd), SOL_SOCKET, SO_LINGER,
+                        reinterpret_cast<const char*>(&linger_option),
+                        sizeof(linger_option)) == 0;
+#else
+    int enable = 1;
+    return ::setsockopt(ToNative(fd), SOL_SOCKET, SO_REUSEADDR, &enable,
+                        sizeof(enable)) == 0;
+#endif
+}
+
 std::chrono::milliseconds remaining(std::chrono::milliseconds timeout,
                                     std::chrono::steady_clock::time_point start) {
     if (timeout == std::chrono::milliseconds::max()) return timeout;
@@ -373,6 +403,32 @@ int ValidateIovecs(const iovec* buffers, std::size_t count) noexcept {
     return 0;
 }
 
+/// @brief 发送方向允许透传给 Winsock 的 `MSG_*` 输入标志白名单。
+/// @details 两平台的同名宏数值并不相同（`MSG_WAITALL`：Winsock 0x8、
+///          Linux 0x100；`MSG_TRUNC`：0x100 / 0x20），调用方本来就用本平台的
+///          宏拼 flags，因此这里**不做数值翻译**（否则会把 Linux 语义错译）。
+///          需要消灭的是另一类问题：Linux 专有输入位（`MSG_DONTWAIT`、
+///          `MSG_NOSIGNAL`、`MSG_MORE`、`MSG_CMSG_CLOEXEC`…）在 Winsock 上
+///          没有定义，原样传给 `WSASendMsg` 会被以 `WSAEINVAL` 拒绝整次调用。
+///          白名单只保留语义确定且被 Winsock 接受的三个位。
+DWORD ToWsaSendFlags(int flags) noexcept {
+    DWORD wsa = 0;
+    if ((flags & MSG_OOB) != 0) wsa |= MSG_OOB;
+    if ((flags & MSG_DONTROUTE) != 0) wsa |= MSG_DONTROUTE;
+    return wsa;
+}
+
+/// @brief 接收方向允许透传给 Winsock 的 `MSG_*` 输入标志白名单。
+/// @details `MSG_WAITALL` 只在 Windows 有（0x8），Linux 的 0x100 不会被
+///          上层带到 Windows；`MSG_TRUNC` 是**输出**标志，不作为输入透传。
+DWORD ToWsaRecvFlags(int flags) noexcept {
+    DWORD wsa = 0;
+    if ((flags & MSG_OOB) != 0) wsa |= MSG_OOB;
+    if ((flags & MSG_PEEK) != 0) wsa |= MSG_PEEK;
+    if ((flags & MSG_WAITALL) != 0) wsa |= MSG_WAITALL;
+    return wsa;
+}
+
 /// @brief 一次非阻塞发送尝试（不等待、不重试 EINTR）。
 /// @param socket [in] 原生 Winsock 句柄。
 /// @param message [in] POSIX `msghdr`（只读）；`msg_iov` 的缓冲区必须可读。
@@ -390,7 +446,7 @@ int SendMsgOnce(SOCKET socket, const msghdr& message, int flags,
     if (message.msg_controllen > 0xFFFFFFFFu) return WSAEINVAL;
     WsaBufferArray buffers(message.msg_iovlen);
     buffers.Convert(message.msg_iov);
-    const DWORD wsa_flags = static_cast<DWORD>(flags);
+    const DWORD wsa_flags = ToWsaSendFlags(flags);
 
     // step2: 扩展函数可用时优先走它——一次调用提交全部 iovec，`msg_name`
     //        直接作为目标地址（这等价于 Linux sendmsg 的完整语义）。
@@ -486,7 +542,7 @@ int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension
     if (message.msg_controllen > 0xFFFFFFFFu) return WSAEINVAL;
     WsaBufferArray buffers(message.msg_iovlen);
     buffers.Convert(message.msg_iov);
-    DWORD wsa_flags = static_cast<DWORD>(flags);
+    DWORD wsa_flags = ToWsaRecvFlags(flags);
 
     // step2: 扩展函数可用时优先走它。
     if (prefer_extension) {
@@ -2207,10 +2263,9 @@ Socket::Ptr DialUDP(const std::string& host, std::uint16_t port, Socket::Duratio
 Socket::Ptr ListenTCP(const std::string& host, std::uint16_t port, int backlog) {
     auto address = ResolveTCPAddr(host, port); if (!address) return {};
     auto socket = Socket::CreateTCP(address->family()); if (!socket) return {};
-    // 已知跨模块冲突：`platform::SetReuseAddr` 的形参仍是 int（platform 层已定稿，
-    // 本轮不越权修改）。Windows 上这里会截断 64 位 SOCKET —— 已上报父 agent，
-    // platform 层改 SocketHandle 后此行即可去掉显式转换。
-    (void)go2cpp::platform::SetReuseAddr(static_cast<int>(socket->fd()));
+    // 用 SocketHandle 版本设置复用：platform::SetReuseAddr(int) 在 Windows
+    // 上会截断 64 位 SOCKET（见 SetReuseAddrForListen 注释）。
+    (void)SetReuseAddrForListen(socket->fd());
     return socket->bind(*address) && socket->listen(backlog) ? socket : Socket::Ptr{};
 }
 Socket::Ptr ListenUDP(const std::string& host, std::uint16_t port) {

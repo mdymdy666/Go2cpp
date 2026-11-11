@@ -27,10 +27,12 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "go2cpp/network/io_backend.hpp"
 #include "go2cpp/platform/wake_event.hpp"
+#include "go2cpp/platform/last_error.hpp"
 
 // 进程级 Winsock 初始化的唯一入口（与 socket/address 共用同一个 call_once）。
 #include "winsock_init.hpp"
@@ -65,6 +67,11 @@ class WsaPollBackend final : public IOBackend {
   int add_or_modify(SocketHandle fd, std::uint32_t interest,
                     std::uint64_t token, bool modify) noexcept override {
     if (!IsValidSocket(fd)) return EINVAL;
+    // R7 修复：注册表是 std::vector，而 IOManager 在 m_epoll_mutex 抢不到时
+    // 会并发直连本函数；没有这把锁时 push_back 与 wait 的 prepare() 并发会让
+    // prepare 读到 reallocate 之前的旧存储（引用/迭代器失效，读已释放内存）。
+    // 后端级锁是唯一正确的收口点：IOManager 不知道后端的容器实现。
+    std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
     for (auto& entry : m_entries) {
       if (entry.fd == fd) {
         if (!modify) return EEXIST;
@@ -87,6 +94,7 @@ class WsaPollBackend final : public IOBackend {
   }
 
   int remove(SocketHandle fd) noexcept override {
+    std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
     for (auto it = m_entries.begin(); it != m_entries.end(); ++it) {
       if (it->fd == fd) {
         m_entries.erase(it);
@@ -135,7 +143,12 @@ class WsaPollBackend final : public IOBackend {
 
     // 无注册 fd：WSAPoll(NULL, 0, .) 返回 WSAEINVAL，不能当作「等到超时」。
     // 这里退化为「等 WakeEvent（或分片睡眠）」，保持 wait() 的阻塞契约。
-    if (m_entries.empty()) {
+    bool registry_empty = false;
+    {
+      std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
+      registry_empty = m_entries.empty();
+    }
+    if (registry_empty) {
       if (timeout_ms == 0) {
         (void)m_wakeup_pending.exchange(false);
         return 0;
@@ -173,6 +186,9 @@ class WsaPollBackend final : public IOBackend {
     // 每片重新选择窗口：R6 轮转必须发生在片与片之间。token 复制到本地
     // 数组，poll 期间注册表变化（R7 未加锁）也不会把事件映射到错的 token。
     const auto prepare = [&]() -> std::size_t {
+      // 只在本批快照期间持锁：拷走 fd/token 后立即释放；WSAPoll 本身不持锁，
+      // 因此注册/注销不会被一次系统调用阻塞。
+      std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
       const std::size_t total = m_entries.size();
       const std::size_t batch = std::min(capacity, total);
       const std::size_t start = (total == 0) ? 0 : (m_scan_cursor % total);
@@ -220,7 +236,7 @@ class WsaPollBackend final : public IOBackend {
         (void)m_wakeup_pending.exchange(false);
         return 0;
       }
-      return -WSAGetLastError();
+      return -::go2cpp::platform::WsaToErrno(::WSAGetLastError());
     }
 
     // 把用户超时切成 10ms 片，保证 wake() 最多 10ms 生效。slice 下限 1ms：
@@ -255,7 +271,7 @@ class WsaPollBackend final : public IOBackend {
       const int error = ::WSAGetLastError();
       // 被信号/APC 打断：重试当前片，不消耗时间预算之外的状态。
       if (error == WSAEINTR) continue;
-      return -error;
+      return -::go2cpp::platform::WsaToErrno(error);
     }
   }
 
@@ -270,6 +286,7 @@ class WsaPollBackend final : public IOBackend {
   }
 
   void shutdown() noexcept override {
+    std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
     m_entries.clear();
     m_scratch.clear();
     m_batch_tokens.clear();
@@ -297,8 +314,14 @@ class WsaPollBackend final : public IOBackend {
 
   static std::uint32_t EventsToReady(short revents) noexcept {
     std::uint32_t ready = 0;
-    if (revents & (POLLRDNORM | POLLIN | POLLHUP | POLLERR)) ready |= 0x01U;
+    if (revents & (POLLRDNORM | POLLIN)) ready |= 0x01U;
     if (revents & (POLLWRNORM | POLLOUT)) ready |= 0x02U;
+    // 与 epoll 后端对齐：错误/挂断必须是独立事件位（0x04/0x08），不能并入
+    // 读就绪。IOManager 的 error_or_hup 判据查 0x0c；若这里只置 0x01，
+    // 非阻塞 connect 失败（POLLERR）与对端 RST（POLLHUP）时 kWrite 等待者
+    // 永远不会被唤醒（只能等超时）。POLLNVAL 表示句柄已失效，按错误上报。
+    if (revents & (POLLERR | POLLNVAL)) ready |= 0x04U;
+    if (revents & POLLHUP) ready |= 0x08U;
     return ready;
   }
 
@@ -308,6 +331,10 @@ class WsaPollBackend final : public IOBackend {
   // 存在数据竞争（Linux 的 epoll_ctl 由内核保证线程安全，Windows 没有等价
   // 保证）。彻底修复需要后端级锁或「注册命令队列 + poller 单线程应用」，
   // 改动面较大，先记录待单独处理。
+  /// 保护 m_entries / m_scan_cursor / m_scratch / m_batch_tokens。
+  /// add_or_modify / remove / prepare / shutdown 全程持锁；wait 只在拷快照
+  /// 期间持锁，WSAPoll 在锁外调用。
+  std::mutex m_registration_mutex;
   std::vector<Entry> m_entries;
   std::vector<WSAPOLLFD> m_scratch;
   /// @brief R6：下一次 wait 从该下标开始轮转，避免尾部 fd 固定饥饿。
