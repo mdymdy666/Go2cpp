@@ -99,6 +99,38 @@
 | 通过 | **154（88%）** |
 | 失败 | 21（`0xC0000409` 从 14 降到 3，`TIMEOUT` 从 1 升到 4） |
 
+#### 跨平台模块清单（2026-11-11 盘点，17 个 / `_WIN32` 共 365 处）
+
+按平台分支密度排序。这是「每个跨平台模块新增跨平台测试 + Linux 回归」的任务底盘。
+
+| # | 模块 | src 行 | include 行 | `_WIN32` | 已有测试文件 | 备注 |
+|---|---|---:|---:|---:|---:|---|
+| 1 | `platform` | 959 | 2535 | **72** | 5 | **核心适配层**，`mmap`/`futex`/`wake_event`/`socket_option` 都在这 |
+| 2 | `bento` | 37806 | 15792 | **61** | 110 | 规模最大，含 `net/`（GCC/FEC/QUIC 路径） |
+| 3 | `os` | 15527 | 5943 | **43** | 34 | 进程/文件/信号；**Windows 进程后端仍缺失（~2200 行）** |
+| 4 | `network` | 20248 | 7066 | **36** | 33 | `io_backend` / `socket` / `address_resolve` |
+| 5 | `concurrency` | 21648 | 13620 | **34** | 129 | fiber / scheduler / channel；**自研栈切换 POC 待接入** |
+| 6 | `path` | 1936 | 565 | **33** | 9 | `CleanWindows` / `ScanChunk` 已修 |
+| 7 | `p2p` | 6717 | 2283 | **21** | 14 | STUN/TURN/ICE + `tcp_punch` |
+| 8 | `rd_net` | 3981 | 895 | **16** | 11 | 独立的一套 socket 封装 |
+| 9 | `media` | 10273 | 4168 | **14** | 18 | jitter buffer / codec |
+| 10 | `storage` | 9438 | 2954 | 8 | 17 | kv / sstable，`DeleteFileW` 语义 |
+| 11 | `debug` | 11110 | 5614 | 7 | 52 | DebugServer 是 Unix socket + /proc，Windows 已排除 |
+| 12 | `logging` | 1248 | 2433 | 7 | 6 | 日志轮转 |
+| 13 | `app` | 8073 | 3647 | 6 | 16 | |
+| 14 | `distributed` | 4472 | 2625 | 3 | 16 | 曾因 `WSAStartup` 缺失全灭，已修 |
+| 15 | `tools` | 354 | 6870 | 2 | 17 | |
+| 16 | `rpc` | 2967 | 2195 | 1 | 7 | **Windows 下 CMake 整个关掉**（`CMakeLists.txt:70-74`） |
+| 17 | `tunnel` | 5378 | 1892 | 1 | 3 | **Windows 下 CMake 整个关掉** |
+
+**不含平台分支的 14 个模块**（无需跨平台测试，但需 Linux 回归）：
+`bufio`、`compress`、`config`、`container`、`encoding`、`error`、`frame`、`hash`、
+`json`、`math`、`metrics`、`net`、`reflect`、`relay`。
+
+> **注意**：`rpc` 与 `tunnel` 在 Windows 下被 CMake 整体排除（`GO2CPP_WITH_RPC=OFF`）。
+> 这不是「已适配」，是「**未适配且未验证**」——按七条要求第 1 条「不留半成品」，
+> 这两个要在收尾时明确处理：要么适配，要么在文档里标注为「Windows 不支持」并给出理由。
+
 #### 待办（按 ROI 排序）
 
 | # | 项 | 估算 | 说明 |
