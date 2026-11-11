@@ -228,7 +228,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R8 | 11-11 22:30 | A4a：p2p_channel bswap + transport 错误域（两个 TU MSVC 编译 OK） | 🟡 `318d9f6` |
 | R9 | 11-11 22:50 | A4b：turn_server 移植（14 处 POSIX）+ 修 bswap 宏自引用（p2p 14/14 TU MSVC OK） | 🟡 `11b2ee4` |
 | R10 | 11-11 23:10 | A4c：`mock_nat.hpp` 迁 platform + 拆 p2p 门（库与 cross_test 通过，test_stun 1 失败） | 🟡 |
-| R11 | ⏳ | A4d：`p2p_test_stun` 的 `StunServer::Start` 失败（Windows） | ⏳ |
+| R11 | 11-11 23:35 | A4d：p2p `CreateSocket` 内置 WSA 初始化（stun **2005 checks 全过**；8 个测试 5 通 3 红） | ✅ `ab32b0d` |
+| R12 | ⏳ | A4e：p2p 剩 3 红（`p2p_test_p2p` / `ice_switchover` / `interprocess` 的 `sys/wait.h`） | ⏳ |
 
 ---
 
@@ -242,6 +243,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 23:35 | A4d p2p WSA | `CreateSocket` 进程级初始化；Windows p2p 8 个测试：stun 2005/0、cross 289/0、relay_refresh 46/0、peer_validation PASS、tcp_punch skip；剩 3 红；Linux 全量 100% + p2p 8/8 | `ab32b0d` |
 | 11-11 23:10 | A4c p2p 拆门 | 14 TU + `mock_nat.hpp` 全迁 platform；Windows `go2cpp_p2p.lib` 构建通过；`go2cpp_p2p_cross_test` **289 checks / 0 failures**；`p2p_test_stun` 1 失败（Start 失败，错误串乱码） | 待提交 |
 | 11-11 22:50 | A4b turn_server | 14 处 POSIX 全跨平台（含 sendmsg→拼接+SendTo）；p2p 14/14 TU MSVC OK、Windows lib 4.1MB；修上轮 bswap 宏自引用；Linux 全量 100% + p2p 8/8 | `11b2ee4` |
 | 11-11 22:30 | A4a p2p 前置 | `GO2CPP_BSWAP16/32/64` 宏（MSVC `_byteswap_*`）；transport 的 `::close`/`errno`/`strerror` 全走 platform；两个 TU MSVC OK；Linux `-R p2p` 8/8 | `318d9f6` |
