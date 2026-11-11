@@ -113,10 +113,31 @@
 
 ---
 
+## 本轮（L04 · 2026-11-12 01:30）
+
+**目标**：量化并定位「Windows 偶发卡死」。
+
+**证据（`E:\CodexWorkspace\Go2Cpp\.dsh_tmp\stuck\`，8 连跑 + CPU 采样）**：
+- 同一 exe 连续 8 次，每次 30s 预算：**8/8 未完成**（正常 6s）。
+  卡点分布：case4（multi-peer）2 次、case7（backpressure）1 次、case1/2/3 各若干、**2 次零输出**。
+- CPU 采样（`GetProcessTimes`，每秒）：卡住期间 **CPU 累计仅 0.015–0.125 s / 20 s**（≈0.1–0.6%），
+  日志字节数冻结 → 进程**阻塞在系统调用/等待**，不是死循环、不是纯慢。
+- 日志分别停在 `stop/restart`（卡 case7）与 `unreliable datagram`（卡 case4）。
+
+**结论/候选根因**：`UdpSocket::WaitReadable` → `::poll` → **`WSAPoll`**（`platform/net_types.hpp:358`），
+`PeerHub::RunOnce` 每 5ms 调一次、`TestClient::PumpFor` 每 1ms 调一次。MS 官方有 WSAPoll 在
+UDP/连接失败场景下**不按 timeout 返回**的已知缺陷记录。下一轮用「最小复现 + poll 计时」证伪/证实：
+若 `WSAPoll(1ms)` 实测 >100ms，则把 bento 的等待下沉到 `IOManager`/`select` 实现。
+
+**未提交代码**：本轮只做测量（脚本在 `.dsh_tmp/`，已删）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
-- **正在跑的 agent**：无（v2 已完成）。
+- **正在跑的 agent**：WebRTC v3 文档 agent（06-sdp-signaling / 07-media-pipeline）。
 - **模块矩阵**：见 `30-module-matrix.md`。
-- **已知阻塞**：`link_server`/`omni_server_m1` 在 Windows 下**偶发早期卡死（同型）**；
-  `omni_server_m1` 966 有请求失败（待明细）；`link_server` case8 22× 慢（→A3）。
+- **已知阻塞**：Windows 测试「卡死」= 进程阻塞在 WSAPoll/等待（非死循环），候选根因已锁定到
+  `UdpSocket::WaitReadable`→`WSAPoll`；`omni_server_m1` 966 有请求失败（待明细）；
+  `link_server` case8 22× 慢（→A3）。
