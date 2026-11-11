@@ -11,11 +11,101 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须**可链接、可断言**）。
+//
+// 能力探测依赖 `fstat` 的 `S_IFMT` 分类 + `isatty` + `epoll_ctl` 探测；
+// Windows 的 fd 分类是另一套（CRT fd / HANDLE / SOCKET 三者不在同一空间），
+// 且没有 epoll。按项目约定「占位即显式失败」：提供**全部符号**并返回明确错误。
+//
+// 失败语义：`Result<void>` 一律 `kUnsupported + ENOSYS`；`DetectIoCapability`
+// 没有错误通道，返回 `kUnknown` + 非空 `reason`（绝不返回「看起来可用」的能力）。
+#include "go2cpp/os/io_capability.hpp"
+
+#include "go2cpp/os/proc.hpp"
+
+#include <cerrno>
+#include <string>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+Result<void> Unsupported(const char* what) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     std::string(what) +
+                         ": Windows 上未实现（能力探测依赖 POSIX fd/epoll，"
+                         "见 docs/WindowsCantDo）",
+                     std::string("os::") + what);
+}
+
+}  // namespace
+
+const char* ToString(IoKind kind) noexcept {
+    switch (kind) {
+        case IoKind::kRegularFile: return "regular-file";
+        case IoKind::kDirectory: return "directory";
+        case IoKind::kFifo: return "fifo";
+        case IoKind::kSocket: return "socket";
+        case IoKind::kCharacterDevice: return "character-device";
+        case IoKind::kBlockDevice: return "block-device";
+        case IoKind::kAnonInode: return "anon-inode";
+        case IoKind::kUnknown: return "unknown";
+    }
+    return "unknown";
+}
+
+IoCapability DetectIoCapability(std::intptr_t /*fd*/) {
+    // 没有错误通道：用 kUnknown + 明确 reason 表达「探测不可用」。
+    // 所有能力位保持 false —— 调用方据此拒绝 EnableAsync，而不是拿到
+    // 一个「看起来 pollable」的假描述。
+    IoCapability capability;
+    capability.kind = IoKind::kUnknown;
+    capability.reason =
+        "Windows 上未实现能力探测（CRT fd / HANDLE / SOCKET 不在同一空间，"
+        "且无 epoll；见 docs/WindowsCantDo）";
+    return capability;
+}
+
+Result<void> SetFdNonBlocking(std::intptr_t /*fd*/, bool /*enable*/) {
+    return Unsupported("SetFdNonBlocking");
+}
+
+Result<void> AsyncIoBinding::Enable(std::intptr_t /*fd*/,
+                                   const IoCapability& capability,
+                                   go2cpp::io::IOManager* /*manager*/) {
+    // 能力位在 Windows 上恒为 false，这里直接拒；把 capability.reason 带进
+    // 诊断，避免调用方只看到 "unsupported" 而不知道缺哪一种能力。
+    if (!capability.reason.empty()) {
+        return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                         "AsyncIoBinding::Enable: " + capability.reason,
+                         "os::AsyncIoBinding::Enable");
+    }
+    return Unsupported("AsyncIoBinding::Enable");
+}
+
+Result<void> AsyncIoBinding::Disable() {
+    // 判据：这是**幂等的无操作**还是「静默成功」？
+    // `Enable` 在 Windows 上恒失败，`m_enabled` 永远不可能为 true，因此
+    // 「解除一个不存在的绑定」是事实上的成功——与 POSIX 分支「未启用时
+    // Disable 也返回成功」保持一致，不属于伪装。
+    return OkResult();
+}
+
+Result<void> AsyncIoBinding::WaitReadable(std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("AsyncIoBinding::WaitReadable");
+}
+
+Result<void> AsyncIoBinding::WaitWritable(std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("AsyncIoBinding::WaitWritable");
+}
+
+Result<void> AsyncIoBinding::Wait(bool /*read*/, std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("AsyncIoBinding::Wait");
+}
+
+}  // namespace go2cpp::os
 
 #else
 

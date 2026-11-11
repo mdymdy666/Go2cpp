@@ -18,13 +18,33 @@
  * - `Poll` 在 `EINTR` 时返回 -1 并保留 errno，由调用方决定是否重试（本模块
  *   统一在调用点重试，避免把 EINTR 泄漏给上层）；
  * - 所有函数都在 `go2cpp::os::detail` 下，属于实现细节，不承诺 ABI。
+ *
+ * ## Windows（重要）
+ *
+ * Windows 没有 `syscall(SYS_*)` 入口，也没有 POSIX fd 上的 `poll`。本头在
+ * Windows 上仍然**可 include、可链接**，但每个函数都返回 `-1`（`Set*` 返回
+ * `false`）并置 `errno = ENOSYS`：它们在 Windows 上**没有任何调用者**（各模块的
+ * Windows 分支不走这一层），完整的显式失败实现只为满足「全符号可链接」的约定，
+ * 避免将来有人写 Windows 适配时拿到 LNK2019 而不是明确错误。
+ * 调用方**不要**在 Windows 上调用这些函数；需要 fd 语义请直接用 Win32 API。
+ *
+ * 类型来自 `include/go2cpp/platform/net_types.hpp`（全局命名空间补齐
+ * `ssize_t`/`pollfd`/`nfds_t`），因此本头在两个平台上都可以被包含。
  */
 #pragma once
 
+#include <cstddef>
+#include <time.h>  // struct timespec（ppoll 的超时参数；两个平台都需要）
+
+#if defined(_WIN32)
+// Windows 没有 <poll.h> / POSIX <sys/types.h>：项目平台层提供 ssize_t 与
+// pollfd/nfds_t 的等价声明（pollfd = WSAPOLLFD，仅用于**传参兼容**；本层在
+// Windows 上不会真的 poll，见上面的「Windows」一节）。
+#include "go2cpp/platform/net_types.hpp"
+#else
 #include <poll.h>
 #include <sys/types.h>
-
-#include <cstddef>
+#endif
 
 namespace go2cpp::os::detail {
 
@@ -38,10 +58,10 @@ ssize_t RawWrite(int fd, const void* buffer, std::size_t count) noexcept;
 int RawClose(int fd) noexcept;
 
 /// `SYS_poll` 裸调用。
-int RawPoll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept;
+int RawPoll(pollfd* descriptors, nfds_t count, int timeout_ms) noexcept;
 
 /// `SYS_ppoll` 裸调用；`sigmask` 传 nullptr 表示不修改信号掩码。
-int RawPpoll(struct pollfd* descriptors, nfds_t count, const struct timespec* timeout,
+int RawPpoll(pollfd* descriptors, nfds_t count, const timespec* timeout,
              const void* sigmask) noexcept;
 
 /// `SYS_fcntl` 裸调用（可变参数按 long 传递）。

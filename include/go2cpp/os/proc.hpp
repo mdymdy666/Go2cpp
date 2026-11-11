@@ -172,12 +172,18 @@ struct ProcError final {
  *       标 cold 后编译器把它挪到 `.text.unlikely`，调用点的成功路径不再为
  *       它预留栈空间（实测 `MessageQueue::Send` 360B → 296B 栈帧）。
  */
-[[gnu::cold]] ProcError MakeError(ProcErrorCode code, int system_error, std::string message,
-                                  std::string context = {});
+#if defined(__GNUC__)
+[[gnu::cold]]  // MSVC 不识别 gnu:: 属性（C5030 警告），只给 GCC/Clang 保留。
+#endif
+ProcError MakeError(ProcErrorCode code, int system_error, std::string message,
+                    std::string context = {});
 
 /** @brief 以 errno 构造错误，`message` 为中文动作描述（`cold`，见 `MakeError`）。 */
-[[gnu::cold]] ProcError MakeErrnoError(ProcErrorCode code, int system_error,
-                                       std::string context = {});
+#if defined(__GNUC__)
+[[gnu::cold]]
+#endif
+ProcError MakeErrnoError(ProcErrorCode code, int system_error,
+                         std::string context = {});
 
 /**
  * @brief 轻量结果类型：`Result<T>` 持有值或 `ProcError`。

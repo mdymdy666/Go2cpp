@@ -1,20 +1,115 @@
 // ===========================================================================
-// Windows 空实现（设计性不支持）
+// Windows 实现：裸系统调用封装（全符号 + 显式失败）
 // ===========================================================================
 //
-// 裸 syscall 封装直接执行 `syscall` 指令（SYS_read/SYS_poll/…），Windows 无此入口。
+// ## 为什么 Windows 上不支持
 //
-// 依据：CMake 未在 Windows 上排除本文件，因此这里用编译期分支把**整份
-// Linux 实现**原样保留在 #else 分支；Windows 分支不定义任何符号——本 TU
-// 在 Windows 构建中是空的，`-fsyntax-only` 通过，但**不提供可用实现**。
-// 需要该能力的 Windows 代码必须显式判断平台并自带实现，而不是链接到
-// 这里拿一个「看起来能用」的半成品。
+// 这一层的**全部价值**是「绕过 hook 与 libc，直接发 `syscall` 指令」。Windows
+// 没有等价入口：
+//
+// | 封装 | POSIX | Windows 现状 |
+// |---|---|---|
+// | `RawRead`/`RawWrite`/`RawClose` | `SYS_read/write/close` | 只有 CRT `_read/_write/_close`（会过 CRT 锁，不是裸调用） |
+// | `RawPoll`/`RawPpoll` | `SYS_poll/ppoll` | `WSAPoll` 只接受 **socket**，不能等管道/文件/事件 |
+// | `RawFcntl` | `SYS_fcntl` | 无 `fcntl`；`SetHandleInformation`/`_setmode` 语义不同 |
+// | `RawDup`/`RawDup2`/`RawDup3` | `SYS_dup*` | `_dup/_dup2` 只对 CRT fd 有效，且无 `dup3` 的原子 `O_CLOEXEC` |
+// | `RawPipe2` | `SYS_pipe2` | `CreatePipe` 产出 HANDLE，不是 POSIX fd |
+// | `RawSocketPair` | `SYS_socketpair(AF_UNIX)` | 无 `socketpair`；`AF_UNIX` 在 Win10+ 才有且不支持 `SOCK_SEQPACKET` |
+// | `RawCloseRange` | `SYS_close_range` | 无「批量关闭区间」 |
+// | `RawNanosleep` | `SYS_nanosleep` | `Sleep`/`WaitableTimer`，与「纳秒精度」不对齐 |
+// | `SetNonBlocking`/`SetBlocking` | `fcntl(O_NONBLOCK)` | 管道/文件无 `O_NONBLOCK` 概念 |
+// | `SetCloseOnExec` | `fcntl(FD_CLOEXEC)` | 句柄继承位（`HANDLE_FLAG_INHERIT`）是另一套语义 |
+//
+// 关键点：**这些函数在 Windows 上没有任何调用者**——`file`/`dir`/`channel`/`proc`
+// 的 Windows 分支都走显式失败实现，不经过这一层。本文件存在的唯一原因是
+// 「全符号可链接」：将来有人写 Windows 适配时，应该拿到一个**可断言的**
+// `-1 + ENOSYS`，而不是 LNK2019。
+//
+// ## 调用方应该怎么做
+//
+// 1. **不要**在 Windows 上调用本层的任何函数。需要 fd 语义请直接用 Win32：
+//    `ReadFile`/`WriteFile`/`CloseHandle`，等待用 `WaitForSingleObject`/IOCP。
+// 2. 需要一个「跨平台的 fd 抽象」时，按平台分支写两份实现，不要试图让本层
+//    在 Windows 上「凑合工作」——那会得到「读得到但 poll 不了」的半成品。
+// 3. 若只是需要「把 errno 变成返回值」，Windows 侧应使用 `GetLastError()`；
+//    本层不改写 `errno` 之外的任何全局状态。
+//
+// ## 失败语义（可断言）
+//
+// - 返回 `ssize_t`/`int` 的函数：`-1`，且 `errno == ENOSYS`；
+// - 返回 `bool` 的 `Set*`：`false`，且 `errno == ENOSYS`；
+// - 不写输出参数、不分配内存、不改变任何句柄状态。
 #if defined(_WIN32)
 
+#include "raw_io.hpp"
+
+#include <cerrno>
+
 namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
+
+namespace {
+
+/// 统一的「该平台没有此能力」返回：`-1` + `ENOSYS`。
+int Fail() noexcept {
+    errno = ENOSYS;
+    return -1;
+}
+
+/// `Set*` 版本：`false` + `ENOSYS`。
+bool FailBool() noexcept {
+    errno = ENOSYS;
+    return false;
+}
+
+}  // namespace
+
+ssize_t RawRead(int /*fd*/, void* /*buffer*/, std::size_t /*count*/) noexcept {
+    return static_cast<ssize_t>(Fail());
+}
+
+ssize_t RawWrite(int /*fd*/, const void* /*buffer*/, std::size_t /*count*/) noexcept {
+    return static_cast<ssize_t>(Fail());
+}
+
+int RawClose(int /*fd*/) noexcept { return Fail(); }
+
+int RawPoll(pollfd* /*descriptors*/, nfds_t /*count*/, int /*timeout_ms*/) noexcept {
+    return Fail();
+}
+
+int RawPpoll(pollfd* /*descriptors*/, nfds_t /*count*/, const timespec* /*timeout*/,
+             const void* /*sigmask*/) noexcept {
+    return Fail();
+}
+
+int RawFcntl(int /*fd*/, int /*command*/, long /*argument*/) noexcept { return Fail(); }
+
+int RawDup(int /*fd*/) noexcept { return Fail(); }
+
+int RawDup2(int /*old_fd*/, int /*new_fd*/) noexcept { return Fail(); }
+
+int RawDup3(int /*old_fd*/, int /*new_fd*/, int /*flags*/) noexcept { return Fail(); }
+
+int RawPipe2(int /*fds*/[2], int /*flags*/) noexcept { return Fail(); }
+
+int RawSocketPair(int /*address_family*/, int /*type*/, int /*protocol*/,
+                  int /*fds*/[2]) noexcept {
+    return Fail();
+}
+
+int RawCloseRange(unsigned int /*first*/, unsigned int /*last*/,
+                  unsigned int /*flags*/) noexcept {
+    return Fail();
+}
+
+int RawNanosleep(long /*seconds*/, long /*nanoseconds*/) noexcept { return Fail(); }
+
+bool SetNonBlocking(int /*fd*/) noexcept { return FailBool(); }
+
+bool SetBlocking(int /*fd*/) noexcept { return FailBool(); }
+
+bool SetCloseOnExec(int /*fd*/, bool /*enabled*/) noexcept { return FailBool(); }
+
 }  // namespace go2cpp::os::detail
 
 #else
