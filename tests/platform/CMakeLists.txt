@@ -44,8 +44,11 @@ add_executable(go2cpp_platform_test
 target_include_directories(go2cpp_platform_test PRIVATE ${GO2CPP_ROOT}/include)
 
 # 零警告是验收条件：与主库同级，并升级为 -Werror。
+# /utf-8 不是警告选项，但必须对**所有** TU 生效：被测头文件是 UTF-8 中文注释，
+# MSVC 默认按 936 代码页解析，将后续语句弄成语法错误。这是独立工程
+# 在 Windows 上无法编译的历史原因。
 if (MSVC)
-    set(_GO2CPP_TEST_WARN /W4 /permissive-)
+    set(_GO2CPP_TEST_WARN /W4 /permissive- /utf-8)
 else()
     set(_GO2CPP_TEST_WARN -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -67,3 +70,26 @@ enable_testing()
 
 add_test(NAME go2cpp_platform_test COMMAND go2cpp_platform_test)
 set_tests_properties(go2cpp_platform_test PROPERTIES TIMEOUT 300)
+
+# 第二个目标：跨平台语义测试（与主工程的 go2cpp_platform_cross_test 同一份源）。
+add_executable(go2cpp_platform_cross_test
+    test_platform_cross.cpp
+    ${GO2CPP_ROOT}/src/platform/last_error.cpp
+    ${GO2CPP_ROOT}/src/platform/steady_clock.cpp
+    ${GO2CPP_ROOT}/src/platform/wake_event.cpp
+    ${GO2CPP_ROOT}/src/platform/atomic_file.cpp
+    ${GO2CPP_ROOT}/src/platform/socket_option.cpp)
+
+target_include_directories(go2cpp_platform_cross_test PRIVATE ${GO2CPP_ROOT}/include)
+target_compile_options(go2cpp_platform_cross_test PRIVATE ${_GO2CPP_TEST_WARN})
+target_link_libraries(go2cpp_platform_cross_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(go2cpp_platform_cross_test PRIVATE ws2_32)
+endif()
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(go2cpp_platform_cross_test PRIVATE -O2)
+endif()
+
+add_test(NAME go2cpp_platform_cross_test COMMAND go2cpp_platform_cross_test)
+set_tests_properties(go2cpp_platform_cross_test PROPERTIES TIMEOUT 600)

@@ -1550,6 +1550,29 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_platform_test COMMAND go2cpp_platform_test)
     set_tests_properties(go2cpp_platform_test PROPERTIES TIMEOUT 300)
 
+    # ---- go2cpp::platform 跨平台语义测试（第二个目标）----
+    # 补现有 test_platform.cpp 未覆盖的 5 个缺口：WakeEvent 合并/累积
+    # 语义与 NativeHandle 能力边界（Windows 句柄进 WSAPoll 必须 WSAENOTSOCK）、
+    # futex 丢唤醒/代际字回绕/Win7 降级算法、atomic_file 只读目标重试与
+    # 跨卷行为、steady_clock 10 万次单调性、socket_option 的 SO_EXCLUSIVEADDRUSE
+    # 端口劫持回归与错误码映射。同一份源码两平台都编、都跑，
+    # 平台差异在测试内部用 #if defined(_WIN32) 处理。
+    # 前置条件：无（默认构建即可跑；Windows 需要 ws2_32）。
+    add_executable(go2cpp_platform_cross_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/test_platform_cross.cpp)
+    target_include_directories(go2cpp_platform_cross_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_platform_cross_test PRIVATE go2cpp_platform)
+    if (WIN32)
+        target_link_libraries(go2cpp_platform_cross_test PRIVATE ws2_32)
+    endif()
+    target_compile_options(go2cpp_platform_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_platform_cross_test
+             COMMAND go2cpp_platform_cross_test)
+    # 600s：Windows 只读目标重试约 1s、futex 多线程、10 万次采样；实测 < 5s。
+    set_tests_properties(go2cpp_platform_cross_test PROPERTIES TIMEOUT 600)
+
     # ---- Windows 平台冒烟（tests/windows）：6 个 Linux-free 模块的真实场景 ----
     # 文件名是 windows，但内容是「这些模块在 Windows 上可编译/可链接/可运行」
     # 的冒烟（time 的 UTC 格式化、frame 往返/半包/粘包/坏 CRC、LRU、error、

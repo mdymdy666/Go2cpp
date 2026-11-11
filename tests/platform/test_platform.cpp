@@ -492,6 +492,17 @@ void TestLooseApiSetReuseAddr() {
 }  // namespace
 
 int main() {
+#if defined(_WIN32)
+  // 平台差异：Winsock 必须先初始化，否则 setsockopt 返回
+  // WSAENOTINITIALISED(10093) 而不是 WSAENOTSOCK(10038)，
+  // SetReuseAddr 的错误码断言会测错东西。
+  WSADATA wsa_data{};
+  const int wsa_startup = ::WSAStartup(MAKEWORD(2, 2), &wsa_data);
+  if (wsa_startup != 0) {
+    std::printf("FAIL: WSAStartup=%d\n", wsa_startup);
+    return 1;
+  }
+#endif
   TestWakeEvent();
   TestLastError();
   TestSteadyClock();
@@ -501,5 +512,8 @@ int main() {
   TestLooseApiDeleteFileIfExists();
   TestLooseApiSetReuseAddr();
   std::printf("platform: %d checks, %d failures\n", g_checks, g_failures);
+#if defined(_WIN32)
+  ::WSACleanup();
+#endif
   return g_failures == 0 ? 0 : 1;
 }
