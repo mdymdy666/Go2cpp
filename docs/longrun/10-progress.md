@@ -278,6 +278,26 @@ hub->Close()**；Windows 上接收线程可能卡在 `RunOnce` 的 poll/分发�
 
 ---
 
+## 本轮（L10 · 2026-11-12 03:35）
+
+**目标**：改 `Stop()` 顺序（RemovePeer → Close → join → Teardown）修卡死。
+
+**改动与结果**：
+- Linux：`bento_test_link_server` **PASS 1469 checks**（改动本身无 Linux 回归）。
+  （过程中发现必须保留「先 RemovePeer、再 Close」：若先 Close，`m_peers` 已清空，断开回调不触发，
+   case1 的 `peers_disconnected==1` 与 `DisconnectedCount==1` 两条直接红。）
+- Windows 5 次：**1/5 PASS**。run1/run2 **60s 零输出**、run3 case1 41.7s + `HasPeer(peers[0])` 失败、
+  run4 case7 45.6s、run5 PASS（case7 30.4s、case8 8.5s）。
+
+**结论：close-before-join 假设未证实**。run1/run2 零输出说明卡点就在 case1 内部（`[begin]` 已打印、
+无 `[case]`），且 Stop 的改动没有让它退出。**已回滚**，基线未破坏。
+
+**下一轮必须换方法**：给 case1 加**步骤级探针**（Listen / Start / Connect / WaitFor(Connected) /
+Peers / peer_state / Stop / WaitFor(Disconnected) 每步打印 + flush），先确定卡在哪一步，
+再决定是修 Stop、修 Connect 还是修 peer 超时。不要再凭假设改代码。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
