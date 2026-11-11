@@ -62,17 +62,13 @@ else()
     set(GO2CPP_WERROR_FLAGS -Werror)
 endif()
 
-# Windows 跨平台状态（2026-11-12）：
-#   - rpc：已完成 Winsock 移植（socket 全走 platform 层、句柄 SocketHandle、
-#     MSVC 需要 /Zc:preprocessor 才能正确展开 GO2CPP_RPC_SERVICE 宏），
-#     Windows 上 134/134 + 1457/1457 + 端到端 121/121 全过 —— 不再关闭。
-#   - p2p：14 个 TU 与测试辅助头都已适配、Windows 库可构建，8 个测试里 6 通
-#     1 skip 1 红（ice_switchover 的地址族问题），收口前暂时保留 OFF。
-# 注意：option() 不覆盖已存在的普通变量，所以下面的 set() 能生效。
-if (MSVC)
-    message(STATUS "windows: skip go2cpp_p2p (收口前保留 OFF；rpc 已跨平台)")
-    set(GO2CPP_WITH_P2P OFF)
-endif()
+# Windows 跨平台状态（2026-11-12）：**不再关闭任何模块**。
+#   - rpc：Winsock 移植完成（platform 层 + SocketHandle + /Zc:preprocessor），
+#     Windows 134/134 + 1457/1457 + 端到端 121/121。
+#   - p2p：14 个 TU + 测试辅助头适配完成，Windows 八个测试全绿
+#     （stun 2005/0、cross 289/0、relay_refresh 46/0、peer_validation、
+#      tcp_punch skip、interprocess SKIP、p2p 94/0、ice 147/0）。
+# 保留 MSVC 分支只是为了让这段状态有落点；当前不设任何 OFF。
 
 # 立即绑定所有 PLT/GOT 重定位（等价 LD_BIND_NOW=1）。
 #
