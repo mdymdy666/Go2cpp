@@ -45,6 +45,12 @@
 #include "go2cpp/bento/net/frame.hpp"
 #include "go2cpp/bento/net/memory_transport.hpp"
 #include "go2cpp/bento/net/tcp_transport.hpp"
+
+#if defined(_WIN32)
+// GetProcessHandleCount（CountFds 的 Windows 实现）；winsock2 已由
+// tcp_transport.hpp 链入，这里只要 <windows.h> 的进程/句柄 API。
+#include <windows.h>
+#endif
 #include "test_util.hpp"
 
 namespace {
@@ -97,8 +103,21 @@ long long ElapsedMs(Clock::time_point start) {
     return std::chrono::duration_cast<milliseconds>(Clock::now() - start).count();
 }
 
-/// /proc/self/fd 条目数；用于断言连接生命周期不泄漏 fd。
+/// 进程内打开的句柄/fd 数量；用于断言连接生命周期不泄漏。
+///
+/// ## 跨平台
+/// Linux 用 `/proc/self/fd`；**Windows 没有这个伪文件系统**，改用
+/// `GetProcessHandleCount` 拿到等效的「进程句柄总数」。它包含非 socket 句柄，
+/// 但「泄漏 socket ⇒ 计数增长」这条单调关系与 fd 版本一致，所以
+/// `baseline + N` 形式的断言仍然有效。
 std::size_t CountFds() {
+#if defined(_WIN32)
+    DWORD count = 0;
+    if (!::GetProcessHandleCount(::GetCurrentProcess(), &count)) {
+        return 0;
+    }
+    return static_cast<std::size_t>(count);
+#else
     std::error_code error;
     std::size_t count = 0;
     for (std::filesystem::directory_iterator it("/proc/self/fd", error), end; it != end;
@@ -106,6 +125,7 @@ std::size_t CountFds() {
         ++count;
     }
     return count;
+#endif
 }
 
 /// 建立一对回环 TCP 连接；失败时打印原因（断言由调用方负责）。
