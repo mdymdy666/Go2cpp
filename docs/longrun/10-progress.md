@@ -170,6 +170,26 @@ case1 1246ms → 54–242ms；总时长从 240s+ 降到 35s 以内。
 
 ---
 
+## 本轮（L06 · 2026-11-12 01:30）
+
+**目标**：查「Send 偶发非 kOk」与卡死。
+
+**实测（Windows，`timeBeginPeriod(1)` 修复后，同一 exe 连跑 3 次）**：
+- run1 **PASS 1469 checks**，总 1.6s（case1 105ms、case4 404ms、case6 27ms、**case8 391ms**、case7 292ms）
+- run2 **90s 超时、零输出**（卡死仍在）
+- run3 **PASS 1469 checks**，总 3.7s（case4 813ms、case6 386ms、case8 1230ms）
+→ **Send 失败本轮未复现**；但**卡死仍存在（1/3）**，且与 15.6ms 粒度无关（粒度已修），是独立阻塞。
+
+**新增诊断（已提交）**：每个用例开工前写 `[begin] <name>` 到 stderr（无缓冲）——
+卡死时可区分「卡在哪个用例内部」与「连用例都没进」；case4/case6 的 Send 断言前打印实际返回值。
+下一轮用 `[begin]` 定位卡死点。
+
+**窗口/流控核查（只读）**：`ReliableChannel::m_peer_max_data` 初始 = `peer_initial_max_data`
+→ 归一为 `initial_max_data` = 1 MiB（`channel.cpp:338-342`），非 0；只有 `kSendWindow`/流控满才 WouldBlock。
+若 case4 的 unicast Send 失败复现，优先怀疑「广播后 inflight 未清、窗口瞬时满」（测试应重试或先 pump）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。

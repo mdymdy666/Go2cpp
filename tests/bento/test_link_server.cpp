@@ -562,8 +562,13 @@ void TestMultiplePeersBroadcastAndIsolation() {
     }
     BENTO_CHECK(target_peer != 0);
     const auto unicast = MakePayload(2000, 0xE1, 150);
-    BENTO_CHECK(server.Send(target_peer, kStreamChannel, unicast.data(), unicast.size(),
-                            LinkReliability::kReliable) == LinkSendResult::kOk);
+    const auto unicast_result = server.Send(target_peer, kStreamChannel, unicast.data(),
+                                            unicast.size(), LinkReliability::kReliable);
+    if (unicast_result != LinkSendResult::kOk) {
+        std::fprintf(stderr, "[case4] unicast send -> %s\n",
+                     go2cpp::bento::LinkSendResultName(unicast_result));
+    }
+    BENTO_CHECK(unicast_result == LinkSendResult::kOk);
     BENTO_CHECK(
         PumpClientsUntil(clients, [&]() { return clients[1]->streams.size() >= 2; }, 5000));
     PumpClientsFor(clients, 100);
@@ -678,8 +683,14 @@ void TestStopAndRestart() {
     BENTO_CHECK_EQ(server.peer_count(), std::size_t{1});
 
     const auto payload = MakePayload(1, 0x44, 96);
-    BENTO_CHECK(server.Send(events.Connected()[0], kStreamChannel, payload.data(),
-                            payload.size(), LinkReliability::kReliable) == LinkSendResult::kOk);
+    const auto restart_send = server.Send(events.Connected()[0], kStreamChannel, payload.data(),
+                                          payload.size(), LinkReliability::kReliable);
+    if (restart_send != LinkSendResult::kOk) {
+        std::fprintf(stderr, "[case6] restart send -> %s (peers=%zu accepted=%llu)\n",
+                     go2cpp::bento::LinkSendResultName(restart_send), server.peer_count(),
+                     static_cast<unsigned long long>(server.Stats().peers_accepted));
+    }
+    BENTO_CHECK(restart_send == LinkSendResult::kOk);
     BENTO_CHECK(fresh.PumpUntil([&]() { return !fresh.streams.empty(); }, 3000));
     if (!fresh.streams.empty()) {
         BENTO_CHECK_EQ(VerifyPayload(fresh.streams[0].payload.data(),
@@ -1082,6 +1093,10 @@ int main() {
     for (const TestCase& test : cases) {
         const std::uint64_t started_ms = go2cpp::bento::NowMs();
         const int failures_before = bento_test::g_failures;
+        // 开工前先落一条到 stderr（无缓冲）：卡死时能区分「卡在哪个用例内部」
+        // 与「连用例都没进来」。stdout 只在用例结束后才写，无法定位卡点。
+        std::fprintf(stderr, "[begin] %s\n", test.name);
+        std::fflush(stderr);
         test.run();
         std::printf("[case] %-34s %6llu ms  failures=%d\n", test.name,
                     static_cast<unsigned long long>(go2cpp::bento::NowMs() - started_ms),
