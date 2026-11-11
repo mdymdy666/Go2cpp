@@ -497,7 +497,19 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
             }
             return false;
         }
+#if defined(_WIN32)
+        // Windows 没有 writev（net_types 的替代实现固定返回 -1 + ENOSYS）。
+        // 对 TCP 而言「一次 writev」与「逐段 send」的可观察结果一致：TCP 是
+        // 字节流，接收方按字节读，分段只影响 TCP 段边界（POSIX writev 的
+        // 原子性诉求只对 UDP 数据报有意义）。所以这里逐段 send 是正确的回退，
+        // 不是「破坏语义的静默降级」——不修的话隧道数据面在 Windows 上必失败
+        // （实测 `tunnel: send failed`）。
+        const ssize_t sent =
+            platform::Send(m_fd, local[first].iov_base, local[first].iov_len,
+                           MSG_NOSIGNAL);
+#else
         const ssize_t sent = ::writev(ToNative(m_fd), local + first, remaining);
+#endif
         if (sent > 0) {
             auto left = static_cast<std::size_t>(sent);
             while (remaining > 0 &&
