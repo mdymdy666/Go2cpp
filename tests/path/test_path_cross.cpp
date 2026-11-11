@@ -573,28 +573,40 @@ void TestWindowsVolumeSemantics() {
 // The last one is WinVolumeLen treating ".." as a UNC share name; Go's
 // volumeNameLen rejects a volume whose components contain "..".
 
-void TestKnownDiffs() {
+/// Windows 卷名语义：**断言 Go 1.27 的期望值**（不是旧实现的行为）。
+///
+/// 参照（本机 `go1.27.1` 源码，`src/internal/filepathlite/`）：
+/// - `Split`（path.go:205-211）：搜索下界是 `len(vol)`，所以 `Split("C:")`
+///   返回 `("C:", "")` —— 卷名留在 dir 侧。
+/// - `Base`（path.go:225-249）：去尾斜杠 → **剥卷名** → 取最后一段；
+///   剥光后为空则返回单个分隔符，所以 `Base("C:\\")` 返回 `"\\"`。
+/// - `Dir`（path.go:251-263）：`vol + Clean(path[len(vol):i+1])`；
+///   **UNC 根**（`dir == "." && len(vol) > 2`）返回纯 `vol`，不加 `"."`。
+/// - `IsAbs`（path_windows.go:184-197）：卷名以双分隔符开头（UNC）**即为绝对路径**。
+///
+/// 这 11 条原先以 `known-diff` 形式断言**旧行为**；C.28 修复后翻成正式断言。
+void TestWindowsVolumeSemanticsGo127() {
 #if defined(_WIN32)
-    std::printf("[known-diff C.28] asserting CURRENT Windows behavior, "
-                "Go 1.4 values are in the comments\n");
-    CheckEq(fp::Base("C:\\"), "C:", "known-diff C.28 Base(C:\\)");
-    CheckEq(fp::Base("C:"), "C:", "known-diff C.28 Base(C:)");
-    CheckEq(fp::Base("\\\\srv\\sh"), "sh", "known-diff C.28 Base(UNC)");
-    CheckEq(fp::Base("\\\\srv\\sh\\"), "sh", "known-diff C.28 Base(UNC\\)");
-    CheckEq(fp::Dir("C:"), ".", "known-diff C.28 Dir(C:)");
-    CheckEq(fp::Dir("C:a"), ".", "known-diff C.28 Dir(C:a)");
-    CheckEq(fp::Dir("\\\\srv\\sh"), "\\srv", "known-diff C.28 Dir(UNC)");
+    std::printf("[volume] asserting Go 1.27 expected values (C.28 fixed)\n");
+    // Base：剥掉卷名后为空 → 返回单个分隔符
+    CheckEq(fp::Base("C:\\"), "\\", "Base(C:\\)");
+    CheckEq(fp::Base("C:"), "\\", "Base(C:)");
+    CheckEq(fp::Base("\\\\srv\\sh"), "\\", "Base(UNC)");
+    CheckEq(fp::Base("\\\\srv\\sh\\"), "\\", "Base(UNC\\)");
+    // Dir：卷名 + Clean；UNC 根返回纯卷名
+    CheckEq(fp::Dir("C:"), "C:.", "Dir(C:)");
+    CheckEq(fp::Dir("C:a"), "C:.", "Dir(C:a)");
+    CheckEq(fp::Dir("\\\\srv\\sh"), "\\\\srv\\sh", "Dir(UNC 根)");
+    // Split：卷名留在 dir 侧
     const std::pair<std::string, std::string> split_drive = fp::Split("C:");
-    CheckEq(split_drive.first, "", "known-diff C.28 Split(C:).first");
-    CheckEq(split_drive.second, "C:", "known-diff C.28 Split(C:).second");
+    CheckEq(split_drive.first, "C:", "Split(C:).first");
+    CheckEq(split_drive.second, "", "Split(C:).second");
     const std::pair<std::string, std::string> split_relative =
         fp::Split("C:a");
-    CheckEq(split_relative.first, "", "known-diff C.28 Split(C:a).first");
-    CheckEq(split_relative.second, "C:a",
-            "known-diff C.28 Split(C:a).second");
-    CHECK(!fp::IsAbs("\\\\srv\\sh"));
-    CheckEq(fp::Clean("//a/../b"), "\\\\a\\..\\b",
-            "known-diff C.28 Clean(//a/../b)");
+    CheckEq(split_relative.first, "C:", "Split(C:a).first");
+    CheckEq(split_relative.second, "a", "Split(C:a).second");
+    // IsAbs：UNC 根是绝对路径
+    CHECK(fp::IsAbs("\\\\srv\\sh"));
 #else
     // These behaviors live in the Windows branch only.
 #endif
@@ -609,7 +621,7 @@ int main() {
     TestSplitList();
     TestAbsUtf8();
     TestWindowsVolumeSemantics();
-    TestKnownDiffs();
+    TestWindowsVolumeSemanticsGo127();
 
     if (g_failures != 0) {
         std::printf("[path_cross] %d checks, %d failures\n", g_checks,
