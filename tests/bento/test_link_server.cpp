@@ -317,6 +317,12 @@ void TestListenConnectAndLifecycle() {
     PeerEvents events;
     LinkServer server;
     events.Install(server);
+    // 步骤级探针：卡死时能确定停在哪一步（stderr 无缓冲）。
+    const auto step = [](const char* name) {
+        std::fprintf(stderr, "[step] %-22s @%llu\n", name,
+                     static_cast<unsigned long long>(go2cpp::bento::NowMs()));
+        std::fflush(stderr);
+    };
 
     LinkServerConfig config = MakeServerConfig();
     // 本用例验证 Listen/Start/Stop 生命周期，不验证超时断开（那是用例 5）。
@@ -325,7 +331,9 @@ void TestListenConnectAndLifecycle() {
     // 后面的 peer_state 断言就会读到 kTimedOut（实测 CPU 争用下必现）。
     config.hub.peer_timeout_ms = 30000;
     std::string error;
+    step("listen-begin");
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
+    step("listen-done");
     BENTO_CHECK(error.empty());
     BENTO_CHECK(server.is_open());
     BENTO_CHECK(!server.running());
@@ -337,12 +345,17 @@ void TestListenConnectAndLifecycle() {
     BENTO_CHECK(!duplicate_error.empty());
     BENTO_CHECK_EQ(server.local_port(), port);
 
+    step("start-begin");
     BENTO_CHECK(server.Start());
+    step("start-done");
     BENTO_CHECK(server.running());
 
     TestClient client;
+    step("connect-begin");
     BENTO_CHECK(client.Connect(port, 1));
+    step("connect-done");
     BENTO_CHECK(WaitFor([&]() { return events.ConnectedCount() == 1; }, 3000));
+    step("connected-event");
     BENTO_CHECK_EQ(server.peer_count(), std::size_t{1});
     const std::vector<std::uint32_t> peers = server.Peers();
     BENTO_CHECK_EQ(peers.size(), std::size_t{1});
@@ -353,7 +366,9 @@ void TestListenConnectAndLifecycle() {
     }
     BENTO_CHECK_EQ(server.Stats().peers_accepted, std::uint64_t{1});
 
+    step("stop-begin");
     server.Stop();
+    step("stop-done");
     BENTO_CHECK(!server.running());
     BENTO_CHECK(!server.is_open());
     BENTO_CHECK_EQ(server.local_port(), 0);
@@ -363,6 +378,7 @@ void TestListenConnectAndLifecycle() {
     server.Stop();  // 幂等。
     BENTO_CHECK(!server.running());
     client.hub.Close();
+    step("case1-done");
 }
 
 // ---- 用例 2：可靠 STREAM 双向收发（单帧/分片边界/多分片） ----

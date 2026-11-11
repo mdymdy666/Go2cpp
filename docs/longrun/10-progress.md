@@ -298,6 +298,26 @@ Peers / peer_state / Stop / WaitFor(Disconnected) 每步打印 + flush），先�
 
 ---
 
+## 本轮（L11 · 2026-11-12 04:00）
+
+**目标**：case1 步骤级探针定位卡点。
+
+**改动（已提交，仅测试）**：case1 每步 `[step] <name> @<NowMs>` 写 stderr（listen/start/connect/
+connected-event/stop/case1-done）。Linux PASS 1469（case1 780ms，各步时间戳连续）。
+
+**Windows 5 次（45s 预算）——结论翻转**：
+- **5/5 都跑完了 case1（steps=10、last_step=case1-done）** → **case1 不卡**；之前「case1 卡 30s」
+  是 L10 的 Stop 改动引入的假象，已回滚。
+- 5/5 全部在 **case4（multi-peer broadcast/isolation）** 超时：
+  run1 `stream_delivered<3`（12 failures）、run2/3 `datagram_delivered<3` + `unicast not-connected`、
+  run4/5 **fails=0 但 45s 未出 case4**（卡在 case4 内部的无超时等待）。
+
+**下一步（精确）**：读 case4 全文，列出每个等待点与上限；重点查两件事：
+1. 3 个客户端 Connect 成功后，服务端 `peer_count` 是否真的到 3（广播漏投=只有 2 个在线）；
+2. case4 里哪个循环**没有上界**（run4/5 45s 不出 case4 说明有）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
