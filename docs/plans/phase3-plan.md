@@ -234,6 +234,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R14 | 11-12 01:30 | A4g：定位到 `WSAEAFNOSUPPORT(10047)`（重绑后 sendto 地址族不一致）；SendTo 错误域已修 | 🟡 `538f4c8` |
 | R15 | 11-12 03:00 | A4h：重绑拒绝改变地址族（`WSAEAFNOSUPPORT 10047`）→ p2p 八测试双平台全绿 | ✅ `1ca9d9c` |
 | R16 | 11-12 03:10 | **p2p 拆门**：根 CMakeLists 不再关闭任何模块 | ✅ `39f2379` |
+| R17 | 11-12 03:30 | **bento 全量构建**：44/44 TU MSVC 实测可编译，删「仅 error」子集分支 | ✅ `ee89933` |
 
 ---
 
@@ -249,6 +250,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
 | 11-12 01:45 | R3 platform | agent 失败无汇报但留下完整改动（SO_LINGER 污染 accepted 连接的真 bug + 618 行测试）；我验收：`--target all -j4` 100% + `ctest -R "platform|tunnel|network"` 13/13 | `d5f2377` |
 | 11-12 02:30 | scheduler 修复验收 | P0 跨 M resume + P1×4（`d34bb18`）；Linux `ctest -R fiber` **11/11**；A/B 基线 32/32 | `d34bb18` |
+| 11-12 03:30 | **bento 全量构建** | 逐 TU 探测 **44/44 MSVC 可编译**（cmake 原注释的「3 个 Linux 专属」已被各自 `#if _WIN32` 覆盖）；删 Windows 子集分支；Windows `go2cpp_bento.lib` **11.78 MB**；Linux `bento_http_server` 单跑 0.27s 通过（一次超时是并发噪声） | `ee89933` |
 | 11-12 03:10 | **p2p 收口** | 地址族防御（`1ca9d9c`）+ 拆门（`39f2379`）；Windows 八测试：stun 2005/0、cross 289/0、relay_refresh 46/0、peer_validation、tcp_punch skip、interprocess SKIP、p2p 94/0、ice 147/0；Linux 8/8 | `39f2379` |
 | 11-12 02:45 | **rpc 跨平台收口** | 24 处 POSIX 全迁 platform；**MSVC 传统预处理器让 rpc 测试根本无法编译**（`__VA_ARGS__` 被当单参数）/Zc:preprocessor 修复；新测试 134 checks + 变异 3/3 红；Linux 285/285、Windows 134/134 + 1457/1457 + 端到端 121/121；根 CMakeLists 不再关 rpc | `845db09` |
 | 11-12 02:00 | R3 kv | P0×2 + P1×3 全修；ASan 复现 Get 快路径 UAF、目录 fsync 用 strace 证实；与 os agent 的 SyncDirectoryPath 合并（重复函数已撤回）；Linux storage **8/8**、Windows 4/5 | `adb83dc` |
