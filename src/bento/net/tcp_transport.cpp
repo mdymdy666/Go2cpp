@@ -205,10 +205,7 @@ WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, in
         entry.fd = ToNative(fd);
         entry.events = events;
         entry.revents = 0;
-                     static_cast<unsigned long long>(entry.fd), static_cast<unsigned>(entry.events),
-                     wait_ms);
         const int rc = ::poll(&entry, 1, wait_ms);
-                     static_cast<unsigned>(entry.revents));
         if (rc > 0) {
             return WaitStatus::kReady;
         }
@@ -281,7 +278,6 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
             ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
         if (rc != 0) {
             const int connect_error = LastSocketError();
-                         static_cast<int>(::WSAGetLastError()));
             // EINPROGRESS：连接异步进行；EINTR：被信号中断但连接仍在进行。
             // 两者都继续走 poll(POLLOUT) + SO_ERROR，不能重新 connect。
             if (connect_error != EINPROGRESS && connect_error != EWOULDBLOCK &&
