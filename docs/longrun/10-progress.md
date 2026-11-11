@@ -223,6 +223,36 @@ B. WSAEINVAL 重算集合后重试一次；C. 负值出口也 `expire_timers()`�
 
 ---
 
+## 本轮（L08 · 2026-11-12 02:50）
+
+**目标**：修 peer 在线判定 TOCTOU。
+
+**尝试 A（已回滚）**：把 `PeerKnown`/`ConnectedSnapshot` 改为查 `hub->peer_connected`/`PeerIds` 过滤。
+结果 **0/5 PASS**：case1 一次 59101ms、case4 一次 58329ms——每次 Send 多两次 hub 锁 + `PeerIds()` O(n) 遍历，
+广播路径锁争用爆炸。**结论：方向对、实现太贵**；已 `git checkout` 回滚，基线未破坏。
+
+**R1 只读审查（独立 agent，HEAD `ebcd9b5`）**：先纠正前提——hub 没有 `m_connected`，只有
+`m_peers[*].state` 与 `m_active_peers`（`peer_hub.hpp:388/394`）；`m_connected` 只在 LinkServer
+（`link_server.cpp:351`），是**双视图**。不一致窗口五处：
+1. `peer_hub.cpp:1481/905` 置 kTimedOut/kClosed → `link_server.cpp:485` 回调才 erase；RunOnce 全程持 hub 锁
+   （`:2161`），窗口放大到整轮 → `HasPeer=true` 但 `peer_state=kTimedOut`，Send 过 PeerKnown 后 hub 返 kError→kFailed。
+2. `link_server.cpp:346` 快照 → `:349/296` Send 再查 PeerKnown 期间 peer 被擦除 → Broadcast 漏投、
+   `broadcast_deliveries` 与 `sends_not_connected` 一起失真（正是 case4 现象）。
+3. `peer_hub.cpp:1362-1381` MarkConnected 先置 kConnected 再回调 → `link_server.cpp:467` 才插入 → 漏新 peer。
+4. `peer_hub.cpp:372-382` 回调内 Close 只置 kClosed 不回调 → `m_connected` 幽灵在线，Send 全 kFailed。
+5. `link_server.cpp:289` Stop 后 m_running=false → not-connected（语义正确，但混入测试失败面）。
+
+**Broadcast 计数语义**：返回「逐 peer Send 返回 kOk 的个数」=成功入队数，不是在线数/送达数；
+测试断言 `datagram_delivered == kClients` 隐含「快照到 Send 完成期间无 peer 离开且无背压」，**前提过强**。
+
+**下一轮修法（最小、每 Send 只一次 hub 锁）**：
+- `Send` 去掉前置 `PeerKnown`，直接 `TrySendStream`；`kError` 时 `hub->peer_connected(peer) ? kFailed : kNotConnected`；
+- `HasPeer`/`Peers`/`peer_count`/`Stats.active_peers` 统一读 hub（删 `m_connected` 的判定职责，只留回调去重）；
+- Broadcast 强一致要么在 hub 内一次持锁完成快照+入队，要么测试先断言 `Peers().size()==kClients`；
+- 锁序：禁止持 `m_state_mutex` 调 hub（唯一序 hub → state）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
