@@ -41,6 +41,7 @@
 #pragma once
 
 #include "go2cpp/go/error.go.hpp"
+#include "go2cpp/go/net_error.hpp"
 #include "go2cpp/go/time.go.hpp"
 #include "go2cpp/network/address.hpp"
 #include "go2cpp/network/socket.hpp"
@@ -212,25 +213,61 @@ private:
     std::optional<Time> m_deadline;
 };
 
-/** @brief errno → error；超时类错误统一映射到 `ErrDeadlineExceeded`。 */
-inline error MapSocketError(int code, const char* operation) {
+/**
+ * @brief errno → 结构化 `OpError`；超时/关闭仍保留哨兵语义。
+ *
+ * @param code [in] 平台原生码（errno / WSA）；0 表示成功。
+ * @param operation [in] 动作名，"read"/"write"/"dial" 等。
+ * @param network [in] 网络类型（"tcp"/"udp"），写入 `OpError.Net`；可为空。
+ * @param address [in] 地址文本，写入 `OpError.Addr`；可为空。
+ * @return 失败时非空的 `OpError`；`Timeout()`/`Temporary()` 由底层码判定。
+ *
+ * @note 超时仍返回 `ErrDeadlineExceeded()` 哨兵、关闭仍是 `ErrClosed()`，
+ *       因此既有 `go::Is(err, go::ErrDeadlineExceeded())` 不受影响；
+ *       同时把码显式写进 `OpError`，`IsTimeout()` 在没有哨兵断言时也成立。
+ */
+inline error MapSocketError(int code, const char* operation,
+                            std::string network = {}, std::string address = {}) {
     if (code == 0) {
         return {};
     }
     if (code == ETIMEDOUT || code == EAGAIN || code == EWOULDBLOCK ||
         code == EINPROGRESS || code == EALREADY) {
-        return ErrDeadlineExceeded();
+        return ToLegacy(
+            NewOpError(operation, std::move(network), std::move(address),
+                       go2cpp::error::NewError("i/o timeout", ErrorCode::kTimeout)),
+            ErrDeadlineExceeded());
     }
     if (code == EBADF || code == ENOTCONN || code == EPIPE) {
-        return ErrClosed();
+        return ToLegacy(
+            NewOpError(operation, std::move(network), std::move(address),
+                       go2cpp::error::NewError("use of closed network connection",
+                                               ErrorCode::kIOError)),
+            ErrClosed());
     }
-    if (code == ECONNREFUSED) {
-        return New(std::string(operation) + ": connection refused");
+    // 只放「原因」文本：`operation` 前缀由 `OpError::Message()` 统一拼接，
+    // 这里再带一次会得到 "dial: dial: connection refused"。
+    std::string text;
+    // Windows 的 socket 错误是 WSA 码（10061/10054），与 CRT errno
+    // （ECONNREFUSED=100）是两套值；两个都认，避免落入 strerror 的
+    // "Unknown error"。
+    if (code == ECONNREFUSED
+#ifdef _WIN32
+        || code == WSAECONNREFUSED
+#endif
+    ) {
+        text = "connection refused";
+    } else if (code == ECONNRESET
+#ifdef _WIN32
+               || code == WSAECONNRESET
+#endif
+    ) {
+        text = "connection reset by peer";
+    } else {
+        text = std::strerror(code);
     }
-    if (code == ECONNRESET) {
-        return New(std::string(operation) + ": connection reset by peer");
-    }
-    return New(std::string(operation) + ": " + std::strerror(code));
+    return ToLegacy(NewOpError(operation, std::move(network),
+                               std::move(address), code, std::move(text)));
 }
 
 /** @brief 解析 `host:port` / `[::1]:port` / `:port`。 */

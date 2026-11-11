@@ -105,7 +105,6 @@ public:
     virtual Ptr broadcast_address(std::uint32_t prefix_len) const = 0;
     virtual Ptr network_address(std::uint32_t prefix_len) const = 0;
     virtual Ptr subnet_mask(std::uint32_t prefix_len) const = 0;
-    static Ptr Create(const char* address, std::uint16_t port = 0);
 };
 
 /** @brief IPv4 地址。prefix_len 取值 0 到 32。 */
