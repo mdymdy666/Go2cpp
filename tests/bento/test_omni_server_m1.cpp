@@ -941,6 +941,7 @@ void TestHttpConcurrentClients() {
         threads.emplace_back([&, client_index]() {
             HttpClient client;
             if (!client.Connect(server->Port())) {
+                std::fprintf(stderr, "[conc] client=%d connect failed\n", client_index);
                 failures.fetch_add(1);
                 return;
             }
@@ -949,11 +950,16 @@ void TestHttpConcurrentClients() {
                                          std::to_string(request_index);
                 Response response;
                 if (!client.Send(GetRequest(path)) || !client.ReadResponse(response)) {
+                    std::fprintf(stderr, "[conc] client=%d req=%d io failed\n",
+                                 client_index, request_index);
                     failures.fetch_add(1);
                     return;
                 }
                 if (response.status != Status::OK ||
                     response.body != ("path=" + path)) {
+                    std::fprintf(stderr, "[conc] client=%d req=%d status=%d body=%s\n",
+                                 client_index, request_index,
+                                 static_cast<int>(response.status), response.body.c_str());
                     failures.fetch_add(1);
                 }
             }
