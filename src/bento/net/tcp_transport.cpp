@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -23,10 +24,26 @@
 #include <string>
 #include <vector>
 
+#include "go2cpp/platform/last_error.hpp"      // WsaToErrno（connect 的错误域）
+#include "go2cpp/platform/socket_compat.hpp"  // CloseSocket
 #include "go2cpp/platform/socket_option.hpp"
 
 namespace go2cpp::bento::net {
 namespace {
+
+/// @brief 取最近一次 socket 调用的错误码，归一到 errno 语义。
+///
+/// ## 定位
+/// Windows 的 socket 错误写在 WSAGetLastError；`errno` 在非阻塞 `connect`
+/// 这类路径上经常是 0（实测 `errno=0 wsa=10035`）。若直接读 `errno`，
+/// 「连接正在进行」会被误判成硬失败，于是每个连接都被立刻关掉重试。
+int LastSocketError() noexcept {
+#if defined(_WIN32)
+    return go2cpp::platform::WsaToErrno(::WSAGetLastError());
+#else
+    return errno;
+#endif
+}
 
 #if defined(_WIN32)
 /// @brief 进程级 Winsock 初始化（**文件作用域静态对象**）。
@@ -188,7 +205,10 @@ WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, in
         entry.fd = ToNative(fd);
         entry.events = events;
         entry.revents = 0;
+                     static_cast<unsigned long long>(entry.fd), static_cast<unsigned>(entry.events),
+                     wait_ms);
         const int rc = ::poll(&entry, 1, wait_ms);
+                     static_cast<unsigned>(entry.revents));
         if (rc > 0) {
             return WaitStatus::kReady;
         }
@@ -253,32 +273,33 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
         }
         if (!SetNonBlocking(fd)) {
             last_error = errno;
-            (void)::close(ToNative(fd));
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
 
         const int rc =
             ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
         if (rc != 0) {
-            const int connect_error = errno;
+            const int connect_error = LastSocketError();
+                         static_cast<int>(::WSAGetLastError()));
             // EINPROGRESS：连接异步进行；EINTR：被信号中断但连接仍在进行。
             // 两者都继续走 poll(POLLOUT) + SO_ERROR，不能重新 connect。
             if (connect_error != EINPROGRESS && connect_error != EWOULDBLOCK &&
                 connect_error != EINTR) {
                 last_error = connect_error;
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 continue;
             }
 
             int wait_error = 0;
             const WaitStatus status = WaitFor(fd, POLLOUT, deadline, &wait_error);
             if (status == WaitStatus::kTimeout) {
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 return Result{Code::kTimeout, ETIMEDOUT, 0};
             }
             if (status == WaitStatus::kError) {
                 last_error = wait_error;
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 continue;
             }
 
@@ -286,12 +307,12 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
             socklen_t so_length = sizeof(so_error);
             if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
                 last_error = errno;
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 continue;
             }
             if (so_error != 0) {
                 last_error = so_error;
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 continue;
             }
         }
@@ -329,7 +350,7 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         }
         if (!SetNonBlocking(fd)) {
             last_error = errno;
-            (void)::close(ToNative(fd));
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
 
@@ -341,7 +362,7 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         int reuse_error = 0;
         if (!go2cpp::platform::SetReuseAddr(fd, &reuse_error)) {
             last_error = reuse_error;
-            (void)::close(ToNative(fd));
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
         if (entry.storage.ss_family == AF_INET6) {
@@ -352,12 +373,12 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
 
         if (::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
             last_error = errno;
-            (void)::close(ToNative(fd));
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
         if (::listen(ToNative(fd), backlog) != 0) {
             last_error = errno;
-            (void)::close(ToNative(fd));
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
 
@@ -396,7 +417,7 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
         if (IsValidSocket(fd)) {
             if (!SetNonBlocking(fd)) {
                 const int error = errno;
-                (void)::close(ToNative(fd));
+                go2cpp::platform::CloseSocket(fd);
                 return Result{Code::kError, error, 0};
             }
             return accepted->Adopt(fd);
@@ -526,7 +547,7 @@ Result TcpTransport::ShutdownWrite() {
 
 Result TcpTransport::Close() {
     if (IsValidSocket(m_fd)) {
-        (void)::close(ToNative(m_fd));
+        go2cpp::platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
     m_listening = false;
@@ -564,7 +585,7 @@ Result TcpTransport::LocalEndpoint(Endpoint* endpoint) const {
 
 Result TcpTransport::Adopt(SocketHandle fd) noexcept {
     if (IsValidSocket(m_fd)) {
-        (void)::close(ToNative(fd));
+        go2cpp::platform::CloseSocket(fd);
         return Result{Code::kError, EALREADY, 0};
     }
     SetNoDelay(fd);
