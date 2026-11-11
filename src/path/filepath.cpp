@@ -813,12 +813,21 @@ std::string Base(std::string_view path) {
 
 std::string Dir(std::string_view path) {
 #ifdef _WIN32
-    // 与 Go 1.4 filepath.Dir 对齐：`return vol + Clean(path[len(vol):i+1])`。
+    // 与 **Go 1.27** 对齐（`internal/filepathlite/path.go:251-263`）：
+    //   vol = VolumeName(path); dir = Clean(path[len(vol):i+1])
+    //   if dir == "." && len(vol) > 2 { return vol }   // UNC 根，不加 "."
+    //   return vol + dir
     // 只做 `Clean(Split(path).first)` 会丢掉卷名 —— `Dir("C:")` 会变成 "."，
     // Go 返回 "C:."（卷名 + Clean("") 的 "."）。
     const std::size_t vol_len = WinVolumeLen(path);
     const std::string vol(path.substr(0, vol_len));
-    return vol + Clean(Split(path).first.substr(vol_len));
+    const std::string dir = Clean(Split(path).first.substr(vol_len));
+    // UNC 根（`\\host\share`，vol_len > 2）：Clean 出 "." 时返回纯卷名，
+    // 否则会得到 `\\host\share\.` —— Go 1.27 专门加了这条。
+    if (dir == "." && vol_len > 2) {
+        return vol;
+    }
+    return vol + dir;
 #else
     return go2cpp::path::Dir(path);
 #endif
@@ -829,6 +838,12 @@ bool IsAbs(std::string_view path) {
     const std::size_t volume = WinVolumeLen(path);
     if (volume == 0) {
         return false;
+    }
+    // 与 **Go 1.27** 对齐（`internal/filepathlite/path_windows.go:184-197`）：
+    // 以双分隔符开头的卷名（UNC `\\host\share`）**本身就是绝对路径**。
+    // Go 1.4 没有这条（会剥掉卷名后因 `path==""` 返回 false），1.27 补上了。
+    if (path.size() >= 2 && IsWinSep(path[0]) && IsWinSep(path[1])) {
+        return true;
     }
     path.remove_prefix(volume);
     if (path.empty()) {
