@@ -430,6 +430,12 @@ case1 的某一步（L11 的 `[begin]` 显示能进 case1，但这次零输出�
 **下一轮**：在 case4 每次 `Connect` 后打印 `events.DisconnectedCount()` + `LastDisconnectReason()`，
 以及 `server.PeerCount()`，把「3 个 peer 何时消失」钉到具体一秒/一个步骤。
 
+**WebRTC 文档第二遍复核（01–03，子 agent）**：核对 **173 条**（46/82/45），修正事实 **26 条**（6/12/8）；
+每份末尾新增「第二遍复核记录」。关键过时结论：① 01 的「12B 帧头」实为 **16B**
+（`protocol.hpp:107 kFrameHeaderBytes=16`）；② 01 的「srtp grep 命中在 signaling.cpp」实测 src/include **0 命中**；
+③ 01/02 的「p2p 16 个文件」实为 **15**。另有 ~10 处行号修正（`p2p_channel.cpp:395→393` 等）。
+未核实：libwebrtc 行号沿用首轮（未重拉源码）。
+
 ---
 
 ## 当前状态

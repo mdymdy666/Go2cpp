@@ -1,7 +1,7 @@
 # 03 · DTLS-SRTP：握手、密钥导出与 SRTP/SRTCP 保护
 
 > 基线：libwebrtc `webrtc-sdk/webrtc@main`（2026-11-12 拉取，HTTP 200）
-> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `699e96a`
+> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`
 > 引用约定见 [`README.md`](./README.md) §4。RFC 章节号来自本地 `rfc5764.txt` / `rfc3711.txt` / `rfc7714.txt` 的标题行核对。
 
 ---
@@ -84,7 +84,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/dtls_tr
 
 ```cpp
 std::string fingerprint = "sha-256 ";   // :229
-std::uniform_int_distribution<int> distribution(0, 255);  // :230
+std::uniform_int_distribution<int> distribution(0, 255);  // :228
 ```
 
 即：本项目 SDP 里的 `a=fingerprint` 与任何真实证书无关，**不能用于校验**。这是「不能与浏览器互通」的直接原因之一。
@@ -137,7 +137,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/rtc_base/openssl
 `IsGcmCryptoSuite`（:83）判断是否 GCM；名字常量在 `:22-25`。
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/rtc_base/ssl_stream_adapter.cc`
 
-**本项目**：无 `use_srtp`，无 profile 概念。`src/media/signaling.cpp` 的 SDP `m=` 行写的是 `UDP/TLS/RTP/SAVPF`（示例见 `signaling.hpp:33`），
+**本项目**：无 `use_srtp`，无 profile 概念。`src/media/signaling.cpp` 的 SDP `m=` 行写的是 `UDP/TLS/RTP/SAVPF`（示例见 `signaling.hpp:23`），
 但没有任何代码处理 SAVPF 的密钥材料。
 
 ---
@@ -277,14 +277,14 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/dtls_srtp_tra
 
 ## 8. 本项目对照
 
-### 8.1 `src/bento/net/crypto.cpp`（2449 行）
+### 8.1 `src/bento/net/crypto.cpp`（2470 行）
 
 已有：
 
 | 能力 | 入口（行） | 说明 |
 |---|---|---|
-| ChaCha20 块函数/多路 SIMD | `:120`（`ChaCha20Permute`）、`:168`（`ChaCha20Permute4`） | RFC 8439 §2.3 |
-| Poly1305 | `:200`（`Poly1305Ctx`）、`:223`（`Poly1305Init`） | RFC 8439 §2.5 |
+| ChaCha20 块函数/多路 SIMD | `:121`（`ChaCha20Permute`）、`:172`（`ChaCha20Permute4`） | RFC 8439 §2.3 |
+| Poly1305 | `:205`（`Poly1305Ctx`，SIMD 分支另见 `:347`）、`:223`（`Poly1305Init`） | RFC 8439 §2.5 |
 | AEAD 封装 | `SealFrame`（:2292）、`OpenFrame`（:2321）、`AeadOpen`（:1934） | 帧级，不是 RTP 包级 |
 | HChaCha20 KDF | `DeriveHandshakeKey`（:1964） | 用于握手密钥派生 |
 | 重放窗口 | `ReplayWindow`（:2044/:2064/:2082） | 64 位，见 §6.4 |
@@ -320,12 +320,12 @@ RFC 7748 的 X25519 已实现：`ScalarMult`（:203，Montgomery ladder）、`X2
 
 ### 8.5 `src/media/signaling.cpp` 的占位指纹
 
-见 §3.2。`a=fingerprint` 字段存在，但值是随机数（`:229-236`）；`a=setup` 只做字符串协商（`:294`/`:500`）。
+见 §3.2。`a=fingerprint` 字段存在，但值是随机数（`:229-237`）；`a=setup` 只做字符串协商（`:294`/`:500`）。
 因此**即使将来补上 DTLS，现有 SDP 的指纹也必须替换为真实证书指纹**，否则对端一定校验失败。
 
 ### 8.6 已有的 OpenSSL（可复用性）
 
-`src/network/http2/tls_transport.cpp`（约 700 行）已链接 OpenSSL，使用 `SSL_CTX_new`/`SSL_set_fd`/`X509` 等；
+`src/network/http2/tls_transport.cpp`（784 行）已链接 OpenSSL，使用 `SSL_CTX_new`/`SSL_set_fd`/`X509` 等；
 它是 **TLS**（HTTP/2），不是 DTLS，但提供了「在本项目里用 OpenSSL 做握手的工程样本」。
 URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp:152`（`SSL_set_fd` 回退路径）。
 **注意**：它依赖系统 OpenSSL 头（`tls_transport.cpp:17-19`），而 libwebrtc 用 BoringSSL；两者 API 接近但
@@ -343,7 +343,7 @@ URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp
 | 密钥导出 | `dtls_srtp_transport.cc::ExtractParams`:204，`:234` | 无 | 无 `EXTRACTOR-dtls_srtp` | `SSL_export_keying_material(ssl, out, 2*(k+s), "EXTRACTOR-dtls_srtp", NULL, 0, 0)` |
 | 密钥安装 | `srtp_session.cc::SetKey`:331 / `DoSetKey`:263 | 无 | 无 SRTP session | 先用 libsrtp2 或自研 AES-CM 建 session |
 | SRTP 加密 | `srtp_transport.cc::ProtectRtp`:376 | `crypto.cpp:2292`（帧级 AEAD） | 不是 RTP 包级 | 实现 RFC 3711 §4.1.1 的 AES-CM（IV = f(salt, SSRC, index)） |
-| SRTP 认证 | libsrtp HMAC-SHA1（AES-CM profile） | Poly1305（`crypto.cpp:200`） | 算法不兼容 WebRTC profile | 实现 HMAC-SHA1 截断 80/32（RFC 3711 §4.2.1） |
+| SRTP 认证 | libsrtp HMAC-SHA1（AES-CM profile） | Poly1305（`crypto.cpp:205`） | 算法不兼容 WebRTC profile | 实现 HMAC-SHA1 截断 80/32（RFC 3711 §4.2.1） |
 | ROC/索引 | `srtp_session.cc:257`（`rdbx` → index） | 无（32 位帧序号） | 无法处理 RTP 乱序/回绕 | 实现 48 位索引与 ROC 推断（RFC 3711 §3.3.1） |
 | 重放窗口 | `policy.window_size = 1024`（:291） | 64 位（`crypto.hpp:246`） | 窗口小、无重传放行 | 扩到 1024，并对「已认证的重传包」放行（配合 NACK） |
 | SRTCP | `ProtectRtcp`:398 + E-flag（libsrtp） | 无 RTCP | 无 SRTCP | 先有 RTCP 复合包，再做 SRTCP |
@@ -377,3 +377,35 @@ URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp
 
 > 仍成立的硬缺口：DTLS 握手、证书/指纹、`use_srtp`、`EXTRACTOR-dtls_srtp`、SRTP/SRTCP 包级保护、ROC/重放窗口。
 > 这六项任一缺失都无法与浏览器建立可用的媒体通道。
+
+## 12. 第二遍复核记录（2026-11-12）
+
+> 复核基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`（v1 写作时为 `699e96a`）。方式：逐条 `sed -n` 抽样 + `grep` 复跑。
+> 统计口径同 01/02：带文件名引用 + 裸 `:NNN` 引用分别计数。
+
+- **核对条数**：45 条引用（7 条带文件名 + 38 条裸 `:NNN`；§8 三张表、§9 矩阵 12 行逐行核对）。libwebrtc 侧行号沿用首轮抓取结果，本轮未重拉源码。
+- **修正条数**：8 条事实（10 处文字）。
+
+| # | 位置 | 原文 | 修正后 | 证据 |
+|---|---|---|---|---|
+| 1 | 头部基线 | HEAD `699e96a` | `fa6d826` | `git log --oneline -1` |
+| 2 | §3.2 `:230` | `uniform_int_distribution` 在 `:230` | `:228` | `signaling.cpp:228` 为分布构造，`:230` 是 `for` 循环 |
+| 3 | §4.2 | SDP `m=` 示例在 `signaling.hpp:33` | `:23` | `:23` 为 `m=video 9 UDP/TLS/RTP/SAVPF 96`；`:33` 是 `a=setup:actpass` |
+| 4 | §8.1 标题 | `crypto.cpp`（2449 行） | 2470 行 | `wc -l src/bento/net/crypto.cpp` = 2470 |
+| 5 | §8.1 表 | `ChaCha20Permute` `:120` | `:121` | `:121` 为定义行 |
+| 6 | §8.1 表 | `ChaCha20Permute4` `:168` | `:172` | `:172` 为定义行 |
+| 7 | §8.1 表 | `Poly1305Ctx` `:200` | `:205`（SIMD 分支另见 `:347`） | `:205` 为 `struct Poly1305Ctx` |
+| 8 | §9 矩阵 | Poly1305 引 `crypto.cpp:200` | `crypto.cpp:205` | 同上 |
+| 9 | §8.6 | `tls_transport.cpp`（约 700 行） | 784 行 | `wc -l` = 784 |
+| 10 | §8.5 | 指纹随机值 `:229-236` | `:229-237` | 循环体 `:230`–`:237`，`:238` 为 `return` |
+
+- **已验证仍成立的核心断言**：
+  - 无 SRTP：`grep -rni srtp src/ include/` = 0 命中（§6）。
+  - 无 AES-GCM / HKDF：`grep -rni 'aes_gcm\|aes-gcm'` = 0，`grep -rni hkdf` = 0（§8.1）。
+  - `dtls` 的 49 处命中全部来自 `signaling.cpp` 的 `DtlsSetup` SDP 字符串协商（`:294`/`:500`），无握手实现（§3.1）。
+  - `a=fingerprint` 仍是随机占位：`signaling.cpp:226` `GenerateFingerprint`，`:229` 写 `"sha-256 "` 前缀后填 32 个随机字节。
+  - 重放窗口 64 位：`crypto.hpp:246` `kWindow = 64`；`ReplayWindow::Reset/WouldAccept/Accept` 在 `crypto.cpp:2044`/`:2064`/`:2082`。
+- **未修正 / 保留原结论**：
+  - `crypto.cpp:2292`（`SealFrame`）、`:2321`（`OpenFrame`）、`:1934`（`AeadOpen`）、`:1964`（`DeriveHandshakeKey`）、`:1754`（`SecureRandomBytes`）、`crypto.hpp:204`（`ConstantTimeEqual16`）复核全部仍指向真实定义，未改。
+  - `keystore.cpp:394`/`:398`/`:411`/`:535`、`keystore.hpp:6`、`x25519.cpp:203`/`:293`、`link.cpp:3402`/`:3422`/`:2378`/`:1838`/`:240`、`peer_hub.cpp:1886`/`:2053`/`:690`、`tls_transport.cpp:17-19` 复核仍正确，未改。
+  - libwebrtc 侧（`srtp_session.cc`、`dtls_srtp_transport.cc`、`ssl_stream_adapter.cc`、`openssl_stream_adapter.cc`）行号本轮未重拉源码核对。

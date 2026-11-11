@@ -1,7 +1,7 @@
 # 01 · WebRTC 端到端数据流与本项目分层对比
 
 > 基线：libwebrtc `webrtc-sdk/webrtc@main`（2026-11-12 逐文件拉取，HTTP 200）
-> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `699e96a`
+> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`
 > 引用约定见 [`README.md`](./README.md) §4：每条机制给「文件:函数:行 + URL」或 RFC 章节；本项目给 `文件:行`。
 
 ---
@@ -57,7 +57,7 @@
         │ MediaHeader + payload
         ▼
 [Bento VideoChannel 1200B 分片] src/media/transport.cpp（UdpVideoSender）
-        │ 12B 帧头 + flags + SACK/ACK
+        │ 16B 帧头（含 4B conn_id）+ flags + SACK/ACK
         ▼
 [明文 UDP] （无 SRTP）
         │
@@ -123,7 +123,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/modules/rtp_rtcp
 
 **本项目现状**
 - 音频：`src/media/audio.cpp:1930`（`EncodeRtpHeader`，标准 12B 头）、`:1958`（`AudioRtpPacketizer`）。**但**每个 RTP 负载前有 4B 自定义分片头 `[u16 frag_index][u16 frag_total]`（`audio.hpp:424` 注释），不是 Opus/RTP 标准打包。
-- 视频：无 RTP。视频走 Bento `VideoChannel` 分片（`src/media/transport.cpp` 的 `UdpVideoSender`），线上格式是 12B 帧头（magic/version/type/flags/length…，见 `include/go2cpp/bento/net/protocol.hpp:13`）。
+- 视频：无 RTP。视频走 Bento `VideoChannel` 分片（`src/media/transport.cpp` 的 `UdpVideoSender`），线上格式是 16B 帧头（ver/type/chan/flags/conn_id/seq/dep_seq，`kFrameHeaderBytes = 16`，见 `include/go2cpp/bento/net/protocol.hpp:6`/`:107`）。
 - 无 RTP 扩展（abs-send-time / transport-cc / MID/RID），无 CSRC/CC 处理（`audio.cpp` 的解码只接受 `P=X=CC=0`）。
 
 **差距**：视频要接 WebRTC 必须新增 RFC 3550 打包 + RFC 6184/VP8 分片；音频的 4B 私有分片头要去掉。
@@ -139,7 +139,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/srtp_session.
 **标准**：RFC 3711（SRTP/SRTCP）、RFC 7714（AES-GCM）、RFC 5764（DTLS-SRTP 密钥导出）。详见 [`03-dtls-srtp.md`](./03-dtls-srtp.md)。
 
 **本项目现状**
-- **无 SRTP**：`grep -rni 'srtp' src/ include/` 的命中全部在 `src/media/signaling.cpp` 的 SDP 字段注释（`a=fingerprint` 占位），没有任何加解密实现。
+- **无 SRTP**：`grep -rni 'srtp' src/ include/` **0 命中**（SDP 里的 `a=fingerprint` 只是占位字段，没有任何加解密实现）。
 - 媒体面长期明文：`src/media/transport.cpp` 直接 `sendto`。
 - Bento 的 Link/PeerHub 有 ChaCha20-Poly1305（`src/bento/net/crypto.cpp:2292`），但那是**帧级 AEAD**，不保护 RTP 头/序号，也不兼容 SRTP。
 
@@ -223,7 +223,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 
 **本项目现状**
 - `src/media/codec.cpp:277`（`RawI420Decoder::Decode`）、`:316`（`RawBgraDecoder::Decode`）。
-- 渲染：`src/media/render.cpp:278`（`CreateSdlRenderer`）、`:302`（`CreateHeadlessRenderer`）；无 GPU 纹理上传，SDL 纹理路径见 `:123`。
+- 渲染：`src/media/render.cpp:278`（`CreateSdlRenderer`）、`:302`（`CreateHeadlessRenderer`）；无 GPU 纹理上传，SDL 纹理路径见 `:239`（`SDL_CreateTexture`）。
 
 **差距**：无「解码后回调/编码后回调」双出口（libwebrtc 的 `VideoSinkInterface` 与 encoded-frame callback）；渲染是 CPU 拷贝。
 
@@ -295,7 +295,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 | 旧说法 | 复核结果 | 证据 |
 |---|---|---|
 | 「无 jitter buffer」（`docs/modules/webrtc-media.md:224`） | 已过时 | `src/media/jitter_buffer.cpp:88/:175/:302` |
-| 「无 ICE/STUN/TURN」（`docs/reports/2026-11-01-webrtc-survey.md:65-66`） | 已过时 | `src/p2p/` 16 个文件；`p2p_channel.cpp:1625`、`turn_client.cpp:203` |
+| 「无 ICE/STUN/TURN」（`docs/reports/2026-11-01-webrtc-survey.md:65-66`） | 已过时 | `src/p2p/` 15 个文件；`p2p_channel.cpp:1625`、`turn_client.cpp:203` |
 | 「RTP/RTCP ❌」（`docs/reports/vs-webrtc.md:113`） | 部分过时 | 音频有标准 RTP 头（`audio.cpp:1930`）；视频仍无 |
 | 「加密 ❌」（`vs-webrtc.md:124`） | 部分过时 | Bento 帧级 AEAD 已有（`crypto.cpp:2292`）；SRTP 仍无 |
 
@@ -305,3 +305,26 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 
 - 协议细节见 [`02-ice-stun-turn.md`](./02-ice-stun-turn.md) 与 [`03-dtls-srtp.md`](./03-dtls-srtp.md)。
 - v2 将补 `04-rtp-rtcp.md`（RTP 头/扩展/RTCP 反馈）与 `05-jitter-nack-fec.md`（帧级重排与 NACK 取舍），计划见 [`README.md`](./README.md) §3.2。
+
+## 12. 第二遍复核记录（2026-11-12）
+
+> 复核基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`（v1 写作时为 `699e96a`；`8245b8d..fa6d826` 间 `src/p2p`、`src/media`、`src/bento/net/crypto.cpp`、`keystore.cpp` 均无 diff，行号差异来自首轮取行误差而非代码改动）。方式：逐条 `sed -n` 抽样 + `grep` 复跑。
+> 统计口径：文档内带文件名的 `file:line` 引用（27 条）与裸行号 `:NNN` 引用（19 条）分开计数；02/03 的条数同此口径，数字均为复核起点（修改前）的统计。
+
+- **核对条数**：46 条引用（27 条带文件名 + 19 条裸 `:NNN`）。本项目引用全部实际比对；libwebrtc 侧行号沿用首轮抓取结果，本轮未重拉源码。
+- **修正条数**：6 条事实（6 处文字）。
+- **回滚 2 处误判**：`audio.hpp:424`、`pipeline.hpp:29` 首轮判为错行，复核后原文正确（424 是 `@details 分片头 [u16 frag_index][u16 frag_total]`；29 是「关键帧可达 115KB」），已恢复原文。
+
+| # | 位置 | 原文 | 修正后 | 证据 |
+|---|---|---|---|---|
+| 1 | 头部基线 | HEAD `699e96a` | HEAD `fa6d826` | `git log --oneline -1` |
+| 2 | `:60`、`:126` | 12B 帧头（magic/version/type/flags/length…） | 16B 帧头（ver/type/chan/flags/conn_id/seq/dep_seq） | `protocol.hpp:107` `kFrameHeaderBytes = 16`；`conn_id` 为 P2 新增 4B 字段 |
+| 3 | `:126` | 帧头引用 `protocol.hpp:13` | `protocol.hpp:6`/`:107` | `:13` 是 flags 字段说明行，不是帧头定义 |
+| 4 | `:142` | 「`grep -rni 'srtp'` 命中全部在 signaling.cpp」 | 「0 命中」 | `grep -rni srtp src/ include/` 计数 0 |
+| 5 | `:226` | SDL 纹理路径 `:123` | `:239`（`SDL_CreateTexture`） | `render.cpp:123` 是 `SDL_CreateRenderer` |
+| 6 | `:298` | `src/p2p/` 16 个文件 | 15 个 | `ls src/p2p` 计数 15 |
+
+- **未修正 / 保留原结论**：
+  - §2.9、§5「无解码后回调/编码后回调双出口」保留：`MediaReceiver::OnEncodedFrame`（`pipeline.cpp:355`）是私有成员，`sfu.hpp:105` 的 `SfuFragmentSink` 是分片级转发回调，二者都不等于 libwebrtc `VideoSinkInterface` 那样的公开解码后分发接口。
+  - 「无 SRTP（明文）」「视频无 RTP」「无 RTCP NACK」复跑 `grep` 仍成立：`srtp`、`nack` 在 `src/`、`include/` 的媒体路径均无实现命中。
+  - 采集「无设备枚举/热插拔」「无摄像头路径」未变（`src/media` 仍只有 `capture_x11`/`capture_synthetic`）。

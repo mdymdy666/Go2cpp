@@ -1,7 +1,7 @@
 # 02 · ICE / STUN / TURN：完整流程与 libwebrtc 源码对照
 
 > 基线：libwebrtc `webrtc-sdk/webrtc@main`（2026-11-12 拉取，HTTP 200）
-> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `699e96a`
+> 本项目：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`
 > 引用约定见 [`README.md`](./README.md) §4。RFC 章节号来自本地 `rfc8445.txt` / `rfc8489.txt` / `rfc8656.txt` 的标题行核对。
 
 ---
@@ -76,7 +76,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/port.cc
 **RFC 8445** §5.1.1（Gathering Candidates）、§5.1.1.1（Host Candidates）：每个启用地址一个 host 候选，端口来自实际 socket。
 
 **本项目**：`src/p2p/p2p_channel.cpp:351`（`if (m_config.gather_host_candidates)`）枚举本机单播地址，同一 socket 多条候选；
-带 `gather_loopback_candidates` 与 `max_local_candidates` 限制（`p2p_channel.hpp:159`）。
+带 `gather_loopback_candidates`（`:151`）与 `max_local_candidates`（`:159`）限制（`p2p_channel.hpp:151`/`:159`）。
 
 ### 3.2 server-reflexive（srflx）
 
@@ -86,7 +86,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/stun_po
 **RFC 8445** §5.1.1.2（Server-Reflexive and Relayed Candidates）；映射地址由 RFC 8489 §14.2（XOR-MAPPED-ADDRESS）返回。
 
 **本项目**：`src/p2p/p2p_channel.cpp:385`（`client.Binding(...)`）→ `:391`（`candidate.type = CandidateType::kSrflx`）。
-注意 `:395` 的 base 赋值：`local.valid() && !local.IsUnspecified() ? local : *mapped`——当本地是通配绑定时把**映射地址**当 base，
+注意 `:393` 的 base 赋值：`local.valid() && !local.IsUnspecified() ? local : *mapped`——当本地是通配绑定时把**映射地址**当 base，
 与 RFC 8445 的 base 语义（本地发送地址）不一致；这是 02 发现的可执行缺陷（见 §13）。
 
 ### 3.3 relay（TURN）
@@ -145,7 +145,7 @@ return (CandidateTypePreference(type) << 24U) | (clamped_local << 8U) | componen
 ```
 
 `component_term = 256 - max(component,1)`，local_pref 截断到 16 位。**与 RFC 一致**。
-赋值的 local_pref 是「收集顺序倒序」：`p2p_channel.cpp:415` 用 `65535 - min(index,255)`，即先收集的 host 得分更高。
+赋值的 local_pref 是「收集顺序倒序」：`p2p_channel.cpp:417` 用 `65535 - min(index,255)`，即先收集的 host 得分更高。
 
 ### 4.3 候选对优先级（pair priority）
 
@@ -178,7 +178,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/basic_i
 
 **本项目**：`src/p2p/ice_pair.cpp:72`（`IcePairController::AddPair`）登记 `(local, remote)` 对；
 `:226`（`DueProbeTargets`）按 `next_probe_ns` 选出本轮要探测的目标；失败对按 backoff 降频（`ice_pair.cpp:233`）。
-**缺**：没有 checklist 的 Frozen/Waiting/In-Progress/Succeeded/Failed 完整状态机（只有 `IcePairState` 四态，`ice_pair.cpp:25`），
+**缺**：没有 checklist 的 Frozen/Waiting/In-Progress/Succeeded/Failed 完整状态机（只有 `IcePairState` 四态，定义见 `include/go2cpp/p2p/ice_pair.hpp:52`），
 没有「lower-priority pair 剪枝」，也没有 pair priority 排序（见 §4.3）。
 
 ---
@@ -224,7 +224,7 @@ total = kStunHeaderSize + 4 + kSoftwarePadded
 `StunRequest::Send` 由 manager 调度），`P2PTransportChannel::check_receiving_interval`（:861）控制接收超时。
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/stun_request.cc`
 
-**本项目**：`src/p2p/p2p_channel.cpp:1628`（`TryDirect` 的 `next_check = now + interval`）是**固定间隔重发整轮**，
+**本项目**：`src/p2p/p2p_channel.cpp:1638`（`TryDirect` 的 `next_check = now + interval`）是**固定间隔重发整轮**，
 没有 per-transaction 的 RTO/退避/最大重传次数。`connectivity_checks_sent` 只统计发送量。
 
 ---
@@ -257,7 +257,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/basic_i
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/p2p_transport_channel.cc`
 
 **本项目**：`grep -rn 'IceControlled\|IceControlling\|RoleConflict\|tie_breaker' src/p2p include/go2cpp/p2p` **0 命中**；
-`P2PConfig`（`p2p_channel.hpp:121` 起）没有 role/tie-breaker 字段。**完全缺失**。
+`P2PConfig`（`p2p_channel.hpp:123` 起）没有 role/tie-breaker 字段。**完全缺失**。
 
 ---
 
@@ -293,7 +293,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/turn_po
 `TurnPort::HandleDataIndication` 处理 Data indication。
 
 **本项目**：`src/p2p/turn_client.cpp:298`（`RelayClient::SendTo`）与 `:335`（`RecvFrom`）；
-`src/p2p/relay_protocol.cpp` 的 16B 头 + body（family/port/address 编码见 `relay_protocol.hpp:27`）。
+`src/p2p/relay_protocol.cpp` 的 16B 头 + body（family/port/address 编码见 `relay_protocol.hpp:24`）。
 
 ---
 
@@ -306,8 +306,8 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/turn_po
 `:886`–`:898` 还记录 `IceRestartState`（CONNECTED/CONNECTING/DISCONNECTED）。
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/p2p_transport_channel.cc`
 
-**本项目**：**没有 ICE restart**。`P2PConfig`（`p2p_channel.hpp:121`）没有 `ice_ufrag`/`ice_pwd` 字段；
-`RebindLocalSocket`（`p2p_channel.cpp:854`）只换本地 socket 并重采集候选，`SessionId`/状态保持不变（`:907` 注释），
+**本项目**：**没有 ICE restart**。`P2PConfig`（`p2p_channel.hpp:123`）没有 `ice_ufrag`/`ice_pwd` 字段；
+`RebindLocalSocket`（`p2p_channel.cpp:854`）只换本地 socket 并重采集候选，`SessionId`/状态保持不变（`:910` 注释），
 语义是「换出口」而不是「重启 ICE」。要 restart 只能销毁 `P2PChannel` 重建。
 
 ---
@@ -325,7 +325,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/p2p_tra
 
 **本项目**：
 - keepalive：`src/p2p/p2p_channel.cpp:1327`（`MaybeSendKeepalive`），间隔 `keepalive_interval{15000}`（`p2p_channel.hpp:145`），
-  RTT 由 keepalive 往返测量（`P2PStats::rtt_ms`，`p2p_channel.hpp:116`）；
+  RTT 由 keepalive 往返测量（`P2PStats::rtt_ms`，`p2p_channel.hpp:115`）；
 - 迁移：`p2p_channel.cpp:1215`（`EvaluateSwitchover`）→ `ice_pair.cpp:341`（`EvaluateLocked`）：
   当前对超时未收包 → 找 `BestWritableLocked` → 冷却期防抖 → 切换但**不改 P2PState/序列号**（`:1229` 注释）；
 - 本端换出口：`p2p_channel.cpp:854`（`RebindLocalSocket`），限制「同地址族、仅直连态」。
@@ -360,7 +360,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/p2p_tra
 | pair priority | `connection.cc` + `CompareConnectionCandidates`:649 | `p2p_channel.cpp:521`（只按远端 priority） | 缺 G/D 公式与 tie-break | 按 RFC 8445 §6.1.2.3 实现 `PairPriority(G,D)` |
 | checklist | `FindNextPingableConnection`:124 / `PruneConnections`:754 | `ice_pair.cpp:226`（DueProbeTargets） | 无剪枝/无完整状态机 | 先加 pair 排序，再加「低优先级对冻结」 |
 | 检查请求属性 | `connection.cc::Ping`（USERNAME/M-I/PRIORITY/USE-CANDIDATE） | `stun_message.cpp:619`（仅 SOFTWARE） | 无认证/无优先级/无提名 | 先加 MESSAGE-INTEGRITY（HMAC-SHA1，需 ufrag/pwd） |
-| 事务重传 | `stun_request.cc::Send`/`CheckResponse`:55/:114 | `p2p_channel.cpp:1628`（固定间隔整轮） | 无 RTO 退避/无最大次数 | 给 `PendingChecks` 加 per-id 的 deadline 与重传计数 |
+| 事务重传 | `stun_request.cc::Send`/`CheckResponse`:55/:114 | `p2p_channel.cpp:1638`（固定间隔整轮） | 无 RTO 退避/无最大次数 | 给 `PendingChecks` 加 per-id 的 deadline 与重传计数 |
 | 提名 | `GetUseCandidateAttr`:791 + `PingConnection`:2046 | 无（收到即 Establish，`:1625`） | 双方会锁不同对（无提名时） | 加 ICE-CONTROLLED/CONTROLLING + tie-breaker |
 | 角色冲突 | `SetIceRole`:356 / `SetIceTiebreaker`:376 | 无（0 命中） | 冲突时无 487 修复 | 同上，一起做 |
 | TURN 权限 | `turn_port.cc::CreateOrRefreshEntry`:1215 | 无 | 任何人可向 relay 地址发包 | 实现 CreatePermission（RFC 8656 §9） |
@@ -385,9 +385,45 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/p2p/base/p2p_tra
 
 | 旧说法（出处） | 现状 | 证据 |
 |---|---|---|
-| 「无 ICE/STUN/TURN」（survey:17、:65、:66、:223） | 有简化实现 | `src/p2p/` 16 文件；`p2p_channel.cpp:1625`、`turn_client.cpp:203` |
+| 「无 ICE/STUN/TURN」（survey:17、:65、:66、:223） | 有简化实现 | `src/p2p/` 15 文件；`p2p_channel.cpp:1625`、`turn_client.cpp:203` |
 | 「无完整连通性检查」（vs-webrtc:115） | 有检查，但无认证/提名 | `p2p_channel.cpp:1625`、`stun_message.cpp:619` |
 | 「只有 UDP 直连 + token 配对表」（survey:18） | 已有 srflx/relay 候选与中继 | `p2p_channel.cpp:385`、`:400` |
 | 「单路径，对端换网即断」（p2p-nat-traversal.md §6.7） | 已有候选对热切换 | `p2p_channel.cpp:1215`、`ice_pair.cpp:341` |
 
 > 仍成立的缺口：角色/提名/MESSAGE-INTEGRITY/标准 TURN/ICE restart —— 这五项是「能与浏览器/coturn 互通」的硬门槛。
+
+## 16. 第二遍复核记录（2026-11-12）
+
+> 复核基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `fa6d826`（v1 写作时为 `699e96a`）。方式：逐条 `sed -n` 抽样 + `grep` 复跑。
+> 编号说明：模板要求写作「12.」，但本文件既有 §12 为「本项目逐文件对照」，重号会造成两节同名序号，故顺延为 §16。
+> 统计口径同 01：带文件名引用 + 裸 `:NNN` 引用分别计数。
+
+- **核对条数**：82 条引用（16 条带文件名 + 66 条裸 `:NNN`；§12 逐文件表 9 行、§13 差距矩阵 15 行全部逐格核对）。libwebrtc 侧行号沿用首轮结果。
+- **修正条数**：12 条事实（13 处文字）。
+- **回滚一处误判**：§11 的 `:1229` 首轮判为「应在 1228」是误读——`// step3: 状态保持 kConnected` 正是 `:1229`，已恢复原文。
+
+| # | 位置 | 原文 | 修正后 | 证据 |
+|---|---|---|---|---|
+| 1 | 头部基线 | HEAD `699e96a` | `fa6d826` | `git log --oneline -1` |
+| 2 | §3.2 `:395` | base 赋值在 `:395` | `:393` | `p2p_channel.cpp:393` 为 `candidate.base = local.valid() && ... ? local : *mapped` |
+| 3 | §4.2 `:415` | local_pref 在 `:415` | `:417` | `:417` 为 `65535U - std::min<std::size_t>(index, 255U)` |
+| 4 | §6.3 `:1628` | `next_check = now + interval` 在 `:1628` | `:1638` | `:1628` 是 `next_check = started` 的初始化，`:1638` 才是 `next_check = now + interval` |
+| 5 | §13 表 `:1628` | 同上 | `:1638` | 同上 |
+| 6 | §5 | `IcePairState` 四态在 `ice_pair.cpp:25` | `include/go2cpp/p2p/ice_pair.hpp:52` | `ice_pair.cpp:25` 是 `IcePairStateName` 函数 |
+| 7 | §10 `:907` | 注释在 `:907` | `:910` | `:910` 为「保持 kConnected，不发布 Gather 中间态」 |
+| 8 | §8 `hpp:121` | `P2PConfig` 起于 `p2p_channel.hpp:121` | `:123` | `:123` 为 `struct P2PConfig {` |
+| 9 | §10 `hpp:121` | 同上 | `:123` | 同上 |
+| 10 | §11 `hpp:116` | `rtt_ms` 在 `:116` | `:115` | `:115` 为 `double rtt_ms = 0.0;` |
+| 11 | §3.1 `hpp:159` | `gather_loopback`+`max_local` 都在 `:159` | `:151`/`:159` | `:151` 为 `gather_loopback_candidates`，`:159` 为 `max_local_candidates` |
+| 12 | §9.3 `hpp:27` | 端点编码在 `relay_protocol.hpp:27` | `:24` | `:24` 为 `family(1) + port(2) + address(4/16)` |
+| 13 | §15 | `src/p2p/` 16 文件 | 15 个 | `ls src/p2p` 计数 15 |
+
+- **已验证仍成立的核心断言**：
+  - 角色/提名/tie-breaker 完全缺失：`grep -rn 'IceControlled\|IceControlling\|RoleConflict\|tie_breaker' src/p2p include/go2cpp/p2p` = 0 命中（§8、§13）。
+  - 检查请求只带 SOFTWARE：`stun_message.cpp:619` `BuildBindingRequestWire` 只调一次 `WriteAttribute(... kStunAttributeSoftware ...)`（§6.1）。
+  - 无 MESSAGE-INTEGRITY 实现：`src/p2p` 中 `hmac` 只出现在 `relay_protocol.hpp:28`、`stun_message.hpp:15` 的注释。
+  - 无 ICE restart：`P2PConfig`（`:123`）无 ufrag/pwd 字段（§10）。
+  - 无 pair priority：`SortEndpointsByRemotePriority`（`p2p_channel.cpp:1609`）仍只按远端自身 priority 排序（§4.3）。
+- **未修正 / 保留原结论**：
+  - §13「缺 consent（RFC 7675）」保留：`consent` 仅在 `p2p_channel.cpp:1541` 注释出现，无计时器实现；`ice_pair.cpp:291` 的 `no_receive_timeout` 是接收超时判定，不是 consent freshness。
+  - §5 的 `ice_pair.cpp:233` 保留：`:233` 正是 `if (record.state == IcePairState::kFailed && !record.writable)` 的 backoff 判断行。
