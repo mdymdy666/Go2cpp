@@ -200,6 +200,29 @@ case1 1246ms → 54–242ms；总时长从 240s+ 降到 35s 以内。
 
 ---
 
+## 本轮（L07 · 2026-11-12 02:20）
+
+**目标**：抓卡死用例（`[begin]` 标记，60s 预算 × 5）。
+
+**采样结果**：**5/5 超时**，4 次卡在 `backpressure then recovery`（case7）、1 次在 `concurrent senders`（case8）。
+**120s 预算单跑**：全部用例跑完（总 ~33s），但 **case4 32746ms + 5 failures**：
+- `datagram_delivered == 3` 失败（广播漏投）
+- `[case4] unicast send -> **not-connected**`
+- 后续 case7 296ms、case8 130ms（完全正常）
+
+→ 结论：**不是死锁**。case7 在「窗口不推进」时吃满 30s（恢复预算）+30s（PumpUntil）→ 看起来像卡死；
+真正的 P1 是 **case4 的 peer 状态不一致**：`PeerKnown`/`Broadcast` 与 hub 内部 `m_connected` 集合的 TOCTOU
+（`peer_hub.cpp:905/1481` 先置 state 再擦 `m_connected`；`link_server.cpp:543-546` 先查 `PeerKnown` 再进 hub）。
+Windows 上时序更快，更易命中。与上一轮子 agent 的 [P1-①] 完全一致。
+
+**子 agent（wsa_poll 审查）更正**：不是「单次 WSAPoll<0 永久悬挂」——`io_backend_wsa_poll.cpp:273`
+已对 WSAEINTR 重试；单次失败只丢一轮、~10ms 自愈；仅「持续失败 + 全部 worker 睡 condvar」才停摆。
+最可能错误码 `WSAENOTSOCK(10038)`，触发于 prepare 快照与 close 并发（R7）。最小修法：
+A. 单 fd 判错（逐个 `WSAPoll(1,0)` 定位坏 fd，按 token erase）+ continue；
+B. WSAEINVAL 重算集合后重试一次；C. 负值出口也 `expire_timers()`；D. `scheduler.cpp:6540` 非 stopping 时唤醒等待者判错。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
