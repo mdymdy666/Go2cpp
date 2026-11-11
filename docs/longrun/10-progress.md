@@ -33,9 +33,38 @@
 
 ---
 
+## 本轮（L02 · 2026-11-12 00:16）
+
+**背景**：上轮 agent 宕机，工作区留下 7 个未提交改动（含其未完成的 ws_server/link_server 修复）。
+本轮先验收遗留，再恢复长任务节奏。
+
+**已完成（全部双平台复跑）**：
+| 项 | Linux | Windows | commit |
+|---|---|---|---|
+| ws_server Windows accept 线程 + 连接线程 | 83 checks / 0 | 83 checks / 0 | `f6228da` |
+| kv Close/Options/Flush 回归测试 | 68702 / 0；并发 10037 / 0 | 68702 / 0；并发显式 SKIP | `2924169` |
+| json::ParseJsonView 入口抽取 | `go2cpp_json` 构建通过 | —（无 Windows 专属风险） | `755214f` |
+| JinShan REQ-014 需求记录 | 文档 | — | `9b95317` |
+
+**额外修复**：删除真树根目录自引用坏链接 ` .so`（robocopy 因它 rc=11 失败）。
+
+**未决**：
+- `link_server` Windows 卡在 backpressure 用例（>240s 不退出）。已给该循环补 30s 预算
+  （挂死→显式失败），但该补丁**尚未双平台验证**，未提交。
+- `omni_server_m1`：Linux **273 checks / 0 failures**；Windows 上 1 失败 → **确认是平台差异**，不是 Linux 也红。
+  失败断言 `http_requests >= 40`，而 `failures==0`（40 个请求都成功）→ 计数点与响应路径不一致，待定位。
+
+**验证命令**：
+- `./.build-bento-wsl/bento_test_ws_server` → `83 checks, 0 failures`
+- `./.build-bento-wsl/go2cpp_kv_test` → `68702 checks, 0 failures`
+- `./.build-bento-wsl/bento_test_omni_server_m1` → `checks=273 failures=0`
+- Windows：`E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_ws_server.exe` → `83 checks, 0 failures`
+
+---
+
 ## 当前状态
 
-- **HEAD**：见 git log 最新。
-- **正在跑的 agent**：`link_server + ws_server` 修复（1 个）。
-- **模块矩阵**：见 `30-module-matrix.md`。
-- **已知阻塞**：无。
+- **HEAD**：`9b95317`（本轮 4 个 commit 之后见 git log）。
+- **正在跑的 agent**：WebRTC 文档 agent（只写 `important_docs/webRTC/`，已产出 README 230 行 + 01-overview 307 行）。
+- **模块矩阵**：见 `30-module-matrix.md`（本轮更新 ws_server / kv 两行）。
+- **已知阻塞**：`link_server` Windows backpressure 挂死（测试预算补丁待验证）；`omni_server_m1` Windows 独有计数缺口。

@@ -11,12 +11,12 @@
 | network | ✅ | 🟡 | ⏳ | 🟡 | `5bd655a`；Windows 4 个测试全过；缺压测 |
 | concurrency | ✅ | 🟡 | ⏳ | 🟡 | `d34bb18`（跨 M resume、asm 守卫、MXCSR）；R3 未起 |
 | io | ✅ | 🟡 | ⏳ | 🟡 | 随 network |
-| storage/kv | ✅ | 🟡 | 🟡 | ✅ | `adb83dc`；68702 checks；R3 收敛；性能 CV 5–9% 未达 <5% |
+| storage/kv | ✅ | 🟡 | 🟡 | ✅ | `adb83dc`；68702 checks；R3 收敛；`2924169` 补 Close/Options/Flush 回归；性能 CV 5–9% 未达 <5% |
 | tunnel | ✅ | 🟡 | 🟡 | ✅ | `7f5d906`；Linux 216 / Windows 215 checks；R3 收敛 |
 | p2p | ✅ | 🟡 | ⏳ | 🟡 | `39f2379` 拆门；8 测试全绿；R3 未起 |
 | rpc | ✅ | 🟡 | ⏳ | 🟡 | `845db09`；双平台全绿；R3 未起 |
 | os | ✅ | 🟡 | ⏳ | 🟡 | `959f75f`；Linux 17/17；Windows 链接通过 |
-| bento | 🟡 | 🟡 | ⏳ | 🟡 | transport ✅；link_server/ws_server 在修；omni_server_m1 待定位 |
+| bento | 🟡 | 🟡 | ⏳ | 🟡 | transport ✅；ws_server ✅ 双平台 83/0（`f6228da`）；link_server Windows backpressure 挂死（30s 预算补丁待验）；omni_server_m1 Linux 273/0、Windows 独有 1 红（计数） |
 | media | 🟡 | 🟡 | ⏳ | ⏳ | `04e68bb` 拆门；Windows 是桩（X11/SDL2/ALSA 能力为 0） |
 | debug | ✅ | 🟡 | ⏳ | ⏳ | `ab027d6`；DebugServer 显式失败 |
 | logging | 🟡 | ⏳ | ⏳ | ⏳ | 有 `_WIN32` 分支但无平台断言 |
