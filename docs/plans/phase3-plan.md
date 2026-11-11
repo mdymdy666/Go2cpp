@@ -194,7 +194,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 |---|---|---|---|
 | R0 | 11-11 18:00 | 建计划 + 定时任务 + 目标 | ✅ |
 | R1 | 11-11 18:40 | A1：media 拆门（含 bento 6 TU 探测 + capture_x11 源修复） | ✅ `04e68bb` |
-| R2 | ⏳ | A2：debug-server 拆门（`debug_server.cpp` 进 Windows） | ⏳ |
+| R2 | 11-11 19:05 | A2：debug-server 拆门（17 公开方法 + 7 便捷注册全符号显式失败） | ✅ `ab027d6` |
+| R3 | ⏳ | A3：tunnel 拆门（修 2 处 `unistd.h` + 删 `if (WIN32) return()`） | ⏳ |
 
 ---
 
@@ -206,6 +207,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 17:50 | 文档记录 kv 实证 | — | `c9aea88` |
 | 11-11 18:00 | 阶段三计划 + 定时任务 | 本文 | 待提交 |
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
+| 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 
 ---
 
