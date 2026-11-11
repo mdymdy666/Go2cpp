@@ -253,6 +253,31 @@ B. WSAEINVAL 重算集合后重试一次；C. 负值出口也 `expire_timers()`�
 
 ---
 
+## 本轮（L09 · 2026-11-12 03:10）
+
+**目标**：按 L08 审查方案修 Send（只一次 hub 锁）。
+
+**尝试 B（已回滚）**：`Send` 去掉前置 `PeerKnown`、改「失败时 `peer_connected` 区分 kNotConnected/kFailed」；
+`ConnectedSnapshot` 一度改读 hub。结果 **0/5 PASS**（判据脚本误报，实际 2/5 日志有 PASS，但 run4 出现
+`peers.size()==1` 失败）；把快照回滚成 `m_connected` 后再跑 **0/3 PASS**：run1 case1 31s + `HasPeer(peers[0])`
+失败、run2 case4 50s + 3 失败、run3 case5 32s。**组合不稳定，已 git checkout 回滚，基线未破坏。**
+
+**本轮最大收获（解释了一切）**：case1/case5 耗时 **31/32s ≈ `peer_timeout_ms=30000`**，且失败形态是
+「`Peers()`（m_connected）有该 peer，`HasPeer`/`peer_state`（hub）说它已不是 kConnected」——
+说明 **`LinkServer::Stop()` 的 `m_receiver.join()` 卡了 ~30s**：Stop 先置 stop 再 join，**最后才在 Teardown 里
+hub->Close()**；Windows 上接收线程可能卡在 `RunOnce` 的 poll/分发里，join 要等 peer 超时或永久。
+这同时解释了：
+- 之前 5/5「卡死」都在 case7/case8（Stop 前的用例也可能卡，只是预算先耗尽）；
+- 双视图失败（peer 在 join 期间被 timeout 置 kClosed，而 m_connected 还没被回调擦）。
+
+**结论/下一轮方案（不再半改）**：
+1. `Stop()` 改「先 `hub->Close()`（关 socket 唤醒 poll）→ 再 join（带 5s 兜底）→ Teardown」；
+2. 在线判定**一次性统一到 hub**：`HasPeer`/`peer_count`（用 `hub->stats().peers_active`，O(1)）/`Peers()`/
+   `peer_state`/`Send` 全读 hub，`m_connected` 只留「回调去重」，否则必然出现新的双视图；
+3. 改完用 5 次采样验证 0 卡死，再谈 Broadcast 计数语义。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
