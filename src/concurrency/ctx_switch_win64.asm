@@ -146,11 +146,17 @@ go2cpp_ctx_jump PROC
     mov     qword ptr [rdx + CTX_IN_DATA], r8
     mov     qword ptr [rsp + CTX_OUT], r9
 
-    ; step3: while this context is on the CPU its TEB fields are the live ones.
-    mov     rax, qword ptr gs:[08h]
-    mov     qword ptr [rsp + CTX_TEB_BASE], rax
+    ; step3: while this context is on the CPU its TEB fields are the live ones,
+    ; so they double as this context's own stack bounds. Writing LO/HI here is
+    ; mandatory: the frame being built now is what a later switch *back* into
+    ; this context will validate, and a fresh frame starts on stack memory that
+    ; still holds the caller's garbage.
     mov     rax, qword ptr gs:[010h]
+    mov     qword ptr [rsp + CTX_LO], rax
     mov     qword ptr [rsp + CTX_TEB_LIMIT], rax
+    mov     rax, qword ptr gs:[08h]
+    mov     qword ptr [rsp + CTX_HI], rax
+    mov     qword ptr [rsp + CTX_TEB_BASE], rax
     mov     rax, qword ptr gs:[01478h]
     mov     qword ptr [rsp + CTX_TEB_DEALLOC], rax
 
@@ -160,12 +166,18 @@ go2cpp_ctx_jump PROC
     ; step5a: software stackguard. A user-allocated stack never produces
     ; STATUS_STACK_OVERFLOW on Windows, so this is the only reliable signal.
     mov     rax, qword ptr [rsp + CTX_LO]
+    mov     rcx, qword ptr [rsp + CTX_HI]
+    cmp     rax, rcx
+    jae     ctx_stackguard_fail
+    cmp     rsp, rcx
+    jae     ctx_stackguard_fail
+    cmp     rsp, rax
+    jb      ctx_stackguard_fail
+
+    mov     rax, qword ptr [rsp + CTX_LO]
     add     rax, CTX_GUARD
     cmp     rsp, rax
     jb      ctx_stackguard_fail
-    mov     rax, qword ptr [rsp + CTX_HI]
-    cmp     rsp, rax
-    jae     ctx_stackguard_fail
 
     ; step5b: install the target's TEB stack fields. Strictly symmetric with
     ; step3 -- every path that leaves this context has stored its own three
@@ -222,10 +234,9 @@ ctx_first_entry:
 
 ctx_stackguard_fail:
     ; No usable stack to call a reporting routine: the frame we just switched
-    ; to is already below its own guard. UD2 is chosen deliberately -- it maps
-    ; to STATUS_ILLEGAL_INSTRUCTION (0xC000001D), which is distinguishable from
-    ; an INT3 breakpoint (0x80000003) raised by the CRT, so a failing run
-    ; immediately tells whether the guard fired.
+    ; to is already at or below its own guard. INT3 gives a VEH/debugger a
+    ; precise location; UD2 makes the failure unconditional if INT3 is
+    ; continued, so a broken stack can never resume execution.
     int     3
     ud2
 go2cpp_ctx_jump ENDP
@@ -282,6 +293,7 @@ go2cpp_ctx_make PROC
 
     lea     r10, go2cpp_ctx_entry
     mov     qword ptr [rax + CTX_RET], r10
+
     ret
 go2cpp_ctx_make ENDP
 

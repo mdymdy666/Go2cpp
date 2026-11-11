@@ -63,6 +63,8 @@
 #endif
 #include <windows.h>
 
+#include <intrin.h>
+
 // TEB.StackBase / TEB.StackLimit 来自 winnt.h 的 NT_TIB（有文档）；
 // TEB.DeallocationStack 是 x64 TEB 的 0x1478（未文档化，POC 在 Win10/11
 // x64 上验证过）。汇编里按这三个偏移直接读写 gs:。
@@ -176,6 +178,7 @@ extern "C" void go2cpp_ctx_entry(void* frame, const void* data,
  * - 不变量：返回非空时，`stack_size >= kMinStackBytes` 且栈顶 16 字节对齐。
  * - 失败语义：不抛异常；失败返回 nullptr 并打印一条诊断。
  */
+
 Context MakeContext(void* stack_bottom, std::size_t stack_size,
                     Entry entry) noexcept {
   if (stack_bottom == nullptr || entry == nullptr) {
@@ -198,13 +201,6 @@ Context MakeContext(void* stack_bottom, std::size_t stack_size,
   // DeallocationStack：栈分配起点。FiberStack 在栈底留了一页不用的空间，
   // 传 stack_bottom 只是保守值——unwinder 主要用 StackBase/StackLimit。
   void* const dealloc = stack_bottom;
-  if (g_asm_backend_reports < 64) {
-    ++g_asm_backend_reports;
-    std::fprintf(stderr, "[asm] make lo=%p hi=%p size=%zu frame=%p\n",
-                 stack_bottom, reinterpret_cast<void*>(top), stack_size,
-                 reinterpret_cast<void*>(top - kFrameBytes));
-    std::fflush(stderr);
-  }
   return go2cpp_ctx_make(reinterpret_cast<void*>(top),
                          reinterpret_cast<void*>(entry), stack_bottom,
                          reinterpret_cast<void*>(top), dealloc);
