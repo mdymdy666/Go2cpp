@@ -240,7 +240,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R20 | 11-12 05:00 | bento 6 红：`pmtud`/`udp_batch` → 能力位 SKIP（rc=77 + 原因）；剩 4 个真 bug | ✅ `51593c6` |
 | R21 | 11-12 05:40 | bento `transport`(44/358) 尝试修复**失败并回退**：两个方向都不成立，根因线索已记录 | ❌ 无代码变更 |
 | R22 | 11-12 06:00 | **确认 110 = MSVC 的 `EHOSTUNREACH`**（`Resolve` 的 `getaddrinfo` 失败）；两次 WSA 修复均导致 `0xC0000409`，三击规则触发换方案 | ❌ 无代码变更 |
-| R23 | ⏳ | 换方案：文件作用域静态对象做 WSA 初始化（asio 的 `winsock_init<>` 模式），**不再**在函数里用静态局部 lambda | ⏳ |
+| R23 | 11-12 06:30 | 文件作用域 `WinsockInit`（asio 模式）：**初始化不再崩**，崩溃转移到后续路径 | 🟡 `b3dafbe` |
+| R24 | ⏳ | 定位 `0xC0000409` 的新位置（`[diag]` 0 行 → 崩在 `getaddrinfo` 成功之后）；候选：`Accept` 的 sockaddr 拷贝 / `AddrEntry::length` | ⏳ |
 
 ---
 
@@ -332,7 +333,10 @@ platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）�
   两者都崩，且**崩在诊断输出之前**（`[diag]` 0 行），指向「静态局部初始化时机」问题。
 - **三击规则**：同一方法失败 2 次 → 换方案。R23 改为文件作用域的静态对象
   （`struct WinsockInit { WinsockInit(){ WSAStartup(...) } }`，asio 的 `winsock_init<>`
-  模式），在 CRT 初始化阶段完成，不在函数内首次调用。
+  模式），在 CRT 初始化阶段完成 —— **初始化本身不再崩溃**（`b3dafbe`）。
+- 但进程仍然 `0xC0000409`，且 `[diag]` 0 行 —— 崩溃点从「初始化」**转移到了后续路径**。
+  这反过来证明 WSA 修复是对的：代码第一次真正走到 `getaddrinfo` 成功之后的分支，
+  暴露了此前被 `EHOSTUNREACH` 短路掉的既有 bug。R24 定位该崩溃点。
 
 **R21 备注（bento_transport 的 44 个失败，未解决）**
 
