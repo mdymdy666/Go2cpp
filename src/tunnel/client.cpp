@@ -20,6 +20,7 @@
 
 #include "go2cpp/tunnel/client.hpp"
 
+#include "go2cpp/logging/log.hpp"
 #include "go2cpp/relay/splice_pipe.hpp"
 
 #include <algorithm>
@@ -670,7 +671,12 @@ void TunnelClient::RelayLocal(const MuxStream::Ptr& stream) {
     } else {
         relay::RelayPipe pipe(&local_stream, &tunnel_side, pipe_config);
         ErrorPtr pipe_error;
-        (void)pipe.Run(m_stop_ctx, &pipe_error);
+        if (!pipe.Run(m_stop_ctx, &pipe_error)) {
+            // 见 server.cpp 同处注释：数据面失败不能被丢。
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "client relay pipe ended: "
+                << (pipe_error ? pipe_error->Message() : std::string("(null)"));
+        }
     }
     (void)stream->Close();
     local->Shutdown();

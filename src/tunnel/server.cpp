@@ -28,6 +28,8 @@
 #include "go2cpp/platform/net_types.hpp"
 #include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / CloseSocket
 #include <cerrno>
+#include "go2cpp/logging/log.hpp"
+#include <cstdio>
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -1311,7 +1313,13 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     } else {
         relay::RelayPipe pipe(&public_side, &tunnel_side, pipe_config);
         ErrorPtr pipe_error;
-        (void)pipe.Run(m_stop_ctx, &pipe_error);
+        if (!pipe.Run(m_stop_ctx, &pipe_error)) {
+            // 数据面失败此前被 `(void)Run(...)` 静默吞掉：Windows 上整条隧道
+            // 转发返回空响应，测试只看到「状态码 0」，没有任何线索。
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "server relay pipe ended: "
+                << (pipe_error ? pipe_error->Message() : std::string("(null)"));
+        }
     }
     stream->Close();
     conn->Shutdown();
