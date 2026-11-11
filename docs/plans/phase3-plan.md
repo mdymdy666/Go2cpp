@@ -227,7 +227,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R7 | 11-11 22:05 | A3f：场景 9 阈值按平台分流 + **拆 tunnel 门**（Windows 169 checks / 0 failures） | ✅ `1498868` |
 | R8 | 11-11 22:30 | A4a：p2p_channel bswap + transport 错误域（两个 TU MSVC 编译 OK） | 🟡 `318d9f6` |
 | R9 | 11-11 22:50 | A4b：turn_server 移植（14 处 POSIX）+ 修 bswap 宏自引用（p2p 14/14 TU MSVC OK） | 🟡 `11b2ee4` |
-| R10 | ⏳ | A4c：`tests/p2p/mock_nat.hpp` 迁 platform poll + 拆 p2p 门 + 跑 Windows p2p 测试 | ⏳ |
+| R10 | 11-11 23:10 | A4c：`mock_nat.hpp` 迁 platform + 拆 p2p 门（库与 cross_test 通过，test_stun 1 失败） | 🟡 |
+| R11 | ⏳ | A4d：`p2p_test_stun` 的 `StunServer::Start` 失败（Windows） | ⏳ |
 
 ---
 
@@ -241,6 +242,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 23:10 | A4c p2p 拆门 | 14 TU + `mock_nat.hpp` 全迁 platform；Windows `go2cpp_p2p.lib` 构建通过；`go2cpp_p2p_cross_test` **289 checks / 0 failures**；`p2p_test_stun` 1 失败（Start 失败，错误串乱码） | 待提交 |
 | 11-11 22:50 | A4b turn_server | 14 处 POSIX 全跨平台（含 sendmsg→拼接+SendTo）；p2p 14/14 TU MSVC OK、Windows lib 4.1MB；修上轮 bswap 宏自引用；Linux 全量 100% + p2p 8/8 | `11b2ee4` |
 | 11-11 22:30 | A4a p2p 前置 | `GO2CPP_BSWAP16/32/64` 宏（MSVC `_byteswap_*`）；transport 的 `::close`/`errno`/`strerror` 全走 platform；两个 TU MSVC OK；Linux `-R p2p` 8/8 | `318d9f6` |
 | 11-11 22:05 | A3f + tunnel 收口 | 场景 9 Windows 只记录（无 splice/15.6ms tick/基线漂移）；拆门后 Windows **169 checks / 0 failures**；Linux tunnel 5.52s | `1498868` |
@@ -261,3 +263,30 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | K4 | 全仓无 CV<5% 数据 | E2 统一用 5 轮中位 + 绑核 + 同窗口 |
 | K5 | 并发 agent 同改 cmake | 每轮先核 HEAD；冲突立即报告 |
 | K6 | Windows 全量 ctest 耗时 25+ 分钟 | 拆成「模块子集」验证，全量只在大里程碑跑 |
+
+---
+
+## 9. 只读审查台账（2026-11-11，4 个并行 agent）
+
+> 主线之外并行跑的「模块级深度审查」。每个 agent 的 prompt 要求：逐平台汇编指令、逐成员变量状态机、
+> 逐上层行为的最坏后果、以及「声称安全但可反证」的构造条件。**修复任务已派回原 agent**。
+
+| 报告 | 范围 | P0 | P1 | P2 | 修复 owner | 状态 |
+|---|---|---:|---:|---:|---|---|
+| 调度器/Fiber | scheduler.cpp 6730 行 + Linux/Windows 三套上下文切换 | 1 | 6 | 5 | 原 agent `08400993` | 🔄 修复中 |
+| platform 底座 | futex/wake_event/steady_clock/atomic_file/net_types | 2 | 8 | 8 | 原 agent `c3d9e371` | 🔄 修复中 |
+| network | io.cpp/IOManager/FdSlot/socket.cpp/wsa_poll | 2 | 7 | 8 | 原 agent `73ae9186` | 🔄 修复中 |
+| os/storage | os 6 组 API + LSM 崩溃一致性 | 5 | 5 | 10 | 原 agent `1c198ad1` | 🔄 修复中 |
+
+**我的抽查结论（不盲信 agent）**：
+
+| # | 报告结论 | 抽查 | 依据 |
+|---|---|---|---|
+| 1 | network P0-1：`EventsToReady` 把 POLLERR/POLLHUP 并进读位，`io.cpp` 查 `0x0c` | ✅ **成立** | `io_backend_wsa_poll.cpp:298-303` vs `io.cpp:1608` |
+| 2 | network P0-2：`m_entries` 无锁 vector | ✅ **成立** | 代码注释自认 R7（`io_backend_wsa_poll.cpp:305-310`） |
+| 3 | os P0：`DefaultProcessBackend` 在 Windows 缺定义 | ❌ **不成立** | `src/os/proc.cpp:2514` 的 Windows 分支有定义 |
+| 4 | 调度器 P1-2：asm 的 `LO+8192` 与 32KiB 最小栈冲突 | ✅ **成立**（需最小构造） | `ctx_switch_win64.asm:177-180` + `context_backend_win32_asm.cpp:85` |
+
+**派发规则（防冲突）**：每个 agent 只改自己模块；`io_backend_wsa_poll.cpp` 的 `m_entries` 唯一 owner = network agent；
+platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）；四个 agent 各自独立 build 目录，禁止用 `Go2Cpp-sync-build`。
+**修复硬要求**：每项先「自证」（nm/dumpbin/最小复现），再改；每项变异验证；Windows 与 Linux 双回归。

@@ -27,10 +27,12 @@
  * @copyright MIT License
  */
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
+#include "go2cpp/platform/last_error.hpp"    // LastSocketErrorCode / LastErrorMessage
+#include "go2cpp/platform/net_types.hpp"     // pollfd / poll / SocketHandle / ToNative
+#include "go2cpp/platform/socket_compat.hpp" // CreateSocket / CloseSocket / SendTo / RecvFrom
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -196,19 +198,19 @@ public:
     MockNat& operator=(const MockNat&) = delete;
 
     bool Start(std::string* error = nullptr) {
-        int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        int fd = static_cast<int>(go2cpp::platform::CreateSocket(AF_INET, SOCK_DGRAM, 0));
         if (fd < 0) {
             if (error != nullptr) {
-                *error = std::string("socket: ") + std::strerror(errno);
+                *error = std::string("socket: ") + go2cpp::platform::LastErrorMessage(go2cpp::platform::LastSocketErrorCode());
             }
             return false;
         }
         const int buffer_size = 2 << 20;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+        (void)go2cpp::platform::SetSocketOptionInt(static_cast<SocketHandle>(fd), SOL_SOCKET, SO_RCVBUF, buffer_size);
         const Endpoint local = Endpoint::Loopback(0);
-        if (::bind(fd, local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
-            const int saved = errno;
-            ::close(fd);
+        if (::bind(ToNative(fd), local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
+            const int saved = go2cpp::platform::LastSocketErrorCode();
+            go2cpp::platform::CloseSocket(static_cast<SocketHandle>(fd));
             if (error != nullptr) {
                 *error = std::string("bind: ") + std::strerror(saved);
             }
@@ -216,9 +218,9 @@ public:
         }
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
-            const int saved = errno;
-            ::close(fd);
+        if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+            const int saved = go2cpp::platform::LastSocketErrorCode();
+            go2cpp::platform::CloseSocket(static_cast<SocketHandle>(fd));
             if (error != nullptr) {
                 *error = std::string("getsockname: ") + std::strerror(saved);
             }
@@ -241,13 +243,13 @@ public:
         }
         for (auto& entry : m_mappings) {
             for (const auto& fd_entry : entry.second->external_by_fd) {
-                ::close(fd_entry.first);
+                go2cpp::platform::CloseSocket(static_cast<SocketHandle>(fd_entry.first));
             }
         }
         m_mappings.clear();
         m_fd_client.clear();
         if (m_internal_fd >= 0) {
-            ::close(m_internal_fd);
+            go2cpp::platform::CloseSocket(static_cast<SocketHandle>(m_internal_fd));
             m_internal_fd = -1;
         }
     }
@@ -279,21 +281,21 @@ private:
     };
 
     int CreateExternalSocket(Endpoint* endpoint) {
-        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        const int fd = static_cast<int>(go2cpp::platform::CreateSocket(AF_INET, SOCK_DGRAM, 0));
         if (fd < 0) {
             return -1;
         }
         const int buffer_size = 2 << 20;
-        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
+        (void)go2cpp::platform::SetSocketOptionInt(static_cast<SocketHandle>(fd), SOL_SOCKET, SO_RCVBUF, buffer_size);
         const Endpoint local = Endpoint::Loopback(0);
-        if (::bind(fd, local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
-            ::close(fd);
+        if (::bind(ToNative(fd), local.sockaddr_ptr(), local.sockaddr_length()) != 0) {
+            go2cpp::platform::CloseSocket(static_cast<SocketHandle>(fd));
             return -1;
         }
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
-            ::close(fd);
+        if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
+            go2cpp::platform::CloseSocket(static_cast<SocketHandle>(fd));
             return -1;
         }
         *endpoint = Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&storage), length);
@@ -360,11 +362,11 @@ private:
         while (!m_stop.load()) {
             std::vector<pollfd> descriptors;
             std::vector<int> kinds;
-            descriptors.push_back(pollfd{m_internal_fd, POLLIN, 0});
+            descriptors.push_back(pollfd{static_cast<decltype(pollfd::fd)>(m_internal_fd), POLLIN, 0});
             kinds.push_back(-1);
             for (const auto& entry : m_mappings) {
                 for (const auto& fd_entry : entry.second->external_by_fd) {
-                    descriptors.push_back(pollfd{fd_entry.first, POLLIN, 0});
+                    descriptors.push_back(pollfd{static_cast<decltype(pollfd::fd)>(fd_entry.first), POLLIN, 0});
                     kinds.push_back(fd_entry.first);
                 }
             }
@@ -391,7 +393,7 @@ private:
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
         const ssize_t received =
-            ::recvfrom(m_internal_fd, packet.data(), packet.size(), 0,
+            go2cpp::platform::RecvFrom(static_cast<SocketHandle>(m_internal_fd), packet.data(), packet.size(), 0,
                        reinterpret_cast<sockaddr*>(&storage), &length);
         if (received <= 0) {
             return;
@@ -425,7 +427,7 @@ private:
             mapping->allowed_peers.insert(target);
         }
         const std::size_t payload_length = static_cast<std::size_t>(received) - offset;
-        const ssize_t sent = ::sendto(fd, packet.data() + offset, payload_length, 0,
+        const ssize_t sent = go2cpp::platform::SendTo(static_cast<SocketHandle>(fd), packet.data() + offset, payload_length, 0,
                                       target.sockaddr_ptr(), target.sockaddr_length());
         if (sent == static_cast<ssize_t>(payload_length)) {
             ++m_forwarded;
@@ -449,7 +451,7 @@ private:
         sockaddr_storage storage{};
         socklen_t length = sizeof(storage);
         const ssize_t received =
-            ::recvfrom(fd, payload.data(), payload.size(), 0,
+            go2cpp::platform::RecvFrom(static_cast<SocketHandle>(fd), payload.data(), payload.size(), 0,
                        reinterpret_cast<sockaddr*>(&storage), &length);
         if (received <= 0) {
             return;
@@ -464,7 +466,7 @@ private:
         packet.reserve(3 + 16 + static_cast<std::size_t>(received));
         AppendEndpoint(&packet, source);
         packet.insert(packet.end(), payload.begin(), payload.begin() + received);
-        const ssize_t sent = ::sendto(m_internal_fd, packet.data(), packet.size(), 0,
+        const ssize_t sent = go2cpp::platform::SendTo(static_cast<SocketHandle>(m_internal_fd), packet.data(), packet.size(), 0,
                                       client.sockaddr_ptr(), client.sockaddr_length());
         if (sent == static_cast<ssize_t>(packet.size())) {
             ++m_forwarded;
