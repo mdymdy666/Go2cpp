@@ -438,3 +438,17 @@ Windows 崩溃消失（`errno` 正确变成 11/EWOULDBLOCK），测试从「进�
 剩下最可能的假设：**HTTP 层存在多个 backend 实例**（例如每 worker 一个），
 `SetHttpHandler` 只装到其中一个，其余实例的请求不经过 wrapper。
 R34 从 `http_backend` 的构造点（以及 `worker_threads = 4` 的分配方式）验证。
+
+**R34 又排除 3 个候选（累计 6 个）**
+
+4. **不是「多 backend 实例」**：`http_backend` 是单个
+   `std::unique_ptr<::go2cpp::bento::HttpServer>`（`omni_server.cpp:363`）。
+5. **不是 `OnRequest` 必须在 Listen 之前**：`bento::HttpServer::OnRequest`
+   （`http_server.cpp:254-257`）只是持写锁把 handler 存进 `m_request_handler`，
+   没有启动顺序约束。
+6. **不是路由表抢走分发**：`test_omni_server_m1.cpp` 里没有任何 `Route(...)` 注册。
+
+**R35 的下一步**：不再猜 —— 在 `SetHttpHandler` 的 wrapper 里临时打印
+`[diag] counted=%llu`，跑一次 Windows 的 `bento_test_omni_server_m1`，直接看
+`http_requests` 的真实增长数（0 / 1 / 3 / 12）。有实际值就能立刻区分
+「wrapper 没被调用」与「wrapper 被调用但计数被覆盖」。
