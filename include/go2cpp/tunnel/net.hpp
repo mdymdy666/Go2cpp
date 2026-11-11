@@ -169,6 +169,15 @@ private:
  * @details `Accept()` 带超时，返回空表示「本次没有新连接」（超时或错误）；
  *          `Close()` 幂等，会打断阻塞中的 `Accept()`。
  */
+/// @brief 用户态双向字节中继：`splice(2)` 不可用时的通用回退。
+///
+/// @param a [in,out] 一端 TCP 连接；本函数会读取它并写入 `b`。
+/// @param b [in,out] 另一端；同样双向转发。
+/// @note 两个方向各用一个线程（`TcpConn::Read` 带超时的阻塞读，单线程无法同时
+///       等两个 fd）；任一方向结束就 `Shutdown` 两端，让另一方向立刻返回。
+///       语义与 `relay::SplicePipe` 等价，区别只是数据过一次用户态缓冲。
+void RelayBytes(TcpConn& a, TcpConn& b);
+
 class TcpListener final {
 public:
     using Ptr = std::shared_ptr<TcpListener>;

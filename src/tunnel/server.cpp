@@ -1429,9 +1429,17 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
     if (m_metric_streams != nullptr) {
         m_metric_streams->Inc();
     }
-    relay::SplicePipe splice_pipe(conn->fd(), data_conn->fd());
-    ErrorPtr splice_error;
-    (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+    // splice 只在 Linux 可用（零拷贝）。Windows/其他平台走用户态双向中继：
+    // 数据面语义一致，代价是多一次 32 KiB 缓冲拷贝。此前这里只有 splice 一条
+    // 路径，SplicePipe::Run 在 Windows 立即返回 unsupported -> 数据面直接断开，
+    // 表现为「经隧道的 HTTP 请求得到空响应」（2026-11-11 实测）。
+    if (relay::SplicePipe::Supported()) {
+        relay::SplicePipe splice_pipe(conn->fd(), data_conn->fd());
+        ErrorPtr splice_error;
+        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+    } else {
+        RelayBytes(*conn, *data_conn);
+    }
     data_conn->Shutdown();
     conn->Shutdown();
 }

@@ -31,6 +31,8 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/last_error.hpp"  // WsaToErrno / LastSocketErrorCode
@@ -178,6 +180,35 @@ int SockErrno() noexcept {
 std::string SockErrText(int code) { return std::string(std::strerror(code)); }
 
 }  // namespace
+
+
+/// 单向 pump：from -> to，直到 EOF/错误。
+static void PumpOne(TcpConn* from, TcpConn* to) {
+    std::vector<char> buffer(32 * 1024);
+    for (;;) {
+        const IoResult read = from->Read(buffer.data(), buffer.size(), 30000);
+        if (!read.ok() || read.count == 0) {
+            break;
+        }
+        if (!to->WriteAll(buffer.data(), read.count, 30000, nullptr)) {
+            break;
+        }
+    }
+    // 本方向结束：把两端都关掉，另一个方向的阻塞 Read 才会返回。
+    from->Shutdown();
+    to->Shutdown();
+}
+
+void RelayBytes(TcpConn& a, TcpConn& b) {
+    std::thread other([&] { PumpOne(&b, &a); });
+    PumpOne(&a, &b);
+    a.Shutdown();
+    b.Shutdown();
+    if (other.joinable()) {
+        other.join();
+    }
+}
+
 
 // ============================================================================
 // TcpConn

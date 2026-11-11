@@ -717,9 +717,15 @@ void TunnelClient::RelayRawStream(std::uint32_t stream_id) {
         m_metric_streams->Inc();
     }
     // 两端都是内核 socket：整条数据面只有 splice，没有用户态缓冲。
-    relay::SplicePipe splice_pipe(server_conn->fd(), local->fd());
-    ErrorPtr splice_error;
-    (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+    // 见 server.cpp 同处注释：splice 不可用时必须回退到用户态中继，
+    // 否则 Windows 上整条数据面是断的。
+    if (relay::SplicePipe::Supported()) {
+        relay::SplicePipe splice_pipe(server_conn->fd(), local->fd());
+        ErrorPtr splice_error;
+        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+    } else {
+        RelayBytes(*server_conn, *local);
+    }
     server_conn->Shutdown();
     local->Shutdown();
 }
