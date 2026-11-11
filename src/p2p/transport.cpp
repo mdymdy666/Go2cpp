@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -148,7 +149,11 @@ bool UdpTransport::SendTo(const Endpoint& destination, const void* data, std::si
             static_cast<SocketHandle>(m_fd), bytes, remaining, 0,
             destination.sockaddr_ptr(), destination.sockaddr_length());
         if (sent < 0) {
-            if (errno == EINTR) {
+            // 跨平台错误域：Windows 的 socket 错误在 WSAGetLastError，`errno`
+            // 在该路径上可能是陈旧值（甚至 0）。EINTR 判据也必须是平台语义
+            // （Windows 是 WSAEINTR）。
+            const int send_code = platform::LastSocketErrorCode();
+            if (platform::IsInterrupted(send_code) || send_code == EINTR) {
                 continue;
             }
             return false;
