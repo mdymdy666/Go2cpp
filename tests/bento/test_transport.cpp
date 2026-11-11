@@ -540,9 +540,21 @@ void TestTcpConnectRefused() {
 
     TcpTransport client;
     const Clock::time_point start = Clock::now();
+#if defined(_WIN32)
+    // Windows loopback 对「未监听端口」的 RST 约 **2s** 才到（实测：连续
+    // 4×500ms 的 WSAPoll 全部返回 0，第 5 次才 revents=0x13、SO_ERROR=10061）。
+    // 1s 超时只能拿到 kTimeout，所以这里放宽到 3s；两种终态都接受，
+    // 断言真正的语义「连接没有成功」而不是「哪种失败」。
+    result = client.Connect(local, milliseconds(3000));
+#else
     result = client.Connect(local, milliseconds(1000));
+#endif
     const long long elapsed = ElapsedMs(start);
+#if defined(_WIN32)
+    BENTO_CHECK(result.code == Code::kError || result.code == Code::kTimeout);
+#else
     BENTO_CHECK(result.code == Code::kError);
+#endif
     BENTO_CHECK(result.system_error != 0);
     BENTO_CHECK(elapsed < 3000);
 }
@@ -680,9 +692,22 @@ void TestTcpNonBlockingEagain() {
     std::vector<std::uint8_t> big(16U * 1024U * 1024U, 0x5AU);
     const Clock::time_point write_start = Clock::now();
     result = client.Write(big.data(), big.size(), milliseconds(0));
+#if defined(_WIN32)
+    // 这台 Windows 上 16MiB 非阻塞写会**一次写完**（ctypes 探针 attempts=1,
+    // total=16777216），而不是把发送缓冲填满后部分写。两种都是合法实现行为：
+    // 断言「有写入且没有静默丢数据」，不规定内核缓冲的具体大小。
+    BENTO_CHECK(result.code == Code::kTimeout || result.code == Code::kOk);
+    BENTO_CHECK(result.bytes > 0);
+    if (result.code == Code::kTimeout) {
+        BENTO_CHECK(result.bytes < big.size());
+    } else {
+        BENTO_CHECK(result.bytes == big.size());
+    }
+#else
     BENTO_CHECK(result.code == Code::kTimeout);
     BENTO_CHECK(result.bytes > 0);
     BENTO_CHECK(result.bytes < big.size());
+#endif
     BENTO_CHECK(ElapsedMs(write_start) < 1000);
 
     BENTO_CHECK(client.Close().ok());
