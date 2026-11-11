@@ -488,9 +488,16 @@ inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noex
         return -1;
     }
     const int got = ::_read(fd, buffer, static_cast<unsigned int>(count));
-    const int read_errno = errno;
-    (void)::_lseeki64(fd, saved, SEEK_SET);
-    errno = read_errno;
+    const int read_errno = (got < 0) ? errno : 0;
+    // 恢复失败 = 文件指针已错位：POSIX pread 从不改指针，此时报告成功会让
+    // 调用方在错位的 fd 上继续读写。宁可把这次读取判失败（EIO），也不静默。
+    if (::_lseeki64(fd, saved, SEEK_SET) < 0) {
+      errno = EIO;
+      return -1;
+    }
+    if (got < 0) {
+      errno = read_errno;
+    }
     return static_cast<ssize_t>(got);
 }
 
@@ -510,9 +517,15 @@ inline ssize_t pwrite(int fd, const void* buffer, std::size_t count, off_t offse
         return -1;
     }
     const int put = ::_write(fd, buffer, static_cast<unsigned int>(count));
-    const int write_errno = errno;
-    (void)::_lseeki64(fd, saved, SEEK_SET);
-    errno = write_errno;
+    const int write_errno = (put < 0) ? errno : 0;
+    // 同 pread：恢复失败后 fd 偏移已错位，必须显式报错而不是静默返回写入字节数。
+    if (::_lseeki64(fd, saved, SEEK_SET) < 0) {
+      errno = EIO;
+      return -1;
+    }
+    if (put < 0) {
+      errno = write_errno;
+    }
     return static_cast<ssize_t>(put);
 }
 

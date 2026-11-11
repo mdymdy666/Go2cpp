@@ -554,8 +554,10 @@ void TestAtomicRenameReadOnlyTarget() {
     CHECK(error->Code() == go2cpp::error::ErrorCode::kPermissionDenied);
     CHECK(error->Message().find("AtomicRename") != std::string::npos);
   }
-  CHECK(elapsed >= 900);
-  CHECK(elapsed < 5000);
+  // 只读目标是**永久**错误：MoveFileExW 报 ERROR_ACCESS_DENIED，但目标属性
+  // 不会因为等待而改变。实现在探测到 FILE_ATTRIBUTE_READONLY 后立即失败，
+  // 不再重试 10 x 100 ms —— 所以这里断言「快速失败」，而不是「耗时 >= 900ms」。
+  CHECK(elapsed < 500);
   CHECK(std::filesystem::exists(source));
   CHECK(std::filesystem::exists(target));
 

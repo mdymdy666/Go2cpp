@@ -86,9 +86,17 @@ inline std::error_code ForEachDirEntry(const std::string& path, Callback&& callb
     if (ec) {
         return ec;
     }
-    for (const std::filesystem::directory_entry& entry : iterator) {
-        if (!detail::InvokeDirEntry(callback, entry)) {
+    // 必须用 increment(ec) 显式推进：range-for 调用的是无 error_code 的
+    // operator++，遍历中途目录被删/权限变化会抛 filesystem_error，而本函数的
+    // 契约是「构造/递增错误全部转成 error_code，不抛」（见上方失败语义）。
+    const std::filesystem::directory_iterator end;
+    while (iterator != end) {
+        if (!detail::InvokeDirEntry(callback, *iterator)) {
             break;
+        }
+        iterator.increment(ec);
+        if (ec) {
+            return ec;
         }
     }
     return std::error_code{};

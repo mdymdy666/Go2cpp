@@ -18,10 +18,13 @@
  * ## 边界与陷阱
  * - `NativeHandle()` 返回的 fd/HANDLE **只读**，不要 close；
  * - Windows 的 `CreateEventW` 手动重置版本（`bManualReset=TRUE`）**不适合**本用途——必须自动重置；
- * - `Drain()` 在 Linux 上可能一次读走多个计数，Windows 上只清一个信号。
+ * - `Drain()` 在 Linux 上可能一次读走多个计数，Windows 上只清一个信号；
+ * - `Notify()` / `Drain()` 可与 `Close()` / 析构并发：句柄是原子的，关闭前会等在途
+ *   使用者退出；但**不得在对象析构之后**才开始调用（那是访问已销毁对象）。
  */
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -70,10 +73,32 @@ class WakeEvent {
   std::intptr_t NativeHandle() const noexcept;
 
   /// @brief 是否已成功 Open。
-  bool valid() const noexcept { return m_handle >= 0; }
+  bool valid() const noexcept {
+    return m_handle.load(std::memory_order_acquire) >= 0;
+  }
+
+  /**
+   * @brief 幂等关闭底层句柄（析构自动调用；也可显式提前释放）。
+   *
+   * ## 定位
+   * 句柄释放的唯一出口。写错会怎样：先 CloseHandle 再让在途的 SetEvent 执行，
+   * 就是「关闭后使用」——轻则丢唤醒，重则命中被系统复用的同值句柄。
+   *
+   * ## 并发/失败语义
+   * - 与 Notify() / Drain() 并发安全：先原子地把句柄置 -1，再等待所有在途
+   *   使用者退出（m_users 归零）才真正 CloseHandle/close；
+   * - 句柄置 -1 之后进入的使用者读到 -1，直接返回，不会碰到已关闭句柄；
+   * - 等待窗口有界于一次 SetEvent/write 的耗时；不会无界自旋；
+   * - **对象生命周期仍是调用方契约**：Notify() 不得在对象析构之后才进入
+   *   （那是对已销毁对象的访问，任何内部同步都无法补救）。
+   */
+  void Close() noexcept;
 
  private:
-  std::intptr_t m_handle = -1;
+  /// @brief 底层句柄；-1 = 未打开/已关闭。原子：Notify 与 Close 可并发。
+  std::atomic<std::intptr_t> m_handle{-1};
+  /// @brief 在途使用者计数：Close 等它归零后才释放句柄。
+  std::atomic<std::uint32_t> m_users{0};
 };
 
 }  // namespace go2cpp::platform

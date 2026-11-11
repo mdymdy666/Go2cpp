@@ -65,6 +65,18 @@ bool AtomicRename(const std::string& from, const std::string& to, int* error) {
     if (!retryable) {
       break;
     }
+    // 只读目标是**永久**错误：MoveFileExW 同样报 ERROR_ACCESS_DENIED，但
+    // 目标属性（FILE_ATTRIBUTE_READONLY）不会因为等待而改变。探测一次属性后
+    // 立刻失败，避免被当成「占用类错误」重试 10 次 x 100ms（1s 白阻塞）。
+    // 真正的占用（ERROR_SHARING_VIOLATION/LOCK_VIOLATION、或无只读属性的
+    // ACCESS_DENIED）仍然走重试。
+    if (last_error == ERROR_ACCESS_DENIED) {
+      const DWORD target_attr = ::GetFileAttributesW(wto.c_str());
+      if (target_attr != INVALID_FILE_ATTRIBUTES &&
+          (target_attr & FILE_ATTRIBUTE_READONLY) != 0) {
+        break;
+      }
+    }
     if (attempt + 1 < kMaxAttempts) {
       // 标准库睡眠：Windows 上等价于 `::Sleep(100)`（同一次毫秒睡眠）。
       std::this_thread::sleep_for(std::chrono::milliseconds(kRetryDelayMs));
