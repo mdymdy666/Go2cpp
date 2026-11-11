@@ -76,12 +76,16 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
   `net.cpp` 新增 `SockErrno()`/`SockErrText()`，25 处 errno 判据全部跨平台；
   `connect` 同时接受 `EINPROGRESS`（Linux）与 `EAGAIN`（Windows `WSAEWOULDBLOCK`）。
   实测 Windows checks **119→169**，「No error」变成真实原因。
-- **A3c ⏳（下一轮）**：**HTTP 数据面**。剩余 18 failures 全是「隧道转发后的
-  HTTP 响应不对」：`ResponseStatus != 200`、`body` 不匹配、`ok_count != 10`、
-  `third_status != 503`（raw 流限流）。排查顺序：
-  1. `SocketStream::Read/Write` 的部分写/部分读（Windows `send` 返回 `WSAEWOULDBLOCK` 后的重试）；
-  2. `PollFd` 的 `WSAPoll` 事件常量（`POLLIN=0x0300` vs Linux `0x001`，必须用宏名）；
-  3. `splice` 降级后 copy 路径的边界（测试输出已提示 `GO2CPP_TUNNEL_SPLICE 已忽略`）。
+- **A3c ✅ 部分（`8e5142d`）**：数据面此前只有 splice 一条路径，而
+  `SplicePipe::Run` 在 Windows 立即返回 unsupported 后直接 Shutdown 两端。
+  新增 `RelayBytes`（双向 32 KiB 用户态中继）并在 `Supported()==false` 时回退。
+  Windows failures **18→14**，raw 流限流场景（503/200）全过。
+- **A3d ⏳（下一轮）**：**mux 路径**。剩余 14 failures 全在普通 HTTP 转发：
+  `ResponseStatus` 为 0/非 200、1 MiB 大文件 body 不匹配、并发 `ok_count != 10`。
+  该路径用的是 `relay::RelayPipe`（不是 splice），排查方向：
+  1. `RelayPipe` 的 `queue_cap/write_timeout` 在 Windows 定时器精度下的行为；
+  2. `MuxStream::Write` 的 writev 批量（Windows 无 writev，走逐段 send）；
+  3. `EofClosingStream` 的 EOF 传播时序。
 - **验收**：Windows `go2cpp_tunnel_test` 与 Linux 同检查数通过，再删 CMake 门。
 
 #### A4 · p2p 拆门（2 轮）
@@ -208,7 +212,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R2 | 11-11 19:05 | A2：debug-server 拆门（17 公开方法 + 7 便捷注册全符号显式失败） | ✅ `ab027d6` |
 | R3 | 11-11 19:40 | A3a：tunnel 前置修复（SocketHandle + WSA 初始化 + setenv 跨平台） | 🟡 `d8b3ace` |
 | R3b | 11-11 20:10 | A3b：错误域跨平台化（`WsaToErrno` 下沉 + `SockErrno`；checks 119→169） | 🟡 `45b3cb3` |
-| R4 | ⏳ | A3c：tunnel HTTP 数据面（18 failures：ResponseStatus/body 不匹配） | ⏳ |
+| R4 | 11-11 20:45 | A3c：数据面 splice 回退（raw 路径修复，failures 18→14） | 🟡 `8e5142d` |
+| R5 | ⏳ | A3d：mux 路径 `relay::RelayPipe`（14 failures：空响应/大文件/并发） | ⏳ |
 
 ---
 
@@ -222,6 +227,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 20:45 | A3c splice 回退 | `RelayBytes` 双向 32KiB 中继；Windows failures **18→14**、raw 限流场景全过（503/200）；Linux tunnel 5.52s | `8e5142d` |
 | 11-11 20:10 | A3b 错误域 | `WsaToErrno` 下沉 platform（network 转发）；tunnel 25 处 errno 全部 `SockErrno`；connect 接受 EAGAIN；Windows checks **119→169**、错误文本变真实原因；仍 18 failures（HTTP 数据面），故不拆门 | `45b3cb3` |
 
 ---
