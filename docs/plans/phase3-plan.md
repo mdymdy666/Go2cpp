@@ -241,7 +241,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R21 | 11-12 05:40 | bento `transport`(44/358) 尝试修复**失败并回退**：两个方向都不成立，根因线索已记录 | ❌ 无代码变更 |
 | R22 | 11-12 06:00 | **确认 110 = MSVC 的 `EHOSTUNREACH`**（`Resolve` 的 `getaddrinfo` 失败）；两次 WSA 修复均导致 `0xC0000409`，三击规则触发换方案 | ❌ 无代码变更 |
 | R23 | 11-12 06:30 | 文件作用域 `WinsockInit`（asio 模式）：**初始化不再崩**，崩溃转移到后续路径 | 🟡 `b3dafbe` |
-| R24 | ⏳ | 定位 `0xC0000409` 的新位置（`[diag]` 0 行 → 崩在 `getaddrinfo` 成功之后）；候选：`Accept` 的 sockaddr 拷贝 / `AddrEntry::length` | ⏳ |
+| R24 | 11-12 07:00 | 逐点 trace 定位：`Listen` 7 点全过 → `LocalEndpoint` 4 点全过 → 崩在 `Connect` 的 `::connect(...)` 调用处 | 🟡 |
+| R25 | ⏳ | 查 `Connect` 的 `::connect` 精确崩溃原因（`entry.length` 类型/值、`compat::` 层、或连接监听中地址时的 Winsock 行为） | ⏳ |
 
 ---
 
@@ -337,6 +338,22 @@ platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）�
 - 但进程仍然 `0xC0000409`，且 `[diag]` 0 行 —— 崩溃点从「初始化」**转移到了后续路径**。
   这反过来证明 WSA 修复是对的：代码第一次真正走到 `getaddrinfo` 成功之后的分支，
   暴露了此前被 `EHOSTUNREACH` 短路掉的既有 bug。R24 定位该崩溃点。
+
+**R24 逐点 trace 结果（崩溃点已精确到一行）**
+
+```
+[trace] enter / before-resolve / resolved / socket-ok / reuse-ok / bind-ok / listen-ok   ← Listen 全部 7 点
+[trace] LocalEndpoint-enter / getsockname-ok len=16 family=2 / getnameinfo-ok host=127.0.0.1 service=60840
+[trace] Connect-enter / Connect-resolved n=1 / Connect-socket-ok                        ← 崩在这一行之后
+```
+
+- `Listen` 与 `LocalEndpoint` 都完整成功（拿到 `127.0.0.1` + 真实端口）；
+- 崩溃发生在 `Connect` 里 `const int rc = ::connect(ToNative(fd), ..., entry.length);`
+  这一行或其紧邻的返回处理；
+- 已确认 `connect` **没有**被 `platform_compat.hpp` / `net_types.hpp` 用宏或 wrapper 替换。
+- 下一步候选：`entry.length`（`socklen_t`）在该路径上的实际值、`AddrEntry` 的
+  `storage/length` 是否被 `Resolve` 的 `memcpy` 正确填充（Listen 用的是同一份结构，
+  但 `passive=true/false` 走的 getaddrinfo 分支不同）。
 
 **R21 备注（bento_transport 的 44 个失败，未解决）**
 
