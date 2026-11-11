@@ -176,6 +176,56 @@
 
 **本轮先做方案 4**（低风险、收益最确定）。
 
+### 任务 4 · 公网 P0（WebRTC 类）—— **暂停中**，恢复时从下述缺口开始
+
+> 2026-11-10 用户为优先跨平台而暂停。2026-11-11 做了一次功能点审计（词边界匹配，
+> 避免 `TURN` 命中 `return`、`ICE` 命中 `slice` 这类误统计）。
+
+#### 已经有实现的
+
+| 功能 | 覆盖 | 主要文件 |
+|---|---|---|
+| **FEC** | 16 文件 | `net/fec_controller.hpp`、`bento/net/fec.hpp` |
+| NACK / retransmit | 1 / 22 文件 | `net/fec_controller.hpp` |
+| **GCC 拥塞控制** | 17 文件 | `bento/net/bwe_gcc.hpp` |
+| Pacer / REMB | 3 / 1 文件 | `bento/net/bwe_gcc.hpp` |
+| **JitterBuffer** | 5 文件 | `media/jitter_buffer.hpp` |
+| **STUN / TURN / ICE** | 17 / 14 / 11 文件 | `p2p/candidate.hpp`、`media/signaling.hpp` |
+| DTLS / RTP | 4 / 4 文件 | `media/signaling.hpp` |
+
+#### **完全没有**的（按缺口优先级）
+
+| 优先级 | 功能 | 现状 | 为什么重要 |
+|---|---|---|---|
+| **P0** | **TWCC** | **0 文件** | WebRTC 传输层拥塞反馈的核心。没有它 GCC 只能靠 REMB，带宽估计精度差一个档次 |
+| **P0** | **SRTP** | **0 文件** | DTLS 有但 SRTP 没有 → **媒体流是明文**，这是安全缺陷而非功能缺失 |
+| **P1** | **RTCP** | **0 文件** | 只有 RTP，没有控制协议；TWCC 也需要 RTCP 承载 |
+| **P1** | **QoS（DSCP / ECN）** | **DSCP 0、ECN 0** | 用户原话里的 QoS 要求，现在**几乎是空的**（只有 `mqtt` 文档提过 QoS 等级，与网络层标记无关） |
+| P2 | playout | **0 文件** | jitter buffer 有，但播放调度没有 |
+| P2 | RTX | **0 文件** | 只有通用 retransmit，没有独立的重传流 |
+
+#### G1 / G2 / G4 三个代号的实际状态
+
+- **G2**（乱序过滤 / 累积确认 / SACK 空洞判定）：逻辑在 `src/bento/net/channel.cpp:720/788/872/909`，
+  **开关默认 OFF**（`BENTO_REORDER_FILTER=1` 才开）；
+- **G4**（自适应 FEC）：有，**默认 OFF**（`BENTO_ADAPTIVE_FEC=1` 才开）；
+- **G1**：**代码里搜不到**；`important_docs/platform_diff_code/` 里的 `G1/G2` 是**另一套编号**
+  （指 `kSendFlags` / `MSG_NOSIGNAL` 等平台分支），与公网这三个代号**不是同一套**，容易混淆。
+
+#### 恢复时的建议顺序
+
+1. **TWCC + RTCP**：两者要一起做（TWCC 反馈走 RTCP 扩展），否则带宽估计起不来；
+2. **SRTP**：安全优先，接在 DTLS 之后；
+3. **QoS（DSCP/ECN）**：`setsockopt(IP_TOS)` / `IPV6_TCLASS` 在两平台都可用，
+   属低风险补齐；
+4. **playout / RTX**：体验优化，最后做。
+
+#### 一个必须先决策的问题
+
+`BENTO_REORDER_FILTER` / `BENTO_ADAPTIVE_FEC` **默认 OFF** 意味着 G2/G4 的代码**从未在
+默认配置下被验证过**。恢复公网 P0 前应先回答：**这两个开关该不该默认开？**
+如果开，需要先跑一轮带开关的回归；如果不开，那这些代码等于死代码，要评估是否删除。
+
 ### 任务 2.1 · 文档全量对齐 + 代码纠错
 
 | 子项 | 状态 |
