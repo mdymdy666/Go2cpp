@@ -76,9 +76,35 @@
 
 ---
 
+## 本轮（L03 · 2026-11-12 00:55）
+
+**目标**：link_server Windows「挂死」定位（stderr/stdout 落盘 + 轮询）。
+
+**结果（实测）**：
+- 同一 exe（含 30s 预算补丁）一次完整跑通：**1469 checks / 0 failures / PASS**。
+  各 case：case1 1246ms、case4 755ms、case7 2035ms、**case8 52769ms**、case9–11 ≤20ms。
+- **不稳定**：同一 exe 另一次运行 70s 内**零输出**（t+3s 日志仍 0 字节），kill 后 rc=None。
+  说明卡点在 case1 内部（stdout 全缓冲 + 每个 case 后 fflush，零输出=没到第一个 fflush）。
+- 对比 Linux：case8 = 2384ms，全量 4.5s。
+
+**结论**：
+1. link_server **功能面在 Windows 可达全绿**（有 PASS 证据）；测试补丁（30s 预算 / fflush /
+   peer_timeout 放宽）保留并提交。
+2. 遗留两个 P1：①**偶发早期卡死**（约 1/2）：下一步查 `Stop()` 的 `m_receiver.join()` 与
+   `RunOnce` 持 `m_mutex` 期间 `WaitReadable` 的交互（Windows 上 poll 不唤醒/锁竞争）；
+   ②**case8 并发发送 52.8s vs Linux 2.4s（22×）** → 转 A3 性能项。
+3. `GO2CPP_TEST_CPU` 在项目代码中 **grep 0 命中**（不存在此机制），旧 prompt 的「绑核」说法作废。
+
+**验证命令**：
+- Windows：`python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\diag_link_server.py`（stdout 落盘 + 轮询）
+- Linux：`timeout 120 ./.build-bento-wsl/bento_test_link_server`
+
+---
+
 ## 当前状态
 
-- **HEAD**：`9b95317`（本轮 4 个 commit 之后见 git log）。
-- **正在跑的 agent**：WebRTC 文档 agent（只写 `important_docs/webRTC/`，已产出 README 230 行 + 01-overview 307 行）。
-- **模块矩阵**：见 `30-module-matrix.md`（本轮更新 ws_server / kv 两行）。
-- **已知阻塞**：`link_server` Windows backpressure 挂死（测试预算补丁待验证）；`omni_server_m1` Windows 独有计数缺口。
+- **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
+- **正在跑的 agent**：WebRTC v2 文档 agent（04-rtp-rtcp-nack-fec / 05-jitter-buffer-pacer）。
+- **模块矩阵**：见 `30-module-matrix.md`。
+- **已知阻塞**：`link_server` 偶发早期卡死（P1）；`omni_server_m1` Windows 独有计数缺口（P1）；
+  `link_server` case8 22× 慢（P2→A3）。

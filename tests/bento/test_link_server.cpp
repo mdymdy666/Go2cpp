@@ -318,7 +318,12 @@ void TestListenConnectAndLifecycle() {
     LinkServer server;
     events.Install(server);
 
-    const LinkServerConfig config = MakeServerConfig();
+    LinkServerConfig config = MakeServerConfig();
+    // 本用例验证 Listen/Start/Stop 生命周期，不验证超时断开（那是用例 5）。
+    // TestClient 没有后台线程：Connect 返回后不再发心跳。沿用默认
+    // peer_timeout_ms=1500 时，慢机器/高负载下服务端会按设计把 peer 踢掉，
+    // 后面的 peer_state 断言就会读到 kTimedOut（实测 CPU 争用下必现）。
+    config.hub.peer_timeout_ms = 30000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(error.empty());
@@ -625,7 +630,11 @@ void TestStopAndRestart() {
     PeerEvents events;
     LinkServer server;
     events.Install(server);
-    const LinkServerConfig config = MakeServerConfig();
+    LinkServerConfig config = MakeServerConfig();
+    // 同用例 1：本用例验证 Stop/重启语义，客户端在断言间隙不发心跳。
+    // 默认 1.5s 超时会让重启后的 fresh peer 在 Send 之前被合法踢掉
+    // （Windows/Linux 高负载下都实测到 672/673/674 失败）。
+    config.hub.peer_timeout_ms = 30000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
@@ -730,6 +739,9 @@ void TestBackpressureThenRecovery() {
     BENTO_CHECK_EQ(server.Stats().sends_would_block, would_block);
 
     // 客户端恢复读取；生产者在 WouldBlock 时短暂 pump 后重试同一条消息。
+    // 总预算 30s：Windows 上 UDP 发送窗口可能永远不推进（实测会一直
+    // WouldBlock），没有这个上限测试会无限挂死，CI 拿不到任何结论。
+    const std::uint64_t recovery_deadline = NowMs() + 30000;
     while (accepted < kTotal) {
         const auto result =
             server.Send(peer, kStreamChannel, payloads[accepted].data(),
@@ -738,10 +750,13 @@ void TestBackpressureThenRecovery() {
             ++accepted;
             continue;
         }
-        if (result != LinkSendResult::kWouldBlock) {
-            std::fprintf(stderr, "[backpressure] unexpected send result: %s\n",
-                         go2cpp::bento::LinkSendResultName(result));
+        if (result != LinkSendResult::kWouldBlock || NowMs() >= recovery_deadline) {
+            std::fprintf(stderr,
+                         "[backpressure] send result=%s accepted=%zu/%u\n",
+                         go2cpp::bento::LinkSendResultName(result), accepted,
+                         static_cast<unsigned>(kTotal));
             BENTO_CHECK(result == LinkSendResult::kWouldBlock);
+            BENTO_CHECK(accepted >= kTotal);  // 超时：显式失败，不挂死
             break;
         }
         client.PumpFor(1);
@@ -1071,6 +1086,9 @@ int main() {
         std::printf("[case] %-34s %6llu ms  failures=%d\n", test.name,
                     static_cast<unsigned long long>(go2cpp::bento::NowMs() - started_ms),
                     bento_test::g_failures - failures_before);
+        // 进度实时可见：CI 里 stdout 重定向到文件时是全缓冲，测试卡死时
+        // 日志为空，无法判断卡在哪个用例。
+        std::fflush(stdout);
     }
     return bento_test::Finish("bento_link_server");
 }
