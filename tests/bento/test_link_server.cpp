@@ -116,7 +116,7 @@ PeerHubConfig MakeClientConfig() {
     config.bind_address = "127.0.0.1";
     config.bind_port = 0;
     config.heartbeat_interval_ms = 100;
-    config.peer_timeout_ms = 10000;
+    config.peer_timeout_ms = 30000;
     config.handshake_timeout_ms = 3000;
     config.hello_initial_pto_ms = 50;
     config.hello_max_pto_ms = 500;
@@ -494,7 +494,7 @@ void TestMultiplePeersBroadcastAndIsolation() {
     // 多 peer 场景下主线程按顺序等待，客户端可能短暂不 RunOnce；放宽
     // peer_timeout，避免用例测到「断线」而不是广播语义。
     LinkServerConfig config = MakeServerConfig();
-    config.hub.peer_timeout_ms = 10000;
+    config.hub.peer_timeout_ms = 30000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
