@@ -3437,7 +3437,12 @@ bool MigrationReadMappedRanges(
     MEMORY_BASIC_INFORMATION mbi{};
     std::uintptr_t addr = 0;
     while (::VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) != 0) {
-        if (mbi.State == MEM_COMMIT && mbi.RegionSize > 0) {
+        // 过滤条件是 `State != MEM_FREE`，**不是** `State == MEM_COMMIT`：
+        // arena 的典型用法是先 `MEM_RESERVE` 一大块、再按需 `MEM_COMMIT`。
+        // 预留但未提交的那段地址**仍然属于合法可寻址范围**（指针指向它是正常的，
+        // 只是解引用会 AV）。若只收 MEM_COMMIT，这段地址就不在 ranges 里，
+        // 后续的「野指针判定」会把指向预留区的合法指针误判为野指针。
+        if (mbi.State != MEM_FREE && mbi.RegionSize > 0) {
             ranges->emplace_back(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mbi.BaseAddress)),
                                  static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize));
         }
