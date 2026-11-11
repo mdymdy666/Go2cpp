@@ -69,6 +69,7 @@ inline error::ErrorCode MapSystemErrorCode(int code) noexcept {
         case 6:    // ERROR_INVALID_HANDLE
         case 87:   // ERROR_INVALID_PARAMETER
         case 123:  // ERROR_INVALID_NAME
+        case 267:  // ERROR_DIRECTORY（POSIX ENOTDIR 的等价物：路径中间段不是目录）
         case 10022: // WSAEINVAL
         case 10038: // WSAENOTSOCK
             return error::ErrorCode::kInvalidArgument;
