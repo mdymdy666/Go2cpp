@@ -128,8 +128,13 @@ inline constexpr std::int32_t kFirstCustomCode = 65537;
  */
 inline constexpr std::int32_t kPosixErrnoBase = 1000;
 
-/// POSIX errno 段的上界（含）：`1000 + 132`。超出即非 errno 段。
-inline constexpr std::int32_t kPosixErrnoMax = 1132;
+/// POSIX errno 段的上界（含）。
+///
+/// @note 取 **1200** 而不是「实测最大 errno + 基址」：Linux 的 `EHWPOISON = 133`
+///       大于常见 errno 表里的 132，直接把上界设成 `1000 + 132 = 1132` 会让
+///       `FromPosixErrno(133) = 1133` **落在段外**、`ToPosixErrno` 反查返回 0。
+///       留出余量比「精确等于当前最大值」更稳——errno 由操作系统定义，会增不会减。
+inline constexpr std::int32_t kPosixErrnoMax = 1200;
 
 /**
  * @brief 由 errno 值构造 `ErrorCode`（落在 POSIX 段）。

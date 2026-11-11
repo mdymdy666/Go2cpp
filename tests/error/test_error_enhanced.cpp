@@ -228,10 +228,13 @@ void TestErrorCodes() {
     CHECK_EQ(static_cast<int>(ErrorCode::kUnimplemented), 19);
     CHECK_EQ(static_cast<int>(ErrorCode::kWouldBlock), 20);
     CHECK_EQ(static_cast<int>(ErrorCode::kDeadlock), 21);
-    CHECK_EQ(static_cast<int>(ErrorCode::kWrappedError), 22);
+    // 2026-11-11 重排：0 让给 kWrappedError，kOk 挪到 22；
+    // 内置段扩到 2^16-1，模块私有码从 2^16+1 起。
+    CHECK_EQ(static_cast<int>(ErrorCode::kWrappedError), 0);
+    CHECK_EQ(static_cast<int>(ErrorCode::kOk), 22);
     CHECK_EQ(static_cast<int>(ErrorCode::kPlatformUnsupported), 23);
-    CHECK_EQ(kLastBuiltinCode, 23);
-    CHECK_EQ(kFirstCustomCode, 1000);
+    CHECK_EQ(kLastBuiltinCode, 65535);
+    CHECK_EQ(kFirstCustomCode, 65537);
 
     CHECK_EQ(ErrorCodeName(ErrorCode::kOk), std::string_view("OK"));
     CHECK_EQ(ErrorCodeName(ErrorCode::kTypeMismatch), std::string_view("TYPE_MISMATCH"));
@@ -241,7 +244,11 @@ void TestErrorCodes() {
     CHECK_EQ(ErrorCodeName(ErrorCode::kPlatformUnsupported),
              std::string_view("PLATFORM_UNSUPPORTED"));
     CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(24)), std::string_view("UNKNOWN"));
+    // 1000 是 POSIX 段基址本身（不在 `(kPosixErrnoBase, kPosixErrnoMax]` 内），
+    // 所以仍应是 UNKNOWN；1001 才是 EPERM。
     CHECK_EQ(ErrorCodeName(static_cast<ErrorCode>(1000)), std::string_view("UNKNOWN"));
+    CHECK_EQ(ErrorCode::FromPosixErrno(1), static_cast<ErrorCode>(1001));
+    CHECK_EQ(ErrorCode::ToPosixErrno(ErrorCode::FromPosixErrno(133)), 133);
 
     // 24 个名字两两不同，避免日志/监控标签撞名。
     std::set<std::string_view> names;
