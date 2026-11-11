@@ -19,14 +19,14 @@ SDP 是「会话级行（`v/o/s/t`）在前、媒体级行（`m/c/a`）按 `m=` 
 | SDP 行 | 本项目字段 | 定义位置 |
 |---|---|---|
 | `v=0` / `o=` | `SessionDescription::session_id`、`session_version`、`origin_address` | `signaling.hpp`（`SessionDescription`） |
-| `s=` / `t=0 0` | `session_name`（`t=` 固定输出） | `src/media/signaling.cpp:917`（`SessionDescription::ToSdp`） |
+| `s=` / `t=0 0` | `session_name`（`t=` 固定输出） | `src/media/signaling.cpp:916`（`SessionDescription::ToSdp` 定义） |
 | `a=group:BUNDLE` | `SessionDescription::bundle_mids` | `signaling.cpp:924`（输出）、`:1098`（解析） |
 | `m=` | `MediaDescription::kind/port/protocol` | `signaling.cpp:827`（输出）、`:1049`（解析） |
 | `a=mid` | `MediaDescription::mid` | `signaling.cpp:839`（输出）、`:1109`（解析） |
 | `a=rtpmap` / `a=fmtp` | `RtpCodec` | `signaling.cpp:843`、`:1152`（解析） |
 | `a=sendrecv/...` | `MediaDescription::direction` | `signaling.cpp:849`、`:1113` |
 | `a=ice-ufrag` / `a=ice-pwd` | `ice_ufrag` / `ice_pwd` | `signaling.cpp:850-851`、`:1117-1123` |
-| `a=candidate` / `a=end-of-candidates` | `candidates` / `end_of_candidates` | `signaling.cpp:859-864`、`:1195`、`:1214` |
+| `a=candidate` / `a=end-of-candidates` | `candidates` / `end_of_candidates` | `signaling.cpp:860-864`、`:1195`、`:1214` |
 | `a=fingerprint` | `MediaDescription::fingerprint` | `signaling.cpp:853-855`、`:1125` |
 | `a=setup` | `DtlsSetup setup` | `signaling.cpp:856`、`:1128` |
 | `a=msid` | `MediaDescription::msid` | `signaling.cpp:857`、`:1135` |
@@ -34,8 +34,8 @@ SDP 是「会话级行（`v/o/s/t`）在前、媒体级行（`m/c/a`）按 `m=` 
 文本外观在 `include/go2cpp/media/signaling.hpp:18-40` 有一段完整示例（`a=ice-options:trickle`、`a=setup:actpass`、
 `a=fingerprint:sha-256 AA:BB:...`）。
 
-**解析器的容错策略**（`src/media/signaling.cpp:999` 起 `SessionDescription::ParseSdp`）：
-未知会话行（`b=/i=/k=`）直接跳过（`:1106` 之前的分支），媒体段外的未知属性忽略，
+**解析器的容错策略**（`src/media/signaling.cpp:998` 起 `SessionDescription::ParseSdp`）：
+未知会话行（`b=/i=/k=`）直接跳过（`:1095`），媒体段外的未知属性忽略，
 `a=rtcp-mux`、`a=extmap`、`a=ice-options` 等一律忽略（`:1218` 注释）。这是「能读浏览器 SDP 但不理解其语义」的
 子集策略——读得进来，不代表按 RFC 处理。
 
@@ -105,7 +105,7 @@ SignalingSession::CreateOffer            src/media/signaling.cpp:1456
   └─ Impl::BuildOffer                    :1366
        ├─ FillSession                    填充 o=/s=（session_version 恒 1）
        ├─ ApplyCredentials                :1348（ufrag/pwd/fingerprint/setup + 本地候选）
-       └─ bundle_mids.push_back(mid)     :1371（每个 m= 都进 BUNDLE）
+       └─ bundle_mids.push_back(mid)     :1372（每个 m= 都进 BUNDLE）
   └─ SessionDescription::Validate        SessionDescription::Validate
 SignalingSession::SetRemoteOffer         :1476（仅 answerer、仅 kIdle）
   └─ MergeRemoteCandidates               :1418（从 SDP 的 a=candidate 收集）
@@ -317,7 +317,7 @@ https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/ice_transport.cc
 ```text
 SignalingMessage::ToText                  src/media/signaling.cpp:1247（"g2p-signal/1 <type>\n<body>"）
 SignalingMessage::Parse                   :1267
-  ├─ kCandidate  → IceCandidate::Parse    :1293
+  ├─ kCandidate  → IceCandidate::Parse    :1295
   └─ kEndOfCandidates / kBye              无正文
 SignalingSession::AddLocalCandidate       :1564
   └─ AddCandidateToDescription            :306（本地描述存在时同步追加 a=candidate）
@@ -346,8 +346,8 @@ SignalingSession::OnIceConnected          :1627（ICE 选对后由 p2p 侧回调
 | offer/answer 串行化 | `operations_chain_` 串行（`sdp_offer_answer.cc:1114`） | `SignalingSession` 状态枚举 + 单线程（`signaling.hpp` 文件头） | 无异步/无 rollback/无隐式 offer | 给 `SignalingSession` 加 `Rollback()` + 状态回退，先用现有 `tests/media` 的 offer/answer 用例驱动 |
 | m-line 拒绝（port=0） | `content_info.rejected` 跳过建 transport（`jsep_transport_controller.cc:556`） | `MediaDescription::Validate` 把 port=0 判非法（`signaling.cpp:875`） | 不能拒答单路视频；对端只能整通失败 | 允许 port=0 并让 `SetRemoteAnswer` 接受「被拒」段 |
 | re-offer / 版本递增 | `JsepSessionDescription` 保存 session_version（`jsep_session_description.cc:204`） | `FillSession` 恒写 version=1（`signaling.cpp:1343`） | 会话修改无法表达 | 加 `session_version++` 与 `CreateOffer` 的 `kConnected` 分支 |
-| BUNDLE 组语义 | `ValidateAndMaybeUpdateBundleGroups`（`jsep_transport_controller.cc:644`）+ `HandleBundledContent`（`:827`） | 全量 bundle（`signaling.cpp:1371`），不校验组（`:1545` 只查 mid 顺序） | 无 `bundle-only`、无组内首段/成员段区分 | 引入 `bundle_mids` 生成策略 + answer 校验组一致性 |
-| BUNDLE 首段凭据唯一 | `VerifyIceUfragPwdPresent`（`sdp_offer_answer.cc:407`） | 每条 m= 都写 ufrag/pwd（`signaling.cpp:1351`） | 冗余但可互通；自身无法区分首段 | 与上一条一起改：只在首段输出 ufrag/pwd |
+| BUNDLE 组语义 | `ValidateAndMaybeUpdateBundleGroups`（`jsep_transport_controller.cc:644`）+ `HandleBundledContent`（`:827`） | 全量 bundle（`signaling.cpp:1372`），不校验组（`:1545` 只查 mid 顺序） | 无 `bundle-only`、无组内首段/成员段区分 | 引入 `bundle_mids` 生成策略 + answer 校验组一致性 |
+| BUNDLE 首段凭据唯一 | `VerifyIceUfragPwdPresent`（`sdp_offer_answer.cc:407`） | 每条 m= 都写 ufrag/pwd（`signaling.cpp:1349-1350`） | 冗余但可互通；自身无法区分首段 | 与上一条一起改：只在首段输出 ufrag/pwd |
 | DTLS 指纹校验 | 缺指纹直接拒绝（`sdp_offer_answer.cc:385-392`，错误串 `:108`） | 随机占位指纹（`signaling.cpp:226`、写入 `:1351`） | 指纹不绑定证书，无法防中间人 | 先接证书/指纹（依赖 03 的 DTLS 栈） |
 | `a=setup` 协商 | `DetermineIceRole`（`jsep_transport_controller.cc:1059`） | 纯文本规则（`signaling.cpp:294`、`:500`） | 不驱动 ICE 角色 | 把协商结果传给 p2p 的 ICE 角色字段 |
 | ICE 凭据落地 | SDP → TransportInfo → Candidate（`jsep_session_description.cc:248-254`） | ufrag/pwd 止步于 SDP；p2p 无字段 | STUN Binding 无 MESSAGE-INTEGRITY | 在 `P2PConfig` 加 ufrag/pwd，`stun_message` 加 HMAC-SHA1（`stun_message.hpp:65` 已说明「只保留不校验」） |
@@ -441,3 +441,22 @@ RFC（本地纯文本已 grep 章节标题）：
 但它与 libwebrtc 的差距在**语义层**：指纹是随机占位、BUNDLE 只是文本标签、没有 port=0 拒答、
 没有 re-offer/rollback、ICE 凭据不进入 p2p/STUN。下一章 [`07-media-pipeline.md`](./07-media-pipeline.md)
 从「媒体数据本身」继续对照。
+
+
+---
+
+## 13. 第二遍复核记录（2026-11-12）
+
+- **复核基线**：真树 HEAD `85b7d73`（文件头记录 `e61272e`）。`git diff --stat e61272e..85b7d73` 只改 `CMakeLists.txt`、`docs/`、`tests/bento/`、`include/go2cpp/platform/socket_compat.hpp`、`src/bento/net/link.cpp`，`src/media/signaling.cpp` 与 `include/go2cpp/media/signaling.hpp` **零改动**。
+- **核对 58 条**：33 条唯一 `文件:行` + 25 条同文件简写 `:NNN`，覆盖 `signaling.cpp`（226/294/306/460/500/218/222/916/917/924/827/839/843/849/850-851/853-855/856/857/860-864/875/900-906/951/958-962/998/1049/1095/1109/1113/1117-1123/1125/1128/1135/1152/1195/1214/1247/1267/1295/1343/1348-1351/1372/1378/1412/1418/1456/1462/1476/1497/1520/1537-1552/1564/1588/1610/1627）、`signaling.hpp`（18-40/299-306/360）、`p2p_channel.cpp:422`、`stun_message.hpp:65`。
+- **修正 8 条（行号错位）**：
+  1. §1 表 `signaling.cpp:917`（`ToSdp`）→ 定义在 `:916`（`:917` 是函数体首行 `std::ostringstream out;`）。
+  2. §1 表候选输出 `:859-864` → `:860-864`（`:859` 是 `a=msid` 分支的右括号）。
+  3. §1「`SessionDescription::ParseSdp`（`src/media/signaling.cpp:999` 起）」→ 定义在 `:998`。
+  4. §1「未知会话行（`b=/i=/k=`）直接跳过（`:1106` 之前的分支）」→ 跳过点在 `:1095`。
+  5. §5.3 `kCandidate → IceCandidate::Parse :1293` → 调用在 `:1295`（`:1293` 是 `case` 分支结尾）。
+  6. §2.3 链路图与 §6 矩阵的「`bundle_mids.push_back` :1371」→ `:1372`（`:1371` 是 `ApplyCredentials` 调用，两处同源）。
+  7. §6 矩阵「每条 `m=` 都写 ufrag/pwd（`signaling.cpp:1351`）」→ `:1349-1350`（`:1351` 写的是 `fingerprint`）。
+- **未修正 / 未核实**：§2.2、§3.2、§4.1、§4.2、§5.2 的 libwebrtc 行号（`pc/sdp_offer_answer.cc:1107/1209/1490/2128/385-392` 等 13 个文件）本轮未重拉；§9 的 404 结论未复核。
+- **结论不变（仍成立）**：`a=ice-options:trickle` 仍是常量输出（`signaling.cpp:852`），`SignalingConfig::trickle`（`signaling.hpp:360`）仍无读取点（`grep -rn trickle src/ include/` 仅 3 处：输出、示例注释、字段声明）；`P2PConfig` 仍无 ufrag/pwd 字段；`SignalingState` 仍只有 6 态、无 rollback（`signaling.hpp:299-306`）。
+- **证据**：`sed -n '916,924p;1095p;1295p;1348,1372p' src/media/signaling.cpp`、`grep -rn 'trickle' src/ include/`（3 行）、`grep -n -A8 'enum class SignalingState' include/go2cpp/media/signaling.hpp`。

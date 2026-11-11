@@ -123,8 +123,8 @@ src/media/jitter_buffer.cpp
 
 - 容量固定、构造期一次性分配（:76-77），热路径无堆分配；
 - `m_target_delay_ns` 由 `base_delay_ns` + 抖动因子 Q8（`jitter_factor_q8`，:68-70）推出，`UpdateDepth`（:335）按抖动调整；
-- `PopInternal`（:183）在首帧交付前先攒 `target_delay`（:91-94 区域），避免启动期空洞；
-- 空洞（gap）有 `m_hole_deadline_ns`（:130），超时后 `kGapSkipped` 跳过。
+- `PopInternal`（:183）在首帧交付前先攒 `target_delay`（:212-216），避免启动期空洞；
+- 空洞（gap）有 `m_hole_deadline_ns`（声明在 `include/go2cpp/media/jitter_buffer.hpp:287`，判定与重置在 `:248-252`），超时后 `kGapSkipped` 跳过。
 
 接入点：
 
@@ -282,7 +282,7 @@ src/bento/net/channel.cpp:1051  m_cc.OnTimeout(loss_context)
 src/bento/net/channel.cpp:2158  m_cc.OnSend(frame.size(), now_ms)
 ```
 
-**差异**：本项目的 Pacer 是**字节 token bucket**，没有「时间预算 + 优先队列 + probe cluster + padding 生成」。它只在 `Consume` 失败时计数 `pacing_limited`（:434-435），不做「下一包什么时候发」的计算——发送节奏由上层 tick 决定，而不是由 pacer 自己 sleep。
+**差异**：本项目的 Pacer 是**字节 token bucket**，没有「时间预算 + 优先队列 + probe cluster + padding 生成」。它在 `ConsumePacing` 失败（:434-435）与 `AllowSend` 令牌耗尽（:866）两处计数 `pacing_limited`，不做「下一包什么时候发」的计算——发送节奏由上层 tick 决定，而不是由 pacer 自己 sleep。
 
 ---
 
@@ -441,3 +441,18 @@ src/bento/net/backoff.cpp
 | `m_cc` 类型 | `include/go2cpp/bento/net/channel.hpp:595` + `congestion.hpp:356` | `m_cc` 是 `CongestionController`（Bento 可靠通道版），与 GCC 不是同一物 |
 
 > 本节所有「本项目」行号来自 HEAD `d3631b9` 的 `grep -n`，写完后由 `sed -n '<line>p'` 抽查过关键行（如 `audio.cpp:1930`、`channel.cpp:2101`、`jitter_buffer.cpp:302`）。
+
+
+---
+
+## 13. 第二遍复核记录（2026-11-12）
+
+- **复核基线**：真树 HEAD `85b7d73`；`git diff d3631b9..85b7d73` 未触及 `src/media/jitter_buffer.cpp`、`src/media/pipeline.cpp`、`src/media/audio.cpp`、`src/bento/net/congestion.cpp`、`src/bento/net/bwe_gcc.cpp`、`src/bento/net/channel.cpp`，行号不变。
+- **核对 56 条**：29 条唯一 `文件:行` + 27 条同文件简写 `:NNN`，覆盖 `jitter_buffer.cpp`（88/175/183/302/335/353/68-70/76-77/130/91-94）、`pipeline.cpp`（8/284/360/393）、`audio.cpp`（2141/2151/2224/2276）、`congestion.cpp`（222/230/248/252/270/281/289/297/339/343/419/427/439/456/583/692/722）、`bandwidth.cpp`（78/84/91）、`backoff.cpp`（30/53）、`bwe_gcc.cpp`（133/169/258/279/306/361/382/417/429/461/475/505）、`channel.cpp`（492/511/815/927/1051/2158）、`channel.hpp`（595）、`congestion.hpp`（356）、`protocol.hpp`（65）。
+- **修正 3 条（均为行号错位）**：
+  1. §1.4「`PopInternal` 首帧前先攒 `target_delay`（:91-94 区域）」→ 启动缓冲在 `jitter_buffer.cpp:212-216`；`:91-94` 是 `Push` 的「无效包」早退分支。
+  2. §1.4「空洞有 `m_hole_deadline_ns`（:130）」→ 成员声明在 `include/go2cpp/media/jitter_buffer.hpp:287`，空洞判定与重置在 `jitter_buffer.cpp:248-252`；`:130` 属于 `ResetTo` 的跳变重锚分支。
+  3. §2.4「只在 `Consume` 失败时计数 `pacing_limited`（:434-435）」→ 另有 `AllowSend` 令牌耗尽处 `congestion.cpp:866`；且 `channel.cpp:492` 的发送门控走的是 `AllowSend`（定义 `congestion.cpp:849`），不是直接 `Consume`。
+- **未修正 / 未核实**：§1–§3 的 libwebrtc 行号（`frame_buffer2.cc:78/136/403/613`、`pacing_controller.cc:222/339/400/650/716/727`、`interval_budget.cc:38/49/58`、`trendline_estimator.cc:194/272`、`delay_based_bwe.cc:112/328`、`send_side_bandwidth_estimation.cc:435`）未重拉；`video_receive_stream2.cc:713` 维持原文「未复核」。
+- **结论不变**：`BweGcc`/`GccTrendlineEstimator`/`GccAimdRateController` 在 `src/`、`include/` 内仍零调用点（唯一使用 `tests/net/test_bwe_gcc.cpp:23`），GCC 未接线；Pacer 仍无 probe cluster/padding（`grep -rni 'probe_cluster' src/ include/` 0 命中）。
+- **证据**：`sed -n '208,254p' src/media/jitter_buffer.cpp`（启动缓冲/空洞）、`grep -n 'm_hole_deadline_ns' include/go2cpp/media/jitter_buffer.hpp`（:287）、`sed -n '425,437p;860,868p' src/bento/net/congestion.cpp`（两处 `pacing_limited`）。

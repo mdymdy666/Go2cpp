@@ -390,7 +390,7 @@ libwebrtc 用 `FecController` 动态决定保护率（本轮未拉取 `media/eng
 
 ---
 
-## 4. 本项目对照（真树 HEAD `d3631b9`）
+## 4. 本项目对照（真树行号基线 `d3631b9`）
 
 ### 4.1 已有什么
 
@@ -435,7 +435,7 @@ src/bento/net/channel.cpp:2101  if (!m_config.fec_adaptive || now_ms < m_fec_nex
 src/bento/net/channel.cpp:2306  FecDecoder decoder(static_cast<FecKind>(group.kind), ...)
 ```
 
-`fec_adaptive` 是真实存在的配置项（`include/go2cpp/bento/net/channel.hpp:361`），由 `channel.cpp:313` 从文本解析、`channel.cpp:2101` 按采样周期决定是否发 FEC 组；**不是**「若存在」的猜测项。
+`fec_adaptive` 是真实存在的配置项（`include/go2cpp/bento/net/channel.hpp:361`），由 `channel.cpp:309-314` 从环境变量 `BENTO_ADAPTIVE_FEC` 解析、`channel.cpp:2101` 按采样周期决定是否发 FEC 组；**不是**「若存在」的猜测项。
 
 **(d) 交付速率/丢包估计**
 
@@ -451,7 +451,7 @@ src/bento/net/bandwidth.cpp:91   BandwidthEstimator::delivery_rate_bps
 
 | 缺口 | 证据 | 后果 |
 |---|---|---|
-| **无 RTCP** | `grep -rni rtcp src/ include/` 仅命中 `src/media/signaling.cpp:1218`（注释「忽略 a=rtcp-mux/extmap」） | 没有 RR/SR/NACK/PLI/REMB/TWCC 任何反馈报文 |
+| **无 RTCP** | `grep -rni rtcp src/ include/` 仅 2 处注释命中（`src/media/signaling.cpp:8` 与 `:1218`，均为「忽略 a=rtcp-mux/extmap」的说明） | 没有 RR/SR/NACK/PLI/REMB/TWCC 任何反馈报文 |
 | **无 NACK/RTX** | `grep -rni nack` 全为 mqtt `CONNACK`、`Ack`、`unacked`；`protocol.hpp:225` 的 `kFlagRetransmit` 注释「仅用于观测」 | 丢包只能靠 FEC 或整帧重传；无「按 seq 请求」能力 |
 | **视频无 RTP** | `src/media/transport.cpp:160`（`UdpVideoSender::SendFrame`）、`:203`（`UdpVideoReceiver::Pump`）走 Bento 12B 帧头 + `frame_id` | 与浏览器/RFC 3550 不互通 |
 | **FEC 不保护视频流** | FEC 只在 `ReliableChannel`（`channel.cpp:2035/2306`）；视频走 `UdpVideoSender`（`transport.cpp:160`） | 视频路径没有任何前向纠错 |
@@ -523,3 +523,18 @@ src/bento/net/bandwidth.cpp:91   BandwidthEstimator::delivery_rate_bps
 | `web_fetch` 可用性 | 直接调用 `web_fetch` 拉 `interval_budget.cc` | 失败（`TypeError: fetch failed`）；改用 Windows 侧 Python `urllib` 拉取，HTTP 200/404 逐条记录 |
 
 > 说明：本轮环境 `web_fetch` 不可用（DNS/代理失败），但源码拉取改由 Windows 侧 Python 完成，**每个引用都对应一次真实 HTTP 200**；文中的 404 同样是实测结果，非猜测。
+
+
+---
+
+## 13. 第二遍复核记录（2026-11-12）
+
+- **复核基线**：真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `85b7d73`。文件头记录的采集基线是 `d3631b9`/`47b4adc`；`git diff --stat d3631b9..85b7d73 -- src/media src/bento/net include/go2cpp/media include/go2cpp/bento/net` 只有 `src/bento/net/link.cpp`（8 行增删），本文引用的 `fec.cpp`、`channel.cpp`、`audio.cpp`、`transport.cpp`、`bandwidth.cpp` **零改动**，行号因此稳定。
+- **核对 36 条**：28 条唯一 `文件:行` + 8 条同文件简写 `:NNN`，逐条 `sed -n '<行>p'` 比对（`fec.cpp` 48/55/175/185/208/259/307/328/341、`channel.cpp` 823/995/2035/2044/2101/2306、`audio.cpp` 1930/1938/1946-1949/1965、`transport.cpp` 160/203、`bandwidth.cpp` 78/84/91、`protocol.hpp` 24/43/65/225、`channel.hpp` 361、`audio.hpp` 404/424、`congestion.cpp` 289、`pipeline.cpp` 8）。
+- **修正 3 条**：
+  1. §4 标题把「行号基线 `d3631b9`」写成「真树 HEAD `d3631b9`」，与文件头「HEAD `47b4adc`」自相矛盾 → 改为「行号基线」。
+  2. §4.1(c) 的 `fec_adaptive`「由 `channel.cpp:313` 从文本解析」不准确 → 实为环境变量 `BENTO_ADAPTIVE_FEC`，`getenv` 在 `channel.cpp:311`，赋值在 `:313`（整段 `:309-314`）。
+  3. §4.2「无 RTCP」的证据「`grep -rni rtcp` 仅命中 `signaling.cpp:1218`」不成立 → 实测 2 处注释命中：`src/media/signaling.cpp:8`（文件头说明忽略 `a=rtcp-mux`）与 `:1218`；「无 RTCP 报文」的结论不变。
+- **结论不变**：§0/§4.2 的「无 RTCP、无 NACK/RTX、视频无 RTP、FEC 不保护视频」在 `85b7d73` 上仍成立——`grep -rni rtcp` 只命中注释、`grep -rni nack` 无 NACK 报文（只有 mqtt `CONNACK` 与 `OnAck`）、`src/media/transport.cpp:160` 仍是 12B 帧头 + `frame_id` 路径、`FecEncoder`/`FecDecoder` 仍只出现在 `src/bento/net/channel.cpp`（:2035/:2044/:2306）。
+- **未修正 / 未核实**：§1–§3、§5、§7 的 libwebrtc 引用（`rtp_packet.cc:447`、`rtp_header_extensions.cc:46/260/286`、`nack_module.cc:28/29/295-335`、`forward_error_correction.cc:109/644/759`、37 个 URL 的 200/404 清单）本轮未重拉外部仓库，按「未核实」保留；这些是外部镜像行号，不影响本项目结论。
+- **证据**：`grep -rni rtcp src/ include/`（2 行，均在 `signaling.cpp`）、`grep -n 'BENTO_ADAPTIVE_FEC' src/bento/net/channel.cpp`（:309/:311/:313）、`sed -n '2035p;2044p;2101p;2306p' src/bento/net/channel.cpp`（FEC 四处调用逐行命中）。

@@ -40,7 +40,7 @@ libwebrtc 的视频链路是**三个接口 + 一个数据结构**拼起来的：
 
 | libwebrtc 抽象 | 本项目对应 | 行号 | 差异 |
 |---|---|---|---|
-| `VideoSourceInterface` | `go2cpp::media::VideoSource` | `capture.hpp:40` | 只有 `Capture(VideoFrame*)`(:52)、`width/height/name/available`；**没有 sink 注册、没有 `VideoSinkWants`** |
+| `VideoSourceInterface` | `go2cpp::media::VideoSource` | `capture.hpp:40` | 只有 `Capture(VideoFrame*)`(:51)、`width/height/name/available`；**没有 sink 注册、没有 `VideoSinkWants`** |
 | `VideoSinkInterface` | 无 | — | 没有「收帧者」抽象；渲染器只有 `Present(frame)`（`render.hpp:44`） |
 | `VideoEncoder` | `go2cpp::media::VideoEncoder` | `codec.hpp:99` | `Encode(frame, vector<uint8_t>*)`(:111) 返回 bool，输出「32B MediaHeader + 负载」；无帧类型参数、无 `SetRates`、无编码完成回调 |
 | `VideoDecoder` | `go2cpp::media::VideoDecoder` | `codec.hpp:136` | `Decode(data, bytes, VideoFrame*)`(:148)；输入是整帧字节而非 `EncodedImage` |
@@ -308,3 +308,15 @@ libwebrtc 的视频链路是「Source 推帧 → Encoder 收帧 → 回调交 En
 两者在「单帧能不能过去」上等价，但在「带宽变化时怎么少丢帧、少重建、少阻塞」上差距最大的是：
 **没有帧类型接口、没有 SetRates、没有多 sink、没有帧级 jitter**——这四条也是 `08-gap-plan.md`（README §3.2b 计划中）
 应当排在最前面的实现项。
+
+
+---
+
+## 13. 第二遍复核记录（2026-11-12）
+
+- **复核基线**：真树 HEAD `85b7d73`（文件头记录 `e61272e`）；`src/media/pipeline.cpp`、`codec.cpp`、`transport.cpp`、`jitter_buffer.cpp`、`capture_*.cpp` 与 `include/go2cpp/media/*.hpp` 自 `e61272e` 起零改动。
+- **核对 60 条**：40 条唯一 `文件:行` + 20 条同文件简写 `:NNN`，覆盖 `pipeline.cpp`（8/145/149/154-155/157/169/171-173/175/181/182/208/225-240/316/320/322-325/355/360/367/371/375-376/382-386/393/433/453/506）、`transport.cpp`（160/203）、`jitter_buffer.cpp`（88/175）、`codec.cpp:132`、`codec_delta.cpp:187`、`capture.hpp`（40/51）、`codec.hpp`（99/111/136/148）、`frame.hpp:66-75`、`render.hpp:44`、`render.cpp`（63/138）、`capture_x11.cpp`（44/405/149）、`capture_synthetic.cpp`（89/94）、`degradation.cpp`（159/291/322）、`pipeline.hpp:29`、`examples/media_e2e/media_e2e_demo.cpp`（814/820/1114）、`tests/media/test_e2e.cpp`（79/84）。
+- **修正 1 条**：§1 表「`Capture(VideoFrame*)`(:52)」→ `:51`（`:52` 是声明后的空行，声明在 `include/go2cpp/media/capture.hpp:51`）。
+- **未修正 / 未核实**：§2.1、§3.1 的 libwebrtc 行号（`video_stream_encoder.cc:1234/1484/1609/1737/1828`、`video_receive_stream2.cc:630/710/806/836`、`webrtc_video_engine.cc:1287/2144/3087` 等 9 个文件）本轮未重拉；`video/capture/`、`video/adaptation/` 仍标注未获取。
+- **结论不变（仍成立）**：`app/` 下无媒体管线用法（`grep -rn 'MediaSender\|MediaReceiver' app/` 0 行，`grep -rn 'go2cpp/media' app/` 0 行）；编码器无 `SetRates`（`grep -rn 'SetRates' include/go2cpp/media/` 0 行）；jitter 仍为块/包级（`jitter_buffer.cpp:88/175`），无参考帧依赖表。
+- **证据**：`sed -n '40,52p' include/go2cpp/media/capture.hpp`（声明在 51）、`grep -rn 'MediaSender\|MediaReceiver' app/`（0 行）、`grep -rn 'SetRates' include/go2cpp/media/`（0 行）。
