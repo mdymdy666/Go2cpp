@@ -25,6 +25,15 @@ namespace storage {
 
 namespace {
 
+// Windows CRT 默认 _O_TEXT 会把 '\n' 写成 "\r\n"；WAL 记录头/CRC 与块偏移
+// 都是按逻辑字节数计算的二进制格式，读写都必须 O_BINARY。POSIX 无此标志，
+// 用 0 保持同一调用形式。
+#if defined(_WIN32)
+constexpr int kBinaryFlag = O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
+
 // ---------------------------------------------------------------------------
 // CRC32C
 // ---------------------------------------------------------------------------
@@ -158,7 +167,9 @@ WalWriter::~WalWriter() { Close(); }
 
 bool WalWriter::Open(const std::string& path, std::uint64_t existing_size) {
   path_ = path;
-  fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  fd_ = ::open(
+      path.c_str(),
+      O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | kBinaryFlag, 0644);
   if (fd_ < 0) {
     return false;
   }
@@ -340,7 +351,7 @@ WalReader::~WalReader() {
 }
 
 bool WalReader::Open(const std::string& path) {
-  fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | kBinaryFlag);
   return fd_ >= 0;
 }
 

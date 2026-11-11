@@ -28,6 +28,15 @@ namespace storage {
 
 namespace {
 
+// Windows CRT 默认 _O_TEXT 会把 '\n' 写成 "\r\n"；段文件的记录头/CRC 与
+// 稀疏索引偏移都是按逻辑字节数计算的二进制格式，读必须 O_BINARY。POSIX 无
+// 此标志，用 0 保持同一调用形式。
+#if defined(_WIN32)
+constexpr int kBinaryFlag = O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
+
 // 与 wal.cpp 的 kBlockSize 保持一致（记录不跨 64KB 块）。
 constexpr std::size_t kBlockSize = 64 * 1024;
 constexpr std::size_t kHeaderSize = 7;  // crc32(4) + len(2) + type(1)
@@ -103,7 +112,7 @@ SegLog::Scanner::~Scanner() { Close(); }
 
 bool SegLog::Scanner::Open(const std::string& path, bool verify_crc) {
   Close();
-  fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | kBinaryFlag);
   if (fd_ < 0) {
     return false;
   }

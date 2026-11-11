@@ -26,6 +26,15 @@ namespace storage {
 
 namespace {
 
+// Windows CRT 默认 _O_TEXT 会把 '\n' 写成 "\r\n"；SST 的偏移/footer/CRC
+// 都是按逻辑字节数计算的二进制格式，读写都必须 O_BINARY。POSIX 无此标志，
+// 用 0 保持同一调用形式。
+#if defined(_WIN32)
+constexpr int kBinaryFlag = O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
+
 constexpr std::uint64_t kMagic = 0x314B5650324F4F47ull;  // "GO2OPVK1"
 constexpr std::size_t kFooterSize = 48;
 constexpr std::size_t kOutLimit = 256 * 1024;
@@ -177,7 +186,9 @@ SSTableBuilder::~SSTableBuilder() {
 }
 
 bool SSTableBuilder::Open() {
-  fd_ = ::open(tmp_path_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  fd_ = ::open(
+      tmp_path_.c_str(),
+      O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | kBinaryFlag, 0644);
   return fd_ >= 0;
 }
 
@@ -385,7 +396,8 @@ std::unique_ptr<SSTable> SSTable::Open(const std::string& path,
                                        const Options& options) {
   std::unique_ptr<SSTable> table(new SSTable());
   table->path_ = path;
-  table->fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  table->fd_ = ::open(path.c_str(),
+                       O_RDONLY | O_CLOEXEC | kBinaryFlag);
   if (table->fd_ < 0) {
     return nullptr;
   }
