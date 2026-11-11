@@ -246,6 +246,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R26 | 11-12 08:20 | **0xC0000409 真根因**：对 SOCKET 调 CRT `::close()`（13 处）→ 改成 `platform::CloseSocket`；connect 错误域改 `LastSocketError()`；崩溃消失 | ✅ `8d2a04a` |
 | R27 | 11-12 08:50 | bento_test_transport **44 → 26** 失败（崩溃+errno 的连锁收益）；顺带修我自己的 C2059（孤儿参数）；剩余在 IPv6 connect | 🟡 5fe9c37 |
 | R28 | 11-12 09:10 | 派 3 个并行 agent（transport 26 / os 补桩 / link_server+ws_server）；我侧只读定位 `omni_server_m1` | 🔄 |
+| R29 | 11-12 09:40 | transport 验收并提交：**26/360 → 5/1002**（UCRT 的 `EAGAIN=11 ≠ EWOULDBLOCK=140` 是真凶） | ✅ `fcba74d` |
 | R29 | ⏳ | `omni_server_m1` 的 `http_requests` 计数不足（见 §6 备注） | ⏳ |
 
 ---
