@@ -85,12 +85,18 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
   `relay: a->b write: tunnel: send failed`（server）/ `relay: a->b read:
   tunnel: stream closed`（client）。**结论：不是 relay 层，是更下层
   MuxStream/MuxSession 的帧发送失败。**
-- **A3e ⏳（下一轮）**：查 `MuxStream::Write`/`MuxSession::Send` 的
-  `tunnel: send failed` 来源。方向：
-  1. `Session::Send` 的队列/背压（`queue_cap` 与 Windows 条件变量超时精度）；
-  2. `TcpConn::WriteAll` 在 `MSG_NOSIGNAL=0` 下对端半关时的返回值；
-  3. `MuxStream` 关闭与 `EofClosingStream` 的竞态（client 侧先读到 `stream closed`）。
-- **验收**：Windows `go2cpp_tunnel_test` 与 Linux 同检查数通过，再删 CMake 门。
+- **A3e ✅（`2ebc929`）**：根因是 `TcpConn::WriteV` 直接调 `::writev`，而
+  Windows 上 net_types 的替代实现固定返回 `-1 + ENOSYS` → `MuxStream::Write`
+  一律失败。改为 Windows 逐段 `platform::Send`（TCP 是字节流，分段不影响语义）。
+  Windows failures **14 → 1**，场景 1-8 与 raw 限流全过。
+- **A3f ⏳（下一轮）**：唯一剩余是性能断言
+  `test_tunnel.cpp:898 tunnel_p50 < 6.0`，实测**直连 0.730ms / 隧道 16.019ms /
+  21.94x**。16ms 接近 Windows 默认 15.6ms 定时器分辨率，怀疑是唤醒/轮询粒度
+  而不是吞吐。排查方向：① `MuxStream::Read`/`RelayPipe` 的条件变量 `wait_for`
+  粒度；② `PollFd` 的 `WSAPoll` 超时切片；③ 是否需要在 Windows 上调
+  `timeBeginPeriod(1)`（项目 futex 已有配对实现，可复用同一进程级设置）。
+  验收：5 轮中位 + CV<5%，与 Linux 同窗口对照，再决定「优化」还是「按平台调整
+  阈值并在文档里写明理由」。
 
 #### A4 · p2p 拆门（2 轮）
 - **改动**：`transport.cpp:18`、`turn_server.cpp:12` 的 `unistd.h`；`p2p_channel.cpp:55` 的 `__builtin_bswap16` → MSVC 用 `_byteswap_ushort`（`<intrin.h>`）；删 `CMakeLists.txt:70-74` 的 `if (MSVC) GO2CPP_WITH_P2P=OFF`。
@@ -218,7 +224,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R3b | 11-11 20:10 | A3b：错误域跨平台化（`WsaToErrno` 下沉 + `SockErrno`；checks 119→169） | 🟡 `45b3cb3` |
 | R4 | 11-11 20:45 | A3c：数据面 splice 回退（raw 路径修复，failures 18→14） | 🟡 `8e5142d` |
 | R5 | 11-11 21:05 | A3d：mux 路径定位（RelayPipe 失败不再被吞 → 根因到 MuxStream send） | 🟡 `5443020` |
-| R6 | ⏳ | A3e：`MuxStream/MuxSession` 帧发送失败（`tunnel: send failed`） | ⏳ |
+| R6 | 11-11 21:35 | A3e：`WriteV` 在 Windows 逐段 send 回退（failures 14→1） | ✅ `2ebc929` |
+| R7 | ⏳ | A3f：隧道 p50 16ms vs 直连 0.73ms（21.94x）—— 唤醒粒度/定时器分辨率 | ⏳ |
 
 ---
 
@@ -232,6 +239,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 21:35 | A3e WriteV 回退 | Windows failures **14→1**；场景 1-8/10 全过；唯一剩 `tunnel_p50 < 6.0`（实测 16.019ms，直连 0.730ms）；Linux tunnel 5.52s | `2ebc929` |
 | 11-11 21:05 | A3d mux 定位 | `RelayPipe` 失败改为日志；Windows 实测错误是 `relay: a->b write: tunnel: send failed` / `client ... read: tunnel: stream closed` → 根因下沉到 MuxStream 发送层；仍未拆门 | `5443020` |
 | 11-11 20:45 | A3c splice 回退 | `RelayBytes` 双向 32KiB 中继；Windows failures **18→14**、raw 限流场景全过（503/200）；Linux tunnel 5.52s | `8e5142d` |
 | 11-11 20:10 | A3b 错误域 | `WsaToErrno` 下沉 platform（network 转发）；tunnel 25 处 errno 全部 `SockErrno`；connect 接受 EAGAIN；Windows checks **119→169**、错误文本变真实原因；仍 18 failures（HTTP 数据面），故不拆门 | `45b3cb3` |
