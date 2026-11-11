@@ -131,6 +131,54 @@
 > 这不是「已适配」，是「**未适配且未验证**」——按七条要求第 1 条「不留半成品」，
 > 这两个要在收尾时明确处理：要么适配，要么在文档里标注为「Windows 不支持」并给出理由。
 
+#### 七条硬要求的实时进度（2026-11-11 第 10 轮）
+
+| 要求 | 状态 | 证据 |
+|---|---|---|
+| **(1) 参考 Go 1.4 对齐** | 🟡 调查完成，实现部分 | `net` 248 项 API（有 72/缺 176）；`os` 132 项（有 42/缺 90）。`net` 结构化错误类型**已实现**（两平台 94/91 checks 全过）；`os` Windows 缺口 **~4540 行**待补 |
+| **(2) 文档↔代码核对** | 🟡 进行中 | 3 份只读审计完成（约 187 条声明、约 105 条不一致）；已修 **11 处文档** + **2 个代码 bug**（目录 fsync 静默成功、`MEM_RESERVE` 过滤） |
+| **(3) 每模块新增测试** | 🟡 4/17 | ✅ `platform`（900 行）、`network`（703 行）、`os`（607 行）；🔄 `path` 进行中。**剩 13 个模块** |
+| **(4) 完成后只读审查** | ⬜ 未开始 | 依赖 (1)(2)(3) |
+| **(5) 二次增强测试** | ⬜ 未开始 | 需压测/随机/场景/混合，各 ≥5 场景、≥100 万数据、CV<5% |
+| **(6) 每 30 分钟自动推进** | ✅ 执行中 | 定时任务 `schedule-73c82977` |
+| **(7) 数字可复跑** | ✅ 执行中 | 每个 commit 附命令 + 实测输出 |
+
+#### 全量 ctest 基线（Linux，2026-11-11）
+
+```
+cmake --build .build-p3 --target all -j8
+ctest --test-dir .build-p3 -j4
+```
+
+| 项 | 数 |
+|---|---:|
+| 总用例 | **272** |
+| 通过 | **269（99%）** |
+| 失败 | 2（**均 flaky**：`media_capture`、`go2cpp_os_kernel_monitor_root`/`go2cpp_debug_module_demo`，单独重跑均 Passed） |
+| Skipped | 3（`tools-migration`/`tools-cli`/`tools-replay`，缺 CLI 产物，设计如此） |
+
+**每轮必须跑这个作为回归门禁**——不是 `--target go2cpp_tests`。
+`tests/error/`、`tests/rd_net/`、`tests/distributed/` 这类独立工程各有自己的 target，
+大杂烩目标带不上它们（已因此漏掉两次：`error_enhanced_test` 漏三轮、`error_platform_ability` 漏一轮）。
+
+#### 已修的 bug 累计（跨平台主线）
+
+| # | bug | 影响 |
+|---|---|---|
+| 1 | `FiberTrampoline` 读错 Transfer 源 | 26 个并发用例恢复 |
+| 2 | `E:` 盘 exe 不能写 `C:` 盘 `%TEMP%` | 失败 43→37 |
+| 3 | `wsa_poll` 从未注册 | Windows io 后端为空 |
+| 4 | `ScanChunk` 无条件把 `\` 当转义符 | Windows 上所有含 `\` 的 Glob 返回空 |
+| 5 | `CleanWindows` 的 `..` 回退残留分隔符 | 产出 `a\\c` |
+| 6 | `CreateFiber` 从不 `DeleteFiber` | 句柄泄漏 621→0 |
+| 7 | `net` 层从未 `WSAStartup` | 3 个 distributed 用例全灭 |
+| 8 | **R1 永久忙循环** | `wait(0)` 5 秒烧满 CPU |
+| 9 | R6 前缀饥饿 | 300 fd 时永远收不到第 300 个 |
+| 10 | 目录 fsync 静默成功 | 承诺「掉电后仍在」但未刷目录项 |
+| 11 | `MEM_RESERVE` 未计入可寻址范围 | arena 预留区的合法指针被误判野指针 |
+| 12 | `go2cpp_distributed_trace_test` 缺 `go2cpp_rpc` 链接 | 全量构建失败（既有 bug） |
+| 13 | Windows `os` 五组 API **零符号** | 引用即 `LNK2019`，比返回错误更糟 |
+
 #### 待办（按 ROI 排序）
 
 | # | 项 | 估算 | 说明 |
