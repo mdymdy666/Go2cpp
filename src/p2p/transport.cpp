@@ -200,9 +200,16 @@ int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
         return 0;
     }
     if (rc < 0) {
-        if (errno == EINTR) {
+        const int wait_code = platform::LastSocketErrorCode();
+        if (platform::IsInterrupted(wait_code) || wait_code == EINTR) {
             return 0;
         }
+#if defined(_WIN32)
+        // WSAPoll 也会报 ICMP 引发的 WSAECONNRESET；同样按「无数据」处理。
+        if (wait_code == WSAECONNRESET || wait_code == WSAECONNREFUSED) {
+            return 0;
+        }
+#endif
         return -1;
     }
     sockaddr_storage address{};
@@ -211,7 +218,22 @@ int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
         static_cast<SocketHandle>(m_fd), buffer, capacity, 0,
         reinterpret_cast<sockaddr*>(&address), &address_length);
     if (received < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        const int error_code = platform::LastSocketErrorCode();
+#if defined(_WIN32)
+        // Windows 的 UDP 是「有状态」的：向未监听端口发包后收到 ICMP port
+        // unreachable，**下一次 recvfrom 会直接返回 WSAECONNRESET(10054)**
+        // （WSAECONNREFUSED(10061) 同理）。这不是接收失败，只是那个目标不可达。
+        // 必须当「无数据」跳过：否则一个不可达候选就终止整个打洞循环
+        // （实测 p2p_test_p2p 的 A 端因为多了一个 127.0.0.1:9 的黑洞候选而失败，
+        //  Linux 上不会，因为 Linux 的 UDP recvfrom 不因 ICMP 报错）。
+        if (error_code == WSAECONNRESET || error_code == WSAECONNREFUSED) {
+            return 0;
+        }
+#endif
+        if (platform::IsWouldBlock(error_code) ||
+            platform::IsInterrupted(error_code) ||
+            error_code == EAGAIN || error_code == EWOULDBLOCK ||
+            error_code == EINTR) {
             return 0;
         }
         return -1;
