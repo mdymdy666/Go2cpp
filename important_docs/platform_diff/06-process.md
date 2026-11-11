@@ -491,8 +491,8 @@ void ChildWaitForStop() {
 
 | 项 | 现状 | 判定 |
 |---|---|---|
-| `src/os/proc.cpp:2452-2458` | Windows 分支是 **7 行占位**（非空 TU，避免空 TU 警告）；**Linux 部分是 2460 行的活实现**（`Spawn` 在 `:869/907/910`） | **未实现**（指 Windows 侧） |
-| ~~`src/os/proc.cpp:919` 起的 `CreateProcessW` 实现~~ | **✅ 已移出（P0-2 前半完成）**：实现现在在 `src/os/proc_win.cpp`（394 行、11 处 `CreateProcessW`），已由 `cmake/Go2CppModules.cmake:299` 编入 Windows 构建；`proc.cpp` 里残留的 2 处只是注释（`:9`、`:2453`） | **剩余工作是「接线」**：`proc_win.cpp` 只暴露 `HandleToFd`/`QuoteArg`/`ToWide`，没有 `DefaultProcessBackend()`，所以 Windows 上 `Process`/`Run` 仍缺符号（`proc.cpp:2454` 自述） |
+| `src/os/proc.cpp:2451-2462` | Windows 分支现在是**非空替身**：`DefaultProcessBackend()` 返回非空对象、所有操作返回 `kUnsupported`（`:2453-2457` 自述）；Linux 部分仍是活实现 | **已收口**：不再是「空 TU / 7 行占位」；仍不提供真进程创建 |
+| ~~`src/os/proc.cpp:919` 起的 `CreateProcessW` 实现~~ | **✅ 已移出**：实现现在在 `src/os/proc_win.cpp`（394 行、11 处 `CreateProcessW`），由 `cmake/Go2CppModules.cmake:322-327` 的 `$<PLATFORM_ID:Windows>` 编入 `go2cpp_os`（**不是 `:299`**，那行是 http2 源文件）；`proc.cpp:12-14` 注释亦已更新 | **剩余工作是「接线」**：Windows 上 `DefaultProcessBackend()` 仍返回「全操作 kUnsupported」的替身（`proc.cpp:2453-2457`），`Process`/`Run` **有符号但不工作**——不是「缺符号」 |
 | `QuoteArg`/cmdline 构造 | 同上，在死代码区 | **必须移出** |
 | `os/pool.cpp:419` | 依赖 `fork` | 需改 `CreateProcess` |
 | `media/audio.cpp:512` | 依赖 `fork` | 需改 |

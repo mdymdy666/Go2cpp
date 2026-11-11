@@ -34,9 +34,9 @@
 | **CPython** | 3.8.2 | `PC/config.c` 内置模块表（L109 附近）**没有 `fcntl`**，只有 `msvcrt`；Windows 锁只能走 `PC/msvcrtmodule.c:msvcrt_locking_impl`（**L114**）→ `_locking()` | 证明「POSIX `fcntl` 锁在 Windows 模块层就不存在」，可用的只有 CRT 强制锁 |
 ## 4. 本项目的处理（用户最终决策：**File 模块 errorcode `FileLocked`**）
 
-1. `File::Lock(range)` / `TryLock(range)`：Linux 走 `fcntl(F_SETLK/F_SETLKW)`；Windows 走 `LockFileEx`，
+1. **接口尚未落地（2026-11-11 核对）**：`os::File` 上没有 `Lock`/`TryLock`，全树也没有 `LockFileEx` 调用。目标签名：Linux 走 `fcntl(F_SETLK/F_SETLKW)`；Windows 走 `LockFileEx`，
    **只锁文件尾的专用 lock byte**（不覆盖数据区），避免 mandatory 把数据字节锁死；
-2. 冲突时返回 **`FileErrorCode::FileLocked`**（File 模块统一 errorcode），由上层统一判 error——
+2. 冲突时返回 **`FileErrorCode::FileLocked`**——该枚举值**当前不存在**（grep `FileLocked` 0 命中），需先在 File 模块词表新增；由上层统一判 error——
    不在锁 API 里返回 `kPlatformUnsupported`（那会误导成「这个平台没有文件锁」）；
 3. 能力位 `supports_advisory_lock() == false` 必须暴露，API 文档必须写：
    「Windows 上第三方工具（hexdump/备份软件）读被锁区间会 `ERROR_LOCK_VIOLATION`」；
@@ -45,7 +45,7 @@
 5. 现状：`src/` 内**没有** `flock` 调用点（只有 `syscall_names.inc:77` 的名字表），本条决策成本低。
 ## 5. 上层怎么感知
 
-- 错误码：`FileErrorCode::FileLocked`（File 模块词表），**不是** `kPlatformUnsupported`；
+- 错误码（待补）：`FileErrorCode::FileLocked`（File 模块词表，枚举值尚未新增），**不是** `kPlatformUnsupported`；
 - 能力位：`supports_advisory_lock() == false`，供上层判断「要不要提示第三方工具会失败」；
 - 日志：Windows 上首次持锁一条 `LOG_WARN`（不是每次，避免刷屏）：
   「mandatory lock in effect; third-party readers of the locked range will fail」；

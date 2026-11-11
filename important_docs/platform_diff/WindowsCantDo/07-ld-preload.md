@@ -35,8 +35,8 @@
 | **SDL2** | 2.32.4 | `src/file/SDL_rwops.c:830 SDL_RWread` 走 vtable（`rwops->read = windows_file_read`，L623）；`src/misc/unix/SDL_sysurl.c:39 unsetenv("LD_PRELOAD")` | 抽象是**显式对象**（`SDL_RWops*`），调用方必须换类型；它唯一与 `LD_PRELOAD` 的交互是**清除** |
 ## 4. 本项目的处理（用户最终决策：**能力可达、方式不同**）
 
-1. **不做透明拦截**：`hook::enabled()` 恒 `false`，作为能力位暴露；`cmake/Go2CppModules.cmake:355` 的
-   `go2cpp_hook` 目标在 Windows 上不创建（现状如此，保留并写进文档）；
+1. **不做透明拦截**：`hook::enabled()` 恒 `false`（`src/network/hook_win32_stub.cpp:31`），作为能力位暴露；`cmake/Go2CppModules.cmake:369-401` **已在 Windows 分支建 stub 目标**（P0-1 已修：旧实现外层 Linux 条件 + 内层 `if(WIN32)` 永不成立，stub 从未被编译）。旧描述：
+   `go2cpp_hook` 目标在 Windows 上**会建**（stub，所有 op 返回 false）；
 2. **异步走 IOCP 显式 API**：`go2cpp::network` 的 `AsyncRead`/`AsyncWrite`/`Socket::wait_ready` 在 Windows 上映射到 IOCP；
    **不透明但可达**——业务改调用签名即可获得同等并发模型；
 3. **socket 属性走 `setsockopt`**：`TCP_NODELAY`、`SO_RCVBUF`、`IPV6_V6ONLY` 等本就是显式 API，
@@ -62,7 +62,7 @@
 ## 7. 验证方式（证明「不透明」是平台事实，不是实现没做）
 
 - **`hook::enabled()`**：Windows `false`、Linux `true`；若 Windows true，说明有人偷偷开了 IAT hook。
-- **`go2cpp_hook` 目标**：Windows 构建产物中**不存在**该 lib（`ls build/*.lib`）——防「目标创建了但空实现」被误当可用。
+- **`go2cpp_hook` 目标**：Windows 上**存在** stub 目标（`cmake/Go2CppModules.cmake:369-401`），但 `enabled()` 恒 false、所有 op 返回 false——判据是「stub 存在 + 符号全 false」，不再是「产物里没有该 lib」。
 - **直调 `::read` 的线程占用**：一个 fiber 直调阻塞 `::read`，断言同线程其他 fiber **无法推进**（wall time ≈ 阻塞时长）；
   若其他 fiber 仍推进，说明 hook 生效了（与本判定矛盾）。
 - **显式 `AsyncRead`**：同场景下其他 fiber 正常推进，吞吐不随阻塞下降——证明「能力可达、方式不同」成立。

@@ -46,7 +46,7 @@
 
 - `kPlatformUnsupported`（`ErrorCode`，值 23），由 `PlatformAbilityError` 携带；能力名建议
   `proc_fd_cross_process`（代码落地时以构造函数实参为准）。
-- `CountDirectoryEntries("/proc/self/fd")` 在 Windows 走 `GetProcessHandleCount` 并标注口径差异；
+- `CountDirectoryEntries("/proc/self/fd")`（**函数尚未落地**，全树 0 命中）应在 Windows 走 `GetProcessHandleCount` 并标注口径差异；
   **跨进程请求返回错误，不填 0**。
 
 ## 6. 对用户的影响
@@ -56,7 +56,7 @@
 
 ## 7. 验证方式（怎么测「确实不支持」而不是「实现错了」）
 
-1. 断言 `EnumerateForeignFds(pid)` 返回 `kPlatformUnsupported`，且 stderr 有
+1. 断言 `EnumerateForeignFds(pid)` 返回 `kPlatformUnsupported`（**函数尚未落地**，全树 0 命中），且 stderr 有
    `[go2cpp][platform-ability]` 前缀（`GO2CPP_PLATFORM_ABILITY_LOG_ONLY` 未设时）；
 2. Linux 对照：同 uid 子进程能读到父进程 fd 明细（`readlink` 非空）——同一条用例两边跑，结果不同即判定成立；
 3. 反向验证自身明细：注册表登记的 100 个句柄与 `GetProcessHandleCount` 的增量一致（允许 ±8 容差）。

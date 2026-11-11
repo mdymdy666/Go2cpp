@@ -50,7 +50,7 @@
 | [`13-equivalence-matrix.md`](13-equivalence-matrix.md) | **总矩阵** | 全部 Linux API → Windows 等价 → 差异 → 验证 | ✅ 完整 |
 | [`14-verification-playbook.md`](14-verification-playbook.md) | 验证手册 | 对照测试模板 / 断言 / demo 规范 | ✅ 完整 |
 | [`15-win7-compat.md`](15-win7-compat.md) | Win7 支持 | 版本策略（钉 0x0601）/ 缺失 API 降级矩阵 / `dumpbin /imports` 检查 | ✅ 完整 |
-| [`WindowsCantDo/`](WindowsCantDo/README.md) | **Windows 上确实没有的能力**（定案清单） | 目录 fsync / eBPF / `/proc/sys` / `getloadavg` / advisory 锁 / `sigaltstack` / `LD_PRELOAD`（7 项） | ✅ 已决策 |
+| [`WindowsCantDo/`](WindowsCantDo/README.md) | **Windows 上确实没有的能力**（定案清单） | 目录 fsync / eBPF / `/proc/sys` / `getloadavg` / advisory 锁 / `sigaltstack` / `LD_PRELOAD` / 跨进程 fd / `MEM_PRIVATE` 用途 / 自研栈切换（**10 项**，2026-11-11 核对） | ✅ 已决策 |
 | [`AUDIT-LOG.md`](AUDIT-LOG.md) | 审查台账 | 五维打分 / 轮次记录 / 每轮检查清单 / 不可测项 | ✅ 维护中 |
 | [`CROSS-CHECK-R2.5.md`](CROSS-CHECK-R2.5.md) | R2.5 交叉审查报告 | 判定矛盾 / 事实错误 / 过时数据 / 覆盖缺口 / 修复计划 | ✅ 已归档（R2.6 修复依据） |
 
@@ -89,6 +89,7 @@
 | （候选）WebRTC / Boost.Asio / Chromium base | — | 待补：网络栈/异步模型/工程实践 | 待下载 |
 
 > 下载方式：Ubuntu pool 目录 HTTP 直连（`apt-get download` 不需要 root；源码 tar 在 pool 的同名目录）。
+> **2026-11-11 核对注记**：本机 `/tmp/refsrc/` **当前不存在**，故各章「参考项目 `文件:行`」本轮**无法复核**（详见核对报告「无法验证」清单）；项目内代码引用已逐条对照真树。
 > 详见 `12-reference-projects.md`。
 
 ---

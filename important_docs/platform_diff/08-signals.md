@@ -222,7 +222,7 @@ API 契约（`SetConsoleCtrlHandler`，Win2000+）：`BOOL WINAPI Handler(DWORD 
 | `src/app/gateway.cpp:57-63` | `kSendFlags`：Windows 传 `0`，Linux 传 `MSG_NOSIGNAL` | ✅ **正确范例** |
 | `src/network/socket.cpp:101-124` | `ScopedSigpipeBlock`（`pthread_sigmask` + `sigtimedwait` 消费 pending），仅 `__linux__` | ✅ 正确（`sendfile` 无 flags） |
 | `src/concurrency/fiber.cpp:85-98,516-543,1171-1180` | growable stack 仅 Linux/x86_64；其它平台编译期告警 + 固定栈 | ✅ **诚实**（§3 的结论已落地） |
-| `include/go2cpp/platform/`（全目录） | **无** signal / 异常收口头（`AddVectoredExceptionHandler`/`SetConsoleCtrlHandler` 零命中） | ⏳ **缺口**：Windows 崩溃上报与优雅退出没有统一入口 |
+| `include/go2cpp/platform/`（全目录） | **有** `sigpipe.hpp`（`IgnoreSigpipeForWrite()`，Windows 分支空操作）；**无** 异常/退出收口头——`AddVectoredExceptionHandler`/`SetUnhandledExceptionFilter`/`SetConsoleCtrlHandler` 全树 **0 命中**（2026-11-11 核对） | ⏳ **缺口**：Windows 崩溃上报与优雅退出仍没有统一入口（SIGPIPE 已收口） |
 
 **结论**：SIGPIPE 这一层已处理到位（三个正确范例）；真正缺的是**进程级退出与崩溃钩子的收口**——`src/platform/` 里没有 `CtrlHandler` / VEH 封装，Windows 上既接不到 `CTRL_CLOSE`，也拿不到 AV 的上下文。
 

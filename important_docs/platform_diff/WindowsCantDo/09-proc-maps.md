@@ -54,7 +54,7 @@
 
 ## 7. 验证方式（怎么测「确实不支持」而不是「实现错了」）
 
-1. 断言 `DescribePrivateRegion(addr)` 返回 `kPlatformUnsupported`，且 log 前缀正确；
+1. 断言 `DescribePrivateRegion(addr)` 返回 `kPlatformUnsupported`，且 log 前缀正确（**该函数尚未落地**，全树 0 命中；本条是待补接口的验收口径）；
 2. 断言 `VirtualQueryEx(MEM_RESERVE)` 的 arena 地址**不再**被判野指针（`concurrency.md` §1.8.10 的 P1 用例）；
 3. build-id：带 PDB 的构建返回 32 位 GUID + Age，与 `dumpbin /headers` 的 `RSDS` 记录逐字段一致；
    不带 PDB 的构建返回 `nullopt`（断言**不是**空串/全 0）。

@@ -17,12 +17,12 @@ Q05 的模块基址与文件映射名），它们留在模块文档里按「近�
 
 但 Q04/Q05 是「一半可解、一半不可解」：**无解的那一半**（Q04 的跨进程句柄枚举、
 Q05 的 `MEM_PRIVATE` 用途 + PE 无 build-id）仍按能力缺口记入本目录
-（[08](08-proc-fd.md) / [09](09-proc-maps.md)）。本目录共 **9 项**。
+（[08](08-proc-fd.md) / [09](09-proc-maps.md)）。本目录共 **10 项**（2026-11-11 核对：目录下实际有 `01`–`10` 共 10 份文件，第 10 份《自研栈切换》见 [10-stack-switch.md](10-stack-switch.md)）。
 
 ## 2. 我们的统一处理（**用户已定，不再讨论**）
 
-1. **返回明确错误码**：`ErrorCode::kPlatformUnsupported`（值 23，紧接 `kLastBuiltinCode = 22`），
-   由 `PlatformAbilityError`（`final : public Error`，`error.hpp:664`）携带：
+1. **返回明确错误码**：`ErrorCode::kPlatformUnsupported`（值 23（`kLastBuiltinCode` 实际是 `65535`，见 `code.hpp:101`，**不是 22**）），
+   由 `PlatformAbilityError`（`final : public Error`，`error.hpp:665`）携带：
    `PlatformAbilityError("<ability>", "<detail>")`，`Ability()` 返回能力名
    （`dir_fsync` / `ebpf` / `proc_sys` / `getloadavg` / `file_lock_advisory` / `sigaltstack` / `ld_preload`；Q04/Q05 的无解子项另用 `proc_fd_cross_process` / `proc_maps_private`（建议值，落地时以构造函数实参为准））；
 2. **log error，但绝不静默**：`LogPlatformAbilityAndShouldContinue()`（`error.hpp:1391`）写 stderr，
@@ -36,10 +36,10 @@ Q05 的 `MEM_PRIVATE` 用途 + PE 无 build-id）仍按能力缺口记入本目�
 
 | 位置 | 已落地的实现 |
 |---|---|
-| `include/go2cpp/error/code.hpp:87` | 枚举 `kPlatformUnsupported = 23`；`kLastBuiltinCode` 22 → 23 ✅ |
+| `include/go2cpp/error/code.hpp:91` | 枚举 `kPlatformUnsupported = 23`（`code.hpp:88` 的 `kOk = 22` 之后；`kLastBuiltinCode` 是 `65535`，与此无关）✅ |
 | `code.hpp:32` 的分类表 | 加一行 `\| 23 \| 平台 \| kPlatformUnsupported（该平台没有此机制）` ✅ |
-| `ErrorCategoryOf()`（`code.hpp:156`） | → `ErrorCategory::kInternal`（与 `kUnimplemented` 同族；**不新增分类**——区分靠码值 19/23，不靠分类） ✅ |
-| 码名 switch（`code.hpp:252`） | 返回 `"PLATFORM_UNSUPPORTED"` ✅ |
+| `ErrorCategoryOf()`（`code.hpp:445-446`） | → `ErrorCategory::kInternal`（与 `kUnimplemented` 同族；**不新增分类**——区分靠码值 19/23，不靠分类） ✅ |
+| 码名 switch（`code.hpp:541-542`） | 返回 `"PLATFORM_UNSUPPORTED"` ✅ |
 
 > `kUnimplemented`（19）**不能复用**：它表示「本版本没做」（可以补代码）；
 > 本目录的语义是「这个平台根本没有」（补代码无效）。两者混用会让「待办清单」和「永久缺口」分不开。
@@ -78,4 +78,4 @@ Q05 的 `MEM_PRIVATE` 用途 + PE 无 build-id）仍按能力缺口记入本目�
 - **每条决策必须与 `platform_diff_P0_questions/` 的「用户最终决策」行一致**，不一致时以本目录为准并回改；
 - **禁止把「近似等价」写进本目录**：有补偿方案的留在模块文档，这里只放「没有」；
 - **验证方式必须可复现**：写清命令/断言/期望输出，禁止「我这边失败过」。
-| [10-stack-switch.md](10-stack-switch.md) | 自研栈切换：栈溢出仅软件 stackguard、SEH 需 TEB 三字段改写、跨线程迁移的 `/O2` 陷阱、10 条接入硬约束 |
+> **第 10 项**（不在上面九项索引里）：[10-stack-switch.md](10-stack-switch.md)——自研栈切换：栈溢出仅软件 stackguard、SEH 需 TEB 三字段改写、跨线程迁移的 `/O2` 陷阱、10 条接入硬约束。

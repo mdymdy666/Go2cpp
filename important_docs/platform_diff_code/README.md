@@ -103,6 +103,10 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 
 ## 6. 进度（每完成一个模块更新）
 
+> **口径提醒（2026-11-11 核对）**：本表 `✅ DONE` 指**文档覆盖度**（每个代码点都有四件），**不是**代码已落地。
+> 实测反例：`src/os` 标 DONE，但 `loadavg()` / `CountFdsOf` 等目标接口仍不存在；`src/storage` 标 DONE，
+> 而 Windows 写坏二进制（缺 `O_BINARY`）直到 `6978e7c` 才修。判定代码状态请看 `ACCEPTANCE-MATRIX.md` 的「结论」列。
+
 | 模块 | 文件数 | 代码点数 | 已完成 | 状态 | commit |
 |---|---:|---:|---:|---|---|
 | `src/concurrency` | 8 | 135 | **135** | ✅ DONE | `7586fe7` |

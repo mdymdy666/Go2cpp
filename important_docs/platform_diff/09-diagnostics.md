@@ -259,9 +259,9 @@ GetDiskFreeSpaceExW(path, &free_to_caller, &total, &total_free);  // kernel32, W
 | libuv | `src/win/util.c:926` `uv_getrusage_thread` | `GetThreadTimes` |
 | **Python 3.8** | `Modules/posixmodule.c:10504-10548` | `os.statvfs` 只在 `HAVE_STATVFS` 下存在 → Windows 上**函数不存在** |
 | Python 3.8 | `Modules/posixmodule.c:11749-11771` | `os.getloadavg` 只在 `HAVE_GETLOADAVG` 下存在 → Windows 上**不存在** |
-| 本项目 | `src/concurrency/fiber.cpp:3155` `MigrationReadSelfExecutablePath` | `GetModuleFileNameW` 替代 `/proc/self/exe`（截断保护） |
-| 本项目 | `src/debug/debug_server.cpp:1442` `ProcessStats` | `/proc/self/status`+`/proc/self/fd`+`getrlimit`（待改） |
-| 本项目 | `src/debug/diagnostic_agent.cpp:344` `CollectModules` | maps 取模块基址 + build-id |
+| 本项目 | `src/concurrency/fiber.cpp:3281-3285` `MigrationReadSelfExecutablePath` | `GetModuleFileNameW` 替代 `/proc/self/exe`（截断保护；原引用 `:3155` 已漂移） |
+| 本项目 | `src/debug/debug_server.cpp:1522` `ProcessStats`（另有 `:50` 的 Windows 空实现） | `/proc/self/status`+`/proc/self/fd`+`getrlimit`（待改；原引用 `:1442` 现为默认调试端口常量） |
+| 本项目 | `src/debug/diagnostic_agent.cpp:338` `CollectModules` | maps 取模块基址 + build-id（原引用 `:344` 只是函数内的 `getline` 循环，已按函数定义订正） |
 | 本项目 | `src/os/monitor/cpu_monitor.cpp:49` `CpuMonitor::UpdateOnce` | `/proc/stat` 两次差值 + 饱和减（可复用骨架） |
 | 本项目 | `src/os/monitor/mem_monitor.cpp:36` `MemMonitor::UpdateOnce` | `/proc/meminfo` 字段语义与兜底 |
 

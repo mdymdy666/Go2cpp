@@ -93,15 +93,15 @@
 > 只是 `CreateProcessW` 的薄封装，不如 libuv 完整；curl/OpenSSL/zlib 与 OS 原语无关）。
 > 这一点在 §23.4 再次说明，避免「为了凑库而硬引」。
 
-### 0.4 结论先行：`proc.cpp` 的 Windows 实现是**死代码**（审计 P0-2）
+### 0.4 结论先行：`proc.cpp` 的 Windows 实现是**死代码**（审计 P0-2）——**已修**（2026-11-11 核对：Windows 实现已移到 `src/os/proc_win.cpp` 并由 `cmake/Go2CppModules.cmake:322-327` 编入；本节保留原文供回溯）
 
 **定位（精确到行）**：
 
 | 区间 | 内容 | 编译状态 |
 |---|---|---|
-| `proc.cpp:12`–`18` | `#if defined(_WIN32)` 空实现（只有一个 `kWin32Unsupported` 变量） | **Windows 走这里，整个 TU 之后全部被预处理掉** |
+| `proc.cpp:15` | 现为 `#if !defined(_WIN32)`，**没有** Windows 空实现段（2026-11-11 核对） | Linux 走本 TU；Windows 只留非空替身（`proc.cpp:2451-2462`） |
 | `proc.cpp:20` | `#else`（= 非 Windows） | Linux 走这里 |
-| **`proc.cpp:919`–`1113`（195 行）** | **完整的 Windows 版 `RealBackend::Spawn`：`HandleToFd`/`QuoteArg`/`ToWide` + `CreatePipe` + `CreateProcessW`** | **永远不编译**（外层已是非 Windows，`_WIN32` 恒假） |
+| ~~`proc.cpp:919`–`1113`~~ | 该段**已不存在**（`CreateProcessW` 实现在 `src/os/proc_win.cpp`，394 行 / 11 处） | ——（原文所述死代码已修） |
 | `proc.cpp:1115`–`1446` | Linux 版 `RealBackend::Spawn`（`#else` 到 `#endif // !defined(_WIN32)`） | 活代码 |
 | `proc.cpp:2660` | `#endif // defined(_WIN32)` | 收尾 |
 
@@ -185,7 +185,7 @@
 2. 10 个 POSIX 头**不要**在 Windows 侧找替代头——`proc_win.cpp` 只需要
    `<windows.h>` + `<io.h>` + `<fcntl.h>`（CRT 的 `_O_*` 常量，见 `proc_win.cpp:45`/`:47`/`:48`）；
 3. 验收：Linux `proc.cpp` 与 Windows `proc_win.cpp` 都能单独 `-fsyntax-only` 通过
-   （`proc_win.cpp` 已由 `cmake/Go2CppModules.cmake:285-290` 在 Windows 平台加入编译）。
+   （`proc_win.cpp` 已由 `cmake/Go2CppModules.cmake:322-327` 的 `$<PLATFORM_ID:Windows>` 在 Windows 平台加入编译；原引用 `:285-290` 已漂移）。
 
 ### 1.3 SIG 信号常量表（168, 169, 176, 182, 183：5 点）
 
@@ -460,7 +460,7 @@ struct sigaction action {};                                        // :2368
 5. 验收：同一进程在 Linux/Windows 的 RSS 误差 < 5%（用固定分配量对比）。
 
 > **判定：不可能等价（见 [`Q03`](../../platform_diff_P0_questions/Q03-loadavg.md)）**——Windows 无 load average（`uv_loadavg` 恒 0）；**已决策**：不追求 load average，`os/monitor` 的负载自适应输入改用 **CPU 使用率替代**（`GetSystemTimes` 差分，Windows 2000+，与 §1.7 的 `/proc/stat` 采集同源）。
-> 代码落地要求：`loadavg()` 返回 `std::optional<std::array<double,3>>`，Windows 返回 `nullopt`、**绝不返回 0**（`uv_loadavg` 恒 0 是反例）；能力位 `supports_loadavg()==false`；负载曲线在 `nullopt` 时显示「不支持（Windows）」；**不允许静默降级**。
+> 代码落地要求（**当前未落地**：2026-11-11 核对全树无 `loadavg()`、无 `supports_loadavg`）：`loadavg()` 返回 `std::optional<std::array<double,3>>`，Windows 返回 `nullopt`、**绝不返回 0**（`uv_loadavg` 恒 0 是反例）；能力位 `supports_loadavg()==false`；负载曲线在 `nullopt` 时显示「不支持（Windows）」；**不允许静默降级**。
 
 ### 1.8 P0-2 死代码解剖（919–1113，195 行）——**已于 `e263bd3` 修复**
 

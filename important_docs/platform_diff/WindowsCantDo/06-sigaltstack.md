@@ -33,7 +33,7 @@
 | **SDL2** | 2.32.4 | `src/thread/windows/SDL_systhread.c`：`STACK_SIZE_PARAM_IS_A_RESERVATION`（**L84**）、`_beginthreadex`（**L92**）/`CreateThread`（**L97**） | 同 libuv：栈大小是创建参数；SDL2 对崩溃不做任何捕获 |
 ## 4. 本项目的处理（用户最终决策：归 `PlatformAbilityError`）
 
-1. **能力位**：`supports_growable_stack() == false`；`SchedulerConfig::fiber_stack_growable` 在 Windows 上**回读为 false**，
+1. **现状（2026-11-11 核对）**：**没有** `supports_growable_stack()` 能力位（`include/`、`src/` grep 0 命中）；`SchedulerConfig::fiber_stack_growable` 默认 `true`（`scheduler.hpp:274`）且**没有** Windows 回读改写；降级事实由**编译期**提示表达（`fiber.cpp:100` 的 `#pragma message`、`:102` 的 `#warning`），**不是**启动期 `LOG_WARN`。原口径（待补）：
    并在启动日志里打一行 `LOG_WARN`「growable stack unavailable on win32; fixed 128 KiB per fiber」；
 2. **崩溃诊断降级标记**：`diagnostic_agent`/崩溃报告在 Windows 上附加 `PlatformAbilityError("sigaltstack")`，
    含义是「本平台的崩溃现场可诊断性低于 Linux」，**不是**「本次崩溃是平台错误」；
@@ -45,7 +45,7 @@
 5. 崩溃 handler 仍保留（`SetUnhandledExceptionFilter` dump），但不得声称「能扩展到 8 MiB」。
 ## 5. 上层怎么感知
 
-- 能力位：`supports_growable_stack() == false`（唯一权威判定）；日志：调度器初始化时一条 `LOG_WARN`（不是每次 fiber 都打）；
+- 目标契约（未落地）：能力位 `supports_growable_stack() == false`（唯一权威判定）+ 调度器初始化时一条 `LOG_WARN`（不是每次 fiber 都打）；现有实现只有编译期告警；
 - 诊断/崩溃路径：`PlatformAbilityError` 携带 `ability="sigaltstack"`，报告标注
   「stack-overflow diagnostics degraded on win32」；
 - `GO2CPP_PLATFORM_ABILITY_LOG_ONLY=1`：仅影响「是否把该标记升级为错误返回」；能力位与日志不变。

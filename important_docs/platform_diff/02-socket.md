@@ -182,7 +182,7 @@ Windows 侧 MinGW 13 与 MSVC 14.44 均编译通过（运行时批量收发**未
 
 **判定标准**（任一不满足 = 未收口）：① **单一入口**——Windows 上只从 `WSAGetLastError()` 取错误（经 `LastSocketErrorCode()` 或 `WsaToErrno()`），**禁止直接读 `errno`**；② **返回值契约是 errno**——对外返回错误码的路径（`SocketResult::error`、`wait_ready` 返回值）必须已映射，调用方不必再判平台；③ **不吞错**——`default` 落 `EIO` 并把原始 WSA 码打进日志，不许返回 0、不许透传 WSA 数值。
 
-**现有资产**：`src/platform/last_error.cpp:25-31`（`LastSocketErrorCode()`）；`socket.cpp:238-289`（`WsaToErrno()`，23 条 + `default`）；`p2p/detail/socket_compat.hpp:73-102`（P2P 专用精简版，10 条，**不要**给 socket 层复用）。
+**现有资产**：`src/platform/last_error.cpp:30-35`（`LastSocketErrorCode()`）；`src/network/socket.cpp:285-292` 附近的 `WsaToErrno()`（23 条 + `default`；原引用 `238-289` 现主要是 `WSAID_*` GUID 常量，行号已漂移）；`p2p/detail/socket_compat.hpp:73-102`（P2P 专用精简版，10 条，**不要**给 socket 层复用）。
 
 **必须改的位置**（行号按 2026-11-09 的 `src/network/socket.cpp`；漂移后按函数名定位）：
 
@@ -296,7 +296,7 @@ for (i = 0; i < nfds; ++i) {                     // 收割 + 解绑（不解绑�
 ```
 
 **本项目结论**：
-1. **不要用 `WSAPoll`**：`src/network/socket.cpp:639`（`poll_wait`）与 `net_types.hpp:285`（`poll()` 包装）仍用它，而 `net_types.hpp:281-282` 自己注明「失败码在 `WSAGetLastError()`，按 POSIX 读 `errno` 会拿到旧值」——这是 §5.1 之外的另一处错误域陷阱；
+1. **不要用 `WSAPoll`**：`src/network/socket.cpp` 的 `poll_wait`（原引用 `:639` 现为 `msg_namelen` 赋值，行号已漂移）与 `net_types.hpp:285`（`poll()` 包装）仍用它，而 `net_types.hpp:281-282` 自己注明「失败码在 `WSAGetLastError()`，按 POSIX 读 `errno` 会拿到旧值」——这是 §5.1 之外的另一处错误域陷阱；
 2. Win7 两条可用路线：**`select()`**（简单，受 `FD_SETSIZE`=64 限制，需按 CPython 重定义）或 **`WSAEventSelect` 事件模型**（curl 路线，无 64 上限，但每 socket 注册/注销 + 手工翻译 `FD_*`→`POLL*`）；
 3. 若坚持 `WSAPoll`：必须补 `SO_ERROR` 二次确认（§4.3）并接受「被删 socket 不通知」；**这是把已知缺陷留在热路径，不是兜底**；
 4. **工业实践**：libuv、curl、CPython、Asio **都不用 `WSAPoll`**（curl/CPython 已在本机 `refsrc` 全树 grep **0 命中**；libuv 走 IOCP、Asio 的 Windows 反应堆走 `select`/IOCP——这两份源码本机未存，未逐字核实）。

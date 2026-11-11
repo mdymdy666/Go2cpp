@@ -2,7 +2,7 @@
 
 > **覆盖**：`char*`（UTF-8）vs `wchar_t*`（UTF-16）、`CreateFileA`/`CreateFileW`、分隔符、大小写、`MAX_PATH`/`\\?\`、保留名、非法字符、symlink/junction、`realpath`、环境块、`argv`
 > **判定标准**：见 [00-method.md](00-method.md)
-> **本项目最痛的坑**：`src/path/filepath.cpp:957` 的 `Abs` 用 ANSI `_getcwd`——中文路径按系统代码页返回，再当 UTF-8 用就是乱码；而同文件的 `CleanWindows`（词法层）反而是全项目最完整的一段。
+> **本项目最痛的坑（已修）**：`Abs` 曾用 ANSI `_getcwd`（中文路径按系统代码页返回，再当 UTF-8 用就是乱码）；2026-11-11 核对已改为 `GetCurrentDirectoryW` 两阶段（`src/path/filepath.cpp:1036-1052`），原 `_getcwd` 调用已不存在；而同文件的 `CleanWindows`（词法层）反而是全项目最完整的一段。
 
 ## 0. 一页结论
 
@@ -53,7 +53,7 @@ bool ToUtf8(std::wstring_view w, std::string* out) {
 | 位置 | 实现 | 判定 |
 |---|---|---|
 | `src/platform/atomic_file.cpp:20-29`、`src/os/proc.cpp:956` | `ToWide` + `MoveFileExW` / `MultiByteToWideChar` | ✅ 基本正确（缺 `MB_ERR_INVALID_CHARS`） |
-| `src/path/filepath.cpp:957` | `::_getcwd`（ANSI） | ❌ 必须换 `GetCurrentDirectoryW` |
+| `src/path/filepath.cpp:1036-1052` | `GetCurrentDirectoryW` 两阶段（先查长度再分配） | ✅ 已换（2026-11-11 核对：`_getcwd` 已不在文件中） |
 | `src/network/io.cpp:56`、`src/bento/net/channel.cpp:304` | `std::getenv` | ❌ 非 ASCII 值乱码，需 `_wgetenv`（§9） |
 
 ## 2. 路径分隔符：`/` vs `\`
@@ -76,7 +76,7 @@ Linux 区分 `Foo`/`foo`；NTFS **不区分但保留大小写**。后果：`stat
 ::MoveFileExW(L"a.txt.tmp", L"A.txt", MOVEFILE_REPLACE_EXISTING);
 ```
 
-本项目 `AtomicRename`（`src/platform/atomic_file.cpp:34-48`）已用 `MoveFileExW(REPLACE_EXISTING)`，仅大小写场景仍建议走两步。另注意 `filepath.cpp:1006` 的 `Rel` 用字节比较 `base == target`——与 Go `filepath.Rel` 一致，但**与文件系统语义不一致**（`C:\Foo` 与 `c:\foo` 是同一目录却会算出 `..`）。
+本项目 `AtomicRename`（`src/platform/atomic_file.cpp:34-48`）已用 `MoveFileExW(REPLACE_EXISTING)`，仅大小写场景仍建议走两步。另注意 `filepath.cpp` 的 `Rel`（按函数名定位；`:1006` 现为 `MatchChecked`，行号已漂移）用字节比较 `base == target`——与 Go `filepath.Rel` 一致，但**与文件系统语义不一致**（`C:\Foo` 与 `c:\foo` 是同一目录却会算出 `..`）。
 
 ## 4. 长路径：`MAX_PATH=260` 与 `\\?\`
 

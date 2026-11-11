@@ -31,17 +31,17 @@
 | **SDL2** | 2.32.4 | `src/cpuinfo/SDL_cpuinfo.c:SDL_GetCPUCount`（**L668**）——只暴露核数，全库无运行时负载接口 | 并发库用**核数**做静态配置，不做运行期负载反馈——「没有 loadavg 也能做并发库」 |
 ## 4. 本项目的处理（用户最终决策：**返回错误**——`kPlatformUnsupported` + log，**不做空接口**）
 
-1. 接口保留：`Status LoadAverage(std::array<double,3>* out)` 在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
+1. **接口尚未落地（2026-11-11 核对）**：全树 grep `LoadAverage` 只命中注释里的能力名举例（`error.hpp:656/673/1017`），无函数声明/定义。本条是「补接口 + 定口径」；落地后在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
    **出参保持调用前原值**，一个字节都不许写；
 2. **明令禁止**把 `uv_loadavg` 或任何「自己数线程数」的实现接成默认路径——那是假数据源；
 3. CPU 利用率（`GetSystemTimes` 差分）是**另一个显式指标**，可以提供，但**不得**冒充 loadavg：
    API 名、单位、文档都必须分开（量纲不同：loadavg 可 > 核数、含 IO 等待）；
-4. 能力位 `supports_loadavg() == false`；`src/os/monitor` 的负载曲线在该位为 false 时显示「不支持（Windows）」，
+4. 能力位 `supports_loadavg()` **尚未存在**（2026-11-11 核对）；`src/os/monitor` 的负载曲线在该位为 false 时显示「不支持（Windows）」，
    不是画一条 0 的线；
 5. 现状核对：`src/` 里**没有** `getloadavg` 调用（只在文档命中），本条是**补接口 + 定口径**，不是改造现有调用点。
 ## 5. 上层怎么感知
 
-- 返回值：`ErrorCode::kPlatformUnsupported`，`PlatformAbilityError("getloadavg")`；能力位 `supports_loadavg() == false`；
+- 目标契约（接口待补）：返回值 `ErrorCode::kPlatformUnsupported`，`PlatformAbilityError("getloadavg")`；能力位 `supports_loadavg()` 尚未存在；
 - 监视器：`os/monitor` 的 `LoadAvg` 字段标 `unavailable` + 原因「平台不提供」，**不是 0.0**；
 - `GO2CPP_PLATFORM_ABILITY_LOG_ONLY=1`：log 后返回「不可用」状态（`nullopt` 语义），仍打 error 日志。
 ## 6. 对用户的影响

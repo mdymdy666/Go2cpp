@@ -73,8 +73,8 @@ auto p = reinterpret_cast<FooInitFn>(::GetProcAddress(h, "foo_init"));  // Win20
 |---|---|
 | Linux 实现 | `src/network/hook.cpp`（约 2979 行，`dlsym(RTLD_NEXT)` 拦截 `read`/`write`/`recv`/`send` 等） |
 | Windows stub | `src/network/hook_win32_stub.cpp`（57 行，`#if !defined(__linux__)`；`enabled()` 恒 `false`，全部 op 返回 false） |
-| 构建开关 | `CMakeLists.txt:47` MSVC 下 `GO2CPP_BUILD_HOOK=OFF`；`cmake/Go2CppModules.cmake:23` 有「hook 必须 SHARED」的 `FATAL_ERROR` 守卫 |
-| **未接线** | `cmake/Go2CppModules.cmake:355` 的条件是 `CMAKE_SYSTEM_NAME STREQUAL "Linux"`，其内层 `if(WIN32)` **不可达**；MSVC 下 `go2cpp_hook` 目标根本不会创建 |
+| 构建开关 | `CMakeLists.txt:50` MSVC 下 `GO2CPP_BUILD_HOOK=OFF`（`:47-49` 是注释）；`cmake/Go2CppModules.cmake:23` 有「hook 必须 SHARED」的 `FATAL_ERROR` 守卫 |
+| **已修（P0-1）** | 旧实现（`cmake/Go2CppModules.cmake:355` 时代）：外层 Linux 条件 + 内层不可达 `if(WIN32)`；现在 `cmake/Go2CppModules.cmake:369-401` 把 Windows 分支提到外层，**Windows 恒建 stub 目标**（`enabled()` 恒 false） |
 | 同类牺牲品 | relay 墙钟垫片 `go2cpp_relay_fake_clock`（`LD_PRELOAD` 注入）：`cmake/Go2CppRelayHubLease.cmake:87-98` 只在 `NOT MSVC` 下构建，`relay_lease_clockjump` 用例 Windows 上**不注册** |
 
 **判定**：`LD_PRELOAD` = **不可能等价**；`hook` 模块 = **显式拒绝（模式 C）**——`enabled()==false` 是能力位，不是 `ENOSYS` 占位。
@@ -332,7 +332,7 @@ generate_export_header(go2cpp_net BASE_NAME GO2CPP_NET EXPORT_MACRO_NAME GO2CPP_
 | CPython | `PC/getpathp.c:join`（250-274） | 动态加载 `api-ms-win-core-path-l1-1-0.dll` 取 `PathCchCombineEx`，回退 `PathCombineW` |
 | CPython | `PC/launcher.c:1998` | `wmain(int, wchar_t**)` 入口（argv 编码见 11 章 §10） |
 | 本项目 | `CMakeLists.txt:24-60`、`:83-85` | MSVC 分支：`/utf-8`、`/W4 /permissive-`、静态库、hook OFF、`ws2_32`/`iphlpapi`；`-Wl,-z,now` 仅 UNIX |
-| 本项目 | `cmake/Go2CppModules.cmake:355-368` | hook target：Linux 条件 + 不可达的 `if(WIN32)` |
+| 本项目 | `cmake/Go2CppModules.cmake:369-401` | hook target：Windows 分支已提到外层（stub 恒建）；旧「Linux 条件 + 不可达 `if(WIN32)`」已修 |
 | 本项目 | `include/go2cpp/hash/crc32.hpp:184`、`src/hash/crc32.cpp:45-47` | `extern const` 三张表（LNK2001 的根源） |
 | 本项目 | `include/go2cpp/platform/net_types.hpp:159-171` | `ssize_t` / `mode_t` typedef 守卫 |
 

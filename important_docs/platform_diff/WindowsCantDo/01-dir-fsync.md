@@ -36,17 +36,17 @@ fsync(dirfd); close(dirfd);                 // ③ 目录项落盘
 | **CPython** | 3.8.2 | `Modules/posixmodule.c:195` `#define fsync _commit`；`_commit`（CRT）是文件级刷盘，`os.open(dir)` 在 Windows 上就打不开目录 | **正面例子**：不可达路径让调用失败，而非静默成功 |
 ## 4. 本项目的处理（用户最终决策：**放弃**）
 
-1. `Status SyncDirectory(const Path&)` 在 Windows **不做任何模拟**：不尝试 `FlushFileBuffers`、不降级到卷 flush，
+1. **接口尚未落地（2026-11-11 核对）**：全树 grep `SyncDirectory` **0 命中**（`src/`、`include/`、`tests/`），也没有 `supports_dir_fsync()`；当前 Windows 侧只有一处显式跳过——`src/distributed/coordinator_snapshot.cpp:217-225` 的 `#if !defined(_WIN32)`（文案在 `:170-176`），那是**文档化跳过**（调用方拿到成功，只覆盖文件内容）。落地口径不变：
    **直接** `LOG_ERROR` + 返回 `kPlatformUnsupported`（`PlatformAbilityError("dir_fsync")`）；
 2. 「Windows 侧 fsync 也废弃」的口径：**目录级**持久化承诺整个取消，API 文档与 README 不再宣称「Windows 上 rename 后可持久」；
    **文件级** `FlushFileBuffers` 不受影响（那是另一个能力，Windows 有）；
-3. `src/os/atomic_file.cpp` 的 rename 路径补 `MOVEFILE_WRITE_THROUGH`（Win2000+，Win7 ✅）——这是**缩小窗口的补偿**，
+3. `src/platform/atomic_file.cpp:47-50` 的 rename 路径**已**带 `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`（文件名是 `src/platform/`，不是 `src/os/`）——这是**缩小窗口的补偿**，
    不是「实现了目录 fsync」，注释必须写清；
-4. `src/os/coordinator_snapshot.cpp:204` 的 `#if !_WIN32` 直接跳过**删掉**，改成调用 `SyncDirectory()` 并处理错误——
+4. `src/distributed/coordinator_snapshot.cpp:217-225` 的守卫**仍是** `#if !defined(_WIN32)`（未删、也未改调 `SyncDirectory()`）——这正是待办：
    预处理器静默跳过正是本目录要消灭的形态；能力位 `supports_dir_fsync() == false`。
 ## 5. 上层怎么感知
 
-- 返回值：`ErrorCode::kPlatformUnsupported`（码值 23），异常形态 `PlatformAbilityError`，`Ability() == "dir_fsync"`；
+- 目标契约（接口尚未落地）：返回值 `ErrorCode::kPlatformUnsupported`（码值 23），异常形态 `PlatformAbilityError`，`Ability() == "dir_fsync"`；
 - 日志：每次调用一条 `LOG_ERROR`，含 `platform=win32`、能力名、调用点（`atomic_file.cpp` / `coordinator_snapshot.cpp`）；
 - `GO2CPP_PLATFORM_ABILITY_LOG_ONLY=1` 时仍 `LOG_ERROR`，但返回「可继续」的降级状态；
 - 能力位：`supports_dir_fsync() == false`。
@@ -60,7 +60,7 @@ fsync(dirfd); close(dirfd);                 // ③ 目录项落盘
 
 - **目录句柄 + `FlushFileBuffers`**：返回 `FALSE`，`GetLastError()` ∈ {`ERROR_ACCESS_DENIED`(5), `ERROR_INVALID_HANDLE`(6)}。
   若实测返回 `TRUE`，说明本文件的判定**错了**，必须回改（这是「能力存在」的证据，不是实现 bug）。
-- **`SyncDirectory()`**：Windows 返回 `kPlatformUnsupported` 且**绝不返回 `kOk`**——防「实现成静默成功」（SQLite 式 bug 的检测点）。
+- **`SyncDirectory()`**（接口待补）：落地后 Windows 必须返回 `kPlatformUnsupported` 且**绝不返回 `kOk`**——防「实现成静默成功」（SQLite 式 bug 的检测点）。当前已知缺口：`coordinator_snapshot.cpp:217-225` 的跳过分支会返回成功，本断言现在会失败。
 - **Linux 对照**：同一测试返回 `kOk`（ext4）——证明测试本身有效。
 - **`LOG_ONLY=1`**：返回降级状态且日志含 `PLATFORM_UNSUPPORTED`/`dir_fsync`——证明开关生效且没有静默。
 - **`MOVEFILE_WRITE_THROUGH`**：单测桩断言 `MoveFileExW` 参数含该标志——证明补偿做了，且没被误当目录 fsync。

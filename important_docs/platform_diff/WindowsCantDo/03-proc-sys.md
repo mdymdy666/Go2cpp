@@ -36,18 +36,18 @@
 | **libevent** | 2.1.8-stable | `evutil.c:evutil_make_listen_socket_reuseable`（**L360**）用 `#if defined(SO_REUSEADDR) && !defined(_WIN32)`（**L362**）把该选项排除在 Windows 之外 | 同名选项在 Windows 语义危险（可强绑已占用端口）——跨平台不能按名字映射 |
 ## 4. 本项目的处理（用户最终决策：**返回错误**——`kPlatformUnsupported` + log，**不做空接口**）
 
-1. `SysctlGet(name, string*)` / `SysctlSet(name, value)` 在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
+1. **接口尚未落地（2026-11-11 核对）**：全树 grep `SysctlGet` / `SysctlSet` **0 命中**，`src/` 也没有 `/proc/sys` 读写封装。本条是「补接口 + 定口径」；落地时在 Windows 上 `LOG_ERROR` + 返回 `kPlatformUnsupported`；
    **不读注册表冒充** `/proc/sys`，**不返回默认值**（「读不到就返回 4096」= 编造）；
 2. 接口保留是为了**可移植代码**：业务写 `SysctlSet("net.core.somaxconn", "4096")` 在 Linux 生效、
    在 Windows 得到明确错误，而不是「静默 no-op」；
 3. **per-socket 调参是另一条显式 API**（`SocketOptions`），不塞进 `SysctlSet`：`SO_RCVBUF` 不等于 `tcp_rmem`
    （一个是单 socket、一个是全局自动调优上限），混用会让调用方以为改的是全局；
-4. 能力位 `supports_kernel_tuning() == false`；部署文档写明「Windows 无 sysctl 等价，容量参数按默认值规划」；
+4. 能力位 `supports_kernel_tuning()` **尚未存在**（2026-11-11 核对）；部署文档写明「Windows 无 sysctl 等价，容量参数按默认值规划」；
 5. `src/os/monitor/fileio_monitor.cpp:159` 读 `/proc/sys/kernel/io_uring_disabled` 属**不适用**（Windows 无 io_uring），
    走「不适用」分支，不要报成 `kPlatformUnsupported`——「不需要」与「做不到」语义不同。
 ## 5. 上层怎么感知
 
-- 返回值：`ErrorCode::kPlatformUnsupported`，`PlatformAbilityError("proc_sys")`；能力位 `supports_kernel_tuning() == false`；
+- 目标契约（接口待补）：返回值 `ErrorCode::kPlatformUnsupported`，`PlatformAbilityError("proc_sys")`；能力位 `supports_kernel_tuning()` 尚未存在；
 - 日志：每次 get/set 一条 `LOG_ERROR`，含参数名（如 `net.core.somaxconn`）与 `platform=win32`；
 - `GO2CPP_PLATFORM_ABILITY_LOG_ONLY=1`：log 后继续（get 返回空、set 视为已忽略），**仍打 error 日志**。
 ## 6. 对用户的影响

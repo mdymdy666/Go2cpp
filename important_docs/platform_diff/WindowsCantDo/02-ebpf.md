@@ -32,7 +32,7 @@
 
 1. **接口保留、实现为空**：`KernelProbeStart/Stop/Read`（或现有 6 个 monitor 的统一入口）在 Windows 上
    `LOG_ERROR` 后返回 `kPlatformUnsupported`；**返回空 vector/空 map 是禁止的**——那等于告诉 UI「没有事件」；
-2. 统一现有**两种混用**的降级：`tcp_monitor.cpp:17`/`aggregator.cpp:17`/`manager.cpp:17` 的空 TU（`kWin32Unsupported`）
+2. **已落地（2026-11-11 核对）**：两种混用已统一——`src/os/monitor/tcp_monitor.cpp:12-56` 的 Windows 分支不再空 TU，每个入口构造 `PlatformAbilityError` 并把 `Message()` 写进 `reason()`（`:46-47` 有 `static_assert(!supports_kernel_probe())`）；`aggregator.cpp:17`/`manager.cpp:17` 只保留 `kWin32Unsupported` 常量作编译期开关；原引用的 `net_ebpf_monitor.cpp:440`「built without libbpf」串已不在该行（`:440` 现为 Stop() 的 detach 文案）。当时方案：
    与 `net_ebpf_monitor.cpp:440` 的「built without libbpf」错误串，改为**同一条**能力位 + 错误码路径；
 3. 能力位 `supports_kernel_probe() == false`，UI 显示「该平台无内核探针」；
 4. ETW 只作 **opt-in 插件**（默认不编、运行时开关），只做 `tcp_retransmit`/`fileio` 两个只读视图，明确标注

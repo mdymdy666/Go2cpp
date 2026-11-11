@@ -137,7 +137,7 @@ bool AtomicReplace(const wchar_t* from, const wchar_t* to) {
 
 ### 3.3 本项目现状
 
-`src/platform/atomic_file.cpp:43` 只用了 `REPLACE_EXISTING`，**缺 `WRITE_THROUGH`、无同卷校验** → 待修。
+`src/platform/atomic_file.cpp:50` 已用 `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`（**`WRITE_THROUGH` 已补**，2026-11-11 核对）；**同卷校验仍缺**——跨卷 rename 仍会退化为复制，是该文件未覆盖的部分。
 
 ---
 
