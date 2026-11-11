@@ -20,6 +20,8 @@
 | `01-overview.md` | 端到端数据流九段 + 本项目分层对比 | 一帧画面从采集到渲染经过哪些模块？我们的栈缺哪几段？ |
 | `02-ice-stun-turn.md` | ICE/STUN/TURN 全流程 + 本项目 p2p 模块对照 | 我们的「打洞」与 RFC 8445 差在哪一行？ |
 | `03-dtls-srtp.md` | DTLS-SRTP 握手、密钥导出、SRTP/SRTCP 保护 + crypto/keystore 对照 | 我们的加密链路能直接用于 WebRTC 吗？不能的话缺什么？ |
+| `04-rtp-rtcp-nack-fec.md` | RTP/RTCP 头与扩展、NACK、ULPFEC/FlexFEC、RTX、本项目 fec/channel 对照 | 丢一个包之后，重传与 FEC 各自经过哪些代码？我们还缺哪几层？ |
+| `05-jitter-buffer-pacer.md` | jitter buffer、pacer、GCC 闭环、本项目 bwe_gcc/congestion/backoff 对照 | 码率决策从「到达时间」到「发送节奏」的闭环在哪？我们差多少？ |
 
 ---
 
@@ -28,6 +30,8 @@
 - `01-overview.md`：采集 → 编码 → RTP 打包 → SRTP → ICE 选路 → 接收 → jitter buffer → NACK/FEC → 解码 → 渲染，每段给 libwebrtc 入口与本项目现状。
 - `02-ice-stun-turn.md`：候选收集/优先级、checklist、提名、角色冲突、TURN 分配/中继、ICE restart、连接迁移。
 - `03-dtls-srtp.md`：DTLS 握手、`use_srtp`、指纹校验、`EXTRACTOR-dtls_srtp` 导出、SRTP/SRTCP 的 GCM、重放窗口、ROC。
+- `04-rtp-rtcp-nack-fec.md`：RTP/RTCP 头与扩展（abs-send-time、transport-cc）、Generic NACK（RFC 4585）、ULPFEC（RFC 5109）/FlexFEC（RFC 8627）、RTX（RFC 4588）、FEC 与 NACK 去重。
+- `05-jitter-buffer-pacer.md`：`jitter_buffer.cc` 插入/取帧、`frame_buffer2.cc` 解码时机、`paced_sender.cc` 与 `interval_budget.cc`、GCC（`goog_cc_network_control.cc`/`delay_based_bwe.cc`/`trendline_estimator.cc`）。
 
 后续轮次新增的文件在本节登记，不覆盖上式。
 
@@ -44,16 +48,26 @@
 | 3 | `02-ice-stun-turn.md` | 覆盖收集/优先级/checklist/提名/角色冲突/TURN/restart/迁移八项；每项 libwebrtc 入口 + RFC 章节；本项目逐文件对照到行 |
 | 4 | `03-dtls-srtp.md` | 覆盖握手、use_srtp、指纹、密钥导出、SRTP/SRTCP 保护、ROC/重放；本项目 crypto/keystore 对照到行 |
 
-### 3.2 v2（下一轮）
+### 3.2 v2（已完成，2026-11-12）
 
-| # | 文件 | 内容 | 前置条件 |
+实际交付与 v1 计划不同：jitter buffer + pacer + GCC 合并进 05（原计划拆成 05/06），
+NACK/FEC 与 RTP/RTCP 合并进 04。文件名以实际为准：
+
+| # | 文件 | 实际内容 | 状态 |
 |---|---|---|---|
-| 1 | `04-rtp-rtcp.md` | RTP/RTCP 头、扩展（abs-send-time、transport-cc）、RTCP 反馈（NACK/PLI/FIR/REMB/TWCC）、RTX | 需补拉 `modules/rtp_rtcp/source/rtp_packet.cc`、`rtcp_sender.cc` |
-| 2 | `05-jitter-nack-fec.md` | 帧级 jitter buffer、参考帧完整性、NACK 重传与 FEC 的取舍 | 需补拉 `modules/video_coding/nack_module.cc`（本轮 404，见 §6） |
-| 3 | `06-congestion-control.md` | GCC（trendline + 到达时间滤波器）、pacing、`transport-cc` | 需拉 `modules/congestion_controller/*` |
-| 4 | `07-sdp-signaling.md` | SDP offer/answer、BUNDLE、trickle ICE、`a=fingerprint`/`a=setup` | 需拉 `pc/sdp_offer_answer.cc`（本轮已拉，v2 精读） |
-| 5 | `08-media-pipeline.md` | 采集/编码/渲染在 libwebrtc 的抽象（VideoSource/VideoSink/VideoEncoder） | 需拉 `media/engine/*` 其余文件 |
-| 6 | `09-gap-plan.md` | 汇总差距矩阵 → 可执行的最小实现清单（按依赖排序） | 依赖 01–08 |
+| 1 | `04-rtp-rtcp-nack-fec.md`（525 行） | RTP/RTCP 头与扩展、Generic NACK、ULPFEC/FlexFEC、RTX、去重 | ✅ 37 URL 核验（28×200 / 9×404，见 04 §7） |
+| 2 | `05-jitter-buffer-pacer.md`（443 行） | jitter buffer、frame_buffer2、paced_sender、GCC 闭环 | ✅ 同上 |
+
+v2 还纠正了 v1 的 3 处 404 路径（`nack_module.cc` → `video_coding/deprecated/nack_module.cc`、
+`aimd_rate_control.cc` → AIMD 在 `send_side_bandwidth_estimation.cc:435`）。
+
+### 3.2b v3（下一轮）
+
+| # | 文件 | 内容 |
+|---|---|---|
+| 3 | `06-sdp-signaling.md` | SDP offer/answer、BUNDLE、trickle ICE、`a=fingerprint`/`a=setup` |
+| 4 | `07-media-pipeline.md` | 采集/编码/渲染在 libwebrtc 的抽象（VideoSource/VideoSink/VideoEncoder） |
+| 5 | `08-gap-plan.md` | 汇总 01–07 差距矩阵 → 可执行的最小实现清单（按依赖排序） |
 
 ### 3.3 版本验收门槛（每轮都适用）
 
