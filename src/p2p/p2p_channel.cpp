@@ -49,25 +49,36 @@ enum class FrameType : std::uint8_t {
 
 // 线上字节序固定大端。x86-64 是 little-endian：一次 unaligned load/store
 // 加 bswap（2~3 条指令）比逐字节移位拼接（8~12 条）省一半以上。
+#if defined(_MSC_VER)
+#include <stdlib.h>  // _byteswap_ushort / _byteswap_ulong / _byteswap_uint64
+#define GO2CPP_BSWAP16 _byteswap_ushort
+#define GO2CPP_BSWAP32 _byteswap_ulong
+#define GO2CPP_BSWAP64 _byteswap_uint64
+#else
+#define GO2CPP_BSWAP16 GO2CPP_BSWAP16
+#define GO2CPP_BSWAP32 GO2CPP_BSWAP32
+#define GO2CPP_BSWAP64 GO2CPP_BSWAP64
+#endif
+
 std::uint16_t ReadU16(const std::uint8_t* data) noexcept {
     std::uint16_t value = 0;
     std::memcpy(&value, data, sizeof(value));
-    return __builtin_bswap16(value);
+    return GO2CPP_BSWAP16(value);
 }
 
 std::uint32_t ReadU32(const std::uint8_t* data) noexcept {
     std::uint32_t value = 0;
     std::memcpy(&value, data, sizeof(value));
-    return __builtin_bswap32(value);
+    return GO2CPP_BSWAP32(value);
 }
 
 void StoreU16(std::uint8_t* out, std::uint16_t value) noexcept {
-    value = __builtin_bswap16(value);
+    value = GO2CPP_BSWAP16(value);
     std::memcpy(out, &value, sizeof(value));
 }
 
 void StoreU32(std::uint8_t* out, std::uint32_t value) noexcept {
-    value = __builtin_bswap32(value);
+    value = GO2CPP_BSWAP32(value);
     std::memcpy(out, &value, sizeof(value));
 }
 

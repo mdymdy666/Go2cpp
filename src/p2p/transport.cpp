@@ -8,6 +8,7 @@
 
 #include "go2cpp/p2p/transport.hpp"
 
+#include "go2cpp/platform/last_error.hpp"  // LastSocketErrorCode / LastErrorMessage
 #include "go2cpp/platform/net_types.hpp"  // pollfd/poll（Windows → WSAPoll）
 #include "go2cpp/platform/socket_compat.hpp"  // socket 创建/选项/关闭/等待
 #if !defined(_WIN32)
@@ -15,7 +16,9 @@
 #include <net/if.h>
 #endif
 #include <fcntl.h>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -44,7 +47,9 @@ int ToPollTimeout(std::chrono::milliseconds timeout) noexcept {
 }
 
 std::string SocketErrorText(const std::string& what, int error_number) {
-    return what + " 失败: " + std::strerror(error_number);
+    // 跨平台：Windows 的 socket 错误在 WSAGetLastError，strerror(errno) 只会
+    // 打印 "No error"（tunnel 已踩过同一坑，2026-11-11）。
+    return what + " 失败: " + platform::LastErrorMessage(error_number);
 }
 
 }  // namespace
@@ -109,8 +114,8 @@ bool UdpTransport::Start(std::string* error) {
                                            SOL_SOCKET, SO_SNDBUF, bytes);
     }
     if (::bind(fd, bind_endpoint.sockaddr_ptr(), bind_endpoint.sockaddr_length()) != 0) {
-        const int saved = errno;
-        ::close(fd);
+        const int saved = platform::LastSocketErrorCode();
+        platform::CloseSocket(static_cast<SocketHandle>(fd));
         if (error != nullptr) {
             *error = SocketErrorText("bind " + bind_endpoint.ToString(), saved);
         }
@@ -119,8 +124,8 @@ bool UdpTransport::Start(std::string* error) {
     sockaddr_storage local{};
     socklen_t local_length = sizeof(local);
     if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length) != 0) {
-        const int saved = errno;
-        ::close(fd);
+        const int saved = platform::LastSocketErrorCode();
+        platform::CloseSocket(static_cast<SocketHandle>(fd));
         if (error != nullptr) {
             *error = SocketErrorText("getsockname", saved);
         }
