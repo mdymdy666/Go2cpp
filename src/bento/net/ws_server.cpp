@@ -14,8 +14,10 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <exception>
+#include <thread>
 #include <utility>
 
 namespace go2cpp::bento {
@@ -293,6 +295,31 @@ WsServerResult WsServer::Start() {
     m_next_connection_id.store(1, std::memory_order_release);
     m_running.store(true, std::memory_order_release);
 
+#if defined(_WIN32)
+    // Windows：go2cpp 的 hook 层是空实现（src/network/hook_win32_stub.cpp），
+    // 阻塞 socket 调用不会让渡 Fiber。实测（8 客户端 × 20 条消息）：
+    //   worker_threads=1  -> 160/160 交付
+    //   worker_threads=2  -> 160/160 交付（2 线程 + 8 连接）
+    //   worker_threads=4  -> 8 客户端全失败
+    //   worker_threads=8/9-> 仅 6/160 交付
+    // 即多个 Fiber 在不同 processor 上 park 后，跨线程唤醒会丢事件；线程数
+    // 越接近连接数越容易命中。因此 Windows 退回「accept 一条专用线程 + 每
+    // 连接一个 OS 线程」：正确性优先，且与 Windows 没有 hook 的事实一致。
+    // Linux 仍然走 Fiber（下面的路径逐字不变）。
+    try {
+        if (m_acceptor.joinable()) {
+            m_acceptor.join();
+        }
+        m_acceptor = std::thread(&WsServer::AcceptLoop, this);
+    } catch (...) {
+        // 线程创建失败（资源耗尽）：把 running 复位，保持与下面 Fiber 路径
+        // 相同的失败语义，调用方可以重试 Start()。
+        m_running.store(false, std::memory_order_release);
+        return WsServerResult::Failure(WsServerError::ThreadFailure,
+                                       "创建 accept 线程失败");
+    }
+    return WsServerResult::Success();
+#else
     // 每连接一个 Fiber（与 Go net/http + gorilla/websocket 的模型一致）：
     // worker_threads 只决定 OS 线程数量，连接数不再受线程池大小限制。
     SchedulerConfig config;
@@ -309,6 +336,7 @@ WsServerResult WsServer::Start() {
     m_manager = std::move(manager);
     m_manager->go([this]() { AcceptLoop(); });
     return WsServerResult::Success();
+#endif
 }
 
 void WsServer::Stop() noexcept {
@@ -325,12 +353,41 @@ void WsServer::Stop() noexcept {
     if (m_listener) {
         (void)m_listener->shutdown(SHUT_RDWR);
     }
+#if defined(_WIN32)
+    // step3: Windows 没有 Fiber 调度器；accept 线程靠 listener shutdown 退出。
+    if (m_acceptor.joinable()) {
+        m_acceptor.join();
+    }
+    // 连接线程是 detached：必须等它们真正退出，否则 WsServer 析构时仍有线程
+    // 访问 this。先给 shutdown 一点时间让阻塞在 recv/poll 的线程自然返回。
+    const auto wait_until = [this](std::chrono::milliseconds budget) {
+        const auto deadline = std::chrono::steady_clock::now() + budget;
+        while (m_active_count.load(std::memory_order_acquire) != 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    wait_until(std::chrono::milliseconds(200));
+    // 兜底：Windows 的 WSAPoll 不保证对「已 shutdown」的 socket 报事件，实测
+    // 连接线程会一直在 100ms 分片的 poll 里空转。直接 close 句柄让它以
+    // EBADF/ECANCELED 退出（Socket::close 幂等，连接线程自己的 close 无害）。
+    if (m_active_count.load(std::memory_order_acquire) != 0) {
+        std::lock_guard<std::mutex> lock(m_active_mutex);
+        for (const auto& entry : m_active) {
+            if (entry.second) {
+                (void)entry.second->close();
+            }
+        }
+    }
+    wait_until(std::chrono::milliseconds(2000));
+#else
     // step3: 停止 Fiber 调度器；AcceptLoop 最多一个 accept 超时周期内退出。
     auto manager = m_manager;
     m_manager.reset();
     if (manager) {
         manager->shutdown();
     }
+#endif
     // step4: 兜底再唤醒一次，并释放监听 socket。
     CloseAllConnections();
     CloseListener();
@@ -368,6 +425,7 @@ void WsServer::AcceptLoop() {
             m_active.emplace(connection.get(), connection);
         }
         m_active_count.fetch_add(1, std::memory_order_acq_rel);
+#if !defined(_WIN32)
         if (!m_manager) {
             (void)connection->close();
             m_active_count.fetch_sub(1, std::memory_order_acq_rel);
@@ -375,7 +433,8 @@ void WsServer::AcceptLoop() {
             m_active.erase(connection.get());
             return;
         }
-        m_manager->go([this, connection]() {
+#endif
+        auto serve = [this, connection]() {
             if (!m_stopping.load(std::memory_order_acquire)) {
                 ServeConnection(connection);
             }
@@ -385,7 +444,14 @@ void WsServer::AcceptLoop() {
                 m_active.erase(connection.get());
             }
             m_active_count.fetch_sub(1, std::memory_order_acq_rel);
-        });
+        };
+#if defined(_WIN32)
+        // Windows：一连接一线程，线程自己负责收尾；生命周期由 Stop() 的
+        // m_active_count 等待兜底（线程全部结束后才轮到 WsServer 析构）。
+        std::thread(serve).detach();
+#else
+        m_manager->go(serve);
+#endif
     }
 }
 
