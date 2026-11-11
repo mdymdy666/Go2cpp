@@ -25,15 +25,16 @@ bool SetReuseAddr(int fd, int* error) {
     if (error != nullptr) *error = ::WSAGetLastError();
     return false;
   }
-  // SO_LINGER{1,0}：close 时发 RST，跳过 TIME_WAIT（否则重启会 WSAEADDRINUSE）。
-  struct linger lg {};
-  lg.l_onoff = 1;
-  lg.l_linger = 0;
-  if (::setsockopt(static_cast<SOCKET>(fd), SOL_SOCKET, SO_LINGER,
-                   reinterpret_cast<const char*>(&lg), sizeof(lg)) != 0) {
-    if (error != nullptr) *error = ::WSAGetLastError();
-    return false;
-  }
+  // **不要**在这里设 SO_LINGER{1,0}。原因（实测，不是推测）：
+  // 1. 监听 socket 上的 SO_LINGER 会被**每一条 accept 出来的连接继承**
+  //    （Windows 10/11 实测 accepted 的 l_onoff==1；Linux 同样继承），于是
+  //    连接正常关闭也变成 RST：发送缓冲区里未发出的数据被丢弃，对端
+  //    recv 得到 ECONNRESET 而不是 EOF。HTTP/隧道/WS 的优雅关闭全部退化。
+  // 2. 它对「重启绑定」也没有帮助：监听 socket 关闭本身不产生 TIME_WAIT；
+  //    实测在 SO_EXCLUSIVEADDRUSE 下，即使存在服务端 TIME_WAIT 连接，
+  //    同一端口也能立即重新 bind。
+  // 需要「关闭时不进 TIME_WAIT」的场景，必须在连接层对**每条已连接**
+  // socket 显式设 SO_LINGER{1,0}，并由业务确认 RST 丢数据的代价。
   return true;
 #else
   int enable = 1;

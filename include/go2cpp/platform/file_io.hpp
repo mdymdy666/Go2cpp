@@ -104,6 +104,13 @@ inline int Fdatasync(int fd) noexcept {
  * Windows 用 `_lseeki64 + _read + 恢复位置` 模拟：**不是原子操作**，
  * 同一 fd 上的并发 `Pread`/`Pwrite` 会互踩文件指针。WAL 的装载路径是单线程
  * 顺序访问，满足该约束；多线程访问必须由调用方加锁。
+ *
+ * ## Windows 的 fd 有效性约束（**调用方必须保证**）
+ * MSVC 的 `_lseeki64` 内部走 `_get_osfhandle`，对**已关闭/非法 fd** 会调用
+ * invalid-parameter handler 并 `__fastfail`（进程以 0xC0000409 终止），**不是**
+ * 返回 `-1` + `EBADF`。因此：Windows 上调用本函数前必须保证 fd 仍打开；
+ * 不能把「对已关闭 fd 调用 `Pread`」当错误路径处理（Linux 可以）。同理
+ * `Fsync`/`Fdatasync`（`_commit`）也要求 fd 有效。
  */
 inline ssize_t Pread(int fd, void* buffer, std::size_t count,
                      off_t offset) noexcept {
@@ -224,8 +231,16 @@ inline int Truncate(const char* path, std::int64_t size) noexcept {
     const errno_t rc = ::_chsize_s(fd, size);
     const int saved = errno;
     (void)::_close(fd);
+    if (rc != 0) {
+      // `_chsize_s` 用**返回值**报告错误、**不设置 errno**（MSVC 文档）；
+      // 而本函数的契约是「失败时 errno 已设置」。不把返回码写回 errno，
+      // 调用方会看到 -1 + errno=0（上一个无关错误的值），既无法定位原因，
+      // 也与 Linux `truncate(2)` 的错误域不一致。errno_t 与 errno 数值同域。
+      errno = static_cast<int>(rc);
+      return -1;
+    }
     errno = saved;
-    return rc == 0 ? 0 : -1;
+    return 0;
 #else
     if (path == nullptr || size < 0) {
         errno = EINVAL;

@@ -12,6 +12,8 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
+#include <unistd.h>  // unlink(2)：目录必须失败（remove(3) 会删空目录）
+
 #include <cerrno>
 #include <cstdio>
 #endif
@@ -76,6 +78,16 @@ bool AtomicRename(const std::string& from, const std::string& to, int* error) {
           (target_attr & FILE_ATTRIBUTE_READONLY) != 0) {
         break;
       }
+      // 目标是**目录**同样是永久错误（MoveFileExW 对目录目标一律报
+      // ERROR_ACCESS_DENIED，与「目标被占用」共用错误码）。POSIX rename(2)
+      // 在这种情况下返回 EISDIR —— 两平台都必须快速失败且错误域归一：否则
+      // Windows 会白等 10 x 100ms，且调用方拿到 kPermissionDenied 而 Linux
+      // 是 kInvalidArgument。用 ERROR_DIRECTORY 与 POSIX EISDIR 对齐。
+      if (target_attr != INVALID_FILE_ATTRIBUTES &&
+          (target_attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        last_error = ERROR_DIRECTORY;
+        break;
+      }
     }
     if (attempt + 1 < kMaxAttempts) {
       // 标准库睡眠：Windows 上等价于 `::Sleep(100)`（同一次毫秒睡眠）。
@@ -127,12 +139,30 @@ bool DeleteFileIfExists(const std::string& path, int* error) {
       }
       return true;  // 父目录存在或也不存在 → 等价 POSIX ENOENT，幂等
     }
+    if (err == ERROR_ACCESS_DENIED) {
+      // DeleteFileW 对**目录**一律返回 ERROR_ACCESS_DENIED（与真正的权限
+      // 拒绝共用错误码）。POSIX 侧用 unlink(2)，对目录返回 EISDIR。这里
+      // 探测属性后归一成 ERROR_DIRECTORY，两平台都映射 kInvalidArgument，
+      // 且明确「本函数不删目录」——不归一的话调用方会看到 Windows
+      // kPermissionDenied / Linux kInvalidArgument 的平台差异。
+      const DWORD attr = ::GetFileAttributesW(wpath.c_str());
+      if (attr != INVALID_FILE_ATTRIBUTES &&
+          (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        if (error != nullptr) *error = ERROR_DIRECTORY;
+        return false;
+      }
+    }
     if (error != nullptr) *error = static_cast<int>(err);
     return false;
   }
   return true;
 #else
-  if (::remove(path.c_str()) != 0) {
+  // **必须用 unlink(2)，不能用 remove(3)**：remove(3) 对目录会转成 rmdir，
+  // 于是 `DeleteFileIfExists("某个空目录")` 在 Linux 上会静默删掉那个目录并
+  // 返回 true；Windows 的 DeleteFileW 对目录却一定失败。同一个误用（把目录
+  // 路径传给「删文件」接口）在两平台一个删数据、一个报错——这是最危险的
+  // 那类跨平台差异。unlink(2) 对目录返回 EISDIR，两平台统一为「目录 = 失败」。
+  if (::unlink(path.c_str()) != 0) {
     if (errno == ENOENT) {
       return true;  // 幂等
     }

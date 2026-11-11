@@ -38,6 +38,9 @@ namespace go2cpp::platform {
  *
  * @param from [in] 源路径（UTF-8）；必须存在。借用，函数返回后不再引用。
  * @param to   [in] 目标路径（UTF-8）；可已存在（会被覆盖）。借用，函数返回后不再引用。
+ *             **目标为目录时一定失败**（POSIX `EISDIR` / Windows
+ *             `ERROR_DIRECTORY`，两平台都映射 `kInvalidArgument`）——本函数
+ *             只改名文件，不会用文件覆盖目录。
  * @param err  [out] 失败原因出口；**可为 `nullptr`（宽松用法，见下）**。
  *             严格用法传 `&err`：失败时写入非空 `go2cpp::error::ErrorPtr`
  *             （`Code()` 已按 errno / `GetLastError` 映射为公共错误码），
@@ -116,6 +119,12 @@ bool AtomicRename(const std::string& from, const std::string& to, int* error);
  * - `true`：已删除**或本来不存在**（幂等）——调用方不用再判 ENOENT；
  * - `false`：删除失败（如 Windows 上文件仍被打开）——严格用法下 `err` 非空，
  *   调用方需重试或延后。
+ *
+ * @note **本函数不删目录**：路径是目录（含空目录）时两平台都返回 `false`
+ *       （POSIX `unlink(2)` → `EISDIR`；Windows `DeleteFileW` → 探测后
+ *       `ERROR_DIRECTORY`，均映射 `kInvalidArgument`）。不要把它当 `rm -r`
+ *       或 `RemoveDirectory` 用：空目录在 Linux 上曾经会被 `remove(3)`
+ *       静默删掉，这是已修掉的 P1 跨平台差异。
  *
  * ## ⚠️ Loose API
  * **传 `nullptr` 会吞掉错误**——失败时只返回 `false`，且**不产生任何诊断**

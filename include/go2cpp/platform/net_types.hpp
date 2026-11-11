@@ -350,6 +350,11 @@ using nfds_t = ULONG;
 /// @return >0 就绪个数；0 超时；-1 出错（Windows 错误码在 `WSAGetLastError()`，
 ///         不在 `errno`——调用方若按 POSIX 方式读 `errno` 会拿到旧值）。
 /// @note 只支持 socket；传普通文件/管道句柄会返回 `WSAENOTSOCK`。
+/// @note **空集合边界两平台不同**：POSIX `poll(NULL, 0, timeout)` 会睡满
+///       `timeout` 后返回 0；`WSAPoll(NULL, 0, timeout)` 返回 `SOCKET_ERROR`
+///       + `WSAEINVAL`。需要「零超时、空集合一定返回 0」请用
+///       `PollSocketsOnce`（已在该函数里短路 count==0）。本包装保持对
+///       `WSAPoll` 的逐字转发，不额外伪造语义。
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
     return ::WSAPoll(descriptors, count, timeout_ms);
 }
@@ -473,6 +478,15 @@ inline int ftruncate(int fd, off_t length) noexcept {
 // 3. 失败时返回值与 errno 语义与 POSIX 对齐，但文件指针在失败路径上也会被
 //    恢复（POSIX pread 本来就不改文件指针）。
 inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noexcept {
+    // count == 0 是合法输入（POSIX 允许 buffer 为 nullptr）。**必须在进
+    // CRT 之前短路**：MSVC 的 _read 用 `_VALIDATE_RETURN(buffer != nullptr)`
+    // 校验缓冲区，即使 count == 0 也要求非空指针，nullptr 会触发
+    // _invalid_parameter → __fastfail（0xC0000409，整个进程直接终止）。
+    // 这是实测崩溃，不是理论风险（tests/platform/test_platform_cross.cpp
+    // TestFileIoPreadPwrite 的 `Pread(fd, nullptr, 0, 0)` 用例暴露）。
+    if (count == 0) {
+        return 0;
+    }
     if (count > static_cast<std::size_t>(0xFFFFFFFFu)) {
         errno = EINVAL;
         return -1;
@@ -502,6 +516,11 @@ inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noex
 }
 
 inline ssize_t pwrite(int fd, const void* buffer, std::size_t count, off_t offset) noexcept {
+    // 同 pread：count == 0 + nullptr 合法，必须绕开 MSVC 的
+    // _write 缓冲区校验（否则 _invalid_parameter → __fastfail）。
+    if (count == 0) {
+        return 0;
+    }
     if (count > static_cast<std::size_t>(0xFFFFFFFFu)) {
         errno = EINVAL;
         return -1;
@@ -649,6 +668,12 @@ inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
 /// ## 语义约束
 /// 只支持 socket（`WSAPoll` 不接受普通文件/`HANDLE`）；水平触发，无边缘语义。
 inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
+    // 空集合是合法输入：POSIX `poll(NULL, 0, 0)` 返回 0（没有 fd 可等）；
+    // Windows 的 `WSAPoll(NULL, 0, 0)` 却返回 SOCKET_ERROR + WSAEINVAL。
+    // 零超时探测的契约是「全部未就绪 -> 0」，必须在进 WSAPoll 前短路。
+    if (count == 0) {
+        return 0;
+    }
 #if defined(__linux__)
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
@@ -681,6 +706,11 @@ inline int CloseSocket(SocketHandle fd) noexcept {
 }
 
 /// @brief `send(2)` 的跨平台包装（Windows 缓冲区是 `const char*`、长度 `int`）。
+/// @note **本函数（全局 `Send`）不做 `INT_MAX` 上限检查**：Windows 上
+///       `bytes > INT_MAX` 会被 `static_cast<int>` 截断成负数/错误长度。
+///       需要「超限返回 `EINVAL`」的安全语义请用 `socket_compat.hpp` 的
+///       `go2cpp::platform::Send`（同一功能目前有两份实现，历史遗留；
+///       新代码优先用 `go2cpp::platform::Send`）。
 inline ssize_t Send(SocketHandle fd, const void* data, std::size_t bytes, int flags) noexcept {
 #if defined(_WIN32)
     return ::send(ToNative(fd), static_cast<const char*>(data), static_cast<int>(bytes), flags);

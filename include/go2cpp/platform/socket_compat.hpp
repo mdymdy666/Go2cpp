@@ -22,6 +22,14 @@
  * **Windows 上本来就不完整**（`int` 装不下 64 位 `SOCKET`），本头不掩盖这一点：
  * 需要时由调用方显式 `static_cast`，并自行承担截断风险。
  *
+ * ## 命名空间（容易误用）
+ * `SocketHandle` / `ToNative` / `IsValidSocket` / `kInvalidSocket` /
+ * `PollSocketOnce` / `PollSocketsOnce` 由 `net_types.hpp` 定义在**全局命名空间**
+ * （历史原因：与系统头的 `socket`/`sockaddr`/`poll` 保持同一层）。因此
+ * **不要**写 `go2cpp::platform::SocketHandle`——它不存在，会编译失败；
+ * 直接用全局名。只有本头里的 `CreateSocket` / `CloseSocket` / `Send` / `Recv` /
+ * `Accept` / `WaitSocket` 等才在 `go2cpp::platform` 下。
+ *
  * ## 边界
  * - 不封装 `bind`/`connect`/`accept`/`getaddrinfo`：参数类型由
  *   `net_types.hpp` 统一，语义两个平台一致，没有封装收益。
@@ -177,13 +185,15 @@ inline bool SetBlockingSocket(SocketHandle fd) noexcept {
  * @brief 对**已打开**的 socket 设置 close-on-exec。
  *
  * @param fd [in] socket 句柄；借用。
- * @return `true` 已设置（Windows 上恒为 `true`，见下）；`false` 失败。
+ * @return `true` 已设置（有效句柄）；`false` 失败（含无效句柄）。
  *
  * ## 平台差异
  * - Linux：`fcntl(F_SETFD, FD_CLOEXEC)`；
  * - Windows：`SOCKET` 句柄默认不可继承，`CreateSocket` 也未设可继承标志，
  *   因此这里是**幂等空操作**。仍显式尝试一次 `SetHandleInformation`，以防
  *   调用方持有由其它路径创建的、被设过 `HANDLE_FLAG_INHERIT` 的句柄。
+ *   **注意**：它对无效句柄（`kInvalidSocket`）会失败并返回 `false`——
+ *   文档旧版写的「Windows 上恒为 true」与实现不符，已按实现更正。
  */
 inline bool SetCloExecSocket(SocketHandle fd) noexcept {
 #if defined(_WIN32)

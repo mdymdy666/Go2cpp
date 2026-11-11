@@ -12,8 +12,21 @@
  *
  * ## 正确做法
  * - **Linux**：`SO_REUSEADDR`（复用 `TIME_WAIT`，重启服务不失败）；
- * - **Windows**：`SO_EXCLUSIVEADDRUSE`（**独占**，别人绑不上）；
- *   代价：`TIME_WAIT` 期间重启会 `WSAEADDRINUSE` → 配合 `SO_LINGER{1, 0}`（关闭时 RST，**跳过 `TIME_WAIT`**）。
+ * - **Windows**：`SO_EXCLUSIVEADDRUSE`（**独占**，别人绑不上）。
+ *
+ * ## 为什么 Windows 分支**不**设 `SO_LINGER{1,0}`（重要，别再改回去）
+ * 旧实现为了「跳过 `TIME_WAIT`」在监听 socket 上设 `SO_LINGER{1,0}`，这是错的：
+ * 1. **监听 socket 的选项会被每条 accepted 连接继承**（Windows 10/11 实测
+ *    `accepted.getsockopt(SO_LINGER).l_onoff == 1`；Linux 亦然）。于是所有连接
+ *    正常 `close()` 都变成 RST：发送缓冲区中未发出的数据被丢弃，对端 `recv`
+ *    得到 `ECONNRESET` 而非 EOF。日志/HTTP 的优雅关闭因此失效。
+ * 2. **它对重启没有帮助**：监听 socket 关闭本身不产生 `TIME_WAIT`；实测在
+ *    `SO_EXCLUSIVEADDRUSE` 下，即使存在服务端 `TIME_WAIT` 连接，同一端口也能
+ *    立即重新 `bind`（场景：server 主动 close accepted conn 后立刻 rebind）。
+ *
+ * 需要在关闭时不进 `TIME_WAIT` 的调用方，应在**连接层**对每条已接受的
+ * socket 显式设 `SO_LINGER{1,0}`——并明确接受「RST 丢弃未发数据」的代价。
+ * 这不是平台层的默认行为。
  *
  * 详见 `docs/reports/cross-platform-syscall-audit.md`（TOP9: SO_REUSEADDR 语义反转）。
  *
@@ -53,7 +66,8 @@ namespace go2cpp::platform {
  *
  * ## 语义
  * - Linux：`SO_REUSEADDR = 1`；
- * - Windows：`SO_EXCLUSIVEADDRUSE = 1` + `SO_LINGER {l_onoff=1, l_linger=0}`。
+ * - Windows：仅 `SO_EXCLUSIVEADDRUSE = 1`；**不设** `SO_LINGER`（原因见上，
+ *   监听 socket 上的 LINGER 会污染所有 accepted 连接）。
  *
  * ## 边界
  * - **必须在 `bind()` 之前调用**（两个平台都要求）；

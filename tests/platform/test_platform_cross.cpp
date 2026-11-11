@@ -56,6 +56,14 @@
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/steady_clock.hpp"
 #include "go2cpp/platform/wake_event.hpp"
+#include "go2cpp/platform/dirent_compat.hpp"
+#include "go2cpp/platform/file_io.hpp"
+#include "go2cpp/platform/last_error.hpp"
+#include "go2cpp/platform/socket_compat.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <stdexcept>
 
 #if defined(_WIN32)
 #include "go2cpp/platform/futex.hpp"
@@ -735,12 +743,15 @@ void TestSocketOptionReuse() {
                      reinterpret_cast<char*>(&exclusive), &length) == 0);
   CHECK(exclusive == TRUE);
 
-  // And that the SO_LINGER{1,0} companion (skip TIME_WAIT on close) was set.
+  // SO_LINGER must NOT be set on the listening socket. Windows inherits
+  // socket options into every accepted connection, so LINGER{1,0} here would
+  // turn every connection close into an RST (dropping unsent data, peer sees
+  // ECONNRESET instead of EOF). This assertion is the regression guard.
   linger linger_value{};
   length = static_cast<int>(sizeof(linger_value));
   CHECK(::getsockopt(first, SOL_SOCKET, SO_LINGER,
                      reinterpret_cast<char*>(&linger_value), &length) == 0);
-  CHECK(linger_value.l_onoff == 1);
+  CHECK(linger_value.l_onoff == 0);
   CHECK(linger_value.l_linger == 0);
 
   sockaddr_in address{};
@@ -753,6 +764,23 @@ void TestSocketOptionReuse() {
   CHECK(::getsockname(first, reinterpret_cast<sockaddr*>(&address),
                       &address_length) == 0);
   CHECK(::listen(first, 4) == 0);
+
+  // An accepted connection must not inherit a linger either.
+  const SOCKET linger_peer = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  CHECK(linger_peer != INVALID_SOCKET);
+  CHECK(::connect(linger_peer, reinterpret_cast<sockaddr*>(&address),
+                  static_cast<int>(sizeof(address))) == 0);
+  const SOCKET linger_accepted = ::accept(first, nullptr, nullptr);
+  CHECK(linger_accepted != INVALID_SOCKET);
+  if (linger_accepted != INVALID_SOCKET) {
+    linger accepted_linger{};
+    length = static_cast<int>(sizeof(accepted_linger));
+    CHECK(::getsockopt(linger_accepted, SOL_SOCKET, SO_LINGER,
+                       reinterpret_cast<char*>(&accepted_linger), &length) == 0);
+    CHECK(accepted_linger.l_onoff == 0);
+    ::closesocket(linger_accepted);
+  }
+  ::closesocket(linger_peer);
 
   const SOCKET second = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   CHECK(second != INVALID_SOCKET);
@@ -855,9 +883,556 @@ void TestSocketOptionInvalidFd() {
 #endif
 }
 
+
+// ---------------------------------------------------------------------------
+// 6. DeleteFileIfExists must never delete a directory (P1 regression)
+// ---------------------------------------------------------------------------
+//
+// Before the fix the POSIX branch used remove(3), which turns into rmdir for
+// directories: passing an empty directory path silently deleted it and returned
+// true, while Windows DeleteFileW failed with ERROR_ACCESS_DENIED. The same
+// misuse damaged data on Linux and reported an error on Windows. The contract
+// now is "directory = false on both platforms".
+void TestDeleteFileRejectsDirectory() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string empty_dir = dir.File("empty_subdir");
+  std::error_code ec;
+  CHECK(std::filesystem::create_directory(empty_dir, ec) && !ec);
+
+  go2cpp::error::ErrorPtr error;
+  CHECK(!go2cpp::platform::DeleteFileIfExists(empty_dir, &error));
+  CHECK(error != nullptr);
+  if (error != nullptr) {
+    // POSIX unlink(2) -> EISDIR; Windows DeleteFileW -> probed ERROR_DIRECTORY.
+    // Both map to kInvalidArgument through MapSystemErrorCode().
+    CHECK(error->Code() == go2cpp::error::ErrorCode::kInvalidArgument);
+    CHECK(error->Message().find("DeleteFileIfExists") != std::string::npos);
+  }
+  CHECK(std::filesystem::is_directory(empty_dir));
+  // The directory must still be writable after the failed delete.
+  CHECK(WriteAll(dir.File("empty_subdir/marker"), "alive"));
+
+  // Non-empty directory: still a directory error, not a "file is in use" one.
+  error.reset();
+  CHECK(!go2cpp::platform::DeleteFileIfExists(empty_dir, &error));
+  CHECK(error != nullptr);
+  if (error != nullptr) {
+    CHECK(error->Code() == go2cpp::error::ErrorCode::kInvalidArgument);
+  }
+  CHECK(std::filesystem::is_directory(empty_dir));
+}
+
+// ---------------------------------------------------------------------------
+// 7. AtomicRename must reject a directory target quickly and consistently
+// ---------------------------------------------------------------------------
+void TestAtomicRenameRejectsDirectoryTarget() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string source = dir.File("src.txt");
+  const std::string target_dir = dir.File("target_dir");
+  CHECK(WriteAll(source, "payload"));
+  std::error_code ec;
+  CHECK(std::filesystem::create_directory(target_dir, ec) && !ec);
+
+  go2cpp::error::ErrorPtr error;
+  const std::int64_t start = NowNanos();
+  CHECK(!go2cpp::platform::AtomicRename(source, target_dir, &error));
+  const std::int64_t elapsed = ElapsedMs(start);
+  CHECK(error != nullptr);
+  if (error != nullptr) {
+    // POSIX rename(2) -> EISDIR; Windows MoveFileExW -> probed ERROR_DIRECTORY.
+    CHECK(error->Code() == go2cpp::error::ErrorCode::kInvalidArgument);
+  }
+  // A directory target is permanent: the Windows 10 x 100 ms retry loop must
+  // not be entered (without the attribute probe this takes >= 900 ms).
+  CHECK(elapsed < 500);
+  CHECK(std::filesystem::exists(source));
+  CHECK(std::filesystem::is_directory(target_dir));
+}
+
+// ---------------------------------------------------------------------------
+// 8. dirent_compat::ForEachDirEntry
+// ---------------------------------------------------------------------------
+void TestForEachDirEntry() {
+  TempDir dir;
+  CHECK(dir.ok());
+
+  // Empty directory: success with zero callbacks (not an error).
+  const std::string empty_dir = dir.File("empty");
+  std::error_code ec;
+  CHECK(std::filesystem::create_directory(empty_dir, ec) && !ec);
+  int empty_count = 0;
+  ec = go2cpp::platform::ForEachDirEntry(
+      empty_dir, [&](const auto&) { ++empty_count; return true; });
+  CHECK(!ec);
+  CHECK(empty_count == 0);
+
+  CHECK(WriteAll(dir.File("a.txt"), "a"));
+  CHECK(WriteAll(dir.File("b.txt"), "b"));
+  CHECK(WriteAll(dir.File("c.txt"), "c"));
+  CHECK(std::filesystem::create_directory(dir.File("sub"), ec) && !ec);
+
+  std::vector<std::string> names;
+  ec = go2cpp::platform::ForEachDirEntry(
+      dir.path().string(), [&](const auto& entry) {
+        names.push_back(entry.path().filename().string());
+        return true;
+      });
+  CHECK(!ec);
+  CHECK(names.size() == 5);  // empty + a.txt + b.txt + c.txt + sub
+  std::sort(names.begin(), names.end());
+  CHECK(names.size() == 5 && names[0] == "a.txt" && names[1] == "b.txt" &&
+        names[2] == "c.txt" && names[3] == "empty" && names[4] == "sub");
+  for (const std::string& name : names) {
+    CHECK(name != "." && name != "..");
+  }
+
+  // Callback returning false stops the traversal after one entry.
+  int visited = 0;
+  ec = go2cpp::platform::ForEachDirEntry(
+      dir.path().string(), [&](const auto&) {
+        ++visited;
+        return false;
+      });
+  CHECK(!ec);
+  CHECK(visited == 1);
+
+  // Missing directory: explicit error_code, no exception.
+  ec = go2cpp::platform::ForEachDirEntry(
+      dir.File("no-such-dir"), [](const auto&) { return true; });
+  CHECK(ec == std::errc::no_such_file_or_directory);
+
+  // A regular file is not a directory: some error, but not "no such file".
+  ec = go2cpp::platform::ForEachDirEntry(
+      dir.File("a.txt"), [](const auto&) { return true; });
+  CHECK(ec);
+  CHECK(ec != std::errc::no_such_file_or_directory);
+
+  // Callback exceptions must propagate (only traversal errors are converted).
+  bool threw = false;
+  try {
+    (void)go2cpp::platform::ForEachDirEntry(
+        dir.path().string(), [](const auto&) -> bool {
+          throw std::runtime_error("callback");
+        });
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  // Bulk: 1000 entries, every one delivered exactly once.
+  const std::string bulk = dir.File("bulk");
+  CHECK(std::filesystem::create_directory(bulk, ec) && !ec);
+  int write_failures = 0;
+  for (int index = 0; index < 1000; ++index) {
+    if (!WriteAll(bulk + "/f" + std::to_string(index), "x")) {
+      ++write_failures;
+    }
+  }
+  CHECK(write_failures == 0);
+  int bulk_count = 0;
+  ec = go2cpp::platform::ForEachDirEntry(
+      bulk, [&](const auto&) {
+        ++bulk_count;
+        return true;
+      });
+  CHECK(!ec);
+  CHECK(bulk_count == 1000);
+}
+
+// ---------------------------------------------------------------------------
+// 9. file_io.hpp primitives (pread/pwrite/fsync/truncate/cloexec/nonblock/wait)
+// ---------------------------------------------------------------------------
+int OpenReadWriteFd(const std::string& path) {
+#if defined(_WIN32)
+  return ::_open(path.c_str(), _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY,
+                 _S_IREAD | _S_IWRITE);
+#else
+  return ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+#endif
+}
+
+int OpenReadOnlyFd(const std::string& path) {
+#if defined(_WIN32)
+  return ::_open(path.c_str(), _O_RDONLY | _O_BINARY);
+#else
+  return ::open(path.c_str(), O_RDONLY);
+#endif
+}
+
+void CloseFd(int fd) {
+#if defined(_WIN32)
+  (void)::_close(fd);
+#else
+  (void)::close(fd);
+#endif
+}
+
+std::int64_t CurrentOffset(int fd) {
+#if defined(_WIN32)
+  return static_cast<std::int64_t>(::_lseeki64(fd, 0, SEEK_CUR));
+#else
+  return static_cast<std::int64_t>(::lseek(fd, 0, SEEK_CUR));
+#endif
+}
+
+void TestFileIoPreadPwrite() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string file = dir.File("rw.bin");
+  const int fd = OpenReadWriteFd(file);
+  CHECK(fd >= 0);
+  if (fd < 0) return;
+
+  // Positional writes must not move the file position (offset stays 0).
+  CHECK(CurrentOffset(fd) == 0);
+  CHECK(go2cpp::platform::Pwrite(fd, "abc", 3, 0) == 3);
+  CHECK(go2cpp::platform::Pwrite(fd, "XY", 2, 5) == 2);  // creates a hole
+  CHECK(CurrentOffset(fd) == 0);
+
+  // Positional reads must not move it either; the hole reads back as zeroes.
+  // The file is 7 bytes long ("abc" + 2-byte hole + "XY").
+  char buffer[8] = {0};
+  CHECK(go2cpp::platform::Pread(fd, buffer, sizeof(buffer), 0) == 7);
+  CHECK(std::memcmp(buffer, "abc\0\0XY", 7) == 0);
+  CHECK(CurrentOffset(fd) == 0);
+
+  // Reading past EOF returns 0, not an error.
+  CHECK(go2cpp::platform::Pread(fd, buffer, 4, 100) == 0);
+  // count == 0 is legal with a null buffer. On Windows this used to hit
+  // MSVC's _read buffer validation and fail-fast the whole process.
+  CHECK(go2cpp::platform::Pread(fd, nullptr, 0, 0) == 0);
+  CHECK(go2cpp::platform::Pwrite(fd, nullptr, 0, 0) == 0);
+  // Negative offset is rejected by both platforms.
+  errno = 0;
+  CHECK(go2cpp::platform::Pread(fd, buffer, 1, -1) == -1);
+  CHECK(errno != 0);
+
+  CloseFd(fd);
+  // Windows platform limit (documented in file_io.hpp): the CRT simulates
+  // pread via _lseeki64 -> _get_osfhandle, which invokes the invalid-parameter
+  // handler for a closed fd and fail-fasts the process (0xC0000409) instead of
+  // returning -1/EBADF. Only POSIX can promise the recoverable error path.
+#if !defined(_WIN32)
+  errno = 0;
+  CHECK(go2cpp::platform::Pread(fd, buffer, 1, 0) == -1);
+  CHECK(errno == EBADF);
+#endif
+}
+
+void TestFileIoFsync() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string file = dir.File("sync.bin");
+  const int fd = OpenReadWriteFd(file);
+  CHECK(fd >= 0);
+  if (fd < 0) return;
+  CHECK(go2cpp::platform::Pwrite(fd, "data", 4, 0) == 4);
+  CHECK(go2cpp::platform::Fsync(fd) == 0);
+  CHECK(go2cpp::platform::Fdatasync(fd) == 0);
+  CloseFd(fd);
+#if !defined(_WIN32)
+  // Same Windows CRT limit as Pread: _commit on a closed fd goes through
+  // _get_osfhandle and may fail-fast instead of returning -1/EBADF.
+  errno = 0;
+  CHECK(go2cpp::platform::Fsync(fd) == -1);
+  CHECK(errno != 0);
+#endif
+}
+
+void TestFileIoTruncate() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string file = dir.File("trunc.bin");
+  CHECK(WriteAll(file, "0123456789"));
+
+  // Shrink and grow (grow fills with zeroes).
+  CHECK(go2cpp::platform::Truncate(file.c_str(), 4) == 0);
+  CHECK(ReadAll(file) == "0123");
+  CHECK(go2cpp::platform::Truncate(file.c_str(), 8) == 0);
+  CHECK(ReadAll(file).size() == 8);
+
+  // Invalid arguments: null path / negative size must set EINVAL.
+  errno = 0;
+  CHECK(go2cpp::platform::Truncate(nullptr, 1) == -1);
+  CHECK(errno == EINVAL);
+  errno = 0;
+  CHECK(go2cpp::platform::Truncate(file.c_str(), -1) == -1);
+  CHECK(errno == EINVAL);
+
+  // Force `_chsize_s` itself (not `_open`) to fail: truncate to a size larger
+  // than any volume. MSVC reports this through the RETURN VALUE and does not
+  // set errno; without the fix the call returns -1 with errno == 0 (the value
+  // left over from an unrelated earlier call), breaking the documented
+  // "errno is set on failure" contract. POSIX returns EFBIG + errno.
+  errno = 0;
+  CHECK(go2cpp::platform::Truncate(file.c_str(), 0x7FFFFFFFFFFFFFFFLL) == -1);
+  CHECK(errno != 0);
+}
+
+void TestFileIoCloExecAndNonBlocking() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string file = dir.File("flags.bin");
+  CHECK(WriteAll(file, "x"));
+  const int fd = OpenReadOnlyFd(file);
+  CHECK(fd >= 0);
+  if (fd < 0) return;
+
+  CHECK(go2cpp::platform::SetCloExec(fd));
+  errno = 0;
+  CHECK(!go2cpp::platform::SetCloExec(-1));
+  CHECK(errno == EBADF);
+
+#if defined(_WIN32)
+  // Real capability gap, must not pretend success.
+  errno = 0;
+  CHECK(!go2cpp::platform::SetNonBlocking(fd));
+  CHECK(errno == ENOTSUP);
+#else
+  CHECK(go2cpp::platform::SetNonBlocking(fd));
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  CHECK(flags >= 0);
+  CHECK((flags & O_NONBLOCK) != 0);
+  CHECK(::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0);
+#endif
+  CloseFd(fd);
+}
+
+void TestFileIoWaitFd() {
+  TempDir dir;
+  CHECK(dir.ok());
+  const std::string file = dir.File("wait.bin");
+  CHECK(WriteAll(file, "x"));
+  const int fd = OpenReadOnlyFd(file);
+  CHECK(fd >= 0);
+  if (fd < 0) return;
+#if defined(_WIN32)
+  // WSAPoll cannot watch a CRT file fd: explicit capability error, never a
+  // fake "timeout".
+  errno = 0;
+  CHECK(go2cpp::platform::WaitFd(fd, POLLIN, 0) == -1);
+  CHECK(errno == ENOTSUP);
+#else
+  CHECK(go2cpp::platform::WaitFd(fd, POLLIN, 0) == 1);
+#endif
+  CloseFd(fd);
+}
+
+// ---------------------------------------------------------------------------
+// 10. last_error error domains
+// ---------------------------------------------------------------------------
+void TestLastErrorDomains() {
+#if defined(_WIN32)
+  ::SetLastError(42);
+  CHECK(go2cpp::platform::LastErrorCode() == 42);
+  ::WSASetLastError(WSAEWOULDBLOCK);
+  CHECK(go2cpp::platform::LastSocketErrorCode() == WSAEWOULDBLOCK);
+  // The whole point of WsaToErrno: the two domains are NOT comparable directly.
+  CHECK(go2cpp::platform::WsaToErrno(WSAEWOULDBLOCK) == EAGAIN);
+  CHECK(go2cpp::platform::WsaToErrno(WSAEINTR) == EINTR);
+  CHECK(go2cpp::platform::WsaToErrno(WSAEINPROGRESS) == EINPROGRESS);
+  CHECK(go2cpp::platform::WsaToErrno(WSAESHUTDOWN) == EPIPE);
+  CHECK(go2cpp::platform::WsaToErrno(WSAENOTSOCK) == EBADF);
+  CHECK(go2cpp::platform::WsaToErrno(0) == 0);
+  CHECK(go2cpp::platform::WsaToErrno(99999) == EIO);
+  CHECK(go2cpp::platform::IsWouldBlock(WSAEWOULDBLOCK));
+  CHECK(!go2cpp::platform::IsWouldBlock(EAGAIN));
+  CHECK(go2cpp::platform::IsInterrupted(WSAEINTR));
+  CHECK(go2cpp::platform::IsConnReset(WSAECONNRESET));
+#else
+  errno = 42;
+  CHECK(go2cpp::platform::LastErrorCode() == 42);
+  CHECK(go2cpp::platform::LastSocketErrorCode() == 42);
+  CHECK(go2cpp::platform::WsaToErrno(12345) == 12345);
+  CHECK(go2cpp::platform::IsWouldBlock(EAGAIN));
+  CHECK(go2cpp::platform::IsWouldBlock(EWOULDBLOCK));
+  CHECK(go2cpp::platform::IsInterrupted(EINTR));
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// 11. socket_compat.hpp primitives
+// ---------------------------------------------------------------------------
+void TestSocketCompatPrimitives() {
+  namespace p = go2cpp::platform;
+  const SocketHandle fd = p::CreateSocket(AF_INET, SOCK_STREAM, 0);
+  CHECK(IsValidSocket(fd));
+  if (!IsValidSocket(fd)) return;
+
+  CHECK(p::SetCloExecSocket(fd));
+  CHECK(p::SetNonBlockingSocket(fd));
+  CHECK(p::SetBlockingSocket(fd));
+
+  CHECK(p::SetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, 1));
+  int value = -1;
+  CHECK(p::GetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, &value));
+  CHECK(value != 0);
+  // Null output pointer is rejected locally (no kernel call).
+  errno = 0;
+  CHECK(!p::GetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, nullptr));
+  CHECK(errno == EINVAL);
+
+  CHECK(!p::SetSocketOptionInt(kInvalidSocket, SOL_SOCKET, SO_REUSEADDR, 1));
+  // Invalid handle: both platforms must report failure (docs corrected).
+  CHECK(!p::SetCloExecSocket(kInvalidSocket));
+
+  p::CloseSocket(fd);
+  p::CloseSocket(kInvalidSocket);  // documented idempotent no-op
+}
+
+void TestSocketCompatLoopbackTcp() {
+  namespace p = go2cpp::platform;
+  const SocketHandle listener = p::CreateSocket(AF_INET, SOCK_STREAM, 0);
+  CHECK(IsValidSocket(listener));
+  if (!IsValidSocket(listener)) return;
+  CHECK(p::SetSocketOptionInt(listener, SOL_SOCKET, SO_REUSEADDR, 1));
+
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  CHECK(::bind(ToNative(listener), reinterpret_cast<sockaddr*>(&address),
+               static_cast<socklen_t>(sizeof(address))) == 0);
+  socklen_t address_length = static_cast<socklen_t>(sizeof(address));
+  CHECK(::getsockname(ToNative(listener), reinterpret_cast<sockaddr*>(&address),
+                      &address_length) == 0);
+  CHECK(::listen(ToNative(listener), 4) == 0);
+
+  const SocketHandle client = p::CreateSocket(AF_INET, SOCK_STREAM, 0);
+  CHECK(IsValidSocket(client));
+  if (!IsValidSocket(client)) {
+    p::CloseSocket(listener);
+    return;
+  }
+  CHECK(::connect(ToNative(client), reinterpret_cast<sockaddr*>(&address),
+                  static_cast<socklen_t>(sizeof(address))) == 0);
+
+  sockaddr_in peer{};
+  socklen_t peer_length = static_cast<socklen_t>(sizeof(peer));
+  const SocketHandle accepted =
+      p::Accept(listener, reinterpret_cast<sockaddr*>(&peer), &peer_length);
+  CHECK(IsValidSocket(accepted));
+  if (IsValidSocket(accepted)) {
+    const char payload[] = "ping";
+    CHECK(p::Send(client, payload, 4, 0) == 4);
+    char buffer[8] = {0};
+    CHECK(p::Recv(accepted, buffer, sizeof(buffer), 0) == 4);
+    CHECK(std::memcmp(buffer, payload, 4) == 0);
+    CHECK(p::ShutdownSocket(accepted, SHUT_WR));
+    p::CloseSocket(accepted);
+  }
+  p::CloseSocket(client);
+  p::CloseSocket(listener);
+}
+
+void TestSocketCompatPollAndLimits() {
+  namespace p = go2cpp::platform;
+  const SocketHandle receiver = p::CreateSocket(AF_INET, SOCK_DGRAM, 0);
+  const SocketHandle sender = p::CreateSocket(AF_INET, SOCK_DGRAM, 0);
+  CHECK(IsValidSocket(receiver));
+  CHECK(IsValidSocket(sender));
+  if (!IsValidSocket(receiver) || !IsValidSocket(sender)) {
+    p::CloseSocket(receiver);
+    p::CloseSocket(sender);
+    return;
+  }
+
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  CHECK(::bind(ToNative(receiver), reinterpret_cast<sockaddr*>(&address),
+               static_cast<socklen_t>(sizeof(address))) == 0);
+  socklen_t address_length = static_cast<socklen_t>(sizeof(address));
+  CHECK(::getsockname(ToNative(receiver), reinterpret_cast<sockaddr*>(&address),
+                      &address_length) == 0);
+
+  // No datagram yet: zero timeout reports 0 and leaves revents clear.
+  short revents = -1;
+  CHECK(PollSocketOnce(receiver, POLLIN, 0, &revents) == 0);
+  CHECK(revents == 0);
+  CHECK(p::WaitSocket(receiver, POLLIN, 0) == 0);
+
+  CHECK(p::SendTo(sender, "x", 1, 0, reinterpret_cast<sockaddr*>(&address),
+                  static_cast<socklen_t>(sizeof(address))) == 1);
+  CHECK(PollSocketOnce(receiver, POLLIN, 1000, &revents) == 1);
+  CHECK((revents & POLLIN) != 0);
+
+  // Raw zero-timeout probe (Linux uses a bare syscall to bypass the poll hook).
+  pollfd entry{};
+  entry.fd = ToNative(receiver);
+  entry.events = POLLIN;
+  entry.revents = 0;
+  CHECK(PollSocketsOnce(&entry, 1) == 1);
+  CHECK((entry.revents & POLLIN) != 0);
+  CHECK(PollSocketsOnce(nullptr, 0) == 0);
+
+#if defined(_WIN32)
+  // Windows caps a single send/recv at INT_MAX; the check must happen before
+  // the kernel call and report EINVAL.
+  errno = 0;
+  CHECK(p::Send(sender, "x", static_cast<std::size_t>(INT_MAX) + 1, 0) == -1);
+  CHECK(errno == EINVAL);
+  errno = 0;
+  CHECK(p::Recv(receiver, nullptr, static_cast<std::size_t>(INT_MAX) + 1, 0) ==
+        -1);
+  CHECK(errno == EINVAL);
+#endif
+  p::CloseSocket(sender);
+  p::CloseSocket(receiver);
+}
+
+// ---------------------------------------------------------------------------
+// 12. WakeEvent: Close() racing Notify()/Drain() (handle lifetime state machine)
+// ---------------------------------------------------------------------------
+void TestWakeEventCloseConcurrent() {
+  go2cpp::platform::WakeEvent event;
+  std::string error;
+  CHECK(event.Open(&error));
+
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> threads;
+  for (int index = 0; index < 4; ++index) {
+    threads.emplace_back([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        event.Notify();
+        event.Drain();
+      }
+    });
+  }
+  for (int index = 0; index < 100; ++index) {
+    event.Notify();
+    event.Drain();
+  }
+  // Close while users are in flight: the handle must be detached first, the
+  // in-flight count drained, and only then the OS handle released.
+  event.Close();
+  CHECK(!event.valid());
+  CHECK(event.NativeHandle() == -1);
+  stop.store(true);
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  // After Close the object is still alive: Notify/Drain are safe no-ops.
+  event.Notify();
+  event.Drain();
+  CHECK(event.NativeHandle() == -1);
+  CHECK(!event.valid());
+
+  // Close is idempotent and a later Open is supported again.
+  event.Close();
+  CHECK(event.Open(&error));
+  CHECK(event.valid());
+  event.Close();
+}
+
 }  // namespace
 
 int main() {
+  // Unbuffered stdout so a crash still shows how far the suite got.
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
 #if defined(_WIN32)
   // Without WSAStartup, setsockopt returns WSAENOTINITIALISED (10093) and every
   // socket error-code assertion below would measure the wrong thing.
@@ -892,6 +1467,45 @@ int main() {
   TestSleepNanosContract();
   TestSocketOptionReuse();
   TestSocketOptionInvalidFd();
+  std::printf("[stage] TestDeleteFileRejectsDirectory\n");
+  std::fflush(stdout);
+  TestDeleteFileRejectsDirectory();
+  std::printf("[stage] TestAtomicRenameRejectsDirectoryTarget\n");
+  std::fflush(stdout);
+  TestAtomicRenameRejectsDirectoryTarget();
+  std::printf("[stage] TestForEachDirEntry\n");
+  std::fflush(stdout);
+  TestForEachDirEntry();
+  std::printf("[stage] TestFileIoPreadPwrite\n");
+  std::fflush(stdout);
+  TestFileIoPreadPwrite();
+  std::printf("[stage] TestFileIoFsync\n");
+  std::fflush(stdout);
+  TestFileIoFsync();
+  std::printf("[stage] TestFileIoTruncate\n");
+  std::fflush(stdout);
+  TestFileIoTruncate();
+  std::printf("[stage] TestFileIoCloExecAndNonBlocking\n");
+  std::fflush(stdout);
+  TestFileIoCloExecAndNonBlocking();
+  std::printf("[stage] TestFileIoWaitFd\n");
+  std::fflush(stdout);
+  TestFileIoWaitFd();
+  std::printf("[stage] TestLastErrorDomains\n");
+  std::fflush(stdout);
+  TestLastErrorDomains();
+  std::printf("[stage] TestSocketCompatPrimitives\n");
+  std::fflush(stdout);
+  TestSocketCompatPrimitives();
+  std::printf("[stage] TestSocketCompatLoopbackTcp\n");
+  std::fflush(stdout);
+  TestSocketCompatLoopbackTcp();
+  std::printf("[stage] TestSocketCompatPollAndLimits\n");
+  std::fflush(stdout);
+  TestSocketCompatPollAndLimits();
+  std::printf("[stage] TestWakeEventCloseConcurrent\n");
+  std::fflush(stdout);
+  TestWakeEventCloseConcurrent();
 
   std::printf("platform_cross: %d checks, %d failures\n", g_checks, g_failures);
 
