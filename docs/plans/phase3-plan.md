@@ -238,7 +238,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R18 | 11-12 04:10 | bento 测试首轮（5 个）：3 通 2 红；修 `SetReuseAddr` 64 位截断（P2→P0）+ WSA 顺序 | 🟡 `444311d` |
 | R19 | 11-12 04:40 | bento 全量测试：Windows **38/44 通过**（6 红已分类）；Linux 66/66 | ✅ |
 | R20 | 11-12 05:00 | bento 6 红：`pmtud`/`udp_batch` → 能力位 SKIP（rc=77 + 原因）；剩 4 个真 bug | ✅ `51593c6` |
-| R21 | ⏳ | bento 4 红：`link_server`(2/1468)/`transport`(44/358)/`ws_server`(7)/`omni_server_m1`(1) | ⏳ |
+| R21 | 11-12 05:40 | bento `transport`(44/358) 尝试修复**失败并回退**：两个方向都不成立，根因线索已记录 | ❌ 无代码变更 |
+| R22 | ⏳ | `bento_transport` 的 `listener.Listen: errno=110` 根因（见 §6 备注） | ⏳ |
 
 ---
 
@@ -318,3 +319,19 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 **派发规则（防冲突）**：每个 agent 只改自己模块；`io_backend_wsa_poll.cpp` 的 `m_entries` 唯一 owner = network agent；
 platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）；四个 agent 各自独立 build 目录，禁止用 `Go2Cpp-sync-build`。
 **修复硬要求**：每项先「自证」（nm/dumpbin/最小复现），再改；每项变异验证；Windows 与 Linux 双回归。
+
+**R21 备注（bento_transport 的 44 个失败，未解决）**
+
+- 现象：`[FAIL] listener.Listen: Error (errno=110)`，随后 44 个断言连锁失败（全部依赖
+  Listen/Connect 成功）。
+- 尝试 1：把 `tcp_transport.cpp` 的 18 处 `errno` 读取改为 `LastSocketError()`
+  （`WsaToErrno(WSAGetLastError())`）。**无效** —— 失败仍是 110，说明 110 不是来自
+  `errno` 读取。
+- 尝试 2：在 `Resolve` 开头插入 `platform::EnsureWinsockOnce()`（怀疑
+  `getaddrinfo` 早于 WSAStartup，与 link.cpp 同源）。**Windows 上进程直接
+  `0xC0000409`（STACK_BUFFER_OVERRUN）**，已立即回退。
+- 结论：110 的来源还没定位。候选：`getaddrinfo` 的 `EAI_*` 返回值被直接写进
+  `Result.error`、或 `so_error` 的取值、或 `WsaToErrno` 把 `WSAETIMEDOUT(10060)`
+  映射成 `ETIMEDOUT(110)`（这条映射存在）。下一轮从「Listen 的哪个分支产出 110」
+  单步定位，不要再整段替换。
+- 状态：`tcp_transport.cpp` 已 `git checkout` 回退，工作区无残留。
