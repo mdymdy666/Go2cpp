@@ -16,7 +16,7 @@
 | p2p | ✅ | 🟡 | ⏳ | 🟡 | `39f2379` 拆门；8 测试全绿；R3 未起 |
 | rpc | ✅ | 🟡 | ⏳ | 🟡 | `845db09`；双平台全绿；R3 未起 |
 | os | ✅ | 🟡 | ⏳ | 🟡 | `959f75f`；Linux 17/17；Windows 链接通过 |
-| bento | 🟡 | 🟡 | ⏳ | 🟡 | transport ✅；ws_server ✅ 双平台 83/0（`f6228da`）；link_server Windows **1469/0 PASS** 但偶发早期卡死（1/2）+ case8 52.8s（Linux 2.4s，22×）；omni_server_m1 Linux 273/0、Windows 独有 1 红（计数） |
+| bento | 🟡 | 🟡 | ⏳ | 🟡 | transport ✅；ws_server ✅ 双平台 83/0（`f6228da`）；link_server Windows **1469/0 PASS** 但偶发卡死（1/2）+ case8 52.8s（Linux 2.4s，22×）；omni_server_m1 Linux 273/0、Windows `failures=2`（966 请求失败 + 967/968 计数，待明细） |
 | media | 🟡 | 🟡 | ⏳ | ⏳ | `04e68bb` 拆门；Windows 是桩（X11/SDL2/ALSA 能力为 0） |
 | debug | ✅ | 🟡 | ⏳ | ⏳ | `ab027d6`；DebugServer 显式失败 |
 | logging | 🟡 | ⏳ | ⏳ | ⏳ | 有 `_WIN32` 分支但无平台断言 |

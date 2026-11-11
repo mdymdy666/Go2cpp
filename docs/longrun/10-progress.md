@@ -95,6 +95,18 @@
    ②**case8 并发发送 52.8s vs Linux 2.4s（22×）** → 转 A3 性能项。
 3. `GO2CPP_TEST_CPU` 在项目代码中 **grep 0 命中**（不存在此机制），旧 prompt 的「绑核」说法作废。
 
+**额外发现（omni_server_m1，本轮顺带）**：
+- Windows 上 `TestHttpConcurrentClients` 实际是 **failures=2**：**966 `failures.load()==0` 也失败**，
+  不只是 967/968 的计数不足 → 此前「计数路径不一致」的记录不完整，**确有请求失败**。
+- 已给三处失败点加 client/req/status/body 打印（`56e75de`，Linux 273/0 复跑通过）；
+  但带日志的 Windows 版本 **180s 未完成** → 与 link_server 同型的**偶发卡死**，未取到明细。
+- 两者共同点：Windows + 多线程/多 socket 测试。**下一步统一查「偶发卡死」这一共性**，
+  不再按模块单点查（候选：进程启动/静态初始化、WSA 初始化竞态、Defender 扫描、
+  测试端口/socket 泄漏、Stop 时的 join）。
+
+**WebRTC v2**：`543bf89` —— 04-rtp-rtcp-nack-fec（525 行）+ 05-jitter-buffer-pacer（443 行），
+37 个 URL 核验（28×200 / 9×404 已登记），README 索引与 v3 计划（06 SDP / 07 media / 08 gap-plan）已对齐。
+
 **验证命令**：
 - Windows：`python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\diag_link_server.py`（stdout 落盘 + 轮询）
 - Linux：`timeout 120 ./.build-bento-wsl/bento_test_link_server`
@@ -104,7 +116,7 @@
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
-- **正在跑的 agent**：WebRTC v2 文档 agent（04-rtp-rtcp-nack-fec / 05-jitter-buffer-pacer）。
+- **正在跑的 agent**：无（v2 已完成）。
 - **模块矩阵**：见 `30-module-matrix.md`。
-- **已知阻塞**：`link_server` 偶发早期卡死（P1）；`omni_server_m1` Windows 独有计数缺口（P1）；
-  `link_server` case8 22× 慢（P2→A3）。
+- **已知阻塞**：`link_server`/`omni_server_m1` 在 Windows 下**偶发早期卡死（同型）**；
+  `omni_server_m1` 966 有请求失败（待明细）；`link_server` case8 22× 慢（→A3）。
