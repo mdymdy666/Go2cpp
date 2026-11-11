@@ -11,11 +11,189 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须可链接、可断言）。
+//
+// 共享内存依赖 `shm_open`/`mmap`/`mremap`/`shm_unlink`；Windows 的
+// `CreateFileMapping` 是另一套 API 且语义不同（尤其 `mremap` 没有等价物），
+// 本模块未实现。按项目约定「占位即显式失败」：提供全部符号并返回明确错误。
+#include "go2cpp/os/proc.hpp"
+#include "go2cpp/os/shm.hpp"
+
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+Result<void> Unsupported(const char* what) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     std::string(what) +
+                         ": Windows 上未实现（os 模块依赖 POSIX shm/mmap，"
+                         "见 docs/WindowsCantDo）",
+                     std::string("os::") + what);
+}
+
+}  // namespace
+
+SharedMemory::~SharedMemory() { Close(); }
+
+SharedMemory::SharedMemory(SharedMemory&& other) noexcept
+    : m_data(other.m_data),
+      m_size(other.m_size),
+      m_name(std::move(other.m_name)),
+      m_fd(other.m_fd),
+      m_writable(other.m_writable) {
+    other.m_data = nullptr;
+    other.m_size = 0;
+    other.m_fd = -1;
+    other.m_name.clear();
+    other.m_writable = true;
+}
+
+SharedMemory& SharedMemory::operator=(SharedMemory&& other) noexcept {
+    if (this != &other) {
+        Close();
+        m_data = other.m_data;
+        m_size = other.m_size;
+        m_name = std::move(other.m_name);
+        m_fd = other.m_fd;
+        m_writable = other.m_writable;
+        other.m_data = nullptr;
+        other.m_size = 0;
+        other.m_fd = -1;
+        other.m_name.clear();
+        other.m_writable = true;
+    }
+    return *this;
+}
+
+Result<void> SharedMemory::Create(const std::string& /*name*/, std::size_t /*size*/,
+                                  SharedMemory* out, mode_t /*mode*/) {
+    if (out != nullptr) {
+        *out = SharedMemory{};
+    }
+    return Unsupported("SharedMemory::Create");
+}
+
+Result<void> SharedMemory::Open(const std::string& /*name*/, SharedMemory* out,
+                                ShmAccess /*access*/, std::size_t /*expected_size*/) {
+    if (out != nullptr) {
+        *out = SharedMemory{};
+    }
+    return Unsupported("SharedMemory::Open");
+}
+
+Result<void> SharedMemory::Unlink(const std::string& /*name*/) {
+    return Unsupported("SharedMemory::Unlink");
+}
+
+Result<void> SharedMemory::Resize(std::size_t /*new_size*/) {
+    return Unsupported("SharedMemory::Resize");
+}
+
+void SharedMemory::Close() noexcept {
+    m_data = nullptr;
+    m_size = 0;
+    m_fd = -1;
+}
+
+std::size_t RingBuffer::RequiredBytes(std::size_t capacity) noexcept {
+    // 布局在 Windows 上未实现，但容量公式保持可计算（不返回 0，避免调用方
+    // 用 0 去做除法或提前判定「无需分配」）。
+    return (capacity == 0 ? 64 : capacity) + 64;
+}
+
+Result<void> RingBuffer::Init(void* /*region*/, std::size_t /*region_bytes*/, bool /*overwrite*/) {
+    return Unsupported("RingBuffer::Init");
+}
+
+Result<void> RingBuffer::Attach(void* /*region*/, std::size_t /*region_bytes*/) {
+    return Unsupported("RingBuffer::Attach");
+}
+
+std::uint64_t RingBuffer::Write(const void* /*data*/, std::uint64_t /*size*/) noexcept {
+    return 0;
+}
+
+std::uint64_t RingBuffer::Read(void* /*out*/, std::uint64_t /*size*/) noexcept {
+    return 0;
+}
+
+std::uint64_t RingBuffer::Readable() const noexcept { return 0; }
+std::uint64_t RingBuffer::Writable() const noexcept { return 0; }
+std::uint64_t RingBuffer::dropped_bytes() const noexcept { return 0; }
+
+Result<void> SharedRingBuffer::Create(const std::string& /*name*/, std::size_t /*capacity*/,
+                                      SharedRingBuffer* out, bool /*overwrite*/,
+                                      mode_t /*mode*/) {
+    if (out != nullptr) {
+        *out = SharedRingBuffer{};
+    }
+    return Unsupported("SharedRingBuffer::Create");
+}
+
+Result<void> SharedRingBuffer::Open(const std::string& /*name*/, SharedRingBuffer* out) {
+    if (out != nullptr) {
+        *out = SharedRingBuffer{};
+    }
+    return Unsupported("SharedRingBuffer::Open");
+}
+
+Result<void> SharedRingBuffer::Unlink() {
+    return Unsupported("SharedRingBuffer::Unlink");
+}
+
+ShmChannel::ShmChannel(ChannelOptions options) : MessageChannel(options) {}
+
+ShmChannel::~ShmChannel() { Close(); }
+
+Result<std::unique_ptr<ShmChannel>> ShmChannel::Create(const std::string& /*name*/,
+                                                       std::size_t /*capacity*/,
+                                                       bool /*owner*/, bool /*overwrite*/,
+                                                       ChannelOptions /*options*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "ShmChannel::Create: Windows 上未实现（依赖 POSIX shm/mmap）",
+                     "os::ShmChannel::Create");
+}
+
+Result<std::unique_ptr<ShmChannel>> ShmChannel::Open(const std::string& /*name*/,
+                                                     ChannelOptions /*options*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "ShmChannel::Open: Windows 上未实现（依赖 POSIX shm/mmap）",
+                     "os::ShmChannel::Open");
+}
+
+Result<void> ShmChannel::Write(ByteSpan /*data*/, std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("ShmChannel::Write");
+}
+
+Result<std::size_t> ShmChannel::Pull(std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "ShmChannel::Pull: Windows 上未实现（依赖 POSIX shm/mmap）",
+                     "os::ShmChannel::Pull");
+}
+
+void ShmChannel::Close() noexcept {
+    if (m_closed) {
+        return;
+    }
+    m_closed = true;
+    m_buffer.memory().Close();
+}
+
+bool ShmChannel::closed() const noexcept { return m_closed; }
+
+const ChannelStats& ShmChannel::stats() const noexcept { return m_stats; }
+
+const std::string& ShmChannel::name() const noexcept { return m_buffer.name(); }
+
+}  // namespace go2cpp::os
 
 #else
 

@@ -11,11 +11,75 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须可链接、可断言）。
+//
+// 目录遍历依赖 Linux 的 `opendir`/`readdir`/`getdents64`、`symlink`/`readlink`、
+// `utimensat` 与 `d_type`，Windows 没有等价且可移植的语义。按项目约定
+// 「占位即显式失败」：提供全部符号并返回明确错误，绝不留空 TU。
+#include "go2cpp/os/dir.hpp"
+
+#include <cerrno>
+#include <string>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+FileStatus Unsupported(const char* what, std::string* error) {
+    FileStatus status;
+    status.code = OsError::kIoFailed;
+    status.system_error = kNotSupported;
+    if (error != nullptr) {
+        *error = std::string(what) +
+                 ": Windows 上未实现（os 模块依赖 POSIX 目录/链接语义，"
+                 "见 docs/WindowsCantDo） errno=ENOSYS";
+    }
+    return status;
+}
+
+}  // namespace
+
+FileStatus ReadDir(const std::string& /*path*/, std::vector<DirEntry>* out,
+                   std::string* error) {
+    if (out != nullptr) {
+        out->clear();
+    }
+    return Unsupported("os::ReadDir", error);
+}
+
+FileStatus MkdirAll(const std::string& /*path*/, mode_t /*mode*/, std::string* error) {
+    return Unsupported("os::MkdirAll", error);
+}
+
+FileStatus RemoveAll(const std::string& /*path*/, std::string* error) {
+    return Unsupported("os::RemoveAll", error);
+}
+
+FileStatus Readlink(const std::string& /*path*/, std::string* out, std::string* error) {
+    if (out != nullptr) {
+        out->clear();
+    }
+    return Unsupported("os::Readlink", error);
+}
+
+FileStatus Symlink(const std::string& /*target*/, const std::string& /*link_path*/,
+                   std::string* error) {
+    return Unsupported("os::Symlink", error);
+}
+
+FileStatus SetTimes(const std::string& /*path*/, const struct timespec& /*atime*/,
+                    const struct timespec& /*mtime*/, std::string* error) {
+    return Unsupported("os::SetTimes", error);
+}
+
+FileStatus StatPath(const std::string& /*path*/, struct ::stat* /*out*/,
+                    bool /*follow_symlink*/, std::string* error) {
+    return Unsupported("os::StatPath", error);
+}
+
+}  // namespace go2cpp::os
 
 #else
 

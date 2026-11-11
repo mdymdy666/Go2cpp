@@ -11,11 +11,79 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 最小实现：只补 `MessageChannel` 的**非纯虚基类成员**，让它作为
+// `ShmChannel`/`MqChannel` 的基类可构造、可析构、vtable 完整（否则子类构造
+// 会因缺基类符号而链接失败）。通道本身的能力（pipe2/socketpair/FdChannel）
+// 在 Windows 上未实现，入口返回明确错误。
+#include "go2cpp/os/channel.hpp"
+#include "go2cpp/os/proc.hpp"
+
+#include <cerrno>
+#include <cstddef>
+#include <string>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+}  // namespace
+
+MessageChannel::MessageChannel(ChannelOptions options) : m_options(options) {}
+
+IoCapability MessageChannel::Capability() const {
+    IoCapability capability;
+    capability.kind = IoKind::kUnknown;
+    capability.reason = "Windows 上未实现 os::MessageChannel（依赖 pipe2/eventfd/poll）";
+    return capability;
+}
+
+Result<void> MessageChannel::SetNonBlocking(bool /*enable*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageChannel::SetNonBlocking: Windows 上未实现（依赖 POSIX fd）",
+                     "os::MessageChannel::SetNonBlocking");
+}
+
+Result<void> MessageChannel::EnableAsync(go2cpp::io::IOManager* /*manager*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageChannel::EnableAsync: Windows 上未实现（无 epoll）",
+                     "os::MessageChannel::EnableAsync");
+}
+
+Result<void> MessageChannel::DisableAsync() {
+    // 没有绑定即视为已解绑：幂等，不算失败。
+    return OkResult();
+}
+
+void MessageChannel::AppendRx(const void* data, std::size_t count) {
+    if (count == 0 || data == nullptr) {
+        return;
+    }
+    if (m_rx_offset == m_rx.size()) {
+        m_rx.clear();
+        m_rx_offset = 0;
+    }
+    const auto* bytes = static_cast<const std::byte*>(data);
+    m_rx.insert(m_rx.end(), bytes, bytes + count);
+}
+
+void MessageChannel::Consume(std::size_t count) noexcept {
+    m_rx_offset += count;
+    if (m_rx_offset >= m_rx.size()) {
+        m_rx.clear();
+        m_rx_offset = 0;
+        return;
+    }
+    // 已消费前缀过大时整体前移，避免缓冲区无限增长（与 Linux 实现同策略）。
+    if (m_rx_offset >= 4096 && m_rx_offset * 2 >= m_rx.size()) {
+        m_rx.erase(m_rx.begin(),
+                   m_rx.begin() + static_cast<std::ptrdiff_t>(m_rx_offset));
+        m_rx_offset = 0;
+    }
+}
+
+}  // namespace go2cpp::os
 
 #else
 

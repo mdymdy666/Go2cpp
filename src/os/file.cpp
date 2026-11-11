@@ -11,11 +11,259 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须**可链接、可断言**）。
+//
+// 文件读写依赖 Linux 的 `syscall(SYS_openat/read/write/fsync/lseek)` 与
+// `S_ISREG`/fd 语义。按项目约定「占位即显式失败」：
+// - 本分支提供**全部符号**，绝不留空 TU —— 否则调用方只能靠 LNK2019 去猜
+//   「这个能力在 Windows 上没有」，既无法 `if (err)` 优雅降级，也会把
+//   「跨平台支持」退化成文档上的一句话；
+// - 所有入口返回明确错误，**绝不**返回成功/空指针（静默成功是更隐蔽的违约）；
+// - 失败的 errno 一律 `ENOSYS`，便于与「参数错」（`EINVAL`）区分。
+#include "go2cpp/os/file.hpp"
+
+#include <cerrno>
+#include <string>
+#include <utility>
+
+namespace go2cpp::os {
+
+namespace {
+
+/// Windows 上所有未实现入口统一的 errno（与「参数错」区分）。
+constexpr int kNotSupported = ENOSYS;
+
+/// 构造「平台不支持」的 `FileStatus`；`error` 非空时写入可操作诊断。
+FileStatus Unsupported(OsError code, const char* what, std::string* error) {
+    FileStatus status;
+    status.code = code;
+    status.system_error = kNotSupported;
+    if (error != nullptr) {
+        *error = std::string(what) +
+                 ": Windows 上未实现（os 模块依赖 POSIX syscall，见 docs/WindowsCantDo）"
+                 " errno=ENOSYS";
+    }
+    return status;
+}
+
+/// `SetArgs`/`Args`/`ProgramName` 的进程内存储：纯内存操作，Windows 也可用。
+std::vector<std::string>& ArgsStorage() {
+    static std::vector<std::string> storage;
+    return storage;
+}
+
+}  // namespace
+
+const char* ToString(OsError error) noexcept {
+    switch (error) {
+        case OsError::kOk: return "ok";
+        case OsError::kOpenFailed: return "open-failed";
+        case OsError::kIoFailed: return "io-failed";
+        case OsError::kIsSocket: return "is-socket";
+        case OsError::kNotRegularFile: return "not-a-regular-file";
+        case OsError::kInvalidHandle: return "invalid-handle";
+        case OsError::kInvalidArgument: return "invalid-argument";
+    }
+    return "unknown";
+}
+
+File::~File() noexcept { Close(); }
+
+File::File(File&& other) noexcept
+    : m_fd(other.m_fd),
+      m_owned(other.m_owned),
+      m_append(other.m_append),
+      m_last_error(other.m_last_error) {
+    other.m_fd = -1;
+    other.m_owned = false;
+    other.m_append = false;
+    other.m_last_error = 0;
+}
+
+File& File::operator=(File&& other) noexcept {
+    if (this != &other) {
+        Close();
+        m_fd = other.m_fd;
+        m_owned = other.m_owned;
+        m_append = other.m_append;
+        m_last_error = other.m_last_error;
+        other.m_fd = -1;
+        other.m_owned = false;
+        other.m_append = false;
+        other.m_last_error = 0;
+    }
+    return *this;
+}
+
+bool File::Sync() noexcept {
+    m_last_error = kNotSupported;
+    return false;
+}
+
+FileStatus File::Truncate(off_t /*size*/) noexcept {
+    m_last_error = kNotSupported;
+    return Unsupported(OsError::kIoFailed, "os::File::Truncate", nullptr);
+}
+
+void File::Close() noexcept {
+    // 关闭一个从未打开过的句柄是幂等无害操作，不算「静默成功」。
+    m_fd = -1;
+    m_owned = false;
+    m_append = false;
+}
+
+FileStatus File::Open(const std::string& /*path*/, OpenFlag /*flags*/, mode_t /*mode*/,
+                      File* out) {
+    if (out != nullptr) {
+        *out = File{};
+    }
+    return Unsupported(OsError::kOpenFailed, "os::File::Open", nullptr);
+}
+
+FileStatus File::Create(const std::string& /*path*/, mode_t /*mode*/, File* out) {
+    if (out != nullptr) {
+        *out = File{};
+    }
+    return Unsupported(OsError::kOpenFailed, "os::File::Create", nullptr);
+}
+
+FileStatus File::Adopt(std::intptr_t /*handle*/, bool /*take_ownership*/, File* out) {
+    if (out != nullptr) {
+        *out = File{};
+    }
+    return Unsupported(OsError::kInvalidHandle, "os::File::Adopt", nullptr);
+}
+
+ssize_t File::Read(void* /*buffer*/, std::size_t /*length*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+ssize_t File::ReadAt(void* /*buffer*/, std::size_t /*length*/, off_t /*offset*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+ssize_t File::Write(const void* /*buffer*/, std::size_t /*length*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+ssize_t File::WriteAt(const void* /*buffer*/, std::size_t /*length*/, off_t /*offset*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+std::size_t File::WriteAll(const void* /*buffer*/, std::size_t /*length*/) noexcept {
+    m_last_error = kNotSupported;
+    return 0;
+}
+
+ssize_t File::Readv(const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+ssize_t File::Writev(const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+std::size_t File::WritevAll(const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    m_last_error = kNotSupported;
+    return 0;
+}
+
+ssize_t File::ReadvAll(const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+FileStatus File::CopyTo(File& /*dst*/, std::size_t* copied, std::size_t /*max_bytes*/) noexcept {
+    if (copied != nullptr) {
+        *copied = 0;
+    }
+    m_last_error = kNotSupported;
+    return Unsupported(OsError::kIoFailed, "os::File::CopyTo", nullptr);
+}
+
+off_t File::Seek(off_t /*offset*/, int /*whence*/) noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+off_t File::Tell() noexcept {
+    m_last_error = kNotSupported;
+    return -1;
+}
+
+bool File::Stat(struct ::stat* /*out*/) const noexcept {
+    const_cast<File*>(this)->m_last_error = kNotSupported;
+    return false;
+}
+
+off_t File::Size() const noexcept {
+    const_cast<File*>(this)->m_last_error = kNotSupported;
+    return static_cast<off_t>(-1);
+}
+
+bool File::IsRegular() const noexcept {
+    const_cast<File*>(this)->m_last_error = kNotSupported;
+    return false;
+}
+
+FileStatus ReadFile(const std::string& /*path*/, std::string* out, std::string* error) {
+    if (out != nullptr) {
+        out->clear();
+    }
+    return Unsupported(OsError::kIoFailed, "os::ReadFile", error);
+}
+
+FileStatus WriteFile(const std::string& /*path*/, std::string_view /*data*/,
+                     std::string* error) {
+    return Unsupported(OsError::kIoFailed, "os::WriteFile", error);
+}
+
+std::optional<std::string> Getenv(const std::string& /*name*/) {
+    // 已知 API 缺陷：本函数没有错误通道，nullopt 同时表示「不存在」与
+    // 「平台未实现」。Windows 上返回 nullopt 而不是伪造空串，调用方不会
+    // 因此误以为读到了空值；需要错误通道的入口是 `Setenv`/`Unsetenv`。
+    return std::nullopt;
+}
+
+FileStatus Setenv(const std::string& /*name*/, const std::string& /*value*/,
+                  bool /*overwrite*/, std::string* error) {
+    return Unsupported(OsError::kIoFailed, "os::Setenv", error);
+}
+
+FileStatus Unsetenv(const std::string& /*name*/, std::string* error) {
+    return Unsupported(OsError::kIoFailed, "os::Unsetenv", error);
+}
+
+std::vector<std::pair<std::string, std::string>> Environ() { return {}; }
+
+void SetArgs(int argc, char** argv) {
+    auto& storage = ArgsStorage();
+    storage.clear();
+    if (argc <= 0 || argv == nullptr) {
+        return;
+    }
+    for (int index = 0; index < argc; ++index) {
+        if (argv[index] != nullptr) {
+            storage.emplace_back(argv[index]);
+        }
+    }
+}
+
+const std::vector<std::string>& Args() { return ArgsStorage(); }
+
+const std::string& ProgramName() {
+    static const std::string empty;
+    const auto& storage = ArgsStorage();
+    return storage.empty() ? empty : storage.front();
+}
+
+}  // namespace go2cpp::os
 
 #else
 

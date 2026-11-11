@@ -11,11 +11,143 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须可链接、可断言）。
+//
+// 伪终端依赖 `posix_openpt`/`grantpt`/`unlockpt`/`termios`/`TIOCSCTTY`；
+// Windows 的 ConPTY 是另一套 API，本模块未实现。按项目约定「占位即显式失败」：
+// 提供全部符号并返回明确错误。
+#include "go2cpp/os/proc.hpp"
+#include "go2cpp/os/pty.hpp"
+
+#include <cerrno>
+#include <chrono>
+#include <string>
+#include <utility>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+Result<void> Unsupported(const char* what) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     std::string(what) +
+                         ": Windows 上未实现（os 模块依赖 POSIX PTY，"
+                         "见 docs/WindowsCantDo）",
+                     std::string("os::") + what);
+}
+
+}  // namespace
+
+Pty::~Pty() { CloseMaster(); CloseSlave(); }
+
+Pty::Pty(Pty&& other) noexcept
+    : m_master(other.m_master), m_slave(other.m_slave),
+      m_slave_name(std::move(other.m_slave_name)) {
+    {
+        std::lock_guard<std::mutex> lock(other.m_async_mutex);
+        m_async = std::move(other.m_async);
+    }
+    other.m_master = -1;
+    other.m_slave = -1;
+    other.m_slave_name.clear();
+}
+
+Pty& Pty::operator=(Pty&& other) noexcept {
+    if (this != &other) {
+        CloseMaster();
+        CloseSlave();
+        m_master = other.m_master;
+        m_slave = other.m_slave;
+        m_slave_name = std::move(other.m_slave_name);
+        {
+            std::lock_guard<std::mutex> lock(other.m_async_mutex);
+            m_async = std::move(other.m_async);
+        }
+        other.m_master = -1;
+        other.m_slave = -1;
+        other.m_slave_name.clear();
+    }
+    return *this;
+}
+
+Result<void> Pty::Open(int /*columns*/, int /*rows*/, bool /*echo*/, Pty* out) {
+    if (out != nullptr) {
+        *out = Pty{};
+    }
+    return Unsupported("Pty::Open");
+}
+
+Result<void> Pty::Resize(int /*columns*/, int /*rows*/) {
+    return Unsupported("Pty::Resize");
+}
+
+Result<void> Pty::SetEcho(bool /*enabled*/) {
+    return Unsupported("Pty::SetEcho");
+}
+
+std::intptr_t Pty::ReleaseMaster() noexcept {
+    const std::intptr_t fd = m_master;
+    m_master = -1;
+    return fd;
+}
+
+std::intptr_t Pty::ReleaseSlave() noexcept {
+    const std::intptr_t fd = m_slave;
+    m_slave = -1;
+    return fd;
+}
+
+void Pty::CloseMaster() noexcept { m_master = -1; }
+void Pty::CloseSlave() noexcept { m_slave = -1; }
+
+IoCapability Pty::Capability() const {
+    IoCapability capability;
+    capability.kind = IoKind::kUnknown;
+    capability.reason = "Windows 上没有 POSIX PTY（ConPTY 未接入）";
+    return capability;
+}
+
+Result<void> Pty::SetNonBlocking(bool /*enable*/) {
+    return Unsupported("Pty::SetNonBlocking");
+}
+
+std::shared_ptr<AsyncIoBinding> Pty::async_binding() const {
+    std::lock_guard<std::mutex> lock(m_async_mutex);
+    return m_async;
+}
+
+Result<void> Pty::EnableAsync(go2cpp::io::IOManager* /*manager*/) {
+    return Unsupported("Pty::EnableAsync");
+}
+
+Result<void> Pty::DisableAsync() {
+    // 没有绑定即视为已解绑：幂等，不算失败。
+    return OkResult();
+}
+
+bool Pty::async_enabled() const noexcept {
+    std::lock_guard<std::mutex> lock(m_async_mutex);
+    return m_async != nullptr && m_async->enabled();
+}
+
+Result<void> Pty::WaitFor(bool /*readable*/, std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("Pty::WaitFor");
+}
+
+Result<std::size_t> Pty::Read(MutableByteSpan /*buffer*/,
+                              std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "Pty::Read: Windows 上未实现（os 模块依赖 POSIX PTY）",
+                     "os::Pty::Read");
+}
+
+Result<void> Pty::Write(ByteSpan /*data*/, std::chrono::milliseconds /*timeout*/) {
+    return Unsupported("Pty::Write");
+}
+
+}  // namespace go2cpp::os
 
 #else
 

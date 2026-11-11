@@ -2450,11 +2450,73 @@ ProcessDefaults LoadProcessDefaults() {
 
 #else
 
-// Windows：进程实现见 src/os/proc_win.cpp（CreateProcessW 后端）。
-// 本分支只提供非空 TU 的替身——Windows 上的 go2cpp_os 仍缺 Process/Run 等
-// 符号，需要进程能力时请显式依赖 proc_win.cpp 并补齐其待接线清单。
-namespace go2cpp::os::detail {
-inline constexpr bool kProcWindowsImplInSeparateTu = true;
-}  // namespace go2cpp::os::detail
+// Windows 进程后端：`DefaultProcessBackend()` 返回**非空**但所有操作都返回
+// `kUnsupported` 的后端对象。
+//
+// 绝不返回 `nullptr`：调用方解引用空指针崩溃，比拿到明确错误更难排查，
+// 也比链接失败更隐蔽。绝不让任何方法「假装成功」。
+#include "go2cpp/os/proc.hpp"
+
+#include <cerrno>
+#include <memory>
+#include <utility>
+
+namespace go2cpp::os {
+
+namespace {
+
+/// 所有能力都显式失败的后端；`ENOSYS` 让调用方区分「平台没有」与「参数错」。
+class UnsupportedBackend final : public ProcessBackend {
+public:
+    Result<SpawnedProcess> Spawn(const ProcessOptions& /*options*/) override {
+        return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
+                         "Windows 上未实现进程启动（见 docs/WindowsCantDo）",
+                         "os::ProcessBackend::Spawn");
+    }
+
+    Result<ExitStatus> Wait(pid_t /*pid*/, std::chrono::milliseconds /*timeout*/) override {
+        return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
+                         "Windows 上未实现进程等待（见 docs/WindowsCantDo）",
+                         "os::ProcessBackend::Wait");
+    }
+
+    Result<void> Kill(pid_t /*pid*/, int /*signal*/) override {
+        return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
+                         "Windows 上未实现信号发送（见 docs/WindowsCantDo）",
+                         "os::ProcessBackend::Kill");
+    }
+
+    Result<ProcessInfo> Query(pid_t /*pid*/) override {
+        return MakeError(ProcErrorCode::kUnsupported, ENOSYS,
+                         "Windows 上未实现进程状态查询（无 /proc，见 docs/WindowsCantDo）",
+                         "os::ProcessBackend::Query");
+    }
+
+    bool Alive(pid_t /*pid*/) override { return false; }
+};
+
+}  // namespace
+
+ProcError MakeError(ProcErrorCode code, int system_error, std::string message,
+                    std::string context) {
+    ProcError error;
+    error.code = code;
+    error.system_error = system_error;
+    error.message = std::move(message);
+    error.context = std::move(context);
+    return error;
+}
+
+ProcError MakeErrnoError(ProcErrorCode code, int system_error, std::string context) {
+    return MakeError(code, system_error, "系统调用失败", std::move(context));
+}
+
+std::shared_ptr<ProcessBackend> DefaultProcessBackend() {
+    static const std::shared_ptr<ProcessBackend> backend =
+        std::make_shared<UnsupportedBackend>();
+    return backend;
+}
+
+}  // namespace go2cpp::os
 
 #endif  // !defined(_WIN32)

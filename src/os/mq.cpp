@@ -11,11 +11,224 @@
 // 这里拿一个「看起来能用」的半成品。
 #if defined(_WIN32)
 
-namespace go2cpp::os::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::os::detail
+// Windows 显式失败实现（设计性不支持，但必须可链接、可断言）。
+//
+// 消息队列依赖 Linux 的 `mq_open`/`mq_send`/`mq_receive`（POSIX mqueue）与
+// epoll 异步等待；Windows 没有 POSIX mqueue（MSMQ 语义不同）。按项目约定
+// 「占位即显式失败」：提供全部符号并返回明确错误。
+#include "go2cpp/os/mq.hpp"
+#include "go2cpp/os/proc.hpp"
+
+#include <cerrno>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace go2cpp::os {
+
+namespace {
+
+constexpr int kNotSupported = ENOSYS;
+
+}  // namespace
+
+MessageQueue::~MessageQueue() { Close(); }
+
+MessageQueue::MessageQueue(MessageQueue&& other) noexcept
+    : m_name(std::move(other.m_name)),
+      m_fd(other.m_fd),
+      m_max_messages(other.m_max_messages),
+      m_max_message_size(other.m_max_message_size),
+      m_dropped(other.m_dropped) {
+    {
+        std::lock_guard<std::mutex> lock(other.m_async_mutex);
+        m_async = std::move(other.m_async);
+    }
+    other.m_fd = -1;
+    other.m_max_messages = 0;
+    other.m_max_message_size = 0;
+    other.m_name.clear();
+    other.m_dropped = 0;
+}
+
+MessageQueue& MessageQueue::operator=(MessageQueue&& other) noexcept {
+    if (this != &other) {
+        Close();
+        m_name = std::move(other.m_name);
+        m_fd = other.m_fd;
+        m_max_messages = other.m_max_messages;
+        m_max_message_size = other.m_max_message_size;
+        m_dropped = other.m_dropped;
+        {
+            std::lock_guard<std::mutex> lock(other.m_async_mutex);
+            m_async = std::move(other.m_async);
+        }
+        other.m_fd = -1;
+        other.m_max_messages = 0;
+        other.m_max_message_size = 0;
+        other.m_name.clear();
+        other.m_dropped = 0;
+    }
+    return *this;
+}
+
+Result<void> MessageQueue::Create(const std::string& /*name*/, long /*max_messages*/,
+                                  long /*max_message_size*/, MessageQueue* out,
+                                  mode_t /*mode*/) {
+    if (out != nullptr) {
+        *out = MessageQueue{};
+    }
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::Create: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::Create");
+}
+
+Result<void> MessageQueue::Open(const std::string& /*name*/, MessageQueue* out,
+                                MqAccess /*access*/) {
+    if (out != nullptr) {
+        *out = MessageQueue{};
+    }
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::Open: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::Open");
+}
+
+Result<void> MessageQueue::Unlink(const std::string& /*name*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::Unlink: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::Unlink");
+}
+
+Result<void> MessageQueue::Send(ByteSpan /*payload*/, unsigned /*priority*/,
+                                std::chrono::milliseconds /*timeout*/,
+                                QueueOverflowPolicy /*policy*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::Send: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::Send");
+}
+
+Result<QueueMessage> MessageQueue::Receive(std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::Receive: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::Receive");
+}
+
+Result<std::size_t> MessageQueue::SendBatch(const std::vector<QueueMessage>& /*messages*/,
+                                            std::chrono::milliseconds /*timeout*/,
+                                            QueueOverflowPolicy /*policy*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::SendBatch: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::SendBatch");
+}
+
+Result<std::vector<QueueMessage>> MessageQueue::ReceiveBatch(
+    std::size_t /*max_count*/, std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::ReceiveBatch: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MessageQueue::ReceiveBatch");
+}
+
+void MessageQueue::Close() noexcept { m_fd = -1; }
+
+IoCapability MessageQueue::Capability() const {
+    IoCapability capability;
+    capability.kind = IoKind::kUnknown;
+    capability.reason = "Windows 上没有 POSIX mqueue（MSMQ/管道语义不同，未接入）";
+    return capability;
+}
+
+Result<void> MessageQueue::SetNonBlocking(bool /*enable*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::SetNonBlocking: Windows 上未实现",
+                     "os::MessageQueue::SetNonBlocking");
+}
+
+std::shared_ptr<AsyncIoBinding> MessageQueue::async_binding() const {
+    std::lock_guard<std::mutex> lock(m_async_mutex);
+    return m_async;
+}
+
+Result<void> MessageQueue::EnableAsync(go2cpp::io::IOManager* /*manager*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MessageQueue::EnableAsync: Windows 上未实现（无 epoll）",
+                     "os::MessageQueue::EnableAsync");
+}
+
+Result<void> MessageQueue::DisableAsync() {
+    // 没有绑定即视为已解绑：幂等，不算失败。
+    return OkResult();
+}
+
+bool MessageQueue::async_enabled() const noexcept {
+    std::lock_guard<std::mutex> lock(m_async_mutex);
+    return m_async != nullptr && m_async->enabled();
+}
+
+MqChannel::MqChannel(ChannelOptions options) : MessageChannel(options) {}
+
+MqChannel::~MqChannel() { Close(); }
+
+Result<void> MqChannel::OpenQueue(const std::string& /*name*/, bool /*owner*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::OpenQueue: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MqChannel::OpenQueue");
+}
+
+Result<std::unique_ptr<MqChannel>> MqChannel::Open(const std::string& /*name*/,
+                                                   bool /*owner*/,
+                                                   ChannelOptions /*options*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::Open: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MqChannel::Open");
+}
+
+Result<void> MqChannel::Write(ByteSpan /*data*/, std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::Write: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MqChannel::Write");
+}
+
+Result<std::size_t> MqChannel::Pull(std::chrono::milliseconds /*timeout*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::Pull: Windows 上未实现（无 POSIX mqueue）",
+                     "os::MqChannel::Pull");
+}
+
+void MqChannel::Close() noexcept {
+    if (m_closed) {
+        return;
+    }
+    m_closed = true;
+    m_queue.Close();
+}
+
+bool MqChannel::closed() const noexcept { return m_closed; }
+
+const ChannelStats& MqChannel::stats() const noexcept { return m_stats; }
+
+std::intptr_t MqChannel::native_fd() const noexcept { return -1; }
+
+const std::string& MqChannel::name() const noexcept { return m_queue.name(); }
+
+IoCapability MqChannel::Capability() const { return m_queue.Capability(); }
+
+Result<void> MqChannel::SetNonBlocking(bool /*enable*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::SetNonBlocking: Windows 上未实现",
+                     "os::MqChannel::SetNonBlocking");
+}
+
+Result<void> MqChannel::EnableAsync(go2cpp::io::IOManager* /*manager*/) {
+    return MakeError(ProcErrorCode::kUnsupported, kNotSupported,
+                     "MqChannel::EnableAsync: Windows 上未实现（无 epoll）",
+                     "os::MqChannel::EnableAsync");
+}
+
+Result<void> MqChannel::DisableAsync() { return OkResult(); }
+
+bool MqChannel::async_enabled() const noexcept { return false; }
+
+}  // namespace go2cpp::os
 
 #else
 
