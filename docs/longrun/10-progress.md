@@ -316,6 +316,12 @@ connected-event/stop/case1-done）。Linux PASS 1469（case1 780ms，各步时�
 1. 3 个客户端 Connect 成功后，服务端 `peer_count` 是否真的到 3（广播漏投=只有 2 个在线）；
 2. case4 里哪个循环**没有上界**（run4/5 45s 不出 case4 说明有）。
 
+**WebRTC v4（`08-gap-plan.md`，647 行）**：01–07 差距总表 **50 条（P0 16 / P1 18 / P2 16）** +
+依赖 DAG + **G1–G15 最小实现清单**（目标/改动文件/可跑验收/工作量/依赖）+ 工业库对照 15 行 +
+公网联调（G2/G4 可用 7443/8443 tunnel，媒体面不可）+ 未核实 U1–U11。
+最靠前：G1 RTP 视图与音频兼容层、G2 证书+SHA-256 指纹、G3 ufrag/pwd+MESSAGE-INTEGRITY+srflx base+RTO。
+README 索引与 v4 状态已对齐。下一步（大任务 2）：`09-turn-relay-impl.md`。
+
 ---
 
 ## 当前状态
