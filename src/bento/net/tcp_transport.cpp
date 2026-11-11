@@ -28,6 +28,29 @@
 namespace go2cpp::bento::net {
 namespace {
 
+#if defined(_WIN32)
+/// @brief 进程级 Winsock 初始化（**文件作用域静态对象**）。
+///
+/// ## 为什么不做成函数内静态局部
+/// 在 `Resolve`（匿名命名空间函数）里首次调用 `WSAStartup` 实测会让进程
+/// `0xC0000409`（STACK_BUFFER_OVERRUN），且崩在诊断输出之前 —— 函数内静态
+/// 局部初始化发生在「首次执行到这里」的时刻，那时 CRT/线程环境未必就绪。
+/// 文件作用域对象的构造发生在 CRT 初始化阶段，这是 asio `winsock_init<>`
+/// 的既定做法。
+///
+/// ## 生命周期
+/// 故意不调 `WSACleanup`：进程退出时由系统回收，避免「析构顺序 vs 仍在用
+/// socket 的全局对象」这类退出期崩溃。
+struct WinsockInit {
+    WinsockInit() noexcept {
+        WSADATA data{};
+        (void)::WSAStartup(MAKEWORD(2, 2), &data);
+    }
+};
+
+const WinsockInit g_winsock_init;
+#endif
+
 using Clock = std::chrono::steady_clock;
 
 /// 一条解析结果：sockaddr_storage 足够容纳 IPv4/IPv6。
