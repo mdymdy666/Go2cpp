@@ -491,13 +491,14 @@ void ChildWaitForStop() {
 
 | 项 | 现状 | 判定 |
 |---|---|---|
-| `src/os/proc.cpp:12-18` | Windows 是**空 TU** | **未实现** |
-| `src/os/proc.cpp:919` 起的 `CreateProcessW` 实现 | 写在 `#else`（Linux 分支）里 → **死代码** | **必须移出**（P0-2） |
+| `src/os/proc.cpp:2452-2458` | Windows 分支是 **7 行占位**（非空 TU，避免空 TU 警告）；**Linux 部分是 2460 行的活实现**（`Spawn` 在 `:869/907/910`） | **未实现**（指 Windows 侧） |
+| ~~`src/os/proc.cpp:919` 起的 `CreateProcessW` 实现~~ | **✅ 已移出（P0-2 前半完成）**：实现现在在 `src/os/proc_win.cpp`（394 行、11 处 `CreateProcessW`），已由 `cmake/Go2CppModules.cmake:299` 编入 Windows 构建；`proc.cpp` 里残留的 2 处只是注释（`:9`、`:2453`） | **剩余工作是「接线」**：`proc_win.cpp` 只暴露 `HandleToFd`/`QuoteArg`/`ToWide`，没有 `DefaultProcessBackend()`，所以 Windows 上 `Process`/`Run` 仍缺符号（`proc.cpp:2454` 自述） |
 | `QuoteArg`/cmdline 构造 | 同上，在死代码区 | **必须移出** |
 | `os/pool.cpp:419` | 依赖 `fork` | 需改 `CreateProcess` |
 | `media/audio.cpp:512` | 依赖 `fork` | 需改 |
 
-> **这是 `windows-semantics-audit.md` 的 P0-2**：`os` 整层空 TU + `proc.cpp` 的实现是死代码。
+> **P0-2 状态更新（2026-11-11）**：**「移出死代码」已完成**（见上表第二行）。**仍待完成的是「接线」**——`DefaultProcessBackend()` 及其 5 个纯虚函数（`Spawn`/`Wait`/`Kill`/`Query`/`Alive`）在 Windows 上仍是空的。
+> 另：「`os` 整层空 TU」的说法也不准确——`proc.cpp` 是 2460 行的活 Linux 实现，空的是 `file.cpp`/`dir.cpp`/`shm.cpp`/`pty.cpp`/`mq.cpp` 这几个 TU。
 > 文档层面已记录，代码层面待重做。
 
 ---
@@ -533,3 +534,12 @@ void ChildWaitForStop() {
 | §6 索引 | ✅ |
 | §2.5 libuv `win/process.c` | ✅ **已补**（§2.5：`quote_cmd_arg` 四层规则 / `HANDLE_LIST` 只继承 n 个句柄 / 全局 Job（`KILL_ON_JOB_CLOSE`）/ **libuv 不发 Ctrl-C**（一律 `TerminateProcess`）/ 单出口错误路径） |
 | §2.6 完整代码骨架 | ✅ **已补**（`CreateProcessW`+`HANDLE_LIST` 句柄继承 / 命令行转义 + 7 组往返用例 / Job Object（`KILL_ON_JOB_CLOSE` + Win7 非嵌套降级）/ 命名事件优雅终止 + 超时兜底） |
+
+> **2026-11-11 修正说明**：本页原称「`os/proc.cpp` 是空 TU / 死代码」，
+> 经核实**不准确**：`proc.cpp` 是 2460 行的**活 Linux 实现**；Windows 分支才是 7 行占位。
+> `CreateProcessW` 已移出到 `proc_win.cpp`（394 行，已编入构建），
+> 但**接线（`DefaultProcessBackend`）仍未完成**。
+>
+> 同一错误结论还出现在：`13-equivalence-matrix.md` #28/#29/#30、
+> `14-verification-playbook.md:475`、`AUDIT-LOG.md:65`、
+> `platform_diff_code/by-module/os.md §23.2` —— **下一轮统一修正**。
