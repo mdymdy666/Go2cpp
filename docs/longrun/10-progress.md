@@ -415,6 +415,23 @@ case1 的某一步（L11 的 `[begin]` 显示能进 case1，但这次零输出�
 
 ---
 
+## 本轮（L16 · 2026-11-12 06:00）
+
+**目标**：case4 连接循环保活（期望消掉 10s 静默超时）。
+
+**改动（已回滚）**：连接循环里每轮 `client->hub.RunOnce(2)` + `server.RunFor(1)`。Linux PASS 1469。
+**Windows 5 次：0/5**，run1/run3 的关键一行：
+`[c4] broadcast delivered=0/3 would_block=0 not_connected=0 failed=0 active=0 accepted=3`
+→ **所有 Send 计数都是 0**：不是发送失败，而是 `Broadcast` 的 `ConnectedSnapshot()` 为空
+（广播前 `m_connected` 已被清空）。`peer timeout` 仍出现 3/6/1/4 次。
+
+**结论**：保活改动无效（`RunOnce(2)` 不足以维持心跳，或服务端根本没收到）；且「accepted=3 → active=0
+→ 广播 0 投递」发生在**广播之前**，不是 10s 静默的唯一解释——需要知道 3 个 peer 是何时/以何 reason 被清掉的。
+**下一轮**：在 case4 每次 `Connect` 后打印 `events.DisconnectedCount()` + `LastDisconnectReason()`，
+以及 `server.PeerCount()`，把「3 个 peer 何时消失」钉到具体一秒/一个步骤。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
