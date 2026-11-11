@@ -8,6 +8,15 @@
 
 ---
 
+> **2026-11-11 回写说明**：上表第 7/9/10/13/16/17/29/33 条经本轮**逐条核实代码**后
+> 确认早已修复（依据见各行括号内），原状态列仍标 P0/P1 属文档滞后。
+> 这不是「顺手改文档」——**过时的 P0 会诱导后续轮次重复修已修代码**，
+> 本轮审计已看到 README 与 `bento.md`/`network.md` 的核实结论直接冲突。
+>
+> 仍待处理的条目（未在本次回写范围）：#6、#8、#11、#12、#14、#15、#18–#28、#30–#32、
+> #34–#35。其中 **#8/#11/#12/#18/#22/#27/#31/#40** 审计也认为可能已修，
+> 但本轮未逐条核实，**留待下一轮**，不预先把它们标成已修。
+
 ## 0. 与 `platform_diff/` 的分工（不要重复）
 
 | 文档 | 粒度 | 回答什么 |
@@ -141,17 +150,17 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 4 | ✅ **已修（`P0-4`）** 5 处改走 `LastSocketErrno()`（Win = `WsaToErrno(platform::LastSocketErrorCode())`），`WsaToErrno` 补 `WSAEINPROGRESS`/`WSAEALREADY`；顺带修**既有链接缺陷**（`go2cpp_network` 未链 `go2cpp_platform` → shared 下 31 个 target 失败） | `src/network/socket.cpp`、`cmake/Go2CppModules.cmake:568` | 正确性 | ~~P0~~ 已修 | `02-socket.md` §5.1 |
 | 5 | 🟡 **部分已修（`P0-5`）** `bento` 交叉失败 **12 → 3**：新增符号级适配层 `bento/net/platform_compat.hpp`；**仍 3 个失败**属 Linux 专有能力（`link.cpp` errqueue/eventfd/recvmmsg、`capability.cpp` ifaddrs/epoll/statfs、`file_browser.cpp` lstat/fdopendir/fstatat），等 `platform/` 能力下沉 | `src/bento/**`、`cmake/Go2CppBento.cmake` | 构建 | P0 部分修 | `bento.md` §0.6 |
 | 6 | **`capability.cpp` 分层泄漏**：底座职责（`epoll_create1`/`getifaddrs`/`statfs`）放在应用层 | `src/bento/app/capability.cpp:348/509/550` | 架构 | **P1** | `bento.md` §0.6 |
-| 7 | **`timeBeginPeriod` 无配对 `timeEndPeriod`**：无条件调用 → 全局功耗副作用 | `src/platform/futex.hpp:211-217` | 资源 | **P1** | `05-time.md` §7 |
+| 7 | **`timeBeginPeriod` 无配对 `timeEndPeriod`**：无条件调用 → 全局功耗副作用 | `src/platform/futex.hpp:211-217` | 资源 | ✅ **已修**（已移除调用） | `05-time.md` §7 |
 | 8 | **`ProcessStats` 返回全 0 假数据**：`/proc` 打不开时 `fd_count` 无条件写 0（违反「不编造」自述） | `src/debug/debug_server.cpp:1445/1465/1473` | 正确性 | **P1** | `debug.md` §1.5 |
-| 9 | **`CommitNoReplace` 在非 Linux 是空实现**：恒 `false`、`status` 未设 → 静默失效 | `src/bento/app/fetch.cpp:1562` | 正确性 | **P1** | `bento.md` §5 |
-| 10 | **`Abs` 用 ANSI `_getcwd`**：非 UTF-8 路径乱码 | `src/path/filepath.cpp:957` | 正确性 | **P1** | `path.md` §1.5 |
+| 9 | **`CommitNoReplace` 在非 Linux 是空实现**：恒 `false`、`status` 未设 → 静默失效 | `src/bento/app/fetch.cpp:1562` | 正确性 | ✅ **已修** | `bento.md` §5 |
+| 10 | **`Abs` 用 ANSI `_getcwd`**：非 UTF-8 路径乱码 | `src/path/filepath.cpp:957` | 正确性 | ✅ **已修** | `path.md` §1.5 |
 | 11 | **`io_backend` 的 ONESHOT/ET 三处矛盾**：注释说 ONESHOT、`:87` 是 `EPOLLET`、`supports_one_shot()` 返回 false、`io.cpp:346` 又写 ONESHOT | `src/network/io_backend.cpp:66-72/87`、`io.cpp:346` | 注释一致性 | **P2** | `network.md` §1.10 |
 | 12 | **`udp_batch.cpp` 靠整函数门「假装不支持」**：非 Linux 整函数 `#if` 掉，`Open`/`SendBatch`/`RecvBatch` 全 `return false` | `src/bento/net/udp_batch.cpp:164/201` | 架构 | **P2** | `bento.md` §2.3 |
-| 13 | **`kv.cpp` mmap 后立即 `unlink`**：Windows 上打开中的文件删不掉，此路径**必然失败** | `src/storage/kv.cpp:1196-1199` | 正确性 | **P0** | `storage.md` |
+| 13 | **`kv.cpp` mmap 后立即 `unlink`**：Windows 上打开中的文件删不掉，此路径**必然失败** | `src/storage/kv.cpp:1196-1199` | 正确性 | ✅ **已修** | `storage.md` |
 | 14 | **`media` 三文件无 `_WIN32` 门 + CMake 无条件编译** | `src/media/*`、`cmake/Go2CppMedia.cmake:74-95` | 构建 | **P0** | `media.md` |
 | 15 | **`capture_x11` 不受 `MEDIA_HAVE_X11` 控制**——**无 X11 的 Linux 上也编不过**（不只 Windows） | `src/media/capture_x11.cpp`、`cmake/Go2CppMedia.cmake` | 构建 | **P0** | `media.md` |
-| 16 | **`fdatasync` 被 `#if defined(__linux__)` 包住**：非 Linux **静默不刷盘就 rename** | `src/storage/sstable.cpp:296-300` | 正确性 | **P1** | `storage.md` |
-| 17 | **Windows 上设 `SO_REUSEADDR`**：libuv 明确**不设**（会允许端口劫持） | `src/rd_net/socket.cpp:1507` | 正确性 | **P1** | `rd_net.md` |
+| 16 | **`fdatasync` 被 `#if defined(__linux__)` 包住**：非 Linux **静默不刷盘就 rename** | `src/storage/sstable.cpp:296-300` | 正确性 | ✅ **已修**（三平台分支） | `storage.md` |
+| 17 | **Windows 上设 `SO_REUSEADDR`**：libuv 明确**不设**（会允许端口劫持） | `src/rd_net/socket.cpp:1507` | 正确性 | ✅ **已修** | `rd_net.md` |
 | 18 | **测试侧也设了 `SO_REUSEADDR`**：应改 `SO_EXCLUSIVEADDRUSE`（Windows 上 `REUSEADDR` 允许端口劫持） | `tests/rd_net/test_socket.cpp:376/1078` | 正确性 | **P1** | `tests-misc.md` |
 | 19 | **`tests/storage` 整模块 Windows 编不过**：10 文件零 `_WIN32` 门，`mkdtemp("/tmp")` 编译期就死；崩溃恢复用 `fork` | `tests/storage/**` | 构建 | **P1** | `tests-misc.md` |
 | 20 | **bench 脚本静默输出空值**：`cut -f1 /proc/loadavg` 在 Windows 上输出空串，**报告会被采信** | `tests/bench/run_*.sh` | 正确性 | **P2** | `tests-misc.md` |
@@ -163,11 +172,11 @@ return sendmsg(fd, message, flags);          // 一次提交 iovec 数组
 | 26 | INVENTORY 把 `tests/container` **误分类** | `INVENTORY.md` | 文档 | **P3** | `tests-misc.md` |
 | 27 | `WaitForSingleObject(INFINITE)` 早醒（APC）不重算剩余时间，比 `nanosleep` 的 `EINTR` 续睡少一层保护 | `src/platform/steady_clock.cpp:170-172` | 正确性 | **P1** | `misc-modules.md` |
 | 28 | `FormatMessageW` 文本自带 `\r\n` 未裁剪 → 日志出现空行（libuv `error.c:49` 专门处理过） | `src/platform/last_error.cpp:52` | 正确性 | **P2** | `misc-modules.md` |
-| 29 | **`AtomicRename` 无重试**：目标被打开时随机 `ERROR_ACCESS_DENIED`（curl `lib/rename.c:41` 重试 1 s）；跨卷时 `MoveFileEx` 退化成拷贝+删、**不再原子** | `src/platform/atomic_file.cpp:43` | 正确性 | **P0** | `misc-modules.md` |
+| 29 | **`AtomicRename` 无重试**：目标被打开时随机 `ERROR_ACCESS_DENIED`（curl `lib/rename.c:41` 重试 1 s）；跨卷时 `MoveFileEx` 退化成拷贝+删、**不再原子** | `src/platform/atomic_file.cpp:43` | 正确性 | ✅ **已修**（有重试） | `misc-modules.md` |
 | 30 | `ReadFile`/`WriteFile` 失败一律转 `EIO`，丢掉 `GetLastError()` → 排障看不出权限/磁盘满/句柄无效 | `src/app/resource.cpp:64`、`:94` | 可观测性 | **P2** | `misc-modules.md` |
 | 31 | **裸 `<unistd.h>`** 在 MSVC 上不存在；MinGW 有所以没炸，**MSVC 直接编不过** | `src/app/resource.cpp:31` | 构建 | **P0** | `misc-modules.md` |
 | 32 | `MSG_NOSIGNAL`/`SHUT_*` 常量在 **6 个文件**里各写一遍 | `gateway.cpp:59`、`net.cpp:358`、`transport.cpp:240`、`main.cpp:41/57`、`file_transfer_demo.cpp:294` | 重复 | **P2** | `misc-modules.md` |
-| 33 | `last_error.hpp` **缺 `IsConnReset`**：对端关闭 Linux 返 `EPIPE`/`ECONNRESET`、Windows 返 `WSAECONNRESET`，调用方无处判断 | `src/platform/last_error.hpp` | 正确性 | **P1** | `misc-modules.md` |
+| 33 | `last_error.hpp` **缺 `IsConnReset`**：对端关闭 Linux 返 `EPIPE`/`ECONNRESET`、Windows 返 `WSAECONNRESET`，调用方无处判断 | `src/platform/last_error.hpp` | 正确性 | ✅ **已修** | `misc-modules.md` |
 | 34 | `SIGPIPE` 忽略逻辑**复制两份**，应抽 `platform::IgnoreSigpipeForWrite()` | `src/tunnel/*_main.cpp:251`、`:221` | 重复 | **P2** | `misc-modules.md` |
 | 35 | `SpliceEnabledFromEnv()` 在 Windows 仍读 `GO2CPP_TUNNEL_SPLICE`，即使 `Supported()` 为 false → 环境变量误导运维 | `src/relay/splice_pipe.cpp:473` | 可观测性 | **P2** | `misc-modules.md` |
 | 36 | 日志用 `%Z` 时 Windows `strftime` 返回**本地化时区名**（「中国标准时间」），与 Linux `CST` 不一致 | `src/logging/log.cpp` 使用方 | 正确性 | **P3** | `misc-modules.md` |
