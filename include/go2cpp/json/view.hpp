@@ -132,9 +132,8 @@ inline JsonViewResult ParseJsonView(std::string_view text,
   json::ParserConfig config;
   config.max_depth = max_depth == kJsonDepthUnlimited ? 0 : max_depth;
   // step2: 唯一一次解析；结果直接留在 arena 里，不做树转换。
-  json::Parser parser;
   ErrorPtr parse_error;
-  if (!parser.Parse(text, result.MutableDocument(), parse_error, config)) {
+  if (!json::ParseJsonView(text, result.MutableDocument(), parse_error, config)) {
     // step3: 深度超限用身份锚点包装，便于 Is(error, JsonDepthExceededError())。
     const auto json_error = As<json::JsonError>(parse_error);
     if (json_error != nullptr &&

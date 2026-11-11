@@ -2402,4 +2402,24 @@ inline bool BasicParser<Policy>::ParseAbortImpl(std::string_view input, Document
   return ParseInternal(input, doc, error, config);
 }
 
+
+/**
+ * @brief 只读解析的便捷入口：把 `text` 解析进调用方 `Document`，**不转 DOM 树**。
+ *
+ * @param text [in] JSON 文本；不要求以 '\0' 结尾。生命周期必须覆盖 `Document`
+ *        的使用期（无转义字符串借用输入缓冲，零拷贝）。
+ * @param document [out] 目标文档；失败时被清空（`Root().IsNull()`）。
+ * @param error [out] 失败原因；失败时非空。
+ * @param config [in] 解析配置；默认 `ParserConfig{}`（深度上限 1024）。
+ * @return 成功 true；失败 false（`document` 已清空、`error` 已写入）。
+ *
+ * @note 这就是「一次 Parse」——不先跑深度扫描、不做树转换；需要结构化结果
+ *       （`ok()` / `error()` / 独占 `Document`）时用 `go2cpp::ParseJsonView`
+ *       （`json/view.hpp`），它内部走本函数。
+ */
+inline bool ParseJsonView(std::string_view text, Document& document,
+                          ErrorPtr& error, const ParserConfig& config = {}) {
+  return Parser{}.Parse(text, document, error, config);
+}
+
 }  // namespace go2cpp::json
