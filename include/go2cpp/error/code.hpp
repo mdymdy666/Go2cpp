@@ -154,6 +154,77 @@ constexpr int ToPosixErrno(ErrorCode code) noexcept {
 }
 
 /**
+ * @brief Winsock 段的基址：`ErrorCode = kWinSockBase + (wsa - 10000)`。
+ *
+ * @details `WSA*` 的值域经 MSVC 探针实测为 **10004–11004**（50 个常用码）。
+ *          减去 10000 后落在 `4–1004`，加上基址 2000 → **`2004–3004`**，
+ *          全部在内置段 `[0, 65535]` 内。
+ */
+inline constexpr std::int32_t kWinSockBase = 2000;
+
+/// Winsock 段的偏移基准（`WSA*` 的最小值是 10004，从 10000 起算便于阅读）。
+inline constexpr std::int32_t kWinSockOffset = 10000;
+
+/// Winsock 段的上界（含）：`2000 + (11004 - 10000) = 3004`。
+inline constexpr std::int32_t kWinSockMax = 3004;
+
+/**
+ * @brief 由 Winsock 错误码构造 `ErrorCode`。
+ * @param wsa [in] `WSAGetLastError()` 的返回值；通常 10004–11004。
+ * @return 落在 Winsock 段的 `ErrorCode`。不校验范围。
+ */
+constexpr ErrorCode FromWinSockError(int wsa) noexcept {
+    return static_cast<ErrorCode>(kWinSockBase + (wsa - kWinSockOffset));
+}
+
+/**
+ * @brief 若 `code` 落在 Winsock 段，返回原始 `WSA*`；否则返回 0。
+ * @param code [in] 任意错误码。
+ * @return 原始 Winsock 码（如 10004）；非该段返回 0。
+ */
+constexpr int ToWinSockError(ErrorCode code) noexcept {
+    const std::int32_t value = static_cast<std::int32_t>(code);
+    return (value > kWinSockBase && value <= kWinSockMax)
+               ? (value - kWinSockBase + kWinSockOffset)
+               : 0;
+}
+
+/**
+ * @brief Win32 段的基址：`ErrorCode = kWin32Base + error`。
+ *
+ * @details `ERROR_*` 常用值域经探针实测为 **0–2250**（36 个常用码）。
+ *          加上基址 4000 → **`4000–6250`**，与 Winsock 段（2000–3004）不重叠。
+ *
+ * @note 只适合 `ERROR_*` 这种小整数；**不要**用它装 `HRESULT`
+ *       （`0x80000000+` 会溢出到负数）。`HRESULT` 需要单独的段，本头不提供。
+ */
+inline constexpr std::int32_t kWin32Base = 4000;
+
+/// Win32 段的上界（含）：`4000 + 2250 = 6250`。
+inline constexpr std::int32_t kWin32Max = 6250;
+
+/**
+ * @brief 由 Win32 `GetLastError()` 值构造 `ErrorCode`。
+ * @param error [in] `GetLastError()` 的返回值；0–2250 为常用范围。
+ * @return 落在 Win32 段的 `ErrorCode`。不校验范围。
+ */
+constexpr ErrorCode FromWin32Error(int error) noexcept {
+    return static_cast<ErrorCode>(kWin32Base + error);
+}
+
+/**
+ * @brief 若 `code` 落在 Win32 段，返回原始 `ERROR_*`；否则返回 0。
+ * @param code [in] 任意错误码。
+ * @return 原始 Win32 码（如 2 = `ERROR_FILE_NOT_FOUND`）；非该段返回 0。
+ */
+constexpr int ToWin32Error(ErrorCode code) noexcept {
+    const std::int32_t value = static_cast<std::int32_t>(code);
+    return (value > kWin32Base && value <= kWin32Max)
+               ? (value - kWin32Base)
+               : 0;
+}
+
+/**
  * @brief 错误码的语义分类。
  *
  * @details 分类解决「调用方只想知道怎么处理」的场景：用法错误要改代码，
@@ -232,6 +303,93 @@ constexpr ErrorCategory PosixErrnoCategory(int errno_value) noexcept {
     }
 }
 
+/**
+ * @brief 把 Winsock 错误归到 `ErrorCategory`。
+ * @param wsa [in] 原始 `WSA*` 码（10004–11004）。
+ * @return 语义分类；未列举的返回 `kUnknown`。
+ */
+constexpr ErrorCategory WinSockCategory(int wsa) noexcept {
+    switch (wsa) {
+        case 10013:  // WSAEACCES
+            return ErrorCategory::kAccess;
+        case 10014:  // WSAEFAULT
+        case 10022:  // WSAEINVAL
+        case 10042:  // WSAENOPROTOOPT
+        case 10047:  // WSAEAFNOSUPPORT
+        case 10049:  // WSAEADDRNOTAVAIL
+            return ErrorCategory::kUsage;
+        case 10035:  // WSAEWOULDBLOCK
+        case 10024:  // WSAEMFILE
+        case 10055:  // WSAENOBUFS
+        case 10060:  // WSAETIMEDOUT
+        case 10036:  // WSAEINPROGRESS
+            return ErrorCategory::kTransient;
+        case 10048:  // WSAEADDRINUSE
+        case 10061:  // WSAECONNREFUSED
+        case 10065:  // WSAEHOSTUNREACH
+            return ErrorCategory::kState;
+        case 10054:  // WSAECONNRESET
+        case 10053:  // WSAECONNABORTED
+        case 10057:  // WSAENOTCONN
+        case 10058:  // WSAESHUTDOWN
+            return ErrorCategory::kData;
+        case 10038:  // WSAENOTSOCK
+        case 10093:  // WSANOTINITIALISED
+        case 10092:  // WSAVERNOTSUPPORTED
+            return ErrorCategory::kInternal;
+        default:
+            return ErrorCategory::kUnknown;
+    }
+}
+
+/**
+ * @brief 把 Win32 `ERROR_*` 归到 `ErrorCategory`。
+ * @param error [in] 原始 `GetLastError()` 值（0–2250 常用）。
+ * @return 语义分类；未列举的返回 `kUnknown`。
+ */
+constexpr ErrorCategory Win32Category(int error) noexcept {
+    switch (error) {
+        case 5:      // ERROR_ACCESS_DENIED
+            return ErrorCategory::kAccess;
+        case 2:      // ERROR_FILE_NOT_FOUND
+        case 3:      // ERROR_PATH_NOT_FOUND
+        case 80:     // ERROR_FILE_EXISTS
+        case 183:    // ERROR_ALREADY_EXISTS
+            return ErrorCategory::kLookup;
+        case 6:      // ERROR_INVALID_HANDLE
+        case 87:     // ERROR_INVALID_PARAMETER
+        case 123:    // ERROR_INVALID_NAME
+        case 267:    // ERROR_DIRECTORY
+        case 1004:   // ERROR_INVALID_FLAGS
+            return ErrorCategory::kUsage;
+        case 8:      // ERROR_NOT_ENOUGH_MEMORY
+        case 32:     // ERROR_SHARING_VIOLATION
+        case 33:     // ERROR_LOCK_VIOLATION
+        case 112:    // ERROR_DISK_FULL
+        case 121:    // ERROR_SEM_TIMEOUT
+        case 1460:   // ERROR_TIMEOUT
+        case 997:    // ERROR_IO_PENDING
+            return ErrorCategory::kTransient;
+        case 17:     // ERROR_NOT_SAME_DEVICE
+        case 21:     // ERROR_NOT_READY
+        case 1223:   // ERROR_CANCELLED
+            return ErrorCategory::kState;
+        case 109:    // ERROR_BROKEN_PIPE
+        case 232:    // ERROR_NO_DATA
+        case 233:    // ERROR_PIPE_NOT_CONNECTED
+        case 234:    // ERROR_MORE_DATA
+        case 995:    // ERROR_OPERATION_ABORTED
+        case 998:    // ERROR_NOACCESS
+        case 122:    // ERROR_INSUFFICIENT_BUFFER
+            return ErrorCategory::kData;
+        case 50:     // ERROR_NOT_SUPPORTED
+        case 1168:   // ERROR_NOT_FOUND
+            return ErrorCategory::kInternal;
+        default:
+            return ErrorCategory::kUnknown;
+    }
+}
+
 constexpr ErrorCategory ErrorCategoryOf(ErrorCode code) noexcept {
     // POSIX errno 段先按 errno 归类，再走内置码的 switch。
     // 这样 `FromPosixErrno(ENOENT)` 与内置 `kNotFound` 归到同一个 `kLookup`，
@@ -239,6 +397,14 @@ constexpr ErrorCategory ErrorCategoryOf(ErrorCode code) noexcept {
     const std::int32_t raw = static_cast<std::int32_t>(code);
     if (raw > kPosixErrnoBase && raw <= kPosixErrnoMax) {
         return PosixErrnoCategory(raw - kPosixErrnoBase);
+    }
+    // Winsock 段：按 Winsock 语义归类（与 POSIX 类似但值不同）。
+    if (raw > kWinSockBase && raw <= kWinSockMax) {
+        return WinSockCategory(raw - kWinSockBase + kWinSockOffset);
+    }
+    // Win32 段：按 Win32 语义归类。
+    if (raw > kWin32Base && raw <= kWin32Max) {
+        return Win32Category(raw - kWin32Base);
     }
     switch (code) {
         case ErrorCode::kOk:
