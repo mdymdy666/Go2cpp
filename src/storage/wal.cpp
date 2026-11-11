@@ -295,11 +295,8 @@ bool WalWriter::FlushBuffer() {
   return buf_.empty();
 }
 
-bool WalWriter::Sync() {
+bool WalWriter::SyncRaw() {
   if (fd_ < 0) {
-    return false;
-  }
-  if (!FlushBuffer()) {
     return false;
   }
   // Linux 用 fdatasync（不刷元数据，WAL 只需保证数据落盘）；
@@ -317,6 +314,13 @@ bool WalWriter::Sync() {
     return false;
   }
   return true;
+}
+
+bool WalWriter::Sync() {
+  if (!FlushBuffer()) {
+    return false;
+  }
+  return SyncRaw();
 }
 
 bool WalWriter::Close() {

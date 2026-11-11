@@ -496,11 +496,21 @@ bool SegLog::Roll() {
   if (writer_ == nullptr) {
     return true;
   }
-  if (opt_.sync_on_roll) {
-    writer_->Sync();
+  // 封段失败绝不能推进段号：段文件尾部没落盘时若照常开新段，崩溃后
+  // 旧段丢记录、新段 start_seq 却已按「旧段满」记账，seq 链断裂且无人报错。
+  // 这里把失败上抛，保持 writer_/段号不变，由调用方重试。
+  if (opt_.sync_on_roll && !writer_->Sync()) {
+    return Fail("segment sync failed before roll: " +
+                PathFor(segments_.back().no, "seg"));
   }
-  writer_->FlushBuffer();
-  writer_->Close();
+  if (!writer_->FlushBuffer()) {
+    return Fail("segment flush failed before roll: " +
+                PathFor(segments_.back().no, "seg"));
+  }
+  if (!writer_->Close()) {
+    return Fail("segment close failed before roll: " +
+                PathFor(segments_.back().no, "seg"));
+  }
   const SegmentInfo seg = segments_.back();
   if (!slot_seqs_.empty()) {
     WriteIndex(seg, slot_seqs_, slots_);

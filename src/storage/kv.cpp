@@ -521,7 +521,11 @@ class KV::Impl {
   std::atomic<MemTable*> mutable_ptr_{nullptr};
   std::atomic<const Snapshot*> snapshot_{nullptr};
   EpochManager& epoch_;
-  std::unique_ptr<WalWriter> wal_;
+  // shared_ptr：GroupSync 会在 mu_ 之外持有快照做 fdatasync，而
+  // FlushLocked→RotateWalLocked 会在锁内替换 wal_。裸 unique_ptr 会让
+  // 「锁外 Sync」撞上「锁内替换」= UAF；shared_ptr 让旧 writer 活到
+  // 最后一个使用者放手。
+  std::shared_ptr<WalWriter> wal_;
   std::string wal_path_;
   std::uint64_t next_file_no_ = 1;
   std::atomic<std::uint64_t> issued_{0};
@@ -656,7 +660,7 @@ bool KV::Impl::Recover() {
   mutable_ptr_.store(mutable_.get(), std::memory_order_release);
   snapshot_.store(snap.release(), std::memory_order_release);
 
-  wal_ = std::make_unique<WalWriter>(opt_);
+  wal_ = std::make_shared<WalWriter>(opt_);
   wal_path_ = PathFor(next_file_no_++, "log");
   if (!wal_->Open(wal_path_)) {
     SetError("cannot create wal: " + wal_path_);
@@ -841,15 +845,22 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
       continue;
     }
     std::uint64_t target = 0;
+    // 锁内取 writer 快照：FlushLocked→RotateWalLocked 会在别的线程替换
+    // wal_，裸指针出锁即 UAF。shared_ptr 拷贝保证本批次用的 writer 活到
+    // SyncRaw 返回；FlushBuffer 也必须留在锁内（它 append/erase buf_，
+    // 与持锁的 AddRecord 互斥）。
+    std::shared_ptr<WalWriter> writer;
     {
       std::lock_guard<std::mutex> lk(mu_);
-      if (wal_ == nullptr || !wal_->FlushBuffer()) {
+      writer = wal_;
+      if (writer == nullptr || !writer->FlushBuffer()) {
         sync_failed_.store(true, std::memory_order_release);
         return false;
       }
       target = issued_.load(std::memory_order_acquire);
     }
-    if (!wal_->Sync()) {
+    // 锁外只做 fdatasync：不碰 buf_，与持锁写路径无数据竞争。
+    if (!writer->SyncRaw()) {
       sync_failed_.store(true, std::memory_order_release);
       return false;
     }
@@ -1107,7 +1118,7 @@ bool KV::Impl::FlushLocked() {
 bool KV::Impl::RotateWalLocked() {
   // step1
   const std::string next_path = PathFor(next_file_no_++, "log");
-  auto next = std::make_unique<WalWriter>(opt_);
+  auto next = std::make_shared<WalWriter>(opt_);
   if (!next->Open(next_path)) {
     SetError("cannot create wal: " + next_path);
     flush_failed_ = true;

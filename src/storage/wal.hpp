@@ -35,7 +35,10 @@ class WalWriter {
   bool AddRecord(std::string_view record);
   // 把用户态缓冲写入内核。
   bool FlushBuffer();
-  // fdatasync。
+  // 只做 fdatasync，**不碰用户态缓冲**。给 group commit 在锁外阶段调用：
+  // 持锁方（AddRecord）会 append buf_，锁外再 FlushBuffer 就是数据竞争。
+  bool SyncRaw();
+  // flush + fdatasync（通用入口；Close/seglog 用）。
   bool Sync();
   // 关闭（先 flush）。
   bool Close();
