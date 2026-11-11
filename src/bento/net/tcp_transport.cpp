@@ -45,6 +45,49 @@ int LastSocketError() noexcept {
 #endif
 }
 
+/// @brief 是否是「被信号打断」——可以直接重试同一调用。
+bool IsInterrupted(int error) noexcept {
+    return error == EINTR;
+}
+
+/// @brief 是否是「暂时不可读写」——必须等 poll 就绪后再试。
+///
+/// ## 为什么不写 `error == EAGAIN || error == EWOULDBLOCK`
+/// POSIX 上两者通常同为 11，但 **MSVC/UCRT 上是 `EAGAIN=11`、`EWOULDBLOCK=140`**
+/// 两个不相等的常量（`ucrt/errno.h`）；而 `WsaToErrno(WSAEWOULDBLOCK)` 归一为 11。
+/// 若判据只认 `EWOULDBLOCK`，Windows 上所有非阻塞 connect/recv/send 的
+/// `WSAEWOULDBLOCK(10035)` 都会被当成硬失败。用数组逐个比较，既覆盖两个常量，
+/// 又不会在 Linux（两者相等）上触发「同一表达式比较两次」（-Wlogical-op）。
+bool IsWouldBlock(int error) noexcept {
+    constexpr int kWouldBlockCodes[] = {EAGAIN, EWOULDBLOCK};
+    for (const int code : kWouldBlockCodes) {
+        if (error == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief 非阻塞 `connect` 的「仍在进行」集合。
+///
+/// Winsock 可能报 `WSAEWOULDBLOCK`/`WSAEINPROGRESS`/`WSAEALREADY`（`WsaToErrno`
+/// 分别归一为 `EAGAIN`/`EINPROGRESS`/`EALREADY`），POSIX 报 `EINPROGRESS`/
+/// `EALREADY`。`EINTR` 表示 connect 被信号打断但内核仍会推进，同样**不能重连**
+/// （重连会得到 `EALREADY`/`WSAEALREADY`）。
+bool IsConnectPending(int error) noexcept {
+    return error == EINPROGRESS || error == EALREADY || IsWouldBlock(error) ||
+           IsInterrupted(error);
+}
+
+/// @brief 单次 `send`/`recv` 能安全传入的最大字节数。
+///
+/// ## 为什么需要
+/// Windows 的 `send`/`recv` 长度参数是 `int`，`compat::Send/Recv` 内部是
+/// `static_cast<int>(bytes)`；当 `size_t` 超过 `INT_MAX`（2 GiB）时会被截断成
+/// 负数，调用失败或产生未定义行为。分片后每次调用都在 `int` 范围内，语义不变。
+constexpr std::size_t kMaxSingleIo =
+    static_cast<std::size_t>(std::numeric_limits<int>::max());
+
 #if defined(_WIN32)
 /// @brief 进程级 Winsock 初始化（**文件作用域静态对象**）。
 ///
@@ -216,10 +259,13 @@ WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, in
             }
             continue;
         }
-        if (errno == EINTR) {
+        // poll 失败同样写平台错误域：POSIX 是 errno，Windows 的 POSIX 垫片
+        // 直接转发 WSAPoll，错误在 WSAGetLastError（errno 只是残留值）。
+        const int wait_error = LastSocketError();
+        if (IsInterrupted(wait_error)) {
             continue;
         }
-        *error = errno;
+        *error = wait_error;
         return WaitStatus::kError;
     }
 }
@@ -265,11 +311,11 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
     for (const AddrEntry& entry : addresses) {
         const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
         if (!IsValidSocket(fd)) {
-            last_error = errno;
+            last_error = LastSocketError();
             continue;
         }
         if (!SetNonBlocking(fd)) {
-            last_error = errno;
+            last_error = LastSocketError();
             go2cpp::platform::CloseSocket(fd);
             continue;
         }
@@ -277,11 +323,13 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
         const int rc =
             ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length);
         if (rc != 0) {
+            // 错误域：POSIX 写 errno；Windows 写 WSAGetLastError（非阻塞 connect
+            // 报 WSAEWOULDBLOCK=10035，归一后是 EAGAIN=11，而 UCRT 的
+            // EWOULDBLOCK 是 140）。必须先归一再判断。
             const int connect_error = LastSocketError();
-            // EINPROGRESS：连接异步进行；EINTR：被信号中断但连接仍在进行。
-            // 两者都继续走 poll(POLLOUT) + SO_ERROR，不能重新 connect。
-            if (connect_error != EINPROGRESS && connect_error != EWOULDBLOCK &&
-                connect_error != EINTR) {
+            // 连接仍在进行（EINPROGRESS/EALREADY）或被信号打断（EINTR）：
+            // 继续走 poll(POLLOUT) + SO_ERROR，绝不能重新 connect。
+            if (!IsConnectPending(connect_error)) {
                 last_error = connect_error;
                 go2cpp::platform::CloseSocket(fd);
                 continue;
@@ -302,12 +350,14 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
             int so_error = 0;
             socklen_t so_length = sizeof(so_error);
             if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
-                last_error = errno;
+                last_error = LastSocketError();
                 go2cpp::platform::CloseSocket(fd);
                 continue;
             }
             if (so_error != 0) {
-                last_error = so_error;
+                // Windows 的 SO_ERROR 是 WSA 原始码（如 10061），必须归一到
+                // errno 域，否则 Result.system_error 跨平台不可比。
+                last_error = go2cpp::platform::WsaToErrno(so_error);
                 go2cpp::platform::CloseSocket(fd);
                 continue;
             }
@@ -341,23 +391,26 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
     for (const AddrEntry& entry : addresses) {
         const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
         if (!IsValidSocket(fd)) {
-            last_error = errno;
+            last_error = LastSocketError();
             continue;
         }
         if (!SetNonBlocking(fd)) {
-            last_error = errno;
+            last_error = LastSocketError();
             go2cpp::platform::CloseSocket(fd);
             continue;
         }
 
         // 跨平台「重启不失败」语义：Linux 用 SO_REUSEADDR（只复用 TIME_WAIT）；
-        // Windows 用 SO_EXCLUSIVEADDRUSE + SO_LINGER{1,0}——Windows 的
-        // SO_REUSEADDR 允许其他进程抢绑同一端口（端口劫持），绝不能直接用。
+        // Windows 用 SO_EXCLUSIVEADDRUSE——Windows 的 SO_REUSEADDR 允许其他
+        // 进程抢绑同一端口（端口劫持），绝不能直接用。监听 socket 上**不设**
+        // SO_LINGER{1,0}：它会被所有 accepted 连接继承，把正常关闭变成 RST
+        // （见 platform/socket_option.hpp 的实测说明）。
         // 设置失败就换下一个地址：在 Windows 上忽略失败等于放弃独占，不能
         // 静默继续监听。
         int reuse_error = 0;
         if (!go2cpp::platform::SetReuseAddr(fd, &reuse_error)) {
-            last_error = reuse_error;
+            // SetReuseAddr(int*) 的出口是平台原始码：Windows 写 WSA 码。
+            last_error = go2cpp::platform::WsaToErrno(reuse_error);
             go2cpp::platform::CloseSocket(fd);
             continue;
         }
@@ -368,12 +421,12 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         }
 
         if (::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
-            last_error = errno;
+            last_error = LastSocketError();
             go2cpp::platform::CloseSocket(fd);
             continue;
         }
         if (::listen(ToNative(fd), backlog) != 0) {
-            last_error = errno;
+            last_error = LastSocketError();
             go2cpp::platform::CloseSocket(fd);
             continue;
         }
@@ -412,17 +465,19 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
         const SocketHandle fd = static_cast<SocketHandle>(::accept(ToNative(m_fd), nullptr, nullptr));
         if (IsValidSocket(fd)) {
             if (!SetNonBlocking(fd)) {
-                const int error = errno;
+                const int error = LastSocketError();
                 go2cpp::platform::CloseSocket(fd);
                 return Result{Code::kError, error, 0};
             }
             return accepted->Adopt(fd);
         }
 
-        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+        // accept 失败同样是平台错误域（Windows: WSAGetLastError）。
+        const int accept_error = LastSocketError();
+        if (IsInterrupted(accept_error) || IsWouldBlock(accept_error)) {
             continue;
         }
-        return MapIoError(errno, 0);
+        return MapIoError(accept_error, 0);
     }
 }
 
@@ -452,15 +507,18 @@ Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
             return MapIoError(wait_error, 0);
         }
 
-        const ssize_t received = compat::Recv(m_fd, buffer, capacity, 0);
+        // 单次 recv 不能超过 int 范围（Windows 的长度参数是 int）。
+        const std::size_t chunk = std::min(capacity, kMaxSingleIo);
+        const ssize_t received = compat::Recv(m_fd, buffer, chunk, 0);
         if (received > 0) {
             return Result{Code::kOk, 0, static_cast<std::size_t>(received)};
         }
         if (received == 0) {
             return Result{Code::kClosed, 0, 0};
         }
-        const int error = errno;
-        if (error == EINTR || error == EAGAIN || error == EWOULDBLOCK) {
+        // recv 失败写平台错误域（Windows: WSAGetLastError）。
+        const int error = LastSocketError();
+        if (IsInterrupted(error) || IsWouldBlock(error)) {
             continue;
         }
         return MapIoError(error, 0);
@@ -485,8 +543,9 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
     const Clock::time_point deadline = Clock::now() + NormalizeTimeout(timeout);
     std::size_t written = 0;
     while (written < size) {
-        const ssize_t sent =
-            compat::Send(m_fd, data + written, size - written, MSG_NOSIGNAL);
+        // 单次 send 不能超过 int 范围（Windows 的长度参数是 int）。
+        const std::size_t chunk = std::min(size - written, kMaxSingleIo);
+        const ssize_t sent = compat::Send(m_fd, data + written, chunk, MSG_NOSIGNAL);
         if (sent > 0) {
             written += static_cast<std::size_t>(sent);
             continue;
@@ -494,11 +553,12 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
         if (sent == 0) {
             return Result{Code::kError, EIO, written};
         }
-        const int error = errno;
-        if (error == EINTR) {
+        // send 失败写平台错误域（Windows: WSAGetLastError）。
+        const int error = LastSocketError();
+        if (IsInterrupted(error)) {
             continue;
         }
-        if (error == EAGAIN || error == EWOULDBLOCK) {
+        if (IsWouldBlock(error)) {
             int wait_error = 0;
             const WaitStatus status = WaitFor(m_fd, POLLOUT, deadline, &wait_error);
             if (status == WaitStatus::kTimeout) {
@@ -531,11 +591,12 @@ Result TcpTransport::ShutdownWrite() {
     if (::shutdown(ToNative(m_fd), SHUT_WR) != 0) {
         // 对端已经关闭时 shutdown 可能返回 ENOTCONN/EPIPE；此时写方向本来
         // 就不可用，按「已经半关闭」处理，保证幂等。
-        if (errno == ENOTCONN || errno == EPIPE) {
+        const int shutdown_error = LastSocketError();
+        if (shutdown_error == ENOTCONN || shutdown_error == EPIPE) {
             m_write_shutdown = true;
             return Result{Code::kOk, 0, 0};
         }
-        return MapIoError(errno, 0);
+        return MapIoError(shutdown_error, 0);
     }
     m_write_shutdown = true;
     return Result{Code::kOk, 0, 0};
@@ -562,7 +623,7 @@ Result TcpTransport::LocalEndpoint(Endpoint* endpoint) const {
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
     if (::getsockname(ToNative(m_fd), reinterpret_cast<sockaddr*>(&storage), &length) != 0) {
-        return Result{Code::kError, errno, 0};
+        return Result{Code::kError, LastSocketError(), 0};
     }
 
     char host[NI_MAXHOST]{};
