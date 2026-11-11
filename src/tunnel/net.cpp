@@ -33,6 +33,7 @@
 #include <string>
 
 #include "go2cpp/platform/socket_option.hpp"
+#include "go2cpp/platform/last_error.hpp"  // WsaToErrno / LastSocketErrorCode
 namespace go2cpp {
 namespace tunnel {
 namespace {
@@ -156,6 +157,26 @@ void CloseSocketHandle(SocketHandle fd) noexcept {
 #endif
 }
 
+/// @brief 读最近一次 socket 错误并**归一为 errno 值**（跨平台）。
+///
+/// @details Windows 的 `WSAGetLastError()`（`WSAEWOULDBLOCK=10035` 等）与
+///          `errno`（`EAGAIN=11`）是两个域，直接比较永远不等；而 `strerror(errno)`
+///          在 socket 失败后只会打印 "No error"。所以本模块所有错误判据都先过
+///          这个函数（内部走 `platform::WsaToErrno` 的同一张映射表）。
+/// @return 与 POSIX 同义的 errno 值；Linux 上就是 `errno`。
+int SockErrno() noexcept {
+#if defined(_WIN32)
+    return platform::WsaToErrno(platform::LastSocketErrorCode());
+#else
+    return errno;
+#endif
+}
+
+/// @brief 错误码 → 人类可读文本。
+/// @param code [in] 已归一的 errno 值（`SockErrno()` 或 `ETIMEDOUT` 等内部码）。
+/// @return 两平台都可读的错误串；Windows 上不会再出现「No error」。
+std::string SockErrText(int code) { return std::string(std::strerror(code)); }
+
 }  // namespace
 
 // ============================================================================
@@ -167,14 +188,14 @@ int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
         for (;;) {
             pollfd entry{ToNative(fd), events, 0};
             const int rc = ::poll(&entry, 1, -1);
-            if (rc < 0 && errno == EINTR) {
+            if (rc < 0 && SockErrno() == EINTR) {
                 continue;
             }
             if (rc == 0) {
                 return ETIMEDOUT;
             }
             if (rc < 0) {
-                return errno;
+                return SockErrno();
             }
             return 0;
         }
@@ -191,14 +212,14 @@ int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
                                    .count();
         pollfd entry{ToNative(fd), events, 0};
         const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
-        if (rc < 0 && errno == EINTR) {
+        if (rc < 0 && SockErrno() == EINTR) {
             continue;
         }
         if (rc == 0) {
             return ETIMEDOUT;
         }
         if (rc < 0) {
-            return errno;
+            return SockErrno();
         }
         return 0;
     }
@@ -215,13 +236,13 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
     const SocketHandle fd = platform::CreateSocket(storage.ss_family, SOCK_STREAM, 0);
     if (!IsValidSocket(fd)) {
         if (err != nullptr) {
-            *err = "socket: " + std::string(std::strerror(errno));
+            *err = "socket: " + std::string(SockErrText(SockErrno()));
         }
         return nullptr;
     }
     if (!ConfigureFd(fd)) {
         if (err != nullptr) {
-            *err = "configure: " + std::string(std::strerror(errno));
+            *err = "configure: " + std::string(SockErrText(SockErrno()));
         }
         CloseSocketHandle(fd);
         return nullptr;
@@ -229,10 +250,13 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
     const int connect_rc =
         ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage),
                   storage_length);
-    if (connect_rc != 0 && errno != EINPROGRESS) {
+    // 非阻塞 connect：Linux 报 EINPROGRESS，Windows 报 WSAEWOULDBLOCK
+    // （WsaToErrno 归一后是 EAGAIN）。两者都表示「连接正在进行」，不能当失败。
+    if (connect_rc != 0 && SockErrno() != EINPROGRESS &&
+        SockErrno() != EAGAIN) {
         if (err != nullptr) {
             *err = "connect " + host + ":" + std::to_string(port) + ": " +
-                   std::strerror(errno);
+                   SockErrText(SockErrno());
         }
         CloseSocketHandle(fd);
         return nullptr;
@@ -254,7 +278,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             pending != 0) {
             if (err != nullptr) {
                 *err = "connect " + host + ":" + std::to_string(port) + ": " +
-                       std::strerror(pending != 0 ? pending : errno);
+                       SockErrText(pending != 0 ? pending : SockErrno());
             }
             CloseSocketHandle(fd);
             return nullptr;
@@ -335,17 +359,17 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
             result.eof = true;
             return result;
         }
-        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (SockErrno() == EINTR || SockErrno() == EAGAIN || SockErrno() == EWOULDBLOCK) {
             continue;
         }
-        if (errno == ECONNRESET || errno == EPIPE) {
+        if (SockErrno() == ECONNRESET || SockErrno() == EPIPE) {
             // 对端重置按 EOF 处理：HTTP 场景下它等价于「连接没了」，
             // 让上层走正常收尾，而不是把整条隧道流标成故障。
             result.count = offset;
             result.eof = true;
             return result;
         }
-        result.error = errno;
+        result.error = SockErrno();
         result.count = offset;
         return result;
     }
@@ -377,12 +401,12 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
             offset += static_cast<std::size_t>(sent);
             continue;
         }
-        if (sent < 0 && errno == EINTR) {
+        if (sent < 0 && SockErrno() == EINTR) {
             continue;
         }
-        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (sent < 0 && SockErrno() != EAGAIN && SockErrno() != EWOULDBLOCK) {
             if (err != nullptr) {
-                *err = "write: " + std::string(std::strerror(errno));
+                *err = "write: " + std::string(SockErrText(SockErrno()));
             }
             return false;
         }
@@ -399,7 +423,7 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
         const int poll_error = PollFd(m_fd, POLLOUT, std::max(1, wait_ms));
         if (poll_error != 0) {
             if (err != nullptr) {
-                *err = "write: " + std::string(std::strerror(poll_error));
+                *err = "write: " + std::string(SockErrText(poll_error));
             }
             return false;
         }
@@ -458,12 +482,12 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
             }
             continue;
         }
-        if (sent < 0 && errno == EINTR) {
+        if (sent < 0 && SockErrno() == EINTR) {
             continue;
         }
-        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (sent < 0 && SockErrno() != EAGAIN && SockErrno() != EWOULDBLOCK) {
             if (err != nullptr) {
-                *err = "writev: " + std::string(std::strerror(errno));
+                *err = "writev: " + std::string(SockErrText(SockErrno()));
             }
             return false;
         }
@@ -480,7 +504,7 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
         const int poll_error = PollFd(m_fd, POLLOUT, std::max(1, wait_ms));
         if (poll_error != 0) {
             if (err != nullptr) {
-                *err = "writev: " + std::string(std::strerror(poll_error));
+                *err = "writev: " + std::string(SockErrText(poll_error));
             }
             return false;
         }
@@ -533,7 +557,7 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
     const SocketHandle fd = platform::CreateSocket(storage.ss_family, SOCK_STREAM, 0);
     if (!IsValidSocket(fd)) {
         if (err != nullptr) {
-            *err = "socket: " + std::string(std::strerror(errno));
+            *err = "socket: " + std::string(SockErrText(SockErrno()));
         }
         return nullptr;
     }
@@ -545,7 +569,7 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
         ::listen(ToNative(fd), backlog) != 0) {
         if (err != nullptr) {
             *err = "listen " + host + ":" + std::to_string(port) + ": " +
-                   std::strerror(errno);
+                   SockErrText(SockErrno());
         }
         CloseSocketHandle(fd);
         return nullptr;
@@ -593,7 +617,7 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
         const SocketHandle accepted = platform::Accept(
             m_fd, reinterpret_cast<sockaddr*>(&storage), &length);
         if (!IsValidSocket(accepted)) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (SockErrno() == EINTR || SockErrno() == EAGAIN || SockErrno() == EWOULDBLOCK) {
                 continue;
             }
             return nullptr;

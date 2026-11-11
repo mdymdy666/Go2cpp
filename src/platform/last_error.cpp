@@ -71,6 +71,69 @@ std::string LastErrorMessage(int code) {
 #endif
 }
 
+int WsaToErrno(int wsa_code) noexcept {
+#if defined(_WIN32)
+  switch (wsa_code) {
+    case 0:
+      return 0;
+    case WSAEWOULDBLOCK:
+      return EAGAIN;
+    case WSAEINTR:
+      return EINTR;
+    // Winsock 的非阻塞 connect 可能报 WSAEINPROGRESS/WSAEALREADY；
+    // POSIX 的同义错误是 EINPROGRESS/EALREADY，映射后上层才能按同一判据处理。
+    case WSAEINPROGRESS:
+      return EINPROGRESS;
+    case WSAEALREADY:
+      return EALREADY;
+    case WSAECONNRESET:
+      return ECONNRESET;
+    case WSAECONNABORTED:
+      return ECONNABORTED;
+    case WSAECONNREFUSED:
+      return ECONNREFUSED;
+    case WSAETIMEDOUT:
+      return ETIMEDOUT;
+    case WSAENOTSOCK:
+      return EBADF;
+    case WSAEBADF:
+      return EBADF;
+    case WSAEINVAL:
+      return EINVAL;
+    case WSAEMSGSIZE:
+      return EMSGSIZE;
+    case WSAEAFNOSUPPORT:
+      return EAFNOSUPPORT;
+    case WSAENOBUFS:
+      return ENOBUFS;
+    case WSAEADDRINUSE:
+      return EADDRINUSE;
+    case WSAEADDRNOTAVAIL:
+      return EADDRNOTAVAIL;
+    case WSAENETUNREACH:
+      return ENETUNREACH;
+    case WSAEHOSTUNREACH:
+      return EHOSTUNREACH;
+    case WSAEACCES:
+      return EACCES;
+    case WSAEOPNOTSUPP:
+      return EOPNOTSUPP;
+    case WSAENOTCONN:
+      return ENOTCONN;
+    case WSAESHUTDOWN:
+      return EPIPE;
+    case WSAEFAULT:
+      return EFAULT;
+    case WSAEMFILE:
+      return EMFILE;
+    default:
+      return EIO;
+  }
+#else
+  return wsa_code;
+#endif
+}
+
 bool IsWouldBlock(int code) noexcept {
 #if defined(_WIN32)
   return code == WSAEWOULDBLOCK;

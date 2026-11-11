@@ -256,70 +256,9 @@ std::atomic<bool> g_wsa_msg_resolved{false};
 std::mutex g_wsa_msg_resolve_mutex;
 
 /// @brief Winsock 错误码 → errno 值。
-/// @param error [in] `WSAGetLastError()` 的返回值；0 表示成功。
-/// @return 与 POSIX 同义的 errno 值（`SocketResult::error` 的契约是 errno）。
-/// @note `WSAEWOULDBLOCK` 统一映射成 `EAGAIN`：Windows 的 `<cerrno>` 里
-///       `EAGAIN(11)` 与 `EWOULDBLOCK(140)` 是**不同值**，而 POSIX 上两者相等，
-///       上层习惯按 `EAGAIN` 判断；内部逻辑仍用原始 WSA 码比较，不受影响。
-int WsaToErrno(int error) noexcept {
-    switch (error) {
-        case 0:
-            return 0;
-        case WSAEWOULDBLOCK:
-            return EAGAIN;
-        case WSAEINTR:
-            return EINTR;
-        // Winsock 的非阻塞 connect 可能报 WSAEINPROGRESS/WSAEALREADY；
-        // POSIX 的同义错误是 EINPROGRESS/EALREADY，映射后上层才能按同一判据
-        // 处理（否则 default 会把它们吞成 EIO，非阻塞 connect 被判立即失败）。
-        case WSAEINPROGRESS:
-            return EINPROGRESS;
-        case WSAEALREADY:
-            return EALREADY;
-        case WSAECONNRESET:
-            return ECONNRESET;
-        case WSAECONNABORTED:
-            return ECONNABORTED;
-        case WSAECONNREFUSED:
-            return ECONNREFUSED;
-        case WSAETIMEDOUT:
-            return ETIMEDOUT;
-        case WSAENOTSOCK:
-            return EBADF;
-        case WSAEBADF:
-            return EBADF;
-        case WSAEINVAL:
-            return EINVAL;
-        case WSAEMSGSIZE:
-            return EMSGSIZE;
-        case WSAEAFNOSUPPORT:
-            return EAFNOSUPPORT;
-        case WSAENOBUFS:
-            return ENOBUFS;
-        case WSAEADDRINUSE:
-            return EADDRINUSE;
-        case WSAEADDRNOTAVAIL:
-            return EADDRNOTAVAIL;
-        case WSAENETUNREACH:
-            return ENETUNREACH;
-        case WSAEHOSTUNREACH:
-            return EHOSTUNREACH;
-        case WSAEACCES:
-            return EACCES;
-        case WSAEOPNOTSUPP:
-            return EOPNOTSUPP;
-        case WSAENOTCONN:
-            return ENOTCONN;
-        case WSAESHUTDOWN:
-            return EPIPE;
-        case WSAEFAULT:
-            return EFAULT;
-        case WSAEMFILE:
-            return EMFILE;
-        default:
-            return EIO;
-    }
-}
+/// @note 实现在 platform/last_error（tunnel/rpc/p2p/relay 都要用，已下沉）；
+///       这里只做转发，避免同一张映射表在多个模块各写一份。
+using platform::WsaToErrno;
 
 /// @brief 向 provider 查询一个扩展函数指针。
 /// @param socket [in] 任意已创建的 socket（provider 能力与具体套接字无关）。

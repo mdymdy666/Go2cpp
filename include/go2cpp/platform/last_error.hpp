@@ -37,6 +37,17 @@ bool IsWouldBlock(int code) noexcept;
 /// @brief 是否是「被打断」（Linux `EINTR`；Windows `WSAEINTR`）。
 bool IsInterrupted(int code) noexcept;
 
+/// @brief Winsock 错误码 → errno 值（把两个错误域归一）。
+/// @param wsa_code [in] `WSAGetLastError()` 的返回值；**非 Windows 平台原样返回**。
+/// @return 与 POSIX 同义的 errno 值。关键映射：`WSAEWOULDBLOCK→EAGAIN`、
+///         `WSAEINTR→EINTR`、`WSAEINPROGRESS→EINPROGRESS`、`WSAESHUTDOWN→EPIPE`；
+///         未知码返回 `EIO`。
+/// @note 为什么需要它：Windows 的 `WSAGetLastError()`（10035 等）与 `errno`
+///       （EAGAIN=11）是两个域，直接比较永远不等；而 `strerror(errno)` 在
+///       socket 失败后只会打印 "No error"。任何「读一次 socket 错误再按 errno
+///       判据分支」的代码都必须先过这个函数。
+int WsaToErrno(int wsa_code) noexcept;
+
 /// @brief 判断错误是否表示「对端已关闭/重置连接」。
 /// @param code [in] 平台错误码（Linux `errno` / Windows `WSA` 码）；Windows 也
 ///        接受已经 `WsaToErrno` 映射过的 errno 值（两种形态都覆盖，调用方不必
