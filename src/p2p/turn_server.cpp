@@ -8,8 +8,12 @@
 
 #include "go2cpp/p2p/turn.hpp"
 
+#include "go2cpp/platform/last_error.hpp"   // LastSocketErrorCode / LastErrorMessage
 #include "go2cpp/platform/net_types.hpp"  // pollfd/iovec（Windows 替身）
+#include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / SetSocketOptionInt
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -30,7 +34,7 @@ using Clock = std::chrono::steady_clock;
 constexpr int kPollTimeoutMs = 100;
 
 std::string ErrorText(const std::string& what, int error_number) {
-    return what + " 失败: " + std::strerror(error_number);
+    return what + " 失败: " + platform::LastErrorMessage(error_number);
 }
 
 bool BindUdpSocket(const Endpoint& endpoint, std::size_t receive_buffer_bytes, int* fd,
@@ -41,24 +45,29 @@ bool BindUdpSocket(const Endpoint& endpoint, std::size_t receive_buffer_bytes, i
         }
         return false;
     }
-    const int socket_fd = ::socket(endpoint.family(), SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    // platform::CreateSocket 内部处理 CLOEXEC（Windows 上是 O_NOINHERIT
+    // 等价物），并保证 WSA 已初始化；SOCK_CLOEXEC 在 Windows 不存在。
+    const int socket_fd = static_cast<int>(
+        platform::CreateSocket(endpoint.family(), SOCK_DGRAM, 0));
     if (socket_fd < 0) {
         if (error != nullptr) {
-            *error = ErrorText("socket", errno);
+            *error = ErrorText("socket", platform::LastSocketErrorCode());
         }
         return false;
     }
     if (receive_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             receive_buffer_bytes, static_cast<std::size_t>(1U << 30U)));
-        (void)::setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(socket_fd),
+                                           SOL_SOCKET, SO_RCVBUF, bytes);
         // 中继数据面是「收一个包、立刻从另一个 socket 发出」，发送缓冲区
         // 不足时阻塞式 sendto 会把整个 poll 循环拖慢，表现为大量丢包。
-        (void)::setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(socket_fd),
+                                           SOL_SOCKET, SO_SNDBUF, bytes);
     }
     if (::bind(socket_fd, endpoint.sockaddr_ptr(), endpoint.sockaddr_length()) != 0) {
-        const int saved = errno;
-        ::close(socket_fd);
+        const int saved = platform::LastSocketErrorCode();
+        platform::CloseSocket(static_cast<SocketHandle>(socket_fd));
         if (error != nullptr) {
             *error = ErrorText("bind " + endpoint.ToString(), saved);
         }
@@ -67,8 +76,8 @@ bool BindUdpSocket(const Endpoint& endpoint, std::size_t receive_buffer_bytes, i
     sockaddr_storage local{};
     socklen_t local_length = sizeof(local);
     if (::getsockname(socket_fd, reinterpret_cast<sockaddr*>(&local), &local_length) != 0) {
-        const int saved = errno;
-        ::close(socket_fd);
+        const int saved = platform::LastSocketErrorCode();
+        platform::CloseSocket(static_cast<SocketHandle>(socket_fd));
         if (error != nullptr) {
             *error = ErrorText("getsockname", saved);
         }
@@ -107,7 +116,7 @@ public:
             if (error != nullptr) {
                 *error = "监听 0.0.0.0/:: 时必须配置 RelayServerConfig::advertised_address";
             }
-            ::close(m_listen_fd);
+            platform::CloseSocket(static_cast<SocketHandle>(m_listen_fd));
             m_listen_fd = -1;
             return false;
         }
@@ -115,7 +124,7 @@ public:
             if (error != nullptr) {
                 *error = "advertised_address 与监听地址的地址族不一致";
             }
-            ::close(m_listen_fd);
+            platform::CloseSocket(static_cast<SocketHandle>(m_listen_fd));
             m_listen_fd = -1;
             return false;
         }
@@ -135,13 +144,13 @@ public:
         }
         for (auto& entry : m_allocations) {
             if (entry.second.fd >= 0) {
-                ::close(entry.second.fd);
+                platform::CloseSocket(static_cast<SocketHandle>(entry.second.fd));
             }
         }
         m_allocations.clear();
         m_fd_to_client.clear();
         if (m_listen_fd >= 0) {
-            ::close(m_listen_fd);
+            platform::CloseSocket(static_cast<SocketHandle>(m_listen_fd));
             m_listen_fd = -1;
         }
         m_allocation_count.store(0);
@@ -180,10 +189,10 @@ private:
         while (!m_stop.load()) {
             std::vector<pollfd> descriptors;
             std::vector<int> owners;
-            descriptors.push_back(pollfd{m_listen_fd, POLLIN, 0});
+            descriptors.push_back(pollfd{static_cast<SocketHandle>(m_listen_fd), POLLIN, 0});
             owners.push_back(-1);
             for (const auto& entry : m_allocations) {
-                descriptors.push_back(pollfd{entry.second.fd, POLLIN, 0});
+                descriptors.push_back(pollfd{static_cast<SocketHandle>(entry.second.fd), POLLIN, 0});
                 owners.push_back(entry.second.fd);
             }
             const int ready = ::poll(descriptors.data(),
@@ -209,7 +218,7 @@ private:
         sockaddr_storage address{};
         socklen_t address_length = sizeof(address);
         const ssize_t received =
-            ::recvfrom(m_listen_fd, buffer, sizeof(buffer), 0,
+            platform::RecvFrom(static_cast<SocketHandle>(m_listen_fd), buffer, sizeof(buffer), 0,
                        reinterpret_cast<sockaddr*>(&address), &address_length);
         if (received <= 0) {
             return;
@@ -323,7 +332,7 @@ private:
         }
         const std::size_t payload_length = request.body_length - offset;
         const ssize_t sent =
-            ::sendto(existing->second.fd, request.body + offset, payload_length, 0,
+            platform::SendTo(static_cast<SocketHandle>(existing->second.fd), request.body + offset, payload_length, 0,
                      peer.sockaddr_ptr(), peer.sockaddr_length());
         if (sent == static_cast<ssize_t>(payload_length)) {
             ++m_packets_client_to_peer;
@@ -343,7 +352,7 @@ private:
         sockaddr_storage address{};
         socklen_t address_length = sizeof(address);
         const ssize_t received =
-            ::recvfrom(relay_fd, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&address),
+            platform::RecvFrom(static_cast<SocketHandle>(relay_fd), buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&address),
                        &address_length);
         if (received <= 0) {
             return;
@@ -401,6 +410,20 @@ private:
             ++m_dropped_packets;
             return false;
         }
+#if defined(_WIN32)
+        // Windows 没有 sendmsg（net_types 的替身固定返回 ENOSYS），而 UDP 数据报
+        // 必须「一次发送」才能保持报文边界。这里先拼成一个缓冲区再 SendTo：
+        // 多一次拷贝，但语义与 sendmsg 的 3 段 iovec 完全一致（单次 sendto）。
+        std::vector<std::uint8_t> wire(sizeof(header) + peer_bytes + length);
+        std::memcpy(wire.data(), header, sizeof(header));
+        std::memcpy(wire.data() + sizeof(header), peer_body, peer_bytes);
+        if (length > 0) {
+            std::memcpy(wire.data() + sizeof(header) + peer_bytes, payload, length);
+        }
+        const ssize_t sent = platform::SendTo(
+            static_cast<SocketHandle>(m_listen_fd), wire.data(), wire.size(), 0,
+            client.sockaddr_ptr(), client.sockaddr_length());
+#else
         iovec iov[3] = {};
         iov[0].iov_base = header;
         iov[0].iov_len = sizeof(header);
@@ -418,6 +441,7 @@ private:
         message.msg_iov = iov;
         message.msg_iovlen = iov_count;
         const ssize_t sent = ::sendmsg(m_listen_fd, &message, 0);
+#endif
         if (sent != static_cast<ssize_t>(detail::kRelayHeaderSize + body_length)) {
             ++m_dropped_packets;
             return false;
@@ -434,7 +458,7 @@ private:
                                       body.size()) == 0) {
             return;
         }
-        const ssize_t sent = ::sendto(m_listen_fd, wire.data(), wire.size(), 0,
+        const ssize_t sent = platform::SendTo(static_cast<SocketHandle>(m_listen_fd), wire.data(), wire.size(), 0,
                                       client.sockaddr_ptr(), client.sockaddr_length());
         if (sent == static_cast<ssize_t>(wire.size())) {
             ++m_responses_sent;
@@ -443,7 +467,7 @@ private:
 
     void CloseAllocation(std::unordered_map<Endpoint, Allocation, EndpointHash>::iterator entry) {
         if (entry->second.fd >= 0) {
-            ::close(entry->second.fd);
+            platform::CloseSocket(static_cast<SocketHandle>(entry->second.fd));
             m_fd_to_client.erase(entry->second.fd);
         }
         m_allocations.erase(entry);
@@ -455,7 +479,7 @@ private:
         for (auto entry = m_allocations.begin(); entry != m_allocations.end();) {
             if (now >= entry->second.expires) {
                 if (entry->second.fd >= 0) {
-                    ::close(entry->second.fd);
+                    platform::CloseSocket(static_cast<SocketHandle>(entry->second.fd));
                     m_fd_to_client.erase(entry->second.fd);
                 }
                 entry = m_allocations.erase(entry);

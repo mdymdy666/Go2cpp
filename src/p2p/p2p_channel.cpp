@@ -55,9 +55,9 @@ enum class FrameType : std::uint8_t {
 #define GO2CPP_BSWAP32 _byteswap_ulong
 #define GO2CPP_BSWAP64 _byteswap_uint64
 #else
-#define GO2CPP_BSWAP16 GO2CPP_BSWAP16
-#define GO2CPP_BSWAP32 GO2CPP_BSWAP32
-#define GO2CPP_BSWAP64 GO2CPP_BSWAP64
+#define GO2CPP_BSWAP16 __builtin_bswap16
+#define GO2CPP_BSWAP32 __builtin_bswap32
+#define GO2CPP_BSWAP64 __builtin_bswap64
 #endif
 
 std::uint16_t ReadU16(const std::uint8_t* data) noexcept {

@@ -48,7 +48,8 @@ if (GO2CPP_WITH_P2P)
     target_compile_features(go2cpp_p2p PUBLIC cxx_std_17)
     # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
     target_compile_options(go2cpp_p2p PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
-    target_link_libraries(go2cpp_p2p PUBLIC Threads::Threads)
+    # platform 提供 LastSocketErrorCode / LastErrorMessage（turn_server 的错误域）。
+    target_link_libraries(go2cpp_p2p PUBLIC Threads::Threads go2cpp_platform)
     set_target_properties(go2cpp_p2p PROPERTIES
         EXPORT_NAME p2p
         POSITION_INDEPENDENT_CODE ON)
