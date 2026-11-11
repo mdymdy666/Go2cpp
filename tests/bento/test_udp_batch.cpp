@@ -169,10 +169,19 @@ void TestInvalidUsage() {
 }  // namespace
 
 int main() {
+#if defined(_WIN32)
+    // Windows 没有 recvmmsg/sendmmsg 批量原语，也没有 SO_REUSEPORT：
+    // bento 的 UdpBatch 在这两个平台上退化为单包路径（见 include/go2cpp/bento
+    // 的 UdpBatch 契约）。本测试验证的正是批量/多队列语义，所以在 Windows 上
+    // 显式 SKIP（返回 77，由 ctest 的 SKIP_RETURN_CODE 识别），不是伪装通过。
+    std::printf("[SKIP] test_udp_batch: Windows 无 recvmmsg/sendmmsg/SO_REUSEPORT\n");
+    return 77;
+#else
     TestSingleQueueBatch();
     TestMultiQueueReusePort();
     TestQueueClampAndBatchClamp();
     TestTruncation();
     TestInvalidUsage();
     return bento_test::Finish("test_udp_batch");
+#endif
 }

@@ -746,6 +746,9 @@ if (GO2CPP_WITH_BENTO)
         add_test(NAME bento_fec_codec COMMAND bento_test_fec_codec)
         add_test(NAME bento_fec_adaptive COMMAND bento_test_fec_adaptive)
         add_test(NAME bento_pmtud COMMAND bento_test_pmtud)
+        # PMTUD 依赖 IP_MTU_DISCOVER/MSG_ERRQUEUE，Windows 上由 platform 能力位
+        # 显式报告 unsupported —— 那是 SKIP，不是失败。
+        set_tests_properties(bento_pmtud PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME bento_zero_rtt COMMAND bento_test_zero_rtt)
         add_test(NAME bento_peer_hub COMMAND bento_test_peer_hub)
         add_test(NAME bento_tcp_proxy COMMAND bento_test_tcp_proxy)
@@ -791,6 +794,8 @@ if (GO2CPP_WITH_BENTO)
             PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
         add_test(NAME bento_udp_transport COMMAND bento_test_udp_transport)
         add_test(NAME bento_udp_batch COMMAND bento_test_udp_batch)
+        # Windows 无 recvmmsg/sendmmsg/SO_REUSEPORT，批量语义测试在该平台上 SKIP。
+        set_tests_properties(bento_udp_batch PROPERTIES SKIP_RETURN_CODE 77)
         add_test(NAME bento_bench_weaknet COMMAND bento_bench_weaknet)
         add_test(NAME bento_protocol_ack_time COMMAND bento_test_protocol_ack_time)
         add_test(NAME bento_x25519 COMMAND bento_test_x25519)

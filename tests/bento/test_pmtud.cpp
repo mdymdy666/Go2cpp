@@ -47,6 +47,15 @@ int main() {
     client_config.pmtud_max_mtu = 1500;
     Link client(client_config);
     if (!client.Open(&error)) {
+        // 「平台能力缺失」不是被测代码的缺陷：PMTUD 依赖 IP_MTU_DISCOVER /
+        // MSG_ERRQUEUE，Windows 上由 platform 能力位显式报告 ENOTSUP。
+        // 这种情况按 SKIP 处理（返回 77），与 media/tools 的既有约定一致。
+        if (error.find("ENOTSUP") != std::string::npos ||
+            error.find("unsupported") != std::string::npos ||
+            error.find("not supported") != std::string::npos) {
+            std::printf("[SKIP] test_pmtud: %s\n", error.c_str());
+            return 77;
+        }
         std::fprintf(stderr, "[FAIL] client.Open: %s\n", error.c_str());
         return 1;
     }
