@@ -675,7 +675,9 @@ void TestRebindLocalSocketKeepsSession() {
         if (candidate.type != CandidateType::kHost || candidate.endpoint.IsUnspecified()) {
             continue;
         }
-        if (candidate.endpoint.family() != peer_on_b.family()) {
+        // 必须与**对端地址**同族：Send 的目标是 a 看到的 b 的地址
+        // （snapshot.peer），不是 b 看到的 a 的地址。两者在混合族环境下可能不同。
+        if (candidate.endpoint.family() != a.PeerEndpoint().family()) {
             continue;
         }
         if (candidate.endpoint == peer_on_b) {

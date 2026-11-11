@@ -878,6 +878,17 @@ public:
         if (target.port() == 0) {
             target = target.WithPort(old_local.port());
         }
+        // step2.5: **地址族必须保持不变**。只换出口 IP 的场景里 peer 没变，换成
+        // 另一个地址族会让之后所有 sendto 报 WSAEAFNOSUPPORT(10047)（Windows
+        // 实测）——通道会变成「能收不能发」的半死状态。换族需要同时换 peer +
+        // 重做候选交换，不属于本 API 的语义。
+        if (target.family() != old_local.family()) {
+            SetError("本地 socket 重建失败: 不支持改变地址族（当前 " +
+                     std::to_string(static_cast<int>(old_local.family())) +
+                     "，请求 " +
+                     std::to_string(static_cast<int>(target.family())) + "）");
+            return false;
+        }
         // step3: 先释放旧绑定，再建新 socket；失败则把旧端点绑回来回滚。
         RetireCurrentTransport();
         UdpTransportConfig udp = BuildUdpConfig();
