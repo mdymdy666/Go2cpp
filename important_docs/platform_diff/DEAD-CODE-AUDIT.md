@@ -18,7 +18,7 @@
 
 ## 1. 误删事故（**已全部恢复**）
 
-`e1cfab5a` 用「`git grep` 0 引用」判定 9 个头为死代码并删除，**但它的 grep 只覆盖 `src/`**，
+`e1cfab5a`**[hash 已失效]** 用「`git grep` 0 引用」判定 9 个头为死代码并删除，**但它的 grep 只覆盖 `src/`**，
 **漏了 `include/`/`tests/`/`user/`/`benchmarks/`，以及子目录 `CMakeLists.txt`**（`tests/error/CMakeLists.txt`
 注册的 `error_enhanced_test` 就是活引用）。**删掉后编译直接失败**。
 
@@ -109,3 +109,8 @@
 | **误删已恢复** | 9 | ✅ |
 
 **A 类删除数 = 0。本文件是盘点记录，不是删除记录。**
+
+> **2026-11-11 可核实性标注**：本页（及 `AUDIT-LOG.md`）引用的 `e1cfab5a`、`9ab08991`
+> 两个 commit hash **在当前仓库中不存在**（`git cat-file -t` 均报 `Not a valid object name`，
+> `git log --all` 也无相近前缀）。它们可能来自已 rebase 掉的分支或其他 worktree。
+> **保留原文以存历史，但这两个 hash 的结论不可复核**——引用时请自行重新取证。
