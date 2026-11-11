@@ -58,10 +58,12 @@ namespace go2cpp::error {
  *
  * @details 每个码都对应一类**可被调用方程序化处理**的失败，而不是一句
  *          文本。判断「能不能重试」看 `ErrorCategoryOf()`；判断具体原因
- *          看码本身；需要携带业务语义时用 1000 以上的私有码。
+ *          看码本身；需要携带业务语义时用 65537 以上的模块私有码。
  */
 enum class ErrorCode : std::int32_t {
-    kOk = 0,                 ///< 成功（“无错误”占位；空 ErrorPtr 也归为该值）。
+    kWrappedError = 0,       ///< 包装节点：WrappedError/JoinError 自身的 Code。
+                             ///< **0 专用于此**——它不是一次失败，真正的码在原因里。
+                             ///< 「成功」不占用 0：用空 `ErrorPtr` 表达（见 `kOk`）。
     kUnknown = 1,            ///< 未知错误：确实无法归类时的兜底。
     kTypeMismatch = 2,       ///< 类型错误：期望 int 得到 string、variant 取错分支等。
     kInvalidArgument = 3,    ///< 参数非法：空值、格式不合法、长度不满足约束、组合矛盾。
@@ -83,18 +85,26 @@ enum class ErrorCode : std::int32_t {
     kUnimplemented = 19,     ///< 功能未实现：接口存在但尚未提供实现，补代码可解决。
     kWouldBlock = 20,        ///< 未就绪：非阻塞操作当前无法完成，稍后重试即可。
     kDeadlock = 21,          ///< 死锁：检测到循环等待（锁顺序/等待图成环）。
-    kWrappedError = 22,      ///< 包装节点：WrappedError/JoinError 自身的 Code。
+    kOk = 22,                ///< 成功（“无错误”占位；空 ErrorPtr 也归为该值）。
+                             ///< 放在内置段末尾而非 0：0 已专用于 `kWrappedError`，
+                             ///< 且「成功」本就不该与任何失败码共享起始值。
     kPlatformUnsupported = 23, ///< 平台能力缺失：该平台**根本没有**这个机制（如目录
                                ///< fsync、LD_PRELOAD、getloadavg），补代码也解决不了；
                                ///< 与 kUnimplemented（功能未实现，补代码可解决）区分，
                                ///< 见 important_docs/platform_diff/WindowsCantDo/。
 };
 
-/// @brief 最后一个内置码的数值；用于区分内置码与保留空洞/私有码。
-inline constexpr std::int32_t kLastBuiltinCode = 23;
+/// @brief 内置码段的上界（含）；`[0, 65535]` 即 `[0, 2^16-1]` 归公共词表。
+///
+/// 内置段按 `2^16` 预留，当前只用了 24 个值，其余是**留白**——
+/// 留白是刻意的：新增内置语义时不必再挪别人的值。
+inline constexpr std::int32_t kLastBuiltinCode = 65535;
 
-/// @brief 私有错误码起始值；0–23 归公共词表，24–999 为保留空洞。
-inline constexpr std::int32_t kFirstCustomCode = 1000;
+/// @brief 模块私有码的起始值（`2^16 + 1 = 65537`）。
+///
+/// `0`–`65535` 归内置；`65536` 留作**内置与私有的分界空洞**（避免 off-by-one
+/// 把边界值判错）；模块（尤其 `os` / `net`）从 `65537` 起注册。
+inline constexpr std::int32_t kFirstCustomCode = 65537;
 
 /**
  * @brief 错误码的语义分类。
