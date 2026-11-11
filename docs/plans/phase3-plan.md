@@ -415,3 +415,9 @@ Windows 崩溃消失（`errno` 正确变成 11/EWOULDBLOCK），测试从「进�
   下一轮从 `:697` 的上下文查「哪些路径绕过了计数」。
 - `bento/net` 当前有 2 个 agent 在改（transport / link_server+ws_server），按
   「同目录 ≤2」本轮不并行改它。
+- 进一步只读分析（R29）：计数点唯一在 `SetHttpHandler` 的 wrapper 里
+  （`omni_server.cpp:695-700`）：每次 handler 调用前 `fetch_add`。所以「不计数」
+  只有两种可能：①`weak.lock()` 失败（Impl 已析构，但那样 handler 也会拿到空）；
+  ②请求根本没走到这个 wrapper（走了别的路由，如 SSE / 静态文件 / 未注册路径）。
+  下一轮从「测试实际注册了哪些 handler、客户端发了什么路径」对齐。
+
