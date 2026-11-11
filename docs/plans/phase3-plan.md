@@ -225,7 +225,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R5 | 11-11 21:05 | A3d：mux 路径定位（RelayPipe 失败不再被吞 → 根因到 MuxStream send） | 🟡 `5443020` |
 | R6 | 11-11 21:35 | A3e：`WriteV` 在 Windows 逐段 send 回退（failures 14→1） | ✅ `2ebc929` |
 | R7 | 11-11 22:05 | A3f：场景 9 阈值按平台分流 + **拆 tunnel 门**（Windows 169 checks / 0 failures） | ✅ `1498868` |
-| R8 | ⏳ | A4：p2p 拆门（`unistd.h` ×2 + `__builtin_bswap16`；`if (MSVC)` → `if (WIN32)`） | ⏳ |
+| R8 | 11-11 22:30 | A4a：p2p_channel bswap + transport 错误域（两个 TU MSVC 编译 OK） | 🟡 `318d9f6` |
+| R9 | ⏳ | A4b：turn_server.cpp 移植（14 处 POSIX）+ 拆 p2p 门 + `if (MSVC)`→`if (WIN32)` | ⏳ |
 
 ---
 
@@ -239,6 +240,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-11 22:30 | A4a p2p 前置 | `GO2CPP_BSWAP16/32/64` 宏（MSVC `_byteswap_*`）；transport 的 `::close`/`errno`/`strerror` 全走 platform；两个 TU MSVC OK；Linux `-R p2p` 8/8 | `318d9f6` |
 | 11-11 22:05 | A3f + tunnel 收口 | 场景 9 Windows 只记录（无 splice/15.6ms tick/基线漂移）；拆门后 Windows **169 checks / 0 failures**；Linux tunnel 5.52s | `1498868` |
 | 11-11 21:35 | A3e WriteV 回退 | Windows failures **14→1**；场景 1-8/10 全过；唯一剩 `tunnel_p50 < 6.0`（实测 16.019ms，直连 0.730ms）；Linux tunnel 5.52s | `2ebc929` |
 | 11-11 21:05 | A3d mux 定位 | `RelayPipe` 失败改为日志；Windows 实测错误是 `relay: a->b write: tunnel: send failed` / `client ... read: tunnel: stream closed` → 根因下沉到 MuxStream 发送层；仍未拆门 | `5443020` |
