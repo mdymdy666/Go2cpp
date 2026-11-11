@@ -26,8 +26,11 @@
 #include "go2cpp/relay/splice_pipe.hpp"
 
 #include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / CloseSocket
 #include <cerrno>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -643,8 +646,11 @@ std::string TunnelServer::BuildStatusJson() const {
 
 std::string TunnelServer::DetectLocalAddress() {
     // UDP socket 的 connect 只选路、不发包；离线时失败，回落到回环。
-    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) {
+    //
+    // 句柄类型必须是 SocketHandle 而不是 int：Windows 的 SOCKET 是 uintptr_t，
+    // 用 int 接会截断，且「< 0」对 INVALID_SOCKET(0xFFFF...) 判断错误。
+    const SocketHandle fd = platform::CreateSocket(AF_INET, SOCK_DGRAM, 0);
+    if (!IsValidSocket(fd)) {
         return "127.0.0.1";
     }
     sockaddr_in remote{};
@@ -652,11 +658,12 @@ std::string TunnelServer::DetectLocalAddress() {
     remote.sin_port = htons(53);
     ::inet_pton(AF_INET, "8.8.8.8", &remote.sin_addr);
     std::string result = "127.0.0.1";
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote),
+    if (::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&remote),
                   sizeof(remote)) == 0) {
         sockaddr_in local{};
         socklen_t length = sizeof(local);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+        if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&local),
+                          &length) == 0) {
             char text[INET_ADDRSTRLEN] = {};
             if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) !=
                 nullptr) {
@@ -664,7 +671,7 @@ std::string TunnelServer::DetectLocalAddress() {
             }
         }
     }
-    ::close(fd);
+    platform::CloseSocket(fd);
     return result;
 }
 
