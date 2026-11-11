@@ -1981,3 +1981,27 @@ git log --oneline -1               # 必须能对上父 agent 给的 HEAD
 - 未触碰前一位 agent 的未提交改动（`collab/jinshan-requests.md`、`json/parser.hpp`、`json/view.hpp`）。
 - 后续状态：按新文档 §9 执行——① 6 个「Windows 不存在的模块」逐项给结论；
   ② asm fiber 后端从「能跑」到「默认可用」；③ 失败传播（静默挂起 → 报错）；④ Windows 进程后端。
+
+## 2026-11-11 17:45 KV 模块 Windows 拆门：从「零目标」到 52675 checks 全过（deepseek）
+
+- 触发：接手时「5 个 Windows 零目标模块」是最大缺口；先拿 `kv` 做试点——它最独立、
+  测试最全（8 个 ctest 目标）。
+- 方法（可复用）：**逐 TU `cl /c` 探测**——不改 CMake，直接用 MSVC 19.44 对每个源文件
+  单编译，判断「拆门后能否编过」。26 个 TU 结果：`media` 6/6 OK、`kv` 6/6 OK、
+  `debug` 3/3 OK；`tunnel` 1/3、`p2p` 2/5、`rpc` 2/3 因 `unistd.h`、
+  `__builtin_bswap16` 失败。
+- **kv 实证**：拆掉 `cmake/Go2CppKv.cmake` 的 `if (NOT UNIX) return()` +
+  去掉 `kv_test.cpp` 的 Windows 整文件 SKIP → Windows MSVC 构建链接通过 →
+  **52675 checks / 0 failures**（ctest Passed 1.49s）。
+- 期间发现一个**真实的跨平台测试缺陷**：测试在 `KV` 仍打开时
+  `std::filesystem::remove_all(dir)`。POSIX 的 unlink-on-open 让 Linux 上「看起来通过」；
+  Windows 删不掉打开中的文件 → `filesystem_error` → 未捕获 C++ 异常（`0xE06D7363`）
+  → terminate → `0xC0000409`。修法：每个函数级 `db` 在 `remove_all` 前 `db.reset()`。
+- **环境限制复核**（`95df0a7` 的结论仍成立）：**E: 盘上的 exe 不能写 `C:\%TEMP\%`**。
+  在 Windows 侧跑 ctest 必须把 `TMP`/`TEMP` 指向 E: 盘目录（已实测：指过去后同一 exe
+  通过；不指就 `_mkdir` 失败）。Linux 无此问题。
+- 验证：变异（`KV::Impl::Put` 改恒 false）→ **49635 FAIL / rc=1**；恢复 →
+  **0 failures**；Linux `.build-p3` 的 `go2cpp_kv_test` **Passed 1.12s**。提交 `f06415a`。
+- 后续：同法推进 `media`/`debug`（探测已全 OK）；`tunnel`/`p2p`/`rpc` 需先修
+  3 处 `unistd.h` + 1 处 `__builtin_bswap16`；`media` 还受 `bento` 子集（5 个 TU）
+  在 Windows 上未构建的依赖约束。

@@ -171,7 +171,7 @@ ctest --test-dir <build> -j4
 |---|---|---|
 | `media` | **整目标跳过**：`if (WIN32) message(...); return()` | `cmake/Go2CppMedia.cmake:27-30` |
 | `tunnel` | **整目标跳过**：`if (WIN32) message("...POSIX sockets only"); return()` | `cmake/Go2CppTunnel.cmake:28-30` |
-| `storage`（`go2cpp_kv`） | **整目标跳过**：`if (NOT UNIX) ... return()` | `cmake/Go2CppKv.cmake:20-23` |
+| `storage`（`go2cpp_kv`） | ✅ **已拆门**（`f06415a`）：Windows 构建/链接通过，`kv_test` **52675 checks 全过**；同批修了「打开中文件不能删」的测试缺陷 | `cmake/Go2CppKv.cmake` 的 Windows 分支 |
 | `p2p` | MSVC 下 `set(GO2CPP_WITH_P2P OFF)` | `CMakeLists.txt:70-74` |
 | `rpc` | MSVC 下 `set(GO2CPP_WITH_RPC OFF)` | 同上 |
 | `debug`（DebugServer） | `if (NOT WIN32)` 只排 `debug_server.cpp` + `diagnostic_agent.cpp` | `cmake/Go2CppModules.cmake:498` |
@@ -329,6 +329,8 @@ Go 用 `AcceptEx` 解决。**明确否决**「10ms `WSAPoll` 轮询监听 fd」�
 | 全量 ctest（BENTO=OFF） | `ctest --test-dir .build-p3 -j4` | **284 tests / 283 passed / 1 failed / 3 skipped** |
 | 失败单跑 | `ctest -R "^go2cpp_os_kernel_monitor_root$"` | **Passed 9.43s** → 并行 flaky，非回归 |
 | 全量 ctest（BENTO=ON） | `ctest --test-dir .build-p3-bento -j4` | **352 tests / 349 passed / 3 failed / 3 skipped**；失败 3 个串行单跑全 Passed |
+| Windows kv 拆门 | `ctest -R ^go2cpp_kv_test$`（TMP 指向 E:） | **Passed 1.49s**；直接跑 exe：**52675 checks / 0 failures** |
+| kv 变异 | `KV::Impl::Put` 改恒 false | **49635 FAIL / rc=1**；恢复后 0 failures |
 
 ---
 
