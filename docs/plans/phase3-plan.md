@@ -244,7 +244,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R24 | 11-12 07:00 | 逐点 trace 定位：`Listen` 7 点全过 → `LocalEndpoint` 4 点全过 → 崩在 `Connect` 的 `::connect(...)` 调用处 | 🟡 |
 | R25 | 11-12 07:30 | 细 trace 排除了 3 个候选：`NI_MAXHOST=1025`、`connect` 参数 `fd=268 len=16 family=2` 全正常、**`::connect` 正常返回 `rc=-1`** → 崩在返回之后 | 🟡 |
 | R26 | 11-12 08:20 | **0xC0000409 真根因**：对 SOCKET 调 CRT `::close()`（13 处）→ 改成 `platform::CloseSocket`；connect 错误域改 `LastSocketError()`；崩溃消失 | ✅ `8d2a04a` |
-| R27 | ⏳ | `bento_test_transport` 剩余断言（崩溃已变成可观测失败，继续收窄） | ⏳ |
+| R27 | 11-12 08:50 | bento_test_transport **44 → 26** 失败（崩溃+errno 的连锁收益）；顺带修我自己的 C2059（孤儿参数）；剩余在 IPv6 connect | 🟡 5fe9c37 |
 
 ---
 
