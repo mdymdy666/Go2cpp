@@ -8,7 +8,9 @@
 #   cmake --build build --target go2cpp_kv go2cpp_kv_test
 #   ctest --test-dir build -R go2cpp_kv
 #
-# 仅支持 POSIX（open/pread/mmap/fdatasync）。Windows 走 WSL 构建。
+# 跨平台：Linux 走 pread/mmap/fdatasync；Windows 走 CRT 适配层（_lseek/_commit/
+# GetFileSizeEx，见各 .cpp 的 `#if defined(_WIN32)`）。2026-11-11 实测 9 个 TU
+# 在 MSVC 19.44 下全部可编译，因此不再是「POSIX only」。
 # ---------------------------------------------------------------------------
 option(GO2CPP_WITH_KV "Build the embedded KV storage engine" ON)
 
@@ -17,9 +19,11 @@ if (NOT GO2CPP_WITH_KV)
     return()
 endif()
 
-if (NOT UNIX)
-    message(STATUS "KV storage: skipped (POSIX only)")
-    return()
+# Windows：不再整目标跳过。源码已有 `_WIN32` 适配，放行后 Windows 侧才有
+# 真实可链接、可测试的 go2cpp_kv（此前该模块在 Windows 上「零目标」——
+# ctest 通过率因此完全不覆盖它，这是本项目最贵的假绿来源）。
+if (WIN32)
+    message(STATUS "KV storage: Windows build enabled (MSVC CRT adapter path)")
 endif()
 
 include(GNUInstallDirs)

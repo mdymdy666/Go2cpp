@@ -1,13 +1,3 @@
-// Windows（#19）：本测试依赖 POSIX 临时目录 / fork / 信号，
-// Windows 上整文件 SKIP（打印原因并返回 0），不让它变成「编不过」。
-#if defined(_WIN32)
-#include <cstdio>
-int main() {
-    std::printf("[SKIP] storage/kv_test.cpp：需要 POSIX（临时目录/fork），Windows 未实现\n");
-    return 0;
-}
-#else
-
 // Copyright 2026 Go2Cpp Authors. All rights reserved.
 // KV 功能 / 边界 / 持久化 / 迭代器 / 批 / Compaction 测试。
 
@@ -24,7 +14,9 @@ int main() {
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include "../common/temp_dir.hpp"
 
@@ -128,6 +120,10 @@ void TestBoundary() {
   db->Flush();
   CHECK(db->Get("big", &v) && v == big);
   CHECK(db->Get(long_key, &v) && v == "long-key-value");
+  // Windows：打开中的文件不能被删除。POSIX 的 unlink-on-open 语义在这里
+  // 不成立，remove_all 会抛 filesystem_error（MSVC 的 C++ 异常 ->
+  // terminate -> 0xC0000409）。必须先关闭 KV 再删目录。
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 
@@ -163,6 +159,7 @@ void TestWriteBatch() {
   }
   WriteBatch empty;
   CHECK(db->Write(empty));
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 
@@ -222,6 +219,8 @@ void TestIterator() {
   CHECK(!it2->Valid());
   it2->SeekToLast();
   CHECK(!it2->Valid());
+  db2.reset();
+  db.reset();
   std::filesystem::remove_all(dir2);
   std::filesystem::remove_all(dir);
 }
@@ -269,6 +268,7 @@ void TestFlushAndCompaction() {
     std::string v;
     CHECK(db->Get(Key(i), &v) && v == Value(i));
   }
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 
@@ -335,6 +335,7 @@ void TestOverwriteDeleteReverse() {
   CHECK(db->Get("hot", &v) == false);
   CHECK(db->Put("hot", "resurrected"));
   CHECK(db->Get("hot", &v) && v == "resurrected");
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 
@@ -365,6 +366,7 @@ void TestReopenAfterKill() {
     }
     CHECK(bad == 0);
   }
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 
@@ -418,4 +420,3 @@ int main() {
   return g_failures == 0 ? 0 : 1;
 }
 
-#endif  // !defined(_WIN32)
