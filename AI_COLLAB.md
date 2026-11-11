@@ -1953,3 +1953,31 @@ git log --oneline -1               # 必须能对上父 agent 给的 HEAD
 
 **副作用**：如果某个 agent 真的在 E: 副本上改代码，它**不会报错**，只会「改了不生效」。
 这比「编译全失败」更难发现——所以新的判据必须进每个 prompt。
+
+## 2026-11-11 17:10 接手：项目初始映像与基线确认（deepseek）
+
+- 类型：**只读熟悉 + 基线实测 + 文档建立**，未改业务代码。
+- 改动内容：
+  - 新增 `important_docs/PROJECT-COGNITION-2026-11-11.md`（约 330 行）：真树判据、规模实测、
+    31 模块风险分档、两套 profile 的 ctest 基线、跨平台已闭合 13 项 / 未闭合 4 类、
+    fiber 双后端现状、`WindowsCantDo/` 10 项、开发纪律 10 条、下一步 ROI 排序。
+  - `important_docs/WORKING-NOTES.md` §1 更新到 2026-11-11，并登记接手基线。
+- 关键实测（HEAD `da81ee2`，2026-11-11 16:53–17:05）：
+  - `.build-p3`（`BENTO=OFF`）：`ctest -j4` **284 tests / 283 passed / 1 failed / 3 skipped**；
+    唯一失败 `go2cpp_os_kernel_monitor_root` 单跑 **Passed 9.43s** → 并行 flaky，非回归。
+  - `.build-p3-bento`（`BENTO=ON` + `APP=ON`）：**352 tests / 349 passed / 3 failed / 3 skipped**；
+    3 个失败（`go2cpp_debug_module_demo` / `bento_peer_hub` / `rd_net_cross_platform`）
+    串行单跑**全部 Passed**（0.31s / 3.19s / 0.01s）→ 均为并行 flaky。
+  - 规模：`src` **181,402 行**、`include` **123,410 行**、`tests` **278,269 行**；
+    `src/` 一级目录 **31 个**（不是 32，`os/monitor` 是子模块）；全仓源文件 1,575 个。
+- 文档债复核（对 `6acc315` 的 12 项清单逐条 grep）：
+  **只剩 5 项零命中**——`SyncDirectory`、`supports_dir_fsync`、`SysctlGet`、
+  `LoadAverage` 公开 API、`File::Lock`/`FileLocked`；
+  其余 7 项（eBPF 降级、`/proc/<pid>/fd` 枚举、`/proc/self/maps`、`sigaltstack`、`hook`、
+  `AtomicRename`、`PlatformUnsupported` 工厂）**已真实落地**。
+  → 教训：文档必须核代码，但「grep 零命中」也要先确认符号名与平台分支，避免误判。
+- `os` 五组 API 现状：已是**显式失败实现**（符号齐全、返回 `ENOSYS`/`kUnsupported`），
+  **不是真实实现**；Windows 进程后端仍缺约 2,200 行（`proc.cpp` 全在 `#if !defined(_WIN32)`）。
+- 未触碰前一位 agent 的未提交改动（`collab/jinshan-requests.md`、`json/parser.hpp`、`json/view.hpp`）。
+- 后续状态：按新文档 §9 执行——① 6 个「Windows 不存在的模块」逐项给结论；
+  ② asm fiber 后端从「能跑」到「默认可用」；③ 失败传播（静默挂起 → 报错）；④ Windows 进程后端。
