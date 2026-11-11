@@ -131,6 +131,12 @@ UDP/连接失败场景下**不按 timeout 返回**的已知缺陷记录。下一
 
 **未提交代码**：本轮只做测量（脚本在 `.dsh_tmp/`，已删）。
 
+**WebRTC v3（`ddcd5f1`）**：`06-sdp-signaling.md`（443 行，13 文件核验 + 8 RFC 全 200）、
+`07-media-pipeline.md`（310 行，6 文件全 200）；README 索引/v4 计划（08-gap-plan、09-turn-relay-impl）已对齐。
+关键缺口：`signaling.cpp:226` 随机指纹且无 ufrag/pwd（STUN 无 MESSAGE-INTEGRITY）、
+`signaling.cpp:875` 拒绝 `port=0`（不能 m-line 拒答）、`codec.hpp:111` 无帧类型/SetRates。
+（子 agent 清理时误删 E: 副本 `.dsh_tmp` 的历史脚本，非真树、非项目文件，不影响构建。）
+
 ---
 
 ## 当前状态
