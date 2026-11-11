@@ -285,7 +285,9 @@ inline detail::Transfer JumpContextFast(detail::Context target,
 /// @param context [in] 由 `MakeContext` 返回的句柄；可为 nullptr（无操作）。
 /// @note 只能在创建它的线程上调用；上层保证 fiber 完成/析构发生在 owner 线程。
 inline void ReleaseFiberContext(detail::Context context) noexcept {
-#if defined(_WIN32)
+// native 后端用 CreateFiber 分配了独立栈，必须 DeleteFiber；asm 后端的
+// 上下文就是 FiberStack 上的帧，栈由 FiberStack 负责，没有可释放的句柄。
+#if defined(_WIN32) && !defined(GO2CPP_FIBER_BACKEND_ASM)
   if (context != nullptr) {
     ::DeleteFiber(context);
   }
@@ -2451,7 +2453,7 @@ struct Fiber::Impl {
         if (GO2CPP_FIBER_UNLIKELY(
                 thread_hash != m_last_resume_thread_hash.load(
                                    std::memory_order_relaxed))) {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(GO2CPP_FIBER_BACKEND_ASM)
             // Windows：fiber 的上下文只能在创建它的线程上切换。
             // 跨线程恢复必须在这里拒绝——切进去会踩另一线程的栈
             // （实测 0xC0000005），或者被系统静默忽略（NO-OP）后让

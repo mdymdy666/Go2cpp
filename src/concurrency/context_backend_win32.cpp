@@ -32,7 +32,7 @@
  * 本文件**无法在 Linux 上编译验证**（`windows.h`）——需 Windows 实机跑
  * `tests/concurrency/test_fiber.cpp` 确认。
  */
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(GO2CPP_FIBER_BACKEND_ASM)
 
 #include "go2cpp/concurrency/detail/context_backend.hpp"
 
@@ -237,4 +237,4 @@ Transfer JumpContext(Context target, const void* data) noexcept {
 
 }  // namespace go2cpp::detail
 
-#endif  // defined(_WIN32)
+#endif  // defined(_WIN32) && !defined(GO2CPP_FIBER_BACKEND_ASM)

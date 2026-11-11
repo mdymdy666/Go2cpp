@@ -4,10 +4,23 @@ find_package(Threads REQUIRED)
 # 且不再有 Boost.Context 后备；其它平台在配置阶段直接拒绝，避免
 # 生成一个运行时必然失败的目标。
 if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    # Windows x64：用原生 Fiber API（CreateFiber/SwitchToFiber）替代 context_x64.S。
-    # 契约差异（栈由系统分配、TLS 传参）见
-    # docs/reports/cross-platform-syscall-audit.md 与 src/concurrency/context_backend_win32.cpp
-    message(STATUS "Go2Cpp fiber backend: Windows x64 uses native Fiber API (CreateFiber)")
+    # Windows x64 有两个可选的上下文后端（编译期二选一，默认 native）：
+    #   native —— CreateFiber/SwitchToFiber。线程绑定，跨线程 resume 会静默
+    #             NO-OP（不设 LastError），实测跨线程/跨 fiber 异常必崩。
+    #   asm    —— Go 1.4 gogo/gosave 思路的汇编栈切换（ctx_switch_win64.asm）：
+    #             只切 rsp + 非易失寄存器，改写 TEB 三个栈字段给 SEH 用，
+    #             不依赖线程绑定状态，因此支持 G 跨 M 迁移。
+    # 契约差异见 docs/reports/cross-platform-syscall-audit.md 与
+    # src/concurrency/context_backend_win32.cpp / context_backend_win32_asm.cpp
+    set(GO2CPP_FIBER_BACKEND "native" CACHE STRING
+        "Windows x64 fiber context backend: native (CreateFiber) or asm (gogo/gosave)")
+    set_property(CACHE GO2CPP_FIBER_BACKEND PROPERTY STRINGS native asm)
+    if (NOT GO2CPP_FIBER_BACKEND STREQUAL "native" AND
+        NOT GO2CPP_FIBER_BACKEND STREQUAL "asm")
+        message(FATAL_ERROR
+            "GO2CPP_FIBER_BACKEND must be 'native' or 'asm', got '${GO2CPP_FIBER_BACKEND}'")
+    endif()
+    message(STATUS "Go2Cpp fiber backend: Windows x64 ${GO2CPP_FIBER_BACKEND}")
 elseif (NOT CMAKE_SYSTEM_NAME STREQUAL Linux OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
     CMAKE_SYSTEM_PROCESSOR MATCHES [=[aarch64|arm64|riscv|ppc|s390]=])
     message(FATAL_ERROR [=[Go2Cpp fiber backend requires Linux x86_64 (context_x64.S) or Windows x64 (CreateFiber); other platforms are not supported]=])
@@ -73,8 +86,23 @@ add_library(go2cpp_scheduler
 add_library(go2cpp_fiber
     ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/fiber.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/fiber_local.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_backend.cpp
-  $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_backend_win32.cpp>)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_backend.cpp)
+if (WIN32)
+  # MASM 源必须单独 enable_language(ASM_MASM)：顶层的 enable_language(ASM)
+  # 只覆盖 GCC 风格 .S（context_x64.S），不认 MASM 的 .asm。
+  enable_language(ASM_MASM)
+  if (GO2CPP_FIBER_BACKEND STREQUAL "asm")
+    target_sources(go2cpp_fiber PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_backend_win32_asm.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/ctx_switch_win64.asm)
+    # PRIVATE：宏只影响本库（fiber.cpp 的后端分流 + asm 后端实现体），
+    # 不污染使用方的 TU。
+    target_compile_definitions(go2cpp_fiber PRIVATE GO2CPP_FIBER_BACKEND_ASM=1)
+  else()
+    target_sources(go2cpp_fiber PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_backend_win32.cpp)
+  endif()
+endif()
 target_sources(go2cpp_fiber PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/context_x64.S)
 add_library(go2cpp_sync ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/sync.cpp)
 add_library(go2cpp_future ${CMAKE_CURRENT_SOURCE_DIR}/src/concurrency/future.cpp)
