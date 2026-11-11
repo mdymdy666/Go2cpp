@@ -23,38 +23,15 @@ find_package(Threads REQUIRED)
 
 if (GO2CPP_WITH_BENTO)
     # ------------------------------------------------------------------
-    # Windows：当前只构建「纯标准库」目标。
+    # Windows：**全量构建**（2026-11-12 起）。
     #
-    # P0-5 收尾状态（2026-11-09）：src/bento 44 个 .cpp 中 41 个已能被
-    # MinGW-w64 交叉语法检查（-fsyntax-only）通过；剩余 3 个依赖 Linux
-    # 专有能力，必须等 platform/ 能力下沉后再回填，**不在 bento 里写平台分支**：
-    #   - net/link.cpp         : <linux/errqueue.h> + eventfd + recvmmsg
-    #                            （MSG_ERRQUEUE/PMTUD、多线程 RX 唤醒、批量收包）
-    #   - app/capability.cpp   : getifaddrs / epoll_create1 / statfs（应下沉 platform）
-    #   - app/file_browser.cpp : lstat/fdopendir/fstatat/AT_SYMLINK_NOFOLLOW（POSIX 文件系统语义）
-    # 因此 Windows 上只构建 error/reflect（纯粹依赖标准库），其余目标显式跳过
-    # 并给出提示，**绝不 FATAL**：配置阶段成功，不会因为 POSIX 头而整块失败。
-    # 该分支只在 WIN32 下进入，Linux 构建行为逐字不变。
-    if (WIN32)
-        message(STATUS "Bento transport: Windows 子集（仅 error/reflect）；"
-                       "net/app 层待 platform 能力下沉后恢复")
-        add_library(go2cpp_bento_error STATIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/error/error.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/error/registry.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/error/mapping.cpp)
-        target_include_directories(go2cpp_bento_error
-            PUBLIC
-                $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-                $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-        target_compile_features(go2cpp_bento_error PUBLIC cxx_std_17)
-        target_compile_options(go2cpp_bento_error PRIVATE
-            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
-        target_link_libraries(go2cpp_bento_error PUBLIC Threads::Threads)
-        set_target_properties(go2cpp_bento_error PROPERTIES POSITION_INDEPENDENT_CODE ON)
-        add_library(go2cpp::bento_error ALIAS go2cpp_bento_error)
-        message(STATUS "Bento transport: ON (windows subset)")
-        return()
-    endif()
+    # 历史：P0-5 时只建 error/reflect，因为 3 个 TU 依赖 Linux 专有能力
+    # （net/link.cpp 的 errqueue/eventfd/recvmmsg、app/capability.cpp 的
+    # getifaddrs/epoll_create1/statfs、app/file_browser.cpp 的 lstat/fdopendir）。
+    # 这些平台分支后来已写进各自 TU 的 `#if defined(_WIN32)`，2026-11-12 实测
+    # **44/44 TU 在 MSVC 19.44 下全部可编译**，所以 Windows 走与 Linux 相同的
+    # 完整构建路径，不再有「子集」分支。
+    # ------------------------------------------------------------------
 
     # 默认构建类型为空（-O0）。Bento 的加密性能验收要求 >=50MB/s，
     # ChaCha20/Poly1305 在 -O0 下达不到；只给本模块与其测试加 -O2，
