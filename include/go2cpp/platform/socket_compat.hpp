@@ -56,8 +56,36 @@ namespace go2cpp::platform {
  *   `EINVAL` 时退回普通 `socket` 再 `fcntl(F_SETFD, FD_CLOEXEC)`；
  * - Windows：`socket(family, type, protocol)`；`SOCKET` 默认不可继承，无需额外标志。
  */
+#if defined(_WIN32)
+/**
+ * @brief 进程级 WSA 初始化（幂等，**不配对** `WSACleanup`）。
+ *
+ * @details Windows 上任何 `socket()` / `getaddrinfo()` 之前必须先 `WSAStartup`，
+ *          否则统一返回 `WSAENOTINITIALISED(10093)`，而 `errno` 仍是 0 ——
+ *          调用方看到的是「socket: No error」这种无从排查的失败（tunnel 在
+ *          2026-11-11 就是这样暴露的）。这里把它收口到 CreateSocket 内部：
+ *          凡是走 platform 层的 socket 创建都不再依赖调用方先初始化。
+ *
+ *          与 src/network/winsock_init.hpp 的 `go2cpp::net::EnsureWinsock()`
+ *          同源同语义（都是 call_once + 不 Cleanup）；两处各自独立是因为
+ *          platform 不能反向依赖 network（分层约束）。WSAStartup 可重复调用，
+ *          不会互相干扰。
+ * @return true = 已初始化（或之前已成功）；false = WSAStartup 失败。
+ */
+inline bool EnsureWinsockOnce() noexcept {
+    static const bool ready = [] {
+        WSADATA data{};
+        return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    return ready;
+}
+#endif
+
 inline SocketHandle CreateSocket(int family, int type, int protocol) noexcept {
 #if defined(_WIN32)
+    if (!EnsureWinsockOnce()) {
+        return kInvalidSocket;
+    }
     const SOCKET handle = ::socket(family, type, protocol);
     if (handle == INVALID_SOCKET) {
         return kInvalidSocket;

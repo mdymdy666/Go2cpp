@@ -44,6 +44,17 @@
 
 namespace {
 
+// Windows CRT 没有 setenv/unsetenv。_putenv_s(key, "") 会让 getenv 返回空串，
+// 而 protocol.cpp 的 RawStreamThresholdBytesFromEnv 用 `raw == nullptr ||
+// *raw == '\0'` 判定「未设置」，所以空串与 unset 的语义一致。
+#if defined(_WIN32)
+void SetEnv(const char* key, const char* value) { ::_putenv_s(key, value); }
+void UnsetEnv(const char* key) { ::_putenv_s(key, ""); }
+#else
+void SetEnv(const char* key, const char* value) { ::setenv(key, value, 1); }
+void UnsetEnv(const char* key) { ::unsetenv(key); }
+#endif
+
 using go2cpp::tunnel::Close;
 using go2cpp::tunnel::DataFrame;
 using go2cpp::tunnel::FrameType;
@@ -950,8 +961,8 @@ void TestRawAckNoPreread() {
  */
 void TestRawStreamLimit() {
     std::printf("[test] 10. raw 流并发上限（上限 2、并发 3）\n");
-    setenv("GO2CPP_TUNNEL_RAW_STREAM", "1", 1);
-    setenv("GO2CPP_TUNNEL_RAW_THRESHOLD", "0", 1);
+    SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "1");
+    SetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD", "0");
     std::string error;
     TcpListener::Ptr slow = TcpListener::Listen("127.0.0.1", 0, &error);
     TUNNEL_CHECK(slow != nullptr);
@@ -1102,8 +1113,8 @@ void TestRawStreamLimit() {
             }
         }
     }
-    setenv("GO2CPP_TUNNEL_RAW_STREAM", "0", 1);
-    unsetenv("GO2CPP_TUNNEL_RAW_THRESHOLD");
+    SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "0");
+    UnsetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD");
 }
 
 }  // namespace

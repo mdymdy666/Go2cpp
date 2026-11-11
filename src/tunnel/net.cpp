@@ -24,7 +24,9 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+#include <unistd.h>  // POSIX 分支的 ::close；Windows 走 closesocket（见 CloseSocketHandle）
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -104,12 +106,12 @@ int Resolve(const std::string& host, std::uint16_t port, bool passive,
 }
 
 /// 设置非阻塞、CLOEXEC、TCP_NODELAY、SO_KEEPALIVE。
-bool ConfigureFd(int fd) {
+bool ConfigureFd(SocketHandle fd) {
     // 四项设置全部走 platform 封装：POSIX 侧是 fcntl，Windows 侧是
     // ioctlsocket / SetHandleInformation / 类型正确的 setsockopt。
     // 本模块在 Windows 上整体不参与构建（cmake/Go2CppTunnel.cmake），但同一份
     // 代码必须能被 Windows 目标解析（MinGW -fsyntax-only 门禁）。
-    const SocketHandle handle = static_cast<SocketHandle>(fd);
+    const SocketHandle handle = fd;
     if (!platform::SetNonBlockingSocket(handle)) {
         return false;
     }
@@ -210,8 +212,8 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
                 err) != 0) {
         return nullptr;
     }
-    const int fd = ::socket(storage.ss_family, SOCK_STREAM, 0);
-    if (fd < 0) {
+    const SocketHandle fd = platform::CreateSocket(storage.ss_family, SOCK_STREAM, 0);
+    if (!IsValidSocket(fd)) {
         if (err != nullptr) {
             *err = "socket: " + std::string(std::strerror(errno));
         }
@@ -221,18 +223,18 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
         if (err != nullptr) {
             *err = "configure: " + std::string(std::strerror(errno));
         }
-        ::close(fd);
+        CloseSocketHandle(fd);
         return nullptr;
     }
     const int connect_rc =
-        ::connect(fd, reinterpret_cast<const sockaddr*>(&storage),
+        ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage),
                   storage_length);
     if (connect_rc != 0 && errno != EINPROGRESS) {
         if (err != nullptr) {
             *err = "connect " + host + ":" + std::to_string(port) + ": " +
                    std::strerror(errno);
         }
-        ::close(fd);
+        CloseSocketHandle(fd);
         return nullptr;
     }
     if (connect_rc != 0) {
@@ -241,7 +243,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             if (err != nullptr) {
                 *err = "connect timeout " + host + ":" + std::to_string(port);
             }
-            ::close(fd);
+            CloseSocketHandle(fd);
             return nullptr;
         }
         int pending = 0;
@@ -254,7 +256,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
                 *err = "connect " + host + ":" + std::to_string(port) + ": " +
                        std::strerror(pending != 0 ? pending : errno);
             }
-            ::close(fd);
+            CloseSocketHandle(fd);
             return nullptr;
         }
     }
@@ -266,7 +268,7 @@ TcpConn::Ptr TcpConn::FromFd(int fd) {
         return nullptr;
     }
     if (!ConfigureFd(fd)) {
-        ::close(fd);
+        CloseSocketHandle(fd);
         return nullptr;
     }
     return Ptr(new TcpConn(fd));
@@ -528,8 +530,8 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
         0) {
         return nullptr;
     }
-    const int fd = ::socket(storage.ss_family, SOCK_STREAM, 0);
-    if (fd < 0) {
+    const SocketHandle fd = platform::CreateSocket(storage.ss_family, SOCK_STREAM, 0);
+    if (!IsValidSocket(fd)) {
         if (err != nullptr) {
             *err = "socket: " + std::string(std::strerror(errno));
         }
@@ -538,20 +540,20 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
     int enable = 1;
     (void)::go2cpp::platform::SetReuseAddr(fd);  // 跨平台：Windows 用 SO_EXCLUSIVEADDRUSE
     if (!ConfigureFd(fd) ||
-        ::bind(fd, reinterpret_cast<const sockaddr*>(&storage), storage_length) !=
+        ::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage), storage_length) !=
             0 ||
-        ::listen(fd, backlog) != 0) {
+        ::listen(ToNative(fd), backlog) != 0) {
         if (err != nullptr) {
             *err = "listen " + host + ":" + std::to_string(port) + ": " +
                    std::strerror(errno);
         }
-        ::close(fd);
+        CloseSocketHandle(fd);
         return nullptr;
     }
     sockaddr_storage bound{};
     socklen_t bound_length = sizeof(bound);
     std::uint16_t bound_port = port;
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &bound_length) ==
+    if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&bound), &bound_length) ==
         0) {
         if (bound.ss_family == AF_INET) {
             bound_port = ntohs(reinterpret_cast<sockaddr_in*>(&bound)->sin_port);
