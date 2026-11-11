@@ -245,6 +245,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
+| 11-12 01:05 | network 修复验收 | agent 修 P0×2 + P1×5；我补 Windows 验证：`io_backend_demo`/`_full`/`_basic_demo` 全过、`network_cross` **50/0**；顺带发现 `io_hook_demo` 在 Windows 上未被 CMake 排除（既有问题） | `5bd655a` |
 | 11-12 00:45 | A4f UDP ICMP | Windows 的 UDP 收到 ICMP port unreachable 后下一次 `recvfrom` 返回 `WSAECONNRESET`，被 TryDirect 当失败 → A 端黑洞候选直接终止打洞；`UdpTransport::RecvFrom` 改为当「无数据」跳过。Windows/Linux 各 **94 checks / 0 failures** | `389e9f8` |
 | 12-12 00:20 | platform 修复验收 | agent 修 4 项 + 2 项只给结论；我同步改 `test_platform_cross` 的只读目标断言（900ms→<500ms）；Linux 全量 100%、Windows `platform_cross` **133 checks / 0 failures** | `813d877` |
 | 11-11 23:50 | A4e interprocess SKIP | Windows 无 fork（子进程要继承父进程已绑定的 STUN socket）；显式返回 77 + ctest `SKIP_RETURN_CODE`；Linux 全量 100% + p2p 8/8 | `f578655` |
@@ -282,7 +283,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 |---|---|---:|---:|---:|---|---|
 | 调度器/Fiber | scheduler.cpp 6730 行 + Linux/Windows 三套上下文切换 | 1 | 6 | 5 | 原 agent `08400993` | 🔄 修复中 |
 | platform 底座 | futex/wake_event/steady_clock/atomic_file/net_types | 2 | 8 | 8 | 原 agent `c3d9e371` | ✅ 3 修 + 2 结论（`813d877`）：wake_event 生命周期、dirent 不抛、只读目标快速失败；`sync.cpp` 清零不可达、`futex_mutex` 换实现不能修 |
-| network | io.cpp/IOManager/FdSlot/socket.cpp/wsa_poll | 2 | 7 | 8 | 原 agent `73ae9186` | 🔄 修复中 |
+| network | io.cpp/IOManager/FdSlot/socket.cpp/wsa_poll | 2 | 7 | 8 | 原 agent `73ae9186` | ✅ P0×2 + P1×5（`5bd655a`）：事件映射、注册锁、token 槽表、错误域、MSG 白名单、ABBA、ListenTCP；P2 全留 |
 | os/storage | os 6 组 API + LSM 崩溃一致性 | 5 | 5 | 10 | 原 agent `1c198ad1` | 🔄 修复中 |
 
 **我的抽查结论（不盲信 agent）**：
