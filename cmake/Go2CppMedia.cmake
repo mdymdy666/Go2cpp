@@ -17,16 +17,15 @@
 option(GO2CPP_WITH_MEDIA "Build go2cpp media (X11 capture -> encode -> Bento -> decode -> render)" OFF)
 
 if (GO2CPP_WITH_MEDIA)
-    # --- Windows：暂不支持（能力降级，不 FATAL）---
-    # media 的三块 Linux 专属依赖在 Windows 上都没有实现：
-    #   ① 采集 capture_x11.cpp：X11/XShm（Windows 无 X11）；
-    #   ② 音频 audio.cpp：ALSA/PulseAudio 子进程 + POSIX spawn/dlfcn；
-    #   ③ 渲染/编码依赖的 POSIX 进程与文件语义。
-    # 用户显式 -DGO2CPP_WITH_MEDIA=ON 时给出明确原因并跳过整个目标，其余模块
-    # 照常配置/构建；既不是静默忽略，也不是把整个配置直接打断（FATAL）。
+    # --- Windows：不再整目标跳过（2026-11-11 收口）---
+    # 采集/音频/渲染的 Linux 专属实现已各自带 `#if defined(_WIN32)` 桩，
+    # 返回 kPlatformUnsupported + 文档指引；实测 16 个 media TU 在
+    # MSVC 19.44 下全部可编译。X11/SDL2 在 Windows 上找不到，因此
+    # MEDIA_HAVE_X11/SDL2=false：capture_x11.cpp（无 #if 保护）不进源列表，
+    # 其余走桩。这样 Windows 侧有真实可链接的 go2cpp_media，测试可断言
+    # 「不支持时返回明确错误」而不是「模块不存在」。
     if (WIN32)
-        message(STATUS "media: Windows 暂不支持（X11/ALSA/PulseAudio/POSIX spawn 均无实现），已跳过 go2cpp_media")
-        return()
+        message(STATUS "media: Windows subset（采集/音频/渲染走 kPlatformUnsupported 桩；X11/SDL2 不参与）")
     endif()
 
     # media 只用到 Bento 的「帧编解码 + VideoChannel 分片/重组」这一条最小链路
@@ -125,13 +124,17 @@ if (GO2CPP_WITH_MEDIA)
         message(STATUS "Media signaling: P2P ICE interop OFF (GO2CPP_WITH_P2P=OFF)")
     endif()
 
-    if (MEDIA_HAVE_X11)
-        # capture_x11.cpp 直接 #include <X11/Xlib.h>（无 #if 保护），所以**只有在
-        # X11 头/库都找到时才能进源列表**。此前它被无条件列进 add_library，导致
-        # `-DGO2CPP_WITH_MEDIA=ON` 且系统缺 X11 开发包时 go2cpp_media 直接编译失败
-        # （CMake 只会 message "X11 capture OFF"，却照样去编这个文件）。
+    # capture_x11.cpp 有两条编译路径：
+    #   - POSIX：直接 #include <X11/Xlib.h>（无 #if 保护），只有找到 X11 头/库才能进源列表；
+    #   - Windows：`#if defined(_WIN32)` 桩（X11Available=false +
+    #     CreateX11Capture 返回 nullptr + 错误串），完全不碰 X11 头。
+    # 所以 Windows 必须无条件加入：test_media_cross 的 Windows 分支就调用这两个
+    # 符号来断言「不支持时是显式错误」，漏了就 LNK2019（2026-11-11 实测）。
+    if (MEDIA_HAVE_X11 OR WIN32)
         target_sources(go2cpp_media PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/media/capture_x11.cpp)
+    endif()
+    if (MEDIA_HAVE_X11)
         target_include_directories(go2cpp_media PRIVATE ${MEDIA_X11_INCLUDE_DIR})
         target_link_libraries(go2cpp_media PUBLIC ${MEDIA_X11_LIBRARY} ${MEDIA_XEXT_LIBRARY})
         target_compile_definitions(go2cpp_media PUBLIC GO2CPP_MEDIA_HAVE_X11=1)
