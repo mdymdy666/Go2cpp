@@ -1,22 +1,31 @@
 // ===========================================================================
-// Windows 空实现（设计性不支持）
+// Windows 显式失败实现（设计性不支持，但必须**可链接、可断言**）
 // ===========================================================================
 //
-// DebugServer 使用 Unix domain socket + /proc 内省。CMake 已在 Windows 排除本文件
-// （cmake/Go2CppModules.cmake 的 `if (NOT WIN32)`），这里补编译期空实现只是
-// 为了让逐文件语法扫描不再报 fatal error。
-//
-// 依据：CMake 已在 Windows 上排除本文件；保留平台分支只是让逐文件
-// `-fsyntax-only` 扫描能过。Windows 分支仅提供 `ProcessStats` 的 Win32 采集
-// （GetProcessMemoryInfo / GetProcessHandleCount，见下方），DebugServer 本体
-// （Unix domain socket + /proc）**不提供**实现；需要该能力的 Windows 代码
-// 必须显式判断平台并自带实现，而不是链接到这里拿一个「看起来能用」的半成品。
+// DebugServer 依赖两样 Windows 没有的东西：
+//   ① Unix domain socket 的 accept + 每连接线程 + SUBSCRIBE 长连接模型；
+//   ② /proc/<pid>/{stat,maps,fd,limits} 的内省数据源。
+// 按项目约定「占位即显式失败」（与 src/os 同模板）：
+//   - 本分支提供**全部公开符号**，绝不留空 TU —— 否则调用方只能靠 LNK2019
+//     去猜「这个能力在 Windows 上没有」，既无法 if 判断，也会让「跨平台支持」
+//     退化成文档上的一句话；
+//   - 所有入口返回明确失败（false / 空 / Unavailable），**绝不**返回成功；
+//   - 错误串统一带 `platform-unsupported` 前缀 + reason，便于上层映射到
+//     ErrorCode::kPlatformUnsupported；
+//   - ProcessStats 例外：它是纯只读的 Win32 计数器采集，**真实实现**。
+// 能力缺失清单见 important_docs/platform_diff/WindowsCantDo/。
 #if defined(_WIN32)
 
+#include "go2cpp/debug/debug_server.hpp"
+#include "go2cpp/debug/debug_dump.hpp"
 #include "go2cpp/json/json_build.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -27,30 +36,26 @@
 #include <windows.h>
 #include <psapi.h>
 
-namespace go2cpp::debug::detail {
-// 非空 TU：避免 -Wpedantic 报 "ISO C++ forbids an empty translation unit"。
-// C++17 inline 变量允许多个 TU 重复定义，不产生链接冲突。
-inline constexpr bool kWin32Unsupported = true;
-}  // namespace go2cpp::debug::detail
-
 namespace go2cpp::debug {
 namespace {
 
-/**
- * @brief 进程内省（Windows）：没有 /proc，改用 Win32 计数器。
- *
- * @details 每一项独立探测，**取不到就不写该字段**——不把「拿不到」伪装成 0。
- *          与 Linux 分支的 fd_count 语义一致（libuv 的 uv_resident_set_memory /
- *          uv_get_handle_count 也是「失败不填值」）。
- *          需要链接 psapi（-lpsapi）；本 TU 在 Windows 构建中被 CMake 排除，
- *          因此这里只保证语法与语义正确，接入 Windows 构建时补链接项。
- *
- * @return 仅含真实采集到的字段的 JSON 对象文本；全部失败时返回 `{}`。
- */
-[[maybe_unused]] std::string ProcessStats() {
+/// @brief Windows 上所有 DebugServer 入口的统一失败原因（稳定前缀，供上层映射）。
+/// @return 人类可读 + 文档指引；同一进程内内容恒定，便于测试断言。
+std::string UnsupportedReason() {
+    return "platform-unsupported: Windows 没有 Unix domain socket 的 accept/订阅模型"
+           "与 /proc 内省；DebugServer 未移植（见 WindowsCantDo）。"
+           "Linux 用 /tmp/go2cpp-<pid>.sock；Windows 请走 dump API 或 MCP。";
+}
+
+/// @brief 进程内省（Windows）：没有 /proc，改用 Win32 计数器。
+///
+/// @details 每一项独立探测，**取不到就不写该字段**——不把「拿不到」伪装成 0。
+///          与 Linux 分支的 fd_count 语义一致（libuv 的 uv_get_handle_count
+///          也是「失败不填值」）。
+/// @return 仅含真实采集到的字段的 JSON 对象文本；全部失败时返回 `{}`。
+std::string ProcessStats() {
     json::JsonBuilder out;
     out.BeginObject();
-    // step1: 工作集 / 提交大小 / 峰值工作集（GetProcessMemoryInfo）。
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = static_cast<DWORD>(sizeof(counters));
     if (::GetProcessMemoryInfo(::GetCurrentProcess(),
@@ -61,7 +66,6 @@ namespace {
         out.Key("vm_hwm_kb").Uint(
             static_cast<std::uint64_t>(counters.PeakWorkingSetSize) / 1024U);
     }
-    // step2: 句柄数（等价于 Linux 的 fd_count）；失败则保持字段缺失。
     DWORD handles = 0;
     if (::GetProcessHandleCount(::GetCurrentProcess(), &handles) != 0) {
         out.Key("fd_count").Uint(static_cast<std::uint64_t>(handles));
@@ -71,6 +75,142 @@ namespace {
 }
 
 }  // namespace
+
+// 非空 TU 标记：避免 -Wpedantic 报 empty translation unit；Windows 上本模块
+// 只有 ProcessStats 是真实实现，其余全是显式失败。
+inline constexpr bool kWin32Unsupported = true;
+[[maybe_unused]] const bool kWin32UnsupportedUsed = [] { return kWin32Unsupported; }();
+
+DebugServer& DebugServer::Instance() {
+    // 堆上常驻：与 Linux 实现一致，避开静态析构顺序问题。
+    static DebugServer* instance = new DebugServer();
+    return *instance;
+}
+
+DebugServer::DebugServer() {
+    std::lock_guard<std::mutex> lk(m_error_mutex);
+    m_last_error = UnsupportedReason();
+}
+
+DebugServer::~DebugServer() = default;
+
+std::string DebugServer::DefaultPath() {
+    // 没有 Unix socket：返回空串而不是编造一个不存在的路径。
+    return std::string();
+}
+
+bool DebugServer::Start(const std::string& path) {
+    (void)path;
+    std::lock_guard<std::mutex> lk(m_error_mutex);
+    m_last_error = UnsupportedReason();
+    m_running.store(false, std::memory_order_release);
+    return false;
+}
+
+void DebugServer::Stop() {
+    m_running.store(false, std::memory_order_release);
+}
+
+std::string DebugServer::path() const {
+    std::lock_guard<std::mutex> lk(m_path_mutex);
+    return m_path;
+}
+
+std::string DebugServer::last_error() const {
+    std::lock_guard<std::mutex> lk(m_error_mutex);
+    return m_last_error;
+}
+
+bool DebugServer::Register(const std::string& name, const std::string& description,
+                           DebugProvider provider) {
+    (void)name;
+    (void)description;
+    (void)provider;
+    return false;
+}
+
+bool DebugServer::Unregister(const std::string& name) {
+    (void)name;
+    return false;
+}
+
+std::vector<std::string> DebugServer::Components() const { return {}; }
+
+DumpPayload DebugServer::Dump(const std::string& component) const {
+    (void)component;
+    return DumpPayload::Unavailable("platform-unsupported");
+}
+
+std::string DebugServer::HandleCommand(const std::string& line) {
+    (void)line;
+    return std::string("GO2CPP-DEBUG/1 error platform-unsupported\n");
+}
+
+std::string DebugServer::HandleJsonCommand(const std::string& line) {
+    (void)line;
+    return std::string("{\"ok\":false,\"error\":\"platform-unsupported\"}\n");
+}
+
+std::uint16_t DebugServer::DefaultHttpPort() { return 0; }
+
+std::string DebugServer::http_last_error() const {
+    std::lock_guard<std::mutex> lk(m_http_error_mutex);
+    return m_http_last_error;
+}
+
+std::string DebugServer::HandleHttpRequest(const std::string& target) const {
+    (void)target;
+    return std::string("{\"ok\":false,\"error\":\"platform-unsupported\"}");
+}
+
+// ---------------------------------------------------------------------------
+// 便捷注册函数：Linux 上把被观测对象挂进 DebugServer 的 provider 表；
+// Windows 上 DebugServer 不可用，因此一律返回 false（调用方可据此知道 dump
+// 里不会出现该组件，而不是假装注册成功）。
+// ---------------------------------------------------------------------------
+bool RegisterScheduler(const std::string& name, Scheduler& scheduler) {
+    (void)name;
+    (void)scheduler;
+    return false;
+}
+
+bool RegisterIOManager(const std::string& name, io::IOManager& manager) {
+    (void)name;
+    (void)manager;
+    return false;
+}
+
+bool RegisterMutex(const std::string& name, sync::Mutex& mutex) {
+    (void)name;
+    (void)mutex;
+    return false;
+}
+
+bool RegisterConditionVariable(const std::string& name,
+                               sync::ConditionVariable& condition) {
+    (void)name;
+    (void)condition;
+    return false;
+}
+
+bool RegisterParkingCondition(const std::string& name,
+                              core::ParkingCondition& condition) {
+    (void)name;
+    (void)condition;
+    return false;
+}
+
+bool RegisterFiber(const std::string& name, Fiber& fiber) {
+    (void)name;
+    (void)fiber;
+    return false;
+}
+
+bool RegisterEventRing(const std::string& name) {
+    (void)name;
+    return false;
+}
+
 }  // namespace go2cpp::debug
 
 #else

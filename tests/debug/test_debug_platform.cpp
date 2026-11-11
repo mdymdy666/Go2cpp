@@ -3,12 +3,12 @@
  * @brief Cross-platform contract tests for the debug module.
  *
  * Windows:
- * - DebugServer (Unix domain socket + /proc) is not built: CMake excludes
- *   src/debug/debug_server.cpp with `if (NOT WIN32)`.  Calling
- *   `DebugServer::Instance()` therefore fails at LINK time (LNK2019), not at
- *   run time.  This file proves the declaration still exists using an
- *   unevaluated `decltype` (no odr-use, no symbol reference) and asserts the
- *   only linkable entry point, `RegisterTimer`, fails explicitly.
+ * - DebugServer (Unix domain socket + /proc) has no usable implementation, but
+ *   src/debug/debug_server.cpp IS part of the Windows build (2026-11-11
+ *   de-gated): every public symbol exists and fails explicitly with
+ *   "platform-unsupported".  The old failure mode was LNK2019 at link time;
+ *   it is now a run-time contract asserted by
+ *   TestDebugServerWindowsContract().
  * - /proc-dependent APIs are POSIX-only.  The Windows failure mode is a
  *   missing symbol, not a runtime error code; no `kPlatformUnsupported`
  *   value is fabricated here.
@@ -77,10 +77,9 @@ static_assert(std::is_same_v<std::underlying_type_t<ErrorCode>, std::int32_t>,
               "ErrorCode must stay the 32-bit public error vocabulary");
 
 #if defined(_WIN32)
-// Compile-time guard 2: DebugServer stays declared on Windows even though its
-// implementation is excluded from the build.  decltype() is an unevaluated
-// context: it proves the declaration exists without odr-using Instance(), so
-// this translation unit still links on Windows.
+// Compile-time guard 2: DebugServer stays declared AND implemented on Windows
+// (explicit-failure stub).  decltype() is an unevaluated context here; the
+// run-time contract is covered by TestDebugServerWindowsContract().
 static_assert(
     std::is_same_v<decltype(go2cpp::debug::DebugServer::Instance()),
                    go2cpp::debug::DebugServer&>,
@@ -296,6 +295,62 @@ void TestRingOverwriteNewest() {
     go2cpp::debug::SetDebugEventSampleEvery(0, 0);
 }
 
+#if defined(_WIN32)
+// ---------------------------------------------------------------------------
+// DebugServer on Windows: 全部公开符号存在，且每个入口都是**显式失败**。
+//
+// 这正是 2026-11-11 拆门的目的：拆之前 Windows 上调用 Instance() 直接
+// LNK2019（连测都写不出来）；拆之后必须能在运行期断言「失败且说清原因」。
+// 若有人把某个桩改成返回成功，下面的断言会立刻变红。
+// ---------------------------------------------------------------------------
+void TestDebugServerWindowsContract() {
+    go2cpp_tests::announce(
+        "debug-platform: DebugServer Windows explicit failure");
+    using go2cpp::debug::DebugServer;
+
+    DebugServer& server = DebugServer::Instance();
+    GO2CPP_CHECK(!server.running());
+    GO2CPP_CHECK(server.path().empty());
+    GO2CPP_CHECK(DebugServer::DefaultPath().empty());
+
+    GO2CPP_CHECK(!server.Start());
+    GO2CPP_CHECK(!server.running());
+    const std::string error = server.last_error();
+    GO2CPP_CHECK(!error.empty());
+    GO2CPP_CHECK(error.find("platform-unsupported") != std::string::npos);
+
+    // 注册/卸载/组件列表：全部显式失败，且 provider 一次都不被调用。
+    int provider_calls = 0;
+    GO2CPP_CHECK(!server.Register("probe", "never registered", [&]() {
+        ++provider_calls;
+        return DumpPayload{};
+    }));
+    GO2CPP_CHECK(!server.Unregister("probe"));
+    GO2CPP_CHECK(server.Components().empty());
+    GO2CPP_CHECK(provider_calls == 0);
+
+    // Dump：返回 Unavailable，而不是「空但成功」。
+    const DumpPayload payload = server.Dump("probe");
+    GO2CPP_CHECK(!payload.available);
+    GO2CPP_CHECK(payload.reason == "platform-unsupported");
+
+    // 两个命令入口：返回结构化错误串，不是成功响应。
+    GO2CPP_CHECK(server.HandleCommand("STATUS").find("platform-unsupported") !=
+                 std::string::npos);
+    GO2CPP_CHECK(server.HandleJsonCommand("{\"cmd\":\"status\"}").find(
+                     "platform-unsupported") != std::string::npos);
+
+    // HTTP 探针同样不可用：端口 0、请求返回错误对象。
+    GO2CPP_CHECK(DebugServer::DefaultHttpPort() == 0);
+    GO2CPP_CHECK(server.http_last_error().empty());
+    GO2CPP_CHECK(server.HandleHttpRequest("/debug/status").find(
+                     "platform-unsupported") != std::string::npos);
+
+    server.Stop();  // 幂等：没运行过也不崩
+    GO2CPP_CHECK(!server.running());
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -311,6 +366,9 @@ int main() {
     );
     TestEventCodesNotErrorCodes();
     TestRegisterTimerContract();
+#if defined(_WIN32)
+    TestDebugServerWindowsContract();
+#endif
     TestWriteDumpFileOverwrite();
     if (EventRing::Enabled()) {
         TestRingOverwriteNewest();
