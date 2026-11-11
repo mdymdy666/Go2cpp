@@ -243,7 +243,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R23 | 11-12 06:30 | 文件作用域 `WinsockInit`（asio 模式）：**初始化不再崩**，崩溃转移到后续路径 | 🟡 `b3dafbe` |
 | R24 | 11-12 07:00 | 逐点 trace 定位：`Listen` 7 点全过 → `LocalEndpoint` 4 点全过 → 崩在 `Connect` 的 `::connect(...)` 调用处 | 🟡 |
 | R25 | 11-12 07:30 | 细 trace 排除了 3 个候选：`NI_MAXHOST=1025`、`connect` 参数 `fd=268 len=16 family=2` 全正常、**`::connect` 正常返回 `rc=-1`** → 崩在返回之后 | 🟡 |
-| R26 | ⏳ | 崩在 `connect rc=-1` 之后：`errno` 读（Windows 上 connect 错误在 WSA 域）→ `WaitFor`/`continue`；给 `WaitFor` 与 `rc!=0` 分支加 trace | ⏳ |
+| R26 | 11-12 08:20 | **0xC0000409 真根因**：对 SOCKET 调 CRT `::close()`（13 处）→ 改成 `platform::CloseSocket`；connect 错误域改 `LastSocketError()`；崩溃消失 | ✅ `8d2a04a` |
+| R27 | ⏳ | `bento_test_transport` 剩余断言（崩溃已变成可观测失败，继续收窄） | ⏳ |
 
 ---
 
@@ -367,11 +368,24 @@ platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）�
 - **`::connect` 正常返回 `rc=-1`**，证明它内部没崩、也没栈溢出。
 - 所以崩溃在 `rc != 0` 分支之后：`const int connect_error = errno;` →
   判定 → `WaitFor(fd, POLLOUT, ...)` → `::poll`（Windows 走 `WSAPoll`）。
-- 注意：Windows 上非阻塞 `connect` 的失败码在 **WSA 域**（`WSAEWOULDBLOCK=10035`），
-  而该处读的是 `errno` —— 所以 `connect_error` 是陈旧值，很可能**不**等于
-  `EINPROGRESS/EWOULDBLOCK/EINTR`，于是走 `continue` 关掉 socket 并试下一个地址；
-  只剩一个地址时循环正常结束并返回 `kError`。这条路径不解释崩溃，下一轮给
-  `WaitFor` 与 `rc!=0` 两个分支各加 trace 继续收窄。
+**R26 突破：0xC0000409 的真根因是「对 SOCKET 调 CRT close()」**
+
+final trace：
+```
+[trace] connect-failed errno=0 wsa=10035
+```
+
+- `errno=0` / `WSAGetLastError()=10035`（WSAEWOULDBLOCK，非阻塞 connect 的正常返回）；
+- 代码读 `errno` 判非「进行中」→ 进入 `continue` 分支 → 执行
+  `(void)::close(ToNative(fd))`；
+- **Windows 的 `close()` 是 CRT 的 fd 关闭，作用在 SOCKET 上会破坏 CRT fd 表**，
+  最终以 `0xC0000409`（/GS 兜底）收场。
+
+修复：`tcp_transport.cpp` 的 13 处 `::close(ToNative(...))` 全改
+`platform::CloseSocket(...)`；`connect_error` 改 `LastSocketError()`
+（`WsaToErrno` 归一）。结果：Linux `bento_transport` **1010 checks PASS**；
+Windows 崩溃消失（`errno` 正确变成 11/EWOULDBLOCK），测试从「进程崩溃」退化为
+「可观测的断言失败」（`rc=1`，R27 继续收窄）。
 
 **R21 备注（bento_transport 的 44 个失败，未解决）**
 
