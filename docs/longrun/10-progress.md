@@ -324,6 +324,30 @@ README 索引与 v4 状态已对齐。下一步（大任务 2）：`09-turn-rela
 
 ---
 
+## 本轮（L12 · 2026-11-12 04:25）
+
+**目标**：case4 探针 + 查「3 客户端只 2 个在线」。
+
+**实测 A（case4 探针，已回滚）**：5/5 打印 `peers=3 accepted=3 hello_map=3` → **连接建立正常**，
+排除「从未建 peer」。但探针的 `fprintf+fflush` 本身拖慢时序，Linux 上直接引发 13 failures
+（10000ms peer_timeout 被踩），故**探针回滚**。
+
+**实测 B（判别 A：peer_timeout 10000→30000）**：Windows 仍 **1/5 PASS**（run5），无改善 → 回滚。
+
+**实测 C（判别 B：连接循环内给已连客户端补 `RunOnce(0)` 保心跳）**：Windows **0/5 PASS**，
+run1 case4 30.8s + 12 failures、run3 case6 **34.8s + `restart_send != kOk`**、run4/5 60s 零输出 → 回滚。
+
+**结论（三条否证）**：① 不是「从未建 peer」；② 不是 peer_timeout 太短；③ 不是「串行 Connect 期间不心跳」。
+失败集中在**可靠发送路径**：`Send` 偶发非 kOk（case4 广播 / case6 restart 后）+ `PumpUntil` 超时，
+与 L06 子 agent 的 [P1-②]（`channel.cpp:499-503` `SendNow` 失败被静默吞、仍返回 kOk）吻合；
+且 `BENTO_CHECK` 失败不中止，多个 5s 等待 + Stop 的 join 叠加 → 单用例 30s+、总时长 >60s。
+
+**下一轮**：直接查 `ReliableChannel::Pump/SendNow` 在 Windows 上的 sink 失败原因
+（`UdpSocket::SendTo` 返回 false 的码：WSAEWOULDBLOCK/WSAENOBUFS/WSAEMSGSIZE），
+在 `Pump` 里加「失败计数 + 最近错误码」暴露到 stats，用一次运行定位。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
