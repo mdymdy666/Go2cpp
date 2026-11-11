@@ -488,8 +488,24 @@ rename」矛盾，且违反「rename 前必须先把数据刷到介质」的持�
 // 2) rename 之后再刷父目录（见 T3 迁移方案第 3 条）。
 ```
 
-**不要**用 `_commit`：libuv 与 SQLite 都用 `FlushFileBuffers`，`_commit` 在
-`include.md` §1.1.5 NT4 已被判「近似但弱」。
+**关于 `_commit`（2026-11-11 裁决，推翻此前结论）**：
+
+此前本条写「不要用 `_commit`，libuv 与 SQLite 都用 `FlushFileBuffers`」——
+**这个论断不成立**，理由：
+
+1. **libuv / SQLite 用原生 `HANDLE`**，所以它们直接调 `FlushFileBuffers`；
+   本项目这条路径用的是 **CRT fd**（`::open` 得到的 `int`），`_commit` 就是
+   CRT 为「把该 fd 的 OS 缓冲区落盘」提供的入口；
+2. **MSDN 的 `_commit` 语义**：「forces the **operating-system buffer** associated
+   with `fd` to be written to disk」——刷的是 **OS 缓冲区**，与 `FlushFileBuffers` 同层，
+   **不是**「只刷 CRT 用户态缓冲区」；
+3. 本项目 `sstable.cpp` 用 `::write(fd_, ...)`（CRT 无缓冲写），**根本不存在
+   CRT 缓冲区**，所以「`_commit` 漏掉 CRT 缓冲」这个担心在这里无从谈起；
+4. `sstable.cpp:329-330` 的代码注释本来就写对了：「`_commit` 内部即 `FlushFileBuffers`」。
+
+**结论：代码用 `_commit` 是正确的**，`storage.md` 此前那条禁令作废。
+真正无法做到的是「rename 之后刷**目录项**」——那是另一件事（见 `01-dir-fsync.md`），
+与 `_commit` 无关。
 
 ### 3.4 T3 rename（306：1 点）
 

@@ -268,13 +268,15 @@ inline int fdatasync(int fd) noexcept { return ::_commit(fd); }    // :313
 
 | 行 | 原语 | 判定 | 论证 |
 |---|---|---|---|
-| 312 | `fsync` → `_commit` | 近似 | `_commit` 只把 **CRT 缓冲区**刷到 OS，不保证 `FlushFileBuffers` 的「元数据落盘」；目录没有 fd，`fsync(dir)` 在 Windows 无对应（必须 `FlushFileBuffers` 打开目录句柄，且需要 `FILE_FLAG_BACKUP_SEMANTICS`） |
-| 313 | `fdatasync` → `_commit` | 近似 | 同上；且 `fdatasync` 的「只刷数据不刷元数据」在 NTFS 上无法区分（`FlushFileBuffers` 两者都刷） |
+| 312 | `fsync` → `_commit` | **等价（文件级）** | ~~`_commit` 只把 CRT 缓冲区刷到 OS~~ **此判定已推翻**：MSDN 明确 `_commit` 刷的是 **operating-system buffer**，与 `FlushFileBuffers` 同层；UCRT 实现里 `_commit` 内部即调用 `FlushFileBuffers`。**目录**没有 fd 这一点仍然成立——`fsync(dir)` 在 Windows 无对应（须 `FlushFileBuffers` 打开目录句柄 + `FILE_FLAG_BACKUP_SEMANTICS`），那是 `WindowsCantDo/01-dir-fsync.md` 记录的另一件事 |
+| 313 | `fdatasync` → `_commit` | **近似** | 文件级等价同 312；但 `fdatasync` 的「只刷数据不刷元数据」在 NTFS 上无法区分（`FlushFileBuffers` 两者都刷）——这一条**仍然成立** |
 | 321 | `O_CLOEXEC` → `O_NOINHERIT` | 等价 | MinGW 的 `_open` 真正识别 `_O_NOINHERIT`（值 `0x4000`），句柄不被子进程继承；与 `FD_CLOEXEC` 同语义。**但只对 CRT fd 生效**，Win32 句柄还要 `SetHandleInformation(HANDLE_FLAG_INHERIT, 0)` |
 
 **迁移方案**：
-1. `fsync` 的 Windows 实现改成 **先 `_commit` 再 `FlushFileBuffers((HANDLE)_get_osfhandle(fd))`**
-   （`_commit` 只保证 CRT 层，`FlushFileBuffers` 才保证 NTFS 日志落盘）；
+1. ~~`fsync` 的 Windows 实现改成「先 `_commit` 再 `FlushFileBuffers`」~~
+   **该方案已撤回**：`_commit` 内部即 `FlushFileBuffers`，两者连调等于刷两遍。
+   **正确做法：CRT fd 路径直接用 `_commit(fd)`；已有原生 `HANDLE` 时用
+   `FlushFileBuffers(handle)`。二者择一，不要叠加。**
 2. 目录 `fsync` 的调用点（`src/storage/wal.cpp` 等）在 Windows 上**显式跳过**并记一条
    `kUnsupported` 日志——不要假装成功；
 3. `O_CLOEXEC` 保留，同时在 `src/os/file.cpp` 的 `Open` 里补
