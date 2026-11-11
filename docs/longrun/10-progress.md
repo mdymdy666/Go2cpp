@@ -438,6 +438,25 @@ case1 的某一步（L11 的 `[begin]` 显示能进 case1，但这次零输出�
 
 ---
 
+## 本轮（L17 · 2026-11-12 06:30）
+
+**改动（已提交，仅测试）**：case4 每次 `Connect` 后打印 `peers=<n> disc=<n> last=<reason>`。
+
+**Windows 5 次：1/5 PASS**（run4 20.4s）。**5/5 的三次 Connect 都是 `peers=1/2/3、disc=0`**
+→ 连接阶段 peer 全部在线，**彻底排除「连接后立即被踢」**。
+- run1：case4 **7182ms 通过**（无 `[c4]` 打印），60s 卡在 **case7（backpressure）**；
+- run2：case4 37810ms + 5 failures（`datagram_delivered<3`、`unicast not-connected`），
+  case7 1030ms，60s 卡在 case8；
+- run3/5：60s 超时、fails=0（同样卡 case7/8）。
+
+**结论**：case4 的 stream 广播已通过；剩余问题是 ①**不可靠广播（datagram）漏投 + unicast not-connected**；
+②**case7/case8 的等待链总预算超 60s**（case7 自带 30s 恢复预算 + 30s PumpUntil = 60s）。
+
+**下一轮**：把 case7 的 30s 恢复预算降到 5s、PumpUntil(30000) 降到 10s（总 <15s）；
+case8 的超时检查前移；并查 `Broadcast` 的 unreliable 分支为何漏投。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。

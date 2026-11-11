@@ -507,6 +507,11 @@ void TestMultiplePeersBroadcastAndIsolation() {
         BENTO_CHECK(client->SendReliable(kStreamChannel,
                                          MakePayload(static_cast<std::uint32_t>(i), 0x11, 32)));
         clients.push_back(std::move(client));
+        // 逐轮观测：第 2/3 个 Connect 时先连的 peer 是否已被服务端踢掉。
+        std::fprintf(stderr, "[c4] after connect %d: peers=%zu disc=%zu last=%s\n", i,
+                     server.peer_count(), events.DisconnectedCount(),
+                     events.LastDisconnectReason().c_str());
+        std::fflush(stderr);
     }
     // 连接事件与 hello 映射都必须在客户端持续 pump 下等待：可靠重传与心跳
     // 依赖 RunOnce，主线程 sleep 等待会让 peer 在服务端看起来「静默」。
