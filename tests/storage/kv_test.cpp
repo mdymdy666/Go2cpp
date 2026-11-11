@@ -370,6 +370,87 @@ void TestReopenAfterKill() {
   std::filesystem::remove_all(dir);
 }
 
+void TestClosedState() {
+  // Close 之后指针仍可能被调用方持有（嵌入式场景常见）：所有入口必须
+  // 返回确定的失败/空值，不能崩溃、不能继续写、不能留下 .log。
+  const std::string dir = go2cpp_test::MakeTempDir("closed");
+  auto db = KV::Open(dir);
+  CHECK(db != nullptr);
+  if (!db) {
+    return;
+  }
+  CHECK(db->Put("k", "v"));
+  db->Close();
+  std::string v;
+  CHECK(db->Get("k", &v) == false);
+  CHECK(db->Put("k2", "v2") == false);  // 关闭后写必须失败
+  CHECK(db->LastError().find("closed") != std::string::npos);
+  CHECK(!db->ok());
+  CHECK(db->Delete("k") == false);
+  WriteBatch batch;
+  batch.Put("a", "b");
+  CHECK(db->Write(batch) == false);
+  CHECK(db->NewIterator() == nullptr);
+  db->Flush();  // 关闭后 Flush 是 no-op，不得崩溃
+  db->Close();  // 二次关闭必须幂等
+  CHECK(db->Get("k2", &v) == false);
+  for (const auto& f : db->Files()) {
+    CHECK(f.size() < 4 || f.substr(f.size() - 4) != ".log");
+  }
+  db.reset();
+  std::filesystem::remove_all(dir);
+}
+
+void TestOptionsVariants() {
+  // use_mmap=false：POSIX 上走 pread 读入堆缓冲（Windows 本来就走这条），
+  // 之前没有任何测试覆盖；bloom 关闭时 MayContain 恒为 true，不能误判为
+  // 「键不存在」。两条路径都必须跨 flush/重开读回全部键。
+  for (const bool use_mmap : {false, true}) {
+    for (const int bloom : {0, 10}) {
+      const std::string dir = go2cpp_test::MakeTempDir("optvar");
+      Options opt;
+      opt.use_mmap = use_mmap;
+      opt.bloom_bits_per_key = bloom;
+      opt.memtable_size = 32 * 1024;
+      opt.block_size = 512;
+      {
+        auto db = KV::Open(dir, opt);
+        CHECK(db != nullptr);
+        if (!db) {
+          continue;
+        }
+        for (int i = 0; i < 2000; ++i) {
+          CHECK(db->Put(Key(i), Value(i)));
+        }
+        db->Flush();
+        for (int i = 0; i < 2000; ++i) {
+          std::string v;
+          CHECK(db->Get(Key(i), &v) && v == Value(i));
+        }
+        db.reset();
+      }
+      {
+        auto db = KV::Open(dir, opt);
+        CHECK(db != nullptr);
+        if (db) {
+          int bad = 0;
+          for (int i = 0; i < 2000; ++i) {
+            std::string v;
+            if (!db->Get(Key(i), &v) || v != Value(i)) {
+              ++bad;
+            }
+          }
+          CHECK(bad == 0);
+          std::string v;
+          CHECK(db->Get(Key(9999), &v) == false);
+          db.reset();
+        }
+      }
+      std::filesystem::remove_all(dir);
+    }
+  }
+}
+
 }  // namespace
 
 /**
@@ -416,6 +497,8 @@ int main() {
   TestOverwriteDeleteReverse();
   TestReopenAfterKill();
   TestSSTableDeleteOnClose();
+  TestClosedState();
+  TestOptionsVariants();
   std::printf("kv_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

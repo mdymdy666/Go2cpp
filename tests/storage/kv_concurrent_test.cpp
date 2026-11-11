@@ -14,6 +14,7 @@ int main() {
 #include "go2cpp/storage/kv.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -235,6 +236,102 @@ void TestIterateWhileWriting() {
   std::filesystem::remove_all(dir);
 }
 
+// P0 回归：Get 的快速路径（mutable 命中）必须与 FlushLocked 的旧表回收
+// 互斥。读者只持裸指针、不注册 epoch 时，Flush 末尾的 epoch_.Reclaim 会把
+// 「没有活跃读者」当成真的，在 Lookup 进行中 delete 旧 MemTable——ASan
+// heap-use-after-free（释放点 kv.cpp FlushLocked 的 epoch_.Reclaim）。
+// 64KB key 让 Lookup 的 Hash32+memcmp 跨越数微秒，放大窗口。
+void TestGetDuringFlush() {
+  const std::string dir = go2cpp_test::MakeTempDir("conc_get_flush");
+  Options opt;
+  opt.memtable_size = 256 * 1024;
+  opt.max_sstables = 8;
+  auto db = KV::Open(dir, opt);
+  CHECK(db != nullptr);
+  if (!db) {
+    return;
+  }
+  const std::string big_key(64 * 1024, 'K');
+  CHECK(db->Put(big_key, std::string(64, 'v')));
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> errors{0};
+  std::atomic<long> reads{0};
+  std::thread writer([&] {
+    int round = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      for (int i = 0; i < 200; ++i) {
+        db->Put("w" + std::to_string((round * 200 + i) % 512),
+                std::string(512, 'w'));
+      }
+      db->Flush();
+      ++round;
+    }
+  });
+  std::vector<std::thread> readers;
+  for (int t = 0; t < 4; ++t) {
+    readers.emplace_back([&] {
+      std::string v;
+      while (!stop.load(std::memory_order_relaxed)) {
+        if (db->Get(big_key, &v) && v.size() != 64) {
+          ++errors;
+        }
+        reads.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  stop.store(true, std::memory_order_relaxed);
+  writer.join();
+  for (auto& th : readers) th.join();
+  CHECK(errors.load() == 0);
+  CHECK(reads.load() > 0);
+  db->Close();
+  std::filesystem::remove_all(dir);
+}
+
+// P1 回归：GetStats 读 mutable_（非原子 unique_ptr）与写路径的重新赋值/
+// Arena 分配存在 data race（TSAN 实测）。Stats 必须在 mu_ 下取一致视图。
+void TestStatsDuringFlush() {
+  const std::string dir = go2cpp_test::MakeTempDir("conc_stats");
+  Options opt;
+  opt.memtable_size = 32 * 1024;  // 频繁 flush
+  auto db = KV::Open(dir, opt);
+  CHECK(db != nullptr);
+  if (!db) {
+    return;
+  }
+  std::atomic<bool> stop{false};
+  std::atomic<int> errors{0};
+  std::thread writer([&] {
+    int i = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      if (!db->Put("k" + std::to_string(i % 64), std::string(300, 'x'))) {
+        ++errors;
+      }
+      ++i;
+    }
+  });
+  std::vector<std::thread> staters;
+  for (int t = 0; t < 2; ++t) {
+    staters.emplace_back([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        const auto s = db->GetStats();
+        if (s.memtable_bytes > (1ull << 30)) {
+          ++errors;  // 明显异常的值说明读到了撕裂状态
+        }
+      }
+    });
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  stop.store(true, std::memory_order_relaxed);
+  writer.join();
+  for (auto& th : staters) th.join();
+  CHECK(errors.load() == 0);
+  db->Close();
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -242,6 +339,8 @@ int main() {
   TestReadWriteMix();
   TestConcurrentDeletes();
   TestIterateWhileWriting();
+  TestGetDuringFlush();
+  TestStatsDuringFlush();
   std::printf("kv_concurrent_test: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;
