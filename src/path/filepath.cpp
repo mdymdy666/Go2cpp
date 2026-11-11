@@ -743,15 +743,20 @@ std::string Clean(std::string_view path) {
 
 std::pair<std::string, std::string> Split(std::string_view path) {
 #ifdef _WIN32
+    // 与 Go 1.4 filepath.Split 对齐：搜索下界是**卷名之后**，不是 0。
+    // 否则 `Split("C:")` 会返回 ("", "C:")；Go 返回 ("C:", "")。
+    const std::size_t vol_len = WinVolumeLen(path);
     std::size_t i = path.size();
-    while (i > 0) {
+    while (i > vol_len) {
         --i;
         if (path[i] == '\\' || path[i] == '/') {
             return {std::string(path.substr(0, i + 1)),
                     std::string(path.substr(i + 1))};
         }
     }
-    return {std::string{}, std::string(path)};
+    // 无分隔符：整串（含卷名）都是 file，dir 为空。
+    // 卷名本身要留在 dir 侧——Go 的 `path[:i+1]` 在 i < vol_len 时返回整段卷名。
+    return {std::string(path.substr(0, vol_len)), std::string(path.substr(vol_len))};
 #else
     return go2cpp::path::Split(path);
 #endif
@@ -779,13 +784,24 @@ std::string Base(std::string_view path) {
     if (path.empty()) {
         return ".";
     }
+    // 与 Go 1.4 filepath.Base 对齐：先去掉**尾部**分隔符（含 `C:\` 的那个 `\`）。
+    // step1: 去尾部分隔符
     while (!path.empty() && (path.back() == '\\' || path.back() == '/')) {
         path.remove_suffix(1);
     }
+    // step2: **剥掉卷名** —— Go 的 `path = path[len(VolumeName(path)):]`。
+    // 没有这一步，`Base("C:\\")` 会返回 "C:"；Go 返回 "\\"
+    // （卷名被剥光后为空，落到下面的「只剩分隔符」分支）。
+    const std::size_t vol_len = WinVolumeLen(path);
+    if (vol_len > 0 && vol_len <= path.size()) {
+        path.remove_prefix(vol_len);
+    }
+    // step3: 取最后一个分隔符之后
     const std::size_t i = path.find_last_of("\\/");
     if (i != std::string_view::npos) {
         path.remove_prefix(i + 1);
     }
+    // step4: 空 → 说明原串只有卷名/分隔符，Go 返回单个分隔符
     if (path.empty()) {
         return "\\";
     }
@@ -797,7 +813,12 @@ std::string Base(std::string_view path) {
 
 std::string Dir(std::string_view path) {
 #ifdef _WIN32
-    return Clean(Split(path).first);
+    // 与 Go 1.4 filepath.Dir 对齐：`return vol + Clean(path[len(vol):i+1])`。
+    // 只做 `Clean(Split(path).first)` 会丢掉卷名 —— `Dir("C:")` 会变成 "."，
+    // Go 返回 "C:."（卷名 + Clean("") 的 "."）。
+    const std::size_t vol_len = WinVolumeLen(path);
+    const std::string vol(path.substr(0, vol_len));
+    return vol + Clean(Split(path).first.substr(vol_len));
 #else
     return go2cpp::path::Dir(path);
 #endif
