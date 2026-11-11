@@ -391,6 +391,30 @@ case1 的某一步（L11 的 `[begin]` 显示能进 case1，但这次零输出�
 
 ---
 
+## 本轮（L15 · 2026-11-12 05:40）
+
+**目标**：Disconnect reason + 时间戳。
+
+**改动（已提交，仅测试）**：`PeerEvents::Install` 的断开回调打印
+`[event] disconnect peer=<id> reason=<peer timeout|hello timeout|removed> @<NowMs>`。
+
+**Windows 5 次（60s 预算，全部 0/5）——关键时间线**：
+```
+[event] disconnect peer=1 reason=removed      @34092767   ← case1 的 Stop
+[event] disconnect peer=1 reason=peer timeout @34103008   ← case4 的 client0
+[event] disconnect peer=2 reason=peer timeout @34103008
+[event] disconnect peer=3 reason=peer timeout @34103008   ← 与上一行同刻，距 removed 10241ms
+```
+- `peer timeout` 与 case4 的 `peer_timeout_ms=10000` **精确吻合**；
+- 3 个 peer 在**同一时刻**超时 → 连接建立后它们**再没有被服务端听到**（客户端不 pump 就不发心跳）；
+- run1–4 仍 60s 零输出（无 `[c4]`、无 `[case]`）→ 卡在 case4 的某个 5s 等待链 + Stop join 的叠加。
+
+**结论**：case4 的失败链是「连接后客户端不 pump → 10s 后服务端集体踢 peer → 广播 0 投递」。
+**下一轮**：case4 的连接循环里每轮对已连客户端 `RunOnce(2)` 且服务端 `RunFor(1)`（有界、非阻塞），
+并把 3 个 `PumpClientsUntil` 的超时从 5s 降到 2s，验证是否 5/5 稳定。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。

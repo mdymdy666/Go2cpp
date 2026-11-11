@@ -240,9 +240,17 @@ struct PeerEvents {
             connected.push_back(peer);
         });
         server.OnPeerDisconnected([this](std::uint32_t peer, const char* reason) {
-            std::lock_guard<std::mutex> lock(mutex);
-            disconnected.emplace_back(peer,
-                                      reason == nullptr ? std::string() : std::string(reason));
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                disconnected.emplace_back(peer,
+                                          reason == nullptr ? std::string() : std::string(reason));
+            }
+            // 诊断：断开原因与相对时间，用来区分 peer timeout / hello timeout /
+            // removed（Stop）。stderr 无缓冲，卡死时可看到最后一条。
+            std::fprintf(stderr, "[event] disconnect peer=%u reason=%s @%llu\n", peer,
+                         reason == nullptr ? "(null)" : reason,
+                         static_cast<unsigned long long>(go2cpp::bento::NowMs()));
+            std::fflush(stderr);
         });
     }
 
