@@ -1864,3 +1864,74 @@ latest（服务重启）→ `resume_gap`，客户端走 REST 全量刷新。
   （实测 67%），容易迷失「当前该做什么」；本文件是**外部记忆**，会话恢复时先读它即可。
 - 约定：开始/完成/卡住/草稿都要更新；完成项记 commit hash；不写长篇过程复述。
 - 强制：**任何 agent 接手本项目前，先读该文件再动手**。
+
+---
+
+## 2026-11-11 协调子智能体的教训（附本项目具体证据）
+
+> 一轮开了 5 个子 agent，**4 个纠正了父 agent 的事实前提**。
+> 每个案例都附「父 agent 说的 / 实测是什么 / 怎么发现的」，便于复查。
+
+### 案例 1：Windows 侧占位不是「返回错误」，是「零符号」
+
+- **父 agent 说的**：「`src/os/file.cpp` 的 Windows 分支返回 `kWin32Unsupported` 错误」
+- **实测**：`:12-19` 只有 `inline constexpr bool kWin32Unsupported = true;`，
+  **不定义任何 API**。`nm` 检查 `go2cpp_os.lib`（1287 个已定义符号）：
+  ```
+  MessageQueue = 0    File::Open = 0    ReadDir = 0    DefaultProcessBackend = 0
+  ```
+- **后果**：Windows 上这些 API **一调就 `LNK2019`**，比运行时崩溃更早。
+  测试**根本写不出来**（引用符号就链接失败）。
+- **教训**：「占位」有两种形态——**返回错误**（可用）和**零符号**（不可用）。
+  后者会让调用方无法优雅降级，只能整段 `#if` 排除，这正是「跨平台只是文档上的」的成因。
+
+### 案例 2：用现代 Go 的印象套 go14 源码
+
+- **父 agent 给的提示**：关注 `net.Resolver`、`PreferGo`、`Dialer.Control`、`MultipathTCP`、
+  `File.SetDeadline`、`MkdirTemp`、`O_BINARY`
+- **实测**：这些**分别是 Go 1.5 / 1.17 / 1.11 / 1.21 / 1.10 / 1.16 / 1.8+** 才有的，
+  **go14 一个都没有**。Go 1.4 的 `Dialer` 只有 5 个字段。
+- **教训**：**参考哪个版本的源码，就必须读那个版本的源码**，不能拿今天的印象去套。
+
+### 案例 3：`_commit` 与 `FlushFileBuffers` 的误判
+
+- **父 agent 的判断**：文档说「不要用 `_commit`，libuv/SQLite 都用 `FlushFileBuffers`」，
+  于是准备改代码
+- **实测**：MSDN 明确 `_commit` 刷的是 **operating-system buffer**，与 `FlushFileBuffers` 同层；
+  且 `sstable.cpp` 用的是 `::write()`（**CRT 无缓冲写**），根本没有 CRT 缓冲区
+- **结论**：**代码是对的，两份文档都错**。改文档，不改代码。
+
+### 案例 4：`futex` 不该学 Go 1.4
+
+- **父 agent 的判断**：按 Go 1.4 的做法，把 `futex.hpp` 换成事件对象
+- **实测**：项目已用 **`WaitOnAddress`**（Windows 8+ 内核级 futex）+ 动态解析 + `FutexAvailable()`
+  探测 + Win7 降级，**比 Go 1.4 的事件对象模拟先进一代**。
+  且 `wake_event` 的 `NativeHandle` 被 `io_backend_wsa_poll` 当内核句柄用，
+  `std::condition_variable` 没有句柄可返回。
+- **教训**：**参考开源实现时，要区分「它的架构选择」和「它受时代限制的妥协」。**
+
+### 案例 5：「查不到」不等于「不存在」
+
+- **父 agent 的判断**：`DEAD-CODE-AUDIT.md` 引用的 `e1cfab5a` 用 `git cat-file -t` 查不到 →
+  标成「[hash 已失效]」
+- **实测**：`list_agents` 显示 `e1cfab5a-... [死代码清理 49 头 16 cpp]` ——
+  **它是 subagent 的 session id，不是 commit hash**
+- **教训**：下「不存在」判断前先确认**引用的类型**，否则会拿错检查手段去证伪。
+
+### 案例 6：变异验证的「红」必须是真红
+
+- **父 agent 给的变异位置**：把 R1 修复的 `std::max(1, ...)` 改成 `std::min(...)`
+- **agent 实测**：**这样不触发忙循环**，要改 `:211` 的早返回才行
+- **教训**：**变异必须真的能复现 bug**，否则那个「红」是假的，等于没验证。
+  父 agent 从 diff 推断的变异位置不可靠，应让 agent 自己找。
+
+### 落地要求（本项目）
+
+写进子 agent prompt 的事实，按此格式：
+
+```
+【已实测】<事实>（证据：文件:行 / 命令输出）
+【待核实】<我的推断>（请先用实测确认，不要照搬）
+```
+
+不写「无 src/」「有 13 个 cpp」这类**没数过就写**的数字。
