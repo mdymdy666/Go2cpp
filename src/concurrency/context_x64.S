@@ -18,17 +18,28 @@
     .type go2cpp_context_make,@function
 go2cpp_context_make:
     # rdi = stack bottom, rsi = stack size, rdx = entry function.
-    addq %rsi, %rdi
-    movq %rdi, %rax
+    # 失败时返回空句柄（契约见 detail/context_backend.hpp）：上层据此把
+    # Fiber 创建转成 Failed，而不是带着 rsp=0 去 resume。
+    cmpq $512, %rsi            # 72 字节帧 + 16 对齐余量 + 入口调用余量
+    jb .Lgo2cpp_make_fail
+    leaq (%rdi,%rsi), %r8      # r8 = stack top（保留 rdi 供越界校验）
+    movq %r8, %rax
     andq $-16, %rax
-    subq $56, %rax
+    subq $72, %rax
+    cmpq %rdi, %rax            # 对齐后的帧底不得低于栈底
+    jb .Lgo2cpp_make_fail
 
-    # Saved callee-saved registers: r12,r13,r14,r15,rbx,rbp.
-    movq %rdx, 32(%rax)
+    movq %rdx, 48(%rax)        # rbx 槽 = entry（新布局 rbx 在 +48）
     leaq go2cpp_context_entry(%rip), %rcx
-    movq %rcx, 48(%rax)
+    movq %rcx, 64(%rax)        # 返回地址槽 = 入口 trampoline
     leaq go2cpp_context_end(%rip), %rcx
-    movq %rcx, 40(%rax)
+    movq %rcx, 56(%rax)        # rbp 槽 = entry 返回后的兜底落点
+    stmxcsr 0(%rax)            # 新上下文继承创建者的浮点控制环境
+    fnstcw 8(%rax)
+    ret
+
+.Lgo2cpp_make_fail:
+    xorl %eax, %eax
     ret
 
 go2cpp_context_entry:
@@ -56,17 +67,23 @@ go2cpp_context_jump:
     pushq %r15
     pushq %r14
     pushq %r13
-    pushq %r12
-    movq %rsp, %rax
-    movq %rdi, %rsp
+    pushq %r12                 # RSP = R - 48
+    subq $16, %rsp             # RSP = R - 64：MXCSR + x87 CW
+    stmxcsr 0(%rsp)
+    fnstcw 8(%rsp)
+    movq %rsp, %rax            # 本上下文句柄 = 本帧底
+    movq %rdi, %rsp            # 切到目标帧
 
+    ldmxcsr 0(%rsp)
+    fldcw 8(%rsp)
+    addq $16, %rsp             # 跳过浮点控制槽 -> r12 槽
     popq %r12
     popq %r13
     popq %r14
     popq %r15
     popq %rbx
     popq %rbp
-    popq %r8
+    popq %r8                   # 返回地址 / 入口 trampoline
 
     # Return Transfer{saved_context, data} in rax/rdx.
     movq %rsi, %rdx

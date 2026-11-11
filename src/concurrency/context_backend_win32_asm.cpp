@@ -79,9 +79,14 @@ namespace {
 constexpr std::size_t kFrameBytes = 384;   ///< new_sp 到 stack_top 的字节数
 constexpr std::size_t kRetOffset = 336;    ///< RET 槽相对 new_sp 的偏移
 constexpr std::size_t kEntryOffset = 64;   ///< ENTRY 槽（首次进入的入口）
-constexpr std::size_t kGuardReserve = 8U * 1024U;  ///< 与 CTX_GUARD 一致
+/// @brief 创建期保留量，取 CTX_GUARD 的上限值。
+/// @details 运行时实际 guard 由汇编按 min(CTX_GUARD, (hi-lo)/8) 收缩，
+///          因此这里只需要保证「创建出来的栈放得下帧 + 上限 guard」。
+constexpr std::size_t kGuardReserve = 8U * 1024U;
 
 /// @brief 本后端能接受的最小栈：帧 + guard 余量 + 一次入口调用。
+/// @details 32 KiB 配合自适应 guard（32/8 = 4 KiB）后仍保留 28 KiB 可用
+///          深度；固定 8 KiB 的旧语义在这里会误杀 24 KiB 以上的合法栈。
 constexpr std::size_t kMinStackBytes = 32U * 1024U;
 
 extern "C" {

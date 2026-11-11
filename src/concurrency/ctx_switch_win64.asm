@@ -81,9 +81,10 @@ CTX_SAVE_SP_ARG EQU 320
 CTX_RET         EQU 336
 CTX_FRAME       EQU 384
 CTX_SHADOW      EQU 40
-; Minimum distance kept between the incoming RSP and the stack limit. 8 KiB is
-; enough for one entry frame plus the diagnostic path, and small enough that a
-; legitimately shallow stack is never rejected.
+; Upper bound on the distance kept between the incoming RSP and the stack
+; limit. The effective guard is min(CTX_GUARD, (hi-lo)/8): 8 KiB is enough for
+; one entry frame plus the diagnostic path on a normal stack, while an 8 KiB
+; fixed floor would reject legitimate yields on the 32 KiB minimum stack.
 CTX_GUARD       EQU 8192
 
 .code
@@ -160,26 +161,43 @@ go2cpp_ctx_jump PROC
     mov     rax, qword ptr gs:[01478h]
     mov     qword ptr [rsp + CTX_TEB_DEALLOC], rax
 
-    mov     qword ptr [rcx], rsp
+    ; step4: validate the target frame BEFORE touching RSP. RDX is the target
+    ; frame address, so [rdx+off] needs no stack switch at all. Validating
+    ; after `mov rsp,rdx` was wrong: the very first load [rsp+CTX_LO] would
+    ; fault on an unmapped/deallocated frame, and by then RSP already points
+    ; into the bad stack, so the software guard could never run and the
+    ; failure degraded to a context-free AV.
+    ;
+    ; R11 holds save_sp because R10/RAX/RCX are used as temporaries here.
+    ; A rejected target leaves *save_sp untouched and RSP unchanged.
+    mov     r11, rcx
+    mov     r10, qword ptr [rdx + CTX_LO]
+    mov     rcx, qword ptr [rdx + CTX_HI]
+    cmp     r10, rcx
+    jae     ctx_stackguard_fail
+    cmp     rdx, rcx
+    jae     ctx_stackguard_fail
+    cmp     rdx, r10
+    jb      ctx_stackguard_fail
+    ; Guard shrinks with the stack: min(CTX_GUARD, (hi-lo)/8). A fixed 8 KiB
+    ; on the 32 KiB minimum stack ate 25% of it, so a *legitimate* yield after
+    ; using 24 KiB was rejected with INT3.
+    mov     rax, rcx
+    sub     rax, r10
+    shr     rax, 3
+    cmp     rax, CTX_GUARD
+    jbe     ctx_guard_ready
+    mov     rax, CTX_GUARD
+ctx_guard_ready:
+    add     rax, r10
+    cmp     rdx, rax
+    jb      ctx_stackguard_fail
+
+    ; step5: publish this frame and switch stacks.
+    mov     qword ptr [r11], rsp
     mov     rsp, rdx
 
-    ; step5a: software stackguard. A user-allocated stack never produces
-    ; STATUS_STACK_OVERFLOW on Windows, so this is the only reliable signal.
-    mov     rax, qword ptr [rsp + CTX_LO]
-    mov     rcx, qword ptr [rsp + CTX_HI]
-    cmp     rax, rcx
-    jae     ctx_stackguard_fail
-    cmp     rsp, rcx
-    jae     ctx_stackguard_fail
-    cmp     rsp, rax
-    jb      ctx_stackguard_fail
-
-    mov     rax, qword ptr [rsp + CTX_LO]
-    add     rax, CTX_GUARD
-    cmp     rsp, rax
-    jb      ctx_stackguard_fail
-
-    ; step5b: install the target's TEB stack fields. Strictly symmetric with
+    ; step6: install the target's TEB stack fields. Strictly symmetric with
     ; step3 -- every path that leaves this context has stored its own three
     ; values in its own frame, so every path that enters restores them.
     mov     rax, qword ptr [rsp + CTX_TEB_BASE]

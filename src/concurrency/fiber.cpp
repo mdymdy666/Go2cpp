@@ -283,7 +283,10 @@ inline detail::Transfer JumpContextFast(detail::Context target,
 /// 必须用 `DeleteFiber` 归还。`include/**` 不归本域（不能新增 `DestroyContext`
 /// API），所以在 fiber.cpp 内本地化这段平台适配。
 /// @param context [in] 由 `MakeContext` 返回的句柄；可为 nullptr（无操作）。
-/// @note 只能在创建它的线程上调用；上层保证 fiber 完成/析构发生在 owner 线程。
+/// @note 目标 fiber **不得正在运行**：MSDN 明确「删除正在运行的 fiber 会让
+///       运行它的线程异常终止（栈已释放）」。除此之外 DeleteFiber 并不要求
+///       在创建线程上调用——跨线程删除已完成/已挂起的 fiber 是允许的。
+///       上层保证回收发生在 fiber 进入终态且无人 resume 之后。
 inline void ReleaseFiberContext(detail::Context context) noexcept {
 // native 后端用 CreateFiber 分配了独立栈，必须 DeleteFiber；asm 后端的
 // 上下文就是 FiberStack 上的帧，栈由 FiberStack 负责，没有可释放的句柄。
@@ -2210,6 +2213,23 @@ struct Fiber::Impl {
                 return false;
             }
             m_scheduler_parent_bound = true;
+#if defined(_WIN32) && !defined(GO2CPP_FIBER_BACKEND_ASM)
+            // native 后端（CreateFiber）的上下文块只能在创建它的线程上
+            // SwitchToFiber：跨线程时或静默 NO-OP、或切进别人的栈
+            // （0xC0000005）。但调度器的 GMP 语义允许 G 迁移，两者冲突的
+            // 结果是「G 被别的 M 取到 -> 这里判 Failed」，一个只做 yield 的
+            // 任务会在 >=2 个 M 下随机失败。
+            //
+            // 修法：首次受管恢复时把 G 钉到当前 M。此后调度器的
+            // locked_elsewhere()/redirect_locked() 只会把该 G 投回这个 M 的
+            // 定向槽，跨线程恢复从「运行时随机失败」变成「不会被尝试」，
+            // 而 pinned_redirects 指标让这一平台约束可观测。
+            // asm 后端不进入此分支：它只保存/恢复寄存器，天生支持迁移。
+            if (s_main_execution.machine_id != 0) {
+                m_record->locked_machine.store(s_main_execution.machine_id,
+                                               std::memory_order_release);
+            }
+#endif
         }
         // 调度器已串行化同一个 G：已挂起且本线程可增长栈就绪时走热路径，
         // 不再重新校验父级，也不付通用路径的循环与额外状态读。
@@ -2663,6 +2683,14 @@ struct Fiber::Impl {
             }
             m_context = detail::MakeContext(const_cast<void*>(m_stack->bottom()),
                                             m_stack->usable_size(), &Impl::entry);
+            if (m_context == nullptr) {
+                // 后端在栈容量不足（放不下初始帧 + 16 字节对齐余量）时
+                // 返回空句柄（契约见 detail/context_backend.hpp "创建失败
+                // 返回空句柄"）。继续带 nullptr 上下文 resume 会以 rsp=0
+                // 崩溃，因此必须在这里变成 Failed（外层 catch 记录失败）。
+                throw std::logic_error(
+                    "Fiber context creation failed: stack too small");
+            }
 #if defined(_WIN32)
             // 记录「这个上下文属于哪个线程」：Windows 只能在创建线程上
             // 恢复它（见 m_context_thread_hash 的注释）。

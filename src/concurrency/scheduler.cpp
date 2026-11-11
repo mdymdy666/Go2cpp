@@ -1851,8 +1851,24 @@ void Task::run() {
     std::unique_ptr<Fiber> completed_fiber;
     {
         std::lock_guard<detail::HotSpinLock> lock(m_transition_mutex);
-        if (!resumed || fiber_state == FiberState::Completed ||
-            fiber_state == FiberState::Failed) {
+        const bool fiber_finished = fiber_state == FiberState::Completed ||
+                                    fiber_state == FiberState::Failed;
+        // 「resume 被拒绝」与「G 已结束」是两件事：前者只说明这次执行权
+        // 交接失败，Fiber 仍挂起在它自己的栈上。把这种情况当终态会去
+        // 回收一个活栈（后续 resume 即 UAF）。
+        //
+        // 但并非所有拒绝都可修复：只有「Fiber 已显式锁定到另一个 M」才是
+        // 确定性的投递错误——保持 kRunning 不动，交给 worker_loop 的
+        // recover_orphan_running() 重新入队，locked_machine_id 会把 G 重定向
+        // 回绑定 M。其余拒绝（父链不匹配、后端不可用等）沿用原终态语义并
+        // 保留诊断，避免在不可修复的场景里反复重投形成活锁。
+        const MId locked_m = fiber->locked_machine();
+        const bool resume_rejected = !resumed && !fiber_finished &&
+                                     locked_m != 0 && t_machine_id != 0 &&
+                                     locked_m != t_machine_id;
+        if (resume_rejected) {
+            // 状态与栈一律不动：Fiber 仍处于 Suspended，completed_fiber 保持空。
+        } else if (!resumed || fiber_finished) {
             m_deferred_enqueue.store(false, std::memory_order_relaxed);
             StoreWakePending(false, std::memory_order_relaxed);
             if (fiber_failure) {
