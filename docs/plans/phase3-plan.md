@@ -69,9 +69,18 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 - **风险**：`debug_server.cpp` 的 Unix socket 在 Windows 是 `afunix.h`（MinGW 自带），需确认 MSVC SDK 也有。
 
 #### A3 · tunnel 拆门（2 轮）
-- **改动**：修 `src/tunnel/net.cpp:27`、`server.cpp:30` 的 `unistd.h` → 包 `#if !defined(_WIN32)`，`::close`/`::poll` 走 `platform/net_types.hpp` 的 `closesocket`/`WSAPoll`；删 `cmake/Go2CppTunnel.cmake:28-30` 的 WIN32 return。
-- **验收**：Windows `go2cpp_tunnel` 构建 + `ctest -R tunnel`；Linux 回归。
-- **参考**：`rpc/transport.cpp:70-78` 已有 `closesocket` 分支，照抄结构。
+- **A3a ✅（`d8b3ace`）**：`unistd.h` 条件化；Dial/Listen 改用 `platform::CreateSocket` +
+  `SocketHandle`（原先 `int fd` 在 Windows 会截断）、关闭走 `CloseSocketHandle`；
+  `socket_compat.hpp` 的 `CreateSocket` 内建 `EnsureWinsockOnce()`；测试 setenv 跨平台。
+- **A3b ⏳（下一轮）**：**错误域适配**。当前 Windows 失败信息是
+  `connect 127.0.0.1:xxxx: No error` —— 说明代码用 `errno`/`strerror`，
+  而 Windows 的 socket 错误在 `WSAGetLastError()`。平台层已有
+  `platform::LastSocketErrorCode()` / `IsWouldBlock()`，需：
+  1. `net.cpp` 所有 `errno` 读取改 `LastSocketErrorCode()`；`strerror` 改平台错误串；
+  2. `connect` 的 `errno != EINPROGRESS` 改 `IsWouldBlock(code)`（Windows `WSAEWOULDBLOCK`）；
+  3. `PollFd` 的 `errno == EINTR` 同样要跨平台（Windows 无 EINTR）；
+  4. 再删 `cmake/Go2CppTunnel.cmake` 的 `if (WIN32) return()` 并跑 `ctest -R tunnel`。
+- **验收**：Windows `go2cpp_tunnel_test` 至少与 Linux 同检查数通过；Linux 回归。
 
 #### A4 · p2p 拆门（2 轮）
 - **改动**：`transport.cpp:18`、`turn_server.cpp:12` 的 `unistd.h`；`p2p_channel.cpp:55` 的 `__builtin_bswap16` → MSVC 用 `_byteswap_ushort`（`<intrin.h>`）；删 `CMakeLists.txt:70-74` 的 `if (MSVC) GO2CPP_WITH_P2P=OFF`。
@@ -195,7 +204,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R0 | 11-11 18:00 | 建计划 + 定时任务 + 目标 | ✅ |
 | R1 | 11-11 18:40 | A1：media 拆门（含 bento 6 TU 探测 + capture_x11 源修复） | ✅ `04e68bb` |
 | R2 | 11-11 19:05 | A2：debug-server 拆门（17 公开方法 + 7 便捷注册全符号显式失败） | ✅ `ab027d6` |
-| R3 | ⏳ | A3：tunnel 拆门（修 2 处 `unistd.h` + 删 `if (WIN32) return()`） | ⏳ |
+| R3 | 11-11 19:40 | A3a：tunnel 前置修复（SocketHandle + WSA 初始化 + setenv 跨平台） | 🟡 `d8b3ace` |
+| R4 | ⏳ | A3b：tunnel 错误域适配（`errno` → `LastSocketErrorCode`/`IsWouldBlock`）+ 拆门 | ⏳ |
 
 ---
 
@@ -208,6 +218,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 18:00 | 阶段三计划 + 定时任务 | 本文 | 待提交 |
 | 11-11 18:40 | A1 media 拆门 | bento 6 TU 全可编译；Windows `media_test_cross` **OK (238 checks)**；Linux `media_cross` Passed | `04e68bb` |
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
+| 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
 
 ---
 
