@@ -577,6 +577,16 @@ void TestMultiplePeersBroadcastAndIsolation() {
     const std::size_t datagram_delivered = server.Broadcast(
         kDatagramChannel, datagram_broadcast.data(), datagram_broadcast.size(),
         LinkReliability::kUnreliable);
+    if (datagram_delivered != static_cast<std::size_t>(kClients)) {
+        const go2cpp::bento::LinkServerStats now = server.Stats();
+        std::fprintf(stderr,
+                     "[c4] datagram delivered=%zu/3 active=%llu not_conn=%llu failed=%llu\n",
+                     datagram_delivered,
+                     static_cast<unsigned long long>(now.active_peers),
+                     static_cast<unsigned long long>(now.sends_not_connected),
+                     static_cast<unsigned long long>(now.sends_failed));
+        std::fflush(stderr);
+    }
     BENTO_CHECK_EQ(datagram_delivered, std::size_t{kClients});
     BENTO_CHECK(PumpClientsUntil(
         clients,
@@ -800,7 +810,9 @@ void TestBackpressureThenRecovery() {
     // 客户端恢复读取；生产者在 WouldBlock 时短暂 pump 后重试同一条消息。
     // 总预算 30s：Windows 上 UDP 发送窗口可能永远不推进（实测会一直
     // WouldBlock），没有这个上限测试会无限挂死，CI 拿不到任何结论。
-    const std::uint64_t recovery_deadline = NowMs() + 30000;
+    // 恢复循环总预算 5s（Windows 上窗口停摆时不能把 30s+30s 叠成 60s：
+    // 那会让整个用例超预算、看起来像卡死，CI 拿不到结论）。
+    const std::uint64_t recovery_deadline = NowMs() + 5000;
     while (accepted < kTotal) {
         const auto result =
             server.Send(peer, kStreamChannel, payloads[accepted].data(),
@@ -821,7 +833,7 @@ void TestBackpressureThenRecovery() {
         client.PumpFor(1);
     }
     BENTO_CHECK_EQ(accepted, std::size_t{kTotal});
-    BENTO_CHECK(client.PumpUntil([&]() { return client.streams.size() >= kTotal; }, 30000));
+    BENTO_CHECK(client.PumpUntil([&]() { return client.streams.size() >= kTotal; }, 10000));
     BENTO_CHECK_EQ(client.streams.size(), std::size_t{kTotal});
     for (std::size_t i = 0; i < client.streams.size(); ++i) {
         BENTO_CHECK_EQ(VerifyPayload(client.streams[i].payload.data(),

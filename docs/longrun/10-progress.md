@@ -463,6 +463,28 @@ case8 的超时检查前移；并查 `Broadcast` 的 unreliable 分支为何漏�
 
 ---
 
+## 本轮（L18 · 2026-11-12 06:55）
+
+**改动（已提交，仅测试）**：case7 恢复预算 30s→**5s**、`PumpUntil(30000)`→**10s**；
+case4 的 datagram 广播失败时打印 `delivered/active/not_conn/failed`。
+
+**Windows 5 次：1/5 PASS**（run4 37.8s，case7 18.4s、case8 14.5s）。
+- run1/run5：**case7 的 `accepted==400` 与 `accepted>=kTotal` 失败**（line 830/835）——5s 预算内窗口没恢复完，
+  说明 `case7` 的「恢复」在 Windows 上确实慢（不再是 60s 假死，但 400 条 5s 不够）；
+- run2：`[c4] broadcast delivered=0/3 … active=0 not_connected=2 failed=1` + `datagram delivered=0/3 active=0`
+  → **peer 在 case4 期间掉线**（连接时 `disc=0`，广播时 `active=0`，中间 >10s）→ case4 的 10s peer_timeout 是嫌犯；
+- run3：60s 卡在 case4（只完成 3 个 case）；run4 PASS 但 case7/8 各 14–18s。
+
+**结论**：预算收敛把 case7 从「60s 假死」压到「18s 真实慢」，但没解决根因：
+①case4 在 Windows 上 26.9–37.8s（Linux 0.9s），期间客户端轮流不 pump → 10s 超时掉线；
+②case7 的 400 条窗口恢复需要 >5s。
+
+**下一轮**：case4 改 `peer_timeout_ms=30000` **且**每个 `PumpClientsUntil` 内部同时 pump 服务端
+（`server.RunFor(1)`），消除「客户端不 pump 就掉线」的结构性问题；case7 的 5s 预算提到 10s
+（既然已经是真实慢而非假死，预算应匹配）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
