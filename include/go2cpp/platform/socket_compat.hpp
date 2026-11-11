@@ -44,6 +44,10 @@
 
 #include "go2cpp/platform/net_types.hpp"
 
+#if defined(_WIN32)
+#include <timeapi.h>  // timeBeginPeriod（winmm.lib）；依赖已包含的 windows.h/winsock2.h
+#endif
+
 #include <cerrno>
 #include <climits>  // INT_MAX：Windows 的 send/recv 长度是 int
 #include <fcntl.h>  // POSIX: fcntl / F_GETFL / F_SETFD / FD_CLOEXEC（net_types 的 POSIX 分支不含）
@@ -82,6 +86,16 @@ namespace go2cpp::platform {
  */
 inline bool EnsureWinsockOnce() noexcept {
     static const bool ready = [] {
+        // Windows 默认定时器粒度是 15.6ms：WSAPoll(1ms) 实测 p50=15.5ms、
+        // WSAPoll(5ms) 也是 15.5ms（2026-11-12 loopback 实测）。bento 的
+        // PeerHub::RunOnce(5ms)/TestClient::PumpFor(1ms) 依赖 1ms 级超时，
+        // 粒度不修就会出现「等待被放大 15 倍」——link_server case8 实测
+        // 52.8s（Linux 2.4s）与测试超时误判都源于此。
+        // 处理方式与 Go 1.4 runtime 一致：runtime/os_windows.c:135 在初始化
+        // 时 stdcall timeBeginPeriod(1)，且**不配对 timeEndPeriod**（进程退出
+        // 自然释放），因此本处同样不配对，与不配对 WSACleanup 的策略相同。
+        // 实测：调用后 WSAPoll(1ms) p50=1.15ms、WSAPoll(5ms) p50=5.16ms。
+        (void)::timeBeginPeriod(1);
         WSADATA data{};
         return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
     }();

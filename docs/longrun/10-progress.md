@@ -139,6 +139,37 @@ UDP/连接失败场景下**不按 timeout 返回**的已知缺陷记录。下一
 
 ---
 
+## 本轮（L05 · 2026-11-12 01:05）
+
+**目标**：证实/证伪「Windows 卡死 = WSAPoll」并修定时器粒度。
+
+**实测（Python ctypes 直调 `ws2_32.WSAPoll`，loopback UDP，每场景 200 次）**：
+- 默认：`poll(1ms)` p50=**15.51ms**、`poll(5ms)` p50=**15.49ms**（Windows 时钟粒度 15.6ms）；
+  data pending / backlog 时 **0.00ms** 立即返回，无超长阻塞（max 23ms）。
+- `timeBeginPeriod(1)` 后：`poll(1ms)` p50=**1.15ms**、`poll(5ms)` p50=**5.16ms**。
+- 结论：WSAPoll 本身并不卡死，但 **1ms/5ms 等待被放大 15.5 倍**；
+  Go 1.4 `runtime/os_windows.c:135` 同样在初始化时 `timeBeginPeriod(1)`，且不配对 `timeEndPeriod`。
+
+**修复（3 处）**：
+- `include/go2cpp/platform/socket_compat.hpp::EnsureWinsockOnce`：WSAStartup 前 `timeBeginPeriod(1)`；
+- `src/bento/net/link.cpp::EnsureWinsockReady`：改为统一调用 `platform::EnsureWinsockOnce()`
+  （原来只 WSAStartup，bento 的 UdpSocket 路径根本不经过 platform）；
+- 根 `CMakeLists.txt`：Windows 链接加 `winmm`。
+
+**效果（Windows，同一 exe）**：case8 concurrent senders **52.8s → 3.4s / 225ms**；
+case1 1246ms → 54–242ms；总时长从 240s+ 降到 35s 以内。
+**但暴露新问题（P1）**：不同次运行出现**游走失败**——一次 case4 `3 failures`（`Send != kOk`），
+另一次 case6 **33s + 2 failures**（restart 后 `Send` 非 kOk、`PumpUntil(3s)` 超时），
+再一轮 case4/case8 全过。即「Send 返回 kWouldBlock/kFailed → 测试断言 kOk」在快节奏下更易命中，
+下一轮查窗口/重传时序（Send 的窗口初始化、restart 后旧 session 残留）。
+
+**只读审查（子 agent）**：omni 966 的强候选 = Windows 上 `WSAPoll` **整体失败**被当后端故障
+（`io_backend_wsa_poll.cpp:260/274` 负值直接 `return -errno`）→ IOManager 停摆 → 在途 recv
+永不返回（`scheduler.cpp:6536-6560`、`http_server.cpp:609-612`）。可证伪：失败时打印 WSA 码
+（10038/10022）。列为下一轮 P1。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。

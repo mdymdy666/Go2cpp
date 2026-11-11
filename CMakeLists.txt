@@ -49,12 +49,14 @@ if (MSVC)
     # 冲突（Go2CppModules.cmake:23 会直接 FATAL_ERROR）。
     set(GO2CPP_BUILD_HOOK OFF)
     # Windows 系统库：htonl/htons/ntohl/ntohs/inet_pton/inet_ntop/WSAPoll
-    # 在 ws2_32.lib；GetAdaptersAddresses（p2p 本地地址枚举）在 iphlpapi.lib。
+    # 在 ws2_32.lib；GetAdaptersAddresses（p2p 本地地址枚举）在 iphlpapi.lib；
+    # timeBeginPeriod（把定时器粒度从 15.6ms 调到 1ms，见
+    # platform/socket_compat.hpp:EnsureWinsockOnce）在 winmm.lib。
     # GCC/Linux 下这些符号由 libc 提供，无需显式链接；MSVC 不链就报
     # `LNK2019: 无法解析的外部符号 __imp_htonl`。
     # link_libraries 是目录级命令，对之后创建的全部 target 生效
     # （模块库、测试、示例），避免逐 target 重复声明。
-    link_libraries(ws2_32 iphlpapi)
+    link_libraries(ws2_32 iphlpapi winmm)
     set(GO2CPP_WERROR_FLAGS)
 else()
     set(GO2CPP_WARN_FLAGS -Wall -Wextra -Wpedantic)

@@ -10,6 +10,7 @@
 
 #include "go2cpp/bento/net/platform_compat.hpp"
 #include "go2cpp/platform/net_types.hpp"
+#include "go2cpp/platform/socket_compat.hpp"
 
 #if defined(_WIN32)
 // Windows 没有 <linux/errqueue.h>（ICMP 错误队列）、<sys/eventfd.h>（计数唤醒）
@@ -68,17 +69,16 @@ void CloseSocketFd(SocketHandle fd) noexcept {
 /// @param error [out] 失败文本；可为 nullptr。
 /// @return true=可用；false=WSAStartup 失败（所有 socket 调用都会失败）。
 bool EnsureWinsockReady(std::string* error) {
-    static std::once_flag once;
-    static int startup_error = 0;
-    std::call_once(once, [] {
-        WSADATA data{};
-        startup_error = ::WSAStartup(MAKEWORD(2, 2), &data);
-    });
-    if (startup_error == 0) {
+    // 统一到 platform 的进程级初始化（WSAStartup + timeBeginPeriod(1)）。
+    // 不能只 WSAStartup：Windows 默认定时器粒度 15.6ms，会让本文件
+    // UdpSocket::WaitReadable(timeout_ms=1/5) 实际等 15.5ms（实测 p50），
+    // 上层 PeerHub::RunOnce(5)/测试 Client::PumpFor(1) 的等待被放大 15 倍。
+    // 依据与平台层一致：Go 1.4 runtime/os_windows.c:135 的 timeBeginPeriod(1)。
+    if (::go2cpp::platform::EnsureWinsockOnce()) {
         return true;
     }
     if (error != nullptr) {
-        *error = "WSAStartup: " + std::to_string(startup_error);
+        *error = "WSAStartup 失败（platform::EnsureWinsockOnce）";
     }
     return false;
 }
