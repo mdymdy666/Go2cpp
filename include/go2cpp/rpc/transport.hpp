@@ -2,34 +2,44 @@
 
 /**
  * @file transport.hpp
- * @brief 传输抽象 + TCP 实现（Linux/POSIX 阻塞 socket）。
+ * @brief 传输抽象 + TCP 实现（Linux/POSIX 与 Windows Winsock 共用同一份代码）。
  *
  * @details
  * RPC 的 Server/Client 只依赖 `Transport` 的四个动作：写全部、读一段、关闭、
- * 拿 fd。这样同一套 RPC 语义可以跑在 TCP 上，也可以跑在 WebSocket 上
+ * 拿句柄。这样同一套 RPC 语义可以跑在 TCP 上，也可以跑在 WebSocket 上
  * （见 `go2cpp/rpc/websocket_transport.hpp`）——后者把一条 WebSocket 二进制
  * 消息当作一段字节流，内部做重组。
  *
  * ## 为什么不用 `go2cpp::net::Socket`
  *
  * `net::Socket` 绑定 IOManager/Fiber 调度器，链接面是整个 runtime；RPC 的
- * 数据面只需要「阻塞 send/recv + poll 超时」，裸 syscall 的路径更短、依赖
+ * 数据面只需要「阻塞 send/recv + 超时等待」，裸 syscall 的路径更短、依赖
  * 更小（`go2cpp_rpc` 只链 `go2cpp_frame` + `go2cpp_reflect`）。需要接入
  * 项目网络栈时，实现一个 `Transport` 适配器即可，不需要改 RPC 核心。
+ *
+ * ## 句柄类型（**不要改成 `int`**）
+ *
+ * 底层句柄一律是 `SocketHandle`（`net_types.hpp`：POSIX `int` / Windows 64 位
+ * `SOCKET`）。Windows 的 `SOCKET` 是 `UINT_PTR`，塞进 `int` 会截断高 32 位，
+ * 句柄永远无效——这是本项目踩过的坑（P0）。因此：
+ * - `fd()` 返回 `SocketHandle` 而不是 `int`；POSIX 上二者同宽，源码兼容；
+ * - 传给系统调用前必须 `ToNative()`；
+ * - 有效性用 `IsValidSocket()`，不要写 `fd >= 0`（Windows 的 `INVALID_SOCKET`
+ *   是无符号 `~0`，`>= 0` 恒真）。
  *
  * ## 延迟相关的默认设置
  *
  * - `TCP_NODELAY`：默认开启。小请求-响应在 Nagle + delayed ACK 下会出现
  *   40 ms 级停顿，这是 RPC 延迟最大的单点风险；
  * - `SO_REUSEADDR`：监听端开启，便于测试反复 bind 同一端口；
- * - 连接建立用非阻塞 connect + poll，超时可控；
+ * - 连接建立用非阻塞 connect + 就绪等待，超时可控；
  * - 读路径不做额外缓冲：`Read` 直接 recv 到调用方缓冲。
  *
  * ## 生命周期
  *
  * `TcpTransport::Close()` 只 `shutdown` 不 `close`：它负责唤醒阻塞中的读线程，
- * 真正的 fd 释放在析构里做。这样「读线程退出 → Connection 析构 → close」
- * 的顺序不会让 fd 在别的线程仍读时被复用。
+ * 真正的句柄释放在析构里做。这样「读线程退出 → Connection 析构 → close」
+ * 的顺序不会让句柄在别的线程仍读时被复用。
  *
  * @author go2cpp contributors
  * @date 2026-11-01
@@ -44,7 +54,7 @@
 #include <string>
 #include <string_view>
 
-#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / ToNative / IsValidSocket
 #include "go2cpp/rpc/status.hpp"
 
 namespace go2cpp::rpc {
@@ -100,12 +110,15 @@ class Transport {
     /// @brief 唤醒并标记关闭（幂等）。
     virtual void Close() noexcept = 0;
 
-    /// @brief 底层 fd（诊断用；非 socket 实现返回 -1）。
-    virtual int fd() const noexcept { return -1; }
+    /**
+     * @brief 底层 socket 句柄（诊断用；非 socket 实现返回 `kInvalidSocket`）。
+     * @return `SocketHandle`；**不是** `int`——Windows 上 `int` 会截断 64 位句柄。
+     */
+    virtual SocketHandle fd() const noexcept { return kInvalidSocket; }
 };
 
 /**
- * @brief TCP 传输（POSIX socket，阻塞 + poll 超时）。
+ * @brief TCP 传输（阻塞 socket + 就绪等待超时；Linux 与 Windows 同一份实现）。
  */
 class TcpTransport final : public Transport {
    public:
@@ -121,7 +134,7 @@ class TcpTransport final : public Transport {
                                                  Status* status);
 
     /**
-     * @brief 接管一个已连接的 fd（accept 之后）。
+     * @brief 接管一个已连接的句柄（accept 之后）。
      * @param fd 已连接 socket；本类拥有它。
      */
     explicit TcpTransport(SocketHandle fd) noexcept;
@@ -133,7 +146,7 @@ class TcpTransport final : public Transport {
     bool WriteAll(const void* data, std::size_t size, Status* status) override;
     std::ptrdiff_t Read(void* data, std::size_t size, Status* status) override;
     void Close() noexcept override;
-    int fd() const noexcept override { return ToNative(m_fd); }
+    SocketHandle fd() const noexcept override { return m_fd; }
 
     /// @brief 是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
@@ -173,8 +186,8 @@ class TcpListener {
     /// @brief 实际监听端口（`Bind` 传 0 时由内核分配）。
     std::uint16_t port() const noexcept { return m_port; }
 
-    /// @brief 监听 fd。
-    int fd() const noexcept { return ToNative(m_fd); }
+    /// @brief 监听句柄（`SocketHandle`，不是 `int`）。
+    SocketHandle fd() const noexcept { return m_fd; }
 
     /// @brief 是否有效。
     bool valid() const noexcept { return IsValidSocket(m_fd); }
@@ -190,7 +203,16 @@ class TcpListener {
     std::atomic<bool> m_closed{false};   ///< 关闭标志。
 };
 
-/// @brief 把 `errno` 转成 `kUnavailable` 状态文本。
+/**
+ * @brief 把**平台 socket 错误码**转成 `kUnavailable` 状态文本。
+ *
+ * @param action [in] 出错的动作名（`"connect"` / `"send"` …）；nullptr 按 `"socket"`。
+ * @param error_number [in] 平台错误码：Linux 是 `errno`、Windows 是
+ *        `WSAGetLastError()` 的返回值。**不要**先自己转：本函数内部经
+ *        `WsaToErrno` 归一，再按 errno 语义取文本。
+ * @return `kUnavailable` 状态；`message` 形如 `"connect: Connection refused"`，
+ *         Windows 上额外带 `" (socket error 10061)"` 便于排查。
+ */
 Status SocketErrorStatus(const char* action, int error_number);
 
 }  // namespace go2cpp::rpc

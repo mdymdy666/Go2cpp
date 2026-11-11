@@ -174,13 +174,15 @@ class WebSocketTransport final : public Transport {
         }
     }
 
-    /// @brief 底层 socket fd（诊断用）。
-    int fd() const noexcept override {
+    /// @brief 底层 socket 句柄（诊断用）。
+    /// @note 返回 `SocketHandle` 而非 `int`：Windows 的 `SOCKET` 是 64 位，`int`
+    ///       会截断高 32 位（本项目踩过的 P0）；POSIX 上二者同宽，源码兼容。
+    SocketHandle fd() const noexcept override {
         if (m_socket == nullptr) {
-            return -1;
+            return kInvalidSocket;
         }
         const net::Socket::Ptr socket = m_socket->socket();
-        return socket != nullptr ? socket->fd() : -1;
+        return socket != nullptr ? socket->fd() : kInvalidSocket;
     }
 
     /// @brief 是否已关闭。

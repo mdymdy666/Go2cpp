@@ -1,6 +1,29 @@
 /**
  * @file transport.cpp
- * @brief TCP 传输/监听实现（POSIX：getaddrinfo + 非阻塞 connect + poll）。
+ * @brief TCP 传输/监听实现（getaddrinfo + 非阻塞 connect + 就绪等待）。
+ *
+ * @details
+ * 本文件是 RPC 唯一的 socket 数据面，Linux 与 Windows **同一份代码**：
+ *
+ * | 能力 | 走哪个封装 | 为什么不能直接调 |
+ * |---|---|---|
+ * | 创建句柄 | `platform::CreateSocket` | POSIX 要 `SOCK_CLOEXEC`；Windows 要 `WSAStartup` 且句柄是 64 位 |
+ * | 关闭 | `platform::CloseSocket` | Windows 是 `closesocket`，`close()` 对 `SOCKET` 无效 |
+ * | 收发 | `platform::Send/Recv` | Windows 缓冲区是 `char*`、长度是 `int` |
+ * | 就绪等待 | `platform::WaitSocket` | Windows 没有 `poll`，等价物是 `WSAPoll` 且只认 socket |
+ * | 非阻塞 | `platform::SetNonBlockingSocket` | Windows 是 `ioctlsocket(FIONBIO)` |
+ * | 错误码 | `platform::LastSocketErrorCode` + `WsaToErrno` | **Windows 的 socket 失败不写 `errno`**，只看 `errno` 会把 `WSAECONNREFUSED` 读成「No error」 |
+ *
+ * ## 错误域约定（本文件最重要的一条）
+ *
+ * 每个可能失败的 socket 调用**紧跟着**读一次 `LastSocketErrorCode()` 存进局部变量
+ * `raw`，之后只对 `raw` 做判断与取文本：
+ * - 可重试判据用 `platform::IsInterrupted(raw)` / `IsWouldBlock(raw)`（吃平台错误码）；
+ * - 业务判据（`EINPROGRESS` 等）先 `WsaToErrno(raw)` 归一成 errno 语义再比较；
+ * - 生成状态文本走 `SocketErrorStatus(action, raw)`，由它内部再归一。
+ *
+ * 违反这条（例如先 poll 再读 errno）会让 Windows 上的错误文本变成「No error」，
+ * 而 Linux 上一切正常——这正是本模块此前「只在 Linux 上看起来对」的根因。
  *
  * @author go2cpp contributors
  * @date 2026-11-01
@@ -11,11 +34,9 @@
 
 #include "go2cpp/logging/log.hpp"
 
-#include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / poll
-#include "go2cpp/platform/socket_compat.hpp"  // fcntl/setsockopt 的跨平台封装
-#include <fcntl.h>
-#include <sys/types.h>
-#include <unistd.h>
+#include "go2cpp/platform/last_error.hpp"     // LastSocketErrorCode / WsaToErrno / IsWouldBlock
+#include "go2cpp/platform/net_types.hpp"      // TCP_NODELAY / addrinfo / sockaddr_in / POLLIN
+#include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / CloseSocket / Send / WaitSocket
 
 #include <cerrno>
 #include <chrono>
@@ -28,24 +49,23 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-/// @brief 打开 close-on-exec（失败不致命，只是不继承到子进程）。
-void SetCloseOnExec(int fd) noexcept {
-    // POSIX: fcntl(F_SETFD)；Windows: 清 HANDLE_FLAG_INHERIT（本模块在 Windows
-    // 上不参与构建，但语法门禁要求同一份代码可解析）。
-    (void)platform::SetCloExecSocket(static_cast<SocketHandle>(fd));
-}
+/// @brief 最近一次 socket 失败的错误码（Linux `errno` / Windows `WSAGetLastError`）。
+/// @note **必须紧跟失败调用**读取：中间任何一次可能失败的系统调用都会覆盖它。
+int LastSocketError() noexcept { return platform::LastSocketErrorCode(); }
 
-/// @brief 设置阻塞/非阻塞。
-bool SetNonBlocking(int fd, bool non_blocking) noexcept {
-    const SocketHandle handle = static_cast<SocketHandle>(fd);
-    return non_blocking ? platform::SetNonBlockingSocket(handle)
-                        : platform::SetBlockingSocket(handle);
+/// @brief 设置阻塞/非阻塞（POSIX `fcntl` / Windows `ioctlsocket(FIONBIO)`）。
+/// @param fd [in] socket 句柄；借用，不接管所有权。
+/// @param non_blocking [in] true = 非阻塞。
+/// @return true 成功。
+bool SetNonBlocking(SocketHandle fd, bool non_blocking) noexcept {
+    return non_blocking ? platform::SetNonBlockingSocket(fd)
+                        : platform::SetBlockingSocket(fd);
 }
 
 /// @brief 开启 TCP_NODELAY（RPC 小消息延迟的关键）。
-void SetNoDelay(int fd) noexcept {
-    (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
-                                       IPPROTO_TCP, TCP_NODELAY, 1);
+/// @param fd [in] socket 句柄；借用。
+void SetNoDelay(SocketHandle fd) noexcept {
+    (void)platform::SetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 }
 
 /// @brief 计算剩余超时毫秒（至少 0）。
@@ -61,25 +81,46 @@ int RemainingMillis(Clock::time_point deadline) noexcept {
 /// @brief 端口文本。
 std::string PortText(std::uint16_t port) { return std::to_string(static_cast<unsigned>(port)); }
 
-/// 关闭 socket：POSIX 用 `close`、Windows 用 `closesocket`。
-/// @param fd [in] 内部句柄；无效值安全忽略。
-void CloseSocketHandle(SocketHandle fd) noexcept {
-    if (!IsValidSocket(fd)) {
-        return;
-    }
+/**
+ * @brief 保证 socket 运行时已就绪（Windows 的 `WSAStartup`）。
+ *
+ * @param status [out] 失败时写入原因；可为 nullptr。成功时不改动。
+ * @return true = 可以继续；false = 运行时不可用。
+ *
+ * ## 定位
+ * `CreateSocket` 内部会做 `WSAStartup`，但 **`getaddrinfo` 在它之前调用**：
+ * 没有初始化时 Windows 的 `getaddrinfo` 返回 `WSANOTINITIALISED(10093)`，
+ * 而 `errno` 仍是 0——调用方只会看到「getaddrinfo: Unknown error」。
+ * 所以连接/监听入口必须先过本函数。
+ *
+ * ## 平台差异
+ * POSIX 上没有运行时初始化，直接返回 true（编译期不产生任何代码）。
+ */
+bool EnsureSocketRuntime(Status* status) {
 #if defined(_WIN32)
-    (void)::closesocket(ToNative(fd));
+    if (!platform::EnsureWinsockOnce()) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kUnavailable, "WSAStartup failed");
+        }
+        return false;
+    }
 #else
-    (void)::close(ToNative(fd));
+    (void)status;
 #endif
+    return true;
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Endpoint
+// ---------------------------------------------------------------------------
 
 bool Endpoint::Parse(std::string_view text, Endpoint* out) {
     if (out == nullptr || text.empty()) {
         return false;
     }
+    // 取最后一个冒号切 host/port；IPv6 字面量（"[::1]:80"）显式拒绝，不静默误解析。
     const std::size_t colon = text.rfind(':');
     if (colon == std::string_view::npos) {
         return false;
@@ -117,9 +158,23 @@ std::string Endpoint::ToString() const {
 }
 
 Status SocketErrorStatus(const char* action, int error_number) {
+    // step1: 归一错误域。Linux 恒等；Windows 把 WSA 码映射到 UCRT 的 errno 命名空间
+    //        （WSAECONNREFUSED=10061 → ECONNREFUSED=107），两平台的判据与文本才对得上。
+    // step2: 文本取 strerror。**不能**用 platform::LastErrorMessage：它在 Windows 上走
+    //        FormatMessageW，会把 errno 107 解释成 Win32 的 ERROR_DISK_FULL（"The disk
+    //        is full."），与 socket 语义完全错位。UCRT 的 strerror 覆盖 errno 命名空间
+    //        （含 100..140 的 socket 段），两平台输出一致。
+    // step3: Windows 额外带上原始 WSA 码——errno 归一后信息有损（未知码都变 EIO），
+    //        排查时仍需要原始码。
+    const int normalized = platform::WsaToErrno(error_number);
     std::string message(action != nullptr ? action : "socket");
     message += ": ";
-    message += std::strerror(error_number);
+    message += std::strerror(normalized);
+#if defined(_WIN32)
+    message += " (socket error ";
+    message += std::to_string(error_number);
+    message += ")";
+#endif
     return Status(StatusCode::kUnavailable, std::move(message));
 }
 
@@ -130,6 +185,11 @@ Status SocketErrorStatus(const char* action, int error_number) {
 std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
                                                     std::chrono::milliseconds timeout,
                                                     Status* status) {
+    // step1: 先保证运行时（Windows WSAStartup）——getaddrinfo 依赖它，且它在
+    //        CreateSocket 之前被调用，不能指望 CreateSocket 的惰性初始化。
+    if (!EnsureSocketRuntime(status)) {
+        return nullptr;
+    }
     const std::string host = endpoint.host.empty() ? "127.0.0.1" : endpoint.host;
     const std::string port = PortText(endpoint.port);
 
@@ -151,58 +211,74 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
     Status last_error = Status(StatusCode::kUnavailable, "no usable address");
     std::unique_ptr<TcpTransport> transport;
     for (addrinfo* entry = results; entry != nullptr; entry = entry->ai_next) {
-        const int fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-        if (fd < 0) {
-            last_error = SocketErrorStatus("socket", errno);
+        // step2: 创建句柄。CreateSocket 自带 close-on-exec（POSIX）/ 不可继承（Windows），
+        //        调用点不再需要 SetCloExec；句柄用 SocketHandle 承载，绝不经过 int。
+        const SocketHandle fd = platform::CreateSocket(entry->ai_family, entry->ai_socktype,
+                                                       entry->ai_protocol);
+        if (!IsValidSocket(fd)) {
+            last_error = SocketErrorStatus("socket", LastSocketError());
             continue;
         }
-        SetCloseOnExec(fd);
         if (!SetNonBlocking(fd, true)) {
-            last_error = SocketErrorStatus("fcntl(O_NONBLOCK)", errno);
-            ::close(fd);
+            last_error = SocketErrorStatus("nonblocking", LastSocketError());
+            platform::CloseSocket(fd);
             continue;
         }
         bool connected = false;
-        const int rc = ::connect(fd, entry->ai_addr, entry->ai_addrlen);
+        // step3: 非阻塞 connect。0 = 立即成功；可重试的「进行中」需要等可写。
+        //        ai_addrlen 在 POSIX 是 socklen_t、Windows 是 size_t，显式收窄。
+        const int rc = ::connect(ToNative(fd), entry->ai_addr,
+                                 static_cast<socklen_t>(entry->ai_addrlen));
         if (rc == 0) {
             connected = true;
-        } else if (errno == EINPROGRESS || errno == EWOULDBLOCK) {
-            pollfd poll_fd{};
-            poll_fd.fd = fd;
-            poll_fd.events = POLLOUT;
-            int poll_rc = 0;
-            do {
-                poll_rc = ::poll(&poll_fd, 1, RemainingMillis(deadline));
-            } while (poll_rc < 0 && errno == EINTR);
-            if (poll_rc == 0) {
-                last_error = Status(StatusCode::kDeadlineExceeded, "connect timed out");
-            } else if (poll_rc < 0) {
-                last_error = SocketErrorStatus("poll", errno);
-            } else {
-                int socket_error = 0;
-                if (platform::GetSocketOptionInt(static_cast<SocketHandle>(fd),
-                                                 SOL_SOCKET, SO_ERROR,
-                                                 &socket_error) &&
-                    socket_error == 0) {
-                    connected = true;
-                } else {
-                    last_error = SocketErrorStatus("connect", socket_error != 0 ? socket_error
-                                                                               : errno);
-                }
-            }
         } else {
-            last_error = SocketErrorStatus("connect", errno);
+            const int raw = LastSocketError();
+            const int err = platform::WsaToErrno(raw);
+            if (err == EINPROGRESS || err == EAGAIN) {
+                int ready = 0;
+                do {
+                    ready = platform::WaitSocket(fd, POLLOUT, RemainingMillis(deadline));
+                } while (ready < 0 && platform::IsInterrupted(LastSocketError()));
+                if (ready == 0) {
+                    // 等待原语没报就绪：再用 SO_ERROR 兜一层。某些平台/中间设备
+                    // 会把「连接已失败」的消息拖到超时之后才暴露，此时必须报失败
+                    // 而不是报超时（否则上层会重试一个必然失败的连接）。
+                    // 实测：某 Windows 机器的 loopback 上「连接被拒」的 RST 延迟约
+                    // 2 s，500 ms 的等待只能看到超时；这里是唯一能区分二者的地方。
+                    int pending_error = 0;
+                    last_error =
+                        (platform::GetSocketOptionInt(fd, SOL_SOCKET, SO_ERROR, &pending_error) &&
+                         pending_error != 0)
+                            ? SocketErrorStatus("connect", pending_error)
+                            : Status(StatusCode::kDeadlineExceeded, "connect timed out");
+                } else if (ready < 0) {
+                    last_error = SocketErrorStatus("wait", LastSocketError());
+                } else {
+                    // step4: 可写 ≠ 连上。必须用 SO_ERROR 区分「握手完成」与「握手失败
+                    //        但 socket 已可写」——后者两个平台都会发生。
+                    int socket_error = 0;
+                    if (platform::GetSocketOptionInt(fd, SOL_SOCKET, SO_ERROR, &socket_error) &&
+                        socket_error == 0) {
+                        connected = true;
+                    } else {
+                        last_error = SocketErrorStatus(
+                            "connect", socket_error != 0 ? socket_error : LastSocketError());
+                    }
+                }
+            } else {
+                last_error = SocketErrorStatus("connect", raw);
+            }
         }
         if (!connected) {
-            ::close(fd);
+            platform::CloseSocket(fd);
             if (Clock::now() >= deadline) {
                 break;  // 超时后不再尝试其他地址。
             }
             continue;
         }
         if (!SetNonBlocking(fd, false)) {
-            last_error = SocketErrorStatus("fcntl(blocking)", errno);
-            ::close(fd);
+            last_error = SocketErrorStatus("blocking", LastSocketError());
+            platform::CloseSocket(fd);
             continue;
         }
         SetNoDelay(fd);
@@ -212,7 +288,7 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
     ::freeaddrinfo(results);
 
     if (!transport) {
-        // 所有地址候选都失败才走到这里；记录目标与最后一次 errno 便于排查。
+        // 所有地址候选都失败才走到这里；记录目标与最后一次错误便于排查。
         GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("rpc"))
             << "tcp connect failed: endpoint=" << endpoint.ToString()
             << " error=" << last_error.message;
@@ -227,13 +303,13 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
 
 TcpTransport::TcpTransport(SocketHandle fd) noexcept : m_fd(fd) {
     if (IsValidSocket(m_fd)) {
-        SetNoDelay(ToNative(m_fd));
+        SetNoDelay(m_fd);
     }
 }
 
 TcpTransport::~TcpTransport() {
     if (IsValidSocket(m_fd)) {
-        CloseSocketHandle(m_fd);
+        platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
 }
@@ -248,35 +324,29 @@ bool TcpTransport::WriteAll(const void* data, std::size_t size, Status* status) 
     const auto* cursor = static_cast<const std::uint8_t*>(data);
     std::size_t remaining = size;
     while (remaining > 0) {
-        const ssize_t written =
-            platform::Send(m_fd, cursor, remaining, MSG_NOSIGNAL);
+        const ssize_t written = platform::Send(m_fd, cursor, remaining, MSG_NOSIGNAL);
         if (written > 0) {
             cursor += written;
             remaining -= static_cast<std::size_t>(written);
             continue;
         }
-        if (written < 0 && errno == EINTR) {
+        // 紧跟失败读错误码：Windows 上 errno 不会被 socket 调用更新。
+        const int raw = LastSocketError();
+        if (written < 0 && platform::IsInterrupted(raw)) {
             continue;
         }
-        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            pollfd poll_fd{};
-            poll_fd.fd = ToNative(m_fd);
-            poll_fd.events = POLLOUT;
-            int rc = 0;
-            do {
-                rc = ::poll(&poll_fd, 1, 1000);
-            } while (rc < 0 && errno == EINTR);
-            if (rc > 0) {
+        if (written < 0 && platform::IsWouldBlock(raw)) {
+            // 阻塞 socket 上理论上不会走到这里；保守处理：等可写再试。
+            const int ready = platform::WaitSocket(m_fd, POLLOUT, 1000);
+            if (ready >= 0) {
                 continue;
             }
-            if (rc == 0) {
-                continue;  // 阻塞 socket 理论上不会走到这里；继续尝试。
-            }
+            // ready < 0：落到下面的失败分支，用刚读到的 raw（不是 wait 的）。
         }
         if (status != nullptr) {
             *status = m_closed.load(std::memory_order_acquire)
                           ? Status(StatusCode::kUnavailable, "transport closed")
-                          : SocketErrorStatus("send", errno);
+                          : SocketErrorStatus("send", raw);
         }
         return false;
     }
@@ -295,25 +365,20 @@ std::ptrdiff_t TcpTransport::Read(void* data, std::size_t size, Status* status) 
             }
             return static_cast<std::ptrdiff_t>(received);
         }
-        if (errno == EINTR) {
+        const int raw = LastSocketError();
+        if (platform::IsInterrupted(raw)) {
             continue;
         }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            pollfd poll_fd{};
-            poll_fd.fd = ToNative(m_fd);
-            poll_fd.events = POLLIN;
-            int rc = 0;
-            do {
-                rc = ::poll(&poll_fd, 1, 1000);
-            } while (rc < 0 && errno == EINTR);
-            if (rc >= 0) {
+        if (platform::IsWouldBlock(raw)) {
+            const int ready = platform::WaitSocket(m_fd, POLLIN, 1000);
+            if (ready >= 0) {
                 continue;
             }
         }
         if (status != nullptr) {
             *status = m_closed.load(std::memory_order_acquire)
                           ? Status(StatusCode::kUnavailable, "transport closed")
-                          : SocketErrorStatus("recv", errno);
+                          : SocketErrorStatus("recv", raw);
         }
         return -1;
     }
@@ -324,7 +389,7 @@ void TcpTransport::Close() noexcept {
         return;
     }
     if (IsValidSocket(m_fd)) {
-        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
+        (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
     }
 }
 
@@ -334,6 +399,9 @@ void TcpTransport::Close() noexcept {
 
 std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int backlog,
                                                Status* status) {
+    if (!EnsureSocketRuntime(status)) {
+        return nullptr;
+    }
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -351,34 +419,33 @@ std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int bac
         return nullptr;
     }
 
-    int listen_fd = -1;
+    SocketHandle listen_fd = kInvalidSocket;
     std::uint16_t actual_port = endpoint.port;
     Status last_error = Status(StatusCode::kUnavailable, "no usable address");
     for (addrinfo* entry = results; entry != nullptr; entry = entry->ai_next) {
-        const int fd = ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-        if (fd < 0) {
-            last_error = SocketErrorStatus("socket", errno);
+        const SocketHandle fd = platform::CreateSocket(entry->ai_family, entry->ai_socktype,
+                                                       entry->ai_protocol);
+        if (!IsValidSocket(fd)) {
+            last_error = SocketErrorStatus("socket", LastSocketError());
             continue;
         }
-        SetCloseOnExec(fd);
-        // 监听端口复用：本模块是 POSIX-only（cmake/Go2CppRpc.cmake 在 WIN32
-        // 直接 return），这里保持 SO_REUSEADDR 语义；Windows 侧的语义反转由
-        // platform/socket_option.hpp 的 SetReuseAddr 负责。
-        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
-                                           SOL_SOCKET, SO_REUSEADDR, 1);
-        if (::bind(fd, entry->ai_addr, entry->ai_addrlen) != 0) {
-            last_error = SocketErrorStatus("bind", errno);
-            ::close(fd);
+        // 监听端口复用：便于测试反复 bind 同一端口。Windows 的 SO_REUSEADDR 语义与
+        // Linux 不同（允许多个绑定），本模块只在测试里复用端口，语义可接受。
+        (void)platform::SetSocketOptionInt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+        if (::bind(ToNative(fd), entry->ai_addr,
+                   static_cast<socklen_t>(entry->ai_addrlen)) != 0) {
+            last_error = SocketErrorStatus("bind", LastSocketError());
+            platform::CloseSocket(fd);
             continue;
         }
-        if (::listen(fd, backlog <= 0 ? 128 : backlog) != 0) {
-            last_error = SocketErrorStatus("listen", errno);
-            ::close(fd);
+        if (::listen(ToNative(fd), backlog <= 0 ? 128 : backlog) != 0) {
+            last_error = SocketErrorStatus("listen", LastSocketError());
+            platform::CloseSocket(fd);
             continue;
         }
         sockaddr_in bound{};
-        socklen_t bound_length = sizeof(bound);
-        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &bound_length) == 0) {
+        socklen_t bound_length = static_cast<socklen_t>(sizeof(bound));
+        if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&bound), &bound_length) == 0) {
             actual_port = ntohs(bound.sin_port);
         }
         listen_fd = fd;
@@ -386,7 +453,7 @@ std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int bac
     }
     ::freeaddrinfo(results);
 
-    if (listen_fd < 0) {
+    if (!IsValidSocket(listen_fd)) {
         if (status != nullptr) {
             *status = std::move(last_error);
         }
@@ -401,51 +468,49 @@ std::unique_ptr<TcpListener> TcpListener::Bind(const Endpoint& endpoint, int bac
 TcpListener::~TcpListener() {
     Close();
     if (IsValidSocket(m_fd)) {
-        CloseSocketHandle(m_fd);
+        platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
 }
 
 std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status) {
-    if (!IsValidSocket(m_fd) ||
-        m_closed.load(std::memory_order_acquire)) {
+    if (!IsValidSocket(m_fd) || m_closed.load(std::memory_order_acquire)) {
         if (status != nullptr) {
             *status = Status(StatusCode::kUnavailable, "listener closed");
         }
         return nullptr;
     }
     if (timeout_ms >= 0) {
-        pollfd poll_fd{};
-        poll_fd.fd = ToNative(m_fd);
-        poll_fd.events = POLLIN;
-        int rc = 0;
+        int ready = 0;
         do {
-            rc = ::poll(&poll_fd, 1, timeout_ms);
-        } while (rc < 0 && errno == EINTR);
-        if (rc == 0) {
+            ready = platform::WaitSocket(m_fd, POLLIN, timeout_ms);
+        } while (ready < 0 && platform::IsInterrupted(LastSocketError()));
+        if (ready == 0) {
             if (status != nullptr) {
                 *status = Status::Ok();
             }
             return nullptr;  // 超时不是错误。
         }
-        if (rc < 0) {
+        if (ready < 0) {
             if (status != nullptr) {
-                *status = SocketErrorStatus("poll", errno);
+                *status = SocketErrorStatus("wait", LastSocketError());
             }
             return nullptr;
         }
     }
     const SocketHandle accepted = platform::Accept(m_fd, nullptr, nullptr);
     if (!IsValidSocket(accepted)) {
+        // accept 的「被信号打断」与「非阻塞无连接」都属于可重试，不是错误。
+        const int raw = LastSocketError();
         if (status != nullptr) {
-            *status = (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            *status = (platform::IsInterrupted(raw) || platform::IsWouldBlock(raw))
                           ? Status::Ok()
-                          : SocketErrorStatus("accept", errno);
+                          : SocketErrorStatus("accept", raw);
         }
         return nullptr;
     }
-    SetCloseOnExec(static_cast<int>(accepted));
-    SetNoDelay(static_cast<int>(accepted));
+    // platform::Accept 已保证 close-on-exec；这里只补 TCP_NODELAY。
+    SetNoDelay(accepted);
     if (status != nullptr) {
         *status = Status::Ok();
     }
@@ -457,7 +522,7 @@ void TcpListener::Close() noexcept {
         return;
     }
     if (IsValidSocket(m_fd)) {
-        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
+        (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
     }
 }
 

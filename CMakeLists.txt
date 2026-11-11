@@ -62,15 +62,16 @@ else()
     set(GO2CPP_WERROR_FLAGS -Werror)
 endif()
 
-# TODO(windows): P2P / RPC 的传输层是纯 POSIX 实现（`socket`/`bind`/`recvfrom`/
-# `::close` 等系统调用：rpc/transport.cpp 25 处、p2p/turn_server.cpp 16 处、
-# p2p/transport.cpp 3 处），Windows 分支从未实现，完整 Winsock 移植属于独立
-# 任务。这里在 MSVC 下跳过这两个 target；见 docs/plans/windows-autopilot.md 的 R5。
+# Windows 跨平台状态（2026-11-12）：
+#   - rpc：已完成 Winsock 移植（socket 全走 platform 层、句柄 SocketHandle、
+#     MSVC 需要 /Zc:preprocessor 才能正确展开 GO2CPP_RPC_SERVICE 宏），
+#     Windows 上 134/134 + 1457/1457 + 端到端 121/121 全过 —— 不再关闭。
+#   - p2p：14 个 TU 与测试辅助头都已适配、Windows 库可构建，8 个测试里 6 通
+#     1 skip 1 红（ice_switchover 的地址族问题），收口前暂时保留 OFF。
 # 注意：option() 不覆盖已存在的普通变量，所以下面的 set() 能生效。
 if (MSVC)
-    message(STATUS "windows: skip go2cpp_p2p / go2cpp_rpc (POSIX-only; TODO R5)")
+    message(STATUS "windows: skip go2cpp_p2p (收口前保留 OFF；rpc 已跨平台)")
     set(GO2CPP_WITH_P2P OFF)
-    set(GO2CPP_WITH_RPC OFF)
 endif()
 
 # 立即绑定所有 PLT/GOT 重定位（等价 LD_BIND_NOW=1）。

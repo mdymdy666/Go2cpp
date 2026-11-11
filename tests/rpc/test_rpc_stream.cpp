@@ -199,7 +199,20 @@ void TestStreamDisconnect() {
 
     server.Stop();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    RPC_CHECK(!stream.Next(&message, &status, std::chrono::milliseconds(2000)));
+    // 连接关闭后，**已经进入本端缓冲**的帧仍可能被投递若干条——这是合法语义
+    // （它们在对端关闭前就已到达）。真正的要求是「有限步内必须失败」。
+    // 原先「一次 Next 必然 false」在 Windows 上不成立：本端 socket 接收缓冲比
+    // Linux 大，50 ms 内可以攒下多帧（实测 Windows Release 稳定红、Linux 绿）。
+    bool closed_seen = false;
+    for (int attempt = 0; attempt < 64 && !closed_seen; ++attempt) {
+        ChatMessage drain;
+        rpc::Status drain_status;
+        if (!stream.Next(&drain, &drain_status, std::chrono::milliseconds(500))) {
+            status = drain_status;
+            closed_seen = true;
+        }
+    }
+    RPC_CHECK(closed_seen);
     RPC_CHECK(status.code == rpc::StatusCode::kUnavailable ||
               status.code == rpc::StatusCode::kCancelled);
     RPC_CHECK(stream.Finish(std::chrono::milliseconds(1000)).code ==

@@ -109,8 +109,11 @@ class Connection : public std::enable_shared_from_this<Connection> {
     /// @brief 是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
-    /// @brief 底层 fd（诊断）。
-    int fd() const noexcept { return m_transport ? m_transport->fd() : -1; }
+    /// @brief 底层 socket 句柄（诊断）。
+    /// @note `SocketHandle` 而非 `int`：Windows 的 `SOCKET` 是 64 位，会截断。
+    SocketHandle fd() const noexcept {
+        return m_transport != nullptr ? m_transport->fd() : kInvalidSocket;
+    }
 
    private:
     Connection(std::unique_ptr<Transport> transport, const ClientOptions& options);
