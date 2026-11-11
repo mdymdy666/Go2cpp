@@ -62,3 +62,14 @@ else()
     target_compile_options(rd_net_test_reliability PRIVATE ${_GO2CPP_TEST_WARN})
 endif()
 add_test(NAME rd_net_reliability COMMAND rd_net_test_reliability)
+
+# ---- rd_net cross-platform contract tests ----
+# IoStatus -> ErrorCode completeness, bind exclusivity (SO_EXCLUSIVEADDRUSE
+# vs SO_REUSEADDR), 1 MiB SendBatch byte integrity, and the event-loop
+# attach quota. Platform branches live in test_cross_platform.cpp; the
+# assertions above them are identical on POSIX and Windows.
+add_executable(rd_net_test_cross_platform test_cross_platform.cpp
+                                          "${RD_NET_SOCKET_SRC}"
+                                          "${RD_NET_LOOP_SRC}")
+rd_net_configure(rd_net_test_cross_platform)
+add_test(NAME rd_net_cross_platform COMMAND rd_net_test_cross_platform)
