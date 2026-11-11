@@ -247,6 +247,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | 11-11 19:05 | A2 debug-server 拆门 | Windows `debug_platform_test` **failures=0**（含新契约用例）；变异 `Start->true` 红；Linux `-R debug` 4/4 | `ab027d6` |
 | 11-11 19:40 | A3a tunnel 前置修复 | socket 统一 `platform::CreateSocket`(SocketHandle) + `EnsureWinsockOnce` + setenv 跨平台；Linux tunnel **5.52s Passed**、platform/network 3/3；Windows 编译链接通过但运行仍红 | `d8b3ace` |
 | 11-12 01:45 | R3 platform | agent 失败无汇报但留下完整改动（SO_LINGER 污染 accepted 连接的真 bug + 618 行测试）；我验收：`--target all -j4` 100% + `ctest -R "platform|tunnel|network"` 13/13 | `d5f2377` |
+| 11-12 02:30 | scheduler 修复验收 | P0 跨 M resume + P1×4（`d34bb18`）；Linux `ctest -R fiber` **11/11**；A/B 基线 32/32 | `d34bb18` |
+| 11-12 02:45 | **rpc 跨平台收口** | 24 处 POSIX 全迁 platform；**MSVC 传统预处理器让 rpc 测试根本无法编译**（`__VA_ARGS__` 被当单参数）/Zc:preprocessor 修复；新测试 134 checks + 变异 3/3 红；Linux 285/285、Windows 134/134 + 1457/1457 + 端到端 121/121；根 CMakeLists 不再关 rpc | `845db09` |
 | 11-12 02:00 | R3 kv | P0×2 + P1×3 全修；ASan 复现 Get 快路径 UAF、目录 fsync 用 strace 证实；与 os agent 的 SyncDirectoryPath 合并（重复函数已撤回）；Linux storage **8/8**、Windows 4/5 | `adb83dc` |
 | 11-12 01:45 | R3 tunnel | P0×2 + P1×3 全修 + 515 行新测试；Linux 216/0、Windows 215/0；agent 建议收敛 | `7f5d906` |
 | 11-12 01:30 | A4g 诊断 | 临时诊断抓出 Windows sendto 失败码 **10047 WSAEAFNOSUPPORT**；SendTo 的 errno 判据改平台错误域（永久修正）；Linux ice_switchover **145/0** | `538f4c8` |
@@ -286,7 +288,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 
 | 报告 | 范围 | P0 | P1 | P2 | 修复 owner | 状态 |
 |---|---|---:|---:|---:|---|---|
-| 调度器/Fiber | scheduler.cpp 6730 行 + Linux/Windows 三套上下文切换 | 1 | 6 | 5 | 原 agent `08400993` | 🔄 修复中 |
+| 调度器/Fiber | scheduler.cpp 6730 行 + Linux/Windows 三套上下文切换 | 1 | 6 | 5 | 原 agent `08400993` | ✅ P0 + P1×4（`d34bb18`）：跨 M resume 不再随机 Failed（native+asm 双后端 PASS）、asm 守卫前移、guard 改 min(8KiB,(hi-lo)/8)、MXCSR/x87、make 校验；P1-6 不成立 |
 | platform 底座 | futex/wake_event/steady_clock/atomic_file/net_types | 2 | 8 | 8 | 原 agent `c3d9e371` | ✅ **R3 收敛**（`d5f2377`）：R3 agent 中途失败但留下完整改动——监听 socket 的 `SO_LINGER{1,0}` 会被 accepted 连接继承 → 正常关闭变 RST、丢未发数据（真 bug）+ 618 行测试；此前 `813d877` 修 3 项 |
 | network | io.cpp/IOManager/FdSlot/socket.cpp/wsa_poll | 2 | 7 | 8 | 原 agent `73ae9186` | ✅ P0×2 + P1×5（`5bd655a`）：事件映射、注册锁、token 槽表、错误域、MSG 白名单、ABBA、ListenTCP；P2 全留 |
 | os/storage | os 6 组 API + LSM 崩溃一致性 | 5 | 5 | 10 | 原 agent `1c198ad1` | 🔄 GroupSync ✅（`d0671d5`）+ 目录 fsync ✅（待提交）+ io_capability/seglog/make_pipe ✅；proc/channel/raw_io 补桩未开始 |
