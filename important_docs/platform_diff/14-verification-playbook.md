@@ -472,7 +472,7 @@ grep -E '^GO2CPP_(WITH|BUILD)_[A-Z_]+:BOOL' .build-t2/CMakeCache.txt    # 哪些
 
 | 模块 | 现状 | 缺什么 |
 |---|---|---|
-| `src/os` 进程/文件/目录层 | `tests/os` 有 13 个 cpp，但 `test_os_dir.cpp` 明确打印 SKIP | `proc.cpp`（P0-2，空 TU + 死代码）、`file.cpp`/`dir.cpp`（空 TU）、`shm.cpp`、`pty.cpp`、`mq.cpp` 无有效用例 |
+| `src/os` 进程/文件/目录层 | `tests/os` 有 13 个 cpp，但 `test_os_dir.cpp` 明确打印 SKIP | `proc.cpp` 是 **2460 行活 Linux 实现**（Windows 分支仅 7 行占位）、`file.cpp`/`dir.cpp`/`shm.cpp`/`pty.cpp`/`mq.cpp` 的 **Windows 分支是占位**（`kWin32Unsupported`）、无有效 Windows 用例；`CreateProcessW` 已移出至 `proc_win.cpp`（2026-11-11 核实） |
 | `src/network` 的 `sendmsg`/`recvmsg`/`sendmmsg`/`recvmmsg` | Linux 侧有用例，Windows 路径只有静态判定 | 13 章 §6 记的「运行时仍未知」——没有 Windows demo/CI 记录 |
 | `src/platform` | 1 个测试文件，且未接线 | `last_error`（WSA→errno）、`steady_clock`（QPC 单调回退）、`wake_event` 三件全无 ctest 覆盖 |
 

@@ -62,7 +62,7 @@
 | 优先级 | 章 | 为什么 | 第三次做什么 |
 |---|---|---|---|
 | **P1 ✅** | `09-diagnostics` | 分 7；本项目 `os/monitor` 整层待重做，**关联度极高** | ① 每个 `/proc` 项给**采集函数骨架**（`GetProcessTimes` 两次采样的完整代码）；② 给「四个 monitor 的 Windows 改法」；③ 给 `ProcessStats` 的正确实现（替换全 0 假数据） |
-| **P1 ✅** | `06-process` | 分 7；`os/proc.cpp` 是 P0-2（死代码） | ① libuv `process.c` 逐行（正在补）；② 给 `CreateProcess` + 句柄继承 + Job Object 的**完整代码骨架**；③ 命令行转义的**往返测试**用例 |
+| **P1 ✅** | `06-process` | 分 7；~~`os/proc.cpp` 是 P0-2（死代码）~~ **2026-11-11 更正**：`proc.cpp` 是活 Linux 实现，`CreateProcessW` 已移出 `proc_win.cpp`，**剩接线** | ① libuv `process.c` 逐行（正在补）；② 给 `CreateProcess` + 句柄继承 + Job Object 的**完整代码骨架**；③ 命令行转义的**往返测试**用例 |
 | **P1 ✅** | `04-threading` | 关联度极高（futex 是核心） | ① 实现配方补完（正在补）；② 补 `parking_condition`/`futex_mutex.hpp` 的具体改法；③ 补「Win7 降级（`CONDITION_VARIABLE` 模拟）」的代码骨架 |
 | **P2 ✅** | `14-verification-playbook` | 分 6→7；它是「怎么证明」的方法论，**没有可跑模板就没用** | ① 给 3-5 个**可编译**的测试模板（futex 死锁门禁 / UDP 边界 / pread 并发）；② 给本项目已有测试的清单（哪些能复用） |
 | **P2 ✅** | `08-signals` | 分 8，但 D3/D5 缺 | ① 给 `src/platform/` 的 CtrlHandler/VEH 收口设计；② `_seh_filter_exe` 的实测（或标不可测） |
