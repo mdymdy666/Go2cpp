@@ -62,6 +62,12 @@
 404 共 6 个已登记；项目引用抽查一致（`p2p_channel.cpp:1676`、`signaling.cpp:229`、`stun_message.cpp` 仅 SOFTWARE）。
 提交 `8245b8d`。**未完成**：NACK/jitter/FEC/pacer 章（v2 滚动）、RFC 3711 附录 B 测试向量。
 
+**公网环境接入（用户提供）**：`82.157.147.127:7443` 是**本项目 tunnel-server**（被动 banner `TUNL\x01`），
+`:8443` 是 HTTP 前端 + 状态页，token `MyShop2026`（`scripts/shop/start-all.sh:19`）。
+已做真实公网端到端：隧道上线（状态页可见子域）→ `hello.txt` 200/0.138 s、
+1 MiB 200/1.787 s（587 KB/s）、8 MiB 200/15.196 s（552 KB/s）、小请求中位 ≈0.16 s。
+细节与口径见 `docs/longrun/50-public-endpoints.md`。**下一轮起公网测试优先用该对端**。
+
 **验证命令**：
 - `./.build-bento-wsl/bento_test_ws_server` → `83 checks, 0 failures`
 - `./.build-bento-wsl/go2cpp_kv_test` → `68702 checks, 0 failures`

@@ -75,6 +75,7 @@
 | `20-decisions.md` | 主 agent | 做重要取舍时 | 决策 + 理由 + 备选方案 |
 | `30-module-matrix.md` | 主 agent | 每完成一个模块 | 模块 × 跨平台/测试/性能/正确性 四维状态 |
 | `40-open-questions.md` | 主 agent | 遇到阻塞 | 待核实项与需要的信息 |
+| `50-public-endpoints.md` | 主 agent | 测试环境变更时 | 公网测试端点、token、实测基线（用户 2026-11-12 提供） |
 
 **每轮收尾的三件事**（缺一不可）：
 1. 更新 `10-progress.md`（含本轮验证命令与提交 hash）；
@@ -111,3 +112,16 @@
 3. 新测试有没有**变异验证**（改坏 → 红）？
 4. 有没有**越界改文件**？`git status` 核对。
 5. 数字是**自己跑的**还是抄 agent 的？必须是自己的。
+
+---
+
+## 6. 公网测试环境（用户提供）
+
+- `82.157.147.127:7443` = 本项目 **tunnel-server 控制端口**（`TUNL` 协议）；
+  `:8443` = tunnel 公网 HTTP 前端 + 状态页；token `MyShop2026`。
+- 访问：`http://82.157.147.127:8443/<subdomain>/...`；客户端：
+  `.build-bento-wsl/tunnel-client --server 82.157.147.127:7443 --local <port> --subdomain <sub> --token MyShop2026`。
+- 实测基线（2026-11-12）：1 MiB 1.787 s（587 KB/s）、8 MiB 15.196 s（552 KB/s）、
+  小请求中位 ≈0.16 s。口径与限制见 `50-public-endpoints.md`。
+- **所有公网相关模块（tunnel/p2p/WebRTC/QUIC）的强弱网测试优先用这个真实对端**，
+  不再只用 loopback。
