@@ -324,6 +324,13 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_fiber_cross_platform PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    # 测试要按后端分流断言（native 跨线程必须 Failed，asm 必须迁移成功）。
+    # GO2CPP_FIBER_BACKEND_ASM 在 go2cpp_fiber 上是 PRIVATE（不污染使用方），
+    # 所以只给这个测试目标单独补一份。
+    if (WIN32 AND GO2CPP_FIBER_BACKEND STREQUAL "asm")
+        target_compile_definitions(go2cpp_fiber_cross_platform
+                                   PRIVATE GO2CPP_FIBER_BACKEND_ASM=1)
+    endif()
     if (WIN32)
         target_link_libraries(go2cpp_fiber_cross_platform PRIVATE psapi)
     endif()

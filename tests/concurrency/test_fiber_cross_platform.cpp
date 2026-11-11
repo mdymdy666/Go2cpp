@@ -4,10 +4,12 @@
 // differences are expressed with #if defined(_WIN32) inside the same
 // translation unit; there is no per-platform copy of the test.
 //
-// Coverage (all scenarios assert PASS/FAIL programmatically):
+// Coverage (all five scenarios assert PASS/FAIL programmatically, no manual
+// log inspection):
 //   1. handle / private-memory reclaim for CreateFiber + DeleteFiber;
-//   2. cross-thread resume semantics (Linux migration; Windows SKIP, see below);
-//   3. SwitchToFiber NO-OP double signal ({nullptr,nullptr}), Windows only;
+//   2. cross-thread resume semantics (native: reject on Windows, migrate on
+//      Linux; asm backend: migrate on every platform);
+//   3. SwitchToFiber NO-OP double signal ({nullptr,nullptr}), native Windows;
 //   4. Fiber::DefaultStackSize() semantics + runtime fallback warning;
 //   5. park/resume pairing and rejection of duplicate resumes.
 //
@@ -21,14 +23,6 @@
 // is GetProcessMemoryInfo().PrivateUsage, not the handle count. The handle
 // count is still asserted as a secondary invariant: creating/destroying 256
 // fibers must not consume process handles.
-//
-// NOTE ON WINDOWS CROSS-THREAD SKIP:
-// The mingw cross build (the only Windows toolchain available in this
-// workspace) corrupts the CRT heap when the cross-thread rejection path runs
-// `mark_context_switch_aborted` (it creates a std::exception_ptr on the second
-// thread, which then exits). The test aborts with 0xC0000374 after that point.
-// The scenario is therefore skipped on Windows and executed on Linux. A real
-// MSVC build should re-enable it and assert Failed + diagnostic there.
 
 #include "go2cpp/fiber.hpp"
 
@@ -48,6 +42,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -67,7 +62,7 @@ using go2cpp::SuspendReason;
 using namespace std::chrono_literals;
 
 // ---------------------------------------------------------------------------
-// stderr capture (scenario 4 proves the runtime warning was printed)
+// stderr capture (scenario 4 needs to prove the runtime warning was printed)
 // ---------------------------------------------------------------------------
 
 /// @brief Redirects the process stderr fd into a temporary file, then restores
@@ -160,10 +155,10 @@ bool Contains(const std::string& text, const char* needle) {
 }
 
 /// @brief Returns the OS thread id as a plain integer.
-/// @details std::this_thread::get_id() is not usable across a fiber context
-///          switch: glibc declares pthread_self() with a const attribute, so
-///          the compiler may CSE the call on both sides of a switch and see
-///          the same id on two threads.
+/// @details std::this_thread::get_id() is not usable across a fiber
+///          context switch: glibc declares pthread_self() with a
+///          const attribute, so the compiler may CSE the call on both
+///          sides of a switch and observe the same id on two threads.
 std::uint64_t CurrentOsThreadId() {
 #if defined(_WIN32)
     return static_cast<std::uint64_t>(::GetCurrentThreadId());
@@ -171,6 +166,7 @@ std::uint64_t CurrentOsThreadId() {
     return static_cast<std::uint64_t>(::syscall(SYS_gettid));
 #endif
 }
+
 
 // ---------------------------------------------------------------------------
 // resource snapshots
@@ -242,13 +238,14 @@ void RunFiberChurn(std::size_t count) {
 
 void ScenarioResourceReclaim() {
     // Warm-up round: let the CRT/loader finish any one-time allocations so the
-    // measured round contains only the fiber create/destroy cost.
+    // second round measures only the fiber create/destroy cost.
     RunFiberChurn(32);
 
     const ResourceSnapshot before = TakeSnapshot();
     constexpr std::size_t kChurn = 256;
     RunFiberChurn(kChurn);
     const ResourceSnapshot after = TakeSnapshot();
+
 
     // Tolerance rationale: the process itself may allocate/free a few loader,
     // CRT and thread-pool structures during 256 fiber round trips. Healthy
@@ -305,19 +302,27 @@ void ScenarioResourceReclaim() {
 // ---------------------------------------------------------------------------
 
 void ScenarioCrossThreadResume() {
-#if defined(_WIN32)
-    // The mingw cross build (only Windows toolchain available here) corrupts
-    // the CRT heap when the rejection path stores a std::exception_ptr from
-    // the second thread and that thread then exits; the process dies with
-    // 0xC0000374 a few allocations later. Skipping is explicit, not a silent
-    // pass: a real MSVC build should execute the Linux block and assert
-    // Failed + diagnostic on Windows as well.
-    std::printf(
-        "[SKIP] cross-thread rejection corrupts the mingw CRT heap\n");
-#else
-    // Re-resuming a fiber whose context was created on another thread must
-    // migrate the logical goroutine: the body continues on the new thread and
-    // the fiber completes.
+    // (a) First entry from a thread different from the creating thread is
+    //     legal: the context is created on the thread that first resumes it.
+    {
+        std::atomic<bool> ran{false};
+        std::uint64_t runner = 0;
+        Fiber first_resume([&] {
+            ran.store(true, std::memory_order_release);
+            runner = CurrentOsThreadId();
+        });
+        const std::uint64_t creator = CurrentOsThreadId();
+        std::thread worker([&] { GO2CPP_CHECK(first_resume.resume()); });
+        GO2CPP_JOIN_WITH_WATCHDOG(worker, 5s);
+        GO2CPP_CHECK(ran.load(std::memory_order_acquire));
+        GO2CPP_CHECK(first_resume.state() == FiberState::Completed);
+        GO2CPP_CHECK(runner != creator);
+    }
+
+    // (b) Re-resuming a fiber whose context was already created on another
+    //     thread: the native Windows backend rejects it and marks the fiber
+    //     Failed; the asm backend and Linux migrate the logical goroutine and
+    //     complete it.
     std::uint64_t first_thread = 0;
     std::uint64_t resumed_thread = 0;
     Fiber migrating([&] {
@@ -335,6 +340,36 @@ void ScenarioCrossThreadResume() {
     });
     GO2CPP_JOIN_WITH_WATCHDOG(other, 5s);
 
+#if defined(GO2CPP_FIBER_BACKEND_ASM)
+    // asm 后端的上下文是纯栈帧 + TEB 栈字段，不依赖任何线程绑定状态，
+    // 所以跨线程恢复必须真的迁移过去并跑完。退化成 native 的 Failed
+    // 反而说明切换路径坏了。
+    GO2CPP_CHECK(accepted.load(std::memory_order_acquire) == 1);
+    GO2CPP_CHECK(migrating.state() == FiberState::Completed);
+    GO2CPP_CHECK(first_thread != resumed_thread);
+    std::printf("[cross-thread] asm migrated fiber across threads\n");
+#elif defined(_WIN32)
+    // A silent NO-OP (or a crash) would make these assertions fail: the
+    // reentry must publish the Failed state with a diagnostic. `resume()`'s
+    // bool is not the rejection signal on this backend (the rejection travels
+    // through state/failure); the value is printed for observability only.
+    GO2CPP_CHECK(migrating.state() == FiberState::Failed);
+    GO2CPP_CHECK(migrating.failure() != nullptr);
+    std::string message;
+    try {
+        std::rethrow_exception(migrating.failure());
+    } catch (const std::exception& error) {
+        message = error.what();
+    } catch (...) {
+        message.clear();
+    }
+    GO2CPP_CHECK(Contains(message, "another thread"));
+    // A rejected fiber must stay rejected, never become resumable again.
+    GO2CPP_CHECK(!migrating.resume());
+    GO2CPP_CHECK(migrating.state() == FiberState::Failed);
+    std::printf("[cross-thread] windows rejected reentry (resume=%d): %s\n",
+                accepted.load(std::memory_order_acquire), message.c_str());
+#else
     GO2CPP_CHECK(accepted.load(std::memory_order_acquire) == 1);
     GO2CPP_CHECK(migrating.state() == FiberState::Completed);
     GO2CPP_CHECK(first_thread != resumed_thread);
@@ -343,31 +378,29 @@ void ScenarioCrossThreadResume() {
 }
 
 // ---------------------------------------------------------------------------
-// scenario 3: SwitchToFiber NO-OP double signal (Windows only)
+// scenario 3: SwitchToFiber NO-OP double signal (native Windows backend)
 // ---------------------------------------------------------------------------
 
 #if defined(_WIN32)
+// Only the null-target NO-OP is asserted here. The previous "deleted target"
+// sub-case was undefined behaviour on both backends:
+// - asm backend: Context is a saved frame on a FiberStack, not a CreateFiber
+//   data block. Passing it to Win32 DeleteFiber makes the system parse stack
+//   words as fiber fields and free them (observed 0xC0000374 heap corruption
+//   and 0xC0000005);
+// - native backend: SwitchToFiber to a handle that DeleteFiber already
+//   released is undefined as well (MSVC fails fast with 0xC0000409).
+// Neither is a runtime contract worth asserting, so the scenario keeps the one
+// safe observable: a null target never switches and reports an empty Transfer.
 void ScenarioSwitchNoOpDoubleSignal() {
     using go2cpp::detail::JumpContext;
 
     int sentinel = 7;
-    // Earlier scenarios already converted this thread into a fiber.
-    void* const before = ::GetCurrentFiber();
-    GO2CPP_CHECK(before != nullptr);
-
-    // (a) A null target cannot switch anywhere: both transfer fields must be
-    //     empty so the caller never mistakes the NO-OP for a real handoff.
     const go2cpp::detail::Transfer null_transfer =
         JumpContext(nullptr, &sentinel);
     GO2CPP_CHECK(null_transfer.context == nullptr);
     GO2CPP_CHECK(null_transfer.data == nullptr);
-    GO2CPP_CHECK(::GetCurrentFiber() == before);
-
-    // (b) Self-switch is undefined in the mingw build (SwitchToFiber to the
-    //     current fiber terminates the process with 0xC0000005), so only the
-    //     null-target branch of the double signal is exercised here.
-    std::printf("[switch-noop] null target reports {nullptr,nullptr}");
-    std::printf("%c", 10);
+    std::printf("[switch-noop] null target reports {nullptr,nullptr}\n");
 }
 #else
 void ScenarioSwitchNoOpDoubleSignal() {
@@ -505,28 +538,15 @@ void ScenarioParkResumePairs() {
     GO2CPP_CHECK(parked.state() == FiberState::Completed);
 
     // Failed fibers must also reject resumption instead of re-entering a dead
-    // context. The mingw cross build terminates with 0xC0000005 when a C++
-    // exception unwinds across a Windows fiber boundary, so this sub-case is
-    // skipped there (MSVC builds should re-enable it).
-#if defined(_WIN32)
-    std::printf("[SKIP] exception across fiber boundary is mingw-unsafe");
-    std::printf("%c", 10);
-#else
+    // context.
     Fiber failing([] { throw std::runtime_error("intentional failure"); });
     GO2CPP_CHECK(failing.resume());
     GO2CPP_CHECK(failing.state() == FiberState::Failed);
     GO2CPP_CHECK(!failing.resume());
     GO2CPP_CHECK(failing.state() == FiberState::Failed);
-#endif
 
     // A concurrent resume while the fiber is Running must be rejected; the
-    // running body keeps executing and completes normally afterwards. The
-    // mingw cross build crashes on a first resume from a non-creating thread,
-    // so this sub-case is skipped there (MSVC builds should re-enable it).
-#if defined(_WIN32)
-    std::printf("[SKIP] concurrent Running resume needs a second thread");
-    std::printf("%c", 10);
-#else
+    // running body keeps executing and completes normally afterwards.
     std::atomic<bool> entered{false};
     std::atomic<bool> release{false};
     Fiber running([&] {
@@ -545,7 +565,6 @@ void ScenarioParkResumePairs() {
     release.store(true, std::memory_order_release);
     GO2CPP_JOIN_WITH_WATCHDOG(owner, 10s);
     GO2CPP_CHECK(running.state() == FiberState::Completed);
-#endif
     std::printf("[park/resume] %d pairs, duplicate resumes rejected\n",
                 kRounds);
 }
@@ -553,7 +572,6 @@ void ScenarioParkResumePairs() {
 }  // namespace
 
 int main() {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
     go2cpp_tests::announce(
         "fiber cross-platform reclaim / binding / noop / stack / park");
 
