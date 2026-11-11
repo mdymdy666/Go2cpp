@@ -242,7 +242,8 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R22 | 11-12 06:00 | **确认 110 = MSVC 的 `EHOSTUNREACH`**（`Resolve` 的 `getaddrinfo` 失败）；两次 WSA 修复均导致 `0xC0000409`，三击规则触发换方案 | ❌ 无代码变更 |
 | R23 | 11-12 06:30 | 文件作用域 `WinsockInit`（asio 模式）：**初始化不再崩**，崩溃转移到后续路径 | 🟡 `b3dafbe` |
 | R24 | 11-12 07:00 | 逐点 trace 定位：`Listen` 7 点全过 → `LocalEndpoint` 4 点全过 → 崩在 `Connect` 的 `::connect(...)` 调用处 | 🟡 |
-| R25 | ⏳ | 查 `Connect` 的 `::connect` 精确崩溃原因（`entry.length` 类型/值、`compat::` 层、或连接监听中地址时的 Winsock 行为） | ⏳ |
+| R25 | 11-12 07:30 | 细 trace 排除了 3 个候选：`NI_MAXHOST=1025`、`connect` 参数 `fd=268 len=16 family=2` 全正常、**`::connect` 正常返回 `rc=-1`** → 崩在返回之后 | 🟡 |
+| R26 | ⏳ | 崩在 `connect rc=-1` 之后：`errno` 读（Windows 上 connect 错误在 WSA 域）→ `WaitFor`/`continue`；给 `WaitFor` 与 `rc!=0` 分支加 trace | ⏳ |
 
 ---
 
@@ -351,9 +352,26 @@ platform agent 若需改 `sync.cpp` 必须先报告（文件属 concurrency）�
 - 崩溃发生在 `Connect` 里 `const int rc = ::connect(ToNative(fd), ..., entry.length);`
   这一行或其紧邻的返回处理；
 - 已确认 `connect` **没有**被 `platform_compat.hpp` / `net_types.hpp` 用宏或 wrapper 替换。
-- 下一步候选：`entry.length`（`socklen_t`）在该路径上的实际值、`AddrEntry` 的
-  `storage/length` 是否被 `Resolve` 的 `memcpy` 正确填充（Listen 用的是同一份结构，
-  但 `passive=true/false` 走的 getaddrinfo 分支不同）。
+**R25 细 trace（三个候选全部排除）**
+
+```
+[trace] LE NI_MAXHOST=1025 NI_MAXSERV=32
+[trace] LE host=127.0.0.1 service=58814 / LE assigned ok
+[trace] Connect enter host=127.0.0.1 port=58814
+[trace] before-connect fd=268 len=16 family=2
+[trace] connect rc=-1
+```
+
+- `NI_MAXHOST=1025` / `NI_MAXSERV=32`（MSVC 正常值，栈缓冲足够）；
+- `connect` 的实参全正常：`fd=268`（有效 SOCKET）、`len=16`（IPv4）、`family=2`（AF_INET）；
+- **`::connect` 正常返回 `rc=-1`**，证明它内部没崩、也没栈溢出。
+- 所以崩溃在 `rc != 0` 分支之后：`const int connect_error = errno;` →
+  判定 → `WaitFor(fd, POLLOUT, ...)` → `::poll`（Windows 走 `WSAPoll`）。
+- 注意：Windows 上非阻塞 `connect` 的失败码在 **WSA 域**（`WSAEWOULDBLOCK=10035`），
+  而该处读的是 `errno` —— 所以 `connect_error` 是陈旧值，很可能**不**等于
+  `EINPROGRESS/EWOULDBLOCK/EINTR`，于是走 `continue` 关掉 socket 并试下一个地址；
+  只剩一个地址时循环正常结束并返回 `kError`。这条路径不解释崩溃，下一轮给
+  `WaitFor` 与 `rc!=0` 两个分支各加 trace 继续收窄。
 
 **R21 备注（bento_transport 的 44 个失败，未解决）**
 
