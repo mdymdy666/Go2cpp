@@ -975,6 +975,22 @@ if (GO2CPP_BUILD_TESTS)
     set_tests_properties(go2cpp_compress_test PROPERTIES TIMEOUT 300)
     endif()
 
+    # ---- compress: cross-platform bit-level consistency test ----
+    # Separate target: the source is self-contained and has no POSIX calls, so
+    # Linux and Windows compile the same file and compare golden FNV-1a64
+    # digests. It therefore stays outside the NOT WIN32 block above.
+    add_executable(go2cpp_compress_cross_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/test_cross_platform.cpp)
+    target_include_directories(go2cpp_compress_cross_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_compress_cross_test PRIVATE go2cpp_compress)
+    target_compile_options(go2cpp_compress_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_compress_cross_test
+             COMMAND go2cpp_compress_cross_test)
+    # 128 KiB x 4 modes x 3 formats x 2 levels + chunk/corruption sweeps: ~1s.
+    set_tests_properties(go2cpp_compress_cross_test PROPERTIES TIMEOUT 180)
+
     # ---- encoding 模块：base64 / hex / binary / csv ----
     # 四个子模块只依赖 error；测试是单个可执行文件，内含单元 / 随机 /
     # 6 个真实场景 / 1 MiB 压测。Python 对拍数据由
@@ -1533,6 +1549,20 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_resilience_test COMMAND go2cpp_resilience_test)
     set_tests_properties(go2cpp_resilience_test PROPERTIES TIMEOUT 300)
 
+    # ---- resilience 跨平台时间敏感测试（真实 sleep / 真实时钟）----
+    # 上面的 go2cpp_resilience_test 注入假 sleeper/clock，只测逻辑，覆盖不到
+    # Windows ~15.6ms 定时器粒度与 Linux ~1ms nanosleep 的差异。本目标专测
+    # 真实时间语义；每条容差的理由写在测试文件头部的注释里。
+    add_executable(go2cpp_resilience_platform_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/resilience/test_resilience_platform.cpp)
+    target_include_directories(go2cpp_resilience_platform_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(go2cpp_resilience_platform_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-pthread>)
+    target_link_options(go2cpp_resilience_platform_test PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-pthread>)
+    add_test(NAME go2cpp_resilience_platform_test COMMAND go2cpp_resilience_platform_test)
+    set_tests_properties(go2cpp_resilience_platform_test PROPERTIES TIMEOUT 300)
+
     # ---- 用户态网络模拟器（simulated_network）----
     # tc netem 需要 CAP_NET_ADMIN；本机 uid=1000、CapEff=0 且 sudo 不可用，
     # bento_netem 长期 SKIP。用 header-only 的进程内链路注入替代：
@@ -1919,3 +1949,24 @@ function(go2cpp_add_media_cross_test source_root)
     set_tests_properties(media_cross PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_media_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ---- p2p cross-platform tests (network enumeration / STUN / TURN / priority) ----
+# Go2CppTests.cmake is included before Go2CppP2P.cmake (see the top-level
+# CMakeLists.txt), so go2cpp_p2p does not exist yet at this point. Defer the
+# registration to directory scope, where the p2p target has been created.
+# MSVC builds force GO2CPP_WITH_P2P=OFF, so the target is skipped there.
+function(go2cpp_add_p2p_cross_test source_root)
+    if (NOT TARGET go2cpp_p2p)
+        return()
+    endif()
+    add_executable(go2cpp_p2p_cross_test
+        ${source_root}/tests/p2p/test_p2p_cross.cpp)
+    target_link_libraries(go2cpp_p2p_cross_test PRIVATE go2cpp_p2p)
+    target_include_directories(go2cpp_p2p_cross_test PRIVATE
+        ${source_root}/tests/p2p)
+    target_compile_options(go2cpp_p2p_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_p2p_cross_test COMMAND go2cpp_p2p_cross_test)
+    set_tests_properties(go2cpp_p2p_cross_test PROPERTIES TIMEOUT 120)
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_p2p_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
