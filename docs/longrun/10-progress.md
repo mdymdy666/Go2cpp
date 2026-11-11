@@ -184,9 +184,19 @@ case1 1246ms → 54–242ms；总时长从 240s+ 降到 35s 以内。
 卡死时可区分「卡在哪个用例内部」与「连用例都没进」；case4/case6 的 Send 断言前打印实际返回值。
 下一轮用 `[begin]` 定位卡死点。
 
-**窗口/流控核查（只读）**：`ReliableChannel::m_peer_max_data` 初始 = `peer_initial_max_data`
-→ 归一为 `initial_max_data` = 1 MiB（`channel.cpp:338-342`），非 0；只有 `kSendWindow`/流控满才 WouldBlock。
-若 case4 的 unicast Send 失败复现，优先怀疑「广播后 inflight 未清、窗口瞬时满」（测试应重试或先 pump）。
+**窗口/流控核查（只读子 agent，HEAD `e07fb17`）**：
+- `TrySend → kWouldBlock` 只有两条：帧窗口 `m_unsent+m_inflight+frag_count > 256`（`channel.cpp:432-436`）
+  与流控 `m_tx_bytes_total+wire > m_peer_max_data`（`:424-428`，初值 1 MiB）。
+- 测试 payload（32/64/96/150/200/20003 B）全部远离上限（分片 1292、最大消息 330752、窗口 256 帧）
+  → **case4/case6 的失败不能用窗口解释**。
+- `kFailed` 出口：hub 返回 `kError`（peer 不存在或 state≠kConnected，`peer_hub.cpp:1127-1140`）、通道数 ≥8；
+  `SendNow` 失败被静默吞（`channel.cpp:499-503` 放回 `m_unsent`，`TrySend` 仍返回 kOk）→ 会出现
+  「Send==kOk 但 PumpUntil 超时」。
+- 跨 restart 的通道残留**不存在**（Teardown/RemovePeer/重建 hub，peer_id 单调不复用）。
+- [P1] 两条真实竞态候选：① `PeerKnown` 与 hub 内部状态的 TOCTOU（`link_server.cpp:543-546`
+  vs `peer_hub.cpp:905/1481`）；② 上述 `SendNow` 静默失败。
+- 可证伪：失败时打印 `Stats()` 的 `sends_failed`/`sends_not_connected`/`sends_would_block` 增量
+  （`sends_failed+1` → 坐实 kFailed 竞态、证伪窗口）。
 
 ---
 
