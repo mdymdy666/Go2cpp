@@ -249,6 +249,7 @@ G7 与 G5 是紧随其后的二次审查阶段，不阻塞 G1/G2。
 | R29 | 11-12 09:40 | transport 验收并提交：**26/360 → 5/1002**（UCRT 的 `EAGAIN=11 ≠ EWOULDBLOCK=140` 是真凶） | ✅ `fcba74d` |
 | R30 | 11-12 10:05 | os 补桩验收：proc **53/53**、channel **62/62**、raw_io **16/16**，Windows `go2cpp_os` 链接通过（LNK2019 清零）；顺带修 3 个真问题 | ✅ `959f75f` |
 | R31 | 11-12 10:30 | `CountFds` 在 Windows 改用 `GetProcessHandleCount`：transport **5 → 3** 失败 | ✅ `72b8915` |
+| R32 | 11-12 11:00 | transport 平台分流断言（RST 2s / 16MiB 一次写完）：**3 → 0，Windows 全绿 1002 checks** | ✅ `4f297a9` |
 | R29 | ⏳ | `omni_server_m1` 的 `http_requests` 计数不足（见 §6 备注） | ⏳ |
 
 ---
