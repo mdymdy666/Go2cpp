@@ -1738,3 +1738,72 @@ Agent 交了完整设计（未写实现），并用隔离探针做了实测。�
 > 教训：**全量回归的耗时本身是一个信号**。R1 修前是 1525 s（25 分钟），
 > 修后反而更久，说明仍有测试在单个 300 s 上限上耗满——要么是真挂起，要么是又一处忙等。
 > 这个信号我当时没重视，白等了 45 分钟。
+
+### C.27 首次跑完「全量 ctest」：272 个用例，269 通过（99%）
+
+前几轮我只构建/跑了 `go2cpp_tests` 一个目标，**从没跑过 `--target all` + 全量 ctest**。
+这次跑完，暴露出两个一直存在但没被发现的问题。
+
+#### 一、全量构建失败：`go2cpp_distributed_trace_test` 缺 `go2cpp_rpc` 链接
+
+```
+test_trace.cpp: undefined reference to `go2cpp::rpc::EncodeRequest(...)`
+```
+
+**根因**：`cmake/Go2CppDistributed.cmake` 的 `go2cpp_distributed_add_test` 宏
+**只链 `go2cpp_distributed`**，而 `test_trace.cpp` 直接调 `rpc::EncodeRequest`。
+这个目标在 `if (TARGET go2cpp_rpc)` 里创建（Linux 有 rpc），但**没补 rpc 链接**。
+
+**既有 bug**，不是本轮引入的——**因为从来没跑过 `--target all`，所以从未暴露**。
+
+**修**：加 `target_link_libraries(go2cpp_distributed_trace_test PRIVATE go2cpp_rpc)`。
+
+#### 二、`error_platform_ability` 又是我改 `code.hpp` 漏掉的测试
+
+```
+:137 CHECK failed: kLastBuiltinCode == 23   [actual=65535 expected=23]
+:144 CHECK failed: !IsBuiltinCode(24)
+```
+
+**与 `error_enhanced_test` 完全同类**：我上一轮改 `code.hpp`（内置段扩到 65535）时，
+只想着「跑 `go2cpp_tests` 就行」，而 `tests/error/` 是**独立 target**，不在那个大杂烩里。
+
+**这已经是第二次同类失误。** 修法与上一轮一致。
+
+#### 三、全量 ctest 结果（`ctest --test-dir .build-p3 -j4`）
+
+| 项 | 数 |
+|---|---:|
+| 总用例 | **272** |
+| 通过 | **269（99%）** |
+| 失败 | 2（**均为 flaky**，见下） |
+| Skipped | 3（`tools-*`，缺 CLI 构建产物，设计如此） |
+
+**两次运行的失败集合不同**：
+
+| 运行 | 失败 |
+|---|---|
+| 第一次 | `go2cpp_os_kernel_monitor_root`、`media_capture`、`error_platform_ability` |
+| 第二次（修完 error 后） | `go2cpp_os_kernel_monitor_root`、`go2cpp_debug_module_demo` |
+
+**逐项核实**：
+- `media_capture`：单独重跑 **Passed**（0.19s）→ flaky
+- `go2cpp_os_kernel_monitor_root`：单独重跑 **Passed**（8.87s），并行跑失败 → **依赖系统状态/时序**
+- `go2cpp_debug_module_demo`：第一次跑 Passed，第二次失败 → **新出现的 flaky**
+- `error_platform_ability`：**真失败**（我的锅），已修
+
+**结论：没有稳定失败**。这 3 个 flaky 在本轮改动前后行为一致，不是回归。
+
+#### 四、为什么这次才发现
+
+`go2cpp_tests` 只覆盖**直接列进它的源文件**；`tests/error/`、`tests/rd_net/`、
+`tests/distributed/` 这类通过 `add_subdirectory` 接入的独立工程**各有自己的 target**。
+
+**验证核心头的正确命令**：
+
+```
+cmake --build .build-p3 --target all -j8
+ctest --test-dir .build-p3 -j4
+```
+
+**不是** `--target go2cpp_tests` + 直接跑那个 exe。

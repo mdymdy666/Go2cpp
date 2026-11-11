@@ -134,14 +134,17 @@ void TestFactory() {
 // 2. 错误码元数据。
 void TestCodeMetadata() {
     CHECK_EQ(static_cast<std::int32_t>(ErrorCode::kPlatformUnsupported), 23);
-    CHECK_EQ(kLastBuiltinCode, 23);
+    // 2026-11-11：内置段扩到 [0, 65535]（2^16-1），私有码从 65537 起。
+    CHECK_EQ(kLastBuiltinCode, 65535);
     CHECK_EQ(ErrorCodeName(ErrorCode::kPlatformUnsupported),
              std::string_view("PLATFORM_UNSUPPORTED"));
     CHECK_EQ(ErrorCategoryOf(ErrorCode::kPlatformUnsupported), ErrorCategory::kInternal);
     CHECK(IsBuiltinCode(ErrorCode::kPlatformUnsupported));
     CHECK(!IsCustomCode(ErrorCode::kPlatformUnsupported));
     // 23 之后（24）是保留空洞，不属于内置码。
-    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(24)));
+    // 24 现在落在内置段内；段外是 65536（分界空洞）与 65537+（私有码）。
+    CHECK(IsBuiltinCode(static_cast<ErrorCode>(24)));
+    CHECK(!IsBuiltinCode(static_cast<ErrorCode>(65536)));
 }
 
 // 3. Registry 预注册与按名创建。

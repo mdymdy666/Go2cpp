@@ -148,6 +148,10 @@ if (GO2CPP_DISTRIBUTED_TESTS)
     if (TARGET go2cpp_rpc)
         go2cpp_distributed_add_test(go2cpp_distributed_trace_test
             ${GO2CPP_DISTRIBUTED_TESTS_DIR}/test_trace.cpp)
+        # 宏只链 go2cpp_distributed；test_trace.cpp 直接用 rpc::EncodeRequest/
+        # DecodeRequest，缺这行会在链接期报 undefined reference。
+        # （此前从未跑过 `--target all`，这个缺失一直没暴露。）
+        target_link_libraries(go2cpp_distributed_trace_test PRIVATE go2cpp_rpc)
     endif()
     # 这两个测试用 <unistd.h>（文件锁 / fsync / getpid），Windows 上跳过。
     if (NOT WIN32)
