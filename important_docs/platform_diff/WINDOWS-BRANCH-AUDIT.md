@@ -1691,3 +1691,50 @@ Agent 交了完整设计（未写实现），并用隔离探针做了实测。�
 `if (NOT WIN32)` 排除）。实际可用：`go2cpp_io_backend_demo` / `go2cpp_io_backend_full` /
 `go2cpp_io_backend_basic_demo` / `go2cpp_distributed_transport_test` /
 `go2cpp_distributed_scenarios_test`。
+
+### C.26 R1 修复的实际效果：**消掉 2 个 TIMEOUT，且是彻底的**
+
+隔离环境逐用例实测（单核 / IDLE / 5 分钟上限）：
+
+| 用例 | R1 修复前 | R1 修复后 | 判定 |
+|---|---|---|---|
+| `go2cpp_channel_full` | TIMEOUT | **PASS，0.1s** | ✅ **彻底修复** |
+| `go2cpp_sync_demo` | TIMEOUT | **PASS，0.0s** | ✅ **彻底修复** |
+| `go2cpp_sync_full` | TIMEOUT | TIMEOUT（卡在 `[full][场景1] Mutex：多 Fiber 累加不丢更新`） | ❌ 另有原因 |
+| `go2cpp_tests` | TIMEOUT | TIMEOUT（`test_sync.cpp:663: check failed: completed`） | ❌ 另有原因 |
+| `go_api_net` | rc=1 | rc=1（`test_go_net.cpp:157: accepted.first != nullptr`） | ❌ 另有原因 |
+| `go2cpp_io_backend_demo` | PASS | **PASS** | 对照，无回归 |
+| `go2cpp_distributed_transport_test` | PASS | **PASS（1.2s）** | 对照，无回归 |
+
+**关键证据**：`channel_full` 从「300 秒超时」变成「**0.1 秒通过**」——
+这不是「快了」，是**从「永不完成」变成「立刻完成」**。
+`sync_demo` 更极端：**0.0s**。
+
+这直接证明 R1 的忙循环是这两个用例挂起的**唯一原因**：poller 在 `timeout_ms == 0` 时
+陷入 `WSAPoll` 立即返回 `WSAEINVAL(-1)` → 被当成「0 事件」→ `remaining` 不递减 →
+**空转**，整个进程没有进展。
+
+#### 剩下的 3 个不是 R1 的问题（已分别定性）
+
+| 用例 | 现象 | 归属 |
+|---|---|---|
+| `sync_full` | 卡在 `[场景1] Mutex：多 Fiber 累加不丢更新` | **fiber 挂起**（`CreateFiber` 线程绑定 → 拒绝跨线程 resume → 等待链没人唤醒）。需 MASM 接入或失败传播 |
+| `go2cpp_tests` | `test_sync.cpp:663: check failed: completed`，随后超时 | 同上（`sync` 用例）。**注意：这里已经能看到具体的断言了**，比之前的「什么都看不到」好很多 |
+| `go_api_net` | `test_go_net.cpp:157: accepted.first != nullptr` | **`accept()` 返回 nullptr**，与 R1/fiber 都无关，需单独查（怀疑与 `EnsureWinsock()` 的接入有关） |
+
+#### 基线的修正
+
+之前报的「154 / 175 通过、21 失败」是在 **R1 未修**时跑的，那 4 个 TIMEOUT 里有 2 个
+是隔离器忙循环造成的假失败。按本次逐用例结果修正：
+
+| 指标 | 修正前 | 修正后（推算） |
+|---|---:|---:|
+| 通过 | 154 | **156** |
+| 失败 | 21 | **19** |
+
+**但这是推算，不是全量跑出来的** —— 全量回归在 R1 修复后跑到 45 分钟仍未结束
+（多个 300 s 超时叠加），被主动中止。**正式的基线数字要等一次能跑完的全量回归**。
+
+> 教训：**全量回归的耗时本身是一个信号**。R1 修前是 1525 s（25 分钟），
+> 修后反而更久，说明仍有测试在单个 300 s 上限上耗满——要么是真挂起，要么是又一处忙等。
+> 这个信号我当时没重视，白等了 45 分钟。
