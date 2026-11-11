@@ -107,6 +107,53 @@ inline constexpr std::int32_t kLastBuiltinCode = 65535;
 inline constexpr std::int32_t kFirstCustomCode = 65537;
 
 /**
+ * @brief POSIX `errno` 段的基址：`ErrorCode = kPosixErrnoBase + errno_value`。
+ *
+ * @details 平台原生错误码（`errno` 共 133 个，值域 1–132）**批量注册**到
+ *          内置段的 `1001–1132`。用**算术映射**而非枚举 133 个常量：
+ *          新增 errno 不需要改这个头，也不会因为某平台上缺某个 `E*` 宏而漏编译。
+ *
+ *          这段的值**全部落在内置段 `[0, 65535]` 内**，与「用户自定义从 65537 起」
+ *          的划分不冲突。
+ *
+ * ## 与语义码的关系
+ * 内置的 23 个语义码（`kNotFound` 等）是「**调用方该怎么处理**」的高层归类；
+ * POSIX 段是「**底层到底发生了什么**」。两者**并存**：
+ * - 想知道怎么处理 → `ErrorCategoryOf(code)`（POSIX 段也能归到正确分类）
+ * - 想知道具体原因 → 码本身，或 `ToPosixErrno(code)` 取回原始 errno
+ *
+ * ## 为什么不做成枚举
+ * 133 个枚举值会让 `ErrorCode` 膨胀且难维护；而且 errno 的值**由操作系统定义**，
+ * 我们不该去枚举它，只要**原样带出来**就够了——这正是「批量注册」的本意。
+ */
+inline constexpr std::int32_t kPosixErrnoBase = 1000;
+
+/// POSIX errno 段的上界（含）：`1000 + 132`。超出即非 errno 段。
+inline constexpr std::int32_t kPosixErrnoMax = 1132;
+
+/**
+ * @brief 由 errno 值构造 `ErrorCode`（落在 POSIX 段）。
+ * @param errno_value [in] POSIX `errno` 值；1–132。0 或负数非法，调用方保证。
+ * @return `kPosixErrnoBase + errno_value` 对应的 `ErrorCode`。
+ * @note 不校验范围——调用方传入的是 `errno`/`WSAGetLastError()` 的原始值。
+ */
+constexpr ErrorCode FromPosixErrno(int errno_value) noexcept {
+    return static_cast<ErrorCode>(kPosixErrnoBase + errno_value);
+}
+
+/**
+ * @brief 若 `code` 落在 POSIX errno 段，返回原始 errno；否则返回 0。
+ * @param code [in] 任意错误码。
+ * @return 原始 `errno`（1–132）；非该段返回 0（调用方据此判断是否 errno 段）。
+ */
+constexpr int ToPosixErrno(ErrorCode code) noexcept {
+    const std::int32_t value = static_cast<std::int32_t>(code);
+    return (value > kPosixErrnoBase && value <= kPosixErrnoMax)
+               ? (value - kPosixErrnoBase)
+               : 0;
+}
+
+/**
  * @brief 错误码的语义分类。
  *
  * @details 分类解决「调用方只想知道怎么处理」的场景：用法错误要改代码，
@@ -131,7 +178,68 @@ enum class ErrorCategory : std::uint8_t {
  * @param code 任意错误码（含私有码）。
  * @return 内置码返回固定分类；私有码/越界值统一返回 `kUnknown`。
  */
+/**
+ * @brief 把 POSIX errno 归到 `ErrorCategory`。
+ * @param errno_value [in] 原始 errno；非 0。
+ * @return 语义分类。未特别列举的 errno 返回 `kUnknown`。
+ *
+ * @note 只枚举**常见且分类明确**的 errno；其余归 `kUnknown`——
+ *       宁可说「不知道」，也不要把 `EAGAIN` 之类猜成 `kAccess` 误导调用方。
+ */
+constexpr ErrorCategory PosixErrnoCategory(int errno_value) noexcept {
+    switch (errno_value) {
+        // 访问控制
+        case 1:   // EPERM
+        case 13:  // EACCES
+            return ErrorCategory::kAccess;
+        // 查找类
+        case 2:   // ENOENT
+        case 3:   // ESRCH
+        case 17:  // EEXIST
+            return ErrorCategory::kLookup;
+        // 用法错误
+        case 9:   // EBADF
+        case 14:  // EFAULT
+        case 22:  // EINVAL
+        case 34:  // ERANGE
+        case 90:  // EMSGSIZE
+        case 95:  // EOPNOTSUPP（用法层面：操作不被该对象支持）
+            return ErrorCategory::kUsage;
+        // 暂态（可重试）
+        case 4:   // EINTR
+        case 11:  // EAGAIN / EWOULDBLOCK
+        case 12:  // ENOMEM
+        case 16:  // EBUSY
+        case 23:  // ENFILE
+        case 24:  // EMFILE
+        case 28:  // ENOSPC
+        case 110: // ETIMEDOUT
+        case 115: // EINPROGRESS
+        case 122: // EDQUOT
+            return ErrorCategory::kTransient;
+        // 状态冲突
+        case 35:  // EDEADLK
+        case 39:  // ENOTEMPTY
+        case 111: // ECONNREFUSED（服务未起/对端拒绝，属状态）
+            return ErrorCategory::kState;
+        // 数据面
+        case 5:   // EIO
+        case 74:  // EBADMSG
+        case 84:  // EILSEQ
+        case 117: // ENOTCONN（连接已断，数据面问题）
+        default:
+            return ErrorCategory::kUnknown;
+    }
+}
+
 constexpr ErrorCategory ErrorCategoryOf(ErrorCode code) noexcept {
+    // POSIX errno 段先按 errno 归类，再走内置码的 switch。
+    // 这样 `FromPosixErrno(ENOENT)` 与内置 `kNotFound` 归到同一个 `kLookup`，
+    // 调用方按分类处理时不需要区分「这是语义码还是原生码」。
+    const std::int32_t raw = static_cast<std::int32_t>(code);
+    if (raw > kPosixErrnoBase && raw <= kPosixErrnoMax) {
+        return PosixErrnoCategory(raw - kPosixErrnoBase);
+    }
     switch (code) {
         case ErrorCode::kOk:
             return ErrorCategory::kOk;
