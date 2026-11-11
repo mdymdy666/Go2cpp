@@ -86,7 +86,9 @@ if (GO2CPP_WITH_P2P)
                 ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
             add_test(NAME ${p2p_test} COMMAND ${p2p_test})
             # 测试含 3~5s 的连接超时与压测；慢机器留足余量。
-            set_tests_properties(${p2p_test} PROPERTIES TIMEOUT 300)
+            # 77 = 显式 SKIP（test_p2p_interprocess 在 Windows 上是 fork 依赖）。
+            set_tests_properties(${p2p_test} PROPERTIES TIMEOUT 300
+                                 SKIP_RETURN_CODE 77)
         endforeach()
 
         # 基准只构建、不注册 ctest：数据随机器负载变化，且中继吞吐需要

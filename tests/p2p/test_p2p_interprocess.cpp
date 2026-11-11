@@ -22,6 +22,23 @@
  * @copyright MIT License
  */
 
+#if defined(_WIN32)
+// Windows 没有 fork：本测试靠 fork + execv 让**子进程继承父进程已绑定的
+// STUN UDP socket**，这是「跨进程打洞」场景的前提。CreateProcess 无法在不
+// 显式传递句柄的情况下继承父进程已绑定的 socket（需要 DuplicateHandle +
+// 继承标志 + 子进程侧还原），属于独立移植工作，不是本测试的目标。
+// 因此 Windows 上显式 SKIP（返回 77，由 ctest 的 SKIP_RETURN_CODE 识别），
+// 而不是伪装成通过。
+#include <cstdio>
+
+int main() {
+    std::printf(
+        "[SKIP] test_p2p_interprocess：需要 fork+execv 继承父进程的 STUN socket，"
+        "Windows 未实现\n");
+    return 77;
+}
+
+#else
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -311,3 +328,5 @@ int main(int argc, char** argv) {
 
     return p2p_test::Summary("test_p2p_interprocess");
 }
+
+#endif  // !defined(_WIN32)
