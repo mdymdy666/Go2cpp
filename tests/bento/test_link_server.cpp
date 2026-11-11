@@ -514,9 +514,28 @@ void TestMultiplePeersBroadcastAndIsolation() {
 
     // 可靠广播 -> 3 个客户端全部收到。
     const auto stream_broadcast = MakePayload(1000, 0xC1, 200);
+    const go2cpp::bento::LinkServerStats broadcast_before = server.Stats();
     const std::size_t stream_delivered = server.Broadcast(
         kStreamChannel, stream_broadcast.data(), stream_broadcast.size(),
         LinkReliability::kReliable);
+    if (stream_delivered != static_cast<std::size_t>(kClients)) {
+        // 失败分类：would_block=窗口/流控满；not_connected=peer 视图不一致；
+        // failed=hub 拒绝（peer 已移除/非 connected）。
+        const go2cpp::bento::LinkServerStats after = server.Stats();
+        std::fprintf(stderr,
+                     "[c4] broadcast delivered=%zu/3 would_block=%llu "
+                     "not_connected=%llu failed=%llu active=%zu accepted=%llu\n",
+                     stream_delivered,
+                     static_cast<unsigned long long>(
+                         after.sends_would_block - broadcast_before.sends_would_block),
+                     static_cast<unsigned long long>(
+                         after.sends_not_connected - broadcast_before.sends_not_connected),
+                     static_cast<unsigned long long>(
+                         after.sends_failed - broadcast_before.sends_failed),
+                     static_cast<std::size_t>(after.active_peers),
+                     static_cast<unsigned long long>(after.peers_accepted));
+        std::fflush(stderr);
+    }
     BENTO_CHECK_EQ(stream_delivered, std::size_t{kClients});
     BENTO_CHECK(PumpClientsUntil(
         clients,

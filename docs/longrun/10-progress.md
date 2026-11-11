@@ -371,6 +371,26 @@ run1 case4 30.8s + 12 failures、run3 case6 **34.8s + `restart_send != kOk`**、
 
 ---
 
+## 本轮（L14 · 2026-11-12 05:10）
+
+**目标**：case4 广播失败分类（would_block / not_connected / failed / active）。
+
+**改动（已提交，仅测试）**：Broadcast 前记 `LinkServerStats`，失败时打印
+`delivered / would_block / not_connected / failed / active / accepted` 增量。
+
+**Windows 5 次**：**0/5 PASS**（run1–4 60s 零输出；run5 60s + 12 failures）。
+run5 的关键一行：
+`[c4] broadcast delivered=0/3 would_block=0 not_connected=2 failed=1 **active=0** accepted=3`
+→ **不是窗口满**（would_block=0）；3 个 peer 在广播前**全部掉线**（active=0），
+而 `accepted=3` 说明连接曾经成功。**根因锁定：peer 在连接后 ~1s 内被移除。**
+
+**下一轮（一次定位）**：在 Disconnect 回调打印 `reason`（peer timeout / hello timeout / removed）
++ 时间戳，确认 3 个 peer 为何在广播前全部被移除；同时查 run1–4「60s 零输出」是卡在
+case1 的某一步（L11 的 `[begin]` 显示能进 case1，但这次零输出说明 stdout/stderr 合并顺序
+不可靠——下一轮把 `[begin]` 也改写到独立文件，避免合并缓冲干扰）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
