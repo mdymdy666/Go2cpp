@@ -1935,3 +1935,21 @@ latest（服务重启）→ `resume_gap`，客户端走 REST 全量刷新。
 ```
 
 不写「无 src/」「有 13 个 cpp」这类**没数过就写**的数字。
+
+### 2026-11-11 更正：路径哨兵失效
+
+**「没有 `src/` 就是走错了」这个判断已不可用。**
+
+`storage` 任务的 agent 实测：`E:\CodexWorkspace\Go2Cpp`（旧副本）**现在也有完整 `src/`**，
+但 `kv.cpp` 的 md5 与真树不同（`38c46686…` vs `c4829081…`）。
+
+**改用的判据**：
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+git rev-parse --show-toplevel      # 必须是 /UserData/CodexWorkSpace/Go2cpp
+git log --oneline -1               # 必须能对上父 agent 给的 HEAD
+```
+
+**副作用**：如果某个 agent 真的在 E: 副本上改代码，它**不会报错**，只会「改了不生效」。
+这比「编译全失败」更难发现——所以新的判据必须进每个 prompt。
