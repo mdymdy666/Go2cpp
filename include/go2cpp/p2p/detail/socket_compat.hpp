@@ -138,6 +138,17 @@ inline constexpr int kMsgNoSignal = MSG_NOSIGNAL;
 /// @note POSIX 分支保留原子的 SOCK_CLOEXEC；Windows 句柄默认不可继承。
 inline SocketHandle CreateSocket(int family, int type, int protocol, bool nonblocking) noexcept {
 #if defined(_WIN32)
+    // Windows 上任何 socket API 之前必须 WSAStartup，否则 ::socket 返回
+    // WSAENOTINITIALISED(10093) 而 errno 仍是 0 —— 表现为「socket 失败: 成功」。
+    // p2p 的测试与服务端直接走这里、不经过 network 层，所以在本函数内做一次
+    // 进程级初始化（幂等；不配对 WSACleanup，与 platform::EnsureWinsockOnce 同语义）。
+    static const bool wsa_ready = [] {
+        WSADATA data{};
+        return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!wsa_ready) {
+        return kInvalidSocket;
+    }
     const SocketHandle fd = static_cast<SocketHandle>(::socket(family, type, protocol));
 #else
     const SocketHandle fd =
