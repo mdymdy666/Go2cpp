@@ -509,6 +509,24 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_os_dir_test PRIVATE go2cpp_os go2cpp_config)
     add_test(NAME go2cpp_os_dir_test COMMAND go2cpp_os_dir_test)
     set_tests_properties(go2cpp_os_dir_test PROPERTIES TIMEOUT 180)
+    # ---- os 跨平台契约测试（两平台都跑，不跳过）----
+    # Windows 侧占位实现必须返回明确错误（kUnsupported + ENOSYS），
+    # 绝不允许空 TU / 静默成功；本目标在 Windows 上也注册并执行。
+    add_executable(go2cpp_os_platform_contract_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/os/test_os_platform_contract.cpp)
+    target_link_libraries(go2cpp_os_platform_contract_test PRIVATE go2cpp_os go2cpp_config)
+    add_test(NAME go2cpp_os_platform_contract_test
+             COMMAND go2cpp_os_platform_contract_test)
+    set_tests_properties(go2cpp_os_platform_contract_test PROPERTIES TIMEOUT 120)
+
+    # 进程后端：Linux 真跑 Spawn/Wait/Kill/Run；Windows 断言
+    # DefaultProcessBackend() 非空且所有操作显式失败（绝不返回 nullptr）。
+    add_executable(go2cpp_os_proc_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/os/test_os_proc.cpp)
+    target_link_libraries(go2cpp_os_proc_test PRIVATE go2cpp_os go2cpp_config)
+    add_test(NAME go2cpp_os_proc_test COMMAND go2cpp_os_proc_test)
+    set_tests_properties(go2cpp_os_proc_test PROPERTIES TIMEOUT 120)
+
 
     # 链接 go2cpp_os 库（含 proc/io_capability 等多进程依赖），不再直接编 os 源。
     if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
@@ -1572,6 +1590,35 @@ if (GO2CPP_BUILD_TESTS)
              COMMAND go2cpp_platform_cross_test)
     # 600s：Windows 只读目标重试约 1s、futex 多线程、10 万次采样；实测 < 5s。
     set_tests_properties(go2cpp_platform_cross_test PROPERTIES TIMEOUT 600)
+
+    # ---- go2cpp::network 跨平台测试（tests/network/test_network_cross.cpp）----
+    # 背景：tests/network 下 test_io / test_network / test_sse 被上面的
+    # `if (NOT WIN32)` 排除，network 模块在 Windows 上零测试覆盖。本目标补
+    # 5 个最高价值缺口，同一份源码两平台都编、都跑：
+    #   1. R1：wait(0) 忙循环（500 ms 窗口内单次调用，CPU 增量必须 < 20%）；
+    #   2. R6：300 个注册 / capacity 256 时尾部 fd 饥饿；
+    #   3. EnsureWinsock 幂等 + 只 WSAStartup 一次 + 每个原生入口自初始化
+    #      （子进程矩阵；失败注入不可行，见测试文件头部注释）；
+    #   4. ListenTCP 的 SO_EXCLUSIVEADDRUSE（Windows）/ SO_REUSEADDR（Linux）
+    #      与二次监听必失败；
+    #   5. Address::Lookup 的 localhost / 非法主机名 / IPv6。
+    # 测试只依赖公开头；EnsureWinsock() 在测试里按符号直接声明（链接期校验签名）。
+    # 前置条件：无（默认构建即可跑；Windows 需要 ws2_32）。
+    add_executable(go2cpp_network_cross_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_network_cross.cpp)
+    target_include_directories(go2cpp_network_cross_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_network_cross_test PRIVATE go2cpp_network)
+    if (WIN32)
+        target_link_libraries(go2cpp_network_cross_test PRIVATE ws2_32)
+    endif()
+    target_compile_options(go2cpp_network_cross_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_network_cross_test COMMAND go2cpp_network_cross_test)
+    # 600s：最多 12 次子进程启动（Windows；Linux 7 次）+ R1 的两个 500 ms 窗口
+    # + 300 个 UDP socket；
+    # 实测 Linux/Windows 均 < 5s，余量留给慢机器与 Sanitizer 构建。
+    set_tests_properties(go2cpp_network_cross_test PROPERTIES TIMEOUT 600)
 
     # ---- Windows 平台冒烟（tests/windows）：6 个 Linux-free 模块的真实场景 ----
     # 文件名是 windows，但内容是「这些模块在 Windows 上可编译/可链接/可运行」
