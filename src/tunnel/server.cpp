@@ -1446,7 +1446,11 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
         ErrorPtr splice_error;
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);
     } else {
-        RelayBytes(*conn, *data_conn);
+        std::string relay_error;
+        if (!RelayBytes(*conn, *data_conn, &relay_error)) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "raw relay ended: " << relay_error;
+        }
     }
     data_conn->Shutdown();
     conn->Shutdown();

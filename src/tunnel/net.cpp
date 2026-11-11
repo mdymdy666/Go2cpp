@@ -182,31 +182,108 @@ std::string SockErrText(int code) { return std::string(std::strerror(code)); }
 }  // namespace
 
 
-/// 单向 pump：from -> to，直到 EOF/错误。
-static void PumpOne(TcpConn* from, TcpConn* to) {
+/// 一个方向的 pump 结局。
+struct PumpOutcome {
+    bool clean_eof = false;  ///< 读到 EOF（正常收尾，应半关闭反方向）。
+    bool failed = false;     ///< 读/写失败（应全关两端）。
+    std::string detail;      ///< 失败原因；成功时为空。
+};
+
+/// 单向泵：from -> to。返回结局，由 `RelayBytes` 决定收尾动作。
+/// @param from [in] 数据来源；不拥有。
+/// @param to [in] 数据目的端；不拥有。
+/// @return 见 `PumpOutcome`；不抛异常。
+static PumpOutcome PumpOne(TcpConn* from, TcpConn* to) {
+    PumpOutcome outcome;
     std::vector<char> buffer(32 * 1024);
     for (;;) {
-        const IoResult read = from->Read(buffer.data(), buffer.size(), 30000);
-        if (!read.ok() || read.count == 0) {
-            break;
+        // 1 s 分片：超时只是「这段时间没数据」，不是连接故障。不能用 30 s
+        // 单次超时当判据——请求发完到响应开始之间可以任意长（转码、冷查询）。
+        const IoResult read = from->Read(buffer.data(), buffer.size(), 1000);
+        if (read.eof) {
+            outcome.clean_eof = true;
+            return outcome;
         }
-        if (!to->WriteAll(buffer.data(), read.count, 30000, nullptr)) {
-            break;
+        if (read.error == ETIMEDOUT) {
+            continue;
+        }
+        if (read.error == ECANCELED) {
+            // 外部 Stop()/Shutdown() 收尾：按正常结束处理，不报失败。
+            outcome.clean_eof = true;
+            return outcome;
+        }
+        if (!read.ok()) {
+            outcome.failed = true;
+            outcome.detail = "read: " + std::string(std::strerror(read.error));
+            return outcome;
+        }
+        if (read.count == 0) {
+            continue;  // 长度 0 的读不产生进展，继续等（防御性）
+        }
+        std::string write_error;
+        if (!to->WriteAll(buffer.data(), read.count, 30000, &write_error)) {
+            outcome.failed = true;
+            outcome.detail = std::move(write_error);
+            return outcome;
         }
     }
-    // 本方向结束：把两端都关掉，另一个方向的阻塞 Read 才会返回。
-    from->Shutdown();
-    to->Shutdown();
 }
 
-void RelayBytes(TcpConn& a, TcpConn& b) {
-    std::thread other([&] { PumpOne(&b, &a); });
-    PumpOne(&a, &b);
-    a.Shutdown();
-    b.Shutdown();
+/// 结束一个方向：正常 EOF 只半关闭目的端；失败则全关两端。
+/// @param to [in] 本方向的写入端（不是读取端）；不拥有
+/// @param outcome [in] `PumpOne` 的结局
+static void FinishDirection(TcpConn* to, const PumpOutcome& outcome) {
+    if (outcome.failed) {
+        // 失败：两端全关，反方向阻塞中的 Read 立刻返回（它也会记失败）。
+        to->Shutdown();
+        return;
+    }
+    // 正常 EOF：本方向没有更多数据要写，对端应该看到 EOF（半关闭）。
+    // 注意**不能**关 `to` 的读方向：反方向还要把 `to` 的数据写回 `from`。
+    to->ShutdownWrite();
+}
+
+bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
+    std::atomic<bool> failed{false};
+    std::mutex error_mutex;
+    std::string first_error;
+    auto record = [&](const PumpOutcome& outcome) {
+        if (!outcome.failed) {
+            return;
+        }
+        failed.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(error_mutex);
+        if (first_error.empty()) {
+            first_error = outcome.detail;
+        }
+    };
+    std::thread other([&] {
+        const PumpOutcome outcome = PumpOne(&b, &a);
+        FinishDirection(&a, outcome);
+        if (outcome.failed) {
+            // 反方向的阻塞点也要立刻释放。
+            a.Shutdown();
+            b.Shutdown();
+        }
+        record(outcome);
+    });
+    const PumpOutcome outcome = PumpOne(&a, &b);
+    FinishDirection(&b, outcome);
+    if (outcome.failed) {
+        a.Shutdown();
+        b.Shutdown();
+    }
+    record(outcome);
     if (other.joinable()) {
         other.join();
     }
+    // 两个方向都干净 EOF 才算成功；半关闭后两端仍可读，由调用方最终关闭。
+    // 成功时保持 `err` 原值（与其它 API 的 out 参数约定一致）。
+    if (failed.load(std::memory_order_acquire) && err != nullptr) {
+        std::lock_guard<std::mutex> lock(error_mutex);
+        *err = first_error;
+    }
+    return !failed.load(std::memory_order_acquire);
 }
 
 
@@ -318,8 +395,8 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
     return Ptr(new TcpConn(fd));
 }
 
-TcpConn::Ptr TcpConn::FromFd(int fd) {
-    if (fd < 0) {
+TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
+    if (!IsValidSocket(fd)) {
         return nullptr;
     }
     if (!ConfigureFd(fd)) {
@@ -341,6 +418,11 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
     IoResult result;
     if (data == nullptr && length != 0) {
         result.error = EINVAL;
+        return result;
+    }
+    if (length == 0) {
+        // 读 0 字节必须立即成功返回，不能走到 recv(fd, p, 0) ——那会返回 0，
+        // 被下面的分支误判成「对端 FIN」，让调用方提前收尾。
         return result;
     }
     auto* bytes = static_cast<std::uint8_t*>(data);
@@ -420,7 +502,7 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
     while (offset < length) {
-        if (m_closed.load(std::memory_order_acquire)) {
+        if (write_closed()) {
             if (err != nullptr) {
                 *err = "write: connection closed";
             }
@@ -491,11 +573,20 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
     while (remaining > 0) {
-        if (m_closed.load(std::memory_order_acquire)) {
+        if (write_closed()) {
             if (err != nullptr) {
                 *err = "writev: connection closed";
             }
             return false;
+        }
+        // 跳过零长段：POSIX writev 会忽略它们；Windows 的逐段 send 若对
+        // 零长段调 send() 会返回 0，被当成 EAGAIN 空转到超时。
+        while (remaining > 0 && local[first].iov_len == 0) {
+            ++first;
+            --remaining;
+        }
+        if (remaining == 0) {
+            return true;
         }
 #if defined(_WIN32)
         // Windows 没有 writev（net_types 的替代实现固定返回 -1 + ENOSYS）。
@@ -564,6 +655,18 @@ void TcpConn::Shutdown() noexcept {
     }
 }
 
+void TcpConn::ShutdownWrite() noexcept {
+    if (m_closed.load(std::memory_order_acquire)) {
+        return;  // 全关已经覆盖写方向
+    }
+    if (m_write_closed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (IsValidSocket(m_fd)) {
+        (void)::shutdown(ToNative(m_fd), SHUT_WR);
+    }
+}
+
 std::string TcpConn::PeerText() const {
     sockaddr_storage storage{};
     socklen_t length = sizeof(storage);
@@ -604,8 +707,12 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
         }
         return nullptr;
     }
-    int enable = 1;
-    (void)::go2cpp::platform::SetReuseAddr(fd);  // 跨平台：Windows 用 SO_EXCLUSIVEADDRUSE
+    // `platform::SetReuseAddr` 的形参是 `int`（platform 层既有签名，Windows 上
+    // SOCKET 是 64 位，MSVC 会报 C4244）。这里显式转换消除警告；SOCKET 的实际
+    // 取值在 32 位范围内，且真正决定能否 bind 的是下面的 bind 返回值——但该
+    // 签名仍是 platform 层待修项（见本轮 P2 台账）。
+    (void)::go2cpp::platform::SetReuseAddr(
+        static_cast<int>(ToNative(fd)));  // 跨平台：Windows 用 SO_EXCLUSIVEADDRUSE
     if (!ConfigureFd(fd) ||
         ::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage), storage_length) !=
             0 ||
@@ -665,8 +772,8 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
             }
             return nullptr;
         }
-        TcpConn::Ptr conn =
-            TcpConn::FromFd(static_cast<int>(accepted));
+        // 不能经 `int` 中转：Windows 的 SOCKET 是 64 位，截断后句柄永久失效。
+        TcpConn::Ptr conn = TcpConn::FromFd(accepted);
         if (conn) {
             return conn;
         }

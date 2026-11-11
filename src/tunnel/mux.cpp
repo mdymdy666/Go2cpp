@@ -29,6 +29,14 @@
 #include <cstring>
 #include <utility>
 
+#if defined(_MSC_VER)
+/// MSVC 不认识 `[[gnu::noinline]]`（C5030），用 `__declspec` 表达同一意图；
+/// 两个编译器都能保证这段冷代码不被内联进 `MuxStream::Write` 的热路径。
+#define GO2CPP_TUNNEL_NOINLINE __declspec(noinline)
+#else
+#define GO2CPP_TUNNEL_NOINLINE [[gnu::noinline]]
+#endif
+
 namespace go2cpp {
 namespace tunnel {
 namespace {
@@ -37,7 +45,7 @@ namespace {
 /// 每 chunk 调用的 `MuxStream::Write`，把栈帧从 ~150 B 撑到 ~750 B。
 /// @param stream_id 流 id；@param offset 本 chunk 在本次 Write 内的偏移；
 /// @param chunk 本 chunk 字节数；@param detail 失败阶段；@param error 错误文本。
-[[gnu::noinline]] void LogStreamWriteFailure(std::uint32_t stream_id,
+GO2CPP_TUNNEL_NOINLINE void LogStreamWriteFailure(std::uint32_t stream_id,
                                              std::size_t offset,
                                              std::size_t chunk,
                                              const char* detail,
@@ -48,7 +56,7 @@ namespace {
 }
 
 /// 帧写失败的冷段日志（连接不可用 / 写超时）。
-[[gnu::noinline]] void LogFrameWriteFailure(int type, std::size_t bytes,
+GO2CPP_TUNNEL_NOINLINE void LogFrameWriteFailure(int type, std::size_t bytes,
                                             const std::string& error) {
     GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
         << "frame write failed type=" << type << " bytes=" << bytes
@@ -358,12 +366,14 @@ bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
     }
     m_queue.emplace_back(data, data + length);
     m_queued_bytes += length;
+    // 统计与 `notify` 无关：批量投递时非末帧也真实入队（此前漏计，导致
+    // `bytes_in()` 只是「被唤醒批次」的字节数，与 `bytes_out()` 不可比）。
+    m_bytes_in.fetch_add(length, std::memory_order_relaxed);
     lock.unlock();
     if (!notify) {
         return true;
     }
     m_cv.notify_one();
-    m_bytes_in.fetch_add(length, std::memory_order_relaxed);
     return true;
 }
 

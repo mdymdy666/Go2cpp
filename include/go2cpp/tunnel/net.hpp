@@ -77,8 +77,10 @@ public:
     static Ptr Dial(const std::string& host, std::uint16_t port, int timeout_ms,
                     std::string* err);
 
-    /// 从已 accept 的 fd 接管（设置非阻塞 / TCP_NODELAY / KEEPALIVE）。
-    static Ptr FromFd(int fd);
+    /// 从已 accept 的句柄接管（设置非阻塞 / TCP_NODELAY / KEEPALIVE）。
+    /// @param fd [in] 平台 socket 句柄（Windows 是 64 位 `SOCKET`，**不能**用
+    ///        `int` 中转：高 32 位会被截断，句柄永久失效）。无效值返回空指针。
+    static Ptr FromFd(SocketHandle fd);
 
     ~TcpConn();
 
@@ -134,11 +136,36 @@ public:
     /// 关闭读/写方向（幂等、可跨线程）；不释放 fd。
     void Shutdown() noexcept;
 
+    /**
+     * @brief 只关闭**写**方向（`shutdown(fd, SHUT_WR)`），读方向继续可用。
+     *
+     * @details TCP 半关闭：对端会读到 EOF，但本端仍能把对端发来的数据读完。
+     *          这是 `RelayBytes` 在「一个方向先 EOF」时唯一正确的动作——全关
+     *          会把反方向的在途数据砍断（HTTP 响应被截断、下载变短）。
+     *
+     * @note 幂等、可跨线程；不置 `m_closed`（那是全关标记），但会让后续
+     *       `WriteAll` / `WriteV` 直接失败。不释放 fd。
+     */
+    void ShutdownWrite() noexcept;
+
     /// 是否已调用过 `Shutdown()`（或对端关闭导致内部标记）。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
+    /// 写方向是否已关闭（`Shutdown()` 或 `ShutdownWrite()`）。
+    bool write_closed() const noexcept {
+        return m_closed.load(std::memory_order_acquire) ||
+               m_write_closed.load(std::memory_order_acquire);
+    }
+
+    /// 底层 socket 句柄（诊断 / 传给 `splice` 等平台 API）。
+    /// @return Windows 上是 64 位 `SOCKET`；需要 `int` 的旧接口必须显式转换，
+    ///         且只在 POSIX（fd 本身就是 int）上可安全转换。
+    SocketHandle handle() const noexcept { return m_fd; }
+
     /// 底层 fd（仅诊断；关闭后不可再用；无效时返回 -1）。
-    int fd() const noexcept { return ToNative(m_fd); }
+    /// @note 返回类型是 `int`（`relay::Stream::NativeFd()` 的契约）。Windows 上
+    ///       这只是低 32 位——**不要**把它回传给 `FromFd()`，用 `handle()`。
+    int fd() const noexcept { return static_cast<int>(ToNative(m_fd)); }
 
     /// 对端地址文本 `ip:port`；取不到时返回空串。
     std::string PeerText() const;
@@ -160,6 +187,8 @@ private:
 
     SocketHandle m_fd = kInvalidSocket;
     std::atomic<bool> m_closed{false};
+    /// 写方向已半关闭（`ShutdownWrite()`）；与 `m_closed` 分开，读方向仍可用。
+    std::atomic<bool> m_write_closed{false};
     std::mutex m_write_mutex;
 };
 
@@ -169,14 +198,41 @@ private:
  * @details `Accept()` 带超时，返回空表示「本次没有新连接」（超时或错误）；
  *          `Close()` 幂等，会打断阻塞中的 `Accept()`。
  */
-/// @brief 用户态双向字节中继：`splice(2)` 不可用时的通用回退。
-///
-/// @param a [in,out] 一端 TCP 连接；本函数会读取它并写入 `b`。
-/// @param b [in,out] 另一端；同样双向转发。
-/// @note 两个方向各用一个线程（`TcpConn::Read` 带超时的阻塞读，单线程无法同时
-///       等两个 fd）；任一方向结束就 `Shutdown` 两端，让另一方向立刻返回。
-///       语义与 `relay::SplicePipe` 等价，区别只是数据过一次用户态缓冲。
-void RelayBytes(TcpConn& a, TcpConn& b);
+/**
+ * @brief 用户态双向字节中继：`splice(2)` 不可用时的通用回退。
+ *
+ * @details 语义与 `relay::SplicePipe` **逐条对齐**（跨平台一致性是硬要求）：
+ *          1. 每方向一条线程（单线程无法同时等两个 fd 的读就绪）；
+ *          2. 读到 EOF 只对**目的端**做写方向半关闭（`ShutdownWrite`），反方向
+ *             继续传输到它自己 EOF——绝不因为一个方向结束就砍断另一个方向；
+ *          3. 空闲不是失败：按 1 秒分片等待，直到数据、EOF 或外部 `Shutdown()`
+ *             打断（HTTP keep-alive、SSE、慢响应都会长时间无数据）；
+ *          4. 只有读/写**失败**（含写超时 30 s）才 `Shutdown` 两端，让反方向
+ *             立刻返回。
+ *
+ * @param a [in,out] 一端 TCP 连接；本函数双向转发，不拥有它。
+ * @param b [in,out] 另一端；同样双向转发。
+ * @param err [out] 可选；失败时写入首个错误文本；成功时保持原值。
+ * @return 两个方向都干净 EOF 返回 true；任一方向读/写失败返回 false
+ *         （此时两端已被 `Shutdown`，调用方仍应各自 `Shutdown()` 收尾）。
+ *
+ * ## 定位
+ * Windows 数据面的唯一实现（Windows 没有 `splice`）。这里任何语义偏差都会
+ * 让「同一 HTTP 服务在 Linux 正常、在 Windows 断流」，因此不能按「反正只是
+ * 回退」降低要求。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：任意线程调用一次即可；本函数内部起一条辅助线程并 join 后返回；
+ * - 原子性：同一方向内字节顺序严格保序；两方向独立；
+ * - 失败语义：不抛异常；返回后两端可能仍可读（半关闭），调用方负责最终关闭；
+ * - 不变量：返回 true 时两个方向都已收到 EOF，且已把 EOF 传播为对端的
+ *   `SHUT_WR`。
+ *
+ * @note 早先版本用 30 秒单次读超时、且任一方向结束就 `Shutdown` 两端。后果是
+ *       Windows 上「请求已发完、本地服务 30 秒后才响应」的连接被静默断开，
+ *       而 Linux 零拷贝路径不受影响——属于跨平台语义缺陷，已按上文修掉。
+ */
+bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err = nullptr);
 
 class TcpListener final {
 public:
