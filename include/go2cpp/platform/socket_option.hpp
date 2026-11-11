@@ -38,6 +38,7 @@
 #pragma once
 
 #include "go2cpp/error/error.hpp"
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle（Windows 64 位 SOCKET）
 
 #include <cstddef>
 
@@ -77,7 +78,20 @@ namespace go2cpp::platform {
  *       核心，`err == nullptr` 时跳过错误构造，不复制平台分支。
  */
 // TODO(loose-api): 本接口属宽松 API，纳入《Loose API 清单》。
-bool SetReuseAddr(int fd, error::ErrorPtr* err = nullptr);
+bool SetReuseAddr(SocketHandle fd, error::ErrorPtr* err = nullptr);
+
+#if defined(_WIN32)
+/// @brief `int` 形态的向后兼容转发（**仅 Windows**）。
+///
+/// @param fd [in] 32 位文件描述符。Windows 的 SOCKET 是 64 位，经 int 传入会
+///           截断成错误句柄，所以这里只作为老调用方的兼容垫片；新代码请直接
+///           用 `SocketHandle` 重载。
+///
+/// @note POSIX 上 `SocketHandle == int`，不需要转发（会与主重载重复定义）。
+inline bool SetReuseAddr(int fd, error::ErrorPtr* err = nullptr) {
+    return SetReuseAddr(static_cast<SocketHandle>(fd), err);
+}
+#endif
 
 /**
  * @brief 显式传 `nullptr` 的宽松入口；与省略 `err` 完全等价。
@@ -85,9 +99,16 @@ bool SetReuseAddr(int fd, error::ErrorPtr* err = nullptr);
  * @return 成功 `true`；失败 `false`（**不产生诊断**）。
  * @note 只为消除 `nullptr` 在 `ErrorPtr*` / 旧 `int*` 之间的重载歧义。
  */
-inline bool SetReuseAddr(int fd, std::nullptr_t) {
+inline bool SetReuseAddr(SocketHandle fd, std::nullptr_t) {
     return SetReuseAddr(fd, static_cast<error::ErrorPtr*>(nullptr));
 }
+
+#if defined(_WIN32)
+inline bool SetReuseAddr(int fd, std::nullptr_t) {
+    return SetReuseAddr(static_cast<SocketHandle>(fd),
+                        static_cast<error::ErrorPtr*>(nullptr));
+}
+#endif
 
 /**
  * @brief 旧 errno 形态（**保留**，已有调用方）：失败写平台错误码。
@@ -100,6 +121,13 @@ inline bool SetReuseAddr(int fd, std::nullptr_t) {
  *
  * @note 新代码请用 `ErrorPtr` 形态（可拿到公共 `ErrorCode`）。
  */
-bool SetReuseAddr(int fd, int* error);
+bool SetReuseAddr(SocketHandle fd, int* error);
+
+#if defined(_WIN32)
+/// @brief `int` 形态的向后兼容转发（见上；**仅 Windows**）。
+inline bool SetReuseAddr(int fd, int* error) {
+    return SetReuseAddr(static_cast<SocketHandle>(fd), error);
+}
+#endif
 
 }  // namespace go2cpp::platform

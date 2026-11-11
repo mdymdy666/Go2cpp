@@ -15,7 +15,7 @@
 
 namespace go2cpp::platform {
 
-bool SetReuseAddr(int fd, int* error) {
+bool SetReuseAddr(SocketHandle fd, int* error) {
 #if defined(_WIN32)
   // Windows：SO_REUSEADDR 允许绑已占端口（危险）→ 用 SO_EXCLUSIVEADDRUSE。
   BOOL exclusive = TRUE;
@@ -46,7 +46,7 @@ bool SetReuseAddr(int fd, int* error) {
 #endif
 }
 
-bool SetReuseAddr(int fd, error::ErrorPtr* err) {
+bool SetReuseAddr(SocketHandle fd, error::ErrorPtr* err) {
   int code = 0;
   // step1: 平台逻辑只有一份：复用旧 int* 形态（两平台选项差异都在那里）。
   if (SetReuseAddr(fd, &code)) {

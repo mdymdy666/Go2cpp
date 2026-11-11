@@ -324,6 +324,12 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
 
 bool UdpSocket::Resolve(const std::string& address, std::uint16_t port, sockaddr_storage* out,
                         socklen_t* out_len, std::string* error) {
+    // Windows 上 getaddrinfo 也依赖 WSAStartup：没有它，解析直接返回
+    // WSANOTINITIALISED（10093），错误文本是「应用程序没有调用 WSAStartup」。
+    // 必须在第一个 getaddrinfo 之前完成初始化。
+    if (!EnsureWinsockReady(error)) {
+        return false;
+    }
     if (out == nullptr || out_len == nullptr) {
         if (error != nullptr) {
             *error = "null resolve output";
@@ -385,6 +391,10 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
     hints.ai_flags = AI_PASSIVE;
+    // 同上：Winsock 必须先初始化，否则 getaddrinfo 返回 10093。
+    if (!EnsureWinsockReady(error)) {
+        return false;
+    }
     const std::string service = std::to_string(port);
     addrinfo* result = nullptr;
     const int resolved = ::getaddrinfo(address.c_str(), service.c_str(), &hints, &result);
@@ -395,10 +405,6 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         if (result != nullptr) {
             ::freeaddrinfo(result);
         }
-        return false;
-    }
-    if (!EnsureWinsockReady(error)) {
-        ::freeaddrinfo(result);
         return false;
     }
     std::string last_error;
