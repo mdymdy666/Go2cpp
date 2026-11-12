@@ -1393,11 +1393,19 @@ void KV::Impl::MaybeCompactLocked() {
   }
   if (!builder.Finish()) {
     SetError("compaction finish failed: " + path);
+    // 失败必须进入故障态并清理半成品：否则后续写继续成功、compaction 每次 Flush
+    // 都重试同一合并，目录里残留半成品 .sst（A4 P1-2）。
+    flush_failed_ = true;
+    (void)::unlink(path.c_str());
     return;
   }
   auto table = SSTable::Open(path, opt_);
   if (table == nullptr) {
     SetError("reopen compaction output failed: " + path);
+    flush_failed_ = true;
+    // 正式 .sst 已被 Finish rename 到 path：不 unlink 会让下次 Open 读到
+    // 「存在但损坏」的段并判整库 corrupt，导致库永久打不开（A4 P1-2）。
+    (void)::unlink(path.c_str());
     return;
   }
 
