@@ -253,6 +253,47 @@ struct SessionDescription {
     bool Validate(std::string* error = nullptr) const;
 };
 
+/// @brief SDP 语义校验结果。
+struct SdpValidationResult {
+    bool ok = false;                  ///< 是否全部通过（等价于 errors 为空）。
+    std::vector<std::string> errors;  ///< 每条独立的错误描述，按发现顺序累积。
+};
+
+/**
+ * @brief 按 RFC 3264/8839/8843 对 SDP 文本做语义校验（只看文本，不建会话）。
+ *
+ * @param sdp [in] 完整 SDP 文本（`\n` 或 `\r\n` 行尾均可）；空串非法。
+ *        借用：函数返回后不保留任何指向它的视图。
+ *
+ * @return
+ * - `ok == true`：所有校验项通过，`errors` 为空——调用方可以继续解析/协商；
+ * - `ok == false`：至少一项不满足，`errors` 含每条可读原因——调用方应按
+ *   「描述非法」整体拒绝，**不要**跳过错误继续用该描述建连。
+ *
+ * ## 定位
+ * 这是 SDP 进入 `SessionDescription::ParseSdp` 之前的**语义闸门**：
+ * `SessionDescription::Validate` / `MediaDescription::Validate` 只覆盖结构字段
+ * （mid/port/编码列表长度），本函数补跨行关系——方向唯一性、rtpmap/fmtp 引用、
+ * ICE 凭据、RTX 的 FID 组、BUNDLE 的 mid 对应。漏检的后果不是解析失败，
+ * 而是协商「看似成功、媒体面永远不通」（例如 FID 指向未声明 SSRC、
+ * BUNDLE 引用不存在的 mid）。旧 `Validate` 行为保持不变，本函数独立追加。
+ *
+ * ## 步骤
+ * step1. 空文本直接拒绝；逐行去 `\r`/首尾空白，按 `m=` 切段；
+ * step2. 会话级收集 `a=group:BUNDLE`，媒体级收集方向、rtpmap/fmtp、
+ *        ICE 凭据、SSRC 与 FID 组（未知属性一律忽略，保证浏览器互通）；
+ * step3. 基础结构：至少一行 `v=0`、至少一个 `m=` 段；
+ * step4. 逐段校验方向唯一且枚举合法、rtpmap 落在 m= payload、fmtp 落在 rtpmap；
+ * step5. 逐段校验 ufrag≥4 / pwd≥22、FID 成员∈同段已声明 SSRC；
+ * step6. 最后校验 BUNDLE 的每个 mid 都有同值 `a=mid`。
+ *
+ * ## 并发/失败语义
+ * - 无状态、只读，可从任意线程并发调用；
+ * - 不抛异常（只分配 errors 字符串）；失败时 `errors` 可能含多条，
+ *   调用方应整体拒绝，不要把 errors 当警告。
+ */
+SdpValidationResult ValidateSdpSemantics(const std::string& sdp);
+
 // ---------------------------------------------------------------------------
 // 信令消息（可直接走 IM/WebSocket 传输）
 // ---------------------------------------------------------------------------

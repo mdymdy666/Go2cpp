@@ -535,6 +535,217 @@ void TestSdpFormatAndParsing() {
 }
 
 // ---------------------------------------------------------------------------
+// 4.1 SDP 语义校验（G4）：五个校验项各一正一反 + 真实浏览器风格 SDP
+// ---------------------------------------------------------------------------
+
+/// @brief 单段视频 SDP：方向/rtpmap/fmtp/ICE/BUNDLE/FID 全部合法的最小文本。
+std::string BaseSemanticSdp() {
+    return "v=0\n"
+           "o=- 123456789 1 IN IP4 127.0.0.1\n"
+           "s=-\n"
+           "t=0 0\n"
+           "a=group:BUNDLE 0\n"
+           "m=video 9 UDP/TLS/RTP/SAVPF 96\n"
+           "c=IN IP4 0.0.0.0\n"
+           "a=mid:0\n"
+           "a=rtpmap:96 H264/90000\n"
+           "a=fmtp:96 packetization-mode=1\n"
+           "a=sendrecv\n"
+           "a=ice-ufrag:abcd\n"
+           "a=ice-pwd:0123456789abcdef012345\n"
+           "a=setup:actpass\n"
+           "a=ssrc:111 cname:go2cpp\n"
+           "a=ssrc:222 cname:go2cpp\n"
+           "a=ssrc-group:FID 111 222\n";
+}
+
+/// @brief Chrome 风格 offer：音频+视频 BUNDLE、extmap/rtcp-mux、SSRC/FID、ICE 候选。
+std::string BrowserStyleSdp() {
+    return "v=0\n"
+           "o=- 4611731400430051336 2 IN IP4 127.0.0.1\n"
+           "s=-\n"
+           "t=0 0\n"
+           "a=group:BUNDLE 0 1\n"
+           "a=extmap-allow-mixed\n"
+           "a=msid-semantic: WMS 9e2c1f7a\n"
+           "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126\n"
+           "c=IN IP4 0.0.0.0\n"
+           "a=rtcp:9 IN IP4 0.0.0.0\n"
+           "a=ice-ufrag:4ZcD\n"
+           "a=ice-pwd:2/1muCWoOi3uLifh0NuRHlZw\n"
+           "a=ice-options:trickle\n"
+           "a=fingerprint:sha-256 "
+           "D2:FA:0E:C3:22:59:5E:14:95:69:92:3D:13:B4:84:24:"
+           "2C:C2:A2:C0:3E:FD:34:8E:5E:EA:6F:AF:52:CE:E6:0F\n"
+           "a=setup:actpass\n"
+           "a=mid:0\n"
+           "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level\n"
+           "a=sendrecv\n"
+           "a=msid:9e2c1f7a audio\n"
+           "a=rtcp-mux\n"
+           "a=rtpmap:111 opus/48000/2\n"
+           "a=rtcp-fb:111 transport-cc\n"
+           "a=fmtp:111 minptime=10;useinbandfec=1\n"
+           "a=rtpmap:63 red/48000/2\n"
+           "a=fmtp:63 111/111\n"
+           "a=rtpmap:9 G722/8000\n"
+           "a=rtpmap:0 PCMU/8000\n"
+           "a=rtpmap:8 PCMA/8000\n"
+           "a=rtpmap:13 CN/8000\n"
+           "a=rtpmap:110 telephone-event/48000\n"
+           "a=rtpmap:126 telephone-event/8000\n"
+           "a=ssrc:1234567890 cname:q1w2e3r4\n"
+           "a=ssrc:1234567890 msid:9e2c1f7a audio\n"
+           "m=video 9 UDP/TLS/RTP/SAVPF 96 97\n"
+           "c=IN IP4 0.0.0.0\n"
+           "a=rtcp:9 IN IP4 0.0.0.0\n"
+           "a=ice-ufrag:4ZcD\n"
+           "a=ice-pwd:2/1muCWoOi3uLifh0NuRHlZw\n"
+           "a=ice-options:trickle\n"
+           "a=fingerprint:sha-256 "
+           "D2:FA:0E:C3:22:59:5E:14:95:69:92:3D:13:B4:84:24:"
+           "2C:C2:A2:C0:3E:FD:34:8E:5E:EA:6F:AF:52:CE:E6:0F\n"
+           "a=setup:actpass\n"
+           "a=mid:1\n"
+           "a=extmap:2 urn:ietf:params:rtp-hdrext:toffset\n"
+           "a=sendrecv\n"
+           "a=msid:9e2c1f7a video\n"
+           "a=rtcp-mux\n"
+           "a=rtcp-rsize\n"
+           "a=rtpmap:96 VP8/90000\n"
+           "a=rtcp-fb:96 goog-remb\n"
+           "a=rtcp-fb:96 transport-cc\n"
+           "a=rtpmap:97 rtx/90000\n"
+           "a=fmtp:97 apt=96\n"
+           "a=ssrc-group:FID 2222222222 3333333333\n"
+           "a=ssrc:2222222222 cname:q1w2e3r4\n"
+           "a=ssrc:3333333333 cname:q1w2e3r4\n"
+           "a=candidate:842163049 1 udp 1677729535 192.168.1.5 52603 typ srflx "
+           "raddr 10.0.0.2 rport 52603 generation 0\n"
+           "a=end-of-candidates\n";
+}
+
+/// @brief 语义校验结果里是否有一条错误包含关键字。
+bool HasSemanticError(const go2cpp::media::SdpValidationResult& result,
+                      std::string_view keyword) {
+    for (const std::string& error : result.errors) {
+        if (error.find(std::string(keyword)) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief 把 text 中第一次出现的 from 换成 to（测试构造非法 SDP 用）。
+std::string ReplaceFirst(std::string text, std::string_view from, std::string_view to) {
+    const std::size_t position = text.find(std::string(from));
+    if (position != std::string::npos) {
+        text.replace(position, from.size(), to);
+    }
+    return text;
+}
+
+void TestSdpSemanticValidation() {
+    using go2cpp::media::SdpValidationResult;
+    using go2cpp::media::ValidateSdpSemantics;
+
+    const std::string base = BaseSemanticSdp();
+
+    // 基线正例：五个校验项在单段 SDP 上全部满足。
+    const SdpValidationResult base_result = ValidateSdpSemantics(base);
+    MEDIA_CHECK(base_result.ok);
+    MEDIA_CHECK(base_result.errors.empty());
+
+    // ① 方向：合法且唯一（sendonly）；缺省方向按 sendrecv 处理，不报错。
+    MEDIA_CHECK(ValidateSdpSemantics(ReplaceFirst(base, "a=sendrecv\n", "a=sendonly\n")).ok);
+    MEDIA_CHECK(ValidateSdpSemantics(ReplaceFirst(base, "a=sendrecv\n", "")).ok);
+    // ① 反例：同一段两个方向属性。
+    const SdpValidationResult duplicate_direction_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=sendrecv\n", "a=sendrecv\na=inactive\n"));
+    MEDIA_CHECK(!duplicate_direction_result.ok);
+    MEDIA_CHECK(HasSemanticError(duplicate_direction_result, "方向"));
+    // ① 反例：方向枚举拼写非法。
+    const SdpValidationResult bad_direction_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=sendrecv\n", "a=sendrecvonly\n"));
+    MEDIA_CHECK(!bad_direction_result.ok);
+    MEDIA_CHECK(HasSemanticError(bad_direction_result, "方向"));
+
+    // ② 正例：rtpmap/fmtp 与 m= payload 对齐（基线）。
+    MEDIA_CHECK(ValidateSdpSemantics(base).ok);
+    // ② 反例：rtpmap 的 payload 不在 m= 行。
+    const SdpValidationResult bad_rtpmap_result = ValidateSdpSemantics(
+        ReplaceFirst(ReplaceFirst(base, "a=fmtp:96 packetization-mode=1\n", ""),
+                     "a=rtpmap:96 H264/90000\n", "a=rtpmap:97 H264/90000\n"));
+    MEDIA_CHECK(!bad_rtpmap_result.ok);
+    MEDIA_CHECK(HasSemanticError(bad_rtpmap_result, "rtpmap"));
+    // ② 反例：fmtp 引用了不存在的 rtpmap。
+    const SdpValidationResult bad_fmtp_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=fmtp:96", "a=fmtp:98"));
+    MEDIA_CHECK(!bad_fmtp_result.ok);
+    MEDIA_CHECK(HasSemanticError(bad_fmtp_result, "fmtp"));
+
+    // ③ 正例：ufrag 4 / pwd 22 的最小合法边界（基线即边界值）。
+    MEDIA_CHECK(ValidateSdpSemantics(base).ok);
+    // ③ 反例：ufrag 只有 3 字符。
+    const SdpValidationResult short_ufrag_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=ice-ufrag:abcd", "a=ice-ufrag:abc"));
+    MEDIA_CHECK(!short_ufrag_result.ok);
+    MEDIA_CHECK(HasSemanticError(short_ufrag_result, "ufrag"));
+    // ③ 反例：pwd 只有 21 字符。
+    const SdpValidationResult short_pwd_result = ValidateSdpSemantics(
+        ReplaceFirst(base, "a=ice-pwd:0123456789abcdef012345", "a=ice-pwd:0123456789abcdef01234"));
+    MEDIA_CHECK(!short_pwd_result.ok);
+    MEDIA_CHECK(HasSemanticError(short_pwd_result, "pwd"));
+    // ③ 反例：整段缺少 ufrag。
+    const SdpValidationResult missing_ufrag_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=ice-ufrag:abcd\n", ""));
+    MEDIA_CHECK(!missing_ufrag_result.ok);
+    MEDIA_CHECK(HasSemanticError(missing_ufrag_result, "ufrag"));
+
+    // ④ 正例：FID 组成员 111/222 都在同段声明（基线）。
+    MEDIA_CHECK(ValidateSdpSemantics(base).ok);
+    // ④ 反例：FID 指向未声明的 SSRC 999。
+    const SdpValidationResult bad_fid_result = ValidateSdpSemantics(
+        ReplaceFirst(base, "a=ssrc-group:FID 111 222", "a=ssrc-group:FID 111 999"));
+    MEDIA_CHECK(!bad_fid_result.ok);
+    MEDIA_CHECK(HasSemanticError(bad_fid_result, "FID"));
+
+    // ⑤ 正例：BUNDLE 的 mid 0 存在（基线）。
+    MEDIA_CHECK(ValidateSdpSemantics(base).ok);
+    // ⑤ 反例：BUNDLE 引用了不存在的 mid 9。
+    const SdpValidationResult unknown_bundle_result = ValidateSdpSemantics(
+        ReplaceFirst(base, "a=group:BUNDLE 0\n", "a=group:BUNDLE 0 9\n"));
+    MEDIA_CHECK(!unknown_bundle_result.ok);
+    MEDIA_CHECK(HasSemanticError(unknown_bundle_result, "BUNDLE"));
+    // ⑤ 反例：段没有 a=mid，BUNDLE 的 mid 无处可落。
+    const SdpValidationResult missing_mid_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "a=mid:0\n", ""));
+    MEDIA_CHECK(!missing_mid_result.ok);
+    MEDIA_CHECK(HasSemanticError(missing_mid_result, "BUNDLE"));
+
+    // 真实浏览器（Chrome）风格 offer：两段 BUNDLE + extmap/rtcp-mux/ssrc/FID + 候选。
+    const std::string browser = BrowserStyleSdp();
+    const SdpValidationResult browser_result = ValidateSdpSemantics(browser);
+    MEDIA_CHECK(browser_result.ok);
+    MEDIA_CHECK(browser_result.errors.empty());
+    std::string parse_error;
+    MEDIA_CHECK(SessionDescription::ParseSdp(browser, &parse_error).has_value());
+
+    // 基础结构：空文本 / 错误版本 / 无媒体段。
+    const SdpValidationResult empty_result = ValidateSdpSemantics("");
+    MEDIA_CHECK(!empty_result.ok);
+    MEDIA_CHECK(HasSemanticError(empty_result, "SDP"));
+    const SdpValidationResult bad_version_result =
+        ValidateSdpSemantics(ReplaceFirst(base, "v=0\n", "v=1\n"));
+    MEDIA_CHECK(!bad_version_result.ok);
+    MEDIA_CHECK(HasSemanticError(bad_version_result, "v=0"));
+    const SdpValidationResult no_media_result =
+        ValidateSdpSemantics("v=0\no=- 1 1 IN IP4 127.0.0.1\ns=-\nt=0 0\n");
+    MEDIA_CHECK(!no_media_result.ok);
+    MEDIA_CHECK(HasSemanticError(no_media_result, "m="));
+}
+
+// ---------------------------------------------------------------------------
 // 5. 与 P2P（ICE）集成：候选互转 + LoopbackSignaling 承载信令
 // ---------------------------------------------------------------------------
 void TestP2PInterop() {
@@ -1078,6 +1289,7 @@ int main() {
     TestCandidateExchange();
     TestStateMachine();
     TestSdpFormatAndParsing();
+    TestSdpSemanticValidation();
     TestDtlsCertificateFingerprint();
     TestRandomizedParsing();
     TestP2PInterop();

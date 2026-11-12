@@ -1669,6 +1669,288 @@ std::optional<SessionDescription> SessionDescription::ParseSdp(std::string_view 
 }
 
 // ---------------------------------------------------------------------------
+// SDP 语义校验
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// @brief 语义校验扫描到的一段媒体状态（只保留校验需要的信息）。
+struct SdpSemanticSection {
+    std::size_t index = 0;                   ///< m= 出现顺序（从 0 起）。
+    std::string mid;                         ///< a=mid 值；空表示未声明。
+    std::vector<int> payloads;               ///< m= 行声明的 RTP payload 编号。
+    std::vector<int> rtpmap_payloads;        ///< a=rtpmap 声明的 payload 编号。
+    std::vector<int> fmtp_payloads;          ///< a=fmtp 引用的 payload 编号。
+    std::vector<std::string> directions;     ///< 合法方向属性（a= 之后的名字）。
+    std::string invalid_direction;           ///< 第一个非法方向属性。
+    bool has_ufrag = false;                  ///< 是否出现 a=ice-ufrag。
+    bool has_pwd = false;                    ///< 是否出现 a=ice-pwd。
+    std::size_t ufrag_size = 0;              ///< ufrag 字节数。
+    std::size_t pwd_size = 0;                ///< pwd 字节数。
+    std::vector<std::uint32_t> ssrcs;        ///< a=ssrc 声明的 SSRC。
+    std::vector<std::uint32_t> fid_members;  ///< a=ssrc-group:FID 引用的 SSRC。
+
+    /// @brief 错误文本里的段标识，如 "m= 段 #0(mid=0)"。
+    std::string Label() const {
+        std::ostringstream label;
+        label << "m= 段 #" << index;
+        if (!mid.empty()) {
+            label << "(mid=" << mid << ')';
+        }
+        return label.str();
+    }
+};
+
+/// @brief 是否是 SDP 定义的四个方向属性之一。
+bool IsValidDirectionName(std::string_view attribute) {
+    return attribute == "sendrecv" || attribute == "sendonly" || attribute == "recvonly" ||
+           attribute == "inactive";
+}
+
+/// @brief 是否看起来像方向属性（用于抓拼写错误，如 a=sendrecvonly）。
+bool LooksLikeDirectionName(std::string_view attribute) {
+    return StartsWith(attribute, "send") || StartsWith(attribute, "recv") ||
+           StartsWith(attribute, "inactive");
+}
+
+/// @brief 解析 `a=rtpmap:<pt> ...` / `a=fmtp:<pt> ...` 行首的 payload 编号。
+bool ParseRtpAttributePayload(std::string_view attribute, std::string_view prefix, int* payload) {
+    const std::string_view rest = attribute.substr(prefix.size());
+    const std::size_t space = rest.find(' ');
+    const std::string_view token = space == std::string_view::npos ? rest : rest.substr(0, space);
+    std::uint8_t parsed = 0;
+    if (!ParseU8(token, &parsed) || parsed > 127) {
+        return false;
+    }
+    *payload = static_cast<int>(parsed);
+    return true;
+}
+
+}  // namespace
+
+SdpValidationResult ValidateSdpSemantics(const std::string& sdp) {
+    SdpValidationResult result;
+
+    // step1: 空文本没有可校验的语义，直接拒绝。
+    if (TrimView(sdp).empty()) {
+        result.errors.emplace_back("SDP 文本为空");
+        return result;
+    }
+
+    std::vector<SdpSemanticSection> sections;
+    std::vector<std::string> bundle_mids;
+    bool saw_version = false;
+    bool in_media = false;
+
+    // step2: 逐行扫描；m= 切段，其余按前缀归位，未知属性忽略。
+    for (const std::string_view raw_line : SplitLines(sdp)) {
+        const std::string_view line = TrimView(raw_line);
+        if (line.empty() || line.front() == '#') {
+            continue;
+        }
+        if (StartsWith(line, "v=")) {
+            saw_version = true;
+            if (line != "v=0") {
+                result.errors.emplace_back("SDP 版本行必须为 v=0");
+            }
+            continue;
+        }
+        if (StartsWith(line, "m=")) {
+            SdpSemanticSection section;
+            section.index = sections.size();
+            const std::vector<std::string_view> tokens = SplitWhitespace(line.substr(2));
+            if (tokens.size() < 3) {
+                result.errors.emplace_back(section.Label() +
+                                           ": m= 行字段不足（至少 kind/port/protocol）");
+            } else {
+                for (std::size_t token_index = 3; token_index < tokens.size(); ++token_index) {
+                    std::uint8_t payload = 0;
+                    if (ParseU8(tokens[token_index], &payload) && payload <= 127) {
+                        section.payloads.push_back(static_cast<int>(payload));
+                        continue;
+                    }
+                    // webrtc-datachannel 等格式名不是 RTP payload；以数字开头的
+                    // 非法编号仍要报错，避免把 "300" 当格式名静默放过。
+                    if (!tokens[token_index].empty() &&
+                        std::isdigit(static_cast<unsigned char>(tokens[token_index].front())) != 0) {
+                        result.errors.emplace_back(section.Label() + ": m= 行 payload 非法");
+                    }
+                }
+            }
+            sections.push_back(std::move(section));
+            in_media = true;
+            continue;
+        }
+        if (!StartsWith(line, "a=")) {
+            continue;  // b=/i=/k= 等未知会话行：忽略。
+        }
+        const std::string_view attribute = line.substr(2);
+        if (StartsWith(attribute, "group:BUNDLE")) {
+            for (const std::string_view mid : SplitWhitespace(attribute.substr(12))) {
+                bundle_mids.emplace_back(mid);
+            }
+            continue;
+        }
+        if (!in_media || sections.empty()) {
+            continue;  // 媒体段之外的其它属性（ice-options 等）忽略。
+        }
+        SdpSemanticSection& section = sections.back();
+        if (StartsWith(attribute, "mid:")) {
+            section.mid = std::string(TrimView(attribute.substr(4)));
+            continue;
+        }
+        if (IsValidDirectionName(attribute)) {
+            section.directions.emplace_back(attribute);
+            continue;
+        }
+        if (LooksLikeDirectionName(attribute) && section.invalid_direction.empty()) {
+            section.invalid_direction = std::string(attribute);
+            continue;
+        }
+        if (StartsWith(attribute, "ice-ufrag:")) {
+            section.has_ufrag = true;
+            section.ufrag_size = TrimView(attribute.substr(10)).size();
+            continue;
+        }
+        if (StartsWith(attribute, "ice-pwd:")) {
+            section.has_pwd = true;
+            section.pwd_size = TrimView(attribute.substr(8)).size();
+            continue;
+        }
+        if (StartsWith(attribute, "rtpmap:")) {
+            int payload = 0;
+            if (ParseRtpAttributePayload(attribute, "rtpmap:", &payload)) {
+                section.rtpmap_payloads.push_back(payload);
+            } else {
+                result.errors.emplace_back(section.Label() + ": a=rtpmap payload 非法");
+            }
+            continue;
+        }
+        if (StartsWith(attribute, "fmtp:")) {
+            int payload = 0;
+            if (ParseRtpAttributePayload(attribute, "fmtp:", &payload)) {
+                section.fmtp_payloads.push_back(payload);
+            } else {
+                result.errors.emplace_back(section.Label() + ": a=fmtp payload 非法");
+            }
+            continue;
+        }
+        if (StartsWith(attribute, "ssrc-group:")) {
+            const std::vector<std::string_view> tokens = SplitWhitespace(attribute.substr(11));
+            if (tokens.empty() || ToLower(tokens[0]) != "fid") {
+                continue;  // 只校验 RTX 用的 FID 组。
+            }
+            for (std::size_t token_index = 1; token_index < tokens.size(); ++token_index) {
+                std::uint32_t ssrc = 0;
+                if (!ParseU32(tokens[token_index], &ssrc)) {
+                    result.errors.emplace_back(section.Label() +
+                                               ": a=ssrc-group:FID 含非法 SSRC");
+                    continue;
+                }
+                section.fid_members.push_back(ssrc);
+            }
+            continue;
+        }
+        if (StartsWith(attribute, "ssrc:")) {
+            const std::vector<std::string_view> tokens = SplitWhitespace(attribute.substr(5));
+            std::uint32_t ssrc = 0;
+            if (!tokens.empty() && ParseU32(tokens[0], &ssrc)) {
+                section.ssrcs.push_back(ssrc);
+            } else {
+                result.errors.emplace_back(section.Label() + ": a=ssrc 行缺少合法 SSRC");
+            }
+            continue;
+        }
+        // a=rtcp-mux / a=extmap / a=candidate 等：与语义校验无关，忽略。
+    }
+
+    // step3: 基础结构（旧校验只看这两项，这里保留但不再是全部）。
+    if (!saw_version) {
+        result.errors.emplace_back("缺少 v=0 行");
+    }
+    if (sections.empty()) {
+        result.errors.emplace_back("SDP 没有 m= 媒体段");
+    }
+
+    for (const SdpSemanticSection& section : sections) {
+        const std::string label = section.Label();
+
+        // step4a: 方向枚举合法且每段唯一（缺省 sendrecv 视为合法）。
+        if (!section.invalid_direction.empty()) {
+            result.errors.emplace_back(label + ": 方向属性非法: a=" + section.invalid_direction);
+        }
+        if (section.directions.size() > 1) {
+            std::string joined;
+            for (const std::string& direction : section.directions) {
+                if (!joined.empty()) {
+                    joined += ", ";
+                }
+                joined += "a=" + direction;
+            }
+            result.errors.emplace_back(label + ": 方向属性重复: " + joined);
+        }
+
+        // step4b: rtpmap 的 payload 必须在同段 m= 列表；fmtp 只引用已有 rtpmap。
+        for (const int payload : section.rtpmap_payloads) {
+            if (std::find(section.payloads.begin(), section.payloads.end(), payload) ==
+                section.payloads.end()) {
+                result.errors.emplace_back(label + ": a=rtpmap:" + std::to_string(payload) +
+                                           " 的 payload 不在 m= 行 payload 列表中");
+            }
+        }
+        for (const int payload : section.fmtp_payloads) {
+            if (std::find(section.rtpmap_payloads.begin(), section.rtpmap_payloads.end(), payload) ==
+                section.rtpmap_payloads.end()) {
+                result.errors.emplace_back(label + ": a=fmtp:" + std::to_string(payload) +
+                                           " 引用了同段不存在的 a=rtpmap");
+            }
+        }
+
+        // step5a: RFC 8839 的 ICE 凭据下限。
+        if (!section.has_ufrag) {
+            result.errors.emplace_back(label + ": 缺少 a=ice-ufrag");
+        } else if (section.ufrag_size < 4) {
+            result.errors.emplace_back(label + ": a=ice-ufrag 长度 " +
+                                       std::to_string(section.ufrag_size) +
+                                       " 小于 RFC 8839 下限 4");
+        }
+        if (!section.has_pwd) {
+            result.errors.emplace_back(label + ": 缺少 a=ice-pwd");
+        } else if (section.pwd_size < 22) {
+            result.errors.emplace_back(label + ": a=ice-pwd 长度 " +
+                                       std::to_string(section.pwd_size) +
+                                       " 小于 RFC 8839 下限 22");
+        }
+
+        // step5b: RTX 的 FID 组只能引用同段已声明的 SSRC。
+        for (const std::uint32_t ssrc : section.fid_members) {
+            if (std::find(section.ssrcs.begin(), section.ssrcs.end(), ssrc) ==
+                section.ssrcs.end()) {
+                result.errors.emplace_back(label + ": a=ssrc-group:FID 引用了未声明的 SSRC " +
+                                           std::to_string(ssrc));
+            }
+        }
+    }
+
+    // step6: BUNDLE 组里的每个 mid 必须能找到同值 a=mid。
+    std::vector<std::string> mids;
+    mids.reserve(sections.size());
+    for (const SdpSemanticSection& section : sections) {
+        if (!section.mid.empty()) {
+            mids.push_back(section.mid);
+        }
+    }
+    for (const std::string& mid : bundle_mids) {
+        if (std::find(mids.begin(), mids.end(), mid) == mids.end()) {
+            result.errors.emplace_back("a=group:BUNDLE 引用了不存在的 mid: " + mid);
+        }
+    }
+
+    result.ok = result.errors.empty();
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // 信令消息
 // ---------------------------------------------------------------------------
 
