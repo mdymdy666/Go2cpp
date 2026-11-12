@@ -4288,7 +4288,13 @@ bool Scheduler::requeue_to_processor(const std::shared_ptr<Task>& task,
     // LockToCurrentM 的 G 不属于「提示」而是硬约束：只能投到绑定 M 的
     // 定向槽。绑定 M 已死亡时解除绑定，否则 G 会永久搁浅。
     const MId locked = task->locked_machine_id();
-    if (locked != 0 && policy != WakePolicy::kRoundRobin) {
+    // 锁定到**本 M** 的 yield 回队走本地环尾，不进定向槽：定向槽是单槽，而
+    // worker_loop 每轮优先取它（scheduler.cpp:5780），持续 yield 的锁定 G 会
+    // 把定向槽占满，令主线程 spawn 的新 G 永久饥饿（2026-11-13 Windows 实测：
+    // test_locks 的 waiter_entered 20s 不置位）。跨 M 投递仍走定向槽；本地环被
+    // 别的 M 偷走时 redirect_locked() 会投回绑定 M，多一次重定向是正确性代价。
+    if (locked != 0 && policy != WakePolicy::kRoundRobin &&
+        locked != static_cast<MId>(t_machine_id)) {
         if (publish_to_machine(locked, task, true)) {
             return true;
         }
@@ -4395,12 +4401,19 @@ bool Scheduler::requeue_from_worker(const std::shared_ptr<Task>& task,
     m_impl->runnable_add(t_processor_id);
     const auto policy = m_impl->wake_policy.load(std::memory_order_relaxed);
 
-    // LockToCurrentM 是硬约束而不是提示：锁定 G 只能进绑定 M 的定向槽。
-    // yield 回队与同 M 同步唤醒也必须走这里，否则锁定 G 会被投进 runnext
-    // 或本地环，同 P 的其它 M 取到后再做一次误取重定向（多付一次跨线程
-    // 投递，也放宽了「只在绑定 M 上恢复」的语义）。
+    // LockToCurrentM 是硬约束而不是提示：锁定到**别的** M 的 G 只能进绑定
+    // M 的定向槽，否则同 P 的其它 M 取到后再做一次误取重定向（多付一次跨
+    // 线程投递，也放宽了「只在绑定 M 上恢复」的语义）。
+    //
+    // 但「锁定到本 M」必须排除在外：定向槽在 worker_loop 的 step0 优先于
+    // 本地环，持续 yield 的 G 会每轮把自己放回定向槽，把本 P 本地环里由
+    // 外部 spawn / park 唤醒的 G 永久饿死（1P/1M 实测 waiter 20s 不运行；
+    // Windows native 后端因 CreateFiber 线程绑定把所有受管 G 都锁到本 M）。
+    // 同 M 回队落本地环尾即可；若被别的 M 偷走，worker_loop 的
+    // redirect_locked() 会把它投回绑定 M，语义不破。
     const MId locked = task->locked_machine_id();
-    if (locked != 0 && policy != WakePolicy::kRoundRobin) {
+    if (locked != 0 && locked != t_machine_id &&
+        policy != WakePolicy::kRoundRobin) {
         if (publish_to_machine(locked, task, true)) {
             GO2CPP_DEBUG_EVENT(kRunQueuePush, task->id(), locked);
             return true;
