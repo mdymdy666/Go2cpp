@@ -65,4 +65,9 @@
 
 | 轮次 | 模块 | 维度 | 产出 | 验证命令/数字 | commit |
 |---|---|---|---|---|---|
-| L27 | storage/kv + tunnel | A2 | 两个子 agent 起步 | 待回填 | — |
+| L27 | storage/kv | A2 | 4 项 + 变异；**P0 修复**（段逻辑序号） | `kv_test` 2,411,092/0；复现 2713→0 | `a2ce1ac` |
+| L27 | tunnel | A2 | 4 项 + 变异 | `go2cpp_tunnel_test` 5,500,413/0 | `47ccb1c` `34d1bf4` `2d5cf85` |
+| L29 | bento/link_server | Windows 攻坚 | 5/5 PASS×2；congestion 异常过滤 | Linux 1472/0 | `d4aa1d5` |
+| L30 | p2p | A2 | 4 项 + 变异；修 P1（Endpoint::Parse）/P2（turn.hpp） | `cross` 1,034,171/0；stun 2,046/0 | `97f7d7f` `ee12c6c` |
+| L31 | rpc | A2 | 进行中（子 agent） | — | — |
+
