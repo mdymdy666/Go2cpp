@@ -388,7 +388,10 @@ void WsServer::Stop() noexcept {
         workers.swap(m_workers);
     }
     for (std::thread& worker : workers) {
-        if (worker.joinable()) {
+        // 必须排除当前线程：Stop() 是 noexcept，若在 handler 内部调用（同一
+        // worker 线程），join 自身会抛 resource_deadlock_would_occur → terminate
+        // （A4 第 3 轮新问题2）。这类调用方按「只停其余线程」处理。
+        if (worker.joinable() && worker.get_id() != std::this_thread::get_id()) {
             worker.join();
         }
     }
