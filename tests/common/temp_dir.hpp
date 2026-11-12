@@ -48,15 +48,44 @@ namespace go2cpp_test {
 /// @note 本函数是全仓唯一允许出现 mkdtemp 的地方；新增测试不要再复制一份。
 inline std::string MakeTempDir(const std::string& tag = "tmp") {
 #if defined(_WIN32)
-    // step1: 取系统临时目录（返回的路径以反斜杠结尾）。
-    char base[256];
-    const DWORD length = ::GetTempPathA(static_cast<DWORD>(sizeof(base)), base);
-    if (length == 0 || length >= sizeof(base)) {
-        return {};
+    // step0: 优先 GO2CPP_TEST_TMP。DSH 沙箱把工作区标为 Low 完整性，
+    // %TEMP%（Medium）对低 IL 进程不可写（_mkdir errno=13），所以测试允许
+    // 显式指定一个可写的临时根目录；未设置时保持原来的 GetTempPathA 行为。
+    std::string base;
+    if (const char* override_dir = std::getenv("GO2CPP_TEST_TMP")) {
+        if (override_dir != nullptr && override_dir[0] != '\0') {
+            base.assign(override_dir);
+            if (!base.empty() && base.back() != '\\' && base.back() != '/') {
+                base.push_back('\\');
+            }
+        }
+    }
+    if (base.empty()) {
+        // step1b: 回退到当前工作目录（Release 产物所在目录通常在工作区内、
+        // 低完整性进程可写）。%TEMP% 在 DSH 沙箱下不可写，所以排在前面。
+        char cwd[512];
+        const DWORD cwd_length =
+            ::GetCurrentDirectoryA(static_cast<DWORD>(sizeof(cwd)), cwd);
+        if (cwd_length != 0 && cwd_length < sizeof(cwd)) {
+            base.assign(cwd);
+            if (!base.empty() && base.back() != '\\' && base.back() != '/') {
+                base.push_back('\\');
+            }
+        }
+    }
+    if (base.empty()) {
+        // step1: 取系统临时目录（返回的路径以反斜杠结尾）。
+        char system_base[256];
+        const DWORD length =
+            ::GetTempPathA(static_cast<DWORD>(sizeof(system_base)), system_base);
+        if (length == 0 || length >= sizeof(system_base)) {
+            return {};
+        }
+        base.assign(system_base);
     }
     // step2: _mktemp_s 把末尾 6 个 X 替换成唯一后缀（只生成名字，不建目录）。
-    char name[320];
-    std::snprintf(name, sizeof(name), "%sgo2cpp-%s-%ld-XXXXXX", base,
+    char name[520];
+    std::snprintf(name, sizeof(name), "%sgo2cpp-%s-%ld-XXXXXX", base.c_str(),
                   tag.c_str(), static_cast<long>(::_getpid()));
     if (::_mktemp_s(name, sizeof(name)) != 0) {
         return {};
