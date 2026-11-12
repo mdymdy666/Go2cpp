@@ -673,6 +673,17 @@ min_pacing / 预算），浪费约 6 轮。
 - **决策**：批准子 agent **修实现**（compaction 段沿用被合并段最新序号，或持久化 `livelog_seq`），
   A2 断言保持红直到修复；验收=复现 bad=0 + bigdata/read_heavy 默认规模绿 + kv 全量 68702 不回归 + 变异验证。
 
+**kv A2 完成 + P0 已修（`a2ce1ac`）**
+- P0 修复：`sstable` footer **v2 追加 `logical_seq`**（兼容 v1 旧格式）；Flush 分配新序号；
+  compaction 输出继承 `inputs[0]` 的逻辑序号；`Recover` 按 `logical_seq` 降序、同序号回退文件号。
+- A2 四项全做：大数据 **100 万次混合**（60 万 Put/30 万 Get/10 万 Delete，checks 1,765,247）；
+  随机 **10 万次**（seed=20261112，含 `\0`，checks 120,886）；三场景（掉电恢复 fork+SIGKILL /
+  日志型 20 万 append / 读多写少 9:1）；混合（6 写+2 慢读+中途 Close+`RLIMIT_FSIZE` 磁盘满+只读目录，
+  连跑 8 次 0 失败）。
+- 变异：`WriteLocked` 跳过 `wal_->AddRecord` → `scenario_embedded_small_db:474` 红 **601 条**（有效）。
+- 验收：`go2cpp_kv_test` **2,411,092 checks / 0 failures**（原 68,702 不回归）；并发 **71,060 / 0**；
+  复现 5000×3、max_sst=4：修复前 0/2713 → 修复后 **0/0**（20000×3 亦 0）。
+
 ---
 
 ## 当前状态
