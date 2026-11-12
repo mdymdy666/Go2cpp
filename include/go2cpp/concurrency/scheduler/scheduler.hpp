@@ -29,6 +29,15 @@
  */
 #pragma once
 
+// Windows SDK 的 winbase.h 定义 `#define Yield() SwitchToThread()`，会劫持本文件的
+// 成员函数 `Scheduler::Yield(task)`：MSVC 报 C2062（意外的类型 bool）+ C2334，
+// 且错误定位偏移到后面的 `bool Wake(...)` 行（2026-11-13 实测）。
+// 包含本头文件的 TU 可能在之前已经包含了 <windows.h>（直接或经 platform/net_types.hpp），
+// 所以这里主动取消。Windows 上没有任何 API 叫 Yield，取消不影响 Win32 使用。
+#ifdef Yield
+#undef Yield
+#endif
+
 #include "go2cpp/core/parking_condition.hpp"
 #include "go2cpp/core/timer.hpp"
 #include "go2cpp/fiber.hpp"
