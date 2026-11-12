@@ -686,6 +686,23 @@ min_pacing / 预算），浪费约 6 轮。
 
 ---
 
+## 本轮（L29 · 2026-11-12 10:45）
+
+**link_server Windows 攻坚完成（`d4aa1d5`）**
+- **根因**（子 agent 决定性测量）：Windows 调度暂停把单个 ACK 的 RTT 抬到数秒~十几秒 →
+  `min_rtt` 被永久抬高 + 带宽样本 `send_elapsed=12.7s` → rate 94B/s → **pacing 锁在 12500 下限** →
+  400 条恢复从毫秒级退化到 20s+（与 400KB/17KB/s 吻合）。
+- **修复**：RTT 饱和到 `max(10×initial_rtt, 1s)`；带宽样本仅采纳 `send_elapsed ≤ 4×srtt+1000ms`。
+- **测试**：case1/4/6/8 `peer_timeout`→300000、case7→600000；case7 恢复前 `PumpFor(50)`；
+  新增 `TestCongestionAnomalyFiltering`（变异：去掉过滤 → 2 条 FAIL）。
+- **验证**：Windows **两次独立连跑各 5/5 PASS**（case7 4/5 <2s）；Linux **[PASS] 1472 checks**（基线+3）。
+- **剩余**：对端不读时 `sendto` 侧内核背压可单次阻塞 28.9s（属 `link.cpp/channel.cpp` 发送侧改造，转 A3）。
+
+**A2 进度**：kv ✅（含 P0 修复）、tunnel 3/4（差变异）、bento/link_server ✅。
+**下一轮**：p2p A2 起步（子 agent），主 agent 做 tunnel 变异验证。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
