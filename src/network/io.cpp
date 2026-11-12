@@ -1507,7 +1507,11 @@ private:
             // 边沿触发后端：等待队列为空也保留注册与上次的兴趣位。事件在
             // 无等待者时由 process_event_locked 记为 pending，下一次
             // register_wait 会消费它；这样稳态下不再需要 epoll_ctl。
-            if (!one_shot && m_backend && slot.registered) {
+            // 只有支持「零兴趣注册」的后端（epoll）才能这么做：wsa_poll 是
+            // 水平触发且不支持 events=0，保留会让每轮 WSAPoll 立即返回同一
+            // 事件、poller 忙循环（A4 P1-1）。不支持时继续走删除路径。
+            if (!one_shot && m_backend && slot.registered &&
+                m_backend->supports_zero_interest()) {
                 return 0;
             }
             if (one_shot) {
