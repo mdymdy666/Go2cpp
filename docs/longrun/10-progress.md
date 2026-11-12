@@ -1073,3 +1073,20 @@ parse 70.8→19.9、codec 186.7→44.4；指令 -66.7%、IPC 3.20→4.48、branc
 - **已知阻塞**：Windows 测试「卡死」= 进程阻塞在 WSAPoll/等待（非死循环），候选根因已锁定到
   `UdpSocket::WaitReadable`→`WSAPoll`；`omni_server_m1` 966 有请求失败（待明细）；
   `link_server` case8 22× 慢（→A3）。
+
+---
+
+## 本轮（L50 · 2026-11-12 22:38）
+
+**platform 修复完成（bca2534）**：platform rc 1→0（983,943 checks / 0 fail / 0 skip）、
+platform_cross 1→0（277 / 0 / 0）；负向（不可写 TEMP）rc=0 + skip（2/12）；Linux all passed。
+含 5 处 Windows 平台适配（poll 无效句柄、errno/WSA 错误域、AF_UNIX、SO_KEEPALIVE），
+否则 A2 会产生 8.8 万假失败。
+
+**E: 盘 100% 满（910M 可用）**——E:\CodexWorkspace\Go2Cpp-sync-build 被清空。
+占用：Go2Cpp-src 6.5G / JinShanProject 4.6G / Go2Cpp-build-os 3.3G / JinShanHomeWork 2.8G /
+ROS2 1.9G / NewGo2Cpp 1.5G / msquic 1.4G。**非本任务产物，不擅自删除**。
+**方案**：C: 145G、D: 323G 可用 → 下轮把 Windows 源码副本与构建目录迁到 D:\CodexWorkspace\。
+
+**Windows 第三轮（未跑完）**：7 项修复生效（config_watch/encoding/hash/log_rotate/path×2/kv_test）；
+**新回归**：pc_cross/pc_test rc=124 超时（1cd13ec 自读路径在 Windows 挂死，Linux 正常）——下轮优先修。
