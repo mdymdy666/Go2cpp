@@ -51,6 +51,10 @@ void run_strconv_tests();
 void run_fmt_tests();
 void run_streams_tests();
 void run_time_tests();
+// tools A2（压测/随机/场景/混合），单文件见 tests/tools/test_tools_a2.cpp。
+void run_tools_a2_tests();
+// tools A2 的 fmt 已知差异（修完 fmt 后应全绿）。
+void run_tools_a2_known_tests();
 void run_hook_tests();
 void run_debug_fiber_tests();
 void run_debug_scheduler_tests();
@@ -159,6 +163,8 @@ int main() {
     if (selected("fmt")) run_fmt_tests();
     if (selected("streams")) run_streams_tests();
     if (selected("time")) run_time_tests();
+    if (selected("tools_a2")) run_tools_a2_tests();
+    if (selected("tools_a2_known")) run_tools_a2_known_tests();
     if (selected("debug_fiber")) run_debug_fiber_tests();
     if (selected("debug_scheduler")) run_debug_scheduler_tests();
     #if !defined(_WIN32)

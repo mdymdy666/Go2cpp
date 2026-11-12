@@ -72,6 +72,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_fmt.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_streams.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_time.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_tools_a2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_event_go.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_futex_mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_parking_condition.cpp

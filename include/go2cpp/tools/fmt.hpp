@@ -101,12 +101,16 @@ struct FormatSpec {
 
 /** @brief 把 rune 数补齐到 width（按 rune 而非字节，与 Go 一致）。 */
 inline void PadToWidth(std::string& out, std::string_view text, const FormatSpec& spec,
-                       bool numeric) {
+                       bool numeric, std::size_t sign_len = 0, std::size_t prefix_len = 0) {
     if (spec.width <= 0) {
         out.append(text);
         return;
     }
-    const auto runes = static_cast<std::int64_t>(RuneCount(text));
+    // Go 的 width 不把进制前缀（0x/0o/0b）计入，但把符号计入：
+    // %#08x 255 -> 0x000000ff（width=8 指 "ff" 补到 8 位，再插 0x）；
+    // %#08x -255 -> -0x00000ff（"-ff" 补到 8 位，再在符号后插 0x）。
+    const auto runes = static_cast<std::int64_t>(RuneCount(text)) -
+                       static_cast<std::int64_t>(prefix_len);
     const auto padding = static_cast<std::int64_t>(spec.width) - runes;
     if (padding <= 0) {
         out.append(text);
@@ -119,12 +123,11 @@ inline void PadToWidth(std::string& out, std::string_view text, const FormatSpec
         return;
     }
     if (spec.zero && numeric) {
-        // 零填充要放在符号之后（与 Go / C 一致）
-        std::size_t prefix = 0;
-        if (!text.empty() && (text[0] == '-' || text[0] == '+' || text[0] == ' ')) prefix = 1;
-        out.append(text.substr(0, prefix));
+        // 零填充插在「符号 + 进制前缀」之后、数字之前。
+        const std::size_t insert_at = std::min(sign_len + prefix_len, text.size());
+        out.append(text.substr(0, insert_at));
         out.append(count, '0');
-        out.append(text.substr(prefix));
+        out.append(text.substr(insert_at));
         return;
     }
     out.append(count, ' ');
@@ -388,7 +391,7 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
         }
         int base = 10;
         bool upper = false;
-        const char* prefix = "";
+        std::string prefix;
         if (verb == 'x' || verb == 'X') {
             base = 16;
             upper = (verb == 'X');
@@ -415,9 +418,28 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
                 if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
             }
         }
-        text = std::string(prefix) + text;
-        if (base == 10) text = ApplySignFlags(std::move(text), spec);
-        PadToWidth(out, text, spec, true);
+        // 三段顺序：符号（-/+ / 空格）+ 前缀（0x/0o/0b）+ 数字。
+        // 旧实现 prefix+text 让负数变 0x-ff（Go 是 -0xff），且符号 flag 只在
+        // base==10 生效（%+x 输出 ff，Go 是 +ff）。A2 对拍 Go 1.27.1。
+        const bool negative = !text.empty() && text[0] == '-';
+        if (negative) text.erase(0, 1);
+        // 整数精度 = 最小数字位数（Go：%.4d 42 -> 0042），补前导零。
+        if (spec.precision > 0 &&
+            text.size() < static_cast<std::size_t>(spec.precision)) {
+            text.insert(0, static_cast<std::size_t>(spec.precision) - text.size(), '0');
+        }
+        std::string sign;
+        if (negative) {
+            sign = "-";
+        } else if (spec.plus) {
+            sign = "+";
+        } else if (spec.space) {
+            sign = " ";
+        }
+        const std::string body = sign + prefix + text;
+        // 零填充插在「符号+前缀」之后（%#08x 255 -> 0x000000ff），
+        // width 不把前缀计入、但把符号计入。
+        PadToWidth(out, body, spec, true, sign.size(), prefix.size());
         return;
     } else if constexpr (std::is_floating_point_v<Value>) {
         if (verb == 'T') {
