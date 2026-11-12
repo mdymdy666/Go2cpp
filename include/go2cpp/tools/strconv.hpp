@@ -266,6 +266,12 @@ inline StrconvUintResult ParseUint(std::string_view text, int base, int bit_size
         return result;
     }
     if (text.empty()) {
+        // "0"：base=0 下剥掉前导 0 后为空，但这是合法的零值（Go 返回 (0,nil)）。
+        // 其它空串（如 "0x"）仍是语法错误。
+        if (base_zero && original.size() == 1 && original[0] == '0') {
+            result.value = 0;
+            return result;
+        }
         result.error = detail::StrconvError(StrconvErrSyntax(), "ParseUint", original);
         return result;
     }

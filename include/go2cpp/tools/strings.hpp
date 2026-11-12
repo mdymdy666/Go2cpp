@@ -556,8 +556,10 @@ inline std::string Repeat(std::string_view text, std::int64_t count) {
  */
 inline std::string Replace(std::string_view text, std::string_view old_text,
                            std::string_view new_text, std::int64_t n) {
-    if (n == 0 || old_text.empty()) {
-        if (!old_text.empty()) return std::string(text);
+    if (n == 0) {
+        return std::string(text);  // Go：n==0 一律原样返回（与 old 是否为空无关）
+    }
+    if (old_text.empty()) {
         // Go：old 为空时在每个 rune 前后插入 new（共 rune+1 处）。
         std::string result;
         result.reserve(text.size() + new_text.size());
