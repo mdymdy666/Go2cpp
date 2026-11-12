@@ -967,6 +967,13 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
             // 纯重复 ACK（无 SACK 信息）只能确定最小未确认这一条。
             break;
         }
+        // 先发再计数：物理失败既不是重传，也不能置 ever_retransmitted
+        // （否则 Karn 把该消息永久排除 RTT 采样，A4 新①）。
+        if (!SendNow(*it, true, now_ms)) {
+            // 发送失败也推进时间戳，避免同一次 Tick 反复重试。
+            it->last_send_ms = now_ms;
+            continue;
+        }
         ++it->retransmits;
         it->ever_retransmitted = true;
         ++m_stats.fast_retransmits;
@@ -974,10 +981,6 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
         m_cc.NoteRetransmit();
         m_bandwidth.OnLoss(now_ms, 1);
         ++retransmitted;
-        if (!SendNow(*it, true, now_ms)) {
-            // 发送失败也推进时间戳，避免同一次 Tick 反复重试。
-            it->last_send_ms = now_ms;
-        }
     }
     return retransmitted != 0;
 }
@@ -1025,16 +1028,17 @@ void ReliableChannel::OnTimer(std::uint64_t now_ms) {
         if (now_ms < it->last_send_ms || now_ms - it->last_send_ms < pto) {
             continue;
         }
+        // 先发再计数：物理失败不算重传、不置 ever_retransmitted（Karn，A4 新①）。
+        if (!SendNow(*it, true, now_ms)) {
+            it->last_send_ms = now_ms;
+            continue;
+        }
         ++it->retransmits;
         it->ever_retransmitted = true;
         ++m_stats.retransmits;
         ++m_stats.pto_retransmits;
         m_cc.NoteRetransmit();
         ++retransmitted;
-        if (!SendNow(*it, true, now_ms)) {
-            // 发送失败也推进时间戳，否则同一次 Tick 会反复重试。
-            it->last_send_ms = now_ms;
-        }
     }
     // TLP（RFC 8985 简化）：没有新数据可发、但仍有未确认数据时，接收端
     // 可能因为「后面没有包」收不到重复 ACK/SACK，快速重传无法触发，只能
