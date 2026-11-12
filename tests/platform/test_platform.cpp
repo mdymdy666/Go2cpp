@@ -51,6 +51,11 @@
 #include "go2cpp/platform/steady_clock.hpp"
 #include "go2cpp/platform/wake_event.hpp"
 
+// A2 测试增强（大数据压测 / 随机压力 / 三场景 / 混合并发）。以头文件形式接入，
+// 两套构建（根工程的 go2cpp_platform_test 与本目录独立工程）都只编译本文件，
+// 因此不需要改动任何 CMakeLists。
+#include "test_platform_a2_stress.hpp"
+
 namespace {
 
 int g_checks = 0;
@@ -511,6 +516,8 @@ int main() {
   TestLooseApiAtomicRename();
   TestLooseApiDeleteFileIfExists();
   TestLooseApiSetReuseAddr();
+  // A2 增强用例：四项压测 + 三场景（说明见 test_platform_a2_stress.hpp）。
+  (void)go2cpp_a2::RunA2PlatformStress(g_checks, g_failures);
   std::printf("platform: %d checks, %d failures\n", g_checks, g_failures);
 #if defined(_WIN32)
   ::WSACleanup();
