@@ -1138,3 +1138,22 @@ C2062 意外的类型 bool + C2334。文件在真树与 E: 副本**完全一致*
 属 **MSVC 不兼容的真 bug**（17a43cc 引入的 scheduler.hpp，Linux 通过）。
 **下轮**：用 cl /Zs（只做语法检查）或强制重编该 TU 定位具体宏/模板问题，修好后重跑 A-1。
 
+
+---
+
+## 本轮（L54 · 2026-11-13 00:10）
+
+**Windows 第六轮：107/114（93.9%）**——media_transport 修复生效（rc 3221225477 -> 0）。
+**A-4 修复同时覆盖 A-5**：同步 	ransport.hpp/cpp 到 E: 副本后重建，media_test_e2e 从 rc=1 变
+**rc=0**、media_test_transport **rc=0**（同源 Winsock 初始化缺失）。
+
+**trunc.bin 磁盘炸弹已修（e77fbd3）**：	est_platform_cross.cpp 的 Truncate(file, INT64_MAX)
+在 NTFS 上会**真扩展文件**（几十 GB/次），这是 E: 盘反复 ENOSPC 的真因；改为仅 POSIX 验证。
+Linux platform_cross 242 checks / 0 failures。
+
+**大任务 2**：**G4 完成（b6ffa1d）**——SDP 语义校验 5 项、4,329 -> 4,366 checks、变异验证有效。
+G1/G2/G3/G4 全部完成，下一步 G6（DTLS + use_srtp）。
+
+**剩余 Windows 失败（5）**：pc_test（并发竞争，单跑 121/0 PASS）、storage_cross、
+go2cpp_tests（scheduler watchdog 20s 仍不够）、p2p_ice_switchover、
+p2p_p2p_interprocess（SKIP）。
