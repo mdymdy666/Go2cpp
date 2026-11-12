@@ -27,7 +27,7 @@
 | storage/kv | ✅ | ✅ | ✅ **+11.4%**（SIMD key 比较） | 🟡 2 轮（P0-1 已修） |
 | tunnel | ✅ | ✅ | 🟡 **1.102×**（卡截图3跳 loopback） | 🟡 3 轮（P1-1 握手、P1-2 已修） |
 | p2p | ✅ | ✅ | 🟡 STUN 855 ns（CV 5.01% 临界） | 🟡 3 轮（P1×2 已修） |
-| rpc | ✅ | ✅ | 🟡 1.74×（优化 agent 在跑） | 🟡 2 轮（P1 已修） |
+| rpc | ✅ | ✅ | ✅ **0.918×**（17.13µs，原 1.74×） | 🟡 2 轮（P1 已修） |
 | bento | ✅（Windows 5/5 PASS） | ✅ | 🟡 纯通道 ✅、端到端 CV 106% | 🟡 3 轮（**不收敛**，P1-2 在） |
 | media | 🟡 Windows 编译清零 | ⏳ | ⏳ | ⏳ |
 | debug | ✅ | ✅ | ✅ Record 1.077× | 🟡 1 轮 |
@@ -36,12 +36,17 @@
 | tools | ✅ 真实工作 | ✅ | ✅ ParseInt 0.572×、Sprintf 1.015× | ⏳ |
 | app | 🟡 库可编、测试排除 | ⏳ | ⏳ | ⏳ |
 
-**A2 达标 15 模块**；**A1 Windows 全量构建 103→0**（已复验）；**A4 已修 27 个 P0/P1**。
+**A2 达标 15 模块**；**A1 Windows 全量构建 103→0**（已复验）；**A4 已修 27 个 P0/P1**；
+**A3 达标 7 个模块**（kv +11.4%、platform、logging、tools、debug、concurrency 的 mutex/fiber、
+**rpc 0.918×**）；A3 未达标/待优化：tunnel 1.102×（卡点已定位到内核/测试端）、concurrency channel 57×、
+os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% 不可作基准）。
 
 ## 3. 关键提交时间线（近期）
 
 | hash | 内容 |
 |---|---|
+| `46efb82` | rpc A3 结果落盘：**0.918×**（17.13µs）、指令 -4.7% |
+| `1cd13ec` | rpc 优化实现：客户端自读（-35.4%）+ 快速同步直通（-18.4%，自适应） |
 | `4446f41` | logging: exists 改 error_code + 滚动失败重置 m_bytes（修 terminate） |
 | `d1da78d` | bento: Stop 的 join 排除当前线程（修 self-join terminate） |
 | `c812c80` | tunnel A3 复核 1.102×（原 1.232× 未复现）+ 两个 <5% 回滚 |
@@ -87,12 +92,13 @@
 **先读**：`docs/longrun/10-progress.md`（L42 台账）、`docs/longrun/81-windows-build-status.md`、本文。
 
 **恢复动作（按顺序）**：
-1. `git log --oneline -3` + `git status`，确认 HEAD ≥ `4446f41` 且工作树干净；
-2. 检查 rpc A3 优化 agent（`4558a24c`）的结果是否已落盘/提交；若未完成则先收尾；
+1. `git log --oneline -3` + `git status`，确认 HEAD ≥ `46efb82` 且工作树干净；
+2. **rpc A3 已完成**（`1cd13ec` 实现 + `46efb82` 结果，0.918× 达标、cross 2,728,879/0），无需再收；
 3. **第一优先**：修 **logging P1-1**（bypass 先 Flush，改动小、Linux 可验证）→ 复跑 `go2cpp_tests`；
-4. **第二优先**：修 **bento P1-2**（PeerHub 单源化）；
+4. **第二优先**：修 **bento P1-2**（PeerHub 单源化，可复现的假重连）；
 5. 然后按 §4 的 P1 列表逐个（每轮 1 个 + 1 个 A4 只读审查并行）；
-6. A3 未达标项按 ROI：rpc（agent 结果）→ concurrency channel（收益最大）→ tunnel/rpc 架构。
+6. A3 未达标项按 ROI：**concurrency channel（57×，收益最大）** → os pipe 1.802× → distributed trace。
+7. **media/app A2** 是最后的低 ROI 收尾（依赖 X11/默认 OFF，按「能力位+文档」处理）。
 
 ## 6. 环境与规则（不变）
 
