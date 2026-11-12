@@ -1314,3 +1314,16 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 验证：`app_test_connection` 202 checks / 0 failures、`ctest -R ^app_` 10/10、`go2cpp_tests` all passed。
 
 **在跑**：tools 第 4 次复审（判收敛）、G8（SRTP 包保护核心）。
+
+
+---
+
+## 本轮（L63 · 2026-11-13 03:49）
+
+**tools 第 4 次复审：判定收敛（未决 P1 = 0）**——4 处 MinInt64 修复**逐条 UBSan 实测 + Go 对拍**：
+`Abs(MinInt64)=MaxInt64`、`MinInt64/-1=MinInt64`、`Truncate/Round` 均 `MinInt64`，无 SIGFPE、零 UB；
+历史 P1 抽查（`%+f=+NaN`、`%+v=NaN`、`%!d(BADWIDTH)` 20B 无巨量分配、`max+1=min`/`min-1=max`/
+`max*2=-2`/`-min=min`）**全零 UBSan**。4 条 P2 转 backlog（precision int 累加 UB、FormatFloat char[512]、
+`1<<(size-1)` 移位 UB、FromUnix 注释错误）。
+
+**A4 收敛：12 模块**（tools 加入 platform/network/concurrency/kv/tunnel/p2p/rpc/logging/debug/bento）。
