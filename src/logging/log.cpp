@@ -668,8 +668,15 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
         std::error_code error;
         std::filesystem::remove(m_path, error);
         m_stream.reset();
+        // 重置后必须同步裸指针：下面写入走 m_file_stream，不同步就写到已释放
+        // 的 ofstream（UAF），触发滚动的那条日志丢失（滚动分支此前漏了
+        // FileSink::Reopen 的同步步骤，实测 20 条 × 45B / max=300 时丢 1 条）。
+        m_file_stream = nullptr;
         auto stream = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
-        if (stream->is_open()) m_stream = std::move(stream);
+        if (stream->is_open()) {
+            m_stream = std::move(stream);
+            m_file_stream = static_cast<std::ofstream*>(m_stream.get());
+        }
         m_bytes = 0;
     }
     if (auto* stream = m_file_stream) {
