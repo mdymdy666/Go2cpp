@@ -707,6 +707,25 @@ A2-1（`test_tunnel.cpp:1605`）与原有用例（`:409`）**立即红**；已�
 
 ---
 
+## 本轮（L30 · 2026-11-12 11:25）
+
+**p2p A2（子 agent）**：新增 `tests/p2p/a2_p2p_stress.hpp`（1570 行，挂 `go2cpp_p2p_cross_test`）：
+- STUN 编解码 **20 万条 / 192ms**；candidate **20 万条（901,098 候选）/ 2.4s**；
+- 随机 **10 万次**（seed `0xA2A2A2A5EEDC0DE`）；抖动模型 **10 万事件**；
+- 四场景：①局域网直连 1000/1000 ②对称 NAT 打洞失败→中继 alloc=2、100/100 ③4G 抖动 215/300、候选切换 2 代、会话 ID 不变 ④混合（并发+慢对端+断连+黑洞 601ms+无效/重复候选）；
+- `go2cpp_p2p_cross_test` **1,031,671 checks / 0 failures**（20.2s）。
+- **变异有效**：`stun_message.cpp:399` `>`→`>=` → 143,489 failures。
+
+**P1/P2 修复（`ee12c6c`，主 agent）**：
+- P1：`Endpoint::Parse` 对 `FromIPv4/FromIPv6` 的「有值但 invalid」补 `valid()` 检查 → 非法字面量返回 `nullopt`
+  （随机压力命中 2604 次：非法候选被收下 → `ToString` 输出 `<invalid>` → 对端 `ParseCandidates` 整体返回空）；
+- P2：`turn.hpp` 补 `#pragma once`（同 TU 双包含会 class redefinition）。
+- 验证：cross **1,031,671 / 0**；stun **2041 / 0**。
+
+**进行中**：p2p agent 补 `candidate.cpp` 的 `valid()` 校验 + 测试改正常断言；rpc A2（子 agent）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
