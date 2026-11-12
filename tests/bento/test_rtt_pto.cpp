@@ -126,25 +126,25 @@ DelayResult RunDelay(std::uint32_t delay_ms) {
 void TestAdaptation() {
     const DelayResult slow = RunDelay(50);
     const DelayResult normal = RunDelay(200);
-    const DelayResult far = RunDelay(400);
+    const DelayResult far_rtt = RunDelay(400);
 
     // 50ms RTT：srtt=50、rttvar 收敛到 0，被 srtt/8 抖动下限抬到
     // 50+4*6=74ms（旧实现被固定 200ms 下限抬到 200ms，在低延迟链路上
     // 每个迟到 ACK 都变成一次伪超时重传）。
     BENTO_CHECK_EQ(slow.pto, 74U);
     BENTO_CHECK(normal.pto >= 250U && normal.pto <= 350U);
-    BENTO_CHECK(far.pto >= 500U && far.pto <= 700U);
+    BENTO_CHECK(far_rtt.pto >= 500U && far_rtt.pto <= 700U);
     BENTO_CHECK(slow.pto <= normal.pto);
-    BENTO_CHECK(normal.pto <= far.pto);
+    BENTO_CHECK(normal.pto <= far_rtt.pto);
 
     // PTO 随 RTT 单调增长，且与 srtt 的偏差不超过 1 个 RTT（rttvar 收敛后）。
     BENTO_CHECK(slow.pto <= 2U * (slow.srtt + 1U));
     BENTO_CHECK(normal.pto <= 2U * (normal.srtt + 1U));
-    BENTO_CHECK(far.pto <= 2U * (far.srtt + 1U));
+    BENTO_CHECK(far_rtt.pto <= 2U * (far_rtt.srtt + 1U));
 
     BENTO_CHECK(normal.srtt >= 190U && normal.srtt <= 210U);
-    BENTO_CHECK(far.srtt >= 380U && far.srtt <= 420U);
-    BENTO_CHECK(far.rttvar < far.srtt);
+    BENTO_CHECK(far_rtt.srtt >= 380U && far_rtt.srtt <= 420U);
+    BENTO_CHECK(far_rtt.rttvar < far_rtt.srtt);
 
     // 每个结果都必须严格满足 srtt + 4*max(rttvar, srtt/8)，并夹在 [50ms, 2s]。
     const auto expected = [](const DelayResult& result) {
@@ -157,10 +157,10 @@ void TestAdaptation() {
     };
     BENTO_CHECK_EQ(slow.pto, expected(slow));
     BENTO_CHECK_EQ(normal.pto, expected(normal));
-    BENTO_CHECK_EQ(far.pto, expected(far));
+    BENTO_CHECK_EQ(far_rtt.pto, expected(far_rtt));
 
     std::printf("[INFO] pto: rtt50=%ums rtt200=%ums rtt400=%ums srtt400=%ums rttvar400=%ums\n",
-                slow.pto, normal.pto, far.pto, far.srtt, far.rttvar);
+                slow.pto, normal.pto, far_rtt.pto, far_rtt.srtt, far_rtt.rttvar);
 }
 
 void TestFixedVersusDynamicTimeout() {
