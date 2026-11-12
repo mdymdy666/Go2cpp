@@ -69,10 +69,17 @@ std::optional<Endpoint> Endpoint::Parse(std::string_view text) {
     if (!ParsePort(port_text, &port)) {
         return std::nullopt;
     }
-    if (host.find(':') != std::string_view::npos) {
-        return FromIPv6(host, port);
+    // FromIPv4/FromIPv6 在 inet_pton 失败时返回「默认构造的 Endpoint」（m_length=0，
+    // valid()==false）而不是空 optional。直接 return 会得到「optional 有值但地址非法」，
+    // 违反 endpoint.hpp:52 的契约：调用方（如 Candidate::Parse）用 has_value() 判断，
+    // 会把非法地址当候选收下，序列化后让对端 ParseCandidates 整体失败。
+    const Endpoint endpoint = host.find(':') != std::string_view::npos
+                                  ? FromIPv6(host, port)
+                                  : FromIPv4(host, port);
+    if (!endpoint.valid()) {
+        return std::nullopt;
     }
-    return FromIPv4(host, port);
+    return endpoint;
 }
 
 Endpoint Endpoint::FromSockaddr(const sockaddr* address, socklen_t length) {

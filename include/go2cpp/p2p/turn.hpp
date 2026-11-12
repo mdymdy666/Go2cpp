@@ -1,3 +1,4 @@
+#pragma once
 /**
  * @file turn.hpp
  * @brief 简化 TURN：中继服务器（Allocation + Send/Data）与客户端。
