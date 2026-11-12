@@ -1176,9 +1176,16 @@ void TestFileIoTruncate() {
   // set errno; without the fix the call returns -1 with errno == 0 (the value
   // left over from an unrelated earlier call), breaking the documented
   // "errno is set on failure" contract. POSIX returns EFBIG + errno.
+  //
+  // 只在 POSIX 上验证：NTFS 的 `_chsize_s` 对 INT64_MAX 会**真正扩展文件**
+  // （不返回错误），实测每次运行都在磁盘上留下几十 GB 的 trunc.bin，把
+  // E: 盘写满（2026-11-13 定位）。Windows 侧的错误路径需要注入式测试才能
+  // 安全覆盖，这里直接跳过并在文档记录，不拿磁盘当代价。
+#if !defined(_WIN32)
   errno = 0;
   CHECK(go2cpp::platform::Truncate(file.c_str(), 0x7FFFFFFFFFFFFFFFLL) == -1);
   CHECK(errno != 0);
+#endif
 }
 
 void TestFileIoCloExecAndNonBlocking() {
