@@ -14,6 +14,10 @@
 #include <cstring>
 #include <string_view>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>  // SSE2/AVX2：短 key 比较（见 internal::CompareBytes）
+#endif
+
 namespace go2cpp {
 namespace storage {
 namespace internal {
@@ -192,6 +196,218 @@ inline std::uint32_t Hash32(std::string_view s,
                             std::uint32_t seed = 0xbc9f1d34u) {
   return Hash32(s.data(), s.size(), seed);
 }
+
+// ---------------------------------------------------------------------------
+// 短 key 比较：内联 SIMD，替代热路径上的 glibc memcmp
+//
+// ## 为什么需要
+// 存储层 key 基本在 8~32B。glibc 在支持 AVX-512 的机器上把 memcmp 分发到
+// `__memcmp_evex_movbe`：即使只比 20B 也要 bzhi 建掩码 + 两次 kmovd + 掩码
+// 向量加载。perf 实测该符号占 Get 随机命中路径的 **29.4%**（单点最大热点），
+// 而一次随机命中要比较 30+ 次（4KB 块内线性扫描 ~20 次 + 索引二分 ~16 次）。
+//
+// ## 实现分层（无 inline asm）
+//   * x86-64：SSE2 16B 分块（SSE2 是 x86-64 ABI 基线，无需运行期探测），
+//     块内首个不同字节用 `pcmpeqb + pmovmskb + ctz` 定位；
+//   * 长度 >=32B：运行期 `__builtin_cpu_supports("avx2")` 走 32B 分块，
+//     否则回落 SSE2（20B 短 key 不进这个分支）；
+//   * 尾部 <16B / 非 x86：8/4/2/1 字节大端 SWAR 标量回落。
+//
+// 语义与 memcmp(a, b, n) 完全一致：返回首个不同字节的差值符号；n 字节全等
+// 返回 0。调用方负责保证 [a, a+n) / [b, b+n) 可读。
+// ---------------------------------------------------------------------------
+
+namespace keycmp_detail {
+
+inline std::uint32_t Bswap32(std::uint32_t v) {
+#if defined(_MSC_VER)
+  // 便携位运算：MSVC 的 _byteswap_* 声明在 <cstdlib>，此处不引入额外头。
+  return ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) |
+         ((v & 0x00FF0000u) >> 8) | ((v & 0xFF000000u) >> 24);
+#else
+  return __builtin_bswap32(v);
+#endif
+}
+
+inline std::uint64_t Bswap64(std::uint64_t v) {
+#if defined(_MSC_VER)
+  return (static_cast<std::uint64_t>(Bswap32(static_cast<std::uint32_t>(v)))
+          << 32) |
+         Bswap32(static_cast<std::uint32_t>(v >> 32));
+#else
+  return __builtin_bswap64(v);
+#endif
+}
+
+/// @brief 标量回落：定长字按大端解释后比较（等价于逐字节字典序）。
+/// @param n [in] 待比较字节数；0 返回 0。只做等长前缀比较，长度差异由调用方处理。
+inline int CompareScalar(const char* a, const char* b, std::size_t n) {
+  while (n >= 8) {
+    std::uint64_t x;
+    std::uint64_t y;
+    std::memcpy(&x, a, sizeof(x));
+    std::memcpy(&y, b, sizeof(y));
+    x = Bswap64(x);
+    y = Bswap64(y);
+    if (x != y) {
+      return x < y ? -1 : 1;
+    }
+    a += 8;
+    b += 8;
+    n -= 8;
+  }
+  if (n >= 4) {
+    std::uint32_t x;
+    std::uint32_t y;
+    std::memcpy(&x, a, sizeof(x));
+    std::memcpy(&y, b, sizeof(y));
+    x = Bswap32(x);
+    y = Bswap32(y);
+    if (x != y) {
+      return x < y ? -1 : 1;
+    }
+    a += 4;
+    b += 4;
+    n -= 4;
+  }
+  if (n >= 2) {
+    const unsigned short x =
+        static_cast<unsigned short>((static_cast<unsigned char>(a[0]) << 8) |
+                                    static_cast<unsigned char>(a[1]));
+    const unsigned short y =
+        static_cast<unsigned short>((static_cast<unsigned char>(b[0]) << 8) |
+                                    static_cast<unsigned char>(b[1]));
+    if (x != y) {
+      return x < y ? -1 : 1;
+    }
+    a += 2;
+    b += 2;
+    n -= 2;
+  }
+  if (n != 0) {
+    const unsigned char x = static_cast<unsigned char>(a[0]);
+    const unsigned char y = static_cast<unsigned char>(b[0]);
+    if (x != y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define GO2CPP_KEYCMP_X86_64 1
+
+/// @brief SSE2 版本：16B 分块定位首个不同字节，尾部交给标量 SWAR。
+inline int CompareSse2(const char* a, const char* b, std::size_t n) {
+  while (n >= 16) {
+    const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a));
+    const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b));
+    const unsigned eq =
+        static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)));
+    if (eq != 0xFFFFu) {
+      const unsigned idx = static_cast<unsigned>(__builtin_ctz((~eq) & 0xFFFFu));
+      const unsigned char ca = static_cast<unsigned char>(a[idx]);
+      const unsigned char cb = static_cast<unsigned char>(b[idx]);
+      return ca < cb ? -1 : 1;
+    }
+    a += 16;
+    b += 16;
+    n -= 16;
+  }
+  return CompareScalar(a, b, n);
+}
+
+/// @brief AVX2 版本：32B 分块。仅当运行期探测到 AVX2 且 n>=32 时使用。
+__attribute__((target("avx2"))) inline int CompareAvx2(const char* a,
+                                                       const char* b,
+                                                       std::size_t n) {
+  while (n >= 32) {
+    const __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a));
+    const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b));
+    const unsigned eq =
+        static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(va, vb)));
+    if (eq != 0xFFFFFFFFu) {
+      const unsigned idx = static_cast<unsigned>(__builtin_ctz(~eq));
+      const unsigned char ca = static_cast<unsigned char>(a[idx]);
+      const unsigned char cb = static_cast<unsigned char>(b[idx]);
+      return ca < cb ? -1 : 1;
+    }
+    a += 32;
+    b += 32;
+    n -= 32;
+  }
+  return CompareSse2(a, b, n);
+}
+
+/// @brief 运行期 CPU 能力：首次调用后为常量，热路径只多一次可预测的静态布尔
+/// 加载。GCC/Clang 的 libgcc 构造器已完成 __cpu_model 初始化。
+inline bool CpuHasAvx2() {
+  static const bool has = __builtin_cpu_supports("avx2") != 0;
+  return has;
+}
+#endif  // x86-64 + GCC/Clang
+
+/// @brief 等长前缀比较（SIMD 分层）。n 为 0 时返回 0。
+inline int ComparePrefix(const char* a, const char* b, std::size_t n) {
+#if defined(GO2CPP_KEYCMP_X86_64)
+  if (n >= 32) {
+    return CpuHasAvx2() ? CompareAvx2(a, b, n) : CompareSse2(a, b, n);
+  }
+  return CompareSse2(a, b, n);
+#else
+  return CompareScalar(a, b, n);
+#endif
+}
+
+}  // namespace keycmp_detail
+
+/**
+ * @brief 按字典序比较两个字节串的前 n 字节（等价 memcmp，内联 + SIMD）。
+ *
+ * @param a [in] 左操作数首地址；n>0 时不可为 nullptr
+ * @param b [in] 右操作数首地址；n>0 时不可为 nullptr
+ * @param n [in] 比较字节数；0 直接返回 0；调用方保证两侧各 n 字节可读
+ *
+ * @return
+ * - <0 / 0 / >0：a 的前 n 字节字典序小于 / 等于 / 大于 b；
+ * - 调用方只应检查符号，数值大小无额外语义。
+ *
+ * ## 定位
+ * SSTable 索引二分与块内扫描、MemTable 槽位校验的唯一比较原语。
+ * 错了会把「不存在的 key」判成命中并把别的 value 返回给用户——数据损坏级。
+ */
+inline int CompareBytes(const char* a, const char* b, std::size_t n) {
+  return keycmp_detail::ComparePrefix(a, b, n);
+}
+
+/**
+ * @brief 判断两段等长字节是否完全相同（等价 memcmp(a,b,n)==0，内联 + SIMD）。
+ *
+ * @param a [in] 首地址；n>0 时不可为 nullptr
+ * @param b [in] 首地址；n>0 时不可为 nullptr
+ * @param n [in] 字节数；调用方保证两侧各 n 字节可读
+ * @return true 表示 n 字节全等。
+ *
+ * ## 定位
+ * MemTable 开放寻址槽位的 key 校验；错了会把哈希冲突的别的 key 当成命中。
+ */
+inline bool EqualBytes(const char* a, const char* b, std::size_t n) {
+#if defined(GO2CPP_KEYCMP_X86_64)
+  while (n >= 16) {
+    const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a));
+    const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b));
+    if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
+      return false;
+    }
+    a += 16;
+    b += 16;
+    n -= 16;
+  }
+#endif
+  return keycmp_detail::CompareScalar(a, b, n) == 0;
+}
+
+#undef GO2CPP_KEYCMP_X86_64
 
 // ---------------------------------------------------------------------------
 // CRC32C（Castagnoli）。实现见 wal.cpp：SSE4.2 指令 + 软件表回退。

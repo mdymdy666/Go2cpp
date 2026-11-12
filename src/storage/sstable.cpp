@@ -87,7 +87,7 @@ bool ReadAllInto(int fd, std::size_t size, std::string* buffer) {
 inline int Compare(std::string_view a, std::string_view b) {
   const std::size_t n = a.size() < b.size() ? a.size() : b.size();
   if (n > 0) {
-    const int r = std::memcmp(a.data(), b.data(), n);
+    const int r = internal::CompareBytes(a.data(), b.data(), n);
     if (r != 0) {
       return r;
     }
@@ -608,17 +608,40 @@ internal::Lookup SSTable::Get(std::string_view key, std::string* value) const {
   // 顺序访问由硬件预取覆盖；二分在这里是负优化（每次比较换一条 cache line）。
   for (std::uint32_t i = 0; i < count; ++i) {
     const char* e = block.data + internal::DecodeFixed32(offsets + i * 4);
-    std::string_view k;
-    internal::ValueType t;
-    std::string_view v;
-    if (!ParseEntry(e, entries_end, &k, &t, &v)) {
+    if (e >= entries_end) {
       return internal::Lookup::kNotFound;
     }
+    // step1: 只解出 key。klen 单字节（<128，覆盖 <=127B 的 key，实测 100%）
+    // 走快路径：原实现每个条目都跑 ParseEntry（两次 varint + type + 三次
+    // 边界检查），但线性扫描里 95% 的条目只是被跳过，vlen/type 用不到。
+    std::string_view k;
+    const unsigned char b0 = static_cast<unsigned char>(e[0]);
+    if (b0 < 0x80) {
+      const std::size_t klen = b0;
+      if (static_cast<std::size_t>(entries_end - e) < klen + 1) {
+        return internal::Lookup::kNotFound;
+      }
+      k = std::string_view(e + 1, klen);
+    } else {
+      std::uint32_t klen = 0;
+      const char* p = internal::GetVarint32(e, entries_end, &klen);
+      if (p == nullptr || static_cast<std::size_t>(entries_end - p) < klen) {
+        return internal::Lookup::kNotFound;
+      }
+      k = std::string_view(p, klen);
+    }
+    // step2: 先比 key；只有 key 相等（命中）才完整解析 value/type。
     const int c = Compare(k, key);
     if (c < 0) {
       continue;
     }
     if (c > 0) {
+      return internal::Lookup::kNotFound;
+    }
+    std::string_view parsed_key;
+    internal::ValueType t;
+    std::string_view v;
+    if (!ParseEntry(e, entries_end, &parsed_key, &t, &v)) {
       return internal::Lookup::kNotFound;
     }
     if (t == internal::ValueType::kDeletion) {

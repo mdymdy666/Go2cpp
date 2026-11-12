@@ -95,9 +95,9 @@ bool MemTable::Insert(std::string_view key, std::string_view value,
       const Rec* old =
           reinterpret_cast<const Rec*>(slot.rec.load(std::memory_order_relaxed));
       if (slot.hash == h && old->key_len == key.size() &&
-          (key.empty() || std::memcmp(
-                              reinterpret_cast<const char*>(old + 1), kd,
-                              key.size()) == 0)) {
+          (key.empty() ||
+           internal::EqualBytes(reinterpret_cast<const char*>(old + 1), kd,
+                                key.size()))) {
         // 覆盖：把 rec 指针换掉，state 中间态让并发读重试。
         const char* fresh = NewRecord(key, value, type);
         slot.state.store(kConstructing, std::memory_order_relaxed);
@@ -143,9 +143,9 @@ internal::Lookup MemTable::Lookup(std::string_view key,
         const Rec* rec = reinterpret_cast<const Rec*>(
             slot.rec.load(std::memory_order_acquire));
         if (slot.hash == h && rec->key_len == key.size() &&
-            (key.empty() || std::memcmp(
-                                reinterpret_cast<const char*>(rec + 1), kd,
-                                key.size()) == 0)) {
+            (key.empty() ||
+             internal::EqualBytes(reinterpret_cast<const char*>(rec + 1), kd,
+                                  key.size()))) {
           if (rec->type == static_cast<std::uint8_t>(
                               internal::ValueType::kDeletion)) {
             return internal::Lookup::kDeleted;
