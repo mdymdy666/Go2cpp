@@ -157,3 +157,28 @@ p2p_test_p2p_interprocess 的 rc=77（SKIP，环境不支持），**有效通过
 **大任务 2（WebRTC）**：G1（RTP 视图）/G2（证书+SHA-256 指纹，4,329 checks）/G3（STUN
 MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 语义 5 项，4,366 checks）
 全部完成；**G6（DTLS 骨架 + use_srtp）进行中**（OpenSSL 不可用，只做不依赖它的部分）。
+
+
+---
+
+## 9. A4 收敛矩阵（2026-11-13 03:43，HEAD 5443afb）
+
+| 模块 | 审查次数 | 状态 |
+|---|---|---|
+| platform | 3 | ✅ **收敛**（连续两轮无 P1）|
+| network | 3 | ✅ **收敛** |
+| concurrency | 3 | ✅ **收敛** |
+| kv | 3 | ✅ **收敛** |
+| tunnel | 3 | ✅ **收敛**（P1-1 握手错误分支未修，记 backlog）|
+| p2p | 3 | ✅ **收敛** |
+| rpc | 3 | ✅ **收敛**（1 P1 已修，4 P2 转 backlog）|
+| logging | 3 | ✅ **收敛** |
+| debug | 2 | ✅ **收敛**（0 P1，8 P2 转 backlog）|
+| bento | 3 | ✅ **收敛**（Karn 反向未修，记 backlog）|
+| distributed | 1 | 🟡 首次 P1=0（6 P2 转 backlog）|
+| media | 1 | 🟡 首次 P1=0（6 P2 转 backlog）|
+| tools | 4 | 🟡 第 4 次复审中（P1 已全修：3+4 处）|
+| io | 1 | 🟡 首次 3 P1，已全修（96668a0），待复审 |
+| app | 1 | 🟡 首次 2 P1，已全修（5443afb），待复审 |
+
+**待办**：distributed/media/io/app 需第 2-3 次复审才判收敛；tools 待第 4 次复审结果。

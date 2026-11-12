@@ -1295,3 +1295,22 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 给 include 加 `_WIN32` 守卫（`winsock2.h`/`io.h`）+ 把该文件移出 `if (NOT WIN32)` 块。
 
 **在跑**：tools 第 3 次复审（判收敛）、app 首次审查。
+
+
+---
+
+## 本轮（L62 · 2026-11-13 03:43）
+
+**tools 的 MinInt64 边界 P1 已全修（`27c8c2b`）**：`Abs(MinInt64) -> MaxInt64`（原 UB）、
+`MinInt64 / -1 -> MinInt64`（原 SIGFPE）、`Truncate/Round` 的 `MinInt64 % -1` 先判返回 `*this`
+（原 SIGFPE）。UBSan 修复前 4 项全报 UB + 3 项 core dumped，修复后 **零 UB**；**Go 1.27.1 对拍
+4 项逐位一致**；变异测试命中（旧实现 Abs 断言失败 + SIGFPE）。
+
+**app 的 2 个 P1 已修（`5443afb`）**：
+1. UAF：`Publish` 在 `m_in_handle` 期间只入 `m_pending_dispatch`，帧处理结束（RAII 复位）后统一派发；
+   `CompleteReceive` 按 stream_id 重查（6 处）；顺带封闭 `WriteFrame` 失败路径的缓存指针风险；
+2. 异常残留：`BoolScopeGuard` 保证异常也复位；`InvokeHandler` try/catch 转 kError + FailConnection
+   （`m_handler_failed` 防递归）；drain 对 sink 工厂/producer 异常兜底关闭。
+验证：`app_test_connection` 202 checks / 0 failures、`ctest -R ^app_` 10/10、`go2cpp_tests` all passed。
+
+**在跑**：tools 第 4 次复审（判收敛）、G8（SRTP 包保护核心）。
