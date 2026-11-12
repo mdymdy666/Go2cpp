@@ -590,6 +590,22 @@ case8 的 datagram 广播因此暴露新失败。
 
 ---
 
+## 本轮（L25 · 2026-11-12 09:45）
+
+**尝试（已回滚）**：`min_pacing_bytes_per_sec` 12500→**100000**（防 case7 的 pacing 塌到 17KB/s）。
+
+**Linux**：PASS 1469。**Windows 3 次**：run1 case7 **34379ms**（比原 23s 更慢），run2/run3 未跑到 case7
+→ **未改善，回滚**。
+
+**结论**：pacing **下限**不是瓶颈。真正的限速在「带宽估计虚低」或 `cwnd`
+（loopback 的 min_rtt 被钳到 1ms → BDP 极小 → cwnd 可掉到 min 4）。
+
+**下一轮**：按子 agent 的验证步骤 2，用 PeerHub 直连打印 `reliable_stats(1, kStreamChannel)` 的
+`cwnd_packets / pacing_rate_bps / inflight / last_rtt_ms`（每秒一次），**直接看哪个限速**，
+再决定修 cwnd（BDP 下限）还是带宽估计（采样口径）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
