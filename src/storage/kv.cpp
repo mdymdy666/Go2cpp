@@ -1622,7 +1622,13 @@ std::vector<std::string> KV::Impl::Files() const {
 // ---------------------------------------------------------------------------
 
 KV::KV(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-KV::~KV() = default;
+KV::~KV() {
+    // 先置存活令牌：之后 Watcher 的任何调用都会看到 false 并安全 no-op，
+    // 不再解引用已销毁的 impl_（A4 kv 第 3 轮 P2，Watch 重开 UAF）。
+    if (alive_flag_) {
+        alive_flag_->store(false, std::memory_order_release);
+    }
+}
 
 std::unique_ptr<KV> KV::Open(const std::string& path, const Options& options) {
   auto impl = std::make_unique<Impl>(path, options);

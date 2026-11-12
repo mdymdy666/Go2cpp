@@ -12,6 +12,7 @@
 #ifndef GO2CPP_STORAGE_KV_HPP
 #define GO2CPP_STORAGE_KV_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -131,6 +132,13 @@ class KV {
                                   const Options& options = Options());
   ~KV();
 
+  /// @brief 存活令牌（Watcher 持有 weak 引用，KV 析构后置 false）。
+  /// @details `Watcher::Open(KV*)` 只能拿到裸指针；KV 先于 Watcher 析构时，
+  /// Watcher 的 Sync/Close/回调会解引用悬垂指针（A4 kv 第 3 轮 P2）。
+  /// 用共享的原子令牌把「KV 是否还活着」变成可查询状态，不改 Watcher 的
+  /// 公开 API（`Open(KV*)` 签名保留）。
+  std::shared_ptr<std::atomic<bool>> alive_flag() const { return alive_flag_; }
+
   KV(const KV&) = delete;
   KV& operator=(const KV&) = delete;
 
@@ -165,6 +173,8 @@ class KV {
   explicit KV(std::unique_ptr<Impl> impl);
 
   std::unique_ptr<Impl> impl_;
+  std::shared_ptr<std::atomic<bool>> alive_flag_ =
+      std::make_shared<std::atomic<bool>>(true);
 };
 
 }  // namespace storage

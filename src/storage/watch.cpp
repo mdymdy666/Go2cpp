@@ -78,9 +78,18 @@ bool PrefixMatch(std::string_view prefix, std::string_view key) {
 class Watcher::Impl {
  public:
   Impl(KV* kv, std::string dir, WatchOptions options)
-      : kv_(kv), opt_(options), dir_(std::move(dir)) {}
+      : kv_(kv),
+        alive_(kv != nullptr ? kv->alive_flag()
+                             : std::make_shared<std::atomic<bool>>(false)),
+        opt_(options),
+        dir_(std::move(dir)) {}
 
   ~Impl() { Close(); }
+
+  /// @brief KV 是否仍存活；所有可能解引用 kv_ 的入口都先调用它。
+  bool KvAlive() const {
+    return kv_ != nullptr && alive_ && alive_->load(std::memory_order_acquire);
+  }
 
   bool Open() {
     if (kv_ == nullptr) {
@@ -377,6 +386,10 @@ class Watcher::Impl {
   }
 
   bool Sync() {
+    // KV 已析构时不能走到 FlushOffsets（会解引用 kv_，UAF）。
+    if (!KvAlive()) {
+      return false;
+    }
     bool ok = true;
     if (log_ != nullptr) {
       std::lock_guard<std::mutex> lk(log_mu_);
@@ -490,6 +503,8 @@ class Watcher::Impl {
   }
 
   KV* kv_ = nullptr;
+  /// KV 的存活令牌：KV 析构后为 false，所有解引用 kv_ 的入口先查它。
+  std::shared_ptr<std::atomic<bool>> alive_;
   WatchOptions opt_;
   std::string dir_;
   std::unique_ptr<SegLog> log_;
