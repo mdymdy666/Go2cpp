@@ -833,6 +833,20 @@ bypass/kImmediate 不先刷旧缓冲导致乱序、滚动 rename 失败仍 remov
 
 ---
 
+## 本轮（L37 · 2026-11-12 14:55）
+
+**A2 达标 15 模块**（新增 tools、distributed）
+- tools：修 **6 个真 bug**（ParseUint 零值、Replace n==0、DecodeRune overlong/代理区、AppendRune 非法码点、
+  Copy 吞 WriterTo 错误、fmt 4 点：三段顺序/符号 flag/零填充 width 不含前缀/整数精度）；
+  A2：72 万次压测、10 万随机（mismatch=0）、3 场景、60 万混合、2 变异（2174/2893 红）；
+- distributed：A2 67.5 万操作/2.68s、10 万随机、3 场景、混合 1600 成功/9279 冲突、2 变异（2/7 红）；
+  报告未修 `transport.hpp:129`（承诺 Close 后自动重连，实际永不重连）。
+
+**A4 第二轮启动**：kv 第 2 轮、tunnel 第 2 轮、p2p 第 3 轮（验证已报项）+ rpc A3 基准（独立 build）。
+**A4 累计**：11 模块已审，**13 个 P0/P1 已修**（含 link_server 5/5 的 TrySend 根治）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
