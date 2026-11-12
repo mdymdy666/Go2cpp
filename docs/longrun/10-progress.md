@@ -575,6 +575,21 @@ not_connected=2 failed=1`——即使 30s 超时也被 54s 的用例时长超过
 
 ---
 
+## 本轮（L24 · 2026-11-12 09:20）
+
+**尝试（已回滚）**：修 `congestion.cpp:889-891`——带宽样本间隔从 `rtt_ms`（0→initial_rtt=100ms）
+改为「两次 ACK 的真实间隔」（新增 `m_last_ack_sample_ms`），首样本仍 rtt/initial 兜底。
+
+**Linux 结果：回归**——case8 的 `Broadcast(datagram) == 1` 失败（两次跑分别 6 / 12 failures），
+`Send` 返回非 kOk。说明**方向正确（间隔口径确实错）但全局 pacing 提高改变了所有发送节奏**，
+case8 的 datagram 广播因此暴露新失败。
+
+**下一轮（更保守）**：①只在 `rtt_ms < elapsed` 时用 elapsed（防突发 ACK 把速率估高）；
+②给 pacing 设上限（如 `initial_pacing × 4`）；③或先只改「SACK 计入 delivered」（不动间隔）。
+并按 A3 做 5 轮 A/B（中位 + CV + 指令数）后再提交。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
