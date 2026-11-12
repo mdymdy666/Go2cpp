@@ -53,3 +53,22 @@
 - 正在跑的 3 个优化 agent（tools/kv/logging）先按「直接写 intrinsics + 运行时回落」出**点优化数据**；
 - 专题阶段 2 的抽象层落地后，把它们的实现收敛进 `go2cpp/simd/`，删除散落 `#ifdef`；
 - 点优化数据作为抽象层的**验收基线**（抽象层不得比点优化慢 >2%）。
+
+## 5. SIMDVector<T> 默认布局（用户 2026-11-12 明确约定）
+
+**`SIMDVector<T>` 默认采用 SoA**：把 `T` 的每个成员拆成独立 `MemoryPool<field_type>`，
+每 pool 连续存放、按 lane 宽度对齐：
+
+```cpp
+struct Point { int x; int y; };
+SIMDVector<Point> v;      // 内部不是 Point[]（AoS），而是：
+// MemoryPool<decltype(Point::x)> xs;   // 连续 int
+// MemoryPool<decltype(Point::y)> ys;   // 连续 int
+```
+
+- **批量操作**（`a+b`、`map`、`reduce`）按 pool 逐个走 SIMD 循环——同字段连续访存，
+  cache line 利用率高，这正是「架构带来的内存缓存加速」；
+- **单元素访问** `v[i]` 返回构造出的 `T`（gather 各 pool）——慢路径，必须给出与批量的耗时比；
+- **必须给** AoS vs SoA 的同窗口 A/B（5 轮中位 CV<5%）+ cache-miss（perf）；
+- **必须写清**「什么时候不该 SoA」：元素少、随机单元素访问多、字段常被同时读写、
+  以及 AoS→SoA 的转换成本如何摊。
