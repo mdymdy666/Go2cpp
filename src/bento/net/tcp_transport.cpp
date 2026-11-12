@@ -8,10 +8,11 @@
 
 #include "go2cpp/bento/net/tcp_transport.hpp"
 
-#include "go2cpp/bento/net/platform_compat.hpp"
-#include <fcntl.h>
-// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
-// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
+// 平台差异全部由 platform 层承担：socket 类型/常量/句柄来自 net_types.hpp，
+// 创建/接受/关闭/等待/收发/选项来自 socket_compat.hpp，错误码归一来自
+// last_error.hpp。本文件不再直接包含平台头（unistd/fcntl/winsock 均由
+// net_types.hpp 的平台分支聚合）。
+#include "go2cpp/platform/net_types.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -38,11 +39,10 @@ namespace {
 /// 这类路径上经常是 0（实测 `errno=0 wsa=10035`）。若直接读 `errno`，
 /// 「连接正在进行」会被误判成硬失败，于是每个连接都被立刻关掉重试。
 int LastSocketError() noexcept {
-#if defined(_WIN32)
-    return go2cpp::platform::WsaToErrno(::WSAGetLastError());
-#else
-    return errno;
-#endif
+    // 平台层负责「Linux errno / Winsock 原始码」的读取与归一：Windows 的
+    // WSAEWOULDBLOCK(10035) 与 UCRT 的 EWOULDBLOCK(140) 是两个域，直接比较
+    // 永远不等；WsaToErrno 把 WSA 码折成 POSIX errno 语义。
+    return go2cpp::platform::WsaToErrno(go2cpp::platform::LastSocketErrorCode());
 }
 
 /// @brief 是否是「被信号打断」——可以直接重试同一调用。
@@ -82,7 +82,7 @@ bool IsConnectPending(int error) noexcept {
 /// @brief 单次 `send`/`recv` 能安全传入的最大字节数。
 ///
 /// ## 为什么需要
-/// Windows 的 `send`/`recv` 长度参数是 `int`，`compat::Send/Recv` 内部是
+/// Windows 的 `send`/`recv` 长度参数是 `int`，`platform::Send/Recv` 内部是
 /// `static_cast<int>(bytes)`；当 `size_t` 超过 `INT_MAX`（2 GiB）时会被截断成
 /// 负数，调用失败或产生未定义行为。分片后每次调用都在 `int` 范围内，语义不变。
 constexpr std::size_t kMaxSingleIo =
@@ -103,8 +103,10 @@ constexpr std::size_t kMaxSingleIo =
 /// socket 的全局对象」这类退出期崩溃。
 struct WinsockInit {
     WinsockInit() noexcept {
-        WSADATA data{};
-        (void)::WSAStartup(MAKEWORD(2, 2), &data);
+        // WSAStartup 与 timeBeginPeriod(1) 由 platform 层幂等入口承担
+        // （socket_compat.hpp 的 EnsureWinsockOnce）；本结构只决定触发
+        // 时机——CRT 初始化阶段，早于任何 getaddrinfo。
+        (void)go2cpp::platform::EnsureWinsockOnce();
     }
 };
 
@@ -189,32 +191,20 @@ bool Resolve(const Endpoint& endpoint, bool passive, std::vector<AddrEntry>* add
 
 /// 关闭 Nagle：本层承载帧/小消息，延迟优先于合并小包。
 void SetNoDelay(SocketHandle fd) noexcept {
-#if defined(_WIN32)
-    // Windows 的 setsockopt 要求 const char*（Linux 是 const void*）。
-    (void)go2cpp::bento::compat::SetTcpNoDelay(fd);
-#else
-    int enabled = 1;
-    (void)::setsockopt(ToNative(fd), IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled));
-#endif
+    // Windows 的 setsockopt 值指针是 const char*、Linux 是 const void*；
+    // 由 platform::SetSocketOptionInt 逐平台转换，调用点不再写 #if。
+    (void)go2cpp::platform::SetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 }
 
-/// 设置 O_NONBLOCK + FD_CLOEXEC；失败返回 false，errno 保留。
+/// 设置非阻塞 + close-on-exec；失败返回 false（错误码来自平台层）。
 bool SetNonBlocking(SocketHandle fd) noexcept {
-#if defined(_WIN32)
-    // Windows 没有 fcntl：非阻塞走 ioctlsocket(FIONBIO)；句柄默认不可继承，
-    // 不需要 CLOEXEC 步骤（platform_compat.hpp 有完整说明）。
-    return go2cpp::bento::compat::SetNonBlocking(fd);
-#else
-    const int flags = ::fcntl(ToNative(fd), F_GETFL, 0);
-    if (flags < 0 || ::fcntl(ToNative(fd), F_SETFL, flags | O_NONBLOCK) < 0) {
+    // Linux: fcntl(F_SETFL, O_NONBLOCK)；Windows: ioctlsocket(FIONBIO)。
+    if (!go2cpp::platform::SetNonBlockingSocket(fd)) {
         return false;
     }
-    const int fd_flags = ::fcntl(ToNative(fd), F_GETFD, 0);
-    if (fd_flags >= 0) {
-        (void)::fcntl(ToNative(fd), F_SETFD, fd_flags | FD_CLOEXEC);
-    }
+    // Linux: fcntl(F_SETFD, FD_CLOEXEC)；Windows: 句柄默认不可继承（幂等）。
+    (void)go2cpp::platform::SetCloExecSocket(fd);
     return true;
-#endif
 }
 
 enum class WaitStatus : std::uint8_t {
@@ -244,11 +234,9 @@ WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, in
             wait_ms = static_cast<int>(clamped);
         }
 
-        pollfd entry{};
-        entry.fd = ToNative(fd);
-        entry.events = events;
-        entry.revents = 0;
-        const int rc = ::poll(&entry, 1, wait_ms);
+        // 单 socket 就绪等待：Linux 走项目 Hook 过的 poll，Windows 走 WSAPoll；
+        // 差异与 revents 语义都在 platform::PollSocketOnce 里。
+        const int rc = ::PollSocketOnce(fd, events, wait_ms, nullptr);
         if (rc > 0) {
             return WaitStatus::kReady;
         }
@@ -272,18 +260,16 @@ WaitStatus WaitFor(SocketHandle fd, short events, Clock::time_point deadline, in
 
 /// errno -> 可移植分类。保留原始 errno 供排障。
 Result MapIoError(int error, std::size_t bytes) noexcept {
-    switch (error) {
-        case ECONNRESET:
-        case EPIPE:
-        case ENOTCONN:
-        case ECONNABORTED:
-        case ESHUTDOWN:
-            return Result{Code::kClosed, error, bytes};
-        case ETIMEDOUT:
-            return Result{Code::kTimeout, error, bytes};
-        default:
-            return Result{Code::kError, error, bytes};
+    // 「对端关闭/重置」的判据由 platform 层统一（Windows 同时认 WSA 原始码与
+    // 已归一的 errno，两个平台的集合一致）；本层不再手写 ESHUTDOWN 的
+    // Windows 映射（该宏不在 net_types 里，平台层内部处理）。
+    if (go2cpp::platform::IsConnReset(error)) {
+        return Result{Code::kClosed, error, bytes};
     }
+    if (error == ETIMEDOUT) {
+        return Result{Code::kTimeout, error, bytes};
+    }
+    return Result{Code::kError, error, bytes};
 }
 
 }  // namespace
@@ -309,7 +295,10 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
     const Clock::time_point deadline = Clock::now() + NormalizeTimeout(timeout);
     int last_error = ECONNREFUSED;
     for (const AddrEntry& entry : addresses) {
-        const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
+        // platform::CreateSocket 统一 SOCK_CLOEXEC（POSIX）与幂等 WSAStartup
+        // （Windows），句柄类型始终是 SocketHandle，不经过 int 中转。
+        const SocketHandle fd = go2cpp::platform::CreateSocket(
+            entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP);
         if (!IsValidSocket(fd)) {
             last_error = LastSocketError();
             continue;
@@ -349,7 +338,7 @@ Result TcpTransport::Connect(const Endpoint& endpoint, std::chrono::milliseconds
 
             int so_error = 0;
             socklen_t so_length = sizeof(so_error);
-            if (compat::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
+            if (::GetSockOpt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_length) != 0) {
                 last_error = LastSocketError();
                 go2cpp::platform::CloseSocket(fd);
                 continue;
@@ -389,7 +378,10 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
 
     int last_error = EADDRINUSE;
     for (const AddrEntry& entry : addresses) {
-        const SocketHandle fd = static_cast<SocketHandle>(::socket(entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP));
+        // platform::CreateSocket 统一 SOCK_CLOEXEC（POSIX）与幂等 WSAStartup
+        // （Windows），句柄类型始终是 SocketHandle，不经过 int 中转。
+        const SocketHandle fd = go2cpp::platform::CreateSocket(
+            entry.storage.ss_family, SOCK_STREAM, IPPROTO_TCP);
         if (!IsValidSocket(fd)) {
             last_error = LastSocketError();
             continue;
@@ -417,7 +409,7 @@ Result TcpTransport::Listen(const Endpoint& bind_endpoint, int backlog) {
         if (entry.storage.ss_family == AF_INET6) {
             // 双栈监听：绑定 :: 时同时接受 IPv4 映射地址，部署更省事。
             int v6_only = 0;
-            (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+            (void)::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
 
         if (::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&entry.storage), entry.length) != 0) {
@@ -462,7 +454,7 @@ Result TcpTransport::Accept(TcpTransport* accepted, std::chrono::milliseconds ti
             return MapIoError(wait_error, 0);
         }
 
-        const SocketHandle fd = static_cast<SocketHandle>(::accept(ToNative(m_fd), nullptr, nullptr));
+        const SocketHandle fd = go2cpp::platform::Accept(m_fd, nullptr, nullptr);
         if (IsValidSocket(fd)) {
             if (!SetNonBlocking(fd)) {
                 const int error = LastSocketError();
@@ -509,7 +501,7 @@ Result TcpTransport::Read(std::uint8_t* buffer, std::size_t capacity,
 
         // 单次 recv 不能超过 int 范围（Windows 的长度参数是 int）。
         const std::size_t chunk = std::min(capacity, kMaxSingleIo);
-        const ssize_t received = compat::Recv(m_fd, buffer, chunk, 0);
+        const ssize_t received = go2cpp::platform::Recv(m_fd, buffer, chunk, 0);
         if (received > 0) {
             return Result{Code::kOk, 0, static_cast<std::size_t>(received)};
         }
@@ -545,7 +537,8 @@ Result TcpTransport::Write(const std::uint8_t* data, std::size_t size,
     while (written < size) {
         // 单次 send 不能超过 int 范围（Windows 的长度参数是 int）。
         const std::size_t chunk = std::min(size - written, kMaxSingleIo);
-        const ssize_t sent = compat::Send(m_fd, data + written, chunk, MSG_NOSIGNAL);
+        const ssize_t sent =
+            go2cpp::platform::Send(m_fd, data + written, chunk, MSG_NOSIGNAL);
         if (sent > 0) {
             written += static_cast<std::size_t>(sent);
             continue;
@@ -588,7 +581,7 @@ Result TcpTransport::ShutdownWrite() {
         return Result{Code::kOk, 0, 0};
     }
 
-    if (::shutdown(ToNative(m_fd), SHUT_WR) != 0) {
+    if (!go2cpp::platform::ShutdownSocket(m_fd, SHUT_WR)) {
         // 对端已经关闭时 shutdown 可能返回 ENOTCONN/EPIPE；此时写方向本来
         // 就不可用，按「已经半关闭」处理，保证幂等。
         const int shutdown_error = LastSocketError();

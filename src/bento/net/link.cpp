@@ -8,14 +8,13 @@
 
 #include "go2cpp/bento/net/link.hpp"
 
-#include "go2cpp/bento/net/platform_compat.hpp"
+#include "go2cpp/error/error.hpp"
+#include "go2cpp/platform/last_error.hpp"
 #include "go2cpp/platform/net_types.hpp"
 #include "go2cpp/platform/socket_compat.hpp"
 
 #if defined(_WIN32)
-// Windows 没有 <linux/errqueue.h>（ICMP 错误队列）、<sys/eventfd.h>（计数唤醒）
-// 与 <unistd.h>（POSIX 进程/IO 原语）。对应的能力缺失逐个显式处理，**不用空
-// 实现顶替**：
+// Windows 缺少三样 Linux 专有能力。**不用空实现顶替**，逐个显式处理：
 // - PMTUD：`ConfigurePathMtu` 返回 false 并写 `PlatformAbilityError` 文本
 //   （kPlatformUnsupported），`Link::Open` 因此失败，而不是假装配置成功；
 // - `eventfd`：收包线程模式需要「可被 poll 的唤醒对象」；Windows 的
@@ -23,12 +22,9 @@
 //   这里显式退回单线程轮询（`ReceiveOnce` 已有的无线程分支），并告警一次；
 // - `recvmmsg`：`RecvBatch` 退化为逐包 `recvfrom`（数据报边界语义一致，只是
 //   少了单次系统调用的批量），不是伪造的批量能力。
-#include "go2cpp/error/error.hpp"
-#include <process.h>  // _getpid：Windows 的 getpid 等价物。
 #else
-#include <linux/errqueue.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
+#include <linux/errqueue.h>  // MSG_ERRQUEUE / sock_extended_err（PMTUD 回传）
+#include <sys/eventfd.h>     // eventfd（收包线程唤醒）
 #endif
 
 #include <algorithm>
@@ -56,19 +52,18 @@ namespace {
 // 原生句柄，有效性判断一律用 `IsValidSocket()`，不再把句柄塞回 int。
 // ---------------------------------------------------------------------------
 
-#if defined(_WIN32)
-/// @brief 关闭 socket：Windows 的 SOCKET 只能由 closesocket 释放。
-/// @note `::close` 对 socket 在 Winsock 上未定义；POSIX 的 close 对 fd 通用。
-void CloseSocketFd(SocketHandle fd) noexcept {
-    if (IsValidSocket(fd)) {
-        (void)::closesocket(ToNative(fd));
-    }
-}
-
 /// @brief 确保 Winsock 2.2 已初始化（进程级一次）。
+///
 /// @param error [out] 失败文本；可为 nullptr。
 /// @return true=可用；false=WSAStartup 失败（所有 socket 调用都会失败）。
+///
+/// ## 为什么业务层还保留一个 #if
+/// `platform::EnsureWinsockOnce` 只在 Windows 目标存在（POSIX 无需初始化），
+/// platform 层目前没有跨平台的**无条件**入口（能力缺口，已在 A1 汇报记录）。
+/// 这里只保留「何时触发」的判断；WSAStartup 与 timeBeginPeriod(1) 的实现
+/// 全部在平台层。
 bool EnsureWinsockReady(std::string* error) {
+#if defined(_WIN32)
     // 统一到 platform 的进程级初始化（WSAStartup + timeBeginPeriod(1)）。
     // 不能只 WSAStartup：Windows 默认定时器粒度 15.6ms，会让本文件
     // UdpSocket::WaitReadable(timeout_ms=1/5) 实际等 15.5ms（实测 p50），
@@ -81,58 +76,24 @@ bool EnsureWinsockReady(std::string* error) {
         *error = "WSAStartup 失败（platform::EnsureWinsockOnce）";
     }
     return false;
-}
-
-/// @brief 最近一次 socket 错误：Winsock 的错误码不在 errno 里。
-int SocketLastError() noexcept { return ::WSAGetLastError(); }
-bool IsInterrupted(int error) noexcept { return error == WSAEINTR; }
-bool IsWouldBlock(int error) noexcept { return error == WSAEWOULDBLOCK; }
-bool IsMessageTooLong(int error) noexcept { return error == WSAEMSGSIZE; }
-
-/// @brief socket 错误码转文本（Winsock 用 FormatMessage，POSIX 用 strerror）。
-std::string SocketErrorText(int error) {
-    char buffer[256] = {};
-    const DWORD length = ::FormatMessageA(
-        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-        static_cast<DWORD>(error), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), buffer,
-        static_cast<DWORD>(sizeof(buffer)), nullptr);
-    if (length == 0) {
-        return "WSA error " + std::to_string(error);
-    }
-    std::string text(buffer, length);
-    while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) {
-        text.pop_back();
-    }
-    return text;
+#else
+    (void)error;
+    return true;
+#endif
 }
 
 /// @brief 构造平台能力缺失文本：`ENOTSUP: platform ability '...' unsupported: ...`。
 /// @details 与 udp_batch.cpp 的 `SetPlatformUnsupported` 同一格式，调用方按
 ///          `ENOTSUP` 前缀或 `kPlatformUnsupported` 分类，不会误判为临时 IO 错误。
-void SetPlatformUnsupported(std::string* error, const char* ability, const char* detail) {
+[[maybe_unused]] void SetPlatformUnsupported(std::string* error,
+                                             const char* ability,
+                                             const char* detail) {
     const go2cpp::error::ErrorPtr unsupported =
         go2cpp::error::PlatformAbilityError(ability, detail);
     if (error != nullptr) {
         *error = "ENOTSUP: " + unsupported->Message();
     }
 }
-
-/// @brief 进程 ID（会话随机种子的熵来源之一）。
-std::uint64_t ProcessId() noexcept { return static_cast<std::uint64_t>(::_getpid()); }
-#else
-void CloseSocketFd(SocketHandle fd) noexcept {
-    if (IsValidSocket(fd)) {
-        ::close(ToNative(fd));
-    }
-}
-bool EnsureWinsockReady(std::string* /*error*/) { return true; }
-int SocketLastError() noexcept { return errno; }
-bool IsInterrupted(int error) noexcept { return error == EINTR; }
-bool IsWouldBlock(int error) noexcept { return error == EAGAIN || error == EWOULDBLOCK; }
-bool IsMessageTooLong(int error) noexcept { return error == EMSGSIZE; }
-std::string SocketErrorText(int error) { return std::strerror(error); }
-std::uint64_t ProcessId() noexcept { return static_cast<std::uint64_t>(::getpid()); }
-#endif
 
 /// 路径 MTU 的安全下限（RFC 791 最小重组缓冲 576B）。
 constexpr std::uint32_t kMinPathMtu = 576;
@@ -409,34 +370,28 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
     }
     std::string last_error;
     for (addrinfo* entry = result; entry != nullptr; entry = entry->ai_next) {
-#if defined(_WIN32)
-        // Winsock 没有 socket(2) 的 SOCK_NONBLOCK/SOCK_CLOEXEC：创建后单独设
-        // 非阻塞（Windows 句柄默认不可继承，close-on-exec 无需处理）。
-        const SocketHandle fd =
-            static_cast<SocketHandle>(
-                ::socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol));
+        // platform::CreateSocket 承担 SOCK_CLOEXEC（POSIX）与幂等 WSAStartup
+        // （Windows）；Winsock 没有 SOCK_NONBLOCK，两个平台统一在创建后单独设
+        // 非阻塞（Windows 句柄默认不可继承，close-on-exec 由平台层保证）。
+        const SocketHandle fd = go2cpp::platform::CreateSocket(
+            entry->ai_family, entry->ai_socktype, entry->ai_protocol);
         if (!IsValidSocket(fd)) {
-            last_error = "socket: " + SocketErrorText(SocketLastError());
+            last_error = "socket: " +
+                         go2cpp::platform::LastErrorMessage(
+                             go2cpp::platform::LastSocketErrorCode());
             continue;
         }
-        if (!compat::SetNonBlocking(fd)) {
-            last_error = "SetNonBlocking: " + SocketErrorText(SocketLastError());
-            CloseSocketFd(fd);
+        if (!go2cpp::platform::SetNonBlockingSocket(fd)) {
+            last_error = "SetNonBlocking: " +
+                         go2cpp::platform::LastErrorMessage(
+                             go2cpp::platform::LastSocketErrorCode());
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
-#else
-        const SocketHandle fd =
-            ::socket(entry->ai_family, entry->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC,
-                     entry->ai_protocol);
-        if (!IsValidSocket(fd)) {
-            last_error = std::string("socket: ") + std::strerror(errno);
-            continue;
-        }
-#endif
         if (entry->ai_family == AF_INET6) {
             // 双栈：绑定 "::" 时同时接受 IPv4-mapped 客户端。
             int v6_only = 0;
-            (void)compat::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+            (void)::SetSockOpt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
         }
         // 跨平台「重启不失败」语义：Linux 用 SO_REUSEADDR（只复用 TIME_WAIT）；
         // Windows 用 SO_EXCLUSIVEADDRUSE + SO_LINGER{1,0}——Windows 的
@@ -445,8 +400,9 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         // 静默继续监听。
         int reuse_error = 0;
         if (!go2cpp::platform::SetReuseAddr(fd, &reuse_error)) {
-            last_error = std::string("SetReuseAddr: ") + SocketErrorText(reuse_error);
-            CloseSocketFd(fd);
+            last_error =
+                std::string("SetReuseAddr: ") + go2cpp::platform::LastErrorMessage(reuse_error);
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
         if (reuse_port) {
@@ -454,9 +410,11 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
             // 多队列必须所有 socket 都设 REUSEPORT，否则第二个 bind 直接
             // EADDRINUSE。失败时明确报错，由 Link 回退单队列而不是静默半开。
             const int reuse = 1;
-            if (compat::SetSockOpt(fd, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) != 0) {
-                last_error = "SO_REUSEPORT: " + SocketErrorText(SocketLastError());
-                CloseSocketFd(fd);
+            if (::SetSockOpt(fd, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) != 0) {
+                last_error = "SO_REUSEPORT: " +
+                             go2cpp::platform::LastErrorMessage(
+                                 go2cpp::platform::LastSocketErrorCode());
+                go2cpp::platform::CloseSocket(fd);
                 continue;
             }
 #else
@@ -476,34 +434,31 @@ bool UdpSocket::Open(const std::string& bind_address, std::uint16_t port, std::s
         // 多 peer 场景下 150 个 80B 小包叠加 skb 开销就可能溢出。统一抬到
         // 1MB（内核按 rmem_max 截断），显著降低回环与弱网突发丢包。
         const int socket_buffer_bytes = 1 << 20;
-        (void)compat::SetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer_bytes,
-                                 sizeof(socket_buffer_bytes));
-        (void)compat::SetSockOpt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer_bytes,
-                                 sizeof(socket_buffer_bytes));
-#if defined(_WIN32)
-        const int bind_result =
-            ::bind(ToNative(fd), entry->ai_addr, static_cast<int>(entry->ai_addrlen));
-#else
-        const int bind_result = ::bind(fd, entry->ai_addr, entry->ai_addrlen);
-#endif
+        (void)::SetSockOpt(fd, SOL_SOCKET, SO_RCVBUF, &socket_buffer_bytes,
+                           sizeof(socket_buffer_bytes));
+        (void)::SetSockOpt(fd, SOL_SOCKET, SO_SNDBUF, &socket_buffer_bytes,
+                           sizeof(socket_buffer_bytes));
+        // Windows 的 socklen_t 就是 int（ws2tcpip.h），与 POSIX 的 socklen_t
+        // 同宽；bind 的第三参数两平台因此可以同写，不需要平台分支。
+        const int bind_result = ::bind(ToNative(fd), entry->ai_addr, entry->ai_addrlen);
         if (bind_result < 0) {
-            last_error = "bind: " + SocketErrorText(SocketLastError());
-            CloseSocketFd(fd);
+            last_error = "bind: " +
+                         go2cpp::platform::LastErrorMessage(
+                             go2cpp::platform::LastSocketErrorCode());
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
         sockaddr_storage local{};
-#if defined(_WIN32)
-        int local_length = static_cast<int>(sizeof(local));
-        const int name_result = ::getsockname(
-            ToNative(fd), reinterpret_cast<sockaddr*>(&local), &local_length);
-#else
+        // Windows 的 socklen_t 就是 int，&local_length 的类型在两平台都匹配
+        // getsockname 的第三参数，无需平台分支。
         socklen_t local_length = sizeof(local);
         const int name_result =
-            ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length);
-#endif
+            ::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&local), &local_length);
         if (name_result < 0) {
-            last_error = "getsockname: " + SocketErrorText(SocketLastError());
-            CloseSocketFd(fd);
+            last_error = "getsockname: " +
+                         go2cpp::platform::LastErrorMessage(
+                             go2cpp::platform::LastSocketErrorCode());
+            go2cpp::platform::CloseSocket(fd);
             continue;
         }
         m_fd = fd;
@@ -533,7 +488,7 @@ void UdpSocket::Close() noexcept {
     // 独占锁：等在途的 poll/recv/sendto 退出后再关 fd，避免 fd 被复用。
     std::unique_lock<std::shared_mutex> lifecycle(m_lifecycle);
     if (IsValidSocket(m_fd)) {
-        CloseSocketFd(m_fd);
+        go2cpp::platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
     m_fd_cache.store(kInvalidSocket, std::memory_order_release);
@@ -654,14 +609,15 @@ bool UdpSocket::SendTo(const sockaddr_storage& peer, socklen_t peer_len,
         return false;
     }
     for (;;) {
-        // compat::SendTo 只处理「Windows 缓冲区是 const char*、长度是 int」，
+        // platform::SendTo 只抹平「Windows 缓冲区是 const char*、长度是 int」，
         // 参数顺序/返回值/非阻塞语义与 POSIX sendto 完全一致。
-        const ssize_t sent = compat::SendTo(fd, data, bytes, 0,
-                                            reinterpret_cast<const sockaddr*>(&peer), peer_len);
+        const ssize_t sent = go2cpp::platform::SendTo(
+            fd, data, bytes, 0, reinterpret_cast<const sockaddr*>(&peer), peer_len);
         if (sent == static_cast<ssize_t>(bytes)) {
             return true;
         }
-        if (sent < 0 && IsInterrupted(SocketLastError())) {
+        if (sent < 0 && go2cpp::platform::IsInterrupted(
+                            go2cpp::platform::LastSocketErrorCode())) {
             continue;
         }
         return false;
@@ -683,21 +639,21 @@ int UdpSocket::WaitReadable(int timeout_ms) noexcept {
     if (!IsValidSocket(fd)) {
         return -1;
     }
-    pollfd descriptor{};
-    descriptor.fd = ToNative(fd);
-    descriptor.events = POLLIN;
     for (;;) {
-        const int result = ::poll(&descriptor, 1, timeout_ms);
-        if (result < 0 && IsInterrupted(SocketLastError())) {
+        // 单 socket 就绪等待：Linux 走项目 Hook 过的 poll，Windows 走 WSAPoll。
+        short revents = 0;
+        const int result = ::PollSocketOnce(fd, POLLIN, timeout_ms, &revents);
+        if (result < 0 && go2cpp::platform::IsInterrupted(
+                                go2cpp::platform::LastSocketErrorCode())) {
             continue;
         }
         if (result <= 0) {
             return result;
         }
-        if ((descriptor.revents & (POLLERR | POLLNVAL)) != 0) {
+        if ((revents & (POLLERR | POLLNVAL)) != 0) {
             return -1;
         }
-        return (descriptor.revents & POLLIN) != 0 ? 1 : 0;
+        return (revents & POLLIN) != 0 ? 1 : 0;
     }
 }
 
@@ -711,9 +667,8 @@ int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_sto
     for (;;) {
         sockaddr_storage peer{};
         socklen_t peer_length = sizeof(peer);
-        const ssize_t received =
-            compat::RecvFrom(fd, buffer, capacity, 0,
-                             reinterpret_cast<sockaddr*>(&peer), &peer_length);
+        const ssize_t received = go2cpp::platform::RecvFrom(
+            fd, buffer, capacity, 0, reinterpret_cast<sockaddr*>(&peer), &peer_length);
         if (received >= 0) {
             if (from != nullptr) {
                 *from = peer;
@@ -723,11 +678,11 @@ int UdpSocket::RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_sto
             }
             return static_cast<int>(received);
         }
-        const int receive_error = SocketLastError();
-        if (IsInterrupted(receive_error)) {
+        const int receive_error = go2cpp::platform::LastSocketErrorCode();
+        if (go2cpp::platform::IsInterrupted(receive_error)) {
             continue;
         }
-        if (IsWouldBlock(receive_error)) {
+        if (go2cpp::platform::IsWouldBlock(receive_error)) {
             return 0;
         }
         return -1;
@@ -770,16 +725,16 @@ int UdpSocket::RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram
     for (int i = 0; i < n; ++i) {
         sockaddr_storage peer{};
         socklen_t peer_length = sizeof(peer);
-        const ssize_t received =
-            compat::RecvFrom(fd, storage + static_cast<std::size_t>(i) * slot_bytes, slot_bytes,
-                             0, reinterpret_cast<sockaddr*>(&peer), &peer_length);
+        const ssize_t received = go2cpp::platform::RecvFrom(
+            fd, storage + static_cast<std::size_t>(i) * slot_bytes, slot_bytes, 0,
+            reinterpret_cast<sockaddr*>(&peer), &peer_length);
         if (received < 0) {
-            const int error = SocketLastError();
-            if (IsInterrupted(error)) {
+            const int error = go2cpp::platform::LastSocketErrorCode();
+            if (go2cpp::platform::IsInterrupted(error)) {
                 --i;  // 重试同一个槽位：中断不算一个空包。
                 continue;
             }
-            if (IsWouldBlock(error)) {
+            if (go2cpp::platform::IsWouldBlock(error)) {
                 break;  // 已抽干。
             }
             return count > 0 ? count : -1;
@@ -1002,7 +957,7 @@ bool Link::Connect() {
             m_session_id = m_config.random_seed != 0
                                ? m_config.random_seed
                                : static_cast<std::uint32_t>(
-                                     now ^ (ProcessId() << 16));
+                                     now ^ (static_cast<std::uint64_t>(::getpid()) << 16));
         }
         // conn_id 由客户端提议、监听方在 HELLO_ACK 中确认；后续所有帧按它路由。
         if (m_conn_id == 0) {
@@ -2340,7 +2295,9 @@ bool Link::SendRawPacket(const std::uint8_t* data, std::size_t bytes) {
     }
     if (!m_socket.SendTo(m_peer, m_peer_len, data, bytes)) {
         ++m_stats.send_errors;
-        if (m_config.enable_pmtud && IsMessageTooLong(SocketLastError())) {
+        if (m_config.enable_pmtud &&
+            go2cpp::platform::WsaToErrno(go2cpp::platform::LastSocketErrorCode()) ==
+                EMSGSIZE) {
             // DF 生效时内核会直接拒绝超路径 MTU 的包；按 UDP 载荷回退一档。
             const std::uint32_t overhead = m_peer.ss_family == AF_INET6 ? 48U : 28U;
             NotifyPathMtuErrorLocked(bytes > overhead

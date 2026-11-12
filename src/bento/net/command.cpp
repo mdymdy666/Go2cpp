@@ -23,10 +23,17 @@
 #include "go2cpp/os/proc.hpp"
 #include "go2cpp/tools/strings.hpp"
 
-#include "go2cpp/bento/net/platform_compat.hpp"
+#include "go2cpp/platform/net_types.hpp"
 #include <signal.h>
-// <unistd.h> 由 include/go2cpp/platform/net_types.hpp 聚合：POSIX 分支包含它，
-// Windows 分支提供等价类型/函数（fsync、F_OK、access 的 POSIX 别名等）。
+// net_types.hpp 聚合 <unistd.h>（POSIX）与 <io.h>/<fcntl.h>（Windows），并提供
+// pollfd/nfds_t/poll 的跨平台类型与常量。bento 的历史适配层
+// （bento/net/platform_compat.hpp）只再多给 SHUT_*/MSG_NOSIGNAL/ESHUTDOWN 与
+// 同名 socket 包装，本文件都不使用，因此不再包含。
+//
+// 边界（能力缺口，已上报 A1）：`PumpOnce` 与执行器里的两处 `::poll` 操作的是
+// **子进程管道 fd**（int，不是 SocketHandle）。platform/file_io.hpp 明确不包装
+// `read`/`write`/`close`（两平台 CRT 都有 POSIX 名），而 `platform::WaitFd` 只
+// 支持单 fd 且在 Windows 上返回 ENOTSUP——多路管道等待目前没有跨平台封装。
 
 // MinGW 的 <signal.h> 只在定义了 _POSIX 时才暴露 SIGKILL（POSIX 扩展）。
 // Windows 没有真正的 SIGKILL：os::proc 的 Windows 后端把 signal 当作
