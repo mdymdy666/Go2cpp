@@ -1253,3 +1253,26 @@ hashlib 一致）。P2×6 转 backlog，两条优先级最高：
 G6 与 signaling 的指纹格式不一致（多空格 vs 恰好 103 字符）、G6 缺 SHA-256/HMAC 已知向量与切分直断言。
 
 **在跑**：tools P1×3 修复（efaa19ae）、media P2 接线+错误码修复（af2afaae）。
+
+
+---
+
+## 本轮（L60 · 2026-11-13 03:03）
+
+**第九轮 113/115**——唯一新失败 `go2cpp_tests` rc=1 经查是**sync 时间窗口**：sync（03:00）发生在
+`84d0691`（NaN 对齐真实 Go）提交之前，E: 副本拿到「新 `fmt.hpp`（NaN 加号）+ 旧 `test_fmt.cpp`
+（期望 NaN）」的混合。单独重 sync 4 个文件后重建：**rc=0 / fails=0**，**不是真回归**。
+
+**tools 的 NaN 行为已对齐真实 Go（`84d0691`）**：A4 审查口径说「所有 NaN 都不加号」，但修复 agent
+用 **Go 1.27.1 实测**：`%+f` 的 NaN 是 `"+NaN"`、`%+v` 才是 `"NaN"`。修正 `ApplySignFlags`：
+`text[0]=='+'` 直接返回；NaN 仅在 `verb=='v'` 时不加号。`GO2CPP_TEST_FILTER=fmt` 全过。
+
+**B-6 io 首次 A4 审查：3 个 P1**（均有复现）
+1. `io.cpp:2295` 错误放大：`wait<0` 直接 return 并跳过 `expire_timers`；Windows `WSAPoll` 因残留
+   已关闭 SOCKET 返 `WSAEINVAL` -> **IO 与超时全停无日志**；
+2. `io.cpp:1513` HUP 忙循环：`interest==0` 提前 return 且不清 `slot.interest`，`:1696-1703` 的
+   invalidate 永不命中 -> 对端 RST 后无等待者时 **poller 100% CPU**；
+3. `io.cpp:2588` 合法配置无驱动：仅按 `GO2CPP_IO_SINGLE_POLLER` 起 poller；`allow_idle_shrink=true`
+   时 worker 永不进 idle poller -> **事件与超时全停**。
+**范围纠正**：没有 `include/go2cpp/io/` 与 `src/io/`——io 实际在 `include/go2cpp/network/io.hpp` +
+`src/network/io.cpp`（3,432 行）。修复 agent 在跑（3 处 + 回归测试）。
