@@ -951,6 +951,19 @@ clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三�
 
 **在跑**：kv A4 第 3 轮（验证 P0-1/WriteBatch/sync_failed/SIMD 边界 + 未修项是否仍存在）。
 
+**kv A4 第 3 轮（已回，未收敛，新增 P0）**
+- **新 P0-N1（我的 `9921d18` 修复不闭环）**：`WriteLocked` 用 `data.size() > memtable_size` 拒绝，
+  但真实上限是**槽数**（`memtable.cpp:44-47`，budget/48）；8MB 预算下 3B key × 524289 条 ≈ 3.1MB
+  能过检查 → WAL 已写 → `ApplyBatch` 失败 → Flush 重放仍失败 → **返回 false 但 262144 条已刷进 SST**
+  （原子性破坏），重启双倍预算仍装不下 → `kv.cpp:698-700` 判 corrupt wal batch → **Open 永久失败**；
+- **P1-1 只部分修**：`kv.cpp:928-930` 置 `sync_failed_` 后直接 return，`:984` 的清零不可达
+  （仅并发在途 leader 偶然能清）→ 单线程 sync 失败后仍永久失败；
+- 仍存在：P1-2 compaction 失败态（4 个失败分支只 `SetError`、不 unlink、`MaybeCompactLocked` 为 void）、
+  P1-3 logical_seq 零回归测试、Tls 槽位泄漏（127 线程后永久未注册）、`next_slot_` 回绕 UAF、
+  `retired_` 无上限、Watch 重开 UAF（`watch.cpp:492` 裸 `KV*`）；
+- 已修边界 OK：unregistered_ 配对、WriteBatch 重放幂等（表未满时）、SIMD `CompareBytes` 无越界
+  （仅 n≥16 才 loadu、尾部走标量）。
+
 ---
 
 ## 当前状态
