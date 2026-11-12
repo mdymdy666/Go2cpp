@@ -1583,6 +1583,77 @@ void TestRawBindTimeout504() {
 
 }  // namespace
 
+void TestA2BulkCodec() {
+    // A2-1 大数据量压测：DATA 帧编解码 100 万次（>=1e6 次迭代），内容逐字节校验。
+    std::printf("[test] A2-1. DATA 帧编解码 100 万次\n");
+    go2cpp::ErrorPtr error;
+    constexpr std::uint32_t kIterations = 1000000;
+    std::vector<std::uint8_t> body(64);
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        body[i] = static_cast<std::uint8_t>(i * 37U + 11U);
+    }
+    std::vector<std::uint8_t> wire;
+    const auto started = Clock::now();
+    for (std::uint32_t i = 0; i < kIterations; ++i) {
+        const std::uint32_t stream_id = (i % 4096U) + 1U;
+        wire.clear();
+        TUNNEL_CHECK(go2cpp::tunnel::EncodeData(stream_id, body.data(), body.size(),
+                                                &wire, &error));
+        DataFrame decoded;
+        TUNNEL_CHECK(go2cpp::tunnel::DecodeData(wire.data(), wire.size(), &decoded,
+                                                &error));
+        TUNNEL_CHECK_EQ(decoded.stream_id, stream_id);
+        TUNNEL_CHECK_EQ(decoded.length, body.size());
+        TUNNEL_CHECK(std::memcmp(decoded.body, body.data(), body.size()) == 0);
+    }
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                Clock::now() - started)
+                                .count();
+    std::printf("       100 万次编解码：%lld ms（%.1f 万次/秒）\n",
+                static_cast<long long>(elapsed_ms),
+                elapsed_ms > 0 ? 1000.0 * kIterations / elapsed_ms / 10000.0
+                               : 0.0);
+    TUNNEL_CHECK(elapsed_ms < 60000);  // 上限 60s：超时视为回归
+}
+
+void TestA2RandomCodec() {
+    // A2-2 随机数据压力：随机长度/内容 10 万次，固定种子可复现。
+    std::printf("[test] A2-2. 随机长度/内容编解码 10 万次\n");
+    go2cpp::ErrorPtr error;
+    constexpr std::uint32_t kIterations = 100000;
+    std::mt19937_64 rng(0x5EED5EEDULL);  // 固定种子
+    std::uniform_int_distribution<std::size_t> length_dist(
+        1, go2cpp::tunnel::kMaxDataChunk);
+    std::uniform_int_distribution<int> byte_dist(0, 255);
+    std::vector<std::uint8_t> body;
+    std::vector<std::uint8_t> wire;
+    for (std::uint32_t i = 0; i < kIterations; ++i) {
+        body.resize(length_dist(rng));
+        for (auto& byte : body) {
+            byte = static_cast<std::uint8_t>(byte_dist(rng));
+        }
+        const std::uint32_t stream_id = static_cast<std::uint32_t>(rng() % 65535U) + 1U;
+        wire.clear();
+        TUNNEL_CHECK(go2cpp::tunnel::EncodeData(stream_id, body.data(), body.size(),
+                                                &wire, &error));
+        DataFrame decoded;
+        TUNNEL_CHECK(go2cpp::tunnel::DecodeData(wire.data(), wire.size(), &decoded,
+                                                &error));
+        TUNNEL_CHECK_EQ(decoded.stream_id, stream_id);
+        TUNNEL_CHECK_EQ(decoded.length, body.size());
+        TUNNEL_CHECK(std::memcmp(decoded.body, body.data(), body.size()) == 0);
+        // 截断 1 字节：DATA 帧没有独立长度字段，body = length-4，所以截断是
+        // 「更短的合法 body」，必须解码成功且 length 同步减 1（不是错误）。
+        if (i % 1024U == 0 && wire.size() > 5) {
+            DataFrame truncated;
+            TUNNEL_CHECK(go2cpp::tunnel::DecodeData(wire.data(), wire.size() - 1,
+                                                     &truncated, &error));
+            TUNNEL_CHECK_EQ(truncated.length, body.size() - 1);
+        }
+    }
+    std::printf("       10 万次随机编解码完成（种子 0x5EED5EED）\n");
+}
+
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
     TestProtocol();
@@ -1601,6 +1672,8 @@ int main() {
     TestReadZeroBytes();
     TestWriteVEdgeCases();
     TestRawBindTimeout504();
+    TestA2BulkCodec();
+    TestA2RandomCodec();
 
     std::printf("\n[summary] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
