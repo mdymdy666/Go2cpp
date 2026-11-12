@@ -900,6 +900,28 @@ keepalive 只在 Recv 驱动、Connect 无锁读 `m_local_candidates`、kRelayed
 
 ---
 
+## 本轮（L41 · 2026-11-12 17:25）—— A1 跨平台收口
+
+**media Windows 裁剪（`62a6e76`）**：全量构建 103 → **41 错误（media 相关 0）**；
+audio `_WIN32` 补 6 工厂（nullptr + kPlatformUnsupported）、Probe 四能力位全 false、CMake 按 WIN32 裁剪
+（Linux 12 targets / Windows 9）、setenv/SDL 用例整段守卫；Linux render 2056 / audio 409205 / h264 13 全过。
+
+**裸平台调用下沉（遵守 80-platform-a1-principles）**
+- tunnel（`5bea3aa`）：19 处收敛、删 4 个 `#ifdef`；5,500,413/0；
+- bento（`f5c3316`）：**58 处/22 类接口**、删 6 个 `#ifdef`、删 8 个本地平台原语实现；PASS 1,472。
+
+**network P0-2（`cfd79cd` → 已 revert `43d609a`）**：tickle 去 `waiters==0` 早退后 `go2cpp_tests`
+出现 1/3 概率的 2-3 failures（debug_scheduler/locks/timer_replay），**回滚后仍偶发** → 判定环境 flaky，
+与改动无因果；P0-2 本身「当前 HEAD 不可复现」，回滚，记 backlog。
+
+**新增 backlog（platform 缺能力，来自下沉 agent 报告）**：`WriteV`/`WSASend`、`WaitFd`（多 fd poll）、
+`EnsureNetworkReady()`（跨平台 winsock 初始化）、eventfd、`recvmmsg`、`MSG_ERRQUEUE/PMTUD` setsockopt。
+
+**剩余 Windows 41 处（全非 media）**：bento 17× C1083、test_rtt_pto 14 语法、user/app 6（pthread/localtime_r）、
+bench 2、ws_server.hpp C2086 1。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
