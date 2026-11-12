@@ -814,6 +814,25 @@ channel 156,000 次/3.1ms、mutex 100,000 对/2.6ms、fiber 100,000 个/54.3ms�
 
 ---
 
+## 本轮（L36 · 2026-11-12 14:20）—— link_server 里程碑
+
+**重大里程碑：Windows `bento_test_link_server` 5/5 PASS（0 failures）**
+- 根因是 A4 的 bento P1④：`ReliableChannel::TrySend` 物理发送失败仍返回 kOk；
+  修复（`ebde9a7`：Pump 前后比较 `send_failures`，增加则返回 kError）后，
+  长期 0–1/5 直接变成 **5/5**。
+- 残余是**性能慢**（case8 21–81s、case4 5.5–79s、case6 8.9–32s），不是卡死/失败 → 转 A3。
+
+**A4 bento**：P0 无；P1×4（WsServer Stop 只等 2.2s → UAF；PeerHub `pending_cleanup` 与 state 双视图；
+SendNow 失败被记成「已重传」并降窗；**TrySend 失败返回 kOk** ✅ 已修）+ P2×4。
+
+**A4 logging**：UAF 修复边界无遗漏（`m_file_stream` 三处同步）；P1×3（BufferedSink 析构不 Flush、
+bypass/kImmediate 不先刷旧缓冲导致乱序、滚动 rename 失败仍 remove 当前文件 → 整段丢失）+ P2×6。
+
+**A4 累计**：11 模块已审（kv/p2p/rpc/tunnel/platform/network/concurrency/debug/os/bento/logging），
+已修 **10 个 P0/P1**。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
