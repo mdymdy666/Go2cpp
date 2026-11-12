@@ -402,8 +402,8 @@ private:
 #if defined(_WIN32)
     /// Windows：一连接一线程。必须是 joinable 并由 Stop() 统一 join——
     /// 旧的 detach 会在 WsServer 析构后仍访问 this（A4 P1-1，ASan heap-UAF）。
+    /// 线程本体复用上面的 m_workers（Linux 由 fiber 调度器管理，Windows 由 Stop join）。
     mutable std::mutex m_workers_mutex;
-    std::vector<std::thread> m_workers;
 #endif
 };
 
