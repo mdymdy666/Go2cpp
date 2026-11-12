@@ -59,7 +59,7 @@ target_link_libraries(go2cpp_platform_test PRIVATE Threads::Threads)
 
 # Windows：WSAGetLastError 在 ws2_32；MinGW 默认不隐式链接。
 if (WIN32)
-    target_link_libraries(go2cpp_platform_test PRIVATE ws2_32)
+    target_link_libraries(go2cpp_platform_test PRIVATE ws2_32 winmm)
 endif()
 
 if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -84,7 +84,7 @@ target_include_directories(go2cpp_platform_cross_test PRIVATE ${GO2CPP_ROOT}/inc
 target_compile_options(go2cpp_platform_cross_test PRIVATE ${_GO2CPP_TEST_WARN})
 target_link_libraries(go2cpp_platform_cross_test PRIVATE Threads::Threads)
 if (WIN32)
-    target_link_libraries(go2cpp_platform_cross_test PRIVATE ws2_32)
+    target_link_libraries(go2cpp_platform_cross_test PRIVATE ws2_32 winmm)
 endif()
 
 if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
