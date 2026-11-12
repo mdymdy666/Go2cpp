@@ -63,11 +63,29 @@
 #include <array>
 #include <cerrno>
 #include <climits>
+#include <csignal>
 #include <cstddef>
 #include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace {
+/// 进程级忽略 SIGPIPE：pipe 的 write() 没有 MSG_NOSIGNAL 等价物，不忽略时
+/// 对端关闭会让进程被信号直接杀死（A4 P0）；channel.hpp 承诺「不杀进程」。
+/// Go 1.4 runtime 同样在启动时忽略 SIGPIPE（runtime/os_linux.c）。
+/// 静态初始化在 main 之前生效，避免首次 write 前漏设。
+const bool kSigPipeIgnored = [] {
+#if defined(_WIN32)
+    return true;
+#else
+    struct sigaction action {};
+    action.sa_handler = SIG_IGN;
+    ::sigemptyset(&action.sa_mask);
+    return ::sigaction(SIGPIPE, &action, nullptr) == 0;
+#endif
+}();
+}  // namespace
 
 namespace go2cpp::os {
 

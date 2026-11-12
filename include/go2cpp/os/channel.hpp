@@ -37,8 +37,10 @@
  *
  * - `Read`/`ReadFrame`/`ReadLine`：`timeout` 语义与 `proc.hpp` 一致；
  * - 对端关闭时返回 `kClosed`（而不是空数据），调用方不会把 EOF 误当超时；
- * - `Write` 在对端关闭时返回 `kChannelClosed`（底层 `EPIPE`），不会杀进程
- *   （`SIGPIPE` 由 `MSG_NOSIGNAL`/`SIG_IGN` 策略规避，本模块不修改全局信号处理）。
+ * - `Write` 在对端关闭时返回 `kChannelClosed`（底层 `EPIPE`），不会杀进程：
+ *   pipe 的 `write()` 没有 `MSG_NOSIGNAL` 等价物，因此本模块在**进程级**
+ *   忽略 `SIGPIPE`（静态初始化，早于 main；与 Go 1.4 runtime 的启动行为一致）。
+ *   调用方若依赖 SIGPIPE 默认行为，需自行恢复。
  *
  * ## 与 Fiber 的关系
  *
