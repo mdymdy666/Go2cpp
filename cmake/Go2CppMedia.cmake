@@ -108,7 +108,10 @@ if (GO2CPP_WITH_MEDIA)
         # G6：DTLS 传输骨架（状态机/null 后端）+ DTLS-SRTP 密钥导出与 use_srtp 解析。
         # 不链接 OpenSSL：密钥导出用自包含 SHA-256/HMAC/P_SHA256。
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_srtp.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_transport.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_transport.cpp
+        # G8：SRTP 包保护（RFC 3711 的 AES-CM + HMAC-SHA1-80/32、KDF、重放窗口）。
+        # SHA-1 复用 go2cpp_hash；AES/HMAC/AES-CM 自包含，不链接 OpenSSL。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/srtp.cpp)
 
     target_include_directories(go2cpp_media
         PUBLIC
@@ -118,7 +121,10 @@ if (GO2CPP_WITH_MEDIA)
     target_compile_features(go2cpp_media PUBLIC cxx_std_17)
     # 零警告是验收条件：与 Bento 一致，-Werror 把回归挡在构建期。
     target_compile_options(go2cpp_media PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
-    target_link_libraries(go2cpp_media PUBLIC go2cpp_media_bento_core Threads::Threads)
+    # G8：SRTP 的 HMAC-SHA1 复用 hash 模块的 FIPS 180-4 SHA-1（go2cpp_hash 无
+    # error/IO 依赖，不会把 OpenSSL 带进 media 的链接面）。
+    target_link_libraries(go2cpp_media PUBLIC go2cpp_media_bento_core go2cpp_hash
+        Threads::Threads)
 
     # 信令的 ICE 候选与 P2P 模块互转（candidate.hpp）。P2P 默认 ON；显式关掉时
     # 仍保留纯 SDP/候选逻辑，只是不提供 ToP2PCandidate/FromP2PCandidate。
@@ -186,7 +192,8 @@ if (GO2CPP_WITH_MEDIA)
             media_test_signaling
             media_test_jitter_buffer
             media_test_degradation
-            media_test_dtls)
+            media_test_dtls
+            media_test_srtp)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
@@ -203,6 +210,9 @@ if (GO2CPP_WITH_MEDIA)
         # G6：SRTP 导出（RFC 5764 向量 + 雪崩）、use_srtp 解析、null DTLS 后端。
         add_executable(media_test_dtls
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_dtls.cpp)
+        # G8：SRTP 包保护（RFC 3711 附录 B 向量、篡改拒绝、重放窗口/ROC、1e5 压测）。
+        add_executable(media_test_srtp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_srtp.cpp)
 
         if (WIN32)
             message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
