@@ -291,12 +291,25 @@ class EpochManager {
    public:
     explicit Guard(EpochManager& m) : m_(m) {
       Slot* s = m_.AcquireSlot();
+      if (s == nullptr) {
+        // 槽位耗尽（>kMaxSlots 并发注册）：不注册，靠 Reclaim 的保守开关兜底。
+        // 旧实现让超限线程共享 0 号槽，Guard 析构按 prev_ 回写会把别人的活跃
+        // 标记清成 kIdle → Reclaim 提前回收 → heap-use-after-free。
+        slot_ = nullptr;
+        return;
+      }
       prev_ = s->value.load(std::memory_order_relaxed);
       s->value.store(m_.epoch_.load(std::memory_order_acquire),
                      std::memory_order_release);
       slot_ = s;
     }
-    ~Guard() { slot_->value.store(prev_, std::memory_order_release); }
+    ~Guard() {
+      if (slot_ == nullptr) {
+        m_.unregistered_.fetch_sub(1, std::memory_order_relaxed);
+        return;
+      }
+      slot_->value.store(prev_, std::memory_order_release);
+    }
 
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
@@ -321,6 +334,10 @@ class EpochManager {
   }
 
   void Reclaim() {
+    // 有未注册读者（槽位耗尽）时保守不回收：它们持有的对象可能仍在使用。
+    if (unregistered_.load(std::memory_order_acquire) > 0) {
+      return;
+    }
     std::vector<Retired> free_now;
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -381,13 +398,20 @@ class EpochManager {
     }
     const std::uint32_t idx =
         next_slot_.fetch_add(1, std::memory_order_relaxed);
-    tls.slot = &slots_[idx < kMaxSlots ? idx : 0];
+    if (idx >= kMaxSlots) {
+      // 超限返回 nullptr（未注册），由 Reclaim 的保守开关兜底。
+      unregistered_.fetch_add(1, std::memory_order_relaxed);
+      return nullptr;
+    }
+    tls.slot = &slots_[idx];
     return tls.slot;
   }
 
   std::atomic<std::uint64_t> epoch_{1};
   Slot slots_[kMaxSlots];
-  std::atomic<std::uint32_t> next_slot_{1};  // 0 号留给超限兜底
+  std::atomic<std::uint32_t> next_slot_{1};  // 0 号槽不再被超限线程共享
+  /// 未注册读者数（槽位耗尽时 >0）：Reclaim 在非零时保守不回收。
+  std::atomic<std::uint32_t> unregistered_{0};
   std::mutex mu_;
   std::vector<Retired> retired_;
 };
