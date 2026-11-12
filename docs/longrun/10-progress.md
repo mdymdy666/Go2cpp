@@ -654,6 +654,27 @@ min_pacing / 预算），浪费约 6 轮。
 
 ---
 
+## 本轮（L28 · 2026-11-12 11:40）—— 提速：15 分钟/轮
+
+**定时任务**：25 → **15 分钟/轮**（rrule `INTERVAL=15`，已生效；prompt 同步改为「大任务 1 优先 + 每轮一个交付 + 禁止长循环」）。
+
+**tunnel A2：3/4 完成**（`47ccb1c` + `34d1bf4`）
+- A2-1：DATA 编解码 **100 万次** ✅（checks 216 → **5,500,413**，failures=0）
+- A2-2：随机长度/内容 **10 万次** ✅（种子固定；含截断语义）
+- A2-3：多场景 **复用既有用例**（TestEndToEnd 静态站/4MiB 大文件、TestReconnect 断连、TestConcurrency 并发）——记「复用」，不算新建
+- A2-4：混合（6 并发 + 3 慢客户端 + 1 部分失败）✅（`34d1bf4`）
+- 未完成：**变异验证**
+
+**kv A2（子 agent）发现 P0 真 bug**
+- 现象：compaction 输出段的文件号最大、逻辑却不是最新；`Recover()`（`src/storage/kv.cpp:620-630`）
+  按文件号升序 reverse 装载 → 把 compaction 段当最新 → **重开后旧值/tombstone 遮蔽新值**；
+  同进程内读 100% 正确。
+- 最小复现：5000 key × 3 版本、`max_sstables=4` → 重开 bad=**2713**；`max_sstables=1000`（不 compaction）→ bad=0。
+- **决策**：批准子 agent **修实现**（compaction 段沿用被合并段最新序号，或持久化 `livelog_seq`），
+  A2 断言保持红直到修复；验收=复现 bad=0 + bigdata/read_heavy 默认规模绿 + kv 全量 68702 不回归 + 变异验证。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
