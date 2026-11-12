@@ -938,9 +938,11 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
     if (sync_done_.load(std::memory_order_acquire) >= seq) {
       return true;
     }
-    if (sync_failed_.load(std::memory_order_acquire)) {
-      return false;
-    }
+    // 注意：sync_failed_ 的早退已移除（A4 P1-1 只部分修的根因）。旧的
+    // `if (sync_failed_) return false;` 让失败后的每次调用立即失败，
+    // 成功路径上的清零永远不可达 → 瞬态 I/O 错误后永久失败。现在失败
+    // 后仍会重试一次完整 leader 流程：成功则清零（见下方 kWalSyncs 处），
+    // 失败则重新置位并返回 false（不会无限重试，每次调用最多尝试一轮）。
     std::unique_lock<std::mutex> leader(sync_mu_, std::try_to_lock);
     if (!leader.owns_lock()) {
       std::this_thread::yield();
