@@ -820,9 +820,22 @@ bool KV::Impl::WriteLocked(std::string_view data) {
   }
   // 超过单个 memtable 容量的 batch 无法原子应用：必须在写 WAL 之前拒绝，
   // 否则 WAL 落盘后 Flush 腾空也装不下，重放必失败（A4 P0）。
+  // 注意真实上限是**槽数**不是字节数（A4 第 3 轮 P0-N1）：8MB 预算下
+  // 「3B key × 524289 条 ≈ 3.1MB」能通过字节检查，但 memtable 只有
+  // NextPow2(8MB/48)=262144 个槽，ApplyBatch 仍会中途失败并把
+  // 262144 条刷进 SST —— 原子性被破坏，且重启判 corrupt WAL → Open 永久失败。
   if (data.size() > opt_.memtable_size) {
     SetError("batch exceeds memtable capacity");
     return false;
+  }
+  if (data.size() >= sizeof(std::uint32_t)) {
+    const std::uint32_t batch_count = internal::DecodeFixed32(data.data());
+    const std::size_t slot_capacity =
+        std::max<std::size_t>(1024, opt_.memtable_size / 48);
+    if (batch_count > slot_capacity) {
+      SetError("batch exceeds memtable slot capacity");
+      return false;
+    }
   }
   if (wal_ == nullptr || !wal_->AddRecord(data)) {
     SetError("wal append failed");
