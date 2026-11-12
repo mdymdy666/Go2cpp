@@ -13,6 +13,7 @@
 #include "go2cpp/distributed/transport.hpp"
 #include "go2cpp/relay/hub.hpp"
 
+#include "a2_distributed.hpp"
 #include "distributed_test_support.hpp"
 
 #include <algorithm>
@@ -275,6 +276,9 @@ int main() {
     ScenarioRollingDeploy();
     ScenarioCoordinatorRestart();
     ScenarioRegistryWithConnectionPool();
+
+    // A2 测试增强：大数据压测 / 随机 / 三场景 / 混合（a2_distributed.hpp）。
+    go2cpp::distributed::a2::RunDistributedA2Tests();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

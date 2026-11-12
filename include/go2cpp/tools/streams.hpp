@@ -429,7 +429,10 @@ inline ReadResult CopyBuffer(Writer& destination, Reader& source, char* buffer,
  */
 inline ReadResult Copy(Writer& destination, Reader& source) {
     if (auto* const writer_to = dynamic_cast<WriterTo*>(&source)) {
-        return ReadResult{writer_to->WriteTo(destination).count, {}};
+        // 不能丢弃 WriteTo 的错误：Go 的 io.Copy 在 WriterTo 失败时原样返回该错误
+        // （A2 实测：自定义 WriterTo 写 3 字节后返回错误，旧实现 count=3 err=nil）。
+        const auto written = writer_to->WriteTo(destination);
+        return ReadResult{written.count, written.error};
     }
     if (auto* const reader_from = dynamic_cast<ReaderFrom*>(&destination)) {
         return reader_from->ReadFrom(source);
