@@ -985,6 +985,25 @@ clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三�
 
 ---
 
+## 本轮（L45 · 2026-11-12 20:40）
+
+**channel 优化（`7a9c2e8`）**：57× → **15.7×** Go（-72.15%，CV 2.39%）；根因是单核下
+512×PAUSE 自旋（56.1%）期间对端拿不到 CPU；改为 `SingleCpuAffinity()` 检测 + 单核 64 预算 +
+每 4 次 PAUSE yield；指令 -58.9%、futex 8900→8/6000 ops、多核无退化。
+
+**Watch UAF 闭环（`b1884c4` + `5df4c1b`）**：`KV` 存活令牌 + `KvAlive()` 覆盖 `Sync`/`Watch`/`Put`。
+
+**kv 剩余 3 个深 P1 的实施方案（记录，本轮未实现）**
+1. **Tls 槽位泄漏**：需要「槽位 free-list + `Tls` 保存 index 并在析构归还」——不能只是把
+   `next_slot_` 轮转（会回到共享槽的 UAF）；改动涉及 `EpochManager`/`Tls`/`Guard` 三处；
+2. **`next_slot_` 回绕 UAF**：需要「槽位代际（generation）+ 回绕时全量重置」；
+3. **`retired_` 无上限**：需要「Reclaim 超时强制回收 + 上限告警」，涉及与 unregistered_ 的互斥。
+   三者都属「槽分配器/回收器重构」，不适合 25 分钟一轮里仓促改。
+
+**在跑**：os pipe 1.802× 优化（poll 路径，A3 报告已定位差距只在 poll）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
