@@ -100,6 +100,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_concurrency_a2.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_growable_stack.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_spin_mutex.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_a2.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_dump.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_timer_debug.cpp

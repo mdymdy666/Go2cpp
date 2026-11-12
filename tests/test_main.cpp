@@ -64,6 +64,7 @@ void run_debug_breakpoints_tests();
 void run_debug_signal_dump_tests();
 #if !defined(_WIN32)
 void run_debug_dump_tests();
+void run_debug_a2_tests();
 #endif
 void run_debug_config_tests();
 #if !defined(_WIN32)
@@ -170,6 +171,7 @@ int main() {
     if (selected("debug_signal_dump")) run_debug_signal_dump_tests();
     #if !defined(_WIN32)
     if (selected("debug_dump")) run_debug_dump_tests();
+    if (selected("debug_a2")) run_debug_a2_tests();
     #endif
     if (selected("debug_config")) run_debug_config_tests();
     #if !defined(_WIN32)
