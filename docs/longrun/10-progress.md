@@ -1047,6 +1047,24 @@ parse 70.8→19.9、codec 186.7→44.4；指令 -66.7%、IPC 3.20→4.48、branc
 
 ---
 
+## 本轮（L48 · 2026-11-12 22:42）
+
+**hash/encoding/log_rotate 的 Windows 崩溃已修（`c64de57`）**：
+- 根因同 temp_dir：三测试自己拼 `%TEMP%`（不走 `MakeTempDir`）→ `%TEMP%` 不可写 → `fopen`/`ofstream`
+  失败 → 断言 abort（0xC0000409）；`log_rotate` 还有空路径 `create_directories` 抛 `filesystem_error`；
+- 修复：统一改 `TempDir`（带回退链）+ 空路径 `[skip]` + `error_code` 重载；
+- 验证：Windows 三个 exe **0xC0000409 → rc=0**（`log_rotate` PASS 8.30s，无 `[skip]` 说明回退到 cwd 真跑）；
+  Linux `go2cpp_tests` all passed + 3 目标单独运行全过。
+
+**Windows 全量重建成功**（`build_rc=0 / error_count=0`），已把 temp_dir/config_watch/kv_test/hash/encoding/log_rotate
+六个修复全部编入。
+
+**在跑**：`path_cross`/`path_filepath` 的 `%TEMP%` 修复 agent。
+**下一步**：收 path → 重建 → **第三轮全量 Windows 测试**（预期从 140/162 提升；剩余「沙箱禁 socket」
+与 `so_manifest` 的 dlopen 语义需单独定性）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
