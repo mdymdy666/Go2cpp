@@ -813,6 +813,10 @@ void TestBackpressureThenRecovery() {
     // 恢复循环总预算 5s（Windows 上窗口停摆时不能把 30s+30s 叠成 60s：
     // 那会让整个用例超预算、看起来像卡死，CI 拿不到结论）。
     const std::uint64_t recovery_deadline = NowMs() + 25000;
+    // 恢复曲线打点：每 1s 记录 accepted 与 would_block 增量，区分「窗口完全不恢复」
+    // 与「恢复很慢」（Linux 4.5s 全过，Windows 时快时慢）。
+    std::uint64_t next_curve_ms = NowMs() + 1000;
+    std::uint64_t last_would_block = server.Stats().sends_would_block;
     while (accepted < kTotal) {
         const auto result =
             server.Send(peer, kStreamChannel, payloads[accepted].data(),
@@ -820,6 +824,17 @@ void TestBackpressureThenRecovery() {
         if (result == LinkSendResult::kOk) {
             ++accepted;
             continue;
+        }
+        if (NowMs() >= next_curve_ms) {
+            next_curve_ms = NowMs() + 1000;
+            const auto stats = server.Stats();
+            std::fprintf(stderr, "[c7] t+%llums accepted=%zu/%u would_block_delta=%llu\n",
+                         static_cast<unsigned long long>(NowMs() - (recovery_deadline - 25000)),
+                         accepted, static_cast<unsigned>(kTotal),
+                         static_cast<unsigned long long>(stats.sends_would_block -
+                                                         last_would_block));
+            last_would_block = stats.sends_would_block;
+            std::fflush(stderr);
         }
         if (result != LinkSendResult::kWouldBlock || NowMs() >= recovery_deadline) {
             std::fprintf(stderr,

@@ -538,6 +538,27 @@ not_connected=2 failed=1`——即使 30s 超时也被 54s 的用例时长超过
 
 ---
 
+## 本轮（L22 · 2026-11-12 08:35）
+
+**改动（已提交，仅测试）**：case7 每 1s 打印 `[c7] t+…ms accepted=…/400 would_block_delta=…`。
+
+**Windows 5 次：1/5 PASS**：
+- run1 PASS（68.2s；case7 **8824ms**，`[c7] t+8603ms accepted=320/400 would_block_delta=2`
+  → 恢复**极慢但在推进**，不是完全不恢复）；
+- run3/run5 出现**新失败**：case1 `peer_state(peers[0]) == kConnected`（peer 在 case1 内不是 connected）；
+- run2/run4 超时。
+
+**子 agent 分析（关键，[P1]）**：case7 的 524ms vs 23s 由 **pacing 带宽估计**两档决定——
+`400×1024/768000B/s ≈ 0.53s`（快档）vs `/17700B/s ≈ 23s`（慢档）。
+`congestion.cpp:889-891` 的带宽样本口径（`send_elapsed_ms = rtt_ms`、SACK 不计）在 Windows 上被
+「RecvBatch 退化为逐包 recvfrom → 立即 ACK 少发 → last_rtt 抬升 → 样本虚低 → pacing 塌」放大；
+`cwnd` 又被 loopback 的 min_rtt=1ms 钳到 BDP 很小。**这是代码缺陷，不是测试预算问题。**
+
+**下一轮**：执行验证步骤 3——把 `CongestionConfig.pacing_enabled=false`（或 `algorithm=kNone`）重跑 case7；
+若稳定回到快档，则修带宽样本口径（P1），不再调测试预算。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
