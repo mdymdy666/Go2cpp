@@ -118,6 +118,14 @@ inline std::pair<char32_t, std::size_t> DecodeRune(std::string_view text) noexce
         if ((next & 0xC0U) != 0x80U) return {kReplacement, 1};
         rune = (rune << 6) | static_cast<char32_t>(next & 0x3FU);
     }
+    // 拒绝 overlong / 代理区 / 超范围（Go utf8.DecodeRune 语义）：
+    // 2 字节最小 0x80、3 字节最小 0x800、4 字节最小 0x10000；D800-DFFF 是代理区。
+    const char32_t minimum =
+        length == 2 ? 0x80U : (length == 3 ? 0x800U : 0x10000U);
+    if (rune < minimum || rune > 0x10FFFFU ||
+        (rune >= 0xD800U && rune <= 0xDFFFU)) {
+        return {kReplacement, 1};
+    }
     return {rune, static_cast<std::size_t>(length)};
 }
 
@@ -131,6 +139,10 @@ inline std::pair<char32_t, std::size_t> DecodeRune(std::string_view text) noexce
  * step3. 非法码点（代理区/超范围）按 `RuneError` 写入（不抛异常）。
  */
 inline void AppendRune(std::string& output, char32_t rune) {
+    // 代理区/超范围写成 RuneError（Go utf8.AppendRune 语义），不输出非法 UTF-8。
+    if ((rune >= 0xD800U && rune <= 0xDFFFU) || rune > 0x10FFFFU) {
+        rune = 0xFFFDU;
+    }
     if (rune < 0x80U) {
         output.push_back(static_cast<char>(rune));
         return;
