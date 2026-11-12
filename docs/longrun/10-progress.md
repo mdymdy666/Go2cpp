@@ -1090,3 +1090,19 @@ ROS2 1.9G / NewGo2Cpp 1.5G / msquic 1.4G。**非本任务产物，不擅自删�
 
 **Windows 第三轮（未跑完）**：7 项修复生效（config_watch/encoding/hash/log_rotate/path×2/kv_test）；
 **新回归**：pc_cross/pc_test rc=124 超时（1cd13ec 自读路径在 Windows 挂死，Linux 正常）——下轮优先修。
+
+---
+
+## 本轮（L51 · 2026-11-12 23:00）
+
+**rpc Windows 回归已修并验证（b5e1010）**：go2cpp_rpc_test / pc_cross / pc_stream
+**rc=0**（原 rc=124 超时，卡在 unary cancel propagation）——平台守卫（Windows 关闭自读）有效，
+Linux 保持 2,728,879/0 无回退。
+
+**Windows 重建（TLS OFF）**：清空缓存后 configure 因 OpenSSL 缺失失败（GO2CPP_WITH_TLS 默认 ON），
+本机 vcpkg/Program Files/CodexWorkspace 均无 OpenSSL → 用 -DGO2CPP_WITH_TLS=OFF 重建成功
+（uild_rc=0 / error_count=0）。**影响如实记录**：TLS 模块本轮不编（tls_alpn_test 缺失），
+TLS 的 Windows 验证需装 OpenSSL 后单独做。
+
+**第四轮全量 Windows 测试已在后台跑**（含 rpc 守卫；对比基线 140/162）。
+
