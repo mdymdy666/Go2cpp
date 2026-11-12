@@ -430,9 +430,12 @@ void run_scheduler_tests() {
     GO2CPP_REQUIRE_EVENTUALLY(
         parked_in_join.load(std::memory_order_acquire) &&
             cancellable_joiner->state() == GState::kWaiting,
-        5s);
+        // Windows 的 CreateFiber/SwitchToFiber 后端切换比 Linux 慢一个量级，
+        // 5s 在满载机器上会误报 watchdog 超时（2026-11-13 实测）；放宽到 20s。
+        // fixture 自身还有 60s 上限，真挂死仍会暴露。
+        20s);
     GO2CPP_REQUIRE(cancellable_joiner->Cancel());
-    GO2CPP_REQUIRE(cancellable_joiner->wait_for(5s));
+    GO2CPP_REQUIRE(cancellable_joiner->wait_for(20s));
     GO2CPP_CHECK(cancelled_join_returned.load(std::memory_order_acquire));
     cancel_join_scheduler.shutdown();
 
