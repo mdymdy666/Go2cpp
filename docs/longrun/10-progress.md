@@ -1276,3 +1276,22 @@ G6 与 signaling 的指纹格式不一致（多空格 vs 恰好 103 字符）、
    时 worker 永不进 idle poller -> **事件与超时全停**。
 **范围纠正**：没有 `include/go2cpp/io/` 与 `src/io/`——io 实际在 `include/go2cpp/network/io.hpp` +
 `src/network/io.cpp`（3,432 行）。修复 agent 在跑（3 处 + 回归测试）。
+
+
+---
+
+## 本轮（L61 · 2026-11-13 03:22）
+
+**io 3 个 P1 已修（`96668a0`）**：
+1. 错误放大 -> `poll_once`/`poll_loop` 统一 `wait_with_recovery`（先 `expire_timers`、`EINVAL/EBADF`
+   用 `descriptor_is_open` 重扫剔除坏 fd 并重试 ≤3 次、仍失败 `fail_stop_all` + 明确日志）；
+2. HUP 忙循环 -> `1514` 分支置 `slot.interest=0`、`1697` 加「等待队列为空」兜底 -> DEL 注销；
+3. `allow_idle_shrink` 无驱动 -> 构造期强制 `worker_polling=false` 起独立 poller。
+3 个新测试（含 200ms CPU < CLOCKS_PER_SEC/5）+ **变异验证**（3 处逐一还原 -> 3 个测试分别失败）；
+Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 45/0。
+
+**Windows 缺口（已确认，backlog）**：`test_io.cpp` 仅 `NOT WIN32` 编入（用了 `<sys/socket.h>`/
+`<sys/syscall.h>`/`<unistd.h>`）——io 的 3 个新回归测试在 Windows **不跑**。改动方案已确认：
+给 include 加 `_WIN32` 守卫（`winsock2.h`/`io.h`）+ 把该文件移出 `if (NOT WIN32)` 块。
+
+**在跑**：tools 第 3 次复审（判收敛）、app 首次审查。
