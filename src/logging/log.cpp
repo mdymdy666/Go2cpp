@@ -1358,6 +1358,18 @@ void BufferedSink::Write(const LogRecord& record, std::string_view formatted) {
     // 超大单条记录：绕过缓冲，避免撑爆缓冲区或长期滞留。
     // step1: 超大单条记录绕过缓冲，避免撑爆或长期滞留。
     if (m_config.bypass_threshold > 0 && formatted.size() >= m_config.bypass_threshold) {
+        // 先把已缓冲的旧记录刷出去：否则 bypass 写的大记录会插到这些旧记录之前，
+        // 落盘顺序与调用顺序相反（A4 第 3 轮 P1-1，实测先写 SMALL 再写 200B
+        // 大记录时 inner 先看到 BIG）。
+        std::string pending;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            pending.swap(m_buffer);
+            m_last_flush = std::chrono::steady_clock::now();
+        }
+        if (!pending.empty()) {
+            FlushBatch(std::move(pending), MakePlaceholderRecord());
+        }
         std::lock_guard<std::mutex> io_lock(m_io_mutex);
         m_inner->Write(record, formatted);
         m_inner->Flush();
@@ -1365,8 +1377,17 @@ void BufferedSink::Write(const LogRecord& record, std::string_view formatted) {
         return;
     }
     // 立即策略：不缓冲。
-    // step2: 立即策略不缓冲。
+    // step2: 立即策略不缓冲（同样要先把可能残留的旧缓冲刷出去，保持顺序）。
     if (m_config.policy == FlushPolicy::kImmediate) {
+        std::string pending;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            pending.swap(m_buffer);
+            m_last_flush = std::chrono::steady_clock::now();
+        }
+        if (!pending.empty()) {
+            FlushBatch(std::move(pending), MakePlaceholderRecord());
+        }
         std::lock_guard<std::mutex> io_lock(m_io_mutex);
         m_inner->Write(record, formatted);
         m_inner->Flush();
