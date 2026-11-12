@@ -177,7 +177,14 @@ Connection::Connection(std::unique_ptr<Transport> transport, const ClientOptions
     m_read_buffer.resize(64 * 1024);
     // 可 poll 的传输（TCP）让调用线程自己读响应：省掉「读线程唤醒 + 条件变量唤醒」
     // 两次跨线程同步。不支持的传输（WebSocket 等）继续用独立读线程。
+#if defined(_WIN32)
+    // Windows 上自读路径会挂死（rpc_test 卡在 unary cancel propagation，2026-11-12
+    // Windows 本机验证；Linux 正常）。暂时只在 POSIX 启用，Windows 回退
+    // 「服务端推送 + 客户端读线程分发」的旧路径。
+    m_caller_read = false;
+#else
     m_caller_read = options.caller_read && m_transport->pollable();
+#endif
 }
 
 Connection::~Connection() {
