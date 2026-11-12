@@ -779,27 +779,33 @@ DumpPayload DumpEvents(std::size_t max) {
 
 DumpPayload DumpRuntimeInfo() {
     ConsistencyStamp stamp = BeginConsistency();
+    // 顺序修正（A4 P1）：先取字段快照、再 EndConsistency、最后构造 text/JSON。
+    // 旧实现把 EndConsistency 放在追加之后，seq_at_end 恒等于 seq_at_start，
+    // changed_during_dump 永远 false——并发有事件时仍报「无变化」。
+    const std::int64_t pid = static_cast<std::int64_t>(CurrentPid());
+    const bool enabled = EventRing::Enabled();
+    const std::uint64_t threads = static_cast<std::uint64_t>(EventRing::ThreadCount());
+    const std::uint64_t dropped = static_cast<std::uint64_t>(EventRing::DroppedThreads());
+    EndConsistency(stamp);
+
     TextDump text;
     text.Head("go2cpp.dump.runtime/1");
     text.Key("consistent", "per_call");
     AppendConsistency(text, stamp);
-    text.Key("pid", static_cast<std::int64_t>(CurrentPid()));
-    text.Key("debug_dump_enabled", EventRing::Enabled());
-    text.Key("event_ring_enabled", EventRing::Enabled());
-    text.Key("event_ring_threads", EventRing::ThreadCount());
-    text.Key("event_ring_dropped_threads", EventRing::DroppedThreads());
+    text.Key("pid", pid);
+    text.Key("debug_dump_enabled", enabled);
+    text.Key("event_ring_enabled", enabled);
+    text.Key("event_ring_threads", static_cast<std::int64_t>(threads));
+    text.Key("event_ring_dropped_threads", static_cast<std::int64_t>(dropped));
 
     std::string json = "{\"schema\":\"go2cpp.dump.runtime/1\",\"version\":1";
     json += ",\"consistent\":\"per_call\"";
     json += JsonConsistency(stamp);
-    json += ",\"pid\":" + std::to_string(CurrentPid());
-    json += ",\"debug_dump_enabled\":" + BoolText(EventRing::Enabled());
-    json += ",\"event_ring_enabled\":" + BoolText(EventRing::Enabled());
-    json += ",\"event_ring_threads\":" +
-            std::to_string(EventRing::ThreadCount());
-    json += ",\"event_ring_dropped_threads\":" +
-            std::to_string(EventRing::DroppedThreads()) + "}";
-    EndConsistency(stamp);
+    json += ",\"pid\":" + std::to_string(pid);
+    json += ",\"debug_dump_enabled\":" + BoolText(enabled);
+    json += ",\"event_ring_enabled\":" + BoolText(enabled);
+    json += ",\"event_ring_threads\":" + std::to_string(threads);
+    json += ",\"event_ring_dropped_threads\":" + std::to_string(dropped) + "}";
 
     DumpPayload payload;
     payload.text = text.Take();
