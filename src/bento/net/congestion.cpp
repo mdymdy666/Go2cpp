@@ -340,10 +340,27 @@ void CongestionController::OnAck(const AckSample& sample) {
     ++m_stats.ack_events;
     m_stats_dirty = true;
     if (!sample.retransmitted && sample.rtt_ms > 0) {
-        m_rtt.AddSample(sample.rtt_ms, sample.now_ms);
+        // 超长 RTT 饱和：Windows 上调度暂停（Defender 扫描/电源节流/锁竞争）
+        // 会把单个 ACK 的 RTT 抬到数秒甚至十几秒。原样进入估计器会造成
+        // min_rtt 被永久抬高（BDP 与 RTO 下限失真）。饱和到「10×initial_rtt
+        // 且至少 1s」既保留「链路很慢」的信号，又不让一次暂停污染模型。
+        const std::uint32_t cap =
+            std::max<std::uint32_t>(m_config.initial_rtt_ms * 10U, 1000U);
+        m_rtt.AddSample(std::min(sample.rtt_ms, cap), sample.now_ms);
     }
     if (sample.delivered_bytes > 0) {
-        m_bandwidth.AddSample(sample.delivered_bytes, sample.send_elapsed_ms, sample.now_ms);
+        // 带宽样本只用「合理的 ACK 间隔」：正常 ACK 聚合下 send_elapsed 约为
+        // srtt 的 1~2 倍；超过 4×srtt+1000ms 的间隔不是链路带宽信息，而是
+        // 调度暂停。若照单全收，rate = delivered/elapsed 会低到几十 B/s，
+        // 把 pacing 压到下限并在整个采样窗口内锁死（背压恢复从毫秒级退化
+        // 到 20s+，实测 Windows 上 400 条消息恢复耗时与 400KB/17KB/s 吻合）。
+        const std::uint32_t srtt = std::max<std::uint32_t>(m_rtt.srtt_ms(), 1);
+        const std::uint64_t max_interval =
+            static_cast<std::uint64_t>(srtt) * 4ULL + 1000ULL;
+        if (sample.send_elapsed_ms <= max_interval) {
+            m_bandwidth.AddSample(sample.delivered_bytes, sample.send_elapsed_ms,
+                                  sample.now_ms);
+        }
         m_round_bytes_acked += sample.delivered_bytes;
     }
     if (m_config.algorithm == CongestionAlgorithm::kNone) {

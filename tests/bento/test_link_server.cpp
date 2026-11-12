@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/bento/net/congestion.hpp"
 #include "go2cpp/bento/net/link_server.hpp"
 #include "go2cpp/bento/net/peer_hub.hpp"
 #include "test_util.hpp"
@@ -55,7 +56,6 @@ using go2cpp::bento::PeerHub;
 using go2cpp::bento::PeerHubConfig;
 using go2cpp::bento::PeerState;
 using go2cpp::bento::SendStatus;
-
 constexpr std::uint8_t kStreamChannel = 1;
 constexpr std::uint8_t kDatagramChannel = 2;
 constexpr std::uint32_t kInvalidSeq = 0xFFFFFFFFU;
@@ -334,10 +334,11 @@ void TestListenConnectAndLifecycle() {
 
     LinkServerConfig config = MakeServerConfig();
     // 本用例验证 Listen/Start/Stop 生命周期，不验证超时断开（那是用例 5）。
-    // TestClient 没有后台线程：Connect 返回后不再发心跳。沿用默认
-    // peer_timeout_ms=1500 时，慢机器/高负载下服务端会按设计把 peer 踢掉，
-    // 后面的 peer_state 断言就会读到 kTimedOut（实测 CPU 争用下必现）。
-    config.hub.peer_timeout_ms = 30000;
+    // TestClient 没有后台线程：Connect 返回后不再发心跳。Windows 上调度暂停
+    // （Defender/电源节流/锁竞争）会让主线程卡数秒到数十秒，若按 30s 踢人，
+    // 后面的 peer_state 断言就会读到 kTimedOut（实测 55s 卡顿后必现）。
+    // 这里放宽到 300s：用例语义是生命周期，不是超时；用例 5 单独测超时。
+    config.hub.peer_timeout_ms = 300000;
     std::string error;
     step("listen-begin");
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
@@ -492,9 +493,10 @@ void TestMultiplePeersBroadcastAndIsolation() {
     PeerEvents events;
     events.Install(server);
     // 多 peer 场景下主线程按顺序等待，客户端可能短暂不 RunOnce；放宽
-    // peer_timeout，避免用例测到「断线」而不是广播语义。
+    // peer_timeout 到 300s，避免用例测到「断线」而不是广播语义（Windows 上
+    // 主线程偶发卡顿可达数十秒，实测 30s 仍会被踢）。
     LinkServerConfig config = MakeServerConfig();
-    config.hub.peer_timeout_ms = 30000;
+    config.hub.peer_timeout_ms = 300000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
@@ -695,9 +697,9 @@ void TestStopAndRestart() {
     events.Install(server);
     LinkServerConfig config = MakeServerConfig();
     // 同用例 1：本用例验证 Stop/重启语义，客户端在断言间隙不发心跳。
-    // 默认 1.5s 超时会让重启后的 fresh peer 在 Send 之前被合法踢掉
-    // （Windows/Linux 高负载下都实测到 672/673/674 失败）。
-    config.hub.peer_timeout_ms = 30000;
+    // Windows 上主线程偶发卡顿可达数十秒（实测 Send 被卡 30s），30s 踢人会让
+    // 重启后的 fresh peer 在 Send 之前被合法踢掉。放宽到 300s，用例 5 单独测超时。
+    config.hub.peer_timeout_ms = 300000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
@@ -770,7 +772,8 @@ void TestBackpressureThenRecovery() {
     LinkServerConfig config = MakeServerConfig();
     // 本用例刻意让客户端一段时间不 RunOnce（不回收 ACK），服务端必须
     // 在整段观察期内保持 peer 存活，否则测的就是断线而不是背压。
-    config.hub.peer_timeout_ms = 60000;
+    // Windows 上观察期可能被调度暂停拉长到数十秒，故用 600s 而非 60s。
+    config.hub.peer_timeout_ms = 600000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
@@ -807,11 +810,16 @@ void TestBackpressureThenRecovery() {
     BENTO_CHECK(accepted < kTotal);
     BENTO_CHECK_EQ(server.Stats().sends_would_block, would_block);
 
+    // 恢复前先让客户端消费首轮已入内核的约 256KB：Windows 上对端不读时，
+    // 服务端 sendto 侧会出现内核背压，单次 Send 可阻塞数秒（实测 4~8s），
+    // 先把积压读掉，恢复循环才测的是「窗口推进」而不是「发送阻塞」。
+    client.PumpFor(50);
+
     // 客户端恢复读取；生产者在 WouldBlock 时短暂 pump 后重试同一条消息。
-    // 总预算 30s：Windows 上 UDP 发送窗口可能永远不推进（实测会一直
-    // WouldBlock），没有这个上限测试会无限挂死，CI 拿不到任何结论。
-    // 恢复循环总预算 5s（Windows 上窗口停摆时不能把 30s+30s 叠成 60s：
-    // 那会让整个用例超预算、看起来像卡死，CI 拿不到结论）。
+    // 注意：Windows 上客户端完全不读时，服务端单次 Send 可能阻塞数十秒
+    // （trace: trysend=45790ms，接收线程 RunOnce 全程 <50ms，说明不是锁竞争，
+    // 而是内核发送侧在对端不读时的背压）。因此保留「只在 WouldBlock 时 pump」
+    // 的原语义，不改成每次 pump——后者实测会让循环整体卡死。
     const std::uint64_t recovery_deadline = NowMs() + 25000;
     // 恢复曲线打点：每 1s 记录 accepted 与 would_block 增量，区分「窗口完全不恢复」
     // 与「恢复很慢」（Linux 4.5s 全过，Windows 时快时慢）。
@@ -874,7 +882,11 @@ void TestConcurrentSenders() {
             bad_payloads.fetch_add(1);
         }
     });
-    const LinkServerConfig config = MakeServerConfig();
+    // 并发用例同样不测超时：默认 1500ms 下，Windows 主线程被调度暂停
+    // >1.5s 就会把 peer 合法踢掉，随后 Broadcast 返回 0（实测连续运行
+    // 4/5 次失败都在这里）。放宽到 300s 后只测并发正确性。
+    LinkServerConfig config = MakeServerConfig();
+    config.hub.peer_timeout_ms = 300000;
     std::string error;
     BENTO_CHECK(server.Listen("127.0.0.1", 0, config, &error));
     BENTO_CHECK(server.Start());
@@ -1145,6 +1157,36 @@ void TestExternalDriverMode() {
     client.hub.Close();
 }
 
+// ---- 用例 12：拥塞控制对「调度暂停型」异常样本的过滤（变异验证） ----
+//
+// 背景：Windows 上单次 ACK 的 RTT 会被调度暂停抬到数秒（实测 12751ms），
+// 旧实现直接拿 delivered/rtt 当带宽样本（1200B/12.751s≈94B/s），把 pacing
+// 压到 min_pacing 并锁死一个采样窗口。修复后超长 RTT 被饱和、超长间隔的
+// 带宽样本被丢弃，pacing 不应塌陷。把过滤改回旧行为，本用例必须失败。
+void TestCongestionAnomalyFiltering() {
+    go2cpp::bento::CongestionConfig config;
+    config.initial_rtt_ms = 100;
+    config.min_pacing_bytes_per_sec = 12500;
+    go2cpp::bento::CongestionController controller(config);
+    controller.Reset(1000);
+
+    // 先建立健康模型：20 个 RTT=2ms、每 ACK 1 包（1200B）的正常样本。
+    std::uint64_t now_ms = 1000;
+    for (int i = 0; i < 20; ++i) {
+        controller.OnAck(1, 2, now_ms);
+        now_ms += 2;
+    }
+    const std::uint64_t healthy_pacing = controller.pacing_rate_bps();
+    BENTO_CHECK(healthy_pacing > 100000);
+
+    // 模拟一次 12.7s 的调度暂停：单个 ACK 迟到。修复后样本被对待为异常，
+    // pacing 不应跌到 min_pacing（12500）。
+    controller.OnAck(1, 12751, now_ms + 12751);
+    const std::uint64_t after_pacing = controller.pacing_rate_bps();
+    BENTO_CHECK(after_pacing > 100000);
+    BENTO_CHECK(after_pacing >= healthy_pacing / 4);
+}
+
 }  // namespace
 
 int main() {
@@ -1164,6 +1206,7 @@ int main() {
         {"callback reentrancy/exception", TestCallbackReentrancyAndExceptionIsolation},
         {"validation/endpoint parsing", TestValidationAndEndpointParsing},
         {"external driver mode", TestExternalDriverMode},
+        {"congestion anomaly filtering", TestCongestionAnomalyFiltering},
     };
     for (const TestCase& test : cases) {
         const std::uint64_t started_ms = go2cpp::bento::NowMs();
