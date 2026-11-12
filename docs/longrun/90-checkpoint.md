@@ -127,3 +127,31 @@ os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% �
   加平台守卫（Windows 回退旧路径）或查根因，修完 Linux 复测性能无回退。
 - Windows 第三轮未跑完（132/162 时被磁盘满中断）；已确认 7 项修复生效
   （config_watch / encoding / hash / log_rotate / path x2 / kv_test）。
+
+
+---
+
+## 8. A1 里程碑与 A 队列状态（2026-11-13 01:38，HEAD da02203）
+
+**Windows 本机运行：112/114 = 98.2%**（远超「≥ Linux 90%」目标）。轮次轨迹：
+139/162（85.8%，首轮 7 崩溃）→ 106/114（93.0%）→ 107/114（93.9%）→ **112/114（98.2%）**。
+
+**本轮关键修复（按价值排序）**
+| commit | 修复 | 性质 |
+|---|---|---|
+| `003e0c4` | Windows `CreateFiber` 后端下锁定 G 占满单槽定向槽 → 新 G 饥饿（`go2cpp_tests` 0xC0000409 真因） | 真 bug |
+| `82528a4` | `test_time` 往返断言容忍 100ns（Windows `system_clock` 是 100ns 周期） | 平台差异 |
+| `7ebe7ea` | media UDP 补 Winsock 初始化 + `SocketHandle` 迁移（`media_transport` 0xC0000005） | 真 bug |
+| `e77fbd3` | `trunc.bin` 磁盘炸弹（NTFS `_chsize_s` 真扩展几十 GB，E: 盘反复满的真因） | 测试 bug |
+| `61e5cab` | `MakeTempDir` 回退链（low IL 下 `%TEMP%` 不可写） | 测试基础设施 |
+| `b5e1010` | rpc Windows 禁用客户端自读（`rpc_test` 挂死） | 平台守卫 |
+| `6263f92` | `storage_cross` 过期断言（只读目标已改立即失败） | 测试 bug |
+| `dd791bf` | `~Client` 显式 `Close`（读线程/fd 泄漏，A4 P1） | 真 bug |
+| `e6b8960`/`ffe84d2`/`a51e3d7`/`facc0f8` | scheduler/test_locks 等待放宽（2s/5s → 20s/25s） | 测试健壮性 |
+
+**A 队列进度（13 项）**：A-1~A-8、A-10、A-11 已完成；**A-9（p2p_ice_switchover 重建后 Send 失败）**
+进行中；A-12（`check_test_temp` 109→0）常驻；A-13（Windows TLS 需 OpenSSL）待环境。
+
+**大任务 2（WebRTC）**：G1（RTP 视图）/G2（证书+SHA-256 指纹，4,329 checks）/G3（STUN
+MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 语义 5 项，4,366 checks）
+全部完成；**G6（DTLS 骨架 + use_srtp）进行中**（OpenSSL 不可用，只做不依赖它的部分）。
