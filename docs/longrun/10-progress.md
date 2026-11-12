@@ -559,6 +559,22 @@ not_connected=2 failed=1`——即使 30s 超时也被 54s 的用例时长超过
 
 ---
 
+## 本轮（L23 · 2026-11-12 09:00）
+
+**诊断（已回滚）**：case7 的 config 加 `congestion.pacing_enabled = false`（对照实验）。
+
+**Windows 3 次**：run2 **PASS**（case7 **333ms**），run1/run3 70s 超时（卡在其他 case，case7 未跑到）。
+→ **pacing 是 case7 慢的直接原因**（333ms vs 8884/23193ms），证实子 agent 的 [P1]。
+
+**P1 定位**：`congestion.cpp:889-891` 的带宽样本用 `send_elapsed_ms = rtt_ms`（0→initial_rtt=100ms）
+且 **SACK 不计入 delivered**；Windows 上 last_rtt 被 ACK 延迟抬升 → 样本虚低 → pacing 塌到 ~17KB/s
+→ 400 条要 23s（与 400×1024/17700≈23s 精确吻合）。
+
+**下一轮（改代码，不是改测试）**：把带宽样本改成「实际发送时间差做间隔 + SACK 计入 delivered」
+（或 rtt 为 0 时用 smooth_rtt 而非 initial_rtt），并按 A3 做前后 A/B（5 轮中位 + CV + 指令数）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
