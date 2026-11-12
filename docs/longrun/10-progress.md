@@ -1172,3 +1172,20 @@ WaitFd 的 fd=-1 假超时、ftruncate 未同步 errno 修复、dirent ANSI 代�
 硬编码 +5s 循环 7 处→25s（facc0f8）→ **仍超时**（test_locks.cpp:423 的 waiter_entered 20s 不置位）。
 结论：Windows CreateFiber 后端下 spawn 的 G **从未被调度**（17a43cc 引入的 fiber 后端），
 Linux 全过。**不是调测试参数能解决的**，需专门排查 fiber 调度器的 yield 协议。
+
+---
+
+## 本轮（L56 · 2026-11-13 01:20）
+
+**B-3 debug 第 2 次 A4 审查：0 个 P1（最高 P2）→ 判定收敛**（第 1 次的 P1 9792f09 已修闭环）。
+8 条 P2/P3 转 backlog，最有价值的两条：
+- debug_cli.hpp:301 Windows rename 覆盖已有文件必失败（RunDump 二次写返回 false），且
+  	est_debug_cli 在 Windows 被 CMake 排除 -> **零覆盖**（真平台差异）；
+- EventRing 的 Snapshot/CurrentCursor（debug_event_ring.cpp:1115/1141）与 ~Registration
+  竞态：load ring 指针后无生命周期保护，可能读已退出线程的 TLS（ASan 2 万线程/1.26e7 次未复现）。
+
+**事实纠正（重要）**：debug 模块**没有 Perfetto**（全树 grep 零命中）；p2p 的
+SocketHandle/Record 1.077× **不在 debug 模块**——此前文档记录有误，已按审查结果纠正。
+
+**回归验证（agent 侧，HEAD 82528a4）**：Windows GO2CPP_TEST_FILTER=locks/scheduler 均 rc=0、
+watchdog=0；Windows 全量 watchdog=0（G 饥饿消失），唯一失败 test_time（已修）；Linux all passed。
