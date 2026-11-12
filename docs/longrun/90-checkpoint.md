@@ -1,0 +1,104 @@
+# 任务检查点（2026-11-12 18:30，暂停等待恢复）
+
+> 用户指示：等子 agent 完成后**暂停任务、记录上下文、等待下一次恢复**。
+> 本文是恢复入口：**先读本文 §1/§5**，再按 §5 的第一个动作继续。
+
+## 1. 任务目标（用户原始要求）
+
+**大任务 A（四阶段纵深）**：
+- A1 跨平台：所有模块 Windows 真实工作或显式能力位+文档；差异关在底层、**依赖已验证的通用组件**；
+- A2 测试增强：每模块 ①≥100 万条/1e6 迭代压测 ②随机 ≥10 万次（固定种子）③≥3 真实场景
+  ④混合（并发+慢+断连+部分失败）⑤变异验证（改坏→测试红）；
+- A3 性能：0.1–1s 样本、5 轮中位 CV<5%、绑核、同窗口 A/B；**耗时 ≤ 工业实现×1.1**；
+  **RSS/数据量 ≤1.5**；指令数/IPC；**硬件级优化（SIMD/SWAR/指令替换/cmov/prefetch/PGO）**；
+- A4 正确性：每模块 ≥3 次独立审查，连续一轮无 P1+ 才收敛。
+
+**大任务 B（WebRTC 专项）**：已在前文阶段完成大部分（`important_docs/webRTC/` 01–09 + 50 条 gap 清单），
+代码侧 G1–G15 未做（暂停在 G1 起手，`include/go2cpp/media/rtp_packet.hpp` 已提交 75413cf）。
+
+## 2. 四阶段进度矩阵（截至 HEAD `4446f41`）
+
+| 模块 | A1 跨平台 | A2 测试 | A3 性能 | A4 正确性 |
+|---|---|---|---|---|
+| platform | ✅ | ✅ | ✅ 达标（1.020–1.095×） | 🟡 2 轮（P1/P2 未清） |
+| network | ✅（3 运行期 P0 backlog） | ✅ | 🟡 基准未出 | 🟡 3 轮 |
+| concurrency | ✅ | ✅ | 🟡 mutex/fiber ✅、**channel 57×** | ✅ 收敛（2 轮无 P1） |
+| os | ✅ | ✅ | 🟡 mq/spawn 部分 ✅、pipe 1.802× | 🟡 2 轮 |
+| storage/kv | ✅ | ✅ | ✅ **+11.4%**（SIMD key 比较） | 🟡 2 轮（P0-1 已修） |
+| tunnel | ✅ | ✅ | 🟡 **1.102×**（卡截图3跳 loopback） | 🟡 3 轮（P1-1 握手、P1-2 已修） |
+| p2p | ✅ | ✅ | 🟡 STUN 855 ns（CV 5.01% 临界） | 🟡 3 轮（P1×2 已修） |
+| rpc | ✅ | ✅ | 🟡 1.74×（优化 agent 在跑） | 🟡 2 轮（P1 已修） |
+| bento | ✅（Windows 5/5 PASS） | ✅ | 🟡 纯通道 ✅、端到端 CV 106% | 🟡 3 轮（**不收敛**，P1-2 在） |
+| media | 🟡 Windows 编译清零 | ⏳ | ⏳ | ⏳ |
+| debug | ✅ | ✅ | ✅ Record 1.077× | 🟡 1 轮 |
+| logging | ✅ | ✅ | ✅ file/buffered/rotating 达标 | 🟡 3 轮（**不收敛**，P1-1 在） |
+| distributed | 🟡 显式能力位 | ✅ | 🟡 trace 1.74–1.84× | ⏳ |
+| tools | ✅ 真实工作 | ✅ | ✅ ParseInt 0.572×、Sprintf 1.015× | ⏳ |
+| app | 🟡 库可编、测试排除 | ⏳ | ⏳ | ⏳ |
+
+**A2 达标 15 模块**；**A1 Windows 全量构建 103→0**（已复验）；**A4 已修 27 个 P0/P1**。
+
+## 3. 关键提交时间线（近期）
+
+| hash | 内容 |
+|---|---|
+| `4446f41` | logging: exists 改 error_code + 滚动失败重置 m_bytes（修 terminate） |
+| `d1da78d` | bento: Stop 的 join 排除当前线程（修 self-join terminate） |
+| `c812c80` | tunnel A3 复核 1.102×（原 1.232× 未复现）+ 两个 <5% 回滚 |
+| `6560133` | os: 子进程 execve 前恢复 SIGPIPE（修 SIG_IGN 继承） |
+| `492f1b9` | A1 收尾：Windows 103→0 文档（`81-windows-build-status.md`） |
+| `a0b73d5` | user/app/bench POSIX 条件化（41→0） |
+| `82de60c` | bento Windows 清零（31→0） |
+| `000bf76` | kv SIMD：Get +11.4%、指令 -28.9% |
+| `4dce914` / `e28530f` | tools ParseInt/Sprintf 达标 / logging format -31.5% |
+| `ebde9a7` | bento TrySend kError（**link_server Windows 5/5 的根因修复**） |
+| `a2ce1ac` | kv P0：compaction 段逻辑序号（重开 2713→0） |
+
+## 4. 未完成 / backlog（按优先级）
+
+### P0（功能/正确性，需实机或完整重构）
+1. **p2p `transport.cpp` 的 `int m_fd` 截断 SOCKET**（Windows 64 位）——两次 sed 尝试编译失败，需完整重构；
+2. **network `io_backend_wsa_poll.cpp` 快照内 socket 被并发 close → WSAEINVAL 停摆**——最小修复已给出
+   （持锁 `getsockopt(SO_TYPE)` 剔除 + 重试；`io.cpp` 对 `-EINVAL/-EBADF` 只 continue），需 Windows 验证；
+3. **media 运行期**：`media_test_transport/e2e` 在 Windows 失败（`UdpEndpoint::Open`），属既有缺口。
+
+### P1（正确性，Linux 可验证）
+1. **logging P1-1**：bypass/kImmediate 不先刷旧缓冲 → 乱序（实测 BIG→SMALL）；
+2. **bento P1-2**：PeerHub `pending_cleanup` 字段 vs map 双源 → 假重连（可复现）；
+3. **bento Karn 反向**：TLP 不置 `ever_retransmitted` 后 `Acknowledge` 用 `first_send_ms` 采样 → PTO/2 污染 srtt；
+4. **rpc P2×5**：Wait 超时竞态、错误文本覆写、重复 call_id、trace 未升版本、args 映射；
+5. **tunnel P1-1**：握手 false 分支 fatal 判定不可达（token 错无限重连；上次修复导致崩溃已回滚）；
+6. **os P1×2**：mq deadline 每轮重算、mq 无 O_CLOEXEC/不 unlink；
+7. **concurrency P2×2**：notify_all 锁内 reserve、Channel watchers==0 不推进 generation。
+
+### A3 未达标（需架构级优化）
+1. **concurrency channel 无缓冲 57× Go**（自旋预算 512→2048 PAUSE，perf 待确认）；
+2. **rpc 1.74×**（每次调用两次线程唤醒；优化 agent 在跑）；
+3. **tunnel 1.102×**（三跳 loopback 近 splice 上限，需减跳）；
+4. **os pipe 1.802×**（`channel.cpp:1499/1574` 的 poll）、spawn 1.533×（fork vs vfork）；
+5. **distributed trace 1.74–1.84×**（72B 多 parent 段 + TryParse 往返）。
+
+### A2/A1 剩余
+- **media A2**（四类测试）、**app A2/A1**（测试接线 + 能力位）；
+- 18 个 Windows 不构建测试目标（依赖 POSIX，文档已注明）。
+
+## 5. 恢复入口（下次第一个动作）
+
+**先读**：`docs/longrun/10-progress.md`（L42 台账）、`docs/longrun/81-windows-build-status.md`、本文。
+
+**恢复动作（按顺序）**：
+1. `git log --oneline -3` + `git status`，确认 HEAD ≥ `4446f41` 且工作树干净；
+2. 检查 rpc A3 优化 agent（`4558a24c`）的结果是否已落盘/提交；若未完成则先收尾；
+3. **第一优先**：修 **logging P1-1**（bypass 先 Flush，改动小、Linux 可验证）→ 复跑 `go2cpp_tests`；
+4. **第二优先**：修 **bento P1-2**（PeerHub 单源化）；
+5. 然后按 §4 的 P1 列表逐个（每轮 1 个 + 1 个 A4 只读审查并行）；
+6. A3 未达标项按 ROI：rpc（agent 结果）→ concurrency channel（收益最大）→ tunnel/rpc 架构。
+
+## 6. 环境与规则（不变）
+
+- 真树：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；
+- Windows：MSVC 14.44、`D:\Program Files\CMake\bin\cmake.exe`、构建目录 `E:\CodexWorkspace\Go2Cpp-sync-build`；
+- WSL 构建：`.build-bento-wsl`（含 go2cpp_tests/link_server/kv/tunnel/rpc/p2p）；bento 需 `-DGO2CPP_WITH_BENTO=ON`
+  （用 `.build-a3-bento`）；media 需 `-DGO2CPP_WITH_MEDIA=ON`（用 `.build-media-nox11`）；
+- 每轮 2~4 agent、文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
+- known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率，勿误判为回归）。
