@@ -134,6 +134,9 @@ struct ClientOptions {
     std::size_t max_stream_bytes = 16u * 1024u * 1024u;
     /// 是否对 socket 设置 TCP_NODELAY（默认开启，见 transport.hpp 说明）。
     bool tcp_no_delay = true;
+    /// 是否让调用线程自己读响应（默认开启，仅对 `Transport::pollable()` 为真的传输生效）。
+    /// 关闭后退回「独立读线程 + 条件变量」模型（跨线程唤醒多两次）。
+    bool caller_read = true;
 };
 
 namespace detail {
@@ -426,7 +429,8 @@ class Client {
             return Status(StatusCode::kInvalidArgument, "failed to serialize arguments");
         }
         std::shared_ptr<detail::CallState> state;
-        Status status = BeginCall(method, packed, false, &state);
+        // 同步调用没有对外取消句柄：声明 sync_only，服务端可走直通快路径。
+        Status status = BeginCall(method, packed, false, /*sync_only=*/true, &state);
         if (!status.ok()) {
             return status;
         }
@@ -457,7 +461,7 @@ class Client {
             return Status(StatusCode::kInvalidArgument, "failed to serialize arguments");
         }
         std::shared_ptr<detail::CallState> state;
-        Status status = BeginCall(method, packed, false, &state);
+        Status status = BeginCall(method, packed, false, /*sync_only=*/true, &state);
         if (!status.ok()) {
             return status;
         }
@@ -480,7 +484,7 @@ class Client {
         if (!packed.ok()) {
             status = Status(StatusCode::kInvalidArgument, "failed to serialize arguments");
         } else {
-            status = BeginCall(method, packed, false, &state);
+            status = BeginCall(method, packed, false, /*sync_only=*/false, &state);
         }
         return PendingCall<Result>(m_connection, std::move(state), std::move(status),
                                    m_options.timeout);
@@ -507,8 +511,9 @@ class Client {
 
    private:
     /// 发起一次调用（打包好的参数），返回等待状态。
+    /// @param sync_only [in] 是否「不可取消的同步调用」——服务端可据此走直通快路径。
     Status BeginCall(std::string_view method, const reflect::Buffer& args, bool streaming,
-                     std::shared_ptr<detail::CallState>* state);
+                     bool sync_only, std::shared_ptr<detail::CallState>* state);
 
     /// 等待一次调用完成。
     Status WaitCall(const std::shared_ptr<detail::CallState>& state,

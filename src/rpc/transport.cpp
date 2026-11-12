@@ -384,6 +384,17 @@ std::ptrdiff_t TcpTransport::Read(void* data, std::size_t size, Status* status) 
     }
 }
 
+int TcpTransport::WaitReadable(int timeout_ms) {
+    if (!IsValidSocket(m_fd) || m_closed.load(std::memory_order_acquire)) {
+        return -1;
+    }
+    const int ready = platform::WaitSocket(m_fd, POLLIN, timeout_ms);
+    if (ready < 0) {
+        return -1;
+    }
+    return ready > 0 ? 1 : 0;
+}
+
 void TcpTransport::Close() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;

@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
+#include <functional>
+#include <limits>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -72,7 +75,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
 
     /// @brief 发送请求帧。
     Status SendRequest(std::uint64_t call_id, std::string_view method,
-                       const reflect::Buffer& args, bool streaming);
+                       const reflect::Buffer& args, bool streaming, bool sync_only);
 
     /// @brief 发送取消帧。
     void SendCancel(std::uint64_t call_id);
@@ -120,6 +123,15 @@ class Connection : public std::enable_shared_from_this<Connection> {
 
     void Start();
     void ReaderLoop();
+
+    // ---- 调用线程自读路径（m_caller_read 为真时启用）----
+    /// 读一轮（poll + recv + 切帧 + 分派）；调用方**必须**持 m_read_mutex。
+    bool PumpOnce(Clock::time_point deadline, bool* timed_out);
+    /// 抢读权反复读帧，直到 done() 为真、超时或连接错误。
+    Status PumpUntil(const std::function<bool()>& done, Clock::time_point deadline,
+                     bool* timed_out);
+    /// 调用超时的统一收尾（摘等待表 + 发 Cancel + 置终态）。
+    void FinishTimedOutCall(const std::shared_ptr<CallState>& state);
     bool Dispatch(const frame::Frame& frame_value);
     bool HandleResponse(const frame::Frame& frame_value);
     bool HandleStreamData(const frame::Frame& frame_value);
@@ -137,6 +149,11 @@ class Connection : public std::enable_shared_from_this<Connection> {
     std::thread m_reader;                    ///< 读线程。
     std::vector<std::uint8_t> m_read_buffer; ///< 读缓冲（读线程独占）。
     std::vector<frame::Frame> m_frames;      ///< 本轮帧（读线程独占）。
+
+    std::mutex m_read_mutex;            ///< 读权（保护 codec 与读缓冲；自读模式仲裁）。
+    std::mutex m_read_wait_mutex;       ///< 读权等待互斥（与 m_read_cv 配对）。
+    std::condition_variable m_read_cv;  ///< 读权释放通知（自读模式用）。
+    bool m_caller_read = false;         ///< 是否由调用线程自读（不启动读线程）。
 
     std::mutex m_pending_mutex;                                  ///< 等待表锁。
     std::unordered_map<std::uint64_t, std::shared_ptr<CallState>> m_pending;  ///< 等待表。
@@ -158,6 +175,9 @@ std::shared_ptr<Connection> Connection::Create(std::unique_ptr<Transport> transp
 Connection::Connection(std::unique_ptr<Transport> transport, const ClientOptions& options)
     : m_transport(std::move(transport)), m_codec(MakeFrameSpecFromOptions(options)) {
     m_read_buffer.resize(64 * 1024);
+    // 可 poll 的传输（TCP）让调用线程自己读响应：省掉「读线程唤醒 + 条件变量唤醒」
+    // 两次跨线程同步。不支持的传输（WebSocket 等）继续用独立读线程。
+    m_caller_read = options.caller_read && m_transport->pollable();
 }
 
 Connection::~Connection() {
@@ -172,6 +192,9 @@ Connection::~Connection() {
 }
 
 void Connection::Start() {
+    if (m_caller_read) {
+        return;  // 自读模式：没有独立读线程，读权由等待者轮流持有。
+    }
     auto self = shared_from_this();
     m_reader = std::thread([self]() { self->ReaderLoop(); });
 }
@@ -241,7 +264,7 @@ void Connection::RemovePending(std::uint64_t call_id) {
 }
 
 Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
-                               const reflect::Buffer& args, bool streaming) {
+                               const reflect::Buffer& args, bool streaming, bool sync_only) {
     thread_local std::vector<std::uint8_t> payload;
     // P0：把调用线程当前的 TraceContext 注入请求帧；未设置时保持旧格式。
     const distributed::TraceContext& trace = distributed::CurrentTraceContext();
@@ -249,8 +272,9 @@ Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
     if (!EncodeRequest(payload, call_id, method, args, trace)) {
         return Status(StatusCode::kInvalidArgument, "invalid method name or arguments");
     }
-    return SendFrame(FrameType::kRequest, (streaming ? kFlagStreaming : 0) | trace_flag,
-                     payload)
+    const std::uint16_t flags = static_cast<std::uint16_t>(
+        (streaming ? kFlagStreaming : 0) | (sync_only ? kFlagSyncOnly : 0) | trace_flag);
+    return SendFrame(FrameType::kRequest, flags, payload)
                ? Status::Ok()
                : Status(StatusCode::kUnavailable, "failed to send request");
 }
@@ -299,15 +323,123 @@ bool Connection::SendFrame(FrameType type, std::uint16_t flags,
     return written;
 }
 
+void Connection::FinishTimedOutCall(const std::shared_ptr<CallState>& state) {
+    RemovePending(state->id);
+    SendCancel(state->id);
+    // 超时也是终态：不置 done 会让调用方看到「永久未完成」的句柄，
+    // 且第二次 Wait 会在已摘除的等待表上再等一遍超时。
+    {
+        std::lock_guard<std::mutex> done_lock(state->mutex);
+        if (!state->done) {
+            state->done = true;
+            state->status = Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
+        }
+    }
+    state->completed.store(true, std::memory_order_release);
+    state->cv.notify_all();
+}
+
+bool Connection::PumpOnce(Clock::time_point deadline, bool* timed_out) {
+    *timed_out = false;
+    const auto now = Clock::now();
+    long long remaining_ms = 0;
+    if (deadline == Clock::time_point::max()) {
+        remaining_ms = -1;
+    } else {
+        if (now >= deadline) {
+            *timed_out = true;
+            return true;
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        remaining_ms = remaining <= 0 ? 0 : remaining;
+        if (remaining_ms > std::numeric_limits<int>::max()) {
+            remaining_ms = std::numeric_limits<int>::max();
+        }
+    }
+    const int ready = m_transport->WaitReadable(static_cast<int>(remaining_ms));
+    if (ready == 0) {
+        *timed_out = true;
+        return true;
+    }
+    if (ready < 0) {
+        return false;
+    }
+    Status status;
+    const std::ptrdiff_t received =
+        m_transport->Read(m_read_buffer.data(), m_read_buffer.size(), &status);
+    if (received <= 0) {
+        return false;
+    }
+    m_frames.clear();
+    frame::Error error;
+    std::size_t consumed = 0;
+    if (!m_codec.Feed(m_read_buffer.data(), static_cast<std::size_t>(received), &m_frames,
+                      &consumed, &error)) {
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "client: frame decode failed, closing connection: " << error.message;
+        return false;
+    }
+    for (const frame::Frame& frame_value : m_frames) {
+        if (!Dispatch(frame_value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Status Connection::PumpUntil(const std::function<bool()>& done, Clock::time_point deadline,
+                             bool* timed_out) {
+    *timed_out = false;
+    for (;;) {
+        if (done()) {
+            return Status::Ok();
+        }
+        if (m_closed.load(std::memory_order_acquire)) {
+            return Status(StatusCode::kUnavailable, "connection closed");
+        }
+        std::unique_lock<std::mutex> read_lock(m_read_mutex, std::try_to_lock);
+        if (!read_lock.owns_lock()) {
+            // 其他等待者正在读：等它读完这一轮再抢（200 µs 兜底避免丢唤醒）。
+            std::unique_lock<std::mutex> wait_lock(m_read_wait_mutex);
+            m_read_cv.wait_for(wait_lock, std::chrono::microseconds(200));
+            continue;
+        }
+        bool round_timed_out = false;
+        const bool healthy = PumpOnce(deadline, &round_timed_out);
+        read_lock.unlock();
+        m_read_cv.notify_all();
+        if (!healthy) {
+            Close();
+            return Status(StatusCode::kUnavailable, "connection read failed");
+        }
+        if (round_timed_out) {
+            *timed_out = true;
+            return Status::Ok();
+        }
+    }
+}
+
 Status Connection::Wait(const std::shared_ptr<CallState>& state,
                         std::chrono::milliseconds timeout) {
-    const auto deadline = Clock::now() + timeout;
-    // 先自旋一小段（100 µs）：本机 loopback 的 RTT 通常落在几十微秒，
-    // 自旋能避开 futex 唤醒延迟；超过窗口再回退到条件变量。
-    const auto spin_until = Clock::now() + std::chrono::microseconds(100);
-    while (!state->completed.load(std::memory_order_acquire) &&
-           Clock::now() < spin_until) {
-        std::this_thread::yield();
+    const auto deadline = timeout.count() < 0 ? Clock::time_point::max()
+                                              : Clock::now() + timeout;
+    if (m_caller_read) {
+        bool timed_out = false;
+        const Status pumped = PumpUntil(
+            [&state]() { return state->completed.load(std::memory_order_acquire); }, deadline,
+            &timed_out);
+        if (!pumped.ok()) {
+            if (state->completed.load(std::memory_order_acquire)) {
+                return state->status;
+            }
+            return pumped;
+        }
+        if (timed_out) {
+            FinishTimedOutCall(state);
+            return Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
+        }
+        return state->status;
     }
 
     std::unique_lock<std::mutex> lock(state->mutex);
@@ -319,20 +451,7 @@ Status Connection::Wait(const std::shared_ptr<CallState>& state,
             if (remaining <= std::chrono::steady_clock::duration::zero() ||
                 !state->cv.wait_for(lock, remaining, [&state]() { return state->done; })) {
                 lock.unlock();
-                RemovePending(state->id);
-                SendCancel(state->id);
-                // 超时也是终态：不置 done 会让调用方看到「永久未完成」的句柄，
-                // 且第二次 Wait 会在已摘除的等待表上再等一遍超时。
-                {
-                    std::lock_guard<std::mutex> done_lock(state->mutex);
-                    if (!state->done) {
-                        state->done = true;
-                        state->status =
-                            Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
-                    }
-                }
-                state->completed.store(true, std::memory_order_release);
-                state->cv.notify_all();
+                FinishTimedOutCall(state);
                 return Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
             }
         }
@@ -390,22 +509,47 @@ std::shared_ptr<StreamState> Connection::FindStream(std::uint64_t call_id) {
 
 bool Connection::NextStreamFrame(const std::shared_ptr<StreamState>& state, reflect::Buffer* out,
                                  Status* status, std::chrono::milliseconds timeout) {
-    std::unique_lock<std::mutex> lock(state->mutex);
-    bool ready = false;
-    if (timeout.count() < 0) {
-        state->cv.wait(lock, [&state]() { return state->ended || !state->frames.empty(); });
-        ready = true;
-    } else {
-        ready = state->cv.wait_for(lock, timeout, [&state]() {
-            return state->ended || !state->frames.empty();
-        });
-    }
-    if (!ready) {
-        if (status != nullptr) {
-            *status = Status(StatusCode::kDeadlineExceeded, "stream receive timed out");
+    if (m_caller_read) {
+        const auto deadline = timeout.count() < 0 ? Clock::time_point::max()
+                                                  : Clock::now() + timeout;
+        bool timed_out = false;
+        const Status pumped = PumpUntil(
+            [&state]() {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                return state->ended || !state->frames.empty();
+            },
+            deadline, &timed_out);
+        if (!pumped.ok()) {
+            if (status != nullptr) {
+                *status = pumped;
+            }
+            return false;
         }
-        return false;
+        if (timed_out) {
+            if (status != nullptr) {
+                *status = Status(StatusCode::kDeadlineExceeded, "stream receive timed out");
+            }
+            return false;
+        }
+    } else {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        bool ready = false;
+        if (timeout.count() < 0) {
+            state->cv.wait(lock, [&state]() { return state->ended || !state->frames.empty(); });
+            ready = true;
+        } else {
+            ready = state->cv.wait_for(lock, timeout, [&state]() {
+                return state->ended || !state->frames.empty();
+            });
+        }
+        if (!ready) {
+            if (status != nullptr) {
+                *status = Status(StatusCode::kDeadlineExceeded, "stream receive timed out");
+            }
+            return false;
+        }
     }
+    std::unique_lock<std::mutex> lock(state->mutex);
     if (!state->frames.empty()) {
         std::vector<std::uint8_t> bytes = std::move(state->frames.front());
         state->frames.pop_front();
@@ -431,6 +575,25 @@ bool Connection::NextStreamFrame(const std::shared_ptr<StreamState>& state, refl
 
 Status Connection::FinishStream(const std::shared_ptr<StreamState>& state,
                                 std::chrono::milliseconds timeout) {
+    if (m_caller_read) {
+        const auto deadline = timeout.count() < 0 ? Clock::time_point::max()
+                                                  : Clock::now() + timeout;
+        bool timed_out = false;
+        const Status pumped = PumpUntil(
+            [&state]() {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                return state->ended;
+            },
+            deadline, &timed_out);
+        if (!pumped.ok()) {
+            return pumped;
+        }
+        if (timed_out) {
+            return Status(StatusCode::kDeadlineExceeded, "stream finish timed out");
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        return state->end_status;
+    }
     std::unique_lock<std::mutex> lock(state->mutex);
     bool ended = false;
     if (timeout.count() < 0) {
@@ -833,7 +996,7 @@ void Client::Close() {
 }
 
 Status Client::BeginCall(std::string_view method, const reflect::Buffer& args, bool streaming,
-                         std::shared_ptr<detail::CallState>* state) {
+                         bool sync_only, std::shared_ptr<detail::CallState>* state) {
     if (state == nullptr) {
         return Status(StatusCode::kInvalidArgument, "null call state");
     }
@@ -847,7 +1010,7 @@ Status Client::BeginCall(std::string_view method, const reflect::Buffer& args, b
     if (!status.ok()) {
         return status;
     }
-    status = m_connection->SendRequest(call->id, method, args, streaming);
+    status = m_connection->SendRequest(call->id, method, args, streaming, sync_only);
     if (!status.ok()) {
         m_connection->RemovePending(call->id);
         return status;
@@ -876,7 +1039,7 @@ ClientStream Client::OpenStreamRaw(std::string_view method, const reflect::Buffe
     if (!status.ok()) {
         return ClientStream();
     }
-    status = m_connection->SendRequest(state->id, method, args, true);
+    status = m_connection->SendRequest(state->id, method, args, true, /*sync_only=*/false);
     if (!status.ok()) {
         m_connection->RemoveStream(state->id);
         return ClientStream();

@@ -268,6 +268,7 @@ bool DecodeRequest(const frame::Frame& input, RequestMessage* out, std::string* 
         return Fail(error, "frame is not a request");
     }
     // 每次解码都从「无 trace」开始，避免复用 RequestMessage 时残留旧值。
+    out->sync_only = (input.flags & kFlagSyncOnly) != 0;
     out->has_trace = false;
     out->trace = distributed::TraceContext{};
     Reader reader(input.payload.data(), input.payload.size());

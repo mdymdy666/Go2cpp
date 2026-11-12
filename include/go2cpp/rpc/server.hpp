@@ -9,7 +9,10 @@
  *
  * - **读线程**：`recv → FrameCodec::Feed → 解析帧`。只做协议层工作：请求
  *   解码后放进有界队列并立刻回到读循环；`Cancel` 帧直接置位对应调用的
- *   取消标志；心跳立刻回 `Pong`。**任何 handler 都不在读线程里执行**。
+ *   取消标志；心跳立刻回 `Pong`。**慢 handler 与所有可取消调用都不在读线程执行**；
+ *   唯一例外是 `inline_fast_sync_calls`（默认开启）下「客户端声明不可取消、
+ *   连接空闲、且该方法未被实测为慢」的同步调用——它由读线程直接执行以省一次
+ *   线程唤醒，实测超过 `inline_cost_threshold_us` 后永久回退到工作线程池。
  * - **工作线程池**（默认 4 个）：从队列取请求执行（handler 内可阻塞）。
  *   流式 handler 通过 `ServerStream::Send` 逐条推送，返回后框架补发
  *   `StreamEnd`；同一连接上的多个请求可以在多个 worker 上并发执行。
@@ -133,6 +136,15 @@ struct ServerOptions {
     std::size_t worker_threads = 4;
     /// 每条连接待执行请求队列上限（0 按 1 处理）：满时回 `kResourceExhausted`。
     std::size_t max_pending_requests = 4096;
+    /// 是否让读线程直接执行「快速同步方法」（省一次跨线程唤醒）。
+    ///
+    /// 只对客户端声明不可取消的同步调用（`TryCall`/`CallStatus`）生效，且要求该连接
+    /// 当前队列为空、没有在途 handler。执行耗时超过 `inline_cost_threshold_us` 的方法
+    /// 会被记入慢方法表，之后一律交给工作线程池——这样慢 handler 不会阻塞同连接上的
+    /// `Cancel`/`Ping` 与后续请求。关闭后退回「读线程只入队」的旧模型。
+    bool inline_fast_sync_calls = true;
+    /// 直通判定的耗时阈值（微秒）：inline 执行超过该值的方法后续不再 inline。
+    int inline_cost_threshold_us = 100;
 };
 
 /**

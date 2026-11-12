@@ -12,6 +12,7 @@
 #include "go2cpp/logging/log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,6 +35,9 @@ namespace {
 using frame::Frame;
 using frame::FrameCodec;
 using frame::FrameSpec;
+
+/// @brief 直通判定的计时时钟。
+using InlineClock = std::chrono::steady_clock;
 
 /// @brief 由服务端选项构造帧格式。
 FrameSpec MakeFrameSpecFromOptions(const ServerOptions& options) {
@@ -92,7 +97,8 @@ class ServerImpl;
 class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
    public:
     ServerConnection(ServerImpl* server, std::unique_ptr<Transport> transport, FrameSpec spec,
-                     std::size_t worker_threads, std::size_t max_pending);
+                     std::size_t worker_threads, std::size_t max_pending,
+                     bool inline_fast_sync, int inline_threshold_us);
     ~ServerConnection();
 
     /// @brief 启动读/工作线程（必须由 shared_ptr 调用）。
@@ -144,6 +150,15 @@ class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
     std::mutex m_queue_mutex;                         ///< 请求队列锁。
     std::condition_variable m_queue_cv;               ///< 请求到达/关闭通知。
     std::deque<std::shared_ptr<PendingRequest>> m_queue;  ///< 待执行请求。
+    std::atomic<std::size_t> m_active_handlers{0};    ///< 正在执行 handler 的线程数。
+
+    bool m_inline_fast_sync = true;      ///< 是否允许读线程直通快速同步调用。
+    int m_inline_threshold_us = 100;     ///< 直通耗时阈值（微秒）。
+    std::mutex m_method_cost_mutex;  ///< 方法耗时表锁。
+    /// 方法名 -> 最近一次执行耗时（微秒）。inline 前查表决定是否直通；
+    /// worker 执行后也更新，因此一次偶发抢占只会让下一次调用回退到 worker，
+    /// 再下一次就恢复直通（自愈）。
+    std::unordered_map<std::string, std::uint64_t> m_method_cost_us;
 
     std::mutex m_cancels_mutex;  ///< 取消表锁。
     std::unordered_map<std::uint64_t, std::shared_ptr<std::atomic<bool>>> m_cancels;
@@ -284,12 +299,15 @@ class StreamSenderImpl final : public StreamSender {
 
 ServerConnection::ServerConnection(ServerImpl* server, std::unique_ptr<Transport> transport,
                                  FrameSpec spec, std::size_t worker_threads,
-                                 std::size_t max_pending)
+                                 std::size_t max_pending, bool inline_fast_sync,
+                                 int inline_threshold_us)
     : m_server(server),
       m_transport(std::move(transport)),
       m_codec(spec),
       m_worker_count(worker_threads == 0 ? 1 : worker_threads),
-      m_max_pending(max_pending == 0 ? 1 : max_pending) {
+      m_max_pending(max_pending == 0 ? 1 : max_pending),
+      m_inline_fast_sync(inline_fast_sync),
+      m_inline_threshold_us(inline_threshold_us < 0 ? 0 : inline_threshold_us) {
     m_read_buffer.resize(64 * 1024);
 }
 
@@ -476,6 +494,40 @@ bool ServerConnection::HandleRequest(const Frame& frame_value) {
         std::lock_guard<std::mutex> lock(m_cancels_mutex);
         m_cancels[request->call_id] = request->cancelled;
     }
+    // 快速同步调用直通：客户端声明不可取消 + 连接空闲 + 该方法未被实测为慢。
+    // 省掉「唤醒 worker」这一次跨线程同步；慢方法执行后进入慢方法表，永不 inline。
+    if (m_inline_fast_sync && message.sync_only && !request->streaming) {
+        bool run_here = false;
+        {
+            std::lock_guard<std::mutex> lock(m_queue_mutex);
+            if (m_closed.load(std::memory_order_acquire)) {
+                return false;
+            }
+            run_here =
+                m_queue.empty() && m_active_handlers.load(std::memory_order_acquire) == 0;
+        }
+        if (run_here) {
+            std::lock_guard<std::mutex> lock(m_method_cost_mutex);
+            const auto found = m_method_cost_us.find(request->method);
+            run_here = found == m_method_cost_us.end() ||
+                       found->second <= static_cast<std::uint64_t>(m_inline_threshold_us);
+        }
+        if (run_here) {
+            m_active_handlers.fetch_add(1, std::memory_order_acq_rel);
+            const auto begin = InlineClock::now();
+            Process(request);
+            const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        InlineClock::now() - begin)
+                                        .count();
+            m_active_handlers.fetch_sub(1, std::memory_order_acq_rel);
+            {
+                std::lock_guard<std::mutex> lock(m_method_cost_mutex);
+                m_method_cost_us[request->method] =
+                    elapsed_us < 0 ? 0 : static_cast<std::uint64_t>(elapsed_us);
+            }
+            return !m_closed.load(std::memory_order_acquire);
+        }
+    }
     bool accepted = false;
     {
         std::lock_guard<std::mutex> lock(m_queue_mutex);
@@ -571,7 +623,19 @@ void ServerConnection::WorkerLoop() {
             request = std::move(m_queue.front());
             m_queue.pop_front();
         }
+        m_active_handlers.fetch_add(1, std::memory_order_acq_rel);
+        const auto worker_begin = InlineClock::now();
         Process(request);
+        const auto worker_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   InlineClock::now() - worker_begin)
+                                   .count();
+        m_active_handlers.fetch_sub(1, std::memory_order_acq_rel);
+        {
+            // 记录最近一次耗时：慢方法因此不会再 inline，偶发抢占也只影响一次。
+            std::lock_guard<std::mutex> lock(m_method_cost_mutex);
+            m_method_cost_us[request->method] =
+                worker_us < 0 ? 0 : static_cast<std::uint64_t>(worker_us);
+        }
     }
     m_workers_done.fetch_add(1, std::memory_order_acq_rel);
 }
@@ -722,7 +786,8 @@ bool ServerImpl::AddConnection(std::unique_ptr<Transport> transport) {
     }
     auto connection = std::make_shared<ServerConnection>(
         this, std::move(transport), MakeFrameSpecFromOptions(m_options),
-        m_options.worker_threads, m_options.max_pending_requests);
+        m_options.worker_threads, m_options.max_pending_requests,
+        m_options.inline_fast_sync_calls, m_options.inline_cost_threshold_us);
     {
         std::lock_guard<std::mutex> lock(m_connections_mutex);
         if (!m_running.load(std::memory_order_acquire)) {

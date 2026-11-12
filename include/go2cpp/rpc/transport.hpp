@@ -115,6 +115,22 @@ class Transport {
      * @return `SocketHandle`；**不是** `int`——Windows 上 `int` 会截断 64 位句柄。
      */
     virtual SocketHandle fd() const noexcept { return kInvalidSocket; }
+
+    /**
+     * @brief 是否支持「就绪等待」（poll）——调用线程自读路径的前提。
+     * @return true 表示 `WaitReadable` 可用；默认 false（如 WebSocket 适配器）。
+     */
+    virtual bool pollable() const noexcept { return false; }
+
+    /**
+     * @brief 等待可读（仅 `pollable()` 为真时有意义）。
+     * @param timeout_ms [in] 超时毫秒；0 = 立即返回；<0 = 无限等待。
+     * @return 1 = 可读；0 = 超时；-1 = 错误或该传输不支持。
+     */
+    virtual int WaitReadable(int timeout_ms) {
+        (void)timeout_ms;
+        return -1;
+    }
 };
 
 /**
@@ -147,6 +163,8 @@ class TcpTransport final : public Transport {
     std::ptrdiff_t Read(void* data, std::size_t size, Status* status) override;
     void Close() noexcept override;
     SocketHandle fd() const noexcept override { return m_fd; }
+    bool pollable() const noexcept override { return true; }
+    int WaitReadable(int timeout_ms) override;
 
     /// @brief 是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }

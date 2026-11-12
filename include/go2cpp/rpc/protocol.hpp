@@ -73,6 +73,11 @@ enum class FrameType : std::uint8_t {
 inline constexpr std::uint16_t kFlagStreaming = 0x0001;
 /// @brief 请求帧的 flags：载荷尾部带 32 字节追踪上下文（P0 新增）。
 inline constexpr std::uint16_t kFlagTrace = 0x0002;
+/// @brief 请求帧的 flags：调用方声明「本次调用不可取消」（同步 `TryCall`/`CallStatus`）。
+///
+/// 服务端可据此在连接空闲时由读线程直接执行 handler（省一次线程唤醒）；
+/// 老客户端不置位 → 服务端行为完全不变（向前兼容）。
+inline constexpr std::uint16_t kFlagSyncOnly = 0x0004;
 /// @brief 方法名上限（含 `"服务.方法"` 分隔符）。
 inline constexpr std::size_t kMaxMethodBytes = 128;
 /// @brief 错误文本上限（防止对端塞大段文本）。
@@ -86,6 +91,8 @@ struct RequestMessage {
     std::uint64_t call_id = 0;  ///< 调用 id。
     std::string method;         ///< 完整方法名。
     bool streaming = false;     ///< 是否流式请求。
+    /// 调用方声明不可取消（`kFlagSyncOnly`）：同步调用没有对外取消句柄。
+    bool sync_only = false;
     /// 追踪上下文；`has_trace == false` 时无效（旧客户端/未埋点调用）。
     distributed::TraceContext trace;
     /// 是否携带追踪上下文（对应 flags 的 kFlagTrace 位）。
