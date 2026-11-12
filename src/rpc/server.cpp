@@ -740,11 +740,20 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
             // 客户端会一直等到 deadline（默认 5s）才报 DEADLINE_EXCEEDED。
             // 用最小 payload 回 kResourceExhausted，让调用方立刻拿到准确错误。
             if (!SendResponse(request->call_id, status, result)) {
-                const Status too_large(StatusCode::kResourceExhausted,
-                                       "response exceeds max frame size");
-                if (!SendResponse(request->call_id, too_large, reflect::Buffer{})) {
-                    // 连接已断：客户端会按自身超时处理，此处无法再补救。
+                // result 超帧时用最小 payload 回 kResourceExhausted；但必须保留
+                // handler 的真实错误文本（截断到协议上限），不要用固定字符串覆写
+                // ——否则调用方只知道「超帧」，丢失 kInternal 等真实原因（A4 P2-2）。
+                std::string message = status.message;
+                if (message.size() > kMaxStatusMessageBytes) {
+                    message.resize(kMaxStatusMessageBytes);
                 }
+                if (message.empty()) {
+                    message = "response exceeds max frame size";
+                }
+                (void)SendResponse(
+                    request->call_id,
+                    Status(StatusCode::kResourceExhausted, std::move(message)),
+                    reflect::Buffer{});
             }
         }
     }
