@@ -119,6 +119,262 @@ std::size_t WriteAddressAttribute(std::uint8_t* out, std::size_t capacity, std::
     return WriteAttribute(out, capacity, offset, type, value, 4 + address_length);
 }
 
+// ---------------------------------------------------------------------------
+// MESSAGE-INTEGRITY / FINGERPRINT 的密码学原语
+//
+// P2P 模块承诺零外部依赖（不链接 go2cpp_runtime / go2cpp_hash，见
+// cmake/Go2CppP2P.cmake），因此 HMAC-SHA1 与 CRC-32 必须在本翻译单元内实现。
+// 输入最多 64 KiB，全部是纯函数、无全局可变状态；不要在其它模块复用。
+// ---------------------------------------------------------------------------
+
+/// 32 位循环左移；`bits` 必须是 1..31。
+std::uint32_t RotateLeft(std::uint32_t value, unsigned bits) noexcept {
+    return (value << bits) | (value >> (32U - bits));
+}
+
+/// SHA-1 压缩函数：一次处理 64 字节块，更新 5 个链接变量（FIPS 180-4 §6.1.2）。
+void Sha1Transform(std::uint32_t state[5], const std::uint8_t block[64]) noexcept {
+    std::uint32_t words[80] = {};
+    for (std::size_t index = 0; index < 16; ++index) {
+        words[index] = (static_cast<std::uint32_t>(block[4 * index]) << 24U) |
+                       (static_cast<std::uint32_t>(block[4 * index + 1]) << 16U) |
+                       (static_cast<std::uint32_t>(block[4 * index + 2]) << 8U) |
+                       static_cast<std::uint32_t>(block[4 * index + 3]);
+    }
+    for (std::size_t index = 16; index < 80; ++index) {
+        words[index] = RotateLeft(words[index - 3] ^ words[index - 8] ^
+                                      words[index - 14] ^ words[index - 16],
+                                  1);
+    }
+    std::uint32_t a = state[0];
+    std::uint32_t b = state[1];
+    std::uint32_t c = state[2];
+    std::uint32_t d = state[3];
+    std::uint32_t e = state[4];
+    for (std::size_t index = 0; index < 80; ++index) {
+        std::uint32_t f = 0;
+        std::uint32_t k = 0;
+        if (index < 20) {
+            f = (b & c) | (~b & d);
+            k = 0x5A827999U;
+        } else if (index < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ED9EBA1U;
+        } else if (index < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8F1BBCDCU;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xCA62C1D6U;
+        }
+        const std::uint32_t temp = RotateLeft(a, 5) + f + e + k + words[index];
+        e = d;
+        d = c;
+        c = RotateLeft(b, 30);
+        b = a;
+        a = temp;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+}
+
+/// 单次使用的 SHA-1 上下文（Reset → Update* → Final）。
+class Sha1Context final {
+public:
+    Sha1Context() noexcept { Reset(); }
+
+    void Reset() noexcept {
+        m_state[0] = 0x67452301U;
+        m_state[1] = 0xEFCDAB89U;
+        m_state[2] = 0x98BADCFEU;
+        m_state[3] = 0x10325476U;
+        m_state[4] = 0xC3D2E1F0U;
+        m_total = 0;
+        m_block_size = 0;
+    }
+
+    void Update(const std::uint8_t* data, std::size_t length) noexcept {
+        if (data == nullptr || length == 0) {
+            return;
+        }
+        std::size_t offset = 0;
+        while (offset < length) {
+            const std::size_t take = std::min(length - offset, 64U - m_block_size);
+            std::memcpy(m_block + m_block_size, data + offset, take);
+            m_block_size += take;
+            offset += take;
+            m_total += take;
+            if (m_block_size == 64) {
+                Sha1Transform(m_state, m_block);
+                m_block_size = 0;
+            }
+        }
+    }
+
+    /// 填充（0x80 + 0 + 64 位大端比特长度），处理后对象不可再 Update。
+    void Final(std::uint8_t digest[20]) noexcept {
+        const std::uint64_t bit_length = m_total * 8U;
+        m_block[m_block_size++] = 0x80U;
+        // 剩余空间不足 8 字节长度字段时，先补满当前块再开新块。
+        if (m_block_size > 56) {
+            while (m_block_size < 64) {
+                m_block[m_block_size++] = 0;
+            }
+            Sha1Transform(m_state, m_block);
+            m_block_size = 0;
+        }
+        while (m_block_size < 56) {
+            m_block[m_block_size++] = 0;
+        }
+        for (std::size_t index = 0; index < 8; ++index) {
+            m_block[56 + index] =
+                static_cast<std::uint8_t>((bit_length >> (56U - 8U * index)) & 0xFFU);
+        }
+        Sha1Transform(m_state, m_block);
+        for (std::size_t index = 0; index < 5; ++index) {
+            digest[4 * index] = static_cast<std::uint8_t>((m_state[index] >> 24U) & 0xFFU);
+            digest[4 * index + 1] = static_cast<std::uint8_t>((m_state[index] >> 16U) & 0xFFU);
+            digest[4 * index + 2] = static_cast<std::uint8_t>((m_state[index] >> 8U) & 0xFFU);
+            digest[4 * index + 3] = static_cast<std::uint8_t>(m_state[index] & 0xFFU);
+        }
+    }
+
+private:
+    std::uint32_t m_state[5]{};   ///< A/B/C/D/E 链接变量。
+    std::uint64_t m_total{0};     ///< 已吸收字节数（Final 换算成比特数）。
+    std::uint8_t m_block[64]{};   ///< 未满 64 字节的尾部输入。
+    std::size_t m_block_size{0};  ///< `m_block` 中有效字节数，恒 < 64。
+};
+
+/// HMAC-SHA1（RFC 2104）：key 任意长，内部按 64 字节块规范化。
+std::array<std::uint8_t, kStunMessageIntegritySize> HmacSha1(std::string_view key,
+                                                             const std::uint8_t* data,
+                                                             std::size_t length) noexcept {
+    std::array<std::uint8_t, 64> key_block{};
+    if (key.size() > key_block.size()) {
+        Sha1Context context;
+        context.Update(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+        context.Final(key_block.data());  // 只写前 20 字节，其余保持 0。
+    } else if (!key.empty()) {
+        std::memcpy(key_block.data(), key.data(), key.size());
+    }
+    std::array<std::uint8_t, 64> inner_pad{};
+    std::array<std::uint8_t, 64> outer_pad{};
+    for (std::size_t index = 0; index < key_block.size(); ++index) {
+        inner_pad[index] = static_cast<std::uint8_t>(key_block[index] ^ 0x36U);
+        outer_pad[index] = static_cast<std::uint8_t>(key_block[index] ^ 0x5CU);
+    }
+    std::array<std::uint8_t, kStunMessageIntegritySize> inner_digest{};
+    Sha1Context inner;
+    inner.Update(inner_pad.data(), inner_pad.size());
+    inner.Update(data, length);
+    inner.Final(inner_digest.data());
+    std::array<std::uint8_t, kStunMessageIntegritySize> digest{};
+    Sha1Context outer;
+    outer.Update(outer_pad.data(), outer_pad.size());
+    outer.Update(inner_digest.data(), inner_digest.size());
+    outer.Final(digest.data());
+    return digest;
+}
+
+/// IEEE CRC-32 查表（多项式 0xEDB88320，与 zlib/PNG/STUN FINGERPRINT 一致）。
+constexpr std::array<std::uint32_t, 256> MakeCrc32Table() noexcept {
+    std::array<std::uint32_t, 256> table{};
+    for (std::size_t index = 0; index < table.size(); ++index) {
+        std::uint32_t value = static_cast<std::uint32_t>(index);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            value = ((value & 1U) != 0U) ? ((value >> 1U) ^ 0xEDB88320U) : (value >> 1U);
+        }
+        table[index] = value;
+    }
+    return table;
+}
+
+constexpr std::array<std::uint32_t, 256> kCrc32Table = MakeCrc32Table();
+
+std::uint32_t Crc32Ieee(const std::uint8_t* data, std::size_t length) noexcept {
+    std::uint32_t crc = 0xFFFFFFFFU;
+    for (std::size_t index = 0; index < length; ++index) {
+        crc = kCrc32Table[(crc ^ data[index]) & 0xFFU] ^ (crc >> 8U);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+/// 常量时间比较：不按字节提前返回，避免泄露 HMAC 匹配前缀长度。
+bool ConstantTimeEqual(const std::uint8_t* left, const std::uint8_t* right,
+                       std::size_t length) noexcept {
+    std::uint8_t diff = 0;
+    for (std::size_t index = 0; index < length; ++index) {
+        diff = static_cast<std::uint8_t>(diff | (left[index] ^ right[index]));
+    }
+    return diff == 0;
+}
+
+/// 校验 STUN 头部 + 长度字段 + magic cookie；失败写入 error 并返回 false。
+bool ValidateStunWireHeader(const std::uint8_t* bytes, std::size_t length,
+                            std::string* error) {
+    if (bytes == nullptr || length < kStunHeaderSize) {
+        if (error != nullptr) {
+            *error = "STUN 消息短于 20 字节头部";
+        }
+        return false;
+    }
+    if (length > kStunMaxMessageSize) {
+        if (error != nullptr) {
+            *error = "STUN 消息超过 65535 字节";
+        }
+        return false;
+    }
+    if (ReadU16(bytes + 2) != length - kStunHeaderSize) {
+        if (error != nullptr) {
+            *error = "STUN 长度字段与实际不一致";
+        }
+        return false;
+    }
+    if (ReadU32(bytes + 4) != kStunMagicCookie) {
+        if (error != nullptr) {
+            *error = "STUN magic cookie 不匹配";
+        }
+        return false;
+    }
+    return true;
+}
+
+/// 扫描 TLV 定位第一个 `wanted` 属性；未找到返回 false 且不写 error。
+bool LocateStunAttribute(const std::uint8_t* bytes, std::size_t length,
+                         std::uint16_t wanted, std::size_t* offset,
+                         std::uint16_t* value_length, std::string* error) {
+    std::size_t cursor = kStunHeaderSize;
+    while (cursor < length) {
+        if (length - cursor < 4) {
+            if (error != nullptr) {
+                *error = "STUN 属性头截断";
+            }
+            return false;
+        }
+        const std::uint16_t type = ReadU16(bytes + cursor);
+        const std::uint16_t attribute_length = ReadU16(bytes + cursor + 2);
+        const std::size_t padded =
+            (static_cast<std::size_t>(attribute_length) + 3U) & ~std::size_t{3};
+        if (padded > length - cursor - 4) {
+            if (error != nullptr) {
+                *error = "STUN 属性值或填充截断";
+            }
+            return false;
+        }
+        if (type == wanted) {
+            *offset = cursor;
+            *value_length = attribute_length;
+            return true;
+        }
+        cursor += 4 + padded;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::uint16_t EncodeStunType(std::uint16_t method, StunClass klass) noexcept {
@@ -347,6 +603,180 @@ std::vector<std::uint8_t> SerializeStunMessage(const StunMessage& message, std::
         offset += padded;
     }
     return output;
+}
+
+// 说明：三个校验/签名函数在头文件里已有完整 Doxygen（参数、步骤、失败语义），
+// 这里只保留实现步骤注释，避免两处文档漂移。
+
+std::vector<std::uint8_t> EncodeStunMessage(const StunMessage& message,
+                                            std::string_view integrity_key,
+                                            bool add_fingerprint, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    // step1: 空 key 走旧路径，保证「无 key 时与旧版逐字节一致」。
+    if (integrity_key.empty()) {
+        return SerializeStunMessage(message, error);
+    }
+    if (message.Find(kStunAttributeMessageIntegrity) != nullptr ||
+        message.Find(kStunAttributeFingerprint) != nullptr) {
+        if (error != nullptr) {
+            *error = "消息已包含 MESSAGE-INTEGRITY/FINGERPRINT，拒绝重复签名";
+        }
+        return {};
+    }
+    // step2: 先按旧格式生成基础消息（属性顺序与 padding 全部沿用旧行为）。
+    std::vector<std::uint8_t> base = SerializeStunMessage(message, error);
+    if (base.empty()) {
+        return {};
+    }
+    const std::size_t mi_offset = base.size();
+    const std::size_t mi_size = 4U + kStunMessageIntegritySize;
+    const std::size_t total = mi_offset + mi_size + (add_fingerprint ? 8U : 0U);
+    if (total > kStunMaxMessageSize) {
+        if (error != nullptr) {
+            *error = "带 MESSAGE-INTEGRITY 的 STUN 消息超过 65535 字节";
+        }
+        return {};
+    }
+    // step3: 追加 MI 属性头 + 20 字节零占位值。
+    std::vector<std::uint8_t> output(total, 0);
+    std::memcpy(output.data(), base.data(), base.size());
+    static const std::uint8_t kEmptyIntegrity[kStunMessageIntegritySize] = {};
+    if (WriteAttribute(output.data(), output.size(), mi_offset,
+                       kStunAttributeMessageIntegrity, kEmptyIntegrity,
+                       kStunMessageIntegritySize) == 0) {
+        if (error != nullptr) {
+            *error = "写入 MESSAGE-INTEGRITY 属性失败";
+        }
+        return {};
+    }
+    // step4: length 回填为「MI 末尾 - 20」（不含后面的 FINGERPRINT），再算 HMAC。
+    const std::size_t mi_body_length = mi_offset + 4U;
+    output[2] = static_cast<std::uint8_t>(mi_body_length >> 8U);
+    output[3] = static_cast<std::uint8_t>(mi_body_length & 0xFFU);
+    const auto digest = HmacSha1(integrity_key, output.data(), mi_offset);
+    std::memcpy(output.data() + mi_offset + 4U, digest.data(), digest.size());
+    // step5: FINGERPRINT 必须是最后一个属性，其 length 覆盖完整消息。
+    if (add_fingerprint) {
+        const std::size_t fp_offset = mi_offset + mi_size;
+        static const std::uint8_t kEmptyFingerprint[4] = {};
+        if (WriteAttribute(output.data(), output.size(), fp_offset,
+                           kStunAttributeFingerprint, kEmptyFingerprint,
+                           sizeof(kEmptyFingerprint)) == 0) {
+            if (error != nullptr) {
+                *error = "写入 FINGERPRINT 属性失败";
+            }
+            return {};
+        }
+        const std::size_t body_length = total - kStunHeaderSize;
+        output[2] = static_cast<std::uint8_t>(body_length >> 8U);
+        output[3] = static_cast<std::uint8_t>(body_length & 0xFFU);
+        const std::uint32_t fingerprint =
+            Crc32Ieee(output.data(), fp_offset) ^ kStunFingerprintXor;
+        output[fp_offset + 4U] = static_cast<std::uint8_t>(fingerprint >> 24U);
+        output[fp_offset + 5U] = static_cast<std::uint8_t>((fingerprint >> 16U) & 0xFFU);
+        output[fp_offset + 6U] = static_cast<std::uint8_t>((fingerprint >> 8U) & 0xFFU);
+        output[fp_offset + 7U] = static_cast<std::uint8_t>(fingerprint & 0xFFU);
+    }
+    return output;
+}
+
+bool VerifyMessageIntegrity(const void* data, std::size_t length,
+                            std::string_view integrity_key, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    // step1: 头部与长度语义校验（严格拒绝尾部垃圾与截断）。
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    if (!ValidateStunWireHeader(bytes, length, error)) {
+        return false;
+    }
+    if (integrity_key.empty()) {
+        if (error != nullptr) {
+            *error = "MESSAGE-INTEGRITY 校验需要非空密钥";
+        }
+        return false;
+    }
+    // step2: 定位 MI 属性，长度必须恰好 20 字节。
+    std::size_t mi_offset = 0;
+    std::uint16_t mi_length = 0;
+    if (!LocateStunAttribute(bytes, length, kStunAttributeMessageIntegrity, &mi_offset,
+                             &mi_length, error)) {
+        if (error != nullptr && error->empty()) {
+            *error = "缺少 MESSAGE-INTEGRITY 属性";
+        }
+        return false;
+    }
+    if (mi_length != kStunMessageIntegritySize) {
+        if (error != nullptr) {
+            *error = "MESSAGE-INTEGRITY 长度不是 20";
+        }
+        return false;
+    }
+    // step3: 若线上 length 含 FINGERPRINT，复制前缀并回填为「MI 末尾」。
+    const std::size_t mi_end = mi_offset + 4U + kStunMessageIntegritySize;
+    const std::size_t mi_body_length = mi_end - kStunHeaderSize;
+    std::vector<std::uint8_t> patched;
+    const std::uint8_t* input = bytes;
+    if (ReadU16(bytes + 2) != mi_body_length) {
+        patched.assign(bytes, bytes + mi_offset);
+        patched[2] = static_cast<std::uint8_t>(mi_body_length >> 8U);
+        patched[3] = static_cast<std::uint8_t>(mi_body_length & 0xFFU);
+        input = patched.data();
+    }
+    // step4: HMAC-SHA1 与线上 MI 值做常量时间比较。
+    const auto digest = HmacSha1(integrity_key, input, mi_offset);
+    if (!ConstantTimeEqual(digest.data(), bytes + mi_offset + 4U, digest.size())) {
+        if (error != nullptr) {
+            *error = "MESSAGE-INTEGRITY 校验失败（密钥不匹配或消息被篡改）";
+        }
+        return false;
+    }
+    return true;
+}
+
+bool VerifyStunFingerprint(const void* data, std::size_t length, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    // step1: 头部与 TLV 结构校验。
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    if (!ValidateStunWireHeader(bytes, length, error)) {
+        return false;
+    }
+    // step2: FINGERPRINT 必须是最后一个属性（值 4 字节）。
+    std::size_t fp_offset = 0;
+    std::uint16_t fp_length = 0;
+    if (!LocateStunAttribute(bytes, length, kStunAttributeFingerprint, &fp_offset,
+                             &fp_length, error)) {
+        if (error != nullptr && error->empty()) {
+            *error = "缺少 FINGERPRINT 属性";
+        }
+        return false;
+    }
+    if (fp_length != 4) {
+        if (error != nullptr) {
+            *error = "FINGERPRINT 长度不是 4";
+        }
+        return false;
+    }
+    if (fp_offset + 4U + 4U != length) {
+        if (error != nullptr) {
+            *error = "FINGERPRINT 不是最后一个属性";
+        }
+        return false;
+    }
+    // step3: 对 [0, FP 偏移) 算 IEEE CRC-32，再 xor 0x5354554e 比较。
+    const std::uint32_t expected = ReadU32(bytes + fp_offset + 4U);
+    const std::uint32_t actual = Crc32Ieee(bytes, fp_offset) ^ kStunFingerprintXor;
+    if (actual != expected) {
+        if (error != nullptr) {
+            *error = "FINGERPRINT 校验失败";
+        }
+        return false;
+    }
+    return true;
 }
 
 std::optional<StunMessage> ParseStunMessage(const void* data, std::size_t length,

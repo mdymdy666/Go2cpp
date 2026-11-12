@@ -11,13 +11,20 @@
  *          - 未知属性原样保留（`Find()` 可以取到），不会因为多一个属性而
  *            拒绝整条消息。
  *
- *          **刻意不实现**：
- *          - MESSAGE-INTEGRITY / FINGERPRINT 的校验与生成（需要 HMAC-SHA1
- *            与 CRC32；本模块的 STUN 只用于地址发现与连通性检查，不做鉴权）；
- *          - TURN 的 long-term credential（本模块的 TURN 是自定义中继协议，
- *            不是 RFC 5766 的完整实现）。
+ *          - MESSAGE-INTEGRITY（HMAC-SHA1，RFC 5389 §15.4）的生成与校验；
+ *          - FINGERPRINT（CRC-32 xor 0x5354554e，RFC 5389 §15.5）的生成与校验，
+ *            编码时可选附加（MI 之后、且必须是最后一个属性）。
  *
- *          这两点在 `docs/modules/p2p-nat-traversal.md` 的「限制」一节有说明：
+ *          **刻意不实现**：
+ *          - TURN 的 long-term credential（本模块的 TURN 是自定义中继协议，
+ *            不是 RFC 5766 的完整实现）。短/长期凭证的 key 派生
+ *            （如 MD5(username:realm:password)）由调用方完成，本模块只接受
+ *            已派生好的 HMAC 密钥。
+ *
+ *          MI/FP 只在新接口 `EncodeStunMessage()` / `VerifyMessageIntegrity()` /
+ *          `VerifyStunFingerprint()` 中处理：携带空密钥编码时行为与
+ *          `SerializeStunMessage()` 逐字节一致（不追加校验属性）；解析路径始终把
+ *          MI/FP 当作普通 TLV 属性保留，因此旧报文仍可解析。
  *          部署在公网时应由反向代理/防火墙限制 STUN 服务只被可信网段访问。
  *
  *          类型字段的编码沿 RFC 5389 §6：method 与 class 的比特交错排列，
@@ -52,6 +59,10 @@ inline constexpr std::size_t kStunMaxAttributeValue = 65535;
 inline constexpr std::size_t kStunMaxMessageSize = 65535;
 /// XOR-MAPPED-ADDRESS 端口掩码（RFC 5389 §15.2）。
 inline constexpr std::uint16_t kStunXorPortMask = 0x2112U;
+/// MESSAGE-INTEGRITY 的 HMAC-SHA1 摘要长度（RFC 5389 §15.4）。
+inline constexpr std::size_t kStunMessageIntegritySize = 20;
+/// FINGERPRINT 的 CRC-32 异或掩码（RFC 5389 §15.5：0x5354554e，即 "STUN"）。
+inline constexpr std::uint32_t kStunFingerprintXor = 0x5354554EU;
 
 /// Binding 方法号。
 inline constexpr std::uint16_t kStunMethodBinding = 0x0001U;
@@ -62,7 +73,7 @@ inline constexpr std::uint16_t kStunAttributeMappedAddress = 0x0001U;
 inline constexpr std::uint16_t kStunAttributeChangeRequest = 0x0003U;
 /// USERNAME。
 inline constexpr std::uint16_t kStunAttributeUsername = 0x0006U;
-/// MESSAGE-INTEGRITY（本模块只保留，不校验）。
+/// MESSAGE-INTEGRITY（HMAC-SHA1，RFC 5389 §15.4）。
 inline constexpr std::uint16_t kStunAttributeMessageIntegrity = 0x0008U;
 /// ERROR-CODE。
 inline constexpr std::uint16_t kStunAttributeErrorCode = 0x0009U;
@@ -88,7 +99,7 @@ inline constexpr std::uint16_t kStunAttributeRequestedTransport = 0x0019U;
 inline constexpr std::uint16_t kStunAttributeXorMappedAddress = 0x0020U;
 /// SOFTWARE。
 inline constexpr std::uint16_t kStunAttributeSoftware = 0x8022U;
-/// FINGERPRINT（本模块只保留，不校验）。
+/// FINGERPRINT（CRC-32 xor 0x5354554e，RFC 5389 §15.5）。
 inline constexpr std::uint16_t kStunAttributeFingerprint = 0x8028U;
 /// RESPONSE-ORIGIN（RFC 5780：响应实际使用的源地址）。
 inline constexpr std::uint16_t kStunAttributeResponseOrigin = 0x802BU;
@@ -259,6 +270,110 @@ StunClass DecodeStunClass(std::uint16_t type) noexcept;
  * @return 线格式字节；失败返回空 vector。
  */
 std::vector<std::uint8_t> SerializeStunMessage(const StunMessage& message, std::string* error = nullptr);
+
+/**
+ * @brief 生成带 MESSAGE-INTEGRITY（可选带 FINGERPRINT）的 STUN 线格式。
+ *
+ * @param message [in] 待编码消息；属性按既有顺序写入，MI/FP 追加在末尾。
+ *        调用方的 `attributes` 里**不要**预先放 MI/FP（重复签名会被拒绝）。
+ * @param integrity_key [in] HMAC-SHA1 密钥；空串表示沿用旧行为——不追加
+ *        MI/FP，输出与 `SerializeStunMessage()` 逐字节一致。借用，调用期间有效。
+ * @param add_fingerprint [in] true 时在 MI 之后追加 FINGERPRINT（最后一个属性）；
+ *        false 时消息以 MI 结束。
+ * @param error [out] 失败时写入 UTF-8 原因；可为 nullptr。成功时被清空。
+ *        借用，调用方持有。
+ *
+ * @return
+ * - 非空：可直接发送；同一 key 调用 `VerifyMessageIntegrity()` 必然通过；
+ * - 空：**不要**发送，按 `error` 处理（属性超长、消息超 65535、重复 MI 等）。
+ *
+ * ## 定位
+ * 客户端/服务器生成受保护 STUN 消息的唯一入口。HMAC 的覆盖范围是「消息头 +
+ * 到 MI 之前的全部属性」，计算时头部 length 必须回填为「到 MI 末尾」（不含
+ * FINGERPRINT），否则真实 TURN/STUN 服务器会以 401/438 拒绝；FINGERPRINT
+ * 的 length 则回填为完整消息长度（含 FP）。两者长度语义不同，见 RFC 5769
+ * 附录 A 的向量。
+ *
+ * ## 步骤
+ * step1. 空 key 直接走旧序列化，保证兼容；
+ * step2. 旧序列化生成不含校验属性的基础消息（header length 已正确）；
+ * step3. 追加 MI 属性（type + length=20 + 20 字节零占位），回填 length 为
+ *        「MI 末尾 - 20」；
+ * step4. 对 `[0, MI 偏移)` 做 HMAC-SHA1，20 字节摘要写进 MI 值区；
+ * step5. 需要 FP 时追加 8 字节 FP 属性，回填 length 为「总长 - 20」，
+ *        对 `[0, FP 偏移)` 算 CRC-32 后 xor `0x5354554e` 写入。
+ *
+ * ## 并发/失败语义
+ * - 纯函数：不读写全局可变状态，可任意线程并发调用；
+ * - 失败原子性：返回空 vector 时不修改 `message`，也不返回半成品；
+ * - 不变量：成功且 `add_fingerprint=false` 时，最后 24 字节必是 MI；
+ *   成功且 `add_fingerprint=true` 时，最后 8 字节必是 FP，FP 之前 24 字节
+ *   必是 MI；中间不会有其它属性。
+ */
+std::vector<std::uint8_t> EncodeStunMessage(const StunMessage& message,
+                                            std::string_view integrity_key,
+                                            bool add_fingerprint = false,
+                                            std::string* error = nullptr);
+
+/**
+ * @brief 校验 STUN 消息的 MESSAGE-INTEGRITY（HMAC-SHA1）。
+ *
+ * @param data [in] 收到的完整线格式；可为 nullptr（直接返回 false）。
+ *        借用，只在调用期间读取。
+ * @param length [in] 字节数；必须与头部 length 字段严格满足
+ *        `length == 20 + 头部 length`，否则视为畸形消息。
+ * @param integrity_key [in] 与发送方一致的 HMAC 密钥；空串直接失败
+ *        （STUN 没有「空密钥」的凭证用法）。借用，调用期间有效。
+ * @param error [out] 失败原因（缺 MI / 长度错误 / 格式错误 / 校验不匹配）；
+ *        可为 nullptr。成功时被清空。
+ *
+ * @return
+ * - true：MI 存在且长度为 20、消息头/属性 TLV 结构合法、HMAC 逐字节相等；
+ * - false：缺 MI、格式错误、密钥不匹配或消息被篡改。
+ *   调用方**必须丢弃**该报文（鉴权失败不是「可忽略」）。
+ *
+ * ## 定位
+ * 鉴权唯一判定点。允许 MI 之后跟着 FINGERPRINT（RFC 5389 允许的唯一后继
+ * 属性）：计算 HMAC 时把 length 回填为「MI 末尾」而不是线上完整长度，
+ * 否则与 RFC 5769 向量及真实服务器不一致；MI 之后的其它属性按 RFC 忽略。
+ *
+ * ## 步骤
+ * step1. 校验头部长度字段、magic cookie 与 TLV/填充边界；
+ * step2. 线性扫描定位第一个 MESSAGE-INTEGRITY，长度必须为 20；
+ * step3. 线上 length 含 FINGERPRINT 时复制前缀并把 length 回填为 MI 末尾；
+ * step4. 计算 HMAC-SHA1，与 MI 值做常量时间比较。
+ *
+ * ## 并发/失败语义
+ * - 纯函数：可并发调用，不修改输入缓冲区；
+ * - 只读 `[0, MI 末尾)`，MI 之后只做 TLV 结构校验；
+ * - 不变量：返回 true 时，同 key 重算的 HMAC 与 MI 值相等。
+ */
+bool VerifyMessageIntegrity(const void* data, std::size_t length,
+                            std::string_view integrity_key, std::string* error = nullptr);
+
+/**
+ * @brief 校验 STUN 消息末尾的 FINGERPRINT（CRC-32 xor 0x5354554e）。
+ *
+ * @param data [in] 收到的完整线格式；可为 nullptr（直接返回 false）。
+ * @param length [in] 字节数；必须与头部 length 字段一致。
+ * @param error [out] 失败原因；可为 nullptr。成功时被清空。
+ * @return true：FP 存在、长度 4、是最后一个属性且 CRC 匹配；
+ *         false：缺 FP、位置错误或 CRC 不匹配。
+ *
+ * ## 定位
+ * FINGERPRINT 是传输完整性提示而非鉴权：攻击者可伪造，只用于快速区分
+ * STUN 与其它 UDP 流量、发现链路上的位翻转。与 MI 独立校验。
+ *
+ * ## 步骤
+ * step1. 校验头部与 TLV 结构；
+ * step2. 定位 FINGERPRINT，长度必须 4 且必须位于消息末尾；
+ * step3. 对 `[0, FP 偏移)` 算 IEEE CRC-32、xor 掩码后与线上值比较。
+ *
+ * ## 并发/失败语义
+ * - 纯函数、无分配、不修改输入；
+ * - 失败时 `error` 给出可日志化的原因。
+ */
+bool VerifyStunFingerprint(const void* data, std::size_t length, std::string* error = nullptr);
 
 /**
  * @brief 反序列化一条 STUN 消息。

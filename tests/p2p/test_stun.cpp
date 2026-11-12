@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "go2cpp/p2p/endpoint.hpp"
@@ -56,6 +57,81 @@ using go2cpp::p2p::test::MockNat;
 using go2cpp::p2p::test::NatBehavior;
 using go2cpp::p2p::test::NatBehaviorName;
 using Clock = std::chrono::steady_clock;
+
+/// 把十六进制字符串转成字节；奇数长度或非法字符返回空 vector。
+std::vector<std::uint8_t> HexToBytes(std::string_view text) {
+    const auto nibble = [](char value) -> int {
+        if (value >= '0' && value <= '9') {
+            return value - '0';
+        }
+        if (value >= 'a' && value <= 'f') {
+            return value - 'a' + 10;
+        }
+        if (value >= 'A' && value <= 'F') {
+            return value - 'A' + 10;
+        }
+        return -1;
+    };
+    if (text.size() % 2U != 0U) {
+        return {};
+    }
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(text.size() / 2U);
+    for (std::size_t index = 0; index < text.size(); index += 2U) {
+        const int high = nibble(text[index]);
+        const int low = nibble(text[index + 1U]);
+        if (high < 0 || low < 0) {
+            return {};
+        }
+        bytes.push_back(static_cast<std::uint8_t>((high << 4U) | low));
+    }
+    return bytes;
+}
+
+/// RFC 5769 §2.1 的 108 字节样本请求（带 MI + FINGERPRINT）。
+std::vector<std::uint8_t> Rfc5769Request() {
+    return HexToBytes(
+        "000100582112a442b7e7a701bc34d686fa87dfae"
+        "802200105354554e207465737420636c69656e74"
+        "002400046e0001ff"
+        "80290008932ff9b151263b36"
+        "000600096576746a3a68367659202020"
+        "000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2"
+        "80280004e57a3bcf");
+}
+
+/// RFC 5769 §2.2 的 80 字节 IPv4 样本响应（带 MI + FINGERPRINT）。
+std::vector<std::uint8_t> Rfc5769ResponseV4() {
+    return HexToBytes(
+        "0101003c2112a442b7e7a701bc34d686fa87dfae"
+        "8022000b7465737420766563746f7220"
+        "002000080001a147e112a643"
+        "000800142b91f599fd9e90c38c7489f92af9ba53f06be7d7"
+        "80280004c07d4c96");
+}
+
+/// RFC 5769 §2.3 的 92 字节 IPv6 样本响应（带 MI + FINGERPRINT）。
+std::vector<std::uint8_t> Rfc5769ResponseV6() {
+    return HexToBytes(
+        "010100482112a442b7e7a701bc34d686fa87dfae"
+        "8022000b7465737420766563746f7220"
+        "002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d9"
+        "00080014a382954e4be67bf11784c97c8292c275bfe3ed41"
+        "80280004c8fb0b4c");
+}
+
+/// RFC 5769 §2.4 的 116 字节 long-term 凭证请求（只有 MI，没有 FINGERPRINT）。
+std::vector<std::uint8_t> Rfc5769LongTerm() {
+    return HexToBytes(
+        "000100602112a44278ad3433c6ad72c029da412e"
+        "00060012e3839ee38388e383aae38383e382afe382b90000"
+        "0015001c662f2f3439396b39353464364f4c33346f4c39465354767936347341"
+        "0014000b6578616d706c652e6f726700"
+        "00080014f67024656dd64a3e02b8e0712e85c9a28ca89666");
+}
+
+/// RFC 5769 §2.1/§2.2/§2.3 使用的短凭证密码。
+constexpr std::string_view kRfc5769Password = "VOkJxbRl1RmTxUk/WvJxBt";
 
 bool AlternateLoopbackUsable() {
     UdpTransportConfig config;
@@ -439,6 +515,139 @@ void TestRandomFuzz() {
     }
 }
 
+void TestMessageIntegrity() {
+    const std::string key = "VOkJxbRl1RmTxUk/WvJxBt";
+    StunMessage message = StunMessage::MakeBindingRequest();
+    message.transaction_id = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    P2P_CHECK(message.AddString(go2cpp::p2p::kStunAttributeUsername, "evtj:h6vY"));
+
+    // ① 兼容：空 key 与旧版逐字节一致；无 MI 的旧报文 Verify 返回 false 而不崩溃。
+    const std::vector<std::uint8_t> legacy = go2cpp::p2p::SerializeStunMessage(message);
+    P2P_CHECK(!legacy.empty());
+    P2P_CHECK(go2cpp::p2p::EncodeStunMessage(message, "") == legacy);
+    P2P_CHECK(go2cpp::p2p::ParseStunMessage(legacy.data(), legacy.size()).has_value());
+    std::string error;
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(legacy.data(), legacy.size(), key, &error));
+    P2P_CHECK(!error.empty());
+    P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(legacy.data(), legacy.size(), &error));
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(nullptr, 0, key, &error));
+    P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(nullptr, 0, &error));
+
+    // ② 同 key 编码 → 校验通过（只带 MI）。
+    const std::vector<std::uint8_t> signed_mi = go2cpp::p2p::EncodeStunMessage(message, key);
+    P2P_CHECK(signed_mi.size() == legacy.size() + 24);
+    P2P_CHECK(go2cpp::p2p::VerifyMessageIntegrity(signed_mi.data(), signed_mi.size(), key, &error));
+    P2P_CHECK(error.empty());
+    P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(signed_mi.data(), signed_mi.size(), &error));
+    // ③ 错误 key / 空 key 必须失败。
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(signed_mi.data(), signed_mi.size(),
+                                                   "wrong-key", &error));
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(signed_mi.data(), signed_mi.size(), "", &error));
+
+    // ④ MI + FINGERPRINT：最后一个属性必须是 FP，倒数 24 字节必须是 MI。
+    const std::vector<std::uint8_t> signed_both =
+        go2cpp::p2p::EncodeStunMessage(message, key, true);
+    P2P_CHECK(signed_both.size() == legacy.size() + 32);
+    P2P_CHECK(go2cpp::p2p::VerifyMessageIntegrity(signed_both.data(), signed_both.size(), key,
+                                                  &error));
+    P2P_CHECK(go2cpp::p2p::VerifyStunFingerprint(signed_both.data(), signed_both.size(), &error));
+    const std::size_t fp_offset = signed_both.size() - 8U;
+    const std::size_t mi_offset = signed_both.size() - 32U;
+    P2P_CHECK(signed_both[mi_offset] == 0x00U && signed_both[mi_offset + 1U] == 0x08U);
+    P2P_CHECK(signed_both[mi_offset + 2U] == 0x00U && signed_both[mi_offset + 3U] == 0x14U);
+    P2P_CHECK(signed_both[fp_offset] == 0x80U && signed_both[fp_offset + 1U] == 0x28U);
+    P2P_CHECK(signed_both[fp_offset + 2U] == 0x00U && signed_both[fp_offset + 3U] == 0x04U);
+
+    // 解析路径把 MI/FP 当作普通属性保留（旧报文兼容性不受影响）。
+    const auto parsed = go2cpp::p2p::ParseStunMessage(signed_both.data(), signed_both.size());
+    P2P_CHECK(parsed.has_value());
+    if (parsed.has_value()) {
+        const auto* parsed_mi = parsed->Find(go2cpp::p2p::kStunAttributeMessageIntegrity);
+        const auto* parsed_fp = parsed->Find(go2cpp::p2p::kStunAttributeFingerprint);
+        P2P_CHECK(parsed_mi != nullptr && parsed_mi->value.size() == 20);
+        P2P_CHECK(parsed_fp != nullptr && parsed_fp->value.size() == 4);
+        P2P_CHECK(parsed->Find(go2cpp::p2p::kStunAttributeSoftware) != nullptr);
+    }
+
+    // ⑤ 篡改 MI 覆盖区内任一字节（含头部/属性/MI 值）都必须失败。
+    for (std::size_t index = 0; index < fp_offset; ++index) {
+        std::vector<std::uint8_t> tampered = signed_both;
+        tampered[index] ^= 0x01U;
+        P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(tampered.data(), tampered.size(), key,
+                                                       &error));
+    }
+    // 篡改 FINGERPRINT 的头或值必须被 FP 校验发现。
+    for (std::size_t index = fp_offset; index < signed_both.size(); ++index) {
+        std::vector<std::uint8_t> tampered = signed_both;
+        tampered[index] ^= 0x01U;
+        P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(tampered.data(), tampered.size(), &error));
+    }
+    // 截断到任意长度都不得通过（也不得越界读取）。
+    for (std::size_t length = 0; length < signed_both.size(); ++length) {
+        P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(signed_both.data(), length, key, &error));
+    }
+}
+
+void TestRfc5769Vectors() {
+    const auto request = Rfc5769Request();
+    const auto response_v4 = Rfc5769ResponseV4();
+    const auto response_v6 = Rfc5769ResponseV6();
+    const auto long_term = Rfc5769LongTerm();
+    P2P_CHECK(request.size() == 108);
+    P2P_CHECK(response_v4.size() == 80);
+    P2P_CHECK(response_v6.size() == 92);
+    P2P_CHECK(long_term.size() == 116);
+
+    struct Vector {
+        const std::vector<std::uint8_t>* wire;
+        bool has_fingerprint;
+        const char* name;
+    };
+    const Vector vectors[] = {
+        {&request, true, "RFC 5769 2.1 请求"},
+        {&response_v4, true, "RFC 5769 2.2 IPv4 响应"},
+        {&response_v6, true, "RFC 5769 2.3 IPv6 响应"},
+    };
+    for (const Vector& vector : vectors) {
+        const std::vector<std::uint8_t>& wire = *vector.wire;
+        std::string error;
+        const std::string label = std::string(vector.name) + " MESSAGE-INTEGRITY";
+        P2P_CHECK_MSG(
+            go2cpp::p2p::VerifyMessageIntegrity(wire.data(), wire.size(), kRfc5769Password, &error),
+            (label + " 校验失败：" + error).c_str());
+        const std::string fp_label = std::string(vector.name) + " FINGERPRINT";
+        if (vector.has_fingerprint) {
+            P2P_CHECK_MSG(go2cpp::p2p::VerifyStunFingerprint(wire.data(), wire.size(), &error),
+                          (fp_label + " 校验失败：" + error).c_str());
+        }
+        P2P_CHECK(go2cpp::p2p::ParseStunMessage(wire.data(), wire.size()).has_value());
+        P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(wire.data(), wire.size(), "bad-key", &error));
+    }
+
+    // 2.4 的 long-term key = MD5(username ":" realm ":" SASLprep(password))，
+    // 由调用方派生；本模块只消费结果。key 由 Python hashlib 计算后硬编码。
+    const std::uint8_t long_term_key[16] = {0xe8, 0xca, 0x7a, 0xd5, 0x9d, 0x5e, 0xb0, 0x51,
+                                            0x8e, 0x31, 0x29, 0x11, 0xd2, 0xda, 0xb2, 0xa9};
+    const std::string_view long_term_key_view(
+        reinterpret_cast<const char*>(long_term_key), sizeof(long_term_key));
+    std::string error;
+    // 用短凭证密码校验 long-term 向量必须失败（密钥确实不是同一个）。
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(long_term.data(), long_term.size(),
+                                                   kRfc5769Password, &error));
+    P2P_CHECK(go2cpp::p2p::VerifyMessageIntegrity(long_term.data(), long_term.size(),
+                                                  long_term_key_view, &error));
+    P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(long_term.data(), long_term.size(), &error));
+
+    // 对 RFC 向量做单字节篡改：MI 值与 FP 值都必须被对应校验拒绝。
+    std::vector<std::uint8_t> tampered = request;
+    tampered[80] ^= 0x01U;  // MI 值从偏移 80 开始（76 + 4）。
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(tampered.data(), tampered.size(),
+                                                   kRfc5769Password, &error));
+    tampered = request;
+    tampered[104] ^= 0x01U;  // FP 值从偏移 104 开始（100 + 4）。
+    P2P_CHECK(!go2cpp::p2p::VerifyStunFingerprint(tampered.data(), tampered.size(), &error));
+}
+
 void TestRelayServerProtocol() {
     // 中继协议的最小往返：经 UdpTransport 直接发一条 Allocate，验证服务器响应。
     // 完整的 RelayClient 生命周期在 test_p2p.cpp 覆盖。
@@ -469,6 +678,8 @@ int main() {
     TestNatTypes();
     TestStunStress();
     TestRandomFuzz();
+    TestMessageIntegrity();
+    TestRfc5769Vectors();
     TestRelayServerProtocol();
     return p2p_test::Summary("test_stun");
 }
