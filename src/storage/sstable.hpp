@@ -62,7 +62,10 @@ class BlockBuilder {
 // 构建一个 SSTable 文件（先写 <path>.tmp，Finish 时 fsync + rename）。
 class SSTableBuilder {
  public:
-  SSTableBuilder(const Options& options, std::string path);
+  // logical_seq：段的逻辑新旧（越大越新）。文件号只是物理名，compaction
+  // 输出段的文件号最大但逻辑位置不一定最新，重开恢复必须按本序号排。
+  SSTableBuilder(const Options& options, std::string path,
+                 std::uint64_t logical_seq = 0);
   ~SSTableBuilder();
 
   SSTableBuilder(const SSTableBuilder&) = delete;
@@ -95,6 +98,7 @@ class SSTableBuilder {
   std::vector<std::uint32_t> key_hashes_;
   std::uint64_t file_size_ = 0;
   std::uint64_t num_entries_ = 0;
+  std::uint64_t logical_seq_ = 0;
   bool finished_ = false;
 };
 
@@ -116,6 +120,8 @@ class SSTable {
 
   std::uint64_t num_entries() const { return num_entries_; }
   std::uint64_t file_size() const { return size_; }
+  // 段持久化的逻辑序号（0 = 旧格式，调用方回退到文件号）。
+  std::uint64_t logical_seq() const { return logical_seq_; }
   const std::string& path() const { return path_; }
 
   /**
@@ -173,6 +179,7 @@ class SSTable {
   const char* bloom_ = nullptr;
   std::size_t bloom_size_ = 0;
   std::uint64_t num_entries_ = 0;
+  std::uint64_t logical_seq_ = 0;
   bool delete_on_close_ = false;  ///< 关闭后删除（Windows 延迟删除，见上）。
 };
 

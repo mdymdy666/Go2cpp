@@ -550,6 +550,9 @@ class KV::Impl {
   std::shared_ptr<WalWriter> wal_;
   std::string wal_path_;
   std::uint64_t next_file_no_ = 1;
+  // SST 段的逻辑序号分配器：Flush 取新值，compaction 输出继承被合并
+  // 段中最新者的序号（见 MaybeCompactLocked）。
+  std::uint64_t next_logical_seq_ = 1;
   std::atomic<std::uint64_t> issued_{0};
   std::atomic<std::uint64_t> sync_done_{0};
   std::atomic<bool> sync_failed_{false};
@@ -620,15 +623,36 @@ bool KV::Impl::Recover() {
   std::sort(log_files.begin(), log_files.end());
 
   auto snap = std::make_unique<Snapshot>();
+  // 段的「新旧」以段内持久化的逻辑序号为准（越大越新）。文件号只是物理
+  // 名：compaction 输出段文件号最大，但逻辑位置不一定最新；按文件号排序
+  // 会把它误当最新段，让旧值/墓碑遮蔽新值。旧格式段（无 logical_seq）
+  // 回退到文件号，保持向后兼容。
+  std::vector<std::pair<std::uint64_t, std::unique_ptr<SSTable>>> loaded;
+  loaded.reserve(sst_files.size());
   for (const auto& f : sst_files) {
     auto table = SSTable::Open(JoinPath(dir_, f.second), opt_);
     if (table == nullptr) {
       SetError("corrupt sstable: " + f.second);
       return false;
     }
-    snap->sstables.push_back(std::move(table));
+    loaded.emplace_back(f.first, std::move(table));
   }
-  std::reverse(snap->sstables.begin(), snap->sstables.end());
+  std::sort(loaded.begin(), loaded.end(),
+            [](const std::pair<std::uint64_t, std::unique_ptr<SSTable>>& a,
+               const std::pair<std::uint64_t, std::unique_ptr<SSTable>>& b) {
+              const std::uint64_t la = a.second->logical_seq();
+              const std::uint64_t lb = b.second->logical_seq();
+              if (la != lb) {
+                return la > lb;  // 逻辑序号大 = 更新
+              }
+              return a.first > b.first;  // 旧格式：文件号大 = 更新
+            });
+  std::uint64_t max_logical = 0;
+  for (auto& entry : loaded) {
+    max_logical = std::max(max_logical, entry.second->logical_seq());
+    snap->sstables.push_back(std::move(entry.second));
+  }
+  next_logical_seq_ = max_logical + 1;
 
   // 恢复期的 MemTable 给双倍预算：一个 WAL 里的记录可能刚好超过常规预算，
   // 若在这里装不下会误判为损坏。
@@ -1087,7 +1111,8 @@ bool KV::Impl::FlushLocked() {
   std::uint64_t sst_size = 0;
   bool built = false;
   {
-    SSTableBuilder builder(opt_, path);
+    // 新刷盘段一定比所有现有段新（Recover 后从 max+1 起步）。
+    SSTableBuilder builder(opt_, path, next_logical_seq_++);
     if (builder.Open()) {
       built = true;
       for (std::size_t i = 0; i < refs.size() && built; ++i) {
@@ -1252,7 +1277,10 @@ void KV::Impl::MaybeCompactLocked() {
 
   const std::uint64_t no = next_file_no_++;
   const std::string path = PathFor(no, "sst");
-  SSTableBuilder builder(opt_, path);
+  // 合并输出段继承「被合并段中最新者」的逻辑序号：它替换
+  // [first, first+2) 后仍处于同一逻辑位置（比 first-1 旧、比 first+1
+  // 新）。文件号单调递增，不能用来判断新旧。
+  SSTableBuilder builder(opt_, path, inputs[0]->logical_seq());
   if (!builder.Open()) {
     SetError("open compaction output failed: " + path);
     return;

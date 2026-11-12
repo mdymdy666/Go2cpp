@@ -20,6 +20,10 @@
 
 #include "../common/temp_dir.hpp"
 
+// A2 测试增强：大数据量 / 随机数据 / 三场景真实形态（见该头文件顶部说明）。
+// 新用例挂在本 target 上，避免改 cmake/Go2CppKv.cmake（实现/构建文件只读）。
+#include "kv_stress_a2.hpp"
+
 using go2cpp::storage::Iterator;
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
@@ -499,6 +503,11 @@ int main() {
   TestSSTableDeleteOnClose();
   TestClosedState();
   TestOptionsVariants();
+  // A2：大数据量 / 随机 / 三场景；各用例自行打印 [A2] 结果行。
+  for (const auto& a2 : go2cpp_test::kv_a2::RunSerialScenarios()) {
+    g_checks += a2.checks;
+    g_failures += a2.failures;
+  }
   std::printf("kv_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

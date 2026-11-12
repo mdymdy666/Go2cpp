@@ -28,6 +28,9 @@ int main() {
 
 #include "../common/temp_dir.hpp"
 
+// A2 项 4：并发写 + 慢读 + 中途 Close/重开 + 可控失败（磁盘满/只读目录）。
+#include "kv_stress_concurrent.hpp"
+
 using go2cpp::storage::KV;
 using go2cpp::storage::Options;
 
@@ -341,6 +344,12 @@ int main() {
   TestIterateWhileWriting();
   TestGetDuringFlush();
   TestStatsDuringFlush();
+  // A2 项 4：混合真实模拟；结果行由 kv_stress_concurrent.hpp 打印。
+  {
+    const auto a2 = go2cpp_test::kv_a2::RunMixedConcurrentAndFaults();
+    g_checks += a2.checks;
+    g_failures += a2.failures;
+  }
   std::printf("kv_concurrent_test: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;

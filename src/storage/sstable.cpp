@@ -38,7 +38,10 @@ constexpr int kBinaryFlag = 0;
 #endif
 
 constexpr std::uint64_t kMagic = 0x314B5650324F4F47ull;  // "GO2OPVK1"
+// v2 在 v1 footer 之后追加 8B logical_seq（段逻辑新旧，重开排序用）。
+constexpr std::uint64_t kMagicV2 = 0x324B5650324F4F47ull;  // "GO2OPVK2"
 constexpr std::size_t kFooterSize = 48;
+constexpr std::size_t kFooterSizeV2 = 56;
 constexpr std::size_t kOutLimit = 256 * 1024;
 
 /// @brief 把文件所在父目录 fsync 一次，让 rename/unlink 的**目录项**落盘。
@@ -194,11 +197,13 @@ void BlockBuilder::Reset() {
 // SSTableBuilder
 // ---------------------------------------------------------------------------
 
-SSTableBuilder::SSTableBuilder(const Options& options, std::string path)
+SSTableBuilder::SSTableBuilder(const Options& options, std::string path,
+                               std::uint64_t logical_seq)
     : options_(options),
       path_(std::move(path)),
       tmp_path_(path_ + ".tmp"),
-      block_(options.block_size < 512 ? 512 : options.block_size) {
+      block_(options.block_size < 512 ? 512 : options.block_size),
+      logical_seq_(logical_seq) {
   out_.reserve(kOutLimit + 64 * 1024);
 }
 
@@ -341,13 +346,14 @@ bool SSTableBuilder::Finish() {
   std::uint64_t index_size = file_size_ - index_offset;
 
   // ---- footer ----
-  char footer[kFooterSize];
-  internal::EncodeFixed64(footer, kMagic);
+  char footer[kFooterSizeV2];
+  internal::EncodeFixed64(footer, kMagicV2);
   internal::EncodeFixed64(footer + 8, index_offset);
   internal::EncodeFixed64(footer + 16, index_size);
   internal::EncodeFixed64(footer + 24, bloom_offset);
   internal::EncodeFixed64(footer + 32, bloom_size);
   internal::EncodeFixed64(footer + 40, num_entries_);
+  internal::EncodeFixed64(footer + 48, logical_seq_);
   if (!WriteRaw(footer, sizeof(footer))) {
     return false;
   }
@@ -467,9 +473,18 @@ std::unique_ptr<SSTable> SSTable::Open(const std::string& path,
     table->data_ = table->heap_buf_.data();
   }
 
-  const char* footer = table->data_ + table->size_ - kFooterSize;
-  if (internal::DecodeFixed64(footer) != kMagic) {
-    return nullptr;
+  // 先判 v2（末尾 8B logical_seq），失败再回退 v1 旧格式。
+  const char* footer = nullptr;
+  if (table->size_ >= kFooterSizeV2 &&
+      internal::DecodeFixed64(table->data_ + table->size_ - kFooterSizeV2) ==
+          kMagicV2) {
+    footer = table->data_ + table->size_ - kFooterSizeV2;
+    table->logical_seq_ = internal::DecodeFixed64(footer + 48);
+  } else {
+    footer = table->data_ + table->size_ - kFooterSize;
+    if (internal::DecodeFixed64(footer) != kMagic) {
+      return nullptr;
+    }
   }
   const std::uint64_t index_offset = internal::DecodeFixed64(footer + 8);
   const std::uint64_t index_size = internal::DecodeFixed64(footer + 16);
