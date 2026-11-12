@@ -23,6 +23,12 @@
    判据：比值 ≤ 1.5 且不显著高于同类库视为合适；
 4. 证据：时间之外给**指令数（objdump）**/ IPC 或 cache-miss（perf 或 callgrind）；
 5. 对比：**≥2 个工业库 × 5 维**（性能/功能/正确性/扩展性/易用性）；收益 <5% 且增复杂度 → 拒绝。
+6. **硬件级优化（用户 2026-11-12 指示）**：SIMD（SSE2/AVX2/AVX-512）、SWAR（8 字节批量）、
+   指令替换（imul→lea、除法→倒数乘）、分支消除（cmov/位运算）、prefetch、PGO/BOLT；
+   **强制**：运行时 `__builtin_cpu_supports` 能力检测 + 标量回落（不给只支持 AVX-512 的二进制）；
+   SIMD 改动必须给「前后指令数 + 正确性对拍（全量 + 随机 10 万）」；收益 <5% 或 CV>5% 回滚并记录。
+   本轮已识别候选：tools ParseInt（3.38×）/Sprintf（1.542×）、kv Get 热点、logging 格式化、
+   distributed trace hex 解析、bento 1KB 帧拷贝。
 
 ### A4 正确性
 - 每模块 **≥3 次独立审查**（不同 agent、不共享上下文）；
