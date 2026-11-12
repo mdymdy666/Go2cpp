@@ -63,6 +63,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -361,7 +362,7 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
         }
         return;
     } else if constexpr (std::is_same_v<Value, bool>) {
-        const std::string text = value ? "true" : "false";
+        const std::string_view text = value ? "true" : "false";
         if (verb == 'v' || verb == 't') {
             PadToWidth(out, text, spec, false);
         } else if (verb == 'q') {
@@ -371,7 +372,7 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
         } else if (verb == 's') {
             PadToWidth(out, text, spec, false);
         } else {
-            out += "%!" + std::string(1, verb) + "(bool=" + text + ")";
+            out += "%!" + std::string(1, verb) + "(bool=" + std::string(text) + ")";
         }
         return;
     } else if constexpr (std::is_integral_v<Value>) {
@@ -435,6 +436,14 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
             sign = "+";
         } else if (spec.space) {
             sign = " ";
+        }
+        // 无宽度、无正号/空格 flag 的常见整数（`%d`/`%v`）直接写尾部：
+        // 避免 `sign + prefix + text` 的中间 string 构造；有宽度时仍走 PadToWidth。
+        if (spec.width <= 0 && !spec.plus && !spec.space) {
+            if (negative) out.push_back('-');
+            if (!prefix.empty()) out.append(prefix);
+            out.append(text);
+            return;
         }
         const std::string body = sign + prefix + text;
         // 零填充插在「符号+前缀」之后（%#08x 255 -> 0x000000ff），
@@ -579,17 +588,25 @@ void DispatchArg(const Tuple& tuple, std::size_t index, const FormatSpec& spec,
 template <typename... Args>
 std::string FormatImpl(std::string_view format, const Args&... args) {
     std::string out;
+    // 预留一次分配到常见输出规模：普通字符数 + 每个参数 16 字节的数值/布尔余量。
+    // 不足时仍由 std::string 正常增长，仅把 2 次重分配（15→30→60）降到 1 次。
+    out.reserve(format.size() + 16 * sizeof...(Args));
     const auto tuple = std::tie(args...);
     std::size_t argument = 0;
     std::size_t index = 0;
     while (index < format.size()) {
-        const char ch = format[index];
-        if (ch != '%') {
-            out.push_back(ch);
-            ++index;
-            continue;
+        // 普通字符段整段 append（memchr 找下一个 '%'），避免逐字符 push_back 的容量检查。
+        const void* const found =
+            std::memchr(format.data() + index, '%', format.size() - index);
+        const std::size_t percent_at =
+            found ? static_cast<std::size_t>(static_cast<const char*>(found) - format.data())
+                  : format.size();
+        if (percent_at > index) {
+            out.append(format.data() + index, percent_at - index);
+            index = percent_at;
+            if (index == format.size()) break;
         }
-        ++index;
+        ++index;   // 跳过 '%'
         if (index < format.size() && format[index] == '%') {
             out.push_back('%');
             ++index;

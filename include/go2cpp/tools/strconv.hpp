@@ -59,6 +59,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -137,6 +138,155 @@ inline int DigitValue(char c, int base) noexcept {
     else if (c >= 'A' && c <= 'Z') value = c - 'A' + 10;
     if (value < 0 || value >= base) return -1;
     return value;
+}
+
+/**
+ * @brief 判断 8 字节块（小端读入）是否全为 ASCII 数字 `'0'..'9'`（SWAR）。
+ *
+ * @param chunk [in] `memcpy` 自输入文本的 8 字节；调用方保证可读 8 字节。
+ * @return true 表示 8 个字节全部落在 `'0'..'9'`；否则返回 false（交由标量路径判定错误类型）。
+ *
+ * ## 步骤
+ * step1. 先查最高位：任一字节 >= 0x80 都不是十进制数字（同时排除 UTF-8 多字节）；
+ * step2. 每字节 `| 0x80` 后减 `'0'`：消除跨字节借位，`'0'..'9'` 落在 `0x80..0x89`；
+ * step3. 两次高位判定：减 `'0'` 后高位为 0 => 字节 < `'0'`；再减 `':'` 后高位为 1 => 字节 > `'9'`。
+ *
+ * ## 并发/失败语义
+ * 纯函数、无分配、无异常（`noexcept`）；对任意 8 字节输入都返回确定的布尔值。
+ */
+inline bool IsEightAsciiDigits(std::uint64_t chunk) noexcept {
+    constexpr std::uint64_t kHighBits = 0x8080808080808080ULL;
+    if ((chunk & kHighBits) != 0) return false;                   // 非 ASCII
+    const std::uint64_t biased = (chunk | kHighBits) - 0x3030303030303030ULL;
+    if ((biased & kHighBits) != kHighBits) return false;          // 存在 < '0'
+    return ((biased - 0x0A0A0A0A0A0A0A0AULL) & kHighBits) == 0;   // 存在 > '9'
+}
+
+/**
+ * @brief 把 8 个 ASCII 数字（小端）折叠为 0..99999999 的数值（SWAR）。
+ *
+ * @param chunk [in] 8 字节，必须已由 `IsEightAsciiDigits()` 判定为全数字。
+ * @return 8 位十进制数值，`d0*10^7 + ... + d7`（`d0` 是低地址字节，即文本首字符）。
+ *
+ * ## 步骤
+ * step1. 每字节减 `'0'` 得到 0..9（无借位，调用方已保证）；
+ * step2. `v*10 + (v>>8)`：每字节变成相邻两位数字的十进制值 0..99；
+ * step3. 掩码取出字节 0/4 与 2/6，用 `100 + 10^6<<32`、`1 + 10^4<<32` 两个常数乘加，
+ *        右移 32 位即得 8 位结果（各中间项 < 2^32，无溢出）。
+ */
+inline std::uint32_t EightAsciiDigitsValue(std::uint64_t chunk) noexcept {
+    std::uint64_t value = chunk - 0x3030303030303030ULL;   // 每字节 0..9
+    value = (value * 10) + (value >> 8);                   // 每字节 0..99
+    constexpr std::uint64_t kMask = 0x000000FF000000FFULL;
+    constexpr std::uint64_t kMul1 = 0x000F424000000064ULL;  // 100 + (1000000 << 32)
+    constexpr std::uint64_t kMul2 = 0x0000271000000001ULL;  // 1   + (10000  << 32)
+    const std::uint64_t combined =
+        (((value & kMask) * kMul1) + (((value >> 16) & kMask) * kMul2)) >> 32;
+    return static_cast<std::uint32_t>(combined);
+}
+
+/**
+ * @brief 判断 4 字节块（小端读入）是否全为 ASCII 数字 `'0'..'9'`（SWAR）。
+ *
+ * @param chunk [in] `memcpy` 自输入文本的 4 字节；调用方保证可读 4 字节。
+ * @return true 表示 4 个字节全部落在 `'0'..'9'`。
+ *
+ * ## 并发/失败语义
+ * 纯函数、`noexcept`、无分配。
+ */
+inline bool IsFourAsciiDigits(std::uint32_t chunk) noexcept {
+    constexpr std::uint32_t kHighBits = 0x80808080U;
+    if ((chunk & kHighBits) != 0) return false;                   // 非 ASCII
+    const std::uint32_t biased = (chunk | kHighBits) - 0x30303030U;
+    if ((biased & kHighBits) != kHighBits) return false;          // 存在 < '0'
+    return ((biased - 0x0A0A0A0AU) & kHighBits) == 0;             // 存在 > '9'
+}
+
+/**
+ * @brief 把 4 个 ASCII 数字（小端）折叠为 0..9999 的数值（SWAR）。
+ *
+ * @param chunk [in] 4 字节，必须已由 `IsFourAsciiDigits()` 判定为全数字。
+ * @return 4 位十进制数值，`d0*10^3 + d1*10^2 + d2*10 + d3`。
+ */
+inline std::uint32_t FourAsciiDigitsValue(std::uint32_t chunk) noexcept {
+    std::uint32_t value = chunk - 0x30303030U;   // 每字节 0..9
+    value = (value * 10) + (value >> 8);         // byte0 = d0d1, byte2 = d2d3
+    return (value & 0xFFU) * 100U + ((value >> 16) & 0xFFU);
+}
+
+/**
+ * @brief base=10 的单遍解析（8/4 字节 SWAR 块 + 尾部标量），无堆分配。
+ *
+ * @param text [in] 已剥离符号/进制前缀的十进制数字文本（可为空）。
+ * @param max_value [in] `bit_size` 对应的上限（64 位时为 `UINT64_MAX`）。
+ * @param out [out] 成功时为解析值，溢出时为钳制值 `max_value`；语法错误时不变。
+ * @return 0 = 成功；1 = 语法错误；2 = 溢出（`*out = max_value`）。
+ *
+ * ## 步骤
+ * step1. `size > 19` 才需要块级溢出预判：19 位十进制上界 9.99e18 < `UINT64_MAX`；
+ * step2. 先按 8 字节块批量解析，块内全数字才走快路径，否则退回标量以精确定位错误；
+ * step3. 尾部再按 4 字节块批量解析，最后 <4 位逐位；
+ * step4. 每块做 `acc*10^k+chunk` 的除法式溢出预判（不依赖 `__int128`，MSVC 可用）。
+ *
+ * ## 并发/失败语义
+ * 纯函数、`noexcept`、无分配；返回 2 时调用方必须按 `ErrRange` 构造错误并给出钳制值。
+ */
+inline int ParseBase10(std::string_view text, std::uint64_t max_value,
+                       std::uint64_t& out) noexcept {
+    std::uint64_t accumulator = 0;
+    std::size_t index = 0;
+    const std::size_t size = text.size();
+    constexpr std::uint64_t kBase = 10;
+    if (size == 0) return 1;                        // 空文本是语法错误（如 ParseInt("-")）
+    const std::uint64_t uint_max = std::numeric_limits<std::uint64_t>::max();
+    // 19 位十进制最大 9999999999999999999 < UINT64_MAX：短串块级累加必不溢出。
+    const bool may_overflow = size > 19;
+    // 只有 64 位上限才启用大块：其余 bit_size 的上限 < 10^9 时块级预判会退化。
+    if (max_value == uint_max) {
+        while (index + 8 <= size) {
+            std::uint64_t chunk = 0;
+            std::memcpy(&chunk, text.data() + index, 8);
+            if (!IsEightAsciiDigits(chunk)) break;
+            const std::uint32_t chunk_value = EightAsciiDigitsValue(chunk);
+            if (may_overflow) {
+                const std::uint64_t room = uint_max - chunk_value;
+                if (accumulator > room / 100000000ULL) {
+                    out = max_value;
+                    return 2;
+                }
+            }
+            accumulator = accumulator * 100000000ULL + chunk_value;
+            index += 8;
+        }
+        while (index + 4 <= size) {
+            std::uint32_t chunk = 0;
+            std::memcpy(&chunk, text.data() + index, 4);
+            if (!IsFourAsciiDigits(chunk)) break;
+            const std::uint32_t chunk_value = FourAsciiDigitsValue(chunk);
+            if (may_overflow) {
+                const std::uint64_t room = uint_max - chunk_value;
+                if (accumulator > room / 10000ULL) {
+                    out = max_value;
+                    return 2;
+                }
+            }
+            accumulator = accumulator * 10000ULL + chunk_value;
+            index += 4;
+        }
+    }
+    const std::uint64_t cutoff = max_value / kBase;
+    const unsigned max_digit = static_cast<unsigned>(max_value % kBase);
+    for (; index < size; ++index) {
+        const unsigned digit = static_cast<unsigned>(text[index] - '0');
+        if (digit > 9U) return 1;
+        if (accumulator > cutoff || (accumulator == cutoff && digit > max_digit)) {
+            out = max_value;
+            return 2;
+        }
+        accumulator = accumulator * kBase + digit;
+    }
+    out = accumulator;
+    return 0;
 }
 
 }  // namespace detail
@@ -276,6 +426,49 @@ inline StrconvUintResult ParseUint(std::string_view text, int base, int bit_size
         return result;
     }
 
+    // 手动累加：既做语法校验，也做"越界时给出钳制值"（Go 行为）。
+    const std::uint64_t max_value = bit_size == 64
+                                        ? std::numeric_limits<std::uint64_t>::max()
+                                        : ((std::uint64_t{1} << bit_size) - 1U);
+    std::uint64_t accumulator = 0;
+    if (!base_zero) {
+        // 单遍快路径：base != 0 时 `_` 本身就是语法错误，无需先拷贝清洗。
+        // base=10 走 8 字节 SWAR 块；其余进制逐位，语义与下方 cleaned 路径一致。
+        if (base == 10) {
+            const int status = detail::ParseBase10(text, max_value, accumulator);
+            if (status == 0) {
+                result.value = accumulator;
+                return result;
+            }
+            if (status == 2) {
+                result.value = accumulator;            // 钳制值
+                result.error = detail::StrconvError(StrconvErrRange(), "ParseUint", original);
+            } else {
+                result.error = detail::StrconvError(StrconvErrSyntax(), "ParseUint", original);
+            }
+            return result;
+        }
+        const std::uint64_t cutoff = max_value / static_cast<std::uint64_t>(base);
+        const int max_digit = static_cast<int>(max_value % static_cast<std::uint64_t>(base));
+        for (const char c : text) {
+            const int digit = detail::DigitValue(c, base);
+            if (digit < 0) {
+                result.error = detail::StrconvError(StrconvErrSyntax(), "ParseUint", original);
+                return result;
+            }
+            if (accumulator > cutoff || (accumulator == cutoff && digit > max_digit)) {
+                result.value = max_value;
+                result.error = detail::StrconvError(StrconvErrRange(), "ParseUint", original);
+                return result;
+            }
+            accumulator = accumulator * static_cast<std::uint64_t>(base) +
+                          static_cast<std::uint64_t>(digit);
+        }
+        result.value = accumulator;
+        return result;
+    }
+
+    // base==0：下划线可出现在数字之间，需要先清洗并校验位置（保留原行为）。
     bool saw_underscore = false;
     std::string cleaned;
     cleaned.reserve(text.size());
@@ -299,13 +492,8 @@ inline StrconvUintResult ParseUint(std::string_view text, int base, int bit_size
         return result;
     }
 
-    // 手动累加：既做语法校验，也做"越界时给出钳制值"（Go 行为）。
-    const std::uint64_t max_value = bit_size == 64
-                                        ? std::numeric_limits<std::uint64_t>::max()
-                                        : ((std::uint64_t{1} << bit_size) - 1U);
     const std::uint64_t cutoff = max_value / static_cast<std::uint64_t>(base);
     const int max_digit = static_cast<int>(max_value % static_cast<std::uint64_t>(base));
-    std::uint64_t accumulator = 0;
     bool overflow = false;
     for (const char c : cleaned) {
         const int digit = detail::DigitValue(c, base);
@@ -355,6 +543,37 @@ inline StrconvIntResult ParseInt(std::string_view text, int base, int bit_size) 
     } else if (text[0] == '-') {
         negative = true;
         text.remove_prefix(1);
+    }
+    // 快速路径（base=10、64 位）：直接单遍 SWAR 解析绝对值，跳过 `ParseUint()` 的
+    // `StrconvUintResult` 中间对象，成功路径只剩范围检查与符号应用。
+    if (base == 10 && (bit_size == 0 || bit_size == 64)) {
+        std::uint64_t magnitude_value = 0;
+        const int status =
+            detail::ParseBase10(text, std::numeric_limits<std::uint64_t>::max(), magnitude_value);
+        if (status == 1) {
+            result.error = detail::StrconvError(StrconvErrSyntax(), "ParseInt", original);
+            return result;
+        }
+        // status == 2 时 `magnitude_value` 是 UINT64_MAX，必然超出有符号范围。
+        constexpr std::uint64_t kCutoff = std::uint64_t{1} << 63;
+        if (!negative) {
+            if (magnitude_value >= kCutoff) {
+                result.value = std::numeric_limits<std::int64_t>::max();
+                result.error = detail::StrconvError(StrconvErrRange(), "ParseInt", original);
+                return result;
+            }
+            result.value = static_cast<std::int64_t>(magnitude_value);
+            return result;
+        }
+        if (magnitude_value > kCutoff) {
+            result.value = std::numeric_limits<std::int64_t>::min();
+            result.error = detail::StrconvError(StrconvErrRange(), "ParseInt", original);
+            return result;
+        }
+        result.value = magnitude_value == kCutoff
+                           ? std::numeric_limits<std::int64_t>::min()
+                           : -static_cast<std::int64_t>(magnitude_value);
+        return result;
     }
     const StrconvUintResult magnitude = ParseUint(text, base, bit_size);
     if (!magnitude.ok() && !Is(magnitude.error, StrconvErrRange())) {
