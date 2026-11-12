@@ -33,6 +33,22 @@
 #include <utility>
 #include <vector>
 
+// 本端 DTLS 证书：libcrypto 用动态加载（go2cpp_media 不链接 OpenSSL，
+// audio.cpp 的 Opus 也是同一模式），这样「运行时没有 libcrypto」可以
+// 显式返回 kPlatformUnsupported，而不是链接期失败。
+#if defined(_WIN32)
+// 本文件用了 std::min/std::max，必须屏蔽 windows.h 的 min/max 宏。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 namespace go2cpp::media {
 namespace {
 
@@ -190,7 +206,7 @@ bool IsValidAddress(std::string_view address) {
 }
 
 // ---------------------------------------------------------------------------
-// 随机凭据（ICE ufrag/pwd、session id、DTLS 指纹占位）
+// 随机凭据（ICE ufrag/pwd、session id）
 // ---------------------------------------------------------------------------
 
 std::mt19937& Rng() {
@@ -223,19 +239,368 @@ std::string GeneratePwd() {
     return RandomToken(24, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/");
 }
 
-std::string GenerateFingerprint() {
+// ---------------------------------------------------------------------------
+// 本端 DTLS 身份：libcrypto 动态加载 + 自签 P-256 证书
+// ---------------------------------------------------------------------------
+//
+// 为什么不用 `#include <openssl/x509.h>` 直接链接：`go2cpp_media` 的 CMake
+// 目标没有链接 libcrypto，而本模块的约定是「缺失依赖 → 显式降级」。动态加载
+// 让「运行时没有 libcrypto」变成可上报的 kPlatformUnsupported，与 audio.cpp
+// 的 Opus 处理一致；有 libcrypto 时走的是同一套 OpenSSL API。
+//
+// 为什么进程内临时而不落盘：私钥一旦落盘就有权限/残留/多实例一致性问题，
+// WebRTC 的证书本来就是「一次会话、用完即弃」（libwebrtc 也是进程内内存）。
+// 会话生命周期内共用同一份身份，保证 SDP 指纹与握手证书一致。
+
+/// @brief libcrypto 的运行时句柄；只有全部必需符号都拿到时 available 才为 true。
+struct CryptoApi {
+    bool available = false;
+    void* handle = nullptr;
+
+    // EVP：EC 密钥对生成。
+    void* (*pkey_ctx_new_id)(int type, void* engine) = nullptr;
+    void (*pkey_ctx_free)(void* ctx) = nullptr;
+    int (*pkey_keygen_init)(void* ctx) = nullptr;
+    int (*pkey_ctx_set_ec_paramgen_curve_nid)(void* ctx, int nid) = nullptr;
+    int (*pkey_keygen)(void* ctx, void** key) = nullptr;
+    void (*pkey_free)(void* key) = nullptr;
+
+    // X509：证书构造与签名。
+    void* (*x509_new)() = nullptr;
+    void (*x509_free)(void* certificate) = nullptr;
+    int (*x509_set_version)(void* certificate, long version) = nullptr;
+    void* (*x509_get_serial_number)(void* certificate) = nullptr;
+    int (*asn1_integer_set)(void* integer, long value) = nullptr;
+    int (*x509_set_pubkey)(void* certificate, void* key) = nullptr;
+    void* (*x509_name_new)() = nullptr;
+    void (*x509_name_free)(void* name) = nullptr;
+    int (*x509_name_add_entry_by_txt)(void* name, const char* field, int type,
+                                      const unsigned char* bytes, int length, int location,
+                                      int set) = nullptr;
+    int (*x509_set_subject_name)(void* certificate, void* name) = nullptr;
+    int (*x509_set_issuer_name)(void* certificate, void* name) = nullptr;
+    void* (*x509_getm_not_before)(void* certificate) = nullptr;
+    void* (*x509_getm_not_after)(void* certificate) = nullptr;
+    void* (*x509_gmtime_adj)(void* time, long offset_seconds) = nullptr;
+    int (*x509_sign)(void* certificate, void* key, const void* digest) = nullptr;
+    const void* (*evp_sha256)() = nullptr;
+
+    // 证书扩展：让自签证书的结构与真实 WebRTC 身份一致（失败不影响指纹）。
+    int (*obj_txt2nid)(const char* name) = nullptr;
+    void* (*x509v3_ext_conf_nid)(void* conf, void* ctx, int nid, const char* value) = nullptr;
+    int (*x509_add_ext)(void* certificate, void* extension, int location) = nullptr;
+    void (*x509_extension_free)(void* extension) = nullptr;
+
+    // DER 序列化与 SHA-256。
+    int (*i2d_x509)(const void* certificate, unsigned char** out) = nullptr;
+    /// OpenSSL 1.1+ 的释放入口：`OPENSSL_free` 是宏，真实符号是
+    /// `CRYPTO_free(ptr, file, line)`（file/line 只用于内存调试日志）。
+    void (*crypto_free)(void* block, const char* file, int line) = nullptr;
+    unsigned char* (*sha256)(const unsigned char* data, std::size_t size,
+                             unsigned char* out) = nullptr;
+};
+
+/// @brief 解析一个符号；平台差异只在这里出现。
+void* CryptoAddress(void* handle, const char* symbol) {
+#if defined(_WIN32)
+    return reinterpret_cast<void*>(::GetProcAddress(static_cast<HMODULE>(handle), symbol));
+#else
+    return ::dlsym(handle, symbol);
+#endif
+}
+
+template <typename Function>
+bool BindCryptoSymbol(void* handle, const char* symbol, Function& target) {
+    target = reinterpret_cast<Function>(CryptoAddress(handle, symbol));
+    return target != nullptr;
+}
+
+/// @brief 打开 libcrypto 并绑定全部必需符号；缺任何一个都视为不可用。
+CryptoApi LoadCryptoApi() {
+    CryptoApi api;
+    constexpr const char* kLibraries[] = {
+#if defined(_WIN32)
+        "libcrypto-3-x64.dll",
+        "libcrypto-1_1-x64.dll",
+        "libcrypto.dll",
+#else
+        "libcrypto.so.3",
+        "libcrypto.so.1.1",
+        "libcrypto.so",
+#endif
+    };
+    for (const char* name : kLibraries) {
+#if defined(_WIN32)
+        api.handle = reinterpret_cast<void*>(::LoadLibraryA(name));
+#else
+        api.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (api.handle != nullptr) {
+            break;
+        }
+    }
+    if (api.handle == nullptr) {
+        return api;
+    }
+
+    bool ok = true;
+    const auto bind = [&api, &ok](const char* symbol, auto& target) {
+        ok = BindCryptoSymbol(api.handle, symbol, target) && ok;
+    };
+    bind("EVP_PKEY_CTX_new_id", api.pkey_ctx_new_id);
+    bind("EVP_PKEY_CTX_free", api.pkey_ctx_free);
+    bind("EVP_PKEY_keygen_init", api.pkey_keygen_init);
+    bind("EVP_PKEY_CTX_set_ec_paramgen_curve_nid", api.pkey_ctx_set_ec_paramgen_curve_nid);
+    bind("EVP_PKEY_keygen", api.pkey_keygen);
+    bind("EVP_PKEY_free", api.pkey_free);
+    bind("X509_new", api.x509_new);
+    bind("X509_free", api.x509_free);
+    bind("X509_set_version", api.x509_set_version);
+    bind("X509_get_serialNumber", api.x509_get_serial_number);
+    bind("ASN1_INTEGER_set", api.asn1_integer_set);
+    bind("X509_set_pubkey", api.x509_set_pubkey);
+    bind("X509_NAME_new", api.x509_name_new);
+    bind("X509_NAME_free", api.x509_name_free);
+    bind("X509_NAME_add_entry_by_txt", api.x509_name_add_entry_by_txt);
+    bind("X509_set_subject_name", api.x509_set_subject_name);
+    bind("X509_set_issuer_name", api.x509_set_issuer_name);
+    bind("X509_getm_notBefore", api.x509_getm_not_before);
+    bind("X509_getm_notAfter", api.x509_getm_not_after);
+    bind("X509_gmtime_adj", api.x509_gmtime_adj);
+    bind("X509_sign", api.x509_sign);
+    bind("EVP_sha256", api.evp_sha256);
+    bind("OBJ_txt2nid", api.obj_txt2nid);
+    bind("X509V3_EXT_conf_nid", api.x509v3_ext_conf_nid);
+    bind("X509_add_ext", api.x509_add_ext);
+    bind("X509_EXTENSION_free", api.x509_extension_free);
+    bind("i2d_X509", api.i2d_x509);
+    bind("CRYPTO_free", api.crypto_free);
+    bind("SHA256", api.sha256);
+    api.available = ok;
+    return api;
+}
+
+/// @brief 进程内唯一的 libcrypto 句柄（首次使用时加载，之后只读）。
+const CryptoApi& Crypto() {
+    static const CryptoApi api = LoadCryptoApi();
+    return api;
+}
+
+/// @brief OpenSSL `EVP_PKEY_EC`（<openssl/evp.h>，1.1/3.x 取值稳定）。
+constexpr int kEvpPkeyEc = 408;
+/// @brief X.509 版本字段是 0-based：2 表示 v3。
+constexpr int kX509Version3 = 2;
+/// @brief OpenSSL `MBSTRING_ASC`（`MBSTRING_FLAG | 1`）。
+constexpr int kMbstringAsc = 0x1001;
+/// @brief 自签证书有效期 30 天（与 WebRTC 常见实现一致）。
+constexpr long kCertificateValiditySeconds = 30L * 24L * 3600L;
+/// @brief notBefore 回拨 1 小时，容忍两端时钟偏差。
+constexpr long kCertificateClockSkewSeconds = 3600L;
+
+/// @brief 进程级身份状态；失败状态也被缓存，避免重试时换证书。
+struct IdentityState {
+    DtlsIdentityStatus status = DtlsIdentityStatus::kGenerationFailed;
+    DtlsIdentity identity;
+    /// `EVP_PKEY*`；G6 建 DTLS 时消费，进程退出时由 OS 回收（不单独释放）。
+    void* private_key = nullptr;
+};
+
+long NextCertificateSerial() {
+    std::uniform_int_distribution<long> distribution(1, 0x7FFFFFFFL);
+    return distribution(Rng());
+}
+
+/// @brief 加 basicConstraints/keyUsage；扩展缺失不影响指纹，只是结构更真实。
+void AddCertificateExtensions(const CryptoApi& api, void* certificate) {
+    const auto add = [&api, certificate](const char* nid_name, const char* value) {
+        const int nid = api.obj_txt2nid(nid_name);
+        if (nid == 0) {
+            return;
+        }
+        void* extension = api.x509v3_ext_conf_nid(nullptr, nullptr, nid, value);
+        if (extension == nullptr) {
+            return;
+        }
+        (void)api.x509_add_ext(certificate, extension, -1);
+        api.x509_extension_free(extension);
+    };
+    // 与 libwebrtc `OpenSSLIdentity::GenerateCertificate` 的自签根形态一致。
+    add("basicConstraints", "critical,CA:TRUE");
+    add("keyUsage", "critical,digitalSignature,keyEncipherment");
+}
+
+/// @brief 32 字节摘要 → `sha-256 AB:CD:...`（RFC 8122，大写十六进制）。
+std::string FormatFingerprint(const std::uint8_t* digest, std::size_t size) {
+    if (digest == nullptr || size != 32) {
+        return {};
+    }
     static constexpr char kHex[] = "0123456789ABCDEF";
-    std::uniform_int_distribution<int> distribution(0, 255);
     std::string fingerprint = "sha-256 ";
-    for (int index = 0; index < 32; ++index) {
-        const int byte = distribution(Rng());
+    fingerprint.reserve(8 + 95);
+    for (std::size_t index = 0; index < size; ++index) {
         if (index != 0) {
             fingerprint.push_back(':');
         }
-        fingerprint.push_back(kHex[(byte >> 4) & 0x0F]);
-        fingerprint.push_back(kHex[byte & 0x0F]);
+        fingerprint.push_back(kHex[(digest[index] >> 4) & 0x0F]);
+        fingerprint.push_back(kHex[digest[index] & 0x0F]);
     }
     return fingerprint;
+}
+
+/**
+ * @brief 生成自签 EC P-256 身份（证书 DER + SHA-256 指纹 + 私钥）。
+ *
+ * @return 成功时 status=kOk，identity 填充且 fingerprint 与 DER 一致；
+ *         libcrypto 不可用返回 kPlatformUnsupported；其余失败返回
+ *         kGenerationFailed。所有中间 OpenSSL 对象都在返回前释放。
+ *
+ * ## 步骤
+ * step1. 先建 EVP_PKEY_CTX 并 keygen P-256；ctx 用后立即释放；
+ * step2. 填 X509 v3：序列号、CN/O、notBefore/notAfter、公钥、扩展、自签名；
+ * step3. i2d_X509 得 DER，对 DER 求 SHA-256 并格式化；
+ * step4. 失败路径统一释放 name/cert/key，不泄漏也不返回半成品。
+ */
+IdentityState GenerateIdentity() {
+    IdentityState state;
+    const CryptoApi& api = Crypto();
+    if (!api.available) {
+        state.status = DtlsIdentityStatus::kPlatformUnsupported;
+        return state;
+    }
+
+    void* key = nullptr;
+    void* certificate = nullptr;
+    void* name = nullptr;
+    bool ok = false;
+    do {
+        // step1: EC P-256 密钥对（曲线 NID 用名字查，避免硬编码 obj_mac.h 常量）。
+        void* ctx = api.pkey_ctx_new_id(kEvpPkeyEc, nullptr);
+        if (ctx == nullptr) {
+            break;
+        }
+        const int curve = api.obj_txt2nid("prime256v1");
+        const bool keygen_ok = api.pkey_keygen_init(ctx) == 1 && curve != 0 &&
+                               api.pkey_ctx_set_ec_paramgen_curve_nid(ctx, curve) == 1 &&
+                               api.pkey_keygen(ctx, &key) == 1 && key != nullptr;
+        api.pkey_ctx_free(ctx);
+        if (!keygen_ok) {
+            break;
+        }
+
+        // step2: X.509 v3 自签证书。
+        certificate = api.x509_new();
+        name = api.x509_name_new();
+        if (certificate == nullptr || name == nullptr) {
+            break;
+        }
+        if (api.x509_set_version(certificate, kX509Version3) != 1) {
+            break;
+        }
+        if (api.asn1_integer_set(api.x509_get_serial_number(certificate),
+                                 NextCertificateSerial()) != 1) {
+            break;
+        }
+        if (api.x509_name_add_entry_by_txt(name, "CN", kMbstringAsc,
+                                           reinterpret_cast<const unsigned char*>("go2cpp"), -1,
+                                           -1, 0) != 1) {
+            break;
+        }
+        if (api.x509_name_add_entry_by_txt(
+                name, "O", kMbstringAsc,
+                reinterpret_cast<const unsigned char*>("go2cpp-webrtc"), -1, -1, 0) != 1) {
+            break;
+        }
+        if (api.x509_set_subject_name(certificate, name) != 1 ||
+            api.x509_set_issuer_name(certificate, name) != 1) {
+            break;
+        }
+        if (api.x509_getm_not_before(certificate) == nullptr ||
+            api.x509_getm_not_after(certificate) == nullptr ||
+            api.x509_gmtime_adj(api.x509_getm_not_before(certificate),
+                                -kCertificateClockSkewSeconds) == nullptr ||
+            api.x509_gmtime_adj(api.x509_getm_not_after(certificate),
+                                kCertificateValiditySeconds) == nullptr) {
+            break;
+        }
+        if (api.x509_set_pubkey(certificate, key) != 1) {
+            break;
+        }
+        AddCertificateExtensions(api, certificate);
+        if (api.x509_sign(certificate, key, api.evp_sha256()) <= 0) {
+            break;
+        }
+
+        // step3: DER + 指纹。
+        unsigned char* buffer = nullptr;
+        const int length = api.i2d_x509(certificate, &buffer);
+        if (length <= 0 || buffer == nullptr) {
+            break;
+        }
+        state.identity.certificate_der.assign(buffer, buffer + length);
+        api.crypto_free(buffer, nullptr, 0);
+        if (state.identity.certificate_der.empty()) {
+            break;
+        }
+        std::uint8_t digest[32] = {};
+        if (api.sha256(state.identity.certificate_der.data(),
+                       state.identity.certificate_der.size(), digest) == nullptr) {
+            break;
+        }
+        state.identity.fingerprint = FormatFingerprint(digest, sizeof(digest));
+        if (state.identity.fingerprint.empty()) {
+            break;
+        }
+        ok = true;
+    } while (false);
+
+    // step4: 失败路径统一释放；成功时私钥移交给进程级状态。
+    if (name != nullptr) {
+        api.x509_name_free(name);
+    }
+    if (certificate != nullptr) {
+        api.x509_free(certificate);
+    }
+    if (!ok) {
+        if (key != nullptr) {
+            api.pkey_free(key);
+        }
+        return IdentityState{};
+    }
+    state.status = DtlsIdentityStatus::kOk;
+    state.private_key = key;
+    return state;
+}
+
+/// @brief 公开 API 的唯一状态来源；首次调用生成，之后恒定。
+const IdentityState& LocalIdentityState() {
+    static const IdentityState state = GenerateIdentity();
+    return state;
+}
+
+/// @brief 十六进制字符（严格 ASCII，不接受 `+`/`-` 等）。
+bool IsHexDigit(char ch) noexcept {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+/// @brief 严格校验 `sha-256 ` + 32 组两位十六进制、冒号分隔（RFC 8122）。
+bool IsCanonicalFingerprint(std::string_view text) {
+    constexpr std::string_view kPrefix = "sha-256 ";
+    if (text.size() != kPrefix.size() + 95) {
+        return false;
+    }
+    if (ToLower(text.substr(0, kPrefix.size())) != "sha-256 ") {
+        return false;
+    }
+    for (std::size_t group = 0; group < 32; ++group) {
+        const std::size_t offset = kPrefix.size() + group * 3;
+        if (!IsHexDigit(text[offset]) || !IsHexDigit(text[offset + 1])) {
+            return false;
+        }
+        if (group + 1 < 32 && text[offset + 2] != ':') {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::uint64_t SteadyNowMs() {
@@ -313,6 +678,69 @@ void AddCandidateToDescription(SessionDescription* description, const IceCandida
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// 本端 DTLS 身份：公开 API
+// ---------------------------------------------------------------------------
+
+const char* DtlsIdentityStatusName(DtlsIdentityStatus status) noexcept {
+    switch (status) {
+        case DtlsIdentityStatus::kOk:
+            return "ok";
+        case DtlsIdentityStatus::kPlatformUnsupported:
+            return "platform-unsupported";
+        case DtlsIdentityStatus::kGenerationFailed:
+            return "generation-failed";
+    }
+    return "unknown";
+}
+
+DtlsIdentityStatus GetLocalDtlsIdentity(DtlsIdentity* identity) {
+    const IdentityState& state = LocalIdentityState();
+    if (identity != nullptr && state.status == DtlsIdentityStatus::kOk) {
+        *identity = state.identity;
+    }
+    return state.status;
+}
+
+std::string LocalFingerprint() {
+    const IdentityState& state = LocalIdentityState();
+    return state.status == DtlsIdentityStatus::kOk ? state.identity.fingerprint : std::string();
+}
+
+std::string ComputeCertificateFingerprint(const std::uint8_t* certificate_der,
+                                          std::size_t certificate_der_size) {
+    if (certificate_der == nullptr || certificate_der_size == 0) {
+        return {};
+    }
+    const CryptoApi& api = Crypto();
+    if (!api.available) {
+        return {};
+    }
+    std::uint8_t digest[32] = {};
+    if (api.sha256(certificate_der, certificate_der_size, digest) == nullptr) {
+        return {};
+    }
+    return FormatFingerprint(digest, sizeof(digest));
+}
+
+bool VerifyFingerprint(const std::uint8_t* certificate_der, std::size_t certificate_der_size,
+                       std::string_view expected_fingerprint) {
+    // step1: 空输入与非法格式直接拒绝——避免「前缀相同的短串」混过比较。
+    if (certificate_der == nullptr || certificate_der_size == 0) {
+        return false;
+    }
+    if (!IsCanonicalFingerprint(expected_fingerprint)) {
+        return false;
+    }
+    // step2: 对 DER 字节求摘要（不解析证书结构；改一字节必然失败）。
+    const std::string actual = ComputeCertificateFingerprint(certificate_der, certificate_der_size);
+    if (actual.empty()) {
+        return false;
+    }
+    // step3: RFC 8122 只规定输出大写；比较时容忍大小写差异。
+    return ToLower(actual) == ToLower(std::string(expected_fingerprint));
+}
 
 // ---------------------------------------------------------------------------
 // 枚举名
@@ -1325,9 +1753,8 @@ struct SignalingSession::Impl {
         if (config.ice_pwd.empty()) {
             config.ice_pwd = GeneratePwd();
         }
-        if (config.fingerprint.empty()) {
-            config.fingerprint = GenerateFingerprint();
-        }
+        // 指纹不在构造时生成：libcrypto 不可用时必须让 CreateOffer/CreateAnswer
+        // 显式失败（见 EnsureFingerprint），而不是构造出一个没有 a=fingerprint 的会话。
         local_candidates = config.local_candidates;
         // 初始候选也计入「已添加」，让统计口径等于「本端候选总数」。
         stats.local_candidates_added = local_candidates.size();
@@ -1343,6 +1770,22 @@ struct SignalingSession::Impl {
         description->session_version = 1;
         description->origin_address = config.origin_address;
         description->session_name = config.session_name;
+    }
+
+    /// @brief 确保 config.fingerprint 是真实证书指纹；不可用时写 error 并返回 false。
+    bool EnsureFingerprint(std::string* error) {
+        if (!config.fingerprint.empty()) {
+            return true;
+        }
+        const std::string fingerprint = LocalFingerprint();
+        if (fingerprint.empty()) {
+            SetError(error, std::string("本端 DTLS 证书不可用（") +
+                                DtlsIdentityStatusName(GetLocalDtlsIdentity(nullptr)) +
+                                "）：拒绝生成不含真实 a=fingerprint 的 SDP");
+            return false;
+        }
+        config.fingerprint = fingerprint;
+        return true;
     }
 
     void ApplyCredentials(MediaDescription* media, DtlsSetup setup) const {
@@ -1462,6 +1905,9 @@ std::optional<SessionDescription> SignalingSession::CreateOffer(std::string* err
         SetError(error, "当前状态不允许创建 offer");
         return std::nullopt;
     }
+    if (!m_impl->EnsureFingerprint(error)) {
+        return std::nullopt;
+    }
     SessionDescription description = m_impl->BuildOffer();
     if (!description.Validate(error)) {
         return std::nullopt;
@@ -1505,6 +1951,9 @@ std::optional<SessionDescription> SignalingSession::CreateAnswer(std::string* er
     }
     if (!m_impl->remote.has_value()) {
         SetError(error, "没有对端 offer");
+        return std::nullopt;
+    }
+    if (!m_impl->EnsureFingerprint(error)) {
         return std::nullopt;
     }
     SessionDescription description = m_impl->BuildAnswer();

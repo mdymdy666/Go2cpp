@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <random>
@@ -26,6 +27,10 @@
 #if defined(GO2CPP_MEDIA_HAVE_P2P)
 #include "go2cpp/p2p/candidate.hpp"
 #include "go2cpp/p2p/signaling.hpp"
+#endif
+
+#if !defined(_WIN32)
+#include <unistd.h>
 #endif
 
 namespace {
@@ -794,6 +799,200 @@ void SceneAnswerValidation() {
 // ---------------------------------------------------------------------------
 // 随机测试：SDP 变异 fuzz、随机候选编解码、随机字节串喂解析器
 // ---------------------------------------------------------------------------
+#if !defined(_WIN32)
+/// @brief openssl CLI 是否可用（证书对拍用；不可用则 SKIP，不算失败）。
+bool OpensslCliAvailable() {
+    FILE* pipe = ::popen("openssl version 2>/dev/null", "r");
+    if (pipe == nullptr) {
+        return false;
+    }
+    char buffer[128] = {};
+    const bool available = std::fgets(buffer, sizeof(buffer), pipe) != nullptr;
+    ::pclose(pipe);
+    return available;
+}
+#endif
+
+/// @brief G2：真证书 + RFC 8122 SHA-256 指纹（格式/稳定/篡改/openssl 对拍）。
+/// @details 断言分四组：① 指纹格式（32 组、大写、冒号）与 DER 摘要一致；
+///          ② 同进程 100 个会话的 SDP 指纹恒等；③ 篡改一个字节必然校验失败；
+///          ④ 与 `openssl x509 -fingerprint -sha256` 输出逐字符相等。
+void TestDtlsCertificateFingerprint() {
+    using go2cpp::media::ComputeCertificateFingerprint;
+    using go2cpp::media::DtlsIdentity;
+    using go2cpp::media::DtlsIdentityStatus;
+    using go2cpp::media::GetLocalDtlsIdentity;
+    using go2cpp::media::LocalFingerprint;
+    using go2cpp::media::VerifyFingerprint;
+
+    DtlsIdentity identity;
+    const DtlsIdentityStatus status = GetLocalDtlsIdentity(&identity);
+    if (status == DtlsIdentityStatus::kPlatformUnsupported) {
+        // 「显式降级」本身是验收项：没有 libcrypto 时不能凭空造指纹，
+        // CreateOffer 必须失败并说明原因，不能悄悄生成空 a=fingerprint。
+        MEDIA_CHECK(LocalFingerprint().empty());
+        FakeClock clock;
+        SignalingConfig config;
+        config.role = SignalingRole::kOfferer;
+        config.clock = [&clock]() { return clock.now; };
+        SignalingSession session(std::move(config));
+        std::string error;
+        MEDIA_CHECK(!session.CreateOffer(&error).has_value());
+        MEDIA_CHECK(error.find("DTLS") != std::string::npos);
+        media_test::Skip("libcrypto 不可用：跳过真实证书/指纹断言");
+        return;
+    }
+    MEDIA_CHECK_EQ(status, DtlsIdentityStatus::kOk);
+
+    const std::vector<std::uint8_t>& der = identity.certificate_der;
+    const std::string& fingerprint = identity.fingerprint;
+    MEDIA_CHECK_GE(der.size(), std::size_t{300});
+    MEDIA_CHECK_EQ(static_cast<int>(der.front()), 0x30);  // DER SEQUENCE
+
+    // 1) RFC 8122 格式：`sha-256 ` + 32 组两位大写十六进制 + 冒号分隔。
+    MEDIA_CHECK_EQ(fingerprint.rfind("sha-256 ", 0), std::size_t{0});
+    const std::string hex = fingerprint.substr(8);
+    MEDIA_CHECK_EQ(hex.size(), std::size_t{95});
+    bool format_ok = true;
+    for (std::size_t group = 0; group < 32; ++group) {
+        const std::size_t offset = group * 3;
+        const char high = hex[offset];
+        const char low = hex[offset + 1];
+        const bool high_ok = (high >= '0' && high <= '9') || (high >= 'A' && high <= 'F');
+        const bool low_ok = (low >= '0' && low <= '9') || (low >= 'A' && low <= 'F');
+        const bool colon_ok = group + 1 == 32 || hex[offset + 2] == ':';
+        format_ok = format_ok && high_ok && low_ok && colon_ok;
+    }
+    MEDIA_CHECK(format_ok);
+
+    // 2) 指纹就是证书 DER 的 SHA-256（同一份 DER 两次计算结果一致）。
+    MEDIA_CHECK_EQ(ComputeCertificateFingerprint(der.data(), der.size()), fingerprint);
+    MEDIA_CHECK_EQ(ComputeCertificateFingerprint(der.data(), der.size()),
+                   ComputeCertificateFingerprint(der.data(), der.size()));
+
+    // 3) 进程内稳定：再次取身份仍是同一张证书；100 个会话的 SDP 指纹全等。
+    DtlsIdentity again;
+    MEDIA_CHECK_EQ(GetLocalDtlsIdentity(&again), DtlsIdentityStatus::kOk);
+    MEDIA_CHECK(again.certificate_der == der);
+    MEDIA_CHECK_EQ(again.fingerprint, fingerprint);
+    MEDIA_CHECK_EQ(LocalFingerprint(), fingerprint);
+
+    const std::string expected_line = "a=fingerprint:" + fingerprint + "\n";
+    int stable_sessions = 0;
+    for (int iteration = 0; iteration < 100; ++iteration) {
+        FakeClock clock;
+        SignalingConfig config;
+        config.role = SignalingRole::kOfferer;
+        config.clock = [&clock]() { return clock.now; };
+        SignalingSession session(std::move(config));
+        std::string error;
+        const auto offer = session.CreateOffer(&error);
+        MEDIA_CHECK(offer.has_value());
+        if (!offer.has_value()) {
+            continue;
+        }
+        const std::string sdp = offer->ToSdp();
+        if (sdp.find(expected_line) != std::string::npos) {
+            ++stable_sessions;
+        }
+        auto parsed = SessionDescription::ParseSdp(sdp, &error);
+        MEDIA_CHECK(parsed.has_value());
+        if (parsed.has_value()) {
+            MEDIA_CHECK_EQ(parsed->media.front().fingerprint, fingerprint);
+        }
+    }
+    MEDIA_CHECK_EQ(stable_sessions, 100);
+
+    // 4) 篡改一个字节：同一指纹必须校验失败；100 个随机位置/位全部拒绝。
+    std::vector<std::uint8_t> tampered = der;
+    tampered[der.size() / 2] ^= 0x01;
+    MEDIA_CHECK(VerifyFingerprint(der.data(), der.size(), fingerprint));
+    MEDIA_CHECK(!VerifyFingerprint(tampered.data(), tampered.size(), fingerprint));
+    MEDIA_CHECK(ComputeCertificateFingerprint(tampered.data(), tampered.size()) != fingerprint);
+    int tampered_rejected = 0;
+    for (int iteration = 0; iteration < 100; ++iteration) {
+        std::vector<std::uint8_t> mutated = der;
+        const std::size_t position = static_cast<std::size_t>(iteration) * 7 % mutated.size();
+        mutated[position] ^= static_cast<std::uint8_t>(1u << (iteration % 8));
+        if (!VerifyFingerprint(mutated.data(), mutated.size(), fingerprint)) {
+            ++tampered_rejected;
+        }
+    }
+    MEDIA_CHECK_EQ(tampered_rejected, 100);
+
+    // 5) 大小写容忍（RFC 8122 规定大写输出，但校验不应因大小写拒绝）+ 非法格式拒绝。
+    std::string lowercase = fingerprint;
+    for (char& ch : lowercase) {
+        if (ch >= 'A' && ch <= 'F') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    MEDIA_CHECK(VerifyFingerprint(der.data(), der.size(), lowercase));
+    MEDIA_CHECK(VerifyFingerprint(der.data(), der.size(), "SHA-256 " + fingerprint.substr(8)));
+    MEDIA_CHECK(!VerifyFingerprint(der.data(), der.size(), "sha-1 " + fingerprint.substr(8)));
+    MEDIA_CHECK(
+        !VerifyFingerprint(der.data(), der.size(), fingerprint.substr(0, fingerprint.size() - 1)));
+    MEDIA_CHECK(!VerifyFingerprint(nullptr, 0, fingerprint));
+    std::string wrong_last = fingerprint;
+    wrong_last.back() = wrong_last.back() == '0' ? '1' : '0';
+    MEDIA_CHECK(!VerifyFingerprint(der.data(), der.size(), wrong_last));
+    MEDIA_CHECK(!VerifyFingerprint(der.data(), der.size(), std::string()));
+
+    // 6) 与 openssl CLI 对拍：证书确实是 EC P-256 自签根，指纹逐字符相等。
+#if !defined(_WIN32)
+    if (!OpensslCliAvailable()) {
+        media_test::Skip("openssl CLI 不可用：跳过证书对拍");
+    } else {
+        char path[] = "/tmp/g2-cert-XXXXXX";
+        const int fd = ::mkstemp(path);
+        MEDIA_CHECK(fd >= 0);
+        if (fd >= 0) {
+            std::size_t written = 0;
+            while (written < der.size()) {
+                const ssize_t chunk = ::write(fd, der.data() + written, der.size() - written);
+                if (chunk <= 0) {
+                    break;
+                }
+                written += static_cast<std::size_t>(chunk);
+            }
+            ::close(fd);
+            MEDIA_CHECK_EQ(written, der.size());
+
+            const std::string command = std::string("openssl x509 -inform DER -in ") + path +
+                                        " -noout -text -fingerprint -sha256 2>/dev/null";
+            std::string output;
+            FILE* pipe = ::popen(command.c_str(), "r");
+            if (pipe != nullptr) {
+                char buffer[512];
+                while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+                    output += buffer;
+                }
+                MEDIA_CHECK_EQ(::pclose(pipe), 0);
+            }
+            ::unlink(path);
+            MEDIA_CHECK(output.find("prime256v1") != std::string::npos);
+            MEDIA_CHECK(output.find("CA:TRUE") != std::string::npos);
+            const std::size_t marker = output.find("Fingerprint=");
+            MEDIA_CHECK(marker != std::string::npos);
+            if (marker != std::string::npos) {
+                std::string openssl_fingerprint = output.substr(marker + 12);
+                while (!openssl_fingerprint.empty() &&
+                       (openssl_fingerprint.back() == '\n' ||
+                        openssl_fingerprint.back() == '\r')) {
+                    openssl_fingerprint.pop_back();
+                }
+                MEDIA_CHECK_EQ(openssl_fingerprint, fingerprint.substr(8));
+            }
+        }
+    }
+#endif
+
+    std::printf(
+        "[INFO] DTLS identity: EC P-256 DER %zu bytes, 100 sessions stable, 100 tampered "
+        "rejected, fingerprint=%s\n",
+        der.size(), fingerprint.c_str());
+}
+
 void TestRandomizedParsing() {
     FakeClock clock;
     auto offerer =
@@ -879,6 +1078,7 @@ int main() {
     TestCandidateExchange();
     TestStateMachine();
     TestSdpFormatAndParsing();
+    TestDtlsCertificateFingerprint();
     TestRandomizedParsing();
     TestP2PInterop();
     SceneOneToOneCall();

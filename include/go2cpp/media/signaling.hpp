@@ -340,6 +340,95 @@ struct SignalingStats {
     std::uint64_t ice_failed = 0;
 };
 
+// ---------------------------------------------------------------------------
+// 本端 DTLS 身份（自签 P-256 证书 + RFC 8122 SHA-256 指纹）
+// ---------------------------------------------------------------------------
+
+/// @brief 本端 DTLS 身份获取结果。
+enum class DtlsIdentityStatus : std::uint8_t {
+    kOk = 0,                   ///< 证书与指纹可用。
+    kPlatformUnsupported = 1,  ///< 运行时没有可用的 libcrypto（OpenSSL）。
+    kGenerationFailed = 2,     ///< libcrypto 存在，但生成证书或计算摘要失败。
+};
+
+const char* DtlsIdentityStatusName(DtlsIdentityStatus status) noexcept;
+
+/// @brief 进程内 DTLS 身份：自签 X.509 v3 证书 DER 与 RFC 8122 指纹。
+/// @details 证书用 EC P-256 自签、有效期 30 天；私钥只留在进程内（不落盘）。
+///          同一进程内所有 `SignalingSession` 共用这一份身份。
+struct DtlsIdentity {
+    std::vector<std::uint8_t> certificate_der;  ///< 证书 DER 编码（非 PEM）。
+    std::string fingerprint;                    ///< `sha-256 AA:BB:...`（32 字节摘要）。
+};
+
+/**
+ * @brief 取进程内唯一的本地 DTLS 身份（首次调用时生成）。
+ *
+ * @param identity [out] 成功时写入证书 DER 与指纹；失败时保持原值。
+ *        可为 nullptr——此时只查询状态，不复制证书。
+ *
+ * @return
+ * - `kOk`：identity 已填充，同一进程内所有会话共用该证书；
+ * - `kPlatformUnsupported`：运行时加载不到 libcrypto——调用方**必须**按
+ *   「本平台无 DTLS 能力」处理，**不要**退化成随机指纹或空指纹；
+ * - `kGenerationFailed`：libcrypto 在但生成/序列化失败，调用方应报错。
+ *
+ * ## 定位
+ * 这是 SDP `a=fingerprint` 的唯一数据源。`SignalingSession` 写进
+ * `a=fingerprint` 的值必须与本函数返回的 `certificate_der` 逐字节对应；
+ * 一旦对不上，对端 DTLS 握手后的指纹校验失败，媒体面永远建不起来。
+ *
+ * ## 步骤
+ * step1. 首次调用时动态加载 libcrypto（`dlopen`/`LoadLibrary`），
+ *        任一必需符号缺失即返回 `kPlatformUnsupported`；
+ * step2. 生成 EC P-256 密钥对，构造 X.509 v3 自签证书（CN=go2cpp，CA:TRUE），
+ *        与 libwebrtc `OpenSSLIdentity` 的证书形态保持一致；
+ * step3. `i2d_X509` 序列化为 DER，对 DER 求 SHA-256 并格式化成 RFC 8122 指纹；
+ * step4. 结果缓存在函数内静态对象，后续调用返回同一身份（指纹在进程内恒定）。
+ *
+ * ## 并发/失败语义
+ * - 线程安全：C++11 函数内 static 保证首次初始化串行，之后只读；
+ * - 失败后缓存失败状态：不会因为重试而换一张证书；
+ * - 不变量：返回 `kOk` 时 `fingerprint` 与 `certificate_der` 的 SHA-256 一致。
+ */
+DtlsIdentityStatus GetLocalDtlsIdentity(DtlsIdentity* identity);
+
+/// @brief 本端证书指纹（RFC 8122）；libcrypto 不可用时返回空串。
+std::string LocalFingerprint();
+
+/// @brief 对任意证书 DER 字节计算 RFC 8122 指纹；不可用/空输入返回空串。
+std::string ComputeCertificateFingerprint(const std::uint8_t* certificate_der,
+                                          std::size_t certificate_der_size);
+
+/**
+ * @brief 校验对端证书 DER 的 SHA-256 指纹与 SDP 中的 `a=fingerprint` 是否一致。
+ *
+ * @param certificate_der [in] 对端证书 DER 字节的借用视图；可为 nullptr
+ *        仅当 `certificate_der_size` 为 0（此时必然返回 false）。
+ * @param certificate_der_size [in] DER 字节数；0 表示无证书。
+ * @param expected_fingerprint [in] `sha-256 AB:CD:...`；算法名与十六进制
+ *        大小写不敏感，但必须恰好是 32 组两位十六进制，否则按非法格式拒绝。
+ * @return
+ * - true：摘要与期望值一致——调用方可以继续建 SRTP；
+ * - false：不匹配/格式非法/libcrypto 不可用——调用方**必须**丢弃连接。
+ *
+ * ## 定位
+ * DTLS 握手完成后的唯一校验点（G6 调用）。这里**不做**证书链验证：
+ * WebRTC 的安全模型是「SDP 指纹自证」，与 CA 体系无关（RFC 5764 §4.1）。
+ * 漏校验等于接受任意对端证书，加密面形同虚设。
+ *
+ * ## 步骤
+ * step1. 拒绝空输入与非规范格式的期望指纹，避免「长度不同的串恰好前缀相同」；
+ * step2. 对 DER 求 SHA-256（不解析证书结构，改一字节必然改变摘要）；
+ * step3. 按 RFC 8122 格式化后与期望值做大小写不敏感比较。
+ *
+ * ## 并发/失败语义
+ * - 无状态、只读，可从任意线程调用；
+ * - 失败语义：任何错误都返回 false，不抛异常。
+ */
+bool VerifyFingerprint(const std::uint8_t* certificate_der, std::size_t certificate_der_size,
+                       std::string_view expected_fingerprint);
+
 /// @brief 信令会话配置。
 struct SignalingConfig {
     SignalingRole role = SignalingRole::kOfferer;
@@ -348,7 +437,9 @@ struct SignalingConfig {
     std::string session_name = "go2cpp-media";
     std::string ice_ufrag;    ///< 空则随机生成（8 字符）。
     std::string ice_pwd;      ///< 空则随机生成（24 字符）。
-    std::string fingerprint;  ///< 空则生成占位 sha-256 指纹。
+    /// 空则用本端 DTLS 身份的真指纹（`GetLocalDtlsIdentity`）；
+    /// libcrypto 不可用时 `CreateOffer/CreateAnswer` 显式失败，不生成占位值。
+    std::string fingerprint;
     /// offerer 的 `a=setup`；默认 actpass（让 answerer 决定角色）。
     DtlsSetup offer_setup = DtlsSetup::kActpass;
     /// answerer 的首选 `a=setup`；不兼容 offer 时会自动纠正。
