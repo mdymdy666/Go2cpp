@@ -208,6 +208,25 @@ void run_time_tests() {
         //   max+1ns=-9223372036854775808 min-1ns=9223372036854775807 max*2=-2 -min=-9223372036854775808
     }
 
+    // ---------------- 语义边界：MinInt64 的 Abs / 除法 / 截断 / 舍入（A4 第 3 次复审 P1） ----------------
+    {
+        // Go 1.27.1 实测：Abs(MinInt64) = MaxInt64；MinInt64 / -1 与
+        // Truncate/Round(MinInt64, -1) 回绕为 MinInt64。旧实现中 Abs 是有符号
+        // 取负 UB，后三者是 `MinInt64 % -1` / `MinInt64 / -1`，在 x86 的 idiv
+        // 上 SIGFPE。用 volatile 取得运行时值：否则常量折叠会把 `x / -1` 优化成
+        // `neg x`，即使实现退回旧版也复现不出崩溃（回归测试会漏抓）。
+        constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        volatile std::int64_t runtime_min = kMin;
+        volatile std::int64_t runtime_minus_one = -1;
+        const Duration min_duration = Duration::FromNanoseconds(runtime_min);
+        const Duration minus_one = Duration::FromNanoseconds(runtime_minus_one);
+        GO2CPP_CHECK(min_duration.Abs().Nanoseconds() == kMax);
+        GO2CPP_CHECK((min_duration / runtime_minus_one).Nanoseconds() == kMin);
+        GO2CPP_CHECK(min_duration.Truncate(minus_one).Nanoseconds() == kMin);
+        GO2CPP_CHECK(min_duration.Round(minus_one).Nanoseconds() == kMin);
+    }
+
     // ---------------- 大数据量 1：10 万次 Duration 格式化 ----------------
     {
         constexpr std::size_t kIterations = 100000;

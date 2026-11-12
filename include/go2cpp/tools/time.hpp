@@ -58,6 +58,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <string>
 
 namespace go2cpp::time {
@@ -133,20 +134,35 @@ public:
         return static_cast<double>(m_nanoseconds) / 3.6e12;
     }
 
-    /// 对应 `Duration.Abs()`。
+    /// 对应 `Duration.Abs()`。`MinInt64` 的相反数不可表示：Go 返回 `MaxInt64`，
+    /// 直接取负在 C++ 是 UB（UBSan 实报），故显式特判。
     constexpr Duration Abs() const noexcept {
+        if (m_nanoseconds == std::numeric_limits<std::int64_t>::min()) {
+            return Duration(std::numeric_limits<std::int64_t>::max());
+        }
         return m_nanoseconds < 0 ? Duration(-m_nanoseconds) : Duration(m_nanoseconds);
     }
 
     /// 对应 `Duration.Truncate(m)`：向零截断到 `m` 的整数倍。
     constexpr Duration Truncate(Duration unit) const noexcept {
         if (unit.m_nanoseconds == 0) return *this;
+        // `MinInt64 % -1` 在 C++ 是 UB（x86 的 idiv 触发 SIGFPE）；Go 返回 d 自身
+        // （任何整数都是 -1 的整数倍），故先判掉唯一溢出组合。
+        if (unit.m_nanoseconds == -1 &&
+            m_nanoseconds == std::numeric_limits<std::int64_t>::min()) {
+            return *this;
+        }
         return Duration(m_nanoseconds - m_nanoseconds % unit.m_nanoseconds);
     }
 
     /// 对应 `Duration.Round(m)`：四舍五入到 `m` 的整数倍（半值远离零）。
     constexpr Duration Round(Duration unit) const noexcept {
         if (unit.m_nanoseconds == 0) return *this;
+        // 同 Truncate：先判掉 `MinInt64 % -1`（SIGFPE），该组合的舍入结果即原值。
+        if (unit.m_nanoseconds == -1 &&
+            m_nanoseconds == std::numeric_limits<std::int64_t>::min()) {
+            return *this;
+        }
         const std::int64_t remainder = m_nanoseconds % unit.m_nanoseconds;
         if (remainder == 0) return *this;
         const std::int64_t half = unit.m_nanoseconds / 2;
@@ -243,6 +259,11 @@ public:
             static_cast<std::uint64_t>(factor)));
     }
     constexpr Duration operator/(std::int64_t divisor) const noexcept {
+        // `MinInt64 / -1` 在 x86 的 idiv 上触发 SIGFPE；Go 按补码回绕得到 MinInt64。
+        if (divisor == -1 &&
+            m_nanoseconds == std::numeric_limits<std::int64_t>::min()) {
+            return Duration(std::numeric_limits<std::int64_t>::min());
+        }
         return Duration(m_nanoseconds / divisor);
     }
     constexpr double operator/(Duration other) const noexcept {
