@@ -660,7 +660,16 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
         }
         // 客户端已取消：响应已无人接收，省掉一次写；取消位在函数末尾统一清理。
         if (!request->cancelled->load(std::memory_order_acquire)) {
-            (void)SendResponse(request->call_id, status, result);
+            // 响应编码失败（通常是 result 超过单帧 4MiB 上限）时不能静默吞掉：
+            // 客户端会一直等到 deadline（默认 5s）才报 DEADLINE_EXCEEDED。
+            // 用最小 payload 回 kResourceExhausted，让调用方立刻拿到准确错误。
+            if (!SendResponse(request->call_id, status, result)) {
+                const Status too_large(StatusCode::kResourceExhausted,
+                                       "response exceeds max frame size");
+                if (!SendResponse(request->call_id, too_large, reflect::Buffer{})) {
+                    // 连接已断：客户端会按自身超时处理，此处无法再补救。
+                }
+            }
         }
     }
     EraseCancel(request->call_id);

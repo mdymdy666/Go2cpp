@@ -726,6 +726,23 @@ A2-1（`test_tunnel.cpp:1605`）与原有用例（`:409`）**立即红**；已�
 
 ---
 
+## 本轮（L31 · 2026-11-12 11:25）
+
+**rpc A2 完成（`da83bef`）**：`go2cpp_rpc_cross_test` **2,728,879 checks / 0 failures**（15.7s）——
+编解码 20 万次/312ms、真实同步 RPC 10 万次/1006ms（p50 133.8µs / p99 439.8µs）、
+随机 10 万次（seed 1669954734718958）、三场景（同步/流式/断连）+ 混合（慢服务端/中途断连/部分失败/恢复）；
+变异有效（`protocol.cpp:191` `>`→`>=` → 9 处断言红）。
+
+**P1 修复**：5MiB 响应超 4MiB 帧上限时 `server.cpp:663` 把 `SendResponse` 失败 `(void)` 吞掉 →
+客户端白等 5s deadline；改为**用最小 payload 回 `kResourceExhausted`**。验证：cross 仍 2,728,879 / 0。
+
+**未修（P2）**：4MiB 请求超限时 `client.cpp:250-255` 映射 `kUnavailable`（应为 `kResourceExhausted`）——
+帧上限常量名待查，记入待办。
+
+**A2 进度**：kv ✅ tunnel ✅ p2p ✅ rpc ✅ bento/link_server ✅；待做 network/platform/concurrency-io/os/debug/logging/distributed/tools/media/app。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
