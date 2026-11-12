@@ -20,13 +20,9 @@
 #include "go2cpp/tunnel/net.hpp"
 
 #include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / iovec
-#include "go2cpp/platform/socket_compat.hpp"  // 非阻塞 / CLOEXEC / setsockopt
+#include "go2cpp/platform/socket_compat.hpp"  // 创建/关闭/等待/半关闭/选项
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
-#if !defined(_WIN32)
-#include <unistd.h>  // POSIX 分支的 ::close；Windows 走 closesocket（见 CloseSocketHandle）
-#endif
 
 #include <algorithm>
 #include <chrono>
@@ -146,19 +142,6 @@ std::string FormatSockaddr(const sockaddr* address, socklen_t length) {
     return std::string(host) + ":" + std::to_string(port);
 }
 
-/// 关闭 socket：POSIX 用 `close`、Windows 用 `closesocket`。
-/// @param fd [in] 内部句柄；无效值安全忽略。
-void CloseSocketHandle(SocketHandle fd) noexcept {
-    if (!IsValidSocket(fd)) {
-        return;
-    }
-#if defined(_WIN32)
-    (void)::closesocket(ToNative(fd));
-#else
-    (void)::close(ToNative(fd));
-#endif
-}
-
 /// @brief 读最近一次 socket 错误并**归一为 errno 值**（跨平台）。
 ///
 /// @details Windows 的 `WSAGetLastError()`（`WSAEWOULDBLOCK=10035` 等）与
@@ -167,11 +150,9 @@ void CloseSocketHandle(SocketHandle fd) noexcept {
 ///          这个函数（内部走 `platform::WsaToErrno` 的同一张映射表）。
 /// @return 与 POSIX 同义的 errno 值；Linux 上就是 `errno`。
 int SockErrno() noexcept {
-#if defined(_WIN32)
+    // platform 已收口两平台差异：POSIX 原样返回 errno，Windows 把
+    // `WSAGetLastError()` 的两个错误域归一成 POSIX errno。
     return platform::WsaToErrno(platform::LastSocketErrorCode());
-#else
-    return errno;
-#endif
 }
 
 /// @brief 错误码 → 人类可读文本。
@@ -294,8 +275,7 @@ bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
 int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
     if (timeout_ms < 0) {
         for (;;) {
-            pollfd entry{ToNative(fd), events, 0};
-            const int rc = ::poll(&entry, 1, -1);
+            const int rc = platform::WaitSocket(fd, events, -1);
             if (rc < 0 && SockErrno() == EINTR) {
                 continue;
             }
@@ -318,8 +298,8 @@ int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    deadline - now)
                                    .count();
-        pollfd entry{ToNative(fd), events, 0};
-        const int rc = ::poll(&entry, 1, static_cast<int>(remaining));
+        const int rc =
+            platform::WaitSocket(fd, events, static_cast<int>(remaining));
         if (rc < 0 && SockErrno() == EINTR) {
             continue;
         }
@@ -352,7 +332,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
         if (err != nullptr) {
             *err = "configure: " + std::string(SockErrText(SockErrno()));
         }
-        CloseSocketHandle(fd);
+        platform::CloseSocket(fd);
         return nullptr;
     }
     const int connect_rc =
@@ -366,7 +346,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             *err = "connect " + host + ":" + std::to_string(port) + ": " +
                    SockErrText(SockErrno());
         }
-        CloseSocketHandle(fd);
+        platform::CloseSocket(fd);
         return nullptr;
     }
     if (connect_rc != 0) {
@@ -375,7 +355,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             if (err != nullptr) {
                 *err = "connect timeout " + host + ":" + std::to_string(port);
             }
-            CloseSocketHandle(fd);
+            platform::CloseSocket(fd);
             return nullptr;
         }
         int pending = 0;
@@ -388,7 +368,7 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
                 *err = "connect " + host + ":" + std::to_string(port) + ": " +
                        SockErrText(pending != 0 ? pending : SockErrno());
             }
-            CloseSocketHandle(fd);
+            platform::CloseSocket(fd);
             return nullptr;
         }
     }
@@ -400,7 +380,7 @@ TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
         return nullptr;
     }
     if (!ConfigureFd(fd)) {
-        CloseSocketHandle(fd);
+        platform::CloseSocket(fd);
         return nullptr;
     }
     return Ptr(new TcpConn(fd));
@@ -409,7 +389,7 @@ TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
 TcpConn::~TcpConn() {
     Shutdown();
     if (IsValidSocket(m_fd)) {
-        CloseSocketHandle(m_fd);
+        platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
 }
@@ -651,7 +631,7 @@ void TcpConn::Shutdown() noexcept {
         return;
     }
     if (IsValidSocket(m_fd)) {
-        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
+        (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
     }
 }
 
@@ -663,7 +643,7 @@ void TcpConn::ShutdownWrite() noexcept {
         return;
     }
     if (IsValidSocket(m_fd)) {
-        (void)::shutdown(ToNative(m_fd), SHUT_WR);
+        (void)platform::ShutdownSocket(m_fd, SHUT_WR);
     }
 }
 
@@ -707,12 +687,9 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
         }
         return nullptr;
     }
-    // `platform::SetReuseAddr` 的形参是 `int`（platform 层既有签名，Windows 上
-    // SOCKET 是 64 位，MSVC 会报 C4244）。这里显式转换消除警告；SOCKET 的实际
-    // 取值在 32 位范围内，且真正决定能否 bind 的是下面的 bind 返回值——但该
-    // 签名仍是 platform 层待修项（见本轮 P2 台账）。
-    (void)::go2cpp::platform::SetReuseAddr(
-        static_cast<int>(ToNative(fd)));  // 跨平台：Windows 用 SO_EXCLUSIVEADDRUSE
+    // socket_option.hpp 已提供 `SocketHandle` 重载：Windows 的 SOCKET 是 64 位，
+    // 直接传句柄即可，不经 `int` 中转。
+    (void)platform::SetReuseAddr(fd);  // Windows 用 SO_EXCLUSIVEADDRUSE
     if (!ConfigureFd(fd) ||
         ::bind(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage), storage_length) !=
             0 ||
@@ -721,7 +698,7 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
             *err = "listen " + host + ":" + std::to_string(port) + ": " +
                    SockErrText(SockErrno());
         }
-        CloseSocketHandle(fd);
+        platform::CloseSocket(fd);
         return nullptr;
     }
     sockaddr_storage bound{};
@@ -742,7 +719,7 @@ TcpListener::Ptr TcpListener::Listen(const std::string& host,
 TcpListener::~TcpListener() {
     Close();
     if (IsValidSocket(m_fd)) {
-        CloseSocketHandle(m_fd);
+        platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
     }
 }
@@ -785,7 +762,7 @@ void TcpListener::Close() noexcept {
         return;
     }
     if (IsValidSocket(m_fd)) {
-        (void)::shutdown(ToNative(m_fd), SHUT_RDWR);
+        (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
     }
 }
 

@@ -30,9 +30,6 @@
 #include <cerrno>
 #include "go2cpp/logging/log.hpp"
 #include <cstdio>
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
 
 #include <algorithm>
 #include <chrono>
