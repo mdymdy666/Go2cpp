@@ -1024,6 +1024,29 @@ parse 70.8→19.9、codec 186.7→44.4；指令 -66.7%、IPC 3.20→4.48、branc
 
 ---
 
+## 本轮（L47 · 2026-11-12 22:20）
+
+**temp_dir 修复生效（`61e5cab`）**：Windows `go2cpp_kv_test` 从「8 处失败 + 0xC0000005」变为
+**2,409,878 checks / 0 failures**；根因是 DSH 沙箱把工作区标 Low 完整性、`%TEMP%`（Medium）
+对低 IL 进程不可写（`_mkdir` errno=13）；修复为回退链 `GO2CPP_TEST_TMP` → 当前目录 → `GetTempPathA`。
+
+**测试空指针防护（真 bug，`df475b3` + `852ba73`）**：
+- `kv_test` 的 `TestReopenAfterKill`（Open 失败后 `db->Put`）与 `TestSSTableDeleteOnClose`（nullptr）；
+- `config_watch` 的 `snapshot->generation`（CHECK 非致命后仍解引用）；
+- 注意：从 E: 副本同步时曾覆盖 P1-3 的 `RunLogicalSeqScenarios` 挂载，已恢复（现 2,436,117 checks）。
+
+**Windows 第二轮失败分类（仍在跑，已见 140/162）**
+| 类别 | 例子 |
+|---|---|
+| 环境（%TEMP%/cwd 不可写） | `config_reflect`(12)、`config_registry`(4)、`path_cross`、`platform_cross`、`platform_test`、`storage_cross`、`go2cpp_tests`(fails=0 但 rc=1) |
+| 沙箱禁 socket/pipe | `media_e2e`(39, `socket(AF_INET,SOCK_DGRAM) failed`)、`bufio`(`descriptor>=0`) |
+| 平台差异 | `so_manifest`(84, dlopen/依赖组语义) |
+| 网络环境 | `p2p_cross`(15% 丢包到达率 <70%)、`p2p_ice_switchover` |
+
+**在跑（2 agent）**：`hash`/`encoding`/`log_rotate` 的 %TEMP% 修复；`path` 测试的 %TEMP% 修复。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
