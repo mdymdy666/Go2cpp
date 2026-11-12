@@ -847,6 +847,23 @@ bypass/kImmediate 不先刷旧缓冲导致乱序、滚动 rename 失败仍 remov
 
 ---
 
+## 本轮（L38 · 2026-11-12 15:20）
+
+**p2p A4 第 3 轮（逐条复审）**：上轮 8 个 P2 **全部仍存在**——端口 0 可进 targets、IPv6 scope 不参与
+==/Hash/ToString、接收侧不校验 `kP2PMaxPayload`（可收 65523B）、TryDirect/STUN 响应不校验 source、
+keepalive 只在 Recv 驱动、Connect 无锁读 `m_local_candidates`、kRelayed 仍发 ICE 探测。
+**新 3 条**：①`Release` 先发请求 200ms 后才 store(false)（窗口内 Send 仍 true）+ Request/RecvFrom 同 socket 互吞；
+②排序稳定但选路不约束（priority 只影响 sendto 微秒级先后）；③NAT 探测把 `kErrorResponse` 当成功（420 误判 FullCone）。
+
+**STUN 来源校验尝试失败（如实记录，已回滚）**：加 `source == m_server` 后 `p2p_test_stun` **4 红**
+（Test II/III「无响应」、FullCone→PortRestrictedCone）——NAT 类型探测的 CHANGE-REQUEST 语义**要求**
+服务器从另一个 IP/端口回复，严格校验会破坏探测。回滚后基线 **1,962 checks / 0**。
+正确修法需按 RFC 5780 区分「预期换源」与「第三方投毒」（如只对 srflx 的 XOR-MAPPED 做一致性校验），记 backlog。
+
+**在跑**：kv A4 第 2 轮、tunnel A4 第 2 轮、rpc A3 基准。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
