@@ -718,6 +718,13 @@ void DebugServer::Stop() {
     }
     m_stop.store(true, std::memory_order_release);
     m_running.store(false, std::memory_order_release);
+    // shutdown 监听 fd 唤醒阻塞在 poll(100ms) 的 accept 线程：否则 Stop 的最坏
+    // 延迟就是整个 poll 周期（A3 实测 Server 启停 100.42ms，禁止 HTTP 探针时
+    // 仅 0.09ms）。shutdown 会让 poll 立即返回 POLLHUP，accept 失败后循环
+    // 看到 m_stop 退出。
+    if (m_listen_fd >= 0) {
+        (void)::shutdown(m_listen_fd, SHUT_RDWR);
+    }
     if (m_thread.joinable()) {
         m_thread.join();
     }
