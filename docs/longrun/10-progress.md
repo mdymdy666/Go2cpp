@@ -780,6 +780,20 @@ channel 156,000 次/3.1ms、mutex 100,000 对/2.6ms、fiber 100,000 个/54.3ms�
 
 ---
 
+## 本轮（L34 · 2026-11-12 16:20）—— A4 第一波（4 模块）
+
+| 模块 | 审查结论 | 已修 | backlog |
+|---|---|---|---|
+| kv | P0-1 epoch 槽耗尽共享 0 号 → UAF | ✅ `020aff4`（超限不注册 + Reclaim 保守） | P1×3（sync 永久失败 / compaction 失败态 / logical_seq 零回归测试）+ P2×6 |
+| p2p | P1×2 中继注入 + allocation 静默丢包 | ✅ `04dc215`（来源校验 + 清 allocated） | P2×8（端口 0 / IPv6 scope / kP2PMaxPayload / TryDirect+STUN 来源校验等） |
+| rpc | P1 流式 StreamEnd 被吞 | ✅ `4ce5085`（pending_error + 错误 StreamEnd） | P2×5（Wait 竞态 / 错误文本覆写 / 重复 call_id / trace 未升版本 / args 映射） |
+| tunnel | P1×2 握手死代码 + 随机子域名重连漂移 | ⏳ 待修 | P2×7（Host 模式 502 缺口 / 接收线程同步 Send / 重复 stream id / raw 未 TrackInflight / raw 无空闲超时 / Host 路由 0 覆盖） |
+
+**在跑**：network A4、platform A4、tunnel A3（5 轮基准）。
+**下一轮**：修 tunnel P1×2 + kv P1-3（补 3 个 logical_seq 回归用例）；收 3 个 agent。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
