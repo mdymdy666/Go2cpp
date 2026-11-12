@@ -616,6 +616,25 @@ bool BuildLivePair(LivePair* pair, std::string* error) {
         *error = "本机可用单播地址不足 2 个";
         return false;
     }
+    // 让 B 在 Connect 前就知道 A 的 loopback 别名候选 127.0.0.2:port_a。
+    // 场景 9 要模拟「本端换网卡」，而 Windows 是**强主机模型**（本机实测）：
+    //   - 非 loopback 源 -> 127.0.0.1     -> WSAEADDRNOTAVAIL(10049)；
+    //   - 一个网卡地址 -> 另一个网卡地址   -> WSAENETUNREACH(10051)。
+    // 也就是说 Windows 上「换到另一块网卡后仍能到旧 loopback 对端」不成立，
+    // 唯一可靠的可达组合是同一 loopback 接口内的两个地址（127.0.0.1 <-> 127.0.0.2）。
+    // 真实环境靠信令把新候选传播给对端；同机模拟只能在 Connect 前预置，
+    // 否则 B 的候选对里没有新地址，A 换地址后 B 收不到包（表现为 B->A 不可达）。
+    const std::uint16_t port_a = pair->a->LocalEndpoint().port();
+    if (port_a != 0) {
+        const auto alias = Endpoint::Parse("127.0.0.2:" + std::to_string(port_a));
+        if (alias.has_value()) {
+            Candidate alias_candidate;
+            alias_candidate.type = CandidateType::kHost;
+            alias_candidate.endpoint = *alias;
+            alias_candidate.base = *alias;
+            pair->b->AddRemoteCandidate(alias_candidate);
+        }
+    }
     std::atomic<bool> ok_a{false};
     std::atomic<bool> ok_b{false};
     std::thread connect_a([&]() { ok_a.store(pair->a->Connect(5000ms)); });
@@ -671,7 +690,30 @@ void TestRebindLocalSocketKeepsSession() {
     // 这样对端的当前路径一定失效，必须真的靠候选对探测收敛，而不是恰好还通着。
     const Endpoint peer_on_b = b.PeerEndpoint();
     Endpoint new_bind;
+    // 与 BuildLivePair 的预置配套：Windows 上只有同 loopback 接口内的地址之间
+    // 可达（跨网卡、非 loopback->loopback 都被内核拒绝，见 BuildLivePair 注释）。
+    // 对端是 IPv4 loopback 时换到 127.0.0.2（Windows 无需额外配置，Linux 整段
+    // 127/8 都可用）：IP 变了（对端旧路径失效），新出口仍可达。
+    {
+        const auto alias = Endpoint::Parse("127.0.0.2:" + std::to_string(port));
+        if (alias.has_value() && peer_before.IsLoopback() &&
+            alias->family() == peer_before.family()) {
+            new_bind = *alias;
+        }
+    }
+    if (!new_bind.valid() && !peer_before.IsLoopback()) {
+        // Windows 强主机模型下没有「与对端同接口」的第二个本机地址可用：
+        // 换到任何其他网卡地址后 sendto 都会被内核拒绝（实测 10049/10051）。
+        // 这是同机模拟换网卡的环境限制，不是数据面回归——跳过而不是制造假失败。
+        p2p_test::Skip("对端不是 loopback，强主机模型下没有同接口的可达地址");
+        a.Close();
+        b.Close();
+        return;
+    }
     for (const Candidate& candidate : a.LocalCandidates()) {
+        if (new_bind.valid()) {
+            break;
+        }
         if (candidate.type != CandidateType::kHost || candidate.endpoint.IsUnspecified()) {
             continue;
         }

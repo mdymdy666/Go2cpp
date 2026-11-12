@@ -902,6 +902,34 @@ public:
         }
         // step4: 新 socket 就绪后才切换，收发线程读到的要么旧要么新，不会读到半状态。
         InstallTransport(std::shared_ptr<DatagramTransport>(std::move(socket)));
+        // step4.5: 新出口可达性验证。契约是「返回 true 后 Send 立即可用」，但
+        // sendto 能否到达对端由内核路由决定：Windows 是强主机模型，绑定到新网卡
+        // 地址的 socket 向 loopback 或另一块网卡的地址发送会直接报
+        // WSAEADDRNOTAVAIL(10049) / WSAENETUNREACH(10051)（本机实测）。
+        // 不可达却返回 true，调用方拿到的是「能收不能发」的半死通道——先用新
+        // socket 探一个 keepalive，失败就回滚到旧绑定并明确报错。
+        {
+            const Endpoint current_peer = CurrentSnapshot().peer;
+            DatagramTransport* fresh = CurrentTransport();
+            if (fresh != nullptr && current_peer.valid()) {
+                std::array<std::uint8_t, kDataHeaderSize> probe{};
+                const std::size_t probe_size =
+                    BuildFrameInto(probe.data(), FrameType::kKeepalive, 0, nullptr, 0);
+                if (probe_size == 0 ||
+                    !fresh->SendTo(current_peer, probe.data(), probe_size)) {
+                    RetireCurrentTransport();
+                    m_relay.store(nullptr, std::memory_order_release);
+                    if (m_relay_owner != nullptr) {
+                        m_retired_relays.push_back(std::move(m_relay_owner));
+                    }
+                    RestoreTransportBinding(old_local);
+                    SetError("本地 socket 重建失败: 新绑定 " + target.ToString() +
+                             " 无法到达对端 " + current_peer.ToString() +
+                             "（强主机模型/路由不可达）");
+                    return false;
+                }
+            }
+        }
         // step5: 中继客户端指向旧传输，摘掉裸指针并退役对象（不销毁）。
         m_relay.store(nullptr, std::memory_order_release);
         if (m_relay_owner != nullptr) {
