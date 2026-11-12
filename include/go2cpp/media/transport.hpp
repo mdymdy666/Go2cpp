@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "go2cpp/bento/net/channel.hpp"
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / IsValidSocket / kInvalidSocket
 
 namespace go2cpp::media {
 
@@ -69,12 +70,14 @@ class UdpEndpoint {
     void Close() noexcept;
 
     /// @brief socket 是否已打开。
+    /// @note Windows 的 `INVALID_SOCKET` 是 `~0`（无符号），不能用 `m_fd >= 0` 判断。
     bool opened() const noexcept {
-        return m_fd >= 0;
+        return IsValidSocket(m_fd);
     }
 
    private:
-    int m_fd = -1;
+    /// @brief 原生 socket 句柄；Windows 的 `SOCKET` 是 64 位，不能窄化成 `int`。
+    SocketHandle m_fd = kInvalidSocket;
     std::uint16_t m_port = 0;
     std::uint16_t m_peer_port = 0;
 };

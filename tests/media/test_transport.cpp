@@ -80,6 +80,11 @@ void TestSenderReceiverRoundTrip() {
         receiver.Pump(100, 64);
     }
     MEDIA_CHECK_EQ(delivered.size(), 1U);
+    if (delivered.size() != 1U) {
+        // MEDIA_CHECK 只记失败不中断：socket 打开失败时 delivered 为空，继续下标
+        // 会访问空 vector（0xC0000005）。诊断路径必须提前返回。
+        return;
+    }
     MEDIA_CHECK_EQ(delivered[0].first, 7U);
     MEDIA_CHECK(delivered[0].second == frame);
     MEDIA_CHECK_EQ(receiver.stats().frames_delivered, 1U);
@@ -94,6 +99,11 @@ void TestSenderReceiverRoundTrip() {
         receiver.Pump(100, 256);
     }
     MEDIA_CHECK_EQ(delivered.size(), 1U);
+    if (delivered.size() != 1U) {
+        // MEDIA_CHECK 只记失败不中断：socket 打开失败时 delivered 为空，继续下标
+        // 会访问空 vector（0xC0000005）。诊断路径必须提前返回。
+        return;
+    }
     MEDIA_CHECK_EQ(delivered[0].second.size(), big.size());
     MEDIA_CHECK(delivered[0].second == big);
 
@@ -135,6 +145,11 @@ void TestReordering() {
         receiver.Pump(100, 64);
     }
     MEDIA_CHECK_EQ(delivered.size(), 1U);
+    if (delivered.size() != 1U) {
+        // MEDIA_CHECK 只记失败不中断：socket 打开失败时 delivered 为空，继续下标
+        // 会访问空 vector（0xC0000005）。诊断路径必须提前返回。
+        return;
+    }
     MEDIA_CHECK(delivered[0].second == frame);
 
     // 旧 frame_id 的分片：stale，不交付。
