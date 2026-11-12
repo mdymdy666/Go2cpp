@@ -2035,9 +2035,10 @@ private:
         if (t_inside_poll) {
             return;
         }
-        if (m_waiters.load(std::memory_order_acquire) == 0) {
-            return;
-        }
+        // 旧实现还在 m_waiters==0 时早退：shutdown 与 poll_loop 正式进入 wait
+        // 之间的窗口里 tickle 会被丢掉，导致 join 挂死（A4 第 3 轮；当前 HEAD
+        // 因 poll_timeout_ms 复查 stop 而不可复现，但那是脆弱的隐式兜底）。
+        // eventfd 计数语义下多余唤醒无害，因此无条件写。
         // 计数语义：只让 0→1 的那次写 eventfd；drain 侧用 exchange(0)
         // 清零。这样 drain 之后到达的 tickle 必然看到 0 并重新写，
         // 不会出现「布尔合并 + drain 竞态」吞掉最后一次唤醒。
