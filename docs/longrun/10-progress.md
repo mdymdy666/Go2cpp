@@ -864,6 +864,27 @@ keepalive 只在 Recv 驱动、Connect 无锁读 `m_local_candidates`、kRelayed
 
 ---
 
+## 本轮（L39 · 2026-11-12 16:35）—— SIMD/硬件加速专题
+
+**用户指示**：部分模块可采用工业界常用硬件级优化（SIMD 等）；SIMD Vector + 数据布局/缓存加速要开专项。
+
+**已建**
+- `docs/longrun/70-simd-topic.md`：三阶段——①调研（simdjson/Highway/xxHash/编译器 target 特性/MSVC 限制/NEON 差异）
+  ②抽象层 `go2cpp/simd/`（capability/dispatch/scalar/io 内核）③首批落地 3 个热点；
+- `important_docs/simd/`：`01-overview.md`（调研中）、`02-vector-and-cache.md`（专项中）。
+
+**已派 5 个 agent**
+1. SIMD 工业调研（读真源码，给 file:function/URL）；
+2. SIMD Vector + 数据布局/缓存专项（SoA、cache line、分块、预取、非临时存储、大页 + 最小原型验证）；
+3. tools ParseInt（3.38×）/Sprintf（1.542×）SIMD/SWAR 优化；
+4. kv Get 热点（perf 定位后只改 >15% 且可向量化部分）；
+5. logging 格式化（数字转字符 SWAR、级别查表、reserve、SSE2 查找）。
+
+**统一约束**：运行时能力检测 + 标量回落；前后同窗口 A/B（5 轮中位 CV<5%）+ 指令数 + 逐位对拍；
+收益 <5% 或 CV>5% 回滚并记录。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
