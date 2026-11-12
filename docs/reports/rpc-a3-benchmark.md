@@ -438,3 +438,50 @@ go_net_rpc       iters=     10000 n=5 median=  18839.29 mean=  19850.59 min=  18
 ```text
 go_net_rpc       iters=     10000 n=5 median=  18663.54 mean=  18544.16 min=  18040.16 max=  19008.49 CV= 1.89% raw=[18663.54 18040.16 18255.50 18753.09 19008.49]
 ```
+
+---
+
+## 附：A3 优化结果（2026-11-12，提交 `1cd13ec`）
+
+### 结论：**0.918× 达标**
+
+| 指标 | 值 |
+|---|---|
+| RPC 延迟 | 32.49 → **17.13 µs**（基线 0.527×），CV 2.41% |
+| vs Go net/rpc 18.66 µs | **0.918×**（目标 ≤1.1× = 20.52 µs）✓ |
+| 每调用指令数（callgrind 斜率法） | 12,882 → **12,272**（-4.7%） |
+| 静态库指令数 | 35,656 → 37,869（+6.2%，新增自读/直通路径；`Connection::Wait` 516→439） |
+| 正确性 | cross **2,728,879 checks / 0 fail**、go2cpp_tests 全过、rpc 121 / stream 1457 / protocol 142 / websocket 74 全 0 |
+
+### 唤醒占比（RDTSC 分段，`taskset -c 2`，基线 32.5 µs）
+
+| 段 | 耗时 | 占 |
+|---|---|---|
+| d1 客户端→服务端（内核唤醒读线程 + 入队 + 唤醒 worker） | 11.1 µs | — |
+| d3 服务端→客户端（写 + 客户端唤醒 + 分发） | 14.2 µs | — |
+| **合计** | **25.3 µs** | **78%** |
+| handler | 0.037 µs | ~0 |
+
+每调用 **6.0 次**上下文切换（3.0 voluntary + 3.0 involuntary）——差距在唤醒，不在协议。
+
+### 保留项
+
+1. **A 客户端自读**（`Transport::pollable/WaitReadable`，TCP 由调用线程读响应，WebSocket 保旧路径）：
+   32.49 → 20.98 µs（**-35.4%**，CV 2.69%）；
+2. **B 快速同步直通**（新协议 `kFlagSyncOnly` + `ServerOptions::inline_fast_sync_calls`，按最近一次耗时
+   自适应，慢方法自愈回退 worker）：20.98 → 17.13 µs（**-18.4%**，CV 2.41%）。
+
+### 回滚项（如实）
+
+- **spin-then-park**：同核 100 µs 窗口实测净负（33.0 → 24.6 µs 反而慢）→ 删除；
+- **无条件 inline**：正确性全过但 A2 wall 8.1 → 23.1 s（-185%）→ 回滚为自适应方案。
+
+### 遗留风险（如实）
+
+同步慢 handler **首次**调用仍由读线程执行（之后进慢方法表）；A2 phaseC wall 8.08 → 8.17 s（+1.1%），
+已用「sync-only + 连接空闲 + 耗时阈值」限缩。
+
+### 复现
+
+`cmake -B .build-a3-rpc-opt -DCMAKE_BUILD_TYPE=Release`；`taskset -c 2 ./.build-a3-rpc-opt/go2cpp_rpc_cross_test`；
+bench 源码/日志在 WSL `/tmp/a3opt/`（a3_bench.cpp、collect3.sh、analyze.py）。
