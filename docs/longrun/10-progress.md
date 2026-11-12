@@ -743,6 +743,26 @@ A2-1（`test_tunnel.cpp:1605`）与原有用例（`:409`）**立即红**；已�
 
 ---
 
+## 本轮（L32 · 2026-11-12 12:25）
+
+**network A2 完成（`fcb516a`）**：`tests/network/test_network_a2.cpp`（1333 行）——
+大数据 **372,500 次/1.33s**（socket 170k + poll 120k + resolve 82.5k）、随机 **12 万决策/178,777 操作**
+（seed `0x5EED2026A2`）、三场景（IPv4 loopback 400 连接/1800 QPS、IPv6 ::1、大包 TCP 2MiB+1MiB / UDP 65507）、
+混合 160 轮（慢读端超时/echo/中途 close/fd 无泄漏）；**变异 2 个均有效**（io_backend.cpp:135、address.cpp:56）。
+- 报告未修：`address_resolve.cpp:58` 端口范围不校验（`99999` 静默截断为 34463）。
+
+**kv A3 基准（5 轮）**
+- 不绑核：CV **11.0–18.2%**（不达标）；
+- **绑核 `taskset -c 2`**：`put_tmpfs` CV **3.99%**、`get_tmpfs` **2.82%**、`put_ext4` **1.93%**、
+  `get_ext4` **6.59%**（3/4 <5%）；
+- 中位数：Put 顺序 **1043.6 ns/op**（tmpfs）/ Get 随机命中 **1849.6 ns/op**；ext4 Put **1223.6** / Get **1810.9**。
+
+**未完成**：kv A3 的工业库对比（≥2 库 × 5 维）+ 指令数（objdump）；`get_ext4` 的 CV 6.59% 需再降噪。
+
+**注意**：定时任务（15 分钟/轮）已被外部删除；本 turn 是最后一个自动轮次。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
