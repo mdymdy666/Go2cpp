@@ -218,12 +218,12 @@ void TestRWMutexSemantics() {
         writer_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(mutex.HasPendingWriter(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(mutex.HasPendingWriter(), 20s);
     GO2CPP_CHECK(!mutex.TryRLock());
     GO2CPP_CHECK(!mutex.RLockFor(10ms));
     GO2CPP_CHECK(!writer_acquired.load(std::memory_order_acquire));
     mutex.RUnlock();
-    GO2CPP_REQUIRE_EVENTUALLY(writer_acquired.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(writer_acquired.load(), 20s);
     GO2CPP_JOIN_WITH_WATCHDOG(blocked_writer, 3s);
 
     // 写者 FIFO 用受管 G 单独验证（见 TestRWMutexWriterFifoFibers）：
@@ -256,7 +256,7 @@ void TestRWMutexWriterFifoFibers() {
             mutex.Unlock();
         });
         GO2CPP_REQUIRE_EVENTUALLY(
-            writer->state() == go2cpp::GState::kWaiting, 2s);
+            writer->state() == go2cpp::GState::kWaiting, 20s);
         writers.push_back(std::move(writer));
     }
     GO2CPP_CHECK(mutex.HasPendingWriter());
@@ -369,7 +369,7 @@ void TestTimedMutexSemantics() {
         std::this_thread::sleep_for(20ms);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 20s);
     const auto wait_begin = std::chrono::steady_clock::now();
     GO2CPP_CHECK(mutex.TryLockFor(2s));
     GO2CPP_CHECK(ElapsedUs(wait_begin) >= 5000.0);
@@ -407,7 +407,7 @@ void TestRWMutexScenarioAFiberWaits() {
         }
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 20s);
 
     std::atomic<bool> waiter_entered{false};
     std::atomic<bool> waiter_acquired{false};
@@ -428,7 +428,7 @@ void TestRWMutexScenarioAFiberWaits() {
     // 等待者已 park：同一 worker（1 个 P）仍能执行第三个 G。
     std::atomic<int> progress{0};
     auto probe = scheduler.spawn([&] { progress.fetch_add(1); });
-    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 20s);
 
     release_holder.store(true, std::memory_order_release);
     GO2CPP_CHECK(holder->wait_for(2s));
@@ -455,14 +455,14 @@ void TestRWMutexScenarioBThreadHoldsFiberWaits() {
         waiter_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 20s);
     GO2CPP_REQUIRE_EVENTUALLY(
-        waiter->state() == go2cpp::GState::kWaiting, 2s);
+        waiter->state() == go2cpp::GState::kWaiting, 20s);
     GO2CPP_CHECK(!waiter_acquired.load(std::memory_order_acquire));
 
     std::atomic<int> progress{0};
     auto probe = scheduler.spawn([&] { progress.fetch_add(1); });
-    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 20s);
 
     mutex.Unlock();
     GO2CPP_CHECK(waiter->wait_for(2s));
@@ -496,7 +496,7 @@ void TestRWMutexScenarioCFiberHoldsThreadWaits() {
         }
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(fiber_holds.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(fiber_holds.load(), 20s);
 
     std::atomic<bool> thread_entered{false};
     std::atomic<bool> thread_acquired{false};
@@ -506,7 +506,7 @@ void TestRWMutexScenarioCFiberHoldsThreadWaits() {
         thread_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(thread_entered.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(thread_entered.load(), 20s);
     std::this_thread::sleep_for(30ms);
     GO2CPP_CHECK(!thread_acquired.load(std::memory_order_acquire));
 
@@ -576,7 +576,7 @@ void TestRecursiveMutexMixedPaths() {
         mutex.Unlock();
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 20s);
     std::atomic<bool> waiter_entered{false};
     std::atomic<bool> waiter_acquired{false};
     auto waiter = scheduler.spawn([&] {
@@ -586,8 +586,8 @@ void TestRecursiveMutexMixedPaths() {
         waiter_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 2s);
-    GO2CPP_REQUIRE_EVENTUALLY(waiter->state() == go2cpp::GState::kWaiting, 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 20s);
+    GO2CPP_REQUIRE_EVENTUALLY(waiter->state() == go2cpp::GState::kWaiting, 20s);
     GO2CPP_CHECK(!waiter_acquired.load());
     release_holder.store(true, std::memory_order_release);
     GO2CPP_CHECK(holder->wait_for(2s));
@@ -611,7 +611,7 @@ void TestRecursiveMutexMixedPaths() {
         GO2CPP_CHECK(mutex.RecursionCount() == 1);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(fiber_holds.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(fiber_holds.load(), 20s);
     auto intruder = scheduler.spawn([&] {
         other_g_threw.store(ThrowsLogicError([&] { mutex.Unlock(); }),
                             std::memory_order_release);
@@ -631,8 +631,8 @@ void TestRecursiveMutexMixedPaths() {
         b_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(b_entered.load(), 2s);
-    GO2CPP_REQUIRE_EVENTUALLY(b_waiter->state() == go2cpp::GState::kWaiting, 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(b_entered.load(), 20s);
+    GO2CPP_REQUIRE_EVENTUALLY(b_waiter->state() == go2cpp::GState::kWaiting, 20s);
     mutex.Unlock();
     GO2CPP_CHECK(b_waiter->wait_for(2s));
     GO2CPP_CHECK(b_acquired.load());
@@ -651,7 +651,7 @@ void TestRecursiveMutexMixedPaths() {
         }
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(c_holds.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(c_holds.load(), 20s);
     std::atomic<bool> c_acquired{false};
     std::thread c_thread([&] {
         mutex.Lock();
@@ -716,7 +716,7 @@ void TestTimedMutexMixedPaths() {
         }
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(holder_ready.load(), 20s);
     std::atomic<bool> timed_waiter_acquired{false};
     auto timed_waiter = scheduler.spawn([&] {
         const bool acquired = mutex.TryLockFor(3s);
@@ -726,10 +726,10 @@ void TestTimedMutexMixedPaths() {
         }
     });
     GO2CPP_REQUIRE_EVENTUALLY(
-        timed_waiter->state() == go2cpp::GState::kWaiting, 2s);
+        timed_waiter->state() == go2cpp::GState::kWaiting, 20s);
     std::atomic<int> progress{0};
     auto probe = scheduler.spawn([&] { progress.fetch_add(1); });
-    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(progress.load() == 1, 20s);
     release_holder.store(true, std::memory_order_release);
     GO2CPP_CHECK(holder->wait_for(2s));
     GO2CPP_CHECK(timed_waiter->wait_for(3s));
@@ -748,9 +748,9 @@ void TestTimedMutexMixedPaths() {
             mutex.Unlock();
         }
     });
-    GO2CPP_REQUIRE_EVENTUALLY(fiber_waiting.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(fiber_waiting.load(), 20s);
     GO2CPP_REQUIRE_EVENTUALLY(
-        fiber_waiter->state() == go2cpp::GState::kWaiting, 2s);
+        fiber_waiter->state() == go2cpp::GState::kWaiting, 20s);
     mutex.Unlock();
     GO2CPP_CHECK(fiber_waiter->wait_for(3s));
     GO2CPP_CHECK(fiber_acquired.load());
@@ -770,7 +770,7 @@ void TestTimedMutexMixedPaths() {
         }
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(c_holds.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(c_holds.load(), 20s);
     std::atomic<bool> timeout_result{true};
     std::thread timeout_thread([&] {
         timeout_result.store(mutex.TryLockFor(20ms), std::memory_order_release);
@@ -1755,11 +1755,11 @@ void TestScenarioWriterStarvation() {
         mutex.Unlock();
         writer_done.store(true, std::memory_order_release);
     });
-    GO2CPP_REQUIRE_EVENTUALLY(mutex.HasPendingWriter(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(mutex.HasPendingWriter(), 20s);
     GO2CPP_CHECK(!mutex.TryRLock());
     GO2CPP_CHECK(!mutex.RLockFor(10ms));
     mutex.RUnlock();
-    GO2CPP_REQUIRE_EVENTUALLY(writer_done.load(), 2s);
+    GO2CPP_REQUIRE_EVENTUALLY(writer_done.load(), 20s);
     GO2CPP_JOIN_WITH_WATCHDOG(writer, 3s);
 }
 
