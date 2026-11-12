@@ -380,6 +380,18 @@ void WsServer::Stop() noexcept {
         }
     }
     wait_until(std::chrono::milliseconds(2000));
+    // join 所有连接线程：detach 的旧实现超时后直接返回，WsServer 析构时仍有
+    // 线程访问 this（A4 P1-1）。handler 慢时这里会等，正确性优先于 Stop 时延。
+    std::vector<std::thread> workers;
+    {
+        std::lock_guard<std::mutex> lock(m_workers_mutex);
+        workers.swap(m_workers);
+    }
+    for (std::thread& worker : workers) {
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
 #else
     // step3: 停止 Fiber 调度器；AcceptLoop 最多一个 accept 超时周期内退出。
     auto manager = m_manager;
@@ -446,9 +458,11 @@ void WsServer::AcceptLoop() {
             m_active_count.fetch_sub(1, std::memory_order_acq_rel);
         };
 #if defined(_WIN32)
-        // Windows：一连接一线程，线程自己负责收尾；生命周期由 Stop() 的
-        // m_active_count 等待兜底（线程全部结束后才轮到 WsServer 析构）。
-        std::thread(serve).detach();
+        // Windows：一连接一线程，必须可 join。旧的 detach 让 Stop() 只能靠
+        // m_active_count 轮询「猜」线程已退出，超时后 WsServer 析构、detached
+        // 线程继续访问 this（A4 P1-1，ASan heap-use-after-free）。
+        std::lock_guard<std::mutex> lock(m_workers_mutex);
+        m_workers.emplace_back(std::move(serve));
 #else
         m_manager->go(serve);
 #endif

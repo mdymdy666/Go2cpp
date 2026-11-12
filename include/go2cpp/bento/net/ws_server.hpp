@@ -399,6 +399,12 @@ private:
     /// 活动连接表（fd 裸指针作为 key，值持有 shared_ptr）；受 m_active_mutex 保护。
     mutable std::mutex m_active_mutex;
     std::unordered_map<net::Socket*, net::Socket::Ptr> m_active;
+#if defined(_WIN32)
+    /// Windows：一连接一线程。必须是 joinable 并由 Stop() 统一 join——
+    /// 旧的 detach 会在 WsServer 析构后仍访问 this（A4 P1-1，ASan heap-UAF）。
+    mutable std::mutex m_workers_mutex;
+    std::vector<std::thread> m_workers;
+#endif
 };
 
 }  // namespace go2cpp::bento
