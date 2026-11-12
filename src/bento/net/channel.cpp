@@ -470,9 +470,17 @@ SendStatus ReliableChannel::TrySend(const std::uint8_t* data, std::size_t bytes,
     }
     m_tx_bytes_total += wire_payload;
     ++m_stats.messages_sent;
+    const std::uint64_t send_failures_before = m_stats.send_failures;
     Pump(Now());
     m_stats.inflight = m_inflight.size();
     m_stats.unsent = m_unsent.size();
+    // 物理发送失败（sink 返回 false / 编码失败）不能报 kOk：上层会认为已发出，
+    // 实际一个字节都没出去（A4 P1，link_server case4/6/7「Send==kOk 但数据不到」的根因）。
+    // 注意只对「send_failures 增加」返回 kError；pacing/cwnd 门控让消息暂留
+    // m_unsent 是正常的「已接受、稍后发」，仍返回 kOk。
+    if (m_stats.send_failures > send_failures_before) {
+        return SendStatus::kError;
+    }
     return SendStatus::kOk;
 }
 
