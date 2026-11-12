@@ -979,6 +979,9 @@ bool KV::Impl::GroupSync(std::uint64_t seq) {
       return false;
     }
     counters_.Add(Counters::kWalSyncs);
+    // 一次完整 sync 成功后清除故障态：瞬态 I/O 错误（如 remount ro 后恢复）
+    // 不应让后续所有 sync 写永久失败，只能重建 KV（A4 P1-1）。
+    sync_failed_.store(false, std::memory_order_release);
     sync_done_.store(target, std::memory_order_release);
   }
 }
