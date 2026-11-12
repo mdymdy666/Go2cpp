@@ -138,7 +138,7 @@ void run_fmt_tests() {
         const double positive_inf = std::numeric_limits<double>::infinity();
         const double not_a_number = std::numeric_limits<double>::quiet_NaN();
         GO2CPP_CHECK(Sprintf("%+f", positive_inf) == "+Inf");
-        GO2CPP_CHECK(Sprintf("%+f", not_a_number) == "NaN");
+        GO2CPP_CHECK(Sprintf("%+f", not_a_number) == "+NaN");  // 真实 Go 实测
         GO2CPP_CHECK(Sprintf("%+v", positive_inf) == "+Inf");
         GO2CPP_CHECK(Sprintf("%+v", not_a_number) == "NaN");
         GO2CPP_CHECK(Sprintf("%+e", positive_inf) == "+Inf");

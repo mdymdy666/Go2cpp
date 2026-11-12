@@ -155,7 +155,10 @@ inline std::string ApplySignFlags(std::string text, const FormatSpec& spec) {
     // %+f 的 NaN 在真实 Go（1.27.1 实测）里也带 '+'（输出 "+NaN"），只有 +Inf
     // 本身已带 '+' 才不叠加。A4 审查口径（NaN 不加号）与 Go 实测不符，
     // 2026-11-13 按 Go 行为修正。
+    // 真实 Go（1.27.1 实测）：%+f 的 NaN 是 "+NaN"，但 %+v 的 NaN 是 "NaN"；
+    // +Inf 本身带 '+' 不再叠加。A4 审查口径（所有 NaN 都不加号）与 Go 不符。
     if (text[0] == '+') return text;
+    if (text == "NaN" && spec.verb == 'v') return text;
     if (spec.plus) return "+" + text;
     if (spec.space) return " " + text;
     return text;
