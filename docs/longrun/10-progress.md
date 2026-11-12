@@ -701,6 +701,10 @@ min_pacing / 预算），浪费约 6 轮。
 **A2 进度**：kv ✅（含 P0 修复）、tunnel 3/4（差变异）、bento/link_server ✅。
 **下一轮**：p2p A2 起步（子 agent），主 agent 做 tunnel 变异验证。
 
+**tunnel A2 变异验证（补完）**：把 `EncodeData` 的 `writer.U32(stream_id)` 改成 `+1U` →
+A2-1（`test_tunnel.cpp:1605`）与原有用例（`:409`）**立即红**；已恢复。
+→ **tunnel A2 4/4 完成**（大数据 / 随机 / 多场景复用 / 混合 / 变异）。
+
 ---
 
 ## 当前状态
