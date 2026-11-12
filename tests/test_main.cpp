@@ -37,6 +37,7 @@ void run_socket_observer_tests();
 void run_sse_tests();
 // network A2 测试增强（大数据压测 / 固定种子随机 / 三场景 / 混合压力）。
 void run_network_a2_tests();
+void run_concurrency_a2_tests();
 #endif
 void run_futex_mutex_tests();
 void run_parking_condition_tests();
@@ -141,6 +142,7 @@ int main() {
     #if !defined(_WIN32)
     if (selected("network")) run_network_tests();
     if (selected("network_a2")) run_network_a2_tests();
+    if (selected("concurrency_a2", true)) run_concurrency_a2_tests();
     if (selected("socket_observer")) run_socket_observer_tests();
     if (selected("sse")) run_sse_tests();
     #endif

@@ -97,6 +97,7 @@ if (GO2CPP_BUILD_TESTS)
     if (NOT WIN32)
         target_sources(go2cpp_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_concurrency_a2.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_growable_stack.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_spin_mutex.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp
