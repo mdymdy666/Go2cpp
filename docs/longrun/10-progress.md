@@ -922,6 +922,23 @@ bench 2、ws_server.hpp C2086 1。
 
 ---
 
+## 本轮（L42 · 2026-11-12 17:55）
+
+**A1 收尾（`492f1b9`）**：`81-windows-build-status.md` 记录 **Windows 103 → 0**（亲自复验
+`build_rc=0 / error_count=0 / 339 targets`）、18 个 Windows 不构建测试目标、3 个运行期 P0、
+platform 缺能力清单、known flaky。
+
+**tunnel A3 复核（`c812c80`）**：**1.102×**（原 1.232× 未复现）；两个改动（chunk 1MiB +3.5%、
+SO_RCVBUF 1MiB +0.7%）均 <5% 已回滚；瓶颈 = 内核拷贝 ~28% + bench 测试端 15.4% +
+clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三跳 loopback 近 splice 上限。
+
+**os A4 第 2 轮**发现 SIGPIPE 的**继承副作用**（我 `eb78e4b` 引入）：进程级 `SIG_IGN` 被 `execve`
+继承给所有子进程。已修（`6560133`）：Spawn 子进程 execve 前恢复 `SIG_DFL`（只恢复 SIGPIPE）。
+
+**在跑**：rpc A3 优化（client/transport 已改）、bento A4 第 3 轮、logging A4 第 3 轮。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
