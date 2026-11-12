@@ -45,6 +45,7 @@
 #include "go2cpp/platform/net_types.hpp"
 #include "go2cpp/rpc/protocol.hpp"
 #include "go2cpp/rpc/transport.hpp"
+#include "rpc_a2_stress.hpp"
 
 namespace {
 
@@ -614,5 +615,8 @@ int main() {
     TestWriteAfterPeerClose();
     TestConnectTimeoutOrUnreachable();
     TestSocketHandleWidth();
+    // A2 测试增强：大数据量/随机压力/多场景/混合模拟（tests/rpc/rpc_a2_stress.hpp）。
+    // 通过 GO2CPP_TEST_SCALE 可缩放规模（默认满额）。
+    rpc_a2::RunAll();
     return Summary("cross");
 }
