@@ -174,7 +174,10 @@ std::optional<Candidate> Candidate::Parse(std::string_view line, std::string* er
         return std::nullopt;
     }
     const auto endpoint = Endpoint::Parse(tokens[2]);
-    if (!endpoint.has_value()) {
+    // 双保险：Endpoint::Parse 已保证要么 nullopt 要么 valid()==true；这里显式
+    // 校验 valid()，防止将来端点构造逻辑回归时把非法地址写进候选列表
+    // （序列化后会变成 "<invalid>"，让对端 ParseCandidates 整体失败）。
+    if (!endpoint.has_value() || !endpoint->valid()) {
         if (error != nullptr) {
             *error = "候选地址非法: " + tokens[2];
         }

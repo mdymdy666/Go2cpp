@@ -56,6 +56,8 @@
 #include "go2cpp/p2p/stun_message.hpp"
 #include "go2cpp/p2p/transport.hpp"
 #include "go2cpp/p2p/turn.hpp"
+#include "a2_p2p_stress.hpp"   // 内部再次 include turn.hpp（验证 include guard）
+#include "go2cpp/p2p/turn.hpp" // 显式二次包含：缺 #pragma once 会 class redefinition 编译失败
 #include "test_support.hpp"
 
 namespace {
@@ -727,5 +729,7 @@ int main() {
     TestCandidatePriorityFormula();
     TestCandidateOrdering();
     TestCandidateWireRoundTrip();
+    // A2 测试增强：大数据量/随机压力/多场景/混合模拟（tests/p2p/a2_p2p_stress.hpp）。
+    p2p_a2::RunAll();
     return p2p_test::Summary("test_p2p_cross");
 }
