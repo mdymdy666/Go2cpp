@@ -345,6 +345,12 @@ public:
 private:
     struct State;
 
+    // 构造期从 SchedulerConfig 抄出的 allow_idle_shrink（A4 P1-3）。该配置
+    // 下调度器 worker 永远不会进入 idle poller（见
+    // src/concurrency/scheduler.cpp 中进入条件的显式排除），因此必须保留
+    // 独立 poller 线程。声明在 m_scheduler 之前，保证成员初始化顺序能读到
+    // 尚未 move 的 config。
+    bool m_allow_idle_shrink{false};
     Scheduler m_scheduler;
     std::shared_ptr<State> m_state;
 };

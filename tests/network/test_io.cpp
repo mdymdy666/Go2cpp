@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -890,6 +891,263 @@ void test_wait_any_cancellation_and_close() {
     manager.Shutdown();
 }
 
+
+/**
+ * @brief 等待一个谓词在超时内成立（100us 轮询）。
+ * @param predicate 待等待的谓词；返回 true 表示成立。
+ * @param timeout 最长等待时间。
+ * @return 谓词是否在超时内成立。
+ */
+template <typename Predicate>
+bool wait_until_condition(Predicate predicate,
+                          std::chrono::milliseconds timeout = 2s) {
+#if defined(GO2CPP_TEST_HAS_VALGRIND)
+    if (RUNNING_ON_VALGRIND) {
+        timeout *= 10;
+    }
+#endif
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return predicate();
+        }
+        std::this_thread::sleep_for(100us);
+    }
+    return true;
+}
+
+/**
+ * @brief 故障注入后端：按需让 wait() 返回 -EINVAL（A4 P1-1 的回归夹具）。
+ * @details 其余调用全部转发给真实后端。注入的失败可以带一段睡眠，用来
+ *          模拟「内核返回错误之前已经过去了一段时间」，从而验证错误路径
+ *          上的 expire_timers 是否先把到期等待者结算掉。
+ */
+class FaultyWaitBackend final : public go2cpp::io::IOBackend {
+public:
+    explicit FaultyWaitBackend(go2cpp::io::IOBackendPtr inner)
+        : inner_(std::move(inner)) {}
+
+    bool initialize(int* error) noexcept override {
+        return inner_ && inner_->initialize(error);
+    }
+    // 能力查询必须透传：IOManager 依据零兴趣注册能力决定「保留注册」还是
+    // 「DEL 后删除槽位」，漏掉会让夹具走不到 P1-1 的坏 fd 保留下沉路径。
+    bool supports_zero_interest() const noexcept override {
+        return inner_ && inner_->supports_zero_interest();
+    }
+    bool supports_one_shot() const noexcept override {
+        return inner_ && inner_->supports_one_shot();
+    }
+    int add_or_modify(SocketHandle fd, std::uint32_t interest,
+                      std::uint64_t token, bool modify) noexcept override {
+        return inner_ ? inner_->add_or_modify(fd, interest, token, modify)
+                      : ENODEV;
+    }
+    int remove(SocketHandle fd) noexcept override {
+        return inner_ ? inner_->remove(fd) : 0;
+    }
+    int wait(go2cpp::io::BackendEvent* output, std::size_t capacity,
+             int timeout_ms) noexcept override {
+        if (failures_.load(std::memory_order_acquire) > 0) {
+            failures_.fetch_sub(1, std::memory_order_acq_rel);
+            if (fail_sleep_ms_ > 0) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(fail_sleep_ms_));
+            }
+            return -EINVAL;
+        }
+        return inner_ ? inner_->wait(output, capacity, timeout_ms) : -ENODEV;
+    }
+    void wake() noexcept override {
+        if (inner_) {
+            inner_->wake();
+        }
+    }
+    void drain_wake() noexcept override {
+        if (inner_) {
+            inner_->drain_wake();
+        }
+    }
+    void shutdown() noexcept override {
+        if (inner_) {
+            inner_->shutdown();
+        }
+    }
+
+    /// 让接下来的 count 次 wait 返回 -EINVAL；sleep_ms > 0 时先睡再失败。
+    void fail_next_wait(int count, int sleep_ms = 0) noexcept {
+        fail_sleep_ms_ = sleep_ms;
+        failures_.store(count, std::memory_order_release);
+    }
+
+private:
+    go2cpp::io::IOBackendPtr inner_;
+    std::atomic<int> failures_{0};
+    int fail_sleep_ms_{0};
+};
+
+/**
+ * @brief A4 P1-1 回归：后端 wait 失败不能冻结超时，也不能永久停摆。
+ * @details 复现步骤：
+ *   1. 注册一个 5ms 超时的读等待；
+ *   2. raw close 该 fd（绕过 NotifyClose），制造「后端注册表残留已关闭
+ *      fd」——Windows 上正是 WSAPoll 返回 WSAEINVAL 的现场；
+ *   3. 让下一次 wait 先睡 10ms 再返回 -EINVAL：此时等待者 deadline 已过；
+ *   4. 提交空任务唤醒 worker，使其重新进入 poll。
+ * 断言：等待者以 kTimeout（错误路径先结算了定时器）完成；此后同一
+ * manager 仍能正常等待（坏 fd 被重扫剔除、poller 没有 fail-stop）。
+ */
+void test_poll_error_recovers_and_expires_timers() {
+    auto inner = go2cpp::io::CreateBackend();
+    GO2CPP_CHECK(static_cast<bool>(inner));
+    if (!inner) {
+        return;
+    }
+    auto faulty = std::make_shared<FaultyWaitBackend>(std::move(inner));
+    IOManager manager(one_worker_config(), faulty);
+    GO2CPP_CHECK(manager.Start());
+
+    int stale[2]{-1, -1};
+    GO2CPP_CHECK(make_pair(stale));
+    std::atomic<bool> stale_done{false};
+    go2cpp::IOWaitResult stale_result;
+    manager.Go([&] {
+        stale_result = manager.WaitFor(stale[0], IOEvent::kRead, 5ms);
+        stale_done.store(true, std::memory_order_release);
+    });
+    // 等注册真正落到条带表，确保故障注入发生在 park 之后。
+    GO2CPP_CHECK(wait_until_condition(
+        [&] { return manager.DebugSnapshot().slots_with_waiters != 0; }));
+    // raw close：不经过 NotifyClose，slot.registered 仍为 true。
+    raw_close(stale[0]);
+    stale[0] = -1;
+    // 下一次 wait 睡 10ms 再失败：5ms deadline 必已先过期。
+    faulty->fail_next_wait(1, 10);
+    manager.Go([] {});  // 唤醒阻塞在后端 wait 里的 worker
+    GO2CPP_CHECK(wait_until(stale_done));
+    // 修复前：wait 失败直接返回 -1，expire_timers 被跳过 -> 永远等不到
+    // 5ms 超时；修复后错误路径先结算定时器，得到 kTimeout。
+    GO2CPP_CHECK(stale_result.status == IOWaitStatus::kTimeout);
+    // 先等坏 slot 被 prune 剔除，再创建新 socketpair：否则新 fd 可能复用
+    // 刚关闭的 fd 号，让 descriptor_is_open 把坏 slot 误判为仍然有效。
+    GO2CPP_CHECK(wait_until_condition(
+        [&] { return manager.DebugSnapshot().fd_slots == 0; }));
+    // 修复前 poller 还会停在「已注册但已关闭」的 fd 上反复失败；修复后
+    // 剔除坏 fd 并重试，管理器仍能服务新的等待。
+    int fresh[2]{-1, -1};
+    GO2CPP_CHECK(make_pair(fresh));
+    std::atomic<bool> fresh_done{false};
+    go2cpp::IOWaitResult fresh_result;
+    manager.Go([&] {
+        fresh_result = manager.WaitFor(fresh[0], IOEvent::kRead, 10ms);
+        fresh_done.store(true, std::memory_order_release);
+    });
+    GO2CPP_CHECK(wait_until(fresh_done));
+    GO2CPP_CHECK(fresh_result.status == IOWaitStatus::kTimeout);
+    close_pair(manager, fresh);
+    if (stale[1] >= 0) {
+        raw_close(stale[1]);
+        stale[1] = -1;
+    }
+    manager.Shutdown();
+}
+
+/**
+ * @brief A4 P1-2 回归：无等待者的 HUP 必须注销注册，不能忙循环。
+ * @details 复现步骤：
+ *   1. 注册读等待者后取消它——等待队列为空，但 epoll 仍保留 events=0
+ *      注册（update_interest_locked 的「保留注册」路径）；
+ *   2. 关闭对端（对端 RST/HUP）且不再读该 fd；
+ *   3. 断言条带槽位被删到 0：旧实现 slot.interest 停在 READ，HUP 判据
+ *      永不命中，槽位与内核注册永久保留并每轮重报；
+ *   4. 断言 HUP 后 200ms 内进程 CPU 增量很小（旧实现 poller 100% 忙循环）。
+ */
+void test_hangup_without_waiter_unregisters() {
+    IOManager manager(one_worker_config());
+    GO2CPP_CHECK(manager.Start());
+    int fds[2]{-1, -1};
+    GO2CPP_CHECK(make_pair(fds));
+
+    std::atomic<bool> wait_done{false};
+    go2cpp::IOWaitResult wait_result;
+    manager.Go([&] {
+        wait_result = manager.WaitFor(fds[0], IOEvent::kRead, 5s);
+        wait_done.store(true, std::memory_order_release);
+    });
+    GO2CPP_CHECK(wait_until_condition(
+        [&] { return manager.DebugSnapshot().slots_with_waiters != 0; }));
+    GO2CPP_CHECK(manager.cancel(fds[0], IOEvent::kRead));
+    GO2CPP_CHECK(wait_until(wait_done));
+    GO2CPP_CHECK(wait_result.status == IOWaitStatus::kCancelled);
+    GO2CPP_CHECK(manager.DebugSnapshot().fd_slots == 1);
+
+    // 关闭对端制造 EPOLLHUP/POLLHUP；本地端保持打开且不再读。
+    raw_close(fds[1]);
+    fds[1] = -1;
+    const std::clock_t cpu_begin = std::clock();
+    std::this_thread::sleep_for(200ms);
+    const std::clock_t cpu_end = std::clock();
+    // 修复后：ERR/HUP 判据命中（interest 已归零/队列为空）-> DEL + 删槽。
+    GO2CPP_CHECK(wait_until_condition(
+        [&] { return manager.DebugSnapshot().fd_slots == 0; }));
+    // 200ms 窗口内旧实现跑满一个核（约 200ms CPU），修复后趋近 0。
+    // Valgrind 会放大调度开销，只在原生运行时断言。
+#if defined(GO2CPP_TEST_HAS_VALGRIND)
+    if (!RUNNING_ON_VALGRIND) {
+        GO2CPP_CHECK(cpu_end - cpu_begin <
+                     static_cast<std::clock_t>(CLOCKS_PER_SEC / 5));
+    }
+#else
+    GO2CPP_CHECK(cpu_end - cpu_begin <
+                 static_cast<std::clock_t>(CLOCKS_PER_SEC / 5));
+#endif
+    (void)manager.NotifyClose(fds[0]);
+    raw_close(fds[0]);
+    fds[0] = -1;
+    manager.Shutdown();
+}
+
+/**
+ * @brief A4 P1-3 回归：allow_idle_shrink=true 时必须有独立 poller 线程。
+ * @details 调度器在该配置下显式禁止 worker 进入 idle poller（见
+ *          src/concurrency/scheduler.cpp）；若 IOManager 仍把轮询交给
+ *          worker，就没有任何线程驱动 epoll，IO 与超时全停。断言构造期
+ *          强制 worker_polling=false，且超时与就绪仍被独立 poller 驱动。
+ */
+void test_allow_idle_shrink_keeps_poller_thread() {
+    go2cpp::SchedulerConfig config = one_worker_config();
+    config.allow_idle_shrink = true;
+    IOManager manager(config);
+    GO2CPP_CHECK(manager.Start());
+    GO2CPP_CHECK(!manager.DebugSnapshot().worker_polling);
+
+    int fds[2]{-1, -1};
+    GO2CPP_CHECK(make_pair(fds));
+
+    std::atomic<bool> timeout_done{false};
+    go2cpp::IOWaitResult timeout_result;
+    manager.Go([&] {
+        timeout_result = manager.WaitFor(fds[0], IOEvent::kRead, 20ms);
+        timeout_done.store(true, std::memory_order_release);
+    });
+    GO2CPP_CHECK(wait_until(timeout_done));
+    GO2CPP_CHECK(timeout_result.status == IOWaitStatus::kTimeout);
+
+    // 就绪事件同样必须由 poller 线程投递（worker 不会自己进 epoll）。
+    GO2CPP_CHECK(::write(fds[1], "x", 1) == 1);
+    std::atomic<bool> ready_done{false};
+    go2cpp::IOWaitResult ready_result;
+    manager.Go([&] {
+        ready_result = manager.WaitFor(fds[0], IOEvent::kRead, 1s);
+        ready_done.store(true, std::memory_order_release);
+    });
+    GO2CPP_CHECK(wait_until(ready_done));
+    GO2CPP_CHECK(ready_result.status == IOWaitStatus::kReady);
+
+    close_pair(manager, fds);
+    manager.Shutdown();
+}
+
 /**
  * @brief 验证 IO 后端工厂与默认 epoll 后端的独立生命周期。
  * @details 后端接口不依赖 IOManager，后续可在此替换为其它平台 poller。
@@ -969,5 +1227,8 @@ void run_io_tests() {
     test_wait_any_and_wait_many();
     test_wait_many_immediate_ready_race();
     test_wait_any_cancellation_and_close();
+    test_poll_error_recovers_and_expires_timers();
+    test_hangup_without_waiter_unregisters();
+    test_allow_idle_shrink_keeps_poller_thread();
     test_backend_factory();
 }

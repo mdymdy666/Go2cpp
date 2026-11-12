@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <deque>
 #include <condition_variable>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -1512,6 +1513,11 @@ private:
             // 事件、poller 忙循环（A4 P1-1）。不支持时继续走删除路径。
             if (!one_shot && m_backend && slot.registered &&
                 m_backend->supports_zero_interest()) {
+                // A4 P1-2：保留内核注册，但 interest 必须归零。interest 是
+                // 等待队列的精确投影；若停留在旧值，process_event_locked 里
+                // 「interest==0 且 ERR/HUP」的失效判据永不命中，对端 RST 后
+                // 无等待者时 EPOLLHUP 每轮重报，poller 100% CPU 忙循环。
+                slot.interest = 0;
                 return 0;
             }
             if (one_shot) {
@@ -1693,7 +1699,11 @@ private:
             // 报告 EPOLLERR/EPOLLHUP。此时不能把错误写入 pending 位，
             // 否则 poller 会反复收到同一个 HUP 并忙循环；直接失效该代际
             // 注册，后续若有新 waiter 会重新完成 token/generation 校验。
-            if (interest == 0 &&
+            // A4 P1-2：除 interest 位外，再用「等待队列为空」兜底——队列
+            // 为空就说明该 ERR/HUP 没有消费者，必须走 DEL 注销，不能把
+            // 事件留在内核里等下一轮重报。
+            if ((interest == 0 ||
+                 (slot.readers.empty() && slot.writers.empty())) &&
                 (events & (0x04U | 0x08U)) != 0) {
                 invalidate_registration_locked(slot);
                 if (slot.readers.empty() && slot.writers.empty()) {
@@ -1884,6 +1894,184 @@ private:
         wake_nodes(wake);
     }
 
+    /**
+     * @brief 重扫全部 fd 条带，剔除「后端仍注册但描述符已关闭」的残留项。
+     *
+     * @return 剔除的残留注册数；0 表示当前注册表里没有可剔除的坏 fd。
+     *
+     * ## 定位
+     * Windows 的 `WSAPoll` 按 fd 快照轮询：某个 SOCKET 被关闭（关闭前没有
+     * 走 `notify_close`）后，下一次 `WSAPoll` 会返回 `WSAEINVAL`。这是
+     * **可恢复错误**——把坏 fd 从注册表里清掉即可继续 poll。若不清理，
+     * 错误每轮重演，poller 只能 fail-stop（A4 P1-1）。
+     *
+     * ## 步骤
+     * step1. 逐条带持锁扫描：`registered && !descriptor_is_open(fd)` 即坏 fd；
+     * step2. 失效其注册（后端 remove + 释放路由槽），下一轮 poll 不再把它
+     *        放进 `WSAPoll`/epoll 快照；
+     * step3. 该 fd 上若还有等待者，用 EBADF 以错误完成（不能永久 park）；
+     * step4. 无等待者的坏 slot 直接从条带表删除；
+     * step5. 锁外统一唤醒，不在条带锁内进调度器。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：只在 poller 线程或接管 poll 的 worker 上调用（与
+     *   process_events_batch 同一执行流，天然串行）；
+     * - noexcept，不分配动态内存（WakeList 为侵入式链表）；
+     * - 与 register_wait 的竞争由条带锁串行化：本函数看到的坏 fd 一定已经
+     *   close，不会误伤并发注册的新 fd。
+     */
+    std::size_t prune_stale_registrations() noexcept {
+        WakeList wake;
+        std::size_t pruned = 0;
+        for (auto& stripe : m_stripes) {
+            std::lock_guard<std::mutex> lock(stripe.mutex);
+            for (auto it = stripe.slots.begin(); it != stripe.slots.end();) {
+                FdSlot& slot = *it->second;
+                if (!slot.registered || descriptor_is_open(slot.fd)) {
+                    ++it;
+                    continue;
+                }
+                invalidate_registration_locked(slot);
+                drain_queue_locked(slot.readers, WaitStatus::kError, EBADF,
+                                   wake);
+                drain_queue_locked(slot.writers, WaitStatus::kError, EBADF,
+                                   wake);
+                ++pruned;
+                if (slot.readers.empty() && slot.writers.empty()) {
+                    it = stripe.slots.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        wake_nodes(wake);
+        return pruned;
+    }
+
+    /**
+     * @brief 后端 wait 失败后的统一停机路径：拒绝新注册并唤醒全部等待者。
+     *
+     * @param error_code [in] 触发停机的 errno 风格错误码（正数）。
+     * @param rescans [in] 已做过的坏 fd 重扫重试次数，仅用于日志。
+     *
+     * ## 定位
+     * 与 `poll_loop` 旧的失败分支语义一致，但抽出来供 `poll_once`（worker
+     * 轮询）复用。写错的后果：等待者既没有事件、也没有超时、也没有错误
+     * 唤醒，永久 park——正是 A4 P1-1 的「IO 与超时全停且无日志」。
+     *
+     * ## 并发/失败语义
+     * - noexcept；持条带锁排空队列（锁顺序：条带 -> 定时器，与全局约定一致）；
+     * - 先发布 `m_accepting=false` / `m_stop_poller=true`，保证后续注册看到
+     *   停机状态而不是挂进一个不再有人驱动的 epoll；
+     * - 唤醒在锁外进行，避免在条带锁内调用调度器。
+     */
+    void fail_stop_all(int error_code, int rescans) noexcept {
+        WakeList wake;
+        {
+            m_init_error = error_code;
+            m_accepting.store(false, std::memory_order_release);
+            m_stop_poller.store(true, std::memory_order_release);
+            m_running.store(false, std::memory_order_release);
+            for (auto& stripe : m_stripes) {
+                std::lock_guard<std::mutex> lock(stripe.mutex);
+                for (auto& entry : stripe.slots) {
+                    FdSlot& slot = *entry.second;
+                    invalidate_registration_locked(slot);
+                    drain_queue_locked(slot.readers, WaitStatus::kError,
+                                       error_code, wake);
+                    drain_queue_locked(slot.writers, WaitStatus::kError,
+                                       error_code, wake);
+                }
+            }
+        }
+        // 明确日志：旧实现静默返回 -1，现场无法判断「IO 全停」的原因。
+        std::fprintf(stderr,
+                     "[go2cpp::io] poller fail-stop: back-end wait failed "
+                     "errno=%d after %d stale-registration rescan(s); "
+                     "waking %zu waiter(s)\n",
+                     error_code, rescans, wake.size());
+        wake_nodes(wake);
+    }
+
+    /**
+     * @brief 带「坏 fd 重扫」恢复的多路复用等待（poller 与 worker 共用）。
+     *
+     * @param events [out] 事件输出数组——写入不超过 capacity 项。
+     * @param capacity [in] 数组容量，必须大于 0。
+     * @param timeout_fn [in] 计算本次 wait 超时的可调用对象；每轮重试重新
+     *        求值，保证 expire_timers 改变最近截止时间后不沿用旧超时。
+     * @param error_out [out] 失败时写入正的 errno 风格错误码；成功不写。
+     * @param rescans [out] 已执行的坏 fd 重扫重试次数；供 fail-stop 日志。
+     *
+     * @return
+     * - >=0：就绪事件数——调用方**必须**继续按事件分发；
+     * - <0：后端不可用——调用方**必须**走 `fail_stop_all`，不要只返回 -1
+     *   让 worker 退回条件变量等待。
+     *
+     * ## 定位
+     * A4 P1-1 的修复点：旧实现把 `wait()<0` 直接当致命错误，既不结算到期
+     * 定时器，也不清理 `WSAPoll`/epoll 注册表里已关闭的 fd，于是同一错误
+     * 每轮重演，IO 与超时全停。
+     *
+     * ## 步骤
+     * step1. 计算本轮超时并调用后端 wait，EINTR 无限重试（保持原语义：
+     *        只重试 wait，不重试整个函数，避免重复分发事件）；
+     * step2. 成功直接返回事件数；
+     * step3. 失败**先** `expire_timers()`——后端短暂不可用也不能冻结超时，
+     *        否则 `WaitFor` 的 deadline 永远不到点；
+     * step4. 仅 EINVAL/EBADF 视为「注册表残留坏 fd」的可恢复错误：重扫剔除
+     *        坏 fd，用重算后的超时重试，最多 3 次；
+     * step5. 其它错误、重试耗尽或没有可剔除项 → 返回 <0，由调用方 fail-stop。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：单线程进入（poller 线程或接管 poll 的 worker）；
+     * - noexcept；错误只通过返回值与 error_out 传出；
+     * - 不变量：返回 <0 之前，本轮已到期的定时器一定已经结算。
+     */
+    template <typename TimeoutFn>
+    int wait_with_recovery(BackendEvent* events, std::size_t capacity,
+                           TimeoutFn&& timeout_fn, int* error_out,
+                           int& rescans) noexcept {
+        // 3 次足以覆盖一批注册里同时残留多个已关闭 SOCKET 的常见情形。
+        constexpr int kMaxStaleRescans = 3;
+        for (;;) {
+            const int timeout_ms = timeout_fn();
+            int count;
+            do {
+                count = m_backend
+                            ? m_backend->wait(events, capacity, timeout_ms)
+                            : -ENODEV;
+            } while (count < 0 && -count == EINTR);
+            if (count >= 0) {
+                return count;
+            }
+            const int error_code = -count;
+            // step3: 错误路径也必须结算超时——否则 WaitFor 永久不到点。
+            expire_timers();
+            if (error_code != EINVAL && error_code != EBADF) {
+                if (error_out != nullptr) {
+                    *error_out = error_code;
+                }
+                return -1;
+            }
+            if (rescans >= kMaxStaleRescans) {
+                if (error_out != nullptr) {
+                    *error_out = error_code;
+                }
+                return -1;
+            }
+            ++rescans;
+            if (error_out != nullptr) {
+                *error_out = error_code;
+            }
+            // step4: EINVAL/EBADF 优先怀疑后端注册表里残留了已关闭 fd。
+            // 剔除后本轮重试；没有可剔除项说明错误另有来源，直接停机。
+            if (prune_stale_registrations() == 0) {
+                return -1;
+            }
+        }
+    }
+
     int poll_timeout_ms() const noexcept {
         if (m_timer_count.load(std::memory_order_acquire) == 0) {
             return m_stop_poller.load(std::memory_order_acquire) ? 0 : -1;
@@ -1936,46 +2124,30 @@ private:
                 // 登记等待者之后，并发发布才需要 eventfd 打断 epoll_wait。
                 m_waiters.fetch_add(1, std::memory_order_release);
             }
-            // 单 poller 模式下队列仍有积压时用零超时继续搬事件，尽快把
-            // 内核就绪排空到本地批量队列；否则按最近定时器截止时间等待。
-            const int poll_timeout =
-                m_single_poller &&
-                        m_queue_depth.load(std::memory_order_acquire) != 0
-                    ? 0
-                    : poll_timeout_ms();
-            int count;
-            do {
-                count = m_backend
-                            ? m_backend->wait(events, kEventBatch,
-                                              poll_timeout)
-                            : -ENODEV;
-            } while (count < 0 && -count == EINTR);
+            int poll_error = 0;
+            int rescans = 0;
+            const int count = wait_with_recovery(
+                events, kEventBatch,
+                [this] {
+                    // 单 poller 模式下队列仍有积压时用零超时继续搬事件，
+                    // 尽快把内核就绪排空到本地批量队列；否则按最近定时器
+                    // 截止时间等待。
+                    return m_single_poller &&
+                                   m_queue_depth.load(
+                                       std::memory_order_acquire) != 0
+                               ? 0
+                               : poll_timeout_ms();
+                },
+                &poll_error, rescans);
             m_waiters.fetch_sub(1, std::memory_order_release);
 
             if (count < 0) {
-                WakeList wake;
-                {
-                    if (!m_stop_poller.load(std::memory_order_acquire)) {
-                        const int error_code = count < 0 ? -count : EIO;
-                        m_init_error = error_code;
-                        m_accepting.store(false, std::memory_order_release);
-                        m_stop_poller.store(true, std::memory_order_release);
-                        for (auto& stripe : m_stripes) {
-                            std::lock_guard<std::mutex> lock(stripe.mutex);
-                            for (auto& entry : stripe.slots) {
-                                FdSlot& slot = *entry.second;
-                                invalidate_registration_locked(slot);
-                                drain_queue_locked(slot.readers,
-                                                   WaitStatus::kError,
-                                                   error_code, wake);
-                                drain_queue_locked(slot.writers,
-                                                   WaitStatus::kError,
-                                                   error_code, wake);
-                            }
-                        }
-                    }
+                // wait_with_recovery 已先结算过期定时器，并尝试剔除残留的
+                // 坏 fd；仍失败说明后端不可用。fail-stop 会唤醒全部等待者
+                // 并打日志，不能静默退出。
+                if (!m_stop_poller.load(std::memory_order_acquire)) {
+                    fail_stop_all(poll_error != 0 ? poll_error : EIO, rescans);
                 }
-                wake_nodes(wake);
                 break;
             }
 
@@ -2287,12 +2459,18 @@ private:
         // step2: 登记「有人正在 epoll_wait」，关闭路径据此决定是否需要 eventfd 唤醒。
         m_waiters.fetch_add(1, std::memory_order_release);
         t_inside_poll = true;
-        int count;
-        do {
-            count = m_backend->wait(events, kEventBatch, effective);
-        } while (count < 0 && -count == EINTR);
+        int poll_error = 0;
+        int rescans = 0;
+        const int count = wait_with_recovery(
+            events, kEventBatch, [effective] { return effective; },
+            &poll_error, rescans);
         m_waiters.fetch_sub(1, std::memory_order_release);
         if (count < 0) {
+            // A4 P1-1：wait 已先结算过期定时器、并做过坏 fd 重扫；仍失败
+            // 说明后端不可用。这里必须 fail-stop（唤醒全部等待者 + 日志），
+            // 不能只返回 -1 让 worker 退回条件变量等待——那等于停掉 epoll
+            // 的唯一驱动者，IO 与超时全部停摆且没有任何日志。
+            fail_stop_all(poll_error != 0 ? poll_error : EIO, rescans);
             t_inside_poll = false;
             return -1;
         }
@@ -2562,7 +2740,8 @@ private:
 };
 
 IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
-    : m_scheduler(std::move(config)),
+    : m_allow_idle_shrink(config.allow_idle_shrink),
+      m_scheduler(std::move(config)),
       m_state(std::make_shared<State>(&m_scheduler, std::move(backend))) {
     m_scheduler.set_io_manager(this);
 #if GO2CPP_DEBUG_RESOURCES
@@ -2585,7 +2764,12 @@ IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
     if (m_state) {
         // 单 poller 模式必须保留独立 poller 线程（worker_polling=false），
         // 否则没人消费 epoll；worker 仍装 idle 回调，用于批量取队列。
-        m_state->set_worker_polling(!m_state->single_poller());
+        // A4 P1-3：allow_idle_shrink=true 时调度器的 worker 永远不会进入
+        // idle poller（src/concurrency/scheduler.cpp 的进入条件显式排除该
+        // 配置）。若仍把轮询交给 worker，epoll 就没有任何驱动者，IO 事件
+        // 与超时全部停摆。构造期检测该配置，强制保留独立 poller 线程。
+        m_state->set_worker_polling(!m_state->single_poller() &&
+                                    !m_allow_idle_shrink);
         (void)m_scheduler.set_io_idle_poller(
             [weak_state](int timeout_ms) {
                 const auto state = weak_state.lock();
