@@ -46,6 +46,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <random>
 #include <string>
@@ -69,6 +70,63 @@ inline int HexValue(char character) noexcept {
     return 16;
 }
 
+/// @brief SWAR：把低 32 位的 8 个十六进制字符（小写、大端）一次写到 `out[0, 8)`。
+///
+/// @param out [out] 目标缓冲；至少 8 字节，调用方保证非空。
+/// @param value [in] 被格式化值；只取低 32 位（恰好 8 个十六进制字符）。
+///
+/// 原理：先把 4 个 nibble 展开成 8 个「每字节一个 nibble」的字节，再用
+/// `+0x30` 与「大于 9 则再加 0x27」的按位判断一次加上 ASCII 偏移；
+/// `+0x06` 不会跨字节进位（每字节最大 15+6=21），因此整批安全。
+inline void WriteHex8(char* out, std::uint32_t value) noexcept {
+    std::uint64_t lanes = static_cast<std::uint64_t>(value);
+    // 逐级把一个 nibble 拆成独立字节：32 → 2×16 → 4×8 → 8×8。
+    lanes = ((lanes << 16) | lanes) & 0x0000FFFF0000FFFFULL;  // 2 × 16 bit
+    lanes = ((lanes << 8) | lanes) & 0x00FF00FF00FF00FFULL;   // 4 × 8 bit（每字节 2 nibble）
+    lanes = ((lanes << 4) | lanes) & 0x0F0F0F0F0F0F0F0FULL;   // 8 × 8 bit（每字节 1 nibble）
+    // 每个字节 0..15；+6 后 bit4 为 1 当且仅当原始 nibble > 9。
+    const std::uint64_t above_nine =
+        ((lanes + 0x0606060606060606ULL) & 0x1010101010101010ULL) >> 4;
+    lanes = lanes + 0x3030303030303030ULL + above_nine * 0x27ULL;
+#if defined(__GNUC__) || defined(__clang__)
+    lanes = __builtin_bswap64(lanes);
+#else
+    lanes = ((lanes & 0x00000000000000FFULL) << 56) |
+            ((lanes & 0x000000000000FF00ULL) << 40) |
+            ((lanes & 0x0000000000FF0000ULL) << 24) |
+            ((lanes & 0x00000000FF000000ULL) << 8) |
+            ((lanes & 0x000000FF00000000ULL) >> 8) |
+            ((lanes & 0x0000FF0000000000ULL) >> 24) |
+            ((lanes & 0x00FF000000000000ULL) >> 40) |
+            ((lanes & 0xFF00000000000000ULL) >> 56);
+#endif
+    std::memcpy(out, &lanes, sizeof(lanes));
+}
+
+/// @brief 把低 `digits` 个十六进制字符写进裸缓冲 `out[0, digits)`（小写）。
+///
+/// @param out [out] 目标缓冲；必须至少 `digits` 字节，调用方保证非空。
+/// @param digits [in] 写出的字符数；取值 1..16（16 覆盖 uint64 全宽）。
+/// @param value [in] 被格式化值；只取低 `4*digits` 位。
+///
+/// 与 `WriteHex(std::string&, ...)` 的区别：不经过 `std::string`，因此不会
+/// 触发堆分配，也不会因中间字符串构造产生额外拷贝——传播热路径专用。
+/// 8 字符及以上按 SWAR 批量写，尾部（<8）退回逐 nibble。
+inline void WriteHexNibbles(char* out, std::size_t digits, std::uint64_t value) noexcept {
+    static constexpr char kDigits[] = "0123456789abcdef";
+    std::size_t index = digits;
+    while (index >= 8) {
+        index -= 8;
+        WriteHex8(out + index, static_cast<std::uint32_t>(value & 0xFFFFFFFFULL));
+        value >>= 32;
+    }
+    while (index > 0) {
+        --index;
+        out[index] = kDigits[value & 0xFULL];
+        value >>= 4;
+    }
+}
+
 /// @brief 把低 `digits` 个十六进制字符写进 `out` 的 `[begin, begin+digits)`。
 inline void WriteHex(std::string& out, std::size_t begin, std::size_t digits,
                      std::uint64_t value) noexcept {
@@ -77,6 +135,132 @@ inline void WriteHex(std::string& out, std::size_t begin, std::size_t digits,
         out[begin + index - 1] = kDigits[value & 0xFULL];
         value >>= 4;
     }
+}
+
+/// @brief 逐字节判断是否落在闭区间 `[low, high]`（要求每字节 <= 0x7F）。
+///
+/// @param value [in] 8 个 ASCII 字节（小端装载）；调用方保证每字节 < 0x80。
+/// @param low [in] 区间下界；取值 0..0x7F。
+/// @param high [in] 区间上界；取值 low..0x7F。
+/// @return 每字节 bit7 为 1 表示该字节在区间内；其余位为 0。
+///
+/// 不用 Hacker's Delight 的 hasless：它的逐字节掩码会被相邻字节的减法借位
+/// 污染（例如 `0x66` 借位会让后面的 `0x67` 被误判成 `< 0x67`）。这里改成
+/// 「加 `0x80-low` 看 bit7」与「加 `0x7F-high` 看 bit7 取反」：value 每字节
+/// <= 0x7F，加数 <= 0x50，和 <= 0xCF 不会跨字节进位，因此逐字节精确。
+inline std::uint64_t ByteInRange(std::uint64_t value, std::uint64_t low,
+                                 std::uint64_t high) noexcept {
+    const std::uint64_t ge_low =
+        (value + 0x0101010101010101ULL * (0x80 - low)) & 0x8080808080808080ULL;
+    const std::uint64_t le_high =
+        ~(value + 0x0101010101010101ULL * (0x7F - high)) & 0x8080808080808080ULL;
+    return ge_low & le_high;
+}
+
+/// @brief 把 8 个十六进制字符（小端装载）解析成 32 位，全程无分支、无分配。
+///
+/// @param raw [in] 8 个字符按小端装进 uint64（text[0] 在最低字节）。
+/// @param allow_upper [in] 是否接受 `A-F`；false 时只接受 `0-9a-f`。
+/// @param out [out] 成功时写入解析值；失败时保持原值。
+/// @return true 成功；任一字符不是允许的十六进制字符返回 false。
+///
+/// 算法：① `|0x20` 把大写统一成小写（数字不变）；② 用两次 SWAR 比较判断
+/// 每字节是否落在 `0-9`/`a-f`；③ 额外挡掉 `0x00-0x1F`（它们经 `|0x20`
+/// 会伪装成数字）与仅小写模式下的大写；④ 每字节 nibble 用 `低4位 +
+/// 9×是否字母` 得到；⑤ 三次移位合并把 8 nibble 压成 32 位并翻转字节序，
+/// 使 text[0] 成为最高 nibble。
+inline bool ParseHex8(std::uint64_t raw, bool allow_upper, std::uint32_t* out) noexcept {
+    // step0: 非 ASCII 字节（bit7 置位）一律非法；同时避免 SWAR 加法跨字节进位。
+    if ((raw & 0x8080808080808080ULL) != 0) {
+        return false;
+    }
+    // step1: 大小写归一；数字与非法字符保持不变。
+    const std::uint64_t lower = raw | 0x2020202020202020ULL;
+    // step2: 每字节区间校验：'0'..'9' 或 'a'..'f'（结果在每字节 bit7）。
+    const std::uint64_t digits = ByteInRange(lower, 0x30, 0x39);
+    const std::uint64_t letters = ByteInRange(lower, 0x61, 0x66);
+    std::uint64_t valid = (digits | letters) & 0x8080808080808080ULL;
+    // step3: 0x00-0x1F 会被 |0x20 伪装成 '0'-'9'，必须先挡掉。
+    valid &= (raw + 0x6060606060606060ULL) & 0x8080808080808080ULL;
+    // step4: 仅小写模式拒绝 'A'-'F'（|0x20 之后它们看起来是合法小写）。
+    if (!allow_upper) {
+        valid &= ~ByteInRange(raw, 0x41, 0x46);
+    }
+    if ((valid & 0x8080808080808080ULL) != 0x8080808080808080ULL) {
+        return false;
+    }
+    // step5: 每字节 nibble：数字 = 低 4 位，字母 = 低 4 位 + 9（不跨字节）。
+    const std::uint64_t is_letter = (lower >> 6) & 0x0101010101010101ULL;
+    std::uint64_t nibbles =
+        (lower & 0x0F0F0F0F0F0F0F0FULL) + (is_letter << 3) + is_letter;
+    // step6: 8 个 nibble 合并进 32 位（text[0] 落在最低 4 位），再整体翻转。
+    nibbles = (nibbles | (nibbles >> 4)) & 0x00FF00FF00FF00FFULL;
+    nibbles = (nibbles | (nibbles >> 8)) & 0x0000FFFF0000FFFFULL;
+    nibbles = (nibbles | (nibbles >> 16)) & 0x00000000FFFFFFFFULL;
+    std::uint32_t value = static_cast<std::uint32_t>(nibbles);
+#if defined(__GNUC__) || defined(__clang__)
+    value = __builtin_bswap32(value);
+#else
+    value = ((value & 0x000000FFU) << 24) | ((value & 0x0000FF00U) << 8) |
+            ((value & 0x00FF0000U) >> 8) | ((value & 0xFF000000U) >> 24);
+#endif
+    // 合并后 text[0] 在最低 nibble；字序与 nibble 序都要翻转，才能得到
+    // 「text[0] 是最高 nibble」的大端数值。
+    *out = ((value & 0x0F0F0F0FU) << 4) | ((value >> 4) & 0x0F0F0F0FU);
+    return true;
+}
+
+/// @brief 把小端装载的 8 个字节从 `text` 读出；供 16 字符解析分两次调用。
+inline std::uint64_t LoadEight(const char* text) noexcept {
+    std::uint64_t raw = 0;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    for (int index = 0; index < 8; ++index) {
+        raw |= static_cast<std::uint64_t>(static_cast<unsigned char>(text[index]))
+               << (8 * index);
+    }
+#else
+    std::memcpy(&raw, text, sizeof(raw));
+#endif
+    return raw;
+}
+
+/// @brief 解析 16 个十六进制字符（仅小写 `0-9a-f`），不产生任何分配。
+///
+/// @param text [in] 指向至少 16 个字符；调用方保证非空，不做长度检查。
+/// @param out [out] 成功时写入解析值；失败时保持原值。
+/// @return true 成功；出现大写或非十六进制字符返回 false。
+///
+/// 语义与基线「`SpanId::Parse` 后再 `ToString()` 与原文逐字符比较」完全等价：
+/// 大写字母会被 `ToString()` 规范成小写从而判定不等，因此这里直接拒绝大写。
+/// 这一步替代了往返比较，省掉每段一次 16 字节 `std::string` 堆分配。
+inline bool ParseHex16Lower(const char* text, std::uint64_t* out) noexcept {
+    std::uint32_t high = 0;
+    std::uint32_t low = 0;
+    if (!ParseHex8(LoadEight(text), false, &high) ||
+        !ParseHex8(LoadEight(text + 8), false, &low)) {
+        return false;
+    }
+    *out = (static_cast<std::uint64_t>(high) << 32) | low;
+    return true;
+}
+
+/// @brief 解析 16 个十六进制字符（接受大写与 `0-9`），不产生任何分配。
+///
+/// @param text [in] 指向至少 16 个字符；调用方保证非空，不做长度检查。
+/// @param out [out] 成功时写入解析值；失败时保持原值。
+/// @return true 成功；出现非十六进制字符返回 false。
+///
+/// 只用于 trace id 两段：基线 `TraceId::TryParse` 本身接受大写且不做往返比较，
+/// 这里保持一致，避免把「原本可接受的 header」变成拒绝（收紧不属于性能优化）。
+inline bool ParseHex16Any(const char* text, std::uint64_t* out) noexcept {
+    std::uint32_t high = 0;
+    std::uint32_t low = 0;
+    if (!ParseHex8(LoadEight(text), true, &high) ||
+        !ParseHex8(LoadEight(text + 8), true, &low)) {
+        return false;
+    }
+    *out = (static_cast<std::uint64_t>(high) << 32) | low;
+    return true;
 }
 
 /// @brief 原子序号源（inline 函数内的 static 在整个进程内唯一）。
@@ -322,6 +506,44 @@ struct TraceContext {
         return child;
     }
 
+    /// 传播文本总长度：`00-` + 32 + `-` + 16 + `-` + 16 + `-01` = 72 字节。
+    static constexpr std::size_t kHeaderLength = 72;
+
+    /// 单个 64 位 id 段的十六进制文本长度；trace 由两段拼成 32，span/parent 各一段。
+    /// 注意不要与 `TraceId::kTextLength`(32) 混用——那是整条 trace 的两段合计。
+    static constexpr std::size_t kSegmentHexLength = 16;
+
+    /**
+     * @brief 把上下文写成定长 72 字节传播文本（不写结尾 '\0'）。
+     *
+     * @param out [out] 目标缓冲；调用方保证至少 `kHeaderLength` 字节，无对齐要求；
+     *        要求 `IsValid() == true`（无效上下文没有可传播文本）。
+     *
+     * ## 定位
+     * `ToHeader()` 与 `InjectTrace()` 的唯一格式化点：两处共用同一份字节布局，
+     * 避免「编码一套、写 header 时再拼一套」导致线上格式漂移。
+     * 写越界会破坏调用方栈/堆，所以长度由 `kHeaderLength` 在编译期约束。
+     */
+    void WriteHeaderText(char* out) const noexcept {
+        // step1: 版本与首分隔符是常量，直接落位。
+        out[0] = '0';
+        out[1] = '0';
+        out[2] = '-';
+        // step2: trace 128 位拆高低两段各 16 字符，避免中间 std::string。
+        trace_detail::WriteHexNibbles(out + 3, kSegmentHexLength, trace.high());
+        trace_detail::WriteHexNibbles(out + 19, kSegmentHexLength, trace.low());
+        // step3: span 段与分隔符；span 必然非 0（IsValid 已保证）。
+        out[35] = '-';
+        trace_detail::WriteHexNibbles(out + 36, kSegmentHexLength, span.value());
+        // step4: parent 段允许全 0（根 span），格式化结果就是 16 个 '0'。
+        out[52] = '-';
+        trace_detail::WriteHexNibbles(out + 53, kSegmentHexLength, parent.value());
+        // step5: 尾分隔符与固定 flags。
+        out[69] = '-';
+        out[70] = '0';
+        out[71] = '1';
+    }
+
     /**
      * @brief 编码为 `00-<trace>-<span>-<parent>-01` 文本。
      * @return 定长 32+1+16+1+16+1+16+1+2 = 72 字节；无效上下文返回空串。
@@ -330,16 +552,11 @@ struct TraceContext {
         if (!IsValid()) {
             return {};
         }
-        std::string header;
-        header.reserve(72);
-        header.append("00-");
-        header.append(trace.ToString());
-        header.push_back('-');
-        header.append(span.ToString());
-        header.push_back('-');
-        header.append(parent.ToString());
-        header.append("-01");
-        return header;
+        // 栈缓冲先写满 72 字节，再一次性构造 std::string：4 次堆分配降为 1 次，
+        // 同时省掉三段 ToString() 中间串的构造与逐段 append 拷贝。
+        char buffer[kHeaderLength];
+        WriteHeaderText(buffer);
+        return std::string(buffer, kHeaderLength);
     }
 
     /**
@@ -374,8 +591,10 @@ struct TraceContext {
      * ## 步骤
      * step1. 长度必须恰为 72（`00-` + 32 + `-` + 16 + `-` + 16 + `-01`）；
      * step2. 固定位置校验版本/标志/4 个分隔符，避免用 split 带来的容错；
-     * step3. 解析 trace 并拒绝全 0；span 必须非 0，parent 允许全 0（根 span）；
-     * step4. 用「原文 == 规范化文本」识别非法十六进制（Parse 对非法返回 0）；
+     * step3. 四段 hex 逐段就地解析：trace 段接受大小写（与 `TraceId::TryParse`
+     *        历史行为一致），span/parent 段只接受小写（与基线「原文 ==
+     *        `ToString()`」等价），任何非法字符当场返回 false；
+     * step4. 语义校验：trace 非全 0、span 非 0，parent 允许全 0（根 span）；
      * step5. 全部通过才写 `out`，保证失败时出参不被污染。
      *
      * ## 并发/失败语义
@@ -391,23 +610,27 @@ struct TraceContext {
             text[52] != '-' || text[69] != '-' || text[70] != '0' || text[71] != '1') {
             return false;
         }
-        TraceId trace;
-        if (!TraceId::TryParse(text.substr(3, 32), &trace) || !trace.IsValid()) {
+        const char* data = text.data();
+        std::uint64_t high = 0;
+        std::uint64_t low = 0;
+        std::uint64_t span_value = 0;
+        std::uint64_t parent_value = 0;
+        // step3: 逐段解析。trace 两段允许大写；span/parent 只允许小写。
+        if (!trace_detail::ParseHex16Any(data + 3, &high) ||
+            !trace_detail::ParseHex16Any(data + 19, &low) ||
+            !trace_detail::ParseHex16Lower(data + 36, &span_value) ||
+            !trace_detail::ParseHex16Lower(data + 53, &parent_value)) {
             return false;
         }
-        // SpanId::Parse 对非法十六进制返回 0；用「原文 == 规范化文本」区分
-        // 「合法的全 0 parent」与「含非法字符」。span 不允许全 0，parent 允许。
-        const std::string_view span_text = text.substr(36, 16);
-        const std::string_view parent_text = text.substr(53, 16);
-        const SpanId span = SpanId::Parse(span_text);
-        const SpanId parent = SpanId::Parse(parent_text);
-        if (!span.IsValid() || span.ToString() != span_text || parent.ToString() != parent_text) {
+        // step4: trace/span 必须非 0；parent 全 0 是合法的根语义。
+        if ((high == 0 && low == 0) || span_value == 0) {
             return false;
         }
+        // step5: 构造完整上下文后才一次性写 out，失败路径不污染出参。
         TraceContext context;
-        context.trace = trace;
-        context.span = span;
-        context.parent = parent;
+        context.trace = TraceId::FromParts(high, low);
+        context.span = SpanId(span_value);
+        context.parent = SpanId(parent_value);
         *out = context;
         return true;
     }
@@ -418,17 +641,46 @@ inline constexpr std::string_view kTraceHeader = "g2c-traceparent";
 
 /**
  * @brief 把追踪上下文写入请求头 map。
- * @param headers [in,out] 目标头 map（键 `kTraceHeader`）；已有值会被覆盖。
+ *
+ * @param headers [in,out] 目标头 map（键 `kTraceHeader`）；已有值被原地覆盖。
  * @param context [in] 上下文；无效时**不写入**并删除已有键。
+ *
+ * ## 定位
+ * 客户端发起跨节点调用的唯一注入点。稳态下（同一 map 连续注入）不分配：
+ * 已有 value 的 `std::string` 缓冲被复用，直接就地写 72 字节。
+ *
+ * ## 步骤
+ * step1. 无效上下文：删除已有键后返回（与「不传播」语义一致）；
+ * step2. 在栈缓冲格式化 72 字节，不做任何堆分配；
+ * step3. 用 15 字符键（SSO，不触发堆分配）查找一次；
+ * step4. 未命中：emplace 新节点（节点与 value 各一次分配，不可避免）；
+ * step5. 已命中：`assign` 复用容量写回，容量足够时不分配。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：调用方保证 `headers` 独占（std::map 非线程安全）。
+ * - 失败语义：不抛异常；异常时 map 可能已被部分修改。
  */
 inline void InjectTrace(std::map<std::string, std::string>& headers,
                         const TraceContext& context) {
-    const std::string header = context.ToHeader();
-    if (header.empty()) {
+    // step1: 无效上下文不传播：删除旧键（临时 key 为 15 字符，SSO 不分配）。
+    if (!context.IsValid()) {
         headers.erase(std::string(kTraceHeader));
         return;
     }
-    headers[std::string(kTraceHeader)] = header;
+    // step2: 格式化到栈缓冲，避免先构造 72 字节临时 std::string。
+    char buffer[TraceContext::kHeaderLength];
+    context.WriteHeaderText(buffer);
+    // step3: 查找已有节点；key 15 字符走 SSO，不产生堆分配。
+    const auto it = headers.find(std::string(kTraceHeader));
+    // step4: 未命中：新节点只能分配（节点 + value 字符串）。
+    if (it == headers.end()) {
+        headers.emplace(std::string(kTraceHeader),
+                        std::string(buffer, TraceContext::kHeaderLength));
+        return;
+    }
+    // step5: 已命中：resize + memcpy 复用现有容量，稳态（容量 >= 72）零分配。
+    it->second.resize(TraceContext::kHeaderLength);
+    std::memcpy(it->second.data(), buffer, TraceContext::kHeaderLength);
 }
 
 /**
@@ -443,9 +695,10 @@ inline bool ExtractTrace(const std::map<std::string, std::string>& headers,
         return false;
     }
     const auto it = headers.find(std::string(kTraceHeader));
-    if (it == headers.end() || it->second.empty()) {
+    if (it == headers.end()) {
         return false;
     }
+    // 空值由 TryParseHeader 的长度检查拒绝（长度 != 72），无需单独判空。
     return TraceContext::TryParseHeader(it->second, out);
 }
 
