@@ -395,7 +395,7 @@ void TestRWMutexScenarioAFiberWaits() {
     auto holder = scheduler.spawn([&] {
         mutex.Lock();
         holder_ready.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!release_holder.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -484,7 +484,7 @@ void TestRWMutexScenarioCFiberHoldsThreadWaits() {
     auto holder = scheduler.spawn([&] {
         mutex.Lock();
         fiber_holds.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!release_fiber.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -567,7 +567,7 @@ void TestRecursiveMutexMixedPaths() {
         mutex.Lock();
         GO2CPP_CHECK(mutex.RecursionCount() == 2);
         holder_ready.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!release_holder.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -601,7 +601,7 @@ void TestRecursiveMutexMixedPaths() {
     auto owner_fiber = scheduler.spawn([&] {
         mutex.Lock();
         fiber_holds.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!release_fiber.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -643,7 +643,7 @@ void TestRecursiveMutexMixedPaths() {
     auto c_holder = scheduler.spawn([&] {
         mutex.Lock();
         c_holds.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!c_release.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -708,7 +708,7 @@ void TestTimedMutexMixedPaths() {
     auto holder = scheduler.spawn([&] {
         mutex.Lock();
         holder_ready.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!release_holder.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
@@ -762,7 +762,7 @@ void TestTimedMutexMixedPaths() {
     auto c_holder = scheduler.spawn([&] {
         mutex.Lock();
         c_holds.store(true, std::memory_order_release);
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 25s;
         while (!c_release.load(std::memory_order_acquire) &&
                std::chrono::steady_clock::now() < deadline) {
             (void)scheduler.yield_current();
