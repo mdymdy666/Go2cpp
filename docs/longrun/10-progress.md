@@ -794,6 +794,26 @@ channel 156,000 次/3.1ms、mutex 100,000 对/2.6ms、fiber 100,000 个/54.3ms�
 
 ---
 
+## 本轮（L35 · 2026-11-12 14:30）
+
+**concurrency A4（第 2 轮）：P0 无、P1 无 → 连续一轮无 P1+，判定收敛**
+- P2-1：`notify_all` 标 noexcept 却在锁临界区内对 TLS `std::vector` reserve/push_back，
+  bad_alloc 直接 terminate（OOM 时 abort 而非可恢复）；
+- P2-2：`Channel` 在 `watchers==0` 时故意不推进 generation，`WaitForChange` 只比较 generation →
+  「取快照后、注册前」的满→空/close 变化不可见（单线程可复现，`tests/concurrency/test_timer.cpp:60` 有 flaky 风险）。
+
+**tunnel A3 已提交（`bf8e73b`）**：单连接 1626.30 MiB/s（CV 4.71%）、4 并发 1414.44（CV 3.55%）；
+**vs nginx 单连接 1.232× 未达标**（超 1.1× 门槛 12pp）、4 并发 0.872× 达标；RSS 0.039/0.69/0.72 达标；
+指令数 bench 93,279 / lib 104,597。
+
+**tunnel P1-1 修复尝试失败**：`WaitHelloAck` false 分支补 fatal 判定后测试**稳定 core dump**
+（2/2，"terminate called without an active exception"），已回滚（基线 5,500,413 / 0）。
+下一轮先用 gdb/ASan 定位（疑似 `Emit` 首次执行路径或 `hello_ack` 状态）。
+
+**在跑**：os A4、debug A4。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
