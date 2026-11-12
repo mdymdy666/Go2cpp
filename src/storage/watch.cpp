@@ -147,7 +147,7 @@ class Watcher::Impl {
     sub->cb = std::move(cb);
 
     std::uint64_t start = last_seq_.load(std::memory_order_relaxed);
-    if (stable_id != 0) {
+    if (stable_id != 0 && KvAlive()) {
       std::string val;
       if (kv_->Get(OffsetKey(id), &val) && val.size() == 8) {
         start = internal::DecodeFixed64(val.data());
@@ -177,6 +177,9 @@ class Watcher::Impl {
   }
 
   bool Put(std::string_view key, std::string_view value) {
+    if (!KvAlive()) {
+      return Fail("kv is gone");
+    }
     ++writes_;
     if (!kv_->Put(key, value)) {
       return Fail("kv put failed: " + kv_->LastError());
