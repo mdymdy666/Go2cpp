@@ -248,8 +248,13 @@ void run_time_tests() {
             const Time base = Time::FromUnix(base_dist(rng));
             const Duration delta = Duration::FromNanoseconds(delta_dist(rng));
             const Time moved = base.Add(delta);
-            if (moved.Sub(base).Nanoseconds() != delta.Nanoseconds()) ++mismatches;
-            if (moved.Add(-delta).Sub(base).Nanoseconds() != 0) ++mismatches;
+            // Windows 的 system_clock 周期是 100ns（Linux 是 1ns）：任意纳秒 delta 会被
+            // duration_cast 截断到 100ns 边界，往返差不再严格为 0。允许 <=100ns 误差
+            // （2026-11-13 Windows 实测：该断言此前被 0xC0000409 掩盖）。
+            constexpr std::int64_t kToleranceNs = 100;
+            const std::int64_t round_trip = moved.Sub(base).Nanoseconds();
+            if (std::llabs(round_trip - delta.Nanoseconds()) > kToleranceNs) ++mismatches;
+            if (std::llabs(moved.Add(-delta).Sub(base).Nanoseconds()) > kToleranceNs) ++mismatches;
             if (base.Add(-delta).Before(moved) != (delta.Nanoseconds() > 0)) ++mismatches;
         }
         GO2CPP_CHECK(mismatches == 0);
