@@ -818,13 +818,24 @@ bool KV::Impl::WriteLocked(std::string_view data) {
       return false;
     }
   }
+  // 超过单个 memtable 容量的 batch 无法原子应用：必须在写 WAL 之前拒绝，
+  // 否则 WAL 落盘后 Flush 腾空也装不下，重放必失败（A4 P0）。
+  if (data.size() > opt_.memtable_size) {
+    SetError("batch exceeds memtable capacity");
+    return false;
+  }
   if (wal_ == nullptr || !wal_->AddRecord(data)) {
     SetError("wal append failed");
     return false;
   }
+  // A4 P0：ApplyBatch 可能中途表满返回 false（部分应用），而 WAL 已完整落盘——
+  // Recover 重放时同一条 batch 判 corrupt，库永久打不开。这里失败后先刷盘
+  // 腾空再重放（Put/Delete 幂等），保证「WAL 有记录 => 内存表完整应用」。
   if (!ApplyBatch(data)) {
-    SetError("apply batch failed");
-    return false;
+    if (!FlushLocked() || !ApplyBatch(data)) {
+      SetError("apply batch failed");
+      return false;
+    }
   }
   counters_.Add(Counters::kWalRecords);
   counters_.Add(Counters::kWalBytes, data.size());
