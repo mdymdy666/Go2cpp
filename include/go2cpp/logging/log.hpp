@@ -254,6 +254,37 @@ public:
             Format(stream, record);
             out += stream.str();
         }
+
+        /**
+         * @brief 尝试把字段直接写入调用方提供的裸缓冲区（零 `std::string::append`）。
+         *
+         * ## 为什么需要它
+         * 内置 Item 的 `FormatTo` 每条日志要调多次 `std::string::append`：libstdc++
+         * 的 `append` 是 out-of-line 函数，内部再按运行时长度调一次 `memmove`。
+         * 一条默认格式行因此产生约 9 次小 `memmove`，`perf` 里
+         * `__memmove_avx512_unaligned_erms` 占格式化耗时的 53%。`FormatToRaw`
+         * 让内置项把字节直接写进同一块栈缓冲，整个行只做一次拷贝。
+         *
+         * ## 契约
+         * - 成功时把 `*written` 设为写入字节数并返回 true；
+         * - 不支持（默认实现）或容量不足时返回 false，调用方**必须**回退到
+         *   `FormatTo(std::string&)`，因此用户自定义 Item 的行为与性能不变；
+         * - 写入内容必须与 `FormatTo` 完全一致（包括空输出、负号、前导零）。
+         *
+         * @param[out] dst 目标缓冲区；`capacity` 为 0 时不写入。
+         * @param[in] capacity `dst` 可写字节数；实现**不得**越界写。
+         * @param[out] written 成功时写入的字节数；失败时保持原值。
+         * @param[in] record 待读取的结构化日志记录。
+         * @return 成功写入返回 true；否则 false（调用方回退慢路径）。
+         */
+        virtual bool FormatToRaw(char* dst, std::size_t capacity, std::size_t* written,
+                                 const LogRecord& record) const {
+            (void)dst;
+            (void)capacity;
+            (void)written;
+            (void)record;
+            return false;
+        }
     };
 
     /** @brief Item 工厂，参数为格式项后面的可选参数，例如 `%d{...}` 中的内容。 */

@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <unordered_set>
 
+
 namespace go2cpp::log {
 
 // ---------------------------------------------------------------------------
@@ -68,6 +69,39 @@ void LogStreamBuf::AppendSlow(const char* source, std::size_t count) {
 
 namespace {
 
+/// 直接写裸缓冲的小块拷贝；容量不足返回 false（调用方回退慢路径）。
+inline bool CopyRaw(char* dst, std::size_t capacity, const char* source, std::size_t size,
+                    std::size_t* written) noexcept {
+    if (size > capacity) return false;
+    std::memcpy(dst, source, size);
+    *written = size;
+    return true;
+}
+
+/// 同上，源为 NUL 结尾字符串（`__FILE__`/`__func__` 与级别名）。
+inline bool CopyCStrRaw(char* dst, std::size_t capacity, const char* source,
+                        std::size_t* written) noexcept {
+    return CopyRaw(dst, capacity, source, std::strlen(source), written);
+}
+
+/// 无符号整数直接写裸缓冲（`to_chars` 不经过 `std::string`，零中间拷贝）。
+inline bool FormatUnsignedRaw(char* dst, std::size_t capacity, std::uint64_t value,
+                              std::size_t* written) noexcept {
+    const auto result = std::to_chars(dst, dst + capacity, value);
+    if (result.ec != std::errc()) return false;
+    *written = static_cast<std::size_t>(result.ptr - dst);
+    return true;
+}
+
+/// 有符号整数直接写裸缓冲。
+inline bool FormatSignedRaw(char* dst, std::size_t capacity, std::int64_t value,
+                            std::size_t* written) noexcept {
+    const auto result = std::to_chars(dst, dst + capacity, value);
+    if (result.ec != std::errc()) return false;
+    *written = static_cast<std::size_t>(result.ptr - dst);
+    return true;
+}
+
 /// 把无符号整数按十进制追加到 `out`（等价 `ostream <<`，无 locale/分配）。
 void AppendUnsigned(std::string& out, std::uint64_t value) {
     char text[24];
@@ -99,15 +133,23 @@ void AppendSigned(std::string& out, std::int64_t value) {
  *   本文件与 `DateItem` 都不使用它；需要时区时用数字偏移（如 `+0800`），
  *   或调用方显式传含 `%z` 的自定义格式，两端输出一致。
  */
-void AppendTime(std::string& out, std::uint64_t timestamp_ms) {
-    struct Cache {
-        std::time_t second{-1};  ///< 已格式化的整秒
-        std::size_t length{0};   ///< 秒级文本长度
-        bool valid{false};       ///< 上一次 strftime 是否成功
-        char text[32]{};         ///< 秒级文本（"YYYY-mm-dd HH:MM:SS"）
-    };
-    thread_local Cache cache;
+/// `{time}` 的秒级文本缓存（每线程一份；跨秒才重新 `strftime`）。
+struct TimeTextCache {
+    std::time_t second{-1};  ///< 已格式化的整秒
+    std::size_t length{0};   ///< 秒级文本长度
+    bool valid{false};       ///< 上一次 strftime 是否成功
+    char text[32]{};         ///< 秒级文本（"YYYY-mm-dd HH:MM:SS"）
+};
 
+/// 返回当前线程的时间缓存；`AppendTime` 与 `AppendTimeRaw` 共享同一份。
+TimeTextCache& LocalTimeCache() {
+    thread_local TimeTextCache cache;
+    return cache;
+}
+
+/// 刷新时间缓存并返回秒级文本长度（0 表示 strftime 失败，与旧实现一致输出空）。
+std::size_t RefreshTimeCache(std::uint64_t timestamp_ms) {
+    TimeTextCache& cache = LocalTimeCache();
     const auto second = static_cast<std::time_t>(timestamp_ms / 1000);
     if (!cache.valid || cache.second != second) {
         std::tm local{};
@@ -120,8 +162,14 @@ void AppendTime(std::string& out, std::uint64_t timestamp_ms) {
         cache.second = second;
         cache.valid = cache.length != 0;
     }
-    if (!cache.valid) return;
-    out.append(cache.text, cache.length);
+    return cache.valid ? cache.length : 0;
+}
+
+void AppendTime(std::string& out, std::uint64_t timestamp_ms) {
+    TimeTextCache& cache = LocalTimeCache();
+    const auto length = RefreshTimeCache(timestamp_ms);
+    if (length == 0) return;
+    out.append(cache.text, length);
 
     const auto millis = static_cast<unsigned>(timestamp_ms % 1000);
     char tail[4];
@@ -130,6 +178,26 @@ void AppendTime(std::string& out, std::uint64_t timestamp_ms) {
     tail[2] = static_cast<char>('0' + (millis / 10) % 10);
     tail[3] = static_cast<char>('0' + millis % 10);
     out.append(tail, sizeof(tail));
+}
+
+/// 同 `AppendTime`，但直接写裸缓冲；容量不足返回 false（调用方回退慢路径）。
+bool AppendTimeRaw(char* dst, std::size_t capacity, std::uint64_t timestamp_ms,
+                   std::size_t* written) noexcept {
+    TimeTextCache& cache = LocalTimeCache();
+    const auto length = RefreshTimeCache(timestamp_ms);
+    if (length == 0) {
+        *written = 0;
+        return true;
+    }
+    if (length + 4 > capacity) return false;
+    std::memcpy(dst, cache.text, length);
+    const auto millis = static_cast<unsigned>(timestamp_ms % 1000);
+    dst[length] = '.';
+    dst[length + 1] = static_cast<char>('0' + (millis / 100) % 10);
+    dst[length + 2] = static_cast<char>('0' + (millis / 10) % 10);
+    dst[length + 3] = static_cast<char>('0' + millis % 10);
+    *written = length + 4;
+    return true;
 }
 
 /** @brief 将一个格式项对象追加到流中。 */
@@ -142,6 +210,16 @@ public:
     }
 
     void FormatTo(std::string& out, const LogRecord&) const override { out.append(m_text); }
+
+    /// 固定文本直接写裸缓冲（常见 1~2 字节，逐字节避免 libc memcpy 调用）。
+    bool FormatToRaw(char* dst, std::size_t capacity, std::size_t* written,
+                     const LogRecord&) const override {
+        const std::size_t size = m_text.size();
+        if (size > capacity) return false;
+        for (std::size_t index = 0; index < size; ++index) dst[index] = m_text[index];
+        *written = size;
+        return true;
+    }
 
 private:
     std::string m_text;  ///< 固定文本；TextItem 构造时写入，Format 只读
@@ -196,6 +274,31 @@ public:
         }
     }
 
+    /// 零流零拷贝路径：字段直接写裸缓冲；容器不足时返回 false 交给慢路径。
+    bool FormatToRaw(char* dst, std::size_t capacity, std::size_t* written,
+                     const LogRecord& record) const override {
+        switch (m_field) {
+            case Field::Level: return CopyCStrRaw(dst, capacity, ToString(record.level), written);
+            case Field::Logger:
+                return CopyRaw(dst, capacity, record.logger.data(), record.logger.size(), written);
+            case Field::Message:
+                return CopyRaw(dst, capacity, record.message.data(), record.message.size(), written);
+            case Field::Thread:
+                return FormatUnsignedRaw(dst, capacity, record.thread_id, written);
+            case Field::Fiber:
+                return FormatUnsignedRaw(dst, capacity, record.fiber_id, written);
+            case Field::Elapse:
+                return FormatUnsignedRaw(dst, capacity, record.elapse_ms, written);
+            case Field::ThreadName:
+                return CopyRaw(dst, capacity, record.thread_name.data(), record.thread_name.size(),
+                                written);
+            case Field::File: return CopyCStrRaw(dst, capacity, record.File(), written);
+            case Field::Line: return FormatSignedRaw(dst, capacity, record.line, written);
+            case Field::Function: return CopyCStrRaw(dst, capacity, record.Function(), written);
+        }
+        return false;
+    }
+
 private:
     Field m_field;  ///< 要输出的字段枚举；构造时固定，Format 按它 switch
 };
@@ -234,6 +337,21 @@ public:
         }
     }
 
+    /// 零流路径：strftime 到栈缓冲后直接写裸缓冲（自定义时间模式低频，不缓存）。
+    bool FormatToRaw(char* dst, std::size_t capacity, std::size_t* written,
+                     const LogRecord& record) const override {
+        const auto seconds = static_cast<std::time_t>(record.timestamp_ms / 1000);
+        std::tm local_time{};
+#if defined(_WIN32)
+        localtime_s(&local_time, &seconds);
+#else
+        localtime_r(&seconds, &local_time);
+#endif
+        char buffer[128]{};
+        if (std::strftime(buffer, sizeof(buffer), m_format.c_str(), &local_time) == 0) return false;
+        return CopyRaw(dst, capacity, buffer, std::strlen(buffer), written);
+    }
+
 private:
     std::string m_format;  ///< strftime 模式；DateItem 构造时固定，Format 读
 };
@@ -249,6 +367,11 @@ public:
 
     void FormatTo(std::string& out, const LogRecord& record) const override {
         AppendTime(out, record.timestamp_ms);
+    }
+
+    bool FormatToRaw(char* dst, std::size_t capacity, std::size_t* written,
+                     const LogRecord& record) const override {
+        return AppendTimeRaw(dst, capacity, record.timestamp_ms, written);
     }
 };
 
@@ -557,7 +680,41 @@ std::string PatternFormatter::Format(const LogRecord& record) const {
     return out;
 }
 
+/**
+ * @brief 把一条日志拼装进 `out`：优先用线程局部栈缓冲一次成型，否则逐项回退。
+ *
+ * ## 步骤
+ * step1. 逐项调用 `FormatToRaw` 写入线程局部栈缓冲；内置项全部支持，因此默认
+ *        格式（约 178 B）不产生任何 `std::string::append` / 小 `memmove`；
+ * step2. 全部成功 -> 一次 `out.assign()` 覆盖输出（每条日志只一次大拷贝）；
+ * step3. 任一项不支持（用户自定义 Item）或超长 -> 清空缓冲，按旧路径逐项
+ *        `FormatTo(out, record)`，保证行为与性能与旧实现完全一致。
+ *
+ * ## 为什么用线程局部缓冲
+ * `PatternFormatter` 被多个 worker 共享，回调期间不能有可变成员；栈缓冲容量
+ * 512 B，超出即回退，不会截断。重入路径（用户 Item 在 FormatTo 里再格式化）
+ * 只在回退分支发生，此时外层已不再读取栈缓冲。
+ */
 void PatternFormatter::FormatTo(std::string& out, const LogRecord& record) const {
+    // step1: 快路径只在全部内置项都支持时成立；容量不足立即放弃
+    char scratch[512];
+    std::size_t used = 0;
+    bool raw_ok = true;
+    for (const auto& item : m_items) {
+        if (!item) continue;
+        std::size_t written = 0;
+        if (!item->FormatToRaw(scratch + used, sizeof(scratch) - used, &written, record)) {
+            raw_ok = false;
+            break;
+        }
+        used += written;
+    }
+    // step2: 整行只做一次覆盖写
+    if (raw_ok) {
+        out.assign(scratch, used);
+        return;
+    }
+    // step3: 回退到逐项 append（含自定义 Item / 超长行）
     out.clear();
     for (const auto& item : m_items) {
         if (item) item->FormatTo(out, record);
