@@ -1189,3 +1189,22 @@ SocketHandle/Record 1.077× **不在 debug 模块**——此前文档记录有�
 
 **回归验证（agent 侧，HEAD 82528a4）**：Windows GO2CPP_TEST_FILTER=locks/scheduler 均 rc=0、
 watchdog=0；Windows 全量 watchdog=0（G 饥饿消失），唯一失败 test_time（已修）；Linux all passed。
+
+---
+
+## 本轮（L57 · 2026-11-13 02:03）
+
+**A-9 p2p_ice_switchover 已修（9011d25）**：Windows **强主机模型**下 sendto 报
+WSAEADDRNOTAVAIL(10049)/WSAENETUNREACH(10051)（本端换到另一块网卡、peer 是 127.0.0.1），
+Linux 弱主机模型放行。修复：Rebind step4.5 探活 keepalive（不可达回滚 + 明确 LastError，消除
+「Rebind 成功但 Send 静默失败」）+ 测试预置新候选 + loopback 对端改绑 127.0.0.2 + 非 loopback Skip。
+Linux 145/0/0；**Windows 148 checks / 0 failures（rc=0，原 rc=1）**。
+
+**大任务 2 · G6 完成（6d8c104）**：dtls_srtp.hpp/cpp（RFC 5764 EXTRACTOR-dtls_srtp、
+ExportTlsKeyingMaterial/ExportSrtpKeys、use_srtp 解析，自包含 SHA-256/HMAC/P_SHA256 零 OpenSSL）+
+dtls_transport.hpp/cpp（四态 + 抽象 + NullDtlsTransport 显式 kPlatformUnsupported）。
+media_test_dtls 547 checks；ctest 3/3；ldd 无 libssl/libcrypto。未完成：真实握手/OpenSSL 集成、
+G2 私钥句柄、DTLS1.3 HKDF、SRTP 包保护（G8）。
+
+**A 队列：11/13 完成**（A-1~A-11 全绿；A-12 check_test_temp 常驻；A-13 Windows TLS 待环境）。
+**在跑**：第八轮全量（预期 113/114）、B-4 distributed 首次审查。
