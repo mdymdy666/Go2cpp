@@ -49,6 +49,9 @@ int main() {
 // 以头文件形式挂在既有测试二进制里（本任务不改 cmake/）。
 #include "test_os_error_bridge.hpp"
 
+// A2 测试增强：压测 / 随机 / 三场景 / 混合并发（实现见头文件）。
+#include "test_os_a2_stress.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <atomic>
@@ -1077,6 +1080,8 @@ int main() {
     ScenarioSizeBoundaries();
     std::printf("[os][场景18] error_bridge 桥接与能力位\n");
     g_failures += go2cpp::os::bridge_test::RunErrorBridgeTests().failures;
+    std::printf("[os][场景19] A2 压测/随机/三场景/混合并发\n");
+    g_failures += go2cpp_a2_os::RunA2OsStress();
 
     if (g_failures == 0) {
         std::printf("\n[os] failures=0\n");
