@@ -82,6 +82,30 @@ bool Address::Lookup(std::vector<Ptr>& result, const std::string& host,
     hints.ai_flags = AI_ADDRCONFIG;
     const std::string node = service_host(host);
     const std::string service = service_port(host);
+    // 端口必须在 0..65535：glibc 的 getaddrinfo 对 "99999" 会静默截断为 34463、
+    // 对 "65536" 取 0，让调用方以为解析成功却连到错误端口（A4 P1，实测
+    // LookupAnyIPAddress("127.0.0.1:99999")->port()==34463）。
+    if (!service.empty()) {
+        if (service.size() > 5) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("net.address"))
+                << "invalid port (too long): host=" << host;
+            return false;
+        }
+        unsigned long port_value = 0;
+        for (const char ch : service) {
+            if (ch < '0' || ch > '9') {
+                GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("net.address"))
+                    << "invalid port (non-numeric): host=" << host;
+                return false;
+            }
+            port_value = port_value * 10 + static_cast<unsigned long>(ch - '0');
+        }
+        if (port_value > 65535UL) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("net.address"))
+                << "invalid port (>65535): host=" << host;
+            return false;
+        }
+    }
     addrinfo* list = nullptr;
     // H-04：getaddrinfo 是典型的不可中断同步调用——glibc resolver 内部直接
     // 走 socket/connect/poll，不经过本库的 Hook；DNS 慢时当前 M 会被卡住
