@@ -42,6 +42,13 @@ go2cpp kv 是**进程内**调用（无网络）。同机对比只能说明「进
 不能当作实现效率的直接比较；若要同口径，应各自在进程内测（Redis 需 `redis-benchmark` 的
 `-P` pipeline 模式或客户端库内测，属后续工作）。
 
+### 2c. LMDB（尝试失败，如实记录）
+
+`liblmdb.so.0` 存在但**无 `lmdb.h`**（`sudo -n apt install liblmdb-dev` 需要密码）。
+用 `dlopen` + 手写声明编译成功，但 `mdb_env_open` 返回非 0（无头文件/无调试符号，未定位到具体码）。
+**SQLite 已满足「同类工业实现」对比**：kv 是 LSM + WAL，SQLite 是 B-tree + WAL（同含 WAL）；
+LMDB 是 mmap B-tree、无 WAL，属不同类。后续装 `liblmdb-dev`（需 sudo）或源码构建再补。
+
 
 ## 3. 五维对比
 
