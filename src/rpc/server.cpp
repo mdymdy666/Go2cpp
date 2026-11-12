@@ -231,7 +231,12 @@ class StreamSenderImpl final : public StreamSender {
             return false;
         }
         if (!m_connection->SendStreamData(m_id, m_sequence++, data, size)) {
-            m_finished = true;
+            // 记录原因但不置 m_finished：让 Finish 用一个足够小的错误 StreamEnd
+            // 收尾，客户端才不会挂到 deadline。
+            if (m_pending_error.ok()) {
+                m_pending_error = Status(StatusCode::kResourceExhausted,
+                                         "stream message exceeds max frame size");
+            }
             return false;
         }
         return true;
@@ -241,6 +246,9 @@ class StreamSenderImpl final : public StreamSender {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_finished) {
             return Status::Ok();
+        }
+        if (!m_pending_error.ok()) {
+            status = m_pending_error;
         }
         m_finished = true;
         if (!m_connection->SendStreamEnd(m_id, status)) {
@@ -262,6 +270,10 @@ class StreamSenderImpl final : public StreamSender {
     std::mutex m_mutex;                             ///< 保护下面字段。
     std::uint64_t m_sequence = 0;                   ///< 下一帧序号。
     bool m_finished = false;                        ///< 是否已结束。
+    /// 发送失败时暂存的原因：用 Finish 补一个错误 StreamEnd 收尾。
+    /// 不能像旧实现那样失败即置 m_finished——那样 Finish() 直接返回 Ok，
+    /// 客户端永远收不到结束帧，只能等到 deadline（实测 5MiB 单条流式消息）。
+    Status m_pending_error = Status::Ok();
 };
 
 }  // namespace
