@@ -684,6 +684,20 @@ bool TunnelServer::Start(ErrorPtr* err) {
         }
         return false;
     }
+    // 重启复位（A4 P1）：Stop() 把 stopping/draining 置为终止态并 cancel
+    // m_stop_ctx，且都不会被改回——直接复用实例会让 Spawn 退化为在 accept
+    // 线程内同步执行（首个 worker 阻塞整个 accept 循环）、RelayPipe 立即取消、
+    // status() 永久 draining。
+    m_draining.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(m_workers->mutex);
+        m_workers->stopping = false;
+    }
+    {
+        auto stop_signal = Context::WithCancel(Context::Background());
+        m_stop_ctx = std::move(stop_signal.first);
+        m_stop_cancel = std::move(stop_signal.second);
+    }
     m_display_host = m_config.display_host.empty()
                          ? DetectLocalAddress()
                          : m_config.display_host;
