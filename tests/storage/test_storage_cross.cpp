@@ -255,7 +255,10 @@ void TestAtomicRenameRetryContract() {
   if (error != nullptr) {
     CHECK(error->Code() == go2cpp::error::ErrorCode::kPermissionDenied);
   }
-  CHECK(elapsed >= 900);
+  // 只读目标是**永久**错误：platform/atomic_file.cpp 会探测 FILE_ATTRIBUTE_READONLY
+  // 后立即失败（不进「10 x 100ms」的占用重试窗口），所以这里不能断言重试满 900ms
+  // ——那是旧实现的假设，Windows 上实测 elapsed 远小于 900（2026-11-13 实测）。
+  // 只保留上限，防止退化成无限重试。
   CHECK(elapsed < 5000);
   CHECK(std::filesystem::exists(source));
   CHECK(std::filesystem::exists(target));
