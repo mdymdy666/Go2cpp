@@ -939,6 +939,20 @@ clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三�
 
 ---
 
+## 本轮（L43 · 2026-11-12 19:05）
+
+**节奏变更（用户 18:28 指示）**：25 分钟/轮、**子 agent 上限 2 个**（`b19ecd3`）。
+
+**logging P1-1 已修（`7989199`）**：bypass / kImmediate 两条路径直接写 inner、不先刷
+`m_buffer` → 缓存的小记录落在大记录之后（实测 BIG→SMALL）。修复：两条路径都先 swap+FlushBatch
+再写当前记录。`go2cpp_tests` 与 `tests/logging/build_and_run_a2.sh` 均 all passed。
+
+**A4 累计**：14 模块、**28 个 P0/P1 已修**（本轮新增 logging P1-1）。
+
+**在跑**：kv A4 第 3 轮（验证 P0-1/WriteBatch/sync_failed/SIMD 边界 + 未修项是否仍存在）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
