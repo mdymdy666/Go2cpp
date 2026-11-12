@@ -966,6 +966,25 @@ clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三�
 
 ---
 
+## 本轮（L44 · 2026-11-12 20:05）
+
+**kv P1-2 已修（`15b2c90`）**：compaction 的 `builder.Finish()` 失败与 `SSTable::Open` 失败两个分支
+原来只 `SetError`；现在置 `flush_failed_` 并 `unlink(path)`——防「存在但损坏」的 .sst 让下次 Open
+判整库 corrupt。`kv_test` 2,411,092 / 0。
+
+**kv P1-3 已补（`b429843`）**：新增 3 个 logical_seq 回归用例（v1/v2 混存、`max_sstables=4` compaction
+后重开、同 seq 按文件号回退）；全量 **2,436,117 checks / 0 failures**；变异（`sstable.cpp:356` 改 0）
+三用例全红，**用例② reopen_bad=2713**（与 `a2ce1ac` 修复前一致）。
+
+**kv A4 剩余 4 个深 P1**：Tls 槽位泄漏（127 线程）、`next_slot_` 回绕 UAF（43 亿次）、
+`retired_` 无上限、Watch 重开 UAF（`watch.cpp:492` 裸 `KV*`）。
+
+**A4 累计**：14 模块、**34 个 P0/P1 已修**。
+
+**下一步**：修 Watch UAF（`weak_ptr` 化，最小改动）→ 然后 concurrency channel 57× 的 perf 定位。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
