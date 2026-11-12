@@ -61,6 +61,11 @@
 #include "go2cpp/platform/last_error.hpp"
 #include "go2cpp/platform/socket_compat.hpp"
 
+// 临时目录统一入口（GO2CPP_TEST_TMP → 当前目录 → GetTempPathA 回退链）。
+// 必须在 net_types.hpp 之后：temp_dir.hpp 在 Windows 上包含 <windows.h>，
+// 先于 winsock2.h 包含会引入 winsock.h 冲突。
+#include "../common/temp_dir.hpp"
+
 #include <algorithm>
 #include <climits>
 #include <stdexcept>
@@ -76,6 +81,7 @@ namespace {
 
 int g_checks = 0;
 int g_failures = 0;
+int g_skips = 0;
 
 #define CHECK(cond)                                                     \
   do {                                                                  \
@@ -98,18 +104,14 @@ std::int64_t ElapsedMs(std::int64_t start_ns) {
 }
 
 /// Per-test temporary directory; removed on destruction (best effort).
+/// Uses go2cpp_test::MakeTempDir so the fallback chain (GO2CPP_TEST_TMP ->
+/// current directory -> GetTempPathA) applies on Windows; a raw
+/// temp_directory_path() fails under the DSH low-integrity sandbox because
+/// %TEMP% is not writable for low-IL processes.
 class TempDir {
  public:
-  TempDir() {
-    static std::atomic<std::uint64_t> counter{0};
-    const auto stamp = static_cast<unsigned long long>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
-    std::error_code ec;
-    const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
-    m_path = base / ("go2cpp_platform_cross_" + std::to_string(stamp) + "_" +
-                     std::to_string(counter.fetch_add(1)));
-    std::filesystem::create_directories(m_path, ec);
-    m_ok = !ec && std::filesystem::is_directory(m_path);
+  TempDir() : m_path(go2cpp_test::MakeTempDir("platform-cross")) {
+    m_ok = !m_path.empty() && std::filesystem::is_directory(m_path);
   }
 
   ~TempDir() {
@@ -130,6 +132,16 @@ class TempDir {
   std::filesystem::path m_path;
   bool m_ok = false;
 };
+
+/// 创建临时目录失败时跳过整条用例：不把空路径继续喂给断言，
+/// skip 单独计数且不影响进程退出码。
+#define SKIP_IF_NO_TEMP_DIR(dir)                                    \
+  TempDir dir;                                                      \
+  if (!dir.ok()) {                                                  \
+    std::printf("[skip] %s: temp dir unavailable\n", __func__);     \
+    ++g_skips;                                                      \
+    return;                                                         \
+  }
 
 bool WriteAll(const std::string& path, const std::string& content) {
   std::FILE* file = std::fopen(path.c_str(), "wb");
@@ -538,8 +550,7 @@ void TestFutexApiShape() {
 // ---------------------------------------------------------------------------
 
 void TestAtomicRenameReadOnlyTarget() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string source = dir.File("source.txt");
   const std::string target = dir.File("target.txt");
   CHECK(WriteAll(source, "payload"));
@@ -591,8 +602,7 @@ void TestAtomicRenameReadOnlyTarget() {
 }
 
 void TestDeleteFileParentIsFile() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string blocker = dir.File("blocker");
   CHECK(WriteAll(blocker, "not a directory"));
   const std::string child = blocker + "/child";
@@ -622,8 +632,7 @@ void TestDeleteFileParentIsFile() {
 }
 
 void TestAtomicRenameCrossVolume() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string source = dir.File("cross_source.txt");
   CHECK(WriteAll(source, "cross"));
 
@@ -633,8 +642,7 @@ void TestAtomicRenameCrossVolume() {
   // cross-volume rename is refused with ERROR_NOT_SAME_DEVICE instead of
   // silently degrading into a non-atomic copy+delete. That is different from
   // the common MoveFileEx usage and is the intended contract.
-  const std::string other = FindWritableOtherVolume(
-      std::filesystem::temp_directory_path().string());
+  const std::string other = FindWritableOtherVolume(dir.path().string());
   if (!other.empty()) {
     const std::string target = other + "g2c_cross_target.txt";
     CHECK(!go2cpp::platform::AtomicRename(source, target, &error));
@@ -664,7 +672,7 @@ void TestAtomicRenameCrossVolume() {
   CHECK((shm_stat.st_mode & S_IFMT) == S_IFDIR);
   CHECK(::access("/dev/shm", W_OK) == 0);
   struct stat temp_stat {};
-  CHECK(::stat(std::filesystem::temp_directory_path().c_str(), &temp_stat) == 0);
+  CHECK(::stat(dir.path().c_str(), &temp_stat) == 0);
   CHECK(temp_stat.st_dev != shm_stat.st_dev);
 
   const std::string target =
@@ -847,13 +855,21 @@ void TestSocketOptionInvalidFd() {
   if (error != nullptr) {
     CHECK(error->Code() == go2cpp::error::ErrorCode::kInvalidArgument);
     CHECK(error->Message().find("SetReuseAddr") != std::string::npos);
+#if defined(_WIN32)
+    // SocketHandle is uintptr_t on Windows, so -1 becomes INVALID_SOCKET
+    // (18446744073709551615) in the context string. Assert the value that is
+    // actually formatted instead of the POSIX "fd=-1" spelling.
+    CHECK(error->Message().find("fd=" + std::to_string(
+                                           kInvalidSocket)) !=
+          std::string::npos);
+#else
     CHECK(error->Message().find("fd=-1") != std::string::npos);
+#endif
   }
 
   // A valid descriptor that is not a socket must also map to
   // kInvalidArgument (ENOTSOCK / WSAENOTSOCK), not to the kIOError fallback.
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file_path = dir.File("plain.txt");
   CHECK(WriteAll(file_path, "not a socket"));
 #if defined(_WIN32)
@@ -894,8 +910,7 @@ void TestSocketOptionInvalidFd() {
 // misuse damaged data on Linux and reported an error on Windows. The contract
 // now is "directory = false on both platforms".
 void TestDeleteFileRejectsDirectory() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string empty_dir = dir.File("empty_subdir");
   std::error_code ec;
   CHECK(std::filesystem::create_directory(empty_dir, ec) && !ec);
@@ -927,8 +942,7 @@ void TestDeleteFileRejectsDirectory() {
 // 7. AtomicRename must reject a directory target quickly and consistently
 // ---------------------------------------------------------------------------
 void TestAtomicRenameRejectsDirectoryTarget() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string source = dir.File("src.txt");
   const std::string target_dir = dir.File("target_dir");
   CHECK(WriteAll(source, "payload"));
@@ -955,8 +969,7 @@ void TestAtomicRenameRejectsDirectoryTarget() {
 // 8. dirent_compat::ForEachDirEntry
 // ---------------------------------------------------------------------------
 void TestForEachDirEntry() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
 
   // Empty directory: success with zero callbacks (not an error).
   const std::string empty_dir = dir.File("empty");
@@ -1078,8 +1091,7 @@ std::int64_t CurrentOffset(int fd) {
 }
 
 void TestFileIoPreadPwrite() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file = dir.File("rw.bin");
   const int fd = OpenReadWriteFd(file);
   CHECK(fd >= 0);
@@ -1122,8 +1134,7 @@ void TestFileIoPreadPwrite() {
 }
 
 void TestFileIoFsync() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file = dir.File("sync.bin");
   const int fd = OpenReadWriteFd(file);
   CHECK(fd >= 0);
@@ -1142,8 +1153,7 @@ void TestFileIoFsync() {
 }
 
 void TestFileIoTruncate() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file = dir.File("trunc.bin");
   CHECK(WriteAll(file, "0123456789"));
 
@@ -1172,8 +1182,7 @@ void TestFileIoTruncate() {
 }
 
 void TestFileIoCloExecAndNonBlocking() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file = dir.File("flags.bin");
   CHECK(WriteAll(file, "x"));
   const int fd = OpenReadOnlyFd(file);
@@ -1201,8 +1210,7 @@ void TestFileIoCloExecAndNonBlocking() {
 }
 
 void TestFileIoWaitFd() {
-  TempDir dir;
-  CHECK(dir.ok());
+  SKIP_IF_NO_TEMP_DIR(dir);
   const std::string file = dir.File("wait.bin");
   CHECK(WriteAll(file, "x"));
   const int fd = OpenReadOnlyFd(file);
@@ -1507,7 +1515,8 @@ int main() {
   std::fflush(stdout);
   TestWakeEventCloseConcurrent();
 
-  std::printf("platform_cross: %d checks, %d failures\n", g_checks, g_failures);
+  std::printf("platform_cross: %d checks, %d failures, %d skips\n", g_checks,
+              g_failures, g_skips);
 
 #if defined(_WIN32)
   ::WSACleanup();

@@ -235,9 +235,19 @@ inline void TestBulkPrimitives(Counter& c) {
   // 错误码映射也是 platform 原语：纯函数，10 万轮 × 3 个判据。
   const std::size_t mapping_calls = ScaledCount(100000);
   for (std::size_t i = 0; i < mapping_calls; ++i) {
-    const int code = static_cast<int>(i % 7 == 0 ? EPIPE : EAGAIN);
-    A2_CHECK(c, p::IsConnReset(code) == (code == EPIPE));
-    A2_CHECK(c, p::IsWouldBlock(code) == (code == EAGAIN || code == EWOULDBLOCK));
+    // Windows 的 errno 域与 Winsock 域不同：IsWouldBlock/IsConnReset 的实现
+    // 在 Windows 上只接受 WSA 码（EAGAIN=11 不会被认成 would-block）。
+#if defined(_WIN32)
+    const int reset_code = WSAECONNRESET;
+    const int would_block_code = WSAEWOULDBLOCK;
+#else
+    const int reset_code = EPIPE;
+    const int would_block_code = EAGAIN;
+#endif
+    const bool expect_reset = (i % 7 == 0);
+    const int code = expect_reset ? reset_code : would_block_code;
+    A2_CHECK(c, p::IsConnReset(code) == expect_reset);
+    A2_CHECK(c, p::IsWouldBlock(code) == !expect_reset);
     ++primitive_calls;
   }
 
@@ -309,9 +319,16 @@ inline void TestRandomStress(Counter& c) {
     const unsigned op = static_cast<unsigned>(rng() % 8U);
     if (op == 0) {
       // 随机 family/type：9999 是非法值，必须返回 kInvalidSocket。
+#if defined(_WIN32)
+      // Windows 的 AF_UNIX 仅支持部分 type（SOCK_DGRAM 不可用），随机
+      // 组合会命中「合法 family/type 却创建失败」的假失败，故移除该项。
+      const int families[] = {AF_INET, AF_INET6, 9999};
+      const int family = families[rng() % 3U];
+#else
       const int families[] = {AF_INET, AF_INET6, AF_UNIX, 9999};
-      const int types[] = {SOCK_STREAM, SOCK_DGRAM, 9999};
       const int family = families[rng() % 4U];
+#endif
+      const int types[] = {SOCK_STREAM, SOCK_DGRAM, 9999};
       const int type = types[rng() % 3U];
       const SocketHandle fd = p::CreateSocket(family, type, 0);
       const bool expect_valid = family != 9999 && type != 9999;
@@ -612,11 +629,21 @@ inline void TestErrorMapping(Counter& c) {
     A2_CHECK(c, !p::IsConnReset(code));
   }
 
+#if defined(_WIN32)
+  // Windows 上这些判据只接受 Winsock 错误域（WSA*）；EAGAIN/EINTR 是 CRT
+  // errno，直接喂进去必然为假。两个错误域由 cross 测试的
+  // TestLastErrorDomains 明确区分，这里按平台取正确域。
+  A2_CHECK(c, p::IsWouldBlock(WSAEWOULDBLOCK));
+  A2_CHECK(c, !p::IsWouldBlock(WSAEINTR));
+  A2_CHECK(c, p::IsInterrupted(WSAEINTR));
+  A2_CHECK(c, !p::IsInterrupted(EAGAIN));
+#else
   A2_CHECK(c, p::IsWouldBlock(EAGAIN));
   A2_CHECK(c, p::IsWouldBlock(EWOULDBLOCK));
   A2_CHECK(c, !p::IsWouldBlock(EINTR));
   A2_CHECK(c, p::IsInterrupted(EINTR));
   A2_CHECK(c, !p::IsInterrupted(EAGAIN));
+#endif
 
 #if !defined(_WIN32)
   for (const int code : {EPIPE, ECONNRESET, EAGAIN, EINVAL, ENOENT}) {
@@ -624,9 +651,16 @@ inline void TestErrorMapping(Counter& c) {
   }
 #endif
 
+#if defined(_WIN32)
+  // LastErrorCode 读 GetLastError、LastSocketErrorCode 读 WSAGetLastError；
+  // 设 CRT errno 不会改变 Winsock 域，Windows 上只断言 socket 域。
+  ::WSASetLastError(WSAECONNRESET);
+  A2_CHECK(c, p::LastSocketErrorCode() == WSAECONNRESET);
+#else
   errno = ECONNRESET;
   A2_CHECK(c, p::LastErrorCode() == ECONNRESET);
   A2_CHECK(c, p::LastSocketErrorCode() == ECONNRESET);
+#endif
   const std::string reset_text = p::LastErrorMessage(ECONNRESET);
   A2_CHECK(c, !reset_text.empty());
   if (!reset_text.empty()) {
@@ -913,8 +947,15 @@ inline void TestMixedConcurrent(Counter& c) {
         } else if (pick < 70U) {
           const std::size_t slot = static_cast<std::size_t>(rng() % pool.size());
           const SocketHandle fd = pool[slot];
+#if defined(_WIN32)
+          // SO_KEEPALIVE 只对 SOCK_STREAM 有效；池里混有 SOCK_DGRAM，
+          // 在 Windows 上会返回 WSAENOPROTOOPT，制造假失败。
+          const int names[] = {SO_REUSEADDR, SO_RCVBUF};
+          const int name = names[rng() % 2U];
+#else
           const int names[] = {SO_REUSEADDR, SO_KEEPALIVE, SO_RCVBUF};
           const int name = names[rng() % 3U];
+#endif
           const bool ok = p::SetSocketOptionInt(fd, SOL_SOCKET, name, 1);
           if (!IsValidSocket(fd)) {
             invalid_handle_attempts.fetch_add(1, std::memory_order_relaxed);
@@ -927,11 +968,23 @@ inline void TestMixedConcurrent(Counter& c) {
           }
         } else if (pick < 80U) {
           const std::size_t slot = static_cast<std::size_t>(rng() % pool.size());
+          const SocketHandle polled = pool[slot];
           short revents = 0;
           const int result =
-              PollSocketOnce(pool[slot], POLLIN | POLLOUT, 0, &revents);
-          // 池内句柄此刻必然有效（本线程顺序执行且只关自己的池）。
-          A2_CHECK(c, result >= 0);
+              PollSocketOnce(polled, POLLIN | POLLOUT, 0, &revents);
+          // 池槽可能从未创建或已被本线程关闭：POSIX poll 忽略负数 fd 并
+          // 返回 0（revents=POLLNVAL），Windows WSAPoll 对 INVALID_SOCKET
+          // 返回 SOCKET_ERROR。两个平台分别断言，不能把 POSIX 语义套到
+          // Windows 上（否则每次空槽 poll 都会记一次假失败）。
+          if (!IsValidSocket(polled)) {
+#if defined(_WIN32)
+            A2_CHECK(c, result < 0);
+#else
+            A2_CHECK(c, result >= 0);
+#endif
+          } else {
+            A2_CHECK(c, result >= 0);
+          }
         } else if (pick < 85U) {
           // 非法 family / type：创建必须失败（部分失败路径）。
           const int families[] = {9999, -1, 0x7FFF};
