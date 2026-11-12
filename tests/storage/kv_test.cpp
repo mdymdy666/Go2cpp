@@ -349,6 +349,11 @@ void TestReopenAfterKill() {
   {
     auto db = KV::Open(dir);
     CHECK(db != nullptr);
+    if (!db) {
+      // 目录不可写时 Open 返回 nullptr：必须早退，否则 db->Put 直接崩
+      // （Windows 本机运行验证的 0xC0000005 首因之一）。
+      return;
+    }
     for (int i = 0; i < 100; ++i) {
       CHECK(db->Put(Key(i), Value(i)));
     }
@@ -481,6 +486,10 @@ void TestSSTableDeleteOnClose() {
 
   auto table = go2cpp::storage::SSTable::Open(path, opt);
   CHECK(table != nullptr);
+  if (!table) {
+    // Open 失败时不能解引用（同类空指针隐患，见 TestReopenAfterKill）。
+    return;
+  }
   table->MarkForDeletionOnClose();
   CHECK(table->delete_on_close());
   // 关键断言：标记之后、关闭之前，文件必须仍在（Windows 语义）。
