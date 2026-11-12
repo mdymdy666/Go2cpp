@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <utility>
 
 namespace go2cpp::app {
@@ -93,6 +94,25 @@ class BytesProducer final : public FrameProducer {
     std::size_t m_offset = 0;          ///< 已发送偏移。
     bool m_headers_sent = false;       ///< 是否已发 HEADERS。
     bool m_done = false;               ///< 是否完成。
+};
+
+/**
+ * @brief 作用域内把 bool 标志置 true，析构时复位（异常安全）。
+ *
+ * @details `Step` 以前是 `m_in_handle = true; HandleFrame(frame); m_in_handle = false;`，
+ *          中间任何异常（handler/sink 工厂/producer）都会让标志永久为 true，
+ *          后续 `Step` 恒返回 0，连接既不推进也不关闭。RAII 保证异常路径复位。
+ */
+class BoolScopeGuard {
+   public:
+    explicit BoolScopeGuard(bool& flag) noexcept : m_flag(flag) { m_flag = true; }
+    ~BoolScopeGuard() { m_flag = false; }
+
+    BoolScopeGuard(const BoolScopeGuard&) = delete;
+    BoolScopeGuard& operator=(const BoolScopeGuard&) = delete;
+
+   private:
+    bool& m_flag;  ///< 被守护的标志。
 };
 
 }  // namespace
@@ -223,10 +243,32 @@ void Connection::SetEventHandler(std::function<void(const Event&)> handler) {
     m_event_handler = std::move(handler);
 }
 
+/**
+ * @brief 发布一条事件：先入事件队列，再在安全时机同步派发给回调。
+ *
+ * @param event [in] 待发布事件；所有权移交给本函数（内部复制一份入事件队列）。
+ *
+ * @return 无。
+ *
+ * ## 定位
+ * 所有事件（数据/完成/错误/关闭）的唯一发布点。错了会丢事件、乱序，或在
+ * 帧处理栈内执行用户回调，让 `ResetStream` 释放 `HandleFrame` 正在使用的
+ * `Stream`（UAF）。
+ *
+ * ## 步骤
+ * step1. 队列满时丢最旧事件，再追加新事件（关闭/错误事件也走同一队列）。
+ * step2. 唤醒等待 `ReadEvent` 的线程。
+ * step3. 没有回调、或回调已抛过异常：只入队，不再调用。
+ * step4. 帧处理中（`m_in_handle=true`）：只入待派发队列，帧结束后统一派发。
+ * step5. 其余场景立即同步派发（异常由 `InvokeHandler` 兜底）。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：内部路径在持 `m_io_mutex` 时调用；析构路径单线程、不派发。
+ * - 原子性：`m_events` 由 `m_event_mutex` 保护，`m_pending_dispatch` 由 IO 锁串行化。
+ * - 失败语义：回调异常不会穿透本函数（转 kError + 关闭连接）。
+ * - 不变量：事件先入 `m_events`；已发布事件不会因回调异常而丢失。
+ */
 void Connection::Publish(Event event) {
-    if (event.type == EventType::kClosed || event.type == EventType::kError) {
-        // 关闭/错误事件即使队列满也必须保留。
-    }
     {
         std::lock_guard<std::mutex> lock(m_event_mutex);
         if (m_events.size() >= m_event_limit) {
@@ -235,9 +277,100 @@ void Connection::Publish(Event event) {
         m_events.push_back(event);
     }
     m_event_cv.notify_all();
-    if (m_event_handler) {
-        m_event_handler(event);
+    if (!m_event_handler || m_handler_failed) {
+        return;
     }
+    if (m_in_handle) {
+        // 帧处理期间只入队：HandleFrame 栈内可能正持有 Stream*（map 迭代器），
+        // 同步回调里的 ResetStream/Close 会释放它，返回后继续使用就是 UAF。
+        // 等这一帧处理完、m_in_handle 复位后再由 DispatchPendingEvents 派发。
+        m_pending_dispatch.push_back(std::move(event));
+        return;
+    }
+    InvokeHandler(event);
+}
+
+/**
+ * @brief 同步调用一次事件回调，并把回调异常转成 `kError` + 关闭连接。
+ *
+ * @param event [in] 事件；仅回调期间借用，所有权仍归调用方（通常在事件队列中）。
+ *
+ * @return 无。
+ *
+ * ## 定位
+ * 用户回调与连接核心之间唯一的异常边界。漏掉 try/catch 会让异常穿透
+ * `HandleFrame`/`Step`，并让 `m_in_handle` 永久为 true（连接假死）。
+ *
+ * ## 步骤
+ * step1. 没有回调或回调已失败时直接返回。
+ * step2. 调用回调。
+ * step3. 捕获异常：先置 `m_handler_failed`（阻止 `FailConnection` 的 kError
+ *        再次回调同一个坏回调），再 `FailConnection` 关闭连接。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：在 IO 线程/持 `m_io_mutex` 时调用；回调内可重入发送 API。
+ * - 原子性：失败标志与关闭在同一 IO 锁临界区内完成。
+ * - 失败语义：回调异常不向外传播；连接被关闭，事件队列保留 kError。
+ * - 不变量：返回后 `m_handler_failed` 为 true 时不会再次调用该回调。
+ */
+void Connection::InvokeHandler(const Event& event) {
+    if (!m_event_handler || m_handler_failed) {
+        return;
+    }
+    try {
+        m_event_handler(event);
+    } catch (const std::exception& e) {
+        // 回调异常不能穿透 HandleFrame/Step：转成 kError 并关闭连接。
+        // 先置 m_handler_failed，FailConnection 内部 Publish(kError) 就不会
+        // 再回调已经抛过异常的回调（避免无限递归）。
+        m_handler_failed = true;
+        FailConnection(ErrorCode::kInternalError,
+                       std::string("event handler threw: ") + e.what());
+    } catch (...) {
+        m_handler_failed = true;
+        FailConnection(ErrorCode::kInternalError,
+                       "event handler threw unknown exception");
+    }
+}
+
+/**
+ * @brief 帧处理结束后派发本帧产生的事件（此时 `m_in_handle` 已复位）。
+ *
+ * @return 无。
+ *
+ * ## 定位
+ * 把「帧处理」与「用户回调」解耦的唯一派发点。在 `HandleFrame` 栈内回调会让
+ * 回调里的 `ResetStream` 释放帧处理正持有的 `Stream`/map 迭代器（UAF）。
+ *
+ * ## 步骤
+ * step1. 交换出待派发队列（派发期间新产生的事件走 `Publish` 的常规路径）。
+ * step2. 置 `m_dispatching`：回调内重入 `Step` 被拒绝，避免打乱帧/事件顺序。
+ * step3. 逐条调用 `InvokeHandler`；回调失败后停止派发剩余事件。
+ *
+ * ## 并发/失败语义
+ * - 调用约束：只在 IO 线程、帧处理完成且持 `m_io_mutex` 时调用。
+ * - 原子性：待派发队列由 IO 锁串行化。
+ * - 失败语义：回调异常已在 `InvokeHandler` 内转成关闭；剩余事件丢弃（仍可从
+ *   `ReadEvent` 的队列读取）。
+ * - 不变量：返回后 `m_in_handle`/`m_dispatching` 均为 false。
+ */
+void Connection::DispatchPendingEvents() {
+    // 只在帧处理完成后调用（m_in_handle=false）：此时 HandleFrame 的栈帧
+    // 已退出，回调里 ResetStream 释放 Stream 不会再被帧处理代码解引用。
+    std::deque<Event> pending;
+    pending.swap(m_pending_dispatch);
+    if (pending.empty()) {
+        return;
+    }
+    BoolScopeGuard guard(m_dispatching);
+    for (const Event& event : pending) {
+        if (m_handler_failed) {
+            break;
+        }
+        InvokeHandler(event);
+    }
+    // 回调抛异常后剩余事件不再派发（连接已关闭），避免重复触发坏回调。
+    m_pending_dispatch.clear();
 }
 
 void Connection::CloseInternal(ErrorCode code, std::string message, bool notify) {
@@ -339,9 +472,10 @@ bool Connection::Start(std::string* error) {
 
 int Connection::Step(std::uint32_t timeout_ms) {
     std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
-    if (m_in_handle) {
-        // 事件回调里重入 Step：此时当前帧的载荷是解码缓冲的借用视图，
-        // 追加数据会让它失效，直接拒绝（回调返回后下一轮 Step 照常推进）。
+    if (m_in_handle || m_dispatching) {
+        // 事件回调里重入 Step：帧处理中当前帧载荷是解码缓冲的借用视图，
+        // 追加数据会让它失效；派发回调中重入也会打乱事件顺序，直接拒绝
+        // （回调返回后下一轮 Step 照常推进）。
         return 0;
     }
     if (m_closed) {
@@ -369,9 +503,31 @@ int Connection::Step(std::uint32_t timeout_ms) {
                 return false;
             }
             ++m_stats.frames_received;
-            m_in_handle = true;
-            HandleFrame(frame);
-            m_in_handle = false;
+            bool frame_ok = true;
+            std::string failure;
+            {
+                // RAII：HandleFrame（含 Publish 之外可能抛出的 sink 工厂/
+                // producer）异常时也保证 m_in_handle 复位，否则后续 Step
+                // 会永久返回 0（连接假死）。
+                BoolScopeGuard guard(m_in_handle);
+                try {
+                    HandleFrame(frame);
+                } catch (const std::exception& e) {
+                    frame_ok = false;
+                    failure = std::string("frame handler threw: ") + e.what();
+                } catch (...) {
+                    frame_ok = false;
+                    failure = "frame handler threw unknown exception";
+                }
+            }
+            if (!frame_ok) {
+                // 半帧状态（流表/聚合器可能只推进了一部分）不再派发事件，
+                // 直接失败关闭，避免把不一致状态暴露给业务回调。
+                m_pending_dispatch.clear();
+                FailConnection(ErrorCode::kInternalError, std::move(failure));
+                return false;
+            }
+            DispatchPendingEvents();
             ++processed;
             if (m_closed) {
                 return false;
@@ -716,7 +872,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 event.message = error;
                 Publish(std::move(event));
                 ++m_stats.streams_completed;
-                CompleteReceive(*stream);
+                CompleteReceive(id);
                 return;
             }
             m_kv_assemblers[id] = std::move(assembler);
@@ -776,7 +932,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 Publish(std::move(event));
                 if (ok) {
                     ++m_stats.streams_completed;
-                    CompleteReceive(*stream);
+                    CompleteReceive(id);
                 } else {
                     m_table.Reset(*stream, ErrorCode::kChecksumError);
                     CleanupStream(id);
@@ -798,7 +954,7 @@ void Connection::HandleHeaders(const Frame& frame) {
                 end.stream_id = id;
                 Publish(std::move(end));
                 ++m_stats.streams_completed;
-                CompleteReceive(*stream);
+                CompleteReceive(id);
             }
             return;
         }
@@ -885,7 +1041,7 @@ void Connection::HandleData(const Frame& frame) {
                 m_kv_assemblers.erase(it);
                 if (ok) {
                     ++m_stats.streams_completed;
-                    CompleteReceive(*stream);
+                    CompleteReceive(id);
                 } else {
                     m_table.Reset(*stream, ErrorCode::kProtocolError);
                     CleanupStream(id);
@@ -949,7 +1105,7 @@ void Connection::HandleData(const Frame& frame) {
                 m_receivers.erase(it);
                 if (ok) {
                     ++m_stats.streams_completed;
-                    CompleteReceive(*stream);
+                    CompleteReceive(id);
                 } else {
                     m_table.Reset(*stream, ErrorCode::kChecksumError);
                     CleanupStream(id);
@@ -982,7 +1138,7 @@ void Connection::HandleData(const Frame& frame) {
                 end.bytes = bytes;
                 Publish(std::move(end));
                 ++m_stats.streams_completed;
-                CompleteReceive(*stream);
+                CompleteReceive(id);
             }
             return;
         }
@@ -1189,19 +1345,32 @@ void Connection::HandleResourceIndex(const Frame& frame) {
     Publish(std::move(event));
 }
 
-void Connection::CompleteReceive(Stream& stream) {
-    const std::uint32_t id = stream.id;
-    if (m_config.auto_close_ack && stream.can_send()) {
+void Connection::CompleteReceive(std::uint32_t stream_id) {
+    Stream* stream = m_table.Find(stream_id);
+    if (stream == nullptr) {
+        return;
+    }
+    if (m_config.auto_close_ack && stream->can_send()) {
         Frame ack;
         ack.type = FrameType::kData;
-        ack.stream_id = id;
+        ack.stream_id = stream_id;
         ack.flags = kFlagEndStream;
-        if (WriteFrame(ack)) {
-            m_table.SendData(stream, 0, true);
+        if (!WriteFrame(ack)) {
+            // 写失败已 FailConnection（帧处理中 kError 会延迟到帧后派发），
+            // 不再用旧指针推进状态。
+            return;
         }
+        // 按 id 重查而不是继续用上面借到的 stream：事件回调可能在帧处理
+        // 结束后回收这条流，任何缓存指针都不能跨回调边界使用。
+        stream = m_table.Find(stream_id);
+        if (stream == nullptr) {
+            return;
+        }
+        m_table.SendData(*stream, 0, true);
     }
-    if (stream.closed()) {
-        CleanupStream(id);
+    stream = m_table.Find(stream_id);
+    if (stream != nullptr && stream->closed()) {
+        CleanupStream(stream_id);
     }
 }
 

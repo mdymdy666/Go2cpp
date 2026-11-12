@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -274,6 +275,78 @@ void EventHandlerReentrancy() {
     APP_CHECK(reply->headers.Get("echo") == "hello");
 }
 
+void ResetStreamInsideKvCompleteCallback() {
+    APP_SCENARIO("connection: ResetStream inside KV_COMPLETE callback is safe");
+    Pipe pipe;
+    APP_REQUIRE(pipe.Start());
+    std::uint32_t callback_stream = 0;
+    SendResult reset_result;
+    bool callback_ran = false;
+    pipe.AddServerHandler([&](const Event& event) {
+        if (event.type == EventType::kKvComplete && !callback_ran) {
+            callback_ran = true;
+            callback_stream = event.stream_id;
+            // 复现 P1-1：旧实现在 Publish 的调用栈内同步回调，这里
+            // ResetStream 会释放 HandleData 正持有的 Stream，返回后即 UAF。
+            reset_result = pipe.server().ResetStream(event.stream_id);
+        }
+    });
+    KvTable table;
+    table.Set("q", "hello");
+    APP_REQUIRE(pipe.client().SendKv(table).ok());
+    APP_REQUIRE(pipe.WaitEvents(true, EventType::kKvComplete, 1, 5000));
+    APP_CHECK(callback_ran);
+    APP_CHECK(callback_stream != 0);
+    // 事件在帧处理完成后才派发，此时接收侧已回收该流：ResetStream 必须
+    // 返回明确的 kStreamClosed（而不是解引用已释放的 Stream）。
+    APP_CHECK(!reset_result.ok());
+    APP_CHECK(reset_result.error == ErrorCode::kStreamClosed);
+    APP_CHECK(pipe.server().table().Find(callback_stream) == nullptr);
+    APP_CHECK(!pipe.server().closed());
+    // 流表/连接仍然可用：再跑一条 KV，证明回调重入没有破坏状态。
+    KvTable second;
+    second.Set("q", "again");
+    APP_REQUIRE(pipe.client().SendKv(second).ok());
+    APP_REQUIRE(pipe.WaitEvents(true, EventType::kKvComplete, 2, 5000));
+    const Event* last = app_test::FindLastEvent(pipe.server_events(),
+                                                EventType::kKvComplete);
+    APP_REQUIRE(last != nullptr);
+    APP_CHECK(last->headers.Get("q") == "again");
+}
+
+void ThrowingHandlerFailsConnection() {
+    APP_SCENARIO("connection: throwing KV_COMPLETE handler closes instead of hanging");
+    Pipe pipe;
+    APP_REQUIRE(pipe.Start());
+    bool threw = false;
+    pipe.AddServerHandler([&](const Event& event) {
+        if (event.type == EventType::kKvComplete && !threw) {
+            threw = true;
+            throw std::runtime_error("handler boom");
+        }
+    });
+    KvTable table;
+    table.Set("q", "boom");
+    APP_REQUIRE(pipe.client().SendKv(table).ok());
+    APP_REQUIRE(pipe.PumpUntil([&] { return pipe.server().closed(); }, 5000));
+    APP_CHECK(threw);
+    APP_CHECK(pipe.server().closed());
+    // 旧实现：异常从 Publish 穿透出 Step，且 m_in_handle 永久为 true，
+    // 后续 Step 恒返回 0、连接不关闭（假死）。
+    APP_CHECK(pipe.server().Step(0) == -1);
+    bool saw_error = false;
+    Event error;
+    while (pipe.server().ReadEvent(&error, 0)) {
+        if (error.type == EventType::kError) {
+            saw_error = true;
+            break;
+        }
+    }
+    APP_CHECK(saw_error);
+    APP_CHECK(error.error_code == ErrorCode::kInternalError);
+    APP_CHECK(error.message.find("handler") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -288,5 +361,7 @@ int main() {
     InvalidPreface();
     PriorityRatioEndToEnd();
     EventHandlerReentrancy();
+    ResetStreamInsideKvCompleteCallback();
+    ThrowingHandlerFailsConnection();
     return app_test::Finish("app_test_connection");
 }

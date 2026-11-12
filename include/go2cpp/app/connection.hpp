@@ -218,7 +218,14 @@ class Connection {
      */
     bool ReadEvent(Event* out, std::uint32_t timeout_ms);
 
-    /// @brief 设置事件回调（在 `Step` 线程同步调用；不需要队列时可只用它）。
+    /**
+     * @brief 设置事件回调（在 `Step` 线程调用；不需要队列时可只用它）。
+     *
+     * @note 帧处理期间产生的事件不会在 `HandleFrame` 栈内回调，而是先入队，
+     *       等该帧处理完成（`m_in_handle=false`）后再派发。这样回调里
+     *       `ResetStream`/`Close` 不会释放正在被帧处理使用的 `Stream`。
+     *       回调抛出的异常会被转成 `kError` 并关闭连接，不会让 `Step` 假死。
+     */
     void SetEventHandler(std::function<void(const Event&)> handler);
 
     /// @brief 主动关闭连接（幂等）。
@@ -320,6 +327,8 @@ class Connection {
    private:
     // ---- 内部实现 ----
     void Publish(Event event);
+    void InvokeHandler(const Event& event);
+    void DispatchPendingEvents();
     void FailConnection(ErrorCode code, std::string message);
     bool WriteFrame(const Frame& frame);
     void HandleFrame(const Frame& frame);
@@ -335,7 +344,7 @@ class Connection {
     void FlushLocked();
     void EmitWindowUpdates();
     void ApplyLocalSettings();
-    void CompleteReceive(Stream& stream);
+    void CompleteReceive(std::uint32_t stream_id);
     void CleanupStream(std::uint32_t stream_id);
     void CloseInternal(ErrorCode code, std::string message, bool notify);
     SendResult EnqueueKv(const KvTable& table, KvMode mode, std::uint16_t weight,
@@ -355,6 +364,8 @@ class Connection {
     std::vector<std::uint8_t> m_write_buffer; ///< 发送编码缓冲（复用，稳态零分配）。
     std::vector<std::uint8_t> m_rx_pending;   ///< preface 之前的暂存。
     bool m_in_handle = false;                 ///< 正在处理帧（禁止解码器重入）。
+    bool m_dispatching = false;               ///< 正在派发事件回调（禁止 Step 重入）。
+    bool m_handler_failed = false;            ///< 回调抛过异常：不再回调，只入队。
     bool m_preface_received = false;          ///< 是否收到对端 preface。
     bool m_settings_received = false;         ///< 是否收到对端 SETTINGS。
     bool m_started = false;                   ///< 是否已 Start。
@@ -382,6 +393,7 @@ class Connection {
     mutable std::mutex m_event_mutex;         ///< 事件队列。
     std::condition_variable m_event_cv;       ///< 事件等待。
     std::deque<Event> m_events;               ///< 事件队列。
+    std::deque<Event> m_pending_dispatch;     ///< 帧处理中产生、待帧结束后派发的事件。
     std::size_t m_event_limit = 65536;        ///< 队列上限（防止无界增长）。
 
     ConnectionStats m_stats;                  ///< 统计。
