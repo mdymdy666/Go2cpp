@@ -247,6 +247,12 @@ void ScenarioBasicReload() {
     {
         auto snapshot = watcher.Load();
         CHECK(static_cast<bool>(snapshot));
+        if (!snapshot) {
+            // Load 失败（目录不可写时 Start 可能"成功"但快照为空）时不能继续
+            // 解引用：CHECK 是非致命的，旧代码会在下一行解引用空 shared_ptr
+            // 直接 0xC0000005（Windows 本机运行验证的首因之一）。
+            return;
+        }
         CHECK(snapshot->generation == 1);
         CHECK(snapshot->name == "cfg-1");
         CHECK(snapshot->a + snapshot->b == snapshot->sum);
