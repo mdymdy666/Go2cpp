@@ -106,5 +106,6 @@ os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% �
 - Windows：MSVC 14.44、`D:\Program Files\CMake\bin\cmake.exe`、构建目录 `E:\CodexWorkspace\Go2Cpp-sync-build`；
 - WSL 构建：`.build-bento-wsl`（含 go2cpp_tests/link_server/kv/tunnel/rpc/p2p）；bento 需 `-DGO2CPP_WITH_BENTO=ON`
   （用 `.build-a3-bento`）；media 需 `-DGO2CPP_WITH_MEDIA=ON`（用 `.build-media-nox11`）；
-- 每轮 2~4 agent、文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
+- 每轮 **25 分钟**（用户 2026-11-12 18:28 调整）、**最多 2 个子 agent**（优先 1 修实现 + 1 A4 只读审查）；
+  文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
 - known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率，勿误判为回归）。
