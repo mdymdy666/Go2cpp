@@ -102,7 +102,9 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/degradation.cpp
         # 音频链路：PulseAudio/ALSA 子进程采集与播放、G.711/PCM/Opus（dlopen）、
         # RTP 风格分片/重组、抖动缓冲；不修改既有视频链路。
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/audio.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/audio.cpp
+        # RTP 固定头零拷贝视图（扩展/CSRC 支持）；audio.cpp 的 DecodeRtpHeader 保留兼容。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtp_packet.cpp)
 
     target_include_directories(go2cpp_media
         PUBLIC

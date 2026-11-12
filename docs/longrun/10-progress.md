@@ -606,6 +606,36 @@ case8 的 datagram 广播因此暴露新失败。
 
 ---
 
+## 本轮（L26 · 2026-11-12 10:05）—— 策略切换（用户决定）
+
+**决定**：link_server 的 Windows 稳定性转**子 agent 攻坚**（独立源码副本 `E:\CodexWorkspace\Go2Cpp-link`
++ 独立 build `Go2Cpp-link-build`；授权文件 `src/bento/net/{link_server,peer_hub,congestion}.cpp` +
+`congestion.hpp` + `tests/bento/test_link_server.cpp`）。**主 agent 跳过该模块**，转大任务 2 的代码落地
+（08-gap-plan 的 G1–G3）。
+
+**背景（如实记录）**：L06–L25 共 20 轮 ≈8 小时耗在 link_server 单模块；方法顺序有误——子 agent 早在
+L16/L22 就给出「reliable_stats 直测 cwnd/pacing/rtt」的方案，主 agent 却先做参数试错（peer_timeout /
+min_pacing / 预算），浪费约 6 轮。
+
+**后续纪律（写进总纲）**：每轮只允许 1 个假设 + 1 次决定性测量；连续 2 轮无新事实立即换任务，
+不再原地打转。
+
+**子 agent 交付标准**：Windows 连跑 5 次 ≥4/5 PASS 且 case7 <2s；Linux PASS 1469；
+修不好产出 `docs/longrun/link_server-windows-investigation.md`（不 commit），由主 agent 按「显式能力位 + 文档」降级。
+
+**主 agent 本轮起**：G1（RTP 视图与音频兼容层）。
+
+**G1 起手（已提交，未编译验证）**：
+- 新增 `include/go2cpp/media/rtp_packet.hpp`：`RtpPacketView`——12B 固定头 + CSRC + 扩展（X/profile/words）
+  + padding 的**零拷贝解析**，只记录偏移；含 Doxygen（步骤/边界/失败语义）与 `EncodeFixedRtpHeader`。
+- 新增 `src/media/rtp_packet.cpp`：`Parse` 实现（5 步：长度/版本 → CSRC → 扩展 → padding → 写字段）。
+- `cmake/Go2CppMedia.cmake` 源列表加入 `rtp_packet.cpp`。
+- **未编译**：`.build-bento-wsl` 配置为 `GO2CPP_WITH_MEDIA=OFF`，media 目标未生成。
+  下一轮用 `-DGO2CPP_WITH_MEDIA=ON` 构建 + 写 `tests/media/test_rtp_packet.cpp`
+  （12B 最小头 payload_offset=12；X=1 不越界；随机 1000 条往返全等；audio 不回归）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
