@@ -75,6 +75,14 @@ bool TunnelClient::Start(ErrorPtr* err) {
     auto stop_signal = Context::WithCancel(Context::Background());
     m_stop_ctx = std::move(stop_signal.first);
     m_stop_cancel = std::move(stop_signal.second);
+    // 重启复位（A4 新 P1）：Stop() 把 workers->stopping 置 true、m_data_started
+    // 置 false 后不再改回；不复位则 Stop→Start 后 HandleOpen 直接走 503 分支、
+    // 数据连接永不重建（我只修了 server 侧，client 侧同样要复位）。
+    {
+        std::lock_guard<std::mutex> lock(m_workers->mutex);
+        m_workers->stopping = false;
+    }
+    m_data_started.store(false, std::memory_order_release);
     try {
         m_run_thread = std::thread([this] { RunLoop(); });
     } catch (const std::exception& error) {
@@ -141,7 +149,14 @@ void TunnelClient::Stop() {
     }
     m_data_threads.clear();
     (void)WaitWorkers(kStopTimeoutMs);
-    SetState(false, {}, {});
+    // 与 RunOnce 一致：Stop 也不能清掉服务端分配的随机子域名，否则下次 Start
+    // 会拿新名字、旧公网 URL 失效（A4 P1-2 的另一半）。
+    std::string last_subdomain;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        last_subdomain = m_subdomain;
+    }
+    SetState(false, last_subdomain, {});
     if (m_metric_online != nullptr) {
         m_metric_online->Set(0);
     }
