@@ -236,3 +236,42 @@ Exit status: 0
 - `/tmp/a3/compare.cpp`、`/tmp/a3/sink.py`、`/tmp/a3/a3_rss_test.sh`（临时测量工具）
 
 > 说明：本报告所有数值均来自本轮实测（2026-11-12，HEAD `020aff4`），未引用任何旧报告数字；旧报告仅在 §7 作为「不可直接比较的参照」提及。
+
+---
+
+## 附：A3 优化复核（2026-11-12，HEAD 6560133，独立 build `.build-a3-tunnel-opt`）
+
+### 复测结果：**1.102×**（原报告 1.232× 未复现）
+
+同窗口 5 组交替（`taskset -c 2`）：nginx 1970.33 MiB/s、隧道 1787.99 MiB/s
+→ **1.102×**（各组 1.056–1.146）。原报告 1.232× 疑为窗口差异（期间有 A1 跨平台提交）。
+
+### perf 热点（10 轮单连接，5237 样本）
+
+| 占比 | 位置 |
+|---|---|
+| ~28% | 内核网络栈拷贝（recv/send/splice 13.6% + 3.9% + …） |
+| 15.4% | bench 测试端 `memset+memmove`（`tests/` 不可改） |
+| ~12% | `clock_gettime` |
+| 6.49% | `TcpConn::Read` |
+| 3.97% | `splice` syscall |
+
+**无单个 >15% 的 tunnel 函数热点**——瓶颈在内核拷贝与测试端，不在 tunnel 逻辑。
+
+### 尝试并回滚（均 <5%，按规则回滚）
+
+| 改动 | 效果 | 结论 |
+|---|---|---|
+| raw 路径 splice chunk 256KiB → 1MiB | +3.5%（1802→1865 MiB/s），CV 2.0–2.9% | 回滚 |
+| 再叠加 SO_RCVBUF/SNDBUF=1MiB | +0.7%（1726→1738 MiB/s） | 回滚 |
+
+### 指令数与正确性
+
+- 指令数：`bench_tunnel` 93,280 / `libgo2cpp_tunnel.a` 104,548（常量改动不改变指令数）；
+- `go2cpp_tunnel_test`：5,500,413 checks / 0 failures（48.9s）。
+
+### 判定
+
+**1.102× 未严格达标**（差 0.2%，在噪声内）。卡点：单连接三跳 loopback
+（bench → server → client → sink）每跳 ~5.4 GiB/s 已接近 `splice` 物理上限；
+再降需**架构改动**（减少跳数 / 去掉 raw 握手的一次性线程），不在本轮范围，如实记录。
