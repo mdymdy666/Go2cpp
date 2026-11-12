@@ -402,6 +402,9 @@ class PeerHub final {
     /// 正在派发的用户回调嵌套层数；>0 时禁止销毁 peer/通道（PEB-01）。
     int m_callback_depth = 0;
     /// 延迟销毁队列：peer_id → 是否硬删除（RemovePeer 为 true）。
+    /// **单一真源**：peer 是否待销毁只看这张表，Peer 结构体内不保存副本。
+    /// 软回收（false）可由 Connect 重连或 MarkConnected（同地址重新握手成功）
+    /// erase 取消；硬删除（true）不可取消。
     std::map<std::uint32_t, bool> m_pending_cleanup;
     /// Close 在回调内被调用：整表清空推迟到安全点。
     bool m_close_deferred = false;

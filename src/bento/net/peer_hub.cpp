@@ -266,8 +266,10 @@ struct PeerHub::Peer {
     std::uint8_t x25519_public[kX25519KeyBytes] = {};
 
     // ---- 审查修复：延迟销毁与 HELLO 重放防护 ----
-    /// 已进入延迟销毁队列；Connect 重连会清除（仅超时软回收可取消）。
-    bool pending_cleanup = false;
+    // 注意：peer 是否进入延迟销毁队列**只记录在** PeerHub::m_pending_cleanup
+    //（单一真源），Peer 自身不再保存副本。双源会让「软回收登记」与「握手
+    // 成功」两条路径对同一 peer 给出相反结论，导致刚连上的 peer 被回收
+    //（A4 第 3 轮 P1-2 假重连）。
     /// 最近一次 HELLO 里客户端提议的 conn_id（服务端视角）。
     /// 明文 HELLO 没有 nonce，只能靠它区分「ACK 丢失后的原包重传」与
     /// 「客户端换了 conn_id 的重连」：重传的提议值不变，重连会换新值。
@@ -868,7 +870,7 @@ bool PeerHub::Connect(std::uint32_t peer_id) {
         return false;
     }
     // PEB-04：取消超时软回收，重连复用该 peer 记录。
-    peer.pending_cleanup = false;
+    // 单一真源：m_pending_cleanup 是唯一的延迟销毁登记表，erase 即取消。
     m_pending_cleanup.erase(peer_id);
     ResetChannels(peer);
     ResetSecureSession(peer);
@@ -1358,6 +1360,16 @@ void PeerHub::HandleHelloAck(const FrameView& view, const sockaddr_storage& from
 }
 
 void PeerHub::MarkConnected(Peer& peer) {
+    // 单一真源：peer 是否进入延迟销毁队列只记录在 m_pending_cleanup。
+    // 软回收（entry.second == false）表示「被动 peer 超时，等下个安全点销毁」；
+    // 若该 peer 在销毁前重新完成合法握手（同地址新 HELLO，或当前会话的幂等
+    // HELLO 重传），必须撤销软回收，否则本轮 RunOnce 末尾的
+    // FlushDeferredCleanup 会把刚连上的 peer erase，表现为假重连（P1-2）。
+    // 硬删除（RemovePeer，entry.second == true）不可撤销。
+    const auto pending = m_pending_cleanup.find(peer.peer_id);
+    if (pending != m_pending_cleanup.end() && !pending->second) {
+        m_pending_cleanup.erase(pending);
+    }
     if (peer.state != PeerState::kConnected) {
         peer.state = PeerState::kConnected;
         ++m_active_peers;  // P2：增量维护，供 stats() O(1) 读取。
@@ -1418,7 +1430,8 @@ void PeerHub::RememberClientNonce(Peer& peer, const std::uint8_t* nonce) {
 }
 
 void PeerHub::ScheduleCleanup(Peer& peer, bool hard_remove) {
-    peer.pending_cleanup = true;
+    // 单一真源：只写 PeerHub::m_pending_cleanup，不在 Peer 上留副本。
+    // 取消由 Connect（重连）与 MarkConnected（握手重新成功）负责 erase。
     const auto found = m_pending_cleanup.find(peer.peer_id);
     if (found == m_pending_cleanup.end()) {
         m_pending_cleanup.emplace(peer.peer_id, hard_remove);
@@ -1451,9 +1464,9 @@ void PeerHub::FlushDeferredCleanup() {
                 continue;
             }
             Peer& peer = *found->second;
-            if (!entry.second && !peer.pending_cleanup) {
-                continue;  // 软回收已被 Connect 取消：重连复用该记录。
-            }
+            // 单一真源：软回收条目一旦被 Connect/MarkConnected 取消，就会从
+            // m_pending_cleanup 中 erase；因此仍出现在 batch 里的软条目一定
+            // 未被取消，照常销毁（不再查 Peer 上的第二份标志）。
             if (peer.conn_id != 0) {
                 const auto route = m_by_conn_id.find(peer.conn_id);
                 if (route != m_by_conn_id.end() && route->second == peer.peer_id) {
