@@ -256,6 +256,11 @@ bool RelayClient::Refresh(std::string* error) {
         return false;
     }
     if (status != static_cast<std::uint8_t>(detail::RelayStatus::kOk)) {
+        // 服务端回收/重启后 allocation 已不存在：必须清 allocated，否则上层
+        // 继续经中继 Send（恒 true）但数据全丢、也不重分配（A4 P1）。
+        if (status == static_cast<std::uint8_t>(detail::RelayStatus::kNoAllocation)) {
+            m_allocated.store(false, std::memory_order_release);
+        }
         if (error != nullptr) {
             *error = "中继续租失败（" + StatusText(status) + "）";
         }
@@ -362,6 +367,12 @@ int RelayClient::RecvFrom(Endpoint* peer, void* buffer, std::size_t capacity,
         detail::RelayMessageView message;
         if (!detail::ParseRelayMessageView(m_recv_buffer.data(),
                                            static_cast<std::size_t>(received), &message)) {
+            left = Remaining(deadline);
+            continue;
+        }
+        // 只接受中继服务器的数据报：否则任意第三方可向本地 UDP 端口注入
+        // kDataIndication 并伪造 sender，把数据塞进上层（A4 P1）。
+        if (!(source == m_config.server)) {
             left = Remaining(deadline);
             continue;
         }
