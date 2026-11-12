@@ -53,6 +53,7 @@
 #if defined(__linux__)
 #include <ctime>
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(_WIN32)
@@ -158,6 +159,29 @@ bool CanSpinWait() noexcept {
 }
 
 namespace {
+
+/// @brief 当前线程可用 CPU 是否只有一个（严格绑核 / 单核容器）。
+///
+/// 单核与多核的等待策略必须不同：多核上自旋有机会等到另一个核上的对端
+/// 推进，自旋是有效等待；单核上对端必须先占用本线程的 CPU 才能推进，
+/// 自旋只会推迟对端被调度。因此单核按「小步自旋 + 主动让出」调，而不是
+/// 按「跨核自旋」调。affinity 只读取一次（函数内 static），热路径只多
+/// 一次 guard 读。
+bool SingleCpuAffinity() noexcept {
+#if defined(__linux__)
+  static const bool single = [] {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (::sched_getaffinity(0, sizeof(set), &set) == 0) {
+      return CPU_COUNT(&set) <= 1;
+    }
+    return false;
+  }();
+  return single;
+#else
+  return false;
+#endif
+}
 
 inline void CpuRelax() noexcept {
 #if defined(__x86_64__) || defined(__i386__)
@@ -321,12 +345,19 @@ void ChannelFutexWake(std::atomic<std::uint32_t>* word) noexcept {
 
 void ChannelWaitNative(WaitNodeBase* node,
                        const std::optional<ContextTimePoint>& deadline) noexcept {
-  const int spin_limit = SpinBudget();
+  // 单核/严格绑核（taskset、单核容器）：对端只有在本线程让出 CPU 后才能
+  // 推进，512 次 PAUSE 的自旋纯属推迟对端。改成 64 次预算 + 每 4 次 PAUSE
+  // 主动让出一次，约一次调度往返即可命中（实测 taskset -c 2 下
+  // 4.5µs → 1.25µs/op）；预算耗尽仍走下面的 futex park，久等场景不烧 CPU。
+  // 多核保持原预算与 512 间隔：跨核自旋能真正等到对端推进。
+  const bool single_cpu = SingleCpuAffinity();
+  const int spin_limit = single_cpu ? 64 : SpinBudget();
+  const unsigned yield_mask = single_cpu ? 3u : 511u;
   for (;;) {
     if (node->signal.load(std::memory_order_acquire) != 0) {
       return;
     }
-    // 自旋覆盖「唤醒已在路上」的窗口；预算由 SendUntil 的 park 时长反馈调整。
+    // 自旋覆盖「唤醒已在路上」的窗口；多核下预算由 park 时长反馈调整。
     bool spun_through = false;
     for (int i = 0; i < spin_limit; ++i) {
       if (node->signal.load(std::memory_order_acquire) != 0) {
@@ -334,7 +365,7 @@ void ChannelWaitNative(WaitNodeBase* node,
         break;
       }
       CpuRelax();
-      if ((i & 511) == 511) {
+      if ((static_cast<unsigned>(i) & yield_mask) == yield_mask) {
         std::this_thread::yield();
       }
     }
