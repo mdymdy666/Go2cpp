@@ -656,6 +656,7 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
     // step2: 先滚动再写，避免本次记录被拆到两个文件。
     if (m_max_bytes != 0 && m_bytes + formatted.size() > m_max_bytes) {
         if (m_file_stream != nullptr) m_file_stream->close();
+        bool rotation_failed = false;
         for (std::size_t i = m_max_files; i > 0; --i) {
             const auto source = i == 1 ? m_path : m_path + "." + std::to_string(i - 1);
             const auto target = m_path + "." + std::to_string(i);
@@ -663,21 +664,40 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
                 std::error_code error;
                 std::filesystem::remove(target, error);
                 std::filesystem::rename(source, target, error);
+                if (error) {
+                    // rename 失败（目标被占/只读/跨进程）时不能继续走 remove(m_path)：
+                    // 那会删掉当前文件、把整段日志丢掉且无错误计数（A4 P1-2）。
+                    // 放弃本轮滚动，维持现有文件继续写（下次再试）。
+                    rotation_failed = true;
+                    break;
+                }
             }
         }
-        std::error_code error;
-        std::filesystem::remove(m_path, error);
-        m_stream.reset();
-        // 重置后必须同步裸指针：下面写入走 m_file_stream，不同步就写到已释放
-        // 的 ofstream（UAF），触发滚动的那条日志丢失（滚动分支此前漏了
-        // FileSink::Reopen 的同步步骤，实测 20 条 × 45B / max=300 时丢 1 条）。
-        m_file_stream = nullptr;
-        auto stream = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
-        if (stream->is_open()) {
-            m_stream = std::move(stream);
-            m_file_stream = static_cast<std::ofstream*>(m_stream.get());
+        if (rotation_failed) {
+            // 重新打开当前文件（旧流已 close）。
+            auto reopened = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
+            if (reopened->is_open()) {
+                m_stream = std::move(reopened);
+                m_file_stream = static_cast<std::ofstream*>(m_stream.get());
+            } else {
+                m_file_stream = nullptr;
+            }
+            // 不重置 m_bytes：文件未换，继续累加，避免反复触发滚动。
+        } else {
+            std::error_code error;
+            std::filesystem::remove(m_path, error);
+            m_stream.reset();
+            // 重置后必须同步裸指针：下面写入走 m_file_stream，不同步就写到已释放
+            // 的 ofstream（UAF），触发滚动的那条日志丢失（滚动分支此前漏了
+            // FileSink::Reopen 的同步步骤，实测 20 条 × 45B / max=300 时丢 1 条）。
+            m_file_stream = nullptr;
+            auto stream = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
+            if (stream->is_open()) {
+                m_stream = std::move(stream);
+                m_file_stream = static_cast<std::ofstream*>(m_stream.get());
+            }
+            m_bytes = 0;
         }
-        m_bytes = 0;
     }
     if (auto* stream = m_file_stream) {
         stream->write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
