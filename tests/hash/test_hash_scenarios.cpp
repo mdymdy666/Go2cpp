@@ -3,8 +3,10 @@
  * @brief 6 个真实场景：文件校验、分块流式、增量更新、传输校验、双哈希、统一接口。
  *
  * @details 每个场景都说明「模拟的真实用法 / 输入 / 期望 / 实际断言」。
- *          文件场景使用 `std::filesystem::temp_directory_path()` 下的临时文件，
- *          RAII 析构即删除，不残留。
+ *          文件场景使用 `go2cpp_test::TempDir` 下的临时文件：它自带
+ *          GO2CPP_TEST_TMP → 当前目录 → %TEMP% 的回退链，DSH 沙箱把工作区
+ *          标为 Low 完整性、%TEMP% 不可写时仍能落到可写目录；RAII 析构即删除，
+ *          不残留。目录创建失败时跳过依赖磁盘的用例，不 abort。
  *
  *   1. 文件校验：把 44,000 字节的已知内容写入磁盘，再按 8 KiB 读回算 SHA-256 /
  *      MD5 / CRC32 / Adler32，与 Python 预先算好的摘要比对；
@@ -18,6 +20,7 @@
  *      验证多态调用、Reset 复用与空输入。
  */
 #include "hash_test_support.hpp"
+#include "../common/temp_dir.hpp"
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
@@ -49,12 +52,12 @@ using go2cpp_hash_test::Clock;
 /// 临时文件：构造时只算路径，析构时删除（不依赖测试是否成功）。
 class TempFile {
  public:
-    explicit TempFile(const char* tag)
-        : m_path(std::filesystem::temp_directory_path() /
-                 (std::string("go2cpp_hash_") + tag + "_" +
-                  std::to_string(::getpid()) + "_" +
-                  std::to_string(Clock::now().time_since_epoch().count()) +
-                  ".bin")) {}
+    TempFile(const std::filesystem::path& directory, const char* tag)
+        : m_path(directory / (std::string("go2cpp_hash_") + tag + "_" +
+                              std::to_string(::getpid()) + "_" +
+                              std::to_string(
+                                  Clock::now().time_since_epoch().count()) +
+                              ".bin")) {}
     ~TempFile() {
         std::error_code error;
         std::filesystem::remove(m_path, error);
@@ -169,8 +172,14 @@ std::vector<std::uint8_t> OneShotDigest(ByteSpan data) {
 void ScenarioFileChecksum() {
     go2cpp_hash_test::Announce(
         "scenario 1: file checksum (write 44,000 B, read back in 8 KiB chunks)");
+    go2cpp_test::TempDir dir("hash-file-checksum");
+    if (dir.empty()) {
+        std::printf("[skip] scenario 1: no writable temp directory\n");
+        std::fflush(stdout);
+        return;
+    }
     const std::string content = MakeFileContent();
-    TempFile file("file_checksum");
+    TempFile file(dir.path(), "file_checksum");
     HASH_REQUIRE(file.Write(AsBytes(content)));
     HASH_REQUIRE(std::filesystem::file_size(file.Path()) == content.size());
 
@@ -199,7 +208,7 @@ void ScenarioFileChecksum() {
     // 8 MiB 文件的流式校验：结果必须与内存中一次性哈希相同。
     const std::vector<std::uint8_t> big =
         go2cpp_hash_test::Generate(8u * 1024u * 1024u, 0x0123456789abcdefULL);
-    TempFile big_file("file_checksum_big");
+    TempFile big_file(dir.path(), "file_checksum_big");
     HASH_REQUIRE(big_file.Write(AsBytes(big)));
     Sha256 big_sha;
     HASH_REQUIRE(ReadFileChunks(big_file.Path(), 1u << 20,
@@ -369,9 +378,15 @@ void ScenarioTransportVerification() {
 void ScenarioDualHashLargeFile() {
     go2cpp_hash_test::Announce(
         "scenario 5: dual hash on 16 MiB file (MD5 + SHA-256 interleaved)");
+    go2cpp_test::TempDir dir("hash-dual-hash");
+    if (dir.empty()) {
+        std::printf("[skip] scenario 5: no writable temp directory\n");
+        std::fflush(stdout);
+        return;
+    }
     const std::vector<std::uint8_t> data = go2cpp_hash_test::Generate(
         16u * 1024u * 1024u, 0xabcdef0123456789ULL);
-    TempFile file("dual_hash");
+    TempFile file(dir.path(), "dual_hash");
     HASH_REQUIRE(file.Write(AsBytes(data)));
 
     const std::vector<std::uint8_t> expected_md5 =

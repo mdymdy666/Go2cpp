@@ -242,6 +242,18 @@ void Announce(const char* name) {
     std::cout << "[test] " << name << std::endl;
 }
 
+/// 临时目录不可写时打印 [skip] 并跳过当前用例。
+/// DSH 沙箱把工作区标为 Low 完整性、%TEMP% 对低 IL 进程不可写，此时
+/// TempDir 回退链也可能全部失败；这类环境问题不应 abort 或记为失败。
+bool SkipIfNoTempDir(const go2cpp_test::TempDir& temp, const char* scenario) {
+    if (!temp.empty()) {
+        return false;
+    }
+    std::printf("[skip] %s: no writable temp directory\n", scenario);
+    std::fflush(stdout);
+    return true;
+}
+
 std::string MakeLine(std::uint64_t index, std::size_t payload = 24) {
     std::string line = "seq=" + std::to_string(index) + " msg=";
     line.append(payload, static_cast<char>('a' + (index % 26)));
@@ -255,6 +267,9 @@ std::string MakeLine(std::uint64_t index, std::size_t payload = 24) {
 void ScenarioSizeAndGzip() {
     Announce("size-rotation + gzip + retention");
     go2cpp_test::TempDir temp("size");
+    if (SkipIfNoTempDir(temp, "size-rotation + gzip + retention")) {
+        return;
+    }
     const std::string base = temp.file("app.log");
     RotationOptions options;
     options.max_bytes = 4u * 1024u;
@@ -304,6 +319,9 @@ void ScenarioSizeAndGzip() {
 void ScenarioDailyRotation() {
     Announce("daily rotation with injected clock");
     go2cpp_test::TempDir temp("daily");
+    if (SkipIfNoTempDir(temp, "daily rotation with injected clock")) {
+        return;
+    }
     const std::string base = temp.file("daily.log");
     std::atomic<int> day{0};
     const auto origin = std::chrono::system_clock::from_time_t(1767225600);
@@ -344,6 +362,9 @@ void ScenarioDailyRotation() {
 void ScenarioRetention() {
     Announce("retention keeps newest N archives");
     go2cpp_test::TempDir temp("retention");
+    if (SkipIfNoTempDir(temp, "retention keeps newest N archives")) {
+        return;
+    }
     const std::string base = temp.file("retain.log");
     RotationOptions options;
     options.max_bytes = 200;
@@ -386,6 +407,9 @@ void ScenarioRetention() {
 void ScenarioSinkWithoutCompression() {
     Announce("RotatingLogSink without compression");
     go2cpp_test::TempDir temp("sink");
+    if (SkipIfNoTempDir(temp, "RotatingLogSink without compression")) {
+        return;
+    }
     const std::string base = temp.file("sink.log");
     RotationOptions options;
     options.max_bytes = 0;  // 不轮转，只验证 Sink 路径
@@ -425,6 +449,9 @@ void ScenarioSinkWithoutCompression() {
 void ScenarioConcurrentWrites() {
     Announce("8 threads x 5000 records with frequent rotation");
     go2cpp_test::TempDir temp("concurrent");
+    if (SkipIfNoTempDir(temp, "8 threads x 5000 records with frequent rotation")) {
+        return;
+    }
     const std::string base = temp.file("concurrent.log");
     RotationOptions options;
     // 40000 条 × 约 50 字节 ≈ 2 MB；256 KB 一轮转约 8 次，保留 16 份以覆盖全部。
@@ -498,8 +525,15 @@ void ScenarioConcurrentWrites() {
 void ScenarioFailureRecovery() {
     Announce("open failure keeps buffered records, recovers later");
     go2cpp_test::TempDir temp("failure");
+    if (SkipIfNoTempDir(temp, "open failure keeps buffered records")) {
+        return;
+    }
     const std::string base = temp.file("blocked.log");
-    std::filesystem::create_directories(base);  // fopen 必失败（EISDIR）
+    // 用 error_code 重载：目录创建失败不能抛 filesystem_error（DSH 沙箱下
+    // 曾因临时目录为空触发 terminate），失败交给下面的断言报红。
+    std::error_code create_error;
+    std::filesystem::create_directories(base, create_error);  // fopen 必失败
+    CHECK(!create_error);
 
     RotationOptions options;
     options.max_bytes = 0;
@@ -536,6 +570,9 @@ void ScenarioFailureRecovery() {
 void ScenarioMillionRecords() {
     Announce("bench: 1e6 records, >=10 rotations");
     go2cpp_test::TempDir temp("million");
+    if (SkipIfNoTempDir(temp, "bench: 1e6 records, >=10 rotations")) {
+        return;
+    }
     const std::string base = temp.file("million.log");
     RotationOptions options;
     options.max_bytes = 3u * 1024u * 1024u;
@@ -596,6 +633,9 @@ void ScenarioRandomized() {
     Announce("randomized record sizes and rotation limits");
     for (int round = 0; round < 3; ++round) {
         go2cpp_test::TempDir temp("random");
+        if (SkipIfNoTempDir(temp, "randomized record sizes and rotation limits")) {
+            return;
+        }
         const std::string base = temp.file("random.log");
         RotationOptions options;
         std::uint32_t seed = 0x9e3779b9u ^ static_cast<std::uint32_t>(round);

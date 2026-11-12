@@ -16,6 +16,7 @@
  */
 
 #include "encoding_test_support.hpp"
+#include "../common/temp_dir.hpp"
 #include <filesystem>
 
 #include "go2cpp/encoding/base64.hpp"
@@ -48,13 +49,6 @@ using go2cpp::ErrorMessage;
 using go2cpp::Is;
 
 namespace {
-
-std::string TempPath(const char* tag) {
-    // 同上：不能硬编码 `/tmp/`。
-    return (std::filesystem::temp_directory_path() /
-            ("go2cpp_encoding_" + std::to_string(::getpid()) + "_" + tag))
-        .string();
-}
 
 bool WriteFile(const std::string& path, const std::string& data) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -175,7 +169,13 @@ void ScenarioHexDump() {
     payload[2] = 'G';
     payload[3] = 'o';
 
-    const std::string path = TempPath("dump.bin");
+    go2cpp_test::TempDir dir("encoding-hexdump");
+    if (dir.empty()) {
+        std::printf("[skip] scenario 2: no writable temp directory\n");
+        std::fflush(stdout);
+        return;
+    }
+    const std::string path = dir.file("dump.bin");
     ENCODING_REQUIRE(WriteFile(path, payload));
 
     const std::string on_disk = ReadFile(path);
@@ -359,7 +359,13 @@ void ScenarioCsvExport() {
     ENCODING_CHECK(csv.find("\"Multi\nline\"") != std::string::npos);
     ENCODING_CHECK(csv.find("\" padded\"") != std::string::npos);
 
-    const std::string path = TempPath("export.csv");
+    go2cpp_test::TempDir dir("encoding-csv-export");
+    if (dir.empty()) {
+        std::printf("[skip] scenario 4: no writable temp directory\n");
+        std::fflush(stdout);
+        return;
+    }
+    const std::string path = dir.file("export.csv");
     ENCODING_REQUIRE(WriteFile(path, csv));
     const std::string on_disk = ReadFile(path);
     ENCODING_CHECK_BYTES(on_disk, csv);
