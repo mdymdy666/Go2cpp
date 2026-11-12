@@ -1004,6 +1004,26 @@ clock_gettime ~12%，**无单个 >15% 的 tunnel 函数热点**；卡点是三�
 
 ---
 
+## 本轮（L46 · 2026-11-12 21:45）
+
+**Windows 本机运行验证首轮（`32d4611`）**：**139/162 PASS（85.8%）**，23 失败
+（3 SKIP / 13 断言 / **7 崩溃**：`kv_test`、`config_watch`、`distributed_cross_process_trace`、
+`encoding`、`hash`、`log_rotate`、`media_transport`）。**编译通过 ≠ 运行正确**。
+
+**distributed trace A3 达标（`bd36922`）**：202.3 → **47.1 ns/op（-76.7%）**，对 OTel **1.049× ≤1.1×**；
+parse 70.8→19.9、codec 186.7→44.4；指令 -66.7%、IPC 3.20→4.48、branch-miss 2.04%→0.08%；alloc 6→0。
+正确性：scenarios 700000/0、ctest 13/13、全量 exit 0、对拍 4 万 header + hex 200 万 + inject 5000 步。
+如实标注：本地 OTel 口径下基线 4.34×（未复现 A3 报告 1.74–1.84×）；SWAR 初版 nibble 序错被对拍发现。
+
+**A3 达标 9 模块**（kv/platform/logging/tools/debug/rpc/concurrency/os/distributed）；只剩 tunnel 1.102×。
+
+**Windows 崩溃诊断（进行中）**：`go2cpp_kv_test.exe` 直接跑 → 8 处 `db != nullptr` 失败
+（`KV::Open` 全部返回 nullptr），随后 0xC0000005；`KV::Open` 失败时本应打 `GO2CPP_LOG_ERROR`
+但测试输出里没有——下轮需要：①看 `Impl::Open` 的失败分支；②让日志可见（或加探针打印 `LastError()`）；
+③用 `cdb` 拿崩溃栈。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
