@@ -576,7 +576,15 @@ bool TunnelClient::RunOnce() {
     if (m_metric_online != nullptr) {
         m_metric_online->Set(0);
     }
-    SetState(false, {}, {});
+    // 断线重连必须沿用服务端上次分配的子域名：旧实现 SetState(false,{}, {}) 会
+    // 清空 m_subdomain，重连时回退到 config.subdomain（可能为空）→ 服务端重新
+    // 随机分配 → 公网 URL 变化、旧 URL 失效（A4 P1-2）。
+    std::string last_subdomain;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        last_subdomain = m_subdomain;
+    }
+    SetState(false, last_subdomain, {});
     return true;
 }
 
