@@ -1214,6 +1214,12 @@ void BufferedSink::Write(const LogRecord& record, std::string_view formatted) {
  * step2. 有数据则走 `FlushBatch`（锁外 IO）；
  * step3. 无数据也要转发 `m_inner->Flush()`，保证时间策略下底层缓冲不滞留。
  */
+BufferedSink::~BufferedSink() {
+    // 未达到刷新阈值的缓冲在析构时曾静默丢弃（A4 P1：写 1 条后 destroy，
+    // Snapshot 为空）。退出前补一次 Flush；析构不抛异常，Sink 写契约不抛。
+    Flush();
+}
+
 void BufferedSink::Flush() {
     if (!m_inner) {
         return;

@@ -497,6 +497,9 @@ public:
      */
     BufferedSink(LogSink::ptr inner, Config config);
 
+    /// @brief 析构时补一次 Flush：未达阈值的缓冲不能静默丢弃（A4 P1）。
+    ~BufferedSink() override;
+
     void Write(const LogRecord& record, std::string_view formatted) override;
     void Flush() override;
     bool Reopen() override;
