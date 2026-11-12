@@ -28,21 +28,39 @@
 **结论**：相对 SQLite，go2cpp kv 的 Put 快 **1.86×**、Get 随机快 **5.69×**；
 相对内存 `unordered_map` 慢 2.8×（Put）/ 4.3×（Get）——这部分是 WAL + LSM 的持久化成本，属预期。
 
+### 2b. Redis 7（网络 KV，同机 loopback）
+
+`redis-server --port 6399` + `taskset -c 2 redis-benchmark -n 1000000 -t set,get`：
+
+| 操作 | 吞吐 | p50 |
+|---|---|---|
+| SET | **77,453 rps** | 0.351 ms |
+| GET | **61,474 rps** | 0.359 ms |
+
+折算：SET ≈ 12.9 µs/op、GET ≈ 16.3 µs/op。**口径不同**：Redis 含 TCP 往返 + RESP 协议解析，
+go2cpp kv 是**进程内**调用（无网络）。同机对比只能说明「进程内 KV 比网络 KV 快 ~12×/8.8×」，
+不能当作实现效率的直接比较；若要同口径，应各自在进程内测（Redis 需 `redis-benchmark` 的
+`-P` pipeline 模式或客户端库内测，属后续工作）。
+
+
 ## 3. 五维对比
 
-| 维度 | go2cpp kv | SQLite 3 | unordered_map |
-|---|---|---|---|
-| 性能 | Put 1.04µs / Get 1.85µs | Put 1.94µs / Get 10.5µs | 0.37µs / 0.43µs（内存） |
-| 功能 | Put/Get/Delete/WriteBatch/Iterator/Close/Stats | SQL、事务、索引、范围查询、触发器 | 仅 CRUD（无持久化） |
-| 正确性 | 已修 P0（段逻辑序号，重开 2713→0）；2,411,092 checks | 40 年成熟 | 进程内一致，无持久化 |
-| 扩展性 | 并发写（GroupSync）、WAL 批量 | 单写多读（WAL） | 线程安全需外部同步 |
-| 易用性 | KV API（贴近 Go map + 持久化） | SQL 标准、生态大 | C++ 标准库 |
+| 维度 | go2cpp kv | SQLite 3 | Redis 7 | unordered_map |
+|---|---|---|---|---|
+| 性能 | Put 1.04µs / Get 1.85µs（进程内） | Put 1.94µs / Get 10.5µs | SET 12.9µs / GET 16.3µs（网络） | 0.37µs / 0.43µs（内存） |
+| 功能 | Put/Get/Delete/WriteBatch/Iterator/Close/Stats | SQL、事务、索引、范围查询、触发器 | 丰富数据结构、TTL、pub/sub、集群 | 仅 CRUD（无持久化） |
+| 正确性 | 已修 P0（段逻辑序号，重开 2713→0）；2,411,092 checks | 40 年成熟 | 成熟（单线程模型） | 进程内一致，无持久化 |
+| 扩展性 | 并发写（GroupSync）、WAL 批量 | 单写多读（WAL） | 单线程 + 集群分片 | 线程安全需外部同步 |
+| 易用性 | KV API（贴近 Go map + 持久化） | SQL 标准、生态大 | 协议简单、生态大 | C++ 标准库 |
 
-## 4. 指令数 / IPC（待补）
+
+## 4. 指令数 / IPC（部分完成）
 
 - 构建产物：`libgo2cpp_kv.so`（Release，`-O3 -DNDEBUG`）；
-- 待补：`objdump -d` 的 Put/Get 路径指令数、`perf stat` 的 IPC 与 cache-miss（需 perf 权限）。
-- 本机 `perf` 受 WSL2 限制（`perf_event_paranoid`），如不可用则用 `callgrind` 的 Ir 计数替代，并在报告中标注工具与命令。
+- **指令数**：`objdump -d libgo2cpp_kv.so | grep -c '^ '` = **58,868** 条指令（含全部 TU 的 .text）；
+- 待补：Put/Get 关键路径的**函数级**指令数（objdump 按符号切分）、`perf stat` 的 IPC 与 cache-miss
+  （WSL2 的 `perf_event_paranoid` 可能不允许；不可用则用 `callgrind` 的 Ir 计数替代并标注工具）。
+
 
 ## 5. 未达标项与后续
 
