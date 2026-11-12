@@ -104,7 +104,11 @@ if (GO2CPP_WITH_MEDIA)
         # RTP 风格分片/重组、抖动缓冲；不修改既有视频链路。
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/audio.cpp
         # RTP 固定头零拷贝视图（扩展/CSRC 支持）；audio.cpp 的 DecodeRtpHeader 保留兼容。
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtp_packet.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtp_packet.cpp
+        # G6：DTLS 传输骨架（状态机/null 后端）+ DTLS-SRTP 密钥导出与 use_srtp 解析。
+        # 不链接 OpenSSL：密钥导出用自包含 SHA-256/HMAC/P_SHA256。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_srtp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_transport.cpp)
 
     target_include_directories(go2cpp_media
         PUBLIC
@@ -181,7 +185,8 @@ if (GO2CPP_WITH_MEDIA)
             media_test_sfu
             media_test_signaling
             media_test_jitter_buffer
-            media_test_degradation)
+            media_test_degradation
+            media_test_dtls)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
@@ -195,6 +200,9 @@ if (GO2CPP_WITH_MEDIA)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_jitter_buffer.cpp)
         add_executable(media_test_degradation
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_degradation.cpp)
+        # G6：SRTP 导出（RFC 5764 向量 + 雪崩）、use_srtp 解析、null DTLS 后端。
+        add_executable(media_test_dtls
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_dtls.cpp)
 
         if (WIN32)
             message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
