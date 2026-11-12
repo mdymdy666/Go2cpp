@@ -322,6 +322,9 @@ private:
     std::intptr_t m_fd{-1};
     bool m_owned{true};
     bool m_closed{false};
+    /// fd 当前是否处于 O_NONBLOCK：构造函数统一开启，SetNonBlocking 同步；
+    /// 仅当它为 true 时 Pull/Write 才走「先直接 IO、EAGAIN 再 poll」的快路径。
+    bool m_nonblocking{true};
     IoCapability m_capability;  ///< 构造时探测一次（fd 类型不会变）
     AsyncIoBinding m_async;     ///< 显式异步绑定；默认未启用
 };

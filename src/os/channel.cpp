@@ -1487,7 +1487,7 @@ FdChannel::FdChannel(std::intptr_t handle, bool take_ownership,
     m_capability = DetectIoCapability(fd);
     if (fd >= 0) {
         // 内部统一非阻塞：同步模式用 poll 等就绪，异步模式交给 IOManager。
-        (void)detail::SetNonBlocking(fd);
+        m_nonblocking = detail::SetNonBlocking(fd);
         m_closed = false;
     } else {
         m_closed = true;
@@ -1531,11 +1531,50 @@ Result<std::size_t> FdChannel::Pull(std::chrono::milliseconds timeout) {
         ++m_stats.error_count;
         return MakeErrnoError(ProcErrorCode::kIoFailed, errno, "read");
     }
+    // 快路径：fd 由构造设为非阻塞（m_nonblocking），因此「先直接 read 一次」
+    // 不会把调用线程挂住；数据已就绪时省掉一次 poll。未就绪（EAGAIN）或
+    // read 被信号中断时才退回下面的 poll 循环，等待语义与原「先 poll 再 read」一致。
+    if (m_nonblocking) {
+        ssize_t count = 0;
+        do {
+            count = detail::RawRead(m_fd, buffer, sizeof(buffer));
+        } while (count < 0 && errno == EINTR);
+        if (count > 0) {
+            AppendRx(buffer, static_cast<std::size_t>(count));
+            return static_cast<std::size_t>(count);
+        }
+        if (count == 0) {
+            MarkEof();
+            ++m_stats.eof_count;
+            return std::size_t{0};
+        }
+        if (errno == EIO) {
+            // PTY：从端全关后 master 返回 EIO，语义等价于 EOF。
+            MarkEof();
+            ++m_stats.eof_count;
+            return std::size_t{0};
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            ++m_stats.error_count;
+            return MakeErrnoError(ProcErrorCode::kIoFailed, errno, "read");
+        }
+    }
+    // 慢路径：按「进入 Pull 时的总超时」计算剩余时间，poll/read 被 EINTR
+    // 打断后不会重置计时（原实现每次循环都用原始 timeout，会无限延长总超时）。
+    const bool bounded = timeout.count() >= 0;
+    const auto start = bounded ? std::chrono::steady_clock::now()
+                               : std::chrono::steady_clock::time_point{};
     for (;;) {
+        const auto remaining = Remaining(start, timeout);
+        if (bounded && remaining.count() == 0) {
+            NoteTimeout();
+            return MakeError(ProcErrorCode::kTimeout, ETIMEDOUT, "等待可读超时",
+                             "FdChannel::Pull");
+        }
         struct pollfd descriptor {};
         descriptor.fd = m_fd;
         descriptor.events = POLLIN;
-        const int ready = detail::RawPoll(&descriptor, 1, PollTimeout(timeout));
+        const int ready = detail::RawPoll(&descriptor, 1, PollTimeout(remaining));
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1578,8 +1617,14 @@ Result<void> FdChannel::Write(ByteSpan data, std::chrono::milliseconds timeout) 
     if (data.size == 0) {
         return OkResult();
     }
-    const auto start = std::chrono::steady_clock::now();
+    // 快路径：fd 构造时已设为非阻塞，首轮直接 write；只有写不进去（EAGAIN）
+    // 才 poll(POLLOUT)。「几乎总是可写」时省掉一次 poll，背压等待仍由 poll 承担。
+    // 无限超时（kWaitForever）时不再取时钟：Remaining() 对负超时直接原样返回。
+    const bool bounded = timeout.count() >= 0;
+    const auto start = bounded ? std::chrono::steady_clock::now()
+                               : std::chrono::steady_clock::time_point{};
     std::size_t offset = 0;
+    bool need_poll = false;
     while (offset < data.size) {
         const auto remaining = Remaining(start, timeout);
         if (timeout.count() >= 0 && remaining.count() == 0) {
@@ -1595,7 +1640,7 @@ Result<void> FdChannel::Write(ByteSpan data, std::chrono::milliseconds timeout) 
                 }
                 return waited.error();
             }
-        } else {
+        } else if (need_poll) {
             struct pollfd descriptor {};
             descriptor.fd = m_fd;
             descriptor.events = POLLOUT;
@@ -1617,12 +1662,15 @@ Result<void> FdChannel::Write(ByteSpan data, std::chrono::milliseconds timeout) 
             m_fd, reinterpret_cast<const char*>(data.data) + offset, data.size - offset);
         if (count > 0) {
             offset += static_cast<std::size_t>(count);
+            // 部分写后继续写；下一次写之前再 poll，保持与原实现一致的背压检查。
+            need_poll = offset < data.size;
             continue;
         }
         if (count < 0 && errno == EINTR) {
             continue;
         }
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            need_poll = true;
             continue;
         }
         ++m_stats.error_count;
@@ -1666,7 +1714,11 @@ Result<void> FdChannel::SetNonBlocking(bool enable) {
                          "fd 不支持非阻塞: " + m_capability.reason,
                          "FdChannel::SetNonBlocking");
     }
-    return SetFdNonBlocking(m_fd, enable);
+    auto result = SetFdNonBlocking(m_fd, enable);
+    if (result.ok()) {
+        m_nonblocking = enable;
+    }
+    return result;
 }
 
 Result<void> FdChannel::EnableAsync(go2cpp::io::IOManager* manager) {
