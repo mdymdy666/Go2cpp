@@ -1048,7 +1048,8 @@ void ReliableChannel::OnTimer(std::uint64_t now_ms) {
         const std::uint64_t half = std::max<std::uint64_t>(pto / 2, 1);
         if (m_sacked.count(probe.seq) == 0 && now_ms >= probe.last_send_ms &&
             now_ms - probe.last_send_ms >= half && now_ms - probe.last_send_ms < pto) {
-            probe.ever_retransmitted = true;
+            // 探测**不置** ever_retransmitted：它不是重传，置了会让 Karn
+            // 判断把该消息的 RTT 采样永久排除（A4 新①）。
             ++m_stats.retransmits;
             ++m_stats.tlp_probes;
             if (!SendNow(probe, true, now_ms)) {
