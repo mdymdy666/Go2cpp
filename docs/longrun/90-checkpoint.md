@@ -109,3 +109,18 @@ os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% �
 - 每轮 **25 分钟**（用户 2026-11-12 18:28 调整）、**最多 2 个子 agent**（优先 1 修实现 + 1 A4 只读审查）；
   文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
 - known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率，勿误判为回归）。
+
+---
+
+## 7. 暂停状态（2026-11-12 22:40，用户要求「先暂停」）
+
+- 定时任务 schedule-4614bf10 → **paused**；所有子 agent inactive；
+- **E: 盘 100% 满（910M 可用）**：本次任务产物 Go2Cpp-sync（源码副本）与 Go2Cpp-sync-build
+  （构建目录）已删除，仅释放约 1.4G；CodexWorkspace 占 23G，其中 Go2Cpp-src 6.5G /
+  Go2Cpp-build-os 3.3G / NewGo2Cpp 1.5G 疑似旧产物（**需用户确认才能删**），
+  JinShanProject/JinShanHomeWork/ROS2/msquic/C++ 为其他项目；
+  E: 根目录其余历史目录（BaiduNetdiskDownload/clion_codes/LINUXSHAREDCENTOS9/LUOKEWANGGUO* 等）约占 277G。
+- **恢复前必须先解决磁盘**：D: 有 323G 可用 → 建议把 Windows 源码副本 + 构建目录迁到
+  D:\CodexWorkspace\（D:\CodexWorkspace\Go2Cpp-sync + Go2Cpp-sync-build），E: 只读用。
+- **恢复后第一优先**：修 **rpc A3 优化 1cd13ec 的 Windows 超时回归**
+  （pc_cross/pc_test rc=124，卡在 
