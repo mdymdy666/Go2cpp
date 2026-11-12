@@ -1106,3 +1106,21 @@ TLS 的 Windows 验证需装 OpenSSL 后单独做。
 
 **第四轮全量 Windows 测试已在后台跑**（含 rpc 守卫；对比基线 140/162）。
 
+
+---
+
+## 本轮（L52 · 2026-11-12 23:22）
+
+**大任务 2 · G3 完成（e5ec1a8）**：STUN **MESSAGE-INTEGRITY + FINGERPRINT**（RFC 5389）——
+HMAC-SHA1 + CRC32、篡改/截断/错 key 全拒绝、空 key 与旧报文逐字节一致；RFC 5769 四组向量全过；
+p2p_test_stun 2,236 checks / 0 failures（原 1,988）。
+
+**Windows 第四轮（d6a8244）**：**101/114 PASS（88.6%）**——rpc 三件套（原 rc=124）、platform_test、
+path×3、kv×3、os×4、encoding/hash/log_rotate/config_watch 全绿。
+
+**go2cpp_tests 的 0xC0000409 根因**：	ests/concurrency/test_scheduler.cpp:435 的
+GO2CPP_REQUIRE_EVENTUALLY(parked_in_join, 5s) **watchdog 超时**——Windows 上 fiber 调度器在 5s 内
+未达到预期状态，属**时序/平台差异**（Linux 通过），记 backlog（需单独调 Windows 调度器时序）。
+
+**G2（证书+指纹）agent 仍在跑**。
+
