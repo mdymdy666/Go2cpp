@@ -67,6 +67,11 @@ void TestHeadless() {
     MEDIA_CHECK_EQ(renderer->presented(), 2U);
 }
 
+#if !defined(_WIN32)
+// SDL2 在 Windows 构建里不参与（MEDIA_HAVE_SDL2=false），这两个用例只在 POSIX 上
+// 跑；`setenv` 也没有 Windows 等价物。整段按平台裁剪，而不是在函数体内散写
+// `#ifdef _WIN32`（原则见 docs/longrun/80-platform-a1-principles.md）。
+
 void TestSdl() {
     // 用 dummy 驱动保证无显示环境也能跑；有真实显示时 dummy 依然可用。
     ::setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -190,11 +195,15 @@ void TestSdlDirectUpload() {
     MEDIA_CHECK_EQ(renderer->presented(), 1003U);
 }
 
+#endif  // !defined(_WIN32)
+
 }  // namespace
 
 int main() {
     TestHeadless();
+#if !defined(_WIN32)
     TestSdl();
     TestSdlDirectUpload();
+#endif
     return media_test::Finish("test_render");
 }

@@ -161,13 +161,33 @@ if (GO2CPP_WITH_MEDIA)
     if (GO2CPP_MEDIA_TESTS)
         enable_testing()
 
+        # 平台裁剪（2026-11-12，A1 修复）：媒体测试里有三个源文件**无条件**依赖
+        # Linux 专属头与运行时，Windows 下无法编译或必然链接失败。按 WIN32 在
+        # CMake 层排除，而不是在测试源里散写 `#ifdef _WIN32`（原则见
+        # docs/longrun/80-platform-a1-principles.md：平台分支只允许出现在 platform
+        # 层与平台后端）：
+        #   - test_capture.cpp：无条件 `#include <X11/Xlib.h>`（Windows 无 X11 头）；
+        #   - test_h264.cpp   ：无条件 `#include <sys/wait.h>`，且依赖 ffmpeg CLI；
+        #   - test_audio.cpp  ：整条音频链路在 Windows 下只有能力桩（audio.cpp 的
+        #                       `_WIN32` 段返回 kPlatformUnsupported），没有可测
+        #                       实现；留在构建里只会产生 55 个 LNK2019。
+        # `test_sdl_render.cpp` 需要真实 X11 + SDL2 窗口，本来就不在构建里。
+        set(MEDIA_TEST_TARGETS
+            media_test_frame
+            media_test_codec
+            media_test_transport
+            media_test_render
+            media_test_e2e
+            media_test_sfu
+            media_test_signaling
+            media_test_jitter_buffer
+            media_test_degradation)
+
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
-        add_executable(media_test_capture ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_capture.cpp)
         add_executable(media_test_transport ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_transport.cpp)
         add_executable(media_test_render ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_render.cpp)
         add_executable(media_test_e2e ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_e2e.cpp)
-        add_executable(media_test_h264 ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_h264.cpp)
         add_executable(media_test_sfu ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_sfu.cpp)
         add_executable(media_test_signaling ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_signaling.cpp)
         # 弱网收尾：抖动缓冲（功能/随机/1e6 帧压测）与降级策略（阶梯/重连/BBR/下采样）。
@@ -175,37 +195,33 @@ if (GO2CPP_WITH_MEDIA)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_jitter_buffer.cpp)
         add_executable(media_test_degradation
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_degradation.cpp)
-        # 音频：1e5 帧 PCM 一致、G.711 穷举、Opus 往返、RTP 分片/重组、抖动缓冲、
-        # UDP 回环、Pulse 采集/播放 smoke、1e7 压测。
-        add_executable(media_test_audio ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_audio.cpp)
 
-        foreach(media_test media_test_frame media_test_codec media_test_capture
-                media_test_transport media_test_render media_test_e2e media_test_h264
-                media_test_sfu media_test_signaling media_test_jitter_buffer
-                media_test_degradation media_test_audio)
+        if (WIN32)
+            message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
+        else()
+            add_executable(media_test_capture ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_capture.cpp)
+            add_executable(media_test_h264 ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_h264.cpp)
+            # 音频：1e5 帧 PCM 一致、G.711 穷举、Opus 往返、RTP 分片/重组、抖动缓冲、
+            # UDP 回环、Pulse 采集/播放 smoke、1e7 压测。
+            add_executable(media_test_audio ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_audio.cpp)
+            list(APPEND MEDIA_TEST_TARGETS
+                media_test_capture media_test_h264 media_test_audio)
+        endif()
+
+        set(MEDIA_TEST_NAMES "")
+        foreach(media_test ${MEDIA_TEST_TARGETS})
             target_include_directories(${media_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/media)
             target_link_libraries(${media_test} PRIVATE go2cpp_media)
             target_compile_options(${media_test} PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+            string(REPLACE "media_test_" "media_" media_test_name "${media_test}")
+            add_test(NAME ${media_test_name} COMMAND ${media_test})
+            list(APPEND MEDIA_TEST_NAMES ${media_test_name})
         endforeach()
-
-        add_test(NAME media_frame COMMAND media_test_frame)
-        add_test(NAME media_codec COMMAND media_test_codec)
-        add_test(NAME media_capture COMMAND media_test_capture)
-        add_test(NAME media_transport COMMAND media_test_transport)
-        add_test(NAME media_render COMMAND media_test_render)
-        add_test(NAME media_e2e COMMAND media_test_e2e)
-        add_test(NAME media_h264 COMMAND media_test_h264)
-        add_test(NAME media_sfu COMMAND media_test_sfu)
-        add_test(NAME media_signaling COMMAND media_test_signaling)
-        add_test(NAME media_jitter_buffer COMMAND media_test_jitter_buffer)
-        add_test(NAME media_degradation COMMAND media_test_degradation)
-        add_test(NAME media_audio COMMAND media_test_audio)
-        set_tests_properties(media_frame media_codec media_capture media_transport
-            media_render media_e2e media_h264 media_sfu media_signaling
-            media_jitter_buffer media_degradation media_audio
+        set_tests_properties(${MEDIA_TEST_NAMES}
             PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
 
-        message(STATUS "Media pipeline: tests ON (12 targets)")
+        list(LENGTH MEDIA_TEST_TARGETS media_test_count)
+        message(STATUS "Media pipeline: tests ON (${media_test_count} targets)")
     endif()
 
     message(STATUS "Media pipeline: ON")

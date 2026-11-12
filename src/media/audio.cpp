@@ -32,9 +32,9 @@
 // ===========================================================================
 // Windows：**未移植**（本文件依赖 ALSA/PulseAudio 子进程、dlopen、POSIX spawn）
 // ===========================================================================
-// 整个 go2cpp_media 目标在 WIN32 下由 cmake/Go2CppMedia.cmake 跳过，因此这里
-// 不需要为每个类方法提供 Windows 实现；但**入口级**能力探测与工厂必须给出
-// 明确原因，不能静默失败、也不能返回「看似可用」的空实现。错误码使用
+// go2cpp_media 在 WIN32 下只编剪辑子集（X11/SDL2 不参与），因此这里不需要为
+// 每个类方法提供 Windows 实现；但**入口级**能力探测与工厂必须给出明确原因，
+// 不能静默失败、也不能返回「看似可用」的空实现。错误码使用
 // `ErrorCode::kPlatformUnsupported`（见 include/go2cpp/error/error.hpp）。
 //
 // 语义差异（WindowsCantDo）：Linux 上这些入口失败时返回「具体原因」（没装
@@ -117,19 +117,65 @@ std::unique_ptr<AudioSource> CreateAudioSource(const AudioCaptureConfig& config,
     return nullptr;
 }
 
-// 编解码探测：G.711/PCM 直通是纯查表实现，理论上可移植；Opus 走 dlopen。
-// 在补齐 Windows 实现之前，只报告「Opus 不可用」并保留纯计算编解码的可用性，
-// 避免把「能算的东西」也说成不能算。
+// 编解码工厂：Windows 分支没有 G.711/PCM/Opus 的编码器运行时（编码实现依赖
+// Linux 段的查表/重采样代码），返回 nullptr 而不是「能分配但不可用」的对象。
+std::unique_ptr<AudioEncoder> CreateAudioEncoder(const AudioEncoderConfig& config,
+                                                 std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.encoder");
+    return nullptr;
+}
+
+std::unique_ptr<AudioDecoder> CreateAudioDecoder(AudioCodec codec, const AudioFormat& format,
+                                                 std::string* error) {
+    (void)codec;
+    (void)format;
+    SetPlatformError(error, "media.audio.decoder");
+    return nullptr;
+}
+
+// 播放工厂：PulseAudio/ALSA 都是子进程后端（POSIX spawn），Windows 没有；
+// 空后端只是对真实 Sink 的统计包装，链路本身不存在，因此同样返回 nullptr。
+std::unique_ptr<AudioSink> CreatePulseAudioSink(const AudioSinkConfig& config,
+                                                std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.pulse_playback");
+    return nullptr;
+}
+
+std::unique_ptr<AudioSink> CreateAlsaAudioSink(const AudioSinkConfig& config,
+                                               std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.alsa_playback");
+    return nullptr;
+}
+
+std::unique_ptr<AudioSink> CreateNullAudioSink(const AudioFormat& format) {
+    (void)format;
+    return nullptr;
+}
+
+std::unique_ptr<AudioSink> CreateAudioSink(const AudioSinkConfig& config, std::string* error) {
+    (void)config;
+    SetPlatformError(error, "media.audio.playback");
+    return nullptr;
+}
+
+// 编解码能力位：Windows 上编码器/解码器/播放链路都不存在，G.711/PCM 也**不能**
+// 报告为可用——算法本身可移植，但没有任何工厂会返回实现（见上），报 true 就是
+// 虚假能力（A1 报告已指出 pcmu/pcma/pcm_s16le 与工厂不一致）。Opus 还依赖 dlopen。
 AudioCodecAvailability ProbeAudioCodecs() {
     AudioCodecAvailability result;
     result.opus = false;
-    result.pcmu = true;
-    result.pcma = true;
-    result.pcm_s16le = true;
-    result.detail = PlatformUnsupportedReason("media.audio.opus_probe");
+    result.pcmu = false;
+    result.pcma = false;
+    result.pcm_s16le = false;
+    result.detail = PlatformUnsupportedReason("media.audio");
     return result;
 }
 
+// 首选编码器：这里只表达「将来移植时优先用哪个」的偏好；当前是否可用一律以
+// ProbeAudioCodecs() 为准（Windows 下全 false），不做静默降级。
 AudioCodec PreferredAudioCodec() {
     return AudioCodec::kPcmu;
 }
