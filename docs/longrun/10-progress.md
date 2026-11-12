@@ -1208,3 +1208,25 @@ G2 私钥句柄、DTLS1.3 HKDF、SRTP 包保护（G8）。
 
 **A 队列：11/13 完成**（A-1~A-11 全绿；A-12 check_test_temp 常驻；A-13 Windows TLS 待环境）。
 **在跑**：第八轮全量（预期 113/114）、B-4 distributed 首次审查。
+
+---
+
+## 本轮（L58 · 2026-11-13 02:12）
+
+**B-4 distributed 首次 A4 审查：P1 = 0**（x86-64/小端）。A3 与基线逐项等价已验证：
+trace 段接受大写、span/parent 段拒大写与非法 hex、长度严格 72、trace/span 非 0、72B 栈缓冲无越界、
+SWAR 对 \0/0x00-0x1F/0x80-0xFF/'g'/空/71/73B 均拒绝。
+
+**6 条 P2（转 backlog，按价值）**
+1. 大端 	race.hpp:103 memcpy(out,&lanes,8) 使 8 字符段整体反转（LoadEight 有大端分支、
+   WriteHex8 没有）——CMake 仅 x86_64，故降 P2；
+2. 	race.hpp:657 注释写 assign 实际 resize+memcpy、661「不抛异常」与 emplace/resize 可抛矛盾（文档漂移）；
+3. metadata_store.cpp:306 ftruncate 失败用 DescribeErrno，但 Windows _chsize_s 不写 errno -> 陈旧错误串；
+   :119 BestEffortTruncate 完全静默；
+4. metadata_store.cpp:118-123 回滚失败时 WAL 留半条记录 -> 中间损坏（OpenWal 只截尾部），建议回滚失败即置不可写；
+5. egistry.cpp:162-164 注释与实现矛盾；同 instance 两进程时先 Stop 者会删对方租约（建议 owner 用进程唯一 id）；
+6. coordinator.cpp:386-388/662-664 持久化失败不回滚内存租约 -> TTL 内幽灵注册（唯一候选者会成 leader）；
+   另 lease_session.cpp:197-201 单次 Renew 失败即 MarkLost（网络抖动丢锁）。
+
+**测试缺口**：trace 无 \0 注入/0x80-0xFF/大写正例/73B/ToHeader 手工拼接对拍；metadata_store 无
+ftruncate 失败注入；distributed 无时钟回拨/网络分区测试。
