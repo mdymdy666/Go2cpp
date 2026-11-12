@@ -20,17 +20,23 @@
 
 #include "go2cpp/storage/kv.hpp"
 
+// P1-3 需要直接构造 v1/v2 格式段来验证 footer 的 logical_seq（测试不能引用
+// sstable.cpp 的匿名命名空间常量，格式细节见该文件:40-44 与:348-357）。
+#include "../../src/storage/sstable.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -795,6 +801,412 @@ inline std::vector<Result> RunSerialScenarios() {
   out.push_back(RunEmbeddedSmallDb());
   out.push_back(RunAppendLogScenario());
   out.push_back(RunReadHeavyCacheScenario());
+  return out;
+}
+
+// ===========================================================================
+// P1-3：logical_seq 零回归（2026-11-12 追加，覆盖 a2ce1ac 的 P0）
+//
+// 背景：compaction 输出段的文件号最大，但它在逻辑上不一定最新。修复前
+// Recover 按文件号降序装载，重开后旧值/墓碑会遮蔽新值（5000 key × 3 版本、
+// max_sstables=4 时实测 2713 个旧值）。修复内容：footer v2 追加 logical_seq、
+// Flush 分配递增序号、compaction 输出继承 inputs[0] 的序号、Recover 按
+// logical_seq 降序（同序号回退文件号）。
+//
+// 本段直接按 src/storage/sstable.cpp:40-44 的格式手写段文件：
+//   v1 footer 48B：magic("GO2OPVK1") index_off index_size bloom_off
+//                  bloom_size num_entries
+//   v2 footer 56B：v1 之后追加 8B logical_seq，magic("GO2OPVK2")
+// 三个用例分别覆盖：v1/v2 混存、compaction 后重开、同 logical_seq 回退文件号。
+// GO2CPP_TEST_SCALE 只缩小用例 2 的 key 数（默认满额 5000）；失败逐条打印
+// key/期望值/实际值（每用例最多 20 条明细，计数完整）。
+// ===========================================================================
+namespace p13 {
+
+// 与 src/storage/sstable.cpp:40-44 的匿名命名空间常量逐字节一致。测试无法
+// 引用它们，只能复刻；格式一改（magic/尺寸/字段位置）这里会先红，起到哨兵作用。
+constexpr std::uint64_t kV1Magic = 0x314B5650324F4F47ull;  // "GO2OPVK1"
+constexpr std::uint64_t kV2Magic = 0x324B5650324F4F47ull;  // "GO2OPVK2"
+constexpr std::size_t kFooterV1 = 48;
+constexpr std::size_t kFooterV2 = 56;
+
+namespace st_internal = go2cpp::storage::internal;
+using go2cpp::storage::SSTable;
+using go2cpp::storage::SSTableBuilder;
+
+inline std::string Key(std::uint64_t i) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "p13-key-%08llu",
+                static_cast<unsigned long long>(i));
+  return std::string(buf);
+}
+
+inline std::string Value(std::uint64_t i, int version) {
+  char buf[48];
+  std::snprintf(buf, sizeof(buf), "p13-v%d-%08llu", version,
+                static_cast<unsigned long long>(i));
+  return std::string(buf);
+}
+
+// 用生产 builder 写一个 v2 段。调用方保证 key 递增。
+inline bool BuildSst(
+    const std::string& path, std::uint64_t logical_seq,
+    const std::vector<std::pair<std::string, std::string>>& kvs,
+    const Options& opt) {
+  SSTableBuilder builder(opt, path, logical_seq);
+  if (!builder.Open()) {
+    return false;
+  }
+  for (const auto& kv : kvs) {
+    if (!builder.Add(kv.first, st_internal::ValueType::kValue, kv.second)) {
+      return false;
+    }
+  }
+  return builder.Finish();
+}
+
+// 把刚写出的 v2 段降级为合法 v1 段：去掉尾部 8B logical_seq，把 footer 起始
+// 的 magic 改回 kMagic。数据/索引/Bloom/其余 footer 字段不动，因此这就是
+// 一个「logical_seq 缺省为 0」的旧格式段。
+inline bool DowngradeToV1(const std::string& path, std::string* error) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    *error = "open";
+    return false;
+  }
+  std::string data((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  in.close();
+  if (data.size() < kFooterV2) {
+    *error = "file smaller than v2 footer";
+    return false;
+  }
+  if (st_internal::DecodeFixed64(data.data() + data.size() - kFooterV2) !=
+      kV2Magic) {
+    *error = "v2 magic mismatch";
+    return false;
+  }
+  data.resize(data.size() - 8);
+  st_internal::EncodeFixed64(&data[data.size() - kFooterV1], kV1Magic);
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    *error = "reopen for write";
+    return false;
+  }
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  out.close();
+  if (out.fail()) {
+    *error = "write";
+    return false;
+  }
+  return true;
+}
+
+inline void CheckSeq(Result* r, const char* what, std::uint64_t expected,
+                     std::uint64_t actual) {
+  ++r->checks;
+  if (expected == actual) {
+    return;
+  }
+  ++r->failures;
+  if (r->printed < 20) {
+    std::fprintf(stderr, "FAIL [P1-3/%s] %s expected=%llu actual=%llu\n",
+                 r->name, what, static_cast<unsigned long long>(expected),
+                 static_cast<unsigned long long>(actual));
+    ++r->printed;
+  }
+}
+
+// 单 key 比对：失败时打印「key、期望值、实际值」（任务要求的失败可见性）。
+inline void CheckVal(Result* r, std::string_view key, std::string_view expected,
+                     bool found, std::string_view actual) {
+  ++r->checks;
+  if (found && actual == expected) {
+    return;
+  }
+  ++r->failures;
+  if (r->printed < 20) {
+    std::fprintf(stderr,
+                 "FAIL [P1-3/%s] key=%.*s expected=%.*s actual=%s%.*s\n",
+                 r->name, static_cast<int>(key.size()), key.data(),
+                 static_cast<int>(expected.size()), expected.data(),
+                 found ? "" : "<missing>", static_cast<int>(actual.size()),
+                 actual.data());
+    ++r->printed;
+  }
+}
+
+inline void CheckGet(Result* r, const KV& db, std::string_view key,
+                     std::string_view expected) {
+  std::string actual;
+  const bool found = db.Get(key, &actual);
+  CheckVal(r, key, expected, found, actual);
+}
+
+inline void FinishP13(Result* r, Clock::time_point t0) {
+  r->elapsed_ms =
+      std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  ++r->checks;
+  if (r->elapsed_ms > 60000.0) {
+    ++r->failures;
+    std::fprintf(stderr, "FAIL [P1-3/%s] timeout %.1fms > 60000ms\n", r->name,
+                 r->elapsed_ms);
+  }
+  std::printf("[P1-3] %-30s ops=%-8llu checks=%-8d fail=%-3d elapsed_ms=%.1f\n",
+              r->name, static_cast<unsigned long long>(r->ops), r->checks,
+              r->failures, r->elapsed_ms);
+  std::fflush(stdout);
+}
+
+// 用例 1：v1/v2 混存。v1 段文件号最大（9）但 logical_seq 缺省 0；v2 段文件号
+// 小（2）但 logical_seq=5。恢复必须按 logical_seq 选 v2 的新值；若按文件号
+// 排序，会先读到 v1 的旧值（这就是修复前 P0 的机制）。
+inline Result RunMixedV1V2() {
+  Result r;
+  r.name = "mixed_v1v2";
+  const Clock::time_point t0 = Clock::now();
+  TempDir tmp("p13-mixed");
+  if (tmp.empty()) {
+    A2_CHECK(r, false);
+    FinishP13(&r, t0);
+    return r;
+  }
+
+  Options opt;
+  opt.block_size = 512;
+
+  // 先建库并 Close 一次，模拟「已有库停库 → 手工放入段 → 重开」。
+  {
+    auto seed = KV::Open(tmp.path(), opt);
+    A2_CHECK(r, seed != nullptr);
+    if (seed) {
+      seed->Close();
+    }
+  }
+
+  const std::string v1_path = tmp.file("000009.sst");
+  const std::string v2_path = tmp.file("000002.sst");
+  bool built = BuildSst(v1_path, 777,
+                        {{"mix-a", "old-v1-a"}, {"mix-b", "old-v1-b"}}, opt);
+  A2_CHECK(r, built);
+  if (built) {
+    built = BuildSst(v2_path, 5,
+                     {{"mix-a", "new-v2-a"}, {"mix-b", "new-v2-b"}}, opt);
+  }
+  A2_CHECK(r, built);
+  std::string downgrade_error;
+  if (built) {
+    built = DowngradeToV1(v1_path, &downgrade_error);
+  }
+  A2_CHECK(r, built);
+  if (!built) {
+    std::fprintf(stderr, "FAIL [P1-3/%s] setup failed: %s\n", r.name,
+                 downgrade_error.c_str());
+    FinishP13(&r, t0);
+    return r;
+  }
+
+  // 段格式自检：v1 段必须被识别为 logical_seq=0，v2 段为 5；且 v1 段里确实
+  // 是可读的旧值（否则「v2 胜出」可能只是碰巧读不到旧段）。
+  auto v1_table = SSTable::Open(v1_path, opt);
+  auto v2_table = SSTable::Open(v2_path, opt);
+  CheckSeq(&r, "v1_segment_logical_seq", 0,
+           v1_table ? v1_table->logical_seq()
+                    : ~static_cast<std::uint64_t>(0));
+  CheckSeq(&r, "v2_segment_logical_seq", 5,
+           v2_table ? v2_table->logical_seq()
+                    : ~static_cast<std::uint64_t>(0));
+  std::string old_value;
+  const bool old_readable =
+      v1_table != nullptr &&
+      v1_table->Get("mix-a", &old_value) == st_internal::Lookup::kFound &&
+      old_value == "old-v1-a";
+  A2_CHECK(r, old_readable);
+
+  // Close→Open（重开恢复）。
+  auto db = KV::Open(tmp.path(), opt);
+  A2_CHECK(r, db != nullptr);
+  if (db) {
+    CheckGet(&r, *db, "mix-a", "new-v2-a");
+    CheckGet(&r, *db, "mix-b", "new-v2-b");
+    db->Close();
+  }
+  db.reset();
+  std::printf(
+      "[P1-3] mixed_v1v2 段布局: 000009.sst(seq=0,old) vs 000002.sst(seq=5,new); "
+      "期望重开读 new\n");
+  FinishP13(&r, t0);
+  return r;
+}
+
+// 用例 2：compaction 后重开。5000 key × 3 版本、max_sstables=4 强制多次
+// compaction；Close→Open 后 5000 个 key 必须都等于第 3 版。修复前该场景
+// 重开会出现约 2713 个旧值（同进程读却全对，故长期未被发现）。
+inline Result RunCompactionReopen() {
+  Result r;
+  r.name = "compaction_reopen";
+  const Clock::time_point t0 = Clock::now();
+  TempDir tmp("p13-compact");
+  if (tmp.empty()) {
+    A2_CHECK(r, false);
+    FinishP13(&r, t0);
+    return r;
+  }
+
+  const std::uint64_t keys = Scale(5000);
+  r.ops = keys * 3;
+  // 128KB 是 a2ce1ac 的复现参数：5000×3 时产生 7 次 flush / 3 次 compaction，
+  // Close 触发的最后一次 compaction 恰好合并旧段，修复前 reopen_bad=2713。
+  // 实测 32KB（段太多）时最后一次 compaction 合并的是最新段，反而不复现。
+  // 缩小规模时同步收紧 memtable，保证仍有足够段数触发 compaction。
+  const std::uint64_t approx_total = keys * 3 * 96;
+  std::size_t memtable_size = 128 * 1024;
+  while (memtable_size > 4096 && approx_total / memtable_size < 8) {
+    memtable_size /= 2;
+  }
+
+  Options opt;
+  opt.memtable_size = memtable_size;
+  opt.block_size = 1024;
+  opt.max_sstables = 4;
+  opt.sstables_per_compaction = 2;
+
+  std::uint64_t live_bad = 0;
+  std::uint64_t reopen_bad = 0;
+  std::uint64_t flushes = 0;
+  std::uint64_t compactions = 0;
+  {
+    auto db = KV::Open(tmp.path(), opt);
+    A2_CHECK(r, db != nullptr);
+    if (!db) {
+      FinishP13(&r, t0);
+      return r;
+    }
+    for (int version = 0; version < 3; ++version) {
+      for (std::uint64_t i = 0; i < keys; ++i) {
+        A2_CHECK(r, db->Put(Key(i), Value(i, version)));
+      }
+      // 刻意不在每轮末尾显式 Flush：剩余数据交给 Close 刷盘。修复前的 P0
+      // 正是「最后一次 compaction 输出文件号最大但逻辑最旧」——每轮显式
+      // Flush 会额外产生一个文件号更大的段，把段顺序钉成与文件号一致，
+      // 反而掩盖 bug（实测显式 Flush 时清空 logical_seq 也不复现）。
+    }
+    const Stats stats = db->GetStats();
+    flushes = stats.memtable_flushes;
+    compactions = stats.compactions;
+    A2_CHECK(r, flushes >= 3);
+    A2_CHECK(r, compactions >= 1);  // 没有 compaction 本用例就失去意义
+
+    // 同进程读（对照组）：修复前这里全对，bug 只在重开时暴露。
+    for (std::uint64_t i = 0; i < keys; ++i) {
+      const std::string expected = Value(i, 2);
+      std::string actual;
+      const bool found = db->Get(Key(i), &actual);
+      if (!found || actual != expected) {
+        ++live_bad;
+      }
+      CheckVal(&r, Key(i), expected, found, actual);
+    }
+    db->Close();
+  }
+  {
+    auto db = KV::Open(tmp.path(), opt);
+    A2_CHECK(r, db != nullptr);
+    if (!db) {
+      FinishP13(&r, t0);
+      return r;
+    }
+    for (std::uint64_t i = 0; i < keys; ++i) {
+      const std::string expected = Value(i, 2);
+      std::string actual;
+      const bool found = db->Get(Key(i), &actual);
+      if (!found || actual != expected) {
+        ++reopen_bad;
+      }
+      CheckVal(&r, Key(i), expected, found, actual);
+    }
+    // 主断言：重开后每个 key 都必须是最新版本。
+    A2_CHECK(r, reopen_bad == 0);
+    db.reset();
+  }
+  std::printf(
+      "[P1-3] compaction_reopen keys=%llu versions=3 memtable=%llu flushes=%llu "
+      "compactions=%llu live_bad=%llu reopen_bad=%llu\n",
+      static_cast<unsigned long long>(keys),
+      static_cast<unsigned long long>(memtable_size),
+      static_cast<unsigned long long>(flushes),
+      static_cast<unsigned long long>(compactions),
+      static_cast<unsigned long long>(live_bad),
+      static_cast<unsigned long long>(reopen_bad));
+  FinishP13(&r, t0);
+  return r;
+}
+
+// 用例 3：残留的同 logical_seq 旧段。两个段 logical_seq 都是 7，文件号 1/2；
+// 恢复排序在序号相同时必须回退到「文件号大 = 更新」，取 2 号段的新值。
+inline Result RunSameSeqFallback() {
+  Result r;
+  r.name = "same_seq_file_no_fallback";
+  const Clock::time_point t0 = Clock::now();
+  TempDir tmp("p13-sameseq");
+  if (tmp.empty()) {
+    A2_CHECK(r, false);
+    FinishP13(&r, t0);
+    return r;
+  }
+  Options opt;
+  opt.block_size = 512;
+  const std::uint64_t same_seq = 7;
+  const std::string old_path = tmp.file("000001.sst");
+  const std::string new_path = tmp.file("000002.sst");
+  bool built = BuildSst(old_path, same_seq, {{"same-key", "old-seg"}}, opt);
+  A2_CHECK(r, built);
+  if (built) {
+    built = BuildSst(new_path, same_seq, {{"same-key", "new-seg"}}, opt);
+  }
+  A2_CHECK(r, built);
+  if (!built) {
+    FinishP13(&r, t0);
+    return r;
+  }
+  auto old_table = SSTable::Open(old_path, opt);
+  auto new_table = SSTable::Open(new_path, opt);
+  CheckSeq(&r, "old_segment_logical_seq", same_seq,
+           old_table ? old_table->logical_seq()
+                     : ~static_cast<std::uint64_t>(0));
+  CheckSeq(&r, "new_segment_logical_seq", same_seq,
+           new_table ? new_table->logical_seq()
+                     : ~static_cast<std::uint64_t>(0));
+  std::string old_value;
+  const bool old_readable =
+      old_table != nullptr &&
+      old_table->Get("same-key", &old_value) == st_internal::Lookup::kFound &&
+      old_value == "old-seg";
+  A2_CHECK(r, old_readable);
+
+  auto db = KV::Open(tmp.path(), opt);
+  A2_CHECK(r, db != nullptr);
+  if (db) {
+    // 两段同 seq：按文件号回退，000002.sst（新）必须胜出。
+    CheckGet(&r, *db, "same-key", "new-seg");
+    db->Close();
+  }
+  db.reset();
+  std::printf(
+      "[P1-3] same_seq_fallback 两段 seq=7，文件号 1(old)/2(new)；期望重开读 "
+      "new\n");
+  FinishP13(&r, t0);
+  return r;
+}
+
+}  // namespace p13
+
+// 三个用例的串行入口（放在 p13 外，供 kv_test.cpp 像 A2 一样统一汇总 checks）。
+inline std::vector<Result> RunLogicalSeqScenarios() {
+  std::vector<Result> out;
+  out.push_back(p13::RunMixedV1V2());
+  out.push_back(p13::RunCompactionReopen());
+  out.push_back(p13::RunSameSeqFallback());
   return out;
 }
 

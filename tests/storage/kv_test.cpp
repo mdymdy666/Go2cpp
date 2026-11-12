@@ -508,6 +508,11 @@ int main() {
     g_checks += a2.checks;
     g_failures += a2.failures;
   }
+  // P1-3：logical_seq 零回归（v1/v2 混存 / compaction 后重开 / 同 seq 回退）。
+  for (const auto& p13 : go2cpp_test::kv_a2::RunLogicalSeqScenarios()) {
+    g_checks += p13.checks;
+    g_failures += p13.failures;
+  }
   std::printf("kv_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
