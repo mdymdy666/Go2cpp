@@ -990,7 +990,14 @@ Client::Client(std::unique_ptr<Transport> transport, ClientOptions options)
     m_connection = detail::Connection::Create(std::move(transport), m_options, &m_connect_status);
 }
 
-Client::~Client() = default;
+Client::~Client() {
+    // 读线程强持有 shared_ptr<Connection>（client.cpp:205），不显式 Close 会让
+    // Connection 活到线程退出：每析构泄漏 1 线程 + 1 fd + 服务端连接
+    // （rpc A4 第 3 次审查 P1，由 b5e1010 的 Windows 回退路径激活）。
+    if (m_connection) {
+        m_connection->Close();
+    }
+}
 
 bool Client::connected() const {
     return m_connection != nullptr && !m_connection->closed();
