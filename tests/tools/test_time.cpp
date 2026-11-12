@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -187,6 +188,24 @@ void run_time_tests() {
         // Sleep 非正时长立即返回
         Sleep(Duration{});
         Sleep(-Second);
+    }
+
+    // ---------------- 语义边界：Duration 溢出按 Go 的补码回绕（P1-3） ----------------
+    {
+        // Go 的 time.Duration 对 + - * 与一元取负都按 int64 二进制补码回绕，不 panic、
+        // 不饱和；旧实现直接做有符号运算，MaxInt64+1ns 在 time.hpp:226 是 UB（UBSan 实测）。
+        constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        const Duration max_duration = Duration::FromNanoseconds(kMax);
+        const Duration min_duration = Duration::FromNanoseconds(kMin);
+        GO2CPP_CHECK((max_duration + Duration::FromNanoseconds(1)).Nanoseconds() == kMin);
+        GO2CPP_CHECK((min_duration - Duration::FromNanoseconds(1)).Nanoseconds() == kMax);
+        GO2CPP_CHECK((max_duration * 2).Nanoseconds() == -2);
+        GO2CPP_CHECK((min_duration * -1).Nanoseconds() == kMin);
+        GO2CPP_CHECK((-min_duration).Nanoseconds() == kMin);
+        GO2CPP_CHECK((max_duration + min_duration).Nanoseconds() == -1);
+        // 与 Go 1.27.1 实测值逐项一致：
+        //   max+1ns=-9223372036854775808 min-1ns=9223372036854775807 max*2=-2 -min=-9223372036854775808
     }
 
     // ---------------- 大数据量 1：10 万次 Duration 格式化 ----------------

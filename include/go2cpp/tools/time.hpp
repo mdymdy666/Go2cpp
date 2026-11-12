@@ -222,14 +222,25 @@ public:
     }
 
     // ---- 运算符（与 Go 一致：Duration 之间可加减乘除、可与整数比较） ----
+    // 溢出语义：Go 的 time.Duration 是 int64 具名类型，+ - * 与一元取负都按
+    // 二进制补码**回绕**，不 panic、不饱和。C++ 的有符号溢出是 UB（A4 审查 P1-3，
+    // UBSan 实测 `MaxInt64 + 1ns` 在 time.hpp:226 报错），所以先转 uint64 做
+    // 定义良好的无符号回绕，再转回 int64；GCC/Clang/MSVC 的二进制补码平台上
+    // 结果与 Go 的 wrap 逐位一致。
     constexpr Duration operator+(Duration other) const noexcept {
-        return Duration(m_nanoseconds + other.m_nanoseconds);
+        return Duration(static_cast<std::int64_t>(
+            static_cast<std::uint64_t>(m_nanoseconds) +
+            static_cast<std::uint64_t>(other.m_nanoseconds)));
     }
     constexpr Duration operator-(Duration other) const noexcept {
-        return Duration(m_nanoseconds - other.m_nanoseconds);
+        return Duration(static_cast<std::int64_t>(
+            static_cast<std::uint64_t>(m_nanoseconds) -
+            static_cast<std::uint64_t>(other.m_nanoseconds)));
     }
     constexpr Duration operator*(std::int64_t factor) const noexcept {
-        return Duration(m_nanoseconds * factor);
+        return Duration(static_cast<std::int64_t>(
+            static_cast<std::uint64_t>(m_nanoseconds) *
+            static_cast<std::uint64_t>(factor)));
     }
     constexpr Duration operator/(std::int64_t divisor) const noexcept {
         return Duration(m_nanoseconds / divisor);
@@ -237,7 +248,11 @@ public:
     constexpr double operator/(Duration other) const noexcept {
         return static_cast<double>(m_nanoseconds) / static_cast<double>(other.m_nanoseconds);
     }
-    constexpr Duration operator-() const noexcept { return Duration(-m_nanoseconds); }
+    // 一元取负同样按 Go 的 wrap 语义：-MinInt64 == MinInt64（旧写法是 UB）。
+    constexpr Duration operator-() const noexcept {
+        return Duration(static_cast<std::int64_t>(std::uint64_t{0} -
+                                                  static_cast<std::uint64_t>(m_nanoseconds)));
+    }
     constexpr bool operator==(Duration other) const noexcept {
         return m_nanoseconds == other.m_nanoseconds;
     }

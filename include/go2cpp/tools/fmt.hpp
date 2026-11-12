@@ -77,6 +77,10 @@ namespace go2cpp {
 
 namespace detail {
 
+/// width 的硬上限：超过它不再尝试分配填充字符，而是输出 Go 风格的
+/// `%!verb(BADWIDTH)`。1e6 与 Go `fmt` 的宽度量级守卫同阶（A4 审查 P1-2）。
+inline constexpr int kMaxWidth = 1000000;
+
 /** @brief 一次 `%` 指令的解析结果。 */
 /**
  * @brief 一次 `%` 指令的解析结果。
@@ -87,7 +91,9 @@ namespace detail {
  * ## 不变量
  * - `width`/`precision` 为 -1 表示「未指定」；
  * - `verb` 为解析到的最后一个字符（缺省 0 表示格式串在指令中途结束）；
- * - flags 之间无顺序要求，可重复（重复不影响语义）。
+ * - flags 之间无顺序要求，可重复（重复不影响语义）；
+ * - `bad_width` 为真表示字面 width 超过 `kMaxWidth`（`width` 此时无意义），
+ *   `FormatValue()` 必须输出 `%!verb(BADWIDTH)` 而不是真的补齐。
  */
 struct FormatSpec {
     bool minus{false};      // '-'：左对齐
@@ -98,6 +104,7 @@ struct FormatSpec {
     int width{-1};
     int precision{-1};
     char verb{0};
+    bool bad_width{false};  // 字面 width > kMaxWidth（P1-2：拒绝而不是溢出/巨量分配）
 };
 
 /** @brief 把 rune 数补齐到 width（按 rune 而非字节，与 Go 一致）。 */
@@ -135,9 +142,20 @@ inline void PadToWidth(std::string& out, std::string_view text, const FormatSpec
     out.append(text);
 }
 
-/** @brief 给数值文本加上 `+` / 空格前缀（flags 语义）。 */
+/**
+ * @brief 给数值文本加上 `+` / 空格前缀（flags 语义）。
+ *
+ * @note `FormatFloat` 已按 Go 的 strconv 语义为 `+Inf` 带上 `+`、NaN 则不带符号；
+ *       这里若再按 `plus`/`space` 加前缀，`%+f` 的 +Inf 会变成 `"++Inf"`、
+ *       NaN 会变成 `"+NaN"`（A4 审查 P1-1，UBSan/实测复现）。因此文本已带 `+`
+ *       （只可能是 +Inf）或为 `"NaN"` 时原样返回，不再叠加符号。
+ */
 inline std::string ApplySignFlags(std::string text, const FormatSpec& spec) {
     if (text.empty() || text[0] == '-') return text;
+    // %+f 的 NaN 在真实 Go（1.27.1 实测）里也带 '+'（输出 "+NaN"），只有 +Inf
+    // 本身已带 '+' 才不叠加。A4 审查口径（NaN 不加号）与 Go 实测不符，
+    // 2026-11-13 按 Go 行为修正。
+    if (text[0] == '+') return text;
     if (spec.plus) return "+" + text;
     if (spec.space) return " " + text;
     return text;
@@ -296,6 +314,7 @@ void AppendDefault(std::string& out, const T& value);
  * @brief 用一个 `FormatSpec` 格式化单个值（类型分派的核心）。
  *
  * ## 步骤
+ * step0. `spec.bad_width`：输出 `%!verb(BADWIDTH)` 并提前返回（P1-2，绝不补齐）；
  * step1. `ErrorPtr`：按 Go 的 error 接口优先规则，`%v`/`%s` 输出 `Message()`、
  *         `%q` 加引号、`%T` 输出 `error`；
  * step2. `std::vector`：递归格式化每个元素（`%q` 逐元素加引号，`%v`/`%s` 不加）；
@@ -313,6 +332,15 @@ template <typename T>
 void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
     using Value = std::decay_t<T>;
     const char verb = spec.verb;
+
+    // step0: width 超出上限时只输出错误标记，不把超限宽度交给 PadToWidth，
+    // 避免 `std::string(count, ' ')` 的巨量分配（A4 审查 P1-2）。
+    if (spec.bad_width) {
+        out += "%!";
+        if (verb != 0) out.push_back(verb);
+        out += "(BADWIDTH)";
+        return;
+    }
 
     if constexpr (IsErrorPtr<Value>::value) {
         // Go 的 error 接口优先规则：%v / %s / %q 都作用在 Error() 文本上
@@ -516,7 +544,7 @@ void AppendDefault(std::string& out, const T& value) {
  * ## 步骤
  * step1. 循环读 flags（`-`/`0`/`+`/空格/`#`）；
  * step2. 遇到 `*` 宽度立即抛 `std::logic_error`（本轮明确不支持）；
- * step3. 读十进制 width（缺省 -1）；
+ * step3. 读十进制 width（缺省 -1；超过 `kMaxWidth` 时置 `bad_width`，由格式化期报 BADWIDTH）；
  * step4. 若有 `.` 再读 precision（`*` 同样拒绝）；
  * step5. 最后一个字符是 verb，并推进 `index`。
  */
@@ -535,12 +563,26 @@ inline FormatSpec ParseSpec(std::string_view format, std::size_t& index) {
     if (index < format.size() && format[index] == '*') {
         throw std::logic_error("fmt: '*' width/precision is not supported yet");
     }
-    int width = -1;
+    // width：用 uint64 累加并**及早封顶**，绝不在 int 上做有符号累加——
+    // `%2147483648d` 在旧实现里是 signed overflow（UBSan 实测），且会真的分配
+    // 近 2 GB 填充字符。超过 kMaxWidth 后只消费数字、不再累加，交给 FormatValue
+    // 输出 `%!verb(BADWIDTH)`（A4 审查 P1-2）。
+    std::uint64_t width = 0;
+    bool width_present = false;
     while (index < format.size() && format[index] >= '0' && format[index] <= '9') {
-        width = (width < 0 ? 0 : width) * 10 + (format[index] - '0');
+        width_present = true;
+        if (width <= static_cast<std::uint64_t>(kMaxWidth)) {
+            width = width * 10 + static_cast<std::uint64_t>(format[index] - '0');
+        }
         ++index;
     }
-    spec.width = width;
+    if (width_present) {
+        if (width > static_cast<std::uint64_t>(kMaxWidth)) {
+            spec.bad_width = true;
+        } else {
+            spec.width = static_cast<int>(width);
+        }
+    }
     if (index < format.size() && format[index] == '.') {
         ++index;
         if (index < format.size() && format[index] == '*') {

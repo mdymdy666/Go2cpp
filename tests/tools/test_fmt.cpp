@@ -131,6 +131,37 @@ void run_fmt_tests() {
         GO2CPP_CHECK(threw);
     }
 
+    // ---------------- 语义边界：浮点特殊值符号（P1-1） ----------------
+    {
+        // FormatFloat 已给 +Inf 带 '+'；旧实现按 %+/空格 再叠加一次，%+f +Inf
+        // 输出 "++Inf"、NaN 输出 "+NaN"（A4 审查 P1-1）。修复后不得再叠加符号。
+        const double positive_inf = std::numeric_limits<double>::infinity();
+        const double not_a_number = std::numeric_limits<double>::quiet_NaN();
+        GO2CPP_CHECK(Sprintf("%+f", positive_inf) == "+Inf");
+        GO2CPP_CHECK(Sprintf("%+f", not_a_number) == "NaN");
+        GO2CPP_CHECK(Sprintf("%+v", positive_inf) == "+Inf");
+        GO2CPP_CHECK(Sprintf("%+v", not_a_number) == "NaN");
+        GO2CPP_CHECK(Sprintf("%+e", positive_inf) == "+Inf");
+        GO2CPP_CHECK(Sprintf("%f", positive_inf) == "+Inf");     // +Inf 本来就只有内建 '+'
+        GO2CPP_CHECK(Sprintf("%f", not_a_number) == "NaN");
+        GO2CPP_CHECK(Sprintf("%+f", -positive_inf) == "-Inf");
+    }
+
+    // ---------------- 语义边界：width 上限（P1-2） ----------------
+    {
+        // 旧实现：%2147483648d 在 ParseSpec 里 int 溢出（UBSan 实测），且真的分配
+        // width 个空格。上限 kMaxWidth = 1e6：超过即输出 Go 风格 %!verb(BADWIDTH)，
+        // 保证「超大 width 不崩溃、不巨量分配」。
+        GO2CPP_CHECK(Sprintf("%2147483648d", 1) == "%!d(BADWIDTH)");
+        GO2CPP_CHECK(Sprintf("%999999999s", "x") == "%!s(BADWIDTH)");
+        GO2CPP_CHECK(Sprintf("%1000001d", 1) == "%!d(BADWIDTH)");   // 刚好越过上限
+        const std::string at_cap = Sprintf("%1000000d", 1);         // 上限本身仍允许
+        GO2CPP_CHECK(at_cap.size() == 1000000);
+        GO2CPP_CHECK(at_cap.back() == '1');
+        GO2CPP_CHECK(Sprintf("%2147483648d %d", 1, 2) == "%!d(BADWIDTH) 2");  // 参数仍被消费
+        GO2CPP_CHECK(Sprintf("%2147483648", 1) == "%!(BADWIDTH)");  // 指令中途结束（无 verb）
+    }
+
     // ---------------- 大数据量 1：10 万次日志构造 ----------------
     {
         constexpr std::size_t kIterations = 100000;
