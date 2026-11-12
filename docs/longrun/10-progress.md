@@ -1089,13 +1089,17 @@ ROS2 1.9G / NewGo2Cpp 1.5G / msquic 1.4G。**非本任务产物，不擅自删�
 **方案**：C: 145G、D: 323G 可用 → 下轮把 Windows 源码副本与构建目录迁到 D:\CodexWorkspace\。
 
 **Windows 第三轮（未跑完）**：7 项修复生效（config_watch/encoding/hash/log_rotate/path×2/kv_test）；
-**新回归**：pc_cross/pc_test rc=124 超时（1cd13ec 自读路径在 Windows 挂死，Linux 正常）——下轮优先修。
+**新回归**：
+pc_cross/
+pc_test rc=124 超时（1cd13ec 自读路径在 Windows 挂死，Linux 正常）——下轮优先修。
 
 ---
 
 ## 本轮（L51 · 2026-11-12 23:00）
 
-**rpc Windows 回归已修并验证（b5e1010）**：go2cpp_rpc_test / pc_cross / pc_stream
+**rpc Windows 回归已修并验证（b5e1010）**：go2cpp_rpc_test / 
+pc_cross / 
+pc_stream
 **rc=0**（原 rc=124 超时，卡在 unary cancel propagation）——平台守卫（Windows 关闭自读）有效，
 Linux 保持 2,728,879/0 无回退。
 
@@ -1154,7 +1158,8 @@ Linux platform_cross 242 checks / 0 failures。
 **大任务 2**：**G4 完成（b6ffa1d）**——SDP 语义校验 5 项、4,329 -> 4,366 checks、变异验证有效。
 G1/G2/G3/G4 全部完成，下一步 G6（DTLS + use_srtp）。
 
-**剩余 Windows 失败（5）**：pc_test（并发竞争，单跑 121/0 PASS）、storage_cross、
+**剩余 Windows 失败（5）**：
+pc_test（并发竞争，单跑 121/0 PASS）、storage_cross、
 go2cpp_tests（scheduler watchdog 20s 仍不够）、p2p_ice_switchover、
 p2p_p2p_interprocess（SKIP）。
 
@@ -1224,9 +1229,27 @@ SWAR 对 \0/0x00-0x1F/0x80-0xFF/'g'/空/71/73B 均拒绝。
 3. metadata_store.cpp:306 ftruncate 失败用 DescribeErrno，但 Windows _chsize_s 不写 errno -> 陈旧错误串；
    :119 BestEffortTruncate 完全静默；
 4. metadata_store.cpp:118-123 回滚失败时 WAL 留半条记录 -> 中间损坏（OpenWal 只截尾部），建议回滚失败即置不可写；
-5. egistry.cpp:162-164 注释与实现矛盾；同 instance 两进程时先 Stop 者会删对方租约（建议 owner 用进程唯一 id）；
+5. 
+egistry.cpp:162-164 注释与实现矛盾；同 instance 两进程时先 Stop 者会删对方租约（建议 owner 用进程唯一 id）；
 6. coordinator.cpp:386-388/662-664 持久化失败不回滚内存租约 -> TTL 内幽灵注册（唯一候选者会成 leader）；
    另 lease_session.cpp:197-201 单次 Renew 失败即 MarkLost（网络抖动丢锁）。
 
 **测试缺口**：trace 无 \0 注入/0x80-0xFF/大写正例/73B/ToHeader 手工拼接对拍；metadata_store 无
 ftruncate 失败注入；distributed 无时钟回拨/网络分区测试。
+
+
+---
+
+## 本轮（L59 · 2026-11-13 02:42）
+
+**B-7 media 首次 A4 审查：P1 = 0**（G6 密码学经**独立对拍**：Python hashlib/hmac 复算 test_dtls 的 6 组
+RFC 5764/5705 向量逐字节一致；ctypes 重放 G2 全部 libcrypto 调用成功——DER 362B/首字节 0x30/指纹与
+hashlib 一致）。P2×6 转 backlog，两条优先级最高：
+1. **P2-2 G4 未接线**：`ValidateSdpSemantics`（signaling.cpp:1731）**没有被 ParseSdp/CreateOffer 调用**，
+   5 项校验在真实路径不生效（文档却称它是 ParseSdp 之前的闸门）；
+2. **P2-4 A-4 错误码**：`socket_compat.hpp:87-103` 的 `EnsureWinsockOnce` 丢弃 `WSAStartup` 返回码
+   -> `socket(...) failed: error 0`。
+其余 P2：G2 的 config.fingerprint 非空跳过校验、`LoadLibraryA` 相对名、扩展符号降级；
+G6 与 signaling 的指纹格式不一致（多空格 vs 恰好 103 字符）、G6 缺 SHA-256/HMAC 已知向量与切分直断言。
+
+**在跑**：tools P1×3 修复（efaa19ae）、media P2 接线+错误码修复（af2afaae）。
