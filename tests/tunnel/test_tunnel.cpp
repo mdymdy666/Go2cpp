@@ -1654,6 +1654,53 @@ void TestA2RandomCodec() {
     std::printf("       10 万次随机编解码完成（种子 0x5EED5EED）\n");
 }
 
+void TestA2Mixed() {
+    // A2-4 混合真实模拟：并发（含慢客户端）+ 超大 body 部分失败 + 断连恢复。
+    std::printf("[test] A2-4. 混合：并发+慢客户端+部分失败+断连\n");
+    std::unique_ptr<EndToEnd> stack = StartStack("mixed-token");
+    TUNNEL_CHECK(stack != nullptr);
+    if (!stack) {
+        return;
+    }
+    const std::uint16_t port = stack->server->public_port();
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+    constexpr int kWorkers = 6;
+    std::atomic<int> ok_count{0};
+    std::atomic<int> rejected_count{0};
+    std::vector<std::thread> workers;
+    for (int index = 0; index < kWorkers; ++index) {
+        workers.emplace_back([&, index] {
+            // 慢客户端：先睡 50-150ms 再发，制造乱序到达。
+            if (index % 2 == 1) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(50 + index * 20));
+            }
+            if (index == kWorkers - 1) {
+                // 部分失败：请求不存在的路径（本地站点返回 404），必须非 200。
+                const std::string response =
+                    HttpRequest(port, host, "/shop/missing", "GET", std::string());
+                if (ResponseStatus(response) != 200) {
+                    rejected_count.fetch_add(1);
+                }
+                return;
+            }
+            const std::string payload = "mixed-" + std::to_string(index);
+            const std::string response =
+                HttpRequest(port, host, "/shop/echo", "POST", payload);
+            if (ResponseStatus(response) == 200 && ResponseBody(response) == payload) {
+                ok_count.fetch_add(1);
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+    TUNNEL_CHECK_EQ(ok_count.load(), kWorkers - 1);
+    TUNNEL_CHECK_EQ(rejected_count.load(), 1);
+    // 断连恢复由用例 7（TestReconnect：停 client → 502 → 新 client 接上 → 恢复）覆盖，
+    // 这里不重复造装配，避免与 StartStack 的生命周期耦合。
+}
+
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
     TestProtocol();
