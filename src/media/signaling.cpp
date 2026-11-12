@@ -1423,8 +1423,50 @@ std::vector<IceCandidate> SessionDescription::AllCandidates() const {
 // SDP 解析
 // ---------------------------------------------------------------------------
 
+namespace {
+
+/// @brief 在文本进入结构解析之前执行 G4 语义闸门，失败时写一条可读原因。
+///
+/// @param sdp   [in] 完整 SDP 文本；借用，返回后不保留任何视图。
+/// @param error [out] 失败时写入首条语义错误（含问题总数）；可为 nullptr，
+///              此时只返回 false；成功时不改动。
+/// @return
+/// - `true`：5 项跨行校验全部通过——调用方可以继续结构解析；
+/// - `false`：至少一项不满足——调用方**必须**整体拒绝，不要跳过错误继续用。
+///
+/// ## 定位
+/// `SessionDescription::ParseSdp` 的唯一前置闸门，保证「结构可解析、语义非法」
+/// 的描述不会流到协商层（例如 rtpmap 指向 m= 行不存在的 payload、BUNDLE 引用
+/// 不存在的 mid）。漏接的后果是错误描述一路走到媒体面才以「连不上」暴露。
+///
+/// ## 并发/失败语义
+/// 无状态、只读，可从任意线程并发调用；只分配错误串，不抛异常。
+bool EnforceSdpSemantics(std::string_view sdp, std::string* error) {
+    const SdpValidationResult result = ValidateSdpSemantics(std::string(sdp));
+    if (result.ok) {
+        return true;
+    }
+    std::string message = "SDP 语义校验失败";
+    if (!result.errors.empty()) {
+        message += "：";
+        message += result.errors.front();
+        if (result.errors.size() > 1) {
+            message += "（共 " + std::to_string(result.errors.size()) + " 条问题）";
+        }
+    }
+    SetError(error, message);
+    return false;
+}
+
+}  // namespace
+
 std::optional<SessionDescription> SessionDescription::ParseSdp(std::string_view text,
                                                                std::string* error) {
+    // 语义闸门先于结构解析：5 项跨行校验失败时直接整体拒绝，不产出
+    // 「m= 行能解析、但 rtpmap/BUNDLE/ICE 关系非法」的半合法描述。
+    if (!EnforceSdpSemantics(text, error)) {
+        return std::nullopt;
+    }
     SessionDescription description;
     MediaDescription current;
     current.mid.clear();
@@ -2194,6 +2236,11 @@ std::optional<SessionDescription> SignalingSession::CreateOffer(std::string* err
     if (!description.Validate(error)) {
         return std::nullopt;
     }
+    // 生成路径同样过语义闸门：自定义 local_media 等配置也不能产出
+    // 「结构合法、跨行语义非法」的 offer。
+    if (!EnforceSdpSemantics(description.ToSdp(), error)) {
+        return std::nullopt;
+    }
     m_impl->local = description;
     m_impl->state = SignalingState::kOffering;
     m_impl->started_ms = m_impl->Now();
@@ -2240,6 +2287,11 @@ std::optional<SessionDescription> SignalingSession::CreateAnswer(std::string* er
     }
     SessionDescription description = m_impl->BuildAnswer();
     if (!description.Validate(error)) {
+        return std::nullopt;
+    }
+    // answer 的媒体段来自对端 offer，同样可能存在跨行语义问题（例如对端
+    // rtpmap 指向不存在的 payload），能生成就必须能通过同一闸门。
+    if (!EnforceSdpSemantics(description.ToSdp(), error)) {
         return std::nullopt;
     }
     m_impl->local = description;

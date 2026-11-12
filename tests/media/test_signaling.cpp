@@ -31,6 +31,9 @@
 
 #if !defined(_WIN32)
 #include <unistd.h>
+#else
+#include "go2cpp/platform/last_error.hpp"     // LastSocketErrorCode
+#include "go2cpp/platform/socket_compat.hpp"  // EnsureWinsockOnce / WSAStartup 返回码转发
 #endif
 
 namespace {
@@ -49,6 +52,7 @@ using go2cpp::media::SignalingRole;
 using go2cpp::media::SignalingSession;
 using go2cpp::media::SignalingState;
 using go2cpp::media::SignalingStatus;
+using go2cpp::media::ValidateSdpSemantics;
 
 constexpr const char* kFingerprint =
     "sha-256 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:"
@@ -431,6 +435,8 @@ void TestSdpFormatAndParsing() {
     auto offer = offerer->CreateOffer(&error);
     MEDIA_CHECK(offer.has_value());
     const std::string sdp = offer->ToSdp();
+    // 生成路径已经过 G4 闸门：真实 offer 的 5 项语义校验必须全部通过。
+    MEDIA_CHECK(ValidateSdpSemantics(sdp).ok);
 
     const char* required[] = {
         "v=0\n",
@@ -730,6 +736,32 @@ void TestSdpSemanticValidation() {
     MEDIA_CHECK(browser_result.errors.empty());
     std::string parse_error;
     MEDIA_CHECK(SessionDescription::ParseSdp(browser, &parse_error).has_value());
+
+    // G4 闸门必须真正接在 ParseSdp 上：下面两份文本都能通过结构解析，
+    // 但语义非法，必须在 ParseSdp 这一层整体拒绝（修复前 rtpmap 非法会被
+    // 静默接受，坏描述一直流到媒体面）。
+    std::string gate_error;
+    const std::string bad_rtpmap_sdp = ReplaceFirst(
+        ReplaceFirst(base, "a=fmtp:96 packetization-mode=1\n", ""),
+        "a=rtpmap:96 H264/90000\n", "a=rtpmap:97 H264/90000\n");
+    MEDIA_CHECK(!SessionDescription::ParseSdp(bad_rtpmap_sdp, &gate_error).has_value());
+    MEDIA_CHECK(gate_error.find("rtpmap") != std::string::npos);
+
+    // 重复 mid：语义层（BUNDLE 引用 mid 0）会通过，由结构层的
+    // `SessionDescription::Validate` 拒绝——两道路径都必须让 ParseSdp 失败。
+    std::string duplicate_mid_sdp = base;
+    duplicate_mid_sdp +=
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\n"
+        "c=IN IP4 0.0.0.0\n"
+        "a=mid:0\n"
+        "a=rtpmap:111 opus/48000/2\n"
+        "a=sendrecv\n"
+        "a=ice-ufrag:abcd\n"
+        "a=ice-pwd:0123456789abcdef012345\n";
+    MEDIA_CHECK(ValidateSdpSemantics(duplicate_mid_sdp).ok);
+    gate_error.clear();
+    MEDIA_CHECK(!SessionDescription::ParseSdp(duplicate_mid_sdp, &gate_error).has_value());
+    MEDIA_CHECK(!gate_error.empty());
 
     // 基础结构：空文本 / 错误版本 / 无媒体段。
     const SdpValidationResult empty_result = ValidateSdpSemantics("");
@@ -1243,6 +1275,8 @@ void TestRandomizedParsing() {
             std::string again_error;
             auto again = SessionDescription::ParseSdp(parsed->ToSdp(), &again_error);
             MEDIA_CHECK(again.has_value());
+            // 闸门后置不变量：ParseSdp 接受过的描述，重新序列化后必须仍语义合法。
+            MEDIA_CHECK(ValidateSdpSemantics(parsed->ToSdp()).ok);
             MEDIA_CHECK(!parsed->session_id.empty());
         } else {
             ++rejected;
@@ -1282,6 +1316,26 @@ void TestRandomizedParsing() {
                 accepted, rejected);
 }
 
+#if defined(_WIN32)
+// ---------------------------------------------------------------------------
+// 4.2 Winsock 初始化错误码（A-4）：WSAStartup 失败码必须能被上层读到
+// ---------------------------------------------------------------------------
+void TestWinsockStartupErrorCode() {
+    using go2cpp::platform::EnsureWinsockOnce;
+    using go2cpp::platform::LastSocketErrorCode;
+
+    // 先真实初始化成功，避免在 Winsock 未就绪时测试注入路径（真实失败无法在
+    // 测试环境可靠构造，因此注入 WSAStartup 的返回码来验证转发逻辑）。
+    MEDIA_CHECK(EnsureWinsockOnce());
+
+    // WSAStartup 的失败码是「返回值」而非 WSAGetLastError。修复前 CreateSocket
+    // 直接返回 kInvalidSocket，transport 读到 0，报 "socket(...) failed: error 0"。
+    constexpr int kInjectedStartupError = WSASYSNOTREADY;  // 10091
+    MEDIA_CHECK(!go2cpp::platform::detail::ApplyWinsockStartupResult(kInjectedStartupError));
+    MEDIA_CHECK_EQ(LastSocketErrorCode(), kInjectedStartupError);
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -1299,5 +1353,8 @@ int main() {
     SceneRelayFallback();
     SceneNegotiationTimeout();
     SceneAnswerValidation();
+#if defined(_WIN32)
+    TestWinsockStartupErrorCode();
+#endif
     return media_test::Finish("test_signaling");
 }

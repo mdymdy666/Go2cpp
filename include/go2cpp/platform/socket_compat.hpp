@@ -61,7 +61,8 @@ namespace go2cpp::platform {
  * @param type     [in] `SOCK_STREAM` / `SOCK_DGRAM`；**不要**再或上 `SOCK_CLOEXEC`。
  * @param protocol [in] 通常 0 或 `IPPROTO_TCP` / `IPPROTO_UDP`。
  * @return 有效句柄（用 `IsValidSocket` 判断）；失败返回 `kInvalidSocket`，
- *         错误码在 `errno`（Windows 上为 `WSAGetLastError` 的映射值）。
+ *         错误码在 `errno`（Windows 上为 `WSAGetLastError` 的返回值；
+ *         `WSAStartup` 失败时其原始返回码同样经 `WSASetLastError` 转发）。
  *
  * ## 平台差异
  * - Linux：优先 `socket(family, type | SOCK_CLOEXEC, protocol)`；老内核返回
@@ -69,6 +70,38 @@ namespace go2cpp::platform {
  * - Windows：`socket(family, type, protocol)`；`SOCKET` 默认不可继承，无需额外标志。
  */
 #if defined(_WIN32)
+namespace detail {
+
+/**
+ * @brief 把 `WSAStartup` 的返回码落成「上层可读到」的错误码。
+ *
+ * @param startup_code [in] `WSAStartup` 的原始返回码：0 = 成功；非 0 为
+ *        `WSASYSNOTREADY(10091)` / `WSAVERNOTSUPPORTED(10092)` /
+ *        `WSAEINVAL(10022)` 等。
+ * @return true = 初始化成功；false = 失败，且 `WSAGetLastError()` 已被置为
+ *         `startup_code`。
+ *
+ * ## 定位
+ * `WSAStartup` 与其它 Winsock API 的约定不同：失败码**直接作为返回值**，
+ * **不写** `WSAGetLastError()`。若这里不显式转发，`CreateSocket` 返回
+ * `kInvalidSocket` 后，调用方读 `LastSocketErrorCode()` 得到的是 0（或上一次
+ * 调用的残留码），表现为 `socket(...) failed: error 0`（A-4 即此缺陷）。
+ *
+ * ## 并发/失败语义
+ * 无状态；`WSASetLastError` 只影响当前线程的 last-error 槽，可从任意线程
+ * 调用。独立成函数而非内联在 `EnsureWinsockOnce` 里，是为了让「失败码转发」
+ * 这条分支可以被单测注入（真实 `WSAStartup` 失败在测试环境无法可靠构造）。
+ */
+inline bool ApplyWinsockStartupResult(int startup_code) noexcept {
+    if (startup_code == 0) {
+        return true;
+    }
+    ::WSASetLastError(startup_code);
+    return false;
+}
+
+}  // namespace detail
+
 /**
  * @brief 进程级 WSA 初始化（幂等，**不配对** `WSACleanup`）。
  *
@@ -82,10 +115,15 @@ namespace go2cpp::platform {
  *          同源同语义（都是 call_once + 不 Cleanup）；两处各自独立是因为
  *          platform 不能反向依赖 network（分层约束）。WSAStartup 可重复调用，
  *          不会互相干扰。
- * @return true = 已初始化（或之前已成功）；false = WSAStartup 失败。
+ * @return
+ * - true：已初始化（或之前已成功）；
+ * - false：`WSAStartup` 失败——此时 `LastSocketErrorCode()` 读到的是它的
+ *   **真实返回码（非 0）**，调用方不得把 0 当「无错误」。
  */
 inline bool EnsureWinsockOnce() noexcept {
-    static const bool ready = [] {
+    // 返回码只取一次：与旧实现的 call_once 语义一致（失败后不重试，避免
+    // 半初始化；进程生命周期内 WSA 未就绪就始终是同一个原因）。
+    static const int startup_code = [] {
         // Windows 默认定时器粒度是 15.6ms：WSAPoll(1ms) 实测 p50=15.5ms、
         // WSAPoll(5ms) 也是 15.5ms（2026-11-12 loopback 实测）。bento 的
         // PeerHub::RunOnce(5ms)/TestClient::PumpFor(1ms) 依赖 1ms 级超时，
@@ -97,9 +135,9 @@ inline bool EnsureWinsockOnce() noexcept {
         // 实测：调用后 WSAPoll(1ms) p50=1.15ms、WSAPoll(5ms) p50=5.16ms。
         (void)::timeBeginPeriod(1);
         WSADATA data{};
-        return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
+        return ::WSAStartup(MAKEWORD(2, 2), &data);
     }();
-    return ready;
+    return detail::ApplyWinsockStartupResult(startup_code);
 }
 #endif
 

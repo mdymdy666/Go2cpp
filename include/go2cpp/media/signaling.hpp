@@ -238,7 +238,10 @@ struct SessionDescription {
     /// @brief 序列化为完整 SDP 文本（末尾带 `\n`）。
     std::string ToSdp() const;
 
-    /// @brief 解析 SDP 文本；格式错误返回 nullopt 并写 error。
+    /// @brief 解析 SDP 文本；格式或语义错误返回 nullopt 并写 error。
+    /// @note 解析前先执行 `ValidateSdpSemantics`（方向唯一、rtpmap/fmtp 引用、
+    ///       ICE 凭据、FID、BUNDLE 五类跨行关系）；语义非法与格式错误一样整体
+    ///       拒绝，不会返回「结构可解析但语义非法」的描述。
     static std::optional<SessionDescription> ParseSdp(std::string_view text,
                                                       std::string* error = nullptr);
 
@@ -271,12 +274,15 @@ struct SdpValidationResult {
  *   「描述非法」整体拒绝，**不要**跳过错误继续用该描述建连。
  *
  * ## 定位
- * 这是 SDP 进入 `SessionDescription::ParseSdp` 之前的**语义闸门**：
- * `SessionDescription::Validate` / `MediaDescription::Validate` 只覆盖结构字段
- * （mid/port/编码列表长度），本函数补跨行关系——方向唯一性、rtpmap/fmtp 引用、
- * ICE 凭据、RTX 的 FID 组、BUNDLE 的 mid 对应。漏检的后果不是解析失败，
- * 而是协商「看似成功、媒体面永远不通」（例如 FID 指向未声明 SSRC、
- * BUNDLE 引用不存在的 mid）。旧 `Validate` 行为保持不变，本函数独立追加。
+ * 这是 SDP 的**语义闸门**，且已接入真实路径：`SessionDescription::ParseSdp`
+ * 在结构解析之前调用它；`SignalingSession::CreateOffer/CreateAnswer` 在产出
+ * 本端描述后对本端 `ToSdp()` 再跑一遍。`SessionDescription::Validate` /
+ * `MediaDescription::Validate` 只覆盖结构字段（mid/port/编码列表长度），
+ * 本函数补跨行关系——方向唯一性、rtpmap/fmtp 引用、ICE 凭据、RTX 的 FID 组、
+ * BUNDLE 的 mid 对应。这些关系一旦非法，协商会「看似成功、媒体面永远不通」
+ * （例如 FID 指向未声明 SSRC、BUNDLE 引用不存在的 mid）；接入后由
+ * `ParseSdp`/`CreateOffer`/`CreateAnswer` 直接以 `ok == false` 整体拒绝。
+ * 旧 `Validate` 行为保持不变，本函数独立追加。
  *
  * ## 步骤
  * step1. 空文本直接拒绝；逐行去 `\r`/首尾空白，按 `m=` 切段；
@@ -525,10 +531,14 @@ class SignalingSession {
 
     // --- 描述协商 ---
     /// @brief offerer：创建 offer（idle → offering）。
+    /// @note 生成后依次过 `Validate` 与 `ValidateSdpSemantics`；任一失败返回
+    ///       nullopt，`error` 含首条原因，状态保持不变（可修正配置后重试）。
     std::optional<SessionDescription> CreateOffer(std::string* error = nullptr);
     /// @brief answerer：应用对端 offer（idle → offering）。
     SignalingStatus SetRemoteOffer(const SessionDescription& offer, std::string* error = nullptr);
     /// @brief answerer：创建 answer（offering → answering）。
+    /// @note 生成后依次过 `Validate` 与 `ValidateSdpSemantics`；任一失败返回
+    ///       nullopt，`error` 含首条原因，状态保持不变。
     std::optional<SessionDescription> CreateAnswer(std::string* error = nullptr);
     /// @brief offerer：应用对端 answer（offering → answering）。
     SignalingStatus SetRemoteAnswer(const SessionDescription& answer, std::string* error = nullptr);
