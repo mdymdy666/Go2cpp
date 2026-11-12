@@ -763,6 +763,23 @@ A2-1（`test_tunnel.cpp:1605`）与原有用例（`:409`）**立即红**；已�
 
 ---
 
+## 本轮（L33 · 2026-11-12 13:30）
+
+**concurrency A2 完成（`9f01ea9`）**：`test_concurrency_a2.cpp`（1,388 行）——
+channel 156,000 次/3.1ms、mutex 100,000 对/2.6ms、fiber 100,000 个/54.3ms；随机 120,000 决策（固定种子）；
+三场景（ChannelBoundary / FiberPark 跨 M / LockFairness）；混合（4,332 收发、4 关闭写失败、8 慢读）；
+变异 2 个均有效（11 红 / 1 红）；实现零改动；scale=100 总 312ms。
+
+**platform A2 完成（`669d48e`）**：`test_platform_a2_stress.hpp`（1,057 行）——
+10 万轮/90 万原语（819–1088 ns/op）、随机 10 万（seed 0xa2a220261112）、8 线程混合 10 万 op、
+三场景（生命周期/错误码/非阻塞超时，120ms 实测 120.1ms）；**1,026,916 checks / 0 fail**；
+变异 3 个均有效（1382 / 2001 / 2000 红）。
+
+**A2 达标 8 个模块**：kv、tunnel、p2p、rpc、bento/link_server、network、concurrency、platform。
+**在跑**：os A2（`da0ec373`）、debug A2（`cff89b3f`）。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
