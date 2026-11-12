@@ -22,6 +22,7 @@
  * @date 2026-10-30
  * @copyright MIT License
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/config/so_reloader.hpp"
 
@@ -419,10 +420,13 @@ void ScenarioHotReload() {
     if (!pool) {
         return;
     }
-    const std::string path =
-        (std::filesystem::temp_directory_path() /
-         ("go2cpp_config_reflect_" + std::to_string(TestProcessId()) + ".ini"))
-            .string();
+    // 用带 %TEMP% 回退链的 MakeTempDir：DSH 沙箱下 %TEMP% 不可写（Windows
+    // 本机运行验证的失败根因），目录拿不到时跳过本用例。
+    const std::string tmp_dir = go2cpp_test::MakeTempDir("cfg-reflect");
+    if (tmp_dir.empty()) {
+        return;
+    }
+    const std::string path = tmp_dir + "/go2cpp_config_reflect.ini";
     Check(WriteFile(path, "[reload]\npool={\"threads\":3}\n"), "写初始配置");
 
     std::atomic<int> notified{0};

@@ -28,6 +28,7 @@
  * ./build-quality/go2cpp_bufio_test
  * ```
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/bufio/bufio.hpp"
 #include <filesystem>
 
@@ -1533,14 +1534,12 @@ void ScenarioHttpResponse() {
 void ScenarioLogWrite() {
     Announce("场景3：写日志（Writer 批量写 1 万行 -> Flush -> 回读校验）");
     // 并发 ctest 会让两个测试进程共享 /tmp；固定名字会互相截断/删除。
-    const std::string process_tag = std::to_string(::getpid());
-    const std::string path = (std::filesystem::temp_directory_path() /
-         ("go2cpp_bufio_log_" + process_tag + ".txt"))
-            .string();
-    const std::string unflushed_path =
-        (std::filesystem::temp_directory_path() /
-         ("go2cpp_bufio_log_unflushed_" + process_tag + ".txt"))
-            .string();
+    const std::string tmp_dir = go2cpp_test::MakeTempDir("bufio-log");
+    if (tmp_dir.empty()) {
+        return;
+    }
+    const std::string path = tmp_dir + "/go2cpp_bufio_log.txt";
+    const std::string unflushed_path = tmp_dir + "/go2cpp_bufio_log_unflushed.txt";
     ::unlink(path.c_str());
     ::unlink(unflushed_path.c_str());
 
