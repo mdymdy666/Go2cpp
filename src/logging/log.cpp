@@ -817,7 +817,16 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
         for (std::size_t i = m_max_files; i > 0; --i) {
             const auto source = i == 1 ? m_path : m_path + "." + std::to_string(i - 1);
             const auto target = m_path + "." + std::to_string(i);
-            if (std::filesystem::exists(source)) {
+            // 必须用 error_code 版：抛异常版在权限错/路径异常时会抛 filesystem_error，
+            // 一路穿过 noexcept 的 ~BufferedSink -> std::terminate（A4 第 3 轮新 P1，
+            // 实测 SIGABRT）。
+            std::error_code exists_error;
+            const bool source_exists = std::filesystem::exists(source, exists_error);
+            if (exists_error) {
+                rotation_failed = true;
+                break;
+            }
+            if (source_exists) {
                 std::error_code error;
                 std::filesystem::remove(target, error);
                 std::filesystem::rename(source, target, error);
@@ -839,7 +848,10 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
             } else {
                 m_file_stream = nullptr;
             }
-            // 不重置 m_bytes：文件未换，继续累加，避免反复触发滚动。
+            // 滚动失败：重置 m_bytes，避免「m_bytes >= max」条件恒真、每条日志都
+            // 重走 close/rename/open（旧注释写反了，A4 第 3 轮 ⑥）。代价是本周期
+            // 不再尝试滚动，下个周期再试。
+            m_bytes = 0;
         } else {
             std::error_code error;
             std::filesystem::remove(m_path, error);
