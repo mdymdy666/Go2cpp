@@ -25,8 +25,10 @@
  * @copyright MIT License
  */
 
+#if !defined(_WIN32)
 #include <pthread.h>
-#include <signal.h>
+#endif
+#include <csignal>
 
 #include <chrono>
 #include <cstdint>
@@ -59,6 +61,23 @@ using go2cpp::p2p::ParseCandidates;
 using go2cpp::p2p::SerializeCandidates;
 using go2cpp::p2p::StunServer;
 using go2cpp::p2p::StunServerConfig;
+
+#if defined(_WIN32)
+/// @brief Windows 没有 pthread_sigmask/sigwait：CRT 的信号处理器只置标志，
+///        主线程轮询等待后返回信号编号，后续关闭路径与 POSIX 完全一致。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void OnStopSignal(int number) { g_stop_signal = number; }
+
+int WaitForStopSignal() {
+    std::signal(SIGINT, OnStopSignal);
+    std::signal(SIGTERM, OnStopSignal);
+    while (g_stop_signal == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return g_stop_signal;
+}
+#endif
 
 /// @brief 单调时钟毫秒数。
 std::uint64_t NowMs() {
@@ -125,6 +144,7 @@ bool WaitForPeerCandidates(const std::filesystem::path& path,
 int RunStun(std::uint16_t port) {
     // 先屏蔽信号再启动服务器线程：新线程继承屏蔽字，只有主线程的 sigwait
     // 能取到信号，STUN 的接收循环不会被信号打断。
+#if !defined(_WIN32)
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
@@ -133,6 +153,7 @@ int RunStun(std::uint16_t port) {
         std::fprintf(stderr, "[stun] pthread_sigmask 失败\n");
         return 1;
     }
+#endif
 
     StunServerConfig config;
     config.primary = Endpoint::Loopback(port);
@@ -148,9 +169,13 @@ int RunStun(std::uint16_t port) {
     std::fflush(stdout);
 
     int signal_number = 0;
+#if defined(_WIN32)
+    signal_number = WaitForStopSignal();
+#else
     if (sigwait(&signals, &signal_number) != 0) {
         std::fprintf(stderr, "[stun] sigwait 失败\n");
     }
+#endif
     server.Stop();
     std::printf("[stun] 已停止：处理 Binding 请求 %llu 个，响应 %llu 个\n",
                 static_cast<unsigned long long>(server.requests_served()),

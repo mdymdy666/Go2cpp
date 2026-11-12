@@ -21,7 +21,9 @@
 #include "go2cpp/bento/net/link_server.hpp"
 #include "go2cpp/bento/net/peer_hub.hpp"
 
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +45,23 @@ using go2cpp::bento::LinkServer;
 using go2cpp::bento::LinkServerConfig;
 using go2cpp::bento::PeerHub;
 using go2cpp::bento::PeerHubConfig;
+
+#if defined(_WIN32)
+/// @brief Windows 没有 pthread_sigmask/sigwait：CRT 的信号处理器只置标志，
+///        主线程轮询等待后返回信号编号，后续关闭路径与 POSIX 完全一致。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void OnStopSignal(int number) { g_stop_signal = number; }
+
+int WaitForStopSignal() {
+    std::signal(SIGINT, OnStopSignal);
+    std::signal(SIGTERM, OnStopSignal);
+    while (g_stop_signal == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return g_stop_signal;
+}
+#endif
 
 constexpr std::uint8_t kChatChannel = 1;
 constexpr std::size_t kMaxTextBytes = 1024;
@@ -264,6 +283,7 @@ int main(int argc, char** argv) {
         }
     }
 
+#if !defined(_WIN32)
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
@@ -272,6 +292,7 @@ int main(int argc, char** argv) {
         std::cerr << "pthread_sigmask 失败\n";
         return 1;
     }
+#endif
 
     if (client_mode) {
         PeerHubConfig config;
@@ -300,9 +321,13 @@ int main(int argc, char** argv) {
     }
     std::cout << "[chat_simple][server] 监听 udp://" << host << ":" << server.port() << "\n";
     int signal_number = 0;
+#if defined(_WIN32)
+    signal_number = WaitForStopSignal();
+#else
     if (sigwait(&signals, &signal_number) != 0) {
         std::cerr << "[chat_simple][server] sigwait 失败\n";
     }
+#endif
     std::cout << "[chat_simple][server] 收到信号 " << signal_number << "，关闭\n";
     server.Stop();
     std::cout << "[chat_simple][server] 已退出\n";

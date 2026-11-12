@@ -20,8 +20,11 @@
 #include "app_server.h"
 #include "config.h"
 
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -29,8 +32,26 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace {
+
+#if defined(_WIN32)
+/// @brief Windows 没有 pthread_sigmask/sigwait：CRT 的信号处理器只置标志，
+///        主线程轮询等待后返回信号编号，后续关闭路径与 POSIX 完全一致。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void OnStopSignal(int number) { g_stop_signal = number; }
+
+int WaitForStopSignal() {
+    std::signal(SIGINT, OnStopSignal);
+    std::signal(SIGTERM, OnStopSignal);
+    while (g_stop_signal == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return g_stop_signal;
+}
+#endif
 
 /// @brief 打印命令行用法。
 void PrintUsage() {
@@ -94,6 +115,7 @@ int main(int argc, char** argv) {
         config.web_root = web_root_override;
     }
 
+#if !defined(_WIN32)
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
@@ -102,6 +124,7 @@ int main(int argc, char** argv) {
         std::cerr << "[web_full] pthread_sigmask 失败\n";
         return 1;
     }
+#endif
 
     app::Application application(config);
     std::string start_error;
@@ -113,9 +136,13 @@ int main(int argc, char** argv) {
     std::cout << "[web_full] 健康检查 /health，SSE /events，路由 /api/routes\n";
 
     int signal_number = 0;
+#if defined(_WIN32)
+    signal_number = WaitForStopSignal();
+#else
     if (sigwait(&signals, &signal_number) != 0) {
         std::cerr << "[web_full] sigwait 失败\n";
     }
+#endif
     std::cout << "[web_full] 收到信号 " << signal_number << "，开始优雅关闭\n";
     application.Stop();
     std::cout << "[web_full] 已退出\n";

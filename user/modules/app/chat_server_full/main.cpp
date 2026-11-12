@@ -19,8 +19,11 @@
 #include "config.h"
 #include "logger.h"
 
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -28,8 +31,26 @@
 #include <iostream>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace {
+
+#if defined(_WIN32)
+/// @brief Windows 没有 pthread_sigmask/sigwait：CRT 的信号处理器只置标志，
+///        主线程轮询等待后返回信号编号，后续关闭路径与 POSIX 完全一致。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void OnStopSignal(int number) { g_stop_signal = number; }
+
+int WaitForStopSignal() {
+    std::signal(SIGINT, OnStopSignal);
+    std::signal(SIGTERM, OnStopSignal);
+    while (g_stop_signal == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return g_stop_signal;
+}
+#endif
 
 void PrintUsage() {
     std::cout << "用法:\n"
@@ -119,6 +140,7 @@ int main(int argc, char** argv) {
     if (!chat::InitLogger(config.log_file, config.log_level, &log_error)) {
         std::cerr << "[chat_full] 日志文件不可写，仅输出 stdout: " << log_error << "\n";
     }
+#if !defined(_WIN32)
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
@@ -127,6 +149,7 @@ int main(int argc, char** argv) {
         std::cerr << "[chat_full] pthread_sigmask 失败\n";
         return 1;
     }
+#endif
 
     chat::ChatServer server(config);
     std::string start_error;
@@ -136,9 +159,13 @@ int main(int argc, char** argv) {
     }
     std::cout << "[chat_full] 已启动 udp://" << config.host << ":" << server.port() << "\n";
     int signal_number = 0;
+#if defined(_WIN32)
+    signal_number = WaitForStopSignal();
+#else
     if (sigwait(&signals, &signal_number) != 0) {
         std::cerr << "[chat_full] sigwait 失败\n";
     }
+#endif
     std::cout << "[chat_full] 收到信号 " << signal_number << "，开始关闭\n";
     server.Stop();
     std::cout << "[chat_full] 已退出\n";

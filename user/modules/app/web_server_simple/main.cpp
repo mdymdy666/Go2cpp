@@ -20,7 +20,9 @@
 #include "go2cpp/reflect/json.hpp"
 #include "go2cpp/scheduler.hpp"
 
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
 #include <chrono>
 #include <csignal>
@@ -28,6 +30,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -40,6 +43,23 @@ using go2cpp::http::Method;
 using go2cpp::http::Request;
 using go2cpp::http::Response;
 using go2cpp::http::Status;
+
+#if defined(_WIN32)
+/// @brief Windows 没有 pthread_sigmask/sigwait：CRT 的信号处理器只置标志，
+///        主线程轮询等待后返回信号编号，后续关闭路径与 POSIX 完全一致。
+volatile std::sig_atomic_t g_stop_signal = 0;
+
+void OnStopSignal(int number) { g_stop_signal = number; }
+
+int WaitForStopSignal() {
+    std::signal(SIGINT, OnStopSignal);
+    std::signal(SIGTERM, OnStopSignal);
+    while (g_stop_signal == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return g_stop_signal;
+}
+#endif
 
 /// @brief 构造带 Content-Type 的响应；body 与类型都按值移动，避免复制。
 Response MakeResponse(Status status, std::string body, std::string content_type) {
@@ -151,6 +171,7 @@ int main(int argc, char** argv) {
 
     // 先屏蔽信号再启动服务线程：所有线程继承屏蔽字，只有主线程的 sigwait
     // 能取到信号，服务的 accept/worker 线程不会被信号打断。
+#if !defined(_WIN32)
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
@@ -159,6 +180,7 @@ int main(int argc, char** argv) {
         std::cerr << "pthread_sigmask 失败\n";
         return 1;
     }
+#endif
 
     HttpServerConfig config;
     config.worker_threads = 4;
@@ -188,9 +210,13 @@ int main(int argc, char** argv) {
     });
 
     int signal_number = 0;
+#if defined(_WIN32)
+    signal_number = WaitForStopSignal();
+#else
     if (sigwait(&signals, &signal_number) != 0) {
         std::cerr << "sigwait 失败\n";
     }
+#endif
     const char* reason = (signal_number == SIGINT) ? "SIGINT" : "SIGTERM";
     std::cout << "[web_simple] 收到信号 " << reason << "\n";
     (void)stop_reason->Send(std::string(reason));

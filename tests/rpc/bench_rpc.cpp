@@ -16,7 +16,9 @@
 
 #include "rpc_test_support.hpp"
 
+#if !defined(_WIN32)
 #include <sys/resource.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -333,12 +335,15 @@ void BenchLegacy(const std::string& address, std::int64_t iterations) {
 }  // namespace
 
 int main() {
+#if !defined(_WIN32)
     // 前/后对比会连续建立上万条短连接，先把 fd 软上限抬到硬上限。
+    // Windows 没有 RLIMIT_NOFILE：句柄由系统按需分配，无需提升。
     rlimit file_limit{};
     if (getrlimit(RLIMIT_NOFILE, &file_limit) == 0) {
         file_limit.rlim_cur = file_limit.rlim_max;
         (void)setrlimit(RLIMIT_NOFILE, &file_limit);
     }
+#endif
     std::printf("# RPC 性能基准（%s）\n", __DATE__);
 
     rpc::ServerOptions server_options;

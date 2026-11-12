@@ -31,9 +31,15 @@ std::string NowStamp() {
     const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
                             now.time_since_epoch()) % 1000;
     std::tm local{};
+#if defined(_WIN32)
+    if (localtime_s(&local, &seconds) != 0) {
+        return {};
+    }
+#else
     if (localtime_r(&seconds, &local) == nullptr) {
         return {};
     }
+#endif
     char buffer[32];
     if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &local) == 0) {
         return {};

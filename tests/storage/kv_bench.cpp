@@ -23,8 +23,13 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
+#include "go2cpp/platform/file_io.hpp"
 #include "go2cpp/storage/kv.hpp"
 #include "memtable.hpp"
 
@@ -120,8 +125,17 @@ void BenchRandomAccess(std::uint64_t n) {
 }
 
 void BenchFsync(std::uint64_t n) {
-  const char* path = "/tmp/go2cpp_kv_fsync.tmp";
-  const int fd = ::open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+  // 临时目录按平台取（Windows 没有 /tmp）。
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "go2cpp_kv_fsync.tmp";
+  const std::string path_text = path.string();
+#if defined(_WIN32)
+  const int fd = ::_open(path_text.c_str(),
+                         _O_CREAT | _O_RDWR | _O_TRUNC | _O_BINARY,
+                         _S_IREAD | _S_IWRITE);
+#else
+  const int fd = ::open(path_text.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+#endif
   if (fd < 0) {
     std::printf("BENCH fsync: open failed\n");
     return;
@@ -132,19 +146,25 @@ void BenchFsync(std::uint64_t n) {
   samples.reserve(static_cast<std::size_t>(n));
   double total = 0;
   for (std::uint64_t i = 0; i < n; ++i) {
-    if (::pwrite(fd, buf, sizeof(buf), 0) != static_cast<ssize_t>(sizeof(buf))) {
+    if (go2cpp::platform::Pwrite(fd, buf, sizeof(buf), 0) !=
+        static_cast<ssize_t>(sizeof(buf))) {
       break;
     }
     const double t0 = NowNs();
-    if (::fdatasync(fd) != 0) {
+    if (go2cpp::platform::Fdatasync(fd) != 0) {
       break;
     }
     const double dt = NowNs() - t0;
     samples.push_back(dt);
     total += dt;
   }
+#if defined(_WIN32)
+  (void)::_close(fd);
+  (void)::_unlink(path_text.c_str());
+#else
   ::close(fd);
-  ::unlink(path);
+  ::unlink(path_text.c_str());
+#endif
   if (samples.empty()) {
     return;
   }
