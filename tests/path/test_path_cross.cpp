@@ -51,6 +51,8 @@
  */
 #include "go2cpp/path/filepath.hpp"
 
+#include "../common/temp_dir.hpp"
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -395,6 +397,93 @@ std::string CurrentDirectoryUtf8() {
 
 #endif  // _WIN32
 
+#if defined(_WIN32)
+// Non-ASCII cwd case. The root MUST be writable: %TEMP% is marked Medium
+// integrity by the DSH sandbox and is not writable for low-IL processes, so
+// building the directory directly under temp_directory_path() made both
+// mkdir and chdir fail while the assertions kept running against the
+// failure path. Use go2cpp_test::MakeTempDir (GO2CPP_TEST_TMP -> cwd ->
+// GetTempPathA) as the root; the directory NAMES stay non-ASCII, which is
+// the point of this case. Any environment failure prints "[skip]" and
+// returns instead of asserting against an empty path.
+void TestAbsNonAsciiCwd() {
+    // 0xE7 0x94 0xA8 0xE6 0x88 0xB7 = U+7528 U+6237 ("user"),
+    // 0xE6 0xB5 0x8B 0xE8 0xAF 0x95 = U+6D4B U+8BD5 ("test"),
+    // 0xE6 0x96 0x87 0xE4 0xBB 0xB6 = U+6587 U+4EF6 ("file").
+    const std::string kUser = "\xE7\x94\xA8\xE6\x88\xB7";
+    const std::string kTest = "\xE6\xB5\x8B\xE8\xAF\x95";
+    const std::string kFile = "\xE6\x96\x87\xE4\xBB\xB6.txt";
+
+    const std::string temp_root = go2cpp_test::MakeTempDir("cross-abs");
+    if (temp_root.empty()) {
+        std::printf(
+            "[skip] Abs non-ASCII cwd: no writable temp root "
+            "(GO2CPP_TEST_TMP/cwd/%%TEMP%%)\n");
+        return;
+    }
+    const std::filesystem::path dir =
+        std::filesystem::u8path(temp_root) /
+        std::filesystem::u8path(kUser +
+                                std::to_string(::GetCurrentProcessId())) /
+        std::filesystem::u8path(kTest);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::printf(
+            "[skip] Abs non-ASCII cwd: create_directories failed: %s\n",
+            ec.message().c_str());
+        std::filesystem::remove_all(std::filesystem::u8path(temp_root), ec);
+        return;
+    }
+    {
+        std::ofstream probe_file(dir / std::filesystem::u8path(kFile),
+                                 std::ios::binary);
+        probe_file << "utf8";
+        if (!probe_file.good()) {
+            std::printf("[skip] Abs non-ASCII cwd: probe file not writable\n");
+            std::filesystem::remove_all(std::filesystem::u8path(temp_root), ec);
+            return;
+        }
+    }
+    const std::filesystem::path previous = std::filesystem::current_path(ec);
+    if (ec) {
+        std::printf("[skip] Abs non-ASCII cwd: cannot read cwd\n");
+        std::filesystem::remove_all(std::filesystem::u8path(temp_root), ec);
+        return;
+    }
+    std::filesystem::current_path(dir, ec);
+    if (ec) {
+        std::printf("[skip] Abs non-ASCII cwd: chdir failed: %s\n",
+                    ec.message().c_str());
+        std::error_code restore_ec;
+        std::filesystem::current_path(previous, restore_ec);
+        std::filesystem::remove_all(std::filesystem::u8path(temp_root), ec);
+        return;
+    }
+
+    const std::string want_cwd = dir.u8string();
+    CheckEq(CurrentDirectoryUtf8(), want_cwd,
+            "cwd after switching to a non-ASCII directory");
+    std::string out;
+    std::string error;
+    CHECK(fp::Abs(kFile, &out, &error));
+    CheckEq(out, want_cwd + "\\" + kFile,
+            "Abs under non-ASCII cwd must keep the UTF-8 bytes");
+    CHECK(IsValidUtf8(out));
+    CHECK(out.find(kUser) != std::string::npos);
+    CHECK(out.find(kTest) != std::string::npos);
+    std::error_code exists_ec;
+    CHECK(std::filesystem::exists(std::filesystem::u8path(out), exists_ec) &&
+          !exists_ec);
+
+    std::filesystem::current_path(previous, ec);
+    if (ec) {
+        std::printf("[skip] Abs non-ASCII cwd: restore cwd failed\n");
+    }
+    std::filesystem::remove_all(std::filesystem::u8path(temp_root), ec);
+}
+#endif  // _WIN32
+
 void TestAbsUtf8() {
     std::string cwd;
     std::string error;
@@ -410,51 +499,7 @@ void TestAbsUtf8() {
             "Abs(\"\") must equal GetCurrentDirectoryW + UTF-8");
     CHECK(cwd.size() == expected_cwd.size());
 
-    // Non-ASCII cwd. 0xE7 0x94 0xA8 0xE6 0x88 0xB7 = U+7528 U+6237 ("user"),
-    // 0xE6 0xB5 0x8B 0xE8 0xAF 0x95 = U+6D4B U+8BD5 ("test"),
-    // 0xE6 0x96 0x87 0xE4 0xBB 0xB6 = U+6587 U+4EF6 ("file").
-    const std::string kUser = "\xE7\x94\xA8\xE6\x88\xB7";
-    const std::string kTest = "\xE6\xB5\x8B\xE8\xAF\x95";
-    const std::string kFile = "\xE6\x96\x87\xE4\xBB\xB6.txt";
-    const std::filesystem::path previous = std::filesystem::current_path();
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() /
-        std::filesystem::u8path(kUser +
-                                std::to_string(::GetCurrentProcessId())) /
-        std::filesystem::u8path(kTest);
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    CHECK(!ec);
-    {
-        std::ofstream probe_file(dir / std::filesystem::u8path(kFile),
-                                 std::ios::binary);
-        probe_file << "utf8";
-        CHECK(probe_file.good());
-    }
-    std::filesystem::current_path(dir, ec);
-    CHECK(!ec);
-
-    const std::string want_cwd = dir.u8string();
-    CheckEq(CurrentDirectoryUtf8(), want_cwd,
-            "cwd after switching to a non-ASCII directory");
-    std::string out;
-    CHECK(fp::Abs(kFile, &out, &error));
-    CheckEq(out, want_cwd + "\\" + kFile,
-            "Abs under non-ASCII cwd must keep the UTF-8 bytes");
-    CHECK(IsValidUtf8(out));
-    CHECK(out.find(kUser) != std::string::npos);
-    CHECK(out.find(kTest) != std::string::npos);
-    std::error_code exists_ec;
-    CHECK(std::filesystem::exists(std::filesystem::u8path(out), exists_ec) &&
-          !exists_ec);
-
-    std::filesystem::current_path(previous, ec);
-    CHECK(!ec);
-    std::filesystem::remove_all(
-        std::filesystem::temp_directory_path() /
-            std::filesystem::u8path(kUser +
-                                    std::to_string(::GetCurrentProcessId())),
-        ec);
+    TestAbsNonAsciiCwd();
 #else
     char buffer[4096];
     CHECK(::getcwd(buffer, sizeof(buffer)) != nullptr);
