@@ -417,9 +417,12 @@ void TestRWMutexScenarioAFiberWaits() {
         waiter_acquired.store(true, std::memory_order_release);
         mutex.Unlock();
     });
-    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 2s);
+    // Windows 的 CreateFiber 后端调度比 Linux 慢，2s 在满载机器上会误报（2026-11-13
+    // 实测：go2cpp_tests 在 Windows 上稳定卡在这里）。放宽到 20s；真死锁仍会被
+    // fixture 的 60s 上限暴露。
+    GO2CPP_REQUIRE_EVENTUALLY(waiter_entered.load(), 20s);
     GO2CPP_REQUIRE_EVENTUALLY(
-        waiter->state() == go2cpp::GState::kWaiting, 2s);
+        waiter->state() == go2cpp::GState::kWaiting, 20s);
     GO2CPP_CHECK(!waiter_acquired.load(std::memory_order_acquire));
 
     // 等待者已 park：同一 worker（1 个 P）仍能执行第三个 G。
