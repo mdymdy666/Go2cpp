@@ -1,0 +1,477 @@
+适用于 .NET Framework MSBuild 版本 17.14.40+3e7442088
+
+  go2cpp_log.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log.lib
+  go2cpp_error.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_error.lib
+  go2cpp_net_addr.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_net_addr.lib
+  go2cpp_platform.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_platform.lib
+  Auto build dll exports
+  go2cpp_reflect.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_reflect.lib
+  go2cpp_hash.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_hash.lib
+  go2cpp_fec_controller.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fec_controller.lib
+  go2cpp_reorder_histogram.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_reorder_histogram.lib
+  go2cpp_hook.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_hook.dll
+  go2cpp_frame.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_frame.lib
+  go2cpp_bento_capability.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_capability.lib
+  go2cpp_bwe_gcc.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bwe_gcc.lib
+  go2cpp_bento_error.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_error.lib
+  go2cpp_bento_transport.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_transport.lib
+  go2cpp_bento.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento.lib
+  go2cpp_bufio.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bufio.lib
+  bento_test_error.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_error.exe
+  test_capability.cpp
+  go2cpp_encoding.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_encoding.lib
+  go2cpp_fiber.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber.lib
+  bento_test_reflect.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_reflect.exe
+  bento_test_link_loopback.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_link_loopback.exe
+  bento_test_congestion.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_congestion.exe
+  bento_test_mqtt.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_mqtt.exe
+  bento_test_fec_adaptive.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_fec_adaptive.exe
+  bento_test_fast_retransmit.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_fast_retransmit.exe
+  bento_test_pmtud.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_pmtud.exe
+  bento_test_flow_control.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_flow_control.exe
+  bento_test_protocol_ack_time.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_protocol_ack_time.exe
+  bento_test_secure_injection.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_secure_injection.exe
+  bento_test_heartbeat.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_heartbeat.exe
+  bento_test_fec_codec.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_fec_codec.exe
+  bento_test_link_server.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_link_server.exe
+  bento_test_secure_link.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_secure_link.exe
+  bento_test_pairing.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_pairing.exe
+  bento_test_concurrent_send.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_concurrent_send.exe
+  bento_test_frame.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_frame.exe
+  go2cpp_bento_keystore.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_keystore.lib
+  bento_test_fec.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_fec.exe
+  bento_test_crypto.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_crypto.exe
+  bento_test_ipv6.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_ipv6.exe
+  bento_test_log_hook.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_log_hook.exe
+  bento_test_backoff.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_backoff.exe
+  test_rtt_pto.cpp
+  bento_test_session_control.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_session_control.exe
+  test_peer_hub.cpp
+  test_peer_hub_secure.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_peer_hub.cpp(19,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_peer_hub.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_peer_hub_secure.cpp(20,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_peer_hub_secure.vcxproj]
+  bento_test_conn_migration.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_conn_migration.exe
+  bento_test_session_table.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_session_table.exe
+  test_default_encryption.cpp
+  bento_test_coap.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_coap.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_default_encryption.cpp(18,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_default_encryption.vcxproj]
+  bento_test_stream_fragment.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_stream_fragment.exe
+  bento_test_stats_json.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_stats_json.exe
+  netem_probe.cpp
+  go2cpp_bento_session.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_session.lib
+  bento_test_bandwidth.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_bandwidth.exe
+  bento_bench_weaknet.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_bench_weaknet.exe
+  bento_test_token_pairing.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_token_pairing.exe
+  bento_test_transport.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_transport.exe
+  test_relay.cpp
+  test_tcp_proxy.cpp
+  bento_test_udp_batch.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_udp_batch.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_tcp_proxy.cpp(16,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_tcp_proxy.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_relay.cpp(23,10): error C1083: 无法打开包括文件: “dirent.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_relay.vcxproj]
+  bento_test_unreliable_dropstale.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_unreliable_dropstale.exe
+  go2cpp_scheduler.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_scheduler.lib
+  bento_test_session.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_session.exe
+  bento_test_bwe_gcc.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_bwe_gcc.exe
+  bento_test_video_fragment.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_video_fragment.exe
+  test_udp_transport.cpp
+  bento_test_x25519_handshake.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_x25519_handshake.exe
+  bento_test_x25519.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_x25519.exe
+  bento_test_zero_rtt.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_zero_rtt.exe
+  error_enhanced_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-error\Release\error_enhanced_test.exe
+  error_local_thread_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-error\Release\error_local_thread_test.exe
+  error_platform_ability_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-error\Release\error_platform_ability_test.exe
+  go2cpp_control_flow.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_control_flow.lib
+  go2cpp_container.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_container.lib
+  go2cpp_compress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_compress.lib
+  go2cpp_debug_event.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_debug_event.lib
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_capability.cpp(20,10): error C1083: 无法打开包括文件: “sys/resource.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_capability.vcxproj]
+  go2cpp_json.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json.lib
+  go2cpp_math.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_math.lib
+  go2cpp_rand.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rand.lib
+  go2cpp_path.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_path.lib
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\netem_probe.cpp(40,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_netem_probe.vcxproj]
+  test_keystore.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_keystore.cpp(26,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_keystore.vcxproj]
+  go2cpp_cache_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\Release\go2cpp_cache_demo.exe
+  go2cpp_cache_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_cache_bench.exe
+  go2cpp_cache_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_cache_test.exe
+  go2cpp_bufio_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bufio_test.exe
+  go2cpp_bufio_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bufio_stress.exe
+  go2cpp_compress_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_compress_cross_test.exe
+  go2cpp_config_watch_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_watch_test.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_udp_transport.cpp(33,10): error C1083: 无法打开包括文件: “dirent.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_udp_transport.vcxproj]
+  go2cpp_connection_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_connection_test.exe
+  go2cpp_context.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_context.lib
+  go2cpp_config.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config.lib
+  go2cpp_channel.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_channel.lib
+  go2cpp_sync.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sync.lib
+  go2cpp_relay_pipe.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_pipe.lib
+  go2cpp_future.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_future.lib
+  go2cpp_relay.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay.lib
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(129,27): error C2513: “const `anonymous-namespace'::DelayResult”: 在“=”前没有声明变量 [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(136,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(136,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(138,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(138,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(143,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(143,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+  go2cpp_io.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_io.lib
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(146,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(146,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(147,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(147,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(160,5): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(160,5): error C2143: 语法错误: 缺少“;”(在“{”的前面) [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_rtt_pto.cpp(163,42): error C2059: 语法错误:“.” [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_rtt_pto.vcxproj]
+  go2cpp_container_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_container_test.exe
+  go2cpp_encoding_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_encoding_test.exe
+  go2cpp_config_reflect_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_reflect_test.exe
+  go2cpp_config_registry_macro_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_registry_macro_test.exe
+  go2cpp_fec_controller_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fec_controller_test.exe
+  go2cpp_rpc.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rpc.lib
+  go2cpp_os.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_os.lib
+  go2cpp_frame_codec_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_frame_codec_test.exe
+  go2cpp_frame_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_frame_test.exe
+  go2cpp_network.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_network.lib
+  go2cpp_tunnel.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_tunnel.lib
+  go2cpp_hash_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_hash_test.exe
+  go2cpp_debug.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_debug.lib
+  go2cpp_hpack_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_hpack_test.exe
+  go2cpp_http2_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_http2_stress.exe
+  go2cpp_json_test_core_decimal.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_core_decimal.exe
+  go2cpp_json_test_deep_nesting.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_deep_nesting.exe
+  bench_tunnel.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bench_tunnel.exe
+  go2cpp_json_test_core_conversion.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_core_conversion.exe
+  go2cpp_json_test_escape.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_escape.exe
+  go2cpp_json_test_error_reflect_slim.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_error_reflect_slim.exe
+  go2cpp_json_test_integration.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_integration.exe
+  go2cpp_json_test_json_reader.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_json_reader.exe
+  go2cpp_json_test_k_inline_stack.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_k_inline_stack.exe
+  go2cpp_json_test_json_parser.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_json_parser.exe
+  go2cpp_json_test_json_scan.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_json_scan.exe
+  go2cpp_json_test_k_inline_vector.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_k_inline_vector.exe
+  go2cpp_json_test_number_contract.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_number_contract.exe
+  go2cpp_fiber_select_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_select_test.exe
+  go2cpp_bento_app.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_app.lib
+  go2cpp_json_test_number_dense.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_number_dense.exe
+  go2cpp_json_test_parse_view.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_parse_view.exe
+  go2cpp_json_test_reflect_cache.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_reflect_cache.exe
+  go2cpp_json_test_pointer.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_pointer.exe
+  go2cpp_json_test_scenarios.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_scenarios.exe
+  go2cpp_json_test_writer.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_writer.exe
+  go2cpp_json_test_stream.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_json_test_stream.exe
+  go2cpp_kv.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_kv.lib
+  go2cpp_log_buffer_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log_buffer_test.exe
+  test_backup.cpp
+  go2cpp_bento_http.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_http.lib
+  test_upload.cpp
+  test_zip.cpp
+  test_fetch.cpp
+  test_file_transfer.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_upload.cpp(10,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_upload.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_file_transfer.cpp(26,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_file_transfer.vcxproj]
+  go2cpp_metrics.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_metrics.lib
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_fetch.cpp(29,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_fetch.vcxproj]
+  go2cpp_log_rotate_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log_rotate_test.exe
+  test_command.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_command.cpp(27,10): error C1083: 无法打开包括文件: “dirent.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_command.vcxproj]
+  go2cpp_bento_socks.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_socks.lib
+  test_file_browser.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_file_browser.cpp(35,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_file_browser.vcxproj]
+  ws_server.cpp
+  go2cpp_kv_concurrent_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_kv_concurrent_test.exe
+  go2cpp_memcache_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_memcache_test.exe
+  go2cpp_media_bento_core.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_media_bento_core.lib
+  go2cpp_math_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_math_test.exe
+  go2cpp_kv_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_kv_test.exe
+  go2cpp_p2p.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_p2p.lib
+  go2cpp_kv_recovery_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_kv_recovery_test.exe
+  kv_bench.cpp
+  go2cpp_network_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_network_cross_test.exe
+  test_socks5.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_socks5.cpp(19,10): error C1083: 无法打开包括文件: “arpa/inet.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_socks5.vcxproj]
+  go2cpp_os_dir_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_os_dir_test.exe
+  go2cpp_distributed.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed.lib
+  go2cpp_metrics_prometheus_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_metrics_prometheus_bench.exe
+  go2cpp_metrics_prometheus_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_metrics_prometheus_test.exe
+  go2cpp_os_proc_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_os_proc_test.exe
+  go2cpp_os_platform_contract_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_os_platform_contract_test.exe
+  go2cpp_app.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_app.lib
+  go2cpp_bento_omni.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bento_omni.lib
+  go2cpp_metrics_endpoint_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_metrics_endpoint_test.exe
+  go2cpp_media.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_media.lib
+  bento_test_http_server.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_http_server.exe
+  go2cpp_os_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_os_test.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_backup_support.hpp(11,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_backup.vcxproj]
+  (编译源文件“../Go2Cpp-sync/tests/bento/test_backup.cpp”)
+  
+  go2cpp_io_backend_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_io_backend_full.exe
+  go2cpp_p2p_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_p2p_cross_test.exe
+  go2cpp_log_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log_demo.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\bento\test_backup_support.hpp(11,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\bento_test_zip.vcxproj]
+  go2cpp_log_config_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log_config_demo.exe
+  go2cpp_futex_mutex_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_futex_mutex_demo.exe
+  (编译源文件“../Go2Cpp-sync/tests/bento/test_zip.cpp”)
+  
+  go2cpp_park_wake_pair.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_park_wake_pair.exe
+  go2cpp_io_backend_basic_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_io_backend_basic_demo.exe
+  go2cpp_parking_condition_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_parking_condition_demo.exe
+  go2cpp_future_audit.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_future_audit.exe
+  go2cpp_future_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_future_full.exe
+  go2cpp_fiber_stack_limit_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_stack_limit_demo.exe
+  go2cpp_beginner_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_beginner_demo.exe
+  go2cpp_log_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_log_full.exe
+  go2cpp_future_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_future_demo.exe
+  go2cpp_fast_channel_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fast_channel_bench.exe
+  go2cpp_managed_pipeline_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_managed_pipeline_demo.exe
+  go2cpp_fd_manager_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fd_manager_demo.exe
+  main.cpp
+  go2cpp_fast_channel_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fast_channel_test.exe
+  go2cpp_fiber_sync_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_sync_demo.exe
+  go2cpp_http_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_http_demo.exe
+  go2cpp_error_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_error_full.exe
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\p2p_demo\main.cpp(28,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_p2p_demo.vcxproj]
+  go2cpp_control_flow_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_control_flow_demo.exe
+  go2cpp_debug_platform_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_debug_platform_test.exe
+  go2cpp_fmt_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fmt_demo.exe
+  go2cpp_http_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_http_full.exe
+  go2cpp_fd_manager_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fd_manager_full.exe
+  go2cpp_fiber_local_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_local_full.exe
+  go2cpp_io_backend_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_io_backend_demo.exe
+  go2cpp_debug_record_correctness.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_debug_record_correctness.exe
+  go2cpp_concurrency_fuzz.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_concurrency_fuzz.exe
+  go2cpp_concurrency_combinations.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_concurrency_combinations.exe
+  go2cpp_fmt_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fmt_full.exe
+  go2cpp_fiber_cross_platform.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_cross_platform.exe
+  go2cpp_config_center_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_center_demo.exe
+  go2cpp_dynamic_gmp_demo_new.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_dynamic_gmp_demo_new.exe
+  go2cpp_http2_state_desync_repro.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_http2_state_desync_repro.exe
+  go2cpp_context_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_context_full.exe
+  go2cpp_dynamic_gmp_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_dynamic_gmp_demo.exe
+  go2cpp_channel_concurrency.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_channel_concurrency.exe
+  go2cpp_fiber_local_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_fiber_local_demo.exe
+  go2cpp_channel_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_channel_demo.exe
+  go2cpp_context_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_context_demo.exe
+  go2cpp_distributed_random_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_random_test.exe
+  go2cpp_distributed_scenarios_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_scenarios_test.exe
+  go2cpp_distributed_cross_process_trace_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_cross_process_trace_test.exe
+  go2cpp_distributed_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_bench.exe
+  go2cpp_distributed_node_id_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_node_id_test.exe
+  go2cpp_distributed_transport_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_transport_test.exe
+  go2cpp_distributed_election_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_election_test.exe
+  go2cpp_distributed_registry_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_registry_test.exe
+  go2cpp_config_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_full.exe
+  go2cpp_metrics_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_metrics_test.exe
+  go2cpp_address_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_address_full.exe
+  go2cpp_errors_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_errors_demo.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\storage\kv_bench.cpp(26,10): error C1083: 无法打开包括文件: “unistd.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\go2cpp_kv_bench.vcxproj]
+  go2cpp_distributed_lock_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_lock_test.exe
+  go2cpp_distributed_concurrent_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_concurrent_test.exe
+  go2cpp_network_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_network_demo.exe
+  go2cpp_debug_module_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_debug_module_demo.exe
+  go2cpp_control_flow_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_control_flow_full.exe
+  go2cpp_dynamic_gmp_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_dynamic_gmp_full.exe
+  go2cpp_parking_condition_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_parking_condition_full.exe
+  go2cpp_context_rollback_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_context_rollback_demo.exe
+  go2cpp_address_bytearray_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_address_bytearray_demo.exe
+  go2cpp_config_center_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_center_full.exe
+  go2cpp_distributed_trace_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_distributed_trace_test.exe
+  go2cpp_parking_condition_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_parking_condition_stress.exe
+  go2cpp_path_filepath_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_path_filepath_test.exe
+  go2cpp_path_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_path_cross_test.exe
+E:\CodexWorkspace\Go2Cpp-sync\include\go2cpp\concurrency\core\parking_condition.hpp(271,32): warning C4324: “go2cpp::core::ParkingCondition”: 由于对齐说明符，结构被填充 [E:\CodexWorkspace\Go2Cpp-sync-build\go2cpp_bento_ws.vcxproj]
+  (编译源文件“../Go2Cpp-sync/src/bento/net/ws_server.cpp”)
+  
+  go2cpp_config_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_config_demo.exe
+  go2cpp_path_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_path_test.exe
+  app_test_frame_bits.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\app_test_frame_bits.exe
+  go2cpp_bytearray_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_bytearray_full.exe
+  go2cpp_platform_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_platform_cross_test.exe
+  go2cpp_platform_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_platform_test.exe
+  go2cpp_mixed_runtime_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_mixed_runtime_demo.exe
+  go2cpp_channel_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_channel_full.exe
+  go2cpp_primitives_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_primitives_stress.exe
+  go2cpp_primitives_cancel.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_primitives_cancel.exe
+  go2cpp_queue_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_queue_test.exe
+  go2cpp_rand_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rand_test.exe
+  go2cpp_rd_net.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rd_net.lib
+  go2cpp_reflect_crossplatform_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_reflect_crossplatform_test.exe
+  go2cpp_reflect_codec_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_reflect_codec_test.exe
+E:\CodexWorkspace\Go2Cpp-sync\include\go2cpp\bento\net\ws_server.hpp(406,30): error C2086: “std::vector<std::thread,std::allocator<std::thread>> go2cpp::bento::WsServer::m_workers”: 重定义 [E:\CodexWorkspace\Go2Cpp-sync-build\go2cpp_bento_ws.vcxproj]
+  (编译源文件“../Go2Cpp-sync/src/bento/net/ws_server.cpp”)
+  
+  bento_test_omni_server.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_omni_server.exe
+  go2cpp_relay_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_bench.exe
+  bento_test_omni_server_m1.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\bento_test_omni_server_m1.exe
+  go2cpp_relay_heartbeat_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_heartbeat_test.exe
+  go2cpp_relay_hub_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_hub_test.exe
+  go2cpp_relay_lease_90s_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_lease_90s_test.exe
+  go2cpp_relay_lease_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_lease_test.exe
+  go2cpp_relay_pipe_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_pipe_test.exe
+  go2cpp_relay_scenarios_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_relay_scenarios_test.exe
+  go2cpp_reorder_histogram_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_reorder_histogram_test.exe
+  go2cpp_resilience_platform_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_resilience_platform_test.exe
+  go2cpp_replay_core.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_replay_core.lib
+  go2cpp_resilience_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_resilience_test.exe
+  main.cpp
+  go2cpp_resource_history_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_resource_history_test.exe
+  go2cpp_resource_history_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_resource_history_stress.exe
+  main.cpp
+  go2cpp_rpc_protocol_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rpc_protocol_test.exe
+  go2cpp_rpc_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rpc_cross_test.exe
+  go2cpp_rpc_stream_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rpc_stream_test.exe
+  go2cpp_rpc_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_rpc_test.exe
+  go2cpp_runtime_basic_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_runtime_basic_demo.exe
+  bench_rpc.cpp
+  go2cpp_runtime_config_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_runtime_config_full.exe
+  go2cpp_runtime_config_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_runtime_config_demo.exe
+  go2cpp_runtime_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_runtime_demo.exe
+  go2cpp_scheduler_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_scheduler_demo.exe
+  go2cpp_runtime_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_runtime_full.exe
+  go2cpp_scheduler_queue_latency.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_scheduler_queue_latency.exe
+  go2cpp_scheduler_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_scheduler_full.exe
+  go2cpp_select_lockorder_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_select_lockorder_test.exe
+  go2cpp_scheduler_smoke.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_scheduler_smoke.exe
+  go2cpp_simulated_network_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_simulated_network_test.exe
+  go2cpp_so_manifest_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_so_manifest_test.exe
+  go2cpp_socket_debug_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_socket_debug_test.exe
+  go2cpp_sse_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sse_full.exe
+  go2cpp_sse_basic_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sse_basic_demo.exe
+  go2cpp_storage_audit_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_storage_audit_test.exe
+  go2cpp_state_matrix.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_state_matrix.exe
+  go2cpp_state_machine.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_state_machine.exe
+  go2cpp_storage_cross_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_storage_cross_test.exe
+  go2cpp_storage_features_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_storage_features_bench.exe
+  go2cpp_stream_state_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_stream_state_test.exe
+  go2cpp_strconv_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_strconv_demo.exe
+  go2cpp_stream_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\user\app\Release\go2cpp_stream_demo.exe
+  go2cpp_strconv_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_strconv_full.exe
+  go2cpp_streams_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_streams_demo.exe
+  go2cpp_streams_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_streams_full.exe
+  go2cpp_strings_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_strings_demo.exe
+  go2cpp_strings_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_strings_full.exe
+  go2cpp_sync_cancel_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sync_cancel_stress.exe
+  go2cpp_sync_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sync_demo.exe
+  go2cpp_sync_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_sync_full.exe
+  go2cpp_thread_policy_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_thread_policy_demo.exe
+  go2cpp_thread_policy_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_thread_policy_full.exe
+  go2cpp_time_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_time_demo.exe
+  go2cpp_timer_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_timer_stress.exe
+  go2cpp_time_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_time_full.exe
+  go2cpp_timer_full.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_timer_full.exe
+  go2cpp_timer_task_demo.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_timer_task_demo.exe
+  go2cpp_tls_alpn_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_tls_alpn_test.exe
+  go2cpp_tunnel_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_tunnel_test.exe
+  go2cpp_watch_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_watch_test.exe
+  go2cpp_windows_smoke_test.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_windows_smoke_test.exe
+  go_api_concurrency.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_concurrency.exe
+  go_api_crc32.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_crc32.exe
+  go_api_crypto_rand.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_crypto_rand.exe
+  main.cpp
+  main.cpp
+  go_api_flag.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_flag.exe
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\chat_server_simple\main.cpp(24,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_chat_server_simple.vcxproj]
+  go_api_net.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_net.exe
+  go2cpp_tests.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go2cpp_tests.exe
+  go_api_stress.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\go_api_stress.exe
+  media_test_codec.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_codec.exe
+  media_test_cross.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_cross.exe
+  media_test_degradation.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_degradation.exe
+  media_test_e2e.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_e2e.exe
+  media_test_frame.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_frame.exe
+  test_capture.cpp
+  media_test_jitter_buffer.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_jitter_buffer.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_capture.cpp(12,10): error C1083: 无法打开包括文件: “X11/Xlib.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_capture.vcxproj]
+  media_test_sfu.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_sfu.exe
+  media_test_signaling.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_signaling.exe
+  media_test_transport.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_transport.exe
+  p2p_bench.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_bench.exe
+  p2p_bench_fixed_tax.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_bench_fixed_tax.exe
+  p2p_bench_memory.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_bench_memory.exe
+  p2p_test_ice_switchover.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_ice_switchover.exe
+  p2p_test_p2p.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_p2p.exe
+  p2p_test_p2p_interprocess.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_p2p_interprocess.exe
+  p2p_test_peer_validation.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_peer_validation.exe
+E:\CodexWorkspace\Go2Cpp-sync\tests\rpc\bench_rpc.cpp(19,1): error C1083: 无法打开包括文件: “sys/resource.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\go2cpp_rpc_bench.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\chat_server_full\main.cpp(22,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_chat_server_full.vcxproj]
+  p2p_test_relay_refresh.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_relay_refresh.exe
+  logger.cpp
+  p2p_test_tcp_punch.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_tcp_punch.exe
+  p2p_test_stun.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\p2p_test_stun.exe
+  rd_net_test_cross_platform.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-rd-net\Release\rd_net_test_cross_platform.exe
+  rd_net_test_protocol.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-rd-net\Release\rd_net_test_protocol.exe
+  rd_net_test_event_loop.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-rd-net\Release\rd_net_test_event_loop.exe
+  rd_net_test_reliability.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-rd-net\Release\rd_net_test_reliability.exe
+  rd_net_test_socket.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\tests-rd-net\Release\rd_net_test_socket.exe
+  tunnel_client.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\tunnel-client.exe
+  tunnel_server.vcxproj -> E:\CodexWorkspace\Go2Cpp-sync-build\Release\tunnel-server.exe
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\web_server_full\main.cpp(23,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_web_server_full.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\chat_server_full\logger.cpp(50,9): error C3861: “localtime_r”: 找不到标识符 [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_chat_server_full.vcxproj]
+  正在生成代码...
+  logger.cpp
+  test_h264.cpp
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_h264.cpp(21,10): error C1083: 无法打开包括文件: “sys/wait.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_h264.vcxproj]
+  test_render.cpp
+test_audio.obj : error LNK2019: 无法解析的外部符号 "char const * __cdecl go2cpp::media::AudioCodecName(enum go2cpp::media::AudioCodec)" (?AudioCodecName@media@go2cpp@@YAPEBDW4AudioCodec@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "bool __cdecl go2cpp::media::ParseAudioCodec(char const *,enum go2cpp::media::AudioCodec *)" (?ParseAudioCodec@media@go2cpp@@YA_NPEBDPEAW4AudioCodec@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "unsigned char __cdecl go2cpp::media::DefaultAudioPayloadType(enum go2cpp::media::AudioCodec)" (?DefaultAudioPayloadType@media@go2cpp@@YAEW4AudioCodec@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: int __cdecl go2cpp::media::AudioFormat::EffectiveFramesPerPacket(void)const " (?EffectiveFramesPerPacket@AudioFormat@media@go2cpp@@QEBAHXZ)，函数 "public: int __cdecl go2cpp::media::AudioFormat::BytesPerPacket(void)const " (?BytesPerPacket@AudioFormat@media@go2cpp@@QEBAHXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: int __cdecl go2cpp::media::AudioFormat::PacketDurationUs(void)const " (?PacketDurationUs@AudioFormat@media@go2cpp@@QEBAHXZ)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::AudioFormat::Valid(void)const " (?Valid@AudioFormat@media@go2cpp@@QEBA_NXZ)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::AudioFrame::Valid(void)const " (?Valid@AudioFrame@media@go2cpp@@QEBA_NXZ)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned __int64 __cdecl go2cpp::media::AudioFrame::Checksum(void)const " (?Checksum@AudioFrame@media@go2cpp@@QEBA_KXZ)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: static unsigned __int64 __cdecl go2cpp::media::AudioFrame::ChecksumBytes(unsigned char const *,unsigned __int64)" (?ChecksumBytes@AudioFrame@media@go2cpp@@SA_KPEBE_K@Z)，函数 "void __cdecl `anonymous namespace'::OnUdpPacket(void *,struct go2cpp::media::AudioRtpPacket const &,unsigned __int64)" (?OnUdpPacket@?A0x8c1c6496@@YAXPEAXAEBUAudioRtpPacket@media@go2cpp@@_K@Z) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: double __cdecl go2cpp::media::AudioFrame::Rms(void)const " (?Rms@AudioFrame@media@go2cpp@@QEBANXZ)，函数 "void __cdecl `anonymous namespace'::TestFormatAndFrame(void)" (?TestFormatAndFrame@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "class std::unique_ptr<class go2cpp::media::AudioEncoder,struct std::default_delete<class go2cpp::media::AudioEncoder> > __cdecl go2cpp::media::CreateAudioEncoder(struct go2cpp::media::AudioEncoderConfig const &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?CreateAudioEncoder@media@go2cpp@@YA?AV?$unique_ptr@VAudioEncoder@media@go2cpp@@U?$default_delete@VAudioEncoder@media@go2cpp@@@std@@@std@@AEBUAudioEncoderConfig@12@PEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@4@@Z)，函数 "void __cdecl `anonymous namespace'::TestCodecLatency(void)" (?TestCodecLatency@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "class std::unique_ptr<class go2cpp::media::AudioDecoder,struct std::default_delete<class go2cpp::media::AudioDecoder> > __cdecl go2cpp::media::CreateAudioDecoder(enum go2cpp::media::AudioCodec,struct go2cpp::media::AudioFormat const &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?CreateAudioDecoder@media@go2cpp@@YA?AV?$unique_ptr@VAudioDecoder@media@go2cpp@@U?$default_delete@VAudioDecoder@media@go2cpp@@@std@@@std@@W4AudioCodec@12@AEBUAudioFormat@12@PEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@4@@Z)，函数 "void __cdecl `anonymous namespace'::TestG711(void)" (?TestG711@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::EncodeRtpHeader(struct go2cpp::media::RtpHeader const &,unsigned char *)" (?EncodeRtpHeader@media@go2cpp@@YAXAEBURtpHeader@12@PEAE@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "bool __cdecl go2cpp::media::DecodeRtpHeader(unsigned char const *,unsigned __int64,struct go2cpp::media::RtpHeader *)" (?DecodeRtpHeader@media@go2cpp@@YA_NPEBE_KPEAURtpHeader@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestRtpHeader(void)" (?TestRtpHeader@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::AudioRtpPacketizer::AudioRtpPacketizer(unsigned int,unsigned char,unsigned short,unsigned __int64)" (??0AudioRtpPacketizer@media@go2cpp@@QEAA@IEG_K@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: int __cdecl go2cpp::media::AudioRtpPacketizer::Packetize(unsigned char const *,unsigned __int64,unsigned int,class std::vector<struct go2cpp::media::AudioRtpPacket,class std::allocator<struct go2cpp::media::AudioRtpPacket> > *)" (?Packetize@AudioRtpPacketizer@media@go2cpp@@QEAAHPEBE_KIPEAV?$vector@UAudioRtpPacket@media@go2cpp@@V?$allocator@UAudioRtpPacket@media@go2cpp@@@std@@@std@@@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::AudioRtpReassembler::AudioRtpReassembler(void)" (??0AudioRtpReassembler@media@go2cpp@@QEAA@XZ)，函数 "void __cdecl `anonymous namespace'::TestInProcessLatency(void)" (?TestInProcessLatency@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::AudioRtpReassembler::AudioRtpReassembler(struct go2cpp::media::AudioRtpReassembler::Config const &)" (??0AudioRtpReassembler@media@go2cpp@@QEAA@AEBUConfig@012@@Z)，函数 "void __cdecl `anonymous namespace'::TestPacketizeReassemble(void)" (?TestPacketizeReassemble@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: void __cdecl go2cpp::media::AudioRtpReassembler::Push(struct go2cpp::media::AudioRtpPacket const &,unsigned __int64,class std::vector<struct go2cpp::media::ReassembledAudio,class std::allocator<struct go2cpp::media::ReassembledAudio> > *)" (?Push@AudioRtpReassembler@media@go2cpp@@QEAAXAEBUAudioRtpPacket@23@_KPEAV?$vector@UReassembledAudio@media@go2cpp@@V?$allocator@UReassembledAudio@media@go2cpp@@@std@@@std@@@Z)，函数 "void __cdecl `anonymous namespace'::TestInProcessLatency(void)" (?TestInProcessLatency@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: void __cdecl go2cpp::media::AudioRtpReassembler::OnTimer(unsigned __int64)" (?OnTimer@AudioRtpReassembler@media@go2cpp@@QEAAX_K@Z)，函数 "void __cdecl `anonymous namespace'::TestPacketizeReassemble(void)" (?TestPacketizeReassemble@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::AudioJitterBuffer::AudioJitterBuffer(struct go2cpp::media::AudioJitterBufferConfig const &)" (??0AudioJitterBuffer@media@go2cpp@@QEAA@AEBUAudioJitterBufferConfig@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestJitterBuffer(void)" (?TestJitterBuffer@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::AudioJitterBuffer::Push(struct go2cpp::media::AudioRtpPacket const &,unsigned __int64)" (?Push@AudioJitterBuffer@media@go2cpp@@QEAA_NAEBUAudioRtpPacket@23@_K@Z)，函数 "void __cdecl `anonymous namespace'::TestJitterBuffer(void)" (?TestJitterBuffer@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: enum go2cpp::media::JitterPopResult __cdecl go2cpp::media::AudioJitterBuffer::Pop(struct go2cpp::media::AudioRtpPacket *,unsigned __int64)" (?Pop@AudioJitterBuffer@media@go2cpp@@QEAA?AW4JitterPopResult@23@PEAUAudioRtpPacket@23@_K@Z)，函数 "void __cdecl `anonymous namespace'::TestJitterBuffer(void)" (?TestJitterBuffer@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::UdpAudioSender::UdpAudioSender(class go2cpp::media::AudioRtpPacketizer const &)" (??0UdpAudioSender@media@go2cpp@@QEAA@AEBVAudioRtpPacketizer@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::UdpAudioSender::~UdpAudioSender(void)" (??1UdpAudioSender@media@go2cpp@@QEAA@XZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::UdpAudioSender::Open(unsigned short,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?Open@UdpAudioSender@media@go2cpp@@QEAA_NGPEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned short __cdecl go2cpp::media::UdpAudioSender::local_port(void)const " (?local_port@UdpAudioSender@media@go2cpp@@QEBAGXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::UdpAudioSender::SendPayload(unsigned char const *,unsigned __int64,unsigned int)" (?SendPayload@UdpAudioSender@media@go2cpp@@QEAA_NPEBE_KI@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned __int64 __cdecl go2cpp::media::UdpAudioSender::datagrams(void)const " (?datagrams@UdpAudioSender@media@go2cpp@@QEBA_KXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned __int64 __cdecl go2cpp::media::UdpAudioSender::failures(void)const " (?failures@UdpAudioSender@media@go2cpp@@QEBA_KXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::UdpAudioReceiver::UdpAudioReceiver(void (__cdecl*)(void *,struct go2cpp::media::AudioRtpPacket const &,unsigned __int64),void *)" (??0UdpAudioReceiver@media@go2cpp@@QEAA@P6AXPEAXAEBUAudioRtpPacket@12@_K@Z0@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::UdpAudioReceiver::~UdpAudioReceiver(void)" (??1UdpAudioReceiver@media@go2cpp@@QEAA@XZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: bool __cdecl go2cpp::media::UdpAudioReceiver::Open(class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?Open@UdpAudioReceiver@media@go2cpp@@QEAA_NPEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned short __cdecl go2cpp::media::UdpAudioReceiver::local_port(void)const " (?local_port@UdpAudioReceiver@media@go2cpp@@QEBAGXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: int __cdecl go2cpp::media::UdpAudioReceiver::Pump(int,int)" (?Pump@UdpAudioReceiver@media@go2cpp@@QEAAHHH@Z)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned __int64 __cdecl go2cpp::media::UdpAudioReceiver::datagrams(void)const " (?datagrams@UdpAudioReceiver@media@go2cpp@@QEBA_KXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: unsigned __int64 __cdecl go2cpp::media::UdpAudioReceiver::malformed(void)const " (?malformed@UdpAudioReceiver@media@go2cpp@@QEBA_KXZ)，函数 "void __cdecl `anonymous namespace'::TestUdpLoopback(void)" (?TestUdpLoopback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "class std::unique_ptr<class go2cpp::media::AudioSink,struct std::default_delete<class go2cpp::media::AudioSink> > __cdecl go2cpp::media::CreatePulseAudioSink(struct go2cpp::media::AudioSinkConfig const &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?CreatePulseAudioSink@media@go2cpp@@YA?AV?$unique_ptr@VAudioSink@media@go2cpp@@U?$default_delete@VAudioSink@media@go2cpp@@@std@@@std@@AEBUAudioSinkConfig@12@PEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@4@@Z)，函数 "void __cdecl `anonymous namespace'::TestPulsePlayback(void)" (?TestPulsePlayback@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "class std::unique_ptr<class go2cpp::media::AudioSink,struct std::default_delete<class go2cpp::media::AudioSink> > __cdecl go2cpp::media::CreateNullAudioSink(struct go2cpp::media::AudioFormat const &)" (?CreateNullAudioSink@media@go2cpp@@YA?AV?$unique_ptr@VAudioSink@media@go2cpp@@U?$default_delete@VAudioSink@media@go2cpp@@@std@@@std@@AEBUAudioFormat@12@@Z)，函数 "void __cdecl `anonymous namespace'::TestInProcessLatency(void)" (?TestInProcessLatency@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "unsigned char __cdecl go2cpp::media::detail::UlawEncodeBaseline(short)" (?UlawEncodeBaseline@detail@media@go2cpp@@YAEF@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\web_server_simple\main.cpp(23,10): error C1083: 无法打开包括文件: “pthread.h”: No such file or directory [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_web_server_simple.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "unsigned char __cdecl go2cpp::media::detail::UlawEncodeTable(short)" (?UlawEncodeTable@detail@media@go2cpp@@YAEF@Z)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "short __cdecl go2cpp::media::detail::UlawDecodeTable(unsigned char)" (?UlawDecodeTable@detail@media@go2cpp@@YAFE@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::UlawEncodeBlock(short const *,unsigned __int64,unsigned char *)" (?UlawEncodeBlock@detail@media@go2cpp@@YAXPEBF_KPEAE@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::UlawDecodeBlock(unsigned char const *,unsigned __int64,short *)" (?UlawDecodeBlock@detail@media@go2cpp@@YAXPEBE_KPEAF@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "enum go2cpp::media::detail::AudioKernelLevel __cdecl go2cpp::media::detail::SelectedAudioKernel(void)" (?SelectedAudioKernel@detail@media@go2cpp@@YA?AW4AudioKernelLevel@123@XZ)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "char const * __cdecl go2cpp::media::detail::AudioKernelName(enum go2cpp::media::detail::AudioKernelLevel)" (?AudioKernelName@detail@media@go2cpp@@YAPEBDW4AudioKernelLevel@123@@Z)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::UlawEncodeBlockSimd(short const *,unsigned __int64,unsigned char *)" (?UlawEncodeBlockSimd@detail@media@go2cpp@@YAXPEBF_KPEAE@Z)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::UlawEncodeBlockScalar(short const *,unsigned __int64,unsigned char *)" (?UlawEncodeBlockScalar@detail@media@go2cpp@@YAXPEBF_KPEAE@Z)，函数 "void __cdecl `anonymous namespace'::TestBench(void)" (?TestBench@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::ResampleLinearScalar(short const *,int,int,short *,int,int,int)" (?ResampleLinearScalar@detail@media@go2cpp@@YAXPEBFHHPEAFHHH@Z)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "void __cdecl go2cpp::media::detail::ResampleLinearSimd(short const *,int,int,short *,int,int,int)" (?ResampleLinearSimd@detail@media@go2cpp@@YAXPEBFHHPEAFHHH@Z)，函数 "void __cdecl `anonymous namespace'::TestAudioSimd(void)" (?TestAudioSimd@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: __cdecl go2cpp::media::AudioSession::~AudioSession(void)" (??1AudioSession@media@go2cpp@@QEAA@XZ)，函数 "public: __cdecl std::unique_ptr<class go2cpp::media::AudioSession,struct std::default_delete<class go2cpp::media::AudioSession> >::~unique_ptr<class go2cpp::media::AudioSession,struct std::default_delete<class go2cpp::media::AudioSession> >(void)" (??1?$unique_ptr@VAudioSession@media@go2cpp@@U?$default_delete@VAudioSession@media@go2cpp@@@std@@@std@@QEAA@XZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: static class std::unique_ptr<class go2cpp::media::AudioSession,struct std::default_delete<class go2cpp::media::AudioSession> > __cdecl go2cpp::media::AudioSession::Create(struct go2cpp::media::AudioSessionConfig const &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > *)" (?Create@AudioSession@media@go2cpp@@SA?AV?$unique_ptr@VAudioSession@media@go2cpp@@U?$default_delete@VAudioSession@media@go2cpp@@@std@@@std@@AEBUAudioSessionConfig@23@PEAV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@5@@Z)，函数 "void __cdecl `anonymous namespace'::TestSession(void)" (?TestSession@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: int __cdecl go2cpp::media::AudioSession::Run(int)" (?Run@AudioSession@media@go2cpp@@QEAAHH@Z)，函数 "void __cdecl `anonymous namespace'::TestSession(void)" (?TestSession@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: char const * __cdecl go2cpp::media::AudioSession::encoder_name(void)const " (?encoder_name@AudioSession@media@go2cpp@@QEBAPEBDXZ)，函数 "void __cdecl `anonymous namespace'::TestSession(void)" (?TestSession@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+test_audio.obj : error LNK2019: 无法解析的外部符号 "public: char const * __cdecl go2cpp::media::AudioSession::sink_name(void)const " (?sink_name@AudioSession@media@go2cpp@@QEBAPEBDXZ)，函数 "void __cdecl `anonymous namespace'::TestSession(void)" (?TestSession@?A0x8c1c6496@@YAXXZ) 中引用了该符号 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync-build\Release\media_test_audio.exe : fatal error LNK1120: 55 个无法解析的外部命令 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_audio.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\user\modules\app\web_server_full\logger.cpp(34,9): error C3861: “localtime_r”: 找不到标识符 [E:\CodexWorkspace\Go2Cpp-sync-build\user\modules\app\go2cpp_web_server_full.vcxproj]
+  正在生成代码...
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_render.cpp(72,7): error C2039: "setenv": 不是 "`global namespace'" 的成员 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_render.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_render.cpp(72,7): error C3861: “setenv”: 找不到标识符 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_render.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_render.cpp(126,7): error C2039: "setenv": 不是 "`global namespace'" 的成员 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_render.vcxproj]
+E:\CodexWorkspace\Go2Cpp-sync\tests\media\test_render.cpp(126,7): error C3861: “setenv”: 找不到标识符 [E:\CodexWorkspace\Go2Cpp-sync-build\media_test_render.vcxproj]
