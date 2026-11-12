@@ -1157,3 +1157,18 @@ G1/G2/G3/G4 全部完成，下一步 G6（DTLS + use_srtp）。
 **剩余 Windows 失败（5）**：pc_test（并发竞争，单跑 121/0 PASS）、storage_cross、
 go2cpp_tests（scheduler watchdog 20s 仍不够）、p2p_ice_switchover、
 p2p_p2p_interprocess（SKIP）。
+
+---
+
+## 本轮（L55 · 2026-11-13 01:10）
+
+**B-1 platform 第 3 次审查：连续两轮无 P1 → 判定收敛**。6 条 P2 转 backlog：
+CreateSocket 失败不写 errno、int 垫片（socket_option.hpp:91、p2p/transport.cpp:89）、
+WaitFd 的 fd=-1 假超时、ftruncate 未同步 errno 修复、dirent ANSI 代码页、SetCloExec fastfail。
+**事实纠正**：platform **没有** WriteV 接口（A3 的 WriteV 是 tunnel::TcpConn 实现）。
+
+**go2cpp_tests 的 Windows watchdog：已确认是调度器真 bug，不是超时太短**。
+修复链：join target cancellation 降为日志（ffe84d2）→ test_locks 26 处 2s→20s（a51e3d7）→
+硬编码 +5s 循环 7 处→25s（facc0f8）→ **仍超时**（test_locks.cpp:423 的 waiter_entered 20s 不置位）。
+结论：Windows CreateFiber 后端下 spawn 的 G **从未被调度**（17a43cc 引入的 fiber 后端），
+Linux 全过。**不是调测试参数能解决的**，需专门排查 fiber 调度器的 yield 协议。
