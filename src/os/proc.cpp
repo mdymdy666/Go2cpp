@@ -829,6 +829,16 @@ struct ChildPlan final {
         ChildFail(error_fd);
     }
 
+    // 子进程 exec 前恢复 SIGPIPE 的默认处置：`FdChannel` 为避免「写断管即被杀」
+    // 在父进程做了进程级 SIG_IGN（channel.cpp），而 SIG_IGN 会被 execve 继承，
+    // 改变子进程「写断管即退出」的语义（A4 新问题1）。只恢复 SIGPIPE，不动
+    // 其他信号（调用方可能显式设置了 handler）。
+    {
+        struct sigaction dfl {};
+        dfl.sa_handler = SIG_DFL;
+        ::sigemptyset(&dfl.sa_mask);
+        (void)::sigaction(SIGPIPE, &dfl, nullptr);
+    }
     (void)::syscall(SYS_execve, plan.exec_path, plan.argv, plan.envp);
     ChildFail(error_fd);
 }
