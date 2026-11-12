@@ -709,6 +709,12 @@ void ReliableChannel::OnAck(const AckState& ack) {
         m_sack_evidence = 0;
         m_in_fast_recovery = false;
         m_pto_recovery = false;
+        // RFC 6298 §5：收到新 ACK 说明链路仍然通，所有在途消息的退避计数清零。
+        // 旧实现从不重置 retransmits，一次伪超时后该消息的 PTO 永久 2^n 膨胀
+        // （A4 新①；bento/net 全树无 `retransmits = 0`）。
+        for (Outgoing& inflight : m_inflight) {
+            inflight.retransmits = 0;
+        }
         // 位图锚点前移：旧 SACK 记录以旧 ack_seq 为基准，落在新锚点之前的
         // 项已经等价于累积确认，可以丢弃；但**不能全清**——扩展块可能报得
         // 比新锚点更远（例如 ack_seq 从 1 跳到 50 而块覆盖 100..150），
@@ -856,15 +862,19 @@ bool ReliableChannel::TryFastRetransmit(bool ack_progressed, std::size_t new_sac
                 if (now_ms >= head.last_send_ms && now_ms - head.last_send_ms < interval) {
                     return false;
                 }
+                // 先发再计数：物理发送失败（sink 返回 false）既不是重传、也不能置
+                // ever_retransmitted——否则 :990 的 Karn 判断会把这个「从未发出」
+                // 的消息永久排除在 RTT 采样之外（A4 新①，违 RFC 6298 §5）。
+                if (!SendNow(head, true, now_ms)) {
+                    head.last_send_ms = now_ms;
+                    return true;
+                }
                 ++head.retransmits;
                 head.ever_retransmitted = true;
                 ++m_stats.fast_retransmits;
                 ++m_stats.retransmits;
                 m_cc.NoteRetransmit();
                 m_bandwidth.OnLoss(now_ms, 1);
-                if (!SendNow(head, true, now_ms)) {
-                    head.last_send_ms = now_ms;
-                }
                 return true;
             }
         }
