@@ -885,6 +885,21 @@ keepalive 只在 Recv 驱动、Connect 无锁读 `m_local_candidates`、kRelayed
 
 ---
 
+## 本轮（L40 · 2026-11-12 16:55）—— 主线 A4 第二轮
+
+**并行（8 个 agent 满员）**：
+- SIMD 专题 5 个（调研 / Vector+缓存专项 / tools / kv / logging）；
+- A4 第 2~3 轮 3 个：rpc 第 2 轮（验证 5 条 P2 + 流式 sequence 回绕）、
+  platform 第 2 轮（验证 6 条 P1/P2 + SocketHandle/时钟）、
+  concurrency 第 3 轮（验证 P2×2 + 无缓冲 channel 的丢唤醒/ABA，若再无线索即判收敛）。
+
+**本机限制**：`network P0-1`（WSAPoll 快照内 socket 全关 → 剔除重试）**未修**——
+该文件是 Windows 专用，本机无 Windows 构建环境，按「必须实际验证」规则不提交未验证改动，记入 backlog。
+
+**A4 累计**：13 模块已审、**23 个 P0/P1 已修**。
+
+---
+
 ## 当前状态
 
 - **HEAD**：见 git log 最新（L02 末 `d3631b9` + 本轮 commit）。
