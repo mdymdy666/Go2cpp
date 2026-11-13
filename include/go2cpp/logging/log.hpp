@@ -560,7 +560,6 @@ private:
     std::atomic<std::size_t> m_flush_count{0};  ///< 累计刷新批次数；FlushBatch 递增，诊断接口读取
 };
 
-/** @brief 写入普通文件的 Sink，使用互斥锁保护流对象。 */
 /**
  * @brief 写入普通文件的 Sink，使用互斥锁保护流对象。
  *
@@ -600,7 +599,6 @@ protected:
     std::ofstream* m_file_stream{nullptr};
 };
 
-/** @brief 达到容量上限后滚动备份文件的文件 Sink。 */
 /**
  * @brief 达到容量上限后滚动备份文件的文件 Sink。
  *
@@ -876,7 +874,6 @@ private:
     std::vector<std::unique_ptr<const std::vector<LogItemWorker::ptr>>> m_worker_versions;
 };
 
-/** @brief 全局 Logger 注册表及默认输出配置管理器。 */
 /**
  * @brief 全局 Logger 注册表及默认输出配置管理器。
  *

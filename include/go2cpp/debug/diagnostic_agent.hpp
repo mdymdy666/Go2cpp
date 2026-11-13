@@ -347,13 +347,19 @@ public:
     DiagnosticAgent& operator=(const DiagnosticAgent&) = delete;
 
     /**
-     * @brief 启动 Doctor（创建接收/执行线程并启动 transport）。
+     * @brief 启动 Doctor（创建接收/执行线程）。
+     * @param config 配置；默认 Unix socket。
+     * @return 已运行或本次启动成功返回 true。
+     */
+    bool Start(const DiagnosticAgentConfig& config = {});
+
+    /**
+     * @brief 启动 Doctor 并注入 `transport` 实现。
      * @param config 配置；默认 Unix socket。
      * @param transport 可选的传输实现；空表示按 `config.socket_path` 建
      *        Unix socket。必须在 `Start()` 前设置。
      * @return 已运行或本次启动成功返回 true。
      */
-    bool Start(const DiagnosticAgentConfig& config = {});
     bool Start(const DiagnosticAgentConfig& config,
                std::shared_ptr<DiagnosticTransport> transport);
     void Stop();

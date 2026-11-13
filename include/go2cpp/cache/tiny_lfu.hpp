@@ -166,7 +166,6 @@ public:
      * @param value [in] 值，按值移交。
      * @param weight [in] 权重，默认 1；容量按条数计算，权重只用于统计。
      *
-     * @return 无返回值。
      *
      * ## 定位
      * 唯一写入路径。漏调 TrimWindow 会让 window 无界增长；漏更新 weight_ 会让统计失真。
@@ -403,7 +402,7 @@ private:
      * @param candidate [in] 待准入条目，裸指针——**所有权可能在本函数内销毁**（拒绝分支），调用方不得再用。
      * @param promote [in] true 进 protected（来自 window 晋升），false 进 probation（window 淘汰降级）。
      *
-     * @return 无返回值；被拒绝时条目已被销毁并计入 rejection。
+     * @note 被拒绝时条目已被销毁并计入 rejection。
      *
      * ## 定位
      * 唯一的准入裁判，W-TinyLFU 的核心决策点。比较方向写反或在满容量时仍插入，会让缓存超过主缓存上限或把热数据拒之门外。

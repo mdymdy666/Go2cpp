@@ -174,7 +174,7 @@ inline SocketHandle CreateSocket(int family, int type, int protocol) noexcept {
  * @brief 关闭 socket 句柄（POSIX `close` / Windows `closesocket`）。
  *
  * @param fd [in] socket 句柄；`kInvalidSocket` 时安全忽略（幂等）。
- * @return 无。关闭失败不报告：调用方通常在析构/清理路径，已无法补救；
+ * @note 关闭失败不报告：调用方通常在析构/清理路径，已无法补救；
  *         需要诊断时在调用前自行检查 `IsValidSocket`。
  */
 inline void CloseSocket(SocketHandle fd) noexcept {

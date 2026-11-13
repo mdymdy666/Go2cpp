@@ -182,7 +182,6 @@ inline constexpr int kSeekEnd = 2;
 // 接口族（Go 用隐式接口，C++ 用抽象基类）
 // ============================================================================
 
-/** @brief 对应 `io.Reader`。 */
 /**
  * @brief 对应 `io.Reader`。
  *
@@ -201,7 +200,6 @@ public:
     virtual ReadResult Read(char* buffer, std::size_t size) = 0;
 };
 
-/** @brief 对应 `io.Writer`。 */
 /**
  * @brief 对应 `io.Writer`。
  *

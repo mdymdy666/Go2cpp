@@ -562,8 +562,6 @@ inline ErrorPtr NewOpError(std::string op, std::string net, std::string addr,
  * @param net [in] 网络类型。
  * @param addr [in] 地址文本。
  * @param cause [in] 底层原因；可为空。
- * @param code [in] 覆盖码；用于哨兵错误（`ErrDeadlineExceeded` 的码是
- *        `kUnknown`）需要保留「超时/关闭」语义的场合。
  * @return 非空 `ErrorPtr`（动态类型 `OpError`）。
  */
 inline ErrorPtr NewOpError(std::string op, std::string net, std::string addr,

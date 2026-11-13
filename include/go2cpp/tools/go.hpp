@@ -207,7 +207,6 @@ inline Scheduler& default_scheduler(std::size_t processor_count) {
 
 // 停止默认调度器中的工作线程；已提交任务仍遵守 Scheduler 的排空规则。
 // 之后再次调用 go() 会创建新的默认 Scheduler；不要继续使用旧引用提交任务。
-/** @brief 停止默认调度器并等待其工作线程退出。 */
 /**
  * @brief 停止默认调度器并等待工作线程退出。
  *
@@ -428,9 +427,6 @@ public:
      * @brief 将 Fiber 提交到指定调度器。
      * @param scheduler 目标调度器。
      * @return 成功提交的任务句柄；已绑定其他调度器或提交失败返回空值。
-     */
-    /**
-     * @brief 将 Fiber 提交到指定调度器。
      *
      * ## 步骤
      * step1. 持锁检查是否已绑定到别的调度器，是则拒绝；

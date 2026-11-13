@@ -37,7 +37,6 @@
 
 namespace go2cpp::net {
 
-/** @brief 增量分帧器。Feed 可以一次输入多帧，take_frames 取出完整帧。 */
 /**
  * @brief 增量分帧器。Feed 可以一次输入多帧，take_frames 取出完整帧。
  *

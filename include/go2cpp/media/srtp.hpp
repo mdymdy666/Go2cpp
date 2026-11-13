@@ -143,7 +143,7 @@ constexpr bool IsSrtpAesCmProfile(SrtpProfile profile) noexcept {
  * @param input [in] 16 字节明文块；不可为 `nullptr`。
  * @param output [out] 16 字节密文；可与 `input` 重叠（先读入局部再写）。
  *
- * @return 无；失败路径不存在（指针违约是调用方 bug，不做运行时检查）。
+ * @note 失败路径不存在（指针违约是调用方 bug，不做运行时检查）。
  *
  * ## 定位
  * AES-CM 与 KDF 的唯一块函数。实现错误会同时破坏 B.2（keystream）与 B.3
@@ -167,7 +167,7 @@ void SrtpAes128EncryptBlock(const std::uint8_t key[16], const std::uint8_t input
  * @param data_size [in] 数据字节数；0 合法（HMAC 的空消息向量）。
  * @param out [out] 20 字节完整摘要；截断由调用方按 profile 做。
  *
- * @return 无；不抛异常。
+ * @note 不抛异常。
  *
  * ## 定位
  * SRTP 认证的唯一 MAC。RFC 3711 §4.2.1 明确 MKI 不参与认证，所以调用方只传

@@ -40,7 +40,6 @@
 
 namespace go2cpp::net::http2 {
 
-/** @brief 连接的字节流接口。 */
 /**
  * @brief 连接的字节流接口。
  *
@@ -73,8 +72,8 @@ public:
     /**
      * @brief 带等待上限的 `Read`：最多阻塞 `timeout_ms` 毫秒。
      *
-     * @param timeout_ms 等待上限（毫秒）。`0` 表示只做一次非阻塞尝试；
-     *                   负数表示不限（与 `Read` 等价）。
+     * @note `timeout_ms`：等待上限（毫秒）。`0` 表示只做一次非阻塞尝试；
+     *       负数表示不限（与 `Read` 等价）。
      * @return 与 `Read` 相同：>0 读到的字节数；0 表示超时、对端关闭或暂时无数据。
      *
      * ## 为什么需要它

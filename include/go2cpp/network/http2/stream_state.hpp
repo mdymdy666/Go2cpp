@@ -131,7 +131,6 @@ public:
 
     // ---- 本地发起（发送方向）----
 
-    /** @brief 发送 HEADERS（可带 END_STREAM）。idle -> open / half-closed(local)。 */
     /**
      * @brief 发送 HEADERS（可带 END_STREAM）。idle -> open / half-closed(local)。
      *
@@ -152,7 +151,6 @@ public:
      */
     bool CanSendData() const noexcept;
 
-    /** @brief 发送 DATA（可带 END_STREAM）。 */
     /**
      * @brief 发送 DATA（可带 END_STREAM）。
      *
@@ -171,7 +169,6 @@ public:
 
     // ---- 对端发起（接收方向）----
 
-    /** @brief 接收 HEADERS。idle -> open 或 reserved(remote) -> half-closed(local)。 */
     /**
      * @brief 接收 HEADERS。idle -> open 或 reserved(remote) -> half-closed(local)。
      *

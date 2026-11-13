@@ -225,10 +225,6 @@ inline bool Float64sAreSorted(const std::vector<double>& values) {
 // ============================================================================
 
 /**
- * @brief 对应 `sort.Search(n, f)`：二分查找**最小的** `i ∈ [0, n]` 使 `f(i)` 为真。
- * @details `f` 必须是「前假后真」的单调谓词；全为假时返回 `n`（Go 用 `n` 表示未找到）。
- */
-/**
  * @brief 返回最小的 `i ∈ [0, n]` 使 `predicate(i)` 为真（Go `sort.Search`）。
  *
  * ## 步骤
@@ -260,10 +256,6 @@ inline std::int64_t Search(std::int64_t n, Predicate predicate) {
     return low;
 }
 
-/**
- * @brief 对应 `sort.Find(n, cmp)`：三向比较版本，返回 `(下标, 是否命中)`。
- * @details 未命中时返回插入位置与 `false`（与 Go 一致）。
- */
 /**
  * @brief 三向比较的二分查找，返回 `(下标, 是否命中)`（Go `sort.Find`）。
  *

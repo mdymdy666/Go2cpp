@@ -375,14 +375,19 @@ class ReliableChannel final {
     /// @brief 可注入时钟（毫秒），默认 NowMs()；测试用假时钟做确定性时序。
     using ClockFn = std::function<std::uint64_t()>;
 
+    /// @brief 用默认配置与默认时钟构造（等价于 `Config{}` + `NowMs()`）。
     /// @param channel_id 通道 id，写入帧头。
     /// @param relation 因果水位，用于检查 dep_seq；可为 nullptr（关闭因果检查）。
     /// @param deliver 有序交付回调。
-    /// @param config 可靠通道配置。
-    /// @param clock 可选时钟；为空时使用 NowMs()。
     ReliableChannel(std::uint8_t channel_id, Relation* relation, DeliverFn deliver);
+
+    /// @brief 带显式配置的构造重载。
+    /// @param config 可靠通道配置。
     ReliableChannel(std::uint8_t channel_id, Relation* relation, DeliverFn deliver,
                     Config config);
+
+    /// @brief 带显式配置与时钟的构造重载。
+    /// @param clock 可选时钟；为空时使用 NowMs()。
     ReliableChannel(std::uint8_t channel_id, Relation* relation, DeliverFn deliver,
                     Config config, ClockFn clock);
     ~ReliableChannel() = default;

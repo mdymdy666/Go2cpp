@@ -295,7 +295,6 @@ public:
     ConnStatus StartRequest(const std::vector<HeaderField>& headers, bool end_stream,
                             std::uint32_t* out_stream_id, std::string* error = nullptr);
 
-    /** @brief 在已打开的流上发送 DATA。 */
     /**
      * @brief 在已打开的流上发送 DATA。
      *
@@ -317,7 +316,6 @@ public:
     ConnStatus ResetStream(std::uint32_t stream_id, ErrorCode code,
                            std::string* error = nullptr);
 
-    /** @brief 发送 GOAWAY 并把连接置为 kDraining（不再接受新流）。 */
     /**
      * @brief 发送 GOAWAY 并把连接置为 kDraining（不再接受新流）。
      *

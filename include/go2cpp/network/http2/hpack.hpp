@@ -54,7 +54,6 @@
 
 namespace go2cpp::net::http2 {
 
-/** @brief 一个头部字段。 */
 /**
  * @brief 一个头部字段。
  *

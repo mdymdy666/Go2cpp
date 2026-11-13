@@ -249,18 +249,18 @@ class UdpSocket final {
     /// @brief IPv4 兼容重载；收到非 IPv4 包返回 -1。
     int RecvFrom(std::uint8_t* buffer, std::size_t capacity, sockaddr_in* from) noexcept;
 
-    /// @brief 一次 recvmmsg 读取多个数据报（非阻塞）。
-    /// @details 每包一次 recvfrom 在 1e6 pps 下 syscall 就是瓶颈；批量把
-    ///          N 次系统调用压成 1 次。调用方提供连续槽位存储。
-    /// @param storage 槽位区，第 i 个包放在 storage + i*slot_bytes。
-    /// @param max 本次最多读取的包数（<= 16）。
-    /// @return 实际读到的包数；0 = 当前无数据；-1 = 错误。
     struct Datagram {
         std::size_t bytes = 0;
         sockaddr_storage from{};
         socklen_t from_len = 0;
     };
     static constexpr int kMaxRecvBatch = 16;
+    /// @brief 一次 recvmmsg 读取多个数据报（非阻塞）。
+    /// @details 每包一次 recvfrom 在 1e6 pps 下 syscall 就是瓶颈；批量把
+    ///          N 次系统调用压成 1 次。调用方提供连续槽位存储。
+    /// @param storage 槽位区，第 i 个包放在 storage + i*slot_bytes。
+    /// @param max 本次最多读取的包数（<= 16）。
+    /// @return 实际读到的包数；0 = 当前无数据；-1 = 错误。
     int RecvBatch(std::uint8_t* storage, std::size_t slot_bytes, Datagram* out,
                   int max) noexcept;
 

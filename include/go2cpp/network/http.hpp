@@ -68,7 +68,6 @@ std::string method_name(Method method);
 Method parse_method(std::string_view value);
 std::string status_text(Status status);
 
-/** @brief 保留重复值且键大小写不敏感的 HTTP 头。 */
 /**
  * @brief 保留重复值且键大小写不敏感的 HTTP 头。
  *
@@ -103,7 +102,6 @@ private:
     std::vector<Entry> m_entries;
 };
 
-/** @brief HTTP 请求消息，body 为已经读取的有限缓冲。 */
 /**
  * @brief HTTP 请求消息，body 为已经读取的有限缓冲。
  *
@@ -167,7 +165,6 @@ struct FileBody {
     std::uint64_t length{0};
 };
 
-/** @brief HTTP 响应消息。 */
 /**
  * @brief HTTP 响应消息。
  *
@@ -381,7 +378,6 @@ struct Result {
  */
 Result::Error classify_io_error(Result::Error normal, int error) noexcept;
 
-/** @brief 基于 Socket 的最小 HTTP/1.1 客户端，连接不跨协程共享。 */
 /**
  * @brief 基于 Socket 的最小 HTTP/1.1 客户端，连接不跨协程共享。
  *
@@ -582,7 +578,15 @@ private:
 /// 便捷入口：等价于 `StaticFiles(options).serve(request, response)`。
 bool ServeStaticFile(const Request& request, const StaticFilesOptions& options,
                      Response* response);
-/** @brief 可替换的线程/Fiber HTTP 服务端核心，监听与调度由调用方控制。 */
+/// @brief HTTP 服务端连接级超时（H-05）。服务端默认必须有限，否则慢连接
+///        会永久占用 Fiber + socket。
+struct ServerOptions {
+    /// 读取一个完整请求（含 keep-alive 空闲等待）的总预算，默认 10s。
+    std::chrono::milliseconds read_timeout{std::chrono::seconds(10)};
+    /// 写出一个完整响应（含 sendfile 文件体）的总预算，默认 10s。
+    std::chrono::milliseconds write_timeout{std::chrono::seconds(10)};
+};
+
 /**
  * @brief 可替换的线程/Fiber HTTP 服务端核心，监听与调度由调用方控制。
  *
@@ -595,15 +599,6 @@ bool ServeStaticFile(const Request& request, const StaticFilesOptions& options,
  * - 路由 = `Router`（精确哈希 + 参数/通配 trie）；未命中走 `m_fallback`；
  * - 响应带 `Response::file` 时走 `sendfile(2)`，不把文件读进内存。
  */
-/// @brief HTTP 服务端连接级超时（H-05）。服务端默认必须有限，否则慢连接
-///        会永久占用 Fiber + socket。
-struct ServerOptions {
-    /// 读取一个完整请求（含 keep-alive 空闲等待）的总预算，默认 10s。
-    std::chrono::milliseconds read_timeout{std::chrono::seconds(10)};
-    /// 写出一个完整响应（含 sendfile 文件体）的总预算，默认 10s。
-    std::chrono::milliseconds write_timeout{std::chrono::seconds(10)};
-};
-
 class Server final {
 public:
     /**

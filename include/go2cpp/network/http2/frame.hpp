@@ -110,7 +110,6 @@ enum class FrameStatus : std::uint8_t {
 const char* ToString(FrameStatus status) noexcept;
 const char* ToString(FrameType type) noexcept;
 
-/** @brief 帧头（9 字节线上格式）。 */
 /**
  * @brief 帧头（9 字节线上格式）。
  *
@@ -127,7 +126,6 @@ struct FrameHeader final {
     std::uint32_t stream_id{0};
 };
 
-/** @brief 一个完整帧：帧头 + 原始 payload。 */
 /**
  * @brief 一个完整帧：帧头 + 原始 payload。
  *
@@ -199,7 +197,6 @@ struct SettingsEntry final {
     std::uint32_t value{0};
 };
 
-/** @brief SETTINGS 帧的语义视图。 */
 /**
  * @brief SETTINGS 帧的语义视图。
  *
@@ -224,7 +221,6 @@ Frame MakeSettingsAck();
 // PING（§6.7）
 // ---------------------------------------------------------------------------
 
-/** @brief PING 帧语义视图。 */
 /**
  * @brief PING 帧语义视图。
  *

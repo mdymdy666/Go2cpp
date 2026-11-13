@@ -43,7 +43,6 @@ namespace go2cpp::net {
 class Address;
 using AddressPtr = std::shared_ptr<Address>;
 
-/** @brief sockaddr 的多态只读/可写包装。 */
 /**
  * @brief sockaddr 的多态只读/可写包装。
  *
@@ -86,7 +85,6 @@ public:
     bool operator!=(const Address& other) const noexcept { return !(*this == other); }
 };
 
-/** @brief 带端口的 IP 地址通用接口。 */
 /**
  * @brief 带端口的 IP 地址通用接口。
  *
@@ -107,7 +105,6 @@ public:
     virtual Ptr subnet_mask(std::uint32_t prefix_len) const = 0;
 };
 
-/** @brief IPv4 地址。prefix_len 取值 0 到 32。 */
 /**
  * @brief IPv4 地址。prefix_len 取值 0 到 32。
  *
@@ -139,7 +136,6 @@ private:
     sockaddr_in m_addr{};
 };
 
-/** @brief IPv6 地址，保留 scope id 以支持链路本地地址。 */
 /**
  * @brief IPv6 地址，保留 scope id 以支持链路本地地址。
  *
@@ -171,7 +167,6 @@ private:
     sockaddr_in6 m_addr{};
 };
 
-/** @brief Unix 域套接字地址，支持抽象命名空间。 */
 /**
  * @brief Unix 域套接字地址，支持抽象命名空间。
  *
@@ -205,7 +200,6 @@ private:
     std::string m_path;
 };
 
-/** @brief 无法识别的地址，用于保留系统扩展地址族的数据。 */
 /**
  * @brief 无法识别的地址，用于保留系统扩展地址族的数据。
  *

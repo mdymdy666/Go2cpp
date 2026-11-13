@@ -199,7 +199,7 @@ bool CombineSurrogates(std::uint32_t high, std::uint32_t low, std::uint32_t* cod
  * @param code_point [in] 码点；非法（代理区 / > U+10FFFF）时**不写入任何字节**。
  * @param out [in,out] 目标字符串，不可为 nullptr；容量由调用方保证（本函数
  *        只做 `push_back`，不 reserve）。
- * @return 无返回值；调用方若需判断是否写入，请先用 `EncodeUtf8`。
+ * @note 调用方若需判断是否写入，请先用 `EncodeUtf8`。
  *
  * @note 保留 `void` 签名是为了与任务约定一致；需要错误反馈时用 `EncodeUtf8`。
  */

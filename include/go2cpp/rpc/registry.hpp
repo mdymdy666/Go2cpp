@@ -269,7 +269,6 @@ bool DecodeArgument(reflect::Buffer& in, T& value) {
  * @brief 把参数区依次反序列化到 tuple。
  * @param in 参数字节流。
  * @param values 目标 tuple。
- * @param indices 展开用的下标序列。
  * @return 全部成功返回 true；任一失败返回 false（`in` 已被标记失败）。
  */
 template <typename Tuple, std::size_t... I>

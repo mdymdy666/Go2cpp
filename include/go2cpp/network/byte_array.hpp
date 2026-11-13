@@ -37,7 +37,6 @@ namespace go2cpp::net {
 /** @brief 字节序。 */
 enum class ByteOrder { Little, Big };
 
-/** @brief 可增长的协议字节缓冲，提供定长、变长和长度前缀字符串操作。 */
 /**
  * @brief 可增长的协议字节缓冲，提供定长、变长和长度前缀字符串操作。
  *

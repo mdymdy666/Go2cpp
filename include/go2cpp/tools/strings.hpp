@@ -86,9 +86,6 @@ inline int Utf8SequenceLength(unsigned char first) noexcept {
  * @details 与 Go `utf8.DecodeRuneInString` 的**错误语义**一致：非法编码返回
  *          `(U+FFFD, 1)` —— 即"非法字节算一个 rune"，这直接影响 `Count`/`Split("")`。
  * @return {rune, 消耗字节数}；输入为空返回 `{U+FFFD, 0}`。
- */
-/**
- * @brief 解码一个 UTF-8 rune（非法/截断返回 RuneError + 消耗 1 字节）。
  *
  * ## 步骤
  * step1. 空输入 -> `(RuneError, 0)`；
@@ -329,9 +326,6 @@ inline bool HasSuffix(std::string_view text, std::string_view suffix) {
  * @brief 对应 `strings.EqualFold`（ASCII/Latin-1 简单折叠）。
  * @note 不做 Unicode 完全折叠：例如 "K"（U+212A KELVIN SIGN）与 "k" 在 Go 下相等，
  *       本实现不认为相等 —— 已在文件头列为边界。
- */
-/**
- * @brief 大小写不敏感比较（ASCII + Latin-1 简单折叠）。
  *
  * ## 说明
  * 两边同时解码 rune 并用 `FoldRune()` 比较；长度不同直接 false。不做 Unicode

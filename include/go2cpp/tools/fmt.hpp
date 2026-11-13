@@ -81,7 +81,6 @@ namespace detail {
 /// `%!verb(BADWIDTH)`。1e6 与 Go `fmt` 的宽度量级守卫同阶（A4 审查 P1-2）。
 inline constexpr int kMaxWidth = 1000000;
 
-/** @brief 一次 `%` 指令的解析结果。 */
 /**
  * @brief 一次 `%` 指令的解析结果。
  *
@@ -312,7 +311,6 @@ struct IsStringLike
 template <typename T>
 void AppendDefault(std::string& out, const T& value);
 
-/** @brief 用一个 `FormatSpec` 格式化单个值（类型分派的核心）。 */
 /**
  * @brief 用一个 `FormatSpec` 格式化单个值（类型分派的核心）。
  *

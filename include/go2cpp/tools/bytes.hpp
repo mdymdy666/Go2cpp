@@ -354,10 +354,6 @@ public:
         return streams::RuneResult{decoded.first, decoded.second, {}};
     }
     /**
-     * @brief 对应 `Buffer.Next(n)`。
-     * @details `n > Len()` 时返回剩余全部并清空缓冲；缓冲为空时返回空切片且**不带错误**（与 Go 一致）。
-     */
-    /**
      * @brief 对应 `Buffer.Next(n)`：取走接下来 n 字节。
      *
      * ## 步骤
@@ -378,9 +374,6 @@ public:
         m_last_op_was_read = true;
         return taken;
     }
-    /**
-     * @brief 对应 `Buffer.ReadBytes(delim)`：返回**包含分隔符**的片段；未找到时返回剩余全部并带 `io.EOF`。
-     */
     /**
      * @brief 对应 `Buffer.ReadBytes`（返回内容包含分隔符）。
      *

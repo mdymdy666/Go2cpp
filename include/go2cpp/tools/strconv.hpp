@@ -295,7 +295,6 @@ inline int ParseBase10(std::string_view text, std::uint64_t max_value,
 // 结果类型（对应 Go 的多返回值 `(value, error)`）
 // ============================================================================
 
-/** @brief `Atoi`/`ParseInt` 的结果。 */
 /**
  * @brief `Atoi`/`ParseInt` 的结果。
  *
@@ -312,7 +311,6 @@ struct StrconvIntResult {
     bool ok() const noexcept { return !error; }
 };
 
-/** @brief `ParseUint` 的结果。 */
 /**
  * @brief `ParseUint` 的结果。
  *
@@ -329,7 +327,6 @@ struct StrconvUintResult {
     bool ok() const noexcept { return !error; }
 };
 
-/** @brief `ParseFloat` 的结果。 */
 /**
  * @brief `ParseFloat` 的结果。
  *
@@ -346,7 +343,6 @@ struct StrconvFloatResult {
     bool ok() const noexcept { return !error; }
 };
 
-/** @brief `ParseBool` 的结果。 */
 /**
  * @brief `ParseBool` 的结果。
  *

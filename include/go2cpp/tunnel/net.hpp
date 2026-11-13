@@ -193,12 +193,6 @@ private:
 };
 
 /**
- * @brief TCP 监听器。
- *
- * @details `Accept()` 带超时，返回空表示「本次没有新连接」（超时或错误）；
- *          `Close()` 幂等，会打断阻塞中的 `Accept()`。
- */
-/**
  * @brief 用户态双向字节中继：`splice(2)` 不可用时的通用回退。
  *
  * @details 语义与 `relay::SplicePipe` **逐条对齐**（跨平台一致性是硬要求）：
@@ -234,6 +228,12 @@ private:
  */
 bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err = nullptr);
 
+/**
+ * @brief TCP 监听器。
+ *
+ * @details `Accept()` 带超时，返回空表示「本次没有新连接」（超时或错误）；
+ *          `Close()` 幂等，会打断阻塞中的 `Accept()`。
+ */
 class TcpListener final {
 public:
     using Ptr = std::shared_ptr<TcpListener>;

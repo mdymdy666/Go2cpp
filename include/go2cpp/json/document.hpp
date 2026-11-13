@@ -153,8 +153,9 @@ struct Node {
   /**
    * @brief 构造一个只初始化 `kind` 的节点槽；payload 保持池内旧字节。
    *
-   * @param tag [in] 固定标签（区分整节点构造，避免与显式构造重载冲突）。
    * @param value_kind [in] 生效分支。
+   *
+   * @note `tag` 仅用于区分整节点构造与显式构造重载，其值不被使用。
    *
    * @details 解析器对每个值都会**完整填写**它所在分支的 payload（字符串写
    *          `Text`、数字写 `integer`/`real`、容器在闭合时写 `Span`），因此
@@ -324,7 +325,6 @@ class Document {
     return *::new (static_cast<void*>(slot)) detail::Node(kind);
   }
 
-  /// @brief 撤销最近一次 `PushNodeSlot`（失败路径专用；不析构已写内容）。
   /**
    * @brief 追加一个「只写 kind」的节点槽（热路径：调用方随后整体写 payload）。
    * @param kind [in] 节点种类。
@@ -344,6 +344,7 @@ class Document {
     return *::new (static_cast<void*>(slot)) detail::Node(detail::Node::BareKindTag{}, kind);
   }
 
+  /// @brief 撤销最近一次 `PushNodeSlot`（失败路径专用；不析构已写内容）。
   void PopNode() noexcept {
     if (m_node_count != 0) {
       --m_node_count;

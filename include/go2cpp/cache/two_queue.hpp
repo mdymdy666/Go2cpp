@@ -158,7 +158,6 @@ public:
      * @param value [in] 值，按值移交（内部 move）。
      * @param weight [in] 权重，默认 1；只影响统计与 weight_，容量按条数计算。
      *
-     * @return 无返回值。
      *
      * ## 定位
      * 唯一写入路径，也是 2Q「二次访问才提升」策略的落点：错过 TakePending 会让热点永远留在 A1in。
@@ -342,7 +341,7 @@ private:
     /**
      * @brief 插入前把 A1in+Am 压到容量以下：按 2Q 规则在淘汰 Am 与降级 A1in 之间选择。
      *
-     * @return 无返回值；循环直到 `a1in_.size() + am_.size() < capacity_`。
+     * @note 循环直到 `a1in_.size() + am_.size() < capacity_`。
      *
      * ## 定位
      * 唯一容量回收点。分支选择错了会让 A1in 长期占满、Am 反复空转，或陷入死循环（两个分支都不推进）。

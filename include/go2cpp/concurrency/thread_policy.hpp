@@ -103,11 +103,11 @@ public:
      * @param scheduler 目标调度器，可为空表示解除绑定。
      * @param mode 线程参与模式。
      */
-    /** @brief 使用调度器引用的构造重载。 */
     explicit ScopedThreadParticipation(
         scheduler::Scheduler* scheduler,
         ThreadParticipationMode mode = ThreadParticipationMode::kGmpEligible)
         noexcept;
+    /** @brief 使用调度器引用的构造重载。 */
     explicit ScopedThreadParticipation(
         scheduler::Scheduler& scheduler,
         ThreadParticipationMode mode = ThreadParticipationMode::kGmpEligible)

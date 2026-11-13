@@ -165,23 +165,6 @@ struct WaitManyResult {
 };
 
 /**
- * 面向调度器 Fiber 的 Linux fd 就绪管理器。
- *
- * 依赖：Scheduler 提供 G 的 park/wake 和 Timer/Context 的取消截止时间，
- * DescriptorRegistryState 为 fd 提供代际校验，Linux epoll 提供读写就绪。
- * 对上层提供单 fd、多 fd、超时、取消和关闭通知；不负责真正 read/write，
- * 也不拥有调用方的 fd。Wait 只允许在当前 IOManager 管理的 G 中调用，
- * 普通线程应使用系统 poll/select。就绪必须先注册再 park，竞态事件由
- * Scheduler 的 pending 唤醒令牌保存；同一 fd/方向的等待按 FIFO 完成。
- * Hook 层必须在真实 close 前调用 NotifyClose，避免数字 fd 复用后产生旧
- * 事件误唤醒。
- */
-/**
- * @brief 基于 epoll 的 Fiber IO 等待管理器。
- * @details 将 fd 事件注册到 epoll，Fiber 阻塞时释放工作线程，事件触发后
- *          重新入队；普通线程也可通过 wait 接口安全使用。
- */
-/**
  * @brief IOManager 的只读调试快照。
  *
  * ## 字段口径
@@ -209,6 +192,18 @@ struct IOManagerDebugSnapshot {
     std::size_t scheduler_workers{0};
 };
 
+/**
+ * 面向调度器 Fiber 的 Linux fd 就绪管理器。
+ *
+ * 依赖：Scheduler 提供 G 的 park/wake 和 Timer/Context 的取消截止时间，
+ * DescriptorRegistryState 为 fd 提供代际校验，Linux epoll 提供读写就绪。
+ * 对上层提供单 fd、多 fd、超时、取消和关闭通知；不负责真正 read/write，
+ * 也不拥有调用方的 fd。Wait 只允许在当前 IOManager 管理的 G 中调用，
+ * 普通线程应使用系统 poll/select。就绪必须先注册再 park，竞态事件由
+ * Scheduler 的 pending 唤醒令牌保存；同一 fd/方向的等待按 FIFO 完成。
+ * Hook 层必须在真实 close 前调用 NotifyClose，避免数字 fd 复用后产生旧
+ * 事件误唤醒。
+ */
 class IOManager final {
 public:
     using Clock = std::chrono::steady_clock;

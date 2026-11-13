@@ -64,7 +64,6 @@ public:
      * @param config [in] 阈值与冷却配置；非法值在内部规范化。
      * @param clock [in] 时间源；为空时用 `steady_clock::now`。
      *
-     * @return 无（构造函数）。
      *
      * ## 并发/失败语义
      * - 构造后阈值不可变；状态由互斥量保护。
@@ -101,7 +100,6 @@ public:
     /**
      * @brief 记录一次成功，推进 HalfOpen → Closed。
      *
-     * @return 无。
      *
      * ## 步骤
      * step1. Closed：清零连续失败计数；
@@ -117,7 +115,6 @@ public:
     /**
      * @brief 记录一次失败，推进 Closed → Open 或 HalfOpen → Open。
      *
-     * @return 无。
      *
      * ## 步骤
      * step1. Closed：连续失败 +1，达到阈值则打开并记录打开时刻；

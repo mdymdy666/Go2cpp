@@ -53,7 +53,6 @@ public:
      * @param burst [in] 桶容量；负数按 0。
      * @param clock [in] 时间源；空则用 `steady_clock::now`。
      *
-     * @return 无（构造函数）。
      */
     explicit RateLimiter(double rate_per_second, double burst, Clock clock = {})
         : RateLimiter(RateLimiterConfig{rate_per_second, burst, -1.0}, std::move(clock)) {}

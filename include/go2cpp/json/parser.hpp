@@ -959,6 +959,12 @@ void PopFrame(Stack& stack) {
 
 }  // namespace detail
 
+/// @brief 部分解析结果：成功标志 + 已消费字节数。
+struct ParseOutcome {
+  bool ok = false;           ///< 是否完整解析成功。
+  std::size_t consumed = 0;  ///< 成功 = 输入长度；失败 = 出错字节偏移（可断点续读）。
+};
+
 /**
  * @brief 迭代式 JSON 解析器。
  *
@@ -979,12 +985,6 @@ void PopFrame(Stack& stack) {
  * const bgo2cpp::json::Value& root = document.Root();
  * @endcode
  */
-/// @brief 部分解析结果：成功标志 + 已消费字节数。
-struct ParseOutcome {
-  bool ok = false;           ///< 是否完整解析成功。
-  std::size_t consumed = 0;  ///< 成功 = 输入长度；失败 = 出错字节偏移（可断点续读）。
-};
-
 template <typename Policy = InlinePolicy>
 class BasicParser {
  public:
@@ -1185,7 +1185,7 @@ class BasicParser {
    * @param doc [in,out] 解析结果池；**失败时可能已写入部分数据**，调用方负责清空。
    * @param scanner [in,out] 扫描器；失败时游标位置未定义，调用方重建。
    * @param error [out] 失败时可能写入错误对象，调用方负责清空。
-   * @param kChecks [in] 同 `ParseInternalBody`：false 时检查代码编译期消失。
+   * @tparam kChecks [in] 同 `ParseInternalBody`：false 时检查代码编译期消失。
    * @return 成功 true（根对象已写完）；遇到嵌套容器、非标量值、语法错误返回
    *         false——调用方回退到通用状态机重新解析，错误仍由通用路径报告。
    *
@@ -1338,7 +1338,6 @@ class BasicParser {
    * @param doc [in] 解析结果池；只读两级 scratch 深度，作为回滚目标。
    * @param scanner [in] 扫描器；只读当前偏移，作为同步扫描起点。
    * @param recovery [out] 恢复边界；`active` 置 true，其余字段按当前状态写入。
-   * @return 无。
    *
    * @note 强制不内联：它只在 `error_policy != kAbort` 时执行，但内联进主循环
    *       会给热路径增加约 8 条赋值的代码体积；挪到冷函数、并由 `if constexpr`

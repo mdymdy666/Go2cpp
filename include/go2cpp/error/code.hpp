@@ -250,11 +250,6 @@ enum class ErrorCategory : std::uint8_t {
 };
 
 /**
- * @brief 错误码 → 语义分类。
- * @param code 任意错误码（含私有码）。
- * @return 内置码返回固定分类；私有码/越界值统一返回 `kUnknown`。
- */
-/**
  * @brief 把 POSIX errno 归到 `ErrorCategory`。
  * @param errno_value [in] 原始 errno；非 0。
  * @return 语义分类。未特别列举的 errno 返回 `kUnknown`。
@@ -395,6 +390,11 @@ constexpr ErrorCategory Win32Category(int error) noexcept {
     }
 }
 
+/**
+ * @brief 错误码 → 语义分类。
+ * @param code 任意错误码（含私有码）。
+ * @return 内置码返回固定分类；私有码/越界值统一返回 `kUnknown`。
+ */
 constexpr ErrorCategory ErrorCategoryOf(ErrorCode code) noexcept {
     // POSIX errno 段先按 errno 归类，再走内置码的 switch。
     // 这样 `FromPosixErrno(ENOENT)` 与内置 `kNotFound` 归到同一个 `kLookup`，

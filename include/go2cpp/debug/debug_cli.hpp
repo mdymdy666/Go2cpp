@@ -255,9 +255,6 @@ inline std::string DefaultDumpFileName() {
  * @note `append=true` 时退化为**直接追加**（不保证原子），因为追加本身无法原子完成；
  *       这一点在文档中明确说明，不隐瞒。
  * @return 成功返回 true；失败时 `error` 填原因。
- */
-/**
- * @brief 把文本写到文件（覆盖模式用临时文件 + rename）。
  *
  * ## 步骤
  * step1. `append=true`：直接以 `"ab"` 追加，短写报错；

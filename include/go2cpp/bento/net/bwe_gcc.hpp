@@ -318,7 +318,7 @@ class BweGcc final {
     /// @param send_ms [in] 发送时刻（毫秒，必须按发送顺序单调不减）。
     /// @param arrival_ms [in] 到达时刻（毫秒，必须 ≥ send_ms）。
     /// @param payload_bytes [in] 该包字节数；仅用于统计，0 合法。
-    /// @return 无；最新速率通过 `TargetBitrate()` 读取。
+    /// @note 最新速率通过 `TargetBitrate()` 读取。
     /// @note 首包、5ms 内的同组包、乱序包不会产生 delta，也不会改变速率。
     void OnPacketFeedback(std::uint64_t send_ms, std::uint64_t arrival_ms,
                           std::size_t payload_bytes = 1200);

@@ -156,7 +156,6 @@ public:
     WebSocket(const WebSocket&) = delete;
     WebSocket& operator=(const WebSocket&) = delete;
 
-    /** @brief 阻塞读取并重组一条完整业务消息，Ping/Pong 在内部处理。 */
     /**
      * @brief 阻塞读取并重组一条完整业务消息，Ping/Pong 在内部处理。
      *

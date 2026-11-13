@@ -449,7 +449,9 @@ std::size_t MemberOffset(Member Class::* member) {
  * @brief 构造一列的运行期描述（供 `GO2CPP_ORM_COLUMN` 使用）。
  * @param name 列名（宏里是 `#member`）。
  * @param member 成员指针，仅用于推导类型与偏移。
- * @param bind/read/assign 类型擦除回调。
+ * @param bind 绑定回调（类型擦除）。
+ * @param read 读取回调（类型擦除）。
+ * @param assign 赋值回调（类型擦除）。
  */
 template <typename Class, typename Member>
 Column MakeColumn(const char* name, Member Class::* member, BindFn bind,
