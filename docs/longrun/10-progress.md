@@ -1610,3 +1610,28 @@ G15（音频去 4B 私有分片头，改标准 RTP + 旧格式兼容）。
 - **temp_dir 迁移无回归**；
 - **新增测试也 PASS**：`media_test_rtx`（G5）、`p2p_test_turn_allocate`（G11）；
 - 118 个 exe（比第十三轮多 2 个：rtx + turn_allocate）。
+
+
+---
+
+## 本轮（L78 · 2026-11-13 15:48）
+
+**G14 完成（`18dbde4`）**——GCC 接线 + TWCC + Pacer 预算：
+`twcc.hpp`（draft-holmer transport-cc，PT=205/FMT=15，**头文件标注与 RFC 8888 最终版 CCFB（FMT=11）不兼容**）、
+`gcc_controller.hpp`（延迟上升 211,040->131,039 B/s、平稳 204,800->214,314、>10% 丢包 x0.85 兜底 + 8%/s 恢复）、
+`pacer.hpp`（5ms 窗口 625B 精确、欠债 4,600us 后单包、空队列 1000 次 tick 零发送且 `NextSendTimeUs=INT64_MAX`）。
+测试 `media_test_pacer` **2,275 checks**：TWCC 120 包反馈 164B/300 包长 run 248B/**65535->0 回绕**/500 包分片/
+**6 类畸形包拒绝**；GCC 延迟上升/平稳/恢复三场景 + 20% 丢包兜底；Pacer 优先级/FIFO/队列满拒绝。
+未完成（如实）：未做 probe cluster/padding；跨时钟域用首样本固定偏移（延迟下降样本被钳到 0 delta，underuse
+检测变弱，延迟上升检测不受影响）；未更新 important_docs。
+
+**G13 完成（`d37653b`）**——帧级 jitter buffer + 参考链 + render_time：
+`FrameJitterBuffer`（RTP 时间戳 + M 位组整帧、首包边界、缺包 NACK/超时 deliver_incomplete、参考链
+picture_id/depends_on/is_reference、`SetTargetDelay` + `RenderTimeFor`、late_window 迟到丢弃计数）。
+测试 `media_test_jitter_buffer` **17,269 -> 17,476 checks（+207）**：6 组新用例（帧级乱序/缺包策略/参考链/
+render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36 -> 40。
+未完成（如实）：未改 pipeline（现有 transport 已整帧重组，帧级 jitter 需 RTP 收包路径才能真接）。
+
+**大任务 2：13 个 G 完成**（G1-G6 / G8 / G10 / G11 / G13 / G14 / G15）。
+**在跑**：G7+G9（RTCP 复合包 + SRTCP + NACK 与 RTCP + RTT 调度）、文档同步（6 处：media-audio 的 4B、
+08-gap-plan 的 ROLE-CONFLICT/TWCC、04/05 的实现位置、§11 剩余清单）。
