@@ -419,7 +419,8 @@ public:
      * @return 提名事件：
      * - `kNominate`：`pair` 是目标候选；
      *   - aggressive：本函数**已经**把该对置为 `kNominated`（`nominated == true`、
-     *     `use_candidate_sent == true`），调用方只要在下一次检查里带 USE-CANDIDATE；
+     *     `use_candidate_sent == true`）；若该对已经是选定对则保持 `kSelected` 并
+     *     置 `nominated`。调用方只要在下一次检查里带 USE-CANDIDATE；
      *   - regular：**只置 `use_candidate_sent`**，状态仍是 `kSucceeded`；调用方发完
      *     USE-CANDIDATE 并收到该对的 Success 后，必须调 `ConfirmNomination()`；
      * - `kAlreadyNominated`：已有提名/提名在途，`pair` 是那一条；
@@ -433,7 +434,8 @@ public:
      * ## 步骤
      * step1. controlled / 无候选 → 直接返回；
      * step2. 已有提名（或 regular 在途）→ `kAlreadyNominated`；
-     * step3. 按 pair priority 降序取第一条 `kSucceeded` 的对；
+     * step3. 按 pair priority 降序取第一条可提名的对（`kSucceeded`，或已选定且
+     *        `writable` 的 `kSelected`——连接建立时先 Select、后补成功检查）；
      * step4. aggressive 直接提交 `kNominated`；regular 只标记已发 USE-CANDIDATE。
      *
      * ## 并发/失败语义
@@ -623,6 +625,8 @@ private:
                                        std::int64_t now_ns) const noexcept;
     IceSwitchEvent EvaluateLocked(std::int64_t now_ns);
     IceNominationEvent EvaluateNominationLocked(std::int64_t now_ns);
+    /// 切为 controlled 时清除本端发起的提名状态（保留对端已发来的提名）。
+    void ClearLocalNominationLocked() noexcept;
     /// 按当前角色重算所有「两端候选 priority 已知」的对的 pair priority。
     void RecomputePairPrioritiesLocked() noexcept;
     /// 把 `kWaiting`/`kInProgress` 的 pair 标记为冻结（restart/冻结用）。

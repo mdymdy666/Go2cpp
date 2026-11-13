@@ -13,7 +13,15 @@
  *
  *          - MESSAGE-INTEGRITY（HMAC-SHA1，RFC 5389 §15.4）的生成与校验；
  *          - FINGERPRINT（CRC-32 xor 0x5354554e，RFC 5389 §15.5）的生成与校验，
- *            编码时可选附加（MI 之后、且必须是最后一个属性）。
+ *            编码时可选附加（MI 之后、且必须是最后一个属性）；
+ *          - ICE 连通性检查属性：PRIORITY（0x0024）、USE-CANDIDATE（0x0025）、
+ *            ICE-CONTROLLED（0x8029）、ICE-CONTROLLING（0x802A），见
+ *            `BuildIceBindingRequestWire()` 与 `AddU64()`/`GetU64()`。
+ *
+ *          **刻意不做 ROLE-CONFLICT 属性**：0x802B 已被 RFC 5780 的
+ *          RESPONSE-ORIGIN 占用（`kStunAttributeResponseOrigin`），同一 type
+ *          不能按语义二义复用；RFC 8445 §7.3.1.1 的角色冲突修复由
+ *          **487 (Role Conflict) 错误响应**完成，不需要该属性。
  *
  *          **刻意不实现**：
  *          - TURN 的 long-term credential（本模块的 TURN 是自定义中继协议，
@@ -97,10 +105,18 @@ inline constexpr std::uint16_t kStunAttributeXorRelayedAddress = 0x0016U;
 inline constexpr std::uint16_t kStunAttributeRequestedTransport = 0x0019U;
 /// XOR-MAPPED-ADDRESS（RFC 5389）。
 inline constexpr std::uint16_t kStunAttributeXorMappedAddress = 0x0020U;
+/// PRIORITY（RFC 8445 §7.1.1）：4 字节候选优先级，大端。
+inline constexpr std::uint16_t kStunAttributePriority = 0x0024U;
+/// USE-CANDIDATE（RFC 8445 §7.1.2）：无值属性，存在即提名。
+inline constexpr std::uint16_t kStunAttributeUseCandidate = 0x0025U;
 /// SOFTWARE。
 inline constexpr std::uint16_t kStunAttributeSoftware = 0x8022U;
 /// FINGERPRINT（CRC-32 xor 0x5354554e，RFC 5389 §15.5）。
 inline constexpr std::uint16_t kStunAttributeFingerprint = 0x8028U;
+/// ICE-CONTROLLED（RFC 8445 §7.1.3）：8 字节 tie-breaker，大端。
+inline constexpr std::uint16_t kStunAttributeIceControlled = 0x8029U;
+/// ICE-CONTROLLING（RFC 8445 §7.1.3）：8 字节 tie-breaker，大端。
+inline constexpr std::uint16_t kStunAttributeIceControlling = 0x802AU;
 /// RESPONSE-ORIGIN（RFC 5780：响应实际使用的源地址）。
 inline constexpr std::uint16_t kStunAttributeResponseOrigin = 0x802BU;
 /// OTHER-ADDRESS（RFC 5780：服务器的备用地址）。
@@ -159,6 +175,9 @@ struct StunMessage {
     /// 追加一个 32 位大端属性。
     bool AddU32(std::uint16_t type, std::uint32_t value);
 
+    /// 追加一个 64 位大端属性（ICE tie-breaker 用，RFC 8445 §7.1.3）。
+    bool AddU64(std::uint16_t type, std::uint64_t value);
+
     /// 追加字符串属性（不含结尾 NUL）。
     bool AddString(std::uint16_t type, std::string_view text);
 
@@ -171,6 +190,9 @@ struct StunMessage {
 
     /// 读取 32 位大端属性；不存在或长度不是 4 时返回 nullopt。
     std::optional<std::uint32_t> GetU32(std::uint16_t type) const;
+
+    /// 读取 64 位大端属性；不存在或长度不是 8 时返回 nullopt。
+    std::optional<std::uint64_t> GetU64(std::uint16_t type) const;
 
     /// 读取地址属性；`xored` 必须与属性类型匹配。
     std::optional<Endpoint> GetAddress(std::uint16_t type, bool xored) const;
@@ -213,6 +235,10 @@ public:
     bool find(std::uint16_t type, StunAttributeView* out) const noexcept;
 
     std::optional<std::uint32_t> GetU32(std::uint16_t type) const noexcept;
+    /// 读取 64 位大端属性；不存在或长度不是 8 时返回 nullopt。
+    std::optional<std::uint64_t> GetU64(std::uint16_t type) const noexcept;
+    /// 是否存在指定类型的属性（不关心值；无值属性用这个判断）。
+    bool has(std::uint16_t type) const noexcept;
     std::optional<Endpoint> GetAddress(std::uint16_t type, bool xored) const noexcept;
     /// 优先返回 XOR-MAPPED-ADDRESS，退化到 MAPPED-ADDRESS。
     std::optional<Endpoint> GetMappedAddress() const noexcept;
@@ -254,6 +280,73 @@ std::size_t BuildBindingSuccessWire(
     std::uint8_t* out, std::size_t capacity,
     const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id, const Endpoint& mapped,
     const Endpoint* response_origin, const Endpoint* other_address, std::string_view software);
+
+/**
+ * @brief 构造带 ICE 属性的 Binding Request（零堆分配）。
+ *
+ * @param out [out] 目标缓冲区起始地址；**不可为 nullptr**，容量至少 64 字节
+ *        （推荐 96，给未来属性留余量）。所有权不移交，函数只在调用期间写入
+ *        `[0, 返回值)`。
+ * @param capacity [in] `out` 的可写字节数；< 64 时直接失败（返回 0）。
+ * @param transaction_id [out] 非空时写入本次 12 字节事务 ID；可为 nullptr
+ *        （调用方不需要匹配响应时）。数组所有权仍在调用方。
+ * @param controlling [in] true 写 ICE-CONTROLLING，false 写 ICE-CONTROLLED
+ *        （RFC 8445 §7.1.3）；二者互斥且必写一个。
+ * @param tie_breaker [in] 64 位 tie-breaker（同一会话内稳定；§7.3.1.1 比较用）。
+ * @param priority [in] 本端候选的 32 位 priority（§5.1.2.1、§7.1.1）。
+ * @param use_candidate [in] true 追加无值 USE-CANDIDATE（§7.1.2，提名用）。
+ *
+ * @return
+ * - `> 0`：线格式字节数（固定 60；带 USE-CANDIDATE 时 64），可直接发送；
+ *   需要匹配响应的调用方**必须**把事务 ID 记入待匹配表；
+ * - `0`：参数非法或容量不足——调用方**不要**发送，按编程错误处理。
+ *
+ * ## 定位
+ * ICE 连通性检查的唯一零分配构造点。属性顺序固定为
+ * SOFTWARE → PRIORITY → ICE-* → [USE-CANDIDATE]；漏写角色属性会让对端
+ * 无法检测角色冲突（双方都 controlling 时永不收敛），漏写 PRIORITY 会让
+ * 对端算出的 pair priority 退化为 0。
+ *
+ * ## 步骤
+ * step1. 校验 `out`/`capacity`，生成并向调用方输出事务 ID；
+ * step2. 写 20 字节头（body length 先留 0），依次写 SOFTWARE、PRIORITY；
+ * step3. 按 `controlling` 写 8 字节 tie-breaker 的 ICE-CONTROLLING/ICE-CONTROLLED；
+ * step4. `use_candidate` 为 true 时写 4 字节空值 USE-CANDIDATE；
+ * step5. 回填头部 body length（不含 20 字节头）。
+ *
+ * ## 并发/失败语义
+ * - 纯函数：只写调用方缓冲区，不读写全局可变状态，可任意线程并发调用；
+ * - 失败原子性：返回 0 时 `out` 内容未定义，调用方不得发送；
+ * - 不变量：返回非 0 时 `out[2..3]` 等于 `返回值 - 20`，属性 TLV 完整。
+ */
+std::size_t BuildIceBindingRequestWire(
+    std::uint8_t* out, std::size_t capacity,
+    std::array<std::uint8_t, kStunTransactionIdSize>* transaction_id, bool controlling,
+    std::uint64_t tie_breaker, std::uint32_t priority, bool use_candidate);
+
+/**
+ * @brief 构造 Binding Error Response（零堆分配；角色冲突 487 的回包）。
+ *
+ * @param out [out] 目标缓冲区；不可为 nullptr。所有权不移交。
+ * @param capacity [in] 可写字节数；必须容纳 20 + 8 + 4 + 对齐后的 reason。
+ * @param transaction_id [in] 被拒绝请求的 12 字节事务 ID，原样回写。
+ * @param code [in] 三位错误码（如 487）；按 RFC 5389 §15.6 编码 class/number。
+ * @param reason [in] UTF-8 原因短语（不保证 NUL 结尾）；借用，调用期间有效。
+ *
+ * @return `> 0` 线格式字节数；0 表示容量不足/参数非法（**不要**发送）。
+ *
+ * ## 定位
+ * 角色冲突（RFC 8445 §7.3.1.1）的唯一回包构造点。必须原样回填事务 ID，
+ * 否则发起方无法把 487 关联到自己的检查，会按冲突角色持续重发。
+ *
+ * ## 并发/失败语义
+ * - 纯函数、零分配；失败时 `out` 内容未定义；
+ * - 不变量：返回非 0 时消息 class 为 Error，ERROR-CODE 解出的 code 等于入参。
+ */
+std::size_t BuildBindingErrorWire(
+    std::uint8_t* out, std::size_t capacity,
+    const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id, std::uint16_t code,
+    std::string_view reason);
 
 /// 组合 method 与 class 为 16 位 type（RFC 5389 §6 的比特交错布局）。
 std::uint16_t EncodeStunType(std::uint16_t method, StunClass klass) noexcept;

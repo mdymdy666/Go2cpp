@@ -15,6 +15,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -179,6 +180,45 @@ bool ContainsEndpoint(const std::vector<Endpoint>& targets, const Endpoint& endp
     return std::find(targets.begin(), targets.end(), endpoint) != targets.end();
 }
 
+/// 检查请求声明的 ICE 角色（RFC 8445 §7.1.3）。
+struct IcePeerRole {
+    IceRole role = IceRole::kControlling;
+    std::uint64_t tie_breaker = 0;
+};
+
+/**
+ * @brief 从已解析的 STUN 视图读取对端角色。
+ *
+ * @param message [in] 已通过 `ParseStunMessageView()` 校验的视图；借用，
+ *        只在调用期间读取，函数不保留指针。
+ *
+ * @return 恰好带一个 ICE-CONTROLLING 或 ICE-CONTROLLED（且 tie-breaker 为
+ *         8 字节）时返回角色；两个都没有、同时都有、或长度非法时返回 nullopt。
+ *
+ * @note 返回 nullopt 表示「无法据此做冲突裁决」，调用方按「对端未声明角色」
+ *       处理（保持与旧版本互通）；绝不能把 malformed 当成某个角色，否则一个
+ *       4 字节垃圾属性就能改写本端 ICE 角色。
+ */
+std::optional<IcePeerRole> ParseIcePeerRole(const StunMessageView& message) noexcept {
+    StunAttributeView attribute;
+    const bool has_controlling = message.find(kStunAttributeIceControlling, &attribute);
+    const bool has_controlled = message.find(kStunAttributeIceControlled, &attribute);
+    // RFC 8445 §7.1.3：两个角色属性同时出现是非法的，不能用于裁决。
+    if (has_controlling == has_controlled) {
+        return std::nullopt;
+    }
+    const std::uint16_t type =
+        has_controlling ? kStunAttributeIceControlling : kStunAttributeIceControlled;
+    const auto tie_breaker = message.GetU64(type);
+    if (!tie_breaker.has_value()) {
+        return std::nullopt;
+    }
+    IcePeerRole peer;
+    peer.role = has_controlling ? IceRole::kControlling : IceRole::kControlled;
+    peer.tie_breaker = *tie_breaker;
+    return peer;
+}
+
 /**
  * @brief 待匹配的 STUN 检查事务 ID（固定容量环形表）。
  * @details 旧实现是 `std::vector<std::array<...>>`：打洞期间每轮每个 target 都
@@ -280,6 +320,14 @@ class P2PChannel::Impl {
 public:
     explicit Impl(P2PConfig config)
         : m_config(std::move(config)), m_ice(m_config.ice_switchover) {
+        // 配置的 0 是「随机生成」哨兵：必须在任何检查发出前解析成稳定值，
+        // 否则冲突裁决的 tie-breaker 会随每次读取变化，双方永远收敛不了。
+        if (m_config.tie_breaker == 0) {
+            do {
+                m_config.tie_breaker = RandomU64();
+            } while (m_config.tie_breaker == 0);
+        }
+        m_ice.SetRole(m_config.ice_role, m_config.tie_breaker);
         // 先发布初始快照：Send/Recv/state() 可在任何时刻无锁读取。
         PublishState(P2PState::kIdle, Endpoint());
         if (m_config.transport) {
@@ -765,6 +813,7 @@ public:
         out.ice_probes_sent = m_stats.ice_probes_sent.load(std::memory_order_relaxed);
         out.ice_pair_switches =
             m_stats.ice_pair_switches.load(std::memory_order_relaxed);
+        out.role_conflicts = m_stats.role_conflicts.load(std::memory_order_relaxed);
         return out;
     }
 
@@ -798,6 +847,14 @@ public:
 
     std::uint64_t SwitchGeneration() const {
         return m_ice_generation.load(std::memory_order_relaxed);
+    }
+
+    IceRole ice_role() const {
+        return m_ice.role();
+    }
+
+    std::uint64_t tie_breaker() const {
+        return m_ice.tie_breaker();
     }
 
     void Close() {
@@ -953,7 +1010,7 @@ public:
             RegisterCandidatePairs(direct_targets, remote);
             // RegisterCandidatePairs 内部会 Clear()：必须把当前 peer 重新选为选定对，
             // 否则 controller 处于「无选定对」，Evaluate() 永远返回 kNone。
-            if (m_ice_active.load(std::memory_order_relaxed)) {
+            if (m_ice_has_pairs.load(std::memory_order_relaxed)) {
                 const Endpoint peer = CurrentSnapshot().peer;
                 if (peer.valid()) {
                     (void)m_ice.Select(peer, NowNanos());
@@ -1085,17 +1142,6 @@ private:
         }
     }
 
-    /// @brief 组合候选对优先级（RFC 8445 §6.1.2.3）。
-    /// @details `2^32×MIN + 2×MAX + (G>D)`：本地优先级为 G、远端为 D。两边对等
-    ///          时用同一公式，保证「双方算出的相对顺序一致」，否则会互相把对方
-    ///          往不同路径上拽。
-    static std::uint64_t PairPriority(std::uint32_t local_priority,
-                                      std::uint32_t remote_priority) noexcept {
-        const std::uint64_t high = std::max<std::uint64_t>(local_priority, remote_priority);
-        const std::uint64_t low = std::min<std::uint64_t>(local_priority, remote_priority);
-        return (low << 32U) + (high << 1U) + (local_priority > remote_priority ? 1U : 0U);
-    }
-
     /// @brief 查某个远端地址在远端候选列表里的优先级；未知返回 0。
     std::uint32_t RemotePriorityOf(const std::vector<Candidate>& remote,
                                    const Endpoint& endpoint) const {
@@ -1124,23 +1170,23 @@ private:
      * step3. 每个远端直连候选注册一条（本地候选取优先级最高的那条，因为
      *    同一 socket 下「不同本地候选 + 同一远端」是同一物理路径）；
      *    relay 本地候选跳过：它的 local 是 TURN 映射地址，本端 socket 没绑定；
-     * step4. 只有 >= 2 对才启用：单对没有可切换目标，保持旧路径零额外开销。
+     * step4. 单对只注册、供角色冲突与 USE-CANDIDATE 使用（不发周期探测、
+     *    不切换）；>= 2 对且 `ice_switchover.enabled` 时才启用探测/切换。
      *
      * ## 并发/失败语义
      * - 调用约束：只在 Connect 线程调用；与 GatherCandidates 不并发。
      * - 原子性：`m_ice_active` 是 release store，读侧 relaxed 即可（只需要
      *   「看到 true 时候选对已经注册完」这一个方向）。
-     * - 失败语义：`AddPair` 失败（重复/超上限）被忽略；注册数为 1 时清空并
-     *   关闭功能，不留半套状态。
+     * - 失败语义：`AddPair` 失败（重复/超上限）被忽略；注册数为 0 时
+     *   `m_ice_has_pairs` 保持 false，角色/提名按「无候选对」处理。
      */
     void RegisterCandidatePairs(const std::vector<Endpoint>& direct_targets,
                                 const std::vector<Candidate>& remote) {
-        // step1: 幂等：每次 Connect 都从零开始注册。
+        // step1: 幂等：每次 Connect 都从零开始注册。热切换关闭时也注册：
+        // 角色冲突与 USE-CANDIDATE 是 RFC 8445 的协议层行为，不依赖切换开关。
         m_ice.Clear();
         m_ice_active.store(false, std::memory_order_relaxed);
-        if (!m_config.ice_switchover.enabled) {
-            return;
-        }
+        m_ice_has_pairs.store(false, std::memory_order_relaxed);
         // step2: 本地候选快照（持锁拷贝，之后不再碰 m_local_candidates）。
         std::vector<Candidate> locals;
         {
@@ -1170,16 +1216,18 @@ private:
                 continue;
             }
             const std::uint32_t remote_priority = RemotePriorityOf(remote, target);
-            (void)m_ice.AddPair(best_local->endpoint, target,
-                                PairPriority(best_local->priority, remote_priority));
+            // 四参重载按当前角色计算 G/D；旧接口主观假设本端永远是 G，controlled
+            // 端会把 checklist 排成相反顺序（双方对同一路径选出不同优先级）。
+            (void)m_ice.AddPair(best_local->endpoint, target, best_local->priority,
+                                remote_priority);
         }
-        // step4: 单对场景关闭功能，行为与未引入热切换时逐字节一致。
-        const bool active = m_ice.size() >= 2U;
-        if (!active) {
-            m_ice.Clear();
-            return;
+        // step4: 单对只参与角色/提名（不发周期探测、不切换）；>=2 对且热切换
+        // 打开时才让探测/切换进入收发路径。
+        const std::size_t pair_count = m_ice.size();
+        m_ice_has_pairs.store(pair_count >= 1U, std::memory_order_release);
+        if (pair_count >= 2U && m_config.ice_switchover.enabled) {
+            m_ice_active.store(true, std::memory_order_release);
         }
-        m_ice_active.store(true, std::memory_order_release);
     }
 
     /**
@@ -1194,22 +1242,60 @@ private:
      * ## 步骤
      * step1. 门控在调用方（`m_ice_active`，候选对 < 2 时为 false）：单对场景
      *    连这个函数都不会被调用，由既有 keepalive 负责保活；
-     * step2. 由 controller 决定这一轮探测谁（失败对按 backoff 降频）；
-     * step3. 逐目标发检查；只有真正发出去了才记 `OnCheckSent`，发送失败下一轮重试。
+     * step2. 每轮先 `EvaluateNomination()`：aggressive 直接提交提名，regular
+     *    只标记 USE-CANDIDATE 在途（等 Success 再 `ConfirmNomination`）；
+     * step3. 由 controller 决定这一轮探测谁（失败对按 backoff 降频）；
+     * step4. 逐目标发检查（角色 + PRIORITY；被提名的目标加 USE-CANDIDATE），
+     *    只有真正发出去了才记 `OnCheckSent`，发送失败下一轮重试。
      */
     void MaybeSendIceProbes(std::int64_t now_ns) {
+        // 提名评估每轮一次：aggressive 直接提交 kNominated；regular 只标记
+        // USE-CANDIDATE 在途，收到该对的 Success 后由 ConfirmNomination 提交。
+        // controlled 端返回 kNotControlling，不参与提名。
+        const IceNominationEvent nomination = m_ice.EvaluateNomination(now_ns);
+        const bool nominating = nomination.decision == IceNominationDecision::kNominate ||
+                                nomination.decision == IceNominationDecision::kAlreadyNominated;
         const std::vector<Endpoint> targets = m_ice.DueProbeTargets(now_ns);
         for (const Endpoint& target : targets) {
-            std::array<std::uint8_t, 64> wire{};
-            std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
-            const std::size_t wire_size =
-                BuildBindingRequestWire(wire.data(), wire.size(), &transaction_id);
-            if (wire_size == 0 || !SendDirect(target, wire.data(), wire_size)) {
-                continue;
-            }
-            m_ice.OnCheckSent(target, now_ns);
-            Bump(m_stats.ice_probes_sent);
+            // USE-CANDIDATE 只挂在被提名的那条对上；挂到所有对会让对端收到
+            // 互相冲突的提名（后到的覆盖先到的，选中对抖动）。
+            const bool use_candidate = nominating && nomination.pair == target;
+            (void)SendIceCheck(target, now_ns, use_candidate);
         }
+    }
+
+    /**
+     * @brief 发一条带 ICE 属性的检查请求并登记探测。
+     *
+     * @param target [in] 目标远端端点；必须已注册为候选对，否则 PRIORITY 退化为 0。
+     * @param now_ns [in] steady_clock 纳秒时间戳（调用方已取时钟）。
+     * @param use_candidate [in] true 时挂 USE-CANDIDATE（提名）。
+     *
+     * @return true 已发出并记 `OnCheckSent`；false 构造/发送失败（下一轮重试）。
+     *
+     * ## 定位
+     * 已连接后所有探测（含提名）的唯一发送点。漏记 `OnCheckSent` 会让该对
+     * 永远停在 Waiting/In-Progress，探测调度与提名都无法推进。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：Connect 线程（Establish）或 Recv 线程（MaybeSendIceProbes）；
+     *   不与 Send 并发写同一缓冲（本函数用栈缓冲）。
+     * - 失败语义：不抛异常；发送失败时不登记，避免 pacing 把重试挡掉。
+     */
+    bool SendIceCheck(const Endpoint& target, std::int64_t now_ns, bool use_candidate) {
+        std::array<std::uint8_t, 96> wire{};
+        std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
+        const auto pair = m_ice.Pair(target, now_ns);
+        const std::uint32_t priority = pair.has_value() ? pair->local_candidate_priority : 0U;
+        const std::size_t wire_size = BuildIceBindingRequestWire(
+            wire.data(), wire.size(), &transaction_id,
+            m_ice.role() == IceRole::kControlling, m_ice.tie_breaker(), priority, use_candidate);
+        if (wire_size == 0 || !SendDirect(target, wire.data(), wire_size)) {
+            return false;
+        }
+        m_ice.OnCheckSent(target, now_ns);
+        Bump(m_stats.ice_probes_sent);
+        return true;
     }
 
     /**
@@ -1538,9 +1624,13 @@ private:
      *
      * ## 步骤
      * step1. 视图解析（0 分配）；不是 Binding 直接丢弃；
-     * step2. Request：只接受选定 peer 或已注册候选对；后者回 Success 即证明
-     *        双向可达，把它标记为可写；
-     * step3. Success Response：来自已注册对时刷新其 writable/receiving。
+     * step2. Request：只接受选定 peer 或已注册候选对；标记可写后按顺序处理：
+     *        - 带 ICE-CONTROLLING/ICE-CONTROLLED 且与本地同角色 → `OnPeerRole`
+     *          裁决，冲突时回 487 且**不**回 Success（RFC 8445 §7.3.1.1）；
+     *        - 受控方收到 USE-CANDIDATE → `OnUseCandidate` 提名；
+     *        - 其余情况回 Success；
+     * step3. Success Response：来自选定 peer 或已注册对时刷新 writable，
+     *        并对 regular 在途提名调用 `ConfirmNomination`。
      *
      * ## 并发/失败语义
      * - 调用约束：只在 Recv 线程调用；`m_ice` 内部加锁，与
@@ -1557,20 +1647,49 @@ private:
         if (!message.has_value() || message->method() != kStunMethodBinding) {
             return;
         }
+        const std::int64_t stamp = now_ns > 0 ? now_ns : NowNanos();
         const bool ice_active = m_ice_active.load(std::memory_order_relaxed);
+        const bool has_pairs = m_ice_has_pairs.load(std::memory_order_relaxed);
         if (message->klass() == StunClass::kRequest) {
-            // step2: 连接后只回应「已确认的 peer」或「已注册的候选对」；任意源
-            // 都能触发回包会变成 UDP 反射/探测点。
-            if (!SourceMatchesPeer(source)) {
-                if (!ice_active || !m_ice.IsKnownPair(source)) {
-                    return;
-                }
-                // 对端主动探测到这条备用路径：收到请求即证明它可达，回 Success
-                // 之后该对就是可写的（ICE 的 consent 语义），双方各自收敛。
-                const std::int64_t stamp = now_ns > 0 ? now_ns : NowNanos();
+            // step2: 来源校验。连接后只回应「当前 peer」或「已注册候选对」；
+            // 任意源都能触发回包会变成 UDP 反射/探测点，也绝不能让第三方
+            // 通过伪造角色属性改写本端 ICE 角色。
+            const bool from_peer = SourceMatchesPeer(source);
+            if (!from_peer && (!ice_active || !m_ice.IsKnownPair(source))) {
+                return;
+            }
+            // step2.1: 收到请求即证明该对双向可达（ICE 的 consent 语义）。
+            if (has_pairs && m_ice.HasPair(source)) {
                 m_ice.OnCheckSucceeded(source, stamp, 0.0);
             }
-            // 连接后收到对端重传的检查包：回一个 Success，避免对端超时重试。
+            // step2.2: 角色冲突（RFC 8445 §7.3.1.1）。同角色时 tie-breaker
+            // 小者切换；无论是否切换都回 487 且不回 Success——回了 Success
+            // 对端会认为检查通过，继续按冲突角色发请求。
+            if (const auto peer_role = ParseIcePeerRole(*message); peer_role.has_value()) {
+                const IceRoleConflictAction action =
+                    m_ice.OnPeerRole(peer_role->role, peer_role->tie_breaker);
+                if (action != IceRoleConflictAction::kNone) {
+                    std::array<std::uint8_t, 128> error_wire{};
+                    std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
+                    std::memcpy(transaction_id.data(), message->transaction_id(),
+                                transaction_id.size());
+                    const std::size_t error_size = BuildBindingErrorWire(
+                        error_wire.data(), error_wire.size(), transaction_id, 487,
+                        "Role Conflict");
+                    if (error_size > 0) {
+                        (void)(relayed ? SendViaRelay(source, error_wire.data(), error_size)
+                                       : SendDirect(source, error_wire.data(), error_size));
+                    }
+                    Bump(m_stats.role_conflicts);
+                    return;
+                }
+            }
+            // step2.3: 受控方收到 USE-CANDIDATE → 提名；controlling 端调用会被
+            // controller 拒绝（角色配错由 step2.2 先修复）。
+            if (message->has(kStunAttributeUseCandidate) && has_pairs) {
+                (void)m_ice.OnUseCandidate(source, stamp);
+            }
+            // step2.4: 正常回 Success（对端重传的检查包也能立即成功）。
             std::array<std::uint8_t, 128> wire{};
             std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
             std::memcpy(transaction_id.data(), message->transaction_id(), transaction_id.size());
@@ -1582,16 +1701,22 @@ private:
             }
             return;
         }
-        // step3: Success Response 是「该对可写」的证据。本端只向已注册对发过
-        // 检查，凭空出现的 Success 不可能来自第三方（它得先看到请求），
-        // 因此不必再校验 transaction id。
+        // step3: Success Response 是「该对可写」的证据。来源必须是当前 peer 或
+        // 已注册对：伪造的 Success 不能把未验证的地址变成可写/已提名。
         if (message->klass() == StunClass::kSuccessResponse) {
             Bump(m_stats.connectivity_checks_received);
-            if (ice_active) {
-                const std::int64_t stamp = now_ns > 0 ? now_ns : NowNanos();
+            if (has_pairs && (SourceMatchesPeer(source) || m_ice.IsKnownPair(source))) {
                 m_ice.OnCheckSucceeded(source, stamp, 0.0);
+                // regular 提名：本端发过 USE-CANDIDATE 的检查收到 Success 才提交；
+                // aggressive 已在 EvaluateNomination 内提交，这里是幂等失败。
+                (void)m_ice.ConfirmNomination(source, stamp);
             }
+            return;
         }
+        // step4: Error Response（含 487）刻意不改角色：双方同时探测时两个 487
+        // 会把 tie-breaker 大的一方也降成 controlled，造成二次冲突。角色裁决
+        // 只信检查请求里携带的 tie-breaker（唯一带证据的方向），下一轮请求
+        // 会带着被裁决后的角色重发。
     }
 
     /**
@@ -1689,6 +1814,35 @@ private:
                 if (!ContainsEndpoint(targets, source)) {
                     continue;
                 }
+                // 连接阶段就要处理角色冲突：双方默认都 controlling 时，若等
+                // 建链后再修，两端可能各自锁定到不同的 pair。
+                if (const auto peer_role = ParseIcePeerRole(*message); peer_role.has_value()) {
+                    const IceRoleConflictAction action =
+                        m_ice.OnPeerRole(peer_role->role, peer_role->tie_breaker);
+                    if (action != IceRoleConflictAction::kNone) {
+                        std::array<std::uint8_t, 128> error_wire{};
+                        std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
+                        std::memcpy(transaction_id.data(), message->transaction_id(),
+                                    transaction_id.size());
+                        const std::size_t error_size = BuildBindingErrorWire(
+                            error_wire.data(), error_wire.size(), transaction_id, 487,
+                            "Role Conflict");
+                        if (error_size > 0) {
+                            (void)SendDirect(source, error_wire.data(), error_size);
+                        }
+                        Bump(m_stats.role_conflicts);
+                        continue;
+                    }
+                }
+                // 请求即连通证据：先标成功，再处理 USE-CANDIDATE（受控方），
+                // 最后回 Success 并建链。
+                const std::int64_t stamp = NowNanos();
+                if (m_ice_has_pairs.load(std::memory_order_relaxed) && m_ice.HasPair(source)) {
+                    m_ice.OnCheckSucceeded(source, stamp, 0.0);
+                    if (message->has(kStunAttributeUseCandidate)) {
+                        (void)m_ice.OnUseCandidate(source, stamp);
+                    }
+                }
                 std::array<std::uint8_t, 128> wire{};
                 std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
                 std::memcpy(transaction_id.data(), message->transaction_id(),
@@ -1705,6 +1859,11 @@ private:
             if (message->klass() == StunClass::kSuccessResponse &&
                 pending.Contains(message->transaction_id())) {
                 Bump(m_stats.connectivity_checks_received);
+                const std::int64_t stamp = NowNanos();
+                if (m_ice_has_pairs.load(std::memory_order_relaxed) && m_ice.HasPair(source)) {
+                    m_ice.OnCheckSucceeded(source, stamp, 0.0);
+                    (void)m_ice.ConfirmNomination(source, stamp);
+                }
                 Establish(source, false);
                 return true;
             }
@@ -1796,13 +1955,16 @@ private:
     }
 
     bool SendCheckDirect(const Endpoint& target, PendingChecks* pending) {
-        // 检查包直接写栈缓冲：不再构造 StunMessage（SOFTWARE 属性 vector 分配）
-        // 再 Serialize（body + output 两次分配）。事务 ID 从 TLS 随机池取，
-        // 也省掉了每个检查包一次 getrandom 系统调用。
-        std::array<std::uint8_t, 64> wire{};
+        // 检查包直接写栈缓冲：不再构造 StunMessage（属性 vector 分配）再
+        // Serialize。连接阶段也要带 PRIORITY 与角色属性，否则对端既无法
+        // 检测角色冲突，也算不出正确的 pair priority。
+        std::array<std::uint8_t, 96> wire{};
         std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
-        const std::size_t wire_size =
-            BuildBindingRequestWire(wire.data(), wire.size(), &transaction_id);
+        const auto pair = m_ice.Pair(target, NowNanos());
+        const std::uint32_t priority = pair.has_value() ? pair->local_candidate_priority : 0U;
+        const std::size_t wire_size = BuildIceBindingRequestWire(
+            wire.data(), wire.size(), &transaction_id,
+            m_ice.role() == IceRole::kControlling, m_ice.tie_breaker(), priority, false);
         if (wire_size == 0 || !SendDirect(target, wire.data(), wire_size)) {
             return false;
         }
@@ -1827,14 +1989,18 @@ private:
      * step2. 重置收包/keepalive/序列基线，避免沿用旧路径的陈旧时间戳；
      * step3. 中继态按 allocation lifetime 的 1/3 排第一次续租（直连态清零）——
      *    漏排期的后果是「60s 后数据面无声断流」，见 MaybeRefreshRelay；
-     * step4. 直连时把该对登记为候选对里的选定对（中继不登记）。
+     * step4. 直连时把该对登记为候选对里的选定对（中继不登记；单对也登记，
+     *    因为提名状态挂在选定对上）；
+     * step5. controlling 端立刻做一次提名评估，并对选定的对发出带
+     *    USE-CANDIDATE 的检查（单对没有周期探测，这是提名到达受控方的唯一途径）。
      *
      * ## 并发/失败语义
      * - 调用约束：Connect 线程调用；状态先发布再做登记，读路径无锁。
      * - 失败语义：`Select()` 失败（地址不在候选对里）不报错，controller 保持
      *   「无选定对」，`Evaluate()` 恒返回 kNone —— 自动退化为不做切换。
      * - 不变量：返回后 state 是 kConnected 或 kRelayed；直连时
-     *   `SessionId() != 0`，中继时 `m_relay_refresh_due_ns != 0`（续租已排期）。
+     *   `SessionId() != 0` 且（有候选对时）选定对已更新；中继时
+     *   `m_relay_refresh_due_ns != 0`（续租已排期）。
      */
     void Establish(const Endpoint& peer, bool relayed) {
         const std::int64_t now_ns = NowNanos();
@@ -1851,8 +2017,21 @@ private:
         // step3: 中继态立刻排第一次续租；直连态清掉可能残留的旧调度。
         ScheduleRelayRefresh(now_ns, relayed);
         // step4: 只有直连有候选对；中继的 peer 是 TURN 出口，不参与切换。
-        if (!relayed && m_ice_active.load(std::memory_order_relaxed)) {
+        // 单对也要 Select：提名/USE-CANDIDATE 状态挂在选定对上，不注册就永远
+        // 收不到对端的提名。
+        if (!relayed && m_ice_has_pairs.load(std::memory_order_relaxed) &&
+            m_ice.HasPair(peer)) {
             (void)m_ice.Select(peer, now_ns);
+            // step5: controlling 端在连接成功后立刻发一次带 USE-CANDIDATE 的
+            // 检查。单对场景没有周期探测（保持旧行为零额外包），这次请求是
+            // 提名到达受控方的唯一途径；多对场景之后由 MaybeSendIceProbes 重发。
+            if (m_ice.role() == IceRole::kControlling) {
+                const IceNominationEvent nomination = m_ice.EvaluateNomination(now_ns);
+                if (nomination.decision == IceNominationDecision::kNominate &&
+                    nomination.pair == peer) {
+                    (void)SendIceCheck(peer, now_ns, true);
+                }
+            }
         }
         std::lock_guard<std::mutex> lock(m_mutex);
         m_error.clear();
@@ -1869,6 +2048,8 @@ private:
     IcePairController m_ice;
     /// 是否让候选对参与收发路径（>=2 个直连对才为 true，注册后不再改变）。
     std::atomic<bool> m_ice_active{false};
+    /// 是否至少注册了 1 条候选对（角色冲突/USE-CANDIDATE 需要，单对也为 true）。
+    std::atomic<bool> m_ice_has_pairs{false};
     /// 连接会话 ID：热切换保持不变，只有新建通道才会变。
     std::atomic<std::uint64_t> m_session_id{0};
     /// 最近一次热切换后的代数（供上层观测「切过但没重建」）。
@@ -1915,6 +2096,7 @@ private:
         std::atomic<double> rtt_avg_ms{0.0};
         std::atomic<std::uint64_t> ice_probes_sent{0};
         std::atomic<std::uint64_t> ice_pair_switches{0};
+        std::atomic<std::uint64_t> role_conflicts{0};
         /// 中继续租计数：只由 Recv 线程在 lifetime/3 的节奏上写，不属热路径。
         std::atomic<std::uint64_t> relay_refresh_sent{0};
         std::atomic<std::uint64_t> relay_refresh_failed{0};
@@ -2027,6 +2209,14 @@ bool P2PChannel::EvaluateIceSwitchover() {
 
 std::uint64_t P2PChannel::SwitchGeneration() const {
     return m_impl->SwitchGeneration();
+}
+
+IceRole P2PChannel::ice_role() const {
+    return m_impl->ice_role();
+}
+
+std::uint64_t P2PChannel::tie_breaker() const {
+    return m_impl->tie_breaker();
 }
 
 void P2PChannel::Close() {

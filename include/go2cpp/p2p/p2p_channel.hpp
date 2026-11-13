@@ -45,6 +45,14 @@
  *          `ice_switchover.allow_switch_back` 打开。完整契约见
  *          `docs/modules/ice-switchover.md`。
  *
+ *          **ICE 角色与提名（RFC 8445）**：连通性检查请求携带 PRIORITY 与
+ *          ICE-CONTROLLING/ICE-CONTROLLED（8 字节 tie-breaker）。收到同角色
+ *          的检查请求时按 §7.3.1.1 裁决：tie-breaker 小者切换角色，冲突方向
+ *          对端回 487 (Role Conflict)，不回 Success；受控方收到 USE-CANDIDATE
+ *          后把该候选对标为 nominated。角色与 tie-breaker 见
+ *          `P2PConfig::ice_role` / `P2PConfig::tie_breaker`，实际生效值可从
+ *          `ice_role()` / `tie_breaker()` 读取。
+ *
  *          **中继续租**：处于 `kRelayed` 时，`Recv()` 所在线程按服务端返回的
  *          allocation lifetime 的 1/3 周期性调用 `RelayClient::Refresh()`
  *          （lifetime 未知时用 20s 保守值）。不续租的话，服务端
@@ -118,6 +126,8 @@ struct P2PStats {
     std::uint64_t ice_probes_sent = 0;
     /// 候选对热切换次数（含回切）；每次真正更换选定对 +1。
     std::uint64_t ice_pair_switches = 0;
+    /// 角色冲突次数（收到同角色检查请求并回 487，RFC 8445 §7.3.1.1）。
+    std::uint64_t role_conflicts = 0;
 };
 
 struct P2PConfig {
@@ -157,10 +167,22 @@ struct P2PConfig {
     std::size_t receive_buffer_bytes = 4U << 20U;
     /// 最多保留的本地候选数。
     std::size_t max_local_candidates = 16;
+    /// 本端 ICE 角色（RFC 8445 §6.1.1）。默认 controlling 与旧行为一致；
+    /// 构造 `P2PChannel` 时以本字段为准（会覆盖 `ice_switchover.role`）。
+    /// 同一次连接的两端应配置互补角色，否则由首轮检查里的 tie-breaker 裁决。
+    IceRole ice_role = IceRole::kControlling;
+    /**
+     * @brief 角色冲突用的 64 位 tie-breaker（RFC 8445 §7.3.1.1）。
+     * @details 0 表示「构造 `P2PChannel` 时用安全随机数生成」；非 0 时原样使用。
+     *          随机值在通道生命周期内保持稳定（冲突裁决要求稳定），实际生效值
+     *          可用 `tie_breaker()` 读取。
+     */
+    std::uint64_t tie_breaker = 0;
     /**
      * @brief 候选对热切换（连接迁移）配置。
-     * @details 关闭时不会注册候选对、不发探测包，`Recv()` 里也不走
-     *          「备用对是否可写」的判定，行为与未引入该功能的版本一致。
+     * @details 关闭时不会发周期探测包，`Recv()` 里也不走「备用对是否可写」
+     *          的判定，行为与未引入该功能的版本一致；但角色冲突与
+     *          USE-CANDIDATE 处理仍按 RFC 8445 在检查请求上执行。
      */
     IceSwitchoverConfig ice_switchover;
 };
@@ -298,6 +320,16 @@ public:
 
     /// 热切换代数（每次真正切换 +1；未启用或未连接恒为 0）。
     std::uint64_t SwitchGeneration() const;
+
+    /**
+     * @brief 当前 ICE 角色。
+     * @return `kControlling` / `kControlled`；角色冲突修复后可能与本端配置不同，
+     *         调用方**必须**以返回值为准，不要缓存构造配置。
+     */
+    IceRole ice_role() const;
+
+    /// 当前生效的 64 位 tie-breaker（配置为 0 时是构造期随机值）。
+    std::uint64_t tie_breaker() const;
 
     /// 关闭通道（释放中继 allocation）；可重复调用。
     void Close();

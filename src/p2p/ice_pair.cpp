@@ -328,8 +328,9 @@ void IcePairController::SetRole(IceRole role, std::uint64_t tie_breaker) {
     m_config.role = role;
     m_config.tie_breaker = tie_breaker;
     if (m_role == IceRole::kControlled) {
-        // 转 controlled 后本端不再提名：清掉 regular 的在途提名，避免旧状态泄漏。
-        m_pending_nomination.reset();
+        // 转 controlled 后本端不再提名：清掉本地发起的提名状态（对端已发来的
+        // USE-CANDIDATE 提名必须保留，它是 controlled 端的权威提名来源）。
+        ClearLocalNominationLocked();
     }
     RecomputePairPrioritiesLocked();
 }
@@ -357,8 +358,8 @@ IceRoleConflictAction IcePairController::OnPeerRole(IceRole peer_role,
         if (m_tie_breaker < peer_tie_breaker) {
             m_role = IceRole::kControlled;
             m_config.role = m_role;
-            // 让步后不再负责提名：清掉在途的 regular 提名。
-            m_pending_nomination.reset();
+            // 让步后不再负责提名：清掉本地发起的提名；对端已发来的提名保留。
+            ClearLocalNominationLocked();
             RecomputePairPrioritiesLocked();
             return IceRoleConflictAction::kSwitchToControlled;
         }
@@ -699,7 +700,16 @@ std::size_t IcePairController::BestSucceededLocked() const noexcept {
     std::size_t best = kNoSelection;
     for (std::size_t index = 0; index < m_pairs.size(); ++index) {
         const PairRecord& record = m_pairs[index];
-        if (record.state != IcePairState::kSucceeded) {
+        // kSelected 也参与提名：连接建立时先 Select、之后再确认 writable；
+        // 若把选定对排除在外，aggressive 提名永远找不到目标，USE-CANDIDATE
+        // 一次都发不出去（单对场景尤其明显）。
+        if (record.state != IcePairState::kSucceeded &&
+            record.state != IcePairState::kSelected) {
+            continue;
+        }
+        // 未通过检查的选定对（建链路径允许直接 Select）不能提名：提名必须
+        // 以「该对确实可写」为前提（RFC 8445 §8.1.1）。
+        if (!record.writable) {
             continue;
         }
         if (best == kNoSelection || record.priority > m_pairs[best].priority) {
@@ -717,6 +727,21 @@ std::size_t IcePairController::InProgressCountLocked() const noexcept {
         }
     }
     return count;
+}
+
+void IcePairController::ClearLocalNominationLocked() noexcept {
+    m_pending_nomination.reset();
+    for (PairRecord& record : m_pairs) {
+        record.use_candidate_sent = false;
+        // 只清「本端提名」：use_candidate_received 为 true 表示对端已经提名了
+        // 这条对，那是 controlled 端的权威状态，不能让角色切换把它抹掉。
+        if (record.nominated && !record.use_candidate_received) {
+            record.nominated = false;
+            if (record.state == IcePairState::kNominated) {
+                record.state = IcePairState::kSucceeded;
+            }
+        }
+    }
 }
 
 void IcePairController::RecomputePairPrioritiesLocked() noexcept {

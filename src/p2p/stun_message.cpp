@@ -27,6 +27,10 @@ std::uint32_t ReadU32(const std::uint8_t* data) noexcept {
            (static_cast<std::uint32_t>(data[2]) << 8U) | static_cast<std::uint32_t>(data[3]);
 }
 
+std::uint64_t ReadU64(const std::uint8_t* data) noexcept {
+    return (static_cast<std::uint64_t>(ReadU32(data)) << 32U) | ReadU32(data + 4);
+}
+
 /// XOR-MAPPED-ADDRESS 的掩码：IPv4 = cookie；IPv6 = cookie + transaction id。
 std::array<std::uint8_t, 16> XorMask(
     const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id) noexcept {
@@ -464,6 +468,14 @@ bool StunMessage::AddU32(std::uint16_t type, std::uint32_t value) {
     return AddAttribute(type, bytes, sizeof(bytes));
 }
 
+bool StunMessage::AddU64(std::uint16_t type, std::uint64_t value) {
+    std::uint8_t bytes[8] = {};
+    for (std::size_t index = 0; index < sizeof(bytes); ++index) {
+        bytes[index] = static_cast<std::uint8_t>((value >> (56U - 8U * index)) & 0xFFU);
+    }
+    return AddAttribute(type, bytes, sizeof(bytes));
+}
+
 bool StunMessage::AddString(std::uint16_t type, std::string_view text) {
     return AddAttribute(type, text.data(), text.size());
 }
@@ -498,6 +510,14 @@ std::optional<std::uint32_t> StunMessage::GetU32(std::uint16_t type) const {
         return std::nullopt;
     }
     return ReadU32(attribute->value.data());
+}
+
+std::optional<std::uint64_t> StunMessage::GetU64(std::uint16_t type) const {
+    const StunAttribute* attribute = Find(type);
+    if (attribute == nullptr || attribute->value.size() != 8) {
+        return std::nullopt;
+    }
+    return ReadU64(attribute->value.data());
 }
 
 std::optional<Endpoint> StunMessage::GetAddress(std::uint16_t type, bool xored) const {
@@ -917,6 +937,19 @@ std::optional<std::uint32_t> StunMessageView::GetU32(std::uint16_t type) const n
     return ReadU32(attribute.value);
 }
 
+std::optional<std::uint64_t> StunMessageView::GetU64(std::uint16_t type) const noexcept {
+    StunAttributeView attribute;
+    if (!find(type, &attribute) || attribute.length != 8) {
+        return std::nullopt;
+    }
+    return ReadU64(attribute.value);
+}
+
+bool StunMessageView::has(std::uint16_t type) const noexcept {
+    StunAttributeView attribute;
+    return find(type, &attribute);
+}
+
 std::optional<Endpoint> StunMessageView::GetAddress(std::uint16_t type, bool xored) const noexcept {
     StunAttributeView attribute;
     if (!find(type, &attribute) || attribute.length < 4) {
@@ -1120,6 +1153,107 @@ std::size_t BuildBindingSuccessWire(
     }
     out[2] = static_cast<std::uint8_t>(body_length >> 8U);
     out[3] = static_cast<std::uint8_t>(body_length & 0xFFU);
+    return offset;
+}
+
+std::size_t BuildIceBindingRequestWire(
+    std::uint8_t* out, std::size_t capacity,
+    std::array<std::uint8_t, kStunTransactionIdSize>* transaction_id, bool controlling,
+    std::uint64_t tie_breaker, std::uint32_t priority, bool use_candidate) {
+    // step1: 容量必须覆盖最大线格式（60 字节；带 USE-CANDIDATE 为 64 字节），
+    // 同时生成事务 ID。固定 96 字节栈缓冲的调用方永远满足。
+    constexpr std::size_t kMinCapacity =
+        kStunHeaderSize + 4U + kSoftwarePadded + 8U + 12U + 4U;
+    if (out == nullptr || capacity < kMinCapacity) {
+        return 0;
+    }
+    std::array<std::uint8_t, kStunTransactionIdSize> local{};
+    SecureRandomBytes(local.data(), local.size());
+    if (transaction_id != nullptr) {
+        *transaction_id = local;
+    }
+    // step2: 头部（body length 先留 0）+ SOFTWARE + PRIORITY。
+    StoreStunHeader(out, EncodeStunType(kStunMethodBinding, StunClass::kRequest), 0, local.data());
+    std::size_t offset = WriteAttribute(out, capacity, kStunHeaderSize, kStunAttributeSoftware,
+                                        reinterpret_cast<const std::uint8_t*>(kSoftwareName),
+                                        kSoftwareSize);
+    if (offset == 0) {
+        return 0;
+    }
+    const std::uint8_t priority_bytes[4] = {
+        static_cast<std::uint8_t>((priority >> 24U) & 0xFFU),
+        static_cast<std::uint8_t>((priority >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((priority >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>(priority & 0xFFU)};
+    offset = WriteAttribute(out, capacity, offset, kStunAttributePriority, priority_bytes,
+                            sizeof(priority_bytes));
+    if (offset == 0) {
+        return 0;
+    }
+    // step3: 角色属性：controlling 写 ICE-CONTROLLING，否则写 ICE-CONTROLLED。
+    std::uint8_t tie_bytes[8] = {};
+    for (std::size_t index = 0; index < sizeof(tie_bytes); ++index) {
+        tie_bytes[index] =
+            static_cast<std::uint8_t>((tie_breaker >> (56U - 8U * index)) & 0xFFU);
+    }
+    offset = WriteAttribute(out, capacity, offset,
+                            controlling ? kStunAttributeIceControlling
+                                        : kStunAttributeIceControlled,
+                            tie_bytes, sizeof(tie_bytes));
+    if (offset == 0) {
+        return 0;
+    }
+    // step4: 可选的无值 USE-CANDIDATE。
+    if (use_candidate) {
+        offset = WriteAttribute(out, capacity, offset, kStunAttributeUseCandidate, nullptr, 0);
+        if (offset == 0) {
+            return 0;
+        }
+    }
+    // step5: 回填 body length（不含 20 字节头）。
+    const std::size_t body_length = offset - kStunHeaderSize;
+    if (body_length > kStunMaxMessageSize - kStunHeaderSize) {
+        return 0;
+    }
+    out[2] = static_cast<std::uint8_t>(body_length >> 8U);
+    out[3] = static_cast<std::uint8_t>(body_length & 0xFFU);
+    return offset;
+}
+
+std::size_t BuildBindingErrorWire(
+    std::uint8_t* out, std::size_t capacity,
+    const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id, std::uint16_t code,
+    std::string_view reason) {
+    // step1: 校验参数：ERROR-CODE 值 = 4 字节固定头 + reason，属性长度上限 65535。
+    if (out == nullptr || reason.size() > kStunMaxAttributeValue - 4U) {
+        return 0;
+    }
+    const std::size_t value_length = 4U + reason.size();
+    const std::size_t padded = (value_length + 3U) & ~std::size_t{3};
+    const std::size_t total = kStunHeaderSize + 4U + padded;
+    if (capacity < total) {
+        return 0;
+    }
+    // step2: 写头部；body length = ERROR-CODE 的 TLV 头 + 对齐后的值。
+    StoreStunHeader(out, EncodeStunType(kStunMethodBinding, StunClass::kErrorResponse),
+                    static_cast<std::uint16_t>(4U + padded), transaction_id.data());
+    // step3: ERROR-CODE 值：2 字节保留 + class(3 位) + number(8 位) + reason + 填充。
+    std::size_t offset = kStunHeaderSize;
+    out[offset] = static_cast<std::uint8_t>(kStunAttributeErrorCode >> 8U);
+    out[offset + 1] = static_cast<std::uint8_t>(kStunAttributeErrorCode & 0xFFU);
+    out[offset + 2] = static_cast<std::uint8_t>(value_length >> 8U);
+    out[offset + 3] = static_cast<std::uint8_t>(value_length & 0xFFU);
+    out[offset + 4] = 0;
+    out[offset + 5] = 0;
+    out[offset + 6] = static_cast<std::uint8_t>((code / 100U) & 0x07U);
+    out[offset + 7] = static_cast<std::uint8_t>(code % 100U);
+    if (!reason.empty()) {
+        std::memcpy(out + offset + 8, reason.data(), reason.size());
+    }
+    if (padded > value_length) {
+        std::memset(out + offset + 8U + reason.size(), 0, padded - value_length);
+    }
+    offset += 4U + padded;
     return offset;
 }
 
