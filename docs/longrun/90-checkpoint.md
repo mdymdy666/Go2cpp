@@ -215,3 +215,32 @@ MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 
 - **G5**（RTP RTX/NACK 与 bento FEC 对接）、**G9**（TURN relay 完善）、**G10**（ICE 提名，在跑）、G11–G15；
 - **E-2**（Doxygen 无警告）、**E-3**（旧文档清理）、**E-4**（矩阵终版对齐）；**E-1**（examples 验收）在跑；
 - 各模块 P2/P3 backlog（已逐条记录在 `10-progress.md` 与 §9）。
+
+
+---
+
+## 11. 大任务 1 完成（0 问题）+ 大任务 2 进度（2026-11-13 15:23，HEAD 552c716）
+
+### 大任务 1：0 问题验收达成
+| 维度 | 状态 | 关键证据 |
+|---|---|---|
+| **A1 跨平台** | ✅ | Windows 编译 **0 错误**；运行 **117/117 全 PASS**（唯一 SKIP 合规：`p2p_interprocess` 需 `fork+execv`，Chromium/CMake 口径一致）|
+| **A2 测试增强** | ✅ | 15 模块四类测试（≥100 万压测 / 10 万随机 / ≥3 场景 / 混合+变异）|
+| **A3 性能** | ✅ | **10/10 达标**；tunnel 1.102× 书面结论已确认（差异 0.2% << 基线 CV 9.4%）|
+| **A4 正确性** | ✅ | **16 模块全收敛**（P1=0，P0/P1 修复 40+）|
+| **工程质量** | ✅ | `check_test_temp` **0 违规**（108 处迁移完成）|
+
+**最后的真 bug（不是 flaky）**：`distributed_cross_process_trace` 的 0xC0000409 = `coordinator_snapshot.cpp`
+缺 `O_BINARY`（Windows 文本模式把 0x0A 写 CRLF -> short read -> abort），`37995af` 修复 + 变异验证。
+
+### 大任务 2（WebRTC）：11 个 G 完成
+G1 RTP 视图 / G2 证书+指纹 / G3 STUN MI+FP / G4 SDP 语义 / G5 RTX+NACK / G6 SRTP 导出+DTLS 骨架 /
+G8 SRTP 包保护 / G10 ICE 提名+pair priority+线上接入 / G11 TURN Allocate/Refresh/Release+权限/ChannelBind/
+凭据 / G15 音频去 4B 私有头。
+**在跑**：G13（帧级 jitter + 参考链 + render_time）、G14（GCC 接线 + TWCC + Pacer 预算）。
+
+### 剩余工作
+- G13/G14（在跑）、G11 的 441/5 元组/TCP/TLS/IPv6 补测；
+- **文档同步**：`docs/modules/media-*.md` 的 4B 描述、02/08 文档与实现对齐；
+- **E-2**（Doxygen 无警告）、**E-3**（旧文档清理）、**E-4**（矩阵终版对齐）；
+- 各模块 P2/P3 backlog（不阻塞）。
