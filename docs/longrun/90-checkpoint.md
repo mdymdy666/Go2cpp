@@ -245,3 +245,40 @@ G15 音频去 4B 私有头。
 - **文档同步**：02/08 文档与实现对齐（`media-audio.md` 的 4B 描述已在本轮同步）；
 - **E-2**（Doxygen 无警告）、**E-3**（旧文档清理）、**E-4**（矩阵终版对齐）；
 - 各模块 P2/P3 backlog（不阻塞）。
+
+
+---
+
+## 12. 当前进度与下一步决策（2026-11-13 18:40，HEAD 0e6fdf9）
+
+### 大任务 1：四阶段 + 0 问题验收
+| 维度 | 状态 | 证据 |
+|---|---|---|
+| **A1 跨平台** | ✅ | Windows 编译 **0 错误**；运行 **117/118**（唯一 SKIP 合规：`p2p_interprocess` 需 fork）|
+| **A2 测试增强** | ✅ | **15/15 模块四类齐全**（io 本轮补齐：**5,134,258 checks / 0 failed**，含变异验证）|
+| **A3 性能** | ✅ | **10/10 达标**（tunnel 1.102× 书面结论已确认）|
+| **A4 正确性** | ✅ | **16 模块全收敛**（P1=0，P0/P1 修复 40+）|
+| **工程质量** | ✅ | `check_test_temp` **0 违规**；全量构建 **311/311 目标 0 error**；bento 5 个孤儿测试全修 |
+| **易用性** | 🟡 | Doxygen 第 1 层（结构错误 1110→106）+ 第 2 层（560 函数，storage @param 79.9%/rd_net 87.1%）；**第 3 层约 300 个无 @brief 在修** |
+
+### 大任务 2（WebRTC）：15 个 G 完成
+G1 RTP 视图 / G2 证书+指纹 / G3 STUN MI+FP / G4 SDP 语义 / G5 RTX+NACK / G6 SRTP 导出+DTLS 骨架 /
+G7 RTCP 复合包+SRTCP / G8 SRTP 包保护 / G9 RTT 调度 / G10 ICE 提名+pair priority+线上接入 /
+G11 TURN（Allocate/Refresh/Release + 权限/ChannelBind/凭据）/ G13 帧级 jitter+参考链+render_time /
+G14 GCC+TWCC+Pacer / G15 音频去 4B 私有头。（**G12 由 G5 覆盖**。）
+
+### 下一步决策（按优先级）
+1. **Doxygen 第 3 层**（约 300 个完全无 `@brief` 的函数）——**剩余最大缺口**，集中在
+   `io.hpp`(12)/`http3`+`client`(12)/`hook`(11)/`quic`(7)/`fast_channel`(13)/`scheduler`(13)/`core`+`timer`(10)；
+2. **第十五轮 Windows 全量**（run14 之后新增 G7+G9/G13/G14/G15 + io A2 + bento 修复；`media_test_rtcp`
+   是第 **119** 个 exe；同时验证 Windows 上 5 个 bento 孤儿不存在时 `foreach` 守卫生效）；
+3. **A3 的 API 覆盖率表**（`task1-acceptance.md` 标「未统计」）；
+4. **大任务 2 的收尾补测**：G11 的 441/5 元组/TCP/TLS/IPv6、G14 的 probe cluster/padding 与跨时钟域
+   underuse 检测、G13 的 pipeline 接线、G7 的 transport RTP/RTCP PT 分流；
+5. **各模块 P2/P3 backlog**（不阻塞）。
+
+### 已知 backlog（不阻塞）
+- `docs/modules/media-audio.md` §7/§8 的性能数据仍是 G15 前基线（未重测）；
+- `docs_consistency` 的「288/288 passed」历史声明未核实（E-3 已标）；
+- Doxygen 的 19 个 `=delete` 特殊成员无 `@param`（**合理豁免**）；
+- tunnel 对 nginx 1.102×（用户已确认接受书面结论）。
