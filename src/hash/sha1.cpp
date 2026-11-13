@@ -7,6 +7,13 @@
  * @copyright BSD-3-Clause（算法按 FIPS 180-4 独立实现）
  *
  * @warning SHA-1 已不适合安全用途（有实际碰撞），详见 sha1.hpp 文件头。
+ *
+ * ## 实现层次
+ * - 计算核心：x86-64 + GCC/Clang 且 CPU 支持 SHA 扩展时走 **SHA-NI**
+ *   （`sha1rnds4` / `sha1nexte` / `sha1msg1` / `sha1msg2`，运行时
+ *   `__builtin_cpu_supports("sha")` 检测）；否则走标量 80 轮实现；
+ * - 两条路径输出逐字节一致；标量实现**始终保留**（非 x86 / 无 SHA 扩展可跑，
+ *   且 `GO2CPP_SHA1_FORCE_SOFTWARE` 可强制回退做对拍）。
  */
 
 #include "go2cpp/hash/sha1.hpp"
@@ -18,6 +25,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+
+// SHA-NI 加速：只为 x86-64 + GCC/Clang 打开；整 TU **不加** `-msha`，靠函数级
+// `target("sha,ssse3,sse4.1")`，这样无 SHA 扩展的机器仍能执行本文件（走标量）。
+// `GO2CPP_SHA1_FORCE_SOFTWARE` 是测试开关：强制关闭硬件路径以验证回退实现。
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(GO2CPP_SHA1_FORCE_SOFTWARE)
+#include <immintrin.h>
+#define GO2CPP_SHA1_HAVE_SHANI_INTRINSICS 1
+#else
+#define GO2CPP_SHA1_HAVE_SHANI_INTRINSICS 0
+#endif
 
 namespace go2cpp::hash {
 
@@ -32,6 +50,164 @@ inline std::uint32_t LoadBE32(const std::uint8_t* p) noexcept {
     return go2cpp::net::ReadBE32(p);
 }
 
+
+#if GO2CPP_SHA1_HAVE_SHANI_INTRINSICS
+
+/// SHA-NI 函数的编译属性：单独打开 SHA 扩展（同时需要 SSSE3 的 pshufb 与
+/// SSE4.1 的 extract），不影响标量路径的代码生成。
+#define GO2CPP_SHA1_SHANI_TARGET __attribute__((target("sha,ssse3,sse4.1")))
+
+/**
+ * @brief 运行时 SHA 扩展（SHA-NI）检测。
+ * @return true = 当前 CPU 支持 `sha1rnds4` 等指令，可调用下面的 target 函数。
+ *
+ * ## 并发/失败语义
+ * 无状态只读；`__builtin_cpu_supports` 读编译器启动时填好的 CPUID 缓存。
+ */
+inline bool Sha1HasShani() noexcept {
+    return __builtin_cpu_supports("sha") != 0;
+}
+
+// 一组 4 轮：E 侧输入 → ABCD 侧 4 轮 → 消息调度（msg1/msg2/xor 三者轮转）。
+// 参数顺序与 Intel SHA-NI 白皮书的寄存器角色一一对应。
+#define GO2CPP_SHA1_GROUP4(e_use, e_other, msg_x, msg_next, msg_src, msg_xor, func) \
+    do {                                                                             \
+        e_use = _mm_sha1nexte_epu32(e_use, msg_x);                                   \
+        e_other = abcd;                                                              \
+        msg_next = _mm_sha1msg2_epu32(msg_next, msg_x);                              \
+        abcd = _mm_sha1rnds4_epu32(abcd, e_use, func);                               \
+        msg_src = _mm_sha1msg1_epu32(msg_src, msg_x);                                \
+        msg_xor = _mm_xor_si128(msg_xor, msg_x);                                     \
+    } while (0)
+
+// 最后 8 轮不再需要完整的消息调度：72-75 只算 W72-75，76-79 不再算消息。
+#define GO2CPP_SHA1_GROUP4_MSG_ONLY(e_use, e_other, msg_x, msg_next, func) \
+    do {                                                                   \
+        e_use = _mm_sha1nexte_epu32(e_use, msg_x);                         \
+        e_other = abcd;                                                    \
+        msg_next = _mm_sha1msg2_epu32(msg_next, msg_x);                    \
+        abcd = _mm_sha1rnds4_epu32(abcd, e_use, func);                     \
+    } while (0)
+
+#define GO2CPP_SHA1_GROUP4_LAST(e_use, e_other, msg_x, func) \
+    do {                                                     \
+        e_use = _mm_sha1nexte_epu32(e_use, msg_x);           \
+        e_other = abcd;                                      \
+        abcd = _mm_sha1rnds4_epu32(abcd, e_use, func);       \
+    } while (0)
+
+/**
+ * @brief 用 SHA-NI 连续处理 `blocks` 个 64 字节块（FIPS 180-4 §6.1.2）。
+ *
+ * @param state [in,out] 5 个链接变量 A/B/C/D/E（本机小端 uint32）；就地更新。
+ * @param data [in] 至少 `blocks * 64` 字节的输入；不可为 `nullptr`（blocks>0 时）。
+ * @param blocks [in] 块数；0 合法（状态不变）。
+ *
+ * ## 状态打包
+ * SHA 扩展的 XMM 状态是 **DCBA**（A 在最高 32 位），而 `m_state` 是 A,B,C,D，
+ * 所以进入时 `_mm_shuffle_epi32(…, 0x1B)` 反转、退出时再反转回来。
+ *
+ * ## 位级一致性
+ * 与标量实现逐位相同：同一 80 轮、同一 W 递推、同一模 2^32 加法；差别只在
+ * 一次算 4 轮并把消息调度交给硬件。
+ *
+ * ## 并发/失败语义
+ * 纯函数；只写 `state` 与读 `data`；不抛异常。
+ */
+GO2CPP_SHA1_SHANI_TARGET void Sha1TransformShaniBlocks(std::uint32_t state[5],
+                                                       const std::uint8_t* data,
+                                                       std::size_t blocks) noexcept {
+    // pshufb 掩码：把 16 字节整体反转 = 4 个大端 32 位字。
+    const __m128i byte_swap =
+        _mm_set_epi64x(0x0001020304050607ULL, 0x08090A0B0C0D0E0FULL);
+    __m128i abcd = _mm_shuffle_epi32(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(state)), 0x1B);
+    __m128i e0 = _mm_set_epi32(static_cast<int>(state[4]), 0, 0, 0);
+    while (blocks != 0) {
+        --blocks;
+        const __m128i abcd_save = abcd;
+        const __m128i e0_save = e0;
+        __m128i msg0 = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(data)), byte_swap);
+        __m128i msg1 = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 16)), byte_swap);
+        __m128i msg2 = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 32)), byte_swap);
+        __m128i msg3 = _mm_shuffle_epi8(
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + 48)), byte_swap);
+
+        // Rounds 0-3：E0 直接加 W0-3；E1 保存本轮前的 ABCD。
+        __m128i e1 = abcd;
+        e0 = _mm_add_epi32(e0, msg0);
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+        // Rounds 4-7
+        e1 = _mm_sha1nexte_epu32(e1, msg1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+        msg0 = _mm_sha1msg1_epu32(msg0, msg1);
+        // Rounds 8-11
+        e0 = _mm_sha1nexte_epu32(e0, msg2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+        msg1 = _mm_sha1msg1_epu32(msg1, msg2);
+        msg0 = _mm_xor_si128(msg0, msg2);
+        // Rounds 12-15：算出 W16-19（msg0）
+        e1 = _mm_sha1nexte_epu32(e1, msg3);
+        e0 = abcd;
+        msg0 = _mm_sha1msg2_epu32(msg0, msg3);
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+        msg2 = _mm_sha1msg1_epu32(msg2, msg3);
+        msg1 = _mm_xor_si128(msg1, msg3);
+
+        // Rounds 16-19（f0 的最后 4 轮）
+        GO2CPP_SHA1_GROUP4(e0, e1, msg0, msg1, msg3, msg2, 0);
+        // Rounds 20-23
+        GO2CPP_SHA1_GROUP4(e1, e0, msg1, msg2, msg0, msg3, 1);
+        // Rounds 24-27
+        GO2CPP_SHA1_GROUP4(e0, e1, msg2, msg3, msg1, msg0, 1);
+        // Rounds 28-31
+        GO2CPP_SHA1_GROUP4(e1, e0, msg3, msg0, msg2, msg1, 1);
+        // Rounds 32-35
+        GO2CPP_SHA1_GROUP4(e0, e1, msg0, msg1, msg3, msg2, 1);
+        // Rounds 36-39
+        GO2CPP_SHA1_GROUP4(e1, e0, msg1, msg2, msg0, msg3, 1);
+        // Rounds 40-43
+        GO2CPP_SHA1_GROUP4(e0, e1, msg2, msg3, msg1, msg0, 2);
+        // Rounds 44-47
+        GO2CPP_SHA1_GROUP4(e1, e0, msg3, msg0, msg2, msg1, 2);
+        // Rounds 48-51
+        GO2CPP_SHA1_GROUP4(e0, e1, msg0, msg1, msg3, msg2, 2);
+        // Rounds 52-55
+        GO2CPP_SHA1_GROUP4(e1, e0, msg1, msg2, msg0, msg3, 2);
+        // Rounds 56-59
+        GO2CPP_SHA1_GROUP4(e0, e1, msg2, msg3, msg1, msg0, 2);
+        // Rounds 60-63
+        GO2CPP_SHA1_GROUP4(e1, e0, msg3, msg0, msg2, msg1, 3);
+        // Rounds 64-67
+        GO2CPP_SHA1_GROUP4(e0, e1, msg0, msg1, msg3, msg2, 3);
+        // Rounds 68-71
+        GO2CPP_SHA1_GROUP4(e1, e0, msg1, msg2, msg0, msg3, 3);
+        // Rounds 72-75：只补 W72-75，后面没有轮次再消费消息
+        GO2CPP_SHA1_GROUP4_MSG_ONLY(e0, e1, msg2, msg3, 3);
+        // Rounds 76-79
+        GO2CPP_SHA1_GROUP4_LAST(e1, e0, msg3, 3);
+
+        // 合并回链接变量：E 由最后一组的 SHA1NEXTE 补上，ABCD 模 2^32 相加。
+        e0 = _mm_sha1nexte_epu32(e0, e0_save);
+        abcd = _mm_add_epi32(abcd, abcd_save);
+        data += 64;
+    }
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state),
+                     _mm_shuffle_epi32(abcd, 0x1B));
+    state[4] = static_cast<std::uint32_t>(_mm_extract_epi32(e0, 3));
+}
+
+#undef GO2CPP_SHA1_GROUP4
+#undef GO2CPP_SHA1_GROUP4_MSG_ONLY
+#undef GO2CPP_SHA1_GROUP4_LAST
+
+#endif  // GO2CPP_SHA1_HAVE_SHANI_INTRINSICS
+
 }  // namespace
 
 void Sha1::Reset() {
@@ -45,6 +221,13 @@ void Sha1::Reset() {
 }
 
 void Sha1::Transform(const std::uint8_t* block) noexcept {
+#if GO2CPP_SHA1_HAVE_SHANI_INTRINSICS
+    // SHA-NI：与下面标量实现位级等价（同一 FIPS 180-4 §6.1.2 的 80 轮）。
+    if (Sha1HasShani()) {
+        Sha1TransformShaniBlocks(m_state, block, 1);
+        return;
+    }
+#endif
     std::uint32_t w[80];
     for (std::size_t i = 0; i < 16; ++i) {
         w[i] = LoadBE32(block + i * 4);
@@ -114,6 +297,15 @@ void Sha1::Write(ByteSpan p) {
         }
     }
 
+#if GO2CPP_SHA1_HAVE_SHANI_INTRINSICS
+    if (remaining >= kBlockSize && Sha1HasShani()) {
+        // 一次调用处理全部整块，避免每 64 字节一次函数调用与状态存取。
+        const std::size_t blocks = remaining / kBlockSize;
+        Sha1TransformShaniBlocks(m_state, data, blocks);
+        data += blocks * kBlockSize;
+        remaining -= blocks * kBlockSize;
+    }
+#endif
     while (remaining >= kBlockSize) {
         Transform(data);
         data += kBlockSize;

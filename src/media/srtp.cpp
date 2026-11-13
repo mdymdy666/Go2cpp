@@ -3,7 +3,11 @@
  * @brief `srtp.hpp` 的实现：AES-128、HMAC-SHA1、AES-CM、KDF、重放窗口、SrtpSession。
  *
  * ## 实现层次
- * 1. AES-128（FIPS-197）：constexpr S-box + 密钥扩展 + 单块加密；
+ * 1. AES-128（FIPS-197）：**优先 AES-NI**（`_mm_aesenc_si128` /
+ *    `_mm_aeskeygenassist_si128`，运行时 `__builtin_cpu_supports("aes")` 检测），
+ *    无 AES-NI 时回退到逐字节 constexpr S-box 实现（两条路径输出逐字节一致）；
+ *    AES-CM 只用正向密码，不存在解密块路径，故不需要 `_mm_aesdec_si128` /
+ *    `_mm_aesimc_si128`；
  * 2. HMAC-SHA1（RFC 2104）：复用 `go2cpp::hash::Sha1`，不重复实现 SHA-1；
  * 3. RFC 3711 语义层：KDF、IV 形成、CTR、包保护、重放窗口、ROC 推断。
  *
@@ -23,7 +27,19 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
+
+// AES-NI 加速：只为 x86-64 + GCC/Clang 打开；整 TU **不加** `-maes`，靠函数级
+// `target("aes")` 属性，这样无 AES-NI 的机器仍能执行本文件（走逐字节回退）。
+// `GO2CPP_SRTP_FORCE_SOFTWARE_AES` 是测试开关：强制关闭硬件路径以验证回退实现。
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+    !defined(GO2CPP_SRTP_FORCE_SOFTWARE_AES)
+#include <wmmintrin.h>
+#define GO2CPP_SRTP_HAVE_AESNI_INTRINSICS 1
+#else
+#define GO2CPP_SRTP_HAVE_AESNI_INTRINSICS 0
+#endif
 
 #include "go2cpp/hash/hash.hpp"
 #include "go2cpp/hash/sha1.hpp"
@@ -73,7 +89,7 @@ struct Aes128KeySchedule {
 };
 
 /**
- * @brief 把 16 字节 AES-128 密钥扩展成 176 字节轮密钥（FIPS-197 §5.2）。
+ * @brief 把 16 字节 AES-128 密钥扩展成 176 字节轮密钥（FIPS-197 §5.2，逐字节回退实现）。
  *
  * @param key [in] 16 字节密钥；不可为 `nullptr`。
  * @param schedule [out] 轮密钥缓冲；不可为 `nullptr`，函数写满 176 字节。
@@ -88,7 +104,7 @@ struct Aes128KeySchedule {
  * ## 并发/失败语义
  * 纯函数，无共享状态；只写 `schedule`。
  */
-void Aes128ExpandKey(const std::uint8_t key[16], Aes128KeySchedule* schedule) noexcept {
+void Aes128ExpandKeyGeneric(const std::uint8_t key[16], Aes128KeySchedule* schedule) noexcept {
     // step1: 前 4 个字就是原始密钥。
     std::memcpy(schedule->round_keys.data(), key, 16);
     // step2/3: 逐字扩展。
@@ -110,7 +126,7 @@ void Aes128ExpandKey(const std::uint8_t key[16], Aes128KeySchedule* schedule) no
 }
 
 /**
- * @brief 用已扩展的轮密钥加密一个 16 字节块（FIPS-197 §5.1）。
+ * @brief 用已扩展的轮密钥加密一个 16 字节块（FIPS-197 §5.1，逐字节回退实现）。
  *
  * @param schedule [in] 已扩展轮密钥。
  * @param input [in] 16 字节明文块；不可为 `nullptr`。
@@ -125,9 +141,9 @@ void Aes128ExpandKey(const std::uint8_t key[16], Aes128KeySchedule* schedule) no
  * ## 并发/失败语义
  * 纯函数；`schedule` 只读。
  */
-void Aes128EncryptBlockWithSchedule(const Aes128KeySchedule& schedule,
-                                    const std::uint8_t input[16],
-                                    std::uint8_t output[16]) noexcept {
+void Aes128EncryptBlockWithScheduleGeneric(const Aes128KeySchedule& schedule,
+                                           const std::uint8_t input[16],
+                                           std::uint8_t output[16]) noexcept {
     std::uint8_t state[16];
     std::memcpy(state, input, 16);
     // step1: 初始 AddRoundKey。
@@ -163,6 +179,263 @@ void Aes128EncryptBlockWithSchedule(const Aes128KeySchedule& schedule,
     std::memcpy(output, state, 16);
 }
 
+// ---------------------------------------------------------------------------
+// AES-NI 加速路径（运行时选择；无 AES-NI 时使用上面的逐字节实现）
+// ---------------------------------------------------------------------------
+//
+// 为什么用 `__attribute__((target("aes")))` 而不是给整个 TU 加 `-maes`：
+//   1. 回退实现必须始终可编译、可链接——整 TU 打开 `-maes` 后，编译器被允许
+//      在回退路径里也生成 AES 指令，静态上无法证明「无 AES-NI 的机器能跑」；
+//   2. 只给下面几个函数加 target，GCC/Clang 会单独为它们启用 AES 指令集，
+//      再由 `__builtin_cpu_supports("aes")` 在运行时确认 CPU 支持。
+//
+// 位级一致性（与上面的逐字节实现）：
+//   - 轮密钥仍是 FIPS-197 §5.2 的 176 字节布局，11 段 `__m128i` 按 16 字节
+//     直接加载（FIPS 状态字节序与 AES-NI 的 xmm 字节序一致）；
+//   - AES-CM 计数器块 = IV 的前 14 字节 + 16 位**大端**块索引；
+//   - CTR/PRF 只用正向密码，没有逆密码需求，所以不引入
+//     `_mm_aesdec_si128` / `_mm_aesimc_si128`（那是 ECB 解密才需要的）。
+
+#if GO2CPP_SRTP_HAVE_AESNI_INTRINSICS
+
+/// AES-NI 函数的编译属性：单独打开 AES 指令集，不影响回退路径的代码生成。
+#define GO2CPP_SRTP_AESNI_TARGET __attribute__((target("aes")))
+
+/**
+ * @brief 运行时 AES-NI 检测。
+ * @return true = 当前 CPU 支持 AES-NI，可以安全调用下面带 target 的函数。
+ *
+ * ## 并发/失败语义
+ * 无状态只读；`__builtin_cpu_supports` 读的是编译器在启动时填好的 CPUID 缓存，
+ * 本函数不修改任何全局状态。
+ */
+inline bool SrtpHasAesNi() noexcept {
+    return __builtin_cpu_supports("aes") != 0;
+}
+
+/**
+ * @brief AES-128 密钥扩展的一轮（Intel AES-NI 白皮书 keyexp-128 的 ASSIST）。
+ *
+ * @param key [in] 当前轮密钥（4 个字）。
+ * @param assist [in] `_mm_aeskeygenassist_si128(key, rcon)` 的结果。
+ * @return 下一轮密钥（4 个字）。
+ *
+ * ## 步骤
+ * step1. 取 assist 的第 3 个 32 位字广播到 4 个字（SubWord/RotWord/Rcon 已在
+ *        aeskeygenassist 内完成）；
+ * step2. 用 key 的 4/8/12 字节左移版本做 GF(2) 上的字间异或；
+ * step3. 与 step1 的结果异或。
+ */
+GO2CPP_SRTP_AESNI_TARGET inline __m128i AesNiKeyStep(__m128i key, __m128i assist) noexcept {
+    __m128i expanded = _mm_xor_si128(key, _mm_slli_si128(key, 4));
+    expanded = _mm_xor_si128(expanded, _mm_slli_si128(key, 8));
+    expanded = _mm_xor_si128(expanded, _mm_slli_si128(key, 12));
+    return _mm_xor_si128(expanded, _mm_shuffle_epi32(assist, 0xFF));
+}
+
+/**
+ * @brief 用 `_mm_aeskeygenassist_si128` 扩展 AES-128 密钥（FIPS-197 §5.2）。
+ *
+ * @param key [in] 16 字节密钥；不可为 `nullptr`。
+ * @param schedule [out] 写满 176 字节；与 `Aes128ExpandKeyGeneric` **逐字节相同**。
+ *
+ * ## 步骤
+ * step1. 第 0 段轮密钥 = 原始 key；
+ * step2. rcon 依次取 0x01/0x02/0x04/0x08/0x10/0x20/0x40/0x80/0x1B/0x36；
+ * step3. 每轮写 16 字节，共 10 轮。
+ */
+GO2CPP_SRTP_AESNI_TARGET void Aes128ExpandKeyAesNi(const std::uint8_t key[16],
+                                                  Aes128KeySchedule* schedule) noexcept {
+    std::uint8_t* out = schedule->round_keys.data();
+    __m128i word = _mm_loadu_si128(reinterpret_cast<const __m128i*>(key));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x01));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 16), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x02));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 32), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x04));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 48), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x08));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 64), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x10));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 80), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x20));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 96), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x40));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 112), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x80));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 128), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x1B));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 144), word);
+    word = AesNiKeyStep(word, _mm_aeskeygenassist_si128(word, 0x36));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 160), word);
+}
+
+/**
+ * @brief 用 AES-NI 轮密钥加密一个块（单块版本，供 PRF 与 CTR 余块使用）。
+ *
+ * @param round_keys [in] 指向 11 段 16 字节轮密钥的**首字节**；不要求 16 字节对齐
+ *        （内部用 `_mm_loadu_si128`）。
+ * @param block [in] 16 字节明文块。
+ * @return 16 字节密文块。
+ */
+GO2CPP_SRTP_AESNI_TARGET inline __m128i AesNiEncryptBlock(const __m128i* round_keys,
+                                                         __m128i block) noexcept {
+    block = _mm_xor_si128(block, _mm_loadu_si128(round_keys));
+    for (int round = 1; round <= 9; ++round) {
+        block = _mm_aesenc_si128(block, _mm_loadu_si128(round_keys + round));
+    }
+    return _mm_aesenclast_si128(block, _mm_loadu_si128(round_keys + 10));
+}
+
+/**
+ * @brief 构造第 `block_index` 个 AES-CM 计数器块（RFC 3711 §4.1.1）。
+ *
+ * @param iv_base [in] IV 去掉低 16 位后的计数器模板（低 16 位已清零）。
+ * @param block_index [in] 0 起的块索引；调用方保证 < 2^16。
+ * @return 16 字节计数器块，低 16 位是块索引的**大端**表示。
+ *
+ * ## 为什么不能直接用 `_mm_add_epi64` 递增
+ * 计数器在 xmm 的**最高**两个字节（byte 14/15），而 64 位加法从 byte 8 开始
+ * 进位，加 1 会变成「改 48 位包索引的低字节」，keystream 从第 2 块起就错。
+ * 这里按块索引重建低 16 位：`_mm_insert_epi16` 在 x86 上按**小端**写入
+ * element 7，所以先把索引做 16 位字节交换，等价于逐字节实现的
+ * `counter_block[14] = index >> 8; counter_block[15] = index & 0xFF`。
+ */
+GO2CPP_SRTP_AESNI_TARGET inline __m128i AesNiCounterBlock(__m128i iv_base,
+                                                          std::uint32_t block_index) noexcept {
+    const std::uint16_t big_endian = static_cast<std::uint16_t>(
+        ((block_index & 0xFFU) << 8U) | ((block_index >> 8U) & 0xFFU));
+    return _mm_insert_epi16(iv_base, static_cast<int>(big_endian), 7);
+}
+
+/**
+ * @brief AES-CM 异或的 AES-NI 实现（4 块流水）。
+ *
+ * @param schedule [in] 已扩展轮密钥（AES-NI 版本；与逐字节版本布局相同）。
+ * @param iv [in] 16 字节 IV；低 16 位由本函数按块索引覆盖（与逐字节实现一致）。
+ * @param input [in] 明文/密文；`bytes == 0` 时可为 `nullptr`。
+ * @param bytes [in] 字节数；调用方保证 ≤ `kSrtpMaxPayloadBytes`（块索引 < 2^16）。
+ * @param output [out] 结果；可与 `input` 完全重叠。
+ *
+ * ## 步骤
+ * step1. 计数器块 = `iv`，低 16 位清零；
+ * step2. 每 64 字节一组：4 条独立 AES 链 + 同一轮内交错，掩盖 aesenc 延迟；
+ * step3. 余下整块用单块版本，尾字节逐字节异或。
+ *
+ * ## 并发/失败语义
+ * 纯函数；只写 `output`。
+ */
+GO2CPP_SRTP_AESNI_TARGET void Aes128CtrXorAesNi(const Aes128KeySchedule& schedule,
+                                               const std::uint8_t iv[16],
+                                               const std::uint8_t* input, std::size_t bytes,
+                                               std::uint8_t* output) noexcept {
+    const __m128i* round_keys =
+        reinterpret_cast<const __m128i*>(schedule.round_keys.data());
+    const __m128i first_key = _mm_loadu_si128(round_keys);
+    const __m128i last_key = _mm_loadu_si128(round_keys + 10);
+    // RFC 3711 §4.1.1：低 16 位保留给块计数器（大端），从 0 开始。
+    const __m128i iv_base =
+        _mm_insert_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(iv)), 0, 7);
+    std::size_t offset = 0;
+    std::uint32_t block_index = 0;
+    // 4 块流水：同一轮内 4 条独立链，把 aesenc 的 4 周期延迟摊平。
+    while (bytes - offset >= 64) {
+        __m128i b0 = _mm_xor_si128(AesNiCounterBlock(iv_base, block_index), first_key);
+        __m128i b1 = _mm_xor_si128(AesNiCounterBlock(iv_base, block_index + 1), first_key);
+        __m128i b2 = _mm_xor_si128(AesNiCounterBlock(iv_base, block_index + 2), first_key);
+        __m128i b3 = _mm_xor_si128(AesNiCounterBlock(iv_base, block_index + 3), first_key);
+        for (int round = 1; round <= 9; ++round) {
+            const __m128i key = _mm_loadu_si128(round_keys + round);
+            b0 = _mm_aesenc_si128(b0, key);
+            b1 = _mm_aesenc_si128(b1, key);
+            b2 = _mm_aesenc_si128(b2, key);
+            b3 = _mm_aesenc_si128(b3, key);
+        }
+        b0 = _mm_aesenclast_si128(b0, last_key);
+        b1 = _mm_aesenclast_si128(b1, last_key);
+        b2 = _mm_aesenclast_si128(b2, last_key);
+        b3 = _mm_aesenclast_si128(b3, last_key);
+        b0 = _mm_xor_si128(b0, _mm_loadu_si128(
+                                   reinterpret_cast<const __m128i*>(input + offset)));
+        b1 = _mm_xor_si128(b1, _mm_loadu_si128(
+                                   reinterpret_cast<const __m128i*>(input + offset + 16)));
+        b2 = _mm_xor_si128(b2, _mm_loadu_si128(
+                                   reinterpret_cast<const __m128i*>(input + offset + 32)));
+        b3 = _mm_xor_si128(b3, _mm_loadu_si128(
+                                   reinterpret_cast<const __m128i*>(input + offset + 48)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output + offset), b0);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output + offset + 16), b1);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output + offset + 32), b2);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output + offset + 48), b3);
+        block_index += 4;
+        offset += 64;
+    }
+    // 余下整块：单块链（最多 3 块，延迟影响可忽略）。
+    while (bytes - offset >= 16) {
+        __m128i block =
+            AesNiEncryptBlock(round_keys, AesNiCounterBlock(iv_base, block_index));
+        block = _mm_xor_si128(
+            block, _mm_loadu_si128(reinterpret_cast<const __m128i*>(input + offset)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output + offset), block);
+        ++block_index;
+        offset += 16;
+    }
+    // 尾字节（0–15）：只异或前 `bytes - offset` 字节。
+    if (offset < bytes) {
+        std::uint8_t keystream[16];
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(keystream),
+                         AesNiEncryptBlock(round_keys, AesNiCounterBlock(iv_base, block_index)));
+        for (std::size_t i = 0; offset + i < bytes; ++i) {
+            output[offset + i] = static_cast<std::uint8_t>(input[offset + i] ^ keystream[i]);
+        }
+    }
+}
+
+#undef GO2CPP_SRTP_AESNI_TARGET
+
+#endif  // GO2CPP_SRTP_HAVE_AESNI_INTRINSICS
+
+/**
+ * @brief AES-128 密钥扩展的唯一入口：运行时在 AES-NI 与逐字节实现间选择。
+ *
+ * @param key [in] 16 字节密钥；不可为 `nullptr`。
+ * @param schedule [out] 写满 176 字节；两条路径输出逐字节相同。
+ *
+ * ## 并发/失败语义
+ * 纯函数；只写 `schedule`。
+ */
+void Aes128ExpandKey(const std::uint8_t key[16], Aes128KeySchedule* schedule) noexcept {
+#if GO2CPP_SRTP_HAVE_AESNI_INTRINSICS
+    if (SrtpHasAesNi()) {
+        Aes128ExpandKeyAesNi(key, schedule);
+        return;
+    }
+#endif
+    Aes128ExpandKeyGeneric(key, schedule);
+}
+
+/**
+ * @brief 单块 AES-128 加密的唯一入口：运行时在 AES-NI 与逐字节实现间选择。
+ *
+ * @param schedule [in] 已扩展轮密钥。
+ * @param input [in] 16 字节明文块。
+ * @param output [out] 16 字节密文；可与 `input` 完全重叠。
+ */
+void Aes128EncryptBlock(const Aes128KeySchedule& schedule, const std::uint8_t input[16],
+                        std::uint8_t output[16]) noexcept {
+#if GO2CPP_SRTP_HAVE_AESNI_INTRINSICS
+    if (SrtpHasAesNi()) {
+        const __m128i block = AesNiEncryptBlock(
+            reinterpret_cast<const __m128i*>(schedule.round_keys.data()),
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(input)));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output), block);
+        return;
+    }
+#endif
+    Aes128EncryptBlockWithScheduleGeneric(schedule, input, output);
+}
+
 /**
  * @brief AES-CM 异或：`output = input XOR keystream(IV, IV+1, ...)`（RFC 3711 §4.1.1）。
  *
@@ -180,6 +453,13 @@ void Aes128EncryptBlockWithSchedule(const Aes128KeySchedule& schedule,
 void Aes128CtrXor(const Aes128KeySchedule& schedule, const std::uint8_t iv[16],
                   const std::uint8_t* input, std::size_t bytes,
                   std::uint8_t* output) noexcept {
+#if GO2CPP_SRTP_HAVE_AESNI_INTRINSICS
+    // AES-NI：与下面逐字节实现位级等价（同一 IV 构造、同一 16 位块计数器）。
+    if (SrtpHasAesNi()) {
+        Aes128CtrXorAesNi(schedule, iv, input, bytes, output);
+        return;
+    }
+#endif
     std::uint8_t counter_block[16];
     std::memcpy(counter_block, iv, 16);
     std::size_t offset = 0;
@@ -189,7 +469,7 @@ void Aes128CtrXor(const Aes128KeySchedule& schedule, const std::uint8_t iv[16],
         counter_block[14] = static_cast<std::uint8_t>(block_index >> 8U);
         counter_block[15] = static_cast<std::uint8_t>(block_index & 0xFFU);
         std::uint8_t keystream[16];
-        Aes128EncryptBlockWithSchedule(schedule, counter_block, keystream);
+        Aes128EncryptBlockWithScheduleGeneric(schedule, counter_block, keystream);
         const std::size_t chunk = std::min<std::size_t>(16, bytes - offset);
         for (std::size_t i = 0; i < chunk; ++i) {
             output[offset + i] = static_cast<std::uint8_t>(input[offset + i] ^ keystream[i]);
@@ -334,7 +614,7 @@ void AesCmPrf(const Aes128KeySchedule& schedule, const std::uint8_t x[14], std::
         block[14] = static_cast<std::uint8_t>(counter >> 8U);
         block[15] = static_cast<std::uint8_t>(counter & 0xFFU);
         std::uint8_t keystream[16];
-        Aes128EncryptBlockWithSchedule(schedule, block, keystream);
+        Aes128EncryptBlock(schedule, block, keystream);
         const std::size_t chunk = std::min<std::size_t>(16, bytes - offset);
         std::memcpy(out + offset, keystream, chunk);
         offset += chunk;
@@ -352,7 +632,7 @@ void SrtpAes128EncryptBlock(const std::uint8_t key[16], const std::uint8_t input
                             std::uint8_t output[16]) noexcept {
     Aes128KeySchedule schedule;
     Aes128ExpandKey(key, &schedule);
-    Aes128EncryptBlockWithSchedule(schedule, input, output);
+    Aes128EncryptBlock(schedule, input, output);
 }
 
 void SrtpHmacSha1(const std::uint8_t* key, std::size_t key_size, const std::uint8_t* data,
