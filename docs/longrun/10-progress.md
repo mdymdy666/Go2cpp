@@ -1690,3 +1690,32 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 | 4 | 2 个 standalone 编译错误（config/watch.hpp、debug_signal_dump.hpp）| 小 | 在修 |
 
 **在跑**：2 个头文件自包含修复、E-3 的 13 条必须改。
+
+
+---
+
+## 本轮（L81 · 2026-11-13 17:28）
+
+**2 个公开头文件自包含（`33ebf65`）**
+- `config/watch.hpp:1211`：const 成员函数里锁了非 `mutable` 的 mutex（clang 首错 no matching constructor
+  for `std::lock_guard<std::mutex>`；g++ 实例化后 binding reference to const discards qualifiers）
+  -> `std::mutex m_callback_mutex` 加 **`mutable`**（语义不变）；
+- `debug/debug_signal_dump.hpp:173`：`WriteDumpFile` 未声明 -> 补 `#include "go2cpp/debug/debug_cli.hpp"`
+  （无循环 include）；
+- 验证：g++/clang++ 对两个单 include TU、ConfigWatcher 实例化 TU、两文件组合 TU **全 rc=0**；
+  `go2cpp_tests` **all checks passed**。
+
+**E-3 的 13 条「必须改」全部处理（`ec5472c`，9 文件 618/441）**
+- **P0-1 ctest 统计矛盾**：**从零 configure 实测** 主构建 **364** / bento+mcp **87** / mcp+osmon **40**；
+  `README:319`、`testing.md:11`+profile 表、`INDEX:117/238` **已统一**；`testing.md` 三张地图按
+  `ctest -N` **逐项重建**（**集合缺失 0 / 多余 0**）；
+- **P0-2 webRTC 状态**：`04`/`03` 的 G7/SRTCP「未实现」->「**已落地（`245c6b5`；`rtcp_packet.cpp` 598 行 /
+  `srtcp.cpp` 388 行），transport 未接线**」；`01` 的 NACK/RTX/SRTP 同步；
+- 逐条依据 + 连带修正清单：`docs/reports/doc-fix-list.md`（含复现命令）；
+- **如实**：未跑全量 ctest，故**不写「364/364 passed」**；`docs_consistency` 的 N/N passed 是既有失败
+  （288/288 历史声明），非本次引入。
+
+**「0 问题」剩余缺口收窄到 2 项**：**Doxygen 第 2/3 层**（`@param` 21.1% / `@return` 16.4%）、
+**`io` 四类测试（0/4）**。
+
+**在跑**：Doxygen 第 2 层（network/concurrency 两模块）、io 四类测试补齐。
