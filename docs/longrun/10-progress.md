@@ -1596,3 +1596,17 @@ G15（音频去 4B 私有分片头，改标准 RTP + 旧格式兼容）。
 
 **在跑**：第十四轮 Windows 全量（验证 O_BINARY + temp_dir 迁移）、G11 第二轮
 （CreatePermission/ChannelBind/ChannelData/凭据协商）。
+
+
+---
+
+## 本轮（L77 · 2026-11-13 15:05）
+
+**第十四轮 Windows：117/118（99.2%）——大任务 1 的 Windows 运行「0 问题」达成**
+- **唯一未 PASS** 是 `p2p_test_p2p_interprocess` 的 **rc=77（SKIP）**：需要 `fork+execv` 继承父进程
+  STUN socket，Windows 无 fork；已按工业库口径（Chromium `GTEST_SKIP` / CMake `SKIP_RETURN_CODE=77`）
+  确认**合规**（用户决策：按工业库决策 → 合规）；
+- **O_BINARY 修复生效**：`distributed_cross_process_trace` PASS（此前 0xC0000409）；
+- **temp_dir 迁移无回归**；
+- **新增测试也 PASS**：`media_test_rtx`（G5）、`p2p_test_turn_allocate`（G11）；
+- 118 个 exe（比第十三轮多 2 个：rtx + turn_allocate）。
