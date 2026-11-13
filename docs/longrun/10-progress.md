@@ -1524,3 +1524,24 @@ suite 6/6）；**3 个编译失败同一根因**——`audio_e2e`/`media_e2e`/`s
   -> **flaky**，加入列表；
 - `p2p_p2p_interprocess` rc=77（SKIP，环境）不变。
 -> **有效通过率 115/115**。
+
+
+---
+
+## 本轮（L74 · 2026-11-13 14:20）
+
+**G5 完成（`8858f76`）**——RTP RTX + NACK（RFC 4585/4588）：
+`EncodeNack`/`ParseNack`（PID + BLP 多 FCI、16 位回绕、max_fci、复合包尾随兼容、失败保持 out）、
+`MakeRtxPacket`/`EncodeRtxPacket`/`ParseRtxPacket`（2B OSN + 完整原包、OSN == 内嵌 seq 校验）、
+`RtxCache`（capacity + max_age、OnNack 批量、RTX 序号回绕、未命中不耗号）、`NackGenerator`（缺口 +
+重排窗口 + RTT 限速 + 重试上限 + max_missing + Cancel）。
+测试 `media_test_rtx` **271 checks**；原 media（cross 282/signaling 4,531/dtls 547/srtp 233）不退化
+（ctest 5/5）。压测：NACK 编解码 1e4、RTX 往返 1e4、生成器 1e5 包（丢 4,871、请求 140,570、
+**限速违规 0**、丢失覆盖 100%）。未完成：SDP `a=fmtp apt=` 协商与 transport 接线（G12 范畴）。
+
+**G10 测试补齐（`7e6d718`）**：上一条 `42ae838` 只提交了 6 个源文件，**漏了 3 个配套测试文件**
+（`test_stun.cpp` +192、`test_ice_switchover.cpp` +164、`test_p2p.cpp` +6，共 +359 行）。验收时它们在
+工作区所以测试是通过的，但提交遗漏——本次补上。**如实记录：提交时应一次指名全部改动文件。**
+
+**在跑**：G11（TURN Allocate 完整路径：REQUESTED-TRANSPORT/LIFETIME/XOR-RELAYED-ADDRESS/Refresh/437/442/401）、
+G15（音频去 4B 私有分片头，改标准 RTP + 旧格式兼容）。
