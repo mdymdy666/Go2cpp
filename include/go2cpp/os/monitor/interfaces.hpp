@@ -102,7 +102,9 @@ class MemorySnapshotSink final : public SnapshotSink {
 public:
     explicit MemorySnapshotSink(std::size_t capacity = 256);
 
+    /// @brief 压入一个元素。
     bool Push(const Snapshot& snapshot) override;
+    /// @brief 返回类型/种类。
     const char* kind() const noexcept override { return "memory"; }
 
     /** @brief 当前保存的快照（时间正序，尾部最新）。 */
@@ -115,6 +117,7 @@ public:
     std::uint64_t pushed() const;
     /** @brief 容量；0 表示不限制。 */
     std::size_t capacity() const;
+    /// @brief 清空内容。
     void Clear();
 
 private:
@@ -136,10 +139,13 @@ public:
     explicit FileSnapshotSink(std::string path, bool truncate = false);
     ~FileSnapshotSink() override;
 
+    /// @brief 压入一个元素。
     bool Push(const Snapshot& snapshot) override;
+    /// @brief 返回类型/种类。
     const char* kind() const noexcept override { return "file"; }
 
     const std::string& path() const noexcept;
+    /// @brief 返回统计快照。
     SinkStats Stats() const;
 
 private:
@@ -166,10 +172,14 @@ public:
     explicit HttpSnapshotSink(HttpSinkConfig config = {});
     ~HttpSnapshotSink() override;
 
+    /// @brief 压入一个元素。
     bool Push(const Snapshot& snapshot) override;
+    /// @brief 返回类型/种类。
     const char* kind() const noexcept override { return "http"; }
 
+    /// @brief 返回统计快照。
     SinkStats Stats() const;
+    /// @brief 返回配置。
     const HttpSinkConfig& config() const noexcept;
 
 private:
@@ -187,9 +197,11 @@ class MemorySnapshotStore final : public SnapshotStore {
 public:
     explicit MemorySnapshotStore(std::size_t capacity = 256);
 
+    /// @brief 追加元素。
     bool Append(const Snapshot& snapshot) override;
     std::vector<Snapshot> Recent(std::size_t n) const override;
     std::size_t size() const override;
+    /// @brief 清空内容。
     void Clear() override;
 
     /** @brief 容量；0 表示不限制条数。 */

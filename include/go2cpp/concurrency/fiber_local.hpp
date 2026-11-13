@@ -109,6 +109,7 @@ public:
         return *value;
     }
 
+    /// @brief 读取 or_create。
     template <typename... Args>
     T& get_or_create(Args&&... args) {
         return GetOrCreate(std::forward<Args>(args)...);
@@ -127,6 +128,7 @@ public:
                    : std::static_pointer_cast<T>(found->second).get();
     }
 
+    /// @brief 尝试获取；失败返回 nullptr。
     T* try_get() const noexcept { return TryGet(); }
 
     /** @brief 删除当前 Fiber 或线程中的缓存值。 */
@@ -148,6 +150,7 @@ public:
         }
     }
 
+    /// @brief 复位到初始状态。
     void reset() noexcept { Reset(); }
     /** @brief 返回内部键 ID，仅用于诊断。 */
     std::uint64_t key_id() const noexcept { return m_key; }

@@ -101,6 +101,7 @@ class Sha512 final : public Hash {
     /// 构造即为空输入状态（等价于 Go `sha512.New()`）。
     Sha512() noexcept { Reset(); }
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     void Write(ByteSpan p) override {
         const std::uint8_t* data = p.data();
         std::size_t remaining = p.size();
@@ -146,6 +147,7 @@ class Sha512 final : public Hash {
         std::memcpy(out.data(), digest, kSize);
     }
 
+    /// @brief 复位到初始状态。
     void Reset() override {
         m_state[0] = 0x6a09e667f3bcc908ULL;
         m_state[1] = 0xbb67ae8584caa73bULL;

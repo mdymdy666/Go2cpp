@@ -146,15 +146,23 @@ public:
                          std::uint16_t port = 0) noexcept;
     static std::shared_ptr<IPv4Address> Create(const char* address,
                                                std::uint16_t port = 0);
+    /// @brief 返回 IPv4 地址族（AF_INET）。
     int family() const noexcept override;
+    /// @brief 返回只读 sockaddr 指针。
     const sockaddr* addr() const noexcept override;
+    /// @brief 返回可写 sockaddr 指针。
     sockaddr* addr() noexcept override;
+    /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
     std::string to_string() const override;
     std::uint16_t port() const noexcept override;
+    /// @brief 设置端口（主机字节序）。
     void set_port(std::uint16_t value) noexcept override;
+    /// @brief 按前缀长度计算广播地址。
     Ptr broadcast_address(std::uint32_t prefix_len) const override;
+    /// @brief 按前缀长度计算网络地址。
     Ptr network_address(std::uint32_t prefix_len) const override;
+    /// @brief 按前缀长度计算子网掩码。
     Ptr subnet_mask(std::uint32_t prefix_len) const override;
 
 private:
@@ -177,15 +185,23 @@ public:
                          std::uint16_t port = 0, std::uint32_t scope = 0) noexcept;
     static std::shared_ptr<IPv6Address> Create(const char* address,
                                                std::uint16_t port = 0);
+    /// @brief 返回 IPv6 地址族（AF_INET6）。
     int family() const noexcept override;
+    /// @brief 返回只读 sockaddr 指针。
     const sockaddr* addr() const noexcept override;
+    /// @brief 返回可写 sockaddr 指针。
     sockaddr* addr() noexcept override;
+    /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
     std::string to_string() const override;
     std::uint16_t port() const noexcept override;
+    /// @brief 设置端口（主机字节序）。
     void set_port(std::uint16_t value) noexcept override;
+    /// @brief 按前缀长度计算广播地址。
     Ptr broadcast_address(std::uint32_t prefix_len) const override;
+    /// @brief 按前缀长度计算网络地址。
     Ptr network_address(std::uint32_t prefix_len) const override;
+    /// @brief 按前缀长度计算子网掩码。
     Ptr subnet_mask(std::uint32_t prefix_len) const override;
 
 private:
@@ -210,9 +226,13 @@ class UnixAddress final : public Address {
 public:
     explicit UnixAddress(const std::string& path = {});
     UnixAddress(const sockaddr_un& address, socklen_t length);
+    /// @brief 返回 Unix 域地址族（AF_UNIX）。
     int family() const noexcept override;
+    /// @brief 返回只读 sockaddr 指针。
     const sockaddr* addr() const noexcept override;
+    /// @brief 返回可写 sockaddr 指针。
     sockaddr* addr() noexcept override;
+    /// @brief 返回 sockaddr_un 的实际长度。
     socklen_t addr_len() const noexcept override;
     std::string to_string() const override;
     const std::string& path() const noexcept { return m_path; }
@@ -238,9 +258,13 @@ private:
 class UnknownAddress final : public Address {
 public:
     UnknownAddress(const sockaddr* address, socklen_t length);
+    /// @brief 返回该地址的地址族。
     int family() const noexcept override;
+    /// @brief 返回只读 sockaddr 指针。
     const sockaddr* addr() const noexcept override;
+    /// @brief 返回可写 sockaddr 指针。
     sockaddr* addr() noexcept override;
+    /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
     std::string to_string() const override;
 

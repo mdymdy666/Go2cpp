@@ -82,6 +82,7 @@ public:
         }
     }
 
+    /// @brief 取出键对应的值；存在则写 out 并返回 true。
     bool Get(const K& key, V* value) override {
         Entry* entry = Lookup(key);
         if (entry != nullptr) {
@@ -122,6 +123,7 @@ public:
         return false;
     }
 
+    /// @brief 查看键对应的值，但不更新访问顺序。
     bool Peek(const K& key, V* value) const override {
         Entry* entry = Lookup(key);
         if (entry == nullptr) {
@@ -133,6 +135,7 @@ public:
         return true;
     }
 
+    /// @brief 写入键值对。
     void Put(const K& key, V value, std::size_t weight = 1) override {
         Entry* entry = Lookup(key);
         if (entry != nullptr) {
@@ -180,6 +183,7 @@ public:
         stats_.RecordInsert();
     }
 
+    /// @brief 删除键；存在则返回 true。
     bool Erase(const K& key) override {
         Entry* entry = Lookup(key);
         if (entry != nullptr) {
@@ -203,6 +207,7 @@ public:
         return false;
     }
 
+    /// @brief 清空内容。
     void Clear() override {
         while (Entry* entry = t1_.pop_front()) {
             pool_.Destroy(entry);
@@ -230,6 +235,7 @@ public:
     std::size_t Capacity() const override { return capacity_; }
     std::size_t Weight() const override { return weight_; }
 
+    /// @brief 返回统计快照。
     CacheStats Stats() const override {
         CacheStats stats = stats_.Snapshot();
         stats.size = index_.size();
@@ -239,6 +245,7 @@ public:
         return stats;
     }
 
+    /// @brief 返回名称。
     const char* Name() const override { return "ARC"; }
 
     std::string Describe() const override {

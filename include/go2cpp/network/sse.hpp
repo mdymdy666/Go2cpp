@@ -71,7 +71,9 @@ struct Result {
     int system_error{0};
     std::string message;
 
+    /// @brief 返回本次 SSE 操作是否成功。
     bool ok() const noexcept { return error == Error::None; }
+    /// @brief 构造一个成功的空结果。
     static Result success() { return {}; }
 };
 
@@ -208,6 +210,7 @@ public:
      * @return 服务器最近发送的事件 ID 常量引用；未收到时为空串，重连时填入 Last-Event-ID。
      */
     const std::string& last_event_id() const noexcept { return m_last_event_id; }
+    /// @brief 返回解析器限额。
     const ParserLimits& limits() const noexcept { return m_limits; }
 
 private:
@@ -306,10 +309,14 @@ public:
      */
     Result close();
 
+    /// @brief 返回流状态。
     StreamState state() const noexcept;
+    /// @brief 返回流是否活跃。
     bool active() const noexcept;
+    /// @brief 返回是否该发送心跳。
     bool heartbeat_due() const noexcept;
     std::chrono::steady_clock::time_point next_heartbeat() const noexcept;
+    /// @brief 返回流选项。
     const StreamOptions& options() const noexcept { return m_options; }
 
 private:

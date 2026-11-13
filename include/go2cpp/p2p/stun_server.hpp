@@ -81,6 +81,7 @@ public:
     /// 停止接收线程并关闭全部 socket；可重复调用。
     void Stop();
 
+    /// @brief 返回是否已启动。
     bool started() const noexcept;
 
     /// 主监听端点（端口 0 已被解析为内核分配的实际端口）。

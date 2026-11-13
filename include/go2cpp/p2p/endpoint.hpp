@@ -82,10 +82,14 @@ public:
     /// 返回同地址、不同端口的端点（无效端点原样返回）。
     Endpoint WithPort(std::uint16_t port) const;
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_length != 0; }
 
+    /// @brief 判断 IPv4 是否成立。
     bool IsIPv4() const noexcept;
+    /// @brief 判断 IPv6 是否成立。
     bool IsIPv6() const noexcept;
+    /// @brief 返回地址族。
     sa_family_t family() const noexcept;
 
     /// 端口（主机字节序）。无效端点返回 0。
@@ -97,7 +101,9 @@ public:
     /// `a.b.c.d:port` 或 `[v6]:port`；无效端点返回 `"<invalid>"`。
     std::string ToString() const;
 
+    /// @brief 返回 sockaddr 指针。
     const sockaddr* sockaddr_ptr() const noexcept;
+    /// @brief 返回 sockaddr 长度。
     socklen_t sockaddr_length() const noexcept;
 
     /**
@@ -115,6 +121,7 @@ public:
 
     bool operator==(const Endpoint& other) const noexcept;
     bool operator!=(const Endpoint& other) const noexcept { return !(*this == other); }
+    /// @brief 小于比较，用于有序容器排序。
     bool operator<(const Endpoint& other) const noexcept;
 
     /// FNV-1a 哈希，用于 `unordered_map`/`unordered_set`。

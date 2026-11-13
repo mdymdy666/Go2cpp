@@ -394,6 +394,7 @@ class FastSpscChannel final {
     WakeLocked(m_receiver_waiter);
   }
 
+  /// @brief 判断 Closed 是否成立。
   bool IsClosed() const noexcept {
     return m_closed.load(std::memory_order_acquire);
   }
@@ -408,6 +409,7 @@ class FastSpscChannel final {
   static constexpr int kSpscSpin = 512;
 
   struct SpscWaiter final : detail::WaitNodeBase {
+    /// @brief 把等待节点复位到初始状态。
     void Reset() noexcept { ResetBase(); }
   };
 
@@ -750,6 +752,7 @@ class FastChannel final {
     lock.unlock();
   }
 
+  /// @brief 判断 Closed 是否成立。
   bool IsClosed() const noexcept {
     return m_closed.load(std::memory_order_acquire);
   }
@@ -1205,6 +1208,7 @@ class FastChannelLock {
 
   static constexpr std::size_t Capacity() noexcept { return Cap; }
 
+  /// @brief 尝试 Send；失败返回 false。
   FastStatus TrySend(T value) {
     detail::FastWakeHint hint;
     FastStatus status;
@@ -1216,6 +1220,7 @@ class FastChannelLock {
     return status;
   }
 
+  /// @brief 尝试 Recv；失败返回 false。
   FastStatus TryRecv(T& out) {
     detail::FastWakeHint hint;
     FastStatus status;
@@ -1227,6 +1232,7 @@ class FastChannelLock {
     return status;
   }
 
+  /// @brief 发送数据。
   FastStatus Send(T value) {
     for (;;) {
       if (m_closed.load(std::memory_order_acquire)) {
@@ -1300,6 +1306,7 @@ class FastChannelLock {
     }
   }
 
+  /// @brief 接收数据。
   FastStatus Recv(T& out) {
     for (;;) {
       if (m_closed.load(std::memory_order_acquire) && !HasData()) {
@@ -1373,6 +1380,7 @@ class FastChannelLock {
     }
   }
 
+  /// @brief 关闭连接/资源。
   void Close() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
       return;
@@ -1402,6 +1410,7 @@ class FastChannelLock {
     m_waiting_receivers.store(0, std::memory_order_relaxed);
   }
 
+  /// @brief 判断 Closed 是否成立。
   bool IsClosed() const noexcept {
     return m_closed.load(std::memory_order_acquire);
   }

@@ -65,6 +65,7 @@ enum class Status : int { Continue = 100, SwitchingProtocols = 101, OK = 200, Cr
                           InternalError = 500, NotImplemented = 501, BadGateway = 502,
                           ServiceUnavailable = 503, GatewayTimeout = 504 };
 std::string method_name(Method method);
+/// @brief 把 HTTP 方法名字符串解析为 Method 枚举，未知值返回 Method::Unknown。
 Method parse_method(std::string_view value);
 std::string status_text(Status status);
 
@@ -83,13 +84,18 @@ std::string status_text(Status status);
 class Headers final {
 public:
     using Entry = std::pair<std::string, std::string>;
+    /// @brief 添加条目。
     void add(std::string name, std::string value);
+    /// @brief 设置条目。
     void set(std::string name, std::string value);
+    /// @brief 删除键；存在则返回 true。
     bool erase(std::string_view name);
+    /// @brief 判断键是否存在。
     bool has(std::string_view name) const;
     std::string get(std::string_view name, std::string_view fallback = {}) const;
     std::vector<std::string> values(std::string_view name) const;
     const std::vector<Entry>& entries() const noexcept { return m_entries; }
+    /// @brief 清空内容。
     void clear() noexcept { m_entries.clear(); }
     /// @brief 预留头容量：解析器按 CRLF 计数一次性预留，避免逐头扩容搬移。
     /// @param count [in] 预留的头条目数量；0 合法，只是容量提示、不改变已有条目。
@@ -141,6 +147,7 @@ public:
                                         : std::string_view(target.data(), pos);
     }
     std::string query() const;
+    /// @brief 向请求添加一个 Cookie。
     void add_cookie(std::string name, std::string value);
     std::string path_value(std::string_view name) const;
     std::string to_string() const;
@@ -198,6 +205,7 @@ public:
     bool has_file() const noexcept { return static_cast<bool>(file); }
     void set_cookie(std::string name, std::string value,
                     std::string attributes = {});
+    /// @brief 把响应标记为重定向到指定位置。
     void redirect(std::string location, Status code = Status::Found);
     std::string to_string(bool head_request = false) const;
 };
@@ -254,6 +262,7 @@ struct ParseResult {
 class Parser final {
 public:
     explicit Parser(ParserLimits limits = {});
+    /// @brief 复位到初始状态。
     void reset();
     /**
      * @brief 输入一段网络字节并尝试解析出一条完整消息。
@@ -279,6 +288,7 @@ public:
      * @return NeedMore 表示需继续喂入；Complete 表示消息完整、request 已填充；Error 表示协议错误，error 字段带原因。
      */
     ParseResult feed(std::string_view bytes, Request& request);
+    /// @brief 喂入输入字节并推进解析。
     ParseResult feed(std::string_view bytes, Response& response);
     /** @brief 通知响应输入流已到 EOF，完成仅以连接关闭定界的响应。
      * @param response [in,out] 正在解析的响应对象；必须与之前 feed 传入的是同一对象。
@@ -306,7 +316,9 @@ public:
      *       的 body 当成报文读走。
      */
     std::string take_remaining();
+    /// @brief 返回是否已完成。
     bool finished() const noexcept { return m_finished; }
+    /// @brief 返回限额配置。
     const ParserLimits& limits() const noexcept { return m_limits; }
 
 private:
@@ -358,6 +370,7 @@ private:
  * @return 编码后的字符串；调用方持有返回值，不需释放。
  */
 std::string query_escape(std::string_view value);
+/// @brief 把 URL 查询串中的百分号转义解码为原始字节；编码非法返回 false。
 bool query_unescape(std::string_view value, std::string& output);
 /** @brief 将头名称规范化为首字母大写的 HTTP 形式。
  * @param value [in] 头名，大小写任意；空串合法。
@@ -379,6 +392,7 @@ bool parse_http_version(std::string_view value, int& major, int& minor);
 bool parse_http_time(std::string_view value, std::chrono::system_clock::time_point& output);
 using QueryValues = std::map<std::string, std::vector<std::string>>;
 std::string encode_query(const QueryValues& values);
+/// @brief 把 `a=1&b=2` 形式的查询串解析为键到多值的映射；格式非法返回 false。
 bool decode_query(std::string_view value, QueryValues& output);
 
 /** @brief HTTP 客户端结果，错误不会跨越 Fiber/线程边界抛出。 */
@@ -388,6 +402,7 @@ struct Result {
     Error error{Error::None};
     std::string message;
     std::shared_ptr<Response> response;
+    /// @brief 返回本次 HTTP 请求是否既无错误又拿到了响应。
     bool ok() const noexcept { return error == Error::None && response != nullptr; }
 };
 
@@ -413,10 +428,14 @@ Result::Error classify_io_error(Result::Error normal, int error) noexcept;
 class Client final {
 public:
     explicit Client(std::chrono::milliseconds timeout = std::chrono::seconds(30));
+    /// @brief 执行一次 HTTP 请求。
     Result do_request(const Request& request, const std::string& host,
                       std::uint16_t port = 80);
+    /// @brief 取出键对应的值；存在则写 out 并返回 true。
     Result get(const std::string& url);
+    /// @brief 发起 HEAD 请求。
     Result head(const std::string& url);
+    /// @brief 发起 POST 请求。
     Result post(const std::string& url, std::string body,
                 std::string content_type = "application/octet-stream");
     std::chrono::milliseconds timeout() const noexcept { return m_timeout; }
@@ -457,9 +476,13 @@ public:
     explicit ResponseWriter(net::Socket::Ptr socket,
                             std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
     bool start(Response response = {});
+    /// @brief 写入字节；返回实际字节数或负数错误。
     bool write(std::string_view chunk);
+    /// @brief 把缓冲数据刷到下层。
     bool flush() noexcept;
+    /// @brief 关闭连接/资源。
     bool close();
+    /// @brief 返回当前状态。
     StreamState state() const noexcept { return m_state; }
 
 private:
@@ -477,7 +500,9 @@ private:
  * @return Result：ok() 为 true 时 response 可用；失败时 error 描述原因，调用方不应读 response。
  */
 Result Get(const std::string& url, std::chrono::milliseconds timeout = std::chrono::seconds(30));
+/// @brief 发起 HEAD 请求并返回结果，语义同 Get 但不读取响应体。
 Result Head(const std::string& url, std::chrono::milliseconds timeout = std::chrono::seconds(30));
+/// @brief 按 content_type 发送 body 并发起 POST 请求，返回本次调用的结果。
 Result Post(const std::string& url, std::string body,
             std::string content_type = "application/octet-stream",
             std::chrono::milliseconds timeout = std::chrono::seconds(30));
@@ -538,7 +563,9 @@ public:
                          RouteParams* params = nullptr) const;
 
     std::size_t size() const noexcept;
+    /// @brief 返回是否为空。
     bool empty() const noexcept;
+    /// @brief 清空内容。
     void clear();
 
 private:
@@ -598,6 +625,7 @@ public:
     /// @return 可直接注册到 Router/Server 的 Handler；未命中时返回 404。
     Handler handler() const;
 
+    /// @brief 返回选项。
     const StaticFilesOptions& options() const noexcept { return m_options; }
 
 private:
@@ -649,6 +677,7 @@ public:
      * @param handler 命中后的处理器。
      */
     void route(Method method, std::string path, Handler handler);
+    /// @brief 设置 fallback。
     void set_fallback(Handler handler);
     /**
      * @brief 同步处理一个连接；每个连接只在一个 Fiber 中串行使用。
@@ -664,7 +693,9 @@ public:
     /// @param options [in] 新配置；任一字段非法时整体拒绝。
     /// @return true 表示已替换；false 表示存在非法字段，原配置保持不变。
     bool set_options(ServerOptions options);
+    /// @brief 返回选项。
     const ServerOptions& options() const noexcept { return m_options; }
+    /// @brief 停止。
     void stop() noexcept { m_stopped = true; }
 
 private:

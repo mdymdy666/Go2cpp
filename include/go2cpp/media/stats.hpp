@@ -40,17 +40,23 @@ class LatencyRecorder {
     double p50() const {
         return Quantile(0.50);
     }
+    /// @brief 返回 P90 分位值。
     double p90() const {
         return Quantile(0.90);
     }
+    /// @brief 返回 P99 分位值。
     double p99() const {
         return Quantile(0.99);
     }
+    /// @brief 返回 P999 分位值。
     double p999() const {
         return Quantile(0.999);
     }
+    /// @brief 返回最大值。
     double max() const;
+    /// @brief 返回最小值。
     double min() const;
+    /// @brief 返回均值。
     double mean() const;
 
     /// @brief 清空样本。

@@ -60,6 +60,7 @@ public:
     /** @brief 停止并等待推送 Fiber 退出；可重复调用。 */
     void Stop();
 
+    /// @brief 返回是否正在运行。
     bool running() const noexcept;
 
     /** @brief 立即把 source.Latest() 推送一次。 */
@@ -70,6 +71,7 @@ public:
 
     /** @brief SnapshotSink 接口：等价于 PushSnapshot。 */
     bool Push(const Snapshot& snapshot) override;
+    /// @brief 返回类型/种类。
     const char* kind() const noexcept override { return "pusher"; }
 
     /** @brief 统计快照。 */

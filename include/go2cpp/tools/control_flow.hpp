@@ -252,8 +252,8 @@ public:
     /** @brief 以 C 字符串触发 panic，参数含义同字符串重载。 */
     void call(const char* message, int code = 0);
 
-    template <typename T>
     /** @brief 以任意可移动负载触发 panic。@param payload 业务负载。 */
+    template <typename T>
     void call(T payload, int code = 0) {
         PanicInfo info;
         info.raised = true;

@@ -221,8 +221,10 @@ class StunMessageView {
 public:
     StunMessageView() = default;
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_data != nullptr; }
     std::uint16_t method() const noexcept { return m_method; }
+    /// @brief 返回 STUN 消息类别。
     StunClass klass() const noexcept { return m_klass; }
     /// 12 字节事务 ID（指向原始缓冲区，不拷贝）。
     const std::uint8_t* transaction_id() const noexcept { return m_transaction_id; }

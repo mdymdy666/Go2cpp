@@ -106,7 +106,7 @@ inline constexpr const char* kDebugProtocol = "GO2CPP-DEBUG/1";
 
 class DebugServer final {
 public:
-    /// 进程内唯一实例（堆上常驻，避免静态析构顺序问题）。
+    /// @brief 返回进程级单例（堆上常驻，避免静态析构顺序问题）。
     static DebugServer& Instance();
 
     ~DebugServer();
@@ -122,6 +122,7 @@ public:
     /// 停止监听并删除 socket 文件（可重复调用，线程安全）。
     void Stop();
 
+    /// @brief 返回是否正在运行。
     bool running() const noexcept {
         return m_running.load(std::memory_order_acquire);
     }
@@ -231,14 +232,21 @@ private:
 // 便捷注册（只保存指针/weak_ptr，不拥有被观测对象）
 // ---------------------------------------------------------------------------
 
+/// @brief 设置/写入 Scheduler。
 bool RegisterScheduler(const std::string& name, Scheduler& scheduler);
+/// @brief 设置/写入 IOManager。
 bool RegisterIOManager(const std::string& name, io::IOManager& manager);
+/// @brief 设置/写入 Mutex。
 bool RegisterMutex(const std::string& name, sync::Mutex& mutex);
+/// @brief 设置/写入 ConditionVariable。
 bool RegisterConditionVariable(const std::string& name,
                                sync::ConditionVariable& condition);
+/// @brief 设置/写入 ParkingCondition。
 bool RegisterParkingCondition(const std::string& name,
                               core::ParkingCondition& condition);
+/// @brief 设置/写入 Fiber。
 bool RegisterFiber(const std::string& name, Fiber& fiber);
+/// @brief 设置/写入 EventRing。
 bool RegisterEventRing(const std::string& name = kComponentEvents);
 /// 注册 TimerService 的只读 dump；被观测服务必须活到 Unregister。
 bool RegisterTimer(const std::string& name, core::TimerService& service);

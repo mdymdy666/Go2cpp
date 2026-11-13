@@ -179,13 +179,19 @@ public:
     static constexpr std::size_t kMaxTrackedSockets = 4096;
     static constexpr std::size_t kMaxFinishedSockets = 256;
 
+    /// @brief 启用 socket 调试统计。
     static bool Enable() noexcept { return false; }
+    /// @brief 关闭 socket 调试统计。
     static void Disable() noexcept {}
+    /// @brief 返回调试统计是否已启用。
     static bool Enabled() noexcept { return false; }
+    /// @brief 返回调试统计是否可用。
     static constexpr bool Available() noexcept { return false; }
 
+    /// @brief 返回当前统计快照。
     static SocketStats Snapshot(SocketHandle) noexcept { return {}; }
     static std::vector<SocketEvent> Events(SocketHandle, std::size_t = 0) { return {}; }
+    /// @brief 把统计转储到输出流。
     static void DumpTo(std::string& out) {
         out.assign("socket_debug: unavailable (GO2CPP_DEBUG_SOCKET=OFF)\n");
     }
@@ -193,12 +199,18 @@ public:
         return "socket_debug: unavailable (GO2CPP_DEBUG_SOCKET=OFF)\n";
     }
     static std::size_t TrackedCount() noexcept { return 0; }
+    /// @brief 重置统计计数。
     static void Reset() noexcept {}
 
+    /// @brief 记录一次 accept。
     static void RecordAccept(SocketHandle) noexcept {}
+    /// @brief 记录一次 connect。
     static void RecordConnect(SocketHandle, int, std::uint64_t) noexcept {}
+    /// @brief 记录一次读操作。
     static void RecordRead(SocketHandle, std::uint64_t, int) noexcept {}
+    /// @brief 记录一次写操作。
     static void RecordWrite(SocketHandle, std::uint64_t, int) noexcept {}
+    /// @brief 记录一次 close。
     static void RecordClose(SocketHandle) noexcept {}
 };
 

@@ -125,6 +125,7 @@ struct ZipResult final {
     ZipStats stats;                   ///< 统计（失败时保留已完成部分）。
     std::string error;                ///< 人类可读的失败原因。
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == ZipStatus::kOk; }
 };
 
@@ -143,6 +144,7 @@ struct ZipListing final {
     ZipStats stats;                    ///< 统计。
     std::string error;                 ///< 失败原因。
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == ZipStatus::kOk; }
 };
 

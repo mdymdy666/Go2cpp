@@ -207,6 +207,7 @@ class LogHook final {
         m_min_level = level;
     }
 
+    /// @brief 返回最低日志级别。
     LogLevel min_level() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_min_level;
@@ -248,22 +249,27 @@ class LogHook final {
     }
 
     // ---- 便捷入口（语义等价于 Emit，减少调用点噪声） ----
+    /// @brief 以 Trace 级别输出日志。
     void Trace(LogEvent event, std::uint32_t peer_id, const char* message,
                std::uint64_t value = 0) {
         Emit(LogLevel::kTrace, event, peer_id, message, value);
     }
+    /// @brief 以 Debug 级别输出日志。
     void Debug(LogEvent event, std::uint32_t peer_id, const char* message,
                std::uint64_t value = 0) {
         Emit(LogLevel::kDebug, event, peer_id, message, value);
     }
+    /// @brief 以 Info 级别输出日志。
     void Info(LogEvent event, std::uint32_t peer_id, const char* message,
               std::uint64_t value = 0) {
         Emit(LogLevel::kInfo, event, peer_id, message, value);
     }
+    /// @brief 以 Warn 级别输出日志。
     void Warn(LogEvent event, std::uint32_t peer_id, const char* message,
               std::uint64_t value = 0) {
         Emit(LogLevel::kWarn, event, peer_id, message, value);
     }
+    /// @brief 以 Error 级别输出日志。
     void Error(LogEvent event, std::uint32_t peer_id, const char* message,
                std::uint64_t value = 0) {
         Emit(LogLevel::kError, event, peer_id, message, value);

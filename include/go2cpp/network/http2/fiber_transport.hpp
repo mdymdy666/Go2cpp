@@ -128,6 +128,7 @@ public:
         return total;
     }
 
+    /// @brief 返回是否已关闭。
     bool Closed() const noexcept override {
         return !m_socket || !m_socket->valid() || m_failed;
     }

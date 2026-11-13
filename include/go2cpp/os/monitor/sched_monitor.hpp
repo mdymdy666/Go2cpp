@@ -33,12 +33,15 @@ public:
     /** @brief 读取内核 map 并填充 snapshot.sched。 */
     Status UpdateOnce(Snapshot& snapshot) override;
 
+    /// @brief 停止。
     void Stop() override;
 
+    /// @brief 返回是否可用。
     bool available() const override;
     std::string reason() const override;
 
     std::uint64_t sample_count() const noexcept;
+    /// @brief 记录一次程序开销。
     void ProgramCost(std::uint64_t* run_time_ns, std::uint64_t* run_cnt) const;
 
 private:

@@ -198,6 +198,7 @@ public:
      * step3. 其它错误置 `m_eof` 并返回已写字节数（小于 length 即失败）。
      */
     std::size_t Write(const std::uint8_t* data, std::size_t length) override;
+    /// @brief 返回是否已关闭。
     bool Closed() const noexcept override {
         return m_ssl == nullptr || m_eof ||
                m_shutdown_sent.load(std::memory_order_acquire) ||

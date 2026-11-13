@@ -221,6 +221,7 @@ class StringError final : public Error {
         : m_message(std::move(message)), m_code(code) {}
 
     std::string Message() const override { return m_message; }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return m_code; }
 
  private:
@@ -253,6 +254,7 @@ class ArgumentError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kInvalidArgument; }
 
     /// @brief 出错的参数名；未提供时为空。
@@ -296,6 +298,7 @@ class TypeMismatchError final : public Error {
         }
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kTypeMismatch; }
 
     /// @brief 期望的类型名；未提供时为空。
@@ -334,6 +337,7 @@ class FormatError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kFormatError; }
 
     /// @brief 出错的格式名；未提供时为空。
@@ -375,6 +379,7 @@ class OutOfRangeError final : public Error {
         }
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kOutOfRange; }
 
     /// @brief 越界下标；负数表示未记录。
@@ -422,6 +427,7 @@ class IOError : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return m_code; }
 
     /// @brief 关联路径；未提供时为空。
@@ -531,6 +537,7 @@ class UnauthenticatedError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kUnauthenticated; }
 
     /// @brief 涉及的身份；未提供时为空。
@@ -566,6 +573,7 @@ class CancelledError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kCancelled; }
 
     /// @brief 取消原因；未提供时为空。
@@ -601,6 +609,7 @@ class ResourceExhaustedError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kResourceExhausted; }
 
     /// @brief 资源名；未提供时为空。
@@ -636,6 +645,7 @@ class CorruptionError final : public Error {
         result += ']';
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kCorruption; }
 
     /// @brief 数据来源；未提供时为空。
@@ -688,6 +698,7 @@ class PlatformAbilityError final : public Error {
         }
         return result;
     }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kPlatformUnsupported; }
 
     /// @brief 能力名；构造时设置。
@@ -884,8 +895,11 @@ class WrappedError final : public Error {
         return result;
     }
 
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
+    /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
+    /// @brief 解开并返回内层错误。
     ErrorPtr Unwrap() const override { return m_cause; }
 
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
@@ -935,8 +949,11 @@ class JoinError final : public Error {
         return result;
     }
 
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
+    /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
+    /// @brief 解开并返回内层错误。
     ErrorPtr Unwrap() const override { return m_causes.empty() ? ErrorPtr{} : m_causes.front(); }
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 

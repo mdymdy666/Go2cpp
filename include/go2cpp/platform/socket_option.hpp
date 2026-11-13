@@ -104,6 +104,7 @@ inline bool SetReuseAddr(SocketHandle fd, std::nullptr_t) {
 }
 
 #if defined(_WIN32)
+/// @brief 设置/写入 ReuseAddr。
 inline bool SetReuseAddr(int fd, std::nullptr_t) {
     return SetReuseAddr(static_cast<SocketHandle>(fd),
                         static_cast<error::ErrorPtr*>(nullptr));

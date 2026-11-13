@@ -253,14 +253,21 @@ class NullDtlsTransport final : public DtlsTransport {
     NullDtlsTransport() = default;
     ~NullDtlsTransport() override = default;
 
+    /// @brief 启动。
     DtlsStatus Start(const DtlsConfig& config) override;
+    /// @brief 推进 DTLS 状态机一步。
     DtlsStatus Step() override;
+    /// @brief 返回当前状态。
     DtlsState state() const noexcept override;
+    /// @brief 返回协商出的 SRTP profile。
     DtlsStatus NegotiatedSrtpProfile(SrtpProtectionProfile* profile) const noexcept override;
+    /// @brief 导出。
     DtlsStatus ExportKeyingMaterial(std::string_view label, const std::uint8_t* context,
                                     std::size_t context_size, bool use_context,
                                     std::uint8_t* out, std::size_t out_size) override;
+    /// @brief 发送数据。
     DtlsStatus Send(const std::uint8_t* datagram, std::size_t size) override;
+    /// @brief 接收 DTLS 记录。
     DtlsStatus Receive(const std::uint8_t* datagram, std::size_t size) override;
 };
 

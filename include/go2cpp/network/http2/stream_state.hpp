@@ -81,6 +81,7 @@ enum class StreamState : std::uint8_t {
     kClosed,
 };
 
+/// @brief 把流状态枚举转成可读字符串。
 const char* ToString(StreamState state) noexcept;
 
 /** @brief 状态机事件的处理结果。 */
@@ -92,6 +93,7 @@ enum class StreamEventResult : std::uint8_t {
     kStreamClosed,
 };
 
+/// @brief 把状态机事件的处理结果转成可读字符串。
 const char* ToString(StreamEventResult result) noexcept;
 
 /**
@@ -126,7 +128,9 @@ public:
         : m_stream_id(stream_id) {}
 
     std::uint32_t id() const noexcept { return m_stream_id; }
+    /// @brief 返回当前状态。
     StreamState state() const noexcept { return m_state; }
+    /// @brief 返回是否已关闭。
     bool closed() const noexcept { return m_state == StreamState::kClosed; }
 
     // ---- 本地发起（发送方向）----

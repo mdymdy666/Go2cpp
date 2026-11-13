@@ -159,11 +159,16 @@ class TcpTransport final : public Transport {
     TcpTransport(const TcpTransport&) = delete;
     TcpTransport& operator=(const TcpTransport&) = delete;
 
+    /// @brief 设置/写入 All。
     bool WriteAll(const void* data, std::size_t size, Status* status) override;
     std::ptrdiff_t Read(void* data, std::size_t size, Status* status) override;
+    /// @brief 关闭连接/资源。
     void Close() noexcept override;
+    /// @brief 返回持有的 fd。
     SocketHandle fd() const noexcept override { return m_fd; }
+    /// @brief 返回是否可轮询。
     bool pollable() const noexcept override { return true; }
+    /// @brief 等待。
     int WaitReadable(int timeout_ms) override;
 
     /// @brief 是否已关闭。

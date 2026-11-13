@@ -291,6 +291,7 @@ class StreamTable {
 
     /// @brief 查找流。
     Stream* Find(std::uint32_t id) noexcept;
+    /// @brief 查找目标；找不到返回 nullptr 或空值。
     const Stream* Find(std::uint32_t id) const noexcept;
 
     /// @brief 删除流（迟到帧会被当作 closed 忽略）。

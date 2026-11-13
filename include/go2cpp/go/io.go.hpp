@@ -137,6 +137,7 @@ class ConnReader final : public Reader {
 public:
     explicit ConnReader(::go2cpp::go::net::ConnPtr conn) : m_conn(std::move(conn)) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         if (!m_conn) {
             return {0, ::go2cpp::streams::IoEof()};
@@ -165,6 +166,7 @@ class ConnWriter final : public Writer {
 public:
     explicit ConnWriter(::go2cpp::go::net::ConnPtr conn) : m_conn(std::move(conn)) {}
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     WriteResult Write(const char* data, std::size_t size) override {
         if (!m_conn) {
             return {0, ErrClosed()};
@@ -187,6 +189,7 @@ class ConnIO final : public Reader, public Writer, public Closer {
 public:
     explicit ConnIO(::go2cpp::go::net::ConnPtr conn) : m_conn(std::move(conn)) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         if (!m_conn) {
             return {0, ::go2cpp::streams::IoEof()};
@@ -201,6 +204,7 @@ public:
         return {result.n, result.err};
     }
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     WriteResult Write(const char* data, std::size_t size) override {
         if (!m_conn) {
             return {0, ErrClosed()};
@@ -209,6 +213,7 @@ public:
         return {result.n, result.err};
     }
 
+    /// @brief 关闭连接/资源。
     error Close() override {
         if (!m_conn) {
             return {};

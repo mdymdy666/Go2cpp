@@ -118,6 +118,7 @@ public:
         return requests;
     }
 
+    /// @brief 返回类型/种类。
     WorkloadKind kind() const noexcept { return kind_; }
 
 private:

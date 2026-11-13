@@ -218,6 +218,7 @@ class Crc32 final : public Hash {
      */
     explicit Crc32(const Table& table = IEEETable) noexcept : m_table(&table) {}
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     void Write(ByteSpan p) override {
         m_crc = Update(m_crc, *m_table, p);
     }
@@ -225,6 +226,7 @@ class Crc32 final : public Hash {
     /// 不改变状态；`out.size()` 必须不小于 `kSize`。
     void Sum(ByteSpan out) const override;
 
+    /// @brief 复位到初始状态。
     void Reset() override { m_crc = 0; }
 
     std::size_t Size() const override { return kSize; }

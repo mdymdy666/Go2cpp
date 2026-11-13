@@ -230,9 +230,11 @@ class PeerHub final {
     /// @brief 关闭并移除一个 peer（可在回调内调用：销毁延迟到安全点）。
     bool RemovePeer(std::uint32_t peer_id);
 
+    /// @brief 判断 Peer 是否成立。
     bool HasPeer(std::uint32_t peer_id) const;
     /// @brief peer 不存在时返回 kClosed。
     PeerState peer_state(std::uint32_t peer_id) const;
+    /// @brief 返回对端是否已连接。
     bool peer_connected(std::uint32_t peer_id) const;
     /// @brief 当前所有 peer 的快照（按 peer_id 升序）。
     std::vector<PeerInfo> Peers() const;
@@ -291,6 +293,7 @@ class PeerHub final {
     // ---- 日志钩子（P1） ----
     /// @brief 注入日志钩子（传 nullptr 卸载）；不拥有 hook。
     void SetLogHook(LogHook* hook) noexcept;
+    /// @brief 返回日志钩子。
     LogHook* log_hook() const noexcept;
 
     /// @brief 单个 peer 单个通道的可靠层统计（peer 不存在时返回默认值）。
@@ -302,6 +305,7 @@ class PeerHub final {
     std::uint16_t local_port() const noexcept {
         return m_socket.local_port();
     }
+    /// @brief 判断 open。
     bool is_open() const noexcept {
         return m_socket.IsOpen();
     }

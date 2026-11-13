@@ -179,6 +179,7 @@ enum class FutureStatus : std::uint8_t {
     kInvalid,
 };
 
+/// @brief 把 Future 状态枚举转成可读字符串。
 const char* FutureStatusName(FutureStatus status) noexcept;
 
 /**
@@ -904,21 +905,26 @@ struct FutureResult {
     ErrorPtr error;
     std::exception_ptr exception;
 
+    /// @brief 返回 Future 是否已成功就绪。
     bool Ok() const noexcept { return status == FutureStatus::kReady; }
+    /// @brief 返回 Future 是否已结束（成功、失败或取消）。
     bool Ready() const noexcept {
         return status == FutureStatus::kReady ||
                status == FutureStatus::kError ||
                status == FutureStatus::kException ||
                status == FutureStatus::kCancelled;
     }
+    /// @brief 返回 Future 是否以超时结束。
     bool TimedOut() const noexcept {
         return status == FutureStatus::kTimedOut ||
                status == FutureStatus::kDeadlineExceeded;
     }
+    /// @brief 返回 Future 是否以取消（含截止超时）结束。
     bool Cancelled() const noexcept {
         return status == FutureStatus::kCancelled ||
                status == FutureStatus::kDeadlineExceeded;
     }
+    /// @brief 返回就绪值的只读指针；未就绪时为 nullptr。
     const T* Value() const noexcept { return value.get(); }
     explicit operator bool() const noexcept { return Ok(); }
 
@@ -941,17 +947,21 @@ struct FutureResult<void> {
     ErrorPtr error;
     std::exception_ptr exception;
 
+    /// @brief 返回 Future 是否已成功就绪。
     bool Ok() const noexcept { return status == FutureStatus::kReady; }
+    /// @brief 返回 Future 是否已结束（成功、失败或取消）。
     bool Ready() const noexcept {
         return status == FutureStatus::kReady ||
                status == FutureStatus::kError ||
                status == FutureStatus::kException ||
                status == FutureStatus::kCancelled;
     }
+    /// @brief 返回 Future 是否以超时结束。
     bool TimedOut() const noexcept {
         return status == FutureStatus::kTimedOut ||
                status == FutureStatus::kDeadlineExceeded;
     }
+    /// @brief 返回 Future 是否以取消（含截止超时）结束。
     bool Cancelled() const noexcept {
         return status == FutureStatus::kCancelled ||
                status == FutureStatus::kDeadlineExceeded;
@@ -990,6 +1000,7 @@ public:
     Promise& operator=(const Promise&) = delete;
 
     Promise(Promise&& other) noexcept : m_state(std::move(other.m_state)) {}
+    /// @brief 赋值运算符：复制/移动内部状态。
     Promise& operator=(Promise&& other) noexcept {
         if (this != &other) {
             if (m_state) {
@@ -1004,29 +1015,31 @@ public:
      * @return true 表示持有有效共享状态；false 时所有 Set* 均返回 false、Future 为 kInvalid。
      */
     bool valid() const noexcept { return static_cast<bool>(m_state); }
+    /// @brief 返回是否有效。
     bool Valid() const noexcept { return valid(); }
 
     // 返回与本 Promise 共享状态的 Future；多次调用得到的 Future 可并行等待。
     /** @brief 获取对应 Future 读取端。 */
     Future<T> GetFuture() const noexcept;
+    /// @brief 返回关联的 Future。
     Future<T> future() const noexcept { return GetFuture(); }
 
-    template <typename U = T,
-              typename = std::enable_if_t<!std::is_void_v<U>>>
-    // 发布成功值；只有第一个终态写入者返回 true，后续写入返回 false。
     /** @brief 设置非 void 结果值，仅第一次调用成功。
      * @param value [in] 结果值；移动进共享状态，之后原对象处于已移动状态。
      * @return true 表示本次写入成为终态；false 表示状态无效或已有终态（只有首个写者成功）。
      */
+    template <typename U = T,
+              typename = std::enable_if_t<!std::is_void_v<U>>>
+    // 发布成功值；只有第一个终态写入者返回 true，后续写入返回 false。
     bool SetValue(U value) {
         return m_state && m_state->SetValue(std::move(value));
     }
 
-    template <typename U = T,
-              typename = std::enable_if_t<std::is_void_v<U>>, int = 0>
     /** @brief 设置 void Future 成功状态。
      * @return true 表示本次写入成为终态；false 表示状态无效或已有终态（只有首个写者成功）。
      */
+    template <typename U = T,
+              typename = std::enable_if_t<std::is_void_v<U>>, int = 0>
     bool SetValue() {
         return m_state && m_state->SetValue();
     }
@@ -1057,12 +1070,15 @@ public:
     }
 
     // 小写别名便于转译代码贴近 Go/C++ 标准库调用风格。
+    /// @brief 设置 value。
     template <typename U = T,
               typename = std::enable_if_t<!std::is_void_v<U>>>
     bool set_value(U value) {
         return SetValue(std::move(value));
     }
+    /// @brief 设置 error。
     bool set_error(ErrorPtr error) { return SetError(std::move(error)); }
+    /// @brief 设置 exception。
     bool set_exception(std::exception_ptr exception) {
         return SetException(std::move(exception));
     }
@@ -1094,6 +1110,7 @@ public:
      * @return true 表示关联有效共享状态；false 时 Wait 返回 kInvalid、GetOrThrow 抛异常。
      */
     bool valid() const noexcept { return static_cast<bool>(m_state); }
+    /// @brief 返回是否有效。
     bool Valid() const noexcept { return valid(); }
 
     // 无限等待终态；返回 FutureStatus。

@@ -241,6 +241,7 @@ public:
     Supervisor(const Supervisor&) = delete;
     Supervisor& operator=(const Supervisor&) = delete;
     Supervisor(Supervisor&&) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Supervisor& operator=(Supervisor&&) noexcept;
 
     /**
@@ -292,6 +293,7 @@ public:
     Result<ExitStatus> Wait(ManagedId id,
                             std::chrono::milliseconds timeout = kWaitForever);
 
+    /// @brief 返回统计快照。
     SupervisorStats stats() const;
 
     /// 覆盖事件 sink（空 = 恢复全局）。

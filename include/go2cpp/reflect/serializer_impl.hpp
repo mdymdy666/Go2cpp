@@ -551,6 +551,7 @@ constexpr bool IsJsonWritable() noexcept {
 /// @brief 字段反射类型的默认序列化器（二进制）。
 template <typename T, typename Enable>
 struct Serializer {
+    /// @brief 把 T 序列化到 Buffer（依赖 FieldList）；失败返回 false。
     static bool Serialize(const T& value, Buffer& out) {
         static_assert(HasFieldList<T>::value,
                       "go2cpp::reflect: no Serializer<T> specialization and no FieldList<T>");
@@ -561,6 +562,7 @@ struct Serializer {
         }
     }
 
+    /// @brief 从 Buffer 反序列化到 T（依赖 FieldList）；失败返回 false。
     static bool Deserialize(Buffer& in, T& value) {
         static_assert(HasFieldList<T>::value,
                       "go2cpp::reflect: no Serializer<T> specialization and no FieldList<T>");
@@ -575,6 +577,7 @@ struct Serializer {
 /// @brief 内置类型序列化器。
 template <typename T>
 struct Serializer<T, std::enable_if_t<TypeTraits<T>::kBuiltin>> {
+    /// @brief 把内置类型 T 序列化到 Buffer。
     static bool Serialize(const T& value, Buffer& out) {
         if constexpr (std::is_same_v<T, bool>) {
             return out.PutU8(value ? 1u : 0u);
@@ -595,6 +598,7 @@ struct Serializer<T, std::enable_if_t<TypeTraits<T>::kBuiltin>> {
         }
     }
 
+    /// @brief 从 Buffer 反序列化内置类型 T。
     static bool Deserialize(Buffer& in, T& value) {
         if constexpr (std::is_same_v<T, bool>) {
             std::uint8_t byte = 0;

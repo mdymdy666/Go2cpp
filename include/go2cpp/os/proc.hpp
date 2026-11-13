@@ -158,6 +158,7 @@ struct ProcError final {
     std::string message;                     ///< 中文诊断
     std::string context;                     ///< 出错的操作/对象，便于定位
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return code == ProcErrorCode::kOk; }
     explicit operator bool() const noexcept { return ok(); }
 
@@ -199,27 +200,34 @@ public:
     Result(T value) : m_value(std::move(value)) {}          // NOLINT: 隐式构造便于 return
     Result(ProcError error) : m_error(std::move(error)) {}  // NOLINT: 隐式构造便于 return
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_value.has_value(); }
     explicit operator bool() const noexcept { return ok(); }
 
+    /// @brief 返回错误码。
     const ProcError& error() const noexcept { return m_error; }
 
+    /// @brief 返回当前值。
     T& value() noexcept {
         assert(m_value.has_value());
         return *m_value;
     }
+    /// @brief 返回当前值。
     const T& value() const noexcept {
         assert(m_value.has_value());
         return *m_value;
     }
     T* operator->() noexcept { return &value(); }
     const T* operator->() const noexcept { return &value(); }
+    /// @brief 解引用，返回内部值。
     T& operator*() noexcept { return value(); }
+    /// @brief 解引用，返回内部值。
     const T& operator*() const noexcept { return value(); }
 
     /** @brief 取出值（仅右值可调用；失败时返回默认构造值）。 */
     T Take() noexcept { return m_value ? std::move(*m_value) : T{}; }
 
+    /// @brief 有值时返回内部值，否则返回默认值。
     T value_or(T fallback) const {
         return m_value ? *m_value : std::move(fallback);
     }
@@ -236,8 +244,10 @@ public:
     Result() = default;
     Result(ProcError error) : m_error(std::move(error)) {}  // NOLINT: 隐式构造便于 return
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_error.ok(); }
     explicit operator bool() const noexcept { return ok(); }
+    /// @brief 返回错误码。
     const ProcError& error() const noexcept { return m_error; }
 
 private:
@@ -605,6 +615,7 @@ public:
     Process(const Process&) = delete;
     Process& operator=(const Process&) = delete;
     Process(Process&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Process& operator=(Process&& other) noexcept;
 
     /**
@@ -620,13 +631,20 @@ public:
                               std::shared_ptr<ProcessBackend> backend = nullptr);
 
     // ---- 基本信息 ----
+    /// @brief 返回进程 id。
     pid_t pid() const noexcept;
+    /// @brief 返回父进程 id。
     pid_t ppid() const noexcept;
+    /// @brief 返回进程组 id。
     pid_t pgid() const noexcept;
+    /// @brief 返回是否有效。
     bool valid() const noexcept;
+    /// @brief 返回子进程是否已回收。
     bool reaped() const noexcept;
+    /// @brief 返回当前状态。
     LifecycleState state() const noexcept;
     const std::string& exec_path() const noexcept;
+    /// @brief 返回最近一次错误码。
     const ProcError& last_error() const noexcept;
 
     /**
@@ -673,10 +691,15 @@ public:
     bool Alive() const noexcept;
 
     // ---- 运行中调整（R2）----
+    /// @brief 设置/写入 Nice。
     Result<void> SetNice(int nice);
+    /// @brief 设置/写入 Affinity。
     Result<void> SetAffinity(const std::vector<int>& cpus);
+    /// @brief 设置/写入 Scheduling。
     Result<void> SetScheduling(int policy, int priority);
+    /// @brief 设置/写入 Rlimit。
     Result<void> SetRlimit(const RLimitSetting& limit);
+    /// @brief 设置/写入 OomScore。
     Result<void> SetOomScore(int score);
 
     // ---- 标准流 ----
@@ -686,8 +709,11 @@ public:
      *          `kClosed`（接口保持引用形式，调用方无需判空）。
      */
     MessageChannel& stdin_channel() noexcept;
+    /// @brief 返回标准输出通道。
     MessageChannel& stdout_channel() noexcept;
+    /// @brief 返回标准错误通道。
     MessageChannel& stderr_channel() noexcept;
+    /// @brief 返回关联的通道。
     MessageChannel& channel(StdioStream stream) noexcept;
 
     /// 父进程侧 fd；-1 表示该流不是管道/已被关闭。

@@ -507,41 +507,77 @@ public:
 };
 
 // ---- JSON 序列化（自研 go2cpp::json：JsonBuilder 写 / Value 读）----
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const CpuCore& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, CpuCore& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const CpuLoad& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, CpuLoad& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const MemInfo& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, MemInfo& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const DiskStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, DiskStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const NetDevStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, NetDevStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const NetEbpfStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, NetEbpfStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const SyscallLatency& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, SyscallLatency& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const SyscallStats& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, SyscallStats& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const SchedTaskStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, SchedTaskStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const SchedStats& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, SchedStats& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const FutexTaskStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, FutexTaskStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const FutexStats& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, FutexStats& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const TcpConnStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, TcpConnStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const TcpStats& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, TcpStats& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const FileIoTaskStat& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, FileIoTaskStat& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const FileIoStats& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, FileIoStats& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const HostInfo& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, HostInfo& out);
+/// @brief 把该对象序列化为 JSON。
 void ToJson(go2cpp::json::JsonBuilder& builder, const Snapshot& value);
+/// @brief 从 JSON 值读回该对象；字段缺失保持默认。
 void FromJson(const go2cpp::json::Value& value, Snapshot& out);
 
 /** @brief Snapshot 序列化为紧凑 JSON 字符串。 */

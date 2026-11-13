@@ -256,8 +256,11 @@ private:
         ReloadAttempt(const ReloadAttempt&) = delete;
         ReloadAttempt& operator=(const ReloadAttempt&) = delete;
 
+        /// @brief 标记一次成功。
         void MarkSuccess() noexcept { m_outcome = Outcome::Success; }
+        /// @brief 标记一次失败。
         void MarkFailure() noexcept { m_outcome = Outcome::Failure; }
+        /// @brief 标记一次跳过。
         void MarkSkipped() noexcept { m_outcome = Outcome::Skipped; }
 
     private:

@@ -146,6 +146,7 @@ public:
     /// 恢复启用前的阻塞状态并解绑；未启用时为空操作。
     Result<void> Disable();
 
+    /// @brief 返回是否已启用。
     bool enabled() const noexcept { return m_enabled.load(std::memory_order_acquire); }
     go2cpp::io::IOManager* manager() const noexcept {
         return m_manager.load(std::memory_order_acquire);

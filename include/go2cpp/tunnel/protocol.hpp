@@ -444,11 +444,13 @@ bool VerifyAuthTag(const Psk& psk, const std::uint8_t* challenge,
 
 /// 编码/解码 16B 挑战载荷（长度必须恰好 16）。
 std::vector<std::uint8_t> EncodeChallenge(const std::uint8_t* challenge);
+/// @brief 解析输入并构造 Challenge；失败时返回 false 或写错误。
 bool DecodeChallenge(const std::uint8_t* data, std::size_t length,
                      std::uint8_t* out);
 
 /// 编码/解码 16B 应答载荷。
 std::vector<std::uint8_t> EncodeAuth(const std::uint8_t* tag);
+/// @brief 解析输入并构造 Auth；失败时返回 false 或写错误。
 bool DecodeAuth(const std::uint8_t* data, std::size_t length,
                 std::uint8_t* out);
 

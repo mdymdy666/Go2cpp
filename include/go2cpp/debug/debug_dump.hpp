@@ -80,6 +80,7 @@ struct DumpPayload {
     bool available{true};   ///< false 表示组件当前不可用（如未注册/已销毁）。
     std::string reason;     ///< available=false 时的稳定原因码。
 
+    /// @brief 构造一个不可用载荷。
     static DumpPayload Unavailable(std::string reason_code);
 };
 
@@ -100,6 +101,7 @@ public:
         return *this;
     }
 
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, std::string_view value) {
         m_out.append(key.data(), key.size());
         m_out.push_back('=');
@@ -107,25 +109,32 @@ public:
         m_out.push_back('\n');
         return *this;
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, const std::string& value) {
         return Key(key, std::string_view(value));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, const char* value) {
         return Key(key, std::string_view(value ? value : ""));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, bool value) {
         return Key(key, value ? std::string_view("true")
                               : std::string_view("false"));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, std::uint64_t value) {
         return Key(key, std::string(std::to_string(value)));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, std::uint32_t value) {
         return Key(key, static_cast<std::uint64_t>(value));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, std::int64_t value) {
         return Key(key, std::to_string(value));
     }
+    /// @brief 返回键。
     TextDump& Key(std::string_view key, int value) {
         return Key(key, static_cast<std::int64_t>(value));
     }
@@ -163,6 +172,7 @@ struct ConsistencyStamp {
     std::uint64_t seq_end{0};   ///< 采集结束后的累计发布事件数
     bool supported{false};      ///< 本构建是否记录事件（决定前两项是否可信）
 
+    /// @brief 返回是否发生变化。
     bool Changed() const noexcept { return seq_start != seq_end; }
 };
 
@@ -177,9 +187,13 @@ std::string JsonConsistency(const ConsistencyStamp& stamp);
 
 /// GMP 状态名（稳定字符串；未知值输出 `kUnknown`，不猜测）。
 const char* GStateNameStable(GState state) noexcept;
+/// @brief 返回 M 状态名的稳定字符串（未知值输出 kUnknown）。
 const char* MStateNameStable(MState state) noexcept;
+/// @brief 返回 P 状态名的稳定字符串（未知值输出 kUnknown）。
 const char* PStateNameStable(PState state) noexcept;
+/// @brief 返回 Fiber 状态名的稳定字符串（未知值输出 kUnknown）。
 const char* FiberStateNameStable(FiberState state) noexcept;
+/// @brief 返回挂起原因名的稳定字符串（未知值输出 kUnknown）。
 const char* SuspendReasonNameStable(SuspendReason reason) noexcept;
 /// ParkingCondition 节点状态：0=kWaiting 1=kNotified 2=kTimedOut 3=kCancelled。
 const char* WaitStateNameStable(int state) noexcept;

@@ -30,6 +30,7 @@ public:
     /** @brief 读取 /proc/stat、/proc/loadavg，计算相对上次采样的占比。 */
     Status UpdateOnce(Snapshot& snapshot) override;
 
+    /// @brief 停止。
     void Stop() override;
 
     /** @brief 已成功采样的次数（用于测试与诊断）。 */

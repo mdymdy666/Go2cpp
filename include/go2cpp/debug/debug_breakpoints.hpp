@@ -122,6 +122,7 @@ struct BreakpointHit {
  */
 class DebugBreakpoints {
 public:
+    /// @brief 返回进程级单例。
     static DebugBreakpoints& Instance() noexcept {
         static DebugBreakpoints registry;
         return registry;
@@ -380,6 +381,7 @@ public:
 
     /// @return 命中的断点 id（0 表示未命中）。
     std::uint64_t id() const noexcept { return m_id; }
+    /// @brief 返回断点是否命中。
     bool hit() const noexcept { return m_id != 0; }
 
 private:

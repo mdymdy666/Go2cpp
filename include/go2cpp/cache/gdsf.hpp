@@ -65,6 +65,7 @@ public:
         }
     }
 
+    /// @brief 取出键对应的值；存在则写 out 并返回 true。
     bool Get(const K& key, V* value) override {
         auto it = index_.find(key);
         if (it == index_.end()) {
@@ -89,6 +90,7 @@ public:
         return true;
     }
 
+    /// @brief 查看键对应的值，但不更新访问顺序。
     bool Peek(const K& key, V* value) const override {
         auto it = index_.find(key);
         if (it == index_.end()) {
@@ -100,6 +102,7 @@ public:
         return true;
     }
 
+    /// @brief 写入键值对。
     void Put(const K& key, V value, std::size_t weight = 1) override {
         if (weight == 0) {
             weight = 1;  // 零大小对象按 1 处理，避免 cost/size 除零。
@@ -156,6 +159,7 @@ public:
         MaybeCompact();
     }
 
+    /// @brief 删除键；存在则返回 true。
     bool Erase(const K& key) override {
         auto it = index_.find(key);
         if (it == index_.end()) {
@@ -167,6 +171,7 @@ public:
         return true;
     }
 
+    /// @brief 清空内容。
     void Clear() override {
         index_.clear();
         heap_ = HeapQueue{};
@@ -178,6 +183,7 @@ public:
     std::size_t Capacity() const override { return capacity_; }
     std::size_t Weight() const override { return weight_; }
 
+    /// @brief 返回统计快照。
     CacheStats Stats() const override {
         CacheStats stats = stats_.Snapshot();
         stats.size = index_.size();
@@ -189,6 +195,7 @@ public:
         return stats;
     }
 
+    /// @brief 返回名称。
     const char* Name() const override { return "GDSF"; }
 
     std::string Describe() const override {

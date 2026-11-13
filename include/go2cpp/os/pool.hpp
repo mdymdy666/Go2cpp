@@ -125,10 +125,12 @@ public:
     ProcessPool(const ProcessPool&) = delete;
     ProcessPool& operator=(const ProcessPool&) = delete;
     ProcessPool(ProcessPool&&) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     ProcessPool& operator=(ProcessPool&&) noexcept;
 
     /// 启动池；重复调用返回 `kInvalidArgument`。
     Result<void> Start(const PoolOptions& options);
+    /// @brief 返回是否正在运行。
     bool running() const;
 
     /**
@@ -155,6 +157,7 @@ public:
     /// 优雅关闭（见文件头五步）；可重复调用。
     void Shutdown(std::chrono::milliseconds grace = std::chrono::milliseconds(5000));
 
+    /// @brief 返回统计快照。
     PoolStats Stats() const;
 
 private:

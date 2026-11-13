@@ -184,6 +184,7 @@ public:
         return length;
     }
 
+    /// @brief 返回是否已关闭。
     bool Closed() const noexcept override {
         return m_eof && m_read_offset >= m_inbound.size();
     }
@@ -194,6 +195,7 @@ public:
     void PushInbound(const std::vector<std::uint8_t>& bytes) {
         m_inbound.insert(m_inbound.end(), bytes.begin(), bytes.end());
     }
+    /// @brief 设置/写入 Inbound。
     void PushInbound(const std::uint8_t* data, std::size_t length) {
         m_inbound.insert(m_inbound.end(), data, data + length);
     }

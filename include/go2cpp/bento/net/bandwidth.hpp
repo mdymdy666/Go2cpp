@@ -53,6 +53,7 @@ class BandwidthEstimator final {
 
     /// @brief 更新配置；已有样本保留，下一次 OnAck/Snapshot 按新窗口过滤。
     void SetConfig(Config config) noexcept;
+    /// @brief 返回配置。
     const Config& config() const noexcept {
         return m_config;
     }

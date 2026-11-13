@@ -272,6 +272,7 @@ class Pacer final {
     std::uint64_t rate_bytes_per_sec() const noexcept {
         return m_rate_bps;
     }
+    /// @brief 返回是否已启用。
     bool enabled() const noexcept {
         return m_enabled;
     }
@@ -372,9 +373,11 @@ class CongestionController final {
     void SetConfig(const CongestionConfig& config);
 
     // --- 兼容旧控制器接口（包数口径，通道层沿用）-----------------------------
+    /// @brief 返回是否已启用。
     bool enabled() const noexcept;
     std::size_t cwnd() const noexcept;
     std::size_t ssthresh() const noexcept;
+    /// @brief 返回是否处于慢启动阶段。
     bool slow_start() const noexcept;
     std::uint32_t srtt_ms() const noexcept;
     std::uint64_t pacing_rate_bps() const noexcept;
@@ -385,8 +388,11 @@ class CongestionController final {
     void OnPacketSent(std::uint64_t now_ms, std::size_t bytes);
     /// @brief 包数口径的 ACK 汇总（rtt_ms 传本次真实 RTT，0 表示无样本）。
     void OnAck(std::uint32_t acked_packets, std::uint32_t rtt_ms, std::uint64_t now_ms);
+    /// @brief 处理 Loss 事件/回调。
     void OnLoss(const LossContext& ctx);
+    /// @brief 处理 Timeout 事件/回调。
     void OnTimeout(const LossContext& ctx);
+    /// @brief 记录一次重传事件，供拥塞控制统计。
     void NoteRetransmit() noexcept;
     /// @brief 统计快照；effective_window 用发送窗口夹逼（旧接口）。
     CongestionStats Snapshot(std::size_t send_window) const;

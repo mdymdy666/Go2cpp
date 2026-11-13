@@ -389,14 +389,18 @@ public:
 
     // BasicLockable 兼容拼写。lock() 在普通线程上竞争时阻塞；受管 G
     // 无法继续等待（例如 Scheduler 正在关闭）时抛出 std::logic_error。
+    /// @brief 加锁。
     void lock();
+    /// @brief 尝试加锁；成功返回 true。
     bool try_lock() noexcept { return TryLock(); }
+    /// @brief 解锁。
     void unlock() { Unlock(); }
 
     // 调试只读快照。**放在 public 并冠以 Debug 前缀**：原设计是 friend + private，
     // 但在本项目的包含顺序下 friend 未对该内联代理生效（编译报 private 访问错误）。
     // 为保持零行为影响，选择公开 + 显式命名，而不是去掉原类的 final 或改动包含结构。
     // 调用方应仅由 go2cpp::debug 模块使用。
+    /// @brief 返回互斥锁的内部调试快照。
     MutexDebugSnapshot DebugSnapshotInternal() const;
 
 private:
@@ -475,10 +479,13 @@ public:
                   const ContextPtr& parent = {}) {
         return WaitFor(mutex, timeout, parent);
     }
+    /// @brief 唤醒一个等待者。
     void notify_one() noexcept { NotifyOne(); }
+    /// @brief 唤醒全部等待者。
     void notify_all() noexcept { NotifyAll(); }
 
     // 调试只读快照，说明见 Mutex 中的同名方法。
+    /// @brief 返回条件变量的内部调试快照。
     ConditionVariableDebugSnapshot DebugSnapshotInternal() const;
 
 private:
@@ -528,7 +535,9 @@ public:
 
     std::int64_t Count() const noexcept;
 
+    /// @brief 把等待计数加 delta（Add 的别名）。
     void add(std::int64_t delta) { Add(delta); }
+    /// @brief 把等待计数减一（Done 的别名）。
     void done() { Done(); }
     bool wait(const ContextPtr& context = {}) { return Wait(context); }
     bool wait_for(ContextDuration timeout,

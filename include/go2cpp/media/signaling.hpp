@@ -144,6 +144,7 @@ enum class SdpType : std::uint8_t {
     kAnswer = 1,
 };
 
+/// @brief 把 SdpType 枚举转成可读字符串。
 const char* SdpTypeName(SdpType type) noexcept;
 std::optional<SdpType> ParseSdpType(std::string_view name);
 
@@ -154,6 +155,7 @@ enum class MediaKind : std::uint8_t {
     kApplication = 2,
 };
 
+/// @brief 把 MediaKind 枚举转成可读字符串。
 const char* MediaKindName(MediaKind kind) noexcept;
 std::optional<MediaKind> ParseMediaKind(std::string_view name);
 
@@ -165,6 +167,7 @@ enum class SdpDirection : std::uint8_t {
     kInactive = 3,
 };
 
+/// @brief 把 SdpDirection 枚举转成可读字符串。
 const char* SdpDirectionName(SdpDirection direction) noexcept;
 std::optional<SdpDirection> ParseSdpDirection(std::string_view name);
 
@@ -181,6 +184,7 @@ enum class DtlsSetup : std::uint8_t {
     kPassive = 2,
 };
 
+/// @brief 把 DtlsSetup 枚举转成可读字符串。
 const char* DtlsSetupName(DtlsSetup setup) noexcept;
 std::optional<DtlsSetup> ParseDtlsSetup(std::string_view name);
 
@@ -247,6 +251,7 @@ struct SessionDescription {
 
     /// @brief 按 mid 查找媒体段；找不到返回 nullptr。
     const MediaDescription* FindMedia(std::string_view mid) const;
+    /// @brief 读取/查找 Media。
     MediaDescription* FindMedia(std::string_view mid);
 
     /// @brief 所有媒体段的候选（按媒体顺序拼接）。
@@ -313,6 +318,7 @@ enum class SignalingMessageType : std::uint8_t {
     kBye = 4,
 };
 
+/// @brief 把 SignalingMessageType 枚举转成可读字符串。
 const char* SignalingMessageTypeName(SignalingMessageType type) noexcept;
 std::optional<SignalingMessageType> ParseSignalingMessageType(std::string_view name);
 
@@ -340,6 +346,7 @@ enum class SignalingRole : std::uint8_t {
     kAnswerer = 1,
 };
 
+/// @brief 把 SignalingRole 枚举转成可读字符串。
 const char* SignalingRoleName(SignalingRole role) noexcept;
 
 /// @brief 协商状态。
@@ -352,6 +359,7 @@ enum class SignalingState : std::uint8_t {
     kClosed = 5,     ///< 主动关闭。
 };
 
+/// @brief 把 SignalingState 枚举转成可读字符串。
 const char* SignalingStateName(SignalingState state) noexcept;
 
 /// @brief 信令操作结果。
@@ -370,6 +378,7 @@ enum class SignalingStatus : std::uint8_t {
     kClosed,               ///< 会话已关闭。
 };
 
+/// @brief 把 SignalingStatus 枚举转成可读字符串。
 const char* SignalingStatusName(SignalingStatus status) noexcept;
 
 /// @brief 信令统计。
@@ -398,6 +407,7 @@ enum class DtlsIdentityStatus : std::uint8_t {
     kGenerationFailed = 2,     ///< libcrypto 存在，但生成证书或计算摘要失败。
 };
 
+/// @brief 把 DtlsIdentityStatus 枚举转成可读字符串。
 const char* DtlsIdentityStatusName(DtlsIdentityStatus status) noexcept;
 
 /// @brief 进程内 DTLS 身份：自签 X.509 v3 证书 DER 与 RFC 8122 指纹。
@@ -565,16 +575,24 @@ class SignalingSession {
     void Close();
 
     // --- 查询 ---
+    /// @brief 返回本端角色。
     SignalingRole role() const noexcept;
+    /// @brief 返回当前状态。
     SignalingState state() const noexcept;
+    /// @brief 返回是否已连接。
     bool connected() const noexcept;
+    /// @brief 返回配置。
     const SignalingConfig& config() const noexcept;
+    /// @brief 返回统计快照。
     const SignalingStats& stats() const noexcept;
 
+    /// @brief 返回本地 SDP。
     const SessionDescription* local_description() const noexcept;
+    /// @brief 返回远端 SDP。
     const SessionDescription* remote_description() const noexcept;
     std::vector<IceCandidate> local_candidates() const;
     std::vector<IceCandidate> remote_candidates() const;
+    /// @brief 返回远端是否已发完候选。
     bool remote_end_of_candidates() const noexcept;
 
     /// @brief 优先级最高的对端候选（ICE 检查的起点）；没有则 nullopt。
@@ -586,6 +604,7 @@ class SignalingSession {
 
     /// @brief 本端/对端 DTLS 角色（描述就绪后有效）。
     DtlsSetup local_setup() const noexcept;
+    /// @brief 返回远端 DTLS 角色。
     DtlsSetup remote_setup() const noexcept;
 
    private:

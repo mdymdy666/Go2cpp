@@ -80,6 +80,7 @@ public:
 
     /** @brief 底层地址句柄；未连接时为空。 */
     AddressPtr Raw() const noexcept { return m_address; }
+    /// @brief 返回是否有效。
     bool Valid() const noexcept { return static_cast<bool>(m_address); }
 
 private:
@@ -92,6 +93,7 @@ struct IOResult {
     std::size_t n{0};
     error err;
 
+    /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return !err; }
     explicit operator bool() const noexcept { return Ok(); }
 };
@@ -342,6 +344,7 @@ public:
     explicit TCPConn(Socket::Ptr socket, std::string network = "tcp")
         : m_socket(std::move(socket)), m_network(std::move(network)) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     IOResult Read(void* buffer, std::size_t size) override {
         if (!m_socket || !m_socket->valid()) {
             return {0, ErrClosed()};
@@ -360,6 +363,7 @@ public:
         return {0, detail::MapSocketError(result.error, "read")};
     }
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     IOResult Write(const void* buffer, std::size_t size) override {
         if (!m_socket || !m_socket->valid()) {
             return {0, ErrClosed()};
@@ -375,6 +379,7 @@ public:
         return {0, detail::MapSocketError(result.error, "write")};
     }
 
+    /// @brief 关闭连接/资源。
     error Close() override {
         if (!m_socket) {
             return {};
@@ -383,22 +388,27 @@ public:
         return {};
     }
 
+    /// @brief 返回本地网络地址。
     Addr LocalAddr() const override {
         return Addr(m_network, m_socket ? m_socket->local_address() : AddressPtr{});
     }
+    /// @brief 返回对端网络地址。
     Addr RemoteAddr() const override {
         return Addr(m_network, m_socket ? m_socket->remote_address() : AddressPtr{});
     }
 
+    /// @brief 设置/写入 Deadline。
     error SetDeadline(const Time& deadline) override {
         m_read_deadline.Set(deadline);
         m_write_deadline.Set(deadline);
         return {};
     }
+    /// @brief 设置/写入 ReadDeadline。
     error SetReadDeadline(const Time& deadline) override {
         m_read_deadline.Set(deadline);
         return {};
     }
+    /// @brief 设置/写入 WriteDeadline。
     error SetWriteDeadline(const Time& deadline) override {
         m_write_deadline.Set(deadline);
         return {};
@@ -440,6 +450,7 @@ public:
         return {std::make_shared<TCPConn>(std::move(accepted), m_network), {}};
     }
 
+    /// @brief 关闭连接/资源。
     error Close() override {
         if (!m_socket) {
             return {};
@@ -448,6 +459,7 @@ public:
         return {};
     }
 
+    /// @brief 返回 sockaddr 指针。
     AddressType Addr() const override {
         return AddressType(m_network, m_socket ? m_socket->local_address() : AddressPtr{});
     }
@@ -471,6 +483,7 @@ public:
           m_owns_socket(owns_socket),
           m_pending(std::move(pending)) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     IOResult Read(void* buffer, std::size_t size) override {
         if (m_closed) {
             return {0, ErrClosed()};
@@ -513,6 +526,7 @@ public:
         }
     }
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     IOResult Write(const void* buffer, std::size_t size) override {
         if (m_closed) {
             return {0, ErrClosed()};
@@ -541,6 +555,7 @@ public:
         return {0, detail::MapSocketError(result.error, "write")};
     }
 
+    /// @brief 关闭连接/资源。
     error Close() override {
         if (m_closed) {
             return {};
@@ -552,20 +567,25 @@ public:
         return {};
     }
 
+    /// @brief 返回监听器的本地地址。
     Addr LocalAddr() const override {
         return Addr(m_network, m_socket ? m_socket->local_address() : AddressPtr{});
     }
+    /// @brief 返回监听器对端地址（若有）。
     Addr RemoteAddr() const override { return Addr(m_network, m_peer); }
 
+    /// @brief 设置/写入 Deadline。
     error SetDeadline(const Time& deadline) override {
         m_read_deadline.Set(deadline);
         m_write_deadline.Set(deadline);
         return {};
     }
+    /// @brief 设置/写入 ReadDeadline。
     error SetReadDeadline(const Time& deadline) override {
         m_read_deadline.Set(deadline);
         return {};
     }
+    /// @brief 设置/写入 WriteDeadline。
     error SetWriteDeadline(const Time& deadline) override {
         m_write_deadline.Set(deadline);
         return {};
@@ -607,6 +627,7 @@ public:
                 {}};
     }
 
+    /// @brief 关闭连接/资源。
     error Close() override {
         if (!m_socket) {
             return {};
@@ -615,6 +636,7 @@ public:
         return {};
     }
 
+    /// @brief 返回 sockaddr 指针。
     AddressType Addr() const override {
         return AddressType(m_network, m_socket ? m_socket->local_address() : AddressPtr{});
     }
@@ -633,6 +655,7 @@ struct DialResult {
     ConnPtr conn;
     error err;
 
+    /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return conn != nullptr; }
     explicit operator bool() const noexcept { return Ok(); }
 };
@@ -642,6 +665,7 @@ struct ListenResult {
     ListenerPtr listener;
     error err;
 
+    /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return listener != nullptr; }
     explicit operator bool() const noexcept { return Ok(); }
 };

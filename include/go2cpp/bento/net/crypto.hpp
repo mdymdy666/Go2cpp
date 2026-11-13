@@ -245,12 +245,14 @@ class ReplayWindow final {
    public:
     static constexpr std::uint32_t kWindow = 64;
 
+    /// @brief 复位到初始状态。
     void Reset() noexcept;
     /// @brief 把窗口初始化为「下一个期望 seq 为 next_seq」。
     /// @details 只用于 0-RTT 恢复：对端会从票据里的 next_seq 继续发送，
     ///          旧会话已确认过的序号必须视为已消费，不能重新接受。
     ///          next_seq <= 1 等价于 Reset()。
     void InitializeBefore(std::uint32_t next_seq) noexcept;
+    /// @brief 返回是否已初始化。
     bool initialized() const noexcept {
         return m_initialized;
     }

@@ -828,6 +828,7 @@ class InProcessAudioLink {
     /// @brief 设置交付回调。
     using DeliverFn = void (*)(void* context, const AudioRtpPacket& packet,
                                std::uint64_t arrival_ms);
+    /// @brief 设置/写入 Deliver。
     void SetDeliver(DeliverFn callback, void* context) noexcept;
 
     /// @brief 交付所有到达时刻 <= `now_ms` 的包。

@@ -68,6 +68,7 @@ public:
     ~Candidate();
 
     Candidate(Candidate &&other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Candidate &operator=(Candidate &&other) noexcept;
     Candidate(const Candidate &) = delete;
     Candidate &operator=(const Candidate &) = delete;
@@ -85,7 +86,9 @@ public:
     std::uint64_t epoch() const;
     const std::string &node() const;
     const std::string &election() const;
+    /// @brief 返回该候选关联的租约 id。
     LeaseId lease() const;
+    /// @brief 返回租约剩余时间。
     Duration remaining() const;
 
     /**

@@ -229,6 +229,7 @@ struct OmniNetConfig {
 struct ConnectionId {
     std::uint64_t value{0};
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return value != 0; }
 
     friend bool operator==(ConnectionId lhs, ConnectionId rhs) noexcept {
@@ -329,6 +330,7 @@ struct PollResult {
     std::size_t events{0};
     bool timeout{false};
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return error == OmniError::kOk; }
 };
 
@@ -355,7 +357,9 @@ public:
     /// 构造一个无效句柄（`valid() == false`，所有方法安全空转）。
     RawConnection() = default;
 
+    /// @brief 返回标识。
     ConnectionId id() const noexcept;
+    /// @brief 返回是否有效。
     bool valid() const noexcept;
 
     /// 服务器 → 应用；无效句柄返回空指针。
@@ -394,6 +398,7 @@ class RawServer final {
 public:
     RawServer() = default;
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept;
 
     /// 恒为 `kRaw`。
@@ -439,6 +444,7 @@ class LinkServer final {
 public:
     LinkServer() = default;
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept;
 
     /// 恒为 `kLink`。
@@ -482,9 +488,13 @@ public:
 
     // ---- 回调转发（可在运行中替换，下一个事件生效） ----
 
+    /// @brief 处理 PeerConnected 事件/回调。
     void OnPeerConnected(::go2cpp::bento::LinkServer::ConnectHandler handler);
+    /// @brief 处理 PeerDisconnected 事件/回调。
     void OnPeerDisconnected(::go2cpp::bento::LinkServer::DisconnectHandler handler);
+    /// @brief 处理 Stream 事件/回调。
     void OnStream(::go2cpp::bento::LinkServer::MessageHandler handler);
+    /// @brief 处理 Datagram 事件/回调。
     void OnDatagram(::go2cpp::bento::LinkServer::MessageHandler handler);
 
     /// 真实后端指针；无效视图返回 nullptr。生命周期由 `NetServer` 保证。
@@ -522,6 +532,7 @@ public:
 
     HttpServer() = default;
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept;
 
     /// 恒为 `kHttp`（SSE 与 HTTP 共用同一 TCP 后端，通过 `AsSse` 注册）。
@@ -651,6 +662,7 @@ public:
     /// 服务器级统计快照（各 transport 的口径见 `NetStats` 注释）。
     NetStats Stats() const;
 
+    /// @brief 返回配置。
     const OmniNetConfig& config() const noexcept;
 
     /// 最近一次 `Start()` 的错误码；成功后为 `kOk`。

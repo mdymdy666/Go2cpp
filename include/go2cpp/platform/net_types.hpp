@@ -383,7 +383,9 @@ using gid_t = unsigned int;
 // 1. Windows 不能用 CRT `open` 打开**目录**（没有目录 fd 概念），因此
 //    「fsync 目录项」必须由调用方显式跳过或改用 `FlushFileBuffers`；
 // 2. `_commit` 不保证 NTFS 元数据（时间戳/文件大小）落盘，FAT 上会刷元数据。
+/// @brief fsync 的 Windows 兼容实现（转发 _commit）。
 inline int fsync(int fd) noexcept { return ::_commit(fd); }
+/// @brief fdatasync 的 Windows 兼容实现（转发 _commit）。
 inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
 
 // ---- 文件类型 / 权限位宏：MSVC 只提供下划线版本 ----
@@ -412,6 +414,7 @@ inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
 // 语义对齐：把文件截断/扩展到 length 字节，失败返回 -1 并设 errno。
 // 差异：`_chsize_s` 的 size 是 64 位有符号，超出 off_t 范围时 POSIX 会 EFBIG，
 // 这里同样先做 EINVAL 检查。
+/// @brief ftruncate 的 Windows 兼容实现（转发 _chsize_s）。
 inline int ftruncate(int fd, off_t length) noexcept {
     if (length < 0) {
         errno = EINVAL;
@@ -477,6 +480,7 @@ inline int ftruncate(int fd, off_t length) noexcept {
 //    `EINVAL`，不做静默截断；
 // 3. 失败时返回值与 errno 语义与 POSIX 对齐，但文件指针在失败路径上也会被
 //    恢复（POSIX pread 本来就不改文件指针）。
+/// @brief pread 的 Windows 兼容实现，读后恢复文件指针。
 inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noexcept {
     // count == 0 是合法输入（POSIX 允许 buffer 为 nullptr）。**必须在进
     // CRT 之前短路**：MSVC 的 _read 用 `_VALIDATE_RETURN(buffer != nullptr)`
@@ -515,6 +519,7 @@ inline ssize_t pread(int fd, void* buffer, std::size_t count, off_t offset) noex
     return static_cast<ssize_t>(got);
 }
 
+/// @brief pwrite 的 Windows 兼容实现，写后恢复文件指针。
 inline ssize_t pwrite(int fd, const void* buffer, std::size_t count, off_t offset) noexcept {
     // 同 pread：count == 0 + nullptr 合法，必须绕开 MSVC 的
     // _write 缓冲区校验（否则 _invalid_parameter → __fastfail）。

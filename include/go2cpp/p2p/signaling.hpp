@@ -74,7 +74,9 @@ public:
     LoopbackSignaling(const LoopbackSignaling&) = delete;
     LoopbackSignaling& operator=(const LoopbackSignaling&) = delete;
 
+    /// @brief 发送数据。
     bool Send(const std::string& payload) override;
+    /// @brief 接收数据。
     int Recv(std::string* payload, std::chrono::milliseconds timeout) override;
 
 private:

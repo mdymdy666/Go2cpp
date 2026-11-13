@@ -35,6 +35,7 @@ public:
     /** @brief 分离 TC hook 并关闭 BPF 对象；可重复调用。 */
     void Stop() override;
 
+    /// @brief 返回是否可用。
     bool available() const override;
     std::string reason() const override;
 

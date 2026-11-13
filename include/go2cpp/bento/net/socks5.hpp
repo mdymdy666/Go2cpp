@@ -331,6 +331,7 @@ class Socks5Server final {
     /// @brief 循环 `Poll` 指定时长（阻塞当前线程）。
     void RunFor(int duration_ms);
 
+    /// @brief 判断 open。
     bool is_open() const noexcept { return IsValidSocket(m_listen_fd); }
 
     /// @brief 实际监听端口（`listen_port = 0` 时由内核分配）。

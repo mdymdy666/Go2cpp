@@ -141,6 +141,7 @@ inline bool EnsureWinsockOnce() noexcept {
 }
 #endif
 
+/// @brief 构造/编码 Socket。
 inline SocketHandle CreateSocket(int family, int type, int protocol) noexcept {
 #if defined(_WIN32)
     if (!EnsureWinsockOnce()) {

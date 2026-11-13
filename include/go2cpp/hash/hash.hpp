@@ -167,7 +167,9 @@ class ByteSpan {
         return m_data[index];
     }
 
+    /// @brief 返回起始迭代器。
     constexpr iterator begin() const noexcept { return m_data; }
+    /// @brief 返回末尾迭代器。
     constexpr iterator end() const noexcept { return m_data + m_size; }
 
     /// 取前 `count` 字节；`count` 必须不大于 `size()`。

@@ -224,8 +224,10 @@ public:
 
     bool operator==(const BigInt& other) const noexcept { return Cmp(other) == 0; }
     bool operator!=(const BigInt& other) const noexcept { return Cmp(other) != 0; }
+    /// @brief 小于比较，用于有序容器排序。
     bool operator<(const BigInt& other) const noexcept { return Cmp(other) < 0; }
     bool operator<=(const BigInt& other) const noexcept { return Cmp(other) <= 0; }
+    /// @brief 大于比较。
     bool operator>(const BigInt& other) const noexcept { return Cmp(other) > 0; }
     bool operator>=(const BigInt& other) const noexcept { return Cmp(other) >= 0; }
 
@@ -272,6 +274,7 @@ private:
 struct BigResult {
     BigInt value;  ///< 成功时的结果；失败时为零值（Go 返回 nil）
     error err;     ///< 失败原因；成功时为空
+    /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return !err; }
 };
 
@@ -961,6 +964,7 @@ inline std::size_t Read(void* buffer, std::size_t size) {
 // Int / Prime
 // ---------------------------------------------------------------------------
 
+/// @brief 生成 [0, max) 区间的大随机整数。
 inline BigResult Int(Source& source, const BigInt& max) {
     if (max.Sign() <= 0) {
         return {BigInt(), New("crypto/rand: argument to Int is <= 0")};
@@ -989,10 +993,12 @@ inline BigResult Int(Source& source, const BigInt& max) {
     }
 }
 
+/// @brief 用默认 Reader 生成 [0, max) 区间的大随机整数。
 inline BigResult Int(const BigInt& max) {
     return Int(Reader(), max);
 }
 
+/// @brief 生成指定位数的随机大素数。
 inline BigResult Prime(Source& source, int bits) {
     if (bits < 2) {
         return {BigInt(), New("crypto/rand: prime size must be at least 2-bit")};
@@ -1022,6 +1028,7 @@ inline BigResult Prime(Source& source, int bits) {
     }
 }
 
+/// @brief 用默认 Reader 生成指定位数的随机大素数。
 inline BigResult Prime(int bits) {
     return Prime(Reader(), bits);
 }

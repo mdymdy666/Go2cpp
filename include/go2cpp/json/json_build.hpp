@@ -57,9 +57,13 @@ class JsonBuilder final {
  public:
   JsonBuilder() = default;
 
+  /// @brief 开始写入一个 JSON 对象。
   JsonBuilder& BeginObject() { return Open('{'); }
+  /// @brief 结束当前 JSON 对象。
   JsonBuilder& EndObject() { return Close('}'); }
+  /// @brief 开始写入一个 JSON 数组。
   JsonBuilder& BeginArray() { return Open('['); }
+  /// @brief 结束当前 JSON 数组。
   JsonBuilder& EndArray() { return Close(']'); }
 
   /// @brief 写 key（自动加引号 + 冒号）；必须后跟一个值方法。
@@ -74,6 +78,7 @@ class JsonBuilder final {
     return *this;
   }
 
+  /// @brief 写入字符串值。
   JsonBuilder& String(std::string_view value) {
     if (!m_ok) {
       return *this;
@@ -83,6 +88,7 @@ class JsonBuilder final {
     return *this;
   }
 
+  /// @brief 写入有符号整数值。
   JsonBuilder& Int(std::int64_t value) {
     if (!m_ok) {
       return *this;
@@ -98,6 +104,7 @@ class JsonBuilder final {
     return *this;
   }
 
+  /// @brief 写入无符号整数值。
   JsonBuilder& Uint(std::uint64_t value) {
     if (!m_ok) {
       return *this;
@@ -180,6 +187,7 @@ class JsonBuilder final {
     return *this;
   }
 
+  /// @brief 写入布尔值。
   JsonBuilder& Bool(bool value) {
     if (!m_ok) {
       return *this;
@@ -189,6 +197,7 @@ class JsonBuilder final {
     return *this;
   }
 
+  /// @brief 写入 null 值。
   JsonBuilder& Null() {
     if (!m_ok) {
       return *this;

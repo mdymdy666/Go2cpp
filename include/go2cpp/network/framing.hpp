@@ -53,10 +53,13 @@ class Framer final {
 public:
     enum class Mode { Delimiter, Fixed, BigEndian32Length };
     enum class FeedError { None, FrameTooLarge, ResourceExhausted, Failed };
+    /// @brief 构造以分隔符切帧的 Framer。
     static Framer delimiter(std::string delimiter, std::size_t max_frame = 16 * 1024 * 1024) {
         return Framer(Mode::Delimiter, std::move(delimiter), 0, max_frame);
     }
+    /// @brief 构造定长切帧的 Framer。
     static Framer fixed(std::size_t frame_size) { return Framer(Mode::Fixed, {}, frame_size, frame_size); }
+    /// @brief 构造以大端 32 位长度前缀切帧的 Framer。
     static Framer big_endian32(std::size_t max_frame = 16 * 1024 * 1024) { return Framer(Mode::BigEndian32Length, {}, 0, max_frame); }
     /**
      * @brief 输入字节并提取完整帧，不向调用方抛出分配异常。

@@ -255,6 +255,7 @@ public:
     SocketBatchWriter(const SocketBatchWriter&) = delete;
     SocketBatchWriter& operator=(const SocketBatchWriter&) = delete;
 
+    /// @brief 设置该 socket 的收发超时。
     void set_timeout(Socket::Duration timeout) noexcept { m_timeout = timeout; }
 
     /// @brief 设置整次协议的绝对截止时间。
@@ -264,6 +265,7 @@ public:
         m_has_deadline = true;
     }
 
+    /// @brief 清除读写截止时间。
     void ClearDeadline() noexcept { m_has_deadline = false; }
 
     /// @brief 是否为数据报模式（`WriteBatch` → `sendmmsg`）。

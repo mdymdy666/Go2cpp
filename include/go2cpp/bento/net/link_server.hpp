@@ -287,9 +287,13 @@ class LinkServer final {
 
     // ---- 回调（可在运行中替换，下一个事件生效） ----
 
+    /// @brief 处理 PeerConnected 事件/回调。
     void OnPeerConnected(ConnectHandler handler);
+    /// @brief 处理 PeerDisconnected 事件/回调。
     void OnPeerDisconnected(DisconnectHandler handler);
+    /// @brief 处理 Stream 事件/回调。
     void OnStream(MessageHandler handler);
+    /// @brief 处理 Datagram 事件/回调。
     void OnDatagram(MessageHandler handler);
 
     // ---- 统计 ----

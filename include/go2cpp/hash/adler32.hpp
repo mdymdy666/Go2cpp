@@ -91,11 +91,13 @@ class Adler32 final : public Hash {
     /// 构造即为空输入状态（a=1, b=0）。
     Adler32() noexcept = default;
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     void Write(ByteSpan p) override;
 
     /// 不改变状态；`out.size()` 必须不小于 `kSize`。
     void Sum(ByteSpan out) const override;
 
+    /// @brief 复位到初始状态。
     void Reset() override;
 
     std::size_t Size() const override { return kSize; }

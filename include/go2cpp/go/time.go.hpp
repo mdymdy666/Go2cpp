@@ -123,6 +123,7 @@ public:
 
     /** @brief 到期通道，容量 1。 */
     Chan<Time>& C() noexcept { return m_channel; }
+    /// @brief 返回时间通道。
     const Chan<Time>& C() const noexcept { return m_channel; }
 
     /** @brief 对应 `Timer.Stop()`；取消尚未执行的回调，重复调用安全。 */
@@ -224,6 +225,7 @@ public:
 
     /** @brief tick 通道，容量 1。 */
     Chan<Time>& C() noexcept { return m_channel; }
+    /// @brief 返回时间通道。
     const Chan<Time>& C() const noexcept { return m_channel; }
 
     /** @brief 对应 `Ticker.Stop()`；可重复调用。 */

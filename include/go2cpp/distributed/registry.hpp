@@ -68,6 +68,7 @@ public:
     ~Registration();
 
     Registration(Registration &&other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Registration &operator=(Registration &&other) noexcept;
     Registration(const Registration &) = delete;
     Registration &operator=(const Registration &) = delete;
@@ -149,6 +150,7 @@ public:
     std::optional<ServiceInstance> Get(std::string_view service,
                                        std::string_view instance) const;
 
+    /// @brief 返回选项。
     const ServiceRegistryOptions &options() const noexcept { return m_options; }
 
 private:

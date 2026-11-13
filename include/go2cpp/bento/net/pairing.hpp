@@ -193,6 +193,7 @@ class PairingAuthPolicy {
 /// @brief 固定密钥指纹策略：FNV-1a 64 + 长度混合（非密码学摘要）。
 class FixedKeyAuthPolicy final : public PairingAuthPolicy {
    public:
+    /// @brief 计算键的哈希值。
     bool HashKey(const std::string& key, std::uint64_t* out) const override;
 
     /// @brief 静态入口，便于测试/诊断直接取指纹。
@@ -294,8 +295,11 @@ class PairingSession final {
 
     // ---- 查询 -------------------------------------------------------------
 
+    /// @brief 返回当前状态。
     PairingState state() const noexcept { return m_state; }
+    /// @brief 返回错误码。
     PairingError error() const noexcept { return m_error; }
+    /// @brief 返回本端角色。
     PairingRole role() const noexcept { return m_role; }
     std::uint64_t key_hash() const noexcept { return m_key_hash; }
     std::uint64_t nonce() const noexcept { return m_nonce; }
@@ -308,7 +312,9 @@ class PairingSession final {
     std::uint64_t deadline_ms() const noexcept { return m_deadline_ms; }
     /// @brief 待发送帧数量。
     std::size_t outbound_size() const noexcept { return m_outbound.size(); }
+    /// @brief 返回统计快照。
     PairingStats stats() const noexcept { return m_stats; }
+    /// @brief 返回配置。
     const PairingConfig& config() const noexcept { return m_config; }
 
     /// @brief 状态变更回调：from → to，error 为触发本次变更的错误（无则 kNone）。

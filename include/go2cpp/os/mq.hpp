@@ -100,6 +100,7 @@ public:
     MessageQueue(const MessageQueue&) = delete;
     MessageQueue& operator=(const MessageQueue&) = delete;
     MessageQueue(MessageQueue&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     MessageQueue& operator=(MessageQueue&& other) noexcept;
 
     /**
@@ -148,10 +149,13 @@ public:
 
     const std::string& name() const noexcept { return m_name; }
     std::intptr_t fd() const noexcept { return m_fd; }
+    /// @brief 返回最大消息数。
     long max_messages() const noexcept { return m_max_messages; }
+    /// @brief 返回单条消息大小上限。
     long max_message_size() const noexcept { return m_max_message_size; }
     /// `kDropNewest` 策略下被丢弃的消息数。
     std::uint64_t dropped() const noexcept { return m_dropped; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_fd >= 0; }
 
     /// 关闭描述符（幂等）；会先解绑异步等待。
@@ -180,6 +184,7 @@ public:
     /// 恢复 Enable 前的阻塞状态并解绑（幂等）。
     Result<void> DisableAsync();
 
+    /// @brief 返回是否启用异步 IO。
     bool async_enabled() const noexcept;
 
 private:
@@ -216,17 +221,26 @@ public:
 
     ~MqChannel() override;
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     Result<void> Write(ByteSpan data, std::chrono::milliseconds timeout) override;
+    /// @brief 关闭连接/资源。
     void Close() noexcept override;
+    /// @brief 返回是否已关闭。
     bool closed() const noexcept override;
+    /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
     std::intptr_t native_fd() const noexcept override;
 
     // ---- IO 能力与异步（R31）----
+    /// @brief 返回 IO 能力位。
     IoCapability Capability() const override;
+    /// @brief 设置/写入 NonBlocking。
     Result<void> SetNonBlocking(bool enable) override;
+    /// @brief 设置/写入 Async。
     Result<void> EnableAsync(go2cpp::io::IOManager* manager) override;
+    /// @brief 设置/写入 Async。
     Result<void> DisableAsync() override;
+    /// @brief 返回是否启用异步 IO。
     bool async_enabled() const noexcept override;
 
     const std::string& name() const noexcept;

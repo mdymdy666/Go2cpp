@@ -102,13 +102,21 @@ struct CacheStats {
  */
 class StatsRecorder {
 public:
+    /// @brief 记录一次 Hit。
     void RecordHit() noexcept { ++hits_; }
+    /// @brief 记录一次 Miss。
     void RecordMiss() noexcept { ++misses_; }
+    /// @brief 记录一次 Insert。
     void RecordInsert() noexcept { ++inserts_; }
+    /// @brief 记录一次 Update。
     void RecordUpdate() noexcept { ++updates_; }
+    /// @brief 记录一次 Eviction。
     void RecordEviction() noexcept { ++evictions_; }
+    /// @brief 记录一次 GhostHit。
     void RecordGhostHit() noexcept { ++ghost_hits_; }
+    /// @brief 记录一次 Rejection。
     void RecordRejection() noexcept { ++rejections_; }
+    /// @brief 记录一次 Removal。
     void RecordRemoval() noexcept { ++removals_; }
 
     /** @brief 生成只含计数的快照（size/weight 由调用方补齐）。 */
@@ -221,26 +229,31 @@ public:
     ThreadSafeCache(ThreadSafeCache&&) = delete;
     ThreadSafeCache& operator=(ThreadSafeCache&&) = delete;
 
+    /// @brief 取出键对应的值；存在则写 out 并返回 true。
     bool Get(const K& key, V* value) override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Get(key, value);
     }
 
+    /// @brief 查看键对应的值，但不更新访问顺序。
     bool Peek(const K& key, V* value) const override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Peek(key, value);
     }
 
+    /// @brief 写入键值对。
     void Put(const K& key, V value, std::size_t weight = 1) override {
         std::lock_guard<Lock> guard(mutex_);
         inner_->Put(key, std::move(value), weight);
     }
 
+    /// @brief 删除键；存在则返回 true。
     bool Erase(const K& key) override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Erase(key);
     }
 
+    /// @brief 清空内容。
     void Clear() override {
         std::lock_guard<Lock> guard(mutex_);
         inner_->Clear();
@@ -258,11 +271,13 @@ public:
         return inner_->Weight();
     }
 
+    /// @brief 返回统计快照。
     CacheStats Stats() const override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Stats();
     }
 
+    /// @brief 返回名称。
     const char* Name() const override { return inner_->Name(); }
 
     std::string Describe() const override {

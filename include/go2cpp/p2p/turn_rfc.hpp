@@ -423,6 +423,7 @@ public:
     /// 停止线程、关闭全部 allocation 与监听 socket；可重复调用。
     void Stop();
 
+    /// @brief 返回是否已启动。
     bool started() const noexcept;
 
     /// 控制面监听端点（实际端口）。
@@ -509,8 +510,11 @@ public:
     /// 尽力释放（等价于 `Refresh(0)`，失败忽略）；可重复调用。
     void Release();
 
+    /// @brief 返回是否已分配中继地址。
     bool allocated() const noexcept;
+    /// @brief 返回中继端点。
     Endpoint relayed_endpoint() const;
+    /// @brief 返回映射端点。
     Endpoint mapped_endpoint() const;
     std::uint32_t lifetime_seconds() const noexcept;
 

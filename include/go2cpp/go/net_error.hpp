@@ -163,7 +163,9 @@ public:
 };
 
 // 前置声明：定义在下方（OpError 的 Timeout/Temporary 需要调用它们）。
+/// @brief 判断 Timeout 是否成立。
 [[nodiscard]] inline bool IsTimeout(const ErrorPtr& err) noexcept;
+/// @brief 判断 Temporary 是否成立。
 [[nodiscard]] inline bool IsTemporary(const ErrorPtr& err) noexcept;
 
 // ---------------------------------------------------------------------------
@@ -231,6 +233,7 @@ public:
         return text;
     }
 
+    /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
         // m_code 非 kUnknown 时优先：桥接层要把「原始 errno」的语义显式带出来，
         // 而不是让哨兵错误（如 ErrDeadlineExceeded，Code 为 kUnknown）吞掉它。
@@ -240,12 +243,14 @@ public:
         return m_err ? m_err->Code() : ErrorCode::kIOError;
     }
 
+    /// @brief 返回超时配置。
     [[nodiscard]] bool Timeout() const noexcept override {
         if (m_code != ErrorCode::kUnknown) {
             return IsTimeoutCode(m_code);
         }
         return m_err && IsTimeout(m_err);
     }
+    /// @brief 返回错误是否是临时的。
     [[nodiscard]] bool Temporary() const noexcept override {
         if (m_code != ErrorCode::kUnknown) {
             return IsTemporaryCode(m_code);
@@ -265,7 +270,9 @@ public:
         return m_err && m_err->Is(target);
     }
 
+    /// @brief 判断 Wrapping 是否成立。
     [[nodiscard]] bool IsWrapping() const noexcept override { return m_err != nullptr; }
+    /// @brief 解开并返回内层错误。
     [[nodiscard]] ErrorPtr Unwrap() const override { return m_err; }
 
 private:
@@ -312,6 +319,7 @@ public:
         return text;
     }
 
+    /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
         return ErrorCode::kInvalidArgument;
     }
@@ -356,6 +364,7 @@ public:
     [[nodiscard]] const std::string& Err() const noexcept { return m_err; }
     [[nodiscard]] const std::string& Name() const noexcept { return m_name; }
     [[nodiscard]] const std::string& Server() const noexcept { return m_server; }
+    /// @brief 判断 Timeout 是否成立。
     [[nodiscard]] bool IsTimeout() const noexcept { return m_is_timeout; }
 
     [[nodiscard]] std::string Message() const override {
@@ -367,9 +376,11 @@ public:
         return text;
     }
 
+    /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
         return m_is_timeout ? ErrorCode::kTimeout : ErrorCode::kNotFound;
     }
+    /// @brief 返回超时配置。
     [[nodiscard]] bool Timeout() const noexcept override { return m_is_timeout; }
     /// @brief Go 1.4 语义：`Temporary()` 等同 `IsTimeout`。
     [[nodiscard]] bool Temporary() const noexcept override { return m_is_timeout; }
@@ -410,10 +421,13 @@ public:
         return "invalid " + m_type + ": " + m_text;
     }
 
+    /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
         return ErrorCode::kFormatError;
     }
+    /// @brief 返回超时配置。
     [[nodiscard]] bool Timeout() const noexcept override { return false; }
+    /// @brief 返回错误是否是临时的。
     [[nodiscard]] bool Temporary() const noexcept override { return false; }
 
 private:
@@ -439,10 +453,13 @@ public:
     explicit InvalidAddrError(std::string text) : m_text(std::move(text)) {}
 
     [[nodiscard]] std::string Message() const override { return m_text; }
+    /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
         return ErrorCode::kInvalidArgument;
     }
+    /// @brief 返回超时配置。
     [[nodiscard]] bool Timeout() const noexcept override { return false; }
+    /// @brief 返回错误是否是临时的。
     [[nodiscard]] bool Temporary() const noexcept override { return false; }
 
 private:
@@ -600,6 +617,7 @@ public:
         return m_inner ? m_inner->Message() : std::string();
     }
 
+    /// @brief 判断两个错误是否相同（errors.Is 语义）。
     [[nodiscard]] bool Is(const ::go2cpp::Error& target) const noexcept override {
         if (::go2cpp::Error::Is(target)) {
             return true;

@@ -377,6 +377,7 @@ public:
 
     std::string String() const override { return detail::FormatValue(*m_target); }
 
+    /// @brief 设置条目。
     bool Set(std::string_view text) override {
         T parsed{};
         if (!detail::ParseValue(text, &parsed)) {
@@ -388,6 +389,7 @@ public:
 
     std::string Type() const override { return detail::TypeName(*m_target); }
 
+    /// @brief 判断 BoolFlag 是否成立。
     bool IsBoolFlag() const override { return std::is_same<T, bool>::value; }
 
     /// 供注册函数拿回 `shared_ptr<T>`（引用语义，与 Go 的 `*T` 一致）。

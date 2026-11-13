@@ -386,6 +386,7 @@ public:
     bool resume_from_scheduler() noexcept;
     // 与 resume 相同，但返回显式状态和失败时的调用链快照，适合父 Fiber
     // 按 try/catch 风格决定继续、转换错误或向上报告。
+    /// @brief 返回最近一次 resume 的结果。
     FiberResumeResult resume_result() noexcept;
 
     // 挂起当前运行中的 Fiber。若当前线程不在 Fiber 中，或 reason 为 None，
@@ -522,6 +523,7 @@ public:
     // 返回本 Fiber 的调试帧；调用方不需要持有 Fiber 内部锁。
     /** @brief 返回当前 Fiber 调试帧。 */
     FiberContextFrame debug_info() const;
+    /// @brief 返回调试信息。
     FiberContextFrame DebugInfo() const { return debug_info(); }
     /**
      * @brief 返回栈范围、committed 与父 Fiber 的只读快照。
@@ -541,6 +543,7 @@ public:
      * @return 父级到当前 Fiber 的调试帧链；调用方不需要持有 Fiber 内部锁。
      */
     FiberContextSnapshot context_snapshot() const;
+    /// @brief 返回上下文快照。
     FiberContextSnapshot ContextSnapshot() const { return context_snapshot(); }
     // 当前/最近一次 resume 所使用的调度器绑定。该值只是不拥有的
     // 元数据，不能用于延长 Scheduler 或 Task 的生命周期。

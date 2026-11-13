@@ -273,7 +273,9 @@ class SelectValue final {
     explicit Holder(U&& value) : value(std::forward<U>(value)) {}
 
     const std::type_info& Type() const noexcept override { return typeid(T); }
+    /// @brief 返回持有对象的只读地址。
     const void* Data() const noexcept override { return &value; }
+    /// @brief 返回持有对象的可写地址。
     void* MutableData() noexcept override { return &value; }
     std::any ToAny() const override {
       if constexpr (std::is_copy_constructible<T>::value) {
@@ -294,7 +296,9 @@ class SelectValue final {
     const std::type_info& Type() const noexcept override {
       return value.has_value() ? value.type() : typeid(void);
     }
+    /// @brief 该 holder 不暴露裸对象地址，恒返回 nullptr。
     const void* Data() const noexcept override { return nullptr; }
+    /// @brief 该 holder 不暴露可写对象地址，恒返回 nullptr。
     void* MutableData() noexcept override { return nullptr; }
     std::any ToAny() const override { return value; }
 
@@ -304,6 +308,7 @@ class SelectValue final {
  public:
   SelectValue() noexcept = default;
 
+  /// @brief 从外部值构造 SelectValue。
   template <typename T>
   static SelectValue From(T&& value) {
     using ValueType = std::decay_t<T>;
@@ -313,6 +318,7 @@ class SelectValue final {
     return result;
   }
 
+  /// @brief 解析输入并构造 Any；失败时返回 false 或写错误。
   static SelectValue FromAny(std::any value) {
     if (!value.has_value()) {
       return {};
@@ -322,6 +328,7 @@ class SelectValue final {
     return result;
   }
 
+  /// @brief 判断 Value 是否成立。
   bool HasValue() const noexcept { return static_cast<bool>(m_value); }
   explicit operator bool() const noexcept { return HasValue(); }
 
@@ -583,12 +590,16 @@ struct [[nodiscard]] ChannelSendResult {
   ChannelStatus status{ChannelStatus::kInvalid};
   ErrorPtr error;
 
+  /// @brief 返回发送是否成功。
   bool Ok() const noexcept { return status == ChannelStatus::kReady; }
+  /// @brief 返回发送是否成功（Ok 的语义别名）。
   bool Succeeded() const noexcept { return Ok(); }
+  /// @brief 返回失败是否因为通道已关闭。
   bool Closed() const noexcept {
     return status == ChannelStatus::kClosed ||
            status == ChannelStatus::kAlreadyClosed;
   }
+  /// @brief 返回失败是否因为取消、超时或截止时间。
   bool Cancelled() const noexcept {
     return status == ChannelStatus::kCancelled ||
            status == ChannelStatus::kDeadlineExceeded ||
@@ -609,10 +620,13 @@ struct ChannelCloseResult {
   ChannelStatus status{ChannelStatus::kInvalid};
   ErrorPtr error;
 
+  /// @brief 返回接收是否成功。
   bool Ok() const noexcept { return status == ChannelStatus::kReady; }
+  /// @brief 返回是否因通道此前已关闭而失败。
   bool AlreadyClosed() const noexcept {
     return status == ChannelStatus::kAlreadyClosed;
   }
+  /// @brief 返回接收是否因通道关闭而没有拿到值。
   bool Closed() const noexcept {
     return status == ChannelStatus::kClosed ||
            status == ChannelStatus::kAlreadyClosed;
@@ -631,6 +645,7 @@ struct SelectProbe {
   ChannelStatus status{ChannelStatus::kWouldBlock};
   ErrorPtr error;
 
+  /// @brief 把任意外部值写入 select 的发送槽；类型不可用时返回 false。
   template <typename T>
   bool SetValue(T&& input) noexcept {
     try {
@@ -648,6 +663,7 @@ struct SelectProbe {
     }
   }
 
+  /// @brief 从 std::any 写入 select 的发送槽；失败返回 false。
   bool SetAny(std::any input) noexcept {
     try {
       typed_value = SelectValue::FromAny(std::move(input));
@@ -1311,10 +1327,13 @@ struct [[nodiscard]] ChannelRecvResult {
   ChannelStatus status{ChannelStatus::kInvalid};
   ErrorPtr error;
 
+  /// @brief 返回本次接收是否成功拿到值。
   bool Ok() const noexcept { return ok && status == ChannelStatus::kReady; }
+  /// @brief 返回本次接收是否因通道关闭而结束。
   bool Closed() const noexcept {
     return ready && status == ChannelStatus::kClosed && !ok;
   }
+  /// @brief 返回本次接收是否因取消、超时或截止时间而结束。
   bool Cancelled() const noexcept {
     return status == ChannelStatus::kCancelled ||
            status == ChannelStatus::kDeadlineExceeded ||
@@ -1323,6 +1342,7 @@ struct [[nodiscard]] ChannelRecvResult {
   explicit operator bool() const noexcept { return Ok(); }
 
   // 便于模拟 Go 的 <-ch 赋值：没有值时返回 T 的零值。
+  /// @brief 返回值；没有值时返回 T 的零值。
   T ValueOrDefault() const {
     return value.has_value() ? *value : T{};
   }
@@ -1579,6 +1599,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
     return m_closed;
   }
+  /// @brief 返回通道是否已关闭（IsClosed 的别名）。
   bool closed() const { return IsClosed(); }
 
   /**
@@ -1795,6 +1816,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   }
 
   // 非阻塞发送；当前不能完成时返回 kWouldBlock。
+  /// @brief 非阻塞发送；当前不能完成时返回 kWouldBlock。
   ChannelSendResult TrySend(T value) {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     const std::uint64_t debug_value = detail::ChannelDebugValue(value);
@@ -1860,6 +1882,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   }
 
   // 非阻塞接收；当前没有值且未关闭时返回 kWouldBlock。
+  /// @brief 非阻塞接收；当前没有值且未关闭时返回 kWouldBlock。
   ChannelRecvResult<T> TryRecv() {
     try {
       // 同 TrySend：非阻塞接收不需要真实 deadline，省掉 clock_gettime。
@@ -2090,6 +2113,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   // 递增计数，再检查 generation；通知者持 m_mutex 先递增 generation，
   // 解锁后读计数。两者由同一把锁排序，因此不会漏掉已注册的观察者，
   // 也不会把 generation 变化漏给已经在等待的调用者。
+  /// @brief 等待通道代际变化，直到超时或被唤醒。
   bool WaitForChange(std::uint64_t generation, Duration timeout) const {
     // 注册（Channel 自旋锁内）与等待（m_change_mutex + ParkingCondition）分开：
     // 自旋锁绝不能在持有时 park。注册时先检查代际，闭合「通知先于注册」的
@@ -2140,6 +2164,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   // 注册 select 接收 case（单 case 加锁的兼容包装）。
   // 新代码应使用 SelectLockSet 一次性持有整组锁，然后调用
   // ArmSelectRecvLocked —— 逐 case 加锁/解锁无法保证 arm 阶段的原子性。
+  /// @brief 为 select 注册接收等待；成功返回 true。
   bool ArmSelectRecv(const std::shared_ptr<detail::SelectWaitState>& state,
                      std::size_t index) {
     if (!state || state->IsSelected()) {
@@ -2163,6 +2188,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   //
   // @pre 调用方已按 SelectLockKey 全序持有本 channel 的锁（见 SelectLockSet）。
   // @param notify 输出：本调用推进了代际，调用方必须在解锁后 NotifyChange()。
+  /// @brief 已持锁时为 select 注册接收等待；notify 输出是否需要唤醒。
   bool ArmSelectRecvLocked(
       const std::shared_ptr<detail::SelectWaitState>& state, std::size_t index,
       bool* notify) {
@@ -2308,6 +2334,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 
   // 注册 select 发送 case（单 case 加锁的兼容包装）。SendCase 按约定要求
   // 值可复制，使 arm 失败时值仍保留到其他 case 被选中。
+  /// @brief 为 select 注册发送等待；成功返回 true。
   bool ArmSelectSend(const std::shared_ptr<detail::SelectWaitState>& state,
                      std::size_t index, const T& value) {
     if (!state || state->IsSelected()) {
@@ -2329,6 +2356,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   //
   // @pre 调用方已按 SelectLockKey 全序持有本 channel 的锁（见 SelectLockSet）。
   // @param notify 输出：本调用推进了代际，调用方必须在解锁后 NotifyChange()。
+  /// @brief 已持锁时为 select 注册发送等待；notify 输出是否需要唤醒。
   bool ArmSelectSendLocked(const std::shared_ptr<detail::SelectWaitState>& state,
                            std::size_t index, const T& value, bool* notify) {
     if (notify == nullptr) {
@@ -2474,6 +2502,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   }
 
   // 撤销 select 注册的节点（单 case 加锁的兼容包装）。
+  /// @brief 撤销 select 注册的等待。
   void DisarmSelect(const std::shared_ptr<detail::SelectWaitState>& state) {
     if (!state) {
       return;
@@ -2492,6 +2521,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   //
   // @pre 调用方已按 SelectLockKey 全序持有本 channel 的锁（见 SelectLockSet）。
   // @return true 表示移除过等待节点（调用方需在解锁后 NotifyChange）。
+  /// @brief 已持锁时撤销 select 注册的等待。
   bool DisarmSelectLocked(
       const std::shared_ptr<detail::SelectWaitState>& state) {
     if (!state) {
@@ -3808,6 +3838,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 template <typename T>
 using ChannelPtr = std::shared_ptr<Channel<T>>;
 
+/// @brief 创建指定容量的 Channel 智能指针。
 template <typename T>
 ChannelPtr<T> MakeChannel(std::size_t capacity = 0) {
   return Channel<T>::Create(capacity);
@@ -3861,6 +3892,7 @@ class SendOnlyChannel final {
     return m_channel->SendFor(std::move(value), timeout, context);
   }
 
+  /// @brief 尝试 Send；失败返回 false。
   ChannelSendResult TrySend(T value) const {
     if (!m_channel) {
       return {ChannelStatus::kNil, ChannelNilError()};
@@ -3868,6 +3900,7 @@ class SendOnlyChannel final {
     return m_channel->TrySend(std::move(value));
   }
 
+  /// @brief 关闭连接/资源。
   ChannelCloseResult Close() const noexcept {
     if (!m_channel) {
       return {ChannelStatus::kNil, ChannelNilError()};
@@ -3879,6 +3912,7 @@ class SendOnlyChannel final {
     return m_channel ? m_channel->Capacity() : 0;
   }
 
+  /// @brief 判断 Closed 是否成立。
   bool IsClosed() const { return m_channel && m_channel->IsClosed(); }
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
@@ -3917,6 +3951,7 @@ class RecvOnlyChannel final {
     return m_channel->RecvFor(timeout, context);
   }
 
+  /// @brief 尝试 Recv；失败返回 false。
   ChannelRecvResult<T> TryRecv() const {
     if (!m_channel) {
       return {std::nullopt, false, true, ChannelStatus::kNil,
@@ -3930,6 +3965,7 @@ class RecvOnlyChannel final {
   }
 
   std::size_t Len() const { return m_channel ? m_channel->Len() : 0; }
+  /// @brief 判断 Closed 是否成立。
   bool IsClosed() const { return m_channel && m_channel->IsClosed(); }
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
@@ -3944,11 +3980,13 @@ class RecvOnlyChannel final {
   friend SelectCase RecvCase(const RecvOnlyChannel<U>& channel);
 };
 
+/// @brief 把双向 Channel 适配为只发送视图。
 template <typename T>
 SendOnlyChannel<T> AsSendOnly(const ChannelPtr<T>& channel) {
   return SendOnlyChannel<T>(channel);
 }
 
+/// @brief 把双向 Channel 适配为只接收视图。
 template <typename T>
 RecvOnlyChannel<T> AsRecvOnly(const ChannelPtr<T>& channel) {
   return RecvOnlyChannel<T>(channel);
@@ -3956,6 +3994,7 @@ RecvOnlyChannel<T> AsRecvOnly(const ChannelPtr<T>& channel) {
 
 // 检查型自由函数把 nil 通道行为显式化：可空 ChannelPtr 返回 kNil，避免
 // 像 Go 的 nil 通道一样永久等待。
+/// @brief 发送一个值并返回带状态的结果；nil 通道永久等待。
 template <typename T>
 ChannelSendResult SendChecked(const ChannelPtr<T>& channel, T value,
                              const ContextPtr& context) {
@@ -3965,6 +4004,7 @@ ChannelSendResult SendChecked(const ChannelPtr<T>& channel, T value,
   return channel->Send(std::move(value), context);
 }
 
+/// @brief 接收一个值并返回带状态的结果；nil 通道永久等待。
 template <typename T>
 ChannelRecvResult<T> RecvChecked(const ChannelPtr<T>& channel,
                                 const ContextPtr& context) {
@@ -4070,6 +4110,7 @@ struct SelectResult {
     }
   }
 
+  /// @brief 返回 select 结果内部保存的类型擦除值。
   const SelectValue& ValueObject() const noexcept { return typed_value; }
 
   template <typename T>
@@ -4104,6 +4145,7 @@ struct SelectResult {
   }
 };
 
+/// @brief 构造 select 的接收分支。
 template <typename T>
 SelectCase RecvCase(const ChannelPtr<T>& channel) {
   SelectCase result{
@@ -4186,6 +4228,7 @@ SelectCase RecvCase(const ChannelPtr<T>& channel) {
   result.unsupported = !std::is_copy_constructible<T>::value;
   return result;
 }
+/// @brief 构造 select 的发送分支。
 template <typename T>
 SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
   // 失败的 probe 还要保留发送值，因此内建 select 只接受可复制 T。
@@ -4283,16 +4326,19 @@ SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
   result.unsupported = !std::is_copy_constructible<T>::value;
   return result;
 }
+/// @brief 构造只接收视图上的 select 接收分支。
 template <typename T>
 SelectCase RecvCase(const RecvOnlyChannel<T>& channel) {
   return RecvCase(channel.m_channel);
 }
 
+/// @brief 构造只发送视图上的 select 发送分支。
 template <typename T>
 SelectCase SendCase(const SendOnlyChannel<T>& channel, T value) {
   return SendCase(channel.m_channel, std::move(value));
 }
 
+/// @brief 构造 select 的 default 分支，无就绪分支时立即命中。
 inline SelectCase DefaultCase() {
   return SelectCase{[] {
                       SelectProbe probe;

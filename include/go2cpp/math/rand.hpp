@@ -154,13 +154,17 @@ public:
     span(std::array<value_type, N>& values) noexcept
         : m_data(values.data()), m_size(N) {}
 
+    /// @brief 返回底层数据指针。
     constexpr pointer data() const noexcept { return m_data; }
     constexpr std::size_t size() const noexcept { return m_size; }
+    /// @brief 返回是否为空。
     constexpr bool empty() const noexcept { return m_size == 0; }
     constexpr reference operator[](std::size_t index) const noexcept {
         return m_data[index];
     }
+    /// @brief 返回起始迭代器。
     constexpr iterator begin() const noexcept { return m_data; }
+    /// @brief 返回末尾迭代器。
     constexpr iterator end() const noexcept { return m_data + m_size; }
 
 private:

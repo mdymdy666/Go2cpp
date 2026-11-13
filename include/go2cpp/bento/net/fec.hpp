@@ -94,6 +94,7 @@ class FecEncoder final {
     std::uint16_t parity_shards() const noexcept {
         return m_parity_shards;
     }
+    /// @brief 返回类型/种类。
     FecKind kind() const noexcept {
         return m_kind;
     }
@@ -155,13 +156,16 @@ class FecDecoder final {
     std::uint16_t parity_shards() const noexcept {
         return m_parity_shards;
     }
+    /// @brief 返回类型/种类。
     FecKind kind() const noexcept {
         return m_kind;
     }
     std::size_t max_len() const noexcept {
         return m_max_len;
     }
+    /// @brief 判断 source。
     bool has_source(std::uint16_t index) const noexcept;
+    /// @brief 判断 parity。
     bool has_parity(std::uint16_t index) const noexcept;
 
     /// @brief 清空状态。

@@ -243,21 +243,25 @@ public:
     // UBSan 实测 `MaxInt64 + 1ns` 在 time.hpp:226 报错），所以先转 uint64 做
     // 定义良好的无符号回绕，再转回 int64；GCC/Clang/MSVC 的二进制补码平台上
     // 结果与 Go 的 wrap 逐位一致。
+    /// @brief 算术加法。
     constexpr Duration operator+(Duration other) const noexcept {
         return Duration(static_cast<std::int64_t>(
             static_cast<std::uint64_t>(m_nanoseconds) +
             static_cast<std::uint64_t>(other.m_nanoseconds)));
     }
+    /// @brief 算术减法。
     constexpr Duration operator-(Duration other) const noexcept {
         return Duration(static_cast<std::int64_t>(
             static_cast<std::uint64_t>(m_nanoseconds) -
             static_cast<std::uint64_t>(other.m_nanoseconds)));
     }
+    /// @brief 解引用，返回内部值。
     constexpr Duration operator*(std::int64_t factor) const noexcept {
         return Duration(static_cast<std::int64_t>(
             static_cast<std::uint64_t>(m_nanoseconds) *
             static_cast<std::uint64_t>(factor)));
     }
+    /// @brief 算术除法。
     constexpr Duration operator/(std::int64_t divisor) const noexcept {
         // `MinInt64 / -1` 在 x86 的 idiv 上触发 SIGFPE；Go 按补码回绕得到 MinInt64。
         if (divisor == -1 &&
@@ -266,10 +270,12 @@ public:
         }
         return Duration(m_nanoseconds / divisor);
     }
+    /// @brief 算术除法。
     constexpr double operator/(Duration other) const noexcept {
         return static_cast<double>(m_nanoseconds) / static_cast<double>(other.m_nanoseconds);
     }
     // 一元取负同样按 Go 的 wrap 语义：-MinInt64 == MinInt64（旧写法是 UB）。
+    /// @brief 算术减法。
     constexpr Duration operator-() const noexcept {
         return Duration(static_cast<std::int64_t>(std::uint64_t{0} -
                                                   static_cast<std::uint64_t>(m_nanoseconds)));
@@ -280,12 +286,14 @@ public:
     constexpr bool operator!=(Duration other) const noexcept {
         return m_nanoseconds != other.m_nanoseconds;
     }
+    /// @brief 小于比较，用于有序容器排序。
     constexpr bool operator<(Duration other) const noexcept {
         return m_nanoseconds < other.m_nanoseconds;
     }
     constexpr bool operator<=(Duration other) const noexcept {
         return m_nanoseconds <= other.m_nanoseconds;
     }
+    /// @brief 大于比较。
     constexpr bool operator>(Duration other) const noexcept {
         return m_nanoseconds > other.m_nanoseconds;
     }
@@ -509,8 +517,10 @@ public:
 
     bool operator==(const Time& other) const { return Equal(other); }
     bool operator!=(const Time& other) const { return !Equal(other); }
+    /// @brief 小于比较，用于有序容器排序。
     bool operator<(const Time& other) const { return Before(other); }
     bool operator<=(const Time& other) const { return Before(other) || Equal(other); }
+    /// @brief 大于比较。
     bool operator>(const Time& other) const { return After(other); }
     bool operator>=(const Time& other) const { return After(other) || Equal(other); }
 

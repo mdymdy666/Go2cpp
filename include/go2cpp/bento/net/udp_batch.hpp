@@ -127,6 +127,7 @@ class UdpBatchSocket final {
     /// @brief 关闭全部队列（幂等）。
     void Close() noexcept;
 
+    /// @brief 判断 Open 是否成立。
     bool IsOpen() const noexcept {
         return !m_fds.empty();
     }
@@ -138,9 +139,11 @@ class UdpBatchSocket final {
     std::size_t queue_count() const noexcept {
         return m_fds.size();
     }
+    /// @brief 返回统计快照。
     const Stats& stats() const noexcept {
         return m_stats;
     }
+    /// @brief 返回配置。
     const Config& config() const noexcept {
         return m_config;
     }

@@ -392,6 +392,7 @@ public:
     friend constexpr bool operator!=(const TraceId& lhs, const TraceId& rhs) noexcept {
         return !(lhs == rhs);
     }
+    /// @brief 小于比较，用于有序容器排序。
     friend constexpr bool operator<(const TraceId& lhs, const TraceId& rhs) noexcept {
         return lhs.m_high < rhs.m_high ||
                (lhs.m_high == rhs.m_high && lhs.m_low < rhs.m_low);
@@ -460,6 +461,7 @@ public:
     friend constexpr bool operator!=(const SpanId& lhs, const SpanId& rhs) noexcept {
         return !(lhs == rhs);
     }
+    /// @brief 小于比较，用于有序容器排序。
     friend constexpr bool operator<(const SpanId& lhs, const SpanId& rhs) noexcept {
         return lhs.m_value < rhs.m_value;
     }

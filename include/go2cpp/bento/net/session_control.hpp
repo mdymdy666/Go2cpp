@@ -123,7 +123,9 @@ class IControlPolicy {
 /// @brief 内置策略：先到先得（已有控制器时拒绝后来者）。
 class FirstComeControlPolicy final : public IControlPolicy {
    public:
+    /// @brief 返回名称。
     const char* name() const noexcept override { return "first_come"; }
+    /// @brief 根据当前状态给出控制决策。
     ControlDecision Decide(const ControlRequestContext&) const override {
         return ControlDecision::kDeny;
     }
@@ -132,7 +134,9 @@ class FirstComeControlPolicy final : public IControlPolicy {
 /// @brief 内置策略：可抢占（后来者获得控制权，原控制器降为 kView）。
 class PreemptControlPolicy final : public IControlPolicy {
    public:
+    /// @brief 返回名称。
     const char* name() const noexcept override { return "preempt"; }
+    /// @brief 根据当前状态给出控制决策。
     ControlDecision Decide(const ControlRequestContext&) const override {
         return ControlDecision::kGrant;
     }
@@ -290,6 +294,7 @@ class SessionControl final {
     bool revoked(std::uint32_t peer_id) const;
     /// @brief 当前唯一控制器 peer_id；0 = 无人控制。
     std::uint32_t controller() const;
+    /// @brief 判断 controller。
     bool has_controller() const;
     /// @brief 全部参与者 peer_id（升序）。
     std::vector<std::uint32_t> participants() const;

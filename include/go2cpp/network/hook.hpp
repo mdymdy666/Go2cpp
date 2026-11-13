@@ -48,7 +48,9 @@ inline void SetThreadMode(ThreadHookMode mode) noexcept {
 void set_enabled(bool enabled) noexcept;
 /** @brief 返回当前进程级 Hook 是否启用。 */
 bool enabled() noexcept;
+/// @brief 设置进程级 Hook 的全局开关状态。
 inline void SetEnabled(bool value) noexcept { set_enabled(value); }
+/// @brief 返回进程级 Hook 当前是否启用。
 inline bool IsEnabled() noexcept { return enabled(); }
 
 // 绑定是可选的线程级后备。通常 IOManager::current() 会从当前运行的调度器
@@ -57,9 +59,11 @@ inline bool IsEnabled() noexcept { return enabled(); }
 void bind_io_manager(IOManager* manager) noexcept;
 /** @brief 返回当前线程绑定的 IOManager。 */
 IOManager* bound_io_manager() noexcept;
+/// @brief 把 IOManager 绑定到当前线程，供 Hook 在无调度器上下文时找回执行器。
 inline void BindIOManager(IOManager* manager) noexcept {
     bind_io_manager(manager);
 }
+/// @brief 返回当前线程绑定的 IOManager；未绑定时返回 nullptr。
 inline IOManager* BoundIOManager() noexcept { return bound_io_manager(); }
 
 /**

@@ -57,44 +57,69 @@ class ByteArray final {
 public:
     explicit ByteArray(std::size_t base_size = 4096);
     std::size_t position() const noexcept { return m_position; }
+    /// @brief 设置读写位置。
     void set_position(std::size_t position);
     std::size_t size() const noexcept { return m_data.size(); }
     std::size_t capacity() const noexcept { return m_data.capacity(); }
     std::size_t readable_size() const noexcept;
+    /// @brief 清空缓冲并复位读写位置。
     void clear() noexcept;
+    /// @brief 返回当前字节序。
     ByteOrder order() const noexcept { return m_order; }
+    /// @brief 设置按小端（false 为大端）读写。
     void set_little_endian(bool little) noexcept;
+    /// @brief 返回当前是否小端。
     bool little_endian() const noexcept { return m_order == ByteOrder::Little; }
 
+    /// @brief 写入原始字节；容量不足时自动扩容。
     void write(const void* data, std::size_t length);
     std::size_t read(void* data, std::size_t length);
     std::string to_string() const;
     std::string to_hex_string() const;
 
+    /// @brief 按当前字节序写入 8 位无符号整数。
     void write_fuint8(std::uint8_t value); std::uint8_t read_fuint8();
+    /// @brief 按当前字节序写入 8 位有符号整数。
     void write_fint8(std::int8_t value); std::int8_t read_fint8();
+    /// @brief 按当前字节序写入 16 位无符号整数。
     void write_fuint16(std::uint16_t value); std::uint16_t read_fuint16();
+    /// @brief 按当前字节序写入 16 位有符号整数。
     void write_fint16(std::int16_t value); std::int16_t read_fint16();
+    /// @brief 按当前字节序写入 32 位无符号整数。
     void write_fuint32(std::uint32_t value); std::uint32_t read_fuint32();
+    /// @brief 按当前字节序写入 32 位有符号整数。
     void write_fint32(std::int32_t value); std::int32_t read_fint32();
+    /// @brief 按当前字节序写入 64 位无符号整数。
     void write_fuint64(std::uint64_t value); std::uint64_t read_fuint64();
+    /// @brief 按当前字节序写入 64 位有符号整数。
     void write_fint64(std::int64_t value); std::int64_t read_fint64();
+    /// @brief 按当前字节序写入/读取 float。
     void write_float(float value); float read_float();
+    /// @brief 按当前字节序写入/读取 double。
     void write_double(double value); double read_double();
 
+    /// @brief 按当前字节序写入 32 位无符号整数。
     void write_uint32(std::uint32_t value); std::uint32_t read_uint32();
+    /// @brief 按当前字节序写入 64 位无符号整数。
     void write_uint64(std::uint64_t value); std::uint64_t read_uint64();
+    /// @brief 按当前字节序写入 32 位有符号整数。
     void write_int32(std::int32_t value); std::int32_t read_int32();
+    /// @brief 按当前字节序写入 64 位有符号整数。
     void write_int64(std::int64_t value); std::int64_t read_int64();
 
+    /// @brief 写入带 16 位长度前缀的字符串。
     void write_string_f16(const std::string& value);
+    /// @brief 写入带 32 位长度前缀的字符串。
     void write_string_f32(const std::string& value);
+    /// @brief 写入带 varint 长度前缀的字符串。
     void write_string_vint(const std::string& value);
+    /// @brief 写入不带长度前缀的字符串。
     void write_string_without_length(const std::string& value);
     std::string read_string_f16();
     std::string read_string_f32();
     std::string read_string_vint();
     std::string read_string_without_length(std::size_t length);
+    /// @brief 写入 protobuf 风格变长无符号整数（32 位）。
     void write_varuint32(std::uint32_t value);
     /**
      * @brief 写 protobuf 风格的变长无符号整数（7 位一组）。
@@ -106,6 +131,7 @@ public:
     void write_varuint64(std::uint64_t value);
     std::uint32_t read_varuint32();
     std::uint64_t read_varuint64();
+    /// @brief 写入 zigzag 变长有符号整数。
     void write_varint32(std::int32_t value);
     /**
      * @brief 写 zigzag 变长有符号整数。

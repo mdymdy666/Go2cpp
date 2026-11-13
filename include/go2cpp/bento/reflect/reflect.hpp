@@ -56,6 +56,7 @@ struct TypeCaster {
     using ToType = To;
     using Caster = RealCaster;
 
+    /// @brief 执行类型转换；不可转换返回 false。
     static bool Cast(const From& from, To& to) { return RealCaster{}(from, to); }
 };
 

@@ -28,10 +28,15 @@ namespace go2cpp::net {
 class FdContext final {
 public:
     explicit FdContext(SocketHandle fd) noexcept : m_fd(fd) {}
+    /// @brief 返回该上下文持有的 fd。
     SocketHandle fd() const noexcept { return m_fd; }
+    /// @brief 返回该 fd 是否已初始化。
     bool initialized() const noexcept { return m_initialized; }
+    /// @brief 返回该 fd 是否已关闭。
     bool closed() const noexcept { return m_closed; }
+    /// @brief 返回用户是否请求过非阻塞模式。
     bool user_nonblock() const noexcept { return m_user_nonblock; }
+    /// @brief 返回系统层当前是否非阻塞。
     bool system_nonblock() const noexcept { return m_system_nonblock; }
     std::chrono::milliseconds recv_timeout() const noexcept { return m_recv_timeout; }
     std::chrono::milliseconds send_timeout() const noexcept { return m_send_timeout; }
@@ -51,6 +56,7 @@ private:
 class FdManager final {
 public:
     using ContextPtr = std::shared_ptr<FdContext>;
+    /// @brief 返回 FdManager 进程级单例。
     static FdManager& instance() noexcept;
 
     /** @brief 获取 fd 元数据，auto_create 为真时首次自动创建。 */
@@ -61,6 +67,7 @@ public:
     ContextPtr duplicate(SocketHandle old_fd, SocketHandle new_fd);
     /** @brief 更新非阻塞和超时状态。 */
     bool set_nonblock(SocketHandle fd, bool user, bool system);
+    /// @brief 设置该 fd 的收发超时。
     bool set_timeout(SocketHandle fd, bool receive, std::chrono::milliseconds timeout);
 
 private:

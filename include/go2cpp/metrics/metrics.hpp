@@ -230,6 +230,7 @@ public:
      * 标签数量或顺序不匹配时抛 `std::invalid_argument`。
      */
     Counter& With(std::initializer_list<std::string_view> labels);
+    /// @brief 按标签取指标对象。
     Counter& With(const std::vector<std::string>& labels);
 
     std::size_t SeriesCount() const override;
@@ -295,7 +296,9 @@ public:
     /** @brief 读取当前值。 */
     double Value() const;
 
+    /// @brief 按标签取指标对象。
     Gauge& With(std::initializer_list<std::string_view> labels);
+    /// @brief 按标签取指标对象。
     Gauge& With(const std::vector<std::string>& labels);
 
     std::size_t SeriesCount() const override;
@@ -410,7 +413,9 @@ public:
      */
     std::vector<std::uint64_t> CumulativeBucketCounts() const;
 
+    /// @brief 按标签取指标对象。
     Histogram& With(std::initializer_list<std::string_view> labels);
+    /// @brief 按标签取指标对象。
     Histogram& With(const std::vector<std::string>& labels);
 
     std::size_t SeriesCount() const override;

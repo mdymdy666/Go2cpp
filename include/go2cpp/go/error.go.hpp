@@ -192,6 +192,7 @@ struct Result {
     explicit operator bool() const noexcept { return Ok(); }
     /** @brief 成功时取值；失败时返回零值。 */
     const T& Value() const noexcept { return value; }
+    /// @brief 返回当前值。
     T& Value() noexcept { return value; }
 };
 
@@ -199,6 +200,7 @@ struct Result {
 struct Status {
     error err;
 
+    /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return !err; }
     explicit operator bool() const noexcept { return Ok(); }
 };

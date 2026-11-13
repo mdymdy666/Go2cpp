@@ -45,22 +45,30 @@ struct JsonValue;
 
 // 字段编解码回调通过这四个模板把工作委托给具体类型；定义在
 // serializer_impl.hpp / json_codec.hpp，这里只前置声明，避免头文件循环。
+/// @brief 把 T 序列化到 Buffer；失败返回 false。
 template <typename T>
 bool Serialize(const T& value, Buffer& out);
+/// @brief 从 Buffer 反序列化到 T；失败返回 false。
 template <typename T>
 bool Deserialize(Buffer& in, T& value);
+/// @brief 设置/写入 Json。
 template <typename T>
 bool WriteJson(const T& value, JsonWriter& out);
+/// @brief 读取/查找 Json。
 template <typename T>
 bool ReadJson(const JsonValue& json, T& value);
+/// @brief 构造/编码 Compact。
 template <typename T>
 bool SerializeCompact(const T& value, Buffer& out);
+/// @brief 从紧凑字节流反序列化到 T；失败返回 false。
 template <typename T>
 bool DeserializeCompact(const std::uint8_t*& cursor, const std::uint8_t* end, T& value);
 template <typename T>
 std::size_t EstimateJson(const T& value);
+/// @brief 设置/写入 Json。
 template <typename T>
 void AppendJson(const T& value, JsonByteWriter& out);
+/// @brief 读取/查找 JsonDirect。
 template <typename T>
 bool ReadJsonDirect(DirectReader& reader, T& value);
 

@@ -200,9 +200,11 @@ class DegradationController {
     int target_width() const noexcept {
         return current().width;
     }
+    /// @brief 返回目标高度。
     int target_height() const noexcept {
         return current().height;
     }
+    /// @brief 返回目标帧率。
     int target_fps() const noexcept {
         return current().fps;
     }

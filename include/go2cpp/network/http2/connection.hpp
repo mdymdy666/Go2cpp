@@ -176,6 +176,7 @@ enum class ConnStatus : std::uint8_t {
     kTooManyStreams,
 };
 
+/// @brief 把连接状态枚举转成可读字符串。
 const char* ToString(ConnStatus status) noexcept;
 
 /**
@@ -247,8 +248,11 @@ public:
     Connection(const Connection&) = delete;
     Connection& operator=(const Connection&) = delete;
 
+    /// @brief 返回本端角色。
     Role role() const noexcept { return m_role; }
+    /// @brief 返回配置。
     const ConnectionConfig& config() const noexcept { return m_config; }
+    /// @brief 返回是否已完成握手。
     bool handshaked() const noexcept { return m_handshaked; }
     /** @brief 返回连接生命周期状态（kOpen/kDraining/kClosed）。 */
     ConnState state() const noexcept { return m_state; }

@@ -389,12 +389,17 @@ class Session final {
 
     // ---- 查询 -------------------------------------------------------------
 
+    /// @brief 返回当前状态。
     SessionState state() const noexcept;
+    /// @brief 返回最近一次错误码。
     SessionError last_error() const noexcept;
     const std::string& last_error_message() const noexcept;
     const go2cpp::bento::net::Endpoint& endpoint() const noexcept;
+    /// @brief 返回关联的通道。
     const SessionChannel& channel() const noexcept;
+    /// @brief 返回统计快照。
     const SessionStats& stats() const noexcept;
+    /// @brief 返回配置。
     const SessionConfig& config() const noexcept;
     std::uint32_t local_peer_id() const noexcept;
     /// @brief 对端 peer id；通道握手完成前为 0。

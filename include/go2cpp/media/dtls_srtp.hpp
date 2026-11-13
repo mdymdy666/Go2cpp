@@ -182,6 +182,7 @@ enum class SrtpKeyExportStatus : std::uint8_t {
     kUnknownProfile = 2,   ///< profile 不是本文件定义的四个之一。
 };
 
+/// @brief 把 SrtpKeyExportStatus 枚举转成可读字符串。
 const char* SrtpKeyExportStatusName(SrtpKeyExportStatus status) noexcept;
 
 /**
@@ -312,6 +313,7 @@ enum class UseSrtpParseStatus : std::uint8_t {
     kNoSupportedProfile = 7, ///< 语法合法，但与本地支持位图无交集。
 };
 
+/// @brief 把 UseSrtpParseStatus 枚举转成可读字符串。
 const char* UseSrtpParseStatusName(UseSrtpParseStatus status) noexcept;
 
 /// @brief 解析后的 `a=use_srtp`：profile 列表（保持 SDP 中的顺序）+ 可选 MKI。

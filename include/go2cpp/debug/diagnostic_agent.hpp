@@ -178,16 +178,23 @@ public:
 class MemoryDiagnosticTransport final : public DiagnosticTransport {
 public:
     /// 客户端侧注入一条请求（可在任意线程调用）。
+    /// @brief 设置/写入 Request。
     bool PushRequest(DiagnosticFrame frame);
     /// 取走一条响应（没有时返回 false）。测试用。
     bool PopResponse(DiagnosticFrame& frame);
 
+    /// @brief 启动。
     bool Start(std::string* error) override;
+    /// @brief 停止。
     void Stop() override;
+    /// @brief 接收数据。
     bool Recv(DiagnosticEnvelope& envelope, int timeout_ms,
               std::string* error) override;
+    /// @brief 发送数据。
     bool Send(const DiagnosticEnvelope& envelope, std::string* error) override;
+    /// @brief 返回名称。
     const char* name() const noexcept override { return "memory"; }
+    /// @brief 返回是否正在运行。
     bool running() const noexcept override { return m_running.load(); }
 
     std::size_t pending_requests() const;
@@ -216,12 +223,18 @@ public:
                                            unsigned int mode = 0600U);
     ~UnixSocketDiagnosticTransport() override;
 
+    /// @brief 启动。
     bool Start(std::string* error) override;
+    /// @brief 停止。
     void Stop() override;
+    /// @brief 接收数据。
     bool Recv(DiagnosticEnvelope& envelope, int timeout_ms,
               std::string* error) override;
+    /// @brief 发送数据。
     bool Send(const DiagnosticEnvelope& envelope, std::string* error) override;
+    /// @brief 返回名称。
     const char* name() const noexcept override { return "unix"; }
+    /// @brief 返回是否正在运行。
     bool running() const noexcept override { return m_running.load(); }
 
     const std::string& path() const noexcept { return m_path; }
@@ -340,6 +353,7 @@ enum class DeadlockVerdict {
 class DiagnosticAgent final {
 public:
     /// 进程内唯一实例（堆上常驻）。
+    /// @brief 返回进程级单例。
     static DiagnosticAgent& Instance();
 
     ~DiagnosticAgent();
@@ -362,11 +376,14 @@ public:
      */
     bool Start(const DiagnosticAgentConfig& config,
                std::shared_ptr<DiagnosticTransport> transport);
+    /// @brief 停止。
     void Stop();
 
+    /// @brief 返回是否正在运行。
     bool running() const noexcept { return m_running.load(); }
     std::string socket_path() const;
     std::string last_error() const;
+    /// @brief 返回配置。
     const DiagnosticAgentConfig& config() const noexcept { return m_config; }
 
     /// 当前 transport 名字（未启动时为空）。
@@ -451,9 +468,13 @@ public:
     //
     // 注册只保存指针，不延长生命周期；生产代码通常让被观测对象活到进程结束，
     // 但测试与热替换场景会先销毁对象。这些接口只移除注册项，不触碰对象。
+    /// @brief 释放/关闭 Target。
     bool UnregisterTarget(const std::string& name);
+    /// @brief 释放/关闭 Scheduler。
     bool UnregisterScheduler(const std::string& name);
+    /// @brief 释放/关闭 Mutex。
     bool UnregisterMutex(const std::string& name);
+    /// @brief 清除/删除 Registrations。
     void ResetRegistrations();
 
     /**
@@ -469,6 +490,7 @@ public:
      *       它只在命令执行期间短暂运行，不会长期占用 P。
      */
     bool InstallDiagnosticFiber(const std::string& name, Scheduler& scheduler);
+    /// @brief 返回诊断 Fiber 是否已安装。
     bool diagnostic_fiber_installed() const;
     /// 让诊断 Fiber 退出（尽力而为；不等待）。
     void StopDiagnosticFiber();

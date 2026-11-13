@@ -33,6 +33,7 @@ enum class SocketType { Tcp = SOCK_STREAM, Udp = SOCK_DGRAM, UnixStream = SOCK_S
 struct SocketResult {
     ssize_t transferred{-1};
     int error{0};
+    /// @brief 返回本次 socket 传输是否成功（字节数非负且无错误）。
     bool ok() const noexcept { return transferred >= 0 && error == 0; }
 };
 
@@ -83,9 +84,13 @@ public:
 
     /// @brief 单次批量收发允许的最大条数（与内核 UIO_MAXIOV 对齐）。
     static constexpr std::size_t kMaxBatch = 1024;
+    /// @brief 创建 TCP socket。
     static Ptr CreateTCP(int family = AF_INET);
+    /// @brief 创建 UDP socket。
     static Ptr CreateUDP(int family = AF_INET);
+    /// @brief 创建 Unix 域 socket。
     static Ptr CreateUnix(bool datagram = false);
+    /// @brief 接管已有 fd 构造 Socket。
     static Ptr FromFd(SocketHandle fd, int family, int type, int protocol = 0,
                       bool owner = true);
     /**
@@ -122,11 +127,17 @@ public:
      * @return 瞬时 fd 值；仅在本次调用瞬间有效，调用方不得跨操作持有，也不得据此 close。
      */
     SocketHandle fd() const noexcept;
+    /// @brief 返回 socket 地址族。
     int family() const noexcept { return m_family; }
+    /// @brief 返回 socket 类型。
     int type() const noexcept { return m_type; }
+    /// @brief 返回 socket 协议号。
     int protocol() const noexcept { return m_protocol; }
+    /// @brief 返回 fd 是否有效。
     bool valid() const noexcept;
+    /// @brief 返回是否已连接。
     bool connected() const noexcept;
+    /// @brief 返回最近一次系统错误码。
     int last_error() const noexcept;
     /**
      * @brief 移交底层文件描述符。
@@ -135,12 +146,18 @@ public:
      * @return 成功移交的 fd；失败返回 `kInvalidSocket`。
      */
     SocketHandle release() noexcept;
+    /// @brief 设置等待器，供调度器挂接就绪等待。
     void set_waiter(std::shared_ptr<SocketWaiter> waiter) noexcept;
 
+    /// @brief 绑定本地地址。
     bool bind(const Address& address);
+    /// @brief 开始监听。
     bool listen(int backlog = SOMAXCONN);
+    /// @brief 接受一条新连接。
     Ptr accept(Duration timeout = Duration::max());
+    /// @brief 连接对端地址。
     bool connect(const Address& address, Duration timeout = Duration::max());
+    /// @brief 关闭旧 fd 后重新连接。
     bool reconnect(Duration timeout = Duration::max());
     /**
      * @brief 关闭 Socket，并等待在途操作退出。
@@ -237,12 +254,16 @@ public:
      */
     SocketResult recv(void* data, std::size_t length, int flags = 0,
                       Duration timeout = Duration::max());
+    /// @brief 分散写（writev 语义）。
     SocketResult sendv(const iovec* buffers, std::size_t count, int flags = 0,
                        Duration timeout = Duration::max());
+    /// @brief 分散读（readv 语义）。
     SocketResult recvv(iovec* buffers, std::size_t count, int flags = 0,
                        Duration timeout = Duration::max());
+    /// @brief 向指定地址发送数据报。
     SocketResult send_to(const void* data, std::size_t length, const Address& to,
                          int flags = 0, Duration timeout = Duration::max());
+    /// @brief 接收数据报并返回来源地址。
     SocketResult recv_from(void* data, std::size_t length, AddressPtr& from,
                            int flags = 0, Duration timeout = Duration::max());
 
@@ -299,7 +320,9 @@ public:
     SocketResult send_file(SocketHandle in_fd, off_t* offset, std::size_t count,
                            Duration timeout = Duration::max());
 
+    /// @brief 返回本地地址。
     AddressPtr local_address() const;
+    /// @brief 返回对端地址。
     AddressPtr remote_address() const;
     /**
      * @brief 设置本 socket 的默认读超时（`recv()` 未显式传 timeout 时生效）。
@@ -337,7 +360,9 @@ public:
     /// @brief 当前默认写超时；`Duration::max()` 表示无限。
     /// @return 当前默认写超时；Duration::max() 表示无限等待。
     Duration send_timeout() const noexcept;
+    /// @brief 设置 socket 选项。
     bool set_option(int level, int option, const void* value, socklen_t length);
+    /// @brief 读取 socket 选项。
     bool get_option(int level, int option, void* value, socklen_t* length) const;
     /** @brief 跨线程取消当前读等待；成功表示取消代际已发布。
      * @return true 表示取消代际已发布、正在进行的读会被唤醒；false 表示当前没有等待者或 socket 已关闭。
@@ -437,12 +462,19 @@ public:
     ~SocketStream();
     SocketStream(const SocketStream&) = delete;
     SocketStream& operator=(const SocketStream&) = delete;
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ssize_t read(void* data, std::size_t length);
+    /// @brief 写入字节；返回实际字节数或负数错误。
     ssize_t write(const void* data, std::size_t length);
+    /// @brief 分散读。
     ssize_t readv(iovec* buffers, std::size_t count);
+    /// @brief 分散写。
     ssize_t writev(const iovec* buffers, std::size_t count);
+    /// @brief 写满全部字节后才返回。
     bool write_all(const void* data, std::size_t length);
+    /// @brief 关闭 socket。
     bool close() noexcept;
+    /// @brief 返回是否已连接。
     bool connected() const noexcept;
     Socket::Ptr socket() const noexcept { return m_socket; }
 
@@ -455,8 +487,10 @@ private:
 
 /** @brief Go 风格的地址解析和 Dial/Listen 便捷入口。 */
 namespace go2cpp::net {
+/// @brief 把 host:port 解析为 TCP 地址，family 限定地址族。
 AddressPtr ResolveTCPAddr(const std::string& host, std::uint16_t port,
                           int family = AF_UNSPEC);
+/// @brief 把 host:port 解析为 UDP 地址，family 限定地址族。
 AddressPtr ResolveUDPAddr(const std::string& host, std::uint16_t port,
                           int family = AF_UNSPEC);
 Socket::Ptr DialTCP(const std::string& host, std::uint16_t port,

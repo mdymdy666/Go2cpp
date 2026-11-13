@@ -281,6 +281,7 @@ std::shared_ptr<T> AsMutable(const ErrorPtr& error) noexcept {
   return std::const_pointer_cast<T>(As<T>(error));
 }
 
+/// @brief 判断两个错误是否相同（errors.Is 语义）。
 inline bool errors_is(const ErrorPtr& error, const ErrorPtr& target) noexcept {
   return Is(error, target);
 }

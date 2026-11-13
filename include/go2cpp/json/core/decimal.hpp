@@ -134,8 +134,10 @@ class Decimal {
 
   bool operator==(const Decimal& other) const noexcept { return Compare(other) == 0; }
   bool operator!=(const Decimal& other) const noexcept { return Compare(other) != 0; }
+  /// @brief 小于比较，用于有序容器排序。
   bool operator<(const Decimal& other) const noexcept { return Compare(other) < 0; }
   bool operator<=(const Decimal& other) const noexcept { return Compare(other) <= 0; }
+  /// @brief 大于比较。
   bool operator>(const Decimal& other) const noexcept { return Compare(other) > 0; }
   bool operator>=(const Decimal& other) const noexcept { return Compare(other) >= 0; }
 
@@ -166,8 +168,11 @@ class Decimal {
   /// @brief 取负；零值仍为零（不产生 `-0`）。
   Decimal operator-() const;
 
+  /// @brief 算术加法。
   Decimal operator+(const Decimal& other) const;
+  /// @brief 算术减法。
   Decimal operator-(const Decimal& other) const;
+  /// @brief 解引用，返回内部值。
   Decimal operator*(const Decimal& other) const;
 
   Decimal& operator+=(const Decimal& other);

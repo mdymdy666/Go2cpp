@@ -120,6 +120,7 @@ class TcpProxy final {
     std::uint16_t local_port() const noexcept {
         return m_local_port;
     }
+    /// @brief 判断 open。
     bool is_open() const noexcept {
         return IsValidSocket(m_listen_fd);
     }

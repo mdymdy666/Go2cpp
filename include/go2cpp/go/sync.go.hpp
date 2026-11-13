@@ -96,11 +96,17 @@ public:
     RWMutex(const RWMutex&) = delete;
     RWMutex& operator=(const RWMutex&) = delete;
 
+    /// @brief 获取读锁。
     void RLock() { m_mutex.RLock(); }
+    /// @brief 释放读锁。
     void RUnlock() { m_mutex.RUnlock(); }
+    /// @brief 加锁。
     void Lock() { m_mutex.Lock(); }
+    /// @brief 解锁。
     void Unlock() { m_mutex.Unlock(); }
+    /// @brief 尝试 RLock；失败返回 false。
     bool TryRLock() noexcept { return m_mutex.TryRLock(); }
+    /// @brief 尝试 Lock；失败返回 false。
     bool TryLock() noexcept { return m_mutex.TryLock(); }
 
 private:

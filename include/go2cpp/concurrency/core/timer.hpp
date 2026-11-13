@@ -124,18 +124,22 @@ class TimerDecision final {
 public:
     enum class Kind : std::uint8_t { kStop, kContinue, kAfter, kAt };
 
+    /// @brief 停止。
     static TimerDecision Stop() noexcept {
         return TimerDecision(Kind::kStop);
     }
+    /// @brief 继续本次定时器回调，不改变下次触发时间。
     static TimerDecision Continue() noexcept {
         return TimerDecision(Kind::kContinue);
     }
+    /// @brief 续期：在相对延时后再次触发。
     static TimerDecision ContinueAfter(
         std::chrono::steady_clock::duration delay) noexcept {
         TimerDecision result(Kind::kAfter);
         result.m_delay = delay;
         return result;
     }
+    /// @brief 续期：在绝对时间点再次触发。
     static TimerDecision ContinueAt(
         std::chrono::steady_clock::time_point deadline) noexcept {
         TimerDecision result(Kind::kAt);
@@ -143,6 +147,7 @@ public:
         return result;
     }
 
+    /// @brief 返回类型/种类。
     Kind kind() const noexcept { return m_kind; }
     std::chrono::steady_clock::duration delay() const noexcept {
         return m_delay;
@@ -321,6 +326,7 @@ public:
     Timer() noexcept;
     ~Timer();
     Timer(Timer&&) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Timer& operator=(Timer&&) noexcept;
     Timer(const Timer&) = delete;
     Timer& operator=(const Timer&) = delete;
@@ -338,12 +344,16 @@ public:
     /** @brief 按原周期从当前时刻重新开始。 */
     bool Refresh() noexcept;
 
+    /// @brief 返回是否活跃。
     bool active() const noexcept { return Active(); }
+    /// @brief 返回当前状态。
     TimerState state() const noexcept { return StateValue(); }
     std::size_t run_count() const noexcept { return RunCount(); }
+    /// @brief 复位到初始状态。
     bool reset(std::chrono::steady_clock::time_point deadline) noexcept {
         return Reset(deadline);
     }
+    /// @brief 重置定时器期限。
     bool refresh() noexcept { return Refresh(); }
 
 private:

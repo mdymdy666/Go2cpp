@@ -114,6 +114,7 @@ class RttEstimator final {
 
     /// @brief 更新配置；尚未采样时同步重置 srtt/rttvar 为初始值。
     void SetConfig(Config config) noexcept;
+    /// @brief 返回配置。
     const Config& config() const noexcept {
         return m_config;
     }
@@ -124,6 +125,7 @@ class RttEstimator final {
     /// @brief 注入一个 RTT 样本（毫秒），更新 srtt/rttvar。
     void OnSample(std::uint32_t rtt_ms) noexcept;
 
+    /// @brief 判断 sample。
     bool has_sample() const noexcept {
         return m_has_sample;
     }
@@ -192,7 +194,9 @@ class StreamReassembler final {
     StreamReassembler() noexcept;
     explicit StreamReassembler(Config config) noexcept;
 
+    /// @brief 设置/写入 Config。
     void SetConfig(Config config) noexcept;
+    /// @brief 设置/写入 Deliver。
     void SetDeliver(DeliverFn deliver) {
         m_deliver = std::move(deliver);
     }
@@ -209,12 +213,14 @@ class StreamReassembler final {
     /// @brief 最早半成品超时的绝对毫秒；0 = 无半成品。
     std::uint64_t NextTimerDeadlineMs() const noexcept;
 
+    /// @brief 返回统计快照。
     const Stats& stats() const noexcept {
         return m_stats;
     }
     std::size_t active() const noexcept {
         return m_active.size();
     }
+    /// @brief 复位到初始状态。
     void Reset() noexcept;
 
    private:
@@ -511,12 +517,15 @@ class ReliableChannel final {
     std::size_t unsent() const noexcept {
         return m_unsent.size();
     }
+    /// @brief 返回统计快照。
     const Stats& stats() const noexcept {
         return m_stats;
     }
+    /// @brief 返回 RTT 估计器。
     const RttEstimator& rtt_estimator() const noexcept {
         return m_rtt;
     }
+    /// @brief 返回带宽估计器。
     const BandwidthEstimator& bandwidth_estimator() const noexcept {
         return m_bandwidth;
     }
@@ -524,6 +533,7 @@ class ReliableChannel final {
     const go2cpp::net::ReorderHistogram& reorder_histogram() const noexcept {
         return m_reorder;
     }
+    /// @brief 返回拥塞控制器。
     const CongestionController& congestion() const noexcept {
         return m_cc;
     }
@@ -535,6 +545,7 @@ class ReliableChannel final {
     std::uint32_t base_pto_ms() const noexcept {
         return m_rtt.base_pto_ms();
     }
+    /// @brief 返回流重组器。
     const StreamReassembler& reassembler() const noexcept {
         return m_reassembler;
     }
@@ -727,6 +738,7 @@ class UnreliableChannel final {
     UnreliableChannel(const UnreliableChannel&) = delete;
     UnreliableChannel& operator=(const UnreliableChannel&) = delete;
 
+    /// @brief 设置/写入 FrameSink。
     void SetFrameSink(FrameSink sink) {
         m_sink = std::move(sink);
     }
@@ -756,9 +768,11 @@ class UnreliableChannel final {
     std::uint8_t channel_id() const noexcept {
         return m_channel_id;
     }
+    /// @brief 返回统计快照。
     const Stats& stats() const noexcept {
         return m_stats;
     }
+    /// @brief 返回配置。
     const Config& config() const noexcept {
         return m_config;
     }
@@ -861,6 +875,7 @@ class VideoChannel final {
     /// @brief 最早半成品重组超时的绝对毫秒；0 = 没有半成品。
     std::uint64_t NextTimerDeadlineMs() const noexcept;
 
+    /// @brief 返回统计快照。
     const Stats& stats() const noexcept {
         return m_stats;
     }

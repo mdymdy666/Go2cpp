@@ -73,8 +73,10 @@ struct Outcome {
     Status status{Status::kOk};
     std::string message;
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == Status::kOk; }
 
+    /// @brief 构造一个成功的空结果。
     static Outcome Success() { return {}; }
 
     static Outcome Failure(Status status, std::string message = {}) {
@@ -96,8 +98,10 @@ struct Result {
     Status status{Status::kOk};
     std::string message;
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == Status::kOk; }
 
+    /// @brief 构造一个成功的空结果。
     static Result Success(T value) {
         Result result;
         result.value = std::move(value);

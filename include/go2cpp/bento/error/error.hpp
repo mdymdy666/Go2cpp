@@ -148,6 +148,7 @@ class StringError final : public Error {
         : m_message(std::move(message)), m_code(code) {}
 
     std::string Message() const override { return m_message; }
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return m_code; }
     std::string_view TypeName() const noexcept override { return "bento.StringError"; }
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
@@ -168,10 +169,12 @@ class WrappedError : public Error {
     WrappedError& operator=(const WrappedError&) = delete;
 
     std::string Message() const override;
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
     std::string_view TypeName() const noexcept override { return "bento.WrappedError"; }
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
     std::uint8_t InheritanceDepth() const noexcept override { return 1; }
+    /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
@@ -190,10 +193,12 @@ class JoinError : public Error {
     JoinError& operator=(const JoinError&) = delete;
 
     std::string Message() const override;
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
     std::string_view TypeName() const noexcept override { return "bento.JoinError"; }
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
     std::uint8_t InheritanceDepth() const noexcept override { return 1; }
+    /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 

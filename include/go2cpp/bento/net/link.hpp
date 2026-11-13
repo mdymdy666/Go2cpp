@@ -182,6 +182,7 @@ class UdpSocket final {
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
     UdpSocket(UdpSocket&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     UdpSocket& operator=(UdpSocket&& other) noexcept;
 
     /// @brief 创建、绑定并设置为非阻塞。地址由 getaddrinfo(AF_UNSPEC) 解析。
@@ -391,6 +392,7 @@ class Link final {
     bool session_established() const noexcept {
         return m_session_keys_ready;
     }
+    /// @brief 返回安全统计。
     const SecureStats& secure_stats() const noexcept {
         return m_secure_stats;
     }
@@ -447,9 +449,11 @@ class Link final {
     /// @brief 发送因果屏障（线程安全）。
     bool SendBarrier(std::uint32_t barrier_seq);
 
+    /// @brief 返回当前状态。
     LinkState state() const noexcept {
         return m_state;
     }
+    /// @brief 返回是否已连接。
     bool connected() const noexcept {
         return m_state == LinkState::kConnected;
     }

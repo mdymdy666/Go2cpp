@@ -147,30 +147,35 @@ public:
         }
     }
 
+    /// @brief 取出键对应的值；存在则写 out 并返回 true。
     bool Get(const K& key, V* value) override {
         Shard& shard = *shards_[ShardIndex(key)];
         std::lock_guard<std::mutex> guard(shard.mutex);
         return shard.cache->Get(key, value);
     }
 
+    /// @brief 查看键对应的值，但不更新访问顺序。
     bool Peek(const K& key, V* value) const override {
         Shard& shard = *shards_[ShardIndex(key)];
         std::lock_guard<std::mutex> guard(shard.mutex);
         return shard.cache->Peek(key, value);
     }
 
+    /// @brief 写入键值对。
     void Put(const K& key, V value, std::size_t weight = 1) override {
         Shard& shard = *shards_[ShardIndex(key)];
         std::lock_guard<std::mutex> guard(shard.mutex);
         shard.cache->Put(key, std::move(value), weight);
     }
 
+    /// @brief 删除键；存在则返回 true。
     bool Erase(const K& key) override {
         Shard& shard = *shards_[ShardIndex(key)];
         std::lock_guard<std::mutex> guard(shard.mutex);
         return shard.cache->Erase(key);
     }
 
+    /// @brief 清空内容。
     void Clear() override {
         for (auto& shard : shards_) {
             std::lock_guard<std::mutex> guard(shard->mutex);
@@ -197,6 +202,7 @@ public:
         return total;
     }
 
+    /// @brief 返回统计快照。
     CacheStats Stats() const override {
         CacheStats total;
         for (const auto& shard : shards_) {
@@ -219,6 +225,7 @@ public:
         return total;
     }
 
+    /// @brief 返回名称。
     const char* Name() const override {
         return shards_.empty() ? "SHARDED" : shards_.front()->cache->Name();
     }

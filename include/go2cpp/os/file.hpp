@@ -216,6 +216,7 @@ struct FileStatus final {
     /// 失败时的 `errno`（0 表示不适用）。
     int system_error{0};
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return code == OsError::kOk; }
     explicit operator bool() const noexcept { return ok(); }
 };
@@ -277,6 +278,7 @@ public:
     File& operator=(const File&) = delete;
 
     File(File&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     File& operator=(File&& other) noexcept;
 
     /**

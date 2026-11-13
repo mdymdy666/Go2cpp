@@ -227,6 +227,7 @@ class BentoAdapter final : public Error {
         return m_inner ? m_inner->Message() : std::string();
     }
 
+    /// @brief 返回错误码。
     ErrorCode Code() const noexcept override {
         if (!m_inner) {
             return ErrorCode::kUnknown;
@@ -246,6 +247,7 @@ class BentoAdapter final : public Error {
         return m_inner ? m_inner->InheritanceDepth() : std::uint8_t{0};
     }
 
+    /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override {
         return m_inner ? m_inner->IsWrapping() : false;
     }

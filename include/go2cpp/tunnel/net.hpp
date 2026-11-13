@@ -53,6 +53,7 @@ struct IoResult {
     int error = 0;          ///< errno；0 表示成功（含 `eof`）。
     bool eof = false;       ///< 对端已关闭（FIN 或 RST）。
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return error == 0 && !eof; }
 };
 
@@ -263,6 +264,7 @@ public:
     /// 实际绑定端口（`port` 传 0 时用于回读内核分配的端口）。
     std::uint16_t BoundPort() const noexcept { return m_port; }
 
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return IsValidSocket(m_fd); }
 
 private:
@@ -296,6 +298,7 @@ public:
 
     streams::ReadResult Read(char* data, std::size_t size) override;
     streams::WriteResult Write(const char* data, std::size_t size) override;
+    /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
 
     const TcpConn::Ptr& conn() const noexcept { return m_conn; }
@@ -325,6 +328,7 @@ public:
 
     streams::ReadResult Read(char* data, std::size_t size) override;
     streams::WriteResult Write(const char* data, std::size_t size) override;
+    /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
 
 private:
@@ -351,6 +355,7 @@ public:
 
     streams::ReadResult Read(char* data, std::size_t size) override;
     streams::WriteResult Write(const char* data, std::size_t size) override;
+    /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
 
 private:

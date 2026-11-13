@@ -121,6 +121,7 @@ class MediaSender {
 
     /// @brief 当前采集宽/高（降级会改变）。
     int current_width() const noexcept;
+    /// @brief 返回当前高度。
     int current_height() const noexcept;
 
     /// @brief 本端 UDP 端口。

@@ -109,9 +109,12 @@ public:
         return LabelView(labels.begin(), labels.size());
     }
 
+    /// @brief 返回起始迭代器。
     const Label* begin() const noexcept { return m_data; }
+    /// @brief 返回末尾迭代器。
     const Label* end() const noexcept { return m_data + m_size; }
     std::size_t size() const noexcept { return m_size; }
+    /// @brief 返回是否为空。
     bool empty() const noexcept { return m_size == 0; }
     const Label& operator[](std::size_t index) const noexcept {
         return m_data[index];

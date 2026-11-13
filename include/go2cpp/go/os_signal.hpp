@@ -165,6 +165,7 @@ public:
     constexpr bool operator!=(Signal other) const noexcept {
         return m_number != other.m_number;
     }
+    /// @brief 小于比较，用于有序容器排序。
     constexpr bool operator<(Signal other) const noexcept {
         return m_number < other.m_number;
     }

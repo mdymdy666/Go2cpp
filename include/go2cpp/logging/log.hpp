@@ -531,8 +531,11 @@ public:
     /// @brief 析构时补一次 Flush：未达阈值的缓冲不能静默丢弃（A4 P1）。
     ~BufferedSink() override;
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     void Write(const LogRecord& record, std::string_view formatted) override;
+    /// @brief 把缓冲数据刷到下层。
     void Flush() override;
+    /// @brief 重新打开日志文件。
     bool Reopen() override;
 
     // ---- 诊断（测试与运行时观测用）----

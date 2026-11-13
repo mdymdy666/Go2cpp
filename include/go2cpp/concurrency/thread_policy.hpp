@@ -72,12 +72,14 @@ struct ThreadPolicySnapshot {
 
 /** @brief 读取当前线程策略快照。 */
 ThreadPolicySnapshot CurrentThreadPolicy() noexcept;
+/// @brief 读取当前线程策略快照（CurrentThreadPolicy 的小写别名）。
 inline ThreadPolicySnapshot current_thread_policy() noexcept {
     return CurrentThreadPolicy();
 }
 
 /** @brief 判断当前线程是否参与 GMP 调度。 */
 bool ThreadParticipatesInGMP() noexcept;
+/// @brief 判断当前线程是否参与 GMP 调度（ThreadParticipatesInGMP 的小写别名）。
 inline bool thread_participates_in_gmp() noexcept {
     return ThreadParticipatesInGMP();
 }

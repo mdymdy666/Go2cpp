@@ -169,7 +169,9 @@ class MemoryChunkSource final : public ChunkSource {
     std::uint64_t size() const override;
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
+    /// @brief 返回是否支持随机访问。
     bool random_access() const override { return true; }
+    /// @brief 返回只读视图。
     bool View(std::uint64_t offset, std::size_t max_bytes, const std::uint8_t** data,
               std::size_t* size) override;
 
@@ -189,6 +191,7 @@ class FileChunkSource final : public ChunkSource {
     FileChunkSource(const FileChunkSource&) = delete;
     FileChunkSource& operator=(const FileChunkSource&) = delete;
     FileChunkSource(FileChunkSource&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     FileChunkSource& operator=(FileChunkSource&& other) noexcept;
 
     /// @brief 打开文件；失败返回 false。
@@ -196,7 +199,9 @@ class FileChunkSource final : public ChunkSource {
     std::uint64_t size() const override { return m_size; }
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
+    /// @brief 返回是否支持随机访问。
     bool random_access() const override { return true; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_fd >= 0; }
 
    private:
@@ -220,6 +225,7 @@ class PatternChunkSource final : public ChunkSource {
     std::uint64_t size() const override { return m_size; }
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
+    /// @brief 返回是否支持随机访问。
     bool random_access() const override { return true; }
 
     /// @brief 生成指定偏移的 8 字节值（测试端可重算校验）。
@@ -249,9 +255,12 @@ class ResourceSink {
 /// @brief 内存落点（完整缓存资源）。
 class MemoryResourceSink final : public ResourceSink {
    public:
+    /// @brief 打开/创建资源；失败返回 false。
     bool Open(const ResourceMeta& meta, std::string* error) override;
+    /// @brief 写入字节；返回实际字节数或负数错误。
     bool Write(std::uint64_t offset, const std::uint8_t* data,
                std::size_t size) override;
+    /// @brief 完成收尾。
     bool Finish(std::string* error) override;
 
     /// @brief 已收数据。
@@ -275,9 +284,12 @@ class FileResourceSink final : public ResourceSink {
     FileResourceSink(const FileResourceSink&) = delete;
     FileResourceSink& operator=(const FileResourceSink&) = delete;
 
+    /// @brief 打开/创建资源；失败返回 false。
     bool Open(const ResourceMeta& meta, std::string* error) override;
+    /// @brief 写入字节；返回实际字节数或负数错误。
     bool Write(std::uint64_t offset, const std::uint8_t* data,
                std::size_t size) override;
+    /// @brief 完成收尾。
     bool Finish(std::string* error) override;
 
     /// @brief 目标路径。
@@ -293,9 +305,12 @@ class FileResourceSink final : public ResourceSink {
 /// @brief 丢弃落点（只算哈希；1 GiB 吞吐测试用，常驻内存 O(1)）。
 class DiscardResourceSink final : public ResourceSink {
    public:
+    /// @brief 打开/创建资源；失败返回 false。
     bool Open(const ResourceMeta& meta, std::string* error) override;
+    /// @brief 写入字节；返回实际字节数或负数错误。
     bool Write(std::uint64_t offset, const std::uint8_t* data,
                std::size_t size) override;
+    /// @brief 完成收尾。
     bool Finish(std::string* error) override;
 
     /// @brief 已写入字节数。
@@ -340,7 +355,9 @@ class ResourceProducer final : public FrameProducer {
     ResourceProducer(ResourceMeta meta, std::shared_ptr<ChunkSource> source,
                      std::uint32_t start_chunk = 0);
 
+    /// @brief 生产一个元素；失败返回 false。
     bool Produce(std::uint32_t max_payload, Frame* out) override;
+    /// @brief 返回是否已完成。
     bool done() const override { return m_done; }
     std::uint64_t produced_bytes() const override { return m_produced_bytes; }
 

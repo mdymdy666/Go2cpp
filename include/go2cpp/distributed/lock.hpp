@@ -72,6 +72,7 @@ public:
     ~LockHandle();
 
     LockHandle(LockHandle &&other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     LockHandle &operator=(LockHandle &&other) noexcept;
     LockHandle(const LockHandle &) = delete;
     LockHandle &operator=(const LockHandle &) = delete;
@@ -81,11 +82,13 @@ public:
     /// @brief 是否已经失效（续约失败/本地到期）。已释放的句柄返回 false。
     bool lost() const;
 
+    /// @brief 返回该锁句柄关联的租约 id。
     LeaseId lease() const;
     /// @brief 本次授予的 fencing token（严格单调递增，永不复用）。
     std::uint64_t fencing_token() const;
     const std::string &key() const;
     const std::string &owner() const;
+    /// @brief 返回租约剩余时间。
     Duration remaining() const;
 
     /// @brief 当前状态快照（`held` 反映本地 `valid()`）。

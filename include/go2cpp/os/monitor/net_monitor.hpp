@@ -16,7 +16,9 @@ public:
     explicit NetMonitor(std::string dev_path = "/proc/net/dev");
     ~NetMonitor() override = default;
 
+    /// @brief 设置/写入 Once。
     Status UpdateOnce(Snapshot& snapshot) override;
+    /// @brief 停止。
     void Stop() override;
 
     std::uint64_t sample_count() const noexcept { return sample_count_; }

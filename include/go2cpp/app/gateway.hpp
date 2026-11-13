@@ -208,8 +208,11 @@ public:
     /// @brief 构造失败结果。
     static Result Err(std::string message);
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_ok; }
+    /// @brief 返回当前值。
     const T& value() const noexcept { return m_value; }
+    /// @brief 返回当前值。
     T& value() noexcept { return m_value; }
     const std::string& error() const noexcept { return m_error; }
 
@@ -244,7 +247,9 @@ class Result<void> final {
 public:
     /// @brief 默认构造为成功。
     Result() = default;
+    /// @brief 返回本次操作是否成功。
     static Result Ok() { return Result{}; }
+    /// @brief 返回失败结果（携带错误码）。
     static Result Err(std::string message) {
         Result result;
         result.m_ok = false;
@@ -252,6 +257,7 @@ public:
         return result;
     }
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_ok; }
     const std::string& error() const noexcept { return m_error; }
 

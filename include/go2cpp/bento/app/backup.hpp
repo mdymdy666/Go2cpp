@@ -84,6 +84,7 @@ struct BackupResult final {
     std::string archive_path;               ///< 成功时的 zip 绝对/输入路径。
     std::string error;                      ///< 失败原因。
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == BackupStatus::kOk; }
 };
 
@@ -187,6 +188,7 @@ struct UploadResult final {
     bool remote_verified{false};            ///< verify_remote 校验通过时为 true。
     std::string error;                      ///< 最后一次失败原因。
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return status == UploadStatus::kOk; }
 };
 

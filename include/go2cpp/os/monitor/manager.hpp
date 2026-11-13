@@ -88,6 +88,7 @@ public:
     /** @brief 停止服务并关闭监听。 */
     void Stop();
 
+    /// @brief 返回是否正在运行。
     bool running() const noexcept;
 
     /** @brief 实际监听端口（port 配置为 0 时由内核分配）。 */

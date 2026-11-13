@@ -94,6 +94,7 @@ public:
     SharedMemory(const SharedMemory&) = delete;
     SharedMemory& operator=(const SharedMemory&) = delete;
     SharedMemory(SharedMemory&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     SharedMemory& operator=(SharedMemory&& other) noexcept;
 
     /**
@@ -121,11 +122,14 @@ public:
     /// 调整映射大小（仅创建者；`ftruncate` + 重新映射）。
     Result<void> Resize(std::size_t new_size);
 
+    /// @brief 返回底层数据指针。
     void* data() noexcept { return m_data; }
+    /// @brief 返回底层数据指针。
     const void* data() const noexcept { return m_data; }
     std::size_t size() const noexcept { return m_size; }
     const std::string& name() const noexcept { return m_name; }
     std::intptr_t fd() const noexcept { return m_fd; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_data != nullptr && m_size > 0; }
 
     /// 解除映射并关闭 fd（幂等）。
@@ -176,8 +180,10 @@ public:
     std::uint64_t Readable() const noexcept;
     std::uint64_t Writable() const noexcept;
     std::uint64_t capacity() const noexcept { return m_capacity; }
+    /// @brief 返回是否允许覆盖已有段。
     bool overwrite() const noexcept { return m_overwrite; }
     std::uint64_t dropped_bytes() const noexcept;
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_header != nullptr; }
 
     /// header + 数据区所需的最小字节数。
@@ -223,11 +229,16 @@ public:
     /// 打开并校验已存在的环。
     static Result<void> Open(const std::string& name, SharedRingBuffer* out);
 
+    /// @brief 返回环形缓冲的可写引用。
     RingBuffer& ring() noexcept { return m_ring; }
+    /// @brief 返回环形缓冲的只读引用。
     const RingBuffer& ring() const noexcept { return m_ring; }
+    /// @brief 返回共享内存的可写引用。
     SharedMemory& memory() noexcept { return m_memory; }
+    /// @brief 返回共享内存的只读引用。
     const SharedMemory& memory() const noexcept { return m_memory; }
     const std::string& name() const noexcept { return m_name; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_memory.valid() && m_ring.valid(); }
 
     /// 删除名字；不解除本对象的映射。
@@ -272,9 +283,13 @@ public:
 
     ~ShmChannel() override;
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     Result<void> Write(ByteSpan data, std::chrono::milliseconds timeout) override;
+    /// @brief 关闭连接/资源。
     void Close() noexcept override;
+    /// @brief 返回是否已关闭。
     bool closed() const noexcept override;
+    /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
 
     const std::string& name() const noexcept;

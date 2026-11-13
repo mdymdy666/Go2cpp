@@ -211,6 +211,7 @@ public:
     Coordinator(Coordinator &&) = delete;
     Coordinator &operator=(Coordinator &&) = delete;
 
+    /// @brief 返回选项。
     const CoordinatorOptions &options() const noexcept { return m_options; }
 
     /// @brief 快照文件路径；未启用快照持久化时为空字符串。
@@ -305,23 +306,31 @@ public:
     void Start();
     /// @brief 停止清扫线程（幂等；停止后仍可同步调用各方法，但不再自动清扫）。
     void Stop();
+    /// @brief 返回是否正在运行。
     bool running() const;
 
     // ---- ICoordinator ----
+    /// @brief 设置/写入 Service。
     Result<LeaseView> RegisterService(const ServiceRegistration &registration) override;
+    /// @brief 续约当前租约，返回续约后的视图。
     Result<LeaseView> RenewLease(LeaseId lease, std::string_view owner) override;
+    /// @brief 释放/关闭 Lease。
     Outcome ReleaseLease(LeaseId lease, std::string_view owner) override;
     std::vector<ServiceInstance> LookupService(std::string_view service) const override;
     std::vector<std::string> ListServices() const override;
+    /// @brief 申请分布式锁，返回锁租约视图。
     Result<LeaseView> AcquireLock(std::string_view key, std::string_view owner,
                                   Duration ttl) override;
     std::optional<LockInfo> QueryLock(std::string_view key) const override;
     std::vector<LockInfo> ListLocks() const override;
+    /// @brief 加入选主过程，返回成为候选后的租约视图。
     Result<LeaseView> JoinElection(std::string_view election, std::string_view candidate,
                                    Duration ttl) override;
+    /// @brief 读取/查找 Election。
     ElectionState QueryElection(std::string_view election) const override;
     std::vector<std::string> ListElections() const override;
     std::size_t SweepExpired() override;
+    /// @brief 返回统计快照。
     CoordinatorStats Stats() const override;
 
 private:

@@ -164,33 +164,43 @@ class SfuRouter {
     SfuRouter& operator=(const SfuRouter&) = delete;
 
     // --- 房间 ---
+    /// @brief 构造/编码 Room。
     SfuStatus CreateRoom(const SfuRoomId& room);
     /// @brief 删除房间（同时清理其所有 peer/流/订阅）。
     SfuStatus RemoveRoom(const SfuRoomId& room);
+    /// @brief 判断 Room 是否成立。
     bool HasRoom(const SfuRoomId& room) const;
     std::size_t room_count() const noexcept;
     std::vector<SfuRoomId> rooms() const;
 
     // --- 参与者 ---
+    /// @brief 加入 SFU 房间。
     SfuStatus Join(const SfuRoomId& room, SfuPeerId peer);
     /// @brief peer 离开：清理它发布的流，以及它作为订阅者的全部订阅。
     SfuStatus Leave(const SfuRoomId& room, SfuPeerId peer);
+    /// @brief 判断 Peer 是否成立。
     bool HasPeer(const SfuRoomId& room, SfuPeerId peer) const;
     std::size_t peer_count(const SfuRoomId& room) const;
     std::vector<SfuPeerId> peers(const SfuRoomId& room) const;
 
     // --- 发布 ---
+    /// @brief 发布媒体流。
     SfuStatus Publish(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream);
+    /// @brief 停止发布。
     SfuStatus Unpublish(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream);
+    /// @brief 判断 Stream 是否成立。
     bool HasStream(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream) const;
     std::size_t stream_count(const SfuRoomId& room) const;
     std::vector<SfuStreamId> streams(const SfuRoomId& room, SfuPeerId publisher) const;
+    /// @brief 返回流统计。
     SfuStreamStats stream_stats(const SfuRoomId& room, SfuPeerId publisher,
                                 SfuStreamId stream) const;
 
     // --- 订阅 ---
+    /// @brief 订阅媒体流。
     SfuStatus Subscribe(const SfuRoomId& room, SfuPeerId subscriber, SfuPeerId publisher,
                         SfuStreamId stream, SfuFragmentSink sink);
+    /// @brief 取消订阅。
     SfuStatus Unsubscribe(const SfuRoomId& room, SfuPeerId subscriber, SfuPeerId publisher,
                           SfuStreamId stream);
     std::size_t subscription_count(const SfuRoomId& room) const;
@@ -209,7 +219,9 @@ class SfuRouter {
     std::size_t ForwardFragment(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream,
                                 const std::uint8_t* data, std::size_t bytes, std::uint8_t hops = 0);
 
+    /// @brief 返回统计快照。
     const SfuStats& stats() const noexcept;
+    /// @brief 返回配置。
     const SfuConfig& config() const noexcept;
 
    private:
@@ -323,9 +335,13 @@ class SfuCascade {
     SfuCascade(const SfuCascade&) = delete;
     SfuCascade& operator=(const SfuCascade&) = delete;
 
+    /// @brief 启动。
     SfuStatus Start();
+    /// @brief 停止。
     void Stop();
+    /// @brief 返回是否正在运行。
     bool running() const noexcept;
+    /// @brief 返回统计快照。
     const SfuCascadeStats& stats() const noexcept;
 
    private:

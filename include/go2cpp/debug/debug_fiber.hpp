@@ -124,6 +124,7 @@ public:
 
     /** @brief 返回调试元数据。 */
     const FiberDebugInfo& info() const noexcept { return m_info; }
+    /// @brief 返回调试信息引用。
     const FiberDebugInfo& Info() const noexcept { return m_info; }
     /** @brief 返回任务描述。 */
     const std::string& description() const noexcept { return m_info.description; }

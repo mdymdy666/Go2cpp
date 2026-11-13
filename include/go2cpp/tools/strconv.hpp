@@ -308,6 +308,7 @@ inline int ParseBase10(std::string_view text, std::uint64_t max_value,
 struct StrconvIntResult {
     std::int64_t value{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -324,6 +325,7 @@ struct StrconvIntResult {
 struct StrconvUintResult {
     std::uint64_t value{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -340,6 +342,7 @@ struct StrconvUintResult {
 struct StrconvFloatResult {
     double value{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -356,6 +359,7 @@ struct StrconvFloatResult {
 struct StrconvBoolResult {
     bool value{false};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 

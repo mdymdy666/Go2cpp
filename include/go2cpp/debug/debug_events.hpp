@@ -203,6 +203,7 @@ public:
     std::uint64_t Pushed() const noexcept { return m_pushed.load(std::memory_order_relaxed); }
     std::uint64_t Dropped() const noexcept { return m_dropped.load(std::memory_order_relaxed); }
 
+    /// @brief 清空内容。
     void Clear() noexcept {
         m_tail.store(m_head.load(std::memory_order_acquire), std::memory_order_release);
     }
@@ -336,6 +337,7 @@ public:
         const_cast<DebugEventCollector*>(this)->FlushStaging();
         return m_buffer.Dropped();
     }
+    /// @brief 清空内容。
     void Clear() noexcept { m_buffer.Clear(); }
 
     /// 只读快照（不改变缓冲内容）。

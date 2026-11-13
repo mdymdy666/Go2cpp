@@ -76,10 +76,14 @@ class HttpTunnelClientTransport final : public ITransport {
    public:
     explicit HttpTunnelClientTransport(HttpExchange exchange);
 
+    /// @brief 设置/写入 All。
     bool WriteAll(const std::uint8_t* data, std::size_t size) override;
+    /// @brief 读取字节；返回实际字节数或负数错误。
     int Read(std::uint8_t* data, std::size_t capacity,
              std::uint32_t timeout_ms) override;
+    /// @brief 关闭连接/资源。
     void Close() override;
+    /// @brief 返回是否已关闭。
     bool closed() const override;
     std::string Describe() const override;
 

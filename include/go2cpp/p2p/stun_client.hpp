@@ -59,7 +59,9 @@ public:
                                                         std::chrono::milliseconds timeout,
                                                         std::string* error = nullptr);
 
+    /// @brief 返回 STUN 服务器地址。
     Endpoint server() const { return m_server; }
+    /// @brief 设置 server。
     void set_server(Endpoint server) { m_server = server; }
 
 private:

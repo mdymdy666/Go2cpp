@@ -107,7 +107,9 @@ enum class FrameStatus : std::uint8_t {
     kUnknownType,
 };
 
+/// @brief 把帧解析状态枚举转成可读字符串。
 const char* ToString(FrameStatus status) noexcept;
+/// @brief 把帧类型枚举转成可读字符串。
 const char* ToString(FrameType type) noexcept;
 
 /**
@@ -234,7 +236,9 @@ struct PingFrame final {
     std::uint64_t opaque_data{0};
 };
 
+/// @brief 校验并解析 PING 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParsePing(const Frame& frame, PingFrame* out, std::string* error);
+/// @brief 构造带 ack 标志与 8 字节不透明数据的 PING 帧。
 Frame MakePing(std::uint64_t opaque_data, bool ack);
 
 // ---------------------------------------------------------------------------
@@ -256,7 +260,9 @@ struct DataFrame final {
     std::vector<std::uint8_t> data;
 };
 
+/// @brief 校验并解析 DATA 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseData(const Frame& frame, DataFrame* out, std::string* error);
+/// @brief 构造携带流 id、END_STREAM 标志与负载的 DATA 帧。
 Frame MakeData(std::uint32_t stream_id, bool end_stream,
                const std::vector<std::uint8_t>& data);
 
@@ -282,11 +288,15 @@ struct HeadersFrame final {
     std::vector<std::uint8_t> header_block;
 };
 
+/// @brief 校验并解析 HEADERS 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseHeaders(const Frame& frame, HeadersFrame* out, std::string* error);
+/// @brief 构造携带流 id、END_STREAM/END_HEADERS 标志与头块的 HEADERS 帧。
 Frame MakeHeaders(std::uint32_t stream_id, bool end_stream, bool end_headers,
                   const std::vector<std::uint8_t>& header_block);
 
+/// @brief 校验并解析 CONTINUATION 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseContinuation(const Frame& frame, HeadersFrame* out, std::string* error);
+/// @brief 构造携带流 id、END_HEADERS 标志与头块的 CONTINUATION 帧。
 Frame MakeContinuation(std::uint32_t stream_id, bool end_headers,
                        const std::vector<std::uint8_t>& header_block);
 
@@ -308,7 +318,9 @@ struct RstStreamFrame final {
     ErrorCode error_code{ErrorCode::kNoError};
 };
 
+/// @brief 校验并解析 RST_STREAM 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseRstStream(const Frame& frame, RstStreamFrame* out, std::string* error);
+/// @brief 构造携带流 id 与错误码的 RST_STREAM 帧。
 Frame MakeRstStream(std::uint32_t stream_id, ErrorCode error_code);
 
 /**
@@ -327,6 +339,7 @@ struct GoAwayFrame final {
     std::vector<std::uint8_t> debug_data;
 };
 
+/// @brief 校验并解析 GOAWAY 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseGoAway(const Frame& frame, GoAwayFrame* out, std::string* error);
 Frame MakeGoAway(std::uint32_t last_stream_id, ErrorCode error_code,
                  const std::vector<std::uint8_t>& debug_data = {});
@@ -346,7 +359,9 @@ struct WindowUpdateFrame final {
     std::uint32_t increment{0};
 };
 
+/// @brief 校验并解析 WINDOW_UPDATE 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseWindowUpdate(const Frame& frame, WindowUpdateFrame* out, std::string* error);
+/// @brief 构造携带流 id 与窗口增量的 WINDOW_UPDATE 帧。
 Frame MakeWindowUpdate(std::uint32_t stream_id, std::uint32_t increment);
 
 /**
@@ -364,7 +379,9 @@ struct PriorityFrame final {
     std::uint8_t weight{0};
 };
 
+/// @brief 校验并解析 PRIORITY 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParsePriority(const Frame& frame, PriorityFrame* out, std::string* error);
+/// @brief 构造携带依赖流、独占标志与权重的 PRIORITY 帧。
 Frame MakePriority(std::uint32_t stream_id, std::uint32_t depends_on, bool exclusive,
                    std::uint8_t weight);
 

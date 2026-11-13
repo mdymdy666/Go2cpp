@@ -110,8 +110,11 @@ struct HttpServerResult {
     int system_error{0};
     std::string message;
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return error == HttpServerError::None; }
+    /// @brief 构造一个成功的空结果。
     static HttpServerResult Success() { return {}; }
+    /// @brief 构造一个失败结果。
     static HttpServerResult Failure(HttpServerError error, std::string message,
                                     int system_error = 0);
 };
@@ -227,6 +230,7 @@ public:
      */
     void Stop() noexcept;
 
+    /// @brief 判断 Running 是否成立。
     bool IsRunning() const noexcept { return m_running.load(std::memory_order_acquire); }
 
     /// 是否处于「已请求停止但尚未返回」的窗口；SSE handler 可据此提前退出。
@@ -243,6 +247,7 @@ public:
         return m_active_count.load(std::memory_order_acquire);
     }
 
+    /// @brief 返回配置。
     const HttpServerConfig& config() const noexcept { return m_config; }
 
     /// @brief 写路径累计统计（B-06 验证用）；未开启 `use_bufio` 时计数恒 0。

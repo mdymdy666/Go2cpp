@@ -104,12 +104,15 @@ struct DiagnosticFrame {
     std::uint32_t seq{0};
     std::string payload;
 
+    /// @brief 返回是否使用分块负载。
     bool chunked() const noexcept {
         return (flags & kDiagnosticFlagChunked) != 0U;
     }
+    /// @brief 返回是否为分块最后一帧。
     bool last_chunk() const noexcept {
         return (flags & kDiagnosticFlagLastChunk) != 0U;
     }
+    /// @brief 返回负载是否为 JSON。
     bool json() const noexcept {
         return (flags & kDiagnosticFlagJson) != 0U;
     }
@@ -291,6 +294,7 @@ inline DiagnosticDecodeResult DecodeDiagnosticFrame(const std::uint8_t* data,
     return result;
 }
 
+/// @brief 解析输入并构造 DiagnosticFrame；失败时返回 false 或写错误。
 inline DiagnosticDecodeResult DecodeDiagnosticFrame(const std::string& data) {
     return DecodeDiagnosticFrame(
         reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
@@ -317,6 +321,7 @@ inline DiagnosticDecodeResult DecodeDiagnosticFrame(const std::string& data) {
 class DiagnosticFrameParser final {
 public:
     /// 追加字节；超过缓冲上限时置为 failed。
+    /// @brief 喂入输入字节并推进解析。
     bool Feed(const void* data, std::size_t size) {
         if (m_failed) {
             return false;
@@ -330,6 +335,7 @@ public:
         }
         return true;
     }
+    /// @brief 喂入输入字节并推进解析。
     bool Feed(const std::string& data) {
         return Feed(data.data(), data.size());
     }
@@ -354,8 +360,10 @@ public:
         return true;
     }
 
+    /// @brief 返回是否处于失败态。
     bool failed() const noexcept { return m_failed; }
     const std::string& error() const noexcept { return m_error; }
+    /// @brief 复位到初始状态。
     void Reset() {
         m_buffer.clear();
         m_failed = false;

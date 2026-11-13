@@ -141,6 +141,7 @@ public:
      */
     bool WaitOnline(int timeout_ms);
 
+    /// @brief 返回 tunnel 是否在线。
     bool online() const noexcept {
         return m_online.load(std::memory_order_acquire);
     }

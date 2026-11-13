@@ -82,6 +82,7 @@ class KeyStore final {
         Key(Key&&) = default;
         /// @brief 先清零自身，再做 32B 值拷贝；保证未使用区不残留旧密钥。
         Key& operator=(const Key& other) noexcept;
+        /// @brief 赋值运算符：复制/移动内部状态。
         Key& operator=(Key&& other) noexcept;
 
         /// @brief 从字节构造；长度不是 16/32 或 data 为空时返回空 Key。

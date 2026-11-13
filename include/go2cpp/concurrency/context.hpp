@@ -81,6 +81,7 @@ namespace go2cpp
         // 因此 ctx->Done() 的副本可以在 Context 句柄销毁后继续安全使用
         // （Context 内部的 m_done 保持借用、不持有，避免自引用环）。
         DoneSignal(const DoneSignal &other) noexcept;
+        /// @brief 赋值运算符：复制/移动内部状态。
         DoneSignal &operator=(const DoneSignal &other) noexcept;
         DoneSignal(DoneSignal &&) noexcept = default;
         DoneSignal &operator=(DoneSignal &&) noexcept = default;
@@ -112,8 +113,11 @@ namespace go2cpp
             return m_done_flag->load(std::memory_order_acquire);
         }
 
+        /// @brief 等待。
         bool wait_for(ContextDuration timeout) const { return WaitFor(timeout); }
+        /// @brief 等待。
         bool wait_until(ContextTimePoint deadline) const { return WaitUntil(deadline); }
+        /// @brief 判断 done。
         bool is_done() const noexcept { return IsDone(); }
 
         // 注册最多执行一次且在信号锁外调用的回调。若回调捕获了自身的最后
@@ -288,6 +292,7 @@ namespace go2cpp
 
         // 字符串键用于动态转译代码；优先使用类型化键，因为其身份不会意外
         // 与父链中的其他键碰撞。
+        /// @brief 按 Value 取得关联对象。
         static ContextPtr WithValue(const ContextPtr &parent, std::string key,
                                     std::any value);
 
@@ -462,6 +467,7 @@ namespace go2cpp
         public:
             Savepoint() = default;
 
+            /// @brief 返回是否有效。
             bool valid() const noexcept;
 
         private:
@@ -484,14 +490,18 @@ namespace go2cpp
         ContextRollback(const ContextRollback &) = delete;
         ContextRollback &operator=(const ContextRollback &) = delete;
         ContextRollback(ContextRollback &&other) noexcept;
+        /// @brief 赋值运算符：复制/移动内部状态。
         ContextRollback &operator=(ContextRollback &&other) noexcept;
 
+        /// @brief 返回上下文对象。
         ContextPtr context() const noexcept { return m_context; }
 
         // 成功返回 true。动作应幂等、短小、非阻塞，最好声明为 noexcept。
         // reason 可选；失败时写入可读原因（动作为空 / 事务已结束 /
         // child Context 已被取消而转入回滚）。
+        /// @brief 记录一次 Undo。
         bool RecordUndo(UndoAction action, std::string *reason = nullptr);
+        /// @brief 返回是否记录回滚动作。
         bool record_undo(UndoAction action, std::string *reason = nullptr)
         {
             return RecordUndo(std::move(action), reason);
@@ -508,19 +518,24 @@ namespace go2cpp
          */
         bool RecordUndoWithCause(UndoActionWithCause action,
                                  std::string *reason = nullptr);
+        /// @brief 返回是否记录带原因的回滚。
         bool record_undo_with_cause(UndoActionWithCause action,
                                     std::string *reason = nullptr)
         {
             return RecordUndoWithCause(std::move(action), reason);
         }
 
+        /// @brief 把当前状态记录为一个回滚保存点。
         Savepoint Mark() const noexcept;
+        /// @brief 保存。
         Savepoint savepoint() const noexcept { return Mark(); }
 
         // 只撤销 mark 之后登记的动作，事务通常仍保持 active；并发完整回滚
         // 或取消可能把请求升级为完整回滚。一次成功的局部回滚会使已有
         // Savepoint 全部失效，调用方应重新创建令牌。
+        /// @brief 回滚。
         bool RollbackTo(const Savepoint &mark) noexcept;
+        /// @brief 回滚。
         bool rollback_to(const Savepoint &mark) noexcept
         {
             return RollbackTo(mark);
@@ -536,10 +551,14 @@ namespace go2cpp
 
         // 提交只丢弃 undo，不取消 child Context；调用方可以继续把 context()
         // 交给下游。提交和回滚竞争时，以先完成状态转换者为准。
+        /// @brief 提交。
         bool Commit() noexcept;
+        /// @brief 提交。
         bool commit() noexcept { return Commit(); }
 
+        /// @brief 返回状态码。
         Status status() const noexcept;
+        /// @brief 返回是否活跃。
         bool active() const noexcept;
 
         /** @brief 返回尚未执行（或被领取执行）的补偿动作数量。
@@ -596,16 +615,22 @@ namespace go2cpp
             }
             return "unknown ContextRollback status";
         }
+        /// @brief 返回状态名。
         const char *status_name() const noexcept { return StatusName(status()); }
+        /// @brief 提交。
         bool committed() const noexcept;
+        /// @brief 返回是否已回滚。
         bool rolled_back() const noexcept;
+        /// @brief 返回是否发生过失败。
         bool had_failure() const noexcept;
         std::exception_ptr failure() const noexcept;
 
         // 与 child Context 的 Done 分离：该信号表示 commit 或完整 rollback
         // 的补偿动作已经执行完毕。需要等待 undo 完成时使用它。undo 不得
         // 等待自身的 RollbackDone，也不应在回调中阻塞或再次取得外部锁。
+        /// @brief 回滚。
         DoneSignal RollbackDone() const;
+        /// @brief 回滚。
         DoneSignal rollback_done() const { return RollbackDone(); }
 
     private:
@@ -642,6 +667,7 @@ namespace go2cpp
 
     using RollbackScope = ContextRollback;
 
+    /// @brief 基于父上下文创建可回滚子上下文；取消时按 rollback_on_cancel 决定是否回滚。
     ContextRollback WithRollback(const ContextPtr &parent,
                                  bool rollback_on_cancel = true);
 
@@ -679,6 +705,7 @@ namespace go2cpp
     std::pair<ContextPtr, CancelFunc> WithTimeout(const ContextPtr &parent,
                                                   ContextDuration timeout);
 
+    /// @brief 基于父上下文派生出携带 key→value 的子上下文。
     template <typename T>
     ContextPtr WithValue(const ContextPtr &parent, const ContextKey<T> &key, T value)
     {
@@ -701,9 +728,13 @@ namespace go2cpp
      * @return 标准 DeadlineExceeded 错误对象；可直接作为 Cancel 的原因参数。
      */
     ErrorPtr DeadlineExceededError();
+    /// @brief 返回取消错误值（Go 风格别名）。
     inline ErrorPtr ErrCanceled() { return CanceledError(); }
+    /// @brief 返回截止时间已过错误值（Go 风格别名）。
     inline ErrorPtr ErrDeadlineExceeded() { return DeadlineExceededError(); }
+    /// @brief 返回取消错误值。
     inline ErrorPtr Canceled() { return CanceledError(); }
+    /// @brief 返回截止时间已过错误值。
     inline ErrorPtr DeadlineExceeded() { return DeadlineExceededError(); }
 
     template <typename T>

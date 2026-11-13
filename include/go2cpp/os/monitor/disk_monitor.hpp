@@ -23,7 +23,9 @@ public:
                          std::string sys_block_root = "/sys/class/block");
     ~DiskMonitor() override = default;
 
+    /// @brief 设置/写入 Once。
     Status UpdateOnce(Snapshot& snapshot) override;
+    /// @brief 停止。
     void Stop() override;
 
     std::uint64_t sample_count() const noexcept { return sample_count_; }

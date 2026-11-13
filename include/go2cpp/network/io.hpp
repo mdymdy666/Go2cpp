@@ -117,6 +117,7 @@ struct WaitResult {
     WaitStatus status{WaitStatus::kError};
     int system_error{0};
 
+    /// @brief 返回单 fd 等待结果是否就绪。
     bool ready() const noexcept { return status == WaitStatus::kReady; }
     explicit operator bool() const noexcept { return ready(); }
 };
@@ -141,6 +142,7 @@ struct WaitAnyResult {
     SocketHandle fd{kInvalidSocket};
     IOEvent event{IOEvent::kRead};
 
+    /// @brief 返回是否拿到了第一个就绪的 fd（status 就绪且索引有效）。
     bool ready() const noexcept {
         return status == WaitStatus::kReady && index != kNoIndex;
     }
@@ -158,6 +160,7 @@ struct WaitManyResult {
     int system_error{0};
     std::vector<std::size_t> ready_indices;
 
+    /// @brief 返回本次唤醒是否至少有一个就绪索引。
     bool ready() const noexcept {
         return status == WaitStatus::kReady && !ready_indices.empty();
     }
@@ -234,8 +237,11 @@ public:
     /** @brief 返回 IOManager 是否运行。 */
     bool is_running() const noexcept;
 
+    /// @brief 启动。
     bool Start() { return start(); }
+    /// @brief 请求停止并等待资源回收。
     void Shutdown() { shutdown(); }
+    /// @brief 判断 Running 是否成立。
     bool IsRunning() const noexcept { return is_running(); }
 
     /** @brief 提交一个由 IOManager 调度的 Fiber。 */
@@ -307,27 +313,35 @@ public:
     bool cancel(SocketHandle fd, IOEvent event);
     /** @brief 取消 fd 的全部等待事件。 */
     bool cancel_all(SocketHandle fd);
+    /// @brief 请求取消。
     bool Cancel(SocketHandle fd, IOEvent event) { return cancel(fd, event); }
+    /// @brief 取消全部挂起的等待。
     bool CancelAll(SocketHandle fd) { return cancel_all(fd); }
 
     // Hook 层在真实 close 前调用。当前等待者收到 kClosed/EBADF，旧 epoll
     // 载荷同时失效。
     /** @brief 通知 fd 即将关闭并清理全部等待节点。 */
     bool notify_close(SocketHandle fd);
+    /// @brief 通知/唤醒 Close。
     bool NotifyClose(SocketHandle fd) { return notify_close(fd); }
     // Hook 使用的跨 IOManager 安全路由；回调只保留 State 弱引用，析构中
     // 不会解引用已经销毁的 IOManager。
     /** @brief 通知全部 IOManager 某 fd 已关闭。 */
     static void NotifyCloseAll(SocketHandle fd) noexcept;
 
+    /// @brief 调度。
     Scheduler& scheduler() noexcept { return m_scheduler; }
+    /// @brief 调度。
     const Scheduler& scheduler() const noexcept { return m_scheduler; }
+    /// @brief 读取/查找 Scheduler。
     Scheduler& GetScheduler() noexcept { return m_scheduler; }
+    /// @brief 读取/查找 Scheduler。
     const Scheduler& GetScheduler() const noexcept { return m_scheduler; }
 
     // 返回拥有 Scheduler::current_scheduler() 的 IOManager；没有时返回空。
     /** @brief 返回当前线程绑定的 IOManager。 */
     static IOManager* current() noexcept;
+    /// @brief 返回当前线程的 IOManager。
     static IOManager* Current() noexcept { return current(); }
 
     /**

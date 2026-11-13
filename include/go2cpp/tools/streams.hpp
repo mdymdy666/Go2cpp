@@ -89,6 +89,7 @@ namespace go2cpp::streams {
 struct ReadResult {
     std::size_t count{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -96,6 +97,7 @@ struct ReadResult {
 struct WriteResult {
     std::size_t count{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -103,6 +105,7 @@ struct WriteResult {
 struct SeekResult {
     std::int64_t offset{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -110,6 +113,7 @@ struct SeekResult {
 struct ByteResult {
     char value{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -118,6 +122,7 @@ struct RuneResult {
     char32_t value{0};
     std::size_t size{0};
     ErrorPtr error;
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return !error; }
 };
 
@@ -453,6 +458,7 @@ class LimitedReader final : public Reader {
 public:
     LimitedReader(Reader& source, std::int64_t limit) : m_source(&source), m_remaining(limit) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         if (m_remaining <= 0) return ReadResult{0, IoEof()};
         const auto allowed = static_cast<std::size_t>(m_remaining);
@@ -484,6 +490,7 @@ class MultiReader final : public Reader {
 public:
     explicit MultiReader(std::vector<Reader*> sources) : m_sources(std::move(sources)) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         while (m_index < m_sources.size()) {
             ReadResult result = m_sources[m_index]->Read(buffer, size);
@@ -514,6 +521,7 @@ public:
     explicit MultiWriter(std::vector<Writer*> destinations)
         : m_destinations(std::move(destinations)) {}
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     WriteResult Write(const char* data, std::size_t size) override {
         for (Writer* destination : m_destinations) {
             const WriteResult result = destination->Write(data, size);
@@ -535,6 +543,7 @@ class TeeReader final : public Reader {
 public:
     TeeReader(Reader& source, Writer& tee) : m_source(&source), m_tee(&tee) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         ReadResult result = m_source->Read(buffer, size);
         if (result.count > 0) {
@@ -561,6 +570,7 @@ public:
     SectionReader(ReaderAt& source, std::int64_t offset, std::int64_t limit)
         : m_source(&source), m_base(offset), m_limit(limit) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         if (m_offset >= m_limit) return ReadResult{0, IoEof()};
         const std::int64_t available = m_limit - m_offset;
@@ -571,6 +581,7 @@ public:
         return result;
     }
 
+    /// @brief 读取/查找 At。
     ReadResult ReadAt(char* buffer, std::size_t size, std::int64_t offset) override {
         if (offset < 0 || offset >= m_limit) return ReadResult{0, IoEof()};
         const std::int64_t available = m_limit - offset;
@@ -579,6 +590,7 @@ public:
         return m_source->ReadAt(buffer, wanted, m_base + offset);
     }
 
+    /// @brief 定位到指定偏移。
     SeekResult Seek(std::int64_t offset, int whence) override {
         std::int64_t target = 0;
         if (whence == 0) target = offset;                       // io.SeekStart
@@ -609,6 +621,7 @@ private:
  */
 class DiscardWriter final : public Writer {
 public:
+    /// @brief 写入字节；返回实际字节数或负数错误。
     WriteResult Write(const char* data, std::size_t size) override {
         (void)data;
         return WriteResult{size, {}};
@@ -650,6 +663,7 @@ class StringReader final : public Reader, public ReaderAt, public Seeker, public
 public:
     explicit StringReader(std::string_view text) : m_text(text) {}
 
+    /// @brief 读取字节；返回实际字节数或负数错误。
     ReadResult Read(char* buffer, std::size_t size) override {
         if (m_offset >= m_text.size()) return ReadResult{0, IoEof()};
         const std::size_t available = m_text.size() - m_offset;
@@ -659,6 +673,7 @@ public:
         return ReadResult{take, {}};
     }
 
+    /// @brief 读取/查找 At。
     ReadResult ReadAt(char* buffer, std::size_t size, std::int64_t offset) override {
         if (offset < 0 || static_cast<std::size_t>(offset) >= m_text.size()) {
             return ReadResult{0, IoEof()};
@@ -670,6 +685,7 @@ public:
         return ReadResult{take, {}};
     }
 
+    /// @brief 定位到指定偏移。
     SeekResult Seek(std::int64_t offset, int whence) override {
         std::int64_t target = 0;
         if (whence == 0) target = offset;
@@ -681,11 +697,13 @@ public:
         return SeekResult{target, {}};
     }
 
+    /// @brief 读取/查找 Byte。
     ByteResult ReadByte() override {
         if (m_offset >= m_text.size()) return ByteResult{0, IoEof()};
         return ByteResult{m_text[m_offset++], {}};
     }
 
+    /// @brief 设置/写入 String。
     WriteResult WriteString(std::string_view text) override {
         (void)text;
         return WriteResult{0, NewError("io: StringReader is read-only")};
@@ -710,16 +728,19 @@ private:
 class BufferWriter final : public Writer, public StringWriter, public ByteWriter,
                            public Reader {
 public:
+    /// @brief 写入字节；返回实际字节数或负数错误。
     WriteResult Write(const char* data, std::size_t size) override {
         m_buffer.append(data, size);
         return WriteResult{size, {}};
     }
 
+    /// @brief 设置/写入 String。
     WriteResult WriteString(std::string_view text) override {
         m_buffer.append(text);
         return WriteResult{text.size(), {}};
     }
 
+    /// @brief 设置/写入 Byte。
     ErrorPtr WriteByte(char value) override {
         m_buffer.push_back(value);
         return {};

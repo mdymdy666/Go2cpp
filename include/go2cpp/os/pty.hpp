@@ -66,6 +66,7 @@ public:
     Pty(const Pty&) = delete;
     Pty& operator=(const Pty&) = delete;
     Pty(Pty&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Pty& operator=(Pty&& other) noexcept;
 
     /**
@@ -80,6 +81,7 @@ public:
     std::intptr_t master_fd() const noexcept { return m_master; }
     std::intptr_t slave_fd() const noexcept { return m_slave; }
     const std::string& slave_name() const noexcept { return m_slave_name; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_master >= 0 && m_slave >= 0; }
 
     /// 设置窗口大小（`TIOCSWINSZ`）。
@@ -90,7 +92,9 @@ public:
 
     std::intptr_t ReleaseMaster() noexcept;
     std::intptr_t ReleaseSlave() noexcept;
+    /// @brief 释放/关闭 Master。
     void CloseMaster() noexcept;
+    /// @brief 释放/关闭 Slave。
     void CloseSlave() noexcept;
 
     // ---- 读写与显式异步（R31）------------------------------------------
@@ -116,6 +120,7 @@ public:
     /// 恢复 Enable 前的阻塞状态并解绑（幂等）。
     Result<void> DisableAsync();
 
+    /// @brief 返回是否启用异步 IO。
     bool async_enabled() const noexcept;
 
     /**

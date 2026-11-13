@@ -79,6 +79,7 @@ struct ByteSpan final {
     ByteSpan(const void* bytes, std::size_t length) noexcept
         : data(static_cast<const std::byte*>(bytes)), size(length) {}
 
+    /// @brief 返回是否为空。
     bool empty() const noexcept { return size == 0; }
 };
 
@@ -91,6 +92,7 @@ struct MutableByteSpan final {
     MutableByteSpan(void* bytes, std::size_t length) noexcept
         : data(static_cast<std::byte*>(bytes)), size(length) {}
 
+    /// @brief 返回是否为空。
     bool empty() const noexcept { return size == 0; }
 };
 
@@ -237,10 +239,14 @@ public:
     virtual Result<void> EnableAsync(go2cpp::io::IOManager* manager);
     /// 退回原生阻塞并解绑；幂等。
     virtual Result<void> DisableAsync();
+    /// @brief 返回是否启用异步 IO。
     virtual bool async_enabled() const noexcept { return false; }
 
+    /// @brief 返回通道分帧配置。
     Framing framing() const noexcept { return m_options.framing; }
+    /// @brief 设置/写入 Framing。
     void SetFraming(Framing framing) noexcept { m_options.framing = framing; }
+    /// @brief 返回选项。
     const ChannelOptions& options() const noexcept { return m_options; }
 
 protected:
@@ -302,17 +308,26 @@ public:
     FdChannel(std::intptr_t fd, bool take_ownership, ChannelOptions options = {});
     ~FdChannel() override;
 
+    /// @brief 写入字节；返回实际字节数或负数错误。
     Result<void> Write(ByteSpan data, std::chrono::milliseconds timeout) override;
+    /// @brief 关闭连接/资源。
     void Close() noexcept override;
+    /// @brief 返回是否已关闭。
     bool closed() const noexcept override;
     std::intptr_t native_fd() const noexcept override;
+    /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
 
     // ---- IO 能力与异步（R27-R30）----
+    /// @brief 返回 IO 能力位。
     IoCapability Capability() const override;
+    /// @brief 设置/写入 NonBlocking。
     Result<void> SetNonBlocking(bool enable) override;
+    /// @brief 设置/写入 Async。
     Result<void> EnableAsync(go2cpp::io::IOManager* manager) override;
+    /// @brief 设置/写入 Async。
     Result<void> DisableAsync() override;
+    /// @brief 返回是否启用异步 IO。
     bool async_enabled() const noexcept override;
 
 protected:
@@ -354,17 +369,26 @@ public:
     Pipe(const Pipe&) = delete;
     Pipe& operator=(const Pipe&) = delete;
     Pipe(Pipe&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     Pipe& operator=(Pipe&& other) noexcept;
 
+    /// @brief 创建实例。
     static Result<Pipe> Create(bool close_on_exec = true);
 
+    /// @brief 读取 fd。
     int read_fd() const noexcept { return m_read; }
+    /// @brief 写入 fd。
     int write_fd() const noexcept { return m_write; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_read >= 0 && m_write >= 0; }
 
+    /// @brief 释放/关闭 Read。
     int ReleaseRead() noexcept;
+    /// @brief 释放/关闭 Write。
     int ReleaseWrite() noexcept;
+    /// @brief 释放/关闭 Read。
     void CloseRead() noexcept;
+    /// @brief 释放/关闭 Write。
     void CloseWrite() noexcept;
 
     /// 管道两端的能力描述（基于读端 fd 探测）。
@@ -391,19 +415,27 @@ public:
     SocketPair(const SocketPair&) = delete;
     SocketPair& operator=(const SocketPair&) = delete;
     SocketPair(SocketPair&& other) noexcept;
+    /// @brief 赋值运算符：复制/移动内部状态。
     SocketPair& operator=(SocketPair&& other) noexcept;
 
     /// `type` 默认 `SOCK_STREAM`；`SOCK_SEQPACKET` 保留消息边界。
     static Result<SocketPair> Create(int type = 1 /* SOCK_STREAM */,
                                      bool close_on_exec = true);
 
+    /// @brief 返回第一个 fd。
     int first_fd() const noexcept { return m_first; }
+    /// @brief 返回第二个 fd。
     int second_fd() const noexcept { return m_second; }
+    /// @brief 返回是否有效。
     bool valid() const noexcept { return m_first >= 0 && m_second >= 0; }
 
+    /// @brief 释放/关闭 First。
     int ReleaseFirst() noexcept;
+    /// @brief 释放/关闭 Second。
     int ReleaseSecond() noexcept;
+    /// @brief 释放/关闭 First。
     void CloseFirst() noexcept;
+    /// @brief 释放/关闭 Second。
     void CloseSecond() noexcept;
 
     /// socketpair 两端的能力描述（基于第一端 fd 探测）。
@@ -464,11 +496,17 @@ public:
     std::size_t Peek(MutableByteSpan out) const;
 
     std::size_t size() const;
+    /// @brief 返回是否为空。
     bool empty() const;
+    /// @brief 返回是否超过高水位。
     bool above_high() const;
+    /// @brief 返回是否低于低水位。
     bool below_low() const;
+    /// @brief 返回流控策略。
     const FlowControlPolicy& policy() const noexcept { return m_policy; }
+    /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept { return m_stats; }
+    /// @brief 清空内容。
     void Clear();
 
 private:
@@ -522,11 +560,14 @@ using ChannelFactory =
  */
 class ChannelRegistry final {
 public:
+    /// @brief 返回进程级单例。
     static ChannelRegistry& Instance();
 
     /// 注册/覆盖一个后端；名字为空返回 false。
     bool Register(const std::string& backend, ChannelFactory factory);
+    /// @brief 注销。
     bool Unregister(const std::string& backend);
+    /// @brief 判断键是否存在。
     bool Has(const std::string& backend) const;
     /// 已注册的名字（含内置四项）。
     std::vector<std::string> Backends() const;

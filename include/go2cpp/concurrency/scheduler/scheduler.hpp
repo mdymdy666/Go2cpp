@@ -536,10 +536,15 @@ public:
     Task(const Task&) = delete;
     Task& operator=(const Task&) = delete;
 
+    /// @brief 返回标识。
     GId id() const noexcept;
+    /// @brief 返回当前状态。
     GState state() const noexcept;
+    /// @brief 返回任务是否已入队。
     bool queued() const noexcept;
+    /// @brief 返回是否已启动。
     bool started() const noexcept;
+    /// @brief 返回是否已请求取消。
     bool cancellation_requested() const noexcept;
     // ---- 调度器热队列接口（仅内部使用）--------------------------------
     //
@@ -568,23 +573,29 @@ public:
 
     // 最近一次运行该 G 的 P。外部唤醒者只把它作为亲和性提示，真正的
     // 执行权仍由 Task 状态机串行化。
+    /// @brief 返回最近一次运行的 P id。
     PId last_processor_id() const noexcept {
         return m_last_processor_id.load(std::memory_order_relaxed);
     }
     // 最近一次运行所在的 M（0=尚未在受管 M 上运行）。唤醒方把它作为
     // M 亲和提示：优先投回该 M 所在 P 的快速槽（runnext）。
+    /// @brief 返回最近一次运行的 M id。
     MId last_machine_id() const noexcept {
         return m_affinity_machine.load(std::memory_order_acquire);
     }
     // LockToCurrentM 绑定的 M（0=未绑定）。绑定后该 G 只在绑定 M 上恢复。
+    /// @brief 加锁。
     MId locked_machine_id() const noexcept {
         return m_locked_machine.load(std::memory_order_acquire);
     }
     // 把当前 G 绑定到它正在运行的 M（等价 Go 的 runtime.LockOSThread）。
     // 只允许在该 G 自己的执行流里调用；成功返回 true。
+    /// @brief 加锁。
     bool lock_to_current_m() noexcept;
     // 解除 M 绑定；绑定 M 死亡时调度器也会自动调用。
+    /// @brief 解锁。
     bool unlock_from_m() noexcept;
+    /// @brief 返回任务类别 id。
     TaskClassId task_class() const noexcept;
     /// @brief 当前 G 持有的 `sync::Mutex` 数量（仅持锁 park 检测开启时维护）。
     std::uint32_t held_mutex_count() const noexcept {
@@ -629,43 +640,66 @@ public:
         }
     }
     // 普通 C++ 异常导致的失败是可观察终态，不会静默当作正常完成。
+    /// @brief 返回是否处于失败态。
     bool failed() const noexcept;
     std::exception_ptr failure() const;
+    /// @brief 若任务以异常失败，则重新抛出该异常。
     void rethrow_failure() const;
     // 等待任务完成。返回值：true 表示任务已经进入终态；自等待或等待方
     // 已取消时返回 false。普通线程调用保持阻塞等待语义。
+    /// @brief 等待。
     bool wait() const;
+    /// @brief 等待。
     bool wait_for(std::chrono::steady_clock::duration timeout) const;
+    /// @brief 返回标识。
     GId Id() const noexcept { return id(); }
+    /// @brief 返回当前状态。
     GState State() const noexcept { return state(); }
+    /// @brief 返回任务是否已入队。
     bool Queued() const noexcept { return queued(); }
+    /// @brief 返回是否已启动。
     bool Started() const noexcept { return started(); }
+    /// @brief 返回是否已请求取消。
     bool CancellationRequested() const noexcept {
         return cancellation_requested();
     }
+    /// @brief 返回任务类别 id。
     TaskClassId TaskClass() const noexcept { return task_class(); }
+    /// @brief 返回是否处于失败态。
     bool Failed() const noexcept { return failed(); }
     std::exception_ptr Failure() const { return failure(); }
+    /// @brief 若任务以异常失败，则重新抛出该异常。
     void RethrowFailure() const { rethrow_failure(); }
+    /// @brief 加入 SFU 房间。
     bool Join() const { return wait(); }
     // 调度器后端使用的入队权/执行权接口。它们保持公开是为了允许替换
     // worker 后端复用同一不变量，但不会暴露内部成员。
+    /// @brief 内部状态迁移：try_mark_queued（见实现）。
     bool try_mark_queued() noexcept;
     // 已经完成状态转换后的本地入队快路径。通过 queued 原子位先占位，
     // 再校验状态；外部取消/唤醒仍使用同一位阻止重复入队，因此不需要
     // 为每次 yield 或 IO 批量唤醒获取 transition_mutex。
+    /// @brief 内部状态迁移：try_mark_queued_from_worker（见实现）。
     bool try_mark_queued_from_worker() noexcept;
+    /// @brief 内部状态迁移：clear_queued（见实现）。
     void clear_queued() noexcept;
+    /// @brief 内部状态迁移：defer_enqueue（见实现）。
     void defer_enqueue() noexcept;
+    /// @brief 内部状态迁移：consume_deferred_enqueue（见实现）。
     bool consume_deferred_enqueue() noexcept;
+    /// @brief 内部状态迁移：request_wake（见实现）。
     void request_wake() noexcept;
+    /// @brief 内部状态迁移：consume_wake（见实现）。
     bool consume_wake() noexcept;
+    /// @brief 内部状态迁移：try_register（见实现）。
     bool try_register() noexcept;
     // 仅供调度器唤醒快路径观察注册表强引用是否已经发布。
+    /// @brief 注册。
     bool registered() const noexcept;
     // owner 绑定的无锁快路径（P7）：注册表不再覆盖所有 G，release 构建的
     // 归属校验需要有独立、免锁的判据。由 prepare_enqueue() 在 transition
     // 锁内与 m_owner_anchor 一起置位，之后不再清零。
+    /// @brief 返回是否绑定了属主。
     bool owner_bound() const noexcept {
         return m_owner_bound.load(std::memory_order_acquire);
     }
@@ -675,62 +709,84 @@ public:
     // live_tasks 指向所属 Scheduler 的「未终态 G 数」原子计数：首次入队
     // 成功时 +1，进入终态时 -1。nullptr 表示调用方不是真实调度器
     // （状态机测试），此时不参与关停计数。
+    /// @brief 内部状态迁移：prepare_enqueue（见实现）。
     bool prepare_enqueue(const std::shared_ptr<const void>& owner,
                          const std::shared_ptr<TaskCancellationGate>& gate,
                          std::atomic<std::size_t>* live_tasks = nullptr) noexcept;
     // 把任务绑定到唯一 Scheduler。owner 是不透明身份令牌，不会延长
     // Scheduler 对象的生命周期；返回值表示绑定是否成功。
+    /// @brief 绑定地址。
     bool bind_owner(const std::shared_ptr<const void>& owner) noexcept;
+    /// @brief 内部状态迁移：owned_by（见实现）。
     bool owned_by(const std::shared_ptr<const void>& owner) const noexcept;
+    /// @brief 绑定地址。
     void bind_cancellation_gate(
         const std::shared_ptr<TaskCancellationGate>& gate) noexcept;
+    /// @brief 内部状态迁移：promote_new（见实现）。
     bool promote_new() noexcept;
+    /// @brief 唤醒。
     WakeAction wake_for_scheduler() noexcept;
     // IO 轮询器的唤醒路径。轮询器只发布状态或 pending 唤醒令牌，不访问
     // Fiber 栈；状态转换与 park 共用转换锁，避免令牌被并发挂起覆盖。
+    /// @brief 唤醒。
     WakeAction wake_for_io() noexcept;
     // 跨 M 的同步等待唤醒使用与 park 相同的状态转换锁，串行完成
     // Waiting -> Runnable 或 Running -> pending token。它不访问 Fiber 栈，
     // 真正 resume 仍由 execution_claim 串行化，因此不会让两个 M 同时进入
     // 同一个 Fiber。
+    /// @brief 唤醒。
     WakeAction wake_for_wait() noexcept;
     // 与 wake_for_wait() 相同，但在 Waiting -> Runnable 且没有执行者的
     // 分支里顺带置位 m_queued（队列节点预留），把「唤醒状态转换」和
     // 「入队权预留」合并进同一个临界区。调用方必须随后调用
     // requeue_from_worker_reserved()；任何回退到普通入队/外部投递的路径
     // 都必须先 clear_queued()。返回 kPending/kRejected 时不做预留。
+    /// @brief 唤醒。
     WakeAction wake_for_wait_reserve() noexcept;
+    /// @brief 挂起当前执行流。
     ParkAction park_for_scheduler() noexcept;
+    /// @brief 内部状态迁移：try_mark_running（见实现）。
     bool try_mark_running();
     // P0-3：队列节点出队后的无锁执行权认领。节点已由 pop 者独占，
     // 因此「抢 execution_claim → 清 queued → Runnable->Running」不需要
     // 转换锁；抢不到 claim 说明节点是并发残留，返回 false 交回调用方
     // 走 recover_unclaimed() 收尾。
+    /// @brief 内部状态迁移：claim_from_queue（见实现）。
     bool claim_from_queue() noexcept;
     // Scheduler 使用的状态转换。mark_runnable() 只唤醒已经等待的任务；
     // 对运行中的任务记录 pending 唤醒令牌，并由当前 G 的 yield/park 路径
     // 完成后续转换。
+    /// @brief 内部状态迁移：mark_runnable（见实现）。
     bool mark_runnable();
+    /// @brief 内部状态迁移：mark_yielded（见实现）。
     bool mark_yielded();
     // 当前 G 明确执行 yield 时使用无锁 CAS 快路径。唤醒/取消仍通过
     // 完整状态机处理；下一次成功出队会清理旧的 wake permit。
+    /// @brief 内部状态迁移：mark_yielded_fast（见实现）。
     bool mark_yielded_fast() noexcept;
+    /// @brief 内部状态迁移：mark_waiting（见实现）。
     bool mark_waiting();
+    /// @brief 请求取消。
     bool cancel();
     // 仅取消尚未入队的可运行任务。用于内部重新入队失败后的收敛，避免
     // 把已经被并发接受的入队误判为接纳失败。
+    /// @brief 内部状态迁移：cancel_if_runnable_unqueued（见实现）。
     bool cancel_if_runnable_unqueued() noexcept;
     // park/yield 未能真正交回执行流时（Fiber 拒绝挂起，或挂起提交后被
     // 唤醒但执行权仍在本线程），把状态回滚成 kRunning。否则 G 会以
     // "无人的等待者/Runnable" 留在 registry，既不会被唤醒，也会让后续
     // park 被状态机一律拒绝而同陷空转。
+    /// @brief 内部状态迁移：resume_after_failed_park（见实现）。
     bool resume_after_failed_park() noexcept;
     // 执行边界自愈：run() 返回后若 G 仍停在 kRunning 且已无执行者，
     // worker 用它把 G 重新标记为可运行并交回调度器，避免永久悬挂。
     // 返回 true 表示确实修复了一个孤儿 Running。
+    /// @brief 内部状态迁移：recover_orphan_running（见实现）。
     bool recover_orphan_running() noexcept;
+    /// @brief 请求取消。
     bool Cancel() { return cancel(); }
     // 后端执行入口；run() 内部也会串行化直接调用。
+    /// @brief 运行主体逻辑。
     void run();
 
 private:
@@ -916,7 +972,9 @@ public:
         BlockingRegion(BlockingRegion&&) = delete;
         BlockingRegion& operator=(BlockingRegion&&) = delete;
 
+        /// @brief 返回是否活跃。
         bool active() const noexcept { return m_active; }
+        /// @brief 返回是否活跃。
         bool Active() const noexcept { return active(); }
 
     private:
@@ -979,12 +1037,15 @@ public:
      *         false。
      */
     bool run_main(Task::Function function);
+    /// @brief 请求停止并等待资源回收。
     void shutdown();
     // 请求停止并在给定时间内等待所有 Fiber/worker 完成。返回 true 表示
     // 已完成并已回收 worker；返回 false 表示超时或从 worker 自身调用。
     // 超时不会释放仍在运行的 Fiber 栈，调用者可稍后再次调用本接口或
     // 使用无界 shutdown() 完成最终回收。
+    /// @brief 在给定时间内等待停止完成。
     bool shutdown_for(std::chrono::steady_clock::duration timeout);
+    /// @brief 判断 running。
     bool is_running() const noexcept;
 
     /**
@@ -999,11 +1060,15 @@ public:
      */
     static std::size_t active_instance_count() noexcept;
 
+    /// @brief 启动。
     void Start() { start(); }
+    /// @brief 请求停止并等待资源回收。
     void Shutdown() { shutdown(); }
+    /// @brief 在给定时间内等待调度器停止完成。
     bool ShutdownFor(std::chrono::steady_clock::duration timeout) {
         return shutdown_for(timeout);
     }
+    /// @brief 判断 Running 是否成立。
     bool IsRunning() const noexcept { return is_running(); }
 
     /**
@@ -1041,9 +1106,11 @@ public:
                             std::function<void()> wake);
     /** @brief 已安装 IO 空闲轮询回调时返回 true。 */
     bool has_io_idle_poller() const noexcept;
+    /// @brief 设置/写入 Observer。
     void SetObserver(SchedulerObserverPtr observer) noexcept {
         set_observer(std::move(observer));
     }
+    /// @brief 返回观察者。
     SchedulerObserverPtr Observer() const noexcept { return observer(); }
 
     std::shared_ptr<Task> spawn(Task::Function function);
@@ -1067,6 +1134,7 @@ public:
                                Task::Function function,
                                core::TimerOptions options = {});
     std::shared_ptr<Task> go(Task::Function function) { return spawn(std::move(function)); }
+    /// @brief 入队。
     bool enqueue(const std::shared_ptr<Task>& task);
     // 新手入口：把已经构造好的任务加入当前调度器。任务不会被复制，
     // 调度器取得一个共享句柄；调用者可以继续使用原来的句柄等待或取消。
@@ -1086,28 +1154,38 @@ public:
     std::shared_ptr<Task> add(const TaskLike& task_like) {
         return add(task_like.task());
     }
+    /// @brief 让出执行权。
     bool yield(const std::shared_ptr<Task>& task);
+    /// @brief 挂起当前执行流。
     bool park(const std::shared_ptr<Task>& task);
     // 同步原语等待的轻量挂起路径。Task 已由 WaitNode 注册，使用与 IO
     // 相同的原子 Waiting -> Runnable 交接，避免每次 Mutex handoff 获取
     // scheduler admission 锁；shutdown 通过二次检查和 wake_for_wait 收敛。
+    /// @brief 挂起当前执行流。
     bool park_wait(const std::shared_ptr<Task>& task);
     // 条件变量取消清理阶段使用；允许已启动 G 在 shutdown/draining 中
     // 继续 park，直到重新取得用户 mutex，避免返回时破坏锁契约。
+    /// @brief 挂起当前执行流。
     bool park_wait_for_cleanup(const std::shared_ptr<Task>& task);
     // IOManager 使用此入口记录 Fiber 正在等待 readiness；它与普通
     // park 共用同一 Task 状态和 wake 竞态，但诊断帧会保留 Io 原因。
+    /// @brief 挂起当前执行流。
     bool park_io(const std::shared_ptr<Task>& task);
+    /// @brief 让出执行权。
     bool yield_current();
+    /// @brief 挂起当前执行流。
     bool park_current();
     // 唤醒等待中的 G。返回 true 表示已经立即入队；返回 false 仍可能表示
     // 已接受一个 pending 唤醒（任务正在运行），该令牌会在下一次 park 时
     // 被消费。
+    /// @brief 唤醒。
     bool wake(const std::shared_ptr<Task>& task);
     // 已经注册到调度器的挂起 G 使用此入口，跳过重复的所有权/注册表
     // 校验，只把一个新的队列节点发布到 incoming 条带。等待原语使用它
     // 以降低普通线程唤醒 Fiber 时的 admission 开销。
+    /// @brief 唤醒。
     bool wake_registered(const std::shared_ptr<Task>& task);
+    /// @brief 唤醒。
     bool wake_io(const std::shared_ptr<Task>& task);
     // IO poller 在一次 epoll_wait 中批量唤醒多个 G。实现先逐任务发布
     // Waiting->Runnable，再按最近 P 分桶、一次持有一个 P 队列锁，降低
@@ -1116,10 +1194,13 @@ public:
     // 路径的锁竞争，实现跳过 wake_io 的 owned_by 所有权校验，因此传入未注册
     // 或异属 task 会把不属于本调度器的 G 放进本调度器的 P 队列，破坏 owner
     // 不变量。当前唯一调用点是 IOManager::State::wake_nodes 的批量分支。
+    /// @brief 唤醒。
     bool wake_io_batch(const std::vector<std::shared_ptr<Task>>& tasks);
     // 等待节点选出终态后使用的通知交接。它跨越 shutdown/admission 竞态
     // 保留已经启动但仍挂起栈上的 G，避免提前标记为终态。
+    /// @brief 唤醒。
     bool wake_or_cancel(const std::shared_ptr<Task>& task);
+    /// @brief 请求取消。
     bool cancel(const std::shared_ptr<Task>& task);
 
     core::Timer ScheduleAt(std::chrono::steady_clock::time_point deadline,
@@ -1142,6 +1223,7 @@ public:
     std::shared_ptr<Task> Go(Task::Function function) {
         return spawn(std::move(function));
     }
+    /// @brief 入队。
     bool Enqueue(const std::shared_ptr<Task>& task) { return enqueue(task); }
     std::shared_ptr<Task> Add(const std::shared_ptr<Task>& task) {
         return add(task);
@@ -1149,12 +1231,17 @@ public:
     std::shared_ptr<Task> Add(Task::Function function) {
         return add(std::move(function));
     }
+    /// @brief 让出执行权。
     bool Yield(const std::shared_ptr<Task>& task) { return yield(task); }
+    /// @brief 挂起当前执行流。
     bool Park(const std::shared_ptr<Task>& task) { return park(task); }
+    /// @brief 唤醒。
     bool Wake(const std::shared_ptr<Task>& task) { return wake(task); }
+    /// @brief 通知/唤醒 OrCancel。
     bool WakeOrCancel(const std::shared_ptr<Task>& task) {
         return wake_or_cancel(task);
     }
+    /// @brief 请求取消。
     bool Cancel(const std::shared_ptr<Task>& task) { return cancel(task); }
 
     /**
@@ -1234,15 +1321,19 @@ public:
     std::size_t ForceWakeIdle() noexcept;
 
     // 返回 sysmon 线程是否正在运行，便于部署自检和测试。
+    /// @brief 返回系统监控线程是否运行。
     bool sysmon_running() const noexcept;
     // 每次监控周期都会递增，即使调度器互斥量正被高负载路径占用。
     // 该计数只用于活性观测，不参与调度决策。
     std::uint64_t sysmon_pass_count() const noexcept;
+    /// @brief 返回调度器指标快照。
     SchedulerMetrics metrics() const noexcept;
+    /// @brief 返回系统监控线程是否正在运行。
     bool SysmonRunning() const noexcept { return sysmon_running(); }
     std::uint64_t SysmonPassCount() const noexcept {
         return sysmon_pass_count();
     }
+    /// @brief 返回调度器指标快照。
     SchedulerMetrics Metrics() const noexcept { return metrics(); }
 
     // 返回当前线程正在执行的任务（若有）。这些值只用于观测，不参与所有权。
@@ -1251,6 +1342,7 @@ public:
     /// @details 相比 `current_task()` 不复制 shared_ptr、不做原子引用计数，
     ///          适合加锁热路径上的诊断读取；可能返回 nullptr。
     static Task* current_task_ptr() noexcept;
+    /// @brief 返回当前调度器。
     static Scheduler* current_scheduler() noexcept;
     /**
      * @brief 绑定/读取当前调度器上的 IOManager 不透明指针。
@@ -1261,14 +1353,19 @@ public:
     void set_io_manager(void* manager) noexcept {
         m_io_manager.store(manager, std::memory_order_release);
     }
+    /// @brief 返回当前 IOManager。
     void* io_manager() const noexcept {
         return m_io_manager.load(std::memory_order_acquire);
     }
+    /// @brief 返回当前 M id。
     static MId current_machine_id() noexcept;
+    /// @brief 返回当前 P id。
     static PId current_processor_id() noexcept;
     // 供拦截器和嵌入方在受管 G 中调用原生阻塞 API 时显式标记。一般代码
     // 优先使用 RAII 形式的 BlockingRegion。
+    /// @brief 进入阻塞区段，通知系统监控。
     static bool enter_blocking() noexcept;
+    /// @brief 离开阻塞区段。
     static void leave_blocking() noexcept;
     /**
      * @brief 当前线程是否已用 `BlockingRegion` 声明「这里阻塞是有意的」。
@@ -1279,7 +1376,9 @@ public:
      * @return 处于任何 BlockingRegion 内（含嵌套）返回 true。
      */
     static bool InBlockingRegion() noexcept;
+    /// @brief 返回当前线程所在 M 的 id。
     static MId CurrentMachineId() noexcept { return current_machine_id(); }
+    /// @brief 返回当前线程所在 P 的 id。
     static PId CurrentProcessorId() noexcept { return current_processor_id(); }
 
 private:

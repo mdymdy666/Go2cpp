@@ -72,7 +72,9 @@ struct WebSocketResult {
     WebSocketError error{WebSocketError::None};
     int system_error{0};
     std::string message;
+    /// @brief 返回本次 WebSocket 操作是否成功。
     bool ok() const noexcept { return error == WebSocketError::None; }
+    /// @brief 构造一个成功的空结果。
     static WebSocketResult success() { return {}; }
 };
 
@@ -80,6 +82,7 @@ struct WebSocketResult {
 struct WebSocketMessage {
     WebSocketOpcode opcode{WebSocketOpcode::Text};
     std::string payload;
+    /// @brief 返回该帧是否为文本帧。
     bool text() const noexcept { return opcode == WebSocketOpcode::Text; }
 };
 
@@ -227,7 +230,9 @@ public:
      */
     WebSocketResult close(std::uint16_t code = 1000, std::string_view reason = {});
 
+    /// @brief 返回本端角色（客户端/服务端）。
     WebSocketRole role() const noexcept { return m_role; }
+    /// @brief 返回连接是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
     Socket::Ptr socket() const noexcept { return m_socket; }
 

@@ -120,16 +120,21 @@ class SyntheticCapture final : public VideoSource {
    public:
     SyntheticCapture(int width, int height, SyntheticPattern pattern);
 
+    /// @brief 采集一帧画面；成功返回 true。
     bool Capture(VideoFrame* out) override;
+    /// @brief 返回画面宽度。
     int width() const noexcept override {
         return m_width;
     }
+    /// @brief 返回画面高度。
     int height() const noexcept override {
         return m_height;
     }
+    /// @brief 返回名称。
     const char* name() const noexcept override {
         return "synthetic";
     }
+    /// @brief 返回是否可用。
     bool available() const noexcept override {
         return true;
     }

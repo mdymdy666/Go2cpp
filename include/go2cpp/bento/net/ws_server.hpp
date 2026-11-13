@@ -111,8 +111,11 @@ struct WsServerResult {
     int system_error{0};
     std::string message;
 
+    /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return error == WsServerError::None; }
+    /// @brief 构造一个成功的空结果。
     static WsServerResult Success() { return {}; }
+    /// @brief 构造一个失败结果。
     static WsServerResult Failure(WsServerError error, std::string message,
                                   int system_error = 0);
 };
@@ -313,6 +316,7 @@ public:
      */
     void Stop() noexcept;
 
+    /// @brief 判断 Running 是否成立。
     bool IsRunning() const noexcept { return m_running.load(std::memory_order_acquire); }
 
     /// 是否处于「已请求停止但尚未返回」的窗口；handler 可据此提前退出。
@@ -332,6 +336,7 @@ public:
     /// 统计快照；各项独立原子读取。
     WsServerStats Stats() const noexcept;
 
+    /// @brief 返回配置。
     const WsServerConfig& config() const noexcept { return m_config; }
 
 private:

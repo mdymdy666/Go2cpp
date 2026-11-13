@@ -146,6 +146,7 @@ public:
 
     streams::ReadResult Read(char* data, std::size_t size) override;
     streams::WriteResult Write(const char* data, std::size_t size) override;
+    /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
 
     /// 流 id（服务端分配）。
@@ -215,6 +216,7 @@ public:
     /// 新流回调；在**接收线程**里调用，实现必须立即返回（例如起一条工作线程）。
     using OnOpen = std::function<void(MuxStream::Ptr)>;
 
+    /// @brief 创建实例。
     static Ptr Create(TcpConn::Ptr conn, MuxConfig config);
 
     ~MuxSession();
@@ -341,6 +343,7 @@ public:
     /// `Shutdown` + join 线程；幂等，析构时自动调用。
     void Stop();
 
+    /// @brief 返回复用连接是否存活。
     bool alive() const noexcept { return m_alive.load(std::memory_order_acquire); }
 
     /// 底层控制连接（按值返回：`DetachConn()` 会并发清空 `m_conn`）。

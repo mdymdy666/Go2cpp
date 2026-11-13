@@ -75,6 +75,7 @@ public:
     bool Connect(const Endpoint& remote, std::chrono::milliseconds timeout,
                  std::string* error = nullptr);
 
+    /// @brief 返回是否已连接。
     bool connected() const noexcept;
 
     /// 发送全部字节；失败返回 false。

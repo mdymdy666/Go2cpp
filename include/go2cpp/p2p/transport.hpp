@@ -95,10 +95,14 @@ public:
     /// 创建 socket、设置缓冲区并 bind；成功后可收发。
     bool Start(std::string* error = nullptr);
 
+    /// @brief 发送数据。
     bool SendTo(const Endpoint& destination, const void* data, std::size_t length) override;
+    /// @brief 接收数据。
     int RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
                  std::chrono::milliseconds timeout) override;
+    /// @brief 返回本地端点。
     Endpoint LocalEndpoint() const override;
+    /// @brief 设置/写入 ReceiveBufferSize。
     bool SetReceiveBufferSize(std::size_t bytes) override;
 
     /**
@@ -120,7 +124,9 @@ public:
      */
     void Stop() noexcept;
 
+    /// @brief 返回持有的 fd。
     int fd() const noexcept { return m_fd; }
+    /// @brief 返回是否已启动。
     bool started() const noexcept { return m_fd >= 0; }
 
 private:

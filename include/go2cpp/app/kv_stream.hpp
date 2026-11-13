@@ -116,7 +116,9 @@ class KvProducer final : public FrameProducer {
                std::size_t small_value_limit = kDefaultSmallValueLimit,
                KvMode forced_mode = KvMode::kSingle);
 
+    /// @brief 生产一个元素；失败返回 false。
     bool Produce(std::uint32_t max_payload, Frame* out) override;
+    /// @brief 返回是否已完成。
     bool done() const override { return m_done; }
     std::uint64_t produced_bytes() const override { return m_produced_bytes; }
 
