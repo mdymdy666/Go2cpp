@@ -29,16 +29,29 @@
  *          | 2    | seq    | u16  | 包序号（回绕）                  |
  *          | 4    | ts     | u32  | 时间戳（源采样率时钟，见下）      |
  *          | 8    | ssrc   | u32  | 同步源                         |
- *          | 12   | frag   | u16  | 分片序号（本项目扩展，0 起）      |
- *          | 14   | total  | u16  | 分片总数（1 表示不分片）           |
- *          | 16   | data   | ...  | 编码负载                        |
+ *          | 12   | data   | ...  | 编码负载（新格式；无私有头）      |
  *
- *          `frag/total` 是**本项目扩展**，且**总是存在**（每个 RTP 负载前 4 字节）：
- *          音频帧可能超过 1188B（例如 20ms@48kHz 双声道 s16le = 3840B），需要分片
- *          并让接收端无歧义地按 timestamp 重组。缺这 4 字节、或字段非法的包一律
- *          记 `malformed` 丢弃 —— 不做「裸包启发式识别」，避免把标准 Opus 负载的
- *          前 4 字节误判成合法分片头。与标准 RTP 互通需要在网关侧剥离/补齐该扩展，
- *          见 `docs/modules/media-audio.md` §6。
+ *          ### 新格式（默认，G15）
+ *
+ *          负载**直接**是编码数据，**没有**私有分片头；seq/timestamp/ssrc 全部走
+ *          RTP 固定头（RFC 7587 的 Opus 动态 PT 96–127，默认
+ *          `kAudioStandardPayloadType = 96`）。一帧超过单包上限（1188B）时按
+ *          `max_payload` 切块，**M 位只在最后一包为 1**：接收端按
+ *          `(ssrc, timestamp)` 分组、以 M=1 与连续 seq 判定帧尾后按 seq 拼接。
+ *          M 位是 RFC 3550 头内的标准字段，不占负载字节，因此标准 RTP 解码器
+ *          看到的始终是纯编码负载（Opus 单帧 ≤1275B，超过单包上限时拆 2 片；
+ *          PCM 大帧最多 7 片）。
+ *          注意：标准 RTP 头没有「分片总数」，重组假定帧尾到达时前面的片已按序
+ *          到达（真实链路先经抖动缓冲按 seq 重排）；旧格式带 total，能容忍任意
+ *          乱序。帧尾先到的极端乱序不在标准格式的支持范围内。
+ *
+ *          ### 旧格式（仅兼容读取）
+ *
+ *          历史实现（G15 之前）在每个负载前写 4 字节 `[u16 frag][u16 total]`。
+ *          旧包用 **PT=111**（`kAudioLegacyPayloadType`，历史 Opus 默认 PT）标识，
+ *          接收端据此走旧解析路径；新发送路径不再写这 4 字节、也不再使用 PT=111。
+ *          用 PT 而非「负载首字节魔数」区分，是因为标准 Opus 负载任意字节都合法，
+ *          魔数会误判；缺这 4 字节或字段非法的 PT=111 包仍记 `malformed`。
  *
  *          ## 时间戳口径
  *
@@ -99,7 +112,9 @@ const char* AudioCodecName(AudioCodec codec) noexcept;
 /// @brief 从字符串解析（"opus"/"pcmu"/"pcma"/"pcm"）。
 bool ParseAudioCodec(const char* text, AudioCodec* out) noexcept;
 
-/// @brief RTP 动态负载类型约定（Opus 111、PCMU 0、PCMA 8、L16 96）。
+/// @brief RTP 负载类型约定（Opus 111、PCMU 0、PCMA 8、L16 96）。
+/// @details 111 是历史私有分片格式的 PT（G15 兼容读取用）；新标准发送路径在
+///          `AudioSession` 中把 Opus 的 111 映射为 `kAudioStandardPayloadType`。
 std::uint8_t DefaultAudioPayloadType(AudioCodec codec) noexcept;
 
 /// @brief 音频格式（采样率/声道/采样格式/每包帧数）。
@@ -384,10 +399,11 @@ struct RtpHeader {
     static constexpr std::size_t kBytes = 12;
     /// 协议版本。
     static constexpr std::uint8_t kVersion = 2;
-    /// 单包负载上限（1200 MTU − 12B RTP 头 − 4B 分片头）。
+    /// 单包负载上限（1200 MTU − 12B RTP 头；旧格式再扣 4B 分片头）。
     static constexpr std::size_t kMaxPayloadBytes = 1188;
 
-    std::uint8_t payload_type = 111;  ///< 负载类型（7 bit）。
+    /// 负载类型（7 bit）。默认 111 是旧格式 PT；标准发送应显式用 96。
+    std::uint8_t payload_type = 111;
     bool marker = false;              ///< M 位（本实现用于「帧最后一片」）。
     std::uint16_t sequence = 0;       ///< 序号。
     std::uint32_t timestamp = 0;      ///< 时间戳（源采样率时钟）。
@@ -400,8 +416,30 @@ void EncodeRtpHeader(const RtpHeader& header, std::uint8_t* out) noexcept;
 /// @brief 解析 RTP 头；版本不符/长度不足/PT 越界返回 false。
 bool DecodeRtpHeader(const std::uint8_t* data, std::size_t bytes, RtpHeader* out) noexcept;
 
-/// @brief 分片头字节数（frag u16 + total u16）。
+/// @brief 旧版私有分片头字节数（frag u16 + total u16）。
+/// @details 仅供**兼容读取**历史包；新发送路径不再写这 4 字节（G15）。
 inline constexpr std::size_t kAudioFragmentHeaderBytes = 4;
+
+/// @brief 旧版私有分片格式的负载类型：历史实现里 Opus 的默认 PT。
+/// @details 接收端见到该 PT 时按「12B RTP 头 + 4B 私有分片头 + 数据」解析；
+///          新发送路径改用 `kAudioStandardPayloadType`，不再产生该 PT 的包。
+///          不用「负载首字节魔数」区分：标准 Opus 负载任意字节都合法，魔数会误判。
+inline constexpr std::uint8_t kAudioLegacyPayloadType = 111;
+
+/// @brief 新标准 RTP 格式的默认负载类型（RFC 7587 Opus 动态 PT，96–127）。
+/// @details 负载不带私有头；seq/timestamp/ssrc 全走 12B RTP 固定头。
+inline constexpr std::uint8_t kAudioStandardPayloadType = 96;
+
+/// @brief 该 PT 是否按旧版 4B 分片头解析（其余 PT 一律按标准 RTP 负载解析）。
+inline constexpr bool IsLegacyAudioPayloadType(std::uint8_t payload_type) noexcept {
+    return payload_type == kAudioLegacyPayloadType;
+}
+
+/// @brief 单包负载的发送格式（G15）。
+enum class AudioPacketFormat : std::uint8_t {
+    kStandardRtp = 0,    ///< 标准 RTP：负载无私有头，M 位标记帧尾（新发送默认）。
+    kLegacyFragment = 1  ///< 旧版 4B 分片头（仅兼容/测试；新发送不再使用）。
+};
 
 /// @brief 一个 RTP 包（固定容量负载，避免每包一次堆分配）。
 struct AudioRtpPacket {
@@ -420,22 +458,26 @@ struct AudioRtpPacket {
     }
 };
 
-/// @brief 将编码负载切成 RTP 分片。
-/// @details 分片头 `[u16 frag_index][u16 frag_total]` 写在每个 RTP 负载之前；
-///          单包（`bytes <= max_payload - 4`）时 total=1、index=0。
+/// @brief 将编码负载切成 RTP 包（默认标准 RTP，无私有分片头）。
+/// @details 标准格式：每个 RTP 包的负载都是纯数据，M 位只在最后一包置 1；
+///          旧格式（`AudioPacketFormat::kLegacyFragment`）仍写
+///          `[u16 frag_index][u16 frag_total]`，仅供兼容测试与旧对端模拟。
 class AudioRtpPacketizer {
    public:
     /// @param ssrc 同步源。
-    /// @param payload_type 负载类型（0..127）。
+    /// @param payload_type 负载类型（0..127）；标准格式应取 96–127 且避开
+    ///        `kAudioLegacyPayloadType`，旧格式固定用 111。
     /// @param initial_sequence 起始序号。
-    /// @param max_payload 单包负载上限（默认 1188；不得小于 5）。
+    /// @param max_payload 单包负载上限（默认 1188；旧格式需 > 4）。
+    /// @param format 线格式；默认标准 RTP（无私有头）。旧格式仅用于兼容测试。
     AudioRtpPacketizer(std::uint32_t ssrc, std::uint8_t payload_type,
                        std::uint16_t initial_sequence = 0,
-                       std::size_t max_payload = RtpHeader::kMaxPayloadBytes);
+                       std::size_t max_payload = RtpHeader::kMaxPayloadBytes,
+                       AudioPacketFormat format = AudioPacketFormat::kStandardRtp);
 
     /// @brief 打包一段编码负载。
     /// @param payload 负载指针（可为空，仅当 bytes==0）。
-    /// @param bytes 负载字节数（0 也允许，生成一个空分片）。
+    /// @param bytes 负载字节数（0 也允许，生成一个空包）。
     /// @param timestamp 时间戳。
     /// @param out 输出分片（会被 append；调用方应 `clear()` 后复用）。
     /// @return 分片数；负载超上限（> `kMaxAudioPayloadBytes`）返回 0。
@@ -460,11 +502,17 @@ class AudioRtpPacketizer {
         return m_max_payload;
     }
 
+    /// @brief 线格式（标准 RTP / 旧版 4B 分片头）。
+    AudioPacketFormat format() const noexcept {
+        return m_format;
+    }
+
    private:
     std::uint32_t m_ssrc;
     std::uint8_t m_payload_type;
     std::uint16_t m_sequence;
     std::size_t m_max_payload;
+    AudioPacketFormat m_format;
     std::uint64_t m_packets = 0;
 };
 
@@ -478,7 +526,10 @@ struct ReassembledAudio {
     std::vector<std::uint8_t> payload;   ///< 拼接后的编码负载。
 };
 
-/// @brief 把同一 timestamp 的分片拼回完整负载。
+/// @brief 把同一 timestamp 的包拼回完整负载；按 PT 自动分流新旧线格式。
+/// @details `payload_type == kAudioLegacyPayloadType` 走旧版 4B 分片头解析，
+///          其余 PT（含标准 Opus 96）走标准 RTP：无私有头、M 位标记帧尾、
+///          按 seq 连续段判定完整。两条路径共用同一待重组表与统计字段。
 class AudioRtpReassembler {
    public:
     /// @brief 重组配置。
@@ -494,7 +545,7 @@ class AudioRtpReassembler {
     /// @brief 使用指定配置构造。
     explicit AudioRtpReassembler(const Config& config);
 
-    /// @brief 喂一个 RTP 包。
+    /// @brief 喂一个 RTP 包（按 `header.payload_type` 分流新旧格式）。
     /// @param complete 已完整的帧（按 timestamp 升序追加）。
     /// @param now_ms 单调毫秒时钟。
     void Push(const AudioRtpPacket& packet, std::uint64_t now_ms,
@@ -527,15 +578,24 @@ class AudioRtpReassembler {
     struct Pending {
         std::uint32_t timestamp = 0;
         std::uint32_t ssrc = 0;
-        std::uint16_t total = 0;
+        bool standard = false;          ///< true = 标准 RTP（无私有头）。
+        bool marker_seen = false;       ///< 标准：已收到 M=1 的帧尾包。
+        std::uint16_t marker_seq = 0;   ///< 标准：帧尾包序号。
+        std::uint16_t total = 0;        ///< 旧：分片总数；标准：已收片数。
         std::uint16_t received = 0;
         std::uint16_t first_sequence = 0;
         std::uint64_t first_arrival_ms = 0;
+        std::vector<std::uint16_t> seqs;             ///< 标准：已收序号（到达序）。
         std::vector<std::vector<std::uint8_t>> fragments;
-        std::vector<bool> present;
+        std::vector<bool> present;                   ///< 旧：index 位图。
     };
 
+    void PushLegacy(const AudioRtpPacket& packet, std::uint64_t now_ms,
+                    std::vector<ReassembledAudio>* complete);
+    void PushStandard(const AudioRtpPacket& packet, std::uint64_t now_ms,
+                      std::vector<ReassembledAudio>* complete);
     bool Finish(const Pending& pending, ReassembledAudio* out) const;
+    bool FinishStandard(const Pending& pending, ReassembledAudio* out) const;
     void DropOldest();
 
     Config m_config;

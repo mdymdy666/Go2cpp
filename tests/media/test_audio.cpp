@@ -1,7 +1,8 @@
 /**
  * @file test_audio.cpp
  * @brief 音频链路测试：格式/帧、G.711（穷举 + SNR）、PCM 1e5 帧逐字节一致、
- *        Opus（dlopen）往返与 PLC、RTP 头/分片/重组（乱序/丢片/重复/超时）、
+ *        Opus（dlopen）往返与 PLC、RTP 头/标准 RTP 与旧 4B 分片头兼容、
+ *        分片/重组（乱序/丢片/重复/超时）、
  *        抖动缓冲（乱序/丢包/自适应/序号回绕）、UDP 回环、端到端会话、
  *        PulseAudio 真实采集/播放 smoke、以及 >=1e7 的吞吐压测。
  * @details 与 `tests/media/test_transport.cpp` 同一套 `media_test_util.hpp`
@@ -482,7 +483,10 @@ void TestPacketizeReassemble() {
         payload[i] = static_cast<std::uint8_t>((i * 31U) & 0xFFU);
     }
 
-    AudioRtpPacketizer packetizer(0x11223344U, 111, 100);
+    // G15：私有 4B 分片头只保留在旧格式路径，用于兼容历史对端。
+    AudioRtpPacketizer packetizer(0x11223344U, kAudioLegacyPayloadType, 100,
+                                  RtpHeader::kMaxPayloadBytes,
+                                  AudioPacketFormat::kLegacyFragment);
     std::vector<AudioRtpPacket> packets;
 
     // 单包（882 + 4 头 = 886 <= 1188）。
@@ -584,6 +588,7 @@ void TestPacketizeReassemble() {
         AudioRtpReassembler reassembler;
         std::vector<ReassembledAudio> complete;
         AudioRtpPacket packet;
+        packet.header.payload_type = kAudioLegacyPayloadType;
         packet.header.timestamp = 1;
         packet.payload_bytes = 2;
         reassembler.Push(packet, 0, &complete);
@@ -596,6 +601,340 @@ void TestPacketizeReassemble() {
         MEDIA_CHECK_EQ(reassembler.malformed(), 2U);
         MEDIA_CHECK_EQ(complete.size(), 0U);
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// 6b. G15：标准 RTP（去掉 4B 私有分片头）与旧格式兼容
+// ---------------------------------------------------------------------------
+
+/// @brief 生成可重复的测试负载（第 0 字节固定为 first，其余线性填充）。
+std::vector<std::uint8_t> MakePayload(std::size_t bytes, std::uint8_t first = 0x5A) {
+    std::vector<std::uint8_t> payload(bytes);
+    for (std::size_t i = 0; i < bytes; ++i) {
+        payload[i] = i == 0 ? first : static_cast<std::uint8_t>((i * 37U + 11U) & 0xFFU);
+    }
+    return payload;
+}
+
+/// @brief 依次喂包并返回完成的帧（顺序由调用方决定）。
+std::vector<ReassembledAudio> FeedReassembler(AudioRtpReassembler* reassembler,
+                                              const std::vector<AudioRtpPacket>& packets,
+                                              std::uint64_t now_ms = 0) {
+    std::vector<ReassembledAudio> complete;
+    for (const AudioRtpPacket& packet : packets) {
+        reassembler->Push(packet, now_ms, &complete);
+    }
+    return complete;
+}
+
+/// @brief ① 新格式打包 -> 解包 round-trip（payload/seq/ts/ssrc 全对）。
+void TestStandardRtpRoundTrip() {
+    std::printf("[TEST] standard rtp round-trip\n");
+    const std::uint8_t pt = kAudioStandardPayloadType;
+    MEDIA_CHECK(pt >= 96 && pt <= 127);
+    MEDIA_CHECK(!IsLegacyAudioPayloadType(pt));
+    const std::uint32_t ssrc = 0x0A0B0C0DU;
+    // 起始 seq=0xFFFF 覆盖回绕；timestamp 取 0xFFFFFFFF 覆盖全 1。
+    AudioRtpPacketizer packetizer(ssrc, pt, 0xFFFFU);
+    MEDIA_CHECK(packetizer.format() == AudioPacketFormat::kStandardRtp);
+    MEDIA_CHECK_EQ(packetizer.max_payload(), RtpHeader::kMaxPayloadBytes);
+
+    // 单包 882B：负载首 4 字节刻意构造成旧分片头 [0,0,0,1]，标准路径不得剥掉。
+    std::vector<std::uint8_t> payload = MakePayload(882, 0x00);
+    payload[0] = 0x00;
+    payload[1] = 0x00;
+    payload[2] = 0x00;
+    payload[3] = 0x01;
+    const std::uint32_t timestamp = 0xFFFFFFFFU;
+    std::vector<AudioRtpPacket> packets;
+    MEDIA_CHECK_EQ(packetizer.Packetize(payload.data(), payload.size(), timestamp, &packets), 1);
+    MEDIA_CHECK_EQ(packets.size(), 1U);
+    // 关键：负载字节数 == 原始负载（旧格式会多 4B）；无私有头。
+    MEDIA_CHECK_EQ(packets[0].payload_bytes, static_cast<std::uint16_t>(payload.size()));
+    MEDIA_CHECK_EQ(packets[0].payload[0], 0x00U);
+    MEDIA_CHECK_EQ(packets[0].payload[1], 0x00U);
+    MEDIA_CHECK_EQ(packets[0].payload[2], 0x00U);
+    MEDIA_CHECK_EQ(packets[0].payload[3], 0x01U);
+    MEDIA_CHECK_EQ(packets[0].header.sequence, 0xFFFFU);
+    MEDIA_CHECK_EQ(packets[0].header.timestamp, timestamp);
+    MEDIA_CHECK_EQ(packets[0].header.ssrc, ssrc);
+    MEDIA_CHECK_EQ(packets[0].header.payload_type, pt);
+    MEDIA_CHECK(packets[0].header.marker);
+
+    AudioRtpReassembler reassembler;
+    const std::vector<ReassembledAudio> complete = FeedReassembler(&reassembler, packets);
+    MEDIA_CHECK_EQ(complete.size(), 1U);
+    if (!complete.empty()) {
+        MEDIA_CHECK_EQ(complete[0].timestamp, timestamp);
+        MEDIA_CHECK_EQ(complete[0].ssrc, ssrc);
+        MEDIA_CHECK_EQ(complete[0].first_sequence, 0xFFFFU);
+        MEDIA_CHECK_EQ(complete[0].fragments, 1);
+        MEDIA_CHECK_EQ(complete[0].payload.size(), payload.size());
+        MEDIA_CHECK(complete[0].payload == payload);
+    }
+    MEDIA_CHECK_EQ(reassembler.completed(), 1U);
+    MEDIA_CHECK_EQ(reassembler.fragments(), 1U);
+    MEDIA_CHECK_EQ(reassembler.malformed(), 0U);
+
+    // 多包：8192B -> 7 片（每片 <= 1188B）；逐片校验 seq/ts/ssrc/PT/M 位。
+    std::vector<std::uint8_t> large = MakePayload(kMaxAudioPayloadBytes, 0x00);
+    large[0] = 0x00;
+    large[1] = 0x00;
+    large[2] = 0x00;
+    large[3] = 0x01;
+    packets.clear();
+    MEDIA_CHECK_EQ(packetizer.Packetize(large.data(), large.size(), 0x12345678U, &packets), 7);
+    MEDIA_CHECK_EQ(packets.size(), 7U);
+    std::uint16_t expected_sequence = 0;  // 0xFFFF 之后回绕到 0
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        MEDIA_CHECK_EQ(packets[i].header.sequence, expected_sequence);
+        expected_sequence = static_cast<std::uint16_t>(expected_sequence + 1U);
+        MEDIA_CHECK_EQ(packets[i].header.timestamp, 0x12345678U);
+        MEDIA_CHECK_EQ(packets[i].header.ssrc, ssrc);
+        MEDIA_CHECK_EQ(packets[i].header.payload_type, pt);
+        MEDIA_CHECK_EQ(packets[i].header.marker, i + 1 == packets.size());
+        MEDIA_CHECK(packets[i].payload_bytes > 0U);
+        MEDIA_CHECK(packets[i].payload_bytes <= RtpHeader::kMaxPayloadBytes);
+        if (i == 0) {
+            MEDIA_CHECK_EQ(packets[0].payload[0], large[0]);
+            MEDIA_CHECK_EQ(packets[0].payload[3], large[3]);
+        }
+    }
+
+    // 乱序喂入：交换中间两片（帧尾仍最后到达），按 seq 拼回。
+    // 标准 RTP 没有分片总数，帧尾先到的极端乱序依赖 jitter buffer 先重排；
+    // 完全倒序不作为支持范围（旧格式有 total，才支持任意乱序）。
+    std::vector<AudioRtpPacket> shuffled = packets;
+    std::swap(shuffled[2], shuffled[3]);
+    AudioRtpReassembler reassembler2;
+    const std::vector<ReassembledAudio> complete2 = FeedReassembler(&reassembler2, shuffled);
+    MEDIA_CHECK_EQ(complete2.size(), 1U);
+    if (!complete2.empty()) {
+        MEDIA_CHECK_EQ(complete2[0].payload.size(), large.size());
+        MEDIA_CHECK(complete2[0].payload == large);
+        MEDIA_CHECK_EQ(complete2[0].fragments, 7);
+        MEDIA_CHECK_EQ(complete2[0].first_sequence, packets.front().header.sequence);
+    }
+
+    // 标准格式缺片：丢中间一片 -> 不完成，超时计 incomplete。
+    {
+        AudioRtpReassembler::Config config;
+        config.timeout_ms = 10;
+        AudioRtpReassembler lossy(config);
+        packets.clear();
+        packetizer.Packetize(large.data(), large.size(), 0x22223333U, &packets);
+        std::vector<ReassembledAudio> none;
+        for (std::size_t i = 0; i < packets.size(); ++i) {
+            if (i == 3) {
+                continue;
+            }
+            lossy.Push(packets[i], 200, &none);
+        }
+        MEDIA_CHECK_EQ(none.size(), 0U);
+        lossy.OnTimer(500);
+        MEDIA_CHECK_EQ(lossy.incomplete(), 1U);
+    }
+}
+
+/// @brief ② 旧格式（4B 私有分片头）仍能解：本端打包 + 手工构造成对端旧包。
+void TestLegacyRtpStillParses() {
+    std::printf("[TEST] legacy 4B fragment header\n");
+    const std::uint32_t ssrc = 0x11223344U;
+    AudioRtpPacketizer packetizer(ssrc, kAudioLegacyPayloadType, 100,
+                                  RtpHeader::kMaxPayloadBytes,
+                                  AudioPacketFormat::kLegacyFragment);
+    MEDIA_CHECK(packetizer.format() == AudioPacketFormat::kLegacyFragment);
+
+    const std::vector<std::uint8_t> payload = MakePayload(2000, 0x9A);
+    std::vector<AudioRtpPacket> packets;
+    MEDIA_CHECK_EQ(packetizer.Packetize(payload.data(), payload.size(), 4410, &packets), 2);
+    MEDIA_CHECK_EQ(packets.size(), 2U);
+    // 每片前 4B = [u16 index][u16 total]。
+    MEDIA_CHECK_EQ(packets[0].payload[0], 0U);
+    MEDIA_CHECK_EQ(packets[0].payload[1], 0U);
+    MEDIA_CHECK_EQ(packets[0].payload[2], 0U);
+    MEDIA_CHECK_EQ(packets[0].payload[3], 2U);
+    MEDIA_CHECK_EQ(packets[1].payload[0], 0U);
+    MEDIA_CHECK_EQ(packets[1].payload[1], 1U);
+    MEDIA_CHECK_EQ(packets[1].payload[2], 0U);
+    MEDIA_CHECK_EQ(packets[1].payload[3], 2U);
+    MEDIA_CHECK_EQ(packets[0].payload_bytes, 1188U);
+    MEDIA_CHECK_EQ(packets[1].header.payload_type, kAudioLegacyPayloadType);
+
+    AudioRtpReassembler reassembler;
+    const std::vector<ReassembledAudio> complete = FeedReassembler(&reassembler, packets);
+    MEDIA_CHECK_EQ(complete.size(), 1U);
+    if (!complete.empty()) {
+        MEDIA_CHECK(complete[0].payload == payload);
+        MEDIA_CHECK_EQ(complete[0].fragments, 2);
+    }
+    MEDIA_CHECK_EQ(reassembler.malformed(), 0U);
+
+    // 手工构造「历史对端」旧包：12B RTP 头 + 4B 头 + 数据，不经过 Packetizer。
+    const std::vector<std::uint8_t> small = MakePayload(300, 0x42);
+    AudioRtpPacket manual;
+    manual.header.payload_type = kAudioLegacyPayloadType;
+    manual.header.sequence = 7;
+    manual.header.timestamp = 1234;
+    manual.header.ssrc = ssrc;
+    manual.header.marker = true;
+    manual.payload[0] = 0;
+    manual.payload[1] = 0;
+    manual.payload[2] = 0;
+    manual.payload[3] = 1;
+    std::memcpy(manual.payload.data() + kAudioFragmentHeaderBytes, small.data(), small.size());
+    manual.payload_bytes = static_cast<std::uint16_t>(kAudioFragmentHeaderBytes + small.size());
+    AudioRtpReassembler manual_reassembler;
+    const std::vector<ReassembledAudio> manual_complete =
+        FeedReassembler(&manual_reassembler, {manual});
+    MEDIA_CHECK_EQ(manual_complete.size(), 1U);
+    if (!manual_complete.empty()) {
+        MEDIA_CHECK(manual_complete[0].payload == small);
+        MEDIA_CHECK_EQ(manual_complete[0].timestamp, 1234U);
+        MEDIA_CHECK_EQ(manual_complete[0].first_sequence, 7U);
+    }
+
+    // 旧格式坏包：负载不足 4B、total=0 仍计 malformed。
+    AudioRtpReassembler bad_reassembler;
+    std::vector<ReassembledAudio> none;
+    AudioRtpPacket bad;
+    bad.header.payload_type = kAudioLegacyPayloadType;
+    bad.payload_bytes = 2;
+    bad_reassembler.Push(bad, 0, &none);
+    bad.payload_bytes = 6;
+    bad.payload[0] = 0;
+    bad.payload[1] = 1;
+    bad.payload[2] = 0;
+    bad.payload[3] = 0;  // total = 0
+    bad_reassembler.Push(bad, 0, &none);
+    MEDIA_CHECK_EQ(bad_reassembler.malformed(), 2U);
+    MEDIA_CHECK_EQ(none.size(), 0U);
+}
+
+/// @brief ③ PT 区分正确：同一负载内容在 PT=96 时保留、PT=111 时剥头，互不混淆。
+void TestPayloadTypeDisambiguation() {
+    std::printf("[TEST] payload type disambiguation\n");
+    MEDIA_CHECK(IsLegacyAudioPayloadType(kAudioLegacyPayloadType));
+    MEDIA_CHECK(!IsLegacyAudioPayloadType(kAudioStandardPayloadType));
+    MEDIA_CHECK(!IsLegacyAudioPayloadType(0));
+    MEDIA_CHECK(!IsLegacyAudioPayloadType(8));
+    MEDIA_CHECK(!IsLegacyAudioPayloadType(127));
+
+    // 负载首 4B 故意是合法旧头 [frag=0,total=1]：两种 PT 必须得到不同线格式。
+    std::vector<std::uint8_t> payload = MakePayload(882, 0x00);
+    payload[0] = 0x00;
+    payload[1] = 0x00;
+    payload[2] = 0x00;
+    payload[3] = 0x01;
+    AudioRtpPacketizer standard(0xAAU, kAudioStandardPayloadType, 10);
+    AudioRtpPacketizer legacy(0xAAU, kAudioLegacyPayloadType, 20,
+                              RtpHeader::kMaxPayloadBytes,
+                              AudioPacketFormat::kLegacyFragment);
+    std::vector<AudioRtpPacket> standard_packets;
+    std::vector<AudioRtpPacket> legacy_packets;
+    MEDIA_CHECK_EQ(standard.Packetize(payload.data(), payload.size(), 100, &standard_packets), 1);
+    MEDIA_CHECK_EQ(legacy.Packetize(payload.data(), payload.size(), 200, &legacy_packets), 1);
+    // 同样 882B 输入：标准 882B，旧格式 886B（多 4B）。
+    MEDIA_CHECK_EQ(standard_packets[0].payload_bytes, 882U);
+    MEDIA_CHECK_EQ(legacy_packets[0].payload_bytes, 886U);
+
+    AudioRtpReassembler standard_reassembler;
+    AudioRtpReassembler legacy_reassembler;
+    const std::vector<ReassembledAudio> standard_out =
+        FeedReassembler(&standard_reassembler, standard_packets);
+    const std::vector<ReassembledAudio> legacy_out =
+        FeedReassembler(&legacy_reassembler, legacy_packets);
+    // 两条路径都还原出同一份原始 882B（README：前 4B 只被旧路径剥掉一次）。
+    MEDIA_CHECK_EQ(standard_out.size(), 1U);
+    MEDIA_CHECK_EQ(legacy_out.size(), 1U);
+    if (!standard_out.empty()) {
+        MEDIA_CHECK_EQ(standard_out[0].payload.size(), payload.size());
+        MEDIA_CHECK(standard_out[0].payload == payload);
+    }
+    if (!legacy_out.empty()) {
+        MEDIA_CHECK_EQ(legacy_out[0].payload.size(), payload.size());
+        MEDIA_CHECK(legacy_out[0].payload == payload);
+    }
+
+    // 标准负载（无私有头）如果被错标成旧 PT，应按旧头语义被剥 4B —— 说明区分
+    // 只由 PT 决定，不会因为「内容像头」而把标准包当旧包。
+    AudioRtpPacket mislabeled = standard_packets[0];
+    mislabeled.header.payload_type = kAudioLegacyPayloadType;
+    AudioRtpReassembler mislabeled_reassembler;
+    const std::vector<ReassembledAudio> mislabeled_out =
+        FeedReassembler(&mislabeled_reassembler, {mislabeled});
+    MEDIA_CHECK_EQ(mislabeled_out.size(), 1U);
+    if (!mislabeled_out.empty()) {
+        MEDIA_CHECK_EQ(mislabeled_out[0].payload.size(), payload.size() - kAudioFragmentHeaderBytes);
+    }
+}
+
+/// @brief ④ 边界：空 payload、Opus 最大 1275B、实现上限 8192B/超限拒绝。
+void TestAudioPayloadBoundaries() {
+    std::printf("[TEST] payload boundaries\n");
+    AudioRtpPacketizer standard(0xBBU, kAudioStandardPayloadType, 5);
+    std::vector<AudioRtpPacket> packets;
+
+    // 空负载：标准格式生成 1 个空包（M=1），重组为空帧。
+    MEDIA_CHECK_EQ(standard.Packetize(nullptr, 0, 100, &packets), 1);
+    MEDIA_CHECK_EQ(packets.size(), 1U);
+    MEDIA_CHECK_EQ(packets[0].payload_bytes, 0U);
+    MEDIA_CHECK(packets[0].header.marker);
+    AudioRtpReassembler reassembler;
+    std::vector<ReassembledAudio> complete;
+    reassembler.Push(packets[0], 0, &complete);
+    MEDIA_CHECK_EQ(complete.size(), 1U);
+    if (!complete.empty()) {
+        MEDIA_CHECK_EQ(complete[0].payload.size(), 0U);
+        MEDIA_CHECK_EQ(complete[0].fragments, 1);
+    }
+    MEDIA_CHECK_EQ(reassembler.completed(), 1U);
+    MEDIA_CHECK_EQ(reassembler.malformed(), 0U);
+
+    // 旧格式空负载：仍写 4B 头（total=1），旧路径可解。
+    AudioRtpPacketizer legacy(0xBBU, kAudioLegacyPayloadType, 5,
+                              RtpHeader::kMaxPayloadBytes,
+                              AudioPacketFormat::kLegacyFragment);
+    packets.clear();
+    MEDIA_CHECK_EQ(legacy.Packetize(nullptr, 0, 101, &packets), 1);
+    MEDIA_CHECK_EQ(packets[0].payload_bytes, 4U);
+    AudioRtpReassembler legacy_reassembler;
+    const std::vector<ReassembledAudio> legacy_out =
+        FeedReassembler(&legacy_reassembler, packets);
+    MEDIA_CHECK_EQ(legacy_out.size(), 1U);
+    if (!legacy_out.empty()) {
+        MEDIA_CHECK_EQ(legacy_out[0].payload.size(), 0U);
+    }
+
+    // Opus 最大包 1275B：超过 1188B 单包上限 -> 2 片并重组一致。
+    const std::vector<std::uint8_t> opus_max = MakePayload(1275, 0xFC);
+    packets.clear();
+    MEDIA_CHECK_EQ(standard.Packetize(opus_max.data(), opus_max.size(), 102, &packets), 2);
+    MEDIA_CHECK_EQ(packets.size(), 2U);
+    AudioRtpReassembler opus_reassembler;
+    const std::vector<ReassembledAudio> opus_out = FeedReassembler(&opus_reassembler, packets);
+    MEDIA_CHECK_EQ(opus_out.size(), 1U);
+    if (!opus_out.empty()) {
+        MEDIA_CHECK(opus_out[0].payload == opus_max);
+    }
+
+    // 实现上限 8192B：7 片；8193B 直接拒绝；nullptr + 非零长度拒绝。
+    const std::vector<std::uint8_t> max_payload = MakePayload(kMaxAudioPayloadBytes, 0x7F);
+    packets.clear();
+    MEDIA_CHECK_EQ(standard.Packetize(max_payload.data(), max_payload.size(), 103, &packets), 7);
+    AudioRtpReassembler max_reassembler;
+    const std::vector<ReassembledAudio> max_out = FeedReassembler(&max_reassembler, packets);
+    MEDIA_CHECK_EQ(max_out.size(), 1U);
+    if (!max_out.empty()) {
+        MEDIA_CHECK(max_out[0].payload == max_payload);
+        MEDIA_CHECK_EQ(max_out[0].fragments, 7);
+    }
+    packets.clear();
+    std::vector<std::uint8_t> too_big(kMaxAudioPayloadBytes + 1, 0);
+    MEDIA_CHECK_EQ(standard.Packetize(too_big.data(), too_big.size(), 104, &packets), 0);
+    MEDIA_CHECK_EQ(packets.size(), 0U);
+    MEDIA_CHECK_EQ(standard.Packetize(nullptr, 10, 105, &packets), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -842,10 +1181,13 @@ struct UdpCapture {
 void OnUdpPacket(void* context, const AudioRtpPacket& packet, std::uint64_t arrival_ms) {
     (void)arrival_ms;
     auto* capture = static_cast<UdpCapture*>(context);
+    // G15：旧格式（PT=111）才有 4B 私有头；标准格式负载即编码数据。
+    const std::size_t offset = IsLegacyAudioPayloadType(packet.header.payload_type)
+                                   ? kAudioFragmentHeaderBytes
+                                   : 0;
     capture->sequences.push_back(packet.header.sequence);
-    capture->checksums.push_back(AudioFrame::ChecksumBytes(
-        packet.payload.data() + kAudioFragmentHeaderBytes,
-        packet.payload_bytes - kAudioFragmentHeaderBytes));
+    capture->checksums.push_back(AudioFrame::ChecksumBytes(packet.payload.data() + offset,
+                                                           packet.payload_bytes - offset));
     capture->packets.push_back(packet);
 }
 
@@ -1388,10 +1730,10 @@ void TestBench() {
                 header_ms, header_ms * 1e6 / static_cast<double>(kHeaders),
                 static_cast<double>(kHeaders) / (header_ms * 1000.0));
 
-    // 整帧分片 1e6 帧（882B → 1 片，含 4B 分片头与 12B RTP 头）。
+    // 整帧分片 1e6 帧（882B → 1 片，标准 RTP：12B 头 + 纯负载，无私有分片头）。
     constexpr std::size_t kFrames = 1000000;
     std::vector<std::uint8_t> payload(882, 0x5A);
-    AudioRtpPacketizer packetizer(0x1U, 111, 0);
+    AudioRtpPacketizer packetizer(0x1U, kAudioStandardPayloadType, 0);
     std::vector<AudioRtpPacket> packets;
     packets.reserve(8);
     start = Clock::now();
@@ -1406,7 +1748,7 @@ void TestBench() {
     std::printf("[PERF] packetize frames=%zu fragments=%zu ms=%.2f ns_per_frame=%.3f M_frames_per_s=%.2f MiB_per_s=%.1f\n",
                 kFrames, fragments, packet_ms, packet_ms * 1e6 / static_cast<double>(kFrames),
                 static_cast<double>(kFrames) / (packet_ms * 1000.0),
-                static_cast<double>(kFrames) * 886.0 / (packet_ms * 1000.0));
+                static_cast<double>(kFrames) * 882.0 / (packet_ms * 1000.0));
     // 架构对比：每帧新建一个 vector（模拟「未复用输出缓冲」的调用方式）。
     // 每帧 1 次堆分配 + 1 次 1202B 结构拷贝，用于量化复用缓冲的收益。
     constexpr std::size_t kFreshFrames = 200000;
@@ -1491,6 +1833,10 @@ int main() {
     TestCodecLatency();
     TestRtpHeader();
     TestPacketizeReassemble();
+    TestStandardRtpRoundTrip();
+    TestLegacyRtpStillParses();
+    TestPayloadTypeDisambiguation();
+    TestAudioPayloadBoundaries();
     TestJitterBuffer();
     TestUdpLoopback();
     TestInProcessLatency();

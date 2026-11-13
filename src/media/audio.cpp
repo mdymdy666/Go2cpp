@@ -2002,11 +2002,15 @@ bool DecodeRtpHeader(const std::uint8_t* data, std::size_t bytes, RtpHeader* out
 }
 
 AudioRtpPacketizer::AudioRtpPacketizer(std::uint32_t ssrc, std::uint8_t payload_type,
-                                       std::uint16_t initial_sequence, std::size_t max_payload)
+                                       std::uint16_t initial_sequence, std::size_t max_payload,
+                                       AudioPacketFormat format)
     : m_ssrc(ssrc),
       m_payload_type(static_cast<std::uint8_t>(payload_type & 0x7FU)),
       m_sequence(initial_sequence),
-      m_max_payload(std::max<std::size_t>(max_payload, kAudioFragmentHeaderBytes + 1)) {}
+      m_max_payload(std::max<std::size_t>(
+          max_payload,
+          format == AudioPacketFormat::kLegacyFragment ? kAudioFragmentHeaderBytes + 1 : 1)),
+      m_format(format) {}
 
 int AudioRtpPacketizer::Packetize(const std::uint8_t* payload, std::size_t bytes,
                                   std::uint32_t timestamp, std::vector<AudioRtpPacket>* out) {
@@ -2016,11 +2020,15 @@ int AudioRtpPacketizer::Packetize(const std::uint8_t* payload, std::size_t bytes
     if (payload == nullptr && bytes > 0) {
         return 0;
     }
-    const std::size_t chunk = m_max_payload - kAudioFragmentHeaderBytes;
+    // step1: 旧格式每包留 4B 私有头；标准格式不占负载字节（M 位在 RTP 头）。
+    const bool legacy = m_format == AudioPacketFormat::kLegacyFragment;
+    const std::size_t overhead = legacy ? kAudioFragmentHeaderBytes : 0;
+    const std::size_t chunk = m_max_payload - overhead;
     const std::size_t total = bytes == 0 ? 1 : (bytes + chunk - 1) / chunk;
     if (total > 0xFFFFU) {
         return 0;
     }
+    // step2: 逐片写 RTP 头；M 位只在最后一包为 1（标准格式接收端据此判帧尾）。
     for (std::size_t index = 0; index < total; ++index) {
         AudioRtpPacket packet;
         packet.header.ssrc = m_ssrc;
@@ -2028,14 +2036,17 @@ int AudioRtpPacketizer::Packetize(const std::uint8_t* payload, std::size_t bytes
         packet.header.timestamp = timestamp;
         packet.header.sequence = m_sequence;
         packet.header.marker = (index + 1 == total);
-        PutBe16(packet.payload.data(), static_cast<std::uint16_t>(index));
-        PutBe16(packet.payload.data() + 2, static_cast<std::uint16_t>(total));
+        if (legacy) {
+            PutBe16(packet.payload.data(), static_cast<std::uint16_t>(index));
+            PutBe16(packet.payload.data() + 2, static_cast<std::uint16_t>(total));
+        }
+        // step3: 负载从 overhead（标准 0 / 旧 4）处开始，标准格式即纯编码数据。
         const std::size_t offset = index * chunk;
         const std::size_t length = std::min(chunk, bytes - offset);
         if (length > 0) {
-            std::memcpy(packet.payload.data() + kAudioFragmentHeaderBytes, payload + offset, length);
+            std::memcpy(packet.payload.data() + overhead, payload + offset, length);
         }
-        packet.payload_bytes = static_cast<std::uint16_t>(kAudioFragmentHeaderBytes + length);
+        packet.payload_bytes = static_cast<std::uint16_t>(overhead + length);
         out->push_back(packet);
         ++m_sequence;
         ++m_packets;
@@ -2066,6 +2077,22 @@ void AudioRtpReassembler::Push(const AudioRtpPacket& packet, std::uint64_t now_m
     if (complete == nullptr) {
         return;
     }
+    if (packet.payload_bytes > packet.payload.size()) {
+        ++m_malformed;
+        return;
+    }
+    // step1: 用 PT 分流新旧线格式。只有历史默认 PT=111 的包带 4B 私有分片头；
+    //        其余 PT（含标准 Opus 96）按纯编码负载解析。标准 Opus 负载任意字节
+    //        都合法，不能靠「首字节魔数」猜测，PT 是唯一无歧义的判据。
+    if (IsLegacyAudioPayloadType(packet.header.payload_type)) {
+        PushLegacy(packet, now_ms, complete);
+    } else {
+        PushStandard(packet, now_ms, complete);
+    }
+}
+
+void AudioRtpReassembler::PushLegacy(const AudioRtpPacket& packet, std::uint64_t now_ms,
+                                     std::vector<ReassembledAudio>* complete) {
     if (packet.payload_bytes < kAudioFragmentHeaderBytes) {
         ++m_malformed;
         return;
@@ -2080,7 +2107,7 @@ void AudioRtpReassembler::Push(const AudioRtpPacket& packet, std::uint64_t now_m
 
     Pending* group = nullptr;
     for (Pending& candidate : m_pending) {
-        if (candidate.timestamp == packet.header.timestamp &&
+        if (!candidate.standard && candidate.timestamp == packet.header.timestamp &&
             candidate.ssrc == packet.header.ssrc) {
             group = &candidate;
             break;
@@ -2130,14 +2157,98 @@ void AudioRtpReassembler::Push(const AudioRtpPacket& packet, std::uint64_t now_m
     const std::uint32_t ssrc = group->ssrc;
     m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(),
                                    [timestamp, ssrc](const Pending& item) {
-                                       return item.timestamp == timestamp && item.ssrc == ssrc;
+                                       return !item.standard && item.timestamp == timestamp &&
+                                              item.ssrc == ssrc;
                                    }),
                     m_pending.end());
 }
 
+void AudioRtpReassembler::PushStandard(const AudioRtpPacket& packet, std::uint64_t now_ms,
+                                       std::vector<ReassembledAudio>* complete) {
+    std::size_t group_index = 0;
+    Pending* group = nullptr;
+    for (std::size_t i = 0; i < m_pending.size(); ++i) {
+        if (m_pending[i].standard && m_pending[i].timestamp == packet.header.timestamp &&
+            m_pending[i].ssrc == packet.header.ssrc) {
+            group = &m_pending[i];
+            group_index = i;
+            break;
+        }
+    }
+    if (group == nullptr) {
+        if (m_pending.size() >= m_config.max_pending) {
+            DropOldest();
+        }
+        Pending fresh;
+        fresh.timestamp = packet.header.timestamp;
+        fresh.ssrc = packet.header.ssrc;
+        fresh.standard = true;
+        fresh.first_sequence = packet.header.sequence;
+        fresh.first_arrival_ms = now_ms;
+        m_pending.push_back(std::move(fresh));
+        group_index = m_pending.size() - 1;
+        group = &m_pending.back();
+    }
+
+    // 帧尾已收到后，序号落在帧尾之后的包属于下一帧（新帧 timestamp 通常不同），
+    // 同 timestamp 下出现即为异常包：丢弃，避免把两帧拼在一起。
+    if (group->marker_seen) {
+        const std::uint16_t after_marker =
+            static_cast<std::uint16_t>(packet.header.sequence - group->marker_seq);
+        if (after_marker != 0U && after_marker < 0x8000U) {
+            ++m_malformed;
+            return;
+        }
+    }
+    for (std::uint16_t seq : group->seqs) {
+        if (seq == packet.header.sequence) {
+            return;  // 重复分片
+        }
+    }
+    if (group->seqs.size() >= m_config.max_fragments) {
+        ++m_incomplete;
+        m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(group_index));
+        return;
+    }
+    ++m_fragments;
+    group->seqs.push_back(packet.header.sequence);
+    group->fragments.emplace_back(packet.payload.data(),
+                                  packet.payload.data() + packet.payload_bytes);
+    if (packet.header.marker) {
+        group->marker_seen = true;
+        group->marker_seq = packet.header.sequence;
+    }
+    if (!group->marker_seen) {
+        return;
+    }
+    // 完成条件：以帧尾 seq 为锚，已收序号必须覆盖 [marker - N + 1, marker] 的
+    // 连续区间（u16 回绕用差值判断）。缺片时保持挂起，由 OnTimer 超时清理。
+    std::uint16_t max_distance = 0;
+    for (std::uint16_t seq : group->seqs) {
+        const std::uint16_t distance = static_cast<std::uint16_t>(group->marker_seq - seq);
+        if (distance >= m_config.max_fragments) {
+            return;  // 序号跨度异常：留给超时清理，不立即拼装
+        }
+        max_distance = std::max(max_distance, distance);
+    }
+    if (group->seqs.size() != static_cast<std::size_t>(max_distance) + 1U) {
+        return;
+    }
+    ReassembledAudio assembled;
+    if (!FinishStandard(*group, &assembled)) {
+        ++m_incomplete;
+    } else {
+        ++m_completed;
+        complete->push_back(std::move(assembled));
+    }
+    m_pending.erase(m_pending.begin() + static_cast<std::ptrdiff_t>(group_index));
+}
+
 void AudioRtpReassembler::OnTimer(std::uint64_t now_ms) {
     for (auto it = m_pending.begin(); it != m_pending.end();) {
-        if (it->received < it->total && now_ms - it->first_arrival_ms > m_config.timeout_ms) {
+        // 标准格式组没有 total，只要还挂在表里就说明未完成（缺片/缺帧尾）。
+        const bool unfinished = it->standard || it->received < it->total;
+        if (unfinished && now_ms - it->first_arrival_ms > m_config.timeout_ms) {
             ++m_incomplete;
             it = m_pending.erase(it);
         } else {
@@ -2164,6 +2275,45 @@ bool AudioRtpReassembler::Finish(const Pending& pending, ReassembledAudio* out) 
     return pending.received == pending.total;
 }
 
+bool AudioRtpReassembler::FinishStandard(const Pending& pending,
+                                         ReassembledAudio* out) const {
+    if (!pending.marker_seen || pending.seqs.empty() ||
+        pending.seqs.size() != pending.fragments.size()) {
+        return false;
+    }
+    std::vector<std::size_t> order(pending.seqs.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    // 距帧尾越远越早：distance = marker_seq - seq（u16 回绕安全）。
+    std::sort(order.begin(), order.end(), [&pending](std::size_t left, std::size_t right) {
+        const std::uint16_t left_distance =
+            static_cast<std::uint16_t>(pending.marker_seq - pending.seqs[left]);
+        const std::uint16_t right_distance =
+            static_cast<std::uint16_t>(pending.marker_seq - pending.seqs[right]);
+        if (left_distance != right_distance) {
+            return left_distance > right_distance;
+        }
+        return left < right;
+    });
+    std::size_t bytes = 0;
+    for (const auto& fragment : pending.fragments) {
+        bytes += fragment.size();
+    }
+    out->timestamp = pending.timestamp;
+    out->ssrc = pending.ssrc;
+    out->first_sequence = pending.seqs[order.front()];
+    out->first_arrival_ms = pending.first_arrival_ms;
+    out->fragments = static_cast<int>(pending.seqs.size());
+    out->payload.clear();
+    out->payload.reserve(bytes);
+    for (std::size_t index : order) {
+        out->payload.insert(out->payload.end(), pending.fragments[index].begin(),
+                            pending.fragments[index].end());
+    }
+    return true;
+}
+
 void AudioRtpReassembler::DropOldest() {
     if (m_pending.empty()) {
         return;
@@ -2174,7 +2324,9 @@ void AudioRtpReassembler::DropOldest() {
             oldest = it;
         }
     }
-    if (oldest->received < oldest->total) {
+    // 标准格式组没有 total，仍在挂起表中说明尚未收齐（完成即被移除）。
+    const bool unfinished = oldest->standard || oldest->received < oldest->total;
+    if (unfinished) {
         ++m_incomplete;
     }
     m_pending.erase(oldest);
@@ -2480,7 +2632,7 @@ std::uint64_t UdpAudioReceiver::malformed() const noexcept {
 
 InProcessAudioLink::InProcessAudioLink(std::uint32_t ssrc, std::uint16_t initial_sequence,
                                        std::size_t max_payload)
-    : m_packetizer(ssrc, 111, initial_sequence, max_payload) {}
+    : m_packetizer(ssrc, kAudioStandardPayloadType, initial_sequence, max_payload) {}
 
 InProcessAudioLink::~InProcessAudioLink() = default;
 
@@ -2825,8 +2977,13 @@ std::unique_ptr<AudioSession> AudioSession::Create(const AudioSessionConfig& con
         return nullptr;
     }
 
-    impl->packetizer = std::make_unique<AudioRtpPacketizer>(
-        config.ssrc, DefaultAudioPayloadType(config.codec));
+    // G15：新发送不再用旧格式 PT（111）；Opus 从历史默认 111 切到标准动态 PT 96，
+    // PCM/PCMU/PCMA 的 PT 原样保留（它们本来就是标准 RTP 负载类型）。
+    std::uint8_t payload_type = DefaultAudioPayloadType(config.codec);
+    if (IsLegacyAudioPayloadType(payload_type)) {
+        payload_type = kAudioStandardPayloadType;
+    }
+    impl->packetizer = std::make_unique<AudioRtpPacketizer>(config.ssrc, payload_type);
     impl->jitter = std::make_unique<AudioJitterBuffer>(config.jitter);
     impl->reassembler = std::make_unique<AudioRtpReassembler>();
     impl->decoder = CreateAudioDecoder(config.codec, config.format, error);
