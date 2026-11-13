@@ -1545,3 +1545,25 @@ suite 6/6）；**3 个编译失败同一根因**——`audio_e2e`/`media_e2e`/`s
 
 **在跑**：G11（TURN Allocate 完整路径：REQUESTED-TRANSPORT/LIFETIME/XOR-RELAYED-ADDRESS/Refresh/437/442/401）、
 G15（音频去 4B 私有分片头，改标准 RTP + 旧格式兼容）。
+
+
+---
+
+## 本轮（L75 · 2026-11-13 14:52）
+
+**`distributed_cross_process_trace` 的 0xC0000409 已确认为真 bug 并修复（`37995af`）**——**不是 flaky**：
+- **根因**：`src/distributed/coordinator_snapshot.cpp` 的 `::open` **缺 `O_BINARY`**（旧 128 读 / 182 写）
+  -> Windows CRT 文本模式把二进制快照里的 **0x0A 写成 CRLF** -> 重载时 `stat size > 实际读到字节` ->
+  `ReadWholeFile` 报 **"short read on snapshot"** -> `Restore()` 失败 -> `healthy()==false` -> 测试
+  `GO2CPP_REQUIRE` 走 `std::abort()` -> MSVC `__fastfail` = **0xC0000409**；
+- **与「全量串行」无关，是数据相关**（快照是否含 `0x0A`，最常见是 **CRC 字节**）：**旧 exe 单跑 80 次即失败 7 次**；
+- **修复**：`kBinaryFlag`（Win=`O_BINARY`/POSIX=0，`coordinator_snapshot.cpp:98,142,196`）+ 同模块
+  **latent bug** `metadata_store.cpp` 的 WAL 也加（`:75,201`）+ **确定性回归用例**
+  `TestSnapshotBinaryRoundTripWithLfByte`（`fencing=10=0x0A`，修复前必失败）；
+- **验证**：单跑 3/3、**100/100 串行**、**2 实例 x10 轮并发 20/20**、`ctest -R distributed` **9/9**；
+  **变异验证**（`kBinaryFlag` 改回 0 -> 新用例 5/5 失败且输出 "short read on snapshot"）。
+
+**撤回误判**：此前把该测试记入 known flaky 是**错的**（我当时只看到「单跑 PASS、全量 FAIL」就归因为资源竞争）。
+**checkpoint 的 flaky 列表待下轮清理**。
+
+**在跑**：`check_test_temp` 的 108 处迁移。
