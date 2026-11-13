@@ -40,7 +40,10 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/congestion.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/bandwidth.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/fec.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/channel.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/channel.cpp
+        # G14：GCC 延迟梯度估计器（bwe_gcc.cpp 原本只被 tests/net 单测使用，
+        # 这里进 media 的 bento 子集供 gcc_controller.cpp 接线；无额外依赖）。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/bento/net/bwe_gcc.cpp)
     foreach(media_bento_source ${MEDIA_BENTO_CORE_SOURCES})
         if (NOT EXISTS ${media_bento_source})
             message(STATUS "Media pipeline: OFF (bento source missing: ${media_bento_source})")
@@ -114,7 +117,12 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/srtp.cpp
         # G5：RTP RTX + NACK（RFC 4585 Generic NACK、RFC 4588 RTX、发送端重传缓存、
         # 接收端 NACK 生成器）；复用 rtp_packet.hpp 的 12B 头解析，不依赖 bento FEC。
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtx.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtx.cpp
+        # G14：TWCC（transport-wide 头扩展 + RTCP 反馈生成/解析）、GCC 接线适配层、
+        # 5ms 预算 Pacer。只依赖 bwe_gcc.hpp 与 rtp_packet.hpp，不碰 jitter buffer。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/twcc.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/gcc_controller.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/pacer.cpp)
 
     target_include_directories(go2cpp_media
         PUBLIC
@@ -197,7 +205,8 @@ if (GO2CPP_WITH_MEDIA)
             media_test_degradation
             media_test_dtls
             media_test_srtp
-            media_test_rtx)
+            media_test_rtx
+            media_test_pacer)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
@@ -220,6 +229,10 @@ if (GO2CPP_WITH_MEDIA)
         # G5：RTP RTX + NACK（PID+BLP 位图、OSN 往返、缓存老化/容量、NACK 限速、1e5 压测）。
         add_executable(media_test_rtx
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_rtx.cpp)
+        # G14：TWCC 扩展/反馈 round-trip（丢包/乱序/run-length 压缩）、GCC 升降速与
+        # 丢包兜底、Pacer 5ms 预算/欠债/空队列不空转。
+        add_executable(media_test_pacer
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_pacer.cpp)
 
         if (WIN32)
             message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
