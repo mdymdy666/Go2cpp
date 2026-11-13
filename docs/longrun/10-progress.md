@@ -1346,3 +1346,23 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
   （729-730，`ok=false` 近乎不可达，理论 UAF）。
 
 **A4 收敛 13 模块**（app 加入）。
+
+
+---
+
+## 本轮（L65 · 2026-11-13 10:40）
+
+**io 第 2 次 A4 复审：3 个 P1 全修（逐条验证 + 独立实验），但发现一个 Windows 专属新 P1**：
+- `wait_with_recovery` 的 `fail_stop_all` 遍历 64 条带 drain 全部等待者，**未见漏唤醒**；
+- `descriptor_is_open` 在 raw close 后返回 `EBADF`/`WSAENOTSOCK`，**不会误判**；仅 fd 复用时退化为
+  fail-stop（有日志，不静默）；
+- `slot.interest=0` 后同 fd 再 Add 走 MOD，**不会被误 DEL**（独立 `/tmp` epoll ET 实验：
+  零兴趣期间写数据 -> MOD -> epoll_wait=1/events=0x1，不丢就绪）；
+- `allow_idle_shrink` 默认 false 与旧行为完全一致。
+
+**新 P1（Windows 专属）**：`wsa_poll` 后端只允许单线程 wait（`io_backend_wsa_poll.cpp:134`）且共享
+`m_scratch`/`m_batch_tokens`；默认 `worker_polling=true` 时多 M 可并发进入 poll -> 数据竞争/token 错配。
+**已修（`b8bf563`）**：`#if defined(_WIN32)` 强制 `set_worker_polling(false)`；POSIX 分支不变
+（Linux `network_cross` 45/0 无回归）。**严格口径不判收敛**（需第 3 次复审）。
+
+**在跑**：第十轮 Windows 全量（61/116 全 PASS）、distributed 第 2 次审查、media 第 2 次审查。
