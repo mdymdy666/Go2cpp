@@ -1266,7 +1266,9 @@ std::size_t ProcThreadCount() {
 /// @brief ⑤ 关闭/析构：反复创建销毁 RTP 管线，线程数不增长、无崩溃。
 void TestPipelineRtpLifecycle() {
     const std::size_t threads_before = ProcThreadCount();
+#if !defined(_WIN32)
     MEDIA_CHECK(threads_before > 0);  // 仅 /proc 可用的 Linux 上有效
+#endif
     for (int round = 0; round < 3; ++round) {
         MediaConfig config = MakePipelineRtpConfig();
         std::string error;
