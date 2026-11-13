@@ -36,6 +36,9 @@ find_package(Threads REQUIRED)
 set(AUDIO_E2E_LIBS
     "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a"
     "${GO2CPP_BUILD_DIR}/libgo2cpp_media_bento_core.a"
+    # platform 库：media 的 socket 封装会引用 LastSocketErrorCode 等符号（2026-11-13
+    # E-1 验收发现链接缺库）。
+    "${GO2CPP_BUILD_DIR}/libgo2cpp_platform.so"
     Threads::Threads
     ${CMAKE_DL_LIBS})
 

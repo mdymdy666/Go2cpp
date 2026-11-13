@@ -45,6 +45,7 @@ function(media_e2e_target target)
     target_link_libraries(${target} PRIVATE
         "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a"
         "${GO2CPP_BUILD_DIR}/libgo2cpp_media_bento_core.a"
+        "${GO2CPP_BUILD_DIR}/libgo2cpp_platform.so"
         "${GO2CPP_P2P_LIBRARY}"
         X11::X11
         ${X11_Xext_LIB}
