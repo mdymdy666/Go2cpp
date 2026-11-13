@@ -18,6 +18,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <sys/wait.h>
 
 #include <cstdint>
@@ -213,8 +214,10 @@ int main() {
     MEDIA_CHECK(HasEncoder("h264_nvenc"));
     MEDIA_CHECK(HasEncoder("libx264"));
 
-    const std::string workdir = "/tmp/go2cpp_media_h264";
-    MEDIA_CHECK(RunOk("rm -rf " + workdir + " && mkdir -p " + workdir));
+    // 统一入口创建目录；TempDir 析构时递归删除（含 in.raw / out.h264）。
+    go2cpp_test::TempDir workdir_dir("media_h264");
+    const std::string workdir = workdir_dir.path();
+    MEDIA_CHECK(!workdir.empty());
     const std::vector<std::uint8_t> source = MakeSequence();
     MEDIA_CHECK(WriteFile(workdir + "/in.raw", source));
     MEDIA_CHECK_EQ(ReadFile(workdir + "/in.raw").size(), source.size());

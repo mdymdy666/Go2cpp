@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 // 默认构建（GO2CPP_DEBUG_RESOURCES=0）下 rwmutex.hpp 的 Unlock() 里
 // `woke` 只被调试事件宏使用，会触发 -Wunused-variable。测试包含该头
@@ -52,10 +53,14 @@ namespace go2cpp::replay::v5test {
 
 using SteadyClock = std::chrono::steady_clock;
 
-/// 临时录制文件路径：/tmp/go2cpp_replay_v5_<tag>_<pid>_<序号>.g2cr。
+/// 临时录制文件路径（统一入口目录下，进程内唯一）。
 inline std::string TempPath(const char* tag) {
+    static const std::string dir = [] {
+        const std::string created = go2cpp_test::MakeTempDir("replay_v5");
+        return created.empty() ? std::string(".") : created;
+    }();
     static std::atomic<std::uint64_t> counter{0};
-    return std::string("/tmp/go2cpp_replay_v5_") + tag + "_" +
+    return dir + "/" + tag + "_" +
            std::to_string(static_cast<long long>(::getpid())) + "_" +
            std::to_string(counter.fetch_add(1, std::memory_order_relaxed)) +
            ".g2cr";

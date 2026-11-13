@@ -13,6 +13,7 @@
  *   压测   10k 活动 timer 的 schedule/cancel 延迟与 20k trace 回放
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/scheduler.hpp"
 
 #include "replay/auto_entry.hpp"
@@ -89,8 +90,12 @@ std::uint64_t SteadyNowNs() {
 }
 
 std::string PathFor(const char* name) {
-    return std::string("/tmp/timer_replay_") + std::to_string(::getpid()) +
-           "_" + name + ".g2cr";
+    static const std::string dir = [] {
+        const std::string created = go2cpp_test::MakeTempDir("timer_replay");
+        return created.empty() ? std::string(".") : created;
+    }();
+    return dir + "/timer_replay_" + std::to_string(::getpid()) + "_" +
+           name + ".g2cr";
 }
 
 /// 直接从磁盘解码事件（不依赖引擎内部的 LoadFile）。

@@ -29,6 +29,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/distributed/coordinator.hpp"
 #include "go2cpp/distributed/registry.hpp"
 #include "go2cpp/distributed/trace.hpp"
@@ -104,18 +105,11 @@ bool WriteFile(const fs::path &path, const std::string &content) {
 }
 
 /// Unique per-process, per-call temporary directory (ASCII path only).
+/// 走统一入口（GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA 回退链）：
+/// 旧的直取系统临时目录写法在低完整性沙箱下不可写（2026-11-13 迁移）。
 fs::path MakeTempDir(const char *tag) {
-    static std::atomic<std::uint64_t> counter{0};
-    const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
-                           std::chrono::system_clock::now().time_since_epoch())
-                           .count();
-    const fs::path dir =
-        fs::temp_directory_path() /
-        ("go2cpp_" + std::string(tag) + "_" + std::to_string(ProcessId()) + "_" +
-         std::to_string(stamp) + "_" + std::to_string(counter.fetch_add(1)));
-    std::error_code error;
-    fs::create_directories(dir, error);
-    return dir;
+    const std::string dir = go2cpp_test::MakeTempDir(tag);
+    return dir.empty() ? fs::path() : fs::path(dir);
 }
 
 /**

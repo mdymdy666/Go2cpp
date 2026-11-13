@@ -110,7 +110,7 @@ std::string WithDrive(const std::string& posix_abs) {
 ///
 /// @details 走 `go2cpp_test::MakeTempDir` 的回退链（GO2CPP_TEST_TMP → 当前
 ///          目录 → GetTempPathA）：DSH 沙箱把 %TEMP%（Medium 完整性）对低
-///          完整性进程设为不可写，直接拼 temp_directory_path() 会让后续
+///          完整性进程设为不可写，直接拼系统临时目录 API 会让后续
 ///          mkdir / chdir 全部 EACCES。空串表示三条回退都不可写，调用方
 ///          必须打印 `[skip]` 并跳过依赖文件系统的用例，不得继续断言。
 ///          static 保证整个进程只创建一次（多次调用返回同一路径）。

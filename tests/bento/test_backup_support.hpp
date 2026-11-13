@@ -8,6 +8,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <unistd.h>
 
 #include <algorithm>
@@ -32,13 +33,10 @@ class TempDir final {
 public:
     explicit TempDir(const std::string& tag) {
         static std::atomic<int> counter{0};
-        std::error_code ec;
-        const fs::path base = fs::temp_directory_path(ec);
-        const fs::path root = ec ? fs::path("/tmp") : base;
-        m_path = root / ("bento_mod31_" + tag + "_" + std::to_string(::getpid()) + "_" +
-                         std::to_string(++counter));
-        fs::remove_all(m_path, ec);
-        fs::create_directories(m_path, ec);
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA；失败时
+        // m_path 留空，调用方已有的空路径分支继续生效。
+        m_path = go2cpp_test::MakeTempDir("bento_mod31_" + tag + "_" +
+                                          std::to_string(++counter));
     }
 
     ~TempDir() {

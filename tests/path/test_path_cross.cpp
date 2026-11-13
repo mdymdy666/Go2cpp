@@ -400,7 +400,7 @@ std::string CurrentDirectoryUtf8() {
 #if defined(_WIN32)
 // Non-ASCII cwd case. The root MUST be writable: %TEMP% is marked Medium
 // integrity by the DSH sandbox and is not writable for low-IL processes, so
-// building the directory directly under temp_directory_path() made both
+// building the directory directly under the system temp directory made both
 // mkdir and chdir fail while the assertions kept running against the
 // failure path. Use go2cpp_test::MakeTempDir (GO2CPP_TEST_TMP -> cwd ->
 // GetTempPathA) as the root; the directory NAMES stay non-ASCII, which is

@@ -25,6 +25,7 @@ int main() {
  *
  * 8 个场景里含**压测**（1000 文件建/列/删）与**随机树**（随机深度与宽度）。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/os/os.hpp"
 
 #include <algorithm>
@@ -47,9 +48,10 @@ void Check(bool condition, const char* what) {
     }
 }
 
-/// 测试根目录（按 pid 隔离，避免并发跑测试时互相踩）。
+/// 测试根目录（统一入口，进程内唯一；避免并发跑测试时互相踩）。
 std::string Root() {
-    return "/tmp/osdir_test_" + std::to_string(::getpid());
+    static const std::string root = go2cpp_test::MakeTempDir("osdir");
+    return root;
 }
 
 std::string Under(const std::string& relative) { return Root() + "/" + relative; }
@@ -210,7 +212,7 @@ void ScenarioSymlink() {
     Check(S_ISLNK(info.st_mode), "不跟随时应是符号链接");
 
     // 长目标（>256 字节）触发 Readlink 的扩容重试
-    std::string long_target = "/tmp/";
+    std::string long_target = Root() + "/";
     while (long_target.size() < 600) {
         long_target += "very-long-segment/";
     }

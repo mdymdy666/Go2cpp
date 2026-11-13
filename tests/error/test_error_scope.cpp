@@ -19,6 +19,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/error/error_scope.hpp"
 
 #include "go2cpp/concurrency/fiber.hpp"
@@ -316,11 +317,13 @@ void RunTest(const char* name, const std::function<void()>& function) {
 } // namespace
 
 int main() {
-    const std::filesystem::path directory =
-        std::filesystem::temp_directory_path() /
-        ("go2cpp-error-scope-test-" + std::to_string(static_cast<long>(::getpid())));
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
+    // 统一入口创建日志目录；TempDir 析构时递归删除。
+    go2cpp_test::TempDir log_dir("error_scope");
+    if (log_dir.empty()) {
+        std::fprintf(stderr, "[error-scope] SKIP: MakeTempDir failed\n");
+        return 1;
+    }
+    const std::filesystem::path directory(log_dir.path());
 
     auto sink = std::make_shared<MemorySink>();
     ConfigureTestLogging(sink, directory);

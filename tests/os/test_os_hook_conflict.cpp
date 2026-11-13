@@ -25,6 +25,8 @@
  * 的特性。任何基于 `S_ISxxx` 的**黑名单**都会漏掉它们，而它们恰好都会阻塞。
  * 所以 `Adopt`/`Open` 必须用**白名单**（只接受 `S_ISREG`）。
  */
+#include "../common/temp_dir.hpp"
+#include <filesystem>
 #include "go2cpp/os/file.hpp"
 #include "go2cpp/network/hook.hpp"
 
@@ -57,10 +59,15 @@ using go2cpp::os::OsError;
 
 int g_failures = 0;
 
-/// 并发执行两份全量 ctest 时同一个测试二进制会同时运行；所有临时
-/// 文件/FIFO 路径按 pid 隔离，避免互相 unlink 造成的假失败。
+/// 并发执行两份全量 ctest 时同一个测试二进制会同时运行；统一入口目录
+/// 进程内唯一，文件名再按 pid 隔离，避免互相 unlink 造成的假失败。
+const std::string& HookTempDir() {
+    static const std::string dir = go2cpp_test::MakeTempDir("os_hook");
+    return dir;
+}
+
 std::string ProcessScopedPath(const char* name) {
-    return "/tmp/" + std::string(name) + "-" +
+    return HookTempDir() + "/" + std::string(name) + "-" +
            std::to_string(::getpid());
 }
 
@@ -314,6 +321,10 @@ int main() {
     std::printf("[os-hook][场景4] Create(已存在 FIFO) 必须拒绝且不阻塞\n");
     ScenarioCreateExistingFifo();
 
+    if (!HookTempDir().empty()) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove_all(HookTempDir(), cleanup_ec);
+    }
     if (g_failures == 0) {
         std::printf("\n[os-hook] failures=0\n");
     } else {

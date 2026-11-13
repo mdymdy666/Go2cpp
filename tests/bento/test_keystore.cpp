@@ -22,6 +22,8 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
+#include <filesystem>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -116,7 +118,12 @@ bool IsAllStars(std::string_view text) {
 class TempFile final {
    public:
     TempFile() {
-        std::string pattern = "/tmp/bento_keystore_XXXXXX";
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        m_dir = go2cpp_test::MakeTempDir("bento_keystore");
+        if (m_dir.empty()) {
+            return;
+        }
+        std::string pattern = m_dir + "/bento_keystore_XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
         buffer.push_back('\0');
         const int fd = ::mkstemp(buffer.data());
@@ -129,6 +136,10 @@ class TempFile final {
         Close();
         if (!m_path.empty()) {
             ::unlink(m_path.c_str());
+        }
+        if (!m_dir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(m_dir, ec);
         }
     }
 
@@ -169,6 +180,7 @@ class TempFile final {
    private:
     int m_fd = -1;
     std::string m_path;
+    std::string m_dir;  ///< 统一入口创建的目录；析构删除。
 };
 
 void Run(const char* name, void (*test)()) {
@@ -359,8 +371,9 @@ void TestFilePermissionWarning() {
 void TestFileErrors() {
     KeyStore store;
 
-    const std::string missing =
-        "/tmp/bento_keystore_missing_" + std::to_string(::getpid()) + ".key";
+    // 用真实临时文件路径加不存在后缀，避免依赖 /tmp 是否存在。
+    TempFile missing_probe;
+    const std::string missing = missing_probe.path() + ".missing";
     error::ErrorPtr err = store.LoadFromFile(missing);
     BENTO_CHECK(err != nullptr);
     BENTO_CHECK(error::Has(err, error::ErrorCode::kNotFound));

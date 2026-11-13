@@ -41,6 +41,7 @@
  * ./go2cpp_bufio_stress --mode bare|bufio|byte|noop|sweep
  * ```
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/bufio/bufio.hpp"
 #include <filesystem>
 
@@ -318,12 +319,14 @@ Options ParseOptions(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     const Options options = ParseOptions(argc, argv);
-    // 不能硬编码 `/tmp/`：Windows 没有这个目录。用系统临时目录
-    // （Linux 上 temp_directory_path() 返回的正是 /tmp，语义等价）。
-    const std::string path =
-        (std::filesystem::temp_directory_path() /
-         ("go2cpp_bufio_stress_" + std::to_string(::getpid()) + ".bin"))
-            .string();
+    // 不能硬编码临时目录：Windows 没有 `/tmp`。走统一入口的回退链
+    // （GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA）。
+    go2cpp_test::TempDir data_dir("bufio_stress");
+    if (data_dir.empty()) {
+        std::fprintf(stderr, "[stress] 临时目录创建失败，跳过\n");
+        return 1;
+    }
+    const std::string path = data_dir.file("data.bin");
 
     std::printf("[stress] ===== bufio 压测开始 =====\n");
     std::printf("[stress] 数据规模=%zu 字节, 轮数=%d, 模式=%s\n", options.size,

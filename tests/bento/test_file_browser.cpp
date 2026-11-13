@@ -29,6 +29,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -66,19 +67,10 @@ using go2cpp::bento::app::FileEntryType;
 // 辅助
 // ---------------------------------------------------------------------------
 
-/// 创建唯一临时目录；失败返回空路径。
+/// 创建唯一临时目录（统一入口）；失败返回空路径。
 fs::path MakeTempDir(const char* tag) {
-    const fs::path base = fs::temp_directory_path();
-    for (int index = 0; index < 100; ++index) {
-        const fs::path dir =
-            base / (std::string("bento_browser_") + tag + "_" + std::to_string(::getpid()) + "_" +
-                    std::to_string(index));
-        std::error_code ec;
-        if (fs::create_directories(dir, ec) && !ec) {
-            return dir;
-        }
-    }
-    return {};
+    const std::string dir = go2cpp_test::MakeTempDir(tag);
+    return dir.empty() ? fs::path() : fs::path(dir);
 }
 
 /// 递归删除；先尽力恢复权限，避免 chmod 000 的目录挡住清理。

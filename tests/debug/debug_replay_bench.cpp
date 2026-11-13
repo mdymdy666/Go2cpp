@@ -22,6 +22,7 @@
  *   debug_replay_bench iobase --path=/tmp/debug_replay.g2cr
  */
 
+#include "../common/temp_dir.hpp"
 #include "replay/format.hpp"
 #include "replay/recorder.hpp"
 #include "replay/replay_engine.hpp"
@@ -87,7 +88,11 @@ void Emit(const char* key, T value) {
 
 struct Options {
     std::uint64_t n{1000000};
-    std::string path{"/tmp/debug_replay_bench.g2cr"};
+    // 基准输出路径，不参与任何断言；走统一入口只为低完整性沙箱下可写。
+    std::string path{[] {
+        const std::string dir = go2cpp_test::MakeTempDir("debug_replay_bench");
+        return dir.empty() ? std::string("debug_replay_bench.g2cr") : dir + "/dump.g2cr";
+    }()};
 };
 
 bool ParseU64(const char* text, std::uint64_t* out) {

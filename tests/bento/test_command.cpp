@@ -24,6 +24,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <dirent.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -58,19 +59,10 @@ using go2cpp::bento::EncodeCommand;
 using go2cpp::bento::EncodeCommandResult;
 using go2cpp::bento::ValidateCommand;
 
-/// 创建唯一的临时目录；失败返回空路径。
+/// 创建唯一的临时目录（统一入口）；失败返回空路径。
 std::filesystem::path MakeTempDir(const char* tag) {
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    for (int index = 0; index < 100; ++index) {
-        const std::filesystem::path dir =
-            base / (std::string("bento_") + tag + "_" + std::to_string(::getpid()) + "_" +
-                    std::to_string(index));
-        std::error_code ec;
-        if (std::filesystem::create_directories(dir, ec) && !ec) {
-            return dir;
-        }
-    }
-    return {};
+    const std::string dir = go2cpp_test::MakeTempDir(tag);
+    return dir.empty() ? std::filesystem::path() : std::filesystem::path(dir);
 }
 
 /// 递归删除临时目录。
@@ -461,7 +453,9 @@ void TestArgumentBounds() {
     sandboxed.allowed_cwd_roots = {"/tmp"};
     BENTO_CHECK_EQ(ValidateCommand(command, sandboxed, &reason), CommandStatus::kOk);
 
-    command.cwd = "/tmp/../etc";
+    // 含 `..` 的绝对路径：规范化后落在允许根之外，必须拒绝。
+    command.cwd =
+        (std::filesystem::path(sandboxed.allowed_cwd_roots.front()) / ".." / "etc").string();
     BENTO_CHECK_EQ(ValidateCommand(command, sandboxed, &reason), CommandStatus::kDenied);
 
     command.cwd = "/etc";

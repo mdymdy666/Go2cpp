@@ -42,6 +42,9 @@ int main() {
  * `read`/`write` 走裸 `syscall` 不会被 Hook 接管，会把整个 M 线程阻塞在 socket 上、
  * 拖死协程调度器。所以 `Adopt` 必须显式拒绝 `S_ISSOCK` —— 这个测试守着这条红线。
  */
+#include "../common/temp_dir.hpp"
+#include <filesystem>
+
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/os/os.hpp"
 
@@ -83,13 +86,15 @@ void Check(bool condition, const char* what) {
     }
 }
 
-/// 测试用的临时目录（ctest 在 build-quality 下跑，用 /tmp 更稳）。
+/// 测试用的临时目录（统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA）。
 ///
-/// **必须按 pid 隔离**：并发执行两份全量 ctest 时，同一个测试二进制会被两个
+/// **必须按进程隔离**：并发执行两份全量 ctest 时，同一个测试二进制会被两个
 /// 进程同时运行；固定目录会让它们互相覆盖 large.bin / stress.bin，实测表现为
 /// "random ReadAt returned wrong data"，与 os 模块的实现无关。
-const std::string kTmpDir =
-    std::string("/tmp/go2cpp_os_test_") + std::to_string(::getpid());
+const std::string kTmpDir = [] {
+    const std::string dir = go2cpp_test::MakeTempDir("os_test");
+    return dir.empty() ? std::string("go2cpp_os_test") : dir;
+}();
 
 std::string Path(const std::string& name) { return kTmpDir + "/" + name; }
 
@@ -1083,6 +1088,8 @@ int main() {
     std::printf("[os][场景19] A2 压测/随机/三场景/混合并发\n");
     g_failures += go2cpp_a2_os::RunA2OsStress();
 
+    std::error_code cleanup_ec;
+    std::filesystem::remove_all(kTmpDir, cleanup_ec);
     if (g_failures == 0) {
         std::printf("\n[os] failures=0\n");
     } else {

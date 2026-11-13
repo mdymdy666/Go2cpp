@@ -33,6 +33,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "../common/temp_dir.hpp"
 #include <dirent.h>
 #include <signal.h>
 #include <sys/types.h>
@@ -174,20 +175,10 @@ bool WaitProcessGone(pid_t pid, int timeout_ms) {
     return ::access(proc.c_str(), F_OK) != 0;
 }
 
-/// 唯一临时目录。
+/// 唯一临时目录（统一入口，带 GO2CPP_TEST_TMP 回退链）。
 std::filesystem::path MakeTempDir(const char* tag) {
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    for (int index = 0; index < 100; ++index) {
-        const std::filesystem::path dir =
-            base / (std::string("bento_audit_cmd_") + tag + "_" +
-                    std::to_string(static_cast<long>(::getpid())) + "_" +
-                    std::to_string(index));
-        std::error_code ec;
-        if (std::filesystem::create_directories(dir, ec) && !ec) {
-            return dir;
-        }
-    }
-    return {};
+    const std::string created = go2cpp_test::MakeTempDir(tag);
+    return created.empty() ? std::filesystem::path() : std::filesystem::path(created);
 }
 
 void RemoveTree(const std::filesystem::path& dir) {
@@ -784,8 +775,10 @@ std::string RandomText(std::mt19937_64* rng, std::size_t length, bool allow_nul,
 }
 
 std::string RandomCommandName(std::mt19937_64* rng) {
+    // "/opt/evil/echo" 是刻意不存在、且不落在临时目录里的伪命令路径，
+    // 用于覆盖「绝对路径命令不在白名单」的分支。
     static const char* kNames[] = {"/bin/echo", "echo",   "cat",       "/bin/cat",
-                                   "rm",        "sh",     "/tmp/evil/echo",
+                                   "rm",        "sh",     "/opt/evil/echo",
                                    "pwd",       "custom", "bento-no-such-xyz"};
     return kNames[(*rng)() % (sizeof(kNames) / sizeof(kNames[0]))];
 }
@@ -813,7 +806,7 @@ void RandomMode(double scale, const std::filesystem::path& sandbox_root) {
     int fuzz_buffers = 0;
 
     const std::vector<std::string> name_pool = {"/bin/echo", "echo", "cat", "/bin/cat",
-                                                "rm",        "sh",   "/tmp/evil/echo",
+                                                "rm",        "sh",   "/opt/evil/echo",
                                                 "pwd",       "custom"};
     for (int iter = 0; iter < iterations; ++iter) {
         CommandPolicy policy;
@@ -880,7 +873,8 @@ void RandomMode(double scale, const std::filesystem::path& sandbox_root) {
                 command.cwd = "/tmp";
                 break;
             case 2:
-                command.cwd = "/tmp/../etc";
+                // 含 `..` 的绝对路径：规范化后落在允许根之外。
+                command.cwd = (sandbox_root / ".." / "etc").string();
                 break;
             case 3:
                 command.cwd = "/etc";
@@ -1069,9 +1063,11 @@ void RandomMode(double scale, const std::filesystem::path& sandbox_root) {
     CommandPolicy echo_policy;
     echo_policy.allowed_commands = {"/bin/printf"};
     const CommandExecutor echo_executor(echo_policy);
-    const std::filesystem::path sentinel =
-        std::filesystem::temp_directory_path() /
-        ("bento_cmd_injection_sentinel_" + std::to_string(static_cast<long>(::getpid())));
+    // 哨兵文件放在统一入口创建的临时目录内：若 payload 被 shell 解释，
+    // `touch <sentinel>` 会创建该文件；正常路径下它必须始终不存在。
+    const std::string sentinel_dir = go2cpp_test::MakeTempDir("bento_cmd_injection");
+    CHECK(!sentinel_dir.empty());
+    const std::filesystem::path sentinel = std::filesystem::path(sentinel_dir) / "sentinel";
     const std::string shell_chars = "$();|&`'\"\\ \n\t*?[]{}<>!#~";
     int injection_failures = 0;
     const int injection_n = std::max(20, static_cast<int>(200.0 * scale));
@@ -1094,6 +1090,9 @@ void RandomMode(double scale, const std::filesystem::path& sandbox_root) {
     }
     std::error_code ec;
     std::filesystem::remove(sentinel, ec);
+    if (!sentinel_dir.empty()) {
+        std::filesystem::remove_all(sentinel_dir, ec);
+    }
     CHECK(!std::filesystem::exists(sentinel));
     CHECK(injection_failures == 0);
     std::printf("  注入用例 %d 次：参数原样传递、哨兵文件未创建（失败 %d）\n", injection_n,
@@ -1134,7 +1133,8 @@ void ScenarioWhitelist() {
     allow_all_dangerous.denied_commands = {"rm"};
     const CommandExecutor dangerous_executor(allow_all_dangerous);
     Command rm;
-    rm.argv = {"/bin/rm", "-rf", "/tmp/never"};
+    // 删除目标只是 argv 参数（命令必被策略拒绝，不会真的执行）。
+    rm.argv = {"/bin/rm", "-rf", "/go2cpp/never"};
     CHECK(dangerous_executor.Execute(rm).status == CommandStatus::kDenied);
 
     CommandPolicy only_echo;
@@ -1343,7 +1343,7 @@ void LeakSoak(double scale) {
     missing.argv = {"bento-no-such-xyz"};
     missing.timeout_ms = 5000;
     Command denied;
-    denied.argv = {"/bin/rm", "-rf", "/tmp/never"};
+    denied.argv = {"/bin/rm", "-rf", "/go2cpp/never"};
 
     const std::size_t fds_before = CountFds();
     const std::uint64_t rss_before = ReadSelfStatusKb("VmRSS");

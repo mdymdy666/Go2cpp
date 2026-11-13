@@ -7,6 +7,7 @@
 //   ./go2cpp_kv_bench --n=1000000     # 缩小规模（CI 冒烟）
 //   ./go2cpp_kv_bench --skip-disk     # 只跑内存侧
 
+#include "../common/temp_dir.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -125,10 +126,12 @@ void BenchRandomAccess(std::uint64_t n) {
 }
 
 void BenchFsync(std::uint64_t n) {
-  // 临时目录按平台取（Windows 没有 /tmp）。
-  const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / "go2cpp_kv_fsync.tmp";
-  const std::string path_text = path.string();
+  // 临时文件走统一入口（Windows 没有 /tmp）；该路径只用于 fsync 测量，
+  // 不参与任何正确性断言。
+  const std::string fsync_dir = go2cpp_test::MakeTempDir("kv_fsync");
+  const std::string path_text =
+      fsync_dir.empty() ? std::string("go2cpp_kv_fsync.tmp")
+                        : fsync_dir + "/fsync.tmp";
 #if defined(_WIN32)
   const int fd = ::_open(path_text.c_str(),
                          _O_CREAT | _O_RDWR | _O_TRUNC | _O_BINARY,
@@ -480,12 +483,18 @@ int main(int argc, char** argv) {
   BenchUnorderedMap(n < 1000000 ? n : 1000000);
   BenchMemTable(n);
   BenchKv("/dev/shm/go2cpp_kv_bench_mem", "KV(tmpfs)", n, false);
+  // 基准数据目录走统一入口；四个 benchmark 仍使用固定子路径，便于测量
+  // 与清理，这些路径不参与任何正确性断言。
+  const std::string bench_root = [] {
+    const std::string dir = go2cpp_test::MakeTempDir("kv_bench");
+    return dir.empty() ? std::string("go2cpp_kv_bench") : dir;
+  }();
   if (!skip_disk) {
-    BenchKv("/tmp/go2cpp_kv_bench_disk", "KV(ext4)", n, true);
+    BenchKv(bench_root + "/disk", "KV(ext4)", n, true);
   }
-  BenchSyncWrites("/tmp/go2cpp_kv_bench_sync", 500);
-  BenchSyncWritesThreads("/tmp/go2cpp_kv_bench_sync8", 8, 100);
-  BenchMultiThreadGet("/tmp/go2cpp_kv_bench_mt", n < 2000000 ? n : 2000000, 8,
+  BenchSyncWrites(bench_root + "/sync", 500);
+  BenchSyncWritesThreads(bench_root + "/sync8", 8, 100);
+  BenchMultiThreadGet(bench_root + "/mt", n < 2000000 ? n : 2000000, 8,
                       250000);
 
   std::printf("\n===== 汇总 =====\n");

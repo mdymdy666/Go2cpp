@@ -13,6 +13,7 @@
  *   在全部子进程退出后统一断言。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/distributed/coordinator.hpp"
 #include "go2cpp/distributed/election.hpp"
 #include "go2cpp/distributed/lock.hpp"
@@ -285,7 +286,10 @@ void ScenarioMultiProcessLock() {
     GO2CPP_REQUIRE(server.Start().ok());
     const std::uint16_t port = server.port();
 
-    char path[] = "/tmp/go2cpp_distributed_shm_XXXXXX";
+    go2cpp_test::TempDir shm_dir("distributed_shm");
+    std::string path_text = shm_dir.file("shm_XXXXXX");
+    GO2CPP_REQUIRE(!path_text.empty());
+    char *path = path_text.data();
     const int fd = ::mkstemp(path);
     GO2CPP_REQUIRE(fd >= 0);
     GO2CPP_REQUIRE(::ftruncate(fd, static_cast<off_t>(sizeof(SharedState))) == 0);

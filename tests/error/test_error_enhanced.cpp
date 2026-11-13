@@ -403,7 +403,7 @@ void TestTypeChain() {
     CHECK_EQ(not_found->InheritanceDepth(), std::uint8_t{2});
     CHECK_EQ(not_found->Code(), ErrorCode::kNotFound);
 
-    const auto file_not_found = MakeError<FileNotFoundError>("missing", "/tmp/x");
+    const auto file_not_found = MakeError<FileNotFoundError>("missing", "/go2cpp/x");
     CHECK_EQ(file_not_found->InheritanceDepth(), std::uint8_t{3});
     CHECK_EQ(file_not_found->Code(), ErrorCode::kNotFound);
 
@@ -543,8 +543,8 @@ void TestWrapMessages() {
     const auto mixed = Join({MakeError<StringError>(""), MakeError<StringError>("x")});
     CHECK_EQ(ErrorMessage(mixed), std::string("x"));
 
-    CHECK_EQ(ErrorMessage(MakeError<FileNotFoundError>("missing", "/tmp/a")),
-             std::string("missing [path=/tmp/a]"));
+    CHECK_EQ(ErrorMessage(MakeError<FileNotFoundError>("missing", "/go2cpp/a")),
+             std::string("missing [path=/go2cpp/a]"));
     CHECK_EQ(ErrorMessage(MakeError<ArgumentError>("bad", "count")),
              std::string("bad [argument=count]"));
     CHECK_EQ(ErrorMessage(MakeError<ArgumentError>("bad")), std::string("bad"));
@@ -644,7 +644,7 @@ void TestWalk() {
 // 9. 树形文本
 // ---------------------------------------------------------------------------
 void TestTreeString() {
-    const auto tree = Join({Wrap(MakeError<FileNotFoundError>("missing", "/tmp/a"), "load config"),
+    const auto tree = Join({Wrap(MakeError<FileNotFoundError>("missing", "/go2cpp/a"), "load config"),
                             MakeError<ArgumentError>("bad", "count")});
     const std::string text = ErrorTreeString(tree);
     CHECK(text.find("go2cpp.JoinError") != std::string::npos);
@@ -984,7 +984,7 @@ void TestConcurrentRegistry() {
 // 15. 并发只读错误图
 // ---------------------------------------------------------------------------
 void TestConcurrentErrorGraph() {
-    const auto tree = Join({Wrap(MakeError<FileNotFoundError>("missing", "/tmp/a"), "load"),
+    const auto tree = Join({Wrap(MakeError<FileNotFoundError>("missing", "/go2cpp/a"), "load"),
                             Wrap(MakeError<TimeoutError>("timeout", "peer", 1000), "connect"),
                             MakeError<TypeMismatchError>("bad", "int", "string")});
     const std::string expected_message = tree->Message();
@@ -1297,7 +1297,7 @@ void TestEveryCodeHasScenario() {
         {ErrorCode::kAborted, "中止：并发冲突导致放弃",
          []() -> ErrorPtr { return NewError("conflict", ErrorCode::kAborted); }},
         {ErrorCode::kIOError, "IO 错误：写入失败",
-         []() -> ErrorPtr { return MakeError<IOError>("write failed", "/tmp/x"); }},
+         []() -> ErrorPtr { return MakeError<IOError>("write failed", "/go2cpp/x"); }},
         {ErrorCode::kCorruption, "数据损坏：校验和不符",
          []() -> ErrorPtr { return MakeError<CorruptionError>("crc", "frame"); }},
         {ErrorCode::kInternal, "内部错误：不变量被破坏",

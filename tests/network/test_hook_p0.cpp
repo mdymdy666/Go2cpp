@@ -22,6 +22,7 @@
  * 不再重试；connect 的「EINTR 直接返回」不重试由同一份实现中的
  * `cooperative_connect` 注释与代码结构保证。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/hook.hpp"
 #include "go2cpp/fiber.hpp"
 
@@ -253,8 +254,10 @@ void ScenarioUnknownIoctlPassthrough() {
 
     // 3d. 文件系统命令：ext4/overlayfs 支持则成功，否则内核错误；
     //     两种情况都必须不是 ENOTSUP。
-    char path[] = "/tmp/go2cpp_hook_p0_XXXXXX";
-    const int file_fd = ::mkstemp(path);
+    go2cpp_test::TempDir hook_dir("hook_p0");
+    std::string path_text = hook_dir.file("hook_p0_XXXXXX");
+    char* path = path_text.empty() ? nullptr : path_text.data();
+    const int file_fd = path != nullptr ? ::mkstemp(path) : -1;
     if (file_fd >= 0) {
         int flags = 0;
         errno = 0;

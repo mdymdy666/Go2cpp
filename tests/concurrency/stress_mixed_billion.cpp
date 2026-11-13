@@ -39,6 +39,7 @@
  * 自动降到 ≥3 轮（任务允许的降级路径），并在报告中标注 `budget_trimmed`。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/scheduler.hpp"
 #include "go2cpp/sync.hpp"
@@ -82,7 +83,12 @@ struct Config {
     long long model_budget_sec = 1800;           ///< 单模型时间预算（秒）
     long long total_budget_sec = 4200;           ///< 全局软预算（秒，0=不限）
     int hang_sec = 120;                          ///< 无进展多久判定死锁
-    std::string out = "/tmp/mixed_billion.md";   ///< 报告输出路径
+    // 报告路径；不参与断言。统一入口目录下的固定文件名，便于跑完查看。
+    std::string out = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("mixed_billion");
+        return dir.empty() ? std::string("mixed_billion.md")
+                           : dir + "/mixed_billion.md";
+    }();  ///< 报告输出路径
     std::string models;                          ///< 逗号分隔的模型过滤，空=全部
     bool quick = false;                          ///< 快速冒烟参数
 };

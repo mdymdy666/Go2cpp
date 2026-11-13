@@ -33,6 +33,7 @@
  *       tests/scenarios/full_trace/run_full_trace.sh 驱动。
  */
 
+#include "../../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
@@ -131,8 +132,8 @@ int main(int argc, char** argv) {
     go2cpp::debug::RegisterParkingCondition("parking_condition",
                                             parking_condition);
 
-    const std::string socket_path =
-        "/tmp/go2cpp-full-trace-" + std::to_string(::getpid()) + ".sock";
+    go2cpp_test::TempDir socket_dir("full_trace");
+    const std::string socket_path = socket_dir.file("debug.sock");
     if (!server.Start(socket_path)) {
         std::fprintf(stderr, "DebugServer start failed: %s\n",
                      server.last_error().c_str());

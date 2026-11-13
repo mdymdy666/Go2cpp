@@ -18,6 +18,7 @@
  *   随机    1000 次随机字节/随机截断的帧解析（不崩溃、不误判）
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug/diagnostic_agent.hpp"
 #include "go2cpp/debug/diagnostic_protocol.hpp"
 #include "go2cpp/json.hpp"
@@ -774,8 +775,8 @@ void TestUnixSocket() {
     GO2CPP_CHECK(agent.RegisterScheduler("scheduler", scheduler));
 
     DiagnosticAgentConfig agent_config;
-    agent_config.socket_path =
-        "/tmp/go2cpp-doctor-test-" + std::to_string(::getpid()) + ".sock";
+    go2cpp_test::TempDir socket_dir("diagnostic_socket");
+    agent_config.socket_path = socket_dir.file("doctor.sock");
     GO2CPP_CHECK(agent.Start(agent_config));
     GO2CPP_CHECK(agent.running());
 

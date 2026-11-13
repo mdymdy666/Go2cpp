@@ -11,6 +11,7 @@
  *   场景 6 资源事件与 channel/park 混排时互不干扰（seq 有序）。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "replay/format.hpp"
@@ -29,7 +30,11 @@ namespace {
 using namespace go2cpp::replay;
 
 std::string TempPath(const char* tag) {
-    return std::string("/tmp/go2cpp_res_replay_") + tag + "_" +
+    static const std::string dir = [] {
+        const std::string created = go2cpp_test::MakeTempDir("res_replay");
+        return created.empty() ? std::string(".") : created;
+    }();
+    return dir + "/" + tag + "_" +
            std::to_string(static_cast<long long>(::getpid())) + ".g2cr";
 }
 

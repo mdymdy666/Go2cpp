@@ -41,6 +41,7 @@
  *
  * 阈值刻意放宽（10ms 心跳 × 200ms ≈ 20 次，取 8/3 为界），避免调度抖动导致 flaky。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/hook.hpp"
 #include "go2cpp/network/io.hpp"
 #include "go2cpp/os/file.hpp"
@@ -76,8 +77,9 @@ int g_failures = 0;
 /// 并发执行两份全量 ctest 时同一个测试二进制会同时运行；临时文件与
 /// FIFO 路径必须按 pid 隔离，否则会互相 unlink，制造与代码无关的失败。
 std::string ProcessScopedPath(const char* name) {
-    return "/tmp/" + std::string(name) + "-" +
-           std::to_string(::getpid());
+    // 统一入口目录（RAII，进程退出删除），文件名再按 pid 隔离。
+    static go2cpp_test::TempDir dir("hook_correctness");
+    return dir.file(std::string(name) + "-" + std::to_string(::getpid()));
 }
 
 void Check(bool condition, const char* what) {

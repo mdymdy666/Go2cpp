@@ -7,6 +7,7 @@
 //   4. Aggregator 的同步采集与后台 Fiber 聚合都能产出快照；
 //   5. Start/Stop 幂等、并发调用安全。
 
+#include "../../common/temp_dir.hpp"
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -54,9 +55,9 @@ void BurnCpu(std::chrono::milliseconds duration) {
 }
 
 /// 每个测试进程独立的临时目录，避免 ctest 并行时互相覆盖。
+/// 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA（目录已创建）。
 const std::string& TempDir() {
-    static const std::string dir =
-        "/tmp/go2cpp_monitor_proc_" + std::to_string(::getpid());
+    static const std::string dir = go2cpp_test::MakeTempDir("monitor_proc");
     return dir;
 }
 
@@ -645,7 +646,7 @@ void TestDiskMonitor() {
     }
 
     // 制造一次落盘：写临时文件并 fsync。
-    const std::string path = "/tmp/go2cpp_monitor_disk_probe.bin";
+    const std::string path = TempFile("disk_probe.bin");
     {
         std::FILE* file = std::fopen(path.c_str(), "wb");
         GO2CPP_CHECK(file != nullptr);

@@ -11,6 +11,8 @@
 //      Manager 全链路，以及 HttpSnapshotSink 失败统计；
 //   7. 未注入 sink/store 时保持原行为（空 sink 不发布、默认内存存储）。
 
+#include "../../common/temp_dir.hpp"
+#include <filesystem>
 #include <unistd.h>
 
 #include <chrono>
@@ -118,13 +120,24 @@ void TestMemorySink() {
 
 void TestFileSink() {
     go2cpp_tests::announce("file_snapshot_sink");
-    char path[] = "/tmp/go2cpp_monitor_sink_XXXXXX";
-    const int fd = ::mkstemp(path);
+    // 统一入口创建目录，mkstemp 只负责在目录内生成唯一文件名。
+    const std::string dir = go2cpp_test::MakeTempDir("monitor_sink");
+    GO2CPP_CHECK(!dir.empty());
+    if (dir.empty()) {
+        return;
+    }
+    std::string pattern = dir + "/sink_XXXXXX";
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back('\0');
+    const int fd = ::mkstemp(buffer.data());
     GO2CPP_CHECK(fd >= 0);
     if (fd < 0) {
+        std::error_code remove_ec;
+        std::filesystem::remove_all(dir, remove_ec);
         return;
     }
     ::close(fd);
+    const std::string path = buffer.data();
 
     {
         FileSnapshotSink sink(path, true);
@@ -136,7 +149,7 @@ void TestFileSink() {
         GO2CPP_CHECK(sink.Stats().failed == 0);
     }
 
-    std::ifstream input(path);
+    std::ifstream input(path.c_str());
     std::vector<std::string> lines;
     std::string line;
     while (std::getline(input, line)) {
@@ -154,7 +167,9 @@ void TestFileSink() {
         GO2CPP_CHECK(SnapshotFromJson(lines[1], second, &error));
         GO2CPP_CHECK(second.host == "file-b");
     }
-    ::unlink(path);
+    ::unlink(path.c_str());
+    std::error_code remove_ec;
+    std::filesystem::remove_all(dir, remove_ec);
 
     // 打不开的路径：不抛异常，Push 返回 false 并记录 last_error。
     FileSnapshotSink broken(

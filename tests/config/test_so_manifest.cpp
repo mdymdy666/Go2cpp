@@ -23,6 +23,7 @@
  * ## 运行
  * `ctest --test-dir build-work -R so_manifest --output-on-failure`
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/config/so_manifest.hpp"
 #include "go2cpp/config/so_reloader.hpp"
 
@@ -48,7 +49,7 @@
 namespace {
 
 /// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
-long TestProcessId() noexcept {
+[[maybe_unused]] long TestProcessId() noexcept {
 #if defined(_WIN32)
     return static_cast<long>(::_getpid());
 #else
@@ -70,16 +71,10 @@ struct TempDir final {
     std::string path;
 
     TempDir() {
-        static std::atomic<int> sequence{0};
-        path = (std::filesystem::temp_directory_path() /
-                ("go2cpp_so_manifest_" + std::to_string(TestProcessId()) + "_" +
-                 std::to_string(sequence.fetch_add(1))))
-                   .string();
-        std::error_code error;
-        std::filesystem::create_directories(path, error);
-        if (error) {
-            std::fprintf(stderr, "[so_manifest] 无法创建临时目录: %s\n",
-                         path.c_str());
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        path = go2cpp_test::MakeTempDir("so_manifest");
+        if (path.empty()) {
+            std::fprintf(stderr, "[so_manifest] 无法创建临时目录\n");
             ++g_failures;
         }
     }

@@ -19,6 +19,7 @@
  * 6. 打印计数、owner 序列与持锁总时长；不一致时返回 1。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/scheduler.hpp"
 #include "go2cpp/sync.hpp"
@@ -137,8 +138,13 @@ bool SameEvent(const LockEvent& left, const LockEvent& right) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string path =
-        argc > 1 ? argv[1] : "/tmp/resource_replay_demo.g2cr";
+    // 演示录制默认路径：统一入口下的固定文件名（不参与断言）。
+    const std::string default_path = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("resource_replay_demo");
+        return dir.empty() ? std::string("resource_replay_demo.g2cr")
+                           : dir + "/demo.g2cr";
+    }();
+    const std::string path = argc > 1 ? argv[1] : default_path;
     const int iterations = argc > 2 ? std::atoi(argv[2]) : 80;
     std::printf("recording=%s iterations=%d debug_dump=%d\n", path.c_str(),
                 iterations, EventRing::Enabled() ? 1 : 0);

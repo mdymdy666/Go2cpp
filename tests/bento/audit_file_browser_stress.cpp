@@ -21,6 +21,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <fcntl.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -151,18 +152,10 @@ std::size_t CountFds() {
 // 文件系统辅助
 // ---------------------------------------------------------------------------
 
-/// 创建唯一临时基目录（/tmp）；失败返回空路径。
+/// 创建唯一临时基目录（统一入口，带 GO2CPP_TEST_TMP 回退链）；失败返回空路径。
 fs::path MakeTempBase(const char* tag) {
-    const fs::path base = fs::temp_directory_path() /
-                          (std::string("bento_fb_audit_") + tag + "_" +
-                           std::to_string(static_cast<long long>(::getpid())));
-    std::error_code ec;
-    fs::remove_all(base, ec);
-    fs::create_directories(base, ec);
-    if (ec) {
-        return {};
-    }
-    return base;
+    const std::string base = go2cpp_test::MakeTempDir(std::string("bento_fb_audit_") + tag);
+    return base.empty() ? fs::path() : fs::path(base);
 }
 
 void RemoveTree(const fs::path& dir) {

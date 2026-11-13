@@ -17,6 +17,7 @@
  *           checksum 一致。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/concurrency/rwmutex.hpp"
@@ -42,7 +43,11 @@ namespace {
 using namespace go2cpp::replay;
 
 std::string TempPath(const char* tag) {
-    return std::string("/tmp/go2cpp_res_v5_") + tag + "_" +
+    static const std::string dir = [] {
+        const std::string created = go2cpp_test::MakeTempDir("res_v5");
+        return created.empty() ? std::string(".") : created;
+    }();
+    return dir + "/" + tag + "_" +
            std::to_string(static_cast<long long>(::getpid())) + ".g2cr";
 }
 

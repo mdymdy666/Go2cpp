@@ -24,6 +24,8 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
+#include <filesystem>
 #include "go2cpp/os/error_bridge.hpp"
 #include "go2cpp/os/mq.hpp"
 
@@ -364,8 +366,11 @@ inline void CheckCapabilityRuntime(Report& report) {
     }
 
     // sendfile：真拷一次（1 KiB），证明零拷贝路径可用。
-    const std::string src_path =
-        std::string("/tmp/go2cpp_bridge_sendfile_") + std::to_string(::getpid());
+    const std::string bridge_dir = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("os_bridge");
+        return dir.empty() ? std::string("go2cpp_bridge") : dir;
+    }();
+    const std::string src_path = bridge_dir + "/sendfile_src";
     const int src_fd = ::open(src_path.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
     if (src_fd >= 0) {
         const char payload[1024] = {};
@@ -388,7 +393,8 @@ inline void CheckCapabilityRuntime(Report& report) {
     }
 
     // fallocate：对临时文件真预分配 4 KiB。
-    const int falloc_fd = ::open("/tmp/go2cpp_bridge_fallocate", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    const std::string falloc_path = bridge_dir + "/fallocate.bin";
+    const int falloc_fd = ::open(falloc_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (falloc_fd >= 0) {
         if (::fallocate(falloc_fd, 0, 0, 4096) == 0) {
             Expect(report, supports_fallocate(), "runtime fallocate -> supports_fallocate");
@@ -396,8 +402,11 @@ inline void CheckCapabilityRuntime(Report& report) {
             Expect(report, !supports_fallocate(), "ENOSYS fallocate -> !supports_fallocate");
         }
         (void)::close(falloc_fd);
-        (void)::unlink("/tmp/go2cpp_bridge_fallocate");
+        (void)::unlink(falloc_path.c_str());
     }
+
+    std::error_code bridge_ec;
+    std::filesystem::remove_all(bridge_dir, bridge_ec);
 
     // POSIX mq：/dev/mqueue 未挂载时 mq_open 会 ENOENT/ENOSYS，前者不判定。
     const std::string mq_name = "/go2cpp_bridge_" + std::to_string(::getpid());

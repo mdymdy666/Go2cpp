@@ -79,7 +79,7 @@ int g_skips = 0;
 /// @brief 每次测试独占的临时目录；析构时整目录删除（失败不影响断言）。
 /// @note 路径统一走 go2cpp_test::MakeTempDir 的回退链（GO2CPP_TEST_TMP →
 ///       当前目录 → GetTempPathA）。DSH 沙箱下 %TEMP% 对低完整性进程不可写，
-///       直接调用 temp_directory_path() 会让所有依赖目录的用例连锁失败。
+///       直接调用系统临时目录 API 会让所有依赖目录的用例连锁失败。
 class TempDir {
  public:
   TempDir() : m_path(go2cpp_test::MakeTempDir("loose-api")) {

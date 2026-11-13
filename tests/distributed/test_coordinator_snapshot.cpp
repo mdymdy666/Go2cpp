@@ -11,6 +11,7 @@
  *   写操作返回 kUnavailable），绝不静默回退。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/distributed/coordinator.hpp"
 
 #include "test_support.hpp"
@@ -31,12 +32,8 @@ using go2cpp::distributed::Duration;
 using go2cpp::distributed::Status;
 
 std::string MakeTempDir(const std::string &name) {
-    const auto dir = std::filesystem::temp_directory_path() /
-                     (name + "_" + std::to_string(::getpid()));
-    std::error_code error;
-    std::filesystem::remove_all(dir, error);
-    std::filesystem::create_directories(dir, error);
-    return dir.string();
+    // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+    return go2cpp_test::MakeTempDir(name);
 }
 
 CoordinatorOptions MakeOptions(const std::string &path) {

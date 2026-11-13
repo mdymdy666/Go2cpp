@@ -22,6 +22,8 @@
 //   6. Aggregator 集成：只开 tcp/fileio 两个采集器，断言 Latest() 有 active
 //      的真实数据。
 
+#include "../../common/temp_dir.hpp"
+#include <filesystem>
 #include <arpa/inet.h>
 
 #include "go2cpp/json.hpp"
@@ -86,7 +88,11 @@ using go2cpp::os::monitor::TcpConnStat;
 using go2cpp::os::monitor::TcpMonitor;
 using go2cpp::os::monitor::TcpStats;
 
-constexpr const char* kTestFile = "/tmp/go2cpp_tcp_io_monitor.bin";
+/// 统一入口临时目录下的测试文件；创建失败时退化为当前目录相对路径。
+const std::string kTestFile = [] {
+    const std::string dir = go2cpp_test::MakeTempDir("tcp_io_monitor");
+    return dir.empty() ? std::string("go2cpp_tcp_io_monitor.bin") : dir + "/io.bin";
+}();
 
 bool HistogramHasData(const KernelHistogram& hist) {
     return std::any_of(hist.begin(), hist.end(),
@@ -124,7 +130,7 @@ double Median(std::vector<double> values) {
 // 文件 IO 负载
 // ---------------------------------------------------------------------------
 bool WriteTestFile(std::size_t bytes) {
-    const int fd = ::open(kTestFile, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    const int fd = ::open(kTestFile.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     if (fd < 0) {
         return false;
     }
@@ -145,7 +151,7 @@ bool WriteTestFile(std::size_t bytes) {
 }
 
 bool ReadTestFile(std::size_t bytes) {
-    const int fd = ::open(kTestFile, O_RDONLY);
+    const int fd = ::open(kTestFile.c_str(), O_RDONLY);
     if (fd < 0) {
         return false;
     }
@@ -168,7 +174,7 @@ bool ReadTestFileDirect(std::size_t bytes) {
     if (::posix_memalign(&raw, 4096, 64 * 1024) != 0) {
         return false;
     }
-    const int fd = ::open(kTestFile, O_RDONLY | O_DIRECT);
+    const int fd = ::open(kTestFile.c_str(), O_RDONLY | O_DIRECT);
     if (fd < 0) {
         std::free(raw);
         return false;
@@ -190,7 +196,7 @@ bool RunFileIoWorkload(std::size_t bytes) {
     const bool wrote = WriteTestFile(bytes);
     const bool read_back = ReadTestFile(bytes);
     (void)ReadTestFileDirect(bytes);
-    (void)::unlink(kTestFile);
+    (void)::unlink(kTestFile.c_str());
     return wrote && read_back;
 }
 
@@ -202,7 +208,7 @@ bool RunFileIoWorkload(std::size_t bytes) {
 /// vfs_read（6.6 实测也不经过 vfs_iter_read）。返回实际读到的字节数
 /// （0 表示失败）。
 std::size_t ReadFileWithPreadv(std::size_t bytes) {
-    const int fd = ::open(kTestFile, O_RDONLY);
+    const int fd = ::open(kTestFile.c_str(), O_RDONLY);
     if (fd < 0) {
         return 0;
     }
@@ -427,7 +433,7 @@ private:
         if (::access("/usr/sbin/tc", X_OK) != 0) {
             return false;
         }
-        lock_fd_ = ::open(kNetemLockPath, O_CREAT | O_RDWR, 0600);
+        lock_fd_ = ::open(NetemLockPath().c_str(), O_CREAT | O_RDWR, 0600);
         if (lock_fd_ < 0 || ::flock(lock_fd_, LOCK_EX) != 0) {
             ReleaseLock();
             return false;
@@ -454,7 +460,14 @@ private:
         }
     }
 
-    static constexpr const char* kNetemLockPath = "/tmp/go2cpp_netem_lo.lock";
+    /// 统一入口临时目录下的 flock 锁文件；所有实例共享同一路径。
+    static const std::string& NetemLockPath() {
+        static const std::string path = [] {
+            const std::string dir = go2cpp_test::MakeTempDir("netem_lo");
+            return dir.empty() ? std::string("go2cpp_netem_lo.lock") : dir + "/lo.lock";
+        }();
+        return path;
+    }
     bool active_{false};
     int lock_fd_{-1};
 };
@@ -1065,7 +1078,7 @@ void TestFileIoIterUringCoverage() {
         std::printf("[tcp_io] vfs_readv not covered: %s\n",
                     after_readv.fileio.coverage_gap.c_str());
     }
-    (void)::unlink(kTestFile);
+    (void)::unlink(kTestFile.c_str());
 
     // --- io_uring：io_read/io_write ---
     if (after_readv.fileio.coverage.find("io_read") == std::string::npos ||
@@ -1092,9 +1105,11 @@ void TestFileIoIterUringCoverage() {
 
     constexpr int kBatch = 32;
     constexpr unsigned kBlock = 4096;
-    const char* uring_path = "/tmp/go2cpp_uring_io.bin";
+    const std::string uring_dir = go2cpp_test::MakeTempDir("uring_io");
+    GO2CPP_REQUIRE(!uring_dir.empty());
+    const std::string uring_path = uring_dir + "/io.bin";
     const int file_fd =
-        ::open(uring_path, O_CREAT | O_TRUNC | O_RDWR, 0600);
+        ::open(uring_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600);
     GO2CPP_REQUIRE(file_fd >= 0);
     std::vector<char> payload(static_cast<std::size_t>(kBatch) * kBlock, 'u');
     GO2CPP_CHECK(::write(file_fd, payload.data(), payload.size()) ==
@@ -1105,7 +1120,9 @@ void TestFileIoIterUringCoverage() {
     if (!ring.Open(128, &error)) {
         std::printf("[tcp_io] io_uring unavailable: %s\n", error.c_str());
         (void)::close(file_fd);
-        (void)::unlink(uring_path);
+        (void)::unlink(uring_path.c_str());
+        std::error_code remove_ec;
+        std::filesystem::remove_all(uring_dir, remove_ec);
         monitor.Stop();
         return;
     }
@@ -1149,7 +1166,9 @@ void TestFileIoIterUringCoverage() {
     GO2CPP_CHECK(write_ok == kBatch);
     ring.Close();
     (void)::close(file_fd);
-    (void)::unlink(uring_path);
+    (void)::unlink(uring_path.c_str());
+    std::error_code remove_ec;
+    std::filesystem::remove_all(uring_dir, remove_ec);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     Snapshot after_uring;

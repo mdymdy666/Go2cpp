@@ -20,6 +20,7 @@
  * RESULT 行格式（供脚本解析）：
  * `RESULT <name> <ns_per_op> <ops> <bytes_per_op> <checksum>`
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/container/heap.hpp"
 #include "go2cpp/container/list.hpp"
@@ -344,7 +345,9 @@ constexpr std::size_t kBatch = 64;                ///< 一次 writev 聚合 64 �
 constexpr std::size_t kOsTotalBytes = 64u << 20;  ///< 总写入 64 MiB
 
 std::string TempPath(const char* name) {
-    return std::string("/tmp/go2cpp_ops_bench_") + name + "_" + std::to_string(::getpid());
+    // 基准临时文件走统一入口；这些路径只用于测量，不参与断言。
+    static go2cpp_test::TempDir dir("ops_bench");
+    return dir.file(std::string(name) + "_" + std::to_string(::getpid()));
 }
 
 void BenchOsWriteNative(std::size_t /*iterations*/) {

@@ -38,6 +38,7 @@
  * `debug-dump-disabled`），并显式打印 SKIP 原因，不会静默跳过。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/json.hpp"
@@ -746,8 +747,8 @@ void a2_run_scenario_server() {
 
     // ---- 真实 socket：启停 + 客户端连接（ON 构建） ----
 #if defined(__linux__)
-    const std::string path =
-        "/tmp/go2cpp-debug-a2-" + std::to_string(::getpid()) + ".sock";
+    go2cpp_test::TempDir socket_dir("debug_a2");
+    const std::string path = socket_dir.file("server.sock");
     if (EventRing::Enabled()) {
         A2_CHECK(server.Start(path));
         A2_CHECK(server.running());
@@ -1145,10 +1146,10 @@ void a2_run_scenario_mixed() {
     A2_CHECK(go2cpp::debug::RegisterEventRing("mix_events"));
 
 #if defined(__linux__)
-    const std::string path =
-        "/tmp/go2cpp-debug-a2-mix-" + std::to_string(::getpid()) + ".sock";
+    go2cpp_test::TempDir mix_socket_dir("debug_a2_mix");
+    const std::string path = mix_socket_dir.file("mix.sock");
 #else
-    const std::string path = "/tmp/go2cpp-debug-a2-mix-unused.sock";
+    const std::string path = "go2cpp-debug-a2-mix-unused.sock";
 #endif
     const bool ring_enabled = EventRing::Enabled();
     for (;;) {

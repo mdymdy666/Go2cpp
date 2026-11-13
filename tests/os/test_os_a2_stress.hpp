@@ -72,6 +72,9 @@ inline int RunA2OsStress() {
 
 #else  // !defined(_WIN32)
 
+#include "../common/temp_dir.hpp"
+#include <filesystem>
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -578,9 +581,10 @@ inline void TestRandomStress(const A2Config& config, Counter* counter) {
     policy.timeout = 0ms;
     go2cpp::os::FlowBuffer flow(policy);
 
+    // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+    const std::string file_dir = go2cpp_test::MakeTempDir("a2_random");
     const std::string file_path =
-        "/tmp/go2cpp_a2_random_" + std::to_string(static_cast<long>(::getpid())) +
-        ".bin";
+        file_dir.empty() ? std::string() : file_dir + "/random.bin";
     const int file_fd = ::open(file_path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0600);
 
     RandomFixture fixture;
@@ -825,6 +829,10 @@ inline void TestRandomStress(const A2Config& config, Counter* counter) {
     if (file_fd >= 0) {
         (void)::close(file_fd);
         (void)::unlink(file_path.c_str());
+    }
+    if (!file_dir.empty()) {
+        std::error_code remove_ec;
+        std::filesystem::remove_all(file_dir, remove_ec);
     }
     (void)go2cpp::os::detail::RawClose(raw_fds[0]);
     (void)go2cpp::os::detail::RawClose(raw_fds[1]);

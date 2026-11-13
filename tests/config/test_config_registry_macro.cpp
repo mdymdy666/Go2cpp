@@ -13,6 +13,7 @@
  * 7. 同名不同类型注册的冲突处理；
  * 8. 并发注册/注销/导出。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/config/config.hpp"
 
 #include <atomic>
@@ -43,7 +44,7 @@ GO2CPP_CONFIG_CANCEL("tmp", removed_one);
 namespace {
 
 /// @brief 当前进程 id（Windows 走 `_getpid`，POSIX 走 `getpid`）。
-long TestProcessId() noexcept {
+[[maybe_unused]] long TestProcessId() noexcept {
 #if defined(_WIN32)
     return static_cast<long>(::_getpid());
 #else
@@ -191,10 +192,9 @@ void ScenarioDumpRoundTrip() {
 // ---------------------------------------------------------------------------
 void ScenarioSaveToFile() {
     auto& cfg = go2cpp::config::Config::Instance();
-    const std::string path =
-        (std::filesystem::temp_directory_path() /
-         ("go2cpp_app_test_" + std::to_string(TestProcessId()) + ".ini"))
-            .string();
+    // 统一入口目录内保存；TempDir 析构时清理。
+    go2cpp_test::TempDir config_dir("config_registry");
+    const std::string path = config_dir.file("app_test.ini");
     std::string error;
     Check(cfg.SaveToFile(path, &error), "SaveToFile failed");
 

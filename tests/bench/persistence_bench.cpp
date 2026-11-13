@@ -22,6 +22,7 @@
  *   see tests/bench/run_persistence_bench.sh
  */
 
+#include "../common/temp_dir.hpp"
 #include "replay/format.hpp"
 #include "replay/recorder.hpp"
 
@@ -139,7 +140,12 @@ Event MakeBenchEvent(std::uint64_t index, std::uint64_t vtime_ns) {
 
 struct Options {
     std::string impl{"recorder"};
-    std::string path{"/tmp/go2cpp_persistence_bench.g2cr"};
+    // 基准输出路径，不参与任何断言；走统一入口只为沙箱内可写。
+    std::string path{[] {
+        const std::string dir = go2cpp_test::MakeTempDir("persistence_bench");
+        return dir.empty() ? std::string("go2cpp_persistence_bench.g2cr")
+                           : dir + "/bench.g2cr";
+    }()};
     std::string fsync{"none"};
     std::uint64_t n{100000};
     std::uint32_t threads{1};

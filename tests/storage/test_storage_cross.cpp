@@ -42,6 +42,7 @@
  * MSVC on a 936 code page parses byte sequences in comments as GBK and can
  * swallow the following line.
  */
+#include "../common/temp_dir.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -98,15 +99,9 @@ std::int64_t ElapsedMs(std::int64_t start_ns) {
 class TempDir {
  public:
   TempDir() {
-    static std::uint64_t counter = 0;
-    const auto stamp = static_cast<unsigned long long>(
-        std::chrono::steady_clock::now().time_since_epoch().count());
-    std::error_code ec;
-    const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
-    m_path = base / ("go2cpp_storage_cross_" + std::to_string(stamp) + "_" +
-                     std::to_string(counter++));
-    std::filesystem::create_directories(m_path, ec);
-    m_ok = !ec && std::filesystem::is_directory(m_path);
+    // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+    m_path = go2cpp_test::MakeTempDir("storage_cross");
+    m_ok = !m_path.empty();
   }
 
   ~TempDir() {

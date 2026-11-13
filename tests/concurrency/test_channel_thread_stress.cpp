@@ -18,6 +18,7 @@
  *   4. gdb -p <pid> -batch -ex 'thread apply all bt' -> /tmp/channel_hang_bt.txt，
  *      随后 _exit(3)。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/core/parking_condition.hpp"
 #include "go2cpp/sync.hpp"
@@ -229,6 +230,15 @@ void DumpChannels() {
   }
 }
 
+/// watchdog 标记文件路径（统一入口；stderr 会打印实际路径供 gdb 定位）。
+const std::string& HangMarkerPath() {
+  static const std::string path = [] {
+    const std::string dir = go2cpp_test::MakeTempDir("channel_hang");
+    return (dir.empty() ? std::string(".") : dir) + "/channel_hang.marker";
+  }();
+  return path;
+}
+
 void ReportHang() {
   const std::uint64_t round = g_round.load(std::memory_order_relaxed);
   const char* scenario = g_scenario.load(std::memory_order_relaxed);
@@ -265,7 +275,7 @@ void ReportHang() {
                     static_cast<int>(::getpid()),
                     static_cast<unsigned long long>(round),
                     scenario != nullptr ? scenario : "?");
-  const int fd = ::open("/tmp/channel_hang.marker",
+  const int fd = ::open(HangMarkerPath().c_str(),
                         O_CREAT | O_WRONLY | O_TRUNC, 0644);
   if (fd >= 0) {
     if (::write(fd, marker, static_cast<std::size_t>(marker_len)) < 0) {
@@ -669,7 +679,7 @@ int main(int argc, char** argv) {
   g_rounds.store(options.rounds);
   g_hang_seconds.store(options.hang_seconds);
   g_gdb_enabled.store(options.gdb);
-  std::remove("/tmp/channel_hang.marker");
+  std::remove(HangMarkerPath().c_str());
 
   std::thread watchdog(WatchdogLoop);
   watchdog.detach();

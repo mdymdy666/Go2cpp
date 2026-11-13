@@ -17,6 +17,7 @@
  * 用法: fixture_parent_park [socket] [seconds]
  * 输出: READY parent_gid=<id> child_gid=<id> socket=<path>
  */
+#include "../../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/scheduler.hpp"
@@ -29,8 +30,13 @@
 #include <thread>
 
 int main(int argc, char** argv) {
-    const std::string socket_path =
-        argc > 1 ? argv[1] : "/tmp/go2cpp-parent-park.sock";
+    // 演示 socket 默认路径走统一入口（不参与断言）。
+    const std::string default_socket = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("parent_park");
+        return dir.empty() ? std::string("go2cpp-parent-park.sock")
+                           : dir + "/parent-park.sock";
+    }();
+    const std::string socket_path = argc > 1 ? argv[1] : default_socket;
     const int seconds = argc > 2 ? std::atoi(argv[2]) : 120;
 
     go2cpp::SchedulerConfig config;

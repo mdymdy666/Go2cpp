@@ -10,6 +10,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/bento/net/http_server.hpp"
 #include "go2cpp/network/http.hpp"
 
@@ -64,9 +65,11 @@ void WriteFile(const std::string& path, const std::string& content) {
 
 /// 生成测试文档根：1 KiB / 10 KiB / 1 MiB 二进制 + HTML + 子目录索引。
 std::string PrepareWww() {
-    const std::string root = "/tmp/http_e2e_www";
-    std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root);
+    // 文档根走统一入口（目录已创建）；失败返回空串，由 main 跳过。
+    const std::string root = go2cpp_test::MakeTempDir("http_e2e_www");
+    if (root.empty()) {
+        return root;
+    }
     WriteFile(root + "/hello.html", "<html>hello</html>");
     WriteFile(root + "/index.html", "index page");
     WriteFile(root + "/sub/index.html", "sub index");
@@ -682,10 +685,16 @@ void TestBentoServer(const std::string& www) {
 
 int main() {
     const std::string www = PrepareWww();
+    if (www.empty()) {
+        std::fprintf(stderr, "[http-e2e] SKIP: MakeTempDir failed\n");
+        return 1;
+    }
     TestRouter();
     TestStaticFiles(www);
     TestBaseServer(www);
     TestBentoServer(www);
+    std::error_code cleanup_ec;
+    std::filesystem::remove_all(www, cleanup_ec);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

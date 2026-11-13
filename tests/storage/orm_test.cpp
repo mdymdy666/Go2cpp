@@ -17,6 +17,7 @@
  *
  * 用法：`go2cpp_storage_orm_test`（无参数，退出码 = 失败断言数）。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/storage/orm.hpp"
 
 #include "go2cpp/reflect/reflect.hpp"
@@ -91,15 +92,8 @@ std::int64_t ElapsedMs(Clock::time_point start) {
 class TempDir {
 public:
     TempDir() {
-        static std::atomic<int> counter{0};
-        const auto stamp =
-            std::chrono::steady_clock::now().time_since_epoch().count();
-        m_path = std::filesystem::temp_directory_path() /
-                 ("go2cpp_orm_" + std::to_string(stamp) + "_" +
-                  std::to_string(counter.fetch_add(1)));
-        std::error_code ec;
-        std::filesystem::remove_all(m_path, ec);
-        std::filesystem::create_directories(m_path, ec);
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        m_path = go2cpp_test::MakeTempDir("orm");
     }
     ~TempDir() {
         std::error_code ec;

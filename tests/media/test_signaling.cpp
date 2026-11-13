@@ -9,6 +9,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1186,8 +1187,10 @@ void TestDtlsCertificateFingerprint() {
     if (!OpensslCliAvailable()) {
         media_test::Skip("openssl CLI 不可用：跳过证书对拍");
     } else {
-        char path[] = "/tmp/g2-cert-XXXXXX";
-        const int fd = ::mkstemp(path);
+        go2cpp_test::TempDir cert_dir("media_cert");
+        std::string path_text = cert_dir.file("cert_XXXXXX");
+        char* path = path_text.empty() ? nullptr : path_text.data();
+        const int fd = path != nullptr ? ::mkstemp(path) : -1;
         MEDIA_CHECK(fd >= 0);
         if (fd >= 0) {
             std::size_t written = 0;

@@ -25,6 +25,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include "audit_zip_support.hpp"
 
 #include <atomic>
@@ -328,7 +329,9 @@ void ScenarioZipSlip() {
     AUDIT_CHECK(!base_bytes.empty());
 
     // 2a：等长改写名字为 `../x.t` / 绝对路径 / 反斜杠，List 与 Extract 都必须拒绝。
-    const std::vector<std::string> evil = {"../x.t", "/tmp/x", "a\\b.tx"};
+    // 绝对路径条目用任意 6 字符的 "/a/b/c"（与待改写的条目等长），
+    // 只验证「绝对路径被拒绝」，不涉及真实临时目录。
+    const std::vector<std::string> evil = {"../x.t", "/a/b/c", "a\\b.tx"};
     for (std::size_t index = 0; index < evil.size(); ++index) {
         auto mutated = base_bytes;
         const std::size_t replaced = RewriteName(&mutated, original, evil[index]);
@@ -345,7 +348,7 @@ void ScenarioZipSlip() {
         AUDIT_CHECK(result.status == ZipStatus::kPathRejected);
         AUDIT_CHECK(!fs::exists(out));
         AUDIT_CHECK(!fs::exists(dir.path() / "x.t"));
-        AUDIT_CHECK(!fs::exists("/tmp/x"));
+        AUDIT_CHECK(!fs::exists("/a/b/c"));
     }
 
     // 2b：输出目录预置符号链接，归档内的合法名字必须被 ResolveOutputPath 拦下。

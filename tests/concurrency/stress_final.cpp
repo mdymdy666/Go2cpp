@@ -64,6 +64,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/error/error_fiber.hpp"
@@ -135,7 +136,12 @@ struct Config {
     std::size_t sched_p = 4;                      ///< Scheduler 的 P 数
     int hang_sec = 180;                           ///< 无进展多久判定死锁
     bool quick = false;                           ///< 快速冒烟
-    std::string out = "/tmp/stress_final.md";     ///< 报告路径
+    // 报告路径；不参与断言。统一入口目录下的固定文件名，便于跑完查看。
+    std::string out = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("stress_final");
+        return dir.empty() ? std::string("stress_final.md")
+                           : dir + "/stress_final.md";
+    }();  ///< 报告路径
     std::string pin;                              ///< 绑核说明（仅记录）
     std::string only;                             ///< 只跑某一类（性能定位）
 };

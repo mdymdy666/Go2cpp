@@ -1,3 +1,4 @@
+#include "../common/temp_dir.hpp"
 #include "go2cpp/config.hpp"
 #include "go2cpp/log.hpp"
 #include "test_support.hpp"
@@ -57,8 +58,10 @@ void run_log_config_tests() {
     // 固定文件名会让它们互相 remove_all / 截断，热加载断言随机失败。
     // 临时路径按 pid 隔离，测试之间不再共享任何可写文件。
     const std::string process_tag = std::to_string(::getpid());
-    const auto directory = std::filesystem::temp_directory_path() /
-                           ("go2cpp-log-test-" + process_tag);
+    // 统一入口创建日志目录；TempDir 析构时递归删除。
+    go2cpp_test::TempDir log_dir("log_test");
+    GO2CPP_REQUIRE(!log_dir.empty());
+    const std::filesystem::path directory(log_dir.path());
     std::filesystem::remove_all(directory);
     config.log_directory = directory.string(); config.log_file = "runtime.log"; config.log_level = log::Level::Warn;
     GO2CPP_REQUIRE(config.ApplyLogging(&error));
@@ -153,8 +156,7 @@ void run_log_config_tests() {
         log::Level::Info, "custom-logger", "注销后仍可用", {}, {}, 0, 0, 0, 0, {}, 0}) ==
                  "USER(custom-logger):注销后仍可用|USER(custom-logger)");
 
-    const auto rotating_path = std::filesystem::temp_directory_path() /
-                               ("go2cpp-rotate-" + process_tag + ".log");
+    const auto rotating_path = directory / ("rotate-" + process_tag + ".log");
     std::filesystem::remove(rotating_path);
     auto rotating = std::make_shared<log::RotatingFileSink>(
         rotating_path.string(), 32, 2);
@@ -168,8 +170,7 @@ void run_log_config_tests() {
     // ConfigVar 监听器和文件热加载：修改 ini 后已创建 Logger 立即切换级别。
     auto& registry = config::Config::Instance();
     GO2CPP_REQUIRE(config::BindLoggingConfig(registry, &error));
-    const auto watch_path = std::filesystem::temp_directory_path() /
-                            ("go2cpp-dynamic-" + process_tag + ".ini");
+    const auto watch_path = directory / ("dynamic-" + process_tag + ".ini");
     {
         std::ofstream watch_file(watch_path);
         watch_file << "[log]\nlevel=error\nstdout=false\nformat={message}\\n\n";

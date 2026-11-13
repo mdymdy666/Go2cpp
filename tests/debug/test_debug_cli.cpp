@@ -12,6 +12,7 @@
  *   随机   随机选项组合解析，valid 与 error 互斥
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/json.hpp"
 #include "go2cpp/scheduler.hpp"
@@ -62,8 +63,9 @@ struct Fixture {
 };
 
 std::string TempPath(const std::string& tag) {
-    return "/tmp/go2cpp-debug-cli-" + tag + "-" +
-           std::to_string(::getpid()) + ".txt";
+    // 进程级 RAII 目录：首次调用创建，进程退出时递归删除。
+    static go2cpp_test::TempDir dir("debug_cli");
+    return dir.file(tag + "-" + std::to_string(::getpid()) + ".txt");
 }
 
 }  // namespace
@@ -88,11 +90,13 @@ void run_debug_cli_tests() {
 
     // 场景 2：--output / -o / 位置参数 name
     {
-        const auto with_eq = ParseDumpCommand({"dump", "scheduler", "--output=/tmp/a.txt"});
-        const auto with_short = ParseDumpCommand({"dump", "scheduler", "-o", "/tmp/b.txt"});
+        const std::string eq_path = TempPath("parse_eq");
+        const std::string short_path = TempPath("parse_short");
+        const auto with_eq = ParseDumpCommand({"dump", "scheduler", "--output=" + eq_path});
+        const auto with_short = ParseDumpCommand({"dump", "scheduler", "-o", short_path});
         const auto named = ParseDumpCommand({"dump", "scheduler", "my_scheduler"});
-        GO2CPP_CHECK(with_eq.valid && with_eq.output == "/tmp/a.txt");
-        GO2CPP_CHECK(with_short.valid && with_short.output == "/tmp/b.txt");
+        GO2CPP_CHECK(with_eq.valid && with_eq.output == eq_path);
+        GO2CPP_CHECK(with_short.valid && with_short.output == short_path);
         GO2CPP_CHECK(named.valid && named.name == "my_scheduler");
         GO2CPP_CHECK(!DefaultDumpFileName().empty());
     }
@@ -128,7 +132,8 @@ void run_debug_cli_tests() {
         GO2CPP_CHECK(ReadFile(path) == "third\n");
         // 失败路径：目录不存在
         std::string err2;
-        GO2CPP_CHECK(!WriteDumpFile("/tmp/no-such-dir-xyz/f.txt", "x", false, &err2));
+        GO2CPP_CHECK(!WriteDumpFile(TempPath("no_such_dir") + ".missing/f.txt", "x",
+                                   false, &err2));
         GO2CPP_CHECK(!err2.empty());
         std::remove(path.c_str());
     }
@@ -189,9 +194,11 @@ void run_debug_cli_tests() {
     // 随机：随机选项组合，valid 与 error 必须互斥
     {
         std::mt19937 rng(20261016);
+        const std::string rand_output = TempPath("rand_out");
+        const std::string rand_output2 = TempPath("rand_out2");
         const std::vector<std::string> pool = {
             "--format=text", "--format=ini", "--format=json", "--format=xml",
-            "--output=/tmp/r.txt", "-o", "/tmp/r2.txt", "--append", "--truncate",
+            "--output=" + rand_output, "-o", rand_output2, "--append", "--truncate",
             "--summary", "--processors", "--machines", "--metrics",
             "--no-processors", "--no-machines", "--no-metrics", "--bogus", "name"};
         std::uniform_int_distribution<std::size_t> count_dist(0, 4);

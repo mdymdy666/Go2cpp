@@ -21,6 +21,7 @@
  * 用法：`go2cpp_storage_orm_bench [rows] [输出目录]`
  *       缺省 rows=1e6，目录用临时目录并在结束时清理。
  */
+#include "../common/temp_dir.hpp"
 #include "go2cpp/storage/orm.hpp"
 
 #include <sqlite3.h>
@@ -73,13 +74,8 @@ void Report(const char* scenario, std::int64_t count, double orm_ms,
 class TempDir {
 public:
     TempDir() {
-        const auto stamp =
-            std::chrono::steady_clock::now().time_since_epoch().count();
-        m_path = std::filesystem::temp_directory_path() /
-                 ("go2cpp_orm_bench_" + std::to_string(stamp));
-        std::error_code ec;
-        std::filesystem::remove_all(m_path, ec);
-        std::filesystem::create_directories(m_path, ec);
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        m_path = go2cpp_test::MakeTempDir("orm_bench");
     }
     ~TempDir() {
         std::error_code ec;

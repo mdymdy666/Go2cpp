@@ -44,6 +44,7 @@
  * 退出码：0=通过；1=断言失败；42=watchdog 判定卡死；2=参数错误。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/locks.hpp"
 #include "go2cpp/context.hpp"
@@ -180,15 +181,19 @@ void InitStackDumpHandler() noexcept {
                  g_ops_live.load(std::memory_order_relaxed), idle_sec,
                  total_sec);
     if (dbg::EventRing::Enabled()) {
-        char path[256];
-        std::snprintf(path, sizeof(path),
-                      "/tmp/r5_watchdog_round%d_seed%llu.log", round,
-                      static_cast<unsigned long long>(seed));
+        // 诊断日志走统一入口，不参与断言；stderr 打印实际路径。
+        static const std::string log_dir = [] {
+            const std::string dir = go2cpp_test::MakeTempDir("r5_watchdog");
+            return dir.empty() ? std::string(".") : dir;
+        }();
+        const std::string path =
+            log_dir + "/r5_watchdog_round" + std::to_string(round) + "_seed" +
+            std::to_string(static_cast<unsigned long long>(seed)) + ".log";
         std::string text = dbg::EventRing::DumpText(0);
-        if (FILE* file = std::fopen(path, "w")) {
+        if (FILE* file = std::fopen(path.c_str(), "w")) {
             std::fwrite(text.data(), 1, text.size(), file);
             std::fclose(file);
-            std::fprintf(stderr, "[watchdog] event dump -> %s\n", path);
+            std::fprintf(stderr, "[watchdog] event dump -> %s\n", path.c_str());
         }
     }
     std::fflush(stderr);

@@ -26,6 +26,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -97,19 +98,10 @@ std::string Sha256Hex(const std::vector<std::uint8_t>& data) {
     return Hex(go2cpp::hash::Sha256::Digest(go2cpp::hash::AsBytes(data)));
 }
 
-/// 创建唯一临时目录；失败返回空路径。
+/// 创建唯一临时目录（统一入口）；失败返回空路径。
 fs::path MakeTempDir(const char* tag) {
-    const fs::path base = fs::temp_directory_path();
-    for (int index = 0; index < 100; ++index) {
-        const fs::path dir =
-            base / (std::string("bento_fetch_") + tag + "_" + std::to_string(::getpid()) + "_" +
-                    std::to_string(index));
-        std::error_code ec;
-        if (fs::create_directories(dir, ec) && !ec) {
-            return dir;
-        }
-    }
-    return {};
+    const std::string dir = go2cpp_test::MakeTempDir(tag);
+    return dir.empty() ? fs::path() : fs::path(dir);
 }
 
 /// 递归删除。

@@ -18,6 +18,7 @@
  *    kTimerReschedule（验证 SUBSCRIBE 里能看到 timer 事件）。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
 #include "go2cpp/debug.hpp"
@@ -45,8 +46,13 @@ void OnSignal(int /*signal*/) { g_stop.store(true, std::memory_order_relaxed); }
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string socket_path =
-        argc > 1 ? argv[1] : "/tmp/go2cpp-subscribe-demo.sock";
+    // 演示程序默认 socket：统一入口目录（不参与断言）。
+    const std::string default_socket = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("subscribe_demo");
+        return dir.empty() ? std::string("go2cpp-subscribe-demo.sock")
+                           : dir + "/demo.sock";
+    }();
+    const std::string socket_path = argc > 1 ? argv[1] : default_socket;
     const int seconds = argc > 2 ? std::atoi(argv[2]) : 30;
 
     std::signal(SIGINT, OnSignal);

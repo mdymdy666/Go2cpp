@@ -13,6 +13,7 @@
  *          拼到 `TempTree::root()` 下，测试之间互不影响。
  */
 
+#include "../common/temp_dir.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -88,11 +89,8 @@ inline bool SetMode(const std::string& path, mode_t mode) {
 class TempTree {
 public:
     TempTree() {
-        char pattern[] = "/tmp/capability-fixture.XXXXXX";
-        char* created = ::mkdtemp(pattern);
-        if (created != nullptr) {
-            root_ = created;
-        }
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        root_ = go2cpp_test::MakeTempDir("capability-fixture");
     }
 
     ~TempTree() {

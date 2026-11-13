@@ -106,7 +106,7 @@ std::int64_t ElapsedMs(std::int64_t start_ns) {
 /// Per-test temporary directory; removed on destruction (best effort).
 /// Uses go2cpp_test::MakeTempDir so the fallback chain (GO2CPP_TEST_TMP ->
 /// current directory -> GetTempPathA) applies on Windows; a raw
-/// temp_directory_path() fails under the DSH low-integrity sandbox because
+/// the raw system temp-directory API fails under the DSH low-integrity sandbox because
 /// %TEMP% is not writable for low-IL processes.
 class TempDir {
  public:

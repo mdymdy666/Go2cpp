@@ -17,6 +17,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -281,13 +282,8 @@ inline void RemoveTree(const fs::path& path) noexcept {
 class TempDir final {
    public:
     explicit TempDir(const char* tag) {
-        std::string pattern =
-            (fs::temp_directory_path() / (std::string("audit_fetch_") + tag + "_XXXXXX")).string();
-        std::vector<char> buffer(pattern.begin(), pattern.end());
-        buffer.push_back('\0');
-        if (::mkdtemp(buffer.data()) != nullptr) {
-            m_path = buffer.data();
-        }
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        m_path = go2cpp_test::MakeTempDir(std::string("audit_fetch_") + tag);
     }
     ~TempDir() { RemoveTree(m_path); }
 

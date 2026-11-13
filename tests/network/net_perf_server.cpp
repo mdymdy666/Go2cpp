@@ -29,6 +29,7 @@
  * `GOMAXPROCS` 对齐）。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/bento/net/http_server.hpp"
 #include "go2cpp/bento/net/ws_server.hpp"
 #include "go2cpp/bento/net/mqtt.hpp"
@@ -377,7 +378,11 @@ void ServeHttp(std::uint16_t port, int workers, const std::string& variant) {
     } else if (variant == "static") {
         // 静态文件：open + sendfile(2)（对应 Go http.FileServer 的 SendFile）。
         go2cpp::http::StaticFilesOptions options;
-        options.root = "/tmp/httpbench/www";
+        // 性能测试的静态文件根：固定绝对路径不可移植。默认相对当前目录
+        // 的 www（在压测工作目录下运行时等价于旧路径），也可用
+        // GO2CPP_HTTPBENCH_ROOT 显式指定。
+        const char* httpbench_root = std::getenv("GO2CPP_HTTPBENCH_ROOT");
+        options.root = httpbench_root != nullptr ? httpbench_root : "www";
         options.prefix = "/static";
         server.Route(go2cpp::http::Method::Get, "/static/*path",
                      go2cpp::http::StaticFiles(options).handler());

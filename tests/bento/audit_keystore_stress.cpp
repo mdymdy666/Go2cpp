@@ -29,6 +29,8 @@
 #define _GNU_SOURCE
 #endif
 
+#include "../common/temp_dir.hpp"
+#include <filesystem>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -439,7 +441,12 @@ RefResult RefParse(std::string_view raw, std::size_t max_input) {
 class TempFile final {
   public:
     explicit TempFile(std::string_view content, mode_t mode) {
-        std::string pattern = "/tmp/bento_keystore_stress_XXXXXX";
+        // 统一入口：GO2CPP_TEST_TMP -> 当前目录 -> GetTempPathA。
+        m_dir = go2cpp_test::MakeTempDir("bento_keystore_stress");
+        if (m_dir.empty()) {
+            return;
+        }
+        std::string pattern = m_dir + "/bento_keystore_stress_XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
         buffer.push_back('\0');
         const int fd = ::mkstemp(buffer.data());
@@ -468,6 +475,10 @@ class TempFile final {
         if (!m_path.empty()) {
             ::unlink(m_path.c_str());
         }
+        if (!m_dir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(m_dir, ec);
+        }
     }
 
     TempFile(const TempFile&) = delete;
@@ -479,6 +490,7 @@ class TempFile final {
   private:
     int m_fd = -1;
     std::string m_path;
+    std::string m_dir;  ///< 统一入口创建的目录；析构删除。
 };
 
 // ---------------------------------------------------------------------------
@@ -956,7 +968,8 @@ void ScenarioLoadSources() {
     ::unsetenv(name.c_str());
 
     // 错误来源：缺失文件 / 目录 / 空文件 / 超大文件 / 无权限文件。
-    err = store.LoadFromFile("/tmp/bento_keystore_audit_missing.key");
+    TempFile missing_probe("", 0600);
+    err = store.LoadFromFile(missing_probe.path() + ".missing.key");
     CHECK(err != nullptr);
     CHECK(error::Has(err, ErrorCode::kNotFound));
     err = store.LoadFromFile("/tmp");

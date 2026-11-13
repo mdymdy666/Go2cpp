@@ -24,6 +24,7 @@
  *   debug_asm_bench off   （OFF 构建零记录契约）
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug/debug_event_ring.hpp"
 
 #include <atomic>
@@ -84,7 +85,11 @@ struct Options {
     std::uint32_t threads{4};
     std::uint32_t iters{200};
     std::uint32_t per_thread{320};  // 256 普通 + 64 关键
-    std::string path{"/tmp/debug_asm_dump.txt"};
+    // 基准输出路径，不参与任何断言；走统一入口只为低完整性沙箱下可写。
+    std::string path{[] {
+        const std::string dir = go2cpp_test::MakeTempDir("debug_asm_bench");
+        return dir.empty() ? std::string("debug_asm_dump.txt") : dir + "/dump.txt";
+    }()};
 };
 
 bool ParseU64(const char* text, std::uint64_t* out) {

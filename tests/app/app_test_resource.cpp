@@ -7,6 +7,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -25,7 +26,9 @@ using namespace go2cpp::app;
 using app_test::Pipe;
 
 std::string TempPath(const std::string& name) {
-    return "/tmp/app_resource_" + std::to_string(::getpid()) + "_" + name;
+    // 测试产物走统一入口目录（RAII，进程退出删除），不参与断言。
+    static go2cpp_test::TempDir dir("app_resource");
+    return dir.file(name);
 }
 
 /// 原地写大端 u32（PutU32 是追加语义，不适合已有缓冲）。

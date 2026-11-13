@@ -7,6 +7,7 @@
  * @copyright MIT License
  */
 
+#include "../common/temp_dir.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -505,7 +506,9 @@ void TestReadZipSlipRejected() {
     }
     const auto bytes = bento_test::ReadFile(zip);
     BENTO_CHECK(!bytes.empty());
-    const std::vector<std::string> evil = {"../x.t", "/tmp/x", "a\\b.tx"};
+    // 绝对路径条目用任意 6 字符的 "/a/b/c"（与待改写的条目等长），
+    // 只验证「绝对路径被拒绝」，不涉及真实临时目录。
+    const std::vector<std::string> evil = {"../x.t", "/a/b/c", "a\\b.tx"};
     for (const std::string& name : evil) {
         std::vector<std::uint8_t> mutated = bytes;
         BENTO_CHECK_EQ(RewriteName(&mutated, original, name), std::size_t{2});

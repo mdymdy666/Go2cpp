@@ -17,6 +17,7 @@
  *   随机   500 次随机容量 channel 快照
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/json.hpp"
 #include "test_support.hpp"
@@ -626,7 +627,8 @@ void run_debug_dump_tests() {
         GO2CPP_CHECK(Contains(payload.text, "enabled=false"));
         GO2CPP_CHECK(EventRing::Snapshot(0).empty());
 #endif
-        const std::string path = "/tmp/go2cpp_debug_dump_test_events.txt";
+        go2cpp_test::TempDir events_dir("debug_dump_events");
+        const std::string path = events_dir.file("events.txt");
         std::string error;
         GO2CPP_CHECK(EventRing::WriteToFile(path, false, &error, 0));
         std::FILE* file = std::fopen(path.c_str(), "rb");
@@ -647,8 +649,8 @@ void run_debug_dump_tests() {
         DebugServer& server = DebugServer::Instance();
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
 #if defined(__linux__)
-        const std::string path =
-            "/tmp/go2cpp-debug-test-" + std::to_string(::getpid()) + ".sock";
+        go2cpp_test::TempDir socket_dir("debug_dump_sock");
+        const std::string path = socket_dir.file("server.sock");
         GO2CPP_CHECK(server.Start(path));
         GO2CPP_CHECK(server.running());
         const Response ping = SendSocketCommand(path, "PING");
@@ -994,8 +996,8 @@ void run_debug_dump_tests() {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP && defined(__linux__)
     {
         DebugServer& server = DebugServer::Instance();
-        const std::string path =
-            "/tmp/go2cpp-debug-sub-" + std::to_string(::getpid()) + ".sock";
+        go2cpp_test::TempDir socket_dir("debug_dump_sub");
+        const std::string path = socket_dir.file("sub.sock");
         GO2CPP_REQUIRE(server.Start(path));
         const int fd = ConnectUnix(path);
         GO2CPP_REQUIRE(fd >= 0);

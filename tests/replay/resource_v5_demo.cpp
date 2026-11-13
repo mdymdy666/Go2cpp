@@ -13,6 +13,7 @@
  *   checksum 相同。
  */
 
+#include "../common/temp_dir.hpp"
 #include "go2cpp/concurrency/rwmutex.hpp"
 #include "go2cpp/channel.hpp"
 #include "go2cpp/io.hpp"
@@ -175,8 +176,13 @@ bool RecordPrimitives(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string path =
-        argc > 1 ? argv[1] : "/tmp/go2cpp_resources_v5_demo.g2cr";
+    // 演示录制默认路径：统一入口下的固定文件名（不参与断言）。
+    const std::string default_path = [] {
+        const std::string dir = go2cpp_test::MakeTempDir("resources_v5_demo");
+        return dir.empty() ? std::string("go2cpp_resources_v5_demo.g2cr")
+                           : dir + "/demo.g2cr";
+    }();
+    const std::string path = argc > 1 ? argv[1] : default_path;
     if (!RecordPrimitives(path)) {
         return 1;
     }

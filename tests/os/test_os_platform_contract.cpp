@@ -9,6 +9,8 @@
 //      Code() != kOk and the original code name preserved in Message().
 //
 // NOTE: this file is ASCII-only on purpose (see project rule for new tests).
+#include "../common/temp_dir.hpp"
+#include <filesystem>
 #include "go2cpp/os/channel.hpp"
 #include "go2cpp/os/error_bridge.hpp"
 #include "go2cpp/os/mq.hpp"
@@ -110,7 +112,12 @@ void CheckFileContract() {
     using go2cpp::os::File;
     using go2cpp::os::OpenFlag;
 
-    const std::string path = "/tmp/go2cpp_contract_file.txt";
+    const std::string contract_dir = go2cpp_test::MakeTempDir("os_contract_file");
+    if (contract_dir.empty()) {
+        Check(false, "MakeTempDir(os_contract_file) failed");
+        return;
+    }
+    const std::string path = contract_dir + "/file.txt";
     File file;
     const auto opened = File::Open(path, OpenFlag::kReadOnly, 0644, &file);
 
@@ -193,8 +200,8 @@ void CheckFileContract() {
     }
 
     // CopyTo: the sendfile path must preserve every byte and cap max_bytes.
-    const std::string source_path = "/tmp/go2cpp_contract_src.bin";
-    const std::string dest_path = "/tmp/go2cpp_contract_dst.bin";
+    const std::string source_path = contract_dir + "/src.bin";
+    const std::string dest_path = contract_dir + "/dst.bin";
     (void)go2cpp::os::RemoveAll(source_path);
     (void)go2cpp::os::RemoveAll(dest_path);
     std::string payload(4096, 'q');
@@ -213,13 +220,19 @@ void CheckFileContract() {
     (void)go2cpp::os::RemoveAll(dest_path);
     (void)go2cpp::os::RemoveAll(path);
 #endif
+    std::error_code remove_ec;
+    std::filesystem::remove_all(contract_dir, remove_ec);
 }
 
 // ---------------------------------------------------------------------------
 // 3. Directory entries.
 // ---------------------------------------------------------------------------
 void CheckDirContract() {
-    const std::string root = "/tmp/go2cpp_contract_dir";
+    const std::string root = go2cpp_test::MakeTempDir("os_contract_dir");
+    if (root.empty()) {
+        Check(false, "MakeTempDir(os_contract_dir) failed");
+        return;
+    }
     std::vector<go2cpp::os::DirEntry> entries;
 
 #if defined(_WIN32)
@@ -253,6 +266,8 @@ void CheckDirContract() {
     Check(!missing.ok() && missing.system_error == ENOENT,
           "linux: ReadDir on missing dir must fail with ENOENT");
 #endif
+    std::error_code remove_ec;
+    std::filesystem::remove_all(root, remove_ec);
 }
 
 // ---------------------------------------------------------------------------
