@@ -1567,3 +1567,32 @@ G15（音频去 4B 私有分片头，改标准 RTP + 旧格式兼容）。
 **checkpoint 的 flaky 列表待下轮清理**。
 
 **在跑**：`check_test_temp` 的 108 处迁移。
+
+
+---
+
+## 本轮（L76 · 2026-11-13 15:04）
+
+**「0 问题」两项全部清零**
+1. **`check_test_temp` 109 -> 0（`4dec802`）**：**108 处 / 68 个文件**迁移到统一入口
+   `go2cpp_test::MakeTempDir`/`TempDir`（回退链 `GO2CPP_TEST_TMP` -> cwd -> `GetTempPathA`，
+   拿不到目录时 skip/return）；最后 1 处（`test_cross_process_trace` 的自定义 MakeTempDir）也改走
+   统一入口，注释里的字面改成描述性措辞（避免脚本误报）；保留有理由的 2 处（`/dev/shm` tmpfs 基准、
+   `net_perf_server` 相对根）。**脚本输出 `OK`**。
+2. **`distributed_cross_process_trace` 的 0xC0000409 = 真 bug（`37995af`）**：
+   `coordinator_snapshot.cpp` 的 `::open` 缺 `O_BINARY` -> Windows 文本模式把二进制快照的 0x0A 写成
+   CRLF -> `short read` -> `Restore()` 失败 -> `abort()` -> `__fastfail`；**数据相关**（旧 exe 单跑
+   80 次失败 7 次），**不是全量串行竞争**。修复后 **100/100 串行 + 2 实例 x10 轮并发 20/20**、
+   `ctest -R distributed` 9/9、**变异验证 5/5 失败**。**撤回此前的 flaky 误判**（L75）。
+
+**大任务 1 验收状态（0 问题口径）**
+| 项 | 状态 |
+|---|---|
+| P0/P1 | **0**（A4 16 模块全收敛）|
+| Windows 非 SKIP | 真 bug 全部修完（O_BINARY 是最后一个）|
+| A3 | **10/10**（tunnel 书面结论，用户已确认）|
+| A2 | 15 模块四类测试 |
+| 工程质量 | **`check_test_temp` 0 违规** |
+
+**在跑**：第十四轮 Windows 全量（验证 O_BINARY + temp_dir 迁移）、G11 第二轮
+（CreatePermission/ChannelBind/ChannelData/凭据协商）。
