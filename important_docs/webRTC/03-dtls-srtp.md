@@ -186,7 +186,7 @@ libwebrtc 的切分完全对应：`:246-252`（key_len × 2 + salt_len × 2，�
 索引由 libsrtp 的 `rdbx`（replay database）维护，libwebrtc 只读出来给上层（用于统计/日志）。
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/srtp_session.cc`
 
-**本项目**：**没有 ROC/包索引概念**。Bento 的序号是 32 位帧序号（`crypto.cpp` 的 `seq`），不区分 RTP seq 与 ROC。
+**本项目**：SRTP 侧已实现 48 位索引与 ROC 推断（G8，`src/media/srtp.cpp` 的 `SrtpSession::Protect`，729 行）；重放窗口仍为 64（`srtp.hpp:106` 的 `kSrtpReplayWindowBits`）。Bento 可靠通道仍用 32 位帧序号（`crypto.cpp` 的 `seq`），两套索引互不复用。
 
 ### 6.2 加密
 
@@ -237,7 +237,7 @@ E=1 表示 payload 加密、E=0 表示只认证。
 libwebrtc 不直接触碰。RTCP mux 开启时 RTCP 与 RTP 共用一条 DTLS-SRTP 传输（`pc/dtls_srtp_transport.cc:124-127` 的 `IsDtlsWritable`）。
 URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/dtls_srtp_transport.cc`
 
-**本项目**：**没有 RTCP**，因此没有 SRTCP。
+**本项目**：RTCP 复合包与 SRTCP 均已实现（G7/G9，`245c6b5`）：`src/media/rtcp_packet.cpp`（598 行）提供 SR/RR/SDES/BYE + NACK/PLI/FIR 解析与 `length % 4` 校验，`src/media/srtcp.cpp`（388 行）提供 SRTCP 保护与 E-flag；当前未接 `transport.cpp` 收发路径。
 
 ---
 
@@ -290,7 +290,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/dtls_srtp_tra
 | 重放窗口 | `ReplayWindow`（:2044/:2064/:2082） | 64 位，见 §6.4 |
 | CSPRNG | `SecureRandomBytes`（:1754） | `getrandom`/`/dev/urandom` 兜底 |
 
-**缺**：AES-CM、AES-GCM、HMAC-SHA1、HKDF-SHA256、证书/X.509、DTLS 状态机、SRTP 包索引/ROC、SRTCP E-flag。
+**本项目已补（G8/G9，`245c6b5` 等）**：AES-CM-128、HMAC-SHA1-80、48 位索引/ROC、SRTCP 保护与 E-flag（`src/media/srtp.cpp` 729 行、`src/media/srtcp.cpp` 388 行）。**仍缺**：AES-GCM、HKDF-SHA256、证书/X.509、DTLS 状态机。
 证据：`grep -rni 'aes_gcm\|aes-gcm' src/ include/` **0 命中**；`grep -rni 'hkdf' src/ include/` **0 命中**。
 
 ### 8.2 `src/bento/net/x25519.cpp`
@@ -342,11 +342,11 @@ URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp
 | `use_srtp` | `openssl_stream_adapter.cc:1101` + `:496` | 无 | 无 profile 协商 | `SSL_CTX_set_tlsext_use_srtp("SRTP_AES128_CM_SHA1_80:SRTP_AEAD_AES_128_GCM")` |
 | 密钥导出 | `dtls_srtp_transport.cc::ExtractParams`:204，`:234` | 无 | 无 `EXTRACTOR-dtls_srtp` | `SSL_export_keying_material(ssl, out, 2*(k+s), "EXTRACTOR-dtls_srtp", NULL, 0, 0)` |
 | 密钥安装 | `srtp_session.cc::SetKey`:331 / `DoSetKey`:263 | 无 | 无 SRTP session | 先用 libsrtp2 或自研 AES-CM 建 session |
-| SRTP 加密 | `srtp_transport.cc::ProtectRtp`:376 | `crypto.cpp:2292`（帧级 AEAD） | 不是 RTP 包级 | 实现 RFC 3711 §4.1.1 的 AES-CM（IV = f(salt, SSRC, index)） |
-| SRTP 认证 | libsrtp HMAC-SHA1（AES-CM profile） | Poly1305（`crypto.cpp:205`） | 算法不兼容 WebRTC profile | 实现 HMAC-SHA1 截断 80/32（RFC 3711 §4.2.1） |
-| ROC/索引 | `srtp_session.cc:257`（`rdbx` → index） | 无（32 位帧序号） | 无法处理 RTP 乱序/回绕 | 实现 48 位索引与 ROC 推断（RFC 3711 §3.3.1） |
+| SRTP 加密 | `srtp_transport.cc::ProtectRtp`:376 | `srtp.cpp`（729 行，AES-CM-128，G8）；`transport.cpp` 未接线 | 包级 AES-CM 已实现，媒体路径未接 | 接 `transport.cpp` 的 RTP 收发保护点（IV = f(salt, SSRC, index)） |
+| SRTP 认证 | libsrtp HMAC-SHA1（AES-CM profile） | `srtp.cpp` 的 HMAC-SHA1-80（G8）；Bento 另有 Poly1305（`crypto.cpp:205`） | 已实现 WebRTC profile；未接媒体路径 | 把 `SrtpSession::Protect` 接到 `transport.cpp` |
+| ROC/索引 | `srtp_session.cc:257`（`rdbx` → index） | `srtp.cpp` 已实现 48 位索引/ROC（G8） | 已实现；`transport` 未接线 | 接 `transport.cpp`；用乱序/回绕用例验证 |
 | 重放窗口 | `policy.window_size = 1024`（:291） | 64 位（`crypto.hpp:246`） | 窗口小、无重传放行 | 扩到 1024，并对「已认证的重传包」放行（配合 NACK） |
-| SRTCP | `ProtectRtcp`:398 + E-flag（libsrtp） | 无 RTCP | 无 SRTCP | 先有 RTCP 复合包，再做 SRTCP |
+| SRTCP | `ProtectRtcp`:398 + E-flag（libsrtp） | `srtcp.cpp`（388 行，G9）；`rtcp_packet.cpp`（598 行，G7） | 包保护已实现；`transport` 未接线 | 接 `transport.cpp` 的 RTCP 分流（04 §5） |
 | AES-GCM | `IsGcmCryptoSuite`:83，key/salt 16/12 或 32/12 | 无 AES | 无 GCM profile | 用 OpenSSL `EVP_aes_128_gcm` 实现 RFC 7714 §8 |
 | 密钥管理 | `SSLIdentity`（`ssl_identity.cc`） | `keystore.cpp:394`（PSK 库） | 不是证书库 | 新增 `SSLIdentity` 等价物，不复用 keystore |
 
@@ -362,7 +362,7 @@ URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp
 4. **SRTP 保护**：先做 AES-CM-128 + HMAC-SHA1-80（RFC 3711 §4.1.1/§4.2.1/§4.3.1）；
    验证：用 RFC 3711 附录 B 的测试向量（本轮未拉取附录，标注「向量待补」）。
 5. **GCM**：加 `SRTP_AEAD_AES_128_GCM`（RFC 7714 §8），验证：与浏览器互通抓包（Chrome 默认优先 GCM）。
-6. **SRTCP**：等 RTCP 复合包就绪后再做（依赖 `04-rtp-rtcp.md`）。
+6. **SRTCP**：已实现（G9，`srtcp.cpp`）；剩余接线是把 RTCP 复合包接到 `transport.cpp`（见 04 §5）。
 
 ---
 
@@ -370,13 +370,12 @@ URL 说明：该文件属本项目，路径 `src/network/http2/tls_transport.cpp
 
 | 旧说法（出处） | 现状 | 证据 |
 |---|---|---|
-| 「没有 PSK/X25519/DTLS/SRTP，全仓库 0 命中」（survey:16） | PSK/X25519/ChaCha20-Poly1305 已有；DTLS/SRTP 仍无 | `x25519.cpp:203`、`link.cpp:3402`、`crypto.cpp:2292`；`aes_gcm`/`hkdf` 0 命中 |
+| 「没有 PSK/X25519/DTLS/SRTP，全仓库 0 命中」（survey:16） | PSK/X25519/ChaCha20-Poly1305 已有；DTLS 仍无；SRTP 包保护已实现（G8） | `x25519.cpp:203`、`link.cpp:3402`、`crypto.cpp:2292`、`srtp.cpp`；`aes_gcm`/`hkdf` 0 命中 |
 | 「加密 ❌」（vs-webrtc:124） | 部分过时 | Bento 帧级 AEAD 已有；媒体面仍明文 |
 | 「`a=fingerprint` 只透传」（vs-webrtc:495） | 更准确的说法是「占位随机值」 | `signaling.cpp:229` |
 | 「无 TLS 依赖」（隐含） | HTTP/2 已用 OpenSSL | `src/network/http2/tls_transport.cpp:17-19` |
 
-> 仍成立的硬缺口：DTLS 握手、证书/指纹、`use_srtp`、`EXTRACTOR-dtls_srtp`、SRTP/SRTCP 包级保护、ROC/重放窗口。
-> 这六项任一缺失都无法与浏览器建立可用的媒体通道。
+> 仍成立的硬缺口：DTLS 握手、证书/指纹、`use_srtp`、`EXTRACTOR-dtls_srtp`。SRTP/SRTCP 包级保护与 ROC/重放窗口已由 G8/G9 补上（`srtp.cpp`/`srtcp.cpp`），但尚未接 `transport.cpp` 媒体路径；DTLS 未完成前仍无法与浏览器建立可用的媒体通道。
 
 ## 12. 第二遍复核记录（2026-11-12）
 

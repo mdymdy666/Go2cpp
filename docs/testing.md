@@ -7,10 +7,11 @@
 > 反映演进过程，引用时请按当前结构核对；确需表示当前有效路径的段落已就地修正
 > 或加注。
 
-> **2026-10-31 现状索引**：ctest 数量随构建配置变化，**以 `ctest -N` 为准**（逐条清单见文末「测试地图」）。
-> 当前主构建 `.build-bento-wsl`（profile `bento+mcp+runtime`）实测 ctest 总数 **294**：
-> 63 bento + 11 app + 7 p2p + 8 relay + 166 go2cpp（含 3 cache + 3 bufio）+ 21 MCP 框架 + 12 distributed
-> + 6 其他（`reflect_codec`/`tunnel`/`scenario-channel-deadlock`/3 个 `tools-*`）。
+> **2026-11-13 现状索引**：ctest 数量随构建配置变化，**以 `ctest -N` 为准**（逐条清单见文末「测试地图」）。
+> 当前主构建 `.build-bento-wsl`（profile `bento+mcp+runtime`，配置见下表，含 `-DGO2CPP_WITH_SQLITE=ON`）实测 ctest 总数 **364**：
+> 199 go2cpp + 58 bento + 18 media + 13 distributed + 12 app + 9 p2p + 8 relay + 7 go_api
+> + 6 error + 5 rd_net + 2 reflect + 27 MCP/其他（21 个 MCP 框架 + 6 个单例，如 `tunnel`/`enhanced-report`/3 个 `tools-*`）。
+> `bento+mcp` 为 **87**，`mcp+osmon` 为 **40**（同次实测）。以下为历史采集记录（数字为当时快照）：
 > 2026-11-04 全量实测 **288/288 passed**（历史值：当时注册 288 项；4 项按设计 SKIP：`tools-migration`/`tools-cli`/
 > `tools-replay` 缺独立工程产物、`bento_netem` 需 `CAP_NET_ADMIN`，均不计入失败）；
 > **2026-11-08 晚按当前 HEAD 全量实测：294 项中 287 passed / 3 failed / 4 skipped**——3 项失败为
@@ -23,7 +24,8 @@
 > 均为串行跑时的偶发失败，单项复测全部通过；合并逐项结果后为 **286/286 passed**（含上表 4 项 SKIP）。
 > 2026-11-08 重新 configure 后 `GO2CPP_STORAGE_TESTS=ON` 生效，`ctest -N` 恢复为 **288** 项：
 > 新增 `go2cpp_storage_db_test`/`go2cpp_storage_orm_test`（单跑均 Passed），总数回到 288。
-> profile `bento+mcp`（`GO2CPP_BUILD_TESTS=OFF`）为 **81**，`mcp+osmon` 为 **21**——这两个配置不注册
+> 历史值：profile `bento+mcp`（`GO2CPP_BUILD_TESTS=OFF`）2026-10-31 为 **81**，`mcp+osmon` 为 **21**；
+> 2026-11-13 实测已分别增至 **87** / **40**（新增 p2p turn/switchover/relay、distributed 等）。这两个配置不注册
 > 21 个 MCP 框架测试，因为 `MCP_BUILD_TESTS` 没有声明为 CMake option，需要显式 `-DMCP_BUILD_TESTS=ON`。
 > 历史默认构建 130 条 / 增强构建 62 条见文末历史节；五能力增强矩阵 **183**（PASS 182 / SKIP 1 / FAIL 0）、
 > 4 条场景（含 channel 互等死锁），以及 `default`/`enhanced` 两套构建矩阵、一键入口和 CI 说明，统一记录在
@@ -848,13 +850,13 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 
 完整缺口、复现命令与固化建议见 [`docs/test-audit-2026-10-21.md`](test-audit-2026-10-21.md)。
 
-## 构建配置与 ctest 数量（2026-11-04 实测）
+## 构建配置与 ctest 数量（2026-11-13 实测）
 
 | profile | 构建开关 | ctest 总数 |
 | --- | --- | --- |
-| `bento+mcp+runtime` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`、`MCP_BUILD_TESTS=ON`、`GO2CPP_BUILD_TESTS=ON`、`GO2CPP_WITH_APP=ON`、`GO2CPP_WITH_P2P=ON`（`.build-bento-wsl`，Release） | **294** |
-| `bento+mcp` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`；`GO2CPP_BUILD_TESTS=OFF`，未传 `MCP_BUILD_TESTS` | **81** |
-| `mcp+osmon` | `GO2CPP_WITH_MCP=ON`、`GO2CPP_BUILD_OS_MONITOR_TESTS=ON`；`GO2CPP_BUILD_TESTS=OFF` | **21** |
+| `bento+mcp+runtime` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`、`MCP_BUILD_TESTS=ON`、`GO2CPP_BUILD_TESTS=ON`、`GO2CPP_WITH_APP=ON`、`GO2CPP_WITH_P2P=ON`、`GO2CPP_WITH_SQLITE=ON`（`.build-bento-wsl`，Release；测试构建默认打开 app/media/go_api） | **364** |
+| `bento+mcp` | `GO2CPP_WITH_BENTO=ON`、`GO2CPP_WITH_MCP=ON`；`GO2CPP_BUILD_TESTS=OFF`，未传 `MCP_BUILD_TESTS` | **87** |
+| `mcp+osmon` | `GO2CPP_WITH_MCP=ON`、`GO2CPP_BUILD_OS_MONITOR_TESTS=ON`；`GO2CPP_BUILD_TESTS=OFF` | **40** |
 
 > profile 由 CMake 选项自动推导，按固定顺序用 `+` 连接：`bento`（`GO2CPP_WITH_BENTO`）、
 > `mcp`（`GO2CPP_WITH_MCP`）、`osmon`（`GO2CPP_BUILD_OS_MONITOR_TESTS`）、
@@ -862,22 +864,22 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 > 新增构建组合时在此登记；`mcp/tests/test_docs_consistency.py` 会按当前构建的 profile
 > 校验上表数字与该 profile 的测试地图逐项一致。
 >
-> 三个数字的差异全部来自测试注册条件（2026-11-04 用同一份源码重新 configure 后 `ctest -N` 实测）：
+> 三个数字的差异全部来自测试注册条件（2026-11-13 用同一份源码重新 configure 后 `ctest -N` 实测）：
 >
-> - **`bento+mcp+runtime`（294，`.build-bento-wsl`）**：打开 `GO2CPP_BUILD_TESTS`，运行时单元/审计/压测
->   与 `example/` 示例全部注册（184 项非 bento/app/p2p/relay/MCP 用例）；显式 `-DMCP_BUILD_TESTS=ON` 注册 21 个 MCP 框架用例。
->   这是当前唯一完整构建。
-> - **`bento+mcp`（81）**：`GO2CPP_BUILD_TESTS=OFF` 后只剩 60 Bento + 12 os/monitor（默认 ON）
->   + 3 bufio + 5 p2p（`GO2CPP_P2P_TESTS` 默认 ON，不依赖 `GO2CPP_BUILD_TESTS`）+ 1 reflect_codec。
-> - **`mcp+osmon`（21）**：12 os/monitor + 3 bufio + 5 p2p + 1 reflect_codec。
+> - **`bento+mcp+runtime`（364，`.build-bento-wsl`）**：打开 `GO2CPP_BUILD_TESTS` 后，测试构建默认打开
+>   app/media/go_api（12 + 18 + 7 项）；其中 21 个 MCP 框架用例由 `-DMCP_BUILD_TESTS=ON` 注册；其余为
+>   58 Bento + 199 go2cpp + 13 distributed + 9 p2p + 8 relay + 6 error + 5 rd_net 等。这是当前唯一完整构建。
+> - **`bento+mcp`（87）**：`GO2CPP_BUILD_TESTS=OFF` 后剩 59 Bento + 9 p2p（`GO2CPP_P2P_TESTS` 默认 ON，
+>   不依赖 `GO2CPP_BUILD_TESTS`）+ 13 distributed + 3 bufio + 1 `go2cpp_p2p_cross` + 2 reflect。
+> - **`mcp+osmon`（40）**：12 os/monitor + 3 bufio + 9 p2p + 13 distributed + 1 `go2cpp_p2p_cross` + 2 reflect。
 > - `MCP_BUILD_TESTS` 在 `mcp/CMakeLists.txt` 中没有 `option()` 声明，未显式传参时为空（视为 OFF），
->   所以 81/21 两个配置都不含 21 个 MCP 用例；需要 MCP 测试时显式加 `-DMCP_BUILD_TESTS=ON`。
+>   所以 87/40 两个配置都不含 21 个 MCP 用例；需要 MCP 测试时显式加 `-DMCP_BUILD_TESTS=ON`。
 
-## 测试地图（profile `bento+mcp+runtime`，294 项）
+## 测试地图（profile `bento+mcp+runtime`，364 项）
 
-对应 `.build-bento-wsl`（`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON -DMCP_BUILD_TESTS=ON -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_P2P=ON`，Release，`GO2CPP_BUILD_OS_MONITOR_TESTS=OFF`），2026-11-08 晚按 `ctest -N` 注册 **294 项**（2026-11-05 曾因构建缓存未注册 `go2cpp_storage_db_test`/`go2cpp_storage_orm_test` 记为 286 项；重新 configure 恢复 `GO2CPP_STORAGE_TESTS=ON` 后为 288 项）；其中 `tools-migration`/`tools-cli`/`tools-replay` 缺独立工程产物按 77 SKIP、`bento_netem` 无 `CAP_NET_ADMIN` SKIP，其余用例在无并发构建争抢时大多全绿（7 项滞后修复见下；2026-11-08 晚实测仍有 3 项失败，见下段）。构成（按本轮 `ctest -N` 实测统计）：63 `bento_*` + 11 `app_*` + 7 `p2p_*` + 8 `relay_*` + 166 `go2cpp_*`（含 3 个 cache：`go2cpp_cache_bench`/`go2cpp_cache_test`/`go2cpp_memcache_test`，3 个 bufio）+ 21 MCP 框架 + 12 `distributed_*` + 6 其他（`reflect_codec`/`tunnel`/`scenario-channel-deadlock`/`tools-cli`/`tools-migration`/`tools-replay`），合计 294。本轮新增 6 项：`bento_bwe_gcc`、`go2cpp_fec_controller_test`、`go2cpp_reorder_histogram_test`、`p2p_test_ice_switchover`、`go2cpp_simulated_network_test`、`p2p_test_relay_refresh`。2026-11-04 按 `ctest -N` 校正：补登此前缺失的 hook(6)/io_hook(2)/fiber_transport(1)/resilience(1)/app_gateway+app_realtime(3)/distributed(4)/tunnel(1) 共 18 项；另补并行改动新增的 storage_audit(1)/peer_validation(1)，并移除本配置未注册的 media(12)/`go_api`(7)/leveldb(1)/picoquic(2) 共 22 项；root/权限相关用例无权限时记 SKIP。
+对应 `.build-bento-wsl`（`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON -DMCP_BUILD_TESTS=ON -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_P2P=ON -DGO2CPP_WITH_SQLITE=ON`，Release，`GO2CPP_BUILD_OS_MONITOR_TESTS=OFF`），2026-11-13 按 HEAD `d81ff30`（代码同 `e947cb0`）从零 configure 实测 **364 项**；**历史值**：2026-11-08 晚按 `ctest -N` 注册 **294 项**（2026-11-05 曾因构建缓存未注册 `go2cpp_storage_db_test`/`go2cpp_storage_orm_test` 记为 286 项；重新 configure 恢复 `GO2CPP_STORAGE_TESTS=ON` 后为 288 项）；其中 `tools-migration`/`tools-cli`/`tools-replay` 缺独立工程产物按 77 SKIP、`bento_netem` 无 `CAP_NET_ADMIN` SKIP，其余用例在无并发构建争抢时大多全绿（7 项滞后修复见下；2026-11-08 晚实测仍有 3 项失败，见下段）。构成（**2026-11-08 时**，按当轮 `ctest -N` 实测统计）：63 `bento_*` + 11 `app_*` + 7 `p2p_*` + 8 `relay_*` + 166 `go2cpp_*`（含 3 个 cache：`go2cpp_cache_bench`/`go2cpp_cache_test`/`go2cpp_memcache_test`，3 个 bufio）+ 21 MCP 框架 + 12 `distributed_*` + 6 其他（`reflect_codec`/`tunnel`/`scenario-channel-deadlock`/`tools-cli`/`tools-migration`/`tools-replay`），合计 294。本轮新增 6 项：`bento_bwe_gcc`、`go2cpp_fec_controller_test`、`go2cpp_reorder_histogram_test`、`p2p_test_ice_switchover`、`go2cpp_simulated_network_test`、`p2p_test_relay_refresh`。2026-11-04 按 `ctest -N` 校正：补登此前缺失的 hook(6)/io_hook(2)/fiber_transport(1)/resilience(1)/app_gateway+app_realtime(3)/distributed(4)/tunnel(1) 共 18 项；另补并行改动新增的 storage_audit(1)/peer_validation(1)，并移除本配置未注册的 media(12)/`go_api`(7)/leveldb(1)/picoquic(2) 共 22 项；root/权限相关用例无权限时记 SKIP。
 
-> **2026-11-08 晚全量实测（294 项）**：`287 passed / 3 failed / 4 skipped`。3 项失败为
+> **2026-11-08 晚全量实测（294 项，历史快照）**：`287 passed / 3 failed / 4 skipped`。3 项失败为
 > `go2cpp_fiber_stack_limit_full`、`monitor_capacity`、`docs_consistency`（本文件登记滞后，已按
 > `ctest -N` 同步；同步后该用例仍余 2 条同类断言未满足——README.md 与本文各 1 条，要求声明
 > 「N/N passed」且 N 属已登记总数，而实测 287/294 未全绿，故不写 294/294 以免造假）。
@@ -903,308 +905,472 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 > 本文只登记注册集合与逐项清单；历史轮次的具体数字保留在文末历史节。
 
 | # | 用例 |
-|---|---|
-| 1 | `go2cpp_primitives_stress` |
-| 2 | `go2cpp_primitives_cancel` |
-| 3 | `go2cpp_park_wake_pair` |
-| 4 | `go2cpp_resource_history_stress` |
-| 5 | `go2cpp_tests` |
-| 6 | `scenario-channel-deadlock` |
-| 7 | `go2cpp_replay_v5_stress` |
-| 8 | `go2cpp_concurrency_combinations` |
-| 9 | `go2cpp_concurrency_fuzz` |
-| 10 | `go2cpp_deadlock_detection` |
-| 11 | `go2cpp_debug_record_correctness` |
-| 12 | `go2cpp_unknown_filter_rejected` |
-| 13 | `go2cpp_known_filter_runs` |
-| 14 | `go2cpp_fiber_growable_stack` |
-| 15 | `go2cpp_scheduler_smoke` |
-| 16 | `go2cpp_high_load_stress` |
-| 17 | `go2cpp_timer_stress` |
-| 18 | `go2cpp_state_machine` |
-| 19 | `go2cpp_scheduler_queue_latency` |
-| 20 | `go2cpp_hpack_test` |
-| 21 | `go2cpp_frame_test` |
-| 22 | `go2cpp_stream_state_test` |
-| 23 | `go2cpp_connection_test` |
-| 24 | `go2cpp_os_test` |
-| 25 | `go2cpp_os_dir_test` |
-| 26 | `go2cpp_os_hook_conflict_test` |
-| 27 | `go2cpp_hook_p0_test` |
-| 28 | `go2cpp_hook_raw_test` |
-| 29 | `go2cpp_hook_ops_test` |
-| 30 | `go2cpp_hook_correctness_test` |
-| 31 | `go2cpp_hook_sleep_test` |
-| 32 | `go2cpp_socket_debug_test` |
-| 33 | `go2cpp_net_batch_test` |
-| 34 | `go2cpp_http2_stress` |
-| 35 | `go2cpp_http2_boundary` |
-| 36 | `go2cpp_state_matrix` |
-| 37 | `go2cpp_http2_state_matrix` |
-| 38 | `go2cpp_http2_state_desync_repro` |
-| 39 | `go2cpp_log_buffer_test` |
-| 40 | `go2cpp_math_test` |
-| 41 | `go2cpp_rand_test` |
-| 42 | `go2cpp_path_test` |
-| 43 | `go2cpp_path_filepath_test` |
-| 44 | `go2cpp_container_test` |
-| 45 | `go2cpp_config_registry_macro_test` |
-| 46 | `go2cpp_config_reflect_test` |
-| 47 | `go2cpp_so_manifest_test` |
-| 48 | `go2cpp_fiber_select_test` |
-| 49 | `go2cpp_fiber_transport_test` |
-| 50 | `go2cpp_select_lockorder_test` |
-| 51 | `go2cpp_compress_test` |
-| 52 | `go2cpp_encoding_test` |
-| 53 | `go2cpp_hash_test` |
-| 54 | `go2cpp_metrics_test` |
-| 55 | `go2cpp_channel_concurrency` |
-| 56 | `go2cpp_channel_thread_stress` |
-| 57 | `go2cpp_worker_lifecycle` |
-| 58 | `go2cpp_future_audit` |
-| 59 | `go2cpp_sync_cancel_stress` |
-| 60 | `go2cpp_io_audit` |
-| 61 | `go2cpp_parking_condition_stress` |
-| 62 | `go2cpp_resource_history_test` |
-| 63 | `tools-migration` |
-| 64 | `tools-cli` |
-| 65 | `tools-replay` |
-| 66 | `go2cpp_bufio_test` |
-| 67 | `go2cpp_bufio_stress` |
-| 68 | `go2cpp_bufio_batch_test` |
-| 69 | `go2cpp_debug_module_demo` |
-| 70 | `go2cpp_runtime_demo` |
-| 71 | `go2cpp_runtime_basic_demo` |
-| 72 | `go2cpp_runtime_full` |
-| 73 | `go2cpp_fiber_sync_demo` |
-| 74 | `go2cpp_managed_pipeline_demo` |
-| 75 | `go2cpp_dynamic_gmp_demo` |
-| 76 | `go2cpp_dynamic_gmp_demo_new` |
-| 77 | `go2cpp_dynamic_gmp_full` |
-| 78 | `go2cpp_mixed_runtime_demo` |
-| 79 | `go2cpp_beginner_demo` |
-| 80 | `go2cpp_channel_demo` |
-| 81 | `go2cpp_channel_full` |
-| 82 | `go2cpp_context_demo` |
-| 83 | `go2cpp_context_full` |
-| 84 | `go2cpp_sync_demo` |
-| 85 | `go2cpp_sync_full` |
-| 86 | `go2cpp_future_full` |
-| 87 | `go2cpp_config_demo` |
-| 88 | `go2cpp_config_full` |
-| 89 | `go2cpp_runtime_config_demo` |
-| 90 | `go2cpp_runtime_config_full` |
-| 91 | `go2cpp_config_center_demo` |
-| 92 | `go2cpp_config_center_full` |
-| 93 | `go2cpp_control_flow_demo` |
-| 94 | `go2cpp_control_flow_full` |
-| 95 | `go2cpp_io_wait_many_demo` |
-| 96 | `go2cpp_network_demo` |
-| 97 | `go2cpp_websocket_demo` |
-| 98 | `go2cpp_websocket_full` |
-| 99 | `go2cpp_sse_demo` |
-| 100 | `go2cpp_sse_basic_demo` |
-| 101 | `go2cpp_sse_full` |
-| 102 | `go2cpp_context_rollback_demo` |
-| 103 | `go2cpp_log_config_demo` |
-| 104 | `go2cpp_log_demo` |
-| 105 | `go2cpp_log_full` |
-| 106 | `go2cpp_timer_task_demo` |
-| 107 | `go2cpp_timer_full` |
-| 108 | `go2cpp_parking_condition_demo` |
-| 109 | `go2cpp_parking_condition_full` |
-| 110 | `go2cpp_scheduler_demo` |
-| 111 | `go2cpp_scheduler_full` |
-| 112 | `go2cpp_thread_policy_demo` |
-| 113 | `go2cpp_thread_policy_full` |
-| 114 | `go2cpp_fiber_local_demo` |
-| 115 | `go2cpp_fiber_local_full` |
-| 116 | `go2cpp_fiber_stack_limit_demo` |
-| 117 | `go2cpp_fiber_stack_limit_full` |
-| 118 | `go2cpp_future_demo` |
-| 119 | `go2cpp_futex_mutex_demo` |
-| 120 | `go2cpp_fd_manager_demo` |
-| 121 | `go2cpp_http_demo` |
-| 122 | `go2cpp_http_full` |
-| 123 | `go2cpp_fd_manager_full` |
-| 124 | `go2cpp_io_backend_demo` |
-| 125 | `go2cpp_io_backend_basic_demo` |
-| 126 | `go2cpp_io_backend_full` |
-| 127 | `go2cpp_io_hook_demo` |
-| 128 | `go2cpp_io_hook_full` |
-| 129 | `go2cpp_resilience_test` |
-| 130 | `go2cpp_address_bytearray_demo` |
-| 131 | `go2cpp_address_full` |
-| 132 | `go2cpp_bytearray_full` |
-| 133 | `go2cpp_errors_demo` |
-| 134 | `go2cpp_error_full` |
-| 135 | `go2cpp_strings_demo` |
-| 136 | `go2cpp_strings_full` |
-| 137 | `go2cpp_strconv_demo` |
-| 138 | `go2cpp_strconv_full` |
-| 139 | `go2cpp_fmt_demo` |
-| 140 | `go2cpp_fmt_full` |
-| 141 | `go2cpp_streams_demo` |
-| 142 | `go2cpp_streams_full` |
-| 143 | `go2cpp_time_demo` |
-| 144 | `go2cpp_time_full` |
-| 145 | `go2cpp_fast_channel_test` |
-| 146 | `p2p_test_stun` |
-| 147 | `p2p_test_p2p` |
-| 148 | `p2p_test_tcp_punch` |
-| 149 | `p2p_test_p2p_interprocess` |
-| 150 | `p2p_test_peer_validation` |
-| 151 | `bento_socks5` |
-| 152 | `bento_error` |
-| 153 | `bento_reflect` |
-| 154 | `bento_keystore` |
-| 155 | `bento_http_server` |
-| 156 | `bento_ws_server` |
-| 157 | `bento_omni_server` |
-| 158 | `bento_omni_server_m1` |
-| 159 | `bento_bench_protocols` |
-| 160 | `bento_command` |
-| 161 | `bento_file_transfer` |
-| 162 | `bento_zip` |
-| 163 | `bento_backup` |
-| 164 | `bento_upload` |
-| 165 | `bento_fetch` |
-| 166 | `bento_file_browser` |
-| 167 | `bento_link_loopback` |
-| 168 | `bento_unreliable_dropstale` |
-| 169 | `bento_video_fragment` |
-| 170 | `bento_rtt_pto` |
-| 171 | `bento_fast_retransmit` |
-| 172 | `bento_stream_fragment` |
-| 173 | `bento_crypto` |
-| 174 | `bento_secure_link` |
-| 175 | `bento_secure_injection` |
-| 176 | `bento_congestion` |
-| 177 | `bento_flow_control` |
-| 178 | `bento_bandwidth` |
-| 179 | `bento_stats_json` |
-| 180 | `bento_ipv6` |
-| 181 | `bento_concurrent_send` |
-| 182 | `bento_conn_migration` |
-| 183 | `bento_fec` |
-| 184 | `bento_pmtud` |
-| 185 | `bento_zero_rtt` |
-| 186 | `bento_peer_hub` |
-| 187 | `bento_tcp_proxy` |
-| 188 | `bento_session_control` |
-| 189 | `bento_peer_hub_secure` |
-| 190 | `bento_default_encryption` |
-| 191 | `bento_log_hook` |
-| 192 | `bento_link_server` |
-| 193 | `bento_mqtt` |
-| 194 | `bento_token_pairing` |
-| 195 | `bento_frame` |
-| 196 | `bento_coap` |
-| 197 | `bento_heartbeat` |
-| 198 | `bento_backoff` |
-| 199 | `bento_pairing` |
-| 200 | `bento_session_table` |
-| 201 | `bento_transport` |
-| 202 | `bento_relay` |
-| 203 | `bento_capability` |
-| 204 | `bento_session` |
-| 205 | `bento_udp_transport` |
-| 206 | `bento_x25519` |
-| 207 | `bento_x25519_handshake` |
-| 208 | `bento_weaknet_proxy` |
-| 209 | `bento_netem` |
-| 210 | `reflect_codec` |
-| 211 | `app_frame` |
-| 212 | `app_stream_table` |
-| 213 | `app_resource` |
-| 214 | `app_kv` |
-| 215 | `app_connection` |
-| 216 | `app_load` |
-| 217 | `app_bento` |
-| 218 | `app_http` |
-| 219 | `app_gateway` |
-| 220 | `app_realtime_resume` |
-| 221 | `app_realtime_room` |
-| 222 | `go2cpp_cache_test` |
-| 223 | `go2cpp_cache_bench` |
-| 224 | `json_rpc` |
-| 225 | `registry` |
-| 226 | `tools` |
-| 227 | `vector` |
-| 228 | `validation` |
-| 229 | `retrieval` |
-| 230 | `process` |
-| 231 | `robot_control` |
-| 232 | `plugin_notify` |
-| 233 | `monitor_client` |
-| 234 | `monitor_tools` |
-| 235 | `socket_tools` |
-| 236 | `socket_whitelist` |
-| 237 | `monitor_boundaries` |
-| 238 | `monitor_capacity` |
-| 239 | `monitor_concurrent_tools` |
-| 240 | `monitor_args_fuzz` |
-| 241 | `monitor_e2e` |
-| 242 | `monitor_http_faults` |
-| 243 | `socket_e2e` |
-| 244 | `docs_consistency` |
-| 245 | `relay_hub` |
-| 246 | `relay_lease` |
-| 247 | `relay_heartbeat` |
-| 248 | `relay_scenarios` |
-| 249 | `relay_lease_90s` |
-| 250 | `relay_lease_clockjump` |
-| 251 | `relay_hub_tsan` |
-| 252 | `relay_pipe` |
-| 253 | `bento_fec_codec` |
-| 254 | `bento_udp_batch` |
-| 255 | `bento_bench_weaknet` |
-| 256 | `go2cpp_metrics_prometheus_test` |
-| 257 | `go2cpp_metrics_endpoint_test` |
-| 258 | `go2cpp_frame_codec_test` |
-| 259 | `go2cpp_rpc_protocol_test` |
-| 260 | `go2cpp_rpc_test` |
-| 261 | `go2cpp_rpc_stream_test` |
-| 262 | `go2cpp_rpc_websocket_test` |
-| 263 | `go2cpp_kv_test` |
-| 264 | `go2cpp_kv_recovery_test` |
-| 265 | `go2cpp_kv_concurrent_test` |
-| 266 | `go2cpp_kv_bench` |
-| 267 | `go2cpp_queue_test` |
-| 268 | `go2cpp_watch_test` |
-| 269 | `go2cpp_memcache_test` |
-| 270 | `go2cpp_storage_features_bench` |
-| 271 | `go2cpp_storage_audit_test` |
-| 272 | `go2cpp_storage_db_test` |
-| 273 | `go2cpp_storage_orm_test` |
-| 274 | `go2cpp_log_rotate_test` |
-| 275 | `go2cpp_config_watch_test` |
-| 276 | `distributed_registry` |
-| 277 | `distributed_lock` |
-| 278 | `distributed_election` |
-| 279 | `distributed_random` |
-| 280 | `distributed_concurrent` |
-| 281 | `distributed_transport` |
-| 282 | `distributed_scenarios` |
-| 283 | `distributed_multiprocess` |
-| 284 | `distributed_node_id` |
-| 285 | `distributed_trace` |
-| 286 | `distributed_metadata_store` |
-| 287 | `distributed_coordinator_snapshot` |
-| 288 | `tunnel` |
-| 289 | `bento_bwe_gcc` |
-| 290 | `go2cpp_fec_controller_test` |
-| 291 | `go2cpp_reorder_histogram_test` |
-| 292 | `p2p_test_ice_switchover` |
-| 293 | `go2cpp_simulated_network_test` |
-| 294 | `p2p_test_relay_refresh` |
+| --- | --- |
+| 1 | `relay_hub` |
+| 2 | `relay_lease` |
+| 3 | `relay_heartbeat` |
+| 4 | `relay_scenarios` |
+| 5 | `relay_lease_90s` |
+| 6 | `relay_lease_clockjump` |
+| 7 | `relay_hub_tsan` |
+| 8 | `relay_pipe` |
+| 9 | `go2cpp_primitives_stress` |
+| 10 | `go2cpp_primitives_cancel` |
+| 11 | `go2cpp_park_wake_pair` |
+| 12 | `go2cpp_resource_history_stress` |
+| 13 | `go2cpp_tests` |
+| 14 | `scenario-channel-deadlock` |
+| 15 | `go2cpp_replay_v5_stress` |
+| 16 | `go2cpp_concurrency_combinations` |
+| 17 | `go2cpp_concurrency_fuzz` |
+| 18 | `go2cpp_fiber_cross_platform` |
+| 19 | `go2cpp_deadlock_detection` |
+| 20 | `go2cpp_debug_record_correctness` |
+| 21 | `go2cpp_debug_platform_test` |
+| 22 | `go2cpp_unknown_filter_rejected` |
+| 23 | `go2cpp_known_filter_runs` |
+| 24 | `go2cpp_fiber_growable_stack` |
+| 25 | `go2cpp_scheduler_smoke` |
+| 26 | `go2cpp_high_load_stress` |
+| 27 | `go2cpp_timer_stress` |
+| 28 | `go2cpp_state_machine` |
+| 29 | `go2cpp_scheduler_queue_latency` |
+| 30 | `go2cpp_hpack_test` |
+| 31 | `go2cpp_frame_test` |
+| 32 | `go2cpp_stream_state_test` |
+| 33 | `go2cpp_connection_test` |
+| 34 | `go2cpp_os_test` |
+| 35 | `go2cpp_os_dir_test` |
+| 36 | `go2cpp_os_platform_contract_test` |
+| 37 | `go2cpp_os_proc_test` |
+| 38 | `go2cpp_os_hook_conflict_test` |
+| 39 | `go2cpp_socket_debug_test` |
+| 40 | `go2cpp_net_batch_test` |
+| 41 | `go2cpp_hook_ops_test` |
+| 42 | `go2cpp_hook_p0_test` |
+| 43 | `go2cpp_hook_raw_test` |
+| 44 | `go2cpp_hook_correctness_test` |
+| 45 | `go2cpp_hook_sleep_test` |
+| 46 | `go2cpp_fiber_transport_test` |
+| 47 | `go2cpp_http2_stress` |
+| 48 | `go2cpp_http2_boundary` |
+| 49 | `go2cpp_state_matrix` |
+| 50 | `go2cpp_http2_state_matrix` |
+| 51 | `go2cpp_http2_state_desync_repro` |
+| 52 | `go2cpp_log_buffer_test` |
+| 53 | `go2cpp_math_test` |
+| 54 | `go2cpp_rand_test` |
+| 55 | `go2cpp_path_test` |
+| 56 | `go2cpp_path_filepath_test` |
+| 57 | `go2cpp_path_cross_test` |
+| 58 | `go2cpp_container_test` |
+| 59 | `go2cpp_config_registry_macro_test` |
+| 60 | `go2cpp_config_reflect_test` |
+| 61 | `go2cpp_so_manifest_test` |
+| 62 | `go2cpp_fiber_select_test` |
+| 63 | `go2cpp_select_lockorder_test` |
+| 64 | `go2cpp_compress_test` |
+| 65 | `go2cpp_compress_cross_test` |
+| 66 | `go2cpp_encoding_test` |
+| 67 | `go2cpp_hash_test` |
+| 68 | `go2cpp_metrics_test` |
+| 69 | `go2cpp_channel_concurrency` |
+| 70 | `go2cpp_channel_thread_stress` |
+| 71 | `go2cpp_worker_lifecycle` |
+| 72 | `go2cpp_future_audit` |
+| 73 | `go2cpp_sync_cancel_stress` |
+| 74 | `go2cpp_io_audit` |
+| 75 | `go2cpp_parking_condition_stress` |
+| 76 | `go2cpp_resource_history_test` |
+| 77 | `tools-migration` |
+| 78 | `tools-cli` |
+| 79 | `tools-replay` |
+| 80 | `go2cpp_bufio_test` |
+| 81 | `go2cpp_bufio_stress` |
+| 82 | `go2cpp_bufio_batch_test` |
+| 83 | `go2cpp_debug_module_demo` |
+| 84 | `go2cpp_runtime_demo` |
+| 85 | `go2cpp_runtime_basic_demo` |
+| 86 | `go2cpp_runtime_full` |
+| 87 | `go2cpp_fiber_sync_demo` |
+| 88 | `go2cpp_managed_pipeline_demo` |
+| 89 | `go2cpp_dynamic_gmp_demo` |
+| 90 | `go2cpp_dynamic_gmp_demo_new` |
+| 91 | `go2cpp_dynamic_gmp_full` |
+| 92 | `go2cpp_mixed_runtime_demo` |
+| 93 | `go2cpp_beginner_demo` |
+| 94 | `go2cpp_channel_demo` |
+| 95 | `go2cpp_channel_full` |
+| 96 | `go2cpp_context_demo` |
+| 97 | `go2cpp_context_full` |
+| 98 | `go2cpp_sync_demo` |
+| 99 | `go2cpp_sync_full` |
+| 100 | `go2cpp_future_full` |
+| 101 | `go2cpp_config_demo` |
+| 102 | `go2cpp_config_full` |
+| 103 | `go2cpp_runtime_config_demo` |
+| 104 | `go2cpp_runtime_config_full` |
+| 105 | `go2cpp_config_center_demo` |
+| 106 | `go2cpp_config_center_full` |
+| 107 | `go2cpp_control_flow_demo` |
+| 108 | `go2cpp_control_flow_full` |
+| 109 | `go2cpp_network_demo` |
+| 110 | `go2cpp_sse_basic_demo` |
+| 111 | `go2cpp_sse_full` |
+| 112 | `go2cpp_context_rollback_demo` |
+| 113 | `go2cpp_log_config_demo` |
+| 114 | `go2cpp_log_demo` |
+| 115 | `go2cpp_log_full` |
+| 116 | `go2cpp_timer_task_demo` |
+| 117 | `go2cpp_timer_full` |
+| 118 | `go2cpp_parking_condition_demo` |
+| 119 | `go2cpp_parking_condition_full` |
+| 120 | `go2cpp_scheduler_demo` |
+| 121 | `go2cpp_scheduler_full` |
+| 122 | `go2cpp_thread_policy_demo` |
+| 123 | `go2cpp_thread_policy_full` |
+| 124 | `go2cpp_fiber_local_demo` |
+| 125 | `go2cpp_fiber_local_full` |
+| 126 | `go2cpp_fiber_stack_limit_demo` |
+| 127 | `go2cpp_future_demo` |
+| 128 | `go2cpp_futex_mutex_demo` |
+| 129 | `go2cpp_fd_manager_demo` |
+| 130 | `go2cpp_http_demo` |
+| 131 | `go2cpp_http_full` |
+| 132 | `go2cpp_fd_manager_full` |
+| 133 | `go2cpp_io_backend_demo` |
+| 134 | `go2cpp_io_backend_basic_demo` |
+| 135 | `go2cpp_io_backend_full` |
+| 136 | `go2cpp_address_bytearray_demo` |
+| 137 | `go2cpp_address_full` |
+| 138 | `go2cpp_bytearray_full` |
+| 139 | `go2cpp_errors_demo` |
+| 140 | `go2cpp_error_full` |
+| 141 | `go2cpp_strings_demo` |
+| 142 | `go2cpp_strings_full` |
+| 143 | `go2cpp_strconv_demo` |
+| 144 | `go2cpp_strconv_full` |
+| 145 | `go2cpp_fmt_demo` |
+| 146 | `go2cpp_fmt_full` |
+| 147 | `go2cpp_streams_demo` |
+| 148 | `go2cpp_streams_full` |
+| 149 | `go2cpp_time_demo` |
+| 150 | `go2cpp_time_full` |
+| 151 | `go2cpp_io_hook_demo` |
+| 152 | `go2cpp_io_hook_full` |
+| 153 | `go2cpp_io_wait_many_demo` |
+| 154 | `go2cpp_websocket_demo` |
+| 155 | `go2cpp_websocket_full` |
+| 156 | `go2cpp_sse_demo` |
+| 157 | `go2cpp_fiber_stack_limit_full` |
+| 158 | `go2cpp_fast_channel_test` |
+| 159 | `go2cpp_resilience_test` |
+| 160 | `go2cpp_resilience_platform_test` |
+| 161 | `go2cpp_simulated_network_test` |
+| 162 | `go2cpp_json_test_core_conversion` |
+| 163 | `go2cpp_json_test_core_decimal` |
+| 164 | `go2cpp_json_test_deep_nesting` |
+| 165 | `go2cpp_json_test_error_reflect_slim` |
+| 166 | `go2cpp_json_test_escape` |
+| 167 | `go2cpp_json_test_integration` |
+| 168 | `go2cpp_json_test_json_parser` |
+| 169 | `go2cpp_json_test_json_reader` |
+| 170 | `go2cpp_json_test_json_scan` |
+| 171 | `go2cpp_json_test_k_inline_stack` |
+| 172 | `go2cpp_json_test_k_inline_vector` |
+| 173 | `go2cpp_json_test_number_contract` |
+| 174 | `go2cpp_json_test_number_dense` |
+| 175 | `go2cpp_json_test_parse_view` |
+| 176 | `go2cpp_json_test_pointer` |
+| 177 | `go2cpp_json_test_reflect_cache` |
+| 178 | `go2cpp_json_test_scenarios` |
+| 179 | `go2cpp_json_test_stream` |
+| 180 | `go2cpp_json_test_writer` |
+| 181 | `go2cpp_platform_test` |
+| 182 | `go2cpp_platform_cross_test` |
+| 183 | `go2cpp_network_cross_test` |
+| 184 | `go2cpp_storage_cross_test` |
+| 185 | `go2cpp_windows_smoke_test` |
+| 186 | `enhanced-report` |
+| 187 | `go2cpp_reorder_histogram_test` |
+| 188 | `go2cpp_fec_controller_test` |
+| 189 | `p2p_test_stun` |
+| 190 | `p2p_test_p2p` |
+| 191 | `p2p_test_tcp_punch` |
+| 192 | `p2p_test_p2p_interprocess` |
+| 193 | `p2p_test_peer_validation` |
+| 194 | `p2p_test_ice_switchover` |
+| 195 | `p2p_test_relay_refresh` |
+| 196 | `p2p_test_turn_allocate` |
+| 197 | `p2p_test_turn_permission` |
+| 198 | `bento_bwe_gcc` |
+| 199 | `bento_socks5` |
+| 200 | `bento_error` |
+| 201 | `bento_reflect` |
+| 202 | `bento_keystore` |
+| 203 | `bento_http_server` |
+| 204 | `bento_ws_server` |
+| 205 | `bento_omni_server` |
+| 206 | `bento_omni_server_m1` |
+| 207 | `bento_bench_protocols` |
+| 208 | `bento_command` |
+| 209 | `bento_file_transfer` |
+| 210 | `bento_zip` |
+| 211 | `bento_backup` |
+| 212 | `bento_upload` |
+| 213 | `bento_fetch` |
+| 214 | `bento_file_browser` |
+| 215 | `bento_link_loopback` |
+| 216 | `bento_unreliable_dropstale` |
+| 217 | `bento_video_fragment` |
+| 218 | `bento_rtt_pto` |
+| 219 | `bento_fast_retransmit` |
+| 220 | `bento_stream_fragment` |
+| 221 | `bento_crypto` |
+| 222 | `bento_secure_link` |
+| 223 | `bento_secure_injection` |
+| 224 | `bento_congestion` |
+| 225 | `bento_flow_control` |
+| 226 | `bento_bandwidth` |
+| 227 | `bento_stats_json` |
+| 228 | `bento_ipv6` |
+| 229 | `bento_concurrent_send` |
+| 230 | `bento_conn_migration` |
+| 231 | `bento_fec` |
+| 232 | `bento_fec_codec` |
+| 233 | `bento_fec_adaptive` |
+| 234 | `bento_pmtud` |
+| 235 | `bento_zero_rtt` |
+| 236 | `bento_session_control` |
+| 237 | `bento_log_hook` |
+| 238 | `bento_link_server` |
+| 239 | `bento_mqtt` |
+| 240 | `bento_token_pairing` |
+| 241 | `bento_frame` |
+| 242 | `bento_coap` |
+| 243 | `bento_heartbeat` |
+| 244 | `bento_backoff` |
+| 245 | `bento_pairing` |
+| 246 | `bento_session_table` |
+| 247 | `bento_transport` |
+| 248 | `bento_session` |
+| 249 | `bento_udp_batch` |
+| 250 | `bento_bench_weaknet` |
+| 251 | `bento_protocol_ack_time` |
+| 252 | `bento_x25519` |
+| 253 | `bento_x25519_handshake` |
+| 254 | `bento_weaknet_proxy` |
+| 255 | `bento_netem` |
+| 256 | `media_frame` |
+| 257 | `media_codec` |
+| 258 | `media_transport` |
+| 259 | `media_render` |
+| 260 | `media_e2e` |
+| 261 | `media_sfu` |
+| 262 | `media_signaling` |
+| 263 | `media_jitter_buffer` |
+| 264 | `media_degradation` |
+| 265 | `media_dtls` |
+| 266 | `media_srtp` |
+| 267 | `media_rtx` |
+| 268 | `media_rtcp` |
+| 269 | `media_pacer` |
+| 270 | `media_capture` |
+| 271 | `media_h264` |
+| 272 | `media_audio` |
+| 273 | `go2cpp_metrics_prometheus_test` |
+| 274 | `go2cpp_metrics_endpoint_test` |
+| 275 | `reflect_codec` |
+| 276 | `reflect_crossplatform` |
+| 277 | `app_frame` |
+| 278 | `app_stream_table` |
+| 279 | `app_resource` |
+| 280 | `app_kv` |
+| 281 | `app_connection` |
+| 282 | `app_load` |
+| 283 | `app_realtime_resume` |
+| 284 | `app_gateway` |
+| 285 | `app_realtime_room` |
+| 286 | `app_bento` |
+| 287 | `app_http` |
+| 288 | `app_frame_bits` |
+| 289 | `go2cpp_cache_test` |
+| 290 | `go2cpp_cache_bench` |
+| 291 | `go_api_net` |
+| 292 | `go_api_concurrency` |
+| 293 | `go_api_stress` |
+| 294 | `go_api_crc32` |
+| 295 | `go_api_crypto_rand` |
+| 296 | `go_api_flag` |
+| 297 | `go_api_signal` |
+| 298 | `go2cpp_frame_codec_test` |
+| 299 | `go2cpp_rpc_protocol_test` |
+| 300 | `go2cpp_rpc_test` |
+| 301 | `go2cpp_rpc_stream_test` |
+| 302 | `go2cpp_rpc_cross_test` |
+| 303 | `go2cpp_rpc_websocket_test` |
+| 304 | `go2cpp_storage_db_test` |
+| 305 | `go2cpp_storage_orm_test` |
+| 306 | `go2cpp_kv_test` |
+| 307 | `go2cpp_kv_recovery_test` |
+| 308 | `go2cpp_kv_concurrent_test` |
+| 309 | `go2cpp_kv_bench` |
+| 310 | `go2cpp_storage_audit_test` |
+| 311 | `go2cpp_queue_test` |
+| 312 | `go2cpp_watch_test` |
+| 313 | `go2cpp_memcache_test` |
+| 314 | `go2cpp_storage_features_bench` |
+| 315 | `go2cpp_log_rotate_test` |
+| 316 | `go2cpp_config_watch_test` |
+| 317 | `distributed_registry` |
+| 318 | `distributed_lock` |
+| 319 | `distributed_election` |
+| 320 | `distributed_random` |
+| 321 | `distributed_concurrent` |
+| 322 | `distributed_transport` |
+| 323 | `distributed_scenarios` |
+| 324 | `distributed_node_id` |
+| 325 | `distributed_trace` |
+| 326 | `distributed_metadata_store` |
+| 327 | `distributed_coordinator_snapshot` |
+| 328 | `distributed_multiprocess` |
+| 329 | `distributed_cross_process_trace` |
+| 330 | `tunnel` |
+| 331 | `media_cross` |
+| 332 | `go2cpp_p2p_cross_test` |
+| 333 | `error_enhanced` |
+| 334 | `error_local_thread` |
+| 335 | `error_platform_ability` |
+| 336 | `error_fiber` |
+| 337 | `error_control_flow_fiber` |
+| 338 | `error_scope` |
+| 339 | `rd_net_socket` |
+| 340 | `rd_net_event_loop` |
+| 341 | `rd_net_protocol` |
+| 342 | `rd_net_reliability` |
+| 343 | `rd_net_cross_platform` |
+| 344 | `json_rpc` |
+| 345 | `registry` |
+| 346 | `tools` |
+| 347 | `vector` |
+| 348 | `validation` |
+| 349 | `retrieval` |
+| 350 | `process` |
+| 351 | `robot_control` |
+| 352 | `plugin_notify` |
+| 353 | `monitor_client` |
+| 354 | `monitor_tools` |
+| 355 | `socket_tools` |
+| 356 | `socket_whitelist` |
+| 357 | `monitor_boundaries` |
+| 358 | `monitor_capacity` |
+| 359 | `monitor_concurrent_tools` |
+| 360 | `monitor_args_fuzz` |
+| 361 | `monitor_e2e` |
+| 362 | `monitor_http_faults` |
+| 363 | `socket_e2e` |
+| 364 | `docs_consistency` |
 
-## 测试地图（profile `bento+mcp`，81 项）
+## 测试地图（profile `bento+mcp`，87 项）
 
-对应 `-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON`（`GO2CPP_BUILD_TESTS=OFF`、未开 `MCP_BUILD_TESTS`），2026-10-31 重新 configure 后 `ctest -N` 实测 **80 项**（只登记注册集合，不声明通过数）。构成：60 Bento + 12 os/monitor + 3 bufio + 4 p2p + 1 reflect_codec。
+对应 `-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON`（`GO2CPP_BUILD_TESTS=OFF`、未开 `MCP_BUILD_TESTS`），2026-11-13 重新 configure 后 `ctest -N` 实测 **87 项**（只登记注册集合，不声明通过数）。构成：59 Bento + 9 p2p + 13 distributed + 3 bufio + 1 `go2cpp_p2p_cross` + 2 reflect。
 
 | # | 用例 |
-|---|---|
+| --- | --- |
+| 1 | `go2cpp_bufio_test` |
+| 2 | `go2cpp_bufio_stress` |
+| 3 | `go2cpp_bufio_batch_test` |
+| 4 | `p2p_test_stun` |
+| 5 | `p2p_test_p2p` |
+| 6 | `p2p_test_tcp_punch` |
+| 7 | `p2p_test_p2p_interprocess` |
+| 8 | `p2p_test_peer_validation` |
+| 9 | `p2p_test_ice_switchover` |
+| 10 | `p2p_test_relay_refresh` |
+| 11 | `p2p_test_turn_allocate` |
+| 12 | `p2p_test_turn_permission` |
+| 13 | `bento_bwe_gcc` |
+| 14 | `bento_socks5` |
+| 15 | `bento_error` |
+| 16 | `bento_reflect` |
+| 17 | `bento_keystore` |
+| 18 | `bento_http_server` |
+| 19 | `bento_ws_server` |
+| 20 | `bento_omni_server` |
+| 21 | `bento_omni_server_m1` |
+| 22 | `bento_bench_protocols` |
+| 23 | `bento_command` |
+| 24 | `bento_file_transfer` |
+| 25 | `bento_zip` |
+| 26 | `bento_backup` |
+| 27 | `bento_upload` |
+| 28 | `bento_fetch` |
+| 29 | `bento_file_browser` |
+| 30 | `bento_link_loopback` |
+| 31 | `bento_unreliable_dropstale` |
+| 32 | `bento_video_fragment` |
+| 33 | `bento_rtt_pto` |
+| 34 | `bento_fast_retransmit` |
+| 35 | `bento_stream_fragment` |
+| 36 | `bento_crypto` |
+| 37 | `bento_secure_link` |
+| 38 | `bento_secure_injection` |
+| 39 | `bento_congestion` |
+| 40 | `bento_flow_control` |
+| 41 | `bento_bandwidth` |
+| 42 | `bento_stats_json` |
+| 43 | `bento_ipv6` |
+| 44 | `bento_concurrent_send` |
+| 45 | `bento_conn_migration` |
+| 46 | `bento_fec` |
+| 47 | `bento_fec_codec` |
+| 48 | `bento_fec_adaptive` |
+| 49 | `bento_pmtud` |
+| 50 | `bento_zero_rtt` |
+| 51 | `bento_session_control` |
+| 52 | `bento_log_hook` |
+| 53 | `bento_link_server` |
+| 54 | `bento_mqtt` |
+| 55 | `bento_token_pairing` |
+| 56 | `bento_frame` |
+| 57 | `bento_coap` |
+| 58 | `bento_heartbeat` |
+| 59 | `bento_backoff` |
+| 60 | `bento_pairing` |
+| 61 | `bento_session_table` |
+| 62 | `bento_transport` |
+| 63 | `bento_session` |
+| 64 | `bento_udp_batch` |
+| 65 | `bento_bench_weaknet` |
+| 66 | `bento_protocol_ack_time` |
+| 67 | `bento_x25519` |
+| 68 | `bento_x25519_handshake` |
+| 69 | `bento_weaknet_proxy` |
+| 70 | `bento_netem` |
+| 71 | `bento_channel_thread_stress` |
+| 72 | `reflect_codec` |
+| 73 | `reflect_crossplatform` |
+| 74 | `distributed_registry` |
+| 75 | `distributed_lock` |
+| 76 | `distributed_election` |
+| 77 | `distributed_random` |
+| 78 | `distributed_concurrent` |
+| 79 | `distributed_transport` |
+| 80 | `distributed_scenarios` |
+| 81 | `distributed_node_id` |
+| 82 | `distributed_trace` |
+| 83 | `distributed_metadata_store` |
+| 84 | `distributed_coordinator_snapshot` |
+| 85 | `distributed_multiprocess` |
+| 86 | `distributed_cross_process_trace` |
+| 87 | `go2cpp_p2p_cross_test` |
+
+## 测试地图（profile `mcp+osmon`，40 项）
+
+对应 `-DGO2CPP_WITH_MCP=ON -DGO2CPP_BUILD_OS_MONITOR_TESTS=ON`（`GO2CPP_BUILD_TESTS=OFF`），2026-11-13 重新 configure 后 `ctest -N` 实测 **40 项**（只登记注册集合，不声明通过数；2026-10-31 的 20/20 passed 为历史快照）。构成：12 os/monitor + 3 bufio + 9 p2p + 13 distributed + 1 `go2cpp_p2p_cross` + 2 reflect；MCP 框架用例未注册（同 `MCP_BUILD_TESTS` 原因）。
+
+| # | 用例 |
+| --- | --- |
 | 1 | `go2cpp_os_monitor_collectors` |
 | 2 | `go2cpp_os_monitor_interfaces` |
 | 3 | `go2cpp_os_monitor_ebpf` |
@@ -1225,92 +1391,23 @@ GO2CPP_REPLAY_LIB_DIR="$PWD/build-enhanced" ./tools/replay/build.sh
 | 18 | `p2p_test_tcp_punch` |
 | 19 | `p2p_test_p2p_interprocess` |
 | 20 | `p2p_test_peer_validation` |
-| 21 | `bento_socks5` |
-| 22 | `bento_error` |
-| 23 | `bento_reflect` |
-| 24 | `bento_keystore` |
-| 25 | `bento_http_server` |
-| 26 | `bento_ws_server` |
-| 27 | `bento_omni_server` |
-| 28 | `bento_omni_server_m1` |
-| 29 | `bento_bench_protocols` |
-| 30 | `bento_command` |
-| 31 | `bento_file_transfer` |
-| 32 | `bento_zip` |
-| 33 | `bento_backup` |
-| 34 | `bento_upload` |
-| 35 | `bento_fetch` |
-| 36 | `bento_file_browser` |
-| 37 | `bento_link_loopback` |
-| 38 | `bento_unreliable_dropstale` |
-| 39 | `bento_video_fragment` |
-| 40 | `bento_rtt_pto` |
-| 41 | `bento_fast_retransmit` |
-| 42 | `bento_stream_fragment` |
-| 43 | `bento_crypto` |
-| 44 | `bento_secure_link` |
-| 45 | `bento_secure_injection` |
-| 46 | `bento_congestion` |
-| 47 | `bento_flow_control` |
-| 48 | `bento_bandwidth` |
-| 49 | `bento_stats_json` |
-| 50 | `bento_ipv6` |
-| 51 | `bento_concurrent_send` |
-| 52 | `bento_conn_migration` |
-| 53 | `bento_fec` |
-| 54 | `bento_pmtud` |
-| 55 | `bento_zero_rtt` |
-| 56 | `bento_peer_hub` |
-| 57 | `bento_tcp_proxy` |
-| 58 | `bento_session_control` |
-| 59 | `bento_peer_hub_secure` |
-| 60 | `bento_default_encryption` |
-| 61 | `bento_log_hook` |
-| 62 | `bento_link_server` |
-| 63 | `bento_mqtt` |
-| 64 | `bento_token_pairing` |
-| 65 | `bento_frame` |
-| 66 | `bento_coap` |
-| 67 | `bento_heartbeat` |
-| 68 | `bento_backoff` |
-| 69 | `bento_pairing` |
-| 70 | `bento_session_table` |
-| 71 | `bento_transport` |
-| 72 | `bento_relay` |
-| 73 | `bento_capability` |
-| 74 | `bento_session` |
-| 75 | `bento_udp_transport` |
-| 76 | `bento_x25519` |
-| 77 | `bento_x25519_handshake` |
-| 78 | `bento_weaknet_proxy` |
-| 79 | `bento_netem` |
-| 80 | `bento_channel_thread_stress` |
-| 81 | `reflect_codec` |
-
-## 测试地图（profile `mcp+osmon`，21 项）
-
-对应 `-DGO2CPP_WITH_MCP=ON -DGO2CPP_BUILD_OS_MONITOR_TESTS=ON`（`GO2CPP_BUILD_TESTS=OFF`），2026-10-31 在独立构建目录（`-DGO2CPP_WITH_MCP=ON -DGO2CPP_BUILD_OS_MONITOR_TESTS=ON`，Release）全量实测 **20/20 passed**（66.5 s；非 root 的 root 用例按 `SKIP_RETURN_CODE 77` 记 SKIP）。构成：12 os/monitor + 3 bufio + 4 p2p + 1 reflect_codec；MCP 框架用例未注册（同 `MCP_BUILD_TESTS` 原因）。
-
-| # | 用例 |
-|---|---|
-| 1 | `go2cpp_os_monitor_collectors` |
-| 2 | `go2cpp_os_monitor_interfaces` |
-| 3 | `go2cpp_os_monitor_ebpf` |
-| 4 | `go2cpp_os_monitor_e2e` |
-| 5 | `go2cpp_os_monitor_stress` |
-| 6 | `go2cpp_os_kernel_monitor` |
-| 7 | `go2cpp_os_tcp_io_monitor` |
-| 8 | `go2cpp_os_monitor_ebpf_nonroot` |
-| 9 | `go2cpp_os_monitor_overhead` |
-| 10 | `go2cpp_os_monitor_ebpf_root` |
-| 11 | `go2cpp_os_kernel_monitor_root` |
-| 12 | `go2cpp_os_tcp_io_monitor_root` |
-| 13 | `go2cpp_bufio_test` |
-| 14 | `go2cpp_bufio_stress` |
-| 15 | `go2cpp_bufio_batch_test` |
-| 16 | `p2p_test_stun` |
-| 17 | `p2p_test_p2p` |
-| 18 | `p2p_test_tcp_punch` |
-| 19 | `p2p_test_p2p_interprocess` |
-| 20 | `p2p_test_peer_validation` |
-| 21 | `reflect_codec` |
+| 21 | `p2p_test_ice_switchover` |
+| 22 | `p2p_test_relay_refresh` |
+| 23 | `p2p_test_turn_allocate` |
+| 24 | `p2p_test_turn_permission` |
+| 25 | `reflect_codec` |
+| 26 | `reflect_crossplatform` |
+| 27 | `distributed_registry` |
+| 28 | `distributed_lock` |
+| 29 | `distributed_election` |
+| 30 | `distributed_random` |
+| 31 | `distributed_concurrent` |
+| 32 | `distributed_transport` |
+| 33 | `distributed_scenarios` |
+| 34 | `distributed_node_id` |
+| 35 | `distributed_trace` |
+| 36 | `distributed_metadata_store` |
+| 37 | `distributed_coordinator_snapshot` |
+| 38 | `distributed_multiprocess` |
+| 39 | `distributed_cross_process_trace` |
+| 40 | `go2cpp_p2p_cross_test` |

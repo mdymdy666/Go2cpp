@@ -139,11 +139,11 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/pc/srtp_session.
 **标准**：RFC 3711（SRTP/SRTCP）、RFC 7714（AES-GCM）、RFC 5764（DTLS-SRTP 密钥导出）。详见 [`03-dtls-srtp.md`](./03-dtls-srtp.md)。
 
 **本项目现状**
-- **无 SRTP**：`grep -rni 'srtp' src/ include/` **0 命中**（SDP 里的 `a=fingerprint` 只是占位字段，没有任何加解密实现）。
+- SRTP/SRTCP 包保护已实现（G8/G9：`src/media/srtp.cpp` 729 行、`src/media/srtcp.cpp` 388 行），`grep -rni 'srtp' src/media/*.cpp` 现为 19 命中；SDP 里的 `a=fingerprint` 仍是占位字段，DTLS 握手未实现。
 - 媒体面长期明文：`src/media/transport.cpp` 直接 `sendto`。
 - Bento 的 Link/PeerHub 有 ChaCha20-Poly1305（`src/bento/net/crypto.cpp:2292`），但那是**帧级 AEAD**，不保护 RTP 头/序号，也不兼容 SRTP。
 
-**差距**：SRTP 的「包索引/ROC/重放窗口/SRTCP E-flag」全部缺失（见 03）。
+**差距**：SRTP 的「包索引/ROC/重放窗口/SRTCP E-flag」已由 G8/G9 实现（`srtp.cpp`/`srtcp.cpp`）；剩余差距是 DTLS 密钥导出与 `transport.cpp` 接线（见 03）。
 
 ---
 
@@ -209,7 +209,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/modules/rtp_rtcp
 - Bento 的 SACK：`include/go2cpp/bento/net/protocol.hpp:23`（`ack_seq` + `ack_bits`，窗口 32；多块 SACK 扩展见 :41–46）。
 - p2p 层回 ACK：`src/p2p/p2p_channel.cpp:671`（`BuildFrameInto` 生成 ACK 帧）。
 - FEC：`src/bento/net/fec.cpp`（GF(256) Reed-Solomon + XOR，`FecKind::kReedSolomon` 见 :165）。
-- **没有 RTP 层 NACK**（因为没有 RTP），也没有 RTX 流。
+- NACK/RTX 媒体面原语已实现（G5，`8858f76`）：`include/go2cpp/media/rtx.hpp`（459 行）的 `NackGenerator`/`RtxCache`/`MakeRtxPacket`，但未接发送路径。
 
 **差距**：SACK 是「可靠传输」语义，WebRTC 要的是「选择性重传 + 不阻塞后续帧」；重传包要带原 seq 并用 RTX SSRC。
 
@@ -261,12 +261,12 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 | 采集 | `video/capture/`、`modules/video_capture/` | `src/media/capture_x11.cpp`、`capture_synthetic.cpp` | 部分 | 无设备抽象/热插拔 |
 | 编码 | `video/video_stream_encoder.cc`、`api/video_codecs/` | `src/media/codec.cpp`、`ffmpeg_codec.cpp`（禁用） | 低 | 无损差分 vs 有损变换 |
 | RTP 打包 | `modules/rtp_rtcp/source/rtp_sender.cc` | `src/media/audio.cpp:1930`（仅音频）；视频无 | 低 | 视频无 RTP |
-| 加密 | `pc/srtp_transport.cc`、`pc/dtls_srtp_transport.cc` | 无 SRTP；Bento 有帧级 AEAD（`crypto.cpp:2292`） | 低 | 不保护 RTP 头/序号 |
+| 加密 | `pc/srtp_transport.cc`、`pc/dtls_srtp_transport.cc` | SRTP/SRTCP 包保护已实现（G8/G9，`srtp.cpp`/`srtcp.cpp`），媒体路径未接线；Bento 有帧级 AEAD（`crypto.cpp:2292`） | 低 | RTP 头/序号仍未受保护 |
 | 选路 | `p2p/base/p2p_transport_channel.cc` | `src/p2p/p2p_channel.cpp` | 中 | 简化 ICE，无角色/提名 |
 | 中继 | `p2p/base/turn_port.cc`、`pc/` | `src/p2p/turn_client.cpp` + 自研 G2TR | 低 | 无鉴权/权限/ChannelData |
 | 接收 | `media/engine/webrtc_video_engine.cc`、`video_receive_stream2.cc` | `src/media/transport.cpp:203`、`pipeline.cpp:316` | 低 | 无 RTP/RTCP |
 | jitter buffer | `modules/video_coding/frame_buffer2.cc` | `src/media/jitter_buffer.cpp` | 中 | 包级 vs 帧级 |
-| 丢包恢复 | `rtcp_receiver.cc`、`flexfec_sender.cc` | `bento/net/fec.cpp` + SACK | 中 | 无 RTX/NACK |
+| 丢包恢复 | `rtcp_receiver.cc`、`flexfec_sender.cc` | `bento/net/fec.cpp` + SACK；NACK/RTX 原语见 `media/rtx.hpp`（G5） | 中 | NACK/RTX 已实现、发送路径未接线 |
 | 解码/渲染 | `video_receive_stream2.cc`、`VideoSinkInterface` | `codec.cpp:277`、`render.cpp:278` | 低 | 无解码后回调抽象 |
 | 信令 | `pc/sdp_offer_answer.cc` | `src/media/signaling.cpp`（SDP 子集） | 中 | 指纹是占位值 |
 | 隧道 | 无对应（WebRTC 用 ICE/TURN） | `src/tunnel/`（`MuxSession`/`MuxStream`，TCP 控制连接多路复用） | 独立方案 | 与 ICE 并行存在的第三条路：TCP 隧道用于 UDP 被封场景 |
@@ -281,11 +281,11 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 |---|---|---|---|---|
 | 采集抽象 | `webrtc_video_engine.cc::SetVideoSend`:1287 | `capture_x11.cpp`（无 `VideoSource` 抽象） | 无设备生命周期/参数协商 | 加 `VideoSource` 接口 + 一个 X11 实现即可复用现有抓屏 |
 | 视频 RTP 打包 | `rtp_sender.cc::SendToNetwork`:490 | 无（`transport.cpp` 的 Bento 帧） | 不能与浏览器互通 | 先实现 RFC 3550 固定头 + H.264 FU-A（RFC 6184 §5.8），用 `tests/media` 的抓包对比 |
-| SRTP | `srtp_session.cc::ProtectRtp`:76 | 无（明文） | 媒体可被窃听/篡改 | 见 03 的「最小复现路径」：先做 AES-CM + HMAC-SHA1 的 RTP 保护 |
+| SRTP | `srtp_session.cc::ProtectRtp`:76 | `srtp.cpp`（729 行，AES-CM + HMAC-SHA1，G8）；`transport.cpp` 未接线（仍明文） | 媒体可被窃听/篡改 | 接 `transport.cpp` 的 RTP 收发保护点；密钥导出见 03 |
 | ICE 角色/提名 | `basic_ice_controller.cc::GetUseCandidateAttr`:791 | 无（`p2p_channel.cpp:1625` 收到即采用） | 双方同时发检查时存在选错对的情形 | 加 ICE-CONTROLLED/CONTROLLING 属性 + tie-breaker（RFC 8445 §7.1.3） |
 | TURN 标准 | `turn_port.cc::OnAllocateSuccess`:863 | `relay_protocol.hpp:6` 自定义 G2TR | 不能接 coturn | 按 RFC 8656 §6/§9/§12 实现 Allocate/CreatePermission/ChannelBind |
 | jitter buffer 帧级 | `frame_buffer2.cc::InsertFrame`:403 | `jitter_buffer.cpp:88` 包级 | 参考帧缺失时无法跳帧解码 | 在 `jitter_buffer` 上加「帧边界 + 参考链」元数据 |
-| NACK/RTX | `rtcp_receiver.cc::HandleNack`:762 | 无（SACK 在 `protocol.hpp:23`） | 丢包只能靠 FEC 或整帧重传 | 先实现 RTCP NACK 生成（接收侧），再实现发送侧重传 |
+| NACK/RTX | `rtcp_receiver.cc::HandleNack`:762 | `rtx.hpp` 的 `NackGenerator`/`RtxCache`（G5，`8858f76`），未接发送路径；SACK 在 `protocol.hpp:23` | 丢包仍只能靠 FEC 或整帧重传 | 把 `NackGenerator::OnPacket` 接到 pump tick，再接发送侧重传 |
 | 解码后回调 | `video_receive_stream2.cc::OnFrame`:559 | `render.cpp:278` 直接渲染 | 无法做「先解码后分发」的多 sink | 在 `pipeline.cpp` 抽 `FrameSink` 接口 |
 
 ---
@@ -297,7 +297,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 | 「无 jitter buffer」（`docs/modules/webrtc-media.md:224`） | 已过时 | `src/media/jitter_buffer.cpp:88/:175/:302` |
 | 「无 ICE/STUN/TURN」（`docs/reports/2026-11-01-webrtc-survey.md:65-66`） | 已过时 | `src/p2p/` 15 个文件；`p2p_channel.cpp:1625`、`turn_client.cpp:203` |
 | 「RTP/RTCP ❌」（`docs/reports/vs-webrtc.md:113`） | 部分过时 | 音频有标准 RTP 头（`audio.cpp:1930`）；视频仍无 |
-| 「加密 ❌」（`vs-webrtc.md:124`） | 部分过时 | Bento 帧级 AEAD 已有（`crypto.cpp:2292`）；SRTP 仍无 |
+| 「加密 ❌」（`vs-webrtc.md:124`） | 部分过时 | Bento 帧级 AEAD 已有（`crypto.cpp:2292`）；SRTP/SRTCP 包保护亦已实现（`srtp.cpp`/`srtcp.cpp`），媒体路径未接线 |
 
 ---
 
@@ -324,7 +324,7 @@ URL：`https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/video/video_rece
 | 5 | `:226` | SDL 纹理路径 `:123` | `:239`（`SDL_CreateTexture`） | `render.cpp:123` 是 `SDL_CreateRenderer` |
 | 6 | `:298` | `src/p2p/` 16 个文件 | 15 个 | `ls src/p2p` 计数 15 |
 
-- **未修正 / 保留原结论**：
+- **第二遍复核结果（保留与推翻分列）**：
   - §2.9、§5「无解码后回调/编码后回调双出口」保留：`MediaReceiver::OnEncodedFrame`（`pipeline.cpp:355`）是私有成员，`sfu.hpp:105` 的 `SfuFragmentSink` 是分片级转发回调，二者都不等于 libwebrtc `VideoSinkInterface` 那样的公开解码后分发接口。
-  - 「无 SRTP（明文）」「视频无 RTP」「无 RTCP NACK」复跑 `grep` 仍成立：`srtp`、`nack` 在 `src/`、`include/` 的媒体路径均无实现命中。
+  - 「视频无 RTP」仍成立；「无 SRTP」「无 RTCP NACK」已被 G5/G7/G8/G9 推翻：`src/media/srtp.cpp`（729 行）、`srtcp.cpp`（388 行）、`rtcp_packet.cpp`（598 行）、`rtx.cpp` 均有实现，只是 `transport.cpp` 未接线，运行时媒体仍走明文/Bento 帧。
   - 采集「无设备枚举/热插拔」「无摄像头路径」未变（`src/media` 仍只有 `capture_x11`/`capture_synthetic`）。

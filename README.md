@@ -311,12 +311,12 @@ ctest --test-dir build --output-on-failure
 cmake -S . -B .build-bento-wsl -DCMAKE_BUILD_TYPE=Release \
       -DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MCP=ON -DMCP_BUILD_TESTS=ON \
       -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_P2P=ON \
-      -DGO2CPP_BUILD_OS_MONITOR_TESTS=OFF
+      -DGO2CPP_WITH_SQLITE=ON -DGO2CPP_BUILD_OS_MONITOR_TESTS=OFF
 cmake --build .build-bento-wsl --parallel
 ctest --test-dir .build-bento-wsl --output-on-failure
 ```
 
-测试数量随配置变化，**以 `ctest -N` 为准**：主构建（`bento+mcp+runtime`）共 **294 个 ctest**（2026-11-04 全量实测 **288/288 passed** 是历史值：当时注册 288 项；2026-11-08 晚按当前 HEAD 实测 294 项中 **287 passed / 3 failed / 4 skipped**，失败项 `go2cpp_fiber_stack_limit_full`/`monitor_capacity`/`docs_consistency`，4 项 SKIP 不计入失败；本轮新增 6 项：`bento_bwe_gcc`、`go2cpp_fec_controller_test`、`go2cpp_reorder_histogram_test`、`p2p_test_ice_switchover`、`go2cpp_simulated_network_test`、`p2p_test_relay_refresh`）；`bento+mcp` 81 个 ctest；`mcp+osmon` 21 个 ctest
+测试数量随配置变化，**以 `ctest -N` 为准**：主构建（`bento+mcp+runtime`，命令见上，含 `-DGO2CPP_WITH_SQLITE=ON`）共 **364 个 ctest**（2026-11-13 按 HEAD `d81ff30`（代码同 `e947cb0`）从零 configure 实测；历史值：2026-11-08 晚注册 294 项、2026-11-04 注册 288 项且当时全量实测 **288/288 passed**，2026-11-08 晚 294 项中 **287 passed / 3 failed / 4 skipped**，失败项 `go2cpp_fiber_stack_limit_full`/`monitor_capacity`/`docs_consistency`，4 项 SKIP 不计入失败）；`bento+mcp` 87 个 ctest；`mcp+osmon` 40 个 ctest（均为 2026-11-13 实测）
 （详见 [`docs/testing.md`](docs/testing.md)「测试地图」）。
 
 MCP 服务对外提供 **39 个工具**（29 内置 + 2 检索 + 4 监控 + 4 Socket = 39），

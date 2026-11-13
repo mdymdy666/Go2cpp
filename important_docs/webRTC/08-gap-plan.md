@@ -7,6 +7,8 @@
 > `src/bento/net/link.cpp`、`src/bento/net/ws_server.cpp` 五个文件；**未触及本文引用的 p2p / media / bento(fec,crypto,channel,congestion,bwe_gcc) 文件**，
 > 因此 02–07 的项目行号继续有效。`link.cpp` 有 16 行改动，03 §8.4 对它的行号引用统一降级为「待核实 U4」，本文不引用其行号。
 > 本文只写文档：不改代码、不构建、不 commit。
+>
+> **完成状态（2026-11-13 回填）**：G1–G15 已多数落地（G5 `8858f76`、G7+G9 `245c6b5`、G8 `d9ae709`、G15 `94c74fa` 等）。本文是计划快照：§1 矩阵仅就地回填 S8/R5 两行，其余「无/未实现」行是写作时（HEAD `905965d`）状态，引用前请按 `git log` 与 `docs/longrun/` 复核。
 
 ---
 
@@ -126,13 +128,13 @@ ctest --test-dir .build-bento-wsl -R '<name>' --output-on-failure
 | S5 | DTLS/SRTP | SRTP AES-CM + HMAC-SHA1 | `crypto.cpp:2292`（ChaCha20-Poly1305 帧级，WebRTC profile 不含） | **P0** | S4 | 03 §6.2/§6.3/§9 |
 | S6 | DTLS/SRTP | ROC / 48 位包索引 | 无（03 §6.1；项目只有 32 位帧序号） | **P0** | S5 | 03 §6.1/§9 |
 | S7 | DTLS/SRTP | 重放窗口 | `crypto.hpp:246`（`kWindow = 64`；SRTP 典型 1024） | P1 | S5 | 03 §6.4/§9 |
-| S8 | DTLS/SRTP | SRTCP E-flag | 无 RTCP，因此无 SRTCP（03 §6.5） | P1 | R4,S5 | 03 §6.5/§9 |
+| S8 | DTLS/SRTP | SRTCP E-flag | 已实现（G9，`245c6b5`；`srtcp.cpp` 388 行，03 §6.5）；`transport` 未接线 | P1 | R4,S5 | 03 §6.5/§9 |
 | S9 | DTLS/SRTP | AES-GCM profile | 无（03 §6.2；`grep aes_gcm` 0 命中） | P1 | S5 | 03 §6.2/§9 |
 | R1 | RTP/RTCP | RTP 视图/解析 | `audio.cpp:1938`（仅音频，且拒绝 P/X/CC≠0） | **P0** | — | 04 §1.1/§4.2 |
 | R2 | RTP/RTCP | 视频 RTP 打包/分片 | `transport.cpp:160/203`（Bento 12B 帧头 + `frame_id`） | **P0** | R1 | 04 §1.1/§4.2 |
 | R3 | RTP/RTCP | 头扩展（abs-send-time/transport-cc） | `signaling.cpp:1218`（忽略 `a=extmap`）；04 §4.2 | P1 | R1 | 04 §1.2/§4.2 |
 | R4 | RTP/RTCP | RTCP 复合包 | 无（`grep rtcp` 仅 `signaling.cpp:1218` 注释） | **P0** | R1 | 04 §1.4/§4.2 |
-| R5 | RTP/RTCP | 音频 4B 私有分片头 | `audio.hpp:424`；`audio.cpp:1958`（AudioRtpPacketizer） | P1 | R2 | 04 §4.1(a) |
+| R5 | RTP/RTCP | 音频 4B 私有分片头 | 已去（G15，`94c74fa`）：默认标准 RTP 不再写；`AudioRtpPacketizer` 的 `kLegacyFragment` 仅供兼容旧对端模拟（`audio.hpp:464`） | P1 | R2 | 04 §4.1(a) |
 | N1 | NACK/FEC | Generic NACK 编解码 | 无（04 §4.2） | P1 | R4 | 04 §2.1/§4.2 |
 | N2 | NACK/FEC | 重传历史队列 | `channel.cpp:823`（可靠通道 `TryFastRetransmit`，非按 seq 的媒体历史） | P1 | N1 | 04 §2.3/§4.2 |
 | N3 | NACK/FEC | RTT 驱动的 NACK 调度 | 无（04 §2.2；默认 100ms、10 次上限的机制不存在） | P1 | N1,N2 | 04 §2.2/§4.2 |

@@ -20,7 +20,7 @@
 | 码率如何流到 Pacer | GCC 输出 `NetworkControlUpdate.target_rate`，由 `MaybeTriggerOnNetworkChanged` 触发 | `goog_cc_network_control.cc:615` |
 | GCC 的三个部件 | trendline 检测 overuse → delay-based 决策 → loss-based AIMD 合成 | `trendline_estimator.cc:194/272`、`delay_based_bwe.cc:112/328`、`send_side_bandwidth_estimation.cc:435` |
 | 本项目有什么 | 包级 `JitterBuffer` + 帧级 `FrameJitterBuffer` + `media::Pacer`（IntervalBudget）+ BBR/Reno（可靠通道）+ `GccCongestionController`/TWCC | `jitter_buffer.cpp:88/175`、`jitter_buffer.hpp:488`、`pacer.hpp:179`、`gcc_controller.hpp:119`、`twcc.hpp:64` |
-| 本项目缺什么 | 发送路径未接线（`Pacer`/`GccCongestionController` 仅测试调用）、Pacer 无 probe cluster、无 RTCP 复合包（G7） | §5 |
+| 本项目缺什么 | 发送路径未接线（`Pacer`/`GccCongestionController` 仅测试调用）、Pacer 无 probe cluster；RTCP 复合包已落地（G7，`245c6b5`），仍未接发送路径 | §5 |
 
 ---
 

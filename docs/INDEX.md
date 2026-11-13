@@ -114,7 +114,7 @@
 
 | 文档 | 一句话说明 | 状态 |
 | --- | --- | --- |
-| [testing.md](testing.md) | 测试矩阵、构建目录、CTest 超时/看门狗与 CI 入口 | 现行（ctest 数按构建 profile 登记：`bento+mcp+runtime` 230 / `bento+mcp` 80 / `mcp+osmon` 20；历史节仍含 130 等旧计数） |
+| [testing.md](testing.md) | 测试矩阵、构建目录、CTest 超时/看门狗与 CI 入口 | 现行（ctest 数按构建 profile 登记：`bento+mcp+runtime` 364 / `bento+mcp` 87 / `mcp+osmon` 40，2026-11-13 实测；历史节仍含 130 等旧计数） |
 | [test-audit-2026-10-21.md](test-audit-2026-10-21.md) | 全量测试审计：0–8 节为早间快照，第 9 节为 `ctest -N` 清单 | 历史 |
 | [performance.md](performance.md) | 2026-10-21 性能数据汇总（并发原语/内存/切换/IO） | 现行（引用数字前按 [metrics-ledger.md](metrics-ledger.md) 核对状态） |
 | [performance-baseline-2026-10-19.md](performance-baseline-2026-10-19.md) | **当前唯一有效性能基线**：公平对比方法、三轮优化根因与前后数据 | 现行 |
@@ -235,7 +235,7 @@
 - `test-audit-2026-10-21.md` 0–8 节、`NEXT-STEPS.md`、`AGENT-HANDOFF.md`、`annotation-progress.md`、
   `function-annotation-progress.md`、`so-reload-progress.md`：写死 113/114/115/130/135 等 ctest 计数；
   当前构建的准确数字见 [testing.md](testing.md)「构建配置与 ctest 数量」表
-  （`bento+mcp+runtime` 230 / `bento+mcp` 80 / `mcp+osmon` 20）。
+  （`bento+mcp+runtime` 364 / `bento+mcp` 87 / `mcp+osmon` 40）。
 - `modules.md`：原写“13 个模块 target”，本次已修正为 24（含 `math/rand/path/container/compress/encoding/hash/metrics/debug`）；第 1 节表格仍只列 7 个目录。
 - `testing.md`：路径约定与 130/183 等历史数字跨多次重构，引用前必须按当前树核对；当前 ctest 总数已按构建 profile 校准（见其「测试地图」）。
 - `code-review-guide.md`：基线 `bd99603`，行号已漂移——**已修**：2026-11-03 起被
