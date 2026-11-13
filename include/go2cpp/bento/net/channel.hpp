@@ -568,6 +568,12 @@ class ReliableChannel final {
         std::vector<std::uint8_t> payload;
         std::uint64_t first_send_ms = 0;
         std::uint64_t last_send_ms = 0;
+        /// 最近一次**成功交给 sink** 的发送时刻。与 last_send_ms 的区别：
+        /// 物理发送失败时调用方会把 last_send_ms 推进到失败时刻（避免同一
+        /// tick 反复重试），但那一帧并没有上链路，不能作为 RTT 采样基准。
+        /// P1-02：Acknowledge 用本字段而不是 first_send_ms；同一消息被多次
+        /// 发送时取最近一次（Karn 仍会排除重传/TLP 探测过的消息）。
+        std::uint64_t last_tx_ms = 0;
         std::uint32_t retransmits = 0;
         bool ever_retransmitted = false;
         bool fragmented = false;  ///< 载荷是否带 8B STREAM 分片子头。

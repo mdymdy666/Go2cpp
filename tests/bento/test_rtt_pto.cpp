@@ -7,14 +7,37 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <functional>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
 #include <vector>
 
-#include "go2cpp/bento/net/channel.hpp"
+// Acknowledge 是私有成员，而 TLP 修复后黑盒已经无法制造「同一消息多次成功
+// 发送、但 ever_retransmitted 仍为 false」的状态（所有重传/探测路径都会置位）。
+// 为了验证 P1-02 ②「采样基准取最近一次实际发送」，这里做受控白盒：先包含
+// channel.hpp 的全部依赖，再临时展开 private；include guard 保证标准库头不会
+// 在宏生效期间被二次展开。
+#include "go2cpp/bento/net/bandwidth.hpp"
+#include "go2cpp/bento/net/congestion.hpp"
+#include "go2cpp/bento/net/fec.hpp"
 #include "go2cpp/bento/net/protocol.hpp"
 #include "go2cpp/bento/net/relation.hpp"
+#include "go2cpp/net/fec_controller.hpp"
+#include "go2cpp/net/reorder_histogram.hpp"
+
+#define private public
+#define protected public
+#include "go2cpp/bento/net/channel.hpp"
+#undef protected
+#undef private
+
 #include "test_util.hpp"
 
 namespace {
@@ -206,6 +229,51 @@ void TestKarnSampling() {
     BENTO_CHECK_EQ(harness.channel->rtt_estimator().rttvar_ms(), 60U);
 }
 
+void TestTlpAckNotSampled() {
+    // P1-02：TLP 在 PTO/2 处重发尾包后，接收端对该 seq 的 ACK 时刻包含
+    // PTO/2 的探测等待。旧实现既不置 ever_retransmitted，又按 first_send_ms
+    // 采样，srtt 被抬高 half_pto（本例 150ms）。修复后该 ACK 不进入采样。
+    ReliableChannel::Config config;
+    config.rtt.fixed_pto_ms = 200;  // TLP 在 100ms 触发
+    Harness harness(config);
+    harness.SendOne();              // t=1000 首发
+    harness.now = 1100;
+    harness.channel->OnTimer(harness.now);
+    BENTO_CHECK_EQ(harness.channel->stats().tlp_probes, 1U);
+    BENTO_CHECK_EQ(harness.channel->stats().retransmits, 1U);
+
+    harness.now = 1150;             // TLP 后 50ms 的 ACK（旧实现会采到 150ms）
+    harness.AckAll();
+    BENTO_CHECK_EQ(harness.channel->stats().acks_applied, 1U);
+    BENTO_CHECK_EQ(harness.channel->stats().srtt_ms, 200U);  // 初始 srtt，未被污染
+    BENTO_CHECK_EQ(harness.channel->stats().last_rtt_ms, 0U);
+
+    // Karn 只排除「这条被探测过的消息」：下一条未重传消息仍能产生样本。
+    harness.SendOne();
+    harness.now += 120;
+    harness.AckAll();
+    BENTO_CHECK_EQ(harness.channel->stats().last_rtt_ms, 120U);
+    BENTO_CHECK_EQ(harness.channel->stats().srtt_ms, 120U);
+}
+
+void TestAcknowledgeUsesLastTransmitTime() {
+    // P1-02 ②：同一消息多次成功发送时，采样基准取最近一次发送时刻。
+    // 这里 first=1000、last_tx=1400、ACK=1500 → 100ms；旧实现按
+    // first_send_ms 会采到 500ms，把首次发送至今的等待全部算进 RTT。
+    ReliableChannel::Config config;
+    Harness harness(config);
+    ReliableChannel::Outgoing message;
+    message.payload.assign(8, 0x5A);
+    message.first_send_ms = 1000;
+    message.last_send_ms = 1400;
+    message.last_tx_ms = 1400;
+    message.ever_retransmitted = false;
+    message.hol_blocked = false;
+    harness.channel->Acknowledge(message, 1500);
+    BENTO_CHECK_EQ(harness.channel->stats().last_rtt_ms, 100U);
+    BENTO_CHECK_EQ(harness.channel->rtt_estimator().smoothed_rtt_ms(), 100U);
+}
+
 }  // namespace
 
 int main() {
@@ -214,5 +282,7 @@ int main() {
     TestAdaptation();
     TestFixedVersusDynamicTimeout();
     TestKarnSampling();
+    TestTlpAckNotSampled();
+    TestAcknowledgeUsesLastTransmitTime();
     return bento_test::Finish("test_rtt_pto");
 }

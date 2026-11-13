@@ -81,6 +81,13 @@ namespace detail {
 /// `%!verb(BADWIDTH)`。1e6 与 Go `fmt` 的宽度量级守卫同阶（A4 审查 P1-2）。
 inline constexpr int kMaxWidth = 1000000;
 
+/// precision 的硬上限：与 width 同一量级。字面 precision 超过它时置
+/// `bad_precision`，由格式化期输出 `%!verb(BADPREC)`。这样既避免在 int 上
+/// 做有符号累加（旧实现解析 `%.9999999999f` 是 UBSan signed-overflow，P2-10），
+/// 也避免按 precision 做巨量分配。注意这是本项目的资源守卫：Go 对字面
+/// precision 溢出会回退到 0，与 BADWIDTH 一样属于已记录的偏离。
+inline constexpr int kMaxPrecision = 1000000;
+
 /**
  * @brief 一次 `%` 指令的解析结果。
  *
@@ -92,7 +99,9 @@ inline constexpr int kMaxWidth = 1000000;
  * - `verb` 为解析到的最后一个字符（缺省 0 表示格式串在指令中途结束）；
  * - flags 之间无顺序要求，可重复（重复不影响语义）；
  * - `bad_width` 为真表示字面 width 超过 `kMaxWidth`（`width` 此时无意义），
- *   `FormatValue()` 必须输出 `%!verb(BADWIDTH)` 而不是真的补齐。
+ *   `FormatValue()` 必须输出 `%!verb(BADWIDTH)` 而不是真的补齐；
+ * - `bad_precision` 同理表示字面 precision 超过 `kMaxPrecision`，输出
+ *   `%!verb(BADPREC)`（P2-10：解析期绝不发生有符号溢出）。
  */
 struct FormatSpec {
     bool minus{false};      // '-'：左对齐
@@ -104,6 +113,7 @@ struct FormatSpec {
     int precision{-1};
     char verb{0};
     bool bad_width{false};  // 字面 width > kMaxWidth（P1-2：拒绝而不是溢出/巨量分配）
+    bool bad_precision{false};  // 字面 precision > kMaxPrecision（P2-10：同上）
 };
 
 /** @brief 把 rune 数补齐到 width（按 rune 而非字节，与 Go 一致）。 */
@@ -315,7 +325,8 @@ void AppendDefault(std::string& out, const T& value);
  * @brief 用一个 `FormatSpec` 格式化单个值（类型分派的核心）。
  *
  * ## 步骤
- * step0. `spec.bad_width`：输出 `%!verb(BADWIDTH)` 并提前返回（P1-2，绝不补齐）；
+ * step0. `spec.bad_width` / `spec.bad_precision`：分别输出 `%!verb(BADWIDTH)` /
+ *         `%!verb(BADPREC)` 并提前返回（P1-2 / P2-10，绝不补齐或分配）；
  * step1. `ErrorPtr`：按 Go 的 error 接口优先规则，`%v`/`%s` 输出 `Message()`、
  *         `%q` 加引号、`%T` 输出 `error`；
  * step2. `std::vector`：递归格式化每个元素（`%q` 逐元素加引号，`%v`/`%s` 不加）；
@@ -340,6 +351,14 @@ void FormatValue(std::string& out, const T& value, const FormatSpec& spec) {
         out += "%!";
         if (verb != 0) out.push_back(verb);
         out += "(BADWIDTH)";
+        return;
+    }
+    // precision 与 width 同一套守卫：超限只输出错误标记，绝不按 precision
+    // 分配填充（P2-10）。
+    if (spec.bad_precision) {
+        out += "%!";
+        if (verb != 0) out.push_back(verb);
+        out += "(BADPREC)";
         return;
     }
 
@@ -546,7 +565,8 @@ void AppendDefault(std::string& out, const T& value) {
  * step1. 循环读 flags（`-`/`0`/`+`/空格/`#`）；
  * step2. 遇到 `*` 宽度立即抛 `std::logic_error`（本轮明确不支持）；
  * step3. 读十进制 width（缺省 -1；超过 `kMaxWidth` 时置 `bad_width`，由格式化期报 BADWIDTH）；
- * step4. 若有 `.` 再读 precision（`*` 同样拒绝）；
+ * step4. 若有 `.` 再读 precision（`*` 同样拒绝；用 uint64 累加并封顶，超过
+ *        `kMaxPrecision` 时置 `bad_precision`，由格式化期报 BADPREC）；
  * step5. 最后一个字符是 verb，并推进 `index`。
  */
 inline FormatSpec ParseSpec(std::string_view format, std::size_t& index) {
@@ -589,12 +609,27 @@ inline FormatSpec ParseSpec(std::string_view format, std::size_t& index) {
         if (index < format.size() && format[index] == '*') {
             throw std::logic_error("fmt: '*' precision is not supported yet");
         }
-        int precision = 0;
+        // precision：与 width 相同的「uint64 累加 + 及早封顶」写法。旧实现在
+        // int 上累加，解析 `%.9999999999f` 时 signed overflow（P2-10，UBSan 实测）。
+        // 超过 kMaxPrecision 后只消费数字、不再累加，交给 FormatValue 报 BADPREC。
+        std::uint64_t precision = 0;
+        bool precision_overflow = false;
         while (index < format.size() && format[index] >= '0' && format[index] <= '9') {
-            precision = precision * 10 + (format[index] - '0');
+            if (precision <= static_cast<std::uint64_t>(kMaxPrecision)) {
+                precision = precision * 10 + static_cast<std::uint64_t>(format[index] - '0');
+            } else {
+                precision_overflow = true;
+            }
             ++index;
         }
-        spec.precision = precision;
+        if (precision > static_cast<std::uint64_t>(kMaxPrecision)) {
+            precision_overflow = true;
+        }
+        if (precision_overflow) {
+            spec.bad_precision = true;
+        } else {
+            spec.precision = static_cast<int>(precision);
+        }
     }
     if (index < format.size()) {
         spec.verb = format[index];

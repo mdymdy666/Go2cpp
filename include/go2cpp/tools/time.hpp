@@ -378,7 +378,9 @@ public:
 
     constexpr Time() noexcept = default;
 
-    /// @brief 从墙钟构造（无单调读数）。对应 `time.Unix` / `FromSystemClock` 的公共路径。
+    /// @brief 从墙钟构造（无单调读数）。`FromUnix` / `FromSystemClock` 的公共路径。
+    /// @note 它不是 Go 的 `time.Unix(sec, nsec)`（那是 `FromUnix`）：本重载只接收
+    ///       `system_clock` 的 `time_point`，不做秒/纳秒的进位规范化。
     /// @note 单独立这个重载是为了绕开 MSVC 的重载决议问题：
     ///       `Time(wall, SteadyClock::time_point{})` 在 MSVC 下被当「聚合并初始化」，
     ///       `Time(wall, SteadyClock::time_point())` 是 most vexing parse（函数声明），
@@ -392,7 +394,10 @@ public:
         return Time(SystemClock::now(), SteadyClock::now());
     }
 
-    /// 对应 `time.Unix(sec, nsec)`。
+    /// 对应 `time.Unix(sec, nsec)`：`nanoseconds` 允许超出 [0, 1e9]，与 Go 一样
+    /// 按秒进位/借位规范化（`(0, 1e9)` 等于 1 秒，`(0, -1)` 等于 -1ns）。
+    /// @note 落盘精度受 `SystemClock::duration` 限制（Windows 100ns、Linux ns）；
+    ///       秒数超出 `system_clock` 表示范围时其内部 rep 会溢出，调用方需自行限幅。
     static Time FromUnix(std::int64_t seconds, std::int64_t nanoseconds = 0) {
         // MSVC 的 system_clock::duration 在 Win32 上是 100ns 周期（不是 nanoseconds），
         // 直接 time_point(seconds + nanoseconds) 会报 C2440；先 duration_cast 到目标周期。

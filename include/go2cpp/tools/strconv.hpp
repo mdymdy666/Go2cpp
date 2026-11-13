@@ -64,6 +64,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace go2cpp {
 
@@ -580,7 +581,17 @@ inline StrconvIntResult ParseInt(std::string_view text, int base, int bit_size) 
         result.error = detail::StrconvError(StrconvErrSyntax(), "ParseInt", original);
         return result;
     }
+    // Go 的 ParseInt 在 ParseUint 之后拒绝越界 bitSize（syntaxError、值 0）。
+    // 必须先于 cutoff 计算返回：旧实现把 bitSize=65 算成 `1 << (65-1)`、把
+    // bitSize=-1 算成 `1 << unsigned(-2)`，两者都是移位 UB（P2-10，UBSan 实测）。
+    if (bit_size < 0 || bit_size > 64) {
+        result.value = 0;
+        result.error = detail::StrconvError(StrconvErrSyntax(), "ParseInt", original);
+        return result;
+    }
     const int size = (bit_size == 0) ? 64 : bit_size;
+    // 此处 size ∈ [1, 64]，size-1 ∈ [0, 63]；`uint64_t{1} << 63` 是合法的，
+    // 不再有负数/64 位移风险。
     const std::uint64_t cutoff = std::uint64_t{1} << static_cast<unsigned>(size - 1);
     if (!negative && magnitude.value >= cutoff) {
         result.value = static_cast<std::int64_t>(cutoff - 1);
@@ -820,18 +831,30 @@ inline std::string FormatFloat(double value, char format, int precision, int bit
     }
 
     // 'f' / 'e' 用定点或科学计数法；'g' 带 precision 时用 to_chars 的 precision 重载。
-    char buffer[512];
+    // 快路径仍是 512B 栈缓冲（绝大多数调用都能容纳）；大精度/大指数需要的
+    // 字符数超过 512 时，按 `precision + 400` 动态扩容后重试——400B 覆盖
+    // double 最长整数部分（309 位）、符号、小数点与 `e+308` 指数。旧实现
+    // 固定 `char buffer[512]`，`FormatFloat(1e308, 'f', 350, 64)` 需要 660
+    // 字符，to_chars 返回 value_too_large 后直接抛异常（P2-10）。
     const int effective = precision < 0 ? 6 : precision;
-    if (format == 'f' || format == 'e') {
-        const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), rounded,
-                                             format == 'f' ? std::chars_format::fixed
-                                                           : std::chars_format::scientific,
-                                             effective);
-        if (converted.ec == std::errc()) return std::string(buffer, converted.ptr);
-    } else {
-        const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), rounded,
-                                             std::chars_format::general, effective);
-        if (converted.ec == std::errc()) return std::string(buffer, converted.ptr);
+    const std::chars_format charset = format == 'f'   ? std::chars_format::fixed
+                                     : format == 'e' ? std::chars_format::scientific
+                                                     : std::chars_format::general;
+    char buffer[512];
+    const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), rounded, charset,
+                                         effective);
+    if (converted.ec == std::errc()) return std::string(buffer, converted.ptr);
+    if (converted.ec != std::errc::value_too_large) {
+        throw std::runtime_error("strconv.FormatFloat: to_chars failed");
+    }
+    const std::uint64_t precision_bound =
+        static_cast<std::uint64_t>(effective < 0 ? 0 : effective) + 400U;
+    std::vector<char> dynamic_buffer(static_cast<std::size_t>(precision_bound));
+    const auto retried = std::to_chars(dynamic_buffer.data(),
+                                       dynamic_buffer.data() + dynamic_buffer.size(),
+                                       rounded, charset, effective);
+    if (retried.ec == std::errc()) {
+        return std::string(dynamic_buffer.data(), retried.ptr);
     }
     throw std::runtime_error("strconv.FormatFloat: to_chars failed");
 }

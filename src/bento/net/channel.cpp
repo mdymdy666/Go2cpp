@@ -557,6 +557,8 @@ bool ReliableChannel::SendNow(Outgoing& message, bool retransmit, std::uint64_t 
         message.first_send_ms = now_ms;
     }
     message.last_send_ms = now_ms;
+    // 只在成功交给 sink 后推进：物理失败的重试不参与 RTT 采样基准（P1-02）。
+    message.last_tx_ms = now_ms;
     // 数据帧已捎带当前接收状态，独立 ACK 不必重复发送。
     MarkAckSent();
     return true;
@@ -1000,12 +1002,19 @@ void ReliableChannel::Acknowledge(Outgoing& message, std::uint64_t now_ms) {
     // （1Mbit 场景 200 条消息 0 个样本，PTO 固定 600ms < 实际 RTT 650ms，
     // 每批消息集体伪超时，实测 274 次重传）。有了首样本后立即恢复严格策略。
     const bool bootstrap_sample = !m_rtt.has_sample();
+    // P1-02：采样基准是「最近一次实际发送」而不是首次发送。TLP 会在 PTO/2
+    // 处重发同一 seq，旧实现两条缺陷叠加——TLP 不置 ever_retransmitted，
+    // 这里又按 first_send_ms 采样——于是 ACK 把 PTO/2 的探测等待算进 RTT，
+    // srtt 被抬高约 PTO/2。last_tx_ms 只在 SendNow 真正成功时推进，物理失败
+    // 的重试不会污染它；为本轮之前构造的 Outgoing（无 last_tx_ms）保留回退。
+    const std::uint64_t sent_at =
+        message.last_tx_ms != 0 ? message.last_tx_ms : message.first_send_ms;
     if (!message.ever_retransmitted && (!message.hol_blocked || bootstrap_sample) &&
-        now_ms >= message.first_send_ms) {
+        now_ms >= sent_at) {
         // 本地回环/同机场景实际 RTT 可能 <1ms：钳到 1ms，避免 0 RTT 把
         // srtt/rttvar 退化为 0 并污染统计与 pacing 分母。
         const std::uint32_t rtt_ms =
-            std::max<std::uint32_t>(1, ClampRtt(now_ms - message.first_send_ms));
+            std::max<std::uint32_t>(1, ClampRtt(now_ms - sent_at));
         m_stats.last_rtt_ms = rtt_ms;
         m_rtt.OnSample(rtt_ms);
     }
@@ -1052,12 +1061,18 @@ void ReliableChannel::OnTimer(std::uint64_t now_ms) {
         const std::uint64_t half = std::max<std::uint64_t>(pto / 2, 1);
         if (m_sacked.count(probe.seq) == 0 && now_ms >= probe.last_send_ms &&
             now_ms - probe.last_send_ms >= half && now_ms - probe.last_send_ms < pto) {
-            // 探测**不置** ever_retransmitted：它不是重传，置了会让 Karn
-            // 判断把该消息的 RTT 采样永久排除（A4 新①）。
+            // P1-02：探测**必须**与其它重传路径一样置 ever_retransmitted。
+            // TLP 在 PTO/2 处重发了同一 seq，接收端对该 seq 的 ACK 时刻包含
+            // PTO/2 的探测等待；旧实现不置标记（且 Acknowledge 按 first_send_ms
+            // 采样），srtt 因此被抬高约 PTO/2（Karn 反向缺陷）。这里仍不递增
+            // probe.retransmits：TLP 半 PTO 探测不参与 PTO 退避，否则一次尾包
+            // 丢失会把后续恢复间隔整体翻倍。
             ++m_stats.retransmits;
             ++m_stats.tlp_probes;
             if (!SendNow(probe, true, now_ms)) {
                 probe.last_send_ms = now_ms;
+            } else {
+                probe.ever_retransmitted = true;
             }
         }
     }
