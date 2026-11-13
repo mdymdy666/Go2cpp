@@ -320,3 +320,38 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 3. `bash scripts/check_test_temp.sh`（应输出 OK）；
 4. 重跑第十六轮 Windows 全量；
 5. 继续 E-4 矩阵对齐。
+
+
+---
+
+## 14. 两个大任务完成 + backlog 就绪（2026-11-13 23:20，HEAD e09554c）
+
+### 大任务 1：完成（0 问题）
+| 维度 | 状态 | 关键证据 |
+|---|---|---|
+| A1 跨平台 | ✅ | Windows 编译 0 错；**第十六轮 120/121**（唯一 SKIP，`6337f71`）|
+| A2 测试增强 | ✅ | **15/15 模块四类齐全**（io 5,134,258 checks）|
+| A3 性能 | ✅ | **10/10**（tunnel 1.102× 书面结论用户已确认）|
+| A4 正确性 | ✅ | **15 模块全收敛**（P1=0；已修正「16」的口径错误，`f90a854`）|
+| 工程质量 | ✅ | `check_test_temp` 0；全量 311/311、0 error；bento 5 孤儿全修 |
+| 易用性 | ✅（口径内）| Doxygen 三层（1110→106 / 560 函数 / 512→1）；examples 15/15；README 15/15 |
+| API 覆盖率 | ✅（下限）| 37 模块 / 8,434 API / **73.71%** |
+| 模块矩阵 | ✅ | `docs/30-module-matrix.md`：22 模块 × 110 格，**15 格待核**（`ddc523d`）|
+
+### 大任务 2：完成
+**16 个 G 全部完整**（G1–G11 + G13–G15，G12 由 G5 覆盖），含最后的 **UdpRtpTransport 接 pipeline**
+（`e09554c`：可选开关默认关闭，transport 186→281 checks，6 个新用例含明文/SRTP 回环与析构线程数不变）。
+
+### backlog 就绪（`docs/reports/backlog.md`，56 条）
+**P1 2 / P2 17 / P3 10 / 待核 27**（15 个 E-4 待核格 + 12 条证据/口径缺口），每条带来源。
+**已撤回一个不可溯源数字**：「142 个 TODO」来自转述已停止 agent 的口头汇报、未落盘——列 K-22，不采用。
+
+### 建议下一批 5 项（2 项在跑）
+1. **P1-01** tunnel 握手 fatal（**在跑**；上次修复后 core dump 2/2 已回滚，要求先 ASan/gdb 定位再改）；
+2. **P2-02** SRTP `Clear` volatile wipe + `Protect` seq 校验（**在跑**，与 P2-14 同批）；
+3. **P2-10** tools 两处 UB（precision int 累加、`1<<(size-1)`）+ `FormatFloat char[512]`；
+4. **P2-14** network 端口范围校验（**在跑**，`99999` 静默截断为 `34463`）；
+5. **P1-02** bento Karn 反向（TLP 未置 `ever_retransmitted`；`Acknowledge` 用 `first_send_ms` 污染 srtt）。
+
+**说明**：从这里开始都是「已知问题的逐条修复」，不再是「阶段验收」；每轮按 backlog 的 ROI 顺序推进，
+每修一条都要有「测试数字 + 变异验证」，并把结果写回 `10-progress.md`。
