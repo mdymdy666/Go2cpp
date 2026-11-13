@@ -108,18 +108,39 @@ struct ReadOptions {
 // sequence 恒为 0：真正的序列号由 LevelDB 在 DB::Write 内部分配。
 class WriteBatch {
  public:
+  /// @brief 构造空批（count=0，repr 只有 header）。
   WriteBatch();
+  /// @brief 析构：释放序列化缓冲。
   ~WriteBatch();
 
+  /// @brief 追加一条 Put（只序列化，不写库）。
+  ///
+  /// @param key [in] 键；立即拷贝进批。
+  /// @param value [in] 值；立即拷贝进批。
   void Put(std::string_view key, std::string_view value);
+  /// @brief 追加一条 Delete。
+  ///
+  /// @param key [in] 键；立即拷贝进批。
   void Delete(std::string_view key);
+  /// @brief 清空批内容（count 归零，缓冲保留容量）。
   void Clear();
 
+  /// @brief 批内记录条数（Put + Delete）。
+  ///
+  /// @return 条数；空批为 0。
   std::size_t Count() const { return count_; }
+  /// @brief 序列化数据大小（字节，近似值）。
+  ///
+  /// @return repr_ 的字节数；用于估算 WAL 追加量。
   std::size_t ApproximateSize() const { return repr_.size(); }
+  /// @brief 批是否为空。
+  ///
+  /// @return true 表示没有记录（Write 空批等价于 no-op）。
   bool Empty() const { return count_ == 0; }
 
-  // 内部序列化数据（DB::Write 使用）。
+  /// @brief 内部序列化数据（DB::Write 使用）。
+  ///
+  /// @return 序列化缓冲的常量引用；生命周期同本对象，调用方**不要**修改。
   const std::string& Data() const { return repr_; }
 
  private:
@@ -137,25 +158,55 @@ class WriteBatch {
 //   * 视图在下一次 Next()/Prev()/Seek() 之前有效（零拷贝）。
 class Iterator {
  public:
+  /// @brief 析构：在 DB 仍存活时释放原生迭代器（显式 Close 后跳过 delete）。
   ~Iterator();
 
+  /// @brief 禁止拷贝：迭代器独占原生快照。
   Iterator(const Iterator&) = delete;
+  /// @brief 禁止拷贝赋值：同拷贝构造。
   Iterator& operator=(const Iterator&) = delete;
 
+  /// @brief 当前位置是否有效。
+  ///
+  /// @return true 表示可读 Key()/Value()；false 表示越界或迭代出错。
   bool Valid() const;
+  /// @brief 当前 key。
+  ///
+  /// @return 借用视图，仅在下一次 Next()/Prev()/Seek() 前有效。
   std::string_view Key() const;
+  /// @brief 当前 value。
+  ///
+  /// @return 借用视图，生命周期同 Key()。
   std::string_view Value() const;
+  /// @brief Key() 的别名（与 kv.hpp 的 key() 同义）。
+  ///
+  /// @return 同 Key()。
   std::string_view key() const { return Key(); }
+  /// @brief Value() 的别名（与 kv.hpp 的 value() 同义）。
+  ///
+  /// @return 同 Value()。
   std::string_view value() const { return Value(); }
 
+  /// @brief 前进到下一个 key；已越界时 no-op。
   void Next();
+  /// @brief 后退到上一个 key；已越界时 no-op。
   void Prev();
+  /// @brief 定位到第一个 >= target 的 key；没有则 Valid() 为 false。
+  ///
+  /// @param target [in] 目标 key（借用视图，调用期间有效即可）。
   void Seek(std::string_view target);
+  /// @brief 定位到最小 key；空表时 Valid() 为 false。
   void SeekToFirst();
+  /// @brief 定位到最大 key；空表时 Valid() 为 false。
   void SeekToLast();
 
-  // 迭代是否发生错误（如磁盘读失败 / checksum 校验失败）。
+  /// @brief 迭代是否发生错误（如磁盘读失败 / checksum 校验失败）。
+  ///
+  /// @return true 表示无错误；false 表示某次 Next/Seek 失败，详情见 LastError()。
   bool ok() const;
+  /// @brief 最近一次迭代错误文本。
+  ///
+  /// @return 错误文本**副本**（可安全保存）；无错误时为空串。
   std::string LastError() const;
 
  private:
@@ -207,45 +258,116 @@ struct Stats {
 // 外的操作返回 false（不会崩溃）。
 class DB {
  public:
+  /// @brief 打开（不存在则创建）LevelDB 数据库目录。
+  ///
+  /// @param path [in] 数据库目录路径；空串非法。
+  /// @param options [in] LevelDB 参数（MemTable/BlockCache/Bloom 等）。
+  /// @return 成功返回实例；失败返回 nullptr（原因见 LastOpenError()）——调用方
+  ///         **必须**判空。
   static std::unique_ptr<DB> Open(const std::string& path,
                                   const Options& options = Options());
+  /// @brief 析构：若未关闭则 Close()。
   ~DB();
 
+  /// @brief 禁止拷贝：连接独占目录锁与 block cache。
   DB(const DB&) = delete;
+  /// @brief 禁止拷贝赋值：同拷贝构造。
   DB& operator=(const DB&) = delete;
 
   // ---- 写 ----
+  /// @brief 写入/覆盖一个 key（使用默认写策略）。
+  ///
+  /// @param key [in] 键。
+  /// @param value [in] 值；立即拷贝。
+  /// @return true 表示写入成功；false 表示失败，原因见 LastError()。
   bool Put(std::string_view key, std::string_view value);
+  /// @brief 写入/覆盖一个 key（单次写策略覆盖默认）。
+  ///
+  /// @param key [in] 键。
+  /// @param value [in] 值；立即拷贝。
+  /// @param write_options [in] 本次写策略（sync=true 时返回前 fdatasync）。
+  /// @return true 表示成功；false 表示失败，原因见 LastError()。
   bool Put(std::string_view key, std::string_view value,
            const WriteOptions& write_options);
+  /// @brief 删除一个 key（默认写策略）。
+  ///
+  /// @param key [in] 键；删除不存在的 key 视为成功。
+  /// @return true 表示成功；false 表示失败，原因见 LastError()。
   bool Delete(std::string_view key);
+  /// @brief 删除一个 key（单次写策略）。
+  ///
+  /// @param key [in] 键。
+  /// @param write_options [in] 本次写策略。
+  /// @return true 表示成功；false 表示失败，原因见 LastError()。
   bool Delete(std::string_view key, const WriteOptions& write_options);
-  // 原子批：一次 WAL 记录 + 一次可见性切换。
+  /// @brief 原子批：一次 WAL 记录 + 一次可见性切换。
+  ///
+  /// @param batch [in] 批；只在调用期间借用。
+  /// @return true 表示整批提交；false 表示失败（整批不可见）。
   bool Write(const WriteBatch& batch);
+  /// @brief 原子批（单次写策略覆盖默认）。
+  ///
+  /// @param batch [in] 批；只在调用期间借用。
+  /// @param write_options [in] 本次写策略。
+  /// @return true 表示整批提交；false 表示失败（整批不可见）。
   bool Write(const WriteBatch& batch, const WriteOptions& write_options);
 
   // ---- 读 ----
+  /// @brief 读取一个 key（默认读策略）。
+  ///
+  /// @param key [in] 键。
+  /// @param value [out] 可空。非空时命中写入值；未命中/失败时保持原值。
+  /// @return true 表示命中；false 表示未命中或失败（用 ok()/LastError() 区分）。
   bool Get(std::string_view key, std::string* value) const;
+  /// @brief 读取一个 key（单次读策略覆盖默认）。
+  ///
+  /// @param key [in] 键。
+  /// @param value [out] 可空。非空时命中写入值；未命中/失败时保持原值。
+  /// @param read_options [in] 本次读策略（校验和/fill_cache）。
+  /// @return true 表示命中；false 表示未命中或失败。
   bool Get(std::string_view key, std::string* value,
            const ReadOptions& read_options) const;
-  // 快照式有序迭代器（迭代开始时 LevelDB 分配的版本快照）。
+  /// @brief 快照式有序迭代器（迭代开始时 LevelDB 分配的版本快照）。
+  ///
+  /// @return 新迭代器；**必须**在 DB 关闭前销毁（LevelDB 原生约束）。
   std::unique_ptr<Iterator> NewIterator();
+  /// @brief 快照式有序迭代器（自定义读策略）。
+  ///
+  /// @param read_options [in] 本次迭代的读策略（校验和/fill_cache）。
+  /// @return 新迭代器；必须在 DB 关闭前销毁。
   std::unique_ptr<Iterator> NewIterator(const ReadOptions& read_options);
 
   // ---- 生命周期 ----
-  // 强制刷盘 + 全层 compaction（见文件头）。
+  /// @brief 强制刷盘 + 全层 compaction（见文件头；比自研 KV 重一个量级）。
   void Flush();
-  // 关闭：释放文件句柄与 block cache。之后 Put/Get 等返回 false。
+  /// @brief 关闭：释放文件句柄与 block cache。之后 Put/Get 等返回 false。幂等。
   void Close();
 
   // ---- 诊断 ----
+  /// @brief 最近一次操作是否成功。
+  ///
+  /// @return true 表示无错误；false 表示有失败，详情见 LastError()。
   bool ok() const;
+  /// @brief 最近一次失败的错误文本。
+  ///
+  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
   const std::string& LastError() const;
+  /// @brief 运行期统计快照。
+  ///
+  /// @return Stats 值副本；LevelDB 不暴露的字段恒为 0（见文件头）。
   Stats GetStats() const;
+  /// @brief 统计的可读文本（`key=value` 每行）。
+  ///
+  /// @return 统计文本；用于日志/测试断言，不保证格式稳定。
   std::string StatsString() const;
+  /// @brief 当前数据库目录下的文件列表（诊断用）。
+  ///
+  /// @return 文件名数组（不含父目录）；顺序不保证稳定。
   std::vector<std::string> Files() const;
 
-  // 最近一次 Open 失败原因（线程局部；Open 返回 nullptr 后用它定位）。
+  /// @brief 最近一次 Open 失败原因（线程局部；Open 返回 nullptr 后用它定位）。
+  ///
+  /// @return 错误文本常量引用（线程局部存储）；跨线程读取会得到该线程自己的值。
   static const std::string& LastOpenError();
 
  private:

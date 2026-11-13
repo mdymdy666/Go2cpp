@@ -169,6 +169,9 @@ enum class ColumnType : std::uint8_t {
 };
 
 /// @brief 列类型对应的 SQL 类型名（`"INTEGER"`/`"REAL"`/`"TEXT"`/`"BLOB"`）。
+///
+/// @param type [in] 列类型枚举（kInteger/kReal/kText/kBlob）；越界值返回 "BLOB"。
+/// @return 指向静态字符串常量的只读指针；调用方**不要**释放。
 const char* ColumnTypeName(ColumnType type) noexcept;
 
 /// @brief 列标志位。
@@ -213,52 +216,73 @@ struct Column {
 
     /// @brief 标记为主键（不自动加 NOT NULL：SQLite 的 INTEGER PRIMARY KEY
     ///        允许 NULL 并按 rowid 自增，语义由 `AutoIncrement` 决定）。
+    ///
+    /// @return 修改后的列**副本**（不修改自身）；用于静态数组初始化时链式调用。
     Column PrimaryKey() const {
         Column copy = *this;
         copy.flags |= kColumnPrimaryKey;
         return copy;
     }
     /// @brief 标记为 `INTEGER PRIMARY KEY AUTOINCREMENT`（需同时 `PrimaryKey`）。
+    ///
+    /// @return 修改后的列副本；只对整数列有意义。
     Column AutoIncrement() const {
         Column copy = *this;
         copy.flags |= kColumnAutoIncrement;
         return copy;
     }
     /// @brief 标记 NOT NULL。
+    ///
+    /// @return 修改后的列副本（flags 置 kColumnNotNull）。
     Column NotNull() const {
         Column copy = *this;
         copy.flags |= kColumnNotNull;
         return copy;
     }
     /// @brief 标记 UNIQUE（列级约束）。
+    ///
+    /// @return 修改后的列副本（flags 置 kColumnUnique）。
     Column Unique() const {
         Column copy = *this;
         copy.flags |= kColumnUnique;
         return copy;
     }
     /// @brief 标记普通索引（迁移建表时生成 `CREATE INDEX`）。
+    ///
+    /// @return 修改后的列副本（flags 置 kColumnIndexed）。
     Column Indexed() const {
         Column copy = *this;
         copy.flags |= kColumnIndexed;
         return copy;
     }
     /// @brief 设置 DEFAULT SQL 片段（原样写入 DDL）。
+    ///
+    /// @param sql [in] SQL 片段（如 `"0"`、`"''"`、`"CURRENT_TIMESTAMP"`）；原样
+    ///        写入、不做引号/类型校验，调用方保证合法。空串表示无默认值。
+    /// @return 修改后的列副本。
     Column Default(std::string sql) const {
         Column copy = *this;
         copy.default_sql = std::move(sql);
         return copy;
     }
     /// @brief 覆盖列名（默认为字段名）。
+    ///
+    /// @param column_name [in] 列名；生成 SQL 时自动双引号转义，空串非法。
+    /// @return 修改后的列副本。
     Column Named(std::string column_name) const {
         Column copy = *this;
         copy.name = std::move(column_name);
         return copy;
     }
     /// @brief 是否主键。
+    ///
+    /// @return true 表示 flags 含 kColumnPrimaryKey。
     bool IsPrimaryKey() const noexcept {
         return (flags & kColumnPrimaryKey) != 0;
     }
     /// @brief 是否自增。
+    ///
+    /// @return true 表示 flags 含 kColumnAutoIncrement（insert 后回填 rowid）。
     bool IsAutoIncrement() const noexcept {
         return (flags & kColumnAutoIncrement) != 0;
     }
@@ -271,8 +295,15 @@ struct TableDef {
     std::size_t count = 0;           ///< 列数。
 
     /// @brief 按名字查列；未找到返回 nullptr。
+    ///
+    /// @param column_name [in] 列名（区分大小写，与 `Column::name` 逐字节比较）。
+    /// @return 指向列数组内元素的指针（生命周期同 TableDef）；未找到返回
+    ///         nullptr——调用方**必须**判空后再用。
     const Column* Find(std::string_view column_name) const noexcept;
     /// @brief 主键列下标；无主键返回 -1。
+    ///
+    /// @return 主键列在 columns 数组中的下标，或 -1；调用方**不要**把 -1 当合法
+    ///         下标使用。
     int PrimaryKeyIndex() const noexcept;
 };
 
@@ -307,6 +338,8 @@ inline constexpr bool kIsColumnType =
  * @brief 由字段的 C++ 类型推导列类型。
  * @details `optional<T>` 递归到 `T`；枚举按 INTEGER 存；`bool` 按 INTEGER
  *          存 0/1；BLOB 只认 `std::vector<std::uint8_t>`。
+ *
+ * @return 该 C++ 类型对应的列类型；不支持的类型触发 static_assert。
  */
 template <typename T>
 constexpr ColumnType ColumnTypeOf() {
@@ -334,6 +367,9 @@ constexpr ColumnType ColumnTypeOf() {
  * @brief 把字段值写进 `Value`（供 `Stmt::BindValues` 使用）。
  * @note `optional` 无值时写 SQL NULL；BLOB 写非拥有视图，`BindValues` 内部
  *       会以 `SQLITE_TRANSIENT` 拷贝，因此字段在调用期间有效即可。
+ *
+ * @param field [in] 对象字段值（任意受支持的列类型，含 optional）。
+ * @param out [out] 被写入的 Value；覆盖其原有内容。
  */
 template <typename T>
 void BindField(const T& field, Value& out) {
@@ -365,6 +401,10 @@ void BindField(const T& field, Value& out) {
  * @brief 从语句当前行读取第 `column` 列到字段。
  * @details 非 `optional` 字段遇到 SQL NULL 时按 SQLite 语义取 0/空串/空
  *          BLOB；`optional` 遇到 NULL 则 `reset()`。
+ *
+ * @param statement [in] 已执行到当前行的语句。
+ * @param column [in] 列号，范围 [0, statement.ColumnCount())。
+ * @param field [out] 目标字段；按类型做转换/拷贝。
  */
 template <typename T>
 void ReadField(const Stmt& statement, int column, T& field) {
@@ -402,6 +442,9 @@ void ReadField(const Stmt& statement, int column, T& field) {
 }
 
 /// @brief 自增主键回填；只对整数/枚举/`optional<整数>` 字段生效，其余为 no-op。
+///
+/// @param field [out] 主键字段；受支持类型被写成 key，其余保持不变。
+/// @param key [in] 新 rowid（>=0）；超出字段范围时按实现定义截断。
 template <typename T>
 void AssignKey(T& field, std::int64_t key) {
     using Field = std::remove_cv_t<T>;
@@ -430,6 +473,9 @@ void AssignKey(T& field, std::int64_t key) {
  *          不用 `offsetof`——含 `std::string` 的结构体不是 standard-layout，
  *          `offsetof` 会触发 `-Winvalid-offsetof`。结构体不可默认构造时
  *          返回 0（偏移只用于诊断，不参与读写）。
+ *
+ * @param member [in] 成员指针（如 `&User::id`）。
+ * @return 字节偏移；不可默认构造的 Class 返回 0。
  */
 template <typename Class, typename Member>
 std::size_t MemberOffset(Member Class::* member) {
@@ -452,6 +498,7 @@ std::size_t MemberOffset(Member Class::* member) {
  * @param bind 绑定回调（类型擦除）。
  * @param read 读取回调（类型擦除）。
  * @param assign 赋值回调（类型擦除）。
+ * @return 填好 name/type/size/offset 与三个回调的 Column 值。
  */
 template <typename Class, typename Member>
 Column MakeColumn(const char* name, Member Class::* member, BindFn bind,
@@ -484,6 +531,9 @@ struct HasTable<
 /**
  * @brief 取 `T` 的表描述（静态存储，首次调用构建一次）。
  * @note 返回的 `TableDef` 与 `Table<T>::Columns()` 的静态数组同生命周期。
+ *
+ * @return 表描述的常量引用（首次调用时构建并缓存）；未映射类型触发
+ *         static_assert。
  */
 template <typename T>
 const TableDef& TableOf() {
@@ -967,20 +1017,50 @@ const Column* ReflectedColumns(std::size_t& count,
 // ===========================================================================
 
 /// @brief 双引号转义标识符（内部 `"` 翻倍）。
+///
+/// @param identifier [in] 原始标识符（表名/列名，不做大小写转换）；空串合法但
+///        生成 `""`，调用方应避免。
+/// @return 双引号包裹的 SQL 标识符（新字符串）；调用方负责拼接/释放。
 std::string QuoteIdentifier(std::string_view identifier);
 /// @brief 生成 `CREATE TABLE IF NOT EXISTS`（含列级约束 + `Indexed()` 索引）。
+///
+/// @param table [in] 表描述（名称 + 列数组），生命周期只需覆盖本调用。
+/// @return 完整 DDL 文本（可能含多条 `CREATE INDEX`，以 `;` 分隔）；调用方拥有
+///         该字符串，可直接交给 `DB::Exec`。
 std::string CreateTableSql(const TableDef& table);
 /// @brief 生成 `DROP TABLE IF EXISTS`。
+///
+/// @param table [in] 表名（原样，内部自动转义）；空串非法。
+/// @return 单条 DDL 文本；调用方拥有，可直接执行。
 std::string DropTableSql(std::string_view table);
 /// @brief 生成 `CREATE [UNIQUE] INDEX IF NOT EXISTS`；columns 按顺序转义。
+///
+/// @param index_name [in] 索引名（自动转义）；空串非法。
+/// @param table [in] 表名（自动转义）。
+/// @param columns [in] 索引列名列表（按顺序写入）；为空时生成空列列表，SQLite
+///        会报语法错误，调用方须保证非空。
+/// @param unique [in] true 生成 UNIQUE INDEX；false 生成普通索引。
+/// @return 单条 DDL 文本；调用方拥有。
 std::string CreateIndexSql(std::string_view index_name, std::string_view table,
                            const std::vector<std::string>& columns,
                            bool unique = false);
 /// @brief 生成 `ALTER TABLE ... ADD COLUMN`。
+///
+/// @param table [in] 表名（自动转义）。
+/// @param column [in] 列名（自动转义）。
+/// @param type [in] 列类型（决定 SQL 类型名）。
+/// @param not_null [in] true 追加 `NOT NULL`；SQLite 要求此时提供默认值。
+/// @param default_sql [in] DEFAULT 片段的原样 SQL；空表示不写 DEFAULT（不做
+///        引号/类型校验）。
+/// @return 单条 DDL 文本；调用方拥有。
 std::string AddColumnSql(std::string_view table, std::string_view column,
                          ColumnType type, bool not_null = false,
                          std::string_view default_sql = {});
 /// @brief 生成 `ALTER TABLE ... DROP COLUMN`（SQLite 3.35+）。
+///
+/// @param table [in] 表名（自动转义）。
+/// @param column [in] 列名（自动转义）；列数据会随 DDL 丢失，调用方自行确认。
+/// @return 单条 DDL 文本；调用方拥有。
 std::string DropColumnSql(std::string_view table, std::string_view column);
 
 // ===========================================================================
@@ -1007,26 +1087,45 @@ using RowSink = bool (*)(void* context, const Stmt& statement);
 class Session {
 public:
     /// @brief 绑定到一个已打开的连接；不转移所有权。
+    ///
+    /// @param db [in,out] 已打开的连接；必须比 Session 活得久（Session 只保存
+    ///        引用，析构时不 Close 它）。
     explicit Session(DB& db);
     /// @brief 析构：释放语句缓存（`Stmt` 自行 finalize）。
     ~Session();
+    /// @brief 禁止拷贝：会话持有语句缓存与锁，拷贝会导致缓存双份。
     Session(const Session&) = delete;
+    /// @brief 禁止拷贝赋值：同拷贝构造。
     Session& operator=(const Session&) = delete;
+    /// @brief 禁止移动：缓存的 Stmt 与表状态持有内部指针。
     Session(Session&&) = delete;
+    /// @brief 禁止移动赋值：同移动构造。
     Session& operator=(Session&&) = delete;
 
     /// @brief 底层连接。
+    ///
+    /// @return 构造时传入的 DB 引用（非 const 版本）；生命周期同本 Session。
     DB& Raw() noexcept { return *m_db; }
     /// @brief 底层连接的 const 版本。
+    ///
+    /// @return 构造时传入的 DB 常量引用。
     const DB& Raw() const noexcept { return *m_db; }
 
     /// @brief 插入一行；成功后把自增主键回填到 `value` 的主键字段。
+    ///
+    /// @param value [in,out] 待插入对象；需已用 `Table<T>` 映射。成功后主键字段
+    ///        被回填为 rowid（仅整数/枚举/optional<整数> 主键）。
+    /// @return 成功返回新 rowid；失败返回 `Error`（映射缺失/约束冲突等）——
+    ///         调用方**必须**先判 ok() 再使用回填的主键。
     template <typename T>
     Result<std::int64_t> Insert(T& value) {
         return InsertImpl(TableOf<T>(), &value, true);
     }
 
     /// @brief 插入一行（`const` 对象，不回填主键）。
+    ///
+    /// @param value [in] 待插入对象；用 const_cast 只读访问，不会写回任何字段。
+    /// @return 成功返回新 rowid；失败返回 `Error`。
     template <typename T>
     Result<std::int64_t> Insert(const T& value) {
         return InsertImpl(
@@ -1035,18 +1134,29 @@ public:
     }
 
     /// @brief 按主键更新其余列；返回受影响行数（0 表示主键不存在）。
+    ///
+    /// @param value [in] 含主键值与待更新列的对象；主键列不参与 SET。
+    /// @return 成功返回受影响行数（0 表示主键不存在，不是错误）；失败返回
+    ///         `Error`——调用方据数量判断是否需要回退到 Insert。
     template <typename T>
     Result<int> Update(const T& value) {
         return UpdateImpl(TableOf<T>(), &value);
     }
 
     /// @brief 按主键删除；返回受影响行数（0 表示不存在）。
+    ///
+    /// @param key [in] 主键值（整数 rowid）；无主键表返回 kErrMapping。
+    /// @return 成功返回受影响行数（0 表示不存在，不是错误）；失败返回 `Error`。
     template <typename T>
     Result<int> Delete(std::int64_t key) {
         return DeleteImpl(TableOf<T>(), key);
     }
 
     /// @brief 按主键查询；不存在返回 `kErrNotFound`。
+    ///
+    /// @param key [in] 主键值（整数 rowid）。
+    /// @return 成功返回对象副本；不存在返回 `kErrNotFound`（调用方**不要**当
+    ///         系统错误重试）；其它失败见 Err()。
     template <typename T>
     Result<T> Find(std::int64_t key) {
         T value{};
@@ -1061,16 +1171,23 @@ public:
     }
 
     /// @brief 查询构造器入口：`session.Query<User>().Where(...).All()`。
+    ///
+    /// @return `Query<T>` 构造器（按值返回，链式调用后执行）；不执行任何 SQL，
+    ///         直到调用 All/Each/First/Count。
     template <typename T>
     Query<T> Query();
 
     /// @brief 全表扫描并物化为 `std::vector<T>`。
+    ///
+    /// @return 成功返回全部行；失败返回 `Error`（映射缺失/SQL 错误）。
     template <typename T>
     Result<std::vector<T>> All() {
         return Query<T>().All();
     }
 
     /// @brief 全表行数。
+    ///
+    /// @return 成功返回 `COUNT(*)`；失败返回 `Error`。
     template <typename T>
     Result<std::int64_t> Count() {
         return Query<T>().Count();
@@ -1123,21 +1240,49 @@ public:
     // ---- 非模板内核（orm.cpp）；模板层只是加映射与类型转换 ----
 
     /// @brief 插入内核：`object` 指向具体结构体。
+    ///
+    /// @param table [in] 表描述（由 TableOf<T>() 提供）。
+    /// @param object [in,out] 对象指针；fill_key=true 时回填自增主键。
+    /// @param fill_key [in] 是否把 rowid 写回主键字段（const 插入传 false）。
+    /// @return 成功返回新 rowid；失败返回 `Error`。
     Result<std::int64_t> InsertImpl(const TableDef& table, void* object,
                                     bool fill_key);
     /// @brief 更新内核。
+    ///
+    /// @param table [in] 表描述。
+    /// @param object [in] 含主键值的对象（只读）。
+    /// @return 成功返回受影响行数；失败返回 `Error`。
     Result<int> UpdateImpl(const TableDef& table, const void* object);
     /// @brief 删除内核。
+    ///
+    /// @param table [in] 表描述。
+    /// @param key [in] 主键值（整数 rowid）。
+    /// @return 成功返回受影响行数；失败返回 `Error`。
     Result<int> DeleteImpl(const TableDef& table, std::int64_t key);
     /// @brief 按主键查找内核；`Value()` 为 false 表示没有该行。
+    ///
+    /// @param table [in] 表描述。
+    /// @param key [in] 主键值（整数 rowid）。
+    /// @param object [out] 命中时写入对象字段；未命中时保持原值。
+    /// @return 成功时 `Value()` 表示是否命中；SQL 失败返回 `Error`——调用方
+    ///         **必须**区分「未命中」与「执行失败」。
     Result<bool> FindImpl(const TableDef& table, std::int64_t key, void* object);
     /// @brief 执行查询并逐行回调；返回行数。
+    ///
+    /// @param sql [in] 单条 SELECT 文本（由 Query<T> 生成）。
+    /// @param params [in] 绑定参数数组；可为 nullptr（param_count=0 时）。
+    /// @param param_count [in] 参数个数，必须等于 SQL 中 `?` 个数。
+    /// @param sink [in] 行回调；返回 false 提前结束遍历（不算错误）。
+    /// @param context [in,out] 透传给 sink 的上下文指针；可为 nullptr。
+    /// @return 成功返回已回调行数；失败返回 `Error`（含提前结束前的错误）。
     Result<std::int64_t> ForEachRow(const std::string& sql,
                                     const Value* params,
                                     std::size_t param_count, RowSink sink,
                                     void* context);
 
     /// @brief 当前缓存的语句条数（诊断/测试用）。
+    ///
+    /// @return 缓存中的 Stmt 数量，范围 [0, kMaxCachedStatements]。
     std::size_t CachedStatementCount() const;
     /// @brief 清空语句缓存（会 finalize 全部缓存语句）。
     void ClearStatementCache();
@@ -1195,10 +1340,19 @@ template <typename T>
 class Query {
 public:
     /// @brief 由 `Session::Query<T>()` 构造。
+    ///
+    /// @param session [in,out] 所属会话；必须比 Query 活得久（Query 只存指针）。
+    /// @param table [in] 表描述（由 TableOf<T>() 提供）；生命周期为静态存储。
     Query(Session& session, const TableDef& table)
         : m_session(&session), m_table(&table) {}
 
     /// @brief 追加一个 `AND` 条件；参数按顺序绑定到 `?`。
+    ///
+    /// @param clause [in] SQL 条件片段（不含 `WHERE`，如 `"age > ?"`）；**不要**
+    ///        拼接用户输入，用户数据走 args 占位符。
+    /// @param args [in] 与 clause 中 `?` 一一对应的绑定值；数量必须一致，
+    ///        否则执行时返回 kErrMapping。
+    /// @return 本构造器的引用，便于链式调用。
     template <typename... Args>
     Query& Where(std::string clause, Args&&... args) {
         if (!m_where.empty()) {
@@ -1212,6 +1366,10 @@ public:
     }
 
     /// @brief 追加排序表达式（原样拼接，可含 `DESC`/多个列）。
+    ///
+    /// @param expression [in] SQL 排序片段（如 `"created_at DESC"`）；原样拼接，
+    ///        调用方保证合法且不含用户数据。
+    /// @return 本构造器的引用，便于链式调用。
     Query& OrderBy(std::string expression) {
         if (!m_order.empty()) {
             m_order += ", ";
@@ -1221,6 +1379,10 @@ public:
     }
 
     /// @brief 按列名排序（自动双引号转义）。
+    ///
+    /// @param column [in] 列名（只接受标识符，不是表达式）；自动双引号转义。
+    /// @param descending [in] true 生成 DESC，false 生成 ASC。
+    /// @return 本构造器的引用，便于链式调用。
     Query& OrderByColumn(std::string_view column, bool descending = false) {
         if (!m_order.empty()) {
             m_order += ", ";
@@ -1231,21 +1393,34 @@ public:
     }
 
     /// @brief 最多返回 `count` 行；负数表示不限。
+    ///
+    /// @param count [in] 行数上限；负数/0 表示不写 LIMIT（0 也视为不限）。
+    /// @return 本构造器的引用，便于链式调用。
     Query& Limit(std::int64_t count) {
         m_limit = count;
         return *this;
     }
 
     /// @brief 跳过前 `count` 行。
+    ///
+    /// @param count [in] 跳过的行数，范围 [0, INT64_MAX]；0 表示不写 OFFSET。
+    /// @return 本构造器的引用，便于链式调用。
     Query& Offset(std::int64_t count) {
         m_offset = count;
         return *this;
     }
 
     /// @brief 生成的 SELECT 文本（调试/测试用，不含绑定值）。
+    ///
+    /// @return 完整 SELECT SQL（含 WHERE/ORDER BY/LIMIT）；参数仍以 `?` 占位，
+    ///         调用方**不要**直接执行它（需配合 m_params）。
     std::string Sql() const { return BuildSelect(-1); }
 
     /// @brief 执行查询，逐行构造 `T` 并回调；返回行数。
+    ///
+    /// @param fn [in] 行回调（接受 `const T&`）；返回 bool 时 false 可提前结束
+    ///        遍历（不算错误），返回 void 时遍历到底。
+    /// @return 成功返回已回调行数；失败返回 `Error`（SQL/映射错误）。
     template <typename F>
     Result<std::int64_t> Each(F&& fn) {
         using CallResult = std::invoke_result_t<F&, const T&>;
@@ -1271,6 +1446,9 @@ public:
     }
 
     /// @brief 执行查询并物化为 `std::vector<T>`。
+    ///
+    /// @return 成功返回全部行（可能为空）；失败返回 `Error`——调用方**不要**
+    ///         对失败的 Result 取 Value()。
     Result<std::vector<T>> All() {
         std::vector<T> rows;
         if (m_limit > 0) {
@@ -1284,6 +1462,9 @@ public:
     }
 
     /// @brief 取第一行；没有行返回 `kErrNotFound`。
+    ///
+    /// @return 成功返回第一行副本；没有行返回 kErrNotFound（调用方**不要**当
+    ///         系统错误重试）；其它失败见 Err()。
     Result<T> First() {
         T value{};
         bool found = false;
@@ -1308,6 +1489,9 @@ public:
     }
 
     /// @brief 取第一行；没有行返回 `std::nullopt`。
+    ///
+    /// @return 成功时 `Value()` 是 optional（空表示没有行）；执行失败返回
+    ///         `Error`——「没有行」与「执行失败」必须区分。
     Result<std::optional<T>> FirstOptional() {
         auto first = First();
         if (first.ok()) {
@@ -1320,6 +1504,8 @@ public:
     }
 
     /// @brief 满足条件的行数（忽略 `OrderBy`/`Limit`/`Offset`）。
+    ///
+    /// @return 成功返回 `COUNT(*)`（0 表示没有匹配行）；失败返回 `Error`。
     Result<std::int64_t> Count() {
         std::string sql =
             "SELECT COUNT(*) FROM " + QuoteIdentifier(m_table->name);
@@ -1446,16 +1632,33 @@ struct AppliedMigration {
 class Migration {
 public:
     /// @brief 绑定连接；`version_table` 可自定义版本表名。
+    ///
+    /// @param db [in,out] 已打开的连接；必须比 Migration 活得久（不转移所有权）。
+    /// @param version_table [in] 版本表名，默认 `_go2cpp_migrations`；生成 SQL 时
+    ///        自动转义，空串非法。
     explicit Migration(DB& db, std::string version_table = "_go2cpp_migrations");
     /// @brief 析构。
     ~Migration();
+    /// @brief 禁止拷贝：迁移器持有连接指针与声明状态。
     Migration(const Migration&) = delete;
+    /// @brief 禁止拷贝赋值：同拷贝构造。
     Migration& operator=(const Migration&) = delete;
 
     /// @brief 追加一条迁移；版本号必须严格递增。
+    ///
+    /// @param version [in] 版本号，必须大于上一条（声明期校验，违规记入
+    ///        build_error，后续 Up 返回错误）。
+    /// @param name [in] 迁移名（写入版本表，允许空串）。
+    /// @param up_sql [in] 升级 SQL（可多条语句，在独立事务中执行）。
+    /// @param down_sql [in] 回滚 SQL；空串表示不可回滚（Down 到它时报错）。
+    /// @return 本迁移器的引用，便于链式 Add。
     Migration& Add(std::int64_t version, std::string name, std::string up_sql,
                    std::string down_sql = {});
     /// @brief 追加「按映射建表 + 索引」迁移；`down` 为 DROP TABLE。
+    ///
+    /// @param version [in] 版本号，必须严格递增。
+    /// @param name [in] 迁移名。
+    /// @return 本迁移器的引用；SQL 由 `TableOf<T>()` 自动生成。
     template <typename T>
     Migration& AddCreateTable(std::int64_t version, std::string name) {
         const TableDef& table = TableOf<T>();
@@ -1463,39 +1666,89 @@ public:
                    DropTableSql(table.name));
     }
     /// @brief 追加「建索引」迁移；`down` 为 DROP INDEX。
+    ///
+    /// @param version [in] 版本号，必须严格递增。
+    /// @param name [in] 迁移名。
+    /// @param index_name [in] 索引名（自动转义）。
+    /// @param table [in] 表名（自动转义）。
+    /// @param columns [in] 索引列名列表（按顺序）；空列表会生成非法 SQL。
+    /// @param unique [in] true 生成 UNIQUE INDEX。
+    /// @return 本迁移器的引用。
     Migration& AddCreateIndex(std::int64_t version, std::string name,
                               std::string index_name, std::string table,
                               std::vector<std::string> columns,
                               bool unique = false);
     /// @brief 追加「加列」迁移；`down` 为 DROP COLUMN（SQLite 3.35+）。
+    ///
+    /// @param version [in] 版本号，必须严格递增。
+    /// @param name [in] 迁移名。
+    /// @param table [in] 表名（自动转义）。
+    /// @param column [in] 新列名（自动转义）。
+    /// @param type [in] 列类型。
+    /// @param not_null [in] true 追加 NOT NULL（需同时给 default_sql）。
+    /// @param default_sql [in] DEFAULT 原样 SQL 片段；空表示无默认值。
+    /// @return 本迁移器的引用。
     Migration& AddColumn(std::int64_t version, std::string name,
                          std::string table, std::string column,
                          ColumnType type, bool not_null = false,
                          std::string default_sql = {});
     /// @brief 追加「删列」迁移（`down` 只能重建空列，数据不可恢复）。
+    ///
+    /// @param version [in] 版本号，必须严格递增。
+    /// @param name [in] 迁移名。
+    /// @param table [in] 表名（自动转义）。
+    /// @param column [in] 待删列名（自动转义）。
+    /// @param type [in] 列类型（仅供 down 重建空列使用）。
+    /// @param not_null [in] down 重建列时是否 NOT NULL。
+    /// @param default_sql [in] down 重建列时的 DEFAULT 片段。
+    /// @return 本迁移器的引用；down 无法恢复已删数据。
     Migration& AddDropColumn(std::int64_t version, std::string name,
                              std::string table, std::string column,
                              ColumnType type, bool not_null = false,
                              std::string default_sql = {});
 
     /// @brief 应用全部未应用的迁移（按版本升序）。
+    ///
+    /// @return 成功为空错误；任一条失败返回带版本号的错误（该条已回滚，之前的
+    ///         保持已应用）——调用方**不要**假定全部成功。
     Error Up();
     /// @brief 升级到 `target` 版本（含）。
+    ///
+    /// @param target [in] 目标版本号；当前版本已 >= target 时 no-op。
+    /// @return 成功为空错误；失败返回带版本号的错误（该条已回滚）。
     Error UpTo(std::int64_t target);
     /// @brief 回滚最近 `steps` 条已应用迁移。
+    ///
+    /// @param steps [in] 回滚条数，默认 1；<=0 时 no-op。不足 steps 条时只回滚
+    ///        已存在的部分并返回错误。
+    /// @return 成功为空错误；失败返回带版本号的错误（该条已回滚）。
     Error Down(int steps = 1);
     /// @brief 回滚到 `target` 版本（保留 <= target 的迁移）。
+    ///
+    /// @param target [in] 目标版本号；0 表示回滚全部。当前版本 <= target 时 no-op。
+    /// @return 成功为空错误；不可回滚的迁移（down_sql 为空）会报错。
     Error DownTo(std::int64_t target);
     /// @brief 自动升/降级到 `target`。
+    ///
+    /// @param target [in] 目标版本号（INT64_MAX 表示升级到最新）。
+    /// @return 成功为空错误；任一步失败返回带版本号的错误。
     Error MigrateTo(std::int64_t target);
 
     /// @brief 版本表当前最大版本；无记录返回 0。
+    ///
+    /// @return 成功返回最大版本号（空表为 0）；查询失败返回 `Error`。
     Result<std::int64_t> CurrentVersion();
     /// @brief 版本表全部记录（按版本升序）。
+    ///
+    /// @return 成功返回记录数组（可能为空）；查询失败返回 `Error`。
     Result<std::vector<AppliedMigration>> Applied();
     /// @brief 已声明的迁移列表。
+    ///
+    /// @return 声明序（即 Add 调用序）的迁移数组常量引用；生命周期同本对象。
     const std::vector<MigrationStep>& Steps() const noexcept { return m_steps; }
     /// @brief 版本表名。
+    ///
+    /// @return 版本表名的常量引用；生命周期同本对象。
     const std::string& VersionTable() const noexcept { return m_version_table; }
 
 private:

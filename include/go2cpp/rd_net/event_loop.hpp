@@ -58,35 +58,100 @@ using EventTimePoint = EventClock::time_point;
 class EventLoop {
 public:
     /// @brief 创建事件循环。失败时返回 Err(kIoError, errno)。
+    ///
+    /// @return
+    /// - 成功：持有 poll 集 / 唤醒 fd 的 `EventLoop`，由调用方用
+    ///   `std::unique_ptr` 管理生命周期；析构前必须先 Detach 全部 handler；
+    /// - 失败：`Err(kIoError, errno)`——调用方**必须**读 errno（EMFILE/ENFILE
+    ///   通常是 fd 耗尽），不要对同一个循环对象重试。
     static Result<std::unique_ptr<EventLoop>> Create();
 
+    /// @brief 析构：释放 poll 集 / 唤醒 fd；不回调任何 handler（须先 Detach）。
     ~EventLoop();
 
+    /// @brief 禁止拷贝：事件循环独占 fd 与事件句柄，拷贝会导致双重关闭。
     EventLoop(const EventLoop&) = delete;
+    /// @brief 禁止赋值：同拷贝构造，避免双重关闭。
     EventLoop& operator=(const EventLoop&) = delete;
 
     /// @brief 绑定 UDP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler。
+    ///
+    /// @param socket [in,out] 已打开且非阻塞的 UDP socket；本函数只登记 fd 与读
+    ///        事件，不改 socket 选项。对象须存活到 Detach 或循环析构。
+    /// @param handler [in] 协议回调的接收者；可为 nullptr（只登记不收包）。
+    ///        生命周期由调用方保证——handler 析构前必须先 Detach。
+    ///
+    /// @return
+    /// - true：已加入 poll / WSAEventSelect 集合，下一 tick 起可能收到回调；
+    /// - false：socket 无效、槽位分配失败，或 Windows 上句柄超过 63 个——
+    ///   调用方**不要**再用该 socket 发数据，先关闭它并降级到独立循环。
     bool AttachDatagram(DatagramSocket& socket, Protocol* handler);
 
     /// @brief 绑定 TCP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler。
+    ///
+    /// @param socket [in,out] 已连接且非阻塞的 TCP socket；只登记 fd 与读事件，
+    ///        socket 选项保持不变。对象须存活到 Detach 或循环析构。
+    /// @param handler [in] 流协议回调接收者；可为 nullptr（只登记不收数据）。
+    ///        生命周期由调用方保证——handler 析构前必须先 Detach。
+    ///
+    /// @return
+    /// - true：已加入 poll / WSAEventSelect 集合，下一 tick 起可能收到回调；
+    /// - false：socket 无效、槽位分配失败，或 Windows 上句柄超过 63 个——
+    ///   调用方**不要**继续读该连接，按连接不可用处理。
     bool AttachStream(StreamSocket& socket, StreamProtocol* handler);
 
     /// @brief 解绑 UDP socket；已绑定时返回 true，并回调 handler->OnDetached()。
+    ///
+    /// @param socket [in,out] 之前 AttachDatagram 传入的同一对象；未绑定时也安全
+    ///        （直接返回 false，不触发回调）。
+    ///
+    /// @return
+    /// - true：解绑成功，`handler->OnDetached()` 已在当前 loop 线程同步执行；
+    ///   调用方此后可以关闭 socket、释放 handler；
+    /// - false：该 socket 未绑定——调用方**不要**假设回调已发生，按未注册处理。
     bool Detach(DatagramSocket& socket);
 
     /// @brief 解绑 TCP socket；已绑定时返回 true，并回调 handler->OnDetached()。
+    ///
+    /// @param socket [in,out] 之前 AttachStream 传入的同一对象；未绑定时也安全
+    ///        （直接返回 false，不触发回调）。
+    ///
+    /// @return
+    /// - true：解绑成功，`handler->OnDetached()` 已在当前 loop 线程同步执行；
+    ///   调用方此后可以关闭 socket、释放 handler；
+    /// - false：该 socket 未绑定——调用方**不要**假设回调已发生，按未注册处理。
     bool Detach(StreamSocket& socket);
 
     /// @brief 延迟 delay 后执行 callback，返回定时器 id。
     /// @note delay 为负按 0 处理；回调在 loop 线程执行；id 单调递增且永不为 0。
+    ///
+    /// @param delay [in] 延迟毫秒数，范围 [-2^63, 2^63)；负数按 0（下一 tick 执行）。
+    ///        基于 steady_clock，不受系统时间调整影响。
+    /// @param callback [in] 到期回调；不得为空 `std::function`（空对象在到期 tick
+    ///        调用会抛 bad_function_call）。回调捕获的资源须存活到 CancelTimer
+    ///        或执行完毕。
+    ///
+    /// @return 定时器 id（>=1，单调递增），交给 CancelTimer 使用；调用方**不要**
+    ///         跨 Stop() 复用 id——Stop 后未执行的定时器会被丢弃。
     std::uint64_t ScheduleAfter(std::chrono::milliseconds delay,
                                 std::function<void()> callback);
 
     /// @brief 取消定时器。返回 false 表示 id 非法（0）；已触发或已在取消中的 id
     ///        返回 true 但不会再执行（惰性删除）。
+    ///
+    /// @param id [in] ScheduleAfter 返回的定时器 id；0 是保留的非法值。
+    ///
+    /// @return
+    /// - true：id 有效，该定时器之后**不会**再触发（可能已在当前 tick 执行过，
+    ///   取决于调用时刻）；
+    /// - false：id 为 0 或从未分配——调用方**不要**重试，按「已无该定时器」处理。
     bool CancelTimer(std::uint64_t id);
 
     /// @brief 跨线程投递任务（唯一允许跨线程的入口之一）。唤醒阻塞中的 poll。
+    ///
+    /// @param task [in] 待执行的可调用对象；不得为空 `std::function`（空对象在
+    ///        loop 线程执行会抛 bad_function_call）。任务在下一 tick 的 Post 阶段
+    ///        按 FIFO 整批执行；Stop() 之后投递的任务被丢弃，不再执行。
     void Post(std::function<void()> task);
 
     /// @brief 阻塞运行，直到 Stop()。返回后不再执行任何回调。
@@ -96,14 +161,23 @@ public:
     void Stop();
 
     /// @brief 当前 tick 序号，从 1 开始；在回调里读到的是本 tick 的序号。
+    ///
+    /// @return 单调递增的 tick 计数（acquire 语义）；任意线程可读。只用于诊断 /
+    ///         限流，**不要**拿它做业务时序断言（Run() 之前恒为 0）。
     std::uint64_t tick_count() const noexcept {
         return tick_.load(std::memory_order_acquire);
     }
 
     /// @brief 当前已绑定的 socket 数（诊断用，非线程安全）。
+    ///
+    /// @return UDP + TCP 绑定槽位数，范围 [0, 63]（Windows 句柄上限）；
+    ///         只能在 loop 线程或 Run() 之前调用。
     std::size_t attached_count() const noexcept;
 
     /// @brief 当前未触发且未取消的定时器数（诊断用，非线程安全，含少量已取消项）。
+    ///
+    /// @return 最小堆中的定时器条目数（惰性删除，可能略大于实际有效数，范围
+    ///         [0, 已调度总数]）；只能在 loop 线程或 Run() 之前调用。
     std::size_t timer_count() const noexcept;
 
 private:

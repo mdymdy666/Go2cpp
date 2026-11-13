@@ -79,47 +79,120 @@ class Watcher {
   // 回调在「写已经落到 LSM（MemTable+WAL）」之后被调用。
   using Callback = std::function<void(const WatchEvent&)>;
 
-  // kv 必须非空。dir 是变更日志目录（通常 <kv_dir>/watch）。
+  /// @brief 打开（或创建）变更订阅器。
+  ///
+  /// @param kv [in] 被监听的 KV，**必须非空**，且须比 Watcher 活得久。
+  /// @param dir [in] 变更日志目录（通常 `<kv_dir>/watch`）；不存在时创建。
+  /// @param options [in] 段大小/同步回调/队列容量等参数。
+  /// @return 成功返回实例；失败返回 nullptr（原因见 LastError()）。
   static std::unique_ptr<Watcher> Open(KV* kv, const std::string& dir,
                                        const WatchOptions& options =
                                            WatchOptions());
+  /// @brief 析构：Flush 游标、停止异步派发线程并释放日志。
   ~Watcher();
 
+  /// @brief 禁止拷贝：订阅器独占日志与回调状态。
   Watcher(const Watcher&) = delete;
+  /// @brief 禁止拷贝赋值：同拷贝构造。
   Watcher& operator=(const Watcher&) = delete;
 
-  // 订阅一个 key 前缀。stable_id = 0 时自动分配；非 0 时用它作为游标
-  // 在 KV 里的名字（重启后可用同一个 id 续上）。
+  /// @brief 订阅一个 key 前缀。
+  ///
+  /// @param prefix [in] key 前缀（逐字节匹配，空前缀匹配所有 key）。
+  /// @param cb [in] 变更回调；不得为空 std::function。同步模式在写线程调用，
+  ///        异步模式在后台派发线程调用。
+  /// @param stable_id [in] 0 表示自动分配 id；非 0 时用它作为游标在 KV 里的
+  ///        名字（重启后可用同一个 id 续上）。
+  /// @return 订阅 id（>=1）；失败返回 0——调用方**不要**用 0 去 Unwatch。
   std::uint64_t Watch(std::string_view prefix, Callback cb,
                       std::uint64_t stable_id = 0);
+  /// @brief 取消订阅。
+  ///
+  /// @param id [in] Watch 返回的订阅 id。
+  /// @return true 表示找到并移除；false 表示 id 不存在（幂等 no-op）。
   bool Unwatch(std::uint64_t id);
+  /// @brief 当前订阅数。
+  ///
+  /// @return 活跃订阅个数，范围 [0, ...)。
   std::size_t SubscriptionCount() const;
 
   // 写路径（等价于 kv->Put/Delete/Write，额外触发订阅回调）。
+  /// @brief 写一个 key 并触发匹配的订阅回调。
+  ///
+  /// @param key [in] 键。
+  /// @param value [in] 值；立即拷贝进 KV。
+  /// @return true 表示写入成功（同步模式下回调已执行）；false 表示失败，
+  ///         原因见 LastError()。
   bool Put(std::string_view key, std::string_view value);
+  /// @brief 删除一个 key 并触发匹配的订阅回调。
+  ///
+  /// @param key [in] 键。
+  /// @return true 表示删除成功；false 表示失败，原因见 LastError()。
   bool Delete(std::string_view key);
+  /// @brief 原子写一批并触发匹配的订阅回调（每对 key/value 一个事件）。
+  ///
+  /// @param batch [in] 批；只在调用期间借用。
+  /// @return true 表示整批成功；false 表示失败（整批不可见）。
   bool Write(const WriteBatch& batch);
 
-  // 通知一个「不经过本 Watcher」的变更（外部写 / 复制流）。
+  /// @brief 通知一个「不经过本 Watcher」的变更（外部写 / 复制流）。
+  ///
+  /// @param key [in] 变更的 key。
+  /// @param value [in] 新值；deleted=true 时忽略。
+  /// @param deleted [in] true 表示删除事件。
+  /// @return true 表示事件已记录/派发；false 表示失败，原因见 LastError()。
   bool Notify(std::string_view key, std::string_view value, bool deleted);
 
-  // 从变更日志重放 seq >= from_seq 且匹配订阅前缀的事件。
+  /// @brief 从变更日志重放 seq >= from_seq 且匹配订阅前缀的事件。
+  ///
+  /// @param id [in] 订阅 id（决定前缀与回调）。
+  /// @param from_seq [in] 起始事件序号（含）；通常传 Offset(id)。
+  /// @return true 表示重放完成；false 表示 id 非法/日志缺失/回调失败。
   bool Replay(std::uint64_t id, std::uint64_t from_seq);
 
-  // 订阅游标（已派发到的 seq）。
+  /// @brief 订阅游标（已派发到的 seq）。
+  ///
+  /// @param id [in] 订阅 id。
+  /// @return 已派发到的 seq；未知 id 返回 0。
   std::uint64_t Offset(std::uint64_t id) const;
-  // 把全部订阅游标写进 KV。
+  /// @brief 把全部订阅游标写进 KV。
+  ///
+  /// @return true 表示全部写入成功；false 表示失败，原因见 LastError()。
   bool FlushOffsets();
 
+  /// @brief 已记录的最新事件序号。
+  ///
+  /// @return 最新 seq（无事件时为 0）。
   std::uint64_t last_seq() const;
+  /// @brief 把日志缓冲刷到段文件（不 fsync）。
+  ///
+  /// @return true 表示成功；false 表示失败，原因见 LastError()。
   bool Flush();
+  /// @brief 把日志与游标都 fsync 到磁盘。
+  ///
+  /// @return true 表示成功；false 表示失败，原因见 LastError()。
   bool Sync();
 
+  /// @brief 运行期统计快照。
+  ///
+  /// @return WatchStats 值副本（计数器单调递增）。
   WatchStats GetStats() const;
+  /// @brief 统计的可读文本（`key=value` 每行）。
+  ///
+  /// @return 统计文本；用于日志/测试断言，不保证格式稳定。
   std::string StatsString() const;
 
+  /// @brief 最近一次操作是否成功。
+  ///
+  /// @return true 表示无错误；false 表示有失败，详情见 LastError()。
   bool ok() const;
+  /// @brief 最近一次失败的错误文本。
+  ///
+  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
   const std::string& LastError() const;
+  /// @brief 打开时使用的配置。
+  ///
+  /// @return WatchOptions 常量引用；生命周期同本对象。
   const WatchOptions& options() const;
 
  private:

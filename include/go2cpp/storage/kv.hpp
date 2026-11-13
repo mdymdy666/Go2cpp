@@ -57,18 +57,39 @@ struct Options {
 // 但去掉 sequence number（本引擎单版本）。
 class WriteBatch {
  public:
+  /// @brief 构造空批（count=0，repr 为空）。
   WriteBatch();
+  /// @brief 析构：释放序列化缓冲。
   ~WriteBatch();
 
+  /// @brief 追加一条 Put 到批（只序列化，不立即写库）。
+  ///
+  /// @param key [in] 键；立即拷贝进批。
+  /// @param value [in] 值；立即拷贝进批。
   void Put(std::string_view key, std::string_view value);
+  /// @brief 追加一条 Delete 到批。
+  ///
+  /// @param key [in] 键；立即拷贝进批。
   void Delete(std::string_view key);
+  /// @brief 清空批内容（count 归零，缓冲保留容量）。
   void Clear();
 
+  /// @brief 批内记录条数（Put + Delete）。
+  ///
+  /// @return 条数；空批为 0。
   std::size_t Count() const { return count_; }
+  /// @brief 序列化数据大小（字节，近似值）。
+  ///
+  /// @return repr_ 的字节数；用于估算 WAL 追加量。
   std::size_t ApproximateSize() const { return repr_.size(); }
+  /// @brief 批是否为空。
+  ///
+  /// @return true 表示没有记录（Write 空批等价于 no-op）。
   bool Empty() const { return count_ == 0; }
 
-  // 内部序列化数据（KV::Write 使用）。
+  /// @brief 内部序列化数据（KV::Write 使用）。
+  ///
+  /// @return 序列化缓冲的常量引用；生命周期同本对象，调用方**不要**修改。
   const std::string& Data() const { return repr_; }
 
  private:
@@ -80,14 +101,31 @@ class WriteBatch {
 // 有序迭代器。key()/value() 返回的视图在下一次 Next()/Seek() 之前有效。
 class Iterator {
  public:
+  /// @brief 虚析构：释放底层快照资源（不触碰 KV）。
   virtual ~Iterator() = default;
 
+  /// @brief 当前位置是否有效。
+  ///
+  /// @return true 表示可读 key()/value()；false 表示已越界（遍历结束）。
   virtual bool Valid() const = 0;
+  /// @brief 当前 key。
+  ///
+  /// @return 借用视图，在下一次 Next()/Seek() 或迭代器析构前有效；调用方
+  ///         **不要**保存跨迭代步骤的视图。
   virtual std::string_view key() const = 0;
+  /// @brief 当前 value。
+  ///
+  /// @return 借用视图，生命周期同 key()。
   virtual std::string_view value() const = 0;
+  /// @brief 前进到下一个 key（有序）；已越界时 no-op。
   virtual void Next() = 0;
+  /// @brief 定位到第一个 >= target 的 key；没有则 Valid() 为 false。
+  ///
+  /// @param target [in] 目标 key（借用视图，调用期间有效即可）。
   virtual void Seek(std::string_view target) = 0;
+  /// @brief 定位到最小 key；空表时 Valid() 为 false。
   virtual void SeekToFirst() = 0;
+  /// @brief 定位到最大 key；空表时 Valid() 为 false。
   virtual void SeekToLast() = 0;
 };
 
@@ -128,44 +166,91 @@ struct Stats {
 // 失败时返回 false，具体原因见 LastError()。
 class KV {
  public:
+  /// @brief 打开（不存在则创建）数据库目录。
+  ///
+  /// @param path [in] 数据库目录路径；空串非法。
+  /// @param options [in] 引擎参数（MemTable/WAL/Compaction 等）；默认值面向
+  ///        小 value 高吞吐负载。
+  /// @return 成功返回实例；失败返回 nullptr（原因见 LastError()）——调用方
+  ///         **必须**判空，不要解引用。
   static std::unique_ptr<KV> Open(const std::string& path,
                                   const Options& options = Options());
+  /// @brief 析构：等价于 Close()（Flush + WAL fsync + 释放文件）。
   ~KV();
 
   /// @brief 存活令牌（Watcher 持有 weak 引用，KV 析构后置 false）。
+  ///
+  /// @return 共享原子令牌；KV 存活期间为 true，析构时置 false。调用方**不要**
+  ///         写它，只读或转成 weak_ptr。
   /// @details `Watcher::Open(KV*)` 只能拿到裸指针；KV 先于 Watcher 析构时，
   /// Watcher 的 Sync/Close/回调会解引用悬垂指针（A4 kv 第 3 轮 P2）。
   /// 用共享的原子令牌把「KV 是否还活着」变成可查询状态，不改 Watcher 的
   /// 公开 API（`Open(KV*)` 签名保留）。
   std::shared_ptr<std::atomic<bool>> alive_flag() const { return alive_flag_; }
 
+  /// @brief 禁止拷贝：引擎独占目录锁与 WAL 文件。
   KV(const KV&) = delete;
+  /// @brief 禁止拷贝赋值：同拷贝构造。
   KV& operator=(const KV&) = delete;
 
+  /// @brief 写入/覆盖一个 key（写 WAL + MemTable，不等待刷盘）。
+  ///
+  /// @param key [in] 键；空 key 合法但会与其它空 key 冲突。
+  /// @param value [in] 值；立即被拷贝进 WAL/MemTable，调用后即可释放。
+  /// @return true 表示已进入写路径；false 表示失败（磁盘/关闭等），原因见
+  ///         LastError()——调用方**不要**把 false 当「稍后重试同一个 key」。
   bool Put(std::string_view key, std::string_view value);
+  /// @brief 读取一个 key。
+  ///
+  /// @param key [in] 键。
+  /// @param value [out] 可空。非空时命中写入值；未命中/失败时保持原值。
+  /// @return true 表示命中；false 表示未命中或失败（用 ok()/LastError() 区分）。
   bool Get(std::string_view key, std::string* value) const;
+  /// @brief 删除一个 key（写 tombstone，空间在 Compaction 时回收）。
+  ///
+  /// @param key [in] 键；删除不存在的 key 视为成功。
+  /// @return true 表示已删除；false 表示失败，原因见 LastError()。
   bool Delete(std::string_view key);
 
-  // 原子批：要么全部可见，要么全不可见（WAL 单条记录 + 内存一次应用）。
+  /// @brief 原子批：要么全部可见，要么全不可见（WAL 单条记录 + 内存一次应用）。
+  ///
+  /// @param batch [in] 已构造的批；只在调用期间借用，不保存引用。
+  /// @return true 表示整批已提交；false 表示失败（整批不可见），原因见 LastError()。
   bool Write(const WriteBatch& batch);
 
-  // 快照式有序迭代器（当前 MemTable + immutable + SSTable 的并集）。
+  /// @brief 快照式有序迭代器（当前 MemTable + immutable + SSTable 的并集）。
+  ///
+  /// @return 新迭代器；**必须**在 KV 析构前销毁（迭代器不持有存活令牌）。
   std::unique_ptr<Iterator> NewIterator();
 
-  // 刷盘：把当前 MemTable 落成 SSTable，并切换新 WAL。
+  /// @brief 刷盘：把当前 MemTable 落成 SSTable，并切换新 WAL。
   void Flush();
 
-  // 关闭：Flush + WAL fsync + 释放文件。
+  /// @brief 关闭：Flush + WAL fsync + 释放文件。幂等。
   void Close();
 
+  /// @brief 最近一次操作是否成功。
+  ///
+  /// @return true 表示无错误；false 表示有失败，详情见 LastError()。
   bool ok() const;
   // 返回**值**：last_error_ 会被其他线程的失败路径改写，返回引用会让
   // 调用方在锁释放后读到已重新分配的字符串（UAF）。
+  /// @brief 最近一次失败的错误文本。
+  ///
+  /// @return 错误文本**副本**（可安全跨线程保存）；从未失败时为空串。
   std::string LastError() const;
+  /// @brief 运行期统计快照。
+  ///
+  /// @return Stats 值副本（计数器单调递增）；调用方可在任意线程读取。
   Stats GetStats() const;
+  /// @brief 运行期统计的可读文本（`key=value` 每行一项）。
+  ///
+  /// @return 统计文本；用于日志/测试断言，不保证格式稳定。
   std::string StatsString() const;
 
-  // 仅测试/诊断用：当前目录下的文件列表。
+  /// @brief 仅测试/诊断用：当前目录下的文件列表。
+  ///
+  /// @return 文件名数组（不含父目录）；顺序不保证稳定。
   std::vector<std::string> Files() const;
 
  private:

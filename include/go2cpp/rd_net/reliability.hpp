@@ -27,18 +27,38 @@ public:
     using value_type = Seq;
     using signed_type = typename std::make_signed<Seq>::type;
 
+    /// @brief 构造序号，默认为 0。
+    ///
+    /// @param v [in] 初始序号值；具体语义（字节偏移/报文号/起点）由上层定义。
     explicit SeqNum(Seq v = 0) : value_(v) {}
 
+    /// @brief 取出底层无符号原值。
+    ///
+    /// @return 当前序号原值；只用于日志/序列化/与固定值比较，**不要**直接拿它
+    ///         做 < 比较（回绕问题请用 LessThan）。
     Seq value() const { return value_; }
 
+    /// @brief 回绕安全比较：本序号是否严格早于 other。
+    ///
+    /// @param other [in] 待比较序号（须在同一模 2^N 空间）。
+    /// @return true 表示 this 在 other 之前（0 < other-this < 2^(N-1)）；相等或
+    ///         other 在前时 false。调用方**不要**用原始值 < 判断先后。
     bool LessThan(const SeqNum& other) const {
         const Seq forward = static_cast<Seq>(other.value_ - value_);
         return forward != 0 && forward < half_range();
     }
 
+    /// @brief 下一个序号（+1，模 2^N 自然回绕）。
+    ///
+    /// @return 新序号对象；不修改自身。
     SeqNum Next() const { return SeqNum(static_cast<Seq>(value_ + 1)); }
 
     // this 到 other 的有符号距离；跨回绕时返回小整数，而不是巨大的无符号值。
+    /// @brief 本序号到 other 的有符号距离（跨回绕时返回小整数）。
+    ///
+    /// @param other [in] 目标序号（须在同一模 2^N 空间）。
+    /// @return 有符号差值：正表示 other 在前方、负表示在后方；调用方可用它算
+    ///         窗口/偏移量。
     signed_type Distance(const SeqNum& other) const {
         return static_cast<signed_type>(static_cast<Seq>(other.value_ - value_));
     }
@@ -62,9 +82,15 @@ struct RttParams {
 // 结果夹在 [initial_rto, max_rto]。毫秒整数运算，除法向零截断。
 class RttEstimator {
 public:
+    /// @brief 用 RFC 6298 默认参数构造估计器。
+    ///
+    /// @param params [in] 初始/最大 RTO 参数；默认 1s/60s，可整体覆盖。
     explicit RttEstimator(const RttParams& params = RttParams{})
         : params_(params), srtt_(0), rttvar_(0), rto_(params.initial_rto) {}
 
+    /// @brief 输入一个 RTT 样本并按 RFC 6298 2.2 更新 srtt/rttvar/RTO。
+    ///
+    /// @param rtt [in] 本次往返时延（毫秒，>=0）；负值非法（会被算术截断）。
     void OnSample(std::chrono::milliseconds rtt) {
         if (!has_sample_) {
             srtt_ = rtt;
@@ -81,10 +107,25 @@ public:
         rto_ = rto;
     }
 
+    /// @brief 平滑往返时延。
+    ///
+    /// @return srtt（毫秒）；尚无样本时为 0。
     std::chrono::milliseconds srtt() const { return srtt_; }
+    /// @brief RTT 偏差。
+    ///
+    /// @return rttvar（毫秒）；尚无样本时为 0。
     std::chrono::milliseconds rttvar() const { return rttvar_; }
+    /// @brief 当前重传超时。
+    ///
+    /// @return RTO（毫秒），已夹在 [initial_rto, max_rto]；无样本时等于 initial_rto。
     std::chrono::milliseconds rto() const { return rto_; }
+    /// @brief 是否已有 RTT 样本。
+    ///
+    /// @return true 表示 OnSample 至少调用过一次；此时 srtt/rttvar 才有意义。
     bool has_sample() const { return has_sample_; }
+    /// @brief 当前参数快照。
+    ///
+    /// @return 构造时传入参数的常量引用；生命周期同本对象，可直接读取。
     const RttParams& params() const { return params_; }
 
 private:
@@ -109,10 +150,20 @@ public:
         std::vector<std::uint8_t> data;
     };
 
+    /// @brief 按拷贝插入/替换一项（同 token 覆盖旧项）。
+    ///
+    /// @param token [in] 调用方定义的唯一键（重传标识）；同 token 再次 Push 视为替换。
+    /// @param data [in] 待重传字节，拷贝入队；队列持有所有权。
+    /// @param deadline [in] 绝对到期时间（steady_clock）；PopDue(now>=deadline) 取出。
     void Push(std::uint64_t token, const std::vector<std::uint8_t>& data, TimePoint deadline) {
         Push(token, std::vector<std::uint8_t>(data), deadline);
     }
 
+    /// @brief 按移动插入/替换一项（同 token 覆盖旧项）。
+    ///
+    /// @param token [in] 调用方定义的唯一键（重传标识）；同 token 再次 Push 视为替换。
+    /// @param data [in] 待重传字节，所有权移交给队列（移动后调用方不得再读）。
+    /// @param deadline [in] 绝对到期时间（steady_clock）；PopDue(now>=deadline) 取出。
     void Push(std::uint64_t token, std::vector<std::uint8_t>&& data, TimePoint deadline) {
         auto it = index_.find(token);
         if (it != index_.end()) {
@@ -124,6 +175,10 @@ public:
     }
 
     // 返回所有 deadline <= now 的项，并全部移除；下一次调用不会再返回它们。
+    /// @brief 取出所有 deadline <= now 的项并从队列移除。
+    ///
+    /// @param now [in] 当前时间（steady_clock）；比较为 <=。
+    /// @return 到期项数组（按 deadline 升序）；同批项已移除，下次调用不会再返回。
     std::vector<Entry> PopDue(TimePoint now) {
         std::vector<Entry> due;
         auto it = by_deadline_.begin();
@@ -136,8 +191,16 @@ public:
     }
 
     // 已确认：移除该项。返回 false 表示 token 不在队列中（幂等 no-op）。
+    /// @brief 确认一项（Remove 的别名）。
+    ///
+    /// @param token [in] 要移除的键。
+    /// @return true 表示确实移除；false 表示 token 不存在（幂等 no-op）。
     bool Ack(std::uint64_t token) { return Remove(token); }
 
+    /// @brief 移除一项。
+    ///
+    /// @param token [in] 要移除的键。
+    /// @return true 表示移除成功；false 表示不存在（幂等 no-op）。
     bool Remove(std::uint64_t token) {
         auto it = index_.find(token);
         if (it == index_.end()) {
@@ -148,6 +211,11 @@ public:
         return true;
     }
 
+    /// @brief 查找一项（不移除）。
+    ///
+    /// @param token [in] 要查找的键。
+    /// @return 指向内部 Entry 的指针；不存在返回 nullptr。指针在下次 Push/Remove/
+    ///         PopDue 后可能失效，调用方**不要**长期保存。
     const Entry* Find(std::uint64_t token) const {
         auto it = index_.find(token);
         if (it == index_.end()) {
@@ -156,7 +224,13 @@ public:
         return &it->second->second;
     }
 
+    /// @brief 当前队列项数。
+    ///
+    /// @return 不同 token 的项数，范围 [0, 已 Push 的不同 token 数]。
     std::size_t size() const { return index_.size(); }
+    /// @brief 队列是否为空。
+    ///
+    /// @return true 表示没有任何待重传项。
     bool empty() const { return index_.empty(); }
 
 private:
@@ -167,9 +241,17 @@ private:
 // 拥塞控制纯虚接口：无默认实现，算法（AIMD、CUBIC 或其它）由上层提供。
 class CongestionController {
 public:
+    /// @brief 虚析构：允许通过基类指针销毁具体算法。
     virtual ~CongestionController() = default;
+    /// @brief 收到确认后调整窗口。
+    ///
+    /// @param bytes [in] 本次被确认的字节数；0 表示仅 ACK 无数据，算法可忽略。
     virtual void OnAck(std::size_t bytes) = 0;
+    /// @brief 检测到丢包后收缩窗口（具体策略由算法决定）。
     virtual void OnLoss() = 0;
+    /// @brief 当前拥塞窗口。
+    ///
+    /// @return 允许在途的字节数（>=0）；0 表示暂停发送。
     virtual std::size_t Window() const = 0;
 };
 

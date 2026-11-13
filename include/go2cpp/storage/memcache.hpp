@@ -63,44 +63,97 @@ struct MemCacheStats {
 
 class MemCache {
  public:
-  // kv 可为 nullptr（纯内存）；persist/read_through 需要非空。
+  /// @brief 创建（或打开）内存缓存。
+  ///
+  /// @param kv [in] 持久化用的 KV；**可为 nullptr**（纯内存）。persist 或
+  ///        read_through 为 true 时**必须非空**，且须比 MemCache 活得久。
+  /// @param options [in] 容量/分片/持久化/TTL 清理参数。
+  /// @return 成功返回实例；失败返回 nullptr（原因见 LastError()）。
   static std::unique_ptr<MemCache> Open(KV* kv,
                                         const MemCacheOptions& options =
                                             MemCacheOptions());
+  /// @brief 析构：释放全部分片（不 Flush，持久化条目已在 Set 时写穿）。
   ~MemCache();
 
+  /// @brief 禁止拷贝：缓存独占分片锁与节点池。
   MemCache(const MemCache&) = delete;
+  /// @brief 禁止拷贝赋值：同拷贝构造。
   MemCache& operator=(const MemCache&) = delete;
 
-  // 写入/覆盖。ttl 为 0 表示不过期。
+  /// @brief 写入/覆盖。ttl 为 0 表示不过期。
+  ///
+  /// @param key [in] 键；立即拷贝进条目。
+  /// @param value [in] 值；立即拷贝进条目。
+  /// @param ttl [in] 存活时间（毫秒，>=0）；0 = 不过期。持久化开启时会写穿到 KV。
+  /// @return true 表示已写入（可能触发 LRU 淘汰）；false 表示失败，原因见
+  ///         LastError()（写穿失败也会返回 false）。
   bool Set(std::string_view key, std::string_view value,
            std::chrono::milliseconds ttl = std::chrono::milliseconds(0));
 
-  // 读取（命中会提升 LRU）。未命中返回 false。
+  /// @brief 读取（命中会提升 LRU）。未命中返回 false。
+  ///
+  /// @param key [in] 键。
+  /// @param value [out] 非空。命中写入值；未命中/过期时保持原值。
+  /// @return true 表示命中且未过期；false 表示未命中/已过期（读穿开启时会尝试
+  ///         从 KV 回填，回填成功仍返回 true）。
   bool Get(std::string_view key, std::string* value);
 
-  // 只查询，不提升 LRU、不计命中统计。
+  /// @brief 只查询，不提升 LRU、不计命中统计。
+  ///
+  /// @param key [in] 键。
+  /// @param value [out] 非空。命中写入值；未命中/过期时保持原值。
+  /// @return true 表示存在且未过期；false 表示未命中/已过期（不触发读穿）。
   bool Peek(std::string_view key, std::string* value);
 
+  /// @brief 删除一个 key（持久化开启时同时删除 KV 中的副本）。
+  ///
+  /// @param key [in] 键；删除不存在的 key 返回 false。
+  /// @return true 表示确实删除；false 表示不存在或失败。
   bool Delete(std::string_view key);
 
-  // 立刻让某个 key 过期（等价于 Delete，但计入 expirations）。
+  /// @brief 立刻让某个 key 过期（等价于 Delete，但计入 expirations）。
+  ///
+  /// @param key [in] 键；不存在返回 false。
+  /// @return true 表示已标记过期；false 表示不存在或失败。
   bool Expire(std::string_view key);
 
-  // 清空所有分片（含 TTL 轮与 LRU 链）。
+  /// @brief 清空所有分片（含 TTL 轮与 LRU 链）。
   void Clear();
 
-  // 主动清理已过期条目，返回清理条数。
+  /// @brief 主动清理已过期条目。
+  ///
+  /// @return 本次清理掉的条数；0 表示没有过期条目。
   std::size_t PurgeExpired();
 
+  /// @brief 当前条目数。
+  ///
+  /// @return 所有分片的有效条目总数（可能含尚未被动清理的过期项）。
   std::size_t Size() const;
+  /// @brief 容量上限。
+  ///
+  /// @return 构造时的 capacity（所有分片合计）。
   std::size_t Capacity() const;
 
+  /// @brief 运行期统计快照。
+  ///
+  /// @return MemCacheStats 值副本（计数器单调递增）。
   MemCacheStats GetStats() const;
+  /// @brief 统计的可读文本（`key=value` 每行）。
+  ///
+  /// @return 统计文本；用于日志/测试断言，不保证格式稳定。
   std::string StatsString() const;
 
+  /// @brief 最近一次操作是否成功。
+  ///
+  /// @return true 表示无错误；false 表示有失败，详情见 LastError()。
   bool ok() const;
+  /// @brief 最近一次失败的错误文本。
+  ///
+  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
   const std::string& LastError() const;
+  /// @brief 构造时使用的配置。
+  ///
+  /// @return MemCacheOptions 常量引用；生命周期同本对象。
   const MemCacheOptions& options() const;
 
  private:
