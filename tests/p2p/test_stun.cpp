@@ -20,6 +20,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -256,6 +257,194 @@ void TestErrorCode() {
     P2P_CHECK(parsed->GetErrorCode(&code, &reason));
     P2P_CHECK(code == 420);
     P2P_CHECK(reason == "Unknown Attribute");
+}
+
+/// ICE 属性的 TLV 编解码：PRIORITY(4B)、ICE-CONTROLLING/ICE-CONTROLLED(8B)、
+/// USE-CANDIDATE(0B)，以及「长度不是 8 的 ICE 属性不能按前缀解释」。
+void TestIceAttributes() {
+    using go2cpp::p2p::kStunAttributeIceControlled;
+    using go2cpp::p2p::kStunAttributeIceControlling;
+    using go2cpp::p2p::kStunAttributePriority;
+    using go2cpp::p2p::kStunAttributeUseCandidate;
+    StunMessage message;
+    message.transaction_id = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15,
+                              0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B};
+    const std::uint64_t tie = 0x0102030405060708ULL;
+    P2P_CHECK(message.AddU32(kStunAttributePriority, 0x7E0000A5U));
+    P2P_CHECK(message.AddU64(kStunAttributeIceControlling, tie));
+    P2P_CHECK(message.AddAttribute(kStunAttributeUseCandidate, nullptr, 0));
+
+    const std::vector<std::uint8_t> wire = go2cpp::p2p::SerializeStunMessage(message);
+    P2P_CHECK(!wire.empty());
+    const auto parsed = go2cpp::p2p::ParseStunMessage(wire.data(), wire.size());
+    P2P_CHECK(parsed.has_value());
+    if (!parsed.has_value()) {
+        return;
+    }
+    P2P_CHECK(parsed->GetU32(kStunAttributePriority).value_or(0) == 0x7E0000A5U);
+    P2P_CHECK(parsed->GetU64(kStunAttributeIceControlling).value_or(0) == tie);
+    P2P_CHECK(!parsed->GetU64(kStunAttributeIceControlled).has_value());
+    const go2cpp::p2p::StunAttribute* flag = parsed->Find(kStunAttributeUseCandidate);
+    P2P_CHECK(flag != nullptr);
+    P2P_CHECK(flag != nullptr && flag->value.empty());
+
+    // 零拷贝视图与 StunMessage 的读语义一致。
+    const auto view = go2cpp::p2p::ParseStunMessageView(wire.data(), wire.size());
+    P2P_CHECK(view.has_value());
+    if (view.has_value()) {
+        P2P_CHECK(view->GetU32(kStunAttributePriority).value_or(0) == 0x7E0000A5U);
+        P2P_CHECK(view->GetU64(kStunAttributeIceControlling).value_or(0) == tie);
+        P2P_CHECK(view->has(kStunAttributeUseCandidate));
+        P2P_CHECK(!view->has(kStunAttributeIceControlled));
+    }
+
+    // tie-breaker 必须按 8 字节大端逐字节还原（不能只匹配低 32 位）。
+    go2cpp::p2p::StunAttributeView attribute;
+    const bool found = view.has_value() &&
+                       view->find(kStunAttributeIceControlling, &attribute);
+    P2P_CHECK(found);
+    if (found) {
+        const std::uint8_t expected[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        P2P_CHECK(attribute.length == 8);
+        P2P_CHECK(std::memcmp(attribute.value, expected, sizeof(expected)) == 0);
+    }
+
+    // ICE-CONTROLLED 的独立 round-trip（同一条消息不能同时带两个角色）。
+    StunMessage controlled;
+    controlled.transaction_id = message.transaction_id;
+    P2P_CHECK(controlled.AddU64(kStunAttributeIceControlled, 0xFEDCBA9876543210ULL));
+    const std::vector<std::uint8_t> controlled_wire =
+        go2cpp::p2p::SerializeStunMessage(controlled);
+    const auto controlled_parsed =
+        go2cpp::p2p::ParseStunMessage(controlled_wire.data(), controlled_wire.size());
+    P2P_CHECK(controlled_parsed.has_value());
+    if (controlled_parsed.has_value()) {
+        P2P_CHECK(controlled_parsed->GetU64(kStunAttributeIceControlled).value_or(0) ==
+                  0xFEDCBA9876543210ULL);
+        P2P_CHECK(!controlled_parsed->GetU64(kStunAttributeIceControlling).has_value());
+    }
+
+    // 长度不是 8 的 ICE 属性必须读失败（4/12 字节不能当 tie-breaker）。
+    StunMessage malformed;
+    malformed.transaction_id = message.transaction_id;
+    P2P_CHECK(malformed.AddU32(kStunAttributeIceControlling, 0x11223344U));
+    const std::vector<std::uint8_t> malformed_wire =
+        go2cpp::p2p::SerializeStunMessage(malformed);
+    const auto malformed_view =
+        go2cpp::p2p::ParseStunMessageView(malformed_wire.data(), malformed_wire.size());
+    P2P_CHECK(malformed_view.has_value());
+    if (malformed_view.has_value()) {
+        P2P_CHECK(malformed_view->has(kStunAttributeIceControlling));
+        P2P_CHECK(!malformed_view->GetU64(kStunAttributeIceControlling).has_value());
+    }
+}
+
+/// 零分配 ICE 检查请求的线格式：属性顺序、长度、角色属性与 USE-CANDIDATE，
+/// 以及与 G3 的 MESSAGE-INTEGRITY / FINGERPRINT 叠加时不冲突。
+void TestIceBindingRequestWire() {
+    using namespace go2cpp::p2p;
+    std::array<std::uint8_t, 96> wire{};
+    std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
+    const std::uint64_t tie = 0xDEADBEEFCAFEBABEULL;
+    std::size_t length = BuildIceBindingRequestWire(wire.data(), wire.size(), &transaction_id,
+                                                    true, tie, 0x7E000123U, true);
+    P2P_CHECK(length == 64);  // 20 头 + 20 SOFTWARE + 8 PRIORITY + 12 ICE + 4 U-C
+    const auto view = ParseStunMessageView(wire.data(), length);
+    P2P_CHECK(view.has_value());
+    if (view.has_value()) {
+        P2P_CHECK(view->method() == kStunMethodBinding);
+        P2P_CHECK(view->klass() == StunClass::kRequest);
+        P2P_CHECK(std::memcmp(view->transaction_id(), transaction_id.data(),
+                              kStunTransactionIdSize) == 0);
+        P2P_CHECK(view->GetU32(kStunAttributePriority).value_or(0) == 0x7E000123U);
+        P2P_CHECK(view->GetU64(kStunAttributeIceControlling).value_or(0) == tie);
+        P2P_CHECK(!view->GetU64(kStunAttributeIceControlled).has_value());
+        P2P_CHECK(view->has(kStunAttributeUseCandidate));
+    }
+
+    // controlled + 不提名：60 字节，只带 ICE-CONTROLLED。
+    length = BuildIceBindingRequestWire(wire.data(), wire.size(), nullptr, false, tie, 7U, false);
+    P2P_CHECK(length == 60);
+    const auto controlled_view = ParseStunMessageView(wire.data(), length);
+    P2P_CHECK(controlled_view.has_value());
+    if (controlled_view.has_value()) {
+        P2P_CHECK(controlled_view->GetU64(kStunAttributeIceControlled).value_or(0) == tie);
+        P2P_CHECK(!controlled_view->GetU64(kStunAttributeIceControlling).has_value());
+        P2P_CHECK(!controlled_view->has(kStunAttributeUseCandidate));
+        P2P_CHECK(controlled_view->GetU32(kStunAttributePriority).value_or(0) == 7U);
+    }
+
+    // 容量不足 / 空指针：返回 0，调用方不得发送半条消息。
+    P2P_CHECK(BuildIceBindingRequestWire(wire.data(), 63, nullptr, true, tie, 1U, false) == 0);
+    P2P_CHECK(BuildIceBindingRequestWire(wire.data(), 63, nullptr, false, tie, 1U, true) == 0);
+    P2P_CHECK(BuildIceBindingRequestWire(nullptr, wire.size(), nullptr, true, tie, 1U, false) ==
+              0);
+
+    // 与 G3 的 MI/FP 叠加：ICE 属性必须进入 HMAC 覆盖范围，签名仍可通过。
+    const std::string key = "VOkJxbRl1RmTxUk/WvJxBt";
+    StunMessage message = StunMessage::MakeBindingRequest();
+    message.transaction_id = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    P2P_CHECK(message.AddU32(kStunAttributePriority, 1234U));
+    P2P_CHECK(message.AddU64(kStunAttributeIceControlling, tie));
+    P2P_CHECK(message.AddAttribute(kStunAttributeUseCandidate, nullptr, 0));
+    const std::vector<std::uint8_t> signed_wire = EncodeStunMessage(message, key, true);
+    P2P_CHECK(!signed_wire.empty());
+    std::string error;
+    P2P_CHECK(VerifyMessageIntegrity(signed_wire.data(), signed_wire.size(), key, &error));
+    P2P_CHECK(VerifyStunFingerprint(signed_wire.data(), signed_wire.size(), &error));
+}
+
+/// 487 (Role Conflict) 回包的线格式：Binding Error Response、原事务 ID、
+/// ERROR-CODE class=4/number=87、原因短语，以及容量不足整体失败。
+void TestBindingErrorWire() {
+    using namespace go2cpp::p2p;
+    std::array<std::uint8_t, 128> wire{};
+    const std::array<std::uint8_t, kStunTransactionIdSize> transaction_id = {
+        0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB};
+    const std::size_t length =
+        BuildBindingErrorWire(wire.data(), wire.size(), transaction_id, 487, "Role Conflict");
+    P2P_CHECK(length == 44);  // 20 头 + 4 TLV 头 + 20 对齐后的 ERROR-CODE
+    P2P_CHECK(wire[0] == 0x01U);
+    P2P_CHECK(wire[1] == 0x11U);
+    P2P_CHECK((static_cast<std::uint16_t>((static_cast<std::uint16_t>(wire[2]) << 8U) |
+                                          static_cast<std::uint16_t>(wire[3])) ==
+               length - 20U));
+    const auto view = ParseStunMessageView(wire.data(), length);
+    P2P_CHECK(view.has_value());
+    if (view.has_value()) {
+        P2P_CHECK(view->method() == kStunMethodBinding);
+        P2P_CHECK(view->klass() == StunClass::kErrorResponse);
+        P2P_CHECK(std::memcmp(view->transaction_id(), transaction_id.data(),
+                              kStunTransactionIdSize) == 0);
+        std::uint16_t code = 0;
+        std::string reason;
+        P2P_CHECK(view->GetErrorCode(&code, &reason));
+        P2P_CHECK(code == 487);
+        P2P_CHECK(reason == "Role Conflict");
+    }
+
+    const auto parsed = ParseStunMessage(wire.data(), length);
+    P2P_CHECK(parsed.has_value());
+    if (parsed.has_value()) {
+        const StunAttribute* attribute = parsed->Find(kStunAttributeErrorCode);
+        P2P_CHECK(attribute != nullptr);
+        if (attribute != nullptr) {
+            P2P_CHECK(attribute->value.size() == 17);  // 4 + strlen("Role Conflict")
+            P2P_CHECK(attribute->value[0] == 0 && attribute->value[1] == 0);
+            P2P_CHECK(attribute->value[2] == 4);   // error class
+            P2P_CHECK(attribute->value[3] == 87);  // error number
+        }
+        std::uint16_t code = 0;
+        std::string reason;
+        P2P_CHECK(parsed->GetErrorCode(&code, &reason));
+        P2P_CHECK(code == 487 && reason == "Role Conflict");
+    }
+
+    // 容量不足 / 空指针必须整体失败（不能发出截断的 487）。
+    P2P_CHECK(BuildBindingErrorWire(wire.data(), length - 1U, transaction_id, 487,
+                                    "Role Conflict") == 0);
+    P2P_CHECK(BuildBindingErrorWire(nullptr, wire.size(), transaction_id, 487, "Role Conflict") ==
+              0);
 }
 
 void TestStunEcho() {
@@ -672,6 +861,9 @@ int main() {
     TestMessageRoundTrip();
     TestInvalidMessages();
     TestErrorCode();
+    TestIceAttributes();
+    TestIceBindingRequestWire();
+    TestBindingErrorWire();
     TestStunEcho();
     TestChangeRequest();
     TestOpenInternet();

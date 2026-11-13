@@ -116,6 +116,12 @@ P2PConfig MakeConfig(SignalingPair* signaling, bool side_a,
     config.check_interval = 50ms;
     config.keepalive_interval = options.keepalive;
     config.peer_timeout = options.peer_timeout;
+    // 双方默认角色必须互补：两个 P2PChannel 都 controlling 时首轮检查会触发
+    // 487 冲突修复（能收敛，但会多耗一轮 RTT；旧用例的时序是按无冲突建的）。
+    // 真实 offer/answer 也是 A controlling、B controlled。
+    config.ice_role = side_a ? go2cpp::p2p::IceRole::kControlling
+                             : go2cpp::p2p::IceRole::kControlled;
+    config.tie_breaker = side_a ? 0x1111111111111111ULL : 0x2222222222222222ULL;
     config.auto_exchange_candidates = true;
     return config;
 }

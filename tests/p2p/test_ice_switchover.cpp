@@ -445,8 +445,12 @@ std::shared_ptr<UdpTransport> MakeSocket(std::string* error) {
 }
 
 P2PConfig MakeLiveConfig(LoopbackSignaling* signaling,
-                         const std::shared_ptr<DatagramTransport>& transport) {
+                         const std::shared_ptr<DatagramTransport>& transport,
+                         bool controlling = true, std::uint64_t tie_breaker = 0) {
     P2PConfig config;
+    config.ice_role = controlling ? go2cpp::p2p::IceRole::kControlling
+                                  : go2cpp::p2p::IceRole::kControlled;
+    config.tie_breaker = tie_breaker;
     config.signaling = signaling;
     config.transport = transport;
     config.gather_host_candidates = true;
@@ -495,7 +499,7 @@ void TestLiveSwitchoverKeepsStream() {
 
     auto signaling = LoopbackSignaling::CreatePair();
     P2PConfig config_a = MakeLiveConfig(signaling.first.get(), filter_a);
-    P2PConfig config_b = MakeLiveConfig(signaling.second.get(), socket_b);
+    P2PConfig config_b = MakeLiveConfig(signaling.second.get(), socket_b, false);
     P2PChannel a(std::move(config_a));
     P2PChannel b(std::move(config_b));
 
@@ -610,7 +614,8 @@ bool BuildLivePair(LivePair* pair, std::string* error) {
     pair->sig_a = std::move(signaling.first);
     pair->sig_b = std::move(signaling.second);
     pair->a = std::make_unique<P2PChannel>(MakeLiveConfig(pair->sig_a.get(), socket_a));
-    pair->b = std::make_unique<P2PChannel>(MakeLiveConfig(pair->sig_b.get(), socket_b));
+    pair->b = std::make_unique<P2PChannel>(
+        MakeLiveConfig(pair->sig_b.get(), socket_b, false));
     pair->local_a = pair->a->GatherCandidates().size();
     pair->local_b = pair->b->GatherCandidates().size();
     if (pair->local_a < 2 || pair->local_b < 2) {
@@ -852,6 +857,157 @@ void TestRebindFailureKeepsOldPath() {
     b.Close();
 }
 
+/**
+ * @brief 场景 11：双方都 controlling + 不同 tie-breaker → tie 小者转 controlled。
+ *
+ * ## 断言链
+ * 1. 两端初始都是 controlling，tie-breaker 原样生效；
+ * 2. 连接后角色互补：tie 小者 controlled、大者 controlling（RFC 8445 §7.3.1.1）；
+ * 3. 线上真的出现过 487（`role_conflicts > 0`），不是「各连各的」蒙对；
+ * 4. 角色修复后数据面仍然可用。
+ */
+void TestLiveRoleConflict() {
+    std::string error;
+    auto socket_a = MakeSocket(&error);
+    auto socket_b = MakeSocket(&error);
+    if (socket_a == nullptr || socket_b == nullptr) {
+        p2p_test::Skip("UDP socket 创建失败: " + error);
+        return;
+    }
+    auto signaling = LoopbackSignaling::CreatePair();
+    constexpr std::uint64_t kTieA = 0x1111111111111111ULL;
+    constexpr std::uint64_t kTieB = 0x2222222222222222ULL;
+    P2PChannel a(MakeLiveConfig(signaling.first.get(), socket_a, true, kTieA));
+    P2PChannel b(MakeLiveConfig(signaling.second.get(), socket_b, true, kTieB));
+    P2P_CHECK(a.ice_role() == go2cpp::p2p::IceRole::kControlling);
+    P2P_CHECK(b.ice_role() == go2cpp::p2p::IceRole::kControlling);
+    P2P_CHECK(a.tie_breaker() == kTieA);
+    P2P_CHECK(b.tie_breaker() == kTieB);
+    if (a.GatherCandidates().empty() || b.GatherCandidates().empty()) {
+        p2p_test::Skip("本机没有可用 host 候选");
+        return;
+    }
+
+    std::atomic<bool> ok_a{false};
+    std::atomic<bool> ok_b{false};
+    std::thread connect_a([&]() { ok_a.store(a.Connect(5000ms)); });
+    std::thread connect_b([&]() { ok_b.store(b.Connect(5000ms)); });
+    connect_a.join();
+    connect_b.join();
+    P2P_CHECK_MSG(ok_a.load() && ok_b.load(),
+                  ("角色冲突场景建链失败: A=" + a.LastError() + " B=" + b.LastError()).c_str());
+    if (!ok_a.load() || !ok_b.load()) {
+        a.Close();
+        b.Close();
+        return;
+    }
+
+    // 冲突裁决可能发生在 Connect 返回前后（取决于哪一端的检查先到）：
+    // 再驱动一段收发，让迟到的检查请求完成角色修复。
+    char buffer[256] = {};
+    const Clock::time_point deadline = Clock::now() + 3000ms;
+    while (Clock::now() < deadline &&
+           (a.ice_role() == go2cpp::p2p::IceRole::kControlling) ==
+               (b.ice_role() == go2cpp::p2p::IceRole::kControlling)) {
+        a.Recv(buffer, sizeof(buffer), 20ms);
+        b.Recv(buffer, sizeof(buffer), 20ms);
+    }
+    P2P_CHECK_MSG(a.ice_role() == go2cpp::p2p::IceRole::kControlled,
+                  ("tie-breaker 小者没有切换为 controlled，实际 " +
+                   std::string(go2cpp::p2p::IceRoleName(a.ice_role()))).c_str());
+    P2P_CHECK_MSG(b.ice_role() == go2cpp::p2p::IceRole::kControlling,
+                  ("tie-breaker 大者不应让步，实际 " +
+                   std::string(go2cpp::p2p::IceRoleName(b.ice_role()))).c_str());
+    P2P_CHECK_MSG(a.Stats().role_conflicts + b.Stats().role_conflicts >= 1,
+                  "双方都 controlling 却没有出现任何 487 角色冲突");
+    P2P_CHECK_MSG(SendReceive(&a, &b, "after-role-conflict", 20, 20ms),
+                  "角色冲突修复后数据面不可用");
+
+    std::printf("[INFO] 角色冲突：A=%s B=%s，487=%llu/%llu\n",
+                go2cpp::p2p::IceRoleName(a.ice_role()),
+                go2cpp::p2p::IceRoleName(b.ice_role()),
+                static_cast<unsigned long long>(a.Stats().role_conflicts),
+                static_cast<unsigned long long>(b.Stats().role_conflicts));
+    a.Close();
+    b.Close();
+}
+
+/**
+ * @brief 场景 12：controlling 端的检查带 USE-CANDIDATE → 受控方 nominated。
+ *
+ * ## 断言链
+ * 1. A=controlling、B=controlled（互补角色，不触发冲突）；
+ * 2. A 的候选对出现 `nominated`（aggressive 提名已提交，USE-CANDIDATE 已发出）；
+ * 3. B 的候选对出现 `nominated`（USE-CANDIDATE 确实落到线上并被解析）；
+ * 4. 提名后数据面仍然可用，角色没有被意外改写。
+ */
+void TestLiveUseCandidateNomination() {
+    std::string error;
+    auto socket_a = MakeSocket(&error);
+    auto socket_b = MakeSocket(&error);
+    if (socket_a == nullptr || socket_b == nullptr) {
+        p2p_test::Skip("UDP socket 创建失败: " + error);
+        return;
+    }
+    auto signaling = LoopbackSignaling::CreatePair();
+    P2PChannel a(MakeLiveConfig(signaling.first.get(), socket_a, true,
+                                0x5555555555555555ULL));
+    P2PChannel b(MakeLiveConfig(signaling.second.get(), socket_b, false,
+                                0x6666666666666666ULL));
+    if (a.GatherCandidates().empty() || b.GatherCandidates().empty()) {
+        p2p_test::Skip("本机没有可用 host 候选");
+        return;
+    }
+    std::atomic<bool> ok_a{false};
+    std::atomic<bool> ok_b{false};
+    std::thread connect_a([&]() { ok_a.store(a.Connect(5000ms)); });
+    std::thread connect_b([&]() { ok_b.store(b.Connect(5000ms)); });
+    connect_a.join();
+    connect_b.join();
+    P2P_CHECK_MSG(ok_a.load() && ok_b.load(),
+                  ("提名场景建链失败: A=" + a.LastError() + " B=" + b.LastError()).c_str());
+    if (!ok_a.load() || !ok_b.load()) {
+        a.Close();
+        b.Close();
+        return;
+    }
+
+    // A 在 Establish 时已发过一次 U-C；多对场景还会周期重发。这里驱动双方
+    // 收发直到受控方把该对转成 nominated（最长 3s，避免定时器抖动导致 flake）。
+    bool a_nominated = false;
+    bool b_nominated = false;
+    char buffer[256] = {};
+    const Clock::time_point deadline = Clock::now() + 3000ms;
+    while (Clock::now() < deadline) {
+        a.Recv(buffer, sizeof(buffer), 20ms);
+        b.Recv(buffer, sizeof(buffer), 20ms);
+        for (const IcePairSnapshot& pair : a.CandidatePairs()) {
+            if (pair.nominated) {
+                a_nominated = true;
+            }
+        }
+        for (const IcePairSnapshot& pair : b.CandidatePairs()) {
+            if (pair.nominated) {
+                b_nominated = true;
+            }
+        }
+        if (a_nominated && b_nominated) {
+            break;
+        }
+    }
+    P2P_CHECK_MSG(a_nominated, "controlling 端没有提交任何提名");
+    P2P_CHECK_MSG(b_nominated, "受控方没有收到 USE-CANDIDATE（线上提名失败）");
+    P2P_CHECK_MSG(SendReceive(&a, &b, "after-nomination", 20, 20ms),
+                  "提名后数据面不可用");
+    P2P_CHECK(a.ice_role() == go2cpp::p2p::IceRole::kControlling);
+    P2P_CHECK(b.ice_role() == go2cpp::p2p::IceRole::kControlled);
+    std::printf("[INFO] 提名：A nominated=%d B nominated=%d 候选对 A=%zu B=%zu\n",
+                a_nominated ? 1 : 0, b_nominated ? 1 : 0, a.CandidatePairs().size(),
+                b.CandidatePairs().size());
+    a.Close();
+    b.Close();
+}
+
 }  // namespace
 
 int main() {
@@ -865,6 +1021,8 @@ int main() {
     TestLiveSwitchoverKeepsStream();
     TestRebindLocalSocketKeepsSession();
     TestRebindFailureKeepsOldPath();
+    TestLiveRoleConflict();
+    TestLiveUseCandidateNomination();
     p2p_g10::Run();
     return p2p_test::Summary("ice_switchover");
 }
