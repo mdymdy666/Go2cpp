@@ -24,10 +24,18 @@
  * 1. **反馈乱序/丢失**：TWCC 反馈里只有「收到的包」，丢包与跨反馈乱序会让
  *    发送时间回退。`BweGcc` 会丢弃回退样本，但统计会失真，所以这里先过滤。
  * 2. **时钟域不同**：TWCC 的参考时间是**接收端**时钟，`BweGcc` 要求
- *    `arrival_ms >= send_ms`。适配层用「首样本偏移 + 下限钳制」把到达时间
- *    搬到发送端时钟域（只保留差值，绝对值无意义），钳制次数计入
- *    `arrival_clamps`。代价是延迟**下降**的样本被压成 0 delta，因此
- *    underuse 事件变少；延迟上升的检测不受影响。
+ *    `arrival_ms >= send_ms`。适配层只保留「延迟的相对变化」：首样本建立
+ *    偏移时额外加一个安全余量（`arrival_safety_margin_us`），映射后
+ *    `arrival = send + 余量 + (本包延迟 - 首样本延迟)`。余量保证
+ *    `arrival >= send` 恒成立，同时**延迟下降仍产生负 delta**（不会被钳成
+ *    0 delta），因此 underuse 能被检出；只有余量不足的异常时钟才计入
+ *    `arrival_clamps`。同时在 `min_rtt_window_us`（默认 500ms）滑动窗口内
+ *    维护最小延迟基线：`last_queuing_delay_ms = 当前延迟 - 窗口最小延迟`，
+ *    相邻样本的原始延迟差分暴露为 `last_delay_delta_ms`（可为负），连续负
+ *    delta 累计超过 `underuse_delta_threshold_us` 记一次 `underuse_events`。
+ * 4. **padding 反馈**：padding 包也会带 transport-wide 序号并被 TWCC 反馈，
+ *    但它的到达时间/丢失不代表应用层媒体流。`OnRtpSent(..., is_padding=true)`
+ *    记下序号，`FeedTwcc` 对同序号样本整条排除（不喂 `BweGcc`、不计入丢包率）。
  * 3. **丢包兜底**：G14 要求「丢包率 > 10% 时乘 0.85」。`BweGcc` 只有延迟
  *    信号，这里维护一条独立的 loss-based 速率：触发时
  *    `loss_rate = min(loss_rate, gcc_rate) × 0.85`，无丢包时按 +8%/s 恢复，
@@ -45,7 +53,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "go2cpp/bento/net/bwe_gcc.hpp"
@@ -81,6 +91,26 @@ struct GccControllerConfig {
     std::size_t send_history_capacity = 4096;
     /// @brief 是否把「到达时间早于发送时间」的样本钳制到发送时间（见文件头 2）。
     bool clamp_arrival_to_send_time = true;
+
+    // --- 跨时钟域 / 延迟基线（补测：underuse 检测）---
+    /// @brief 滑动最小延迟基线窗口（微秒）；≤0 时窗口只保留当前样本。
+    /// @details 基线窗口按发送端时钟滑动，用于把「相对延迟」拆成
+    ///          「最小基线 + 排队延迟」。
+    std::int64_t min_rtt_window_us = 500'000;
+    /// @brief 时钟域映射的安全余量（微秒）。
+    /// @details 映射后到达时间 = 发送时间 + 本余量 + (本包延迟 - 首样本延迟)。
+    ///          余量应大于「预期最大延迟下降幅度」，否则下降仍会被下限钳制；
+    ///          它只影响绝对时间戳，`BweGcc` 的差分计算会抵消它。
+    std::int64_t arrival_safety_margin_us = 2'000'000;
+    /// @brief 连续负 delta 累计降幅超过该阈值（微秒）记一次 underuse 事件。
+    std::int64_t underuse_delta_threshold_us = 1'000;
+    /// @brief 触发 underuse 所需的连续负 delta 样本数（0 归一化为 1）。
+    std::uint32_t underuse_negative_samples = 2;
+
+    // --- padding 排除（补测）---
+    /// @brief 发送历史里最多记住多少个 padding 序号（用于反馈排除）；
+    ///        0 归一化为 1。
+    std::size_t padding_history_capacity = 4096;
 };
 
 /// @brief 接线层的可观测统计。
@@ -97,6 +127,14 @@ struct GccControllerStats {
     double smoothed_loss_fraction = 0.0;  ///< 丢包率 EWMA（观察用）。
     std::uint64_t last_delay_based_bitrate = 0;  ///< 最近一次 GCC 原始输出。
     std::uint64_t last_loss_based_bitrate = 0;   ///< 最近一次 loss-based 输出（0=未启用）。
+    std::uint64_t padding_samples_excluded = 0;  ///< 因 padding 标记被排除的已收到样本数。
+    std::uint64_t padding_lost_excluded = 0;     ///< 因 padding 标记被排除的丢失包数。
+    std::uint64_t negative_delay_deltas = 0;     ///< 产生负 delta 的相邻样本数。
+    std::uint64_t underuse_events = 0;           ///< 负 delta 累计触发的 underuse 事件数。
+    /// @brief 滑动窗口最小相对延迟（微秒，含接收端时钟的未知常数偏移）；-1=无样本。
+    std::int64_t min_rtt_us = -1;
+    double last_delay_delta_ms = 0.0;     ///< 最近一次相邻样本延迟变化（毫秒，可为负）。
+    double last_queuing_delay_ms = 0.0;   ///< 相对滑动基线的排队延迟（毫秒，可为负）。
 };
 
 /**
@@ -135,8 +173,11 @@ class GccCongestionController final {
     /// @param transport_sequence [in] 与头扩展一致的序号。
     /// @param send_time_us [in] 发送时刻（微秒，单调时钟）。
     /// @param size_bytes [in] 线上字节数（仅统计/大小回报）。
+    /// @param is_padding [in] 该包是否为 padding；true 时序号被记入 padding
+    ///        集合，后续 TWCC 反馈里同序号样本被整条排除（不喂 `BweGcc`、
+    ///        不计入丢包率）。默认 false，兼容真实媒体包调用点。
     void OnRtpSent(std::uint16_t transport_sequence, std::int64_t send_time_us,
-                   std::size_t size_bytes);
+                   std::size_t size_bytes, bool is_padding = false);
 
     // ---- 反馈侧 ----
 
@@ -217,13 +258,41 @@ class GccCongestionController final {
     std::uint16_t current_transport_sequence() const noexcept {
         return m_next_transport_sequence;
     }
+    /// @brief 因负延迟 delta 检出的 underuse 事件数（见文件头 2）。
+    std::uint64_t underuse_events() const noexcept {
+        return m_stats.underuse_events;
+    }
+    /// @brief 最近一次相邻样本的延迟变化（毫秒，延迟下降为负）。
+    double last_delay_delta_ms() const noexcept {
+        return m_stats.last_delay_delta_ms;
+    }
+    /// @brief 滑动窗口最小相对延迟（微秒，含未知常数偏移）；-1 表示无样本。
+    std::int64_t min_rtt_us() const noexcept {
+        return m_stats.min_rtt_us;
+    }
+    /// @brief 指定序号是否被标记为 padding（测试/诊断用）。
+    bool IsPaddingSequence(std::uint16_t transport_sequence) const noexcept {
+        return m_padding_sequences.count(transport_sequence) != 0;
+    }
 
     /// @brief 清空 GCC/历史/统计（连接重建）；序号归零。
     void Reset();
 
    private:
+    /// @brief 反馈中的一个延迟窗口样本（发送端时钟 + 相对延迟）。
+    struct DelayWindowSample {
+        std::int64_t send_time_us = 0;  ///< 发送端时钟（微秒）。
+        std::int64_t raw_delay_us = 0;  ///< 接收端到达 - 发送端发送（含未知常数偏移）。
+    };
+
     /// @brief 合成最终目标码率并钳制到配置边界。
     std::uint64_t ComposeTargetBitrate() const noexcept;
+    /// @brief 排除 padding 后的瞬时丢包率（lost / (lost+received)）。
+    double LossFractionExcludingPadding(const TwccFeedback& feedback) const noexcept;
+    /// @brief 记录一个 padding 序号（超容量淘汰最旧）。
+    void RememberPaddingSequence(std::uint16_t transport_sequence);
+    /// @brief 遗忘一个 padding 序号（同序号被真实包复用时调用）。
+    void ForgetPaddingSequence(std::uint16_t transport_sequence);
 
     GccControllerConfig m_config;
     bento::BweGcc m_gcc;
@@ -238,6 +307,19 @@ class GccCongestionController final {
     bool m_has_last_feed = false;
     std::uint64_t m_last_feed_send_ms = 0;
     std::uint64_t m_last_feed_arrival_ms = 0;
+
+    // 延迟基线状态（滑动最小基线 + 负 delta 检测，见文件头 2）。
+    std::deque<DelayWindowSample> m_delay_window;
+    std::int64_t m_min_relative_delay_us = 0;
+    bool m_has_min_relative_delay = false;
+    bool m_has_prev_raw_delay = false;
+    std::int64_t m_prev_raw_delay_us = 0;
+    std::uint32_t m_negative_delay_run = 0;
+    std::int64_t m_negative_delay_accum_us = 0;
+
+    // padding 序号集合（反馈排除，见文件头 4）。
+    std::deque<std::uint16_t> m_padding_order;
+    std::unordered_set<std::uint16_t> m_padding_sequences;
 
     // loss-based 兜底状态。
     std::uint64_t m_loss_based_bitrate = 0;

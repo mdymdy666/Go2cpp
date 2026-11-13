@@ -4,6 +4,13 @@
  *        GCC 接线（延迟上升降速、平稳升速、丢包 >10% 兜底）、Pacer 5ms 预算
  *        （预算内/超预算/欠债/空队列不空转）。
  *
+ * @details G14 补测（本文件后半部分）覆盖两个自报缺口：
+ *          - **probe cluster + padding**：`Pacer::StartProbe` 的额度内无视预算、
+ *            额度用尽回到预算、中途队列满；`Pacer::EnqueuePadding` 的
+ *            is_padding/id 标记、0 字节与超 MTU 边界、TWCC 反馈排除；
+ *          - **跨时钟域 underuse**：滑动最小基线 + 安全余量映射后，RTT
+ *            50ms→30ms 的下降序列产生**负 delta** 并被检出（不再恒 0）。
+ *
  * @details 所有时间都是模拟的微秒/毫秒，测试不 sleep、不读真实时钟；随机量
  *          用固定种子，可逐次复现。TWCC 用例走「发送历史 → builder → RTCP
  *          字节 → ParseTwccFeedback → Resolve → BweGcc」的完整闭环，而不是
@@ -52,6 +59,10 @@ using go2cpp::bento::BweGccConfig;
 using go2cpp::bento::GccTrendState;
 using go2cpp::media::GccCongestionController;
 using go2cpp::media::GccControllerConfig;
+using go2cpp::media::kPacerAudioPriority;
+using go2cpp::media::kPacerPaddingIdFlag;
+using go2cpp::media::kPacerPaddingPriority;
+using go2cpp::media::kPacerVideoPriority;
 using go2cpp::media::IntervalBudget;
 using go2cpp::media::Pacer;
 using go2cpp::media::PacerConfig;
@@ -619,7 +630,31 @@ void TestGccOutOfOrderAndOverlap() {
         CHECK(controller.FeedTwcc(rtcp.data(), rtcp.size(), send_us));
     }
     CHECK_GT(controller.stats().samples_fed, 20U);
-    CHECK_GT(controller.stats().arrival_clamps, 0U);
+    // 默认安全余量下，乱序回退由「到达时间回退钳制」吸收，不再落到 send 之下。
+    CHECK_EQ(controller.stats().arrival_clamps, 0U);
+    CHECK_EQ(controller.stats().samples_dropped, 0U);
+    CHECK_GT(controller.stats().samples_fed, 20U);
+
+    // 安全余量刻意设为 0：延迟下降/乱序的样本会落到 send 之下，必须由
+    // 下限钳制兜底（保留「坏时钟不喂给 BweGcc」这条路径的覆盖）。
+    GccControllerConfig clamp_config;
+    clamp_config.arrival_safety_margin_us = 0;
+    GccCongestionController clamped(clamp_config);
+    TwccFeedbackBuilder clamp_builder;
+    clamp_builder.SetSsrc(1, 2);
+    std::int64_t clamp_send_us = 0;
+    for (int i = 0; i < 40; ++i) {
+        const std::uint16_t sequence = clamped.AllocateTransportSequence();
+        clamp_send_us += 10'000;
+        clamped.OnRtpSent(sequence, clamp_send_us, 1000);
+        const std::int64_t arrival_us =
+            clamp_send_us + ((i > 0 && i % 4 == 0) ? 5'000 : 20'000);
+        clamp_builder.OnPacket(sequence, arrival_us);
+        std::vector<std::uint8_t> rtcp;
+        CHECK(clamp_builder.Build(&rtcp));
+        CHECK(clamped.FeedTwcc(rtcp.data(), rtcp.size(), clamp_send_us));
+    }
+    CHECK_GT(clamped.stats().arrival_clamps, 0U);
 
     // 重叠反馈：同一个包被报告两次，第二次的发送时间回退，必须被过滤。
     TwccFeedback overlap;
@@ -862,6 +897,401 @@ void TestPacerFollowsGccController() {
     CHECK_GT(before, after);
 }
 
+// ---------------------------------------------------------------------------
+// 5. probe cluster（RFC 8888 probing 的发送侧）
+// ---------------------------------------------------------------------------
+
+void TestPacerProbeBypassesBudget() {
+    // 125 KB/s → 5ms 窗口 625B；包 1500B。正常模式下允许单包欠债，但 625B
+    // 预算只够发出 1 个包。探测额度内必须无视预算连发 5 个。
+    // 对照：不启动探测时，同样 8 × 1500B 只能靠「单包欠债」发出 1 个。
+    Pacer plain(BudgetConfig(125'000, true));
+    std::vector<PacerPacket> ready;
+    for (int i = 0; i < 8; ++i) {
+        CHECK(plain.Enqueue(MakePacerPacket(static_cast<std::uint64_t>(i + 1), 1500), 0));
+    }
+    CHECK_EQ(plain.Process(0, &ready), 1U);
+    CHECK_EQ(plain.stats().debt_packets, 1U);
+
+    Pacer pacer(BudgetConfig(125'000, true));
+    ready.clear();
+    for (int i = 0; i < 8; ++i) {
+        CHECK(pacer.Enqueue(MakePacerPacket(static_cast<std::uint64_t>(i + 1), 1500), 0));
+    }
+    pacer.StartProbe(5, 250'000);
+    CHECK(pacer.IsProbing());
+    CHECK_EQ(pacer.probe_packets_remaining(), 5U);
+    CHECK_EQ(pacer.probe_target_bitrate(), 250'000U);
+    CHECK_EQ(pacer.stats().probe_rounds, 1U);
+
+    // 5 个探测包全部越预算：预算 625B，5 × 1500B = 7500B 被打成欠债。
+    CHECK_EQ(pacer.Process(0, &ready), 5U);
+    CHECK_EQ(ready.size(), 5U);
+    CHECK_EQ(pacer.stats().probe_packets_sent, 5U);
+    CHECK_EQ(pacer.stats().sent_packets, 5U);
+    CHECK_EQ(pacer.queue_size(), 3U);
+    // 探测把预算打成欠债：发出字节数超过窗口容量。
+    CHECK_LT(pacer.budget().bytes_remaining(), 0);
+    CHECK_GT(pacer.stats().sent_bytes, pacer.budget().capacity_bytes());
+    // 额度用尽 → 立刻退出生效：码率回到正常值。
+    CHECK(!pacer.IsProbing());
+    CHECK_EQ(pacer.target_bitrate(), 125'000U);
+    CHECK_EQ(pacer.normal_bitrate(), 125'000U);
+    CHECK_EQ(pacer.probe_target_bitrate(), 125'000U);
+
+    // 第 6 个包回到预算限制：欠债未还完，同一时刻发不出，计入 budget_blocks。
+    CHECK_EQ(pacer.Process(0, &ready), 0U);
+    CHECK_GT(pacer.stats().budget_blocks, 0U);
+    CHECK_GT(pacer.NextSendTimeUs(), 0);
+    // 等到欠债还清的时刻：只放出 1 个包，而不是把剩余 3 个一起放出去。
+    const std::int64_t payback_us = pacer.NextSendTimeUs();
+    CHECK_EQ(pacer.Process(payback_us, &ready), 1U);
+    CHECK_EQ(pacer.stats().sent_packets, 6U);
+    CHECK_EQ(pacer.queue_size(), 2U);
+}
+
+void TestPacerProbeQueueFull() {
+    PacerConfig config = BudgetConfig(125'000, true);
+    config.max_queue_packets = 6;
+    Pacer pacer(config);
+    // 探测可在队列为空时启动：额度保留，等包到来才消耗。
+    pacer.StartProbe(5, 1'000'000);
+    std::vector<PacerPacket> ready;
+    CHECK_EQ(pacer.Process(0, &ready), 0U);
+    CHECK_EQ(pacer.probe_packets_remaining(), 5U);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(pacer.Enqueue(MakePacerPacket(static_cast<std::uint64_t>(i + 1), 1500), 0));
+    }
+    // 探测期间队列上限仍然生效，且入队失败不消耗探测额度。
+    CHECK(!pacer.Enqueue(MakePacerPacket(7, 1500), 0));
+    CHECK_EQ(pacer.stats().rejected_packets, 1U);
+    CHECK_EQ(pacer.probe_packets_remaining(), 5U);
+
+    CHECK_EQ(pacer.Process(0, &ready), 5U);
+    CHECK_EQ(pacer.stats().probe_packets_sent, 5U);
+    CHECK_EQ(pacer.queue_size(), 1U);
+    // 第 6 个包回到预算：探测透支后预算为负，必须先等待偿还。
+    CHECK_EQ(pacer.Process(0, &ready), 0U);
+    CHECK_GT(pacer.NextSendTimeUs(), 0);
+    CHECK_EQ(pacer.Process(pacer.NextSendTimeUs(), &ready), 1U);
+    CHECK_EQ(pacer.queue_size(), 0U);
+    CHECK_EQ(pacer.stats().sent_packets, 6U);
+
+    // StartProbe(0) 不启动；超过 max_probe_packets 被钳制；CancelProbe 立刻结束。
+    PacerConfig clamp_config = BudgetConfig(125'000, true);
+    clamp_config.max_probe_packets = 3;
+    Pacer clamped(clamp_config);
+    clamped.StartProbe(0, 1'000'000);
+    CHECK(!clamped.IsProbing());
+    clamped.StartProbe(100, 1'000'000);
+    CHECK_EQ(clamped.probe_packets_remaining(), 3U);
+    CHECK_EQ(clamped.stats().probe_rounds, 1U);
+    clamped.CancelProbe();
+    CHECK(!clamped.IsProbing());
+    CHECK_EQ(clamped.target_bitrate(), 125'000U);
+}
+
+// ---------------------------------------------------------------------------
+// 6. padding（保持 TWCC 采样密度的可丢弃包）
+// ---------------------------------------------------------------------------
+
+void TestPacerPaddingDistinguishable() {
+    PacerConfig config = BudgetConfig(1'000'000, true);
+    config.max_padding_bytes = 1200;
+    Pacer pacer(config);
+    CHECK(pacer.Enqueue(MakePacerPacket(7, 300, kPacerVideoPriority), 0));
+    CHECK(pacer.EnqueuePadding(200, 0));
+    CHECK(pacer.Enqueue(MakePacerPacket(8, 300, kPacerAudioPriority), 0));
+    CHECK_EQ(pacer.queue_size(), 3U);
+    CHECK_EQ(pacer.stats().padding_enqueued_packets, 1U);
+    CHECK_EQ(pacer.stats().padding_enqueued_bytes, 200U);
+
+    std::vector<PacerPacket> ready;
+    CHECK_EQ(pacer.Process(0, &ready), 3U);
+    CHECK_EQ(ready.size(), 3U);
+    // 顺序：音频(8) → 视频(7) → padding（优先级最低，排最后）。
+    CHECK_EQ(ready[0].id, 8U);
+    CHECK_EQ(ready[1].id, 7U);
+    CHECK(ready[2].is_padding);
+    CHECK_EQ(ready[2].priority, kPacerPaddingPriority);
+    CHECK_EQ(ready[2].size_bytes, 200U);
+    // padding 的 id 与应用层 id 空间不相交（高位标记）。
+    CHECK((ready[2].id & kPacerPaddingIdFlag) != 0);
+    CHECK_EQ(ready[2].id & ~kPacerPaddingIdFlag, 0U);
+    // 真实包不带 padding 标记。
+    CHECK(!ready[0].is_padding);
+    CHECK(!ready[1].is_padding);
+
+    // 模拟应用层（RTX/NACK）重传历史：只收录真实包。
+    std::vector<std::uint64_t> app_retransmit_ids;
+    std::uint64_t app_bytes = 0;
+    for (const PacerPacket& packet : ready) {
+        if (packet.is_padding) {
+            continue;
+        }
+        app_retransmit_ids.push_back(packet.id);
+        app_bytes += packet.size_bytes;
+    }
+    CHECK_EQ(app_retransmit_ids.size(), 2U);
+    CHECK_EQ(app_bytes, 600U);
+    CHECK_EQ(pacer.stats().padding_sent_packets, 1U);
+    CHECK_EQ(pacer.stats().padding_sent_bytes, 200U);
+    // padding 仍耗预算（总量含 padding），避免 padding 撑爆发送窗口。
+    CHECK_EQ(pacer.stats().sent_packets, 3U);
+    CHECK_EQ(pacer.stats().sent_bytes, 800U);
+    CHECK_EQ(pacer.budget().bytes_remaining(), 5000 - 800);
+}
+
+void TestPacerPaddingBounds() {
+    PacerConfig config = BudgetConfig(1'000'000, true);
+    config.max_padding_bytes = 1200;
+    Pacer pacer(config);
+    std::vector<PacerPacket> ready;
+    // 0 字节非法：不入队、不动预算、不占队列。
+    CHECK(!pacer.EnqueuePadding(0, 0));
+    CHECK_EQ(pacer.stats().padding_rejected_packets, 1U);
+    CHECK_EQ(pacer.stats().padding_enqueued_packets, 0U);
+    CHECK_EQ(pacer.queue_size(), 0U);
+    // 超过 MTU：钳制到 1200B（而不是溢出/直接丢）。
+    CHECK(pacer.EnqueuePadding(2000, 0));
+    CHECK_EQ(pacer.stats().padding_clamped_packets, 1U);
+    CHECK_EQ(pacer.queued_bytes(), 1200);
+    CHECK_EQ(pacer.Process(0, &ready), 1U);
+    CHECK_EQ(ready[0].size_bytes, 1200U);
+    // 恰好等于 MTU 不钳制。
+    CHECK(pacer.EnqueuePadding(1200, 0));
+    CHECK_EQ(pacer.stats().padding_clamped_packets, 1U);
+
+    // 队列字节上限：padding 与真实包共用上限。
+    PacerConfig tiny = BudgetConfig(1'000'000, true);
+    tiny.max_queue_bytes = 150;
+    Pacer small(tiny);
+    CHECK(!small.EnqueuePadding(200, 0));
+    CHECK_EQ(small.stats().padding_rejected_packets, 1U);
+    CHECK_EQ(small.stats().rejected_packets, 1U);
+    CHECK_EQ(small.queue_size(), 0U);
+    CHECK(small.EnqueuePadding(150, 0));
+    CHECK_EQ(small.queued_bytes(), 150);
+    // 队列包数上限：同样对 padding 生效。
+    PacerConfig one_slot = BudgetConfig(1'000'000, true);
+    one_slot.max_queue_packets = 1;
+    Pacer narrow(one_slot);
+    CHECK(narrow.EnqueuePadding(100, 0));
+    CHECK(!narrow.EnqueuePadding(100, 0));
+    CHECK_EQ(narrow.stats().padding_rejected_packets, 1U);
+
+    // max_padding_bytes=0 归一化为 1200，保证配置错误不会让 padding 全部被钳成 0。
+    PacerConfig zero = BudgetConfig(1'000'000, true);
+    zero.max_padding_bytes = 0;
+    Pacer normalized(zero);
+    CHECK(normalized.EnqueuePadding(1200, 0));
+    CHECK_EQ(normalized.queued_bytes(), 1200);
+}
+
+// ---------------------------------------------------------------------------
+// 7. 跨时钟域 underuse：延迟下降必须产生负 delta
+// ---------------------------------------------------------------------------
+
+void TestGccDelayDropUnderuse() {
+    GccCongestionController controller;
+    TwccFeedbackBuilder builder;
+    builder.SetSsrc(1, 2);
+    std::int64_t send_us = 0;
+    std::int64_t rtt_us = 50'000;
+    // 接收端时钟与发送端不同 epoch：固定偏移 7s，适配层必须只保留相对变化。
+    constexpr std::int64_t kClockBaseUs = 7'000'000;
+    auto feed = [&](std::int64_t send, std::int64_t rtt) {
+        const std::uint16_t sequence = controller.AllocateTransportSequence();
+        controller.OnRtpSent(sequence, send, 1000);
+        builder.OnPacket(sequence, send + kClockBaseUs + rtt);
+        std::vector<std::uint8_t> rtcp;
+        if (builder.Build(&rtcp)) {
+            controller.FeedTwcc(rtcp.data(), rtcp.size(), send);
+        }
+    };
+    // 先用 60 个稳定样本（RTT 50ms）跑热 AIMD 与阈值。
+    for (int i = 0; i < 60; ++i) {
+        send_us += 10'000;
+        feed(send_us, rtt_us);
+    }
+    CHECK_EQ(controller.stats().arrival_clamps, 0U);
+    CHECK_GT(controller.stats().samples_fed, 50U);
+    const std::uint64_t rate_before = controller.TargetBitrate();
+
+    // RTT 50ms → 30ms：每包 -1ms，共 20 包。旧实现（首样本偏移 + 钳制）会把
+    // 这些样本压成 0 delta；新实现必须得到负 delta 并检出 underuse。
+    for (int i = 0; i < 20; ++i) {
+        send_us += 10'000;
+        rtt_us -= 1'000;
+        feed(send_us, rtt_us);
+    }
+    std::printf("[INFO] gcc delay-drop: delta=%.3f ms negative=%llu underuse=%llu "
+                "gcc_underuse=%llu state=%s min_rtt=%lld us rate=%llu->%llu\n",
+                controller.last_delay_delta_ms(),
+                static_cast<unsigned long long>(controller.stats().negative_delay_deltas),
+                static_cast<unsigned long long>(controller.stats().underuse_events),
+                static_cast<unsigned long long>(controller.gcc().stats().underuse_events),
+                go2cpp::bento::GccTrendStateName(controller.state()),
+                static_cast<long long>(controller.min_rtt_us()),
+                static_cast<unsigned long long>(rate_before),
+                static_cast<unsigned long long>(controller.TargetBitrate()));
+
+    CHECK_GT(controller.stats().negative_delay_deltas, 0U);
+    CHECK_CLOSE(controller.last_delay_delta_ms(), -1.0, 0.01);
+    CHECK_GT(controller.stats().underuse_events, 0U);
+    // BweGcc 自身也必须从负 delta 进入 kUnderusing（不是只靠适配层统计）。
+    CHECK_GT(controller.gcc().stats().underuse_events, 0U);
+    CHECK_EQ(controller.state(), GccTrendState::kUnderusing);
+    // 延迟下降不再靠「钳到发送时间」实现。
+    CHECK_EQ(controller.stats().arrival_clamps, 0U);
+    // 滑动最小基线 = 窗口内最小相对延迟（含未知常数偏移）。
+    CHECK_EQ(controller.min_rtt_us(), kClockBaseUs + rtt_us);
+    // underuse 是「队列排空」，不降速：目标码率不低于下降前。
+    CHECK_GE(controller.TargetBitrate(), rate_before);
+
+    // 对照：安全余量=0 即旧行为（首样本偏移 + 钳制到发送时间）。同一 RTT
+    // 50→30ms 序列会全部落到 send 之下被钳成 0 delta，BweGcc 检不出 underuse。
+    GccControllerConfig legacy_config;
+    legacy_config.arrival_safety_margin_us = 0;
+    GccCongestionController legacy(legacy_config);
+    TwccFeedbackBuilder legacy_builder;
+    legacy_builder.SetSsrc(1, 2);
+    std::int64_t legacy_send_us = 0;
+    std::int64_t legacy_rtt_us = 50'000;
+    auto legacy_feed = [&](std::int64_t send, std::int64_t rtt) {
+        const std::uint16_t sequence = legacy.AllocateTransportSequence();
+        legacy.OnRtpSent(sequence, send, 1000);
+        legacy_builder.OnPacket(sequence, send + kClockBaseUs + rtt);
+        std::vector<std::uint8_t> rtcp;
+        if (legacy_builder.Build(&rtcp)) {
+            legacy.FeedTwcc(rtcp.data(), rtcp.size(), send);
+        }
+    };
+    for (int i = 0; i < 60; ++i) {
+        legacy_send_us += 10'000;
+        legacy_feed(legacy_send_us, legacy_rtt_us);
+    }
+    for (int i = 0; i < 20; ++i) {
+        legacy_send_us += 10'000;
+        legacy_rtt_us -= 1'000;
+        legacy_feed(legacy_send_us, legacy_rtt_us);
+    }
+    std::printf("[INFO] gcc delay-drop legacy(no margin): clamps=%llu "
+                "gcc_underuse=%llu state=%s\n",
+                static_cast<unsigned long long>(legacy.stats().arrival_clamps),
+                static_cast<unsigned long long>(legacy.gcc().stats().underuse_events),
+                go2cpp::bento::GccTrendStateName(legacy.state()));
+    CHECK_GT(legacy.stats().arrival_clamps, 0U);
+    CHECK_EQ(legacy.gcc().stats().underuse_events, 0U);
+}
+
+void TestGccDelayDropWithJitter() {
+    // 真实场景：RTT 50→30ms 叠加 ±2ms 抖动，每 17 包丢 1 个（≈5.9% < 10%）。
+    GccCongestionController controller;
+    TwccFeedbackBuilder builder;
+    builder.SetSsrc(3, 4);
+    std::mt19937 rng(20261113);
+    std::uniform_int_distribution<int> jitter_us(-2'000, 2'000);
+    std::int64_t send_us = 0;
+    std::int64_t rtt_us = 50'000;
+    auto feed = [&](std::int64_t send, std::int64_t rtt, bool received) {
+        const std::uint16_t sequence = controller.AllocateTransportSequence();
+        controller.OnRtpSent(sequence, send, 1000);
+        if (received) {
+            builder.OnPacket(sequence, send + 3'000'000 + rtt + jitter_us(rng));
+        }
+    };
+    auto flush = [&](std::int64_t now) {
+        std::vector<std::uint8_t> rtcp;
+        if (builder.Build(&rtcp)) {
+            controller.FeedTwcc(rtcp.data(), rtcp.size(), now);
+        }
+    };
+    // 每 20 包一批反馈、每批丢 1 个（5%，低于 10% 兜底阈值）：逐包反馈会把
+    // 单包丢失放大成 100% 瞬时丢包率，不代表真实链路。
+    int index = 0;
+    for (int i = 0; i < 60; ++i) {
+        send_us += 10'000;
+        feed(send_us, rtt_us, index % 20 != 3);
+        if (++index % 20 == 0) {
+            flush(send_us);
+        }
+    }
+    for (int i = 0; i < 25; ++i) {
+        send_us += 10'000;
+        rtt_us -= 1'000;
+        feed(send_us, rtt_us, index % 20 != 3);
+        if (++index % 20 == 0) {
+            flush(send_us);
+        }
+    }
+    std::printf("[INFO] gcc delay-drop+jitter: negative=%llu underuse=%llu "
+                "clamps=%llu loss=%.3f backoff=%llu\n",
+                static_cast<unsigned long long>(controller.stats().negative_delay_deltas),
+                static_cast<unsigned long long>(controller.stats().underuse_events),
+                static_cast<unsigned long long>(controller.stats().arrival_clamps),
+                controller.stats().last_loss_fraction,
+                static_cast<unsigned long long>(controller.stats().loss_backoff_events));
+    CHECK_GT(controller.stats().negative_delay_deltas, 0U);
+    CHECK_GT(controller.stats().underuse_events, 0U);
+    CHECK_EQ(controller.stats().arrival_clamps, 0U);
+    // 抖动不该把 5.9% 丢包放大成 >10% 的兜底。
+    CHECK_EQ(controller.stats().loss_backoff_events, 0U);
+    MEDIA_CHECK(controller.stats().last_loss_fraction < 0.10);  // double 不能走 long long 宏
+}
+
+// ---------------------------------------------------------------------------
+// 8. padding 在 TWCC 反馈里被排除
+// ---------------------------------------------------------------------------
+
+void TestGccPaddingExcludedFromTwcc() {
+    GccCongestionController controller;
+    TwccFeedbackBuilder builder;
+    builder.SetSsrc(1, 2);
+    std::int64_t send_us = 0;
+    constexpr std::int64_t kRttUs = 40'000;
+    for (int i = 0; i < 10; ++i) {
+        send_us += 10'000;
+        const std::uint16_t real = controller.AllocateTransportSequence();
+        controller.OnRtpSent(real, send_us, 1000, false);
+        builder.OnPacket(real, send_us + kRttUs);
+        send_us += 5'000;
+        const std::uint16_t padding = controller.AllocateTransportSequence();
+        controller.OnRtpSent(padding, send_us, 200, true);
+        // 一半 padding 收到但到达时间晚了 300ms（若不排除会伪造巨大正 delta），
+        // 另一半直接丢失（若不排除会抬高丢包率）。
+        if (i % 2 == 0) {
+            builder.OnPacket(padding, send_us + 300'000);
+        }
+        std::vector<std::uint8_t> rtcp;
+        if (builder.Build(&rtcp)) {
+            CHECK(controller.FeedTwcc(rtcp.data(), rtcp.size(), send_us));
+        }
+    }
+    std::printf("[INFO] gcc padding: excluded=%llu lost_excluded=%llu fed=%llu "
+                "loss=%.3f overuse=%llu state=%s\n",
+                static_cast<unsigned long long>(controller.stats().padding_samples_excluded),
+                static_cast<unsigned long long>(controller.stats().padding_lost_excluded),
+                static_cast<unsigned long long>(controller.stats().samples_fed),
+                controller.stats().last_loss_fraction,
+                static_cast<unsigned long long>(controller.gcc().stats().overuse_events),
+                go2cpp::bento::GccTrendStateName(controller.state()));
+    // 5 个收到的 padding 样本被整条排除；丢失的 padding 至少 4 个（最后一个
+    // padding 的丢失可能不在报告区间内）。
+    CHECK_EQ(controller.stats().padding_samples_excluded, 5U);
+    CHECK_GE(controller.stats().padding_lost_excluded, 4U);
+    // 真实包 10 个全部喂进 BweGcc，padding 一个都没进。
+    CHECK_EQ(controller.stats().samples_fed, 10U);
+    // padding 的「丢失」不计入丢包率；padding 的「晚到」不伪造排队。
+    CHECK_CLOSE(controller.stats().last_loss_fraction, 0.0, 1e-9);
+    CHECK_EQ(controller.stats().loss_backoff_events, 0U);
+    CHECK_EQ(controller.gcc().stats().overuse_events, 0U);
+    CHECK_EQ(controller.state(), GccTrendState::kNormal);
+    CHECK(controller.IsPaddingSequence(1));
+    CHECK(controller.IsPaddingSequence(19));
+    CHECK(!controller.IsPaddingSequence(0));
+}
+
 }  // namespace
 
 int main() {
@@ -886,5 +1316,12 @@ int main() {
     TestPacerQueueLimit();
     TestPacerTracksGccBitrate();
     TestPacerFollowsGccController();
+    TestPacerProbeBypassesBudget();
+    TestPacerProbeQueueFull();
+    TestPacerPaddingDistinguishable();
+    TestPacerPaddingBounds();
+    TestGccDelayDropUnderuse();
+    TestGccDelayDropWithJitter();
+    TestGccPaddingExcludedFromTwcc();
     return media_test::Finish("test_pacer");
 }

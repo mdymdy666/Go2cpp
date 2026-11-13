@@ -46,6 +46,13 @@ inline constexpr std::uint8_t kPacerVideoPriority = 1;
 /// @brief padding / 探测包优先级（最低，可被丢弃）。
 inline constexpr std::uint8_t kPacerPaddingPriority = 2;
 
+/// @brief padding 包 id 的高位标记。
+/// @details `EnqueuePadding` 生成的 id 一律置该位，与应用层真实包 id（通常从 0
+///          递增的小整数）**天然不相交**，因此调用方按 id 建立重传/帧历史时
+///          不会把 padding 当成「可重传的应用层包」；`PacerPacket::is_padding`
+///          是语义主标记，本常量只提供一道几何隔离。
+inline constexpr std::uint64_t kPacerPaddingIdFlag = 1ULL << 63;
+
 /// @brief Pacer 配置。
 struct PacerConfig {
     /// @brief 预算窗口（毫秒）。任务要求 5ms：预算最多攒 5ms 的发送额度。
@@ -61,6 +68,10 @@ struct PacerConfig {
     /// @brief 是否允许「单包欠债」：预算为负时仍可把队头包发出（更接近
     ///        WebRTC 的行为；关闭后严格执行「预算不足就等」）。
     bool allow_packet_debt = true;
+    /// @brief 单轮探测允许的包数上限（防御性；0 归一化为 1）。
+    std::size_t max_probe_packets = 256;
+    /// @brief padding 包的最大线上字节数（通常一个 MTU）；0 归一化为 1200。
+    std::uint32_t max_padding_bytes = 1200;
 };
 
 /// @brief 一个待发送包。
@@ -75,6 +86,11 @@ struct PacerPacket {
     std::int64_t not_before_us = 0;
     /// @brief 优先级：0 音频、1 视频、2 padding；越界值被钳制。
     std::uint8_t priority = kPacerVideoPriority;
+    /// @brief 是否为 padding 包（由 `EnqueuePadding` 生成）。
+    /// @details true 时：`id` 带 `kPacerPaddingIdFlag` 位、优先级恒为
+    ///          `kPacerPaddingPriority`；调用方**不得**把它写入应用层重传/NACK
+    ///          历史（padding 不可重传，丢了下一个反馈周期再生成）。
+    bool is_padding = false;
 };
 
 /// @brief Pacer 的可观测统计。
@@ -88,6 +104,14 @@ struct PacerStats {
     std::uint64_t debt_packets = 0;      ///< 靠欠债发出的包数。
     std::int64_t last_send_time_us = -1;  ///< 最近一次发送时刻；-1 表示还没发过。
     std::int64_t max_queue_delay_us = 0;  ///< 观测到的最大排队时延。
+    std::uint64_t probe_rounds = 0;          ///< `StartProbe` 启动的探测轮数。
+    std::uint64_t probe_packets_sent = 0;    ///< 探测模式下无视预算发出的包数。
+    std::uint64_t padding_enqueued_packets = 0;  ///< 入队成功的 padding 包数。
+    std::uint64_t padding_enqueued_bytes = 0;    ///< 入队成功的 padding 字节数。
+    std::uint64_t padding_sent_packets = 0;      ///< 已发出的 padding 包数。
+    std::uint64_t padding_sent_bytes = 0;        ///< 已发出的 padding 字节数。
+    std::uint64_t padding_rejected_packets = 0;  ///< size=0 或队列满被拒绝的 padding 数。
+    std::uint64_t padding_clamped_packets = 0;   ///< 超过 MTU 上限被钳制的 padding 数。
 };
 
 /**
@@ -182,9 +206,59 @@ class Pacer final {
 
     /// @brief 设置目标码率（字节/秒）；等价于 GCC 输出的接线点。
     void SetTargetBitrate(std::uint64_t bytes_per_sec);
-    /// @brief 当前目标码率（字节/秒）。
+    /// @brief 当前目标码率（字节/秒）；探测期间返回探测码率。
     std::uint64_t target_bitrate() const noexcept {
         return m_budget.rate();
+    }
+    /// @brief 正常模式码率（字节/秒）：探测结束后恢复到这个值。
+    std::uint64_t normal_bitrate() const noexcept {
+        return m_normal_rate_bytes_per_sec;
+    }
+
+    /**
+     * @brief 启动一轮带宽探测（RFC 8888 probing）：接下来 `num_packets` 个包
+     *        无视预算连发，探测结束后回到正常码率与预算。
+     *
+     * @param num_packets [in] 本轮允许无视预算发送的包数；0 表示不启动
+     *        （调用方**不要**把 0 当成「结束探测」），超过
+     *        `PacerConfig::max_probe_packets` 时被钳制。
+     * @param target_bitrate_bytes_per_sec [in] 探测期间使用的目标码率（字节/秒）；
+     *        0 表示沿用当前码率。探测结束后恢复启动前的正常码率，探测期间
+     *        透支的预算按正常码率偿还。
+     *
+     * ## 定位
+     * 「突发探测」的唯一入口：探测包用来在空口上制造一段高于当前估计速率的
+     * 发送密度，让接收端 TWCC 反馈测出可用带宽（WebRTC
+     * `Pacer::CreateProbeCluster` 的发送侧简化版：只做额度计数，不做 P1/P2
+     * 速率分段）。写错会导致：探测包被预算挡住（测不出带宽），或探测结束后
+     * 长期超额发送（欠债累积成码率失控）。
+     *
+     * ## 步骤
+     * step1. `num_packets==0` 直接返回；钳制到配置上限；
+     * step2. 非探测态进入时保存当前预算码率为「正常码率」，并累计探测轮数；
+     * step3. 预算码率切到探测码率，设置剩余探测额度（重复调用覆盖剩余数）。
+     *
+     * ## 并发/失败语义
+     * - 非线程安全；探测期间 `SetTargetBitrate` 只更新正常码率，不改变探测码率；
+     * - 不变量：`IsProbing()` 为真时 `Process` 每发一包消耗一个额度，额度用尽的
+     *   那一包发完后立即恢复正常码率。
+     */
+    void StartProbe(std::size_t num_packets, std::uint64_t target_bitrate_bytes_per_sec);
+
+    /// @brief 立即结束探测并恢复正常码率（清空剩余额度）。
+    void CancelProbe() noexcept;
+
+    /// @brief 是否处于探测模式（还有剩余探测额度）。
+    bool IsProbing() const noexcept {
+        return m_probe_packets_remaining > 0;
+    }
+    /// @brief 剩余探测额度（包数）。
+    std::size_t probe_packets_remaining() const noexcept {
+        return m_probe_packets_remaining;
+    }
+    /// @brief 探测码率（字节/秒）；未探测时等于 `normal_bitrate()`。
+    std::uint64_t probe_target_bitrate() const noexcept {
+        return m_probe_target_rate;
     }
 
     /**
@@ -205,6 +279,38 @@ class Pacer final {
      * - 不变量：成功后 `queue_size()` 加 1，`queued_bytes()` 增加 `size_bytes`。
      */
     bool Enqueue(PacerPacket packet, std::int64_t now_us);
+
+    /**
+     * @brief 生成一个可丢弃的 padding 包（用于维持 TWCC 采样密度）。
+     *
+     * @param size_bytes [in] padding 包线上字节数；0 非法（返回 false），超过
+     *        `PacerConfig::max_padding_bytes` 时钳制到上限。
+     * @param now_us [in] 当前时刻（微秒），写入 `enqueue_time_us`。
+     *
+     * @return
+     * - true：已入队；包带 `is_padding=true`、`priority=kPacerPaddingPriority`，
+     *   `id` 置 `kPacerPaddingIdFlag` 位；
+     * - false：`size_bytes==0`，或队列达到字节/包数上限（计入
+     *   `padding_rejected_packets`；队列满时同时计入 `rejected_packets`）。
+     *   调用方**不要**重试同一次 padding：padding 是可丢弃流量，丢了下个反馈
+     *   周期再生成。
+     *
+     * ## 定位
+     * 保持 TWCC 采样密度的唯一 padding 入口。padding 会被接收端反馈，但不参与
+     * 应用层重传（id 空间隔离）；反馈到达发送端后由
+     * `GccCongestionController` 按 padding 序号排除，不污染延迟/丢包估计。
+     *
+     * ## 步骤
+     * step1. 校验 size：0 拒绝，超过 MTU 上限钳制；
+     * step2. 用独立 id 空间构造 `is_padding=true` 的包；
+     * step3. 走与真实包相同的容量检查入队，更新 padding 统计。
+     *
+     * ## 并发/失败语义
+     * - 非线程安全；失败不改变队列；
+     * - padding 与真实包共用字节/包数上限（防止 padding 撑爆队列）；
+     * - 不变量：成功入队后 `queue_size()` 加 1，且该包 `is_padding` 恒为 true。
+     */
+    bool EnqueuePadding(std::uint32_t size_bytes, std::int64_t now_us);
 
     /**
      * @brief 把 `dt_us` 折算成预算并计入内部预算。
@@ -281,6 +387,10 @@ class Pacer final {
     void Reset();
 
    private:
+    /// @brief 真实包/padding 共用的入队路径（容量检查 + 统计）。
+    bool EnqueueInternal(PacerPacket packet, std::int64_t now_us, bool padding);
+    /// @brief 探测额度用尽/取消后恢复启动前的正常码率。
+    void FinishProbe() noexcept;
     /// @brief 取最高优先级的队头（调用方保证非空）。
     PacerPacket* HeadPacket() noexcept;
     const PacerPacket* HeadPacket() const noexcept;
@@ -296,6 +406,14 @@ class Pacer final {
     std::int64_t m_last_update_us = 0;
     std::int64_t m_now_us = 0;
     PacerStats m_stats;
+    /// 正常模式码率：探测结束后恢复到该值。
+    std::uint64_t m_normal_rate_bytes_per_sec = 0;
+    /// 探测模式码率（字节/秒）。
+    std::uint64_t m_probe_target_rate = 0;
+    /// 剩余探测额度（包数）；0 表示未探测。
+    std::size_t m_probe_packets_remaining = 0;
+    /// padding 的独立 id 计数器（从 0 递增，id 高位另置标记）。
+    std::uint64_t m_next_padding_id = 0;
 };
 
 }  // namespace go2cpp::media

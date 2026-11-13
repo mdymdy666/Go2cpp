@@ -55,6 +55,21 @@ void GccCongestionController::SetConfig(const GccControllerConfig& config) {
     if (m_config.send_history_capacity == 0) {
         m_config.send_history_capacity = 1;
     }
+    if (m_config.min_rtt_window_us < 0) {
+        m_config.min_rtt_window_us = 0;
+    }
+    if (m_config.arrival_safety_margin_us < 0) {
+        m_config.arrival_safety_margin_us = 0;
+    }
+    if (m_config.underuse_delta_threshold_us < 0) {
+        m_config.underuse_delta_threshold_us = 0;
+    }
+    if (m_config.underuse_negative_samples == 0) {
+        m_config.underuse_negative_samples = 1;
+    }
+    if (m_config.padding_history_capacity == 0) {
+        m_config.padding_history_capacity = 1;
+    }
     m_gcc.SetConfig(m_config.gcc);
     m_history = TwccSendHistory(m_config.send_history_capacity);
     Reset();
@@ -74,6 +89,15 @@ void GccCongestionController::Reset() {
     m_last_loss_update_us = 0;
     m_last_loss_backoff_us = 0;
     m_has_loss_backoff = false;
+    m_delay_window.clear();
+    m_min_relative_delay_us = 0;
+    m_has_min_relative_delay = false;
+    m_has_prev_raw_delay = false;
+    m_prev_raw_delay_us = 0;
+    m_negative_delay_run = 0;
+    m_negative_delay_accum_us = 0;
+    m_padding_order.clear();
+    m_padding_sequences.clear();
 }
 
 std::uint16_t GccCongestionController::AllocateTransportSequence() noexcept {
@@ -81,8 +105,64 @@ std::uint16_t GccCongestionController::AllocateTransportSequence() noexcept {
 }
 
 void GccCongestionController::OnRtpSent(std::uint16_t transport_sequence,
-                                        std::int64_t send_time_us, std::size_t size_bytes) {
+                                        std::int64_t send_time_us, std::size_t size_bytes,
+                                        bool is_padding) {
     m_history.OnSent(transport_sequence, send_time_us, size_bytes);
+    // padding 序号单独记一份：反馈解析时据此排除，避免 padding 的到达时间
+    // 污染延迟梯度、padding 的丢失抬高丢包率。同序号被真实包复用时要遗忘，
+    // 否则真实包会被误排除（16-bit 回绕时可能发生）。
+    if (is_padding) {
+        RememberPaddingSequence(transport_sequence);
+    } else {
+        ForgetPaddingSequence(transport_sequence);
+    }
+}
+
+void GccCongestionController::RememberPaddingSequence(std::uint16_t transport_sequence) {
+    const bool inserted = m_padding_sequences.insert(transport_sequence).second;
+    if (!inserted) {
+        return;
+    }
+    m_padding_order.push_back(transport_sequence);
+    while (m_padding_order.size() > m_config.padding_history_capacity) {
+        const std::uint16_t oldest = m_padding_order.front();
+        m_padding_order.pop_front();
+        m_padding_sequences.erase(oldest);
+    }
+}
+
+void GccCongestionController::ForgetPaddingSequence(std::uint16_t transport_sequence) {
+    if (m_padding_sequences.erase(transport_sequence) == 0) {
+        return;
+    }
+    for (auto it = m_padding_order.begin(); it != m_padding_order.end(); ++it) {
+        if (*it == transport_sequence) {
+            m_padding_order.erase(it);
+            break;
+        }
+    }
+}
+
+double GccCongestionController::LossFractionExcludingPadding(
+    const TwccFeedback& feedback) const noexcept {
+    std::uint32_t received = 0;
+    std::uint32_t lost = 0;
+    for (const TwccPacketStatus& packet : feedback.packets) {
+        if (m_padding_sequences.count(packet.sequence) != 0) {
+            continue;
+        }
+        if (packet.state == TwccPacketState::kNotReceived) {
+            ++lost;
+        } else if (packet.state == TwccPacketState::kReceivedSmallDelta ||
+                   packet.state == TwccPacketState::kReceivedLargeDelta) {
+            ++received;
+        }
+    }
+    const std::uint32_t total = received + lost;
+    if (total == 0) {
+        return 0.0;
+    }
+    return static_cast<double>(lost) / static_cast<double>(total);
 }
 
 bool GccCongestionController::FeedTwcc(const std::uint8_t* rtcp, std::size_t bytes,
@@ -108,10 +188,14 @@ bool GccCongestionController::FeedTwcc(const TwccFeedback& feedback, std::int64_
     m_stats.samples_resolved += samples.size();
     m_stats.history_misses = m_history.stats().missing;
 
-    // step2: 过滤回退样本并做时钟域映射。首样本建立固定偏移；映射后的到达
-    //        时间若早于发送时间（延迟下降/时钟漂移），钳制到发送时间，
-    //        保证 BweGcc 不会把合法样本当坏时钟丢掉。
+    // step2: 过滤回退样本、排除 padding、做时钟域映射与延迟基线统计。
     for (const TwccPacketSample& sample : samples) {
+        // step2a: padding 样本整条排除：padding 是发送端额外注入的流量，它的
+        //         到达间隔/丢失不代表应用层媒体流的网络状态。
+        if (m_padding_sequences.count(sample.sequence) != 0) {
+            ++m_stats.padding_samples_excluded;
+            continue;
+        }
         if (sample.send_time_us < 0) {
             ++m_stats.samples_dropped;
             continue;
@@ -122,8 +206,56 @@ bool GccCongestionController::FeedTwcc(const TwccFeedback& feedback, std::int64_
             ++m_stats.samples_dropped;
             continue;
         }
+        // step2b: 相对延迟（跨时钟域，含未知常数偏移）。相邻样本差分给出
+        //         可正可负的 delta：延迟下降时为负 → underuse 能被检出。
+        const std::int64_t raw_delay_us = sample.arrival_time_us - sample.send_time_us;
+        if (m_has_prev_raw_delay) {
+            const std::int64_t delta_us = raw_delay_us - m_prev_raw_delay_us;
+            m_stats.last_delay_delta_ms = static_cast<double>(delta_us) / 1000.0;
+            if (delta_us < 0) {
+                ++m_stats.negative_delay_deltas;
+                ++m_negative_delay_run;
+                if (m_negative_delay_run >= m_config.underuse_negative_samples) {
+                    m_negative_delay_accum_us += delta_us;
+                    if (m_negative_delay_accum_us <= -m_config.underuse_delta_threshold_us) {
+                        ++m_stats.underuse_events;
+                        m_negative_delay_accum_us = 0;
+                        m_negative_delay_run = 0;
+                    }
+                }
+            } else {
+                m_negative_delay_run = 0;
+                m_negative_delay_accum_us = 0;
+            }
+        }
+        // 滑动最小基线取「不含当前样本」的窗口最小值：延迟下降的第一个样本
+        // 会得到负的排队延迟（last_queuing_delay_ms < 0），随后基线追平。
+        const std::int64_t baseline_us =
+            m_has_min_relative_delay ? m_min_relative_delay_us : raw_delay_us;
+        m_stats.last_queuing_delay_ms =
+            static_cast<double>(raw_delay_us - baseline_us) / 1000.0;
+        m_delay_window.push_back(DelayWindowSample{sample.send_time_us, raw_delay_us});
+        while (!m_delay_window.empty() &&
+               sample.send_time_us - m_delay_window.front().send_time_us >
+                   m_config.min_rtt_window_us) {
+            m_delay_window.pop_front();
+        }
+        std::int64_t window_min = m_delay_window.front().raw_delay_us;
+        for (const DelayWindowSample& entry : m_delay_window) {
+            window_min = std::min(window_min, entry.raw_delay_us);
+        }
+        m_min_relative_delay_us = window_min;
+        m_has_min_relative_delay = true;
+        m_stats.min_rtt_us = window_min;
+        m_prev_raw_delay_us = raw_delay_us;
+        m_has_prev_raw_delay = true;
+
+        // step2c: 时钟域映射 = 固定安全余量 + 相对延迟变化。余量保证
+        //         arrival >= send（BweGcc 的硬约束），而差分计算会抵消余量，
+        //         因此「延迟下降 → 负 delta」不会被钳成 0。只有余量不足的
+        //         异常时钟（极端下降/回绕）才钳制并计 arrival_clamps。
         if (!m_has_arrival_offset) {
-            m_arrival_offset_us = sample.send_time_us - sample.arrival_time_us;
+            m_arrival_offset_us = m_config.arrival_safety_margin_us - raw_delay_us;
             m_has_arrival_offset = true;
         }
         std::int64_t mapped_arrival_us = sample.arrival_time_us + m_arrival_offset_us;
@@ -149,9 +281,18 @@ bool GccCongestionController::FeedTwcc(const TwccFeedback& feedback, std::int64_
         m_has_last_feed = true;
     }
 
-    // step4: 丢包兜底。瞬时丢包率 > 阈值时把 loss-based 速率乘 0.85（有节流）；
+    // step4: 丢包兜底。丢包率排除 padding 后再判定（padding 丢失不代表拥塞）；
+    //        瞬时丢包率 > 阈值时把 loss-based 速率乘 0.85（有节流），
     //        无丢包时按 +8%/s 恢复，且不超过当前 GCC 速率。
-    const double instant_loss = feedback.loss_fraction();
+    std::uint64_t padding_lost = 0;
+    for (const TwccPacketStatus& packet : feedback.packets) {
+        if (packet.state == TwccPacketState::kNotReceived &&
+            m_padding_sequences.count(packet.sequence) != 0) {
+            ++padding_lost;
+        }
+    }
+    m_stats.padding_lost_excluded += padding_lost;
+    const double instant_loss = LossFractionExcludingPadding(feedback);
     m_stats.last_loss_fraction = instant_loss;
     m_stats.smoothed_loss_fraction =
         0.7 * m_stats.smoothed_loss_fraction + 0.3 * instant_loss;

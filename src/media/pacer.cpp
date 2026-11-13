@@ -99,22 +99,110 @@ Pacer::Pacer(const PacerConfig& config) : m_config(config) {
     if (m_config.max_queue_packets == 0) {
         m_config.max_queue_packets = 1;
     }
+    if (m_config.max_probe_packets == 0) {
+        m_config.max_probe_packets = 1;
+    }
+    if (m_config.max_padding_bytes == 0) {
+        m_config.max_padding_bytes = 1200;
+    }
     m_budget.SetWindowMs(m_config.budget_window_ms);
     m_budget.SetMinimumCapacity(static_cast<std::int64_t>(m_config.min_burst_bytes));
     m_budget.SetRate(m_config.initial_bitrate_bytes_per_sec);
     m_budget.Reset(m_budget.capacity_bytes());
+    m_normal_rate_bytes_per_sec = m_config.initial_bitrate_bytes_per_sec;
+    m_probe_target_rate = m_normal_rate_bytes_per_sec;
 }
 
 void Pacer::SetTargetBitrate(std::uint64_t bytes_per_sec) {
-    m_budget.SetRate(bytes_per_sec);
+    // step1: 正常码率始终记录；探测期间不覆盖探测码率，避免 GCC 反馈把正在
+    //        进行的探测突发掐断。
+    m_normal_rate_bytes_per_sec = bytes_per_sec;
+    if (!IsProbing()) {
+        m_budget.SetRate(bytes_per_sec);
+        m_probe_target_rate = bytes_per_sec;
+    }
+}
+
+void Pacer::StartProbe(std::size_t num_packets, std::uint64_t target_bitrate_bytes_per_sec) {
+    // step1: 0 包不启动探测（调用方若想结束探测应调 CancelProbe）。
+    if (num_packets == 0) {
+        return;
+    }
+    if (num_packets > m_config.max_probe_packets) {
+        num_packets = m_config.max_probe_packets;
+    }
+    // step2: 首次进入探测时保存正常码率并计轮数；重复调用只覆盖剩余额度。
+    if (!IsProbing()) {
+        m_normal_rate_bytes_per_sec = m_budget.rate();
+        ++m_stats.probe_rounds;
+    }
+    // step3: 切到探测码率（0 表示沿用当前码率），设置额度。
+    m_probe_target_rate =
+        target_bitrate_bytes_per_sec > 0 ? target_bitrate_bytes_per_sec : m_budget.rate();
+    m_budget.SetRate(m_probe_target_rate);
+    m_probe_packets_remaining = num_packets;
+}
+
+void Pacer::CancelProbe() noexcept {
+    if (m_probe_packets_remaining == 0) {
+        return;
+    }
+    FinishProbe();
+}
+
+void Pacer::FinishProbe() noexcept {
+    m_probe_packets_remaining = 0;
+    m_probe_target_rate = m_normal_rate_bytes_per_sec;
+    // 探测期间透支的预算（负数）保留：探测结束后按正常码率偿还，第 N+1 个包
+    // 自然回到预算限制，而不是继续无限制突发。
+    m_budget.SetRate(m_normal_rate_bytes_per_sec);
 }
 
 bool Pacer::Enqueue(PacerPacket packet, std::int64_t now_us) {
+    return EnqueueInternal(packet, now_us, false);
+}
+
+bool Pacer::EnqueuePadding(std::uint32_t size_bytes, std::int64_t now_us) {
+    // step1: 0 字节 padding 无意义（RTP padding 至少 1 字节），直接拒绝；
+    //        超过 MTU 上限时钳制，保证生成的包一定能上线。
+    if (size_bytes == 0) {
+        ++m_stats.padding_rejected_packets;
+        return false;
+    }
+    std::uint32_t size = size_bytes;
+    if (size > m_config.max_padding_bytes) {
+        size = m_config.max_padding_bytes;
+        ++m_stats.padding_clamped_packets;
+    }
+    // step2: 独立 id 空间 + is_padding 标记：应用层按 id 建重传历史时天然不会
+    //        把 padding 收进去。
+    PacerPacket packet;
+    packet.id = kPacerPaddingIdFlag | (m_next_padding_id++);
+    packet.size_bytes = size;
+    packet.priority = kPacerPaddingPriority;
+    packet.is_padding = true;
+    // step3: 与真实包共用容量上限。
+    if (!EnqueueInternal(packet, now_us, true)) {
+        return false;
+    }
+    ++m_stats.padding_enqueued_packets;
+    m_stats.padding_enqueued_bytes += size;
+    return true;
+}
+
+bool Pacer::EnqueueInternal(PacerPacket packet, std::int64_t now_us, bool padding) {
     if (m_queued_packets + 1 > m_config.max_queue_packets ||
         m_queued_bytes + static_cast<std::int64_t>(packet.size_bytes) >
             static_cast<std::int64_t>(m_config.max_queue_bytes)) {
         ++m_stats.rejected_packets;
+        if (padding) {
+            ++m_stats.padding_rejected_packets;
+        }
         return false;
+    }
+    if (padding) {
+        packet.is_padding = true;
+        packet.priority = kPacerPaddingPriority;
     }
     if (packet.priority > kPacerPaddingPriority) {
         packet.priority = kPacerPaddingPriority;
@@ -158,21 +246,39 @@ std::size_t Pacer::Process(std::int64_t now_us, std::vector<PacerPacket>* out) {
         if (head == nullptr || head->not_before_us > now_us) {
             break;
         }
+        const bool probing = m_probe_packets_remaining > 0;
         const std::int64_t remaining = m_budget.bytes_remaining();
-        // step4: 预算为负说明上一包已经透支，必须先等时间偿还。
-        if (remaining < 0) {
-            ++m_stats.budget_blocks;
-            break;
-        }
-        if (!m_config.allow_packet_debt && remaining < static_cast<std::int64_t>(head->size_bytes)) {
-            ++m_stats.budget_blocks;
-            break;
+        // step4: 预算为负说明上一包已经透支，必须先等时间偿还。探测模式下
+        //        （probing=true）跳过这一步：探测包必须无视预算连发。
+        if (!probing) {
+            if (remaining < 0) {
+                ++m_stats.budget_blocks;
+                break;
+            }
+            if (!m_config.allow_packet_debt &&
+                remaining < static_cast<std::int64_t>(head->size_bytes)) {
+                ++m_stats.budget_blocks;
+                break;
+            }
         }
         PacerPacket packet = *head;
         PopHead();
         m_budget.Use(packet.size_bytes);
-        if (m_budget.bytes_remaining() < 0) {
+        if (!probing && m_budget.bytes_remaining() < 0) {
             ++m_stats.debt_packets;
+        }
+        if (packet.is_padding) {
+            ++m_stats.padding_sent_packets;
+            m_stats.padding_sent_bytes += packet.size_bytes;
+        }
+        if (probing) {
+            // 探测额度只按「真实发出」递减；额度用尽的那一包仍按探测处理，
+            // 发完后立刻恢复正常码率，下一包回到预算限制。
+            --m_probe_packets_remaining;
+            ++m_stats.probe_packets_sent;
+            if (m_probe_packets_remaining == 0) {
+                FinishProbe();
+            }
         }
         // step5: 统计排队时延并写出；欠债时下一轮循环会因预算为负而停下。
         if (m_stats.last_send_time_us >= 0) {
@@ -197,6 +303,10 @@ std::int64_t Pacer::NextSendTimeUs() const noexcept {
     std::int64_t result = now;
     if (head->not_before_us > result) {
         result = head->not_before_us;
+    }
+    if (m_probe_packets_remaining > 0) {
+        // 探测额度内不受预算限制：有包就能立即发。
+        return result;
     }
     const std::int64_t remaining = m_budget.bytes_remaining();
     if (remaining < 0) {
@@ -225,6 +335,10 @@ void Pacer::Reset() {
     m_last_update_us = 0;
     m_now_us = 0;
     m_stats = PacerStats();
+    m_probe_packets_remaining = 0;
+    m_probe_target_rate = m_normal_rate_bytes_per_sec;
+    m_next_padding_id = 0;
+    m_budget.SetRate(m_normal_rate_bytes_per_sec);
     m_budget.Reset(m_budget.capacity_bytes());
 }
 
