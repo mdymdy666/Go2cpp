@@ -91,7 +91,8 @@ public:
     std::vector<std::string> values(std::string_view name) const;
     const std::vector<Entry>& entries() const noexcept { return m_entries; }
     void clear() noexcept { m_entries.clear(); }
-    /// 预留头容量：解析器按 CRLF 计数一次性预留，避免逐头扩容搬移。
+    /// @brief 预留头容量：解析器按 CRLF 计数一次性预留，避免逐头扩容搬移。
+    /// @param count [in] 预留的头条目数量；0 合法，只是容量提示、不改变已有条目。
     void reserve(std::size_t count) { m_entries.reserve(count); }
     /// 头字段是否为空（0 条）：解析器用它在快路径识别「换了消息对象续 feed」。
     bool empty() const noexcept { return m_entries.empty(); }
@@ -274,10 +275,15 @@ public:
      * body。换一个对象续 feed 会得到「body 正确、header 为空、status 默认
      * 200」的假成功——Parser 在快路径检测到目标 header 为空时会返回
      * `Error`，而不会把无头 body 当成功交付。
+     * @param bytes [in] 新到达的网络字节；仅在调用期间借用，内部复制进解析缓冲。
+     * @return NeedMore 表示需继续喂入；Complete 表示消息完整、request 已填充；Error 表示协议错误，error 字段带原因。
      */
     ParseResult feed(std::string_view bytes, Request& request);
     ParseResult feed(std::string_view bytes, Response& response);
-    /** @brief 通知响应输入流已到 EOF，完成仅以连接关闭定界的响应。 */
+    /** @brief 通知响应输入流已到 EOF，完成仅以连接关闭定界的响应。
+     * @param response [in,out] 正在解析的响应对象；必须与之前 feed 传入的是同一对象。
+     * @return Complete 表示 EOF 定界的消息已完成；NeedMore 表示数据仍不足；Error 表示 EOF 后仍不完整或状态非法。
+     */
     ParseResult finish(Response& response);
     /**
      * @brief 指明当前响应对应 HEAD 请求，因此响应头后不读取 body。
@@ -347,14 +353,29 @@ private:
     std::string m_error;
 };
 
-/** @brief RFC 3986 风格 URL 查询编码，保留重复键和空值。 */
+/** @brief RFC 3986 风格 URL 查询编码，保留重复键和空值。
+ * @param value [in] 待编码的原始字节串；按字节百分号编码，空串合法。
+ * @return 编码后的字符串；调用方持有返回值，不需释放。
+ */
 std::string query_escape(std::string_view value);
 bool query_unescape(std::string_view value, std::string& output);
-/** @brief 将头名称规范化为首字母大写的 HTTP 形式。 */
+/** @brief 将头名称规范化为首字母大写的 HTTP 形式。
+ * @param value [in] 头名，大小写任意；空串合法。
+ * @return 首字母大写的规范形式；不修改入参。
+ */
 std::string canonical_header_key(std::string_view value);
-/** @brief 解析 HTTP/1.x 版本字符串。 */
+/** @brief 解析 HTTP/1.x 版本字符串。
+ * @param value [in] "HTTP/1.1" 形式的版本字符串。
+ * @param major [out] 成功时写入主版本号；失败时保持原值。
+ * @param minor [out] 成功时写入次版本号；失败时保持原值。
+ * @return true 表示解析成功；false 表示格式非法，调用方应按 400 处理。
+ */
 bool parse_http_version(std::string_view value, int& major, int& minor);
-/** @brief 解析 RFC 1123/RFC 850/ctime 风格时间，失败返回 false。 */
+/** @brief 解析 RFC 1123/RFC 850/ctime 风格时间，失败返回 false。
+ * @param value [in] RFC 1123/RFC 850/ctime 之一的时间字符串。
+ * @param output [out] 成功时写入时间点；失败时保持原值。
+ * @return true 表示解析成功；false 表示格式不支持。
+ */
 bool parse_http_time(std::string_view value, std::chrono::system_clock::time_point& output);
 using QueryValues = std::map<std::string, std::vector<std::string>>;
 std::string encode_query(const QueryValues& values);
@@ -450,7 +471,11 @@ private:
     StreamState m_state{StreamState::Idle};
 };
 
-/** @brief Go 风格的简单客户端入口，使用默认超时。 */
+/** @brief Go 风格的简单客户端入口，使用默认超时。
+ * @param url [in] 绝对 URL（http:// 或 https://）；不得为空。
+ * @param timeout [in] 全程超时（DNS+连接+发送+接收），默认 30s；<=0 由 Client 归一化为最小值。
+ * @return Result：ok() 为 true 时 response 可用；失败时 error 描述原因，调用方不应读 response。
+ */
 Result Get(const std::string& url, std::chrono::milliseconds timeout = std::chrono::seconds(30));
 Result Head(const std::string& url, std::chrono::milliseconds timeout = std::chrono::seconds(30));
 Result Post(const std::string& url, std::string body,
@@ -506,6 +531,7 @@ public:
      * @brief 按 method + path 匹配。
      * @param path 请求路径（不含查询串），通常是 `Request::path_view()`。
      * @param params 命中时写入参数表；未命中不修改。
+     * @param method [in] 请求方法；未注册的方法直接视为未命中。
      * @return 命中返回表内 handler 指针；未命中返回 nullptr。
      */
     const Handler* match(Method method, std::string_view path,
@@ -562,10 +588,14 @@ class StaticFiles final {
 public:
     explicit StaticFiles(StaticFilesOptions options);
 
-    /// 尝试用静态文件响应请求；`response` 非空。
+    /// @brief 尝试用静态文件响应请求；`response` 非空。
+    /// @param request [in] 已解析的请求；不得为空。
+    /// @param response [out] 非空指针；返回 true 时已填充状态/头/文件体，返回 false 时不保证修改。
+    /// @return true 表示已生成响应（200/206/304/400/403/413/416）；false 表示路径不存在或方法非 GET/HEAD，上层可继续路由。
     bool serve(const Request& request, Response* response) const;
 
-    /// 生成挂到 `Router`/`Server` 的 Handler：未命中时返回 404。
+    /// @brief 生成挂到 `Router`/`Server` 的 Handler：未命中时返回 404。
+    /// @return 可直接注册到 Router/Server 的 Handler；未命中时返回 404。
     Handler handler() const;
 
     const StaticFilesOptions& options() const noexcept { return m_options; }
@@ -575,7 +605,11 @@ private:
     StaticFilesOptions m_options;
 };
 
-/// 便捷入口：等价于 `StaticFiles(options).serve(request, response)`。
+    /// @brief 便捷入口：等价于 `StaticFiles(options).serve(request, response)`。
+/// @param request [in] 已解析的请求；不得为空。
+/// @param options [in] 静态文件配置；root 必须存在且为目录。
+/// @param response [out] 非空指针；语义同 StaticFiles::serve。
+/// @return 同 StaticFiles::serve：true 已生成响应，false 交上层继续路由。
 bool ServeStaticFile(const Request& request, const StaticFilesOptions& options,
                      Response* response);
 /// @brief HTTP 服务端连接级超时（H-05）。服务端默认必须有限，否则慢连接
@@ -621,10 +655,14 @@ public:
      * @note 本函数**不设置 recv/write 超时**（走无限等待），连接级超时需由
      *       调用方在 handler 内或上层负责；对比 `http::Client` 有覆盖
      *       connect/send/recv 的绝对 deadline。
+     * @param connection [in] 已 accept 的连接；空指针直接返回，所有权移交给本函数。
+     * @param max_requests [in] 单连接最多处理的请求数；0 表示不处理任何请求、立即返回。
      */
     void serve_connection(net::Socket::Ptr connection,
                           std::size_t max_requests = 100);
     /// @brief 替换连接级超时；任一字段 <=0 返回 false 且保持原配置。
+    /// @param options [in] 新配置；任一字段非法时整体拒绝。
+    /// @return true 表示已替换；false 表示存在非法字段，原配置保持不变。
     bool set_options(ServerOptions options);
     const ServerOptions& options() const noexcept { return m_options; }
     void stop() noexcept { m_stopped = true; }

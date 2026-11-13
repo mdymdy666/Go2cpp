@@ -135,20 +135,48 @@ class WebSocket final : public std::enable_shared_from_this<WebSocket> {
 public:
     using Ptr = std::shared_ptr<WebSocket>;
 
-    /** @brief 校验 HTTP Upgrade 请求并提取客户端 Sec-WebSocket-Key。 */
+    /** @brief 校验 HTTP Upgrade 请求并提取客户端 Sec-WebSocket-Key。
+     * @param request [in] 收到的 HTTP 请求；不得为空。
+     * @param key [out] 成功时写入客户端 Sec-WebSocket-Key；失败时保持原值。
+     * @param reason [out] 可为 nullptr；失败时写入可读原因，成功时不修改。
+     * @return true 表示 Upgrade 请求合法；false 表示调用方应回 4xx。
+     */
     static bool ValidateUpgradeRequest(const http::Request& request,
                                        std::string& key,
                                        std::string* reason = nullptr);
-    /** @brief 根据合法 Upgrade 请求生成 101 Switching Protocols 响应。 */
+    /** @brief 根据合法 Upgrade 请求生成 101 Switching Protocols 响应。
+     * @param request [in] 已通过 ValidateUpgradeRequest 的请求；不得为空。
+     * @return 101 Switching Protocols 响应对象；调用方直接写回 socket。
+     */
     static http::Response BuildUpgradeResponse(const http::Request& request);
-    /** @brief 服务端完成握手并创建 WebSocket；失败不关闭调用方持有的 Socket。 */
+    /** @brief 服务端完成握手并创建 WebSocket；失败不关闭调用方持有的 Socket。
+     * @param socket [in] 已 accept 的连接；不得为空，失败时不由本函数关闭。
+     * @param request [in] 已解析的 Upgrade 请求；不得为空。
+     * @param config [in] 连接参数；默认值适用于大多数场景。
+     * @param result [out] 可为 nullptr；失败时写入错误码、system_error 与原因。
+     * @return 成功的 WebSocket；失败返回空指针，调用方仍持有 socket 并负责关闭。
+     */
     static Ptr Accept(Socket::Ptr socket, const http::Request& request,
                       WebSocketConfig config = {}, WebSocketResult* result = nullptr);
-    /** @brief 接管 HTTP Parser 已经读入但尚未消费的首段 WebSocket 字节。 */
+    /** @brief 接管 HTTP Parser 已经读入但尚未消费的首段 WebSocket 字节。
+     * @param socket [in] 已 accept 的连接；不得为空。
+     * @param request [in] 已解析的 Upgrade 请求；不得为空。
+     * @param pending [in] HTTP Parser 已读入但未消费的首段字节；内部接管，调用方不再使用。
+     * @param config [in] 连接参数；默认值适用于大多数场景。
+     * @param result [out] 可为 nullptr；失败时写入原因。
+     * @return 成功的 WebSocket；失败返回空指针且不关闭调用方 socket。
+     */
     static Ptr AcceptWithPending(Socket::Ptr socket, const http::Request& request,
                                  std::string pending, WebSocketConfig config = {},
                                  WebSocketResult* result = nullptr);
-    /** @brief 客户端发送 Upgrade 请求、验证 101 响应并创建 WebSocket。 */
+    /** @brief 客户端发送 Upgrade 请求、验证 101 响应并创建 WebSocket。
+     * @param socket [in] 已连接的 TCP socket；不得为空，失败时不关闭。
+     * @param host [in] 发给服务端的 Host 头值（域名[:端口]）；不得为空。
+     * @param target [in] 请求路径，默认 "/"；需以 '/' 开头。
+     * @param config [in] 连接参数；默认值适用于大多数场景。
+     * @param result [out] 可为 nullptr；失败时写入原因。
+     * @return 握手成功的 WebSocket；失败返回空指针，调用方负责关闭 socket。
+     */
     static Ptr Connect(Socket::Ptr socket, std::string host, std::string target = "/",
                        WebSocketConfig config = {}, WebSocketResult* result = nullptr);
 
@@ -168,17 +196,35 @@ public:
      *
      * ## 失败语义
      * 协议错误走 `protocol_error()`：先发对应 close code，再返回 `Protocol`。
+     * @param message [out] 成功时写入完整业务消息；失败时保持原值。
+     * @return ok() 为 true 时 message 有效；其他状态按 error 处理，协议错误已发送对应 close code。
      */
     WebSocketResult read_message(WebSocketMessage& message);
-    /** @brief 发送文本消息；payload 为空也是合法的空文本消息。 */
+    /** @brief 发送文本消息；payload 为空也是合法的空文本消息。
+     * @param payload [in] UTF-8 文本负载；空串是合法的空文本消息。
+     * @return ok() 表示整帧已写出；失败时 error 说明原因（连接已关闭/超限/协议错误）。
+     */
     WebSocketResult send_text(std::string_view payload);
-    /** @brief 发送二进制消息。 */
+    /** @brief 发送二进制消息。
+     * @param payload [in] 任意二进制负载；空串是合法的空二进制消息。
+     * @return ok() 表示整帧已写出；失败时 error 说明原因。
+     */
     WebSocketResult send_binary(std::string_view payload);
-    /** @brief 发送 Ping 控制帧，payload 不得超过 125 字节。 */
+    /** @brief 发送 Ping 控制帧，payload 不得超过 125 字节。
+     * @param payload [in] 控制帧负载；不得超过 125 字节，超限返回协议错误。
+     * @return ok() 表示 Ping 已写出；失败时 error 说明原因。
+     */
     WebSocketResult ping(std::string_view payload = {});
-    /** @brief 发送 Pong 控制帧。 */
+    /** @brief 发送 Pong 控制帧。
+     * @param payload [in] 控制帧负载；不得超过 125 字节，超限返回协议错误。
+     * @return ok() 表示 Pong 已写出；失败时 error 说明原因。
+     */
     WebSocketResult pong(std::string_view payload = {});
-    /** @brief 发送 Close 控制帧并进入关闭状态；重复调用是幂等的。 */
+    /** @brief 发送 Close 控制帧并进入关闭状态；重复调用是幂等的。
+     * @param code [in] 关闭码，默认 1000（正常关闭）；非法码返回协议错误。
+     * @param reason [in] 关闭原因 UTF-8 文本，默认空；不得超过 123 字节。
+     * @return ok() 表示 Close 已写出并进入关闭状态；重复调用幂等返回成功。
+     */
     WebSocketResult close(std::uint16_t code = 1000, std::string_view reason = {});
 
     WebSocketRole role() const noexcept { return m_role; }

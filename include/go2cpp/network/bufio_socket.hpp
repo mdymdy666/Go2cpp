@@ -127,10 +127,12 @@ public:
     SocketReader(const SocketReader&) = delete;
     SocketReader& operator=(const SocketReader&) = delete;
 
-    /// 更新单次 `recv` 的预算（`Duration::max()` 表示不限时）。
+    /// @brief 更新单次 `recv` 的预算（`Duration::max()` 表示不限时）。
+    /// @param timeout [in] 单次 recv 的时间预算；Duration::max() 表示不限时。
     void set_timeout(Socket::Duration timeout) noexcept { m_timeout = timeout; }
 
-    /// 设置整次协议的绝对截止时间；到期后 `recv` 以 0 预算（非阻塞）尝试一次。
+    /// @brief 设置整次协议的绝对截止时间；到期后 `recv` 以 0 预算（非阻塞）尝试一次。
+    /// @param deadline [in] 整次协议的绝对截止时刻（steady_clock）；到期后 recv 以 0 预算（非阻塞）尝试一次。
     void SetDeadline(std::chrono::steady_clock::time_point deadline) noexcept {
         m_deadline = deadline;
         m_has_deadline = true;
@@ -142,25 +144,31 @@ public:
     /**
      * @brief 把 `bytes` 插到 socket 数据之前交付。
      * @note 只应在开始读之前调用；重复调用会**覆盖**尚未消费的预置数据。
+     * @param bytes [in] 要插到 socket 数据之前交付的字节；按值接管，覆盖尚未消费的旧预置数据。
      */
     void Prepend(std::string bytes) {
         m_pending = std::move(bytes);
         m_pending_offset = 0;
     }
 
-    /// 最近一次失败对应的 errno（0 表示没有系统错误）。
+    /// @brief 最近一次失败对应的 errno（0 表示没有系统错误）。
+    /// @return 最近一次失败对应的 errno；0 表示没有系统错误。
     int last_system_error() const noexcept { return m_last_error; }
 
-    /// 实际调用 `Socket::recv` 的次数（基准/回归断言用）。
+    /// @brief 实际调用 `Socket::recv` 的次数（基准/回归断言用）。
+    /// @return 实际调用 Socket::recv 的次数；用于基准与回归断言。
     std::uint64_t recv_calls() const noexcept { return m_recv_calls; }
 
-    /// 当前尚未交付的预置字节数。
+    /// @brief 当前尚未交付的预置字节数。
+    /// @return 当前尚未交付的预置字节数；0 表示预置数据已消费完。
     std::size_t pending_bytes() const noexcept {
         return m_pending.size() - m_pending_offset;
     }
 
     /**
      * @brief 满足 `streams::Reader` 契约的读。
+     * @param buffer [out] 接收缓冲区；size > 0 时不可为空。
+     * @param size [in] 最多读取的字节数；0 表示无操作并返回 (0, nil)。
      * @return 成功时 `count > 0`；对端关闭返回 `(0, IoEof())`；超时/取消/
      *         其它系统错误返回 `(0, 带文本错误)`，原始 errno 见
      *         `last_system_error()`。
@@ -249,7 +257,8 @@ public:
 
     void set_timeout(Socket::Duration timeout) noexcept { m_timeout = timeout; }
 
-    /// 设置整次协议的绝对截止时间。
+    /// @brief 设置整次协议的绝对截止时间。
+    /// @param deadline [in] 整次协议的绝对截止时刻（steady_clock）；之后的写以剩余预算执行。
     void SetDeadline(std::chrono::steady_clock::time_point deadline) noexcept {
         m_deadline = deadline;
         m_has_deadline = true;
@@ -257,25 +266,34 @@ public:
 
     void ClearDeadline() noexcept { m_has_deadline = false; }
 
-    /// 是否为数据报模式（`WriteBatch` → `sendmmsg`）。
+    /// @brief 是否为数据报模式（`WriteBatch` → `sendmmsg`）。
+    /// @return true 表示数据报模式（WriteBatch 走 sendmmsg），false 表示字节流模式。
     bool datagram() const noexcept { return m_datagram; }
 
-    /// 最近一次失败对应的 errno（0 表示没有系统错误）。
+    /// @brief 最近一次失败对应的 errno（0 表示没有系统错误）。
+    /// @return 最近一次失败对应的 errno；0 表示没有系统错误。
     int last_system_error() const noexcept { return m_last_error; }
 
-    /// `Socket::send` 调用次数（单条/大块直写）。
+    /// @brief `Socket::send` 调用次数（单条/大块直写）。
+    /// @return Socket::send 的调用次数（单条/大块直写），用于基准断言。
     std::uint64_t send_calls() const noexcept { return m_send_calls; }
-    /// `Socket::sendv`（`writev`）调用次数（TCP 批量）。
+    /// @brief `Socket::sendv`（`writev`）调用次数（TCP 批量）。
+    /// @return Socket::sendv（writev）的调用次数，用于 TCP 批量断言。
     std::uint64_t writev_calls() const noexcept { return m_writev_calls; }
-    /// `Socket::send_batch`（`sendmmsg`）调用次数（UDP 批量）。
+    /// @brief `Socket::send_batch`（`sendmmsg`）调用次数（UDP 批量）。
+    /// @return Socket::send_batch（sendmmsg）的调用次数，用于 UDP 批量断言。
     std::uint64_t sendmmsg_calls() const noexcept { return m_sendmmsg_calls; }
-    /// `Socket::send_file`（`sendfile`）调用次数。
+    /// @brief `Socket::send_file`（`sendfile`）调用次数。
+    /// @return Socket::send_file（sendfile）的调用次数。
     std::uint64_t sendfile_calls() const noexcept { return m_sendfile_calls; }
-    /// 已提交的字节数（含部分写）。
+    /// @brief 已提交的字节数（含部分写）。
+    /// @return 已提交给内核的字节数（含部分写）。
     std::uint64_t bytes_written() const noexcept { return m_bytes_written; }
 
     /**
      * @brief 单次写（`streams::Writer` 契约）。
+     * @param data [in] 待写数据首地址；size > 0 时不可为空，仅调用期间借用。
+     * @param size [in] 待写字节数；0 表示无操作并返回 (0, nil)。
      * @return 已写入字节数；失败时返回已写部分与错误。
      */
     streams::WriteResult Write(const char* data, std::size_t size) {
@@ -310,6 +328,8 @@ public:
      * @details TCP 走 `sendv`（`writev`）；UDP 走 `send_batch`（`sendmmsg`）。
      *          UDP 的返回值换算成「前 k 段总字节数」，与 `bufio::Writer`
      *          按字节消费的部分写语义对齐。
+     * @param entries [in] 批量段数组；count > 0 时不可为空。
+     * @param count [in] 段数；0 表示无操作并返回 (0, nil)。
      */
     streams::WriteResult WriteBatch(const bufio::BatchEntry* entries,
                                     std::size_t count) {
@@ -363,6 +383,10 @@ public:
      * @brief 零拷贝发送文件内容（`sendfile(2)`）。
      * @note 调用前必须先把 `bufio::Writer` 中尚未落地的字节 `Flush`/`FlushBatch`
      *       干净，否则文件内容会插到响应头之前。
+     * @param in_fd [in] 待发送文件的 fd；不得为负。
+     * @param offset [in,out] 可为 nullptr；非空时作为起始偏移，返回后前进已发送字节数。
+     * @param count [in] 待发送字节数；0 表示无操作。
+     * @return transferred 为已发送字节数；ok() 为 false 时 error 带 errno，调用方按部分发送处理。
      */
     SocketResult SendFile(int in_fd, off_t* offset, std::size_t count) {
         if (!m_socket) {
@@ -384,6 +408,9 @@ public:
 
     /**
      * @brief 显式目标地址的批量发送（UDP `sendmmsg`，支持未 connect 的 socket）。
+     * @param entries [in] 目标地址 + 数据段数组；count > 0 时不可为空。
+     * @param count [in] 段数；0 或 entries 为空返回 EINVAL。
+     * @param flags [in] 透传给 sendmmsg 的 flags；0 表示默认。
      * @return 成功提交给内核的**条数**；部分成功时调用方应从
      *         `[transferred, count)` 继续。
      * @note 这是给「一个 socket 对 N 个 peer」的上层（如 UdpTransport /
@@ -410,7 +437,9 @@ public:
         return result;
     }
 
-    /// 设置 UDP 批量写使用的固定目标地址（为空表示用 `connect` 的对端）。
+    /// @brief 设置 UDP 批量写使用的固定目标地址（为空表示用 `connect` 的对端）。
+    /// @param target [in] 固定目标 sockaddr；nullptr 表示清除固定目标、改回 connect 对端。
+    /// @param length [in] 地址长度；target 非空时必须与地址族匹配。
     void set_datagram_target(const sockaddr* target, socklen_t length) noexcept {
         m_datagram_target = target;
         m_datagram_target_length = length;
@@ -485,6 +514,7 @@ using BufferedSocketWriter = bufio::Writer<SocketBatchWriter>;
  *   （HTTP 头+体、WebSocket 帧头+体、SSE chunk）通常 2~4 段，
  *   16 段足够把多个响应/事件合并，又不会让尾部延迟不可控。
  *   `threshold` 跟随缓冲容量，`interval` 保持 bufio 默认的 100 µs。
+ * @param writer [in,out] 要套用默认批量配置的 bufio Writer；不得为空引用。
  */
 inline void ApplyProtocolBatchDefaults(bufio::Writer<SocketBatchWriter>& writer) {
     bufio::BatchConfig config;

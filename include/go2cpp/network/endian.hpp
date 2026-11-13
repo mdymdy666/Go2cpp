@@ -36,12 +36,18 @@
 
 namespace go2cpp::net {
 
-/** @brief 交换 16 位整数的高低字节。 */
+/** @brief 交换 16 位整数的高低字节。
+ * @param value [in] 待交换的 16 位整数。
+ * @return 高 8 位与低 8 位交换后的值。
+ */
 constexpr std::uint16_t byteswap16(std::uint16_t value) noexcept {
     return static_cast<std::uint16_t>((value >> 8) | (value << 8));
 }
 
-/** @brief 交换 32 位整数的字节。 */
+/** @brief 交换 32 位整数的字节。
+ * @param value [in] 待交换的 32 位整数。
+ * @return 字节序完全反转后的值。
+ */
 constexpr std::uint32_t byteswap32(std::uint32_t value) noexcept {
     return ((value & 0x000000ffU) << 24) |
            ((value & 0x0000ff00U) << 8) |
@@ -49,7 +55,10 @@ constexpr std::uint32_t byteswap32(std::uint32_t value) noexcept {
            ((value & 0xff000000U) >> 24);
 }
 
-/** @brief 交换 64 位整数的字节。 */
+/** @brief 交换 64 位整数的字节。
+ * @param value [in] 待交换的 64 位整数。
+ * @return 字节序完全反转后的值。
+ */
 constexpr std::uint64_t byteswap64(std::uint64_t value) noexcept {
     return ((value & 0x00000000000000ffULL) << 56) |
            ((value & 0x000000000000ff00ULL) << 40) |
@@ -61,7 +70,10 @@ constexpr std::uint64_t byteswap64(std::uint64_t value) noexcept {
            ((value & 0xff00000000000000ULL) >> 56);
 }
 
-/** @brief 在小端主机上转换为大端，在大端主机上保持不变。 */
+/** @brief 在小端主机上转换为大端，在大端主机上保持不变。
+ * @param value [in] 主机序 16 位值。
+ * @return 大端序 16 位值；大端主机原样返回，编译期条件选择、无运行期分支。
+ */
 constexpr std::uint16_t host_to_be16(std::uint16_t value) noexcept {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return byteswap16(value);
@@ -75,6 +87,8 @@ constexpr std::uint16_t host_to_be16(std::uint16_t value) noexcept {
  * ## 说明
  * 小端主机上等于 `byteswap32`，大端主机上原样返回；三档位宽各自条件编译，
  * 避免运行期分支（`constexpr` 可用于常量初始化）。
+ * @param value [in] 主机序 32 位值。
+ * @return 大端序 32 位值；大端主机原样返回（constexpr 可用于常量初始化）。
  */
 constexpr std::uint32_t host_to_be32(std::uint32_t value) noexcept {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -152,12 +166,16 @@ inline std::uint64_t ReadBE64(const std::uint8_t* data) noexcept {
 }
 
 /// @brief 把 16 位整数按大端写入 `out[0..1]`（不检查 `nullptr`）。
+/// @param out [out] 目标缓冲，至少 2 字节可写；不可为空（本函数不检查指针）。
+/// @param value [in] 待写入的 16 位值。
 inline void WriteBE16(std::uint8_t* out, std::uint16_t value) noexcept {
     out[0] = static_cast<std::uint8_t>(value >> 8);
     out[1] = static_cast<std::uint8_t>(value);
 }
 
 /// @brief 把 32 位整数按大端写入 `out[0..3]`。
+/// @param out [out] 目标缓冲，至少 4 字节可写；不可为空。
+/// @param value [in] 待写入的 32 位值。
 inline void WriteBE32(std::uint8_t* out, std::uint32_t value) noexcept {
     out[0] = static_cast<std::uint8_t>(value >> 24);
     out[1] = static_cast<std::uint8_t>(value >> 16);
@@ -166,6 +184,8 @@ inline void WriteBE32(std::uint8_t* out, std::uint32_t value) noexcept {
 }
 
 /// @brief 把 64 位整数按大端写入 `out[0..7]`。
+/// @param out [out] 目标缓冲，至少 8 字节可写；不可为空。
+/// @param value [in] 待写入的 64 位值。
 inline void WriteBE64(std::uint8_t* out, std::uint64_t value) noexcept {
     WriteBE32(out, static_cast<std::uint32_t>(value >> 32));
     WriteBE32(out + 4, static_cast<std::uint32_t>(value));

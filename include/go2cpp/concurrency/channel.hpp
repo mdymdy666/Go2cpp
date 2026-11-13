@@ -215,22 +215,37 @@ inline const char* ChannelStatusMessage(ChannelStatus status) noexcept {
   return "unknown ChannelStatus";
 }
 
-/** @brief 判断状态是否代表一次可交付的结果。 */
+/** @brief 判断状态是否代表一次可交付的结果。
+ * @param status [in] 任意通道状态值。
+ * @return true 表示该状态代表一次可交付的结果（kReady 或 kClosed）。
+ */
 inline bool ChannelStatusIsReady(ChannelStatus status) noexcept {
   return status == ChannelStatus::kReady || status == ChannelStatus::kClosed;
 }
 
-/** @brief 创建通道已关闭错误。 */
+/** @brief 创建通道已关闭错误。
+ * @return 进程级共享的「通道已关闭」错误；只读，调用方不需释放。
+ */
 ErrorPtr ChannelClosedError() noexcept;
-/** @brief 创建重复关闭错误。 */
+/** @brief 创建重复关闭错误。
+ * @return 进程级共享的「重复关闭」错误；只读，调用方不需释放。
+ */
 ErrorPtr ChannelAlreadyClosedError() noexcept;
-/** @brief 创建非阻塞操作暂不可用错误。 */
+/** @brief 创建非阻塞操作暂不可用错误。
+ * @return 进程级共享的「当前不可用」错误；非阻塞路径据此回退到阻塞版本。
+ */
 ErrorPtr ChannelWouldBlockError() noexcept;
-/** @brief 创建 nil channel 错误。 */
+/** @brief 创建 nil channel 错误。
+ * @return 进程级共享的 nil channel 错误；只读，调用方不需释放。
+ */
 ErrorPtr ChannelNilError() noexcept;
-/** @brief 创建通道超时错误。 */
+/** @brief 创建通道超时错误。
+ * @return 进程级共享的通道超时错误；只读，调用方不需释放。
+ */
 ErrorPtr ChannelTimeoutError() noexcept;
-/** @brief 创建“当前上下文无法安全 park”错误（手动 Fiber 未绑定 Scheduler）。 */
+/** @brief 创建“当前上下文无法安全 park”错误（手动 Fiber 未绑定 Scheduler）。
+ * @return 进程级共享的「当前上下文无法安全 park」错误；调用方应改用手动调度或阻塞路径。
+ */
 ErrorPtr ChannelNoSchedulerError() noexcept;
 
 // SelectValue 是 select 结果使用的共享类型擦除载体。它不要求实际值可复制，
@@ -1511,7 +1526,9 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   using TimePoint = ContextTimePoint;
 
   // 创建容量为 capacity 的通道；capacity==0 表示无缓冲。
-  /** @brief 创建指定容量的 Channel。@param capacity 0 表示无缓冲。 */
+  /** @brief 创建指定容量的 Channel。@param capacity 0 表示无缓冲。
+   * @return 新建的 Channel 共享指针；非空，容量按 capacity 归一化。
+   */
   static Ptr Create(std::size_t capacity = 0) {
     return std::make_shared<Channel<T>>(capacity);
   }
@@ -1542,16 +1559,22 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   Channel& operator=(const Channel&) = delete;
 
   // 返回固定容量（不含当前缓冲长度）。
-  /** @brief 返回 Channel 容量。 */
+  /** @brief 返回 Channel 容量。
+   * @return 创建时指定的缓冲容量；0 表示无缓冲通道。
+   */
   std::size_t Capacity() const noexcept { return m_capacity; }
   // 返回当前缓冲区长度；不包含正在交接的等待者。
-  /** @brief 返回当前缓冲区内元素数量。 */
+  /** @brief 返回当前缓冲区内元素数量。
+   * @return 当前缓冲区内元素数量（不含正在交接的等待者）；只读快照。
+   */
   std::size_t Len() const {
     std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
     return m_buffer.size();
   }
   // 查询通道是否已关闭。
-  /** @brief 返回 Channel 是否已关闭。 */
+  /** @brief 返回 Channel 是否已关闭。
+   * @return true 表示通道已关闭；关闭后 Len 可能仍非 0（剩余元素可继续接收）。
+   */
   bool IsClosed() const {
     std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
     return m_closed;
@@ -1605,6 +1628,8 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * 「生产者成批产出、消费者成批消费」的流水线；单条 Send/Recv 的语义与
    * 延迟特征不变。
    *
+   * @param values [in] 待发送数组首地址；count > 0 时不可为空，仅在调用期间借用。
+   * @param count [in] 待发送条数；0 表示无操作并返回 0。
    * @return 实际发送条数；0 表示当前无法批量发送（满/关闭/有等待接收者）。
    */
   std::size_t TrySendBatch(const T* values, std::size_t count) {
@@ -1647,6 +1672,8 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * - 缓冲空即停止；不 park、不处理 context/deadline（非阻塞）；
    * - 要求 `T` 可移动赋值，否则返回 0（API 仍可实例化）。
    *
+   * @param values [out] 接收数组首地址；max_count > 0 时不可为空，成功时写入取走的值。
+   * @param max_count [in] 最多接收条数；0 表示无操作并返回 0。
    * @return 实际取走条数；0 表示当前没有可取的值。
    */
   std::size_t TryRecvBatch(T* values, std::size_t max_count) {
@@ -2098,6 +2125,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   /// @brief 返回 select 锁集的排序键。channel 对象地址在其生命周期内不变，
   ///        足以作为全序键；同一 channel 在一个 select 中出现多次时由
   ///        SelectLockSet 去重（ChannelSpinLock 不可重入）。
+  /// @return 用于 select 事务加锁排序的键（本对象地址）；只用于比较，不可解引用。
   const void* SelectLockKey() const noexcept { return this; }
 
   /// @brief 按 lockorder 加锁。调用方必须已按 SelectLockKey 排序后调用。
@@ -3811,6 +3839,8 @@ class SendOnlyChannel final {
   }
 
   /// @brief 同 `Channel<T>::SendOrThrow`；nil 视图抛 `std::runtime_error`。
+  /// @param value [in] 待发送值；移动进通道。
+  /// @param context [in] 可为空的 ContextPtr；非空时取消/到期会提前失败。
   void SendOrThrow(T value, const ContextPtr& context = {}) const {
     const ChannelSendResult result =
         SendChecked(m_channel, std::move(value), context);
@@ -4308,13 +4338,19 @@ namespace detail {
  */
 class SelectCaseRegistry final {
  public:
-  /** @brief 登记 Done 回调 id；同一键上的旧值由调用方先 Take 清理。 */
+  /** @brief 登记 Done 回调 id；同一键上的旧值由调用方先 Take 清理。
+   * @param key [in] 等待状态地址，用作登记键；不得为空。
+   * @param id [in] DoneSignal 回调 id；0 也允许（表示无需清理）。
+   */
   void StoreCallback(const void* key, DoneSignal::CallbackId id) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_callbacks[key] = id;
   }
 
-  /** @brief 取走并删除回调 id；键不存在返回 0（0 是 DoneSignal 的无效哨兵）。 */
+  /** @brief 取走并删除回调 id；键不存在返回 0（0 是 DoneSignal 的无效哨兵）。
+   * @param key [in] 登记键；不存在时不修改。
+   * @return 取走的回调 id；键不存在返回 0（DoneSignal 的无效哨兵）。
+   */
   DoneSignal::CallbackId TakeCallback(const void* key) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_callbacks.find(key);
@@ -4326,13 +4362,19 @@ class SelectCaseRegistry final {
     return id;
   }
 
-  /** @brief 登记定时器句柄；同一键上的旧句柄由调用方先 Take 取消。 */
+  /** @brief 登记定时器句柄；同一键上的旧句柄由调用方先 Take 取消。
+   * @param key [in] 登记键；不得为空。
+   * @param timer [in] 定时器共享指针；可为空（表示不登记）。
+   */
   void StoreTimer(const void* key, std::shared_ptr<core::Timer> timer) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_timers[key] = std::move(timer);
   }
 
-  /** @brief 取走并删除定时器句柄；键不存在返回空指针。 */
+  /** @brief 取走并删除定时器句柄；键不存在返回空指针。
+   * @param key [in] 登记键。
+   * @return 取走的定时器句柄；键不存在返回空指针。
+   */
   std::shared_ptr<core::Timer> TakeTimer(const void* key) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_timers.find(key);
@@ -4352,7 +4394,10 @@ class SelectCaseRegistry final {
   std::unordered_map<const void*, std::shared_ptr<core::Timer>> m_timers;
 };
 
-/** @brief 构造「ctx 已取消」的探测结果；probe 与 Done 回调共用同一份语义。 */
+/** @brief 构造「ctx 已取消」的探测结果；probe 与 Done 回调共用同一份语义。
+ * @param ctx [in] 取消上下文；可为空，空表示永远不就绪。
+ * @return 探测结果；ctx 已取消时 ok=true、状态 kCancelled，错误取 ctx->Err()。
+ */
 inline SelectProbe CancelledProbe(const ContextPtr& ctx) {
   SelectProbe probe;
   probe.ready = true;
@@ -4395,6 +4440,8 @@ inline SelectProbe TimerFiredProbe() {
  *   调用 `RemoveCallback`（0 是无效 id）；
  * - 漏掉 disarm 会让每次 select 在 `Done` 上留下一个永不触发的回调，长期运行等于
  *   按调用次数泄漏内存，因此 disarm 必须与 arm 成对。
+ * @param ctx [in] 取消上下文；可为空（对齐 Go 的 nil channel，永远不就绪）。
+ * @return 带 probe/arm/disarm 的 SelectCase；disarm 必须与 arm 成对调用，否则泄漏 Done 回调。
  */
 inline SelectCase DoneCase(const ContextPtr& ctx) {
   auto registry = std::make_shared<detail::SelectCaseRegistry>();
@@ -4470,6 +4517,8 @@ inline SelectCase DoneCase(const ContextPtr& ctx) {
  *   走统一回滚路径并返回 `kInvalid`；
  * - 未 disarm 的 `Timer` 会一直挂在服务队列里直到到期（`PendingCount()` 可见），
  *   大批量使用必须依靠 disarm 取消。
+ * @param deadline [in] 绝对触发时刻（steady_clock 时间轴）。
+ * @return 定时器 SelectCase；过去时刻在 probe 阶段即就绪，不会排程定时器。
  */
 inline SelectCase AfterCase(std::chrono::steady_clock::time_point deadline) {
   auto registry = std::make_shared<detail::SelectCaseRegistry>();
@@ -4513,7 +4562,10 @@ inline SelectCase AfterCase(std::chrono::steady_clock::time_point deadline) {
       {}};
 }
 
-/** @brief `AfterCase` 的相对时长版本，等价 Go 的 `time.After(d)`。 */
+/** @brief `AfterCase` 的相对时长版本，等价 Go 的 `time.After(d)`。
+ * @param timeout [in] 相对时长；<=0 时立即就绪。
+ * @return 等价于 AfterCase(now + timeout)；定时器句柄由内部登记表持有到 disarm。
+ */
 inline SelectCase AfterCase(ContextDuration timeout) {
   return AfterCase(detail::SaturatingDeadline(timeout));
 }

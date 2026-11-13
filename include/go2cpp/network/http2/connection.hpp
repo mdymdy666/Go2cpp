@@ -252,7 +252,9 @@ public:
     bool handshaked() const noexcept { return m_handshaked; }
     /** @brief 返回连接生命周期状态（kOpen/kDraining/kClosed）。 */
     ConnState state() const noexcept { return m_state; }
-    /** @brief 返回对端 GOAWAY 声明的最后一个已处理流 id（未收到为 0）。 */
+    /** @brief 返回对端 GOAWAY 声明的最后一个已处理流 id（未收到为 0）。
+     * @return 对端 GOAWAY 声明的最后一个已处理流 id；未收到 GOAWAY 时为 0。
+     */
     std::uint32_t peer_last_stream_id() const noexcept {
         return m_peer_last_stream_id;
     }
@@ -260,6 +262,7 @@ public:
     /**
      * @brief 完成握手（客户端发 preface+SETTINGS 并等对端 SETTINGS；
      *        服务端反之）。
+     * @param error [out] 可为 nullptr；失败时写入可读原因，成功时不修改。
      * @return 状态。
      *
      * ## 步骤
@@ -278,6 +281,7 @@ public:
      * @param headers 请求头（标准请求应含 `:method`/`:path`/`:scheme`/`:authority`）。
      * @param end_stream 是否在 HEADERS 上就结束发送方向（无 body）。
      * @param out_stream_id 成功时写入分配的流 id。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
      * @return 状态。非客户端调用返回 `kUnsupported`；连接非 `kOpen`
      *         （draining/closed）时返回 `kProtocolError`；并发流达到对端上限
      *         返回 `kTooManyStreams`；header 列表超过对端通告的
@@ -303,16 +307,32 @@ public:
      * step2. 提交：`SendData()` 推进状态机；
      * step3. 扣减窗口；失败时 `ForceClose()`，不留「状态已变、帧没发」的中间态；
      * step4. 写帧；写失败同样 `ForceClose()`。
+     * @param stream_id [in] 目标流 id；必须是本端已打开的流。
+     * @param data [in] 待发送的 DATA 负载；空表示只发 END_STREAM 标记。
+     * @param end_stream [in] true 表示本帧之后结束发送方向。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
+     * @return kOk 表示帧已写出；失败时连接已被 ForceClose，调用方不应继续使用。
      */
     ConnStatus WriteData(std::uint32_t stream_id, const std::vector<std::uint8_t>& data,
                          bool end_stream, std::string* error = nullptr);
 
-    /** @brief 服务端回响应：发送 HEADERS。 */
+    /** @brief 服务端回响应：发送 HEADERS。
+     * @param stream_id [in] 目标流 id；必须存在且未关闭。
+     * @param headers [in] 响应头（含 :status 等伪头）。
+     * @param end_stream [in] true 表示响应无 body。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
+     * @return kOk 表示 HEADERS 已写出；失败时 error 带原因。
+     */
     ConnStatus SendResponseHeaders(std::uint32_t stream_id,
                                    const std::vector<HeaderField>& headers, bool end_stream,
                                    std::string* error = nullptr);
 
-    /** @brief 主动关闭一条流（RST_STREAM）。 */
+    /** @brief 主动关闭一条流（RST_STREAM）。
+     * @param stream_id [in] 要重置的流 id。
+     * @param code [in] 发送给对端的错误码（RST_STREAM 载荷）。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
+     * @return kOk 表示 RST_STREAM 已写出；失败时 error 带原因。
+     */
     ConnStatus ResetStream(std::uint32_t stream_id, ErrorCode code,
                            std::string* error = nullptr);
 
@@ -323,12 +343,16 @@ public:
      * step1. 取当前最大流 id 作为 `last_stream_id`（已知偏差见实现注释）；
      * step2. 写 GOAWAY；
      * step3. 成功后把连接迁到 `kDraining`（已有流仍可收尾）。
+     * @param code [in] GOAWAY 载荷中的错误码。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
+     * @return kOk 表示 GOAWAY 已写出且连接进入 kDraining。
      */
     ConnStatus SendGoAway(ErrorCode code, std::string* error = nullptr);
 
     /**
      * @brief 读取下一个事件（阻塞）。
      * @param out 成功时写入事件。
+     * @param error [out] 可为 nullptr；失败时写入可读原因。
      * @return `kOk` 表示拿到事件；`kClosed` 表示对端关闭。
      *
      * ## 步骤
@@ -344,12 +368,16 @@ public:
      */
     ConnStatus ReadEvent(IncomingEvent* out, std::string* error = nullptr);
 
-    /** @brief 流表（只读，便于测试与诊断）。 */
+    /** @brief 流表（只读，便于测试与诊断）。
+     * @return 流表的只读引用；生命周期同 Connection，调用方不得在遍历时修改。
+     */
     const std::map<std::uint32_t, StreamStateMachine>& Streams() const noexcept {
         return m_streams;
     }
 
-    /** @brief 当前已写出的未刷新字节数（含在 Transport 内的）。 */
+    /** @brief 当前已写出的未刷新字节数（含在 Transport 内的）。
+     * @return 当前读缓冲中尚未消费的字节数。
+     */
     std::size_t PendingInboundBytes() const noexcept { return m_read_buffer.size(); }
 
 private:

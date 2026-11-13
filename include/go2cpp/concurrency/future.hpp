@@ -116,7 +116,9 @@ public:
     FutureCallbackGuard(const FutureCallbackGuard&) = delete;
     FutureCallbackGuard& operator=(const FutureCallbackGuard&) = delete;
 
-    /** @brief 记录 AddCallback 返回的 ID。 */
+    /** @brief 记录 AddCallback 返回的 ID。
+     * @param id [in] DoneSignal::AddCallback 返回的回调 ID；0 表示未登记（Reset 为空操作）。
+     */
     void SetId(DoneSignal::CallbackId id) noexcept { m_id = id; }
 
     /** @brief 立即移除回调；重复调用安全。 */
@@ -154,7 +156,9 @@ bool SetFutureWaitBackendFactory(FutureWaitBackendFactory factory);
 /** @brief 清除自定义等待后端，恢复默认 ParkingCondition 实现。 */
 void ResetFutureWaitBackendFactory() noexcept;
 
-/** @brief 创建一个 Future 状态使用的等待后端；供模板状态内部调用。 */
+/** @brief 创建一个 Future 状态使用的等待后端；供模板状态内部调用。
+ * @return 新等待后端的共享指针；非空，自定义工厂失败或返回空时自动回退默认实现。
+ */
 std::shared_ptr<FutureWaitBackend> CreateFutureWaitBackend() noexcept;
 
 /**
@@ -228,7 +232,9 @@ public:
 
     /** @brief 返回 Future 状态。 */
     FutureStatus status() const noexcept { return m_status; }
-    /** @brief 返回底层错误。 */
+    /** @brief 返回底层错误。
+     * @return 底层错误常量引用；无错误时为空共享指针，调用方需按空判分支。
+     */
     const ErrorPtr& error() const noexcept { return m_error; }
 
 private:
@@ -243,6 +249,7 @@ private:
  *       都是同一个对象，因此 `Is(errA, errB)` 对两个不同的 broken promise 会
  *       返回 true。这是为避免每次 Promise 析构重复分配而做的有意设计，
  *       与 `CanceledError()` / `DeadlineExceededError()` 等哨兵错误的用法一致。
+ * @return 进程级共享的 broken-promise 错误单例；调用方只读引用，不要释放或修改。
  */
 ErrorPtr BrokenPromiseError();
 
@@ -541,7 +548,10 @@ public:
         return m_exception;
     }
 
-    /** @brief 已发布时取回终态；未发布返回 false。用于 Get 的无锁快路径。 */
+    /** @brief 已发布时取回终态；未发布返回 false。用于 Get 的无锁快路径。
+     * @param status [out] 已发布时写入终态；未发布时保持原值。
+     * @return true 表示终态已发布且 status 有效；false 表示仍在等待，调用方需继续 Wait。
+     */
     bool TryGetPublished(FutureStatus& status) const noexcept {
         const std::uint32_t word = m_word.load(std::memory_order_acquire);
         if ((word & kFuturePublishedBit) == 0) {
@@ -776,7 +786,10 @@ public:
         return m_exception;
     }
 
-    /** @brief 已发布时取回终态；未发布返回 false。用于 Get 的无锁快路径。 */
+    /** @brief 已发布时取回终态；未发布返回 false。用于 Get 的无锁快路径。
+     * @param status [out] 已发布时写入终态；未发布时保持原值。
+     * @return true 表示终态已发布且 status 有效；false 表示仍在等待，调用方需继续 Wait。
+     */
     bool TryGetPublished(FutureStatus& status) const noexcept {
         const std::uint32_t word = m_word.load(std::memory_order_acquire);
         if ((word & kFuturePublishedBit) == 0) {
@@ -987,7 +1000,9 @@ public:
         return *this;
     }
 
-    /** @brief 返回 Promise 是否持有有效共享状态。 */
+    /** @brief 返回 Promise 是否持有有效共享状态。
+     * @return true 表示持有有效共享状态；false 时所有 Set* 均返回 false、Future 为 kInvalid。
+     */
     bool valid() const noexcept { return static_cast<bool>(m_state); }
     bool Valid() const noexcept { return valid(); }
 
@@ -999,30 +1014,44 @@ public:
     template <typename U = T,
               typename = std::enable_if_t<!std::is_void_v<U>>>
     // 发布成功值；只有第一个终态写入者返回 true，后续写入返回 false。
-    /** @brief 设置非 void 结果值，仅第一次调用成功。 */
+    /** @brief 设置非 void 结果值，仅第一次调用成功。
+     * @param value [in] 结果值；移动进共享状态，之后原对象处于已移动状态。
+     * @return true 表示本次写入成为终态；false 表示状态无效或已有终态（只有首个写者成功）。
+     */
     bool SetValue(U value) {
         return m_state && m_state->SetValue(std::move(value));
     }
 
     template <typename U = T,
               typename = std::enable_if_t<std::is_void_v<U>>, int = 0>
-    /** @brief 设置 void Future 成功状态。 */
+    /** @brief 设置 void Future 成功状态。
+     * @return true 表示本次写入成为终态；false 表示状态无效或已有终态（只有首个写者成功）。
+     */
     bool SetValue() {
         return m_state && m_state->SetValue();
     }
 
     // 发布错误值；error 为空时由实现生成参数错误。
-    /** @brief 设置错误结果。 */
+    /** @brief 设置错误结果。
+     * @param error [in] 错误对象；可为空，为空时由实现生成参数错误。
+     * @return true 表示本次写入成为终态；false 表示状态无效或已有终态。
+     */
     bool SetError(ErrorPtr error) {
         return m_state && m_state->SetError(std::move(error));
     }
     // 发布异常指针；空指针会转换为错误状态。
-    /** @brief 设置异常结果。 */
+    /** @brief 设置异常结果。
+     * @param exception [in] 异常指针；可为空，为空时转换为错误状态。
+     * @return true 表示本次写入成为终态；false 表示状态无效或已有终态。
+     */
     bool SetException(std::exception_ptr exception) {
         return m_state && m_state->SetException(std::move(exception));
     }
     // 发布取消终态；error 为空时使用 CanceledError。
-    /** @brief 以取消错误完成 Promise。 */
+    /** @brief 以取消错误完成 Promise。
+     * @param error [in] 取消原因；可为空（默认 CanceledError()）。
+     * @return true 表示本次写入成为终态；false 表示状态无效或已有终态。
+     */
     bool Cancel(ErrorPtr error = {}) {
         return m_state && m_state->Cancel(std::move(error));
     }
@@ -1061,18 +1090,27 @@ public:
     /** @brief 创建无效 Future。 */
     Future() = default;
 
-    /** @brief 返回是否关联有效共享状态。 */
+    /** @brief 返回是否关联有效共享状态。
+     * @return true 表示关联有效共享状态；false 时 Wait 返回 kInvalid、GetOrThrow 抛异常。
+     */
     bool valid() const noexcept { return static_cast<bool>(m_state); }
     bool Valid() const noexcept { return valid(); }
 
     // 无限等待终态；返回 FutureStatus。
-    /** @brief 无限等待完成或 Context 取消。 */
+    /** @brief 无限等待完成或 Context 取消。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期会中断等待。
+     * @return kReady/kError/kException/kCancelled 表示已达终态，调用方按状态取值；kTimedOut/kDeadlineExceeded 表示本次等待被打断、Future 状态未变，可在业务允许时重试；kInvalid 表示对象无效。
+     */
     FutureStatus Wait(const ContextPtr& context = {}) const {
         return WaitUntil(context, std::nullopt);
     }
 
     // 最多等待 timeout；超时只影响本次等待，不改变 Future 状态。
-    /** @brief 等待相对时长。 */
+    /** @brief 等待相对时长。
+     * @param timeout [in] 相对超时；<=0 只探测当前状态，不计算 deadline、不注册回调。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期优先于本地超时。
+     * @return 语义同 Wait()：已终态返回对应状态，超时返回 kTimedOut，可据此决定是否重试。
+     */
     FutureStatus WaitFor(ContextDuration timeout,
                          const ContextPtr& context = {}) const {
         if (!m_state) {
@@ -1093,7 +1131,11 @@ public:
         return WaitUntil(context, detail::DeadlineAfter<T>(timeout));
     }
 
-    /** @brief 等待到绝对截止时间。 */
+    /** @brief 等待到绝对截止时间。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期会中断等待。
+     * @param deadline [in] 绝对截止时刻；std::nullopt 表示不设本地截止、只受 context 约束。
+     * @return 语义同 Wait()；kDeadlineExceeded 表示上游 context 到期优先于本地 deadline。
+     */
     FutureStatus WaitUntil(
         const ContextPtr& context,
         std::optional<ContextTimePoint> deadline) const {
@@ -1111,13 +1153,20 @@ public:
     }
 
     // 等待并返回值/错误/异常的结构化结果，不抛出异常。
-    /** @brief 等待并返回结构化结果。 */
+    /** @brief 等待并返回结构化结果。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期会中断等待。
+     * @return 结构化结果（status + 值/错误/异常）；不抛异常，调用方先按 status 分支再取值。
+     */
     FutureResult<T> GetResult(const ContextPtr& context = {}) const {
         return GetResultUntil(context, std::nullopt);
     }
 
     // 带相对超时取得结构化结果；超时返回 kTimedOut 或 kDeadlineExceeded。
-    /** @brief 在相对时限内等待并返回结构化结果。 */
+    /** @brief 在相对时限内等待并返回结构化结果。
+     * @param timeout [in] 相对超时；<=0 只探测当前状态。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期会中断等待。
+     * @return 结构化结果；超时返回 kTimedOut 或 kDeadlineExceeded，Future 状态不变。
+     */
     FutureResult<T> GetResultFor(ContextDuration timeout,
                                  const ContextPtr& context = {}) const {
         FutureResult<T> result;
@@ -1145,7 +1194,11 @@ public:
         return result;
     }
 
-    /** @brief 在绝对截止时间前等待并返回结构化结果。 */
+    /** @brief 在绝对截止时间前等待并返回结构化结果。
+     * @param context [in] 可为空的 ContextPtr；非空时其取消/到期会中断等待。
+     * @param deadline [in] 绝对截止时刻；std::nullopt 表示不设本地截止。
+     * @return 结构化结果；调用方先按 status 分支再取值，超时不会改变 Future 状态。
+     */
     FutureResult<T> GetResultUntil(
         const ContextPtr& context,
         std::optional<ContextTimePoint> deadline) const {

@@ -30,7 +30,10 @@ public:
     virtual ~IOBackend() = default;
     // 一个后端实例只能绑定一个 IOManager，不得跨管理器共享。
     // 后端内部拥有 poller 句柄和 token 状态，应为每个管理器创建独立实例。
-    /** @brief 初始化平台资源；error 可选输出 errno 风格错误码。 */
+    /** @brief 初始化平台资源；error 可选输出 errno 风格错误码。
+     * @param error [out] 可为 nullptr；失败时写入 errno 风格错误码，成功时不修改。
+     * @return true 表示平台资源初始化成功；false 时调用方不应继续使用该后端。
+     */
     virtual bool initialize(int* error = nullptr) noexcept = 0;
     /**
      * @brief 返回后端是否支持 interest=0 的停用注册。
@@ -43,6 +46,7 @@ public:
      * @brief 返回后端是否采用一次性就绪通知。
      * @details 一次性后端在事件返回后自动停用内核注册；IOManager 会在仍有
      *          等待者时使用 MOD 重新 arm。默认 false 保持第三方后端兼容。
+     * @return true 表示后端采用一次性就绪通知（事件返回后自动停用注册）。
      */
     virtual bool supports_one_shot() const noexcept { return false; }
     /**
@@ -54,7 +58,10 @@ public:
      */
     virtual int add_or_modify(SocketHandle fd, std::uint32_t interest,
                               std::uint64_t token, bool modify) noexcept = 0;
-    /** @brief 移除 fd 注册（SocketHandle）；目标已不存在时也返回 0。 */
+    /** @brief 移除 fd 注册（SocketHandle）；目标已不存在时也返回 0。
+     * @param fd [in] 已注册的 SocketHandle；目标不存在时也返回 0。
+     * @return 0 表示成功（含已不存在）；否则返回 errno 风格错误码。
+     */
     virtual int remove(SocketHandle fd) noexcept = 0;
     /**
      * @brief 等待就绪事件。
@@ -74,18 +81,28 @@ public:
 
 using IOBackendPtr = std::shared_ptr<IOBackend>;
 using IOBackendFactory = std::function<IOBackendPtr()>;
-/** @brief 注册命名后端；同名注册失败，注册表进程级线程安全。 */
+/** @brief 注册命名后端；同名注册失败，注册表进程级线程安全。
+ * @param name [in] 后端名称；不得为空。
+ * @param factory [in] 后端工厂；不得为空，所有权移交注册表。
+ * @return true 表示注册成功；同名已存在返回 false。
+ */
 bool RegisterBackend(std::string name, IOBackendFactory factory);
 /**
  * @brief 注销后端；只影响后续 CreateBackend。
+ * @param name [in] 要注销的后端名称；平台默认后端不可注销。
  * @return 注销成功返回 true。
  * @note **平台默认后端不可注销**：传入 `DefaultBackendName()` 返回的名字一律
  *       返回 false。默认后端是 IOManager 的启动依赖，允许注销会让后续的默认
  *       创建静默拿到空实例。
  */
 bool UnregisterBackend(const std::string& name) noexcept;
-/** @brief 创建后端实例；空名称使用默认后端。 */
+/** @brief 创建后端实例；空名称使用默认后端。
+ * @param name [in] 后端名称；空串表示平台默认后端。
+ * @return 后端实例；未知名称或工厂返回空时返回空指针，调用方需判空。
+ */
 IOBackendPtr CreateBackend(const std::string& name = {});
-/** @brief 返回默认后端名称；Linux 默认为 epoll。 */
+/** @brief 返回默认后端名称；Linux 默认为 epoll。
+ * @return 平台默认后端名称（Linux 为 "epoll"）；调用方持有返回值。
+ */
 std::string DefaultBackendName();
 }  // namespace go2cpp::io

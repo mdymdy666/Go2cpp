@@ -63,6 +63,8 @@ public:
 
     /**
      * @brief 读取最多 `capacity` 字节。
+     * @param buffer [out] 接收缓冲；capacity > 0 时不可为空。
+     * @param capacity [in] 最多读取的字节数；0 表示无操作并返回 0。
      * @return 实际读到的字节数；0 表示对端关闭或暂时无数据（调用方应重试或断开）。
      * @note 实现必须**阻塞**到至少一个字节可用或连接关闭，否则上层的同步
      *       循环会忙转。
@@ -74,6 +76,8 @@ public:
      *
      * @note `timeout_ms`：等待上限（毫秒）。`0` 表示只做一次非阻塞尝试；
      *       负数表示不限（与 `Read` 等价）。
+     * @param buffer [out] 接收缓冲；capacity > 0 时不可为空。
+     * @param capacity [in] 最多读取的字节数；0 表示无操作并返回 0。
      * @return 与 `Read` 相同：>0 读到的字节数；0 表示超时、对端关闭或暂时无数据。
      *
      * ## 为什么需要它
@@ -95,11 +99,15 @@ public:
 
     /**
      * @brief 写入全部 `length` 字节。
+     * @param data [in] 待写数据；length > 0 时不可为空。
+     * @param length [in] 待写字节数；0 表示无操作并返回 0。
      * @return 实际写入的字节数；小于 `length` 表示写失败或对端关闭。
      */
     virtual std::size_t Write(const std::uint8_t* data, std::size_t length) = 0;
 
-    /** @brief 对端是否已关闭（读侧 EOF）。 */
+    /** @brief 对端是否已关闭（读侧 EOF）。
+     * @return true 表示读侧已到 EOF（对端关闭且缓冲已读完）。
+     */
     virtual bool Closed() const noexcept { return false; }
 };
 
@@ -139,6 +147,8 @@ public:
      * step2. 取「剩余字节」与 `capacity` 的较小值；
      * step3. 逐字节拷贝并推进 `m_read_offset`（不用 memcpy 以免额外头文件）；
      * step4. 返回实际字节数；缓冲读空即返回 0（此时 `Closed()` 可能仍为假）。
+     * @param buffer [out] 接收缓冲；capacity > 0 时不可为空。
+     * @param capacity [in] 最多读取的字节数；0 表示无操作并返回 0。
      */
     std::size_t Read(std::uint8_t* buffer, std::size_t capacity) override {
         if (buffer == nullptr || capacity == 0) {
@@ -161,6 +171,9 @@ public:
      * ## 步骤
      * step1. 空指针 / 零长度 -> 返回 0，不改变 outbound；
      * step2. 追加到 `m_outbound`，返回 `length`（测试侧用 `TakeOutbound()` 取走）。
+     * @param data [in] 待写数据；length > 0 时不可为空。
+     * @param length [in] 待写字节数；0 表示无操作并返回 0。
+     * @return true 表示已推送 EOF 且入站缓冲已读完。
      */
     std::size_t Write(const std::uint8_t* data, std::size_t length) override {
         if (data == nullptr || length == 0) {
@@ -175,7 +188,9 @@ public:
         return m_eof && m_read_offset >= m_inbound.size();
     }
 
-    /** @brief 追加"对端发来"的字节。 */
+    /** @brief 追加"对端发来"的字节。
+     * @param bytes [in] 追加到入站缓冲的字节；调用方保留所有权，内部复制。
+     */
     void PushInbound(const std::vector<std::uint8_t>& bytes) {
         m_inbound.insert(m_inbound.end(), bytes.begin(), bytes.end());
     }
@@ -186,16 +201,22 @@ public:
     /** @brief 标记对端已关闭（读完后 Read 返回 0）。 */
     void MarkEof() noexcept { m_eof = true; }
 
-    /** @brief 取走本端写出的字节（清空 outbound）。 */
+    /** @brief 取走本端写出的字节（清空 outbound）。
+     * @return 取走的出站字节；调用后 outbound 清空。
+     */
     std::vector<std::uint8_t> TakeOutbound() {
         auto out = std::move(m_outbound);
         m_outbound.clear();
         return out;
     }
 
-    /** @brief 已写出的字节数（不清空）。 */
+    /** @brief 已写出的字节数（不清空）。
+     * @return 当前已写出但尚未被取走的字节数。
+     */
     std::size_t OutboundSize() const noexcept { return m_outbound.size(); }
-    /** @brief 还能读到的字节数。 */
+    /** @brief 还能读到的字节数。
+     * @return 还能读到的入站字节数。
+     */
     std::size_t InboundRemaining() const noexcept {
         return m_inbound.size() - m_read_offset;
     }

@@ -60,15 +60,38 @@ public:
     using Ptr = std::shared_ptr<Address>;
     virtual ~Address() = default;
 
-    /** @brief 从系统 sockaddr 复制出正确的地址子类。 */
+    /** @brief 从系统 sockaddr 复制出正确的地址子类。
+     * @param address [in] 系统 sockaddr 缓冲区；不得为空，仅在调用期间借用。
+     * @param length [in] 有效字节数；必须覆盖对应地址族的最小长度。
+     * @return 复制出的地址子类；长度不足或地址族不支持时返回空指针，调用方需判空。
+     */
     static Ptr Create(const sockaddr* address, socklen_t length);
-    /** @brief 解析 host:service，保留 getaddrinfo 返回的全部候选。 */
+    /** @brief 解析 host:service，保留 getaddrinfo 返回的全部候选。
+     * @param result [out] 追加写入 getaddrinfo 返回的全部候选；失败时不保证为空，调用方不应依赖其内容。
+     * @param host [in] 主机名或点分地址；不得为空。
+     * @param family [in] 地址族过滤：AF_UNSPEC（默认）、AF_INET 或 AF_INET6。
+     * @param type [in] socket 类型（如 SOCK_STREAM）；0 表示不限制。
+     * @param protocol [in] 协议号；0 表示不限制。
+     * @return true 表示解析成功并至少写入一个候选；false 表示解析失败，调用方按解析失败处理。
+     */
     static bool Lookup(std::vector<Ptr>& result, const std::string& host,
                        int family = AF_UNSPEC, int type = 0, int protocol = 0);
-    /** @brief 解析并返回第一个地址。 */
+    /** @brief 解析并返回第一个地址。
+     * @param host [in] 主机名或点分地址；不得为空。
+     * @param family [in] 地址族过滤：AF_UNSPEC（默认）、AF_INET 或 AF_INET6。
+     * @param type [in] socket 类型；0 表示不限制。
+     * @param protocol [in] 协议号；0 表示不限制。
+     * @return 第一个可用地址；解析失败时返回空指针，调用方需判空。
+     */
     static Ptr LookupAny(const std::string& host, int family = AF_UNSPEC,
                          int type = 0, int protocol = 0);
-    /** @brief 解析出 IP 地址并过滤 Unix/未知地址。 */
+    /** @brief 解析出 IP 地址并过滤 Unix/未知地址。
+     * @param host [in] 主机名或点分地址；不得为空。
+     * @param family [in] 地址族过滤：AF_UNSPEC（默认）、AF_INET 或 AF_INET6。
+     * @param type [in] socket 类型；0 表示不限制。
+     * @param protocol [in] 协议号；0 表示不限制。
+     * @return 向下转型后的 IPAddress；结果只有 Unix/未知地址或解析失败时返回空。
+     */
     static std::shared_ptr<class IPAddress> LookupAnyIPAddress(
         const std::string& host, int family = AF_UNSPEC, int type = 0,
         int protocol = 0);
@@ -79,7 +102,10 @@ public:
     virtual socklen_t addr_len() const noexcept = 0;
     virtual std::string to_string() const = 0;
 
-    /** @brief 比较地址二进制内容，便于排序和测试。 */
+    /** @brief 比较地址二进制内容，便于排序和测试。
+     * @param other [in] 参与比较的另一地址；不得为空引用。
+     * @return true 表示本地址排序在 other 之前（先比 family 再比二进制内容）。
+     */
     bool operator<(const Address& other) const noexcept;
     bool operator==(const Address& other) const noexcept;
     bool operator!=(const Address& other) const noexcept { return !(*this == other); }

@@ -89,7 +89,10 @@ enum class HpackStatus : std::uint8_t {
     kInvalidTableSize,
 };
 
-/** @brief 状态转字符串。 */
+/** @brief 状态转字符串。
+ * @param status [in] 任意 HPACK 状态值（含越界值，不会触发 UB）。
+ * @return 静态字符串（进程生命周期有效、不需释放）；未知值返回 "unknown"。
+ */
 const char* ToString(HpackStatus status) noexcept;
 
 /**
@@ -121,23 +124,31 @@ HpackStatus EncodeInteger(std::uint64_t value, unsigned prefix_bits,
                           std::uint8_t first_byte_high_bits, std::uint8_t* out,
                           std::size_t out_length, std::size_t* written) noexcept;
 
-/** @brief 静态表条目数（61）。 */
+/** @brief 静态表条目数（61）。
+ * @return 静态表条目数（RFC 7541 固定 61）。
+ */
 std::size_t StaticTableSize() noexcept;
 
 /**
  * @brief 取静态表条目（**1-based**，与 HPACK 索引一致）。
+ * @param index [in] 1-based 索引，合法范围 [1, StaticTableSize()]；0 或越界返回 nullptr。
  * @return 索引在 [1, StaticTableSize()] 内返回条目，否则返回 nullptr。
  */
 const HeaderField* StaticTableEntry(std::size_t index) noexcept;
 
 /**
  * @brief 在静态表里查找完全匹配（name+value）的索引；找不到返回 0。
+ * @param name [in] 头名。
+ * @param value [in] 头值。
+ * @return 完全匹配（name+value）的 1-based 索引；找不到返回 0。
  */
 std::size_t FindStaticIndex(const std::string& name,
                             const std::string& value) noexcept;
 
 /**
  * @brief 在静态表里查找 name 匹配的索引；找不到返回 0。
+ * @param name [in] 头名。
+ * @return name 匹配的最小 1-based 索引；找不到返回 0。
  */
 std::size_t FindStaticNameIndex(const std::string& name) noexcept;
 
@@ -160,7 +171,9 @@ class DynamicTable final {
 public:
     explicit DynamicTable(std::size_t max_size = 4096) noexcept;
 
-    /** @brief 设置上限；若当前大小超限会立即逐出。 */
+    /** @brief 设置上限；若当前大小超限会立即逐出。
+     * @param max_size [in] 新上限（字节）；小于当前大小时立即按 FIFO 逐出直到满足。
+     */
     void SetMaxSize(std::size_t max_size) noexcept;
 
     std::size_t MaxSize() const noexcept { return m_max_size; }
@@ -171,12 +184,15 @@ public:
 
     /**
      * @brief 插入一个新条目到表首（HPACK 索引 62 对应最新条目）。
+     * @param name [in] 头名；内部拷贝，调用方保留所有权。
+     * @param value [in] 头值；内部拷贝，调用方保留所有权。
      * @return 插入后是否留下（条目本身大于上限时不插入，返回 false）。
      */
     bool Add(std::string name, std::string value);
 
     /**
      * @brief 按**动态表相对索引**取条目（1 表示最新插入的）。
+     * @param relative_index [in] 动态表相对索引（1 = 最新插入）；0 或越界返回 nullptr。
      * @return 越界返回 nullptr。
      */
     const HeaderField* Get(std::size_t relative_index) const noexcept;
@@ -187,6 +203,9 @@ public:
      *          相对索引由 `序号` 与当前计数器直接推出，不需要扫描。
      *          这一点很关键 —— 最初用线性扫描实现，压测显示连接复用场景
      *          吞吐下降 36%（每个 header 字段都要扫最多 100 个条目）。
+     * @param name [in] 头名。
+     * @param value [in] 头值。
+     * @return 完全匹配的相对索引；找不到返回 0。
      */
     std::size_t FindRelative(const std::string& name,
                              const std::string& value) const noexcept;
@@ -241,10 +260,14 @@ public:
                             std::vector<HeaderField>* out,
                             std::string* error = nullptr);
 
-    /** @brief 设置动态表上限（来自 SETTINGS）。 */
+    /** @brief 设置动态表上限（来自 SETTINGS）。
+     * @param max_size [in] 新的动态表上限（字节），来自对端 SETTINGS。
+     */
     void SetMaxTableSize(std::size_t max_size) noexcept;
 
-    /** @brief 当前动态表（只读）。 */
+    /** @brief 当前动态表（只读）。
+     * @return 当前动态表的只读引用；生命周期同所属 Decoder。
+     */
     const DynamicTable& Table() const noexcept { return m_table; }
 
 private:
@@ -276,13 +299,18 @@ public:
      * @brief 编码一组 header 字段。
      * @param fields 待编码字段（顺序保留）。
      * @param out 追加写入的字节。
+     * @param error [out] 可为 nullptr；失败时写入可读原因，成功时不修改。
      * @return 状态。
      */
     HpackStatus EncodeBlock(const std::vector<HeaderField>& fields,
                             std::vector<std::uint8_t>* out,
                             std::string* error = nullptr);
 
-    /** @brief 追加一条动态表大小更新（§6.3）；通常在块首发送。 */
+    /** @brief 追加一条动态表大小更新（§6.3）；通常在块首发送。
+     * @param new_size [in] 新的表大小上限（字节）。
+     * @param out [in,out] 追加写入的目标缓冲；不得为空。
+     * @return 编码状态；成功时 out 追加 1~2 字节的表大小更新指令。
+     */
     HpackStatus AppendTableSizeUpdate(std::size_t new_size,
                                       std::vector<std::uint8_t>* out);
 
@@ -296,6 +324,7 @@ public:
      *            会因索引越界以 COMPRESSION_ERROR 断连（真实互通故障）。
      *            需要扩容时调用方应调用 `AppendTableSizeUpdate()`，由它同时
      *            写更新字节并推进本地表上限。
+     * @param max_size [in] 对端愿意接收的动态表上限（字节）；收缩立即生效，扩容不自动发送更新。
      */
     void SetTableSize(std::size_t max_size) noexcept {
         m_settings_max = max_size;
@@ -304,13 +333,18 @@ public:
         }
     }
 
-    /** @brief 当前动态表（只读，便于测试断言）。 */
+    /** @brief 当前动态表（只读，便于测试断言）。
+     * @return 当前动态表的只读引用；生命周期同所属 Encoder。
+     */
     const DynamicTable& Table() const noexcept { return m_table; }
 
     /**
      * @brief 在动态表里查找完全匹配（name+value）的 HPACK 索引；找不到返回 0。
      * @details 返回的是可以直接写入「索引字段」的完整索引（62 起）。
      *          复杂度 O(表内条目数)，通常 < 100，远小于重发完整字符串的代价。
+     * @param name [in] 头名。
+     * @param value [in] 头值。
+     * @return 可直接写入索引字段的完整 HPACK 索引（>=62）；找不到返回 0。
      */
     std::size_t FindDynamicIndex(const std::string& name,
                                  const std::string& value) const noexcept;

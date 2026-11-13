@@ -261,9 +261,13 @@ struct FiberResumeResult {
     std::exception_ptr failure;
     FiberContextSnapshot context_snapshot;
 
-    /** @brief 返回 Fiber 是否正常完成。 */
+    /** @brief 返回 Fiber 是否正常完成。
+     * @return true 表示状态为 Completed（主体正常返回、无异常）。
+     */
     bool completed() const noexcept { return state == FiberState::Completed; }
-    /** @brief 返回 Fiber 是否以异常失败。 */
+    /** @brief 返回 Fiber 是否以异常失败。
+     * @return true 表示状态为 Failed（异常已保存到 failure()）。
+     */
     bool failed() const noexcept { return state == FiberState::Failed; }
 };
 
@@ -295,6 +299,7 @@ public:
      *
      *          需要不同容量的调用方通过构造参数 `stack_size` 或
      *          `SchedulerConfig::fiber_stack_size` 覆盖。
+     * @return 默认用户栈字节数（131072 = 128 KiB）；直接构造与调度器默认配置共用此值。
      */
     static constexpr std::size_t DefaultStackSize() noexcept {
         return 128U * 1024U;
@@ -302,7 +307,9 @@ public:
 
     // 可变长栈的默认虚拟地址预留量。每个 Fiber 只在栈顶提交初始可用量，
     // 其余页保持 PROT_NONE，由 SIGSEGV handler 按需 mprotect 增长。
-    /** @brief 返回默认预留的虚拟栈空间（字节）。 */
+    /** @brief 返回默认预留的虚拟栈空间（字节）。
+     * @return 默认可增长栈预留字节数（8 MiB）；只是虚拟地址预留，不实际提交物理页。
+     */
     static constexpr std::size_t DefaultStackReserveSize() noexcept {
         return 8U * 1024U * 1024U;
     }
@@ -326,7 +333,14 @@ public:
     // 从调度器所属 M 的 FiberBin 获取或新建 Fiber。function 为新的主体，
     // stack_size 为栈容量，bin_capacity 为回收池上限；返回拥有唯一所有权
     // 的 Fiber 指针。
-    /** @brief 从当前 M 的缓存获取或创建 Fiber。 */
+    /** @brief 从当前 M 的缓存获取或创建 Fiber。
+     * @param function [in] 主体回调；不得为空，所有权移交给新 Fiber。
+     * @param stack_size [in] 初始提交栈字节数；0 或非法值由实现归一化为 DefaultStackSize()。
+     * @param bin_capacity [in] 每档回收池容量上限（个数）；0 表示不缓存，默认 32。
+     * @param stack_reserve_size [in] 可增长栈预留虚拟空间字节数；0 表示用 DefaultStackReserveSize()。
+     * @param stack_growable [in] true 允许按需增长；false 退化为固定栈。
+     * @return 拥有唯一所有权的 Fiber；非空，调用方必须交还 RecycleForScheduler 或销毁。
+     */
     static std::unique_ptr<Fiber> AcquireForScheduler(
         Function function, std::size_t stack_size,
         std::size_t bin_capacity = 32U,
@@ -334,7 +348,10 @@ public:
         bool stack_growable = true);
     // 把已终态且上下文已释放的 Fiber 放回当前 M 的缓存。fiber 为空或
     // 不满足回收条件时会安全丢弃；bin_capacity 是缓存上限。
-    /** @brief 将完成或失败的 Fiber 放回当前 M 缓存。 */
+    /** @brief 将完成或失败的 Fiber 放回当前 M 缓存。
+     * @param fiber [in] 所有权移交；可为空，空或不满足回收条件时安全丢弃并释放。
+     * @param bin_capacity [in] 回收池上限；超出上限的 Fiber 直接销毁，默认 32。
+     */
     static void RecycleForScheduler(std::unique_ptr<Fiber> fiber,
                                     std::size_t bin_capacity = 32U) noexcept;
     // 析构会请求取消并等待 Fiber 自然返回。Ready Fiber 会跳过主体；
@@ -363,7 +380,9 @@ public:
     // 调度器内部的快速恢复入口。G 已经由 Scheduler 串行化 resume，首次
     // 进入仍校验父级，后续恢复跳过重复的父链元数据锁；普通用户必须使用
     // resume()，以保留严格的调用者校验。
-    /** @brief Scheduler 内部恢复入口，校验父子 Fiber 链。 */
+    /** @brief Scheduler 内部恢复入口，校验父子 Fiber 链。
+     * @return true 表示恢复请求被接受（已运行到挂起或完成）；false 表示状态非法或正被并发恢复。
+     */
     bool resume_from_scheduler() noexcept;
     // 与 resume 相同，但返回显式状态和失败时的调用链快照，适合父 Fiber
     // 按 try/catch 风格决定继续、转换错误或向上报告。
@@ -371,30 +390,42 @@ public:
 
     // 挂起当前运行中的 Fiber。若当前线程不在 Fiber 中，或 reason 为 None，
     // 返回 false；下一次 resume() 后从调用点继续执行。
-    /** @brief 当前 Fiber 主动挂起并返回调度器。 */
+    /** @brief 当前 Fiber 主动挂起并返回调度器。
+     * @param reason [in] 挂起原因；写入诊断状态，默认 Yield。
+     * @return true 表示已恢复并继续执行；false 表示当前不在 Fiber 上下文，调用方须回退到普通调度路径。
+     */
     static bool Suspend(SuspendReason reason = SuspendReason::Yield) noexcept;
     // Scheduler 后端专用入口。当前实现与 Suspend 使用同一安全的上下文
     // 切换路径；独立出来是为了让 scheduler 在切换前先提交 G 的 park/
     // yield 状态，并在后续版本中沿嵌套 Fiber 父链传播唤醒。
-    /** @brief Scheduler 专用挂起入口。 */
+    /** @brief Scheduler 专用挂起入口。
+     * @param reason [in] 挂起原因；默认 Park，供调度器在切换前提交 G 状态。
+     * @return 同 Suspend：恢复后 true，不在 Fiber 上下文 false；仅供调度器调用。
+     */
     static bool SuspendForScheduler(
         SuspendReason reason = SuspendReason::Park) noexcept;
     /** @brief 返回当前线程正在执行的 Fiber。 */
     static Fiber* Current() noexcept;
-    /** @brief 返回当前 Fiber 是否收到取消请求。 */
+    /** @brief 返回当前 Fiber 是否收到取消请求。
+     * @return true 表示当前 Fiber 收到取消请求；不在 Fiber 上下文中返回 false。
+     */
     static bool CancellationRequested() noexcept;
 
     // 返回当前线程的执行上下文。没有运行 Fiber 时返回该线程的
     // main_fiber 帧；main_fiber 只是上下文根，不是可 resume 的 Fiber。
     /** @brief 返回当前 Fiber 栈顶上下文帧。 */
     static FiberContextFrame CurrentContext();
-    /** @brief 返回从 main_fiber 到当前 Fiber 的上下文链。 */
+    /** @brief 返回从 main_fiber 到当前 Fiber 的上下文链。
+     * @return 从 main_fiber 到当前 Fiber 的上下文链快照；不在 Fiber 中时只含根帧。
+     */
     static FiberContextSnapshot CurrentContextSnapshot();
 
     // 调度器在进入 worker 任务前可把 M/P/G 标识发布到当前线程的
     // main_fiber。Fiber resume 时会继承调用者的绑定，迁移到另一个线程
     // 后也会重新记录该线程的实际绑定。
-    /** @brief 记录当前 Fiber 所在 Scheduler/M/P 绑定。 */
+    /** @brief 记录当前 Fiber 所在 Scheduler/M/P 绑定。
+     * @param binding [in] 要发布的 Scheduler/M/P/G 绑定元数据；按值复制、不转移所有权。
+     */
     static void BindCurrentExecution(
         FiberExecutionBinding binding) noexcept;
     // Scheduler/Task 的取消是协作式的。该函数设置 Fiber 本地标记，主体在
@@ -411,9 +442,13 @@ public:
     // 留在同一个 CPU 的缓存里。这里只暴露只读观测接口，投递策略由
     // Scheduler 决定；Fiber 模块不依赖 Scheduler 类型（M 用 uint64 表达）。
 
-    /** @brief 返回最近一次运行所在的 M；0 表示尚未在受管 M 上运行。 */
+    /** @brief 返回最近一次运行所在的 M；0 表示尚未在受管 M 上运行。
+     * @return 最近一次运行所在 M 的 id；0 表示尚未在受管 M 上运行。
+     */
     std::uint64_t preferred_machine() const noexcept;
-    /** @brief 返回最近一次运行所在的 P（诊断用；0 表示未知）。 */
+    /** @brief 返回最近一次运行所在的 P（诊断用；0 表示未知）。
+     * @return 最近一次运行所在 P 的 id（仅诊断用）；0 表示未知。
+     */
     std::uint64_t preferred_processor() const noexcept;
     /**
      * @brief 把当前 Fiber 固定到当前 M（等价 Go 的 `runtime.LockOSThread`）。
@@ -433,15 +468,26 @@ public:
     static std::uint64_t LockToCurrentM() noexcept;
     /** @brief 解除当前 Fiber 的 M 绑定。@return 之前是否处于绑定状态。 */
     static bool UnlockFromM() noexcept;
-    /** @brief 返回当前 Fiber 的绑定 M；未绑定返回 0。 */
+    /** @brief 返回当前 Fiber 的绑定 M；未绑定返回 0。
+     * @return 当前 Fiber 绑定的 M id；不在受管 G 中或未绑定时返回 0。
+     */
     static std::uint64_t CurrentLockedMachine() noexcept;
-    /** @brief 返回本 Fiber 的绑定 M；未绑定返回 0。 */
+    /** @brief 返回本 Fiber 的绑定 M；未绑定返回 0。
+     * @return 本 Fiber 绑定的 M id；未绑定返回 0。
+     */
     std::uint64_t locked_machine() const noexcept;
-    /** @brief 把本 Fiber 绑定到指定 M（0 表示解除）；供调度器同步使用。 */
+    /** @brief 把本 Fiber 绑定到指定 M（0 表示解除）；供调度器同步使用。
+     * @param machine_id [in] 目标 M 的 id；0 表示解除绑定。
+     * @return true 表示绑定状态已更新；false 表示 Fiber 已终结或 id 非法。
+     */
     bool lock_to_machine(std::uint64_t machine_id) noexcept;
-    /** @brief 本 Fiber 发生「跨 M 恢复」的累计次数（诊断）。 */
+    /** @brief 本 Fiber 发生「跨 M 恢复」的累计次数（诊断）。
+     * @return 跨 M 恢复的累计次数；同 M 恢复不计入。
+     */
     std::uint64_t affinity_migrations() const noexcept;
-    /** @brief 本 Fiber 发生「同 M 恢复」的累计次数（诊断）。 */
+    /** @brief 本 Fiber 发生「同 M 恢复」的累计次数（诊断）。
+     * @return 同 M 恢复的累计次数。
+     */
     std::uint64_t affinity_hits() const noexcept;
 
     // 查询当前状态；返回 FiberState 枚举值。
@@ -451,19 +497,27 @@ public:
     /** @brief 返回最近一次挂起原因。 */
     SuspendReason suspend_reason() const noexcept;
     // 返回 Fiber 捕获的异常；没有异常时返回空 exception_ptr。
-    /** @brief 返回 Fiber 失败时保存的异常。 */
+    /** @brief 返回 Fiber 失败时保存的异常。
+     * @return 失败时保存的异常指针；未失败或尚未完成时为空。
+     */
     std::exception_ptr failure() const;
     // 返回实际保留的栈容量（字节）。
-    /** @brief 返回实际栈容量（字节）。 */
+    /** @brief 返回实际栈容量（字节）。
+     * @return 实际保留的栈容量（字节）；可增长栈返回承诺的可用上限。
+     */
     std::size_t stack_size() const noexcept;
 
     // Fiber 的唯一调试编号。编号只在当前进程内有意义，不复用。
-    /** @brief 返回 Fiber 唯一 ID。 */
+    /** @brief 返回 Fiber 唯一 ID。
+     * @return 进程内唯一的 Fiber 编号；不复用，仅用于调试与诊断。
+     */
     std::uint64_t id() const noexcept;
     // 析构等待 resume 权超时、被迫把 Impl 移入隔离区（不立即释放）的
     // 累计次数。正常路径恒为 0；非 0 表示调用方违反了「owner 长于所有
     // resume()」的契约。单调递增，适合测试断言与退出诊断。
-    /** @brief 返回析构等待 resume 权超时后隔离 Impl 的累计次数。 */
+    /** @brief 返回析构等待 resume 权超时后隔离 Impl 的累计次数。
+     * @return 析构等待 resume 权超时后隔离 Impl 的累计次数；正常路径恒为 0，单调递增。
+     */
     static std::uint64_t DestroyTimeoutCount() noexcept;
     // 返回本 Fiber 的调试帧；调用方不需要持有 Fiber 内部锁。
     /** @brief 返回当前 Fiber 调试帧。 */
@@ -483,18 +537,24 @@ public:
     // 返回从本 Fiber 向上追溯的逻辑调用链。Fiber 被迁移或挂起后仍
     // 保留首次进入时的父级关系；父对象结束后由共享记录保留
     // alive=false 的墓碑帧。墓碑只用于观测、取消和诊断，不能恢复已销毁的父栈。
-    /** @brief 返回父级到当前 Fiber 的调试帧链。 */
+    /** @brief 返回父级到当前 Fiber 的调试帧链。
+     * @return 父级到当前 Fiber 的调试帧链；调用方不需要持有 Fiber 内部锁。
+     */
     FiberContextSnapshot context_snapshot() const;
     FiberContextSnapshot ContextSnapshot() const { return context_snapshot(); }
     // 当前/最近一次 resume 所使用的调度器绑定。该值只是不拥有的
     // 元数据，不能用于延长 Scheduler 或 Task 的生命周期。
     /** @brief 读取最近一次执行绑定。 */
     FiberExecutionBinding execution_binding() const noexcept;
-    /** @brief 设置执行绑定元数据。 */
+    /** @brief 设置执行绑定元数据。
+     * @param binding [in] 执行绑定元数据；按值复制，调用方保留所有权。
+     */
     void bind_execution(FiberExecutionBinding binding) noexcept;
     // 逻辑嵌套深度。线程 main_fiber 深度为 0，首次从它进入的 Fiber
     // 深度为 1。
-    /** @brief 返回 Fiber 在嵌套链中的深度。 */
+    /** @brief 返回 Fiber 在嵌套链中的深度。
+     * @return 嵌套深度；线程 main_fiber 为 0，首次从它进入的 Fiber 为 1。
+     */
     std::size_t nesting_depth() const noexcept;
 
 #if defined(GO2CPP_MIGRATION_API) && GO2CPP_MIGRATION_API
@@ -555,7 +615,9 @@ public:
     /** @brief 内部接口：注销迁移等待登记。 */
     void EndMigrationWait() noexcept;
 #else
-    /** @brief 返回当前构建是否包含迁移 API。 */
+    /** @brief 返回当前构建是否包含迁移 API。
+     * @return true 表示当前构建包含迁移 API；本实现恒返回 false。
+     */
     static bool MigrationApiEnabled() noexcept { return false; }
 #endif
 

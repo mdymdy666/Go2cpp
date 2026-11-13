@@ -103,9 +103,11 @@ public:
      * @details 默认开启。关闭只用于「修复前行为」的对比实验与回归定位；
      *          生产路径不应关闭——不关 Nagle 时小包往返会被延迟 ACK 压成
      *          约 40ms（见 `docs/reports/2026-10-31-http-perf.md` 第 6.1 节）。
+     * @param enabled [in] true 让新 accept 的 TCP 连接默认开 TCP_NODELAY；false 关闭，仅用于对比实验与回归定位。
      */
     static void SetTcpNoDelayDefault(bool enabled) noexcept;
     /// @brief 查询 `accept()` 是否自动开启 `TCP_NODELAY`（默认 true）。
+    /// @return 当前进程级默认值；默认 true，只影响之后 accept 的新连接。
     static bool TcpNoDelayDefault() noexcept;
     ~Socket();
 
@@ -117,6 +119,7 @@ public:
      *       取到之后若发生 `close()` 或 fd 复用，该值即失效（ABA）。库内部的
      *       读写、accept、connect、选项查询与地址查询都会自行固定 fd，
      *       **调用方不应跨操作持有本返回值**。
+     * @return 瞬时 fd 值；仅在本次调用瞬间有效，调用方不得跨操作持有，也不得据此 close。
      */
     SocketHandle fd() const noexcept;
     int family() const noexcept { return m_family; }
@@ -143,9 +146,13 @@ public:
      * @brief 关闭 Socket，并等待在途操作退出。
      * @details 当前上下文无法 park 时返回 false，最终关闭交由最后一个
      *          在途操作完成，避免 fd 泄漏。
+     * @return true 表示已关闭并等到在途操作退出；false 表示当前上下文无法 park，最终关闭交由最后一个在途操作完成（不会泄漏 fd）。
      */
     bool close() noexcept;
-    /** @brief 半关闭连接，how 取 SHUT_RD/SHUT_WR/SHUT_RDWR。 */
+    /** @brief 半关闭连接，how 取 SHUT_RD/SHUT_WR/SHUT_RDWR。
+     * @param how [in] SHUT_RD、SHUT_WR 或 SHUT_RDWR。
+     * @return true 表示半关闭成功；false 表示系统调用失败（errno 可查）或 socket 已关闭。
+     */
     bool shutdown(int how) noexcept;
 
     /**
@@ -319,18 +326,26 @@ public:
      */
     bool set_send_timeout(Duration timeout);
     /// @brief 清除读超时（等价于 `set_recv_timeout(Duration::max())`）。
+    /// @return 同 set_recv_timeout(Duration::max())：true 表示已恢复无限等待，false 表示 socket 已关闭。
     bool clear_recv_timeout() { return set_recv_timeout(Duration::max()); }
     /// @brief 清除写超时（等价于 `set_send_timeout(Duration::max())`）。
+    /// @return 同 set_send_timeout(Duration::max())：true 表示已恢复无限等待，false 表示 socket 已关闭。
     bool clear_send_timeout() { return set_send_timeout(Duration::max()); }
     /// @brief 当前默认读超时；`Duration::max()` 表示无限。
+    /// @return 当前默认读超时；Duration::max() 表示无限等待。
     Duration recv_timeout() const noexcept;
     /// @brief 当前默认写超时；`Duration::max()` 表示无限。
+    /// @return 当前默认写超时；Duration::max() 表示无限等待。
     Duration send_timeout() const noexcept;
     bool set_option(int level, int option, const void* value, socklen_t length);
     bool get_option(int level, int option, void* value, socklen_t* length) const;
-    /** @brief 跨线程取消当前读等待；成功表示取消代际已发布。 */
+    /** @brief 跨线程取消当前读等待；成功表示取消代际已发布。
+     * @return true 表示取消代际已发布、正在进行的读会被唤醒；false 表示当前没有等待者或 socket 已关闭。
+     */
     bool cancel_read() noexcept;
-    /** @brief 跨线程取消当前写等待；成功表示取消代际已发布。 */
+    /** @brief 跨线程取消当前写等待；成功表示取消代际已发布。
+     * @return true 表示取消代际已发布、正在进行的写会被唤醒；false 表示当前没有等待者或 socket 已关闭。
+     */
     bool cancel_write() noexcept;
 
 private:

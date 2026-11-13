@@ -100,9 +100,16 @@ struct Event {
     /// 重连建议（毫秒）；encode() 写 retry 字段，Parser 保留最近值。
     std::optional<std::uint64_t> retry_ms;
 
-    /** @brief 校验事件字段；失败时写入可读原因。 */
+    /** @brief 校验事件字段；失败时写入可读原因。
+     * @param reason [out] 可为 nullptr；失败时写入可读原因，成功时不修改。
+     * @return true 表示事件字段合法；false 表示字段含非法换行或超出限制。
+     */
     bool valid(std::string* reason = nullptr) const;
-    /** @brief 编码成以空行结尾的 SSE 事件；失败时返回错误结果。 */
+    /** @brief 编码成以空行结尾的 SSE 事件；失败时返回错误结果。
+     * @param output [out] 成功时追加写入编码后的事件（含结尾空行）；失败时不保证内容。
+     * @param max_bytes [in] 编码上限（字节）；0 表示不限。
+     * @return ok() 为 true 时 output 有效；失败时 error 说明原因（字段非法/超出上限）。
+     */
     Result encode(std::string& output, std::size_t max_bytes = 0) const;
 };
 
@@ -193,9 +200,13 @@ public:
      * step3. `dispatch()` 派发最后一个事件（无 data 时只更新 last_event_id）。
      */
     Result finish(std::vector<Event>& events);
-    /** @brief 返回最近一次 retry 字段建议。 */
+    /** @brief 返回最近一次 retry 字段建议。
+     * @return 最近一次 retry 字段建议的毫秒数；未收到时为 std::nullopt。
+     */
     std::optional<std::uint64_t> retry_after() const noexcept { return m_retry_after; }
-    /** @brief 返回服务器最近发送的事件 ID，供重连时填入 Last-Event-ID。 */
+    /** @brief 返回服务器最近发送的事件 ID，供重连时填入 Last-Event-ID。
+     * @return 服务器最近发送的事件 ID 常量引用；未收到时为空串，重连时填入 Last-Event-ID。
+     */
     const std::string& last_event_id() const noexcept { return m_last_event_id; }
     const ParserLimits& limits() const noexcept { return m_limits; }
 
@@ -274,11 +285,19 @@ public:
 
     /** @brief 发送 200 和 text/event-stream 响应头。 */
     Result start();
-    /** @brief 编码并发送一条事件，失败后流进入 Failed。 */
+    /** @brief 编码并发送一条事件，失败后流进入 Failed。
+     * @param event [in] 待发送事件；编码失败时不写出任何字节。
+     * @return ok() 表示已整条写出；失败时流进入 Failed，后续调用直接返回错误。
+     */
     Result send(const Event& event);
-    /** @brief 发送 SSE 注释，默认内容为 heartbeat。 */
+    /** @brief 发送 SSE 注释，默认内容为 heartbeat。
+     * @param text [in] 注释内容（不得含换行）；默认 "heartbeat"。
+     * @return ok() 表示已写出；失败时流进入 Failed。
+     */
     Result comment(std::string_view text = "heartbeat");
-    /** @brief 到达心跳时间时发送注释，否则不写入任何字节。 */
+    /** @brief 到达心跳时间时发送注释，否则不写入任何字节。
+     * @return ok() 表示本次成功（无论是否到达心跳时间）；未到时间时不会写入任何字节。
+     */
     Result tick();
     /**
      * @brief 发送 chunked 终止块。
@@ -324,9 +343,15 @@ private:
     DoneSignal::CallbackId m_callback_id{0};
 };
 
-/** @brief 设置 SSE 响应的标准头；不会写 body 或提交 socket。 */
+/** @brief 设置 SSE 响应的标准头；不会写 body 或提交 socket。
+ * @param response [in,out] 目标响应；不得为空。
+ * @param add_accel_buffering_header [in] true 时添加 X-Accel-Buffering: no（默认 true）。
+ */
 void PrepareResponse(http::Response& response, bool add_accel_buffering_header = true);
-/** @brief 读取请求中的 Last-Event-ID；非法换行会返回空字符串。 */
+/** @brief 读取请求中的 Last-Event-ID；非法换行会返回空字符串。
+ * @param request [in] 已解析的请求。
+ * @return Last-Event-ID 的值；头缺失或含非法换行时返回空字符串。
+ */
 std::string LastEventId(const http::Request& request);
 
 }  // namespace go2cpp::sse
