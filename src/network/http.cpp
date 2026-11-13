@@ -1050,6 +1050,91 @@ bool ResponseWriter::close() {
 
 namespace {
 
+/// 关闭文件描述符的跨平台封装：FileBody 析构与 StaticFiles 的失败路径共用。
+void close_file_descriptor(int fd) noexcept {
+    if (fd < 0) return;
+#if defined(_WIN32)
+    (void)::_close(fd);
+#else
+    (void)::close(fd);
+#endif
+}
+
+/// 以只读方式打开静态文件：`O_CLOEXEC` 防 fd 泄漏给子进程；`O_NOATIME`
+/// 避免每次请求都更新 atime（需文件 owner 或 CAP_FOWNER，EPERM 时回退）；
+/// `O_NONBLOCK` 让 FIFO/设备节点立即返回而不是阻塞在 open 上——非普通文件
+/// 随后会被 `S_ISREG` 判掉，普通文件的读取不受该标志影响。
+int open_file_for_read(const char* path) noexcept {
+#if defined(_WIN32)
+    return ::_open(path, _O_RDONLY | _O_NOINHERIT);
+#else
+#if defined(O_NOATIME)
+    int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOATIME | O_NONBLOCK);
+    if (fd < 0 && (errno == EPERM || errno == EINVAL)) {
+        fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    }
+    return fd;
+#else
+    return ::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+#endif
+#endif
+}
+
+/// 从 fd 的 offset 处读满 size 字节；短读（并发截断）返回 false。
+/// @note 只用于小文件内联读取（size <= kInlineFileBytes）。
+bool read_file_at(int fd, char* data, std::size_t size, std::uint64_t offset) {
+    std::size_t done = 0;
+#if defined(_WIN32)
+    if (::_lseeki64(fd, static_cast<__int64>(offset), SEEK_SET) !=
+        static_cast<__int64>(offset)) {
+        return false;
+    }
+#endif
+    while (done < size) {
+#if defined(_WIN32)
+        const int got = ::_read(fd, data + done,
+                                static_cast<unsigned>(size - done));
+#else
+        const ssize_t got = ::pread(fd, data + done, size - done,
+                                    static_cast<off_t>(offset + done));
+#endif
+        if (got > 0) {
+            done += static_cast<std::size_t>(got);
+            continue;
+        }
+        if (got < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
+}
+
+/// 局部 fd 守卫：serve() 任一提前 return（304/416/超限）都关闭 fd；
+/// 正常路径用 release() 把所有权转交给 FileBody，不必逐条错误分支手写 close。
+struct ScopedFileDescriptor {
+    int fd{-1};
+    ScopedFileDescriptor() = default;
+    explicit ScopedFileDescriptor(int value) : fd(value) {}
+    ~ScopedFileDescriptor() { close_file_descriptor(fd); }
+    ScopedFileDescriptor(const ScopedFileDescriptor&) = delete;
+    ScopedFileDescriptor& operator=(const ScopedFileDescriptor&) = delete;
+    /// 关闭当前 fd 并换成 value（默认 -1）。
+    void reset(int value = -1) noexcept {
+        if (fd >= 0) close_file_descriptor(fd);
+        fd = value;
+    }
+    /// 放弃所有权：返回 fd 并把内部置 -1。
+    int release() noexcept {
+        const int value = fd;
+        fd = -1;
+        return value;
+    }
+};
+
+/// 小于等于此长度的文件体读进用户态、与响应头合成一次提交：1 KiB 档的
+/// sendfile 是「头 write + 文件 sendfile」两次提交（两个 TCP 段），内联读取
+/// 反而少 1 次系统调用与 1 个段；更大则走 sendfile 零拷贝。
+constexpr std::uint64_t kInlineFileBytes = 16 * 1024;
+
 /// 计算距绝对 deadline 的剩余预算（毫秒，向下取整）。
 /// 已过期或不足 1ms 返回 Duration(0)——Socket 把它解释为「不再等待」。
 net::Socket::Duration budget_left(std::chrono::steady_clock::time_point deadline) {
@@ -1077,19 +1162,16 @@ net::Socket::Duration sanitize_timeout(net::Socket::Duration value,
     return fallback;
 }
 
-/// 文件体发送：open + sendfile 循环；返回 false 表示连接已不可继续。
+/// 文件体发送：sendfile 循环；返回 false 表示连接已不可继续。
 /// @param timeout [in] 整个文件体的发送总预算；按绝对 deadline 计算，
 ///        整个循环共用一份预算（不是每段重置），过期即失败。
-/// @note `Socket::send_file` 内部已处理 EINTR/EAGAIN 与部分写，这里只累计进度。
+/// @note `serve()` 已经 open + fstat 过：优先复用 `file.descriptor`，省掉
+///        第二次路径解析；借用的 fd 由 FileBody 析构关闭，只有自开时才关。
 bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
                     net::Socket::Duration timeout) {
     if (file.length == 0) return true;
-#if defined(_WIN32)
-    // Windows 的 C 运行库没有 O_CLOEXEC；等价语义是 _O_NOINHERIT（句柄不继承）。
-    const int fd = ::_open(file.path.c_str(), _O_RDONLY | _O_NOINHERIT);
-#else
-    const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC);
-#endif
+    const bool owned = file.descriptor < 0;
+    const int fd = owned ? open_file_for_read(file.path.c_str()) : file.descriptor;
     if (fd == -1) return false;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     off_t offset = static_cast<off_t>(file.offset);
@@ -1109,11 +1191,7 @@ bool send_file_body(const net::Socket::Ptr& socket, const FileBody& file,
         }
         remaining -= static_cast<std::uint64_t>(written.transferred);
     }
-#if defined(_WIN32)
-    (void)::_close(fd);
-#else
-    (void)::close(fd);
-#endif
+    if (owned) close_file_descriptor(fd);
     return ok;
 }
 
@@ -1464,7 +1542,33 @@ const Handler* Router::match(Method method, std::string_view path,
 }
 
 // ---------------------------------------------------------------------------
-// StaticFiles：open + sendfile + Range/304/HEAD
+// FileBody：fd 所有权 + 可移动（shared_ptr 管理，禁止拷贝避免 double close）
+// ---------------------------------------------------------------------------
+
+FileBody::~FileBody() { close_file_descriptor(descriptor); }
+
+FileBody::FileBody(FileBody&& other) noexcept
+    : path(std::move(other.path)),
+      offset(other.offset),
+      length(other.length),
+      descriptor(other.descriptor) {
+    other.descriptor = -1;
+}
+
+FileBody& FileBody::operator=(FileBody&& other) noexcept {
+    if (this != &other) {
+        close_file_descriptor(descriptor);
+        path = std::move(other.path);
+        offset = other.offset;
+        length = other.length;
+        descriptor = other.descriptor;
+        other.descriptor = -1;
+    }
+    return *this;
+}
+
+// ---------------------------------------------------------------------------
+// StaticFiles：open + fstat +（小文件内联 / 大文件 sendfile）+ Range/304/HEAD
 // ---------------------------------------------------------------------------
 
 StaticFiles::StaticFiles(StaticFilesOptions options) : m_options(std::move(options)) {
@@ -1563,13 +1667,28 @@ bool StaticFiles::serve(const Request& request, Response* response) const {
         full.append(decoded.substr(1));
     }
 
+    // 一次 open + fstat：既判定类型/大小，也把 fd 留给后续读取或发送，
+    // 省掉「先 stat 再 open」的两次路径解析（静态文件路径的主要固定成本）。
+    ScopedFileDescriptor handle(open_file_for_read(full.c_str()));
     struct stat status {};
-    if (::stat(full.c_str(), &status) != 0) return false;
-    if (S_ISDIR(status.st_mode)) {
+    bool is_directory = false;
+    if (handle.fd >= 0) {
+        if (::fstat(handle.fd, &status) != 0) return false;
+        is_directory = S_ISDIR(status.st_mode) != 0;
+    } else {
+        // 部分平台（Windows CRT）不能只读打开目录：用一次 stat 兜底，
+        // 保持「目录 → index」的既有语义不变。
+        if (::stat(full.c_str(), &status) != 0) return false;
+        is_directory = S_ISDIR(status.st_mode) != 0;
+    }
+    if (is_directory) {
+        handle.reset();
         if (m_options.index.empty()) return false;
         if (!full.empty() && full.back() != '/') full.push_back('/');
         full.append(m_options.index);
-        if (::stat(full.c_str(), &status) != 0) return false;
+        handle.reset(open_file_for_read(full.c_str()));
+        if (handle.fd < 0) return false;
+        if (::fstat(handle.fd, &status) != 0) return false;
     }
     if (!S_ISREG(status.st_mode) || status.st_size < 0) return false;
 
@@ -1660,7 +1779,22 @@ bool StaticFiles::serve(const Request& request, Response* response) const {
                                  std::to_string(file_size));
     }
     response->header.set("Content-Length", std::to_string(length));
-    response->file = std::make_shared<FileBody>(FileBody{std::move(full), offset, length});
+    // 小文件：读进用户态，让 to_string() 把头与体拼成一次 writev/sendmsg
+    // 提交（nginx 用 tcp_nopush 把「头 + 文件」压成一个 TCP 段；1 KiB 档
+    // 内联比「头 write + 文件 sendfile」两次提交更省一次系统调用与一个段）。
+    if (request.method == Method::Get && length > 0 &&
+        length <= kInlineFileBytes) {
+        std::string data(static_cast<std::size_t>(length), '\0');
+        if (!read_file_at(handle.fd, data.data(), data.size(), offset)) {
+            *response = make_text_response(Status::InternalError, "read error\n");
+            return true;
+        }
+        response->body = std::move(data);
+        return true;
+    }
+    // 大文件：fd 交给 FileBody 复用（sendfile 用，析构时关闭）。
+    response->file = std::make_shared<FileBody>(std::move(full), offset, length,
+                                                handle.release());
     return true;
 }
 
@@ -1790,7 +1924,16 @@ void Server::serve_connection(net::Socket::Ptr connection, std::size_t max_reque
         const auto wire = response.to_string(request.method == Method::Head);
         const auto write_deadline =
             std::chrono::steady_clock::now() + write_timeout;
-        const auto sent = connection->SendAll(wire.data(), wire.size(), 0,
+        int header_flags = 0;
+#if defined(MSG_MORE)
+        // 头与文件体是两次提交：MSG_MORE 让内核暂缓出包，把两段合并成
+        // 一个 TCP 段（等价 nginx 的 tcp_nopush/TCP_CORK，但不额外 setsockopt）。
+        if (request.method != Method::Head && response.has_file() &&
+            response.file->length > 0) {
+            header_flags = MSG_MORE;
+        }
+#endif
+        const auto sent = connection->SendAll(wire.data(), wire.size(), header_flags,
                                               budget_left(write_deadline));
         if (!sent.ok() || static_cast<std::size_t>(sent.transferred) != wire.size()) {
             return;  // 写超时/对端断开：连接不可继续

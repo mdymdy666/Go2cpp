@@ -52,6 +52,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace go2cpp::http {
@@ -171,7 +172,8 @@ public:
  * ## 不变量
  * - `length` 是**要发送的字节数**，不是文件大小（Range 时小于文件大小）；
  * - `offset + length` 必须落在文件范围内，发送前不再做边界修正；
- * - `Server` 每次发送时 `open()` 一次，不缓存 fd（响应可拷贝、可跨线程）。
+ * - `descriptor >= 0` 时发送端直接复用该 fd（省掉第二次路径解析）；
+ *   为 -1 时发送前 `open()` 一次。fd 不跨响应缓存，析构即释放。
  */
 struct FileBody {
     /// 文件路径（绝对路径或相对工作目录）；发送时 `open(O_RDONLY)`。
@@ -180,6 +182,21 @@ struct FileBody {
     std::uint64_t offset{0};
     /// 发送字节数；0 表示空文件体（只发头）。
     std::uint64_t length{0};
+    /// 已打开的文件描述符：`StaticFiles` 先 `open + fstat` 再交给发送端复用；
+    /// -1 表示未打开，由发送端按需 `open()`。所有权归本对象，析构时关闭。
+    int descriptor{-1};
+
+    FileBody() = default;
+    FileBody(std::string path_, std::uint64_t offset_, std::uint64_t length_,
+             int descriptor_ = -1)
+        : path(std::move(path_)), offset(offset_), length(length_),
+          descriptor(descriptor_) {}
+    /// 关闭仍打开的 descriptor（发送完成或响应被丢弃时释放 fd）。
+    ~FileBody();
+    FileBody(const FileBody&) = delete;
+    FileBody& operator=(const FileBody&) = delete;
+    FileBody(FileBody&& other) noexcept;
+    FileBody& operator=(FileBody&& other) noexcept;
 };
 
 /**
