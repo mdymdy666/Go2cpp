@@ -1719,3 +1719,33 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 **`io` 四类测试（0/4）**。
 
 **在跑**：Doxygen 第 2 层（network/concurrency 两模块）、io 四类测试补齐。
+
+
+---
+
+## 本轮（L82 · 2026-11-13 18:18）
+
+**io A2：0/4 -> 4/4（`66ff891`）**——io 是 A2 唯一空白模块，本轮补齐：
+- ① 压测：1e6 次 WaitFor + 1e6 轮 ADD/MOD/DEL（3e6 epoll_ctl）-> checks=5,000,012；
+- ② 随机：10 万步固定种子 0x10A20FFEE -> checks=133,637；
+- ③ 场景 4 个：TCP echo 6x25、UDP 40/40、pipe+HUP+普通文件必须 EPERM、timer+io -> checks=574；
+- ④ 混合：8 连接并发 x20、3 慢消费者、3 对端 RST、4 部分失败 -> checks=35；
+- **合计 5,134,258 checks / 0 failed**（`GO2CPP_TEST_FILTER=io` 5.5s；全量 go2cpp_tests all passed）；
+- **变异验证**：probe_immediate 的 timeout 返回改成 Ready -> stress failed=1,000,001、random failed=24,207、
+  failed_children=2（测试变红）；还原后全绿。
+-> **A2 15/15 模块四类齐全**（`a9036c8`），验收报告「功能完整性」**🟡 -> 🟢**。
+
+**Doxygen 第 2 层两批完成（`a9cfc02` + `86e88a8`）**
+| 模块 | @param | @return | @brief |
+|---|---|---|---|
+| network | 13.0% -> **40.3%** | 11.4% -> **31.8%** | — |
+| concurrency | 13.3% -> **32.6%** | 9.3% -> **28.1%** | — |
+| **storage** | 3.0% -> **79.9%** | 2.7% -> **94.2%** | 52.5% -> **99.7%** |
+| **rd_net** | 0.0% -> **87.1%** | 2.6% -> **94.8%** | 46.3% -> **100%** |
+
+合计 **560 个函数**（26 个头文件），**变更行 100% 为注释**，`-Wdocumentation` 无新增警告，`go2cpp_tests` 编译通过。
+
+**新发现（如实）**：`tests/bento/test_tcp_proxy.cpp`、`test_peer_hub.cpp` 的**编译命令缺 `-I include`**，
+找不到 HEAD 中确实存在的 bento 头——**既有构建配置缺口**，与注释改动无关。
+
+**在跑**：修 bento 编译缺口、Doxygen 第 3 层（约 300 个完全无 @brief 的函数）。
