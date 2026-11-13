@@ -162,6 +162,55 @@ void run_fmt_tests() {
         GO2CPP_CHECK(Sprintf("%2147483648", 1) == "%!(BADWIDTH)");  // 指令中途结束（无 verb）
     }
 
+    // ---------------- 语义边界：precision 上限（P2-10，UBSan 用例） ----------------
+    {
+        // 旧实现在 int 上累加 precision，解析 `%.9999999999f` 是 signed overflow
+        // （UBSan 实测）。现在与 width 同一套守卫：超过 kMaxPrecision 输出
+        // %!verb(BADPREC)，既不溢出、也不按 precision 做巨量分配。
+        GO2CPP_CHECK(Sprintf("%.2147483648f", 1.0) == "%!f(BADPREC)");
+        GO2CPP_CHECK(Sprintf("%.999999999999999999999d", 7) == "%!d(BADPREC)");
+        GO2CPP_CHECK(Sprintf("%.1000001s", "x") == "%!s(BADPREC)");   // 刚好越过上限
+        GO2CPP_CHECK(Sprintf("%.1000000s", "x") == "x");             // 上限本身仍允许
+        GO2CPP_CHECK(Sprintf("%.2d", 7) == "07");                    // 正常精度不回归
+        GO2CPP_CHECK(Sprintf("%.3f", 1.5) == "1.500");
+        GO2CPP_CHECK(Sprintf("%.2147483648f %d", 1.0, 2) == "%!f(BADPREC) 2");  // 参数仍被消费
+        GO2CPP_CHECK(Sprintf("%.2147483648", 1) == "%!(BADPREC)");  // 指令中途结束（无 verb）
+    }
+
+    // ---------------- 语义边界：FormatFloat 大精度动态缓冲（P2-10） ----------------
+    {
+        // 旧实现固定 char[512]：1e308 的 'f' 需要 309 位整数 + 350 位小数，
+        // 共 660 字符，to_chars 返回 value_too_large 后直接抛异常。
+        const std::string fixed = FormatFloat(1e308, 'f', 350, 64);
+        GO2CPP_CHECK(fixed.size() == 660U);                        // 309 整数 + '.' + 350 小数
+        GO2CPP_CHECK(fixed.find('.') == 309U);
+        GO2CPP_CHECK(FormatFloat(1.0, 'f', 1000, 64).size() == 1002U);
+        GO2CPP_CHECK(FormatFloat(1.0, 'e', 1000, 64).size() == 1006U);  // 1.<1000>e+00
+        GO2CPP_CHECK(FormatFloat(1.5, 'f', 3, 64) == "1.500");      // 512B 快路径不回归
+        GO2CPP_CHECK(FormatFloat(1e20, 'e', 2, 64) == "1.00e+20");
+    }
+
+    // ---------------- 语义边界：ParseInt bit_size 越界不再移位 UB（P2-10） ----------------
+    {
+        // 旧实现把 bit_size=65 算成 `1 << 64`、bit_size=-1 算成
+        // `1 << unsigned(-2)`，两者都是移位 UB（UBSan 实测）。与 Go 一致：
+        // 越界 bitSize → ErrSyntax、值 0。
+        const StrconvIntResult too_large = ParseInt("1", 10, 65);
+        GO2CPP_CHECK(!too_large.ok());
+        GO2CPP_CHECK(Is(too_large.error, StrconvErrSyntax()));
+        GO2CPP_CHECK(too_large.value == 0);
+        const StrconvIntResult negative = ParseInt("-1", 10, -1);
+        GO2CPP_CHECK(!negative.ok());
+        GO2CPP_CHECK(Is(negative.error, StrconvErrSyntax()));
+        GO2CPP_CHECK(negative.value == 0);
+        // 合法 bit_size 的边界语义不回归。
+        GO2CPP_CHECK(ParseInt("127", 10, 8).value == 127);
+        GO2CPP_CHECK(ParseInt("128", 10, 8).value == 127);   // ErrRange + 钳制值
+        GO2CPP_CHECK(ParseInt("-128", 10, 8).ok());
+        GO2CPP_CHECK(ParseInt("0", 10, 0).value == 0);       // bit_size=0 视作 64
+        GO2CPP_CHECK(ParseInt("9223372036854775807", 10, 64).ok());
+    }
+
     // ---------------- 大数据量 1：10 万次日志构造 ----------------
     {
         constexpr std::size_t kIterations = 100000;

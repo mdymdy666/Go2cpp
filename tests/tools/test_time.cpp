@@ -137,6 +137,21 @@ void run_time_tests() {
         GO2CPP_CHECK(Time::FromUnix(1, 1000).String() == "1970-01-01 00:00:01.000001 +0000");
     }
 
+    // ---------------- 场景 4b：FromUnix 的纳秒进位/借位（P2-10 注释同步） ----------------
+    {
+        // 注释须与 Go 的 time.Unix(sec, nsec) 对齐：nsec 允许越界并按秒规范化。
+        // 旧注释把「从 system_clock 构造的公共路径」误写成 time.Unix，这里把
+        // 语义钉死，防止注释再次漂移。nsec 取 100ns 的整数倍，Windows 的
+        // system_clock 周期（100ns）下同样精确。
+        GO2CPP_CHECK(Time::FromUnix(0, 1000000000).String() == "1970-01-01 00:00:01 +0000");
+        GO2CPP_CHECK(Time::FromUnix(1, -1000000000).String() == "1970-01-01 00:00:00 +0000");
+        GO2CPP_CHECK(Time::FromUnix(0, -1000).UnixNano() == -1000);
+        GO2CPP_CHECK(Time::FromUnix(1700000000, -123000000).UnixNano() ==
+                     1699999999877000000LL);
+        GO2CPP_CHECK(Time::FromUnix(1000, 500000000).String() ==
+                     "1970-01-01 00:16:40.5 +0000");
+    }
+
     // ---------------- 场景 5：周期任务节拍（累积误差应为零） ----------------
     {
         const Time base = Time::FromUnix(1700000000);
