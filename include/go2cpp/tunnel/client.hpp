@@ -141,6 +141,17 @@ public:
      */
     bool WaitOnline(int timeout_ms);
 
+    /**
+     * @brief 是否已被服务端以**不可重试**原因拒绝。
+     * @details `HELLO_ACK.status` 为 `kUnauthorized` / `kBadVersion`，或控制
+     *          连接收到 `kRejected`（子域名非法/无法分配）时置位。此后后台
+     *          线程不再重连并退出循环（对象仍须 `Stop()` 收尾）；`Start()`
+     *          会清除该状态。
+     */
+    bool fatal() const noexcept {
+        return m_fatal.load(std::memory_order_acquire);
+    }
+
     /// @brief 返回 tunnel 是否在线。
     bool online() const noexcept {
         return m_online.load(std::memory_order_acquire);
@@ -227,6 +238,13 @@ private:
 
     TunnelClientConfig m_config;
     std::atomic<bool> m_running{false};
+    /// 服务端明确拒绝（不可重试）→ 停止重连。
+    ///
+    /// @details 必须与 `m_running` 分离：`Stop()` 用 `m_running` 判「是否需要
+    ///          join」。旧实现 fatal 时把 `m_running` 置 false，`Stop()` 直接
+    ///          返回、`m_run_thread` 仍 joinable，`TunnelClient` 析构时
+    ///          `std::thread` 析构函数触发 `std::terminate`（P1-01 core dump）。
+    std::atomic<bool> m_fatal{false};
     std::atomic<bool> m_online{false};
     std::thread m_run_thread;
 

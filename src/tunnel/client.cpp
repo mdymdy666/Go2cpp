@@ -83,6 +83,9 @@ bool TunnelClient::Start(ErrorPtr* err) {
         m_workers->stopping = false;
     }
     m_data_started.store(false, std::memory_order_release);
+    // 重启复位的另一半：上次因 fatal 停下的客户端再次 Start 时必须重新允许
+    // 连接，否则 RunLoop 首次判断就退出（表现为「启动即停」）。
+    m_fatal.store(false, std::memory_order_release);
     try {
         m_run_thread = std::thread([this] { RunLoop(); });
     } catch (const std::exception& error) {
@@ -97,6 +100,16 @@ bool TunnelClient::Start(ErrorPtr* err) {
 
 void TunnelClient::Stop() {
     if (!m_running.exchange(false, std::memory_order_acq_rel)) {
+        // 未启动/已停止。防御：若运行线程仍 joinable（状态被其它路径置停），
+        // 也必须 join——`std::thread` 析构时 joinable 会直接 std::terminate，
+        // 这正是 P1-01 core dump 的触发形态。
+        if (m_run_thread.joinable()) {
+            if (m_run_thread.get_id() == std::this_thread::get_id()) {
+                m_run_thread.detach();
+            } else {
+                m_run_thread.join();
+            }
+        }
         return;
     }
     m_state_cv.notify_all();
@@ -184,9 +197,16 @@ void TunnelClient::UntrackInflight(TcpConn* conn) {
 
 bool TunnelClient::WaitOnline(int timeout_ms) {
     std::unique_lock<std::mutex> lock(m_state_mutex);
-    return m_state_cv.wait_for(
-        lock, std::chrono::milliseconds(std::max(0, timeout_ms)),
-        [this] { return m_online.load(std::memory_order_acquire) || !m_running.load(); });
+    const bool notified = m_state_cv.wait_for(
+        lock, std::chrono::milliseconds(std::max(0, timeout_ms)), [this] {
+            return m_online.load(std::memory_order_acquire) ||
+                   !m_running.load(std::memory_order_acquire) ||
+                   m_fatal.load(std::memory_order_acquire);
+        });
+    // 谓词为真只说明「有结果了」：已停止 / 已 fatal 都不算上线成功。旧实现
+    // 直接返回谓词，fatal 会被误报成 WaitOnline=true（P1-01 复现时 TestAuth
+    // 的 !WaitOnline 断言实测失败）。
+    return notified && m_online.load(std::memory_order_acquire);
 }
 
 std::string TunnelClient::public_url() const {
@@ -443,12 +463,24 @@ bool TunnelClient::ConnectAndRegister(bool data_role,
             *err = std::string("rejected: ") + StatusName(ack.status) + " " +
                    ack.message;
         }
-        const bool fatal = ack.status == Status::kUnauthorized ||
-                           ack.status == Status::kBadVersion;
+        // 判定「不可重试」：
+        //   - Unauthorized / BadVersion：控制面、数据面都不会自愈；
+        //   - 控制面的 kRejected（子域名非法/无法分配）：同样是确定性失败；
+        //   - 数据面的 kRejected 是「unknown tunnel」竞态（控制连接刚换代、
+        //     服务端还没登记），DataLoop 必须退避重试，不能跟着 fatal；
+        //   - kServerShutdown 表示服务端换进程，属于可重试。
+        const bool fatal =
+            ack.status == Status::kUnauthorized ||
+            ack.status == Status::kBadVersion ||
+            (!data_role && ack.status == Status::kRejected);
         if (fatal) {
             Emit("[tunnel] 服务端拒绝注册（" +
                  std::string(StatusName(ack.status)) + "）: " + ack.message);
-            m_running.store(false, std::memory_order_release);
+            // 只置 fatal 标志并唤醒等待者；**不能**动 m_running——那会让
+            // Stop() 误判「已停止」而跳过 join，析构 joinable thread 即
+            // std::terminate（P1-01 core dump 根因）。
+            m_fatal.store(true, std::memory_order_release);
+            m_state_cv.notify_all();
         }
         session->Stop();
         return false;
@@ -477,45 +509,62 @@ void TunnelClient::StartDataConnections() {
 
 void TunnelClient::DataLoop() {
     bento::Backoff backoff = MakeBackoff();
-    while (m_running.load(std::memory_order_acquire)) {
+    while (m_running.load(std::memory_order_acquire) &&
+           !m_fatal.load(std::memory_order_acquire)) {
         MuxSession::Ptr session;
         HelloAck ack;
         std::string error;
         if (!ConnectAndRegister(true, &session, &ack, &error)) {
-            if (!m_running.load()) {
+            if (!m_running.load(std::memory_order_acquire) ||
+                m_fatal.load(std::memory_order_acquire)) {
                 return;
             }
             Emit("[tunnel] 数据连接重试: " + error);
             std::unique_lock<std::mutex> lock(m_state_mutex);
             m_state_cv.wait_for(lock,
                                 std::chrono::milliseconds(backoff.Next()),
-                                [this] { return !m_running.load(); });
+                                [this] {
+                                    return !m_running.load(
+                                               std::memory_order_acquire) ||
+                                           m_fatal.load(
+                                               std::memory_order_acquire);
+                                });
             continue;
         }
         backoff.Reset();
         const std::uint64_t generation = m_generation.load();
         while (session->alive() && m_running.load() &&
-               m_generation.load() == generation) {
+               !m_fatal.load() && m_generation.load() == generation) {
             std::unique_lock<std::mutex> lock(m_state_mutex);
             m_state_cv.wait_for(lock, std::chrono::milliseconds(200),
-                                [this] { return !m_running.load(); });
+                                [this] {
+                                    return !m_running.load(
+                                               std::memory_order_acquire) ||
+                                           m_fatal.load(
+                                               std::memory_order_acquire);
+                                });
         }
         session->Shutdown("data connection rebind");
         session->Stop();
         // 控制连接换代后给新隧道注册留一点时间，避免立刻打回 unknown tunnel。
         std::unique_lock<std::mutex> lock(m_state_mutex);
         m_state_cv.wait_for(lock, std::chrono::milliseconds(300),
-                            [this] { return !m_running.load(); });
+                            [this] {
+                                return !m_running.load(std::memory_order_acquire) ||
+                                       m_fatal.load(std::memory_order_acquire);
+                            });
     }
 }
 
 void TunnelClient::RunLoop() {
     bento::Backoff backoff = MakeBackoff();
     bool ever_online = false;
-    while (m_running.load(std::memory_order_acquire)) {
+    while (m_running.load(std::memory_order_acquire) &&
+           !m_fatal.load(std::memory_order_acquire)) {
         const bool registered = RunOnce();
         m_generation.fetch_add(1, std::memory_order_relaxed);
-        if (!m_running.load(std::memory_order_acquire)) {
+        if (!m_running.load(std::memory_order_acquire) ||
+            m_fatal.load(std::memory_order_acquire)) {
             break;
         }
         std::uint32_t delay_ms = 0;
@@ -553,7 +602,10 @@ void TunnelClient::RunLoop() {
         }
         std::unique_lock<std::mutex> lock(m_state_mutex);
         m_state_cv.wait_for(lock, std::chrono::milliseconds(delay_ms),
-                            [this] { return !m_running.load(); });
+                            [this] {
+                                return !m_running.load(std::memory_order_acquire) ||
+                                       m_fatal.load(std::memory_order_acquire);
+                            });
     }
     SetState(false, {}, {});
 }
@@ -574,10 +626,14 @@ bool TunnelClient::RunOnce() {
          ":" + std::to_string(m_config.local_port));
     StartDataConnections();
 
-    while (session->alive() && m_running.load(std::memory_order_acquire)) {
+    while (session->alive() && m_running.load(std::memory_order_acquire) &&
+           !m_fatal.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(m_state_mutex);
         m_state_cv.wait_for(lock, std::chrono::milliseconds(200),
-                            [this] { return !m_running.load(); });
+                            [this] {
+                                return !m_running.load(std::memory_order_acquire) ||
+                                       m_fatal.load(std::memory_order_acquire);
+                            });
         if (session->draining()) {
             m_server_draining.store(true, std::memory_order_release);
         }

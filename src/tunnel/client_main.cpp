@@ -271,6 +271,15 @@ int main(int argc, char** argv) {
         << static_cast<unsigned>(config.server_port) << " …";
 
     if (!client.WaitOnline(15000)) {
+        if (client.fatal()) {
+            // 服务端明确拒绝（token 错 / 版本不符 / 子域名非法）：不再重连，
+            // 直接退出。旧实现会无限重连且日志刷屏（P1-01）。
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: 服务端拒绝注册，客户端退出（不重连；检查 token / "
+                   "协议版本 / 子域名）";
+            client.Stop();
+            return 3;
+        }
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
             << "错误: 15 秒内未能上线（检查服务端地址、token、子域名）";
         client.Stop();

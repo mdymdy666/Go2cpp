@@ -20,6 +20,7 @@
  * @copyright MIT License
  */
 
+#include "go2cpp/metrics/metrics.hpp"
 #include "go2cpp/tunnel/client.hpp"
 #include "go2cpp/frame/frame_codec.hpp"
 #include "go2cpp/tunnel/mux.hpp"
@@ -757,6 +758,81 @@ void TestAuth() {
         client.Stop();
         server.Stop();
     }
+}
+
+void TestAuthFatal() {
+    // P1-01 回归：错误 token 的 HELLO_ACK 是「有效应答 + 拒绝」，客户端必须
+    // 在首次尝试（N=1）后置 fatal 并停下，而不是无限重连；同时验证 5 轮
+    // 构造/析构不出现 std::thread 析构 terminate（旧修复的 core dump）。
+    std::printf("[test] 5b. 错误 token -> fatal 停连（5 轮析构回归）\n");
+    TunnelServerConfig server_config;
+    server_config.control_port = 0;
+    server_config.public_port = 0;
+    server_config.display_host = "127.0.0.1";
+    server_config.token = "right-token";
+    TunnelServer server(server_config);
+    go2cpp::ErrorPtr error;
+    const bool server_started = server.Start(&error);
+    TUNNEL_CHECK(server_started);
+    if (!server_started) {
+        return;
+    }
+    go2cpp::metrics::Counter& auth_failures =
+        go2cpp::metrics::Registry::Default().GetCounter(
+            "go2cpp_tunnel_auth_failures_total",
+            "Rejected tunnel handshakes");
+    for (int round = 0; round < 5; ++round) {
+        const std::uint64_t failures_before = auth_failures.Value();
+        TunnelClientConfig client_config;
+        client_config.server_host = "127.0.0.1";
+        client_config.server_port = server.control_port();
+        client_config.local_port = 1;
+        client_config.subdomain = "shop";
+        client_config.token = "wrong-token";
+        client_config.hello_timeout_ms = 3000;
+        client_config.reconnect_min_ms = 100;
+        client_config.reconnect_max_ms = 100;
+        client_config.data_conns = 0;
+        TunnelClient client(client_config);
+        std::atomic<int> rejected_events{0};
+        std::atomic<int> retry_events{0};
+        client.set_event_handler([&](const std::string& message) {
+            if (message.find("服务端拒绝注册") != std::string::npos) {
+                rejected_events.fetch_add(1);
+            }
+            if (message.find("退避") != std::string::npos) {
+                retry_events.fetch_add(1);
+            }
+        });
+        const bool started = client.Start(&error);
+        TUNNEL_CHECK(started);
+        if (!started) {
+            continue;
+        }
+        const Clock::time_point deadline =
+            Clock::now() + std::chrono::seconds(3);
+        while (!client.fatal() && Clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        TUNNEL_CHECK(client.fatal());
+        // 已 fatal 时 WaitOnline 必须返回 false（旧实现把「已停止」当成功）。
+        TUNNEL_CHECK(!client.WaitOnline(0));
+        // 退避上限 100 ms：再等 600 ms，若仍在重连至少会多 5 次握手。
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        TUNNEL_CHECK_EQ(rejected_events.load(), 1);
+        TUNNEL_CHECK_EQ(retry_events.load(), 0);
+        // 服务端鉴权失败计数每轮恰好 +1 => 只尝试了 1 次（N=1）。
+        TUNNEL_CHECK_EQ(auth_failures.Value() - failures_before,
+                        std::uint64_t{1});
+        TUNNEL_CHECK_EQ(client.Stats().reconnects, std::uint64_t{0});
+        TUNNEL_CHECK(!client.online());
+        const Clock::time_point stop_begin = Clock::now();
+        client.Stop();
+        TUNNEL_CHECK(MsBetween(stop_begin, Now()) < 2000.0);
+        std::printf("        round %d: fatal=1 attempts=1 reconnects=0\n",
+                    round);
+    }
+    server.Stop();
 }
 
 void TestDataConnections() {
@@ -1715,6 +1791,7 @@ int main() {
     TestTcp();
     TestEndToEnd();
     TestAuth();
+    TestAuthFatal();
     TestDataConnections();
     TestReconnect();
     TestConcurrency();

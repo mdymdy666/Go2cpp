@@ -447,7 +447,10 @@ bool MuxSession::WaitHelloAck(int timeout_ms, HelloAck* ack) {
     if (ack != nullptr) {
         *ack = m_hello_ack;
     }
-    return m_hello_ack.status == Status::kOk;
+    // 收到应答即返回 true：拒绝（status != kOk）也是有效应答，由调用方决定
+    // 是否 fatal。旧实现把「拒绝」和「超时/断链」都塞进 false，使 client 的
+    // 拒绝判定永远不可达（P1-01 的根因）。
+    return true;
 }
 
 MuxStream::Ptr MuxSession::OpenStream(const std::string& peer_ip,

@@ -245,7 +245,14 @@ public:
     // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
     bool Start(OnOpen on_open, ErrorPtr* err = nullptr);
 
-    /// 等待对端 `HELLO_ACK`；返回 true 表示注册成功。
+    /**
+     * @brief 等待对端 `HELLO_ACK`（注册应答）。
+     * @param timeout_ms [in] 最长等待毫秒数；负数按 0 处理。
+     * @param ack [out] 收到的应答；仅在返回 true 时写入，**可为 `nullptr`**。
+     * @return 收到 `HELLO_ACK` 返回 true——**包括 `status != kOk` 的拒绝**；
+     *         调用方必须检查 `ack->status` 才能判定是否注册成功。超时或连接
+     *         在应答前关闭返回 false（网络类失败，可退避重试）。
+     */
     bool WaitHelloAck(int timeout_ms, HelloAck* ack);
 
     /**

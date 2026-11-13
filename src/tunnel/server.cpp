@@ -49,6 +49,38 @@ constexpr int kHeadTimeoutMs = 10000;
 /// 单次 `recv` 缓冲。
 constexpr std::size_t kReadBuffer = 16U * 1024U;
 
+/// 发送拒绝 ACK 后的优雅关闭：先半关写方向（FIN 排在 ACK 之后），再把对端
+/// 已发出但服务端还没读的字节（通常是紧跟 AUTH 的 HELLO）读空，最后全关。
+///
+/// @details Windows 上直接 `shutdown(SD_BOTH)` / `closesocket` 时若接收缓冲
+///          仍有未读字节，内核会发 RST；RST 会让客户端丢掉刚入缓冲的
+///          `HELLO_ACK`，只观察到「连接断开」→ 把确定性拒绝误判成网络故障而
+///          无限重连（P1-01 的 Windows 形态，2026-11-13 实测）。
+void GracefulRejectClose(const TcpConn::Ptr& conn) {
+    if (!conn) {
+        return;
+    }
+    conn->ShutdownWrite();
+    std::uint8_t buffer[4096];
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(200);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now())
+                .count();
+        if (remaining <= 0) {
+            break;
+        }
+        const IoResult result =
+            conn->Read(buffer, sizeof(buffer), static_cast<int>(remaining));
+        if (!result.ok()) {
+            break;  // EOF / 超时 / 错误：已无 unread 数据可保护
+        }
+    }
+    conn->Shutdown();
+}
+
 /// 小写化（ASCII）。
 std::string ToLower(std::string text) {
     for (char& character : text) {
@@ -894,7 +926,7 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
                                  FrameType::kHelloAck, payload);
             }
             Emit("control handshake failed: unauthorized");
-            conn->Shutdown();
+            GracefulRejectClose(conn);
             return;
         }
     }
@@ -938,7 +970,7 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         }
         Emit("tunnel rejected (" + std::string(StatusName(ack.status)) + "): " +
              subdomain + " " + ack.message);
-        conn->Shutdown();
+        GracefulRejectClose(conn);
         return;
     }
     if (subdomain.empty()) {
