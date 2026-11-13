@@ -108,7 +108,9 @@ os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% �
   （用 `.build-a3-bento`）；media 需 `-DGO2CPP_WITH_MEDIA=ON`（用 `.build-media-nox11`）；
 - 每轮 **25 分钟**（用户 2026-11-12 18:28 调整）、**最多 2 个子 agent**（优先 1 修实现 + 1 A4 只读审查）；
   文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
-- known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率，勿误判为回归）。
+- known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率）、
+  **`test_dynamic_scheduler.cpp:358` 的 `worker_count() >= 3`**（Windows 上偶发，重跑 2/2 通过；
+  动态 M 增长依赖时序）——勿误判为回归。
 
 ---
 
