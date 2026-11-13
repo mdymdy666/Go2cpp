@@ -2768,8 +2768,15 @@ IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
         // idle poller（src/concurrency/scheduler.cpp 的进入条件显式排除该
         // 配置）。若仍把轮询交给 worker，epoll 就没有任何驱动者，IO 事件
         // 与超时全部停摆。构造期检测该配置，强制保留独立 poller 线程。
+        // A4 第 2 次复审新 P1（Windows 专属）：wsa_poll 后端只允许单线程 wait，
+        // 且 wait 共享 m_scratch/m_batch_tokens；默认 worker_polling=true 时多 M
+        // 可并发进入 poll -> 数据竞争/token 错配。Windows 强制独立 poller。
+#if defined(_WIN32)
+        m_state->set_worker_polling(false);
+#else
         m_state->set_worker_polling(!m_state->single_poller() &&
                                     !m_allow_idle_shrink);
+#endif
         (void)m_scheduler.set_io_idle_poller(
             [weak_state](int timeout_ms) {
                 const auto state = weak_state.lock();
