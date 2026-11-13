@@ -1465,3 +1465,25 @@ logging / debug / bento / tools / app / distributed / media / io，以及此前�
   网络抖动影响 -> **加入 known flaky**。
 - `p2p_p2p_interprocess` rc=77（SKIP，环境）不变。
 -> 有效通过率（非 SKIP 且非 flaky）仍是 **115/115**。
+
+
+---
+
+## 本轮（L71 · 2026-11-13 12:53）
+
+**E-1 易用性验收 + 修复（`9bd9952`）**：**15 个示例**（`examples/` 8 + `user/modules/app` 7）；
+编译 **12/15**、运行 **11/15**（`web_server` 实测 HTTP 200、cache/stream/p2p rc=0、`file_transfer`
+suite 6/6）；**3 个编译失败同一根因**——`audio_e2e`/`media_e2e`/`sdl_render_bench` 的 CMake 漏链
+`platform`（缺 `LastSocketErrorCode` 等符号）-> 已修（**注意 `platform` 是 `.so` 不是 `.a`**）->
+
+`.build-examples` **641/641** 全量构建通过；运行失败 0。缺口：3 个 minimal 示例缺 README、
+`examples/` 无简单/深入分层、app 的 p2p/cache/stream 未标 simple/full（第二轮在跑）。
+
+**G10 完成（`6080f95`）**——RFC 8445：`ComputePairPriority(G,D)`（§6.1.2.3）、`IceRole`/
+`IceNominationMode`（aggressive/regular）/`IceRoleConflictAction`（§7.3.1.1 tie-breaker）、
+`IcePairController`（AddPair 按角色算 G/D + 提名 + checklist 7 态 + pacing + max_transactions 防饿死）、
+`IcePairState` 7 态（旧选定对自动降级，Selected 唯一）。
+测试：`p2p_test_ice_switchover` **145 -> 3,905 checks / 0 failures**（含 1,000 步随机不变量 3,632）、
+`p2p_test_peer_validation` PASS、`ctest -R p2p_test` **7/7**。
+未完成（如实）：未接 P2PChannel 线上协议（`ice_role`/`tie_breaker`、检查包 `ICE-CONTROLLING`/
+`USE-CANDIDATE`、487 回包）——**正在做**。
