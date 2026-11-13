@@ -140,13 +140,18 @@ std::optional<Reply> Exchange(UdpTransport& transport, const Endpoint& server,
 }
 
 /// 构造 Allocate 线格式；`with_integrity=false` 用于验证 401 路径。
+/// @note nonce 必须是服务端签发值：第二轮起服务端校验 `expiry:MAC`，
+///       伪造的 "test-nonce" 会收到 438（不是 Success）。成功路径先用
+///       `ObtainNonce()` 走一次 401 挑战。
 std::vector<std::uint8_t> AllocateWire(bool with_integrity, std::uint8_t transport = 17,
-                                       std::uint32_t lifetime = 2) {
+                                       std::uint32_t lifetime = 2,
+                                       const std::string& nonce = std::string()) {
     const auto transaction_id = go2cpp::p2p::MakeTurnTransactionId();
     return go2cpp::p2p::EncodeTurnAllocateRequest(
-        transaction_id, kUser, kRealm, "test-nonce", transport, lifetime,
+        transaction_id, kUser, kRealm, nonce, transport, lifetime,
         with_integrity ? KeyText() : std::string());
 }
+
 
 uint16_t ErrorCodeOf(const StunMessage& message) {
     std::uint16_t code = 0;
@@ -162,6 +167,15 @@ std::string AttributeTextOf(const StunMessage& message, std::uint16_t type) {
     }
     return std::string(reinterpret_cast<const char*>(attribute->value.data()),
                        attribute->value.size());
+}
+
+/// 向服务端要一个合法 NONCE（发无 M-I 的 Allocate，从 401 响应里读）。
+std::string ObtainNonce(UdpTransport& transport, const Endpoint& server) {
+    const auto reply = Exchange(transport, server, AllocateWire(false));
+    if (!reply.has_value()) {
+        return {};
+    }
+    return AttributeTextOf(reply->message, go2cpp::p2p::kStunAttributeNonce);
 }
 
 constexpr std::uint16_t XorRelayed() { return go2cpp::p2p::kStunAttributeXorRelayedAddress; }
@@ -196,7 +210,10 @@ void TestAllocateSuccess() {
     }
     UdpTransport transport(LocalTransportConfig());
     P2P_CHECK_MSG(transport.Start(&error), error.c_str());
-    const auto reply = Exchange(transport, server.listen_endpoint(), AllocateWire(true));
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+    P2P_CHECK_MSG(!nonce.empty(), "401 挑战响应缺少 NONCE");
+    const auto reply = Exchange(transport, server.listen_endpoint(),
+                                AllocateWire(true, 17, 2, nonce));
     P2P_CHECK_MSG(reply.has_value(), "Allocate 没有收到任何响应");
     if (reply.has_value()) {
         P2P_CHECK(reply->message.klass == StunClass::kSuccessResponse);
@@ -223,13 +240,17 @@ void TestAllocateSuccess() {
         P2P_CHECK(server.allocation_count() == 1);
         const TurnServerStats stats = server.stats();
         P2P_CHECK(stats.allocations_created == 1);
-        P2P_CHECK(stats.unauthorized_requests == 0);
-        P2P_CHECK(stats.requests_received == 1);
+        // 成功前有一次 401 挑战（ObtainNonce），所以 unauthorized/requests 各 +1。
+        P2P_CHECK(stats.unauthorized_requests == 1);
+        P2P_CHECK(stats.requests_received == 2);
     }
     // 请求 lifetime=600 超过 max_lifetime=4：必须回落到 4，而不是照抄 600。
     UdpTransport second(LocalTransportConfig());
     P2P_CHECK_MSG(second.Start(&error), error.c_str());
-    const auto capped = Exchange(second, server.listen_endpoint(), AllocateWire(true, 17, 600));
+    const std::string second_nonce = ObtainNonce(second, server.listen_endpoint());
+    P2P_CHECK_MSG(!second_nonce.empty(), "第二个 401 挑战响应缺少 NONCE");
+    const auto capped = Exchange(second, server.listen_endpoint(),
+                                 AllocateWire(true, 17, 600, second_nonce));
     P2P_CHECK(capped.has_value());
     if (capped.has_value()) {
         P2P_CHECK(capped->message.GetU32(go2cpp::p2p::kStunAttributeLifetime).value_or(0) == 4);
@@ -248,12 +269,16 @@ void TestDuplicateAllocateReturns437() {
     }
     UdpTransport transport(LocalTransportConfig());
     P2P_CHECK_MSG(transport.Start(&error), error.c_str());
-    const auto first = Exchange(transport, server.listen_endpoint(), AllocateWire(true));
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+    P2P_CHECK_MSG(!nonce.empty(), "401 挑战响应缺少 NONCE");
+    const auto first = Exchange(transport, server.listen_endpoint(),
+                                AllocateWire(true, 17, 2, nonce));
     P2P_CHECK(first.has_value());
     if (first.has_value()) {
         P2P_CHECK(first->message.klass == StunClass::kSuccessResponse);
     }
-    const auto second = Exchange(transport, server.listen_endpoint(), AllocateWire(true));
+    const auto second = Exchange(transport, server.listen_endpoint(),
+                                 AllocateWire(true, 17, 2, nonce));
     P2P_CHECK_MSG(second.has_value(), "重复 Allocate 没有收到响应");
     if (second.has_value()) {
         P2P_CHECK(second->message.klass == StunClass::kErrorResponse);
@@ -265,7 +290,7 @@ void TestDuplicateAllocateReturns437() {
     const TurnServerStats stats = server.stats();
     P2P_CHECK(stats.allocation_mismatches == 1);
     P2P_CHECK(stats.allocations_created == 1);
-    P2P_CHECK(stats.unauthorized_requests == 0);
+    P2P_CHECK(stats.unauthorized_requests == 1);
     server.Stop();
 }
 
@@ -330,8 +355,10 @@ void TestTcpTransportReturns442() {
     }
     UdpTransport transport(LocalTransportConfig());
     P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+    P2P_CHECK_MSG(!nonce.empty(), "401 挑战响应缺少 NONCE");
     const auto reply = Exchange(transport, server.listen_endpoint(),
-                                AllocateWire(true, go2cpp::p2p::kTurnTransportTcp));
+                                AllocateWire(true, go2cpp::p2p::kTurnTransportTcp, 2, nonce));
     P2P_CHECK(reply.has_value());
     if (reply.has_value()) {
         P2P_CHECK(reply->message.klass == StunClass::kErrorResponse);
@@ -422,6 +449,8 @@ void TestRelaySocketEcho() {
         }
     });
     const Endpoint echo_endpoint = echo.LocalEndpoint();
+    // 标准 TURN：未 CreatePermission 的 peer 会被服务端静默丢弃。
+    P2P_CHECK_MSG(client.CreatePermission(echo_endpoint, &error), error.c_str());
     const std::array<std::size_t, 5> sizes = {1, 17, 64, 512, 1200};
     for (const std::size_t size : sizes) {
         std::vector<std::uint8_t> payload(size);
@@ -445,6 +474,9 @@ void TestRelaySocketEcho() {
     // peer 主动向 relay 地址发包（不经过客户端 SendTo）也必须回到客户端。
     UdpTransport raw_peer(LocalTransportConfig());
     P2P_CHECK_MSG(raw_peer.Start(&error), error.c_str());
+    // 同一 IP 的 permission 已由 echo 授权（IP 粒度）；显式再刷一次以覆盖
+    // raw_peer 的端口，避免读者误以为端口参与匹配。
+    P2P_CHECK_MSG(client.CreatePermission(raw_peer.LocalEndpoint(), &error), error.c_str());
     const std::uint8_t probe[4] = {0xDE, 0xAD, 0xBE, 0xEF};
     P2P_CHECK(raw_peer.SendTo(relayed, probe, sizeof(probe)));
     Endpoint source;
@@ -530,7 +562,10 @@ void TestMalformedDatagramsDoNotBreakServer() {
     std::this_thread::sleep_for(100ms);
     UdpTransport transport(LocalTransportConfig());
     P2P_CHECK_MSG(transport.Start(&error), error.c_str());
-    const auto reply = Exchange(transport, server.listen_endpoint(), AllocateWire(true));
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+    P2P_CHECK_MSG(!nonce.empty(), "fuzz 之后 401 挑战响应缺少 NONCE");
+    const auto reply = Exchange(transport, server.listen_endpoint(),
+                                AllocateWire(true, 17, 2, nonce));
     P2P_CHECK_MSG(reply.has_value(), "fuzz 之后服务端不再响应 Allocate");
     if (reply.has_value()) {
         P2P_CHECK(reply->message.klass == StunClass::kSuccessResponse);

@@ -90,11 +90,14 @@ if (GO2CPP_WITH_P2P)
         # relay socket 真实收发。与 G2TR 的 p2p_test_relay_refresh 互不影响。
         add_executable(p2p_test_turn_allocate
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_allocate.cpp)
+        # 第二轮：CreatePermission 权限过滤、ChannelBind/ChannelData、438 nonce。
+        add_executable(p2p_test_turn_permission
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_permission.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
                 p2p_test_ice_switchover p2p_test_relay_refresh
-                p2p_test_turn_allocate)
+                p2p_test_turn_allocate p2p_test_turn_permission)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
