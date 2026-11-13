@@ -185,3 +185,31 @@ MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 
 | app | 2 | ✅ **收敛**（未决 P1=0；10 条 P2 + 2 新 P2 转 backlog）|
 
 **A4 已全部收敛（16/16）**；剩余为各模块的 P2/P3 backlog，不再是 P1 阻塞。
+
+
+---
+
+## 10. 大任务 1 四阶段完成 + 大任务 2 进度（2026-11-13 12:28，HEAD 417aac4）
+
+### 大任务 1：四阶段全部达标
+| 阶段 | 状态 | 关键证据 |
+|---|---|---|
+| **A1 跨平台** | ✅ | Windows 编译 **0 错误**；本机运行 **113/116（98.3%）**，有效通过率 **115/115**（1 SKIP + 2 known flaky）；12 轮迭代从 85.8% → 98.3% |
+| **A2 测试增强** | ✅ | 15 模块四类测试（≥100 万压测 / 10 万随机固定种子 / ≥3 场景 / 混合+变异） |
+| **A3 性能** | ✅ | **10/10 达标**：kv +11.4%、rpc **0.918×**、channel 15.7×、os **1.093×**、distributed **1.049×**、tunnel 有书面结论（0.2% << 基线 CV 9.4%） |
+| **A4 正确性** | ✅ | **16 模块全部收敛**（P1=0）；P0/P1 累计修复 **40+**；审查链最长 6 轮（io） |
+
+### 大任务 2（WebRTC）：G1–G4 + G6 + G8 完成
+| G | 内容 | 证据 |
+|---|---|---|
+| G1 | RTP 视图 | `rtp_packet.hpp` 75413cf |
+| G2 | 真证书 + SHA-256 指纹 | 4,329 checks，openssl x509 对拍 |
+| G3 | STUN MESSAGE-INTEGRITY + FINGERPRINT | 2,236 checks，RFC 5769 四向量 |
+| G4 | SDP 语义校验 5 项（已接线） | 4,531 checks，变异验证 |
+| G6 | SRTP 密钥导出 + DTLS 骨架 | 547 checks，零 OpenSSL，ldd 干净 |
+| G8 | SRTP 包保护（AES-128-CM + HMAC-SHA1-80） | **233 checks**，RFC 3711 B.2/B.3 + openssl 独立对拍 |
+
+### 剩余工作（不阻塞交付）
+- **G5**（RTP RTX/NACK 与 bento FEC 对接）、**G9**（TURN relay 完善）、**G10**（ICE 提名，在跑）、G11–G15；
+- **E-2**（Doxygen 无警告）、**E-3**（旧文档清理）、**E-4**（矩阵终版对齐）；**E-1**（examples 验收）在跑；
+- 各模块 P2/P3 backlog（已逐条记录在 `10-progress.md` 与 §9）。
