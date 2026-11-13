@@ -1327,3 +1327,22 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 `1<<(size-1)` 移位 UB、FromUnix 注释错误）。
 
 **A4 收敛：12 模块**（tools 加入 platform/network/concurrency/kv/tunnel/p2p/rpc/logging/debug/bento）。
+
+
+---
+
+## 本轮（L64 · 2026-11-13 10:16）
+
+**app 第 2 次 A4 复审：判定收敛（未决 P1 = 0）**：
+- P1-1 UAF 修复**有效**：`Publish` 在 `m_in_handle` 期间只入 `m_pending_dispatch`（connection.cpp:283-289）、
+  帧后 `DispatchPendingEvents`（357-374、530）；`CompleteReceive` 三次按 id 重查、找不到即 return
+  （1348-1375）；6 处调用点已传 id（875/935/957/1044/1108/1141）；
+- P1-2 异常残留修复**有效**：`BoolScopeGuard`（106-116）+ drain try/catch（513-529）+ `InvokeHandler`
+  转 `kError`/`FailConnection`/`m_handler_failed`（316-334）；handler 抛异常 -> closed -> Step 返回 -1，
+  与 connection.hpp:209 一致；
+- 10 条 P2 全仍存在 -> backlog；**新增 2 条 P2**：①`FailConnection` 先 `Publish(kError)` 后
+  `CloseInternal`（396-406）——kError 回调里调用立即写帧 API 会**递归** FailConnection（建议先置
+  `m_closed`/`m_failing`）；②`FlushLocked` 的 `ok=false` 分支 `WriteFrame(rst)` 后仍用旧 stream
+  （729-730，`ok=false` 近乎不可达，理论 UAF）。
+
+**A4 收敛 13 模块**（app 加入）。

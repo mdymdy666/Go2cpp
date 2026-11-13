@@ -179,6 +179,6 @@ MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 
 | media | 1 | 🟡 首次 P1=0（6 P2 转 backlog）|
 | tools | 4 | ✅ **收敛**（未决 P1=0；4 条 P2 转 backlog）|
 | io | 1 | 🟡 首次 3 P1，已全修（96668a0），待复审 |
-| app | 1 | 🟡 首次 2 P1，已全修（5443afb），待复审 |
+| app | 2 | ✅ **收敛**（未决 P1=0；10 条 P2 + 2 新 P2 转 backlog）|
 
 **待办**：distributed/media/io/app 需第 2-3 次复审才判收敛；tools 待第 4 次复审结果。
