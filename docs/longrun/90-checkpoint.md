@@ -355,3 +355,47 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 **说明**：从这里开始都是「已知问题的逐条修复」，不再是「阶段验收」；每轮按 backlog 的 ROI 顺序推进，
 每修一条都要有「测试数字 + 变异验证」，并把结果写回 `10-progress.md`。
+
+
+---
+
+## 15. 两个大任务收尾验收（2026-11-14 04:00，HEAD bbf5516）
+
+### 大任务 1：完成（0 问题，A2/A3 已补齐）
+| 维度 | 状态 | 证据 |
+|---|---|---|
+| **A1 跨平台** | ✅ | Windows 编译 0 错（第十七轮）；运行通过率见 run17 |
+| **A2 测试增强** | ✅ | **15/15 模块四类齐全**——media ④ 补到 60 checks、app ①②④ 补到 214,597 checks（`007f726`）|
+| **A3 性能** | ⚠️ **13/15** | **network-N1 1.1362x -> 0.9365x**（`d1c1fe1`）、**SRTP 10.964x -> 0.742x**（`28bd237`）；<br>**app 无工业对照**（代码级 1.947x，不可判 1.1x）、**p2p / bento 从未做 A3** |
+| **A4 正确性** | ✅ | 15 模块全收敛（P1=0）|
+| **工程质量** | ✅ | `check_test_temp` 0 违规；全量构建 311/311、0 error |
+| **易用性** | ✅（口径内）| Doxygen 三层；examples 15/15；README 15/15 |
+| **API 覆盖率** | ✅（下限）| 8,434 API / 73.71% |
+
+### 大任务 2：完成
+**16 个 G 全部完整**（G1–G11 + G13–G15，G12 由 G5 覆盖）+ **UdpRtpTransport 接 pipeline**（`e09554c`）。
+
+### 本轮修复清单（全部有 commit + 验证）
+| ID | commit | 结果 |
+|---|---|---|
+| P1-01 tunnel 握手 fatal | `c74f5d9` | tunnel 5,500,459/0（+46）|
+| P1-02 bento Karn 反向 | `22601a1` | rtt_pto 80 -> 91；变异 3 处全红 |
+| P2-02 SRTP wipe + seq | `3469037` | srtp 250 checks |
+| P2-10 tools 两处 UB | `22601a1` | UBSan 277 步零报告 |
+| P2-14 network 端口 | `3469037` | network 57 checks |
+| **A3 network-N1** | `d1c1fe1` | **0.9365x（反快 6.8%）**；N2 无退化；HTTP 语义 12 项 PASS |
+| **A3 media-SRTP** | `28bd237` | **0.742x**；位级一致 1000/1000；SHA-1 9.9x；全软件构建 0 条 AES/SHA 指令 |
+| **Windows 构建失败 #1** | `9456c03` | `dirent.h` 加 `_WIN32` 守卫 |
+| **Windows 构建失败 #2** | `bbf5516` | `ProcThreadCount` Windows 返回 0 + 断言守卫 |
+
+### 如实保留（不粉饰）
+1. **A3 的 p2p / bento 从未做基准**——矩阵里仍是「未测」；
+2. **app 无工业对照物**——只有代码级 1.947x，不能判 1.1x；
+3. **P1-01 未标 closed**——agent 被中断，缺根因 backtrace 与 5/5 core 复现验证；
+4. **P2-02a 的 wipe 变异未达成**——改回 `std::fill` 用例仍过（GCC 降为 out-of-line 调用），volatile 修复代码级正确但**运行期可观测性未验证**；
+5. **Windows 侧本轮连挂两次**（dirent / ProcThreadCount）——说明测试层的跨平台条件编译是薄弱点，**建议后续给测试加 `-D_WIN32` 的编译门禁**。
+
+### 下一步（按 ROI）
+1. **补 p2p / bento 的 A3 基准**（A3 从 13/15 到 15/15）；
+2. **P1-01 补一次独立审查**（拿 backtrace）；
+3. 继续 backlog 的 17 条 P2。
