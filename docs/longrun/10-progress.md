@@ -1766,3 +1766,44 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
      即 **known flaky**（重跑 2/2 通过，已在册），**非回归**；
   2. `p2p_test_p2p_interprocess` rc=77（SKIP，fork 不可用，合规）。
 - → **有效通过率 120/120**。
+
+
+---
+
+## 本轮（L84 · 2026-11-13 19:58）
+
+**第十五轮 Windows：119/121（有效 120/120，`ab0e684`）**——run14 后新增代码全验证：
+- **新测试全 PASS**：`media_test_rtcp`（G7+G9）、`pacer`（G14）、`rtx`（G5）、`jitter_buffer`（G13）、
+  `p2p_test_turn_allocate` + `turn_permission`（G11 两轮）；
+- **bento 5 孤儿在 Windows 上不存在**（`if (NOT TARGET) continue()` 守卫生效）——构建 **0 错误**；
+- 2 个未 PASS：`go2cpp_tests`（单跑定位 **known flaky** `test_dynamic_scheduler.cpp:358`）、
+  `p2p_test_p2p_interprocess`（SKIP，fork 不可用）。
+
+**API 覆盖率表（`314b2ed`，`docs/reports/api-coverage.md`，331 行）**
+- **37 模块 / 8,434 个公开 API**（type 1,418 / method 5,402 / function 1,614）；
+- **直接引用覆盖率 73.71%**（6,217/8,434，严格「名字+上下文」口径，**属下限估计**）；
+- 最低 5：tunnel **47.55%** / config 58.13% / reflect 58.46% / logging 60.36% / network 62.14%；
+  **<50% 仅 tunnel**（143 API / 68 引用，缺口在 MuxSession、配置访问器、Hello/HelloAck）；
+- 数据校验：两次扫描 md5 一致；抽查 12 正例全真实、12 反例中 10 条确认无引用、2 条漏计已标注。
+
+**Doxygen 第 3 层收尾（`7d6d338`，116 文件 509 行）**
+- 完全无任何文档注释的公开函数：**894 -> 383**；**按口径「必须补」512 -> 1**（唯一剩余是并行 agent
+  新增的 `TurnAllocationKeyHash::operator()`）；
+- 补 **512 行纯 `/// @brief`**、0 删除；指定 9 区 **46 -> 0**；
+- 质量：**人工抽检 64 条（>10%）**、修正 1 类语序错误、3 个复杂内部函数写「见实现」；
+  `clang -Wdocumentation` **new=0 / gone=0**；`go2cpp_tests` **三轮 exit 0**；
+- 未做（如实）：**1324 个「有 `//` 注释但无 `@brief` 指令」**的函数（不在本轮口径）。
+
+**G11 收尾补测（`1c79311`）**——三个自报缺口全补：
+- **441**：越权 CreatePermission/Refresh/ChannelBind 全回 441（reason 精确、M-I 可校验、permission 未写入）；
+  **按 RFC 5766 §7.2 441 不带 UNKNOWN-ATTRIBUTES**（显式断言）+ 补 **420+UNKNOWN-ATTRIBUTES**（RFC 5389 §7.3.3）；
+- **5 元组**：`TurnAllocationKey` 公开；单元层 client/server/protocol/端口边界逐维区分 + unordered_set 去重=6；
+  集成层双实例独立、重复 Allocate 仍 437、释放 B 不影响 A；
+- **IPv6**：**实测已支持**（[::1] Allocate、XOR-RELAYED 20 B / family=0x02、独立重算逐字节相等、echo 往返）；
+- 数字：turn_allocate **254**（+119）、turn_permission **246**（+89）；各 5 轮全过；p2p ctest **10/10**；
+- **变异验证**：删 441 校验 -> permission 失败；去掉 server 维 -> allocate 失败（测试能抓错）。
+
+**易用性维度**：Doxygen 三层（结构 + 560 函数参数 + 512 brief）完成 -> **🟡 实质性达成**
+（剩余为口径内豁免类与「有注释无 brief」的 1324 个）。
+
+**在跑**：G14 probe cluster/padding、G13+G7 transport 接线。
