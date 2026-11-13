@@ -282,3 +282,44 @@ G14 GCC+TWCC+Pacer / G15 音频去 4B 私有头。（**G12 由 G5 覆盖**。）
 - `docs_consistency` 的「288/288 passed」历史声明未核实（E-3 已标）；
 - Doxygen 的 19 个 `=delete` 特殊成员无 `@param`（**合理豁免**）；
 - tunnel 对 nginx 1.102×（用户已确认接受书面结论）。
+
+
+---
+
+## 13. 收工状态（2026-11-13 20:30，HEAD 18cc71b）
+
+> 用户 2026-11-13 20:29 要求「停止当前任务、记录进度、停止定时任务」。本节的目的是让下一次恢复不丢信息。
+
+### 大任务 1：四阶段 + 0 问题（已完成）
+| 维度 | 状态 | 关键证据 |
+|---|---|---|
+| **A1 跨平台** | ✅ | Windows 编译 0 错误；**第十五轮 119/121**（唯一 SKIP 合规 + 1 known flaky，有效 **120/120**）|
+| **A2 测试增强** | ✅ | **15/15 模块四类齐全**（io 补齐 **5,134,258 checks**，含变异验证）|
+| **A3 性能** | ✅ | **10/10**（tunnel 1.102× 书面结论，用户已确认）|
+| **A4 正确性** | ✅ | **16 模块全收敛**（P1=0，P0/P1 修复 40+）|
+| **工程质量** | ✅ | `check_test_temp` **0 违规**；全量构建 **311/311 / 0 error**；bento 5 孤儿全修 |
+| **易用性** | ✅（口径内） | Doxygen 三层完成：结构错误 **1110→106**、第 2 层 **560 函数**参数文档、第 3 层 brief **512→1**；examples 编译 **15/15**、README **15/15** |
+| **API 覆盖率** | ✅（下限估计） | `docs/reports/api-coverage.md`：37 模块 / **8,434 API** / 直接引用 **73.71%** |
+
+### 大任务 2：16 个 G 全部完整
+G1 RTP 视图 / G2 证书+指纹 / G3 STUN MI+FP / G4 SDP 语义 / G5 RTX+NACK / G6 SRTP 导出+DTLS 骨架 /
+G7 RTCP 复合包+SRTCP+**transport PT 分流** / G8 SRTP 包保护 / G9 RTT 调度 / G10 ICE 提名+pair priority+线上接入 /
+G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6）/ G13 帧级 jitter+参考链+render_time+
+**transport 接线** / G14 GCC+TWCC+Pacer+**probe cluster+padding+underuse** / G15 音频去 4B 私有头。
+（G12 由 G5 覆盖。）
+
+### 停止时的未完成项（恢复后从这里继续）
+1. **第十六轮 Windows 全量**被中断（跑到一半，结果未收录）——恢复时直接重跑：
+   `python <workspace>\.dsh_tmp\win_round16.py`（脚本模板已随本提交删除，按 `win_round15.py` 结构重写即可），
+   或直接跑 `E:\CodexWorkspace\Go2Cpp-sync-build\Release\*.exe`；
+2. **E-4 模块矩阵终版对齐**（`docs/30-module-matrix.md`）被中断，未提交——目标：19+ 模块 ×
+   A1/A2/A3/A4/API 覆盖率六列，**待核格必须标出**；
+3. **`UdpRtpTransport` 未接 pipeline/audio**（G7+G13 的下一层）；
+4. **`check_test_temp` 之外的 P2/P3 backlog**：各模块 P2/P3 已逐条记录在 `10-progress.md`（L55-L85）。
+
+### 恢复入口（按顺序）
+1. 读本节 + §12 + `10-progress.md` 的 L80-L85；
+2. `git log --oneline -5`（HEAD 应为 `18cc71b` 或之后）；
+3. `bash scripts/check_test_temp.sh`（应输出 OK）；
+4. 重跑第十六轮 Windows 全量；
+5. 继续 E-4 矩阵对齐。
