@@ -483,7 +483,7 @@ tests/media/test_jitter_buffer.cpp:749      帧级交付/缺参考帧/超时跳�
 | **视频无 RTP** | `src/media/transport.cpp:160`（`UdpVideoSender::SendFrame`）、`:203`（`UdpVideoReceiver::Pump`）走 Bento 12B 帧头 + `frame_id` | 与浏览器/RFC 3550 不互通 |
 | **FEC 不保护视频流** | FEC 只在 `ReliableChannel`（`channel.cpp:2035/2306`）；视频走 `UdpVideoSender`（`transport.cpp:160`） | 视频路径没有任何前向纠错 |
 | **FEC 组跨帧、按块而非按包** | `channel.cpp:2035` 的 `kMaxFramePayload` 是帧级分片；`pipeline.cpp:8` 注释「整帧切 8KB 块 → JitterBuffer.Push」 | 无法表达 RFC 5109 的「按 RTP seq 掩码保护」语义 |
-| **无扩展解析** | `audio.cpp:1938` 解码拒绝 X=1 | abs-send-time / transport-cc 无法承载 |
+| **音频路径仍不解析扩展** | `audio.cpp:1938` 解码拒绝 X=1；`RtpPacketView`（`rtp_packet.hpp:52`）与 `twcc.hpp` 已能只读解析/读写扩展 | 扩展原语已有，媒体收发路径未接 |
 | **扩展协商缺失** | `signaling.cpp:1218` 忽略 `a=extmap` | 即使加了扩展头也没有 ID 映射来源 |
 
 > 注意区分：本项目的 `CongestionController`（`congestion.cpp:289`，含 Pacer/BBR/Reno）是**可靠通道**的拥塞控制，与视频码率的 GCC 是两套东西（见 [`05-jitter-buffer-pacer.md`](./05-jitter-buffer-pacer.md)）。
@@ -494,7 +494,7 @@ tests/media/test_jitter_buffer.cpp:749      帧级交付/缺参考帧/超时跳�
 
 | 机制 | libwebrtc（文件:函数:行） | 本项目（file:line） | 差距 | 最小复现路径 |
 |---|---|---|---|---|
-| RTP 固定头解析 | `rtp_packet.cc::ParseBuffer`:447 | `audio.cpp:1938`（仅音频，且拒扩展） | 视频无 RTP；扩展不可用 | 抽 `RtpPacket` 视图类：`Parse(buf)` 返回 `{pt,seq,ts,ssrc,payload_off}`；先用 `tests/media` 的抓包喂 1000 条真实 RTP 验证 |
+| RTP 固定头解析 | `rtp_packet.cc::ParseBuffer`:447 | `audio.cpp:1938`（音频接收仍拒扩展）；`rtp_packet.hpp:52` 的 `RtpPacketView` 已提供只读解析（G1） | 视频 RTP 仍未接 | 用 `RtpPacketView` 接 `UdpVideoReceiver`，先用 1000 条真实 RTP 抓包验证 |
 | 扩展 abs-send-time | `rtp_header_extensions.cc:46/42` | 无 | GCC 缺发送时刻来源 | 在上面的 `RtpPacket` 上加 one-byte 扩展解析（RFC 8285 §4.3），先支持 abs-send-time 一种 |
 | 扩展 transport-cc | `rtp_header_extensions.cc:286` | `include/go2cpp/media/twcc.hpp` 的 `ParseTwccExtension`/`WriteTwccExtension` | 头扩展已实现，发送路径未接线 | 在 RTP 打包时写 transport-wide 序号，接收侧用 `TwccFeedbackBuilder` 生成反馈 |
 | RTCP 复合包解析 | `rtcp_receiver.cc::ParseCompoundPacket`:428 | 无 | 无任何反馈 | 实现最小解析器：SR/RR + SDES，长度字段 %4 校验；用 RFC 5761 的示例包做单测 |

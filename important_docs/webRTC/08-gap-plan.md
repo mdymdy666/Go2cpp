@@ -406,7 +406,7 @@ G7/G9/G12/G14 在 A/B 空档插入。关键路径仍是加密主线（25 人日�
 | **依据** | 05 §2.3/§2.4/§3.4/§4 |
 | **工业库对照** | libwebrtc `goog_cc_network_control.cc::MaybeTriggerOnNetworkChanged`:615、`pacing_controller.cc::ProcessPackets`:400、`interval_budget.cc:38/49`；QUIC 生态「congestion control（NewReno/CUBIC/BBR，RFC 9002）」**待核实 U1** |
 | **不可照搬** | libwebrtc 的 `NetworkControlUpdate` 同时含 `target_rate`/`pacing_rate`/`padding_rate`/probe 结果；本项目先只接 `target_rate`，probe/padding 留 backlog（P2/P3），**不要**一次把 pacer 换成完整 `PacingController` |
-| **线格式（实现现状）** | TWCC 按 **draft-holmer-rmcat-transport-wide-cc-extensions-01** 实现：PT=205、FMT=15（`include/go2cpp/media/twcc.hpp:64-67` 的 `kTwccRtcpPayloadType`/`kTwccRtcpFeedbackFormat`），反馈为 `base sequence + status count + reference time + chunks + recv deltas`。**与 RFC 8888 最终版 CCFB 不兼容**：RFC 8888 同为 PT=205，但用 FMT=11、2 字节/包的 metric block（`twcc.hpp:18-27` 已显式标注差异），两者不能互解析。 |
+| **线格式（实现现状）** | TWCC 按 **draft-holmer-rmcat-transport-wide-cc-extensions-01** 实现：PT=205、FMT=15（`include/go2cpp/media/twcc.hpp:64-67` 的 `kTwccRtcpPayloadType`/`kTwccRtcpFeedbackFormat`），反馈为 `base sequence + status count + reference time + chunks + recv deltas`。**与 RFC 8888 最终版 CCFB 不兼容**：RFC 8888 同为 PT=205，但用 FMT=11、2 字节/包的 metric block（`twcc.hpp:18-27` 已显式标注差异），两者不能互解析；实际实现走 `twcc.hpp` 的 TWCC 头扩展/反馈，不经过 `protocol.hpp:65` 的私有到达时间表。 |
 
 ### G15 · 音频去 4B 私有分片头（R5）
 
