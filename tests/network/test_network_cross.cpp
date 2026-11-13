@@ -415,6 +415,36 @@ void TestDns() {
     CHECK_MSG(go2cpp::net::Address::LookupAny("256.256.256.1:80") == nullptr,
               "LookupAny(256.256.256.1:80) returned non-null");
 
+    // Ports must be range-checked BEFORE getaddrinfo: glibc silently truncates
+    // "99999" to 34463 and maps "65536" to 0, so a caller would connect to the
+    // wrong port while believing resolution succeeded. Boundaries: 0 and 65535
+    // are legal, 65536 and 99999 must fail explicitly (no truncation).
+    for (const char* host : {"127.0.0.1:0", "127.0.0.1:65535"}) {
+        std::vector<go2cpp::net::Address::Ptr> boundary;
+        const bool ok = go2cpp::net::Address::Lookup(boundary, host, AF_UNSPEC, SOCK_STREAM,
+                                                     IPPROTO_TCP);
+        CHECK_MSG(ok && !boundary.empty(), "Lookup(%s) failed", host);
+        if (ok && !boundary.empty()) {
+            auto ip = std::dynamic_pointer_cast<go2cpp::net::IPAddress>(boundary.front());
+            CHECK_MSG(ip != nullptr, "Lookup(%s) returned a non-IP address", host);
+            if (ip) {
+                const std::uint16_t expected = std::strcmp(host, "127.0.0.1:0") == 0 ? 0 : 65535;
+                CHECK_MSG(ip->port() == expected, "Lookup(%s) port=%u", host,
+                          static_cast<unsigned>(ip->port()));
+            }
+        }
+    }
+    for (const char* host : {"127.0.0.1:65536", "127.0.0.1:99999"}) {
+        std::vector<go2cpp::net::Address::Ptr> rejected;
+        const bool ok = go2cpp::net::Address::Lookup(rejected, host, AF_UNSPEC, SOCK_STREAM,
+                                                     IPPROTO_TCP);
+        CHECK_MSG(!ok, "Lookup(%s) unexpectedly succeeded", host);
+        CHECK_MSG(rejected.empty(), "Lookup(%s) left %llu results", host,
+                  static_cast<U64>(rejected.size()));
+        CHECK_MSG(go2cpp::net::Address::LookupAny(host) == nullptr,
+                  "LookupAny(%s) returned non-null", host);
+    }
+
     // IPv6: only assert success when the host can actually create an AF_INET6
     // socket; otherwise assert an explicit null instead of skipping.
 #if defined(_WIN32)

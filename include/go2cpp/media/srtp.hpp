@@ -43,8 +43,9 @@
  * - 重放窗口是**独立类**，`Unprotect` 默认不做重放判定（纯密码学、无状态）；
  *   需要重放保护的调用方在认证成功后把 `MakeSrtpIndex(roc, seq)` 交给
  *   `SrtpReplayWindow::Accept`。这样同一 session 可以被多线程并发调用。
- * - `Protect` 的 `seq` 参数不校验 RTP 头里的 seq 是否相同（调用方必须传一致值；
- *   传错只会导致对端认证失败，不会泄漏密钥）。
+ * - `Protect` **校验** `seq` 参数与 RTP 头里的 seq 一致，不一致直接返回失败：
+ *   IV 用参数 seq、HMAC 覆盖头内 seq，两者不一致时对端认证会通过却解出垃圾
+ *   明文（不是「对端认证失败」），所以必须在发送侧拒绝。
  *
  * ## 阅读建议
  * 先看 `SrtpSessionKeys` / `DeriveSrtpSessionKeys` 弄清「master → session」的切分，
@@ -189,8 +190,27 @@ struct SrtpSessionKeys {
     std::array<std::uint8_t, kSrtpSessionSaltBytes> cipher_salt{};      ///< k_s（label 0x02）。
     std::array<std::uint8_t, kSrtpAuthKeyBytes> auth_key{};            ///< k_a（label 0x01）。
 
-    /// @brief 清零三元组；换密钥 / 销毁前调用（`SrtpSession` 析构会自动调用）。
-    void Clear() noexcept;
+    /// @brief 用 volatile 写清零三元组（阻止 DSE 把清零优化掉）；换密钥 / 销毁前
+    ///        调用（`SrtpSession` 析构会自动调用）。
+    ///
+    /// ## 为什么 inline
+    /// 清零必须让**每个调用方 TU** 都看到 volatile 写，而不是依赖链接期的某个
+    /// 实现；同时「析构后清零」只有在调用方可见时才能被测试观测。放在这里没有
+    /// 额外 ABI 成本（仓库全部源码构建）。
+    void Clear() noexcept {
+        volatile std::uint8_t* cipher = cipher_key.data();
+        for (std::size_t i = 0; i < cipher_key.size(); ++i) {
+            cipher[i] = 0;
+        }
+        volatile std::uint8_t* salt = cipher_salt.data();
+        for (std::size_t i = 0; i < cipher_salt.size(); ++i) {
+            salt[i] = 0;
+        }
+        volatile std::uint8_t* auth = auth_key.data();
+        for (std::size_t i = 0; i < auth_key.size(); ++i) {
+            auth[i] = 0;
+        }
+    }
 };
 
 /// @brief 密钥派生结果。
@@ -455,16 +475,17 @@ class SrtpSession {
      *        RTP padding）。借用，返回后不保留。长度必须 ≥ 12。
      * @param roc [in] 该包的 32 位 rollover counter。
      * @param seq [in] 该包的 16 位序号；**必须**与 `rtp_packet` 头中的 seq 一致，
-     *        否则对端认证失败。
-     * @return SRTP 包（= 原 RTP 头 + 密文 payload + 10/4 字节 tag）；失败返回
-     *         **空 vector**（合法输出至少 12+tag 字节，空值无歧义）。
+     *        不一致时本函数**返回失败**（不会发出「认证通过但解出垃圾」的包）。
+     * @return SRTP 包（= 原 RTP 头 + 密文 payload + 10/4 字节 tag）；失败（含
+     *         seq 与头内不一致）返回 **空 vector**（合法输出至少 12+tag 字节）。
      *
      * ## 定位
      * 发送路径的唯一加密点。顺序必须是「先加密后认证」（RFC 3711 §3.1），
      * 反过来会把明文 MAC 放进包里，接收端验不过且泄漏明文摘要。
      *
      * ## 步骤
-     * step1. 校验密钥、profile、RTP 头（V=2、CSRC/扩展边界）与 payload 上限；
+     * step1. 校验密钥、profile、RTP 头（V=2、CSRC/扩展边界）、参数 seq 与头内
+     *        seq 一致，以及 payload 上限；
      * step2. 按 §4.1.1 形成 IV（salt、SSRC、48 位索引）；
      * step3. AES-CM 加密 `[payload_offset, end)`（含 RTP padding）；
      * step4. 对 `header || ciphertext` 做 HMAC-SHA1 并截断 tag，追加到包尾。
@@ -504,9 +525,9 @@ class SrtpSession {
      * @param rtp_packet [in] 明文 RTP 包；不可为 `nullptr`。
      * @param bytes [in] 包字节数。
      * @param roc [in] ROC。
-     * @param seq [in] 序号。
+     * @param seq [in] 序号；必须等于 `rtp_packet` 头内 seq，否则返回 false。
      * @param out [out] 成功时替换为 SRTP 包；失败时**保持原值**，不可为 `nullptr`。
-     * @return true = 成功；false = 参数/结构/长度错误。
+     * @return true = 成功；false = 参数/结构/长度错误，或 seq 与头内 seq 不一致。
      */
     bool Protect(const std::uint8_t* rtp_packet, std::size_t bytes, std::uint32_t roc,
                  std::uint16_t seq, std::vector<std::uint8_t>* out) const;

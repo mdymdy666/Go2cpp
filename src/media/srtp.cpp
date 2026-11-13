@@ -406,12 +406,6 @@ const char* SrtpKdfStatusName(SrtpKdfStatus status) noexcept {
     return "unknown";
 }
 
-void SrtpSessionKeys::Clear() noexcept {
-    std::fill(cipher_key.begin(), cipher_key.end(), std::uint8_t{0});
-    std::fill(cipher_salt.begin(), cipher_salt.end(), std::uint8_t{0});
-    std::fill(auth_key.begin(), auth_key.end(), std::uint8_t{0});
-}
-
 SrtpKdfStatus DeriveSrtpSessionKeys(SrtpProfile profile, const std::uint8_t* master_key,
                                     std::size_t master_key_size,
                                     const std::uint8_t* master_salt,
@@ -652,6 +646,12 @@ bool SrtpSession::Protect(const std::uint8_t* rtp_packet, std::size_t bytes, std
     }
     std::size_t payload_offset = 0;
     if (!ParseRtpPayloadOffset(rtp_packet, bytes, &payload_offset)) {
+        return false;
+    }
+    // 参数 seq 必须等于头内 seq：IV 由参数 seq 形成，而 HMAC 覆盖的是头内 seq。
+    // 不一致时对端**认证会通过**（tag 对得上），却用错误 IV 解出垃圾明文——
+    // 这不是「对端认证失败」，必须在发送侧明确拒绝，而不是静默发出坏包。
+    if (ReadRtpSequence(rtp_packet) != seq) {
         return false;
     }
     const std::size_t payload_bytes = bytes - payload_offset;

@@ -22,6 +22,8 @@
  *     互通与方向错配拒绝。
  * 10. **压测/真实场景**：5 个场景 × 20000 包 = 1e5 次 protect→unprotect 往返，
  *     以及 1e4 次随机单字节篡改必须全部拒绝。
+ * 11. **安全负例**：`Clear()`/析构后内存里不得残留密钥字节（volatile wipe 防
+ *     DSE）；`Protect` 的参数 seq 与 RTP 头内 seq 差 1 必须明确失败而非成功。
  *
  * 随机性：不使用随机数；所有输入是固定字节序列或确定性伪随机（xorshift），
  * 测试可重复。
@@ -39,6 +41,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -595,6 +598,107 @@ void TestPayloadLimit() {
 
 
 // ---------------------------------------------------------------------------
+// 6c. 密钥清零（负例：wipe 后内存里不得残留密钥字节）
+// ---------------------------------------------------------------------------
+
+/// 测试密钥字节的范围 0xA0-0xD3：互不相同，且不与 `SrtpProfile`（整数 1）、
+/// `has_key_`（0/1）、填充值 0x5A 混淆——扫描时只有密钥字节会命中。
+bool IsSecretByte(unsigned char value) {
+    return value >= 0xA0U && value <= 0xD3U;
+}
+
+void TestSecretWipe() {
+    SrtpSessionKeys keys;
+    for (std::size_t i = 0; i < keys.cipher_key.size(); ++i) {
+        keys.cipher_key[i] = static_cast<std::uint8_t>(0xA0U + i);
+    }
+    for (std::size_t i = 0; i < keys.cipher_salt.size(); ++i) {
+        keys.cipher_salt[i] = static_cast<std::uint8_t>(0xB0U + i);
+    }
+    for (std::size_t i = 0; i < keys.auth_key.size(); ++i) {
+        keys.auth_key[i] = static_cast<std::uint8_t>(0xC0U + i);
+    }
+
+    // 路径 1：显式 Clear() 后逐字节读回。读用 volatile，防止编译器把「刚被
+    // 清零」折叠成常量而跳过真实内存。
+    SrtpSessionKeys cleared = keys;
+    cleared.Clear();
+    std::size_t clear_leftover = 0;
+    const volatile std::uint8_t* cipher = cleared.cipher_key.data();
+    for (std::size_t i = 0; i < cleared.cipher_key.size(); ++i) {
+        if (cipher[i] != 0) {
+            ++clear_leftover;
+        }
+    }
+    const volatile std::uint8_t* salt = cleared.cipher_salt.data();
+    for (std::size_t i = 0; i < cleared.cipher_salt.size(); ++i) {
+        if (salt[i] != 0) {
+            ++clear_leftover;
+        }
+    }
+    const volatile std::uint8_t* auth = cleared.auth_key.data();
+    for (std::size_t i = 0; i < cleared.auth_key.size(); ++i) {
+        if (auth[i] != 0) {
+            ++clear_leftover;
+        }
+    }
+    MEDIA_CHECK_EQ(clear_leftover, std::size_t{0});
+
+    // 路径 2：`SrtpSession` 析构路径。缓冲区先填 0x5A（不在密钥范围内），析构后
+    // 按字节扫描同一块存储：任何命中都只能来自没被清掉的密钥。
+    alignas(SrtpSession) unsigned char storage[sizeof(SrtpSession)];
+    std::memset(storage, 0x5A, sizeof(storage));
+    SrtpSession* session = new (storage) SrtpSession(kAesCm128HmacSha1_80);
+    MEDIA_CHECK(session->SetSessionKey(keys));
+    session->~SrtpSession();
+    std::size_t destructor_leaked = 0;
+    const volatile unsigned char* raw = storage;
+    for (std::size_t i = 0; i < sizeof(storage); ++i) {
+        if (IsSecretByte(raw[i])) {
+            ++destructor_leaked;
+        }
+    }
+    MEDIA_CHECK_EQ(destructor_leaked, std::size_t{0});
+
+    std::printf("[srtp] secret wipe: explicit Clear + destructor leave no key bytes\n");
+}
+
+// ---------------------------------------------------------------------------
+// 6d. Protect 的 seq 参数必须与头内 seq 一致（负例：差 1 必须失败）
+// ---------------------------------------------------------------------------
+
+void TestProtectSeqValidation() {
+    const SrtpSession session = MakeSession();
+    const std::vector<std::uint8_t> packet =
+        BuildFixedRtp(0x1234, 0x55667788, 0x01020304, Bytes("seq must match header"));
+
+    // 头内 0x1234，参数 0x1233 / 0x1235（差 1）→ 明确失败；失败时 out 保持原值。
+    std::vector<std::uint8_t> out = Bytes("untouched");
+    MEDIA_CHECK(!session.Protect(packet.data(), packet.size(), 0, 0x1233, &out));
+    MEDIA_CHECK(out == Bytes("untouched"));
+    MEDIA_CHECK(!session.Protect(packet.data(), packet.size(), 0, 0x1235, &out));
+    MEDIA_CHECK(out == Bytes("untouched"));
+    MEDIA_CHECK(session.Protect(packet, 0, 0x1233).empty());
+    MEDIA_CHECK(session.Protect(packet, 0, 0x1235).empty());
+
+    // 16 位回绕：头内 0x0000 与参数 0xFFFF 不是同一个序号。
+    const std::vector<std::uint8_t> wrap = BuildFixedRtp(0x0000, 0, 0, Bytes("wrap"));
+    MEDIA_CHECK(session.Protect(wrap, 0, 0xFFFF).empty());
+    MEDIA_CHECK(!session.Protect(wrap, 0, 0x0000).empty());
+
+    // 一致时成功，且能正常解回。
+    const std::vector<std::uint8_t> protected_packet = session.Protect(packet, 0, 0x1234);
+    MEDIA_CHECK(!protected_packet.empty());
+    const std::optional<std::vector<std::uint8_t>> plain = session.Unprotect(protected_packet, 0);
+    MEDIA_CHECK(plain.has_value());
+    if (plain.has_value()) {
+        MEDIA_CHECK(*plain == packet);
+    }
+
+    std::printf("[srtp] seq validation: header/argument mismatch rejected\n");
+}
+
+// ---------------------------------------------------------------------------
 // 6. IV 依赖与确定性
 // ---------------------------------------------------------------------------
 
@@ -607,10 +711,15 @@ void TestIvDependence() {
     MEDIA_CHECK(!once.empty());
     MEDIA_CHECK(once == twice);  // 确定性：相同输入逐字节相同
 
-    // seq 变 1：只有密文变化，header 相同。
-    const std::vector<std::uint8_t> seq_changed = session.Protect(packet, 0, 0x2001);
+    // seq 变 1：只有密文变化，header 相同（头内 seq 同步 +1，否则 Protect 拒绝）。
+    std::vector<std::uint8_t> seq_changed_packet = packet;
+    seq_changed_packet[3] = 0x01;
+    const std::vector<std::uint8_t> seq_changed =
+        session.Protect(seq_changed_packet, 0, 0x2001);
     MEDIA_CHECK(seq_changed != once);
-    MEDIA_CHECK(std::equal(once.begin(), once.begin() + 12, seq_changed.begin()));
+    // 头内 seq 变了，所以只比较 seq 两字节之外的头字段；密文首字节必须不同。
+    MEDIA_CHECK(std::equal(once.begin(), once.begin() + 2, seq_changed.begin()));
+    MEDIA_CHECK(std::equal(once.begin() + 4, once.begin() + 12, seq_changed.begin() + 4));
     MEDIA_CHECK(!std::equal(once.begin() + 12, once.begin() + 13, seq_changed.begin() + 12));
 
     // roc 变 1。
@@ -634,7 +743,11 @@ void TestIvDependence() {
     std::size_t collisions = 0;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         const std::uint16_t seq = static_cast<std::uint16_t>(i * 251U);
-        const std::vector<std::uint8_t> srtp = session.Protect(packet, 0, seq);
+        // 头内 seq 必须与参数一致（Protect 会校验），只改包头两个字节。
+        std::vector<std::uint8_t> seq_packet = packet;
+        seq_packet[2] = static_cast<std::uint8_t>(seq >> 8U);
+        seq_packet[3] = static_cast<std::uint8_t>(seq & 0xFFU);
+        const std::vector<std::uint8_t> srtp = session.Protect(seq_packet, 0, seq);
         std::memcpy(first_block, srtp.data() + 12, 16);
         for (std::size_t j = 0; j < i; ++j) {
             if (std::memcmp(blocks[j].data(), first_block, 16) == 0) {
@@ -965,6 +1078,8 @@ int main() {
     TestHmacSha1Vectors();
     TestPacketVectors();
     TestPayloadLimit();
+    TestSecretWipe();
+    TestProtectSeqValidation();
     TestTamperRejection();
     TestIvDependence();
     TestReplayWindow();
