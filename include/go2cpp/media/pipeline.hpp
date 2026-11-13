@@ -19,6 +19,16 @@
  *          每 `keyframe_interval` 帧强制一个关键帧（默认 30，即 1 秒 @30fps），
  *          收端最多错一整个 GOP 即可自愈。
  *
+ *          ## RTP/RTCP 传输（可选，默认关闭）
+ *          `MediaConfig::use_udp_rtp_transport = true` 时，收发两端改走
+ *          `UdpRtpTransport`：RTP/RTCP 按 payload type 分流（RTCP mux），RTP 包进入
+ *          内部的 `FrameJitterBuffer` 组完整帧后回调管线，收齐的整帧再走既有
+ *          「解码 → 渲染」路径；RTCP 的报告块驱动 `RttEstimator`/`NackScheduler`，
+ *          缺包由 `NackScheduler` 发 NACK、`RtxCache` 负责重传；密文模式通过
+ *          `RtpDecryptFn`/`RtpProtectFn` 注入 SRTP/SRTCP 包保护（未安装时明文直通）。
+ *          管线自身的包级 `JitterBuffer` 在该模式下不启用（帧级组帧由
+ *          `FrameJitterBuffer` 承担）。开关关闭时行为与既有一致。
+ *
  *          ## 弱网收尾（jitter / degradation）
  *          默认全部关闭，公开行为与既有一致。打开后按
  *          `docs/modules/jitter-degradation.md` §5 接线：
@@ -81,6 +91,24 @@ struct MediaConfig {
     bool degradation = false;
     /// @brief 降级阶梯与滞回参数。
     DegradationConfig degradation_config;
+
+    // ---- RTP/RTCP 传输接线（G7 + G13）：默认关闭 ---------------------------
+    /// @brief true = 收发两端改走 `UdpRtpTransport`（RTCP mux、帧级
+    ///        `FrameJitterBuffer` 组帧、NACK/RTX、SRTP 保护回调）；false = 保持既有
+    ///        `UdpVideoSender`/`UdpVideoReceiver`（VideoChannel 分片）路径。
+    /// @note 开启后管线**不再**使用自身的包级 `JitterBuffer`（`MediaConfig::jitter`
+    ///       被忽略）：帧级组帧由 `UdpRtpTransport` 内部的 `FrameJitterBuffer` 完成，
+    ///       收齐的整帧经既有 `OnEncodedFrame` 语义直接解码。收端会强制
+    ///       `rtp.frame_jitter_enabled = true`（管线没有按包解码的入口）。
+    bool use_udp_rtp_transport = false;
+    /// @brief RTP 传输配置（SSRC/payload type/RTX/jitter/NACK）；仅开关开启时生效。
+    /// @note SSRC 按**发送端视角**填写：`local_ssrc` = 媒体发送端，`remote_ssrc` =
+    ///       接收端；`MediaReceiver::Create` 内部会对调，保证收发两端共用同一份配置。
+    RtpTransportConfig rtp;
+    /// @brief RTP 收端对端端口（NACK/RTX/SR 回发用）；0 = 只收不发。
+    /// @details `Create` 时若已知可直接填；否则在发送端创建后调用
+    ///          `MediaReceiver::SetRtpPeerPort`。
+    std::uint16_t rtp_peer_port = 0;
 };
 
 /// @brief 采集 → 编码 → 分片的发送端。
@@ -127,6 +155,16 @@ class MediaSender {
     /// @brief 本端 UDP 端口。
     std::uint16_t local_port() const noexcept;
 
+    /// @brief RTP 传输（未启用时 nullptr；测试/诊断用）。
+    UdpRtpTransport* rtp_transport() noexcept {
+        return m_rtp_transport.get();
+    }
+
+    /// @brief RTP 传输（只读）。
+    const UdpRtpTransport* rtp_transport() const noexcept {
+        return m_rtp_transport.get();
+    }
+
     /// @brief 已发送帧数。
     std::uint64_t frames_sent() const noexcept {
         return m_frames_sent;
@@ -162,6 +200,7 @@ class MediaSender {
     std::unique_ptr<VideoSource> m_source;
     std::unique_ptr<VideoEncoder> m_encoder;
     std::unique_ptr<UdpVideoSender> m_transport;
+    std::unique_ptr<UdpRtpTransport> m_rtp_transport;  ///< 非空 = RTP/RTCP 路径。
     std::unique_ptr<VideoFrame> m_capture;
     std::unique_ptr<DegradationController> m_degradation;
     std::vector<std::uint8_t> m_encoded;
@@ -242,8 +281,24 @@ class MediaReceiver {
         return m_bytes_received;
     }
 
-    /// @brief 收端分片/重组统计。
+    /// @brief 收端分片/重组统计（RTP 路径下返回全 0 的空快照）。
     const go2cpp::bento::VideoChannel::Stats& transport_stats() const noexcept;
+
+    /// @brief 设置 RTP 收端对端端口（NACK/RTX/SR 回发）；未启用 RTP 路径时无操作。
+    void SetRtpPeerPort(std::uint16_t port) noexcept;
+
+    /// @brief RTP 传输（未启用时 nullptr；测试/诊断用）。
+    UdpRtpTransport* rtp_transport() noexcept {
+        return m_rtp_transport.get();
+    }
+
+    /// @brief RTP 传输（只读）。
+    const UdpRtpTransport* rtp_transport() const noexcept {
+        return m_rtp_transport.get();
+    }
+
+    /// @brief RTP 传输统计快照（未启用时全 0）。
+    RtpTransportStats rtp_transport_stats() const;
 
    private:
     MediaReceiver() = default;
@@ -251,6 +306,9 @@ class MediaReceiver {
     /// @brief 一帧重组完成后的处理。
     void OnEncodedFrame(std::uint32_t frame_id, bool key, const std::uint8_t* data,
                         std::size_t bytes);
+
+    /// @brief RTP 帧级 jitter 交付的完整帧（内部 FrameJitterBuffer 已组帧）。
+    void OnRtpFrame(const RtpFrameEvent& event);
 
     /// @brief 解码一帧并交付渲染（jitter 拼帧完成后也走这里）。
     void DecodeAndPresent(const std::uint8_t* data, std::size_t bytes);
@@ -268,6 +326,7 @@ class MediaReceiver {
     void OnJitterGap();
 
     std::unique_ptr<UdpVideoReceiver> m_transport;
+    std::unique_ptr<UdpRtpTransport> m_rtp_transport;  ///< 非空 = RTP/RTCP 路径。
     std::unique_ptr<VideoDecoder> m_decoder;
     std::unique_ptr<FrameRenderer> m_renderer;
     std::unique_ptr<JitterBuffer> m_jitter;

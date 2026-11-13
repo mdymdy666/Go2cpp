@@ -7,14 +7,20 @@
  * @copyright MIT License
  */
 
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <dirent.h>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "go2cpp/bento/net/protocol.hpp"
+#include "go2cpp/media/pipeline.hpp"
+#include "go2cpp/media/pixel.hpp"
 #include "go2cpp/media/rtcp_packet.hpp"
 #include "go2cpp/media/rtp_packet.hpp"
 #include "go2cpp/media/rtx.hpp"
@@ -807,6 +813,479 @@ void TestRtpLegacyPacketPath() {
     MEDIA_CHECK_EQ(frame_count, 1);
 }
 
+// ---------------------------------------------------------------------------
+// Pipeline 接线（G7 + G13）：可选 UdpRtpTransport + 内部 FrameJitterBuffer
+// ---------------------------------------------------------------------------
+
+/// @brief 媒体发送端 SSRC（`MediaConfig::rtp.local_ssrc` 视角）。
+constexpr std::uint32_t kPipelineSenderSsrc = 0x11111111U;
+/// @brief 接收端 SSRC（`MediaConfig::rtp.remote_ssrc` 视角）。
+constexpr std::uint32_t kPipelineReceiverSsrc = 0x22222222U;
+
+/// @brief raw-i420 64x64 一帧的编码结果与期望解码校验和。
+struct PipelineRtpFrame {
+    std::vector<std::uint8_t> encoded;  ///< MediaHeader + 负载（整帧 RTP 负载）。
+    std::uint64_t checksum = 0;         ///< 期望的解码输出 I420 校验和。
+};
+
+/// @brief 用与管线相同的编码器生成一帧 raw-i420（每帧独立，不依赖参考链）。
+PipelineRtpFrame MakePipelineRtpFrame(int width, int height) {
+    PipelineRtpFrame result;
+    SyntheticCapture capture(width, height, SyntheticPattern::kStatic);
+    VideoFrame bgra;
+    if (!capture.Capture(&bgra)) {
+        return result;
+    }
+    bgra.frame_id = 1;
+    bgra.capture_ns = 1'000'000'000;
+    auto encoder = CreateEncoder(CodecKind::kRawI420, width, height);
+    if (!encoder || !encoder->Encode(bgra, &result.encoded)) {
+        return result;
+    }
+    VideoFrame i420;
+    i420.width = width;
+    i420.height = height;
+    i420.format = PixelFormat::kI420;
+    i420.data.assign(I420FrameBytes(width, height), 0);
+    BgraToI420(bgra.data.data(), width, height, bgra.EffectiveStride(), i420.data.data());
+    result.checksum = i420.Checksum();
+    return result;
+}
+
+/// @brief 把一帧编码字节切成 `count` 个 RTP 包（seq 连续、末包 marker）。
+std::vector<std::vector<std::uint8_t>> SplitFrameToRtpPackets(
+    const std::vector<std::uint8_t>& frame, std::uint16_t first_seq, std::uint32_t timestamp,
+    std::size_t count) {
+    std::vector<std::vector<std::uint8_t>> packets;
+    if (count == 0 || frame.empty()) {
+        return packets;
+    }
+    const std::size_t chunk = (frame.size() + count - 1) / count;
+    std::size_t offset = 0;
+    for (std::size_t index = 0; index < count && offset < frame.size(); ++index) {
+        const std::size_t length = std::min(chunk, frame.size() - offset);
+        const std::vector<std::uint8_t> payload(frame.begin() + static_cast<std::ptrdiff_t>(offset),
+                                                frame.begin() +
+                                                    static_cast<std::ptrdiff_t>(offset + length));
+        packets.push_back(MakeRtpPacket(static_cast<std::uint16_t>(first_seq + index), timestamp,
+                                        index + 1 == count, kPipelineSenderSsrc, 96, payload));
+        offset += length;
+    }
+    return packets;
+}
+
+/// @brief 管线 RTP 路径的公共配置：96x64 raw-i420、20ms 目标延迟、关闭 NACK。
+MediaConfig MakePipelineRtpConfig() {
+    MediaConfig config;
+    config.width = 96;
+    config.height = 64;
+    config.codec = CodecKind::kRawI420;
+    config.pattern = SyntheticPattern::kStatic;
+    config.keyframe_interval = 0;
+    config.use_udp_rtp_transport = true;
+    config.rtp.local_ssrc = kPipelineSenderSsrc;
+    config.rtp.remote_ssrc = kPipelineReceiverSsrc;
+    config.rtp.media_payload_type = 96;
+    config.rtp.nack_enabled = false;
+    config.rtp.jitter.target_delay_ns = 20'000'000;
+    config.rtp.jitter.startup_buffering = false;
+    config.rtp.jitter.late_window_ns = 1'000'000'000;
+    config.rtp.jitter.max_wait_ns = 150'000'000;
+    return config;
+}
+
+/// @brief ① 开关关闭：仍走 VideoChannel，行为与既有路径一致。
+void TestPipelineLegacyPathUnchanged() {
+    MediaConfig config;
+    config.width = 96;
+    config.height = 64;
+    config.pattern = SyntheticPattern::kStatic;
+    config.keyframe_interval = 0;
+    std::string error;
+    auto receiver = MediaReceiver::Create(config, &error);
+    MEDIA_CHECK(receiver != nullptr);
+    if (!receiver) {
+        return;
+    }
+    MEDIA_CHECK(receiver->rtp_transport() == nullptr);
+    auto sender = MediaSender::Create(config, receiver->local_port(), &error);
+    MEDIA_CHECK(sender != nullptr);
+    if (!sender) {
+        return;
+    }
+    MEDIA_CHECK(sender->rtp_transport() == nullptr);
+    for (int index = 0; index < 2; ++index) {
+        std::size_t encoded_bytes = 0;
+        MEDIA_CHECK(sender->SendNext(nullptr, &encoded_bytes));
+        MEDIA_CHECK(encoded_bytes > 0);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (receiver->frames_delivered() <= static_cast<std::uint64_t>(index) &&
+               std::chrono::steady_clock::now() < deadline) {
+            receiver->Pump(1);
+        }
+    }
+    MEDIA_CHECK_EQ(receiver->frames_delivered(), 2U);
+    MEDIA_CHECK_EQ(receiver->frames_dropped(), 0U);
+    MEDIA_CHECK_EQ(receiver->bytes_received(), sender->bytes_sent());
+    MEDIA_CHECK_EQ(receiver->transport_stats().frames_delivered, 2U);
+}
+
+/// @brief ② 开关开启：RTP 乱序 7 片大帧 → FrameJitterBuffer 组帧 → 解码交付。
+void TestPipelineRtpReorderedFrame() {
+    const int width = 96;
+    const int height = 64;
+    MediaConfig config = MakePipelineRtpConfig();
+    // 管线按整帧解码：即使调用方关掉帧级组帧，收端也必须强制开启。
+    config.rtp.frame_jitter_enabled = false;
+    std::string error;
+    auto receiver = MediaReceiver::Create(config, &error);
+    MEDIA_CHECK(receiver != nullptr);
+    if (!receiver) {
+        return;
+    }
+    UdpRtpTransport* transport = receiver->rtp_transport();
+    MEDIA_CHECK(transport != nullptr);
+    if (!transport) {
+        return;
+    }
+    MEDIA_CHECK(transport->frame_jitter_enabled());
+    MEDIA_CHECK(transport->local_port() != 0);
+    MEDIA_CHECK_EQ(transport->local_port(), receiver->local_port());
+    // RTP 路径下旧 VideoChannel 统计应为空快照，不能解引用空指针。
+    MEDIA_CHECK_EQ(receiver->transport_stats().frames_delivered, 0U);
+
+    const PipelineRtpFrame frame = MakePipelineRtpFrame(width, height);
+    MEDIA_CHECK(!frame.encoded.empty());
+    if (frame.encoded.empty()) {
+        return;
+    }
+    const std::vector<std::vector<std::uint8_t>> packets =
+        SplitFrameToRtpPackets(frame.encoded, 1, 9000, 7);
+    MEDIA_CHECK_EQ(packets.size(), 7U);
+    if (packets.size() != 7U) {
+        return;
+    }
+    // 9.2KB 整帧切成 7 片，单片 > 1200B（管线默认 RTP 分片口径）。
+    MEDIA_CHECK(packets[0].size() > 1200U);
+    const std::size_t order[7] = {3, 0, 6, 1, 5, 2, 4};
+    std::int64_t now = 1'000'000'000;
+    for (const std::size_t index : order) {
+        now += 1'000'000;
+        (void)transport->PushDatagram(packets[index].data(), packets[index].size(), now);
+    }
+    transport->OnTimer(now + 30'000'000);
+
+    const RtpTransportStats stats = receiver->rtp_transport_stats();
+    MEDIA_CHECK_EQ(stats.rtp_packets, 7U);
+    MEDIA_CHECK_EQ(stats.frames_delivered, 1U);
+    MEDIA_CHECK_EQ(stats.frame_drops, 0U);
+    MEDIA_CHECK_EQ(stats.jitter.frames_delivered, 1U);
+    MEDIA_CHECK_EQ(receiver->frames_delivered(), 1U);
+    MEDIA_CHECK_EQ(receiver->frames_dropped(), 0U);
+    MEDIA_CHECK_EQ(receiver->bytes_received(), frame.encoded.size());
+    MEDIA_CHECK_EQ(receiver->last_frame().Checksum(), frame.checksum);
+}
+
+/// @brief ② 开关开启：缺 1 片 → 超时丢弃整帧；下一帧仍能正常交付。
+void TestPipelineRtpLossDropsFrame() {
+    const int width = 96;
+    const int height = 64;
+    const MediaConfig config = MakePipelineRtpConfig();
+    std::string error;
+    auto receiver = MediaReceiver::Create(config, &error);
+    MEDIA_CHECK(receiver != nullptr);
+    if (!receiver) {
+        return;
+    }
+    UdpRtpTransport* transport = receiver->rtp_transport();
+    MEDIA_CHECK(transport != nullptr);
+    if (!transport) {
+        return;
+    }
+    const PipelineRtpFrame frame = MakePipelineRtpFrame(width, height);
+    MEDIA_CHECK(!frame.encoded.empty());
+    if (frame.encoded.empty()) {
+        return;
+    }
+    const std::vector<std::vector<std::uint8_t>> packets =
+        SplitFrameToRtpPackets(frame.encoded, 1, 9000, 7);
+    MEDIA_CHECK_EQ(packets.size(), 7U);
+    if (packets.size() != 7U) {
+        return;
+    }
+    // 丢第 4 片（seq=4），其余按序到达；首帧锚定靠末包 marker。
+    std::int64_t now = 1'000'000'000;
+    for (std::size_t index = 0; index < packets.size(); ++index) {
+        if (index == 3) {
+            continue;
+        }
+        now += 1'000'000;
+        (void)transport->PushDatagram(packets[index].data(), packets[index].size(), now);
+    }
+    transport->OnTimer(now + 200'000'000);  // > max_wait_ns(150ms) → 缺包丢弃
+
+    const RtpTransportStats lost = receiver->rtp_transport_stats();
+    MEDIA_CHECK_EQ(lost.frames_delivered, 0U);
+    MEDIA_CHECK_GE(lost.jitter.frames_dropped_incomplete, 1U);
+    MEDIA_CHECK_EQ(receiver->frames_delivered(), 0U);
+    MEDIA_CHECK_EQ(receiver->frames_dropped(), 0U);
+
+    // 下一帧（seq 8..14）完整到达：帧边界靠上一 marker 推导，应能正常交付。
+    const std::vector<std::vector<std::uint8_t>> next =
+        SplitFrameToRtpPackets(frame.encoded, 8, 18000, 7);
+    MEDIA_CHECK_EQ(next.size(), 7U);
+    if (next.size() != 7U) {
+        return;
+    }
+    std::int64_t next_now = 2'000'000'000;
+    for (const std::vector<std::uint8_t>& packet : next) {
+        next_now += 1'000'000;
+        (void)transport->PushDatagram(packet.data(), packet.size(), next_now);
+    }
+    transport->OnTimer(next_now + 30'000'000);
+    MEDIA_CHECK_EQ(receiver->frames_delivered(), 1U);
+    MEDIA_CHECK_EQ(receiver->last_frame().Checksum(), frame.checksum);
+}
+
+/// @brief ③ RTCP 复合包（SR+RR+NACK）经管线创建的 transport 正确分流。
+void TestPipelineRtpRtcpDemux() {
+    MediaConfig config = MakePipelineRtpConfig();
+    config.rtp.rtx_ssrc = 0x33333333U;
+    config.rtp.rtx_payload_type = 97;
+    config.rtp.rtx_capacity = 128;
+    config.rtp.rtx_max_age_ms = 0;  // 测试时钟不走动，关闭老化
+    FakeRtpClock clock;
+    std::string error;
+    auto receiver = MediaReceiver::Create(config, &error);
+    MEDIA_CHECK(receiver != nullptr);
+    if (!receiver) {
+        return;
+    }
+    UdpRtpTransport* transport = receiver->rtp_transport();
+    MEDIA_CHECK(transport != nullptr);
+    if (!transport) {
+        return;
+    }
+    transport->SetClock(clock.Make());
+    UdpEndpoint peer;
+    MEDIA_CHECK(peer.Open(&error));
+    transport->SetPeerPort(peer.port());
+
+    // 先发一个 SR 记录 LSR，供对端 RR 回显算出 31ms RTT。
+    MEDIA_CHECK(transport->SendSenderReport(1000, 0));
+    const std::uint32_t lsr = transport->rtt_estimator().last_sr_lsr();
+    MEDIA_CHECK(lsr != 0);
+    std::vector<std::uint8_t> datagram;
+    MEDIA_CHECK(RecvDatagram(peer, &datagram, 200));
+
+    // 缓存一个 RTP 包（seq=77），供对端 NACK 触发 RTX 重传。
+    const std::vector<std::uint8_t> payload = MakePayload(120, 7);
+    MEDIA_CHECK(transport->SendRtpPacket(77, 1234, true, payload.data(), payload.size()));
+    MEDIA_CHECK(RecvDatagram(peer, &datagram, 200));
+    MEDIA_CHECK_EQ(transport->rtx_cache_size(), 1U);
+
+    // 收端 transport 的 SSRC 已对调：本端 = kPipelineReceiverSsrc，
+    // 远端（媒体发送端）= kPipelineSenderSsrc。
+    RtcpReportBlock block;
+    block.ssrc = kPipelineReceiverSsrc;
+    block.last_sr = lsr;
+    RtcpSenderReport sr;
+    sr.sender_ssrc = kPipelineSenderSsrc;
+    sr.ntp_seconds = 1001;
+    sr.report_blocks.push_back(block);
+    RtcpReceiverReport rr;
+    rr.reporter_ssrc = kPipelineSenderSsrc;
+    NackPacket nack;
+    nack.sender_ssrc = kPipelineSenderSsrc;
+    nack.media_ssrc = kPipelineReceiverSsrc;
+    nack.lost_seqs.push_back(77);
+    std::vector<RtcpPacket> blocks(3U);
+    blocks[0].body = sr;
+    blocks[1].body = rr;
+    blocks[2].body = nack;
+    const std::vector<std::uint8_t> compound = EncodeCompound(blocks);
+    MEDIA_CHECK(!compound.empty());
+    clock.ntp_seconds = 1000;
+    clock.ntp_fractions = 0x08000000U;  // +31.25ms
+    MEDIA_CHECK_EQ(transport->PushDatagram(compound.data(), compound.size()), 0);
+
+    const RtpTransportStats stats = receiver->rtp_transport_stats();
+    MEDIA_CHECK_EQ(stats.rtcp_datagrams, 1U);
+    MEDIA_CHECK_EQ(stats.rtcp_blocks, 3U);
+    MEDIA_CHECK_EQ(stats.sender_reports, 1U);
+    MEDIA_CHECK_EQ(stats.receiver_reports, 1U);
+    MEDIA_CHECK_EQ(stats.nack_received, 1U);
+    MEDIA_CHECK_EQ(stats.rtt_samples, 1U);
+    MEDIA_CHECK_EQ(stats.rtx_sent, 1U);
+    MEDIA_CHECK_EQ(transport->rtt_estimator().sample_count(), 1U);
+    MEDIA_CHECK_EQ(transport->rtt_estimator().last_rtt_ms(), 31U);
+    MEDIA_CHECK_EQ(transport->nack_scheduler().rtt_ms(), 31U);
+    MEDIA_CHECK_EQ(receiver->frames_delivered(), 0U);
+}
+
+/// @brief 管线 RTP 回环的一次运行结果。
+struct PipelineRtpE2eResult {
+    bool opened = false;              ///< 收发两端是否创建成功。
+    bool ok = false;                  ///< 是否 3 帧全部交付且校验和一致。
+    std::uint64_t delivered = 0;      ///< 解码交付帧数。
+    std::uint64_t dropped = 0;        ///< 解码失败/掉帧数。
+    std::uint64_t bytes_sent = 0;     ///< 发送编码字节数。
+    std::uint64_t bytes_received = 0; ///< 接收编码字节数。
+    std::uint64_t last_checksum = 0;  ///< 最后一帧解码校验和。
+    std::uint64_t expected_checksum = 0;  ///< 期望校验和。
+    RtpTransportStats sender_stats;   ///< 发送端 RTP 统计。
+    RtpTransportStats receiver_stats; ///< 接收端 RTP 统计。
+};
+
+/// @brief 真实 UDP 回环：管线开关开启，明文或 SRTP 密文发送 3 帧。
+PipelineRtpE2eResult RunPipelineRtpLoopback(bool cipher) {
+    PipelineRtpE2eResult result;
+    const MediaConfig config = MakePipelineRtpConfig();
+    std::string error;
+    auto receiver = MediaReceiver::Create(config, &error);
+    if (!receiver) {
+        return result;
+    }
+    auto sender = MediaSender::Create(config, receiver->local_port(), &error);
+    if (!sender) {
+        return result;
+    }
+    if (receiver->rtp_transport() == nullptr || sender->rtp_transport() == nullptr) {
+        return result;
+    }
+    receiver->SetRtpPeerPort(sender->local_port());
+    result.opened = true;
+
+    SrtpSession send_session;
+    SrtpSession recv_session;
+    if (cipher) {
+        const auto set_key = [](SrtpSession& session) {
+            return session.SetMasterKey(kRtpMasterKey, sizeof(kRtpMasterKey), kRtpMasterSalt,
+                                        sizeof(kRtpMasterSalt));
+        };
+        if (!set_key(send_session) || !set_key(recv_session)) {
+            return result;
+        }
+        sender->rtp_transport()->SetProtector(
+            [&send_session](const std::uint8_t* data, std::size_t bytes, bool is_rtcp,
+                            std::vector<std::uint8_t>* out) {
+                (void)is_rtcp;
+                RtpPacketView view;
+                return RtpPacketView::Parse(data, bytes, &view) &&
+                       send_session.Protect(data, bytes, 0, view.sequence, out);
+            });
+        receiver->rtp_transport()->SetDecryptor(
+            [&recv_session](const std::uint8_t* data, std::size_t bytes, bool is_rtcp,
+                            std::vector<std::uint8_t>* out) {
+                (void)is_rtcp;
+                return recv_session.Unprotect(data, bytes, 0, out);
+            });
+    }
+
+    const PipelineRtpFrame expected = MakePipelineRtpFrame(96, 64);
+    result.expected_checksum = expected.checksum;
+    constexpr int kFrames = 3;
+    for (int index = 0; index < kFrames; ++index) {
+        std::size_t encoded_bytes = 0;
+        if (!sender->SendNext(nullptr, &encoded_bytes)) {
+            return result;
+        }
+        result.bytes_sent += encoded_bytes;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (receiver->frames_delivered() <= static_cast<std::uint64_t>(index) &&
+               std::chrono::steady_clock::now() < deadline) {
+            receiver->Pump(2);
+        }
+    }
+    const auto drain_deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (receiver->frames_delivered() < static_cast<std::uint64_t>(kFrames) &&
+           std::chrono::steady_clock::now() < drain_deadline) {
+        receiver->Pump(2);
+    }
+
+    result.delivered = receiver->frames_delivered();
+    result.dropped = receiver->frames_dropped();
+    result.bytes_received = receiver->bytes_received();
+    result.last_checksum = receiver->last_frame().Checksum();
+    result.sender_stats = sender->rtp_transport()->stats();
+    result.receiver_stats = receiver->rtp_transport_stats();
+    result.ok = result.delivered == static_cast<std::uint64_t>(kFrames) &&
+                result.dropped == 0 && result.last_checksum == result.expected_checksum;
+    return result;
+}
+
+/// @brief ④ 明文 / SRTP 密文两种模式走同一条管线 RTP 路径。
+void TestPipelineRtpPlainAndCipher() {
+    const PipelineRtpE2eResult plain = RunPipelineRtpLoopback(false);
+    const PipelineRtpE2eResult cipher = RunPipelineRtpLoopback(true);
+    MEDIA_CHECK(plain.opened);
+    MEDIA_CHECK(cipher.opened);
+    MEDIA_CHECK(plain.ok);
+    MEDIA_CHECK(cipher.ok);
+    MEDIA_CHECK_EQ(plain.delivered, 3U);
+    MEDIA_CHECK_EQ(cipher.delivered, 3U);
+    MEDIA_CHECK_EQ(plain.dropped, 0U);
+    MEDIA_CHECK_EQ(cipher.dropped, 0U);
+    MEDIA_CHECK_EQ(plain.bytes_received, plain.bytes_sent);
+    MEDIA_CHECK_EQ(cipher.bytes_received, cipher.bytes_sent);
+    MEDIA_CHECK_EQ(plain.last_checksum, plain.expected_checksum);
+    MEDIA_CHECK_EQ(cipher.last_checksum, cipher.expected_checksum);
+    MEDIA_CHECK_GE(plain.receiver_stats.rtp_packets, 1U);
+    MEDIA_CHECK_GE(cipher.receiver_stats.rtp_packets, 1U);
+    MEDIA_CHECK_EQ(plain.receiver_stats.decrypt_failures, 0U);
+    MEDIA_CHECK_EQ(cipher.receiver_stats.decrypt_failures, 0U);
+    MEDIA_CHECK_EQ(cipher.receiver_stats.protect_failures, 0U);
+    MEDIA_CHECK_EQ(cipher.sender_stats.protect_failures, 0U);
+    MEDIA_CHECK_EQ(plain.sender_stats.protect_failures, 0U);
+}
+
+/// @brief 当前进程线程数（Linux /proc；失败返回 0）。
+std::size_t ProcThreadCount() {
+    DIR* dir = opendir("/proc/self/task");
+    if (dir == nullptr) {
+        return 0;
+    }
+    std::size_t count = 0;
+    while (readdir(dir) != nullptr) {
+        ++count;
+    }
+    closedir(dir);
+    return count;
+}
+
+/// @brief ⑤ 关闭/析构：反复创建销毁 RTP 管线，线程数不增长、无崩溃。
+void TestPipelineRtpLifecycle() {
+    const std::size_t threads_before = ProcThreadCount();
+    MEDIA_CHECK(threads_before > 0);  // 仅 /proc 可用的 Linux 上有效
+    for (int round = 0; round < 3; ++round) {
+        MediaConfig config = MakePipelineRtpConfig();
+        std::string error;
+        auto receiver = MediaReceiver::Create(config, &error);
+        MEDIA_CHECK(receiver != nullptr);
+        if (!receiver) {
+            return;
+        }
+        auto sender = MediaSender::Create(config, receiver->local_port(), &error);
+        MEDIA_CHECK(sender != nullptr);
+        if (!sender) {
+            return;
+        }
+        receiver->SetRtpPeerPort(sender->local_port());
+        std::size_t encoded_bytes = 0;
+        MEDIA_CHECK(sender->SendNext(nullptr, &encoded_bytes));
+        bool delivered = false;
+        for (int spin = 0; spin < 200 && !delivered; ++spin) {
+            receiver->Pump(2);
+            delivered = receiver->frames_delivered() == 1U;
+        }
+        MEDIA_CHECK(delivered);
+    }
+    MEDIA_CHECK_EQ(ProcThreadCount(), threads_before);
+}
+
 }  // namespace
 int main() {
     TestUdpEndpoint();
@@ -819,5 +1298,11 @@ int main() {
     TestRtcpCompoundDemux();
     TestRtpPlainAndCipherModes();
     TestRtpLegacyPacketPath();
+    TestPipelineLegacyPathUnchanged();
+    TestPipelineRtpReorderedFrame();
+    TestPipelineRtpLossDropsFrame();
+    TestPipelineRtpRtcpDemux();
+    TestPipelineRtpPlainAndCipher();
+    TestPipelineRtpLifecycle();
     return media_test::Finish("test_transport");
 }

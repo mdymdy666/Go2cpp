@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace go2cpp::media {
@@ -131,9 +132,19 @@ std::unique_ptr<MediaSender> MediaSender::Create(const MediaConfig& config,
         }
         return nullptr;
     }
-    sender->m_transport = std::make_unique<UdpVideoSender>();
-    if (!sender->m_transport->Open(peer_port, error)) {
-        return nullptr;
+    if (config.use_udp_rtp_transport) {
+        // RTP/RTCP 路径（G7）：发送端只发不收，on_frame 留空；对端端口即 peer_port。
+        sender->m_rtp_transport =
+            std::make_unique<UdpRtpTransport>(config.rtp, RtpFrameDeliverFn{});
+        if (!sender->m_rtp_transport->Open(error)) {
+            return nullptr;
+        }
+        sender->m_rtp_transport->SetPeerPort(peer_port);
+    } else {
+        sender->m_transport = std::make_unique<UdpVideoSender>();
+        if (!sender->m_transport->Open(peer_port, error)) {
+            return nullptr;
+        }
     }
     sender->m_capture = std::make_unique<VideoFrame>();
     if (config.degradation) {
@@ -143,7 +154,7 @@ std::unique_ptr<MediaSender> MediaSender::Create(const MediaConfig& config,
 }
 
 bool MediaSender::SendNext(VideoFrame* captured, std::size_t* encoded_bytes) {
-    if (!m_source || !m_encoder || !m_transport) {
+    if (!m_source || !m_encoder || (!m_transport && !m_rtp_transport)) {
         return false;
     }
     if (!m_source->Capture(m_capture.get())) {
@@ -179,7 +190,14 @@ bool MediaSender::SendNext(VideoFrame* captured, std::size_t* encoded_bytes) {
         return false;
     }
     const bool key = m_encoded[6] != 0;
-    if (!m_transport->SendFrame(m_capture->frame_id, key, m_encoded.data(), m_encoded.size())) {
+    // RTP 路径把「MediaHeader + 负载」整体当作一帧 RTP 负载分片发送；接收端的
+    // FrameJitterBuffer 收齐后原样交回，解码入口不变。
+    const bool sent =
+        m_rtp_transport
+            ? m_rtp_transport->SendRtpFrame(CaptureNsToTimestamp(m_capture->capture_ns),
+                                            m_encoded.data(), m_encoded.size())
+            : m_transport->SendFrame(m_capture->frame_id, key, m_encoded.data(), m_encoded.size());
+    if (!sent) {
         return false;
     }
     ++m_frames_sent;
@@ -249,6 +267,9 @@ int MediaSender::current_height() const noexcept {
 }
 
 std::uint16_t MediaSender::local_port() const noexcept {
+    if (m_rtp_transport) {
+        return m_rtp_transport->local_port();
+    }
     return m_transport ? m_transport->local_port() : 0;
 }
 
@@ -269,7 +290,8 @@ MediaReceiver::~MediaReceiver() = default;
 std::unique_ptr<MediaReceiver> MediaReceiver::Create(const MediaConfig& config, std::string* error) {
     auto receiver = std::unique_ptr<MediaReceiver>(new MediaReceiver());
     receiver->m_config = config;
-    if (config.jitter) {
+    // RTP 路径自带 FrameJitterBuffer（帧级组帧），不再叠加包级 JitterBuffer。
+    if (config.jitter && !config.use_udp_rtp_transport) {
         const int chunk = NormalizeChunkBytes(config.jitter_chunk_bytes);
         receiver->m_config.jitter_chunk_bytes = chunk;
         JitterBufferConfig jitter_config = config.jitter_config;
@@ -287,13 +309,33 @@ std::unique_ptr<MediaReceiver> MediaReceiver::Create(const MediaConfig& config, 
     if (config.degradation) {
         receiver->m_degradation = std::make_unique<DegradationController>(config.degradation_config);
     }
-    receiver->m_transport = std::make_unique<UdpVideoReceiver>(
-        [raw = receiver.get()](std::uint32_t frame_id, bool key, const std::uint8_t* data,
-                               std::size_t bytes) {
-            raw->OnEncodedFrame(frame_id, key, data, bytes);
-        });
-    if (!receiver->m_transport->Open(error)) {
-        return nullptr;
+    if (config.use_udp_rtp_transport) {
+        // RTP/RTCP 路径（G7 + G13）：内部分流 + FrameJitterBuffer 组帧后回调整帧。
+        // `MediaConfig` 是发送端视角（local_ssrc = 媒体发送端，remote_ssrc = 接收端），
+        // 管线用同一份配置创建两端，收端必须对调才能通过入站 SSRC 过滤，并让
+        // NACK 的 media_ssrc / SR 的 sender_ssrc 指向正确一侧。
+        RtpTransportConfig rtp = config.rtp;
+        std::swap(rtp.local_ssrc, rtp.remote_ssrc);
+        // 管线按整帧解码：必须走帧级组帧。关闭后 transport 只按包回调，而管线
+        // 没有安装 on_packet，永远不会交付帧，因此这里无视该开关强制开启。
+        rtp.frame_jitter_enabled = true;
+        receiver->m_rtp_transport = std::make_unique<UdpRtpTransport>(
+            rtp, [raw = receiver.get()](const RtpFrameEvent& event) { raw->OnRtpFrame(event); });
+        if (!receiver->m_rtp_transport->Open(error)) {
+            return nullptr;
+        }
+        if (config.rtp_peer_port != 0) {
+            receiver->m_rtp_transport->SetPeerPort(config.rtp_peer_port);
+        }
+    } else {
+        receiver->m_transport = std::make_unique<UdpVideoReceiver>(
+            [raw = receiver.get()](std::uint32_t frame_id, bool key, const std::uint8_t* data,
+                                   std::size_t bytes) {
+                raw->OnEncodedFrame(frame_id, key, data, bytes);
+            });
+        if (!receiver->m_transport->Open(error)) {
+            return nullptr;
+        }
     }
     receiver->m_decoder = CreateDecoder(config.codec, config.width, config.height);
     if (!receiver->m_decoder) {
@@ -314,6 +356,13 @@ std::unique_ptr<MediaReceiver> MediaReceiver::Create(const MediaConfig& config, 
 }
 
 int MediaReceiver::Pump(int timeout_ms) {
+    if (m_rtp_transport) {
+        // Pump 内部收包后已 DrainFrames；再显式 OnTimer 驱动缺包/render_time 超时
+        // （时钟未注入时 OnTimer 用系统单调时钟，与注入路径语义一致）。
+        const int delivered = m_rtp_transport->Pump(timeout_ms, 128);
+        m_rtp_transport->OnTimer();
+        return delivered;
+    }
     if (!m_transport) {
         return 0;
     }
@@ -337,6 +386,9 @@ JitterStats MediaReceiver::jitter_stats() const noexcept {
 }
 
 std::uint16_t MediaReceiver::local_port() const noexcept {
+    if (m_rtp_transport) {
+        return m_rtp_transport->local_port();
+    }
     return m_transport ? m_transport->local_port() : 0;
 }
 
@@ -349,7 +401,37 @@ const char* MediaReceiver::codec_name() const noexcept {
 }
 
 const go2cpp::bento::VideoChannel::Stats& MediaReceiver::transport_stats() const noexcept {
-    return m_transport->stats();
+    // RTP 路径没有 VideoChannel，返回静态空快照（调用方无需判空）。
+    static const go2cpp::bento::VideoChannel::Stats kEmptyStats{};
+    if (m_transport) {
+        return m_transport->stats();
+    }
+    return kEmptyStats;
+}
+
+void MediaReceiver::SetRtpPeerPort(std::uint16_t port) noexcept {
+    if (m_rtp_transport) {
+        m_rtp_transport->SetPeerPort(port);
+    }
+}
+
+RtpTransportStats MediaReceiver::rtp_transport_stats() const {
+    return m_rtp_transport ? m_rtp_transport->stats() : RtpTransportStats{};
+}
+
+void MediaReceiver::OnRtpFrame(const RtpFrameEvent& event) {
+    if (event.data == nullptr || event.bytes == 0) {
+        ++m_dropped;
+        return;
+    }
+    if (event.incomplete) {
+        // 缺包帧按策略交付时也不进解码器：参考链已断，解出来只会污染后续帧。
+        ++m_dropped;
+        return;
+    }
+    // 帧级组帧已完成，直接复用既有「整帧 → 解码 → 渲染」入口（jitter 未创建，
+    // OnEncodedFrame 会走 DecodeAndPresent）。
+    OnEncodedFrame(0, event.keyframe, event.data, event.bytes);
 }
 
 void MediaReceiver::OnEncodedFrame(std::uint32_t frame_id, bool key, const std::uint8_t* data,
