@@ -2197,6 +2197,8 @@ private:
 
     /// @brief 是否启用「单 poller + 批量交付」（构造期读取，之后只读）。
     bool single_poller() const noexcept { return m_single_poller; }
+    /// @brief 关闭 single_poller 模式（仅构造期使用，线程启动前）。
+    void disable_single_poller() noexcept { m_single_poller = false; }
 
     void tickle() noexcept {
         if (!m_backend) {
@@ -2770,6 +2772,13 @@ IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
         // idle poller（src/concurrency/scheduler.cpp 的进入条件显式排除该
         // 配置）。若仍把轮询交给 worker，epoll 就没有任何驱动者，IO 事件
         // 与超时全部停摆。构造期检测该配置，强制保留独立 poller 线程。
+        // 组合漏洞（A4 第 5 次复审 P1）：single_poller + allow_idle_shrink=true 时，
+        // worker 永远不会进入 idle poller（scheduler.cpp:6524 显式排除该配置），而
+        // single 模式的 poll_loop 只把事件入队、唯一消费者 drain_event_batch 无人调用
+        // -> 无超时 IO 永久挂。强制关闭 single_poller：poll_loop 回到就地处理事件。
+        if (m_state->single_poller() && m_allow_idle_shrink) {
+            m_state->disable_single_poller();
+        }
         // A4 第 2 次复审新 P1（Windows 专属）：wsa_poll 后端只允许单线程 wait，
         // 且 wait 共享 m_scratch/m_batch_tokens；默认 worker_polling=true 时多 M
         // 可并发进入 poll -> 数据竞争/token 错配。Windows 强制独立 poller。
