@@ -1429,3 +1429,25 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 `test_allow_idle_shrink_keeps_poller_thread`）。
 
 **在跑**：io 第 6 次复审（判收敛）、第十二轮 Windows。
+
+
+---
+
+## 本轮（L69 · 2026-11-13 12:08）
+
+**io 第 6 次 A4 复审：判定收敛（P1 = 0）**——`0d6b5db` 复核**完整**（逐条）：
+- `disable_single_poller` 仅 `io.cpp:2201` 定义、`2780` 唯一调用，在 IOManager 构造体内、State::start
+  建 poller 线程（844-854）**之前** -> 满足「仅构造期」；
+- `m_single_poller` 写点仅 794/2201，6 处读取（874/907/2135/2163/2177/2448）都在线程启动后；
+  `std::thread` 创建提供 happens-before -> **无需 atomic**；
+- `poll_loop`：`:2163` 为 true 才 enqueue，否则 `:2168 process_events_batch`；强制关闭后**必走 2168**，
+  `drain_event_batch` 唯一调用点（2449）恢复 -> 「只入队无消费者」漏洞消失；
+- 默认路径**无回归**（`bd6c9e6..0d6b5db` 只 +9 行）；初始化顺序**无 UB**（成员序与初始化列表一致）。
+- 实测证据：`.build-bento-wsl` 二进制 11:39:37 晚于 io.cpp 11:39:31；`GO2CPP_IO_SINGLE_POLLER=1` 下
+  `network_cross` 45/0、`TEST_FILTER=io` 全过（含 `test_allow_idle_shrink_keeps_poller_thread`）；
+  默认无 env 时 `filter=io` 也全过。
+
+**A4 正确性验收：16 模块全部收敛**（platform / network / concurrency / kv / tunnel / p2p / rpc /
+logging / debug / bento / tools / app / distributed / media / io，以及此前的 security 等）。
+4 条 P2（`supports_zero_interest`、Windows 65536 槽表、`m_init_error` 非原子、非 Linux/Win 后端空）
+转低优先级待办。

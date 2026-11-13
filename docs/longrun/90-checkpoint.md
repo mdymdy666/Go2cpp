@@ -180,7 +180,7 @@ MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 
 | distributed | 2 | ✅ **收敛**（P1=0；6 P2 转 backlog，含升 P1 条件）|
 | media | 2 | ✅ **收敛**（P1=0；G8 核验全对，3 新 P2 转 backlog）|
 | tools | 4 | ✅ **收敛**（未决 P1=0；4 条 P2 转 backlog）|
-| io | 1 | 🟡 首次 3 P1，已全修（96668a0），待复审 |
+| io | 6 | ✅ **收敛**（P1=0；修复链 96668a0→b8bf563→30f143d→bd6c9e6→0d6b5db；4 P2 转待办）|
 | app | 2 | ✅ **收敛**（未决 P1=0；10 条 P2 + 2 新 P2 转 backlog）|
 
-**待办**：distributed/media/io/app 需第 2-3 次复审才判收敛；tools 待第 4 次复审结果。
+**A4 已全部收敛（16/16）**；剩余为各模块的 P2/P3 backlog，不再是 P1 阻塞。
