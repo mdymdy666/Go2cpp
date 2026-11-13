@@ -3,6 +3,24 @@
 > 7 个**可运行的服务或完整闭环**：4 个服务型示例（web_server / chat_server 各有
 > simple 与 full 两版）+ 3 个新能力示例（P2P 打洞、缓存策略对比、应用层流表）。
 
+## simple / full 分层
+
+7 个示例全部按 **simple（单一能力的最小可运行闭环）** / **full（工程化拆分与完整特性）** 标注；不改目录：
+
+| 示例 | 层级 | 差异 |
+| --- | --- | --- |
+| `web_server_simple` | simple | 单文件：端口 + `/health` + `/api/echo`，无路由表/中间件 |
+| `web_server_full` | full | 9 模块：Router/中间件/静态文件/SSE/INI/分级日志 |
+| `chat_server_simple` | simple | 单文件：昵称 + 单房间广播，带 `--client` 本机自测 |
+| `chat_server_full` | full | 8 模块：房间/私聊/心跳/重连 token/持久化 |
+| `p2p_demo` | simple | 单文件 + `run_demo.sh`：STUN + 两个 peer 的 UDP 打洞 |
+| `cache_demo` | simple | 单文件：7 策略 × 3 场景命中率，无端口 |
+| `stream_demo` | simple | 单文件：流表 + 资源/KV，`MemoryTransport`，无端口 |
+
+`p2p_demo` / `cache_demo` / `stream_demo` 只有 simple 版：它们验证单一底层能力
+（STUN 打洞 / 7 种淘汰策略 / 流表与两级流控），一个单文件已覆盖完整流程；
+「full」的意义在于把能力拼成可部署服务，因此只对 web / chat 存在。扩展方式见各自 README。
+
 ## 能力清单
 
 `user/` 下其他目录是「单文件、跑完即退」的组件示例；这里不同：**这些是服务或完整闭环**，
