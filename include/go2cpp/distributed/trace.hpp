@@ -546,7 +546,8 @@ struct TraceContext {
 
     /**
      * @brief 编码为 `00-<trace>-<span>-<parent>-01` 文本。
-     * @return 定长 32+1+16+1+16+1+16+1+2 = 72 字节；无效上下文返回空串。
+     * @return 定长 2+1+32+1+16+1+16+1+2 = 72 字节（00- + trace32 + - + span16 + - +
+     *         parent16 + - + flags2）；无效上下文返回空串。
      */
     std::string ToHeader() const {
         if (!IsValid()) {
