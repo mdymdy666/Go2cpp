@@ -115,6 +115,45 @@ void AddErrorCode(StunMessage* message, std::uint16_t code, std::string_view rea
     (void)message->AddAttribute(kStunAttributeErrorCode, value.data(), value.size());
 }
 
+/**
+ * @brief 判断一个 **comprehension-required** 属性（type < 0x8000）是否被本服务端理解。
+ *
+ * @param type [in] STUN 属性类型；调用方保证 < 0x8000（>= 0x8000 的
+ *        comprehension-optional 属性按 RFC 5389 §7.3.1 可直接忽略）。
+ * @return true 表示已知；false 表示必须回 420 Unknown Attribute
+ *         （RFC 5389 §7.3.3）并在 UNKNOWN-ATTRIBUTES 中列出。
+ *
+ * ## 定位
+ * 420 路径的唯一判定点。漏一个 TURN 实际使用的属性会让正常请求被 420 拒绝；
+ * 把所有属性都当已知则会让客户端无法发现「服务端不支持某个必需扩展」。
+ * 已知集合显式列出（TURN 请求/指示 + STUN 通用），不按数值范围猜测。
+ *
+ * ## 并发/失败语义
+ * 纯函数、无状态；任意线程可调用。
+ */
+bool IsKnownComprehensionAttribute(std::uint16_t type) {
+    switch (type) {
+        case kStunAttributeMappedAddress:
+        case kStunAttributeChangeRequest:
+        case kStunAttributeUsername:
+        case kStunAttributeMessageIntegrity:
+        case kStunAttributeErrorCode:
+        case kStunAttributeUnknownAttributes:
+        case kStunAttributeChannelNumber:
+        case kStunAttributeLifetime:
+        case kStunAttributeXorPeerAddress:
+        case kStunAttributeData:
+        case kStunAttributeRealm:
+        case kStunAttributeNonce:
+        case kStunAttributeXorRelayedAddress:
+        case kStunAttributeRequestedTransport:
+        case kStunAttributeXorMappedAddress:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// 读视图里的字符串属性；不存在时返回空视图（调用方用 empty() 区分）。
 std::string_view AttributeText(const StunMessageView& view, std::uint16_t type) {
     StunAttributeView attribute;
@@ -296,32 +335,9 @@ AddressKey MakeAddressKey(const Endpoint& endpoint) {
     return key;
 }
 
-/**
- * @brief allocation 的 5 元组 key：client 端点 + 服务端控制面端点 + 协议号。
- *
- * @details 服务端当前只监听一个 UDP 地址，server/protocol 维度的区分在单实例
- *          内是常量；但结构上保留这两维，避免以后加多监听/多协议时改表结构
- *          （文档 §3.3 明确要求 5 元组）。
- */
-struct AllocationKey {
-    Endpoint client;
-    Endpoint server;
-    std::uint8_t protocol = kTurnTransportUdp;
-
-    bool operator==(const AllocationKey& other) const noexcept {
-        return client == other.client && server == other.server && protocol == other.protocol;
-    }
-};
-
-struct AllocationKeyHash {
-    std::size_t operator()(const AllocationKey& key) const noexcept {
-        std::size_t result = key.client.Hash();
-        const std::size_t mix = 0x9e3779b97f4a7c15ULL;
-        result ^= key.server.Hash() + mix + (result << 6U) + (result >> 2U);
-        result ^= static_cast<std::size_t>(key.protocol) + mix + (result << 6U) + (result >> 2U);
-        return result;
-    }
-};
+/// 服务端内部统一使用公开的 5 元组 key：测试与实现共用同一份相等/哈希逻辑。
+using AllocationKey = TurnAllocationKey;
+using AllocationKeyHash = TurnAllocationKeyHash;
 
 /// 16 字节二进制 key → 可传给 string_view 接口的字符串（保留 NUL 字节）。
 std::string KeyToText(const TurnLongTermKey& key) {
@@ -329,6 +345,18 @@ std::string KeyToText(const TurnLongTermKey& key) {
 }
 
 }  // namespace
+
+std::size_t TurnAllocationKeyHash::operator()(const TurnAllocationKey& key) const noexcept {
+    // step1: 从 client 端点的 FNV-1a 哈希起步（Endpoint::Hash 已覆盖地址 + 端口）。
+    std::size_t result = key.client.Hash();
+    // step2: 与 server 维混合；再与 protocol 维混合。原则是「任一维变化都
+    //        改变结果」，而不是只做异或（异或会把 (client, server) 与
+    //        (server, client) 折叠成同一个值，虽然相等性仍正确，但桶分布差）。
+    const std::size_t mix = 0x9e3779b97f4a7c15ULL;
+    result ^= key.server.Hash() + mix + (result << 6U) + (result >> 2U);
+    result ^= static_cast<std::size_t>(key.protocol) + mix + (result << 6U) + (result >> 2U);
+    return result;
+}
 
 std::array<std::uint8_t, kStunTransactionIdSize> MakeTurnTransactionId() {
     std::array<std::uint8_t, kStunTransactionIdSize> transaction_id{};
@@ -789,6 +817,7 @@ public:
             m_channel_data_packets_peer_to_client.load();
         result.stale_nonce_requests = m_stale_nonce_requests.load();
         result.wrong_credentials_requests = m_wrong_credentials_requests.load();
+        result.unknown_attribute_requests = m_unknown_attribute_requests.load();
         return result;
     }
 
@@ -906,6 +935,31 @@ private:
         }
         ++m_requests_received;
         const std::uint16_t method = view->method();
+        // step1.5: STUN 层检查——未知 comprehension-required 属性（type < 0x8000）
+        //          必须回 420 + UNKNOWN-ATTRIBUTES（RFC 5389 §7.3.3）；这是
+        //          「服务端不理解但客户端要求必须理解」的唯一可发现信号。
+        //          comprehension-optional（>= 0x8000）按 §7.3.1 直接忽略。
+        std::vector<std::uint16_t> unknown_attributes;
+        for (std::size_t index = 0; index < view->attribute_count(); ++index) {
+            StunAttributeView attribute;
+            if (!view->attribute_at(index, &attribute)) {
+                break;
+            }
+            if (attribute.type < 0x8000U && !IsKnownComprehensionAttribute(attribute.type)) {
+                unknown_attributes.push_back(attribute.type);
+            }
+        }
+        if (!unknown_attributes.empty()) {
+            // Indication 没有响应语义：只丢弃，不反射 420。
+            if (view->klass() == StunClass::kRequest) {
+                ++m_unknown_attribute_requests;
+                SendUnknownAttributes(client, method, CopyTransactionId(*view),
+                                      std::move(unknown_attributes));
+            } else {
+                ++m_dropped_packets;
+            }
+            return;
+        }
         // step2: 按方法分派。请求类必须是 Request，数据面必须是 Indication。
         if (method == kTurnMethodAllocate && view->klass() == StunClass::kRequest) {
             HandleAllocate(client, *view, buffer, static_cast<std::size_t>(received));
@@ -1744,6 +1798,44 @@ private:
         SendMessage(client, message, key);
     }
 
+    /**
+     * @brief 回 420 Unknown Attribute + UNKNOWN-ATTRIBUTES（RFC 5389 §7.3.3）。
+     *
+     * @param client [in] 请求源端点。
+     * @param method [in] 原请求方法号（响应必须回同一方法）。
+     * @param transaction_id [in] 原请求事务 ID。
+     * @param types [in] 未知的 comprehension-required 属性类型；函数内去重并
+     *        按类型升序编码（RFC 5389 §15.9 要求每个 2 字节、升序）。
+     *
+     * @note 420 发生在鉴权之前，此时没有可信的 key，因此**不带 M-I**
+     *       （与 401 同理；客户端不应把无 M-I 的 420 当作凭据错误）。
+     *
+     * ## 并发/失败语义
+     * - 只在 poll 线程调用；只写本次响应，不修改 allocation 表；
+     * - 发送失败只计 dropped，不重试。
+     */
+    void SendUnknownAttributes(
+        const Endpoint& client, std::uint16_t method,
+        const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id,
+        std::vector<std::uint16_t> types) {
+        std::sort(types.begin(), types.end());
+        types.erase(std::unique(types.begin(), types.end()), types.end());
+        std::vector<std::uint8_t> list;
+        list.reserve(types.size() * 2U);
+        for (const std::uint16_t type : types) {
+            list.push_back(static_cast<std::uint8_t>(type >> 8U));
+            list.push_back(static_cast<std::uint8_t>(type & 0xFFU));
+        }
+        StunMessage message;
+        message.method = method;
+        message.klass = StunClass::kErrorResponse;
+        message.transaction_id = transaction_id;
+        AddErrorCode(&message, 420, "Unknown Attribute");
+        (void)message.AddAttribute(kStunAttributeUnknownAttributes, list.data(), list.size());
+        (void)message.AddString(kStunAttributeSoftware, m_config.software);
+        SendMessage(client, message, {});
+    }
+
     /// 序列化并单次 sendto；`key` 非空时追加 M-I（请求已被鉴权）。
     void SendMessage(const Endpoint& to, const StunMessage& message, std::string_view key) {
         std::string encode_error;
@@ -1863,6 +1955,7 @@ private:
     std::atomic<std::uint64_t> m_channel_data_packets_peer_to_client{0};
     std::atomic<std::uint64_t> m_stale_nonce_requests{0};
     std::atomic<std::uint64_t> m_wrong_credentials_requests{0};
+    std::atomic<std::uint64_t> m_unknown_attribute_requests{0};
 };
 
 TurnServer::TurnServer(TurnServerConfig config)

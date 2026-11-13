@@ -89,6 +89,45 @@ inline constexpr std::uint8_t kTurnTransportUdp = 17U;
 /// REQUESTED-TRANSPORT 的 TCP 协议号：标准 TURN 的 UDP allocation 必须回 442。
 inline constexpr std::uint8_t kTurnTransportTcp = 6U;
 
+/**
+ * @brief 一条 TURN allocation 的 5 元组 key（RFC 5766 §5）。
+ *
+ * @details 键由五维组成：
+ *          - `client`：客户端地址 + 端口（控制面数据报的源端点）；
+ *          - `server`：服务端控制面地址 + 端口（本实例的监听端点）；
+ *          - `protocol`：传输层协议号（IANA；UDP=17）。
+ *          两个端点各含「地址 + 端口」，合计五维。服务端当前只监听一个 UDP
+ *          地址，但两个 `TurnServer` 实例监听**不同端口**时，同一客户端在
+ *          各自实例上的 key 不同，因此可以得到两条互不干扰的 allocation。
+ *
+ * ## 定位
+ * allocation 哈希表的唯一键类型。任何一维不同都必须是不同的 allocation：
+ * 少算 server 维会让「同一客户端连第二个服务器」拿到 437；少算 protocol
+ * 维会让未来接入 TCP relay（RFC 6062）时与 UDP allocation 串用同一个 relay。
+ * 该类型在头文件公开是**测试需要**：单元用例直接构造五维变体验证相等/
+ * 哈希；服务端实现复用同一类型，不存在「测试模型与实现模型」两套逻辑。
+ *
+ * ## 并发/失败语义
+ * - 纯值类型、只读；可任意线程按值拷贝；
+ * - `protocol` 接受任意 8 位值（合法性由 REQUESTED-TRANSPORT 解析处校验，
+ *   本类型不做拒绝，保证测试可以构造 0x00/0xFF 边界）。
+ */
+struct TurnAllocationKey {
+    Endpoint client;                            ///< 客户端端点（地址 + 端口）。
+    Endpoint server;                            ///< 服务端控制面端点（地址 + 端口）。
+    std::uint8_t protocol = kTurnTransportUdp;  ///< IANA 协议号；UDP=17。
+
+    bool operator==(const TurnAllocationKey& other) const noexcept {
+        return client == other.client && server == other.server && protocol == other.protocol;
+    }
+    bool operator!=(const TurnAllocationKey& other) const noexcept { return !(*this == other); }
+};
+
+/// `TurnAllocationKey` 的 FNV-1a 组合哈希（与 `Endpoint::Hash()` 同族）。
+struct TurnAllocationKeyHash {
+    std::size_t operator()(const TurnAllocationKey& key) const noexcept;
+};
+
 /// 400 Bad Request：缺 REQUESTED-TRANSPORT / 语法非法。
 inline constexpr std::uint16_t kTurnErrorBadRequest = 400U;
 /// 401 Unauthorized：未带 MESSAGE-INTEGRITY 或凭据不匹配。
@@ -389,6 +428,7 @@ struct TurnServerStats {
     std::uint64_t channel_data_packets_peer_to_client = 0;  ///< 以 ChannelData 回送的 P→C 包数。
     std::uint64_t stale_nonce_requests = 0;           ///< 回 438 的次数。
     std::uint64_t wrong_credentials_requests = 0;     ///< 回 441 的次数。
+    std::uint64_t unknown_attribute_requests = 0;     ///< 回 420 的次数（未知 comprehension-required 属性）。
 };
 
 /**
@@ -516,6 +556,7 @@ public:
     Endpoint relayed_endpoint() const;
     /// @brief 返回映射端点。
     Endpoint mapped_endpoint() const;
+    /// @brief 返回租约（秒）。
     std::uint32_t lifetime_seconds() const noexcept;
 
     /**
@@ -571,7 +612,9 @@ public:
     int RecvFrom(Endpoint* peer, void* buffer, std::size_t capacity,
                  std::chrono::milliseconds timeout);
 
+    /// @brief 返回已发送报文数。
     std::uint64_t packets_sent() const noexcept;
+    /// @brief 返回已接收报文数。
     std::uint64_t packets_received() const noexcept;
 
 private:

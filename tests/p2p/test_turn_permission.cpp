@@ -702,6 +702,292 @@ void TestTwoUsersIsolated() {
     server.Stop();
 }
 
+
+/**
+ * @brief 用例 6：441 Wrong Credentials——越权被拒、授权后同请求成功、响应内容。
+ *
+ * ## 步骤
+ * step1. alice 从唯一 client 端点 Allocate；
+ * step2. bob 从**同一** client 端点（同 5 元组）发 CreatePermission -> 441；
+ * step3. 越权 Refresh / ChannelBind 同样 441（错误优先级：allocation 在、用户不符）；
+ * step4. alice 发同样 CreatePermission -> Success，permission 才真正写入；
+ * step5. 授权后数据面（Send indication -> echo -> Data indication）成功；
+ * step6. Release 后无残留。
+ *
+ * ## 判别性
+ * 把 `HandleCreatePermission` 的 username 校验删掉（改为只按 5 元组命中），
+ * step2 的 441 会变成 Success，本用例失败；把 441 的 reason 改成别的文本，
+ * step2 的精确 reason 断言失败。
+ */
+void TestWrongCredentials441() {
+    std::printf("[INFO] === 6. 441 Wrong Credentials（越权拒绝 / 授权后成功） ===\n");
+    TurnServer server(MakeServerConfig());
+    std::string error;
+    P2P_CHECK_MSG(server.Start(&error), error.c_str());
+    if (!server.started()) {
+        return;
+    }
+    UdpTransport transport(LocalTransportConfig());
+    P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+    const std::string alice_key = KeyText(kAlice, kAlicePass);
+    const std::string bob_key = KeyText(kBob, kBobPass);
+
+    // step1: alice Allocate（同一 client 端点后续由 bob 复用）。
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint(), kAlice);
+    P2P_CHECK_MSG(!nonce.empty(), "401 挑战响应缺少 NONCE");
+    const auto allocated = Exchange(
+        transport, server.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnAllocateRequest(go2cpp::p2p::MakeTurnTransactionId(), kAlice,
+                                               kRealm, nonce, 17, 600, alice_key));
+    P2P_CHECK_MSG(allocated.has_value(), "alice Allocate 没有响应");
+    if (!allocated.has_value()) {
+        server.Stop();
+        return;
+    }
+    P2P_CHECK(allocated->message.klass == StunClass::kSuccessResponse);
+    P2P_CHECK(server.allocation_count() == 1);
+
+    EchoPeer echo("echo-441");
+    P2P_CHECK_MSG(echo.Start(&error), error.c_str());
+
+    // step2: bob 用**同一 client 端点**对 alice 的 allocation 发 CreatePermission。
+    const auto bob_wire = go2cpp::p2p::EncodeTurnCreatePermissionRequest(
+        go2cpp::p2p::MakeTurnTransactionId(), kBob, kRealm, nonce, {echo.endpoint()}, bob_key);
+    P2P_CHECK_MSG(!bob_wire.empty(), "bob 的 CreatePermission 编码失败");
+    const auto forbidden = Exchange(transport, server.listen_endpoint(), bob_wire);
+    P2P_CHECK_MSG(forbidden.has_value(), "越权 CreatePermission 没有响应");
+    if (!forbidden.has_value()) {
+        echo.Stop();
+        server.Stop();
+        return;
+    }
+    P2P_CHECK(forbidden->message.klass == StunClass::kErrorResponse);
+    std::uint16_t code = 0;
+    std::string reason;
+    P2P_CHECK(forbidden->message.GetErrorCode(&code, &reason));
+    P2P_CHECK_MSG(code == 441, ("越权 CreatePermission 的错误码不是 441: " +
+                                std::to_string(code)).c_str());
+    // reason 必须精确匹配：空串/通配文案都不接受。
+    P2P_CHECK_MSG(reason == "Wrong Credentials",
+                  ("441 reason 不是 'Wrong Credentials': '" + reason + "'").c_str());
+    // RFC 5766 §7.2：441 只要求 ERROR-CODE；UNKNOWN-ATTRIBUTES 是 420 的属性
+    // （RFC 5389 §15.9），441 里出现反而会误导客户端重试未知属性。
+    P2P_CHECK_MSG(
+        forbidden->message.Find(go2cpp::p2p::kStunAttributeUnknownAttributes) == nullptr,
+        "441 响应误带 UNKNOWN-ATTRIBUTES（那是 420 Unknown Attribute 的属性）");
+    P2P_CHECK(forbidden->message.Find(go2cpp::p2p::kStunAttributeXorRelayedAddress) == nullptr);
+    P2P_CHECK(forbidden->message.Find(go2cpp::p2p::kStunAttributeSoftware) != nullptr);
+    // 441 必须用请求者 bob 的 key 签名：bob 能校验，alice 不能（不泄露给第三方）。
+    P2P_CHECK_MSG(go2cpp::p2p::VerifyMessageIntegrity(
+                      forbidden->wire.data(), forbidden->wire.size(), bob_key),
+                  "441 响应缺少用 bob 凭据签名的 MESSAGE-INTEGRITY");
+    P2P_CHECK(!go2cpp::p2p::VerifyMessageIntegrity(forbidden->wire.data(),
+                                                   forbidden->wire.size(), alice_key));
+    P2P_CHECK(server.stats().wrong_credentials_requests == 1);
+    P2P_CHECK_MSG(server.stats().permissions_created == 0,
+                  "被 441 拒绝的 CreatePermission 仍然写入了 permission");
+    P2P_CHECK(server.allocation_count() == 1);
+
+    // step3: 越权 Refresh / ChannelBind 也必须是 441。
+    const auto bob_refresh = Exchange(
+        transport, server.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnRefreshRequest(go2cpp::p2p::MakeTurnTransactionId(), kBob,
+                                              kRealm, nonce, 600, bob_key));
+    P2P_CHECK(bob_refresh.has_value());
+    if (bob_refresh.has_value()) {
+        P2P_CHECK(ErrorCodeOf(bob_refresh->message) == 441);
+    }
+    const auto bob_bind = Exchange(
+        transport, server.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnChannelBindRequest(
+            go2cpp::p2p::MakeTurnTransactionId(), kBob, kRealm, nonce, 0x4000,
+            echo.endpoint(), bob_key));
+    P2P_CHECK(bob_bind.has_value());
+    if (bob_bind.has_value()) {
+        P2P_CHECK(ErrorCodeOf(bob_bind->message) == 441);
+    }
+    P2P_CHECK_MSG(server.stats().wrong_credentials_requests == 3,
+                  "越权 Refresh/ChannelBind 没有被计为 441");
+    P2P_CHECK(server.stats().channels_bound == 0);
+    P2P_CHECK(server.stats().permissions_created == 0);
+
+    // step4: 授权后**同一请求**（同 peer、同 5 元组）成功。
+    const auto alice_wire = go2cpp::p2p::EncodeTurnCreatePermissionRequest(
+        go2cpp::p2p::MakeTurnTransactionId(), kAlice, kRealm, nonce, {echo.endpoint()},
+        alice_key);
+    const auto granted = Exchange(transport, server.listen_endpoint(), alice_wire);
+    P2P_CHECK_MSG(granted.has_value(), "alice 的 CreatePermission 没有响应");
+    if (granted.has_value()) {
+        P2P_CHECK(granted->message.klass == StunClass::kSuccessResponse);
+        P2P_CHECK(granted->message.Find(go2cpp::p2p::kStunAttributeXorRelayedAddress) ==
+                  nullptr);
+    }
+    P2P_CHECK_MSG(server.stats().permissions_created == 1,
+                  "alice 授权成功后 permission 没有写入");
+    P2P_CHECK(server.stats().wrong_credentials_requests == 3);
+
+    // step5: 授权后数据面成功（Send indication -> echo -> Data indication）。
+    const std::uint8_t payload[7] = {0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07};
+    const auto send_wire = go2cpp::p2p::EncodeTurnSendIndication(
+        go2cpp::p2p::MakeTurnTransactionId(), echo.endpoint(), payload, sizeof(payload));
+    P2P_CHECK_MSG(!send_wire.empty(), "Send indication 编码失败");
+    P2P_CHECK(transport.SendTo(server.listen_endpoint(), send_wire.data(), send_wire.size()));
+    std::uint8_t buffer[256] = {};
+    Endpoint source;
+    const int received = transport.RecvFrom(&source, buffer, sizeof(buffer), 2s);
+    P2P_CHECK_MSG(received > 0, "授权后数据面没有回包");
+    if (received > 0) {
+        const auto indication = go2cpp::p2p::ParseStunMessage(
+            buffer, static_cast<std::size_t>(received));
+        P2P_CHECK(indication.has_value());
+        if (indication.has_value()) {
+            P2P_CHECK(indication->klass == StunClass::kIndication);
+            P2P_CHECK(indication->method == go2cpp::p2p::kTurnMethodData);
+            const auto data = indication->Find(go2cpp::p2p::kStunAttributeData);
+            P2P_CHECK(data != nullptr);
+            if (data != nullptr) {
+                P2P_CHECK(data->value.size() == sizeof(payload));
+                P2P_CHECK(std::memcmp(data->value.data(), payload, sizeof(payload)) == 0);
+            }
+        }
+    }
+    P2P_CHECK(server.stats().packets_client_to_peer == 1);
+
+    // step6: Release 后清空；越权请求未留下任何 allocation 状态。
+    const auto release = Exchange(
+        transport, server.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnRefreshRequest(go2cpp::p2p::MakeTurnTransactionId(), kAlice,
+                                              kRealm, nonce, 0, alice_key));
+    P2P_CHECK(release.has_value());
+    P2P_CHECK_MSG(WaitFor([&server]() { return server.allocation_count() == 0; }),
+                  "alice Release 后 allocation 仍存在");
+    echo.Stop();
+    server.Stop();
+}
+
+
+/**
+ * @brief 用例 7：420 Unknown Attribute + UNKNOWN-ATTRIBUTES 的正确编码。
+ *
+ * @details RFC 5389 §7.3.3：请求携带未知的 **comprehension-required** 属性
+ *          （type < 0x8000）时，服务端必须回 420 并在 UNKNOWN-ATTRIBUTES
+ *          （§15.9）里按**类型升序**列出这些属性（每个 2 字节）；
+ *          comprehension-optional（type >= 0x8000）必须被忽略。
+ *          441 本身不带 UNKNOWN-ATTRIBUTES（见用例 6）；UNKNOWN-ATTRIBUTES
+ *          的正向覆盖只能落在 420 路径。
+ */
+void TestUnknownAttribute420() {
+    std::printf("[INFO] === 7. 420 Unknown Attribute + UNKNOWN-ATTRIBUTES ===\n");
+    TurnServer server(MakeServerConfig());
+    std::string error;
+    P2P_CHECK_MSG(server.Start(&error), error.c_str());
+    if (!server.started()) {
+        return;
+    }
+    UdpTransport transport(LocalTransportConfig());
+    P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+
+    // 手工构造 Allocate：两个未知 comprehension-required（0x7A01、0x7A00，
+    // 故意乱序）+ 一个 optional（0x8A00，必须被忽略）。无 M-I 也无所谓：
+    // 420 是 STUN 层检查，先于 TURN 鉴权。
+    StunMessage request;
+    request.method = go2cpp::p2p::kTurnMethodAllocate;
+    request.klass = StunClass::kRequest;
+    request.transaction_id = go2cpp::p2p::MakeTurnTransactionId();
+    P2P_CHECK(request.AddString(go2cpp::p2p::kStunAttributeUsername, kAlice));
+    P2P_CHECK(request.AddString(go2cpp::p2p::kStunAttributeRealm, kRealm));
+    const std::uint8_t transport_udp[4] = {17, 0, 0, 0};
+    P2P_CHECK(request.AddAttribute(go2cpp::p2p::kStunAttributeRequestedTransport,
+                                   transport_udp, sizeof(transport_udp)));
+    P2P_CHECK(request.AddU32(go2cpp::p2p::kStunAttributeLifetime, 600));
+    P2P_CHECK(request.AddAttribute(0x7A01, nullptr, 0));
+    P2P_CHECK(request.AddAttribute(0x7A00, nullptr, 0));
+    P2P_CHECK(request.AddAttribute(0x8A00, nullptr, 0));
+    std::string encode_error;
+    const auto wire = go2cpp::p2p::SerializeStunMessage(request, &encode_error);
+    P2P_CHECK_MSG(!wire.empty(), encode_error.c_str());
+    const auto reply = Exchange(transport, server.listen_endpoint(), wire);
+    P2P_CHECK_MSG(reply.has_value(), "未知属性请求没有响应");
+    if (!reply.has_value()) {
+        server.Stop();
+        return;
+    }
+    P2P_CHECK(reply->message.klass == StunClass::kErrorResponse);
+    std::uint16_t code = 0;
+    std::string reason;
+    P2P_CHECK(reply->message.GetErrorCode(&code, &reason));
+    P2P_CHECK_MSG(code == 420, ("未知 comprehension-required 属性没有回 420: " +
+                                std::to_string(code)).c_str());
+    P2P_CHECK_MSG(reason == "Unknown Attribute",
+                  ("420 reason 不是 'Unknown Attribute': '" + reason + "'").c_str());
+    const auto* unknown =
+        reply->message.Find(go2cpp::p2p::kStunAttributeUnknownAttributes);
+    P2P_CHECK_MSG(unknown != nullptr, "420 响应缺少 UNKNOWN-ATTRIBUTES");
+    if (unknown != nullptr) {
+        // 两个属性 × 2 字节；按类型升序；optional 的 0x8A00 不得出现。
+        P2P_CHECK_MSG(unknown->value.size() == 4,
+                      "UNKNOWN-ATTRIBUTES 长度不是 4（应只含两个 required 属性）");
+        if (unknown->value.size() == 4) {
+            P2P_CHECK(unknown->value[0] == 0x7AU);
+            P2P_CHECK(unknown->value[1] == 0x00U);
+            P2P_CHECK(unknown->value[2] == 0x7AU);
+            P2P_CHECK(unknown->value[3] == 0x01U);
+        }
+    }
+    P2P_CHECK(reply->message.Find(go2cpp::p2p::kStunAttributeXorRelayedAddress) == nullptr);
+    P2P_CHECK(server.stats().unknown_attribute_requests == 1);
+    P2P_CHECK(server.allocation_count() == 0);
+
+    // optional 未知属性必须被忽略：去掉两个 required 未知属性后，同一请求
+    // 应进入正常鉴权路径（无 M-I -> 401），而不是 420。
+    StunMessage optional_only;
+    optional_only.method = go2cpp::p2p::kTurnMethodAllocate;
+    optional_only.klass = StunClass::kRequest;
+    optional_only.transaction_id = go2cpp::p2p::MakeTurnTransactionId();
+    P2P_CHECK(optional_only.AddString(go2cpp::p2p::kStunAttributeUsername, kAlice));
+    P2P_CHECK(optional_only.AddString(go2cpp::p2p::kStunAttributeRealm, kRealm));
+    P2P_CHECK(optional_only.AddAttribute(go2cpp::p2p::kStunAttributeRequestedTransport,
+                                         transport_udp, sizeof(transport_udp)));
+    P2P_CHECK(optional_only.AddU32(go2cpp::p2p::kStunAttributeLifetime, 600));
+    P2P_CHECK(optional_only.AddAttribute(0x8A00, nullptr, 0));
+    const auto optional_wire = go2cpp::p2p::SerializeStunMessage(optional_only, &encode_error);
+    P2P_CHECK_MSG(!optional_wire.empty(), encode_error.c_str());
+    const auto optional_reply = Exchange(transport, server.listen_endpoint(), optional_wire);
+    P2P_CHECK(optional_reply.has_value());
+    if (optional_reply.has_value()) {
+        P2P_CHECK_MSG(ErrorCodeOf(optional_reply->message) == 401,
+                      "comprehension-optional 未知属性被错误地当成 420");
+    }
+    P2P_CHECK_MSG(server.stats().unknown_attribute_requests == 1,
+                  "optional 属性不应该增加 420 计数");
+
+    // 重复的未知属性在 UNKNOWN-ATTRIBUTES 中必须去重（仍然只列一次）。
+    StunMessage duplicated;
+    duplicated.method = go2cpp::p2p::kTurnMethodRefresh;
+    duplicated.klass = StunClass::kRequest;
+    duplicated.transaction_id = go2cpp::p2p::MakeTurnTransactionId();
+    P2P_CHECK(duplicated.AddString(go2cpp::p2p::kStunAttributeUsername, kAlice));
+    P2P_CHECK(duplicated.AddString(go2cpp::p2p::kStunAttributeRealm, kRealm));
+    P2P_CHECK(duplicated.AddAttribute(0x7B00, nullptr, 0));
+    P2P_CHECK(duplicated.AddAttribute(0x7B00, nullptr, 0));
+    const auto duplicated_wire = go2cpp::p2p::SerializeStunMessage(duplicated, &encode_error);
+    const auto duplicated_reply =
+        Exchange(transport, server.listen_endpoint(), duplicated_wire);
+    P2P_CHECK(duplicated_reply.has_value());
+    if (duplicated_reply.has_value()) {
+        P2P_CHECK(ErrorCodeOf(duplicated_reply->message) == 420);
+        const auto* list =
+            duplicated_reply->message.Find(go2cpp::p2p::kStunAttributeUnknownAttributes);
+        P2P_CHECK(list != nullptr);
+        if (list != nullptr) {
+            P2P_CHECK_MSG(list->value.size() == 2,
+                          "重复未知属性没有在 UNKNOWN-ATTRIBUTES 中去重");
+        }
+    }
+    P2P_CHECK(server.stats().unknown_attribute_requests == 2);
+    server.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -710,5 +996,7 @@ int main() {
     TestStaleNonce();
     TestUnknownUsername();
     TestTwoUsersIsolated();
+    TestWrongCredentials441();
+    TestUnknownAttribute420();
     return p2p_test::Summary("turn_permission");
 }

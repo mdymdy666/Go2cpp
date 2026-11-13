@@ -33,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "go2cpp/p2p/random.hpp"
@@ -574,6 +575,385 @@ void TestMalformedDatagramsDoNotBreakServer() {
     server.Stop();
 }
 
+
+/// 单元层：allocation 的 5 元组 key 必须对 client/server 的地址、端口与 protocol
+/// 逐维敏感（任取一维不同 -> 不同 key；五维相同 -> 同一 key）。
+///
+/// 该用例直接构造公开的 `TurnAllocationKey`；服务端 allocation 表用的就是同一
+/// 类型（`turn_rfc.cpp` 内部是它的别名），因此不是「测试模型与实现模型」两套逻辑。
+void TestAllocationKeyFiveTuple() {
+    std::printf("[INFO] === 9. allocation 5 元组 key（单元层） ===\n");
+    using go2cpp::p2p::TurnAllocationKey;
+    using go2cpp::p2p::TurnAllocationKeyHash;
+    using KeySet = std::unordered_set<TurnAllocationKey, TurnAllocationKeyHash>;
+
+    const Endpoint client = Endpoint::FromIPv4("127.0.0.1", 50000);
+    const Endpoint server = Endpoint::FromIPv4("127.0.0.1", 3478);
+    // P2P_CHECK 是单参数宏；花括号初始化里的逗号会被预处理器拆分，
+    // 因此所有「构造 + 比较」都走这个 lambda（也避免用例里重复写类型名）。
+    const auto key = [](const Endpoint& c, const Endpoint& s,
+                        std::uint8_t p = go2cpp::p2p::kTurnTransportUdp) {
+        return TurnAllocationKey{c, s, p};
+    };
+    const TurnAllocationKey base = key(client, server, 17);
+
+    // 五维相同 -> 相等 + 同哈希；默认 protocol 必须是 UDP=17。
+    P2P_CHECK(base == key(client, server, 17));
+    P2P_CHECK(!(base != key(client, server, 17)));
+    P2P_CHECK(TurnAllocationKeyHash{}(base) ==
+              TurnAllocationKeyHash{}(key(client, server, 17)));
+    P2P_CHECK(key(client, server) == base);
+    P2P_CHECK(key(client, server).protocol ==
+              go2cpp::p2p::kTurnTransportUdp);
+
+    // ① client 地址维。
+    P2P_CHECK(base != key(Endpoint::FromIPv4("127.0.0.2", 50000), server, 17));
+    // ② client 端口维（含 0 / 65535 边界）。
+    P2P_CHECK(base != key(Endpoint::FromIPv4("127.0.0.1", 50001), server, 17));
+    P2P_CHECK(key(client.WithPort(0), server, 17) !=
+              key(client.WithPort(65535), server, 17));
+    P2P_CHECK(key(client.WithPort(0), server, 17) ==
+              key(Endpoint::FromIPv4("127.0.0.1", 0), server, 17));
+    P2P_CHECK(key(client.WithPort(65535), server, 17) ==
+              key(Endpoint::FromIPv4("127.0.0.1", 65535), server, 17));
+    // ③ server 地址维。
+    P2P_CHECK(base != key(client, Endpoint::FromIPv4("127.0.0.2", 3478), 17));
+    // ④ server 端口维（含 0 / 65535 边界）。
+    P2P_CHECK(base != key(client, server.WithPort(3479), 17));
+    P2P_CHECK(key(client, server.WithPort(0), 17) !=
+              key(client, server.WithPort(65535), 17));
+    P2P_CHECK(key(client, server.WithPort(65535), 17) ==
+              key(client, Endpoint::FromIPv4("127.0.0.1", 65535), 17));
+    // ⑤ protocol 维（字节边界 0x00 / 0x06 / 0x11 / 0xFF）。
+    P2P_CHECK(base != key(client, server, 0));
+    P2P_CHECK(base != key(client, server, 6));
+    P2P_CHECK(base != key(client, server, 255));
+    P2P_CHECK(key(client, server, 0) != key(client, server, 255));
+    P2P_CHECK(key(client, server, 6) ==
+              key(client, server, go2cpp::p2p::kTurnTransportTcp));
+    // 地址族同样属于 client/server 的地址维。
+    P2P_CHECK(key(Endpoint::FromIPv6("::1", 50000), server, 17) != base);
+    P2P_CHECK(key(client, Endpoint::FromIPv6("::1", 3478), 17) != base);
+
+    // 精确去重：五维各变一维 + 重复插入 base = 6 个元素（任一维被折叠都会 < 6）。
+    KeySet keys;
+    keys.insert(base);
+    keys.insert(key(Endpoint::FromIPv4("127.0.0.2", 50000), server, 17));
+    keys.insert(key(Endpoint::FromIPv4("127.0.0.1", 50001), server, 17));
+    keys.insert(key(client, Endpoint::FromIPv4("127.0.0.2", 3478), 17));
+    keys.insert(key(client, Endpoint::FromIPv4("127.0.0.1", 3479), 17));
+    keys.insert(key(client, server, 6));
+    keys.insert(base);
+    P2P_CHECK_MSG(keys.size() == 6, "5 元组 key 去重失败（有维度被折叠成同一个 key）");
+    P2P_CHECK(keys.count(base) == 1);
+    P2P_CHECK(keys.count(key(client, server, 6)) == 1);
+
+    // 无效端点构造的 key 也必须自洽（不崩溃、且不命中合法 key）。
+    P2P_CHECK(TurnAllocationKey{} == TurnAllocationKey{});
+    P2P_CHECK(TurnAllocationKey{} != base);
+    std::printf("[INFO] 5 元组单元用例通过（端口 0/65535、protocol 0x00/0xFF 边界）\n");
+}
+
+/// 集成层：两个 TurnServer 实例监听**不同端口**，同一个 client 端点分别
+/// Allocate；server 维不同 -> 两条 allocation 必须各自独立、互不干扰。
+///
+/// 判别性：把服务端的 `AllocationKey` 改成只按 client 端点算（或 server 端点
+/// 恒为第一个实例），第二个 server 的 Allocate 会命中第一条 allocation 回 437，
+/// 本用例立刻失败。
+void TestTwoServersSameClientFiveTuple() {
+    std::printf("[INFO] === 10. 两个 server 端口 + 同一 client -> 独立 allocation ===\n");
+    TurnServerConfig config = MakeServerConfig();
+    config.default_lifetime_seconds = 600;
+    config.max_lifetime_seconds = 3600;
+    TurnServer first(config);
+    TurnServer second(config);
+    std::string error;
+    P2P_CHECK_MSG(first.Start(&error), error.c_str());
+    P2P_CHECK_MSG(second.Start(&error), error.c_str());
+    if (!first.started() || !second.started()) {
+        first.Stop();
+        second.Stop();
+        return;
+    }
+    P2P_CHECK_MSG(first.listen_endpoint().port() != second.listen_endpoint().port(),
+                  "两个 server 实例监听同一端口（不符合用例前提）");
+    P2P_CHECK(first.listen_endpoint().AddressString() ==
+              second.listen_endpoint().AddressString());
+
+    // 同一个 transport = 同一个 client 端点（五元组的 client 维相同）。
+    UdpTransport transport(LocalTransportConfig());
+    P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+
+    const std::string nonce_first = ObtainNonce(transport, first.listen_endpoint());
+    P2P_CHECK_MSG(!nonce_first.empty(), "server A 的 401 挑战缺少 NONCE");
+    const auto alloc_first = Exchange(transport, first.listen_endpoint(),
+                                      AllocateWire(true, 17, 600, nonce_first));
+    P2P_CHECK_MSG(alloc_first.has_value(), "server A 的 Allocate 没有响应");
+    const std::string nonce_second = ObtainNonce(transport, second.listen_endpoint());
+    P2P_CHECK_MSG(!nonce_second.empty(), "server B 的 401 挑战缺少 NONCE");
+    const auto alloc_second = Exchange(transport, second.listen_endpoint(),
+                                       AllocateWire(true, 17, 600, nonce_second));
+    P2P_CHECK_MSG(alloc_second.has_value(),
+                  "同一 client 对 server B 的 Allocate 没有响应（可能被 437 合并）");
+    if (!alloc_first.has_value() || !alloc_second.has_value()) {
+        first.Stop();
+        second.Stop();
+        return;
+    }
+    P2P_CHECK(alloc_first->message.klass == StunClass::kSuccessResponse);
+    P2P_CHECK_MSG(alloc_second->message.klass == StunClass::kSuccessResponse,
+                  "同一 client 在第二个 server 上拿到非 Success（5 元组 server 维失效）");
+    const auto relayed_first = alloc_first->message.GetAddress(XorRelayed(), true);
+    const auto relayed_second = alloc_second->message.GetAddress(XorRelayed(), true);
+    P2P_CHECK(relayed_first.has_value());
+    P2P_CHECK(relayed_second.has_value());
+    if (relayed_first.has_value() && relayed_second.has_value()) {
+        P2P_CHECK_MSG(*relayed_first != *relayed_second,
+                      "两个 server 返回了相同的 relay 端点");
+        P2P_CHECK(relayed_first->port() != relayed_second->port());
+    }
+    P2P_CHECK_MSG(first.allocation_count() == 1, "server A allocation 数不是 1");
+    P2P_CHECK_MSG(second.allocation_count() == 1, "server B allocation 数不是 1");
+    P2P_CHECK(first.stats().allocations_created == 1);
+    P2P_CHECK(second.stats().allocations_created == 1);
+
+    // 每个实例内部仍按 5 元组：同 client 对同一 server 重复 Allocate -> 437。
+    const auto duplicate = Exchange(transport, first.listen_endpoint(),
+                                    AllocateWire(true, 17, 600, nonce_first));
+    P2P_CHECK(duplicate.has_value());
+    if (duplicate.has_value()) {
+        P2P_CHECK(ErrorCodeOf(duplicate->message) == 437);
+    }
+    P2P_CHECK(first.stats().allocation_mismatches == 1);
+    P2P_CHECK(first.allocation_count() == 1);
+
+    // 互不干扰：释放 B 的 allocation，A 的 allocation 必须原样保留。
+    const auto release_second = Exchange(
+        transport, second.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnRefreshRequest(go2cpp::p2p::MakeTurnTransactionId(), kUser,
+                                              kRealm, nonce_second, 0, KeyText()));
+    P2P_CHECK(release_second.has_value());
+    if (release_second.has_value()) {
+        P2P_CHECK(release_second->message.klass == StunClass::kSuccessResponse);
+        P2P_CHECK(release_second->message.GetU32(go2cpp::p2p::kStunAttributeLifetime)
+                      .value_or(1) == 0);
+    }
+    P2P_CHECK_MSG(WaitForAllocationCount(second, 0), "server B 的 allocation 没有释放");
+    P2P_CHECK_MSG(first.allocation_count() == 1,
+                  "释放 server B 的 allocation 影响了 server A");
+
+    // A 的数据面仍可用：echo peer + CreatePermission + Send indication 往返。
+    UdpTransport echo(LocalTransportConfig());
+    P2P_CHECK_MSG(echo.Start(&error), error.c_str());
+    std::atomic<bool> stop{false};
+    std::thread echo_thread([&]() {
+        std::vector<std::uint8_t> buffer(4096);
+        while (!stop.load()) {
+            Endpoint source;
+            const int received = echo.RecvFrom(&source, buffer.data(), buffer.size(), 50ms);
+            if (received <= 0) {
+                continue;
+            }
+            (void)echo.SendTo(source, buffer.data(), static_cast<std::size_t>(received));
+        }
+    });
+    const auto permission = Exchange(
+        transport, first.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnCreatePermissionRequest(
+            go2cpp::p2p::MakeTurnTransactionId(), kUser, kRealm, nonce_first,
+            {echo.LocalEndpoint()}, KeyText()));
+    P2P_CHECK_MSG(permission.has_value(), "server A 的 CreatePermission 没有响应");
+    if (permission.has_value()) {
+        P2P_CHECK(permission->message.klass == StunClass::kSuccessResponse);
+    }
+    const std::uint8_t payload[6] = {9, 8, 7, 6, 5, 4};
+    const auto indication = go2cpp::p2p::EncodeTurnSendIndication(
+        go2cpp::p2p::MakeTurnTransactionId(), echo.LocalEndpoint(), payload, sizeof(payload));
+    P2P_CHECK(transport.SendTo(first.listen_endpoint(), indication.data(), indication.size()));
+    std::uint8_t buffer[128] = {};
+    Endpoint source;
+    const int received = transport.RecvFrom(&source, buffer, sizeof(buffer), 2s);
+    P2P_CHECK_MSG(received > 0, "server A 的数据面没有回包");
+    if (received > 0) {
+        const auto data_indication =
+            go2cpp::p2p::ParseStunMessage(buffer, static_cast<std::size_t>(received));
+        P2P_CHECK(data_indication.has_value());
+        if (data_indication.has_value()) {
+            P2P_CHECK(data_indication->klass == StunClass::kIndication);
+            P2P_CHECK(data_indication->method == go2cpp::p2p::kTurnMethodData);
+            const auto peer = data_indication->GetAddress(
+                go2cpp::p2p::kStunAttributeXorPeerAddress, true);
+            P2P_CHECK(peer.has_value());
+            if (peer.has_value()) {
+                P2P_CHECK(*peer == echo.LocalEndpoint());
+            }
+            const auto* data = data_indication->Find(go2cpp::p2p::kStunAttributeData);
+            P2P_CHECK(data != nullptr);
+            if (data != nullptr) {
+                P2P_CHECK(data->value.size() == sizeof(payload));
+                P2P_CHECK(std::memcmp(data->value.data(), payload, sizeof(payload)) == 0);
+            }
+        }
+    }
+    stop.store(true);
+    echo_thread.join();
+    echo.Stop();
+
+    // 释放 A 并确认服务端回收。
+    const auto release_first = Exchange(
+        transport, first.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnRefreshRequest(go2cpp::p2p::MakeTurnTransactionId(), kUser,
+                                              kRealm, nonce_first, 0, KeyText()));
+    P2P_CHECK(release_first.has_value());
+    P2P_CHECK_MSG(WaitForAllocationCount(first, 0), "server A 的 allocation 没有释放");
+    first.Stop();
+    second.Stop();
+}
+
+/// IPv6：TurnServer 在 `[::1]` 上监听、Allocate，并检查 XOR-RELAYED-ADDRESS
+/// 是 RFC 5389 §15.2 的 IPv6 编码（1 B 保留 + family=0x02 + 2 B xored port
+/// + **16 B** xored address，共 20 字节属性值）。
+///
+/// 环境没有 IPv6 时显式 SKIP（不算失败）：本用例不伪造支持。
+void TestIPv6Allocate() {
+    std::printf("[INFO] === 11. IPv6 [::1] Allocate + XOR-RELAYED 16 字节 ===\n");
+    const Endpoint loop6 = Endpoint::FromIPv6("::1", 0);
+    P2P_CHECK(loop6.valid());
+    P2P_CHECK(loop6.IsIPv6());
+    if (!loop6.valid() || !loop6.IsIPv6()) {
+        p2p_test::Skip("Endpoint 不支持 IPv6 字面量");
+        return;
+    }
+    TurnServerConfig config = MakeServerConfig();
+    config.bind_endpoint = loop6;
+    TurnServer server(config);
+    std::string error;
+    if (!server.Start(&error)) {
+        p2p_test::Skip("环境无法在 [::1] 上监听 TURN: " + error);
+        return;
+    }
+    P2P_CHECK(server.listen_endpoint().IsIPv6());
+    P2P_CHECK(server.listen_endpoint().IsLoopback());
+
+    go2cpp::p2p::UdpTransportConfig transport_config;
+    transport_config.bind_endpoint = loop6;
+    UdpTransport transport(transport_config);
+    const bool transport_started = transport.Start(&error);
+    P2P_CHECK_MSG(transport_started, error.c_str());
+    if (!transport_started) {
+        server.Stop();
+        return;
+    }
+    P2P_CHECK(transport.LocalEndpoint().IsIPv6());
+
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+    P2P_CHECK_MSG(!nonce.empty(), "IPv6 401 挑战缺少 NONCE");
+    const auto reply = Exchange(transport, server.listen_endpoint(),
+                                AllocateWire(true, 17, 600, nonce));
+    P2P_CHECK_MSG(reply.has_value(), "IPv6 Allocate 没有响应");
+    if (!reply.has_value()) {
+        server.Stop();
+        return;
+    }
+    P2P_CHECK(reply->message.klass == StunClass::kSuccessResponse);
+    const auto* relayed_attr = reply->message.Find(XorRelayed());
+    P2P_CHECK_MSG(relayed_attr != nullptr, "IPv6 成功响应缺少 XOR-RELAYED-ADDRESS");
+    if (relayed_attr != nullptr) {
+        // 20 字节 = 4 字节头（保留/family/xored port）+ 16 字节 xored 地址。
+        P2P_CHECK_MSG(relayed_attr->value.size() == 20,
+                      "IPv6 XOR-RELAYED-ADDRESS 不是 20 字节（16 字节地址）");
+        P2P_CHECK(relayed_attr->value.size() > 1 && relayed_attr->value[1] == 0x02U);
+        if (relayed_attr->value.size() == 20) {
+            // 独立重算掩码：cookie(21 12 A4 42) || 12 B 事务 ID。
+            std::array<std::uint8_t, 16> mask = {0x21, 0x12, 0xA4, 0x42};
+            for (std::size_t index = 0; index < reply->message.transaction_id.size(); ++index) {
+                mask[4U + index] = reply->message.transaction_id[index];
+            }
+            std::array<std::uint8_t, 16> expected{};
+            expected[15] = 1;  // ::1
+            for (std::size_t index = 0; index < expected.size(); ++index) {
+                expected[index] = static_cast<std::uint8_t>(expected[index] ^ mask[index]);
+            }
+            for (std::size_t index = 0; index < expected.size(); ++index) {
+                P2P_CHECK_MSG(relayed_attr->value[4U + index] == expected[index],
+                              "XOR-RELAYED 的 IPv6 地址字节不是 ::1 ^ (cookie || txn)");
+            }
+            const std::uint16_t xored_port = static_cast<std::uint16_t>(
+                (static_cast<std::uint16_t>(relayed_attr->value[2]) << 8U) |
+                relayed_attr->value[3]);
+            P2P_CHECK((xored_port ^ 0x2112U) != 0);
+        }
+    }
+    const auto relayed = reply->message.GetAddress(XorRelayed(), true);
+    P2P_CHECK(relayed.has_value());
+    if (relayed.has_value()) {
+        P2P_CHECK(relayed->IsIPv6());
+        P2P_CHECK(relayed->IsLoopback());
+        P2P_CHECK(relayed->valid());
+        P2P_CHECK(relayed->port() != 0);
+        P2P_CHECK(relayed->port() != server.listen_endpoint().port());
+        std::printf("[INFO] IPv6 relay = %s\n", relayed->ToString().c_str());
+    }
+    const auto mapped = reply->message.GetAddress(XorMapped(), true);
+    P2P_CHECK(mapped.has_value());
+    if (mapped.has_value()) {
+        P2P_CHECK(mapped->IsIPv6());
+        P2P_CHECK(*mapped == transport.LocalEndpoint());
+    }
+    P2P_CHECK(server.allocation_count() == 1);
+
+    // 数据面也必须是 IPv6：新客户端（不同 5 元组）+ echo peer 往返。
+    UdpTransport client_transport(transport_config);
+    const bool client_started = client_transport.Start(&error);
+    P2P_CHECK_MSG(client_started, error.c_str());
+    if (client_started) {
+        TurnClient client(&client_transport, MakeClientConfig(server.listen_endpoint(), 600));
+        P2P_CHECK_MSG(client.Allocate(&error), error.c_str());
+        P2P_CHECK(client.relayed_endpoint().IsIPv6());
+        UdpTransport echo_transport(transport_config);
+        P2P_CHECK_MSG(echo_transport.Start(&error), error.c_str());
+        std::atomic<bool> stop{false};
+        std::thread echo_thread([&]() {
+            std::vector<std::uint8_t> buffer(2048);
+            while (!stop.load()) {
+                Endpoint source;
+                const int received =
+                    echo_transport.RecvFrom(&source, buffer.data(), buffer.size(), 50ms);
+                if (received <= 0) {
+                    continue;
+                }
+                (void)echo_transport.SendTo(source, buffer.data(),
+                                            static_cast<std::size_t>(received));
+            }
+        });
+        P2P_CHECK_MSG(client.CreatePermission(echo_transport.LocalEndpoint(), &error),
+                      error.c_str());
+        const std::uint8_t payload[5] = {1, 2, 3, 4, 5};
+        P2P_CHECK(client.SendTo(echo_transport.LocalEndpoint(), payload, sizeof(payload)));
+        std::uint8_t buffer[64] = {};
+        Endpoint source;
+        const int count = client.RecvFrom(&source, buffer, sizeof(buffer), 2s);
+        P2P_CHECK_MSG(count == static_cast<int>(sizeof(payload)),
+                      "IPv6 数据面往返失败");
+        if (count == static_cast<int>(sizeof(payload))) {
+            P2P_CHECK(std::memcmp(buffer, payload, sizeof(payload)) == 0);
+            P2P_CHECK(source == echo_transport.LocalEndpoint());
+        }
+        stop.store(true);
+        echo_thread.join();
+        echo_transport.Stop();
+        client.Release();
+    }
+    // raw 请求也建了一条 allocation：一并释放，确认 IPv6 服务端能清空两张表。
+    const auto release_raw = Exchange(
+        transport, server.listen_endpoint(),
+        go2cpp::p2p::EncodeTurnRefreshRequest(go2cpp::p2p::MakeTurnTransactionId(), kUser,
+                                              kRealm, nonce, 0, KeyText()));
+    P2P_CHECK(release_raw.has_value());
+    P2P_CHECK_MSG(WaitForAllocationCount(server, 0), "IPv6 Release 后 allocation 仍存在");
+    server.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -585,5 +965,8 @@ int main() {
     TestRelaySocketEcho();
     TestClientLearnsRealmFrom401();
     TestMalformedDatagramsDoNotBreakServer();
+    TestAllocationKeyFiveTuple();
+    TestTwoServersSameClientFiveTuple();
+    TestIPv6Allocate();
     return p2p_test::Summary("turn_allocate");
 }
