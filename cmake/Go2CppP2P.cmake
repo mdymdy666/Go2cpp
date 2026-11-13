@@ -34,6 +34,8 @@ if (GO2CPP_WITH_P2P)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/relay_protocol.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/turn_server.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/turn_client.cpp
+        # 标准 TURN（RFC 5766 Allocate/Refresh + long-term credential + 最小数据面）
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/turn_rfc.cpp
         # 通道（打洞 + ICE 检查 + 中继降级 + 数据面）与 TCP 同时打开
         ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/p2p_channel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/p2p/tcp_punch.cpp)
@@ -48,8 +50,17 @@ if (GO2CPP_WITH_P2P)
     target_compile_features(go2cpp_p2p PUBLIC cxx_std_17)
     # 零警告是验收条件：本模块独立编译，-Werror 把回归挡在构建期。
     target_compile_options(go2cpp_p2p PRIVATE ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
-    # platform 提供 LastSocketErrorCode / LastErrorMessage（turn_server 的错误域）。
-    target_link_libraries(go2cpp_p2p PUBLIC Threads::Threads go2cpp_platform)
+    # platform 提供 LastSocketErrorCode / LastErrorMessage（turn_server 的错误域）；
+    # hash 提供 MD5（标准 TURN 的 long-term credential key 派生），仍是零外部依赖。
+    # 用 if (TARGET ...) 兼容「只构建 P2P 子集、未 include hash 模块」的场景
+    # （正常 CMakeLists 顺序里 Go2CppModules.cmake 先于 Go2CppP2P.cmake）。
+    if (TARGET go2cpp_hash)
+        target_link_libraries(go2cpp_p2p
+            PUBLIC Threads::Threads go2cpp_platform
+            PRIVATE go2cpp_hash)
+    else()
+        target_link_libraries(go2cpp_p2p PUBLIC Threads::Threads go2cpp_platform)
+    endif()
     set_target_properties(go2cpp_p2p PROPERTIES
         EXPORT_NAME p2p
         POSITION_INDEPENDENT_CODE ON)
@@ -75,10 +86,15 @@ if (GO2CPP_WITH_P2P)
         # 后数据面仍然可用（不续租会静默断流，见 tests/p2p/test_relay_refresh.cpp）。
         add_executable(p2p_test_relay_refresh
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_relay_refresh.cpp)
+        # 标准 TURN（RFC 5766）Allocate/Refresh 路径：401/437/442、续期与释放、
+        # relay socket 真实收发。与 G2TR 的 p2p_test_relay_refresh 互不影响。
+        add_executable(p2p_test_turn_allocate
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_allocate.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
-                p2p_test_ice_switchover p2p_test_relay_refresh)
+                p2p_test_ice_switchover p2p_test_relay_refresh
+                p2p_test_turn_allocate)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
