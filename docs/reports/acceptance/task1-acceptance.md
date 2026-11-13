@@ -186,3 +186,23 @@ bash scripts/check_test_temp.sh    # OK：0 违规
 ```
 
 其余数字均来自本报告显式引用的文件与 commit；**未重跑**任何测试或基准。
+
+
+---
+
+## 附：A2 核对补充（2026-11-13 16:42，HEAD 3424851）
+
+`docs/reports/acceptance/a2-gaps.md` 对 5 个待核模块逐项核对，**更正**本报告「debug/logging 无数字」的低估：
+
+| 模块 | 四类 | 实测 | 说明 |
+|---|---|---|---|
+| **debug** | **4/4** | 事件/快照/timer 共 32.5 万次 + 10 万随机（seed `0xDB6A2026A2`）+ 3 场景 + 混合 | ③④需 `DEBUG_DUMP=ON`，OFF 会 SKIP（另建 ON 构建实测全跑 8.45s）|
+| **logging** | **4/4** | 10 万条 **1,646,569 条/s** + 10 万随机（seed `0xa2c0ffee`）+ 8×2 万并发 + 混合/reopen 16 次 + 2 处变异 | — |
+| **media** | **3/4** | 缺④混合+变异 | cross 282 / e2e 359 / audio 409,355（1e7 采样 680 M/s）|
+| **app** | **1/4** | 仅③场景 | connection 202 / gateway 78 / room 52 / resume 737；最大压测仅 1000 并发流、随机仅 300 轮 |
+| **io** | **0/4** | **全缺** | 最大仅 `test_io.cpp:378` 1 万轮；audit `all passed`（200 轮×8 对，lost=0）——**明确缺口** |
+
+**证据链缺口**：io/debug/logging 的测试框架只输出 `all checks passed`/`failures=0`，**不打印 checks 总数**
+——需改测试框架输出（属补测建议之一，非测试缺失）。
+
+**补测建议 10 条**（media④1、app①②④3、io①②③④4、debug 双配置1、checks 输出1）见 `a2-gaps.md`。
