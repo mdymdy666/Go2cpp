@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "go2cpp/media/frame.hpp"
+#include "go2cpp/media/jitter_buffer.hpp"
 #include "go2cpp/media/pixel.hpp"
 #include "media_test_util.hpp"
 
@@ -181,6 +182,26 @@ void TestPaddingStride() {
     MEDIA_CHECK_EQ(padded.Checksum(), compact.Checksum());
 }
 
+void TestFrameRenderTime() {
+    // G13：render_time = 采集时间 + 目标延迟。这里验证 VideoFrame 重载与
+    // SetTargetDelay 的实时生效（jitter buffer 的帧级用例在 media_test_jitter_buffer）。
+    FrameJitterConfig config;
+    config.target_delay_ns = 80 * 1000 * 1000;
+    FrameJitterBuffer buffer(config);
+
+    VideoFrame frame = MakeSolid(8, 8, 10, 20, 30);
+    frame.capture_ns = 1'234'567'890;
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(frame), frame.capture_ns + config.target_delay_ns);
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(frame.capture_ns), buffer.RenderTimeFor(frame));
+
+    buffer.SetTargetDelay(15 * 1000 * 1000);
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(frame), frame.capture_ns + 15 * 1000 * 1000);
+
+    // 采集时间未知（0）时公式仍成立：调用方用首包到达时刻兜底。
+    frame.capture_ns = 0;
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(frame), 15 * 1000 * 1000);
+}
+
 }  // namespace
 
 int main() {
@@ -189,5 +210,6 @@ int main() {
     TestColorConversion();
     TestOddSizes();
     TestPaddingStride();
+    TestFrameRenderTime();
     return media_test::Finish("test_frame");
 }

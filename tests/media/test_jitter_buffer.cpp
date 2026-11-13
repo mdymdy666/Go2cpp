@@ -745,6 +745,773 @@ void BenchBaselines() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 场景 13：帧级交付（G13）——同一帧所有包到齐才出队、跨帧乱序不越序
+// ---------------------------------------------------------------------------
+void TestFrameLevelDelivery() {
+    FrameJitterConfig config;
+    config.capacity = 8;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 32;
+    config.target_delay_ns = 50 * kMsNs;
+    config.max_wait_ns = 200 * kMsNs;
+    config.startup_buffering = false;
+    FrameJitterBuffer buffer(config);
+    MEDIA_CHECK_EQ(buffer.capacity(), 8U);
+
+    auto push = [&buffer](std::uint32_t seq, std::uint32_t ts, bool marker,
+                          std::int64_t arrival_ns, std::int64_t capture_ns,
+                          bool first = false) {
+        const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+        FrameJitterPacket packet;
+        packet.seq = static_cast<std::uint16_t>(seq);
+        packet.timestamp = ts;
+        packet.marker = marker;
+        packet.first = first;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = arrival_ns;
+        packet.capture_ns = capture_ns;
+        return buffer.Push(packet);
+    };
+    auto packet_seq = [](const FrameJitterFrameView& view, std::size_t index) {
+        const std::uint8_t* offset = view.data + index * 1200;
+        std::uint32_t seq = 0;
+        std::memcpy(&seq, offset, 4);
+        return seq;
+    };
+
+    // 帧 A（ts=3000, seq 0..2）先到 0/1，缺末包；帧 B（ts=6000, seq 3..5）
+    // 全部到齐（且末包先到）。B 不能越过 A 出队。
+    MEDIA_CHECK(push(0, 3000, false, 0, 0, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push(1, 3000, false, 1 * kMsNs, 0) == FramePushResult::kStored);
+    MEDIA_CHECK(push(5, 6000, true, 13 * kMsNs, 10 * kMsNs) == FramePushResult::kStored);
+    MEDIA_CHECK(push(3, 6000, false, 11 * kMsNs, 10 * kMsNs, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push(4, 6000, false, 12 * kMsNs, 10 * kMsNs) == FramePushResult::kCompleted);
+
+    FrameJitterFrameView view;
+    MEDIA_CHECK(buffer.Pop(&view, 100 * kMsNs) == FramePopResult::kEmpty);
+    MEDIA_CHECK_EQ(buffer.buffered_frames(), 2U);
+    MEDIA_CHECK_EQ(buffer.Snapshot().frames_delivered, 0U);
+
+    // 帧 A 的末包到达：此时才完整。
+    MEDIA_CHECK(push(2, 3000, true, 2 * kMsNs, 0) == FramePushResult::kCompleted);
+
+    MEDIA_CHECK(buffer.Pop(&view, 100 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK_EQ(view.rtp_timestamp, 3000U);
+    MEDIA_CHECK_EQ(view.bytes, 3600U);
+    MEDIA_CHECK_EQ(view.packets, 3U);
+    MEDIA_CHECK_EQ(view.first_seq, 0U);
+    MEDIA_CHECK_EQ(view.last_seq, 2U);
+    MEDIA_CHECK(!view.incomplete);
+    MEDIA_CHECK(view.decodable);
+    MEDIA_CHECK_EQ(view.render_time_ns, 50 * kMsNs);  // capture=0 → 首包到达时刻兜底
+    MEDIA_CHECK_EQ(packet_seq(view, 0), 0U);
+    MEDIA_CHECK_EQ(packet_seq(view, 1), 1U);
+    MEDIA_CHECK_EQ(packet_seq(view, 2), 2U);
+
+    MEDIA_CHECK(buffer.Pop(&view, 100 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK_EQ(view.rtp_timestamp, 6000U);
+    MEDIA_CHECK_EQ(view.bytes, 3600U);
+    MEDIA_CHECK_EQ(view.first_seq, 3U);
+    MEDIA_CHECK_EQ(view.last_seq, 5U);
+    MEDIA_CHECK_EQ(view.render_time_ns, 60 * kMsNs);  // capture=10ms + 50ms
+    MEDIA_CHECK_EQ(packet_seq(view, 0), 3U);
+    MEDIA_CHECK_EQ(packet_seq(view, 1), 4U);
+    MEDIA_CHECK_EQ(packet_seq(view, 2), 5U);
+    MEDIA_CHECK(buffer.Pop(&view, 100 * kMsNs) == FramePopResult::kEmpty);
+
+    const FrameJitterStats stats = buffer.Snapshot();
+    MEDIA_CHECK_EQ(stats.frames_started, 2U);
+    MEDIA_CHECK_EQ(stats.frames_completed, 2U);
+    MEDIA_CHECK_EQ(stats.frames_delivered, 2U);
+    MEDIA_CHECK_EQ(stats.frames_dropped_incomplete, 0U);
+
+    // 缺包超时：同一帧已到 0/2（marker），缺 1；超过 max_wait 后丢弃整帧。
+    FrameJitterBuffer timeout_buffer(config);
+    auto push_timeout = [&timeout_buffer](std::uint32_t seq, bool marker,
+                                          std::int64_t arrival_ns) {
+        const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+        FrameJitterPacket packet;
+        packet.seq = static_cast<std::uint16_t>(seq);
+        packet.timestamp = 9000;
+        packet.marker = marker;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = arrival_ns;
+        return timeout_buffer.Push(packet);
+    };
+    MEDIA_CHECK(push_timeout(0, false, 0) == FramePushResult::kStored);
+    MEDIA_CHECK(push_timeout(2, true, 2 * kMsNs) == FramePushResult::kStored);
+    MEDIA_CHECK(timeout_buffer.Pop(&view, 10 * kMsNs) == FramePopResult::kEmpty);
+    MEDIA_CHECK(timeout_buffer.Pop(&view, 200 * kMsNs) == FramePopResult::kDroppedIncomplete);
+    MEDIA_CHECK_EQ(timeout_buffer.Snapshot().frames_dropped_incomplete, 1U);
+    MEDIA_CHECK_EQ(timeout_buffer.Snapshot().frames_delivered, 0U);
+    MEDIA_CHECK_EQ(timeout_buffer.buffered_frames(), 0U);
+    std::printf("  [frame-level] A(0..2)+B(3..5): blocked until A complete; timeout drop OK\n");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 14：缺包策略——NACK 补包、NACK 轮数提前放弃、超时丢弃/不完整交付
+// ---------------------------------------------------------------------------
+void TestFrameMissingPacketPolicy() {
+    FrameJitterConfig config;
+    config.capacity = 4;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 16;
+    config.target_delay_ns = 50 * kMsNs;
+    config.max_wait_ns = 100 * kMsNs;
+    config.max_nack_attempts = 2;
+    config.startup_buffering = false;
+
+    auto push = [](FrameJitterBuffer& buffer, std::uint32_t seq, bool marker,
+                   std::int64_t arrival_ns, bool first = false) {
+        const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+        FrameJitterPacket packet;
+        packet.seq = static_cast<std::uint16_t>(seq);
+        packet.timestamp = 3000;
+        packet.marker = marker;
+        packet.first = first;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = arrival_ns;
+        return buffer.Push(packet);
+    };
+
+    // ① NACK 补包：缺 seq2，补上后完整交付。
+    {
+        FrameJitterBuffer buffer(config);
+        MEDIA_CHECK(push(buffer, 0, false, 0, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 1, false, 1 * kMsNs) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 3, true, 2 * kMsNs) == FramePushResult::kStored);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 10 * kMsNs) == FramePopResult::kEmpty);
+
+        std::uint16_t missing[8] = {};
+        MEDIA_CHECK_EQ(buffer.MissingSeqs(missing, 8), 1U);
+        MEDIA_CHECK_EQ(missing[0], 2U);
+        buffer.OnNackSent(1);
+        MEDIA_CHECK_EQ(buffer.Snapshot().nack_requests, 1U);
+        // 只发了一轮 NACK，仍在等待窗口内：继续等。
+        MEDIA_CHECK(buffer.Pop(&view, 20 * kMsNs) == FramePopResult::kEmpty);
+
+        MEDIA_CHECK(push(buffer, 2, false, 30 * kMsNs) == FramePushResult::kCompleted);
+        MEDIA_CHECK(buffer.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK_EQ(view.bytes, 4U * 1200U);
+        MEDIA_CHECK_EQ(view.packets, 4U);
+        const FrameJitterStats stats = buffer.Snapshot();
+        MEDIA_CHECK_EQ(stats.frames_dropped_incomplete, 0U);
+        MEDIA_CHECK_EQ(stats.frames_delivered, 1U);
+    }
+
+    // ② NACK 轮数到上限：不再等满 max_wait，提前丢弃。
+    {
+        FrameJitterBuffer buffer(config);
+        MEDIA_CHECK(push(buffer, 0, false, 0, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 1, false, 1 * kMsNs) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 3, true, 2 * kMsNs) == FramePushResult::kStored);
+        buffer.OnNackSent(1);
+        buffer.OnNackSent(1);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 10 * kMsNs) == FramePopResult::kDroppedIncomplete);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_dropped_incomplete, 1U);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_delivered, 0U);
+    }
+
+    // ③ deliver_incomplete=true：超时后交付已收部分（上层做 PLC）。
+    {
+        FrameJitterConfig partial_config = config;
+        partial_config.deliver_incomplete = true;
+        FrameJitterBuffer buffer(partial_config);
+        MEDIA_CHECK(push(buffer, 0, false, 0, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 1, false, 1 * kMsNs) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 3, true, 2 * kMsNs) == FramePushResult::kStored);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 200 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK(view.incomplete);
+        MEDIA_CHECK(!view.decodable);
+        MEDIA_CHECK_EQ(view.bytes, 3U * 1200U);
+        MEDIA_CHECK_EQ(view.packets, 3U);
+        MEDIA_CHECK_EQ(buffer.Snapshot().incomplete_delivered, 1U);
+    }
+
+    // ④ deliver_incomplete=false：超时丢弃并计数。
+    {
+        FrameJitterBuffer buffer(config);
+        MEDIA_CHECK(push(buffer, 0, false, 0, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 1, false, 1 * kMsNs) == FramePushResult::kStored);
+        MEDIA_CHECK(push(buffer, 3, true, 2 * kMsNs) == FramePushResult::kStored);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 200 * kMsNs) == FramePopResult::kDroppedIncomplete);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_dropped_incomplete, 1U);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_completed, 0U);
+    }
+    std::printf("  [frame-missing] NACK wait/retransmit, retry-exhaust, incomplete, timeout OK\n");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 15：参考链——丢参考帧后子帧标记不可解码，关键帧恢复
+// ---------------------------------------------------------------------------
+/// @brief 帧级测试的推包助手（同一帧的包共享 ts/capture）。
+FramePushResult PushFramePacket(FrameJitterBuffer& buffer, std::uint32_t seq,
+                                std::uint32_t timestamp, bool marker,
+                                std::int64_t arrival_ns, std::int64_t capture_ns,
+                                bool keyframe = false, bool is_reference = true,
+                                bool first = false, bool has_picture = false,
+                                std::uint16_t picture_id = 0,
+                                bool has_dependency = false,
+                                std::uint16_t depends_on = 0) {
+    const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+    FrameJitterPacket packet;
+    packet.seq = static_cast<std::uint16_t>(seq);
+    packet.timestamp = timestamp;
+    packet.marker = marker;
+    packet.first = first;
+    packet.payload = data.data();
+    packet.bytes = data.size();
+    packet.arrival_ns = arrival_ns;
+    packet.capture_ns = capture_ns;
+    packet.keyframe = keyframe;
+    packet.is_reference = is_reference;
+    packet.has_picture_id = has_picture;
+    packet.picture_id = picture_id;
+    packet.has_dependency = has_dependency;
+    packet.depends_on_picture_id = depends_on;
+    return buffer.Push(packet);
+}
+
+void TestFrameReferenceChain() {
+    FrameJitterConfig config;
+    config.capacity = 8;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 16;
+    config.target_delay_ns = 50 * kMsNs;
+    config.max_wait_ns = 30 * kMsNs;
+    config.startup_buffering = false;
+
+    // 显式 picture_id 依赖：F2 丢包被弃 → F3/F4 依赖链断 → F5 关键帧恢复。
+    FrameJitterBuffer buffer(config);
+    FrameJitterFrameView view;
+    // F1：关键帧 p100（ts=3000, seq 0..1）
+    MEDIA_CHECK(PushFramePacket(buffer, 0, 3000, false, 0, 0, true, true, true, true, 100) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(buffer, 1, 3000, true, 1 * kMsNs, 0, true, true, false, true, 100) ==
+                FramePushResult::kCompleted);
+    // F2：p101 依赖 100（ts=6000, seq 2..3），缺 seq3。
+    MEDIA_CHECK(PushFramePacket(buffer, 2, 6000, false, 10 * kMsNs, 10 * kMsNs, false, true, true,
+                                true, 101, true, 100) == FramePushResult::kStored);
+    // F3：p102 依赖 101（ts=9000, seq 4..5）
+    MEDIA_CHECK(PushFramePacket(buffer, 4, 9000, false, 20 * kMsNs, 20 * kMsNs, false, true, true,
+                                true, 102, true, 101) == FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(buffer, 5, 9000, true, 21 * kMsNs, 20 * kMsNs, false, true, false,
+                                true, 102, true, 101) == FramePushResult::kCompleted);
+    // F4：p103 依赖 102（ts=12000, seq 6..7）
+    MEDIA_CHECK(PushFramePacket(buffer, 6, 12000, false, 30 * kMsNs, 30 * kMsNs, false, true, true,
+                                true, 103, true, 102) == FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(buffer, 7, 12000, true, 31 * kMsNs, 30 * kMsNs, false, true, false,
+                                true, 103, true, 102) == FramePushResult::kCompleted);
+    // F5：关键帧 p200（ts=15000, seq 8..9）
+    MEDIA_CHECK(PushFramePacket(buffer, 8, 15000, false, 40 * kMsNs, 40 * kMsNs, true, true, true,
+                                true, 200) == FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(buffer, 9, 15000, true, 41 * kMsNs, 40 * kMsNs, true, true, false,
+                                true, 200) == FramePushResult::kCompleted);
+
+    // F1 到点交付（render = 0 + 50ms）。
+    MEDIA_CHECK(buffer.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+    MEDIA_CHECK(view.keyframe);
+    // F2 缺包超时被弃（first_arrival=10ms, max_wait=30ms → 40ms 已超时）。
+    MEDIA_CHECK(buffer.Pop(&view, 50 * kMsNs) == FramePopResult::kDroppedIncomplete);
+    // F3（render=70ms）依赖 p101，但 p101 从未交付 → 不可解码。
+    MEDIA_CHECK(buffer.Pop(&view, 70 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(!view.decodable);
+    MEDIA_CHECK_EQ(view.picture_id, 102U);
+    // F4（render=80ms）依赖 p102；p102 虽交付但不可解码，不能作为参考。
+    MEDIA_CHECK(buffer.Pop(&view, 80 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(!view.decodable);
+    // F5 关键帧恢复参考链。
+    MEDIA_CHECK(buffer.Pop(&view, 90 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+    MEDIA_CHECK(view.keyframe);
+
+    FrameJitterStats stats = buffer.Snapshot();
+    MEDIA_CHECK_EQ(stats.frames_dropped_incomplete, 1U);
+    MEDIA_CHECK_EQ(stats.undecodable_marked, 2U);
+    MEDIA_CHECK_GE(stats.reference_breaks, 1U);
+    MEDIA_CHECK_EQ(stats.frames_delivered, 4U);
+
+    // 基础参考链（无 picture_id）：丢一帧 → 后续差分帧不可解码，关键帧恢复。
+    FrameJitterBuffer chain(config);
+    auto push_chain = [&chain](std::uint32_t seq, std::uint32_t ts, bool marker,
+                               std::int64_t arrival_ns, std::int64_t capture_ns,
+                               bool keyframe = false, bool is_reference = true,
+                               bool first = false) {
+        return PushFramePacket(chain, seq, ts, marker, arrival_ns, capture_ns, keyframe,
+                               is_reference, first);
+    };
+    MEDIA_CHECK(push_chain(0, 3000, false, 0, 0, true, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(push_chain(1, 3000, true, 1 * kMsNs, 0, true) == FramePushResult::kCompleted);
+    MEDIA_CHECK(push_chain(2, 6000, false, 10 * kMsNs, 10 * kMsNs, false, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(push_chain(4, 9000, false, 20 * kMsNs, 20 * kMsNs, false, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(push_chain(5, 9000, true, 21 * kMsNs, 20 * kMsNs) ==
+                FramePushResult::kCompleted);
+    MEDIA_CHECK(push_chain(6, 12000, false, 30 * kMsNs, 30 * kMsNs, true, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(push_chain(7, 12000, true, 31 * kMsNs, 30 * kMsNs, true) ==
+                FramePushResult::kCompleted);
+    MEDIA_CHECK(push_chain(8, 15000, false, 40 * kMsNs, 40 * kMsNs, false, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(push_chain(9, 15000, true, 41 * kMsNs, 40 * kMsNs) ==
+                FramePushResult::kCompleted);
+
+    MEDIA_CHECK(chain.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+    MEDIA_CHECK(chain.Pop(&view, 50 * kMsNs) == FramePopResult::kDroppedIncomplete);
+    MEDIA_CHECK(chain.Pop(&view, 70 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(!view.decodable);  // 链已断
+    MEDIA_CHECK(chain.Pop(&view, 80 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);   // 关键帧恢复
+    MEDIA_CHECK(chain.Pop(&view, 90 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+
+    // 不可参考帧（is_reference=false）被丢弃不破坏链：后续差分帧仍可解码。
+    FrameJitterBuffer disposable(config);
+    MEDIA_CHECK(PushFramePacket(disposable, 0, 3000, false, 0, 0, true, true, true) ==
+                FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(disposable, 1, 3000, true, 1 * kMsNs, 0, true, true, false) ==
+                FramePushResult::kCompleted);
+    MEDIA_CHECK(PushFramePacket(disposable, 2, 6000, false, 10 * kMsNs, 10 * kMsNs, false, false,
+                                true) == FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(disposable, 4, 9000, false, 20 * kMsNs, 20 * kMsNs, false, true,
+                                true) == FramePushResult::kStored);
+    MEDIA_CHECK(PushFramePacket(disposable, 5, 9000, true, 21 * kMsNs, 20 * kMsNs) ==
+                FramePushResult::kCompleted);
+    MEDIA_CHECK(disposable.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+    MEDIA_CHECK(disposable.Pop(&view, 50 * kMsNs) == FramePopResult::kDroppedIncomplete);
+    MEDIA_CHECK(disposable.Pop(&view, 70 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK(view.decodable);
+    std::printf("  [frame-reference] explicit pid chain + basic chain + disposable frame OK\n");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 16：render_time——采集时间 + 目标延迟、SetTargetDelay、迟到帧丢弃计数
+// ---------------------------------------------------------------------------
+void TestFrameRenderTimeAndLate() {
+    FrameJitterConfig config;
+    config.capacity = 4;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 16;
+    config.target_delay_ns = 50 * kMsNs;
+    config.min_target_delay_ns = 0;
+    config.max_target_delay_ns = 2000 * kMsNs;
+    config.max_wait_ns = 100 * kMsNs;
+    config.late_window_ns = 0;
+    config.startup_buffering = false;
+    FrameJitterBuffer buffer(config);
+
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(1'000 * kMsNs), 1'050 * kMsNs);
+    buffer.SetTargetDelay(100 * kMsNs);
+    MEDIA_CHECK_EQ(buffer.target_delay_ns(), 100 * kMsNs);
+    MEDIA_CHECK_EQ(buffer.RenderTimeFor(1'000 * kMsNs), 1'100 * kMsNs);
+    buffer.SetTargetDelay(-5);
+    MEDIA_CHECK_EQ(buffer.target_delay_ns(), 0);
+    buffer.SetTargetDelay(10'000 * kMsNs);
+    MEDIA_CHECK_EQ(buffer.target_delay_ns(), 2000 * kMsNs);
+    buffer.SetTargetDelay(50 * kMsNs);
+
+    auto push = [&buffer](std::uint32_t seq, std::int64_t arrival_ns, std::int64_t capture_ns,
+                          bool marker, bool first = false) {
+        const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+        FrameJitterPacket packet;
+        packet.seq = static_cast<std::uint16_t>(seq);
+        packet.timestamp = 3000;
+        packet.marker = marker;
+        packet.first = first;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = arrival_ns;
+        packet.capture_ns = capture_ns;
+        return buffer.Push(packet);
+    };
+
+    // 帧 1：capture=1s，包在 1s+1ms 到 → render=1.05s，到点前不交付。
+    MEDIA_CHECK(push(0, 1'001 * kMsNs, 1'000 * kMsNs, false, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push(1, 1'003 * kMsNs, 1'000 * kMsNs, true) == FramePushResult::kCompleted);
+    FrameJitterFrameView view;
+    MEDIA_CHECK(buffer.Pop(&view, 1'049 * kMsNs) == FramePopResult::kEmpty);
+    MEDIA_CHECK(buffer.Pop(&view, 1'050 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK_EQ(view.capture_ns, 1'000 * kMsNs);
+    MEDIA_CHECK_EQ(view.render_time_ns, 1'050 * kMsNs);
+    MEDIA_CHECK_EQ(view.complete_ns, 1'003 * kMsNs);
+
+    // 帧 2：入队后 SetTargetDelay 改变，render_time 以交付时的目标延迟为准。
+    MEDIA_CHECK(push(2, 1'101 * kMsNs, 1'100 * kMsNs, false, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push(3, 1'102 * kMsNs, 1'100 * kMsNs, true) == FramePushResult::kCompleted);
+    buffer.SetTargetDelay(20 * kMsNs);
+    MEDIA_CHECK(buffer.Pop(&view, 1'120 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK_EQ(view.render_time_ns, 1'120 * kMsNs);
+    buffer.SetTargetDelay(50 * kMsNs);
+
+    // 帧 3：收齐时刻晚于 render_time（默认 late_window=0）→ 丢弃并计数。
+    MEDIA_CHECK(push(4, 2'100 * kMsNs, 2'000 * kMsNs, false, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push(5, 2'102 * kMsNs, 2'000 * kMsNs, true) == FramePushResult::kCompleted);
+    MEDIA_CHECK(buffer.Pop(&view, 2'200 * kMsNs) == FramePopResult::kDroppedLate);
+    MEDIA_CHECK_EQ(buffer.Snapshot().frames_dropped_late, 1U);
+    MEDIA_CHECK_EQ(buffer.Snapshot().frames_delivered, 2U);
+
+    // 帧 4：晚到但落在 late_window 内 → 仍交付（晚到帧策略）。
+    FrameJitterConfig window_config = config;
+    window_config.late_window_ns = 30 * kMsNs;
+    FrameJitterBuffer window_buffer(window_config);
+    auto push_window = [&window_buffer](std::uint32_t seq, std::int64_t arrival_ns,
+                                        std::int64_t capture_ns, bool marker,
+                                        bool first = false) {
+        const std::vector<std::uint8_t> data = MakePayload(seq, 1200);
+        FrameJitterPacket packet;
+        packet.seq = static_cast<std::uint16_t>(seq);
+        packet.timestamp = 3000;
+        packet.marker = marker;
+        packet.first = first;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = arrival_ns;
+        packet.capture_ns = capture_ns;
+        return window_buffer.Push(packet);
+    };
+    MEDIA_CHECK(push_window(0, 3'060 * kMsNs, 3'000 * kMsNs, false, true) == FramePushResult::kStored);
+    MEDIA_CHECK(push_window(1, 3'062 * kMsNs, 3'000 * kMsNs, true) ==
+                FramePushResult::kCompleted);
+    MEDIA_CHECK(window_buffer.Pop(&view, 3'062 * kMsNs) == FramePopResult::kOk);
+    MEDIA_CHECK_EQ(view.render_time_ns, 3'050 * kMsNs);  // 晚 12ms，窗口 30ms 内
+    MEDIA_CHECK_EQ(window_buffer.Snapshot().frames_dropped_late, 0U);
+    std::printf("  [frame-render-time] SetTargetDelay/RenderTimeFor + late drop/window OK\n");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 17：边界——单包帧、8192B/7 片、超限、16 位序号回绕、帧表驱逐
+// ---------------------------------------------------------------------------
+void TestFrameBoundaries() {
+    FrameJitterConfig config;
+    config.capacity = 4;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 32;
+    config.target_delay_ns = 50 * kMsNs;
+    config.max_wait_ns = 100 * kMsNs;
+    config.startup_buffering = false;
+
+    // ① 单包帧：marker + first，立即完整。
+    {
+        FrameJitterBuffer buffer(config);
+        const std::vector<std::uint8_t> data = MakePayload(7, 1200);
+        FrameJitterPacket packet;
+        packet.seq = 7;
+        packet.timestamp = 3000;
+        packet.marker = true;
+        packet.first = true;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = 1 * kMsNs;
+        MEDIA_CHECK(buffer.Push(packet) == FramePushResult::kCompleted);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 51 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK_EQ(view.packets, 1U);
+        MEDIA_CHECK_EQ(view.bytes, 1200U);
+        MEDIA_CHECK_EQ(view.first_seq, 7U);
+        MEDIA_CHECK_EQ(view.last_seq, 7U);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_completed, 1U);
+    }
+
+    // ② 最大帧 8192B / 7 片：乱序（末包先到、首包后到），按 seq 拼回。
+    {
+        FrameJitterBuffer buffer(config);
+        constexpr std::size_t kTotal = 8192;
+        std::vector<std::uint8_t> source(kTotal);
+        for (std::size_t i = 0; i < kTotal; ++i) {
+            source[i] = static_cast<std::uint8_t>((i * 31U + 7U) & 0xFFU);
+        }
+        constexpr std::size_t kChunks = 7;
+        constexpr std::size_t kChunkBytes = 1170;  // 6 x 1170 + 1172 = 8192
+        const std::uint16_t order[kChunks] = {6, 2, 0, 5, 1, 4, 3};
+        std::uint16_t pushed = 0;
+        for (std::uint16_t index : order) {
+            const std::size_t offset = static_cast<std::size_t>(index) * kChunkBytes;
+            const std::size_t bytes =
+                index + 1 == kChunks ? kTotal - offset : kChunkBytes;
+            FrameJitterPacket packet;
+            packet.seq = index;
+            packet.timestamp = 6000;
+            packet.marker = (index + 1 == kChunks);
+            packet.first = (index == 0);
+            packet.payload = source.data() + offset;
+            packet.bytes = bytes;
+            packet.arrival_ns = static_cast<std::int64_t>(pushed) * kMsNs;
+            const FramePushResult result = buffer.Push(packet);
+            ++pushed;
+            MEDIA_CHECK(result == (index == 3 && pushed == kChunks
+                                       ? FramePushResult::kCompleted
+                                       : FramePushResult::kStored));
+        }
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK_EQ(view.bytes, kTotal);
+        MEDIA_CHECK_EQ(view.packets, 7U);
+        MEDIA_CHECK(std::memcmp(view.data, source.data(), kTotal) == 0);
+    }
+
+    // ③ 超限：单帧字节上限、单帧包数上限。
+    {
+        FrameJitterConfig small = config;
+        small.max_frame_bytes = 1024;
+        FrameJitterBuffer buffer(small);
+        const std::vector<std::uint8_t> data = MakePayload(0, 1200);
+        FrameJitterPacket packet;
+        packet.seq = 0;
+        packet.timestamp = 3000;
+        packet.marker = false;
+        packet.payload = data.data();
+        packet.bytes = data.size();
+        packet.arrival_ns = 0;
+        MEDIA_CHECK(buffer.Push(packet) == FramePushResult::kDroppedTooLarge);
+        MEDIA_CHECK_EQ(buffer.Snapshot().packets_dropped_too_large, 1U);
+
+        FrameJitterConfig many = config;
+        many.max_packets_per_frame = 4;
+        many.max_frame_bytes = 64 * 1024;
+        FrameJitterBuffer packet_buffer(many);
+        for (std::uint32_t seq = 0; seq < 4; ++seq) {
+            const std::vector<std::uint8_t> chunk = MakePayload(seq, 100);
+            FrameJitterPacket item;
+            item.seq = static_cast<std::uint16_t>(seq);
+            item.timestamp = 3000;
+            item.payload = chunk.data();
+            item.bytes = chunk.size();
+            item.arrival_ns = static_cast<std::int64_t>(seq) * kMsNs;
+            MEDIA_CHECK(packet_buffer.Push(item) == FramePushResult::kStored);
+        }
+        const std::vector<std::uint8_t> extra = MakePayload(4, 100);
+        FrameJitterPacket overflow;
+        overflow.seq = 4;
+        overflow.timestamp = 3000;
+        overflow.payload = extra.data();
+        overflow.bytes = extra.size();
+        overflow.arrival_ns = 4 * kMsNs;
+        MEDIA_CHECK(packet_buffer.Push(overflow) == FramePushResult::kDroppedTooLarge);
+    }
+
+    // ④ 16 位序号回绕：65534..65535 后接 0..1，帧边界不误判。
+    {
+        FrameJitterBuffer buffer(config);
+        auto push_wrap = [&buffer](std::uint16_t seq, std::uint32_t ts, bool marker,
+                                   std::int64_t arrival_ns, bool first = false) {
+            const std::vector<std::uint8_t> data = MakePayload(seq, 200);
+            FrameJitterPacket packet;
+            packet.seq = seq;
+            packet.timestamp = ts;
+            packet.marker = marker;
+            packet.first = first;
+            packet.payload = data.data();
+            packet.bytes = data.size();
+            packet.arrival_ns = arrival_ns;
+            return buffer.Push(packet);
+        };
+        MEDIA_CHECK(push_wrap(65534, 3000, false, 0, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push_wrap(65535, 3000, true, 1 * kMsNs) == FramePushResult::kCompleted);
+        MEDIA_CHECK(push_wrap(0, 6000, false, 2 * kMsNs, true) == FramePushResult::kStored);
+        MEDIA_CHECK(push_wrap(1, 6000, true, 3 * kMsNs) == FramePushResult::kCompleted);
+        FrameJitterFrameView view;
+        MEDIA_CHECK(buffer.Pop(&view, 50 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK_EQ(view.first_seq, 65534U);
+        MEDIA_CHECK_EQ(view.last_seq, 65535U);
+        MEDIA_CHECK(buffer.Pop(&view, 60 * kMsNs) == FramePopResult::kOk);
+        MEDIA_CHECK_EQ(view.first_seq, 0U);
+        // 已交付帧的旧包：迟到 → stale（不新建僵尸帧）。
+        MEDIA_CHECK(push_wrap(65535, 3000, true, 60 * kMsNs) == FramePushResult::kDroppedStale);
+        MEDIA_CHECK(buffer.Pop(&view, 60 * kMsNs) == FramePopResult::kEmpty);
+    }
+
+    // ⑤ 帧表满：驱逐最早帧（capacity=2 时第三帧触发）。
+    {
+        FrameJitterConfig tiny = config;
+        tiny.capacity = 2;
+        FrameJitterBuffer buffer(tiny);
+        auto push_ts = [&buffer](std::uint32_t seq, std::uint32_t ts) {
+            const std::vector<std::uint8_t> data = MakePayload(seq, 200);
+            FrameJitterPacket packet;
+            packet.seq = static_cast<std::uint16_t>(seq);
+            packet.timestamp = ts;
+            packet.payload = data.data();
+            packet.bytes = data.size();
+            packet.arrival_ns = 0;
+            return buffer.Push(packet);
+        };
+        MEDIA_CHECK(push_ts(0, 3000) == FramePushResult::kStored);
+        MEDIA_CHECK(push_ts(1, 6000) == FramePushResult::kStored);
+        MEDIA_CHECK_EQ(buffer.buffered_frames(), 2U);
+        MEDIA_CHECK(push_ts(2, 9000) == FramePushResult::kStored);
+        MEDIA_CHECK_EQ(buffer.buffered_frames(), 2U);
+        MEDIA_CHECK_EQ(buffer.Snapshot().frames_evicted, 1U);
+    }
+    std::printf("  [frame-boundaries] single-packet / 8192B-7chunks / limits / wrap / evict OK\n");
+}
+
+// ---------------------------------------------------------------------------
+// 场景 18：帧级随机压测——2000 帧 x 随机 1..7 包，帧内乱序 + 2% 丢包 +
+//          5% 迟到帧；逐帧校验交付内容的字节级正确性与时间戳单调递增。
+// ---------------------------------------------------------------------------
+void TestFrameRandomStress() {
+    FrameJitterConfig config;
+    config.capacity = 32;
+    config.max_payload_bytes = 1500;
+    config.max_frame_bytes = 64 * 1024;
+    config.max_packets_per_frame = 16;
+    config.target_delay_ns = 50 * kMsNs;
+    config.max_wait_ns = 20 * kMsNs;
+    config.startup_buffering = false;
+    FrameJitterBuffer buffer(config);
+
+    constexpr std::uint32_t kFrames = 2000;
+    std::mt19937 rng(0x913u);
+    std::uniform_int_distribution<int> packet_dist(1, 7);
+    std::uniform_int_distribution<int> size_dist(200, 1200);
+    std::uniform_int_distribution<int> loss_dist(0, 99);
+    std::uniform_int_distribution<int> late_dist(0, 99);
+    std::uniform_int_distribution<int> delay_dist(0, 3);
+
+    std::vector<std::vector<std::uint8_t>> originals(kFrames);
+    std::vector<std::vector<std::uint8_t>> chunks;
+    std::vector<std::uint16_t> order;
+    std::uint32_t seq_base = 0;
+    std::uint32_t vanished = 0;
+    std::uint32_t late_frames = 0;
+    std::uint64_t delivered = 0;
+    std::uint64_t violations = 0;
+    std::int64_t last_ts = -1;
+
+    auto verify = [&](const FrameJitterFrameView& view) {
+        if (view.rtp_timestamp < 3000U ||
+            (view.rtp_timestamp - 3000U) % 3000U != 0U) {
+            ++violations;
+            return;
+        }
+        const std::size_t index = (view.rtp_timestamp - 3000U) / 3000U;
+        if (index >= kFrames || view.bytes != originals[index].size() ||
+            std::memcmp(view.data, originals[index].data(), view.bytes) != 0) {
+            ++violations;
+            return;
+        }
+        if (static_cast<std::int64_t>(view.rtp_timestamp) <= last_ts) {
+            ++violations;
+        }
+        last_ts = view.rtp_timestamp;
+    };
+
+    for (std::uint32_t frame = 0; frame < kFrames; ++frame) {
+        const int packet_count = packet_dist(rng);
+        const std::int64_t capture = static_cast<std::int64_t>(frame) * 33 * kMsNs;
+        const std::uint32_t timestamp = 3000U + frame * 3000U;
+        const bool late_frame = late_dist(rng) < 5;
+
+        chunks.clear();
+        order.clear();
+        originals[frame].clear();
+        for (int i = 0; i < packet_count; ++i) {
+            const std::size_t bytes = static_cast<std::size_t>(size_dist(rng));
+            chunks.push_back(MakePayload(seq_base + static_cast<std::uint32_t>(i), bytes));
+            originals[frame].insert(originals[frame].end(), chunks.back().begin(),
+                                    chunks.back().end());
+            order.push_back(static_cast<std::uint16_t>(seq_base + static_cast<std::uint32_t>(i)));
+        }
+        for (std::size_t i = order.size(); i > 1; --i) {
+            std::uniform_int_distribution<std::size_t> pick(0, i - 1);
+            const std::size_t other = pick(rng);
+            std::swap(order[i - 1], order[other]);
+        }
+
+        bool any_arrived = false;
+        for (std::uint16_t seq : order) {
+            if (loss_dist(rng) < 2) {
+                continue;
+            }
+            const std::size_t chunk = static_cast<std::size_t>(seq - seq_base);
+            FrameJitterPacket packet;
+            packet.seq = seq;
+            packet.timestamp = timestamp;
+            packet.marker = (chunk + 1 == chunks.size());
+            packet.first = (chunk == 0);
+            packet.payload = chunks[chunk].data();
+            packet.bytes = chunks[chunk].size();
+            packet.arrival_ns = capture + (late_frame ? 60 : 0) * kMsNs +
+                                static_cast<std::int64_t>(delay_dist(rng)) * kMsNs;
+            packet.capture_ns = capture;
+            buffer.Push(packet);
+            any_arrived = true;
+        }
+        if (!any_arrived) {
+            ++vanished;
+        }
+        if (late_frame) {
+            ++late_frames;
+        }
+        seq_base += static_cast<std::uint32_t>(packet_count);
+
+        // 时间推进到 capture+80ms：短延迟帧早于 render_time，迟到帧晚于它。
+        const std::int64_t now = capture + 80 * kMsNs;
+        for (;;) {
+            FrameJitterFrameView view;
+            const FramePopResult result = buffer.Pop(&view, now);
+            if (result == FramePopResult::kOk) {
+                verify(view);
+                ++delivered;
+                continue;
+            }
+            if (result == FramePopResult::kEmpty) {
+                break;
+            }
+        }
+    }
+    // 排空：flush 会丢弃所有未完成帧（与正常 Pop 的丢弃口径一致）。
+    const std::int64_t flush_now = static_cast<std::int64_t>(kFrames) * 33 * kMsNs + 1000 * kMsNs;
+    for (;;) {
+        FrameJitterFrameView view;
+        const FramePopResult result = buffer.PopFlush(&view, flush_now);
+        if (result == FramePopResult::kOk) {
+            verify(view);
+            ++delivered;
+            continue;
+        }
+        if (result == FramePopResult::kEmpty) {
+            break;
+        }
+    }
+
+    const FrameJitterStats stats = buffer.Snapshot();
+    MEDIA_CHECK_EQ(violations, 0U);
+    MEDIA_CHECK_EQ(stats.frames_started, static_cast<std::uint64_t>(kFrames - vanished));
+    MEDIA_CHECK_EQ(delivered + stats.frames_dropped_late + stats.frames_dropped_incomplete,
+                   stats.frames_started);
+    MEDIA_CHECK_GE(delivered, static_cast<std::uint64_t>(kFrames) * 8U / 10U);
+    MEDIA_CHECK_GE(stats.frames_dropped_late, 1U);
+    MEDIA_CHECK_GE(stats.frames_dropped_incomplete, 1U);
+    MEDIA_CHECK_EQ(stats.frames_evicted, 0U);
+    MEDIA_CHECK_EQ(buffer.buffered_frames(), 0U);
+    std::printf(
+        "  [frame-random] %u frames: delivered=%llu late_drop=%llu incomplete=%llu "
+        "vanished=%u violations=%llu\n",
+        static_cast<unsigned>(kFrames), static_cast<unsigned long long>(delivered),
+        static_cast<unsigned long long>(stats.frames_dropped_late),
+        static_cast<unsigned long long>(stats.frames_dropped_incomplete),
+        static_cast<unsigned>(vanished), static_cast<unsigned long long>(violations));
+}
+
 }  // namespace
 
 int main() {
@@ -762,5 +1529,11 @@ int main() {
     TestJitter();
     BenchAndMemory();
     BenchBaselines();
+    TestFrameLevelDelivery();
+    TestFrameMissingPacketPolicy();
+    TestFrameReferenceChain();
+    TestFrameRenderTimeAndLate();
+    TestFrameBoundaries();
+    TestFrameRandomStress();
     return media_test::Finish("jitter_buffer");
 }

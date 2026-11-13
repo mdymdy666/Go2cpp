@@ -11,6 +11,7 @@
 
 #include "go2cpp/media/jitter_buffer.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace go2cpp::media {
@@ -380,6 +381,662 @@ JitterStats JitterBuffer::Snapshot() const noexcept {
     snapshot.buffered = m_buffered;
     snapshot.target_delay_ns = m_target_delay_ns;
     snapshot.jitter_ns = m_jitter_ns;
+    return snapshot;
+}
+
+
+// ===========================================================================
+// FrameJitterBuffer（G13）实现
+// ===========================================================================
+namespace {
+
+/// @brief 16 位序号的回绕安全比较：`a` 在 `b` 之前（差值在 ±32768 内）。
+bool SeqBefore(std::uint16_t a, std::uint16_t b) noexcept {
+    return static_cast<std::int16_t>(b - a) > 0;
+}
+
+}  // namespace
+
+FrameJitterBuffer::FrameJitterBuffer(const FrameJitterConfig& config) : m_config(config) {
+    // 容量与槽宽：先规范化，再按「包池总字节上限」钳制，避免恶意配置 OOM。
+    m_capacity = m_config.capacity == 0 ? 1U : m_config.capacity;
+    if (m_capacity > 256U) {
+        m_capacity = 256U;
+    }
+    m_slot_bytes = NormalizeSlotBytes(m_config.max_payload_bytes);
+    m_max_packets = m_config.max_packets_per_frame == 0 ? 1U : m_config.max_packets_per_frame;
+    if (m_max_packets > kMaxFrameJitterPackets) {
+        m_max_packets = kMaxFrameJitterPackets;
+    }
+    constexpr std::size_t kMaxPoolBytes = 64U * 1024U * 1024U;
+    if (m_slot_bytes != 0) {
+        const std::size_t budget_slots = kMaxPoolBytes / m_slot_bytes;
+        if (static_cast<std::size_t>(m_capacity) * m_max_packets > budget_slots) {
+            std::uint32_t fit = static_cast<std::uint32_t>(budget_slots / m_capacity);
+            if (fit == 0) {
+                fit = 1;
+            }
+            if (fit < m_max_packets) {
+                m_max_packets = fit;
+            }
+        }
+    }
+
+    // 单帧上限不能超过包池单帧可容纳的字节数，否则永远拼不出来。
+    const std::size_t pool_frame_bytes =
+        static_cast<std::size_t>(m_max_packets) * m_slot_bytes;
+    if (m_config.max_frame_bytes == 0) {
+        m_config.max_frame_bytes = 1;
+    }
+    if (m_config.max_frame_bytes > kMaxFrameJitterBytes) {
+        m_config.max_frame_bytes = kMaxFrameJitterBytes;
+    }
+    if (m_config.max_frame_bytes > pool_frame_bytes) {
+        m_config.max_frame_bytes = pool_frame_bytes;
+    }
+    m_config.max_frame_bytes = (m_config.max_frame_bytes + kSlotAlign - 1) & ~(kSlotAlign - 1);
+
+    if (m_config.timestamp_hz == 0) {
+        m_config.timestamp_hz = 90000;
+    }
+    m_config.capacity = m_capacity;
+    m_config.max_payload_bytes = m_slot_bytes;
+    m_config.max_packets_per_frame = m_max_packets;
+    if (m_config.min_target_delay_ns < 0) {
+        m_config.min_target_delay_ns = 0;
+    }
+    if (m_config.max_target_delay_ns < m_config.min_target_delay_ns) {
+        m_config.max_target_delay_ns = m_config.min_target_delay_ns;
+    }
+    if (m_config.late_window_ns < 0) {
+        m_config.late_window_ns = 0;
+    }
+    if (m_config.max_wait_ns < 0) {
+        m_config.max_wait_ns = 0;
+    }
+    m_target_delay_ns = m_config.target_delay_ns;
+    if (m_target_delay_ns < m_config.min_target_delay_ns) {
+        m_target_delay_ns = m_config.min_target_delay_ns;
+    }
+    if (m_target_delay_ns > m_config.max_target_delay_ns) {
+        m_target_delay_ns = m_config.max_target_delay_ns;
+    }
+
+    // 构造期一次性分配：帧表 / 包池 / 拼装缓冲；运行期不增长。
+    m_frames.reset(new FrameSlot[m_capacity]);
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        m_frames[i].packets.reserve(m_max_packets);
+    }
+    m_pool.reset(new std::uint8_t[static_cast<std::size_t>(m_capacity) * m_max_packets *
+                                 m_slot_bytes]);
+    m_assembly.reset(new std::uint8_t[m_config.max_frame_bytes]);
+    m_stats.target_delay_ns = m_target_delay_ns;
+}
+
+FrameJitterBuffer::~FrameJitterBuffer() = default;
+
+std::int32_t FrameJitterBuffer::FindFrame(std::uint32_t timestamp) const noexcept {
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        const FrameSlot& frame = m_frames[i];
+        if (frame.used && frame.timestamp == timestamp) {
+            return static_cast<std::int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+FrameJitterBuffer::FrameSlot* FrameJitterBuffer::EarliestFrame() noexcept {
+    FrameSlot* best = nullptr;
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        FrameSlot* frame = m_frames.get() + i;
+        if (!frame->used) {
+            continue;
+        }
+        if (best == nullptr ||
+            static_cast<std::int32_t>(frame->timestamp - best->timestamp) < 0) {
+            best = frame;
+        }
+    }
+    return best;
+}
+
+void FrameJitterBuffer::ClearFrame(FrameSlot* frame) noexcept {
+    frame->packets.clear();
+    frame->timestamp = 0;
+    frame->first_seq = 0;
+    frame->marker_seq = 0;
+    frame->min_seq = 0;
+    frame->max_seq = 0;
+    frame->count = 0;
+    frame->total_bytes = 0;
+    frame->nack_attempts = 0;
+    frame->first_arrival_ns = 0;
+    frame->capture_ns = 0;
+    frame->complete_ns = 0;
+    frame->picture_id = 0;
+    frame->depends_on_picture_id = 0;
+    frame->used = false;
+    frame->marker_seen = false;
+    frame->complete = false;
+    frame->first_fixed = false;
+    frame->keyframe = false;
+    frame->is_reference = true;
+    frame->has_picture_id = false;
+    frame->has_dependency = false;
+}
+
+void FrameJitterBuffer::DropFrame(FrameSlot* frame) noexcept {
+    if (frame == nullptr || !frame->used) {
+        return;
+    }
+    if (frame->is_reference) {
+        // 只有「链原本连续」时才算一次新的断裂事件，避免每个丢帧都重复计数。
+        if (m_chain_ok) {
+            ++m_stats.reference_breaks;
+        }
+        m_chain_ok = false;
+    }
+    // 被丢弃的帧可能就含下一帧的首包/末包：不能再用它的 marker 推导边界，
+    // 但要把「已滑过的包序号」推进，避免后续帧把已收旧包当成自己的包。
+    if (frame->count != 0) {
+        const std::uint16_t next = static_cast<std::uint16_t>(frame->max_seq + 1U);
+        if (!m_have_next_seq || SeqBefore(m_next_seq, next)) {
+            m_next_seq = next;
+            m_have_next_seq = true;
+        }
+    }
+    m_have_last_marker = false;
+    ClearFrame(frame);
+    if (m_used != 0) {
+        --m_used;
+    }
+}
+
+std::int32_t FrameJitterBuffer::AllocateFrame() noexcept {
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        if (!m_frames[i].used) {
+            m_frames[i].used = true;
+            ++m_used;
+            return static_cast<std::int32_t>(i);
+        }
+    }
+    // 帧表满：驱逐 timestamp 最早的帧（弱网下最可能已经过期）。
+    FrameSlot* victim = EarliestFrame();
+    if (victim == nullptr) {
+        return -1;
+    }
+    ++m_stats.frames_evicted;
+    DropFrame(victim);
+    victim->used = true;
+    ++m_used;
+    return static_cast<std::int32_t>(victim - m_frames.get());
+}
+
+bool FrameJitterBuffer::ComputeDecodable(const FrameSlot& frame) const noexcept {
+    if (frame.keyframe) {
+        return true;
+    }
+    if (m_config.wait_for_keyframe && !m_seen_keyframe) {
+        return false;
+    }
+    if (frame.has_dependency) {
+        return m_have_last_picture && frame.depends_on_picture_id == m_last_picture_id;
+    }
+    return m_chain_ok;
+}
+
+void FrameJitterBuffer::NoteDelivered(const FrameSlot& frame, bool decodable) noexcept {
+    // 只有「可解码」的帧才能成为后续帧的参考：不可解码帧虽然交付给了上层
+    // （由上层决定是否做 PLC），但它的 picture_id 不能算作已解码参考。
+    if (frame.has_picture_id && decodable) {
+        m_last_picture_id = frame.picture_id;
+        m_have_last_picture = true;
+    }
+    if (frame.keyframe) {
+        m_seen_keyframe = true;
+        m_chain_ok = true;
+        return;
+    }
+    // 交付了不可解码帧：链仍然断着，等下一个关键帧或显式依赖命中的帧。
+    m_chain_ok = decodable;
+}
+
+bool FrameJitterBuffer::AssembleFrame(FrameSlot* frame, FrameJitterFrameView* out) noexcept {
+    if (frame == nullptr || out == nullptr || frame->packets.empty()) {
+        return false;
+    }
+    const std::uint16_t first = frame->first_seq;
+    std::sort(frame->packets.begin(), frame->packets.end(),
+              [first](const PacketRef& left, const PacketRef& right) {
+                  return static_cast<std::uint16_t>(left.seq - first) <
+                         static_cast<std::uint16_t>(right.seq - first);
+              });
+    std::size_t offset = 0;
+    for (const PacketRef& ref : frame->packets) {
+        if (offset + ref.bytes > m_config.max_frame_bytes) {
+            return false;
+        }
+        std::memcpy(m_assembly.get() + offset,
+                    m_pool.get() + static_cast<std::size_t>(ref.pool_slot) * m_slot_bytes,
+                    ref.bytes);
+        offset += ref.bytes;
+    }
+    out->data = m_assembly.get();
+    out->bytes = offset;
+    out->first_seq = frame->first_seq;
+    out->last_seq = frame->marker_seen ? frame->marker_seq : frame->max_seq;
+    out->packets = static_cast<std::uint16_t>(frame->count);
+    out->keyframe = frame->keyframe;
+    out->is_reference = frame->is_reference;
+    out->has_picture_id = frame->has_picture_id;
+    out->picture_id = frame->picture_id;
+    return true;
+}
+
+void FrameJitterBuffer::UpdateCompleted(FrameSlot* frame, std::int64_t now_ns) noexcept {
+    if (frame == nullptr || !frame->used || frame->complete || !frame->marker_seen) {
+        return;
+    }
+    const std::uint32_t total =
+        static_cast<std::uint32_t>(static_cast<std::uint16_t>(frame->marker_seq - frame->first_seq)) +
+        1U;
+    if (total == 0 || total > m_max_packets) {
+        return;
+    }
+    if (!frame->first_fixed) {
+        // 首包边界未确定：无法区分「这真是首包」与「首包丢了、这是第二包」。
+        // 只允许等到 `first` 提示或超时丢弃，绝不在这里判完整。
+        return;
+    }
+    if (frame->count != total) {
+        return;
+    }
+    // 每个已收包都必须落在 [first_seq, marker_seq] 内，否则说明混入了别的帧。
+    for (const PacketRef& ref : frame->packets) {
+        if (static_cast<std::uint32_t>(static_cast<std::uint16_t>(frame->marker_seq - ref.seq)) >=
+            total) {
+            return;
+        }
+    }
+    frame->complete = true;
+    frame->complete_ns = now_ns;
+    ++m_stats.frames_completed;
+}
+
+FramePushResult FrameJitterBuffer::Push(const FrameJitterPacket& packet) noexcept {
+    ++m_stats.packets_received;
+    if (packet.payload == nullptr || packet.bytes == 0 || packet.bytes > m_slot_bytes) {
+        ++m_stats.packets_dropped_invalid;
+        return FramePushResult::kDroppedInvalid;
+    }
+
+    // step1: 旧包判定。只有「已交付/已丢弃过帧」之后才有可靠锚点：
+    // 首帧启动期允许乱序首包回填（否则逆序到达的首帧会被误杀）。
+    if (m_have_next_seq && SeqBefore(packet.seq, m_next_seq)) {
+        ++m_stats.packets_dropped_stale;
+        return FramePushResult::kDroppedStale;
+    }
+
+    // step2: 按 timestamp 归帧；没有则新建（必要时驱逐最早帧）。
+    std::int32_t index = FindFrame(packet.timestamp);
+    const bool fresh = index < 0;
+    if (fresh) {
+        index = AllocateFrame();
+        if (index < 0) {
+            ++m_stats.packets_dropped_too_large;
+            return FramePushResult::kNoCapacity;
+        }
+        FrameSlot& created = m_frames[static_cast<std::uint32_t>(index)];
+        created.timestamp = packet.timestamp;
+        created.min_seq = packet.seq;
+        created.max_seq = packet.seq;
+        created.first_arrival_ns = packet.arrival_ns;
+        created.capture_ns = packet.capture_ns;
+        // 首包边界：只有两种可靠来源——调用方的 `first` 提示（VP8 描述符 S 位 /
+        // H.264 FU-A start），或「该包正好是上一帧末包 + 1」（同 SSRC 的 RTP
+        // seq 连续）。两者都没有时以首个到达包为起点、边界标记为「未确定」，
+        // **不允许出队**：否则「marker 先到 + 中间包恰好连续」会被误判成
+        // 一个更小的完整帧（丢首包时尤其危险）。未确定的帧等到超时丢弃，
+        // 由上层 NACK/关键帧请求恢复，而不是把错误内容交给解码器。
+        created.first_seq = packet.seq;
+        created.first_fixed = packet.first;
+        if (!packet.first && m_have_last_marker &&
+            packet.seq == static_cast<std::uint16_t>(m_last_marker_seq + 1U)) {
+            created.first_fixed = true;
+        }
+        created.keyframe = packet.keyframe;
+        created.is_reference = packet.is_reference;
+        created.has_picture_id = packet.has_picture_id;
+        created.picture_id = packet.picture_id;
+        created.has_dependency = packet.has_dependency;
+        created.depends_on_picture_id = packet.depends_on_picture_id;
+        ++m_stats.frames_started;
+    }
+
+    FrameSlot& frame = m_frames[static_cast<std::uint32_t>(index)];
+
+    // step3: 重复/陈旧包。complete 帧在等待 render_time 时仍可被重复包命中。
+    for (const PacketRef& ref : frame.packets) {
+        if (ref.seq == packet.seq) {
+            ++m_stats.packets_duplicate;
+            return FramePushResult::kDuplicate;
+        }
+    }
+    if (frame.complete) {
+        ++m_stats.packets_dropped_stale;
+        return FramePushResult::kDroppedStale;
+    }
+
+    // step4: 首包边界修正。只有「首包边界未确定」的帧（流的第一帧，或
+    // 首包提示尚未到达）允许把 first_seq 往前挪——这是吸收「乱序首包」的
+    // 唯一手段；已确定边界的帧不接受更早的包（那属于上一帧的迟到补包）。
+    if (!frame.first_fixed) {
+        if (packet.first || SeqBefore(packet.seq, frame.first_seq)) {
+            frame.first_seq = packet.seq;
+            if (packet.first) {
+                frame.first_fixed = true;
+            }
+        }
+    }
+    // step5: 帧范围校验。marker 已到：本包必须落在 [first_seq, marker_seq]。
+    if (frame.marker_seen) {
+        const std::uint32_t total = static_cast<std::uint32_t>(
+                                        static_cast<std::uint16_t>(frame.marker_seq - frame.first_seq)) +
+                                    1U;
+        if (static_cast<std::uint32_t>(static_cast<std::uint16_t>(frame.marker_seq - packet.seq)) >=
+            total) {
+            ++m_stats.packets_dropped_stale;
+            return FramePushResult::kDroppedStale;
+        }
+    }
+
+    // step6: 容量上限（包数/字节）——宁可不收，也不让单帧拖垮整个缓冲。
+    if (frame.count >= m_max_packets) {
+        ++m_stats.packets_dropped_too_large;
+        return FramePushResult::kDroppedTooLarge;
+    }
+    if (static_cast<std::size_t>(frame.total_bytes) + packet.bytes >
+        m_config.max_frame_bytes) {
+        ++m_stats.packets_dropped_too_large;
+        return FramePushResult::kDroppedTooLarge;
+    }
+
+    // step7: 拷进包池并登记（packets 已在构造期 reserve，这里不分配）。
+    const std::uint32_t pool_slot =
+        static_cast<std::uint32_t>(index) * m_max_packets + frame.count;
+    std::memcpy(m_pool.get() + static_cast<std::size_t>(pool_slot) * m_slot_bytes,
+                packet.payload, packet.bytes);
+    PacketRef ref;
+    ref.seq = packet.seq;
+    ref.bytes = static_cast<std::uint16_t>(packet.bytes);
+    ref.pool_slot = pool_slot;
+    ref.arrival_ns = packet.arrival_ns;
+    frame.packets.push_back(ref);
+    ++frame.count;
+    frame.total_bytes += static_cast<std::uint32_t>(packet.bytes);
+    ++m_stats.packets_accepted;
+    if (SeqBefore(packet.seq, frame.min_seq)) {
+        frame.min_seq = packet.seq;
+    }
+    if (SeqBefore(frame.max_seq, packet.seq)) {
+        frame.max_seq = packet.seq;
+    }
+
+    // step8: M 位定帧尾；收齐则立即标记 complete（完整性由连续区间保证）。
+    if (packet.marker && (!frame.marker_seen || SeqBefore(frame.marker_seq, packet.seq))) {
+        frame.marker_seen = true;
+        frame.marker_seq = packet.seq;
+    }
+    UpdateCompleted(&frame, packet.arrival_ns);
+    return frame.complete ? FramePushResult::kCompleted : FramePushResult::kStored;
+}
+
+FramePopResult FrameJitterBuffer::Pop(FrameJitterFrameView* out, std::int64_t now_ns) noexcept {
+    return PopInternal(out, now_ns, false);
+}
+
+FramePopResult FrameJitterBuffer::PopFlush(FrameJitterFrameView* out,
+                                           std::int64_t now_ns) noexcept {
+    return PopInternal(out, now_ns, true);
+}
+
+FramePopResult FrameJitterBuffer::PopInternal(FrameJitterFrameView* out, std::int64_t now_ns,
+                                              bool flush) noexcept {
+    if (out == nullptr) {
+        return FramePopResult::kEmpty;
+    }
+    FramePopResult event = FramePopResult::kEmpty;
+    // 每次 Pop 最多处理「帧表容量两倍」的丢弃/交付，异常输入也不会卡死调用方。
+    const std::uint32_t guard = m_capacity * 2U + 2U;
+    for (std::uint32_t spins = 0; spins < guard; ++spins) {
+        FrameSlot* frame = EarliestFrame();
+        if (frame == nullptr) {
+            return event;
+        }
+        const std::int64_t capture_ns =
+            frame->capture_ns > 0 ? frame->capture_ns : frame->first_arrival_ns;
+        const std::int64_t render_time_ns = capture_ns + m_target_delay_ns;
+
+        if (frame->complete) {
+            // step1: 迟到判定。complete_ns 是「收齐」时刻；晚于 render_time 超过
+            // late_window 的帧没有交付价值（解码/渲染都来不及），丢弃并计数。
+            if (frame->complete_ns - render_time_ns > m_config.late_window_ns) {
+                ++m_stats.frames_dropped_late;
+                DropFrame(frame);
+                event = FramePopResult::kDroppedLate;
+                continue;
+            }
+            // step2: 未到渲染时刻（或启动缓冲期）先留在缓冲里。
+            if (!flush && now_ns < render_time_ns) {
+                return event;
+            }
+            if (!flush && m_config.startup_buffering && !m_delivered_any &&
+                now_ns < frame->first_arrival_ns + m_target_delay_ns) {
+                return event;
+            }
+            // step3: 参考链判定；配置为丢弃时直接丢，否则交付并标记不可解码。
+            const bool decodable = ComputeDecodable(*frame);
+            if (!decodable && m_config.drop_undecodable) {
+                ++m_stats.frames_dropped_undecodable;
+                DropFrame(frame);
+                event = FramePopResult::kDroppedUndecodable;
+                continue;
+            }
+            if (!AssembleFrame(frame, out)) {
+                ++m_stats.frames_dropped_incomplete;
+                DropFrame(frame);
+                event = FramePopResult::kDroppedIncomplete;
+                continue;
+            }
+            out->rtp_timestamp = frame->timestamp;
+            out->capture_ns = capture_ns;
+            out->render_time_ns = render_time_ns;
+            out->complete_ns = frame->complete_ns;
+            out->incomplete = false;
+            out->decodable = decodable;
+            if (!decodable) {
+                ++m_stats.undecodable_marked;
+            }
+            NoteDelivered(*frame, decodable);
+            m_have_next_seq = true;
+            m_next_seq = static_cast<std::uint16_t>(frame->marker_seq + 1U);
+            m_have_last_marker = true;
+            m_last_marker_seq = frame->marker_seq;
+            ++m_stats.frames_delivered;
+            m_delivered_any = true;
+            ClearFrame(frame);
+            if (m_used != 0) {
+                --m_used;
+            }
+            return FramePopResult::kOk;
+        }
+
+        // step4: 未完整：先等缺包（超时/NACK 轮数用尽后按策略处理）。
+        if (!flush) {
+            const int64_t waited_ns = now_ns - frame->first_arrival_ns;
+            const bool nack_exhausted = m_config.max_nack_attempts != 0 &&
+                                        frame->nack_attempts >= m_config.max_nack_attempts;
+            if (waited_ns < m_config.max_wait_ns && !nack_exhausted) {
+                return event;
+            }
+        }
+        if (m_config.deliver_incomplete && frame->marker_seen && frame->count > 0) {
+            // step5: 不完整交付：已收包按 seq 拼好，上层拿 incomplete 标记做 PLC。
+            if (!AssembleFrame(frame, out)) {
+                ++m_stats.frames_dropped_incomplete;
+                DropFrame(frame);
+                event = FramePopResult::kDroppedIncomplete;
+                continue;
+            }
+            out->rtp_timestamp = frame->timestamp;
+            out->capture_ns = capture_ns;
+            out->render_time_ns = render_time_ns;
+            out->complete_ns = frame->complete_ns;
+            out->incomplete = true;
+            out->decodable = false;
+            ++m_stats.incomplete_delivered;
+            NoteDelivered(*frame, false);
+            m_have_next_seq = true;
+            m_next_seq = static_cast<std::uint16_t>(frame->max_seq + 1U);
+            // 不完整帧的 max_seq 不等于真实末包（缺的可能是末包），不能再拿
+            // 它推导下一帧首包；下一帧应重新靠 `first` 提示确定边界。
+            m_have_last_marker = false;
+            ++m_stats.frames_delivered;
+            m_delivered_any = true;
+            ClearFrame(frame);
+            if (m_used != 0) {
+                --m_used;
+            }
+            return FramePopResult::kOk;
+        }
+        // step6: 放弃该帧：不让坏参考链进解码器，继续处理下一帧。
+        ++m_stats.frames_dropped_incomplete;
+        DropFrame(frame);
+        event = FramePopResult::kDroppedIncomplete;
+    }
+    return event;
+}
+
+void FrameJitterBuffer::SetTargetDelay(std::int64_t delay_ns) noexcept {
+    if (delay_ns < m_config.min_target_delay_ns) {
+        delay_ns = m_config.min_target_delay_ns;
+    }
+    if (delay_ns > m_config.max_target_delay_ns) {
+        delay_ns = m_config.max_target_delay_ns;
+    }
+    m_target_delay_ns = delay_ns;
+}
+
+std::int64_t FrameJitterBuffer::RenderTimeFor(std::int64_t capture_ns) const noexcept {
+    return capture_ns + m_target_delay_ns;
+}
+
+std::int64_t FrameJitterBuffer::RenderTimeFor(const VideoFrame& frame) const noexcept {
+    return RenderTimeFor(frame.capture_ns);
+}
+
+std::size_t FrameJitterBuffer::MissingSeqs(std::uint16_t* out,
+                                           std::size_t capacity) const noexcept {
+    const FrameSlot* frame = nullptr;
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        const FrameSlot& candidate = m_frames[i];
+        if (!candidate.used || candidate.complete || !candidate.marker_seen) {
+            continue;
+        }
+        if (frame == nullptr ||
+            static_cast<std::int32_t>(candidate.timestamp - frame->timestamp) < 0) {
+            frame = &candidate;
+        }
+    }
+    if (frame == nullptr) {
+        return 0;
+    }
+    const std::uint32_t total = static_cast<std::uint32_t>(
+                                    static_cast<std::uint16_t>(frame->marker_seq - frame->first_seq)) +
+                                1U;
+    if (total == 0 || total > m_max_packets) {
+        return 0;
+    }
+    std::size_t missing = 0;
+    for (std::uint32_t offset = 0; offset < total; ++offset) {
+        const std::uint16_t seq = static_cast<std::uint16_t>(frame->first_seq + offset);
+        bool present = false;
+        for (const PacketRef& ref : frame->packets) {
+            if (ref.seq == seq) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            if (out != nullptr && missing < capacity) {
+                out[missing] = seq;
+            }
+            ++missing;
+        }
+    }
+    return missing;
+}
+
+void FrameJitterBuffer::OnNackSent(std::uint32_t count) noexcept {
+    if (count == 0) {
+        count = 1;
+    }
+    m_stats.nack_requests += count;
+    FrameSlot* frame = nullptr;
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        FrameSlot* candidate = m_frames.get() + i;
+        if (!candidate->used || candidate->complete) {
+            continue;
+        }
+        if (frame == nullptr ||
+            static_cast<std::int32_t>(candidate->timestamp - frame->timestamp) < 0) {
+            frame = candidate;
+        }
+    }
+    if (frame != nullptr) {
+        frame->nack_attempts += count;
+    }
+}
+
+void FrameJitterBuffer::Reset() noexcept {
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        ClearFrame(m_frames.get() + i);
+    }
+    m_used = 0;
+    m_chain_ok = true;
+    m_seen_keyframe = false;
+    m_have_last_picture = false;
+    m_last_picture_id = 0;
+    m_have_next_seq = false;
+    m_next_seq = 0;
+    m_have_last_marker = false;
+    m_last_marker_seq = 0;
+    m_delivered_any = false;
+    m_target_delay_ns = m_config.target_delay_ns;
+    if (m_target_delay_ns < m_config.min_target_delay_ns) {
+        m_target_delay_ns = m_config.min_target_delay_ns;
+    }
+    if (m_target_delay_ns > m_config.max_target_delay_ns) {
+        m_target_delay_ns = m_config.max_target_delay_ns;
+    }
+    m_stats = FrameJitterStats{};
+    m_stats.target_delay_ns = m_target_delay_ns;
+}
+
+std::size_t FrameJitterBuffer::allocated_bytes() const noexcept {
+    std::size_t total = sizeof(FrameSlot) * m_capacity;
+    total += static_cast<std::size_t>(m_capacity) * m_max_packets * m_slot_bytes;
+    total += m_config.max_frame_bytes;
+    for (std::uint32_t i = 0; i < m_capacity; ++i) {
+        total += m_frames[i].packets.capacity() * sizeof(PacketRef);
+    }
+    return total;
+}
+
+FrameJitterStats FrameJitterBuffer::Snapshot() const noexcept {
+    FrameJitterStats snapshot = m_stats;
+    snapshot.buffered_frames = m_used;
+    snapshot.target_delay_ns = m_target_delay_ns;
     return snapshot;
 }
 

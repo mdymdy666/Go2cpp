@@ -2,7 +2,8 @@
 
 /**
  * @file jitter_buffer.hpp
- * @brief 视频包的抖动缓冲：乱序重排、去重、丢包检测、自适应深度、迟到处理。
+ * @brief 视频抖动缓冲：包级重排（`JitterBuffer`）+ 帧级组帧/参考链/render_time
+ *        （`FrameJitterBuffer`，G13）。
  * @details
  * ## 为什么需要
  * 媒体链路（`transport.hpp`）把一帧切成 `<=1200B` 的分片走 UDP。弱网下同一个
@@ -55,6 +56,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
+
+#include "go2cpp/media/frame.hpp"
 
 namespace go2cpp::media {
 
@@ -297,6 +301,352 @@ class JitterBuffer {
     bool m_delivered_any = false;       ///< 是否已交付过任何包。
 
     JitterStats m_stats; ///< 累计统计（热路径自增）。
+};
+
+// ===========================================================================
+// 帧级抖动缓冲（G13）：RTP 时间戳 + M 位组完整帧、参考链、render_time
+// ===========================================================================
+//
+// 与上面的 `JitterBuffer` 的关系（两者互补，旧路径行为不变）：
+// - `JitterBuffer` 是**包级**重排（按 seq 的环形槽），它不知道「帧」是什么，
+//   适合「整帧已切块、块序号连续」的私有分片格式（pipeline 的 8KB 块）；
+// - `FrameJitterBuffer` 是**帧级**重排：输入是 RTP 包（同一帧共享 timestamp，
+//   M 位标出末包），只有整帧所有包到齐才交付；缺包时按 NACK/超时策略等待或
+//   放弃；交付时给出 `render_time = 采集时间 + 目标延迟`，并检查参考链。
+//
+// 帧边界：`timestamp` 分组 + `marker` 末包。首包边界只有两个可靠来源：
+// 调用方的 `first` 提示（VP8 S 位 / H.264 FU-A start），或「该包正好是上一帧
+// 末包 + 1」（同 SSRC 的 RTP seq 连续）。两者都没有时仍接收包，但**不出队**，
+// 超时后丢弃——否则「marker 先到 + 中间包连续」会被误判成一个更小的完整帧。
+
+/// @brief 单帧允许的包数上限（防御异常流；8192B/7 片、115KB/96 片都远低于它）。
+inline constexpr std::uint32_t kMaxFrameJitterPackets = 1024;
+
+/// @brief 单帧拼装缓冲的绝对上限（字节）；配置值会被 clamp 到它。
+inline constexpr std::size_t kMaxFrameJitterBytes = 8U * 1024U * 1024U;
+
+/// @brief 帧级缓冲的输入包（RTP 层视图；负载会被拷贝进内部池）。
+/// @details 同一帧的多个包共享 `timestamp`，`marker` 标出末包。参考信息
+///          （keyframe/picture_id/depends_on）建议只在首包填写，缓冲取该帧
+///          **最先到达**的包的值；同帧后续包填了也会被忽略，避免乱序把
+///          参考链错误地改写。
+struct FrameJitterPacket {
+    std::uint16_t seq = 0;                   ///< RTP 序号（16 位，回绕用差值处理）。
+    std::uint32_t timestamp = 0;             ///< RTP 时间戳（同一帧共享）。
+    bool marker = false;                     ///< M 位：本包是帧的末包。
+    bool first = false;                      ///< 首包提示（VP8 S 位 / FU-A start）；
+                                             ///< 帧首包/单包帧必须置位，否则边界
+                                             ///< 无法确定、只会等到超时丢弃。
+    const std::uint8_t* payload = nullptr;   ///< 负载指针；不可为 nullptr（除非 bytes=0）。
+    std::size_t bytes = 0;                   ///< 负载字节数；0 或超 `max_payload_bytes` 被拒。
+    std::int64_t arrival_ns = 0;             ///< 到达时刻（纳秒，调用方时钟）。
+    std::int64_t capture_ns = 0;             ///< 采集时刻；0 = 未知，用首包到达时刻兜底。
+    bool keyframe = false;                   ///< 关键帧（I 帧）：无参考依赖。
+    bool is_reference = true;                ///< 是否被后续帧参考（VP8 N 位取反）。
+    bool has_picture_id = false;             ///< `picture_id` 是否有效（RFC 6184 §5.4）。
+    std::uint16_t picture_id = 0;            ///< 当前帧 ID。
+    bool has_dependency = false;             ///< 显式依赖是否有效（RFC 6184 的 `pid`）。
+    std::uint16_t depends_on_picture_id = 0; ///< 依赖的帧 ID。
+};
+
+/// @brief 帧级交付视图（零拷贝：`data` 指向缓冲内部拼装区）。
+/// @warning `data`/`bytes` 只在**下一次 Push/Pop/Reset 之前**有效；需要跨调用
+///          保存时由调用方拷贝（与 `JitterPacketView` 的约定一致）。
+struct FrameJitterFrameView {
+    std::uint32_t rtp_timestamp = 0; ///< 帧的 RTP 时间戳。
+    std::int64_t capture_ns = 0;     ///< 采集时刻（未知时填首包到达时刻）。
+    std::int64_t render_time_ns = 0; ///< `capture_ns + target_delay_ns`。
+    std::int64_t complete_ns = 0;    ///< 帧收齐（marker + 无空洞）的时刻。
+    const std::uint8_t* data = nullptr; ///< 拼装后的整帧负载（缓冲内）。
+    std::size_t bytes = 0;              ///< 整帧字节数（不完整交付时为已收字节数）。
+    std::uint16_t first_seq = 0;        ///< 帧首包序号。
+    std::uint16_t last_seq = 0;         ///< 帧末包序号（marker）。
+    std::uint16_t packets = 0;          ///< 本帧已收包数。
+    bool keyframe = false;              ///< 关键帧。
+    bool incomplete = false;            ///< true = 缺包超时后按策略交付的不完整帧。
+    bool decodable = false;             ///< 参考链是否满足（关键帧/依赖已交付/链连续）。
+    bool is_reference = true;           ///< 是否被后续帧参考。
+    bool has_picture_id = false;        ///< `picture_id` 是否有效。
+    std::uint16_t picture_id = 0;       ///< 当前帧 ID。
+};
+
+/// @brief `Push` 的返回码。
+enum class FramePushResult : std::uint8_t {
+    kStored = 0,          ///< 包已收下，帧仍不完整。
+    kCompleted = 1,       ///< 包已收下，且该帧因此变完整。
+    kDuplicate = 2,       ///< 同帧同 seq 重复到达，幂等丢弃。
+    kDroppedInvalid = 3,  ///< 空负载 / 超过 `max_payload_bytes`，丢弃。
+    kDroppedTooLarge = 4, ///< 帧字节数或包数超过配置上限，丢弃该包。
+    kDroppedStale = 5,    ///< 包属于已交付/已丢弃的旧帧（迟到或乱序跨帧）。
+    kNoCapacity = 6,      ///< 帧表满且无法驱逐（极端配置），丢弃该包。
+};
+
+/// @brief `Pop` 的返回码。
+enum class FramePopResult : std::uint8_t {
+    kOk = 0,                 ///< 交付了一个完整帧（`out` 有效）。
+    kEmpty = 1,              ///< 无帧可交付（空 / 缺包等待中 / 未到 render_time）。
+    kDroppedIncomplete = 2,  ///< 本次调用丢弃了一个缺包超时的帧，未交付。
+    kDroppedLate = 3,        ///< 本次调用丢弃了一个迟到帧（超过 render_time + late_window）。
+    kDroppedUndecodable = 4, ///< 本次调用丢弃了一个参考链不满足的帧（`drop_undecodable`）。
+};
+
+/// @brief 帧级缓冲的可观测统计（拷贝，非热路径）。
+struct FrameJitterStats {
+    std::uint64_t packets_received = 0;           ///< Push 调用次数（含重复/非法）。
+    std::uint64_t packets_accepted = 0;           ///< 真正入池的包数。
+    std::uint64_t packets_duplicate = 0;          ///< 重复包数。
+    std::uint64_t packets_dropped_invalid = 0;    ///< 空/超长负载数。
+    std::uint64_t packets_dropped_stale = 0;      ///< 属于旧帧的迟到包数。
+    std::uint64_t packets_dropped_too_large = 0;  ///< 触发帧上限的包数。
+    std::uint64_t frames_started = 0;             ///< 新建帧槽数（含未完成）。
+    std::uint64_t frames_completed = 0;           ///< 收齐的帧数（含迟到后丢弃的）。
+    std::uint64_t frames_delivered = 0;           ///< 实际交付的帧数（含不完整交付）。
+    std::uint64_t frames_dropped_incomplete = 0;  ///< 缺包超时被丢弃的帧数。
+    std::uint64_t frames_dropped_late = 0;        ///< 收齐时刻晚于 render_time + 
+                                                  ///< late_window 而丢弃的帧数。
+    std::uint64_t frames_dropped_undecodable = 0; ///< 参考链不满足且配置为丢弃的帧数。
+    std::uint64_t frames_evicted = 0;             ///< 帧表满被驱逐的帧数。
+    std::uint64_t undecodable_marked = 0;         ///< 交付时标记 `decodable=false` 的帧数。
+    std::uint64_t reference_breaks = 0;           ///< 参考链断裂事件数。
+    std::uint64_t incomplete_delivered = 0;       ///< 按策略交付的不完整帧数。
+    std::uint64_t nack_requests = 0;              ///< `OnNackSent` 累计请求轮数。
+    std::uint32_t buffered_frames = 0;            ///< 当前挂起帧数。
+    std::int64_t target_delay_ns = 0;             ///< 当前目标延迟。
+};
+
+/// @brief 帧级缓冲配置。时间单位都是纳秒（`steady_clock` 口径）。
+struct FrameJitterConfig {
+    /// 同时挂起的帧数（按帧表槽位，超出的最早帧被驱逐）。
+    std::uint32_t capacity = 16;
+
+    /// 单 RTP 负载上限；会被向上对齐到 64B 并 clamp 到 `kMaxJitterPayloadBytes`。
+    std::size_t max_payload_bytes = 1500;
+
+    /// 单帧拼装上限（字节），clamp 到 `kMaxFrameJitterBytes`，并且不会超过
+    /// `max_packets_per_frame * max_payload_bytes`（包池单帧容量）。
+    std::size_t max_frame_bytes = 512U * 1024U;
+
+    /// 单帧包数上限，clamp 到 `[1, kMaxFrameJitterPackets]`。
+    std::uint32_t max_packets_per_frame = 128;
+
+    /// 媒体时间戳频率（Hz）；0 会被规范化为 90000。
+    std::uint32_t timestamp_hz = 90000;
+
+    /// 目标延迟：`render_time = 采集时间 + target_delay_ns`。
+    std::int64_t target_delay_ns = 50'000'000;
+
+    /// `SetTargetDelay` 的下限 / 上限。
+    std::int64_t min_target_delay_ns = 0;
+    std::int64_t max_target_delay_ns = 2'000'000'000;
+
+    /// 迟到窗口：帧收齐时刻晚于 `render_time` 但不超过该值时仍交付；
+    /// 默认 0 = 严格「晚于 render_time 即丢弃并计数」。
+    std::int64_t late_window_ns = 0;
+
+    /// 缺包等待上限：从帧首包到达起算，超过则按策略丢弃/不完整交付。
+    std::int64_t max_wait_ns = 150'000'000;
+
+    /// NACK 轮数上限：`OnNackSent` 累计达到该值后不再等满 `max_wait_ns`，
+    /// 立即按缺包策略处理（0 = 不因 NACK 提前放弃）。
+    std::uint32_t max_nack_attempts = 3;
+
+    /// true = 缺包超时后交付不完整帧（`view.incomplete = true`）；false = 丢弃。
+    bool deliver_incomplete = false;
+
+    /// true = 参考链不满足的帧直接丢弃；false = 交付并标记 `decodable = false`。
+    bool drop_undecodable = false;
+
+    /// true = 首帧交付前先等到 `render_time`（与包级缓冲的启动缓冲同义）。
+    bool startup_buffering = true;
+
+    /// true = 首个可解码帧必须是关键帧（流中段接入），否则标记不可解码。
+    bool wait_for_keyframe = false;
+};
+
+/// @brief 帧级抖动缓冲：RTP 包组帧、缺包等待/NACK、参考链、render_time。
+/// @details
+/// ## 为什么需要
+/// 包级 `JitterBuffer` 只能把「块」按 seq 顺序吐出，无法回答三个问题：
+/// ① 这一帧的所有包到齐了吗？② 缺的包还等不等（NACK 需要时间）？
+/// ③ 这一帧现在该渲染吗、它的参考帧丢了吗？本类把这三个决策集中到一处。
+///
+/// ## 出队顺序
+/// 严格按 `timestamp`（32 位回绕用 `int32_t` 差值）而不是按「完成顺序」：
+/// 后一帧先收齐也必须等前一帧（参考链要求按解码顺序交付）。前一帧缺包
+/// 超时被丢弃后，后一帧才能出队，并由参考链判断它是否还可解码。
+///
+/// ## 缺包策略
+/// - 等待：从首包到达起最多等 `max_wait_ns`，或 NACK 轮数达到
+///   `max_nack_attempts`（`MissingSeqs` + `OnNackSent` 配合上层重传）；
+/// - 放弃：`deliver_incomplete = false` 丢弃整帧（不让坏参考链进解码器）；
+///   `true` 则交付已收部分并置 `incomplete`，由上层做 PLC/丢帧。
+///
+/// ## 内存与线程
+/// 构造期一次性分配（帧表 + 包池 + 拼装缓冲），运行期不增长；Push/Pop 热路径
+/// 只有数组寻址与 `memcpy`，每帧的包索引 `vector` 在构造期 `reserve` 到上限。
+/// 单线程使用（与 `JitterBuffer` 相同，内部无锁）。
+class FrameJitterBuffer {
+   public:
+    /// @brief 按配置构造；构造期分配帧表、包池与拼装缓冲。
+    explicit FrameJitterBuffer(const FrameJitterConfig& config = FrameJitterConfig());
+    ~FrameJitterBuffer();
+
+    FrameJitterBuffer(const FrameJitterBuffer&) = delete;
+    FrameJitterBuffer& operator=(const FrameJitterBuffer&) = delete;
+    FrameJitterBuffer(FrameJitterBuffer&&) = delete;
+    FrameJitterBuffer& operator=(FrameJitterBuffer&&) = delete;
+
+    /// @brief 入队一个 RTP 包（按 `timestamp` 归帧，`marker` 定帧尾）。
+    /// @param packet [in] 包视图；`payload` 在返回前被拷贝，调用方无需保活。
+    /// @return 见 `FramePushResult`；`kCompleted` 表示本包使该帧收齐。
+    FramePushResult Push(const FrameJitterPacket& packet) noexcept;
+
+    /// @brief 按解码顺序取下一个到期帧。
+    /// @param out [out] 交付视图；仅在返回 `kOk` 时被填写，其余情况保持原值。
+    /// @param now_ns [in] 当前时刻（纳秒）。
+    /// @return `kOk` 交付完整帧；`kEmpty` 等待（缺包或未到 render_time）；
+    ///         `kDropped*` 本次调用丢弃了帧且未交付（继续调用可拿下一帧）。
+    FramePopResult Pop(FrameJitterFrameView* out, std::int64_t now_ns) noexcept;
+
+    /// @brief 排空模式：忽略 render_time 等待与缺包等待，立即交付/丢弃。
+    FramePopResult PopFlush(FrameJitterFrameView* out, std::int64_t now_ns) noexcept;
+
+    /// @brief 改目标延迟（clamp 到 `[min_target_delay_ns, max_target_delay_ns]`）。
+    /// @details 未交付帧的 render_time 随之变化（公式在交付时实时计算）。
+    void SetTargetDelay(std::int64_t delay_ns) noexcept;
+
+    /// @brief 当前目标延迟（纳秒）。
+    std::int64_t target_delay_ns() const noexcept {
+        return m_target_delay_ns;
+    }
+
+    /// @brief `渲染时间 = 采集时间 + 目标延迟`。
+    /// @param capture_ns [in] 采集时刻（纳秒）；调用方保证与 `now_ns` 同一时钟。
+    /// @return 该采集时刻对应的渲染时刻。
+    std::int64_t RenderTimeFor(std::int64_t capture_ns) const noexcept;
+
+    /// @brief `VideoFrame` 重载：取 `capture_ns` 计算渲染时间。
+    std::int64_t RenderTimeFor(const VideoFrame& frame) const noexcept;
+
+    /// @brief 收集最早未完成帧的空洞序号，供上层发 NACK。
+    /// @param out [out] 缺失序号数组；可为 nullptr（只查询数量）。
+    /// @param capacity [in] `out` 的容量（元素数）。
+    /// @return 实际写入的缺失序号数（可能大于 `capacity`，此时只写前
+    ///         `capacity` 个；调用方据此判断还有多少待补）。
+    std::size_t MissingSeqs(std::uint16_t* out, std::size_t capacity) const noexcept;
+
+    /// @brief 通知缓冲「刚发了一轮 NACK」，用于缺包等待的提前放弃策略。
+    /// @param count [in] 本轮请求的包数（>=1）；累加到当前最早未完成帧。
+    void OnNackSent(std::uint32_t count = 1) noexcept;
+
+    /// @brief 清空缓冲并复位链/统计（保留已分配内存）。
+    void Reset() noexcept;
+
+    /// @brief 当前挂起帧数。
+    std::uint32_t buffered_frames() const noexcept {
+        return m_used;
+    }
+
+    /// @brief 生效容量（帧槽数）。
+    std::uint32_t capacity() const noexcept {
+        return m_capacity;
+    }
+
+    /// @brief 固定分配的总字节数（帧表 + 包池 + 拼装缓冲 + 包索引）。
+    std::size_t allocated_bytes() const noexcept;
+
+    /// @brief 统计快照。
+    FrameJitterStats Snapshot() const noexcept;
+
+   private:
+    /// @brief 帧内一个已收包：seq + 包池下标 + 到达时刻。
+    struct PacketRef {
+        std::uint16_t seq = 0;      ///< RTP 序号。
+        std::uint16_t bytes = 0;    ///< 负载字节数。
+        std::uint32_t pool_slot = 0; ///< 包池下标（`m_pool` 的第几个槽）。
+        std::int64_t arrival_ns = 0; ///< 到达时刻。
+    };
+
+    /// @brief 一个挂起帧。`packets` 在构造期 reserve，稳态无堆分配。
+    struct FrameSlot {
+        std::uint32_t timestamp = 0;
+        std::uint16_t first_seq = 0;  ///< 帧首包序号（会随启动期乱序下移）。
+        std::uint16_t marker_seq = 0; ///< 末包序号（收到 M 位后有效）。
+        std::uint16_t min_seq = 0;    ///< 已收最小序号。
+        std::uint16_t max_seq = 0;    ///< 已收最大序号。
+        std::uint32_t count = 0;      ///< 已收包数。
+        std::uint32_t total_bytes = 0; ///< 已收负载总字节数。
+        std::uint32_t nack_attempts = 0; ///< 该帧已发出的 NACK 轮数。
+        std::int64_t first_arrival_ns = 0; ///< 首包到达时刻（缺包等待起点）。
+        std::int64_t capture_ns = 0;       ///< 采集时刻；0 = 未知。
+        std::int64_t complete_ns = 0;      ///< 收齐时刻。
+        std::uint16_t picture_id = 0;
+        std::uint16_t depends_on_picture_id = 0;
+        bool used = false;
+        bool marker_seen = false;
+        bool complete = false;
+        bool first_fixed = false; ///< 首包边界是否已确定（`first` 提示 / 上一帧 marker）。
+        bool keyframe = false;
+        bool is_reference = true;
+        bool has_picture_id = false;
+        bool has_dependency = false;
+        std::vector<PacketRef> packets; ///< 已收包（到达序；拼装时按 seq 排）。
+    };
+
+    /// @brief 找同 `timestamp` 的帧槽；没有返回 -1。
+    std::int32_t FindFrame(std::uint32_t timestamp) const noexcept;
+
+    /// @brief 取 timestamp 最早的帧槽；没有返回 nullptr。
+    FrameSlot* EarliestFrame() noexcept;
+
+    /// @brief 分配一个空帧槽（必要时驱逐最早帧）；失败返回 -1。
+    std::int32_t AllocateFrame() noexcept;
+
+    /// @brief 清空一个帧槽（保留包索引容量）。
+    void ClearFrame(FrameSlot* frame) noexcept;
+
+    /// @brief 丢弃帧：清槽并按 `is_reference` 维护参考链。
+    void DropFrame(FrameSlot* frame) noexcept;
+
+    /// @brief 参考链判定：关键帧可解码；显式依赖必须命中最新的已交付帧；
+    ///        否则看整条链是否连续。
+    bool ComputeDecodable(const FrameSlot& frame) const noexcept;
+
+    /// @brief 交付后更新参考链状态（最新 picture_id / 链连续性）。
+    void NoteDelivered(const FrameSlot& frame, bool decodable) noexcept;
+
+    /// @brief 把帧内已收包按 seq 顺序拼到 `m_assembly`，填写视图。
+    /// @return 成功 true；超 `max_frame_bytes` 或空帧 false。
+    bool AssembleFrame(FrameSlot* frame, FrameJitterFrameView* out) noexcept;
+
+    /// @brief 收到 marker 后检查「首包..末包」是否连续覆盖，是则标记 complete。
+    void UpdateCompleted(FrameSlot* frame, std::int64_t now_ns) noexcept;
+
+    /// @brief Pop/PopFlush 的共同实现。
+    FramePopResult PopInternal(FrameJitterFrameView* out, std::int64_t now_ns, bool flush) noexcept;
+
+    FrameJitterConfig m_config;          ///< 规范化后的配置。
+    std::unique_ptr<FrameSlot[]> m_frames; ///< 帧表（capacity 项）。
+    std::unique_ptr<std::uint8_t[]> m_pool; ///< 包池（capacity x max_packets 槽）。
+    std::unique_ptr<std::uint8_t[]> m_assembly; ///< 单帧拼装缓冲（max_frame_bytes）。
+
+    std::uint32_t m_capacity = 0;   ///< 帧槽数。
+    std::uint32_t m_max_packets = 0; ///< 每帧包数上限。
+    std::size_t m_slot_bytes = 0;   ///< 每包槽容量（64B 对齐）。
+    std::uint32_t m_used = 0;       ///< 当前挂起帧数。
+    std::int64_t m_target_delay_ns = 0; ///< 当前目标延迟。
+
+    bool m_chain_ok = true;              ///< 参考链是否连续（无丢帧）。
+    bool m_have_last_picture = false;    ///< 最新交付帧是否有 picture_id。
+    std::uint16_t m_last_picture_id = 0; ///< 最新交付帧的 picture_id。
+    bool m_have_next_seq = false;        ///< 是否已有「已交付/已丢弃」的 seq 锚点。
+    std::uint16_t m_next_seq = 0;        ///< 下一个期望的包序号（旧包迟到判定）。
+    bool m_have_last_marker = false;     ///< 上一帧 marker 是否已知（推导本帧首包）。
+    std::uint16_t m_last_marker_seq = 0; ///< 上一帧末包序号。
+
+    bool m_delivered_any = false;         ///< 是否已交付过帧（启动缓冲用）。
+    bool m_seen_keyframe = false;         ///< 是否交付过关键帧（wait_for_keyframe 用）。
+    FrameJitterStats m_stats; ///< 累计统计。
 };
 
 }  // namespace go2cpp::media
