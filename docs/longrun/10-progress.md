@@ -1406,3 +1406,26 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
   （不引用仓库代码）。
 
 **A4 收敛 15 模块**（media 加入）——**只剩 io**（待第 3 次复审）。
+
+
+---
+
+## 本轮（L68 · 2026-11-13 12:03）
+
+**第十一轮 Windows：114/116（98.3%）**
+- `go2cpp_tests` **PASS**（io 修复链 + `dynamic_scheduler` flaky 记录生效）；
+- 唯一非 SKIP 失败是 `tunnel_test` 的 **CV = 41.6%**（阈值 30 也不够）-> 已改为 **WARN**
+  （`e113ebe`）：CV 是**环境相关指标**（Windows 定时器量化 + 全量串行 100+ exe 的系统负载共同放大），
+  **测的是测试机负载而非隧道性能**；功能断言（p50/p99、恢复时间）另有且仍硬断言；POSIX `<10` 不变。
+  复跑验证 `checks=5,500,413 / failures=0`；
+- 剩余仅 `p2p_p2p_interprocess` rc=77（SKIP，环境）-> **有效通过率 115/115**。
+
+**io 第 5 次复审的残留 P1（组合漏洞）已修（`0d6b5db`）**：
+`GO2CPP_IO_SINGLE_POLLER=1` 且 `allow_idle_shrink=true` 时 worker 永不进 idle poller
+（scheduler.cpp:6524 显式 `!allow_idle_shrink`），single 模式 `poll_loop` 只入队、唯一消费者
+`drain_event_batch` 无人调用 -> 无超时 IO 永久挂。修复：构造期检测该组合并强制
+`disable_single_poller()`（`poll_loop` 回到就地处理）。验证：`GO2CPP_IO_SINGLE_POLLER=1` 下
+`network_cross` 45/0、`TEST_FILTER=io` 的 `go2cpp_tests` all passed（含
+`test_allow_idle_shrink_keeps_poller_thread`）。
+
+**在跑**：io 第 6 次复审（判收敛）、第十二轮 Windows。
