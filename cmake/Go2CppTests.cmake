@@ -1982,30 +1982,3 @@ function(go2cpp_add_p2p_cross_test source_root)
     set_tests_properties(go2cpp_p2p_cross_test PROPERTIES TIMEOUT 120)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_p2p_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
-
-# ---- Bento 孤儿测试目标补 include/link（test_peer_hub / test_tcp_proxy）----
-# Go2CppBento.cmake 的 `if (NOT WIN32)` 块只对这两个目标 add_executable，
-# 没有像同目录其余 bento 测试那样在统一 foreach 里补 target_include_directories
-# / target_link_libraries。后果：编译命令既没有 -I include 也没有 -I tests/bento，
-# 报 `fatal error: go2cpp/bento/net/peer_hub.hpp: No such file or directory`。
-# 头文件在 HEAD 中确实存在（include/go2cpp/bento/net/peer_hub.hpp 与
-# tcp_proxy.hpp 都在），是构建配置缺口，不是源码问题。只补 include 也不够：
-# 链接期会因未链 go2cpp_bento 而 undefined reference，所以这里与同目录其余
-# bento 测试使用完全相同的三行属性（include + link + 警告/优化选项）。
-# 本文件在根 CMakeLists 第 109 行 include，Bento 在 129 行——此刻目标尚不存在，
-# 无法直接设置属性，故用 cmake_language(DEFER) 推迟到根目录处理结束时执行
-# （与上方 media/p2p 交叉测试同法）。Bento 关闭（默认）时目标不存在，整段跳过，
-# 不影响 go2cpp_tests 与默认构建。
-function(go2cpp_link_bento_orphan_tests source_root)
-    foreach(bento_orphan_test bento_test_peer_hub bento_test_tcp_proxy)
-        if (NOT TARGET ${bento_orphan_test})
-            continue()
-        endif()
-        target_include_directories(${bento_orphan_test} PRIVATE
-            ${source_root}/tests/bento)
-        target_link_libraries(${bento_orphan_test} PRIVATE go2cpp_bento)
-        target_compile_options(${bento_orphan_test} PRIVATE
-            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
-    endforeach()
-endfunction()
-cmake_language(DEFER CALL go2cpp_link_bento_orphan_tests "${CMAKE_CURRENT_SOURCE_DIR}")

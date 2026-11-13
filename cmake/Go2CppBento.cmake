@@ -741,7 +741,20 @@ if (GO2CPP_WITH_BENTO)
                 bento_test_session_table
                 bento_test_udp_batch
                 bento_bench_weaknet
-                bento_test_protocol_ack_time)
+                bento_test_protocol_ack_time
+                # 5 个孤儿目标：原先只 add_executable、未进本 foreach，编译命令
+                # 缺 -I include，报 "go2cpp/bento/net/*.hpp: No such file"（头
+                # 文件在 HEAD 确实存在）。前 4 个与 bento_netem_probe 都在
+                # `if (NOT WIN32)` 内定义，Windows 上不存在，循环内用 TARGET
+                # 守卫跳过；Linux 上它们与其余 bento 测试走完全相同的三行属性。
+                bento_test_peer_hub
+                bento_test_tcp_proxy
+                bento_test_peer_hub_secure
+                bento_test_default_encryption
+                bento_netem_probe)
+            if (NOT TARGET ${bento_test_target})
+                continue()
+            endif()
             target_include_directories(${bento_test_target} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
             target_link_libraries(${bento_test_target} PRIVATE go2cpp_bento)
