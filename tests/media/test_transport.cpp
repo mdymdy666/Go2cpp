@@ -1244,8 +1244,12 @@ void TestPipelineRtpPlainAndCipher() {
     MEDIA_CHECK_EQ(plain.sender_stats.protect_failures, 0U);
 }
 
-/// @brief 当前进程线程数（Linux /proc；失败返回 0）。
+/// @brief 当前进程线程数（Linux /proc；失败或非 Linux 返回 0）。
 std::size_t ProcThreadCount() {
+#if defined(_WIN32)
+    // Windows 无 /proc；调用方在返回 0 时跳过线程数断言。
+    return 0;
+#else
     DIR* dir = opendir("/proc/self/task");
     if (dir == nullptr) {
         return 0;
@@ -1256,6 +1260,7 @@ std::size_t ProcThreadCount() {
     }
     closedir(dir);
     return count;
+#endif
 }
 
 /// @brief ⑤ 关闭/析构：反复创建销毁 RTP 管线，线程数不增长、无崩溃。
@@ -1285,7 +1290,9 @@ void TestPipelineRtpLifecycle() {
         }
         MEDIA_CHECK(delivered);
     }
-    MEDIA_CHECK_EQ(ProcThreadCount(), threads_before);
+    if (threads_before != 0) {
+        MEDIA_CHECK_EQ(ProcThreadCount(), threads_before);
+    }
 }
 
 }  // namespace
