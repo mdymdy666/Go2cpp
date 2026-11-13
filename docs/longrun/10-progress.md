@@ -1366,3 +1366,21 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 （Linux `network_cross` 45/0 无回归）。**严格口径不判收敛**（需第 3 次复审）。
 
 **在跑**：第十轮 Windows 全量（61/116 全 PASS）、distributed 第 2 次审查、media 第 2 次审查。
+
+
+---
+
+## 本轮（L66 · 2026-11-13 10:45）
+
+**distributed 第 2 次 A4 复审：判定收敛（P1 = 0）**——6 条 P2 维持 backlog，其中两条的**升 P1 条件**已明确：
+- ④ `metadata_store.cpp:118-123` 静默回滚：升 P1 = WriteAll 部分写 + ftruncate 失败/EINTR 未重试 +
+  继续写 -> 重启时中间损坏拒绝打开；
+- ⑥ `coordinator.cpp:386-388/662-664` 落盘失败不回滚内存租约：升 P1 = 快照写失败后注册方退出且
+  TTL 达分钟级，死实例持续被路由。
+- ③ 的根因**不在 distributed**：`platform/net_types.hpp:415-421` 丢弃 `::_chsize_s` 返回值且不回填 errno
+  （对照 `app/resource.cpp:126-133` 的正确回填先例）。
+- ① 大端方向**修正**：x86_64/arm64 输出正确（Python 复刻 20 万随机全对），仅 big-endian 反转 -> 降 **P3**。
+- 新发现 P3（文档）：`trace.hpp:549` 的「32+1+16+1+16+1+16+1+2=72」**实为 86**（算术错误）；
+  `:661` 注释自相矛盾。
+
+**A4 收敛 14 模块**（distributed 加入）。
