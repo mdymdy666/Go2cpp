@@ -1962,6 +1962,38 @@ function(go2cpp_add_media_cross_test source_root)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_media_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
+# ---- A2 补测（2026-11-13）：media ④ 混合 + app ①②④ ----
+# 本文件在根 CMakeLists 第 109 行 include，此刻 go2cpp_media / go2cpp_app 还未
+# 创建（分别在 130 / 166 行）。与上面的 media_test_cross 相同，用 DEFER 推迟到
+# 根目录处理结束再注册，保证两个目标都已存在。
+#   - media_test_a2_mixed：并发 + 慢消费者 + 对端断连 + 部分失败同场，含变异靶；
+#   - app_test_a2       ：1e6 迭代压测 + 10 万次固定种子随机 + 混合四要素。
+# 两个可执行文件都识别 GO2CPP_TEST_FILTER（media / app），便于按模块单跑。
+function(go2cpp_add_a2_supplement_tests source_root)
+    if (TARGET go2cpp_media AND NOT TARGET media_test_a2_mixed)
+        add_executable(media_test_a2_mixed
+            ${source_root}/tests/media/test_media_a2_mixed.cpp)
+        target_include_directories(media_test_a2_mixed PRIVATE
+            ${source_root}/tests/media)
+        target_link_libraries(media_test_a2_mixed PRIVATE go2cpp_media)
+        target_compile_options(media_test_a2_mixed PRIVATE
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+        add_test(NAME media_a2_mixed COMMAND media_test_a2_mixed)
+        set_tests_properties(media_a2_mixed PROPERTIES
+            TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endif()
+    if (TARGET go2cpp_app AND NOT WIN32 AND NOT TARGET app_test_a2)
+        add_executable(app_test_a2 ${source_root}/tests/app/app_test_a2.cpp)
+        target_include_directories(app_test_a2 PRIVATE ${source_root}/tests/app)
+        target_link_libraries(app_test_a2 PRIVATE go2cpp_app)
+        target_compile_options(app_test_a2 PRIVATE
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${APP_OPT_FLAGS})
+        add_test(NAME app_a2 COMMAND app_test_a2)
+        set_tests_properties(app_a2 PROPERTIES TIMEOUT 300)
+    endif()
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_a2_supplement_tests "${CMAKE_CURRENT_SOURCE_DIR}")
+
 # ---- p2p cross-platform tests (network enumeration / STUN / TURN / priority) ----
 # Go2CppTests.cmake is included before Go2CppP2P.cmake (see the top-level
 # CMakeLists.txt), so go2cpp_p2p does not exist yet at this point. Defer the
@@ -1982,3 +2014,6 @@ function(go2cpp_add_p2p_cross_test source_root)
     set_tests_properties(go2cpp_p2p_cross_test PROPERTIES TIMEOUT 120)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_p2p_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ---- A3 基准（network/app/media）：只构建、不注册 ctest ----
+include(cmake/Go2CppA3Bench.cmake)
