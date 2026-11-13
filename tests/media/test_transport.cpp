@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#if !defined(_WIN32)
 #include <dirent.h>
+#endif
 #include <string>
 #include <utility>
 #include <variant>
