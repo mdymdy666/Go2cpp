@@ -2192,6 +2192,8 @@ private:
     ///          因此启用 worker 轮询时只保留 worker 作为等待者；timer 的
     ///          到期处理也由 worker 的 epoll_wait 超时驱动。
     void set_worker_polling(bool enabled) noexcept { m_worker_polling = enabled; }
+    /// @brief 是否允许 scheduler worker 进入 poll（false = 只有独立 poller 线程 poll）。
+    bool worker_polling() const noexcept { return m_worker_polling; }
 
     /// @brief 是否启用「单 poller + 批量交付」（构造期读取，之后只读）。
     bool single_poller() const noexcept { return m_single_poller; }
@@ -2780,7 +2782,13 @@ IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
         (void)m_scheduler.set_io_idle_poller(
             [weak_state](int timeout_ms) {
                 const auto state = weak_state.lock();
-                return state ? state->poll_once(timeout_ms) : -1;
+                // A4 第 3 次复审 P1：worker_polling=false 时 worker 不得进入 poll。
+                // Windows 的 wsa_poll 只允许单线程 wait 且共享 scratch/tokens；独立
+                // poller 已负责，worker 再进就是并发 wait（数据竞争/token 错配）。
+                if (!state || !state->worker_polling()) {
+                    return -1;
+                }
+                return state->poll_once(timeout_ms);
             },
             [weak_state] {
                 const auto state = weak_state.lock();
