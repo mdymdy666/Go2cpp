@@ -38,6 +38,7 @@
 #include "go2cpp/p2p/p2p_channel.hpp"
 #include "go2cpp/p2p/signaling.hpp"
 #include "go2cpp/p2p/transport.hpp"
+#include "test_ice_g10.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -864,5 +865,6 @@ int main() {
     TestLiveSwitchoverKeepsStream();
     TestRebindLocalSocketKeepsSession();
     TestRebindFailureKeepsOldPath();
+    p2p_g10::Run();
     return p2p_test::Summary("ice_switchover");
 }
