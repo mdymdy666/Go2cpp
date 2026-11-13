@@ -16,8 +16,10 @@
 | NACK 报文怎么编码 | RFC 4585 §6.2.1 的 PID+BLP，`rtcp::Nack` 负责 | `modules/rtp_rtcp/source/rtcp_packet/nack.cc:54/86/127` |
 | 重传何时发下一次 NACK | 由 **RTT** 决定（默认 100ms），并有指数退避与 10 次上限 | `modules/video_coding/deprecated/nack_module.cc:28/29/301-310` |
 | FEC 的核心算法 | `ForwardErrorCorrection::EncodeFec` / `RecoverPacket` / `DecodeFec` | `modules/rtp_rtcp/source/forward_error_correction.cc:109/644/759` |
-| 本项目有什么 | GF(256) Cauchy-RS + XOR FEC（`fec.cpp`）在**可靠通道**里；音频有 12B RTP 头 | `src/bento/net/fec.cpp:175/208`、`channel.cpp:2035`、`src/media/audio.cpp:1930` |
-| 本项目缺什么 | 无 RTCP、无 NACK/RTX、视频无 RTP、FEC 不保护视频流 | 见 §5 |
+| 本项目有什么 | GF(256) Cauchy-RS + XOR FEC（`fec.cpp`）在**可靠通道**里；音频有标准 12B RTP 头（G15 后负载无私有分片头） | `src/bento/net/fec.cpp:175/208`、`channel.cpp:2035`、`src/media/audio.cpp:1930` |
+| 本项目已补（G5） | RFC 4585 NACK 编解码 + RFC 4588 RTX 封装/缓存/生成器（媒体面原语，尚未接发送路径） | `include/go2cpp/media/rtx.hpp:14/16/19-22`、`tests/media/test_rtx.cpp` |
+| 本项目已补（G13） | 帧级重排：按 timestamp 组帧、参考链、render_time（`FrameJitterBuffer`） | `include/go2cpp/media/jitter_buffer.hpp:488`、`src/media/jitter_buffer.cpp:389` |
+| 本项目缺什么 | 无 RTCP 复合包/SRTCP；NACK/RTX 原语未接发送路径；视频无 RTP（仍走 Bento 12B 帧头）；FEC 不保护视频流 | 见 §5 |
 
 ---
 
@@ -269,6 +271,13 @@ modules/rtp_rtcp/source/rtp_sender.cc
 
 **RFC 依据**：RFC 4588（RTP Retransmission Payload Format），重传流的载荷 = 2B OSN + 原始 RTP 包；接收侧按 OSN 还原。
 
+**本项目实现位置（G5）**：`include/go2cpp/media/rtx.hpp` 已实现 RFC 4585 §6.2.1 的
+`EncodeNack`/`ParseNack`、RFC 4588 §3/§4 的 `MakeRtxPacket`/`EncodeRtxPacket`/
+`ParseRtxPacket`、发送端 `RtxCache::OnNack` 与接收端 `NackGenerator::OnPacket`
+（每 RTT 最多请求一次、`max_retries = 10`）；测试在 `tests/media/test_rtx.cpp`。
+边界：只做**单个** RTCP NACK 包与 RTX 封装，复合包解析在 G7、RTX 的 SDP `apt=`
+协商在 G12；`NackGenerator` 只回答「本轮请求哪些 seq」，发送动作由调用方 pump 完成。
+
 ### 2.4 时序：一次 NACK 往返
 
 ```text
@@ -394,17 +403,20 @@ libwebrtc 用 `FecController` 动态决定保护率（本轮未拉取 `media/eng
 
 ### 4.1 已有什么
 
-**(a) 音频 RTP 头（标准 12B，无扩展）**
+**(a) 音频 RTP 头（标准 12B，无扩展；G15 后无私有分片头）**
 
 ```text
 src/media/audio.cpp:1930   EncodeRtpHeader   // V=2, M, PT, seq, ts, ssrc
 src/media/audio.cpp:1938   DecodeRtpHeader   // 拒绝 P/X/CC != 0（:1946-1949 注释）
-src/media/audio.cpp:1965   AudioRtpPacketizer::Packetize
-include/go2cpp/media/audio.hpp:404  kAudioFragmentHeaderBytes = 4
-include/go2cpp/media/audio.hpp:424  分片头 [u16 frag_index][u16 frag_total] 写在 RTP 负载前
+src/media/audio.cpp:2015   AudioRtpPacketizer::Packetize
+include/go2cpp/media/audio.hpp:421  kAudioFragmentHeaderBytes = 4（仅旧格式兼容读取）
+include/go2cpp/media/audio.hpp:427  kAudioLegacyPayloadType = 111（旧格式 PT）
+include/go2cpp/media/audio.hpp:431  kAudioStandardPayloadType = 96（新格式默认）
 ```
 
-结论：音频有**合法的 RTP 固定头**，但负载前挂了 4B 私有分片头，且解码器拒绝一切扩展——即「能算 RTP 头，但不是可互操作的 RTP 载荷格式」。
+结论：新发送路径的负载即编码数据（PT=96、M 位标末片），旧 PT=111 的
+`[u16 frag_index][u16 frag_total]` 仅用于解析历史包；解码器仍拒绝扩展——
+即「标准 RTP 头 + 标准负载，但扩展与时间戳口径仍不是浏览器口径」。
 
 **(b) 可靠通道的 SACK + 重传**
 
@@ -447,12 +459,27 @@ src/bento/net/bandwidth.cpp:91   BandwidthEstimator::delivery_rate_bps
 
 这是滑动窗口 max-filter 的**交付速率**估计（Google BWE 里的 receiver-side 那一半），不是 GCC 的趋势线。
 
+**(e) 帧级重排（G13，详见 05 §1.5）**
+
+```text
+include/go2cpp/media/jitter_buffer.hpp:488  class FrameJitterBuffer
+include/go2cpp/media/jitter_buffer.hpp:502  Push（按 timestamp 归帧、marker 定帧尾）
+include/go2cpp/media/jitter_buffer.hpp:509  Pop（依赖满足 + now >= render_time）
+src/media/jitter_buffer.cpp:389             FrameJitterBuffer 实现段
+tests/media/test_jitter_buffer.cpp:749      帧级交付/缺参考帧/超时跳帧用例
+```
+
+结论：RTP 包级（不是 8KB 块级）的帧重排已落地，含 `FrameJitterBuffer` 的参考链与
+`render_time`；但 `pipeline` 的接收路径仍用包级 `JitterBuffer`，`FrameJitterBuffer`
+目前只有测试接线（`tests/media/test_frame.cpp:190`、`test_jitter_buffer.cpp:760`），
+这是 G13 的剩余接线项，不是算法缺失。
+
 ### 4.2 缺什么（逐项给证据）
 
 | 缺口 | 证据 | 后果 |
 |---|---|---|
-| **无 RTCP** | `grep -rni rtcp src/ include/` 仅 2 处注释命中（`src/media/signaling.cpp:8` 与 `:1218`，均为「忽略 a=rtcp-mux/extmap」的说明） | 没有 RR/SR/NACK/PLI/REMB/TWCC 任何反馈报文 |
-| **无 NACK/RTX** | `grep -rni nack` 全为 mqtt `CONNACK`、`Ack`、`unacked`；`protocol.hpp:225` 的 `kFlagRetransmit` 注释「仅用于观测」 | 丢包只能靠 FEC 或整帧重传；无「按 seq 请求」能力 |
+| **RTCP 复合包（G7）未落地** | 本文基线 HEAD 无 `rtcp_packet.*`；`rtx.hpp` 只有单个 NACK 包、`twcc.hpp` 只有单个 TWCC 反馈包，没有 SR/RR/SDES/BYE 解析 | 没有 RTCP 复合包与 SRTCP；NACK/TWCC 报文原语未接发送路径 |
+| **NACK/RTX 原语已有、未接线** | `include/go2cpp/media/rtx.hpp` 的 `NackGenerator`/`RtxCache`/`MakeRtxPacket`；但 `src/` 内无发送路径调用（只有 `tests/media/test_rtx.cpp`），且无 SDP `apt=` | 丢包仍无法按 seq 请求；原语是「库 + 单测」状态 |
 | **视频无 RTP** | `src/media/transport.cpp:160`（`UdpVideoSender::SendFrame`）、`:203`（`UdpVideoReceiver::Pump`）走 Bento 12B 帧头 + `frame_id` | 与浏览器/RFC 3550 不互通 |
 | **FEC 不保护视频流** | FEC 只在 `ReliableChannel`（`channel.cpp:2035/2306`）；视频走 `UdpVideoSender`（`transport.cpp:160`） | 视频路径没有任何前向纠错 |
 | **FEC 组跨帧、按块而非按包** | `channel.cpp:2035` 的 `kMaxFramePayload` 是帧级分片；`pipeline.cpp:8` 注释「整帧切 8KB 块 → JitterBuffer.Push」 | 无法表达 RFC 5109 的「按 RTP seq 掩码保护」语义 |
@@ -469,12 +496,12 @@ src/bento/net/bandwidth.cpp:91   BandwidthEstimator::delivery_rate_bps
 |---|---|---|---|---|
 | RTP 固定头解析 | `rtp_packet.cc::ParseBuffer`:447 | `audio.cpp:1938`（仅音频，且拒扩展） | 视频无 RTP；扩展不可用 | 抽 `RtpPacket` 视图类：`Parse(buf)` 返回 `{pt,seq,ts,ssrc,payload_off}`；先用 `tests/media` 的抓包喂 1000 条真实 RTP 验证 |
 | 扩展 abs-send-time | `rtp_header_extensions.cc:46/42` | 无 | GCC 缺发送时刻来源 | 在上面的 `RtpPacket` 上加 one-byte 扩展解析（RFC 8285 §4.3），先支持 abs-send-time 一种 |
-| 扩展 transport-cc | `rtp_header_extensions.cc:286` | 无（项目用私有「到达时间表」`protocol.hpp:65`） | 反馈格式不兼容 TWCC | 私有到达时间表已含 `(seq,delta)`，可先映射到 TWCC 的 `packet_status` 编码再替换 |
+| 扩展 transport-cc | `rtp_header_extensions.cc:286` | `include/go2cpp/media/twcc.hpp` 的 `ParseTwccExtension`/`WriteTwccExtension` | 头扩展已实现，发送路径未接线 | 在 RTP 打包时写 transport-wide 序号，接收侧用 `TwccFeedbackBuilder` 生成反馈 |
 | RTCP 复合包解析 | `rtcp_receiver.cc::ParseCompoundPacket`:428 | 无 | 无任何反馈 | 实现最小解析器：SR/RR + SDES，长度字段 %4 校验；用 RFC 5761 的示例包做单测 |
-| Generic NACK 报文 | `rtcp_packet/nack.cc:54/86` | 无 | 丢包不可按 seq 请求 | 先做 PID+BLP 的编解码（RFC 4585 §6.2.1），与 `protocol.hpp:24` 的 ack_bits 位图复用语义 |
-| NACK 调度（RTT 驱动） | `nack_module.cc:295-335`、`kDefaultRttMs`:28 | 无 | 重传策略缺失 | 把 `channel.cpp:823` 的 `TryFastRetransmit` 改成「按 RTT 定重问间隔 + 10 次上限」，先只服务视频帧 |
-| 重传历史队列 | `rtp_packet_history.cc:122/171` | `channel.cpp` 的 `m_inflight`（可靠队列，非按 seq 索引的媒体历史） | 无法按 seq 取回已发媒体包 | 加 `PacketHistory{seq→(payload,tx_time)}` 环形缓存，容量 = 2×RTT 的包数 |
-| RTX 封装 | `rtp_sender.cc:269`（`SetRtxStatus`） | 无 | 重传污染原 SSRC 序号 | 先做「同 SSRC 重传 + 原 seq」的最小版本，再按 RFC 4588 拆 RTX SSRC |
+| Generic NACK 报文 | `rtcp_packet/nack.cc:54/86` | `include/go2cpp/media/rtx.hpp` 的 `EncodeNack`/`ParseNack`/`NackGenerator` | 原语已实现，未接发送路径与复合包 | 把 `NackGenerator::OnPacket` 接到接收线程，并用 `G7` 的复合包解析分派 |
+| NACK 调度（RTT 驱动） | `nack_module.cc:295-335`、`kDefaultRttMs`:28 | `NackGenerator`（`rtx.hpp`）已实现 RTT 限速 + 10 次上限 | 调度原语已实现，未接发送路径 | 把 `NackGenerator::OnPacket` 接到接收线程的 pump tick，先只服务视频帧 |
+| 重传历史队列 | `rtp_packet_history.cc:122/171` | `RtxCache`（`rtx.hpp`）已实现按 seq 的媒体历史 | 已有按 seq 缓存，未接发送路径 | 把 `RtxCache::OnNack` 接到发送循环 |
+| RTX 封装 | `rtp_sender.cc:269`（`SetRtxStatus`） | `rtx.hpp` 的 `RtxCache`/`MakeRtxPacket`/`EncodeRtxPacket` | 已实现独立 SSRC + OSN，缺 SDP `apt=` 与发送路径接线 | 把 `RtxCache::OnNack` 接到发送循环，并在 signaling 输出 `a=rtpmap:<pt> rtx/90000` + `apt=` |
 | ULPFEC 生成 | `ulpfec_generator.cc:110/200` | `fec.cpp:208`（Cauchy-RS，语义不同） | 无 RED 封装、无 FEC header | 复用 `fec.cpp` 的 GF(256) 运算，实现 RFC 5109 §4.2 的 12B FEC header |
 | FlexFEC | `flexfec_sender.cc:116`、`flexfec_receiver.cc:145` | 无 | 无独立 SSRC 保护流 | 在 `fec.cpp` 外包一层 FlexFEC header（base_seq + mask），保护流用独立端口/SSRC |
 | FEC 与 NACK 去重 | `nack_module.cc:284-285`（`recovered_list_`） | 无（两套机制未并存） | 同时开启会重复请求 | 在 `channel.cpp:2306` 解码成功处登记已恢复 seq，NACK 生成前查表跳过 |

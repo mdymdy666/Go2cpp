@@ -357,6 +357,7 @@ G7/G9/G12/G14 在 A/B 空档插入。关键路径仍是加密主线（25 人日�
 | **依据** | 02 §4.3/§5/§7/§8/§13、RFC 8445 §6.1.2.3/§7.1.3/§8.1.1 |
 | **工业库对照** | libwebrtc `basic_ice_controller.cc::GetUseCandidateAttr`:791、`CompareConnectionCandidates`:649、`PruneConnections`:754、`P2PTransportChannel::PingConnection`:2046；QUIC 生态「connection migration / path validation」**待核实 U1** |
 | **不可照搬** | libwebrtc 的 REGULAR nomination 在 `GetUseCandidateAttr` 里是 **TODO 未实现**（02 §7），不能照抄「REGULAR 可用」的假设；本项目先实现 aggressive（带 USE-CANDIDATE）即可，semi-aggressive 留 P2 |
+| **属性取舍（实现现状）** | **不做 ROLE-CONFLICT（0x802B）**：该 type 已被既有的 RESPONSE-ORIGIN 占用（`include/go2cpp/p2p/stun_message.hpp:21-24`、`kStunAttributeResponseOrigin = 0x802BU`），同一 type 不能复用；冲突修复按 RFC 8445 §7.3.1.1 用 **487（Role Conflict）错误响应**完成——`src/p2p/p2p_channel.cpp:1677` 写 487，`src/p2p/ice_pair.cpp:349` 的 `IcePairController::OnPeerRole` 裁决切换方向。 |
 
 ### G11 · 标准 TURN（I9）
 
@@ -405,6 +406,7 @@ G7/G9/G12/G14 在 A/B 空档插入。关键路径仍是加密主线（25 人日�
 | **依据** | 05 §2.3/§2.4/§3.4/§4 |
 | **工业库对照** | libwebrtc `goog_cc_network_control.cc::MaybeTriggerOnNetworkChanged`:615、`pacing_controller.cc::ProcessPackets`:400、`interval_budget.cc:38/49`；QUIC 生态「congestion control（NewReno/CUBIC/BBR，RFC 9002）」**待核实 U1** |
 | **不可照搬** | libwebrtc 的 `NetworkControlUpdate` 同时含 `target_rate`/`pacing_rate`/`padding_rate`/probe 结果；本项目先只接 `target_rate`，probe/padding 留 backlog（P2/P3），**不要**一次把 pacer 换成完整 `PacingController` |
+| **线格式（实现现状）** | TWCC 按 **draft-holmer-rmcat-transport-wide-cc-extensions-01** 实现：PT=205、FMT=15（`include/go2cpp/media/twcc.hpp:64-67` 的 `kTwccRtcpPayloadType`/`kTwccRtcpFeedbackFormat`），反馈为 `base sequence + status count + reference time + chunks + recv deltas`。**与 RFC 8888 最终版 CCFB 不兼容**：RFC 8888 同为 PT=205，但用 FMT=11、2 字节/包的 metric block（`twcc.hpp:18-27` 已显式标注差异），两者不能互解析。 |
 
 ### G15 · 音频去 4B 私有分片头（R5）
 

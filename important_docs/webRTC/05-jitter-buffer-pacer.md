@@ -19,8 +19,8 @@
 | Pacer 的核心循环 | `PacingController::ProcessPackets` + `IntervalBudget` 的时间/字节双预算 | `pacing_controller.cc:400/716/727`、`interval_budget.cc:38/49` |
 | 码率如何流到 Pacer | GCC 输出 `NetworkControlUpdate.target_rate`，由 `MaybeTriggerOnNetworkChanged` 触发 | `goog_cc_network_control.cc:615` |
 | GCC 的三个部件 | trendline 检测 overuse → delay-based 决策 → loss-based AIMD 合成 | `trendline_estimator.cc:194/272`、`delay_based_bwe.cc:112/328`、`send_side_bandwidth_estimation.cc:435` |
-| 本项目有什么 | 包级 jitter buffer + token-bucket Pacer + BBR/Reno（可靠通道）+ 纯计算版 GCC | `jitter_buffer.cpp:88/175`、`congestion.cpp:222/456`、`bwe_gcc.cpp:169` |
-| 本项目缺什么 | GCC 未接入发送路径、视频无帧级重排、Pacer 无 probe cluster/padding、无 TWCC | §5 |
+| 本项目有什么 | 包级 `JitterBuffer` + 帧级 `FrameJitterBuffer` + `media::Pacer`（IntervalBudget）+ BBR/Reno（可靠通道）+ `GccCongestionController`/TWCC | `jitter_buffer.cpp:88/175`、`jitter_buffer.hpp:488`、`pacer.hpp:179`、`gcc_controller.hpp:119`、`twcc.hpp:64` |
+| 本项目缺什么 | 发送路径未接线（`Pacer`/`GccCongestionController` 仅测试调用）、Pacer 无 probe cluster、无 RTCP 复合包（G7） | §5 |
 
 ---
 
@@ -144,7 +144,31 @@ src/media/audio.cpp:2224  AudioJitterBuffer::Pop(out, now_ms)
 src/media/audio.cpp:2276  AudioJitterBuffer::UpdateTarget(now_ms)
 ```
 
-**语义差异（必须强调）**：本项目的 jitter buffer 操作对象是「块」（8KB 切块后的 `frame_id` 块），不是「帧」，也不是「RTP 包」。它没有参考帧依赖表，因此**无法做「缺参考帧就等、等到就解码、等不到就跳」的帧级决策**；它只能按块序号顺序吐出。
+**语义差异（必须强调）**：§1.4 的包级 `JitterBuffer` 操作对象是「块」（8KB 切块后的
+`frame_id` 块），不是「帧」，也不是「RTP 包」；它没有参考帧依赖表，只能按块序号顺序
+吐出。帧级决策由 §1.5 的 `FrameJitterBuffer` 补上，两者并存、尚未在 `pipeline` 内替换。
+
+### 1.5 本项目：帧级重排（G13，已落地）
+
+`include/go2cpp/media/jitter_buffer.hpp:488` 的 `FrameJitterBuffer` 在包级
+`JitterBuffer` 之外补了帧级语义：
+
+```text
+include/go2cpp/media/jitter_buffer.hpp:488  class FrameJitterBuffer
+include/go2cpp/media/jitter_buffer.hpp:502  Push(FrameJitterPacket)  // timestamp 归帧、marker 定帧尾
+include/go2cpp/media/jitter_buffer.hpp:509  Pop(FrameJitterFrameView*, now_ns)  // 依赖 + render_time
+include/go2cpp/media/jitter_buffer.hpp:526  RenderTimeFor(capture_ns)
+include/go2cpp/media/jitter_buffer.hpp:536  MissingSeqs(...)  // 供上层发 NACK
+src/media/jitter_buffer.cpp:389             实现段
+tests/media/test_jitter_buffer.cpp:749      帧级交付/缺参考帧/超时跳帧用例
+```
+
+与 §1.4 的分工：`JitterBuffer` 按 seq 重排「块」，`FrameJitterBuffer` 按 RTP
+`timestamp` 组帧、`marker` 定帧尾，帧内按 seq 拼包；`Pop` 要求参考帧已交付且
+`now_ns >= render_time`，缺参考帧超时后按 `deliver_incomplete` 策略丢弃或交付
+不完整帧。当前 `pipeline` 接收路径尚未改用它（只有测试接线：
+`tests/media/test_jitter_buffer.cpp:760`、`tests/media/test_frame.cpp:190`），
+这是 G13 的接线尾项，不是算法缺失。
 
 ---
 
@@ -282,7 +306,29 @@ src/bento/net/channel.cpp:1051  m_cc.OnTimeout(loss_context)
 src/bento/net/channel.cpp:2158  m_cc.OnSend(frame.size(), now_ms)
 ```
 
-**差异**：本项目的 Pacer 是**字节 token bucket**，没有「时间预算 + 优先队列 + probe cluster + padding 生成」。它在 `ConsumePacing` 失败（:434-435）与 `AllowSend` 令牌耗尽（:866）两处计数 `pacing_limited`，不做「下一包什么时候发」的计算——发送节奏由上层 tick 决定，而不是由 pacer 自己 sleep。
+**差异**：`bento::Pacer` 是**字节 token bucket**，没有「时间预算 + 优先队列 + probe cluster + padding 生成」。它在 `ConsumePacing` 失败（:434-435）与 `AllowSend` 令牌耗尽（:866）两处计数 `pacing_limited`，不做「下一包什么时候发」的计算——发送节奏由上层 tick 决定，而不是由 pacer 自己 sleep。
+
+### 2.5 本项目：Pacer 时间预算（G14，已落地）
+
+`include/go2cpp/media/pacer.hpp:179` 的 `media::Pacer` 是 §2.1 `IntervalBudget` 的
+最小实现，与 `bento::Pacer` 的 token bucket 分开：
+
+```text
+include/go2cpp/media/pacer.hpp:179  class Pacer（预算窗口默认 5ms）
+src/media/pacer.cpp:95   Pacer::Pacer
+src/media/pacer.cpp:108  Pacer::SetTargetBitrate(bytes_per_sec)  // GCC 输出的接线点
+src/media/pacer.cpp:112  Pacer::Enqueue(PacerPacket, now_us)
+src/media/pacer.cpp:132  Pacer::BudgetFor(dt_us)                // 时间换预算
+src/media/pacer.cpp:136  Pacer::Process(now_us, out)            // 允许欠债
+src/media/pacer.cpp:191  Pacer::NextSendTimeUs()                // 空队列 = INT64_MAX
+```
+
+队列按音频 0 / 视频 1 / padding 2 三档优先级（`kPacerAudioPriority` 等，
+`pacer.hpp:42-47`）。`SetTargetBitrate` 的入参就是
+`GccCongestionController::TargetBitrate()`（`pacer.hpp:23` 的接线示例）。边界：
+`Pacer` 尚未接入 `transport.cpp`/`pipeline.cpp` 的发送循环（只有
+`tests/media/test_pacer.cpp` 调用），probe cluster 未实现；padding 包有优先级与
+入队路径，但没有主动生成逻辑。
 
 ---
 
@@ -321,7 +367,8 @@ modules/congestion_controller/goog_cc/delay_based_bwe.cc
 
 <https://raw.githubusercontent.com/webrtc-sdk/webrtc/main/modules/congestion_controller/goog_cc/delay_based_bwe.cc>
 
-注意：`DelayBasedBwe` 只产出 `Result{updated, probe, target_bitrate, recovered_from_overuse}`，**不直接改 pacer**；这层解耦是本项目 `bwe_gcc.cpp` 缺失的（它只有 `TargetBitrate()` 查询接口，见 §3.5）。
+注意：`DelayBasedBwe` 只产出 `Result{updated, probe, target_bitrate, recovered_from_overuse}`，**不直接改 pacer**；`bwe_gcc.cpp` 同样只有 `TargetBitrate()` 查询接口，G14 的
+`GccCongestionController` 把这层「反馈 → BWE → target」的解耦补齐（见 §3.5）。
 
 ### 3.3 网络控制器与 loss-based AIMD
 
@@ -341,7 +388,7 @@ modules/congestion_controller/goog_cc/send_side_bandwidth_estimation.cc
 
 **关于任务书列出的 `aimd_rate_control.cc` / `bitrate_controller.cc`**：这两个路径在 main 分支**均为 404**（`m150_release` 也 404）。本镜像的 loss-based AIMD 由 `send_side_bandwidth_estimation.cc::UpdateEstimate`（:435）承担（按 RTCP RR 的 fraction lost 降速、无丢包时 additive increase），`bitrate_controller` 的职责被 `GoogCcNetworkController` 直接吸收。这是实测路径差异，不是本文疏漏。
 
-### 3.4 本项目 GCC：算法齐、未接线
+### 3.4 本项目 GCC：算法 + 接线层已落地，发送路径未接
 
 ```text
 src/bento/net/bwe_gcc.cpp
@@ -359,7 +406,12 @@ src/bento/net/bwe_gcc.cpp
   :505  BweGcc::TargetBitrate()
 ```
 
-**关键事实（本轮 grep 实测）**：`BweGcc` / `GccTrendlineEstimator` / `GccAimdRateController` 在 `src/`、`include/` 内**零调用点**；唯一使用者是 `tests/net/test_bwe_gcc.cpp:23`（单测）。也就是说 GCC 的算法实现是「库 + 单测」状态，**没有接到任何发送路径**。
+**现状（G14 后）**：`BweGcc`/`GccTrendlineEstimator`/`GccAimdRateController` 仍在
+`src/bento/net/bwe_gcc.cpp`，但 `GccCongestionController`（`src/media/gcc_controller.cpp`）
+已在 `FeedTwcc`/`ComposeTargetBitrate` 中调用 `BweGcc::OnPacketFeedback`（`gcc_controller.cpp:145`）
+与 `TargetBitrate`（`:197`）；`tests/net/test_bwe_gcc.cpp` 是算法单测，
+`tests/media/test_pacer.cpp` 覆盖接线层。**尚未接入真实发送路径**
+（`transport.cpp`/`pipeline.cpp` 无调用），这是 G14 的剩余接线项，不是算法缺失。
 
 与之对照，可靠通道的拥塞控制是另一套（BBR / NewReno）：
 
@@ -384,22 +436,43 @@ src/bento/net/backoff.cpp
 
 **分界线**：`congestion.cpp` 的 BBR/Reno 是**可靠通道**（有 ACK、可重传、追求吞吐）的 CC；`bwe_gcc.cpp` 的 GCC 是**实时媒体**（无重传、追求低延迟）的 BWE。两者代码独立，互不调用。
 
+### 3.5 本项目：GCC 接线与 TWCC（G14，已落地）
+
+```text
+include/go2cpp/media/twcc.hpp:64       kTwccRtcpPayloadType = 205 / kTwccRtcpFeedbackFormat = 15
+include/go2cpp/media/twcc.hpp:143      ParseTwccExtension(...)   // 收：读头扩展
+include/go2cpp/media/twcc.hpp:178      WriteTwccExtension(...)   // 发：写头扩展
+include/go2cpp/media/twcc.hpp:265      ParseTwccFeedback(...)    // 收：解析 RTCP 反馈
+include/go2cpp/media/twcc.hpp:307      TwccFeedbackBuilder       // 收：生成反馈
+include/go2cpp/media/gcc_controller.hpp:119  GccCongestionController
+src/media/gcc_controller.cpp:83        OnRtpSent(...)            // 发送历史
+src/media/gcc_controller.cpp:99        FeedTwcc(...)             // 反馈 → BweGcc
+src/media/gcc_controller.cpp:205       TargetBitrate()
+```
+
+**线格式**：TWCC 按 draft-holmer `transport-cc`（PT=205、FMT=15）实现，**不是**
+RFC 8888 的 CCFB（同为 PT=205，但 FMT=11、2 字节/包），两者不能互解析
+（`twcc.hpp:18-27` 已显式标注）。`GccCongestionController` 还做时钟域搬移与
+「丢包率 >10% ×0.85」的 loss-based 兜底（`gcc_controller.hpp:23-35`）。边界：
+`OnRtpSent`/`FeedTwcc` 目前只有 `tests/media/test_pacer.cpp` 调用，
+`transport.cpp` 的发送循环尚未接入。
+
 ---
 
 ## 4. 本项目差距矩阵
 
 | 机制 | libwebrtc（文件:函数:行） | 本项目（file:line） | 差距 | 最小复现路径 |
 |---|---|---|---|---|
-| 帧级重排（依赖解析） | `frame_buffer2.cc::InsertFrame`:403 | `pipeline.cpp:360`（块级 Push） | 无参考帧依赖表，缺参考帧时只能按序号等 | 在 `JitterBuffer` 上加 `frame_id → deps[]` 元数据；先只支持「关键帧依赖」，用 3 帧 GOP 单测 |
-| 渲染时间调度 | `frame_buffer2.cc::NextFrame`:78、`FindNextFrame`:136 | `jitter_buffer.cpp:175`（Pop 只按 seq） | 无 render_time，无「到点解码」 | 在 `JitterPacketView` 加 `render_ts` 字段（从帧头 timestamp 换算），Pop 改为按 `now >= render_ts` 出队 |
+| 帧级重排（依赖解析） | `frame_buffer2.cc::InsertFrame`:403 | `FrameJitterBuffer`（`jitter_buffer.hpp:488`）已实现；`pipeline.cpp:360` 仍走块级 Push | 帧级缓冲已落地，`pipeline` 接收路径未接线 | 把 `pipeline` 的 `PushToJitter` 换成 `FrameJitterBuffer::Push`，用 3 帧 GOP 做端到端用例 |
+| 渲染时间调度 | `frame_buffer2.cc::NextFrame`:78、`FindNextFrame`:136 | `FrameJitterBuffer`（`jitter_buffer.hpp:509`）已按 `render_time` 出队；包级 `JitterBuffer` 仍只按 seq | 帧级已实现，包级未接 | 把 `pipeline` 的包级路径切到 `FrameJitterBuffer` |
 | 目标延迟自适应 | `jitter_buffer.cc:844`、`frame_buffer2.cc:613` | `jitter_buffer.cpp:302/335` | 有 RFC 3550 抖动 + 因子，但无「帧间隔/大小」估计 | 现有 `UpdateDepth` 已能调深度；增加按 `frame_size` 的指数修正即可 |
 | RTT 抖动过滤 | `rtt_filter.cc:56/162` | `congestion.cpp:439`（RtoMs 用 min_rtt 兜底） | 无独立 RTT 滤波 | `congestion.cpp` 已有 `BbrRttEstimator`（`m_rtt.AddSample`，:343），可抽出为公共 RTT 滤波 |
-| Pacing 时间预算 | `interval_budget.cc:38/49/58` | `congestion.cpp:222/252/270`（token bucket） | 无 `NextSendTime`、无欠债语义（token 不足直接失败） | 把 `Pacer` 换成 `IntervalBudget` 模型：`budget += rate*dt`，允许负值，`NextSendTime` 由 `-budget/rate` 推出 |
+| Pacing 时间预算 | `interval_budget.cc:38/49/58` | `media::Pacer`（`pacer.hpp:179`，5ms 预算 + `NextSendTimeUs`）已实现；`bento::Pacer` 仍是 token bucket（可靠通道） | 媒体 Pacer 已落地，发送路径未接 | 在 `transport`/`pipeline` 发送循环调 `Pacer::Process`，用 `NextSendTimeUs` 决定 tick |
 | Probe cluster | `pacing_controller.cc:400`、`paced_sender.cc:60`（`CreateProbeCluster`） | 无 | 无法主动探测带宽，只能被动等码率上升 | 先加「发送 N 个 padding 包」的最小探测；再用 `ProbeBitrateEstimator`（未拉取）算 probe 结果 |
-| Padding 生成 | `pacing_controller.cc:616`（`PaddingToAdd`） | 无 | 低码率时无法填满链路，BWE 得不到高带宽样本 | 在 Pacer 空转时注入 padding 帧（复用 `protocol.hpp` 的 type 字段） |
-| GCC 接线 | `goog_cc_network_control.cc:615` → pacer | `bwe_gcc.cpp:475` 仅单测 | **GCC 未接入**，target bitrate 无人消费 | 在 `channel.cpp` 的发送循环里调 `BweGcc::OnPacketFeedback`，把 `TargetBitrate()` 喂给 `Pacer::SetRate` |
-| 反馈来源 | `rtcp_receiver.cc:1055`（`HandleTransportFeedback`） | `protocol.hpp:65`（到达时间表） | 私有格式，非 TWCC；且未喂给 `BweGcc` | 把 `protocol.hpp:65` 的 `(seq,delta)` 转成 `BweGcc::OnPacketFeedback` 的 `(send,arrival)`，先跑通「手动回放 1000 条轨迹」 |
-| loss-based 兜底 | `send_side_bandwidth_estimation.cc:435` | `congestion.cpp:722`（RenoOnLoss，仅可靠通道） | 媒体流无丢包降速 | 在 GCC 的 `AimdRateController`（`bwe_gcc.cpp:417`）外再加一层「丢包率 > 10% 直接乘 0.85」 |
+| Padding 生成 | `pacing_controller.cc:616`（`PaddingToAdd`） | `media::Pacer` 有 padding 优先级/入队路径（`kPacerPaddingPriority`），无主动生成 | 低码率时仍无法自动填满链路 | 在 Pacer 空转时注入 padding 帧 |
+| GCC 接线 | `goog_cc_network_control.cc:615` → pacer | `GccCongestionController`（`gcc_controller.hpp:119`）+ `Pacer`（`pacer.hpp:179`）已实现 | 接线层已落地，`transport`/`pipeline` 发送路径未接 | 在发送循环里 `OnRtpSent` + `FeedTwcc`，把 `TargetBitrate()` 喂 `Pacer::SetTargetBitrate` |
+| 反馈来源 | `rtcp_receiver.cc:1055`（`HandleTransportFeedback`） | `twcc.hpp`（`ParseTwccFeedback`/`TwccFeedbackBuilder`，draft-holmer PT=205/FMT=15） | 已是 TWCC 线格式，但发送路径未接线；RFC 8888 CCFB（FMT=11）不兼容 | 在发送循环接 `GccCongestionController::OnRtpSent`/`FeedTwcc`，先跑通「回放 1000 条轨迹」 |
+| loss-based 兜底 | `send_side_bandwidth_estimation.cc:435` | `GccCongestionController`（`gcc_controller.cpp:196` 的 `ComposeTargetBitrate`）已实现「丢包率 >10% ×0.85」 | 兜底已实现，发送路径未接 | 把 `TargetBitrate()` 接到 `Pacer::SetTargetBitrate` |
 
 ---
 

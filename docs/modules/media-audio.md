@@ -28,8 +28,9 @@
 - 采集：PulseAudio（`parec` 子进程）、ALSA（`arecord` 子进程）、确定性合成源；
 - 编码：Opus（`dlopen("libopus.so.0")`，无 dev 头也能用）、G.711 µ-law/A-law、
   PCM 直通；统一 `AudioEncoder`/`AudioDecoder` 接口，解码器支持 PLC；
-- 传输：RTP 固定头（seq/timestamp/SSRC/PT/M）+ 4B 分片头 + MTU 1200 分片；
-  UDP 回环收发；进程内链路（可注入抖动/丢包）；
+- 传输：标准 RTP 固定头（seq/timestamp/SSRC/PT/M）+ 编码负载，MTU 1200 分片；
+  G15 后**不再写 4B 私有分片头**（旧包仅兼容读取，见 §2.1）；UDP 回环收发；
+  进程内链路（可注入抖动/丢包）；
 - 抖动缓冲：按扩展序号重排、去重、丢包判定、自适应深度（EWMA 抖动估计）；
 - 播放：PulseAudio（`pacat` 子进程）、ALSA（`aplay`）、空后端；
 - 端到端会话：`AudioSession`（单线程 pump），统计采集/编码/分片/重组/解码/播放/
@@ -38,8 +39,9 @@
 **不做（明确留给上层或后续）**：
 
 - RTCP / NACK / 自适应码率（只提供丢包计数与 PLC）；
-- 与标准 RTP 的**双向**互通：本实现的分片头是私有扩展，标准解码器需要网关剥离
-  4 字节（见 §6）；
+- 与标准 RTP 的**完全**互通：新格式负载已是纯编码数据（PT=96，M 位标帧尾），
+  但时间戳仍用源采样率时钟、需按 48k 重标；旧 PT=111 的 4B 分片头格式只做
+  兼容读取（见 §2.1/§6）；
 - 回声消除（AEC）、噪声抑制（NS）、自动增益（AGC）；
 - 多线程/锁：与既有媒体模块一致，全部单线程 pump 模型；
 - 音频设备枚举/热插拔：设备名由调用方传入（空 = Pulse 默认源/宿）。
@@ -50,7 +52,7 @@
 
 ```
 AudioSource ──s16le PCM──► AudioEncoder ──payload──►
-AudioRtpPacketizer（12B RTP 头 + 4B 分片头 + 数据，MTU 1200）──►
+AudioRtpPacketizer（12B RTP 头 + 编码数据，MTU 1200；G15 后无私有头）──►
 UdpAudioSender ──UDP 回环──► UdpAudioReceiver ──►
 AudioJitterBuffer（seq 重排/去重/丢包）──►
 AudioRtpReassembler（timestamp 拼分片）──► AudioDecoder（PLC）──► AudioSink
@@ -70,14 +72,20 @@ RTP 固定头 12 字节（RFC 3550 最小子集：V=2、P=0、X=0、CC=0）：
 | 2 | seq | u16 | 包序号（回绕） |
 | 4 | ts | u32 | 时间戳（**源采样率时钟**，见 §2.2） |
 | 8 | ssrc | u32 | 同步源 |
-| 12 | frag | u16 | 分片序号（0 起，本项目扩展） |
-| 14 | total | u16 | 分片总数（1 = 不分片） |
-| 16 | data | ... | 编码负载 |
+| 12 | data | ... | 编码负载（**无私有分片头**） |
 
-`frag/total` **总是存在**：音频帧可能超过 1188B（例如 20ms@48kHz 双声道 s16le =
-3840B），接收端按 timestamp 无歧义重组。缺这 4 字节、或字段非法的包一律记
-`malformed` 丢弃——不做「裸包启发式识别」，避免把标准 Opus 负载的前 4 字节误判
-成合法分片头。
+**新格式（G15 默认，标准 RTP）**：负载直接是编码数据，没有私有分片头；一帧
+超过单包上限（1188B）时按 `max_payload` 切块，**M 位只在最后一包为 1**。
+接收端按 `(ssrc, timestamp)` 分组、以 M=1 与连续 seq 判定帧尾后按 seq 拼接
+（`AudioRtpReassembler`）。PT 用 `kAudioStandardPayloadType = 96`
+（`include/go2cpp/media/audio.hpp:431`），`AudioPacketFormat::kStandardRtp` 是
+`AudioRtpPacketizer` 的默认值。
+
+**旧格式（仅兼容读取）**：G15 之前的实现把 `[u16 frag][u16 total]` 写在负载前，
+并用 **PT=111**（`kAudioLegacyPayloadType`，`audio.hpp:427`）标识；接收端见到
+该 PT 才按 4B 头解析（`IsLegacyAudioPayloadType`，`audio.hpp:434`），旧包仍可
+解码，但新发送路径不再产生该 PT、也不再写这 4 字节。旧 PT 的包缺 4B 头或字段
+非法时记 `malformed`；其余 PT 一律按标准 RTP 负载解析。
 
 ### 2.2 时间戳口径
 
@@ -187,7 +195,9 @@ PLC 帧计入 `concealed_frames()`，不计入 `decoded_frames()`。
 ### 5.2 `AudioRtpReassembler`
 
 按 `(ssrc, timestamp)` 挂起分片组，`max_pending` 组上限，组内 `present` 位图去重；
-收齐后按分片序拼接并交付；`OnTimer` 清理超时组（`incomplete`）。
+收齐后按分片序拼接并交付；`OnTimer` 清理超时组（`incomplete`）。G15 后按 PT 分流：
+`kAudioLegacyPayloadType` 先剥 4B 头再按 `frag/total` 拼，其余 PT 按标准 RTP 的
+M 位 + seq 拼（见 `audio.hpp:530` 的类注释）。
 
 乱序（倒序喂入）与丢片（缺 1 片）都有测试覆盖。
 
@@ -211,9 +221,10 @@ PLC 帧计入 `concealed_frames()`，不计入 `decoded_frames()`。
   `SendNext`/`Pump`/`Run` 三个入口；`stats()` 给出 `AudioSessionStats`
   （帧数、字节数、丢包、PLC、延迟分位数、输出 RMS）。
 
-**标准 RTP 互通**：本实现的 `frag/total` 扩展必须由网关剥离（接收方向）或补齐
-（发送方向）；`marker` 位语义也从「talkspurt 开始」改为「帧最后一片」。这是
-有意的取舍——项目内没有标准 RTP 对端，私有扩展换来了无歧义的重组。
+**标准 RTP 互通**：G15 后新格式的负载就是纯编码数据，PT=96、M 位标帧尾，标准
+RTP 解码器可直接消费；旧 PT=111 的 `[u16 frag][u16 total]` 私有头只用于兼容
+读取历史包，新发送不再写。剩余差异是**时间戳用源采样率时钟**（§2.2），与标准
+48k 时钟对接时需重标，不是负载封装问题。
 
 ---
 
@@ -337,7 +348,8 @@ objdump -d --no-show-raw-insn --disassemble=<mangled> /tmp/audio_o3.o
    这是服务端常见做法，但会改变宿主进程的默认信号行为。
 6. **重采样是线性插值**：44.1k↔48k 有轻微高频镜像；对语音/测试音 SNR 25.9dB
    （Opus 48k mono 26.4dB），对宽带音乐不适用。
-7. **标准 RTP 互通需要网关**：`frag/total` 4B 扩展与 marker 语义是本项目私有约定。
+7. **旧格式仅兼容读取**：PT=111 的 `frag/total` 4B 私有头仍能解析，但新发送路径
+   已改用标准 RTP（PT=96、M 位标末片）；标准解码器不再需要网关剥头。
 
 ---
 
