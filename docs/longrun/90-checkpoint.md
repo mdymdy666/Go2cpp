@@ -308,12 +308,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 **transport 接线** / G14 GCC+TWCC+Pacer+**probe cluster+padding+underuse** / G15 音频去 4B 私有头。
 （G12 由 G5 覆盖。）
 
-### 停止时的未完成项（恢复后从这里继续）
-1. **第十六轮 Windows 全量**被中断（跑到一半，结果未收录）——恢复时直接重跑：
-   `python <workspace>\.dsh_tmp\win_round16.py`（脚本模板已随本提交删除，按 `win_round15.py` 结构重写即可），
-   或直接跑 `E:\CodexWorkspace\Go2Cpp-sync-build\Release\*.exe`；
-2. **E-4 模块矩阵终版对齐**（`docs/30-module-matrix.md`）被中断，未提交——目标：19+ 模块 ×
-   A1/A2/A3/A4/API 覆盖率六列，**待核格必须标出**；
+### 当前未完成项（2026-11-13 22:53 更新：前 2 项已清空）
+1. ✅ ~~第十六轮 Windows 全量~~ —— **已完成（120/121，唯一未 PASS 是 SKIP；`6337f71`）**；
+2. ✅ ~~E-4 模块矩阵终版对齐~~ —— **已完成（`docs/30-module-matrix.md`，22 模块 × 110 格，15 待核；`ddc523d`）**；
 3. **`UdpRtpTransport` 未接 pipeline/audio**（G7+G13 的下一层）；
 4. **`check_test_temp` 之外的 P2/P3 backlog**：各模块 P2/P3 已逐条记录在 `10-progress.md`（L55-L85）。
 

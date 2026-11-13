@@ -1839,3 +1839,23 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 **如实保留**：`UdpRtpTransport` **未接 pipeline/audio**（下一层工作，不在授权文件内）。
 
 **在跑**：第十六轮 Windows（验证 G14 补测 + G7+G13 接线在 Windows 上无回归）、E-4 模块矩阵终版对齐。
+
+
+---
+
+## 本轮（L86 · 2026-11-13 22:53）
+
+**第十六轮 Windows：120/121（99.2%，`6337f71`）**——**唯一未 PASS 是 `p2p_test_p2p_interprocess` 的 SKIP**：
+- `go2cpp_tests` **PASS**（上轮 known flaky 未复现）；**本轮新代码测试全 PASS**：`media_test_pacer`（G14，2,504）、
+  `media_test_transport`（G7+G13，186）、`media_test_rtcp`（G7+G9，70,511）、`p2p_test_turn_permission`（G11）；
+- 构建 **0 error**。
+
+**E-4 模块矩阵终版（`ddc523d`）**：22 模块 × 110 格，**15 格待核**（每格附来源，无编造）；
+A1🟢 A2🟡 A3🟡 A4🟢 API🟢 整体🟡。
+**4 个矛盾如实记录**：①A2 台账 15/15 vs 逐模块 media 3/4 / app 1/4；②**A4 写「16/16」但 §9 只有 15 行**；
+③**run15 未记录被测 HEAD**；④API 快照非纯 HEAD。
+**已修 2 处**（`f90a854`）：「16 模块」→「15 模块」（4 处）；run15 补被测 HEAD `1c79311`。
+**并修了我自己一处错误**（`6337f71`）：run16 报告头原写被测 HEAD `f90a854`，实际 sync 于 22:31、被测是
+`8185e19`——**这正是矛盾 ③ 的重演**。
+
+**§13 前 2 项已清空**；剩余：`UdpRtpTransport` 接 pipeline（在跑）、P2/P3 backlog（在跑）。
