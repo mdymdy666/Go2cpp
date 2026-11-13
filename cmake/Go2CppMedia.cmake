@@ -118,6 +118,12 @@ if (GO2CPP_WITH_MEDIA)
         # G5：RTP RTX + NACK（RFC 4585 Generic NACK、RFC 4588 RTX、发送端重传缓存、
         # 接收端 NACK 生成器）；复用 rtp_packet.hpp 的 12B 头解析，不依赖 bento FEC。
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtx.cpp
+        # G7/G9：RTCP 复合包（SR/RR/SDES/BYE + NACK 块）、SRTCP（E + 31 位 index +
+        # HMAC-SHA1-80/32）、RTT 估计与 NACK 调度。密钥派生/认证原语复用 G8 的
+        # srtp.hpp（SRTCP 用 label 0x03/0x04/0x05，不重复实现 AES/HMAC）。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtcp_packet.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/srtcp.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/rtcp_scheduler.cpp
         # G14：TWCC（transport-wide 头扩展 + RTCP 反馈生成/解析）、GCC 接线适配层、
         # 5ms 预算 Pacer。只依赖 bwe_gcc.hpp 与 rtp_packet.hpp，不碰 jitter buffer。
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/twcc.cpp
@@ -206,6 +212,7 @@ if (GO2CPP_WITH_MEDIA)
             media_test_dtls
             media_test_srtp
             media_test_rtx
+            media_test_rtcp
             media_test_pacer)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
@@ -229,6 +236,10 @@ if (GO2CPP_WITH_MEDIA)
         # G5：RTP RTX + NACK（PID+BLP 位图、OSN 往返、缓存老化/容量、NACK 限速、1e5 压测）。
         add_executable(media_test_rtx
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_rtx.cpp)
+        # G7/G9：RTCP 复合包（SR/RR/SDES/BYE/NACK）往返、长度校验、SRTCP
+        # 加密/E=0/篡改拒绝、RTT（LSR/DLSR）与 NACK 调度的 RTT 内不重复。
+        add_executable(media_test_rtcp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_rtcp.cpp)
         # G14：TWCC 扩展/反馈 round-trip（丢包/乱序/run-length 压缩）、GCC 升降速与
         # 丢包兜底、Pacer 5ms 预算/欠债/空队列不空转。
         add_executable(media_test_pacer
