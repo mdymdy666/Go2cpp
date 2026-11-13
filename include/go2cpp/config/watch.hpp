@@ -1443,8 +1443,8 @@ private:
     std::atomic<bool> m_running{false};
     /// 重载串行锁（后台线程与 `ReloadNow()` 互斥）。
     std::mutex m_reload_mutex;
-    /// 保护回调与校验器。
-    std::mutex m_callback_mutex;
+    /// 保护回调与校验器；`event_channel()` 是 const 成员，需 mutable 才能加锁。
+    mutable std::mutex m_callback_mutex;
     /// 发布成功回调。
     ReloadCallback m_on_reload;
     /// 失败回调。

@@ -47,6 +47,7 @@
  * 原子置位，绝不能在信号上下文里 dump；`Install` 重复调用会替换绑定。
  */
 
+#include "go2cpp/debug/debug_cli.hpp"
 #include "go2cpp/debug/debug_events.hpp"
 #include "go2cpp/debug/debug_scheduler.hpp"
 
