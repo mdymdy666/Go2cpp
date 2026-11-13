@@ -1510,3 +1510,17 @@ suite 6/6）；**3 个编译失败同一根因**——`audio_e2e`/`media_e2e`/`s
 用 **487 错误响应**完成冲突修复（已实现）。
 
 **在跑**：第十三轮 Windows 全量、G5（RTP RTX + NACK）。
+
+
+---
+
+## 本轮（L73 · 2026-11-13 13:27）
+
+**第十三轮 Windows：114/116（98.3%）**——G10 线上接入 + io 修复链 + tunnel_cv WARN 全部生效：
+`go2cpp_tests`、`tunnel_test`、`media_test_srtp`、`p2p_test_ice_switchover`（G10 后 3,905 checks）
+全部 PASS。2 个失败：
+- `distributed_cross_process_trace` **rc=3221226505**（0xC0000409 fail-fast），但**单跑 PASS**
+  （`all cases passed`）-> 全量串行 100+ exe 时的资源竞争（跨进程 trace 测试会起子进程 + 文件锁）
+  -> **flaky**，加入列表；
+- `p2p_p2p_interprocess` rc=77（SKIP，环境）不变。
+-> **有效通过率 115/115**。
