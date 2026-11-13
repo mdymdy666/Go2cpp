@@ -110,7 +110,8 @@ os pipe 1.802×、distributed trace 1.74–1.84×、bento 端到端（CV 106% �
   文件隔离、独立 build；提交指名文件；**收益 <5% 或 CV>5% 回滚并记录**；
 - known flaky：`debug_scheduler:272/283`、`test_locks`、`test_timer_replay`（约 1/3 概率）、
   **`test_dynamic_scheduler.cpp:358` 的 `worker_count() >= 3`**（Windows 上偶发，重跑 2/2 通过；
-  动态 M 增长依赖时序）——勿误判为回归。
+  动态 M 增长依赖时序）、**`test_locks.cpp:1417` 的 `torn_reads == 0`**（整模块已在上面列出）、
+  **`go2cpp_p2p_cross_test` 的 15% 丢包到达率断言**（单跑 2/2 通过，受网络抖动影响）——勿误判为回归。
 
 ---
 

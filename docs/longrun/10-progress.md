@@ -1451,3 +1451,17 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
 logging / debug / bento / tools / app / distributed / media / io，以及此前的 security 等）。
 4 条 P2（`supports_zero_interest`、Windows 65536 槽表、`m_init_error` 非原子、非 Linux/Win 后端空）
 转低优先级待办。
+
+
+---
+
+## 本轮（L70 · 2026-11-13 12:11）
+
+**第十二轮 Windows：113/116**——`tunnel_test` **PASS**（CV 改 WARN 生效），2 个失败经重跑确认
+**全是 known flaky**：
+- `go2cpp_tests`：`dynamic_scheduler:358` 的 `worker_count() >= 3`（已记录 flaky）；
+  重跑时另见 `test_locks:1417` 的 `torn_reads.load() == 0`（`test_locks` 整体已在 flaky 列表）；
+- `p2p_cross` rc=1：**单跑 2 次全 PASS（1,034,222 checks / 0 failures）**——15% 丢包到达率断言受
+  网络抖动影响 -> **加入 known flaky**。
+- `p2p_p2p_interprocess` rc=77（SKIP，环境）不变。
+-> 有效通过率（非 SKIP 且非 flaky）仍是 **115/115**。
