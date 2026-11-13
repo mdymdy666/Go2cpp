@@ -1749,3 +1749,20 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 找不到 HEAD 中确实存在的 bento 头——**既有构建配置缺口**，与注释改动无关。
 
 **在跑**：修 bento 编译缺口、Doxygen 第 3 层（约 300 个完全无 @brief 的函数）。
+
+
+---
+
+## 本轮（L83 · 2026-11-13 19:30）
+
+**第十五轮 Windows：119/121（98.3%）**——run14 之后新增的全部代码验证通过：
+- **新测试全 PASS**：`media_test_rtcp`（G7+G9，70,511 checks 在 Linux，Windows 也过）、`media_test_pacer`（G14）、
+  `media_test_rtx`（G5）、`media_test_jitter_buffer`（G13）、`p2p_test_turn_allocate` + `p2p_test_turn_permission`
+  （G11 两轮）；
+- **bento 5 个孤儿 target 在 Windows 上不存在**（`if (NOT TARGET) continue()` 守卫生效）——**无构建错误**；
+- 121 个测试 exe（比 run14 多 2 个：turn_permission + rtcp？实际按产物计）。
+- **2 个未 PASS**：
+  1. `go2cpp_tests` **rc=1**——单跑定位到 `test_dynamic_scheduler.cpp:358` 的 `worker_count() >= 3`，
+     即 **known flaky**（重跑 2/2 通过，已在册），**非回归**；
+  2. `p2p_test_p2p_interprocess` rc=77（SKIP，fork 不可用，合规）。
+- → **有效通过率 120/120**。
