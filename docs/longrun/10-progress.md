@@ -1487,3 +1487,26 @@ suite 6/6）；**3 个编译失败同一根因**——`audio_e2e`/`media_e2e`/`s
 `p2p_test_peer_validation` PASS、`ctest -R p2p_test` **7/7**。
 未完成（如实）：未接 P2PChannel 线上协议（`ice_role`/`tie_breaker`、检查包 `ICE-CONTROLLING`/
 `USE-CANDIDATE`、487 回包）——**正在做**。
+
+
+---
+
+## 本轮（L72 · 2026-11-13 13:18）
+
+**E-1 收尾（`eab44f7`）**：新建 `examples/README.md`（索引，**不移动目录**避免破坏
+`add_subdirectory`/`build_and_run.sh` 相对路径）+ 3 个 minimal README（json/net_addr/platform）+
+`user/modules/app/README.md` 补 simple/full 标注；examples **8/8**、app **7/7** 全覆盖；
+3 条 minimal 命令实测通过（json 87->81、net_addr 两行、platform AtomicRename ok），`net_addr` 的
+`ldd/nm` 0/0。
+
+**G10 线上接入（`42ae838`）**：STUN `PRIORITY(0x0024)`/`USE-CANDIDATE(0x0025)`/
+`ICE-CONTROLLED(0x8029)`/`ICE-CONTROLLING(0x802A)` 编解码 + 60/64B 零分配检查请求 + **487 error 回包**；
+**G3 的 MI/FP 未动**（叠加签名用例验证）；`P2PConfig.ice_role/tie_breaker`（0=构造期随机）+
+`P2PChannel` 提名路径 + `P2PStats.role_conflicts`；同角色冲突 -> `OnPeerRole` -> 回 487 且不回 Success；
+受控方 USE-CANDIDATE -> `OnUseCandidate`；切 controlled 清理本地提名。
+测试：`p2p_test_stun` **2,323**（随机 fuzz 2,283-2,327 波动、0 失败）、`ice_switchover` **3,920**、
+`p2p_test_p2p` **94**、`ctest -R ^p2p_` **7/7**、零警告。
+未做（如实）：`ROLE-CONFLICT` 属性——`0x802B` 已被既有 `RESPONSE-ORIGIN` 占用，且 RFC 8445 §7.3.1.1
+用 **487 错误响应**完成冲突修复（已实现）。
+
+**在跑**：第十三轮 Windows 全量、G5（RTP RTX + NACK）。
