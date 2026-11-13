@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <thread>
 #include <utility>
@@ -1213,8 +1214,15 @@ void test_backend_factory() {
  * @brief 运行 IOManager、WaitAny/WaitMany 和关闭竞态测试。
  * @return 无；测试失败由统一断言统计。
  */
+// io 模块 A2 四类补测（tests/network/test_io_a2.cpp）：由
+// GO2CPP_TEST_FILTER=io 一并驱动，保证四类测试挂在同一过滤名下。
+void run_io_a2_tests();
+
 void run_io_tests() {
     go2cpp_tests::announce("Linux epoll IO manager and cancellation races");
+    // A2 子进程只跑单类 io_a2 用例；旧用例由父进程统一跑一次，
+    // 避免 4 个子进程重复执行整份 test_io（时间与噪音都翻倍）。
+    if (std::getenv("GO2CPP_IO_A2_CHILD") == nullptr) {
     test_single_p_and_wait_results();
     test_shutdown_wakes_infinite_wait();
     test_nested_fiber_io_propagation();
@@ -1231,4 +1239,6 @@ void run_io_tests() {
     test_hangup_without_waiter_unregisters();
     test_allow_idle_shrink_keeps_poller_thread();
     test_backend_factory();
+    }  // GO2CPP_IO_A2_CHILD
+    run_io_a2_tests();
 }

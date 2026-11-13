@@ -107,6 +107,7 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_timer_debug.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/logging/test_log_config.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_io.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_io_a2.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_network.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_network_a2.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_sse.cpp
