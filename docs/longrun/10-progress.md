@@ -1635,3 +1635,27 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 **大任务 2：13 个 G 完成**（G1-G6 / G8 / G10 / G11 / G13 / G14 / G15）。
 **在跑**：G7+G9（RTCP 复合包 + SRTCP + NACK 与 RTCP + RTT 调度）、文档同步（6 处：media-audio 的 4B、
 08-gap-plan 的 ROLE-CONFLICT/TWCC、04/05 的实现位置、§11 剩余清单）。
+
+
+---
+
+## 本轮（L79 · 2026-11-13 16:29）
+
+**G7+G9 完成（`245c6b5`）**——RTCP 复合包 + SRTCP + RTT 调度：
+- `rtcp_packet`：SR/RR/SDES/BYE + NACK 块，复合包**逐块 length + 总长校验**；
+- `srtcp`：`E` 标志 + 31 位 index + HMAC-SHA1-80/32，KDF label 0x03/0x04/0x05 **复用 G8 的原语**；
+- `rtcp_scheduler`：`RttEstimator`（LSR/DLSR，1000ms / 平滑 938）、`NackScheduler`（**RTT 内不重复**，
+  per-seq 限速由 G5 承担）。
+测试 `media_test_rtcp` **70,511 checks**：4 类包 round-trip、SRTCP **逐字节篡改拒绝** +
+**openssl/hmac 独立参考向量**、1e4 复合包 + 1e4 SRTCP + **1e5 NACK** 压测；原基线全不变
+（cross 282/signaling 4,531/dtls 547/srtp 233/rtx 271/pacer 2,275/jitter 17,476）；ctest 8/8。
+
+**文档同步完成（`bd5ab1d` + `dec16ef`）**：5 文件 6 处 + 第二轮 3 处小修（`04` 补 G5/G13 符号、
+`08` 补 G10/G14 取舍、`90 §11` 剩 G7/G9/G12）；文档 agent 符号两轮 grep 全命中、行号抽查 40+ 处。
+如实标注：`media-audio §7/§8` 性能数据仍是 G15 前基线（未重测）。
+
+**大任务 2：15 个 G 完成**（G1-G9 / G10 / G11 / G13 / G14 / G15）；**G12（RTX）已由 G5 覆盖**。
+
+**定时任务已恢复**（用户 16:25 要求）：`schedule-4614bf10` 由 paused -> **active**（每 25 分钟，≤2 子 agent）。
+
+**在跑**：大任务 1 验收报告汇总（`d1497c41`）、E-2 Doxygen 验收（`80de7448`）。
