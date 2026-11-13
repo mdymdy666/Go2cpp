@@ -233,3 +233,19 @@ cmake --build .build-a2-gaps-on --target go2cpp_tests -j 8
 - **app**：1/4，只有真实场景类，①②④ 全缺。
 - **io**：0/4，确实没有任何 A2 四类测试（与 `task1-acceptance.md:78` 一致）。
 - 补测建议 10 条（§7）。**未改动任何代码、未提交**；仅新增本文件与两个 `.build-a2-gaps*` 构建目录（未跟踪，可删）。
+
+
+---
+
+## 更新（2026-11-13 18:04，`66ff891`）：**io 已从 0/4 补齐到 4/4**
+
+- ① 压测：1e6 次 `WaitFor` + 1e6 轮 ADD/MOD/DEL（3e6 `epoll_ctl`）→ **checks=5,000,012**；
+- ② 随机：10 万步固定种子 `0x10A20FFEE` → **checks=133,637**；
+- ③ 场景 4 个：TCP echo 6×25=150/150、UDP 40/40、pipe+HUP+普通文件必须 EPERM、timer+io → **checks=574**；
+- ④ 混合：8 连接并发×20 轮=160/160、3 慢消费者、3 对端 RST、4 部分失败 → **checks=35**；
+- **合计 5,134,258 checks / 0 failed**；`GO2CPP_TEST_FILTER=io` **5.5s**；全量 `go2cpp_tests` all passed；
+- **变异验证**：`probe_immediate` 的 timeout 返回改成 Ready → stress failed=1,000,001、random failed=24,207
+  （测试变红）；还原后全绿。
+
+**-> A2 现在 15/15 模块四类齐全。** 仍存的「证据链缺口」是 io/debug/logging 的**其他**测试框架
+不打印 checks 总数（io 的 A2 部分已打印）。
