@@ -161,7 +161,9 @@ class Sha512 final : public Hash {
         m_buffer_len = 0;
     }
 
+    /// @brief 返回大小。
     std::size_t Size() const override { return kSize; }
+    /// @brief 返回哈希分组大小。
     std::size_t BlockSize() const override { return kBlockSize; }
 
     using Hash::Sum;

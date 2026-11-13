@@ -147,7 +147,9 @@ public:
         std::size_t max_count,
         std::chrono::milliseconds timeout = kWaitForever);
 
+    /// @brief 返回名称。
     const std::string& name() const noexcept { return m_name; }
+    /// @brief 返回持有的 fd。
     std::intptr_t fd() const noexcept { return m_fd; }
     /// @brief 返回最大消息数。
     long max_messages() const noexcept { return m_max_messages; }
@@ -229,6 +231,7 @@ public:
     bool closed() const noexcept override;
     /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
+    /// @brief 返回原生描述符。
     std::intptr_t native_fd() const noexcept override;
 
     // ---- IO 能力与异步（R31）----
@@ -243,6 +246,7 @@ public:
     /// @brief 返回是否启用异步 IO。
     bool async_enabled() const noexcept override;
 
+    /// @brief 返回名称。
     const std::string& name() const noexcept;
 
 protected:

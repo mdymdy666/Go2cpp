@@ -149,9 +149,11 @@ public:
 
     /// @brief 返回类型/种类。
     Kind kind() const noexcept { return m_kind; }
+    /// @brief 返回决策对应的延迟时长。
     std::chrono::steady_clock::duration delay() const noexcept {
         return m_delay;
     }
+    /// @brief 返回决策对应的绝对截止时刻。
     std::chrono::steady_clock::time_point deadline() const noexcept {
         return m_deadline;
     }
@@ -348,6 +350,7 @@ public:
     bool active() const noexcept { return Active(); }
     /// @brief 返回当前状态。
     TimerState state() const noexcept { return StateValue(); }
+    /// @brief 返回已领取的回调次数。
     std::size_t run_count() const noexcept { return RunCount(); }
     /// @brief 复位到初始状态。
     bool reset(std::chrono::steady_clock::time_point deadline) noexcept {

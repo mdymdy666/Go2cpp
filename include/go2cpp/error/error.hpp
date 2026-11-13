@@ -220,6 +220,7 @@ class StringError final : public Error {
     explicit StringError(std::string message, ErrorCode code = ErrorCode::kUnknown)
         : m_message(std::move(message)), m_code(code) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override { return m_message; }
     /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return m_code; }
@@ -244,6 +245,7 @@ class ArgumentError final : public Error {
     explicit ArgumentError(std::string message, std::string argument = {})
         : m_message(std::move(message)), m_argument(std::move(argument)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_argument.empty()) {
             return m_message;
@@ -284,6 +286,7 @@ class TypeMismatchError final : public Error {
           m_expected(std::move(expected)),
           m_actual(std::move(actual)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         std::string result = m_message;
         if (!m_expected.empty()) {
@@ -327,6 +330,7 @@ class FormatError final : public Error {
     explicit FormatError(std::string message, std::string format = {})
         : m_message(std::move(message)), m_format(std::move(format)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_format.empty()) {
             return m_message;
@@ -365,6 +369,7 @@ class OutOfRangeError final : public Error {
                              std::int64_t limit = -1)
         : m_message(std::move(message)), m_index(index), m_limit(limit) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         std::string result = m_message;
         if (m_index >= 0) {
@@ -417,6 +422,7 @@ class IOError : public Error {
                      ErrorCode code = ErrorCode::kIOError)
         : m_message(std::move(message)), m_path(std::move(path)), m_code(code) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_path.empty()) {
             return m_message;
@@ -527,6 +533,7 @@ class UnauthenticatedError final : public Error {
     explicit UnauthenticatedError(std::string message, std::string principal = {})
         : m_message(std::move(message)), m_principal(std::move(principal)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_principal.empty()) {
             return m_message;
@@ -563,6 +570,7 @@ class CancelledError final : public Error {
     explicit CancelledError(std::string message, std::string reason = {})
         : m_message(std::move(message)), m_reason(std::move(reason)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_reason.empty()) {
             return m_message;
@@ -599,6 +607,7 @@ class ResourceExhaustedError final : public Error {
     explicit ResourceExhaustedError(std::string message, std::string resource = {})
         : m_message(std::move(message)), m_resource(std::move(resource)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_resource.empty()) {
             return m_message;
@@ -635,6 +644,7 @@ class CorruptionError final : public Error {
     explicit CorruptionError(std::string message, std::string source = {})
         : m_message(std::move(message)), m_source(std::move(source)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         if (m_source.empty()) {
             return m_message;
@@ -688,6 +698,7 @@ class PlatformAbilityError final : public Error {
     explicit PlatformAbilityError(std::string ability, std::string detail = {})
         : m_ability(std::move(ability)), m_detail(std::move(detail)) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         std::string result = "platform ability '";
         result += m_ability;
@@ -862,6 +873,7 @@ class WrappedError final : public Error {
     WrappedError(const WrappedError&) = delete;
     WrappedError& operator=(const WrappedError&) = delete;
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         std::string result;
         const auto append = [&result](std::string_view part) {
@@ -902,6 +914,7 @@ class WrappedError final : public Error {
     /// @brief 解开并返回内层错误。
     ErrorPtr Unwrap() const override { return m_cause; }
 
+    /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
  private:
@@ -931,6 +944,7 @@ class JoinError final : public Error {
     JoinError(const JoinError&) = delete;
     JoinError& operator=(const JoinError&) = delete;
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         std::string result;
         for (const auto& cause : m_causes) {
@@ -955,6 +969,7 @@ class JoinError final : public Error {
     bool IsWrapping() const noexcept override { return true; }
     /// @brief 解开并返回内层错误。
     ErrorPtr Unwrap() const override { return m_causes.empty() ? ErrorPtr{} : m_causes.front(); }
+    /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
  private:

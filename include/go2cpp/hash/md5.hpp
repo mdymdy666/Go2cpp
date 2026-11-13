@@ -107,7 +107,9 @@ class Md5 final : public Hash {
     /// @brief 复位到初始状态。
     void Reset() override;
 
+    /// @brief 返回大小。
     std::size_t Size() const override { return kSize; }
+    /// @brief 返回哈希分组大小。
     std::size_t BlockSize() const override { return kBlockSize; }
 
     // 让基类的 `Sum()` / `Write(std::string_view)` 便利重载参与重载决议。

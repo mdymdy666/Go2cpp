@@ -63,6 +63,7 @@ public:
         }
         return m_mutex->DebugSnapshotInternal();
     }
+    /// @brief 返回文本快照。
     sync::MutexDebugSnapshot Dump() const { return Snapshot(); }
 
     /// 是否已被持有（等价于 `!TryLock()` 的观测版；不改变锁状态）。
@@ -88,13 +89,16 @@ public:
     explicit DebugConditionVariable(sync::ConditionVariable& cond) noexcept : m_cond(&cond) {}
     explicit DebugConditionVariable(sync::ConditionVariable* cond) noexcept : m_cond(cond) {}
 
+    /// @brief 返回快照。
     sync::ConditionVariableDebugSnapshot Snapshot() const {
         if (m_cond == nullptr) {
             return {};
         }
         return m_cond->DebugSnapshotInternal();
     }
+    /// @brief 返回文本快照。
     sync::ConditionVariableDebugSnapshot Dump() const { return Snapshot(); }
+    /// @brief 返回等待者。
     std::size_t Waiters() const { return Snapshot().waiters; }
 
 private:
@@ -116,14 +120,18 @@ public:
     explicit DebugWaitGroup(sync::WaitGroup& group) noexcept : m_group(&group) {}
     explicit DebugWaitGroup(sync::WaitGroup* group) noexcept : m_group(group) {}
 
+    /// @brief 返回快照。
     sync::WaitGroupDebugSnapshot Snapshot() const {
         if (m_group == nullptr) {
             return {};
         }
         return m_group->DebugSnapshotInternal();
     }
+    /// @brief 返回文本快照。
     sync::WaitGroupDebugSnapshot Dump() const { return Snapshot(); }
+    /// @brief 返回数量。
     std::int64_t Count() const { return Snapshot().count; }
+    /// @brief 返回等待者。
     std::size_t Waiters() const { return Snapshot().waiters; }
 
 private:

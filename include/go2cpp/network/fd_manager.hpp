@@ -38,7 +38,9 @@ public:
     bool user_nonblock() const noexcept { return m_user_nonblock; }
     /// @brief 返回系统层当前是否非阻塞。
     bool system_nonblock() const noexcept { return m_system_nonblock; }
+    /// @brief 当前默认读超时；`Duration::max()` 表示无限。
     std::chrono::milliseconds recv_timeout() const noexcept { return m_recv_timeout; }
+    /// @brief 当前默认写超时；`Duration::max()` 表示无限。
     std::chrono::milliseconds send_timeout() const noexcept { return m_send_timeout; }
 
 private:

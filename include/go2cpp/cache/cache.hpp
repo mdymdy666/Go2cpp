@@ -180,8 +180,11 @@ public:
     /** @brief 清空所有条目并重置权重；累计统计保持不变。 */
     virtual void Clear() = 0;
 
+    /// @brief 返回大小。
     virtual std::size_t Size() const = 0;
+    /// @brief 返回容量上限。
     virtual std::size_t Capacity() const = 0;
+    /// @brief 返回权重。
     virtual std::size_t Weight() const = 0;
 
     /** @brief 累计统计 + 当前水位快照。 */
@@ -259,13 +262,16 @@ public:
         inner_->Clear();
     }
 
+    /// @brief 返回大小。
     std::size_t Size() const override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Size();
     }
 
+    /// @brief 返回容量上限。
     std::size_t Capacity() const override { return inner_->Capacity(); }
 
+    /// @brief 返回权重。
     std::size_t Weight() const override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Weight();
@@ -280,6 +286,7 @@ public:
     /// @brief 返回名称。
     const char* Name() const override { return inner_->Name(); }
 
+    /// @brief 返回文本描述。
     std::string Describe() const override {
         std::lock_guard<Lock> guard(mutex_);
         return inner_->Describe();

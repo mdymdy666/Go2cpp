@@ -88,9 +88,11 @@ class FecEncoder final {
     bool complete() const noexcept {
         return m_source_count == m_data_shards;
     }
+    /// @brief 返回数据分片数。
     std::uint16_t data_shards() const noexcept {
         return m_data_shards;
     }
+    /// @brief 返回校验分片数。
     std::uint16_t parity_shards() const noexcept {
         return m_parity_shards;
     }
@@ -150,9 +152,11 @@ class FecDecoder final {
     std::uint16_t shard_count() const noexcept {
         return m_shard_count;
     }
+    /// @brief 返回数据分片数。
     std::uint16_t data_shards() const noexcept {
         return m_data_shards;
     }
+    /// @brief 返回校验分片数。
     std::uint16_t parity_shards() const noexcept {
         return m_parity_shards;
     }
@@ -160,6 +164,7 @@ class FecDecoder final {
     FecKind kind() const noexcept {
         return m_kind;
     }
+    /// @brief 组内最大分片长度（未收齐时为已收分片的最大值）。
     std::size_t max_len() const noexcept {
         return m_max_len;
     }

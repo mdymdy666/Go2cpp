@@ -375,6 +375,7 @@ class TypedValue final : public Value {
 public:
     explicit TypedValue(std::shared_ptr<T> target) : m_target(std::move(target)) {}
 
+    /// @brief 写入字符串值。
     std::string String() const override { return detail::FormatValue(*m_target); }
 
     /// @brief 设置条目。
@@ -387,6 +388,7 @@ public:
         return true;
     }
 
+    /// @brief 返回类型。
     std::string Type() const override { return detail::TypeName(*m_target); }
 
     /// @brief 判断 BoolFlag 是否成立。

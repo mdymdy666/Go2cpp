@@ -85,6 +85,7 @@ class HttpTunnelClientTransport final : public ITransport {
     void Close() override;
     /// @brief 返回是否已关闭。
     bool closed() const override;
+    /// @brief 返回文本描述。
     std::string Describe() const override;
 
     /// @brief 已完成的 HTTP 交换次数。

@@ -316,19 +316,25 @@ public:
     Result<LeaseView> RenewLease(LeaseId lease, std::string_view owner) override;
     /// @brief 释放/关闭 Lease。
     Outcome ReleaseLease(LeaseId lease, std::string_view owner) override;
+    /// @brief 查询服务下所有未过期实例，按实例 id 字典序排序。
     std::vector<ServiceInstance> LookupService(std::string_view service) const override;
+    /// @brief 返回至少有一个存活实例的服务名，按字典序排序。
     std::vector<std::string> ListServices() const override;
     /// @brief 申请分布式锁，返回锁租约视图。
     Result<LeaseView> AcquireLock(std::string_view key, std::string_view owner,
                                   Duration ttl) override;
+    /// @brief 查询 key 当前的有效持有者；未持有返回 `std::nullopt`。
     std::optional<LockInfo> QueryLock(std::string_view key) const override;
+    /// @brief 列出所有有效锁，按 key 字典序排序。
     std::vector<LockInfo> ListLocks() const override;
     /// @brief 加入选主过程，返回成为候选后的租约视图。
     Result<LeaseView> JoinElection(std::string_view election, std::string_view candidate,
                                    Duration ttl) override;
     /// @brief 读取/查找 Election。
     ElectionState QueryElection(std::string_view election) const override;
+    /// @brief 列出所有选举名（含暂时无候选者的历史 election），按字典序排序。
     std::vector<std::string> ListElections() const override;
+    /// @brief 立即执行一轮过期清扫，返回本轮剔除的租约数（测试/运维用）。
     std::size_t SweepExpired() override;
     /// @brief 返回统计快照。
     CoordinatorStats Stats() const override;

@@ -64,9 +64,11 @@ enum class Status : int { Continue = 100, SwitchingProtocols = 101, OK = 200, Cr
                           Conflict = 409, PayloadTooLarge = 413, RangeNotSatisfiable = 416,
                           InternalError = 500, NotImplemented = 501, BadGateway = 502,
                           ServiceUnavailable = 503, GatewayTimeout = 504 };
+/// @brief 返回方法名。
 std::string method_name(Method method);
 /// @brief 把 HTTP 方法名字符串解析为 Method 枚举，未知值返回 Method::Unknown。
 Method parse_method(std::string_view value);
+/// @brief 返回状态文本。
 std::string status_text(Status status);
 
 /**
@@ -92,8 +94,11 @@ public:
     bool erase(std::string_view name);
     /// @brief 判断键是否存在。
     bool has(std::string_view name) const;
+    /// @brief 获取。
     std::string get(std::string_view name, std::string_view fallback = {}) const;
+    /// @brief 返回该名字对应的值列表。
     std::vector<std::string> values(std::string_view name) const;
+    /// @brief 全部条目（只读，顺序稳定）。
     const std::vector<Entry>& entries() const noexcept { return m_entries; }
     /// @brief 清空内容。
     void clear() noexcept { m_entries.clear(); }
@@ -138,6 +143,7 @@ public:
     /// 是否应在本次消息后关闭连接；Parser 依据 Connection 头设置。
     bool close{false};
 
+    /// @brief 目标路径。
     std::string path() const;
     /// 路径视图（截到 '?' 之前）：指向 target，生命周期与 Request 相同。
     /// 路由匹配用它可避免每个候选路由都分配一次 std::string。
@@ -146,10 +152,13 @@ public:
         return pos == std::string::npos ? std::string_view(target)
                                         : std::string_view(target.data(), pos);
     }
+    /// @brief 返回查询参数。
     std::string query() const;
     /// @brief 向请求添加一个 Cookie。
     void add_cookie(std::string name, std::string value);
+    /// @brief 返回路径部分。
     std::string path_value(std::string_view name) const;
+    /// @brief 返回文本表示。
     std::string to_string() const;
 };
 
@@ -203,10 +212,12 @@ public:
 
     /// 是否携带文件体；`Server` 的发送路径据此选择 sendfile 或普通 write。
     bool has_file() const noexcept { return static_cast<bool>(file); }
+    /// @brief 设置Cookie。
     void set_cookie(std::string name, std::string value,
                     std::string attributes = {});
     /// @brief 把响应标记为重定向到指定位置。
     void redirect(std::string location, Status code = Status::Found);
+    /// @brief 返回文本表示。
     std::string to_string(bool head_request = false) const;
 };
 
@@ -234,6 +245,7 @@ struct ParseResult {
     ParseState state{ParseState::NeedMore};
     std::size_t consumed{0};
     std::string error;
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return state != ParseState::Error; }
 };
 
@@ -391,6 +403,7 @@ bool parse_http_version(std::string_view value, int& major, int& minor);
  */
 bool parse_http_time(std::string_view value, std::chrono::system_clock::time_point& output);
 using QueryValues = std::map<std::string, std::vector<std::string>>;
+/// @brief 编码查询参数。
 std::string encode_query(const QueryValues& values);
 /// @brief 把 `a=1&b=2` 形式的查询串解析为键到多值的映射；格式非法返回 false。
 bool decode_query(std::string_view value, QueryValues& output);
@@ -438,6 +451,7 @@ public:
     /// @brief 发起 POST 请求。
     Result post(const std::string& url, std::string body,
                 std::string content_type = "application/octet-stream");
+    /// @brief 当前默认超时。
     std::chrono::milliseconds timeout() const noexcept { return m_timeout; }
 
 private:
@@ -475,6 +489,7 @@ class ResponseWriter final {
 public:
     explicit ResponseWriter(net::Socket::Ptr socket,
                             std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+    /// @brief 启动。
     bool start(Response response = {});
     /// @brief 写入字节；返回实际字节数或负数错误。
     bool write(std::string_view chunk);
@@ -506,6 +521,7 @@ Result Head(const std::string& url, std::chrono::milliseconds timeout = std::chr
 Result Post(const std::string& url, std::string body,
             std::string content_type = "application/octet-stream",
             std::chrono::milliseconds timeout = std::chrono::seconds(30));
+/// @brief 新建请求。
 Request NewRequest(Method method, std::string target, std::string body = {});
 
 using Handler = std::function<Response(const Request&)>;
@@ -562,6 +578,7 @@ public:
     const Handler* match(Method method, std::string_view path,
                          RouteParams* params = nullptr) const;
 
+    /// @brief 返回大小。
     std::size_t size() const noexcept;
     /// @brief 返回是否为空。
     bool empty() const noexcept;

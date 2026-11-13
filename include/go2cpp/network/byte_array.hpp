@@ -56,11 +56,15 @@ enum class ByteOrder { Little, Big };
 class ByteArray final {
 public:
     explicit ByteArray(std::size_t base_size = 4096);
+    /// @brief 当前位置。
     std::size_t position() const noexcept { return m_position; }
     /// @brief 设置读写位置。
     void set_position(std::size_t position);
+    /// @brief 返回大小。
     std::size_t size() const noexcept { return m_data.size(); }
+    /// @brief 返回容量上限。
     std::size_t capacity() const noexcept { return m_data.capacity(); }
+    /// @brief 返回便于阅读的大小文本。
     std::size_t readable_size() const noexcept;
     /// @brief 清空缓冲并复位读写位置。
     void clear() noexcept;
@@ -73,8 +77,11 @@ public:
 
     /// @brief 写入原始字节；容量不足时自动扩容。
     void write(const void* data, std::size_t length);
+    /// @brief 读取。
     std::size_t read(void* data, std::size_t length);
+    /// @brief 返回文本表示。
     std::string to_string() const;
+    /// @brief 返回十六进制文本。
     std::string to_hex_string() const;
 
     /// @brief 按当前字节序写入 8 位无符号整数。
@@ -115,9 +122,13 @@ public:
     void write_string_vint(const std::string& value);
     /// @brief 写入不带长度前缀的字符串。
     void write_string_without_length(const std::string& value);
+    /// @brief 读取字符串。
     std::string read_string_f16();
+    /// @brief 读取字符串。
     std::string read_string_f32();
+    /// @brief 读取字符串。
     std::string read_string_vint();
+    /// @brief 读取字符串。
     std::string read_string_without_length(std::size_t length);
     /// @brief 写入 protobuf 风格变长无符号整数（32 位）。
     void write_varuint32(std::uint32_t value);
@@ -129,7 +140,9 @@ public:
      * 对应 `read_varuint64()` 必须按同样规则循环解码。
      */
     void write_varuint64(std::uint64_t value);
+    /// @brief 读取变长无符号整数（32 位）。
     std::uint32_t read_varuint32();
+    /// @brief 读取变长无符号整数（64 位）。
     std::uint64_t read_varuint64();
     /// @brief 写入 zigzag 变长有符号整数。
     void write_varint32(std::int32_t value);
@@ -141,7 +154,9 @@ public:
      * 这样绝对值小的负数也只占 1 字节。
      */
     void write_varint64(std::int64_t value);
+    /// @brief 读取变长有符号整数（32 位）。
     std::int32_t read_varint32();
+    /// @brief 读取变长有符号整数（64 位）。
     std::int64_t read_varint64();
 
     /** @brief 返回从 position 开始的只读 iovec，最多 max_count 段。 */

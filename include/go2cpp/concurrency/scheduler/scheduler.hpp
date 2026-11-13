@@ -642,6 +642,7 @@ public:
     // 普通 C++ 异常导致的失败是可观察终态，不会静默当作正常完成。
     /// @brief 返回是否处于失败态。
     bool failed() const noexcept;
+    /// @brief 返回任务失败时的异常指针；未失败为空。
     std::exception_ptr failure() const;
     /// @brief 若任务以异常失败，则重新抛出该异常。
     void rethrow_failure() const;
@@ -667,6 +668,7 @@ public:
     TaskClassId TaskClass() const noexcept { return task_class(); }
     /// @brief 返回是否处于失败态。
     bool Failed() const noexcept { return failed(); }
+    /// @brief 返回任务失败时的异常指针；未失败为空。
     std::exception_ptr Failure() const { return failure(); }
     /// @brief 若任务以异常失败，则重新抛出该异常。
     void RethrowFailure() const { rethrow_failure(); }
@@ -1113,7 +1115,9 @@ public:
     /// @brief 返回观察者。
     SchedulerObserverPtr Observer() const noexcept { return observer(); }
 
+    /// @brief 创建并登记任务（不立即执行）。
     std::shared_ptr<Task> spawn(Task::Function function);
+    /// @brief 创建并登记带选项的任务（不立即执行）。
     std::shared_ptr<Task> spawn(Task::Function function, TaskOptions options);
     /**
      * @brief 在绝对时间提交一个 Fiber 任务。
@@ -1133,6 +1137,7 @@ public:
     core::Timer schedule_every(std::chrono::steady_clock::duration period,
                                Task::Function function,
                                core::TimerOptions options = {});
+    /// @brief 创建并登记任务（spawn 的别名）。
     std::shared_ptr<Task> go(Task::Function function) { return spawn(std::move(function)); }
     /// @brief 入队。
     bool enqueue(const std::shared_ptr<Task>& task);
@@ -1203,31 +1208,38 @@ public:
     /// @brief 请求取消。
     bool cancel(const std::shared_ptr<Task>& task);
 
+    /// @brief 在指定绝对时刻调度一次。
     core::Timer ScheduleAt(std::chrono::steady_clock::time_point deadline,
                             Task::Function function) {
         return schedule_at(deadline, std::move(function));
     }
+    /// @brief 延迟指定时长后调度一次。
     core::Timer ScheduleAfter(std::chrono::steady_clock::duration delay,
                               Task::Function function) {
         return schedule_after(delay, std::move(function));
     }
+    /// @brief 按固定周期重复调度。
     core::Timer ScheduleEvery(std::chrono::steady_clock::duration period,
                               Task::Function function,
                               core::TimerOptions options = {}) {
         return schedule_every(period, std::move(function), options);
     }
 
+    /// @brief 创建并登记任务（spawn 的别名）。
     std::shared_ptr<Task> Spawn(Task::Function function) {
         return spawn(std::move(function));
     }
+    /// @brief 创建并登记任务（spawn 的别名）。
     std::shared_ptr<Task> Go(Task::Function function) {
         return spawn(std::move(function));
     }
     /// @brief 入队。
     bool Enqueue(const std::shared_ptr<Task>& task) { return enqueue(task); }
+    /// @brief 把已构造的任务加入调度器。
     std::shared_ptr<Task> Add(const std::shared_ptr<Task>& task) {
         return add(task);
     }
+    /// @brief 用回调创建任务并加入调度器。
     std::shared_ptr<Task> Add(Task::Function function) {
         return add(std::move(function));
     }
@@ -1253,17 +1265,27 @@ public:
     /** @brief 返回当前生效的唤醒投递策略。 */
     WakePolicy wake_policy() const noexcept;
 
+    /// @brief 返回处理器（P）数量。
     std::size_t processor_count() const noexcept;
+    /// @brief 返回工作线程数量。
     std::size_t worker_count() const noexcept;
+    /// @brief 返回当前可运行任务数。
     std::size_t runnable_count() const noexcept;
+    /// @brief 返回全局可运行任务数。
     std::size_t global_runnable_count() const noexcept;
+    /// @brief 返回处理器（P）数量。
     std::size_t ProcessorCount() const noexcept { return processor_count(); }
+    /// @brief 返回工作线程数量。
     std::size_t WorkerCount() const noexcept { return worker_count(); }
+    /// @brief 返回当前可运行任务数。
     std::size_t RunnableCount() const noexcept { return runnable_count(); }
+    /// @brief 返回全局可运行任务数。
     std::size_t GlobalRunnableCount() const noexcept {
         return global_runnable_count();
     }
+    /// @brief 返回各处理器的状态快照。
     std::vector<ProcessorSnapshot> processors() const;
+    /// @brief 返回各 M（machine）的本地队列快照。
     std::vector<MachineSnapshot> machines() const;
     /**
      * @brief 枚举当前仍在注册表里的全部 G（只读快照）。
@@ -1330,6 +1352,7 @@ public:
     SchedulerMetrics metrics() const noexcept;
     /// @brief 返回系统监控线程是否正在运行。
     bool SysmonRunning() const noexcept { return sysmon_running(); }
+    /// @brief 返回系统监控（sysmon）已执行的轮数。
     std::uint64_t SysmonPassCount() const noexcept {
         return sysmon_pass_count();
     }

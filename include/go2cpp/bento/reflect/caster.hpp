@@ -171,6 +171,7 @@ inline bool ParseBool(std::string_view text, bool& out) noexcept {
 
 /// @brief `std::string_view -> int` 的严格转换器。
 struct StringToInt {
+    /// @brief 把字符串转换为整数。
     bool operator()(std::string_view from, int& to) const noexcept {
         return detail::ParseInt(from, to);
     }
@@ -178,6 +179,7 @@ struct StringToInt {
 
 /// @brief `std::string_view -> double` 的严格转换器。
 struct StringToDouble {
+    /// @brief 把字符串转换为浮点数。
     bool operator()(std::string_view from, double& to) const noexcept {
         return detail::ParseDouble(from, to);
     }
@@ -185,6 +187,7 @@ struct StringToDouble {
 
 /// @brief `std::string_view -> bool` 的严格转换器。
 struct StringToBool {
+    /// @brief 把字符串转换为布尔值。
     bool operator()(std::string_view from, bool& to) const noexcept {
         return detail::ParseBool(from, to);
     }
@@ -192,6 +195,7 @@ struct StringToBool {
 
 /// @brief `std::string_view -> std::string`：原样复制（空串合法）。
 struct StringToString {
+    /// @brief 把字符串原样返回。
     bool operator()(std::string_view from, std::string& to) const {
         to.assign(from);
         return true;

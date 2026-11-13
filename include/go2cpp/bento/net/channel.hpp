@@ -129,9 +129,11 @@ class RttEstimator final {
     bool has_sample() const noexcept {
         return m_has_sample;
     }
+    /// @brief 返回平滑RTT（毫秒）。
     std::uint32_t smoothed_rtt_ms() const noexcept {
         return m_srtt_ms;
     }
+    /// @brief 返回RTT 偏差（毫秒）。
     std::uint32_t rttvar_ms() const noexcept {
         return m_rttvar_ms;
     }
@@ -217,6 +219,7 @@ class StreamReassembler final {
     const Stats& stats() const noexcept {
         return m_stats;
     }
+    /// @brief 是否活跃。
     std::size_t active() const noexcept {
         return m_active.size();
     }
@@ -502,18 +505,23 @@ class ReliableChannel final {
     ///          调用方给的 timeout_ms。
     std::uint64_t NextTimerDeadlineMs() const noexcept;
 
+    /// @brief 返回通道标识。
     std::uint8_t channel_id() const noexcept {
         return m_channel_id;
     }
+    /// @brief 返回下一个接收序号。
     std::uint32_t next_rx_seq() const noexcept {
         return m_next_rx_seq;
     }
+    /// @brief 返回下一个发送序号。
     std::uint32_t next_tx_seq() const noexcept {
         return m_next_tx_seq;
     }
+    /// @brief 返回在途。
     std::size_t inflight() const noexcept {
         return m_inflight.size();
     }
+    /// @brief 返回未发送。
     std::size_t unsent() const noexcept {
         return m_unsent.size();
     }
@@ -762,9 +770,11 @@ class UnreliableChannel final {
     ///        已被屏障越过的帧（它们不再允许交付）。
     void OnBarrier(std::uint32_t barrier_seq) noexcept;
 
+    /// @brief 返回已应用序号。
     std::uint32_t applied_seq() const noexcept {
         return m_applied_seq;
     }
+    /// @brief 返回通道标识。
     std::uint8_t channel_id() const noexcept {
         return m_channel_id;
     }
@@ -776,6 +786,7 @@ class UnreliableChannel final {
     const Config& config() const noexcept {
         return m_config;
     }
+    /// @brief 返回重排待处理。
     std::size_t reorder_pending() const noexcept {
         return m_reorder.size();
     }
@@ -879,9 +890,11 @@ class VideoChannel final {
     const Stats& stats() const noexcept {
         return m_stats;
     }
+    /// @brief 返回已交付帧标识。
     std::uint32_t delivered_frame_id() const noexcept {
         return m_delivered_frame_id;
     }
+    /// @brief 返回FEC组大小。
     std::uint16_t fec_group_size() const noexcept {
         return m_config.fec_group_size;
     }

@@ -176,8 +176,11 @@ public:
      */
     void SetMaxSize(std::size_t max_size) noexcept;
 
+    /// @brief 返回最大大小。
     std::size_t MaxSize() const noexcept { return m_max_size; }
+    /// @brief 返回大小。
     std::size_t Size() const noexcept { return m_size; }
+    /// @brief 返回数量。
     std::size_t Count() const noexcept { return m_entries.size(); }
     /** @brief 清空（用于连接重建）。 */
     void Clear() noexcept;

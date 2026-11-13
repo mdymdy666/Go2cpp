@@ -362,6 +362,7 @@ public:
 
     /// @brief 返回是否处于失败态。
     bool failed() const noexcept { return m_failed; }
+    /// @brief 返回错误。
     const std::string& error() const noexcept { return m_error; }
     /// @brief 复位到初始状态。
     void Reset() {

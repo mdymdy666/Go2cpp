@@ -277,6 +277,7 @@ public:
 
     /// 是否还有活跃进程。
     bool active() const;
+    /// @brief 返回活跃数量。
     std::size_t active_count() const;
 
     /// 快照；id 不存在返回 nullopt。
@@ -284,6 +285,7 @@ public:
 
     /// 已收集的输出（可能被 `max_output_bytes` 截断）。
     std::string CollectedStdout(ManagedId id) const;
+    /// @brief 返回已收集的标准错误。
     std::string CollectedStderr(ManagedId id) const;
 
     /**

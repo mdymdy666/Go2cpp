@@ -544,6 +544,7 @@ namespace go2cpp
         // 显式回滚会取消 child Context，并按 LIFO 执行全部剩余动作。
         // 已经完成回滚时重复调用仍返回 true；已提交则返回 false。
         bool Rollback(ErrorPtr cause = {}) noexcept;
+        /// @brief 回滚本次提交。
         bool rollback(ErrorPtr cause = {}) noexcept
         {
             return Rollback(std::move(cause));
@@ -623,6 +624,7 @@ namespace go2cpp
         bool rolled_back() const noexcept;
         /// @brief 返回是否发生过失败。
         bool had_failure() const noexcept;
+        /// @brief 返回任务失败时的异常指针；未失败为空。
         std::exception_ptr failure() const noexcept;
 
         // 与 child Context 的 Done 分离：该信号表示 commit 或完整 rollback

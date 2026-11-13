@@ -246,8 +246,11 @@ public:
         weight_ = 0;
     }
 
+    /// @brief 返回大小。
     std::size_t Size() const override { return index_.size(); }
+    /// @brief 返回容量上限。
     std::size_t Capacity() const override { return capacity_; }
+    /// @brief 返回权重。
     std::size_t Weight() const override { return weight_; }
 
     /// @brief 返回统计快照。
@@ -263,6 +266,7 @@ public:
     /// @brief 返回名称。
     const char* Name() const override { return "2Q"; }
 
+    /// @brief 返回文本描述。
     std::string Describe() const override {
         return "2Q{capacity=" + std::to_string(capacity_) +
                ", a1in=" + std::to_string(a1in_.size()) +

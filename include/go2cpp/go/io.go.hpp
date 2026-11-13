@@ -152,6 +152,7 @@ public:
         return {result.n, result.err};
     }
 
+    /// @brief 返回连接。
     const ::go2cpp::go::net::ConnPtr& Conn() const noexcept { return m_conn; }
 
 private:
@@ -175,6 +176,7 @@ public:
         return {result.n, result.err};
     }
 
+    /// @brief 返回连接。
     const ::go2cpp::go::net::ConnPtr& Conn() const noexcept { return m_conn; }
 
 private:

@@ -256,6 +256,7 @@ class ReplayWindow final {
     bool initialized() const noexcept {
         return m_initialized;
     }
+    /// @brief 返回最高值。
     std::uint32_t highest() const noexcept {
         return m_highest;
     }

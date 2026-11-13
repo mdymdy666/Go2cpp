@@ -88,6 +88,7 @@ class BentoLinkTransport final : public ITransport {
     void Close() override;
     /// @brief 返回是否已关闭。
     bool closed() const override;
+    /// @brief 返回文本描述。
     std::string Describe() const override;
 
     /// @brief 接收队列里未读字节数。

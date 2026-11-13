@@ -194,13 +194,17 @@ public:
         return accepted;
     }
 
+    /// @brief 返回容量上限。
     std::size_t Capacity() const noexcept { return m_capacity; }
+    /// @brief 返回大小。
     std::size_t Size() const noexcept {
         const std::size_t head = m_head.load(std::memory_order_acquire);
         const std::size_t tail = m_tail.load(std::memory_order_acquire);
         return head >= tail ? head - tail : m_slots.size() - tail + head;
     }
+    /// @brief 返回已推送数量。
     std::uint64_t Pushed() const noexcept { return m_pushed.load(std::memory_order_relaxed); }
+    /// @brief 返回已丢弃。
     std::uint64_t Dropped() const noexcept { return m_dropped.load(std::memory_order_relaxed); }
 
     /// @brief 清空内容。
@@ -328,11 +332,14 @@ public:
         const_cast<DebugEventCollector*>(this)->FlushStaging();
         return m_buffer.Size();
     }
+    /// @brief 返回容量上限。
     std::size_t Capacity() const noexcept { return m_buffer.Capacity(); }
+    /// @brief 返回已捕获数量。
     std::uint64_t Captured() const {
         const_cast<DebugEventCollector*>(this)->FlushStaging();
         return m_buffer.Pushed();
     }
+    /// @brief 返回已丢弃。
     std::uint64_t Dropped() const {
         const_cast<DebugEventCollector*>(this)->FlushStaging();
         return m_buffer.Dropped();
@@ -359,6 +366,7 @@ public:
         return out;
     }
 
+    /// @brief 导出为文本。
     std::string DumpText(std::size_t max = 0) const {
         const auto events = Peek(max);
         std::string out;
@@ -388,6 +396,7 @@ public:
         return out;
     }
 
+    /// @brief 导出为 INI 文本。
     std::string DumpIni(std::size_t max = 0) const {
         const auto events = Peek(max);
         std::string out;
@@ -411,6 +420,7 @@ public:
         return out;
     }
 
+    /// @brief 导出为 JSON 文本。
     std::string DumpJson(std::size_t max = 0) const {
         const auto events = Peek(max);
         std::string out;

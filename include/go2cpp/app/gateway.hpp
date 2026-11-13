@@ -259,6 +259,7 @@ public:
 
     /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_ok; }
+    /// @brief 返回错误。
     const std::string& error() const noexcept { return m_error; }
 
 private:

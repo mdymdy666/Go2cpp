@@ -38,8 +38,10 @@ public:
 
     /// @brief 返回是否可用。
     bool available() const override;
+    /// @brief 返回原因。
     std::string reason() const override;
 
+    /// @brief 已产生的有效 delta 数。
     std::uint64_t sample_count() const noexcept;
     /// @brief 记录一次程序开销。
     void ProgramCost(std::uint64_t* run_time_ns, std::uint64_t* run_cnt) const;

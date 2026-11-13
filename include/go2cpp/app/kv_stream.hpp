@@ -120,6 +120,7 @@ class KvProducer final : public FrameProducer {
     bool Produce(std::uint32_t max_payload, Frame* out) override;
     /// @brief 返回是否已完成。
     bool done() const override { return m_done; }
+    /// @brief 已生产的字节数（统计用）。
     std::uint64_t produced_bytes() const override { return m_produced_bytes; }
 
     /// @brief 实际选择的模式。

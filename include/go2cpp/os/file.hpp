@@ -218,6 +218,7 @@ struct FileStatus final {
 
     /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return code == OsError::kOk; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 };
 

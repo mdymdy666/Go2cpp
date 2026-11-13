@@ -255,6 +255,7 @@ class FastSpscChannel final {
   FastSpscChannel(const FastSpscChannel&) = delete;
   FastSpscChannel& operator=(const FastSpscChannel&) = delete;
 
+  /// @brief 返回环形缓冲容量（编译期常量）。
   static constexpr std::size_t Capacity() noexcept { return Cap; }
 
   /** @brief 非阻塞发送（仅生产者调用）。 */
@@ -399,6 +400,7 @@ class FastSpscChannel final {
     return m_closed.load(std::memory_order_acquire);
   }
 
+  /// @brief 返回当前队列中的元素数。
   std::size_t Len() const noexcept {
     const std::size_t head = m_head.load(std::memory_order_acquire);
     const std::size_t tail = m_tail.load(std::memory_order_acquire);
@@ -587,6 +589,7 @@ class FastChannel final {
   FastChannel(const FastChannel&) = delete;
   FastChannel& operator=(const FastChannel&) = delete;
 
+  /// @brief 返回环形缓冲容量（编译期常量）。
   static constexpr std::size_t Capacity() noexcept { return Cap; }
 
   /** @brief 非阻塞发送；满时返回 `kWouldBlock`，关闭后返回 `kClosed`。 */
@@ -757,6 +760,7 @@ class FastChannel final {
     return m_closed.load(std::memory_order_acquire);
   }
 
+  /// @brief 返回当前队列中的元素数。
   std::size_t Len() const noexcept {
     if constexpr (Cap == 0) {
       return 0;
@@ -1206,6 +1210,7 @@ class FastChannelLock {
   FastChannelLock(const FastChannelLock&) = delete;
   FastChannelLock& operator=(const FastChannelLock&) = delete;
 
+  /// @brief 返回环形缓冲容量（编译期常量）。
   static constexpr std::size_t Capacity() noexcept { return Cap; }
 
   /// @brief 尝试 Send；失败返回 false。
@@ -1415,6 +1420,7 @@ class FastChannelLock {
     return m_closed.load(std::memory_order_acquire);
   }
 
+  /// @brief 返回当前队列元素数（加锁读取）。
   std::size_t Len() {
     std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
     return m_count;
@@ -1618,8 +1624,10 @@ class FastChannel<T, 1> final : public FastChannelLock<T, 1> {
   FastChannel(const FastChannel&) = delete;
   FastChannel& operator=(const FastChannel&) = delete;
 
+  /// @brief 返回固定容量 1。
   static constexpr std::size_t Capacity() noexcept { return 1; }
 
+  /// @brief 返回当前队列元素数。
   std::size_t Len() const noexcept {
     return const_cast<Base*>(static_cast<const Base*>(this))->Len();
   }

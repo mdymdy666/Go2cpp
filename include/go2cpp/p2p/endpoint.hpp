@@ -133,6 +133,7 @@ private:
 };
 
 struct EndpointHash {
+    /// @brief 计算哈希值。
     std::size_t operator()(const Endpoint& endpoint) const noexcept { return endpoint.Hash(); }
 };
 

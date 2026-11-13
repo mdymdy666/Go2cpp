@@ -274,6 +274,7 @@ struct go2cpp::reflect::FieldList<go2cpp::config::SoArtifactIdentity> {
     static constexpr go2cpp::reflect::TypeId kId = 200;
     static constexpr const char* kName = "SoArtifactIdentity";
 
+    /// @brief 返回字段列表。
     static const go2cpp::reflect::FieldDescriptor* Fields(std::size_t& count) {
         static const go2cpp::reflect::FieldDescriptor fields[] = {
             GO2CPP_REFLECT_FIELD(go2cpp::config::SoArtifactIdentity, group),

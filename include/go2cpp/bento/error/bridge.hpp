@@ -223,6 +223,7 @@ class BentoAdapter final : public Error {
         }
     }
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override {
         return m_inner ? m_inner->Message() : std::string();
     }
@@ -235,14 +236,17 @@ class BentoAdapter final : public Error {
         return ToBentoCode(m_inner->Code());
     }
 
+    /// @brief 运行期类型名；由 `BENTO_ERROR_CLASS` 或手写实现提供。
     std::string_view TypeName() const noexcept override {
         return m_inner ? m_inner->TypeName() : std::string_view("bento.Error");
     }
 
+    /// @brief 返回父类型名。
     std::string_view ParentTypeName() const noexcept override {
         return m_inner ? m_inner->ParentTypeName() : std::string_view();
     }
 
+    /// @brief 返回继承深度。
     std::uint8_t InheritanceDepth() const noexcept override {
         return m_inner ? m_inner->InheritanceDepth() : std::uint8_t{0};
     }
@@ -252,6 +256,7 @@ class BentoAdapter final : public Error {
         return m_inner ? m_inner->IsWrapping() : false;
     }
 
+    /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override {
         if (level != 0) {
             return m_causes;

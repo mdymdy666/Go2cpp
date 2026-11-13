@@ -127,6 +127,7 @@ public:
     explicit StreamStateMachine(std::uint32_t stream_id) noexcept
         : m_stream_id(stream_id) {}
 
+    /// @brief 返回标识。
     std::uint32_t id() const noexcept { return m_stream_id; }
     /// @brief 返回当前状态。
     StreamState state() const noexcept { return m_state; }

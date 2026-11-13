@@ -126,7 +126,9 @@ public:
     bool running() const noexcept {
         return m_running.load(std::memory_order_acquire);
     }
+    /// @brief 目标路径。
     std::string path() const;
+    /// @brief 返回最近一次错误码。
     std::string last_error() const;
 
     /// 注册/覆盖组件（线程安全）。name 为空或 provider 为空返回 false。

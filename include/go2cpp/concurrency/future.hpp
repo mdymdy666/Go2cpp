@@ -926,6 +926,7 @@ struct FutureResult {
     }
     /// @brief 返回就绪值的只读指针；未就绪时为 nullptr。
     const T* Value() const noexcept { return value.get(); }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 
     // 只在 T 可复制时提供便捷复制；移动类型请使用 Value() 指针或
@@ -966,6 +967,7 @@ struct FutureResult<void> {
         return status == FutureStatus::kCancelled ||
                status == FutureStatus::kDeadlineExceeded;
     }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 };
 
@@ -1082,6 +1084,7 @@ public:
     bool set_exception(std::exception_ptr exception) {
         return SetException(std::move(exception));
     }
+    /// @brief 取消。
     bool cancel(ErrorPtr error = {}) { return Cancel(std::move(error)); }
 
 private:
@@ -1271,9 +1274,11 @@ public:
         ThrowResult(result.status, result.error, result.exception);
     }
 
+    /// @brief 获取。
     FutureResult<T> get(const ContextPtr& context = {}) const {
         return GetResult(context);
     }
+    /// @brief 在超时内等待结果。
     FutureResult<T> get_for(ContextDuration timeout,
                             const ContextPtr& context = {}) const {
         return GetResultFor(timeout, context);

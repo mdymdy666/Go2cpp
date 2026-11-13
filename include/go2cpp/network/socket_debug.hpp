@@ -190,14 +190,17 @@ public:
 
     /// @brief 返回当前统计快照。
     static SocketStats Snapshot(SocketHandle) noexcept { return {}; }
+    /// @brief 取某 fd 最近的事件（按 seq/时间升序）。
     static std::vector<SocketEvent> Events(SocketHandle, std::size_t = 0) { return {}; }
     /// @brief 把统计转储到输出流。
     static void DumpTo(std::string& out) {
         out.assign("socket_debug: unavailable (GO2CPP_DEBUG_SOCKET=OFF)\n");
     }
+    /// @brief `DumpTo` 的返回值版本，便于测试与日志直接使用。
     static std::string DumpToString() {
         return "socket_debug: unavailable (GO2CPP_DEBUG_SOCKET=OFF)\n";
     }
+    /// @brief 当前活条目数量（不含归档）。
     static std::size_t TrackedCount() noexcept { return 0; }
     /// @brief 重置统计计数。
     static void Reset() noexcept {}

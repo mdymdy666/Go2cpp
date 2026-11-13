@@ -301,8 +301,11 @@ class PairingSession final {
     PairingError error() const noexcept { return m_error; }
     /// @brief 返回本端角色。
     PairingRole role() const noexcept { return m_role; }
+    /// @brief 返回键哈希。
     std::uint64_t key_hash() const noexcept { return m_key_hash; }
+    /// @brief 返回随机数。
     std::uint64_t nonce() const noexcept { return m_nonce; }
+    /// @brief 返回配对标识。
     std::uint32_t pair_id() const noexcept { return m_pair_id; }
     /// @brief 是否已有挂起等待 Response 的 CONNECT（服务端）。
     bool HasPendingConnect() const noexcept { return m_has_pending_connect; }

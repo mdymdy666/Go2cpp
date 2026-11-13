@@ -335,7 +335,9 @@ public:
 
     /// @brief 是否非全 0。
     constexpr bool IsValid() const noexcept { return m_high != 0 || m_low != 0; }
+    /// @brief 返回高 64 位。
     constexpr std::uint64_t high() const noexcept { return m_high; }
+    /// @brief 返回低 64 位。
     constexpr std::uint64_t low() const noexcept { return m_low; }
 
     /// @brief 32 个小写十六进制字符；无效 id 输出全 0。
@@ -426,6 +428,7 @@ public:
 
     /// @brief 是否非 0。
     constexpr bool IsValid() const noexcept { return m_value != 0; }
+    /// @brief 返回值。
     constexpr std::uint64_t value() const noexcept { return m_value; }
 
     /// @brief 16 个小写十六进制字符；无效 id 输出全 0。

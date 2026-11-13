@@ -86,7 +86,9 @@ public:
     LeaseId lease() const;
     /// @brief 本次授予的 fencing token（严格单调递增，永不复用）。
     std::uint64_t fencing_token() const;
+    /// @brief 当前 key。
     const std::string &key() const;
+    /// @brief 返回持有者。
     const std::string &owner() const;
     /// @brief 返回租约剩余时间。
     Duration remaining() const;

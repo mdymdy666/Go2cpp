@@ -170,7 +170,9 @@ class SfuRouter {
     SfuStatus RemoveRoom(const SfuRoomId& room);
     /// @brief 判断 Room 是否成立。
     bool HasRoom(const SfuRoomId& room) const;
+    /// @brief 返回房间数量。
     std::size_t room_count() const noexcept;
+    /// @brief 返回房间。
     std::vector<SfuRoomId> rooms() const;
 
     // --- 参与者 ---
@@ -180,7 +182,9 @@ class SfuRouter {
     SfuStatus Leave(const SfuRoomId& room, SfuPeerId peer);
     /// @brief 判断 Peer 是否成立。
     bool HasPeer(const SfuRoomId& room, SfuPeerId peer) const;
+    /// @brief 已连接 peer 数。
     std::size_t peer_count(const SfuRoomId& room) const;
+    /// @brief 返回该房间的对端列表。
     std::vector<SfuPeerId> peers(const SfuRoomId& room) const;
 
     // --- 发布 ---
@@ -190,7 +194,9 @@ class SfuRouter {
     SfuStatus Unpublish(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream);
     /// @brief 判断 Stream 是否成立。
     bool HasStream(const SfuRoomId& room, SfuPeerId publisher, SfuStreamId stream) const;
+    /// @brief 流表中全部流数量（含待清理的 closed 流）。
     std::size_t stream_count(const SfuRoomId& room) const;
+    /// @brief 全部流（含已关闭但尚未清理的）。
     std::vector<SfuStreamId> streams(const SfuRoomId& room, SfuPeerId publisher) const;
     /// @brief 返回流统计。
     SfuStreamStats stream_stats(const SfuRoomId& room, SfuPeerId publisher,
@@ -203,8 +209,11 @@ class SfuRouter {
     /// @brief 取消订阅。
     SfuStatus Unsubscribe(const SfuRoomId& room, SfuPeerId subscriber, SfuPeerId publisher,
                           SfuStreamId stream);
+    /// @brief 返回订阅数量。
     std::size_t subscription_count(const SfuRoomId& room) const;
+    /// @brief 返回订阅数量。
     std::size_t subscription_count(const SfuRoomId& room, SfuPeerId subscriber) const;
+    /// @brief 返回订阅者数量。
     std::size_t subscriber_count(const SfuRoomId& room, SfuPeerId publisher,
                                  SfuStreamId stream) const;
 
@@ -255,6 +264,7 @@ class SfuPublisher {
     /// @brief 经 `VideoChannel` 分片后转发；语义同 `VideoChannel::SendFrame`。
     bool SendFrame(std::uint32_t frame_id, bool key, const std::uint8_t* data, std::size_t bytes);
 
+    /// @brief 返回通道统计。
     const go2cpp::bento::VideoChannel::Stats& channel_stats() const noexcept;
 
     /// @brief 已调用 SendFrame 且未超过分片上限的帧数。
@@ -288,6 +298,7 @@ class SfuSubscriber {
     /// @brief 驱动重组超时清理（缺片 1s 后丢弃，同 VideoChannel）。
     void OnTimer(std::uint64_t now_ms);
 
+    /// @brief 返回通道统计。
     const go2cpp::bento::VideoChannel::Stats& channel_stats() const noexcept;
 
     /// @brief 已重组并交付的完整帧数。

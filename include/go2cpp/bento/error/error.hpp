@@ -147,11 +147,15 @@ class StringError final : public Error {
     explicit StringError(std::string message, ErrorCode code = ErrorCode::kUnknown)
         : m_message(std::move(message)), m_code(code) {}
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override { return m_message; }
     /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return m_code; }
+    /// @brief 运行期类型名；由 `BENTO_ERROR_CLASS` 或手写实现提供。
     std::string_view TypeName() const noexcept override { return "bento.StringError"; }
+    /// @brief 返回父类型名。
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
+    /// @brief 返回继承深度。
     std::uint8_t InheritanceDepth() const noexcept override { return 1; }
 
  private:
@@ -168,14 +172,19 @@ class WrappedError : public Error {
     WrappedError(const WrappedError&) = delete;
     WrappedError& operator=(const WrappedError&) = delete;
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override;
     /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
+    /// @brief 运行期类型名；由 `BENTO_ERROR_CLASS` 或手写实现提供。
     std::string_view TypeName() const noexcept override { return "bento.WrappedError"; }
+    /// @brief 返回父类型名。
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
+    /// @brief 返回继承深度。
     std::uint8_t InheritanceDepth() const noexcept override { return 1; }
     /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
+    /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
  private:
@@ -192,14 +201,19 @@ class JoinError : public Error {
     JoinError(const JoinError&) = delete;
     JoinError& operator=(const JoinError&) = delete;
 
+    /// @brief 面向用户的错误文本。
     std::string Message() const override;
     /// @brief 返回错误码。
     ErrorCode Code() const noexcept override { return ErrorCode::kWrappedError; }
+    /// @brief 运行期类型名；由 `BENTO_ERROR_CLASS` 或手写实现提供。
     std::string_view TypeName() const noexcept override { return "bento.JoinError"; }
+    /// @brief 返回父类型名。
     std::string_view ParentTypeName() const noexcept override { return "bento.Error"; }
+    /// @brief 返回继承深度。
     std::uint8_t InheritanceDepth() const noexcept override { return 1; }
     /// @brief 判断 Wrapping 是否成立。
     bool IsWrapping() const noexcept override { return true; }
+    /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
  private:

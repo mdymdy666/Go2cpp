@@ -126,10 +126,15 @@ public:
     using ptr = std::shared_ptr<ConfigVarBase>;
     ConfigVarBase(std::string name, std::string description) : m_name(std::move(name)), m_description(std::move(description)) {}
     virtual ~ConfigVarBase() = default;
+    /// @brief 返回名称。
     const std::string& name() const noexcept { return m_name; }
+    /// @brief 返回描述。
     const std::string& description() const noexcept { return m_description; }
+    /// @brief 返回文本表示。
     virtual std::string ToString() const = 0;
+    /// @brief 校验字符串。
     virtual bool ValidateString(const std::string& value, std::string* error = nullptr) const = 0;
+    /// @brief 构造一个字符串选项（值直接取 `text` 的字节）。
     virtual bool FromString(const std::string& value, std::string* error = nullptr) = 0;
     /**
      * @brief 在配置事务中应用文本值，但暂不调用监听器。

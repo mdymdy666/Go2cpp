@@ -97,6 +97,7 @@ constexpr std::uint32_t host_to_be32(std::uint32_t value) noexcept {
     return value;
 #endif
 }
+/// @brief 转换为主机到大端字节序。
 constexpr std::uint64_t host_to_be64(std::uint64_t value) noexcept {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return byteswap64(value);
@@ -104,12 +105,15 @@ constexpr std::uint64_t host_to_be64(std::uint64_t value) noexcept {
     return value;
 #endif
 }
+/// @brief 转换为大端到主机字节序。
 constexpr std::uint16_t be_to_host16(std::uint16_t value) noexcept {
     return host_to_be16(value);
 }
+/// @brief 转换为大端到主机字节序。
 constexpr std::uint32_t be_to_host32(std::uint32_t value) noexcept {
     return host_to_be32(value);
 }
+/// @brief 转换为大端到主机字节序。
 constexpr std::uint64_t be_to_host64(std::uint64_t value) noexcept {
     return host_to_be64(value);
 }

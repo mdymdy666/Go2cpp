@@ -126,8 +126,11 @@ public:
     void* data() noexcept { return m_data; }
     /// @brief 返回底层数据指针。
     const void* data() const noexcept { return m_data; }
+    /// @brief 返回大小。
     std::size_t size() const noexcept { return m_size; }
+    /// @brief 返回名称。
     const std::string& name() const noexcept { return m_name; }
+    /// @brief 返回持有的 fd。
     std::intptr_t fd() const noexcept { return m_fd; }
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_data != nullptr && m_size > 0; }
@@ -177,11 +180,15 @@ public:
     /// 读（有多少读多少）；返回实际读出字节数。
     std::uint64_t Read(void* out, std::uint64_t size) noexcept;
 
+    /// @brief 是否可读。
     std::uint64_t Readable() const noexcept;
+    /// @brief 是否可写。
     std::uint64_t Writable() const noexcept;
+    /// @brief 返回容量上限。
     std::uint64_t capacity() const noexcept { return m_capacity; }
     /// @brief 返回是否允许覆盖已有段。
     bool overwrite() const noexcept { return m_overwrite; }
+    /// @brief 返回已丢弃（字节）。
     std::uint64_t dropped_bytes() const noexcept;
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_header != nullptr; }
@@ -237,6 +244,7 @@ public:
     SharedMemory& memory() noexcept { return m_memory; }
     /// @brief 返回共享内存的只读引用。
     const SharedMemory& memory() const noexcept { return m_memory; }
+    /// @brief 返回名称。
     const std::string& name() const noexcept { return m_name; }
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_memory.valid() && m_ring.valid(); }
@@ -292,6 +300,7 @@ public:
     /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
 
+    /// @brief 返回名称。
     const std::string& name() const noexcept;
 
 protected:

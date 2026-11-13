@@ -161,6 +161,7 @@ class TcpTransport final : public Transport {
 
     /// @brief 设置/写入 All。
     bool WriteAll(const void* data, std::size_t size, Status* status) override;
+    /// @brief 读取。
     std::ptrdiff_t Read(void* data, std::size_t size, Status* status) override;
     /// @brief 关闭连接/资源。
     void Close() noexcept override;

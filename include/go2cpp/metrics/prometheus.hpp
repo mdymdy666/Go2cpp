@@ -113,9 +113,11 @@ public:
     const Label* begin() const noexcept { return m_data; }
     /// @brief 返回末尾迭代器。
     const Label* end() const noexcept { return m_data + m_size; }
+    /// @brief 返回大小。
     std::size_t size() const noexcept { return m_size; }
     /// @brief 返回是否为空。
     bool empty() const noexcept { return m_size == 0; }
+    /// @brief operator[] 的 const 重载；语义同上。
     const Label& operator[](std::size_t index) const noexcept {
         return m_data[index];
     }

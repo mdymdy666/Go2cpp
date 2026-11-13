@@ -124,6 +124,7 @@ class TcpProxy final {
     bool is_open() const noexcept {
         return IsValidSocket(m_listen_fd);
     }
+    /// @brief 当前连接数（含握手中与中继中）。
     std::size_t connection_count() const noexcept {
         return m_connections.size();
     }

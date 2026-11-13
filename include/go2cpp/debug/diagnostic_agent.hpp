@@ -197,6 +197,7 @@ public:
     /// @brief 返回是否正在运行。
     bool running() const noexcept override { return m_running.load(); }
 
+    /// @brief 返回待处理请求。
     std::size_t pending_requests() const;
 
 private:
@@ -237,7 +238,9 @@ public:
     /// @brief 返回是否正在运行。
     bool running() const noexcept override { return m_running.load(); }
 
+    /// @brief 目标路径。
     const std::string& path() const noexcept { return m_path; }
+    /// @brief 返回最近一次错误码。
     std::string last_error() const;
 
 private:
@@ -381,7 +384,9 @@ public:
 
     /// @brief 返回是否正在运行。
     bool running() const noexcept { return m_running.load(); }
+    /// @brief 返回套接字路径。
     std::string socket_path() const;
+    /// @brief 返回最近一次错误码。
     std::string last_error() const;
     /// @brief 返回配置。
     const DiagnosticAgentConfig& config() const noexcept { return m_config; }

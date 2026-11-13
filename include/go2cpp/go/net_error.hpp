@@ -305,9 +305,12 @@ public:
     AddrError(std::string err, std::string addr)
         : m_err(std::move(err)), m_addr(std::move(addr)) {}
 
+    /// @brief 构造失败结果。
     [[nodiscard]] const std::string& Err() const noexcept { return m_err; }
+    /// @brief 返回 sockaddr 指针。
     [[nodiscard]] const std::string& Addr() const noexcept { return m_addr; }
 
+    /// @brief 面向用户的错误文本。
     [[nodiscard]] std::string Message() const override {
         std::string text = m_err;
         if (!m_addr.empty()) {
@@ -361,8 +364,11 @@ public:
           m_server(std::move(server)),
           m_is_timeout(is_timeout) {}
 
+    /// @brief 构造失败结果。
     [[nodiscard]] const std::string& Err() const noexcept { return m_err; }
+    /// @brief 返回名称。
     [[nodiscard]] const std::string& Name() const noexcept { return m_name; }
+    /// @brief 构造（不监听）。
     [[nodiscard]] const std::string& Server() const noexcept { return m_server; }
     /// @brief 判断 Timeout 是否成立。
     [[nodiscard]] bool IsTimeout() const noexcept { return m_is_timeout; }
@@ -414,9 +420,12 @@ public:
     ParseError(std::string type, std::string text)
         : m_type(std::move(type)), m_text(std::move(text)) {}
 
+    /// @brief 返回类型。
     [[nodiscard]] const std::string& Type() const noexcept { return m_type; }
+    /// @brief 返回完整原文（可能很长，调用方自行决定是否输出）。
     [[nodiscard]] const std::string& Text() const noexcept { return m_text; }
 
+    /// @brief 面向用户的错误文本。
     [[nodiscard]] std::string Message() const override {
         return "invalid " + m_type + ": " + m_text;
     }
@@ -452,6 +461,7 @@ public:
     /// @param text [in] 错误文本。
     explicit InvalidAddrError(std::string text) : m_text(std::move(text)) {}
 
+    /// @brief 面向用户的错误文本。
     [[nodiscard]] std::string Message() const override { return m_text; }
     /// @brief 返回错误码。
     [[nodiscard]] ErrorCode Code() const noexcept override {
@@ -613,6 +623,7 @@ public:
     LegacyNetError(go2cpp::error::ErrorPtr inner, std::string sentinel_text)
         : m_inner(std::move(inner)), m_sentinel_text(std::move(sentinel_text)) {}
 
+    /// @brief 面向用户的错误文本。
     [[nodiscard]] std::string Message() const override {
         return m_inner ? m_inner->Message() : std::string();
     }

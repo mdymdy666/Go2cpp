@@ -21,6 +21,7 @@ public:
     /// @brief 停止。
     void Stop() override;
 
+    /// @brief 已产生的有效 delta 数。
     std::uint64_t sample_count() const noexcept { return sample_count_; }
 
 private:

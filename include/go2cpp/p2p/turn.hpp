@@ -148,6 +148,7 @@ public:
     bool allocated() const noexcept;
     /// @brief 返回中继端点。
     Endpoint relayed_endpoint() const;
+    /// @brief 返回租约（毫秒）。
     std::uint32_t lifetime_ms() const noexcept;
 
     /**
@@ -163,9 +164,13 @@ public:
     int RecvFrom(Endpoint* peer, void* buffer, std::size_t capacity,
                  std::chrono::milliseconds timeout);
 
+    /// @brief 已发送的编码字节数。
     std::uint64_t bytes_sent() const noexcept;
+    /// @brief 收到的编码字节数。
     std::uint64_t bytes_received() const noexcept;
+    /// @brief 返回已发送报文数。
     std::uint64_t packets_sent() const noexcept;
+    /// @brief 返回已接收报文数。
     std::uint64_t packets_received() const noexcept;
 
 private:

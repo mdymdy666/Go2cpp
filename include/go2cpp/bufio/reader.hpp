@@ -104,6 +104,7 @@ struct ReadRuneResult final {
 
     /// 成功即 true（与 Go 的 `err == nil` 对应）。
     bool ok() const noexcept { return error == nullptr; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 };
 

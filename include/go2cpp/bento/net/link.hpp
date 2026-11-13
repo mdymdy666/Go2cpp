@@ -223,6 +223,7 @@ class UdpSocket final {
     SocketHandle fd() const noexcept {
         return m_fd_cache.load(std::memory_order_acquire);
     }
+    /// @brief 本地端口。
     std::uint16_t local_port() const noexcept {
         return m_local_port;
     }
@@ -457,9 +458,11 @@ class Link final {
     bool connected() const noexcept {
         return m_state == LinkState::kConnected;
     }
+    /// @brief 本地端口。
     std::uint16_t local_port() const noexcept {
         return m_socket.local_port();
     }
+    /// @brief 返回会话标识。
     std::uint32_t session_id() const noexcept {
         return m_session_id;
     }
@@ -514,8 +517,11 @@ class Link final {
     /// @brief 链路丢包率估计（0.0..1.0），所有可靠通道聚合。
     double LossRate() const;
 
+    /// @brief 返回可靠统计。
     ReliableChannel::Stats reliable_stats(std::uint8_t channel) const;
+    /// @brief 返回不可靠统计。
     UnreliableChannel::Stats unreliable_stats(std::uint8_t channel) const;
+    /// @brief 返回视频统计。
     VideoChannel::Stats video_stats() const;
     /// @brief 拥塞控制统计（cwnd/ssthresh/pacing/丢包/超时）。
     CongestionStats congestion_stats(std::uint8_t channel) const;

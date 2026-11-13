@@ -148,9 +148,11 @@ public:
 
     /// @brief 返回是否已启用。
     bool enabled() const noexcept { return m_enabled.load(std::memory_order_acquire); }
+    /// @brief 返回绑定的管理器。
     go2cpp::io::IOManager* manager() const noexcept {
         return m_manager.load(std::memory_order_acquire);
     }
+    /// @brief 返回持有的 fd。
     std::intptr_t fd() const noexcept { return m_fd.load(std::memory_order_acquire); }
 
     /// 等待可读；`timeout < 0` 表示永久（依赖 Context 取消）。

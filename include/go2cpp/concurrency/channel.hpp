@@ -330,8 +330,10 @@ class SelectValue final {
 
   /// @brief 判断 Value 是否成立。
   bool HasValue() const noexcept { return static_cast<bool>(m_value); }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return HasValue(); }
 
+  /// @brief 返回类型。
   const std::type_info& Type() const noexcept {
     return m_value ? m_value->Type() : typeid(void);
   }
@@ -605,6 +607,7 @@ struct [[nodiscard]] ChannelSendResult {
            status == ChannelStatus::kDeadlineExceeded ||
            status == ChannelStatus::kTimedOut;
   }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
 };
 
@@ -631,6 +634,7 @@ struct ChannelCloseResult {
     return status == ChannelStatus::kClosed ||
            status == ChannelStatus::kAlreadyClosed;
   }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
   /// @brief 兼容旧代码：允许用 `ChannelSendResult` 接收 Close 的结果。
   operator ChannelSendResult() const { return {status, error}; }
@@ -1339,6 +1343,7 @@ struct [[nodiscard]] ChannelRecvResult {
            status == ChannelStatus::kDeadlineExceeded ||
            status == ChannelStatus::kTimedOut;
   }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
 
   // 便于模拟 Go 的 <-ch 赋值：没有值时返回 T 的零值。
@@ -2822,6 +2827,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     return false;
   }
 
+  /// @brief 内部实现细节，见实现。
   bool AdoptWaitState(const ChannelWaitState& state, ChannelWaitState* adopted,
                       std::string* error) override {
     (void)state;
@@ -2834,20 +2840,25 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     return false;
   }
 
+  /// @brief 通道对象（`Channel<T>` 本体）的起始地址。
   std::uint64_t MigrationObjectAddress() const noexcept override {
     return reinterpret_cast<std::uint64_t>(this);
   }
 
+  /// @brief 通道对象的字节数（作为句柄重定位的内部偏移上界）。
   std::uint64_t MigrationObjectSize() const noexcept override {
     return sizeof(Channel<T>);
   }
 
+  /// @brief 等待节点对象的字节数（作为句柄重定位的内部偏移上界）。
   std::uint64_t MigrationNodeSize() const noexcept override {
     return sizeof(PendingRecv);
   }
 
+  /// @brief 释放 Adopt 期间额外持有的节点引用。
   void ReleaseMigrationHold() noexcept override {}
 
+  /// @brief 内部实现细节，见实现。
   bool CanAdoptMigrationWait(std::optional<TimePoint> deadline,
                              const ContextPtr& context) const noexcept {
     (void)deadline;
@@ -3865,6 +3876,7 @@ class SendOnlyChannel final {
  public:
   SendOnlyChannel() = default;
 
+  /// @brief 发送。
   ChannelSendResult Send(T value, const ContextPtr& context = {}) const {
     return SendChecked(m_channel, std::move(value), context);
   }
@@ -3884,6 +3896,7 @@ class SendOnlyChannel final {
     }
   }
 
+  /// @brief 在超时内发送。
   ChannelSendResult SendFor(T value, ContextDuration timeout,
                             const ContextPtr& context = {}) const {
     if (!m_channel) {
@@ -3908,12 +3921,14 @@ class SendOnlyChannel final {
     return m_channel->Close();
   }
 
+  /// @brief 返回容量上限。
   std::size_t Capacity() const noexcept {
     return m_channel ? m_channel->Capacity() : 0;
   }
 
   /// @brief 判断 Closed 是否成立。
   bool IsClosed() const { return m_channel && m_channel->IsClosed(); }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
  private:
@@ -3938,10 +3953,12 @@ class RecvOnlyChannel final {
  public:
   RecvOnlyChannel() = default;
 
+  /// @brief 接收。
   ChannelRecvResult<T> Recv(const ContextPtr& context = {}) const {
     return RecvChecked(m_channel, context);
   }
 
+  /// @brief 在超时内接收。
   ChannelRecvResult<T> RecvFor(ContextDuration timeout,
                                const ContextPtr& context = {}) const {
     if (!m_channel) {
@@ -3960,13 +3977,16 @@ class RecvOnlyChannel final {
     return m_channel->TryRecv();
   }
 
+  /// @brief 返回容量上限。
   std::size_t Capacity() const noexcept {
     return m_channel ? m_channel->Capacity() : 0;
   }
 
+  /// @brief 返回元素数量。
   std::size_t Len() const { return m_channel ? m_channel->Len() : 0; }
   /// @brief 判断 Closed 是否成立。
   bool IsClosed() const { return m_channel && m_channel->IsClosed(); }
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
  private:
@@ -4022,6 +4042,7 @@ ChannelRecvResult<T> RecvChecked(const ChannelPtr<T>& channel,
  * 显式报告当前值类型不满足内建通道 select 的约束。
  */
 struct SelectCase {
+  /// @brief 内部实现细节，见实现。
   std::function<SelectProbe()> probe;
   bool is_default{false};
   std::function<void(const std::shared_ptr<detail::SelectWaitState>&,
@@ -4053,6 +4074,7 @@ struct SelectCase {
   // 锁外通知：arm_locked/disarm_locked 推进 generation 后由 Select 调用。
   std::function<void()> notify_change;
 
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept {
     return static_cast<bool>(probe) || is_default || static_cast<bool>(arm) ||
            static_cast<bool>(arm_checked) || unsupported;
@@ -4089,6 +4111,7 @@ struct SelectResult {
         error(std::move(result_error)),
         typed_value(std::move(result_typed_value)) {}
 
+  /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return selected; }
 
   template <typename T>
@@ -4622,6 +4645,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
                     const ContextPtr& context = {},
                     std::optional<ContextDuration> timeout = std::nullopt);
 
+/// @brief 选择。
 inline SelectResult Select(std::initializer_list<SelectCase> cases,
                            const ContextPtr& context = {},
                            std::optional<ContextDuration> timeout = std::nullopt) {

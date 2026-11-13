@@ -224,10 +224,13 @@ public:
     Result<std::string> ReadToEnd(std::size_t max_bytes,
                                   std::chrono::milliseconds timeout);
 
+    /// @brief 关闭。
     virtual void Close() noexcept = 0;
+    /// @brief 是否已关闭。
     virtual bool closed() const noexcept = 0;
     /// 底层 fd；非 fd 后端返回 -1。
     virtual std::intptr_t native_fd() const noexcept { return -1; }
+    /// @brief 返回统计。
     virtual const ChannelStats& stats() const noexcept = 0;
 
     // ---- IO 能力与显式异步（R27-R30）----
@@ -314,6 +317,7 @@ public:
     void Close() noexcept override;
     /// @brief 返回是否已关闭。
     bool closed() const noexcept override;
+    /// @brief 返回原生描述符。
     std::intptr_t native_fd() const noexcept override;
     /// @brief 返回统计快照。
     const ChannelStats& stats() const noexcept override;
@@ -495,6 +499,7 @@ public:
     /// 查看但不消费；返回可拷贝的字节数。
     std::size_t Peek(MutableByteSpan out) const;
 
+    /// @brief 返回大小。
     std::size_t size() const;
     /// @brief 返回是否为空。
     bool empty() const;

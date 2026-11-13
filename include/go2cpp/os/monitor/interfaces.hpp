@@ -144,6 +144,7 @@ public:
     /// @brief 返回类型/种类。
     const char* kind() const noexcept override { return "file"; }
 
+    /// @brief 目标路径。
     const std::string& path() const noexcept;
     /// @brief 返回统计快照。
     SinkStats Stats() const;
@@ -199,7 +200,9 @@ public:
 
     /// @brief 追加元素。
     bool Append(const Snapshot& snapshot) override;
+    /// @brief 返回最近的快照。
     std::vector<Snapshot> Recent(std::size_t n) const override;
+    /// @brief 返回大小。
     std::size_t size() const override;
     /// @brief 清空内容。
     void Clear() override;

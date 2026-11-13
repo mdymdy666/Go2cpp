@@ -183,6 +183,7 @@ public:
         }
     }
 
+    /// @brief 返回大小。
     std::size_t Size() const override {
         std::size_t total = 0;
         for (const auto& shard : shards_) {
@@ -192,7 +193,9 @@ public:
         return total;
     }
 
+    /// @brief 返回容量上限。
     std::size_t Capacity() const override { return capacity_; }
+    /// @brief 返回权重。
     std::size_t Weight() const override {
         std::size_t total = 0;
         for (const auto& shard : shards_) {
@@ -230,6 +233,7 @@ public:
         return shards_.empty() ? "SHARDED" : shards_.front()->cache->Name();
     }
 
+    /// @brief 返回文本描述。
     std::string Describe() const override {
         return "Sharded{policy=" + std::string(PolicyName(policy_)) +
                ", shards=" + std::to_string(shard_count_) +

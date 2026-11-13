@@ -159,6 +159,7 @@ public:
  */
 class OsSource final : public Source {
 public:
+    /// @brief 读取。
     std::size_t Read(std::uint8_t* out, std::size_t size) override;
 };
 
@@ -943,6 +944,7 @@ inline Source& Reader() {
     return source;
 }
 
+/// @brief 读取。
 inline std::size_t Read(Source& source, void* buffer, std::size_t size) {
     auto* bytes = static_cast<std::uint8_t*>(buffer);
     std::size_t total = 0;
@@ -956,6 +958,7 @@ inline std::size_t Read(Source& source, void* buffer, std::size_t size) {
     return total;
 }
 
+/// @brief 读取。
 inline std::size_t Read(void* buffer, std::size_t size) {
     return Read(Reader(), buffer, size);
 }

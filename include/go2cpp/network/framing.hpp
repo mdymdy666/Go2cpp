@@ -145,7 +145,9 @@ public:
             throw std::runtime_error("framer is failed; call reset before reuse");
         }
     }
+    /// @brief 取出已就绪的帧。
     std::vector<std::string> take_frames() { std::vector<std::string> result; result.swap(m_frames); return result; }
+    /// @brief 返回已缓冲大小。
     std::size_t buffered_size() const noexcept { return m_buffer.size(); }
     /** @brief 清理缓冲和失败态，供调用方在丢弃损坏连接后重新使用。 */
     void reset() noexcept { m_buffer.clear(); m_frames.clear(); m_failed = false; }

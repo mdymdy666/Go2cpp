@@ -160,6 +160,7 @@ struct ProcError final {
 
     /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return code == ProcErrorCode::kOk; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 
     /** @brief 组合成一行诊断：`[code] message (errno=N: strerror) @context`。 */
@@ -202,6 +203,7 @@ public:
 
     /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_value.has_value(); }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 
     /// @brief 返回错误码。
@@ -217,7 +219,9 @@ public:
         assert(m_value.has_value());
         return *m_value;
     }
+    /// @brief 指针访问。
     T* operator->() noexcept { return &value(); }
+    /// @brief 指针访问。
     const T* operator->() const noexcept { return &value(); }
     /// @brief 解引用，返回内部值。
     T& operator*() noexcept { return value(); }
@@ -246,6 +250,7 @@ public:
 
     /// @brief 返回本次操作是否成功。
     bool ok() const noexcept { return m_error.ok(); }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
     /// @brief 返回错误码。
     const ProcError& error() const noexcept { return m_error; }
@@ -577,7 +582,9 @@ std::shared_ptr<ProcessBackend> DefaultProcessBackend();
 class Clock {
 public:
     virtual ~Clock() = default;
+    /// @brief 返回当前时间。
     virtual std::chrono::steady_clock::time_point Now() const = 0;
+    /// @brief 休眠指定时长。
     virtual void SleepFor(std::chrono::milliseconds duration) = 0;
 };
 
@@ -643,6 +650,7 @@ public:
     bool reaped() const noexcept;
     /// @brief 返回当前状态。
     LifecycleState state() const noexcept;
+    /// @brief 返回可执行路径。
     const std::string& exec_path() const noexcept;
     /// @brief 返回最近一次错误码。
     const ProcError& last_error() const noexcept;

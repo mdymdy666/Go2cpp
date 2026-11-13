@@ -77,6 +77,7 @@ public:
 
     /// 没有错误即成功。
     bool ok() const noexcept { return !m_error; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 
     /// 错误（可能为空）。引用在 `Result` 存活期内有效。
@@ -85,6 +86,7 @@ public:
     /// 读取值；失败时是默认构造值，调用方须先判断 `ok()`。
     T& Value() & noexcept { return m_value; }
     const T& Value() const& noexcept { return m_value; }
+    /// @brief 返回值。
     T&& Value() && noexcept { return std::move(m_value); }
 
     /// 失败时的兜底取值，省掉调用方的 if。
@@ -120,6 +122,7 @@ public:
 
     /// 没有错误即成功。
     bool ok() const noexcept { return !m_error; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return ok(); }
 
     /// 错误（可能为空）。

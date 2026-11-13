@@ -198,6 +198,7 @@ public:
         }
         return DumpText(options);
     }
+    /// @brief 返回文本快照。
     std::string Dump(const DumpOptions& options = {}) const { return DumpText(options); }
 
     /// 文本格式（人类可读，缺信息如实标注）。

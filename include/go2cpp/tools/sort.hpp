@@ -185,6 +185,7 @@ inline bool SliceIsSorted(const std::vector<T>& values, Less less) {
  * - 所有 NaN（含不同 payload、`-NaN`）在该序下互相等价，都排在最前。
  */
 struct Float64LessNaN {
+    /// @brief 比较两个浮点数（NaN 视为最小）。
     bool operator()(double left, double right) const {
         if (std::isnan(left)) return !std::isnan(right);
         if (std::isnan(right)) return false;

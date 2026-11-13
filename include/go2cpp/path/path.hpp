@@ -188,6 +188,7 @@ struct MatchResult final {
     /// 模式是否非法（如 `[` 未闭合、`\\` 结尾）。为 true 时 `matched` 必为 false。
     bool bad_pattern{false};
 
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return matched; }
 };
 

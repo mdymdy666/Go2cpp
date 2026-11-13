@@ -341,6 +341,7 @@ struct GoAwayFrame final {
 
 /// @brief 校验并解析 GOAWAY 帧，结果写入 out；失败时 error 带原因。
 FrameStatus ParseGoAway(const Frame& frame, GoAwayFrame* out, std::string* error);
+/// @brief 构造 GOAWAY 帧。
 Frame MakeGoAway(std::uint32_t last_stream_id, ErrorCode error_code,
                  const std::vector<std::uint8_t>& debug_data = {});
 

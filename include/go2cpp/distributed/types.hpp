@@ -79,6 +79,7 @@ struct Outcome {
     /// @brief 构造一个成功的空结果。
     static Outcome Success() { return {}; }
 
+    /// @brief 构造一个失败结果。
     static Outcome Failure(Status status, std::string message = {}) {
         Outcome outcome;
         outcome.status = status;
@@ -108,6 +109,7 @@ struct Result {
         return result;
     }
 
+    /// @brief 构造一个失败结果。
     static Result Failure(Status status, std::string message = {}) {
         Result result;
         result.status = status;

@@ -189,6 +189,7 @@ struct Result {
 
     /** @brief 是否成功（err == nil）。 */
     bool Ok() const noexcept { return !err; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
     /** @brief 成功时取值；失败时返回零值。 */
     const T& Value() const noexcept { return value; }
@@ -202,6 +203,7 @@ struct Status {
 
     /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return !err; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 };
 

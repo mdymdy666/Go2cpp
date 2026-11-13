@@ -215,6 +215,7 @@ public:
 class Writer {
 public:
     virtual ~Writer() = default;
+    /// @brief 写入。
     virtual WriteResult Write(const char* data, std::size_t size) = 0;
 };
 
@@ -222,6 +223,7 @@ public:
 class Closer {
 public:
     virtual ~Closer() = default;
+    /// @brief 关闭。
     virtual ErrorPtr Close() = 0;
 };
 
@@ -229,6 +231,7 @@ public:
 class Seeker {
 public:
     virtual ~Seeker() = default;
+    /// @brief 调整读写位置。
     virtual SeekResult Seek(std::int64_t offset, int whence) = 0;
 };
 
@@ -236,6 +239,7 @@ public:
 class ReaderAt {
 public:
     virtual ~ReaderAt() = default;
+    /// @brief 读取/查找 At。
     virtual ReadResult ReadAt(char* buffer, std::size_t size, std::int64_t offset) = 0;
 };
 
@@ -243,6 +247,7 @@ public:
 class WriterAt {
 public:
     virtual ~WriterAt() = default;
+    /// @brief 在指定偏移写入。
     virtual WriteResult WriteAt(const char* data, std::size_t size, std::int64_t offset) = 0;
 };
 
@@ -250,6 +255,7 @@ public:
 class ByteReader {
 public:
     virtual ~ByteReader() = default;
+    /// @brief 读取/查找 Byte。
     virtual ByteResult ReadByte() = 0;
 };
 
@@ -257,6 +263,7 @@ public:
 class ByteWriter {
 public:
     virtual ~ByteWriter() = default;
+    /// @brief 设置/写入 Byte。
     virtual ErrorPtr WriteByte(char value) = 0;
 };
 
@@ -264,6 +271,7 @@ public:
 class RuneReader {
 public:
     virtual ~RuneReader() = default;
+    /// @brief 读取一个符文。
     virtual RuneResult ReadRune() = 0;
 };
 
@@ -271,6 +279,7 @@ public:
 class StringWriter {
 public:
     virtual ~StringWriter() = default;
+    /// @brief 设置/写入 String。
     virtual WriteResult WriteString(std::string_view text) = 0;
 };
 
@@ -278,6 +287,7 @@ public:
 class WriterTo {
 public:
     virtual ~WriterTo() = default;
+    /// @brief 把数据写入目标。
     virtual WriteResult WriteTo(Writer& destination) = 0;
 };
 
@@ -285,6 +295,7 @@ public:
 class ReaderFrom {
 public:
     virtual ~ReaderFrom() = default;
+    /// @brief 从来源读取数据。
     virtual ReadResult ReadFrom(Reader& source) = 0;
 };
 
@@ -711,6 +722,7 @@ public:
 
     /// 对应 `bytes.Reader.Size` / `Len`。
     std::int64_t Size() const noexcept { return static_cast<std::int64_t>(m_text.size()); }
+    /// @brief 返回元素数量。
     std::int64_t Len() const noexcept {
         return static_cast<std::int64_t>(m_text.size() - m_offset);
     }

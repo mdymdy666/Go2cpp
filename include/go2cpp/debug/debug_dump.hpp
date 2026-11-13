@@ -146,7 +146,9 @@ public:
         return *this;
     }
 
+    /// @brief 返回文本缓存。
     const std::string& str() const noexcept { return m_out; }
+    /// @brief 取出并移除。
     std::string Take() { return std::move(m_out); }
 
 private:

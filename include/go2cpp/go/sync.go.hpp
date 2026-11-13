@@ -80,6 +80,7 @@ public:
 
     /** @brief 暴露底层 Mutex，供 ConditionVariable 等既有 API 使用。 */
     ::go2cpp::sync::Mutex& Raw() noexcept { return m_mutex; }
+    /// @brief 底层连接。
     const ::go2cpp::sync::Mutex& Raw() const noexcept { return m_mutex; }
 
 private:

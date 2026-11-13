@@ -296,11 +296,14 @@ public:
      */
     explicit SocketStream(TcpConn::Ptr conn, int read_timeout_ms = 1000);
 
+    /// @brief 读取。
     streams::ReadResult Read(char* data, std::size_t size) override;
+    /// @brief 写入。
     streams::WriteResult Write(const char* data, std::size_t size) override;
     /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
 
+    /// @brief 返回连接。
     const TcpConn::Ptr& conn() const noexcept { return m_conn; }
 
     /// 底层 socket fd；无连接时 -1（供 relay::SplicePipe 零拷贝转发）。
@@ -326,7 +329,9 @@ public:
      */
     PrefixedStream(relay::Stream* inner, std::string prefix);
 
+    /// @brief 读取。
     streams::ReadResult Read(char* data, std::size_t size) override;
+    /// @brief 写入。
     streams::WriteResult Write(const char* data, std::size_t size) override;
     /// @brief 关闭连接/资源。
     ErrorPtr Close() override;
@@ -353,7 +358,9 @@ public:
      */
     EofClosingStream(relay::Stream* inner, relay::Stream* peer);
 
+    /// @brief 读取。
     streams::ReadResult Read(char* data, std::size_t size) override;
+    /// @brief 写入。
     streams::WriteResult Write(const char* data, std::size_t size) override;
     /// @brief 关闭连接/资源。
     ErrorPtr Close() override;

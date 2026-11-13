@@ -89,6 +89,7 @@ public:
 
     /** @brief 是否为 nil channel。 */
     bool Valid() const noexcept { return static_cast<bool>(m_channel); }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Valid(); }
 
     /** @brief 对应 `ch <- v`；阻塞直到发送成功或通道关闭。 */

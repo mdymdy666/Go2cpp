@@ -37,6 +37,7 @@ public:
 
     /// @brief 返回是否可用。
     bool available() const override;
+    /// @brief 返回原因。
     std::string reason() const override;
 
     /** @brief 成功读数次数（诊断用）。 */

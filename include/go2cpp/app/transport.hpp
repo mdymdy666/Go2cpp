@@ -125,6 +125,7 @@ class MemoryTransport final : public ITransport {
     void Close() override;
     /// @brief 返回是否已关闭。
     bool closed() const override;
+    /// @brief 返回文本描述。
     std::string Describe() const override;
 
     /// @brief 本端待读取的字节数。

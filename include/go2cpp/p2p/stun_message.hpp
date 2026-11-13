@@ -223,6 +223,7 @@ public:
 
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_data != nullptr; }
+    /// @brief 完整方法名（`"User.Get"`）；空上下文返回空视图。
     std::uint16_t method() const noexcept { return m_method; }
     /// @brief 返回 STUN 消息类别。
     StunClass klass() const noexcept { return m_klass; }
@@ -236,11 +237,13 @@ public:
     /// 查找第一个指定类型的属性；不存在返回 false。
     bool find(std::uint16_t type, StunAttributeView* out) const noexcept;
 
+    /// @brief 读取 32 位无符号整数。
     std::optional<std::uint32_t> GetU32(std::uint16_t type) const noexcept;
     /// 读取 64 位大端属性；不存在或长度不是 8 时返回 nullopt。
     std::optional<std::uint64_t> GetU64(std::uint16_t type) const noexcept;
     /// 是否存在指定类型的属性（不关心值；无值属性用这个判断）。
     bool has(std::uint16_t type) const noexcept;
+    /// @brief 获取地址。
     std::optional<Endpoint> GetAddress(std::uint16_t type, bool xored) const noexcept;
     /// 优先返回 XOR-MAPPED-ADDRESS，退化到 MAPPED-ADDRESS。
     std::optional<Endpoint> GetMappedAddress() const noexcept;

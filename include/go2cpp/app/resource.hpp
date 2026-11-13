@@ -166,7 +166,9 @@ class MemoryChunkSource final : public ChunkSource {
     explicit MemoryChunkSource(std::vector<std::uint8_t> data);
     explicit MemoryChunkSource(std::shared_ptr<const std::vector<std::uint8_t>> data);
 
+    /// @brief 返回大小。
     std::uint64_t size() const override;
+    /// @brief 读取。
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
     /// @brief 返回是否支持随机访问。
@@ -196,7 +198,9 @@ class FileChunkSource final : public ChunkSource {
 
     /// @brief 打开文件；失败返回 false。
     bool Open(std::string* error = nullptr);
+    /// @brief 返回大小。
     std::uint64_t size() const override { return m_size; }
+    /// @brief 读取。
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
     /// @brief 返回是否支持随机访问。
@@ -222,7 +226,9 @@ class PatternChunkSource final : public ChunkSource {
     /// @param seed 生成种子（不同资源用不同种子）。
     explicit PatternChunkSource(std::uint64_t size, std::uint64_t seed = 0x9e3779b97f4a7c15ULL);
 
+    /// @brief 返回大小。
     std::uint64_t size() const override { return m_size; }
+    /// @brief 读取。
     std::size_t Read(std::uint64_t offset, std::uint8_t* out,
                      std::size_t max_bytes) override;
     /// @brief 返回是否支持随机访问。
@@ -359,6 +365,7 @@ class ResourceProducer final : public FrameProducer {
     bool Produce(std::uint32_t max_payload, Frame* out) override;
     /// @brief 返回是否已完成。
     bool done() const override { return m_done; }
+    /// @brief 已生产的字节数（统计用）。
     std::uint64_t produced_bytes() const override { return m_produced_bytes; }
 
     /// @brief 规范化后的元数据。

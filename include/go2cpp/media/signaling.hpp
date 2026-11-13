@@ -146,6 +146,7 @@ enum class SdpType : std::uint8_t {
 
 /// @brief 把 SdpType 枚举转成可读字符串。
 const char* SdpTypeName(SdpType type) noexcept;
+/// @brief 解析SDP类型。
 std::optional<SdpType> ParseSdpType(std::string_view name);
 
 /// @brief 媒体类型。
@@ -157,6 +158,7 @@ enum class MediaKind : std::uint8_t {
 
 /// @brief 把 MediaKind 枚举转成可读字符串。
 const char* MediaKindName(MediaKind kind) noexcept;
+/// @brief 解析媒体种类。
 std::optional<MediaKind> ParseMediaKind(std::string_view name);
 
 /// @brief 媒体方向。
@@ -169,6 +171,7 @@ enum class SdpDirection : std::uint8_t {
 
 /// @brief 把 SdpDirection 枚举转成可读字符串。
 const char* SdpDirectionName(SdpDirection direction) noexcept;
+/// @brief 解析 SDP 方向。
 std::optional<SdpDirection> ParseSdpDirection(std::string_view name);
 
 /// @brief 从应答方视角反转方向（offer sendonly → answer recvonly）。
@@ -186,6 +189,7 @@ enum class DtlsSetup : std::uint8_t {
 
 /// @brief 把 DtlsSetup 枚举转成可读字符串。
 const char* DtlsSetupName(DtlsSetup setup) noexcept;
+/// @brief 解析 DTLS 角色。
 std::optional<DtlsSetup> ParseDtlsSetup(std::string_view name);
 
 /// @brief answer 侧在给定 offer 下可用的 DTLS 角色。
@@ -320,6 +324,7 @@ enum class SignalingMessageType : std::uint8_t {
 
 /// @brief 把 SignalingMessageType 枚举转成可读字符串。
 const char* SignalingMessageTypeName(SignalingMessageType type) noexcept;
+/// @brief 解析信令消息类型。
 std::optional<SignalingMessageType> ParseSignalingMessageType(std::string_view name);
 
 /// @brief 一条信令消息：`g2p-signal/1 <type>\n<body>`。
@@ -590,7 +595,9 @@ class SignalingSession {
     const SessionDescription* local_description() const noexcept;
     /// @brief 返回远端 SDP。
     const SessionDescription* remote_description() const noexcept;
+    /// @brief 返回本地候选。
     std::vector<IceCandidate> local_candidates() const;
+    /// @brief 返回远端候选。
     std::vector<IceCandidate> remote_candidates() const;
     /// @brief 返回远端是否已发完候选。
     bool remote_end_of_candidates() const noexcept;
@@ -600,6 +607,7 @@ class SignalingSession {
 
     /// @brief ICE 选中的候选对（connected 后有效）。
     const std::optional<IceCandidate>& selected_local_candidate() const noexcept;
+    /// @brief 返回选中的远端候选。
     const std::optional<IceCandidate>& selected_remote_candidate() const noexcept;
 
     /// @brief 本端/对端 DTLS 角色（描述就绪后有效）。

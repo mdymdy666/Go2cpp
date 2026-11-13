@@ -233,6 +233,7 @@ public:
     /// @brief 按标签取指标对象。
     Counter& With(const std::vector<std::string>& labels);
 
+    /// @brief 返回该指标的序列数。
     std::size_t SeriesCount() const override;
 
 private:
@@ -301,6 +302,7 @@ public:
     /// @brief 按标签取指标对象。
     Gauge& With(const std::vector<std::string>& labels);
 
+    /// @brief 返回该指标的序列数。
     std::size_t SeriesCount() const override;
 
 private:
@@ -418,6 +420,7 @@ public:
     /// @brief 按标签取指标对象。
     Histogram& With(const std::vector<std::string>& labels);
 
+    /// @brief 返回该指标的序列数。
     std::size_t SeriesCount() const override;
 
 private:

@@ -179,8 +179,11 @@ public:
         l_ = 0.0;
     }
 
+    /// @brief 返回大小。
     std::size_t Size() const override { return index_.size(); }
+    /// @brief 返回容量上限。
     std::size_t Capacity() const override { return capacity_; }
+    /// @brief 返回权重。
     std::size_t Weight() const override { return weight_; }
 
     /// @brief 返回统计快照。
@@ -198,6 +201,7 @@ public:
     /// @brief 返回名称。
     const char* Name() const override { return "GDSF"; }
 
+    /// @brief 返回文本描述。
     std::string Describe() const override {
         return "GDSF{L=" + std::to_string(l_) +
                ", capacity=" + std::to_string(capacity_) +

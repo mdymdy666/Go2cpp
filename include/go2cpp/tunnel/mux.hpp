@@ -144,7 +144,9 @@ public:
 
     ~MuxStream() override = default;
 
+    /// @brief 读取。
     streams::ReadResult Read(char* data, std::size_t size) override;
+    /// @brief 写入。
     streams::WriteResult Write(const char* data, std::size_t size) override;
     /// @brief 关闭连接/资源。
     ErrorPtr Close() override;

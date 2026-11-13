@@ -472,9 +472,11 @@ public:
     /** @brief 唤醒全部条件变量等待者。 */
     void NotifyAll() noexcept;
 
+    /// @brief 等待。
     bool wait(Mutex& mutex, const ContextPtr& context = {}) {
         return Wait(mutex, context);
     }
+    /// @brief 等待。
     bool wait_for(Mutex& mutex, ContextDuration timeout,
                   const ContextPtr& parent = {}) {
         return WaitFor(mutex, timeout, parent);
@@ -533,17 +535,21 @@ public:
     // 调试只读快照，说明见 Mutex 中的同名方法。
     WaitGroupDebugSnapshot DebugSnapshotInternal() const;
 
+    /// @brief 返回数量。
     std::int64_t Count() const noexcept;
 
     /// @brief 把等待计数加 delta（Add 的别名）。
     void add(std::int64_t delta) { Add(delta); }
     /// @brief 把等待计数减一（Done 的别名）。
     void done() { Done(); }
+    /// @brief 等待。
     bool wait(const ContextPtr& context = {}) { return Wait(context); }
+    /// @brief 等待。
     bool wait_for(ContextDuration timeout,
                   const ContextPtr& parent = {}) {
         return WaitFor(timeout, parent);
     }
+    /// @brief 返回数量。
     std::int64_t count() const noexcept { return Count(); }
 
 private:

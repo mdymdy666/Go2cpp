@@ -68,6 +68,7 @@ struct SendBatchEntry {
 class SocketWaiter {
 public:
     virtual ~SocketWaiter() = default;
+    /// @brief 等待。
     virtual int wait(SocketHandle fd, io::IOEvent event,
                      std::chrono::milliseconds timeout) = 0;
 };
@@ -476,6 +477,7 @@ public:
     bool close() noexcept;
     /// @brief 返回是否已连接。
     bool connected() const noexcept;
+    /// @brief 返回套接字。
     Socket::Ptr socket() const noexcept { return m_socket; }
 
 private:
@@ -493,12 +495,16 @@ AddressPtr ResolveTCPAddr(const std::string& host, std::uint16_t port,
 /// @brief 把 host:port 解析为 UDP 地址，family 限定地址族。
 AddressPtr ResolveUDPAddr(const std::string& host, std::uint16_t port,
                           int family = AF_UNSPEC);
+/// @brief 建立 TCP 连接。
 Socket::Ptr DialTCP(const std::string& host, std::uint16_t port,
                     Socket::Duration timeout = Socket::Duration::max());
+/// @brief 建立 UDP 连接。
 Socket::Ptr DialUDP(const std::string& host, std::uint16_t port,
                     Socket::Duration timeout = Socket::Duration::max());
+/// @brief 启动 TCP 监听。
 Socket::Ptr ListenTCP(const std::string& host, std::uint16_t port,
                       int backlog = SOMAXCONN);
+/// @brief 启动 UDP 监听。
 Socket::Ptr ListenUDP(const std::string& host, std::uint16_t port);
 }  // namespace go2cpp::net
 

@@ -119,6 +119,7 @@ struct WaitResult {
 
     /// @brief 返回单 fd 等待结果是否就绪。
     bool ready() const noexcept { return status == WaitStatus::kReady; }
+    /// @brief 是否就绪（等价于 ready()）。
     explicit operator bool() const noexcept { return ready(); }
 };
 
@@ -146,6 +147,7 @@ struct WaitAnyResult {
     bool ready() const noexcept {
         return status == WaitStatus::kReady && index != kNoIndex;
     }
+    /// @brief 是否拿到了第一个就绪的 fd（等价于 ready()）。
     explicit operator bool() const noexcept { return ready(); }
 };
 
@@ -164,6 +166,7 @@ struct WaitManyResult {
     bool ready() const noexcept {
         return status == WaitStatus::kReady && !ready_indices.empty();
     }
+    /// @brief 本次唤醒是否至少有一个就绪请求（等价于 ready()）。
     explicit operator bool() const noexcept { return ready(); }
 };
 
@@ -246,6 +249,7 @@ public:
 
     /** @brief 提交一个由 IOManager 调度的 Fiber。 */
     std::shared_ptr<Task> go(Task::Function function);
+    /// @brief 创建并登记任务（go 的别名）。
     std::shared_ptr<Task> Go(Task::Function function) {
         return go(std::move(function));
     }
@@ -268,6 +272,7 @@ public:
     WaitAnyResult wait_any(const std::vector<WaitRequest>& requests,
                            std::optional<TimePoint> deadline = std::nullopt,
                            ContextPtr context = {});
+    /// @brief 在超时内等待任一请求就绪，返回第一个就绪项。
     WaitAnyResult wait_any_for(const std::vector<WaitRequest>& requests,
                                Duration timeout, ContextPtr context = {});
     // 等待多个请求中已经就绪的所有队头项，返回 ready_indices；它不是
@@ -276,33 +281,40 @@ public:
         const std::vector<WaitRequest>& requests,
         std::optional<TimePoint> deadline = std::nullopt,
         ContextPtr context = {});
+    /// @brief 在超时内收集本次唤醒就绪的全部请求索引。
     WaitManyResult wait_many_for(const std::vector<WaitRequest>& requests,
                                  Duration timeout, ContextPtr context = {});
 
+    /// @brief 等待指定 fd 的事件（wait 的别名）。
     WaitResult Wait(SocketHandle fd, IOEvent event,
                     std::optional<TimePoint> deadline = std::nullopt,
                     ContextPtr context = {}) {
         return wait(fd, event, deadline, std::move(context));
     }
+    /// @brief 以相对超时等待指定 fd 的事件。
     WaitResult WaitFor(SocketHandle fd, IOEvent event, Duration timeout,
                        ContextPtr context = {}) {
         return wait_for(fd, event, timeout, std::move(context));
     }
+    /// @brief 等待任一请求就绪（wait_any 的别名）。
     WaitAnyResult WaitAny(const std::vector<WaitRequest>& requests,
                           std::optional<TimePoint> deadline = std::nullopt,
                           ContextPtr context = {}) {
         return wait_any(requests, deadline, std::move(context));
     }
+    /// @brief 以相对超时等待任一请求就绪。
     WaitAnyResult WaitAnyFor(const std::vector<WaitRequest>& requests,
                              Duration timeout, ContextPtr context = {}) {
         return wait_any_for(requests, timeout, std::move(context));
     }
+    /// @brief 收集本次唤醒就绪的全部请求（wait_many 的别名）。
     WaitManyResult WaitMany(
         const std::vector<WaitRequest>& requests,
         std::optional<TimePoint> deadline = std::nullopt,
         ContextPtr context = {}) {
         return wait_many(requests, deadline, std::move(context));
     }
+    /// @brief 以相对超时收集本次唤醒就绪的请求索引。
     WaitManyResult WaitManyFor(const std::vector<WaitRequest>& requests,
                                Duration timeout, ContextPtr context = {}) {
         return wait_many_for(requests, timeout, std::move(context));

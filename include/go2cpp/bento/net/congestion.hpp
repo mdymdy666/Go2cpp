@@ -225,6 +225,7 @@ class BbrBandwidthEstimator final {
     bool has_sample() const noexcept {
         return !m_window.empty();
     }
+    /// @brief 返回窗口。
     std::size_t window() const noexcept {
         return m_window_ms;
     }
@@ -375,12 +376,17 @@ class CongestionController final {
     // --- 兼容旧控制器接口（包数口径，通道层沿用）-----------------------------
     /// @brief 返回是否已启用。
     bool enabled() const noexcept;
+    /// @brief 返回拥塞窗口。
     std::size_t cwnd() const noexcept;
+    /// @brief 返回慢启动阈值。
     std::size_t ssthresh() const noexcept;
     /// @brief 返回是否处于慢启动阶段。
     bool slow_start() const noexcept;
+    /// @brief 返回平滑 RTT（毫秒）。
     std::uint32_t srtt_ms() const noexcept;
+    /// @brief 返回发送速率（比特每秒）。
     std::uint64_t pacing_rate_bps() const noexcept;
+    /// @brief 返回最小RTT（毫秒）。
     std::uint32_t min_rtt_ms() const noexcept;
     /// @brief 包数口径的放行检查（cwnd + 令牌桶）。
     bool AllowSend(std::uint64_t now_ms, std::size_t inflight_packets);

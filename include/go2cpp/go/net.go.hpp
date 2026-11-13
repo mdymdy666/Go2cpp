@@ -95,6 +95,7 @@ struct IOResult {
 
     /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return !err; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 };
 
@@ -113,7 +114,9 @@ public:
     /** @brief 对应 `conn.Close()`；幂等，返回 nil 表示成功。 */
     virtual error Close() = 0;
 
+    /// @brief 返回本地网络地址。
     virtual Addr LocalAddr() const = 0;
+    /// @brief 返回对端网络地址。
     virtual Addr RemoteAddr() const = 0;
 
     /** @brief 对应 `SetDeadline(t)`；零值 Time 清除。 */
@@ -439,6 +442,7 @@ public:
     explicit TCPListener(Socket::Ptr socket, std::string network = "tcp")
         : m_socket(std::move(socket)), m_network(std::move(network)) {}
 
+    /// @brief 接受一个连接。
     std::pair<ConnPtr, error> Accept() override {
         if (!m_socket || !m_socket->valid()) {
             return {nullptr, ErrClosed()};
@@ -464,6 +468,7 @@ public:
         return AddressType(m_network, m_socket ? m_socket->local_address() : AddressPtr{});
     }
 
+    /// @brief 底层连接。
     const Socket::Ptr& Raw() const noexcept { return m_socket; }
 
 private:
@@ -610,6 +615,7 @@ public:
     explicit UDPListener(Socket::Ptr socket, std::string network = "udp")
         : m_socket(std::move(socket)), m_network(std::move(network)) {}
 
+    /// @brief 接受一个连接。
     std::pair<ConnPtr, error> Accept() override {
         if (!m_socket || !m_socket->valid()) {
             return {nullptr, ErrClosed()};
@@ -657,6 +663,7 @@ struct DialResult {
 
     /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return conn != nullptr; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 };
 
@@ -667,6 +674,7 @@ struct ListenResult {
 
     /// @brief 返回本次操作是否成功。
     bool Ok() const noexcept { return listener != nullptr; }
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept { return Ok(); }
 };
 

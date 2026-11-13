@@ -73,6 +73,7 @@ struct CancelContext {
     ContextPtr context;
     CancelFunc cancel;
 
+    /// @brief 是否有效（可用于 if 判断）。
     explicit operator bool() const noexcept {
         return static_cast<bool>(context);
     }

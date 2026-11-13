@@ -96,10 +96,15 @@ public:
         const std::string& host, int family = AF_UNSPEC, int type = 0,
         int protocol = 0);
 
+    /// @brief 返回协议族。
     virtual int family() const noexcept = 0;
+    /// @brief 返回只读 sockaddr 指针。
     virtual const sockaddr* addr() const noexcept = 0;
+    /// @brief 返回只读 sockaddr 指针。
     virtual sockaddr* addr() noexcept = 0;
+    /// @brief 返回 sockaddr 结构体长度。
     virtual socklen_t addr_len() const noexcept = 0;
+    /// @brief 返回文本表示。
     virtual std::string to_string() const = 0;
 
     /** @brief 比较地址二进制内容，便于排序和测试。
@@ -124,10 +129,15 @@ public:
 class IPAddress : public Address {
 public:
     using Ptr = std::shared_ptr<IPAddress>;
+    /// @brief 实际监听端口；`Create` 之后有效。
     virtual std::uint16_t port() const noexcept = 0;
+    /// @brief 设置端口（主机字节序）。
     virtual void set_port(std::uint16_t value) noexcept = 0;
+    /// @brief 按前缀长度计算广播地址。
     virtual Ptr broadcast_address(std::uint32_t prefix_len) const = 0;
+    /// @brief 按前缀长度计算网络地址。
     virtual Ptr network_address(std::uint32_t prefix_len) const = 0;
+    /// @brief 按前缀长度计算子网掩码。
     virtual Ptr subnet_mask(std::uint32_t prefix_len) const = 0;
 };
 
@@ -144,6 +154,7 @@ class IPv4Address final : public IPAddress {
 public:
     explicit IPv4Address(std::uint32_t address = INADDR_ANY,
                          std::uint16_t port = 0) noexcept;
+    /// @brief 创建。
     static std::shared_ptr<IPv4Address> Create(const char* address,
                                                std::uint16_t port = 0);
     /// @brief 返回 IPv4 地址族（AF_INET）。
@@ -154,7 +165,9 @@ public:
     sockaddr* addr() noexcept override;
     /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
+    /// @brief 返回文本表示。
     std::string to_string() const override;
+    /// @brief 实际监听端口；`Create` 之后有效。
     std::uint16_t port() const noexcept override;
     /// @brief 设置端口（主机字节序）。
     void set_port(std::uint16_t value) noexcept override;
@@ -183,6 +196,7 @@ class IPv6Address final : public IPAddress {
 public:
     explicit IPv6Address(const in6_addr& address = in6addr_any,
                          std::uint16_t port = 0, std::uint32_t scope = 0) noexcept;
+    /// @brief 创建。
     static std::shared_ptr<IPv6Address> Create(const char* address,
                                                std::uint16_t port = 0);
     /// @brief 返回 IPv6 地址族（AF_INET6）。
@@ -193,7 +207,9 @@ public:
     sockaddr* addr() noexcept override;
     /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
+    /// @brief 返回文本表示。
     std::string to_string() const override;
+    /// @brief 实际监听端口；`Create` 之后有效。
     std::uint16_t port() const noexcept override;
     /// @brief 设置端口（主机字节序）。
     void set_port(std::uint16_t value) noexcept override;
@@ -234,7 +250,9 @@ public:
     sockaddr* addr() noexcept override;
     /// @brief 返回 sockaddr_un 的实际长度。
     socklen_t addr_len() const noexcept override;
+    /// @brief 返回文本表示。
     std::string to_string() const override;
+    /// @brief 目标路径。
     const std::string& path() const noexcept { return m_path; }
 
 private:
@@ -266,6 +284,7 @@ public:
     sockaddr* addr() noexcept override;
     /// @brief 返回 sockaddr 结构体长度。
     socklen_t addr_len() const noexcept override;
+    /// @brief 返回文本表示。
     std::string to_string() const override;
 
 private:

@@ -234,6 +234,7 @@ public:
     WebSocketRole role() const noexcept { return m_role; }
     /// @brief 返回连接是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
+    /// @brief 返回套接字。
     Socket::Ptr socket() const noexcept { return m_socket; }
 
 private:

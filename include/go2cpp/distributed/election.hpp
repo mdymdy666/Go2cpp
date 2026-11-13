@@ -84,7 +84,9 @@ public:
     std::string leader_id() const;
     /// @brief 缓存的当前 leader 任期。
     std::uint64_t epoch() const;
+    /// @brief 返回节点。
     const std::string &node() const;
+    /// @brief 返回选举。
     const std::string &election() const;
     /// @brief 返回该候选关联的租约 id。
     LeaseId lease() const;

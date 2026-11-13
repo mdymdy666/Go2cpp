@@ -78,8 +78,11 @@ public:
      */
     static Result<void> Open(int columns, int rows, bool echo, Pty* out);
 
+    /// @brief 返回master描述符。
     std::intptr_t master_fd() const noexcept { return m_master; }
+    /// @brief 返回slave描述符。
     std::intptr_t slave_fd() const noexcept { return m_slave; }
+    /// @brief 返回slave名称。
     const std::string& slave_name() const noexcept { return m_slave_name; }
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_master >= 0 && m_slave >= 0; }
@@ -90,7 +93,9 @@ public:
     /// 开关从端回显（`tcsetattr`）。
     Result<void> SetEcho(bool enabled);
 
+    /// @brief 释放 master 句柄。
     std::intptr_t ReleaseMaster() noexcept;
+    /// @brief 释放 slave 句柄。
     std::intptr_t ReleaseSlave() noexcept;
     /// @brief 释放/关闭 Master。
     void CloseMaster() noexcept;

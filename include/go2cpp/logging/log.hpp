@@ -1025,10 +1025,12 @@ public:
     LogStream(const LogStream&) = delete;
     LogStream& operator=(const LogStream&) = delete;
 
+    /// @brief 写入日志字段。
     LogStream& operator<<(char value) {
         m_buffer->Push(value);
         return *this;
     }
+    /// @brief 写入日志字段。
     LogStream& operator<<(bool value) {
         m_buffer->Push(value ? '1' : '0');
         return *this;
@@ -1039,14 +1041,17 @@ public:
         m_buffer->Append(text, N - 1);
         return *this;
     }
+    /// @brief 写入日志字段。
     LogStream& operator<<(const char* value) {
         if (value != nullptr) m_buffer->Append(value, std::strlen(value));
         return *this;
     }
+    /// @brief 写入日志字段。
     LogStream& operator<<(const std::string& value) {
         m_buffer->Append(value.data(), value.size());
         return *this;
     }
+    /// @brief 写入日志字段。
     LogStream& operator<<(std::string_view value) {
         m_buffer->Append(value.data(), value.size());
         return *this;
@@ -1057,6 +1062,7 @@ public:
         m_buffer->Push(static_cast<char>(value));
         return *this;
     }
+    /// @brief 写入日志字段。
     LogStream& operator<<(unsigned char value) {
         m_buffer->Push(static_cast<char>(value));
         return *this;

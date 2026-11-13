@@ -298,10 +298,12 @@ class PeerHub final {
 
     /// @brief 单个 peer 单个通道的可靠层统计（peer 不存在时返回默认值）。
     ReliableChannel::Stats reliable_stats(std::uint32_t peer_id, std::uint8_t channel) const;
+    /// @brief 返回不可靠统计。
     UnreliableChannel::Stats unreliable_stats(std::uint32_t peer_id, std::uint8_t channel) const;
     /// @brief Hub 级计数器快照（线程安全）。
     PeerHubStats stats() const;
 
+    /// @brief 本地端口。
     std::uint16_t local_port() const noexcept {
         return m_socket.local_port();
     }

@@ -235,6 +235,7 @@ class JsonBuilder final {
   /// @brief 取出结果（`std::move` 后 builder 不可再用）；失败时是半截 JSON。
   std::string Take() { return std::move(m_out); }
 
+  /// @brief 返回文本缓存。
   const std::string& str() const noexcept { return m_out; }
 
   /// @brief 是否所有写入都成功；`false` 时 `str()` / `Take()` 不可用。

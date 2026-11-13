@@ -330,6 +330,7 @@ inline ssize_t readv(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) no
     return -1;
 }
 
+/// @brief 分散写。
 inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) noexcept {
     errno = ENOSYS;
     return -1;

@@ -315,6 +315,7 @@ public:
     bool active() const noexcept;
     /// @brief 返回是否该发送心跳。
     bool heartbeat_due() const noexcept;
+    /// @brief 返回下一个心跳。
     std::chrono::steady_clock::time_point next_heartbeat() const noexcept;
     /// @brief 返回流选项。
     const StreamOptions& options() const noexcept { return m_options; }
