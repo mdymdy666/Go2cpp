@@ -2782,10 +2782,15 @@ IOManager::IOManager(SchedulerConfig config, IOBackendPtr backend)
         (void)m_scheduler.set_io_idle_poller(
             [weak_state](int timeout_ms) {
                 const auto state = weak_state.lock();
-                // A4 第 3 次复审 P1：worker_polling=false 时 worker 不得进入 poll。
-                // Windows 的 wsa_poll 只允许单线程 wait 且共享 scratch/tokens；独立
-                // poller 已负责，worker 再进就是并发 wait（数据竞争/token 错配）。
-                if (!state || !state->worker_polling()) {
+                // A4 第 3/4 次复审：worker 是**唯一**的事件批量消费端（drain_event_batch）。
+                // worker_polling=false 只是「worker 不得进入后端 wait」（Windows 的
+                // wsa_poll 只允许单线程 wait 且共享 scratch/tokens），不能连队列消费一起关掉：
+                // - single_poller=true 时 poll_once 只 drain 队列、不碰后端 wait -> 必须放行；
+                // - 其余 worker_polling=false 的场景（Windows 独立 poller）才返回 -1。
+                if (!state) {
+                    return -1;
+                }
+                if (!state->single_poller() && !state->worker_polling()) {
                     return -1;
                 }
                 return state->poll_once(timeout_ms);
