@@ -176,7 +176,7 @@ MESSAGE-INTEGRITY + FINGERPRINT，RFC 5769 四向量，2,236 checks）/G4（SDP 
 | debug | 2 | ✅ **收敛**（0 P1，8 P2 转 backlog）|
 | bento | 3 | ✅ **收敛**（Karn 反向未修，记 backlog）|
 | distributed | 2 | ✅ **收敛**（P1=0；6 P2 转 backlog，含升 P1 条件）|
-| media | 1 | 🟡 首次 P1=0（6 P2 转 backlog）|
+| media | 2 | ✅ **收敛**（P1=0；G8 核验全对，3 新 P2 转 backlog）|
 | tools | 4 | ✅ **收敛**（未决 P1=0；4 条 P2 转 backlog）|
 | io | 1 | 🟡 首次 3 P1，已全修（96668a0），待复审 |
 | app | 2 | ✅ **收敛**（未决 P1=0；10 条 P2 + 2 新 P2 转 backlog）|

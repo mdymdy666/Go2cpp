@@ -1384,3 +1384,25 @@ Linux `GO2CPP_TEST_FILTER=io` all passed、全量 all passed、`network_cross` 4
   `:661` 注释自相矛盾。
 
 **A4 收敛 14 模块**（distributed 加入）。
+
+
+---
+
+## 本轮（L67 · 2026-11-13 10:52）
+
+**media 第 2 次 A4 复审：判定收敛（P1 = 0）**：
+- **P2-2（G4 未接线）已修** ✅：`signaling.cpp:1444` `EnforceSdpSemantics`，`:1467` ParseSdp 前、
+  `:2241` CreateOffer 后、`:2294` CreateAnswer 后调用；
+- **P2-4（WSAStartup 错误码）已修** ✅：`socket_compat.hpp:95/140`；
+- **G8 核验全部正确** ✅：常量时间比较无早退（`srtp.cpp:298-305`）、最左 10/4 字节（`:679/:710`）、
+  重放窗口（`:528-561`：distance 0..63、重复/过旧拒绝、shift>=64 清窗、false 不改状态）、
+  G6 四段顺序与 `SetKeyingMaterial` 四向一致；
+- **新 P2（3 条）**：①`srtp.cpp:409-413` 的 `Clear` 用 `std::fill`、`:571` 析构可被 **DSE 消除**
+  （对比 `dtls_srtp.cpp:55-63` 的 volatile Wipe）；②`srtp.cpp:643-682` `Protect` **不校验参数 seq
+  与头内 seq**（`srtp.hpp:46-47` 称会认证失败，**实为认证通过 + 解密垃圾**）；③G8 未接 pipeline/transport；
+- 其余 P2 仍存在：fingerprint 非空跳过校验（`signaling.cpp:2101-2103`）、`LoadLibraryA` 裸名、
+  扩展符号静默降级、指纹格式不一致。
+- **证据强度**：openssl CLI + Python hmac **独立复算** RFC 3711 B.3 KDF 与 5 组包向量 **5/5 逐字节一致**
+  （不引用仓库代码）。
+
+**A4 收敛 15 模块**（media 加入）——**只剩 io**（待第 3 次复审）。
