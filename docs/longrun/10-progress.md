@@ -1807,3 +1807,35 @@ render+迟到/单包+8192B 7 片/2000 帧随机压测）；`media_test_frame` 36
 （剩余为口径内豁免类与「有注释无 brief」的 1324 个）。
 
 **在跑**：G14 probe cluster/padding、G13+G7 transport 接线。
+
+
+---
+
+## 本轮（L85 · 2026-11-13 20:23）——**大任务 2 收口**
+
+**G1–G11 + G13–G15 全部完整**（G12 由 G5 覆盖）。本轮补最后两块接线：
+
+**G14 补测（`2fc7fc8`）**
+- **probe cluster**：`StartProbe`/`CancelProbe`/`IsProbing`/`probe_*` + config `max_probe_packets`；
+  **越预算发满 N 个后回正常预算**（第 6 包受预算限制已验证）；`probe 中途队列满` 边界覆盖；
+- **padding**：`EnqueuePadding` + `PacerPacket::is_padding`、`kPacerPaddingIdFlag`；**可区分、不进应用层重传**、
+  **TWCC 反馈按 padding 排除**（`excluded=5 / loss=0 / overuse=0`）；
+- **跨时钟域 underuse**：**500ms 滑动最小延迟基线 + 安全余量映射**，延迟下降能产生**负 delta**——
+  RTT **50→30ms** 用例 `delta=-1.000ms`、`underuse=1`、`state=underusing`、`clamps=0`；**同序列 margin=0
+  旧行为 clamps=20 / underuse=0**（**A/B 对照**证明改进真实）；
+- `media_test_pacer` **2,275 -> 2,504 checks**（+229）；cross/signaling/dtls/srtp/rtx 全同基线；新增 7 用例。
+
+**G7+G13 transport 接线（`97cae45`）**
+- **关键发现**：`media/transport.cpp` **原本只有 Bento VideoChannel，无 RTP 路径** -> 新增 **`UdpRtpTransport`**
+  （`transport.hpp/cpp`），旧 Bento/UDP 类**零改动**；
+- **G7**：按第二字节 **192–223 分流**（**解密前**，SRTP/SRTCP 头明文）；`ParseCompound` 逐块；
+  **SR/RR 报告块 -> `RttEstimator` -> `NackScheduler`**；**NACK -> `RtxCache` -> RTX**；**多块复合包 + SSRC 过滤**；
+- **G13**：RTP `Push` 进 `FrameJitterBuffer`，完整帧 `OnFrame`；**首帧 marker 后 20ms 锚定窗口**（乱序首帧可用）；
+  缺包发 **RTCP NACK**；`SetFrameJitterEnabled(false)` 逐包旧路径，**默认开**；
+- **密文**：`RtpDecryptFn`/`RtpProtectFn`，**SRTCP 解密后交回**，明文/密文共用路径；
+- `media_test_transport` **63 -> 186 checks**（**5 轮稳定**）；cross 282 / signaling 4,531 **不变**；ctest 3/3；
+  `-Werror` 零警告。
+
+**如实保留**：`UdpRtpTransport` **未接 pipeline/audio**（下一层工作，不在授权文件内）。
+
+**在跑**：第十六轮 Windows（验证 G14 补测 + G7+G13 接线在 Windows 上无回归）、E-4 模块矩阵终版对齐。
