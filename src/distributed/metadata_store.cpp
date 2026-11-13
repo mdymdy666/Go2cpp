@@ -68,6 +68,14 @@ constexpr std::uint8_t kWalPut = 1;
 constexpr std::uint8_t kWalDelete = 2;
 constexpr std::size_t kWalHeaderBytes = 24;
 constexpr std::size_t kWalCrcBytes = 4;
+
+// 同 coordinator_snapshot.cpp：Windows CRT 的 `::open` 默认文本模式会把
+// 0x0A 写成 "\r\n"，WAL 是带 CRC 的二进制记录，必须显式 O_BINARY。
+#if defined(_WIN32)
+constexpr int kBinaryFlag = O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
 constexpr std::size_t kMaxKeyBytes = 1U << 20;
 constexpr std::size_t kMaxValueBytes = 1U << 20;
 constexpr std::size_t kMaxWalBytes = 256U << 20;
@@ -189,7 +197,8 @@ bool MetadataStore::OpenWal() {
         return true;
     }
     // step1: 打开/创建（追加写；不存在时创建）。
-    m_wal_fd = ::open(m_options.wal_path.c_str(), O_RDWR | O_CREAT | O_APPEND, 0644);
+    m_wal_fd = ::open(m_options.wal_path.c_str(),
+                      O_RDWR | O_CREAT | O_APPEND | kBinaryFlag, 0644);
     if (m_wal_fd < 0) {
         m_last_error = DescribeErrno("open wal");
         m_last_status = Status::kUnavailable;

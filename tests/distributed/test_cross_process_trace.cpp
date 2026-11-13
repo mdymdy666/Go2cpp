@@ -606,6 +606,54 @@ void TestSnapshotRestoreConsistency() {
     fs::remove_all(dir, error);
 }
 
+/**
+ * @brief Windows 快照必须按二进制往返：载荷中的 0x0A 不能被 CRT 文本模式
+ *        展开成 CRLF。
+ *
+ * ## 为什么这条用例是确定性的
+ * 快照的 CRC 与各字段偏移都按逻辑字节数计算。Windows 的 `::open` 若不带
+ * `O_BINARY`，CRT 默认 `_O_TEXT` 会把写入的 0x0A 变成 "\r\n"；重新加载时
+ * `stat` 报告的 size 比实际读到的字节数多，`ReadWholeFile` 触发 short read，
+ * `Restore()` 失败 → `healthy() == false`（上层断言 abort，即 0xC0000409）。
+ *
+ * fencing 令牌按大端 u64 序列化：同一把锁连续获取 10 次后令牌恰好是
+ * `00...00 0A`，于是**每份**快照都含有 0x0A。修复前该用例必然失败（与 CRC
+ * 的随机字节无关），修复后必须加载成功。
+ */
+void TestSnapshotBinaryRoundTripWithLfByte() {
+    go2cpp_tests::announce("coordinator.snapshot_binary_round_trip_lf_byte");
+    const fs::path dir = MakeTempDir("snapshot_lf");
+    CoordinatorOptions options = MakeOptions();
+    options.snapshot_path = (dir / "state.snap").string();
+    options.snapshot_on_write = false;  // 单次显式快照，磁盘内容可预测
+    options.snapshot_fsync = false;     // Windows 无目录 fsync，见下一条用例
+
+    Coordinator writer(options);
+    constexpr std::uint64_t kAcquires = 10;  // fencing 令牌 == 0x0A
+    std::uint64_t last_fencing = 0;
+    for (std::uint64_t attempt = 0; attempt < kAcquires; ++attempt) {
+        auto lock = writer.AcquireLock("orders/lf", "node-lf", Duration(5000));
+        GO2CPP_REQUIRE(lock.ok());
+        last_fencing = lock.value.fencing;
+        GO2CPP_REQUIRE(writer.ReleaseLease(lock.value.id, "node-lf").ok());
+    }
+    GO2CPP_CHECK(last_fencing == kAcquires);
+    GO2CPP_REQUIRE(writer.Snapshot().ok());
+
+    // 前提校验：磁盘上的快照确实含 0x0A，否则本用例失去意义。
+    const std::string blob = ReadFile(options.snapshot_path);
+    GO2CPP_CHECK(blob.find(static_cast<char>(0x0A)) != std::string::npos);
+
+    Coordinator restored(options);
+    GO2CPP_CHECK(restored.healthy());
+    if (!restored.healthy()) {
+        std::fprintf(stderr, "[diag] snapshot restore failed: %s\n",
+                     restored.load_error().c_str());
+    }
+    std::error_code error;
+    fs::remove_all(dir, error);
+}
+
 void TestSnapshotFsyncPlatformSemantics() {
     go2cpp_tests::announce("coordinator.snapshot_fsync_platform_contract");
     const fs::path dir = MakeTempDir("snapshot_fsync");
@@ -697,6 +745,7 @@ int main(int argc, char **argv) {
     TestServiceRegistryConsistency();
     TestServiceRegistryConcurrentConsistency();
     TestSnapshotRestoreConsistency();
+    TestSnapshotBinaryRoundTripWithLfByte();
     TestSnapshotFsyncPlatformSemantics();
 
     const int failures = go2cpp_tests::g_failures.load();

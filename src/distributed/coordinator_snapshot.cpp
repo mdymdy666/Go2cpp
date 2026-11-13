@@ -86,6 +86,20 @@ constexpr std::uint8_t kRecordFencing = 1;
 constexpr std::uint8_t kRecordLease = 2;
 constexpr std::uint8_t kRecordElection = 3;
 
+// Windows CRT 默认 `_O_TEXT`：`::open` 不带 `O_BINARY` 时，写入会把每个
+// 0x0A 展开成 "\r\n"、读取会把 "\r\n" 折回 0x0A。快照是二进制格式，
+// CRC 与各字段偏移都按**逻辑字节数**计算，任何翻译都会让文件变成
+// 「CRC 不匹配」或「读到的字节数少于 stat 的 size」→ Restore 失败 →
+// coordinator 降级 → 上层 REQUIRE 断言 abort（Windows 0xC0000409）。
+// 是否触发取决于快照里是否恰好出现 0x0A（最常见的是 CRC 的某个字节），
+// 所以单跑多半通过、循环/全量跑随机失败。POSIX 没有该标志，用 0 保持
+// 同一调用形式。
+#if defined(_WIN32)
+constexpr int kBinaryFlag = O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
+
 /// 解析后的快照内容：提交前先全部解析，失败时不影响内存状态。
 struct ParsedSnapshot {
     std::unordered_map<std::string, std::uint64_t> fencing;
@@ -125,7 +139,7 @@ ReadStatus ReadWholeFile(const std::string &path, std::string *content,
         *error = "snapshot size out of range";
         return ReadStatus::kError;
     }
-    const int fd = ::open(path.c_str(), O_RDONLY);
+    const int fd = ::open(path.c_str(), O_RDONLY | kBinaryFlag);
     if (fd < 0) {
         *error = DescribeErrno("open snapshot");
         return ReadStatus::kError;
@@ -179,7 +193,7 @@ bool WriteWholeFileAtomic(const std::string &path, const std::string &blob,
   }
 
     const std::string tmp = path + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | kBinaryFlag, 0644);
     if (fd < 0) {
         *error = DescribeErrno("open snapshot tmp");
         return false;
