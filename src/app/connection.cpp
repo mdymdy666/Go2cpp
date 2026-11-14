@@ -1629,6 +1629,15 @@ SendResult Connection::SendHeaders(std::uint32_t stream_id, const KvTable& heade
     return result;
 }
 
+std::uint32_t Connection::EffectiveMaxFramePayload() const {
+    // 对端 SETTINGS 的 MAX_FRAME_SIZE 只在收到后生效；0 表示未通告，沿用本端配置。
+    // HandleSettings 已将其裁到不超过本端上限。
+    if (m_peer_max_frame_payload == 0) {
+        return m_config.max_frame_payload;
+    }
+    return std::min(m_config.max_frame_payload, m_peer_max_frame_payload);
+}
+
 SendResult Connection::SendData(std::uint32_t stream_id, const std::uint8_t* data,
                                 std::size_t size, bool end_stream) {
     std::lock_guard<std::recursive_mutex> lock(m_io_mutex);
@@ -1649,7 +1658,7 @@ SendResult Connection::SendData(std::uint32_t stream_id, const std::uint8_t* dat
     if (!stream->can_send()) {
         return Fail(ErrorCode::kStreamClosed, "stream is not writable");
     }
-    if (size > m_config.max_frame_payload) {
+    if (size > EffectiveMaxFramePayload()) {
         return Fail(ErrorCode::kFrameSizeError, "data exceeds max frame size");
     }
     const std::int64_t window = m_table.SendWindow(*stream);

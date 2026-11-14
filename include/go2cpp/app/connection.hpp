@@ -377,6 +377,9 @@ class Connection {
     std::uint32_t m_last_remote_stream_id = 0;///< 最近收到的对端流 id（GOAWAY 用）。
     std::uint32_t m_peer_max_concurrent_streams = 0;  ///< 对端通告的并发上限。
     std::uint32_t m_peer_max_frame_payload = 0;       ///< 对端通告的帧上限。
+
+    /// @brief 本端实际可发的单帧上限（本端配置与对端 SETTINGS 的较小者）。
+    std::uint32_t EffectiveMaxFramePayload() const;
     std::uint32_t m_peer_small_kv_threshold = 0;      ///< 对端通告的小 KV 阈值。
     std::uint32_t m_peer_resource_chunk_size = 0;     ///< 对端通告的资源块大小。
 

@@ -349,6 +349,37 @@ void ThrowingHandlerFailsConnection() {
 
 }  // namespace
 
+/// @brief 对端 SETTINGS 的 MAX_FRAME_SIZE 限制出站 DATA：超限拒绝、恰好等于仍可发。
+void PeerMaxFramePayloadIsHonored() {
+    APP_SCENARIO("connection: peer SETTINGS max frame size limits outgoing DATA");
+    ConnectionConfig client_config;
+    client_config.max_frame_payload = 256 * 1024;
+    client_config.table.initial_stream_window = 256 * 1024;
+    client_config.table.connection_window = 512 * 1024;
+    ConnectionConfig server_config;
+    server_config.max_frame_payload = 16384;
+    server_config.table.initial_stream_window = 256 * 1024;
+    server_config.table.connection_window = 512 * 1024;
+    Pipe pipe(client_config, server_config);
+    APP_REQUIRE(pipe.Start());
+    const SendResult opened = pipe.client().OpenStream(StreamKind::kBytes);
+    APP_REQUIRE(opened.ok());
+    // 先发 HEADERS：流在「收到/发出 HEADERS」后才 opened，can_send() 才为 true。
+    KvTable headers;
+    const SendResult hs = pipe.client().SendHeaders(opened.stream_id, headers, false);
+    APP_REQUIRE(hs.ok());
+    std::vector<std::uint8_t> too_big(32768, 0x5a);
+    const SendResult refused =
+        pipe.client().SendData(opened.stream_id, too_big.data(), too_big.size(), false);
+    APP_CHECK(!refused.ok());
+    APP_CHECK(refused.error == ErrorCode::kFrameSizeError);
+    // 恰好等于对端上限的帧仍可发送（上限不是「必须更小」）。
+    std::vector<std::uint8_t> exact(16384, 0x5a);
+    const SendResult allowed =
+        pipe.client().SendData(opened.stream_id, exact.data(), exact.size(), false);
+    APP_CHECK(allowed.ok());
+}
+
 int main() {
     Handshake();
     ByteStream();
@@ -363,5 +394,6 @@ int main() {
     EventHandlerReentrancy();
     ResetStreamInsideKvCompleteCallback();
     ThrowingHandlerFailsConnection();
+    PeerMaxFramePayloadIsHonored();
     return app_test::Finish("app_test_connection");
 }
