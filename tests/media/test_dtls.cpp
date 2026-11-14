@@ -652,6 +652,32 @@ void TestNullTransport() {
     invalid.remote_fingerprint = "sha-256 00:11:22";
     MEDIA_CHECK_EQ(ValidateDtlsConfig(invalid), DtlsStatus::kInvalidArgument);
 
+    // P2-03：指纹格式与 G2 统一为「恰好 103 字符」。
+    // 规范值（`sha-256 ` + 32 组两位 hex）必须被接受。
+    DtlsConfig canonical = config;
+    canonical.remote_fingerprint = MakeFingerprint();
+    MEDIA_CHECK_EQ(canonical.remote_fingerprint.size(), std::size_t{103});
+    MEDIA_CHECK_EQ(ValidateDtlsConfig(canonical), DtlsStatus::kOk);
+
+    // 算法名大小写不敏感（RFC 8122 语义不变）。
+    canonical.remote_fingerprint = "SHA-256 " + MakeFingerprint().substr(8);
+    MEDIA_CHECK_EQ(ValidateDtlsConfig(canonical), DtlsStatus::kOk);
+
+    // 旧实现 Trim + 跳过多余空格，会接受下面这些非规范串；统一口径后必须拒绝。
+    const std::string canonical_hex = MakeFingerprint().substr(8);
+    const std::string non_canonical_fingerprints[] = {
+        "sha-256  " + canonical_hex,          // 104 字符：多一个空格
+        "sha-256 " + canonical_hex + " ",     // 104 字符：尾随空格
+        " sha-256 " + canonical_hex,          // 104 字符：前导空格
+        "sha-256\t" + canonical_hex,          // 103 字符但分隔符是 tab
+        "sha-256 " + canonical_hex + ":00",   // 105 字符：33 组
+    };
+    for (const std::string& value : non_canonical_fingerprints) {
+        DtlsConfig rejected = config;
+        rejected.remote_fingerprint = value;
+        MEDIA_CHECK(ValidateDtlsConfig(rejected) == DtlsStatus::kInvalidArgument);
+    }
+
     invalid = config;
     invalid.srtp_profiles = {static_cast<SrtpProtectionProfile>(0x0003)};
     MEDIA_CHECK_EQ(ValidateDtlsConfig(invalid), DtlsStatus::kInvalidArgument);

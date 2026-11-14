@@ -39,6 +39,11 @@ std::unordered_map<std::string, IOBackendFactory>& backend_factories() {
     return factories;
 }
 
+/// 本线程最近一次 CreateBackend 的失败原因（P2-12）。
+/// 用 thread_local 而不是全局串：CreateBackend 可能被多线程并发调用，
+/// 错误信息必须归属到调用线程，否则会串台；也不需要加锁。
+thread_local std::string t_last_backend_create_error;
+
 #ifdef __linux__
 /**
  * @brief Linux epoll/eventfd 默认后端。
@@ -224,18 +229,46 @@ bool UnregisterBackend(const std::string& name) noexcept {
 IOBackendPtr CreateBackend(const std::string& name) {
     ensure_builtin_backend();
     const std::string requested = name.empty() ? DefaultBackendName() : name;
+    if (requested.empty()) {
+        // P2-12：非 Linux/Windows 平台没有内置后端。旧实现直接返回空指针，
+        // IOManager 只能写 ENODEV，现场无法区分「平台不支持」与「名字打错」。
+        t_last_backend_create_error =
+            "当前平台没有内置 IO 后端（仅 Linux/epoll 与 Windows/wsa_poll 已实现）；"
+            "请用 RegisterBackend() 注册该平台的后端";
+        return {};
+    }
     IOBackendFactory factory;
     {
         std::lock_guard<std::mutex> lock(backend_mutex());
         const auto found = backend_factories().find(requested);
-        if (found == backend_factories().end()) return {};
+        if (found == backend_factories().end()) {
+            t_last_backend_create_error = "未注册的 IO 后端名称: '" + requested + "'";
+            return {};
+        }
         factory = found->second;
     }
-    try { return factory ? factory() : IOBackendPtr{}; } catch (...) { return {}; }
+    try {
+        IOBackendPtr backend = factory ? factory() : IOBackendPtr{};
+        if (!backend) {
+            t_last_backend_create_error = "IO 后端工厂返回空实例: '" + requested + "'";
+            return {};
+        }
+        t_last_backend_create_error.clear();
+        return backend;
+    } catch (...) {
+        t_last_backend_create_error = "IO 后端工厂抛异常: '" + requested + "'";
+        return {};
+    }
+}
+
+std::string LastBackendCreateError() {
+    return t_last_backend_create_error;
 }
 
 /// 函数功能：返回当前平台的默认 IO 后端名称。
-/// @return Linux 返回 epoll；没有内置平台实现时返回空字符串。
+/// @return Linux 返回 epoll；Windows 返回 wsa_poll；**没有内置平台实现时
+///         返回空字符串**（当前只有这两个平台有内置后端，见 CreateBackend()
+///         的空名称分支：返回空时给出「平台没有内置 IO 后端」的明确诊断）。
 std::string DefaultBackendName() {
 #ifdef __linux__
     return "epoll";

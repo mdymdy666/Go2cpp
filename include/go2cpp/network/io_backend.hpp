@@ -40,6 +40,21 @@ public:
      * @details 支持时 IOManager 可以保留 fd/token 注册，仅通过空 interest
      *          暂停普通就绪事件；不支持时继续使用 remove/add 的兼容路径。
      * @return 支持返回 true；默认后端协议返回 false。
+     *
+     * ## 契约（MUST；IOManager 按本契约分支并在 Debug 构建断言）
+     * 1. **纯查询**：`noexcept`、任意线程、不改变后端状态；同一实例恒返回
+     *    同一值（IOManager 会在热路径反复查询）。
+     * 2. 返回 `true` 是**承诺**：`add_or_modify(fd, interest=0, token, modify)`
+     *    必须被接受（返回 0），不得把 `interest=0` 解释为删除，也不得在
+     *    无兴趣期间反复产生普通就绪事件。IOManager 据此在等待队列清空后
+     *    **保留**内核注册，只把用户态 interest 归零（epoll 边沿触发依赖
+     *    这一点；违反会让 poller 100% 忙循环，见 A4 P1-1/P1-2）。
+     * 3. 返回 `false` 表示不支持零兴趣（`WSAPoll` 对 events=0 会立即返回
+     *    同一事件）：IOManager 在兴趣归零时调用 `remove()` 删除注册，需要
+     *    时再重新 `add_or_modify`。
+     * 4. IOManager 的断言：走到删除路径时 `supports_zero_interest()` 必须为
+     *    false（Debug 构建 `assert`）；声称支持却让 IOManager 删除注册的
+     *    后端违反本契约。Release 构建以能力位为准（真 -> 保留，假 -> 删除）。
      */
     virtual bool supports_zero_interest() const noexcept { return false; }
     /**
@@ -98,9 +113,18 @@ bool RegisterBackend(std::string name, IOBackendFactory factory);
 bool UnregisterBackend(const std::string& name) noexcept;
 /** @brief 创建后端实例；空名称使用默认后端。
  * @param name [in] 后端名称；空串表示平台默认后端。
- * @return 后端实例；未知名称或工厂返回空时返回空指针，调用方需判空。
+ * @return 后端实例；未知名称、当前平台没有内置后端或工厂返回空时返回空
+ *         指针，调用方需判空。
+ * @note 失败原因由 `LastBackendCreateError()` 给出（线程局部）。IOManager
+ *       构造失败时会把它写进 ENODEV 诊断，避免「平台无后端」与「名字打错」
+ *       两种情况都只剩一个空指针。
  */
 IOBackendPtr CreateBackend(const std::string& name = {});
+/** @brief 返回本线程最近一次 CreateBackend 失败的原因。
+ * @return 可读诊断；最近一次创建成功或从未失败时为空串。
+ * @note 线程局部，不加锁、不分配全局状态；成功创建时清空旧错误。
+ */
+std::string LastBackendCreateError();
 /** @brief 返回默认后端名称；Linux 默认为 epoll。
  * @return 平台默认后端名称（Linux 为 "epoll"）；调用方持有返回值。
  */

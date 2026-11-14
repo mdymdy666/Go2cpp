@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1208,6 +1209,139 @@ void test_backend_factory() {
     }
 }
 
+/**
+ * @brief P2-12：CreateBackend 失败必须留下可诊断原因。
+ * @details 旧实现只返回空指针：IOManager 只能写 ENODEV，现场无法区分
+ *          「名字打错」与「平台没有内置后端」。现在失败原因由
+ *          LastBackendCreateError() 给出，成功创建时清空。
+ */
+void test_backend_create_error_message() {
+    GO2CPP_CHECK(!go2cpp::io::CreateBackend("definitely-not-a-backend"));
+    const std::string reason = go2cpp::io::LastBackendCreateError();
+    GO2CPP_CHECK(!reason.empty());
+    GO2CPP_CHECK(reason.find("definitely-not-a-backend") != std::string::npos);
+
+    auto backend = go2cpp::io::CreateBackend();
+    GO2CPP_CHECK(static_cast<bool>(backend));
+    if (backend) {
+        backend->shutdown();
+    }
+    GO2CPP_CHECK(go2cpp::io::LastBackendCreateError().empty());
+}
+
+/**
+ * @brief P2-12：注册槽表耗尽必须返回 ENOSPC（可诊断出口契约）。
+ * @details Windows 的 token 高 32 位依赖固定 1<<16 槽表；Linux 不使用槽表
+ *          （capacity=0），所以这里验证平台无关的错误出口：返回码恒为
+ *          ENOSPC。旧实现裸 `return ENOSPC` 没有诊断，现场无法区分
+ *          「槽表耗尽」与其它注册失败；该出口统一打印容量/fd/修复建议。
+ */
+void test_registration_slot_exhaustion_diagnostic() {
+    GO2CPP_CHECK(go2cpp::io::RegistrationSlotExhaustedError(std::size_t{1} << 16, 42) ==
+                 ENOSPC);
+    GO2CPP_CHECK(go2cpp::io::RegistrationSlotExhaustedError(0, kInvalidSocket) == ENOSPC);
+}
+
+/**
+ * @brief P2-12：把 supports_zero_interest 能力做成可注入的探针后端。
+ * @details 能力位透传给 IOManager，其余调用转发给真实 epoll 后端；记录
+ *          remove() 次数用于验证「支持零兴趣 -> 保留注册 / 不支持 ->
+ *          删除注册」的契约分支。
+ */
+class ZeroInterestProbeBackend final : public go2cpp::io::IOBackend {
+public:
+    ZeroInterestProbeBackend(go2cpp::io::IOBackendPtr inner, bool zero_interest)
+        : inner_(std::move(inner)), zero_interest_(zero_interest) {}
+
+    bool initialize(int* error) noexcept override {
+        return inner_ && inner_->initialize(error);
+    }
+    bool supports_zero_interest() const noexcept override { return zero_interest_; }
+    bool supports_one_shot() const noexcept override { return false; }
+    int add_or_modify(SocketHandle fd, std::uint32_t interest, std::uint64_t token,
+                      bool modify) noexcept override {
+        return inner_ ? inner_->add_or_modify(fd, interest, token, modify) : ENODEV;
+    }
+    int remove(SocketHandle fd) noexcept override {
+        removes_.fetch_add(1, std::memory_order_acq_rel);
+        return inner_ ? inner_->remove(fd) : 0;
+    }
+    int wait(go2cpp::io::BackendEvent* output, std::size_t capacity,
+             int timeout_ms) noexcept override {
+        return inner_ ? inner_->wait(output, capacity, timeout_ms) : 0;
+    }
+    void wake() noexcept override {
+        if (inner_) {
+            inner_->wake();
+        }
+    }
+    void drain_wake() noexcept override {
+        if (inner_) {
+            inner_->drain_wake();
+        }
+    }
+    void shutdown() noexcept override {
+        if (inner_) {
+            inner_->shutdown();
+        }
+    }
+
+    int removes() const noexcept { return removes_.load(std::memory_order_acquire); }
+
+private:
+    go2cpp::io::IOBackendPtr inner_;
+    bool zero_interest_{false};
+    std::atomic<int> removes_{0};
+};
+
+/**
+ * @brief P2-12：IOManager 必须按 supports_zero_interest 契约分支。
+ * @details 契约（io_backend.hpp）：
+ *          - true  -> 等待队列清空（interest 1 -> 0）时保留内核注册，不 remove；
+ *          - false -> 必须 remove 删除注册。
+ *          旧实现能力位只出现在注释里、同路径查询三次；把分支条件改反
+ *          （变异）会让 true 分支出现 remove，本用例即失败。
+ */
+void test_zero_interest_contract() {
+    const bool capacities[] = {true, false};
+    for (const bool zero_interest : capacities) {
+        auto inner = go2cpp::io::CreateBackend();
+        GO2CPP_CHECK(static_cast<bool>(inner));
+        if (!inner) {
+            continue;
+        }
+        auto probe = std::make_shared<ZeroInterestProbeBackend>(inner, zero_interest);
+        IOManager manager(one_worker_config(), probe);
+        GO2CPP_CHECK(manager.Start());
+        int fds[2]{-1, -1};
+        GO2CPP_CHECK(make_pair(fds));
+
+        std::atomic<bool> wait_done{false};
+        go2cpp::IOWaitResult wait_result;
+        manager.Go([&] {
+            wait_result = manager.WaitFor(fds[0], IOEvent::kRead, 5s);
+            wait_done.store(true, std::memory_order_release);
+        });
+        GO2CPP_CHECK(wait_until_condition(
+            [&] { return manager.DebugSnapshot().slots_with_waiters != 0; }));
+        const int removes_before = probe->removes();
+        GO2CPP_CHECK(manager.cancel(fds[0], IOEvent::kRead));
+        GO2CPP_CHECK(wait_until(wait_done));
+        GO2CPP_CHECK(wait_result.status == IOWaitStatus::kCancelled);
+        if (zero_interest) {
+            // 契约条款 2：支持零兴趣 -> 保留注册，取消路径不得 remove。
+            GO2CPP_CHECK(probe->removes() == removes_before);
+        } else {
+            // 契约条款 3：不支持 -> 必须删除注册。
+            GO2CPP_CHECK(wait_until_condition(
+                [&] { return probe->removes() > removes_before; }));
+        }
+
+        close_pair(manager, fds);
+        manager.Shutdown();
+    }
+}
+
 }  // namespace
 
 /**
@@ -1239,6 +1373,9 @@ void run_io_tests() {
     test_hangup_without_waiter_unregisters();
     test_allow_idle_shrink_keeps_poller_thread();
     test_backend_factory();
+    test_backend_create_error_message();
+    test_registration_slot_exhaustion_diagnostic();
+    test_zero_interest_contract();
     }  // GO2CPP_IO_A2_CHILD
     run_io_a2_tests();
 }

@@ -29,8 +29,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
+#include <type_traits>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
@@ -200,6 +202,19 @@ WaitResult decode_outcome(std::uint64_t outcome) noexcept {
 #endif  // GO2CPP_DEBUG_RESOURCES
 
 }  // namespace
+
+int RegistrationSlotExhaustedError(std::size_t capacity, SocketHandle fd) noexcept {
+    // 可诊断 > 裸错误码：容量、fd 与修复方向一次说清。Windows 上这是
+    // 「同时注册的 fd 超过 65536」的现场；Linux 不用槽表（capacity=0）。
+    std::fprintf(stderr,
+                 "[go2cpp::io] registration slot table exhausted: capacity=%zu, fd=%llu; "
+                 "close idle sockets or reduce concurrently registered fds "
+                 "(Windows token 高 32 位依赖固定槽表)\n",
+                 capacity,
+                 static_cast<unsigned long long>(
+                     static_cast<std::uintptr_t>(fd)));
+    return ENOSPC;
+}
 
 struct DescriptorRegistryState {
     // 按 fd 分条带。每个条带自带令牌表与代际计数器：同一 fd 永远落在同一
@@ -409,6 +424,9 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                (bits == 0 ? 1U : bits);
     }
 #else
+    /// Linux 不使用槽表（fd 直接编码进 token 高 32 位）；容量 0 表示不适用，
+    /// 仅用于 RegistrationSlotExhaustedError 的诊断输出与跨平台编译。
+    static constexpr std::size_t kRegistrationSlotCount = 0;
     static std::uint64_t make_registration_token(SocketHandle fd,
                                                   std::uint32_t,
                                                   std::uint64_t sequence) noexcept {
@@ -800,16 +818,32 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
             const auto [it, inserted] =
                 backend_owners().emplace(m_backend.get(), this);
             if (!inserted && it->second != this) {
-                m_init_error = EBUSY;
+                m_init_error.store(EBUSY, std::memory_order_release);
                 m_backend.reset();
                 return;
             }
             m_backend_owner_registered = true;
         }
-        if (!m_backend || !m_backend->initialize(&m_init_error)) {
-            if (m_init_error == 0) {
-                m_init_error = ENODEV;
-            }
+        if (!m_backend) {
+            // P2-12：CreateBackend() 失败时不能只留一个空指针。把
+            // LastBackendCreateError()（含「平台无内置后端」说明）写进诊断，
+            // 错误码统一用 ENODEV。
+            const std::string reason = LastBackendCreateError();
+            m_init_error.store(ENODEV, std::memory_order_release);
+            std::fprintf(stderr,
+                         "[go2cpp::io] IOManager initialization failed: ENODEV "
+                         "(no usable IO backend): %s\n",
+                         reason.empty() ? "CreateBackend() returned null" : reason.c_str());
+            return;
+        }
+        int initialize_error = 0;
+        if (!m_backend->initialize(&initialize_error)) {
+            m_init_error.store(initialize_error == 0 ? ENODEV : initialize_error,
+                               std::memory_order_release);
+            std::fprintf(stderr,
+                         "[go2cpp::io] IOManager initialization failed: backend "
+                         "initialize() error=%d\n",
+                         initialize_error);
         }
     }
 
@@ -834,7 +868,7 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                 return true;
             }
             if (m_permanently_stopped.load(std::memory_order_acquire) ||
-                m_init_error != 0) {
+                m_init_error.load(std::memory_order_acquire) != 0) {
                 return false;
             }
             m_stop_poller.store(false, std::memory_order_release);
@@ -848,7 +882,7 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
             } catch (...) {
                 m_accepting.store(false, std::memory_order_release);
                 m_stop_poller.store(true, std::memory_order_release);
-                m_init_error = EAGAIN;
+                m_init_error.store(EAGAIN, std::memory_order_release);
                 return false;
             }
         }
@@ -1504,6 +1538,11 @@ private:
 
         const bool one_shot =
             m_backend && m_backend->supports_one_shot();
+        // 契约查询收敛为一次（io_backend.hpp 的 supports_zero_interest 契约）。
+        // 旧实现同一条路径查询三次，分支条件互相依赖，读起来无法判断到底
+        // 哪条契约在生效；现在能力位只取一次，两个分支显式对应契约条款。
+        const bool zero_interest =
+            m_backend && m_backend->supports_zero_interest();
         if (interest == 0) {
             // 边沿触发后端：等待队列为空也保留注册与上次的兴趣位。事件在
             // 无等待者时由 process_event_locked 记为 pending，下一次
@@ -1511,12 +1550,14 @@ private:
             // 只有支持「零兴趣注册」的后端（epoll）才能这么做：wsa_poll 是
             // 水平触发且不支持 events=0，保留会让每轮 WSAPoll 立即返回同一
             // 事件、poller 忙循环（A4 P1-1）。不支持时继续走删除路径。
-            if (!one_shot && m_backend && slot.registered &&
-                m_backend->supports_zero_interest()) {
+            if (!one_shot && slot.registered && zero_interest) {
                 // A4 P1-2：保留内核注册，但 interest 必须归零。interest 是
                 // 等待队列的精确投影；若停留在旧值，process_event_locked 里
                 // 「interest==0 且 ERR/HUP」的失效判据永不命中，对端 RST 后
                 // 无等待者时 EPOLLHUP 每轮重报，poller 100% CPU 忙循环。
+                //
+                // 契约条款 2（io_backend.hpp）：返回 true 的后端承诺
+                // interest==0 的注册可保留，因此这里不产生任何后端调用。
                 slot.interest = 0;
                 return 0;
             }
@@ -1531,16 +1572,15 @@ private:
                 invalidate_registration_locked(slot);
                 return 0;
             }
-            // 普通后端在支持时保留 events=0 注册；不支持时沿用删除路径。
-            if (!slot.registered || !m_backend ||
-                !m_backend->supports_zero_interest()) {
-                if (slot.registered && m_backend &&
-                    !m_backend->supports_zero_interest()) {
-                    invalidate_registration_locked(slot);
-                }
-                slot.interest = 0;
-                return 0;
+            // 契约条款 3：不支持零兴趣的后端必须删除注册；尚未注册时无需
+            // 任何动作。走到 invalidate 的能力位一定是 false——这是契约 4 的
+            // 断言点（Debug 构建失败即后端/分支不一致）。
+            if (slot.registered) {
+                assert(!zero_interest);
+                invalidate_registration_locked(slot);
             }
+            slot.interest = 0;
+            return 0;
         }
 
         // interest 必须是当前等待队列的精确投影。旧实现只在“新集合是
@@ -1555,7 +1595,11 @@ private:
         if (token_slot == 0) {
             token_slot = acquire_registration_slot(slot.fd);
             if (token_slot == 0) {
-                return ENOSPC;
+                // P2-12：Windows 的 token 高 32 位依赖固定槽表（1<<16）。
+                // 旧实现直接返回裸 ENOSPC，现场无法区分「槽表耗尽」与其它
+                // 注册失败；统一走可诊断出口（容量 + fd + 修复建议）。
+                return RegistrationSlotExhaustedError(kRegistrationSlotCount,
+                                                      slot.fd);
             }
             slot.registration_slot = token_slot;
         }
@@ -1968,7 +2012,7 @@ private:
     void fail_stop_all(int error_code, int rescans) noexcept {
         WakeList wake;
         {
-            m_init_error = error_code;
+            m_init_error.store(error_code, std::memory_order_release);
             m_accepting.store(false, std::memory_order_release);
             m_stop_poller.store(true, std::memory_order_release);
             m_running.store(false, std::memory_order_release);
@@ -2604,7 +2648,19 @@ private:
     // poller 线程 + 所有自行轮询的 worker 中，当前正停在后端 wait 里的数量。
     std::atomic<std::size_t> m_waiters{0};
     std::atomic<std::uint32_t> m_tickle_pending{0};
-    int m_init_error{0};
+    /// @brief 初始化/永久失败的错误码（0 表示正常）。
+    ///
+    /// ## 为什么是 atomic（P2-12）
+    /// 写点跨线程：构造期（调用方线程）、`start()`（调用方线程）与
+    /// `fail_stop_all()`（poller 线程）；读点同样跨线程（`start()` 与
+    /// poller 的停机检查）。普通 int 在「poller fail-stop 写 / 调用方
+    /// start 读」窗口是 C++ 内存模型下的 data race（UB）。这里用
+    /// release/acquire 配对：错误码一旦发布，读方要么看到 0，要么看到
+    /// 完整错误码，不存在撕裂。
+    std::atomic<int> m_init_error{0};
+    // 编译期守卫（P2-12 变异靶）：改回普通 int 会让本断言编译失败。
+    static_assert(std::is_same<decltype(m_init_error), std::atomic<int>>::value,
+                  "m_init_error 必须保持 std::atomic<int>（跨线程读写）");
 
     // fd 条带表：m_slots 按 fd 分片，每个条带自带锁与代际计数器。
     //

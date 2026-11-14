@@ -23,20 +23,6 @@
 namespace go2cpp::media {
 namespace {
 
-bool IsAsciiSpace(char value) noexcept {
-    return value == ' ' || value == '\t';
-}
-
-std::string_view Trim(std::string_view text) noexcept {
-    while (!text.empty() && IsAsciiSpace(text.front())) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && IsAsciiSpace(text.back())) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
-
 char LowerAscii(char value) noexcept {
     if (value >= 'A' && value <= 'Z') {
         return static_cast<char>(value - 'A' + 'a');
@@ -62,7 +48,7 @@ bool IsHexDigit(char value) noexcept {
 }
 
 /**
- * @brief 校验 RFC 8122 的 `sha-256 AB:CD:...`（32 组两位十六进制）。
+ * @brief 校验 RFC 8122 的 `sha-256 AB:CD:...`（恰好 103 字符）。
  *
  * @param text [in] `a=fingerprint` 的属性值（不含 `a=fingerprint:` 前缀）。
  * @return true 表示格式合法；算法名与十六进制大小写不敏感。
@@ -70,43 +56,35 @@ bool IsHexDigit(char value) noexcept {
  * @note 这里只校验**格式**；真正的摘要比对在 G2 的 `VerifyFingerprint()`。
  *       指纹允许为空（SDP 尚未到达），由真实后端在握手后拒绝空指纹。
  *
+ * ## 为什么必须恰好 103 字符（P2-03）
+ * G2 signalling 的 `IsCanonicalFingerprint`（signaling.cpp）定义的口径是
+ * `sha-256 ` + 32 组两位十六进制 + 31 个冒号 = 8 + 64 + 31 = 103 字符，
+ * 不接受任何额外空白。G6 的旧实现先 Trim、再**跳过多余空格**，于是
+ * `"sha-256    AB:..."` 在 G6 被接受、在 G2 被拒绝——同一条 SDP 属性
+ * 在两个模块得到相反结论。这里改为与 G2 逐字符一致：长度必须 103，
+ * 前缀恰好 `sha-256 `（算法名大小写不敏感），其后 32 组两位 hex。
+ *
  * ## 并发/失败语义
  * 纯函数、无分配、任意线程可调用；不抛异常。
  */
 bool IsValidSha256Fingerprint(std::string_view text) noexcept {
-    text = Trim(text);
-    if (!StartsWithIgnoreCase(text, "sha-256")) {
+    constexpr std::string_view kPrefix = "sha-256 ";
+    if (text.size() != kPrefix.size() + 95U) {
         return false;
     }
-    text.remove_prefix(std::string_view("sha-256").size());
-    if (text.empty() || text.front() != ' ') {
+    if (!StartsWithIgnoreCase(text.substr(0, kPrefix.size()), kPrefix)) {
         return false;
     }
-    while (!text.empty() && text.front() == ' ') {
-        text.remove_prefix(1);
-    }
-    std::size_t groups = 0;
-    while (!text.empty()) {
-        if (groups >= 32U || text.size() < 2U) {
+    for (std::size_t group = 0; group < 32U; ++group) {
+        const std::size_t offset = kPrefix.size() + group * 3U;
+        if (!IsHexDigit(text[offset]) || !IsHexDigit(text[offset + 1])) {
             return false;
         }
-        if (!IsHexDigit(text[0]) || !IsHexDigit(text[1])) {
-            return false;
-        }
-        ++groups;
-        text.remove_prefix(2);
-        if (text.empty()) {
-            break;
-        }
-        if (text.front() != ':') {
-            return false;
-        }
-        text.remove_prefix(1);
-        if (text.empty()) {
+        if (group + 1U < 32U && text[offset + 2] != ':') {
             return false;
         }
     }
-    return groups == 32U;
+    return true;
 }
 
 }  // namespace

@@ -10,6 +10,7 @@
  */
 
 #include "../common/temp_dir.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/media/dtls_transport.hpp"
 #include "go2cpp/media/signaling.hpp"
 #include "media_test_util.hpp"
 
@@ -1087,6 +1089,11 @@ void TestDtlsCertificateFingerprint() {
         return;
     }
     MEDIA_CHECK_EQ(status, DtlsIdentityStatus::kOk);
+    if (status != DtlsIdentityStatus::kOk) {
+        // 失败已由上一行计入；这里提前返回，避免用空 DER 继续断言导致越界。
+        media_test::Skip("DTLS 身份生成失败：跳过后续证书断言");
+        return;
+    }
 
     const std::vector<std::uint8_t>& der = identity.certificate_der;
     const std::string& fingerprint = identity.fingerprint;
@@ -1094,6 +1101,8 @@ void TestDtlsCertificateFingerprint() {
     MEDIA_CHECK_EQ(static_cast<int>(der.front()), 0x30);  // DER SEQUENCE
 
     // 1) RFC 8122 格式：`sha-256 ` + 32 组两位大写十六进制 + 冒号分隔。
+    //    总长必须恰好 103 字符（8 + 64 + 31），与 G6 的校验口径一致。
+    MEDIA_CHECK_EQ(fingerprint.size(), std::size_t{103});
     MEDIA_CHECK_EQ(fingerprint.rfind("sha-256 ", 0), std::size_t{0});
     const std::string hex = fingerprint.substr(8);
     MEDIA_CHECK_EQ(hex.size(), std::size_t{95});
@@ -1113,6 +1122,21 @@ void TestDtlsCertificateFingerprint() {
     MEDIA_CHECK_EQ(ComputeCertificateFingerprint(der.data(), der.size()), fingerprint);
     MEDIA_CHECK_EQ(ComputeCertificateFingerprint(der.data(), der.size()),
                    ComputeCertificateFingerprint(der.data(), der.size()));
+
+    // 2.5) P2-03：basicConstraints/keyUsage 是自签身份的结构的一部分，必须
+    //      真的写进证书；扩展添加失败时 GenerateIdentity 必须走失败路径，
+    //      不能静默签一张缺扩展的证书。这里直接在 DER 里找两条扩展的 OID
+    //      （2.5.29.19 / 2.5.29.15），不依赖 openssl CLI。
+    {
+        const auto contains_oid = [](const std::vector<std::uint8_t>& bytes,
+                                     const std::uint8_t (&oid)[5]) {
+            return std::search(bytes.begin(), bytes.end(), oid, oid + 5) != bytes.end();
+        };
+        static const std::uint8_t kBasicConstraintsOid[5] = {0x06, 0x03, 0x55, 0x1D, 0x13};
+        static const std::uint8_t kKeyUsageOid[5] = {0x06, 0x03, 0x55, 0x1D, 0x0F};
+        MEDIA_CHECK(contains_oid(der, kBasicConstraintsOid));
+        MEDIA_CHECK(contains_oid(der, kKeyUsageOid));
+    }
 
     // 3) 进程内稳定：再次取身份仍是同一张证书；100 个会话的 SDP 指纹全等。
     DtlsIdentity again;
@@ -1238,6 +1262,7 @@ void TestDtlsCertificateFingerprint() {
             ::unlink(path);
             MEDIA_CHECK(output.find("prime256v1") != std::string::npos);
             MEDIA_CHECK(output.find("CA:TRUE") != std::string::npos);
+            MEDIA_CHECK(output.find("Key Usage") != std::string::npos);
             const std::size_t marker = output.find("Fingerprint=");
             MEDIA_CHECK(marker != std::string::npos);
             if (marker != std::string::npos) {
@@ -1257,6 +1282,52 @@ void TestDtlsCertificateFingerprint() {
         "[INFO] DTLS identity: EC P-256 DER %zu bytes, 100 sessions stable, 100 tampered "
         "rejected, fingerprint=%s\n",
         der.size(), fingerprint.c_str());
+}
+
+/// @brief P2-03：G2 与 G6 的指纹格式必须同为「恰好 103 字符」。
+/// @details G2 的 `IsCanonicalFingerprint` 要求 8 + 64 + 31 = 103 字符；
+///          G6 的 `IsValidSha256Fingerprint` 旧实现会 Trim 并跳过多空格，
+///          导致同一条 `a=fingerprint` 在两侧得到相反结论。这里用同一个
+///          规范样例与四种非规范变体同时喂给两个模块，断言结论一致。
+void TestFingerprintFormatConsistency() {
+    using go2cpp::media::DtlsConfig;
+    using go2cpp::media::DtlsRole;
+    using go2cpp::media::DtlsStatus;
+    using go2cpp::media::SrtpProtectionProfile;
+    using go2cpp::media::ValidateDtlsConfig;
+
+    const std::string canonical = kFingerprint;
+    MEDIA_CHECK_EQ(canonical.size(), std::size_t{103});
+
+    DtlsConfig dtls;
+    dtls.role = DtlsRole::kClient;
+    dtls.srtp_profiles = {SrtpProtectionProfile::kAeadAes128Gcm};
+    dtls.remote_fingerprint = canonical;
+    MEDIA_CHECK_EQ(ValidateDtlsConfig(dtls), DtlsStatus::kOk);
+
+    // 算法名大小写不敏感：两侧都接受。
+    dtls.remote_fingerprint = "SHA-256 " + canonical.substr(8);
+    MEDIA_CHECK_EQ(ValidateDtlsConfig(dtls), DtlsStatus::kOk);
+
+    const std::string non_canonical[] = {
+        "sha-256  " + canonical.substr(8),  // 104 字符：多一个空格
+        " " + canonical,                    // 104 字符：前导空格
+        canonical + " ",                    // 104 字符：尾随空格
+        "sha-256\t" + canonical.substr(8),  // 103 字符但分隔符是 tab
+    };
+    for (const std::string& value : non_canonical) {
+        // G2：配置指纹非规范时 CreateOffer 必须失败（EnsureFingerprint 的格式闸门）。
+        FakeClock clock;
+        SignalingConfig config = MakeOffererConfig(clock);
+        config.fingerprint = value;
+        SignalingSession session(std::move(config));
+        std::string error;
+        MEDIA_CHECK(!session.CreateOffer(&error).has_value());
+        MEDIA_CHECK(!error.empty());
+        // G6：同一字符串必须得到同一结论。
+        dtls.remote_fingerprint = value;
+        MEDIA_CHECK_EQ(ValidateDtlsConfig(dtls), DtlsStatus::kInvalidArgument);
+    }
 }
 
 void TestRandomizedParsing() {
@@ -1368,6 +1439,7 @@ int main() {
     TestSdpFormatAndParsing();
     TestSdpSemanticValidation();
     TestDtlsCertificateFingerprint();
+    TestFingerprintFormatConsistency();
     TestRandomizedParsing();
     TestP2PInterop();
     SceneOneToOneCall();

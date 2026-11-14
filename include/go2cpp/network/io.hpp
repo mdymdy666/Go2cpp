@@ -199,6 +199,24 @@ struct IOManagerDebugSnapshot {
 };
 
 /**
+ * @brief 注册槽表耗尽时的统一错误出口（P2-12）。
+ *
+ * @param capacity [in] 当前平台槽表容量；0 表示该平台不使用槽表（Linux）。
+ * @param fd [in] 触发耗尽的 fd，仅用于诊断输出。
+ * @return 恒为 `ENOSPC`，便于调用点直接 `return RegistrationSlotExhaustedError(...)`。
+ *
+ * ## 为什么单独抽出来
+ * Windows 的 token 高 32 位编码的是**固定槽号**（`1<<16` 项槽表），耗尽时
+ * 旧实现只返回裸 `ENOSPC`：现场无法区分「槽表耗尽」与「fd 非法/后端错误」，
+ * 也没有容量和 fd 线索。这里统一输出一条可诊断信息（容量、fd、修复建议），
+ * 同时把错误码固定为 ENOSPC，调用方和测试都依赖这个契约。
+ *
+ * ## 并发/失败语义
+ * 纯函数、`noexcept`；只向 stderr 写一行诊断，不改变任何状态。
+ */
+int RegistrationSlotExhaustedError(std::size_t capacity, SocketHandle fd) noexcept;
+
+/**
  * 面向调度器 Fiber 的 Linux fd 就绪管理器。
  *
  * 依赖：Scheduler 提供 G 的 park/wake 和 Timer/Context 的取消截止时间，

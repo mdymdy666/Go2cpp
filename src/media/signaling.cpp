@@ -309,6 +309,97 @@ void* CryptoAddress(void* handle, const char* symbol) {
 #endif
 }
 
+#if defined(_WIN32)
+/// @brief 判断路径是否为 Windows 绝对路径（`X:\...` 或 `\\server\share`）。
+bool IsAbsoluteWindowsPath(const std::string& path) noexcept {
+    if (path.size() >= 3) {
+        const char drive = path[0];
+        const bool drive_letter =
+            (drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z');
+        if (drive_letter && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+            return true;
+        }
+    }
+    return path.size() >= 2 && path[0] == '\\' && path[1] == '\\';
+}
+
+/// @brief 取可执行文件所在目录（带末尾分隔符）；失败返回空串。
+std::string ExecutableDirectory() {
+    std::string buffer(static_cast<std::size_t>(MAX_PATH) * 4U, '\0');
+    const DWORD length =
+        ::GetModuleFileNameA(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0 || static_cast<std::size_t>(length) >= buffer.size()) {
+        return {};
+    }
+    buffer.resize(static_cast<std::size_t>(length));
+    const std::size_t slash = buffer.find_last_of("\\/");
+    if (slash == std::string::npos) {
+        return {};
+    }
+    return buffer.substr(0, slash + 1);
+}
+
+/// @brief 取系统目录（System32，带末尾分隔符）；失败返回空串。
+std::string SystemDirectory() {
+    std::string buffer(static_cast<std::size_t>(MAX_PATH) * 2U, '\0');
+    const UINT length =
+        ::GetSystemDirectoryA(buffer.data(), static_cast<UINT>(buffer.size()));
+    if (length == 0 || static_cast<std::size_t>(length) >= buffer.size()) {
+        return {};
+    }
+    buffer.resize(static_cast<std::size_t>(length));
+    return buffer + "\\";
+}
+#endif
+
+/**
+ * @brief 从**受信白名单目录**加载动态库；Linux 仍用 soname 交给 dlopen。
+ *
+ * @param name [in] 库文件名（如 `libcrypto-3-x64.dll` / `libcrypto.so.3`）。
+ * @return 成功返回句柄；找不到或平台不支持返回 nullptr。
+ *
+ * ## 为什么 Windows 不再把裸名交给 LoadLibraryA（P2-03）
+ * `LoadLibraryA("libcrypto-3-x64.dll")` 按默认搜索顺序解析，其中包含
+ * **应用当前目录**与 `PATH`。任意可写的当前目录（用户下载目录、临时
+ * 目录、被解压的工程目录）都能放一个同名 DLL，进程加载即执行其
+ * `DllMain`——这是经典的 DLL 搜索劫持。修复后只接受两个绝对路径：
+ * 1) 本可执行文件所在目录（部署时把 libcrypto 放在 exe 旁边）；
+ * 2) `System32`（系统安装的 OpenSSL）。
+ * 两者都由系统 API 给出绝对路径，当前目录与 `PATH` 不再参与解析；
+ * `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`
+ * 同时把**依赖 DLL** 的解析也约束在这两个目录内。
+ *
+ * ## 边界
+ * - 文件不存在时跳过该候选（不调用 LoadLibrary，避免错误弹窗/日志噪音）；
+ * - 相对名在没有上述目录命中时返回 nullptr，绝不回退到裸名加载；
+ * - Linux 的 `dlopen(soname)` 由 `ld.so` 缓存解析，不搜索当前目录，
+ *   与 Windows 的默认搜索顺序语义不同，故保持原样。
+ */
+void* LoadTrustedLibrary(const char* name) {
+#if defined(_WIN32)
+    const std::string application_dir = ExecutableDirectory();
+    const std::string system_dir = SystemDirectory();
+    const std::string candidates[] = {application_dir + name, system_dir + name};
+    for (const std::string& path : candidates) {
+        if (!IsAbsoluteWindowsPath(path)) {
+            continue;
+        }
+        if (::GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        const HMODULE module = ::LoadLibraryExA(
+            path.c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (module != nullptr) {
+            return reinterpret_cast<void*>(module);
+        }
+    }
+    return nullptr;
+#else
+    return ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
 template <typename Function>
 bool BindCryptoSymbol(void* handle, const char* symbol, Function& target) {
     target = reinterpret_cast<Function>(CryptoAddress(handle, symbol));
@@ -330,11 +421,9 @@ CryptoApi LoadCryptoApi() {
 #endif
     };
     for (const char* name : kLibraries) {
-#if defined(_WIN32)
-        api.handle = reinterpret_cast<void*>(::LoadLibraryA(name));
-#else
-        api.handle = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
-#endif
+        // 平台差异收敛在 LoadTrustedLibrary：Windows 只从白名单目录取绝对
+        // 路径，Linux 仍交给 dlopen。
+        api.handle = LoadTrustedLibrary(name);
         if (api.handle != nullptr) {
             break;
         }
@@ -410,23 +499,37 @@ long NextCertificateSerial() {
     return distribution(Rng());
 }
 
-/// @brief 加 basicConstraints/keyUsage；扩展缺失不影响指纹，只是结构更真实。
-void AddCertificateExtensions(const CryptoApi& api, void* certificate) {
-    const auto add = [&api, certificate](const char* nid_name, const char* value) {
+/// @brief 加 basicConstraints/keyUsage；任一步失败都返回 false（缺失即报错）。
+///
+/// ## 为什么不能再「静默降级」（P2-03）
+/// 旧实现遇到 `OBJ_txt2nid` 返回 0、`X509V3_EXT_conf_nid` 返回 nullptr 或
+/// `X509_add_ext` 失败时直接 `return` / 丢弃返回值，证书照常签发——指纹
+/// 随之改变，但对端看到的是一个**缺少 basicConstraints/keyUsage 的身份**，
+/// 而本端日志里没有任何失败痕迹。这两条扩展是自签根结构的一部分
+/// （libwebrtc `OpenSSLIdentity::GenerateCertificate` 也写），缺失时必须
+/// 让 `GenerateIdentity` 走失败路径（kGenerationFailed），而不是发一张
+/// 结构可疑的证书。
+///
+/// @return 两条扩展都成功添加返回 true；任一 NID/配置/添加失败返回 false。
+bool AddCertificateExtensions(const CryptoApi& api, void* certificate) {
+    const auto add = [&api, certificate](const char* nid_name, const char* value) -> bool {
         const int nid = api.obj_txt2nid(nid_name);
         if (nid == 0) {
-            return;
+            return false;
         }
         void* extension = api.x509v3_ext_conf_nid(nullptr, nullptr, nid, value);
         if (extension == nullptr) {
-            return;
+            return false;
         }
-        (void)api.x509_add_ext(certificate, extension, -1);
+        const int added = api.x509_add_ext(certificate, extension, -1);
         api.x509_extension_free(extension);
+        return added == 1;
     };
     // 与 libwebrtc `OpenSSLIdentity::GenerateCertificate` 的自签根形态一致。
-    add("basicConstraints", "critical,CA:TRUE");
-    add("keyUsage", "critical,digitalSignature,keyEncipherment");
+    if (!add("basicConstraints", "critical,CA:TRUE")) {
+        return false;
+    }
+    return add("keyUsage", "critical,digitalSignature,keyEncipherment");
 }
 
 /// @brief 32 字节摘要 → `sha-256 AB:CD:...`（RFC 8122，大写十六进制）。
@@ -525,7 +628,9 @@ IdentityState GenerateIdentity() {
         if (api.x509_set_pubkey(certificate, key) != 1) {
             break;
         }
-        AddCertificateExtensions(api, certificate);
+        if (!AddCertificateExtensions(api, certificate)) {
+            break;
+        }
         if (api.x509_sign(certificate, key, api.evp_sha256()) <= 0) {
             break;
         }
