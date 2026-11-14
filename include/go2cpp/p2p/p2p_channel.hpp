@@ -259,7 +259,11 @@ public:
      */
     bool RebindLocalSocket(const Endpoint& bind_endpoint);
 
-    /// 发送一个数据报；未连接、长度为 0 或超过 `kP2PMaxPayload` 时返回 false。
+    /// 发送一个数据报；未连接、长度为 0、超过 `kP2PMaxPayload`、或本次发送
+    /// 时检测到对端已静默超过 `peer_timeout` 时返回 false。
+    /// @note 启用 keepalive/peer_timeout 时，`Send()` 也会驱动 keepalive 发送与
+    ///       对端活性检查——纯发送型应用（推流/上报）即使从不调用 `Recv()`
+    ///       也能保持对端存活并发现对端静默。
     bool Send(const void* data, std::size_t length);
 
     /**

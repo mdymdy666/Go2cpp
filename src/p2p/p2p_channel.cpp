@@ -638,6 +638,17 @@ public:
             if (relayed) {
                 BumpLocal(m_stats.relayed_packets_sent);
             }
+            if (m_track_activity) {
+                // 纯发送型应用（推流、上报）可能长时间不调 Recv：只靠 Recv 驱动
+                // 时本端既不发 keepalive、也永远发现不了对端静默。Send 作为
+                // 第二个驱动点——数据帧已交给内核，m_tx_frame 可安全复用。
+                const std::int64_t now_ns = NowNanos();
+                MaybeSendKeepalive(now_ns, m_tx_frame.data());
+                if (PeerTimedOut(now_ns)) {
+                    SetFailed("对端静默超过 peer_timeout");
+                    return false;
+                }
+            }
         }
         return sent;
     }
@@ -671,7 +682,7 @@ public:
                 now_ns = NowNanos();
             }
             if (m_track_activity) {
-                MaybeSendKeepalive(now_ns);
+                MaybeSendKeepalive(now_ns, m_rx_frame.data());
                 if (PeerTimedOut(now_ns)) {
                     SetFailed("对端静默超过 peer_timeout");
                     return 0;
@@ -1450,8 +1461,8 @@ private:
                                  std::memory_order_relaxed);
     }
 
-    void MaybeSendKeepalive(std::int64_t now_ns) {
-        if (m_config.keepalive_interval.count() <= 0) {
+    void MaybeSendKeepalive(std::int64_t now_ns, std::uint8_t* frame) {
+        if (m_config.keepalive_interval.count() <= 0 || frame == nullptr) {
             return;
         }
         const ConnectionSnapshot& snapshot = CurrentSnapshot();
@@ -1459,23 +1470,28 @@ private:
             snapshot.state != P2PState::kRelayed) {
             return;
         }
-        if (now_ns - m_last_keepalive_ns.load(std::memory_order_relaxed) <
-            ToNanos(m_config.keepalive_interval)) {
+        std::int64_t last = m_last_keepalive_ns.load(std::memory_order_relaxed);
+        if (now_ns - last < ToNanos(m_config.keepalive_interval)) {
             return;
         }
-        m_last_keepalive_ns.store(now_ns, std::memory_order_relaxed);
+        // Send 与 Recv 都可以驱动 keepalive：CAS 保证同一周期只有一个线程
+        // 真的发包（重复发送会把 RTT 基线刷成接近 0 的假值）。
+        if (!m_last_keepalive_ns.compare_exchange_strong(last, now_ns,
+                                                         std::memory_order_relaxed)) {
+            return;
+        }
         m_has_pending_keepalive.store(true, std::memory_order_relaxed);
         const Endpoint peer = snapshot.peer;
         if (!peer.valid()) {
             return;
         }
-        const std::uint32_t sequence = ++m_keepalive_sequence;
+        const std::uint32_t sequence =
+            m_keepalive_sequence.fetch_add(1, std::memory_order_relaxed) + 1U;
         const std::size_t wire_bytes =
-            BuildFrameInto(m_rx_frame.data(), FrameType::kKeepalive, sequence, nullptr, 0);
+            BuildFrameInto(frame, FrameType::kKeepalive, sequence, nullptr, 0);
         const bool relayed = snapshot.state == P2PState::kRelayed;
-        const bool sent =
-            relayed ? SendViaRelay(peer, m_rx_frame.data(), wire_bytes)
-                    : SendDirect(peer, m_rx_frame.data(), wire_bytes);
+        const bool sent = relayed ? SendViaRelay(peer, frame, wire_bytes)
+                                  : SendDirect(peer, frame, wire_bytes);
         if (sent) {
             Bump(m_stats.keepalives_sent);
         }
@@ -1869,7 +1885,11 @@ private:
                 return true;
             }
             if (message->klass() == StunClass::kSuccessResponse &&
+                ContainsEndpoint(targets, source) &&
                 pending.Contains(message->transaction_id())) {
+                // 成功响应与检查请求同一条闸：事务 ID 只有 12 字节，第三方
+                // 嗅探/枚举到之后就能用任意源地址伪造成功响应，把 peer 锁定
+                // 到攻击者地址（连接劫持）。只认已交换候选（P2-04）。
                 Bump(m_stats.connectivity_checks_received);
                 const std::int64_t stamp = NowNanos();
                 if (m_ice_has_pairs.load(std::memory_order_relaxed) && m_ice.HasPair(source)) {
@@ -1957,7 +1977,9 @@ private:
                 return true;
             }
             if (message->klass() == StunClass::kSuccessResponse &&
+                ContainsEndpoint(targets, source) &&
                 pending.Contains(message->transaction_id())) {
+                // 中继路径同理：只接受来自远端 relay 候选的成功响应。
                 Bump(m_stats.connectivity_checks_received);
                 Establish(source, true);
                 return true;
@@ -2125,7 +2147,8 @@ private:
     std::atomic<bool> m_closed{false};
     // Send() 允许与 Recv() 在不同线程并发，序号必须是原子的。
     std::atomic<std::uint32_t> m_send_sequence{0};
-    std::uint32_t m_keepalive_sequence = 0;  // 仅 Recv 线程
+    // keepalive 可由 Send 或 Recv 线程驱动，序号必须原子自增。
+    std::atomic<std::uint32_t> m_keepalive_sequence{0};
     std::uint64_t m_rtt_samples = 0;         // 仅 Recv 线程
     double m_rtt_sum = 0.0;                  // 仅 Recv 线程
     /// 复用帧缓冲：Send 用 tx、Recv 内的 keepalive/ACK 用 rx，互不干扰。

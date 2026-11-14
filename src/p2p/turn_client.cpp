@@ -280,11 +280,14 @@ void RelayClient::Release() {
         m_allocated.store(false, std::memory_order_release);
         return;
     }
+    // 先放弃 allocation 标志再发请求：Request 最坏等 200ms，旧实现把
+    // store(false) 放在请求之后，这个窗口内并发的 SendTo 仍返回 true，
+    // 而服务器可能已经回收 allocation——数据被静默丢弃（P2-04）。
+    m_allocated.store(false, std::memory_order_release);
     std::uint8_t status = 0;
     std::string ignored;
     (void)Request(static_cast<std::uint8_t>(detail::RelayMessageType::kReleaseRequest), {},
                   std::chrono::milliseconds(200), &status, nullptr, &ignored);
-    m_allocated.store(false, std::memory_order_release);
     m_relayed = Endpoint();
 }
 

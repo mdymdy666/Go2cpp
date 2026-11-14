@@ -239,6 +239,14 @@ std::optional<Endpoint> StunClient::Binding(std::chrono::milliseconds timeout,
             left = Remaining(deadline);
             continue;
         }
+        // 普通 Binding 的响应必须来自请求目标：srflx 候选会被上层当成
+        // 本端公网地址，接受第三方伪造的 XOR-MAPPED 等于把候选污染成
+        // 攻击者地址。CHANGE-REQUEST 走 Exchange()——服务器会从另一个
+        // IP/端口回复——来源校验只加在普通 Binding 上（P2-04）。
+        if (source != m_server) {
+            left = Remaining(deadline);
+            continue;
+        }
         if (view->klass() == StunClass::kErrorResponse) {
             std::uint16_t code = 0;
             std::string reason;
@@ -329,13 +337,23 @@ NatDetectionResult NatTypeDetector::Detect() {
     if (alternate_changes_ip) {
         const auto changed_ip = primary.BindingWithChange(kStunChangeIp | kStunChangePort,
                                                           m_config.timeout, &error);
-        result.change_ip_ok = changed_ip.has_value();
+        // 只有成功响应才算「换 IP+端口可达」：服务器不支持 CHANGE-REQUEST
+        // 时回 420（ERROR-CODE），旧实现把 has_value() 当成功，直接把
+        // PortRestrictedCone/对称 NAT 误判成 FullCone（P2-04）。
+        result.change_ip_ok = changed_ip.has_value() &&
+                              changed_ip->message.klass == StunClass::kSuccessResponse;
         if (result.change_ip_ok) {
             result.type = NatType::kFullCone;
             result.detail += "；Test II 收到换 IP+端口的响应，判定 FullCone";
             return result;
         }
-        result.detail += "；Test II 无响应";
+        if (changed_ip.has_value()) {
+            std::uint16_t code = 0;
+            (void)changed_ip->message.GetErrorCode(&code, nullptr);
+            result.detail += "；Test II 收到错误响应 " + std::to_string(code);
+        } else {
+            result.detail += "；Test II 无响应";
+        }
     } else {
         result.detail += "；缺少不同 IP 的备用服务器，跳过 Test II";
     }
@@ -344,13 +362,21 @@ NatDetectionResult NatTypeDetector::Detect() {
     if (has_alternate) {
         const auto changed_port = primary.BindingWithChange(kStunChangePort, m_config.timeout,
                                                             &error);
-        result.change_port_ok = changed_port.has_value();
+        // 同 Test II：420/其他错误响应不代表换端口可达。
+        result.change_port_ok = changed_port.has_value() &&
+                                changed_port->message.klass == StunClass::kSuccessResponse;
         if (result.change_port_ok) {
             result.type = NatType::kRestrictedCone;
             result.detail += "；Test III 收到换端口响应，判定 RestrictedCone";
             return result;
         }
-        result.detail += "；Test III 无响应";
+        if (changed_port.has_value()) {
+            std::uint16_t code = 0;
+            (void)changed_port->message.GetErrorCode(&code, nullptr);
+            result.detail += "；Test III 收到错误响应 " + std::to_string(code);
+        } else {
+            result.detail += "；Test III 无响应";
+        }
     }
 
     // Test IV：向备用服务器请求，比较映射是否变化（Symmetric 的直接证据）。
