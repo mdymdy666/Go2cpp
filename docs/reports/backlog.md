@@ -158,3 +158,9 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
    即视为待办；「各轮记录里未闭环」不等于「现在仍未修」，执行前先用一次只读核对确认（K-18/K-19/K-20 同理）。
 6. **未做的事**：未读 `src/` 代码、未跑测试/基准、未核对每一行行号与代码是否仍对应；所有结论均来自
    上述 6 份文档的原文，若文档本身过时，本报告的对应条目也会过时。
+
+## 更新（2026-11-14 17:00）：P1-01 已 closed
+
+独立审查报告 docs/reports/p1-01-review.md：ASan+UBSan 5/5 rc=0（5,500,459 checks）、无 UAF/Leak；
+**变异（恢复旧语义）5/5 core**，gdb bt = ~TunnelClient -> ~thread -> terminate（证明用例覆盖根因）；
+错 token 进程级 29ms 退出 rc=3。**判定 closed**。剩余 2 条不阻塞建议：补 client_main rc=3 用例、fatal 的 notify 进锁。
