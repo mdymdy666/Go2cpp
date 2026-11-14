@@ -2099,6 +2099,16 @@ struct SignalingSession::Impl {
     /// @brief 确保 config.fingerprint 是真实证书指纹；不可用时写 error 并返回 false。
     bool EnsureFingerprint(std::string* error) {
         if (!config.fingerprint.empty()) {
+            // 非空不等于合法：配置里的指纹会原样写进 a=fingerprint，非法值
+            // 只在远端的 VerifyFingerprint 才暴露，错误位置离配置点很远。
+            // 这里按 RFC 8122 严格校验（`sha-256 ` + 32 组两位十六进制，
+            // 共 103 字符），非法即拒绝生成 SDP（P2-03）。
+            if (!IsCanonicalFingerprint(config.fingerprint)) {
+                SetError(error, std::string("配置的 DTLS 指纹格式非法（要求 `sha-256 ` + "
+                                            "32 组两位十六进制、共 103 字符）：") +
+                                    config.fingerprint);
+                return false;
+            }
             return true;
         }
         const std::string fingerprint = LocalFingerprint();

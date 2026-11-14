@@ -22,6 +22,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include "go2cpp/p2p/candidate.hpp"
 #include "go2cpp/p2p/endpoint.hpp"
 #include "go2cpp/p2p/p2p_channel.hpp"
+#include "go2cpp/p2p/transport.hpp"
 #include "go2cpp/p2p/random.hpp"
 #include "go2cpp/p2p/signaling.hpp"
 #include "go2cpp/p2p/stun_server.hpp"
@@ -604,6 +606,90 @@ void TestThroughput() {
 
 }  // namespace
 
+/// @brief P2-04：IPv6 scope id 必须参与端点身份（==/Hash/ToString）。
+/// @details `inet_ntop` 不输出 sin6_scope_id：旧实现把 fe80::1%3 与
+///          fe80::1%4 当成同一端点（相等 + 同哈希 + 同字符串），
+///          链路本地多网卡场景会选错出口。
+void TestEndpointIPv6Scope() {
+    const auto scoped3 = Endpoint::Parse("[fe80::1%3]:5000");
+    const auto scoped4 = Endpoint::Parse("[fe80::1%4]:5000");
+    const auto scoped3_again = Endpoint::Parse("[fe80::1%3]:5000");
+    P2P_CHECK(scoped3.has_value());
+    P2P_CHECK(scoped4.has_value());
+    P2P_CHECK(scoped3_again.has_value());
+    if (!scoped3 || !scoped4 || !scoped3_again) {
+        return;
+    }
+    P2P_CHECK(*scoped3 == *scoped3_again);
+    P2P_CHECK(!(*scoped3 == *scoped4));
+    P2P_CHECK(scoped3->Hash() == scoped3_again->Hash());
+    P2P_CHECK(scoped3->Hash() != scoped4->Hash());
+    P2P_CHECK(scoped3->ToString() == "[fe80::1%3]:5000");
+    P2P_CHECK(scoped4->ToString() == "[fe80::1%4]:5000");
+    // scope=0 的普通全局地址行为不变。
+    const auto global = Endpoint::Parse("[2001:db8::1]:5000");
+    P2P_CHECK(global.has_value());
+    if (global) {
+        P2P_CHECK(global->ToString() == "[2001:db8::1]:5000");
+    }
+}
+
+/// @brief P2-04：端口 0 候选不得进 targets；超限数据帧接收侧必须丢弃。
+void TestPortZeroAndOversizedFrame() {
+    // 超限帧必须从「已连接的 peer 地址」发出：P2PChannel 会丢弃非 peer
+    // 源的数据帧，用独立 socket 发会先撞源校验，测不到 ParseFrame 的上限。
+    PairOptions options;
+    go2cpp::p2p::UdpTransportConfig a_config;
+    a_config.bind_endpoint = Endpoint::Loopback(0);
+    auto transport_a = std::make_shared<go2cpp::p2p::UdpTransport>(a_config);
+    std::string transport_error;
+    P2P_CHECK(transport_a->Start(&transport_error));
+    if (!transport_a->started()) {
+        return;
+    }
+    options.transport_a = transport_a;
+    ChannelPair pair;
+    const bool connected = ConnectPair(&pair, options, 3000ms);
+    P2P_CHECK(connected);
+    if (!connected) {
+        pair.Close();
+        return;
+    }
+
+    Candidate port_zero;
+    port_zero.type = CandidateType::kHost;
+    port_zero.endpoint = *Endpoint::Parse("192.168.1.5:0");
+    port_zero.base = port_zero.endpoint;
+    go2cpp::p2p::FinalizeCandidate(&port_zero);
+    const std::size_t remote_before = pair.a->RemoteCandidates().size();
+    pair.a->AddRemoteCandidate(port_zero);
+    P2P_CHECK(pair.a->RemoteCandidates().size() == remote_before);
+
+    // 帧头：magic "G2PD" / version 1 / type 1(kData) / declared 2000 / seq 1。
+    std::array<std::uint8_t, 12 + 2000> frame{};
+    frame[0] = 'G';
+    frame[1] = '2';
+    frame[2] = 'P';
+    frame[3] = 'D';
+    frame[4] = 1;
+    frame[5] = 1;
+    frame[6] = static_cast<std::uint8_t>((2000U >> 8U) & 0xFFU);
+    frame[7] = static_cast<std::uint8_t>(2000U & 0xFFU);
+    frame[8] = 0;
+    frame[9] = 0;
+    frame[10] = 0;
+    frame[11] = 1;
+    std::fill(frame.begin() + 12, frame.end(), static_cast<std::uint8_t>(0x5A));
+
+    const std::uint64_t dropped_before = pair.b->Stats().dropped_packets;
+    P2P_CHECK(transport_a->SendTo(pair.b->LocalEndpoint(), frame.data(), frame.size()));
+    std::string buffer(4096, '\0');
+    const std::size_t received = pair.b->Recv(buffer.data(), buffer.size(), 300ms);
+    P2P_CHECK_MSG(received == 0, "oversized data frame must be dropped");
+    P2P_CHECK(pair.b->Stats().dropped_packets > dropped_before);
+    pair.Close();
+}
+
 int main() {
     std::printf("=== P2P 通道测试 ===\n");
     TestCandidateOrdering();
@@ -617,5 +703,7 @@ int main() {
     TestMultipleCandidates();
     TestRandomPayloads();
     TestThroughput();
+    TestEndpointIPv6Scope();
+    TestPortZeroAndOversizedFrame();
     return p2p_test::Summary("test_p2p");
 }

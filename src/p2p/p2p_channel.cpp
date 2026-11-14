@@ -157,6 +157,12 @@ bool ParseFrame(const std::uint8_t* data, std::size_t length, FrameType* type,
         return false;
     }
     const std::uint16_t declared = ReadU16(data + 6);
+    // 发送侧限制 1200 字节，接收侧原来只校验「声明长度 == 帧长」：对端（或
+    // 任意发包方）声明 2000 就能把 2000 字节塞进上层缓冲，违反单包上限契约，
+    // 也让分片/MTU 假设失效（P2-04）。两端必须用同一上限。
+    if (declared > kP2PMaxPayload) {
+        return false;
+    }
     if (kDataHeaderSize + declared != length) {
         return false;
     }
@@ -469,6 +475,12 @@ public:
 
     void AddRemoteCandidate(const Candidate& candidate) {
         if (!candidate.endpoint.valid()) {
+            return;
+        }
+        // 端口 0 表示「未指定」而非可连接地址：收下会被 Connect 原样塞进
+        // direct_targets/relay_targets，探测永远无响应，还把远端候选数算多，
+        // 真正可用的候选反而排在后面（P2-04）。
+        if (candidate.endpoint.port() == 0) {
             return;
         }
         std::lock_guard<std::mutex> lock(m_mutex);

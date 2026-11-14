@@ -40,12 +40,14 @@
 #include <io.h>        // _dup/_dup2/_close/_fileno（stderr 捕获）
 #include <winsock2.h>
 #else
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
 
 #include "go2cpp/error/error.hpp"
 #include "go2cpp/platform/atomic_file.hpp"
+#include "go2cpp/platform/file_io.hpp"
 #include "go2cpp/platform/last_error.hpp"
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/steady_clock.hpp"
@@ -317,6 +319,41 @@ void TestSleepNanosConcurrent() {
 // ---------------------------------------------------------------------------
 
 /// @brief `AtomicRename` 的严格/宽松语义（失败码、无诊断、成功清空、旧形态兼容）。
+/// @brief P2-13：WaitFd 对负 fd / 已关闭 fd 必须报 EBADF，不能伪就绪。
+/// @details 旧实现直接 `poll(&entry, 1, timeout)`：fd=-1 或已关闭时 poll 返回
+///          1 且 revents=POLLNVAL，调用方看到 >0 就当成「可读/可写」继续 IO，
+///          真正的错误被推迟到下一次系统调用。
+void TestWaitFdContract() {
+#if defined(_WIN32)
+  // Windows 上文件/管道 poll 是能力缺口：恒 -1 + ENOTSUP。
+  errno = 0;
+  CHECK(go2cpp::platform::WaitFd(-1, 1, 0) == -1);
+  CHECK(errno == ENOTSUP);
+#else
+  errno = 0;
+  CHECK(go2cpp::platform::WaitFd(-1, POLLIN, 0) == -1);
+  CHECK(errno == EBADF);
+
+  // 已关闭的 fd（内核视图里 fd 号仍无效）必须同样失败。
+  int closed_pipe[2] = {-1, -1};
+  CHECK(::pipe(closed_pipe) == 0);
+  ::close(closed_pipe[0]);
+  errno = 0;
+  CHECK(go2cpp::platform::WaitFd(closed_pipe[0], POLLIN, 0) == -1);
+  CHECK(errno == EBADF);
+  ::close(closed_pipe[1]);
+
+  // 正常路径不受影响：无数据 0，写入后 >0。
+  int pipe_fds[2] = {-1, -1};
+  CHECK(::pipe(pipe_fds) == 0);
+  CHECK(go2cpp::platform::WaitFd(pipe_fds[0], POLLIN, 0) == 0);
+  CHECK(::write(pipe_fds[1], "x", 1) == 1);
+  CHECK(go2cpp::platform::WaitFd(pipe_fds[0], POLLIN, 100) == 1);
+  ::close(pipe_fds[0]);
+  ::close(pipe_fds[1]);
+#endif
+}
+
 void TestLooseApiAtomicRename() {
   using go2cpp::error::ErrorCode;
   using go2cpp::error::ErrorPtr;
@@ -531,6 +568,7 @@ int main() {
   TestLooseApiAtomicRename();
   TestLooseApiDeleteFileIfExists();
   TestLooseApiSetReuseAddr();
+  TestWaitFdContract();
   // A2 增强用例：四项压测 + 三场景（说明见 test_platform_a2_stress.hpp）。
   (void)go2cpp_a2::RunA2PlatformStress(g_checks, g_failures);
   std::printf("platform: %d checks, %d failures, %d skips\n", g_checks,

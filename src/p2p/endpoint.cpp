@@ -251,6 +251,11 @@ std::string Endpoint::AddressString() const {
     if (::inet_ntop(AF_INET6, &address->sin6_addr, buffer, sizeof(buffer)) == nullptr) {
         return "<invalid>";
     }
+    // 链路本地地址只有「地址 + scope」才唯一：inet_ntop 不输出 sin6_scope_id，
+    // 丢掉它会让 fe80::1%3 与 fe80::1%4 打印成同一个字符串（P2-04）。
+    if (address->sin6_scope_id != 0) {
+        return std::string(buffer) + "%" + std::to_string(address->sin6_scope_id);
+    }
     return buffer;
 }
 
@@ -333,6 +338,7 @@ bool Endpoint::operator==(const Endpoint& other) const noexcept {
         const auto* left = reinterpret_cast<const sockaddr_in6*>(&m_storage);
         const auto* right = reinterpret_cast<const sockaddr_in6*>(&other.m_storage);
         return left->sin6_port == right->sin6_port &&
+               left->sin6_scope_id == right->sin6_scope_id &&
                std::memcmp(&left->sin6_addr, &right->sin6_addr, sizeof(in6_addr)) == 0;
     }
     return false;
@@ -347,6 +353,14 @@ bool Endpoint::operator<(const Endpoint& other) const noexcept {
     if (left != right) {
         return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end());
     }
+    if (IsIPv6()) {
+        const auto scope = reinterpret_cast<const sockaddr_in6*>(&m_storage)->sin6_scope_id;
+        const auto other_scope =
+            reinterpret_cast<const sockaddr_in6*>(&other.m_storage)->sin6_scope_id;
+        if (scope != other_scope) {
+            return scope < other_scope;
+        }
+    }
     return port() < other.port();
 }
 
@@ -356,6 +370,18 @@ std::size_t Endpoint::Hash() const noexcept {
     hash = go2cpp::hash::Fnv1a64Update(hash, &family_byte, 1);
     const auto bytes = AddressBytes();
     hash = go2cpp::hash::Fnv1a64Update(hash, bytes.data(), bytes.size());
+    // scope id 参与哈希：== 认为不同的端点必须落到不同桶，否则
+    // unordered_map<Endpoint, ...> 会把 fe80::1%3 / fe80::1%4 混成一个键。
+    if (IsIPv6()) {
+        const std::uint32_t scope =
+            reinterpret_cast<const sockaddr_in6*>(&m_storage)->sin6_scope_id;
+        const std::uint8_t scope_bytes[4] = {
+            static_cast<std::uint8_t>((scope >> 24U) & 0xFFU),
+            static_cast<std::uint8_t>((scope >> 16U) & 0xFFU),
+            static_cast<std::uint8_t>((scope >> 8U) & 0xFFU),
+            static_cast<std::uint8_t>(scope & 0xFFU)};
+        hash = go2cpp::hash::Fnv1a64Update(hash, scope_bytes, sizeof(scope_bytes));
+    }
     const std::uint8_t port_bytes[2] = {static_cast<std::uint8_t>(port() >> 8U),
                                         static_cast<std::uint8_t>(port() & 0xFFU)};
     hash = go2cpp::hash::Fnv1a64Update(hash, port_bytes, sizeof(port_bytes));

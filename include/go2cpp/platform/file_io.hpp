@@ -272,11 +272,23 @@ inline int WaitFd(int fd, short events, int timeout_ms) noexcept {
     errno = ENOTSUP;
     return -1;
 #else
+    // 负 fd 不是「等不到事件」：poll(2) 会以 revents=POLLNVAL 立即返回 1，
+    // 调用方看到 >0 当成「就绪」继续 read/write，失败被推迟到下一次 IO 且
+    // 原因丢失。与 Windows 分支一致按 EBADF 失败（P2-13）。
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     pollfd entry{};
     entry.fd = fd;
     entry.events = events;
     entry.revents = 0;
-    return ::poll(&entry, 1, timeout_ms);
+    const int ready = ::poll(&entry, 1, timeout_ms);
+    if (ready > 0 && (entry.revents & POLLNVAL) != 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return ready;
 #endif
 }
 

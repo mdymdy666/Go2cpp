@@ -1182,6 +1182,26 @@ void TestDtlsCertificateFingerprint() {
     MEDIA_CHECK(!VerifyFingerprint(der.data(), der.size(), wrong_last));
     MEDIA_CHECK(!VerifyFingerprint(der.data(), der.size(), std::string()));
 
+    // 5.5) P2-03：config.fingerprint 非空但格式非法时必须拒绝生成 SDP，
+    // 不能只看「非空」就把非法值原样写进 a=fingerprint（对端才暴露）。
+    {
+        FakeClock clock;
+        SignalingConfig config = MakeOffererConfig(clock);
+        config.fingerprint = "sha-256 00:11:22";
+        SignalingSession session(std::move(config));
+        std::string offer_error;
+        MEDIA_CHECK(!session.CreateOffer(&offer_error).has_value());
+        MEDIA_CHECK(offer_error.find("指纹") != std::string::npos);
+    }
+    {
+        FakeClock clock;
+        SignalingConfig config = MakeOffererConfig(clock);
+        config.fingerprint = kFingerprint;  // 合法格式必须放行，不能误杀
+        SignalingSession session(std::move(config));
+        std::string offer_error;
+        MEDIA_CHECK(session.CreateOffer(&offer_error).has_value());
+    }
+
     // 6) 与 openssl CLI 对拍：证书确实是 EC P-256 自签根，指纹逐字符相等。
 #if !defined(_WIN32)
     if (!OpensslCliAvailable()) {
