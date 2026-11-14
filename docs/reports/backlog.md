@@ -164,3 +164,14 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
 独立审查报告 docs/reports/p1-01-review.md：ASan+UBSan 5/5 rc=0（5,500,459 checks）、无 UAF/Leak；
 **变异（恢复旧语义）5/5 core**，gdb bt = ~TunnelClient -> ~thread -> terminate（证明用例覆盖根因）；
 错 token 进程级 29ms 退出 rc=3。**判定 closed**。剩余 2 条不阻塞建议：补 client_main rc=3 用例、fatal 的 notify 进锁。
+
+## 更新（2026-11-14 19:00）：P2-11 部分、P2-04 部分
+
+**P2-11（app）**：agent 加了 PeerMaxFramePayloadIsHonored 用例（+131 行）+ 部分实现（+88 行），但
+pp_test_connection 出现 **2 failures**（	est_connection.cpp:452 refused.error != kFrameSizeError、
+:457 allowed.ok() 失败）。agent 被中断（48 分钟无汇报），**改动已回滚**（未提交）。
+**待下一轮**：把 SendData 的对端 max_frame_payload 校验按测试期望修好（EffectiveMaxFramePayload() 现有
+实现看似正确，需查 Pipe 的 client config 与 SETTINGS 时序）。
+
+**P2-04（p2p）**：agent 被中断但 4 文件改动通过验收（p2p 111/0），已提交 2465baf；**具体子项未逐条核对**，
+本条仍不标 closed，待下一轮独立审查确认。
