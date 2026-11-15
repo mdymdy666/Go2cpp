@@ -2087,3 +2087,17 @@ true（由本地 TTL 兜底），RenewNow 暂时失败不 MarkLost。测试
 `TestTransientRenewFailureKeepsLease`（两次 kUnavailable 后成功）→ 修复后
 all cases passed，变异 remove transient → 3 checks failed，还原 → 绿。
 **P2-08 关闭**（①② P3、③根因已修、④⑤⑥ 已修）。
+
+---
+
+## 本轮（修复审查 · 2026-11-15 深夜）——功能/兼容/错误语义三点核对
+
+- 对 13 个产品修复提交逐项审查（`docs/reports/fix-audit-2026-11-15.md`）：
+  功能正确（11 项有测试+变异、2 项时序不可确定性构造已说明）、不改其他实现
+  （条件编译隔离、API 只增、热路径零改、失败分支才生效）、错误语义向上传导
+  （errno / Outcome(kUnavailable, m_last_error) / Result(status, message) /
+  state->status，无静默成功）。
+- 全量回归（.build-p204）：p2p 111/2320、platform 1,026,923、rpc 142/1457/121、
+  registry/metadata all cases passed、mux 62、channel/debug_cli filter 全过。
+- 如实记录 4 条副作用：LeasesGranted 计数回滚不减、心跳成功率偏高、SetCloExec
+  非负无效 fd 平台限制、Windows 测试模块增加。

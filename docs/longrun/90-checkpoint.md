@@ -482,3 +482,10 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.11 P2-08 关闭（2026-11-15 深夜）
 
 - Renew 暂时失败不再 MarkLost（IsTransientRenewFailure + 心跳返回 true）；④⑤⑥ 全部修复并带变异；①② P3、③根因已修。
+
+### 16.12 修复审查（2026-11-15 深夜）
+
+- 13 个修复提交逐项核对「功能正确 / 不改其他实现 / 错误语义向上传导」，
+  见 `docs/reports/fix-audit-2026-11-15.md`；全量相关测试重跑全绿。
+- 已知副作用 4 条（监控计数、心跳成功率、CRT 平台限制、Windows 测试增量），
+  均非正确性问题。
