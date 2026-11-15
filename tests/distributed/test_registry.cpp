@@ -264,6 +264,30 @@ void TestSameInstanceOwnersAreProcessScoped() {
 
 } // namespace
 
+
+/// P2-08 ⑥: a failed snapshot write must roll the in-memory registration back
+/// (otherwise the caller sees a failure while Lookup still finds the ghost).
+void TestPersistFailureRollsBackRegister() {
+    using namespace go2cpp::distributed;
+    go2cpp_tests::announce("registry.persist_failure_rollback");
+#if defined(_WIN32)
+    return;  // 依赖「路径是目录 -> 写文件 EISDIR」的 POSIX 语义。
+#else
+    CoordinatorOptions options = MakeOptions();
+    options.start_sweeper = false;
+    // /proc 下不能创建文件：构造时 stat 返回 ENOENT（视为全新部署），
+    // 注册时写快照必失败 -> 必须回滚内存登记。
+    options.snapshot_path = "/proc/self/go2cpp_snapshot_test";
+    Coordinator coordinator(options);
+    ServiceRegistry registry(coordinator);
+
+    auto result = registry.Register("svc", "ghost-1", "10.9.0.1:1",
+                                    std::chrono::milliseconds(5000));
+    GO2CPP_CHECK(!result.ok());
+    GO2CPP_CHECK(registry.Lookup("svc").empty());
+#endif
+}
+
 int main() {
     go2cpp_tests::announce("distributed.registry");
     TestTenInstancesRegisterAndLookup();
@@ -276,6 +300,7 @@ int main() {
     TestLostCallback();
     TestMoveSemantics();
     TestSameInstanceOwnersAreProcessScoped();
+    TestPersistFailureRollsBackRegister();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

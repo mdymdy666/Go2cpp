@@ -376,14 +376,28 @@ Result<LeaseView> Coordinator::RegisterService(const ServiceRegistration &regist
     record.ttl = registration.ttl;
     record.revision = 1;
     const LeaseId id = record.id;
+    // 回滚需要原 key，record 随后会被 move 进 m_leases。
+    const std::string service_name = record.name;
+    const std::string instance_name = record.instance;
     // 先登记索引再插入租约：两步之间不释放锁，不会出现「索引指向不存在
     // 的租约」的窗口。
-    m_services[record.name][record.instance] = id;
+    m_services[service_name][instance_name] = id;
     m_leases.emplace(id, std::move(record));
     metrics::LeasesGranted().Inc();
     Result<LeaseView> result = Result<LeaseView>::Success(MakeViewLocked(m_leases.at(id), now));
     lock.unlock();
     if (Outcome persisted = PersistAfterWrite(); !persisted.ok()) {
+        // 落盘失败必须回滚内存登记：否则调用方看到失败，但 TTL 内 Lookup 仍能
+        // 发现它（幽灵注册），唯一候选者甚至会成为 leader（P2-08 ⑥）。
+        std::lock_guard<std::mutex> rollback_lock(m_mutex);
+        const auto service_it = m_services.find(service_name);
+        if (service_it != m_services.end()) {
+            service_it->second.erase(instance_name);
+            if (service_it->second.empty()) {
+                m_services.erase(service_it);
+            }
+        }
+        m_leases.erase(id);
         return Result<LeaseView>::Failure(persisted.status, persisted.message);
     }
     return result;
