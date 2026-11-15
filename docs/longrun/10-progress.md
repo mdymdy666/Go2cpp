@@ -2080,3 +2080,10 @@ Renew 失败未做。
 断言注册失败且 `Lookup` 为空；变异删回滚 → `Lookup` 非空（红），还原 → 绿。
 **仍未做**：`lease_session.cpp:197-201` 单次 Renew 失败即 MarkLost（应区分暂时
 失败与真丢租约）。
+
+**P2-08 ⑥（Renew 暂时失败）已修（续）**：`IsTransientRenewFailure` 区分
+kNotFound/kNotOwner/kInvalidArgument/kClosed 与网络类错误；心跳路径暂时失败返回
+true（由本地 TTL 兜底），RenewNow 暂时失败不 MarkLost。测试
+`TestTransientRenewFailureKeepsLease`（两次 kUnavailable 后成功）→ 修复后
+all cases passed，变异 remove transient → 3 checks failed，还原 → 绿。
+**P2-08 关闭**（①② P3、③根因已修、④⑤⑥ 已修）。

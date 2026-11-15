@@ -478,3 +478,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.10 P2-08 ⑥ 注册路径修复（2026-11-15 晚）
 
 - RegisterService 落盘失败回滚 m_services/m_leases（/proc 注入 + 变异红/还原绿）；lease_session 单次 Renew 失败未做。
+
+### 16.11 P2-08 关闭（2026-11-15 深夜）
+
+- Renew 暂时失败不再 MarkLost（IsTransientRenewFailure + 心跳返回 true）；④⑤⑥ 全部修复并带变异；①② P3、③根因已修。

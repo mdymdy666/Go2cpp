@@ -91,3 +91,33 @@ lease_session 单次 Renew 失败）未做；①②③ 分别为 P3/文档/根�
 **仍未做**：`lease_session.cpp:197-201` 单次 Renew 失败即 `MarkLost`（网络抖动
 丢锁）——需要区分「kNotFound/kNotOwner（真丢）」与「kUnavailable/kDeadlineExceeded
 （暂时失败，应重试到 TTL 到期）」，下一轮做。
+
+## 7. ⑥（Renew 暂时失败）已修（2026-11-15 深夜，续）
+
+**缺陷**：`LeaseSession::RenewFromHeartbeat` / `RenewNow` 在续约失败时**无条件**
+`MarkLostState`——一次 `kUnavailable`（网络抖动）就丢锁，集群里常见。
+
+**修复**（`src/distributed/lease_session.cpp`）：
+- 新增 `IsTransientRenewFailure(status)`：只有 `kNotFound` / `kNotOwner` /
+  `kInvalidArgument` / `kClosed`（协调者明确说「不是你的」）算真丢失；
+  `kUnavailable` / 超时等算暂时失败；
+- 心跳路径：暂时失败**返回 true**（Heartbeat 把 false 当「会话已坏」并立即
+  MarkLost），由本地 `relay::Lease`（TTL 到期）兜底；
+- `RenewNow`：暂时失败不 MarkLost（返回失败给调用方，会话仍 alive 到 TTL）。
+
+**测试**：`TestTransientRenewFailureKeepsLease` —— renew 前两次返回
+`kUnavailable`、之后成功；断言 150ms 后 `!lost()`、`alive()`、lost 回调 0 次。
+
+**验证**：修复后 `all cases passed`；**变异**（去掉 transient 分支）→ 3 checks
+failed（`!lost()`/`alive()`/`lost==0` 全红）；还原 + touch → 绿。
+
+## 8. P2-08 最终状态：**关闭**
+
+| # | 条目 | 状态 |
+|---|---|---|
+| ① | trace 大端 8 字符段 | P3（x86_64/arm64 正确，已降级） |
+| ② | trace 注释漂移（72 实为 86） | P3 文档债（未改） |
+| ③ | ftruncate 失败 errno | 根因已由 `bf1881b` 修（platform） |
+| ④ | 回滚失败留半条 WAL | ✅ 已修（`m_wal_broken` + `/dev/full` 注入 + 变异） |
+| ⑤ | 同 instance 两进程删对方租约 | ✅ 已修（owner 进程唯一 + 用例 + 变异） |
+| ⑥ | 幽灵注册 / 单次 Renew 失败 MarkLost | ✅ 已修（注册回滚 + transient 判定 + 变异） |
