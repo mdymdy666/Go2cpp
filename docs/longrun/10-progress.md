@@ -1916,7 +1916,7 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
 
 ## 本轮（高要求轮 1 · 2026-11-15）——bento S3 决策 + P2-15 Windows bento 构建
 
-**bento S3 决策（新文档 `docs/reports/bento-s3-decision.md`）**：
+**bento S3 决策（新文档 `docs/reports/bento-crc-decision.md`）**：
 - 复述 S3 5 轮数据（encode 67.70 ns / decode 63.38 ns vs protobuf 25.18/24.92；
   encode 2.688×、decode 2.543×）；
 - **新增工业对照**：zlib `crc32()` 1KB = **263.0 ns**（5 轮 259.1–265.4，CV 1.1%，

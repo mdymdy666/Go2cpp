@@ -404,7 +404,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 **停止条件 3/4 达成**：A3 15/15 ✅、P1 清零 ✅、Windows 有效 121/121 ✅；
 **P2 未清零**（17 条中 9 条关闭、8 条未完成：P2-05/06/07/08/09/15/16 + P2-17 部分）。
-完整对照与证据见 `docs/reports/final-acceptance-f7.md`。
+完整对照与证据见 `docs/reports/final-acceptance.md`。
 
 本次接管新增（全部有提交）：
 - `75dd351` StunServer 响应源（RFC 5389 §7.3.1）——修 P2-04 来源校验引入的
@@ -419,7 +419,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 ### 16.1 高要求轮 1 增量（2026-11-15 晚）
 
-- **bento S3 决策落盘**：`docs/reports/bento-s3-decision.md`——保留强制 CRC32；
+- **bento S3 决策落盘**：`docs/reports/bento-crc-decision.md`——保留强制 CRC32；
   新增 zlib crc32 1KB = 263.0 ns（5 轮 CV 1.1%）作工业对照，bento CRC 成本
   42.5 ns 约为其 1/6；S3 的 2.688× 判定为「含校验 vs 无校验」口径差异。
 - **P2-15**：独立 Windows bento 构建已启动（`Go2Cpp-bento-win-build`，
@@ -432,7 +432,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - **P2-15**：Windows bento 独立构建成功；3/3 通过后 5 连跑出现 200 s 挂起；
   挂起前最后失败为 `TestHttpStopWithActiveClients` 的
   `idle_client.ReadResponse` / `body=="idle"`；已加 `PrintCase` fflush 定位。
-- **bento S3 决策**：见 `docs/reports/bento-s3-decision.md`（保留 CRC32）。
+- **bento S3 决策**：见 `docs/reports/bento-crc-decision.md`（保留 CRC32）。
 
 ### 16.3 高要求轮 2 结论（P2-15）
 
