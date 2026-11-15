@@ -15,6 +15,17 @@
 
 namespace go2cpp::distributed::detail {
 
+namespace {
+
+/// 续约失败的「暂时性」判定：只有协调者明确说「不存在 / 不是你的 / 参数非法 /
+/// 已关闭」才算真丢失；网络不可达、超时等应等本地 TTL 兜底（P2-08 ⑥）。
+bool IsTransientRenewFailure(Status status) noexcept {
+    return status != Status::kNotFound && status != Status::kNotOwner &&
+           status != Status::kInvalidArgument && status != Status::kClosed;
+}
+
+}  // namespace
+
 struct LeaseSession::State {
     std::mutex mutex;
     Duration ttl{0};
@@ -149,8 +160,10 @@ Result<LeaseView> LeaseSession::RenewNow() {
     // 的 join 会等一次 RTT，最长可到调用方的 I/O 超时。
     Result<LeaseView> result = m_state->renew();
     if (!result.ok()) {
-        MarkLostState(m_state, result.message.empty() ? StatusName(result.status)
-                                                      : result.message);
+        if (!IsTransientRenewFailure(result.status)) {
+            MarkLostState(m_state, result.message.empty() ? StatusName(result.status)
+                                                          : result.message);
+        }
         return result;
     }
     {
@@ -196,6 +209,12 @@ bool LeaseSession::RenewFromHeartbeat(const std::shared_ptr<State> &state) {
     }
     Result<LeaseView> result = state->renew();
     if (!result.ok()) {
+        if (IsTransientRenewFailure(result.status)) {
+            // 网络抖动/超时：不立即丢锁，保留到本地 TTL 到期（relay::Lease 会
+            // 触发 MarkLost）。返回 true：Heartbeat 把 false 当「会话已坏」并
+            // 立即 MarkLost，这里必须由本地 TTL 兜底。
+            return true;
+        }
         MarkLostState(state, result.message.empty() ? StatusName(result.status)
                                                     : result.message);
         return false;

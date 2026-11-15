@@ -11,6 +11,7 @@
  * - 服务列表与单实例查询。
  */
 
+#include "go2cpp/distributed/lease_session.hpp"
 #include "go2cpp/distributed/registry.hpp"
 
 #include "distributed_test_support.hpp"
@@ -288,6 +289,38 @@ void TestPersistFailureRollsBackRegister() {
 #endif
 }
 
+
+/// P2-08 ⑥: a transient renew failure (kUnavailable, e.g. a network blip)
+/// must not immediately drop the lease; the local TTL fallback decides.
+void TestTransientRenewFailureKeepsLease() {
+    using namespace go2cpp::distributed;
+    using detail::LeaseSession;
+    go2cpp_tests::announce("lease_session.transient_renew_failure");
+    std::atomic<int> attempts{0};
+    std::atomic<int> lost{0};
+    LeaseSession session(
+        std::chrono::milliseconds(300), std::chrono::milliseconds(20),
+        [&attempts]() -> Result<LeaseView> {
+            if (attempts.fetch_add(1) < 2) {
+                return Result<LeaseView>::Failure(Status::kUnavailable,
+                                                  "injected network blip");
+            }
+            LeaseView view;
+            view.id = 1;
+            view.owner = "test";
+            view.ttl = std::chrono::milliseconds(300);
+            view.remaining = std::chrono::milliseconds(300);
+            return Result<LeaseView>::Success(view);
+        },
+        [&lost] { lost.fetch_add(1); });
+    session.Start(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    GO2CPP_CHECK(!session.lost());
+    GO2CPP_CHECK(session.alive());
+    session.Stop();
+    GO2CPP_CHECK(lost.load() == 0);
+}
+
 int main() {
     go2cpp_tests::announce("distributed.registry");
     TestTenInstancesRegisterAndLookup();
@@ -301,6 +334,7 @@ int main() {
     TestMoveSemantics();
     TestSameInstanceOwnersAreProcessScoped();
     TestPersistFailureRollsBackRegister();
+    TestTransientRenewFailureKeepsLease();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {
