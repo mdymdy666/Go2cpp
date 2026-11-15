@@ -2039,3 +2039,16 @@ kOk 而不是 kDeadlineExceeded。
 call_id（迟到/未知 id 直接丢弃）。原 A4 摘要的「重复 call_id」暂无代码证据——
 下一轮在 `docs/audit/` 找原始审查记录，或补「服务端回填 call_id 必须命中 pending」
 的负例测试（伪装服务端发送错误 id）。
+
+---
+
+## 本轮（P2-05 修复 · 2026-11-15 晚）
+
+- `Connection::Wait` 两条等待路径（自读 PumpUntil / 共享读 cv.wait_for）在判超时前
+  **复查 `state->done`**：响应已落地则返回真实状态，未落地才 `FinishTimedOutCall`。
+  修复了「成功响应被误报 kDeadlineExceeded」（P2-05）。
+- 排除假设：HandleResponse 与 FinishTimedOutCall 已有 done 保护，状态不会互相覆盖。
+- 回归：`go2cpp_rpc_protocol_test` 142/0、`go2cpp_rpc_stream_test` 1457/0、
+  `go2cpp_rpc_test` 121/0（p50 99.5µs / p99 202.3µs）。
+- **未做（如实）**：时序用例与变异（竞态窗口不可确定性构造，需假 Transport）；
+  重复 call_id 无代码证据；trace 版本/args 映射未动。

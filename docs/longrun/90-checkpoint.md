@@ -459,3 +459,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
   `state->done`（自读模式 PumpUntil + 共享读 cv.wait_for 两条路径），成功响应可能
   被误报为 `kDeadlineExceeded`；正常/超时状态本身不会被覆盖（两处都有 done 检查）。
 - 下一轮：修复 + 时序测试 + 变异。
+
+### 16.7 P2-05 修复（2026-11-15 晚）
+
+- Wait 超时分支复查 done（自读 + 共享读）；回归 rpc 三套 142/1457/121 全绿。
+- 时序用例/变异未做（窗口不可确定性构造）；重复 call_id、trace、args 未完成。
