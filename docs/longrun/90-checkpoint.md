@@ -399,3 +399,20 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 1. **补 p2p / bento 的 A3 基准**（A3 从 13/15 到 15/15）；
 2. **P1-01 补一次独立审查**（拿 backtrace）；
 3. 继续 backlog 的 17 条 P2。
+
+## 16. F1–F7 收尾最终状态（2026-11-15，HEAD 5f73920，接管 agent）
+
+**停止条件 3/4 达成**：A3 15/15 ✅、P1 清零 ✅、Windows 有效 121/121 ✅；
+**P2 未清零**（17 条中 9 条关闭、8 条未完成：P2-05/06/07/08/09/15/16 + P2-17 部分）。
+完整对照与证据见 `docs/reports/final-acceptance-f7.md`。
+
+本次接管新增（全部有提交）：
+- `75dd351` StunServer 响应源（RFC 5389 §7.3.1）——修 P2-04 来源校验引入的
+  Symmetric 误判；`fe7b91e` P2-04 剩余两条；`4cf42a8` 审查报告；
+- `bf1881b`/`cb7a733`/`b44d0b4` P2-13 三条 + 用例 + CRT fastfail 收窄；`9b4bbf1` 报告；
+- Windows 第十八轮：run18（120/122，stun 失败）→ run18b（121/122，唯一 SKIP）→
+  run18c（120/122，platform 新用例 fastfail）→ run18d（修复后 7 目标全 PASS）。
+
+定时任务 `schedule-4614bf10`（Go2Cpp 收尾）已 **paused**，无需再停。
+
+下一步见 F7 报告 §7（P2-07 → P2-09 → P2-05 → P2-08 → P2-16 → P2-06/P2-15）。
