@@ -8,10 +8,45 @@
 #include "go2cpp/distributed/lease_session.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#else
+#include <unistd.h>  // getpid
+#endif
+
 namespace go2cpp::distributed {
+
+namespace {
+
+/// @brief 进程唯一的注册者 id（instance + pid + 单调 nonce）。
+/// @details 同一 instance 可能被不同进程各自注册：若 owner 直接用 instance，
+///          Coordinator::RegisterService 会按「同 owner 幂等续约」把两个进程
+///          合成同一个 lease，先 Stop 的进程会删掉对方的租约（P2-08 ⑤）。
+std::string MakeOwner(std::string_view instance) {
+#if defined(_WIN32)
+    const long pid = ::_getpid();
+#else
+    const long pid = ::getpid();
+#endif
+    static std::atomic<std::uint64_t> counter{0};
+    const auto nonce = static_cast<std::uint64_t>(
+                           std::chrono::steady_clock::now().time_since_epoch().count()) ^
+                       (counter.fetch_add(1, std::memory_order_relaxed) << 32);
+    char suffix[48];
+    std::snprintf(suffix, sizeof(suffix), "#%ld-%llx", pid,
+                  static_cast<unsigned long long>(nonce));
+    return std::string(instance) + suffix;
+}
+
+}  // namespace
 
 namespace {
 
@@ -89,6 +124,7 @@ bool Registration::lost() const {
 }
 
 LeaseId Registration::lease() const { return m_impl != nullptr ? m_impl->lease : kInvalidLease; }
+std::string Registration::owner() const { return m_impl != nullptr ? m_impl->owner : std::string(); }
 
 ServiceInstance Registration::instance() const {
     if (!m_impl) {
@@ -160,8 +196,9 @@ Result<Registration> ServiceRegistry::Register(std::string service, std::string 
     registration.instance = std::move(instance);
     registration.endpoint = std::move(endpoint);
     // owner 与实例 id 分开：同一实例可能由不同进程重新注册，owner 用于让
-    // 协调者判断「这是原来那个注册者还是抢占者」。
-    registration.owner = registration.instance;
+    // 协调者判断「这是原来那个注册者还是抢占者」。owner 必须**进程唯一**
+    // （instance + pid + nonce），否则两个进程会共享同一个 lease（P2-08 ⑤）。
+    registration.owner = MakeOwner(registration.instance);
     registration.ttl = ttl > Duration::zero() ? ttl : m_options.default_ttl;
 
     const Result<LeaseView> registered = m_coordinator.RegisterService(registration);

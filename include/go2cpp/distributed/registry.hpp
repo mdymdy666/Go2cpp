@@ -79,6 +79,8 @@ public:
     bool lost() const;
     /// @brief 协调者分配的租约编号；无效句柄返回 0。
     LeaseId lease() const;
+    /// @brief 租约的 owner（进程唯一 id，用于诊断与测试里的定向释放）。
+    std::string owner() const;
     /// @brief 当前实例快照（`remaining` 按本地时钟估算）。
     ServiceInstance instance() const;
 

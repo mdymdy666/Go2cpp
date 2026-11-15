@@ -205,7 +205,8 @@ void TestLostCallback() {
     Signal signal;
     registration.OnLost([&signal] { signal.Set(); });
     // 用协调者强制释放（等价于租约被清扫/被抢占）：下一次心跳续约会失败。
-    GO2CPP_CHECK(coordinator.ReleaseLease(registration.lease(), "inst-1").ok());
+    // owner 是进程唯一 id（P2-08 ⑤），不能再硬编码 instance。
+    GO2CPP_CHECK(coordinator.ReleaseLease(registration.lease(), registration.owner()).ok());
     GO2CPP_CHECK(signal.WaitFor(2s));
     GO2CPP_CHECK(registration.lost());
     GO2CPP_CHECK(!registration.valid());
@@ -236,6 +237,31 @@ void TestMoveSemantics() {
     GO2CPP_CHECK(instances[0].instance == "inst-1");
 }
 
+/// P2-08 ⑤: same instance registered twice (e.g. two processes) must own
+/// separate leases; stopping the first must not remove the second.
+void TestSameInstanceOwnersAreProcessScoped() {
+    go2cpp_tests::announce("registry.same_instance_process_owners");
+    Coordinator coordinator(MakeOptions());
+    ServiceRegistry registry(coordinator);
+
+    auto first = registry.Register("svc", "same-instance", "10.0.0.1:1",
+                                   std::chrono::milliseconds(5000));
+    GO2CPP_REQUIRE(first.ok());
+    auto second = registry.Register("svc", "same-instance", "10.0.0.2:2",
+                                    std::chrono::milliseconds(5000));
+    GO2CPP_REQUIRE(second.ok());
+    GO2CPP_CHECK(first.value.lease() != kInvalidLease);
+    GO2CPP_CHECK(second.value.lease() != kInvalidLease);
+    GO2CPP_CHECK(first.value.lease() != second.value.lease());
+
+    first.value.Stop();
+    const auto still = registry.Get("svc", "same-instance");
+    GO2CPP_REQUIRE(still.has_value());
+    GO2CPP_CHECK(still->endpoint == "10.0.0.2:2");
+    second.value.Stop();
+    GO2CPP_CHECK(!registry.Get("svc", "same-instance").has_value());
+}
+
 } // namespace
 
 int main() {
@@ -249,6 +275,7 @@ int main() {
     TestManualRenewWithoutHeartbeat();
     TestLostCallback();
     TestMoveSemantics();
+    TestSameInstanceOwnersAreProcessScoped();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {
