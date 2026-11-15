@@ -112,6 +112,9 @@ public:
     /**
      * @brief 同步续约一次（成功会刷新本地 deadline）。
      * @return 与 `RenewFn` 相同；已停止/已失效时返回 `kClosed`。
+     * @note 暂时性失败（`kUnavailable` / 超时等）**不会**让会话失效：返回失败但
+     *       `lost()` 仍为 false，租约由本地 TTL 兜底（P2-08 ⑥）；只有
+     *       `kNotFound`/`kNotOwner`/`kInvalidArgument`/`kClosed` 会立即置 lost。
      * @note 与后台心跳并发调用是安全的；两次续约都成功只会把 deadline
      *       往后推两次，不会产生额外租约。
      */
