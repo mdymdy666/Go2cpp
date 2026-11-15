@@ -464,3 +464,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - Wait 超时分支复查 done（自读 + 共享读）；回归 rpc 三套 142/1457/121 全绿。
 - 时序用例/变异未做（窗口不可确定性构造）；重复 call_id、trace、args 未完成。
+
+### 16.8 P2-08 ⑤ 修复（2026-11-15 晚）
+
+- registry owner 进程唯一化（instance+pid+nonce）+ Registration::owner() + 同
+  instance 两注册用例；registry 测试全绿，变异红/还原绿。
+- ④ WAL 回滚失败、⑥ coordinator 幽灵注册未做；①/②为 P3，③根因已修。

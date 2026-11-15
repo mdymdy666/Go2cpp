@@ -2052,3 +2052,18 @@ call_id（迟到/未知 id 直接丢弃）。原 A4 摘要的「重复 call_id�
   `go2cpp_rpc_test` 121/0（p50 99.5µs / p99 202.3µs）。
 - **未做（如实）**：时序用例与变异（竞态窗口不可确定性构造，需假 Transport）；
   重复 call_id 无代码证据；trace 版本/args 映射未动。
+
+---
+
+## 本轮（P2-08 ⑤ 修复 · 2026-11-15 晚）
+
+- `ServiceRegistry::Register` 的 owner 从 `instance` 改为 `MakeOwner(instance)`
+  （instance + pid + nonce）：同 instance 两进程不再共享 lease，先 Stop 者不会
+  删掉对方注册（P2-08 ⑤）。
+- 新增 `Registration::owner()`；`TestSameInstanceOwnersAreProcessScoped` 断言
+  两个 lease 不同、Stop 第一个后第二个仍在；`TestLostCallback` 改用 `owner()`。
+- 验证：`go2cpp_distributed_registry_test` all cases passed；变异（owner 改回
+  instance）→ lease 相同断言失败 + watchdog core（红）；还原 → 绿。
+- **未做**：④ WAL 回滚失败置不可写（下一轮）；⑥ coordinator 落盘失败幽灵注册 /
+  lease_session 单次 Renew 失败（升 P1 条件明确）；①大端 P3、②注释 P3、
+  ③根因已由 `bf1881b` 修。
