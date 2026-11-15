@@ -1911,3 +1911,26 @@ relayed 态不再发 direct ICE 探测（门控加 `state == kConnected`，Evalu
 
 **如实保留**：`int` 垫片（`socket_option.hpp:91`、`p2p/transport.cpp:89`）不修——
 Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，记 P3。
+
+---
+
+## 本轮（高要求轮 1 · 2026-11-15）——bento S3 决策 + P2-15 Windows bento 构建
+
+**bento S3 决策（新文档 `docs/reports/bento-s3-decision.md`）**：
+- 复述 S3 5 轮数据（encode 67.70 ns / decode 63.38 ns vs protobuf 25.18/24.92；
+  encode 2.688×、decode 2.543×）；
+- **新增工业对照**：zlib `crc32()` 1KB = **263.0 ns**（5 轮 259.1–265.4，CV 1.1%，
+  `taskset -c 3`，5,000,000 次/轮）——bento CRC 成本 42.5 ns 约为其 1/6，
+  证明 PCLMULQDQ 路径已达工业级；
+- **决策：保留强制 CRC32**（完整性契约 + 协议兼容 + 成本已优于 zlib）；
+  S3 判定为「口径差异（含校验 vs 无校验）」，非实现缺陷；公平口径
+  protobuf+zlib CRC ≈ 288.2 ns（bento 67.7 ns）；
+- 后续 P3：可选 Unchecked 快速路径（仅限已认证传输）、两段 CRC 合并分派、
+  基准口径标注（含 CRC / callgrind 软件路径）。
+- 如实标注：callgrind 的 698 Ir/次是**软件回退路径**（callgrind 不模拟 PCLMUL），
+  不能当真机指令数。
+
+**P2-15**：新增独立 Windows 构建 `E:\CodexWorkspace\Go2Cpp-bento-win-build`
+（`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_P2P=OFF`），
+`win_bento_build_keep.py` 构建 `bento_test_omni_server_m1` 并连跑 3 次；
+结果见 `.dsh_tmp/bento_win_result.txt`（本轮未出结果前不写通过）。

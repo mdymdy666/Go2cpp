@@ -416,3 +416,11 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 定时任务 `schedule-4614bf10`（Go2Cpp 收尾）已 **paused**，无需再停。
 
 下一步见 F7 报告 §7（P2-07 → P2-09 → P2-05 → P2-08 → P2-16 → P2-06/P2-15）。
+
+### 16.1 高要求轮 1 增量（2026-11-15 晚）
+
+- **bento S3 决策落盘**：`docs/reports/bento-s3-decision.md`——保留强制 CRC32；
+  新增 zlib crc32 1KB = 263.0 ns（5 轮 CV 1.1%）作工业对照，bento CRC 成本
+  42.5 ns 约为其 1/6；S3 的 2.688× 判定为「含校验 vs 无校验」口径差异。
+- **P2-15**：独立 Windows bento 构建已启动（`Go2Cpp-bento-win-build`，
+  BENTO=ON/TLS=OFF/P2P=OFF），目标 `bento_test_omni_server_m1`；结果待回填。
