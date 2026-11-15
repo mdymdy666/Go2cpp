@@ -20,7 +20,11 @@
 
 #include <chrono>
 #include <cstdio>
-#include <unistd.h>
+#if defined(_WIN32)
+#include <process.h>  // _getpid
+#else
+#include <unistd.h>  // getpid
+#endif
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -65,7 +69,11 @@ struct Fixture {
 std::string TempPath(const std::string& tag) {
     // 进程级 RAII 目录：首次调用创建，进程退出时递归删除。
     static go2cpp_test::TempDir dir("debug_cli");
+#if defined(_WIN32)
+    return dir.file(tag + "-" + std::to_string(::_getpid()) + ".txt");
+#else
     return dir.file(tag + "-" + std::to_string(::getpid()) + ".txt");
+#endif
 }
 
 }  // namespace

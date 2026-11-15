@@ -95,6 +95,10 @@ if (GO2CPP_BUILD_TESTS)
     # 排除是显式的：Windows 的 go2cpp_tests 里**不存在**这些用例，
     # 不是「跑了但 SKIP」，也不是「编译期静默丢弃」。
     # 明细见 important_docs/platform_diff/WINDOWS-BRANCH-AUDIT.md 附录 C.3。
+    # P2-09: test_debug_cli 跨平台（Windows rename 覆盖语义由 MoveFileExA 修复）。
+    target_sources(go2cpp_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp)
+
     if (NOT WIN32)
         target_sources(go2cpp_tests PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber.cpp
@@ -102,7 +106,6 @@ if (GO2CPP_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_growable_stack.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_spin_mutex.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_a2.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_cli.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_dump.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_timer_debug.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/logging/test_log_config.cpp

@@ -58,9 +58,7 @@ void run_tools_a2_known_tests();
 void run_hook_tests();
 void run_debug_fiber_tests();
 void run_debug_scheduler_tests();
-#if !defined(_WIN32)
 void run_debug_cli_tests();
-#endif
 void run_debug_sync_tests();
 void run_debug_lock_selector_tests();
 void run_debug_events_tests();
@@ -167,9 +165,7 @@ int main() {
     if (selected("tools_a2_known")) run_tools_a2_known_tests();
     if (selected("debug_fiber")) run_debug_fiber_tests();
     if (selected("debug_scheduler")) run_debug_scheduler_tests();
-    #if !defined(_WIN32)
     if (selected("debug_cli")) run_debug_cli_tests();
-    #endif
     if (selected("debug_sync")) run_debug_sync_tests();
     if (selected("debug_lock_selector")) run_debug_lock_selector_tests();
     if (selected("debug_events")) run_debug_events_tests();

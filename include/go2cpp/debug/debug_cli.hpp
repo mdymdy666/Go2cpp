@@ -46,6 +46,10 @@
 
 #include <cstdio>
 #include <string>
+
+#if defined(_WIN32)
+#include <windows.h>  // MoveFileExA：Windows 的 rename 不能覆盖已有文件
+#endif
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -294,8 +298,17 @@ inline bool WriteDumpFile(const std::string& path, const std::string& text,
         if (error) *error = "short write: " + temporary;
         return false;
     }
-    // step4: 原子替换
-    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+    // step4: 原子替换。POSIX rename 会覆盖目标；Windows 的 rename 目标已存在时
+    // 必失败（RunDump 二次写返回 false，P2-09），所以 Windows 用 MoveFileExA
+    // 的 MOVEFILE_REPLACE_EXISTING + WRITE_THROUGH（同目录内仍是重命名语义）。
+    bool replaced = false;
+#if defined(_WIN32)
+    replaced = ::MoveFileExA(temporary.c_str(), path.c_str(),
+                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    replaced = std::rename(temporary.c_str(), path.c_str()) == 0;
+#endif
+    if (!replaced) {
         std::remove(temporary.c_str());
         if (error) *error = "rename failed: " + path;
         return false;
