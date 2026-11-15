@@ -1886,3 +1886,28 @@ relayed 态不再发 direct ICE 探测（门控加 `state == kConnected`，Evalu
 **如实保留**：①keepalive-Send / STUN source / Release 窗口 3 条无新增单测（依赖既有
 用例 + 代码审查）；②#8 选路不约束判定「设计选择」，不修（RFC 8445 并行探测）；
 ③Windows 侧本改动未验证，以第十八轮结果为准。
+
+
+---
+
+## 本轮（F3–F5 尾部 · 2026-11-15）——P2-13 platform 关闭
+
+**判定 6 条**（L55 转 backlog）：4 修 / 1 不适用 / 1 明确不修，详见
+`docs/reports/p2-13-close.md`。
+
+**修复（`bf1881b` + `cb7a733` + `b44d0b4`）**：
+- `CreateSocket`（Windows）失败时 `errno = WsaToErrno(WSAGetLastError())`，
+  POSIX 习惯读 errno 的调用点不再拿到 0；
+- `ftruncate`（Windows）把 `_chsize_s` 返回码写入 errno，负 fd 进 CRT 前拦下；
+- `SetCloExec`（Windows）：负 fd 返回 `false + EBADF`；**平台限制**——非负但未
+  打开的 fd 会让 `_get_osfhandle` 走 `_invalid_parameter_noinfo_noreturn`
+  （0xC0000409），handler 拦不住，函数注释改为「调用方必须传已打开 fd」；
+- 新增 Windows 用例 `TestPlatformErrorCodeContracts`（有效 fd 成功路径 +
+  ftruncate 负 fd + CreateSocket 非法 family）。
+
+**验证**：Linux `go2cpp_platform_test` **1,026,923 checks / 0**；Windows
+第十八轮 C 全量 120/122（platform 新用例触发 fastfail → 促成本轮收窄），
+第十八轮 D 单跑见 `windows-test-run18d.md`。
+
+**如实保留**：`int` 垫片（`socket_option.hpp:91`、`p2p/transport.cpp:89`）不修——
+Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，记 P3。
