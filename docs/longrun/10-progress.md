@@ -1859,3 +1859,30 @@ A1🟢 A2🟡 A3🟡 A4🟢 API🟢 整体🟡。
 `8185e19`——**这正是矛盾 ③ 的重演**。
 
 **§13 前 2 项已清空**；剩余：`UdpRtpTransport` 接 pipeline（在跑）、P2/P3 backlog（在跑）。
+
+
+---
+
+## 本轮（F3–F5 尾部 · 2026-11-15）——P2-04 独立审查（关闭）
+
+**审查对象**：`2465baf`（被中断 agent 的 4 文件）+ `dda27d7` 的 p2p 部分。
+**结论**：P2-04 **关闭**，11 条逐条判定，详见 `docs/reports/p2-04-review.md`。
+
+**审查抓到并修复的回归（`75dd351`）**：`dda27d7` 给 `StunClient::Binding` 加
+`source == m_server` 校验后，`StunServer` 对普通 Binding 仍固定从 socket 0 回复
+（违反 RFC 5389 §7.3.1）；NAT 检测的 Test IV 向 alternate 地址发请求，响应被新校验
+丢弃 → `p2p_test_stun` **确定性 1 failure（3/3，Symmetric 误判成 PortRestrictedCone）**。
+改 `response_index = socket_index` 后 3/3 全过（2327/2260/2321 checks，0 failures）。
+对照实验：临时短路 source 校验同样 3/3 通过，证明触发条件是「校验 + 服务器错误响应源」。
+
+**补修两条（`fe7b91e`）**：Connect 的 `m_local_candidates.empty()` 无锁读改持锁快照；
+relayed 态不再发 direct ICE 探测（门控加 `state == kConnected`，EvaluateSwitchover
+本就只对 kConnected 生效）。
+
+**验证**（独立 build `.build-p204`，HEAD `fe7b91e`）：`p2p_test_p2p` 111/0、
+`p2p_test_stun` 2283/0、`p2p_test_peer_validation` rc=0、`ice_switchover` 3920/0、
+`turn_allocate` 254/0、`turn_permission` 246/0、`relay_refresh` 46/0、`tcp_punch` 1/0。
+
+**如实保留**：①keepalive-Send / STUN source / Release 窗口 3 条无新增单测（依赖既有
+用例 + 代码审查）；②#8 选路不约束判定「设计选择」，不修（RFC 8445 并行探测）；
+③Windows 侧本改动未验证，以第十八轮结果为准。

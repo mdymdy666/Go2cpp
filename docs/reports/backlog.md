@@ -23,6 +23,10 @@ logging P1-1 已修（`7989199`，`:946`）；kv P1-2/P1-3 已修（`15b2c90`/`b
 media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）；ctest 统计已实测统一为 364/87/40（`:1709-1710`）；
 §13 前 2 项（第十六轮 Windows、E-4 矩阵提交）已清空（`90-checkpoint.md:311-315`）。
 
+
+> **更新（2026-11-15）**：P2-04 已 closed（独立审查报告 `docs/reports/p2-04-review.md`）。
+> P2 第 1/2 批（`dda27d7`/`e6cf397`）与 P2-11（`e07398f`）已修，逐条状态在 F7 统一回写本表。
+
 ---
 
 ## 1. P1（必须修）
@@ -49,7 +53,7 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
 | P2-01 | media | P2 | `UdpRtpTransport` 已接 G7+G13，但未接 pipeline/audio，媒体链路未闭环 | `90-checkpoint.md:314`、`10-progress.md:1839` | 把 `OnFrame` 输出接到 pipeline/audio；补一条 RTP 进、音频帧出的端到端用例 | M |
 | P2-02 | media | P2 | SRTP `Clear` 用 `std::fill`（析构可被 DSE 消除）；`Protect` 不校验参数 seq 与头内 seq（注释称会认证失败，实为认证通过+解密垃圾） | `10-progress.md:1400-1402` | 改用 volatile wipe（仿 `dtls_srtp.cpp:55-63`）；`Protect` 校验 seq 一致并补负例 | S |
 | P2-03 | media | P2 | 安全/加载面 4 条：fingerprint 非空即跳过校验、`LoadLibraryA` 裸名、扩展符号静默降级、G6 与 signaling 指纹格式不一致 | `10-progress.md:1403-1404`、`10-progress.md:1252-1253` | fingerprint 非空必须校验；DLL 用绝对路径/白名单；符号缺失报错；统一指纹格式（恰好 103 字符） | M |
-| P2-04 | p2p | P2 | 8 条既有 P2 全仍存在（原文 8 条、明列 7 项：端口 0 进 targets、IPv6 scope 不参与 ==/Hash/ToString、接收侧不校验 `kP2PMaxPayload`、TryDirect/STUN 不校验 source、keepalive 只在 Recv 驱动、Connect 无锁读候选、kRelayed 仍发 ICE 探测）+ 新 3 条（Release 窗口内 Send 仍 true、选路不约束、NAT 把 420 当 FullCone） | `10-progress.md:788`、`10-progress.md:852-856` | 先修端口 0/IPv6 scope/Payload 上限（低风险小改）；STUN 来源校验按 RFC 5780 只校验 srflx 的 XOR-MAPPED（`:858-861` 的失败尝试已回滚） | L |
+| P2-04 | p2p | P2 | **✅ closed（2026-11-15）**：8 条旧 + 3 条新逐条判定——9 条已修（`dda27d7`/`2465baf`/`fe7b91e`），选路不约束改记「设计选择」，Request/RecvFrom 调度点已在 Recv 线程；审查中抓到 STUN 来源校验回归（Symmetric 误判，3/3）并修服务器（`75dd351`） | `docs/reports/p2-04-review.md` | — | 已闭环 |
 | P2-05 | rpc | P2 | 4 条 P2（§4 另写 5 条，差异在 args 映射是否单列）：Wait 超时竞态、错误文本覆写、重复 call_id、trace 未升版本、args 映射 | `90-checkpoint.md:179`、`90-checkpoint.md:74`、`10-progress.md:789` | 先修 Wait 竞态与重复 call_id（可复现/有安全含义）；其余按条补回归 | M |
 | P2-06 | tunnel | P2 | 7 条 P2：Host 模式 502 缺口、接收线程同步 Send、重复 stream id、raw 未 TrackInflight、raw 无空闲超时、Host 路由 0 覆盖 | `10-progress.md:790` | 先修 Host 模式 502 与 raw 空闲超时（用户可见/资源泄漏），其余按条补测试 | L |
 | P2-07 | concurrency | P2 | `notify_all` 标 noexcept 却在锁临界区内对 TLS vector reserve/push_back；`Channel` 在 watchers==0 时不推进 generation，`WaitForChange` 漏掉满→空/close | `90-checkpoint.md:77`、`10-progress.md:800-803` | reserve 移出锁区或线程启动前预分配；注册时补推 generation；补单线程可复现用例 | M |
