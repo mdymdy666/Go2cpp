@@ -502,6 +502,37 @@ void TestDurableOff() {
 
 } // namespace
 
+
+/// P2-08 ④: a failed write whose rollback also fails must make the store
+/// read-only instead of leaving a half record in the WAL.
+void TestWalRollbackFailureMarksUnwritable() {
+    using namespace go2cpp::distributed;
+    go2cpp_tests::announce("metadata_store.wal_rollback_failure");
+#if defined(_WIN32)
+    return;  // /dev/full is POSIX-only
+#else
+    if (!std::filesystem::exists("/dev/full")) {
+        return;
+    }
+    MetadataStoreOptions options;
+    options.wal_path = "/dev/full";  // write -> ENOSPC, ftruncate -> EINVAL
+    auto opened = MetadataStore::Open(options);
+    GO2CPP_REQUIRE(opened.ok());
+    auto store = std::move(opened.value);
+
+    const Outcome first = store->Put("k1", "v1");
+    GO2CPP_CHECK(!first.ok());
+    GO2CPP_CHECK(first.message.find("rollback failed") != std::string::npos);
+
+    // The second write must be rejected without touching the WAL again: the
+    // message must not start with "write wal".
+    const Outcome second = store->Put("k2", "v2");
+    GO2CPP_CHECK(!second.ok());
+    GO2CPP_CHECK(second.message.find("read-only") != std::string::npos);
+    GO2CPP_CHECK(second.message.find("write wal") == std::string::npos);
+#endif
+}
+
 int main() {
     go2cpp_tests::announce("distributed.metadata_store");
     TestKvRoundTrip();
@@ -513,6 +544,7 @@ int main() {
     TestWalTruncatedTailRecovers();
     TestWalMiddleCorruptionRejected();
     TestOpenErrorMapping();
+    TestWalRollbackFailureMarksUnwritable();
     TestBackpressureNoDeadlock();
     TestWatchGapNeedsReplay();
     TestDurablePeriodicBatches();

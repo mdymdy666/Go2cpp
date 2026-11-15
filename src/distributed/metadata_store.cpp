@@ -122,13 +122,8 @@ std::string DescribeErrno(const char *what) {
     return std::string(what) + ": " + std::strerror(errno);
 }
 
-/// @brief 尽力回滚 WAL 到 `offset`；失败不覆盖原始错误（只记录在日志语义里）。
-void BestEffortTruncate(int fd, off_t offset) {
-    if (::ftruncate(fd, offset) != 0) {
-        // 回滚失败时 WAL 可能留下半条记录：恢复路径会把它当作「尾部不完整」
-        // 截掉，因此这里不改变调用方看到的错误原因。
-    }
-}
+/// @brief 回滚 WAL 到 `offset`；返回 false 表示 WAL 可能留下半条记录。
+bool BestEffortTruncate(int fd, off_t offset) { return ::ftruncate(fd, offset) == 0; }
 
 } // namespace
 
@@ -336,6 +331,12 @@ bool MetadataStore::AppendWalLocked(const MetadataEvent &event) {
     if (m_wal_fd < 0) {
         return true;  // 纯内存模式。
     }
+    if (m_wal_broken) {
+        // 之前的写失败且回滚失败：WAL 可能已有半条记录，继续写会让恢复路径
+        // 拒绝整份 WAL（中间损坏）。这里直接拒绝，等调用方重开 store（P2-08 ④）。
+        m_last_error = "wal rollback failed earlier: store is read-only";
+        return false;
+    }
     const std::string record = EncodeWalRecord(event);
     const off_t start = ::lseek(m_wal_fd, 0, SEEK_END);
     if (start < 0) {
@@ -344,14 +345,20 @@ bool MetadataStore::AppendWalLocked(const MetadataEvent &event) {
     }
     if (!WriteAll(m_wal_fd, record.data(), record.size())) {
         m_last_error = DescribeErrno("write wal");
-        BestEffortTruncate(m_wal_fd, start);
+        if (!BestEffortTruncate(m_wal_fd, start)) {
+            m_wal_broken = true;
+            m_last_error += "; wal rollback failed: store is read-only";
+        }
         return false;
     }
     m_wal_bytes_since_fsync += record.size();
     ++m_wal_records_since_fsync;
     if (!MaybeSyncWalLocked()) {
         // 刷盘失败：回滚这条记录，让调用方看到明确的失败，而不是「写成功但没落盘」。
-        BestEffortTruncate(m_wal_fd, start);
+        if (!BestEffortTruncate(m_wal_fd, start)) {
+            m_wal_broken = true;
+            m_last_error = "wal fsync failed and rollback failed: store is read-only";
+        }
         m_wal_bytes_since_fsync -= record.size();
         if (m_wal_records_since_fsync > 0) {
             --m_wal_records_since_fsync;

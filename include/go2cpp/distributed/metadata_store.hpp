@@ -387,6 +387,9 @@ class MetadataStore {
     bool m_closed{false};
 
     int m_wal_fd{-1};
+    /// 回滚失败后 WAL 可能留下半条记录：置位后拒绝后续写（P2-08 ④），避免
+    /// 「中间损坏」继续扩大；恢复只能重新 Open。
+    bool m_wal_broken{false};
     std::uint64_t m_wal_fsyncs{0};               ///< 实际刷盘次数（统计/测试用）。
     std::uint64_t m_wal_bytes_since_fsync{0};    ///< 上次刷盘后累计的 WAL 字节。
     std::uint32_t m_wal_records_since_fsync{0};  ///< 上次刷盘后累计的记录条数。
