@@ -377,9 +377,10 @@ void TestPlatformErrorCodeContracts() {
 
   // CreateSocket: unsupported family must fail with a non-zero errno.
   errno = 0;
-  const go2cpp::platform::SocketHandle bad =
-      go2cpp::platform::CreateSocket(0x7FFF, SOCK_STREAM, 0);
-  CHECK(!go2cpp::platform::IsValidSocket(bad));
+  // SocketHandle / IsValidSocket 在 net_types.hpp 的全局命名空间（与 POSIX
+  // 别名同址），只有 CreateSocket 在 go2cpp::platform。
+  const SocketHandle bad = go2cpp::platform::CreateSocket(0x7FFF, SOCK_STREAM, 0);
+  CHECK(!IsValidSocket(bad));
   CHECK(errno != 0);
 }
 #endif
