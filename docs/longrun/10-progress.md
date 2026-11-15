@@ -1934,3 +1934,31 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
 （`-DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_P2P=OFF`），
 `win_bento_build_keep.py` 构建 `bento_test_omni_server_m1` 并连跑 3 次；
 结果见 `.dsh_tmp/bento_win_result.txt`（本轮未出结果前不写通过）。
+
+---
+
+## 本轮（高要求轮 2 · 2026-11-15）——P2-16 MuxSession 测试 + P2-15 挂起定位
+
+**P2-16（tunnel 覆盖率 47.55%，全库最低）**：新增
+`tests/tunnel/test_mux_session.cpp`（此前 `MuxSession` 在 `tests/` **零引用**）：
+- 5 个场景：HELLO/HELLO_ACK 握手 + 单流双向 64 KiB 逐字节校验；3 条并发流
+  （3 线程交错写 32 KiB）；GOAWAY（本端 draining/OpenStream 空/对端进入 draining）；
+  Shutdown 唤醒阻塞 Read（EOF + peer_closed）；生命周期/统计（DetachConn、
+  streams_total/active、bytes_in/out、双 Start 失败、Stop 后 SendPayload 失败、
+  Create(nullptr)）。
+- 验证：连跑 3 次 **62 checks / 0 failures**；**变异**去掉 `SendGoAway` 的
+  `m_draining.store` → 2 failures（红），还原 + 强制重编（touch，避免 ninja
+  因 mtime 不重编）→ 62/0（绿）。
+- 覆盖率：按 143 API 清单估算 47.55% → **约 61%**；**未重扫**（api-coverage
+  扫描器是一次性脚本，未入库），如实标注。
+
+**P2-15（bento omni_server_m1 Windows 偶发挂起）诊断**：
+- 建立独立 Windows 构建 `Go2Cpp-bento-win-build`（BENTO=ON/TLS=OFF/P2P=OFF），
+  `bento_test_omni_server_m1` 可编译（37 s）；
+- 3 连跑全 PASS（273 checks）；5 连跑第 2 次 **200 s 超时**；挂起定位实验
+  （stdout 重定向 + 120 s kill）抓到：挂起前最后失败是
+  `test_omni_server_m1.cpp:1025 idle_client.ReadResponse` 与 `:1026 body=="idle"`
+  ——即 **TestHttpStopWithActiveClients 的空闲 keep-alive 客户端读响应失败**，
+  随后进程未退出（疑 `server->Stop()` 等待 worker join）；
+- 已给 `PrintCase` 加 `fflush(stdout)`（重定向时块缓冲导致挂起日志为空，无法
+  定位 case），并在 8 连跑实验中观察具体挂起 case（结果见 `.dsh_tmp/bento_hang2.txt`）。

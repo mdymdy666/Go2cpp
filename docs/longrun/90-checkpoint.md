@@ -424,3 +424,12 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
   42.5 ns 约为其 1/6；S3 的 2.688× 判定为「含校验 vs 无校验」口径差异。
 - **P2-15**：独立 Windows bento 构建已启动（`Go2Cpp-bento-win-build`，
   BENTO=ON/TLS=OFF/P2P=OFF），目标 `bento_test_omni_server_m1`；结果待回填。
+
+### 16.2 高要求轮 2 增量（2026-11-15 晚）
+
+- **P2-16**：新增 `tests/tunnel/test_mux_session.cpp`（62 checks / 5 场景 /
+  变异红-绿；MuxSession 此前零测试引用）；覆盖率估算 47.55%→约 61%，未重扫。
+- **P2-15**：Windows bento 独立构建成功；3/3 通过后 5 连跑出现 200 s 挂起；
+  挂起前最后失败为 `TestHttpStopWithActiveClients` 的
+  `idle_client.ReadResponse` / `body=="idle"`；已加 `PrintCase` fflush 定位。
+- **bento S3 决策**：见 `docs/reports/bento-s3-decision.md`（保留 CRC32）。
