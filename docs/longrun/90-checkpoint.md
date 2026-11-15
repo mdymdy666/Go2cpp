@@ -470,3 +470,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - registry owner 进程唯一化（instance+pid+nonce）+ Registration::owner() + 同
   instance 两注册用例；registry 测试全绿，变异红/还原绿。
 - ④ WAL 回滚失败、⑥ coordinator 幽灵注册未做；①/②为 P3，③根因已修。
+
+### 16.9 P2-08 ④ 修复（2026-11-15 晚）
+
+- metadata_store 增 m_wal_broken：回滚失败即置不可写；/dev/full 注入测试 + 变异红/还原绿。

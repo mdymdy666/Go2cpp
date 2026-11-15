@@ -46,3 +46,26 @@
 
 - P2-08：**部分闭环**——⑤ 已修并带测试/变异；④ 与 ⑥ 未做（④ 已有明确修复方案），
   ①②③ 分别为 P3/文档/根因已修。
+
+## 5. ④ 已修（2026-11-15 晚，续）
+
+**修复**（`metadata_store.hpp` + `metadata_store.cpp`）：
+- `BestEffortTruncate` 改为返回 bool；
+- `MetadataStore` 新增 `m_wal_broken`；
+- `AppendWalLocked` 开头：`m_wal_broken` 为真时直接返回 false（错误
+  `wal rollback failed earlier: store is read-only`），**不再写 WAL**；
+- 两处回滚点（write 失败、fsync 失败）在 `ftruncate` 失败时置 `m_wal_broken`
+  并把 "read-only" 写进 `m_last_error`。
+
+**测试**（`tests/distributed/test_metadata_store.cpp`）：
+`TestWalRollbackFailureMarksUnwritable` 用 `/dev/full` 注入（write → ENOSPC，
+ftruncate → EINVAL）：第一次 Put 失败且消息含 `rollback failed`；第二次 Put
+必须被拒绝、消息含 `read-only` 且**不含** `write wal`（证明没有再次写 WAL）。
+
+**验证**：
+- 修复后 `go2cpp_distributed_metadata_store_test` → `all cases passed`；
+- **变异**：删掉 `m_wal_broken` 门控 → `1 checks failed`（第二次写又走 WAL，
+  消息以 "write wal" 开头）；还原 + touch → `all cases passed`（绿）。
+
+**结论更新**：P2-08 现为 **④⑤ 已修**，⑥（coordinator 落盘失败幽灵注册 +
+lease_session 单次 Renew 失败）未做；①②③ 分别为 P3/文档/根因已修。

@@ -2067,3 +2067,10 @@ call_id（迟到/未知 id 直接丢弃）。原 A4 摘要的「重复 call_id�
 - **未做**：④ WAL 回滚失败置不可写（下一轮）；⑥ coordinator 落盘失败幽灵注册 /
   lease_session 单次 Renew 失败（升 P1 条件明确）；①大端 P3、②注释 P3、
   ③根因已由 `bf1881b` 修。
+
+**P2-08 ④ 已修（续）**：`metadata_store` 增 `m_wal_broken`——回滚失败即置不可写，
+`AppendWalLocked` 拒绝后续写（错误含 "store is read-only"）；测试用 `/dev/full`
+注入（ENOSPC + ftruncate EINVAL），断言第一次含 `rollback failed`、第二次含
+`read-only` 且不含 `write wal`。验证：metadata_store 测试 all cases passed；
+变异删门控 → 1 check failed；还原 → 绿。剩余：⑥ coordinator 幽灵注册 / 单次
+Renew 失败未做。
