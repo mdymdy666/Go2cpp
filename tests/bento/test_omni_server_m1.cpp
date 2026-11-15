@@ -80,6 +80,9 @@ std::mutex g_print_mutex;
 void PrintCase(const char* name) {
     std::lock_guard<std::mutex> lock(g_print_mutex);
     std::printf("[CASE] %s\n", name);
+    // Keep the case name visible when a hang forces us to kill the process
+    // (stdout is block-buffered when redirected to a file).
+    std::fflush(stdout);
 }
 
 template <typename Predicate>
