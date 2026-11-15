@@ -474,3 +474,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.9 P2-08 ④ 修复（2026-11-15 晚）
 
 - metadata_store 增 m_wal_broken：回滚失败即置不可写；/dev/full 注入测试 + 变异红/还原绿。
+
+### 16.10 P2-08 ⑥ 注册路径修复（2026-11-15 晚）
+
+- RegisterService 落盘失败回滚 m_services/m_leases（/proc 注入 + 变异红/还原绿）；lease_session 单次 Renew 失败未做。

@@ -2074,3 +2074,9 @@ call_id（迟到/未知 id 直接丢弃）。原 A4 摘要的「重复 call_id�
 `read-only` 且不含 `write wal`。验证：metadata_store 测试 all cases passed；
 变异删门控 → 1 check failed；还原 → 绿。剩余：⑥ coordinator 幽灵注册 / 单次
 Renew 失败未做。
+
+**P2-08 ⑥（注册路径）已修（续）**：`Coordinator::RegisterService` 落盘失败时回滚
+`m_services`/`m_leases`，测试用 `/proc` 路径注入（构造 ENOENT 视为空、写入必失败），
+断言注册失败且 `Lookup` 为空；变异删回滚 → `Lookup` 非空（红），还原 → 绿。
+**仍未做**：`lease_session.cpp:197-201` 单次 Renew 失败即 MarkLost（应区分暂时
+失败与真丢租约）。

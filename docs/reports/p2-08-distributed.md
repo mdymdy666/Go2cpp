@@ -69,3 +69,25 @@ ftruncate → EINVAL）：第一次 Put 失败且消息含 `rollback failed`；�
 
 **结论更新**：P2-08 现为 **④⑤ 已修**，⑥（coordinator 落盘失败幽灵注册 +
 lease_session 单次 Renew 失败）未做；①②③ 分别为 P3/文档/根因已修。
+
+## 6. ⑥（注册路径）已修（2026-11-15 晚，续）
+
+**缺陷**：`Coordinator::RegisterService` 先插入 `m_services`/`m_leases`，再
+`PersistAfterWrite()`；落盘失败时只返回 Failure、**不回滚内存** → 调用方看到
+注册失败，但 TTL 内 `Lookup` 仍能发现它（幽灵注册），唯一候选者甚至会成为 leader。
+
+**修复**：落盘失败时持 `m_mutex` 回滚——从 `m_services[name]` 删除 instance（为空
+则删 service）、`m_leases.erase(id)`。回滚所需的 key 在 `record` 被 move 前另存。
+
+**测试**：`TestPersistFailureRollsBackRegister` 把 `snapshot_path` 指向
+`/proc/self/go2cpp_snapshot_test`——构造时 `stat` 返回 ENOENT（视为全新部署），
+注册时写快照必失败；断言 `Register` 返回失败且 `Lookup("svc")` 为空。
+
+**验证**：
+- 修复后 `go2cpp_distributed_registry_test` → `all cases passed`；
+- **变异**：删掉回滚块 → `check failed: registry.Lookup("svc").empty()`（红）；
+  还原 + touch → 绿。
+
+**仍未做**：`lease_session.cpp:197-201` 单次 Renew 失败即 `MarkLost`（网络抖动
+丢锁）——需要区分「kNotFound/kNotOwner（真丢）」与「kUnavailable/kDeadlineExceeded
+（暂时失败，应重试到 TTL 到期）」，下一轮做。
