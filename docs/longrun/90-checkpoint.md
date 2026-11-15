@@ -452,3 +452,10 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - **P2-09 部分闭环**：debug_cli Windows rename 修复（MoveFileExA）+ test_debug_cli
   纳入 Windows + test_main 解绑；Linux/Windows `debug_cli` 全绿，Windows 变异
   改回 std::rename → rc=1。EventRing 竞态与其余 6 条未做。
+
+### 16.6 P2-05 审查（2026-11-15 晚）
+
+- Wait 超时竞态的**真实位置**已定位：`Connection::Wait` 超时分支未复查
+  `state->done`（自读模式 PumpUntil + 共享读 cv.wait_for 两条路径），成功响应可能
+  被误报为 `kDeadlineExceeded`；正常/超时状态本身不会被覆盖（两处都有 done 检查）。
+- 下一轮：修复 + 时序测试 + 变异。

@@ -2010,3 +2010,32 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
 - **未做（如实）**：EventRing `Snapshot/CurrentCursor` 与 `~Registration` 竞态
   （需 shared ownership 重构 + 可复现 ASan 用例）；其余 6 条 P2/P3 未逐条处理。
 - 详见 `docs/reports/p2-09-debug.md`。
+
+---
+
+## 本轮（P2-05 审查 · 2026-11-15 晚）——rpc Wait 超时竞态定位（只读）
+
+**已读代码**：`src/rpc/client.cpp`（HandleResponse 762-802、FinishTimedOutCall 333-347、
+Connection::Wait 430-467、PumpOnce/PumpUntil、NextId 68/148）。
+
+**结论 1（不是缺陷）**：`HandleResponse` 与 `FinishTimedOutCall` 都在 `state->mutex`
+下检查/设置 `done`，**终态先到者胜**——响应与超时不会互相覆盖状态。这一点原
+A4 摘要描述的「Wait 超时竞态」如果指状态覆盖，则不成立。
+
+**结论 2（真实缺陷）**：`Connection::Wait` 的超时分支**没有复查 `state->done`**：
+- 自读模式（`m_caller_read`）：`PumpUntil` 返回 `timed_out=true` 后直接
+  `FinishTimedOutCall` + `kDeadlineExceeded`。若响应恰好在同一次 PumpUntil 内被
+  处理完（`completed` 已 true），调用方仍看到超时——**成功响应被误报为超时**；
+- 共享读线程模式：`cv.wait_for` 返回 false 的边界时刻谓词可能已为 true（done），
+  同样返回超时。
+
+**修复方案（下一轮落地 + 测试 + 变异）**：超时分支返回前在 `state->mutex` 下复查
+`done`，命中则返回 `state->status`；未命中才 `FinishTimedOutCall`。测试：
+自读模式注入「响应在 deadline 之后、PumpUntil 下一轮之前到达」的时序，断言返回
+kOk 而不是 kDeadlineExceeded。
+
+**结论 3（重复 call_id 待证）**：`NextId()` 是 `fetch_add(1)`（uint64，连接内单调），
+`m_pending` 插入无重复检查但实际不可回绕；`HandleResponse` 只接受 pending 表内的
+call_id（迟到/未知 id 直接丢弃）。原 A4 摘要的「重复 call_id」暂无代码证据——
+下一轮在 `docs/audit/` 找原始审查记录，或补「服务端回填 call_id 必须命中 pending」
+的负例测试（伪装服务端发送错误 id）。
