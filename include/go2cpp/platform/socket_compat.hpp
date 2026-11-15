@@ -42,6 +42,7 @@
 
 #pragma once
 
+#include "go2cpp/platform/last_error.hpp"  // WsaToErrno：把 WSA 码归一成 errno
 #include "go2cpp/platform/net_types.hpp"
 
 #if defined(_WIN32)
@@ -149,6 +150,11 @@ inline SocketHandle CreateSocket(int family, int type, int protocol) noexcept {
     }
     const SOCKET handle = ::socket(family, type, protocol);
     if (handle == INVALID_SOCKET) {
+        // 项目既有契约是「Windows 错误码在 WSAGetLastError」；但大量调用点按
+        // POSIX 习惯读 errno（如 SocketErrorText("socket", errno)），Windows
+        // 上会得到 0 / 残留值。这里把 WSA 码归一后同时写 errno，两个错误域
+        // 都可读（P2-13：CreateSocket 失败不写 errno）。
+        errno = WsaToErrno(::WSAGetLastError());
         return kInvalidSocket;
     }
     return static_cast<SocketHandle>(handle);

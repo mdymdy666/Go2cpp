@@ -49,6 +49,7 @@
 #include "go2cpp/platform/atomic_file.hpp"
 #include "go2cpp/platform/file_io.hpp"
 #include "go2cpp/platform/last_error.hpp"
+#include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / IsValidSocket
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/steady_clock.hpp"
 #include "go2cpp/platform/wake_event.hpp"
@@ -354,6 +355,35 @@ void TestWaitFdContract() {
 #endif
 }
 
+#if defined(_WIN32)
+/// @brief P2-13: CreateSocket / SetCloExec / ftruncate 的错误码契约。
+/// @details CreateSocket 失败必须写 errno（WSA 码归一后）；SetCloExec 对无效
+///          fd 必须返回 false 而不是触发 CRT invalid-parameter fastfail；
+///          ftruncate 必须把 `_chsize_s` 的返回码同步进 errno。
+void TestPlatformErrorCodeContracts() {
+  errno = 0;
+  CHECK(!go2cpp::platform::SetCloExec(-1));
+  CHECK(errno == EBADF);
+
+  // Non-negative but not an open CRT fd: must fail cleanly, not kill the process.
+  errno = 0;
+  CHECK(!go2cpp::platform::SetCloExec(60000));
+  CHECK(errno == EBADF);
+
+  // ftruncate: _chsize_s returns the error code; POSIX callers read errno.
+  errno = 0;
+  CHECK(::ftruncate(-1, 16) == -1);
+  CHECK(errno == EBADF);
+
+  // CreateSocket: unsupported family must fail with a non-zero errno.
+  errno = 0;
+  const go2cpp::platform::SocketHandle bad =
+      go2cpp::platform::CreateSocket(0x7FFF, SOCK_STREAM, 0);
+  CHECK(!go2cpp::platform::IsValidSocket(bad));
+  CHECK(errno != 0);
+}
+#endif
+
 void TestLooseApiAtomicRename() {
   using go2cpp::error::ErrorCode;
   using go2cpp::error::ErrorPtr;
@@ -569,6 +599,9 @@ int main() {
   TestLooseApiDeleteFileIfExists();
   TestLooseApiSetReuseAddr();
   TestWaitFdContract();
+#if defined(_WIN32)
+  TestPlatformErrorCodeContracts();
+#endif
   // A2 增强用例：四项压测 + 三场景（说明见 test_platform_a2_stress.hpp）。
   (void)go2cpp_a2::RunA2PlatformStress(g_checks, g_failures);
   std::printf("platform: %d checks, %d failures, %d skips\n", g_checks,

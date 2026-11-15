@@ -421,7 +421,14 @@ inline int ftruncate(int fd, off_t length) noexcept {
         errno = EINVAL;
         return -1;
     }
-    return ::_chsize_s(fd, static_cast<long long>(length)) == 0 ? 0 : -1;
+    // _chsize_s 直接用返回值给出 errno（成功 0），不像 POSIX ftruncate 设
+    // errno；不同步会让调用方看到「失败 + 上一次的残留 errno」（P2-13）。
+    const int rc = ::_chsize_s(fd, static_cast<long long>(length));
+    if (rc != 0) {
+        errno = rc;
+        return -1;
+    }
+    return 0;
 }
 
 // ---- rmdir：Windows 的 <direct.h> 已导出 POSIX 别名 rmdir ----
