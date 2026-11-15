@@ -100,6 +100,17 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME tunnel COMMAND go2cpp_tunnel_test)
     set_tests_properties(tunnel PROPERTIES LABELS tunnel TIMEOUT 900)
 
+    # P2-16: MuxSession end-to-end tests (handshake/streams/GOAWAY/shutdown).
+    add_executable(go2cpp_mux_session_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/tunnel/test_mux_session.cpp)
+    target_link_libraries(go2cpp_mux_session_test PRIVATE go2cpp_tunnel)
+    target_include_directories(go2cpp_mux_session_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/tunnel)
+    target_compile_options(go2cpp_mux_session_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME mux_session COMMAND go2cpp_mux_session_test)
+    set_tests_properties(mux_session PROPERTIES LABELS tunnel TIMEOUT 300)
+
     # 数据面吞吐/延迟基准：不注册 ctest（8 MiB 往返、耗时且随机器负载变化），
     # 需要时手动 `ninja bench_tunnel && ./bench_tunnel [rounds] [concurrency]`。
     add_executable(bench_tunnel

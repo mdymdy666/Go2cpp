@@ -1,0 +1,496 @@
+/**
+ * @file test_mux_session.cpp
+ * @brief End-to-end tests for tunnel::MuxSession: handshake, streams, GOAWAY, shutdown.
+ *
+ * @details Covers (P2-16, previously zero tests referenced MuxSession):
+ *          1. HELLO / HELLO_ACK handshake + bidirectional 64 KiB on one stream;
+ *          2. three concurrent streams (interleaved writes, per-stream checksum);
+ *          3. GOAWAY: peer enters draining, local OpenStream returns null;
+ *          4. Shutdown wakes a blocked reader with EOF and clears alive();
+ *          5. lifecycle: DetachConn before Start, stats counters, idempotent Stop.
+ *
+ *          Run: ./go2cpp_mux_session_test
+ *
+ * @author go2cpp contributors
+ * @date 2026-11-15
+ * @copyright MIT License
+ */
+
+#include "go2cpp/error/error.hpp"
+#include "go2cpp/frame/frame_codec.hpp"
+#include "go2cpp/tunnel/mux.hpp"
+#include "go2cpp/tunnel/net.hpp"
+#include "go2cpp/tunnel/protocol.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using go2cpp::tunnel::FrameReader;
+using go2cpp::tunnel::FrameType;
+using go2cpp::tunnel::Hello;
+using go2cpp::tunnel::HelloAck;
+using go2cpp::tunnel::MuxConfig;
+using go2cpp::tunnel::MuxSession;
+using go2cpp::tunnel::MuxStream;
+using go2cpp::tunnel::Status;
+using go2cpp::tunnel::TcpConn;
+using go2cpp::tunnel::TcpListener;
+using go2cpp::tunnel::WriteFrame;
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define MUX_CHECK(cond)                                                       \
+    do {                                                                      \
+        ++g_checks;                                                           \
+        if (!(cond)) {                                                        \
+            std::fprintf(stderr, "[mux-test] FAIL %s:%d: %s\n", __FILE__,     \
+                         __LINE__, #cond);                                    \
+            ++g_failures;                                                     \
+        }                                                                     \
+    } while (false)
+
+#define MUX_CHECK_EQ(actual, expected)                                        \
+    do {                                                                      \
+        ++g_checks;                                                           \
+        const auto mux_actual = (actual);                                     \
+        const auto mux_expected = (expected);                                 \
+        if (!(mux_actual == mux_expected)) {                                  \
+            std::fprintf(stderr, "[mux-test] FAIL %s:%d: %s != %s\n",         \
+                         __FILE__, __LINE__, #actual, #expected);             \
+            ++g_failures;                                                     \
+        }                                                                     \
+    } while (false)
+
+/// A connected loopback TCP pair (listener + accept thread + dial).
+struct TcpPair {
+    TcpListener::Ptr listener;
+    TcpConn::Ptr server;
+    TcpConn::Ptr client;
+    std::thread acceptor;
+
+    bool Open(std::string* error) {
+        listener = TcpListener::Listen("127.0.0.1", 0, error);
+        if (!listener) {
+            return false;
+        }
+        acceptor = std::thread([this] { server = listener->Accept(3000); });
+        client = TcpConn::Dial("127.0.0.1", listener->BoundPort(), 3000, error);
+        if (acceptor.joinable()) {
+            acceptor.join();
+        }
+        return server != nullptr && client != nullptr;
+    }
+
+    ~TcpPair() {
+        if (acceptor.joinable()) {
+            acceptor.join();
+        }
+    }
+};
+
+/// Server-side handshake: read HELLO and reply HELLO_ACK (before Start).
+bool ServerHandshake(const TcpConn::Ptr& conn, std::string* error) {
+    FrameReader reader(conn, false);
+    go2cpp::frame::Frame frame;
+    if (!reader.NextExact(3000, &frame, error)) {
+        return false;
+    }
+    if (static_cast<FrameType>(frame.type) != FrameType::kHello) {
+        *error = "expected HELLO frame";
+        return false;
+    }
+    Hello hello;
+    if (!go2cpp::tunnel::DecodeHello(frame.payload.data(), frame.payload.size(),
+                                     &hello, nullptr)) {
+        *error = "malformed HELLO payload";
+        return false;
+    }
+    HelloAck ack;
+    ack.status = Status::kOk;
+    ack.subdomain = hello.subdomain.empty() ? std::string("unit") : hello.subdomain;
+    ack.public_url = "http://127.0.0.1/" + ack.subdomain + "/";
+    std::vector<std::uint8_t> payload;
+    if (!go2cpp::tunnel::EncodeHelloAck(ack, &payload, nullptr)) {
+        *error = "encode HELLO_ACK failed";
+        return false;
+    }
+    if (!WriteFrame(conn, false, FrameType::kHelloAck, payload)) {
+        *error = "write HELLO_ACK failed";
+        return false;
+    }
+    return true;
+}
+
+MuxConfig MakeConfig() {
+    MuxConfig config;
+    config.ping_interval_ms = 2000;
+    config.idle_timeout_ms = 15000;
+    config.read_slice_ms = 50;
+    config.recv_queue_cap = 4U * 1024U * 1024U;
+    return config;
+}
+
+/// A client session paired with a server session whose HELLO was answered.
+struct SessionPair {
+    MuxSession::Ptr server;
+    MuxSession::Ptr client;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<MuxStream::Ptr> opened;
+
+    bool Connect(std::string* error) {
+        TcpPair tcp;
+        if (!tcp.Open(error)) {
+            return false;
+        }
+        const MuxConfig config = MakeConfig();
+        client = MuxSession::Create(tcp.client, config);
+        server = MuxSession::Create(tcp.server, config);
+        if (!server || !client) {
+            *error = "MuxSession::Create returned null";
+            return false;
+        }
+        // Single-threaded harness: put HELLO on the wire before the server
+        // handshake reads it, otherwise NextExact waits for 3 s and times out.
+        Hello hello;
+        hello.subdomain = "unit";
+        std::vector<std::uint8_t> payload;
+        if (!go2cpp::tunnel::EncodeHello(hello, &payload, nullptr)) {
+            *error = "encode HELLO failed";
+            return false;
+        }
+        if (!client->SendPayload(FrameType::kHello, payload)) {
+            *error = "send HELLO failed";
+            return false;
+        }
+        if (!ServerHandshake(tcp.server, error)) {
+            return false;
+        }
+        go2cpp::ErrorPtr start_error;
+        if (!server->Start([this](MuxStream::Ptr stream) {
+                std::lock_guard<std::mutex> lock(mutex);
+                opened.push_back(std::move(stream));
+                cv.notify_all();
+            }, &start_error)) {
+            *error = "server Start failed";
+            return false;
+        }
+        go2cpp::ErrorPtr client_start_error;
+        // The peer that receives OpenStream's OPEN must register OnOpen;
+        // the client is the receiver in this harness.
+        if (!client->Start([this](MuxStream::Ptr stream) {
+                std::lock_guard<std::mutex> lock(mutex);
+                opened.push_back(std::move(stream));
+                cv.notify_all();
+            }, &client_start_error)) {
+            *error = "client Start failed";
+            return false;
+        }
+        HelloAck ack;
+        if (!client->WaitHelloAck(3000, &ack)) {
+            *error = "WaitHelloAck timed out";
+            return false;
+        }
+        if (ack.status != Status::kOk) {
+            *error = "HELLO_ACK rejected";
+            return false;
+        }
+        return true;
+    }
+
+    MuxStream::Ptr WaitOpened(std::size_t count, int timeout_ms) {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                    [this, count] { return opened.size() >= count; });
+        if (opened.size() < count) {
+            return nullptr;
+        }
+        return opened.back();
+    }
+
+    void Stop() {
+        if (client) {
+            client->Stop();
+        }
+        if (server) {
+            server->Stop();
+        }
+    }
+};
+
+std::string Pattern(std::size_t size, unsigned seed) {
+    std::string data(size, '\0');
+    unsigned state = seed;
+    for (std::size_t index = 0; index < size; ++index) {
+        state = state * 1664525U + 1013904223U;
+        data[index] = static_cast<char>((state >> 16U) & 0xFFU);
+    }
+    return data;
+}
+
+bool ReadExact(MuxStream::Ptr stream, std::string* out, std::size_t size) {
+    out->assign(size, '\0');
+    std::size_t total = 0;
+    while (total < size) {
+        const auto result = stream->Read(&(*out)[total], size - total);
+        if (result.count == 0) {
+            return false;
+        }
+        total += result.count;
+    }
+    return true;
+}
+
+void TestHandshakeAndBidirectional() {
+    std::string error;
+    SessionPair pair;
+    {
+        const bool connected = pair.Connect(&error);
+        MUX_CHECK(connected);
+        if (!connected) {
+            std::fprintf(stderr, "[mux-test] connect failed: %s\n", error.c_str());
+        }
+    }
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MUX_CHECK_EQ(pair.client->hello_ack().status, Status::kOk);
+
+    MuxStream::Ptr client_stream = pair.server->OpenStream("127.0.0.1", 1234);
+    MUX_CHECK(client_stream != nullptr);
+    if (!client_stream) {
+        pair.Stop();
+        return;
+    }
+    MuxStream::Ptr server_stream = pair.WaitOpened(1, 3000);
+    MUX_CHECK(server_stream != nullptr);
+    if (!server_stream) {
+        pair.Stop();
+        return;
+    }
+    MUX_CHECK_EQ(static_cast<int>(client_stream->id()),
+                 static_cast<int>(server_stream->id()));
+    MUX_CHECK_EQ(pair.server->streams_total(), static_cast<std::uint64_t>(1));
+
+    const std::string payload = Pattern(64 * 1024, 7);
+    const auto write_result = client_stream->Write(payload.data(), payload.size());
+    MUX_CHECK_EQ(write_result.count, payload.size());
+    std::string received;
+    MUX_CHECK(ReadExact(server_stream, &received, payload.size()));
+    MUX_CHECK(received == payload);
+
+    const std::string reply = Pattern(4096, 11);
+    const auto reply_result = server_stream->Write(reply.data(), reply.size());
+    MUX_CHECK_EQ(reply_result.count, reply.size());
+    std::string received_reply;
+    MUX_CHECK(ReadExact(client_stream, &received_reply, reply.size()));
+    MUX_CHECK(received_reply == reply);
+
+    // The server side wrote into its OpenStream stream; the client side is
+    // the reader here, so the session counters are server.bytes_out and
+    // client.bytes_in (each includes frame headers).
+    MUX_CHECK(pair.server->bytes_out() >= payload.size());
+    MUX_CHECK(pair.client->bytes_in() >= payload.size());
+    pair.Stop();
+    MUX_CHECK(!pair.server->alive());
+    MUX_CHECK(!pair.client->alive());
+}
+
+void TestConcurrentStreams() {
+    std::string error;
+    SessionPair pair;
+    {
+        const bool connected = pair.Connect(&error);
+        MUX_CHECK(connected);
+        if (!connected) {
+            std::fprintf(stderr, "[mux-test] connect failed: %s\n", error.c_str());
+        }
+    }
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    constexpr int kStreams = 3;
+    constexpr std::size_t kPayload = 32 * 1024;
+    std::vector<MuxStream::Ptr> remote;
+    for (int index = 0; index < kStreams; ++index) {
+        MuxStream::Ptr stream = pair.server->OpenStream("127.0.0.1",
+                                                       static_cast<std::uint16_t>(2000 + index));
+        MUX_CHECK(stream != nullptr);
+        if (stream) {
+            remote.push_back(stream);
+        }
+    }
+    for (int index = 0; index < kStreams; ++index) {
+        MUX_CHECK(pair.WaitOpened(static_cast<std::size_t>(index + 1), 3000) != nullptr);
+    }
+    std::vector<MuxStream::Ptr> local;
+    {
+        std::lock_guard<std::mutex> lock(pair.mutex);
+        local = pair.opened;
+    }
+    MUX_CHECK_EQ(local.size(), static_cast<std::size_t>(kStreams));
+    if (local.size() != static_cast<std::size_t>(kStreams) ||
+        remote.size() != static_cast<std::size_t>(kStreams)) {
+        pair.Stop();
+        return;
+    }
+
+    std::vector<std::string> payloads;
+    for (int index = 0; index < kStreams; ++index) {
+        payloads.push_back(Pattern(kPayload, static_cast<unsigned>(100 + index)));
+    }
+    std::atomic<int> write_failures{0};
+    std::vector<std::thread> writers;
+    for (int index = 0; index < kStreams; ++index) {
+        writers.emplace_back([&, index] {
+            const auto result = local[static_cast<std::size_t>(index)]->Write(
+                payloads[static_cast<std::size_t>(index)].data(), kPayload);
+            if (result.count != kPayload) {
+                ++write_failures;
+            }
+        });
+    }
+    for (std::thread& writer : writers) {
+        writer.join();
+    }
+    MUX_CHECK_EQ(write_failures.load(), 0);
+    for (int index = 0; index < kStreams; ++index) {
+        std::string received;
+        MUX_CHECK(ReadExact(remote[static_cast<std::size_t>(index)], &received, kPayload));
+        MUX_CHECK(received == payloads[static_cast<std::size_t>(index)]);
+    }
+    MUX_CHECK_EQ(pair.server->streams_total(), static_cast<std::uint64_t>(kStreams));
+    pair.Stop();
+}
+
+void TestGoAway() {
+    std::string error;
+    SessionPair pair;
+    {
+        const bool connected = pair.Connect(&error);
+        MUX_CHECK(connected);
+        if (!connected) {
+            std::fprintf(stderr, "[mux-test] connect failed: %s\n", error.c_str());
+        }
+    }
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MUX_CHECK(!pair.server->draining());
+    MUX_CHECK(pair.server->SendGoAway(0, 0));
+    MUX_CHECK(pair.server->draining());
+    MUX_CHECK(pair.server->OpenStream() == nullptr);
+
+    bool peer_draining = false;
+    for (int attempt = 0; attempt < 100 && !peer_draining; ++attempt) {
+        peer_draining = pair.client->draining();
+        if (!peer_draining) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    MUX_CHECK(peer_draining);
+    pair.Stop();
+}
+
+void TestShutdownWakesReader() {
+    std::string error;
+    SessionPair pair;
+    {
+        const bool connected = pair.Connect(&error);
+        MUX_CHECK(connected);
+        if (!connected) {
+            std::fprintf(stderr, "[mux-test] connect failed: %s\n", error.c_str());
+        }
+    }
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr remote = pair.server->OpenStream("127.0.0.1", 4000);
+    MUX_CHECK(remote != nullptr);
+    MuxStream::Ptr local = pair.WaitOpened(1, 3000);
+    MUX_CHECK(local != nullptr);
+    if (!remote || !local) {
+        pair.Stop();
+        return;
+    }
+
+    std::atomic<int> read_result{2};
+    std::thread reader([&] {
+        char byte = 0;
+        const auto result = local->Read(&byte, 1);
+        read_result.store(result.count == 0 ? 0 : 1);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    pair.server->Shutdown("test shutdown");
+    reader.join();
+    MUX_CHECK_EQ(read_result.load(), 0);
+    MUX_CHECK(local->peer_closed());
+    MUX_CHECK(!pair.server->alive());
+    pair.Stop();
+}
+
+void TestLifecycleAndStats() {
+    std::string error;
+    TcpPair tcp;
+    MUX_CHECK(tcp.Open(&error));
+    if (!tcp.server || !tcp.client) {
+        return;
+    }
+    MuxSession::Ptr session = MuxSession::Create(tcp.server, MakeConfig());
+    MUX_CHECK(session != nullptr);
+    if (!session) {
+        return;
+    }
+    MUX_CHECK(session->alive());
+    MUX_CHECK(session->streams_active() == 0);
+    MUX_CHECK_EQ(session->streams_total(), static_cast<std::uint64_t>(0));
+    MUX_CHECK_EQ(session->bytes_in(), static_cast<std::uint64_t>(0));
+    MUX_CHECK_EQ(session->bytes_out(), static_cast<std::uint64_t>(0));
+    MUX_CHECK(session->conn() != nullptr);
+    TcpConn::Ptr detached = session->DetachConn();
+    MUX_CHECK(detached != nullptr);
+    MUX_CHECK(session->conn() == nullptr);
+    session->Stop();
+    session->Stop();
+    MUX_CHECK(!session->alive());
+
+    // Negative paths: null connection, double Start, send after stop.
+    MuxSession::Ptr null_session = MuxSession::Create(nullptr, MakeConfig());
+    MUX_CHECK(null_session == nullptr);
+    MuxSession::Ptr extra = MuxSession::Create(detached, MakeConfig());
+    MUX_CHECK(extra != nullptr);
+    if (extra) {
+        go2cpp::ErrorPtr start_error;
+        MUX_CHECK(extra->Start(MuxSession::OnOpen(), &start_error));
+        go2cpp::ErrorPtr second_error;
+        MUX_CHECK(!extra->Start(MuxSession::OnOpen(), &second_error));
+        MUX_CHECK(second_error != nullptr);
+        const std::vector<std::uint8_t> payload(4, 0x5A);
+        MUX_CHECK(extra->alive());
+        extra->Stop();
+        MUX_CHECK(!extra->SendPayload(FrameType::kData, payload));
+    }
+}
+
+}  // namespace
+
+int main() {
+    std::printf("=== go2cpp tunnel mux session test ===\n");
+    TestHandshakeAndBidirectional();
+    TestConcurrentStreams();
+    TestGoAway();
+    TestShutdownWakesReader();
+    TestLifecycleAndStats();
+    std::printf("\n[mux-session] checks=%d failures=%d\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
