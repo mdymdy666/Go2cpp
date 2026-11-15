@@ -443,6 +443,14 @@ Status Connection::Wait(const std::shared_ptr<CallState>& state,
             return pumped;
         }
         if (timed_out) {
+            // 截止时刻与响应落地可能同时发生：若 state 已经完成，按真实结果
+            // 返回而不是误报超时（P2-05）。终态由 state->mutex 保护、先到者胜。
+            {
+                std::lock_guard<std::mutex> done_lock(state->mutex);
+                if (state->done) {
+                    return state->status;
+                }
+            }
             FinishTimedOutCall(state);
             return Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
         }
@@ -457,6 +465,11 @@ Status Connection::Wait(const std::shared_ptr<CallState>& state,
             const auto remaining = deadline - Clock::now();
             if (remaining <= std::chrono::steady_clock::duration::zero() ||
                 !state->cv.wait_for(lock, remaining, [&state]() { return state->done; })) {
+                // 同自读路径：wait_for 返回 false 的边界时刻谓词可能已为 true
+                // （响应刚落地），先复查 done 再决定是否判超时（P2-05）。
+                if (state->done) {
+                    return state->status;
+                }
                 lock.unlock();
                 FinishTimedOutCall(state);
                 return Status(StatusCode::kDeadlineExceeded, "rpc call timed out");
