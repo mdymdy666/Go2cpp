@@ -547,7 +547,14 @@ public:
         const Clock::time_point started = Clock::now();
         const Clock::time_point deadline = started + timeout;
 
-        if (m_local_candidates.empty()) {
+        // 候选列表由 m_mutex 保护（GatherCandidates/AddLocalCandidate 都持锁写）；
+        // 无锁 empty() 与并发采集构成数据竞争（P2-04：Connect 无锁读候选）。
+        bool have_local_candidates = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            have_local_candidates = !m_local_candidates.empty();
+        }
+        if (!have_local_candidates) {
             GatherCandidates();
         }
         // 配置了信令且启用自动交换时，总是交换候选：调用方可能已经手动塞入
@@ -689,7 +696,11 @@ public:
                 }
             }
             // 候选对探测/切换只在 >=2 个直连对时存在（单对零开销）。
-            if (m_ice_active.load(std::memory_order_relaxed)) {
+            // 中继态（kRelayed）下停发 direct 探测：EvaluateSwitchover 只对
+            // kConnected 生效，relayed 时发出的探测没有消费方，只浪费带宽并
+            // 可能让对端误以为本端在换路（P2-04：kRelayed 仍发 ICE 探测）。
+            if (m_ice_active.load(std::memory_order_relaxed) &&
+                CurrentSnapshot().state == P2PState::kConnected) {
                 MaybeSendIceProbes(now_ns);
                 EvaluateSwitchover(now_ns);
             }
