@@ -2128,6 +2128,11 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
       m_change_waiters.fetch_add(1, std::memory_order_relaxed);
       m_generation_watchers.fetch_add(1, std::memory_order_relaxed);
+      // 补推「无观察者期间被门控跳过的变化」（P2-07）：消费标记并推进代际，
+      // 让本次注册立即观察到变化；多个等待者只有第一个 exchange 成功。
+      if (m_change_pending.exchange(false, std::memory_order_acq_rel)) {
+        m_generation.fetch_add(1, std::memory_order_release);
+      }
       if (m_generation.load(std::memory_order_acquire) != generation) {
         m_change_waiters.fetch_sub(1, std::memory_order_relaxed);
         m_generation_watchers.fetch_sub(1, std::memory_order_relaxed);
@@ -2957,6 +2962,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    */
   bool PublishChangeLocked() noexcept {
     if (m_generation_watchers.load(std::memory_order_relaxed) == 0) {
+      // 无观察者时不写 m_generation（省跨核 RMW）；但必须记下这次变化：
+      // 调用方可能刚读完 Generation()、尚未在 WaitForChange 里注册（注册
+      // 在锁外与锁内之间），直接丢掉会让他等满超时（P2-07）。下一个注册者
+      // 消费此标记并补推一次代际。
+      if (!m_change_pending.load(std::memory_order_relaxed)) {
+        m_change_pending.store(true, std::memory_order_relaxed);
+      }
       return false;
     }
     m_generation.fetch_add(1, std::memory_order_release);
@@ -3840,8 +3852,12 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   /// @brief 代际观察者计数（WaitForChange 观察者 + 等待-自旋者）。
   ///        为 0 时快路径完全不写 m_generation。
   mutable std::atomic<std::uint32_t> m_generation_watchers{0};
+  // 无观察者期间发生过状态变化（PublishChangeLocked 被门控跳过时置位）；
+  // 下一个 WaitForChange 注册者消费并补推 m_generation（P2-07）。
+  mutable std::atomic<bool> m_change_pending{false};
   /// @brief 关闭/状态代际（原子：Generation() 需要无锁读；热路径已门控不写）。
-  std::atomic<std::uint64_t> m_generation{0};
+  // mutable：WaitForChange 是 const 方法，注册时可能补推一次代际（P2-07）。
+  mutable std::atomic<std::uint64_t> m_generation{0};
   /// @brief 取消回调与 Channel 生命周期的解耦点（弱引用捕获）。
   std::shared_ptr<detail::CancelHub<Channel<T>>> m_cancel_hub;
 };

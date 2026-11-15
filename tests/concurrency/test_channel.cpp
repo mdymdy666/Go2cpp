@@ -609,6 +609,24 @@ void run_channel_tests() {
     // 避免统计 TimerService 待处理数时受到前面用例残留定时器的干扰。
     RunSelectHelperCaseTests();
 
+    // P2-07: a change published while no generation watcher was registered
+    // must be replayed to the next WaitForChange registration; before the fix
+    // the waiter timed out even though the channel state had changed.
+    {
+        auto pending_channel = MakeChannel<int>(4);
+        const auto before = pending_channel->Generation();
+        GO2CPP_CHECK(pending_channel->TrySend(7).Ok());
+        // Fast path must not write m_generation when nobody watches.
+        GO2CPP_CHECK(pending_channel->Generation() == before);
+        const auto started = std::chrono::steady_clock::now();
+        const bool replayed = pending_channel->WaitForChange(before, 200ms);
+        const double waited_ms = std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - started)
+                                     .count();
+        GO2CPP_CHECK(replayed);
+        GO2CPP_CHECK(waited_ms < 100.0);
+    }
+
     // P1 H-10：普通线程上的阻塞 Channel 仍是「真的 futex 等待」（跨线程能
     // 工作），但首次阻塞会打一条 WARN，便于发现「这里会卡住整条线程」。
     // 本用例验证告警不改变语义：另一个线程 Send 后 1s 内必须收到。
