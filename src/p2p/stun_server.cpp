@@ -252,7 +252,11 @@ private:
         }
         ++m_requests;
 
-        std::size_t response_index = 0;
+        // 普通 Binding 必须从收到请求的同一地址/端口回复（RFC 5389 §7.3.1）：
+        // 固定用 socket 0 会让向 alternate 地址发请求的客户端看到「源地址
+        // 不匹配」——StunClient 的来源校验（P2-04）会丢弃它，NAT 类型检测
+        // 的 Test IV 因此超时，把 Symmetric 误判成 PortRestrictedCone。
+        std::size_t response_index = socket_index;
         const std::uint32_t change =
             request->GetU32(kStunAttributeChangeRequest).value_or(0U);
         if (m_config.support_change_request && change != 0) {
