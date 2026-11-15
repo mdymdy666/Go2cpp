@@ -1977,3 +1977,19 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
   `PrintCase` 后 `fflush`（否则重定向时挂起日志为空）；
 - **未闭环原因**：Windows 无 gdb，失败为并发时序 flaky（非确定性），需要
   关键路径日志或 procdump 抓栈；当前 HEAD 上无法在单轮内根治。
+
+---
+
+## 本轮（高要求轮 3 · 2026-11-15）——P2-07 concurrency 关闭
+
+- **P2-2 已修**（`channel.hpp`）：`PublishChangeLocked` 在 watchers==0 时置
+  `m_change_pending`；`WaitForChange` 注册时消费并补推一次代际（`m_generation`
+  改 mutable）。用例断言「无观察者写入后代际不变 + 下一次 WaitForChange 立即
+  返回 true」。
+- **验证**（`.build-p204`，`GO2CPP_TEST_FILTER=channel`）：修复后
+  `all checks passed`；变异（禁用补推）`failures=2`（红）；还原 + touch
+  `all checks passed`（绿）。
+- **P2-1 不修**（`notify_all` TLS vector OOM）：OOM 下 terminate 与 Go
+  runtime 语义一致；热路径加 try/catch 会阻止优化且 catch 后仍需保证不丢唤醒；
+  记 P3（intrusive 链表方案）。
+- 详见 `docs/reports/p2-07-close.md`。

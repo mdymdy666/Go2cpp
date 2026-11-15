@@ -440,3 +440,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
   （Memory 通道 `Broadcast==2`/`StreamCount` 失败），另有一次 200 s 挂起
   （HTTP Stop + idle keep-alive 前导失败）；判定 **未闭环**，需要栈/日志定位。
 - 已加固：`PrintCase` fflush、8 连跑脚本与独立构建路径（可复现）。
+
+### 16.4 高要求轮 3 增量（2026-11-15 晚）
+
+- **P2-07 关闭**：Channel watchers==0 漏变化修复（`m_change_pending` 补推），
+  channel 模块 `all checks passed`，变异 failures=2 → 还原绿；`notify_all`
+  TLS vector OOM 记 P3（明确不修理由见 `p2-07-close.md`）。
