@@ -421,6 +421,12 @@ inline int ftruncate(int fd, off_t length) noexcept {
         errno = EINVAL;
         return -1;
     }
+    // CRT 的 _chsize_s 对无效 fd 直接走 invalid parameter 终止路径（不是
+    // 返回错误码），所以负 fd 必须在进 CRT 前拦下（P2-13）。
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
     // _chsize_s 直接用返回值给出 errno（成功 0），不像 POSIX ftruncate 设
     // errno；不同步会让调用方看到「失败 + 上一次的残留 errno」（P2-13）。
     const int rc = ::_chsize_s(fd, static_cast<long long>(length));

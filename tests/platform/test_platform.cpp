@@ -365,12 +365,17 @@ void TestPlatformErrorCodeContracts() {
   CHECK(!go2cpp::platform::SetCloExec(-1));
   CHECK(errno == EBADF);
 
-  // Non-negative but not an open CRT fd: must fail cleanly, not kill the process.
-  errno = 0;
-  CHECK(!go2cpp::platform::SetCloExec(60000));
-  CHECK(errno == EBADF);
+  // 有效 fd 的成功路径（不能传非负但未打开的 fd：CRT 会 0xC0000409 终止，
+  // 这是平台限制，见 file_io.hpp SetCloExec 注释）。
+  const int valid = ::_open("NUL", _O_RDONLY);
+  CHECK(valid >= 0);
+  if (valid >= 0) {
+    errno = 0;
+    CHECK(go2cpp::platform::SetCloExec(valid));
+    ::close(valid);
+  }
 
-  // ftruncate: _chsize_s returns the error code; POSIX callers read errno.
+  // ftruncate: 负 fd 在进 CRT 前被拦下；POSIX 调用方读 errno。
   errno = 0;
   CHECK(::ftruncate(-1, 16) == -1);
   CHECK(errno == EBADF);

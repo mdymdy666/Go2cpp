@@ -49,7 +49,6 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>  // _set_thread_local_invalid_parameter_handler（MSVC）
 #include <fcntl.h>  // POSIX: fcntl / F_GETFL / F_SETFD / FD_CLOEXEC（net_types 的 POSIX 分支不含）
 #include <sys/types.h>
 
@@ -157,15 +156,12 @@ inline bool SetCloExec(int fd) noexcept {
         errno = EBADF;
         return false;
     }
-    // _get_osfhandle 对非法 fd 会调用 CRT invalid parameter handler；默认实现
-    // 在 Release 下直接终止进程（fastfail）。「检查一个无效 fd」不应杀进程：
-    // 用线程局部 handler 临时吞掉，不污染全局状态（P2-13：SetCloExec fastfail）。
-    const _invalid_parameter_handler previous =
-        ::_set_thread_local_invalid_parameter_handler(
-            [](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int,
-               uintptr_t) noexcept {});
+    // 平台限制（第十八轮 C 实测）：_get_osfhandle 对**非负但未打开**的 fd 走
+    // `_invalid_parameter_noinfo_noreturn` → 0xC0000409，线程局部/进程级
+    // invalid-parameter handler 都拦不住。因此本函数只保证负 fd 的契约
+    // （返回 false + EBADF），调用方**必须**传已打开的 CRT fd（P2-13：
+    // SetCloExec fastfail 的范围已收窄到「传入无效 fd」这个调用方违约）。
     const HANDLE handle = reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
-    (void)::_set_thread_local_invalid_parameter_handler(previous);
     if (handle == INVALID_HANDLE_VALUE) {
         errno = EBADF;
         return false;
