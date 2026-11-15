@@ -489,3 +489,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
   见 `docs/reports/fix-audit-2026-11-15.md`；全量相关测试重跑全绿。
 - 已知副作用 4 条（监控计数、心跳成功率、CRT 平台限制、Windows 测试增量），
   均非正确性问题。
+
+### 16.13 P2-06 Host 502（2026-11-15 深夜）
+
+- `--domain` 模式未注册子域名返回 502（此前 200 索引页/404）；tunnel 测试
+  5,500,463/0，变异红/还原绿。其余 4 条未做，TrackInflight 疑似已实现。

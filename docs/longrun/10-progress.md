@@ -2101,3 +2101,16 @@ all cases passed，变异 remove transient → 3 checks failed，还原 → 绿�
   registry/metadata all cases passed、mux 62、channel/debug_cli filter 全过。
 - 如实记录 4 条副作用：LeasesGranted 计数回滚不减、心跳成功率偏高、SetCloExec
   非负无效 fd 平台限制、Windows 测试模块增加。
+
+---
+
+## 本轮（P2-06 Host 502 · 2026-11-15 深夜）
+
+- `--domain` 模式下 Host 命中本域、但子域名未注册时，**502 Bad Gateway**
+  （修复前返回 200 索引页 / 404）：`server.cpp` Host 路由分支 + 502 响应。
+- 测试 `TestHostModeMissingTunnelReturns502`（`StartStack` 新增可选 `domain`），
+  断言 502 + `not registered`，并验证非本域 Host 仍 200。
+- 验证：`go2cpp_tunnel_test` **5,500,463 checks / 0**；变异落回索引/404 →
+  failures=2（红）；还原 → 绿。
+- 未做：接收线程同步 Send、重复 stream id、raw 空闲超时、Host 路由 0 覆盖；
+  raw TrackInflight 代码审查显示已实现（`client.cpp:798-799`），原条目疑过时。

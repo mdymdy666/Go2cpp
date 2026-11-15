@@ -1,0 +1,39 @@
+# P2-06 tunnel：Host 模式 502 修复（2026-11-15 深夜）
+
+> 来源：L34 tunnel A4 转 backlog 的 7 条 P2。本轮处理「Host 模式 502 缺口」。
+
+## 1. 已修：Host 模式未注册子域名返回 502
+
+**缺陷**（`src/tunnel/server.cpp` 的 Host 路由）：`--domain` 模式下，Host 头
+命中本域后缀、但子域名没有对应隧道时，`route.matched` 保持 false，随后落到
+「未匹配」分支——`/` 返回 **200 隧道索引页**、其他路径返回 **404**。
+浏览器访问 `missing.example.com` 会看到「隧道目录」而不是网关错误，语义误导。
+
+**修复**：Host 命中本域且子域名字符合法时，`Lookup(candidate)` 失败即返回
+**502 Bad Gateway** + `tunnel '<name>' is not registered`。
+
+**测试**：`TestHostModeMissingTunnelReturns502`——`StartStack` 新增可选
+`domain` 参数（默认空，不影响现有调用），服务端配 `example.com`；
+请求 `Host: missing.example.com` 断言 502 + 消息含 `not registered`；
+再请求非本域 Host 断言仍是 200 索引页（不误伤）。
+
+**验证**（`.build-p204`，`go2cpp_tunnel_test`）：
+- 修复后 **5,500,463 checks / 0 failures**；
+- **变异**：把 502 分支改为落回索引/404 → **failures=2**（红）；
+  还原 + touch → 0（绿）。
+
+## 2. 其余 6 条（未做，如实）
+
+| # | 条目 | 状态 |
+|---|---|---|
+| 1 | 接收线程同步 `Send` | 未做（需改 RelayPipe/发送队列，L） |
+| 2 | 重复 stream id | 未做（需审查 `AllocateStreamId` 与跨会话分配） |
+| 3 | raw 未 TrackInflight | **代码审查显示已实现**：`client.cpp:798-799` 对 server/local 两条连接都 `TrackInflight`，并有 `InflightGuard` 统一注销——原条目可能已过时，待原审查记录核对 |
+| 4 | raw 无空闲超时 | 未做（splice 在内核阻塞，需带 poll 的空闲检测或改造用户态中继，M） |
+| 5 | Host 路由 0 覆盖 | 未做（无路由时的兜底行为需产品定义） |
+| 6 | （Host 502） | ✅ 已修 |
+
+## 3. 结论
+
+- P2-06：**部分闭环**——Host 模式 502 已修并带测试/变异；其余 4 条未做、
+  1 条疑似已过时（TrackInflight）。
