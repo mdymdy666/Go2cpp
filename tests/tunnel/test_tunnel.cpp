@@ -592,7 +592,8 @@ std::string LocalHandler(const std::string& path, const std::string& body) {
 
 /// 启动整套栈；失败返回空。
 std::unique_ptr<EndToEnd> StartStack(const std::string& token,
-                                    int data_conns = 0) {
+                                    int data_conns = 0,
+                                    const std::string& domain = {}) {
     auto stack = std::make_unique<EndToEnd>();
     stack->local = std::make_unique<MiniHttpServer>();
     if (!stack->local->Start(LocalHandler)) {
@@ -603,6 +604,7 @@ std::unique_ptr<EndToEnd> StartStack(const std::string& token,
     server_config.public_port = 0;
     server_config.display_host = "127.0.0.1";
     server_config.token = token;
+    server_config.domain = domain;
     server_config.recv_queue_cap = 4U * 1024U * 1024U;
     server_config.drain_timeout_ms = 2000;
     stack->server = std::make_unique<TunnelServer>(server_config);
@@ -1784,12 +1786,34 @@ void TestA2Mixed() {
     // 这里不重复造装配，避免与 StartStack 的生命周期耦合。
 }
 
+
+/// P2-06: in --domain (Host) mode a Host header that names a subdomain of the
+/// configured domain but has no tunnel must answer 502, not the 200 index page.
+void TestHostModeMissingTunnelReturns502() {
+    std::unique_ptr<EndToEnd> stack = StartStack("host-token", 0, "example.com");
+    TUNNEL_CHECK(stack != nullptr);
+    if (!stack) {
+        return;
+    }
+    const std::uint16_t public_port = stack->server->public_port();
+    const std::string response =
+        HttpRequest(public_port, "missing.example.com", "/");
+    TUNNEL_CHECK_EQ(ResponseStatus(response), 502);
+    TUNNEL_CHECK(ResponseBody(response).find("not registered") != std::string::npos);
+    // Non-domain Host still gets the index page (no collateral damage).
+    const std::string root = HttpRequest(
+        public_port, "127.0.0.1:" + std::to_string(public_port), "/");
+    TUNNEL_CHECK_EQ(ResponseStatus(root), 200);
+}
+
+
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
     TestProtocol();
     TestSubdomain();
     TestTcp();
     TestEndToEnd();
+    TestHostModeMissingTunnelReturns502();
     TestAuth();
     TestAuthFatal();
     TestDataConnections();

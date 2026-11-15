@@ -1214,11 +1214,21 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
             const std::string candidate =
                 host.substr(0, host.size() - suffix.size());
             if (candidate.find('.') == std::string::npos &&
-                IsValidSubdomain(candidate) && Lookup(candidate)) {
-                route.matched = true;
-                route.subdomain = candidate;
-                route.path = path;
-                route.host_mode = true;
+                IsValidSubdomain(candidate)) {
+                if (Lookup(candidate)) {
+                    route.matched = true;
+                    route.subdomain = candidate;
+                    route.path = path;
+                    route.host_mode = true;
+                } else {
+                    // Host 明确指向本域子域名、但隧道不存在/离线：必须 502。
+                    // 落到 404/索引页会让浏览器看到「目录」而非「隧道离线」，
+                    // 也会把客户端错误伪装成成功（P2-06 Host 模式 502 缺口）。
+                    SendResponse(conn, 502, "Bad Gateway",
+                                 "text/plain; charset=utf-8",
+                                 "tunnel '" + candidate + "' is not registered\n");
+                    return;
+                }
             }
         }
     }
