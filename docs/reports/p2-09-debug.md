@@ -1,0 +1,50 @@
+# P2-09 debug 模块状态（2026-11-15）
+
+> 来源：L56（2026-11-13）debug 第 2 次 A4 审查转 backlog 的 8 条 P2/P3；
+> 本轮处理其中最有价值的两条（Windows rename / EventRing 竞态）。
+
+## 1. `debug_cli.hpp` Windows rename 覆盖已存在文件必失败 → **已修**
+
+**缺陷**：`WriteDumpFile` 的 step4 用 `std::rename(temp, path)`。POSIX rename
+会覆盖目标，**Windows 的 rename 目标已存在时必失败** → `RunDump` 二次写同一文件
+返回 false（真平台差异）。且 `test_debug_cli` 在 CMake 里被 `if (NOT WIN32)` 排除，
+**Windows 上零覆盖**。
+
+**修复**（3 个文件）：
+1. `include/go2cpp/debug/debug_cli.hpp`：`#if defined(_WIN32)` 用
+   `MoveFileExA(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`，
+   其他平台保持 `std::rename`；
+2. `tests/debug/test_debug_cli.cpp`：`<unistd.h>`/`getpid` 改为
+   `#if defined(_WIN32) <process.h>/_getpid #else <unistd.h>/getpid`；
+3. `cmake/Go2CppTests.cmake`：把 `test_debug_cli.cpp` 从 `if (NOT WIN32)` 列表
+   移到公共 `target_sources`；
+4. `tests/test_main.cpp`：`run_debug_cli_tests()` 的声明与调用解除
+   `#if !defined(_WIN32)` 包裹（否则 Windows 上 `GO2CPP_TEST_FILTER=debug_cli`
+   未匹配任何模块，rc=2）。
+
+**验证**：
+- Linux（`.build-p204`，`GO2CPP_TEST_FILTER=debug_cli`）：`[test] all checks passed`；
+- Windows（`E:\CodexWorkspace\Go2Cpp-sync-build`，MSVC Release）：
+  - fixed：build rc=0 / errors=0，`GO2CPP_TEST_FILTER=debug_cli` → rc=0
+    `[test] all checks passed`；
+  - **变异**：Windows 分支改回 `std::rename` → 同一命令 **rc=1**（红；测试输出
+    未捕获到 `[FAIL]` 文本，以非零退出为准）；
+  - 还原 + touch → rc=0 `all checks passed`（绿）。
+
+## 2. EventRing `Snapshot/CurrentCursor` 与 `~Registration` 竞态 → **未做（如实）**
+
+`debug_event_ring.cpp:1115/1141`：load ring 指针后无生命周期保护，可能读已退出
+线程的 TLS（ASan 2 万线程 / 1.26e7 次未复现）。修复需要 shared ownership
+（`shared_ptr`/epoch 保护）或 Registration 析构与 Snapshot 的锁序重排，属结构性
+改动；本轮未做，记为下一轮 M 任务（需先写可复现的 ASan 用例，否则无法验证）。
+
+## 3. 其余 6 条（未逐条处理）
+
+L56 的 8 条中其余 6 条为 P2/P3（debug 模块的命令/断点/信号 dump 细节），本轮未动，
+backlog 仍保留在 P2-09 名下，需要逐条复核。
+
+## 4. 结论
+
+- P2-09：**部分闭环**——最有价值的 Windows rename 已修并跨平台验证（含变异），
+  `test_debug_cli` 从「Windows 零覆盖」变为「Windows 可编译可运行」；
+- EventRing 竞态与其余 6 条未完成，如实标注。

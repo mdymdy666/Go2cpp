@@ -446,3 +446,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - **P2-07 关闭**：Channel watchers==0 漏变化修复（`m_change_pending` 补推），
   channel 模块 `all checks passed`，变异 failures=2 → 还原绿；`notify_all`
   TLS vector OOM 记 P3（明确不修理由见 `p2-07-close.md`）。
+
+### 16.5 高要求轮 4 增量（2026-11-15 晚）
+
+- **P2-09 部分闭环**：debug_cli Windows rename 修复（MoveFileExA）+ test_debug_cli
+  纳入 Windows + test_main 解绑；Linux/Windows `debug_cli` 全绿，Windows 变异
+  改回 std::rename → rc=1。EventRing 竞态与其余 6 条未做。

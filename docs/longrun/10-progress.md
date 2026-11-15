@@ -1993,3 +1993,20 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
   runtime 语义一致；热路径加 try/catch 会阻止优化且 catch 后仍需保证不丢唤醒；
   记 P3（intrusive 链表方案）。
 - 详见 `docs/reports/p2-07-close.md`。
+
+---
+
+## 本轮（高要求轮 4 · 2026-11-15）——P2-09 debug（部分闭环）
+
+- **Windows rename 已修**（`debug_cli.hpp`）：`WriteDumpFile` 的 step4 在 Windows
+  用 `MoveFileExA(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`，POSIX 保持
+  `std::rename`；`test_debug_cli.cpp` 的 `<unistd.h>/getpid` 跨平台化；
+  `cmake/Go2CppTests.cmake` 把 `test_debug_cli` 从 `NOT WIN32` 列表移到公共源；
+  `tests/test_main.cpp` 解除 `run_debug_cli_tests` 的 WIN32 包裹（否则 filter
+  未匹配 rc=2）。
+- **验证**：Linux `GO2CPP_TEST_FILTER=debug_cli` → all checks passed；
+  Windows（MSVC）：fixed rc=0 / **变异改回 `std::rename` → rc=1（红）** /
+  还原 + touch → rc=0（绿）。
+- **未做（如实）**：EventRing `Snapshot/CurrentCursor` 与 `~Registration` 竞态
+  （需 shared ownership 重构 + 可复现 ASan 用例）；其余 6 条 P2/P3 未逐条处理。
+- 详见 `docs/reports/p2-09-debug.md`。
