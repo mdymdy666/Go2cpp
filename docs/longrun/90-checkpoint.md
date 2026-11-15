@@ -433,3 +433,10 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
   挂起前最后失败为 `TestHttpStopWithActiveClients` 的
   `idle_client.ReadResponse` / `body=="idle"`；已加 `PrintCase` fflush 定位。
 - **bento S3 决策**：见 `docs/reports/bento-s3-decision.md`（保留 CRC32）。
+
+### 16.3 高要求轮 2 结论（P2-15）
+
+- Windows bento 独立构建 OK；`bento_test_omni_server_m1` **8 连跑 7 PASS / 1 FAIL**
+  （Memory 通道 `Broadcast==2`/`StreamCount` 失败），另有一次 200 s 挂起
+  （HTTP Stop + idle keep-alive 前导失败）；判定 **未闭环**，需要栈/日志定位。
+- 已加固：`PrintCase` fflush、8 连跑脚本与独立构建路径（可复现）。

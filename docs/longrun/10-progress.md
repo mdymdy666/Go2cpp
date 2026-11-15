@@ -1962,3 +1962,18 @@ Windows SOCKET 实际是 32 位句柄表索引，迁移改动面大于收益，�
   随后进程未退出（疑 `server->Stop()` 等待 worker join）；
 - 已给 `PrintCase` 加 `fflush(stdout)`（重定向时块缓冲导致挂起日志为空，无法
   定位 case），并在 8 连跑实验中观察具体挂起 case（结果见 `.dsh_tmp/bento_hang2.txt`）。
+
+**P2-15 结论（如实，未闭环）**：
+- Windows 独立构建（`Go2Cpp-bento-win-build`，BENTO=ON/TLS=OFF/P2P=OFF）下
+  `bento_test_omni_server_m1` 可编译（37 s）、单次运行 273 checks；
+- **8 连跑：7 PASS / 1 FAIL**（`SUMMARY checks=272 failures=6`），失败点在
+  `TestMemoryCompatibility`：`link.Broadcast(4, ...) == 2`、两端
+  `PumpUntil(StreamCount()>=2, 5000)`、`stats.active >= 2` 全失败
+  （`test_omni_server_m1.cpp:602-622`）；
+- 另一次早前实验中 **200 s 挂起**（120 s 被 kill），挂起前最后失败是
+  `TestHttpStopWithActiveClients` 的 `idle_client.ReadResponse` / `body=="idle"`
+  （`:1025-1026`）——即与 HTTP Stop/keep-alive 的并发时序相关；
+- 已固化：独立 Windows bento 构建、8 连跑脚本（`bento_hang2.py` 逻辑）、
+  `PrintCase` 后 `fflush`（否则重定向时挂起日志为空）；
+- **未闭环原因**：Windows 无 gdb，失败为并发时序 flaky（非确定性），需要
+  关键路径日志或 procdump 抓栈；当前 HEAD 上无法在单轮内根治。

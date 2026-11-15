@@ -97,3 +97,46 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\win_round18d_keep.py   # platform 修�
 5. **P2-16 tunnel**：补 `MuxSession` 端到端测试（Hello/HelloAck、开流、数据往返、
    GoAway），目标覆盖率 60%+；
 6. **P2-06 tunnel**（7 条，L）与 **P2-15 bento Windows**（需 BENTO=ON 的 Windows build）。
+
+## 8. 后续增量（高要求轮 1–2，2026-11-15 晚）
+
+> 本节记录 F7 报告落盘之后的两轮高要求推进；HEAD 由 `5f73920` 推进到
+> `cc77199`（+`3a2ba73`）。
+
+### 8.1 bento S3 决策（`a8e8017`）
+
+- 新增 `docs/reports/bento-s3-decision.md`：**保留强制 CRC32**；
+- 新增工业对照：zlib `crc32(1KB)` = **263.0 ns**（5 轮 259.1–265.4，CV 1.1%，
+  `taskset -c 3`），bento CRC 成本 42.5 ns ≈ 其 1/6，证明 PCLMULQDQ 路径已达工业级；
+- S3 的 2.688× 判定为「含校验 vs 无校验」口径差异；公平口径
+  protobuf + zlib CRC ≈ 288.2 ns（bento 67.7 ns）；
+- callgrind 698 Ir/次 已注明是**软件回退路径**（不模拟 PCLMUL）。
+
+### 8.2 P2-16 tunnel 覆盖率（`9231e6b` + `cc77199`）
+
+- `MuxSession` 此前在 `tests/` **零引用**；新增 `tests/tunnel/test_mux_session.cpp`
+  （5 场景、62 checks、连跑 3 次、变异红-绿，含 ninja mtime 陷阱）；
+- 覆盖率按 143 API 清单估算 47.55% → **约 61%**，但 **未重扫**（扫描器未入库）
+  ——不宣称达标，下一轮以扫描器为准。
+
+### 8.3 P2-15 bento Windows 并发（**未闭环**）
+
+- Windows 独立构建 `Go2Cpp-bento-win-build`（BENTO=ON/TLS=OFF/P2P=OFF）可编译；
+- `bento_test_omni_server_m1` **8 连跑 7 PASS / 1 FAIL**：失败在
+  `TestMemoryCompatibility`（`Broadcast==2`、两端 `StreamCount>=2`、`stats.active>=2`）；
+- 另有一次 200 s 挂起，挂起前最后失败是 `TestHttpStopWithActiveClients` 的
+  `idle_client.ReadResponse` / `body=="idle"`；
+- 已加固：`PrintCase` fflush（`3a2ba73`）、独立构建 + 8 连跑脚本；
+- **未闭环原因**：并发时序 flaky，Windows 无 gdb，需要关键路径日志/procdump。
+
+### 8.4 停止条件复核（更新）
+
+| 条件 | 状态 |
+|---|---|
+| A3 15/15 | ✅（不变） |
+| P1 清零 | ✅（不变） |
+| P2 清零 | ⚠️ 仍 9 条关闭 / 8 条未完成；P2-15 未闭环、P2-16 部分闭环 |
+| Windows 第十八轮全绿 | ✅（有效 121/121，不变） |
+| F7 报告 | ✅（本文 + 本节增量） |
+
+**结论：停止条件仍为 3/4（P2 未清零），继续下一轮（P2-07 → P2-09 → P2-05 → P2-08）。**
