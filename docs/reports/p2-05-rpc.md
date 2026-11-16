@@ -47,3 +47,48 @@
 
 - P2-05：**部分闭环**——「Wait 超时误报」已修并回归通过；其余 3 条（重复
   call_id、trace 版本、args 映射）未完成，如实保留。
+
+## 6. 剩余 3 条闭环（2026-11-16，rpc 子任务）
+
+### 6.1 重复 call_id → 已修（真实缺陷，`a1951dd`）
+
+审查发现：`HandlePong` 对**任意** pending id 置 `Ok()`——伪服务端（或串线的 Pong）
+可以用一个真实 call_id 提前完成 unary 调用（payload 为空 → 调用方解码失败），并把
+随后到达的真正 Response 当迟到响应丢弃。
+
+修复：`CallState` 新增 `ping_wait`（只有 `Client::Ping` 置位，写入发生在
+`RegisterPending` 之前，经等待表锁发布）；`HandlePong` 只完成 `ping_wait` 条目，
+且**不摘除**普通调用条目。
+
+`NextId`/`m_pending`/`HandleResponse` 审查结论：id 单调不复用（uint64）、pending
+覆盖仅 2^64 次调用后可达、未知 id 已丢弃——**未改**。
+
+### 6.2 trace 未升版本 → 不升（文档补充 `a1951dd`）
+
+结论：帧层 version 是严格相等校验（不等即 `kBadVersion` 断连，无降级）；trace 是
+`kFlagTrace` 置位才追加的**可选尾部**，不置位时与 v1 字节流完全一致。升 2 会让
+「旧客户端 → 新服务端」也断连；保持 1 时旧→新兼容、新→旧在 `DecodeRequest`
+尾随字节检查处 fail-closed。已在 `protocol.hpp` 补 flags 位表与版本策略说明。
+
+### 6.3 args 映射 → 无缺陷，补测试（`a1951dd`）
+
+审查：varint 长度前缀 + 子 Buffer 恰好读完 + 尾随拒绝 + 整型范围检查，未发现
+丢失/错位/截断。补测试：空 args（Noop/协议层）、1 MiB 大 args、嵌套类型
+（int32/int64 边界、uint8 255、bool、空字段）。
+
+### 6.4 验收与变异
+
+主 build（`.build-p204`）复核：protocol **206/0**、stream **1457/0**、rpc **159/0**
+（基线 142/1457/121，新增 64+38 checks）。
+子任务侧变异：pong 变异去掉 `ping_wait` 检查 → rpc 4 FAIL；trace 变异不读尾部 →
+protocol 7 FAIL；arglen 变异破坏长度前缀 → RpcError abort；三者还原后全绿。
+
+## 7. P2-05 最终状态：**关闭**
+
+| 条目 | 状态 |
+|---|---|
+| Wait 超时误报 | ✅ `7ed7461`（两条等待路径复查 done） |
+| 错误文本覆写 | ✅ `4895cbf`（此前已修） |
+| 重复 call_id（Pong 漏洞） | ✅ `a1951dd` |
+| trace 未升版本 | ✅ 不升（策略文档化） |
+| args 映射 | ✅ 无缺陷 + 边界测试 |

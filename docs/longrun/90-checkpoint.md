@@ -514,3 +514,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.18 P2-17 kv 明细（2026-11-16）
 
 - kv 6 条核实 5 条（Tls 槽位不复用=真实缺陷待修；回绕理论不可达；retired_ 记录；Watch/ApplyBatch 已修）；bento/logging 待复审。
+
+### 16.19 P2-05 关闭（2026-11-16）
+
+- Pong 只完成 Ping 调用（ping_wait）；trace 不升版本；args 补边界测试；主 build 206/1457/159 全绿，变异三处红/还原绿。

@@ -2154,3 +2154,13 @@ ABORTING（红）；还原 → 绿。同时修 `EventRing::Reset()` 与两处 `t
 `free_slots_`；`AcquireSlot` 优先复用（`free_mu_` 保护）。解决「线程 churn 128 次后
 新线程永久 unregistered → Reclaim 永久保守」。回归：kv_test **2,436,117/0**、
 kv_concurrent **77,860/0**、kv_recovery **22/0**。变异待补（需 churn>128 线程断言）。
+
+**P2-05 全部闭环（续，rpc 子任务）**：
+- **重复 call_id 实为 Pong 漏洞**：`HandlePong` 对任意 pending id 置 Ok，可提前完成
+  unary 调用；修复为 `CallState::ping_wait` 只允许 Pong 完成 Ping() 条目且不摘除普通
+  条目（`a1951dd`）。
+- **trace 不升版本**：帧层严格相等校验；trace 是可选的 `kFlagTrace` 尾部，升版本会让
+  旧→新也断连；已在 protocol.hpp 文档化版本策略。
+- **args 映射无缺陷**，补空/1MiB/嵌套边界测试。
+- 验收：主 build protocol **206/0**、stream **1457/0**、rpc **159/0**；子任务变异
+  pong/trace/arglen 三处均红、还原绿。P2-05 关闭。
