@@ -2201,3 +2201,11 @@ ICMP 来源、B-03 hello 最后一轮判死、B-04 SACK 占窗、B-05 Start/Stop
 `[diag] sse server stop begin` 后无 done → 卡在 server->Stop() join SSE fiber）** + 2 PASS；
 该轮先有 idle_read/body 失败。假设 B 证实：Stop 未让 SSE fiber 的 5ms×100000 循环退出。
 下一步：Stop 取消 SSE fiber 或 join 超时后强制关闭。
+
+**P2-09 #1/#3 已修（续，`0a6f25f`）**：
+- `signal_dump`：State 新增 mutex（scheduler/collector/output_dir/installed）；PollOnce 锁内
+  快照锁外 dump；Install 失败回滚（含非 POSIX）；新增失败注入测试 + 800 次并发压力。
+- `RunDumpCli`：无 collector 的 `dump events` 返回 1 + 报错；`events --follow` 支持 `--output`；
+  `scheduler --follow` 明确 unsupported；新增带 collector 的重载。
+- 验收：主 build debug_cli / debug_signal_dump 全绿；变异 m1-m4 四处红/还原绿。
+- 剩：P2-09 #2（replay sink UAF，M）+ P3×4。

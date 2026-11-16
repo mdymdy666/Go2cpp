@@ -31,3 +31,20 @@
 
 - P2-09 剩余 6 条的**明细已补齐**（实际 7 条：3 P2 + 4 P3）；
 - 下一轮按 ROI 修 #3（S，无锁写）→ #1（S，CLI 语义）→ #2（M，UAF）。
+
+## 修复进展（2026-11-16，`0a6f25f`）
+
+| # | 条目 | 状态 |
+|---|---|---|
+| 1 | RunDumpCli 无 collector / `--follow` 忽略 `--output` / `scheduler --follow` 静默 | ✅ 已修：无 collector 的 `dump events` 返回 1 + 明确报错；`events --follow` 支持 `--output`（文件/append/短写检测）；`scheduler --follow` 返回明确 unsupported；新增带 collector 的 `RunDumpCli` 重载 |
+| 2 | replay sink 卸载 UAF | ⬜ 未修（M） |
+| 3 | signal dump 无锁写 + 失败不回滚 | ✅ 已修：`State` 新增 mutex 保护 `scheduler/collector/output_dir/installed`；`PollOnce` 锁内快照、锁外 dump；`Install` 失败（含非 POSIX）回滚 `installed` 并清空绑定；新增 `SetSignalInstallerForTest` 注入失败 installer |
+| 4–7 | P3×4（采样计数偏大、`.tmp` 并发、`dead_count`、server Stop 订阅线程） | ⬜ 未修 |
+
+**测试**：`debug_cli` all checks passed、`debug_signal_dump` all checks passed；
+新增「失败回滚后 Pending 不被消费」+「800 次并发 Install/PollOnce 压力」。
+**变异**：m1 删 `installed` 回滚 → 红（`test_debug_signal_dump.cpp:258`）；m2 删 events 报错 →
+红（`test_debug_cli.cpp:351/352`）；m3 follow 忽略 output → 红（`:380/382-384`）；m4 scheduler
+follow 静默 → 红（`:397-401`）；四者还原后绿。
+**未测出**：去掉 4 处互斥锁的并发变异连跑 5 次仍绿（Release 无 TSAN，数据竞争概率性，
+未能构造确定性红线）——如实记录。

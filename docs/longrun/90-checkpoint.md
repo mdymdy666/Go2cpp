@@ -530,3 +530,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.22 P2-17 关闭（2026-11-16）
 
 - kv/bento/logging 明细全部补齐（kv #1 已修；bento 6 条 + logging 6 条带行号）；后续按 L-03→L-02→B-04→B-01→L-01 修。
+
+### 16.23 P2-09 #1/#3 修复（2026-11-16）
+
+- signal dump 加锁/失败回滚 + RunDumpCli 语义（events 无 collector 报错、--follow 支持 --output、scheduler follow 明确 unsupported）；变异 m1-m4 红/还原绿。
