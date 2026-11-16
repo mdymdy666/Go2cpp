@@ -518,3 +518,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.19 P2-05 关闭（2026-11-16）
 
 - Pong 只完成 Ping 调用（ping_wait）；trace 不升版本；args 补边界测试；主 build 206/1457/159 全绿，变异三处红/还原绿。
+
+### 16.20 P2-15 调查（2026-11-16）
+
+- Linux 50/50 + 加压 20/20 未复现；变异复现同签名 272/6；根因假设 A/B 已列；已加 [diag]，下一步 Windows 8 连跑。

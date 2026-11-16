@@ -2164,3 +2164,10 @@ kv_concurrent **77,860/0**、kv_recovery **22/0**。变异待补（需 churn>128
 - **args 映射无缺陷**，补空/1MiB/嵌套边界测试。
 - 验收：主 build protocol **206/0**、stream **1457/0**、rpc **159/0**；子任务变异
   pong/trace/arglen 三处均红、还原绿。P2-05 关闭。
+
+**P2-15 调查（bento 子任务）**：Linux `.build-sub-bento` 连跑 **50/50 全过** + 加压
+20/20 全过（每次 273/0），未复现；变异（Broadcast 返回 0 + idle body 改坏）复现
+Windows 同签名 272/6。根因假设：A=`WSAPoll` POLLERR 被当致命且丢弃同批 POLLIN
+（`link.cpp:645-655`）、B=SSE Stop join 等满 5ms×100000。已加 `[diag]` 诊断
+（tests/bento，+33/−4）；下一步 Windows 8 连跑抓 peers/active/poll_errors。
+反向证据：`stats.active>=2` 失败记录可疑（本地变异时 diag 显示 active=2）。
