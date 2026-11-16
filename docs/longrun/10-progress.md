@@ -2121,3 +2121,9 @@ all cases passed，变异 remove transient → 3 checks failed，还原 → 绿�
 连接，断言 5s 内对端关闭）。验证：tunnel **5,500,471 checks / 0**；变异 watchdog
 空操作 → failures=1；还原 → 0。P2-06 剩：接收线程同步 Send、重复 stream id、
 Host 路由兜底（TrackInflight 疑过时）。
+
+**P2-09 EventRing 竞态已修（续）**：表槽位改 `shared_ptr<ThreadRing>` + `rings_mutex`；
+TLS 用 owner(shared_ptr)+raw 指针（热路径零开销）；Snapshot/CurrentCursor 锁内拷贝
+shared_ptr、锁外遍历（线程退出不再 UAF）。测试：40 轮线程 churn + 并发
+Snapshot/CurrentCursor，`debug_events` all checks passed。**未做**：ASan 变异
+（UAF 需 ASan 观测，下一轮用 .build-asan）。

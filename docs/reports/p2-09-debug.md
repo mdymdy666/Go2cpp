@@ -48,3 +48,32 @@ backlog 仍保留在 P2-09 名下，需要逐条复核。
 - P2-09：**部分闭环**——最有价值的 Windows rename 已修并跨平台验证（含变异），
   `test_debug_cli` 从「Windows 零覆盖」变为「Windows 可编译可运行」；
 - EventRing 竞态与其余 6 条未完成，如实标注。
+
+## 5. EventRing 竞态已修（shared ownership，2026-11-16）
+
+**缺陷**：`Snapshot()` / `CurrentCursor()` 从表里 `slot.load()` 拿裸
+`ThreadRing*` 后直接读槽位；线程退出时 `~Registration` → `RemoveRing` 置空槽位
+并析构 TLS 对象 → 读者可能 UAF（ASan 2 万线程/1.26e7 次未复现，但无生命周期保护）。
+
+**修复**（`src/debug/debug_event_ring.cpp`）：
+1. `Table::rings` 从 `std::atomic<ThreadRing*>` 改为 `std::shared_ptr<ThreadRing>`
+   + `std::mutex rings_mutex`；
+2. TLS 改为 `ThreadRing* t_ring`（热路径仍零开销）+ `std::shared_ptr<ThreadRing> t_ring_owner`
+   （生命周期）；`Registration` 构造时 `make_shared`，析构时 `RemoveRing` + 释放；
+3. `Snapshot`/`CurrentCursor`：锁内把非空 slot 拷贝成 `vector<shared_ptr>`，
+   **锁外**遍历——线程退出后对象仍被 shared_ptr 保活，Reader 不会 UAF；
+4. `AddRing`/`RemoveRing` 持 `rings_mutex`，语义不变（满槽仍计入 dropped_threads）。
+
+**热路径开销**：`Record()` 仍走 `thread_local` 裸指针（`t_ring->...`），
+无 shared_ptr 原子操作；只有注册/注销/快照（低频）加锁。
+
+**测试**（`tests/debug/test_debug_events.cpp`）：40 轮「起线程 → 写 200 条 →
+join」，期间另一线程持续 `Snapshot(0)` + `CurrentCursor()`；断言快照次数 > 0
+且不崩溃。
+
+**验证**：`GO2CPP_TEST_FILTER=debug_events` → `all checks passed`；
+`debug_cli` 同步回归通过。
+
+**未做（如实）**：ASan 变异验证——UAF 只能在 ASan/TSan 构建下观测，本轮用的是
+普通 `.build-p204`；下一轮用 `.build-asan` 构建跑同一 churn 测试（并把
+Snapshot 改回裸指针做变异对照）。
