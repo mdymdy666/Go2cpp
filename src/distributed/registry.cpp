@@ -36,13 +36,11 @@ std::string MakeOwner(std::string_view instance) {
 #else
     const long pid = ::getpid();
 #endif
-    static std::atomic<std::uint64_t> counter{0};
-    const auto nonce = static_cast<std::uint64_t>(
-                           std::chrono::steady_clock::now().time_since_epoch().count()) ^
-                       (counter.fetch_add(1, std::memory_order_relaxed) << 32);
-    char suffix[48];
-    std::snprintf(suffix, sizeof(suffix), "#%ld-%llx", pid,
-                  static_cast<unsigned long long>(nonce));
+    // 只带 pid、**不加 nonce**：同一进程内对同一 instance 的重复注册必须保持
+    // 幂等（Coordinator 按同 owner 续约保留原 lease，测试依赖该语义）；跨进程
+    // 由 pid 区分。
+    char suffix[32];
+    std::snprintf(suffix, sizeof(suffix), "#%ld", pid);
     return std::string(instance) + suffix;
 }
 

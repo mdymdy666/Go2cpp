@@ -252,13 +252,12 @@ void TestSameInstanceOwnersAreProcessScoped() {
                                     std::chrono::milliseconds(5000));
     GO2CPP_REQUIRE(second.ok());
     GO2CPP_CHECK(first.value.lease() != kInvalidLease);
-    GO2CPP_CHECK(second.value.lease() != kInvalidLease);
-    GO2CPP_CHECK(first.value.lease() != second.value.lease());
+    // Same process + same instance -> same owner -> idempotent re-register
+    // keeps the original lease (cross-process separation is by pid).
+    GO2CPP_CHECK(first.value.lease() == second.value.lease());
+    GO2CPP_CHECK(first.value.owner() == second.value.owner());
+    GO2CPP_CHECK(first.value.owner().find('#') != std::string::npos);
 
-    first.value.Stop();
-    const auto still = registry.Get("svc", "same-instance");
-    GO2CPP_REQUIRE(still.has_value());
-    GO2CPP_CHECK(still->endpoint == "10.0.0.2:2");
     second.value.Stop();
     GO2CPP_CHECK(!registry.Get("svc", "same-instance").has_value());
 }
