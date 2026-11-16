@@ -34,6 +34,10 @@ namespace {
 /// `Stop()` 等待转发线程退出的上限（毫秒），与 server 侧同口径。
 constexpr int kStopTimeoutMs = 15000;
 
+/// 拒绝路径允许额外起的短线程上限。超过 `max_local_streams` 后每个 OPEN
+/// 都要写一个 503；给它们一个硬上限，避免伪造 OPEN 洪泛把线程数打爆。
+constexpr std::size_t kRejectWorkerCap = 32;
+
 /// 生成给浏览器的错误响应（本地服务连不上时隧道里直接回一个 502）。
 std::string LocalErrorResponse(int code, const char* reason,
                                const std::string& detail) {
@@ -672,13 +676,40 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
         stopping = registry->stopping;
     }
     if (stopping || active >= m_config.max_local_streams) {
-        const std::string response =
-            stopping ? LocalErrorResponse(503, "Service Unavailable",
-                                          "tunnel client stopping")
-                     : LocalErrorResponse(503, "Service Unavailable",
-                                          "too many concurrent streams");
-        (void)stream->Write(response.data(), response.size());
-        (void)stream->Close();
+        // 拒绝路径同样不能在接收线程里同步写：对端不读时 `Write` 会一直阻塞
+        // 到 30 s 写超时，把同一条控制连接上其它流的数据面一起拖死。
+        // - 停止中：直接关流（`Close` 现在只入队 CLOSE 帧，不碰网络）；
+        // - 超限：起一条受 registry 计数约束的短线程写 503，线程数上限
+        //   `max_local_streams + kRejectWorkerCap`，防止 OPEN 洪泛打爆线程。
+        if (stopping ||
+            active >= m_config.max_local_streams + kRejectWorkerCap) {
+            (void)stream->Close();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            ++registry->active;
+        }
+        try {
+            // 线程只捕获 registry（shared_ptr）与 stream，不碰 `this`：
+            // 即使 Stop 已经返回、客户端开始析构也不会悬垂。
+            std::thread([registry, stream] {
+                const std::string response = LocalErrorResponse(
+                    503, "Service Unavailable", "too many concurrent streams");
+                (void)stream->Write(response.data(), response.size());
+                (void)stream->Close();
+                std::lock_guard<std::mutex> lock(registry->mutex);
+                --registry->active;
+                registry->cv.notify_all();
+            }).detach();
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(registry->mutex);
+                --registry->active;
+            }
+            registry->cv.notify_all();
+            (void)stream->Close();
+        }
         return;
     }
     {

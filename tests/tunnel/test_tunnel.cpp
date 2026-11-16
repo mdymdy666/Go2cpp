@@ -29,6 +29,7 @@
 #include "go2cpp/tunnel/server.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <algorithm>
 #include <atomic>
@@ -40,9 +41,19 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace go2cpp {
+namespace tunnel {
+/// Module-internal helper (defined in src/tunnel/mux.cpp, not in the
+/// public header): returns the next stream id, or 0 when the id space is
+/// exhausted. Declared here so the exhaustion / no-wrap logic can be tested.
+std::uint32_t NextStreamId(std::atomic<std::uint32_t>& next);
+}  // namespace tunnel
+}  // namespace go2cpp
 
 namespace {
 
@@ -63,6 +74,10 @@ using go2cpp::tunnel::FrameType;
 using go2cpp::tunnel::Hello;
 using go2cpp::tunnel::HelloAck;
 using go2cpp::tunnel::Open;
+using go2cpp::tunnel::FrameReader;
+using go2cpp::tunnel::MuxConfig;
+using go2cpp::tunnel::MuxSession;
+using go2cpp::tunnel::MuxStream;
 using go2cpp::tunnel::Status;
 using go2cpp::tunnel::TcpConn;
 using go2cpp::tunnel::TcpListener;
@@ -1898,23 +1913,356 @@ void TestA2Mixed() {
 }
 
 
-/// P2-06: in --domain (Host) mode a Host header that names a subdomain of the
-/// configured domain but has no tunnel must answer 502, not the 200 index page.
-void TestHostModeMissingTunnelReturns502() {
-    std::unique_ptr<EndToEnd> stack = StartStack("host-token", 0, "example.com");
+/// A connected loopback TCP pair (listener + accept thread + dial).
+struct MuxTcpPair {
+    TcpListener::Ptr listener;
+    TcpConn::Ptr server;
+    TcpConn::Ptr client;
+    std::thread acceptor;
+
+    bool Open(std::string* error) {
+        listener = TcpListener::Listen("127.0.0.1", 0, error);
+        if (!listener) {
+            return false;
+        }
+        acceptor = std::thread([this] { server = listener->Accept(3000); });
+        client = TcpConn::Dial("127.0.0.1", listener->BoundPort(), 3000,
+                               error);
+        if (acceptor.joinable()) {
+            acceptor.join();
+        }
+        return server != nullptr && client != nullptr;
+    }
+
+    ~MuxTcpPair() {
+        if (acceptor.joinable()) {
+            acceptor.join();
+        }
+    }
+};
+
+/// Task 1 regression: the receive thread must not stall when a send blocks.
+///
+/// Setup: a real TCP pair whose peer never reads; a test thread occupies
+/// the server-side write direction with a 16 MiB WriteAll (write lock +
+/// full socket send buffer). Then the client sends one PING (the receive
+/// thread would answer PONG), waits 300 ms, and sends 500 more PINGs:
+/// - before the fix the receive thread answered PONG inline and blocked on
+///   the write lock / 30 s write timeout, so later bytes were never read
+///   and bytes_in stayed at the first PING;
+/// - after the fix PONG is only queued, the receive thread keeps reading
+///   and bytes_in reaches the full count within 2 s.
+void TestMuxReceiveNotBlockedBySend() {
+    std::printf("[test] 16. mux receive thread survives blocked sends\n");
+    std::string error;
+    MuxTcpPair pair;
+    TUNNEL_CHECK(pair.Open(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxConfig config;
+    config.ping_interval_ms = 60000;  // keep the heartbeat out of this test
+    config.idle_timeout_ms = 60000;
+    config.read_slice_ms = 20;
+    config.recv_queue_cap = 1U * 1024U * 1024U;
+    MuxSession::Ptr session = MuxSession::Create(pair.server, config);
+    TUNNEL_CHECK(session != nullptr);
+    if (!session) {
+        return;
+    }
+    go2cpp::ErrorPtr start_error;
+    TUNNEL_CHECK(session->Start(MuxSession::OnOpen(), &start_error));
+
+    // Occupy the write direction: 16 MiB far exceeds loopback buffers.
+    std::atomic<bool> write_done{false};
+    std::string blocker_bytes(16U * 1024U * 1024U, 'x');
+    std::thread blocker([&pair, &blocker_bytes, &write_done] {
+        std::string write_error;
+        (void)pair.server->WriteAll(blocker_bytes.data(),
+                                    blocker_bytes.size(), 30000,
+                                    &write_error);
+        write_done.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (write_done.load()) {
+        // Precondition failed (huge kernel buffer): skip, do not fail.
+        std::printf("  skip: 16 MiB fits in the socket buffer, cannot block\n");
+        session->Stop();
+        blocker.join();
+        pair.client->Shutdown();
+        return;
+    }
+
+    TUNNEL_CHECK(WriteFrame(pair.client, false, FrameType::kPing,
+                            go2cpp::tunnel::EncodeNonce(1)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const std::uint64_t first = session->bytes_in();
+
+    constexpr int kExtraPings = 500;
+    bool written = true;
+    for (int index = 0; index < kExtraPings; ++index) {
+        written = written &&
+                  WriteFrame(pair.client, false, FrameType::kPing,
+                             go2cpp::tunnel::EncodeNonce(
+                                 static_cast<std::uint64_t>(index + 2)));
+    }
+    TUNNEL_CHECK(written);
+    // Each frame = 12 B header + 8 B nonce; only a new recv can count them.
+    const std::uint64_t expected =
+        first + static_cast<std::uint64_t>(kExtraPings) * 20U;
+    bool drained = false;
+    for (int attempt = 0; attempt < 100 && !drained; ++attempt) {
+        drained = session->bytes_in() >= expected;
+        if (!drained) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    TUNNEL_CHECK(drained);
+    session->Stop();
+    blocker.join();
+    pair.client->Shutdown();
+}
+
+/// Task 2 regression: stream ids are unique within one session and never
+///
+/// wrap around after the id space is exhausted. Three parts:
+/// a. NextStreamId starting at 0xFFFFFFFE yields 0xFFFFFFFE, 0xFFFFFFFF
+///    and then 0 (failure); it never wraps back to 1;
+/// b. 8 threads call OpenStream concurrently (256 mux streams) and 8 more
+///    call AllocateStreamId (128 RAW ids, mux/raw mixed): every id is
+///    non-zero and pairwise distinct, and the peer's mux-id set matches;
+/// c. two OPENs with the same stream_id create only one stream.
+void TestMuxStreamIdUniqueness() {
+    std::printf("[test] 17. mux stream id uniqueness (concurrent/raw/exhausted)\n");
+    std::atomic<std::uint32_t> exhausted{0xFFFFFFFEU};
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(exhausted), 0xFFFFFFFEU);
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(exhausted), 0xFFFFFFFFU);
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(exhausted), 0U);
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(exhausted), 0U);
+    std::atomic<std::uint32_t> fresh{1U};
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(fresh), 1U);
+    TUNNEL_CHECK_EQ(go2cpp::tunnel::NextStreamId(fresh), 2U);
+
+    std::string error;
+    MuxTcpPair pair;
+    TUNNEL_CHECK(pair.Open(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxConfig config;
+    config.ping_interval_ms = 60000;
+    config.idle_timeout_ms = 60000;
+    config.read_slice_ms = 20;
+    config.recv_queue_cap = 1U * 1024U * 1024U;
+    MuxSession::Ptr server = MuxSession::Create(pair.server, config);
+    MuxSession::Ptr client = MuxSession::Create(pair.client, config);
+    TUNNEL_CHECK(server != nullptr);
+    TUNNEL_CHECK(client != nullptr);
+    if (!server || !client) {
+        return;
+    }
+
+    Hello hello;
+    hello.subdomain = "unit";
+    std::vector<std::uint8_t> hello_payload;
+    TUNNEL_CHECK(go2cpp::tunnel::EncodeHello(hello, &hello_payload, nullptr));
+    TUNNEL_CHECK(client->SendPayload(FrameType::kHello, hello_payload));
+    FrameReader reader(pair.server, false);
+    go2cpp::frame::Frame frame;
+    TUNNEL_CHECK(reader.NextExact(3000, &frame, &error));
+    TUNNEL_CHECK_EQ(static_cast<int>(frame.type),
+                    static_cast<int>(FrameType::kHello));
+    HelloAck ack;
+    ack.status = Status::kOk;
+    ack.subdomain = "unit";
+    std::vector<std::uint8_t> ack_payload;
+    TUNNEL_CHECK(go2cpp::tunnel::EncodeHelloAck(ack, &ack_payload, nullptr));
+    TUNNEL_CHECK(
+        WriteFrame(pair.server, false, FrameType::kHelloAck, ack_payload));
+
+    std::mutex opened_mutex;
+    std::vector<std::uint32_t> opened_ids;
+    go2cpp::ErrorPtr server_error;
+    TUNNEL_CHECK(server->Start(MuxSession::OnOpen(), &server_error));
+    go2cpp::ErrorPtr client_error;
+    TUNNEL_CHECK(client->Start(
+        [&opened_mutex, &opened_ids](MuxStream::Ptr stream) {
+            std::lock_guard<std::mutex> lock(opened_mutex);
+            opened_ids.push_back(stream->id());
+        },
+        &client_error));
+    HelloAck received_ack;
+    TUNNEL_CHECK(client->WaitHelloAck(3000, &received_ack));
+
+    constexpr int kThreads = 8;
+    constexpr int kMuxPerThread = 32;
+    constexpr int kRawPerThread = 16;
+    constexpr std::size_t kMuxTotal =
+        static_cast<std::size_t>(kThreads * kMuxPerThread);
+    std::vector<std::vector<std::uint32_t>> produced(kThreads);
+    std::vector<std::uint32_t> raw_ids(
+        static_cast<std::size_t>(kThreads * kRawPerThread), 0U);
+    std::vector<std::thread> workers;
+    for (int thread = 0; thread < kThreads; ++thread) {
+        workers.emplace_back([&, thread] {
+            produced[thread].reserve(kMuxPerThread);
+            for (int index = 0; index < kMuxPerThread; ++index) {
+                MuxStream::Ptr stream =
+                    server->OpenStream("127.0.0.1", 1000);
+                produced[thread].push_back(stream != nullptr ? stream->id()
+                                                             : 0U);
+            }
+        });
+        workers.emplace_back([&, thread] {
+            for (int index = 0; index < kRawPerThread; ++index) {
+                raw_ids[static_cast<std::size_t>(thread * kRawPerThread +
+                                                 index)] =
+                    server->AllocateStreamId();
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+
+    std::set<std::uint32_t> mux_ids;
+    std::set<std::uint32_t> all_ids;
+    for (const std::vector<std::uint32_t>& ids : produced) {
+        for (std::uint32_t id : ids) {
+            TUNNEL_CHECK(id != 0U);
+            mux_ids.insert(id);
+            all_ids.insert(id);
+        }
+    }
+    for (std::uint32_t id : raw_ids) {
+        TUNNEL_CHECK(id != 0U);
+        all_ids.insert(id);
+    }
+    TUNNEL_CHECK_EQ(mux_ids.size(), kMuxTotal);
+    TUNNEL_CHECK_EQ(all_ids.size(),
+                    kMuxTotal + static_cast<std::size_t>(kThreads *
+                                                         kRawPerThread));
+
+    std::set<std::uint32_t> received;
+    for (int attempt = 0; attempt < 300; ++attempt) {
+        {
+            std::lock_guard<std::mutex> lock(opened_mutex);
+            received = std::set<std::uint32_t>(opened_ids.begin(),
+                                               opened_ids.end());
+        }
+        if (received.size() >= kMuxTotal) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    TUNNEL_CHECK(received == mux_ids);
+
+    // Duplicate OPEN: the second OPEN with the same id must be ignored.
+    Open duplicate;
+    duplicate.stream_id = 0x000F0000U;  // far above the ids used above
+    duplicate.peer_ip = "127.0.0.1";
+    duplicate.peer_port = 1;
+    std::vector<std::uint8_t> duplicate_payload;
+    TUNNEL_CHECK(
+        go2cpp::tunnel::EncodeOpen(duplicate, &duplicate_payload, nullptr));
+    // Write on the server-side socket so it reaches the client's reader.
+    TUNNEL_CHECK(
+        WriteFrame(pair.server, false, FrameType::kOpen, duplicate_payload));
+    TUNNEL_CHECK(
+        WriteFrame(pair.server, false, FrameType::kOpen, duplicate_payload));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::size_t duplicate_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(opened_mutex);
+        for (std::uint32_t id : opened_ids) {
+            if (id == duplicate.stream_id) {
+                ++duplicate_count;
+            }
+        }
+    }
+    TUNNEL_CHECK_EQ(duplicate_count, static_cast<std::size_t>(1));
+
+    server->Stop();
+    client->Stop();
+}
+
+/// Task 3: Host routing semantics in --domain mode.
+///
+/// - in-domain subdomain without a tunnel -> 502 (existing P2-06 rule);
+/// - foreign Host (IP:port, external domain, domain apex, nested host)
+///   -> 404 instead of the 200 index page;
+/// - a registered subdomain and the ops endpoint are unaffected, and the
+///   path-prefix route (explicit URL) still works.
+void TestHostModeRouting() {
+    std::printf("[test] 18. host routing (in-domain 502 / foreign host 404)\n");
+    std::unique_ptr<EndToEnd> stack =
+        StartStack("host-token", 0, "example.com");
     TUNNEL_CHECK(stack != nullptr);
     if (!stack) {
         return;
     }
     const std::uint16_t public_port = stack->server->public_port();
-    const std::string response =
-        HttpRequest(public_port, "missing.example.com", "/");
-    TUNNEL_CHECK_EQ(ResponseStatus(response), 502);
-    TUNNEL_CHECK(ResponseBody(response).find("not registered") != std::string::npos);
-    // Non-domain Host still gets the index page (no collateral damage).
-    const std::string root = HttpRequest(
-        public_port, "127.0.0.1:" + std::to_string(public_port), "/");
-    TUNNEL_CHECK_EQ(ResponseStatus(root), 200);
+
+    // 1) In-domain subdomain without a tunnel -> 502 (not the index page).
+    {
+        const std::string response =
+            HttpRequest(public_port, "missing.example.com", "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 502);
+        TUNNEL_CHECK(ResponseBody(response).find("not registered") !=
+                     std::string::npos);
+    }
+    // 2) Foreign Host -> 404 (this task's fix, four forms).
+    {
+        const std::string direct =
+            "127.0.0.1:" + std::to_string(public_port);
+        const std::string response =
+            HttpRequest(public_port, direct, "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 404);
+        TUNNEL_CHECK(ResponseBody(response).find("unknown host") !=
+                     std::string::npos);
+    }
+    {
+        const std::string response =
+            HttpRequest(public_port, "other.example.org", "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 404);
+        TUNNEL_CHECK(ResponseBody(response).find("unknown host") !=
+                     std::string::npos);
+    }
+    {
+        // Domain apex: example.com itself is not a published subdomain.
+        const std::string response =
+            HttpRequest(public_port, "example.com", "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 404);
+    }
+    {
+        // Nested host: not the <sub>.<domain> form this server publishes.
+        const std::string response =
+            HttpRequest(public_port, "a.b.example.com", "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 404);
+        TUNNEL_CHECK(ResponseBody(response).find("no tunnel for host") !=
+                     std::string::npos);
+    }
+    // 3) A registered subdomain still routes normally.
+    {
+        const std::string response =
+            HttpRequest(public_port, "shop.example.com", "/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
+        TUNNEL_CHECK(ResponseBody(response).find("<h1>shop</h1>") !=
+                     std::string::npos);
+    }
+    // 4) Ops endpoint and path-prefix route ignore the Host header.
+    {
+        const std::string status = HttpRequest(
+            public_port, "other.example.org", "/__tunnel__/status");
+        TUNNEL_CHECK_EQ(ResponseStatus(status), 200);
+        TUNNEL_CHECK(ResponseBody(status).find("\"subdomain\":\"shop\"") !=
+                     std::string::npos);
+    }
+    {
+        const std::string response =
+            HttpRequest(public_port, "other.example.org", "/shop/");
+        TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
+    }
 }
 
 
@@ -1924,7 +2272,7 @@ int main() {
     TestSubdomain();
     TestTcp();
     TestEndToEnd();
-    TestHostModeMissingTunnelReturns502();
+    TestHostModeRouting();
     TestAuth();
     TestAuthFatal();
     TestDataConnections();
@@ -1941,6 +2289,8 @@ int main() {
     TestRawBindTimeout504();
     TestA2BulkCodec();
     TestA2RandomCodec();
+    TestMuxReceiveNotBlockedBySend();
+    TestMuxStreamIdUniqueness();
 
     std::printf("\n[summary] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

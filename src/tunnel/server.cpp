@@ -1099,13 +1099,11 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
     ack.subdomain = subdomain;
     ack.public_url = BuildPublicUrl(subdomain, scheme);
     ack.message = local_target;
-    std::vector<std::uint8_t> payload;
-    if (!EncodeHelloAck(ack, &payload, nullptr) ||
-        !session->SendPayload(FrameType::kHelloAck, payload)) {
-        Emit("control handshake failed: cannot send ACK");
-        session->Stop();
-        return;
-    }
+    // 顺序硬约束：Start -> Register -> HELLO_ACK。
+    // 先 ACK 后 Register 会留一个「客户端已看到上线、服务端还查不到隧道」的
+    // 窗口：客户端收到 ACK 就请求公网 URL，落在窗口里得到 404（本模块的
+    // 接收线程从 Start 起才存在，所以 Start 必须先于 Register，否则并发
+    // 请求打开流时对端 OPEN 可能先于注册到达）。
     ErrorPtr start_error;
     if (!session->Start(MuxSession::OnOpen(), &start_error)) {
         Emit("control session start failed: " + ErrorMessage(start_error));
@@ -1114,6 +1112,16 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
     }
     const std::string peer = conn->PeerText();
     (void)Register(subdomain, session, peer, local_target, scheme);
+    std::vector<std::uint8_t> payload;
+    if (!EncodeHelloAck(ack, &payload, nullptr) ||
+        !session->SendPayload(FrameType::kHelloAck, payload)) {
+        Emit("control handshake failed: cannot send ACK");
+        // 注册已经发生：先摘掉再断开，否则留下「在线但不可用」的墓碑，
+        // 公网请求会得到 502 而不是 404。
+        Unregister(subdomain, session.get());
+        session->Stop();
+        return;
+    }
     Emit("[tunnel] " + subdomain + " 上线 ← " + peer + " (" + local_target +
          ")  " + ack.public_url);
     if (m_metric_online != nullptr) {
@@ -1208,28 +1216,46 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     if (!route.matched && !m_config.domain.empty()) {
         const std::string host = NormalizeHost(GetHeader(head, "host"));
         const std::string suffix = "." + ToLower(m_config.domain);
-        if (host.size() > suffix.size() &&
+        const bool in_domain =
+            host.size() > suffix.size() &&
             host.compare(host.size() - suffix.size(), suffix.size(), suffix) ==
-                0) {
-            const std::string candidate =
-                host.substr(0, host.size() - suffix.size());
-            if (candidate.find('.') == std::string::npos &&
-                IsValidSubdomain(candidate)) {
-                if (Lookup(candidate)) {
-                    route.matched = true;
-                    route.subdomain = candidate;
-                    route.path = path;
-                    route.host_mode = true;
-                } else {
-                    // Host 明确指向本域子域名、但隧道不存在/离线：必须 502。
-                    // 落到 404/索引页会让浏览器看到「目录」而非「隧道离线」，
-                    // 也会把客户端错误伪装成成功（P2-06 Host 模式 502 缺口）。
-                    SendResponse(conn, 502, "Bad Gateway",
-                                 "text/plain; charset=utf-8",
-                                 "tunnel '" + candidate + "' is not registered\n");
-                    return;
-                }
-            }
+                0;
+        if (!in_domain) {
+            // 决策：--domain 模式下非本域 Host 返回 404，而不是 200 索引页。
+            // 1) 本服务只发布 <sub>.<domain> 一种 URL；非本域 Host 是误配置
+            //    或探测，索引页会把「域名没配好」伪装成「服务正常」，还会把
+            //    在线隧道清单泄露给任何扫描器。
+            // 2) 与「本域子域名无隧道」的 502 区分：404 表示「不是我」，502
+            //    表示「是我的隧道但当前不可用」，运维据此能分清故障域。
+            // 3) 运维端点 /__tunnel__/status 在路由之前返回，不受 Host 限制；
+            //    path 模式（未配 --domain）仍按原语义给索引页。
+            SendResponse(conn, 404, "Not Found", "text/plain; charset=utf-8",
+                         "unknown host '" + host + "': this server serves " +
+                             ToLower(m_config.domain) + "\n");
+            return;
+        }
+        const std::string candidate =
+            host.substr(0, host.size() - suffix.size());
+        if (candidate.find('.') != std::string::npos ||
+            !IsValidSubdomain(candidate)) {
+            // 本域但层级/字符不合法（如 a.b.example.com）：不是本服务发布
+            // 的 URL 形态，按「不存在的资源」处理，同样不落到索引页。
+            SendResponse(conn, 404, "Not Found", "text/plain; charset=utf-8",
+                         "no tunnel for host '" + host + "'\n");
+            return;
+        }
+        if (Lookup(candidate)) {
+            route.matched = true;
+            route.subdomain = candidate;
+            route.path = path;
+            route.host_mode = true;
+        } else {
+            // Host 明确指向本域子域名、但隧道不存在/离线：必须 502。
+            // 落到 404/索引页会让浏览器看到「目录」而非「隧道离线」，
+            // 也会把客户端错误伪装成成功（P2-06 Host 模式 502 缺口）。
+            SendResponse(conn, 502, "Bad Gateway", "text/plain; charset=utf-8",
+                         "tunnel '" + candidate + "' is not registered\n");
+            return;
         }
     }
 

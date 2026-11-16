@@ -23,10 +23,14 @@
 #include "go2cpp/logging/log.hpp"
 // iovec 由平台适配头提供：Linux 直通 <sys/uio.h>，Windows 按 POSIX 布局补齐。
 #include "go2cpp/platform/net_types.hpp"
+// 模块内扩展状态（异步控制帧队列 + 发送线程）：见该头文件的设计说明。
+#include "mux_aux.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <unordered_map>
 #include <utility>
 
 #if defined(_MSC_VER)
@@ -123,6 +127,157 @@ bool ReadExactly(TcpConn* conn, std::uint8_t* out, std::size_t bytes,
 }
 
 }  // namespace
+
+// ============================================================================
+// 流 id 分配器 / 会话扩展状态（异步控制帧）
+// ============================================================================
+
+namespace {
+
+/// 流 id 上界：`0xFFFFFFFF` 本身是合法 id；「id 空间耗尽」用计数器归零
+/// 表示（0 是协议里保留的无效 id），这样不需要额外的 64 位哨兵值。
+constexpr std::uint32_t kMaxStreamId = 0xFFFFFFFFU;
+
+/// 全局注册表：按会话地址索引扩展状态；只在 mux.cpp 的编译单元内可见。
+std::mutex& AuxRegistryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<const MuxSession*, std::unique_ptr<MuxSessionAux>>&
+AuxRegistry() {
+    static std::unordered_map<const MuxSession*,
+                              std::unique_ptr<MuxSessionAux>>
+        registry;
+    return registry;
+}
+
+}  // namespace
+
+std::uint32_t NextStreamId(std::atomic<std::uint32_t>& next) {
+    std::uint32_t current = next.load(std::memory_order_relaxed);
+    for (;;) {
+        // 0 既表示「尚未开始」，也表示「id 空间耗尽」：分配完 0xFFFFFFFF
+        // 后计数器停在 0，此后调用全部返回 0（失败），绝不回绕到 1——
+        // 回绕会让新流撞上仍在活跃的旧流或 RAW 流，DATA 被路由到错误的流。
+        if (current == 0U) {
+            return 0;
+        }
+        const std::uint32_t following =
+            current == kMaxStreamId ? 0U : current + 1U;
+        if (next.compare_exchange_weak(current, following,
+                                       std::memory_order_relaxed)) {
+            return current;
+        }
+    }
+}
+
+void RegisterMuxSessionAux(const MuxSession* session) {
+    if (session == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(AuxRegistryMutex());
+    AuxRegistry()[session] = std::unique_ptr<MuxSessionAux>(new MuxSessionAux);
+}
+
+void UnregisterMuxSessionAux(const MuxSession* session) {
+    std::unique_ptr<MuxSessionAux> aux;
+    {
+        std::lock_guard<std::mutex> lock(AuxRegistryMutex());
+        auto& registry = AuxRegistry();
+        const auto found = registry.find(session);
+        if (found == registry.end()) {
+            return;
+        }
+        aux = std::move(found->second);
+        registry.erase(found);
+    }
+    if (!aux) {
+        return;
+    }
+    // 正常路径下 `Stop()` 已经 join 过发送线程；这里兜底处理「会话从未
+    // Start」或异常退出，确保析构不会留下仍在跑、且引用已销毁对象的线程。
+    {
+        std::lock_guard<std::mutex> lock(aux->mutex);
+        aux->stop_requested = true;
+    }
+    aux->cv.notify_all();
+    if (aux->sender.joinable()) {
+        if (aux->sender.get_id() == std::this_thread::get_id()) {
+            aux->sender.detach();
+        } else {
+            aux->sender.join();
+        }
+    }
+}
+
+MuxSessionAux* FindMuxSessionAux(const MuxSession* session) {
+    if (session == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(AuxRegistryMutex());
+    const auto& registry = AuxRegistry();
+    const auto found = registry.find(session);
+    return found == registry.end() ? nullptr : found->second.get();
+}
+
+bool QueueControlFrame(MuxSession* session, int frame_type,
+                       std::vector<std::uint8_t> payload) {
+    if (session == nullptr || !session->alive()) {
+        return false;
+    }
+    MuxSessionAux* aux = FindMuxSessionAux(session);
+    if (aux == nullptr) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(aux->mutex);
+        if (aux->stop_requested) {
+            return false;
+        }
+        if (aux->control.size() >= kMaxControlFrames) {
+            // 队列满说明发送线程长时间被写阻塞。PONG 丢一个只是晚一个心跳
+            // 周期；CLOSE 丢了由对端空闲超时兜底——都不能反压接收线程。
+            return false;
+        }
+        MuxControlFrame frame;
+        frame.type = frame_type;
+        frame.payload = std::move(payload);
+        aux->control.push_back(std::move(frame));
+    }
+    aux->cv.notify_one();
+    return true;
+}
+
+void ControlSendLoop(MuxSession* session) {
+    if (session == nullptr) {
+        return;
+    }
+    MuxSessionAux* aux = FindMuxSessionAux(session);
+    if (aux == nullptr) {
+        return;
+    }
+    for (;;) {
+        MuxControlFrame frame;
+        {
+            std::unique_lock<std::mutex> lock(aux->mutex);
+            // 谓词里读 `alive()`（原子变量），避免「会话已关闭但队列还空」
+            // 时线程空等到下一个超时。
+            aux->cv.wait(lock, [session, aux] {
+                return aux->stop_requested || !aux->control.empty() ||
+                       !session->alive();
+            });
+            if (aux->stop_requested || !session->alive()) {
+                return;
+            }
+            frame = std::move(aux->control.front());
+            aux->control.pop_front();
+        }
+        // 持锁外发：写可能阻塞到 30 s 写超时，但阻塞的只是本线程。
+        (void)session->SendPayload(static_cast<FrameType>(frame.type),
+                                   frame.payload);
+    }
+}
 
 // ============================================================================
 // FrameReader / WriteFrame
@@ -341,11 +496,14 @@ ErrorPtr MuxStream::Close() {
         }
         m_cv.notify_all();
     }
-    // 锁外再做网络动作：`SendPayload` 可能阻塞到写超时，不能占着流锁。
+    // 锁外再做关闭动作：CLOSE 走会话的控制帧队列（非阻塞），不再占着流锁
+    // 等最长 30 s 的写超时。此前数据帧已由 `Write` 同步写完，队列与数据帧
+    // 共用同一把发送锁，因此 CLOSE 不会超车到数据前面（响应不会被截断）。
     const MuxSession::Ptr session = m_session.lock();
     if (session) {
-        (void)session->SendPayload(FrameType::kClose,
-                                   MakeClosePayload(m_id, 0));
+        (void)QueueControlFrame(session.get(),
+                                static_cast<int>(FrameType::kClose),
+                                MakeClosePayload(m_id, 0));
         session->RemoveStream(m_id);
     }
     return nullptr;
@@ -392,9 +550,15 @@ MuxSession::MuxSession(TcpConn::Ptr conn, MuxConfig config)
     : m_conn(std::move(conn)), m_config(config) {
     m_encoder.reset(
         new frame::FrameCodec(MakeTunnelFrameSpec(m_config.with_checksum)));
+    // 公共头不能为「异步控制帧」加成员，扩展状态按会话地址登记在这里。
+    RegisterMuxSessionAux(this);
 }
 
-MuxSession::~MuxSession() { Stop(); }
+MuxSession::~MuxSession() {
+    // 先收掉三条线程（接收 / 心跳 / 控制发送），再注销扩展状态。
+    Stop();
+    UnregisterMuxSessionAux(this);
+}
 
 MuxSession::Ptr MuxSession::Create(TcpConn::Ptr conn, MuxConfig config) {
     if (!conn) {
@@ -421,9 +585,24 @@ bool MuxSession::Start(OnOpen on_open, ErrorPtr* err) {
     }
     m_on_open = std::move(on_open);
     m_last_rx_ms.store(NowMs(), std::memory_order_relaxed);
+    MuxSessionAux* aux = FindMuxSessionAux(this);
+    if (aux == nullptr) {
+        if (err != nullptr) {
+            *err = NewError("tunnel: mux state not registered");
+        }
+        m_alive.store(false, std::memory_order_release);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(aux->mutex);
+        aux->stop_requested = false;
+    }
     try {
         m_receive_thread = std::thread([this] { ReceiveLoop(); });
         m_heartbeat_thread = std::thread([this] { HeartbeatLoop(); });
+        // 第三条线程：接收线程只把 PONG/CLOSE 入队，真正写 socket 的是它。
+        // 对端不读时阻塞在此线程，读循环继续跑（任务 1 的核心修复）。
+        aux->sender = std::thread([this] { ControlSendLoop(this); });
     } catch (const std::exception& error) {
         if (err != nullptr) {
             *err = NewError(std::string("tunnel: start thread: ") + error.what());
@@ -458,15 +637,20 @@ MuxStream::Ptr MuxSession::OpenStream(const std::string& peer_ip,
     if (!alive() || draining()) {
         return nullptr;  // GOAWAY 之后不再开新流（drain 语义）
     }
-    std::uint32_t id = m_next_id.fetch_add(1, std::memory_order_relaxed);
+    const std::uint32_t id = NextStreamId(m_next_id);
     if (id == 0) {
-        id = m_next_id.fetch_add(1, std::memory_order_relaxed);
+        // id 空间耗尽（约 42.9 亿条流）：不回绕，直接失败让上层换会话。
+        return nullptr;
     }
     MuxStream::Ptr stream(new MuxStream(weak_from_this(), id,
                                         m_config.recv_queue_cap));
     {
         std::lock_guard<std::mutex> lock(m_streams_mutex);
-        m_streams.emplace(id, stream);
+        // 分配器单调递增，正常不会撞已有流；这里做防御性检查，避免表被
+        // 污染时静默覆盖一条活跃流（那会把两条请求的数据混在一起）。
+        if (!m_streams.emplace(id, stream).second) {
+            return nullptr;
+        }
     }
     m_streams_total.fetch_add(1, std::memory_order_relaxed);
 
@@ -488,11 +672,9 @@ std::uint32_t MuxSession::AllocateStreamId() {
     if (!alive() || draining()) {
         return 0;
     }
-    std::uint32_t id = m_next_id.fetch_add(1, std::memory_order_relaxed);
-    if (id == 0) {
-        id = m_next_id.fetch_add(1, std::memory_order_relaxed);
-    }
-    return id;
+    // 与 `OpenStream` 共用同一个单调计数器：mux 流与 per-stream RAW 流的
+    // id 出自同一空间，所以同一会话内不会重复；耗尽后返回 0 而不是回绕。
+    return NextStreamId(m_next_id);
 }
 
 bool MuxSession::SendOpenRaw(std::uint32_t stream_id,
@@ -672,6 +854,11 @@ void MuxSession::Shutdown(const char* reason) {
         conn->Shutdown();
     }
     MarkAllStreamsClosed(reason);
+    // 控制发送线程可能正卡在写超时里：上面的 `shutdown(2)` 已打断 socket
+    // 写，这里再唤醒一次，让它看到 `alive() == false` 立刻退出。
+    if (MuxSessionAux* aux = FindMuxSessionAux(this)) {
+        aux->cv.notify_all();
+    }
     m_ack_cv.notify_all();
     m_closed_cv.notify_all();
 }
@@ -698,6 +885,23 @@ void MuxSession::Stop() {
             m_heartbeat_thread.detach();
         } else {
             m_heartbeat_thread.join();
+        }
+    }
+    // 最后收控制发送线程：`Shutdown()` 已 shutdown 连接，阻塞中的写会立刻
+    // 失败返回，因此这里的 join 不会被 30 s 写超时拖住。
+    if (MuxSessionAux* aux = FindMuxSessionAux(this)) {
+        {
+            std::lock_guard<std::mutex> lock(aux->mutex);
+            aux->stop_requested = true;
+            aux->control.clear();
+        }
+        aux->cv.notify_all();
+        if (aux->sender.joinable()) {
+            if (aux->sender.get_id() == self) {
+                aux->sender.detach();
+            } else {
+                aux->sender.join();
+            }
         }
     }
 }
@@ -729,7 +933,10 @@ void MuxSession::FailStream(std::uint32_t id, const char* reason) {
         m_streams.erase(found);
     }
     stream->MarkPeerClosed(reason);
-    (void)SendPayload(FrameType::kClose, MakeClosePayload(id, 1));
+    // 队列溢出发生在接收线程里：CLOSE 必须入队异步发，否则一条慢流会在
+    // 这里把整条控制连接的读循环卡住（见文件头「接收线程永不阻塞」）。
+    (void)QueueControlFrame(this, static_cast<int>(FrameType::kClose),
+                            MakeClosePayload(id, 1));
 }
 
 void MuxSession::MarkAllStreamsClosed(const char* reason) {
@@ -781,7 +988,14 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
                                                 m_config.recv_queue_cap));
             {
                 std::lock_guard<std::mutex> lock(m_streams_mutex);
-                m_streams.emplace(open.stream_id, stream);
+                if (!m_streams.emplace(open.stream_id, stream).second) {
+                    // 对端重复使用同一 stream_id：会话内 id 必须唯一，否则
+                    // 后到的 DATA 会被路由到错误的流，两条请求的数据互相
+                    // 串写。不建流、不回调，直接忽略这条 OPEN。
+                    GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+                        << "duplicate OPEN stream=" << open.stream_id;
+                    return;
+                }
             }
             m_streams_total.fetch_add(1, std::memory_order_relaxed);
             if (m_on_open) {
@@ -862,8 +1076,11 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
             return;
         }
         case FrameType::kPing: {
-            // 原样回 PONG：nonce 不解释，只用于对端配对。
-            (void)SendPayload(FrameType::kPong, frame.payload);
+            // 原样回 PONG：nonce 不解释，只用于对端配对。这里**必须**入队
+            // 异步发：同步 `SendPayload` 撞上「对端不读」时会把接收线程卡在
+            // 写超时上（最长 30 s），同会话所有流一起停摆。
+            (void)QueueControlFrame(this, static_cast<int>(FrameType::kPong),
+                                    frame.payload);
             return;
         }
         case FrameType::kPong:
