@@ -2196,3 +2196,8 @@ ICMP 来源、B-03 hello 最后一轮判死、B-04 SACK 占窗、B-05 Start/Stop
 + logging 6 条（L-01 remove-before-rename 丢备份、L-02 FileSink 静默丢日志、L-03 propagate
 重复写、L-04 BufferedSink 无上限、L-05 权限、L-06 fsync 吞错）全部带行号证据，写入
 `p2-17-details.md`；建议优先级 L-03 → L-02 → B-04 → B-01 → L-01。**P2-17 关闭**（明细补齐）。
+
+**P2-15 第二轮 Windows 8 连跑（全 diag）**：5 PASS + **1 HANG（TestHttpStopWithActiveClients，
+`[diag] sse server stop begin` 后无 done → 卡在 server->Stop() join SSE fiber）** + 2 PASS；
+该轮先有 idle_read/body 失败。假设 B 证实：Stop 未让 SSE fiber 的 5ms×100000 循环退出。
+下一步：Stop 取消 SSE fiber 或 join 超时后强制关闭。

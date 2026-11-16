@@ -77,3 +77,22 @@ Windows 诊断步骤与两个定向假设。
 2. 优先查 SSE 推流路径（`src/bento/net/` 的 SSE fiber 与写路径）在 Windows 上
    的阻塞点（与假设 B：send 未即时失败 + Sleep 15.6ms 精度相关）；
 3. 修好后同一 8 连跑脚本（`.dsh_tmp/win_bento_diag_keep.py`）复测。
+
+## 8. 第二轮 Windows 8 连跑（SSE diag 全打印，2026-11-16）
+
+修正诊断脚本（打印每轮全部 `[diag]` 行）后重跑：
+
+| 轮 | 结果 |
+|---|---|
+| 1–5 | PASS（SSE send 0/1/2 + client close + server stop begin/done 全部打印） |
+| 6 | **HANG**（120s kill）：最后 case = `HTTP：活动 SSE + 空闲 keep-alive 时 Stop 不挂起`；该轮先 FAIL `idle_read`（:1063）与 `response.body=="idle"`（:1064） |
+| 7–8 | PASS |
+
+**新证据**：挂起发生在 **`TestHttpStopWithActiveClients`**（SSE 活动 + idle 请求刚失败
+之后），且 `[diag] sse server stop begin` 已打印但 **`stop done` 未打印** → 卡在
+`server->Stop()` 内部（join SSE fiber / worker）。`[diag] idle` 行未出现在捕获输出
+（kill 时缓冲丢失，或该块内 `server->Stats()` 先被 Stop 争锁——待复核）。
+
+**结论**：与假设 B 一致——`Stop` 在 SSE fiber 的 `5ms × 100000` 循环未退出时 join
+等满。修复方向：Stop 时让 `stream.send` 立即失败（取消标志/主动 close SSE 连接）
+使 handler break，或 join 加超时 + 强制关闭；修好后同一 8 连跑脚本复测。
