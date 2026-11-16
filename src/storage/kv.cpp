@@ -379,9 +379,13 @@ class EpochManager {
 
   struct Tls {
     Slot* slot = nullptr;
+    std::uint32_t index = 0;
     ~Tls() {
       if (slot != nullptr) {
         slot->value.store(kIdle, std::memory_order_release);
+        // 归还槽索引：next_slot_ 不回退，不归还的话线程 churn 128 次后新线程
+        // 永远 unregistered_，Reclaim 永久保守（P2-17 kv #1）。
+        Global().ReleaseSlot(index);
       }
     }
   };
@@ -396,20 +400,42 @@ class EpochManager {
     if (tls.slot != nullptr) {
       return tls.slot;
     }
-    const std::uint32_t idx =
-        next_slot_.fetch_add(1, std::memory_order_relaxed);
-    if (idx >= kMaxSlots) {
-      // 超限返回 nullptr（未注册），由 Reclaim 的保守开关兜底。
-      unregistered_.fetch_add(1, std::memory_order_relaxed);
-      return nullptr;
+    // 优先复用已归还的槽（线程 churn 后 next_slot_ 不回退，不复用会在 128 个
+    // 线程后耗尽，新线程永久未注册 → Reclaim 永久保守）。
+    std::uint32_t idx = kMaxSlots;
+    {
+      std::lock_guard<std::mutex> lk(free_mu_);
+      if (!free_slots_.empty()) {
+        idx = free_slots_.back();
+        free_slots_.pop_back();
+      }
+    }
+    if (idx == kMaxSlots) {
+      idx = next_slot_.fetch_add(1, std::memory_order_relaxed);
+      if (idx >= kMaxSlots) {
+        // 超限返回 nullptr（未注册），由 Reclaim 的保守开关兜底。
+        unregistered_.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+      }
     }
     tls.slot = &slots_[idx];
+    tls.index = idx;
     return tls.slot;
+  }
+
+  /// @brief 线程退出时归还槽索引（由 Tls 析构调用）。
+  void ReleaseSlot(std::uint32_t index) {
+    std::lock_guard<std::mutex> lk(free_mu_);
+    if (free_slots_.size() < kMaxSlots) {
+      free_slots_.push_back(index);
+    }
   }
 
   std::atomic<std::uint64_t> epoch_{1};
   Slot slots_[kMaxSlots];
   std::atomic<std::uint32_t> next_slot_{1};  // 0 号槽不再被超限线程共享
+  std::mutex free_mu_;                      ///< 保护 free_slots_（线程退出路径）。
+  std::vector<std::uint32_t> free_slots_;   ///< 已归还的槽索引（复用优先）。
   /// 未注册读者数（槽位耗尽时 >0）：Reclaim 在非零时保守不回收。
   std::atomic<std::uint32_t> unregistered_{0};
   std::mutex mu_;
