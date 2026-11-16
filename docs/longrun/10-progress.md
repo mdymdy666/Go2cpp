@@ -2209,3 +2209,9 @@ ICMP 来源、B-03 hello 最后一轮判死、B-04 SACK 占窗、B-05 Start/Stop
   `scheduler --follow` 明确 unsupported；新增带 collector 的重载。
 - 验收：主 build debug_cli / debug_signal_dump 全绿；变异 m1-m4 四处红/还原绿。
 - 剩：P2-09 #2（replay sink UAF，M）+ P3×4。
+
+**P2-15 修复（续，`0995d62`）**：`HttpServer` 新增 stop-context（Start 重建、Stop 先 cancel），
+`ServeSse` 传给 `sse::Stream`；Context 取消后 `send()` 立即失败 → handler 循环退出 →
+Stop 的 join 不再等满。Linux 273/0；Windows 修复前两次 8 连跑各 1 HANG，修复后**连续
+16/16 通过**（`stop begin/done` 成对）。`idle body` 失败修复前 2 次、修复后 0 次，
+样本有限，记为继续观察。

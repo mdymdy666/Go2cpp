@@ -534,3 +534,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.23 P2-09 #1/#3 修复（2026-11-16）
 
 - signal dump 加锁/失败回滚 + RunDumpCli 语义（events 无 collector 报错、--follow 支持 --output、scheduler follow 明确 unsupported）；变异 m1-m4 红/还原绿。
+
+### 16.24 P2-15 修复（2026-11-16）
+
+- HttpServer stop-context cancel → SSE fiber 退出；Linux 273/0；Windows 修复后连续 16/16 通过（修复前两次 8 连跑各 1 HANG）；idle 失败继续观察。

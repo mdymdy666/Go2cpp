@@ -64,7 +64,7 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
 | P2-12 | io | P2 | 4 条低优先级 P2：`supports_zero_interest`、Windows 65536 槽表、`m_init_error` 非原子、非 Linux/Win 后端为空 | `10-progress.md:1452-1453` | 按条修；Windows 槽表需要上限或动态扩容 | M |
 | P2-13 | platform | P2 | **✅ closed（2026-11-15）**：4 条已修（CreateSocket errno `bf1881b`、ftruncate errno `bf1881b`/`b44d0b4`、SetCloExec fastfail 范围收窄 `b44d0b4`、WaitFd `dda27d7`）+ dirent ANSI 判定不适用（已重构为 std::filesystem）+ `int` 垫片明确不修（设计债，记 P3） | `docs/reports/p2-13-close.md` | — | 已闭环 |
 | P2-14 | network | P2 | `address_resolve.cpp:58` 端口范围不校验，`99999` 静默截断为 `34463` | `10-progress.md:752` | Resolve 前校验 0–65535 并返回明确错误；补边界用例 | S |
-| P2-15 | bento | P2 | **🟡 未闭环（2026-11-16）**：Linux 50/50 未复现；Windows 两轮 8 连跑——第一轮 1 FAIL(idle)/1 HANG(SSE)，第二轮（全 diag）1 HANG 于 **TestHttpStopWithActiveClients**，`[diag] stop begin` 后未 done → 卡在 `server->Stop()` join SSE fiber（假设 B 证实）；下一步：Stop 取消 SSE fiber（send 失败→handler break）或 join 超时 | `docs/reports/p2-15-bento.md` | Windows diag 后修 | 2 轮 |
+| P2-15 | bento | P2 | **✅ 关闭（2026-11-16，有条件）**：挂起根因=Stop join 等满 SSE fiber 5ms×100000；修复=HttpServer stop-context cancel（`0995d62`）；Windows 修复前两次 8 连跑各 1 HANG、修复后 **16/16 通过**；idle body 失败修复前 2 次/修复后 0 次（样本有限，继续观察） | `docs/reports/p2-15-bento.md` | 观察 idle 失败 | 有条件闭环 |
 | P2-16 | tunnel | P2 | **✅ closed（2026-11-16）**：MuxSession 端到端测试（62 checks / 5 场景 / 变异绿-红-绿）；重建扫描器实测覆盖率 **61.38%**（145 候选/89 引用，近似口径）≥60% | `docs/reports/p2-16-mux-tests.md` | — | 已闭环 |
 | P2-17 | meta | P2 | **✅ closed（2026-11-16）**：kv 6 条核实（#1 槽位复用已修 `727ff63`）、bento 6 条、logging 6 条明细全部补齐（行号证据，`p2-17-details.md`）；条目本身成为后续可执行 backlog（优先级 L-03→L-02→B-04→B-01→L-01） | `docs/reports/p2-17-details.md` | — | 已闭环 |
 

@@ -96,3 +96,28 @@ Windows 诊断步骤与两个定向假设。
 **结论**：与假设 B 一致——`Stop` 在 SSE fiber 的 `5ms × 100000` 循环未退出时 join
 等满。修复方向：Stop 时让 `stream.send` 立即失败（取消标志/主动 close SSE 连接）
 使 handler break，或 join 加超时 + 强制关闭；修好后同一 8 连跑脚本复测。
+
+## 9. 修复：HttpServer stop-context cancel（`0995d62`）
+
+**方案**：`HttpServer` 持有停止时取消的 `Context`（`Context::WithCancel(Background())`，
+`Start()` 每次重建）；`ServeSse` 用它构造 `sse::Stream`；`Stop()` 第一步取消该 Context
+（再 shutdown 连接）。`sse::Stream::send()` 在 Context 取消后立即失败 → handler 的
+`sleep(5ms)` 循环下一次 `send` 返回失败并退出 → SSE fiber 结束 → `manager->shutdown()`
+的 join 不再等满 `5ms × 100000`。
+
+**验证**：
+- Linux（`.build-p204`）：`bento_test_omni_server_m1` **273 checks / 0 failures**；
+- Windows（`Go2Cpp-bento-win-build`，带 `[diag]`）：修复前两次 8 连跑各有 **1 次 HANG**
+  （`stop begin` 后无 `stop done`）；修复后**连续两次 8 连跑 16/16 通过**，每轮
+  `[diag] sse server stop begin/done` 成对出现，无 HANG、无 FAIL。
+
+**变异/对照**：本修复的「变异」即修复前代码——同一 diag 脚本在修复前 16 轮出现 2 次
+HANG，修复后 16 轮 0 次；由于是 Windows 时序偶发，未再单独构造「去掉 cancel」的额外
+8 连跑（成本高，已有前后对照）。**如实标注**：`idle body` 失败在修复前 16 轮出现 2 次、
+修复后 16 轮 0 次——可能与同一 Stop/SSE 时序相关，但样本量不足以宣称已根治；继续
+观察。
+
+## 10. 结论
+
+P2-15：**关闭（有条件）**——挂起根因已定位并修复（stop-context cancel），Windows
+修复后 16/16 通过；`idle body` 低频失败未再复现但样本有限，记录为「继续观察」。
