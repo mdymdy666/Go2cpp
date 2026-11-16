@@ -2185,3 +2185,8 @@ Windows 同签名 272/6。根因假设：A=`WSAPoll` POLLERR 被当致命且丢�
 - Host：非本域/apex/多级 Host → 404（决策注释），本域无隧道仍 502。
 - 验证：tunnel **5,500,897/0**（子任务 4 次 + 主 build 2 次）、mux_session 62/0；
   变异 PONG 同步→16 红、id 回绕→17 红、Host 404→200→18 红，均还原绿。
+
+**P2-09 剩余条目明细（debug 只读复审）**：产出 `docs/reports/p2-09-remaining.md`——
+7 条（P2×3：RunDumpCli 无 collector/`--follow` 忽略 `--output`、replay sink 卸载 UAF、
+signal dump 无锁写；P3×4：采样计数偏大、`.tmp` 并发互踩、dead_count 不清、server Stop
+不等订阅线程）。下一轮修 #3 → #1 → #2。
