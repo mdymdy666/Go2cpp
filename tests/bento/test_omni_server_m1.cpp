@@ -597,9 +597,25 @@ void TestUdpRealLoopback() {
 
     // 广播：两个客户端都应收到。
     const auto broadcast = Bytes("broadcast-omni-m1");
-    BENTO_CHECK_EQ(link.Broadcast(4, broadcast.data(), broadcast.size(),
-                                  LinkReliability::kReliable),
-                   std::size_t{2});
+    const std::size_t delivered =
+        link.Broadcast(4, broadcast.data(), broadcast.size(), LinkReliability::kReliable);
+    if (delivered != 2) {
+        // ASCII only: dump the exact peer/stat snapshot so a Windows flake can be
+        // diagnosed from the redirected log without a debugger.
+        const auto dump = server->Stats();
+        std::fprintf(stderr,
+                     "[diag] broadcast delivered=%llu peers=%llu active=%llu accepted=%llu "
+                     "messages_in=%llu messages_out=%llu alice_streams=%llu bob_streams=%llu\n",
+                     static_cast<unsigned long long>(delivered),
+                     static_cast<unsigned long long>(link.peer_count()),
+                     static_cast<unsigned long long>(dump.active),
+                     static_cast<unsigned long long>(dump.accepted),
+                     static_cast<unsigned long long>(dump.messages_in),
+                     static_cast<unsigned long long>(dump.messages_out),
+                     static_cast<unsigned long long>(alice.StreamCount()),
+                     static_cast<unsigned long long>(bob.StreamCount()));
+    }
+    BENTO_CHECK_EQ(delivered, std::size_t{2});
     BENTO_CHECK(alice.PumpUntil([&]() { return alice.StreamCount() >= 2; }, 5000));
     BENTO_CHECK(bob.PumpUntil([&]() { return bob.StreamCount() >= 2; }, 5000));
     BENTO_CHECK_EQ(alice.StreamCount(), std::size_t{2});
@@ -1025,7 +1041,20 @@ void TestHttpStopWithActiveClients() {
     {
         Response response;
         BENTO_CHECK(idle_client.Send(GetRequest("/idle")));
-        BENTO_CHECK(idle_client.ReadResponse(response));
+        const bool idle_read = idle_client.ReadResponse(response);
+        if (!idle_read || response.body != "idle") {
+            // ASCII only: same diagnostic contract as the UDP broadcast dump.
+            const auto dump = server->Stats();
+            std::fprintf(stderr,
+                         "[diag] idle read_ok=%d status=%d body_bytes=%llu active=%llu "
+                         "http_requests=%llu sse_events=%llu\n",
+                         idle_read ? 1 : 0, static_cast<int>(response.status),
+                         static_cast<unsigned long long>(response.body.size()),
+                         static_cast<unsigned long long>(dump.active),
+                         static_cast<unsigned long long>(dump.http_requests),
+                         static_cast<unsigned long long>(dump.sse_events));
+        }
+        BENTO_CHECK(idle_read);
         BENTO_CHECK_EQ(response.body, std::string("idle"));
     }
 
