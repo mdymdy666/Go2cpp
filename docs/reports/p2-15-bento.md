@@ -50,3 +50,30 @@ socket 后 `manager->shutdown()` join；Windows 上 send 未即时失败 + Sleep
 
 P2-15：**未闭环**（Linux 未复现、根因假设待 Windows diag）；已产出可执行的
 Windows 诊断步骤与两个定向假设。
+
+## 7. Windows 8 连跑带 diag 结果（2026-11-16，本轮实测）
+
+同步真树（含 `[diag]`）→ 构建 `Go2Cpp-bento-win-build`（rc=0/errors=0）→
+`bento_test_omni_server_m1` 连跑 8 次（120s 超时）：
+
+| 轮 | 结果 |
+|---|---|
+| 1 | PASS |
+| 2 | **FAIL**：`test_omni_server_m1.cpp:1058: response.body == "idle"` |
+| 3–5 | PASS |
+| 6 | **HANG**（120s 被 kill），最后 case = `[CASE] HTTP：SSE 真实推流（3 个事件按序）` |
+| 7–8 | PASS |
+
+统计：**6 PASS / 1 FAIL / 1 HANG**（8 轮），与历史症状一致。**新信息**：
+挂起点是 **`TestHttpSse`（SSE 真实推流）**，不是此前认为的
+`TestHttpStopWithActiveClients`——挂起发生在 SSE 推流本身。
+
+**本轮未抓到 `[diag]` 行**：失败（idle body）与挂起（SSE 推流）都不在
+`TestMemoryCompatibility` 的 Broadcast/idle 诊断点上，或输出被重定向缓冲截断。
+
+**修正后的下一步**：
+1. 给 `TestHttpSse` 加 diag（已收事件数、阻塞位置）与 idle 失败时打印实际
+   status/body——定位「SSE 推流卡死」与「idle 响应串线」；
+2. 优先查 SSE 推流路径（`src/bento/net/` 的 SSE fiber 与写路径）在 Windows 上
+   的阻塞点（与假设 B：send 未即时失败 + Sleep 15.6ms 精度相关）；
+3. 修好后同一 8 连跑脚本（`.dsh_tmp/win_bento_diag_keep.py`）复测。

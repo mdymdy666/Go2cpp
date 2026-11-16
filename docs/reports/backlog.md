@@ -64,7 +64,7 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
 | P2-12 | io | P2 | 4 条低优先级 P2：`supports_zero_interest`、Windows 65536 槽表、`m_init_error` 非原子、非 Linux/Win 后端为空 | `10-progress.md:1452-1453` | 按条修；Windows 槽表需要上限或动态扩容 | M |
 | P2-13 | platform | P2 | **✅ closed（2026-11-15）**：4 条已修（CreateSocket errno `bf1881b`、ftruncate errno `bf1881b`/`b44d0b4`、SetCloExec fastfail 范围收窄 `b44d0b4`、WaitFd `dda27d7`）+ dirent ANSI 判定不适用（已重构为 std::filesystem）+ `int` 垫片明确不修（设计债，记 P3） | `docs/reports/p2-13-close.md` | — | 已闭环 |
 | P2-14 | network | P2 | `address_resolve.cpp:58` 端口范围不校验，`99999` 静默截断为 `34463` | `10-progress.md:752` | Resolve 前校验 0–65535 并返回明确错误；补边界用例 | S |
-| P2-15 | bento | P2 | **🟡 未闭环（2026-11-16）**：Linux 50/50 + 加压 20/20 未复现；变异可复现同签名（272/6）；根因假设 A=WSAPoll POLLERR 被当致命丢 POLLIN（link.cpp:645-655）、B=SSE Stop join 等满 5ms×100000；已加 `[diag]` 诊断，下一步 Windows 8 连跑抓 peers/active 与 poll_errors | `docs/reports/p2-15-bento.md` | Windows diag 后修 | 2 轮 |
+| P2-15 | bento | P2 | **🟡 未闭环（2026-11-16）**：Linux 50/50 + 20/20 未复现；Windows 带 diag 8 连跑 **6 PASS / 1 FAIL（idle body@1058）/ 1 HANG（SSE 真实推流，120s）**——挂起点修正为 TestHttpSse；根因假设 A（WSAPoll POLLERR）与 B（SSE 写路径 + Windows 调度）；下一步给 TestHttpSse 加 diag 并查 SSE 写路径 | `docs/reports/p2-15-bento.md` | Windows diag 后修 | 2 轮 |
 | P2-16 | tunnel | P2 | **✅ closed（2026-11-16）**：MuxSession 端到端测试（62 checks / 5 场景 / 变异绿-红-绿）；重建扫描器实测覆盖率 **61.38%**（145 候选/89 引用，近似口径）≥60% | `docs/reports/p2-16-mux-tests.md` | — | 已闭环 |
 | P2-17 | meta | P2 | **🟡 部分闭环（2026-11-16）**：kv 6 条已核实 5 条（Tls 槽位不复用=真实缺陷待修、回绕理论不可达、retired_ 无上限记录、Watch UAF 已由 b1884c4 修、ApplyBatch 已修）；bento/logging 仍无明细，下一轮各 1 轮只读复审 | `docs/reports/p2-17-details.md` | 修 kv #1 + bento/logging 复审 | 2 轮 |
 

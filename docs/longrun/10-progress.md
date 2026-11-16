@@ -2171,3 +2171,8 @@ Windows 同签名 272/6。根因假设：A=`WSAPoll` POLLERR 被当致命且丢�
 （`link.cpp:645-655`）、B=SSE Stop join 等满 5ms×100000。已加 `[diag]` 诊断
 （tests/bento，+33/−4）；下一步 Windows 8 连跑抓 peers/active/poll_errors。
 反向证据：`stats.active>=2` 失败记录可疑（本地变异时 diag 显示 active=2）。
+
+**P2-15 Windows 8 连跑（带 diag）**：6 PASS / **1 FAIL**（`test_omni_server_m1.cpp:1058`
+`response.body=="idle"`）/ **1 HANG**（120s，最后 case **`HTTP：SSE 真实推流`**——挂起点
+修正，不是 Stop 用例）。未捕获 [diag] 行。下一步：给 TestHttpSse 加 diag、查 SSE 写路径
+（假设 B）。
