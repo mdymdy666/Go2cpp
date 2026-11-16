@@ -2190,3 +2190,9 @@ Windows 同签名 272/6。根因假设：A=`WSAPoll` POLLERR 被当致命且丢�
 7 条（P2×3：RunDumpCli 无 collector/`--follow` 忽略 `--output`、replay sink 卸载 UAF、
 signal dump 无锁写；P3×4：采样计数偏大、`.tmp` 并发互踩、dead_count 不清、server Stop
 不等订阅线程）。下一轮修 #3 → #1 → #2。
+
+**P2-17 关闭（续，bento/logging 只读审查）**：bento 6 条（B-01 POLLERR 忙转、B-02 PMTUD
+ICMP 来源、B-03 hello 最后一轮判死、B-04 SACK 占窗、B-05 Start/Stop 非原子、B-06 过期清理）
++ logging 6 条（L-01 remove-before-rename 丢备份、L-02 FileSink 静默丢日志、L-03 propagate
+重复写、L-04 BufferedSink 无上限、L-05 权限、L-06 fsync 吞错）全部带行号证据，写入
+`p2-17-details.md`；建议优先级 L-03 → L-02 → B-04 → B-01 → L-01。**P2-17 关闭**（明细补齐）。

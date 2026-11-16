@@ -526,3 +526,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.21 P2-06 关闭（2026-11-16）
 
 - 控制帧异步队列 + 独立发送线程（mux_aux.hpp）；StreamId 单调/耗尽返 0；非本域 Host 404；tunnel 5,500,897/0，变异三处红/还原绿。
+
+### 16.22 P2-17 关闭（2026-11-16）
+
+- kv/bento/logging 明细全部补齐（kv #1 已修；bento 6 条 + logging 6 条带行号）；后续按 L-03→L-02→B-04→B-01→L-01 修。
