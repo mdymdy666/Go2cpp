@@ -80,3 +80,14 @@ follow 静默 → 红（`:397-401`）；四者还原后绿。
 | #3 signal dump 锁/回滚 | ✅ `0a6f25f` |
 | **#2 replay sink 卸载 UAF** | ✅ `f0063a5`（ASan UAF 变异证据） |
 | P3×4（采样计数、`.tmp` 并发、dead_count、server Stop 订阅线程） | ⬜ 记录未修（P3，非阻塞） |
+
+## P3×4 不修理由（2026-11-16）
+
+| # | 条目 | 不修理由 |
+|---|---|---|
+| 4 | 采样在计数前 return，`*_total` 只反映降采样后写入数（偏大 ~8×） | 统计口径问题，不影响事件内容与正确性；降采样本身是设计（高频事件防噪声），把「采样前计数」另立字段属 P3 优化 |
+| 5 | `debug_cli.hpp:287-294` 固定 `path+".tmp"` 并发写同目标互踩；`fclose` 返回值未检查 | CLI 并发写同一 dump 目标是调用方误用（单进程工具路径）；`fclose` 失败属极端 IO 错误，失败下仍返回 true 的概率低 |
+| 6 | `debug_event_ring.cpp:1847-1855` `ResetResourceRegistry` 不清 `dead_count` | 只在「128 槽全满 + 线程回收」极端路径影响回收判定；kv #1 槽位复用修复后该路径进一步收窄 |
+| 7 | `debug_server.cpp:714-744` Stop 不等待 detached 订阅线程 | 单例模式下 Stop→Start 窗口短暂，无 UAF；彻底修需把 detached 改成 joinable 线程池（M），收益低于风险 |
+
+以上四条记录在案，**不阻塞 P2 清零**（P3 可选）。
