@@ -502,3 +502,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.15 P2-09 EventRing shared ownership（2026-11-16）
 
 - 表槽位 shared_ptr + rings_mutex；TLS owner+raw；Snapshot/CurrentCursor锁内拷贝锁外遍历；churn 测试通过；ASan 变异待补。
+
+### 16.16 P2-16 覆盖率重扫（2026-11-16）
+
+- 重建最小扫描器：tunnel 145 候选 API / 89 引用 = **61.38%**（≥60%）；近似口径已注明；P2-16 关闭。

@@ -65,7 +65,7 @@ media P2-2（G4 接线）/P2-4（WSAStartup 错误码）已修（`:1394-1396`）
 | P2-13 | platform | P2 | **✅ closed（2026-11-15）**：4 条已修（CreateSocket errno `bf1881b`、ftruncate errno `bf1881b`/`b44d0b4`、SetCloExec fastfail 范围收窄 `b44d0b4`、WaitFd `dda27d7`）+ dirent ANSI 判定不适用（已重构为 std::filesystem）+ `int` 垫片明确不修（设计债，记 P3） | `docs/reports/p2-13-close.md` | — | 已闭环 |
 | P2-14 | network | P2 | `address_resolve.cpp:58` 端口范围不校验，`99999` 静默截断为 `34463` | `10-progress.md:752` | Resolve 前校验 0–65535 并返回明确错误；补边界用例 | S |
 | P2-15 | bento | P2 | `omni_server_m1` Windows `TestHttpConcurrentClients` failures=2（966 的 `failures==0` 也失败=确有请求失败）；带日志版本 180s 未完成；强候选是 WSAPoll 整体失败被当后端故障 | `10-progress.md:98-102`、`10-progress.md:166-169`、`30-module-matrix.md:82` | 先按 WSAENOTSOCK(10038)/WSAEINVAL(10022) 打点定位；把并发用例拆小以拿到明细 | M |
-| P2-16 | tunnel | P2 | **🟡 部分闭环（2026-11-15）**：补 `MuxSession` 端到端测试（`tests/tunnel/test_mux_session.cpp`，62 checks / 5 场景 / 变异验证红-绿）；新增约 20 个 API 引用，按 143 API 清单估算覆盖率 47.55%→**约 61%**（**未重扫**：api-coverage 扫描器未入库，见 `p2-16-mux-tests.md`） | `tests/tunnel/test_mux_session.cpp`、`cmake/Go2CppTunnel.cmake` | 重建扫描器后复核 60%+ | 1 轮 |
+| P2-16 | tunnel | P2 | **✅ closed（2026-11-16）**：MuxSession 端到端测试（62 checks / 5 场景 / 变异绿-红-绿）；重建扫描器实测覆盖率 **61.38%**（145 候选/89 引用，近似口径）≥60% | `docs/reports/p2-16-mux-tests.md` | — | 已闭环 |
 | P2-17 | meta | P2 | P2 明细缺失导致无法执行：台账只写计数（kv P2×6、bento P2×4、logging P2×6），未列条目 | `10-progress.md:787`、`10-progress.md:826`、`10-progress.md:829` | 从各轮 A4 审查记录补明细，或对三模块各做 1 轮只读复审产出条目 | M |
 
 ---

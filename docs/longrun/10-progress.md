@@ -2127,3 +2127,7 @@ TLS 用 owner(shared_ptr)+raw 指针（热路径零开销）；Snapshot/CurrentC
 shared_ptr、锁外遍历（线程退出不再 UAF）。测试：40 轮线程 churn + 并发
 Snapshot/CurrentCursor，`debug_events` all checks passed。**未做**：ASan 变异
 （UAF 需 ASan 观测，下一轮用 .build-asan）。
+
+**P2-16 覆盖率重扫（续）**：重建最小扫描器（Python 正则，tunnel 5 个头，145 候选
+API，tests/** 词边界引用 89）→ **覆盖率 61.38%**（旧报告 47.55%，143/68）。
+口径为近似（未复刻原扫描器），结论按「近似复核」使用；P2-16 关闭。
