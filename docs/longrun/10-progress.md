@@ -2176,3 +2176,12 @@ Windows 同签名 272/6。根因假设：A=`WSAPoll` POLLERR 被当致命且丢�
 `response.body=="idle"`）/ **1 HANG**（120s，最后 case **`HTTP：SSE 真实推流`**——挂起点
 修正，不是 Stop 用例）。未捕获 [diag] 行。下一步：给 TestHttpSse 加 diag、查 SSE 写路径
 （假设 B）。
+
+**P2-06 关闭（续，tunnel 子任务 `c725202`）**：
+- 接收线程同步 Send → 新增 `src/tunnel/mux_aux.hpp`（按会话索引的模块内状态，
+  不改公共头 ABI）：控制帧有界队列 + 独立发送线程；顺带修 `Start→Register→HELLO_ACK`
+  顺序竞态（公网请求偶发 404）。
+- StreamId：`NextStreamId` 单调不回绕、耗尽返 0；重复 OPEN 忽略。
+- Host：非本域/apex/多级 Host → 404（决策注释），本域无隧道仍 502。
+- 验证：tunnel **5,500,897/0**（子任务 4 次 + 主 build 2 次）、mux_session 62/0；
+  变异 PONG 同步→16 红、id 回绕→17 红、Host 404→200→18 红，均还原绿。

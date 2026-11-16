@@ -68,3 +68,45 @@ watchdog。
 | 重复 stream id | ⬜ 未做 |
 | Host 路由 0 覆盖 | ⬜ 未做 |
 | raw 未 TrackInflight | ⚠️ 代码审查显示已实现（`client.cpp:798-799`），原条目疑过时 |
+
+## 6. 剩余 3 条闭环（2026-11-16，tunnel 子任务 `c725202`）
+
+### 6.1 接收线程同步 Send → 异步控制帧队列
+
+**缺陷**：`MuxSession::ReceiveLoop` 在 `Dispatch` 里同步回 `PONG`、同步补发
+`CLOSE`；`WriteAll` 最长 30s 写超时且与数据面共用 socket 写锁——对端不读时
+接收线程卡满一个超时周期，同连接所有流入队停摆（一条慢流拖死整个会话）。
+
+**修复**：新增 `src/tunnel/mux_aux.hpp`（按会话地址索引的模块内状态，不改公共
+头 ABI）：控制帧（PONG/CLOSE）走**有界队列（1024）+ 独立发送线程**，接收线程
+只入队；线程上限 `max+32` 时 503 移出接收线程。附带修控制连接
+`Start→Register→HELLO_ACK` 顺序竞态（原 ACK 早于 Register → 公网请求偶发 404）。
+
+### 6.2 重复 stream id → 单调 + 耗尽返 0
+
+`NextStreamId` 单调不回绕、耗尽返回 0；`OpenStream`/`AllocateStreamId` 共用；
+服务端收到重复 `OPEN` 直接忽略。
+
+### 6.3 Host 路由 0 覆盖 → 非本域/apex/多级 Host 返回 404（决策）
+
+`--domain` 模式下：非本域 Host、apex、多级子域名 → **404**（3 条决策理由写入
+注释）；本域子域名无隧道仍 **502**；`/__tunnel__/status` 与 path 模式不变。
+
+### 6.4 验证
+
+- `go2cpp_tunnel_test` **5,500,897 checks / 0 failures**，连续 4 次完整跑绿（子任务）
+  + 主 build 复核 2 次绿；
+- `go2cpp_mux_session_test` 62 checks / 0；
+- **变异**：PONG 改回同步 → 16 红；id 耗尽回绕 → 17 红；Host 404→200 → 18 红；
+  三处还原并重建后全绿。
+
+## 7. P2-06 最终状态：**关闭**
+
+| 条目 | 状态 |
+|---|---|
+| Host 模式 502 缺口 | ✅ `d8edd01` |
+| raw 无空闲超时 | ✅ `2005c16`（splice watchdog） |
+| 接收线程同步 Send | ✅ `c725202`（异步控制帧 + Register 顺序） |
+| 重复 stream id | ✅ `c725202`（单调/耗尽返 0/重复 OPEN 忽略） |
+| Host 路由 0 覆盖 | ✅ `c725202`（非本域 404，本域无隧道 502） |
+| raw 未 TrackInflight | ⚠️ 代码审查显示已实现（`client.cpp:798-799`，原条目疑过时） |
