@@ -897,10 +897,13 @@ void TestHttpSse() {
             event.id = std::to_string(index);
             event.event = "tick";
             event.data = "data-" + std::to_string(index);
+            std::fprintf(stderr, "[diag] sse send %d begin\n", index);
             if (!stream.send(event).ok()) {
+                std::fprintf(stderr, "[diag] sse send %d failed\n", index);
                 handler_returned.store(true);
                 return;
             }
+            std::fprintf(stderr, "[diag] sse send %d done\n", index);
             std::this_thread::sleep_for(milliseconds(50));
         }
         handler_returned.store(true);
@@ -925,8 +928,11 @@ void TestHttpSse() {
     BENTO_CHECK(WaitFor([&]() { return handler_returned.load(); }, 3000));
     BENTO_CHECK(server->Stats().sse_events >= 1);
 
+    std::fprintf(stderr, "[diag] sse client close\n");
     client.Close();
+    std::fprintf(stderr, "[diag] sse server stop begin\n");
     server->Stop();
+    std::fprintf(stderr, "[diag] sse server stop done\n");
 }
 
 // ---------------------------------------------------------------------------
