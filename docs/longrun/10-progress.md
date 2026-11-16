@@ -2131,3 +2131,8 @@ Snapshot/CurrentCursor，`debug_events` all checks passed。**未做**：ASan �
 **P2-16 覆盖率重扫（续）**：重建最小扫描器（Python 正则，tunnel 5 个头，145 候选
 API，tests/** 词边界引用 89）→ **覆盖率 61.38%**（旧报告 47.55%，143/68）。
 口径为近似（未复刻原扫描器），结论按「近似复核」使用；P2-16 关闭。
+
+**P2-09 ASan 验证完成（续）**：`.build-asan-ev`（Debug + ASan，**GO2CPP_DEBUG_DUMP=ON**）
+下：fixed all checks passed；变异（Snapshot 收集裸指针）→ ASan use-after-free
+ABORTING（红）；还原 → 绿。同时修 `EventRing::Reset()` 与两处 `t_ring.` 适配
+（否则 DEBUG_DUMP=ON 编译失败）。P2-09 的 EventRing 项闭环（ASan 证据齐全）。

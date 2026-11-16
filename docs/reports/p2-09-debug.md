@@ -77,3 +77,30 @@ join」，期间另一线程持续 `Snapshot(0)` + `CurrentCursor()`；断言快
 **未做（如实）**：ASan 变异验证——UAF 只能在 ASan/TSan 构建下观测，本轮用的是
 普通 `.build-p204`；下一轮用 `.build-asan` 构建跑同一 churn 测试（并把
 Snapshot 改回裸指针做变异对照）。
+
+## 6. ASan 变异验证（2026-11-16，续）
+
+普通 `.build-p204` 的 `GO2CPP_DEBUG_DUMP` 默认 **OFF**——EventRing 在该构建下是
+空壳，churn 测试无法暴露 UAF。因此新建独立 ASan 构建并**打开事件环**：
+
+```bash
+cmake -B .build-asan-ev -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address -fno-omit-frame-pointer -g' \
+  -DCMAKE_C_FLAGS='-fsanitize=address -fno-omit-frame-pointer -g' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address' \
+  -DCMAKE_SHARED_LINKER_FLAGS='-fsanitize=address' \
+  -DGO2CPP_DEBUG_DUMP=ON -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF
+ninja -C .build-asan-ev go2cpp_tests -j8
+GO2CPP_TEST_FILTER=debug_events ASAN_OPTIONS=detect_leaks=0 ./.build-asan-ev/go2cpp_tests
+```
+
+打开宏后还发现 `EventRing::Reset()`（同样遍历表）与两处 `t_ring.` 访问未适配，
+一并改为 shared_ptr 保活 / 指针访问（否则 DEBUG_DUMP=ON 直接编译失败）。
+
+**三态结果**（`.build-asan-ev`，DEBUG_DUMP=ON）：
+- fixed：`all checks passed`（ASan 无 UAF/栈错误报告）；
+- **变异**（Snapshot 锁内只收集裸 `ThreadRing*`、锁外遍历）：ASan 报
+  use-after-free 并 `ABORTING`（红）；
+- 还原 + touch：`all checks passed`（绿）。
+
+这证明 churn 测试确实能抓到「线程退出后读者仍访问 ThreadRing」，修复有效。

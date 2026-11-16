@@ -506,3 +506,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.16 P2-16 覆盖率重扫（2026-11-16）
 
 - 重建最小扫描器：tunnel 145 候选 API / 89 引用 = **61.38%**（≥60%）；近似口径已注明；P2-16 关闭。
+
+### 16.17 P2-09 ASan 验证（2026-11-16）
+
+- `.build-asan-ev`（ASan + GO2CPP_DEBUG_DUMP=ON）：fixed 绿、变异裸指针 → UAF ABORTING、还原绿；Reset 与 t_ring 访问一并适配。
