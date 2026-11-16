@@ -353,6 +353,12 @@ HttpServerResult HttpServer::Start() {
             "NonBlocking 模型尚未实现，当前为每连接一 Fiber 的调度模型");
     }
     m_stopping.store(false, std::memory_order_release);
+    // 每次启动重建停止上下文：Stop() 取消后不可复用。
+    {
+        auto stop_signal = Context::WithCancel(Context::Background());
+        m_stop_context = std::move(stop_signal.first);
+        m_stop_cancel = std::move(stop_signal.second);
+    }
     m_running.store(true, std::memory_order_release);
 
     // 每连接一个 Fiber（与 Go net/http 的 goroutine-per-connection 对齐）：
@@ -400,6 +406,17 @@ void HttpServer::Stop() noexcept {
         return;
     }
     m_stopping.store(true, std::memory_order_release);
+
+    // step0: 取消停止上下文，让 SSE handler 的下一次 send() 立即失败并退出循环
+    // （Windows 上 shutdown 后写仍可能成功，仅靠 step1 无法打断 handler）。
+    {
+        CancelFunc cancel_stop = std::move(m_stop_cancel);
+        m_stop_cancel = nullptr;
+        m_stop_context.reset();
+        if (cancel_stop) {
+            cancel_stop();
+        }
+    }
 
     // step1: shutdown 所有活动连接，唤醒阻塞在 recv 上的连接 Fiber。
     CloseAllConnections();
@@ -740,7 +757,7 @@ void HttpServer::ServeConnection(const net::Socket::Ptr& connection) {
 
 void HttpServer::ServeSse(const net::Socket::Ptr& connection,
                           const http::Request& request, const SseHandler& handler) {
-    sse::Stream stream(connection, {}, m_config.sse_options);
+    sse::Stream stream(connection, m_stop_context, m_config.sse_options);
     if (!stream.start().ok()) {
         return;
     }

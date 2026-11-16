@@ -297,6 +297,12 @@ private:
     /// SSE 路由表（path + handler）；AsSse() 写，FindSseHandler() 拷贝读取。
     std::vector<std::pair<std::string, SseHandler>> m_sse_routes;
 
+    /// 停止时取消的 Context：SSE handler 的 `send()` 经它立即失败，让 Fiber 退出
+    /// （否则 Windows 上 shutdown 后写仍可能成功，Stop() 的 join 会等满 handler 循环）。
+    ContextPtr m_stop_context;
+    /// 对应的取消函数；Start() 重建，Stop() 取出并调用（幂等）。
+    CancelFunc m_stop_cancel;
+
     /// 运行标记；Start() 置位，Stop() 清零。
     std::atomic<bool> m_running{false};
     /// 停止标记；Stop() 置位，所有循环据此退出。
