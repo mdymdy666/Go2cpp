@@ -1122,6 +1122,117 @@ void TestRawAckNoPreread() {
  *          `Entry::raw_active` 这条独立计数路径。本地服务故意「响应后不关
  *          连接」，让前两条 raw 流把两个额度占住。
  */
+void TestRawIdleTimeoutClosesConnection() {
+    std::printf("[test] 11c. raw 流空闲超时关闭连接\n");
+    SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "1");
+    SetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD", "0");
+    std::string error;
+    TcpListener::Ptr slow = TcpListener::Listen("127.0.0.1", 0, &error);
+    TUNNEL_CHECK(slow != nullptr);
+    if (!slow) {
+        return;
+    }
+    std::atomic<bool> peer_closed{false};
+    std::atomic<bool> stopping{false};
+    std::thread accept_thread([&] {
+        TcpConn::Ptr conn = slow->Accept(5000);
+        if (!conn) {
+            return;
+        }
+        std::vector<char> buffer(4096);
+        std::string data;
+        while (data.find("\r\n\r\n") == std::string::npos) {
+            const go2cpp::tunnel::IoResult result =
+                conn->Read(buffer.data(), buffer.size(), 3000);
+            if (!result.ok()) {
+                conn->Shutdown();
+                return;
+            }
+            data.append(buffer.data(), result.count);
+        }
+        const std::string response =
+            BuildHttpResponse(200, "text/plain", "idle-ok");
+        (void)conn->WriteAll(response.data(), response.size(), 3000, nullptr);
+        // 保持连接：splice 空闲，等待客户端看门狗关闭。
+        while (!stopping.load()) {
+            const go2cpp::tunnel::IoResult result =
+                conn->Read(buffer.data(), buffer.size(), 500);
+            if (!result.ok()) {
+                peer_closed.store(true);
+                break;
+            }
+        }
+        conn->Shutdown();
+    });
+
+    TunnelServerConfig server_config;
+    server_config.control_port = 0;
+    server_config.public_port = 0;
+    server_config.display_host = "127.0.0.1";
+    server_config.token = "raw-idle";
+    server_config.recv_queue_cap = 4U * 1024U * 1024U;
+    server_config.drain_timeout_ms = 2000;
+    auto server = std::make_unique<TunnelServer>(server_config);
+    go2cpp::ErrorPtr server_error;
+    TUNNEL_CHECK(server->Start(&server_error));
+
+    TunnelClientConfig client_config;
+    client_config.server_host = "127.0.0.1";
+    client_config.server_port = server->control_port();
+    client_config.local_host = "127.0.0.1";
+    client_config.local_port = slow->BoundPort();
+    client_config.subdomain = "shop";
+    client_config.token = "raw-idle";
+    client_config.reconnect_min_ms = 200;
+    client_config.reconnect_max_ms = 1000;
+    client_config.hello_timeout_ms = 5000;
+    client_config.idle_timeout_ms = 300;
+    auto client = std::make_unique<TunnelClient>(client_config);
+    TUNNEL_CHECK(client->Start(&server_error));
+    TUNNEL_CHECK(client->WaitOnline(8000));
+
+    const std::uint16_t public_port = server->public_port();
+    std::string dial_error;
+    TcpConn::Ptr conn = TcpConn::Dial("127.0.0.1", public_port, 3000, &dial_error);
+    TUNNEL_CHECK(conn != nullptr);
+    if (conn) {
+        const std::string request =
+            "GET /shop/small HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        TUNNEL_CHECK(conn->WriteAll(request.data(), request.size(), 3000, nullptr));
+        std::string head;
+        std::vector<char> buffer(4096);
+        while (head.find("\r\n\r\n") == std::string::npos &&
+               head.size() < 65536) {
+            const go2cpp::tunnel::IoResult result =
+                conn->Read(buffer.data(), buffer.size(), 5000);
+            if (!result.ok()) {
+                break;
+            }
+            head.append(buffer.data(), result.count);
+        }
+        TUNNEL_CHECK(head.find("200") != std::string::npos);
+    }
+    bool closed = false;
+    for (int attempt = 0; attempt < 100 && !closed; ++attempt) {
+        closed = peer_closed.load();
+        if (!closed) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+    TUNNEL_CHECK(closed);
+    stopping.store(true);
+    if (conn) {
+        conn->Shutdown();
+    }
+    client->Stop();
+    server->Stop();
+    if (accept_thread.joinable()) {
+        accept_thread.join();
+    }
+    UnsetEnv("GO2CPP_TUNNEL_RAW_STREAM");
+    UnsetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD");
+}
+
 void TestRawStreamLimit() {
     std::printf("[test] 10. raw 流并发上限（上限 2、并发 3）\n");
     SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "1");
@@ -1822,6 +1933,7 @@ int main() {
     TestPerformance();
     TestRawAckNoPreread();
     TestRawStreamLimit();
+    TestRawIdleTimeoutClosesConnection();
     TestRelayBytesHalfClose();
     TestRelayBytesIdle();
     TestReadZeroBytes();

@@ -806,8 +806,40 @@ void TunnelClient::RelayRawStream(std::uint32_t stream_id) {
     // 否则 Windows 上整条数据面是断的。
     if (relay::SplicePipe::Supported()) {
         relay::SplicePipe splice_pipe(server_conn->fd(), local->fd());
+        // raw 流不建 MuxSession：会话级 idle_timeout 不生效，必须在这里兜底。
+        // 看门狗只读 Stats() 的原子计数，不干扰 splice 数据面；超时后 Shutdown
+        // 两端，让阻塞在 poll 的 splice 立刻返回（否则空闲连接永久占用线程与
+        // 两个 socket，P2-06 raw 无空闲超时）。
+        std::atomic<bool> relay_done{false};
+        std::thread idle_watchdog([&] {
+            const int idle_ms = std::max(100, m_config.idle_timeout_ms);
+            auto last = splice_pipe.Stats();
+            auto last_change = std::chrono::steady_clock::now();
+            while (!relay_done.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (relay_done.load(std::memory_order_acquire)) {
+                    return;
+                }
+                const relay::SpliceStats now = splice_pipe.Stats();
+                if (now.a_to_b != last.a_to_b || now.b_to_a != last.b_to_a) {
+                    last = now;
+                    last_change = std::chrono::steady_clock::now();
+                } else if (std::chrono::steady_clock::now() - last_change >
+                           std::chrono::milliseconds(idle_ms)) {
+                    Emit("[tunnel] raw 流空闲超过 " +
+                         std::to_string(idle_ms) + " ms，关闭");
+                    server_conn->Shutdown();
+                    local->Shutdown();
+                    return;
+                }
+            }
+        });
         ErrorPtr splice_error;
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+        relay_done.store(true, std::memory_order_release);
+        if (idle_watchdog.joinable()) {
+            idle_watchdog.join();
+        }
     } else {
         std::string relay_error;
         if (!RelayBytes(*server_conn, *local, &relay_error)) {
