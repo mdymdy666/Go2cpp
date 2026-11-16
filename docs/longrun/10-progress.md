@@ -2114,3 +2114,10 @@ all cases passed，变异 remove transient → 3 checks failed，还原 → 绿�
   failures=2（红）；还原 → 绿。
 - 未做：接收线程同步 Send、重复 stream id、raw 空闲超时、Host 路由 0 覆盖；
   raw TrackInflight 代码审查显示已实现（`client.cpp:798-799`），原条目疑过时。
+
+**P2-06 raw 空闲超时已修（续）**：`RelayRawStream` 的 splice 分支加 watchdog
+（每 100ms 读 `SplicePipe::Stats()` 原子计数；`idle_timeout_ms`（下限 100ms）无增长
+则 Shutdown 两端）。测试 `TestRawIdleTimeoutClosesConnection`（raw 模式 + 服务端保持
+连接，断言 5s 内对端关闭）。验证：tunnel **5,500,471 checks / 0**；变异 watchdog
+空操作 → failures=1；还原 → 0。P2-06 剩：接收线程同步 Send、重复 stream id、
+Host 路由兜底（TrackInflight 疑过时）。

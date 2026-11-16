@@ -494,3 +494,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - `--domain` 模式未注册子域名返回 502（此前 200 索引页/404）；tunnel 测试
   5,500,463/0，变异红/还原绿。其余 4 条未做，TrackInflight 疑似已实现。
+
+### 16.14 P2-06 raw 空闲超时（2026-11-16 凌晨）
+
+- RelayRawStream splice 分支加 watchdog（Stats 原子计数 + idle_timeout_ms，下限 100ms）→ Shutdown 两端；测试 TestRawIdleTimeoutClosesConnection；tunnel 5,500,471/0，变异红/还原绿。

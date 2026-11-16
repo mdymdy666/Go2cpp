@@ -37,3 +37,34 @@
 
 - P2-06：**部分闭环**——Host 模式 502 已修并带测试/变异；其余 4 条未做、
   1 条疑似已过时（TrackInflight）。
+
+## 4. raw 空闲超时已修（2026-11-16 凌晨，续）
+
+**缺陷**：raw 流不建 `MuxSession`，会话级 `idle_timeout_ms` 对它不生效；splice
+在两端都空闲时永久阻塞在 poll——空闲连接会一直占用线程与两个 socket。
+
+**修复**（`src/tunnel/client.cpp` `RelayRawStream` 的 splice 分支）：起一个
+watchdog 线程，每 100ms 读 `SplicePipe::Stats()`（原子计数，线程安全）；若
+`a_to_b + b_to_a` 在 `idle_timeout_ms`（下限 100ms）内没有增长，`Shutdown` 两端
+连接，使阻塞在 poll 的 splice 立即返回；`Run` 返回后置 `relay_done` 并 join
+watchdog。
+
+**测试**：`TestRawIdleTimeoutClosesConnection`——raw 模式（`GO2CPP_TUNNEL_RAW_STREAM=1`
++ 阈值 0）+ client `idle_timeout_ms=300`；慢服务端收到请求、回响应后保持连接；
+断言 5 秒内服务端观察到对端关闭（`peer_closed`）。
+
+**验证**（`.build-p204`，`go2cpp_tunnel_test`）：
+- 修复后 **5,500,471 checks / 0 failures**；
+- **变异**：watchdog 超时分支改成空操作 → **failures=1**（红）；
+  还原 + touch → 0（绿）。
+
+## 5. P2-06 当前状态（更新）
+
+| 条目 | 状态 |
+|---|---|
+| Host 模式 502 缺口 | ✅ 已修 |
+| raw 无空闲超时 | ✅ 已修 |
+| 接收线程同步 Send | ⬜ 未做 |
+| 重复 stream id | ⬜ 未做 |
+| Host 路由 0 覆盖 | ⬜ 未做 |
+| raw 未 TrackInflight | ⚠️ 代码审查显示已实现（`client.cpp:798-799`），原条目疑过时 |
