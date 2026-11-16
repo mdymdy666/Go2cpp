@@ -510,3 +510,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.17 P2-09 ASan 验证（2026-11-16）
 
 - `.build-asan-ev`（ASan + GO2CPP_DEBUG_DUMP=ON）：fixed 绿、变异裸指针 → UAF ABORTING、还原绿；Reset 与 t_ring 访问一并适配。
+
+### 16.18 P2-17 kv 明细（2026-11-16）
+
+- kv 6 条核实 5 条（Tls 槽位不复用=真实缺陷待修；回绕理论不可达；retired_ 记录；Watch/ApplyBatch 已修）；bento/logging 待复审。

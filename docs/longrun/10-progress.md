@@ -2136,3 +2136,16 @@ API，tests/** 词边界引用 89）→ **覆盖率 61.38%**（旧报告 47.55%�
 下：fixed all checks passed；变异（Snapshot 收集裸指针）→ ASan use-after-free
 ABORTING（红）；还原 → 绿。同时修 `EventRing::Reset()` 与两处 `t_ring.` 适配
 （否则 DEBUG_DUMP=ON 编译失败）。P2-09 的 EventRing 项闭环（ASan 证据齐全）。
+
+---
+
+## 本轮（P2-17 kv 明细 · 2026-11-16）
+
+- 写 `docs/reports/p2-17-details.md`：kv 6 条 P2 明细从 backlog 待核项提取并**读代码核实**：
+  - #1 Tls 槽位不复用（`kv.cpp:380-408`，线程 churn 后 128 槽耗尽 → 永久 unregistered →
+    Reclaim 保守）——**真实缺陷，下一轮修**；
+  - #2 next_slot_ 回绕理论不可达（2^32 线程）——记录不修；
+  - #3 retired_ 无上限（有活跃读者时只增）——记录；
+  - #4 Watch UAF 已由 `b1884c4` 修；#5 ApplyBatch 部分应用已修（`kv.cpp:844-852`）；
+  - #6 待只读复审。
+- bento（4 条）/logging（6 条）：台账无明细，本轮未复审，如实标注（下一轮各 1 轮）。
