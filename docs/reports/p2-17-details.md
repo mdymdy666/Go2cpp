@@ -10,7 +10,7 @@
 
 | # | 条目 | 现状 |
 |---|---|---|
-| 1 | **Tls 槽位不复用**：`~Tls` 只把 `slot->value` 置 kIdle，`next_slot_` 不回退；线程 churn 后 128 槽耗尽，新线程永远 `unregistered_` → `Reclaim()` 永久保守（retired_ 只增） | **仍存在**（`kv.cpp:380-408`）；修复方向：`AcquireSlot` 先扫描 `value==kIdle` 的槽复用（128 槽扫描只在新线程首次发生） |
+| 1 | **Tls 槽位不复用**：`~Tls` 只把 `slot->value` 置 kIdle，`next_slot_` 不回退；线程 churn 后 128 槽耗尽，新线程永远 `unregistered_` → `Reclaim()` 永久保守（retired_ 只增） | **✅ 已修**：Tls 新增 `index`，析构时 `ReleaseSlot(index)` 归还 free list；`AcquireSlot` 优先复用归还槽（`free_mu_` 保护，线程退出/新线程首次低频路径）。回归：kv_test 2,436,117/0、kv_concurrent 77,860/0、kv_recovery 22/0。**变异待补**（需 churn>128 线程的断言，下一轮） |
 | 2 | `next_slot_` uint32 回绕后复用 0 号槽 | **理论不可达**（需 2^32 次线程创建）；记录不修 |
 | 3 | `retired_` 无上限 | **仍存在**（`Reclaim` 只按 min_active 清理；长期有活跃读者时只增）；建议加告警/上限，非正确性问题 |
 | 4 | Watch 重开 UAF（`watch.cpp:492` 裸 KV*） | **已修**：`b1884c4` 用存活令牌防 UAF（watch.cpp 仍持 KV*，但 Open 校验令牌） |

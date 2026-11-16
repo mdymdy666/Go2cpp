@@ -2149,3 +2149,8 @@ ABORTING（红）；还原 → 绿。同时修 `EventRing::Reset()` 与两处 `t
   - #4 Watch UAF 已由 `b1884c4` 修；#5 ApplyBatch 部分应用已修（`kv.cpp:844-852`）；
   - #6 待只读复审。
 - bento（4 条）/logging（6 条）：台账无明细，本轮未复审，如实标注（下一轮各 1 轮）。
+
+**P2-17 kv #1 已修（续）**：`EpochManager::Tls` 增 `index`，析构时把槽索引归还
+`free_slots_`；`AcquireSlot` 优先复用（`free_mu_` 保护）。解决「线程 churn 128 次后
+新线程永久 unregistered → Reclaim 永久保守」。回归：kv_test **2,436,117/0**、
+kv_concurrent **77,860/0**、kv_recovery **22/0**。变异待补（需 churn>128 线程断言）。
