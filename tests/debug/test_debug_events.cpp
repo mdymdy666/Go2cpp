@@ -52,6 +52,35 @@ void run_debug_events_tests() {
     go2cpp_tests::announce("debug scheduler event capture (P2)");
     using namespace go2cpp::debug;
 
+    // P2-09：线程 churn 期间 Snapshot/CurrentCursor 不得读到已释放的 ThreadRing
+    // （shared_ptr 保活）。离线/正常构建都跑，asan 构建下可检出 UAF。
+    {
+        std::atomic<bool> stop{false};
+        std::atomic<int> snapshots{0};
+        std::thread reader([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                const std::vector<EventRecord> events = EventRing::Snapshot(0);
+                (void)EventRing::CurrentCursor();
+                (void)events;
+                snapshots.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        for (int round = 0; round < 40; ++round) {
+            std::thread worker([] {
+                for (int i = 0; i < 200; ++i) {
+                    EventRing::Record(SchedEventCode::kUnknown, 1, 0);
+                }
+            });
+            worker.join();
+        }
+        stop.store(true, std::memory_order_release);
+        if (reader.joinable()) {
+            reader.join();
+        }
+        GO2CPP_CHECK(snapshots.load() > 0);
+    }
+
+
     // 场景 1：空/满/回绕语义
     {
         EventBuffer buffer(4);   // 实际可存 4 个

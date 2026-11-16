@@ -42,6 +42,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -73,7 +74,11 @@ struct ThreadRing {
 };
 
 struct Table {
-    std::array<std::atomic<ThreadRing*>, EventRing::kMaxThreads> rings{};
+    // shared_ptr：Snapshot()/CurrentCursor() 遍历期间必须保活 ThreadRing，
+    // 否则线程退出（~Registration → RemoveRing → TLS 析构）时读者会 UAF
+    // （P2-09 EventRing Snapshot/CurrentCursor 与 ~Registration 竞态）。
+    std::array<std::shared_ptr<ThreadRing>, EventRing::kMaxThreads> rings{};
+    std::mutex rings_mutex;  ///< 保护 rings：注册/注销/快照拷贝都在锁内。
     std::atomic<std::size_t> count{0};
     std::atomic<std::uint64_t> dropped_threads{0};
 };
@@ -97,7 +102,8 @@ std::uint64_t NowNs() noexcept {
 
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
 
-thread_local ThreadRing t_ring;
+thread_local ThreadRing* t_ring = nullptr;
+thread_local std::shared_ptr<ThreadRing> t_ring_owner;
 /// 当前线程的稳定 id（1 起；0=未分配，首次记录时分配一次）。
 thread_local std::uint32_t t_thread_id = 0;
 /// 当前线程的事件序号（1 起；普通自增，无原子）。
@@ -156,12 +162,12 @@ thread_local EventTotals* t_totals = nullptr;
  */
 std::atomic<std::uint32_t> g_next_thread_id{1};
 
-void AddRing(ThreadRing* ring) {
+void AddRing(std::shared_ptr<ThreadRing> ring) {
     Table& table = GetTable();
+    std::lock_guard<std::mutex> lock(table.rings_mutex);
     for (auto& slot : table.rings) {
-        ThreadRing* expected = nullptr;
-        if (slot.compare_exchange_strong(expected, ring,
-                                         std::memory_order_acq_rel)) {
+        if (!slot) {
+            slot = std::move(ring);
             table.count.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -169,12 +175,12 @@ void AddRing(ThreadRing* ring) {
     table.dropped_threads.fetch_add(1, std::memory_order_relaxed);
 }
 
-void RemoveRing(ThreadRing* ring) {
+void RemoveRing(const ThreadRing* ring) {
     Table& table = GetTable();
+    std::lock_guard<std::mutex> lock(table.rings_mutex);
     for (auto& slot : table.rings) {
-        ThreadRing* expected = ring;
-        if (slot.compare_exchange_strong(expected, nullptr,
-                                         std::memory_order_acq_rel)) {
+        if (slot && slot.get() == ring) {
+            slot.reset();
             table.count.fetch_sub(1, std::memory_order_relaxed);
             return;
         }
@@ -189,13 +195,20 @@ struct Registration {
             g_next_thread_id.fetch_add(1, std::memory_order_relaxed);
         t_tid_hash = static_cast<std::uint32_t>(
             std::hash<std::thread::id>{}(std::this_thread::get_id()));
-        t_ring.tid.store(t_tid_hash, std::memory_order_relaxed);
+        t_ring_owner = std::make_shared<ThreadRing>();
+        t_ring = t_ring_owner.get();
+        t_ring->tid.store(t_tid_hash, std::memory_order_relaxed);
         t_totals = &GetTotals();
         t_total_shard = static_cast<std::uint32_t>(
             t_thread_id & (kTotalShards - 1U));
-        AddRing(&t_ring);
+        AddRing(t_ring_owner);
     }
-    ~Registration() { RemoveRing(&t_ring); }
+    ~Registration() {
+        RemoveRing(t_ring);
+        t_ring = nullptr;
+        // 释放本线程的引用；Snapshot 若已拷贝 shared_ptr 会保活到遍历结束。
+        t_ring_owner.reset();
+    }
 };
 
 thread_local Registration t_registration;
@@ -897,9 +910,9 @@ void EventRing::Record(SchedEventCode code, std::uint64_t gid,
         record.arg3 = t_wake_hint.reason;
     }
     if (SchedEventCodeIsCritical(code)) {
-        WriteSlot(t_ring.critical, record, kCriticalSlots);
+        WriteSlot(t_ring->critical, record, kCriticalSlots);
     } else {
-        WriteSlot(t_ring.normal, record, kNormalSlots);
+        WriteSlot(t_ring->normal, record, kNormalSlots);
     }
 #else
     (void)code;
@@ -921,7 +934,7 @@ void EventRing::RecordTimer(SchedEventCode code, std::uint64_t timer_id,
     record.gid = timer_id;
     record.arg2 = deadline_ns;
     record.code = static_cast<std::uint32_t>(code);
-    record.tid = t_ring.tid.load(std::memory_order_relaxed);
+    record.tid = t_ring->tid.load(std::memory_order_relaxed);
     record.pid = t_processor_id;
     record.arg3 = kind;
     record.arg4 = source_gid;
@@ -1117,11 +1130,19 @@ std::vector<EventRecord> EventRing::Snapshot(std::size_t max) {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     Table& table = GetTable();
     events.reserve(table.count.load(std::memory_order_relaxed) * 32U + 16U);
-    for (auto& slot : table.rings) {
-        ThreadRing* ring = slot.load(std::memory_order_acquire);
-        if (ring == nullptr) {
-            continue;
+    // 锁内只拷贝 shared_ptr（保活），锁外再读槽位：Reader 读到一半线程退出
+    // 也不会 UAF（此前直接读裸指针，~Registration 后可能已释放 TLS）。
+    std::vector<std::shared_ptr<ThreadRing>> rings;
+    {
+        std::lock_guard<std::mutex> lock(table.rings_mutex);
+        rings.reserve(table.count.load(std::memory_order_relaxed));
+        for (auto& slot : table.rings) {
+            if (slot) {
+                rings.push_back(slot);
+            }
         }
+    }
+    for (const auto& ring : rings) {
         CollectSegment(ring->normal, kNormalSlots, events);
         CollectSegment(ring->critical, kCriticalSlots, events);
     }
@@ -1139,11 +1160,17 @@ EventCursor EventRing::CurrentCursor() {
     EventCursor cursor{};
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     Table& table = GetTable();
-    for (auto& slot : table.rings) {
-        ThreadRing* ring = slot.load(std::memory_order_acquire);
-        if (ring == nullptr) {
-            continue;
+    std::vector<std::shared_ptr<ThreadRing>> rings;
+    {
+        std::lock_guard<std::mutex> lock(table.rings_mutex);
+        rings.reserve(table.count.load(std::memory_order_relaxed));
+        for (auto& slot : table.rings) {
+            if (slot) {
+                rings.push_back(slot);
+            }
         }
+    }
+    for (const auto& ring : rings) {
         CollectSegmentCursor(ring->normal, kNormalSlots, &cursor);
         CollectSegmentCursor(ring->critical, kCriticalSlots, &cursor);
     }
