@@ -880,13 +880,16 @@ bool Connection::HandlePong(const frame::Frame& frame_value) {
     {
         std::lock_guard<std::mutex> lock(m_pending_mutex);
         const auto found = m_pending.find(call_id);
-        if (found != m_pending.end()) {
-            state = found->second;
-            m_pending.erase(found);
+        if (found == m_pending.end()) {
+            return true;  // 无等待者：迟到/伪造的 Pong 直接丢弃。
         }
-    }
-    if (!state) {
-        return true;
+        if (!found->second->ping_wait) {
+            // Pong 只允许完成 `Ping()` 发起的调用。对普通调用伪造/串线的 Pong
+            // 必须丢弃，且**不能摘除**等待表条目——真正的 Response 还要唤醒它。
+            return true;
+        }
+        state = found->second;
+        m_pending.erase(found);
     }
     {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -1080,6 +1083,7 @@ Status Client::Ping() {
                                      : m_connect_status;
     }
     auto call = std::make_shared<detail::CallState>();
+    call->ping_wait = true;  // 只有心跳能被 Pong 完成（见 CallState::ping_wait）。
     call->id = m_connection->NextId();
     Status status = m_connection->RegisterPending(call);
     if (!status.ok()) {

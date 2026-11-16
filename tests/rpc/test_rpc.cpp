@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -85,6 +86,33 @@ class ProbeService {
 };
 
 GO2CPP_RPC_SERVICE(ProbeService, WaitCancel, Block)
+
+/// @brief Nested echo service: field-by-field args/result mapping check.
+class NestedService {
+   public:
+    /// @brief Echo the nested message unchanged.
+    Status Echo(const NestedOuter& request, NestedOuter* out) {
+        if (out == nullptr) {
+            return Status(StatusCode::kInternal, "null out");
+        }
+        *out = request;
+        m_calls.fetch_add(1, std::memory_order_relaxed);
+        return Status::Ok();
+    }
+
+    /// @brief No-arg method: checks the zero-length args round-trip.
+    Status Noop() { return Status::Ok(); }
+
+    /// @brief Number of handled calls.
+    std::int64_t calls() const { return m_calls.load(std::memory_order_relaxed); }
+
+   private:
+    std::atomic<std::int64_t> m_calls{0};  ///< Call counter.
+};
+
+// Keep two methods: a single one trips the empty variadic macro warning
+// (-Wpedantic + -Werror).
+GO2CPP_RPC_SERVICE(NestedService, Echo, Noop)
 
 }  // namespace rpctest
 
@@ -519,6 +547,245 @@ void TestLatency(const std::string& address) {
 }
 
 // ---------------------------------------------------------------------------
+// Spoofed / stale call_id: drop it and keep the real call result intact
+// ---------------------------------------------------------------------------
+
+/// @brief Test peer: read one frame from the transport (half packets reassembled).
+bool PeerReadFrame(rpc::Transport* transport, frame::FrameCodec* codec, frame::Frame* out) {
+    std::uint8_t buffer[4096];
+    while (true) {
+        rpc::Status status;
+        const std::ptrdiff_t got = transport->Read(buffer, sizeof(buffer), &status);
+        if (got <= 0) {
+            return false;
+        }
+        std::vector<frame::Frame> frames;
+        std::size_t consumed = 0;
+        frame::Error error;
+        if (!codec->Feed(buffer, static_cast<std::size_t>(got), &frames, &consumed, &error)) {
+            return false;
+        }
+        if (!frames.empty()) {
+            *out = std::move(frames.front());
+            return true;
+        }
+    }
+}
+
+/// @brief Test peer: encode and write one Response frame.
+bool PeerWriteResponse(rpc::Transport* transport, frame::FrameCodec* codec,
+                       std::uint64_t call_id, const rpc::Status& status,
+                       const reflect::Buffer& payload) {
+    frame::Frame frame;
+    frame.type = static_cast<std::uint8_t>(rpc::FrameType::kResponse);
+    if (!rpc::EncodeResponse(frame.payload, call_id, status, payload)) {
+        return false;
+    }
+    std::vector<std::uint8_t> wire;
+    frame::Error error;
+    if (!codec->Encode(frame, &wire, &error)) {
+        return false;
+    }
+    rpc::Status write_status;
+    return transport->WriteAll(wire.data(), wire.size(), &write_status);
+}
+
+/// @brief Test peer: write one Pong frame (a spoofed heartbeat reply).
+bool PeerWritePong(rpc::Transport* transport, frame::FrameCodec* codec,
+                   std::uint64_t call_id) {
+    frame::Frame frame;
+    frame.type = static_cast<std::uint8_t>(rpc::FrameType::kPong);
+    if (!rpc::EncodePing(frame.payload, call_id, true)) {
+        return false;
+    }
+    std::vector<std::uint8_t> wire;
+    frame::Error error;
+    if (!codec->Encode(frame, &wire, &error)) {
+        return false;
+    }
+    rpc::Status write_status;
+    return transport->WriteAll(wire.data(), wire.size(), &write_status);
+}
+
+/// @brief Serialize one User result payload.
+reflect::Buffer EncodeUserPayload(std::int64_t id, const std::string& name,
+                                  std::int32_t level) {
+    User user;
+    user.id = id;
+    user.name = name;
+    user.level = level;
+    reflect::Buffer payload;
+    if (!reflect::Serialize(user, payload)) {
+        payload.Fail();
+    }
+    return payload;
+}
+
+void TestSpoofedCallId() {
+    Announce("call: spoofed/stale call_id dropped, real result intact");
+    rpc::Status bind_status;
+    auto listener = rpc::TcpListener::Bind(rpc::Endpoint{"127.0.0.1", 0}, 8, &bind_status);
+    RPC_CHECK(listener != nullptr);
+    if (listener == nullptr) {
+        return;
+    }
+
+    std::atomic<bool> peer_ok{false};
+    std::atomic<bool> first_seen{false};
+    std::atomic<bool> second_seen{false};
+    std::uint64_t first_call_id = 0;
+    std::uint64_t second_call_id = 0;
+
+    std::thread peer([&]() {
+        rpc::Status accept_status;
+        auto side = listener->Accept(5000, &accept_status);
+        if (side == nullptr) {
+            return;
+        }
+        frame::FrameCodec codec(frame::MakeFrameSpec(
+            frame::MakeMagic("G2RP"), rpc::kProtocolVersion, 4 * 1024 * 1024));
+        frame::Frame frame;
+        rpc::RequestMessage request;
+        std::string reason;
+        // First call: a wrong call_id (+1000) with an error status, then the real one.
+        if (!PeerReadFrame(side.get(), &codec, &frame) ||
+            !rpc::DecodeRequest(frame, &request, &reason)) {
+            return;
+        }
+        first_call_id = request.call_id;
+        first_seen.store(true, std::memory_order_release);
+        if (!PeerWriteResponse(side.get(), &codec, request.call_id + 1000,
+                               rpc::Status(rpc::StatusCode::kPermissionDenied, "spoofed id"),
+                               reflect::Buffer{}) ||
+            !PeerWriteResponse(side.get(), &codec, request.call_id, rpc::Status::Ok(),
+                               EncodeUserPayload(7, "user-7", 7))) {
+            return;
+        }
+        // Second call: the previous (stale) call_id, then a spoofed Pong, and only
+        // then the real response. All three must be dropped except the last one.
+        if (!PeerReadFrame(side.get(), &codec, &frame) ||
+            !rpc::DecodeRequest(frame, &request, &reason)) {
+            return;
+        }
+        second_call_id = request.call_id;
+        second_seen.store(true, std::memory_order_release);
+        if (!PeerWriteResponse(side.get(), &codec, first_call_id,
+                               rpc::Status(rpc::StatusCode::kUnavailable, "stale id"),
+                               reflect::Buffer{}) ||
+            !PeerWritePong(side.get(), &codec, request.call_id) ||
+            !PeerWriteResponse(side.get(), &codec, request.call_id, rpc::Status::Ok(),
+                               EncodeUserPayload(8, "user-8", 8))) {
+            return;
+        }
+        peer_ok.store(true, std::memory_order_release);
+    });
+
+    {
+        rpc::Client client("127.0.0.1:" + std::to_string(listener->port()));
+        RPC_CHECK(client.connected());
+        if (client.connected()) {
+            User first;
+            const rpc::Status first_status = client.TryCall("User.Get", &first, UserId{7});
+            RPC_CHECK(first_status.ok());
+            RPC_CHECK_EQ(first.id, static_cast<std::int64_t>(7));
+            RPC_CHECK_EQ(first.name, std::string("user-7"));
+            RPC_CHECK_EQ(first.level, static_cast<std::int32_t>(7));
+            RPC_CHECK(client.connected());
+
+            User second;
+            const rpc::Status second_status = client.TryCall("User.Get", &second, UserId{8});
+            RPC_CHECK(second_status.ok());
+            RPC_CHECK_EQ(second.id, static_cast<std::int64_t>(8));
+            RPC_CHECK_EQ(second.name, std::string("user-8"));
+            RPC_CHECK_EQ(second.level, static_cast<std::int32_t>(8));
+        }
+        client.Close();
+    }
+    peer.join();
+
+    RPC_CHECK(peer_ok.load(std::memory_order_acquire));
+    RPC_CHECK(first_seen.load(std::memory_order_acquire));
+    RPC_CHECK(second_seen.load(std::memory_order_acquire));
+    // Ids grow monotonically: no reuse on one connection (reuse would let a stale
+    // response wake a new call).
+    RPC_CHECK_EQ(first_call_id + 1, second_call_id);
+}
+
+// ---------------------------------------------------------------------------
+// Args mapping boundaries: empty fields / integer limits / 1 MiB / nesting
+// ---------------------------------------------------------------------------
+
+void TestNestedArgs() {
+    Announce("args: empty/boundary/large/nested round-trip");
+    rpc::Server server;
+    NestedService service;
+    RPC_CHECK(server.Register("Nested", &service));
+    rpc::Endpoint endpoint;
+    endpoint.host = "127.0.0.1";
+    endpoint.port = 0;
+    RPC_CHECK(server.Listen(endpoint));
+    rpc::Client client("127.0.0.1:" + std::to_string(server.port()));
+    RPC_CHECK(client.connected());
+
+    // 0) Empty args: a no-arg method must not leave residue bytes in the request.
+    RPC_CHECK(client.CallStatus("Nested.Noop").ok());
+
+    // 1) All-default fields (empty text / empty blob): empty must not shift fields.
+    {
+        NestedOuter request;
+        NestedOuter reply;
+        RPC_CHECK(client.TryCall("Nested.Echo", &reply, request).ok());
+        RPC_CHECK_EQ(reply.inner.small, static_cast<std::int32_t>(0));
+        RPC_CHECK_EQ(reply.inner.wide, static_cast<std::int64_t>(0));
+        RPC_CHECK_EQ(static_cast<unsigned>(reply.inner.byte), 0u);
+        RPC_CHECK_EQ(reply.inner.text, std::string());
+        RPC_CHECK(reply.blob.empty());
+        RPC_CHECK(!reply.flag);
+    }
+
+    // 2) Integer limits + full byte range + bool: no truncation, no field shift.
+    {
+        NestedOuter request;
+        request.inner.small = std::numeric_limits<std::int32_t>::max();
+        request.inner.wide = std::numeric_limits<std::int64_t>::min();
+        request.inner.byte = 255;
+        request.inner.text = "nested-ascii-text";
+        request.blob.resize(256);
+        for (std::size_t index = 0; index < request.blob.size(); ++index) {
+            request.blob[index] = static_cast<std::uint8_t>(index);
+        }
+        request.flag = true;
+        NestedOuter reply;
+        RPC_CHECK(client.TryCall("Nested.Echo", &reply, request).ok());
+        RPC_CHECK_EQ(reply.inner.small, std::numeric_limits<std::int32_t>::max());
+        RPC_CHECK_EQ(reply.inner.wide, std::numeric_limits<std::int64_t>::min());
+        RPC_CHECK_EQ(static_cast<unsigned>(reply.inner.byte), 255u);
+        RPC_CHECK_EQ(reply.inner.text, request.inner.text);
+        RPC_CHECK(reply.blob == request.blob);
+        RPC_CHECK(reply.flag);
+    }
+
+    // 3) Large args: 1 MiB text + 1 MiB blob; length prefixes must not truncate.
+    {
+        NestedOuter request;
+        request.inner.text.assign(1024 * 1024, 'x');
+        const std::size_t blob_size = 1024 * 1024;
+        request.blob.resize(blob_size);
+        for (std::size_t index = 0; index < blob_size; ++index) {
+            request.blob[index] = static_cast<std::uint8_t>(index * 17u + 3u);
+        }
+        NestedOuter reply;
+        RPC_CHECK(client.TryCall("Nested.Echo", &reply, request).ok());
+        RPC_CHECK_EQ(reply.inner.text.size(), request.inner.text.size());
+        RPC_CHECK(reply.inner.text == request.inner.text);
+        RPC_CHECK(reply.blob == request.blob);
+    }
+
+    RPC_CHECK_EQ(service.calls(), static_cast<std::int64_t>(3));
+    server.Stop();
+}
+
+// ---------------------------------------------------------------------------
 // 断连
 // ---------------------------------------------------------------------------
 
@@ -557,9 +824,11 @@ int main() {
     TestErrorPaths(address);
     TestTimeout(address);
     TestCancel(address);
+    TestSpoofedCallId();
     TestUnaryCancelPropagation();
     TestQueueFull();
     TestHandlerException(address);
+    TestNestedArgs();
     TestConcurrency(address);
     TestLatency(address);
     TestDisconnect(server, address);

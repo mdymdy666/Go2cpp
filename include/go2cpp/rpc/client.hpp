@@ -144,6 +144,13 @@ namespace detail {
 /// @brief 一次调用的共享等待状态（读线程与调用线程之间）。
 struct CallState {
     std::uint64_t id = 0;                  ///< 调用 id。
+    /// 是否等待 Pong（只有 `Client::Ping` 置位）。
+    ///
+    /// Pong 只允许完成心跳。若对端伪造/串线一张 `Pong(call_id)`，旧实现会把
+    /// 在途 unary 调用提前完成（payload 为空 → 调用方解码失败），并把随后到达
+    /// 的真正 Response 当迟到响应丢弃。置位后只读：`Ping()` 在 `RegisterPending`
+    /// 之前写入，经等待表锁发布给读线程。
+    bool ping_wait = false;
     std::mutex mutex;                      ///< 保护下面字段。
     std::condition_variable cv;            ///< 响应到达/超时/连接关闭时唤醒。
     bool done = false;                     ///< 是否已完成（响应、超时或取消）。

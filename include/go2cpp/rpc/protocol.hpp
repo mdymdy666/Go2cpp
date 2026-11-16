@@ -10,12 +10,18 @@
  *
  * ```text
  * Request   : call_id(varint) | method(string) | args_len(varint) | args
+ *             [ | trace-hi | trace-lo | span | parent ]   # flags 置 kFlagTrace 时
  * Response  : call_id(varint) | status(u8) | message(string) | result_len(varint) | result
  * StreamData: call_id(varint) | seq(varint)  | len(varint) | payload
  * StreamEnd : call_id(varint) | status(u8)   | message(string)
  * Cancel    : call_id(varint)
  * Ping/Pong : call_id(varint)
  * ```
+ *
+ * `flags` 是**版本内**的能力协商粒度：bit0 流式、bit1 追踪上下文（载荷尾部
+ * 定长 32 字节，四段各 8 字节大端）、bit2 不可取消。trace 尾部是「置位才
+ * 追加」的可选扩展，不置位时字节流与旧版完全一致，因此 `kProtocolVersion`
+ * 保持 1（理由见该常量处的版本策略）。
  *
  * - `call_id` 由客户端分配，同一条连接内唯一；服务端在响应里原样回填，
  *   客户端读线程据此把响应分派给等待的调用（多路复用）。
@@ -57,6 +63,15 @@
 namespace go2cpp::rpc {
 
 /// @brief 协议版本（写进帧头 `version`，不做协商降级）。
+///
+/// ## 版本策略（trace 尾部为什么不升版本）
+///
+/// 帧层对 version 是**严格相等**校验（不等即 `kBadVersion` 断连，无降级）。
+/// trace 上下文以 `kFlagTrace` 置位为前提追加在 args 之后；不置位时字节流与
+/// v1 完全一致。升到 2 会让「旧客户端 → 新服务端」也在帧层直接失败，比不升
+/// 更差；保持 1 时旧→新完全兼容，新→旧会在 `DecodeRequest` 的尾随字节检查
+/// 处显式失败（fail-closed，不会把 trace 字节误当参数）。因此 flags 位是 v1
+/// 的扩展点；只有**不可选**的载荷结构变化才提升本常量。
 inline constexpr std::uint8_t kProtocolVersion = 1;
 /// @brief 帧头 type 取值（本层语义）。
 enum class FrameType : std::uint8_t {

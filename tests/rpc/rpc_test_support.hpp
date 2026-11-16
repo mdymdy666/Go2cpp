@@ -183,6 +183,21 @@ struct BigRequest {
     std::uint8_t fill = 0;
 };
 
+/// @brief Nested inner message: integer limits + variable-length text.
+struct NestedInner {
+    std::int32_t small = 0;  ///< int32 limit value.
+    std::int64_t wide = 0;   ///< int64 limit value.
+    std::uint8_t byte = 0;   ///< Single unsigned byte.
+    std::string text;        ///< Variable-length text.
+};
+
+/// @brief Nested outer message: inner struct + blob + bool (field order/level).
+struct NestedOuter {
+    NestedInner inner;               ///< Nested inner struct.
+    std::vector<std::uint8_t> blob;  ///< Byte blob.
+    bool flag = false;               ///< Boolean flag.
+};
+
 }  // namespace rpctest
 
 // ---------------------------------------------------------------------------
@@ -283,6 +298,37 @@ struct FieldList<rpctest::BigRequest> {
         static const FieldDescriptor fields[] = {
             GO2CPP_REFLECT_FIELD(rpctest::BigRequest, size),
             GO2CPP_REFLECT_FIELD(rpctest::BigRequest, fill),
+        };
+        count = sizeof(fields) / sizeof(fields[0]);
+        return fields;
+    }
+};
+
+template <>
+struct FieldList<rpctest::NestedInner> {
+    static constexpr TypeId kId = 210;
+    static constexpr const char* kName = "rpc.NestedInner";
+    static const FieldDescriptor* Fields(std::size_t& count) {
+        static const FieldDescriptor fields[] = {
+            GO2CPP_REFLECT_FIELD(rpctest::NestedInner, small),
+            GO2CPP_REFLECT_FIELD(rpctest::NestedInner, wide),
+            GO2CPP_REFLECT_FIELD(rpctest::NestedInner, byte),
+            GO2CPP_REFLECT_FIELD(rpctest::NestedInner, text),
+        };
+        count = sizeof(fields) / sizeof(fields[0]);
+        return fields;
+    }
+};
+
+template <>
+struct FieldList<rpctest::NestedOuter> {
+    static constexpr TypeId kId = 211;
+    static constexpr const char* kName = "rpc.NestedOuter";
+    static const FieldDescriptor* Fields(std::size_t& count) {
+        static const FieldDescriptor fields[] = {
+            GO2CPP_REFLECT_FIELD(rpctest::NestedOuter, inner),
+            GO2CPP_REFLECT_FIELD(rpctest::NestedOuter, blob),
+            GO2CPP_REFLECT_FIELD(rpctest::NestedOuter, flag),
         };
         count = sizeof(fields) / sizeof(fields[0]);
         return fields;

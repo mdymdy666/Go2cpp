@@ -20,6 +20,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -350,6 +352,156 @@ void TestProtocolRoundTrip() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Trace context: the optional v1 flags tail (trace does not bump the version)
+// ---------------------------------------------------------------------------
+
+void TestTraceContext() {
+    Announce("protocol: trace context round-trip (flags bit1)");
+    // Version alignment: the trace tail is a v1 flags extension point.
+    RPC_CHECK_EQ(static_cast<unsigned>(rpc::kProtocolVersion), 1u);
+    const distributed::TraceContext source = distributed::TraceContext::CreateRoot();
+    RPC_CHECK(source.IsValid());
+
+    reflect::Buffer args;
+    UserId id;
+    id.id = 31;
+    RPC_CHECK(reflect::Serialize(id, args));
+    std::vector<std::uint8_t> payload;
+    RPC_CHECK(rpc::EncodeRequest(payload, 77, "User.Get", args, source));
+    std::vector<std::uint8_t> plain;
+    RPC_CHECK(rpc::EncodeRequest(plain, 77, "User.Get", args));
+    // With trace: exactly 32 more bytes (4 segments * 8 bytes big-endian).
+    RPC_CHECK_EQ(payload.size(), plain.size() + static_cast<std::size_t>(32));
+
+    rpc::RequestMessage message;
+    std::string error;
+    RPC_CHECK(rpc::DecodeRequest(MakeFrame(rpc::FrameType::kRequest, payload, rpc::kFlagTrace),
+                                 &message, &error));
+    RPC_CHECK(message.has_trace);
+    RPC_CHECK(message.trace.IsValid());
+    RPC_CHECK_EQ(message.trace.trace.high(), source.trace.high());
+    RPC_CHECK_EQ(message.trace.trace.low(), source.trace.low());
+    RPC_CHECK_EQ(message.trace.span.value(), source.span.value());
+    RPC_CHECK_EQ(message.trace.parent.value(), source.parent.value());
+    RPC_CHECK_EQ(message.args.size(), args.size());
+    RPC_CHECK(std::memcmp(message.args.data().data(), args.data().data(), args.size()) == 0);
+
+    // Without the flag the old encoding (no tail) must still decode, and no trace
+    // value may leak from a previous decode.
+    rpc::RequestMessage plain_message;
+    plain_message.has_trace = true;
+    RPC_CHECK(rpc::DecodeRequest(MakeFrame(rpc::FrameType::kRequest, plain), &plain_message,
+                                 &error));
+    RPC_CHECK(!plain_message.has_trace);
+    RPC_CHECK(!plain_message.trace.IsValid());
+
+    // Flag set but 32 bytes missing: fail closed, never treat trace bytes as args.
+    std::vector<std::uint8_t> truncated = payload;
+    truncated.resize(payload.size() - 1);
+    rpc::RequestMessage bad_message;
+    RPC_CHECK(!rpc::DecodeRequest(
+        MakeFrame(rpc::FrameType::kRequest, truncated, rpc::kFlagTrace), &bad_message, &error));
+    RPC_CHECK(!error.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Args mapping: empty / large / nested (length prefixes and field order kept)
+// ---------------------------------------------------------------------------
+
+void TestArgumentMapping() {
+    Announce("protocol: args mapping (empty/large/nested)");
+    // 1) Empty args: the length field is 0 and no byte is consumed.
+    {
+        std::vector<std::uint8_t> payload;
+        RPC_CHECK(rpc::EncodeRequest(payload, 1, "User.Snapshot", reflect::Buffer{}));
+        rpc::RequestMessage message;
+        std::string error;
+        RPC_CHECK(rpc::DecodeRequest(MakeFrame(rpc::FrameType::kRequest, payload), &message,
+                                     &error));
+        RPC_CHECK_EQ(message.args.size(), static_cast<std::size_t>(0));
+        RPC_CHECK_EQ(message.args.Remaining(), static_cast<std::size_t>(0));
+        RPC_CHECK_EQ(message.args.ReadPosition(), static_cast<std::size_t>(0));
+    }
+
+    // 2) Large args: 1 MiB blob; both the length prefix and payload must survive.
+    {
+        const std::size_t blob_size = 1024 * 1024;
+        std::vector<std::uint8_t> blob(blob_size);
+        for (std::size_t index = 0; index < blob_size; ++index) {
+            blob[index] = static_cast<std::uint8_t>(index * 31u + 7u);
+        }
+        reflect::Buffer args;
+        RPC_CHECK(args.PutVarint(static_cast<std::uint64_t>(blob_size)));
+        RPC_CHECK(args.PutBytes(blob.data(), blob.size()));
+        std::vector<std::uint8_t> payload;
+        RPC_CHECK(rpc::EncodeRequest(payload, 2, "User.EchoBytes", args));
+        rpc::RequestMessage message;
+        std::string error;
+        RPC_CHECK(rpc::DecodeRequest(MakeFrame(rpc::FrameType::kRequest, payload), &message,
+                                     &error));
+        RPC_CHECK_EQ(message.args.size(), args.size());
+        RPC_CHECK(std::memcmp(message.args.data().data(), args.data().data(), args.size()) == 0);
+        std::uint64_t length = 0;
+        RPC_CHECK(message.args.GetVarint(length));
+        RPC_CHECK_EQ(length, static_cast<std::uint64_t>(blob_size));
+        RPC_CHECK_EQ(message.args.Remaining(), blob_size);
+    }
+
+    // 3) Nested type: two args decoded in order, field by field.
+    {
+        NestedOuter outer;
+        outer.inner.small = std::numeric_limits<std::int32_t>::max();
+        outer.inner.wide = std::numeric_limits<std::int64_t>::min();
+        outer.inner.byte = 255;
+        outer.inner.text = "nested-args";
+        outer.blob = {0, 1, 127, 128, 255};
+        outer.flag = true;
+        reflect::Buffer args;
+        PackArg(args, outer);
+        PackArg(args, static_cast<std::int64_t>(-1));
+        std::vector<std::uint8_t> payload;
+        RPC_CHECK(rpc::EncodeRequest(payload, 3, "Nested.Echo", args));
+        rpc::RequestMessage message;
+        std::string error;
+        RPC_CHECK(rpc::DecodeRequest(MakeFrame(rpc::FrameType::kRequest, payload), &message,
+                                     &error));
+        RPC_CHECK_EQ(message.args.size(), args.size());
+        RPC_CHECK(std::memcmp(message.args.data().data(), args.data().data(), args.size()) == 0);
+
+        std::uint64_t first_length = 0;
+        RPC_CHECK(message.args.GetVarint(first_length));
+        RPC_CHECK(first_length > 0);
+        RPC_CHECK(first_length <= message.args.Remaining());
+        reflect::Buffer first;
+        RPC_CHECK(first.PutBytes(message.args.Cursor(),
+                                 static_cast<std::size_t>(first_length)));
+        NestedOuter decoded;
+        RPC_CHECK(reflect::Deserialize(first, decoded));
+        RPC_CHECK_EQ(first.Remaining(), static_cast<std::size_t>(0));
+        RPC_CHECK_EQ(decoded.inner.small, outer.inner.small);
+        RPC_CHECK_EQ(decoded.inner.wide, outer.inner.wide);
+        RPC_CHECK_EQ(static_cast<unsigned>(decoded.inner.byte),
+                     static_cast<unsigned>(outer.inner.byte));
+        RPC_CHECK_EQ(decoded.inner.text, outer.inner.text);
+        RPC_CHECK(decoded.blob == outer.blob);
+        RPC_CHECK(decoded.flag);
+        RPC_CHECK(message.args.Skip(static_cast<std::size_t>(first_length)));
+
+        std::uint64_t second_length = 0;
+        RPC_CHECK(message.args.GetVarint(second_length));
+        reflect::Buffer second;
+        RPC_CHECK(second.PutBytes(message.args.Cursor(),
+                                  static_cast<std::size_t>(second_length)));
+        std::int64_t decoded_number = 0;
+        RPC_CHECK(reflect::Deserialize(second, decoded_number));
+        RPC_CHECK_EQ(decoded_number, static_cast<std::int64_t>(-1));
+        RPC_CHECK_EQ(second.Remaining(), static_cast<std::size_t>(0));
+        RPC_CHECK(message.args.Skip(static_cast<std::size_t>(second_length)));
+        RPC_CHECK_EQ(message.args.Remaining(), static_cast<std::size_t>(0));
+    }
+}
+
 void TestProtocolRejects() {
     Announce("protocol: malformed inputs rejected");
 
@@ -482,6 +634,8 @@ int main() {
     TestRegistry();
     TestBinder();
     TestProtocolRoundTrip();
+    TestTraceContext();
+    TestArgumentMapping();
     TestProtocolRejects();
     TestProtocolFuzz();
     BenchmarkProtocol(EnvInt("RPC_PROTOCOL_ITERS", 1000000));
