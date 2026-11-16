@@ -22,6 +22,7 @@
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2180,9 +2181,60 @@ namespace {
 std::atomic<ResourceReplaySink> g_resource_replay_sink{nullptr};
 std::atomic<void*> g_resource_replay_user{nullptr};
 std::mutex g_resource_replay_mutex;
+/// 在途回调计数：`SetResourceReplaySink(nullptr, ...)` 清空 sink 后等待它
+/// 归零才返回，保证 `Recorder` 析构后不会再有回调进入（P2-09 #2）。
+/// 计数窗口只覆盖「复核 sink -> 调用回调」，不含写事件环，避免把落盘/回环
+/// 耗时算进卸载等待。
+std::atomic<std::uint32_t> g_resource_replay_inflight{0};
+std::mutex g_resource_replay_inflight_mutex;
+std::condition_variable g_resource_replay_inflight_cv;
 /// 录制构建中把「录制文件写入」与「事件环写入」串行化：两路必须同序，
 /// 否则 `--view history`（事件环）无法与回放序列逐条对照。
 std::mutex g_resource_record_mutex;
+
+/// 在途回调守卫：构造时登记，析构时注销；`Leave()` 可提前注销。
+///
+/// 为什么需要它：事件线程读到非空 sink 后、真正调用回调前存在一个窗口；
+/// 卸载方若在这个窗口里清空 sink 并直接返回，`Recorder` 已析构而回调仍会
+/// 进入（use-after-free）。守卫让「已经决定调用」的线程在卸载方等待的计数
+/// 里可见，卸载方等计数归零再返回，保证析构返回后没有回调再进入。
+class ReplayInflightGuard {
+public:
+    ReplayInflightGuard() noexcept {
+        g_resource_replay_inflight.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    ~ReplayInflightGuard() { Leave(); }
+
+    ReplayInflightGuard(const ReplayInflightGuard&) = delete;
+    ReplayInflightGuard& operator=(const ReplayInflightGuard&) = delete;
+
+    /// 注销（幂等）。最后一个回调退出时唤醒等待中的卸载方。
+    void Leave() noexcept {
+        if (left_) {
+            return;
+        }
+        left_ = true;
+        if (g_resource_replay_inflight.fetch_sub(
+                1, std::memory_order_acq_rel) == 1) {
+            // 减到 0 后必须持锁 notify，否则等待方可能错过这次唤醒。
+            std::lock_guard<std::mutex> lock(g_resource_replay_inflight_mutex);
+            g_resource_replay_inflight_cv.notify_all();
+        }
+    }
+
+private:
+    bool left_{false};
+};
+
+/// 等待所有已登记的回调退出（仅卸载方调用，调用时持有
+/// `g_resource_replay_mutex`）。
+void WaitResourceReplayDrained() noexcept {
+    std::unique_lock<std::mutex> lock(g_resource_replay_inflight_mutex);
+    g_resource_replay_inflight_cv.wait(lock, []() noexcept {
+        return g_resource_replay_inflight.load(std::memory_order_acquire) == 0;
+    });
+}
 
 }  // namespace
 
@@ -2193,8 +2245,12 @@ bool ReplayRecordingActive() noexcept {
 void SetResourceReplaySink(ResourceReplaySink sink, void* user) noexcept {
     std::lock_guard<std::mutex> lock(g_resource_replay_mutex);
     if (sink == nullptr) {
-        // 先撤 sink 再清 user：并发读端只要拿到非空 sink，user 一定有效。
+        // P2-09 #2：先清 sink 阻止新回调进入，再等在途回调退出，最后清 user。
+        // 顺序不能反：若先清 user，已进入分发路径的线程会拿到悬空 user
+        // （Recorder 此时可能已被析构）；只有等在途计数归零后，旧 user 才
+        // 保证不再被任何回调读取。返回后不会再有回调进入。
         g_resource_replay_sink.store(nullptr, std::memory_order_release);
+        WaitResourceReplayDrained();
         g_resource_replay_user.store(nullptr, std::memory_order_relaxed);
         return;
     }
@@ -2270,12 +2326,25 @@ void RecordResourceEvent(const ResourceEventRecord& event) noexcept {
     ResourceReplaySink sink =
         g_resource_replay_sink.load(std::memory_order_acquire);
     if (sink != nullptr) {
-        // 文件与事件环在同一临界区写入：两个并发原语事件在两路里的相对
-        // 顺序一致，`--view history` 与回放序列才能逐条比较。
-        std::lock_guard<std::mutex> lock(g_resource_record_mutex);
-        sink(g_resource_replay_user.load(std::memory_order_relaxed), event);
-        write_ring();
-        return;
+        // P2-09 #2：先登记在途再复核 sink。卸载方清空 sink 后等待计数归零；
+        // 这里二次读到空说明卸载已开始，直接写环退出。二次读到非空时，user
+        // 在 `inflight.Leave()` 之前不会被卸载方清空，因此回调拿到的 user
+        // 一定仍有效（见 SetResourceReplaySink）。
+        ReplayInflightGuard inflight;
+        sink = g_resource_replay_sink.load(std::memory_order_acquire);
+        if (sink != nullptr) {
+            void* user =
+                g_resource_replay_user.load(std::memory_order_relaxed);
+            // 文件与事件环在同一临界区写入：两个并发原语事件在两路里的相对
+            // 顺序一致，`--view history` 与回放序列才能逐条比较。
+            std::lock_guard<std::mutex> lock(g_resource_record_mutex);
+            sink(user, event);
+            // 回调已返回即可退出在途窗口：写事件环不再读 sink/user，但仍在
+            // 同一临界区内与回调保持同序。
+            inflight.Leave();
+            write_ring();
+            return;
+        }
     }
     write_ring();
 #else

@@ -413,6 +413,10 @@ using ResourceReplaySink = void (*)(void* user,
  * @note 线程安全。未安装时 `RecordResourceEvent` 只有一次 acquire 读。
  *       `tools/replay` 的 `Recorder` 在构造时安装、析构时卸载；同一进程
  *       同一时刻只支持一个录制器（重复安装以后者为准）。
+ * @warning 卸载（`sink == nullptr`）会**阻塞等待所有在途回调返回**，返回后
+ *       保证不会再有回调进入，调用方可安全析构 `user` 指向的对象（例如
+ *       `replay::Recorder`）。因此**不得在回调内部卸载自身**（会等待自己
+ *       而阻塞）；录制器析构不在回调路径上，正常使用不受影响。
  */
 void SetResourceReplaySink(ResourceReplaySink sink, void* user) noexcept;
 
