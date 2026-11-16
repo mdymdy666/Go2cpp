@@ -172,3 +172,19 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\win_round18d_keep.py   # platform 修�
 | P2-17 | kv/bento/logging 明细 | 🟡 kv 6 条已核实并修 #1（槽位复用 `727ff63`）；bento/logging 待复审 |
 
 **停止条件复核（更新）**：A3 15/15 ✅、P1 ✅、Windows 有效 121/121 ✅；P2 **10 条关闭 / 3 条部分 / 1 条进行中**——仍未清零，继续推进。
+
+## 11. P2 状态再更新（2026-11-16 晚）
+
+| # | 状态 |
+|---|---|
+| P2-05 | ✅ 关闭（Pong 只完成 Ping；trace 不升版本；args 边界测试） |
+| P2-06 | ✅ 关闭（Host 502 / raw 空闲超时 / 异步控制帧 / StreamId / Host 404） |
+| P2-08 | ✅ 关闭（WAL 回滚 / owner 进程唯一 / 注册回滚 / Renew transient） |
+| P2-09 | 🟡 **仅剩 #2**（replay sink 卸载 UAF，修复中）；Windows rename / EventRing / signal dump / RunDumpCli 已修；P3×4 记录未修 |
+| P2-13 | ✅ 关闭 |
+| P2-15 | ✅ 关闭（有条件）：Stop join SSE fiber 根因 + stop-context 修复；Windows 修复后 16/16 |
+| P2-16 | ✅ 关闭（覆盖率重扫 61.38%） |
+| P2-17 | ✅ 关闭（kv/bento/logging 明细补齐；kv #1 已修） |
+
+**停止条件复核**：A3 15/15 ✅、P1 ✅、Windows 有效 121/121 ✅、F7 报告 ✅；
+**P2 仅 P2-09 #2 未修**（其余 16 条全部关闭或有明确记录）——待 #2 落地后即满足「P2 清零」。
