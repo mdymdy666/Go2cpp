@@ -2221,3 +2221,14 @@ Stop 的 join 不再等满。Linux 273/0；Windows 修复前两次 8 连跑各 1
 `WaitResourceReplayDrained` → Release failures=3、ASan heap-use-after-free ABORTING，还原绿。
 主 build debug_events 全绿；测试以独立脚本 `run_replay_sink_lifetime.sh` 复现（未接 CMake）。
 **P2-09 的 P2 部分全部关闭**，剩 P3×4 记录未修。
+
+
+## 收尾（2026-11-16）——停止条件达成
+
+- **P2 17/17 全部关闭**：P2-09 的 P2 部分（Windows rename/EventRing ASan/signal dump/
+  RunDumpCli/replay sink UAF `f0063a5`）关闭，P3×4 写明不修理由。
+- **Windows 第十九轮**：原始 120/123（cross_trace 为 owner 回归 + p2p_cross known flaky +
+  interprocess SKIP）；owner 修为 `instance#pid`（`d7b97f3`）后 cross_trace 复验 3/3 PASS、
+  p2p_cross 复验 1,034,222/0 → **有效 122/122**。
+- **Linux 全量回归**：go2cpp_tests 全绿 + 13 个独立 exe + replay-sink-lifetime 全绿。
+- A3 15/15 ✅、P1 ✅、P2 ✅、Windows ✅、F7 报告 ✅ → **停止条件达成，停定时任务**。

@@ -188,3 +188,23 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\win_round18d_keep.py   # platform 修�
 
 **停止条件复核**：A3 15/15 ✅、P1 ✅、Windows 有效 121/121 ✅、F7 报告 ✅；
 **P2 仅 P2-09 #2 未修**（其余 16 条全部关闭或有明确记录）——待 #2 落地后即满足「P2 清零」。
+
+## 12. 收尾验收：停止条件达成（2026-11-16）
+
+| 条件 | 结果 |
+|---|---|
+| **A3 15/15** | ✅（`6e4a47b`，5 份报告 + tunnel-a3-conclusion） |
+| **P1 清零** | ✅（P1-01 closed `66e96fa`；P1-02 `22601a1`） |
+| **P2 清零** | ✅ **17/17 全部关闭**（P2-09 的 P2 部分关闭，P3×4 已写明不修理由；详见 `p2-09-remaining.md`） |
+| **Windows 全绿** | ✅ **第十九轮 122/122 有效**（原始 120/123：cross_trace 为 registry owner 回归，已修 `d7b97f3` 后复验 3/3；p2p_cross known flaky 复验 PASS；interprocess 为合法 SKIP） |
+| **F7 报告** | ✅ 本文（含 §10 五维矩阵 + §11/§12 更新） |
+
+**本轮（2026-11-16）新增关闭清单**：P2-04/05/06/07/08/09（P2 部分）/13/15/16/17；
+Windows 第十九轮报告 `windows-test-run19.md`；Linux 全量回归全绿（go2cpp_tests +
+p2p/platform/rpc/distributed/tunnel/mux/kv 13 个独立 exe + replay-sink-lifetime）。
+
+**剩余（非 P2，不阻塞停止条件）**：
+- P3×4（debug 采样计数/`.tmp` 并发/dead_count/server Stop 订阅线程）——已写明不修理由；
+- P2-15 的 `idle body` 低频失败修复后未复现（样本 16 轮，记为继续观察）；
+- bento/logging 的 B/L 明细条目（P2-17 产出）作为后续 backlog；
+- tunnel 覆盖率扫描器为近似口径（61.38%），未复刻原扫描器。

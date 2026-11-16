@@ -542,3 +542,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.25 P2-09 P2 部分关闭（2026-11-16）
 
 - replay sink 卸载等待在途（f0063a5）；Release/ASan 绿，变异 UAF ABORTING；P3×4 记录未修。
+
+### 16.26 停止条件达成（2026-11-16）
+
+- P2 17/17 关闭；Windows 第十九轮有效 122/122（owner 回归 d7b97f3 修复后复验）；Linux 全量回归全绿；F7 报告定稿。
