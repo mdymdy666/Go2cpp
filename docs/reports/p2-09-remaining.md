@@ -48,3 +48,35 @@
 follow 静默 → 红（`:397-401`）；四者还原后绿。
 **未测出**：去掉 4 处互斥锁的并发变异连跑 5 次仍绿（Release 无 TSAN，数据竞争概率性，
 未能构造确定性红线）——如实记录。
+
+## #2 修复完成（`f0063a5`，2026-11-16）
+
+**改动**：`src/debug/debug_event_ring.cpp` 卸载路径改为「store sink → 等在途计数归零 →
+清 user」；派发先登记在途再二次复核 sink（RAII guard 保活）；`debug_resources.hpp` 仅
+加 `@warning` 注释（API 不变）。新增 `tests/debug/test_replay_sink_lifetime.cpp` 与
+`tests/debug/run_replay_sink_lifetime.sh`（纯 ASCII）。
+
+**测试**（两构建各重复 2 次全绿）：
+- Release（g++ -O2 -g，3.2s）：failures=0 callbacks=5425；
+- ASan（-O1 -g -fsanitize=address，10.4s）：failures=0 callbacks=17632；
+- 主 build 复核：`GO2CPP_TEST_FILTER=debug_events` all checks passed；脚本 release
+  实跑 failures=0 callbacks=4363。
+
+**变异**：注释掉 `WaitResourceReplayDrained` → Release exit=1 failures=3；ASan
+`heap-use-after-free`（`FakeRecorder::OnEvent` 读已释放 magic）ABORTING；还原后两构建
+均 exit=0。ASan 输出的 UAF 栈证明测试能抓到真实缺陷。
+
+**额外**：REPLAY-only（`-DGO2CPP_REPLAY=1`，无 DEBUG_DUMP）编译运行 exit=0。
+**未做**：该测试未接入 CMake 工程（独立脚本 `run_replay_sink_lifetime.sh`），主 build
+的 `go2cpp_tests` 不包含它——CI 需手动跑脚本（记录）。
+
+## P2-09 最终状态：**P2 部分全部关闭**
+
+| 条目 | 状态 |
+|---|---|
+| Windows rename | ✅ `0fa2b77` |
+| EventRing shared ownership | ✅ `59348f3`/`9ae5531`（ASan 验证） |
+| #1 RunDumpCli 语义 | ✅ `0a6f25f` |
+| #3 signal dump 锁/回滚 | ✅ `0a6f25f` |
+| **#2 replay sink 卸载 UAF** | ✅ `f0063a5`（ASan UAF 变异证据） |
+| P3×4（采样计数、`.tmp` 并发、dead_count、server Stop 订阅线程） | ⬜ 记录未修（P3，非阻塞） |

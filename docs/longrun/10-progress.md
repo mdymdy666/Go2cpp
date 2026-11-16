@@ -2215,3 +2215,9 @@ ICMP 来源、B-03 hello 最后一轮判死、B-04 SACK 占窗、B-05 Start/Stop
 Stop 的 join 不再等满。Linux 273/0；Windows 修复前两次 8 连跑各 1 HANG，修复后**连续
 16/16 通过**（`stop begin/done` 成对）。`idle body` 失败修复前 2 次、修复后 0 次，
 样本有限，记为继续观察。
+
+**P2-09 #2 已修（续，`f0063a5`）**：卸载 replay sink 改为「store→等在途归零→清 user」，
+派发登记在途 + 二次复核 + RAII 保活；Release/ASan 两构建测试各重复 2 次全绿；变异注释
+`WaitResourceReplayDrained` → Release failures=3、ASan heap-use-after-free ABORTING，还原绿。
+主 build debug_events 全绿；测试以独立脚本 `run_replay_sink_lifetime.sh` 复现（未接 CMake）。
+**P2-09 的 P2 部分全部关闭**，剩 P3×4 记录未修。
