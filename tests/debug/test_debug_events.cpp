@@ -65,13 +65,21 @@ void run_debug_events_tests() {
                 snapshots.fetch_add(1, std::memory_order_relaxed);
             }
         });
-        for (int round = 0; round < 40; ++round) {
-            std::thread worker([] {
-                for (int i = 0; i < 200; ++i) {
-                    EventRing::Record(SchedEventCode::kUnknown, 1, 0);
-                }
-            });
-            worker.join();
+        for (int round = 0; round < 60; ++round) {
+            std::vector<std::thread> workers;
+            workers.reserve(8);
+            for (int index = 0; index < 8; ++index) {
+                workers.emplace_back([] {
+                    for (int i = 0; i < 50; ++i) {
+                        EventRing::Record(SchedEventCode::kUnknown, 1, 0);
+                    }
+                    // 拉长 ring 存活时间，放大 reader 与线程退出的交叠窗口。
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                });
+            }
+            for (std::thread& worker : workers) {
+                worker.join();
+            }
         }
         stop.store(true, std::memory_order_release);
         if (reader.joinable()) {

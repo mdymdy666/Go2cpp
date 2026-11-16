@@ -945,7 +945,7 @@ void EventRing::RecordTimer(SchedEventCode code, std::uint64_t timer_id,
             .fetch_add(1, std::memory_order_relaxed);
     }
     // timer 事件走普通区：10k 级 arm 压测不应挤掉关键区里的 wake 线索。
-    WriteSlot(t_ring.normal, record, kNormalSlots);
+    WriteSlot(t_ring->normal, record, kNormalSlots);
 #else
     (void)code;
     (void)timer_id;
@@ -1202,11 +1202,16 @@ std::vector<EventRecord> EventRing::ReadSince(std::uint64_t ts_cursor_ns,
 void EventRing::Reset() noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     Table& table = GetTable();
-    for (auto& slot : table.rings) {
-        ThreadRing* ring = slot.load(std::memory_order_acquire);
-        if (ring == nullptr) {
-            continue;
+    std::vector<std::shared_ptr<ThreadRing>> rings;
+    {
+        std::lock_guard<std::mutex> lock(table.rings_mutex);
+        for (auto& slot : table.rings) {
+            if (slot) {
+                rings.push_back(slot);
+            }
         }
+    }
+    for (const auto& ring : rings) {
         ring->normal.head.store(0, std::memory_order_release);
         ring->critical.head.store(0, std::memory_order_release);
         for (auto& record : ring->normal.slots) {
@@ -2258,7 +2263,7 @@ void RecordResourceEvent(const ResourceEventRecord& event) noexcept {
         // 与 unlock(wake) 冲掉，造成「有 wake 无 lock」的假配对失败。
         // 资源事件本身已按 1/8 采样，与 wake 系列共享保留窗口符合
         // 「异常/交接分支优先保留」的设计目标。
-        WriteSlot(t_ring.critical, record, kCriticalSlots);
+        WriteSlot(t_ring->critical, record, kCriticalSlots);
 #endif
     };
     // 回放录制：先转发再写环（录制顺序更接近决定点；栈捕获较慢，放在后面）。
