@@ -10,6 +10,9 @@
  *   场景 5 端到端：解析 -> RunDump -> 文件内容可读且含关键字段
  *   压测   10000 次参数解析
  *   随机   随机选项组合解析，valid 与 error 互斥
+ *   scenario 6 `dump events` without a collector fails loudly in RunDumpCli
+ *   scenario 7 `dump events --follow --output=<file>` writes the file
+ *   scenario 8 `dump scheduler --follow` reports "unsupported", never silent
  */
 
 #include "../common/temp_dir.hpp"
@@ -18,6 +21,7 @@
 #include "go2cpp/scheduler.hpp"
 #include "test_support.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #if defined(_WIN32)
@@ -336,5 +340,64 @@ void run_debug_cli_tests() {
         GO2CPP_CHECK(Contains(note, "followed 1 batches"));
         GO2CPP_CHECK(collector.Pending() == 0);   // 跟随会消耗事件
         (void)fixture;
+    }
+
+    // scenario 6: `dump events` through the scheduler-only RunDumpCli overload must
+    // fail loudly instead of silently dumping the scheduler.
+    {
+        Fixture fixture(1);
+        const char* argv_events[] = {"go2cpp", "dump", "events", "--format=json"};
+        std::string error;
+        GO2CPP_CHECK(RunDumpCli(4, argv_events, *fixture.scheduler, &error) == 1);
+        GO2CPP_CHECK(Contains(error, "DebugEventCollector"));
+        // The scheduler-only overload still handles `dump scheduler`.
+        const char* argv_sched[] = {"go2cpp", "dump", "scheduler", "--format=text"};
+        GO2CPP_CHECK(RunDumpCli(4, argv_sched, *fixture.scheduler, &error) == 0);
+    }
+
+    // scenario 7: `dump events --follow --output=<file>` must write the followed
+    // events to that file (the old code ignored --output and wrote to stdout).
+    {
+        Fixture fixture(1);
+        DebugEventCollector collector(64);
+        for (int i = 0; i < 2; ++i) {
+            SchedulerEvent event;
+            event.type = SchedulerEventType::kTaskCompleted;
+            event.task_id = static_cast<GId>(i + 1);
+            event.machine_id = 1;
+            event.timestamp = std::chrono::steady_clock::now();
+            collector.OnEvent(event);
+        }
+        const std::string path = TempPath("follow_output");
+        std::remove(path.c_str());
+        const std::string output_arg = "--output=" + path;
+        const char* argv_follow[] = {"go2cpp", "dump", "events", "--follow=1",
+                                     "--follow-interval=0", "--follow-timeout=200",
+                                     output_arg.c_str()};
+        std::string error;
+        GO2CPP_CHECK(RunDumpCli(7, argv_follow, *fixture.scheduler, collector, &error) == 0);
+        GO2CPP_CHECK(error.empty());
+        GO2CPP_CHECK(FileExists(path));
+        const std::string output = ReadFile(path);
+        GO2CPP_CHECK(Contains(output, "\"task_id\": 1"));
+        GO2CPP_CHECK(Contains(output, "\"task_id\": 2"));
+        GO2CPP_CHECK(static_cast<int>(std::count(output.begin(), output.end(), '\n')) == 2);
+        GO2CPP_CHECK(collector.Pending() == 0);   // follow consumes events
+        std::remove(path.c_str());
+    }
+
+    // scenario 8: `dump scheduler --follow` must report "unsupported" explicitly.
+    {
+        Fixture fixture(1);
+        const auto command = ParseDumpCommand({"dump", "scheduler", "--follow=1",
+                                               "--follow-timeout=10"});
+        GO2CPP_CHECK(command.valid);
+        std::string error;
+        std::string text;
+        GO2CPP_CHECK(!RunDump(command, *fixture.scheduler, &text, &error));
+        GO2CPP_CHECK(Contains(error, "--follow"));
+        const char* argv_sched_follow[] = {"go2cpp", "dump", "scheduler", "--follow=1"};
+        GO2CPP_CHECK(RunDumpCli(4, argv_sched_follow, *fixture.scheduler, &error) == 2);
+        GO2CPP_CHECK(Contains(error, "--follow"));
     }
 }

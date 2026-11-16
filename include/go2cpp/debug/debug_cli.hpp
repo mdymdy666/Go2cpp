@@ -39,6 +39,9 @@
  *
  * `--follow-timeout` 默认 1000ms，避免空进程永不退出；`append=true` 时
  * 退化为直接追加、不保证原子；未知目标/选项一律解析失败，不会静默降级。
+ * `dump events --follow` 支持 `--output`（写指定文件，缺省 stdout）；
+ * `dump scheduler` 不支持 `--follow`，返回明确错误而不是静默产出一次性快照；
+ * 没有 `DebugEventCollector` 的 `RunDumpCli` 对 `dump events` 明确报错。
  */
 
 #include "go2cpp/debug/debug_events.hpp"
@@ -324,7 +327,7 @@ inline bool WriteDumpFile(const std::string& path, const std::string& text,
  * ## 步骤
  * step1. 校验命令；
  * step2. 按格式序列化只读快照（`Peek` 不消耗事件）；
- * step3. `--follow` 时逐批输出每事件一行 JSON；
+ * step3. `--follow` 时逐批输出每事件一行 JSON（`--output` 指定文件，缺省 stdout）；
  * step4. 否则写 stdout 或文件。
  */
 inline bool RunEventsDump(const DumpCommand& command, DebugEventCollector& collector,
@@ -346,11 +349,23 @@ inline bool RunEventsDump(const DumpCommand& command, DebugEventCollector& colle
             text = collector.DumpText(command.options.event_limit);
             break;
     }
-    // step3: --follow 逐批写出（每事件一行 JSON），不走一次性写文件
+    // step3: --follow 逐批写出（每事件一行 JSON）；--output 指定文件时写文件，
+    // 否则写 stdout。不能忽略 output，否则 `--follow --output=f` 会假装成功。
     if (command.follow) {
+        const bool to_stdout = command.output.empty() || command.output == "-";
+        std::FILE* output_file = nullptr;
+        if (!to_stdout) {
+            output_file = std::fopen(command.output.c_str(), command.append ? "ab" : "wb");
+            if (output_file == nullptr) {
+                if (error) *error = "cannot open follow output: " + command.output;
+                return false;
+            }
+        }
+        bool write_failed = false;
         const std::size_t batches = FollowEvents(
             collector,
-            [](const std::vector<SchedulerEvent>& events) {
+            [to_stdout, output_file, &write_failed](const std::vector<SchedulerEvent>& events) {
+                std::FILE* target = to_stdout ? stdout : output_file;
                 for (const auto& event : events) {
                     std::string line = "{\"type\": \"";
                     line += EventTypeName(event.type);
@@ -366,12 +381,24 @@ inline bool RunEventsDump(const DumpCommand& command, DebugEventCollector& colle
                     line += std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                event.timestamp.time_since_epoch()).count());
                     line += "}\n";
-                    (void)std::fwrite(line.data(), 1, line.size(), stdout);
+                    if (std::fwrite(line.data(), 1, line.size(), target) != line.size()) {
+                        write_failed = true;
+                        return false;   // 让 FollowEvents 立即停止
+                    }
                 }
-                (void)std::fflush(stdout);
+                (void)std::fflush(target);
                 return true;
             },
             command.follow_interval, command.follow_batches, command.follow_timeout);
+        if (output_file != nullptr) {
+            (void)std::fclose(output_file);
+        }
+        if (write_failed) {
+            if (error) {
+                *error = "short write to " + (to_stdout ? std::string("stdout") : command.output);
+            }
+            return false;
+        }
         if (text_out != nullptr) {
             *text_out = "(followed " + std::to_string(batches) + " batches)";
         }
@@ -400,6 +427,12 @@ inline bool RunDump(const DumpCommand& command, Scheduler& scheduler,
         if (error) *error = command.error.empty() ? "invalid command" : command.error;
         return false;
     }
+    // dump scheduler 只做一次性快照，没有事件流可跟随；必须明确拒绝，
+    // 不能静默忽略 --follow 然后当成普通 dump 返回成功。
+    if (command.follow) {
+        if (error) *error = "dump scheduler does not support --follow (only dump events does)";
+        return false;
+    }
     DebugScheduler proxy(scheduler);
     const std::string text = proxy.Dump(command.format, command.options);
     if (text_out != nullptr) {
@@ -426,10 +459,10 @@ inline bool RunDump(const DumpCommand& command, Scheduler& scheduler,
     return RunDump(command, scheduler, text_out, error);
 }
 
-/// 便捷入口：直接吃 argc/argv。
-/// @return 0 表示成功；1 表示参数错误；2 表示写出失败。
-inline int RunDumpCli(int argc, const char* const* argv, Scheduler& scheduler,
-                      std::string* error) {
+/// 内部辅助：把 argc/argv 转成参数列表并解析；失败时返回 false 并填 `error`。
+/// @note 供 `RunDumpCli` 的两个重载复用；`argv[i] == nullptr` 视为参数错误。
+inline bool ParseDumpCliArgs(int argc, const char* const* argv, DumpCommand* command,
+                             std::string* error) {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) {
         // 防御：调用方把 argc 写得比实际数组长时，argv[i] 可能越界读到 nullptr，
@@ -437,17 +470,54 @@ inline int RunDumpCli(int argc, const char* const* argv, Scheduler& scheduler,
         // 这里遇到 nullptr 就停止解析，返回参数错误而不是崩溃。
         if (argv == nullptr || argv[i] == nullptr) {
             if (error) *error = "null argument in argv";
-            return 1;
+            return false;
         }
         args.emplace_back(argv[i]);
     }
-    const auto command = ParseDumpCommand(args);
-    if (!command.valid) {
-        if (error) *error = command.error;
+    *command = ParseDumpCommand(args);
+    if (!command->valid) {
+        if (error) *error = command->error;
+        return false;
+    }
+    return true;
+}
+
+/// 便捷入口：直接吃 argc/argv（只支持 `dump scheduler`）。
+/// @return 0 表示成功；1 表示参数错误或能力缺失；2 表示写出/语义失败。
+/// @note `dump events` 需要 `DebugEventCollector`；本重载没有采集器，因此
+///       **明确报错**（返回 1），绝不静默降级成 scheduler dump。要 dump events
+///       请用带 collector 的重载。
+inline int RunDumpCli(int argc, const char* const* argv, Scheduler& scheduler,
+                      std::string* error) {
+    DumpCommand command;
+    if (!ParseDumpCliArgs(argc, argv, &command, error)) {
+        return 1;
+    }
+    if (command.target == DumpTarget::kEvents) {
+        if (error) {
+            *error = "dump events needs a DebugEventCollector; use the RunDumpCli "
+                     "overload that takes one";
+        }
         return 1;
     }
     std::string local_error;
     if (!RunDump(command, scheduler, nullptr, &local_error)) {
+        if (error) *error = local_error;
+        return 2;
+    }
+    return 0;
+}
+
+/// 便捷入口：直接吃 argc/argv，支持 `dump scheduler` 与 `dump events`。
+/// @return 0 表示成功；1 表示参数错误；2 表示写出/语义失败。
+inline int RunDumpCli(int argc, const char* const* argv, Scheduler& scheduler,
+                      DebugEventCollector& collector, std::string* error) {
+    DumpCommand command;
+    if (!ParseDumpCliArgs(argc, argv, &command, error)) {
+        return 1;
+    }
+    std::string local_error;
+    if (!RunDump(command, scheduler, collector, nullptr, &local_error)) {
         if (error) *error = local_error;
         return 2;
     }

@@ -10,18 +10,22 @@
  *   场景 5 Uninstall 后信号不再被接管（Pending 清零、PollOnce 报错）
  *   压测   1000 次 PollOnce（无请求时）应快速返回
  *   随机   随机信号次数，校验文件数与 dump 计数一致
+ *   scenario 6 failed Install rolls back `installed` (Pending is not consumed)
+ *   scenario 7 concurrent Install/PollOnce stress without crash or hang
  */
 
 #include "go2cpp/debug.hpp"
 #include "go2cpp/scheduler.hpp"
 #include "test_support.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -34,6 +38,15 @@ using go2cpp::Scheduler;
 using go2cpp::SchedulerConfig;
 using go2cpp::debug::DebugEventCollector;
 using go2cpp::debug::DebugSignalDumper;
+
+#if defined(__unix__) || defined(__APPLE__)
+// Test double: a signal installer that always fails. The production failure
+// branch (std::signal returning SIG_ERR) is hard to trigger for SIGUSR1, so the
+// rollback path is exercised through this injected installer.
+void (*FailSignalInstall(int, void (*)(int)))(int) {
+    return SIG_ERR;
+}
+#endif
 
 bool FileExists(const std::string& path) {
     std::ifstream in(path);
@@ -222,6 +235,64 @@ void run_debug_signal_dump_tests() {
             ok = ok && (DebugSignalDumper::DumpCount() == before + produced);
         }
         GO2CPP_CHECK(ok);
+        DebugSignalDumper::Uninstall();
+    }
+
+    // scenario 6: a failed Install must roll back `installed`. A rolled-back
+    // install makes PollOnce refuse *without consuming* the pending request; a
+    // phantom install would consume it (the old non-POSIX branch left it true).
+    {
+        Fixture fixture(1);
+        std::string error;
+        GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        DebugSignalDumper::SetSignalInstallerForTest(&FailSignalInstall);
+        GO2CPP_CHECK(!DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        GO2CPP_CHECK(!error.empty());
+        // The handler from the first install is still active, so raise() leaves a
+        // pending request.
+        GO2CPP_CHECK(std::raise(sig) == 0);
+        GO2CPP_CHECK(DebugSignalDumper::Pending());
+        std::string poll_error;
+        GO2CPP_CHECK(DebugSignalDumper::PollOnce(nullptr, &poll_error) == 0);
+        GO2CPP_CHECK(!poll_error.empty());
+        GO2CPP_CHECK(DebugSignalDumper::Pending());
+        DebugSignalDumper::SetSignalInstallerForTest(nullptr);
+        DebugSignalDumper::Uninstall();
+        // Restoring the real installer must make Install work again.
+        GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        DebugSignalDumper::Uninstall();
+    }
+
+    // scenario 7: concurrent Install (rebinding `output_dir` to a long value) and
+    // PollOnce must not crash or hang. Both directories are missing on purpose so
+    // every dump fails cleanly instead of filling /tmp with files.
+    {
+        Fixture fixture(1);
+        std::string error;
+        GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        const std::string short_dir = "/tmp/go2cpp-signal-race-missing";
+        const std::string long_dir =
+            "/tmp/go2cpp-signal-race-missing-" + std::string(512, 'x');
+        std::atomic<bool> stop{false};
+        std::atomic<long> polls{0};
+        std::thread poller([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                GO2CPP_CHECK(std::raise(sig) == 0);
+                (void)DebugSignalDumper::PollOnce();
+                polls.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        for (int i = 0; i < 800; ++i) {
+            const std::string dir = (i % 2 == 0) ? short_dir : long_dir;
+            GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, dir, &error));
+            // Give the poller a chance to run even on very fast hosts.
+            if (i % 100 == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        stop.store(true, std::memory_order_release);
+        poller.join();
+        GO2CPP_CHECK(polls.load() > 0);
         DebugSignalDumper::Uninstall();
     }
 #endif

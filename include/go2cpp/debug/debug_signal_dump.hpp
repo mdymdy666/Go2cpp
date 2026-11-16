@@ -45,6 +45,9 @@
  *
  * 未 `Install` 时 `SIGUSR1` 走内核默认动作（终止进程）；处理器内只做一次
  * 原子置位，绝不能在信号上下文里 dump；`Install` 重复调用会替换绑定。
+ * `scheduler`/`collector`/`output_dir` 由 `State::mutex` 保护，允许别的线程
+ * 并发 `PollOnce`；`Install` 失败（含非 POSIX 平台）会回滚 `installed`，
+ * 不会留下「看起来已安装」的假状态。
  */
 
 #include "go2cpp/debug/debug_cli.hpp"
@@ -55,6 +58,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -91,6 +95,11 @@ public:
     /// dump 输出文件名的前缀。
     static constexpr const char* kFileNamePrefix = "go2cpp-signal-dump-";
 
+    /// 信号处理函数指针类型（与 `std::signal` 的第二个参数一致）。
+    using SignalHandler = void (*)(int);
+    /// 信号安装函数类型（与 `std::signal` 一致；测试可注入替身）。
+    using SignalInstaller = SignalHandler (*)(int, SignalHandler);
+
     /**
      * @brief 安装信号处理器并绑定被 dump 的对象。
      * @param scheduler 调度器（生命周期必须长于本控制器）。
@@ -102,33 +111,62 @@ public:
     static bool Install(Scheduler& scheduler, DebugEventCollector* collector,
                         std::string output_dir, std::string* error) {
         State& state = Get();
+        // 这组字段会被 PollOnce（可能在别的线程）读取，绑定与安装状态必须在
+        // 同一把锁内更新；否则 `std::string` 的并发读写是未定义行为。
+        std::lock_guard<std::mutex> lock(state.mutex);
+#if defined(__unix__) || defined(__APPLE__)
         state.scheduler = &scheduler;
         state.collector = collector;
         state.output_dir = std::move(output_dir);
         state.installed.store(true, std::memory_order_release);
-#if defined(__unix__) || defined(__APPLE__)
         // 只用 signal()：处理器内部只做一次原子置位，满足 async-signal-safe。
-        if (std::signal(kSignal, &OnSignal) == SIG_ERR) {
+        const SignalInstaller installer = state.signal_installer;
+        const SignalHandler previous = installer != nullptr
+                                           ? installer(kSignal, &OnSignal)
+                                           : std::signal(kSignal, &OnSignal);
+        if (previous == SIG_ERR) {
+            // 安装失败必须整体回滚（旧实现漏了 installed，PollOnce 会以为已安装）。
             state.installed.store(false, std::memory_order_release);
+            state.scheduler = nullptr;
+            state.collector = nullptr;
+            state.output_dir.clear();
             if (error) *error = "signal() 安装失败";
             return false;
         }
         return true;
 #else
+        (void)scheduler;
+        (void)collector;
+        (void)output_dir;
+        // 非 POSIX 平台没有信号可用：明确失败，且绝不能把 installed 留成 true。
+        state.installed.store(false, std::memory_order_release);
         if (error) *error = "当前平台不支持信号驱动 dump";
         return false;
 #endif
     }
 
+    /**
+     * @brief 仅供测试：替换信号安装函数，用于覆盖「安装失败回滚」路径。
+     * @param installer 非空时 `Install` 调用它代替 `std::signal`；传 nullptr 恢复默认。
+     * @note 非 POSIX 平台本就不安装信号，此钩子无实际作用。
+     */
+    static void SetSignalInstallerForTest(SignalInstaller installer) {
+        State& state = Get();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.signal_installer = installer;
+    }
+
     /// 卸载：恢复默认动作并解绑。
     static void Uninstall() {
         State& state = Get();
+        std::lock_guard<std::mutex> lock(state.mutex);
         state.installed.store(false, std::memory_order_release);
 #if defined(__unix__) || defined(__APPLE__)
         (void)std::signal(kSignal, SIG_DFL);
 #endif
         state.scheduler = nullptr;
         state.collector = nullptr;
+        state.output_dir.clear();
         state.requested.store(false, std::memory_order_release);
     }
 
@@ -152,33 +190,43 @@ public:
     static std::size_t PollOnce(std::string* last_path = nullptr, std::string* error = nullptr) {
         // step1: 必须已安装
         State& state = Get();
-        if (!state.installed.load(std::memory_order_acquire)) {
-            if (error) *error = "未安装信号处理器";
-            return 0;
+        // 绑定字段在锁内快照；dump 本身很慢，绝不能持锁执行。
+        Scheduler* scheduler = nullptr;
+        DebugEventCollector* collector = nullptr;
+        std::string output_dir;
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (!state.installed.load(std::memory_order_acquire)) {
+                if (error) *error = "未安装信号处理器";
+                return 0;
+            }
+            scheduler = state.scheduler;
+            collector = state.collector;
+            output_dir = state.output_dir;
         }
         // step2: 消费一次信号请求
         if (!state.requested.exchange(false, std::memory_order_acq_rel)) {
             return 0;
         }
         // step3: 校验绑定并生成路径
-        if (state.scheduler == nullptr) {
+        if (scheduler == nullptr) {
             if (error) *error = "未绑定调度器";
             return 0;
         }
-        const std::string path = BuildPath(state.output_dir);
+        const std::string path = BuildPath(output_dir);
         DumpOptions options;
         options.include_fibers = true;   // 跨进程排障最需要看清"有哪些 G"
         // step4: 采集并原子落盘
-        const std::string text = DebugScheduler(*state.scheduler).DumpText(options);
+        const std::string text = DebugScheduler(*scheduler).DumpText(options);
         std::string write_error;
         if (!WriteDumpFile(path, text, false, &write_error)) {
             if (error) *error = write_error;
             return 0;
         }
-        if (state.collector != nullptr) {
+        if (collector != nullptr) {
             const std::string events_path = path + ".events.ini";
             std::string events_error;
-            (void)WriteDumpFile(events_path, state.collector->DumpIni(0), false, &events_error);
+            (void)WriteDumpFile(events_path, collector->DumpIni(0), false, &events_error);
         }
         // step5: 计数并返回路径
         ++state.dump_count;
@@ -257,6 +305,11 @@ private:
         DebugEventCollector* collector{nullptr}; ///< 可选事件采集器（不拥有）；Install 绑定
         std::string output_dir;             ///< dump 输出目录；Install 设置，BuildPath 使用
         std::thread watcher;                ///< 后台轮询线程；StartWatcher 创建，StopWatcher join
+        /// 保护 scheduler/collector/output_dir/installed 这组绑定字段；
+        /// 信号处理器只碰 requested 原子量，所以处理器路径无需也不允许加锁。
+        std::mutex mutex;
+        /// 信号安装函数（测试注入替身用）；nullptr 表示 `std::signal`。
+        SignalInstaller signal_installer{nullptr};
     };
 
     static State& Get() noexcept {
