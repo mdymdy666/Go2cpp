@@ -152,3 +152,23 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\win_round18d_keep.py   # platform 修�
 | **5 可扩展性** | 🟡 | CMake option 矩阵：`WITH_MEDIA=OFF`（主 build）、`WITH_BENTO=ON`（本轮新建 `Go2Cpp-bento-win-build`）、`WITH_APP/WITH_P2P` 独立开关均有构建成功记录；**本轮 ldd 审计**：`libgo2cpp_p2p.so` 仅依赖 platform/hash + 标准库，`libgo2cpp_network.so` 依赖 sync/net_addr/hook/io/context/error/scheduler/log/fiber/config/platform/hash（**均为项目内部库，无 OpenSSL/X11 等意外第三方依赖**） | 「新增后端只改 1 处」未做量化验证；tunnel 库 ldd 输出为空（静态链接/符号链接口径待核） |
 
 **一句话**：跨平台、性能、功能三维达标；易用性与可扩展性因「examples 口径未复核」「ldd tunnel 输出待核」标 🟡，非失败但缺证据。
+
+## 10. P2 进展更新（2026-11-16，接管 agent 持续推进）
+
+| # | 条目 | 状态 |
+|---|---|---|
+| P2-01 | media UdpRtpTransport 接 pipeline | ✅ 关闭（`e09554c`） |
+| P2-02 | SRTP wipe/seq | ✅ 关闭（`3469037`） |
+| P2-03 | media 4 条 | ✅ 代码关闭（Windows 真实路径未本机验证） |
+| P2-04 | p2p 11 条 | ✅ 关闭（`75dd351`/`fe7b91e` + `p2-04-review.md`） |
+| P2-05 | rpc 5 条 | ✅ 关闭（Wait 超时 `7ed7461`；Pong 可提前完成普通调用 `a1951dd`；trace 不升版本；args 边界测试） |
+| P2-06 | tunnel 7 条 | 🟡 Host 502 + raw 空闲超时已修；剩 3 条（子任务进行中） |
+| P2-07 | concurrency 2 条 | ✅ 关闭（Channel pending `2848721`；notify_all OOM 明确不修记 P3） |
+| P2-08 | distributed 6 条 | ✅ 关闭（WAL 回滚 `d9cde7f`；owner 进程唯一 `adac97f`；注册回滚 `d26c600`；Renew transient `df9b30d`） |
+| P2-09 | debug 8 条 | 🟡 Windows rename 已修（`0fa2b77`）；EventRing shared ownership 已修并 ASan 验证（`59348f3`/`9ae5531`）；剩 6 条无明细待审 |
+| P2-10/11/12/13/14 | tools/app/io/platform/network | ✅ 关闭（`22601a1`/`e07398f`/`e6cf397`/`bf1881b`/`3469037`） |
+| P2-15 | bento Windows 偶发失败/挂起 | 🟡 独立 Windows bento build 已建；8 连跑 7/8 + 一次挂起；Linux 侧连跑调查中（子任务） |
+| P2-16 | tunnel 覆盖率 | ✅ 关闭（MuxSession 测试 + 重扫 **61.38%** ≥ 60%，近似口径） |
+| P2-17 | kv/bento/logging 明细 | 🟡 kv 6 条已核实并修 #1（槽位复用 `727ff63`）；bento/logging 待复审 |
+
+**停止条件复核（更新）**：A3 15/15 ✅、P1 ✅、Windows 有效 121/121 ✅；P2 **10 条关闭 / 3 条部分 / 1 条进行中**——仍未清零，继续推进。
