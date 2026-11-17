@@ -2511,3 +2511,19 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   ops-log-config.md 19 行（行号全过期、§9 锁内刷盘矛盾、§10「无基准」过期）。
 - 累计 **8/31 模块**（concurrency、network、tunnel、rpc、distributed、p2p、storage、logging）。
 - 进行中：debug（d182710f）、bento（cd1ee7f9）。
+
+**第 28 轮（模块 bento 完成，9/31）**：
+- bento（8a84a0f + 索引 ae6f82d）：`docs/reports/t3/module/bento.md` 434 行；默认 OFF / TESTS ON；
+  OmniNetConfig 默认 kTcp+kHttp+kBlocking+kGmp；omni_server_m1 273 checks × 5 轮 **0.22 s（CV 3.7%）**；
+  S3 帧 **2.61×/2.59×**（历史 2.688/2.543）、S2 WS/HTTP **1.516×**（历史 1.089×）、S1 引用历史
+  1.0158×（load 12.44 未复测）；public 434/39 tests-only 逐条判定；扩展性计数（TransportKind 1+10、
+  ProtocolKind 1+7、帧类型 66 处 case）；9 篇 docs 修正 15 处；examples/bento/README.md（3 条最小路径）。
+
+**第 29 轮（模块 debug 完成，10/31；media/app 启动）**：
+- debug（418010f + 索引 77ba83b）：`docs/reports/t3/module/debug.md` 557 行；5 option 全 OFF + 容量
+  256/64 + 采样；OFF 构建 EventRing 空壳有测试契约（test_debug_dump.cpp:624-627/682-684）；
+  性能 5 轮 N=1e6：**ON 27.553 ns/事件 vs OFF 1.955（14.1×）**，4 线程 **14.192 ns（70.5M ops/s，
+  CV 1.3%）**；public 281/159 脚本口径 + 45 自由函数；23 tests-only 0 真泄漏；debug.md 149 行 diff +
+  replay-service.md 13 行（v2→v5、独立工程→已接入 CMake）；未做：端到端 6 场景（无 bench 目标）。
+- 累计 **10/31 模块**。
+- 进行中：media（45929c18）、app（cd75b72e）。

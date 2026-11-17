@@ -667,3 +667,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 8/31：+ logging（a59b17f，28.27ns/条、轮转 4.01×，纠正 9→8 Sink 笔误）；
 - 进行中：debug（d182710f）、bento（cd1ee7f9）。
+
+### 18.6 模块进度（2026-11-17 20:55）
+
+- 10/31：+ bento（8a84a0f，omni 0.22s、s3 2.6×、s2 1.52×）、debug（418010f，ON 27.5ns vs OFF 1.96ns）；
+- 进行中：media（45929c18）、app（cd75b72e）。
