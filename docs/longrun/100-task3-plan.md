@@ -1,67 +1,99 @@
-# 大任务 3：稳定性 / 高性能 / 高可扩展性 / 默认配置自适应性（2026-11-17 起）
+# 大任务 3（重做版）：按模块 × 三阶段（2026-11-17 起）
 
-> 用户 2026-11-17 指示：进入大任务 3，对已实现部分做三阶段——
-> ① 代码审查（提高扩展性与默认配置功能性、性能接近汇编物理下限）；
-> ② 测试增强（public 接口考虑是否纳入 private、所有保留 public 接口演示全部用法、example 同步）；
-> ③ 文档同步（过期文档合并/删除/替换，确保时效可靠）。
-> 目标：**稳定运行、高性能、高可扩展、默认配置下多场景功能性与自适应性**。
-> 硬规则继承大任务 1/2：证据制、不许把失败写成通过、指名提交、≤2 子 agent、独立 build。
+> **背景**：用户 2026-11-17 打回第一版——「我的要求是针对每一个模块的，大任务 3 太敷衍了」。
+> 第一版只做了全局抽样（4 个性能热点、3 个示例），不符合「每个模块」的要求。
+> 本版改为**31 个 src 模块逐个**完成三阶段，每模块一份报告、有独立证据。
 
-## 一、现状基线（2026-11-17）
+## 一、对象：31 个模块（src/ 目录）
 
-- 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `8ee3477`；
-- 大任务 1（A1–A4）与大任务 2（16 个 G）完成；backlog P1/P2 17/17 关闭；
-- Windows 第十九轮有效 122/122；Linux 全量回归绿；
-- 规模：31 个 src 模块、8,434 public API（覆盖率下限 73.71%）、docs 根目录 100+ 文件。
-
-## 二、三阶段拆解
-
-### T1 代码审查与增强（扩展性 / 默认配置 / 性能下限）
-
-| 子项 | 内容 | 产出 | 轮次 |
+| # | 模块 | 对应 docs/modules | 备注 |
 |---|---|---|---|
-| T1.1 | **默认配置审计**：31 模块的 CMake 开关默认值（`GO2CPP_WITH_*`）、`ConfigVar` 默认值、运行时 options 默认值 → 矩阵：哪些模块默认 OFF、默认配置下哪些能力不可用、是否合理（安全性 vs 功能性） | `t1-default-config.md` + 决策表 + 修改 | 2 |
-| T1.2 | **扩展性审计**：抽象层（传输/调度器/序列化/存储后端/日志 Sink）是否满足「新增后端只改 1 处」；工厂/注册点；配置驱动能力 | `t1-extensibility.md` + 修改 | 2 |
-| T1.3 | **性能逼近汇编下限**：热点清单（channel/scheduler/fiber/network/hash/tunnel-mux/json/bento-frame）→ `objdump`/callgrind/perf 汇编级审查 → 优化（SIMD/无分支/cache 布局）→ 每项 A3 六项证据 | `t1-asm-limit-<模块>.md` + 代码 | 4–6 |
+| 1 | app | app-framework.md | 应用层流框架（默认 OFF） |
+| 2 | bento | bento-*.md（7 篇） | UDP 传输（默认 OFF） |
+| 3 | bufio | io.md | 缓冲 IO |
+| 4 | compress | infra-usage.md | gzip/CRC |
+| 5 | concurrency | channel/fiber/scheduler/sync/timer/select-semantics | 核心 |
+| 6 | config | config.md | 配置 |
+| 7 | container | infra-usage.md | 容器 |
+| 8 | debug | debug.md | 调试（默认 OFF） |
+| 9 | distributed | distributed.md | 分布式 |
+| 10 | encoding | infra-usage.md | 编码 |
+| 11 | error | error-thread-fiber.md | 错误 |
+| 12 | frame | frame-codec.md | 帧编解码 |
+| 13 | hash | infra-usage.md | 哈希 |
+| 14 | json | sse.md？/ storage 文档 | JSON（自研引擎） |
+| 15 | logging | logging.md / ops-log-config.md | 日志 |
+| 16 | math | infra-usage.md | 数学 |
+| 17 | media | media-audio.md / webrtc-media.md | 媒体（默认 OFF） |
+| 18 | metrics | metrics.md / metrics-prometheus.md | 指标 |
+| 19 | net | p2p-nat-traversal.md 关联 | 网络模拟/工具 |
+| 20 | network | network.md / http1/http2/tls/ws/sse | 网络核心 |
+| 21 | os | os.md / portability.md | OS 抽象 |
+| 22 | p2p | p2p-nat-traversal.md / ice-switchover.md | P2P |
+| 23 | path | infra-usage.md | 路径 |
+| 24 | platform | portability.md | 平台兼容 |
+| 25 | rd_net | （rd_net 文档） | JinShan 兼容 |
+| 26 | reflect | （reflect 文档） | 反射序列化 |
+| 27 | relay | hub-lease.md / relay-pipe.md | Relay |
+| 28 | rpc | rpc.md | RPC |
+| 29 | storage | storage-*.md（5 篇） | KV/LevelDB/SQLite/ORM |
+| 30 | tools | tools.md / go-api-compat.md | 工具 |
+| 31 | tunnel | tunnel.md | 公网 tunnel |
 
-### T2 测试增强（public 面收敛 / 全用法演示 / examples 同步）
+## 二、每模块的三阶段模板（7 项，全部要有证据）
 
-| 子项 | 内容 | 产出 | 轮次 |
-|---|---|---|---|
-| T2.1 | **public API 面收敛**：8,434 API 分类（真正公开 / 应转 `detail` / 测试专用）→ 转 private 清单 + 迁移（`detail::` + 弃用注释 + 迁移指南），保持 ABI 兼容策略明确 | `t2-api-surface.md` + 修改 | 3–4 |
-| T2.2 | **public 测试演示全部用法**：每个保留的 public 接口在 tests 中有「用法 + 断言」，并抽取为 docs 代码块 | `t2-api-usage.md` + 测试 | 4–6 |
-| T2.3 | **examples 同步**：examples/ 当前 6 个 .cpp 覆盖不到 31 模块核心用法 → 补齐「每模块一个最小可运行示例」或明确「不适合示例」 | `examples/` + 索引 | 3–4 |
+每模块产出 `docs/reports/t3/module/<module>.md`：
 
-### T3 文档同步（时效 / 可靠）
+1. **默认配置**：该模块 CMake 开关 + 运行时 `Options/Config` 默认值 → 默认配置下可用能力；
+2. **扩展性**：扩展点（接口/工厂/枚举/编译期分支）与「新增后端/类型需改几处」（file:line 计数）；
+3. **性能**：该模块热点 + 基线（可跑：5 轮中位/CV/绑核；不可跑：写清理由与替代证据）；
+4. **public API 面**：该模块 public 方法数 / tests-only / **逐个 private 候选判定**（保留/转 detail/删除）；
+5. **用法演示**：tests 覆盖情况 + 新增 `examples/<module>/` 或文档代码块（可运行优先）；
+6. **文档时效**：`docs/modules/*.md` 与代码一致性检查（函数名/默认值/示例），过期内容合并/修正；
+7. **结论**：达标 / 已改进（含 commit）/ 明确不修理由。
 
-| 子项 | 内容 | 产出 | 轮次 |
-|---|---|---|---|
-| T3.1 | **过期文档清单**：docs 根目录 100+ 文件 + HANDOFF/PROGRESS/INDEX 系列与 `docs/longrun`、`docs/reports`、`docs/modules` 的重叠/过时 | `t3-doc-audit.md` | 1 |
-| T3.2 | **合并/删除/替换**：保留三类权威源（`docs/longrun` 台账、`docs/reports` 报告、`docs/modules` 模块文档）；根目录历史文档移 `docs/history/` 或删除；失效引用修复 | 修改 + 提交 | 2–3 |
-| T3.3 | **时效机制**：`docs/INDEX.md` 由脚本生成（篇数/HEAD/日期）；文档头部状态标签（权威/历史/计划） | 脚本 + INDEX | 1 |
+## 三、轮次安排（每轮 2 模块，≤2 子 agent 并行）
 
-## 三、验收标准（每项都要证据）
+| 批次 | 轮 | 模块 |
+|---|---|---|
+| B1 核心 | 1–2 | concurrency、network |
+| B1 核心 | 3–4 | rpc、tunnel |
+| B1 核心 | 5–6 | p2p、distributed |
+| B1 核心 | 7–8 | storage、logging |
+| B2 | 9–10 | debug、bento |
+| B2 | 11–12 | media、app |
+| B2 | 13–14 | json、frame |
+| B2 | 15–16 | reflect、config |
+| B2 | 17–18 | metrics、relay |
+| B3 | 19–20 | os、platform |
+| B3 | 21–22 | net、rd_net |
+| B3 | 23–24 | tools、bufio |
+| B3 | 25–26 | compress、encoding |
+| B3 | 27–28 | hash、math |
+| B3 | 29–30 | container、path |
+| B3 | 31 | error（最后一个小模块） |
+| 收尾 | 32–33 | 汇总报告 + Linux/Windows 全量回归 + F7 更新 |
 
-1. **T1**：默认配置矩阵完整（31 模块 × 开关/默认值/影响）；扩展性「新增后端只改 1 处」有实证（写一个最小假后端，改动点计数）；每个性能优化有「优化前/后 5 轮中位 + CV + 绑核 + 对照 + 指令数/汇编片段」；
-2. **T2**：转 private 的 API 清单与迁移（编译期无破坏，或明确 breaking 策略）；保留 public 接口 100% 有测试演示（脚本统计）；examples 覆盖表（模块 × 示例 × 可编译可运行证据）；
-3. **T3**：过期文档清单 0 遗漏（脚本校验引用/统计）；合并后 `docs/` 根目录文件数下降且无重复权威；INDEX 脚本可复跑、数字与仓库一致；
-4. **全局**：Linux 全量 + Windows 全量回归绿；每阶段结束更新 `10-progress.md` 与 `90-checkpoint.md`。
+**预算：33 轮 × 30 分钟 ≈ 16.5 小时**（含并行，实际墙钟约 8–10 小时）。
 
-## 四、轮次与并行策略
+## 四、并行与所有权
 
-- 每轮 ≤2 子 agent，文件所有权隔离，独立 build（`.build-t3-*`）；
-- T1/T2/T3 可交叉并行（例如：T1.1 默认配置审计 + T3.1 文档审计同轮）；
-- 每轮产出「文档 + 代码（如有）+ 台账」，指名提交。
+- 每轮 2 个子 agent，各负责 1 个模块；文件所有权严格隔离（模块目录 + 自己的报告）；
+- 子 agent 用独立 build（`.build-t3-<module>`）；不允许改其他模块代码；
+- 子 agent 不 commit；父 agent 验收后指名提交；
+- 每轮父 agent 更新 `10-progress.md` / `90-checkpoint.md`。
 
-## 五、风险与如实标注
+## 五、验收标准（每模块）
 
-- **性能逼近汇编下限**受环境限制（WSL 无 perf；Windows 无 objdump 同等工具）——以 callgrind 指令数 + objdump 汇编片段为准，标注平台；
-- **public → private 是 breaking change**：默认加 `detail::` 别名层 + 弃用期，破坏性删除需用户确认后单独提交；
-- **examples 补齐**可能引入大量构建目标——优先「文档代码块 + 可编译片段」而非全部 new target；
-- 文档合并**不删历史证据**：报告类移 `docs/history/` 保留索引，不物理删除（除非明确过期且无引用）。
+1. 报告 7 项齐全，**每项有证据**（file:line / 命令 / 数字 / commit）；缺证据标「未做 + 原因」；
+2. 性能项：可跑模块必须有 5 轮基线（中位/CV/绑核），不可跑写明理由；
+3. API 面：该模块 public 方法逐个判定（至少给出统计 + 候选清单）；
+4. 示例：每个模块有可运行示例或明确「为何不适合示例」；
+5. 文档：该模块 docs/modules 与代码一致（函数名/默认值/示例可编译性）；
+6. 全模块完成后：33 轮收尾（汇总 + 双平台回归 + F7）。
 
-## 六、启动顺序（本轮起）
+## 六、与第一版的关系
 
-1. 本轮：写本计划 + 派 2 个只读审计（**默认配置矩阵**、**public API 面**）+ 我自查文档过期清单；
-2. 下一轮：按审计结果落地 T1.1 修改与 T2.1 收敛清单，同时启动 T3.2 合并；
-3. 之后按 §二轮次表推进。
+- 第一版全局报告（t1-*/t2-*/t3-*）保留作为**跨模块参考**，但**不能替代**每模块报告；
+- 第一版已做的示例（kv/logging/rpc）保留，模块报告中引用；
+- 第一版打回原因与新版差异记录在本文件顶部，避免再犯。
