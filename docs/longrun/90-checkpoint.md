@@ -613,3 +613,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 新增 examples/kv（Open/Put/Get/Iterator/Delete），编译运行 rc=0 输出四条预期结果；
   LastError 是成员函数的编译错误已修。
+
+### 17.15 examples/logging（2026-11-17）
+
+- 新增 examples/logging（Configure 控制台+文件 / 级别过滤 / 自定义 worker），编译运行 rc=0
+  输出三条预期结果。

@@ -2382,3 +2382,14 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   （与 README 预期一致）；修复过程：`KV::LastError()` 是成员函数（非静态），已改提示语；
 - 提交（examples/kv 3 文件）。
 - 下一轮：`examples/logging/`（GO2CPP_LOG_NAME + PatternFormatter + StdoutSink + 轮转）。
+
+**第 15 轮（T2.3 示例第二批：logging）**：
+- 新增 `examples/logging/`（`logging_demo.cpp` + `build_and_run.sh` + `README.md`）：
+  `Configure(level, stdout, dir, file, pattern)` 一行「控制台+文件」；`GO2CPP_LOG_INFO/DEBUG`
+  级别过滤；自定义 `LogItemWorker(MinimumLevelFilter, PatternFormatter, StdoutSink)` +
+  `ConfigureLogger`；
+- 编译运行实测 rc=0，输出：`2026-11-17 17:15:44.888 [INFO] demo hello logging` /
+  `[custom] [WARN] custom warn line` / `logging demo done; file=/tmp/go2cpp_log_demo/demo.log`
+  （与 README 预期一致，debug/info 被正确过滤）；
+- 提交（examples/logging 3 文件）。
+- 下一轮：`examples/rpc/`（本地 server+client unary）与 `examples/tunnel/`（本地回环）。
