@@ -546,3 +546,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 16.26 停止条件达成（2026-11-16）
 
 - P2 17/17 关闭；Windows 第十九轮有效 122/122（owner 回归 d7b97f3 修复后复验）；Linux 全量回归全绿；F7 报告定稿。
+
+### 17.1 大任务 3 启动（2026-11-17）
+
+- 计划 100-task3-plan.md（8c66949）；T3.1 文档审计（119fdcf，468 md/60 历史候选）；T1.1 CMake options 矩阵 + T2.1 API 面扫描（59a8f35，5,404/628 tests-only）。

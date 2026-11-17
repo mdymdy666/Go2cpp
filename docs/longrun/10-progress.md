@@ -2232,3 +2232,23 @@ Stop 的 join 不再等满。Linux 273/0；Windows 修复前两次 8 连跑各 1
   p2p_cross 复验 1,034,222/0 → **有效 122/122**。
 - **Linux 全量回归**：go2cpp_tests 全绿 + 13 个独立 exe + replay-sink-lifetime 全绿。
 - A3 15/15 ✅、P1 ✅、P2 ✅、Windows ✅、F7 报告 ✅ → **停止条件达成，停定时任务**。
+
+---
+
+## 大任务 3（2026-11-17 起）：稳定性 / 高性能 / 可扩展性 / 默认配置自适应
+
+**计划**：`docs/longrun/100-task3-plan.md`（8c66949）——T1 代码审查、T2 测试增强、T3 文档同步；
+goal `goal-7f2fb2f7`（60 轮上限）。
+
+**第 1 轮（T3.1 + T1.1 + T2.1 审计）**：
+- T3.1 文档审计（119fdcf）：docs = **468 个 md**（reports 163 / 根目录 82 / modules 66 / audit 37）；
+  历史候选 **60 个**；根目录分层（权威指南/模块指南重叠/历史/日期审计/零引用）；3 批执行计划。
+- T1.1 默认配置矩阵（59a8f35）：**40+ 个 `GO2CPP_*` option** 全覆盖——默认 ON 核心（TLS/P2P/
+  distributed/KV/RPC/tunnel/relay/frame/reflect/FEC/reorder/rd_net/hot-flags/eBPF/ops）；
+  默认 OFF 可选（CLI/MCP/APP/BENTO/MEDIA/LEVELDB/SQLITE/PICOQUIC/GO_API）；默认 OFF 调试
+  （DEBUG_DUMP/DEBUG_SOCKET/REPLAY/MIGRATION_API/DIAGNOSTIC/ENHANCED/LTO/TSAN/BENCHMARKS）。
+  结论：默认「核心库」定位合理；缺口是文档未写「默认能力矩阵」→ 并入 T3。
+- T2.1 API 面扫描（59a8f35）：解析非 detail 头 → **5,404 个候选 API**；词频法统计
+  **628 个 tests-only 候选**（11.6%），分 A（测试辅助）/B（公共工具）/C（内部细节，应转 detail）；
+  显式 `*ForTest` 接口仅 3 个。下一步按 C 类逐模块收敛（deprecated + detail 别名）。
+- 子 agent 两次失败（默认配置/API 面审计，无产出）→ 按三击规则改**自己做**，已产出上述报告。
