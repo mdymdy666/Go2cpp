@@ -2252,3 +2252,15 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   **628 个 tests-only 候选**（11.6%），分 A（测试辅助）/B（公共工具）/C（内部细节，应转 detail）；
   显式 `*ForTest` 接口仅 3 个。下一步按 C 类逐模块收敛（deprecated + detail 别名）。
 - 子 agent 两次失败（默认配置/API 面审计，无产出）→ 按三击规则改**自己做**，已产出上述报告。
+
+**第 2 轮（T3.2 B1：历史文档归档）**：
+- 14 个历史文档 `git mv` 到 `docs/history/`（HANDOFF×2、NEXT-STEPS、PROGRESS-ROUND2、AGENT-HANDOFF、
+  bug-report-2026-10-20、module-audit-2026-10-20、test-audit-2026-10-21、performance-baseline-2026-10-19、
+  state_machine_audit_2026-10-18、concurrency_audit_2026-10-18、gmp-vs-thread-epoll-2026-10-18、
+  project-cognition-2026-11-08、handoff-next-agent）；
+- 原路径保留 **stub**（指向 `docs/history/<name>` + 权威入口），旧链接不断；
+- `docs/history/README.md` 索引（定位/迁移规则/文件表）；
+- 新增 `scripts/check_doc_links.py`：扫描 docs 本地链接 → **links_checked=535, missing=0**
+  （修了 3 个过期链接：`../example/` → `../examples/`、history 内 `modules/` → `../modules/`、
+  context_rollback 的已移除示例）；
+- 提交：b43dcb9（归档 + checker）、e8fd030（过期链接修复）。

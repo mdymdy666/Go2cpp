@@ -550,3 +550,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 17.1 大任务 3 启动（2026-11-17）
 
 - 计划 100-task3-plan.md（8c66949）；T3.1 文档审计（119fdcf，468 md/60 历史候选）；T1.1 CMake options 矩阵 + T2.1 API 面扫描（59a8f35，5,404/628 tests-only）。
+
+### 17.2 T3.2 B1 历史归档（2026-11-17）
+
+- 14 个历史文档迁 docs/history + stub 保留旧链接；history/README 索引；scripts/check_doc_links.py → 535 链接 0 missing（b43dcb9/e8fd030）。
