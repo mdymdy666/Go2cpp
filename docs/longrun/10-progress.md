@@ -2363,3 +2363,13 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 - 诚实标注：历史/本轮绑核不同（-c 1 vs -c 3），环境可能贡献部分，但代码级证据足以解释量级；
   未做 objdump/Ir 对比；
 - 报告 `docs/reports/t1-asm-limit-json.md`（0525205）。
+
+**第 13 轮（T1.3 汇总 + T2.3 examples 盘点）**：
+- `docs/reports/t1-asm-limit-summary.md`：四热点总表 + 判定——channel SPSC 单线程 **1.05 ns 已到
+  物理下限**；fiber 切换 190 ns（2.6× 改善，剩 <50ns 不做）；network N1 **1.065 达标**（原因未归因，
+  待低负载复核）；JSON 138 ns（6.3×，自研引擎重构）；唯一有空间：FastChannel 单线程 4.6 ns（M）；
+  诚实标注：objdump 逐指令对比未做、工业对照仅 network 同窗口；
+- `docs/reports/t2-examples-audit.md`：现有 6 个示例（minimal/bounded_queue/file_transfer/audio_e2e/
+  media_e2e/sdl_render）覆盖 concurrency/media/network/基础；缺口：logging/tunnel/rpc/kv/p2p/
+  distributed/debug/bento 无示例；补齐计划（每轮 2–3 个，CI 可跑优先：logging/kv/rpc/tunnel）；
+- 提交 db0ef86。

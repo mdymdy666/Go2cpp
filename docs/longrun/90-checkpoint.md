@@ -603,3 +603,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 反序列化 138.22 ns（历史 873.1，6.3× 改善，归因 nlohmann→自研引擎重构）；序列化 231.95 ns；CV<3%
   （0525205）。
+
+### 17.13 T1.3 汇总 + examples 盘点（2026-11-17）
+
+- 四热点判定：channel 1.05ns 已到下限、fiber 190ns、network 1.065 达标、JSON 138ns（6.3×）；
+  唯一空间 FastChannel 4.6ns；examples 6 个目录、缺口 plan（db0ef86）。
