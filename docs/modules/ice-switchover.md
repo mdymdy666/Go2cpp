@@ -84,6 +84,15 @@
 | `failed_probe_backoff` | `2` | `kFailed` 对的探测间隔倍数 | 防黑洞地址探测风暴 |
 | `max_pairs` | `32` | 候选对上限 | 超出后新对注册失败（不影响已注册对） |
 
+与 ICE 角色/提名相关的参数也在同一结构里（2026-11 新增）：
+
+| 参数 | 默认 | 含义 |
+|------|------|------|
+| `role` | `kControlling` | 本端 ICE 角色；`P2PConfig::ice_role` 会覆盖它 |
+| `tie_breaker` | `0` | 0 表示构造时生成安全随机值；冲突裁决要求稳定 |
+| `nomination_mode` | `kAggressive` | aggressive：检查成功即提名；regular：等 Success 再提交 |
+| `checklist.enabled` | `false` | 显式打开才启用 RFC 8445 checklist 状态机（Frozen/Waiting、pacing、per-pair 事务上限） |
+
 **默认值的理由**：`no_receive_timeout=1s` 与 WebRTC 的 `receiving_timeout`
 量级一致；`switch_cooldown=2s` 保证一次迁移后至少两个探测周期内不再动，
 避免「切过去→新对还没收包→又切回来」的振荡；`allow_switch_back=false`
@@ -123,7 +132,7 @@
 | 维度 | WebRTC | 本实现 | 影响 / 说明 |
 |------|--------|--------|-------------|
 | 候选对与 socket 的关系 | 每个网络（`Port`）有独立 socket，local candidate 对应独立收发端口；网络变化时新建 `Port` 并保留旧 `Port` 一段时间 | 单 socket，多本地候选共享；按远端去重；**本端地址变化时用 `RebindLocalSocket()` 显式重建**（§9） | 同端口换 IP 已覆盖；**换端口 / 凭据级 ICE restart 仍不支持**（需要信令传播新候选） |
-| 提名（nomination） | regular/aggressive nomination，`useCandidate` 位 | 无提名；`Connect()` 第一个成功的对即选定 | 初始选对可能不是全局最优（只看谁先回包） |
+| 提名（nomination） | regular/aggressive nomination，`useCandidate` 位 | 已实现 aggressive/regular：controlling 端在检查里挂 USE-CANDIDATE，controlled 端收到后提名；`Connect()` 的首个成功对仍会先被 `Select()` | 初始选对与提名解耦：先连通再按 RFC 8445 补提名，提名不阻塞数据面 |
 | 切换判据 | `IceControllerEvent`（`REMOTE_CANDIDATE_ADDED` / `NETWORK_CHANGE` / `SELECTED_CONNECTION_NOT_RECEIVING` / `REMOTE_CANDIDATE_GENERATION_CHANGE`…）+ 综合比较 `writable`/`receiving`/RTT/优先级 | 仅「收包超时 → 最高优先级可写对」 | 不主动切到 RTT 更好的路径；弱网抖动时可能选到 RTT 稍差的路径 |
 | receiving 阈值 | `Connection::receiving_timeout_`，由 ping 周期推导（量级 1 s） | 固定 `1000ms`，可配 | 语义对齐；**具体上游常量值未在本地源码逐行核对**，本实现取同量级 |
 | ICE restart | 应用层 `SetIceParameters` 换 ufrag/pwd，旧凭据保留，generation 排序 | 无凭据层，无 restart | 不做凭据轮换；NAT 映射彻底过期后仍需上层重建 |
@@ -168,10 +177,13 @@
 | 8 | 真实双通道在线验证 | 切断 A 的当前路径入向后触发热切换；`SessionId()` 不变、`state()==kConnected`、`SelectedPairRemote()` 改变、切换后出向仍可达 |
 | 9 | 真实双通道：本端换 IP（同端口）+ `RebindLocalSocket()` | 重建返回 true；`SessionId()` 不变、`state()==kConnected`、`LocalEndpoint()` 换到新地址且**端口沿用**、`PeerEndpoint()` 不变、候选对全部按新本地地址重注册、重建后 `Send()` 立即可用、**双向恢复 ≤ 1 s** |
 | 10 | 重建失败（`192.0.2.1`，RFC 5737 TEST-NET-1）与未连接态 | 返回 false 且 `LastError()` 非空；SessionId/状态/端口/peer 全部不变；回滚后旧路径仍可用；未连接态直接拒绝 |
+| 11 | Checklist 状态机与随机不变量（G10） | Frozen/Waiting 推进、pacing、per-pair 事务上限、随机操作序列下状态机不崩溃 |
 
 实测（Linux 6.x，12 核，2026-11-08 晚；含场景 9/10）：
 
-- `p2p_test_ice_switchover`：`checks=145 failures=0 skips=0`（加场景 9/10 前是 112）
+- `p2p_test_ice_switchover`：`checks=3920 failures=0 skips=0`（2026-11-17，HEAD
+  `d23a921`，`.build-t3-p2p`；2026-11-08 记录为 145，之后补了 G10 checklist /
+  随机不变量用例）
 - 场景 9 实测：本机 5 个单播地址，重建前 `local=0.0.0.0:56222`、
   重建后 `local=10.255.255.254:56222`（端口沿用）、候选对 5 条全部换 local、
   `A→B=1 B→A=1`、**双向恢复 649–654 ms（5 轮）**、`SessionId` 不变、
@@ -181,7 +193,8 @@
 - 判别力反证：把 `RebindLocalSocket` 短路成 `return true`（不换 socket）后同一套
   测试 **9 个断言失败**（本地端点、候选对 local、对端未切换、绑定失败必须 false 等），
   说明这些断言抓的确实是「有没有真的重建」，不是空转。
-- `ctest -R p2p`：6/6 通过（基线 HEAD `7bc4208` 为 5/5，无新增失败）。
+- `ctest -R p2p`：10/10 通过（2026-11-17，HEAD `d23a921`；9 个 `p2p_test_*` +
+  `go2cpp_p2p_cross_test`，总耗时 45.15s）。
 
 ---
 

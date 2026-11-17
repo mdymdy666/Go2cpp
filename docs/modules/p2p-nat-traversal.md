@@ -18,8 +18,12 @@
 | UDP 打洞 | 双方同时向对端候选发 STUN Binding 检查，重试 + 超时 | `p2p_channel.cpp` |
 | TCP 打洞（加分） | TCP simultaneous open（bind 后双方同时 connect） | `tcp_punch.hpp` |
 | ICE 简化 | host/srflx/prflx/relay 候选、优先级排序、并行检查、第一个成功 | `candidate.hpp` / `p2p_channel.cpp` |
+| ICE 角色与提名 | controlling/controlled 角色、tie-breaker 冲突裁决（487）、aggressive/regular nomination、USE-CANDIDATE | `ice_pair.hpp` / `p2p_channel.cpp` |
+| 候选对热切换 | 连接迁移：收包超时切到最高优先级可写对，`SessionId()` 不变 | `ice_pair.hpp` / `docs/modules/ice-switchover.md` |
+| 本端 socket 重建 | `P2PChannel::RebindLocalSocket()`：换网卡/换 IP、端口沿用、会话不变 | `p2p_channel.cpp` |
 | TURN 简化 | 自定义中继协议：Allocation / Send / Data / Refresh / Release，服务器数据面转发 + 统计 | `turn.hpp` / `relay_protocol.hpp` |
-| 弱网适配 | keepalive 保活 + RTT、序列号缺口统计、对端静默超时、控制包重传 | `p2p_channel.cpp` |
+| 标准 TURN（RFC 5766 子集） | Allocate/Refresh/Release、long-term credential（401/438）、CreatePermission、ChannelBind/ChannelData | `turn_rfc.hpp` |
+| 弱网适配 | keepalive 保活 + RTT、序列号缺口统计、对端静默超时、检查包按 `check_interval` 重发 | `p2p_channel.cpp` |
 | 数据通道 | 12 字节帧头（magic/version/type/length/seq），单包 ≤1200B | `p2p_channel.cpp` |
 
 零外部依赖：只使用 libc、pthread 与 Linux socket API。**不链接**
@@ -178,8 +182,11 @@ Binding Error    = 0x0111
 3. **并行检查**：对所有候选对轮转发送 STUN Binding，**第一个成功**即锁定；
 4. **降级**：直连阶段（70% 预算）失败后，用剩余的 30% 走 relay 候选。
 
-与完整 ICE 的差异（见 §7）：没有角色/nomination、没有 MESSAGE-INTEGRITY、
-没有 Trickle、prflx 只作为兜底不主动收集。
+2026-11 已补 ICE 角色与提名（RFC 8445 §7.3.1.1 / §8.1.1）：检查请求携带
+PRIORITY 与 ICE-CONTROLLING/ICE-CONTROLLED（8 字节 tie-breaker），同角色冲突按
+§7.3.1.1 裁决（回 487 或切换角色）；受控方收到 USE-CANDIDATE 后提名。
+仍与完整 ICE 有差异（见 §6）：没有 MESSAGE-INTEGRITY、没有 Trickle、
+`prflx` 目前只有枚举/文本解析支持、没有生成路径（收到对端检查包时不落成候选）、没有 ICE restart / 凭据轮换。
 
 ---
 
@@ -197,11 +204,14 @@ Binding Error    = 0x0111
 | `stun_server.hpp/cpp` | 可独立部署的 STUN echo 服务器（4 socket / CHANGE-REQUEST） |
 | `candidate.hpp/cpp` | 候选类型、优先级、文本序列化 |
 | `signaling.hpp/cpp` | `Signaling` 接口 + `LoopbackSignaling`（进程内测试） |
+| `ice_pair.hpp/cpp` | 候选对状态、checklist、角色/提名、热切换评估 |
 | `relay_protocol.hpp/cpp` | 简化 TURN 线格式（内部头，不对外导出） |
-| `turn_server.hpp/cpp` | 中继服务器：allocation 表 + poll 数据面 + 统计 |
-| `turn_client.hpp/cpp` | 中继客户端：Allocate/Refresh/Release/Send/Recv |
-| `p2p_channel.hpp/cpp` | 对外唯一入口：候选收集/打洞/降级/数据面/统计 |
+| `turn_server.hpp/cpp` | 简化中继服务器：allocation 表 + poll 数据面 + 统计 |
+| `turn_client.hpp/cpp` | 简化中继客户端：Allocate/Refresh/Release/Send/Recv |
+| `turn_rfc.hpp/cpp` | 标准 TURN（RFC 5766 子集）：Allocate/Refresh/CreatePermission/ChannelBind + long-term credential |
+| `p2p_channel.hpp/cpp` | 对外唯一入口：候选收集/打洞/降级/数据面/统计/热切换/socket 重建 |
 | `tcp_punch.hpp/cpp` | TCP 同时打开 |
+| `detail/socket_compat.hpp` | 内部平台适配（错误码/地址长度），不对外导出 |
 
 ### 3.2 对外接口
 
@@ -213,12 +223,13 @@ class P2PChannel {
   std::vector<Candidate> GatherCandidates();     // host + srflx + relay
   void AddRemoteCandidate(const Candidate&);
   bool Connect(std::chrono::milliseconds timeout);
+  bool RebindLocalSocket(const Endpoint& bind_endpoint);  // 本端换 IP（端口沿用）
   bool Send(const void* data, size_t len);
   size_t Recv(void* buf, size_t cap, std::chrono::milliseconds timeout);
-  bool IsRelayed();
-
-  // 扩展（诊断/测试）
+  bool IsRelayed() const;
   bool IsConnected() const;
+
+  // 诊断 / 测试 / 上层集成
   P2PState state() const;
   Endpoint LocalEndpoint() const;
   Endpoint PeerEndpoint() const;
@@ -226,6 +237,13 @@ class P2PChannel {
   std::vector<Candidate> RemoteCandidates() const;
   P2PStats Stats() const;
   std::string LastError() const;
+  std::uint64_t SessionId() const;                  // 热切换 / 重建不变
+  Endpoint SelectedPairRemote() const;
+  std::vector<IcePairSnapshot> CandidatePairs() const;
+  bool EvaluateIceSwitchover();
+  std::uint64_t SwitchGeneration() const;
+  IceRole ice_role() const;                          // 冲突后以返回值为准
+  std::uint64_t tie_breaker() const;
   void Close();
 };
 ```
@@ -246,6 +264,13 @@ class P2PChannel {
 | `enable_relay` | true | 打洞失败是否降级 |
 | `auto_exchange_candidates` | true | `Connect()` 内自动通过 signaling 交换 |
 | `max_local_candidates` | 16 | 候选上限 |
+| `gather_timeout` | 800ms | 单个 STUN 请求超时（收集候选阶段） |
+| `gather_host_candidates` | true | 是否收集 host 候选 |
+| `gather_loopback_candidates` | true | 是否把回环地址也算作 host 候选 |
+| `receive_buffer_bytes` | 4 MiB | 内部 `UdpTransport` 收发缓冲 |
+| `ice_role` | `kControlling` | 本端 ICE 角色；两端应配置互补角色 |
+| `tie_breaker` | 0（构造时随机） | 角色冲突裁决的 64 位 tie-breaker；0 表示自动生成 |
+| `ice_switchover` | 默认启用 | 热切换参数，见 `docs/modules/ice-switchover.md` |
 
 ### 3.3 状态机
 
@@ -302,9 +327,9 @@ Connecting --直连检查成功--> Connected
 - `GatherCandidates()` / `Connect()` 是同步阻塞调用，不应并发调用；
 - `Send()` 与 `Recv()` 可以在**不同线程**并发（一个发、一个收）；
 - `Stats()` / `IsRelayed()` / `LastError()` 线程安全；
-- 内部没有后台线程：keepalive 由 `Recv()` 驱动（`Recv` 每次进入时检查是否该
-  发心跳）。只发不收的场景需要周期性调用 `Recv`（可用 0 超时轮询），
-  否则 NAT 映射可能过期；
+- 内部没有后台线程：keepalive 由 `Recv()` 与 `Send()` 共同驱动（两个入口都会
+  检查是否该发心跳）。纯发送型应用即使从不调用 `Recv()` 也能保活 NAT 映射并
+  发现对端静默（见 `p2p_channel.hpp` 的 `Send()` 注释）；
 - `StunServer` / `RelayServer` 各自有一个后台 poll 线程，`Stop()` 会 join。
 
 ### 3.7 与 IM 的信令接口
@@ -456,6 +481,12 @@ ctest -R p2p --output-on-failure
 ./p2p_test_p2p
 ./p2p_test_tcp_punch
 ./p2p_test_p2p_interprocess
+./p2p_test_peer_validation
+./p2p_test_ice_switchover
+./p2p_test_relay_refresh
+./p2p_test_turn_allocate
+./p2p_test_turn_permission
+./go2cpp_p2p_cross_test                     # 压测：1,034,171 checks，约 20s
 ./p2p_bench                                 # 基准，不注册 ctest
 ```
 
@@ -494,12 +525,12 @@ ctest -R p2p --output-on-failure
 
 | 指标 | 结果 |
 |------|------|
-| STUN Binding（1000 次） | 1000/1000 成功，≈10000 req/s，P50=0.09ms，P95=0.16ms，P99=0.20ms |
-| 直连 1KB × 20000 包 | 100% 到达，≈190–210MB/s，P50≈0.02ms，P95≈0.10ms，P99≈0.13ms |
-| 直连 RTT（1000 轮） | P50=0.010ms，P95=0.011ms，P99=0.018ms |
-| 中继 512B × 5000 包（10k pps 限速） | 100% 到达，≈2.24MB/s，P50=0.12ms，P95=0.21ms，P99=0.26ms |
-| 中继 RTT（200 轮） | P50=0.21ms，P95=0.38ms，P99=0.46ms |
-| 测试断言总数 | 约 2030（STUN）+ 94（P2P）+ 1（TCP）+ 4（跨进程），0 失败 |
+| STUN Binding（1000 次） | 1000/1000 成功，9326 req/s，P50=0.097ms，P95=0.159ms，P99=0.185ms（2026-11-17，HEAD d23a921） |
+| 直连 1KB × 2000 包 | 2000/2000 到达，100.54MB/s，P50=0.013ms，P95=0.107ms，P99=0.124ms（同上） |
+| 直连 RTT（1000 轮） | P50=0.010ms，P95=0.011ms，P99=0.018ms（2026-11-08 历史值，本次未复测） |
+| 中继 512B × 5000 包（10k pps 限速） | 100% 到达，≈2.24MB/s，P50=0.12ms，P95=0.21ms，P99=0.26ms（历史值，本次未复测；中继往返基准见 `docs/reports/a3-p2p-bench.md`） |
+| 中继 RTT（200 轮） | P50=0.21ms，P95=0.38ms，P99=0.46ms（历史值，本次未复测） |
+| 测试断言总数 | 1,041,108 checks / 0 失败：STUN 2340、P2P 111、TCP 1、跨进程 4、peer validation 15 个断言点、ICE 热切换 3920、中继续租 46、TURN 254+246、cross 压测 1,034,171 |
 
 > 中继吞吐为什么明显低于直连：数据要经过「客户端 → 服务器 relay socket →
 > 服务器 listen socket → 客户端」两次用户态转发，且单线程 poll。瞬时洪泛
@@ -521,14 +552,16 @@ ctest -R p2p --output-on-failure
 4. **TURN 无鉴权、无权限表**：知道 relay 地址的人都能发包，也能消耗服务器
    带宽。只能部署在可信内网，或用防火墙 + 配额限制。需要公网多租户时，
    应换成完整 TURN（RFC 5766）或自建鉴权层。
-5. **ICE 简化**：没有 controlling/controlled 角色与 nomination，理论上第三方
-   若能在正确时机向 socket 发合法 Binding 检查，可能插入连接；实际利用需要
-   猜测事务 ID 或抢先发包。对安全敏感的场景应在数据面加端到端加密与身份
-   校验（本模块不提供加密）。
+5. **ICE 简化**：已实现 controlling/controlled 角色与 nomination（RFC 8445
+   §7.3.1.1 / §8.1.1），但**没有** MESSAGE-INTEGRITY / 凭据校验；第三方仍需
+   知道已交换的候选地址与合法事务 ID 才能插入。对安全敏感的场景应在数据面
+   加端到端加密与身份校验（本模块不提供加密）。
 6. **无可靠传输**：不重传数据、不做拥塞控制、无 FEC。弱网下建议把
    `P2PChannel` 作为链路层，交给上层可靠协议。
-7. **单路径**：连接成功后只使用一个 peer 地址；对端换网/端口变化会导致
-   连接失效（需要重新 `Connect`）。
+7. **单路径但有迁移能力**：同一时刻只使用一个 peer 地址；对端地址变化由
+   候选对热切换兜底（`docs/modules/ice-switchover.md`），本端换 IP 由
+   `RebindLocalSocket()`（端口沿用）兜底。**换端口 / NAT 映射彻底过期**仍需
+   重建通道或 ICE restart（本模块未实现凭据轮换）。
 8. **IPv6**：STUN/端点/候选支持 IPv6；`TcpPuncher` 只支持 IPv4；
    `MockNat`（测试）只支持 IPv4。IPv6 下通常没有 NAT，host 候选直连即可。
 9. **STUN 服务器双 IP**：完整四类检测需要两个公网 IP；单 IP 时检测结果为
@@ -562,3 +595,11 @@ ctest -R p2p --output-on-failure
 - 新增 TCP 同时打开（`TcpPuncher`）。
 - 新增 24 个测试场景（单进程/跨进程/四种模拟 NAT/压测/随机/fuzz）。
 - 已知限制见 §6；未 commit。
+
+### 2026-11-17：文档校正（HEAD d23a921）
+
+- 补 ICE 角色/提名、候选对热切换、`RebindLocalSocket()`、标准 TURN（`turn_rfc.hpp`）
+  与新增配置字段；§1 / §3.1 / §3.2 / §3.6 同步代码。
+- 更新 §5.1 测试清单（9 个 `p2p_test_*` + `go2cpp_p2p_cross_test`）与 §5.3 实测数字
+  （STUN 9326 req/s、直连 100.54MB/s、断言 1,041,108）；无法复测的中继行标注历史值。
+- 修正 §2.6 / §6.5（已实现角色与提名）与 §6.7（已支持热切换与本端重建）。
