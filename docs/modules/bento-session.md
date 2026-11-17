@@ -1,7 +1,7 @@
 # bento-session 模块组：配对、会话表、控制权仲裁、多 peer 与会话编排
 
-> **状态**：现行（2026-10-28）。
-> **基线**：`afc135a`（`wsl bash -lc "cd /UserData/CodexWorkSpace/Go2cpp && git rev-parse --short HEAD"`）。
+> **状态**：现行（2026-10-28；2026-11-17 复核，HEAD `a59b17f`）。
+> **基线**：`afc135a`（初版）；复核基线 `a59b17f`，行号以符号名为准。
 > **源码**：头文件 1698 行 + 实现 4589 行，合计 6287 行（`wc -l` 实测）。
 > **头文件**：`include/go2cpp/bento/net/{pairing,session_table,session_control,peer_hub}.hpp`、`include/go2cpp/bento/app/session.hpp`。
 > **实现**：`src/bento/net/{pairing,session_table,session_control,peer_hub}.cpp`、`src/bento/app/session.cpp`。
@@ -134,7 +134,7 @@ PeerHub（应用持有）    → 只回答「这帧属于哪个 peer」
 | ControlRequest：4B peer_id + 1B 模式，仅客户端→仲裁端 | `session.cpp:717-764`（非仲裁端收到即 `kProtocolError`） | 一致 |
 | 状态机 Idle→Connecting→Paired→Active→Closing→Closed | `session.hpp:149-162`、`session.cpp:117-135` | 一致 |
 | 超时：配对 `pairing_timeout_ms`、心跳 `heartbeat_interval_ms`/`heartbeat_timeout_ms`、关闭 `close_timeout_ms` | `session.cpp:889-916`、`session.cpp:1083` | 一致 |
-| 发送队列 `max_outbox_frames=256`，满丢帧并计 `dropped_frames` | `session.hpp:272`、`session.cpp:928-933,1030-1032` | 一致（丢帧范围表述略窄，见下） |
+| 发送队列 `max_outbox_frames=256`，满丢帧并计 `dropped_frames` | `session.hpp:278`、`session.cpp:928-933,1030-1032` | 一致（丢帧范围表述略窄，见下） |
 | 单通道约束：Data/ChannelOpen/ChannelAck 的 channel_id 必须等于配置 | `session.cpp:598-601,669-672,703-706` | 一致 |
 
 **核对发现的差异（2026-10-28 终审已修正 PROTOCOL.md §12，以下保留为核对记录）**：

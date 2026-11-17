@@ -1,6 +1,6 @@
 # bento-app 模块组：抓取、文件浏览、备份打包、能力探测、命令与文件传输
 
-> **状态：现行**（2026-10-28）。基线 `HEAD afc135a`（`feat(bento): X25519 前向保密 + 弱网拥塞控制修复（netem 实测）`）。
+> **状态：现行**（2026-10-28；2026-11-17 复核，HEAD `a59b17f`）。基线 `HEAD afc135a`（初版）。
 > 源码：`include/go2cpp/bento/app/{fetch,file_browser,backup,zip,capability}.hpp` 与 `include/go2cpp/bento/net/{command,file_transfer}.hpp`，加对应 `src/bento/{app,net}/*.cpp`；7 个模块共 9182 行（头文件 1858 行 / 实现 7324 行，`wc -l` 实测）。
 > **命名空间以头文件为准**：`fetch`/`file_browser`/`backup`/`zip`/`capability` 在 `go2cpp::bento::app`；
 > `command`/`file_transfer` 在 **`go2cpp::bento` 根**（不在 `bento::net`，属 `AI_COLLAB.md` §二记录的历史债）。

@@ -94,8 +94,10 @@ Channel<TcpFrame> / Channel<UdpDatagram> / Channel<HttpRequest> ...
 | WebSocket Server | `include/go2cpp/bento/net/ws_server.hpp`、`src/bento/net/ws_server.cpp` | ✅ 已提交 `bad224b` | 8 用例 / 83 checks；压测/场景/audit ⏳ |
 
 - 一览、用法与限制见 [bento-servers.md](bento-servers.md)。
-- 构建：`-DGO2CPP_WITH_BENTO=ON` 全量配置通过，6 个测试目标全部注册；
-  2026-10-30 实测 `ctest -R "bento_socks5|bento_http_server|bento_ws_server|bento_link_server|bento_mqtt|bento_coap"` 6/6 通过（19.2 s）。
+- 构建：`-DGO2CPP_WITH_BENTO=ON` 全量配置通过；2026-10-30 时 6 个协议测试目标全部注册并 6/6 通过（19.2 s）。
+- 现状（2026-11-17，HEAD `a59b17f`，独立构建 `.build-t3-bento`）：`ctest -N` 注册 **58 个**
+  `bento_*` 测试（6 个协议目标 + Link/PeerHub/app/session 等），本节「验收进行中」的 6 协议
+  已进入 `docs/reports/backlog.md` 的关闭项；剩余缺口见 §3.2（TLS / 限流 / HTTP2 等）。
 
 ### 3.2 待办（都是验收，不是开发）
 

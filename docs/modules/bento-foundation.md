@@ -1,6 +1,6 @@
 # bento-foundation 模块组：错误码、反射与 UDP 传输
 
-> **状态**：现行（2026-10-28）；基线 `afc135a`（`git -C /UserData/CodexWorkSpace/Go2cpp rev-parse --short HEAD` 实测）。
+> **状态**：现行（2026-10-28；2026-11-17 复核，HEAD `a59b17f`）；基线 `afc135a`（初版）。
 > **范围**：`bento::error`、`bento::reflect`、`net::UdpTransport` 与 `KeyStore` 的 error 接缝。
 > **源码**：8 个头文件共 1660 行（`include/go2cpp/bento/{error,reflect,net}`），3 个实现共 2150 行（`src/bento/{error,net}`）；`reflect` 为 header-only。
 > **引用约定**：签名逐字取自头文件；不写行号，按符号名检索；结论尽量标注来源文件。
@@ -21,7 +21,7 @@
 - **error 是唯一零业务依赖的地基**：`error.hpp` 只 include 标准库，不引用任何 Bento 业务头（其 `@details` 明示），因此可被工具层、`net` 与外部调用方共享。错误以 `ErrorPtr = std::shared_ptr<const Error>` 传递，节点构造后不可变。
 - **reflect 服务于「配置/序列化绑定」而非运行时对象内省**：它刻意不引入 RTTI 或宏生成的结构体描述表，字段列表由使用方在 `FieldList<T>` 显式声明，编译期即可完成类型检查（`reflect.hpp` @details）。
 - **udp_transport 补齐 `ITransport` 的无连接语义**：`ITransport` 只抽象「已连接或可连接的可靠字节流」；UDP 在此之外增加 `Bind`/`SendTo`/`RecvFrom`，并把 `Connect` 降级为「设置默认对端」（`udp_transport.hpp` @details）。
-- **依赖方向**：`app::session` 通过 `std::function<std::unique_ptr<net::ITransport>()>` 注入传输（`app/session.hpp:268`），`UdpTransport` 是其中一个实现；`net` 目录内只有 `keystore.hpp` 直接 include `error/error.hpp`（实测 `grep -rln 'bento/error' include/go2cpp/bento/net/` 只命中它）。`net::Link` 自带 UDP socket、不引用 `ITransport`，两条 UDP 代码路径并存。
+- **依赖方向**：`app::session` 通过 `std::function<std::unique_ptr<net::ITransport>()>` 注入传输（`app/session.hpp:271-273`），`UdpTransport` 是其中一个实现；`net` 目录内只有 `keystore.hpp` 直接 include `error/error.hpp`（实测 `grep -rln 'bento/error' include/go2cpp/bento/net/` 只命中它）。`net::Link` 自带 UDP socket、不引用 `ITransport`，两条 UDP 代码路径并存。
 - **两套「失败」语义并存**：传输层用 `net::Code` + `Result::system_error`（`transport.hpp`），不抛异常也不构造 `ErrorPtr`；`error` 体系面向需要错误图、跨层包装与 JSON 诊断的调用方，二者目前没有自动转换函数。
 
 ## 3. API 参考

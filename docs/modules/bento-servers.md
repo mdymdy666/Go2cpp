@@ -57,8 +57,15 @@
 - **handler 内不要 `Stop()`**：HTTP/WS 会 detach 当前 worker 防 terminate，但 server
   对象可能在 handler 返回前被析构；需要确定性关闭时从其他线程调用 `Stop()`。
 - **构建开关**：`-DGO2CPP_WITH_BENTO=ON`（默认 OFF）；`GO2CPP_BENTO_TESTS` 默认 ON，
-  自动注册 6 个测试；`go2cpp_bento` = Link + MQTT + CoAP，`go2cpp_bento_http` /
+  本构建（HEAD `a59b17f`，2026-11-17）注册 **58 个** `bento_*` ctest（旧记录「6 个」是
+  2026-10-30 六协议骨架期，已过期）；`go2cpp_bento` = Link + MQTT + CoAP，`go2cpp_bento_http` /
   `go2cpp_bento_ws` 依赖 `go2cpp_network`，`go2cpp_bento_socks` 仅 POSIX。
+- **默认 OFF 的开箱体验**：不传 `-DGO2CPP_WITH_BENTO=ON` 时**不构建任何 bento 目标**、
+  也不注册 bento 测试，主工程完全不受影响；打开后 `GO2CPP_BENTO_TESTS` 自动 ON，
+  `ctest -R '^bento_'` 一条命令可跑全部 58 项。OmniNetServer 的默认配置是
+  `kTcp + kHttp + kBlocking + kGmp + bind 127.0.0.1:0`（`omni_server.hpp:218-226`），
+  `Create()` 后直接 `Start()` 就能收 HTTP 请求（端口用 `Port()` 取）；UDP 路径的
+  `link_psk` 为空表示**明文**（`omni_server.cpp:225`，仅限本机/测试），要加密必须配 32B PSK。
 
 ## 2. HTTP / SSE（`HttpServer`）
 
@@ -173,10 +180,18 @@ peer 超时断开回调。
 可靠通道含 ACK/重传/拥塞窗口；不可靠通道直写 UDP，必须**发送节流**（否则内核接收
 缓冲溢出、到达率跌到个位数百分比），报告吞吐时需带到达率（本次 >95%）。
 
+**MTU 与分片默认值（2026-11-17 复核）**：单帧载荷上限 `kMaxFramePayload = 1300` B +
+16 B 帧头（`protocol.hpp:175` / `:107`），1320 B 总长给 IPv4/IPv6 头留余量、避免 IP 分片；
+STREAM 按 1292 B/片分片（`kStreamFragmentHeaderBytes = 8`，上限 256 片 ≈ 330 KB）；
+VIDEO 固定 1200 B/片（`channel.hpp:836`）；PMTUD **默认关闭**（`link.hpp:147`），
+无探测时 `PathMtu()` 保守返回 1200 B（`link.hpp:477`），要自动探到 1500 B 需显式
+`enable_pmtud = true`。
+
 **已知限制**：`Send` 不内部排队，窗口满返回 `kWouldBlock`（256 条 / 1 MiB 流控），
 调用方重试或降级；回调在 `RunOnce` 线程同步执行，回调内 `Stop()` 只置标志返回；
 `Listen/Start/Stop` 必须串行；无多 socket 分片与迁移加固、无限流；PSK 可选
-（Omni 的 UDP 路径默认要求加密，无 PSK 需显式允许明文，见 §8.3）。
+（`Link`/`PeerHub` **默认要求加密**；Omni 的 UDP 路径在 `link_psk` 为空时
+**默认明文**（`omni_server.cpp:225`），要加密必须配 32B PSK，见 §8.3）。
 
 ## 5. MQTT 3.1.1（`MqttDecoder` / `MqttSession` / `MqttBroker`）
 
@@ -355,8 +370,10 @@ http_server->Stop();                          // 终态；端口已释放
   只有 UDP（LinkServer peer 计数）与 Memory 有值；`active` 是「正在处理的连接数」，
   keep-alive 空闲连接不计。
 - **`Stop()` 是终态**：同一实例不能再次 `Start()`；换端口/重绑用新实例。
-- **UDP 明文需显式允许**：`PeerHub` 默认要求加密，`link_psk` 为空表示明文（仅限
-  本机回环/测试，不要用于生产）。
+- **UDP 明文是 Omni 默认**：`OmniNetConfig::link_psk` 为空时 `BuildLinkConfig` 把
+  `hub.require_encryption` 置 `false`（`omni_server.cpp:225`），即**默认明文**，仅限
+  本机回环/测试、不要用于生产；直接使用 `PeerHub`/`Link` 则默认要求加密（`link.hpp:118`、
+  `peer_hub.hpp:126`），没有 32B PSK 会得到 `SecurityError::kEncryptionRequired`。
 - **视图可晚于 `NetServer` 析构**：视图持有共享状态，析构后只能读终值
   （`Port() == 0`、`Send()` 返回 `kNotConnected`、`peer_count() == 0`）。
 - **不支持视图级阻塞收发**：`IoMode` 只参与合法性校验，M1 的 `Recv/Send` 语义由

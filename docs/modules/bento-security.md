@@ -151,7 +151,7 @@
 7. **客户端收尾**：`HandleSecureHelloAck` 校验 session 与 client nonce 一致（不一致按 `auth_failures` 拒绝）、时间戳、**默认策略检查**（公钥全零且未 `allow_legacy_peer` → 计 `legacy_peer_rejections`、`security_error()=kLegacyPeerRejected` 并 `Fail`）；握手窗口 `WouldAccept`/`Accept`；公钥非零则 `DeriveX25519SessionKeys`（`X25519ComputeSharedSecret` + `DeriveSessionKeyWithX25519` + `ClearX25519Ephemeral`），失败直接返回、**不降级**；公钥零（仅显式降级）则 `DeriveSessionKey` 并计 `psk_fallbacks`。
 8. **数据面**：此后 `SealAndSend` 每帧 `SealFrame`（seq 从 1 递增，发送失败也推进），接收端 `OpenFrame` 解密后再走原有 `ParseFrame`/通道逻辑，可靠性语义不变。
 
-**前向保密的实际边界**：X25519 已接线（`afc135a`）。`m_x25519_private` 只在握手窗口内存在，`ClearX25519Ephemeral()` 用 `SecureZero` 清零；会话密钥混入了**双方**临时公钥算出的共享密钥，因此只掌握静态 PSK 的旁观者无法解出该会话（`test_x25519_handshake.cpp` 的 `forward secrecy` 用例验证「仅公钥 + PSK 无法解密」）。`docs/modules/bento-modules.md` 第 51 行仍写「X25519 集成到 crypto HELLO …… 后续可选」，该记录对应更早提交（`046d39f`），已被 `afc135a` 的代码推翻；本文以代码为准。
+**前向保密的实际边界**：X25519 已接线（`afc135a`）。`m_x25519_private` 只在握手窗口内存在，`ClearX25519Ephemeral()` 用 `SecureZero` 清零；会话密钥混入了**双方**临时公钥算出的共享密钥，因此只掌握静态 PSK 的旁观者无法解出该会话（`test_x25519_handshake.cpp` 的 `forward secrecy` 用例验证「仅公钥 + PSK 无法解密」）。`docs/modules/bento-modules.md` 的 X25519 行已在 2026-11-17 复核时同步为「✅ 已接线（`afc135a`）」；本文以代码为准。
 
 **0-RTT 的取舍**：票据固定 92B（`kSessionTicketBytes`），只含 `conn_id`/session/issued/expires/双方 nonce/两个方向的 `client_next_wire_seq`/`server_next_wire_seq`，**不含密钥**；MAC 由 PSK 派生（`HChaCha20(psk,"BENTO-TICKET-01")`，再以票据偏移 8 起的 16B 派生一次性 Poly1305 密钥），拿不到 PSK 就伪造不了。代价是恢复出的会话是**纯 PSK**、没有 X25519 前向保密，因此 `ExportSessionTicket`/`Resume` 对 X25519 会话直接返回空/`false`，宁可放弃 0-RTT 也不静默降级。
 

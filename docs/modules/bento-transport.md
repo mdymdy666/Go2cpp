@@ -1,8 +1,15 @@
 # bento-transport 模块组：字节传输、分帧、心跳、退避与转发
 
 > **文档状态**：现行（active）
-> **日期**：2026-10-28
-> **适用基线**：`afc135a`（`git rev-parse --short HEAD` 实测）
+> **日期**：2026-10-28；**复核**：2026-11-17（HEAD `a59b17f`，只读复核）
+> **适用基线**：`afc135a`（初版）；复核基线 `a59b17f`
+> **行号说明**：`path:line` 为初版基线行号，代码已前进（例：`transport.hpp` 的
+> `Connect` 注释现位于 145–169 行，不再等于 146/162）；按符号名检索为准
+> **CRC 决策**：`frame` 的 CRC-32 是**强制**完整性闸门（`Decode` 不匹配返回
+> `kChecksumMismatch`），A3 里使帧编解码比 protobuf 慢 2.69×/2.54×，2026-11-15
+> 决策**保留**（见 [bento-crc-decision.md](../reports/bento-crc-decision.md)）；
+> 「MTU 1300B 载荷 / PMTUD 默认关闭 / 无探测时 1200B」属 Link 层，见
+> [bento-servers.md](bento-servers.md) §4「MTU 与分片默认值」。
 > **源码位置**：`include/go2cpp/bento/net/` 下 7 个头文件（1265 行）+ `src/bento/net/` 下 7 个实现（1679 行），合计 2944 行
 > **引用约定**：`transport.hpp:146` 指 `include/go2cpp/bento/net/transport.hpp` 第 146 行；`relay.cpp:44` 指 `src/bento/net/relay.cpp` 第 44 行
 > **测试目录**：`tests/bento/`；构建目录 `.build-bento-wsl`（CMake 选项 `GO2CPP_WITH_BENTO=ON`）
