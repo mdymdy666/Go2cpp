@@ -3,7 +3,11 @@
 > 位置：`include/go2cpp/app/**`、`src/app/**`、`tests/app/**`
 > 目标：把「一次游戏资源下发」和「一张 `k1=v1;...;k5=v5` 表」统一抽象成
 > **HTTP/2 风格的流表**，并给出可直接跑的传输适配、测试与性能数据。
-> 构建开关：`-DGO2CPP_WITH_APP=ON`（默认 OFF，不影响既有模块）。
+> 构建开关：`-DGO2CPP_WITH_APP=ON`（**默认 OFF**，不影响既有模块）。
+> 测试构建（`-DGO2CPP_BUILD_TESTS=ON`）且未显式指定时，`cmake/Go2CppTests.cmake`
+> 会把 `GO2CPP_WITH_APP` 默认置 ON（普通变量，CMP0077），因此默认 ctest 会注册
+> **11 个** `app_*` 用例；`GO2CPP_APP_TESTS` 默认 ON，但 Windows 上整块测试不构建
+> （`cmake/Go2CppApp.cmake` 的 `NOT WIN32` 条件）。
 
 ---
 
@@ -37,6 +41,9 @@
 | `include/go2cpp/app/stream_table.hpp` / `.cpp` | 流状态机、两级窗口、依赖树 + WFQ 调度 |
 | `include/go2cpp/app/transport.hpp` / `.cpp` | `ITransport` 抽象 + 进程内配对传输 |
 | `include/go2cpp/app/connection.hpp` / `.cpp` | 握手、帧分发、发送调度、事件、资源/KV 发送 |
+| `include/go2cpp/app/gateway.hpp` / `.cpp` | 反向代理网关：路由表 / 中间件 / 上游健康聚合（§13.1） |
+| `include/go2cpp/app/realtime_room.hpp` / `.cpp` | 实时房间：每连接发送线程 + 有界队列广播；单调序号续传日志（§13.2） |
+| `include/go2cpp/app/sha256_ni.hpp`、`win32_errno.hpp` | SHA-NI 能力探测 / Windows errno 兼容（辅助头） |
 | `include/go2cpp/app/resource.hpp` / `.cpp` | 资源元数据、分块、SHA-256/CRC、续传、索引 |
 | `include/go2cpp/app/kv_stream.hpp` / `.cpp` | KV 发送源、接收聚合、每键一流收集器 |
 | `include/go2cpp/app/bento_bridge.hpp` / `.cpp` | App 帧 ↔ Bento 20B 通用帧（CRC32） |
@@ -149,7 +156,7 @@ count * { varint key_len, key, varint value_len, value }
 ### 4.2 两级窗口
 
 - **连接窗口**（stream 0）：所有流共享，默认 1 MiB；
-- **流窗口**：每条流独立，默认 64 KiB；
+- **流窗口**：每条流独立，默认 **65535 字节**（`StreamTableConfig::initial_stream_window`，`stream_table.hpp`）；
 - 发送 DATA 前必须满足 `min(连接窗口, 流窗口) >= 载荷长度`；
 - 接收 DATA 时两级同时扣减；框架消费后调用 `AcknowledgeReceived` /
   `AcknowledgeConnection`，累计到窗口一半时生成 WINDOW_UPDATE；
@@ -414,8 +421,10 @@ using namespace go2cpp::app;
 // 1) 建立连接（任意 ITransport）
 auto pair = MemoryTransport::CreatePair();
 Connection client(std::move(pair.first), Role::kClient);
-Connection server(std::move(pair.second), Role::kServer,
-                  ConnectionConfig{.table = {.initial_stream_window = 65535}});
+// C++17：不能用 C++20 的指定初始化器（`.table = ...`），逐字段赋值。
+ConnectionConfig server_config;
+server_config.table.initial_stream_window = 65535;
+Connection server(std::move(pair.second), Role::kServer, server_config);
 
 client.Start();
 server.Start();
@@ -450,32 +459,49 @@ while (!done) {
 运行：
 
 ```bash
-cmake -S . -B .build-bento-wsl -DGO2CPP_WITH_APP=ON -DGO2CPP_APP_TESTS=ON
-ninja -C .build-bento-wsl app_test_frame app_test_stream_table app_test_resource \
-      app_test_kv app_test_connection app_test_load app_test_bento app_test_http
-ctest --test-dir .build-bento-wsl -R 'app_' --output-on-failure
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake -B .build-t3-app -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_APP=ON -DGO2CPP_WITH_TLS=OFF
+cmake --build .build-t3-app --target app_test_frame app_test_stream_table \
+      app_test_resource app_test_kv app_test_connection app_test_load \
+      app_test_realtime_resume app_test_gateway app_test_realtime_room \
+      app_test_frame_bits app_test_a2 -j12
+ctest --test-dir .build-t3-app -R '^app_' --output-on-failure
 ```
 
-| 可执行 | 场景数 | 覆盖 |
-|---|---|---|
-| `app_test_frame` | 7 | 帧往返、流式半包/粘包、非法帧、标准载荷、KV 文本、KV 二进制 2000 轮随机 + 2000 轮 fuzz、Bento 帧桥 |
-| `app_test_stream_table` | 12 | 状态机、10 流并发、WFQ 4:1、依赖树/环检测、流窗口、连接窗口、并发上限、RST、GOAWAY、初始窗口、清理、计数 |
-| `app_test_resource` | 10 | 元数据、700 KiB 分块、坏 CRC、断点续传（单元 + 新连接）、8 资源并发、索引、空资源、8 KiB 帧、4 MiB 吞吐 |
-| `app_test_kv` | 10 | 小表、文本 API、1 MiB 大值、混合、每键一流、转义/二进制、500 键分区、4 KiB 窗口流控、生产者/聚合器对拍、双向 |
-| `app_test_connection` | 11 | 握手、bytes 流、50 流、流控、取消、PING、GOAWAY、关闭、坏 preface、优先级、回调重入 |
-| `app_test_load` | 3 | 1000 并发 KV 流、1 GiB 资源（SHA-256 校验）、50 资源 + 200 KV 混合 |
-| `app_test_bento` | 4 | 真实 UDP Link 上的 KV、1 MiB 资源、服务端反向 KV、Bento 帧桥 |
-| `app_test_http` | 5 | 真实 TCP HttpServer 上的 KV、256 KiB 资源、索引、坏 body、300 KiB KV |
+> `app_test_bento` / `app_test_http` 依赖 `GO2CPP_WITH_BENTO=ON` 产出的
+> `go2cpp_bento` / `go2cpp_bento_http` 目标，默认 Bento OFF 时**不构建**
+> （`cmake/Go2CppApp.cmake` 的 `TARGET go2cpp_bento` / `TARGET go2cpp_bento_http`
+> 守卫），因此默认构建的 app 用例是 **11 个**，不是表格里的 13 个。
 
-实测（WSL2，Release `-O3`，本机 12 核，单线程驱动内存传输）：
+| 可执行 | 场景数 | checks | 覆盖 |
+|---|---|---|---|
+| `app_test_frame` | 7 | 20951 | 帧往返、流式半包/粘包、非法帧、标准载荷、KV 文本、KV 二进制 2000 轮随机 + 2000 轮 fuzz、Bento 帧桥 |
+| `app_test_stream_table` | 12 | 335 | 状态机、10 流并发、WFQ 4:1、依赖树/环检测、流窗口、连接窗口、并发上限、RST、GOAWAY、初始窗口、清理、计数 |
+| `app_test_resource` | 10 | 174 | 元数据、700 KiB 分块、坏 CRC、断点续传（单元 + 新连接）、8 资源并发、索引、空资源、8 KiB 帧、4 MiB 吞吐 |
+| `app_test_kv` | 10 | 98 | 小表、文本 API、1 MiB 大值、混合、每键一流、转义/二进制、500 键分区、4 KiB 窗口流控、生产者/聚合器对拍、双向 |
+| `app_test_connection` | 14 | 208 | 握手、bytes 流、50 流、流控、取消、PING、GOAWAY、关闭、坏 preface、优先级、回调重入、异常回调、对端 SETTINGS 帧上限 |
+| `app_test_load` | 3 | 2328 | 1000 并发 KV 流、1 GiB 资源（SHA-256 校验）、50 资源 + 200 KV 混合 |
+| `app_test_realtime_resume` | —（直打印） | 737 | `SeqJournal` 200k 条续传/回放与 gap 判定 |
+| `app_test_realtime_room` | —（直打印） | 52 | 房间广播、慢连接踢出、`Leave`/`CloseAll` 幂等 |
+| `app_test_gateway` | —（直打印） | 78 | 路由/中间件/限流/健康聚合/请求超时 |
+| `app_test_frame_bits` | 8 | 18371 | 逐位帧编解码、非法头、`ErrorCode`(uint32) vs `FrameStatus`(uint8) ABI |
+| `app_test_a2` | 3 | 214597 | 1e6 KV 消息压测、10 万次固定种子随机、4 线程混合 + 慢消费者 + 中途断连 |
+| `app_test_bento` | 4 | — | 真实 UDP Link 上的 KV、1 MiB 资源、服务端反向 KV、Bento 帧桥（本轮 Bento OFF，未构建/未跑） |
+| `app_test_http` | 5 | — | 真实 TCP HttpServer 上的 KV、256 KiB 资源、索引、坏 body、300 KiB KV（同上，未跑） |
+
+实测（2026-11-17，`.build-t3-app`，Release `-O3`，WSL2 12 vCPU，单线程驱动内存传输；
+HEAD `f86d337`，完整证据见 `docs/reports/t3/module/app.md` §3）：
 
 | 指标 | 数值 | 备注 |
 |---|---|---|
-| 4 MiB 资源内存传输 | **21 ms / ≈190 MiB/s** | `app_test_resource`（含 SHA-256） |
-| 1 GiB 资源内存传输 | **3992 ms / ≈256 MiB/s** | `app_test_load`；Pattern 源 + Discard sink，常驻内存 O(1)；元数据扫描 3348 ms |
-| 1000 并发 KV 流 | **14 ms**，客户端 1002 帧 | 事件完整、流表清空 |
-| 1 MiB 资源 over Bento Link（UDP 环回） | ≈7.7 MiB/s | 测试每 2 ms 驱动一次 `RunOnce`，属驱动频率限制，不是协议上限 |
-| 256 KiB 资源 over HttpServer | 6 次 HTTP 请求 | 每次请求批量携带多帧 |
+| 4 MiB 资源内存传输 | **6 ms / ≈667 MiB/s** | `app_test_resource`（含 SHA-256）；旧文档 21 ms / 190 MiB/s 已过期 |
+| 1 GiB 资源内存传输 | **898–948 ms / ≈1080–1140 MiB/s** | `app_test_load`；Pattern 源 + Discard sink，常驻内存 O(1)；元数据扫描 704–705 ms |
+| 1000 并发 KV 流 | **5 ms**，客户端/服务端各 1002 帧 | 事件完整、流表清空 |
+| `RoomHub` 续传日志 | **200,000 条 / 9153 µs ≈ 21.9 M 条/s** | `app_test_realtime_resume` |
+| 1 MiB 资源 over Bento Link（UDP 环回） | **本轮未测** | `GO2CPP_WITH_BENTO=OFF`，`app_test_bento` 未构建；历史值 ≈7.7 MiB/s 见 `tests/app/app_test_bento.cpp` |
+| 256 KiB 资源 over HttpServer | **本轮未测** | 需 `go2cpp_bento_http`（Bento OFF 不构建），`app_test_http` 未构建 |
+| `user/modules/app/stream_demo`（示例） | 1 MiB / 8 块 / 13 ms / ≈76.9 MiB/s | 含文件读写；非基准，只作用法验证 |
 
 > 性能不是本模块第一目标（正确性/可测性优先）；上面的数字用于发现回归，
 > 不作为吞吐承诺。
@@ -509,7 +535,18 @@ ctest --test-dir .build-bento-wsl -R 'app_' --output-on-failure
     阻塞数秒（持 IO 锁）；大批量下发建议预计算 `ResourceMeta` 并复用。
 12. **事件中的 KV 表是拷贝**：1 MiB 的 KV 完成事件会持有 1 MiB 数据；事件队列
     有界（65536），业务应及时消费或改用回调。
-13. **库目标未加入 `install(EXPORT)`**：与 CLI/MCP 类似，`-DGO2CPP_WITH_APP=ON`
+13. **`RoomHub` 无订阅上限与心跳**：房间连接数没有上限（只有每连接队列
+    `send_queue_cap=256`），`Join` 不拒绝超量连接；保活需业务在 `SendFn`/上层
+    协议里实现。新增「房间级连接上限」要改 `RoomConfig` 与 `Join`/`Impl`（3 处，
+    `realtime_room.hpp`、`realtime_room.cpp`）。
+14. **`SeqJournal` 未接入 `RoomHub`**：续传日志需业务自己持锁串行调用
+    `Assign()`/`Since()`（类注释明确「本类不持锁」），`RoomHub::Broadcast` 不会
+    自动分配 seq。要开箱即用需在 `RoomHub` 内按房间持有 `SeqJournal`（改
+    `realtime_room.hpp`/`.cpp`，属功能改动，当前只读不修）。
+15. **`FrameDecoder::MaxPayload()` 命名不一致**：同类访问器统一用 snake_case
+    （`max_payload()` 风格），且该访问器生产/测试都未调用；建议降为 private 或
+    重命名，但属源码改动（本轮只读）。
+16. **库目标未加入 `install(EXPORT)`**：与 CLI/MCP 类似，`-DGO2CPP_WITH_APP=ON`
     只构建库与测试；头文件随整个 `include/` 安装。需要安装导出时可在
     `Go2CppInstall.cmake` 的 `GO2CPP_MODULE_TARGETS` 中追加 `go2cpp_app`。
 
@@ -520,5 +557,66 @@ ctest --test-dir .build-bento-wsl -R 'app_' --output-on-failure
 - **不改** `include/go2cpp/network/http2/**`：现有 HTTP/2 实现保持原样；本模块
   是独立的应用层框架，不替代也不依赖它。
 - 依赖 `go2cpp::hash`（SHA-256/CRC-32）；Bento 目标存在时追加帧桥/Link 适配，
-  HttpServer 目标存在时追加 HTTP 隧道；核心库可单独构建。
+  HttpServer 目标存在时追加 HTTP 隧道；核心库可单独构建。**本仓库默认
+  `GO2CPP_WITH_BENTO=OFF`，因此默认构建不含这两块**，`app_test_bento`/`app_test_http`
+  也不构建；要跑它们需 `-DGO2CPP_WITH_BENTO=ON`。
+- `Gateway` 依赖 `go2cpp_network`（`Socket`/`http::Parser`）；若 `go2cpp_network`
+  不在同一构建树，网关仍会编译但 `Start()` 会因缺实现失败——请把 app 与 network
+  放在同一构建里（默认主构建满足）。
 - 安装面：默认不改变既有导出集合；头文件随整个 `include/` 目录安装。
+
+---
+
+## 13. 网关与实时房间（同库可选组件）
+
+> 这两个组件不在 §1 的分层图里：`Gateway` 依赖 `go2cpp_network` 的 `Socket` /
+> `http::Parser`，`RoomHub` 只依赖 `std::thread`；`GO2CPP_WITH_APP=ON` 时都编进
+> `go2cpp_app`。
+
+### 13.1 Gateway（`gateway.hpp`，19 个 public 方法）
+
+反向代理/网关：`Create(Config)` 后 `AddRoute` / `Use` / `SetResolver` / `LoadConfig`，
+`Run()` 阻塞、`Stop()` 可从任意线程调用。
+
+| 项 | 默认值 | 位置 |
+|---|---|---|
+| 监听 | `listen_host="0.0.0.0"`、`port=28080` | `gateway.hpp` `Config` |
+| worker | `worker_threads=4`（0 按 4） | 同上 |
+| 接受队列 | `max_queued_connections=256`，超限回 503 + `Connection: close` | 同上 |
+| 请求读取总时限 | `request_timeout=10s`（0 按 10s，防 slowloris） | 同上 |
+| 健康聚合单上游超时 | `health_timeout=300ms`（0 按 300ms） | 同上 |
+| accept 轮询 | `accept_timeout=100ms`（决定 `Stop` 响应速度） | 同上 |
+
+- 路由：静态路径、`/api/video/:id` 参数、`/prefix/**` 通配；`AddRoute(matcher, handler)`
+  可完全自定义匹配与处理；
+- 中间件：`Use` 按注册顺序组成洋葱链（内置 `AuthMiddleware`/`RateLimitMiddleware`/
+  `AccessLogMiddleware`，默认 `access_log=false`）；
+- 上游：`SetResolver` 替换「服务名 → 地址」，默认用 `RouteSpec::upstream` 直连；
+- 扩展新业务路由 = 一条 `RouteSpec` 或一个自定义 `Matcher`/`Handler`，**0 处核心改动**。
+
+### 13.2 RealtimeRoom（`realtime_room.hpp`，11 个 public 声明）
+
+- `RoomHub`：`rooms` 是 `std::map<std::string, …>`，房间名即业务 topic；`Join(room, SendFn)`
+  返回 `ConnId`，`Broadcast(room, message)` 只入队（O(1)），
+  `RoomConfig::send_queue_cap`（默认 **256**）满则踢出慢连接，其它连接不受影响；
+  `Leave`/`CloseAll` 幂等，析构等价 `CloseAll`。
+- `SeqJournal`：单调 `seq` + 环形缓冲（默认 **1000** 条）；`Assign()` 给 JSON 对象注入
+  `"seq":N`（非 `{` 开头按原样保存，客户端拿不到 seq），`Since(last_seq)` 返回补发窗口，
+  窗口滚出/序号回退时 `gap=true`（调用方应回 `resume_gap` 全量刷新）。
+- 线程模型：`RoomHub` 内部 hub 锁 → 连接锁两级；`SeqJournal` **不持锁**，由持有者串行化。
+- 默认无心跳：`RoomHub` 不发送 PING/心跳，保活由业务 `SendFn` 或上层协议负责；
+  `ConnectionConfig::ping_interval_ms` 默认 0（同样关闭自动 PING）。
+
+```cpp
+using namespace go2cpp::app::realtime;
+
+RoomHub hub;                                   // 默认队列上限 256
+SeqJournal journal;                            // 默认保留 1000 条
+const auto id = hub.Join("lobby", [&](std::string_view text) {
+    return socket->Send(text);                 // 业务注入发送动作
+});
+const auto message = journal.Assign(R"({"type":"ready"})", nullptr);
+hub.Broadcast("lobby", message);
+hub.Leave(id);
+```
+
