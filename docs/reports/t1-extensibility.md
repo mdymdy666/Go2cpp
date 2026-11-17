@@ -15,13 +15,15 @@
 ## 2. 最小假后端验证（logging）
 
 ```cpp
-// /tmp/fake_sink.cpp（仅 include 公共头 + 实现 LogSink）
-class CountingSink final : public go2cpp::logging::LogSink {
-  void Write(const go2cpp::logging::LogRecord& record) override { ++count_; }
+// /tmp/fake_sink.cpp（仅 include 公共头 + 实现 LogSink；命名空间 go2cpp::log）
+class CountingSink final : public go2cpp::log::LogSink {
+    void Write(const go2cpp::log::LogRecord& record,
+               std::string_view formatted) override { ++count_; }
 };
 ```
 
-编译：`g++ -std=c++23 -Iinclude -fsyntax-only /tmp/fake_sink.cpp` → **rc=0**。
+编译：`g++ -std=c++23 -Iinclude -fsyntax-only /tmp/fake_sink.cpp` → **rc=0**
+（首版误用 `go2cpp::logging` 命名空间导致编译失败，已修正——如实记录）。
 结论：自定义 Sink **零库改动**（无需注册、无需改 switch/factory），扩展性最好。
 
 ## 3. 差距与改进建议（按 ROI）
