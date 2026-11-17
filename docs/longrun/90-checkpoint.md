@@ -593,3 +593,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - fiber 189.9 ns（历史 500 ns，2.6× 改善）、thread 28.1 µs、CV<3%；已近纯切换下限，不建议再优化
   （a2db936）。
+
+### 17.11 T1.3 A3 network 复跑（2026-11-17）
+
+- N1 静态文件比值 **1.065**（历史 1.114 未达标 → 本轮达标，改善 4.9pp，原因未归因）；
+  parse 306.82 ns；nginx CV 3.585%（42ca451）。

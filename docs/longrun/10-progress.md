@@ -2341,3 +2341,13 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 - 解读：190 ns 已进入「纯 resume/suspend 100–200 ns」区间上沿，调度器路径已显著收窄；
   进一步优化 <50 ns 且风险高 → **不建议继续**；未做汇编级归因（如实记录）；
 - 报告 `docs/reports/t1-asm-limit-switch.md`（a2db936）。
+
+**第 11 轮（T1.3 热点 3：A3 network 复跑）**：
+- `.build-a3/a3_network_bench`（静态 1024 B 文件，nginx 1.24.0 同核，5 轮 × 8000 请求交替）：
+  go2cpp median **9,230.62 rps（CV 0.689%）** vs nginx **8,667.63（CV 3.585%）** →
+  **比值 1.0650**（go2cpp 快 6.5%，即 A3 的 N1「≤1.10×」**达标**）；
+- 历史对照（2026-11-14：N1 1.114×，慢 11.4% 未达标）→ 本轮 **改善 4.9 个百分点**；
+- 解析：request_parse **306.82 ns/请求（CV 1.92%）**、response_serialize 112.00 ns（历史 276 ns，
+  本轮慢 11.2%，归因负载差异，标注待低负载复核）；
+- **诚实标注**：N1 改善原因未归因（network 模块近两周无直接改动）——记为「同窗口复跑达标，
+  待低负载复核」，不宣称已修复；报告 `docs/reports/t1-asm-limit-network.md`（42ca451）。
