@@ -23,3 +23,23 @@
 | gmp-vs-thread-epoll-2026-10-18.md | docs/gmp-vs-thread-epoll-2026-10-18.md | 2026-10-18 GMP 对比 |
 | project-cognition-2026-11-08.md | docs/plans/project-cognition-2026-11-08.md | 项目认知快照 |
 | handoff-next-agent.md | docs/prompts/handoff-next-agent.md | 交接提示词 |
+
+## T3.2 B2 增补（2026-11-17）
+
+已合并至 `docs/modules/` 的根目录文档（原路径保留 stub）：
+
+| 文件 | 权威模块文档 |
+|---|---|
+| logging.md | modules/logging.md |
+| network.md | modules/network.md |
+| cli.md | modules/tools.md |
+| channel-hang.md | modules/channel.md |
+| concurrency-5rounds.md | modules/channel.md |
+| concurrency-baseline.md | modules/channel.md |
+| concurrency-park-points.md | modules/sync.md |
+| configuration.md | modules/config.md |
+| correctness_audit.md | modules/sync.md |
+| debug-overhead.md | modules/debug.md |
+| debug-reliability.md | modules/debug.md |
+| diagnostic-channel.md | modules/debug.md |
+| persistence-benchmark.md | modules/persistence.md |
