@@ -2478,3 +2478,18 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 **第 23 轮（模块 p2p + distributed 启动）**：
 - 并行 2 子 agent：`p2p`（4aff1735）与 `distributed`（92a49f0c），7 项模板；
   文件所有权限本模块 docs/examples/报告，src 只读，不 commit。
+
+**第 24 轮（模块 p2p + distributed 完成，第四批启动）**：
+- distributed（2395b8e）：`docs/reports/t3/module/distributed.md` 499 行；`bench_distributed.cpp`
+  16 项（注册 **314.8 ns**、续约 **83.8 ns**、TCP 注册 **220.3 µs**、TCP lookup 1.3495 ms）；
+  ctest 13/13（13.65 s）；`docs/modules/distributed.md` 修正 11 处（持久化/快照/示例编译错误/
+  500 实例/ctest 数/性能表）；结论「扩展性部分达标」（存储无抽象 10 处、选举硬编码 5 处）。
+- p2p（71b8286）：`docs/reports/t3/module/p2p.md` 376 行；5 轮 taskset 核 1：STUN **16.31 µs**
+  （CV 0.359%）、裸 UDP 15.71、codec 解析 23.35 ns/构造 33.57 ns、TURN 中继 46.77 µs（2.405%）、
+  Allocate 45.98 µs、ICE 1.09 µs、punch 60.737 ms/0.044%；ctest 10/10（45.15 s，1,041,108 checks）；
+  **新增 `examples/p2p/local_handshake.cpp`**（双 P2PChannel 回环，README 命令实测 0.2 s 跑通，
+  输出 3 行 [OK]）；`docs/modules/{p2p-nat-traversal,ice-switchover}.md` 修正 11+5 处。
+- 累计完成 **6/31 模块**（concurrency、network、tunnel、rpc、distributed、p2p）。
+
+**第 25 轮（模块 storage + logging 启动）**：
+- 并行 2 子 agent：`storage`（2f5fc6ca）与 `logging`（757eb485），7 项模板。

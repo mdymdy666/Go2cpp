@@ -652,3 +652,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 完成 4/31：concurrency（4360f83）、network（5086302）、tunnel（34a5c50）、rpc（d23a921）；
 - 进行中：p2p（4aff1735）、distributed（92a49f0c）。
+
+### 18.3 模块进度（2026-11-17 19:35）
+
+- 6/31：concurrency/network/tunnel/rpc/distributed/p2p；p2p 新增 local_handshake 示例（0.2s 跑通）。
+- 进行中：storage（2f5fc6ca）、logging（757eb485）。
