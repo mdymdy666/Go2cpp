@@ -2322,3 +2322,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   earliest 是结构体字段（词频误报）；
 - T2.1 最终结论：public 面**无需大规模 private 化**；用户要求的「所有 public 接口考虑是否纳入
   private」已逐类判定并留证据（6 真候选 → 0 需改）；报告 `t2-api-precise.md`（247432e）。
+
+**第 9 轮（T1.3 热点 1：channel 数据面）**：
+- 基准 `go2cpp_fast_channel_bench`（`.build-p204`，taskset -c 2,3，200k×5 轮，bad=0）：
+  `spsc-try-1T` **1.05 ns/op（≈3–4 周期，接近物理下限）**；`fast-try-1T` **4.60 ns/op（4.4×）**；
+  `spsc-cap16` 27.00；`fiber-fast-cap64/1024` 10.43/6.53；`fiber-spsc-cap64` 8.85；
+- 结论（`docs/reports/t1-asm-limit-channel.md`，770620a）：单线程已近下限；最大可优化点是
+  FastChannel 单线程 4.6 ns（多生产者保证的纯开销）——候选「无竞争快速路径」（M，需并发正确性证明）；
+  历史汇编优化（kWouldBlock 空 ErrorPtr）已在（metrics-ledger M01b）；
+- 下一轮：选第二个热点（tunnel mux 或 scheduler 切换）建基线；或对 FastChannel 做优化试点。

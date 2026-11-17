@@ -583,3 +583,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - A 组复核：6 候选均不需 private（测试基础设施/状态查询/字段误报）；scan_public_api.py 入库；
   T2.1 结论「public 面无需大规模 private 化」（247432e）。
+
+### 17.9 T1.3 channel 基线（2026-11-17）
+
+- spsc-try-1T 1.05 ns（物理下限附近）、fast-try-1T 4.60 ns（4.4×）、spsc-cap16 27 ns；5 轮 bad=0；
+  优化候选 FastChannel 无竞争快路径（770620a）。
