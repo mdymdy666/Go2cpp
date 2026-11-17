@@ -2463,3 +2463,18 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 - 并行 2 子 agent：`concurrency`（ebbf4ada）与 `network`（3359d21c）；
 - 要求同上 7 项；子 agent 可改本模块 docs/modules 与本模块 examples（不 commit）；
 - 父 agent 验收后指名提交。
+
+**第 22 轮（模块 tunnel + rpc 完成）**：
+- tunnel（34a5c50）：`docs/reports/t3/module/tunnel.md` 410 行；bench_tunnel 单连接 **1951.28 MiB/s
+  = 1.39×**、4 并发 3818.75=1.46×、p50 1.470 ms；tunnel_test 5,500,897 checks/48.63 s；
+  public 85 声明 / tests-only 2 保留；`docs/modules/tunnel.md` 修正 14 处（292→335 行）；
+  examples/tunnel 不建（双进程形态 + 此前挂起，理由写明）；ctest 2/2 通过。
+- rpc（d23a921）：`docs/reports/t3/module/rpc.md` 435 行；协议 **83.6 ns/op**、序列化 33.3 ns/op、
+  RPC p50 **101.1 µs**、echo 19.7 µs、复用 20.7×、1e6 p50 108.9/p99 234.4 µs；
+  **发现 `tcp_no_delay` 死字段 + `set_timeout` 非原子**（记录不修，src 只读）；
+  examples/rpc 从 1 → **4 场景**（unary/错误/取消/流式）实测 rc=0；`docs/modules/rpc.md` 修正 23 处。
+- 累计完成 **4/31 模块**（concurrency、network、rpc、tunnel）。
+
+**第 23 轮（模块 p2p + distributed 启动）**：
+- 并行 2 子 agent：`p2p`（4aff1735）与 `distributed`（92a49f0c），7 项模板；
+  文件所有权限本模块 docs/examples/报告，src 只读，不 commit。

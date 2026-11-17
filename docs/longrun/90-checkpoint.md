@@ -647,3 +647,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 用户打回「太敷衍、要针对每一个模块」→ 重写计划为 31 模块 × 7 项 × 33 轮（ee91307）；
 - 第一批并行 concurrency + network。
+
+### 18.2 模块进度（2026-11-17 19:15）
+
+- 完成 4/31：concurrency（4360f83）、network（5086302）、tunnel（34a5c50）、rpc（d23a921）；
+- 进行中：p2p（4aff1735）、distributed（92a49f0c）。
