@@ -662,3 +662,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 7/31：+ storage（e11dbb4，kv put 530ns/leveldb 1801ns/orm 1.38x，lsm_features_demo 实测）；
 - 进行中：logging（757eb485）。
+
+### 18.5 模块进度（2026-11-17 20:20）
+
+- 8/31：+ logging（a59b17f，28.27ns/条、轮转 4.01×，纠正 9→8 Sink 笔误）；
+- 进行中：debug（d182710f）、bento（cd1ee7f9）。

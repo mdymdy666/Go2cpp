@@ -2502,3 +2502,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   （Watch/Queue/MemCache 三场景，README 命令实测输出 5 行）；6 篇 docs 修正 32 处（+94/−36）。
 - 累计 **7/31 模块**（concurrency、network、tunnel、rpc、distributed、p2p、storage）。
 - 进行中：logging（757eb485）。
+
+**第 26 轮（模块 logging 完成，debug/bento 进行中）**：
+- logging（a59b17f）：`docs/reports/t3/module/logging.md` 446 行；bench_log 中位 **28.27 ns/条**；
+  临时 Sink 基准：同步 118.33 / 缓冲 123.28 / 轮转裸 123.94 / **默认轮转 496.55（4.01×）** ns/条；
+  **纠正 t1 文档「9 个 Sink」笔误（实际 8 个派生）**；public 145/去重 101，14 组 tests-only 逐条判定；
+  示例改 78 行（自定义 Sink/回调 Sink/轮转），实测 5 行输出；logging.md 262 行 diff +
+  ops-log-config.md 19 行（行号全过期、§9 锁内刷盘矛盾、§10「无基准」过期）。
+- 累计 **8/31 模块**（concurrency、network、tunnel、rpc、distributed、p2p、storage、logging）。
+- 进行中：debug（d182710f）、bento（cd1ee7f9）。
