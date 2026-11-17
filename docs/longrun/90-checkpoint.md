@@ -608,3 +608,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 四热点判定：channel 1.05ns 已到下限、fiber 190ns、network 1.065 达标、JSON 138ns（6.3×）；
   唯一空间 FastChannel 4.6ns；examples 6 个目录、缺口 plan（db0ef86）。
+
+### 17.14 examples/kv（2026-11-17）
+
+- 新增 examples/kv（Open/Put/Get/Iterator/Delete），编译运行 rc=0 输出四条预期结果；
+  LastError 是成员函数的编译错误已修。

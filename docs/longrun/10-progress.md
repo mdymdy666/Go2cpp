@@ -2373,3 +2373,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   media_e2e/sdl_render）覆盖 concurrency/media/network/基础；缺口：logging/tunnel/rpc/kv/p2p/
   distributed/debug/bento 无示例；补齐计划（每轮 2–3 个，CI 可跑优先：logging/kv/rpc/tunnel）；
 - 提交 db0ef86。
+
+**第 14 轮（T2.3 示例第一批：kv）**：
+- 新增 `examples/kv/`（`kv_demo.cpp` + `build_and_run.sh` + `README.md`）：`KV::Open` → `Put`/`Get`
+  → `NewIterator` 遍历（key/value/Valid/Next）→ `Delete` 验证；
+- 编译运行实测：`BUILD_DIR=.build-p204 examples/kv/build_and_run.sh` → rc=0，输出
+  `get hello = world` / `iter hello -> world` / `iter lang -> cpp` / `lang exists after delete = 0`
+  （与 README 预期一致）；修复过程：`KV::LastError()` 是成员函数（非静态），已改提示语；
+- 提交（examples/kv 3 文件）。
+- 下一轮：`examples/logging/`（GO2CPP_LOG_NAME + PatternFormatter + StdoutSink + 轮转）。
