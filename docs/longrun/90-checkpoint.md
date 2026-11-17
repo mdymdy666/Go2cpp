@@ -588,3 +588,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - spsc-try-1T 1.05 ns（物理下限附近）、fast-try-1T 4.60 ns（4.4×）、spsc-cap16 27 ns；5 轮 bad=0；
   优化候选 FastChannel 无竞争快路径（770620a）。
+
+### 17.10 T1.3 切换基线（2026-11-17）
+
+- fiber 189.9 ns（历史 500 ns，2.6× 改善）、thread 28.1 µs、CV<3%；已近纯切换下限，不建议再优化
+  （a2db936）。

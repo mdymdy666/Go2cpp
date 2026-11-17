@@ -2331,3 +2331,13 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   FastChannel 单线程 4.6 ns（多生产者保证的纯开销）——候选「无竞争快速路径」（M，需并发正确性证明）；
   历史汇编优化（kWouldBlock 空 ErrorPtr）已在（metrics-ledger M01b）；
 - 下一轮：选第二个热点（tunnel mux 或 scheduler 切换）建基线；或对 FastChannel 做优化试点。
+
+**第 10 轮（T1.3 热点 2：Fiber vs 线程切换）**：
+- 基准 `go2cpp_bench_fiber_thread_switch`（`.build-bench`，需 `GO2CPP_BUILD_BENCHMARKS=ON` +
+  `GO2CPP_BUILD_TESTS=ON`；taskset -c 2,3，5 轮，n=100k 往返）：
+  fiber **中位 189.9 ns/switch（CV ~2.6%）**、thread **28,105 ns（CV ~2.5%）**；
+- 与历史（`switch-benchmark.md` 2026-10-21：fiber ~500 ns / thread ~28.6 µs / 57×）对照：
+  **fiber 2.6× 改善（500→190 ns）**、thread 持平；比值 ~148×；
+- 解读：190 ns 已进入「纯 resume/suspend 100–200 ns」区间上沿，调度器路径已显著收窄；
+  进一步优化 <50 ns 且风险高 → **不建议继续**；未做汇编级归因（如实记录）；
+- 报告 `docs/reports/t1-asm-limit-switch.md`（a2db936）。
