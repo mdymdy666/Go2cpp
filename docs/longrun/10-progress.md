@@ -2493,3 +2493,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 
 **第 25 轮（模块 storage + logging 启动）**：
 - 并行 2 子 agent：`storage`（2f5fc6ca）与 `logging`（757eb485），7 项模板。
+
+**第 25 轮（模块 storage 完成，logging 进行中）**：
+- storage（e11dbb4）：`docs/reports/t3/module/storage.md` 483 行；5 轮 taskset：KV(ext4)
+  **Put 530.4 / Get 547.8 ns**；LevelDB 1801.1/1168.4 vs 自研 850.1/700.3 ns；ORM 插入 576.6 vs
+  原生 420.6（1.38×）；ctest 13 中 12 过 + 1 Not Run（cross 未构建，非失败）；
+  public 253 人工复核、tests-only 18 全保留；**新增 `examples/storage/lsm_features_demo.cpp`**
+  （Watch/Queue/MemCache 三场景，README 命令实测输出 5 行）；6 篇 docs 修正 32 处（+94/−36）。
+- 累计 **7/31 模块**（concurrency、network、tunnel、rpc、distributed、p2p、storage）。
+- 进行中：logging（757eb485）。

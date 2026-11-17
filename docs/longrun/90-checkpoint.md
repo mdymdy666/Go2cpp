@@ -657,3 +657,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 6/31：concurrency/network/tunnel/rpc/distributed/p2p；p2p 新增 local_handshake 示例（0.2s 跑通）。
 - 进行中：storage（2f5fc6ca）、logging（757eb485）。
+
+### 18.4 模块进度（2026-11-17 19:55）
+
+- 7/31：+ storage（e11dbb4，kv put 530ns/leveldb 1801ns/orm 1.38x，lsm_features_demo 实测）；
+- 进行中：logging（757eb485）。
