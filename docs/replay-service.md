@@ -1,8 +1,11 @@
 # 语义级 record/replay 服务
 
-> 状态：**v2**（2026-10-20）。v1 是最小实现（i64 + send/recv/close）；
-> v2 增加 select、Context/超时/虚拟时钟、非 i64 值、自动注册入口、检查点分片。
-> 代码：`tools/replay/**`（独立工程，不接入顶层 CMake，默认构建行为不变）。
+> 状态：**v5**（格式版本，见 `tools/replay/include/replay/format.hpp:66`；v2 设计基线
+> 2026-10-20）。v1 是最小实现（i64 + send/recv/close）；v2 增加 select、Context/超时/
+> 虚拟时钟、非 i64 值、自动注册入口、检查点分片；v4/v5 在 payload 追加资源事件
+> （RWMutex/CV/WaitGroup/IO）。
+> 代码：`tools/replay/**`；**已接入顶层 CMake**：`go2cpp_replay_core` 静态库
+> （`cmake/Go2CppTests.cmake:33-51`）与 `tools-replay` ctest（`:1283`），默认构建行为不变。
 > 定位：**语义级**记录/重放——记录调度与通信的**决定点**，而不是 rr 那样的
 > 指令级执行。目标是让「偶发并发 bug」在离线、单线程、可重复的条件下重现。
 
@@ -126,7 +129,9 @@ Context 的 `Cancel()` 只持 ctx 锁，用同一个 CAS 判定赢家，不需�
 
 ---
 
-## 3. 记录格式（v2，向后兼容 v1）
+## 3. 记录格式（设计基线 v2；当前实现 v5，向后兼容 v1–v4）
+
+> **实现注记（2026-11-17）**：本节描述 v2 设计基线；当前写端是 **v5**（`format.hpp:66`），v4/v5 在 payload 追加资源事件（`format.hpp:94-104`）；读端兼容 v1–v5。
 
 ### 3.1 文件布局
 

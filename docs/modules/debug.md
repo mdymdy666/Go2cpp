@@ -1,7 +1,7 @@
 # 模块文档：调试与在线诊断（debug）
 
-> 适用基线：`HEAD 27e892b`（2026-10-26），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
-> 源码：`include/go2cpp/debug/`（14 个头文件，5,565 行）、`src/debug/`（4 个实现，9,862 行）。
+> 适用基线：`HEAD a59b17f`（2026-11-17），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。行号以该提交为准，优先按符号名检索。
+> 源码：`include/go2cpp/debug/`（14 个头文件，5,835 行）、`src/debug/`（4 个实现，11,364 行）。
 > 引用约定：`debug_event_ring.hpp` / `debug_resources.hpp` / `debug_dump.hpp` /
 > `debug_server.hpp` / `diagnostic_agent.hpp` / `diagnostic_protocol.hpp` 均指
 > `include/go2cpp/debug/` 下的同名文件；`debug_event_ring.cpp` / `debug_dump.cpp` /
@@ -17,9 +17,9 @@
 `go2cpp::debug` 不是单一功能，而是围绕「观测运行中的调度器/同步原语」叠出来的三套设施：
 
 1. **进程内调试层**：`DebugScheduler`/`DebugEventCollector`/`debug_cli` 只读快照与
-   text/ini/json 序列化（`debug_scheduler.hpp:97-118`、`debug_events.hpp:89`），
-   另有协作式断点（`debug_breakpoints.hpp:73-97`）与 `SIGUSR1` 落盘
-   （`debug_signal_dump.hpp:88-120`）；
+   text/ini/json 序列化（`debug_scheduler.hpp:139-...`、`debug_events.hpp:256`），
+   另有协作式断点（`debug_breakpoints.hpp:123-...`）与 `SIGUSR1` 落盘
+   （`debug_signal_dump.hpp:93-...`）；
 2. **事件环 + 资源历史**：每线程固定容量环形缓冲记录 park/wake/runqueue/锁/通道/
    timer 事件（`debug_event_ring.hpp:5-93`），并配套资源注册表、线程栈样本与 Fiber
    父链样本（`debug_resources.hpp:3-48`）；
@@ -103,7 +103,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 
 | 旋钮 | 默认 | 环境变量 | 作用范围 |
 |---|---:|---|---|
-| `ResourceEventSampleEvery()` | 4 | `GO2CPP_DEBUG_RESOURCE_SAMPLE` | 资源事件记录；blocked/wake/timeout/cancelled/closed 与 `kParkCaptured` 始终全量 |
+| `ResourceEventSampleEvery()` | 8 | `GO2CPP_DEBUG_RESOURCE_SAMPLE` | 资源事件记录；blocked/wake/timeout/cancelled/closed 与 `kParkCaptured` 始终全量 |
 | `SchedEventSampleEvery()` | 8 | `GO2CPP_DEBUG_SCHED_SAMPLE` | enqueue/requeue/runqueue push-pop-claim/GResumed |
 | `GO2CPP_DEBUG_SAMPLE_SHIFT` | 0 | 同名 | 再乘 `2^n`；关键事件不受影响 |
 
@@ -160,7 +160,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 
 资源路径的采样与调度事件分开（`debug_resources.hpp:399-435`）：
 
-- 记录周期默认 1/4，`ResourceEventWanted()` 在**构造 112 B 结构体之前**判定，
+- 记录周期默认 1/8，`ResourceEventWanted()` 在**构造 112 B 结构体之前**判定，
   避免宏命中率 1/8 时仍付构造代价（`debug_resources.hpp:376-393`）；
 - 栈/链捕获周期默认 1/16，由 `CaptureStackSampleForResource` /
   `CaptureFiberChainForResource` 执行；`critical` 参数只为接口兼容，**不再全量**
@@ -195,23 +195,23 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 
 ### 4.3 六个基础视图 + 四个资源视图
 
-`IsKnownViewName()` 实际接受 10 个名字（`debug_dump.cpp:2707-2712`）：
+`IsKnownViewName()` 实际接受 10 个名字（`debug_dump.cpp:2888-2893`）：
 
 | 视图 | 关键输入 | 输出 | 实现 |
 |---|---|---|---|
-| `gmp` | scheduler JSON + timer/io JSON | M/P/G 汇总 + park 配对 + 资源摘要 | `debug_dump.cpp:2755-2763` |
-| `timeline` | gid（必填） | 单 G 的事件时间线 + 自己的 park 配对 | `debug_dump.cpp:2764-2772` |
-| `sched` | 事件环 | enqueue/claim/steal/worker/sysmon 统计 | `debug_dump.cpp:2773-2775` |
-| `park` | 事件环 | park↔wake↔return 配对、解释率 | `debug_dump.cpp:2776-2777` |
-| `timer` | timer JSON + 事件 | arm/fire/cancel/reschedule/callback 链路 | `debug_dump.cpp:2778-2780` |
-| `primitives` | 事件环 | mutex/rwlock/CV/PC/channel/select/waitgroup | `debug_dump.cpp:2781-2782` |
-| `history` | ResourceId（复用 gid 参数） | 单资源事件时间线 + 栈/父链 + 统计 | `debug_dump.cpp:2783-2786`、`2490-2544` |
-| `locks` | 资源注册表 + 事件 | 锁资源事件/持有/等待/唤醒聚合 | `debug_dump.cpp:2787-2788`、`2546-2595` |
-| `channels` | 资源注册表 + 事件 | Channel 收发/等待/唤醒聚合 | `debug_dump.cpp:2789-2790`、`2597-2643` |
-| `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2791-2792`、`2645-2702` |
+| `gmp` | scheduler JSON + timer/io JSON | M/P/G 汇总 + park 配对 + 资源摘要 | `debug_dump.cpp:2942-2960` |
+| `timeline` | gid（必填） | 单 G 的事件时间线 + 自己的 park 配对 | `debug_dump.cpp:2961-2970` |
+| `sched` | 事件环 | enqueue/claim/steal/worker/sysmon 统计 | `debug_dump.cpp:2971-2973` |
+| `park` | 事件环 | park↔wake↔return 配对、解释率 | `debug_dump.cpp:2974-2976` |
+| `timer` | timer JSON + 事件 | arm/fire/cancel/reschedule/callback 链路 | `debug_dump.cpp:2977-2979` |
+| `primitives` | 事件环 | mutex/rwlock/CV/PC/channel/select/waitgroup | `debug_dump.cpp:2980-2982` |
+| `history` | ResourceId（复用 gid 参数） | 单资源事件时间线 + 栈/父链 + 统计 | `debug_dump.cpp:2983-2987` |
+| `locks` | 资源注册表 + 事件 | 锁资源事件/持有/等待/唤醒聚合 | `debug_dump.cpp:2988-2990` |
+| `channels` | 资源注册表 + 事件 | Channel 收发/等待/唤醒聚合 | `debug_dump.cpp:2991-2993` |
+| `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2994-2997`、`2826-2885` |
 
 `history`/`locks`/`channels`/`resources` 不在 `VIEWS`/HELP 的 6 行清单里
-（`debug_server.cpp:979-981`、`1028-1031`），但服务端会接受并渲染；这是「帮助文本
+（`debug_server.cpp:1232-1240`、`1285-1312`），但服务端会接受并渲染；这是「帮助文本
 比实现保守」，不是能力不存在。所有视图共享同一层 window 元数据：
 `event_count`/`first_ts_ns`/`last_ts_ns`/`gaps`/`truncated`/`total_published`/
 `capacity_per_thread`/`critical_capacity_per_thread`/`threads`/`dropped_threads`
@@ -225,8 +225,8 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 
 ### 5.1 DebugServer（只读）
 
-- socket：`/tmp/go2cpp-<pid>.sock`，权限 0600，一连接一命令（`debug_server.cpp:394-396`、
-  `428-448`）；
+- socket：`/tmp/go2cpp-<pid>.sock`，权限 0600，一连接一命令（`debug_server.cpp:637-648`、
+  `Run`）；
 - 命令：`PING` / `LIST` / `STATUS` / `DUMP <component>|ALL` / `TEXT` / `JSON` /
   `EVENTS [limit]` / `VIEW <name> [n]` / `VIEWS` / `SUBSCRIBE events [interval_ms]
   [max_events]` / `HELP`（`debug_server.hpp:16-27`）；
@@ -237,7 +237,7 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
   `ReadSince(EventCursor, max_events)`，慢客户端用 `MSG_DONTWAIT` 丢弃最旧整批并
   在 `dropped_total`/`dropped_backpressure` 如实上报（`debug_server.hpp:29-61`）；
 - OFF 构建 `Start()` 返回 false、`last_error()=="debug-dump-disabled"`，但进程内
-  注册表与 `Dump()` 仍可用（`debug_server.cpp:398-407`、`debug_server.hpp:74-78`）；
+  注册表与 `Dump()` 仍可用（`debug_server.cpp:637-648`、`debug_server.hpp:74-78`）；
 - 组件 provider 只保存指针/weak_ptr，不延长被观测对象生命周期
   （`debug_server.hpp:80-85`、`197-218`）。
 
@@ -259,34 +259,34 @@ transport ──Recv──▶ [接收线程] ──enqueue──▶ [命令队�
 
 | 命令 | 语义 | 实现 |
 |---|---|---|
-| `status` | pid/uptime/队列/协程计数/M-P-runqueue/锁等待/模块与 build-id | `diagnostic_agent.cpp:1767-1817` |
-| `dump [sections=a,b]` | 复用 DebugServer 组件注册表，不另造 schema | `diagnostic_agent.cpp:2108-2157` |
-| `force-wake scope=...` | 只唤醒白名单对象 | `diagnostic_agent.cpp:2163-2306` |
-| `deadlock-report` | 等待图 + verdict + M 状态 | `diagnostic_agent.cpp:2313-2535` |
-| `mutex-unlock name=<n>` | 仅 owner 已证明不会再访问临界区时释放一次 | `diagnostic_agent.cpp:2553-2834` |
-| `ctx.cancel` | 只取消已注册 Context | `diagnostic_agent.cpp:2835-3087` |
-| `inject-fiber fn=<n>` | 在诊断 Fiber（受管 G）内执行注册函数 | `diagnostic_agent.cpp:3088-3156` |
-| `stats` | Doctor 自身队列/执行/拒绝/死锁统计 | `diagnostic_agent.cpp:3157-3231` |
+| `status` | pid/uptime/队列/协程计数/M-P-runqueue/锁等待/模块与 build-id | `diagnostic_agent.cpp:1782-2236` |
+| `dump [sections=a,b]` | 复用 DebugServer 组件注册表，不另造 schema | `diagnostic_agent.cpp:2238-2291` |
+| `force-wake scope=...` | 只唤醒白名单对象 | `diagnostic_agent.cpp:2293-2443` |
+| `deadlock-report` | 等待图 + verdict + M 状态 | `diagnostic_agent.cpp:2445-2743` |
+| `mutex-unlock name=<n>` | 仅 owner 已证明不会再访问临界区时释放一次 | `diagnostic_agent.cpp:2745-3025` |
+| `ctx.cancel` | 只取消已注册 Context | `diagnostic_agent.cpp:3027-3279` |
+| `inject-fiber fn=<n>` | 在诊断 Fiber（受管 G）内执行注册函数 | `diagnostic_agent.cpp:3281-3346` |
+| `stats` | Doctor 自身队列/执行/拒绝/死锁统计 | `diagnostic_agent.cpp:3660-3684` |
 
-**白名单**（`diagnostic_agent.hpp:54-71`）：`scheduler-idle`（只唤醒 worker 重查
+**白名单**（`diagnostic_agent.hpp:60-72`）：`scheduler-idle`（只唤醒 worker 重查
 runqueue）、`parking-condition`（标准 notify_all，等待方重检谓词）、`channel`
 （只发 spurious wake，不伪造数据、不关闭）、`all`（三者组合）。`scope=mutex`
 一律 `refused`：Mutex 等待者醒来不会重试同一把锁（FIFO 交接），盲目唤醒会破坏锁
 状态，正确做法是 `mutex-unlock`。`mutex-unlock` 只接受**注册名**，不接受裸地址；
-owner 存活/不可知/无等待者时拒绝（`diagnostic_agent.hpp:65-71`、`86-91`）。
+owner 存活/不可知/无等待者时拒绝（`diagnostic_agent.hpp:65-71`）。
 
-**死锁判定**（`diagnostic_agent.hpp:307-314`、`diagnostic_agent.cpp:3319-3345`、
-`3411-3431`）：每 `detect_interval`（默认 500 ms）算一次进展指纹
+**死锁判定**（`diagnostic_agent.hpp:324-...`、`diagnostic_agent.cpp:3525-3600`、
+`3601-3660`）：每 `detect_interval`（默认 500 ms）算一次进展指纹
 （scheduler 计数 + 最多 512 个 G 的状态 + M 状态/blocking_task + 各唤醒目标的
-describe + Mutex owner/waiters，`diagnostic_agent.cpp:3232-3308`）；指纹变化即
+describe + Mutex owner/waiters，`diagnostic_agent.cpp:3450-3524`）；指纹变化即
 `kProgressing`；无进展时若没有任何 waiting G/等待者则 `kIdle`，若有 M 在
 `kRunning` 或 `kBlocking` 则 `kProgressing`（原生阻塞可能正在推进 IO，
-`3375-3382`），否则按 `deadlock_threshold`（默认 5 s）落到 `kStalled`/`kDeadlock`。
+`3525-3600`），否则按 `deadlock_threshold`（默认 5 s）落到 `kStalled`/`kDeadlock`。
 
 `auto_force_wake` 默认关闭：检测到死锁只报告，不自动干预
-（`diagnostic_agent.hpp:259-263`）；`DiagnosticAgentStats` 里
+（`diagnostic_agent.hpp:304-310`）；`DiagnosticAgentStats` 里
 `deadlock_events`/`auto_force_wakes`/`forced_unlocks` 可审计
-（`diagnostic_agent.hpp:288-305`）。
+（`diagnostic_agent.hpp:310-330`）。
 
 ### 5.3 帧协议 G2CD/1
 
@@ -302,21 +302,21 @@ checksum，任何不一致直接报错不猜（`diagnostic_protocol.hpp:50-55`�
 
 编译开关：`GO2CPP_DIAGNOSTIC`（默认 OFF）才编译 `diagnostic_agent.cpp` 并加入
 `go2cpp_debug`；OFF 构建没有 Doctor 代码、线程、socket，ctest 用例数也不变
-（`diagnostic_agent.hpp:72-76`、`cmake/Go2CppOptions.cmake:79-86`）。
+（`diagnostic_agent.hpp:72-76`、`cmake/Go2CppOptions.cmake:91-101`）。
 
 ## 6. BlockingRegion / sysmon 的集成点
 
-debug 模块**不实现** BlockingRegion，它由调度器提供（`scheduler.hpp:593-603`），
-进入时把 M 标到 `kBlocking` 并记录起始时间，离开时恢复（`scheduler.cpp:3383-3451`）。
+debug 模块**不实现** BlockingRegion，它由调度器提供（`scheduler.hpp` 的 `BlockingRegion`），
+进入时把 M 标到 `kBlocking` 并记录起始时间，离开时恢复（`scheduler.cpp`）。
 debug 侧看到的是它的**观测量**，不是另一套状态：
 
 | 观测点 | 字段 | 引用 |
 |---|---|---|
-| M 快照 | `MState::kBlocking`、`processor_detached`、`blocking_task`、`long_syscall_count`、`replacement` | `scheduler.hpp:298-315` |
-| scheduler dump | `sysmon_running`/`sysmon_passes`、每 M 状态 | `debug_dump.cpp:232-233`、`debug_scheduler.hpp:103-104` |
-| 死锁判定 | `kBlocking` 的 M 视为「可能推进 IO」，不判全局死锁 | `diagnostic_agent.cpp:3375-3382` |
-| 进展指纹 | `machine.blocking_task` 参与哈希 | `diagnostic_agent.cpp:3277-3281` |
-| 等待图 | `parked_machines`/`running_machines`/`blocking_machines` 三条计数 | `diagnostic_agent.cpp:2352-2390` |
+| M 快照 | `MState::kBlocking`、`processor_detached`、`blocking_task`、`long_syscall_count`、`replacement` | `scheduler.hpp:363-365` |
+| scheduler dump | `sysmon_running`/`sysmon_passes`、每 M 状态 | `debug_dump.cpp:245-246`、`debug_scheduler.hpp:103-104` |
+| 死锁判定 | `kBlocking` 的 M 视为「可能推进 IO」，不判全局死锁 | `diagnostic_agent.cpp:3525-3600` |
+| 进展指纹 | `machine.blocking_task` 参与哈希 | `diagnostic_agent.cpp:3450-3524` |
+| 等待图 | `parked_machines`/`running_machines`/`blocking_machines` 三条计数 | `diagnostic_agent.cpp:2475-2477` |
 
 因此「BlockingRegion 集成」的正确说法是：sysmon 在 M 层维护阻塞事实，debug 只读
 这些事实并在 dump/等待图中呈现；它无法替 sysmon 决定「是否补 M」，也不改变
@@ -410,26 +410,26 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
 
 | 层 | API | 位置 | 说明 |
 |---|---|---|---|
-| 配置 | `DebugConfig::Enabled/Get/Set/Reset/ParseCategories/LoadFromEnv` | `debug_config.hpp:98-141` | 6 类事件 + stacks/chains + sample_shift |
-| 事件环 | `EventRing::Record/RecordSampled/RecordTimer` | `debug_event_ring.hpp:551-579` | OFF 构建空操作 |
-| 事件环 | `Snapshot/CurrentCursor/ReadSince/DumpText/DumpJson/WriteToFile` | `debug_event_ring.hpp:620-651` | 只读，不调用调度器 |
-| 事件环 | `BindProcessor/UnbindProcessor/BindTask/BoundTask` | `debug_event_ring.hpp:581-600` | 供 channel/mutex 填 pid/gid |
-| 事件环 | `TotalCount/TotalCountAll/PublishedEvents/ThreadCount/DroppedThreads` | `debug_event_ring.hpp:602-614` | 覆盖率与截断判断 |
-| 资源 | `RegisterResource/UnregisterResource/LookupResource/FindResourceByAddress` | `debug_resources.hpp:124-155` | id 单调不复用；OFF 返回 0 |
-| 资源 | `CaptureStackSample/LookupStackSample/ResolveStackSample` | `debug_resources.hpp:188-225` | 16 帧；解析在视图输出时做 |
-| 资源 | `CaptureFiberChain/LookupFiberChain` | `debug_resources.hpp:263-290` | 9 节点父链 |
-| 资源 | `RecordResourceEvent/ResourceEventWanted/SetResourceReplaySink` | `debug_resources.hpp:369-420` | 宏优先，避免构造被稀释的 112 B |
-| dump | `DumpScheduler/DumpFiber/DumpChannel/DumpMutex/DumpTimer/DumpEvents/DumpRuntimeInfo` | `debug_dump.hpp:191-221` | 统一 `DumpPayload` |
-| dump | `BeginConsistency/EndConsistency/AppendConsistency` | `debug_dump.hpp:169-176` | 一致性提示，不是事务 |
-| dump | `BuildViewJson/IsKnownViewName/WriteDumpFile` | `debug_dump.hpp:227-255` | 视图 / 原子写文件 |
-| 服务 | `DebugServer::Start/Stop/Register/Unregister/Dump/HandleCommand` | `debug_server.hpp:116-152` | 只读；SUBSCRIBE 走 socket |
-| Doctor | `DiagnosticAgent::Start/Stop/Execute/stats/deadlock_verdict` | `diagnostic_agent.hpp:349-484` | 单线程命令平面 |
-| Doctor | `RegisterScheduler/RegisterParkingCondition/RegisterChannel/RegisterMutex/RegisterContext` | `diagnostic_agent.hpp:369-436` | 未注册对象不会被触碰 |
-| Doctor | `InstallDiagnosticFiber` / `RunOnDiagnosticFiber` | `diagnostic_agent.hpp:453-468` | 在受管 G 内执行注册函数 |
+| 配置 | `DebugConfig::Enabled/Get/Set/Reset/ParseCategories/LoadFromEnv` | `debug_config.hpp:114-140` | 6 类事件 + stacks/chains + sample_shift |
+| 事件环 | `EventRing::Record/RecordSampled/RecordTimer` | `debug_event_ring.hpp:556-577` | OFF 构建空操作 |
+| 事件环 | `Snapshot/CurrentCursor/ReadSince/DumpText/DumpJson/WriteToFile` | `debug_event_ring.hpp:621-650` | 只读，不调用调度器 |
+| 事件环 | `BindProcessor/UnbindProcessor/BindTask/BoundTask` | `debug_event_ring.hpp:585-600` | 供 channel/mutex 填 pid/gid |
+| 事件环 | `TotalCount/TotalCountAll/PublishedEvents/ThreadCount/DroppedThreads` | `debug_event_ring.hpp:603-614` | 覆盖率与截断判断 |
+| 资源 | `RegisterResource/UnregisterResource/LookupResource/FindResourceByAddress` | `debug_resources.hpp:132-155` | id 单调不复用；OFF 返回 0 |
+| 资源 | `CaptureStackSample/LookupStackSample/ResolveStackSample` | `debug_resources.hpp:200-225` | 16 帧；解析在视图输出时做 |
+| 资源 | `CaptureFiberChain/LookupFiberChain` | `debug_resources.hpp:269-290` | 9 节点父链 |
+| 资源 | `RecordResourceEvent/ResourceEventWanted/SetResourceReplaySink` | `debug_resources.hpp:374-421` | 宏优先，避免构造被稀释的 112 B |
+| dump | `DumpScheduler/DumpFiber/DumpChannel/DumpMutex/DumpTimer/DumpEvents/DumpRuntimeInfo` | `debug_dump.hpp:208-237` | 统一 `DumpPayload` |
+| dump | `BeginConsistency/EndConsistency/AppendConsistency` | `debug_dump.hpp:182-186` | 一致性提示，不是事务 |
+| dump | `BuildViewJson/IsKnownViewName/WriteDumpFile` | `debug_dump.hpp:247-270` | 视图 / 原子写文件 |
+| 服务 | `DebugServer::Start/Stop/Register/Unregister/Dump/HandleCommand` | `debug_server.hpp:121-148` | 只读；SUBSCRIBE 走 socket |
+| Doctor | `DiagnosticAgent::Start/Stop/Execute/stats/deadlock_verdict` | `diagnostic_agent.hpp:371-383` | 单线程命令平面 |
+| Doctor | `RegisterScheduler/RegisterParkingCondition/RegisterChannel/RegisterMutex/RegisterContext` | `diagnostic_agent.hpp`（按符号名检索） | 未注册对象不会被触碰 |
+| Doctor | `InstallDiagnosticFiber` / `RunOnDiagnosticFiber` | `diagnostic_agent.hpp:497-610` | 在受管 G 内执行注册函数 |
 | 宏 | `GO2CPP_DEBUG_EVENT/SAMPLED/TIMER_EVENT` | `debug_event_ring.hpp:661-737` | OFF 时零求值 |
 | 宏 | `GO2CPP_DEBUG_RESOURCE_EVENT*` / `GO2CPP_DEBUG_RESOURCE_REGISTER` | `debug_resources.hpp:466-604` | OFF 时零求值 |
-| 断点 | `DebugBreakpoints::Add/Remove/Clear/Checkpoint/WaitForResume` | `debug_breakpoints.hpp:125-288` | 协作式，只能停在调用点 |
-| 信号 | `DebugSignalDumper::Install/Uninstall/PollOnce/StartWatcher` | `debug_signal_dump.hpp:88-120` | 处理器只做一次原子置位 |
+| 断点 | `DebugBreakpoints::Add/Remove/Clear/Checkpoint/WaitForResume` | `debug_breakpoints.hpp:123-288` | 协作式，只能停在调用点 |
+| 信号 | `DebugSignalDumper::Install/Uninstall/PollOnce/StartWatcher` | `debug_signal_dump.hpp:93-...` | 处理器只做一次原子置位 |
 
 ## 11. 测试（对应 ctest）
 
@@ -438,13 +438,13 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
 
 | ctest | 覆盖 | 源码 |
 |---|---|---|
-| `go2cpp_tests` | 15 个 debug/诊断子模块（filter：`debug_fiber`/`debug_scheduler`/`debug_cli`/`debug_sync`/`debug_lock_selector`/`debug_events`/`debug_breakpoints`/`debug_signal_dump`/`debug_dump`/`debug_config`/`resource_replay`/`resources_v5`/`timer_debug`/`timer_replay`/`diagnostic`） | `tests/test_main.cpp:114-129` |
-| `go2cpp_ctx_cancel_test` | Doctor Context 取消 | `cmake/Go2CppTests.cmake:112` |
-| `go2cpp_park_wake_pair` | park↔wake 配对与解释率 | `cmake/Go2CppTests.cmake:152` |
-| `go2cpp_resource_history_stress` | 资源历史高并发压测 | `cmake/Go2CppTests.cmake:162` |
-| `go2cpp_resource_history_test` | history/locks/channels/resources 视图 | `cmake/Go2CppTests.cmake:844` |
-| `go2cpp_deadlock_detection` | 死锁判定闭环 | `cmake/Go2CppTests.cmake:263` |
-| `go2cpp_debug_record_correctness` | 事件记录正确性（撕裂/并发） | `cmake/Go2CppTests.cmake:274` |
+| `go2cpp_tests` | 16 个 debug/诊断子模块（filter：`debug_fiber`/`debug_scheduler`/`debug_cli`/`debug_sync`/`debug_lock_selector`/`debug_events`/`debug_breakpoints`/`debug_signal_dump`/`debug_dump`/`debug_a2`/`debug_config`/`resource_replay`/`resources_v5`/`timer_debug`/`timer_replay`/`diagnostic`） | `tests/test_main.cpp:166-184` |
+| `go2cpp_ctx_cancel_test` | Doctor Context 取消 | `cmake/Go2CppTests.cmake:153` |
+| `go2cpp_park_wake_pair` | park↔wake 配对与解释率 | `cmake/Go2CppTests.cmake:193` |
+| `go2cpp_resource_history_stress` | 资源历史高并发压测 | `cmake/Go2CppTests.cmake:203` |
+| `go2cpp_resource_history_test` | history/locks/channels/resources 视图 | `cmake/Go2CppTests.cmake:1192` |
+| `go2cpp_deadlock_detection` | 死锁判定闭环 | `cmake/Go2CppTests.cmake:360` |
+| `go2cpp_debug_record_correctness` | 事件记录正确性（撕裂/并发） | `cmake/Go2CppTests.cmake:372` |
 
 单模块快速回归：
 
@@ -469,3 +469,8 @@ deadlock 判定、等待图边、mutex scope refused、force-wake 恢复、恢�
   G2CD/1 帧协议、命令语义、白名单、编译开关与 e2e 测试；正文保留为历史快照。
 - 2026-10-26：按 `HEAD 27e892b` 核对行号与实现，补 §2.3 采样三分、§6
   BlockingRegion 集成点、§4.3 四个资源视图（旧文档只写 6 个基础视图）。
+- 2026-11-17：按 `HEAD a59b17f` 重新核对（大任务 3 重做版）：修正基线/行数、
+  `ResourceEventSampleEvery` 默认值 4→8、§3.1 资源记录周期 1/4→1/8、§4.3 视图表、
+  §5.2 Doctor 命令表、§6 字段表、§10 API 表与 §11 ctest 表；`debug_a2` 使 filter
+  模块数 15→16。源码注释里 `debug_event_ring.hpp:409/419` 仍写「默认 4」，与实现 8 不一致，
+  留待源码轮次修。
