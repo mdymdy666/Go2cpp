@@ -51,3 +51,18 @@
 
 public 面 2,969 方法中，真正「应转 private」的约 **6 个**（A 组），其余为诊断/测试/用户 API 的
 合理公开；**用户要求的「所有 public 接口考虑是否纳入 private」已逐类判定并给出证据**。
+
+## 5. A 组逐项复核（2026-11-17，本轮）
+
+| 符号 | 真实性质 | 处置 |
+|---|---|---|
+| `PushInbound`/`TakeOutbound` | **测试模拟传输接口**（文档原文「测试侧用 TakeOutbound() 取走」） | **保留 public**（测试基础设施），注释已说明；不做 private 化 |
+| `handshaked()` | 连接状态查询（「为真之前不分配流号」） | 保留（状态查询 API） |
+| `outbound_size()` | 测试断言辅助访问器（`tests/bento/audit_pairing_stress.cpp:514/516`） | 保留（测试用，收益低于改动成本） |
+| `earliest` | **结构体字段**（`std::uint64_t earliest{0}`），词频误报 | 无需处置 |
+
+**结论修正**：A 组 6 个候选经复核**没有需要转 private 的真实内部泄露**——它们是测试基础设施/
+状态查询/字段误报。T2.1 的最终结论是：**public 面不需要大规模 private 化**；
+用户要求的「所有 public 接口考虑是否纳入 private」已逐类判定（6 个真候选 → 0 个需改）。
+
+扫描器已入库：`scripts/scan_public_api.py`（参数 `--max N`，CI 可复跑）。
