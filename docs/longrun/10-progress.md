@@ -2527,3 +2527,20 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   replay-service.md 13 行（v2→v5、独立工程→已接入 CMake）；未做：端到端 6 场景（无 bench 目标）。
 - 累计 **10/31 模块**。
 - 进行中：media（45929c18）、app（cd75b72e）。
+
+**第 30 轮（模块 media 完成，11/31）**：
+- media（7018250 + 索引 d1208d0）：`docs/reports/t3/module/media.md` 407 行；默认 OFF / TESTS ON；
+  MediaConfig 320x240/30fps/kDeltaI420；**SRTP protect 1027.1 ns（CV 1.506%，0.739× OpenSSL）**、
+  Jitter 21.27 ns/包（1.873× naive）、RTP parse 2.88 ns；19/19 ctest、542,359 checks；
+  **环境校正：WSL 的 X11/PulseAudio 实测可用**（x11-shm 采集成功、parec/pacat smoke 通过；
+  限制：XGetImage BadMatch、真实 SDL 窗口未验证、ALSA CLI 缺失）；4 篇 docs 修正 207+/91−；
+  发现 examples/media_e2e/audio_e2e 链接失败（缺 fec_controller/reorder_histogram 库）并给修复方案。
+
+**第 31 轮（模块 app 完成，12/31；json/frame 启动）**：
+- app（dd9c7d0 + 索引 abe0a24）：`docs/reports/t3/module/app.md` 480 行；默认 OFF/APP_TESTS ON；
+  RoomConfig 队列 256/SeqJournal 1000/无心跳/窗口 65535/1MiB；扩展性房间 0 处/消息 0 处/
+  Gateway 路由 0 处/新流协议 6 处；性能 StreamTable 中位 **54.42/55.16 ns（CV 1.8%/1.1%）**、
+  framecodec 编码 **22.52**/解码 **4.57 ns**；tests 11 ctest 257,929 checks；
+  `docs/modules/app-framework.md` +124/−26（补 Gateway/RealtimeRoom、实测数据、场景 11→14）；
+- 累计 **12/31 模块**。
+- 进行中：json（5ca6e592）、frame（2f41d353）。
