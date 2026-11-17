@@ -8,7 +8,7 @@
 
 | # | 模块 | 报告 | 状态 | 说明 |
 |---|---|---|---|---|
-| 1 | app | `module/app.md` | ⬜ 待做 | 应用层流框架（默认 OFF） |
+| 1 | app | `module/app.md` | ✅ 已完成 | 应用层流框架（默认 OFF） |
 | 2 | bento | `module/bento.md` | ✅ 已完成 | UDP 传输（默认 OFF） |
 | 3 | bufio | `module/bufio.md` | ⬜ 待做 | 缓冲 IO |
 | 4 | compress | `module/compress.md` | ⬜ 待做 | gzip/CRC |
