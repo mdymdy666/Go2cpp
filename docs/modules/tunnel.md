@@ -1,7 +1,8 @@
 # 公网穿透（tunnel）
 
 > 模块路径：`include/go2cpp/tunnel/`、`src/tunnel/`、`tests/tunnel/`
-> 构建接入：`cmake/Go2CppTunnel.cmake`（默认 ON，POSIX only）
+> 构建接入：`cmake/Go2CppTunnel.cmake`（默认 ON；Linux 数据面用 `splice(2)`，
+> Windows 走用户态中继回退）
 > 目标：**一条命令把本地端口发布成公网 HTTP URL**，不依赖 Tailscale / cloudflared /
 > ngrok 等外部程序；服务端与客户端都是本仓库构建的原生可执行文件。
 
@@ -35,7 +36,8 @@
    │                    ├─ 路由：路径前缀 /shop/ 或 Host: shop.domain       │
    │   :7443 控制端口 ──┘   → 查隧道表 → OpenStream(stream_id)            │
    │                                                                      │
-   │   每条浏览器连接 = 一条 MuxStream；字节经 RelayPipe 双向搬运          │
+   │   ≤1 MiB 请求 = 一条 MuxStream（RelayPipe）；更大 = per-stream raw   │
+   │   数据通道（splice，默认开启；见 §2.1）                               │
    └──────────────────────────────┬───────────────────────────────────────┘
                                   │ 一条（或 N+1 条）TCP
                                   │ 帧：HELLO/CHALLENGE/AUTH/OPEN/DATA/CLOSE/PING/GOAWAY
@@ -53,21 +55,29 @@
 
 默认是**单连接 + 流多路复用**（与 rathole 默认模式同构，等价于在一条 TCP 上跑
 yamux/smux 会话）。`tunnel-client --data-conns N` 会额外建立 N 条**数据连接**：
-控制连接只负责注册、心跳与 `GOAWAY`，数据连接只承载 `OPEN`/`DATA`/`CLOSE`，
-服务端按轮询把新流分配到数据连接上。这对应 frp 的 work connection 与
-rathole 的 data channel。
+控制连接只负责注册、心跳与 `GOAWAY`，数据连接只承载 `OPEN`/`DATA`/`CLOSE`
+（raw 数据连接只承载一个流的原始字节），服务端按轮询把新流分配到数据连接上。
+这对应 frp 的 work connection 与 rathole 的 data channel。
+
+另有 **per-stream 裸 TCP 通道**（2026-11-04 起默认开启）：请求
+`Content-Length > 1 MiB` 时，服务端发 `OPEN_RAW`，客户端回拨一条独立 TCP，
+绑定 `RAW_BIND(stream_id)` 后两端直接 `splice(2)`，不再有 12B 帧头。
+环境变量 `GO2CPP_TUNNEL_RAW_STREAM`（默认 1）与
+`GO2CPP_TUNNEL_RAW_THRESHOLD`（默认 1048576；0=全 raw，-1=全 mux）可调。
 
 | 模式 | 适用 | 代价 |
 |---|---|---|
 | 单连接（默认） | 绝大多数场景 | 控制帧与数据帧共享一条 TCP 的发送缓冲 |
 | `--data-conns N` | 高并发 / 大流量，想把控制面隔开 | 多 N 条 TCP + N 个心跳 |
+| per-stream raw（默认，body > 1 MiB） | 大文件上传/下载 | 每条流多一条 TCP + 一次回拨 RTT；控制帧仍走控制连接 |
 
 ### 2.2 复用面（不重复造轮子）
 
 | 能力 | 来源 | 用途 |
 |---|---|---|
 | 帧编解码（12B 头 + 半包/粘包） | `go2cpp::frame::FrameCodec`（`include/go2cpp/frame/`） | 控制连接上的 `TUNL` 帧 |
-| 双向中继 + 背压 + 写 deadline | `go2cpp::relay::RelayPipe`（`include/go2cpp/relay/`） | 每条流的两端字节搬运 |
+| 双向中继 + 背压 + 写 deadline | `go2cpp::relay::RelayPipe`（`include/go2cpp/relay/`） | mux 流的两端字节搬运 |
+| 内核零拷贝双向转发 | `go2cpp::relay::SplicePipe`（`include/go2cpp/relay/splice_pipe.hpp`） | per-stream raw 通道；`splice` 不可用时回退用户态中继 |
 | 帧缓冲读取 | `go2cpp::tunnel::FrameReader` | 握手阶段一次收到多帧不丢 |
 | PSK / ChaCha20-Poly1305 / 随机数 | `go2cpp::bento::*`（`include/go2cpp/bento/net/crypto.hpp`） | 挑战-应答鉴权 |
 | 指数退避 + 抖动 | `go2cpp::bento::Backoff`（`bento/net/backoff.hpp`） | 客户端重连 |
@@ -88,7 +98,7 @@ rathole 的 data channel。
  0   4  magic    "TUNL"
  4   1  version  1
  5   1  type     见下表
- 6   2  flags    保留（HELLO 用 bit0 标记数据连接）
+ 6   2  flags    保留（HELLO：bit0=数据连接，bit1=per-stream raw）
  8   4  length   载荷字节数
  12  N  payload
 ```
@@ -104,6 +114,8 @@ rathole 的 data channel。
 | 8 | `CHALLENGE` | S→C | 16B 随机挑战（全零 = 服务端未启用鉴权） |
 | 9 | `AUTH` | C→S | 16B AEAD tag = `Seal(KDF(PSK), nonce=challenge[0..12), aad=challenge)` |
 | 10 | `GOAWAY` | 双向 | `reason(1) retry_after_ms(4)` |
+| 11 | `OPEN_RAW` | S→C | `stream_id(4) peer_ip(1+len) peer_port(2)`（不建 MuxStream） |
+| 12 | `RAW_BIND` | C→S | `stream_id(4)`；此后该 TCP 直接承载该流原始字节 |
 
 **握手顺序**（客户端不需要猜服务端有没有开鉴权）：
 
@@ -153,7 +165,9 @@ tunnel-server 已启动
 | `--domain tunnel.example.com` | 启用子域名路由（需泛解析） |
 | `--display-host <ip>` | URL 里显示的公网 IP（默认自动探测） |
 | `--no-strip` | 路径模式不剥前缀（后端自己认 `/<子域名>/`） |
-| `--max-streams N` | 单隧道并发流上限（默认 256） |
+| `--max-streams N` | 单隧道并发流上限（默认 256，mux 流 + raw 流合计） |
+| `--control-host <addr>` / `--public-host <addr>` | 监听地址（默认 `0.0.0.0`） |
+| `--crc` | 启用帧尾 CRC-32（两端必须一致） |
 
 ### 4.3 客户端（本地，一条命令）
 
@@ -171,6 +185,19 @@ tunnel-server 已启动
 ```
 
 此时**任何设备**的浏览器打开 `http://203.0.113.7:8443/shop/` 即可访问本地 8080。
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--server <host[:port]>` | 服务端控制端口（端口默认 7443） |
+| `--local <port\|host:port>` | 本地服务（默认 `127.0.0.1:<port>`） |
+| `--subdomain <name>` | 期望子域名（默认服务端随机分配） |
+| `--token <s>` | 服务端开启鉴权时必填 |
+| `--data-conns N` | 额外数据连接数（0..64，默认 0） |
+| `--max-streams N` | 本地并发流上限（默认 128） |
+| `--crc` | 启用帧尾 CRC-32（两端必须一致） |
+| `--quiet` | 不打印每次上线/下线事件 |
 
 ### 4.4 VPS 上的 systemd 单元（可选）
 
@@ -217,7 +244,7 @@ sudo ufw allow 7443/tcp && sudo ufw allow 8443/tcp
 | 指数退避重连 | ✅ | `bento::Backoff`（0.5 s → 15 s，±20% 抖动）；明确拒绝（token 错/版本错）不重试 |
 | 优雅关闭（drain） | ✅ | 服务端 `SIGTERM` → `GOAWAY` → 等在途流排空（默认 5 s）→ 断开；客户端收到 GOAWAY 后不再重连 |
 | 可观测 | ✅ | metrics + `/__tunnel__/status` |
-| 限流 / 背压 | ✅ | RelayPipe 有界队列（256 KiB）+ 每流接收队列（8 MiB，溢出关流）+ 每隧道 `max-streams` |
+| 限流 / 背压 | ✅ | mux 流：RelayPipe 有界队列（256 KiB）+ 每流接收队列（8 MiB，溢出关流）；raw 流：不建用户态队列，背压由两端 socket 缓冲 + `splice` 直接承担；两者共用每隧道 `max-streams` |
 | 复用 RelayPipe / FrameCodec / crypto / backoff / metrics | ✅ | 见 §2.2 |
 | TLS 传输加密 | ❌ | 不做：公网侧建议 nginx/caddy 反代终结 TLS。PSK 只做鉴权——隧道里是明文 HTTP，与 frp 默认（无 TLS 时）一致。理由：自签 TLS 在浏览器端仍要装证书，反而破坏「任何设备能开」 |
 | 配置热重载 | ❌ | 不做：命令行参数 + systemd 重启（重启时 GOAWAY 会等流排空，客户端自动重连）。rathole 的配置热重载需要文件监听 + 原子替换，收益低于复杂度 |
@@ -226,11 +253,17 @@ sudo ufw allow 7443/tcp && sudo ufw allow 8443/tcp
 
 ---
 
-## 6. 实测（WSL2，本机回环，8 核；**历史快照，2026-11-03 前**）
+## 6. 实测（WSL2，本机回环，8 核；**2026-11-17 复跑**）
 
-> ⚠️ **下表是 raw 模式上线前的 mux 数字（2026-11-03 前，未复跑）**，已被 2026-11-04 raw 实测取代：
-> **8 MiB 吞吐 2385.3 MiB/s / 开销 1.27×**（mux 同机对照 770.5 MiB/s / 3.59×），
-> 见 `docs/reports/tunnel-raw-default-2026-11-04.md`，台账 **M17**。引用以 M17 为准，下表仅作历史对照。
+> **2026-11-17 复跑**（HEAD `5086302`，`.build-t3-tunnel`，Release）：
+> `bench_tunnel 5 4` 单连接 **1951.28 MiB/s** / 直连 2707.03（开销 **1.39×**，CV 8.03%）；
+> 4 并发 **3818.75 MiB/s** / 直连 5583.78（**1.46×**，CV 4.61%）；
+> 64 KiB POST 延迟 p50 **1.470 ms**（直连 0.322）/ p99 **2.414**（直连 0.730）；
+> 1472 请求、10,750,001,152 字节校验 **0 失败**；全程 3.70 s。
+> `go2cpp_tunnel_test` **5,500,897 checks / 0 failures / 48.63 s**；
+> `go2cpp_mux_session_test` **62 checks / 0 failures / 0.13 s**。
+> 下表是 2026-11-03 前的 mux 历史快照（已被上述数字取代，仅作对照；
+> 早期 raw 报告见 `docs/reports/tunnel-raw-default-2026-11-04.md`，台账 M17）。
 
 | 场景 | 直连 | 隧道 | 比值 |
 |---|---|---|---|
@@ -246,7 +279,9 @@ sudo ufw allow 7443/tcp && sudo ufw allow 8443/tcp
 
 功能验证（`/tmp/tunnel_demo/smoke3.sh`）：鉴权拒绝、目录页、状态页、GET/POST/
 图片、8 MiB 二进制 sha256、并发 10、kill -9 客户端 → 502 → 重启恢复、
-SIGTERM drain 全部通过。C++ 测试 `go2cpp_tunnel_test` 153 项检查 0 失败。
+SIGTERM drain 全部通过。C++ 测试 `go2cpp_tunnel_test` **5,500,897 checks / 0 失败**
+（2026-11-17 复跑，48.63 s；其中 A2-1 100 万次 DATA 编解码压测占 500 万次
+逐次校验，功能性断言约 300 条）。
 
 ---
 
@@ -257,13 +292,17 @@ SIGTERM drain 全部通过。C++ 测试 `go2cpp_tunnel_test` 153 项检查 0 失
    模式没有这个限制。
 2. **路径前缀不重写响应里的绝对路径**：后端返回 `/static/a.css` 这类绝对路径会
    404。请用相对路径或 `<base href="/shop/">`。正式部署推荐子域名模式。
-3. **每流 5 条线程**（RelayPipe 的 2 读 + 2 写 + watchdog）：32 并发约 160 线程。
-   建议单隧道并发 ≤ 256；更高并发需要给 RelayPipe 加线程池（属于 relay 模块）。
-4. **单流接收队列 8 MiB**：某条流的下游极慢且持续超过 8 MiB 时，该流被关闭
-   （保护整条连接），日志会打印 `recv queue overflow`。真正按流窗口（credit）留给后续。
-5. **响应完成检测只认 `Content-Length`**：`Transfer-Encoding: chunked` 响应依赖
-   客户端关闭连接来收尾（curl/浏览器都会关）。路径模式下无 Content-Length 的
-   响应会走到 90 s 心跳超时才释放流。
+3. **每流线程数随通道类型变化**：mux 流约 5 条线程（RelayPipe 2 读 + 2 写 +
+   watchdog），32 并发约 160 线程；raw 流只有 1 条看门狗线程（`client.cpp:840-867`）
+   + 当前线程里的 `splice`，并发主要吃 fd。建议单隧道并发 ≤ 256；更高并发需要给
+   RelayPipe 加线程池（属于 relay 模块）。
+4. **单流接收队列 8 MiB（仅 mux 流）**：某条流的下游极慢且持续超过 8 MiB 时，
+   该流被关闭（保护整条连接），日志会打印 `recv queue overflow`。raw 流没有用户态
+   队列，慢端背压直接落在 socket 缓冲与 `splice` 上。
+5. **响应完成检测只认 `Content-Length`（仅 mux 路径）**：`Transfer-Encoding: chunked`
+   响应依赖客户端关闭连接来收尾（curl/浏览器都会关）。路径模式下无 Content-Length
+   的响应会走到 90 s 心跳超时才释放流。走 raw 路径（body > 1 MiB）时由对端关闭 /
+   半关收尾，不受此限制。
 6. **无 TLS**：公网明文。敏感场景请在 VPS 前置 nginx/caddy 做 TLS 终结。
 7. **子域名抢占**：知道 token 的人可以用同一子域名顶掉现有隧道（设计如此，便于
    客户端重启后立刻恢复）。需要隔离时应为每人分配独立 token（未实现 per-token
@@ -282,11 +321,15 @@ SIGTERM drain 全部通过。C++ 测试 `go2cpp_tunnel_test` 153 项检查 0 失
 | `include/go2cpp/tunnel/server.hpp` / `server.cpp` | 双端口、HTTP 路由（路径/子域名）、响应完成检测、drain、状态页、metrics |
 | `include/go2cpp/tunnel/client.hpp` / `client.cpp` | 握手、重连退避、数据连接、本地转发 |
 | `src/tunnel/server_main.cpp` / `client_main.cpp` | 两个命令行入口 |
-| `tests/tunnel/test_tunnel.cpp` | 协议/子域名/TCP 单元 + 端到端/鉴权/数据连接/重连/并发/性能 |
+| `src/tunnel/mux_aux.hpp` | 控制帧异步队列（PONG/CLOSE 不阻塞接收线程；上限 1024 帧） |
+| `tests/tunnel/test_tunnel.cpp` | 协议/子域名/TCP 单元 + 端到端/鉴权/数据连接/重连/并发/性能/raw |
+| `tests/tunnel/test_mux_session.cpp` | MuxSession 端到端（握手/并发流/GOAWAY/关闭，62 checks） |
+| `tests/tunnel/bench_tunnel.cpp` | 数据面吞吐/延迟基准（手动运行，未注册 ctest） |
 
 测试：
 
 ```bash
-ctest --test-dir build -R tunnel --output-on-failure
-# 或直接：./build/go2cpp_tunnel_test
+ctest --test-dir build -R 'tunnel|mux_session' --output-on-failure
+# 或直接：./build/go2cpp_tunnel_test && ./build/go2cpp_mux_session_test
+# 基准（8 MiB 往返，未注册 ctest）：./build/bench_tunnel [rounds] [concurrency]
 ```
