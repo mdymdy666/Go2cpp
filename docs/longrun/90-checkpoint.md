@@ -558,3 +558,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 17.3 T3.2 B2 已合并文档归档（2026-11-17）
 
 - 13 个「已合并」根目录文档迁 history + stub；12 文件内部链接修复；links 561/0 missing（89a3e02）；根目录 82→69。
+
+### 17.4 T1.2 扩展性实证（2026-11-17）
+
+- logging Sink 零改动（假 Sink 语法验证 rc=0）；storage/network/tunnel 为非插拔/编译期分支，
+  改动点 ≥2/≥3/≥2；改进建议 KVBackend 接口优先（f433f17）。

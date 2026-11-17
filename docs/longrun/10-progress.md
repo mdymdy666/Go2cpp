@@ -2277,3 +2277,14 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   Stdout/Stderr/Memory/Callback/RotatingLog），无统一factory（默认输出在 `log.cpp:1185/1223`
   构造）→ 新增自定义 Sink **0 处接口改动**，成为默认需 2 行；storage `KV` 为具体类、LevelDB 为
   独立后端（下一轮完成完整判定）。
+
+**第 4 轮（T1.2 扩展性实证）**：
+- 四模块判定（`docs/reports/t1-extensibility.md`，57c713d + 修正 f433f17）：
+  - **logging**：`LogSink` 真抽象（9 派生），自定义 Sink **0 处库改动**；最小假后端
+    `CountingSink`（`go2cpp::log::LogSink`，`Write(record, formatted)`）`g++ -fsyntax-only` **rc=0**
+    （首版误用 `go2cpp::logging` 失败，已修正如实记录）；
+  - **storage**：`KV` 具体类 + `LevelDB` 独立 API（`leveldb_kv.hpp`）→ 非插拔，新增后端 ≥2 处；
+  - **network**：TCP/TLS/QUIC 编译期分支（`GO2CPP_WITH_*`），无运行时工厂 → 新增传输 ≥3 处；
+  - **tunnel**：`MuxSession`/`RawStream` 具体类二选一 → 新增通道类型 ≥2 处。
+- 改进建议：storage 抽 `KVBackend`（最高 ROI，M）；network `Transport` 接口（M-L，评估）；
+  tunnel `TunnelChannel`（S-M）；logging 保持（可选 Sink 注册表 P3）。
