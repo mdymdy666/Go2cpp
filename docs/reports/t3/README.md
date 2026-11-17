@@ -1,0 +1,48 @@
+# 大任务 3（重做版）：模块审计索引
+
+> 每个模块一份 `docs/reports/t3/module/<module>.md`，7 项模板：
+> 默认配置 / 扩展性 / 性能 / public API 面 / 用法演示 / 文档时效 / 结论。
+> 每项必须有 file:line / 命令 / 数字证据；缺证据标「未做 + 原因」。
+
+## 进度：8/31 模块完成
+
+| # | 模块 | 报告 | 状态 | 说明 |
+|---|---|---|---|---|
+| 1 | app | `module/app.md` | ⬜ 待做 | 应用层流框架（默认 OFF） |
+| 2 | bento | `module/bento.md` | ⬜ 待做 | UDP 传输（默认 OFF） |
+| 3 | bufio | `module/bufio.md` | ⬜ 待做 | 缓冲 IO |
+| 4 | compress | `module/compress.md` | ⬜ 待做 | gzip/CRC |
+| 5 | concurrency | `module/concurrency.md` | ✅ 已完成 | channel/fiber/scheduler/sync/timer |
+| 6 | config | `module/config.md` | ⬜ 待做 | 配置 |
+| 7 | container | `module/container.md` | ⬜ 待做 | 容器 |
+| 8 | debug | `module/debug.md` | ⬜ 待做 | 调试（默认 OFF） |
+| 9 | distributed | `module/distributed.md` | ✅ 已完成 | 分布式 |
+| 10 | encoding | `module/encoding.md` | ⬜ 待做 | 编码 |
+| 11 | error | `module/error.md` | ⬜ 待做 | 错误 |
+| 12 | frame | `module/frame.md` | ⬜ 待做 | 帧编解码 |
+| 13 | hash | `module/hash.md` | ⬜ 待做 | 哈希 |
+| 14 | json | `module/json.md` | ⬜ 待做 | JSON（自研引擎） |
+| 15 | logging | `module/logging.md` | ✅ 已完成 | 日志 |
+| 16 | math | `module/math.md` | ⬜ 待做 | 数学 |
+| 17 | media | `module/media.md` | ⬜ 待做 | 媒体（默认 OFF） |
+| 18 | metrics | `module/metrics.md` | ⬜ 待做 | 指标 |
+| 19 | net | `module/net.md` | ⬜ 待做 | 网络模拟/工具 |
+| 20 | network | `module/network.md` | ✅ 已完成 | 网络核心 |
+| 21 | os | `module/os.md` | ⬜ 待做 | OS 抽象 |
+| 22 | p2p | `module/p2p.md` | ✅ 已完成 | P2P NAT |
+| 23 | path | `module/path.md` | ⬜ 待做 | 路径 |
+| 24 | platform | `module/platform.md` | ⬜ 待做 | 平台兼容 |
+| 25 | rd_net | `module/rd_net.md` | ⬜ 待做 | JinShan rd::net 兼容 |
+| 26 | reflect | `module/reflect.md` | ⬜ 待做 | 反射序列化 |
+| 27 | relay | `module/relay.md` | ⬜ 待做 | Relay Hub/Pipe |
+| 28 | rpc | `module/rpc.md` | ✅ 已完成 | RPC |
+| 29 | storage | `module/storage.md` | ✅ 已完成 | KV/LevelDB/SQLite/ORM |
+| 30 | tools | `module/tools.md` | ⬜ 待做 | 工具 |
+| 31 | tunnel | `module/tunnel.md` | ✅ 已完成 | 公网 tunnel |
+
+## 批次计划
+
+B1 核心：concurrency、network、rpc、tunnel、p2p、distributed、storage、logging；
+B2：debug、bento、media、app、json、frame、reflect、config、metrics、relay；
+B3：os、platform、net、rd_net、tools、bufio、compress、encoding、hash、math、container、path、error；
+收尾：汇总报告 + Linux/Windows 全量回归 + F7 更新。
