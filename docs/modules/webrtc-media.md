@@ -2,8 +2,23 @@
 
 > 模块：`go2cpp::media`（`include/go2cpp/media/**` + `src/media/**` + `tests/media/**`）
 > 定位：WebRTC 媒体链路的 **最小闭环（M0 + M1）**，不是完整的 WebRTC 实现。
-> 构建：`cmake -S . -B .build-bento-wsl -DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MEDIA=ON`
+> 构建：`cmake -S . -B .build-t3-media -G Ninja -DCMAKE_BUILD_TYPE=Release \
+>   -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_MEDIA=ON -DGO2CPP_WITH_TLS=OFF`
+> （`GO2CPP_WITH_BENTO` 不必打开：`cmake/Go2CppMedia.cmake:37-52` 自带 5 个
+> bento 核心 TU 的子集目标 `go2cpp_media_bento_core`。）
 > 环境：WSL2 / Ubuntu 24.04 / WSLg 1.0.66 / 12 vCPU / RTX 5060 Laptop / 2560x1600
+>
+> **2026-11-17 审查更新（HEAD 77ba83b）**：本文正文写于 2026-11-01 的 M0/M1 阶段，
+> 当时只有「VideoChannel 分片 + UDP」一条传输路径。此后模块已陆续加入
+> RTP/RTCP（`rtp_packet.hpp` / `rtcp_packet.hpp`）、SRTP/SRTCP
+> （`srtp.hpp` / `srtcp.hpp`）、DTLS-SRTP 密钥导出骨架（`dtls_srtp.hpp` /
+> `dtls_transport.hpp`）、RTX/NACK（`rtx.hpp` / `rtcp_scheduler.hpp`）、
+> TWCC/GCC/Pacer（`twcc.hpp` / `gcc_controller.hpp` / `pacer.hpp`）、
+> 抖动缓冲与降级（`jitter_buffer.hpp` / `degradation.hpp`）、音频链路
+> （`audio.hpp`）、SFU 与 SDP 信令（`sfu.hpp` / `signaling.hpp`）、MJPEG AVI
+> 录制（`avi.hpp`）。§1、§9、§11、§12 已按当前代码修正；§7 的性能数字保留为
+> **2026-11-01 的基线**（口径未变，但未在本次审查中重跑整套采集/渲染场景），
+> 当前 19 个 media ctest 的实测结果见 §11。
 
 ---
 
@@ -16,12 +31,13 @@
 | 延迟（本机回环） | ✅ | p50 **0.16–0.71 ms**，p99 **0.36–1.19 ms**（含采集/编码/分片/UDP/重组/解码/渲染） |
 | 帧率（本机回环） | ✅ | 1027–2938 fps（320x240 ～ 256x192，单线程 pump） |
 | 丢包恢复 | ✅ | 丢 1 个分片 → 该帧丢弃 → 差分参考断裂 → 下一个关键帧逐字节恢复 |
-| 与标准 WebRTC 互通 | ❌ | 无 RTP/RTCP、SRTP/DTLS、ICE；`VideoChannel` 是自研帧格式（见 §9） |
+| 与标准 WebRTC 互通 | ⚠️ 部分 | 已有 RTP/RTCP、SRTP/SRTCP、DTLS-SRTP 密钥导出、RTX/NACK、TWCC/GCC（§9）；仍未与浏览器互通验证，ICE 由 `p2p` 模块另供 |
 | 1080p | ❌（受限） | WSL2 `rmem_max = 208KB` 导致单帧突发 > ~300KB 丢包，见 §8 |
 
 **一句话**：媒体四段（采集/编码/传输/渲染）在 WSL2 内**已经闭环且可逐帧验证**；
-缺的是 WebRTC 的**安全（DTLS/SRTP）、NAT 穿透（ICE）、自适应（GCC/码率）**——
-这些不属于 M0/M1 的范围，见 §10。
+2026-11 之后安全（SRTP/SRTCP、DTLS-SRTP 导出）、自适应（TWCC/GCC/Pacer、
+jitter、degradation）与 SFU/SDP 信令已补齐到「可单测、可回环验证」的程度；
+仍缺**浏览器级互通**与**真实 DTLS 握手/ICE 选对**（ICE 在 `p2p` 模块），见 §9/§10。
 
 ---
 
@@ -50,7 +66,22 @@
 | 传输 | `transport.hpp` | `transport.cpp` | Bento `VideoChannel` + POSIX socket |
 | 渲染 | `render.hpp` | `render.cpp` | SDL2（可选） |
 | 统计 | `stats.hpp` | `stats.cpp` | 标准库 |
+| RTP/RTCP 包 | `rtp_packet.hpp` / `rtcp_packet.hpp` | `rtp_packet.cpp` / `rtcp_packet.cpp` | 标准库 |
+| SRTP/SRTCP | `srtp.hpp` / `srtcp.hpp` | `srtp.cpp` / `srtcp.cpp` | 仓内 `go2cpp_hash`（AES-NI 可选） |
+| DTLS-SRTP | `dtls_srtp.hpp` / `dtls_transport.hpp` | `dtls_srtp.cpp` / `dtls_transport.cpp` | 自包含 SHA-256/HMAC（null 后端骨架） |
+| RTX/NACK | `rtx.hpp` / `rtcp_scheduler.hpp` | `rtx.cpp` / `rtcp_scheduler.cpp` | 标准库 |
+| TWCC/GCC/Pacer | `twcc.hpp` / `gcc_controller.hpp` / `pacer.hpp` | 同名 `.cpp` | Bento `bwe_gcc` 子集 |
+| 抖动/降级 | `jitter_buffer.hpp` / `degradation.hpp` | 同名 `.cpp` | 标准库 |
+| 音频 | `audio.hpp` | `audio.cpp` | Pulse/ALSA CLI 子进程、`dlopen(libopus)` |
+| SFU/信令 | `sfu.hpp` / `signaling.hpp` | `sfu.cpp` / `signaling.cpp` | Bento VideoChannel、`p2p`（可选） |
+| AVI 录制 | `avi.hpp` | （header-only） | 标准库 |
 | 管线 | `pipeline.hpp` | `pipeline.cpp` | 以上全部 |
+
+> 上图与上表是 M0/M1 的 `VideoChannel` 路径；`MediaConfig::use_udp_rtp_transport=true`
+> 时收发两端改走 `UdpRtpTransport`（`transport.hpp:391`）：RTP/RTCP 按 PT 分流、
+> 帧级 `FrameJitterBuffer` 组帧、NACK/RTX、SRTP/SRTCP 由 `SetProtector`/
+> `SetDecryptor` 注入。两条路径的选择在 `pipeline.cpp:135-146`（发）与
+> `:312-333`（收）。
 
 ---
 
@@ -214,74 +245,103 @@ SDL2 在 WSLg 下实测可用（`SdlAvailable() == true`）；`SDL_SetHint` 未�
 
 本模块**不是** WebRTC 实现，是一条自研的实时媒体链路：
 
-| WebRTC 组件 | 本模块 | 差距 |
+| WebRTC 组件 | 本模块（2026-11-17） | 差距 |
 |---|---|---|
-| RTP/RTCP | Bento `VideoChannel`（自研帧 + 分片） | 不兼容 RTP，不能与浏览器互通 |
-| SRTP/DTLS | ❌ | 明文 UDP（仅回环测试用） |
-| ICE/STUN/TURN | ❌ | 只有 `127.0.0.1` 直连 |
-| GCC/REMB | ❌ | 无带宽估计；`congestion.hpp` 的 BBR 子集未被媒体层使用 |
-| NACK/FEC | ⚠️ | VideoChannel 支持 XOR FEC（`fec_group_size`），本模块默认关闭 |
-| jitter buffer | ❌ | 只有 1s 缺片超时，不是按抖动自适应的 jitter buffer |
-| adaptive bitrate | ❌ | 编码参数固定 |
-| SDP 信令 | ❌ | 无（管线在进程内直接构造） |
+| RTP/RTCP | ✅ `UdpRtpTransport`（RTCP mux、SR/RR/NACK、TWCC） | 只支持单 SSRC；未与浏览器互通验证 |
+| SRTP/SRTCP | ✅ `SrtpSession` / `SrtcpSession`（AES-CM + HMAC-SHA1，AES-NI 可选） | 密钥来自注入/测试向量；真实 DTLS 握手未实现 |
+| DTLS | ⚠️ `dtls_transport.hpp` 是状态机 + null 后端骨架；`dtls_srtp.hpp` 做密钥导出 | 无 libssl 握手；`a=fingerprint` 只透传/校验 |
+| ICE/STUN/TURN | ⚠️ 媒体层无；`go2cpp::p2p` 提供候选/打洞/中继，`signaling` 做 SDP 交换 | 两者尚未在媒体数据面自动串起来 |
+| GCC/REMB | ✅ TWCC + `GccController` + `Pacer`（5ms 预算） | 无 REMB；pacer 需调用方驱动 |
+| NACK/RTX/FEC | ✅ `NackGenerator` + `RtxCache`；VideoChannel 仍有 XOR FEC（默认关） | 跨 SFU 的 FEC 未实现 |
+| jitter buffer | ✅ 包级 `JitterBuffer`（自适应 EWMA）+ RTP 路径 `FrameJitterBuffer` | 默认关闭（`MediaConfig::jitter=false`） |
+| adaptive bitrate | ⚠️ `DegradationController` 四档（分辨率/帧率真实生效）；`adaptive_bitrate_bps` 只计算 | `VideoEncoder` 无 `SetBitrate`，码率未下发到编码器 |
+| SDP 信令 | ✅ `SignalingSession`（offer/answer、ICE 候选、`a=setup`） | 无重协商/rollback；信令通道由上层提供 |
+| SFU | ✅ `SfuRouter` / `SfuPublisher` / `SfuSubscriber` / `SfuCascade` | 无 simulcast/SVC、无背压 |
 
-结论：**M0/M1 的目标是「验证媒体四段在 WSL2 能跑通且可量化」，不追求协议互通**。
+结论：**协议组件已从「只有自研 VideoChannel」补齐到「RTP/RTCP + SRTP + NACK/RTX
++ GCC + jitter/degradation + SDP 信令」的单元/回环级别；浏览器级互通与真实
+DTLS/ICE 数据面仍未验证**。
 
 ---
 
 ## 10. 后续（M2 建议）
 
-1. **加密**：DTLS-SRTP（OpenSSL + libsrtp2）或 Noise IK（更轻，但非标准）；
-2. **输入回传**：XTEST 注入（WSLg 有 XTEST 扩展）；
-3. **tile/脏矩形**：把 delta 的宏块 dirty bitmap 升级成 XDamage 驱动的 tile 编码，
-   只发变化区域（本模块的 bitmap 已经是这个方向的最小版本）；
-4. **码率自适应**：用 delta 的实时字节数 + `congestion.hpp` 的带宽估计调关键帧间隔与分辨率；
-5. **jitter buffer**：按 `capture_ns` 的到达抖动做自适应深度；
-6. **真 H.264 逐帧封装**：给 ffmpeg 子进程加 mpegts/PES，或链接 libavcodec（需 `-dev` 包）；
-7. **1080p**：调 `rmem_max` + 多帧流水 + 真编码器（H.264 码率比 I420 低 50–100 倍，
-   1080p30 的 4Mbps 码流每帧仅 ~17KB，完全在 UDP 预算内）。
+1. **加密**：SRTP/SRTCP 与密钥导出已落地（`srtp.hpp` / `srtcp.hpp` /
+   `dtls_srtp.hpp`）；**仍缺真实 DTLS handshake**（当前 `dtls_transport.hpp` 是
+   null 后端骨架，不链接 OpenSSL）；
+2. **输入回传**：XTEST 注入（WSLg 有 XTEST 扩展）——未做；
+3. **tile/脏矩形**：delta 的宏块 dirty bitmap 已是最小版本；XDamage 驱动未做；
+4. **码率自适应**：`DegradationController` + `GccController`/`Pacer` 已落地；
+   与编码器码率的闭环只在 H.264 后端生效；
+5. **jitter buffer**：包级 `JitterBuffer` 与 RTP 路径 `FrameJitterBuffer` 已落地，
+   默认关闭（`MediaConfig::jitter` / `rtp.frame_jitter_enabled` 需显式开）；
+6. **真 H.264 逐帧封装**：未做（ffmpeg 子进程仍只做探测/独立验证）；
+7. **1080p**：未做（`net.core.rmem_max` 与单帧 256 片上限仍是硬约束）。
 
 ---
 
 ## 11. 测试与验收
 
 ```bash
-cmake -S . -B .build-bento-wsl -DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MEDIA=ON -DGO2CPP_MEDIA_TESTS=ON
-cmake --build .build-bento-wsl -j8
-ctest --test-dir .build-bento-wsl -R "media_" --output-on-failure
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake -B .build-t3-media -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_MEDIA=ON -DGO2CPP_WITH_TLS=OFF
+ninja -C .build-t3-media media_test_frame media_test_codec media_test_transport \
+      media_test_render media_test_e2e media_test_sfu media_test_signaling \
+      media_test_jitter_buffer media_test_degradation media_test_dtls media_test_srtp \
+      media_test_rtx media_test_rtcp media_test_pacer media_test_capture media_test_h264 \
+      media_test_audio media_test_cross media_test_a2_mixed
+ctest --test-dir .build-t3-media -R "^media_" --output-on-failure
 ```
 
-| 测试 | 覆盖 | 实测 |
-|---|---|---|
-| `media_frame` | 尺寸推导 / 校验和 / BGRA↔I420 / 奇数尺寸 / 行补齐 / PSNR | 36 checks，0.01s |
-| `media_codec` | MediaHeader 往返与拒绝 / raw 往返 / delta 100 帧逐帧无损 / 静止收敛 / 单块 / 噪声 / 奇数尺寸 / 关键帧恢复 / 损坏拒绝 | 491 checks，0.04s |
-| `media_capture` | 合成四图案 + 确定性 / XShm 采集 / XGetImage 回退（SKIP）/ 区域裁剪 / 负坐标 | 108 checks，0.11s |
-| `media_transport` | UDP 端点 / 3000B 与 150KB 往返 / 乱序 / 缺片超时 / 进程内丢包 / 畸形包 | 63 checks，0.03s |
-| `media_render` | headless 与 SDL（dummy）/ 纹理重建 / I420 输入 / 非法帧 | 32 checks，0.03s |
-| `media_e2e` | 8 个场景（含 X11 真实采集、丢包恢复）+ 逐帧校验 + p50/p99 | 359 checks，0.89s |
-| `media_h264` | ffmpeg/NVENC 探测 + 30 帧编码解码 PSNR | 13 checks，3.11s |
+2026-11-17 实测（HEAD 77ba83b，`.build-t3-media`，Release `-O3`）：
 
-**总计 7 个测试、1102 条断言、4.25 秒**，全部通过；无需 root、无外部网络依赖。
+| 测试 | 覆盖 | 实测 checks |
+|---|---|---|
+| `media_frame` | 尺寸推导 / 校验和 / BGRA↔I420 / 奇数尺寸 / 行补齐 / PSNR | 40 |
+| `media_codec` | MediaHeader 往返 / raw / delta 100 帧逐帧无损 / 关键帧恢复 / 损坏拒绝 | 491 |
+| `media_capture` | 合成四图案 + X11 XShm 采集 / XGetImage 回退（SKIP）/ 裁剪 | 1,318 |
+| `media_transport` | UDP 端点 / 大帧往返 / 乱序 / 缺片超时 / 畸形包 | 281 |
+| `media_render` | headless 与 SDL（dummy）/ 纹理重建 / I420 输入 | 2,056 |
+| `media_e2e` | 8 个场景 + 逐帧校验 + p50/p99 | 359 |
+| `media_h264` | ffmpeg/NVENC 探测 + 30 帧 PSNR | 13 |
+| `media_sfu` / `media_signaling` | 选择性转发 / 级联 / SDP / 状态机 | 31,800 / 4,553 |
+| `media_jitter_buffer` / `media_degradation` | 重排/丢包/自适应 / 四档/重连 | 17,476 / 184 |
+| `media_dtls` / `media_srtp` / `media_rtx` / `media_rtcp` / `media_pacer` | 密钥导出 / RFC 向量 / RTX / NACK·RTT / TWCC·GCC·预算 | 555 / 250 / 271 / 70,511 / 2,504 |
+| `media_audio` | PCM/G.711/Opus / RTP 分片 / 抖动 / UDP / Pulse | 409,355 |
+| `media_cross` / `media_a2_mixed` | 跨模块 / 并发 + 慢消费者 + 断连 | 282 / 60 |
+
+**总计 19 个 ctest、542,359 checks、全部 PASS（`ctest -R "^media_"` 19/19，
+其中 17 个 `media_test_*` + `media_test_cross` + `media_test_a2_mixed`）**，
+总耗时 **10.03 s**（ctest 实测，不含构建）；无需 root。
 
 ---
 
 ## 12. 文件清单
 
 ```
-include/go2cpp/media/frame.hpp        帧容器与格式
-include/go2cpp/media/pixel.hpp        BGRA↔I420 / PSNR / MAE
-include/go2cpp/media/capture.hpp      采集抽象 + 合成源
-include/go2cpp/media/codec.hpp        编解码接口 + MediaHeader + 线格式
-include/go2cpp/media/transport.hpp    UDP 端点 + VideoChannel 封装
-include/go2cpp/media/render.hpp       渲染抽象
-include/go2cpp/media/stats.hpp        延迟分位数
-include/go2cpp/media/pipeline.hpp     端到端管线
+include/go2cpp/media/
+  frame.hpp pixel.hpp stats.hpp            帧容器 / 像素转换 / 延迟分位
+  capture.hpp codec.hpp render.hpp         采集 / 编解码 / 渲染抽象
+  transport.hpp pipeline.hpp                UDP + VideoChannel / 端到端管线
+  rtp_packet.hpp rtcp_packet.hpp           RTP / RTCP 复合包
+  srtp.hpp srtcp.hpp dtls_srtp.hpp         SRTP / SRTCP / 密钥导出
+  dtls_transport.hpp                       DTLS 状态机（null 后端骨架）
+  rtx.hpp rtcp_scheduler.hpp               RTX / NACK / RTT 调度
+  twcc.hpp gcc_controller.hpp pacer.hpp    TWCC / GCC / 5ms Pacer
+  jitter_buffer.hpp degradation.hpp        包级抖动缓冲 / 四档降级
+  audio.hpp                               音频采集-编码-RTP-抖动-播放
+  sfu.hpp signaling.hpp                    SFU / SDP 信令
+  avi.hpp                                  MJPEG AVI 录制（header-only）
+  pipeline.hpp                             MediaSender / MediaReceiver
 
-src/media/{frame,pixel,stats,codec,codec_delta,ffmpeg_codec,
-           capture_x11,capture_synthetic,transport,render,pipeline}.cpp
+src/media/
+  frame pixel stats codec codec_delta ffmpeg_codec
+  capture_x11 capture_synthetic transport render pipeline
+  rtp_packet rtcp_packet srtp srtcp dtls_srtp dtls_transport
+  rtx rtcp_scheduler twcc gcc_controller pacer
+  jitter_buffer degradation audio sfu signaling
 
-tests/media/{test_frame,test_codec,test_capture,test_transport,
-             test_render,test_e2e,test_h264}.cpp + media_test_util.hpp
-
-cmake/Go2CppMedia.cmake               构建接入（默认 OFF）
+tests/media/  19 个可执行（17 个 media_test_* + cross + a2_mixed）
+cmake/Go2CppMedia.cmake   构建接入（GO2CPP_WITH_MEDIA 默认 OFF）
 ```

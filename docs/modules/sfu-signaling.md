@@ -44,12 +44,12 @@
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `include/go2cpp/media/sfu.hpp` | `SfuRouter` / `SfuPublisher` / `SfuSubscriber` / `SfuCascade`、统计结构 | 336 行 |
+| `include/go2cpp/media/sfu.hpp` | `SfuRouter` / `SfuPublisher` / `SfuSubscriber` / `SfuCascade`、统计结构 | 363 行 |
 | `src/media/sfu.cpp` | 房间/流索引、选择性转发、延迟回收、级联实现 | 943 行 |
-| `include/go2cpp/media/signaling.hpp` | `IceCandidate`、`SessionDescription`、`SignalingMessage`、`SignalingSession` | 454 行 |
-| `src/media/signaling.cpp` | SDP 行状态机、候选编解码、状态机、P2P 互转 | 1789 行 |
+| `include/go2cpp/media/signaling.hpp` | `IceCandidate`、`SessionDescription`、`SignalingMessage`、`SignalingSession`、`VerifyFingerprint` | 623 行 |
+| `src/media/signaling.cpp` | SDP 行状态机、候选编解码、状态机、P2P 互转、指纹校验 | 2,665 行 |
 | `tests/media/test_sfu.cpp` | 7 组用例（含 3000 步随机拓扑与 1e6 帧吞吐） | 884 行 |
-| `tests/media/test_signaling.cpp` | 5 组用例 + 6 个真实协商场景 + 随机 fuzz | 891 行 |
+| `tests/media/test_signaling.cpp` | 5 组用例 + 6 个真实协商场景 + 随机 fuzz | 1,455 行 |
 | `cmake/Go2CppMedia.cmake` | 追加 SFU/信令源文件、P2P 依赖与 2 个 ctest 目标 | 追加 23 行 |
 | `docs/reports/asm-sfu.md` | SFU 转发热路径反汇编、A/B 数据与下限分析 | 新增 |
 | `docs/reports/asm-signaling.md` | SDP 解析反汇编、分配瓶颈与下限分析 | 新增 |
@@ -237,7 +237,9 @@ a=end-of-candidates
 `2^24 × type_pref + 2^8 × local_pref + (256 - component)`，
 type_pref：host=126、prflx=110、srflx=100、relay=0，因此排序天然是
 **host > prflx > srflx > relay**（默认 local_pref=65535、component=1 时分别为
-2130706431 / 1845493759 / 1694498815 / 16777215）。
+2130706431 / **1862270975** / 1694498815 / 16777215；prflx 的原稿 1845493759
+是漏加 `2^8 × local_pref` 的错误值，已按 `2^24×110 + 2^8×65535 + 255` 修正，
+`media_test_cross` 的实测输出也是 1862270975）。
 
 `ToP2PCandidate()` / `FromP2PCandidate()` 与现有 `go2cpp::p2p::Candidate`
 双向映射（类型、foundation、priority、endpoint、base 地址），媒体目标链接
@@ -338,9 +340,9 @@ ctest --test-dir .build-bento-wsl -R "media_" --output-on-failure
 
 | 项 | 结果 |
 |---|---|
-| `media_test_sfu` | **OK，31800 checks，0 failures** |
-| `media_test_signaling` | **OK，3998 checks，0 failures** |
-| `ctest -R media_` | **9/9 通过**（含既有 7 个媒体测试，总耗时 1.99 s） |
+| `media_test_sfu` | **OK，31,800 checks，0 failures**（2026-11-17 复测） |
+| `media_test_signaling` | **OK，4,553 checks，0 failures**（原 3,998；新增指纹/候选校验用例） |
+| `ctest -R "^media_"` | **19/19 通过**（17 个 `media_test_*` + cross + a2_mixed；542,359 checks） |
 | 编译 | `-Wall -Wextra -Wpedantic -Werror` 零警告；头文件单独 include 可编译 |
 
 ### 8.3 用例如实清单
@@ -393,19 +395,20 @@ ctest --test-dir .build-bento-wsl -R "media_" --output-on-failure
 条件：WSL2 Ubuntu 24.04，Ryzen 9 8945HX（12 vCPU），Release `-O3`，
 单线程；分片 924B（16B Bento 头 + 8B 视频头 + 900B 数据），2 个订阅者。
 
-| 路径 | 样本 | 结果 |
+| 路径 | 样本 | 结果（2026-11-17 复测，`.build-t3-media`） |
 |---|---|---|
-| `SfuRouter::ForwardFragment` 裸转发（优化后） | 1,000,000 帧 × 5 次 | **0.0165–0.0167 s，59.7–60.7 M frames/s**（中位 60.5 M） |
-| 同上（优化前，通用 `ParseFrame`） | 1,000,000 帧 × 5 次 | 0.0278–0.0288 s，34.7–36.0 M frames/s（中位 35.6 M） |
-| `SfuPublisher → SFU → SfuSubscriber`（真实 VideoChannel） | 20,000 帧 × 5 次 | **0.003 s，6.15–6.48 M frames/s** |
+| `SfuRouter::ForwardFragment` 裸转发（优化后） | 1,000,000 帧 | **0.018 s，54.6 M frames/s**（原 60.5 M） |
+| `SfuPublisher → SFU → SfuSubscriber`（真实 VideoChannel） | 20,000 帧 | **0.003 s，5.74 M frames/s**（原 6.15–6.48 M） |
+| `SignalingSession` SDP 解析 | 10,000 次 | **9,555 ns/次**（原 6.66 µs） |
 
 裸转发路径每帧 2 次订阅回调，1e6 帧共 2e6 次投递；测试断言
 `fragments_forwarded == 2,001,000`（含 1000 次预热）、`frames_forwarded ==
 1,001,000`。该数据只代表内存内转发开销，不含 UDP/网络。
 
 热路径**零拷贝**：924B 分片只读 24B 头，转发给订阅者的是指针。按「拷贝给
-2 个订阅者」折算，60.5 M frames/s 相当于 111.8 GB/s 的搬运量，已超过单核
-`memcpy` 的物理上限——这正是分片指针转发（而不是整帧复制）的原因。
+2 个订阅者」折算，54.6 M frames/s 相当于约 **100.9 GB/s** 的搬运量（旧基线
+60.5 M 时为 111.8 GB/s），已超过单核 `memcpy` 的物理上限——这正是分片指针
+转发（而不是整帧复制）的原因。
 
 ### 8.5 汇编级审查（`docs/reports/asm-sfu.md`、`asm-signaling.md`）
 
@@ -419,6 +422,10 @@ ctest --test-dir .build-bento-wsl -R "media_" --output-on-failure
 | 实测 | 16.5 ns/帧（2 订阅者） | 6.66 µs/次 |
 | 估算下限 | 42–62 cycles/帧 | 1.5–3 µs/次（分配主导） |
 | 与下限差距 | 约 1.2–1.8×（按 4.5 GHz 估算） | 约 2.2–4.4×（控制面，可接受） |
+
+> 上表静态指令/动态指令/下限是 **2026-11-01 的汇编基线**；2026-11-17 只复测了
+> 吞吐（原 60.5 M → 54.6 M frames/s、SDP 6.66 µs → 9.56 µs），未重跑
+> `asm-sfu.md` / `asm-signaling.md` 的 callgrind，因此不对指令数做新结论。
 
 SFU 优化前后静态指令几乎不变（345→347），但动态分支减少、IPC 从约 2.2 升到
 约 3.5，吞吐提升 1.70×；详见 `docs/reports/asm-sfu.md` §3–§4。

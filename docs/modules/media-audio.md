@@ -4,8 +4,13 @@
 > 采集、编码、RTP 风格分片、传输、抖动缓冲、解码与播放。本文解释设计取舍、
 > API 契约、验收数据与已知限制；代码与注释是事实来源，本文与代码冲突时以代码为准。
 >
-> 工作树：`/UserData/CodexWorkSpace/Go2cpp`；构建目录：`.build-bento-wsl`
-> （Release，Ninja，g++ 13.3.0，WSL2 / Ubuntu 24.04，Ryzen 9 8945HX 12 vCPU）。
+> 工作树：`/UserData/CodexWorkSpace/Go2cpp`；构建目录：`.build-bento-wsl`（历史基线）
+> / `.build-t3-media`（2026-11-17 复核）。Release，Ninja，g++ 13.3.0，
+> WSL2 / Ubuntu 24.04，Ryzen 9 8945HX 12 vCPU。
+>
+> **2026-11-17 复核（HEAD 77ba83b）**：默认值（PT=96/111、抖动目标 3 包、
+> 队列上限 512）与代码一致；§1 的规模数字、§7.3 的性能表已按当前源码与
+> `.build-t3-media/media_test_audio` 的实测更新，并补充 AVX2 内核（§7.3 末）。
 
 ---
 
@@ -17,9 +22,9 @@
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `include/go2cpp/media/audio.hpp` | 格式/帧、采集、编码、RTP、抖动缓冲、UDP、播放、会话 | 约 1000 行 |
-| `src/media/audio.cpp` | 上述全部实现 + G.711 基线/查表 A/B + Opus dlopen | 约 1900 行 |
-| `tests/media/test_audio.cpp` | 12 组测试（含 1e5 帧一致、1e7 压测） | 约 900 行 |
+| `include/go2cpp/media/audio.hpp` | 格式/帧、采集、编码、RTP、抖动缓冲、UDP、播放、会话 | 1,087 行 |
+| `src/media/audio.cpp` | 上述全部实现 + G.711 基线/查表 A/B + AVX2 内核 + Opus dlopen | 3,168 行 |
+| `tests/media/test_audio.cpp` | 12 组测试（含 1e5 帧一致、1e7 压测） | 1,852 行 |
 | `examples/audio_e2e/` | 5 场景端到端演示（会话统计 + WAV/JSON 产物） | 4 文件 |
 | `cmake/Go2CppMedia.cmake` | 追加 `audio.cpp` 与 `media_test_audio` 目标 | 追加 7 行 |
 
@@ -272,6 +277,27 @@ RTP 解码器可直接消费；旧 PT=111 的 `[u16 frag][u16 total]` 私有头�
 | 整帧分片（882B → 1 片） | 1e6 帧 | **28.9 ns/帧** | 34.6 M 帧/s | 复用输出缓冲 |
 | 同上，每帧新建 vector | 2e5 帧 | 55.9 ns/帧 | 17.9 M 帧/s | 复用收益 **1.95×** |
 
+### 7.4 2026-11-17 复测（AVX2 内核）
+
+`.build-t3-media/media_test_audio`（Release `-O3`，`[PERF]` 行，10 次/1e7 样本）：
+
+| 指标 | 2026-11-01 基线 | 2026-11-17 实测 | 说明 |
+|---|---:|---:|---|
+| µ-law 编码（逐样本） | 1.53 ns | **1.454 ns** | 单样本函数调用 |
+| µ-law 编码（内联批量） | 1.33 ns | **0.232 ns** | AVX2 内核，4311.8 M 样本/s |
+| µ-law 编码（教科书基线） | 6.38 ns | **5.959 ns** | `UlawEncodeBaseline`，speedup 4.10× |
+| µ-law 解码（内联批量） | 0.28 ns | **0.224 ns** | AVX2 内核，4470.0 M 样本/s |
+| µ-law 解码（逐样本） | — | **1.203 ns** | 未批量时的口径 |
+| RTP 头编码 | 1.99 ns/包 | **1.796 ns/包** | 556.8 M 包/s |
+| 整帧分片（882B→1 片） | 28.9 ns/帧 | **27.195 ns/帧** | 复用输出缓冲 |
+| 每帧新建 vector | 55.9 ns/帧 | **52.973 ns/帧** | 复用收益 1.95× |
+| Opus 48k mono 编码 | — | **17.78 µs/帧** | 平均 41.1 B/包 |
+
+`[PERF] audio_kernel=avx2`；`UlawEncodeBlockSimd` 对 forced-scalar 的
+speedup **5.56×**（0.213 vs 1.183 ns/样本），`ResampleLinearSimd` 对
+`ResampleLinearScalar` **3.11×**（281.0 vs 873.5 ns/帧）。CPU 不支持 AVX2
+时 `detail::SelectedAudioKernel()` 返回 `kScalar`，走查表/标量实现。
+
 ---
 
 ## 8. 性能分析（objdump + 下限）
@@ -357,11 +383,11 @@ objdump -d --no-show-raw-insn --disassemble=<mangled> /tmp/audio_o3.o
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-cmake --build .build-bento-wsl --target media_test_audio -j 8
-./.build-bento-wsl/media_test_audio          # 打印 [PERF] 与全部断言
+cmake --build .build-t3-media --target media_test_audio -j 8
+./.build-t3-media/media_test_audio           # 打印 [PERF] 与全部断言（409,355 checks）
 
-# 性能（固定 CPU、三次取中位）
-taskset -c 2 ./.build-bento-wsl/media_test_audio
+# 性能（固定 CPU；[PERF] 行随测试一起输出）
+taskset -c 3 ./.build-t3-media/media_test_audio
 
 # 端到端演示
 ./examples/audio_e2e/build_and_run.sh --real

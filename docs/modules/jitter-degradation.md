@@ -23,8 +23,8 @@
 | 低帧率 | ✅ | 30fps 输入 → 30/15/10fps 实际放行 300/150/99 |
 | 断线重连 | ✅ | 1s 可疑 / 3s 断线 / 8 次退避 100→5000ms / 失败态 / 收包即恢复 |
 | 码率自适应 | ✅ | 与 `bento::BandwidthEstimator` 联动：2M→600k→250k 触发 3 级降 |
-| Push 性能 | ✅ | **21.66 ns**（1e6 次中位数，含 1200B 拷贝），1.44× 实测 memcpy |
-| Pop 性能 | ✅ | **3.13 ns**（零拷贝视图），离 L1 下限约 2.1× |
+| Push 性能 | ✅ | **19.99 ns**（1,056,000 次，2026-11-17 复测；含 1200B 拷贝） |
+| Pop 性能 | ✅ | **2.94 ns**（零拷贝视图，2026-11-17 复测） |
 | 内存有界 | ✅ | 常量 798,720 B；1e6 帧后堆增长 1,216 B（`printf` 噪声） |
 
 **一句话**：两块缺口都已落地且可逐帧/逐包验证；热路径零堆分配、零锁、零原子，
@@ -121,6 +121,20 @@ target = clamp(base + J * 2.0, min, max)
 | `Pop`（零拷贝） | **3.13 ns** | L1 延迟 1.09 ns | ~1.5 ns | **2.1×** |
 | 低负载复测 | 18.7 ns / 2.7 ns | memcpy 13.2 ns | — | 1.42× |
 
+**2026-11-17 复核**（HEAD 77ba83b，`.build-t3-media`，Release `-O3`，`taskset -c 3`）：
+
+| 口径 | Push | Pop | CV | 说明 |
+|---|---:|---:|---:|---|
+| `media_test_jitter_buffer` 1,056,000 次（batch + `PopFlush`） | **19.99 ns** | **2.94 ns** | — | `[stress]` 行，50.04/340.52 Mpps |
+| `a3_media_bench --bench jitter --rounds 5 --packets 8000000` | **21.27 ns/包**（Push+Pop 合计） | — | 1.494% | 5 轮中位；朴素环 11.35 ns（CV 4.849%），1.873×；分配 634,880 B |
+| memcpy(1200B) 基线 | 14.01 ns | — | — | `[baseline]`，171.3 GB/s |
+
+注意两个口径不可直接比较：`a3_media_bench` 每包一次 Push 且每包后 `Pop`，
+包含 40 包延迟与自适应深度；`test_jitter_buffer` 是 480 包一批 Push 后
+`PopFlush`，更接近纯数据结构开销。首次并行跑 bench 时（与 RTP bench 共用
+`taskset -c 3`）中位被抬到 42.95 ns、CV 4.978%，**顺序独占 CPU 后回到
+21.27 ns / CV 1.494%**——bench 必须独占绑核，不能并行。
+
 下限推导：
 - Zen4 每周期 32B store，1200B 需 37.5 cycle；3.5GHz → **10.7 ns**（读与写并行，
   写端口是瓶颈）。glibc `memcpy` 实测 13.2~15.0 ns，本身已在 1.23~1.4× 下限。
@@ -190,8 +204,10 @@ controller.Update(now_ms, sample);
 码率有两层：
 
 - `target_bitrate_bps()`：档位标称值（离散）；
-- `adaptive_bitrate_bps()`：`clamp(平滑带宽 × 0.9, 标称/4, 标称)`（档内连续），
-  用于跟上带宽的缓慢变化。
+- `adaptive_bitrate_bps()`：`clamp(平滑带宽 × 0.9, 标称/4, 标称)`（档内连续）。
+  **注意（2026-11-17 核查）**：它目前只是对外查询值——`VideoEncoder` 接口没有
+  `SetBitrate`，`pipeline.cpp` 也没有消费该值；码率自适应**未下发到视频编码器**，
+  只有音频 `AudioEncoderConfig::bitrate` 是真实生效的独立配置。
 
 ### 3.4 帧率控制
 
@@ -241,7 +257,7 @@ GCC 把内层 4 通道循环向量化成 320 条指令的 SSE 版本（见 §6�
 
 全部用例确定性（固定种子），不 sleep，用模拟纳秒/毫秒时钟。
 
-### 4.1 `media_test_jitter_buffer`（17,269 断言，0.18s）
+### 4.1 `media_test_jitter_buffer`（17,476 断言，0.14s；2026-11-17）
 
 | # | 场景 | 断言要点 |
 |---|---|---|
@@ -281,15 +297,20 @@ cmake -S . -B .build-bento-wsl -DGO2CPP_WITH_BENTO=ON -DGO2CPP_WITH_MEDIA=ON
 ninja -C .build-bento-wsl media_test_jitter_buffer media_test_degradation
 taskset -c 2 .build-bento-wsl/media_test_jitter_buffer
 taskset -c 2 .build-bento-wsl/media_test_degradation
-cd .build-bento-wsl && ctest -R media_ --output-on-failure     # 11/11 PASS
+cd .build-t3-media && ctest -R "^media_" --output-on-failure   # 19/19 PASS（542,359 checks）
 ```
 
 ---
 
 ## 5. 如何接进现有管线
 
-两个模块都是新增、独立的，**不修改任何既有文件**（只往 `cmake/Go2CppMedia.cmake`
-追加了源文件与测试目标）：
+> **2026-11-17 更新**：本节写作时（2026-11-01）两个模块尚未接入管线；当前
+> `pipeline.cpp:150-152`（发送端 degradation）、`:294-310`（收端 jitter /
+> degradation）、`:312-333`（RTP 路径改用 `FrameJitterBuffer`）已完成接线，
+> 但 `MediaConfig::jitter` / `MediaConfig::degradation` **默认仍为 false**，
+> 不改变既有调用与测试的行为。
+
+两个模块的接线点如下（默认关闭，打开后才有额外排队/重建开销）：
 
 ```
 UdpVideoReceiver::Pump
@@ -299,10 +320,10 @@ UdpVideoReceiver::Pump
 
 BBR BandwidthEstimator.Snapshot
    └─ [新增] NetworkSample::FromBbr → DegradationController.Update
-        ├─ target_width/height  → 采集/编码尺寸
-        ├─ ShouldDeliverFrame   → 每帧是否投递
-        ├─ adaptive_bitrate_bps → 编码器目标码率
-        └─ [新增] ReconnectSupervisor.Tick → 发起重连 / kExhausted
+        ├─ target_width/height  → 采集/编码尺寸（pipeline RebuildForLevel 已用）
+        ├─ ShouldDeliverFrame   → 每帧是否投递（pipeline 已用）
+        ├─ adaptive_bitrate_bps → 查询值；VideoEncoder 无 SetBitrate，**未下发**
+        └─ [独立模块，未接 pipeline] ReconnectSupervisor.Tick → 发起重连 / kExhausted
              └─ OnPacket 恢复 → ConsumeKeyframeRequest → 编码器强制关键帧
 ```
 
@@ -350,9 +371,11 @@ readelf -r .build-bento-wsl/CMakeFiles/go2cpp_media.dir/src/media/jitter_buffer.
 | 单线程 | `Push`/`Pop` 不得并发；跨线程由调用方加锁（这是 ns 级的前提） |
 | 补发队列固定 8 槽 | 极端突发的补发会丢弃多出的迟到帧（计入 `dropped_late`） |
 | 末包丢包不可检测 | 算法固有：没有更晚的包就无法区分「丢失」与「还没到」 |
-| 未接进 `pipeline.cpp` | 本次按边界要求只新增模块，未改动既有管线代码 |
-| 分辨率切换需要采集端配合 | `Downscale2xBgra` 提供像素操作，但 `X11Capture` 未接动态尺寸 |
-| 未与真实 UDP 弱网联合压测 | 用模拟到达序列覆盖抖动/丢包；联合压测属于下一步 |
+| 默认关闭 | `MediaConfig::jitter` / `MediaConfig::degradation` 默认 false；打开后 pipeline 才启用（`pipeline.cpp:150-152`、`:294-310`） |
+| 码率未下发 | `adaptive_bitrate_bps()` 只计算；`VideoEncoder` 无 `SetBitrate`，pipeline 未消费 |
+| 重连未接管线 | `ReconnectSupervisor` 仅由 `media_test_degradation` 驱动，pipeline 未接 |
+| 分辨率切换需要采集端配合 | `Downscale2xBgra` 提供像素操作，`pipeline.cpp` 的 `RebuildForLevel` 会按档位重建采集源/编码器（320x240→160x120）；X11 采集本身仍不支持运行中改抓取区域 |
+| 弱网联合验证 | `examples/media_e2e` 的 `weaknet-delta` / `weaknet-raw` 场景已做「包级抖动+丢包」端到端对照（README 表），仍不是 `tc netem` 内核级弱网 |
 | 升级策略是逐级的 | 一次只升一级，从 `kMinimal` 回到 `kFull` 至少 9s |
 | BBR 只取两个字段 | `rtt_ms` 留 0（`BandwidthStats` 里没有平滑 RTT） |
 
