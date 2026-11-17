@@ -1,7 +1,7 @@
 # 并发使用指南：从 Thread 迁到 Fiber
 
-> **状态：现行**（2026-10-31）。基线 `/UserData/CodexWorkSpace/Go2cpp`，
-> 构建 `.build-bento-wsl`（Release，`GO2CPP_WITH_BENTO=ON`）。
+> **状态：现行**（2026-11-17 复核）。基线 `/UserData/CodexWorkSpace/Go2cpp`，
+> 构建 `.build-t3-concurrency`（Release，`GO2CPP_WITH_TLS=OFF`、`GO2CPP_WITH_BENTO=OFF`）。
 > 本文是**迁移手册**，只回答「怎么写、怎么不踩坑」；内部设计与逐接口说明见
 > [`fiber.md`](fiber.md)、[`scheduler.md`](scheduler.md)、[`sync.md`](sync.md)、
 > [`channel.md`](channel.md)。与本文冲突时以模块文档为准，并回来修本文。
@@ -121,7 +121,7 @@ void EchoOnce(go2cpp::net::Socket& sock) {
 | `std::condition_variable` | `sync::ConditionVariable` | `go2cpp/sync.hpp` | `Wait(Mutex&)` 返回时**必重新持有**锁；`NotifyOne/NotifyAll` |
 | `std::this_thread::sleep_for` | `go2cpp::time::Sleep(d)` | `go2cpp/tools/time.hpp` | 口语称 **fiber::Sleep**；Hook 开启时协作式，否则退化为真睡 |
 | `thread_local T` | `FiberLocal<T>`（别名 `FiberLocalCache<T>`） | `go2cpp/fiber_local.hpp` | 随 G 迁移；Fiber 结束时统一析构；线程上有 TLS fallback |
-| `std::queue + mutex + cv` | `Channel<T>` / `FastChannel<T,Cap>` | `go2cpp/channel.hpp` | 有界、FIFO、可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
+| `std::queue + mutex + cv` | `Channel<T>` / `FastChannel<T,Cap>` / `FastSpscChannel<T,Cap>` | `Channel` 见 `go2cpp/channel.hpp`；`FastChannel`/`FastSpscChannel` 真身在 `go2cpp/concurrency/fast_channel.hpp`（无兼容转发头） | 有界、FIFO；`Channel` 可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
 | 自建线程池 | `Scheduler`（P/M）+ `go()` | `go2cpp/scheduler.hpp` | 任务由运行时调度；不要自己管理 worker 数 |
 | `std::future/promise` | `Future<T>` / `Promise<T>` | `go2cpp/future.hpp` | 只完成一次；Promise 析构发 broken-promise；等待走 park |
 | `std::atomic<T>` | **保持不变** | `<atomic>` | 原子量没有执行体语义，不需要迁移 |
@@ -145,6 +145,11 @@ void EchoOnce(go2cpp::net::Socket& sock) {
 
 参考：`JumpContext` 裸往返只有 6.2–6.7 ns，Fiber 切换 p50 约 76 ns；
 差距全部来自**跨执行体的内核路径**，不是原语实现。
+
+> **2026-11-17 复测**（同一台 WSL2，`taskset -c 2,3`，`tests/bench/fiber_vs_thread_switch.cpp`
+> n=100000，5 轮）：fiber ping-pong 中位 **207.6 ns/switch**（CV 4.6%，190.4–215.4），
+> 线程 ping-pong 中位 **30,129 ns/switch**（CV 4.1%，28,404–31,204），约 **145×**。
+> 与上面 49.7 ns 的 `f2f` 口径不同（那是同 P 无内核的 fiber→fiber 数据），不要横比。
 
 ### 3.2 什么时候触发
 
@@ -366,8 +371,8 @@ void Handle(go2cpp::ContextPtr ctx, LegacyPool& pool) {
 - [ ] FiberLocal 跨 M 迁移有测试（参考 `tests/concurrency/test_fiber_local.cpp`）
 - [ ] 取消路径：`Context` 取消后 `Future/Channel` 等待方被唤醒且不泄漏
 - [ ] 收尾顺序：调度器 → 池 → Future 状态，无静态析构顺序问题
-- [ ] `ctest --test-dir .build-bento-wsl --output-on-failure` 全绿（当前 85 项，
-      `bento_netem` 无权限时 SKIP）
+- [ ] `ctest --test-dir .build-t3-concurrency --output-on-failure` 全绿（当前 309 项；
+      2026-11-17 实测并发专项 14/14、`go2cpp_tests` 1/1）
 
 ---
 

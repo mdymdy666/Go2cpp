@@ -1,7 +1,7 @@
 # 模块文档：fiber（栈式 Fiber）
 
-> **状态：现行**。基线 `HEAD e2a5dec`（2026-11-08 重新核对：`fiber.cpp` 实测
-> 4,255 行、`fiber.hpp` 567 行）。
+> **状态：现行**。基线 `HEAD 15e933a`（2026-11-17 复核：`fiber.cpp` 实测
+> 4,478 行、`fiber.hpp` 632 行；2026-11-08 的 4,255/567 已随代码演进漂移）。
 > 本文是 `fiber` 模块的**唯一现行文档**。合并来源：`docs/fiber_guide.md`、
 > `docs/fiber-growable-stack-design.md`、`docs/fiber-migration.md`、
 > `docs/coost-comparison.md`（四篇顶部均已加合并标注，原文保留作追溯）。
@@ -12,8 +12,9 @@
 > 限制完全不同，旧文档常混写，阅读时先分清。
 >
 > **历史口径**：旧文档行号曾从 `fiber.cpp` 1,502 行漂到 3,270 行、`fiber.hpp` 228
-> 行到 493 行（2026-10-26 核对时的数字）；当前 `e2a5dec` 实测是 **4,255 / 567 行**。
-> **行号基准**：本文符号级行号已按 `e2a5dec` 核准，写成「符号名（`file:line`）」；
+> 行到 493 行（2026-10-26 核对时的数字）；2026-11-08 的 `e2a5dec` 基线实测是
+> **4,255 / 567 行**，当前树（2026-11-17）为 **4,478 / 632 行**。
+> **行号基准**：本文符号级行号已按 `15e933a` 复核关键项，写成「符号名（`file:line`）」；
 > 只有区间、没有符号名的 `:NNN-NNN` 可能是 2026-10 历史定位，定位请用同句符号或
 > `git grep -n '<关键词>' -- src/concurrency/fiber.cpp`——**不要**从旧文档抄行号。
 
@@ -43,13 +44,13 @@ Fiber 是 G 的**执行载体**：一份独立栈 + 一份保存的寄存器上�
 
 | 文件 | 内容 |
 |---|---|
-| `include/go2cpp/concurrency/fiber.hpp` | `FiberState`/`SuspendReason`/`FiberExecutionBinding`/`FiberContextFrame`/`FiberStackDebugSnapshot`/`Fiber`，以及迁移 API（567 行；3,270→567 的旧值见上） |
-| `src/concurrency/fiber.cpp` | `FiberStack`、SIGSEGV 增长 handler、栈缓存、`FiberBin`、`FiberRecord`、`Fiber::Impl`、迁移实现（4,255 行；旧值 3,270） |
+| `include/go2cpp/concurrency/fiber.hpp` | `FiberState`/`SuspendReason`/`FiberExecutionBinding`/`FiberContextFrame`/`FiberStackDebugSnapshot`/`Fiber`，以及迁移 API（632 行；3,270→567 的旧值见上） |
+| `src/concurrency/fiber.cpp` | `FiberStack`、SIGSEGV 增长 handler、栈缓存、`FiberBin`、`FiberRecord`、`Fiber::Impl`、迁移实现（4,478 行；旧值 3,270） |
 | `include/go2cpp/concurrency/detail/context_backend.hpp` | `MakeContext` / `JumpContext` 的 ABI 声明（`Context`、`Transfer`） |
 | `src/concurrency/context_x64.S` | x86_64 换栈汇编（83 行） |
 | `include/go2cpp/concurrency/fiber_local.hpp` | `FiberLocalCache<T>`（逻辑 G 局部存储，见 §8） |
 | `include/go2cpp/concurrency/thread_policy.hpp` | 线程策略作用域（只写 TLS 元数据，见 §8） |
-| `example/concurrency/fiber_sync_demo.cpp` | 可运行示例 |
+| `user/modules/concurrency/fiber_sync_demo.cpp` | 可运行示例（根 CMake 的 `GO2CPP_EXAMPLES`） |
 
 ---
 
@@ -119,18 +120,21 @@ f.resume();                        // 从 Suspend 之后继续，直到主体返
 
 | 项 | 值 | 位置 |
 |---|---|---|
-| `Fiber::DefaultStackSize()` | **128 KiB** | `fiber.hpp:299-301` |
-| `Fiber::DefaultStackReserveSize()` | 8 MiB | `fiber.hpp:306-308` |
-| Scheduler 默认初始提交 | `SchedulerConfig::fiber_stack_size = Fiber::DefaultStackSize()`（**128 KiB**） | `scheduler.hpp:266`、`fiber.cpp:557-565`（归一化） |
-| Scheduler 默认预留 | 8 MiB | `scheduler.hpp:270` |
-| 归一化下限 | `max(requested, page_size)`，即**至少 1 页** | `fiber.cpp:557-565` |
-| 上限检查 | `size + page` 加法在构造期检查，溢出抛 `std::length_error` | `scheduler.hpp:257-266` 注释、`fiber.cpp:557-565` |
+| `Fiber::DefaultStackSize()` | **128 KiB** | `fiber.hpp:304-306` |
+| `Fiber::DefaultStackReserveSize()` | 8 MiB | `fiber.hpp:313-315` |
+| Scheduler 默认初始提交 | `SchedulerConfig::fiber_stack_size = Fiber::DefaultStackSize()`（**128 KiB**） | `scheduler.hpp:275`、`fiber.cpp:653-700`（`normalize_stack_size`） |
+| Scheduler 默认预留 | 8 MiB | `scheduler.hpp:279` |
+| 归一化下限 | `max(requested, page_size)`，即**至少 1 页** | `fiber.cpp:653-700` |
+| 上限检查 | `size + page` 加法在构造期检查，溢出抛 `std::length_error` | `scheduler.hpp:266-275` 注释、`fiber.cpp:653-700` |
 
 > **旧文档的「最小 2 页」已失效**：当前归一化是 1 页，测试断言也改成
 > `stack_size() == page_size`（`tests/concurrency/test_fiber.cpp:54`）。
-> **旧口径**「直接构造 128 KiB、Scheduler 路径默认 2048→1 页」也已失效：两条路径
-> 现在同源，都取 `Fiber::DefaultStackSize()` = 128 KiB。`scheduler.hpp:257-266` 的注释
-> 记录了放弃 2048 的原因——页对齐后只有 4096 字节，会被一次稍大的栈帧踩穿。
+> **直接构造与 `SchedulerConfig{}` 同源**：都取 `Fiber::DefaultStackSize()` = 128 KiB。
+> 但**仓库自带 `go2cpp.ini` 仍显式设置 `fiber_stack_size = 2048`**，经
+> `LoadRuntimeConfig` 加载后覆盖为 2048（页对齐 4096）。2026-11-17 实测：
+> `SchedulerConfig{}` → 131072；加载 `go2cpp.ini` → 2048。两条「默认」必须分开写。
+> `scheduler.hpp:266-275` 的注释记录了放弃 2048 的原因——页对齐后只有 4096 字节，
+> 会被一次稍大的栈帧踩穿。
 
 ### 5.2 固定栈布局（回退路径）
 
@@ -189,7 +193,7 @@ reserve = 8 MiB, 整段 mmap(PROT_NONE | MAP_NORESERVE)
 | `GO2CPP_GROWABLE_STACK=0`（或 `false`/`off`） | 环境变量关闭（`fiber.cpp:328-335`） |
 | `reserve <= usable` 或剩余不足 64 KiB | 预留区没有增长空间 |
 | 备用栈/handler 安装失败 | 退化而不是让 Fiber 创建失败 |
-| 非 Linux / 非 x86_64 / 非原生上下文后端 | 走 `boost::context` 分支 |
+| 非 Linux / 非 x86_64 / 非 Windows x64 | **配置阶段直接 `FATAL_ERROR`**（`cmake/Go2CppModules.cmake:24-27`）；不再有 `boost::context` 后备 |
 | ASan/TSan 构建 | 强制固定栈（`fiber.cpp:627-634`），sanitizer 自己管理栈边界 |
 
 ### 5.5 栈缓存
@@ -212,7 +216,7 @@ reserve = 8 MiB, 整段 mmap(PROT_NONE | MAP_NORESERVE)
 | ASan | `__sanitizer_start_switch_fiber` / `finish_switch_fiber` 成对调用；强制固定栈 |
 | TSan | `__tsan_create_fiber` / `__tsan_switch_to_fiber`；强制固定栈 |
 | Valgrind | `VALGRIND_STACK_REGISTER` / `DEREGISTER`（`fiber.cpp:552-565`） |
-| 非 Linux x86_64 | `GO2CPP_USE_NATIVE_CONTEXT` 未定义 → `boost::context` 后端 |
+| 非 Linux x86_64 / 非 Windows x64 | 不支持：`cmake/Go2CppModules.cmake:24-27` 在配置阶段拒绝；Windows x64 用 native/asm 后端 |
 
 ---
 
@@ -268,8 +272,8 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 - `thread_local FiberBin { std::vector<std::unique_ptr<Fiber>> }`（`fiber.cpp:234-238`）：
   一个 M 只访问自己的池，**不跨线程转移仍挂起的 Fiber**。
 - 容量：API 默认参数 **32**（`kDefaultFiberBinCapacity`，`fiber.cpp:304`；
-  `Fiber::AcquireForScheduler` 见 `fiber.hpp:330`），
-  调度器配置 `fiber_bin_capacity` 默认 **128**（`scheduler.hpp:295`、
+  `Fiber::AcquireForScheduler` 见 `fiber.hpp:344`），
+  调度器配置 `fiber_bin_capacity` 默认 **128**（`scheduler.hpp:304`、
   `TaskOptions` 同名字段 `scheduler.hpp:326`），硬上限 **4096**
   （`kMaxFiberBinCapacity`，`fiber.cpp:307`）。
 - 回收条件（`Fiber::RecycleForScheduler`，`fiber.cpp:2679`）：容量非 0；状态
@@ -407,17 +411,18 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 
 ### 12.1 当前构建的 `ctest -N`
 
-`/UserData/build/go2cpp-mcp-integrated` 的 `ctest -N` 只有 14 条（12 条 `go2cpp_os_monitor*`、
-`go2cpp_bufio_test`、`go2cpp_bufio_stress`），**不含 fiber 用例**。fiber 用例注册在
-`cmake/Go2CppTests.cmake`，默认构建才可见。
+2026-11-17 在 `.build-t3-concurrency`（Release，`GO2CPP_BUILD_TESTS=ON`）执行
+`ctest -N`：`Total Tests: 309`，fiber 用例在列。`ctest -R '^go2cpp_tests$'` 全量
+1/1 通过（48.81 s）；并发专项 14/14 通过（14.50 s）。用例注册在
+`cmake/Go2CppTests.cmake`，默认构建即可见。
 
 ### 12.2 fiber 相关 ctest / 测试模块
 
 | 用例 | 注册位置 | 说明 |
 |---|---|---|
-| `go2cpp_fiber_growable_stack` | `cmake/Go2CppTests.cmake:304`（TIMEOUT 120） | 复用 `go2cpp_tests`，`GO2CPP_TEST_FILTER=fiber_growable`，PASS 正则 `fiber growable stack` |
-| `go2cpp_tests` | `:216`（TIMEOUT 120） | 全量；fiber 模块 filter：`fiber`、`fiber_growable`（`tests/test_main.cpp:91-92`）、`fiber_local`（`:105`） |
-| `go2cpp_unknown_filter_rejected` / `go2cpp_known_filter_runs` | `:289` / `:295` | 过滤器本身的自检 |
+| `go2cpp_fiber_growable_stack` | `cmake/Go2CppTests.cmake:430`（TIMEOUT 120） | 复用 `go2cpp_tests`，`GO2CPP_TEST_FILTER=fiber_growable`，PASS 正则 `fiber growable stack` |
+| `go2cpp_tests` | `:269`（TIMEOUT 120） | 全量；fiber 模块 filter：`fiber`、`fiber_growable`（`tests/test_main.cpp:91-92`）、`fiber_local`（`:105`） |
+| `go2cpp_unknown_filter_rejected` / `go2cpp_known_filter_runs` | `:411` / `:417` | 过滤器本身的自检 |
 
 测试文件：
 
@@ -430,7 +435,7 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 | `tools/migration/tests/run_tests.sh` | 迁移 53/53（含位翻转拒绝、句柄重定位、签名负例） |
 
 历史 ctest 计数（113/113 → 116/116）是 2026-10-18～20 的快照，**不要**写进验收结论；
-当前构建的实际清单以 §12.1 为准。
+当前构建的实际清单以 §12.1 为准（2026-11-17：309 项）。
 
 ---
 

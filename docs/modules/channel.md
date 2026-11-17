@@ -1,7 +1,9 @@
 # 模块文档：Channel / Select
 
-> 适用基线：`HEAD 1b46de8`（2026-10-25），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
-> 源码：`include/go2cpp/concurrency/channel.hpp`（3283 行）、`src/concurrency/channel.cpp`（544 行）。
+> 适用基线：`HEAD 15e933a`（2026-11-17 复核），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
+> 源码：`include/go2cpp/concurrency/channel.hpp`（4,671 行）、`src/concurrency/channel.cpp`（1,021 行）。
+> 行号会随提交漂移：下表 `file:line` 已按 2026-11-17 树更新；若再变动，按同行的符号名
+> `git grep -n '<符号>' -- include/go2cpp/concurrency/channel.hpp` 定位，不要跨版本抄行号。
 > 兼容转发头：`include/go2cpp/channel.hpp`（只 include 真身）。
 > 引用约定：文中 `channel.hpp:NNN` 指 `include/go2cpp/concurrency/channel.hpp`，
 > `channel.cpp:NNN` 指 `src/concurrency/channel.cpp`。
@@ -50,54 +52,54 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 
 | 名称 | 位置 | 语义 |
 |---|---|---|
-| `ChannelStatus` | `channel.hpp:101-111` | `kReady/kWouldBlock/kClosed/kAlreadyClosed/kCancelled/kDeadlineExceeded/kTimedOut/kNil/kInvalid` |
+| `ChannelStatus` | `channel.hpp:125-137` | `kReady/kWouldBlock/kClosed/kAlreadyClosed/kCancelled/kDeadlineExceeded/kTimedOut/kNil/kInvalid/kNoScheduler` |
 | `ChannelStatusIsReady` | `channel.hpp:114-116` | `kReady` 或 `kClosed` 都算「有可交付结果」 |
-| `ChannelSendResult` | `channel.hpp:452-468` | `status + error`；`Ok()` 仅 `kReady`；`Closed()` 含 `kClosed/kAlreadyClosed`；`Cancelled()` 含三种取消/超时 |
-| `ChannelRecvResult<T>` | `channel.hpp:726-749` | `optional<T> value + ok + ready + status + error`；`Closed()` 要求 `ready && kClosed && !ok`；`ValueOrDefault()` 返回零值 |
-| `SelectProbe` | `channel.hpp:471-511` | 单 case 探测结果（`ready/ok/status/error` + 类型擦除值） |
-| `SelectResult` | `channel.hpp:2822-2899` | `index/selected/ok/status/error/value/typed_value`；`kNoSelection = size_t(-1)`；`Value<T>()/TakeValue<T>()/Cast<T>()` |
-| `SelectValue` | `channel.hpp:138-312` | move-only 值的类型擦除载体（`Get/Take/As/ToAny`） |
+| `ChannelSendResult` | `channel.hpp:591` | `status + error`；`Ok()` 仅 `kReady`；`Closed()` 含 `kClosed/kAlreadyClosed`；`Cancelled()` 含三种取消/超时 |
+| `ChannelRecvResult<T>` | `channel.hpp:1327` | `optional<T> value + ok + ready + status + error`；`Closed()` 要求 `ready && kClosed && !ok`；`ValueOrDefault()` 返回零值 |
+| `SelectProbe` | `channel.hpp:644` | 单 case 探测结果（`ready/ok/status/error` + 类型擦除值） |
+| `SelectResult` | `channel.hpp:4106` | `index/selected/ok/status/error/value/typed_value`；`kNoSelection = size_t(-1)`；`Value<T>()/TakeValue<T>()/Cast<T>()` |
+| `SelectValue` | `channel.hpp:260` | move-only 值的类型擦除载体（`Get/Take/As/ToAny`） |
 
 ### 2.2 Channel 成员
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `Channel<T>::Create(cap=0)` / `MakeChannel<T>(cap=0)` | `channel.hpp:907-909`、`2632-2635` | 返回 `shared_ptr<Channel<T>>`；cap 0 表示无缓冲 |
-| `Capacity()` | `channel.hpp:929` | 固定容量，不含当前长度 |
-| `Len()` | `channel.hpp:932-935` | 缓冲内元素数（不含正在交接的等待者） |
-| `IsClosed()` | `channel.hpp:938-941` | 持锁读 `m_closed` |
-| `DebugSnapshot()` | `channel.hpp:948-970` | 一次持锁采集 capacity/length/closed/send_waiters/recv_waiters/select_senders/select_receivers/change_waiters/generation |
-| `Send(T, ctx={})` | `channel.hpp:973-999` | 无限阻塞；成功 `kReady`，关闭 `kClosed`，取消 `kCancelled/kDeadlineExceeded`，值操作失败 `kInvalid` |
-| `SendFor(T, timeout, ctx={})` | `channel.hpp:1002-1013` | 相对超时；超时 `kTimedOut`；负超时按 0 处理 |
-| `TrySend(T)` | `channel.hpp:1016-1039` | 非阻塞；无法立即完成返回 `kWouldBlock` |
-| `Recv(ctx={})` | `channel.hpp:1042-1064` | 无限阻塞；关闭排空后 `kClosed` |
-| `RecvFor(timeout, ctx={})` | `channel.hpp:1067-1077` | 超时 `kTimedOut`（不改变通道状态） |
-| `TryRecv()` | `channel.hpp:1080-1104` | 非阻塞；空且未关闭返回 `kWouldBlock` |
-| `Close()` | `channel.hpp:1108-1172` | `noexcept`、幂等；重复关闭 `kAlreadyClosed`；摘下全部等待者并锁外唤醒 |
-| `Generation()` | `channel.hpp:1233-1235` | 单调递增；send/recv/close 改变可用性时 +1 |
-| `WaitForChange(gen, timeout)` | `channel.hpp:1242-1250` | 等待代际变化；无观察者时通知方零成本 |
-| `ForceWakeWaiters()` | `channel.hpp:1194-1229` | **Doctor 专用** spurious wake：不改结果、不入队、不递增 generation |
-| `ArmSelectRecv/ArmSelectSend/DisarmSelect` | `channel.hpp:1255-1563` | select 内部注册/撤销（公共但属实现细节） |
+| `Channel<T>::Create(cap=0)` / `MakeChannel<T>(cap=0)` | `channel.hpp:1557-1559`、`3870-3872` | 返回 `shared_ptr<Channel<T>>`；cap 0 表示无缓冲 |
+| `Capacity()` | `channel.hpp:1590` | 固定容量，不含当前长度 |
+| `Len()` | `channel.hpp:1595` | 缓冲内元素数（不含正在交接的等待者） |
+| `IsClosed()` | `channel.hpp:1603` | 持锁读 `m_closed` |
+| `DebugSnapshot()` | `channel.hpp:1614` | 一次持锁采集 capacity/length/closed/send_waiters/recv_waiters/select_senders/select_receivers/change_waiters/generation |
+| `Send(T, ctx={})` | `channel.hpp:1745` | 无限阻塞；成功 `kReady`，关闭 `kClosed`，取消 `kCancelled/kDeadlineExceeded`，值操作失败 `kInvalid` |
+| `SendFor(T, timeout, ctx={})` | `channel.hpp:1810` | 相对超时；超时 `kTimedOut`；负超时按 0 处理 |
+| `TrySend(T)` | `channel.hpp:1825` | 非阻塞；无法立即完成返回 `kWouldBlock` |
+| `Recv(ctx={})` | `channel.hpp:1852` | 无限阻塞；关闭排空后 `kClosed` |
+| `RecvFor(timeout, ctx={})` | `channel.hpp:1877` | 超时 `kTimedOut`（不改变通道状态） |
+| `TryRecv()` | `channel.hpp:1891` | 非阻塞；空且未关闭返回 `kWouldBlock` |
+| `Close()` | `channel.hpp:1942` | `noexcept`、幂等；重复关闭 `kAlreadyClosed`；摘下全部等待者并锁外唤醒 |
+| `Generation()` | `channel.hpp:2112` | 单调递增；send/recv/close 改变可用性时 +1 |
+| `WaitForChange(gen, timeout)` | `channel.hpp:2122` | 等待代际变化；无观察者时通知方零成本 |
+| `ForceWakeWaiters()` | `channel.hpp:2079` | **Doctor 专用** spurious wake：不改结果、不入队、不递增 generation |
+| `ArmSelectRecv/ArmSelectSend/DisarmSelect` | `channel.hpp:2178`、`2348`、`2516` | select 内部注册/撤销（公共但属实现细节） |
 
 ### 2.3 方向视图与检查型自由函数
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `SendOnlyChannel<T>` / `AsSendOnly` | `channel.hpp:2653-2700`、`2753-2756` | 只暴露 Send/TrySend/SendFor/Close；不能接收 |
-| `RecvOnlyChannel<T>` / `AsRecvOnly` | `channel.hpp:2708-2751`、`2758-2761` | 只暴露 Recv/TryRecv/RecvFor；不能发送/关闭 |
-| `SendChecked(ch, value, ctx)` | `channel.hpp:2765-2772` | nil 通道返回 `kNil`（而不是像 Go 一样永久阻塞） |
-| `RecvChecked(ch, ctx)` | `channel.hpp:2774-2781` | 同上 |
+| `SendOnlyChannel<T>` / `AsSendOnly` | `channel.hpp:3891-3950`、`4021-4025` | 只暴露 Send/TrySend/SendFor/Close；不能接收 |
+| `RecvOnlyChannel<T>` / `AsRecvOnly` | `channel.hpp:3968-4010`、`4027-4031` | 只暴露 Recv/TryRecv/RecvFor；不能发送/关闭 |
+| `SendChecked(ch, value, ctx)` | `channel.hpp:3874-3878` | nil 通道返回 `kNil`（而不是像 Go 一样永久阻塞） |
+| `RecvChecked(ch, ctx)` | `channel.hpp:4044-4048` | 同上 |
 
 ### 2.4 Select 构造器
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `RecvCase(ChannelPtr<T>)` / `RecvCase(RecvOnlyChannel<T>)` | `channel.hpp:2901-2952`、`3018-3021` | 接收分支；不可复制 `T` 标记 `unsupported` |
-| `SendCase(ChannelPtr<T>, T)` / `SendCase(SendOnlyChannel<T>, T)` | `channel.hpp:2953-3017`、`3023-3026` | 发送分支；值用 `shared_ptr` 保存，失败可保留 |
-| `DefaultCase()` | `channel.hpp:3028-3042` | 默认分支，永远就绪 |
-| `DoneCase(ctx)` | `channel.hpp:3157-3205` | `case <-ctx.Done()`；arm 时注册回调，disarm 时注销 |
-| `AfterCase(deadline)` / `AfterCase(duration)` | `channel.hpp:3228-3269` | `case <-time.After(d)`；Timer 句柄登记在 `SelectCaseRegistry`，避免 arm 返回即析构取消 |
-| `Select(cases, ctx={}, timeout=nullopt)` | `channel.hpp:3273-3281`；实现 `channel.cpp:156-542` | 多路复用；返回 `SelectResult` |
+| `RecvCase(ChannelPtr<T>)` / `RecvCase(RecvOnlyChannel<T>)` | `channel.hpp:4189`、`4370` | 接收分支；不可复制 `T` 标记 `unsupported` |
+| `SendCase(ChannelPtr<T>, T)` / `SendCase(SendOnlyChannel<T>, T)` | `channel.hpp:4272`、`4376` | 发送分支；值用 `shared_ptr` 保存，失败可保留 |
+| `DefaultCase()` | `channel.hpp:4381` | 默认分支，永远就绪 |
+| `DoneCase(ctx)` | `channel.hpp:4531` | `case <-ctx.Done()`；arm 时注册回调，disarm 时注销 |
+| `AfterCase(deadline)` / `AfterCase(duration)` | `channel.hpp:4608`、`4654` | `case <-time.After(d)`；Timer 句柄登记在 `SelectCaseRegistry`，避免 arm 返回即析构取消 |
+| `Select(cases, ctx={}, timeout=nullopt)` | `channel.hpp:4660-4668`；实现 `channel.cpp:523-1021` | 多路复用；返回 `SelectResult` |
 
 `Select` 的实现是**类型无关**的，所以放在 `.cpp`；`RecvCase/SendCase` 是模板，必须留在头里
 （`channel.cpp:12-29`）。
@@ -311,9 +313,9 @@ NotifyChange();
 
 ### 4.4 手动 Fiber / nil 通道
 
-- 手动 Fiber（未归属 Scheduler）不能 park：`SendUntil/RecvUntil` 返回 `kInvalid`
-  （`channel.hpp:2163-2165`、`2407-2410`），`Select` 也返回 `kInvalid`
-  （`channel.cpp:295-299`）；
+- 手动 Fiber（未归属 Scheduler）不能 park：`SendUntil/RecvUntil` 返回 `kNoScheduler`
+  （`channel.hpp:3164`、`3181`），`Select` 同样返回 `kNoScheduler`；
+  调用方可用 `ChannelStatusName()` 读到 `"kNoScheduler"`；
 - 空 `ChannelPtr` 通过 `SendChecked/RecvChecked` 返回 `kNil`，**不会**像 Go 的 nil
   channel 一样永久阻塞（`channel.hpp:2763-2781`）；`RecvCase(nil)` 的 probe 也返回
   `kNil`（`channel.hpp:2904-2911`）。
@@ -355,12 +357,12 @@ NotifyChange();
 | `go2cpp_park_wake_pair` | `tests/concurrency/test_park_wake_pair.cpp` | park/wake 配对、10 轮 × 4 Fiber | 300 s |
 | `go2cpp_deadlock_detection` | `tests/concurrency/test_deadlock_detection.cpp` | 死锁检测 | 120 s |
 
-注册位置：`cmake/Go2CppTests.cmake`（`go2cpp_tests` 源列表 `:29`，
-`go2cpp_channel_concurrency` `:775-784`，`go2cpp_fiber_select_test` `:677-684`）。
+注册位置：`cmake/Go2CppTests.cmake`（`go2cpp_tests` 源列表 `:57`，
+`go2cpp_channel_concurrency` `:1078-1087`，`go2cpp_fiber_select_test` `:944-951`）。
 另有非 ctest 的 11 亿条压测装置 `tests/concurrency/test_channel_thread_stress.cpp`
 （见 §5.3）。
 
-### 5.2 性能数据（同机相对值）
+### 5.2 性能数据（历史基线；2026-11-17 复测见 §5.2.1）
 
 | 指标 | 优化前 | 优化后 | 来源 |
 |---|---:|---:|---|
@@ -369,6 +371,25 @@ NotifyChange();
 | cap1024 批量 | — | **107 ns/msg** | `docs/module-audit-2026-10-20.md` §3 |
 | MPMC 100 万消息 | — | 0 丢/重/幽灵 | 同上 |
 | close 唤醒 32 Recv/32 Send/32 Select | — | 0~2 ms | 同上 |
+
+### 5.2.1 2026-11-17 复测（`.build-t3-concurrency`，taskset -c 2,3）
+
+`go2cpp_fast_channel_bench 200000 5` 连跑 3 轮（每轮内部 5 次取中位）：
+
+| 场景 | 中位 ns/op | CV（3 轮） |
+|---|---:|---:|
+| `fast-cap0`（线程 1P1C） | 744.59 | 0.96% |
+| `fast-cap64`（线程 1P1C） | 7.27 | 13.8% |
+| `fast-cap1024`（线程 1P1C） | 15.36 | 6.2% |
+| `spsc-cap64`（线程 1P1C） | 20.49 | 3.8% |
+| `fiber-fast-cap0`（Fiber 1P1C） | 148.25 | 2.5% |
+| `fiber-fast-cap64`（Fiber 1P1C） | 10.20 | 1.2% |
+| `fiber-fast-cap1024`（Fiber 1P1C） | 6.52 | 4.0% |
+| `spsc-try-1T`（单线程） | 1.02 | 4.9% |
+
+传统 `Channel` 的切换成本用 `tests/bench/fiber_vs_thread_switch.cpp` 测：
+n=100000、5 轮、taskset -c 2,3，fiber ping-pong 中位 **207.6 ns/switch**（CV 4.6%，
+190.4–215.4），线程 ping-pong 中位 **30,129 ns/switch**（CV 3.9%）。
 
 调试监控开销（`docs/concurrency-baseline.md` §2，OFF 构建，cap=64）：
 `mpmc` 7.76 M ops/s、p50 30 ns、p99 39.7 µs；`select2` 1.01 M ops/s、
@@ -405,17 +426,18 @@ NotifyChange();
 
 ```bash
 # 统一测试二进制（channel 过滤）
-ctest --test-dir build-work -R '^go2cpp_tests$' --output-on-failure
-GO2CPP_TEST_FILTER=channel ./build-work/go2cpp_tests
+ctest --test-dir .build-t3-concurrency -R '^go2cpp_tests$' --output-on-failure
+GO2CPP_TEST_FILTER=channel .build-t3-concurrency/go2cpp_tests
 
 # 专项
-ctest --test-dir build-work -R 'go2cpp_channel_concurrency|go2cpp_fiber_select_test' \
-      --output-on-failure
+ctest --test-dir .build-t3-concurrency \
+      -R 'go2cpp_channel_concurrency|go2cpp_fiber_select_test' --output-on-failure
 
-# 线程版 11 亿条装置（手工）
-g++ -std=c++17 -O2 -I include tests/concurrency/test_channel_thread_stress.cpp \
-  -L build-work -lgo2cpp_channel -lgo2cpp_sync -lgo2cpp_parking_condition \
-  -Wl,-rpath,$PWD/build-work -o /tmp/channel_stress
+# 线程版 11 亿条装置（手工；2026-11-17 已并入 ctest 目标
+# go2cpp_channel_thread_stress，直接 `ctest -R go2cpp_channel_thread_stress` 即可）
+g++ -std=c++20 -O2 -I include tests/concurrency/test_channel_thread_stress.cpp \
+  -L .build-t3-concurrency -lgo2cpp_channel -lgo2cpp_sync -lgo2cpp_platform \
+  -Wl,-rpath,$PWD/.build-t3-concurrency -o /tmp/channel_stress
 /tmp/channel_stress --rounds=100 --scenario=mixed
 /tmp/channel_stress --inject-hang      # 自检抓现场链路
 ```

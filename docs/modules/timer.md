@@ -1,6 +1,7 @@
 # 模块文档：timer（Timer / TimerService）
 
-> **状态：现行**。基线 `HEAD 1b46de8`（2026-10-26 核对，工作树源码相对 HEAD 无改动）。
+> **状态：现行**。基线 `HEAD 15e933a`（2026-11-17 复核：`timer.hpp` 518 行、
+> `timer.cpp` 1,343 行）。
 > 本文是 `timer` 模块的**唯一现行文档**：接口、设计、边界、测试都在这里。
 > 旧文档 `docs/timer_design_review.md`、`docs/timer_usage.md`、`docs/timer_benchmark.md`
 > 已并入本文并在各自顶部加了合并标注；原文保留作追溯，**其中的路径、行号与性能数字以本文为准**。
@@ -31,7 +32,7 @@ Scheduler 尚未启动的初始化阶段可用。
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `include/go2cpp/concurrency/core/timer.hpp` | 全部公开类型：状态/选项/决策/执行器/来源/快照/`Timer`/`TimerService` | 505 行 |
+| `include/go2cpp/concurrency/core/timer.hpp` | 全部公开类型：状态/选项/决策/执行器/来源/快照/`Timer`/`TimerService` | 518 行 |
 | `src/concurrency/timer.cpp` | `Timer::State`、`TimerService::Impl`、后台线程 `Run()`、调试打点 | 1343 行 |
 | `include/go2cpp/core/timer.hpp` | 兼容转发头（只 `#include` 真身，4 行） | 4 行 |
 | `tests/concurrency/test_timer.cpp` | Fiber/Channel 交互、取消、`WaitForChange` | 363 行 |
@@ -48,7 +49,7 @@ Scheduler 尚未启动的初始化阶段可用。
 
 ## 3. API 表
 
-### 3.1 句柄 `core::Timer`（`timer.hpp:317-355`）
+### 3.1 句柄 `core::Timer`（`timer.hpp:324-372`）
 
 | API | 语义 | 关键约束 |
 |---|---|---|
@@ -62,7 +63,7 @@ Scheduler 尚未启动的初始化阶段可用。
 
 句柄不可复制、可移动；移动赋值先 `Cancel()` 旧状态（`timer.cpp:1010-1018`）。
 
-### 3.2 服务 `core::TimerService`（`timer.hpp:362-501`）
+### 3.2 服务 `core::TimerService`（`timer.hpp:375-517`）
 
 | API | 说明 | 实现位置 |
 |---|---|---|
@@ -225,10 +226,10 @@ Timer **不认识 Fiber**，只认 `TimerExecutor`。桥接在调度器一侧：
 
 | 用例 | 内容 | 注册位置 |
 |---|---|---|
-| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer` | `run_timer_tests()`：Timer 唤醒 Fiber、`WaitForChange` 代际等待、取消 | `cmake/Go2CppTests.cmake:216`、`tests/test_main.cpp:97` |
+| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer` | `run_timer_tests()`：Timer 唤醒 Fiber、`WaitForChange` 代际等待、取消 | `cmake/Go2CppTests.cmake:269`、`tests/test_main.cpp:97` |
 | `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_debug` | snapshot/来源统计/dump 格式/事件环/并发 dump | `tests/test_main.cpp:126` |
 | `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_replay` | 录制-回放六个场景 | `tests/test_main.cpp:127` |
-| `go2cpp_timer_stress` | 六场景压测，`TIMEOUT 300` | `cmake/Go2CppTests.cmake:329-335` |
+| `go2cpp_timer_stress` | 六场景压测，`TIMEOUT 300` | `cmake/Go2CppTests.cmake:464-470` |
 
 ### 6.2 压测规模（源码常量，非估算）
 

@@ -1,7 +1,8 @@
 # 模块文档：同步原语（sync）
 
-> 适用基线：`HEAD 1b46de8`（2026-10-25），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
-> 源码：`include/go2cpp/sync.hpp`（360 行）、`src/concurrency/sync.cpp`（2274 行）；
+> 适用基线：`HEAD 15e933a`（2026-11-17 复核），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
+> 源码：`include/go2cpp/sync.hpp`（560 行）、`src/concurrency/sync.cpp`（3,294 行）；
+> 本文 `file:line` 为 2026-10-25 基线定位，会随提交漂移；定位时按同句符号名 grep。
 > 锁族：`include/go2cpp/concurrency/{rwmutex,recursive_mutex,timed_mutex,spin_mutex,locks}.hpp`；
 > 等待底座：`include/go2cpp/concurrency/core/parking_condition.hpp`、
 > `src/concurrency/parking_condition.cpp`、`core/futex_mutex.hpp`。

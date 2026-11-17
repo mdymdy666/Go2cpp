@@ -1,8 +1,8 @@
 # 模块文档：scheduler（GMP 调度器）
 
-> **状态：现行**。基线 `HEAD e2a5dec`（2026-11-08 重新核对：`scheduler.cpp` 实测
-> 6730 行、`scheduler/scheduler.hpp` 1377 行）。
-> **行号基准与漂移约定**：§3 的 API/符号级行号已按 `e2a5dec` 逐条核准，并写成
+> **状态：现行**。基线 `HEAD 15e933a`（2026-11-17 复核：`scheduler.cpp` 实测
+> 6,759 行、`scheduler/scheduler.hpp` 1,508 行；2026-11-08 的 6,730/1,377 已漂移）。
+> **行号基准与漂移约定**：§3 的 API/符号级行号已按 `15e933a` 复核关键项，并写成
 > 「符号名（`file:line`）」；行号会随提交漂移，**定位以符号名为准**。§4/§5 中少数
 > 只有区间、没有符号名的 `:NNN-NNN`（如 `:3833-3857`）仍是 2026-10 基线（4597 行
 > 版本）的历史定位，不是当前行号；定位请用同句的符号或关键词
@@ -59,15 +59,15 @@
 
 | API | 位置 | 语义 |
 |---|---|---|
-| `Scheduler(SchedulerConfig config = {})` | `scheduler.hpp:919` | 构造；`Impl` 在构造期归一化配置并创建 P |
-| `Scheduler(std::size_t processor_count)` | `scheduler.hpp:920` | 便捷构造，等价于只设 P 数 |
+| `Scheduler(SchedulerConfig config = {})` | `scheduler.hpp:988` | 构造；`Impl` 在构造期归一化配置并创建 P |
+| `Scheduler(std::size_t processor_count)` | `scheduler.hpp:989` | 便捷构造，等价于只设 P 数 |
 | `void start()` | `scheduler.hpp:946`（`Scheduler::start`，实现 `scheduler.cpp:3327`） | 拉起 `min_workers` 个基础 M 与 sysmon |
 | `bool shutdown_for(duration)` | `scheduler.hpp:978`（`Scheduler::shutdown_for`，实现 `scheduler.cpp:3471`） | 有界收尾；超时/worker 自身调用返回 false，可稍后再试 |
 | `void shutdown()` | `scheduler.hpp:973`（`Scheduler::shutdown`，实现 `scheduler.cpp:3690`） | 无界收尾 |
 | `bool is_running()` | `scheduler.hpp:979` | 观测 |
 | `BlockingRegion`（RAII，不可移动） | `scheduler.hpp:898`（`Scheduler::BlockingRegion`，实现 `scheduler.cpp:5239`、`:5253`） | 声明「本 M 将进入原生阻塞调用」 |
 
-`SchedulerConfig` 关键字段与默认值（`scheduler.hpp:241-312`，归一化在
+`SchedulerConfig` 关键字段与默认值（`scheduler.hpp:250-322`，归一化在
 `Scheduler::Impl` 构造期，`scheduler.cpp:2219` 起）：
 
 | 字段 | 默认 | 说明 |
@@ -79,16 +79,16 @@
 | `local_queue_limit` | 256 | P 本地队列软上限；超过时入队改投全局队列（`scheduler.cpp:4070-4080`） |
 | `terminal_collect_interval` | 256 | 每完成 N 个终态 G 回收一个注册表条带（共 16 条） |
 | `idle_worker_timeout` | 250 ms | 补充 M 复查阻塞是否结束的周期 |
-| `fiber_stack_size` | `Fiber::DefaultStackSize()` = **128 KiB**（`scheduler.hpp:266`） | 初始提交量；页对齐后最小 1 页。旧默认 2048（页对齐 4096）会被一次稍大栈帧踩穿，见 `scheduler.hpp:257-266` 注释 |
+| `fiber_stack_size` | `Fiber::DefaultStackSize()` = **128 KiB**（`scheduler.hpp:275`）；但 `go2cpp.ini` 显式 `2048`，`LoadRuntimeConfig` 后为 2048（页对齐 4096） | 初始提交量；页对齐后最小 1 页。结构体默认与 ini 默认不同，见 `scheduler.hpp:266-275` 注释与 2026-11-17 实测 |
 | `fiber_stack_reserve_size` | 8 MiB | 每 Fiber 预留虚拟地址 |
 | `fiber_stack_growable` | true | 按需增长总开关 |
-| `fiber_bin_capacity` | 128（clamp 到 4096） | 每 M 的 Fiber 复用池上限 |
+| `fiber_bin_capacity` | 128（clamp 到 4096；**`go2cpp.ini` 显式 32**） | 每 M 的 Fiber 复用池上限 |
 | `task_affinity_budget` | 4 | 软亲和扫描预算（只影响扫描顺序） |
 | `allow_worker_oversubscription` | true | 阻塞区可临时超过 P；false 时严格 `M ≤ P` |
 | `allow_idle_shrink` | **false** | true 才恢复「空闲超时缩容到 min_workers」 |
 | `enable_sysmon` / `sysmon_interval` / `long_syscall_threshold` | true / 10 ms / 50 ms | 长阻塞监控 |
 | `pin_workers_to_cpu` | false | 把 M 绑到与 P 对应的 CPU（Linux） |
-| `collect_metrics` | **false**（`scheduler.hpp:301`） | 默认关闭；打开后才累计指标，代价是每任务两次取钟 |
+| `collect_metrics` | **false**（`scheduler.hpp:310`；**`go2cpp.ini` 显式 true**） | 结构体默认关闭；打开后才累计指标，代价是每任务两次取钟 |
 | `observer` | 空 | 生命周期事件观察者（见 §5.5） |
 
 ### 3.2 提交与执行
@@ -380,28 +380,21 @@ worker_loop（`Scheduler::worker_loop`，`scheduler.cpp:5663`）每轮按固定�
 
 ### 6.1 当前构建的 `ctest -N`（事实记录）
 
-在任务指定的构建 `/UserData/build/go2cpp-mcp-integrated` 上执行 `ctest -N`：
-
-```text
-Total Tests: 14
-  #1-#12  go2cpp_os_monitor_* / go2cpp_os_kernel_monitor* / go2cpp_os_tcp_io_monitor*
-  #13     go2cpp_bufio_test
-  #14     go2cpp_bufio_stress
-```
-
-该构建是 eBPF/bufio 集成构建，**未注册 scheduler/fiber 用例**。并发用例注册在
-`cmake/Go2CppTests.cmake`，默认构建（如 `build-work`）的 `ctest -N` 才能看到它们。
-本文不把「未在该构建出现」写成「没有测试」。
+2026-11-17 在 `.build-t3-concurrency`（Release，`GO2CPP_BUILD_TESTS=ON`）执行
+`ctest -N`：`Total Tests: 309`。其中并发相关专项 14 项实测全过（14.50 s）；
+`go2cpp_tests` 汇总二进制 1/1 通过（48.81 s）。并发用例注册在
+`cmake/Go2CppTests.cmake`，默认构建即可见。本文不把「某专用构建未注册」写成
+「没有测试」。
 
 ### 6.2 与 scheduler 直接相关的 ctest 注册
 
 | 用例 | 注册位置 | 说明 |
 |---|---|---|
-| `go2cpp_tests` | `cmake/Go2CppTests.cmake:216`（TIMEOUT 120） | 汇总二进制；`GO2CPP_TEST_FILTER` 选模块，未匹配返回 2 |
-| `go2cpp_unknown_filter_rejected` | `:289` | 断言未知 filter 返回 2，不能把空跑伪装成通过 |
-| `go2cpp_known_filter_runs` | `:295` | `GO2CPP_TEST_FILTER=error` 的配对验证 |
-| `go2cpp_scheduler_smoke` | `:318`（TIMEOUT 30） | `tests/concurrency/scheduler_smoke.cpp`，`local_queue_limit=4`（:41） |
-| `go2cpp_scheduler_queue_latency` | `:350`（TIMEOUT 300） | `tests/concurrency/test_scheduler_queue_latency.cpp` |
+| `go2cpp_tests` | `cmake/Go2CppTests.cmake:269`（TIMEOUT 120） | 汇总二进制；`GO2CPP_TEST_FILTER` 选模块，未匹配返回 2 |
+| `go2cpp_unknown_filter_rejected` | `:411` | 断言未知 filter 返回 2，不能把空跑伪装成通过 |
+| `go2cpp_known_filter_runs` | `:417` | `GO2CPP_TEST_FILTER=error` 的配对验证 |
+| `go2cpp_scheduler_smoke` | `:443`（TIMEOUT 30） | `tests/concurrency/scheduler_smoke.cpp`，`local_queue_limit=4`（:41） |
+| `go2cpp_scheduler_queue_latency` | `:480`（TIMEOUT 300） | `tests/concurrency/test_scheduler_queue_latency.cpp` |
 | `go2cpp_park_wake_pair` | `:152`（TIMEOUT 300） | park/wake 配对压测 |
 | `go2cpp_primitives_stress` | `:132` | 10 类并发结构压测 |
 | `go2cpp_primitives_cancel` | `:142` | 取消/超时 |
@@ -516,5 +509,6 @@ shutdown、析构重入、带 watchdog 的压力循环。
 3. **`blocking_workers` 与 detached 计数依赖显式声明**：未声明的阻塞在观测上不可见。
 4. **`DebugSnapshotTasks()` 是逐条带快照**，长跑进程下开销与存活 G 成正比。
 5. **观察者回调在 worker 线程内执行**：必须短小无阻塞，否则直接拖慢调度。
-6. 本文未在本机构建上重跑并发用例；`ctest -N` 的 14 条与并发注册清单已如实分开记录。
-   需要实测时用默认构建 + `GO2CPP_TEST_FILTER=scheduler`（见 §6.2）。
+6. 2026-11-17 已在 `.build-t3-concurrency` 重跑：并发专项 14/14、`go2cpp_tests` 1/1
+   全绿；`ctest -N` 共 309 项。需要复现时用同一构建 + `GO2CPP_TEST_FILTER=scheduler`
+   （见 §6.2）。

@@ -1,6 +1,6 @@
 # Select 语义：Go 对齐 + 有值优先（D1 真正修复）
 
-> 状态：已实现并通过回归/压测（2026-10-31）。
+> 状态：已实现并通过回归/压测（2026-11-17 复核；实现与测试仍全绿）。
 > 实现位置：`src/concurrency/channel.cpp` 的 `Select()` 探测阶段（step2）。
 > 回归测试：`tests/concurrency/test_select_value_first.cpp`。
 > 压测程序：`tests/concurrency/stress_select_value_first.cpp`。
@@ -95,7 +95,7 @@ Go 运行时 `selectgo` 的规则（`runtime/chan.go`）：
 
 最初实现给 `SelectCase` 增加内建 `peek` 入口（无副作用预判 + 三档探测），
 单测/压测全部通过，但**改变了公共结构体 `SelectCase` 的尺寸**。本工作树是
-多 agent 共享、且存在多个构建目录（`.build-p0-wsl`、`.build-p0-asan2` 等），
+多 agent 共享、且存在多个构建目录（如 `.build-t3-concurrency` 等），
 「旧 `libgo2cpp_channel.so` + 新头文件编译的测试」在切换点会因结构体布局不一致
 读到越界指针，表现为 `Select` 内 SEGFAULT。
 
@@ -106,20 +106,28 @@ Go 运行时 `selectgo` 的规则（`runtime/chan.go`）：
 ## 6. 验证
 
 ```bash
+# 先按当前树构建（示例用任务 3 的独立目录；任何 Release 构建都可）
+cmake -S . -B .build-t3-concurrency -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF
+cmake --build .build-t3-concurrency --target go2cpp_tests -j
+
 # 回归/语义单测（含 D1 复现：修复前 T1/T2/T3 失败）
+# 这两个文件目前不注册为独立 ctest，按共享库手工编译；库列表与
+# examples/bounded_queue/build_and_run.sh 的链接集合一致。
+BUILD=.build-t3-concurrency
 g++ -std=c++20 -O2 -Iinclude -Itests -pthread \
   tests/concurrency/test_select_value_first.cpp -o /tmp/test_select_value_first \
-  -Wl,--no-as-needed -Wl,-rpath,$PWD/.build-bento-wsl -L.build-bento-wsl \
+  -Wl,--no-as-needed -Wl,-rpath,$PWD/$BUILD -L$BUILD \
   -lgo2cpp_channel -lgo2cpp_context -lgo2cpp_scheduler -lgo2cpp_fiber \
-  -lgo2cpp_error -lgo2cpp_sync -lgo2cpp_debug_event -lgo2cpp_log -ldl -lm
+  -lgo2cpp_error -lgo2cpp_sync -lgo2cpp_log -lgo2cpp_platform -ldl -lm
 /tmp/test_select_value_first 10000000
 
 # 独立压测（默认 4 场景 × 2500 万操作 = 1e8）
 g++ -std=c++20 -O2 -Iinclude -Itests -pthread \
   tests/concurrency/stress_select_value_first.cpp -o /tmp/stress_select_value_first \
-  -Wl,--no-as-needed -Wl,-rpath,$PWD/.build-bento-wsl -L.build-bento-wsl \
+  -Wl,--no-as-needed -Wl,-rpath,$PWD/$BUILD -L$BUILD \
   -lgo2cpp_channel -lgo2cpp_context -lgo2cpp_scheduler -lgo2cpp_fiber \
-  -lgo2cpp_error -lgo2cpp_sync -lgo2cpp_debug_event -lgo2cpp_log -ldl -lm
+  -lgo2cpp_error -lgo2cpp_sync -lgo2cpp_log -lgo2cpp_platform -ldl -lm
 /tmp/stress_select_value_first all 25000000
 ```
 
