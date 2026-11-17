@@ -3,7 +3,7 @@
 > 位置：`include/go2cpp/storage/orm.hpp`、`src/storage/orm.cpp`、`tests/storage/orm_test.cpp`、`tests/storage/orm_bench.cpp`
 > 构建开关：与 SQLite 层同一个（`-DGO2CPP_WITH_SQLITE=ON`，默认 OFF）
 > 依赖：`go2cpp/storage/db.hpp`（SQL 层）+ 系统 `libsqlite3`；可选复用 `go2cpp/reflect`（仅头文件）
-> 测试：`ctest -R go2cpp_storage_orm`（1 个用例，约 2.8 s）
+> 测试：`ctest -R go2cpp_storage_orm`（1 个用例，本次实测 2.98 s）
 > 基准：`go2cpp_storage_orm_bench [rows]`（原生 sqlite3 vs `db.hpp` 层 vs ORM）
 
 ---
@@ -38,12 +38,13 @@ libsqlite3
 |---|---|
 | `include/go2cpp/storage/orm.hpp` | 公共 API：`Column`/`TableDef`/`Table<T>`、映射宏、`Session`、`Query<T>`、`Migration`、可选反射桥接 |
 | `src/storage/orm.cpp` | 实现：SQL 生成、表状态与语句缓存、CRUD 内核、迁移执行 |
-| `tests/storage/orm_test.cpp` | 7 组测试（映射/往返/CRUD 1e6/迁移/事务/查询/反射桥接/边界） |
+| `tests/storage/orm_test.cpp` | 8 组测试（映射/往返/CRUD 1e6/迁移/事务/查询/反射桥接/边界） |
 | `tests/storage/orm_bench.cpp` | 原生 vs `db.hpp` 层 vs ORM 的 1e6 插入/查询/更新/删除基准 |
 | `cmake/Go2CppStorage.cmake` | 追加 `orm.cpp` 到 `go2cpp_storage`；新增 `go2cpp_storage_orm_test` / `go2cpp_storage_orm_bench` 目标 |
 
 `orm.hpp` 只多引入一个可选依赖：仓库里存在 `go2cpp/reflect/field.hpp` 时启用
-`GO2CPP_ORM_TABLE_REFLECT`（只用字段表模板，不链接 `go2cpp_reflect`）。
+`GO2CPP_ORM_TABLE_REFLECT`；测试目标在 `go2cpp_reflect` 存在时链接它
+（`cmake/Go2CppStorage.cmake:130-132`），仅反射桥接用例需要。
 
 ---
 
@@ -323,7 +324,7 @@ ctest --test-dir build -R go2cpp_storage        # db_test + orm_test
 
 ---
 
-## 11. 性能（1e6 行）
+## 11. 性能（1e6 行；历史采样，本次 T3 复测见 §11.3）
 
 环境：WSL2 / Ubuntu 24.04 / g++ 13.3 `-O3` / SQLite 3.45.1 / 12 vCPU；
 `taskset -c 2`，临时目录在 `/tmp`（ext4）。采样时机器上还有其它任务
@@ -360,6 +361,22 @@ ORM 层再 +96 ns/行。
 |---|---|---|---|
 | 语句缓存（1e5 插入） | 每行 `ClearStatementCache` 1498 ns/op | 缓存命中 547.5 ns/op（1e6 组） | **2.7x** |
 | 表上 `Indexed()`（1e6 插入） | 带 `value` 索引 857 ns/op | 无索引 547.5 ns/op | 1.56x（索引维护成本，非 ORM 开销） |
+
+
+### 11.3 本次 T3 复测（1e6，5 轮中位数）
+
+`go2cpp_storage_orm_bench 1000000`，`taskset -c 2`，SQLite 3.45.1，5 轮中位数：
+
+| 场景 | ORM ns/op | 原生 ns/op | 比值 |
+|---|---:|---:|---:|
+| 插入 1e6（文件库，WAL，单事务） | 576.6 | 420.6 | 1.38x |
+| 插入 1e6（`db.hpp` 层对照） | 452.6 | 420.6 | 1.08x |
+| 主键查询 1e6（内存库） | 424.4 | 345.1 | 1.22x |
+| 全表扫描 1e6（Each） | 90.2 | 50.6 | 1.79x |
+| UPDATE 1e6（内存库） | 552.2 | 488.3 | 1.14x |
+| DELETE 1e6（内存库） | 266.0 | 235.2 | 1.13x |
+
+与 §11.1 历史值同向（插入 1.35–1.38x、查询 1.22–1.23x、扫描 1.7–1.8x）。
 
 ---
 

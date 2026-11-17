@@ -1,8 +1,9 @@
 # KV 存储引擎（go2cpp/storage）
 
 零依赖、嵌入式、单进程多线程的 KV 存储。接口在 `include/go2cpp/storage/kv.hpp`，
-实现在 `src/storage/`（约 2.6k 行，LevelDB 的 1/10）。只依赖 POSIX
-（`open/pwrite/mmap/fdatasync`）与 pthread。
+实现在 `src/storage/`（KV 引擎 10 个文件约 4.1k 行，LevelDB 的 1/7）。Linux 走
+POSIX（`open/pwrite/mmap/fdatasync`），Windows 走 CRT 适配层（`_lseek/_commit/
+GetFileSizeEx`，MSVC 19.44 已实测可编译）；线程用 std::thread/pthread。
 
 设计参考 LevelDB 的 MemTable / WAL / SSTable / Arena / WriteBatch，
 但刻意砍掉了 MVCC、快照读、多级 Compaction、MANIFEST、版本编辑这些复杂度大头。
@@ -55,7 +56,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/storage/arena.{hpp,cpp}` | 块式内存池（64KB，随 memtable 预算缩放） |
+| `src/storage/arena.{hpp,cpp}` | 块式内存池（块大小 = clamp(memtable_size/8, 4KiB, 64KiB)；默认 8MiB 预算 → 64KiB） |
 | `src/storage/memtable.{hpp,cpp}` | 开放寻址哈希表 + 槽位原子发布 |
 | `src/storage/wal.{hpp,cpp}` | WAL 读写 + CRC32C（SSE4.2 / 软件表） |
 | `src/storage/sstable.{hpp,cpp}` | 块构建/索引/Bloom/mmap 读取/归并迭代器 |
@@ -82,7 +83,7 @@ CRC 覆盖 `type + payload`，落盘前做 LevelDB 同款掩码（`mask(crc)`）
 [data block 0] ... [data block N-1] [bloom] [index] [footer 48B]
 ```
 
-数据块（16KB 目标）：
+数据块（默认 4KB 目标；`Options::block_size = 4096`，kv.hpp:31-33）：
 
 ```
 [count:u32][offsets_start:u32] + entries + offsets[count]（u32，相对块首）
@@ -161,7 +162,7 @@ footer：`magic(8) index_off(8) index_size(8) bloom_off(8) bloom_size(8) num_ent
 | SSTable 块内查找 | restart 点 + 线性扫描（16 条一组） | offset 数组 + 二分 | 块内 ~5 次比较，读放大更小 |
 | 压缩 | Snappy 可选 | 无 | 省掉解压分支；代价是磁盘占用更大 |
 | Bloom | 每段一个 | 每段一个（同款双哈希） | 一致 |
-| Compaction | 多级（0~6 级）+ 后台线程 + MANIFEST | 段数超限时合并最旧的 N 段，写锁内完成 | 省掉 MANIFEST/版本编辑；代价是写放大更高、flush 有抖动 |
+| Compaction | 多级（0~6 级）+ 后台线程 + MANIFEST | 段数超过 `max_sstables`（默认 4）时合并「大小最接近的相邻两段」，写锁内完成（kv.cpp:1330-1355） | 省掉 MANIFEST/版本编辑；`sstables_per_compaction` 是预留字段，当前实现不读 |
 | 删除 | tombstone + 多级合并 | tombstone，合并全部段时才丢弃 | 一致 |
 | 快照/MVCC | 支持 | 不支持（单版本） | 砍掉版本链与引用计数 |
 | 读并发 | 每读 `Version::Ref/Unref`（原子） | 快路径零原子；慢路径 epoch 槽 | 热读更便宜 |
@@ -210,7 +211,7 @@ footer：`magic(8) index_off(8) index_size(8) bloom_off(8) bloom_size(8) num_ent
 gcc 13.3 `-O2`。`taskset -c 4-11`。key = `key-<16 位数字>`（20B），
 value = `value-<16 位数字>`（22B）。
 
-### 7.1 1e7 端到端（干净环境，`/tmp/bench_final.log`）
+### 7.1 1e7 端到端（历史值，2026-11 之前；本次 T3 只复测 1e6，见 §7.5）
 
 | 场景 | 吞吐 | ns/op |
 |---|---:|---:|
@@ -251,8 +252,8 @@ KV Get 13.6x（2104.7 / 155.1，其中 2.5 次是段级 Bloom）、sync 写 2.9x
   只适合「小数据集遍历/调试」，不适合全库扫描。LevelDB 的流式归并不受此限。
 - **Compaction 在写锁内**：段数超限时会在写路径上阻塞做归并，写延迟出现
   周期性尖峰（毫秒级）。LevelDB 放后台线程。
-- **Bloom 只在段级**：段数多时每次 Get 要对每段查一次 Bloom；默认压到 2 段，
-  代价是写放大更高（合并更频繁）。
+- **Bloom 只在段级**：段数多时每次 Get 要对每段查一次 Bloom；默认 `max_sstables=4`
+  （kv.hpp:40），超过才合并，代价是写放大与 flush 抖动。
 - **无压缩**：磁盘占用约为原始数据的 1.3~1.5 倍（索引 + 块内冗余 + 每段
   固定开销）。
 
@@ -266,6 +267,26 @@ KV Get 13.6x（2104.7 / 155.1，其中 2.5 次是段级 Bloom）、sync 写 2.9x
 | 恢复后不刷盘 | 1e6 条 `flushes=0` | 恢复用双倍预算建表，之后没调回 | `SetBudget(opt_.memtable_size)` |
 | group commit 死锁 | 8 线程 sync 写挂起 | 等待者只自旋等水位，不重新抢 leader | 循环回到顶部重抢 |
 | 统计计数器是垃圾值 | `puts=6321187638083559672` | `std::atomic` 默认构造不清零 | `Counters()` 显式清零 |
+
+### 7.5 本次 T3 复测（2026-11-17，1e6，5 轮中位数）
+
+`taskset -c 2`，`go2cpp_kv_bench --n=1000000`，key 20B / value 22B；每轮独立进程，
+下表为 5 轮中位数（各轮波动 5–20%，WSL2 无锁频）：
+
+| 场景 | ns/op | ops/s |
+|---|---:|---:|
+| KV(ext4) Put 顺序 | 530.4 | 1,885,481 |
+| KV(ext4) Get 随机命中 | 547.8 | 1,825,610 |
+| KV(tmpfs) Put 顺序 | 498.4 | 2,006,546 |
+| KV(tmpfs) Get 随机命中 | 562.5 | 1,777,878 |
+| MemTable Put / Get | 194.2 / 315.8 | 5,148,488 / 3,166,327 |
+| KV Get 8 线程（随机） | 316.7 | 3,157,478 |
+| KV sync=true Put 单线程 | 1,486,282 | 673 |
+| KV sync=true Put 8 线程（group commit） | 404,924 | 2,470 |
+
+与 §7.1 的 1e7 历史值相比，1e6 的 Put/Get 更快（530/548 ns vs 1777/2105 ns）：
+1e6 只触发少量刷盘与合并，未进入 1e7 那种持续 compaction 的写放大区间。
+两套数据口径不同（规模、机器负载、绑核范围），不能直接互相替代。
 
 ---
 

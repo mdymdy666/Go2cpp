@@ -166,7 +166,8 @@ watcher->Unwatch(id);
 
 `Replay` 前会先 `Flush` 写缓冲——否则刚产生、还在用户态缓冲里的事件读不到。
 
-回调抛异常会被吞掉（记入 `callback_errors`），不会让写路径失败。
+回调抛异常会被吞掉（内部 `callback_errors_` 原子计数；当前未暴露到公开
+`WatchStats`），不会让写路径失败。
 
 ---
 
@@ -272,7 +273,7 @@ MemCache 默认 8 分片在单线程下比 1 分片慢（1e7：980.9ns vs 859.8n
 
 ---
 
-## 7. 性能
+## 7. 性能（历史采样）
 
 详见 `/tmp/lsm_features.md`（含 1e7 数据、下限与「离下限几倍」）。
 本节只给结论：
@@ -309,7 +310,7 @@ consume 已到 24ns（接近内存拷贝下限）。
 | `tests/storage/memcache_test.cpp` | 基本读写/TTL/LRU 淘汰/多线程/写穿/回填/1e7 Get+Set | 1e7 |
 
 ```bash
-ctest --test-dir .build-bento-wsl -R 'go2cpp_(queue|watch|memcache)_test' --output-on-failure
+ctest --test-dir .build-t3-storage -R 'go2cpp_(queue|watch|memcache)_test' --output-on-failure
 ```
 
 崩溃恢复的语义边界：

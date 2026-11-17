@@ -1,8 +1,9 @@
 # LevelDB 存储后端（go2cpp/storage/leveldb_kv.hpp）
 
 官方 LevelDB 1.23 的 C++ 包装层，接口形状与自研 `go2cpp/storage/kv.hpp` 对齐。
-生产路径用 LevelDB，自研 KV 保留为对照实现（两套头文件可在同一个 TU 内共存，
-`--bench` 直接逐操作对拍）。
+**定位：opt-in 对照后端，不是生产默认路径**——当前仓库没有生产代码在运行时
+切换到它，唯一使用方是 `tests/storage/test_leveldb_kv.cpp`（leveldb_kv.hpp:4-7）。
+两套头文件可在同一个 TU 内共存，`--bench` 直接逐操作对拍。
 
 引入动机只有一个：**1e8 级数据量下 RSS 必须与数据量脱钩**。自研 KV 的块索引 /
 SSTable 元数据随数据量增长，而 LevelDB 用固定容量 block cache（默认 8 MiB）+
@@ -36,12 +37,12 @@ L0–L6 多级 compaction，RSS 由配置而非数据量决定（实测见 §7�
 | 能力 | 自研 KV | LevelDB |
 |---|---|---|
 | 多版本 / 快照读 | 无 | 原生（`GetSnapshot`） |
-| Compaction | 段数超限合并最旧 2 段 | 多级 L0–L6 + 大小触发 |
+| Compaction | 段数超限合并「大小最接近的相邻两段」（默认 4 段触发） | 多级 L0–L6 + 大小触发 |
 | 块缓存 | 无（mmap + page cache） | LRU block cache，容量固定 |
 | Bloom | 有 | 有（`NewBloomFilterPolicy`） |
 | 压缩 | 无 | Snappy/Zstd（本库未链接，见 §5） |
 | MANIFEST / 版本编辑 | 无 | 有 |
-| 代码量 | ~2.6k 行 | ~30k 行 |
+| 代码量 | ~4.1k 行（KV 引擎 10 文件） | ~30k 行 |
 
 ---
 
@@ -210,7 +211,7 @@ LevelDB 用 `LOCK` 文件保证独占，同一目录不能被两个进程同时�
 `tests/storage/test_leveldb_kv.cpp` 一个二进制三种模式：
 
 ```bash
-# 功能 + 对拍 + 崩溃恢复（ctest 默认，~1s）
+# 功能 + 对拍 + 崩溃恢复（ctest 默认，本次实测 1.18s）
 ./go2cpp_leveldb_kv_test
 
 # 1e7 Put/Get 对比（LevelDB vs 自研），建议绑核
@@ -255,7 +256,7 @@ taskset -c 2 ./go2cpp_leveldb_kv_test --mem
 
 ## 7. 性能
 
-### 7.1 1e7 Put/Get 对比（taskset -c 2，单线程）
+### 7.1 1e7 Put/Get 对比（历史值，本次 T3 未复测 1e7；taskset -c 2，单线程）
 
 数据集：1e7 条，key 20B（`key-%016llu`）+ value 22B（`value-%016llu`）；
 顺序写、随机读（Fisher-Yates 全排列）；两个引擎各跑在独立子进程（VmHWM 互不
@@ -302,9 +303,24 @@ taskset -c 2 ./go2cpp_leveldb_kv_test --mem
 
 RSS 曲线没有随写入量单调增长（40 → 33 → 58 → 57 → 54 → 69 → 68 → 74 → 75 MiB），
 波动来自 compaction，不是数据量累积。**2.5 GiB 数据只对应 123.4 MiB VmHWM（4.9%）**，
-且由 `block_cache`（8 MiB）+ memtable（8 MiB）+ compaction 缓冲决定，与条数无关。
+且由 `block_cache`（8 MiB）+ memtable（4 MiB，`write_buffer_size` 默认）+
+compaction 缓冲决定，与条数无关。
 把它与 1e7 的 441.7 MiB 相比并不矛盾：1e7 那组是 20B key / 22B value + bench 自身
 80 MiB 索引数组，且 VmHWM 统计整个进程；1e8 这组才是「只测数据库」的形态。
+
+
+### 7.3 本次 T3 复测（1e6，5 轮中位数）
+
+`go2cpp_leveldb_kv_test --bench --n=1000000`，`taskset -c 2`，5 轮中位数：
+
+| 引擎 | Put ns/op | Put ops/s | Get ns/op | Get ops/s | VmHWM |
+|---|---:|---:|---:|---:|---:|
+| LevelDB | 1801.1 | 555,204 | 1168.4 | 855,901 | 50.0 MiB |
+| 自研 KV | 850.1 | 1,176,300 | 700.3 | 1,428,011 | 82.3 MiB |
+
+此规模下自研 KV Put 快 **2.1x**、Get 快 **1.7x**；与 §7.1 的 1e7 结论
+（LevelDB Put 快 3.7x）**不矛盾**：1e7 才触发自研 KV 的持续 compaction 写放大，
+1e6 尚未进入该区间。选择后端时应按目标数据量看对应规模的数据。
 
 ---
 

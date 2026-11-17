@@ -3,7 +3,7 @@
 > 位置：`include/go2cpp/storage/**`、`src/storage/**`、`tests/storage/**`
 > 构建开关：`-DGO2CPP_WITH_SQLITE=ON`（默认 OFF，不影响既有构建）
 > 依赖：系统 `libsqlite3`（Ubuntu 24.04 实测 3.45.1，`pkg-config` 可发现）
-> 测试：`ctest -R go2cpp_storage`（1 个用例，约 1.3–3.2 s）
+> 测试：`ctest -R go2cpp_storage`（`go2cpp_storage_db_test` 本次 1.30 s；ORM 用例 2.98 s；该正则还会匹配 audit/features_bench/cross）
 > 基准：`go2cpp_storage_bench [dir] [rows]`（封装 vs 原生 sqlite3）
 
 ---
@@ -19,8 +19,9 @@
 4. 事务语义（`Begin`/`Commit`/`Rollback` + RAII `Transaction`）；
 5. 并发约定（`DB` 内部串行化，`Stmt`/`Rows` 单线程使用）。
 
-**不做**：ORM、SQL 生成器、连接池、异步 IO、ORM 级迁移。连接池/重试留给上层，
-本模块只保证单连接的正确性、错误可判定与性能接近原生 sqlite3。
+**不做**：ORM（见 [storage-orm](storage-orm.md)）、SQL 生成器、连接池、异步 IO。
+连接池/重试留给上层，本模块只保证单连接的正确性、错误可判定与性能接近原生
+sqlite3。
 
 与 Go 的对应关系：
 
@@ -48,7 +49,7 @@
 | `tests/storage/test_db.cpp` | 7 组测试（CRUD/事务/预编译/并发/持久化/边界/类型） |
 | `tests/storage/bench_db.cpp` | 封装 vs 原生基准 + 逐字节一致验证 |
 | `cmake/Go2CppStorage.cmake` | 默认 OFF 的构建入口、sqlite3 发现、测试/基准目标 |
-| 顶层 `CMakeLists.txt` | 仅新增 1 行 `include(cmake/Go2CppStorage.cmake)` |
+| 顶层 `CMakeLists.txt` | 新增 1 行 `include(cmake/Go2CppStorage.cmake)`（KV/LevelDB 由相邻的其它 cmake 文件引入） |
 
 公共头**只前置声明** `sqlite3`/`sqlite3_stmt`，不包含 `<sqlite3.h>`；使用方需要
 原生句柄时可以自己包含 `<sqlite3.h>` 后调用 `DB::Handle()` / `Stmt::Handle()`。
@@ -108,8 +109,9 @@ for (int i = 0; i < n; ++i) {
 db->Commit();
 ```
 
-**KV 表模拟**：LevelDB 的 `Put/Get/Delete` 用上面 `kv(k TEXT PRIMARY KEY, v BLOB)`
-即可；本机没有 LevelDB 的 dev 库（只有 SQLite），因此本轮不引入 LevelDB。
+**KV 表模拟**：SQLite 内的 `Put/Get/Delete` 可用上面 `kv(k TEXT PRIMARY KEY, v BLOB)`
+表实现；官方 LevelDB 对照后端已单独实现（`GO2CPP_WITH_LEVELDB=ON`，见
+[storage-leveldb](storage-leveldb.md)），本模块不依赖它。
 
 ---
 
@@ -183,7 +185,7 @@ ctest --test-dir .build-bento-wsl -R go2cpp_storage --output-on-failure
 
 ---
 
-## 7. 性能（封装 vs 原生 sqlite3）
+## 7. 性能（封装 vs 原生 sqlite3；历史采样，本次 T3 未复测）
 
 环境：WSL2 / Ubuntu 24.04 / g++ 13.3 `-O3` / SQLite 3.45.1 / 12 vCPU；
 运行用 `taskset -c 0`，目录在 `/tmp`（ext4）。**注意**：采样期间机器上还有
@@ -331,10 +333,9 @@ objdump -d -C --no-show-raw-insn .build-bento-wsl/go2cpp_storage_db_test \
 
 ## 12. 后续
 
-- **LevelDB**：本机只有 SQLite 的 dev 库（`sqlite3.h` + `libsqlite3`），没有
-  LevelDB 的 `leveldb/db.h`/`libleveldb`。KV 语义可用本模块的
-  `kv(k TEXT PRIMARY KEY, v BLOB)` 表模拟（§3）；等 LevelDB dev 库可用后再加
-  一个同形状的 `KV` 后端（接口按 `Put/Get/Delete/Scan` 设计）。
+- **LevelDB**：已提供独立对照后端（`include/go2cpp/storage/leveldb_kv.hpp`，
+  `GO2CPP_WITH_LEVELDB=ON`，见 [storage-leveldb](storage-leveldb.md)），不经过
+  本模块；本模块仍可用 `kv(k TEXT PRIMARY KEY, v BLOB)` 表模拟简单 KV（§3）。
 - **连接池**：上层可按「每线程一个 `DB`」自建；或后续加 `Pool<DB>`（需先有
   跨线程借用/归还语义与健康检查）。
 - **Statement 缓存**：`Exec` 每次重新 prepare（SQLite 无内建语句缓存）；

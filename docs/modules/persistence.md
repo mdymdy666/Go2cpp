@@ -20,7 +20,7 @@
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `Writer::Open(dir, options)` | `tools/persistence/include/*.hpp` | 打开写入器 |
+| `Writer::Open(dir, options)` | `tools/persistence/include/persistence/*.hpp` | 打开写入器 |
 | `Writer::Write(event)` | 同上 | 入队（MPSC，非阻塞） |
 | `Writer::Flush()/Sync()` | 同上 | 批量落盘/强制 fdatasync |
 | `Writer::Close()` | 同上 | 落盘 + 写 manifest |
@@ -45,8 +45,10 @@
 
 ## 6. 测试
 
-`tools/persistence` 独立构建（`build.sh` 或 CMake），基准脚本
-`tools/persistence/bench.cpp`（对比 recorder 基线）；无 ctest 注册。
+`tools/persistence` 独立构建（`tools/persistence/CMakeLists.txt`）；原型基准
+`bench/persist_bench.cpp`，recorder 基线基准是 `tests/bench/persistence_bench.cpp`
+（驱动脚本 `tests/bench/run_persistence_bench.sh`）。`persistence_tests` 在独立
+工程里注册为 ctest，不进入顶层 `ctest`。
 
 ## 7. 相关
 
