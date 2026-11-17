@@ -623,3 +623,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 三层演示（L1 examples / L2 tests / L3 文档）；已落地 kv/logging；未演示清单
   rpc/tunnel/p2p/distributed/debug/bento；scan_public_api + check_doc_links 追踪（9a59a79）。
+
+### 17.17 examples/rpc（2026-11-17）
+
+- 新增 examples/rpc（反射字段注册 + RPC 服务/客户端 + 多轮试错记录），编译运行 rc=0：
+  `reply = echo: hello`。

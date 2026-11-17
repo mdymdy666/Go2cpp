@@ -2402,3 +2402,15 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 - 自动化追踪：`scan_public_api.py`（tests_only 计数）+ `check_doc_links.py`（0 失效）；
   建议 CI 用「tests_only 不增长」防新增「只测不用」API；
 - 说明规模：2,969 public 方法无法逐个示例，按「模块核心路径」演示 + tests-only 清单兜底。
+
+**第 17 轮（T2.3 示例第三批：rpc）**：
+- 新增 `examples/rpc/`（`rpc_demo.cpp` + `build_and_run.sh` + `README.md`）：Echo 消息
+  （`EchoRequest`/`EchoReply`）+ **反射字段注册**（`FieldList` 特化，`Fields(size_t&)` 签名、
+  `kId/kName`）+ `GO2CPP_RPC_SERVICE(EchoService, Echo)`（必须在服务命名空间内）+
+  `Server::Register/Listen("127.0.0.1:0")/port()` + `Client::Call<EchoReply>`；
+- 编译运行实测 rc=0：`server listening on 127.0.0.1:45935` / `reply = echo: hello`；
+- 试错记录（如实）：首次缺 FieldList → 特化签名错误（`fields()` vs `Fields(size_t&)`）→
+  `GO2CPP_RPC_SERVICE` 放错命名空间（ADL 找不到）→ 缺 `-lgo2cpp_platform` → 误删 `network`
+  前缀（`-lgo2cpp_rpcwork`），全部修正后通过；
+- 提交（examples/rpc 3 文件）。
+- 下一轮：examples/tunnel（本地回环）或进入最终阶段（Linux 全量回归 + Windows 全量 + F7 更新）。
