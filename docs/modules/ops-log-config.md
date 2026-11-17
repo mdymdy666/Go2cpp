@@ -2,7 +2,9 @@
 
 > 模块：`go2cpp::log`（`include/go2cpp/logging/rotate.hpp`）、
 > `go2cpp::config`（`include/go2cpp/config/watch.hpp`）
-> 状态：已实现，未 commit。报告：`/tmp/ops_log_config.md`
+> 状态：已实现（基线 `HEAD 71b8286`，分支 `feat/isolated`）。审查证据：
+> [`docs/reports/t3/module/logging.md`](../reports/t3/module/logging.md) §1.3（RotationOptions 默认值）、
+> §3.2（轮转 Sink 实测）、§6（文档时效）。
 
 两个 header-only 模块，分别解决生产运维里最常见、也最容易做错的两件事：
 **日志不能丢**、**配置热更新要快且读侧不能加锁**。它们与既有模块是组合关系，
@@ -116,7 +118,8 @@ Write(data)
   只开大小轮转；
 - 压缩、清理在后台线程；`Close()` 会等队列清空（完整性优先）。
 
-实测（Release，WSL ext4，`/tmp`）：
+实测（Release，WSL ext4，`/tmp`；**历史单次数字，基线早于 71b8286**；可复现的
+当前口径见审查报告 §3.2）：
 
 | 指标 | 数值 |
 | --- | --- |
@@ -261,7 +264,7 @@ include/go2cpp/logging/rotate.hpp          新增（header-only）
 include/go2cpp/config/watch.hpp            新增（header-only）
 tests/logging/test_log_rotate.cpp          新增（自带 main）
 tests/config/test_config_watch.cpp         新增（自带 main）
-cmake/Go2CppOpsLogConfig.cmake             新增（测试目标注册）
+cmake/Go2CppOpsLogConfig.cmake             新增（测试目标注册；CMakeLists.txt:195 include）
 CMakeLists.txt                             末尾追加一行 include(...)
 docs/modules/ops-log-config.md             本文档
 ```
@@ -270,9 +273,10 @@ docs/modules/ops-log-config.md             本文档
 
 ```sh
 cd /UserData/CodexWorkSpace/Go2cpp
-cmake -S . -B .build-bento-wsl -DCMAKE_BUILD_TYPE=Release
-cmake --build .build-bento-wsl --target go2cpp_log_rotate_test go2cpp_config_watch_test -j
-ctest --test-dir .build-bento-wsl -R 'go2cpp_(log_rotate|config_watch)_test' --output-on-failure
+# 基线 71b8286 的审查构建（本任务用；历史上也用 .build-bento-wsl）
+cmake -S . -B .build-t3-logging -DCMAKE_BUILD_TYPE=Release
+cmake --build .build-t3-logging --target go2cpp_log_rotate_test go2cpp_config_watch_test -j
+ctest --test-dir .build-t3-logging -R 'go2cpp_(log_rotate|config_watch)_test' --output-on-failure
 ```
 
 关闭：`-DGO2CPP_WITH_OPS_LOG_CONFIG=OFF`。两个目标都是测试可执行文件，
@@ -292,6 +296,9 @@ ctest --test-dir .build-bento-wsl -R 'go2cpp_(log_rotate|config_watch)_test' --o
 8. 随机混合：随机记录长度、上限、保留数，3 轮各 2 万条。
 
 `test_config_watch.cpp`（9 个场景，全部通过）：
+
+> 本次（`71b8286`）实测：`go2cpp_log_rotate_test` **Passed 8.23 s**、
+> `go2cpp_config_watch_test` **Passed 2.99 s**（构建树 `.build-t3-logging`）。
 
 1. 单次修改生效 + 快照拷贝/移动语义；
 2. 1e4 次连续变更（原子替换写入），0 失败；

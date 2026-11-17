@@ -2,14 +2,14 @@
 # Logging 示例：编译 + 运行（与 examples/bounded_queue 同一模式，不修改 CMake）。
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-BUILD=${BUILD_DIR:-$ROOT/.build-p204}
+BUILD=${BUILD_DIR:-$ROOT/.build}
 OUT=${OUT_DIR:-/tmp/go2cpp_logging_example}
 CXX=${CXX:-g++}
 SRC="$ROOT/examples/logging/logging_demo.cpp"
 BIN="$OUT/logging_demo"
 mkdir -p "$OUT" || exit 2
 if [[ ! -d "$BUILD" ]]; then
-  echo "构建目录不存在：$BUILD（先 cmake -B .build-p204 ...）" >&2
+  echo "构建目录不存在：$BUILD（先 cmake -B \"$BUILD\" ...，或用 BUILD_DIR 指定已有构建树）" >&2
   exit 2
 fi
 LIBS=(
