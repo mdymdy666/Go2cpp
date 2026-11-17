@@ -2288,3 +2288,13 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   - **tunnel**：`MuxSession`/`RawStream` 具体类二选一 → 新增通道类型 ≥2 处。
 - 改进建议：storage 抽 `KVBackend`（最高 ROI，M）；network `Transport` 接口（M-L，评估）；
   tunnel `TunnelChannel`（S-M）；logging 保持（可选 Sink 注册表 P3）。
+
+**第 5 轮（T3.2 B3：自动索引 + 状态标签 + 零引用扫描）**：
+- 新增 `scripts/gen_doc_index.py` → 生成 `docs/INDEX.generated.md`：**501 个 md**、HEAD d983200、
+  目录统计、权威入口、状态标签规范（自动生成、勿手改）；
+- 新增 `docs/DOC-STANDARDS.md`：四类状态标签（权威/历史/计划/自动生成）+ 书写约定 + 执行机制
+  （gen_doc_index + check_doc_links 双脚本）；
+- 零引用扫描（Python，473 文件排除 history）：**76 个零引用**——audit/ 14 个 A4 记录、reports/ 40+
+  旧轮次与专题报告（windows-test-run*、asm-frame、mindset-* 等）、longrun/96（已取消计划）、
+  00-master-plan；**不删除**（存档价值），在索引中作为存档归类，旧 reports 可按需加「历史」标签；
+- 提交 4bf5707（3 文件）。

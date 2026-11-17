@@ -563,3 +563,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - logging Sink 零改动（假 Sink 语法验证 rc=0）；storage/network/tunnel 为非插拔/编译期分支，
   改动点 ≥2/≥3/≥2；改进建议 KVBackend 接口优先（f433f17）。
+
+### 17.5 T3.2 B3 自动索引（2026-11-17）
+
+- gen_doc_index.py → INDEX.generated.md（501 md / HEAD / 目录统计 / 状态标签）；DOC-STANDARDS.md
+  四类标签；零引用扫描 76 个（存档不删）；提交 4bf5707。
