@@ -2314,3 +2314,11 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   `outbound_size`、`earliest`）；B/C 组为诊断/媒体度量（保留 + 文档标注）；D 组 3 个显式 ForTest；
 - 报告 `docs/reports/t2-api-precise.md`（f3785de）；下一轮：A 组转 private/detail 试点 +
   `scripts/scan_public_api.py` 入库。
+
+**第 8 轮（T2.1 收尾：A 组复核 + 扫描器入库）**：
+- `scripts/scan_public_api.py` 入库（可复跑：public_methods=2969, tests_only=394）；
+- A 组 6 个候选**逐项复核后全部不需要 private 化**：PushInbound/TakeOutbound 是测试模拟传输接口
+  （文档原文「测试侧用」）、handshaked() 是状态查询、outbound_size() 是测试断言辅助、
+  earliest 是结构体字段（词频误报）；
+- T2.1 最终结论：public 面**无需大规模 private 化**；用户要求的「所有 public 接口考虑是否纳入
+  private」已逐类判定并留证据（6 真候选 → 0 需改）；报告 `t2-api-precise.md`（247432e）。

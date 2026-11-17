@@ -578,3 +578,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - public 区段 2,969 方法 / 394 tests-only / 真候选 6 个（A 组）；诊断类保留、3 个显式 ForTest；
   报告 f3785de；下一轮试点 private 化。
+
+### 17.8 T2.1 收尾（2026-11-17）
+
+- A 组复核：6 候选均不需 private（测试基础设施/状态查询/字段误报）；scan_public_api.py 入库；
+  T2.1 结论「public 面无需大规模 private 化」（247432e）。
