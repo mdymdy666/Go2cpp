@@ -2414,3 +2414,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   前缀（`-lgo2cpp_rpcwork`），全部修正后通过；
 - 提交（examples/rpc 3 文件）。
 - 下一轮：examples/tunnel（本地回环）或进入最终阶段（Linux 全量回归 + Windows 全量 + F7 更新）。
+
+**第 18 轮（最终回归）**：
+- **Linux**：`go2cpp_tests` 全量 all checks passed + 关键 exe：tunnel 5,500,897/0、rpc 159/0、
+  kv 2,436,117/0、distributed all cases、mux 62/0、p2p_stun 2321/0；
+- **Windows**：同步 + 全量构建（rc=0/errors=0）→ 123 exe **PASS 122 / FAIL 0 / SKIP 1**
+  （interprocess rc=77 合法）→ **有效 122/122 全绿**；上一轮 cross_process_trace 失败已由
+  owner 修复（d7b97f3）消除；
+- **F7 报告**更新（7e2e931）：§13 大任务 3 三阶段证据与遗留；
+- 收回 Windows 报告 `docs/reports/windows-test-run19b.md`。

@@ -628,3 +628,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 新增 examples/rpc（反射字段注册 + RPC 服务/客户端 + 多轮试错记录），编译运行 rc=0：
   `reply = echo: hello`。
+
+### 17.18 大任务 3 最终回归（2026-11-17）
+
+- Linux 全绿（go2cpp_tests + 6 exe）；Windows 122/122 有效（1 SKIP）；F7 §13 更新；报告 run19b。
