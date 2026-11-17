@@ -208,3 +208,41 @@ p2p/platform/rpc/distributed/tunnel/mux/kv 13 个独立 exe + replay-sink-lifeti
 - P2-15 的 `idle body` 低频失败修复后未复现（样本 16 轮，记为继续观察）；
 - bento/logging 的 B/L 明细条目（P2-17 产出）作为后续 backlog；
 - tunnel 覆盖率扫描器为近似口径（61.38%），未复刻原扫描器。
+
+## 13. 大任务 3（2026-11-17）：稳定性 / 高性能 / 可扩展性 / 默认配置
+
+> 用户三阶段：① 代码审查（扩展性 + 默认配置 + 性能逼近汇编下限）；② 测试增强（public 面收敛 +
+> 用法演示 + examples）；③ 文档同步（过期合并/删除/替换 + INDEX 时效）。计划见
+> `docs/longrun/100-task3-plan.md`。
+
+### T1 代码审查
+
+| 子项 | 证据 | 结论 |
+|---|---|---|
+| T1.1 默认配置矩阵 | `docs/reports/t1-default-config.md`：40+ `GO2CPP_*` option 全覆盖 | 默认「核心库」定位合理（TLS/P2P/distributed/KV/RPC/tunnel/relay 默认 ON，APP/BENTO/MEDIA/CLI 默认 OFF）；缺口是文档缺「默认能力矩阵」 |
+| T1.2 扩展性实证 | `t1-extensibility.md`：logging `LogSink` 9 派生、最小假后端语法 rc=0；storage/network/tunnel 改动点 ≥2/≥3/≥2 | logging 真抽象（0 改动）；建议抽 `KVBackend`（最高 ROI）、`Transport`/`TunnelChannel`（评估） |
+| T1.3 性能逼近下限 | 4 报告 + 汇总 `t1-asm-limit-summary.md` | channel SPSC **1.05 ns/op（≈3–4 周期，物理下限）**；fiber 切换 **190 ns**（历史 500，2.6×）；network N1 **1.065×（达标，历史 1.114 未达标，原因未归因）**；JSON **138 ns**（历史 873，6.3× 自研引擎）；唯一空间 FastChannel 单线程 4.6 ns |
+
+### T2 测试增强
+
+| 子项 | 证据 | 结论 |
+|---|---|---|
+| T2.1 public 面收敛 | `t2-api-surface.md` / `-refined.md` / `-precise.md`；`scripts/scan_public_api.py` | 2,969 public 方法 / 394 tests-only；6 真候选逐项复核后 **0 个需转 private**（测试基础设施/状态查询/字段误报）；显式 `*ForTest` 仅 3 个 |
+| T2.2 用法演示 | `t2-api-usage.md`：三层演示（L1 examples / L2 tests / L3 文档） | 新增 kv/logging/rpc 三个可运行示例；未演示清单（tunnel/p2p/distributed/debug/bento）如实列出 |
+| T2.3 examples | `t2-examples-audit.md` + `examples/{kv,logging,rpc}` | 示例目录 6 → **9**，均编译运行 rc=0 且输出与 README 逐行一致 |
+
+### T3 文档同步
+
+| 子项 | 证据 | 结论 |
+|---|---|---|
+| T3.1 过期审计 | `t3-doc-audit.md`：468 md / 根目录 82 / 历史候选 60 | 3 批执行计划 |
+| T3.2 合并/归档 | B1 归档 14 个 + B2 归档 13 个（`docs/history/` + stub 兼容） | 根目录 82 → 69；历史不再作权威 |
+| T3.3 时效机制 | `scripts/gen_doc_index.py` → `INDEX.generated.md`（501 md / HEAD / 目录统计）；`DOC-STANDARDS.md` 四类标签；`scripts/check_doc_links.py` → **561 链接 0 失效** | 索引可复跑、链接零失效、状态标签规范 |
+
+### 验收与遗留
+
+- **Linux 最终回归**：`go2cpp_tests` 全量 + 6 个关键 exe（tunnel/rpc/kv/distributed/mux/p2p-stun）——本轮执行；
+- **Windows 最终回归**：123 exe 全量——本轮执行（第十九轮 B）；
+- **遗留（非阻塞）**：P3×4（debug 已写明不修理由）、bento/logging 的 B/L 明细（作为后续 backlog）、
+  T2.2 的 tunnel/p2p/distributed/debug/bento 示例未补、覆盖率扫描器为近似口径；
+- **诚实标注**：T1.3 的 objdump 逐指令对比未做；network N1 改善未归因；2,969 public 方法未逐个示例。
