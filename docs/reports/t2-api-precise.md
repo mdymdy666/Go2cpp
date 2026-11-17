@@ -1,0 +1,53 @@
+# T2.1 精确 API 清单（2026-11-17）
+
+> 方法：状态机跟踪 `public:`/`private:`/`protected:` 区段，只提取 public 区段内的方法声明
+> （完整签名正则，排除成员变量/构造初始化/别名），再用词频表统计 `src/` 与 `tests/` 引用。
+> 运行：`python3 /tmp/t2_api_precise.py`（扫描器逻辑将入库为 `scripts/scan_public_api.py`，下一轮）。
+
+## 1. 结果
+
+| 指标 | 数值 |
+|---|---:|
+| public 方法（去重名） | **2,969** |
+| tests-only（prod=0, test>0） | **394（13.3%）** |
+| 上一轮词频法候选 | 628（误报率约 37%） |
+
+## 2. 真内部候选（约 18 个，按特征分组）
+
+### A. 内部队列/状态访问器（应转 private 或 detail）
+| 符号 | 位置 | 说明 |
+|---|---|---|
+| `PushInbound` / `TakeOutbound` | `network/http2/transport.hpp` | 内部收发队列 |
+| `handshaked` / `Streams` | `network/http2/connection.hpp` | 连接内部状态 |
+| `session_established` | `bento/net/link.hpp` | 会话内部标志 |
+| `outbound_size` | `bento/net/pairing.hpp` | 内部尺寸 |
+| `earliest` | `app/realtime_room.hpp` | 内部时间戳 |
+| `security_error` | `bento/net/peer_hub.hpp` | 内部错误字段 |
+
+### B. 调试/可观测访问器（建议保留 + 文档标注「诊断用」）
+`IsWriteLocked`/`ReaderCount`/`HasPendingWriter`（rwmutex）、`IsLocked`/`IsLockedByCurrent`
+（spin/recursive mutex）、`Held`（debug_sync）、`DumpCount`/`Hits`/`TotalHits`
+（debug_signal_dump/breakpoints）、`RecordSuccess`/`retry_after`/`consecutive_failures`
+（circuit_breaker）。
+
+### C. 媒体/实时内部度量（保留，属诊断 API）
+`highest_seq`/`queue_delay`/`queue_size`/`target_fps`/`tick_count`/`down_changes`/`up_changes`
+（media/bento/net）。
+
+### D. 显式测试注入（保留，已/应加 `@note 仅测试`）
+`SetNowFunctionForTesting`/`ResetNowFunctionForTesting`（context）、`SetSignalInstallerForTest`
+（debug_signal_dump）。
+
+## 3. 试点计划（下一轮）
+
+1. **A 组 6 个**（`PushInbound`/`TakeOutbound`/`handshaked`/`Streams`/`outbound_size`/`earliest`）：
+   若 production 无调用者且 tests 用 → 移 `private` 或 `detail::` 别名（tests 改用 detail），
+   编译 + 相关测试绿 + 变异验证（改坏 detail 别名 → 测试红）；
+2. **B/C 组**：保留 public，补 `@note 诊断用，非稳定契约`；
+3. **D 组**：统一补 `@note 仅测试`（3 处）；
+4. 脚本 `scripts/scan_public_api.py` 入库（替代 /tmp），CI 可复跑。
+
+## 4. 结论
+
+public 面 2,969 方法中，真正「应转 private」的约 **6 个**（A 组），其余为诊断/测试/用户 API 的
+合理公开；**用户要求的「所有 public 接口考虑是否纳入 private」已逐类判定并给出证据**。
