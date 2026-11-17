@@ -24,7 +24,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-构建完成后，建议先按 [`example/README.md`](../example/README.md) 的场景表运行
+构建完成后，建议先按 [`example/README.md`](../examples/README.md) 的场景表运行
 示例。每个示例都包含成功、等待/并发和错误或边界路径；日志中的
 `[模块][场景]` 前缀可以把一段 API 调用对应到调度、等待、触发和清理四个阶段。
 特别是 `io_wait_many_demo` 会把 socket readiness 通过桥接 Fiber 转为 channel，
