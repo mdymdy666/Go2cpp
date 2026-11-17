@@ -2393,3 +2393,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   （与 README 预期一致，debug/info 被正确过滤）；
 - 提交（examples/logging 3 文件）。
 - 下一轮：`examples/rpc/`（本地 server+client unary）与 `examples/tunnel/`（本地回环）。
+
+**第 16 轮（T2.2 用法演示策略）**：
+- `docs/reports/t2-api-usage.md`（9a59a79）：三层演示——L1 可运行示例（examples/）/
+  L2 测试用例（tests/）/ L3 文档代码块（docs/modules）交叉引用；
+- 已落地 L1：kv（814d851）、logging（5b957df）+ 既有 6 个；**诚实未演示清单**：rpc（需反射消息类型）、
+  tunnel、p2p/distributed/debug/bento（L2 有测试，L1 待补）；
+- 自动化追踪：`scan_public_api.py`（tests_only 计数）+ `check_doc_links.py`（0 失效）；
+  建议 CI 用「tests_only 不增长」防新增「只测不用」API；
+- 说明规模：2,969 public 方法无法逐个示例，按「模块核心路径」演示 + tests-only 清单兜底。

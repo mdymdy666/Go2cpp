@@ -618,3 +618,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 新增 examples/logging（Configure 控制台+文件 / 级别过滤 / 自定义 worker），编译运行 rc=0
   输出三条预期结果。
+
+### 17.16 T2.2 用法演示策略（2026-11-17）
+
+- 三层演示（L1 examples / L2 tests / L3 文档）；已落地 kv/logging；未演示清单
+  rpc/tunnel/p2p/distributed/debug/bento；scan_public_api + check_doc_links 追踪（9a59a79）。
