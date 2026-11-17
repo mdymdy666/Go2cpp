@@ -2307,3 +2307,10 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   内部泄露 4–6 个（`PushInbound`/`TakeOutbound`、`read_fd`/`write_fd`、`earliest`、`outbound_size`、
   `IsWriteLocked`）→ 下一轮转 private/detail 试点；
 - 方法学结论：词频法不足以自动分类，下一轮改「public: 区段 + 完整方法签名」提取（预计 <50 候选）。
+
+**第 7 轮（T2.1 精确清单）**：
+- 状态机提取 public 区段方法（排除成员/别名）→ **2,969 个 public 方法**，tests-only **394 个（13.3%）**；
+- 真内部候选 **6 个**（A 组：`PushInbound`/`TakeOutbound`、`handshaked`/`Streams`、
+  `outbound_size`、`earliest`）；B/C 组为诊断/媒体度量（保留 + 文档标注）；D 组 3 个显式 ForTest；
+- 报告 `docs/reports/t2-api-precise.md`（f3785de）；下一轮：A 组转 private/detail 试点 +
+  `scripts/scan_public_api.py` 入库。
