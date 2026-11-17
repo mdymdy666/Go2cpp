@@ -568,3 +568,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - gen_doc_index.py → INDEX.generated.md（501 md / HEAD / 目录统计 / 状态标签）；DOC-STANDARDS.md
   四类标签；零引用扫描 76 个（存档不删）；提交 4bf5707。
+
+### 17.6 T2.1 精化（2026-11-17）
+
+- 628 tests-only 中大部分误报（成员/别名/用户 API）；真候选约 8 个（内部泄露 4–6 + 显式 ForTest 3）；
+  下一轮按 public: 区段+完整签名重扫，并做 4 个内部泄露的 private 化试点（e32122b）。

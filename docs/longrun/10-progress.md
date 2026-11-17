@@ -2298,3 +2298,12 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   旧轮次与专题报告（windows-test-run*、asm-frame、mindset-* 等）、longrun/96（已取消计划）、
   00-master-plan；**不删除**（存档价值），在索引中作为存档归类，旧 reports 可按需加「历史」标签；
 - 提交 4bf5707（3 文件）。
+
+**第 6 轮（T2.1 精化：628 候选的真实性）**：
+- 人工抽检 + 特征复核（`docs/reports/t2-api-surface-refined.md`，e32122b）：628 个 tests-only
+  候选**大部分是误报**——成员变量/构造初始化（`inner_`）、Go 风格别名（`record_undo`/`rollback_done`）、
+  用户 API（`RecvFor`/`SendFor`/`ValueOrDefault`/`Sprintf`）、Select 构造器（`RecvCase`/`SendCase`）；
+- 真候选约 **8 个**：显式 ForTest 3 个（context×2 + signal_dump×1，保留+文档）；
+  内部泄露 4–6 个（`PushInbound`/`TakeOutbound`、`read_fd`/`write_fd`、`earliest`、`outbound_size`、
+  `IsWriteLocked`）→ 下一轮转 private/detail 试点；
+- 方法学结论：词频法不足以自动分类，下一轮改「public: 区段 + 完整方法签名」提取（预计 <50 候选）。
