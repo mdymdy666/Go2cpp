@@ -637,3 +637,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 编译多轮修复后运行挂起 >10 分钟 → 回退删除；tunnel L1 暂不做（L2 5,500,897 checks 覆盖），
   结论入 t2-examples-audit。
+
+### 17.20 大任务 3 收尾验证（2026-11-17）
+
+- 链接 561/0 missing；INDEX 复跑 512 md；kv/logging/rpc 示例全绿；台账 19 轮；
+  工作区仅 4 个既有未跟踪。

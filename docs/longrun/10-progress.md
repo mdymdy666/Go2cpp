@@ -2435,3 +2435,13 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   `t2-examples-audit.md`；
 - 附带清理：B1/B2 `git mv` 遗留的 36 个「0 行变更」暂存重命名记录（`git reset`，内容已在
   HEAD，`git diff HEAD` 为空）。
+
+**第 20 轮（最终收尾验证）**：
+- `scripts/check_doc_links.py`：**links_checked=561, missing=0** ✅；
+- `scripts/gen_doc_index.py` 复跑：docs = **512 个 md**（新增大任务 3 报告），INDEX.generated.md
+  自动更新（4 行：日期/HEAD/计数）→ 「索引可复跑」得到实证；
+- 三示例在 HEAD 下重跑全绿：kv（`get hello = world` / 两条 iter / `lang exists after delete = 0`）、
+  logging（`[INFO] demo hello logging` / `[custom] [WARN] custom warn line`）、
+  rpc（`reply = echo: hello`）；
+- 台账：10-progress 共 **19 轮记录**（第 1–19 轮），90-checkpoint 17.1–17.19；
+- 工作区：仅 4 个既有未跟踪文件（`.dsh_tmp_p2c/`、tools_bench.pb.cc/proto、http_loadgen.go）。
