@@ -37,3 +37,12 @@
 6. `docs/modules/*.md` 的「用法」段与示例互相引用（避免文档漂移）。
 
 每个示例要求：单文件 `main.cpp` + 简短 README + CMake 注册（`GO2CPP_BUILD_EXAMPLES=ON` 时构建）。
+
+## 6. tunnel 示例结论（2026-11-17，第 19 轮）
+
+尝试写 `examples/tunnel/`（本地 HTTP → client → server → public 端口回环）：
+编译经多轮修复通过（`WaitOnline`、`err->Message()`、`-Wl,-rpath`、`-lgo2cpp_relay_pipe/-lgo2cpp_relay`），
+但**运行挂起 >10 分钟**（疑 `Stop()` 生命周期或 public 端口连接），已回退删除。
+
+**结论：tunnel L1 示例暂不做**——端到端示例需要双端口 + 完整 Stop 时序，风险与维护成本高于收益；
+L2 覆盖已充分（`tests/tunnel/test_tunnel.cpp` 5,500,897 checks，含 mux/raw/超时/Host 路由）。

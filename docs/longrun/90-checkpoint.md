@@ -632,3 +632,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 17.18 大任务 3 最终回归（2026-11-17）
 
 - Linux 全绿（go2cpp_tests + 6 exe）；Windows 122/122 有效（1 SKIP）；F7 §13 更新；报告 run19b。
+
+### 17.19 tunnel 示例受阻（2026-11-17）
+
+- 编译多轮修复后运行挂起 >10 分钟 → 回退删除；tunnel L1 暂不做（L2 5,500,897 checks 覆盖），
+  结论入 t2-examples-audit。

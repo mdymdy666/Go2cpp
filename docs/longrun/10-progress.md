@@ -2423,3 +2423,15 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   owner 修复（d7b97f3）消除；
 - **F7 报告**更新（7e2e931）：§13 大任务 3 三阶段证据与遗留；
 - 收回 Windows 报告 `docs/reports/windows-test-run19b.md`。
+
+**第 19 轮（tunnel 示例尝试，受阻）**：
+- 目标：`examples/tunnel/` 本地回环（本地 HTTP → tunnel client → tunnel server → public 端口）；
+- 多轮编译修复：`WaitRegistered` → **`WaitOnline`**、`err->what()` → **`err->Message()`**、
+  `-Wl,rpath` → `-Wl,-rpath`、补 `-lgo2cpp_relay_pipe/-lgo2cpp_relay`；
+- **结果：编译通过但运行挂起 >10 分钟**（疑在 `client.Stop()/server.Stop()` 生命周期或
+  public 端口连接超时），已 kill 并**回退删除 `examples/tunnel/`**（未提交）；
+- 结论：tunnel L1 端到端示例**暂不做**——理由：涉及双端口 + Stop 时序（P2-15 同类问题），
+  L2 已有 `tests/tunnel/test_tunnel.cpp`（5,500,897 checks）覆盖；此结论写入
+  `t2-examples-audit.md`；
+- 附带清理：B1/B2 `git mv` 遗留的 36 个「0 行变更」暂存重命名记录（`git reset`，内容已在
+  HEAD，`git diff HEAD` 为空）。
