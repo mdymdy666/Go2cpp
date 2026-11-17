@@ -15,7 +15,7 @@
 | 5 | concurrency | `module/concurrency.md` | ✅ 已完成 | channel/fiber/scheduler/sync/timer |
 | 6 | config | `module/config.md` | ⬜ 待做 | 配置 |
 | 7 | container | `module/container.md` | ⬜ 待做 | 容器 |
-| 8 | debug | `module/debug.md` | ⬜ 待做 | 调试（默认 OFF） |
+| 8 | debug | `module/debug.md` | ✅ 已完成 | 调试（默认 OFF） |
 | 9 | distributed | `module/distributed.md` | ✅ 已完成 | 分布式 |
 | 10 | encoding | `module/encoding.md` | ⬜ 待做 | 编码 |
 | 11 | error | `module/error.md` | ⬜ 待做 | 错误 |
