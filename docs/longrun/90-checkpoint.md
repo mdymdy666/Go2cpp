@@ -554,3 +554,7 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 ### 17.2 T3.2 B1 历史归档（2026-11-17）
 
 - 14 个历史文档迁 docs/history + stub 保留旧链接；history/README 索引；scripts/check_doc_links.py → 535 链接 0 missing（b43dcb9/e8fd030）。
+
+### 17.3 T3.2 B2 已合并文档归档（2026-11-17）
+
+- 13 个「已合并」根目录文档迁 history + stub；12 文件内部链接修复；links 561/0 missing（89a3e02）；根目录 82→69。

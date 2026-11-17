@@ -2264,3 +2264,16 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   （修了 3 个过期链接：`../example/` → `../examples/`、history 内 `modules/` → `../modules/`、
   context_rollback 的已移除示例）；
 - 提交：b43dcb9（归档 + checker）、e8fd030（过期链接修复）。
+
+**第 3 轮（T3.2 B2：已合并根目录文档归档）**：
+- 扫描发现 **13 个根目录文档顶部已标注「已合并至 docs/modules/xxx.md」但文件仍在根目录**
+  （logging/network/cli/channel-hang/concurrency-5rounds/concurrency-baseline/concurrency-park-points/
+  configuration/correctness_audit/debug-overhead/debug-reliability/diagnostic-channel/persistence-benchmark）；
+- 全部 `git mv` 到 `docs/history/` + 原路径 stub（指向 history + 权威模块文档）；history/README
+  增补索引表；12 个文件的内部相对链接修复（`modules/` → `../modules/`）；
+- `scripts/check_doc_links.py`：**links_checked=561, missing=0**（89a3e02）。
+- 根目录文档数：82 → 69（stub 保留兼容）。
+- T1.2 扩展性初步数据：logging `LogSink` 抽象 + **9 个派生 Sink**（Buffered/File/RotatingFile/
+  Stdout/Stderr/Memory/Callback/RotatingLog），无统一factory（默认输出在 `log.cpp:1185/1223`
+  构造）→ 新增自定义 Sink **0 处接口改动**，成为默认需 2 行；storage `KV` 为具体类、LevelDB 为
+  独立后端（下一轮完成完整判定）。
