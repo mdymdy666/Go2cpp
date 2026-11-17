@@ -2351,3 +2351,15 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   本轮慢 11.2%，归因负载差异，标注待低负载复核）；
 - **诚实标注**：N1 改善原因未归因（network 模块近两周无直接改动）——记为「同窗口复跑达标，
   待低负载复核」，不宣称已修复；报告 `docs/reports/t1-asm-limit-network.md`（42ca451）。
+
+**第 12 轮（T1.3 热点 4：JSON）**：
+- 基准 `go2cpp_bench_perf_json`（`.build-bench`，taskset -c 3，5 轮，5 字段小对象）：
+  **反序列化中位 138.22 ns/op（CV ~2.0%）**、**序列化 231.95 ns（CV ~2.2%）**；
+- 与历史对照（metrics-ledger M24，2026-11-05：873.1 / 261.8 ns）：反序列化 **6.3× 改善**、
+  序列化 1.13×；
+- **归因（代码级）**：JSON 重写——`deb5061` 删旧 nlohmann DOM 树（1193 行）、`81930de` 自研引擎
+  （Parser + JsonBuilder）、`ce6564d` 极简 Builder、`755214f` ParseJsonView；历史 873 ns 主体是
+  nlohmann DOM 堆分配（M24 备注）→ 6.3× 是重构成果；
+- 诚实标注：历史/本轮绑核不同（-c 1 vs -c 3），环境可能贡献部分，但代码级证据足以解释量级；
+  未做 objdump/Ir 对比；
+- 报告 `docs/reports/t1-asm-limit-json.md`（0525205）。
