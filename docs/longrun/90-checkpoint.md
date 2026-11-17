@@ -642,3 +642,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 链接 561/0 missing；INDEX 复跑 512 md；kv/logging/rpc 示例全绿；台账 19 轮；
   工作区仅 4 个既有未跟踪。
+
+### 18.1 大任务 3 打回重做（2026-11-17）
+
+- 用户打回「太敷衍、要针对每一个模块」→ 重写计划为 31 模块 × 7 项 × 33 轮（ee91307）；
+- 第一批并行 concurrency + network。

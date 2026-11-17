@@ -2445,3 +2445,21 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   rpc（`reply = echo: hello`）；
 - 台账：10-progress 共 **19 轮记录**（第 1–19 轮），90-checkpoint 17.1–17.19；
 - 工作区：仅 4 个既有未跟踪文件（`.dsh_tmp_p2c/`、tools_bench.pb.cc/proto、http_loadgen.go）。
+
+## 大任务 3 打回重做（2026-11-17 18:04）——按模块逐个体检
+
+**用户指令**：「我的要求是针对每一个模块的，大任务 3 太敷衍了，打回重做」。
+
+**第一版问题**：只做全局抽样（4 个性能热点、3 个示例、2,969 API 一次性统计），未按模块给证据。
+
+**重做计划**（`100-task3-plan.md` 重写，ee91307）：
+- 对象：**31 个 src 模块逐个**；
+- 每模块 7 项模板（默认配置 / 扩展性 / 性能 / public API 面 / 用法演示 / 文档时效 / 结论），
+  全部要有 file:line / 命令 / 数字证据；
+- 每模块报告 `docs/reports/t3/module/<module>.md`；
+- 33 轮（每轮 2 模块并行 + 收尾汇总/双平台回归）。
+
+**第 21 轮（第一批）**：
+- 并行 2 子 agent：`concurrency`（ebbf4ada）与 `network`（3359d21c）；
+- 要求同上 7 项；子 agent 可改本模块 docs/modules 与本模块 examples（不 commit）；
+- 父 agent 验收后指名提交。
