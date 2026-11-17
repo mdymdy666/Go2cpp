@@ -2,23 +2,20 @@
 # RPC 示例：编译 + 运行（本地 127.0.0.1，不依赖外部网络）。
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-BUILD=${BUILD_DIR:-$ROOT/.build-p204}
+BUILD=${BUILD_DIR:-$ROOT/.build}
 OUT=${OUT_DIR:-/tmp/go2cpp_rpc_example}
 CXX=${CXX:-g++}
 SRC="$ROOT/examples/rpc/rpc_demo.cpp"
 BIN="$OUT/rpc_demo"
 mkdir -p "$OUT" || exit 2
 if [[ ! -d "$BUILD" ]]; then
-  echo "构建目录不存在：$BUILD（先 cmake -B .build-p204 ...）" >&2
+  echo "构建目录不存在：$BUILD（先 cmake -B .build -DGO2CPP_BUILD_TESTS=ON ...）" >&2
   exit 2
 fi
+# go2cpp_rpc 的实际依赖：frame/reflect/log/platform（见 cmake/Go2CppRpc.cmake）。
 LIBS=(
   -Wl,--no-as-needed -Wl,-rpath,"$BUILD" -L"$BUILD"
-  -lgo2cpp_rpc -lgo2cpp_network -lgo2cpp_sync -lgo2cpp_io -lgo2cpp_context
-  -lgo2cpp_error -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_log -lgo2cpp_debug
-  -lgo2cpp_debug_event -lgo2cpp_hash -lgo2cpp_math -lgo2cpp_rand -lgo2cpp_path
-  -lgo2cpp_container -lgo2cpp_compress -lgo2cpp_encoding -lgo2cpp_metrics
-  -lgo2cpp_frame -lgo2cpp_reflect -lgo2cpp_platform -lgo2cpp_os
+  -lgo2cpp_rpc -lgo2cpp_frame -lgo2cpp_reflect -lgo2cpp_log -lgo2cpp_platform -lgo2cpp_hash
   -lz -ldl -lm
 )
 echo "[build] $SRC"
