@@ -21,7 +21,7 @@
 | 11 | error | `module/error.md` | ⬜ 待做 | 错误 |
 | 12 | frame | `module/frame.md` | ✅ 已完成 | 帧编解码 |
 | 13 | hash | `module/hash.md` | ⬜ 待做 | 哈希 |
-| 14 | json | `module/json.md` | ⬜ 待做 | JSON（自研引擎） |
+| 14 | json | `module/json.md` | ✅ 已完成 | JSON（自研引擎） |
 | 15 | logging | `module/logging.md` | ✅ 已完成 | 日志 |
 | 16 | math | `module/math.md` | ⬜ 待做 | 数学 |
 | 17 | media | `module/media.md` | ✅ 已完成 | 媒体（默认 OFF） |
