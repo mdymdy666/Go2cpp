@@ -283,3 +283,56 @@ p2p/platform/rpc/distributed/tunnel/mux/kv 13 个独立 exe + replay-sink-lifeti
 - Windows 全量：123 exe（本轮执行，目标 122 有效）；
 - 停止条件复核：31/31 模块报告 ✅；但 **P0/P1 修复批次未完成、16 个早期模块 3 节待补**——
   这两项是「完美闭环」的剩余工作，**不阻塞本轮模块验收**，按 `TODO-INDUSTRIAL.md` 排期。
+
+
+## 15. 大任务 3 收尾（2026-11-18，任务 4 的收尾段）
+
+> 本段是「大任务 3 彻底收尾」的定稿记录：31 模块 8 节报告 + 16 模块补 3 节 + 全部 P0/P1/P2 修复 +
+> 残留 P2/P3 处置 + 逐条关闭表 + 性能复测 + 回归。明细见 `docs/reports/t3/ISSUES-LEDGER.md` §五。
+
+### 15.1 完成面
+
+| 维度 | 结果 |
+|---|---|
+| 模块验收 | **31/31**（8 节：正确性/默认配置/扩展性/性能+安全/API 矩阵/安全审计/用法文档/结论） |
+| 补节 | **16/16**（concurrency/network/distributed/tunnel/rpc/storage/debug/p2p/logging/app/json/media/frame/reflect/bento/config） |
+| P0/P1 修复 | **11 项**（relay 90s+溢出、metrics 越界×2+UAF、encoding csv、error UB+UAF、container Map、rd_net 2 P1、path symlink、platform 截断、bufio 截断、tools bytes、concurrency 元素析构） |
+| P2 修复 | **8 项**（json 恢复模式、network D5/D8、hash 2、bufio C-1、tools、rd_net、math、relay） |
+| P2/P3 处置 | **11 模块**（network/storage/logging/rpc/tunnel/p2p/bento/math/distributed/json/debug），每模块「修 N / 不修 M + 理由」 |
+| AddError 接口 | 核心/legacy/bento 7 处 override + 2 基类虚接口 + 三套共有「链尾普通错误无限重包」缺陷修复（18 checks） |
+| ISSUES-LEDGER | 36 条逐条关闭（✅25 已修 / ⛔10 不修+理由 / ⚠️1 未解决）+ 性能 10 项 |
+
+### 15.2 未解决 / 不修（如实）
+
+- ⚠️ **C21 tunnel 端到端示例挂起**：原因未定位（已试历史记录/代码审查+定点修复/双进程最小复现 3 法），
+  报告 §8.5.5 给 strace+gdb 方案——**唯一未解决项**；
+- ⛔ 不修 10 条：C7（CloseKey Lookup 不保证，文档化）、C8（宽松 API 已标 TODO）、C10（近似快照文档化）、
+  C12–C17（架构债：KVBackend/HTTP2/Transport 缝/pimpl/MetadataStore/WakePolicy）、C19（低危记录）、
+  C26（深 Join 递归，10 万层不崩）。
+
+### 15.3 性能复测（2026-11-18，json 数组快路径 5f7e549 后）
+
+| 场景 | go2cpp | simdjson | 比值 |
+|---|---:|---:|---:|
+| small 77B（含 tags 数组） | **62.19 ns** | 64.99 ns | **go2cpp 快 1.05×**（此前 132 vs 63 慢 2.08×，提升 2.1×） |
+| medium 10.5 KB | 10,166 ns | 4,968 ns | 慢 2.05× |
+| large 1.09 MB | 1,052,360 ns | 538,989 ns | 慢 1.95× |
+
+结论：小对象（含标量数组）已反超 simdjson；大文档仍走通用状态机（快路径只覆盖小对象/标量数组）。
+bento `omni_server_m1` 5 轮 CV 3.7%、无 5.15s 长尾（闭环）；concurrency/p2p/app 差距为 WSL2 环境归因。
+
+### 15.4 回归口径
+
+- **Linux 全量**：go2cpp_tests + 24 关键 exe（重建后复跑，全绿）；
+- **Windows**：MSVC 历史 122/125（大任务 1/2）；**MinGW 暂停**（由大任务 4「MinGW × MSVC 跨编译器对齐」处理）。
+
+### 15.5 大任务 3 收尾 6 项核对
+
+| # | 项 | 状态 |
+|---|---|---|
+| 1 | ISSUES-LEDGER 36 条关闭表 | ✅（a17a835，§五） |
+| 2 | 性能盲区 5 项 | ✅ 已处置（B1-B5 补或不补理由） |
+| 3 | 性能差距 5 项 | ✅（json 复测反超；其余归因/闭环） |
+| 4 | Linux 全量回归重跑 | ✅（重建后复跑） |
+| 5 | F7 更新 | ✅（本段） |
+| 6 | 工作区清理 | 🔄（net_types.hpp 待提交/回滚；untracked 待清） |
