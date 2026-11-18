@@ -1,8 +1,9 @@
 # 模块文档：指标（metrics）
 
-> 适用基线：`HEAD 27e892b`（2026-10-26），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
-> 源码：`include/go2cpp/metrics/metrics.hpp`（526 行）、`src/metrics/metrics.cpp`（1,201 行）；
-> CMake 目标 `go2cpp_metrics`。
+> 适用基线：`HEAD 2e28b3e`（2026-11-18），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
+> 源码：`include/go2cpp/metrics/metrics.hpp`（534 行）、`src/metrics/metrics.cpp`（1,201 行）；
+> 导出层 `prometheus.hpp/.cpp`、`endpoint.hpp/.cpp`；CMake 目标 `go2cpp_metrics`
+> （默认构建，无独立开关）。
 > 引用约定：`metrics.hpp` 指 `include/go2cpp/metrics/metrics.hpp`，`metrics.cpp` 指
 > `src/metrics/metrics.cpp`。
 > 状态：**现行**。本模块此前没有独立文档，本文为首版；`docs/metrics*.md` 不存在，
@@ -10,9 +11,11 @@
 
 ## 1. 概述
 
-`go2cpp::metrics` 是只依赖 C++17 标准库的轻量指标层，**不引入 Prometheus 客户端
-依赖**。它提供三种指标（Counter / Gauge / Histogram）、标签族缓存、进程级注册表和
-Prometheus 文本导出（`metrics.hpp:3-14`、`44-63`）。
+`go2cpp::metrics` 核心（Counter / Gauge / Histogram / Registry）只依赖 C++17
+标准库，**不引入 Prometheus 客户端依赖**；`prometheus.hpp` / `endpoint.hpp`
+导出层额外依赖 `go2cpp_network` 的 HTTP 类型。它提供三种指标、标签族缓存、
+进程级注册表、Prometheus 文本导出与 `/metrics` 端点
+（`metrics.hpp:3-14`、`44-63`；`cmake/Go2CppMetricsPrometheus.cmake:13-16`）。
 
 ```
 业务代码                          Registry（Default()/独立实例）
@@ -240,16 +243,23 @@ http_request_duration_seconds_count{method="GET"} 100
 - `metrics` 与调度器内部的 `SchedulerMetrics`（`scheduler.hpp:355-366`）是**两套**：
   前者是通用 Prometheus 指标，后者是调度器自用的累计计数器，通过 dump 暴露
   （见 [debug.md](debug.md) §4）。模块之间没有编译依赖。
-- 指标导出端点由业务自己接（例如 HTTP handler 调 `Registry::Default().Render()`），
-  模块不内置 HTTP server。
+- 导出端点由 `PrometheusEndpoint` 提供（`endpoint.hpp`），可挂到任意
+  `OnRequest` 服务端；模块**不拥有、不启动** HTTP server，`bento::HttpServer`
+  等仍由业务创建。仅用文本时可直接 `Registry::Default().Render()` 或
+  `prom::Render()`。
 - `-DGO2CPP_WITH_MCP=ON` 等可选组件不改变本模块行为；`go2cpp_metrics` 是独立 target
-  （`cmake/Go2CppTests.cmake:745-754` 链接它）。
+  （`cmake/Go2CppTests.cmake:1052-1062` 链接它）。
 
 ## 10. 测试（对应 ctest）
 
 | ctest | 覆盖 | 源码 |
 |---|---|---|
-| `go2cpp_metrics_test` | Counter 并发不丢、Gauge NaN/Inf、Histogram 分桶与分位、标签族缓存、同名冲突、Render 文本 | `tests/metrics/test_metrics.cpp`；注册在 `cmake/Go2CppTests.cmake:745-754` |
+| `go2cpp_metrics_test` | Counter 并发不丢、Gauge NaN/Inf、Histogram 分桶与分位、标签族缓存、同名冲突、Render 文本 | `tests/metrics/test_metrics.cpp`；注册在 `cmake/Go2CppTests.cmake:1052-1062` |
+| `go2cpp_metrics_prometheus_test` | 文本格式/转义/分位数对拍/并发导出 | `tests/metrics/test_prometheus.cpp`；`cmake/Go2CppMetricsPrometheus.cmake` |
+| `go2cpp_metrics_endpoint_test` | `/metrics` 200/404/405/HEAD + 并发抓取（需 `GO2CPP_WITH_BENTO=ON`） | `tests/metrics/test_prometheus_endpoint.cpp`；`cmake/Go2CppMetricsPrometheus.cmake` |
+
+性能基准 `tests/metrics/bench_prometheus.cpp` 存在但**不注册 ctest**，需手动构建运行（见
+[metrics-prometheus.md](metrics-prometheus.md) §5）。
 
 ```bash
 ctest --test-dir /tmp/build-ci-sim -R go2cpp_metrics_test --output-on-failure
@@ -264,3 +274,6 @@ ctest --test-dir /tmp/build-ci-sim -R go2cpp_metrics_test --output-on-failure
 - 2026-10-26：首版。按 `HEAD 27e892b` 核对 API/行号，补标签族语义、默认桶清单、
   分位插值公式、校验规则表、标签基数与 `Render()` 持锁边界；实跑 `go2cpp_metrics_test`
   通过。
+- 2026-11-18：按 `2e28b3e` 复核。更新行数、补 Prometheus/endpoint 导出层与测试/基准
+  条目，修正「模块不内置 HTTP server」的过期描述；确认 `go2cpp_metrics` 无独立 CMake
+  开关、默认参与构建。

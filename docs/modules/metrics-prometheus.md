@@ -1,12 +1,13 @@
 # 模块文档：Prometheus 文本导出与 `/metrics` 端点
 
-> 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL）；构建目录 `.build-bento-wsl`（Release）。
+> 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL）；复核构建：单文件直编（`g++ -O3`）
+> 或 `.build-p204` 现有产物（2026-11-18）。
 > 新增源码：`include/go2cpp/metrics/prometheus.hpp`、`include/go2cpp/metrics/endpoint.hpp`、
 > `src/metrics/prometheus.cpp`、`src/metrics/endpoint.cpp`；
 > 测试：`tests/metrics/test_prometheus.cpp`、`tests/metrics/test_prometheus_endpoint.cpp`、
 > `tests/metrics/bench_prometheus.cpp`；CMake：`cmake/Go2CppMetricsPrometheus.cmake`。
 > 不改动现有 `metrics.hpp` / `metrics.cpp`；本文只描述新增层的行为。
-> 状态：**现行**，未提交（多 agent 共享工作树）。
+> 状态：**现行**，已提交于 `2e28b3e`；metrics 相关文件工作树干净。
 
 ## 1. 概述
 
@@ -188,8 +189,8 @@ std::string text = endpoint.Render();
 ### 4.1 构建
 
 ```bash
-cmake -S . -B .build-bento-wsl -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BUILD_TESTS=ON
-cmake --build .build-bento-wsl --target \
+cmake -S . -B build -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BUILD_TESTS=ON
+cmake --build build --target \
     go2cpp_metrics go2cpp_metrics_prometheus_test \
     go2cpp_metrics_endpoint_test go2cpp_metrics_prometheus_bench -j8
 ```
@@ -197,10 +198,10 @@ cmake --build .build-bento-wsl --target \
 ### 4.2 测试
 
 ```bash
-ctest --test-dir .build-bento-wsl -R go2cpp_metrics --output-on-failure
-# 55  go2cpp_metrics_test            Passed（现有，未改动）
-# 222 go2cpp_metrics_prometheus_test Passed  84 断言
-# 223 go2cpp_metrics_endpoint_test   Passed  38 断言
+ctest --test-dir build -R go2cpp_metrics --output-on-failure
+# 本次未重跑全量 ctest；2e28b3e 测试源码的断言规模：
+# go2cpp_metrics_prometheus_test  63 处 CHECK + 23 处 CHECK_NEAR
+# go2cpp_metrics_endpoint_test    39 处 CHECK
 ```
 
 `test_prometheus.cpp` 覆盖：基础格式、标签/HELP 转义、NaN/±Inf/uint64 极值、
@@ -215,7 +216,7 @@ ctest --test-dir .build-bento-wsl -R go2cpp_metrics --output-on-failure
 ### 4.3 与官方解析器交叉验证
 
 ```bash
-./.build-bento-wsl/go2cpp_metrics_prometheus_test --dump=/tmp/metrics_prom_dump.prom
+./build/go2cpp_metrics_prometheus_test --dump=/tmp/metrics_prom_dump.prom
 python3 -c 'from prometheus_client.parser import text_string_to_metric_families as p; \
             print(len(list(p(open("/tmp/metrics_prom_dump.prom").read()))))'
 # 3   （histogram / counter / gauge 三个族全部被官方解析器接受）
@@ -223,8 +224,13 @@ python3 -c 'from prometheus_client.parser import text_string_to_metric_families 
 
 ## 5. 性能
 
-基准 `tests/metrics/bench_prometheus.cpp`，`.build-bento-wsl`（Release）、
-`taskset -c 2`、1e6 系列、3 次取最小，两轮复测（load ≈ 3.9）：
+基准 `tests/metrics/bench_prometheus.cpp`（未注册 ctest，需手动构建）。
+2026-11-18 在 `2e28b3e` 上单文件直编复核（`g++ -O3`、`taskset -c 2`、
+20 万系列、2 次取最小）：writer **26.09 ns/指标**、baseline 48.75、
+registry 47.98 ns/指标、quantile 1262 ns/系列、memcpy 9653.8 MB/s
+（writer 为 memcpy 的 6.81×）。
+
+下表是早期构建目录（1e6 系列）的历史数据，仅作趋势参考：
 
 ```
 第 1 轮 / 第 2 轮
