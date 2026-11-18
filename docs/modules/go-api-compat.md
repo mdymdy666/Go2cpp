@@ -6,6 +6,10 @@
 
 ---
 
+> 注意：本文覆盖的是 `include/go2cpp/go/**`（`GO2CPP_WITH_GO_API`，默认 OFF），
+> 与 `include/go2cpp/tools/go.hpp` 的 `go2cpp::go()`（header-only 新手入口，
+> 见 `docs/reports/t3/module/tools.md`）**不是同一层**，不要混用。
+
 ## 0. 结论先行
 
 1. **JinShan relay 的 Go 依赖是「小而集中」的**：`net`（TCP 监听/拨号/Conn）、

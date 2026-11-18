@@ -1,5 +1,13 @@
 # tools 模块（总览）
 
+> **模块边界更正（2026-11-18，T3 验收）**：本文主体描述的是 `tools/**` 独立工程
+> （CLI / migration / replay / persistence，`GO2CPP_WITH_CLI` 默认 OFF）。
+> 本文验收对象 `include/go2cpp/tools/` 是**另一层**：header-only 的 Go 标准库
+> 对应物（fmt/strconv/bytes/strings/streams/sort/time/event/go/control_flow/
+> k_inline_*），随 `go2cpp_runtime` 编译，不需要 `GO2CPP_WITH_CLI`。
+> 其 API/测试/缺陷见 `docs/reports/t3/module/tools.md`。
+
+
 > 本文是 `tools/` 的总入口：CLI（graph/doctor/replay/migrate）、迁移工具、回放工具、
 > 持久化原型。源：`tools/**`。
 
@@ -60,3 +68,19 @@
 | `tools/migration/tests/run_tests.sh` | 迁移 53 场景 |
 | `tools/replay/scripts/run_all.sh` | 回放 6 场景 |
 | `tests/tools/run_replay.sh`（ctest `tools-replay`） | 单测 + 6 场景（依赖 build-replay） |
+
+## 8. 头文件库（`include/go2cpp/tools/`，本次 T3 验收对象）
+
+| 头文件 | 职责 | 测试 |
+|---|---|---|
+| `fmt.hpp` | Go `fmt`（Sprintf/Print/Errorf，`%v` 指令集） | `tests/tools/test_fmt.cpp` |
+| `strconv.hpp` | Go `strconv`（Atoi/ParseInt/ParseFloat/Format*） | `tests/tools/test_strconv.cpp` |
+| `bytes.hpp` | Go `bytes`（Buffer/Reader，含 UTF-8 rune 读） | `tests/tools/test_tools_a2.cpp` §项5 |
+| `strings.hpp` | Go `strings`（Split/Join/Trim/StringBuilder） | `tests/tools/test_strings.cpp` |
+| `streams.hpp` | Go `io`（Reader/Writer/Copy/LimitReader/SectionReader） | `tests/tools/test_streams.cpp` |
+| `sort.hpp` | Go `sort`（Strings/SearchStrings） | `tests/tools/test_tools_a2.cpp` |
+| `time.hpp` | Go `time`（Duration/Time/Sleep） | `tests/tools/test_time.cpp` |
+| `event.hpp` | EventBatch/SelectLoop（运行时事件循环封装） | `tests/concurrency/test_event_go.cpp` |
+| `go.hpp` | `go()`/fiber 新手入口 | `tests/concurrency/test_event_go.cpp` |
+| `control_flow.hpp` | defer/panic 动作封装 | `tests/tools/test_control_flow.cpp` |
+| `k_inline_*` | 内联小容器（栈/向量） | `tests/tools/test_k_inline.cpp` |

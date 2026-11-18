@@ -1243,6 +1243,72 @@ void RunKnownIssues() {
     TOOLS_A2_CHECK(Sprintf("%.4d", 42) == "0042");
 }
 
+/// 项 5：public API 缺口补测（t3 验收：bytes/strings/time 共 21 个此前无直接调用的 API）。
+void RunApiGap() {
+    ToolsLog("---- 项 5：public API 缺口补测 ----");
+    {
+        go2cpp::bytes::Buffer b = go2cpp::bytes::Buffer::FromString("h\xC3\xA9");
+        GO2CPP_CHECK(b.Len() == 3);
+        GO2CPP_CHECK(b.String() == "h\xC3\xA9");
+        b.Grow(64);
+        GO2CPP_CHECK(b.Cap() >= 3 + 64);
+        GO2CPP_CHECK(!b.WriteByte('!'));
+        GO2CPP_CHECK(b.String() == "h\xC3\xA9!");
+        const go2cpp::streams::ByteResult rb = b.ReadByte();
+        GO2CPP_CHECK(rb.ok() && rb.value == 'h');
+        GO2CPP_CHECK(!b.UnreadByte());
+        GO2CPP_CHECK(b.ReadByte().value == 'h');
+        go2cpp::bytes::Buffer fresh;
+        GO2CPP_CHECK(static_cast<bool>(fresh.UnreadByte()));
+        go2cpp::bytes::Buffer rune_buf;
+        rune_buf.WriteRune(U'\u4E2D');
+        GO2CPP_CHECK(rune_buf.Len() == 3);
+        const go2cpp::streams::RuneResult rr = rune_buf.ReadRune();
+        GO2CPP_CHECK(rr.ok() && rr.value == U'\u4E2D' && rr.size == 3);
+        GO2CPP_CHECK(!rune_buf.UnreadRune());
+        GO2CPP_CHECK(rune_buf.ReadRune().value == U'\u4E2D');
+        go2cpp::bytes::Buffer lines("ab\ncd");
+        const auto first = lines.ReadBytes('\n');
+        GO2CPP_CHECK(first.second == nullptr && first.first == "ab\n");
+        const auto second = lines.ReadBytes('\n');
+        GO2CPP_CHECK(static_cast<bool>(second.second) &&
+                     Is(second.second, go2cpp::streams::IoEof()) && second.first == "cd");
+        go2cpp::bytes::Buffer src("xyz");
+        go2cpp::bytes::Buffer dst;
+        const go2cpp::streams::ReadResult rf = dst.ReadFrom(src);
+        GO2CPP_CHECK(rf.ok() && rf.count == 3 && dst.String() == "xyz");
+    }
+    {
+        go2cpp::StringBuilder sb;
+        sb.Grow(32);
+        sb.WriteByte('a');
+        sb.WriteRune(U'\u4E2D');
+        GO2CPP_CHECK(sb.Len() == 4);
+        const std::string out = sb.String();
+        GO2CPP_CHECK(out == "a\xE4\xB8\xAD");
+        bool threw = false;
+        try {
+            sb.WriteByte('x');
+        } catch (const std::logic_error&) {
+            threw = true;
+        }
+        GO2CPP_CHECK(threw);
+    }
+    {
+        GO2CPP_CHECK(go2cpp::time::Duration::FromSeconds(1.5).Nanoseconds() == 1500000000LL);
+        GO2CPP_CHECK(go2cpp::time::Duration::FromSeconds(90).Minutes() == 1.5);
+        GO2CPP_CHECK(go2cpp::time::Duration::FromSeconds(7200).Hours() == 2.0);
+        GO2CPP_CHECK(go2cpp::time::Duration::FromSeconds(2.5).Seconds() == 2.5);
+        const go2cpp::time::Time epoch = go2cpp::time::Time::FromUnix(1700000000, 123456789);
+        GO2CPP_CHECK(epoch.UnixMilli() == 1700000000123LL);
+        GO2CPP_CHECK(epoch.UnixMicro() == 1700000000123456LL);
+        const auto wall =
+            go2cpp::time::Time::SystemClock::time_point{} + std::chrono::seconds(42);
+        const go2cpp::time::Time t = go2cpp::time::Time::FromSystemClock(wall);
+        GO2CPP_CHECK(t.ToSystemClock() == wall);
+    }
+}
+
 /// 项 4 总入口：先并发混合，再边界与部分失败。
 void RunMixed() {
     ToolsLog("---- 项 4：混合压力（并发 + 边界 + 部分失败） ----");
@@ -1270,6 +1336,7 @@ void run_tools_a2_tests() {
     if (ToolsOnlyMatches("3b")) RunScenarioLogPipeline();
     if (ToolsOnlyMatches("3c")) RunScenarioFrameStream();
     if (ToolsOnlyMatches("4")) RunMixed();
+    RunApiGap();
     ToolsLog("A2 tools 子项完成");
 }
 
