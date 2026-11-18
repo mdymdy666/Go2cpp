@@ -1322,6 +1322,41 @@ public:
     std::size_t total{0};
 };
 
+/// 每次都虚报写入量（返回 `size + extra`）的坏 Writer：用于 WriteTo 计数夹紧。
+class OverReportingWriter final : public go2cpp::streams::Writer {
+public:
+    explicit OverReportingWriter(std::size_t extra) : m_extra(extra) {}
+
+    go2cpp::streams::WriteResult Write(const char*, std::size_t size) override {
+        ++calls;
+        return go2cpp::streams::WriteResult{size + m_extra, {}};
+    }
+
+    int calls{0};
+
+private:
+    std::size_t m_extra;
+};
+
+/// 虚报写入量且自带错误的坏 Writer：错误应优先透传，计数仍须夹紧。
+class OverReportingErrorWriter final : public go2cpp::streams::Writer {
+public:
+    OverReportingErrorWriter(std::size_t extra, ErrorPtr error)
+        : m_extra(extra), m_error(std::move(error)) {}
+
+    go2cpp::streams::WriteResult Write(const char*, std::size_t size) override {
+        ++calls;
+        return go2cpp::streams::WriteResult{size + m_extra, m_error};
+    }
+
+    const ErrorPtr& Error() const { return m_error; }
+    int calls{0};
+
+private:
+    std::size_t m_extra;
+    ErrorPtr m_error;
+};
+
 /// 项 5b：`bytes::Buffer`/`bytes::Reader` 越界定位安全（P1 D1 回归）。
 /**
  * @brief 覆盖 D1：`Seek` 越过末尾后 `Read`/`Next`/`WriteTo`/`Len`/访问器不得越界。
@@ -1448,6 +1483,138 @@ void RunBufferBounds() {
     }
 }
 
+/// 项 5c：`Buffer::WriteTo` 异常短写计数（P2 D6）+ `Seek` 契约锁定（P2 D1）。
+/**
+ * @brief 锁定计数契约：返回的 `count` 恒等于实际推进的读游标量，且 `<= Len()`。
+ *
+ * ## 步骤
+ * step1. 正常写：`count == available`，游标清零；
+ * step2. 短写但目标不报错：返回真实 count + `ErrShortWrite`，剩余从新游标续写；
+ * step3. 部分写 + 目标错误：count 为已写量、错误透传、剩余保留；
+ * step4. Writer 虚报 `count > available`：计数夹到 available、报错、游标不越尾；
+ * step5. 虚报 + 自带错误：错误优先透传，计数仍夹紧；
+ * step6. `Seek` past-end 硬约束：允许越尾、读路径 0 字节、失败不改游标/lastRead。
+ */
+void RunWriteToSeekContract() {
+    using go2cpp::bytes::Buffer;
+    using go2cpp::Is;
+    using go2cpp::streams::IoEof;
+    using go2cpp::streams::IoErrShortWrite;
+    using go2cpp::streams::kSeekCurrent;
+    using go2cpp::streams::kSeekEnd;
+    using go2cpp::streams::kSeekStart;
+
+    ToolsLog("---- 项 5c：WriteTo 异常短写计数 + Seek 契约锁定（P2 D6/D1） ----");
+
+    // 场景 1：正常写，计数与游标一致
+    {
+        Buffer b("abcde");
+        WriteCountSink sink;
+        const auto written = b.WriteTo(sink);
+        GO2CPP_CHECK(written.ok() && written.count == 5);
+        GO2CPP_CHECK(sink.calls == 1 && sink.total == 5);
+        GO2CPP_CHECK(b.Len() == 0 && b.String().empty());
+    }
+
+    // 场景 2：短写且目标不报错 -> ErrShortWrite，计数=真实写入，剩余保留
+    {
+        Buffer b("abcde");
+        ShortWriter sink(2, nullptr);
+        const auto first = b.WriteTo(sink);
+        GO2CPP_CHECK(first.count == 2);
+        GO2CPP_CHECK(first.error != nullptr && Is(first.error, IoErrShortWrite()));
+        GO2CPP_CHECK(b.Len() == 3 && b.String() == "cde");
+        WriteCountSink rest;
+        const auto second = b.WriteTo(rest);
+        GO2CPP_CHECK(second.ok() && second.count == 3);
+        GO2CPP_CHECK(rest.calls == 1 && rest.total == 3);
+        GO2CPP_CHECK(b.Len() == 0);
+    }
+
+    // 场景 3：部分写 + 目标错误 -> 计数=已写 2，错误透传，剩余 3
+    {
+        Buffer b("abcde");
+        FailingAfterWriter sink(2, nullptr);
+        const auto written = b.WriteTo(sink);
+        GO2CPP_CHECK(written.count == 2);
+        GO2CPP_CHECK(written.error != nullptr);
+        GO2CPP_CHECK(!Is(written.error, IoErrShortWrite()));  // 原错误优先
+        GO2CPP_CHECK(b.Len() == 3 && b.String() == "cde");
+    }
+
+    // 场景 4：坏 Writer 虚报 count > available -> 夹到 5、报错、游标不越尾
+    {
+        Buffer b("abcde");
+        OverReportingWriter sink(100);
+        const auto written = b.WriteTo(sink);
+        GO2CPP_CHECK(written.count == 5);  // 不虚增
+        GO2CPP_CHECK(written.error != nullptr && Is(written.error, IoErrShortWrite()));
+        GO2CPP_CHECK(b.Len() == 0 && b.String().empty());
+        GO2CPP_CHECK(b.Raw() == "abcde");  // 原缓冲未被破坏
+        const auto again = b.WriteTo(sink);
+        GO2CPP_CHECK(again.ok() && again.count == 0);
+        GO2CPP_CHECK(sink.calls == 1);  // 越尾后不调用目标
+    }
+
+    // 场景 5：虚报 + 自带错误 -> 错误优先透传，计数仍夹紧
+    {
+        Buffer b("abcd");
+        OverReportingErrorWriter sink(7, NewError("sink: protocol violation"));
+        const auto written = b.WriteTo(sink);
+        GO2CPP_CHECK(written.count == 4);
+        GO2CPP_CHECK(written.error != nullptr);
+        GO2CPP_CHECK(!Is(written.error, IoErrShortWrite()));
+        GO2CPP_CHECK(b.Len() == 0);
+    }
+
+    // 场景 6：Seek past-end 契约（硬约束见 bytes.hpp 的 Seek Doxygen）
+    {
+        Buffer b("abc");
+        const auto exact = b.Seek(3, kSeekStart);  // 正好末尾：合法
+        GO2CPP_CHECK(exact.ok() && exact.offset == 3);
+        GO2CPP_CHECK(b.Len() == 0);
+        char out[2] = {'Z', 'Z'};
+        const auto eof = b.Read(out, sizeof(out));
+        GO2CPP_CHECK(eof.count == 0 && eof.error != nullptr && Is(eof.error, IoEof()));
+        GO2CPP_CHECK(out[0] == 'Z');  // 不写调用方缓冲
+        // past-end：允许，但读路径一律 0 字节
+        GO2CPP_CHECK(b.Seek(10, kSeekStart).ok());
+        GO2CPP_CHECK(b.Len() == 0 && b.String().empty());
+        WriteCountSink sink;
+        const auto nothing = b.WriteTo(sink);
+        GO2CPP_CHECK(nothing.ok() && nothing.count == 0 && sink.calls == 0);
+        // 越尾游标是真实位置：SeekCurrent 以 10 为基准
+        const auto more = b.Seek(2, kSeekCurrent);
+        GO2CPP_CHECK(more.ok() && more.offset == 12);
+        GO2CPP_CHECK(b.Seek(-1, kSeekCurrent).ok());  // 回到 11 仍合法
+        // 失败无副作用：非法 whence / 负位置后游标仍是 11
+        GO2CPP_CHECK(!b.Seek(0, 99).ok());
+        GO2CPP_CHECK(b.Seek(0, kSeekCurrent).offset == 11);
+        GO2CPP_CHECK(!b.Seek(-12, kSeekCurrent).ok());
+        GO2CPP_CHECK(b.Seek(0, kSeekCurrent).offset == 11);
+        // 从末尾回退合法；回开头仍能读全
+        const auto tail = b.Seek(-1, kSeekEnd);
+        GO2CPP_CHECK(tail.ok() && tail.offset == 2);
+        char last = 0;
+        GO2CPP_CHECK(b.Read(&last, 1).count == 1 && last == 'c');
+        GO2CPP_CHECK(b.Seek(0, kSeekStart).ok());
+        char all[3];
+        GO2CPP_CHECK(b.Read(all, sizeof(all)).count == 3 &&
+                     std::memcmp(all, "abc", 3) == 0);
+    }
+
+    // 场景 7：Seek 失败不得改写 lastRead（UnreadByte 仍应接受上一次成功读）
+    {
+        Buffer b("abc");
+        GO2CPP_CHECK(b.ReadByte().ok());
+        GO2CPP_CHECK(!b.Seek(0, 99).ok());
+        GO2CPP_CHECK(!b.UnreadByte());
+        GO2CPP_CHECK(b.Len() == 3);
+    }
+
+    ToolsLog("WriteTo/Seek 契约锁定完成（44 条断言）");
+}
+
 /// 项 4 总入口：先并发混合，再边界与部分失败。
 void RunMixed() {
     ToolsLog("---- 项 4：混合压力（并发 + 边界 + 部分失败） ----");
@@ -1477,6 +1644,7 @@ void run_tools_a2_tests() {
     if (ToolsOnlyMatches("4")) RunMixed();
     RunApiGap();
     RunBufferBounds();
+    RunWriteToSeekContract();
     ToolsLog("A2 tools 子项完成");
 }
 

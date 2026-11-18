@@ -467,16 +467,37 @@ public:
      * ## 步骤
      * step1. 无未读字节 -> 返回 0（不调用目标）；
      * step2. 一次 `destination.Write()` 写出未读部分；
-     * step3. 按实际写入量推进读游标（短写时保留剩余）。
+     * step3. 只承认 `[0, available]` 内的计数，并据此推进读游标；
+     * step4. 目标短写且未报错 -> 补 `IoErrShortWrite()`（Go 的 Buffer.WriteTo 语义）；
+     *        Writer 虚报 `count > available` -> 计数夹到 `available` 并报错误。
+     *
+     * ## 硬约束
+     * - 返回的 `count` **恒等于**实际推进的读游标量，且 `<= available`：
+     *   任何错误路径都不得虚增（信任坏 Writer 的报数）或虚减（丢弃已写字节）；
+     * - 短写/失败后未写部分保留，后续 `WriteTo` 从新游标继续。
      */
     streams::WriteResult WriteTo(streams::Writer& destination) override {
         const std::size_t available = Available();
         if (available == 0) return streams::WriteResult{0, {}};
         const streams::WriteResult written =
             destination.Write(m_data.data() + m_read_offset, available);
-        // 防御行为不端的 Writer 返回 count > available：读游标不得越过末尾。
-        m_read_offset += written.count < available ? written.count : available;
-        return written;
+        // 只承认落在 [0, available] 的计数：Writer 虚报（count > available）时
+        // 既不得让读游标越过末尾，也不得让返回计数虚增。
+        const std::size_t accepted =
+            written.count < available ? written.count : available;
+        m_read_offset += accepted;
+        if (written.count > available) {
+            // 坏 Writer：超额部分从未写出，按 IoErrShortWrite 报告（原有错误优先）。
+            return streams::WriteResult{
+                accepted,
+                written.error ? written.error : streams::IoErrShortWrite()};
+        }
+        if (written.count < available && !written.error) {
+            // 目的地短写且未报错：与 Go 一致补 ErrShortWrite，计数仍是真实写入量。
+            return streams::WriteResult{accepted, streams::IoErrShortWrite()};
+        }
+        // 正常路径 / 部分写入 + 错误：计数与游标均已按真实值更新。
+        return streams::WriteResult{accepted, written.error};
     }
     /// 对应 `Buffer.Seek`（Go 的 seek-past-end 语义；本类实现 `streams::Seeker` 以便组合）。
     /**
@@ -494,6 +515,13 @@ public:
      * 读游标的唯一任意定位点。越尾后所有读路径（`Read`/`Next`/`WriteTo`/
      * `ReadBytes`/`Bytes_`/`String`/`Len`）都必须按「未读 0 字节」处理：
      * `size - offset` 一旦下溢，`memcpy` 就是**堆越界读**。
+     *
+     * ## 硬约束（seek-past-end 契约）
+     * - **允许** `target > size()`：这是 Go `bytes.Buffer` 的公开语义，不是缺陷；
+     *   此时 `Len()==0`，所有读路径返回 `EOF`/空，且不得访问 `m_data[size()]` 之后；
+     * - **禁止** `target < 0`、非法 `whence`、`int64` 加法溢出：返回非空错误，
+     *   且 `m_read_offset` 与 `m_last_op_was_read` **原样保留**（失败无副作用）；
+     * - 越尾游标仍是真实位置：后续 `kSeekCurrent` 以它（而非 `size()`）为基准。
      *
      * ## 不变量
      * - 成功后 `m_read_offset == target`（允许 `> m_data.size()`）；
