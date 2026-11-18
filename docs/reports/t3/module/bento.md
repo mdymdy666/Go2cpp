@@ -449,7 +449,7 @@ python3 /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/patch_bento_docs.py  # 一次性�
 
 | # | P | 缺陷 | 证据（file:line） | 影响 | 建议 |
 |---|---|---|---|---|---|
-| B-01 | **P2** | `ws_server.hpp` 不是自包含头：在 `namespace go2cpp::bento` 内用 `net::WebSocketConfig`/`net::WebSocketResult`，一旦 `go2cpp::bento::net` 已被声明，`net::` 解析到 `bento::net` 而非 `::go2cpp::net` | `include/go2cpp/bento/net/ws_server.hpp:144`、`:208`、`:211`、`:214`、`:217`；`include/go2cpp/bento/net/relay.hpp:96`（`namespace go2cpp::bento::net {`）；复现见 §8.1 | 下游任何「先 relay.hpp 再 ws_server.hpp」的包含顺序即编译失败；头文件不满足自包含 | 全部改为 `::go2cpp::net::X` 全限定（2 个类型、5 处），或把 `WebSocketConfig` 别名提到 `bento` 层 |
+| B-01 | **P2** | `ws_server.hpp` 不是自包含头：在 `namespace go2cpp::bento` 内用 `net::WebSocketConfig`/`net::WebSocketResult`，一旦 `go2cpp::bento::net` 已被声明，`net::` 解析到 `bento::net` 而非 `::go2cpp::net` | `include/go2cpp/bento/net/ws_server.hpp:144`、`:208`、`:211`、`:214`、`:217`；`include/go2cpp/bento/net/relay.hpp:96`（`namespace go2cpp::bento::net {`）；复现见 §8.2 | 下游任何「先 relay.hpp 再 ws_server.hpp」的包含顺序即编译失败；头文件不满足自包含 | 全部改为 `::go2cpp::net::X` 全限定（2 个类型、5 处），或把 `WebSocketConfig` 别名提到 `bento` 层 |
 | B-02 | **P2** | HTTP keep-alive 达到 `max_requests_per_connection` 后直接关连接，**末条响应不写 `Connection: close`** | `src/bento/net/http_server.cpp:602`（`for (served < max_requests_per_connection)`）、`:750-755`（只有 `request.close \|\| response.close` 才标记关闭，循环结束仅 `flush_out()` 后 return） | 第 N 条响应仍宣告 keep-alive；客户端据 RFC 7230 §6.6 继续复用连接 → 收到 FIN/RST，表现为偶发「连接被重置」；流水线客户端更易命中 | 在 `served + 1 == max` 时置 `response.close = true`（或补 `Connection: close` 头）；补 100 条 keep-alive 回归测试 |
 | B-03 | **P2** | HTTP 无「每连接读超时 / 连接级限流」：`ServeConnection` 里 `recv` 阻塞且不设超时；`max_queued_connections` 只约束 accept 队列，不约束已建立连接 | `include/go2cpp/bento/net/http_server.hpp:26`（文档自述未实现「每连接读超时、连接级限流」）、`:135`（`max_queued_connections` 语义）；`src/bento/net/http_server.cpp:626`（`connection->recv(read_buffer.data(), ...)`） | slowloris：慢速滴灌请求头可让一条 Fiber/fd 长期占用；默认 header 64 KiB 上限（`:563-565`）不阻止「1 字节/分钟」；N 个空闲 keep-alive 连接同样常驻 | `set_recv_timeout`/idle 计时（如 30 s）或 IOManager 定时器；增加 `max_connections` 硬上限；文档补「当前无读超时」告警 |
 | B-04 | **P2** | WsServer 继承 base 的 **16 MiB 帧 / 64 MiB 消息**默认预算且无聚合预算；帧解析按「声明长度」先 `resize` 再读 body | `include/go2cpp/bento/net/ws_server.hpp:144`（`net::WebSocketConfig websocket{}` 原样透传）；`include/go2cpp/network/websocket.hpp:91-92`（默认值）；`src/network/websocket.cpp:712`（`frame.payload.resize(length)` 在 `read_exact` 之前） | 单连接一条 16 MiB 声明即预分配 16 MiB；1000 个连接 ≈ 16 GiB，未发 1 字节 body 即可 OOM；bento 层无「每 server/每连接总预算」 | WsServer 默认下调（如 1 MiB 帧 / 8 MiB 消息）并在注释写明；读前按 `min(length, 预算余量)` 分块读；加连接级内存记账 |
@@ -458,7 +458,29 @@ python3 /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/patch_bento_docs.py  # 一次性�
 | B-07 | **P3** | Fiber 重写后遗留死代码：`WorkerLoop` 只有定义无调用，`m_workers`/`m_queue`/`m_queue_cv` 不再使用；`worker_threads` 注释仍写「worker 线程数」但实际映射为 IOManager 的 `processor_count` | `src/bento/net/http_server.cpp:494`（`WorkerLoop` 唯一出现）、`:368`（`config.processor_count = m_config.worker_threads`）；`include/go2cpp/bento/net/http_server.hpp:133`（注释）、`:322`（`m_workers`）、`:328-330`（`m_queue`） | 调参误导（`worker_threads=4` 不再是 4 个连接线程）；死代码增加维护面/覆盖率噪声 | 删除 `WorkerLoop`/`m_queue`/`m_workers`/`JoinWorkers`，或注释标记 legacy；`worker_threads` 改名为 `io_threads`（API 破坏需评审） |
 | B-08 | **P3** | `Stop()` 无「在 handler/fiber 内调用」的运行时防护：文档禁止，但实现仍会在调用线程执行 `manager->shutdown()` | `include/go2cpp/bento/net/http_server.hpp:36-37`（文档禁令）；`src/bento/net/http_server.cpp:430-433`（`m_manager.reset(); manager->shutdown();`）；对照 `JoinWorkers` 的 detach 兜底（`:801-824`） | 用户误在 handler 内 Stop 时，调度器在自己 Fiber 上等待自身退出 → 挂起/超时；文档约束无法被测试强制 | `Stop()` 检测 `io::IOManager` 当前线程，若在 Fiber 内则置停止标记并延后 shutdown（或返回 `WouldDeadlock`）；补负向测试 |
 
-### 8.1 B-01 复现（编译期反证）
+### 8.1 处置结论表（2026-11-18 收尾批，基线 `c1d56d2` + 本地修改）
+
+> 范围：§8 的 5 条 P2 与 3 条 P3 逐条处置。验收命令：
+> `ctest --test-dir .build-t4-bentop23 -R bento --output-on-failure`（独立目录，
+> `-DGO2CPP_WITH_BENTO=ON`）。回归测试集中在
+> `tests/bento/test_bento_hardening.cpp`（`bento_test_hardening`）。
+
+| # | P | 处置 | 修复与证据 | 变异（改坏 → 红 → 还原 → 绿） |
+|---|---|---|---|---|
+| B-01 | P2 | **已修** | `ws_server.hpp` 的 22 处代码级 `net::` 全部改为 `::go2cpp::net::`（含 5 处 `WebSocketConfig`/`WebSocketResult`）；回归测试把 `relay.hpp` 调到 `ws_server.hpp` 之前（`test_bento_hardening.cpp:42-43`），锁死自包含 | 还原 1 处全限定 → 编译失败 `ws_server.hpp:147: 'WebSocketConfig' in namespace 'go2cpp::bento::net' does not name a type`；还原后构建通过 |
+| B-02 | P2 | **已修** | `http_server.cpp:671-679` 在 `Response::to_string()` 之前判 `served + 1 >= max_requests_per_connection` 并置 `response.close = true`；回归断言 `Connection: close`（`test_bento_hardening.cpp:228`） | 删除该判定块 → `[FAIL] ...:228: wire.find("Connection: close") != npos`（1/89）；还原后 `[PASS] 89 checks` |
+| B-03 | P2 | **明确不修** | 每连接读超时/连接级限流需要 `io::IOManager` 定时器 + socket deadline，并与 keep-alive、SSE 长流、背压及 `Stop()` 语义统一改造；`http_server.hpp:26` 已自述未实现。改 `ServeConnection` 阻塞读语义会波及全部 HTTP 用例，需独立任务与专项回归，45 min 限时内风险高于收益 | —（不修） |
+| B-04 | P2 | **修默认值；分块读/记账不修** | `ws_server.hpp:144-152` 默认收紧为单帧 1 MiB、单消息 8 MiB（仍可按 server 配置调高），消除 16 MiB 声明帧的连接级放大面；回归断言 `test_bento_hardening.cpp:291-294`。**不修子项**：`src/network/websocket.cpp:712` 的「按声明长度先 resize 再 read_exact」与连接级内存记账属 base network 模块，超出本轮文件所有权（只改 `src/bento`、`include/go2cpp/bento`），且改 base 会波及其他模块 | 默认值改回 16 MiB → `[FAIL] ...:291: max_frame_payload == 1 MiB`（1/89）；还原后 `[PASS] 89 checks` |
+| B-05 | P2 | **明确不修** | 抽 `IPeerTransport`/`IRelayLink` 是架构重构：`PeerHub`/`Relay` 为 `final`、0 虚函数，新增注入缝需改 `DispatchFrame` 22 处 case 与全部真实 socket 测试；属扩展性改进而非本轮缺陷修复，现状已由 `static_assert` 锁定并记录（`test_bento_hardening.cpp:300-316`） | —（不修） |
+| B-06 | P3 | **已修（新增入口，旧入口兼容）** | `bridge.hpp:367-457` 新增 `ToGo2CppPreservingChain()`：按展平文本反推层文本、逐层 `Wrap()` 保留包装链，`JoinError` 递归保留多 cause，深度超 64 层或差分失败时退回带文本的叶子化；`ToGo2Cpp()` 原语义不变。回归 `test_bento_hardening.cpp:380-457`（文本逐字节一致、2 层链、多 cause、Wrap+Join 混合、200 层深链） | 入口改为直接调 `ToGo2CppImpl`（叶子化）→ `[FAIL] ...:397: bridged->IsWrapping()`、`:398 TypeName`、`:400 direct.size()==1`；还原后 `[PASS] 89 checks` |
+| B-07 | P3 | **明确不修** | 删除 `WorkerLoop`/`m_workers`/`m_queue` 与 `worker_threads` → `io_threads` 改名属重构 + public API 破坏，需要迁移说明与评审；本轮目标是 §8 缺陷修复，不夹带无关重构 | —（不修） |
+| B-08 | P3 | **明确不修** | 在 handler/fiber 内调用 `Stop()` 的运行时防护需要 `io::IOManager` 暴露「当前线程是否在事件循环/fiber 内」的查询，当前无此 API；延后 shutdown 还需新增生命周期状态机。跨 `src/bento` 与 `include/go2cpp/io` 所有权边界，超出本轮可改路径 | —（不修） |
+
+**结论**：4 条已修（B-01/B-02/B-04 默认值/B-06），每条都有回归测试与变异红/还原绿；4 条明确不修并给出理由（B-03/B-05/B-07/B-08），B-04 的分块读与连接级记账作为 base network 后续项记录。
+
+**验证（2026-11-18，独立目录 `.build-t4-bentop23`）**：全量构建 1259 targets 通过；`ctest --test-dir .build-t4-bentop23 -R bento --output-on-failure` = **60 tests / 59 passed / 1 skipped（bento_netem）/ 0 failed**，92.1 s；`bento_test_hardening` 89 checks 全过。工作区未提交（遵守禁止 commit 约定），HEAD 仍为 `c1d56d2`。
+
+### 8.2 B-01 复现（编译期反证）
 
 把 `relay.hpp` 放在 `ws_server.hpp` 之前，GCC 13.3 + `-Werror` 实测：
 
@@ -469,9 +491,9 @@ include/go2cpp/bento/net/ws_server.hpp:208:10: error: 'WebSocketResult' in names
 'go2cpp::bento::net' does not name a type
 ```
 
-`tests/bento/test_bento_hardening.cpp:37-41` 把 `ws_server.hpp` 调到 `relay.hpp` 之前后编译通过（`Built target bento_test_hardening`）。生产 TU 恰好先包含 `ws_server.hpp`，所以现有构建不暴露该缺陷——属于「隐藏的包含顺序地雷」。
+收尾批已把该测试的包含顺序固定为 `relay.hpp` → `ws_server.hpp`（`tests/bento/test_bento_hardening.cpp:42-43`），并把 `ws_server.hpp` 内全部 `net::` 改为 `::go2cpp::net::` 全限定（见 §8.1 B-01）。生产 TU 恰好先包含 `ws_server.hpp`，所以旧构建不暴露该缺陷——属于「隐藏的包含顺序地雷」。
 
-### 8.2 本轮补测与缺陷对应
+### 8.3 本轮补测与缺陷对应
 
 | 缺陷 | 补测证据 | 结果 |
 |---|---|---|

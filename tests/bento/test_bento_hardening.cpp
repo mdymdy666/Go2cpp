@@ -10,8 +10,8 @@
  *             is reached (lifecycle bound, no silent hang);
  *          3. WsServer forwards a tightened WebSocketConfig.max_frame_payload to
  *             the base frame parser (oversized frame => connection closed);
- *          4. the default WS budgets inherited by WsServer are recorded
- *             explicitly (64 MiB message / 16 MiB frame amplification surface);
+ *          4. WsServer's default WS budgets are the tightened 1 MiB frame /
+ *             8 MiB message (configurable upward per server);
  *          5. PeerHub and Relay are final, non-polymorphic classes (no virtual
  *             seam for tests or alternative transports);
  *          6. bento::error bridge flattens wrapped chains to a leaf (code from
@@ -36,9 +36,11 @@
 
 #include "go2cpp/bento/error/bridge.hpp"
 #include "go2cpp/bento/net/http_server.hpp"
-#include "go2cpp/bento/net/ws_server.hpp"
 #include "go2cpp/bento/net/peer_hub.hpp"
+// B-01 回归：relay.hpp 必须先于 ws_server.hpp，确保 `bento::net` 已被
+// 声明时 ws_server.hpp 仍能自包含（未限定的 net:: 会解析到 bento::net）。
 #include "go2cpp/bento/net/relay.hpp"
+#include "go2cpp/bento/net/ws_server.hpp"
 #include "test_util.hpp"
 
 namespace {
@@ -221,10 +223,9 @@ void TestHttpKeepAliveLimitClosesConnection() {
     BENTO_CHECK(client.Send(request));
     std::string wire;
     BENTO_CHECK(client.ReadUntil("one", wire, 2000));
-    // Observation recorded for the audit report: the limit-triggered close does
-    // not advertise "Connection: close" on the final response.
-    std::printf("[OBS] limit-close advertises Connection: close: %s\n",
-                wire.find("Connection: close") != std::string::npos ? "yes" : "no");
+    // B-02 回归：配额用尽的最后一条响应必须在序列化时就带
+    // "Connection: close"，否则客户端按 RFC 7230 继续复用已关闭的连接。
+    BENTO_CHECK(wire.find("Connection: close") != std::string::npos);
     BENTO_CHECK(client.WaitForEof(2000));
     client.Close();
     server.Stop();
@@ -285,10 +286,12 @@ void TestWsFrameBudgetForwarded() {
 
 void TestWsDefaultBudgetsRecorded() {
     const WsServerConfig defaults;
+    // B-04 回归：bento 服务端默认收紧到 1 MiB 帧 / 8 MiB 消息，
+    // 不再继承 base 的 16 MiB / 64 MiB 连接级内存放大面。
     BENTO_CHECK_EQ(defaults.websocket.max_frame_payload,
-                   std::size_t{16} * 1024 * 1024);
+                   std::size_t{1} * 1024 * 1024);
     BENTO_CHECK_EQ(defaults.websocket.max_message_payload,
-                   std::size_t{64} * 1024 * 1024);
+                   std::size_t{8} * 1024 * 1024);
     BENTO_CHECK_EQ(defaults.websocket_prefetch_bytes, std::size_t{1024});
     BENTO_CHECK(defaults.websocket.auto_pong);
     BENTO_CHECK(defaults.websocket.validate_utf8);
@@ -374,6 +377,85 @@ void TestErrorBridgeLeafFlattening() {
     BENTO_CHECK(!FromGo2Cpp(::go2cpp::error::ErrorPtr{}));
 }
 
+void TestErrorBridgePreservingChain() {
+    using go2cpp::bento::error::ErrorCode;
+    using go2cpp::bento::error::ErrorPtr;
+    using go2cpp::bento::error::Join;
+    using go2cpp::bento::error::NewError;
+    using go2cpp::bento::error::ToGo2CppPreservingChain;
+    using go2cpp::bento::error::Wrap;
+
+    const ErrorPtr leaf = NewError("leaf", ErrorCode::kDataLoss);
+    const ErrorPtr db = Wrap(leaf, "db");
+    const ErrorPtr root = Wrap(db, "api");
+
+    const ::go2cpp::error::ErrorPtr bridged = ToGo2CppPreservingChain(root);
+    BENTO_CHECK(static_cast<bool>(bridged));
+    if (bridged) {
+        // B-06 回归：逐层 Wrap 后文本与来源逐字节一致，结构不再坍缩成叶子。
+        BENTO_CHECK_EQ(bridged->Message(), root->Message());
+        BENTO_CHECK(bridged->IsWrapping());
+        BENTO_CHECK(bridged->TypeName() == "go2cpp.WrappedError");
+        const std::vector<::go2cpp::error::ErrorPtr> direct = bridged->UnwrapAll();
+        BENTO_CHECK_EQ(direct.size(), std::size_t{1});
+        if (direct.size() == 1 && direct.front()) {
+            BENTO_CHECK(direct.front()->IsWrapping());
+            const std::vector<::go2cpp::error::ErrorPtr> deeper =
+                direct.front()->UnwrapAll();
+            BENTO_CHECK_EQ(deeper.size(), std::size_t{1});
+            if (deeper.size() == 1 && deeper.front()) {
+                BENTO_CHECK(!deeper.front()->IsWrapping());
+                BENTO_CHECK(deeper.front()->Code() ==
+                            ::go2cpp::error::ErrorCode::kCorruption);
+                BENTO_CHECK_EQ(deeper.front()->Message(), std::string("leaf"));
+            }
+        }
+    }
+
+    // 多 cause：Join 的每个原因都保留（叶子化会丢掉第二个原因的错误码）。
+    const ErrorPtr joined = Join({NewError("a", ErrorCode::kNotFound),
+                                  NewError("b", ErrorCode::kDataLoss)});
+    const ::go2cpp::error::ErrorPtr joined_bridged = ToGo2CppPreservingChain(joined);
+    BENTO_CHECK(static_cast<bool>(joined_bridged));
+    if (joined_bridged) {
+        BENTO_CHECK(dynamic_cast<const ::go2cpp::error::JoinError*>(
+                        joined_bridged.get()) != nullptr);
+        const std::vector<::go2cpp::error::ErrorPtr> causes =
+            joined_bridged->UnwrapAll();
+        BENTO_CHECK_EQ(causes.size(), std::size_t{2});
+        if (causes.size() == 2) {
+            BENTO_CHECK(causes[0]->Code() == ::go2cpp::error::ErrorCode::kNotFound);
+            BENTO_CHECK(causes[1]->Code() == ::go2cpp::error::ErrorCode::kCorruption);
+        }
+    }
+
+    // 包装 + Join 混合：外层 Wrap 保留，内层 Join 的两个 cause 也保留。
+    const ErrorPtr nested_src = Wrap(joined, "batch");
+    const ::go2cpp::error::ErrorPtr nested = ToGo2CppPreservingChain(nested_src);
+    BENTO_CHECK(static_cast<bool>(nested));
+    if (nested) {
+        BENTO_CHECK_EQ(nested->Message(), nested_src->Message());
+        const ::go2cpp::error::ErrorPtr inner = nested->Unwrap();
+        BENTO_CHECK(static_cast<bool>(inner));
+        BENTO_CHECK(inner != nullptr &&
+                    dynamic_cast<const ::go2cpp::error::JoinError*>(inner.get()) != nullptr);
+        BENTO_CHECK_EQ(inner ? inner->UnwrapAll().size() : std::size_t{0},
+                       std::size_t{2});
+    }
+
+    // 深度护栏：200 层链不爆栈、文本不空（新体系 Message 展平上限 32 层，
+    // 不断言与来源全等，只要求不丢根文本）。
+    ErrorPtr deep = NewError("d0");
+    for (int i = 0; i < 200; ++i) {
+        deep = Wrap(deep, "w" + std::to_string(i));
+    }
+    const ::go2cpp::error::ErrorPtr deep_bridged = ToGo2CppPreservingChain(deep);
+    BENTO_CHECK(static_cast<bool>(deep_bridged));
+    BENTO_CHECK(deep_bridged && !deep_bridged->Message().empty());
+
+    BENTO_CHECK(!ToGo2CppPreservingChain(ErrorPtr{}));
+}
+
 }  // namespace
 
 int main() {
@@ -383,5 +465,6 @@ int main() {
     TestWsDefaultBudgetsRecorded();
     TestPeerHubRelaySeams();
     TestErrorBridgeLeafFlattening();
+    TestErrorBridgePreservingChain();
     return bento_test::Finish("test_bento_hardening");
 }

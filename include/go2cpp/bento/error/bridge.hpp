@@ -15,6 +15,10 @@
  * - `ToGo2Cpp(error)`：把 Bento 错误转成新体系错误，`JoinError` 结构无损，
  *   包装链按展平文本叶子化（Bento 的 `WrappedError::Message()` 同样只暴露
  *   展平文本，强行分层会重复或丢消息）。
+ * - `ToGo2CppPreservingChain(error)`：按展平文本反推每层描述并逐层 `Wrap()`，
+ *   保留包装链结构（`UnwrapAll()`/`TypeName`/`InheritanceDepth` 不再丢失，
+ *   多 cause 的 `JoinError` 递归保留）；差分失败或超过深度上限时退回叶子化，
+ *   保证文本无损。
  *
  * 现有 `bento/error/{error,mapping,registry}.hpp` 一行未改，所有既有调用点
  * 保持原样；需要跨体系传错误时才显式 include 本头。
@@ -352,6 +356,78 @@ inline ::go2cpp::error::ErrorPtr ToGo2CppImpl(const ErrorPtr& error, std::size_t
     return ::go2cpp::error::NewError(error->Message(), ResolveLeafCode(error));
 }
 
+/**
+ * @brief 从展平文本还原当前层描述。
+ *
+ * @details Bento 的 `WrappedError::Message()` 把「本层描述: 内层文本」展平，
+ *          因此本层文本 = 展平文本剥掉末尾的 ": " + inner。inner 为空时
+ *          展平会跳过空片段，整段就是本层文本；两边文本相同时本层为空。
+ * @return 差分成功返回 true 并写出本层文本；文本不符合展平格式返回 false。
+ */
+inline bool LayerMessage(std::string_view outer, std::string_view inner,
+                         std::string* layer) {
+    if (!layer) {
+        return false;
+    }
+    if (inner.empty()) {
+        layer->assign(outer);
+        return true;
+    }
+    if (outer == inner) {
+        layer->clear();
+        return true;
+    }
+    if (outer.size() < inner.size() + 2) {
+        return false;
+    }
+    if (outer.compare(outer.size() - inner.size(), inner.size(), inner) != 0) {
+        return false;
+    }
+    if (outer.compare(outer.size() - inner.size() - 2, 2, ": ") != 0) {
+        return false;
+    }
+    layer->assign(outer.substr(0, outer.size() - inner.size() - 2));
+    return true;
+}
+
+/// @brief `ToGo2CppPreservingChain` 的递归实现（深度护栏 + Join 聚合保留）。
+inline ::go2cpp::error::ErrorPtr ToGo2CppPreservingChainImpl(const ErrorPtr& error,
+                                                             std::size_t depth) {
+    if (!error) {
+        return {};
+    }
+    if (depth >= kMaxBridgeDepth) {
+        return ToGo2CppImpl(error, depth);
+    }
+    if (const auto* joined = dynamic_cast<const JoinError*>(error.get())) {
+        std::vector<::go2cpp::error::ErrorPtr> causes;
+        const std::vector<ErrorPtr> children = joined->UnwrapAll();
+        causes.reserve(children.size());
+        for (const auto& child : children) {
+            if (child) {
+                causes.push_back(ToGo2CppPreservingChainImpl(child, depth + 1));
+            }
+        }
+        return ::go2cpp::error::Join(std::move(causes));
+    }
+    if (error->IsWrapping()) {
+        const std::vector<ErrorPtr> children = error->UnwrapAll();
+        if (children.size() == 1 && children.front()) {
+            const std::string outer = error->Message();
+            const std::string inner = children.front()->Message();
+            std::string layer;
+            if (LayerMessage(outer, inner, &layer)) {
+                return ::go2cpp::error::Wrap(
+                    ToGo2CppPreservingChainImpl(children.front(), depth + 1),
+                    std::move(layer));
+            }
+        }
+    }
+    // 自定义子类改写了 Message()（差分不成立）或结构不是单链：退回叶子化，
+    // 保证文本与最内层错误码不丢。
+    return ToGo2CppImpl(error, depth);
+}
+
 } // namespace detail
 
 /**
@@ -361,6 +437,23 @@ inline ::go2cpp::error::ErrorPtr ToGo2CppImpl(const ErrorPtr& error, std::size_t
  */
 inline ::go2cpp::error::ErrorPtr ToGo2Cpp(const ErrorPtr& error) {
     return detail::ToGo2CppImpl(error, 0);
+}
+
+/**
+ * @brief Bento 错误 → 新体系错误指针（**保留包装链结构**）。
+ *
+ * @details 与 `ToGo2Cpp()` 的区别：单链包装逐层转成新体系 `WrappedError`，
+ *          因此 `UnwrapAll()`、`TypeName()`、`InheritanceDepth()` 不再坍缩成
+ *          一个叶子；`JoinError` 仍递归保留聚合结构（多 cause 不丢）。每层
+ *          描述用展平文本反推，桥接后 `Message()` 与来源逐字节一致。
+ * @param error Bento 错误；空指针返回空。
+ * @return 保留结构的等价错误图；无法反推层文本时该子树退回叶子化。
+ * @note 跨体系后具体业务类型（如 `IOError`）无法还原，结构只保留到
+ *       `WrappedError`/`JoinError` 两级；需要业务类型时继续用 `FromGo2Cpp()`
+ *       的 `BentoAdapter` 元数据。
+ */
+inline ::go2cpp::error::ErrorPtr ToGo2CppPreservingChain(const ErrorPtr& error) {
+    return detail::ToGo2CppPreservingChainImpl(error, 0);
 }
 
 } // namespace go2cpp::bento::error
