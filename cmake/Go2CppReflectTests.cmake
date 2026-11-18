@@ -63,4 +63,16 @@ if (GO2CPP_WITH_REFLECT AND GO2CPP_REFLECT_TESTS)
     endif()
     add_test(NAME reflect_crossplatform COMMAND go2cpp_reflect_crossplatform_test)
     set_tests_properties(reflect_crossplatform PROPERTIES TIMEOUT 300)
+
+    # Industrial audit supplement: registry/field-contract/codec-boundary probes.
+    # Evidence target for docs/reports/t3/module/reflect.md sections 1/5/6.
+    add_executable(go2cpp_reflect_audit_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflect/test_reflect_audit.cpp)
+    target_compile_options(go2cpp_reflect_audit_test PRIVATE
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    target_link_libraries(go2cpp_reflect_audit_test PRIVATE
+        go2cpp_reflect Threads::Threads)
+    add_test(NAME reflect_audit COMMAND go2cpp_reflect_audit_test)
+    set_tests_properties(reflect_audit PROPERTIES TIMEOUT 180)
+
 endif()
