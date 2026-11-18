@@ -2544,3 +2544,20 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   `docs/modules/app-framework.md` +124/−26（补 Gateway/RealtimeRoom、实测数据、场景 11→14）；
 - 累计 **12/31 模块**。
 - 进行中：json（5ca6e592）、frame（2f41d353）。
+
+**第 32-33 轮（frame 完成，13/31）**：
+- 上次 json/frame 子任务超时无产出（json 无文件、frame 仅 examples/frame/bench_frame.cpp 半成品）→
+  按失败规则**限时 30 分钟重派**（先骨架后证据、不跑全量构建）。
+- frame（482c63c + 索引 5c0de8e）：`docs/reports/t3/module/frame.md` 93 行；GO2CPP_WITH_FRAME 默认 ON；
+  FrameSpec version=1/header_len=12/max_payload=65536/CRC32；性能 1024B/CRC/绑核 3 轮：
+  **encode 84.09 ns / decode 90.91 ns**（11.9/11.0 Mfps）；API 仅 `SpecValid` 1 条 tests-only；
+  关键发现 `error_bridge.hpp` 174 行生产零引用、`Reset` 生产零引用（实际消费者 src/rpc+tunnel）；
+  docs/modules/frame-codec.md 修正 5 处；examples/frame（bench + README）保留。
+
+**第 34 轮（json 完成，14/31；reflect/config 启动）**：
+- json（4fd24a3 + 索引 ef43dfc）：`docs/reports/t3/module/json.md` 216 行；无 CMake 开关（无条件编入
+  go2cpp_json）；ParserConfig max_depth=1024/max_input_bytes=0；性能引用 t1 中位 **138.22/231.95 ns**
+  （本轮单轮 136.09/206.84，未锁频仅参考）；19/19 ctest 0.51s、test_number_contract **1,008,438 checks**；
+  13 条 tests-only 逐条判定 0 删除；`docs/json-number-contract.md` 修正 3 处过期 + 2 处口径（+20/−6）。
+- 累计 **14/31 模块**。
+- 进行中：reflect（e0d830d8）、config（06d8be79）。

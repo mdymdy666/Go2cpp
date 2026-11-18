@@ -677,3 +677,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 12/31：+ media（7018250，srtp 0.739× openssl、X11 实测可用）、app（dd9c7d0，stream 54.4ns）；
 - 进行中：json（5ca6e592）、frame（2f41d353）。
+
+### 18.8 模块进度（2026-11-18 14:40）
+
+- 14/31：+ frame（482c63c，encode 84ns/decode 91ns）、json（4fd24a3，138/232ns 引用，19/19 ctest）；
+- 超时的 json/frame 已限时重派成功（教训：限 30 分钟 + 先骨架 + 不跑全量构建）。
+- 进行中：reflect（e0d830d8）、config（06d8be79）。
