@@ -2688,3 +2688,22 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   media、json、frame。
 - 全局 AGENTS.md 追加「多 Agent 父子协作规范」（34014B，已同步 .codex 副本）——提示词 10 节 +
   子交付 8 字段 + 修复模板 + commit 规范 + 验收 checklist。
+
+**第 77-89 轮（补节 16/16 + P1 批 9 + P2 批 8，收尾回归启动）**：
+- **补节 16/16 全部完成**（每份报告追加「正确性缺陷清单 + 逐 API 矩阵 + 安全审计」）：
+  concurrency 61.1%、network 83.7%、distributed 100%、tunnel 100%、rpc 100%、storage 92.1%/默认 100%、
+  debug 95.7% 有效、p2p 100%、logging 100%、app 96 核心、json 16 行矩阵、media 358、frame 17/17=100%、
+  reflect 51/51=100%、bento 435 分类 100%、config 85/85=100%。
+- **P1 修复批 9 个**（全部变异红/还原绿）：
+  logging 4（2016bcc：rename NOREPLACE、路径锁+O_APPEND、重开限频、共享 FileSink）、
+  storage 4（060d90d：watch 存活、KvLease 锁内、LifetimeToken、流式迭代器、leveldb 副本）、
+  concurrency 1（5bd7a4c：三通道元素析构 + Tracked 8 场景，变异 failures=18）。
+- **P2 修复批 8 个**（全部变异红/还原绿）：
+  json 恢复模式（d707dc3：RecoverSeparator，215 checks，kAbort 零开销 nm=0）、
+  network D5/D8（2abd6c2：keep-alive 池 + 显式 close，18 checks）、hash 2（543c8e8：SumBufferTooSmall +
+  Crc32 重载删除）、bufio C-1（7954f17：DiscardLineRemainder，12 变红）、tools（3998c40：WriteTo 夹紧 +
+  Seek 契约）、rd_net（1d4c031：poll 饱和 + generation + 有界转换）、math（c8a7412：37 inline，Max
+  2.13→1.32ns、Sqrt 0.99× fmax，全仓 ABI 验证 FULL=0）、relay（84257bb：QueueHasRoom + fd 副本）。
+- json 四类错误路径 140→215 checks；cmake/Go2CppP2P.cmake:97 路径问题闭环（489e7e4 已修，干净 configure 通过）。
+- 收尾：Linux（go2cpp_tests + 12 关键 exe）与 Windows（win_round19_keep 重跑）全量回归已启动；
+  F7 更新与停定时任务待回归结果。

@@ -729,3 +729,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - json 错误路径 140 checks 全绿 + P2 恢复模式缺陷锁定；
 - P1 修复批：logging（8a077798）、storage（2932dd1e）；concurrency 待槽位；
 - 在跑：bento/media/json/frame/reflect/config。
+
+### 19.4 第 8-9 批（2026-11-18 22:20）
+
+- 补节 16/16；P1 批 9 个；P2 批 8 个（全部变异红/还原绿、全仓编译 FULL=0）；
+- 收尾回归（Linux + Windows）已启动；F7 与停任务待收。
