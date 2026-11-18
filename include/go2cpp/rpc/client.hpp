@@ -133,6 +133,7 @@ struct ClientOptions {
     /// 流缓冲上限（字节）。
     std::size_t max_stream_bytes = 16u * 1024u * 1024u;
     /// 是否对 socket 设置 TCP_NODELAY（默认开启，见 transport.hpp 说明）。
+    /// @note 仅对默认的 `TcpTransport` 生效；自定义 `Transport` 由实现方决定。
     bool tcp_no_delay = true;
     /// 是否让调用线程自己读响应（默认开启，仅对 `Transport::pollable()` 为真的传输生效）。
     /// 关闭后退回「独立读线程 + 条件变量」模型（跨线程唤醒多两次）。
@@ -385,10 +386,13 @@ class Client {
     const Status& last_error() const noexcept { return m_connect_status; }
 
     /// @brief 当前默认超时。
-    std::chrono::milliseconds timeout() const noexcept { return m_options.timeout; }
+    std::chrono::milliseconds timeout() const noexcept { return DefaultTimeout(); }
 
-    /// @brief 修改默认超时（线程安全：仅影响之后发起的调用）。
-    void set_timeout(std::chrono::milliseconds timeout) noexcept { m_options.timeout = timeout; }
+    /// @brief 修改默认超时（线程安全：原子写，仅影响之后发起的调用）。
+    /// @note 一次调用在发起时取一次快照，不会中途改用另一个超时值（D7）。
+    void set_timeout(std::chrono::milliseconds timeout) noexcept {
+        m_timeout_ms.store(timeout.count(), std::memory_order_relaxed);
+    }
 
     /// @brief 关闭连接（唤醒所有等待者）。
     void Close();
@@ -441,7 +445,7 @@ class Client {
         if (!status.ok()) {
             return status;
         }
-        status = WaitCall(state, m_options.timeout);
+        status = WaitCall(state, DefaultTimeout());
         if (!status.ok()) {
             return status;
         }
@@ -472,7 +476,7 @@ class Client {
         if (!status.ok()) {
             return status;
         }
-        return WaitCall(state, m_options.timeout);
+        return WaitCall(state, DefaultTimeout());
     }
 
     /**
@@ -494,7 +498,7 @@ class Client {
             status = BeginCall(method, packed, false, /*sync_only=*/false, &state);
         }
         return PendingCall<Result>(m_connection, std::move(state), std::move(status),
-                                   m_options.timeout);
+                                   DefaultTimeout());
     }
 
     /**
@@ -529,7 +533,14 @@ class Client {
     /// 打开流（打包好的参数）。
     ClientStream OpenStreamRaw(std::string_view method, const reflect::Buffer& args);
 
-    ClientOptions m_options;                          ///< 客户端选项。
+    /// @brief 读取默认超时的原子快照（D7：`set_timeout` 并发写不再构成 data race）。
+    std::chrono::milliseconds DefaultTimeout() const noexcept {
+        return std::chrono::milliseconds(m_timeout_ms.load(std::memory_order_relaxed));
+    }
+
+    ClientOptions m_options;                          ///< 客户端选项（构造后只读）。
+    /// 默认超时（毫秒，原子）：构造后只由 `set_timeout` 写。
+    std::atomic<std::int64_t> m_timeout_ms{m_options.timeout.count()};
     std::shared_ptr<detail::Connection> m_connection; ///< 连接（可能为空）。
     Status m_connect_status;                          ///< 建立连接时的状态。
 };

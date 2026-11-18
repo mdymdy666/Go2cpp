@@ -143,17 +143,19 @@ class TcpTransport final : public Transport {
      * @param endpoint 目标地址（host 为空时连 127.0.0.1）。
      * @param timeout 连接超时。
      * @param status 失败状态。
+     * @param no_delay 是否设置 `TCP_NODELAY`（默认 true，RPC 小消息必须开）。
      * @return 成功返回对象；失败返回 nullptr。
      */
     static std::unique_ptr<TcpTransport> Connect(const Endpoint& endpoint,
                                                  std::chrono::milliseconds timeout,
-                                                 Status* status);
+                                                 Status* status, bool no_delay = true);
 
     /**
      * @brief 接管一个已连接的句柄（accept 之后）。
      * @param fd 已连接 socket；本类拥有它。
+     * @param no_delay 是否设置 `TCP_NODELAY`（服务端 accept 路径恒为 true）。
      */
-    explicit TcpTransport(SocketHandle fd) noexcept;
+    explicit TcpTransport(SocketHandle fd, bool no_delay = true) noexcept;
 
     ~TcpTransport() override;
     TcpTransport(const TcpTransport&) = delete;

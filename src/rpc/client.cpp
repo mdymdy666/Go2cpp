@@ -33,6 +33,12 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+/// @brief `~Client` 等待读线程退出的上限（D1）。
+///
+/// 自定义 `Transport` 若不遵守「`Close` 唤醒阻塞读」契约，join 会永久挂住析构；
+/// 超过该上限就 detach（线程由自身持有的 `shared_ptr` 保活到自行退出）。
+constexpr std::chrono::milliseconds kReaderJoinTimeout{2000};
+
 /// @brief 由客户端选项构造帧格式。
 frame::FrameSpec MakeFrameSpecFromOptions(const ClientOptions& options) {
     int max_payload = static_cast<int>(options.max_payload_bytes);
@@ -109,6 +115,11 @@ class Connection : public std::enable_shared_from_this<Connection> {
     /// @brief 关闭连接（幂等）。
     void Close();
 
+    /// @brief 等待读线程退出（`~Client` 用，保证析构返回时线程已终止）。
+    /// @param timeout 最长等待时间；超时后 detach（读线程由 shared_ptr 保活到自行退出）。
+    /// @return true 已退出（或本来没有读线程）；false 等待超时（已 detach）。
+    bool JoinReader(std::chrono::milliseconds timeout);
+
     /// @brief 是否已关闭。
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
@@ -147,6 +158,9 @@ class Connection : public std::enable_shared_from_this<Connection> {
     std::atomic<bool> m_closed{false};       ///< 关闭标志。
     std::atomic<std::uint64_t> m_next_id{1}; ///< 下一个调用 id。
     std::thread m_reader;                    ///< 读线程。
+    std::mutex m_reader_exit_mutex;          ///< 读线程退出标志锁。
+    std::condition_variable m_reader_exit_cv;  ///< 读线程退出通知。
+    bool m_reader_exited = false;            ///< 读线程是否已退出（受 m_reader_exit_mutex 保护）。
     std::vector<std::uint8_t> m_read_buffer; ///< 读缓冲（读线程独占）。
     std::vector<frame::Frame> m_frames;      ///< 本轮帧（读线程独占）。
 
@@ -196,6 +210,26 @@ Connection::~Connection() {
             m_reader.join();
         }
     }
+}
+
+bool Connection::JoinReader(std::chrono::milliseconds timeout) {
+    if (!m_reader.joinable()) {
+        return true;  // 自读模式（无独立读线程）或读线程已被 join。
+    }
+    if (m_reader.get_id() == std::this_thread::get_id()) {
+        m_reader.detach();  // 不能 join 自己：最后一个 shared_ptr 在读线程内释放。
+        return true;
+    }
+    {
+        std::unique_lock<std::mutex> lock(m_reader_exit_mutex);
+        if (!m_reader_exit_cv.wait_for(lock, timeout, [this] { return m_reader_exited; })) {
+            // 读线程未在超时内退出：join 可能永久阻塞，detach 保证析构有界返回。
+            m_reader.detach();
+            return false;
+        }
+    }
+    m_reader.join();
+    return true;
 }
 
 void Connection::Start() {
@@ -703,6 +737,13 @@ void Connection::ReaderLoop() {
         }
     }
     Close();
+    // D1：`Close()` 只保证 socket 已 shutdown；这里标记读线程真正退出，
+    // 供 `~Client` 的 JoinReader 等待（否则析构返回后线程与 fd 仍可能存活）。
+    {
+        std::lock_guard<std::mutex> lock(m_reader_exit_mutex);
+        m_reader_exited = true;
+    }
+    m_reader_exit_cv.notify_all();
 }
 
 /**
@@ -989,7 +1030,9 @@ Client::Client(std::string_view address, ClientOptions options) : m_options(std:
         return;
     }
     Status status;
-    auto transport = TcpTransport::Connect(endpoint, m_options.connect_timeout, &status);
+    // D17：`tcp_no_delay` 接到传输层（WebSocket 等自定义 Transport 不受该字段影响）。
+    auto transport = TcpTransport::Connect(endpoint, m_options.connect_timeout, &status,
+                                           m_options.tcp_no_delay);
     if (!transport) {
         m_connect_status = std::move(status);
         return;
@@ -1007,11 +1050,20 @@ Client::Client(std::unique_ptr<Transport> transport, ClientOptions options)
 }
 
 Client::~Client() {
-    // 读线程强持有 shared_ptr<Connection>（client.cpp:205），不显式 Close 会让
+    // 读线程强持有 shared_ptr<Connection>（Connection::Start），不显式 Close 会让
     // Connection 活到线程退出：每析构泄漏 1 线程 + 1 fd + 服务端连接
     // （rpc A4 第 3 次审查 P1，由 b5e1010 的 Windows 回退路径激活）。
-    if (m_connection) {
-        m_connection->Close();
+    if (!m_connection) {
+        return;
+    }
+    m_connection->Close();
+    // D1：Close 只保证 socket 已 shutdown；析构返回前等读线程真正退出，
+    // 让「~Client 返回 = 资源已释放」成立。超时兜底避免析构被不守契约的
+    // Transport 永久挂死（此时 detach 并告警，线程自行退出后释放连接）。
+    if (!m_connection->JoinReader(kReaderJoinTimeout)) {
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("rpc"))
+            << "client: reader thread did not exit within " << kReaderJoinTimeout.count()
+            << "ms, detached (transport Close did not wake blocking read)";
     }
 }
 
@@ -1074,7 +1126,7 @@ ClientStream Client::OpenStreamRaw(std::string_view method, const reflect::Buffe
         m_connection->RemoveStream(state->id);
         return ClientStream();
     }
-    return ClientStream(m_connection, state, m_options.timeout);
+    return ClientStream(m_connection, state, DefaultTimeout());
 }
 
 Status Client::Ping() {
@@ -1094,7 +1146,7 @@ Status Client::Ping() {
         m_connection->RemovePending(call->id);
         return status;
     }
-    return m_connection->Wait(call, m_options.timeout);
+    return m_connection->Wait(call, DefaultTimeout());
 }
 
 }  // namespace go2cpp::rpc

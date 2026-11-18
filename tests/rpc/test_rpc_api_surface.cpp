@@ -11,12 +11,23 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#endif
+
+#include "go2cpp/platform/socket_compat.hpp"
 #include "go2cpp/rpc/rpc.hpp"
 
 namespace {
@@ -45,6 +56,41 @@ class StubTransport final : public Transport {
     bool WriteAll(const void*, std::size_t, Status*) override { return true; }
     std::ptrdiff_t Read(void*, std::size_t, Status*) override { return 0; }
     void Close() noexcept override {}
+};
+
+/// @brief 活跃读线程数（D1 用：跨界观察读线程是否真的退出）。
+std::atomic<int> g_active_readers{0};
+
+/// @brief 模拟「Close 不能立刻唤醒阻塞读」的传输：Close 后读线程仍活 150 ms。
+///
+/// 修复前 `~Client` 只 `Close` 不等读线程，析构返回时 `g_active_readers` 仍为 1。
+class SlowWakeTransport final : public Transport {
+   public:
+    bool WriteAll(const void*, std::size_t, Status*) override { return true; }
+
+    std::ptrdiff_t Read(void*, std::size_t, Status*) override {
+        g_active_readers.fetch_add(1);
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cv.wait(lock, [this] { return m_closed; });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        g_active_readers.fetch_sub(1);
+        return 0;
+    }
+
+    void Close() noexcept override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_closed = true;
+        m_cv.notify_all();
+    }
+
+    bool pollable() const noexcept override { return false; }  // 强制独立读线程
+
+   private:
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    bool m_closed = false;
 };
 
 struct SurfaceService {
@@ -182,6 +228,21 @@ void TestClientHandles() {
 
     Client null_transport(std::unique_ptr<Transport>{}, ClientOptions{});
     CHECK_TRUE(null_transport.last_error().code == StatusCode::kInvalidArgument);
+}
+
+/// @brief D1：`~Client` 必须等读线程真正退出后才返回。
+void TestClientDestructorJoinsReader() {
+    g_active_readers.store(0);
+    {
+        ClientOptions options;
+        Client client(std::unique_ptr<Transport>(new SlowWakeTransport()), options);
+        CHECK_TRUE(client.connected());
+        for (int waited = 0; waited < 200 && g_active_readers.load() == 0; ++waited) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK_TRUE(g_active_readers.load() == 1);
+    }  // ~Client：修复前立即返回，读线程仍在 150 ms 的 sleep 中
+    CHECK_TRUE(g_active_readers.load() == 0);
 }
 
 void TestRegistry() {
@@ -394,6 +455,24 @@ void TestTcpTransportSurface() {
     auto server_side = listener->Accept(1000, &status);
     CHECK_TRUE(server_side != nullptr);
 
+    // D17：`tcp_no_delay` 必须真正落到 socket 选项（修复前是死字段，恒开）。
+    if (client != nullptr) {
+        int no_delay_flag = -1;
+        CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(client->fd(), IPPROTO_TCP,
+                                                       TCP_NODELAY, &no_delay_flag));
+        CHECK_TRUE(no_delay_flag == 1);  // 默认开启
+    }
+    auto plain = TcpTransport::Connect(Endpoint{"127.0.0.1", listener->port()},
+                                       std::chrono::milliseconds(1000), &status, false);
+    CHECK_TRUE(plain != nullptr);
+    if (plain != nullptr) {
+        int no_delay_flag = -1;
+        CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(plain->fd(), IPPROTO_TCP,
+                                                       TCP_NODELAY, &no_delay_flag));
+        CHECK_TRUE(no_delay_flag == 0);  // 显式 false 必须关闭 NODELAY
+        plain->Close();
+    }
+
     if (client != nullptr && server_side != nullptr) {
         const char message[] = "a";
         CHECK_TRUE(client->WriteAll(message, 1, &status));
@@ -428,6 +507,7 @@ int main() {
     TestEndpointAndErrors();
     TestDefaultHooks();
     TestClientHandles();
+    TestClientDestructorJoinsReader();
     TestRegistry();
     TestCallContext();
     TestServerSurface();

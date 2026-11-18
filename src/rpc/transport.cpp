@@ -184,7 +184,7 @@ Status SocketErrorStatus(const char* action, int error_number) {
 
 std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
                                                     std::chrono::milliseconds timeout,
-                                                    Status* status) {
+                                                    Status* status, bool no_delay) {
     // step1: 先保证运行时（Windows WSAStartup）——getaddrinfo 依赖它，且它在
     //        CreateSocket 之前被调用，不能指望 CreateSocket 的惰性初始化。
     if (!EnsureSocketRuntime(status)) {
@@ -281,8 +281,10 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
             platform::CloseSocket(fd);
             continue;
         }
-        SetNoDelay(fd);
-        transport = std::unique_ptr<TcpTransport>(new TcpTransport(fd));
+        if (no_delay) {
+            SetNoDelay(fd);
+        }
+        transport = std::unique_ptr<TcpTransport>(new TcpTransport(fd, no_delay));
         break;
     }
     ::freeaddrinfo(results);
@@ -301,8 +303,8 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
     return transport;
 }
 
-TcpTransport::TcpTransport(SocketHandle fd) noexcept : m_fd(fd) {
-    if (IsValidSocket(m_fd)) {
+TcpTransport::TcpTransport(SocketHandle fd, bool no_delay) noexcept : m_fd(fd) {
+    if (no_delay && IsValidSocket(m_fd)) {
         SetNoDelay(m_fd);
     }
 }

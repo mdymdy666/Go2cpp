@@ -219,6 +219,24 @@ void TestStreamDisconnect() {
               rpc::StatusCode::kUnavailable);
 }
 
+// ---------------------------------------------------------------------------
+// D14：SendSerialized(nullptr, size>0) 必须被拒绝，而不是对 nullptr 做指针算术
+// ---------------------------------------------------------------------------
+
+void TestSendSerializedNull(const std::string& address, UserService& service) {
+    Announce("stream: SendSerialized(nullptr, n>0) rejected");
+    rpc::Client client(address);
+    // count < 0 走 UserService::Watch 的 D14 分支（不新增注册方法，避开 12 项宏上限）。
+    auto stream = client.OpenStream("User.Watch", WatchRequest{-1, 0});
+    RPC_CHECK(stream.valid());
+    ChatMessage message;
+    rpc::Status status;
+    RPC_CHECK(stream.Next(&message, &status, std::chrono::milliseconds(2000)));
+    RPC_CHECK_EQ(message.seq, static_cast<std::int32_t>(42));
+    RPC_CHECK(service.null_send_rejected() == 1);
+    RPC_CHECK(stream.Finish(std::chrono::milliseconds(1000)).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -236,6 +254,7 @@ int main() {
     TestStreamCancel(address, service);
     TestStreamBackpressure(address);
     TestMultipleStreams(address);
+    TestSendSerializedNull(address, service);
     TestStreamDisconnect();
     server.Stop();
     return Summary("stream");

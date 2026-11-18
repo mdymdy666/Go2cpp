@@ -32,7 +32,10 @@ class Writer {
     }
 
     void Bytes(const void* data, std::size_t size) {
-        if (size == 0) {
+        if (size == 0 || data == nullptr) {
+            // D14：对 nullptr 做 `bytes + size` 是 UB（UBSan: applying non-zero offset
+            // to null pointer）。公开入口已拒绝 `nullptr && size != 0`，这里是编码层
+            // 的最后一道防御：宁可少写，也不做未定义行为的指针算术。
             return;
         }
         const auto* bytes = static_cast<const std::uint8_t*>(data);

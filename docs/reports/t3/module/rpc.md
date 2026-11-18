@@ -501,8 +501,41 @@ P1 契约破坏/UB、P2 功能缺陷/资源风险、P3 边界/一致性。
 | P2 | 4 | D2（AddConnection/Stop 生命周期）、D4（service 裸指针契约）、D14（`SendSerialized` null UB）、D17（`tcp_no_delay` 死字段） |
 | P3 | 11 | D3、D5、D6、D8、D9、D10、D11、D12、D13、D15、D16 |
 
-> 合计 **17 条**（0 + 2 + 4 + 11）。本轮 `src`/`include` 只读，**全部只记录不修**；
-> 修复建议已给到可落地粒度（改哪个函数、加什么参数/校验）。
+> 合计 **17 条**（0 + 2 + 4 + 11）。首轮 `src`/`include` 只读，只记录不修；
+> 修复建议已给到可落地粒度（改哪个函数、加什么参数/校验）。**本轮（t4-rpcp23）
+> 已对其中 4 条落地修复并补测试 + 变异，逐条处置见 §8.6。**
+
+### 8.6 处置结论表
+
+> 编号说明：§8.1 已被「调用生命周期」占用，本节顺延为 §8.6；内容即任务书要求的
+> 「§8.1 处置结论表」。基准 `feat/isolated @ c1d56d2`（工作区改动未提交），
+> 验证构建目录 `.build-t4-rpcp23`。
+
+| # | 级别 | 处置 | 证据 / 理由 |
+|---|---|---|---|
+| D1 | P1 | **已修** | `~Client`：`Close()` → `Connection::JoinReader(2000ms)`（`m_reader_exited` + cv 等待，超时 detach 并告警，避免不守唤醒契约的 Transport 挂死析构）；`ReaderLoop` 退出路径置位。测试 `test_rpc_api_surface.cpp` 的 `SlowWakeTransport`（Close 后读线程仍活 150 ms）：修复后 `g_active_readers==0`。变异「删 JoinReader 调用」→ `FAIL: g_active_readers.load() == 0`（182 checks / 1 failure）→ 还原绿。 |
+| D2 | P2 | **不修（本轮）** | `AddConnection`/`Stop` 交汇只在 WebSocket 外部线程路径出现，修复要改 `Server` 生命周期锁并为 `ServerConnection::Join` 加自 detach，牵动 Accept 与 WebSocket 两条建链；该竞态需 TSan/压力循环才能稳定复现，本轮无法给出「红/绿」变异证据。列为下一轮专项（建议：`m_lifecycle_mutex` 覆盖 `AddConnection` 全程 + `Join` 判 `get_id()`）。 |
+| D3 | P3 | **不修** | 纯封装泄漏（`detail` 类型暴露到 public 面），无可利用后果；改 private + `friend class ServerConnection` 会动 `server.cpp` 构造点与既有用户代码，收益低于改动面。 |
+| D4 | P2 | **不修** | service 裸指针契约已在 `registry.hpp:520` 与 `server.hpp:174` 注释声明；改 `shared_ptr`/weak 令牌是破坏性 API 变更，需单独评估，当前属文档化契约缺陷而非实现 bug。 |
+| D5 | P3 | **不修** | 不变式成立：`Stop()` 先 join 全部连接线程（`server.cpp:861-866`）再析构 `ServerImpl`，`~ServerImpl` 还有兜底；当前路径无 UAF，仅记录依赖关系。 |
+| D6 | P3 | **不修** | 行为安全（`PendingCall::Wait` 持 `shared_ptr` 保活 + 连接已 Close → `kUnavailable`），是「句柄比 Client 活得久返回错误」的文档语义，无 UB。 |
+| D7 | P1 | **已修** | `Client` 增 `std::atomic<std::int64_t> m_timeout_ms`；`set_timeout` 原子 store，新增 `DefaultTimeout()` 快照，5 个读点（两个 `WaitCall`、`AsyncCall`、`OpenStreamRaw`、`Ping`）全部改 load，`timeout()` 同步改。语义测试 `test_rpc.cpp:242-272`（set_timeout 5 ms → 超时；恢复 5000 ms → 成功）覆盖；变异「`DefaultTimeout` 恒返回 5000 ms」→ 该用例红。并发无撕裂由 `atomic` 保证（x86-64 上 64 位普通读本身不撕裂，故功能测试无法红，变异取语义等价点）。 |
+| D8 | P3 | **不修** | 复查→摘表窗口只影响「已成功响应被报成 kDeadlineExceeded」的错误码归属（响应仍被丢弃、不串线）；合并临界区要重排读线程与等待者的锁序，回归风险高于收益。 |
+| D9 | P3 | **不修** | 「Next 超时 ≠ 取消，流仍可继续读」是设计选择，内存有界（1024 帧 / 16 MiB 后自结束并发 Cancel）；应写进 `docs/modules/rpc.md` 而非改代码。 |
+| D10 | P3 | **不修** | 200 µs 轮询只在多线程同连接等待时浪费 CPU，正确性有超时兜底；改为精确读权队列需额外设计防丢唤醒，收益不足。 |
+| D11 | P3 | **不修** | 注册/Close 窗口最坏让一次调用等满默认 5 s（延迟毛刺，不是挂死）；修复需 `Close` 持 `m_pending_mutex`，与 `FailAll` 存在死锁风险，不值得在本轮引入。 |
+| D12 | P3 | **不修** | 语义正确（先摘表者胜，迟到响应丢弃）、锁序一致、无死锁；仅「建议加注释」，不构成代码缺陷。 |
+| D13 | P3 | **不修** | 分层正确：编码层不做上限，超限由帧层拒绝并让 `Send` 返回 false，错误语义准确；保持现状。 |
+| D14 | P2 | **已修** | `ServerStream::SendSerialized` 入口校验 `data==nullptr && size!=0 → false`；`StreamSenderImpl::SendSerialized` 同样防御；`Writer::Bytes` 对 `nullptr` 直接返回（不再做 `bytes + size` 指针算术）。测试：`UserService::Watch(count<0)` 调 `SendSerialized(nullptr, 8)` 断言被拒、随后仍能正常推 seq=42。变异「删除三处防御」→ 流测试 **SIGSEGV（core dumped）** → 还原绿（1462 checks / 0 failures）。 |
+| D15 | P3 | **不修** | `kMaxMethodBytes=128` 与注册规则 1..64 的差异不构成安全问题（长度有界，超长名必然 NOT_FOUND）；对齐任一侧都要评估线上兼容性，留专项。 |
+| D16 | P3 | **不修** | 解码侧拒绝空方法名会把错误码从 NOT_FOUND 改成 INVALID_ARGUMENT，属对端可见的语义变更，需确认旧客户端兼容后再改。 |
+| D17 | P2 | **已修** | `TcpTransport::Connect(endpoint, timeout, status, bool no_delay = true)`、构造 `TcpTransport(fd, bool no_delay = true)`；`Client` 传 `m_options.tcp_no_delay`；accept 路径恒 `true`（服务端无同名选项）。测试：`getsockopt(TCP_NODELAY)` 默认连接 ==1、`no_delay=false` 连接 ==0。变异「恢复无条件 SetNoDelay」→ `FAIL: no_delay_flag == 0`（182 checks / 1 failure）→ 还原绿。 |
+
+**本轮修复汇总（4 条）**：D1、D7、D14、D17。涉及文件
+`include/go2cpp/rpc/{client,transport}.hpp`、`src/rpc/{client,server,protocol,transport}.cpp`、
+`tests/rpc/{test_rpc_api_surface,test_rpc_stream,rpc_test_support}`；**未提交**（工作区改动）。
+验收：`ctest --test-dir .build-t4-rpcp23 -R rpc --output-on-failure`。
+**不修（13 条）**：D2/D3/D4/D5/D6/D8/D9/D10/D11/D12/D13/D15/D16，理由逐条见上表。
 
 ---
 

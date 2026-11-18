@@ -242,6 +242,10 @@ class StreamSenderImpl final : public StreamSender {
 
     bool SendSerialized(const void* data, std::size_t size) override {
         std::lock_guard<std::mutex> lock(m_mutex);
+        // D14 纵深防御：内部发送器也不接受 `nullptr && size != 0`。
+        if (data == nullptr && size != 0) {
+            return false;
+        }
         if (m_finished) {
             return false;
         }
@@ -875,6 +879,12 @@ void ServerImpl::Stop() {
 // ---------------------------------------------------------------------------
 
 bool ServerStream::SendSerialized(const void* data, std::size_t size) {
+    // D14：`data == nullptr && size > 0` 是调用方错误；必须在这里拦住，否则
+    // `Writer::Bytes` 会做 `nullptr + size` 指针算术（UB，实测 UBSan 报
+    // "applying non-zero offset to null pointer"，Release 下可能直接段错误）。
+    if (data == nullptr && size != 0) {
+        return false;
+    }
     return m_sender != nullptr && m_sender->SendSerialized(data, size);
 }
 
