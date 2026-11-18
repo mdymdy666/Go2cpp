@@ -2731,3 +2731,26 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   「模块化派遣」；第 101 轮起已切回：Windows 兼容按 platform 模块派 1 个 subagent（AGENTS.md 10 节契约、
   每轮「错误 → 修法」写入汇报、Linux 0 error 回归、不 commit），父 agent 只做验收与指名提交。
 - 当前 Windows 状态：构建仍红（只剩 platform 的事件宏问题），126 exe 未跑；Linux 全量回归已全绿（829f536）。
+
+## 大任务 4：MinGW × MSVC 跨编译器对齐（2026-11-18 起）
+
+**工具链**：MSVC 14.44（VS 2022 Community）；MinGW 用 **winlibs GCC 13.2.0**（`D:\mingw64-13\mingw64\bin\g++.exe`，
+x86_64-posix-seh）——旧 `D:\MinGW_win64` 为 g++ 8.1.0，标准库不完整（filesystem/charconv），仅作对照。
+
+**阶段 1（三遍滚动，完成）**：`important_docs/compiler_diff/MinGW_With_MSVC/`
+- 00-OVERVIEW（84fc72b）：16 类差异全景 + 本项目 10 个真实 MinGW 错误表；
+- 01 五库分析（6274c0b + 4b29e95）：Boost.Config（5 层正交）、fmt（能力优先/身份黑名单）、
+  SQLite（平台优先，os_win.c 零编译器分支）、libcurl（curl_setup.h 单头集中）、OpenSSL（仅 2 处 _MSC_VER）；
+  共 **152 个 file:line**；
+- 02-DIFF-MATRIX：§A 宏统计（_MSC_VER 20 / __MINGW32__ 6 / intrin.h 19 / __attribute__ 47 / WSAPoll 76 /
+  pid_t 80）、§B 12 行矩阵、§E 逐文件归类（**145 需迁移 / 21 后端例外 / 86 注释**）、§F 10 步序列、
+  **§G 13 条真实 MinGW 错误归类**（d6e1874）；
+- 03-DECISION（b141f28）：>100 有效差异点 → **强制编译器层**（compiler.hpp 宏集 + 4 类后端例外 + 红线）。
+
+**阶段 2 第 1 遍（完成）**：MinGW GCC 13.2 **全量构建 rc=0、0 error（126 exe）**（2c553a8，13 处修复）：
+ws2_32 从 `if(MSVC)` 移到 `if(WIN32)`（关键）、pollfd 统一 WSAPOLLFD、RotateBits32 改名（winnt.h 宏冲突）、
+BUILD_SHARED_LIBS OFF 对所有 WIN32、io→platform 分层依赖、POSIX 测试守卫 4 处、链接顺序、
+stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[maybe_unused]]；Linux 回归 0 error。
+另修 CMake `if (FALSE) else()` 结构错误（MSVC 曾误走 GNU flags 报 D8021）→ `if (NOT MSVC)`。
+
+**进行中**：阶段 3（MinGW 126 exe 逐个运行）+ 阶段 2 第 2 遍（MSVC 构建回归）。
