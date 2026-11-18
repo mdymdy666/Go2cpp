@@ -170,13 +170,20 @@ Context::Err()  →  Is(err, DeadlineExceededError())  →  模块自己的状�
 
 ### 3.1 实现细节
 
-`Is` 能判断"这个错误是不是超时错误"，靠的是 **`Error::Is` 的默认实现是身份比较**：
+`Is` 能判断"这个错误是不是超时错误"，靠的是 **旧层 `go2cpp::Error::Is` 的默认实现是身份比较**：
 
 ```cpp
   virtual bool Is(const Error& target) const noexcept {
-    return this == &target;      // error.hpp —— Error 的默认实现
+    return this == &target;      // legacy.hpp —— 旧层 Error 的默认实现
   }
 ```
+
+> **注意两套 `Is` 的语义不同**（2026-11-18 修正）：上面这段是旧层
+> `go2cpp::Error`（`include/go2cpp/error/legacy.hpp:92`），按**对象地址**判断
+> “是不是同一条错误”。类型链层 `go2cpp::error::Error`
+> （`include/go2cpp/error/error.hpp:161`）的默认实现是
+> `IsA(target.TypeName())`，判断“是不是某种错误”（沿 `TypeName`/父链匹配）。
+> 本节讨论的超时/取消单例判别用的是旧层，不要把两套混用。
 
 **搭配** `DeadlineExceededError()` 返回**同一个对象**，于是
 `Is(err, DeadlineExceededError())` 实际是在问"**err 是不是就是那个超时单例**"。
@@ -494,7 +501,10 @@ GO2CPP_CHECK(!WalkErrors(joined, ErrorVisitor{}));
 - **`AsMutable<T>()`** —— 高危接口，零覆盖；
 - **`errors_is()` / `errors_as<T>()`** —— 两个 `inline` 小写别名，零覆盖；
 - **`WalkErrors` 的 visitor 抛异常**（只测了 `kStop` 与空 visitor）；
-- `Error::ErrorString()` 别名；`JoinError::Message()` 对空/单元素 cause 的处理。
+- ~~`Error::ErrorString()` 别名~~ —— 2026-11-18 已由
+  `tests/error/test_error_api_coverage.cpp` 覆盖（两层各一组断言）；
+- `JoinError::Message()` 对空/单元素 cause 的处理（已由类型链层测试覆盖，
+  旧层仍无直接断言）。
 
 ---
 
