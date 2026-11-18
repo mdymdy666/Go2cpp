@@ -1694,6 +1694,7 @@ if (GO2CPP_BUILD_TESTS)
         test_error_reflect_slim
         test_escape
         test_integration
+        test_error_paths
         test_json_parser
         test_json_reader
         test_json_scan

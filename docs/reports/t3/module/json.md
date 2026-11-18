@@ -214,3 +214,113 @@ cmake -S examples/minimal/json -B /tmp/minimal-json-t3 -G Ninja \
     -DGO2CPP_SOURCE_DIR="$(pwd)" && cmake --build /tmp/minimal-json-t3 --target minimal_json
 python3 scripts/scan_public_api.py --max 300                             # 2969 / 394
 ```
+
+---
+
+## 8. 代码正确性缺陷清单（补审：Parser 快速路径 / 恢复模式 / 数字溢出）
+
+> **补审基线**：`feat/isolated` @ `489e7e4`（上一版本报告基线 `f1a677b`；实测时工作区 HEAD 已到 `aba36c8`，`git diff 489e7e4..aba36c8 -- src/json include/go2cpp/json tests/json` 为空（json 代码与测试未变），基线成立）。`src/json/**`、`include/go2cpp/json/**` **只读**，下列只记录不修；行号均为当前 `nl -ba` 结果。
+> **静态分析**：`grep -rn 'assert(\|throw ' src/json include/go2cpp/json` → 库内 **0 assert**；`throw` 仅 1 处（`row_view.hpp:42`，见 D6）；其余命中均为 `static_assert` 尺寸契约（`text.hpp:118`、`document.hpp:995-996`、`k_inline_vector.hpp:90`）。
+> **补充测试**：新增 `tests/json/test_error_paths.cpp`（纯 ASCII，**140 checks / 0 failures**，`-O2 -Wall -Wextra -Wpedantic -Werror` 直编），锁住四类错误路径的当前正确行为：`{"a":[1,]}`→`kTrailingComma@8`、`{"a":[1 2]}`→`kUnexpectedChar@8`、`{"a":[]}`→`Size()==0`、`{"a":[[1]]}`→逐层下钻；并含快路径回退交叉用例（`{"a":1,"b":[2,]}`@14、`{"a":1,"b":[[2]]}`）。
+
+### 8.1 缺陷清单（按 P 级）
+
+| # | 区域 | 位置（file:line） | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|---|
+| D1 | 恢复模式（尾逗号） | `parser.hpp:170-181`（`IsRecoverableFailure` 把 `kTrailingComma` 归为**可恢复**）+ `parser.hpp:1779-1786`（`try_recover` 要求 `recovery.active`）+ `parser.hpp:1959`（数组尾逗号失败点） | 尾逗号错误发生在「逗号之后、值之前」，而上一个标量提交时已清除恢复边界（`recovery.active=false`），`try_recover` 直接失败——声明的可恢复错误实际**整篇不可恢复** | `kCollect`/`kSkipValue` 下 `{"a":[1,],"b":2}` 返回 false、`Root()` 空、`ErrorCount()==0`（错误对象被 `Parse` 统一清掉），与 `document.hpp:227-233`「返回 true 的解析也可能带错误」的部分成功契约不符；坏配置/NDJSON 一条尾逗号即丢全部数据 | `kArrayValue`/`kObjectKey` 看到闭合符时若 `recovery.active==false`，合成「缺失值」null 占位并推进父状态；或把 `kTrailingComma`、分隔符态 `kUnexpectedChar` 从可恢复清单移除，并在 `config.hpp:52-66` 明确「仅值内部错误可恢复」 | **P2** |
+| D2 | 恢复模式（缺逗号） | `parser.hpp:1979-1997`（数组 `kArrayAfterValue` 只认 `,`/`]`）+ `parser.hpp:1917-1936`（对象同理） | 与 D1 同根因：缺逗号是「成员/元素之间」的错误，无值边界可跳过 | `{"a":[1 2],"b":3}` 在 `kCollect` 下同样整篇失败（`test_error_paths.cpp` §6 已锁定）；对象形态 `{"a":1 "b":2}` 亦然 | 与 D1 合并修复：分隔符态错误按「丢弃当前成员、在父容器补 null、跳到下一个同步点」处理 | **P2** |
+| D3 | 快速路径 | `parser.hpp:1752-1761`（快路径失败后 `doc.Clear()` + 重建 `Scanner` 从 0 重解析）+ `parser.hpp:2280-2283`（非标量值立即 `return false`） | 快路径对「不支持的形态」无差别回退：已成功写入的标量成员全部丢弃，整段输入重扫 | `{"a":1,…,"z":[1]}` 这类「数组/对象在后」的平铺对象被扫两遍（+O(n) 时间、+1 次池分配）；这也是 `json-vs-simdjson.md` §6.2 中「small 含数组 129.6 ns vs 全标量 45.5 ns」的机制之一（快路径 0 收益 + 重扫） | 快路径遇 `[`/`{` 时保留已提交成员，切到通用状态机的「续接」入口（半开对象）；或先做一次廉价预扫描（是否存在容器值）再决定是否尝试快路径 | **P3** |
+| D4 | 快速路径 / 配置 | `parser.hpp:1747-1751`（`duplicate_key == kFirst` 才尝试快路径） | 非默认重复 key 策略（`kLast`/`kError`）下**所有**平铺对象绕过快路径 | 仅性能：同尺寸纯标量对象从 45.5 ns 退到 129.6 ns（§6.2 同机口径），语义正确 | 快路径内传递 `duplicate_key`（`kLast` 覆盖写、`kError` 报 `kDuplicateKey`），或文档明确「非默认策略无快路径」 | **P3** |
+| D5 | 数字溢出 | `src/json/parser.cpp:414-424`（`StringToDouble` 失败 → `StringToDecimal` 失败 → `kInvalidNumber`）+ `core/decimal.cpp:27-32`（指数 ≤10^6、scale ≤2^20） | 「语法非法」与「数值超出 Decimal 可表示范围」共用 `kInvalidNumber`，调用方无法分支 | `1e999999999` → `kInvalidNumber@0`；而 `1e400` → 成功退化为 Decimal——同类「超出 double」输入两种结局，错误码不解释原因 | 新增 `JsonFailure::kNumberOutOfRange`（`error.hpp:27-41` 枚举 + `JsonFailureName` 2 处），保留 `kInvalidNumber` 给纯语法错误 | **P3** |
+| D6 | 错误处理 / API 一致性 | `include/go2cpp/json/row_view.hpp:42`（`if (index >= m_fields.size()) throw std::out_of_range("RowView::At");`） | 全库唯一 `throw`，与「库不因输入/调用参数终止进程」及 `Value::At` 返回 null 句柄（`value.hpp:112-121`）的风格不一致 | `-fno-exceptions` 工程接入即编译失败；越界语义两套（异常 vs 空句柄），调用方易漏 catch | 改为返回空 `string_view`/null 句柄并加 `Has(index)`；若保留异常，在 `row_view.hpp` 文档 + `docs/` 中显式标注例外 | **P3** |
+| D7 | 内存/索引上限 | `include/go2cpp/json/document.hpp:298-303`（`static_cast<std::uint32_t>(m_node_count++)`） | 节点索引 32 位，`PushNode` 只检查容量不检查 `m_node_count > UINT32_MAX` | >4G 节点（约 64 GB 池 + >10 GB 输入）时索引回绕、节点互相覆盖；默认 `max_input_bytes=0` 不拦，属**理论**不可达但无显式防线 | 加 `kMaxNodes`（如 2^31）并在 `PushNode`/`NodeBegin` 返回失败，或解析入口按 `input.size()` 预估上界后拒绝 | **P3** |
+
+### 8.2 判定与不修理由
+
+- **无 P0/P1**；P2 共 **2 项**（D1/D2，同一根因，应合并修）；P3 共 **5 项**（D3–D7）。均在只读范围，本轮**只记录不修**。
+- **设计取舍，不计缺陷**：
+  1. 快路径失败后 `doc.Clear()` + `error.reset()` + 重建 `Scanner`（`parser.hpp:1755-1760`）是**有意**的——保证「快路径失败不改变对外错误语义」（同一输入由通用状态机给出唯一错误位置），代价是 D3 的双扫；不能简单去掉 `Clear`，否则残留节点会污染 `Document`。
+  2. `1e400`/`1e-400` 退化为 Decimal 是已发布契约（`docs/json-number-contract.md`），不是缺陷——D5 只针对**错误码语义**，不要求改退化策略。
+  3. 深度超限在恢复路径**不可恢复**（`parser.hpp:2030-2036` 直接 `scanner.Fail`，不走 `EXTNED_JSON_FAIL`）是有意防线，非缺陷。
+- **建议优先级**：D1+D2（恢复模式可用性）→ D3（快路径双扫，重做快路径时一并解决）→ D5/D6（错误码/异常契约）→ D4/D7。
+
+---
+
+## 9. public API 100% 覆盖矩阵（补审）
+
+### 9.1 口径与命令
+
+- **扫描**：`python3 scripts/scan_public_api.py --max 5000` → `public_methods=2969 tests_only=394`（与 §4.1 一致）；按 `include/go2cpp/json/` 过滤得 **16 条**候选。
+- **口径修正（相对 §4.1）**：§4.1 的 `--max 300` 会按 tests 引用次数排序后截断输出，漏掉 3 条低词频条目（`owned_offset`/`owned_len`/`MemberCount`）。**16 = 13 + 3，全部来自截断差异，不是新增代码**。
+- **人工校正**：脚本文本是「名字最早出现行」，可能命中注释或字段名。已逐条核对真实声明：`JsonError` → `error.hpp:89`（§4.2 写的 `:98` 是构造函数，修正）、`borrowed` → `core/text.hpp:84`、`Errors` → `document.hpp:233`、`MemberCount` → `document.hpp:210`、`using_heap` → `kstd/k_inline_stack.hpp:133`（`row_view.hpp` 经继承暴露）、`JsonViewResult` → `view.hpp:75`。
+- **测试证据**：`tests/json/*.cpp` 中该方法名的**最早直接命中行**（名字级，非唯一语义覆盖；通用名已人工抽查）。
+
+### 9.2 结果汇总
+
+| 指标 | 数值 | 证据 |
+|---|---|---|
+| json 路径候选 | **16** | `scan_public_api.py --max 5000` |
+| 保留（公共 API/诊断） | **15** | 下表 |
+| 脚本误报 | **1**（`JsonError`） | 生产经 `NewJsonError`（`src/json/parser.cpp:93`）构造 |
+| 删除 | **0** | — |
+| 新增补测 | `tests/json/test_error_paths.cpp`，**140 checks / 0 failures** | 直编 g++ `-O2 -Werror` |
+
+### 9.3 逐 API 矩阵（16 行，`声明 → 测试证据 → 判定`）
+
+| # | 候选 | 声明（file:line） | 测试证据（file:line） | 判定 |
+|---|---|---|---|---|
+| 1 | `using_heap` | `include/go2cpp/json/kstd/k_inline_stack.hpp:133` | `tests/json/test_json_reader.cpp:42` | 保留：诊断接口，断言内联栈未切堆 |
+| 2 | `JsonError` | `include/go2cpp/json/error.hpp:89` | `tests/json/test_deep_nesting.cpp:41` | **保留（脚本词频误报）**：生产由 `NewJsonError`（`src/json/parser.cpp:93`）构造 |
+| 3 | `borrowed` | `include/go2cpp/json/core/text.hpp:84` | `tests/json/test_core_conversion.cpp:11` | 保留：零拷贝视图状态查询 |
+| 4 | `ErrorCount` | `include/go2cpp/json/document.hpp:239` | `tests/json/test_deep_nesting.cpp:349` | 保留：恢复模式错误清单查询 |
+| 5 | `ValueCount` | `include/go2cpp/json/document.hpp:208` | `tests/json/test_deep_nesting.cpp:129` | 保留：节点池规模断言（本轮补测 §3/§4 也用它） |
+| 6 | `JsonViewResult` | `include/go2cpp/json/view.hpp:75` | `tests/json/test_parse_view.cpp:40` | 保留：`ParseJsonView` 返回类型 |
+| 7 | `IsInteger` | `include/go2cpp/json/core/decimal.hpp:130` | `tests/json/test_core_decimal.cpp:108` | 保留：Decimal 规范化访问器 |
+| 8 | `ParsePartial` | `include/go2cpp/json/parser.hpp:1030` | `tests/json/test_json_parser.cpp:1307` | 保留：增量解析公共入口 |
+| 9 | `ParseMany` | `include/go2cpp/json/parser.hpp:1039` | `tests/json/test_json_parser.cpp:1844` | 保留：NDJSON 公共入口 |
+| 10 | `Errors` | `include/go2cpp/json/document.hpp:233` | `tests/json/test_json_parser.cpp:1877` | 保留：错误恢复观测面 |
+| 11 | `IsNegative` | `include/go2cpp/json/core/decimal.hpp:127` | `tests/json/test_core_decimal.cpp:107` | 保留：Decimal 符号访问器 |
+| 12 | `Owned` | `include/go2cpp/json/core/text.hpp:74` | `tests/json/test_core_conversion.cpp:245` | 保留：转义字符串落池构造 |
+| 13 | `ElementCount` | `include/go2cpp/json/document.hpp:212` | `tests/json/test_deep_nesting.cpp:143` | 保留：池统计查询 |
+| 14 | `owned_offset` | `include/go2cpp/json/core/text.hpp:93` | `tests/json/test_core_conversion.cpp:250` | 保留：落池视图偏移诊断 |
+| 15 | `owned_len` | `include/go2cpp/json/core/text.hpp:96` | `tests/json/test_core_conversion.cpp:251` | 保留：落池视图长度诊断 |
+| 16 | `MemberCount` | `include/go2cpp/json/document.hpp:210` | `tests/json/test_deep_nesting.cpp:130` | 保留：成员池统计查询 |
+
+### 9.4 结论
+
+16/16 保留、0 删除、1 条脚本误报；json 路径占全库 `tests_only` 候选 16/394 = **4.1%**，且全部是「诊断/统计/增量解析」类 API，删除会破坏可观测性。**建议（不改脚本）**：`scan_public_api.py` 对 `New<Name>` 构造与注释块做归一化/剔除，可同时消除 `JsonError` 与本次 4 处「命中注释」的噪声。
+
+---
+
+## 10. 安全审计（补审，6 项）
+
+> 基线 `489e7e4`；`src/json`、`include/go2cpp/json` 只读。每条给 `检查点 | 结论 | 证据`。补充测试见 §8 开头（140 checks）。
+
+| # | 检查项 | 检查点 | 结论 | 证据（file:line / 命令） |
+|---|---|---|---|---|
+| S1 | 深度上限 | `max_depth` 默认 1024、0=自动、超限错误、恢复模式能否绕过 | **有界，不爆栈** | `config.hpp:92` 默认 1024；`parser.hpp:1737-1741` 自动值 `min(len/2+1, 65536)`；`parser.hpp:2029-2036` `stack.size() >= max_depth` → `kDepthExceeded`，且恢复路径**不走** `EXTNED_JSON_FAIL`（不可用「跳过」绕过）；解析器为显式帧栈迭代（`parser.hpp:5-12`），原生栈深度与嵌套无关。实测：`max_depth=1` 时 `[[1]]`→`kDepthExceeded@1`、`{}` 接受（`test_error_paths.cpp` §深度用例） |
+| S2 | 长度/尺寸溢出 | `max_input_bytes`、`max_string_bytes`、Decimal 文本上限 | **闸门齐全；默认 0=不限** | `parser.hpp:1732-1734` 入口字节上限；`parser.hpp:476-485`（`FinishString`：原始字节数 `Offset()-token_offset-2`）、`parser.hpp:508-517`（`FinishNumber`）→ `kStringTooLarge`；`core/decimal.cpp:27` `Decimal::Parse` 文本 ≤1 MiB。默认 `max_input_bytes=0`/`max_string_bytes=0`（`config.hpp:100,117`）→ 面向不可信输入必须由调用方显式设限 |
+| S3 | 整数溢出/无符号回绕 | 尾数累加、SWAR 8 字节块、指数累加、节点索引 | **未发现可远程触发回绕**；1 处理论缺口（D7） | `parser.hpp:759-780` 以「十进制位数 <19」代替除法防 `uint64` 溢出；`parser.hpp:786-790` `memcpy` 前判 `cursor+8<=m_end`；`parser.cpp:340-348` 指数 >100000 时 `fast=false` 降级；`src/json/parser.cpp:414-424` 超出 double 后走 Decimal。节点索引 `document.hpp:302` 为 32 位无显式上限（D7，理论） |
+| S4 | 越界/未定义行为 | 游标访问、8 字节块读、UTF-8 校验、对齐/别名 | **未发现 UB** | `parser.hpp:523-528` `AtEnd()/Peek()` 全覆盖（`Peek` 在末尾返回 `'\0'`）；所有 `memcpy` 均先做 `cursor+8<=m_end`；`FinishString` step3 走 `ValidateUtf8`（`parser.hpp:490-499`）；节点池用 placement new + 显式 `m_node_capacity` 检查（`document.hpp:298-303`） |
+| S5 | 资源耗尽（DoS） | 输入规模、超时、容器数量、字符串长度默认值 | **默认不设防（设计选择），需调用方显式配置** | `config.hpp:96` `timeout_ms=0`、`:100` `max_input_bytes=0`、`:117` `max_string_bytes=0`；仅深度默认 1024。文档 §1.2 与 `docs/json-number-contract.md` 已写明「GB 级防护需显式开启」。建议在 `config.hpp` 注释中把「不可信输入请设 max_input_bytes + timeout_ms」提到字段旁 |
+| S6 | 错误处理 / 信息泄露 | 异常、断言、错误文本内容 | **0 assert；1 处 `throw`（D6）；错误文本无输入片段** | `grep -rn 'assert(\|throw ' src/json include/go2cpp/json` → 0 assert、1 throw（`row_view.hpp:42`）；失败统一 `scanner.Fail(...)` 返回 false；`JsonError::Message()`（`error.hpp:107-115`）只含原因 + offset/line/column，**不拼接输入内容** → 无数据泄露；正常路径无资源泄漏（`Document` 值语义、`Scanner` 无所有权） |
+
+### 10.1 安全结论
+
+- **无 P0/P1 安全问题**：深度/长度/数字三条主防线都在，未发现可远程触发的越界、回绕或断言崩溃；错误文本不泄露输入。
+- **需要修**（按风险）：D1+D2（恢复模式丢整篇，可用性问题，会被「坏输入即丢数据」放大）→ D7（节点索引理论回绕，加一行上限即可）→ D6（唯一 `throw`，影响 `-fno-exceptions` 接入）。
+- **必须文档化的默认值**：`max_input_bytes=0`/`timeout_ms=0`/`max_string_bytes=0` 意味着默认配置对不可信输入**不设资源上限**；库的定位是「严格语法 + 调用方负责资源上限」，与 Go 标准库一致，但应在 README/`config.hpp` 字段旁醒目提示。
+- **本轮未做**：未跑 ASan/UBSan（`src` 只读 + 限时）；未对四类错误路径做 fuzz 长跑；未实测 4G 节点回绕（需 64 GB 内存）。
+
+### 10.2 新增测试复现命令（不依赖 cmake 注册）
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude \
+    tests/json/test_error_paths.cpp src/json/*.cpp src/json/core/*.cpp \
+    src/error/legacy.cpp src/reflect/type.cpp -o /tmp/test_error_paths -pthread
+/tmp/test_error_paths        # ALL TESTS PASSED (140 checks)
+
+# 变异（改错 2 处尾逗号 offset 期望 8→9）：2 checks 失败、退出码非 0；还原后 140 全过
+# 既有 19 个 ctest 不受影响：ctest --test-dir .build-t3-json -R 'go2cpp_json_' → 19/19 Passed
+```
