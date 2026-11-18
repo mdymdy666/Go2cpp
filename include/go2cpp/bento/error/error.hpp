@@ -187,6 +187,27 @@ class WrappedError : public Error {
     /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
+    /// @brief 追加一个内层错误（挂到链尾）。
+    bool AddError(ErrorPtr cause) override {
+        if (!cause) {
+            return false;
+        }
+        ErrorPtr* slot = &m_cause;
+        for (std::size_t depth = 0; depth < 256; ++depth) {
+            if (!*slot) {
+                *slot = std::move(cause);
+                return true;
+            }
+            auto* wrapped = dynamic_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+            if (wrapped == nullptr) {
+                *slot = std::make_shared<WrappedError>(std::string(), std::move(*slot));
+                wrapped = static_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+            }
+            slot = &wrapped->m_cause;
+        }
+        return false;
+    }
+
  private:
     std::string m_message;
     ErrorPtr m_cause;
@@ -215,6 +236,15 @@ class JoinError : public Error {
     bool IsWrapping() const noexcept override { return true; }
     /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
+
+    /// @brief 追加一个原因（多原因聚合）。
+    bool AddError(ErrorPtr cause) override {
+        if (!cause) {
+            return false;
+        }
+        m_causes.push_back(std::move(cause));
+        return true;
+    }
 
  private:
     std::vector<ErrorPtr> m_causes;

@@ -62,6 +62,17 @@ int main() {
         Check(plain->Message() == "plain", "base message unchanged");
     }
 
+
+    // 6) JoinError（Code 同为 kWrappedError）也支持 AddError 追加原因。
+    {
+        auto join = std::make_shared<go2cpp::error::JoinError>(
+            std::vector<go2cpp::error::ErrorPtr>{Wrap("first", nullptr)});
+        Check(join->Message() == "first", "join initial message");
+        Check(join->AddError(Wrap("second", nullptr)), "join append");
+        Check(join->Message() == "first\nsecond", "join message with newline");
+        Check(!join->AddError(nullptr), "join AddError(nullptr) == false");
+    }
+
     std::printf("[wrapped-add-error] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

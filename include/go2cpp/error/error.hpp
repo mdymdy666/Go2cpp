@@ -1020,6 +1020,15 @@ class JoinError final : public Error {
     /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
+    /// @brief 追加一个原因（多原因聚合；返回 false 表示 cause 为空）。
+    bool AddError(ErrorPtr cause) override {
+        if (!cause) {
+            return false;
+        }
+        m_causes.push_back(std::move(cause));
+        return true;
+    }
+
  private:
     std::vector<ErrorPtr> m_causes; ///< 全部非空原因。
 };

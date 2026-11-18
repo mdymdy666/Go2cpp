@@ -88,6 +88,12 @@ class Error {
   virtual std::shared_ptr<const Error> Unwrap() const { return {}; }
   /** @brief 返回全部直接原因，JoinError 可包含多个。 */
   virtual std::vector<std::shared_ptr<const Error>> UnwrapAll() const;
+
+  /** @brief 追加一个内层错误；基类默认空实现（无链结构，不改变状态）。 */
+  virtual bool AddError(std::shared_ptr<const Error> cause) {
+    (void)cause;
+    return false;
+  }
   // 自定义错误可以重写此函数，实现 Go 的 Is 判断。
   /** @brief 判断当前错误是否匹配目标错误。 */
   virtual bool Is(const Error& target) const noexcept {
@@ -170,6 +176,27 @@ class WrappedError final : public Error {
   /** @brief 返回被包装的直接原因。 */
   ErrorPtr Unwrap() const override { return m_cause; }
 
+  /** @brief 追加一个内层错误（挂到链尾）。 */
+  bool AddError(ErrorPtr cause) override {
+    if (!cause) {
+      return false;
+    }
+    ErrorPtr* slot = &m_cause;
+    for (std::size_t depth = 0; depth < 256; ++depth) {
+      if (!*slot) {
+        *slot = std::move(cause);
+        return true;
+      }
+      auto* wrapped = dynamic_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+      if (wrapped == nullptr) {
+        *slot = std::make_shared<WrappedError>(std::string(), std::move(*slot));
+        wrapped = static_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+      }
+      slot = &wrapped->m_cause;
+    }
+    return false;
+  }
+
  private:
   std::string m_message; ///< 当前层描述；构造时设置，Message() 展平链时读取
   ErrorPtr m_cause;      ///< 被包装的直接原因；构造时设置，Unwrap()/析构读取
@@ -196,6 +223,14 @@ class JoinError final : public Error {
   std::string Message() const override;
   /** @brief 返回全部被聚合原因。 */
   std::vector<ErrorPtr> UnwrapAll() const override { return m_causes; }
+  /** @brief 追加一个原因（多原因聚合）。 */
+  bool AddError(ErrorPtr cause) override {
+    if (!cause) {
+      return false;
+    }
+    m_causes.push_back(std::move(cause));
+    return true;
+  }
 
  private:
   std::vector<ErrorPtr> m_causes; ///< 全部非空原因；构造时过滤并保存，UnwrapAll()/Message()/析构读取
