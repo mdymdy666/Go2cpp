@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | 1 | app | `module/app.md` | ✅ 已完成 | 应用层流框架（默认 OFF） |
 | 2 | bento | `module/bento.md` | ✅ 已完成 | UDP 传输（默认 OFF） |
-| 3 | bufio | `module/bufio.md` | ⬜ 待做 | 缓冲 IO |
+| 3 | bufio | `module/bufio.md` | ✅ 已完成 | 缓冲 IO |
 | 4 | compress | `module/compress.md` | ⬜ 待做 | gzip/CRC |
 | 5 | concurrency | `module/concurrency.md` | ✅ 已完成 | channel/fiber/scheduler/sync/timer |
 | 6 | config | `module/config.md` | ✅ 已完成 | 配置 |
