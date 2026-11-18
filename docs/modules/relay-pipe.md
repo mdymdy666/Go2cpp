@@ -26,11 +26,13 @@
 
 | 路径 | 内容 | 规模 |
 |---|---|---|
-| `include/go2cpp/relay/relay_pipe.hpp` | `Stream`、`PipeConfig`、`PipeStats`、`ErrTimeout()`、`RelayPipe` | 244 行 |
-| `src/relay/relay_pipe.cpp` | 有界队列、双方向读/写线程、deadline 看门狗、统计与取消 | 850 行 |
+| `include/go2cpp/relay/relay_pipe.hpp` | `Stream`、`PipeConfig`、`PipeStats`、`ErrTimeout()`、`RelayPipe` | 287 行 |
+| `src/relay/relay_pipe.cpp` | 有界队列、双方向读/写线程、deadline 看门狗、统计与取消 | 988 行 |
+| `include/go2cpp/relay/splice_pipe.hpp` | `SpliceConfig`、`SpliceStats`、`SplicePipe`（socket 零拷贝 splice） | 149 行 |
+| `src/relay/splice_pipe.cpp` | `splice(2)` 双向泵、fallback 判定、统计 | 499 行 |
 | `tests/relay/test_relay_pipe.cpp` | 8 组行为/随机/压测（自带 main） | 587 行 |
 | `tests/relay/relay_test_support.hpp` | 内存 `TestStream`、确定性模式、`AsyncRun` | 334 行 |
-| `cmake/Go2CppRelayPipe.cmake` | `go2cpp_relay_pipe` 库 + `relay_pipe` ctest 接入 | 73 行 |
+| `cmake/Go2CppRelayPipe.cmake` | `go2cpp_relay_pipe` 库（含 splice_pipe）+ `relay_pipe` ctest 接入 | 74 行 |
 
 构建入口：顶层 `CMakeLists.txt` 在 `Go2CppModules.cmake` 之后直接 include
 `cmake/Go2CppRelayPipe.cmake`，创建独立的 `go2cpp_relay_pipe` 目标；Hub/Lease
@@ -43,7 +45,7 @@
 
 ## 3. API 表
 
-### 3.1 `Stream`（`relay_pipe.hpp:136`）
+### 3.1 `Stream`（`relay_pipe.hpp:149`）
 
 ```cpp
 class Stream : public streams::Reader, public streams::Writer, public streams::Closer {
@@ -70,6 +72,7 @@ socket、TLS、内存管道、测试桩。
 | `copy_buf` | 32768 | 单次 Read 缓冲，也是单个 chunk 上限 |
 | `queue_cap` | 262144 | 队列容量（按字节），满则背压 |
 | `write_timeout` | 30000 ms | 单 chunk 写 deadline + 队列持续满预算 |
+| `direct` | false | 直通模式：每方向一条泵线程、不建队列/写线程；`GO2CPP_RELAY_DIRECT=1` 可在未显式置位时打开 |
 
 归一化：`copy_buf==0 → 32 KiB`，`queue_cap==0 → 256 KiB`，
 `write_timeout<=0 → 30 s`；`queue_cap < copy_buf` 时提升到 `copy_buf`。
@@ -251,13 +254,13 @@ if (!pipe.Run(ctx, &err)) {
 ```bash
 # 构建（WSL 树）
 cd /UserData/CodexWorkSpace/Go2cpp
-cmake --build .build-bento-wsl --target go2cpp_relay_pipe_test -j8
+cmake --build .build-p204 --target go2cpp_relay_pipe_test -j8
 
 # 直接运行
-./.build-bento-wsl/go2cpp_relay_pipe_test
+./.build-p204/go2cpp_relay_pipe_test
 
 # ctest（标签 relay）
-ctest --test-dir .build-bento-wsl -R '^relay_pipe$' --output-on-failure
+ctest --test-dir .build-p204 -R '^relay_pipe$' --output-on-failure
 ```
 
 测试是独立的 `main`，失败返回 1 并打印 `文件:行号`；不并入 `go2cpp_tests`。
@@ -311,7 +314,7 @@ ASan/TSan 另做了一次独立构建验证（2026-11-01）：
 ```bash
 g++ -std=c++17 -O1 -g -fsanitize=address -Iinclude -Itests/relay \
     tests/relay/test_relay_pipe.cpp src/relay/relay_pipe.cpp \
-    -L.build-bento-wsl -lgo2cpp_context -lgo2cpp_error -lgo2cpp_hash \
+    -L.build-p204 -lgo2cpp_context -lgo2cpp_error -lgo2cpp_hash \
     -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_log -pthread -o /tmp/relay_pipe_asan
 ASAN_OPTIONS=detect_leaks=0 /tmp/relay_pipe_asan     # 全过
 # TSan 版本同理加 -fsanitize=thread，用 setarch --addr-no-randomize 运行，全过
@@ -366,9 +369,9 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/relay_pipe_asan     # 全过
 
 - 新增 `include/go2cpp/relay/relay_pipe.hpp`、`src/relay/relay_pipe.cpp`；
 - 有界字节队列 + 持续满慢 peer 判定 + 写 deadline 看门狗 + 每方向独立失败；
-- 8 组测试：1e7/1e8 byte-exact、慢 peer、写超时、4 管道并发、40 轮随机、取消、API 边界；
+- 8 组测试：1e7/1e8 byte-exact、慢 peer、写超时、4 管道并发、40 轮随机、取消、API 边界；另有 `tests/relay/test_relay_review.cpp`（SplicePipe/零拷贝复核，当前未注册进 ctest）；
 - CMake：独立目标 `go2cpp_relay_pipe` 与 `relay_pipe` ctest（Hub/Lease 另用
   `go2cpp_relay`，互不覆盖）；
 - 实测：低负载 1e7 双向 47–50 ms、1e8 双向 446–577 ms；load≈10 时
   1e7 135 ms、1e8 960 ms；RSS 6.2–6.8 MiB；ASan/TSan 独立构建全过；
-- 已知限制见 §9，未提交（多 agent 共享工作树）。
+- 已知限制见 §9；relay 代码已在 `feat/isolated` 提交（审查基线 `2e28b3e`）。

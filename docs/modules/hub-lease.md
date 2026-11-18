@@ -5,10 +5,11 @@
 > `include/go2cpp/relay/lease.hpp`（210 行）、`src/relay/lease.cpp`（278 行）。
 > 测试：`tests/relay/test_hub.cpp`、`test_lease.cpp`、`test_lease_90s.cpp`、
 > `test_lease_clockjump.cpp`、`test_heartbeat.cpp`、`test_relay_scenarios.cpp`、
-> `bench_relay.cpp`；共享辅助 `relay_test_util.hpp`、`fake_clock_jump.cpp`。
+> `test_relay_review.cpp`（SplicePipe/零拷贝复核，未注册 ctest）；共享辅助
+> `relay_test_util.hpp`、`fake_clock_jump.cpp`。
 > 构建：`cmake/Go2CppRelay.cmake`（聚合入口）→ `cmake/Go2CppRelayHubLease.cmake`
 > （目标 `go2cpp_relay`，别名 `go2cpp::relay`；ctest 标签 `relay` / `relay;long` / `relay;tsan`）。
-> 状态：**现行**（2026-11-01，未提交）。
+> 状态：**现行**（2026-11-01 初版；审查基线 `2e28b3e` 已提交）。
 
 ## 1. 概述与定位
 
@@ -199,7 +200,7 @@ public:
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-cmake --build .build-bento-wsl \
+cmake --build .build-p204 \
   --target go2cpp_relay_hub_test go2cpp_relay_lease_test \
            go2cpp_relay_heartbeat_test go2cpp_relay_scenarios_test \
            go2cpp_relay_lease_90s_test go2cpp_relay_lease_clockjump_test \
@@ -214,8 +215,8 @@ cmake --build .build-bento-wsl \
 ### 5.2 用例与结果（WSL2，12 vCPU，Release -O3）
 
 ```bash
-ctest --test-dir .build-bento-wsl -L relay          # 全部（含 90s 慢用例）
-ctest --test-dir .build-bento-wsl -L relay -LE long # 跳过 90s
+ctest --test-dir .build-p204 -L relay          # 全部（含 90s 慢用例）
+ctest --test-dir .build-p204 -L relay -LE long # 跳过 90s
 ```
 
 | ctest 名 | 内容 | 实测 |
@@ -286,9 +287,10 @@ REQ-005 明确要求两者分离。
 1. **每对象一个线程**：10⁴ 级以上租约应换中心定时器（时间轮/最小堆），接口不变；
 2. **Hub 单锁**：读多写少场景（广播）仍要串行复制快照；若将来成为热点，
    先考虑分片/RCU 快照，而不是把锁换细；
-3. **没有并入安装/导出集合**：按本次边界「不改现有 cmake 集合」，`go2cpp_relay`
-   未加入 `GO2CPP_MODULE_TARGETS`，`install(EXPORT)` 暂不含 relay 头与库；
-   需要发布时把它加进该列表并补 `Go2CppInstall.cmake` 的导出；
+3. **安装集合不对称**：`go2cpp_relay` 仍未加入 `GO2CPP_MODULE_TARGETS`；
+   而 `go2cpp_relay_pipe` 已加入（`cmake/Go2CppRelayPipe.cmake:55-58`，并链入
+   `go2cpp_runtime`），因此 `install(EXPORT)` 含 RelayPipe/SplicePipe 但不含 Hub/Lease/Heartbeat。
+   需要发布时把 `go2cpp_relay` 加进该列表并补 `Go2CppInstall.cmake` 的导出；
 4. **Hub 不感知连接状态**：已关闭的连接仍可登记/查询；调用方负责不这么用；
 5. **`CloseKey` 忽略 `Close()` 错误**：需要错误统计时在实现方记账；
 6. **Heartbeat 重启**：死亡后需先 `Stop()` 再 `Start()`，重复 `Start` 是空操作。
