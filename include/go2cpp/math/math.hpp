@@ -26,6 +26,14 @@
  *   语义对照来源：`third_party/go1.23.0.src.tar.gz` 内的 `go/src/math/`
  *   （Go 1.23.0，BSD-3-Clause），**独立实现，未复制上游代码**。
  *
+ *   **P2 性能修复（2026-11-18）**：上表里「直接委托 libm」的 26 个一元/二元函数，
+ *   以及 `Max`/`Min`/`Abs`/`IsNaN`/`IsInf`/`Signbit`/`Copysign`/`NaN`/`Ldexp` 的实现，
+ *   已全部从 `src/math/math.cpp` 移入本头文件并标 `inline`。原因：`go2cpp_math` 默认
+ *   构建为共享库，应用侧调用无法跨 DSO 内联，实测 `Sqrt`/`Log`/`Exp` 慢 1.05–1.40×、
+ *   `Max`/`Min` 慢 1.7×（同体 inline 参照，见 `tests/math/test_math.cpp` 的
+ *   `[math][bench2]` 段）；移到头文件后由调用方 TU 直接内联。`src/math/math.cpp`
+ *   现在只剩有独立特殊值逻辑的 `Modf`/`Frexp`。
+ *
  * @note **与 Go 的已知差异（可接受）**：
  *       - 超越函数的**末位**可能与 Go 的纯 Go 实现差 1 ULP；本模块保证与**系统 libm**
  *         一致，随机对拍实测最大 0 ULP（见 `tests/math/test_math.cpp`）。Go 也不保证
@@ -66,7 +74,8 @@
  * ## 阅读建议
  *
  * 先读 @details 里「哪些直接委托 libm、哪些必须自己写」的清单，理解 `Max`/`Min` 的
- * 判断顺序与 `Modf` 对 `±Inf` 的修正；再到 `src/math/math.cpp` 看实现。位级转换
+ * 判断顺序与 `Modf` 对 `±Inf` 的修正；这些实现（除 `Modf`/`Frexp` 外）都已经
+ * inline 在本头文件末尾，`src/math/math.cpp` 只剩 `Modf`/`Frexp`。位级转换
  * （`Float64bits` 等）建议先看 `std::memcpy` 那段注释，理解为什么不能用 `union`。
  *
  * ## 边界与陷阱
@@ -80,6 +89,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -393,5 +403,148 @@ FrexpResult Frexp(double f) noexcept;
 
 /// 对应 `math.Ldexp`：返回 `frac * 2^exp`；溢出为 `±Inf`，下溢为 `±0`。
 double Ldexp(double frac, int exp) noexcept;
+
+// ============================================================================
+// 内联实现（P2 性能修复）
+//
+// 下面这些函数此前定义在 `src/math/math.cpp`，经 `libgo2cpp_math.so` 导出。
+// 对共享库构建，应用侧调用必须经 PLT 且无法内联；实现本身只是 libm 的一行
+// 转发，根本没有需要保护的状态，因此把定义放到头文件里标 `inline`：
+//   - 调用方 TU 直接内联，消除 PLT/call 边界（实测 Sqrt 1.3–1.4×、Max 1.7×）；
+//   - 仍然只有一份定义（inline 语义允许每个 TU 一份，链接器合并）；
+//   - `Modf`/`Frexp` 因为含独立特殊值分支，保留在 `src/math/math.cpp`。
+//
+// 配置：`-O3` 下 GCC/Clang 会把这里的转发函数内联到调用点；Debug（-O0）下
+// 它们仍可调用，只是没有内联收益。基准见 `tests/math/test_math.cpp`
+// `[math][bench2]`（`Max`/`Min` 对同体 inline 参照，`Sqrt`/`Exp`/`Log` 对 libm）。
+// ============================================================================
+
+/// @copydoc NaN()
+inline double NaN() noexcept { return std::numeric_limits<double>::quiet_NaN(); }
+
+/// @copydoc IsNaN(double)
+inline bool IsNaN(double x) noexcept { return x != x; }
+
+/// @copydoc IsInf(double, int)
+inline bool IsInf(double x, int sign) noexcept {
+    if (!std::isinf(x)) {
+        return false;
+    }
+    if (sign > 0) {
+        return x > 0.0;
+    }
+    if (sign < 0) {
+        return x < 0.0;
+    }
+    return true;
+}
+
+/// @copydoc Signbit(double)
+inline bool Signbit(double x) noexcept { return std::signbit(x); }
+
+/// @copydoc Copysign(double, double)
+inline double Copysign(double x, double y) noexcept { return std::copysign(x, y); }
+
+/// @copydoc Abs(double)
+inline double Abs(double x) noexcept { return std::fabs(x); }
+
+/**
+ * @brief 对应 `math.Max`（inline 版，判断顺序与 Go 完全一致）。
+ * @details 先 `+Inf`、再 NaN、最后 `±0`，最后常规比较。顺序是语义的一部分：
+ *          `Max(+Inf, NaN) = +Inf`、`Max(x, NaN) = NaN`、`Max(+0, -0) = +0`。
+ *          不能替换成 `std::max`（它对 `Max(+Inf, NaN)` 返回 NaN）。
+ */
+inline double Max(double x, double y) noexcept {
+    // step1: +Inf 优先于 NaN。
+    if ((std::isinf(x) && x > 0.0) || (std::isinf(y) && y > 0.0)) {
+        return Inf(1);
+    }
+    // step2: 已排除 +Inf，任一 NaN 都返回 NaN。
+    if (std::isnan(x) || std::isnan(y)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    // step3: ±0 的取舍 —— 只要有一个是 +0 就返回 +0；两个 -0 才返回 -0。
+    if (x == 0.0 && x == y) {
+        return std::signbit(x) ? y : x;
+    }
+    // step4: 常规比较。
+    return x > y ? x : y;
+}
+
+/**
+ * @brief 对应 `math.Min`（inline 版，与 `Max` 对称）。
+ * @details 先 `-Inf`、再 NaN、最后 `±0`；`Min(-Inf, NaN) = -Inf`、
+ *          `Min(x, NaN) = NaN`、`Min(-0, +0) = -0`。不能替换成 `std::min`。
+ */
+inline double Min(double x, double y) noexcept {
+    // step1: -Inf 优先于 NaN。
+    if ((std::isinf(x) && x < 0.0) || (std::isinf(y) && y < 0.0)) {
+        return Inf(-1);
+    }
+    // step2: 任一 NaN 都返回 NaN。
+    if (std::isnan(x) || std::isnan(y)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    // step3: 只要有一个是 -0 就返回 -0；两个 +0 才返回 +0。
+    if (x == 0.0 && x == y) {
+        return std::signbit(x) ? x : y;
+    }
+    // step4: 常规比较。
+    return x < y ? x : y;
+}
+
+/// @copydoc Floor(double)
+inline double Floor(double x) noexcept { return std::floor(x); }
+/// @copydoc Ceil(double)
+inline double Ceil(double x) noexcept { return std::ceil(x); }
+/// @copydoc Round(double)
+inline double Round(double x) noexcept { return std::round(x); }
+/// @copydoc Trunc(double)
+inline double Trunc(double x) noexcept { return std::trunc(x); }
+/// @copydoc Mod(double, double)
+inline double Mod(double x, double y) noexcept { return std::fmod(x, y); }
+/// @copydoc Pow(double, double)
+inline double Pow(double x, double y) noexcept { return std::pow(x, y); }
+/// @copydoc Sqrt(double)
+inline double Sqrt(double x) noexcept { return std::sqrt(x); }
+/// @copydoc Cbrt(double)
+inline double Cbrt(double x) noexcept { return std::cbrt(x); }
+/// @copydoc Hypot(double, double)
+inline double Hypot(double x, double y) noexcept { return std::hypot(x, y); }
+
+/// @copydoc Exp(double)
+inline double Exp(double x) noexcept { return std::exp(x); }
+/// @copydoc Exp2(double)
+inline double Exp2(double x) noexcept { return std::exp2(x); }
+/// @copydoc Log(double)
+inline double Log(double x) noexcept { return std::log(x); }
+/// @copydoc Log2(double)
+inline double Log2(double x) noexcept { return std::log2(x); }
+/// @copydoc Log10(double)
+inline double Log10(double x) noexcept { return std::log10(x); }
+
+/// @copydoc Sin(double)
+inline double Sin(double x) noexcept { return std::sin(x); }
+/// @copydoc Cos(double)
+inline double Cos(double x) noexcept { return std::cos(x); }
+/// @copydoc Tan(double)
+inline double Tan(double x) noexcept { return std::tan(x); }
+/// @copydoc Asin(double)
+inline double Asin(double x) noexcept { return std::asin(x); }
+/// @copydoc Acos(double)
+inline double Acos(double x) noexcept { return std::acos(x); }
+/// @copydoc Atan(double)
+inline double Atan(double x) noexcept { return std::atan(x); }
+/// @copydoc Atan2(double, double)
+inline double Atan2(double y, double x) noexcept { return std::atan2(y, x); }
+/// @copydoc Sinh(double)
+inline double Sinh(double x) noexcept { return std::sinh(x); }
+/// @copydoc Cosh(double)
+inline double Cosh(double x) noexcept { return std::cosh(x); }
+/// @copydoc Tanh(double)
+inline double Tanh(double x) noexcept { return std::tanh(x); }
+
+/// @copydoc Ldexp(double, int)
+inline double Ldexp(double frac, int exp) noexcept { return std::ldexp(frac, exp); }
 
 }  // namespace go2cpp::math

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <random>
 #include <vector>
@@ -908,12 +909,252 @@ void BenchmarkUnary(const char* name, Fn fn, double low, double high,
     }
 }
 
+/**
+ * @brief 「直接调用」微基准的测量结果：5 轮中位 ns/op + 轮间 CV。
+ *
+ * @details 与 `BenchmarkUnary` 的分工：
+ *          - `BenchmarkUnary` 收的是**函数指针**，调用点必然是一次间接调用，
+ *            测的是「跨库调用的绝对吞吐」，与实现是否 inline 无关；
+ *          - 本结构由 `BenchmarkDirect` 产出：可调用对象以模板参数（lambda）传入，
+ *            调用点可以直接内联头文件里的 `go2cpp::math` 实现，因此能测出
+ *            「out-of-line 转发 → 头文件 inline」的收益。
+ *          两者互补：前者保留历史基线，后者用于 P2 修复的前后对比与门禁。
+ */
+/**
+ * @brief 单调时钟秒数；Linux 下取**本线程 CPU 时间**而不是墙钟。
+ *
+ * @details 本任务跑在多个 agent 并行的环境里（实测 `load average` 6+，有 5 个
+ *          cc1plus 同时在编译），墙钟会把「被调度器抢走的时间」算进基准，导致
+ *          同一实现不同轮次差 3 倍（CV 30%+）。`CLOCK_THREAD_CPUTIME_ID` 只统计
+ *          本线程真正在 CPU 上执行的时间，从而把并行构建的干扰排除在测量之外；
+ *          频率/超线程竞争仍会影响结果，所以仍取多轮中位并留 20% 门禁余量。
+ *          非 Linux 平台回退到 steady_clock（项目另一构建目标是 Windows）。
+ */
+double NowSeconds() noexcept {
+#if defined(__linux__)
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+#else
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+#endif
+}
+
+struct BenchmarkSample final {
+    double median_ns;   ///< 5 轮中位，单位 ns/op。
+    double cv_percent;  ///< 轮间标准差 / 均值（百分比）。
+};
+
+/**
+ * @brief 对二元可调用对象做 5 轮直接调用微基准。
+ *
+ * @details 每轮独立计时；输入数组预先随机生成（长度必须是 2 的幂，循环内用
+ *          掩码取下标，避免取模开销）。`sink` 声明为 volatile，防止整轮
+ *          浮点累加被优化器删除。结果取中位数（抗偶发调度抖动），CV 用于
+ *          判断本轮测量是否可信。测量不绑核（WSL2 内无 CAP_PERFMON/无法
+ *          设置 SCHED_FIFO），所以门禁阈值留了 2 倍以上余量。
+ */
+template <typename Fn>
+BenchmarkSample BenchmarkDirect(const std::vector<double>& lhs, const std::vector<double>& rhs,
+                                std::size_t iterations, int rounds, Fn fn) {
+    std::vector<double> samples;
+    samples.reserve(static_cast<std::size_t>(rounds));
+    volatile double sink = 0.0;
+    for (int round = 0; round < rounds; ++round) {
+        // 4 条独立累加链：如果只用一个 acc，每次加法（约 4 cycle 延迟）会串行
+        // 依赖上一次迭代，把 fn 的调用开销完全藏在延迟里（实测 Max 与 fmax
+        // 都被压成 2.7ns，比值恒为 1.0，测不出 out-of-line 回归）。拆成 4 条链后
+        // 每条链 4 次迭代才命中一次依赖，吞吐由 fn 本身决定。
+        double acc0 = 0.0;
+        double acc1 = 0.0;
+        double acc2 = 0.0;
+        double acc3 = 0.0;
+        const std::size_t mask = lhs.size() - 1;
+        const double start = NowSeconds();
+        for (std::size_t i = 0; i < iterations; i += 4) {
+            const std::size_t index = i & mask;
+            acc0 += fn(lhs[index], rhs[index]);
+            acc1 += fn(lhs[(index + 1) & mask], rhs[(index + 1) & mask]);
+            acc2 += fn(lhs[(index + 2) & mask], rhs[(index + 2) & mask]);
+            acc3 += fn(lhs[(index + 3) & mask], rhs[(index + 3) & mask]);
+        }
+        const double stop = NowSeconds();
+        sink = sink + acc0 + acc1 + acc2 + acc3;
+        const double seconds = stop - start;
+        samples.push_back(seconds / static_cast<double>(iterations) * 1e9);
+    }
+    std::sort(samples.begin(), samples.end());
+    const double median = samples[samples.size() / 2];
+    double mean = 0.0;
+    for (double sample : samples) {
+        mean += sample;
+    }
+    mean /= static_cast<double>(samples.size());
+    double variance = 0.0;
+    for (double sample : samples) {
+        variance += (sample - mean) * (sample - mean);
+    }
+    variance /= static_cast<double>(samples.size());
+    const double cv = mean > 0.0 ? std::sqrt(variance) / mean * 100.0 : 100.0;
+    return BenchmarkSample{median, cv};
+}
+
+/// 打印 `ours` 相对 `reference` 的比值并返回该比值（两边都必须是正数）。
+double ReportBenchmarkPair(const char* name, const BenchmarkSample& ours,
+                           const BenchmarkSample& reference) {
+    const double ratio = reference.median_ns > 0.0 ? ours.median_ns / reference.median_ns : 0.0;
+    std::printf("[math][bench2] %-4s ours=%6.3f ns/op (CV %.1f%%)  ref=%6.3f ns/op (CV %.1f%%)  "
+                "ratio=%.2fx\n",
+                name, ours.median_ns, ours.cv_percent, reference.median_ns, reference.cv_percent,
+                ratio);
+    if (!(ours.median_ns > 0.0) || !(reference.median_ns > 0.0)) {
+        std::fprintf(stderr, "[math] FAILED: invalid micro benchmark measurement for %s\n", name);
+        ++g_failures;
+    }
+    return ratio;
+}
+
+/**
+ * @brief 与 `math.hpp` 实现逐行相同的「本地 inline 参照」。
+ *
+ * @details 基准里拿 `m::Max` 和它比，而不是只和 `std::fmax` 比：两者语义相同、
+ *          代码相同，唯一差别是**调用边界**——参照函数在测试 TU 内必然被内联，
+ *          `m::Max` 修复前是跨 DSO 的 out-of-line 调用。比值因此只反映
+ *          「是否 inline」，不会被 libm 实现差异或 fmax 自身是否内联污染。
+ *          NaN/Inf 用 local 构造而非 `m::NaN()`，避免参照函数自己引入 PLT 调用。
+ */
+inline double InlineReferenceMax(double x, double y) noexcept {
+    if ((std::isinf(x) && x > 0.0) || (std::isinf(y) && y > 0.0)) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (std::isnan(x) || std::isnan(y)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (x == 0.0 && x == y) {
+        return std::signbit(x) ? y : x;
+    }
+    return x > y ? x : y;
+}
+
+/// `Min` 的本地 inline 参照，语义与 `math.hpp` 完全一致。
+inline double InlineReferenceMin(double x, double y) noexcept {
+    if ((std::isinf(x) && x < 0.0) || (std::isinf(y) && y < 0.0)) {
+        return -std::numeric_limits<double>::infinity();
+    }
+    if (std::isnan(x) || std::isnan(y)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (x == 0.0 && x == y) {
+        return std::signbit(x) ? x : y;
+    }
+    return x < y ? x : y;
+}
+
+/// `Sqrt` 的本地 inline 参照（同样一层 `std::sqrt` 转发）。
+inline double InlineReferenceSqrt(double x) noexcept { return std::sqrt(x); }
+
 void RunBenchmarks() {
     std::printf("[math][bench] 压测：每项 1000 万次，输入预先随机生成（4096 个），"
                 "累加结果防止优化器删除\n");
     BenchmarkUnary("sqrt", m::Sqrt, 0.25, 4.0, 10000000);
     BenchmarkUnary("exp", m::Exp, -5.0, 5.0, 10000000);
     BenchmarkUnary("log", m::Log, 0.001, 1000.0, 10000000);
+
+    // 头文件 inline 的前后对比基准：同一组输入分别喂给 go2cpp 实现与系统 libm。
+    // 输入取有限随机值（不掺 NaN/Inf），两边的快路径都成立，比值只反映调用边界
+    // 与实现本身的差异；Max/Min 的顺序语义由功能测试覆盖，不靠基准判语义。
+    constexpr std::size_t kMicroInputs = 4096;
+    constexpr std::size_t kMicroIterations = 4000000;
+    constexpr int kMicroRounds = 7;
+    std::vector<double> first(kMicroInputs);
+    std::vector<double> second(kMicroInputs);
+    std::mt19937_64 rng(0x5EED1234ULL);
+    std::uniform_real_distribution<double> distribution(-1000.0, 1000.0);
+    for (std::size_t i = 0; i < kMicroInputs; ++i) {
+        first[i] = distribution(rng);
+        second[i] = distribution(rng);
+    }
+    std::printf("[math][bench2] 直接调用微基准：%zu 次/轮，%d 轮取中位，"
+                "参照系统 libm（fmax/fmin/sqrt/exp/log）\n",
+                kMicroIterations, kMicroRounds);
+
+    const double max_ratio =
+        ReportBenchmarkPair("Max",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Max(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return std::fmax(x, y); }));
+    const double min_ratio =
+        ReportBenchmarkPair("Min",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Min(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return std::fmin(x, y); }));
+    const double sqrt_ratio =
+        ReportBenchmarkPair("Sqrt",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return m::Sqrt(x); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return std::sqrt(x); }));
+    const double exp_ratio =
+        ReportBenchmarkPair("Exp",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return m::Exp(x); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return std::exp(x); }));
+    const double log_ratio =
+        ReportBenchmarkPair("Log",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return m::Log(x); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return std::log(x); }));
+
+    // 同体 inline 参照对比：只反映调用边界（out-of-line/PLT vs 内联）。
+    const double max_inline_ratio =
+        ReportBenchmarkPair("Max/ref",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Max(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) {
+                                                return InlineReferenceMax(x, y);
+                                            }));
+    const double min_inline_ratio =
+        ReportBenchmarkPair("Min/ref",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Min(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) {
+                                                return InlineReferenceMin(x, y);
+                                            }));
+    const double sqrt_inline_ratio =
+        ReportBenchmarkPair("Sqrt/ref",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) { return m::Sqrt(x); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double) {
+                                                return InlineReferenceSqrt(x);
+                                            }));
+
+    // 门禁（P2 修复的验收线）：
+    // - Max/Min：报告 §1 记录的 7.5ns 是更早的「5 次 PLT」版本；当前源码已改用
+    //   内建 isinf，实测 out-of-line 仍约 1.25–1.38×（2.3 vs 1.85 ns）。移到头文件
+    //   inline 后应回到 ≈1.0×。阈值 1.20× 用**同体参照**判定，只盯调用边界，
+    //   避免把 fmax 自身实现差异算进来；WSL2 无绑核，故留 20% 余量。
+    // - Sqrt 修复前 1.28–1.50×，阈值同为 1.20×。
+    // - Exp/Log 的 PLT 占比小（Exp 1.01–1.09×），只保留 1.5× 健全性上限并记录数字。
+    Check(max_inline_ratio > 0.0 && max_inline_ratio <= 1.20,
+          "Max inline: ns/op <= 1.20x of same-body inline reference（旧 out-of-line 约 1.25x+）");
+    Check(min_inline_ratio > 0.0 && min_inline_ratio <= 1.20,
+          "Min inline: ns/op <= 1.20x of same-body inline reference（旧 out-of-line 约 1.25x+）");
+    Check(sqrt_inline_ratio > 0.0 && sqrt_inline_ratio <= 1.20,
+          "Sqrt inline: ns/op <= 1.20x of same-body inline reference（旧 out-of-line 约 1.3x+）");
+    Check(max_ratio > 0.0 && max_ratio <= 2.5, "Max vs std::fmax: ns/op <= 2.5x");
+    Check(min_ratio > 0.0 && min_ratio <= 2.5, "Min vs std::fmin: ns/op <= 2.5x");
+    Check(sqrt_ratio > 0.0 && sqrt_ratio <= 1.5, "Sqrt vs std::sqrt: ns/op <= 1.5x");
+    Check(exp_ratio > 0.0 && exp_ratio <= 1.5, "Exp vs std::exp: ns/op <= 1.5x");
+    Check(log_ratio > 0.0 && log_ratio <= 1.5, "Log vs std::log: ns/op <= 1.5x");
 }
 
 }  // namespace

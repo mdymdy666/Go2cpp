@@ -262,16 +262,28 @@ void RunSequenceChecks() {
     }
     Check(uint32_ok, "Uint32 == uint32(Int63 >> 31)");
 
+    // P3 修复：Go 的 Int() 按 int 宽度分派——64 位平台等价 Int63，32 位平台
+    // 等价 Int31。测试按同一平台分支构造期望序列，保证 32 位构建也能通过。
     r::Rand int_left(42);
     r::Rand int_right(42);
     bool int_ok = true;
+    bool int_range_ok = true;
     for (int i = 0; i < 100000; ++i) {
-        if (int_left.Int() != int_right.Int63()) {
+#if defined(INTPTR_MAX) && INTPTR_MAX == INT32_MAX
+        const std::int64_t expected_int = int_right.Int31();
+#else
+        const std::int64_t expected_int = int_right.Int63();
+#endif
+        const std::int64_t actual_int = int_left.Int();
+        if (actual_int != expected_int || actual_int < 0 ||
+            actual_int > static_cast<std::int64_t>(std::numeric_limits<std::intptr_t>::max())) {
             int_ok = false;
+            int_range_ok = false;
             break;
         }
     }
-    Check(int_ok, "Int() == Int63()");
+    Check(int_ok, "Int() == Int63() on 64-bit / Int31() on 32-bit（Go int 宽度）");
+    Check(int_range_ok, "Int() in [0, MaxIntptr]");
 
     r::Rand uint64_left(42);
     r::Rand uint64_right(42);
@@ -670,6 +682,19 @@ void RunSpanChecks() {
         sum += value;
     }
     Check(sum == 9 + 3, "span iterator sum");
+
+    // P3 修复：nullptr + 非零长度必须在构造期被拒绝（Release 也生效）。
+    bool rejected_null_nonempty = false;
+    try {
+        r::ByteSpan invalid(nullptr, 4);
+        (void)invalid;
+    } catch (const std::invalid_argument&) {
+        rejected_null_nonempty = true;
+    }
+    Check(rejected_null_nonempty, "span(nullptr, 4) throws std::invalid_argument");
+    r::ByteSpan null_empty(nullptr, 0);
+    Check(null_empty.empty() && null_empty.data() == nullptr,
+          "span(nullptr, 0) is valid empty view");
 }
 
 void RunGlobalChecks() {

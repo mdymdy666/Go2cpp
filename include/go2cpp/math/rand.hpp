@@ -102,6 +102,7 @@
 #pragma once
 
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -125,7 +126,10 @@ using byte = std::uint8_t;
  *
  * ## 不变量
  *
- * - `m_data` 要么为空、要么指向至少 `m_size` 个可写元素；本类不校验，责任在构造方。
+ * - `m_data` 要么为空、要么指向至少 `m_size` 个可写元素。构造时检查
+ *   `data != nullptr || size == 0`（**Release 也生效**，违反抛 `std::invalid_argument`）；
+ *   `operator[]` 的 `index < size()` 在 Debug 构建 `assert`，Release 下断言消失但仍是
+ *   调用方必须满足的文档契约（与 `std::span::operator[]` 的边界一致）。
  * - `m_size == 0` 时 `begin() == end()`，`Read` 不消耗随机数。
  * - 不延长底层容器的生命周期：容器析构后继续使用本视图是悬垂访问。
  */
@@ -140,8 +144,20 @@ public:
 
     constexpr span() noexcept = default;
 
-    constexpr span(pointer data, std::size_t size) noexcept
-        : m_data(data), m_size(size) {}
+    /**
+     * @brief 从指针 + 长度构造。
+     * @pre `data != nullptr` 或 `size == 0`。
+     * @throws std::invalid_argument 当 `data == nullptr && size != 0`。
+     * @details 该检查是**运行期**的，Release（NDEBUG）同样生效：C++17 `std::span`
+     *          的契约也要求「空视图才允许空指针」，这里把它显式化，避免
+     *          `Read(span(nullptr, n))` 直到 `operator[]` 才产生 UB。
+     *          构造频率远低于逐字节访问，多一次分支可接受。
+     */
+    constexpr span(pointer data, std::size_t size) : m_data(data), m_size(size) {
+        if (data == nullptr && size != 0) {
+            throw std::invalid_argument("go2cpp::rand::span: null data with non-zero size");
+        }
+    }
 
     template <std::size_t N>
     constexpr span(T (&array)[N]) noexcept : m_data(array), m_size(N) {}
@@ -160,8 +176,16 @@ public:
     constexpr std::size_t size() const noexcept { return m_size; }
     /// @brief 返回是否为空。
     constexpr bool empty() const noexcept { return m_size == 0; }
-    /// @brief operator[] 的 const 重载；语义同上。
+    /**
+     * @brief 访问第 `index` 个元素（可写；span 是视图，const span 也允许写）。
+     * @pre `index < size()`。
+     * @details Debug（未定义 `NDEBUG`）下 `assert` 立即暴露越界；Release 下断言
+     *          消失，但 `index < size()` 仍是文档契约，越界即 UB。选择不在热路径
+     *          `Read` 的逐字节访问里加 release 检查，是为了保持 `Read` 的吞吐
+     *          （与 `std::span::operator[]` 的取舍一致）。
+     */
     constexpr reference operator[](std::size_t index) const noexcept {
+        assert(index < m_size);
         return m_data[index];
     }
     /// @brief 返回起始迭代器。
@@ -220,7 +244,13 @@ public:
     /// 对应 `Rand.Int31`：非负 31 位整数（`int32(Int63() >> 32)`）。
     std::int32_t Int31() noexcept;
 
-    /// 对应 `Rand.Int`：非负 `int`（在 64 位平台上等价于 `Int63`）。
+    /**
+     * @brief 对应 `Rand.Int`：非负 `int`。
+     * @details 与 Go 的**平台语义**对齐：`sizeof(intptr_t) == 8` 时等价于
+     *          `Int63()`（返回 `[0, 2^63)`）；32 位平台等价于 `Int31()`
+     *          （返回 `[0, 2^31)`，对应 Go 的 32 位 `int`）。返回值统一声明为
+     *          `std::int64_t`，32 位平台上值域仍落在非负 `int32` 内。
+     */
     std::int64_t Int() noexcept;
 
     /**
@@ -318,7 +348,7 @@ std::uint32_t Uint32();
 std::int64_t Int63();
 /// 对应全局 `rand.Int31()`。
 std::int32_t Int31();
-/// 对应全局 `rand.Int()`。
+/// 对应全局 `rand.Int()`（平台语义同 `Rand::Int`：64 位 `Int63`，32 位 `Int31`）。
 std::int64_t Int();
 /// 对应全局 `rand.Int63n(n)`；`n <= 0` 抛 `std::invalid_argument`。
 std::int64_t Int63n(std::int64_t n);

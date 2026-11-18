@@ -174,8 +174,14 @@ std::int32_t Rand::Int31() noexcept {
 }
 
 std::int64_t Rand::Int() noexcept {
-    // Go 的 Int() 在 64 位平台上就是 Int63()（int 宽度 == 64）。
+    // 与 Go 的 int 宽度对齐（P3 修复）：64 位平台 int 是 64 位 → Int63；
+    // 32 位平台 int 是 32 位 → Int31（值域 [0, 2^31)）。返回值统一用 int64_t，
+    // 让调用方拿到的类型稳定，同时 32 位平台上的语义不再与 Go 偏离。
+#if defined(INTPTR_MAX) && INTPTR_MAX == INT32_MAX
+    return Int31();
+#else
     return Int63();
+#endif
 }
 
 /**
