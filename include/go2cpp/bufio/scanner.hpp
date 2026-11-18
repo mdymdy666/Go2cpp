@@ -259,6 +259,13 @@ public:
                         // token 指向缓冲区内部：直接把视图交给调用方（零拷贝）。
                         m_token = result.token;
                         m_start += result.advance;
+                        // Go 的 Err() 只暴露「第一个非 EOF 错误」：最后一个
+                        // token 常与 EOF 同轮到达（Read 一次返回 data+EOF，
+                        // 或 atEOF 时切出末段），此时 Scan() 为真但 Err()
+                        // 必须为空，否则调用方会把正常结束误判成流故障。
+                        if (go2cpp::Is(m_err, streams::IoEof())) {
+                            m_err = {};
+                        }
                         return true;
                     }
                 }
@@ -296,7 +303,9 @@ public:
     /// 当前 token 的零拷贝视图（Go 的 `Scanner.Bytes`）；下次 `Scan` 后失效。
     ByteSpan Bytes() const noexcept { return m_token; }
 
-    /// 终止原因；正常结束为空。
+    /// 终止原因；正常结束为空。EOF 属于正常结束，会被吸收（Scan() 为真期间
+    /// 也返回空）；非 EOF 的真实错误一旦发生即可见，与 Go 的 `Err()` 只暴露
+    /// 「第一个非 EOF 错误」一致。
     const ErrorPtr& Err() const noexcept { return m_err; }
 
     /**
@@ -341,13 +350,16 @@ private:
 
     /**
      * @brief 压缩窗口并读入更多数据；必要时扩容。
-     * @return false 表示「无法再前进」——`ErrTooLong` 已置入 `Err()`。
+     * @return false 表示「无法再前进」——`ErrTooLong`，或 Reader 违约导致的
+     *         `IoErrShortWrite`，已置入 `Err()`。
      *
      * ## 步骤
      * step1. 把 `[m_start, m_end)` 的未切分数据搬到缓冲头部，游标归零；
      * step2. 窗口占满缓冲时翻倍扩容，夹到 `m_max_token_size`；无法再扩 →
      *        `ErrTooLong()`；
-     * step3. 读入剩余空间；有数据先入窗口，错误记住、留待本轮以 atEOF 再切；
+     * step3. 读入剩余空间；`count > 请求长度` 视为 Reader 违约
+     *        （`IoErrShortWrite`，与 `Writer::ReadFrom` 一致）；有数据先入窗口，
+     *        错误记住、留待本轮以 atEOF 再切；
      * step4. 0 字节无错误读累计到 100 次 → `IoErrNoProgress()`。
      */
     bool ReadMore() {
@@ -383,8 +395,16 @@ private:
         // step3: 一次底层读；数据先入窗口，错误延后交付
         const streams::ReadResult result = m_source->Read(
             reinterpret_cast<char*>(m_buffer.data() + m_end), room);
+        // 校验 Reader 契约：n 不能超过本次请求。若信任超出的 n，窗口会把
+        // 根本没被写入的字节当成数据（或按 room 静默截断），token 边界错位
+        // 却没有任何诊断；与 Writer::ReadFrom（writer.hpp:441）同一策略，
+        // 统一按短写失败处理。
+        if (result.count > room) {
+            SetErr(streams::IoErrShortWrite());
+            return false;
+        }
         if (result.count > 0) {
-            m_end += std::min(result.count, room);
+            m_end += result.count;  // 已校验 count <= room
             m_empty_reads = 0;
             // 数据与错误同时返回时，错误先记住；本轮循环会以 atEOF=true 再切一次。
             if (result.error) {

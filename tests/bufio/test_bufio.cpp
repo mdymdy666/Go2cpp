@@ -2032,6 +2032,177 @@ void TestScannerBufferFinalToken() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 11. Scanner P1 回归：Err() 正常结束为 nil / 底层谎报 count 显式报错
+// ---------------------------------------------------------------------------
+
+/// 最后一次 Read 同时返回数据与 EOF（Go 文件常见的 {n, io.EOF} 形态）。
+struct DataAndEofSource {
+    std::string data;
+    bool sent{false};
+
+    explicit DataAndEofSource(std::string text) : data(std::move(text)) {}
+
+    streams::ReadResult Read(char* buffer, std::size_t size) {
+        if (sent) {
+            return streams::ReadResult{0, streams::IoEof()};
+        }
+        sent = true;
+        const std::size_t take = std::min(size, data.size());
+        std::memcpy(buffer, data.data(), take);
+        return streams::ReadResult{take, streams::IoEof()};
+    }
+};
+
+/// 首次 Read 谎报 count = 请求长度 + 1、只写入 data 的违约 Reader。
+/// 修复前 Scanner 会信任前 room 字节，把未写入的零字节当成 token 交付。
+struct OneShotOverreportingSource {
+    std::string data;
+    std::uint64_t calls{0};
+
+    explicit OneShotOverreportingSource(std::string text)
+        : data(std::move(text)) {}
+
+    streams::ReadResult Read(char* buffer, std::size_t size) {
+        ++calls;
+        if (calls > 1) {
+            return streams::ReadResult{0, streams::IoEof()};
+        }
+        const std::size_t take = std::min(size, data.size());
+        std::memcpy(buffer, data.data(), take);
+        return streams::ReadResult{size + 1, {}};
+    }
+};
+
+/**
+ * @brief Scanner 错误语义 P1 回归。
+ * @details 覆盖空输入 / 单行有无尾换行 / 多行有无尾换行 / data+EOF 同一次
+ *          Read / 超长 token / 底层 count > 请求长度 / count == 请求长度边界。
+ *          所有 `Scan() == true` 的时刻都要求 `Err() == nullptr`；`Scan()`
+ *          为假时只有真实错误才非空（EOF 永远不外泄）。
+ */
+void TestScannerErrSemanticsAndOverreport() {
+    Announce("Scanner P1：Err() 正常结束为 nil + 底层谎报 count 显式报错");
+
+    // 1. 空输入：立即结束，Err() 为空。
+    {
+        MemorySource source("");
+        Scanner<MemorySource> scanner(source);
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 2. 单行带尾换行。
+    {
+        MemorySource source("only-line\n");
+        Scanner<MemorySource> scanner(source);
+        while (scanner.Scan()) {
+            CHECK(scanner.Err() == nullptr);
+        }
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 3. 单行无尾换行：末 token 与 EOF 同轮到达，最容易暴露 Err() 残留 EOF。
+    {
+        MemorySource source("no-newline");
+        Scanner<MemorySource> scanner(source);
+        CHECK(scanner.Scan());
+        CHECK(scanner.Text() == "no-newline");
+        CHECK(scanner.Err() == nullptr);  // P1：Scan() 为真时不得有 EOF
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 4. 多行无尾换行：逐 token 检查 Err()，最后一个 token 也必须为 nil。
+    {
+        MemorySource source("a\nbb\nccc");
+        Scanner<MemorySource> scanner(source);
+        std::vector<std::string> tokens;
+        while (scanner.Scan()) {
+            CHECK(scanner.Err() == nullptr);
+            tokens.push_back(scanner.Text());
+        }
+        CHECK(tokens.size() == 3);
+        if (tokens.size() == 3) {
+            CHECK(tokens[0] == "a");
+            CHECK(tokens[1] == "bb");
+            CHECK(tokens[2] == "ccc");
+        }
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 5. 多行带尾换行。
+    {
+        MemorySource source("a\nbb\nccc\n");
+        Scanner<MemorySource> scanner(source);
+        std::size_t count = 0;
+        while (scanner.Scan()) {
+            ++count;
+            CHECK(scanner.Err() == nullptr);
+        }
+        CHECK(count == 3);
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 6. 「数据 + EOF 同一次 Read」：ReadMore 先记错误再交给 SplitFunc，
+    //    是 Err() 残留 EOF 的另一条来源。
+    {
+        DataAndEofSource source("last\ntoken");
+        Scanner<DataAndEofSource> scanner(source);
+        CHECK(scanner.Scan());
+        CHECK(scanner.Text() == "last");
+        CHECK(scanner.Err() == nullptr);
+        CHECK(scanner.Scan());
+        CHECK(scanner.Text() == "token");
+        CHECK(scanner.Err() == nullptr);
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+    }
+
+    // 7. 超长 token：ErrTooLong 必须非空，且不能被误报成 EOF。
+    {
+        const std::string line(200, 'k');
+        MemorySource source(line);
+        Scanner<MemorySource> scanner(source, 16, 64);
+        CHECK(!scanner.Scan());
+        CHECK(Is(scanner.Err(), ErrTooLong()));
+        CHECK(!IsEof(scanner.Err()));
+        CHECK(!scanner.Scan());
+        CHECK(Is(scanner.Err(), ErrTooLong()));
+    }
+
+    // 8. 底层谎报 count > 请求长度：必须显式报错，不得静默截断/伪造 token。
+    //    修复前 m_end += min(count, room) 会接受前 room 字节，本用例第一次
+    //    Scan() 就会返回 true（token 为 "a"）且 Err() 为空。
+    {
+        OneShotOverreportingSource source("a\n");
+        Scanner<OneShotOverreportingSource> scanner(source);
+        CHECK(!scanner.Scan());
+        CHECK(Is(scanner.Err(), streams::IoErrShortWrite()));
+        CHECK(!IsEof(scanner.Err()));
+        CHECK(scanner.Text().empty());
+        CHECK(!scanner.Scan());
+        CHECK(Is(scanner.Err(), streams::IoErrShortWrite()));
+        CHECK(source.calls == 1);  // 违约当轮即终止，不再继续读
+    }
+
+    // 9. 边界：count == room 是合法满读，不能被新校验误拒。
+    {
+        const std::string exact(go2cpp::bufio::kDefaultBufferSize - 1, 'e');
+        MemorySource source(exact + "\n");
+        Scanner<MemorySource> scanner(source);
+        CHECK(scanner.Scan());
+        CHECK(scanner.Text() == exact);
+        CHECK(scanner.Err() == nullptr);
+        CHECK(!scanner.Scan());
+        CHECK(scanner.Err() == nullptr);
+    }
+}
+
+
 }  // namespace
 
 int main() {
@@ -2052,6 +2223,7 @@ int main() {
     TestReaderRune();
     TestWriterReadFromReset();
     TestScannerBufferFinalToken();
+    TestScannerErrSemanticsAndOverreport();
 
     RandomReadLine();
     RandomRead();
