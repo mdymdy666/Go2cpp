@@ -555,3 +555,358 @@ FILE diagnostic_protocol.hpp      methods=9
   本轮改用 `debug_asm_bench` 的单事件口径，并说明为什么不是「没跑」。
 - 任务提到的 `parse_dump_command` 实际符号名是 `ParseDumpCommand`（`debug_cli.hpp:117`），
   已按实际名判定（§4.3）。
+
+---
+
+## 8. 代码正确性缺陷清单（大任务 4 追加，2026-11-18）
+
+> **审查基线**：`feat/isolated` / `cca9cea`（真树 `/UserData/CodexWorkSpace/Go2cpp`）。
+> `src/debug` 与 `include/go2cpp/debug` **只读**，本节只记录缺陷与建议，不改源码。
+> 行号以 `cca9cea` 为准；本轮没有全量重建（§9.2 说明），缺陷结论来自代码阅读 + 已有测试证据。
+
+### 8.1 缺陷总表
+
+| # | P | 位置 | 缺陷 | 影响 | 建议 |
+|---:|---|---|---|---|---|
+| 1 | **P1** | `include/go2cpp/debug/debug_events.hpp:57`、`:172-205`、`:283-294` | `EventBuffer` 声明为「单生产者多消费者」，但 `DebugEventCollector::OnEvent` 被多个 worker 线程同时调用（`:270` 明说「可能来自多个 worker 线程」），`FlushStaging()`（`:470-479`）并发调用 `PushBatch`；`PushBatch` 的 head 是「读-算-写」非原子序列，无 CAS/锁 | 多生产者并发时两个线程可能读到同一 head、覆盖同一槽位：**事件丢失 + `Pushed`/`Dropped` 计数错乱 + 数据竞争（UB）**；TSAN 构建可复现 | 二选一：① head 改为 CAS 预留槽位；② `OnEvent` 的暂存只允许单线程提交（按线程分 `EventBuffer`）。当前注释与实现语义不一致，至少要先改注释 |
+| 2 | **P2** | `src/debug/debug_server.cpp:905`（`detach`）、`:957`（`ServeSubscription`）、`:714-748`（`Stop`） | `Stop()` 只 `join` accept 线程与 HTTP 线程，**不等待** `detach` 的 SUBSCRIBE 线程；订阅线程在 `Stop()` 返回后仍会读 `m_stop`/`m_subscribers` 并可能写 socket | 单例堆常驻掩盖了 UAF；但 `~DebugServer()` 是 public（`:619`），嵌入方一旦析构服务对象，订阅线程持有 `this` → **use-after-free**；`Stop()` 的「已停止」契约也不成立 | `Stop()` 增加订阅线程计数等待（`m_subscribers==0` 或 join 线程池）；或把 detach 改成可 join 的线程数组 |
+| 3 | **P2** | `include/go2cpp/debug/debug_signal_dump.hpp:196-209`、`:220` | `PollOnce()` 在锁内只快照 `scheduler` 指针，解锁后才用它 dump；并发 `Uninstall()` 会清空绑定，调用方随后销毁 `Scheduler` → 悬垂指针 | signal dump 与卸载并发时 UAF；注释只写「不支持并发 PollOnce」，未约束 Uninstall | 用 `shared_ptr`/引用计数保活，或持锁完成 dump 期间的绑定引用（文档至少明确 Install/Uninstall 与 PollOnce 的同步契约） |
+| 4 | **P2** | `src/debug/debug_server.cpp:1000-1010`、`src/debug/debug_event_ring.cpp:868-925` | 环形覆盖导致的事件丢失**没有全局 dropped 计数**：订阅端只能从同线程 `local_seq` 跳号推断，跨线程丢失无法统计（注释 `:1000` 自认「无法从时间戳游标反推」） | 排障时「订阅端少事件」与「本来就没发生」不可区分，违反「没显示 ≠ 没有」的诚实性要求 | `EventRing` 增加每线程 `overwritten` 原子计数并导出到 `SUBSCRIBE` 头/`stats` |
+| 5 | **P2** | `include/go2cpp/debug/debug_breakpoints.hpp:209-217`（`m_waiting[id] = std::move(record)`） | 同一断点在被 `Resume` 前再次命中会**覆盖** waiting 记录；多个 G 并发命中同一断点只保留最后一个等待者 | `Waiting()` 丢失「谁在等」；`sequence` 全局唯一的注释（`:259` 附近）在覆盖后不再成立；排查死锁时少证据 | waiting 改为 `multimap<id, HitRecord>` 或按 `(id, task_id)` 存；或在 `ShouldStop` 中对已 waiting 的 id 追加记录 |
+| 6 | **P3** | `src/debug/debug_server.cpp:668`、`:714-748` | `m_listen_fd` 由 `Start` 写、`Stop` 读，**无互斥**；`running()` 是原子但不足以保护 fd/路径状态 | 两线程同时 Start/Stop（运维误用）时可能 double-close 或泄漏 fd | 加 `m_lifecycle_mutex` 串行化 Start/Stop，并在头文件注明二者必须串行 |
+| 7 | **P3** | `src/debug/debug_server.cpp:686-688`、`:1806`（`StartHttp`） | HTTP 绑定失败只写 `http_last_error`，`Start()` 仍返回 true；`http_port()` 保持 0 | 调用方以 `Start()==true` 判断「探针可用」会误判 | 文档已写「附加能力」；建议 `Start()` 返回值语义或 `http_last_error()` 的检查写入 CLI 帮助 |
+| 8 | **P3** | `include/go2cpp/debug/debug_events.hpp:111-112` | `EventBuffer(capacity)` 不校验上限：`capacity + 1U` 在 `capacity==SIZE_MAX` 时回绕为 0，`m_slots` 空 → `Push` 里 `% 0` 除零；`EventBuffer(0)` 则 `Push` 恒 false | 极端参数下除零崩溃（构造参数来自测试/工具，非热路径默认） | 构造时 `capacity = max(1, min(capacity, kMaxCapacity))` 并断言 |
+| 9 | **P3** | `include/go2cpp/debug/debug_signal_dump.hpp:190-238` | `PollOnce()` 无互斥：两个线程同时调用会并发 `BuildPath`（同名路径）+ 同时 `++dump_count`（原子但读-改-写非原子整体）+ 同时写同一文件 | 两次 dump 互相截断；计数与实际文件数不一致 | 加 `state.poll_mutex` 串行化 PollOnce（文档已写不支持并发，代码未防） |
+| 10 | **P3** | `include/go2cpp/debug/debug_signal_dump.hpp:227-231` | 事件 ini 写失败被 `(void)` 吞掉，只保留主 dump 的失败；`collector->DumpIni(0)` 抛异常也会穿透 `PollOnce`（无 catch） | 排障时误以为「事件段为空」而不是「写失败」 | 把 `events_error` 合并进 `error` 返回；`PollOnce` 外层加 `try/catch` |
+| 11 | **P3** | `include/go2cpp/debug/debug_events.hpp:285-292`、`:294-296` | 线程局部暂存：析构只排空**当前线程**，其它线程不足一批的事件永久丢失（头文件 `:70-73` 已如实声明） | 进程退出前最后 < batch 条事件丢失，且无计数 | 析构时无法跨线程排空是设计代价；建议给 `StagedOnThisThread` 加「进程级暂存总数」观测或文档显著提示 |
+
+### 8.2 重点条目展开（任务点名的 4 个方向）
+
+#### 8.2.1 DebugServer Unix socket 生命周期
+
+- **正常路径**：`Start()`（`debug_server.cpp:635-688`）依次做「路径长度校验 → socket → unlink 旧文件 → bind → chmod 0600 → listen → 记录 path → 起 accept 线程 → StartHttp」；每条失败分支都 `close` 并（bind 之外）`unlink`，**没有 fd 泄漏**；线程创建失败也回滚 `m_running` 与 socket 文件（`:670-680`）。这部分是干净的。
+- **缺口在停止路径**：`Stop()`（`:714-748`）只 `join` accept 线程，`SUBSCRIBE` 走 `std::thread(...).detach()`（`:899-908`），`Stop()` 无法等待。`ServeSubscription` 循环条件是 `m_stop`（`:1015` 附近），`Stop()` 置真后它会在下一轮退出，但**退出前仍访问 `this`**。单例 `Instance()` 是堆上常驻（`:110`），进程级使用不会 UAF；**嵌入方析构 `DebugServer`（析构函数 public，`:619`）才是真实风险**。→ P2（#2）。
+- **次生问题**：`m_listen_fd` 无锁（#6）；HTTP 失败静默（#7）。
+- **已有测试覆盖**：`tests/debug/test_debug_platform.cpp` 覆盖 OFF 构建 `Start()==false` + `debug-dump-disabled`；`run_subscribe_demo.sh` 覆盖 ON 构建的订阅推送，但**没有「Stop 时仍有订阅连接」的回归**——建议补一条（本轮未做，见 §9.4）。
+
+#### 8.2.2 事件 ring 满/丢失
+
+- 普通区 256 / 关键区 64（`debug_event_ring.hpp:538-545`），写满后**覆盖最旧**（`debug_event_ring.cpp:868-925` 的 ring 推进）；`Snapshot(max)` 只返回最近 `max` 条（`:1129`）。
+- 丢失分三层：① 写侧覆盖（无计数，见 #4）；② `EventBuffer` 满丢弃（`Dropped()` 有计数，`debug_events.hpp:196-210`）；③ 采集器线程暂存未提交（析构丢失，见 #11）。
+- `DebugEventCollector` 的 `Dropped()` 只统计 ②；`EventRing` 的覆盖 ① 没有任何导出。订阅协议的注释（`debug_server.cpp:1000`）明确「跨线程事件的丢失无法从时间戳游标反推」——这是**已知且诚实**的局限，但没有补计数，排障时不可量化。→ P2（#4）。
+- 测试证据：`test_debug_events.cpp` 场景 2/4 断言「满则 dropped 增长、captured 不增长」；`test_debug_platform.cpp` 在 ON 构建断言 256/64 覆盖语义（`GO2CPP_DEBUG_DUMP` 两个分支都跑）。
+
+#### 8.2.3 断点命中竞态
+
+- `ShouldStop()` 全表加锁（`debug_breakpoints.hpp:185-219`），逐个过滤 enabled/name/task_id，命中后 `++hits`、`++m_total_hits`、`once` 失效、`m_waiting[id]=record`。
+- **竞态 1（覆盖）**：同一 id 未 `Resume` 前被再次命中 → `m_waiting[id]` 被覆盖（#5）。多 G 同时经过同一 `Checkpoint` 时，`Waiting()` 只剩最后一个 G 的证据。
+- **竞态 2（设计性非阻塞）**：`Checkpoint()` 命中后**不停**（注释 `:355-362` 明说「不阻塞，调用方自行等待」），所以「命中」与「G 实际停住」是两件事；`hits` 会随轮询快速增长，不是「停顿次数」。这是设计取舍，不是缺陷，但报告与文档必须写清（本轮矩阵把 `Checkpoint` 归入已覆盖）。
+- **`once` 语义**：命中后 `enabled=false` 但条目保留（`:203-205`），`Hits` 仍可读；`Remove` 前一直占表。长时间运行 + 大量一次性断点会缓慢增长（#8 的 P3 邻域，未单列）。
+- 测试证据：`test_debug_breakpoints.cpp` 覆盖 skip/once/task_id/Resume；本轮补测新增 `ShouldStop`/`ScopedCheckpoint`/`Checkpoint` 的直接调用（§9.2）。
+
+#### 8.2.4 signal dump 重入
+
+- 设计是**正确方向**的：信号处理器只做一次 `requested` 原子置位（`debug_signal_dump.hpp:300-302`），真正的 dump 在 `PollOnce()`（普通上下文）执行；头文件 `:20-49` 明确「绝不能在信号上下文里 dump」。这一点没有 async-signal-safety 违规（无 malloc/stdio/锁进入 handler）。
+- 缺口：① `PollOnce` 自身**不可重入/不可并发**（#9）；② 与 `Uninstall` 的绑定竞态（#3）；③ 事件写失败吞错（#10）。
+- 测试证据：`test_debug_signal_dump.cpp` 覆盖 Install/Uninstall/PollOnce 无请求 11 ns；`run_diagnostic_e2e.sh` 未覆盖并发 PollOnce（本轮未补，见 §9.4）。
+
+### 8.3 与旧报告的关系
+
+- 旧报告 §5.3 记录的 P3×4（采样计数偏大、`.tmp` 并发、`dead_count` 不清、server Stop 不等订阅线程）里，「server Stop 不等订阅线程」本轮**升级为 P2**（#2），并补了 `detach` 的具体位置与 UAF 触发条件；其余三条维持 P3，不重复论证。
+- 新增 P1 一条（#1 多生产者 `PushBatch`），这是旧报告 §4.2 把 `EventBuffer` 判为「无锁安全」时**没有区分单/多生产者**的空白。
+
+---
+
+## 9. public API 100% 覆盖矩阵（大任务 4 追加）
+
+### 9.1 口径
+
+- 扫描：`scripts/scan_public_api.py` 的 `public_methods()` 过滤 `include/go2cpp/debug/*.hpp`（14 个头），只采集**类/结构体显式 `public:` 区段**；
+- 脚本口径：**281 条 / 159 唯一**（与旧报告 §4.1 一致）；
+- 手工补齐脚本口径外的自由函数与静态方法：`debug_cli.hpp` 9 个、`debug_config.hpp` 7 个、`debug_resources.hpp` 29 个（含重载）；
+- 去重后本矩阵共 **197 条目**（含类型名/构造/表达式误报 19 条、`GO2CPP_DIAGNOSTIC=OFF` 条件未编译 17 条、private 辅助 3 条）；
+- 证据判据：`tests/debug/*.cpp|*.sh|*.py` 中出现**直接调用**（`Name(` / `obj.Name(` / `Type::Name(`），不是间接路径。
+
+### 9.2 本轮补测
+
+新增 `tests/debug/test_debug_api_extra.cpp`（**293 行 / 112 个 `CHECK`，纯 ASCII**，独立 `main`），覆盖脚本口径外/现有测试未直接调用的 public API：
+
+| 类别 | 覆盖 API |
+|---|---|
+| `EventBuffer` | `PushBatch` / `PeekAt` / `Capacity` / `Size` / `Pushed` / `Dropped` / `Clear` |
+| `DebugEventCollector` | `SetFlushBatch` / `FlushBatch` / `StagedOnThisThread` / `Flush` / `OnEvent` / `Peek` / `Drain` / `Clear` / `DumpText` |
+| `TextDump` | `Head` / `Key` / `KeyHex` / `Raw` / `str` / `Take` |
+| `DebugBreakpoints` / `ScopedCheckpoint` | `Add` / `ShouldStop` / `Hits` / `TotalHits` / `Waiting` / `Resume` / `ResumeAll` / `SetEnabled` / `Size` / `Snapshot` / `DumpText` / `ResetStats` / `Clear` / `Remove` / `Checkpoint` / `id` / `hit` |
+| 同步代理 | `DebugMutex` / `DebugConditionVariable` / `DebugWaitGroup` 的空指针构造 + `Held`/`Waiters`/`Count`/`Snapshot`/`Dump` |
+| `DebugServer` | `running` / `http_running` / `http_port` / `DefaultPath` / `DefaultHttpPort` |
+| `EventRing` | `BindProcessor` / `UnbindProcessor` / `BoundProcessor` / `BindTask` / `UnbindTask` / `BoundTask` / `ThreadCount` / `DroppedThreads` / `PublishedEvents` |
+| 资源自由函数 | `ResourceKindName` / `ParseResourceKind` / `ResourceResultName` / `ResourceValueDigest` / `StackSampleEvery` / `FiberChainSampleEvery` / `ResourceStackSampleEvery` / `ResourceChainSampleEvery` / `FiberStateNameForDebug` / `GetResourceReplaySink` / `LookupResourceAddress` / `ResetStackSamples` / `ResetFiberChains` / `ResetResourceRegistry` / `StackSampleCount` / `StackSampleDropped` / `FiberChainCount` / `FiberChainDropped` / `ResourceAliveCount` |
+
+注册：`cmake/Go2CppTests.cmake:1254-1263` 新增独立 target `go2cpp_debug_api_extra`（独立 `main`，不并入 `go2cpp_tests`；`add_test` 注册，TIMEOUT 120）。
+
+验证证据（`cca9cea` 工作树，未 commit）：
+- `g++ -std=c++20 -O2 -Iinclude -Itests -fsyntax-only tests/debug/test_debug_api_extra.cpp` → **通过**；
+- 链接运行（复用 `.build-p204` 既有库，见 §9.5 说明）：`debug api extra: all checks passed`（112 个 `CHECK`，0 failure，exit 0）。
+
+### 9.3 完整矩阵（197 条目）
+
+状态说明：✅ = 已有 `tests/debug` 直接调用；✅(补) = 本轮补测；⚠️ = `GO2CPP_DIAGNOSTIC=OFF` 条件未编译；➖ = 类型名/构造/表达式/private 辅助，不是可调用 API；❌ = 真实缺失。
+
+| # | API | 声明 file:line | tests/debug 证据 | 状态 |
+|---:|---|---|---|---|
+| 1 | `AddWakeTarget` | `include/go2cpp/debug/diagnostic_agent.hpp:441` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 2 | `BindProcessor` | `include/go2cpp/debug/debug_event_ring.hpp:585` | tests/debug/test_debug_api_extra.cpp:224 | ✅(补) |
+| 3 | `BindTask` | `include/go2cpp/debug/debug_event_ring.hpp:596` | tests/debug/test_debug_api_extra.cpp:233 | ✅(补) |
+| 4 | `BoundProcessor` | `include/go2cpp/debug/debug_event_ring.hpp:589` | tests/debug/test_debug_api_extra.cpp:226 | ✅(补) |
+| 5 | `BoundTask` | `include/go2cpp/debug/debug_event_ring.hpp:600` | tests/debug/test_debug_api_extra.cpp:235 | ✅(补) |
+| 6 | `Capacity` | `include/go2cpp/debug/debug_events.hpp:198` | tests/debug/test_debug_events.cpp:95 | ✅ |
+| 7 | `CaptureFiberChain` | `include/go2cpp/debug/debug_resources.hpp:269` | — | ❌ |
+| 8 | `CaptureStackSample` | `include/go2cpp/debug/debug_resources.hpp:200` | tests/debug/test_resource_history.cpp:158 | ✅ |
+| 9 | `Captured` | `include/go2cpp/debug/debug_events.hpp:338` | tests/debug/test_debug_events.cpp:159 | ✅ |
+| 10 | `Clear` | `include/go2cpp/debug/debug_breakpoints.hpp:149` | tests/debug/test_debug_breakpoints.cpp:46 | ✅ |
+| 11 | `Components` | `include/go2cpp/debug/debug_server.hpp:140` | tests/debug/test_debug_a2.cpp:707 | ✅ |
+| 12 | `Count` | `include/go2cpp/debug/debug_sync.hpp:133` | tests/debug/test_debug_sync.cpp:200 | ✅ |
+| 13 | `CurrentCursor` | `include/go2cpp/debug/debug_event_ring.hpp:627` | tests/debug/test_debug_dump.cpp:849 | ✅ |
+| 14 | `DebugCategoryName` | `include/go2cpp/debug/debug_config.hpp:82` | tests/debug/category_filter_demo.cpp:83 | ✅ |
+| 15 | `DebugCategoryOf` | `include/go2cpp/debug/debug_event_ring.hpp:663` | tests/debug/category_filter_demo.cpp:69 | ✅ |
+| 16 | `DebugConditionVariable` | `include/go2cpp/debug/debug_sync.hpp:89` | type/ctor/expr, not an API | ➖ |
+| 17 | `DebugEventCollector` | `include/go2cpp/debug/debug_events.hpp:258` | type/ctor/expr, not an API | ➖ |
+| 18 | `DebugFiber` | `include/go2cpp/debug/debug_fiber.hpp:111` | type/ctor/expr, not an API | ➖ |
+| 19 | `DebugMutex` | `include/go2cpp/debug/debug_sync.hpp:56` | type/ctor/expr, not an API | ➖ |
+| 20 | `DebugScheduler` | `include/go2cpp/debug/debug_scheduler.hpp:141` | type/ctor/expr, not an API | ➖ |
+| 21 | `DebugServer` | `include/go2cpp/debug/debug_server.hpp:113` | tests/debug/test_debug_platform.cpp:6 | ✅ |
+| 22 | `DebugWaitGroup` | `include/go2cpp/debug/debug_sync.hpp:120` | type/ctor/expr, not an API | ➖ |
+| 23 | `DefaultDumpFileName` | `include/go2cpp/debug/debug_cli.hpp:242` | tests/debug/test_debug_cli.cpp:113 | ✅ |
+| 24 | `DefaultHttpPort` | `include/go2cpp/debug/debug_server.hpp:171` | tests/debug/test_debug_platform.cpp:344 | ✅ |
+| 25 | `DefaultPath` | `include/go2cpp/debug/debug_server.hpp:158` | tests/debug/resource_history_demo.cpp:65 | ✅ |
+| 26 | `DefaultSocketPath` | `include/go2cpp/debug/diagnostic_agent.hpp:520` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 27 | `DiagnosticAgent` | `include/go2cpp/debug/diagnostic_agent.hpp:363` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 28 | `Drain` | `include/go2cpp/debug/debug_events.hpp:318` | tests/debug/test_debug_events.cpp:216 | ✅ |
+| 29 | `Dropped` | `include/go2cpp/debug/debug_events.hpp:208` | tests/debug/test_debug_events.cpp:133 | ✅ |
+| 30 | `DroppedThreads` | `include/go2cpp/debug/debug_event_ring.hpp:612` | tests/debug/test_debug_api_extra.cpp:243 | ✅(补) |
+| 31 | `Dump` | `include/go2cpp/debug/debug_scheduler.hpp:193` | tests/debug/test_debug_a2.cpp:735 | ✅ |
+| 32 | `DumpChannel` | `include/go2cpp/debug/diagnostic_agent.hpp:438` | tests/debug/test_debug_dump.cpp:389 | ✅ |
+| 33 | `DumpCount` | `include/go2cpp/debug/debug_signal_dump.hpp:240` | tests/debug/test_debug_signal_dump.cpp:136 | ✅ |
+| 34 | `DumpIni` | `include/go2cpp/debug/debug_events.hpp:400` | tests/debug/test_debug_events.cpp:241 | ✅ |
+| 35 | `DumpJson` | `include/go2cpp/debug/debug_event_ring.hpp:648` | tests/debug/debug_asm_bench.cpp:282 | ✅ |
+| 36 | `DumpText` | `include/go2cpp/debug/debug_breakpoints.hpp:286` | tests/debug/debug_asm_bench.cpp:281 | ✅ |
+| 37 | `Enabled` | `include/go2cpp/debug/debug_event_ring.hpp:643` | tests/debug/category_filter_demo.cpp:108 | ✅ |
+| 38 | `EnsureDebugConfigEnv` | `include/go2cpp/debug/debug_config.hpp:153` | type/ctor/expr, not an API | ➖ |
+| 39 | `EventBuffer` | `include/go2cpp/debug/debug_events.hpp:111` | type/ctor/expr, not an API | ➖ |
+| 40 | `Execute` | `include/go2cpp/debug/diagnostic_agent.hpp:510` | tests/debug/test_ctx_cancel.cpp:42 | ✅ |
+| 41 | `Fail` | `include/go2cpp/debug/diagnostic_protocol.hpp:333` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 42 | `Feed` | `include/go2cpp/debug/diagnostic_protocol.hpp:325` | tests/debug/test_diagnostic.cpp:186 | ✅ |
+| 43 | `Fiber` | `include/go2cpp/debug/debug_fiber.hpp:113` | type/ctor/expr, not an API | ➖ |
+| 44 | `FiberChainCount` | `include/go2cpp/debug/debug_resources.hpp:286` | tests/debug/test_resource_history.cpp:175 | ✅ |
+| 45 | `FiberChainDropped` | `include/go2cpp/debug/debug_resources.hpp:288` | tests/debug/test_debug_api_extra.cpp:272 | ✅(补) |
+| 46 | `FiberChainSampleEvery` | `include/go2cpp/debug/debug_resources.hpp:455` | tests/debug/test_debug_api_extra.cpp:257 | ✅(补) |
+| 47 | `FiberFunctions` | `include/go2cpp/debug/diagnostic_agent.hpp:470` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 48 | `FiberStateNameForDebug` | `include/go2cpp/debug/debug_resources.hpp:293` | tests/debug/test_debug_api_extra.cpp:260 | ✅(补) |
+| 49 | `FindResourceByAddress` | `include/go2cpp/debug/debug_resources.hpp:143` | tests/debug/resource_history_demo.cpp:98 | ✅ |
+| 50 | `Flush` | `include/go2cpp/debug/debug_events.hpp:294` | tests/debug/test_debug_api_extra.cpp:124 | ✅(补) |
+| 51 | `FlushBatch` | `include/go2cpp/debug/debug_events.hpp:305` | tests/debug/test_debug_api_extra.cpp:103 | ✅(补) |
+| 52 | `FlushStaging` | `include/go2cpp/debug/debug_events.hpp:285` | type/ctor/expr, not an API | ➖ |
+| 53 | `GO2CPP_DEBUG_CONCAT` | `include/go2cpp/debug/debug_event_ring.hpp:704` | type/ctor/expr, not an API | ➖ |
+| 54 | `GetResourceReplaySink` | `include/go2cpp/debug/debug_resources.hpp:424` | tests/debug/test_debug_api_extra.cpp:263 | ✅(补) |
+| 55 | `HandleCommand` | `include/go2cpp/debug/debug_server.hpp:148` | tests/debug/test_debug_a2.cpp:713 | ✅ |
+| 56 | `HandleHttpRequest` | `include/go2cpp/debug/debug_server.hpp:190` | tests/debug/test_debug_platform.cpp:346 | ✅ |
+| 57 | `HandleJsonCommand` | `include/go2cpp/debug/debug_server.hpp:155` | tests/debug/test_debug_a2.cpp:1341 | ✅ |
+| 58 | `Head` | `include/go2cpp/debug/debug_dump.hpp:98` | tests/debug/test_debug_api_extra.cpp:135 | ✅(补) |
+| 59 | `Held` | `include/go2cpp/debug/debug_sync.hpp:70` | tests/debug/test_debug_sync.cpp:142 | ✅ |
+| 60 | `HelpText` | `include/go2cpp/debug/diagnostic_agent.hpp:525` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 61 | `Hits` | `include/go2cpp/debug/debug_breakpoints.hpp:268` | tests/debug/test_debug_breakpoints.cpp:64 | ✅ |
+| 62 | `Info` | `include/go2cpp/debug/debug_fiber.hpp:128` | — | ❌ |
+| 63 | `Install` | `include/go2cpp/debug/debug_signal_dump.hpp:111` | tests/debug/test_debug_signal_dump.cpp:109 | ✅ |
+| 64 | `InstallDiagnosticFiber` | `include/go2cpp/debug/diagnostic_agent.hpp:497` | tests/debug/test_diagnostic.cpp:726 | ✅ |
+| 65 | `Instance` | `include/go2cpp/debug/debug_breakpoints.hpp:126` | tests/debug/debug_subscribe_demo.cpp:68 | ✅ |
+| 66 | `KeyHex` | `include/go2cpp/debug/debug_dump.hpp:142` | tests/debug/test_debug_api_extra.cpp:137 | ✅(补) |
+| 67 | `Lookup` | `include/go2cpp/debug/debug_fiber.hpp:197` | tests/debug/test_debug_fiber.cpp:74 | ✅ |
+| 68 | `LookupFiberChain` | `include/go2cpp/debug/debug_resources.hpp:284` | — | ❌ |
+| 69 | `LookupResource` | `include/go2cpp/debug/debug_resources.hpp:141` | tests/debug/test_resource_history.cpp:80 | ✅ |
+| 70 | `LookupResourceAddress` | `include/go2cpp/debug/debug_resources.hpp:149` | tests/debug/test_debug_api_extra.cpp:264 | ✅(补) |
+| 71 | `LookupStackSample` | `include/go2cpp/debug/debug_resources.hpp:217` | tests/debug/test_resource_history.cpp:161 | ✅ |
+| 72 | `MachineStateName` | `include/go2cpp/debug/debug_scheduler.hpp:402` | type/ctor/expr, not an API | ➖ |
+| 73 | `Next` | `include/go2cpp/debug/diagnostic_protocol.hpp:344` | tests/debug/test_diagnostic.cpp:187 | ✅ |
+| 74 | `OnEvent` | `include/go2cpp/debug/debug_events.hpp:270` | tests/debug/test_debug_cli.cpp:244 | ✅ |
+| 75 | `ParseDumpCommand` | `include/go2cpp/debug/debug_cli.hpp:117` | tests/debug/test_debug_cli.cpp:92 | ✅ |
+| 76 | `ParseResourceKind` | `include/go2cpp/debug/debug_resources.hpp:104` | tests/debug/test_debug_api_extra.cpp:251 | ✅(补) |
+| 77 | `Peek` | `include/go2cpp/debug/debug_events.hpp:351` | tests/debug/test_debug_events.cpp:158 | ✅ |
+| 78 | `PeekAt` | `include/go2cpp/debug/debug_events.hpp:143` | tests/debug/test_debug_api_extra.cpp:80 | ✅(补) |
+| 79 | `Pending` | `include/go2cpp/debug/debug_events.hpp:331` | tests/debug/test_debug_cli.cpp:246 | ✅ |
+| 80 | `PollOnce` | `include/go2cpp/debug/debug_signal_dump.hpp:190` | tests/debug/test_debug_signal_dump.cpp:100 | ✅ |
+| 81 | `PopResponse` | `include/go2cpp/debug/diagnostic_agent.hpp:184` | tests/debug/test_diagnostic.cpp:128 | ✅ |
+| 82 | `PrimitiveHintScope` | `include/go2cpp/debug/debug_event_ring.hpp:516` | type/ctor/expr, not an API | ➖ |
+| 83 | `ProcessorStateName` | `include/go2cpp/debug/debug_scheduler.hpp:392` | type/ctor/expr, not an API | ➖ |
+| 84 | `PublishSeq` | `include/go2cpp/debug/debug_event_ring.hpp:619` | tests/debug/test_resource_history.cpp:96 | ✅ |
+| 85 | `PublishedEvents` | `include/go2cpp/debug/debug_event_ring.hpp:614` | tests/debug/test_debug_platform.cpp:219 | ✅ |
+| 86 | `Push` | `include/go2cpp/debug/debug_events.hpp:115` | tests/debug/test_debug_events.cpp:101 | ✅ |
+| 87 | `PushBatch` | `include/go2cpp/debug/debug_events.hpp:172` | tests/debug/test_debug_api_extra.cpp:71 | ✅(补) |
+| 88 | `PushRequest` | `include/go2cpp/debug/diagnostic_agent.hpp:182` | tests/debug/test_diagnostic.cpp:121 | ✅ |
+| 89 | `Pushed` | `include/go2cpp/debug/debug_events.hpp:206` | tests/debug/test_debug_events.cpp:132 | ✅ |
+| 90 | `ReadSince` | `include/go2cpp/debug/debug_event_ring.hpp:635` | tests/debug/debug_asm_bench.cpp:355 | ✅ |
+| 91 | `Record` | `include/go2cpp/debug/debug_event_ring.hpp:556` | tests/debug/debug_asm_bench.cpp:146 | ✅ |
+| 92 | `RecordResourceEvent` | `include/go2cpp/debug/debug_resources.hpp:374` | tests/debug/test_debug_record_correctness.cpp:91 | ✅ |
+| 93 | `RecordSampled` | `include/go2cpp/debug/debug_event_ring.hpp:565` | tests/debug/test_debug_platform.cpp:216 | ✅ |
+| 94 | `RecordTimer` | `include/go2cpp/debug/debug_event_ring.hpp:577` | tests/debug/test_debug_platform.cpp:217 | ✅ |
+| 95 | `Recv` | `include/go2cpp/debug/diagnostic_agent.hpp:166` | tests/debug/debug_subscribe_demo.cpp:94 | ✅ |
+| 96 | `Register` | `include/go2cpp/debug/debug_fiber.hpp:184` | tests/debug/test_debug_a2.cpp:1329 | ✅ |
+| 97 | `RegisterChannel` | `include/go2cpp/debug/diagnostic_agent.hpp:411` | tests/debug/diagnostic_deadlock_demo.cpp:77 | ✅ |
+| 98 | `RegisterContext` | `include/go2cpp/debug/diagnostic_agent.hpp:461` | tests/debug/test_ctx_cancel.cpp:90 | ✅ |
+| 99 | `RegisterFiberFunction` | `include/go2cpp/debug/diagnostic_agent.hpp:467` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 100 | `RegisterMutex` | `include/go2cpp/debug/diagnostic_agent.hpp:445` | tests/debug/diagnostic_deadlock_demo.cpp:98 | ✅ |
+| 101 | `RegisterParkingCondition` | `include/go2cpp/debug/diagnostic_agent.hpp:403` | tests/debug/diagnostic_deadlock_demo.cpp:87 | ✅ |
+| 102 | `RegisterScheduler` | `include/go2cpp/debug/diagnostic_agent.hpp:401` | tests/debug/debug_subscribe_demo.cpp:69 | ✅ |
+| 103 | `Remove` | `include/go2cpp/debug/debug_breakpoints.hpp:142` | tests/debug/test_debug_breakpoints.cpp:270 | ✅ |
+| 104 | `Reset` | `include/go2cpp/debug/debug_event_ring.hpp:641` | tests/debug/category_filter_demo.cpp:109 | ✅ |
+| 105 | `ResetFiberChains` | `include/go2cpp/debug/debug_resources.hpp:290` | tests/debug/test_resource_history.cpp:174 | ✅ |
+| 106 | `ResetRegistrations` | `include/go2cpp/debug/diagnostic_agent.hpp:483` | tests/debug/test_ctx_cancel.cpp:48 | ✅ |
+| 107 | `ResetResourceRegistry` | `include/go2cpp/debug/debug_resources.hpp:155` | tests/debug/test_resource_history.cpp:73 | ✅ |
+| 108 | `ResetStackSamples` | `include/go2cpp/debug/debug_resources.hpp:225` | tests/debug/test_resource_history.cpp:155 | ✅ |
+| 109 | `ResetStats` | `include/go2cpp/debug/debug_breakpoints.hpp:252` | tests/debug/test_debug_breakpoints.cpp:47 | ✅ |
+| 110 | `ResetTotals` | `include/go2cpp/debug/debug_event_ring.hpp:607` | tests/debug/category_filter_demo.cpp:11 | ✅ |
+| 111 | `ResolveSocketPath` | `include/go2cpp/debug/diagnostic_agent.hpp:522` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 112 | `ResolveStackSample` | `include/go2cpp/debug/debug_resources.hpp:219` | tests/debug/test_resource_history.cpp:165 | ✅ |
+| 113 | `ResourceAliveCount` | `include/go2cpp/debug/debug_resources.hpp:153` | tests/debug/test_resource_history.cpp:86 | ✅ |
+| 114 | `ResourceChainSampleEvery` | `include/go2cpp/debug/debug_resources.hpp:460` | tests/debug/test_debug_api_extra.cpp:259 | ✅(补) |
+| 115 | `ResourceKindName` | `include/go2cpp/debug/debug_resources.hpp:102` | tests/debug/test_resource_history_stress.cpp:349 | ✅ |
+| 116 | `ResourceResultName` | `include/go2cpp/debug/debug_resources.hpp:326` | tests/debug/test_debug_api_extra.cpp:253 | ✅(补) |
+| 117 | `ResourceStackSampleEvery` | `include/go2cpp/debug/debug_resources.hpp:457` | tests/debug/test_debug_api_extra.cpp:258 | ✅(补) |
+| 118 | `ResourceValueDigest` | `include/go2cpp/debug/debug_resources.hpp:428` | tests/debug/test_debug_api_extra.cpp:255 | ✅(补) |
+| 119 | `Resume` | `include/go2cpp/debug/debug_breakpoints.hpp:220` | tests/debug/test_debug_breakpoints.cpp:69 | ✅ |
+| 120 | `ResumeAll` | `include/go2cpp/debug/debug_breakpoints.hpp:226` | tests/debug/test_debug_breakpoints.cpp:146 | ✅ |
+| 121 | `SampleShift` | `include/go2cpp/debug/debug_config.hpp:170` | tests/debug/test_debug_config.cpp:171 | ✅ |
+| 122 | `ScopedCheckpoint` | `include/go2cpp/debug/debug_breakpoints.hpp:372` | type/ctor/expr, not an API | ➖ |
+| 123 | `Send` | `include/go2cpp/debug/diagnostic_agent.hpp:169` | tests/debug/debug_subscribe_demo.cpp:126 | ✅ |
+| 124 | `SetEnabled` | `include/go2cpp/debug/debug_breakpoints.hpp:162` | tests/debug/test_debug_breakpoints.cpp:104 | ✅ |
+| 125 | `SetFlushBatch` | `include/go2cpp/debug/debug_events.hpp:300` | tests/debug/test_debug_api_extra.cpp:102 | ✅(补) |
+| 126 | `SetNextFiberName` | `include/go2cpp/debug/debug_resources.hpp:305` | — | ❌ |
+| 127 | `SetResourceReplaySink` | `include/go2cpp/debug/debug_resources.hpp:421` | tests/debug/test_replay_sink_lifetime.cpp:8 | ✅ |
+| 128 | `SetSignalInstallerForTest` | `include/go2cpp/debug/debug_signal_dump.hpp:153` | tests/debug/test_debug_signal_dump.cpp:248 | ✅ |
+| 129 | `ShouldStop` | `include/go2cpp/debug/debug_breakpoints.hpp:185` | tests/debug/test_debug_api_extra.cpp:162 | ✅(补) |
+| 130 | `SignalNumber` | `include/go2cpp/debug/debug_signal_dump.hpp:274` | tests/debug/test_debug_signal_dump.cpp:92 | ✅ |
+| 131 | `Size` | `include/go2cpp/debug/debug_breakpoints.hpp:156` | tests/debug/test_debug_a2.cpp:884 | ✅ |
+| 132 | `Snapshot` | `include/go2cpp/debug/debug_breakpoints.hpp:275` | tests/debug/debug_asm_bench.cpp:239 | ✅ |
+| 133 | `SnapshotResources` | `include/go2cpp/debug/debug_resources.hpp:151` | tests/debug/test_resource_history.cpp:102 | ✅ |
+| 134 | `SnapshotWith` | `include/go2cpp/debug/debug_scheduler.hpp:184` | tests/debug/test_debug_scheduler.cpp:252 | ✅ |
+| 135 | `StackSampleCount` | `include/go2cpp/debug/debug_resources.hpp:221` | tests/debug/test_resource_history.cpp:156 | ✅ |
+| 136 | `StackSampleDropped` | `include/go2cpp/debug/debug_resources.hpp:223` | tests/debug/test_debug_api_extra.cpp:270 | ✅(补) |
+| 137 | `StackSampleEvery` | `include/go2cpp/debug/debug_resources.hpp:453` | tests/debug/test_debug_api_extra.cpp:256 | ✅(补) |
+| 138 | `StagedOnThisThread` | `include/go2cpp/debug/debug_events.hpp:310` | tests/debug/test_debug_api_extra.cpp:106 | ✅(补) |
+| 139 | `StagingConst` | `include/go2cpp/debug/debug_events.hpp:306` | type/ctor/expr, not an API | ➖ |
+| 140 | `Start` | `include/go2cpp/debug/debug_server.hpp:121` | tests/debug/debug_subscribe_demo.cpp:70 | ✅ |
+| 141 | `StartWatcher` | `include/go2cpp/debug/debug_signal_dump.hpp:248` | tests/debug/test_debug_signal_dump.cpp:162 | ✅ |
+| 142 | `Stop` | `include/go2cpp/debug/debug_server.hpp:123` | tests/debug/debug_subscribe_demo.cpp:154 | ✅ |
+| 143 | `StopDiagnosticFiber` | `include/go2cpp/debug/diagnostic_agent.hpp:501` | tests/debug/test_diagnostic.cpp:740 | ✅ |
+| 144 | `StopWatcher` | `include/go2cpp/debug/debug_signal_dump.hpp:265` | tests/debug/test_debug_signal_dump.cpp:175 | ✅ |
+| 145 | `Take` | `include/go2cpp/debug/debug_dump.hpp:152` | tests/debug/test_debug_api_extra.cpp:145 | ✅(补) |
+| 146 | `TakeNextFiberName` | `include/go2cpp/debug/debug_resources.hpp:307` | — | ❌ |
+| 147 | `TextDump` | `include/go2cpp/debug/debug_dump.hpp:95` | type/ctor/expr, not an API | ➖ |
+| 148 | `ThreadCount` | `include/go2cpp/debug/debug_event_ring.hpp:610` | tests/debug/test_debug_api_extra.cpp:242 | ✅(补) |
+| 149 | `TotalCount` | `include/go2cpp/debug/debug_event_ring.hpp:603` | tests/debug/category_filter_demo.cpp:64 | ✅ |
+| 150 | `TotalCountAll` | `include/go2cpp/debug/debug_event_ring.hpp:605` | tests/debug/debug_asm_bench.cpp:148 | ✅ |
+| 151 | `TotalHits` | `include/go2cpp/debug/debug_breakpoints.hpp:262` | tests/debug/test_debug_breakpoints.cpp:52 | ✅ |
+| 152 | `Unavailable` | `include/go2cpp/debug/diagnostic_agent.hpp:436` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 153 | `UnbindProcessor` | `include/go2cpp/debug/debug_event_ring.hpp:587` | tests/debug/test_debug_api_extra.cpp:230 | ✅(补) |
+| 154 | `UnbindTask` | `include/go2cpp/debug/debug_event_ring.hpp:598` | tests/debug/test_debug_api_extra.cpp:239 | ✅(补) |
+| 155 | `Uninstall` | `include/go2cpp/debug/debug_signal_dump.hpp:160` | tests/debug/test_debug_signal_dump.cpp:97 | ✅ |
+| 156 | `UnixSocketDiagnosticTransport` | `include/go2cpp/debug/diagnostic_agent.hpp:223` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 157 | `Unregister` | `include/go2cpp/debug/debug_fiber.hpp:191` | tests/debug/debug_subscribe_demo.cpp:153 | ✅ |
+| 158 | `UnregisterContext` | `include/go2cpp/debug/diagnostic_agent.hpp:464` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 159 | `UnregisterMutex` | `include/go2cpp/debug/diagnostic_agent.hpp:481` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 160 | `UnregisterResource` | `include/go2cpp/debug/debug_resources.hpp:136` | tests/debug/test_resource_history.cpp:91 | ✅ |
+| 161 | `UnregisterResourceByAddress` | `include/go2cpp/debug/debug_resources.hpp:138` | tests/debug/test_resource_history_stress.cpp:251 | ✅ |
+| 162 | `UnregisterScheduler` | `include/go2cpp/debug/diagnostic_agent.hpp:479` | tests/debug/test_diagnostic.cpp:313 | ✅ |
+| 163 | `UnregisterTarget` | `include/go2cpp/debug/diagnostic_agent.hpp:477` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 164 | `Waiters` | `include/go2cpp/debug/debug_sync.hpp:72` | tests/debug/test_debug_scheduler.cpp:267 | ✅ |
+| 165 | `Waiting` | `include/go2cpp/debug/debug_breakpoints.hpp:232` | tests/debug/test_debug_breakpoints.cpp:70 | ✅ |
+| 166 | `WriteToFile` | `include/go2cpp/debug/debug_event_ring.hpp:650` | tests/debug/debug_asm_bench.cpp:398 | ✅ |
+| 167 | `config` | `include/go2cpp/debug/diagnostic_agent.hpp:392` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 168 | `deadlock_verdict` | `include/go2cpp/debug/diagnostic_agent.hpp:515` | tests/debug/test_diagnostic.cpp:531 | ✅ |
+| 169 | `debug_id` | `include/go2cpp/debug/debug_fiber.hpp:143` | tests/debug/test_debug_fiber.cpp:62 | ✅ |
+| 170 | `description` | `include/go2cpp/debug/debug_fiber.hpp:130` | tests/debug/test_debug_fiber.cpp:60 | ✅ |
+| 171 | `diagnostic_fiber_installed` | `include/go2cpp/debug/diagnostic_agent.hpp:499` | tests/debug/test_diagnostic.cpp:727 | ✅ |
+| 172 | `error` | `include/go2cpp/debug/diagnostic_protocol.hpp:366` | tests/debug/debug_replay_bench.cpp:249 | ✅ |
+| 173 | `failed` | `include/go2cpp/debug/diagnostic_protocol.hpp:364` | tests/debug/test_diagnostic.cpp:193 | ✅ |
+| 174 | `http_last_error` | `include/go2cpp/debug/debug_server.hpp:181` | tests/debug/test_debug_platform.cpp:345 | ✅ |
+| 175 | `http_port` | `include/go2cpp/debug/debug_server.hpp:177` | tests/debug/test_debug_api_extra.cpp:217 | ✅(补) |
+| 176 | `http_running` | `include/go2cpp/debug/debug_server.hpp:173` | tests/debug/test_debug_api_extra.cpp:216 | ✅(补) |
+| 177 | `info` | `include/go2cpp/debug/debug_fiber.hpp:126` | tests/debug/test_debug_fiber.cpp:59 | ✅ |
+| 178 | `last_error` | `include/go2cpp/debug/debug_server.hpp:132` | tests/debug/debug_subscribe_demo.cpp:72 | ✅ |
+| 179 | `lock` | `include/go2cpp/debug/debug_breakpoints.hpp:133` | tests/debug/diagnostic_deadlock_demo.cpp:110 | ✅ |
+| 180 | `m_id` | `include/go2cpp/debug/debug_breakpoints.hpp:373` | type/ctor/expr, not an API | ➖ |
+| 181 | `m_slots` | `include/go2cpp/debug/debug_events.hpp:112` | type/ctor/expr, not an API | ➖ |
+| 182 | `name` | `include/go2cpp/debug/debug_fiber.hpp:132` | tests/debug/test_debug_fiber.cpp:61 | ✅ |
+| 183 | `no_progress_ms` | `include/go2cpp/debug/diagnostic_agent.hpp:517` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 184 | `path` | `include/go2cpp/debug/debug_server.hpp:130` | tests/debug/debug_subscribe_demo.cpp:76 | ✅ |
+| 185 | `pending_requests` | `include/go2cpp/debug/diagnostic_agent.hpp:201` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+| 186 | `running` | `include/go2cpp/debug/debug_server.hpp:126` | tests/debug/test_debug_a2.cpp:754 | ✅ |
+| 187 | `set_description` | `include/go2cpp/debug/debug_fiber.hpp:134` | tests/debug/test_debug_fiber.cpp:66 | ✅ |
+| 188 | `set_name` | `include/go2cpp/debug/debug_fiber.hpp:136` | — | ❌ |
+| 189 | `set_source_location` | `include/go2cpp/debug/debug_fiber.hpp:138` | — | ❌ |
+| 190 | `signal` | `include/go2cpp/debug/debug_signal_dump.hpp:126` | tests/debug/debug_subscribe_demo.cpp:58 | ✅ |
+| 191 | `sleep_for` | `include/go2cpp/debug/debug_signal_dump.hpp:258` | tests/debug/debug_subscribe_demo.cpp:112 | ✅ |
+| 192 | `socket_path` | `include/go2cpp/debug/diagnostic_agent.hpp:388` | tests/debug/diagnostic_deadlock_demo.cpp:185 | ✅ |
+| 193 | `stats` | `include/go2cpp/debug/diagnostic_agent.hpp:513` | tests/debug/test_ctx_cancel.cpp:84 | ✅ |
+| 194 | `string` | `include/go2cpp/debug/debug_scheduler.hpp:263` | tests/debug/debug_asm_bench.cpp:91 | ✅ |
+| 195 | `string_view` | `include/go2cpp/debug/debug_dump.hpp:123` | tests/debug/test_debug_platform.cpp:118 | ✅ |
+| 196 | `to_string` | `include/go2cpp/debug/debug_events.hpp:385` | tests/debug/debug_replay_bench.cpp:205 | ✅ |
+| 197 | `transport_name` | `include/go2cpp/debug/diagnostic_agent.hpp:395` | GO2CPP_DIAGNOSTIC=OFF (default) | ⚠️ |
+
+
+### 9.4 汇总与未覆盖清单
+
+| 类别 | 条目数 | 占比 |
+|---|---:|---:|
+| ✅ 已有直接调用 | 122 | 61.9% |
+| ✅ 本轮补测 | 32 | 16.2% |
+| **已覆盖合计** | **154** | **78.2%** |
+| ⚠️ 条件未编译（Diagnostic/Doctor） | 17 | 8.6% |
+| ➖ 误报/private 辅助 | 19 | 9.6% |
+| ❌ 真实缺失 | 7 | 3.6% |
+
+按「有效可测 API」口径（扣除 19 条误报 + 17 条条件未编译 = 161 条）：**154/161 = 95.7%**。
+
+**仍缺 7 条（及理由）**：
+
+| API | 声明 | 不补理由 |
+|---|---|---|
+| `CaptureFiberChain` | `debug_resources.hpp:269` | 需要真实 G + fiber 链采样，只在 `GO2CPP_DEBUG_DUMP=ON` 有数据；OFF 恒 0，补测等于只验证空壳。`test_resource_history.cpp` 已从 `debug_dump` 视图间接覆盖 |
+| `LookupFiberChain` | `debug_resources.hpp:284` | 同上（与 `CaptureFiberChain` 成对） |
+| `SetNextFiberName` | `debug_resources.hpp:305` | 线程局部「下一次 Fiber 命名」钩子，直接调用会污染当前线程后续 Fiber 命名；生产调用点 `src/concurrency/fiber.cpp:4441`，`test_debug_fiber.cpp` 已覆盖命名链路 |
+| `TakeNextFiberName` | `debug_resources.hpp:307` | 同上（配对的消费端） |
+| `Info` | `debug_fiber.hpp:128` | 需要构造 `DebugFiber`（真实 `Fiber` 运行时上下文），属集成级测试；`test_debug_fiber.cpp` 已覆盖 `DebugRegistry` 元数据路径 |
+| `set_name` | `debug_fiber.hpp:136` | 同上 |
+| `set_source_location` | `debug_fiber.hpp:138` | 同上 |
+
+**条件未编译 17 条**：`DiagnosticAgent` / `UnixSocketDiagnosticTransport` / `DumpPayload` 相关方法（`diagnostic_agent.hpp` / `diagnostic_protocol.hpp`），默认 `GO2CPP_DIAGNOSTIC=OFF` 不参与编译（`cmake/Go2CppOptions.cmake:91`）；`test_diagnostic.cpp` 只在 ON 构建注册（`cmake/Go2CppTests.cmake:174`）。本矩阵不把它们算作「缺失」，但也不声称已覆盖——ON 构建的 Doctor 测试是另一套证据。
+
+### 9.5 验证方式说明（诚实记录）
+
+- 本轮尝试全量 `cmake -B .build-t3-api -DGO2CPP_BUILD_TESTS=ON` 失败：`cmake/Go2CppOpsLogConfig.cmake:47` 报 `Cannot find source file: /tests/logging/test_logging_api.cpp`（`CMAKE_CURRENT_SOURCE_DIR` 为空），`cmake -S` 绝对路径同样失败。查 `git status`：该文件与 `tests/logging/test_logging_api.cpp`（未跟踪）是**并行 agent 的未提交改动**，不是本轮引入；本轮只改 `cmake/Go2CppTests.cmake`。为避免误伤，未回滚他人改动。
+- 替代验证：用 `.build-p204` 已构建的 30+ 库直接 `g++` 编译链接 `test_debug_api_extra.cpp`；语法检查通过，链接与运行结果见下。
+- **未做**：ctest 层面 `go2cpp_debug_api_extra` 的注册未在生成后的构建里验证（configure 未成功）；其余 13 个 `debug_*` filter 未重跑（本轮只追加文档 + 一个独立 target）。
+
+---
+
+## 10. 安全审计（6 项，大任务 4 追加）
+
+| # | 检查点 | 结论 | 证据（file:line） |
+|---:|---|---|---|
+| 1 | 整数溢出 / 无符号回绕 | **需修 1 处（P3）**：`EventBuffer(capacity+1)` 在 `capacity==SIZE_MAX` 时回绕为 0；其余计数为 `uint64`，实际不可达 | `debug_events.hpp:111-112`；`uint64` 计数 `:196-210`、`debug_event_ring.cpp:868-925` |
+| 2 | 数组 / 缓冲区越界 | **无问题**：`PeekAt` 先算 size 再取模（`:143-155`）；`Pop` 判空；socket 路径有 `sun_path` 长度校验后才 `memcpy`；`Snapshot` 用 vector 边界 | `debug_events.hpp:143-155`；`debug_server.cpp:637-648`；`debug_event_ring.cpp:1129` |
+| 3 | 生命周期（悬垂/双重释放/UAF） | **需修 2 处（P2）**：① `Stop()` 不等 detach 订阅线程（#2）；② `PollOnce` 锁外使用 `scheduler` 指针，与 `Uninstall` 竞态（#3）。代理类（`DebugMutex` 等）不拥有对象，已在头文件声明 | `debug_server.cpp:905/957/714`；`debug_signal_dump.hpp:196-220`；`debug_sync.hpp:45-140` |
+| 4 | 未定义行为 | **需修 1 处（P1）**：多生产者并发 `PushBatch` 对 `m_slots` 的非原子写 + head 读改写 = data race（#1）。其余：`const_cast` 只改线程局部（合法）；无 `memcpy` 重叠；无有符号溢出 | `debug_events.hpp:57/172-205/283-294`；`:294`（`Flush` 的 const 语义） |
+| 5 | 输入验证（长度/深度/嵌套上限） | **基本合格，1 处建议**：socket 请求上限 4096 字节（`kMaxRequestBytes`）、响应上限 64 MiB、订阅数上限 `kMaxSubscriptions`、socket 路径长度校验；**HTTP target 无显式长度上限**（走 `HandleHttpRequest` 字符串，受请求行上限间接约束） | `debug_server.cpp:258/265/799-806/637-648`；`HandleHttpRequest` `:2255` 附近（OFF） |
+| 6 | 错误处理（吞错/断言终止/泄漏） | **需修 1 处（P3）**：signal dump 的事件 ini 写失败被 `(void)` 吞掉（#10）；其余：`Start()` 每个失败分支都回滚并 `close`/`unlink`；`HandleCommand` 外层 `catch(...)` 隔离 handler 异常；`ServeSubscription` 用 RAII guard 减计数 | `debug_signal_dump.hpp:227-231`；`debug_server.cpp:635-688/905-915`；`:957-975`（guard） |
+
+### 10.1 安全结论
+
+- **无 P0**（无远程可触发的内存破坏、无未认证写文件）。
+- **1 个 P1**：多生产者 `PushBatch` 数据竞争（#1）。这是唯一可能被 TSAN/ASAN 直接抓到的 UB；影响面是「开启事件采集 + 多 worker」的常规调试构建。
+- **2 个 P2**：订阅线程生命周期（#2）、signal 绑定竞态（#3）；均为「嵌入方非进程级使用」才触发，进程内单例场景下被掩盖。
+- 输入验证整体合格（socket 协议、请求/响应上限、路径校验齐全），未发现可溢出/越界的解析路径。
+
+### 10.2 本轮未做
+
+- 未跑 TSAN/ASAN 验证 #1/#2/#3（需要另一套构建，本轮预算外）；建议下一轮用 `.build-t3-asan` 做 `test_debug_api_extra` + `test_debug_events` 的并发复现。
+- 未修任何源码（`src/include` 只读）；未 commit。

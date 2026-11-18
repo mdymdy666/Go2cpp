@@ -1251,6 +1251,17 @@ if (GO2CPP_BUILD_TESTS)
              COMMAND go2cpp_resource_history_test)
     set_tests_properties(go2cpp_resource_history_test PROPERTIES TIMEOUT 120)
 
+    # ---- Direct-call coverage for debug public APIs (report t3/debug section 9) ----
+    add_executable(go2cpp_debug_api_extra
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_api_extra.cpp)
+    target_link_libraries(go2cpp_debug_api_extra PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_debug_api_extra PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(go2cpp_debug_api_extra PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_debug_api_extra COMMAND go2cpp_debug_api_extra)
+    set_tests_properties(go2cpp_debug_api_extra PROPERTIES TIMEOUT 120)
+
     # ---- 场景测试入 ctest（仅增强构建）----
     # 三个场景脚本以前只能手工执行；现在统一经 tests/scenarios/run_*_ctest.sh
     # 包装后注册。包装脚本负责：
