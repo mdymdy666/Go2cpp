@@ -41,8 +41,10 @@ using go2cpp::FastSpscChannel;
 using go2cpp::FastStatus;
 
 std::atomic<int> g_failures{0};
+std::atomic<int> g_checks{0};
 
 void Check(bool condition, const char* expression, const char* file, int line) {
+    g_checks.fetch_add(1, std::memory_order_relaxed);
     if (condition) {
         return;
     }
@@ -614,6 +616,229 @@ void TestFiberThreadCombinations() {
     scheduler.shutdown();
 }
 
+
+// ---------------------------------------------------------------------------
+// 4c. 析构回收（C-01）：环内已构造元素必须在通道析构时逐个 ~T()
+// ---------------------------------------------------------------------------
+
+/// @brief 析构计数类型：`live` 回到 0 且 constructed == destroyed 即无泄漏。
+struct Tracked {
+    inline static std::atomic<int> live{0};
+    inline static std::atomic<int> constructed{0};
+    inline static std::atomic<int> destroyed{0};
+
+    int value = 0;
+
+    Tracked() noexcept { ++constructed; ++live; }
+    explicit Tracked(int v) noexcept : value(v) { ++constructed; ++live; }
+    Tracked(const Tracked& other) noexcept : value(other.value) {
+        ++constructed;
+        ++live;
+    }
+    Tracked(Tracked&& other) noexcept : value(other.value) {
+        ++constructed;
+        ++live;
+    }
+    Tracked& operator=(const Tracked& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+    Tracked& operator=(Tracked&& other) noexcept {
+        value = other.value;
+        return *this;
+    }
+    ~Tracked() noexcept {
+        ++destroyed;
+        --live;
+    }
+
+    static void Reset() noexcept {
+        live.store(0);
+        constructed.store(0);
+        destroyed.store(0);
+    }
+};
+
+/// @brief 断言「构造数 == 析构数、live == 0」，并打印场景数字。
+void ExpectAllTrackedReclaimed(const char* scene) {
+    const int live = Tracked::live.load();
+    const int ctor = Tracked::constructed.load();
+    const int dtor = Tracked::destroyed.load();
+    CHECK(live == 0);
+    CHECK(ctor == dtor);
+    std::printf("[reclaim] %s: live=%d ctor=%d dtor=%d\n", scene, live, ctor,
+                dtor);
+    std::fflush(stdout);
+}
+
+/// @brief 满环 / 空环 / 部分填充 / Close 后排空 / 单槽特化 / 锁版 / SPSC。
+void TestChannelDestructorReclaimsElements() {
+    std::printf("[test] TestChannelDestructorReclaimsElements\n");
+    std::fflush(stdout);
+    const int checks_before = g_checks.load();
+
+    // 1) 满环：cap 8 的 8 个元素全部留在环内，析构时必须逐个 ~T()。
+    {
+        Tracked::Reset();
+        {
+            FastChannel<Tracked, 8> channel;
+            for (int i = 0; i < 8; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 8);
+            CHECK(Tracked::live.load() == 8);
+        }
+        ExpectAllTrackedReclaimed("FastChannel 满环 cap8");
+    }
+
+    // 2) 空环：没有元素，回收路径必须是无操作。
+    {
+        Tracked::Reset();
+        {
+            FastChannel<Tracked, 8> channel;
+            CHECK(channel.Len() == 0);
+        }
+        ExpectAllTrackedReclaimed("FastChannel 空环 cap8");
+    }
+
+    // 3) 部分填充：入 5 出 2，环内剩 3。
+    {
+        Tracked::Reset();
+        {
+            FastChannel<Tracked, 8> channel;
+            for (int i = 0; i < 5; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            Tracked out{};
+            for (int i = 0; i < 2; ++i) {
+                CHECK(channel.TryRecv(out) == FastStatus::kOk);
+                CHECK(out.value == i);
+            }
+            CHECK(channel.Len() == 3);
+        }
+        ExpectAllTrackedReclaimed("FastChannel 部分填充 5/2");
+    }
+
+    // 4) Close 本身不清缓冲（关闭后仍可排空）；剩余 2 个在析构时回收。
+    {
+        Tracked::Reset();
+        {
+            FastChannel<Tracked, 8> channel;
+            for (int i = 0; i < 6; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            channel.Close();
+            CHECK(Tracked::live.load() == 6);  // Close 不销毁环内元素
+            Tracked out{};
+            for (int i = 0; i < 4; ++i) {
+                CHECK(channel.TryRecv(out) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 2);
+        }
+        ExpectAllTrackedReclaimed("FastChannel Close 后剩余 2");
+    }
+
+    // 5) 单槽特化 FastChannel<T, 1>：走 FastChannelLock 基类析构路径。
+    {
+        Tracked::Reset();
+        {
+            FastChannel<Tracked, 1> channel;
+            CHECK(channel.TrySend(Tracked{7}) == FastStatus::kOk);
+            CHECK(channel.Len() == 1);
+        }
+        ExpectAllTrackedReclaimed("FastChannel<T,1> 满槽");
+    }
+
+    // 6) FastChannelLock 直接使用，cap 3（非 2 次幂，覆盖 Index 取模分支）。
+    {
+        Tracked::Reset();
+        {
+            go2cpp::FastChannelLock<Tracked, 3> channel;
+            for (int i = 0; i < 3; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 3);
+        }
+        ExpectAllTrackedReclaimed("FastChannelLock 满环 cap3");
+    }
+
+    // 7) SPSC 满环 cap 4。
+    {
+        Tracked::Reset();
+        {
+            FastSpscChannel<Tracked, 4> channel;
+            for (int i = 0; i < 4; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 4);
+        }
+        ExpectAllTrackedReclaimed("FastSpscChannel 满环 cap4");
+    }
+
+    // 8) SPSC 部分填充 cap 3（非 2 次幂）。
+    {
+        Tracked::Reset();
+        {
+            FastSpscChannel<Tracked, 3> channel;
+            for (int i = 0; i < 2; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 2);
+        }
+        ExpectAllTrackedReclaimed("FastSpscChannel 部分填充 cap3");
+    }
+
+    std::printf("[reclaim] 析构回收 checks=%d failures=%d\n",
+                g_checks.load() - checks_before, g_failures.load());
+    std::fflush(stdout);
+}
+
+/// @brief Fiber 版本：通道建在 Fiber 栈上，Fiber 返回时作用域析构。
+void TestFiberDestructorReclaimsElements() {
+    std::printf("[test] TestFiberDestructorReclaimsElements\n");
+    std::fflush(stdout);
+    const int checks_before = g_checks.load();
+
+    go2cpp::SchedulerConfig config;
+    config.processor_count = 1;
+    config.max_workers = 1;
+    config.idle_wait = 1ms;
+    go2cpp::Scheduler scheduler(config);
+    scheduler.start();
+
+    // Fiber 内创建并填满 FastChannel，作用域结束时在 Fiber 栈上析构。
+    {
+        Tracked::Reset();
+        auto task = scheduler.spawn([] {
+            FastChannel<Tracked, 4> channel;
+            for (int i = 0; i < 4; ++i) {
+                CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
+            }
+            CHECK(channel.Len() == 4);
+        });
+        CHECK(task->wait_for(20s));
+        ExpectAllTrackedReclaimed("Fiber 内 FastChannel 满环");
+    }
+
+    // Fiber 内创建 SPSC 并部分填充。
+    {
+        Tracked::Reset();
+        auto task = scheduler.spawn([] {
+            FastSpscChannel<Tracked, 4> channel;
+            CHECK(channel.TrySend(Tracked{1}) == FastStatus::kOk);
+            CHECK(channel.TrySend(Tracked{2}) == FastStatus::kOk);
+            CHECK(channel.Len() == 2);
+        });
+        CHECK(task->wait_for(20s));
+        ExpectAllTrackedReclaimed("Fiber 内 FastSpscChannel 部分填充");
+    }
+
+    scheduler.shutdown();
+    std::printf("[reclaim] Fiber 版本 checks=%d failures=%d\n",
+                g_checks.load() - checks_before, g_failures.load());
+    std::fflush(stdout);
+}
+
 // ---------------------------------------------------------------------------
 // 5. 五个真实场景
 // ---------------------------------------------------------------------------
@@ -819,11 +1044,15 @@ int main() {
     TestRandomSingleThread();
     TestRandomMultiThreadTry();
     TestFiberThreadCombinations();
+    TestChannelDestructorReclaimsElements();
+    TestFiberDestructorReclaimsElements();
     ScenarioNetworkPipeline();
     ScenarioRequestResponse();
     ScenarioLogAggregation();
     ScenarioCloseDrain();
     ScenarioBackpressure();
+    std::printf("[fast-channel] checks=%d failures=%d\n",
+                g_checks.load(), g_failures.load());
     if (g_failures.load() != 0) {
         std::fprintf(stderr, "[fast-channel] failures=%d\n",
                      g_failures.load());

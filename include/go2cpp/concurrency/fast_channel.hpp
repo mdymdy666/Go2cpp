@@ -250,7 +250,12 @@ class FastSpscChannel final {
   static constexpr std::size_t kCapacity = Cap;
 
   FastSpscChannel() = default;
-  ~FastSpscChannel() noexcept { Close(); }
+  // 析构 = Close() + 回收环内元素。Close() 本身**不清空缓冲**（关闭后
+  // 仍允许排空，Go 语义），环内已构造元素只能在对象销毁时逐个 ~T()。
+  ~FastSpscChannel() noexcept {
+    Close();
+    DestroyBuffered();
+  }
 
   FastSpscChannel(const FastSpscChannel&) = delete;
   FastSpscChannel& operator=(const FastSpscChannel&) = delete;
@@ -424,6 +429,22 @@ class FastSpscChannel final {
     }
   }
 
+  /**
+   * @brief 析构时按 `[head, tail)` 回收仍留在环内的已构造元素。
+   *
+   * `Close()` 只清等待队列、不清空缓冲（关闭后仍允许排空，Go 语义），
+   * 因此环内元素只能在本对象销毁时回收。析构要求无并发访问，此时
+   * `head`/`tail` 稳定，`[head, tail)` 内每个槽都持有一个活对象：
+   * `Push` 先构造再发布 `tail`，`Pop` 先析构再推进 `head`。
+   */
+  void DestroyBuffered() noexcept {
+    const std::size_t head = m_head.load(std::memory_order_acquire);
+    const std::size_t tail = m_tail.load(std::memory_order_acquire);
+    for (std::size_t pos = head; pos != tail; ++pos) {
+      m_slots[Index(pos)].Destroy();
+    }
+  }
+
   bool Push(T& value) {
     const std::size_t tail = m_tail.load(std::memory_order_relaxed);
     const std::size_t head = m_head.load(std::memory_order_acquire);
@@ -584,7 +605,11 @@ class FastChannel final {
       }
     }
   }
-  ~FastChannel() noexcept { Close(); }
+  // 析构 = Close() + 回收环内元素（Close 保持「不清缓冲」的排空语义）。
+  ~FastChannel() noexcept {
+    Close();
+    DestroyBuffered();
+  }
 
   FastChannel(const FastChannel&) = delete;
   FastChannel& operator=(const FastChannel&) = delete;
@@ -791,6 +816,27 @@ class FastChannel final {
   }
 
   // ---- Vyukov 队列 -------------------------------------------------------
+
+  /**
+   * @brief 析构时按 `[dequeue, enqueue)` 回收仍留在环内的已构造元素。
+   *
+   * 主模板是 Vyukov 环：`seq == pos + 1` 表示该槽已由生产者发布且尚未
+   * 被消费者取走（取走后 seq 会被推到 `pos + Cap`）。析构要求无并发访问；
+   * 这里仍按 seq 校验，避免把「CAS 已占位、值尚未构造」的在途槽当成
+   * 活对象（防御性判定，正常生命周期下不会出现该状态）。
+   */
+  void DestroyBuffered() noexcept {
+    if constexpr (Cap > 0) {
+      const std::size_t deq = m_dequeue.load(std::memory_order_acquire);
+      const std::size_t enq = m_enqueue.load(std::memory_order_acquire);
+      for (std::size_t pos = deq; pos != enq; ++pos) {
+        Slot& slot = m_buf[Index(pos)];
+        if (slot.seq.load(std::memory_order_acquire) == pos + 1) {
+          slot.value.Destroy();
+        }
+      }
+    }
+  }
 
   /// @brief 入环；失败表示满。
   bool TryEnqueue(T& value) {
@@ -1206,7 +1252,11 @@ class FastChannelLock {
   static constexpr std::size_t kCapacity = Cap;
 
   FastChannelLock() = default;
-  ~FastChannelLock() noexcept { Close(); }
+  // 析构 = Close() + 回收环内元素；`FastChannel<T, 1>` 特化也走这条路径。
+  ~FastChannelLock() noexcept {
+    Close();
+    DestroyBuffered();
+  }
   FastChannelLock(const FastChannelLock&) = delete;
   FastChannelLock& operator=(const FastChannelLock&) = delete;
 
@@ -1439,6 +1489,23 @@ class FastChannelLock {
       return pos % Cap;
     } else {
       return 0;
+    }
+  }
+
+  /**
+   * @brief 析构时回收 `[head, head + count)` 内的已构造元素。
+   *
+   * 单锁版用单调计数器定位：`tail - head == count`，所以有效槽是
+   * `Index(head + i)`（i < count）。`Close()` 保持「不清缓冲」语义，
+   * 回收只在析构时发生。
+   */
+  void DestroyBuffered() noexcept {
+    if constexpr (Cap > 0) {
+      for (std::size_t i = 0; i < m_count; ++i) {
+        m_slots[Index(m_head + i)].Destroy();
+      }
+      m_count = 0;
+      m_tail = m_head;
     }
   }
 
