@@ -138,9 +138,9 @@ class Sha512 final : public Hash {
         }
     }
 
-    /// 不改变状态；`out.size()` 必须不小于 `kSize`。
+    /// 不改变状态；`out.size() < kSize` 时抛 `SumBufferTooSmall`（Release 同样检查）。
     void Sum(ByteSpan out) const override {
-        assert(out.size() >= kSize);
+        detail::CheckSumBuffer(out, kSize);
         Sha512 copy = *this;
         std::uint8_t digest[kSize];
         copy.Finish(digest);

@@ -14,6 +14,8 @@ void RunVectorTests();
 void RunRandomTests();
 void RunScenarioTests();
 void RunStressTests();
+void RunApiCoverageTests();
+void RunSumBufferGuardTests();
 
 int main() {
     std::printf("[hash] === hash module tests ===\n");
@@ -23,6 +25,8 @@ int main() {
     RunRandomTests();
     RunScenarioTests();
     RunStressTests();
+    RunApiCoverageTests();
+    RunSumBufferGuardTests();
 
     const int failures =
         go2cpp_hash_test::g_failures.load(std::memory_order_relaxed);

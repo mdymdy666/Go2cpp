@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <fstream>
+#endif
+
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -500,6 +504,89 @@ void TestSSTableDeleteOnClose() {
   std::filesystem::remove_all(dir);
 }
 
+// P1-c：NewIterator 必须是惰性/流式 —— 构造时只复制 MemTable、不物化
+// SSTable。这里在已 Flush（MemTable 落盘、mutable 为空）后测 RSS 增量：
+// 旧实现会扫描全部 SST 并把 20 万条键值搬进 vector，RSS 增量数十 MB；
+// 新实现只建每段一个迭代器，增量应接近 0。
+void TestLazyIterator() {
+  const std::string dir = go2cpp_test::MakeTempDir("iter_lazy");
+  Options opt;
+  opt.memtable_size = 1 << 20;  // 1 MiB：必然产生多个 SST 段
+  auto db = KV::Open(dir, opt);
+  CHECK(db != nullptr);
+  if (!db) {
+    return;
+  }
+  constexpr int kCount = 200000;
+  const std::string value(100, 'v');
+  for (int i = 0; i < kCount; ++i) {
+    char key[32];
+    std::snprintf(key, sizeof(key), "k%08d", i);
+    if (!db->Put(key, value)) {
+      CHECK(false);
+      return;
+    }
+  }
+  db->Flush();  // 当前 MemTable 全部落成 SST，mutable 为空
+  CHECK(db->GetStats().sstable_count >= 2);
+
+#if defined(__linux__)
+  auto read_vm_rss = []() -> std::size_t {
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.compare(0, 6, "VmRSS:") == 0) {
+        return static_cast<std::size_t>(std::strtoull(line.c_str() + 6,
+                                                      nullptr, 10)) *
+               1024u;
+      }
+    }
+    return 0;
+  };
+  const std::size_t before = read_vm_rss();
+  auto it = db->NewIterator();
+  const std::size_t after = read_vm_rss();
+  CHECK(it != nullptr);
+  // 200k 条 * (key+value+string 开销) 旧实现约 30-60MB；16MB 是明确分界。
+  const std::size_t growth = after > before ? after - before : 0;
+  CHECK(growth < (16u << 20));
+  if (it != nullptr) {
+    int count = 0;
+    bool ordered = true;
+    std::string prev;
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      const std::string k(it->key());
+      if (!prev.empty() && !(prev < k)) {
+        ordered = false;
+      }
+      prev = k;
+      ++count;
+    }
+    CHECK(count == kCount);
+    CHECK(ordered);
+    it->Seek("k00099999");
+    CHECK(it->Valid() && std::string(it->key()) == "k00099999");
+    it->SeekToLast();
+    CHECK(it->Valid() && std::string(it->key()) == "k00199999");
+    it->Next();
+    CHECK(!it->Valid());
+  } else {
+    CHECK(false);
+  }
+#else
+  auto it = db->NewIterator();
+  CHECK(it != nullptr);
+  if (it != nullptr) {
+    int count = 0;
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      ++count;
+    }
+    CHECK(count == kCount);
+  }
+#endif
+  std::filesystem::remove_all(dir);
+}
+
 int main() {
   TestBasic();
   TestBoundary();
@@ -512,6 +599,7 @@ int main() {
   TestSSTableDeleteOnClose();
   TestClosedState();
   TestOptionsVariants();
+  TestLazyIterator();
   // A2：大数据量 / 随机 / 三场景；各用例自行打印 [A2] 结果行。
   for (const auto& a2 : go2cpp_test::kv_a2::RunSerialScenarios()) {
     g_checks += a2.checks;

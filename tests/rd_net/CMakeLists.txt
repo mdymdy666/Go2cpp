@@ -83,3 +83,11 @@ add_executable(rd_net_test_api_coverage test_api_coverage.cpp
                                           "${RD_NET_PROTOCOL_SRC}")
 rd_net_configure(rd_net_test_api_coverage)
 add_test(NAME rd_net_api_coverage COMMAND rd_net_test_api_coverage)
+
+
+# P2 修复回归（poll 超时饱和 / fd 快照 generation / uint32 选项有界转换）。
+add_executable(rd_net_test_p2_hardening test_p2_hardening.cpp
+                                        "${RD_NET_SOCKET_SRC}"
+                                        "${RD_NET_LOOP_SRC}")
+rd_net_configure(rd_net_test_p2_hardening)
+add_test(NAME rd_net_p2_hardening COMMAND rd_net_test_p2_hardening)
