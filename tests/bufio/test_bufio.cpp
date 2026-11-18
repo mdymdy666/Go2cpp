@@ -605,6 +605,101 @@ void TestReaderLine() {
 }
 
 // ===========================================================================
+// Reader：ReadLine 超长行恢复（缺陷 C-1 回归）
+// ===========================================================================
+
+void TestReaderLineOversizeRecovery() {
+    Announce("Reader::ReadLine 超长行恢复（丢弃整行后下一行可读）");
+
+    {
+        // 超长行（64 > 缓冲 16）必须整行丢弃：下一行从 "next" 开始，而不是
+        // 从剩余 'z' 开始（缺陷 C-1：修复前 Reader 停在溢出点，流错位）。
+        const std::string too_long(64, 'z');
+        MemorySource source("head\n" + too_long + "\nnext\nlast");
+        Reader<MemorySource> reader(source, 16);
+        const auto head = reader.ReadLine();
+        CHECK(head.ok());
+        CHECK(head.Value() == "head");
+
+        const auto oversize = reader.ReadLine();
+        CHECK(!oversize.ok());
+        CHECK(Is(oversize.Err(), ErrTooLong()));
+        // 前缀长度取决于填充时机（本用例在 11 字节处超限），只要求非空且
+        // 不超过缓冲容量；关键是下一行必须从 "next" 开始。
+        CHECK(!oversize.Value().empty());
+        CHECK(oversize.Value().size() <= 16);
+
+        const auto next = reader.ReadLine();
+        CHECK(next.ok());
+        CHECK(next.Value() == "next");
+        const auto last = reader.ReadLine();
+        CHECK(last.ok());
+        CHECK(last.Value() == "last");
+        const auto end = reader.ReadLine();
+        CHECK(!end.ok());
+        CHECK(IsEof(end.Err()));
+    }
+
+    {
+        // CRLF 超长行：'\r' 随整行一起丢弃，不污染下一行
+        const std::string too_long(40, 'q');
+        MemorySource source(too_long + "\r\nok\r\n");
+        Reader<MemorySource> reader(source, 16);
+        const auto oversize = reader.ReadLine();
+        CHECK(!oversize.ok());
+        CHECK(Is(oversize.Err(), ErrTooLong()));
+        const auto ok = reader.ReadLine();
+        CHECK(ok.ok());
+        CHECK(ok.Value() == "ok");
+        const auto end = reader.ReadLine();
+        CHECK(!end.ok());
+        CHECK(IsEof(end.Err()));
+    }
+
+    {
+        // 行边界精确：超长行后紧跟空行，空行必须被单独交付
+        const std::string too_long(33, 'm');
+        MemorySource source(too_long + "\n\nafter");
+        Reader<MemorySource> reader(source, 16);
+        const auto oversize = reader.ReadLine();
+        CHECK(!oversize.ok());
+        CHECK(Is(oversize.Err(), ErrTooLong()));
+        const auto empty = reader.ReadLine();
+        CHECK(empty.ok());
+        CHECK(empty.Value().empty());
+        const auto after = reader.ReadLine();
+        CHECK(after.ok());
+        CHECK(after.Value() == "after");
+    }
+
+    {
+        // 超长行一直持续到 EOF（没有换行符）：报 ErrTooLong，之后是 EOF
+        const std::string too_long(50, 'e');
+        MemorySource source(too_long);
+        Reader<MemorySource> reader(source, 16);
+        const auto oversize = reader.ReadLine();
+        CHECK(!oversize.ok());
+        CHECK(Is(oversize.Err(), ErrTooLong()));
+        CHECK(oversize.Value().size() == 16);
+        const auto end = reader.ReadLine();
+        CHECK(!end.ok());
+        CHECK(IsEof(end.Err()));
+    }
+
+    {
+        // 恢复后换用 ReadString 也必须从下一行开始（验证 Reader 流状态，
+        // 而不只是 ReadLine 单方法的局部修补）。
+        const std::string too_long(30, 'p');
+        MemorySource source(too_long + "\nfield=42\n");
+        Reader<MemorySource> reader(source, 16);
+        CHECK(!reader.ReadLine().ok());
+        const auto field = reader.ReadString('\n');
+        CHECK(field.ok());
+        CHECK(field.Value() == "field=42\n");
+    }
+}
+
+// ===========================================================================
 // Reader：ReadString
 // ===========================================================================
 
@@ -2211,6 +2306,7 @@ int main() {
     TestReaderBasics();
     TestReaderPeek();
     TestReaderLine();
+    TestReaderLineOversizeRecovery();
     TestReaderString();
     TestReaderDiscardAndFaults();
     TestWriterBasics();

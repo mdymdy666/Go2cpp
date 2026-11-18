@@ -28,7 +28,8 @@
  *   - `Peek(n)`：**零拷贝**返回指向内部缓冲的 `ByteSpan`，不消耗数据；
  *     `n > Size()` → `ErrBufferFull`（**这里不预读**，见下）。
  *   - `ReadLine()`：去掉行尾 `\n`，同时去掉 `\r`（CRLF）；末行无换行符
- *     时正常返回该行。**行长超过缓冲区容量 → `ErrTooLong`**。
+ *     时正常返回该行。**行长超过缓冲区容量 → `ErrTooLong`**，返回前
+ *     丢弃该行剩余字节直到行终止符，流恢复到下一行起点（见下）。
  *   - `ReadString(delim)`：包含分隔符；可跨多次填充无限累积（Go 同）。
  *   - EOF 是**粘性**的：一旦底层返回 EOF，后续操作直接返回 EOF，
  *     可通过 `Err()` 查看。
@@ -42,8 +43,10 @@
  *   2. `ReadLine()` 超长行返回 `ErrTooLong`。Go 的 `ReadLine` 通过
  *      `isPrefix=true` 把长行拆成多段返回（只有 `Scanner` 才用
  *      `ErrTooLong`）。本项目的接口签名 `Result<std::string>` 没有
- *      `isPrefix` 位置，按任务要求统一成错误；**需要处理任意长行请用
- *      `ReadString('\n')`**（它是无界的）。
+ *      `isPrefix` 位置，按任务要求统一成错误；**超长行的剩余字节会被
+ *      丢弃到行终止符（或 EOF），Reader 从下一行继续**——宁可丢一行，
+ *      也不把流留在半行位置。需要保留任意长行内容请用无界的
+ *      `ReadString('\n')`。
  *   3. 连续 100 次「0 字节且无错误」的底层读 → `streams::IoErrNoProgress`，
  *      与项目 `streams` 模块的防挂死策略一致（Go 的 `bufio` 会无限循环）。
  *
@@ -377,9 +380,12 @@ public:
     /**
      * @brief 读一行（不含 `\n`，并去掉行尾 `\r`）。
      * @return 成功时为整行；末行无换行符时返回该行；
-     *         行长超过 `Size()` 时为 `ErrTooLong`（可能同时带已读到的部分内容）。
-     * @warning 错误返回时，缓冲区中**已消费的部分不会回滚**；超长行之后
-     *          该 Reader 的语义是「从溢出点继续」，调用方通常应放弃它。
+     *         行长超过 `Size()` 时为 `ErrTooLong`（同时带已读到的、不超过
+     *         `Size()` 字节的前缀）。
+     * @warning 超长行不静默丢数据：返回 `ErrTooLong` 前会**丢弃该行剩余
+     *          字节直到行终止符（或 EOF）**，把流恢复到行边界，后续
+     *          `ReadLine` 从下一行开始。需要保留任意长行内容请改用
+     *          `ReadString('\n')`（无界累积）。
      * @note 末行**没有** `\n` 时，行尾的 `\r` 会保留——这是 Go `ReadLine`
      *       的原始行为（只有 `\r\n` 成对时才丢 `\r`）。`Scanner` 的
      *       `ScanLines` 则会在 EOF 时也丢掉 `\r`（同样对齐 Go）。
@@ -392,8 +398,9 @@ public:
      * step4. 否则 `fill()` 继续向底层要数据，直到换行、超长或 EOF。
      *
      * ## 失败语义
-     * 返回 `ErrTooLong()` 时已消费的字节**不回滚**，Reader 停在溢出点附近；
-     * 调用方通常应丢弃该 Reader，而不是继续读。
+     * 超长时丢弃该行剩余字节到行终止符（或 EOF），再返回带前缀的
+     * `ErrTooLong()`；返回后 Reader 已回到行边界，可继续读下一行。
+     * 底层错误/EOF 留在粘性 `m_err` 中，由后续读取交付。
      */
     Result<std::string> ReadLine() {
         InvalidateUnread();
@@ -423,6 +430,8 @@ public:
                         --projected;
                     }
                     if (projected > max_length) {
+                        // 超长：先丢弃本行剩余字节到 '\n'，把流恢复到行边界
+                        DiscardLineRemainder();
                         return Result<std::string>(std::move(line), ErrTooLong());
                     }
                     line.append(reinterpret_cast<const char*>(start), consumed);
@@ -441,6 +450,8 @@ public:
                     --projected;
                 }
                 if (projected > max_length) {
+                    // 超长：段内没有 '\n'，丢弃本段后继续丢弃到行尾
+                    DiscardLineRemainder();
                     return Result<std::string>(std::move(line), ErrTooLong());
                 }
                 line.append(reinterpret_cast<const char*>(start), available);
@@ -630,6 +641,44 @@ private:
     void InvalidateUnread() noexcept {
         m_can_unread_byte = false;
         m_last_rune_size = -1;
+    }
+
+    /**
+     * @brief 丢弃当前行剩余字节，直到 `\n`（含）或 EOF/底层错误。
+     * @details 只在 `ReadLine()` 判定超长时调用：把行内剩余数据读掉并
+     *          丢弃，使流恢复到下一行起点；不累积内容，内存不随行长增长。
+     *
+     * ## 步骤
+     * step1. 当前缓冲内找 `\n`：找到就消费到其后并返回 true；
+     * step2. 没有 `\n` 就丢弃整段缓冲；遇到粘性错误（EOF/底层错）返回 false；
+     * step3. 否则 `fill()` 继续读下一段，重复直到行尾或 EOF。
+     *
+     * @return true 表示已越过行终止符；false 表示已到 EOF/错误（该行无换行符）。
+     */
+    bool DiscardLineRemainder() {
+        for (;;) {
+            // step1: 当前缓冲内命中 '\n'，消费到它后面（含 '\n'）
+            if (m_r < m_w) {
+                const std::uint8_t* const start = m_buffer.data() + m_r;
+                const std::size_t available = m_w - m_r;
+                const void* const found = std::memchr(start, '\n', available);
+                if (found != nullptr) {
+                    const std::size_t take =
+                        static_cast<std::size_t>(
+                            static_cast<const std::uint8_t*>(found) - start) +
+                        1;
+                    m_r += take;
+                    return true;
+                }
+                // step2: 这段没有 '\n'，整段丢弃；EOF/错误则到此为止
+                m_r = m_w;
+            }
+            if (m_err) {
+                return false;
+            }
+            // step3: 继续向底层要数据
+            fill();
+        }
     }
 
     /// 记录「无进展」的底层读结果；连续太多次就判定底层违约。

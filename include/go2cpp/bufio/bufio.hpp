@@ -36,14 +36,14 @@
  *   | 未支持项 | 原因 |
  *   |---|---|
  *   | `Peek(n > Size())` 先把源读一截再返回 `ErrBufferFull`（Go 行为） | 需要「部分数据 + 错误」的返回形态；本项目 `Result<ByteSpan>` 已支持带值失败，但**先读掉一截再报错**更难排查，因此保留当前「直接报错」。 |
- *   | `ReadLine` 的 `isPrefix` 两段式（Go 用于处理超长行） | 签名固定为 `Result<std::string>`，没有前缀标志位；任意长行请用无界的 `ReadString('\n')`。 |
+ *   | `ReadLine` 的 `isPrefix` 两段式（Go 用于处理超长行） | 签名固定为 `Result<std::string>`，没有前缀标志位；超长行返回 `ErrTooLong` 并丢弃该行剩余字节到行边界（Reader 可继续读下一行）；任意长行内容请用无界的 `ReadString('\n')`。 |
  *   | `ScanWords` 的 Unicode 空白 | 本模块没有通用 rune 分类表；按 ASCII 空白切分并在测试里固定行为。 |
  *   | `Scanner.Buffer` 复用调用方提供的缓冲区 | 缓冲由 `std::vector` 独占，复用外部内存需要额外的生命周期契约；只保留 `max` 上限语义。 |
  *   | `Writer.AvailableBuffer`（Go 1.18+） | 需要把内部缓冲直接暴露给调用方并保证「下一次 Write 前后的长度约定」，收益与风险不匹配。 |
  *
  *   设计边界（详见各头文件）：
  *   - `Peek` 零拷贝，`n > Size()` → `ErrBufferFull`；
- *   - `ReadLine` 超长行 → `ErrTooLong`（无 `isPrefix` 两段式）；
+ *   - `ReadLine` 超长行 → `ErrTooLong`（无 `isPrefix` 两段式；丢弃整行剩余字节，流恢复到下一行）；
  *   - `Writer` 缓冲满自动 flush，**析构不 flush**；
  *   - `Flush` 循环处理部分写（Go 只写一次，短写即报错）；
  *   - `Scanner` 支持自定义 `SplitFunc`，预置 `ScanLines`/`ScanWords`/`ScanBytes`。
