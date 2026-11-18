@@ -1675,6 +1675,17 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_platform_test COMMAND go2cpp_platform_test)
     set_tests_properties(go2cpp_platform_test PROPERTIES TIMEOUT 300)
 
+    # platform public API 缺口补测（100% 覆盖，2026-11-18）
+    add_executable(go2cpp_platform_api_gaps_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/test_platform_api_gaps.cpp)
+    target_include_directories(go2cpp_platform_api_gaps_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_platform_api_gaps_test PRIVATE go2cpp_platform)
+    target_compile_options(go2cpp_platform_api_gaps_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_platform_api_gaps_test COMMAND go2cpp_platform_api_gaps_test)
+    set_tests_properties(go2cpp_platform_api_gaps_test PROPERTIES TIMEOUT 120)
+
     # ---- go2cpp::platform 跨平台语义测试（第二个目标）----
     # 补现有 test_platform.cpp 未覆盖的 5 个缺口：WakeEvent 合并/累积
     # 语义与 NativeHandle 能力边界（Windows 句柄进 WSAPoll 必须 WSAENOTSOCK）、

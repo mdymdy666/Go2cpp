@@ -1,6 +1,11 @@
 # 跨平台支持调研与标注清单
 
-> 状态：**只标注，不实现**（Go2Cpp 当前仅 Linux/x86_64；跨平台适配列入 backlog）。
+> 状态：**platform 抽象层已落地，业务层仍有 Linux 专用路径**。
+> 已实现（2026-11-18，HEAD `3da0a94`）：`include/go2cpp/platform/` 为 socket / 文件 IO / 错误码 /
+> 唤醒事件 / 单调时钟 / CPU 特性 / 目录遍历提供 `_WIN32` 分支，并有 `tests/platform/test_platform_cross.cpp`
+> 跨平台语义测试（67 处 `_WIN32` 分支，见 `grep -c 'defined(_WIN32)' include/go2cpp/platform/*.hpp`）。
+> **未实现**：`io.cpp` 的 epoll/IOCP、futex 的 WaitOnAddress 替代、x64 汇编上下文切换——这些仍在
+> Linux/x86_64 专用范围（见 §二、§七）。
 > 参考：JinShanProject 已做部分跨平台（Windows 主控/被控，Win32 API + 条件编译）。
 
 ## 一、平台依赖分类
@@ -95,6 +100,14 @@ JinShan 已做：
 
 ## 七、现状结论
 
-> **Go2Cpp 当前 = Linux/x86_64 专用**（并发/IO 全依赖 epoll/futex/mmap/x64 汇编）。
-> **跨平台不是「改几个宏」**——需要「IOCP/WAITONADDRESS/VIRTUALALLOC 封装层 + ARM64/RISC-V 汇编」。
-> **JinShan 的跨平台经验（Win32 封装 + 条件编译）可借鉴**，但它的并发/网络在 Go 侧（天然跨平台），不直接适用于 C++ 基座。
+> **分层结论（2026-11-18 复核）**：
+> - **platform 层已跨平台**：socket（`socket_compat.hpp`）、文件 IO（`file_io.hpp`）、
+>   错误码（`last_error.cpp`）、唤醒事件（`wake_event.cpp`）、单调时钟（`steady_clock.cpp`）、
+>   CPU 特性（`cpu_features.hpp`）、目录遍历（`dirent_compat.hpp`）均有 `_WIN32` 实现；
+>   已知能力缺口按契约显式失败（`O_NONBLOCK`/`WaitFd` 返回 `ENOTSUP`、`readv`/`writev` 返回
+>   `ENOSYS`），不假装成功。
+> - **并发/IO 核心仍 Linux 专用**：`src/network/io.cpp` 的 epoll/eventfd、`futex.hpp` 的
+>   Linux futex 快路径、`src/concurrency/context_x64.S` 的 x86_64 汇编。
+> - **跨平台不是「改几个宏」**——还需「IOCP/WAITONADDRESS/VIRTUALALLOC 封装层 + ARM64/RISC-V 汇编」。
+> - **JinShan 的跨平台经验（Win32 封装 + 条件编译）可借鉴**，但它的并发/网络在 Go 侧（天然跨平台），
+>   不直接适用于 C++ 基座。
