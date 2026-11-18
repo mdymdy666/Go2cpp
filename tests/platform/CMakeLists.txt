@@ -93,3 +93,30 @@ endif()
 
 add_test(NAME go2cpp_platform_cross_test COMMAND go2cpp_platform_cross_test)
 set_tests_properties(go2cpp_platform_cross_test PROPERTIES TIMEOUT 600)
+
+# 第三个目标：net_types Windows 长度守卫（大任务 4 · platform P1 修复：
+# size_t -> int 截断）。Linux 用 --wrap=send/--wrap=recv 探针证明 POSIX
+# 分支原样转发超长长度；Windows 条件编译用例验证真实 winsock 分支
+# （WSL 无法运行 Windows 分支，需 Windows 实机）。
+add_executable(go2cpp_platform_length_guard_test
+    test_platform_length_guard.cpp)
+
+target_include_directories(go2cpp_platform_length_guard_test PRIVATE ${GO2CPP_ROOT}/include)
+target_compile_options(go2cpp_platform_length_guard_test PRIVATE ${_GO2CPP_TEST_WARN})
+target_link_libraries(go2cpp_platform_length_guard_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(go2cpp_platform_length_guard_test PRIVATE ws2_32 winmm)
+elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # --wrap 把测试 TU 对 ::send/::recv 的调用重定向到探针，从而断言
+    # POSIX 分支把 size_t 长度原样交给内核（不提前 EINVAL、不截断）。
+    target_compile_definitions(go2cpp_platform_length_guard_test PRIVATE GO2CPP_TEST_WRAP_SEND=1)
+    target_link_options(go2cpp_platform_length_guard_test PRIVATE
+        "-Wl,--wrap=send" "-Wl,--wrap=recv")
+endif()
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(go2cpp_platform_length_guard_test PRIVATE -O2)
+endif()
+
+add_test(NAME go2cpp_platform_length_guard_test COMMAND go2cpp_platform_length_guard_test)
+set_tests_properties(go2cpp_platform_length_guard_test PROPERTIES TIMEOUT 120)

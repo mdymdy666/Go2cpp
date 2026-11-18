@@ -97,6 +97,11 @@
 // 公共 C++ 头：本头末尾的 SocketHandle / socket 调用包装在两个分支之外，POSIX 的
 // 系统头不提供 std::size_t/std::uintptr_t 的 C++ 命名空间版本，因此这里
 // 无条件引入（重复 include 有守卫，无副作用）。
+// <climits>：Windows 分支把 size_t 长度有界收窄成 int 时要判 INT_MAX；
+// <cerrno>：收窄失败时向 POSIX 风格调用方写 errno=EINVAL（Windows 分支的
+// windows.h 不保证提供 errno 的 C++ 声明）。
+#include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 
@@ -707,12 +712,60 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
 // socket 调用包装：只抹平「Windows 与 POSIX 的指针/长度类型不同」
 // ===========================================================================
 //
-// 语义、参数顺序、返回值与原生调用完全一致，**不做任何降级**：POSIX 侧直接转发
-// 系统函数，Windows 侧只把 `const void*` 转成 winsock 要求的 `const char*`、把
-// `size_t` 转成 `int`。调用点因此可以统一写 `Send(fd, ...)` 而不散落 `#if`。
+// 语义、参数顺序、返回值与原生调用一致，**只强制一个上界**（见下）：POSIX 侧
+// 直接转发系统函数；Windows 侧把 `const void*` 转成 winsock 要求的
+// `const char*`，并把 `size_t` 长度**有界收窄**成 `int`——超过 `INT_MAX` 时
+// **不截断**，直接返回 -1（`WSAEMSGSIZE` + `errno=EINVAL`）。调用点因此可以
+// 统一写 `Send(fd, ...)` 而不散落 `#if`，也不会把超长请求静默变成短发送。
 //
 // 与 `go2cpp::bento::compat` 的同名包装暂时重复：那一层是 bento 的历史适配层，
 // 平台层才是这些映射的正确归宿（新代码请直接用本头）。
+
+// ---- winsock 长度收窄（唯一检查点，P1 修复）-------------------------------
+//
+// winsock 的 `send`/`recv`/`sendto`/`recvfrom` 用 `int` 表达长度。把 `size_t`
+// 直接 `static_cast<int>`，在 `bytes > INT_MAX` 时会按模 2^32 截断成负数
+// （WSAEINVAL）或一个错误的小长度（只发/收一部分，静默丢数据，或让调用方
+// 以为剩余数据已处理）。因此本头所有 Windows 分支的收窄必须经过这里：
+// 可表示才写 `int`；超界返回 false，由调用方映射成明确错误。
+//
+// 与平台无关：POSIX 分支的长度参数本身就是 `size_t`，**不经过**本函数；
+// 但实现保留为普通 inline（始终编译），使 Windows 分支的边界语义能在 Linux
+// 上用单元测试验证（WSL 无法实跑 Windows 分支，见 tests/platform/
+// test_platform_length_guard.cpp 的说明）。
+namespace go2cpp {
+namespace platform {
+namespace detail {
+
+/// @brief 把请求字节数有界收窄为 winsock 的 `int`（`send`/`recv` 的长度参数）。
+///
+/// @param bytes [in] 调用方请求的字节数；任意 `size_t`，含 `SIZE_MAX`。
+/// @param narrowed [out] 成功时写入 `[0, INT_MAX]`；失败时**保持原值**。
+///        调用方不得在返回 false 时读取它。
+///
+/// @return
+/// - `true`：长度可表示，`narrowed` 有效——调用方直接传给 winsock；
+/// - `false`：长度超过 `INT_MAX`——调用方**必须**返回 -1 并设置
+///   `WSAEMSGSIZE`（Windows）与 `errno=EINVAL`，**不要**截断后继续调用。
+///
+/// ## 定位
+/// 全局 `Send`/`Recv`/`SendTo`/`RecvFrom` 在 Windows 分支上的**唯一**收窄点。
+/// 绕过它直接 `static_cast<int>` 会重现原缺陷（大长度静默截断）。
+///
+/// ## 并发/失败语义
+/// 纯函数，无状态；任意线程可调用。失败不产生副作用（不改 `narrowed`，
+/// 不碰 `errno`/Winsock 错误码）——错误映射由调用方负责。
+inline bool TryNarrowWinsockLength(std::size_t bytes, int& narrowed) noexcept {
+    if (bytes > static_cast<std::size_t>(INT_MAX)) {
+        return false;
+    }
+    narrowed = static_cast<int>(bytes);
+    return true;
+}
+
+}  // namespace detail
+}  // namespace platform
+}  // namespace go2cpp
 
 /// @brief 关闭 socket（Windows `closesocket`；POSIX `close`）。
 /// @return 0 成功；-1 失败（错误码在 errno / WSAGetLastError）。
@@ -725,44 +778,79 @@ inline int CloseSocket(SocketHandle fd) noexcept {
 }
 
 /// @brief `send(2)` 的跨平台包装（Windows 缓冲区是 `const char*`、长度 `int`）。
-/// @note **本函数（全局 `Send`）不做 `INT_MAX` 上限检查**：Windows 上
-///       `bytes > INT_MAX` 会被 `static_cast<int>` 截断成负数/错误长度。
-///       需要「超限返回 `EINVAL`」的安全语义请用 `socket_compat.hpp` 的
-///       `go2cpp::platform::Send`（同一功能目前有两份实现，历史遗留；
-///       新代码优先用 `go2cpp::platform::Send`）。
+/// @param bytes [in] 待发字节数；Windows 分支上限 `INT_MAX`，超出返回 -1。
+/// @return 已发送字节数；-1 失败。Windows 上 `bytes > INT_MAX` 时**不截断**：
+///         返回 -1，`WSAGetLastError()` 为 `WSAEMSGSIZE`、`errno` 为 `EINVAL`。
+/// @note 与 `socket_compat.hpp` 的 `go2cpp::platform::Send` 是历史遗留的两份
+///       实现，二者现在都做 `INT_MAX` 有界收窄；新代码优先用
+///       `go2cpp::platform::Send`。
 inline ssize_t Send(SocketHandle fd, const void* data, std::size_t bytes, int flags) noexcept {
 #if defined(_WIN32)
-    return ::send(ToNative(fd), static_cast<const char*>(data), static_cast<int>(bytes), flags);
+    // 先有界收窄：超过 winsock 单次上限时明确失败，绝不截断后发送。
+    int length = 0;
+    if (!go2cpp::platform::detail::TryNarrowWinsockLength(bytes, length)) {
+        ::WSASetLastError(WSAEMSGSIZE);
+        errno = EINVAL;
+        return -1;
+    }
+    return ::send(ToNative(fd), static_cast<const char*>(data), length, flags);
 #else
+    // POSIX 的长度参数就是 size_t：原样转发，不引入人为上限。
     return ::send(ToNative(fd), data, bytes, flags);
 #endif
 }
 
 /// @brief `recv(2)` 的跨平台包装（Windows 缓冲区是 `char*`、长度 `int`）。
+/// @param bytes [in] 缓冲区容量；Windows 分支上限 `INT_MAX`，超出返回 -1。
+/// @return 读到的字节数（0 = 对端关闭）；-1 失败。Windows 上
+///         `bytes > INT_MAX` 时**不截断**：返回 -1，`WSAGetLastError()` 为
+///         `WSAEMSGSIZE`、`errno` 为 `EINVAL`。
 inline ssize_t Recv(SocketHandle fd, void* data, std::size_t bytes, int flags) noexcept {
 #if defined(_WIN32)
-    return ::recv(ToNative(fd), static_cast<char*>(data), static_cast<int>(bytes), flags);
+    int length = 0;
+    if (!go2cpp::platform::detail::TryNarrowWinsockLength(bytes, length)) {
+        ::WSASetLastError(WSAEMSGSIZE);
+        errno = EINVAL;
+        return -1;
+    }
+    return ::recv(ToNative(fd), static_cast<char*>(data), length, flags);
 #else
     return ::recv(ToNative(fd), data, bytes, flags);
 #endif
 }
 
 /// @brief `sendto(2)` 的跨平台包装（另有 `socklen_t` → `int`）。
+/// @param bytes [in] 数据报字节数；Windows 分支上限 `INT_MAX`，超出返回 -1
+///        （`WSAEMSGSIZE` + `errno=EINVAL`）。
 inline ssize_t SendTo(SocketHandle fd, const void* data, std::size_t bytes, int flags,
                       const sockaddr* to, socklen_t to_len) noexcept {
 #if defined(_WIN32)
-    return ::sendto(ToNative(fd), static_cast<const char*>(data), static_cast<int>(bytes), flags,
-                    to, static_cast<int>(to_len));
+    int length = 0;
+    if (!go2cpp::platform::detail::TryNarrowWinsockLength(bytes, length)) {
+        ::WSASetLastError(WSAEMSGSIZE);
+        errno = EINVAL;
+        return -1;
+    }
+    return ::sendto(ToNative(fd), static_cast<const char*>(data), length, flags, to,
+                    static_cast<int>(to_len));
 #else
     return ::sendto(ToNative(fd), data, bytes, flags, to, to_len);
 #endif
 }
 
 /// @brief `recvfrom(2)` 的跨平台包装（同上，`from_len` 是 `int*`）。
+/// @param bytes [in] 缓冲区容量；Windows 分支上限 `INT_MAX`，超出返回 -1
+///        （`WSAEMSGSIZE` + `errno=EINVAL`）。
 inline ssize_t RecvFrom(SocketHandle fd, void* data, std::size_t bytes, int flags, sockaddr* from,
                         socklen_t* from_len) noexcept {
 #if defined(_WIN32)
-    return ::recvfrom(ToNative(fd), static_cast<char*>(data), static_cast<int>(bytes), flags, from,
+    int length = 0;
+    if (!go2cpp::platform::detail::TryNarrowWinsockLength(bytes, length)) {
+        ::WSASetLastError(WSAEMSGSIZE);
+        errno = EINVAL;
+        return -1;
+    }
+    return ::recvfrom(ToNative(fd), static_cast<char*>(data), length, flags, from,
                       reinterpret_cast<int*>(from_len));
 #else
     return ::recvfrom(ToNative(fd), data, bytes, flags, from, from_len);
