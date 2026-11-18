@@ -2654,3 +2654,21 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   → 有效 124/125（FAIL 为 known flaky `p2p_cross`，SKIP 为 interprocess rc=77）；新增 3 个补测 exe
   （bufio_api_cover/metrics_api_coverage/platform_api_gaps）均 PASS。
 - 进行中：relay（39c9f129，90s 定时器 + 溢出）、metrics（6bda2325，越界×2 + UAF）。
+
+**第 3 批（用户需求：全仓 WrappedError/JoinError 补 AddError 接口）**：
+- 勘察：全仓 3 个 `WrappedError` 类（核心 `error/error.hpp:878`、legacy `error/legacy.hpp:161`、
+  bento `bento/error/error.hpp:167`）+ 2 个 `JoinError` 类（核心 `error.hpp:1026` 附近、
+  bento `bento/error/error.hpp:200` 附近）——**Code() 均为 kWrappedError**；另 2 个独立基类
+  （legacy `go2cpp::Error`、`bento::error::Error`）。
+- 实现：
+  1. 核心（98fd0d8 + b06e77f）：`Error::AddError` 虚接口（默认空实现 `return false`）+
+     `WrappedError` override（链尾追加）+ `JoinError` override（push_back m_causes）；
+  2. legacy（b06e77f）：`go2cpp::Error` 基类虚接口 + `WrappedError` override（链尾）+
+     `JoinError` override（push_back）；
+  3. bento（b06e77f）：`bento::error::Error` 基类虚接口 + `WrappedError` override（链尾）+
+     `JoinError` override（push_back）。
+- 验证：核心 `test_wrapped_add_error.cpp` **15 checks / 0 failures**（基类默认/Wrapped 链尾/
+  JoinError 追加/所有权移动）；变异：基类默认改 true → 红、Wrapped override 改 false → 红、
+  JoinError override 改 false → 红，还原绿；全仓 `go2cpp_tests` 编译 FULL=0（legacy/bento 头文件
+  无语法错误）。
+- 未做：bento/legacy 的功能测试（结构同核心、编译已过；下轮补 bento 测试用例）。

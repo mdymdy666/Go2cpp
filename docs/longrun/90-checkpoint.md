@@ -714,3 +714,11 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - 3 修复完成：encoding csv 分隔符（4ae32b3）、container Map/Ring（41fc04d）、error UB/UAF（319335d）；
   变异均红/还原绿；Windows 124/126（有效 124/125，p2p_cross known flaky）。
 - 进行中：relay 90s、metrics 越界/UAF。
+
+### 19.2 第 2-3 批（2026-11-18 18:50）
+
+- 10 修复全部提交（relay 9cd8cab/metrics ebf20bd/encoding 4ae32b3/error 319335d/container 41fc04d/
+  rd_net a9e9e80/path 9bb18d7/platform af9dabd/bufio 4503d5f/tools 1506c11），均含变异证据；
+- **全仓 AddError 接口**（用户需求）：核心 Error 虚接口（98fd0d8）+ WrappedError/JoinError override、
+  legacy 3 处、bento 3 处（b06e77f）；15 checks/0、变异红/绿、全仓编译 FULL=0；
+- 未做：bento/legacy 功能测试（下轮补）。
