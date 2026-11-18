@@ -341,7 +341,7 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
-#if defined(_WIN32) && !defined(WSAPOLLFD)
+#if defined(_WIN32) && (defined(__MINGW32__) || !defined(WSAPOLLFD))
 // MinGW 老版本 winsock2.h 不声明 WSAPOLLFD/WSAPoll：用 select 实现最小 poll（仅 socket）。
 // 语义与 POSIX poll 对齐：timeout_ms<0 无限等待、0 立即返回；仅支持 socket。
 struct pollfd {
