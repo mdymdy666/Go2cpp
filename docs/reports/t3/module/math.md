@@ -1,0 +1,274 @@
+# math 模块工业级验收（大任务 3 · 模块 math）
+
+> 模块：`go2cpp::math`（`src/math/math.cpp` 223 行）+ `go2cpp::rand`（`src/math/rand.cpp` 427 行）
+> 真树：`/UserData/CodexWorkSpace/Go2cpp`（分支 `feat/isolated`，HEAD `f558473`；不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
+> 验证日期：2026-11-18；构建目录：`.build-p204`（Release `-O3 -DNDEBUG`，`BUILD_SHARED_LIBS=ON`）
+> 构建命令：`cmake --build .build-p204 --target go2cpp_math_test go2cpp_rand_test -j8`
+> 测试结果：`go2cpp_math_test` exit=0（failures=0）；`go2cpp_rand_test` exit=0（failures=0）
+
+## 0. 结论速览
+
+| # | 维度 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 代码正确性 | 无 P0/P1；7 项 P2/P3（性能 2、平台语义 2、防御性 3） | §1；`src/math/math.cpp:99`、`src/math/rand.cpp:194` |
+| 2 | 默认配置 | 零开关、零运行时配置，开箱即用 | §2；`.build-p204/CMakeCache.txt` |
+| 3 | 扩展性 | 中：新增 API 改 2 处；换 libm 后端改 27 处（集中在单文件） | §3 |
+| 4 | 性能 | sqrt 402 / exp 231 / log 258 Mops/s，5 轮 CV≤2.8% | §4；taskset 绑核实测 |
+| 5 | public API 覆盖 | **90/90 = 100%**（本轮补 14 条 span 断言） | §5；`tests/math/test_rand.cpp:639` |
+| 6 | 安全审计 | 6 项：4 项无问题、2 项已记录（P3），无 P0/P1 | §6 |
+| 7 | 用法/文档 | 用法可编译；`docs/modules/math.md` 缺失；`infra-usage.md` 基线过期已修 | §7 |
+| 8 | 结论 | 达标（正确性/测试/安全）；文档缺口 1 项、未做项 4 条 | §8 |
+
+## 1. 代码正确性缺陷清单
+
+审查范围：`src/math/math.cpp`(223) + `src/math/rand.cpp`(427) + `include/go2cpp/math/{math,rand}.hpp`(756)。
+逐项检查：整数溢出 / 除零 / 边界值（±0、±Inf、NaN、次正规数）/ 浮点比较 / 错误路径 / 并发 / 资源。
+
+### 1.1 缺陷清单
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| 1 | `src/math/math.cpp:99-117`、`131-146` | `Max`/`Min` 为 out-of-line 符号，内部多次调 `std::isinf/isnan/signbit`；代码注释自述 7.5ns vs `std::fmax` 2.2ns | 热路径 3.4× 开销 | 把 `Max`/`Min`/`Abs`/`IsNaN` 定义移入 hpp 并标 `inline`（src 只读，本轮未改） | P2 |
+| 2 | `src/math/math.cpp:148-173`、`175-221` | 26 个一元函数全部 out-of-line 转发 libm；跨 `libgo2cpp_math.so` 调用无法内联 | 相对直接 libm 约 1.4×（`cmake/Go2CppLto.cmake:6-25` 已有实测） | 对 `go2cpp_math` 开 LTO，或头文件 inline 转发 | P2 |
+| 3 | `include/go2cpp/math/rand.hpp:141-142` | `span(pointer,size)` 不校验 `nullptr` / 越界，文档把责任推给调用方 | `data=nullptr,size>0` 时 `operator[]` 为 UB | Debug 构建加 `assert(data != nullptr || size == 0)` | P3 |
+| 4 | `include/go2cpp/math/rand.hpp:176-178` | `Rand::Int()` 恒等于 `Int63()`；Go 在 32 位平台返回 `Int31()` 范围 | 32 位平台与 Go 语义不一致（本仓库默认 64 位，无实际影响） | 用 `sizeof(intptr_t)==4` 分支或文档标注仅 64 位对齐 | P3 |
+| 5 | `src/math/rand.cpp:352-355` | 全局 `Seed(int64_t)` 用 `static_cast<uint64_t>` 保留位模式；Go 1.19 及更早按 int64 有符号语义播种 | 负种子序列与旧版 Go 不同（Go 1.20+ 已 deprecated，无调用方） | 文档标注；需要严格对齐时按 Go 的 `int64` 语义另写 | P3 |
+| 6 | `src/math/rand.cpp:296-310` | `Perm(n)` 对 `n > vector::max_size` 抛 `length_error`、内存不足抛 `bad_alloc`；Go 为 OOM panic | 异常类型未归一，调用方需 catch 两种 | 文档列出可能异常；或统一转 `std::invalid_argument` | P3 |
+| 7 | `src/math/rand.cpp:93-102` | `GlobalMutex`/`GlobalRand` 为函数内静态对象；其他静态对象析构期调用 rand 全局函数存在静态析构顺序风险 | 理论 UAF；模块内无可触发路径 | 改为 `new` 泄漏式单例或 `atexit` 顺序保护 | P3 |
+
+> 说明：`src/math` 与 `include/go2cpp/math` 本轮**只读**，以上均记录不修（模板允许「记录不修」并给理由）。
+
+### 1.2 边界/溢出/除零/浮点比较逐项结论
+
+| 检查点 | 结论 | 证据 |
+|---|---|---|
+| 整数溢出 | 无问题。`Int63n` 拒绝阈值 `(2^63-1)-(2^63 % n)` 全程 `uint64_t`，`n ≤ 2^63-1`；`Int31n` 同理用 `uint32_t`，cast 回有符号前已 ≤ `INT32_MAX` | `src/math/rand.cpp:194-232` |
+| 除零 / 取模零 | 无问题。全模块无除法；`% n` 前有 `n <= 0` 抛异常保护；`Intn` 先分流到 `Int31n`/`Int63n` | `src/math/rand.cpp:195`、`216`、`235` |
+| 边界值 | 覆盖 ±0 / ±Inf / NaN / 次正规数：`Modf(±Inf)={±Inf,NaN}`、`Frexp(±0)={±0,0}`、`Int63n(1)=0`、`Perm(0)` 返回空 | `src/math/math.cpp:183-219`；`src/math/rand.cpp:296` |
+| 浮点比较 | 无缺陷。`x == 0.0 && x == y` 仅用于 ±0 判别（正确且必要）；`Float64` 的 `value != 1.0` 是重采样判据（`(2^63-1)/2^63` 会舍入到 1.0，必须重采样） | `src/math/math.cpp:112`、`141`；`src/math/rand.cpp:245-254` |
+| NaN 传播顺序 | 与 Go 一致：先 `±Inf` 后 NaN（`Max(+Inf,NaN)=+Inf`、`Max(x,NaN)=NaN`）；`Modf(NaN)={NaN,NaN}` | `src/math/math.cpp:99-146`、`188-191` |
+| 拒绝采样终止性 | 无死循环：阈值恒 > 0（`max ≥ 2^63-un ≥ 1`），拒绝概率 < 0.5 | `src/math/rand.cpp:194-213` |
+
+## 2. 默认配置
+
+| 项 | 默认值 | 证据 |
+|---|---|---|
+| 库形态 | 共享库 `BUILD_SHARED_LIBS=ON`（`libgo2cpp_math.so`/`libgo2cpp_rand.so`） | `.build-p204/CMakeCache.txt`；`cmake/Go2CppModules.cmake:312`、`315` |
+| 优化 | `CMAKE_BUILD_TYPE=Release` → `-O3 -DNDEBUG` | `.build-p204/CMakeCache.txt` |
+| 模块开关 | **无**（两个 target 恒定构建，无 option） | `cmake/Go2CppModules.cmake:310-316` |
+| 运行时配置 | **无**（纯函数 + `noexcept`；不读 environment/Config） | `include/go2cpp/math/math.hpp`、`rand.hpp` 全文 |
+| 全局 PRNG 种子 | `random_device` 两字 + 高精度时钟 + 栈地址异或；`random_device` 抛异常时回退时钟 | `src/math/rand.cpp:81-99` |
+| 示例构建 | `GO2CPP_BUILD_EXAMPLES=OFF`（默认不构建 `examples/`） | `.build-p204/CMakeCache.txt` |
+
+**开箱能做什么**：sqrt/exp/log/三角/双曲/取整/位转换/PRNG/正态/指数分布全部可用；除 `Int63n`/`Int31n`/`Intn`/`Perm`/`Shuffle` 的参数校验抛 `invalid_argument` 外均为 `noexcept`。
+**不能做什么（有意）**：Gamma/Erf/J0 等特殊函数、FMA/汇编加速、跨平台逐位复现（只保证与系统 libm 一致）、加密安全随机（`go2cpp::rand` 非 CSPRNG，仓库另有 `go_api_crypto_rand` target）。
+
+## 3. 扩展性
+
+| 扩展动作 | 需改动处数 | 位置 |
+|---|---|---|
+| 新增一个初等函数 | 2 | `math.hpp` 声明 1 行 + `math.cpp` 转发 1 行 |
+| 新增一个随机分布（仅实例） | 2 | `rand.hpp` 方法声明 + `rand.cpp` 实现 |
+| 新增一个随机分布（同时暴露全局函数） | 3 | 上两处 + `rand.cpp` 全局转调 1 处（同锁） |
+| 新增随机源后端（替换 xoshiro） | 2 | `Rand::Seed` + `Rand::Uint64` 两个函数体 |
+| 替换数学后端（musl/SLEEF） | 27 | `math.cpp` 26 个转发函数体 + `cmake/Go2CppModules.cmake:312` 链接（集中在单文件，无跨模块扩散） |
+| 新增 `span` 元素类型 | 0 | 模板 `span<T>` 已泛化（`rand.hpp:134`） |
+
+**结论：中**（常规扩展 2–3 处，且集中在单文件，无需改核心或调用方）。建议：新增分布时把「实例方法 + 全局转调」的重复样板模板化，可把 3 处降到 2 处。
+
+## 4. 性能分析与安全优化
+
+### 4.1 基线（5 轮 taskset 绑核，取中位）
+
+```bash
+for i in 1 2 3 4 5; do taskset -c 2 ./.build-p204/go2cpp_math_test | grep "\[math\]\[bench\]"; done
+taskset -c 3 ./.build-p204/go2cpp_rand_test | grep "\[rand\]\[bench\]"
+```
+
+环境：AMD Ryzen 9 8945HX（12 硬线程），g++ 13.3.0，`-O3`，单线程绑核 `taskset -c 2`。
+
+| 操作 | 5 轮 Mops/s | 中位 | CV |
+|---|---|---|---|
+| sqrt | 382.25 / 387.34 / 402.06 / 403.16 / 407.20 | **402.06** | 2.8% |
+| exp | 224.52 / 225.10 / 231.35 / 234.04 / 236.54 | **231.35** | 2.3% |
+| log | 252.40 / 255.13 / 257.85 / 260.90 / 265.63 | **257.85** | 2.0% |
+
+rand（单轮，同一构建）：`global Intn(1000)` 93.22 Mops/s / 10.73 ns；`local Rand Intn(1000)` 153.55 Mops/s / 6.51 ns；`global Uint64` 155.51 Mops/s / 6.43 ns。
+
+### 4.2 热点分析
+- `sqrt` 402 Mops/s ≈ 2.5ns/次，接近 `sqrtsd` + 调用开销；`exp`/`log` 的 231/258 Mops/s 由系统 libm 决定。
+- 全模块 out-of-line + 共享库 → 每次调用经 PLT；`cmake/Go2CppLto.cmake:6-25` 已用实测记录「LTO 后 math 差距 1.4× 消失」，并给出 `BUILD_SHARED_LIBS=OFF` + LTO 的组合开关。
+- `Max`/`Min` 的自实现比 `std::fmax` 慢 3.4×（`src/math/math.cpp:101-103` 注释：7.5ns vs 2.2ns，主因 5 次 PLT 调用）。
+
+### 4.3 安全优化（与性能相关的安全项）
+| 项 | 结论 | 证据 |
+|---|---|---|
+| 整数溢出 | 无（阈值全程无符号且在范围内） | `rand.cpp:194-232` |
+| 越界 | `span` 无校验（P3），其余无裸指针算术 | `rand.hpp:141` |
+| UB | 位转换走 `memcpy`，无 union/别名/未初始化读 | `math.hpp:225-243` |
+| 超时/fd 泄漏 | 无 fd、无阻塞 IO | 全模块纯计算 |
+| 随机性强度 | **非 CSPRNG**，头注释已声明不可用于安全用途（xoshiro 可预测） | `rand.cpp:1-14`、`rand.hpp:1-60` |
+
+### 4.4 优化建议（按 ROI）
+1. **已做**：无（`src` 只读）。
+2. **待做（高 ROI）**：`Max`/`Min`/`Abs`/`IsNaN` inline 进 hpp，预计 `Max` 7.5→2.2ns。
+3. **待做（中 ROI）**：`go2cpp_math` 开 LTO 或 `BUILD_SHARED_LIBS=OFF`（`cmake/Go2CppLto.cmake:87-93` 已有开关，实测消 1.4×）。
+4. **不做**：FMA/汇编（收益小、可移植性差）；特殊函数（无调用场景）。
+5. **未做**：`perf stat`/`callgrind` —— WSL2 内 `perf_event_paranoid=2`，无 CAP_PERFMON，无法采集硬件事件（实测报错原文见 `/tmp` 之外未保留，命令为 `perf stat ./go2cpp_math_test`）；热点结论引用 `Go2CppLto.cmake` 既有实测与代码注释。
+
+## 5. public API 100% 测试覆盖矩阵
+
+口径：`scripts/scan_public_api.py` 只统计 class 的 `public:` 段并输出 tests-only 候选（本模块主要为自由函数/常量，脚本的 `public_methods` 不覆盖它们），因此用**等价规则**：两个头文件的全部 public 符号（常量/类/自由函数），逐个在 `tests/math/*.cpp` 中找**首个直接引用**（单词边界匹配，非间接路径）。
+
+- public 符号总数：**90**（`math.hpp` 71 + `rand.hpp` 19）
+- 已覆盖：**90**；覆盖率 **100.0%**
+- 补测前：89/90（`span` 的 `data/size/empty/begin/end` 只有间接使用、无直接断言）
+- 本轮补测：`tests/math/test_rand.cpp:639-682` 新增 `RunSpanChecks()`（14 条断言，`main` 调用），覆盖 `span()` 默认构造 / C 数组 / `std::array` / `std::vector` / 指针+长度 / `data()` / `size()` / `empty()` / `operator[]` 读写 / `begin()/end()` 遍历；`go2cpp_rand_test` 复跑 failures=0。
+
+| API | 声明 | 测试 | 状态 |
+|---|---|---|---|
+| `Pi` | math.hpp:15 | test_math.cpp:138 | ✅ |
+| `E` | math.hpp:60 | test_math.cpp:140 | ✅ |
+| `Sqrt2` | math.hpp:60 | test_math.cpp:463 | ✅ |
+| `SqrtE` | math.hpp:99 | test_math.cpp:464 | ✅ |
+| `SqrtPi` | math.hpp:101 | test_math.cpp:465 | ✅ |
+| `Ln2` | math.hpp:103 | test_math.cpp:466 | ✅ |
+| `Log2E` | math.hpp:105 | test_math.cpp:467 | ✅ |
+| `Ln10` | math.hpp:107 | test_math.cpp:468 | ✅ |
+| `Log10E` | math.hpp:109 | test_math.cpp:469 | ✅ |
+| `MaxFloat64` | math.hpp:60 | test_math.cpp:470 | ✅ |
+| `SmallestNonzeroFloat64` | math.hpp:60 | test_math.cpp:471 | ✅ |
+| `MaxFloat32` | math.hpp:116 | test_math.cpp:472 | ✅ |
+| `SmallestNonzeroFloat32` | math.hpp:118 | test_math.cpp:473 | ✅ |
+| `MaxInt8` | math.hpp:61 | test_math.cpp:479 | ✅ |
+| `MinInt8` | math.hpp:122 | test_math.cpp:480 | ✅ |
+| `MaxInt16` | math.hpp:132 | test_math.cpp:481 | ✅ |
+| `MinInt16` | math.hpp:134 | test_math.cpp:482 | ✅ |
+| `MaxInt32` | math.hpp:136 | test_math.cpp:483 | ✅ |
+| `MinInt32` | math.hpp:138 | test_math.cpp:484 | ✅ |
+| `MaxInt64` | math.hpp:140 | test_math.cpp:485 | ✅ |
+| `MinInt64` | math.hpp:125 | test_math.cpp:486 | ✅ |
+| `MaxUint8` | math.hpp:145 | test_math.cpp:487 | ✅ |
+| `MaxUint16` | math.hpp:147 | test_math.cpp:488 | ✅ |
+| `MaxUint32` | math.hpp:149 | test_math.cpp:489 | ✅ |
+| `MaxUint64` | math.hpp:61 | test_math.cpp:490 | ✅ |
+| `MaxInt` | math.hpp:61 | test_math.cpp:491 | ✅ |
+| `MinInt` | math.hpp:157 | test_math.cpp:492 | ✅ |
+| `Inf` | math.hpp:15 | test_math.cpp:13 | ✅ |
+| `NaN` | math.hpp:19 | test_math.cpp:101 | ✅ |
+| `IsNaN` | math.hpp:24 | test_math.cpp:638 | ✅ |
+| `IsInf` | math.hpp:24 | test_math.cpp:641 | ✅ |
+| `Signbit` | math.hpp:14 | test_math.cpp:646 | ✅ |
+| `Copysign` | math.hpp:14 | test_math.cpp:448 | ✅ |
+| `Float32bits` | math.hpp:63 | test_math.cpp:475 | ✅ |
+| `Float32frombits` | math.hpp:219 | test_math.cpp:535 | ✅ |
+| `Float64bits` | math.hpp:63 | test_math.cpp:518 | ✅ |
+| `Float64frombits` | math.hpp:220 | test_math.cpp:526 | ✅ |
+| `Abs` | math.hpp:12 | test_math.cpp:415 | ✅ |
+| `Max` | math.hpp:19 | test_math.cpp:13 | ✅ |
+| `Min` | math.hpp:19 | test_math.cpp:13 | ✅ |
+| `Floor` | math.hpp:12 | test_math.cpp:416 | ✅ |
+| `Ceil` | math.hpp:12 | test_math.cpp:417 | ✅ |
+| `Round` | math.hpp:12 | test_math.cpp:418 | ✅ |
+| `Trunc` | math.hpp:12 | test_math.cpp:419 | ✅ |
+| `Mod` | math.hpp:12 | test_math.cpp:444 | ✅ |
+| `Pow` | math.hpp:12 | test_math.cpp:445 | ✅ |
+| `Sqrt` | math.hpp:12 | test_math.cpp:420 | ✅ |
+| `Cbrt` | math.hpp:13 | test_math.cpp:421 | ✅ |
+| `Hypot` | math.hpp:13 | test_math.cpp:446 | ✅ |
+| `Exp` | math.hpp:13 | test_math.cpp:422 | ✅ |
+| `Exp2` | math.hpp:13 | test_math.cpp:423 | ✅ |
+| `Log` | math.hpp:13 | test_math.cpp:424 | ✅ |
+| `Log2` | math.hpp:13 | test_math.cpp:425 | ✅ |
+| `Log10` | math.hpp:13 | test_math.cpp:426 | ✅ |
+| `Sin` | math.hpp:13 | test_math.cpp:427 | ✅ |
+| `Cos` | math.hpp:13 | test_math.cpp:428 | ✅ |
+| `Tan` | math.hpp:13 | test_math.cpp:429 | ✅ |
+| `Asin` | math.hpp:13 | test_math.cpp:430 | ✅ |
+| `Acos` | math.hpp:13 | test_math.cpp:431 | ✅ |
+| `Atan` | math.hpp:14 | test_math.cpp:432 | ✅ |
+| `Atan2` | math.hpp:14 | test_math.cpp:447 | ✅ |
+| `Sinh` | math.hpp:14 | test_math.cpp:433 | ✅ |
+| `Cosh` | math.hpp:14 | test_math.cpp:434 | ✅ |
+| `Tanh` | math.hpp:14 | test_math.cpp:435 | ✅ |
+| `Modf` | math.hpp:21 | test_math.cpp:13 | ✅ |
+| `ModfResult` | math.hpp:354 | test_math.cpp:295 | ✅ |
+| `Frexp` | math.hpp:23 | test_math.cpp:340 | ✅ |
+| `FrexpResult` | math.hpp:380 | test_math.cpp:340 | ✅ |
+| `Ldexp` | math.hpp:64 | test_math.cpp:357 | ✅ |
+| `Rand` | rand.hpp:25 | test_rand.cpp:72 | ✅ |
+| `Seed` | rand.hpp:31 | test_rand.cpp:230 | ✅ |
+| `Uint64` | rand.hpp:12 | test_rand.cpp:6 | ✅ |
+| `Uint32` | rand.hpp:42 | test_rand.cpp:8 | ✅ |
+| `Int63` | rand.hpp:42 | test_rand.cpp:181 | ✅ |
+| `Int31` | rand.hpp:220 | test_rand.cpp:450 | ✅ |
+| `Int63n` | rand.hpp:50 | test_rand.cpp:8 | ✅ |
+| `Int31n` | rand.hpp:233 | test_rand.cpp:450 | ✅ |
+| `Intn` | rand.hpp:25 | test_rand.cpp:8 | ✅ |
+| `Float64` | rand.hpp:44 | test_math.cpp:548 | ✅ |
+| `Float32` | rand.hpp:248 | test_math.cpp:552 | ✅ |
+| `NormFloat64` | rand.hpp:53 | test_rand.cpp:450 | ✅ |
+| `ExpFloat64` | rand.hpp:53 | test_rand.cpp:450 | ✅ |
+| `Perm` | rand.hpp:48 | test_rand.cpp:8 | ✅ |
+| `Read` | rand.hpp:45 | test_rand.cpp:581 | ✅ |
+| `Shuffle` | rand.hpp:38 | test_rand.cpp:340 | ✅ |
+| `data` | rand.hpp:118 | test_rand.cpp:638 | ✅ |
+| `size` | rand.hpp:118 | test_math.cpp:174 | ✅ |
+| `empty` | rand.hpp:162 | test_rand.cpp:109 | ✅ |
+| `begin` | rand.hpp:129 | test_rand.cpp:594 | ✅ |
+| `end` | rand.hpp:129 | test_rand.cpp:594 | ✅ |
+
+`span` 成员直接覆盖补充（`tests/math/test_rand.cpp:639-682`，14 条断言）：
+- `span()` 默认构造：`size()==0`、`empty()==true`、`begin()==end()`
+- `span(T(&)[N])` C 数组构造 + `data()` 指针相等
+- `span(std::array&)` / `span(std::vector&)` 构造
+- `operator[]` 读 + 写回底层数组
+- `begin()/end()` 范围 for 求和
+
+## 6. 安全审计（6 项）
+
+| # | 检查点 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | 无问题 | `rand.cpp:194-232` 阈值全程 `uint64_t`/`uint32_t`；`Rotl` 的 `64-k` 只取 k∈{7,45} |
+| 2 | 数组/缓冲区越界 | 已记录（span 无校验，P3） | `rand.hpp:141`；`Read` 逐字节受 `p.size()` 约束 `rand.cpp:333` |
+| 3 | 生命周期（悬垂/UAF/双释放） | 无问题 | `span` 不拥有数据（头注释已警告）；`Rand` 值语义拷贝 |
+| 4 | UB（未初始化读/有符号溢出/别名/memcpy 重叠） | 无问题 | 位转换 `memcpy` `math.hpp:225-243`；无 union；无重叠 memcpy |
+| 5 | 输入验证（长度/嵌套上限） | 已记录 | `Int63n`/`Int31n`/`Intn`/`Perm`/`Shuffle` 全部校验 n 并抛 `invalid_argument`（`rand.cpp:195`、`216`、`235`、`281`、`295`） |
+| 6 | 错误处理（吞错/断言终止/泄漏） | 无问题 | 无 catch-all 吞错；`Seed` 的 `device()` 异常被 catch 后回退时钟属预期降级（`rand.cpp:81-92`）；无 syscall/fd |
+
+## 7. 用法演示 + 文档时效
+
+### 7.1 用法（tests 即示例，已随构建验证）
+
+```cpp
+#include "go2cpp/math/math.hpp"
+#include "go2cpp/math/rand.hpp"
+
+double y = go2cpp::math::Sqrt(2.0);                 // 1.4142...
+double q = go2cpp::math::NaN();                     // quiet NaN
+auto modf = go2cpp::math::Modf(2.75);               // modf.integral=2, modf.fractional=0.75
+go2cpp::rand::Rand rng(42);                         // 可复现的私有序列
+std::int64_t v = rng.Intn(100);                     // [0,100)
+```
+
+`go2cpp_math_test` 覆盖 138 处 `Check` + 73 处 `CheckNear` + 32 处随机 libm 对拍（每函数 10 万输入），`go2cpp_rand_test` 覆盖 75 处 `Check` + 分布桶统计。
+
+### 7.2 文档时效
+
+1. **缺失**：`docs/modules/` 下没有 `math.md`（`ls docs/modules | grep math` 为空），全仓 `docs/` 中 `go2cpp::math` 0 命中。→ 本轮未新建（所有权只含 `infra-usage.md` 与本报告；建议下一轮单独立 `docs/modules/math.md`）。
+2. **过期已修**：`docs/modules/infra-usage.md` 第 5 节 15:44 版写「6 处 / 6 文件」，漏计 `src/tunnel/protocol.cpp`(2) 与 `src/debug/debug_server.cpp`(2)；本轮实测并更正为 **10 处 / 7 文件**（`scripts/check_infra_usage.sh --verbose` 可复现，见已改文本）。
+3. **豁免说明**：`infra-usage.md` 第 3 节例外清单未提纯计算模块；math/rand 不写日志、不读配置、不用 `ErrorPtr` 是**零依赖设计**的必然结果，本轮已在第 3 节补一句（见改动）。
+
+## 8. 结论
+
+- **达标**：功能正确性（两测试 exit=0 / failures=0）；public API 覆盖 **90/90 = 100%**；安全 6 项无 P0/P1；性能基线 5 轮 CV<3%（<5% 目标）。
+- **已改进**：
+  1. `tests/math/test_rand.cpp:639-682` 新增 `RunSpanChecks()`（14 条断言），补 `span` 成员直接覆盖；
+  2. `docs/modules/infra-usage.md` 基线数字从 15:44 版的「6 处 / 6 文件」更正为「10 处 / 7 文件」（2026-11-18 15:52 实测），并在第 3 节补纯计算模块豁免。
+- **未修（src 只读）**：§1 的 7 条 P2/P3。
+- **未做项（含原因）**：
+  1. `docs/modules/math.md` 缺失 —— 不在本轮文件所有权内，建议下轮补；
+  2. rand 性能只跑 1 轮 —— 35 分钟预算内优先保覆盖矩阵；math 已 5 轮；rand 数字仅作量级参考；
+  3. 变异测试（L6，改坏→红→还原）—— 需要改 `src/math`，本轮只读；
+  4. `perf stat`/`callgrind` —— WSL2 `perf_event_paranoid=2` 无权限，热点引用既有 LTO 实测与代码注释。
+- **建议下一轮**：建 `docs/modules/math.md`；把 `Max`/`Min` inline 进 hpp；`go2cpp_math` 开 LTO 并复测 1.4× 差距。

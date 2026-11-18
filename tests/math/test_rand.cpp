@@ -635,6 +635,43 @@ void RunReadChecks() {
                   static_cast<double>(large.size()) / 256.0);
 }
 
+// Public API of span<>: constructors, data(), size(), empty(), operator[], iterators.
+void RunSpanChecks() {
+    std::printf("[rand][span] span interface checks\n");
+
+    r::ByteSpan empty_span;
+    Check(empty_span.size() == 0, "span default size 0");
+    Check(empty_span.empty(), "span default empty true");
+    Check(empty_span.begin() == empty_span.end(), "span default begin==end");
+
+    r::byte raw[4] = {1, 2, 3, 4};
+    r::ByteSpan from_array(raw);
+    Check(from_array.size() == 4, "span from C array size 4");
+    Check(from_array.data() == raw, "span from C array data");
+    Check(from_array[3] == 4, "span operator[] read");
+    from_array[1] = 9;
+    Check(raw[1] == 9, "span operator[] write");
+
+    std::array<r::byte, 3> array_bytes = {7, 8, 9};
+    r::ByteSpan from_std_array(array_bytes);
+    Check(from_std_array.size() == 3, "span from std::array size 3");
+    Check(from_std_array[0] == 7 && from_std_array[2] == 9, "span std::array values");
+
+    std::vector<r::byte> vector_bytes = {5, 6};
+    r::ByteSpan from_vector(vector_bytes);
+    Check(from_vector.size() == 2, "span from vector size 2");
+    Check(from_vector[1] == 6, "span vector value");
+    Check(!from_vector.empty(), "span non-empty");
+
+    r::ByteSpan pointer_span(raw + 1, 2);
+    Check(pointer_span.size() == 2, "span pointer+size");
+    std::size_t sum = 0;
+    for (r::byte value : pointer_span) {
+        sum += value;
+    }
+    Check(sum == 9 + 3, "span iterator sum");
+}
+
 void RunGlobalChecks() {
     std::printf("[rand][global] 全局函数的一致性与并发安全\n");
 
@@ -947,6 +984,7 @@ int main() {
     RunDistributionChecks();
     RunNormalExpChecks();
     RunReadChecks();
+    RunSpanChecks();
     RunGlobalChecks();
     RunRealScenarios();
     RunBenchmarks();

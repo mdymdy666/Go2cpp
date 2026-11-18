@@ -158,14 +158,17 @@ bool Parse(const std::string& text) {
 grep -rn "printf\|std::cout\|getenv" src/ | grep -v "logging/config"
 ```
 
-**当前结果（2026-11-18 15:44，HEAD `f558473`）：`scripts/check_infra_usage.sh`
-报告 6 处 / 6 文件**：`src/bento/net/channel.cpp`（2）、
-`src/relay/splice_pipe.cpp`（1）、`src/relay/relay_pipe.cpp`（1）、
-`src/os/proc.cpp:650`（1，已列入第 3 节例外清单）、`src/network/io.cpp`（1）。
-较 2026-11-04 的「1 处」基线**回升 5 处**（proc.cpp 行号也从 633 漂到 650），
-说明新代码仍在绕过统一入口（relay/tunnel 直读 `getenv`），需纳入下一批迁移；
+**当前结果（2026-11-18 15:52 实测复核，HEAD `f558473`）：`scripts/check_infra_usage.sh`
+报告 10 处 / 7 文件**：`src/tunnel/protocol.cpp`（2）、`src/debug/debug_server.cpp`（2）、
+`src/bento/net/channel.cpp`（2）、`src/relay/splice_pipe.cpp`（1）、
+`src/relay/relay_pipe.cpp`（1）、`src/os/proc.cpp:650`（1，已列入第 3 节例外清单）、
+`src/network/io.cpp`（1）。较 2026-11-04 的「1 处」基线**回升 9 处**（proc.cpp 行号也从
+633 漂到 650），说明新代码仍在绕过统一入口（relay/tunnel 直读 `getenv`），需纳入下一批迁移；
 第二批 scheduler/sync/fiber/debug/hook/hash/bento/os-file/audio 的 13 处与首批
 tunnel/os 的 42 处已收敛，`config` 的 `FromEnv(prefix)` 批量来源保持现状。
+
+> 复核说明（2026-11-18 15:52，math 模块验收）：15:44 版把 `src/tunnel/protocol.cpp`（2 处）
+> 与 `src/debug/debug_server.cpp`（2 处）漏计，实际为 10 处 / 7 文件；`--verbose` 可复现。
 
 > 历史基线（2026-11-04 11:05）：`grep` 原始命令 98 行，排除
 > `src/logging/`、`src/config/` 后 96 行，再排除纯注释行 91 行。仅作量级参考。
