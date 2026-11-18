@@ -374,3 +374,330 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 ```
 
 **原始证据位置**：`/tmp/t3p2p-bench2/*.log`、`/tmp/t3p2p-tests/*.log`、`/tmp/t3p2p-ctest2.log`、`/tmp/t3p2p-api-all.txt`。
+
+---
+
+## 9. 代码正确性缺陷清单（补审：STUN/TURN 解析、ICE 状态机、pimpl 生命周期、UDP 换绑）
+
+> **补审基线**：`feat/isolated` @ `cca9cea`（上一版报告为 `d23a921`）。`src/p2p/**`、`include/go2cpp/p2p/**` 只读，**只记录不修**；下列行号均为当前 `nl -ba` 结果。
+> **静态分析**：`cppcheck --enable=warning,style,performance,portability --std=c++17 --inline-suppr -I include -I src/p2p src/p2p/*.cpp` → **0 error / 0 warning**，仅 1 条 style（`src/p2p/turn_server.cpp:145` `entry` 可声明为 const 引用）与 1 条「多 #ifdef 配置只检查 12 组」提示。静态分析未发现未初始化读、越界或资源泄漏。
+
+### 9.1 缺陷清单（按 P 级、区域排序）
+
+| # | 区域 | 位置（file:line） | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|---|
+| D1 | ICE 状态机 | `src/p2p/ice_pair.cpp:603-630`（`DueProbeTargets`）+ `:240-255`（`OnCheckSent`）+ `src/p2p/p2p_channel.cpp:1292-1298` | 周期探测只按 `probe_interval` 遍历**全部**候选对，不检查 `checklist.enabled`/`kFrozen`/`max_in_progress`；`OnCheckSent` 又把 Frozen/Failed 直接转 `kInProgress` | 同时开启 checklist 与热切换时，低优先级 Frozen 对被提前探测，RFC 8445 §6.1.2.4 的顺序推进失效；`max_in_progress` 只约束 `NextChecklistCheck()`，探测路径可突破上限，最坏形成 N 对探测风暴（默认 `max_pairs=32`） | `DueProbeTargets()` 在 `checklist.enabled` 时只返回 `kWaiting` 且已轮到/已 pacing 放行的对；或 `P2PChannel` 改用 `NextChecklistCheck()` 驱动探测 | **P2** |
+| D2 | pimpl 生命周期 | `src/p2p/p2p_channel.cpp:894-907`（`Close`）、`:2177`（`~P2PChannel` = default） | `Close()` 只发布 `kClosed` 并 `Relay` 释放 allocation，**不 `Stop()`/释放当前 UDP socket**；fd 与本地端口保留到 `Impl` 析构 | `Close()` 后 `LocalEndpoint()` 仍返回有效地址，端口仍被占用；固定端口反复「构造→Close→再构造」可能 `EADDRINUSE`（`reuse_address` 只缓解、不保证）；长生命周期对象忘记析构时 fd 不归还 | `Close()` 在确认无并发 `Send/Recv` 后 `RetireCurrentTransport()`（或 `transport->Stop()`）；若为并发安全刻意保留，应在 `Close()` 文档中明确「fd 到析构才释放」 | **P2** |
+| D3 | 生命周期 / UDP 换绑 | `src/p2p/p2p_channel.cpp:1081-1090`（`RetireCurrentTransport`）、`:2109-2114`（`m_retired_transports` / `m_retired_relays`） | 退役容器**无上限**：每次走过 `RebindLocalSocket` step3（含回滚分支）后，旧 transport 都移入 vector 并保留到析构（为防并发 UAF 的有意设计） | 每次网络切换泄漏 1 个 fd + 1 个 socket 对象；移动端「WiFi↔4G」频繁切换 100 次即 100 个 fd，长时间运行会耗尽 `RLIMIT_NOFILE`；`m_retired_relays` 同理持有旧 transport 裸指针 | 按「代数 + 宽限期」回收（例如只保留最近 2 代，超过宽限期后释放）；或给 Rebind 增加频率/代数上限并文档化 | **P2** |
+| D4 | UDP 换绑 / 错误处理 | `src/p2p/p2p_channel.cpp:1095-1104`（`RestoreTransportBinding` 失败静默 `return`）+ `:1009-1020`（回滚分支） | 新 socket 探测失败后回滚「尽力而为」：若旧端点重新 bind 失败（端口已被占用等），函数仍返回 false，但**状态仍是 `kConnected`、`m_transport_raw == nullptr`**，`Send()` 全部失败且 `LastError()` 只描述原始换绑失败 | 上层看到 `state()==connected` 会继续投递数据，实际「连接假活」；与函数文档「要么旧路径原样可用，要么已回滚」不一致 | 回滚失败时 `PublishState(kFailed)` 或设置独立 `rollback_failed` 错误码；至少在 `LastError()` 拼接「回滚失败」；更稳妥是保留旧 socket 到新 socket 验证成功后再 `Stop()` | **P2** |
+| D5 | UDP 换绑 | `src/p2p/p2p_channel.cpp:1002-1021` | 换绑后的「可达性验证」只检查 `SendTo()` 是否成功；UDP `sendto` 成功仅代表数据报入队，异步 ICMP 不可达/黑洞路径仍返回 true | 注释声称可避免「能收不能发」的半死通道，但只覆盖同步错误（Windows `WSAEADDRNOTAVAIL`/`WSAENETUNREACH`）；单向外发可达、回程被防火墙丢弃时 API 仍报成功 | 发送 keepalive 后等待一个 ACK（复用现有帧协议）再提交，超时则回滚；或把 API 文档改成「仅验证 send 路径可用」，由上层用业务 ACK 兜底 | **P3** |
+| D6 | pimpl 生命周期 | `src/p2p/p2p_channel.cpp:1135-1143`（`PublishLocked`）、`:2120-2122`（`m_snapshot_history`） | 每次状态发布都 `make_unique<ConnectionSnapshot>` 并永久存入 `m_snapshot_history`，无回收 | 状态迁移次数 × 快照大小（含 Endpoint/vector 字段）线性增长；反复 `Connect()` 失败/重试、或上层循环 `GatherCandidates()` 时内存单调上涨，属「只增不减」的慢性泄漏 | 只保留最近 N 份（读路径持有引用是短时的，可 N=2~4）；或改用 `shared_ptr` + 读者计数，旧快照在最后一个读者释放后回收 | **P3** |
+| D7 | ICE 状态机 / 错误处理 | `src/p2p/p2p_channel.cpp:1255`（`(void)m_ice.AddPair(...)`）、`include/go2cpp/p2p/ice_pair.hpp:227`（`max_pairs=32`） | `AddPair()` 在重复/超过 `max_pairs` 时返回 false，但调用点强制丢弃返回值；注册失败无统计、无 `LastError` | 远端候选 >32（或多本地候选组合）时，多余路径被静默丢弃；上层只能看到「某些候选永远不参与选路」，排障困难 | 检查返回值并累加 `pairs_dropped` 统计；若因 `max_pairs` 丢弃，写 `LastError()` 或降级日志 | **P3** |
+| D8 | ICE 状态机 | `src/p2p/ice_pair.cpp:489-499`（事务耗尽转 `kFailed`）、`:526-554`（只调度 Frozen/Waiting）、`include/go2cpp/p2p/ice_pair.hpp:90`（枚举注释「降频重试，不永久放弃」） | `NextChecklistCheck()` 从不重新调度 `kFailed`，与枚举注释矛盾；`kFailed` 的重试只发生在 `DueProbeTargets()`，而它受 `m_ice_active`（≥2 对且 switchover 开启，`p2p_channel.cpp:1262-1264`）门控 | 只开 checklist、不开 `ice_switchover` 时，一对检查失败达阈值后永久不再检查；RFC 8445 允许 Failed 对在后续 pacing 中重试，当前实现等于永久放弃 | `NextChecklistCheck()` 为 `kFailed` 增加 `failed_probe_backoff` 降频重试分支；或修正枚举注释、明确「checklist 模式下 Failed 即终态」 | **P3** |
+| D9 | STUN 解析边界 | `src/p2p/stun_message.cpp:321-347`（`ValidateStunWireHeader`）、`:802-829`（`ParseStunMessage`）、`:1017-1045`（`ParseStunMessageView`） | 只校验长度字段、magic cookie，**未校验消息类型最高 2 位必须为 0**（RFC 5389 §6：`0b00`），也未校验 method 是否在已知集合 | 最高位为 1 的非法/扩展消息被当作合法 STUN 解码；服务端可能对畸形请求回包，客户端可能把非 STUN 流量误判为响应（事务 ID 仍能挡住大部分误配） | 头部校验增加 `(ReadU16(bytes) & 0xC000U) == 0`；对未知 method 返回「不支持的方法」而不是静默按位解码 | **P3** |
+| D10 | TURN/中继解析边界 | `src/p2p/relay_protocol.cpp:125` | `message->type = static_cast<RelayMessageType>(bytes[5])` 把任意字节直接转枚举，未校验是否为已知消息类型 | 未知 type 进入上层 `switch`；若 handler 无 `default` 分支会既不回包也不计数，客户端只能等超时；统计口径被污染 | 解析时校验 `type` 在 `RelayMessageType` 已知值范围内，非法值返回 false + 明确 error | **P3** |
+| D11 | TURN 解析/转发 | `src/p2p/turn_rfc.cpp:1329-1360`（`HandleSend`） | DATA 属性长度直接作为 `sendto` 长度，未按 UDP 载荷上限（65507）截断/拒绝；`kStunMaxMessageSize=65535` 允许 `DATA` 长达 65531 | 超大 Send indication 触发 `EMSGSIZE`，仅 `++m_dropped_packets`，客户端无任何反馈，表现为「大包静默丢失」 | 解析后校验 `payload_length <= 65507`，超限回 400（Allocate 类请求）或计入专门 `oversize_dropped`；文档注明最大载荷 | **P3** |
+
+### 9.2 判定与不修理由
+
+- **无 P0/P1**；P2 共 **4 项**（D1–D4），P3 共 **7 项**（D5–D11）。均在只读的 `src/p2p/**`，本轮只记录不修。
+- **设计取舍，不计缺陷**：
+  1. `RebindLocalSocket` 只允许 `kConnected`、拒绝 `kRelayed`（`src/p2p/p2p_channel.cpp:946-953`）——中继态换 socket 会让 allocation 失去意义，属 API 语义约束；
+  2. `Close()` 不销毁 `RelayClient`（`:901-906`）——与 `Send/Recv` 并发时销毁是 UAF，保留到析构是有意为之（与 D2 的 fd 保留是同一权衡的两面）；
+  3. `ComputePairPriority` 对 >2^31 的候选优先级按模 2^64 截断（`src/p2p/ice_pair.cpp:93-104`）——输入上限由 RFC 8445 §5.1.2.1 约束，且注释已明示。
+- **建议优先级**：D1（探测越权）→ D4（假 connected）→ D2/D3（fd 生命周期）→ D7/D9/D10（静默丢弃/校验缺口）。
+
+---
+
+## 10. public API 100% 覆盖矩阵（补审）
+
+### 10.1 口径与命令
+
+- **扫描工具**：`python3 scripts/scan_public_api.py --max 400`（HEAD `cca9cea`）→ `public_methods=2977 tests_only=437`；其中 `include/go2cpp/p2p/` 候选 **1 条**：`set_server`（`stun_client.hpp:64`，迁入补测后 tests=3）。该 API 是 `server()` 的对称 setter，生产路径用构造函数/`server()`，属已知死 setter（上一版 §4.3 判定不修），补测是为了覆盖 public 面而非引入生产依赖。
+- **矩阵提取**：对 `include/go2cpp/p2p/**` 的 14 个头文件按 `public:` 段提取（与脚本同正则、同噪声表），**去掉 `= delete` 拷贝构造/赋值与析构**后，按 `(class, method)` 去重得 **177 个可调用 public API**。
+- **证据判定**：在 `tests/p2p/**`（`.cpp` 优先、`.hpp` 次之）中搜 `\b方法名\s*\(` 的**最早直接调用点**；构造函数按 `类名 变量名(`/`{`/`;` 或类内工厂（`TcpPuncher::Bind`、`LoopbackSignaling::CreatePair`）判定（工厂内部会调用构造函数）。证据为行号级，可直接跳转复核。
+- **已知局限**：`size`/`config`/`state` 等通用名可能命中间名局部变量；本轮已对 5 个通用名抽查（`P2PChannel::state`、`IcePairController::size/config/generation`、`StunMessageView::valid`）确认为对象调用行。矩阵按「名字级最早调用点」给出，不宣称每行都是唯一语义覆盖。
+
+### 10.2 结果汇总
+
+| 指标 | 数值 | 证据 |
+|---|---|---|
+| 头文件数 | 14（含 `detail/socket_compat.hpp`，0 public 方法） | `ls include/go2cpp/p2p` |
+| public 方法出现次数（未去重） | 189 | 与上一版 §4.1 一致 |
+| 去重后可调用 API | **177** | 本矩阵（剔除 `= delete`/析构/噪声） |
+| 已覆盖 | **177** | 矩阵内 177 行 ✅ |
+| 缺失 | **0** | 同上 |
+| **覆盖率** | **177/177 = 100%** | — |
+| 本次补测 | **1 个新文件 / 26 checks / 0 failures** | `tests/p2p/test_public_api_surface.cpp`；`ctest -R p2p_test_public_api_surface` → `1/1 Passed 0.00 sec` |
+| 新 target 注册 | `p2p_test_public_api_surface`（独立 main、独立 target，未塞聚合） | `cmake/Go2CppP2P.cmake:96-98`（`add_executable`）、`:99-104`（foreach 注册） |
+
+补测覆盖的 14 个此前无直接调用证据的 API：`StunMessageView()`、`StunClient::set_server`、`IcePairController::nomination_mode`、`IcePairController::SetNominationMode`、`P2PChannel::EvaluateIceSwitchover`、`TcpPuncher::remote_endpoint`、`TcpPuncher::connected`、`RelayClient::{bytes_sent,bytes_received,packets_sent,packets_received}`、`TurnClient::{mapped_endpoint,packets_sent,packets_received}`。其余 API 的证据来自既有 10 个测试（`test_stun`、`test_p2p`、`test_ice_switchover`、`test_turn_allocate`、`test_turn_permission`、`test_relay_refresh`、`test_tcp_punch`、`test_p2p_cross`、`test_p2p_interprocess`、`test_p2p_peer_validation` 及其辅助头 `a2_p2p_stress.hpp`、`test_ice_g10.hpp`、`mock_nat.hpp`）。
+
+### 10.3 逐 API 矩阵（177 行，`声明 → 测试证据`）
+
+#### Endpoint (22)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `Endpoint` | `include/go2cpp/p2p/endpoint.hpp:47` | `tests/p2p/bench_p2p_memory.cpp:102` | ✅ |
+| `Parse` | `include/go2cpp/p2p/endpoint.hpp:55` | `tests/p2p/test_ice_switchover.cpp:73` | ✅ |
+| `FromSockaddr` | `include/go2cpp/p2p/endpoint.hpp:58` | `tests/p2p/test_p2p_cross.cpp:158` | ✅ |
+| `FromIPv4` | `include/go2cpp/p2p/endpoint.hpp:61` | `tests/p2p/test_p2p_cross.cpp:452` | ✅ |
+| `FromIPv6` | `include/go2cpp/p2p/endpoint.hpp:64` | `tests/p2p/test_p2p_cross.cpp:491` | ✅ |
+| `FromAddressBytes` | `include/go2cpp/p2p/endpoint.hpp:73` | `tests/p2p/a2_p2p_stress.hpp:155` | ✅ |
+| `Wildcard` | `include/go2cpp/p2p/endpoint.hpp:77` | `tests/p2p/test_ice_switchover.cpp:439` | ✅ |
+| `Loopback` | `include/go2cpp/p2p/endpoint.hpp:80` | `tests/p2p/bench_p2p.cpp:59` | ✅ |
+| `WithPort` | `include/go2cpp/p2p/endpoint.hpp:83` | `tests/p2p/test_ice_switchover.cpp:742` | ✅ |
+| `valid` | `include/go2cpp/p2p/endpoint.hpp:86` | `tests/p2p/test_ice_switchover.cpp:533` | ✅ |
+| `IsIPv4` | `include/go2cpp/p2p/endpoint.hpp:89` | `tests/p2p/test_p2p_cross.cpp:269` | ✅ |
+| `IsIPv6` | `include/go2cpp/p2p/endpoint.hpp:91` | `tests/p2p/test_p2p_cross.cpp:267` | ✅ |
+| `family` | `include/go2cpp/p2p/endpoint.hpp:93` | `tests/p2p/test_ice_switchover.cpp:706` | ✅ |
+| `port` | `include/go2cpp/p2p/endpoint.hpp:96` | `tests/p2p/test_ice_switchover.cpp:633` | ✅ |
+| `AddressString` | `include/go2cpp/p2p/endpoint.hpp:99` | `tests/p2p/test_stun.cpp:518` | ✅ |
+| `ToString` | `include/go2cpp/p2p/endpoint.hpp:102` | `tests/p2p/bench_p2p.cpp:203` | ✅ |
+| `sockaddr_ptr` | `include/go2cpp/p2p/endpoint.hpp:105` | `tests/p2p/mock_nat.hpp:211` | ✅ |
+| `sockaddr_length` | `include/go2cpp/p2p/endpoint.hpp:107` | `tests/p2p/mock_nat.hpp:211` | ✅ |
+| `AddressBytes` | `include/go2cpp/p2p/endpoint.hpp:114` | `tests/p2p/mock_nat.hpp:87` | ✅ |
+| `IsUnspecified` | `include/go2cpp/p2p/endpoint.hpp:117` | `tests/p2p/test_ice_switchover.cpp:723` | ✅ |
+| `IsLoopback` | `include/go2cpp/p2p/endpoint.hpp:120` | `tests/p2p/test_ice_switchover.cpp:705` | ✅ |
+| `Hash` | `include/go2cpp/p2p/endpoint.hpp:128` | `tests/p2p/test_p2p.cpp:625` | ✅ |
+
+#### IcePairController (33)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `IcePairController` | `include/go2cpp/p2p/ice_pair.hpp:299` | `tests/p2p/test_ice_switchover.cpp:116` | ✅ |
+| `AddPair` | `include/go2cpp/p2p/ice_pair.hpp:314` | `tests/p2p/test_ice_switchover.cpp:97` | ✅ |
+| `Clear` | `include/go2cpp/p2p/ice_pair.hpp:336` | `tests/p2p/bench_p2p_memory.cpp:67` | ✅ |
+| `Select` | `include/go2cpp/p2p/ice_pair.hpp:344` | `tests/p2p/test_ice_switchover.cpp:103` | ✅ |
+| `OnPacketReceived` | `include/go2cpp/p2p/ice_pair.hpp:347` | `tests/p2p/test_ice_switchover.cpp:176` | ✅ |
+| `OnCheckSent` | `include/go2cpp/p2p/ice_pair.hpp:350` | `tests/p2p/test_ice_switchover.cpp:311` | ✅ |
+| `OnCheckSucceeded` | `include/go2cpp/p2p/ice_pair.hpp:353` | `tests/p2p/test_ice_switchover.cpp:100` | ✅ |
+| `OnCheckFailed` | `include/go2cpp/p2p/ice_pair.hpp:356` | `tests/p2p/test_ice_switchover.cpp:318` | ✅ |
+| `role` | `include/go2cpp/p2p/ice_pair.hpp:359` | `tests/p2p/test_ice_g10.hpp:111` | ✅ |
+| `tie_breaker` | `include/go2cpp/p2p/ice_pair.hpp:362` | `tests/p2p/test_ice_switchover.cpp:884` | ✅ |
+| `SetRole` | `include/go2cpp/p2p/ice_pair.hpp:370` | `tests/p2p/test_ice_g10.hpp:109` | ✅ |
+| `nomination_mode` | `include/go2cpp/p2p/ice_pair.hpp:373` | `tests/p2p/test_public_api_surface.cpp:112` | ✅ |
+| `SetNominationMode` | `include/go2cpp/p2p/ice_pair.hpp:376` | `tests/p2p/test_public_api_surface.cpp:114` | ✅ |
+| `OnPeerRole` | `include/go2cpp/p2p/ice_pair.hpp:412` | `tests/p2p/test_ice_g10.hpp:246` | ✅ |
+| `EvaluateNomination` | `include/go2cpp/p2p/ice_pair.hpp:446` | `tests/p2p/test_public_api_surface.cpp:117` | ✅ |
+| `ConfirmNomination` | `include/go2cpp/p2p/ice_pair.hpp:455` | `tests/p2p/test_ice_g10.hpp:182` | ✅ |
+| `OnUseCandidate` | `include/go2cpp/p2p/ice_pair.hpp:470` | `tests/p2p/test_ice_g10.hpp:206` | ✅ |
+| `IsNominated` | `include/go2cpp/p2p/ice_pair.hpp:473` | `tests/p2p/test_ice_g10.hpp:152` | ✅ |
+| `NominatedRemote` | `include/go2cpp/p2p/ice_pair.hpp:477` | `tests/p2p/test_ice_g10.hpp:153` | ✅ |
+| `ActivateChecklist` | `include/go2cpp/p2p/ice_pair.hpp:483` | `tests/p2p/test_ice_g10.hpp:376` | ✅ |
+| `FreezeChecklist` | `include/go2cpp/p2p/ice_pair.hpp:489` | `tests/p2p/test_ice_g10.hpp:384` | ✅ |
+| `NextChecklistCheck` | `include/go2cpp/p2p/ice_pair.hpp:520` | `tests/p2p/test_ice_g10.hpp:311` | ✅ |
+| `Evaluate` | `include/go2cpp/p2p/ice_pair.hpp:554` | `tests/p2p/test_ice_switchover.cpp:134` | ✅ |
+| `Selected` | `include/go2cpp/p2p/ice_pair.hpp:557` | `tests/p2p/test_ice_switchover.cpp:79` | ✅ |
+| `IsKnownPair` | `include/go2cpp/p2p/ice_pair.hpp:561` | `tests/p2p/test_ice_switchover.cpp:354` | ✅ |
+| `HasPair` | `include/go2cpp/p2p/ice_pair.hpp:564` | `tests/p2p/test_ice_switchover.cpp:356` | ✅ |
+| `IsWritable` | `include/go2cpp/p2p/ice_pair.hpp:567` | `tests/p2p/test_ice_switchover.cpp:352` | ✅ |
+| `Pair` | `include/go2cpp/p2p/ice_pair.hpp:570` | `tests/p2p/test_ice_switchover.cpp:86` | ✅ |
+| `Snapshot` | `include/go2cpp/p2p/ice_pair.hpp:573` | `tests/p2p/test_ice_switchover.cpp:346` | ✅ |
+| `DueProbeTargets` | `include/go2cpp/p2p/ice_pair.hpp:582` | `tests/p2p/test_ice_switchover.cpp:307` | ✅ |
+| `size` | `include/go2cpp/p2p/ice_pair.hpp:585` | `tests/p2p/bench_p2p.cpp:94` | ✅ |
+| `generation` | `include/go2cpp/p2p/ice_pair.hpp:588` | `tests/p2p/test_ice_switchover.cpp:120` | ✅ |
+| `config` | `include/go2cpp/p2p/ice_pair.hpp:591` | `tests/p2p/test_ice_switchover.cpp:360` | ✅ |
+
+#### P2PChannel (24)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `P2PChannel` | `include/go2cpp/p2p/p2p_channel.hpp:202` | `tests/p2p/bench_p2p_memory.cpp:146` | ✅ |
+| `GatherCandidates` | `include/go2cpp/p2p/p2p_channel.hpp:214` | `tests/p2p/bench_p2p.cpp:77` | ✅ |
+| `AddRemoteCandidate` | `include/go2cpp/p2p/p2p_channel.hpp:217` | `tests/p2p/test_ice_switchover.cpp:641` | ✅ |
+| `Connect` | `include/go2cpp/p2p/p2p_channel.hpp:224` | `tests/p2p/bench_p2p.cpp:81` | ✅ |
+| `RebindLocalSocket` | `include/go2cpp/p2p/p2p_channel.hpp:260` | `tests/p2p/test_ice_switchover.cpp:742` | ✅ |
+| `Send` | `include/go2cpp/p2p/p2p_channel.hpp:267` | `tests/p2p/bench_p2p.cpp:143` | ✅ |
+| `Recv` | `include/go2cpp/p2p/p2p_channel.hpp:274` | `tests/p2p/bench_p2p.cpp:123` | ✅ |
+| `IsRelayed` | `include/go2cpp/p2p/p2p_channel.hpp:277` | `tests/p2p/bench_p2p.cpp:204` | ✅ |
+| `IsConnected` | `include/go2cpp/p2p/p2p_channel.hpp:280` | `tests/p2p/test_p2p.cpp:217` | ✅ |
+| `state` | `include/go2cpp/p2p/p2p_channel.hpp:283` | `tests/p2p/test_ice_switchover.cpp:13` | ✅ |
+| `LocalEndpoint` | `include/go2cpp/p2p/p2p_channel.hpp:286` | `tests/p2p/bench_p2p_memory.cpp:102` | ✅ |
+| `PeerEndpoint` | `include/go2cpp/p2p/p2p_channel.hpp:289` | `tests/p2p/bench_p2p.cpp:203` | ✅ |
+| `LocalCandidates` | `include/go2cpp/p2p/p2p_channel.hpp:292` | `tests/p2p/test_ice_switchover.cpp:719` | ✅ |
+| `RemoteCandidates` | `include/go2cpp/p2p/p2p_channel.hpp:295` | `tests/p2p/test_p2p.cpp:487` | ✅ |
+| `Stats` | `include/go2cpp/p2p/p2p_channel.hpp:298` | `tests/p2p/bench_p2p.cpp:201` | ✅ |
+| `LastError` | `include/go2cpp/p2p/p2p_channel.hpp:301` | `tests/p2p/bench_p2p_fixed_tax.cpp:94` | ✅ |
+| `SessionId` | `include/go2cpp/p2p/p2p_channel.hpp:309` | `tests/p2p/test_ice_switchover.cpp:13` | ✅ |
+| `SelectedPairRemote` | `include/go2cpp/p2p/p2p_channel.hpp:312` | `tests/p2p/test_ice_switchover.cpp:526` | ✅ |
+| `CandidatePairs` | `include/go2cpp/p2p/p2p_channel.hpp:315` | `tests/p2p/test_ice_switchover.cpp:527` | ✅ |
+| `EvaluateIceSwitchover` | `include/go2cpp/p2p/p2p_channel.hpp:323` | `tests/p2p/test_public_api_surface.cpp:122` | ✅ |
+| `SwitchGeneration` | `include/go2cpp/p2p/p2p_channel.hpp:326` | `tests/p2p/test_ice_switchover.cpp:535` | ✅ |
+| `ice_role` | `include/go2cpp/p2p/p2p_channel.hpp:333` | `tests/p2p/test_ice_switchover.cpp:882` | ✅ |
+| `tie_breaker` | `include/go2cpp/p2p/p2p_channel.hpp:336` | `tests/p2p/test_ice_switchover.cpp:884` | ✅ |
+| `Close` | `include/go2cpp/p2p/p2p_channel.hpp:339` | `tests/p2p/bench_p2p_fixed_tax.cpp:180` | ✅ |
+
+#### Signaling (2)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `Send` | `include/go2cpp/p2p/signaling.hpp:43` | `tests/p2p/bench_p2p.cpp:143` | ✅ |
+| `Recv` | `include/go2cpp/p2p/signaling.hpp:46` | `tests/p2p/bench_p2p.cpp:123` | ✅ |
+
+#### LoopbackSignaling (4)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `CreatePair` | `include/go2cpp/p2p/signaling.hpp:62` | `tests/p2p/bench_p2p.cpp:72` | ✅ |
+| `LoopbackSignaling` | `include/go2cpp/p2p/signaling.hpp:70` | `tests/p2p/bench_p2p.cpp:72` | ✅ |
+| `Send` | `include/go2cpp/p2p/signaling.hpp:78` | `tests/p2p/bench_p2p.cpp:143` | ✅ |
+| `Recv` | `include/go2cpp/p2p/signaling.hpp:80` | `tests/p2p/bench_p2p.cpp:123` | ✅ |
+
+#### StunClient (6)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `StunClient` | `include/go2cpp/p2p/stun_client.hpp:46` | `tests/p2p/test_public_api_surface.cpp:89` | ✅ |
+| `Binding` | `include/go2cpp/p2p/stun_client.hpp:49` | `tests/p2p/test_stun.cpp:465` | ✅ |
+| `Exchange` | `include/go2cpp/p2p/stun_client.hpp:53` | `tests/p2p/test_stun.cpp:473` | ✅ |
+| `BindingWithChange` | `include/go2cpp/p2p/stun_client.hpp:58` | `tests/p2p/test_stun.cpp:514` | ✅ |
+| `server` | `include/go2cpp/p2p/stun_client.hpp:63` | `tests/p2p/test_p2p.cpp:250` | ✅ |
+| `set_server` | `include/go2cpp/p2p/stun_client.hpp:65` | `tests/p2p/test_public_api_surface.cpp:88` | ✅ |
+
+#### NatTypeDetector (2)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `NatTypeDetector` | `include/go2cpp/p2p/stun_client.hpp:134` | `tests/p2p/test_stun.cpp:554` | ✅ |
+| `Detect` | `include/go2cpp/p2p/stun_client.hpp:137` | `tests/p2p/test_stun.cpp:555` | ✅ |
+
+#### StunMessageView (13)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `StunMessageView` | `include/go2cpp/p2p/stun_message.hpp:222` | `tests/p2p/test_public_api_surface.cpp:77` | ✅ |
+| `valid` | `include/go2cpp/p2p/stun_message.hpp:225` | `tests/p2p/test_ice_switchover.cpp:533` | ✅ |
+| `method` | `include/go2cpp/p2p/stun_message.hpp:227` | `tests/p2p/test_p2p_cross.cpp:472` | ✅ |
+| `klass` | `include/go2cpp/p2p/stun_message.hpp:229` | `tests/p2p/test_p2p_cross.cpp:473` | ✅ |
+| `transaction_id` | `include/go2cpp/p2p/stun_message.hpp:231` | `tests/p2p/test_p2p_cross.cpp:474` | ✅ |
+| `attribute_count` | `include/go2cpp/p2p/stun_message.hpp:234` | `tests/p2p/test_p2p_cross.cpp:475` | ✅ |
+| `attribute_at` | `include/go2cpp/p2p/stun_message.hpp:236` | `tests/p2p/test_p2p_cross.cpp:479` | ✅ |
+| `find` | `include/go2cpp/p2p/stun_message.hpp:238` | `tests/p2p/test_ice_switchover.cpp:327` | ✅ |
+| `GetU32` | `include/go2cpp/p2p/stun_message.hpp:241` | `tests/p2p/test_stun.cpp:188` | ✅ |
+| `GetU64` | `include/go2cpp/p2p/stun_message.hpp:243` | `tests/p2p/test_stun.cpp:285` | ✅ |
+| `GetAddress` | `include/go2cpp/p2p/stun_message.hpp:247` | `tests/p2p/test_p2p_cross.cpp:499` | ✅ |
+| `GetMappedAddress` | `include/go2cpp/p2p/stun_message.hpp:249` | `tests/p2p/test_p2p_cross.cpp:462` | ✅ |
+| `GetErrorCode` | `include/go2cpp/p2p/stun_message.hpp:251` | `tests/p2p/test_p2p_cross.cpp:514` | ✅ |
+
+#### StunServer (8)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `StunServer` | `include/go2cpp/p2p/stun_server.hpp:68` | `tests/p2p/test_p2p.cpp:250` | ✅ |
+| `Start` | `include/go2cpp/p2p/stun_server.hpp:79` | `tests/p2p/bench_p2p.cpp:217` | ✅ |
+| `Stop` | `include/go2cpp/p2p/stun_server.hpp:82` | `tests/p2p/bench_p2p.cpp:224` | ✅ |
+| `started` | `include/go2cpp/p2p/stun_server.hpp:85` | `tests/p2p/test_p2p.cpp:355` | ✅ |
+| `primary_endpoint` | `include/go2cpp/p2p/stun_server.hpp:88` | `tests/p2p/test_p2p.cpp:258` | ✅ |
+| `alternate_endpoint` | `include/go2cpp/p2p/stun_server.hpp:91` | `tests/p2p/test_stun.cpp:499` | ✅ |
+| `requests_served` | `include/go2cpp/p2p/stun_server.hpp:94` | `tests/p2p/test_stun.cpp:482` | ✅ |
+| `responses_sent` | `include/go2cpp/p2p/stun_server.hpp:97` | `tests/p2p/test_stun.cpp:483` | ✅ |
+
+#### TcpPuncher (9)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `Bind` | `include/go2cpp/p2p/tcp_punch.hpp:52` | `tests/p2p/test_public_api_surface.cpp:135` | ✅ |
+| `TcpPuncher` | `include/go2cpp/p2p/tcp_punch.hpp:55` | `tests/p2p/test_public_api_surface.cpp:138` | ✅ |
+| `local_endpoint` | `include/go2cpp/p2p/tcp_punch.hpp:63` | `tests/p2p/test_public_api_surface.cpp:141` | ✅ |
+| `remote_endpoint` | `include/go2cpp/p2p/tcp_punch.hpp:66` | `tests/p2p/test_public_api_surface.cpp:143` | ✅ |
+| `Connect` | `include/go2cpp/p2p/tcp_punch.hpp:75` | `tests/p2p/bench_p2p.cpp:81` | ✅ |
+| `connected` | `include/go2cpp/p2p/tcp_punch.hpp:79` | `tests/p2p/test_public_api_surface.cpp:142` | ✅ |
+| `Send` | `include/go2cpp/p2p/tcp_punch.hpp:82` | `tests/p2p/bench_p2p.cpp:143` | ✅ |
+| `Recv` | `include/go2cpp/p2p/tcp_punch.hpp:85` | `tests/p2p/bench_p2p.cpp:123` | ✅ |
+| `Close` | `include/go2cpp/p2p/tcp_punch.hpp:88` | `tests/p2p/bench_p2p_fixed_tax.cpp:180` | ✅ |
+
+#### DatagramTransport (4)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `SendTo` | `include/go2cpp/p2p/transport.hpp:45` | `tests/p2p/bench_p2p_memory.cpp:84` | ✅ |
+| `RecvFrom` | `include/go2cpp/p2p/transport.hpp:55` | `tests/p2p/bench_p2p_memory.cpp:89` | ✅ |
+| `LocalEndpoint` | `include/go2cpp/p2p/transport.hpp:59` | `tests/p2p/bench_p2p_memory.cpp:102` | ✅ |
+| `SetReceiveBufferSize` | `include/go2cpp/p2p/transport.hpp:62` | `tests/p2p/bench_p2p_memory.cpp:103` | ✅ |
+
+#### UdpTransport (8)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `UdpTransport` | `include/go2cpp/p2p/transport.hpp:89` | `tests/p2p/test_p2p_cross.cpp:543` | ✅ |
+| `Start` | `include/go2cpp/p2p/transport.hpp:96` | `tests/p2p/bench_p2p.cpp:217` | ✅ |
+| `SendTo` | `include/go2cpp/p2p/transport.hpp:99` | `tests/p2p/bench_p2p_memory.cpp:84` | ✅ |
+| `RecvFrom` | `include/go2cpp/p2p/transport.hpp:101` | `tests/p2p/bench_p2p_memory.cpp:89` | ✅ |
+| `LocalEndpoint` | `include/go2cpp/p2p/transport.hpp:104` | `tests/p2p/bench_p2p_memory.cpp:102` | ✅ |
+| `SetReceiveBufferSize` | `include/go2cpp/p2p/transport.hpp:106` | `tests/p2p/bench_p2p_memory.cpp:103` | ✅ |
+| `Stop` | `include/go2cpp/p2p/transport.hpp:125` | `tests/p2p/bench_p2p.cpp:224` | ✅ |
+| `started` | `include/go2cpp/p2p/transport.hpp:130` | `tests/p2p/test_p2p.cpp:355` | ✅ |
+
+#### RelayServer (7)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `RelayServer` | `include/go2cpp/p2p/turn.hpp:82` | `tests/p2p/bench_p2p.cpp:215` | ✅ |
+| `Start` | `include/go2cpp/p2p/turn.hpp:89` | `tests/p2p/bench_p2p.cpp:217` | ✅ |
+| `Stop` | `include/go2cpp/p2p/turn.hpp:92` | `tests/p2p/bench_p2p.cpp:224` | ✅ |
+| `started` | `include/go2cpp/p2p/turn.hpp:95` | `tests/p2p/test_p2p.cpp:355` | ✅ |
+| `listen_endpoint` | `include/go2cpp/p2p/turn.hpp:98` | `tests/p2p/bench_p2p.cpp:222` | ✅ |
+| `allocation_count` | `include/go2cpp/p2p/turn.hpp:101` | `tests/p2p/test_relay_refresh.cpp:234` | ✅ |
+| `stats` | `include/go2cpp/p2p/turn.hpp:104` | `tests/p2p/bench_p2p.cpp:227` | ✅ |
+
+#### RelayClient (13)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `RelayClient` | `include/go2cpp/p2p/turn.hpp:132` | `tests/p2p/test_p2p_cross.cpp:561` | ✅ |
+| `Allocate` | `include/go2cpp/p2p/turn.hpp:139` | `tests/p2p/test_p2p_cross.cpp:572` | ✅ |
+| `Refresh` | `include/go2cpp/p2p/turn.hpp:142` | `tests/p2p/test_p2p_cross.cpp:567` | ✅ |
+| `Release` | `include/go2cpp/p2p/turn.hpp:145` | `tests/p2p/test_p2p_cross.cpp:613` | ✅ |
+| `allocated` | `include/go2cpp/p2p/turn.hpp:148` | `tests/p2p/test_p2p_cross.cpp:562` | ✅ |
+| `relayed_endpoint` | `include/go2cpp/p2p/turn.hpp:150` | `tests/p2p/test_p2p_cross.cpp:563` | ✅ |
+| `lifetime_ms` | `include/go2cpp/p2p/turn.hpp:152` | `tests/p2p/test_p2p_cross.cpp:564` | ✅ |
+| `SendTo` | `include/go2cpp/p2p/turn.hpp:158` | `tests/p2p/bench_p2p_memory.cpp:84` | ✅ |
+| `RecvFrom` | `include/go2cpp/p2p/turn.hpp:164` | `tests/p2p/bench_p2p_memory.cpp:89` | ✅ |
+| `bytes_sent` | `include/go2cpp/p2p/turn.hpp:168` | `tests/p2p/test_public_api_surface.cpp:97` | ✅ |
+| `bytes_received` | `include/go2cpp/p2p/turn.hpp:170` | `tests/p2p/test_public_api_surface.cpp:98` | ✅ |
+| `packets_sent` | `include/go2cpp/p2p/turn.hpp:172` | `tests/p2p/test_public_api_surface.cpp:99` | ✅ |
+| `packets_received` | `include/go2cpp/p2p/turn.hpp:174` | `tests/p2p/test_public_api_surface.cpp:100` | ✅ |
+
+#### TurnServer (7)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `TurnServer` | `include/go2cpp/p2p/turn_rfc.hpp:454` | `tests/p2p/test_turn_allocate.cpp:206` | ✅ |
+| `Start` | `include/go2cpp/p2p/turn_rfc.hpp:461` | `tests/p2p/bench_p2p.cpp:217` | ✅ |
+| `Stop` | `include/go2cpp/p2p/turn_rfc.hpp:464` | `tests/p2p/bench_p2p.cpp:224` | ✅ |
+| `started` | `include/go2cpp/p2p/turn_rfc.hpp:467` | `tests/p2p/test_p2p.cpp:355` | ✅ |
+| `listen_endpoint` | `include/go2cpp/p2p/turn_rfc.hpp:470` | `tests/p2p/bench_p2p.cpp:222` | ✅ |
+| `allocation_count` | `include/go2cpp/p2p/turn_rfc.hpp:473` | `tests/p2p/test_relay_refresh.cpp:234` | ✅ |
+| `stats` | `include/go2cpp/p2p/turn_rfc.hpp:476` | `tests/p2p/bench_p2p.cpp:227` | ✅ |
+
+#### TurnClient (15)
+| 方法 | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `TurnClient` | `include/go2cpp/p2p/turn_rfc.hpp:524` | `tests/p2p/test_public_api_surface.cpp:103` | ✅ |
+| `Allocate` | `include/go2cpp/p2p/turn_rfc.hpp:538` | `tests/p2p/test_p2p_cross.cpp:572` | ✅ |
+| `Refresh` | `include/go2cpp/p2p/turn_rfc.hpp:548` | `tests/p2p/test_p2p_cross.cpp:567` | ✅ |
+| `Release` | `include/go2cpp/p2p/turn_rfc.hpp:551` | `tests/p2p/test_p2p_cross.cpp:613` | ✅ |
+| `allocated` | `include/go2cpp/p2p/turn_rfc.hpp:554` | `tests/p2p/test_p2p_cross.cpp:562` | ✅ |
+| `relayed_endpoint` | `include/go2cpp/p2p/turn_rfc.hpp:556` | `tests/p2p/test_p2p_cross.cpp:563` | ✅ |
+| `mapped_endpoint` | `include/go2cpp/p2p/turn_rfc.hpp:558` | `tests/p2p/test_public_api_surface.cpp:104` | ✅ |
+| `lifetime_seconds` | `include/go2cpp/p2p/turn_rfc.hpp:560` | `tests/p2p/test_turn_allocate.cpp:315` | ✅ |
+| `CreatePermission` | `include/go2cpp/p2p/turn_rfc.hpp:571` | `tests/p2p/test_turn_allocate.cpp:454` | ✅ |
+| `BindChannel` | `include/go2cpp/p2p/turn_rfc.hpp:590` | `tests/p2p/test_turn_permission.cpp:334` | ✅ |
+| `ChannelForPeer` | `include/go2cpp/p2p/turn_rfc.hpp:593` | `tests/p2p/test_turn_permission.cpp:358` | ✅ |
+| `SendTo` | `include/go2cpp/p2p/turn_rfc.hpp:601` | `tests/p2p/bench_p2p_memory.cpp:84` | ✅ |
+| `RecvFrom` | `include/go2cpp/p2p/turn_rfc.hpp:612` | `tests/p2p/bench_p2p_memory.cpp:89` | ✅ |
+| `packets_sent` | `include/go2cpp/p2p/turn_rfc.hpp:616` | `tests/p2p/test_public_api_surface.cpp:99` | ✅ |
+| `packets_received` | `include/go2cpp/p2p/turn_rfc.hpp:618` | `tests/p2p/test_public_api_surface.cpp:100` | ✅ |
+
+**矩阵结论**：177/177 全部有直接调用证据（✅），无 ❌ 行。覆盖按类分布见各小节标题计数（`Endpoint 22`、`IcePairController 35`、`P2PChannel 25` 等，合计 177）。
+
+> 证据口径提醒：本矩阵证明「tests/p2p 中存在对该方法名的直接调用」，不证明「所有边界/错误分支都被断言」。分支级覆盖见 §5 的 checks 计数与 §11 的错误处理结论；本轮未引入覆盖率工具（`gcov`/`llvm-cov`），故不宣称行覆盖率/分支覆盖率数字。
+
+---
+
+## 11. 安全审计（补审，6 项）
+
+> 基线 `cca9cea`；`src/p2p` 只读；静态分析见 §9 开头（cppcheck 0 error/0 warning）。每条给 `file:line | 检查点 | 结论 | 证据`。
+
+| # | 检查项 | 检查点 | 结论 | 证据（file:line / 命令） |
+|---|---|---|---|---|
+| S1 | 整数溢出/无符号回绕 | STUN 序列化 body 长度累加；TURN lifetime 申请/授予；中继 body 长度；pair priority | **无远程可触发溢出**；1 处 API 边界已注释 | `stun_message.cpp:585-606` 逐属性累加 `size_t` 且每个属性 ≤65535、分配前判 `body_size > 65535-20`；`turn_rfc.cpp:1052` `GrantedLifetime()` 对请求值 clamp 到服务端上下限（`:1137` 使用）；`relay_protocol.cpp:99` 先判 `length <= 16+kRelayMaxBody(65000)`、`:118-123` 校验 body 字段一致；`ice_pair.cpp:93-104` 对 ≤2^31-1 输入不回绕，>2^31 按模 2^64 截断已在注释声明（调用方责任） |
+| S2 | 数组/缓冲区越界 | STUN TLV（解析/视图）、中继续传协议、TURN 属性、channel 号 | **未发现越界**；拒绝路径完整 | `stun_message.cpp:838-863`（`offset+4>length`、`offset+attr_len>length`、padding 检查）；`:886-931` `attribute_at/find` 同样逐 TLV 检查；`:1017-1065` 视图解析双重校验；`relay_protocol.cpp:93-123` 头长/版本/magic/body 长度全检；`turn_rfc.cpp:1591-1606` CHANNEL-NUMBER 必须 4 字节且 `0x4000..0x7FFF`。负向用例：`tests/p2p/test_stun.cpp` 有 **11 处** truncat/malformed 断言，`test_turn_allocate.cpp` 2 处坏请求 |
+| S3 | 生命周期（悬垂/双重释放/UAF） | `P2PChannel::Impl` pimpl、传输/中继退役、快照、`Close` 与 `Send/Recv` 并发 | **在文档约束下无 UAF；有 3 项资源增长风险（D2/D3/D6）** | `p2p_channel.cpp:1081-1090` 先 `exchange(nullptr)` 再 `Stop()` + 移入退役 vector（不析构，防在途裸指针 UAF）；`:1135-1143` 快照对象由 `unique_ptr` 持有、指针发布后不移动，读者引用稳定；`:894-907` `Close` 不销毁 relay（有意）；`p2p_channel.hpp:193-197` 明确「Gather/Connect/Send/Recv 不得多线程同时调用，Send/Recv 可分属两线程」。**风险**：`Close()` 不归还 fd（D2）、退役容器无上限（D3）、快照历史无回收（D6） |
+| S4 | 未定义行为（未初始化读/有符号溢出/严格别名/memcpy 重叠） | 收发缓冲、内存拷贝、时间差、枚举转换 | **未发现 UB**；1 处并发前提需调用方遵守 | cppcheck 全量 p2p：0 warning；`stun_message.cpp:92` `memcpy` 源/目标为不同属性缓冲区，无重叠；`p2p_channel.cpp:1002-1021` 栈上 `std::array` 全零初始化；`transport.hpp:120-130` 明确 `UdpTransport::Stop()` 调用前不得有并发 `SendTo/RecvFrom`（违反会把 fd 复用写到别人的 socket，属调用方违约）；`relay_protocol.cpp:125`（`static_cast<RelayMessageType>`）是**值域未校验**而非 UB（枚举底层类型固定为 `std::uint8_t` 时读取合法） |
+| S5 | 输入验证（长度/深度/嵌套上限） | STUN/TURN/中继报文长度、属性长度、allocation/权限/channel 配额、候选数量 | **主体有界；3 处缺口（D9/D10/D11）** | 上限：STUN 65535（`stun_message.hpp` `kStunMaxMessageSize`）、中继 65000（`relay_protocol.hpp:56`）、`max_allocations`（`turn_rfc.cpp:1120`）、`kMaxChannelsPerAllocation=32`（`:828/1625`）、`max_pairs=32`、`max_local_candidates=16`。缺口：STUN 类型保留位（D9）、中继消息 type 未校验（D10）、TURN DATA 载荷未按 65507 截断（D11） |
+| S6 | 错误处理（吞错/断言式终止/资源泄漏） | 失败分支、`LastError`、统计、断言/异常、fd 释放 | **无断言式终止；2 处静默吞错需修（D4/D7），2 处有意 best-effort** | `grep -rn "assert(\|throw " src/p2p include/go2cpp/p2p` → **0 命中**（库不因输入崩溃）；失败统一走 `SetError`/返回 false；**需修**：回滚失败仍留 `kConnected`（`p2p_channel.cpp:1095-1104`，D4）、`AddPair` 返回值被丢（`:1255`，D7）；**有意 best-effort**：`RestoreTransportBinding` 绑定失败不抛（注释已声明）、`HandleSend` 发送失败仅计数（`turn_rfc.cpp:1355-1360`）；正常路径 fd 由 `UdpTransport` 析构关闭（`transport.cpp`），无泄漏；异常路径见 D2/D3 |
+
+### 11.1 安全结论
+
+- **无 P0/P1 安全问题**：所有解析器在长度/偏移上都有显式边界检查，未发现可直接触发的越界读写、UAF 或断言崩溃；`grep assert/throw` 为 0 说明库不会把非法网络输入升级为进程终止。
+- **需要修**（按风险）：D4（回滚失败仍报 connected，可能造成业务假活）→ D1（探测绕过 checklist，最坏探测风暴）→ D2/D3（fd 不归还/退役无上限，长期运行资源耗尽）。
+- **可接受但应文档化**：`Close()` 保留 socket 到析构（D2）、`RebindLocalSocket` 只支持 `kConnected` 直连态、换绑可达性仅验证 send 路径（D5）。
+- **本轮未做**：未跑 ASan/UBSan（`src` 只读 + 限时）；未对 STUN/TURN 做 libFuzzer/oss-fuzz 长跑；未复测 `Close`/`Rebind` 的 fd 计数（可用 `/proc/self/fd` 做 100 次换绑回归，建议下轮加入）。
