@@ -708,3 +708,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 
 - 22/31：+ rd_net（fd2cd26，API 56/56，2 P1）、net（79c729b，API 43/43，110 checks 复验）；
 - 进行中：tools（685b52b3）、bufio（b3a2cdb0）。
+
+### 19.1 大任务 4 第 1 批（2026-11-18）
+
+- 3 修复完成：encoding csv 分隔符（4ae32b3）、container Map/Ring（41fc04d）、error UB/UAF（319335d）；
+  变异均红/还原绿；Windows 124/126（有效 124/125，p2p_cross known flaky）。
+- 进行中：relay 90s、metrics 越界/UAF。

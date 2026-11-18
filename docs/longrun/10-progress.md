@@ -2632,3 +2632,25 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 
 **第 46 轮（模块 tools + bufio 启动）**：
 - 并行 2 子 agent：tools（685b52b3）、bufio（b3a2cdb0），工业级 8 节模板，限时 35 分钟。
+
+## 大任务 4 启动（2026-11-18）：任务 3 彻底收尾
+
+**计划**：`docs/longrun/101-task4-plan.md`（b333a2c）——阶段 A P0/P1 修复（允许改 src）、
+阶段 B 16 个早期模块补 3 节、阶段 C 跨模块缺口（L6 变异/Windows/性能基线/示例）、阶段 D 收尾。
+
+**第 1 批（并发 5 个修复子 agent）**：
+- **encoding**（4ae32b3）：`CsvReader` 自定义分隔符修复（csv.cpp 3 处硬编码 `','` → `m_comma`），
+  新增 21 断言（`;`/`	`/`|`/引号内/默认/空尾字段）；变异：3 处还原 → 5 例红（field count 1 != 2 等），
+  还原 → 100% passed。
+- **container**（41fc04d）：Map 删除拷贝 + 移动语义 + `Clone()`（根除浅拷贝悬垂）；Ring::Unlink 改
+  `(n+1)%Len` 无符号（消除 INT64_MAX 溢出与挂死）；新增 static_assert 6 条 + 运行时 16 条 + Ring 4 组
+  边界；ASan+UBSan 全绿；变异：恢复拷贝 → static_assert 编译红 + ASan heap-use-after-free；恢复
+  `n+1` → UBSan signed overflow + 超时。
+- **error**（319335d）：`code.hpp` errno 边界检查（非法入参 → kUnknown，消除 INT_MAX 加法 UB）；
+  哨兵改 `new` 故意泄漏（消除静态析构顺序 UAF）；新增 test_error_p1_regression.cpp（10493 checks）；
+  变异：code 改坏 → UBSan "signed integer overflow"；哨兵改回函数局部 static → atexit 探针 abort；
+  ASan+UBSan 绿。
+- **Windows 全量**（rd_net POSIX 头修复 de5d55f 后重跑）：126 exe **PASS 124 / FAIL 1 / SKIP 1**
+  → 有效 124/125（FAIL 为 known flaky `p2p_cross`，SKIP 为 interprocess rc=77）；新增 3 个补测 exe
+  （bufio_api_cover/metrics_api_coverage/platform_api_gaps）均 PASS。
+- 进行中：relay（39c9f129，90s 定时器 + 溢出）、metrics（6bda2325，越界×2 + UAF）。
