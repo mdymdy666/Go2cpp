@@ -29,6 +29,16 @@ if(NOT EXISTS "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a")
         "缺少 ${GO2CPP_BUILD_DIR}/libgo2cpp_media.a；先构建主工程（-DGO2CPP_WITH_MEDIA=ON）")
 endif()
 
+# media 的 bento 子集（channel.cpp）直接调用 net::FecController /
+# net::ReorderHistogram；两个纯计算库默认随主工程构建，但不在
+# libgo2cpp_media.a 内，必须显式补链，否则链接期 undefined reference。
+foreach(media_symbol_lib fec_controller reorder_histogram)
+    if(NOT EXISTS "${GO2CPP_BUILD_DIR}/libgo2cpp_${media_symbol_lib}.a")
+        message(FATAL_ERROR
+            "缺少 ${GO2CPP_BUILD_DIR}/libgo2cpp_${media_symbol_lib}.a；先按默认选项（GO2CPP_WITH_MEDIA=ON）完整构建主工程")
+    endif()
+endforeach()
+
 find_package(Threads REQUIRED)
 find_package(X11 REQUIRED)
 find_path(SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2 REQUIRED)
@@ -45,6 +55,8 @@ function(media_e2e_target target)
     target_link_libraries(${target} PRIVATE
         "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a"
         "${GO2CPP_BUILD_DIR}/libgo2cpp_media_bento_core.a"
+        "${GO2CPP_BUILD_DIR}/libgo2cpp_fec_controller.a"
+        "${GO2CPP_BUILD_DIR}/libgo2cpp_reorder_histogram.a"
         "${GO2CPP_BUILD_DIR}/libgo2cpp_platform.so"
         "${GO2CPP_P2P_LIBRARY}"
         X11::X11

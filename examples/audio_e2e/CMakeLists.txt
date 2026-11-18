@@ -31,11 +31,25 @@ if(NOT EXISTS "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a")
         "缺少 ${GO2CPP_BUILD_DIR}/libgo2cpp_media.a；先构建主工程（-DGO2CPP_WITH_MEDIA=ON）")
 endif()
 
+# media 的 bento 子集（channel.cpp）直接调用 net::FecController /
+# net::ReorderHistogram；两个纯计算库默认随主工程构建，但不在
+# libgo2cpp_media.a 内，必须显式补链，否则链接期 undefined reference。
+foreach(media_symbol_lib fec_controller reorder_histogram)
+    if(NOT EXISTS "${GO2CPP_BUILD_DIR}/libgo2cpp_${media_symbol_lib}.a")
+        message(FATAL_ERROR
+            "缺少 ${GO2CPP_BUILD_DIR}/libgo2cpp_${media_symbol_lib}.a；先按默认选项（GO2CPP_WITH_MEDIA=ON）完整构建主工程")
+    endif()
+endforeach()
+
 find_package(Threads REQUIRED)
 
 set(AUDIO_E2E_LIBS
     "${GO2CPP_BUILD_DIR}/libgo2cpp_media.a"
     "${GO2CPP_BUILD_DIR}/libgo2cpp_media_bento_core.a"
+    # media 的 bento 子集（channel.cpp）调用 net::FecController /
+    # net::ReorderHistogram（2026-11-18 修复链接失败）。
+    "${GO2CPP_BUILD_DIR}/libgo2cpp_fec_controller.a"
+    "${GO2CPP_BUILD_DIR}/libgo2cpp_reorder_histogram.a"
     # platform 库：media 的 socket 封装会引用 LastSocketErrorCode 等符号（2026-11-13
     # E-1 验收发现链接缺库）。
     "${GO2CPP_BUILD_DIR}/libgo2cpp_platform.so"
