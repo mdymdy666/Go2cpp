@@ -193,6 +193,53 @@ private:
 };
 
 /**
+ * @brief 单个存储块能承载的最大数据字节数。
+ * @details RFC 1951 的 LEN / NLEN 是 16 位字段，包含 0xFFFF 本身。
+ *          WriteStoredBlocks 按这个上限自动分块，不再依赖调用方保证
+ *          size <= 65535（旧实现只写 size & 0xFFFF，块大小一旦变大
+ *          就会静默产出损坏的流）。
+ */
+inline constexpr std::size_t kMaxStoredBlockSize = 0xFFFFU;
+
+/**
+ * @brief 流内绝对字节位置。
+ * @details 必须是 64 位：32 位位置在 4 GiB 后回绕，哈希链里 4 GiB 前的
+ *          旧位置会「看起来」落在 32 KiB 窗口内（absolute - candidate
+ *          按模 2^32 计算），从而取到错误的候选位置，产出非法距离甚至
+ *          越界读。窗口索引仍取低 15 位（2^15 整除 2^64），不受影响。
+ */
+using StreamPosition = std::uint64_t;
+
+/**
+ * @brief 把 data 写成 1..n 个存储块（BTYPE=00）。
+ *
+ * @param writer 目标位写入器。
+ * @param data   未压缩数据；size == 0 时可以为 nullptr。
+ * @param size   数据字节数，允许任意大小（内部按 kMaxStoredBlockSize 分块）。
+ * @param final  仅有最后一块置 BFINAL；前面的块必须为 0。
+ *
+ * @note 每块写 3 位块头后按字节对齐，再写 LEN / NLEN 与原始字节。
+ *       分块后每块的 LEN 恒 <= 0xFFFF，不再依赖调用方的块大小上限。
+ */
+inline void WriteStoredBlocks(BitWriter& writer, const std::uint8_t* data,
+                              std::size_t size, bool final) {
+    std::size_t offset = 0;
+    do {
+        const std::size_t count = std::min(size - offset, kMaxStoredBlockSize);
+        const bool last = offset + count == size;
+        writer.PutBits((last && final) ? 1U : 0U, 1);
+        writer.PutBits(0U, 2);  // BTYPE=00
+        writer.Align();
+        writer.PutBits(static_cast<std::uint32_t>(count), 16);
+        writer.PutBits(static_cast<std::uint32_t>(~count & 0xFFFFU), 16);
+        if (count != 0) {
+            writer.PutBytes(data + offset, count);
+        }
+        offset += count;
+    } while (offset < size);
+}
+
+/**
  * @brief 自研 DEFLATE 编码器。
  *
  * 生命周期：由 `detail::Deflater::Impl` 持有；`Feed` 接收未压缩字节，
@@ -201,6 +248,23 @@ private:
  */
 class DeflateEncoder {
 public:
+    /// 流内绝对位置；公开别名供测试断言宽度（必须为 64 位）。
+    using Position = StreamPosition;
+
+    /// 候选位置是否落在 32 KiB 窗口内。
+    /// @details 参数与差值都用 64 位：32 位差值会在 4 GiB 处回绕，把窗口外
+    ///          的旧位置误判为有效匹配。candidate > absolute 只可能来自损坏的
+    ///          链或未来位置逻辑回归，直接判为无效而不是让差值下溢。
+    static bool ValidMatchDistance(StreamPosition absolute,
+                                   StreamPosition candidate) noexcept {
+        if (candidate == kInvalidPosition || candidate > absolute) {
+            return false;
+        }
+        const StreamPosition distance = absolute - candidate;
+        return distance != 0 && distance <= kWindowSize;
+    }
+
+
     /// 格式由 windowBits 决定，与 zlib 的 `deflateInit2` 约定一致。
     enum class Format : std::uint8_t {
         kRaw,  ///< -15：raw deflate。
@@ -355,7 +419,7 @@ private:
     static constexpr std::size_t kWindowMask = kWindowSize - 1U;
     static constexpr int kHashBits = 15;
     static constexpr std::size_t kHashSize = std::size_t{1} << kHashBits;
-    static constexpr std::uint32_t kInvalidPosition = 0xFFFFFFFFU;
+    static constexpr StreamPosition kInvalidPosition = ~StreamPosition{0};
 
     static constexpr int kLengthBase[29] = {
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27,
@@ -373,7 +437,7 @@ private:
 
     struct Match {
         int length{0};
-        std::uint32_t position{kInvalidPosition};
+        StreamPosition position{kInvalidPosition};
     };
 
     int MaxChain() const noexcept {
@@ -486,7 +550,15 @@ private:
         EmitFixedBlock(data, size, final);
         const std::uint64_t fixed_bits = m_writer.position() - start;
         const std::uint64_t padding = (8U - ((start + 3U) & 7U)) & 7U;
-        const std::uint64_t stored_bits = 3U + padding + 32U + 8U * size;
+        // 存储块按 65535 字节分块：第一块头位与 padding 已计入；后续每块
+        // 从字节边界起，固定 3 位块头 + 5 位补齐 + 32 位 LEN/NLEN = 40 位。
+        // size <= 65535 时块数为 1，公式与旧实现完全一致（不改变输出位流）。
+        const std::uint64_t stored_blocks =
+            size == 0 ? 1U
+                      : (static_cast<std::uint64_t>(size) + kMaxStoredBlockSize - 1U) /
+                            kMaxStoredBlockSize;
+        const std::uint64_t stored_bits =
+            3U + padding + 32U + 8U * size + (stored_blocks - 1U) * 40U;
         if (fixed_bits >= stored_bits) {
             m_writer.Restore(checkpoint);
             EmitStoredBlock(data, size, final);
@@ -494,12 +566,7 @@ private:
     }
 
     void EmitStoredBlock(const std::uint8_t* data, std::size_t size, bool final) {
-        m_writer.PutBits(final ? 1U : 0U, 1);
-        m_writer.PutBits(0U, 2); // BTYPE=00
-        m_writer.Align();
-        m_writer.PutBits(static_cast<std::uint32_t>(size & 0xFFFFU), 16);
-        m_writer.PutBits(static_cast<std::uint32_t>((~size) & 0xFFFFU), 16);
-        m_writer.PutBytes(data, size);
+        WriteStoredBlocks(m_writer, data, size, final);
     }
 
     void EmitFixedEmptyFinal() {
@@ -530,8 +597,7 @@ private:
         // 哈希链**跨块保留**：位置用流内绝对偏移，前驱表按 32 KiB 环形索引。
         // 旧实现每块重建 head（128 KiB 清零）并把 history 逐位置重插一遍，
         // 32 KiB 一块的额外代价约等于数据本身，且丢掉了跨块匹配。
-        const std::uint32_t base =
-            static_cast<std::uint32_t>(m_block_start - history_size);
+        const StreamPosition base = m_block_start - history_size;
         const int max_chain = MaxChain();
         const int nice_length = NiceLength();
         std::size_t position = history_size;
@@ -539,8 +605,8 @@ private:
             const Match match =
                 FindMatch(m_combined, position, base, max_chain, nice_length);
             if (match.length >= 3) {
-                const std::uint32_t absolute =
-                    base + static_cast<std::uint32_t>(position);
+                const StreamPosition absolute =
+                    base + static_cast<StreamPosition>(position);
                 EmitLengthDistance(
                     static_cast<std::size_t>(match.length),
                     static_cast<std::size_t>(absolute - match.position));
@@ -601,11 +667,11 @@ private:
 
     /// 插入当前位置的哈希链（绝对位置，前驱表环形）。
     void InsertHash(const std::vector<std::uint8_t>& data, std::size_t position,
-                    std::uint32_t base) {
+                    StreamPosition base) {
         if (position + 2U >= data.size()) {
             return;
         }
-        const std::uint32_t absolute = base + static_cast<std::uint32_t>(position);
+        const StreamPosition absolute = base + static_cast<StreamPosition>(position);
         const std::uint32_t hash = Hash3(data.data() + position);
         m_previous[absolute & kWindowMask] = m_head[hash];
         m_head[hash] = absolute;
@@ -613,18 +679,22 @@ private:
 
     /// 在 32 KiB 窗口内找最长匹配；`base` 是 `data[0]` 的流内绝对偏移。
     Match FindMatch(const std::vector<std::uint8_t>& data, std::size_t position,
-                    std::uint32_t base, int max_chain, int nice_length) const {
+                    StreamPosition base, int max_chain, int nice_length) const {
         Match best;
         if (position + 2U >= data.size()) {
             return best;
         }
-        const std::uint32_t absolute = base + static_cast<std::uint32_t>(position);
+        const StreamPosition absolute = base + static_cast<StreamPosition>(position);
         const std::size_t max_length = std::min<std::size_t>(258U, data.size() - position);
-        std::uint32_t candidate = m_head[Hash3(data.data() + position)];
+        StreamPosition candidate = m_head[Hash3(data.data() + position)];
         int chain = max_chain;
         while (candidate != kInvalidPosition && chain-- > 0) {
-            const std::uint32_t distance = absolute - candidate;
-            if (distance == 0 || distance > kWindowSize) {
+            if (!ValidMatchDistance(absolute, candidate)) {
+                break;
+            }
+            // candidate 必须落在 history 内（即 >= base），否则 candidate - base
+            // 会下溢成巨大偏移。正常链不会出现；显式保留检查防回归。
+            if (candidate < base) {
                 break;
             }
             const std::size_t candidate_position = candidate - base;
@@ -843,12 +913,12 @@ private:
     /// 块内拼接缓冲（history + 当前块），跨块复用避免每次分配。
     std::vector<std::uint8_t> m_combined;
     /// 哈希头表与前驱表，跨块持久（位置为流内绝对偏移）。
-    std::vector<std::uint32_t> m_head;
-    std::vector<std::uint32_t> m_previous;
-    /// 已编码的流内字节数（块起点的绝对偏移基准）。
-    std::size_t m_consumed{0};
+    std::vector<StreamPosition> m_head;
+    std::vector<StreamPosition> m_previous;
+    /// 已编码的流内字节数（块起点的绝对偏移基准）；64 位，4 GiB 后不回绕。
+    StreamPosition m_consumed{0};
     /// 当前块在流内的绝对起点。
-    std::size_t m_block_start{0};
+    StreamPosition m_block_start{0};
     bool m_header_done{false};
     bool m_sync_done{false};
     bool m_finished{false};

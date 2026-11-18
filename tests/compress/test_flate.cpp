@@ -17,6 +17,10 @@
  */
 #include "compress_test_support.hpp"
 
+// Internal header: the P2 regression tests below verify low-level stored-block
+// and stream-position invariants that have no public-API entry point.
+#include "../../src/compress/deflate_writer.hpp"
+
 namespace {
 
 using namespace go2cpp_compress_test;
@@ -390,6 +394,140 @@ void TestResetter() {
   COMPRESS_CHECK_NO_ERROR(read_error, "reader second stream");
 }
 
+
+// ---------------------------------------------------------------------------
+// P2 regression tests (ASCII-only by request).
+//
+// 1) Stored blocks: LEN is a 16-bit field. WriteStoredBlocks must split any
+//    input into chunks <= 65535 bytes instead of relying on the caller's block
+//    size, otherwise a larger block silently writes a truncated LEN.
+// 2) Stream positions: absolute positions used by the LZ77 hash chain must be
+//    64-bit. A 32-bit position wraps after 4 GiB, making old entries look as if
+//    they were inside the 32 KiB window.
+// ---------------------------------------------------------------------------
+namespace dwriter = go2cpp::compress::detail;
+
+std::string MakeStoredStream(const std::string& payload, std::uint16_t length,
+                             std::uint16_t complement) {
+  std::string stream;
+  stream.push_back(static_cast<char>(0x01));  // BFINAL=1, BTYPE=00
+  stream.push_back(static_cast<char>(length & 0xFFU));
+  stream.push_back(static_cast<char>((length >> 8U) & 0xFFU));
+  stream.push_back(static_cast<char>(complement & 0xFFU));
+  stream.push_back(static_cast<char>((complement >> 8U) & 0xFFU));
+  stream += payload;
+  return stream;
+}
+
+void TestStoredBlockChunking() {
+  Announce("flate: stored-block LEN chunking (P2)");
+  const std::size_t sizes[] = {0, 1, 65535, 65536, 200000};
+  for (const std::size_t size : sizes) {
+    std::string payload(size, 'A');
+    for (std::size_t index = 0; index < size; ++index) {
+      payload[index] = static_cast<char>('A' + (index % 26U));
+    }
+    dwriter::BitWriter writer;
+    dwriter::WriteStoredBlocks(
+        writer, reinterpret_cast<const std::uint8_t*>(payload.data()),
+        payload.size(), true);
+    writer.FlushCompleteBytes();
+    const std::string stream(reinterpret_cast<const char*>(writer.data()),
+                             writer.size());
+    const std::size_t blocks =
+        size == 0 ? 1U
+                  : (size + dwriter::kMaxStoredBlockSize - 1U) /
+                        dwriter::kMaxStoredBlockSize;
+    // 5 bytes of block overhead per chunk: 1 header byte + LEN + NLEN.
+    COMPRESS_CHECK(stream.size() == payload.size() + 5U * blocks);
+    ErrorPtr error;
+    const std::string output = DecompressBytes(Format::kFlate, stream, &error);
+    COMPRESS_CHECK_NO_ERROR(error, "stored chunking decompress");
+    COMPRESS_CHECK(output == payload);
+  }
+}
+
+void TestStoredBlockLengthValidation() {
+  Announce("flate: stored-block LEN/NLEN validation (P2)");
+  const std::string payload = "stored-block-length-check";
+  const std::uint16_t length = static_cast<std::uint16_t>(payload.size());
+
+  // Valid stream: NLEN is the one's complement of LEN.
+  {
+    ErrorPtr error;
+    const std::string output = DecompressBytes(
+        Format::kFlate, MakeStoredStream(payload, length,
+                                         static_cast<std::uint16_t>(~length)),
+        &error);
+    COMPRESS_CHECK_NO_ERROR(error, "stored valid stream");
+    COMPRESS_CHECK(output == payload);
+  }
+  // Corrupted NLEN must be rejected as ErrCorrupt, not decoded anyway.
+  {
+    ErrorPtr error;
+    DecompressBytes(Format::kFlate, MakeStoredStream(payload, length, length),
+                    &error);
+    COMPRESS_CHECK_ERROR(error, compress::ErrCorrupt(), "stored bad NLEN");
+  }
+  // LEN claiming more bytes than the stream carries must be ErrUnexpectedEof.
+  {
+    const std::uint16_t long_length =
+        static_cast<std::uint16_t>(payload.size() + 16U);
+    ErrorPtr error;
+    DecompressBytes(
+        Format::kFlate,
+        MakeStoredStream(payload, long_length,
+                         static_cast<std::uint16_t>(~long_length)),
+        &error);
+    COMPRESS_CHECK_ERROR(error, compress::ErrUnexpectedEof(),
+                         "stored truncated LEN");
+  }
+}
+
+void TestStreamPositionWidth() {
+  Announce("flate: 64-bit stream positions (P2)");
+  static_assert(sizeof(dwriter::StreamPosition) == 8,
+                "stream positions must be 64-bit (4 GiB wraparound)");
+  static_assert(sizeof(dwriter::DeflateEncoder::Position) == 8,
+                "DeflateEncoder::Position must be 64-bit");
+  using P = dwriter::StreamPosition;
+  using Encoder = dwriter::DeflateEncoder;
+
+  COMPRESS_CHECK(Encoder::ValidMatchDistance(1000, 900));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(1000, 1000));
+  COMPRESS_CHECK(Encoder::ValidMatchDistance(40000, 40000 - 32767));
+  COMPRESS_CHECK(Encoder::ValidMatchDistance(40000, 40000 - 32768));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(40000, 40000 - 32769));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(1000, 1001));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(1000, ~P{0}));
+
+  // Same distance checks one 4 GiB period later: a 32-bit difference would
+  // wrap here and accept the out-of-window candidate.
+  const P base = (P{1} << 32U) + 1000U;
+  COMPRESS_CHECK(Encoder::ValidMatchDistance(base, base - 21U));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(base, base - 32769U));
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance(base, (P{1} << 32U) + 1001U));
+
+  // More than 4 GiB apart, but the low 32 bits of the difference are small:
+  // a 32-bit subtraction would wrap to 100 and wrongly accept this candidate.
+  COMPRESS_CHECK(!Encoder::ValidMatchDistance((P{1} << 32U) + 4096U, 3996U));
+}
+
+void TestLargeMultiBlockStream() {
+  Announce("flate: 16 MiB multi-block round-trip (P2)");
+  const std::string input = MakeLogText(16U * 1024U * 1024U, 4242);
+  ErrorPtr error;
+  const std::string compressed =
+      CompressBytes(Format::kFlate, input, compress::BestSpeed, &error);
+  COMPRESS_CHECK_NO_ERROR(error, "large compress");
+  COMPRESS_CHECK(compressed.size() < input.size());
+  ErrorPtr decompress_error;
+  const std::string output =
+      DecompressBytes(Format::kFlate, compressed, &decompress_error);
+  COMPRESS_CHECK_NO_ERROR(decompress_error, "large decompress");
+  COMPRESS_CHECK(output == input);
+}
+
 }  // namespace
 
 /// flate 测试入口。
@@ -408,4 +546,8 @@ void RunFlateTests() {
   TestWriterWithoutClose();
   TestSpecialSources();
   TestStreamsAdapter();
+  TestStoredBlockChunking();
+  TestStoredBlockLengthValidation();
+  TestStreamPositionWidth();
+  TestLargeMultiBlockStream();
 }
