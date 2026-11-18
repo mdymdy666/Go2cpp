@@ -19,6 +19,7 @@ int main() {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -321,6 +322,43 @@ void TestNoSubscriberFastPath() {
   CHECK(stats.writes == 1000);
 }
 
+// P1-a / P1-b：KV 先于 Watcher 析构。
+// 修复后：FlushOffsets/Put/Delete/Write 都返回 false 且不解引用已释放的
+// KV；~Watcher（内部 Close -> FlushOffsets）也不崩溃。旧实现在这里会
+// 解引用悬垂 KV*（ASan 下 heap-use-after-free，Release 下可能崩溃）。
+void TestKvDestroyedBeforeWatcher() {
+  const std::string dir = go2cpp_test::MakeTempDir("watch_kv_gone");
+  KV* kv = KV::Open(dir).release();
+  CHECK(kv != nullptr);
+  if (kv == nullptr) {
+    return;
+  }
+  auto watcher = Watcher::Open(kv, dir + "/watch");
+  CHECK(watcher != nullptr);
+  if (watcher == nullptr) {
+    delete kv;
+    return;
+  }
+  const std::uint64_t id = watcher->Watch("k/", [](const WatchEvent&) {});
+  CHECK(id != 0);
+  CHECK(watcher->Put("k/1", "v"));       // KV 存活时正常
+  CHECK(watcher->Put("k/2", "v"));       // 第二个事件：seq 前进到 1
+  CHECK(watcher->Offset(id) == 1);       // 产生待持久化游标（persisted=0）
+  delete kv;                             // KV 先析构，Watcher 仍持有日志/游标
+  // P1-a：FlushOffsets 入口必须检查存活，不能 kv_->Write（UAF）。
+  CHECK(!watcher->FlushOffsets());
+  // P1-b：判定+使用同一临界区，KV 已析构时所有写入口安全失败。
+  CHECK(!watcher->Put("k/2", "v"));
+  CHECK(!watcher->Delete("k/2"));
+  go2cpp::storage::WriteBatch batch;
+  batch.Put("k/3", "v");
+  CHECK(!watcher->Write(batch));
+  CHECK(watcher->ok() == false);
+  // ~Watcher -> Close -> FlushOffsets 必须同样安全。
+  watcher.reset();
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -339,6 +377,7 @@ int main(int argc, char** argv) {
   TestCursorPersistence();
   TestAsync();
   TestManyWrites(n);
+  TestKvDestroyedBeforeWatcher();
   std::printf("%s: %d checks, %d failures\n",
               g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

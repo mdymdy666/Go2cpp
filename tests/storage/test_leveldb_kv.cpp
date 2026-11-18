@@ -40,6 +40,8 @@ int main() {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
+#include <thread>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -613,6 +615,55 @@ void TestIteratorLifetime() {
 // 崩溃恢复：kill -9 后重开
 // ---------------------------------------------------------------------------
 
+// P1-d：DB::LastError 返回副本（不返回指向会被 Fail() 覆盖的成员引用）；
+// Close 与读写并发不再 delete 裸指针（旧实现 use-after-free）。
+void TestLastErrorCopyAndConcurrentClose() {
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_p1d");
+  ldb::Options options;
+  options.create_if_missing = true;
+  auto db = ldb::DB::Open(dir, options);
+  CHECK(db != nullptr);
+  if (db == nullptr) {
+    return;
+  }
+  // 类型级断言：返回 std::string 值（旧实现是 const std::string&）。
+  static_assert(std::is_same<decltype(db->LastError()), std::string>::value,
+                "DB::LastError must return std::string by value");
+  db->Close();
+  CHECK(!db->Put("a", "1"));  // closed 后进入 Fail 路径
+  const std::string snapshot = db->LastError();
+  CHECK(!snapshot.empty());
+  // 另一个线程继续触发 Fail（改写 impl_->last_error）：已取出的副本不变。
+  std::thread worker([&] { (void)db->Put("b", "2"); });
+  worker.join();
+  CHECK(snapshot == db->LastError());
+  CHECK(snapshot.find("closed") != std::string::npos);
+
+  // Close 与并发 Put/Get：旧实现 delete 裸指针会与读写竞争；新实现用
+  // shared_ptr 租约，Close 只摘引用，安全。
+  for (int round = 0; round < 20; ++round) {
+    auto concurrent = ldb::DB::Open(dir, options);
+    CHECK(concurrent != nullptr);
+    if (concurrent == nullptr) {
+      return;
+    }
+    std::atomic<bool> stop{false};
+    std::thread reader([&] {
+      while (!stop.load(std::memory_order_relaxed)) {
+        (void)concurrent->Put("race", "v");
+        std::string value;
+        (void)concurrent->Get("race", &value);
+        (void)concurrent->LastError();
+      }
+    });
+    concurrent->Close();
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+    CHECK(true);  // 走到这里即无崩溃/UAF
+  }
+  std::filesystem::remove_all(dir);
+}
+
 void TestCrashRecovery() {
   const std::string dir = go2cpp_test::MakeTempDir("ldb_crash");
   CHECK(!dir.empty());
@@ -1126,6 +1177,7 @@ int main(int argc, char** argv) {
   TestLevelDbBasics();
   TestLevelDbEdges();
   TestIteratorLifetime();
+  TestLastErrorCopyAndConcurrentClose();
   std::printf("[2/3] 与自研 KV 对拍\n");
 #ifdef GO2CPP_LEVELDB_HAVE_KV
   DifferentialTest();

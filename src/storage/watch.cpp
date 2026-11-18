@@ -73,12 +73,39 @@ bool PrefixMatch(std::string_view prefix, std::string_view key) {
          key.compare(0, prefix.size(), prefix) == 0;
 }
 
+// P1-b：把「KV 存活判定 + 解引用 kv_」放进同一临界区。
+// ~KV 置 alive=false 前必须拿同一把锁，因此 alive() 为 true 时 impl_ 一定
+// 尚未释放——只靠 atomic 令牌时「读到 true -> 另一线程完成 delete -> 解引用」
+// 的 TOCTOU 窗口被关闭。
+class KvLease {
+ public:
+  explicit KvLease(std::shared_ptr<KV::LifetimeToken> token)
+      : token_(std::move(token)) {
+    if (token_ != nullptr) {
+      token_->mu.lock();
+    }
+  }
+  ~KvLease() {
+    if (token_ != nullptr) {
+      token_->mu.unlock();
+    }
+  }
+  KvLease(const KvLease&) = delete;
+  KvLease& operator=(const KvLease&) = delete;
+
+  bool alive() const { return token_ != nullptr && token_->alive; }
+
+ private:
+  std::shared_ptr<KV::LifetimeToken> token_;
+};
+
 }  // namespace
 
 class Watcher::Impl {
  public:
   Impl(KV* kv, std::string dir, WatchOptions options)
       : kv_(kv),
+        lifetime_(kv != nullptr ? kv->lifetime_token() : nullptr),
         alive_(kv != nullptr ? kv->alive_flag()
                              : std::make_shared<std::atomic<bool>>(false)),
         opt_(options),
@@ -147,10 +174,13 @@ class Watcher::Impl {
     sub->cb = std::move(cb);
 
     std::uint64_t start = last_seq_.load(std::memory_order_relaxed);
-    if (stable_id != 0 && KvAlive()) {
-      std::string val;
-      if (kv_->Get(OffsetKey(id), &val) && val.size() == 8) {
-        start = internal::DecodeFixed64(val.data());
+    if (stable_id != 0) {
+      KvLease lease(lifetime_);
+      if (lease.alive()) {
+        std::string val;
+        if (kv_->Get(OffsetKey(id), &val) && val.size() == 8) {
+          start = internal::DecodeFixed64(val.data());
+        }
       }
     }
     sub->last_seq.store(start, std::memory_order_relaxed);
@@ -177,7 +207,8 @@ class Watcher::Impl {
   }
 
   bool Put(std::string_view key, std::string_view value) {
-    if (!KvAlive()) {
+    KvLease lease(lifetime_);
+    if (!lease.alive()) {
       return Fail("kv is gone");
     }
     ++writes_;
@@ -188,6 +219,10 @@ class Watcher::Impl {
   }
 
   bool Delete(std::string_view key) {
+    KvLease lease(lifetime_);
+    if (!lease.alive()) {
+      return Fail("kv is gone");
+    }
     ++writes_;
     if (!kv_->Delete(key)) {
       return Fail("kv delete failed: " + kv_->LastError());
@@ -196,6 +231,10 @@ class Watcher::Impl {
   }
 
   bool Write(const WriteBatch& batch) {
+    KvLease lease(lifetime_);
+    if (!lease.alive()) {
+      return Fail("kv is gone");
+    }
     ++writes_;
     if (!kv_->Write(batch)) {
       return Fail("kv write failed: " + kv_->LastError());
@@ -345,6 +384,10 @@ class Watcher::Impl {
   }
 
   bool FlushOffsets() {
+    // P1-a：KV 已析构时必须在这里失败，不能走到下面的 kv_->Write（UAF）。
+    if (!KvAlive()) {
+      return Fail("kv is gone");
+    }
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pending;
     {
       std::lock_guard<std::mutex> lk(subs_mu_);
@@ -368,6 +411,11 @@ class Watcher::Impl {
       std::string val(8, '\0');
       internal::EncodeFixed64(&val[0], p.second);
       wb.Put(OffsetKey(p.first), val);
+    }
+    // P1-b：判定与使用在同一临界区（~KV 置 false 前必须拿同一把锁）。
+    KvLease lease(lifetime_);
+    if (!lease.alive()) {
+      return Fail("kv is gone");
     }
     if (!kv_->Write(wb)) {
       return Fail("offset persist failed: " + kv_->LastError());
@@ -506,7 +554,10 @@ class Watcher::Impl {
   }
 
   KV* kv_ = nullptr;
-  /// KV 的存活令牌：KV 析构后为 false，所有解引用 kv_ 的入口先查它。
+  /// P1-b：生命周期令牌（锁 + alive）。解引用 kv_ 的入口必须用 KvLease 包住，
+  /// 不能只查下面的无锁 alive_。
+  std::shared_ptr<KV::LifetimeToken> lifetime_;
+  /// KV 的存活令牌：KV 析构后为 false，仅供无锁快查（不保证解引用安全）。
   std::shared_ptr<std::atomic<bool>> alive_;
   WatchOptions opt_;
   std::string dir_;

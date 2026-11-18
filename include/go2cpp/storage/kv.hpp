@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -178,6 +179,32 @@ class KV {
   /// @brief 析构：等价于 Close()（Flush + WAL fsync + 释放文件）。
   ~KV();
 
+  /// @brief 生命周期令牌：把「存活判定 + 解引用」原子化的共享对象。
+  ///
+  /// ## 为什么需要
+  /// 只靠 live_flag() 的原子布尔仍有 TOCTOU：Watcher 线程读到 true 后、
+  /// 解引用 KV* 前，另一线程可能已完成 ~KV。这里用一把共享互斥锁把
+  /// 「查存活 + 使用 KV」放进同一临界区；~KV 置 live=false 前必须先拿
+  /// 同一把锁，因此持锁判定为 true 时 impl_ 一定尚未释放。
+  ///
+  /// ## 用法（Watcher 等外部组件）
+  /// @code
+  /// std::lock_guard<std::mutex> lk(token->mu);
+  /// if (!token->alive) return false;   // 判定与下面的使用同一临界区
+  /// kv->Write(batch);
+  /// @endcode
+  ///
+  /// @note 同一时刻只允许 1 个持有者（普通 std::mutex，非递归）。
+  struct LifetimeToken {
+    std::mutex mu;   ///< 保护 alive 与「持有期间的 KV 使用」。
+    bool alive = true;  ///< KV 析构开始后为 false；受 mu 保护。
+  };
+  /// @brief 取得生命周期令牌（与 ~KV 互斥的共享对象）。
+  ///
+  /// @return 共享令牌；KV 存活期间非空，析构后仍可安全持有（对象由
+  ///         shared_ptr 保活，只读 false）。
+  std::shared_ptr<LifetimeToken> lifetime_token() const { return lifetime_; }
+
   /// @brief 存活令牌（Watcher 持有 weak 引用，KV 析构后置 false）。
   ///
   /// @return 共享原子令牌；KV 存活期间为 true，析构时置 false。调用方**不要**
@@ -220,7 +247,13 @@ class KV {
 
   /// @brief 快照式有序迭代器（当前 MemTable + immutable + SSTable 的并集）。
   ///
-  /// @return 新迭代器；**必须**在 KV 析构前销毁（迭代器不持有存活令牌）。
+  /// 惰性 k 路归并：构造时只复制 MemTable/immutable 的条目（受
+  /// memtable_size 预算约束）并持有 SSTable 的 shared_ptr，**不**物化全部
+  /// 键值；内存为 O(MemTable 预算 + 段数)，与库总大小无关。代价是
+  /// Seek/SeekToLast 对每个 SSTable 是线性扫描（内存仍恒定）。
+  ///
+  /// @return 新迭代器；已关闭时返回 nullptr。迭代器持有 SSTable 的
+  ///         shared_ptr，可在 KV 关闭后继续读到构造时刻的快照。
   std::unique_ptr<Iterator> NewIterator();
 
   /// @brief 刷盘：把当前 MemTable 落成 SSTable，并切换新 WAL。
@@ -260,6 +293,9 @@ class KV {
   std::unique_ptr<Impl> impl_;
   std::shared_ptr<std::atomic<bool>> alive_flag_ =
       std::make_shared<std::atomic<bool>>(true);
+  // 与 alive_flag_ 并行存在的强令牌：Watcher 用它在锁内完成「判定+使用」，
+  // 消除 ~KV 与 Watcher 写路径的 TOCTOU（alive_flag_ 保留给无锁快查）。
+  std::shared_ptr<LifetimeToken> lifetime_ = std::make_shared<LifetimeToken>();
 };
 
 }  // namespace storage

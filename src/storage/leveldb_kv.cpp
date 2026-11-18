@@ -204,16 +204,19 @@ std::string Iterator::LastError() const {
 // ---------------------------------------------------------------------------
 
 struct DbImpl {
-  ~DbImpl() { delete db.exchange(nullptr); }
+  ~DbImpl() = default;
 
   std::string path;
   Options options;
-  // 析构顺序（成员逆序）：db 先于 filter_policy/cache 释放，因为 LevelDB
-  // 的 DBImpl 持有二者的指针直到自身析构完成。
-  std::unique_ptr<leveldb::Cache> cache;
-  std::unique_ptr<const leveldb::FilterPolicy> filter_policy;
-  // 原子指针：DB 操作与 Close() / 迭代器析构可能发生在不同线程。
-  std::atomic<leveldb::DB*> db{nullptr};
+  // filter_policy/cache 用 shared_ptr：底层 DB 的 shared_ptr deleter 会捕获
+  // 一份副本，保证 DB 析构期间两者仍然存活（LevelDB 的 DBImpl 持有裸指针）。
+  std::shared_ptr<leveldb::Cache> cache;
+  std::shared_ptr<const leveldb::FilterPolicy> filter_policy;
+  // 底层 DB 用 shared_ptr 持有：每个操作在入口取一份副本（LoadDb），
+  // Close() 只是把成员置空，真正 delete 延迟到最后一个使用者放手。
+  // 这消除了「Close 与 Get/Put/Write 并发 -> 裸指针 UAF」（P1-d）。
+  std::shared_ptr<leveldb::DB> db;
+  mutable std::mutex db_mutex;
 
   mutable std::mutex error_mutex;
   mutable std::string last_error;
@@ -228,7 +231,10 @@ struct DbImpl {
   std::atomic<std::uint64_t> bytes_read{0};
   std::atomic<std::uint64_t> bytes_written{0};
 
-  leveldb::DB* LoadDb() const { return db.load(std::memory_order_acquire); }
+  std::shared_ptr<leveldb::DB> LoadDb() const {
+    std::lock_guard<std::mutex> lock(db_mutex);
+    return db;
+  }
 
   bool Fail(const leveldb::Status& status) {
     {
@@ -251,19 +257,17 @@ struct DbImpl {
   void NoteSuccess() { ok.store(true, std::memory_order_relaxed); }
 };
 
-Iterator::Iterator(leveldb::Iterator* iter, std::shared_ptr<DbImpl> owner)
-    : owner_(std::move(owner)), iter_(iter) {}
+Iterator::Iterator(leveldb::Iterator* iter, std::shared_ptr<DbImpl> owner,
+                 std::shared_ptr<leveldb::DB> db)
+    : owner_(std::move(owner)), db_(std::move(db)), iter_(iter) {}
 
 Iterator::~Iterator() {
   if (iter_ == nullptr) {
     return;
   }
-  // 只有底层 DB 仍存活时才析构 LevelDB 的迭代器：显式 Close() 之后，迭代器
-  // 内部的 table cache / memtable 引用已随 DB 释放，delete 会 UAF。
-  // 此时选择泄漏一个迭代器对象（错误用法的兜底），而不是崩溃。
-  if (owner_ != nullptr && owner_->LoadDb() != nullptr) {
-    delete iter_;
-  }
+  // db_ 保活底层 DB（见头文件成员注释），因此无论 Close() 是否已在别的
+  // 线程执行，这里 delete 迭代器都安全。
+  delete iter_;
   iter_ = nullptr;
 }
 
@@ -304,7 +308,17 @@ std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
     g_last_open_error = status.ToString();
     return nullptr;
   }
-  impl.db.store(raw, std::memory_order_release);
+  // deleter 捕获 cache/filter_policy 的副本：DB 析构期间它们必须存活。
+  std::shared_ptr<leveldb::DB> holder(
+      raw, [cache = impl.cache, filter = impl.filter_policy](leveldb::DB* p) {
+        (void)cache;
+        (void)filter;
+        delete p;
+      });
+  {
+    std::lock_guard<std::mutex> lock(impl.db_mutex);
+    impl.db = std::move(holder);
+  }
   g_last_open_error.clear();
   return wrapper;
 }
@@ -319,7 +333,7 @@ bool DB::Put(std::string_view key, std::string_view value) {
 
 bool DB::Put(std::string_view key, std::string_view value,
              const WriteOptions& write_options) {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     return impl_->Fail("leveldb: database is closed");
   }
@@ -345,7 +359,7 @@ bool DB::Delete(std::string_view key) {
 
 bool DB::Delete(std::string_view key,
                 const WriteOptions& write_options) {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     return impl_->Fail("leveldb: database is closed");
   }
@@ -368,7 +382,7 @@ bool DB::Write(const WriteBatch& batch) {
 }
 
 bool DB::Write(const WriteBatch& batch, const WriteOptions& write_options) {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     return impl_->Fail("leveldb: database is closed");
   }
@@ -437,7 +451,7 @@ bool DB::Get(std::string_view key, std::string* value) const {
 
 bool DB::Get(std::string_view key, std::string* value,
              const ReadOptions& read_options) const {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     return impl_->Fail("leveldb: database is closed");
   }
@@ -474,7 +488,7 @@ std::unique_ptr<Iterator> DB::NewIterator() {
 }
 
 std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& read_options) {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     impl_->Fail("leveldb: database is closed");
     return nullptr;
@@ -487,7 +501,7 @@ std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& read_options) {
     return nullptr;
   }
   // 与自研 KV 一致：迭代器构造后停在第一个元素。
-  std::unique_ptr<Iterator> iterator(new Iterator(raw, impl_));
+  std::unique_ptr<Iterator> iterator(new Iterator(raw, impl_, db));
   iterator->SeekToFirst();
   return iterator;
 }
@@ -497,7 +511,7 @@ std::unique_ptr<Iterator> DB::NewIterator(const ReadOptions& read_options) {
 // ---------------------------------------------------------------------------
 
 void DB::Flush() {
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db == nullptr) {
     return;
   }
@@ -507,7 +521,17 @@ void DB::Flush() {
 }
 
 void DB::Close() {
-  delete impl_->db.exchange(nullptr, std::memory_order_acq_rel);
+  // 先把成员引用移出（受 db_mutex 保护），再在锁外释放：若有并发读/写持有
+  // 副本，最后一个使用者放手时才真正 delete；锁不跨越用户调用的耗时。
+  std::shared_ptr<leveldb::DB> closing;
+  {
+    std::lock_guard<std::mutex> lock(impl_->db_mutex);
+    closing = std::move(impl_->db);
+  }
+  closing.reset();
+  std::lock_guard<std::mutex> lock(impl_->db_mutex);
+  // cache/filter 的最终释放由 DB deleter 捕获的副本保证晚于 DB 析构；
+  // 这里只释放本层引用（幂等 Close）。
   impl_->filter_policy.reset();
   impl_->cache.reset();
 }
@@ -518,7 +542,7 @@ void DB::Close() {
 
 bool DB::ok() const { return impl_->ok.load(std::memory_order_relaxed); }
 
-const std::string& DB::LastError() const {
+std::string DB::LastError() const {
   std::lock_guard<std::mutex> lock(impl_->error_mutex);
   return impl_->last_error;
 }
@@ -536,7 +560,7 @@ Stats DB::GetStats() const {
   stats.bytes_read = load(impl_->bytes_read);
   stats.bytes_written = load(impl_->bytes_written);
 
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db != nullptr) {
     std::string property;
     if (db->GetProperty("approximate-memory-usage", &property)) {
@@ -570,7 +594,7 @@ std::string DB::StatsString() const {
       static_cast<unsigned long long>(stats.memtable_bytes),
       static_cast<unsigned long long>(stats.sstable_count));
   std::string out(buffer);
-  leveldb::DB* db = impl_->LoadDb();
+  std::shared_ptr<leveldb::DB> db = impl_->LoadDb();
   if (db != nullptr) {
     std::string property;
     if (db->GetProperty("leveldb.stats", &property)) {

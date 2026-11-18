@@ -212,10 +212,14 @@ class Iterator {
  private:
   friend class DB;
 
-  Iterator(leveldb::Iterator* iter, std::shared_ptr<DbImpl> owner);
+  Iterator(leveldb::Iterator* iter, std::shared_ptr<DbImpl> owner,
+           std::shared_ptr<leveldb::DB> db);
 
   // 与 DB 共享实现对象（见文件内 DbImpl 的说明）。
   std::shared_ptr<DbImpl> owner_;
+  // 保活底层 leveldb::DB：Close() 之后迭代器析构仍需要 DB 对象存活才能
+  // delete 内部迭代器（P1-d：Close 与迭代器/读写不得竞争裸指针）。
+  std::shared_ptr<leveldb::DB> db_;
   leveldb::Iterator* iter_ = nullptr;
 };
 
@@ -350,8 +354,8 @@ class DB {
   bool ok() const;
   /// @brief 最近一次失败的错误文本。
   ///
-  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
-  const std::string& LastError() const;
+  /// @return 错误文本**副本**（可安全跨线程保存）；从未失败时为空串。
+  std::string LastError() const;
   /// @brief 运行期统计快照。
   ///
   /// @return Stats 值副本；LevelDB 不暴露的字段恒为 0（见文件头）。

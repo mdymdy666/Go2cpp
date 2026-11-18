@@ -454,35 +454,257 @@ struct Snapshot {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// VectorIterator
+// 流式归并迭代器（NEW；P1-c 修复）
+//
+// 旧实现把 MemTable + immutable + 全部 SSTable 复制进一个 vector<Item> 再
+// 排序：每次 NewIterator 的时间/内存都是 O(全库)，1e6 键约数百 MB，大库
+// 直接 OOM。新实现是 k 路归并：
+//   * MemTable/immutable：构造时在写锁内复制（受 memtable_size 预算约束，
+//     默认 8 MiB），排序后作为内存游标；
+//   * SSTable：**零复制**，每个段只持一个 SSTableIterator + shared_ptr 保活，
+//     归并时按块懒加载。
+// 峰值内存 = O(MemTable 预算 + 段数)，与库总大小无关。代价：Seek/SeekToLast
+// 对 SSTable 是线性扫描（内存仍恒定），见 kv.hpp 的接口注释。
 // ---------------------------------------------------------------------------
 
-class VectorIterator : public Iterator {
+// 一个有序归并输入。key()/value() 的视图在下一次 Next/Seek 前有效。
+class MergeCursor {
  public:
-  VectorIterator(std::vector<std::string> keys, std::vector<std::string> values)
-      : keys_(std::move(keys)), values_(std::move(values)) {}
+  virtual ~MergeCursor() = default;
+  virtual bool Valid() const = 0;
+  virtual std::string_view key() const = 0;
+  virtual std::string_view value() const = 0;
+  virtual bool deleted() const = 0;
+  virtual void Next() = 0;
+  virtual void SeekToFirst() = 0;
+  virtual void Seek(std::string_view target) = 0;
+  virtual void SeekToLast() = 0;
+};
 
-  bool Valid() const override { return index_ < keys_.size(); }
-  std::string_view key() const override { return keys_[index_]; }
-  std::string_view value() const override { return values_[index_]; }
+struct MemItem {
+  std::string key;
+  std::string value;
+  bool deleted = false;
+};
+
+// MemTable / immutable 快照游标：数据已在构造时复制并排序。
+class SortedMemCursor : public MergeCursor {
+ public:
+  explicit SortedMemCursor(std::vector<MemItem> items)
+      : items_(std::move(items)) {}
+
+  bool Valid() const override { return index_ < items_.size(); }
+  std::string_view key() const override { return items_[index_].key; }
+  std::string_view value() const override { return items_[index_].value; }
+  bool deleted() const override { return items_[index_].deleted; }
   void Next() override {
-    if (index_ < keys_.size()) {
+    if (index_ < items_.size()) {
       ++index_;
     }
   }
+  void SeekToFirst() override { index_ = 0; }
   void Seek(std::string_view target) override {
     index_ = static_cast<std::size_t>(
-        std::lower_bound(keys_.begin(), keys_.end(), target) - keys_.begin());
+        std::lower_bound(items_.begin(), items_.end(), target,
+                         [](const MemItem& item, std::string_view k) {
+                           return Compare(item.key, k) < 0;
+                         }) -
+        items_.begin());
   }
-  void SeekToFirst() override { index_ = 0; }
   void SeekToLast() override {
-    index_ = keys_.empty() ? 0 : keys_.size() - 1;
+    index_ = items_.empty() ? 0 : items_.size() - 1;
   }
 
  private:
-  std::vector<std::string> keys_;
-  std::vector<std::string> values_;
+  std::vector<MemItem> items_;
   std::size_t index_ = 0;
+};
+
+// SSTable 顺序游标：只持 shared_ptr<SSTable> + 一个块迭代器，不复制条目。
+class SSTableCursor : public MergeCursor {
+ public:
+  explicit SSTableCursor(std::shared_ptr<SSTable> table)
+      : table_(std::move(table)) {
+    SeekToFirst();
+  }
+
+  bool Valid() const override { return iter_ != nullptr && iter_->Valid(); }
+  std::string_view key() const override { return iter_->key(); }
+  std::string_view value() const override { return iter_->value(); }
+  bool deleted() const override {
+    return iter_->type() == internal::ValueType::kDeletion;
+  }
+  void Next() override {
+    if (iter_ != nullptr) {
+      iter_->Next();
+    }
+  }
+  void SeekToFirst() override {
+    iter_ = std::make_unique<SSTableIterator>(*table_);
+  }
+  void Seek(std::string_view target) override {
+    SeekToFirst();
+    while (Valid() && Compare(key(), target) < 0) {
+      Next();
+    }
+  }
+  void SeekToLast() override {
+    // SSTableIterator 没有反向定位：顺序扫到最后，再 Seek 回去。O(N) 时间、
+    // O(1) 内存；只在显式 SeekToLast 时付这个代价。
+    SeekToFirst();
+    if (!Valid()) {
+      return;
+    }
+    std::string last(key());
+    while (Valid()) {
+      last.assign(key());
+      Next();
+    }
+    Seek(last);
+  }
+
+ private:
+  std::shared_ptr<SSTable> table_;
+  std::unique_ptr<SSTableIterator> iter_;
+};
+
+class MergingIterator : public Iterator {
+ public:
+  explicit MergingIterator(std::vector<std::unique_ptr<MergeCursor>> cursors)
+      : cursors_(std::move(cursors)) {
+    SeekToFirst();
+  }
+
+  bool Valid() const override { return valid_; }
+  std::string_view key() const override { return key_; }
+  std::string_view value() const override { return value_; }
+
+  void Next() override {
+    if (!valid_) {
+      return;
+    }
+    if (at_last_) {
+      // SeekToLast 之后 Next 越界（与 LevelDB 语义一致）。
+      valid_ = false;
+      key_.clear();
+      value_.clear();
+      return;
+    }
+    for (const std::size_t i : winners_) {
+      cursors_[i]->Next();
+    }
+    Rebuild(false);
+  }
+
+  void Seek(std::string_view target) override {
+    at_last_ = false;
+    for (auto& c : cursors_) {
+      c->Seek(target);
+    }
+    Rebuild(false);
+  }
+
+  void SeekToFirst() override {
+    at_last_ = false;
+    for (auto& c : cursors_) {
+      c->SeekToFirst();
+    }
+    Rebuild(false);
+  }
+
+  void SeekToLast() override {
+    at_last_ = true;
+    for (auto& c : cursors_) {
+      c->SeekToLast();
+    }
+    Rebuild(true);
+  }
+
+ private:
+  // 选出当前最小（last=false）或最大（last=true）key；同 key 取**最小下标**
+  // 的来源（构造顺序：mutable -> immutables -> sstables，越小越新）。
+  void Rebuild(bool last) {
+    valid_ = false;
+    winners_.clear();
+    std::size_t best = 0;
+    for (std::size_t i = 0; i < cursors_.size(); ++i) {
+      if (!cursors_[i]->Valid()) {
+        continue;
+      }
+      if (!valid_) {
+        valid_ = true;
+        best = i;
+        continue;
+      }
+      const int c = Compare(cursors_[i]->key(), cursors_[best]->key());
+      if ((!last && c < 0) || (last && c > 0)) {
+        best = i;
+      }
+    }
+    if (!valid_) {
+      key_.clear();
+      value_.clear();
+      return;
+    }
+    for (std::size_t i = 0; i < cursors_.size(); ++i) {
+      if (cursors_[i]->Valid() &&
+          Compare(cursors_[i]->key(), cursors_[best]->key()) == 0) {
+        winners_.push_back(i);
+      }
+    }
+    key_.assign(cursors_[best]->key());
+    if (cursors_[best]->deleted()) {
+      value_.clear();
+      // tombstone：推进所有同 key 来源后继续找下一个可见 key。循环而非
+      // 递归，避免大段删除时爆栈。
+      for (;;) {
+        for (const std::size_t i : winners_) {
+          cursors_[i]->Next();
+        }
+        winners_.clear();
+        valid_ = false;
+        for (std::size_t i = 0; i < cursors_.size(); ++i) {
+          if (!cursors_[i]->Valid()) {
+            continue;
+          }
+          if (!valid_) {
+            valid_ = true;
+            best = i;
+            continue;
+          }
+          const int c = Compare(cursors_[i]->key(), cursors_[best]->key());
+          if ((!last && c < 0) || (last && c > 0)) {
+            best = i;
+          }
+        }
+        if (!valid_) {
+          key_.clear();
+          value_.clear();
+          return;
+        }
+        for (std::size_t i = 0; i < cursors_.size(); ++i) {
+          if (cursors_[i]->Valid() &&
+              Compare(cursors_[i]->key(), cursors_[best]->key()) == 0) {
+            winners_.push_back(i);
+          }
+        }
+        key_.assign(cursors_[best]->key());
+        if (!cursors_[best]->deleted()) {
+          value_.assign(cursors_[best]->value());
+          return;
+        }
+        value_.clear();
+      }
+    }
+    value_.assign(cursors_[best]->value());
+  }
+
+  std::vector<std::unique_ptr<MergeCursor>> cursors_;
+  std::vector<std::size_t> winners_;
+  std::string key_;
+  std::string value_;
+  bool valid_ = false;
+  bool at_last_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -1481,67 +1703,55 @@ void KV::Impl::Flush() {
 }
 
 std::unique_ptr<Iterator> KV::Impl::NewIterator() {
-  struct Item {
-    std::string key;
-    std::string value;
-    std::uint32_t priority;
-    bool deleted;
-  };
-  std::vector<Item> items;
+  // 峰值内存只与 MemTable 预算/段数有关：SSTable 零复制，只持 shared_ptr。
+  std::vector<std::unique_ptr<MergeCursor>> cursors;
   std::vector<std::shared_ptr<SSTable>> tables;
-  std::uint32_t next_priority = 1;
   {
     std::lock_guard<std::mutex> lk(mu_);
     if (closed_) {
       return nullptr;
     }
     const Snapshot* snap = snapshot_.load(std::memory_order_acquire);
+    // MemTable 必须持写锁复制：写路径按同一把锁串行，锁外扫描会有数据竞争。
+    // 复制量受 memtable_size 预算约束（默认 8 MiB），不是全库。
     if (mutable_ != nullptr) {
+      std::vector<MemItem> items;
       mutable_->ForEach([&](std::string_view k, std::string_view v, bool del) {
-        items.push_back({std::string(k), std::string(v), 0, del});
+        items.push_back({std::string(k), std::string(v), del});
       });
+      if (!items.empty()) {
+        std::sort(items.begin(), items.end(),
+                  [](const MemItem& a, const MemItem& b) {
+                    return Compare(a.key, b.key) < 0;
+                  });
+        cursors.push_back(
+            std::make_unique<SortedMemCursor>(std::move(items)));
+      }
     }
-    std::uint32_t priority = 1;
-    for (const auto& im : snap->immutables) {
-      im->ForEach([&](std::string_view k, std::string_view v, bool del) {
-        items.push_back({std::string(k), std::string(v), priority, del});
-      });
-      ++priority;
+    if (snap != nullptr) {
+      // immutable 不再被写入，复制即可：同样受单表预算约束。
+      for (const auto& im : snap->immutables) {
+        std::vector<MemItem> items;
+        im->ForEach([&](std::string_view k, std::string_view v, bool del) {
+          items.push_back({std::string(k), std::string(v), del});
+        });
+        if (!items.empty()) {
+          std::sort(items.begin(), items.end(),
+                    [](const MemItem& a, const MemItem& b) {
+                      return Compare(a.key, b.key) < 0;
+                    });
+          cursors.push_back(
+              std::make_unique<SortedMemCursor>(std::move(items)));
+        }
+      }
+      tables = snap->sstables;
     }
-    next_priority = priority;
-    tables = snap->sstables;
   }
-  // 锁外扫描不可变 SSTable，不阻塞写入。
-  std::uint32_t priority = next_priority;
+  // 锁外构造 SSTable 游标：只读 mmap/预读第一个块，不阻塞写入。
   for (const auto& table : tables) {
-    table->ForEach([&](std::string_view k, internal::ValueType t,
-                       std::string_view v) {
-      items.push_back({std::string(k), std::string(v), priority,
-                       t == internal::ValueType::kDeletion});
-    });
-    ++priority;
+    cursors.push_back(std::make_unique<SSTableCursor>(table));
   }
-  std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-    if (a.key != b.key) {
-      return a.key < b.key;
-    }
-    return a.priority < b.priority;
-  });
-  std::vector<std::string> keys;
-  std::vector<std::string> values;
-  keys.reserve(items.size());
-  values.reserve(items.size());
-  for (std::size_t i = 0; i < items.size(); ++i) {
-    if (i > 0 && items[i].key == items[i - 1].key) {
-      continue;
-    }
-    if (items[i].deleted) {
-      continue;
-    }
-    keys.push_back(std::move(items[i].key));
-    values.push_back(std::move(items[i].value));
-  }
-  return std::make_unique<VectorIterator>(std::move(keys), std::move(values));
+  return std::make_unique<MergingIterator>(std::move(cursors));
 }
 
 void KV::Impl::Close() {
@@ -1649,8 +1859,14 @@ std::vector<std::string> KV::Impl::Files() const {
 
 KV::KV(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 KV::~KV() {
-    // 先置存活令牌：之后 Watcher 的任何调用都会看到 false 并安全 no-op，
-    // 不再解引用已销毁的 impl_（A4 kv 第 3 轮 P2，Watch 重开 UAF）。
+    // P1-b：在共享生命周期锁内置 alive=false。Watcher 的每个使用点都在同一
+    // 把锁内完成「判定 + 解引用」，因此这里拿到锁就说明没有 Watcher 正在使用
+    // kv_；此后任何新的使用点都会看到 false，不会解引用已销毁的 impl_。
+    if (lifetime_) {
+        std::lock_guard<std::mutex> lk(lifetime_->mu);
+        lifetime_->alive = false;
+    }
+    // 兼容旧的无锁快查接口（Watcher::KvAlive 快路径）。
     if (alive_flag_) {
         alive_flag_->store(false, std::memory_order_release);
     }
