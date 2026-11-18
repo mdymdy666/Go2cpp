@@ -969,6 +969,15 @@ if (GO2CPP_BUILD_TESTS)
     # 不做 Winsock/POSIX 仿真移植。Windows 上该目标**不存在**（ctest 也没有），
     # 不是「跑了但 SKIP」。见 WINDOWS-BRANCH-AUDIT.md 附录 C.3。
     if (NOT WIN32)
+    add_executable(go2cpp_compress_sentinel_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/test_errors_sentinels.cpp)
+    target_link_libraries(go2cpp_compress_sentinel_test PRIVATE go2cpp_compress go2cpp_runtime)
+    target_include_directories(go2cpp_compress_sentinel_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(go2cpp_compress_sentinel_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_compress_sentinel_test COMMAND go2cpp_compress_sentinel_test)
+    set_tests_properties(go2cpp_compress_sentinel_test PROPERTIES TIMEOUT 120)
+
     add_executable(go2cpp_compress_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/compress_test_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/compress/compress_test_support.cpp

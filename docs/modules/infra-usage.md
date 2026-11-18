@@ -158,11 +158,14 @@ bool Parse(const std::string& text) {
 grep -rn "printf\|std::cout\|getenv" src/ | grep -v "logging/config"
 ```
 
-**当前结果（2026-11-04 11:42）：`scripts/check_infra_usage.sh` 报告 1 处**，即
-`src/os/proc.cpp:633` 的子进程环境继承（已列入第 3 节例外清单）。第二批
-迁移把 scheduler/sync/fiber/debug/hook/hash/bento/os-file/audio 的 13 处
-`getenv` 收敛到 `go2cpp::config::GetEnv`，加上首批 tunnel/os 的 42 处，
-基线从 91 行降到 1 行；config 新增 `FromEnv(prefix)` 批量环境变量来源。
+**当前结果（2026-11-18 15:44，HEAD `f558473`）：`scripts/check_infra_usage.sh`
+报告 6 处 / 6 文件**：`src/bento/net/channel.cpp`（2）、
+`src/relay/splice_pipe.cpp`（1）、`src/relay/relay_pipe.cpp`（1）、
+`src/os/proc.cpp:650`（1，已列入第 3 节例外清单）、`src/network/io.cpp`（1）。
+较 2026-11-04 的「1 处」基线**回升 5 处**（proc.cpp 行号也从 633 漂到 650），
+说明新代码仍在绕过统一入口（relay/tunnel 直读 `getenv`），需纳入下一批迁移；
+第二批 scheduler/sync/fiber/debug/hook/hash/bento/os-file/audio 的 13 处与首批
+tunnel/os 的 42 处已收敛，`config` 的 `FromEnv(prefix)` 批量来源保持现状。
 
 > 历史基线（2026-11-04 11:05）：`grep` 原始命令 98 行，排除
 > `src/logging/`、`src/config/` 后 96 行，再排除纯注释行 91 行。仅作量级参考。
