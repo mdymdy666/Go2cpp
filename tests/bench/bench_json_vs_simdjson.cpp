@@ -43,7 +43,11 @@ int main(int argc, char** argv) {
     std::string text;
     std::size_t rounds = 5;
     std::size_t n = 200000;
-    if (argc > 1 && std::strcmp(argv[1], "--large") == 0) {
+    if (argc > 1 && std::strcmp(argv[1], "--flat") == 0) {
+        // 全标量对象：应命中 TryParseFlatObjectBody 快路径
+        text = R"({"id":12345,"name":"go2cpp-bench","ok":true,"score":3.5})";
+        n = 200000;
+    } else if (argc > 1 && std::strcmp(argv[1], "--large") == 0) {
         text = MakeArray(20000);   // ~1 MB
         n = 50;
     } else if (argc > 1 && std::strcmp(argv[1], "--medium") == 0) {
@@ -59,12 +63,13 @@ int main(int argc, char** argv) {
         double best = 1e18;
         for (std::size_t r = 0; r < rounds; ++r) {
             std::size_t sink = 0;
+            go2cpp::json::Document reused;
             const auto t0 = Clock::now();
             for (std::size_t i = 0; i < n; ++i) {
-                go2cpp::json::Document document;
+                reused.Clear();  // 复用池：长生命周期 Document 的真实用法
                 go2cpp::ErrorPtr error;
-                if (go2cpp::json::Parser{}.Parse(text, document, error)) {
-                    sink += document.Root().Size();
+                if (go2cpp::json::Parser{}.Parse(text, reused, error)) {
+                    sink += reused.Root().Size();
                 }
             }
             const auto t1 = Clock::now();
