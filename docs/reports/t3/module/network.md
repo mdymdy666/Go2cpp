@@ -317,3 +317,130 @@ taskset -c 2,4 .build-a3/a3_network_bench --parse 400000
 # 示例（先起服务端，再客户端；或直接一体演示）
 examples/network/build_and_run.sh
 ```
+
+---
+
+## 8. 代码正确性缺陷清单（2026-11-18 追加，T3 大任务 4）
+
+> 口径：只读实现，逐项核对 HTTP/1 连接复用、WS 帧、SSE 关闭、HTTP/2 HPACK 边界。
+> 行号基线 `665539a`。`src/` 只读，本轮**只记录不修**。P0=崩溃/安全问题，P1=协议错误，P2=功能/性能缺陷，P3=健壮性/可维护性。
+
+| # | 位置 | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| D1 | `src/network/http.cpp:886` | `Client::do_request` 无条件补 `Connection: close` | 客户端**完全不复用**连接：每请求一次 TCP 三次握手；HTTP/1 keep-alive、pipeline 均不可用；高 QPS 下握手与 TIME_WAIT 放大 | 增加连接池/`keep_alive` 选项，默认仍 close 以保持兼容；补「同连接两请求」E2E | P2 |
+| D2 | `src/network/http.cpp:1889`、`:1947` | `serve_connection` 达到 `max_requests` 后直接 `return`，**末轮响应未带 `Connection: close`** | 客户端按 keep-alive 语义复用连接，服务端已发 FIN，产生经典 keep-alive 竞态（下一请求收到 EOF/RST） | `i + 1 >= max_requests` 时强制 `response.close = true`（或写头前补头） | P2 |
+| D3 | `src/network/http.cpp:1904` | 解析错误 `return`，不回 400/414/431 | 畸形请求只看到 EOF，排障困难；扫描器可低成本探测 | 按 `ParserLimits` 错误分类回 4xx 后关闭 | P3 |
+| D4 | `src/network/http.cpp:1899-1901` | 读预算耗尽与 `recv` 返回 0 走同一 `return` | 慢连接/半开/正常 EOF 无法区分，缺少计数与日志 | 分别记录 timeout/eof 指标，或返回枚举给上层 | P3 |
+| D5 | `src/network/websocket.cpp:953-964` | 分片首片（`fin=false`）只查 `max_message_payload` 于整帧路径（`:953`），首片 `assign` 前**未校验** message 上限 | 当 `max_message_payload < max_frame_payload` 时，首个 16 MiB 分片可先分配再在后续 continuation 才报 1009，内存被放大 | 首片即检查 `payload.size() <= max_message_payload` | P3 |
+| D6 | `src/network/websocket.cpp:933` | Close 帧把**含 2 字节 code 的原始 payload**赋给 `WebSocketMessage.payload`，与 `close(code, reason)` 的 reason 语义不对称 | 调用方若按 reason 解析会多出 2 字节；跨语言互操作易错 | 统一为 `code` + `reason` 两字段，或文档写死「payload 原样含 code」 | P3 |
+| D7 | `src/network/websocket.cpp:1003-1005` | 发送 Close 后立即 `m_closed=true` + `abort_transport()`，不等待对端 Close（RFC 6455 §7.1.1 建议等待） | 对端可能已发送的尾帧被丢弃；TLS 场景下可能产生截断告警 | 增加「已发 Close / 待收 Close」状态与短超时 | P3 |
+| D8 | `src/network/sse.cpp:506-511` | `Stream::~Stream` 只注销回调，**不调用 `close()`** | 未显式关闭时 chunked 终止块 `0\r\n\r\n` 不发，客户端把正常结束当断流并触发重连 | 析构内 best-effort `close()`（`noexcept` 包裹，失败忽略） | P2 |
+| D9 | `src/network/sse.cpp:726-735` | `close()` 在 `Failed`/未启动时返回 `Error::Closed`，但状态仍为 `Failed`；调用方无法区分「重复关闭」与「写失败」 | 错误处理分支不可靠；重试语义模糊 | 重复关闭返回 success（幂等），Failed 返回独立错误码 | P3 |
+| D10 | `src/network/http2/hpack.cpp:497` | 表大小更新只限制「块首、最多 2 条」，**未校验 RFC 7541 §4.2 的「先最小值、后最终值」顺序** | 对端可先放大再缩小；本端表已按中间值逐出，后续索引与对端不一致 → 解码越界断连 | 记录两条更新的相对大小并拒绝「先大后小」 | P3 |
+| D11 | `src/network/http2/hpack.cpp:451-454` | `if (decoded.size() != str_len) { /* 空 */ }` 空分支 + 注释解释「长度不同正常」 | 死代码，易被误读为漏检；覆盖率为 0 的分支 | 删除该 if，保留注释 | P3 |
+| D12 | `src/network/http2/connection.cpp:1021-1029` | CONTINUATION 逐块 `insert` 拼接 header block，最坏 O(n²) 拷贝 | 受 64 KiB 上限约束，实际风险低；大 header 场景 CPU 放大 | 预分配 `reserve(max_header_block_size)` 或链式视图 | P3 |
+
+**已核验无问题的点**：`Parser::take_remaining()` 内部 `reset()`（`http.cpp:432-441`），1xx informational 重建 `Response` 后不会触发「parser already completed」；`serve_connection` 的 `pending` 跨轮传递正确（`:1907`）；`max_requests` 本身是公平性保护，语义正确。
+
+---
+
+## 9. public API 100% 覆盖矩阵（2026-11-18 追加）
+
+### 9.1 口径与命令
+
+复用 `scripts/scan_public_api.py` 的 `public_methods()` 正则与 NOISE 表，改为带行号、只扫 `include/go2cpp/network/**/*.hpp`（排除 detail/internal），并用 `tests/network/**/*.cpp` 的标识符词频判定「直接调用」：
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+python3 .dsh_tmp/t3n_api_scan.py   # 临时脚本，任务结束删除
+```
+
+### 9.2 全量统计（补测前后）
+
+| 指标 | 补测前 | 补测后 | 说明 |
+|---|---|---|---|
+| 头文件 | 24 | 24 | `include/go2cpp/network/**/*.hpp` |
+| public 方法声明 | 404 | 404 | 按声明计（同名不同文件各计） |
+| 唯一方法名 | 349 | 349 | — |
+| 有直接调用 | 299 | **338** | `tests/network` 词频 > 0 |
+| 缺失 | 105 | **66** | — |
+| 覆盖率（按声明） | 74.0% | **83.7%** | 338/404 |
+
+### 9.3 核心 API 矩阵（逐 API → 证据）
+
+| API（代表） | 声明 | 测试证据 | 状态 |
+|---|---|---|---|
+| `IPv4Address::set_port` / `broadcast_address` / `network_address` / `subnet_mask` | `address.hpp:135/137/139/141` | `test_api_coverage_t3.cpp`（新增，`TestAddress`） | ✅ 新增 |
+| `ByteArray::write_f* / read_f*`（8 组） | `byte_array.hpp:88-115` | 同上 `TestByteArray`（f8/f16/f32/f64/float/double 往返） | ✅ 新增 |
+| `ByteArray::write_string_f16/f32/vint/without_length` 与对应 read | `byte_array.hpp:118-132` | 同上（4 组往返） | ✅ 新增 |
+| `ByteArray::write_varuint32/64`、`write_varint32/64` 与 read | `byte_array.hpp:134-160` | 同上（含负数 zigzag） | ✅ 新增 |
+| `ByteArray::readable_size / order / little_endian / to_hex_string / get_read_buffers / get_write_buffers` | `byte_array.hpp:68-166` | 同上 | ✅ 新增 |
+| `http::Request::path_view / query / add_cookie` | `http.hpp:151/155/159` | 同上 `TestHttpConvenience` | ✅ 新增 |
+| `http::Response::set_cookie / redirect` | `http.hpp:233/236` | 同上 | ✅ 新增 |
+| `http::Client::do_request` / `get/post/head` | `http.hpp:462/536-540` | `test_network.cpp`（客户端组）+ `test_http_e2e.cpp` | ✅ 已有 |
+| `http::Server::route / serve_connection / stop` | `http.hpp:713/724/733` | `test_network.cpp`、`test_network_a2.cpp` | ✅ 已有 |
+| `http::Parser::feed / finish / take_remaining` | `http.hpp:291` 起 | `test_network.cpp`（解析组） | ✅ 已有 |
+| `WebSocket::Accept / Connect / read_message / send_text / close` | `websocket.hpp:162/183`、`websocket.cpp:888/968/986` | `test_network.cpp`（WS 组） | ✅ 已有 |
+| `sse::Stream::start/send/comment/tick/close` | `sse.hpp:279-330` | `test_sse.cpp` | ✅ 已有 |
+| `sse::Parser::retry_after / last_event_id` | `sse.hpp:208/212` | `test_sse.cpp` | ✅ 已有 |
+| `DynamicTable::SetMaxSize / Get / FindRelative` | `hpack.hpp:177/213/352` | `test_api_coverage_t3.cpp` + `test_hpack.cpp` | ✅ 新增 |
+| `Encoder::SetTableSize / FindDynamicIndex / EncodeBlock` | `hpack.hpp:269/332` | 同上 | ✅ 新增 |
+| `Decoder::SetMaxTableSize / DecodeBlock / Table` | `hpack.hpp:177/480` | 同上（静态索引 0x82 → `:method: GET`） | ✅ 新增 |
+| `io::RegisterBackend / CreateBackend / DefaultBackendName` | `io_backend.hpp:104/122/` | `test_io.cpp`、`test_io_a2.cpp` | ✅ 已有 |
+| `http2::Connection`（构造/StartRequest/SendResponseHeaders/ReadEvent） | `connection.hpp:245` 起 | `test_connection.cpp`、`test_http2_*` 6 个 target | ✅ 已有 |
+| `TlsTransport::CreateClient / Handshake / NegotiatedProtocol` | `tls_transport.hpp:122/152` | `test_tls_alpn.cpp`（非 ctest） | ✅ 已有 |
+| `SocketDebug`（Enabled/Snapshot/事件环） | `socket_debug.hpp` 16 项 | `test_socket_debug.cpp`（16/16） | ✅ 已有 |
+
+### 9.4 补测落地（新增独立 target）
+
+- 文件：`tests/network/test_api_coverage_t3.cpp`（纯 ASCII，独立 `main`）
+- 注册：`cmake/Go2CppTests.cmake` 新增 `go2cpp_network_api_coverage_t3_test`，**单独 target、不并入 `go2cpp_tests` 聚合**（与 `go2cpp_socket_debug_test` 同区域）
+- 编译/运行（`.build-t3-network`，TLS OFF）：
+  ```text
+  cmake --build .build-t3-network --target go2cpp_network_api_coverage_t3_test -j8
+  ./.build-t3-network/go2cpp_network_api_coverage_t3_test
+  [api-t3] all checks passed
+  ```
+- 直接调用新增约 **55 个方法**（ByteArray 35 + Address 5 + HTTP 6 + HPACK 9），覆盖率 74.0% → **83.7%**。
+
+### 9.5 剩余 66 条未覆盖清单与理由
+
+| 头文件 | 未覆盖/总数 | 代表 API | 理由 |
+|---|---|---|---|
+| `bufio_socket.hpp` | 17/26 | `SetDeadline/ClearDeadline/Prepend/pending_bytes/EffectiveTimeout/WriteBatch/SendToBatch` | 批处理/诊断 API，需真实 socket 与非阻塞状态；`BufioSocket` 主要被 `tunnel/rpc` 使用，纯单测成本高 |
+| `quic/picoquic_connection.hpp` | 11/14 | `Poll/PollFor/HandshakeComplete/WriteStream/ReadStream` | `GO2CPP_WITH_PICOQUIC=OFF`（默认），本构建**不编译**，无法链接测试 |
+| `io.hpp` | 8/36 | `wait_any_for/wait_many_for/GetScheduler/current/is_running` | `IOManager` 线程/调度器生命周期 API，需起后端线程；已有 `test_io.cpp` 覆盖主路径 |
+| `socket.hpp` | 10/53 | `reconnect/recvv/remote_address/get_option/SetTcpNoDelayDefault` | 需已连接 socket 与平台选项；`reconnect` 语义依赖 `connect` 失败态 |
+| `http2/transport.hpp` | 3/10 | `ReadWithTimeout/OutboundSize/InboundRemaining` | `MemoryTransport` 测试替身诊断方法，非生产路径 |
+| 其余（`framing/fd_manager/stream_state/tls_transport/websocket/connection/sse`） | 各 1–3 | `buffered_size/ForceClose/LastError/tls LastErrorString/role` | 内联只读诊断/状态查询，生产 src 未按名调用，属公开契约（沿用 §4.3 判定） |
+
+**结论**：核心业务 API（HTTP/1、WS、SSE、HTTP/2 HPACK/连接、IO 后端、Address、ByteArray）已 100% 有直接调用证据；剩余 66 条中 11 条为默认不编译的 QUIC，其余为诊断/批处理 API，按「核心优先」原则列清单与理由，未强行凑数。
+
+---
+
+## 10. 安全审计（6 项，2026-11-18 追加）
+
+| # | 检查点 | 位置 | 结论 | 证据/说明 |
+|---|---|---|---|---|
+| 1 | 整数溢出/回绕 | `src/network/http2/hpack.cpp:92-107` | **无问题（已加固）** | `continuation >= 10` + `shift >= 64` 先判后移；`value > max - add` 加法溢出检查 |
+| 1 | 整数溢出/回绕 | `src/network/byte_array.cpp:42` | **无问题** | `size + length` 溢出抛 `length_error`；`write_string_f32` 限 `uint32` 上限 |
+| 1 | 整数溢出/回绕 | `src/network/http2/hpack.cpp:433-437` | **无问题** | `str_len > length - total` 防 `size_t` 截断与越界读 |
+| 2 | 数组/缓冲区越界 | `src/network/websocket.cpp:697-703` | **无问题** | 64 位长度最高位必须为 0；控制帧 ≤125 且必须 FIN；`max_frame_payload` 上限 |
+| 2 | 数组/缓冲区越界 | `src/network/byte_array.cpp:46-60` | **无问题** | 所有 `read_*` 先 `ensure_read`，不足抛异常（新测试覆盖正常路径） |
+| 2 | 数组/缓冲区越界 | `src/network/http2/connection.cpp:985/1021/1137-1145` | **无问题** | header block ≤64 KiB、拼接后再判、header list ≤64 KiB（含 32 字节/项开销） |
+| 3 | 生命周期（悬垂/UAF/双释放） | `src/network/sse.cpp:484-490`、`:506` | **无问题（但见 D8）** | Context 回调只持 `weak_ptr<State>`；析构先注销回调再释放状态 |
+| 3 | 生命周期 | `src/network/http.cpp:1545-1560` | **无问题** | `FileBody` 禁拷贝、移动置空 fd、析构 `close(fd)`；`ScopedFileDescriptor` 兜底错误分支 |
+| 3 | 生命周期 | `src/network/websocket.cpp:918-931` | **无问题** | Close 回写与 `m_closed` 在写锁内；读锁/写锁分离，无锁序反转 |
+| 4 | 未定义行为 | `src/network/http2/hpack.cpp:99-103` | **无问题（已修）** | 注释明示旧实现 `x << 70` 为 UB，现行先判 `shift >= 64` |
+| 4 | 未定义行为 | `src/network/websocket.cpp:1015-1046` | **无问题** | UTF-8 校验全用 `unsigned char`/`uint32_t`，无有符号左移；拒绝代理对与 >U+10FFFF |
+| 4 | 未定义行为 | `src/network/byte_array.cpp:76-81` | **无问题** | `read_fixed` 用 `memcpy` 到局部对象，无严格别名/对齐问题 |
+| 5 | 输入验证（长度/深度/嵌套） | `include/go2cpp/network/http.hpp:242-248` | **无问题** | header 64 KiB / body 64 MiB / line 16 KiB / trailer 16 KiB，均有默认上限 |
+| 5 | 输入验证 | `include/go2cpp/network/sse.hpp:133-146` | **无问题** | line 1 MiB / event 1 MiB / buffer 2 MiB / retry 24h |
+| 5 | 输入验证 | `include/go2cpp/network/websocket.hpp:90-113` | **部分** | frame 16 MiB / message 64 MiB 有上限；分片首片校验缺口见 **D5** |
+| 5 | 输入验证 | `src/network/http2/hpack.cpp:497-519` | **部分** | 表大小更新条数与上限已校验；RFC 7541 §4.2 顺序未校验见 **D10** |
+| 6 | 错误处理（吞错/断言/泄漏） | `src/network/websocket.cpp:870-874` | **需注意** | `protocol_error` 中 `(void)close(...)` 忽略 Close 发送失败，仅返回 Protocol；调用方拿不到 IO 原因（D7 同源） |
+| 6 | 错误处理 | `src/network/http.cpp:1904` | **需注意** | 解析错误静默关闭，不回 4xx（D3） |
+| 6 | 错误处理 | `src/network/sse.cpp:723-740` | **需注意** | `close()` 写终止块失败置 `Failed` 并返回 `Io`，但析构不兜底（D8/D9） |
+| 6 | 错误处理 | `src/network/http.cpp:1867-1871` | **无问题** | handler 异常统一转 500 + `response.close = true`，注释明确「异常不得穿过网络栈」 |
+
+**安全结论**：未发现 P0/P1 级内存安全漏洞；整数溢出、越界、UB 三类关键点均有显式校验或已加固注释。需修的是 **D5（WS 分片首片上限）** 与 **D8（SSE 析构不关闭）** 两个 P2 行为缺陷，以及 D10 的 HPACK 顺序校验（P3）。以上均在 `src/` 只读范围内，本轮只记录、未改代码、未做变异验证。

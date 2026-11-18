@@ -61,6 +61,22 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_concurrency_api_test COMMAND go2cpp_concurrency_api_test)
     set_tests_properties(go2cpp_concurrency_api_test PROPERTIES TIMEOUT 120)
 
+    # distributed public API 覆盖补测（独立 main，2026-11-18）。
+    # 本文件在 Go2CppDistributed.cmake 之前 include，因此这里只做前向引用：
+    # 目标由后续 include 创建，生成阶段解析 target 并传播 include/链接依赖。
+    # 未定义 = 默认 ON；显式 -DGO2CPP_WITH_DISTRIBUTED=OFF 时跳过。
+    if (NOT DEFINED GO2CPP_WITH_DISTRIBUTED OR GO2CPP_WITH_DISTRIBUTED)
+        add_executable(go2cpp_distributed_api_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/distributed/test_api_surface.cpp)
+        target_link_libraries(go2cpp_distributed_api_test PRIVATE go2cpp_distributed)
+        target_include_directories(go2cpp_distributed_api_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(go2cpp_distributed_api_test PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+        add_test(NAME distributed_api_surface COMMAND go2cpp_distributed_api_test)
+        set_tests_properties(distributed_api_surface PROPERTIES LABELS distributed TIMEOUT 120)
+    endif()
+
     add_executable(go2cpp_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_error.cpp
@@ -618,6 +634,16 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_socket_debug_test COMMAND go2cpp_socket_debug_test)
     set_tests_properties(go2cpp_socket_debug_test PROPERTIES TIMEOUT 180)
+
+    # ---- T3 network public API 补测：独立 main，单独 target，不塞进 go2cpp_tests ----
+    add_executable(go2cpp_network_api_coverage_t3_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_api_coverage_t3.cpp)
+    target_link_libraries(go2cpp_network_api_coverage_t3_test PRIVATE go2cpp_network)
+    target_compile_options(go2cpp_network_api_coverage_t3_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_network_api_coverage_t3_test
+             COMMAND go2cpp_network_api_coverage_t3_test)
+    set_tests_properties(go2cpp_network_api_coverage_t3_test PROPERTIES TIMEOUT 120)
 
     # ---- 批量 syscall（recvmmsg/sendmmsg）与零拷贝（sendfile）----
     # 独立可执行：自带 main，覆盖批量收发、超时/取消、Fiber 内使用、
@@ -2070,6 +2096,23 @@ function(go2cpp_add_p2p_cross_test source_root)
     set_tests_properties(go2cpp_p2p_cross_test PROPERTIES TIMEOUT 120)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_p2p_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# ---- RPC public API surface test (standalone main, 2026-11-18) ----
+# Go2CppTests.cmake is included before Go2CppRpc.cmake, so defer the target
+# creation to directory scope where go2cpp_rpc already exists.
+function(go2cpp_add_rpc_api_test source_root)
+    if (NOT TARGET go2cpp_rpc)
+        return()
+    endif()
+    add_executable(go2cpp_rpc_api_test
+        ${source_root}/tests/rpc/test_rpc_api_surface.cpp)
+    target_link_libraries(go2cpp_rpc_api_test PRIVATE go2cpp_rpc)
+    target_compile_options(go2cpp_rpc_api_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_rpc_api_test COMMAND go2cpp_rpc_api_test)
+    set_tests_properties(go2cpp_rpc_api_test PROPERTIES TIMEOUT 60)
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_rpc_api_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ---- A3 基准（network/app/media）：只构建、不注册 ctest ----
 include(cmake/Go2CppA3Bench.cmake)
