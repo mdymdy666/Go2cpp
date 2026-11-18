@@ -37,7 +37,7 @@
 | 27 | relay | `module/relay.md` | ✅ 已完成 | Relay Hub/Pipe |
 | 28 | rpc | `module/rpc.md` | ✅ 已完成 | RPC |
 | 29 | storage | `module/storage.md` | ✅ 已完成 | KV/LevelDB/SQLite/ORM |
-| 30 | tools | `module/tools.md` | ⬜ 待做 | 工具 |
+| 30 | tools | `module/tools.md` | ✅ 已完成 | 工具 |
 | 31 | tunnel | `module/tunnel.md` | ✅ 已完成 | 公网 tunnel |
 
 ## 批次计划
