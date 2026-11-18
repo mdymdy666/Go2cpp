@@ -504,7 +504,8 @@ python3 scripts/scan_public_api.py --max 400
 
 > 本节只追加 3 节，不改前 7 节结论。构建目录 `.build-t4-distributed`（Release，12 核，
 > `-DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF`）；补测 `tests/distributed/test_api_surface.cpp`
-> 在 `ctest -R distributed_api_surface` 下 1/1 通过。`src`/`include` 只读，未 commit。
+> 在 `ctest -R distributed_api_surface` 下 1/1 通过。`src`/`include` 只读；cmake 注册块随
+> `d1cf06d` 入库，本报告与补测随本次提交入库。
 
 ## 8. 代码正确性缺陷清单
 
@@ -613,7 +614,7 @@ P2 4 项（Release 静默、无连接数上限、WAL 无文件锁、`RegisterSer
 | 注册 | `cmake/Go2CppTests.cmake:66-77`（`go2cpp_distributed_api_test` → ctest `distributed_api_surface`） |
 | 构建 | `.build-t4-distributed`（新目录，未复用他人 build） |
 | 验证 | `ctest -R distributed_api_surface`：`1/1 Passed 0.01s`；直接运行输出 `distributed_api_surface: PASS (0 failures)` |
-| HEAD | `665539a`（未 commit；`src`/`include` 未改） |
+| HEAD | `665539a` 起；cmake 注册块在 `d1cf06d`；本报告与补测随本次提交入库；`src`/`include` 未改 |
 
 **未做项**：① 未跑全量 `ctest -L distributed`（时间预算，仅新 target + 库编译）；② 未跑 ASan/TSan
 验证生命周期与回调异常；③ 未修任何 P1/P2（`src` 只读）；④ `scripts/scan_public_api.py` 的
