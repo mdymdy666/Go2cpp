@@ -68,6 +68,18 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_relay_pipe_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME relay_pipe COMMAND go2cpp_relay_pipe_test)
+
+    # relay review 回归（此前未注册 ctest，C9 缺口）
+    add_executable(go2cpp_relay_review_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/relay/test_relay_review.cpp)
+    target_link_libraries(go2cpp_relay_review_test PRIVATE
+        go2cpp_relay_pipe go2cpp_hash)
+    target_include_directories(go2cpp_relay_review_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/relay)
+    target_compile_options(go2cpp_relay_review_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME relay_review COMMAND go2cpp_relay_review_test)
+    set_tests_properties(relay_review PROPERTIES LABELS relay TIMEOUT 600)
     # 1e8 双向 + 40 轮随机 + 慢 peer/超时场景；慢机器/Sanitizer 留足余量。
     set_tests_properties(relay_pipe PROPERTIES LABELS relay TIMEOUT 900)
     message(STATUS "relay pipe: ON (go2cpp_relay_pipe, test=relay_pipe)")
