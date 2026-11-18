@@ -327,6 +327,28 @@ void TestDeleteRingNull() {
     IntRing::DeleteRing(ring);
 }
 
+/**
+ * @brief 覆盖 const 重载 Next()/Prev()：在 const Ring* 上直接调用。
+ * @details 非 const 版本贯穿全部用例；const 版本此前无直接调用点。
+ */
+void TestConstAccessors() {
+    go2cpp_container_test::Announce("ring: const Next/Prev accessors");
+
+    IntRing* ring = MakeN(3);  // 1, 2, 3
+    CONTAINER_REQUIRE(ring != nullptr);
+    const IntRing* view = ring;
+    CONTAINER_REQUIRE(view->Next() != nullptr);
+    CONTAINER_REQUIRE(view->Prev() != nullptr);
+    CONTAINER_CHECK(view->Next()->Value == 2);
+    CONTAINER_CHECK(view->Prev()->Value == 3);
+
+    const IntRing single;
+    CONTAINER_CHECK(single.Next() == &single);
+    CONTAINER_CHECK(single.Prev() == &single);
+    IntRing::DeleteRing(ring);
+}
+
+
 }  // namespace
 
 void RunRingTests() {
@@ -341,4 +363,5 @@ void RunRingTests() {
     TestUnlinkSubring();
     TestSingleNodeDestructor();
     TestDeleteRingNull();
+    TestConstAccessors();
 }

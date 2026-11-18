@@ -472,6 +472,31 @@ void TestBoundaries() {
     CONTAINER_CHECK(template_heap.Empty());
 }
 
+/**
+ * @brief 覆盖 const 重载 Top()：在 const Heap& 上直接调用。
+ * @details 非 const Top()（可写引用）已覆盖；const 版本此前无直接调用点。
+ */
+void TestConstTop() {
+    go2cpp_container_test::Announce("heap: const Top accessor");
+    container::Heap<int> heap;
+    heap.Push(3);
+    heap.Push(1);
+    const container::Heap<int>& view = heap;
+    CONTAINER_CHECK(view.Top() == 1);
+    CONTAINER_CHECK(heap.Top() == 1);
+
+    // 覆盖成员 Heap::Init(std::vector<T>)：批量建堆路径此前没有直接调用点。
+    container::Heap<int> bulk;
+    bulk.Init(std::vector<int>{5, 1, 4, 2, 3});
+    CONTAINER_CHECK(bulk.Size() == 5);
+    CONTAINER_CHECK(bulk.Top() == 1);
+    for (int expected = 1; expected <= 5; ++expected) {
+        CONTAINER_CHECK(bulk.Pop() == expected);
+    }
+    CONTAINER_CHECK(bulk.Empty());
+}
+
+
 }  // namespace
 
 void RunHeapTests() {
@@ -483,4 +508,5 @@ void RunHeapTests() {
     TestTemplateCustomComparator();
     TestTemplateMoveOnly();
     TestBoundaries();
+    TestConstTop();
 }

@@ -418,6 +418,29 @@ void TestPushLists() {
     CONTAINER_CHECK(anchor->Next() != nullptr && anchor->Next()->Value == 10);
 }
 
+/**
+ * @brief 覆盖 const 重载 Front()/Back()：在 const List& 上直接调用。
+ * @details 非 const 重载已在其它用例覆盖；const 版本此前只由  内部间接使用。
+ */
+void TestConstAccessors() {
+    go2cpp_container_test::Announce("list: const Front/Back accessors");
+
+    const container::List<int> empty;
+    CONTAINER_CHECK(empty.Front() == nullptr);
+    CONTAINER_CHECK(empty.Back() == nullptr);
+
+    container::List<int> list;
+    list.PushBack(1);
+    list.PushBack(2);
+    const container::List<int>& view = list;
+    CONTAINER_REQUIRE(view.Front() != nullptr);
+    CONTAINER_REQUIRE(view.Back() != nullptr);
+    CONTAINER_CHECK(view.Front()->Value == 1);
+    CONTAINER_CHECK(view.Back()->Value == 2);
+    CONTAINER_CHECK(view.Front()->Next() == view.Back());
+}
+
+
 }  // namespace
 
 void RunListTests() {
@@ -428,4 +451,5 @@ void RunListTests() {
     TestMoves();
     TestPointerStability();
     TestClearAndLifetime();
+    TestConstAccessors();
 }

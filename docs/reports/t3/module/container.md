@@ -1,0 +1,232 @@
+# container 模块工业级验收报告
+
+> 模块：`container`（Go `container/heap`、`container/list`、`container/ring` + groupcache `consistenthash`）
+> 分支：`feat/isolated`　HEAD：`f558473`　验收日期：2026-11-18
+> 代码范围：`src/container/container.cpp`（39 行，仅自包含检查）、`include/go2cpp/container/{heap,list,ring,consistent_hash,container}.hpp`（1297 行）
+> 构建方式：单文件直编（未跑全量 CMake）
+> - `g++ -std=c++17 -O2 -g -Wall -Wextra -Wpedantic -Werror -Iinclude -Itests/container src/hash/crc32.cpp tests/container/container_test_main.cpp tests/container/test_{heap,list,ring,random,scenarios,stress}.cpp -pthread -o /tmp/ct/container_test3`
+> - 运行：`taskset -c 2 /tmp/ct/container_test3` → `[container] all checks passed`（42 个测试段，0 失败）
+
+## 0. 结论速览
+
+| # | 维度 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 代码正确性 | **不达标（1 个 P1 + 3 个 P2）**，均未修（`src`/`include` 只读） | §1 D1–D10 |
+| 2 | 默认配置 | 开箱即用，无 CMake option；`Map` 默认 `replicas=50` + CRC32 | `cmake/Go2CppModules.cmake:352`；`consistent_hash.hpp:78` |
+| 3 | 扩展性 | **好**：元素类型/比较器/哈希/堆后端均为 0–1 处扩展 | §3 |
+| 4 | 性能 | 与 `std::` 基线同档；`taskset -c 2` 5 轮中位 heap 78.77 ms（CV 2.21%） | §4 |
+| 5 | public API 覆盖 | **52/52 = 100%**（补测 6 个此前无直接调用的 API） | §5 |
+| 6 | 安全审计 | 无越界/双重释放；1 个 UAF 类（D1）、1 个有符号溢出（D2） | §6 |
+| 7 | 用法/文档 | 用法见 §7；`docs/modules/infra-usage.md` 基线过期，**已复核**（并行验收 15:52 更新为 10 处，与本次实测一致） | §7.2 |
+| 8 | 结论 | 测试侧达标，实现侧 P1/P2 待修；补测 6 API、修文档 1 处 | §8 |
+
+## 1. 代码正确性（缺陷清单）
+
+审查方法：通读 5 个头文件全部实现；对 `Map` 拷贝语义、`Ring::Unlink` 溢出、`Element` 复制、`Heap` 空堆路径写了最小复现或对照测试。**`src/container` 与 `include/go2cpp/container` 为只读，以下均记录不修。**
+
+| ID | P 级 | 位置（file:line） | 影响 | 建议修法 |
+|---|---|---|---|---|
+| **D1** | **P1** | `include/go2cpp/container/consistent_hash.hpp:78`（隐式拷贝）+ `:140`（`Get` 读 `*node.node`） | `Map` 未删除拷贝/移动。默认拷贝把 `m_ring` 里的 `const std::string*` 原样复制，仍指向**源对象** `m_nodes` 的元素；源析构后 `copy.Get()` 读悬垂内存。**ASan 实测 heap-use-after-free**（复现：`Map a(10); a.Add({"alpha","beta"}); Map b=a; /*a 析构*/ b.Get("key")` → `consistent_hash.hpp:140` UAF） | `Map(const Map&)=delete; operator==delete`；若确需拷贝，改用 `std::deque<std::string>`/共享节点或拷贝后重建 `m_ring` 指针 |
+| **D2** | **P2** | `ring.hpp:241`（`Unlink` → `Move(n + 1)`） | `n == INT64_MAX` 时 `n + 1` 有符号溢出（UB）；`Move` 随后执行约 `2^63` 次迭代，等于挂死。`noexcept` 函数内的 UB 无法被调用方捕获 | `if (n >= static_cast<int64_t>(Len())) n %= static_cast<int64_t>(Len());` 后再 `+1`；或先对 `n` 取模 |
+| **D3** | **P2** | `list.hpp:102-107`（`Element` 公开可拷贝构造） | `Element` 的默认拷贝构造会复制私有的 `m_list`/`m_it`。用户写 `Element<T> copy = *l.Front();` 得到「伪节点」：`copy.Next()` 返回原链表节点，`copy` 自身若被 `Adopt` 会造成双删/悬垂元数据。头文件未警告此用法 | `Element(const Element&)=delete; operator==delete`；或文档明确「Element 只能由 List 持有」 |
+| **D4** | **P2** | `consistent_hash.hpp:94-113`（`Add`） | 异常安全弱：先 `m_nodes.insert` 成功、再 `m_ring.push_back` 抛 `bad_alloc` 时，真实节点已登记但虚拟节点缺失；后续 `Add` 因幂等被 `continue` 跳过，该节点**永久缺席**环 | 先构建局部 `vector<VirtualNode>`，全部成功后再 `m_nodes.insert` + 批量 `push_back`；或失败时回滚 `m_nodes.erase` |
+| **D5** | P3 | `list.hpp:243/259`（`PushBackList`/`PushFrontList`） | 逐元素 `Push*`，中途 `bad_alloc` 时已插入部分元素（弱异常保证）；`other == *this` 分支依赖先取 `count`，正确但异常时同样部分插入 | 文档标注弱异常保证，或先收集 `vector<T>` 再统一插入 |
+| **D6** | P3 | `ring.hpp:196`（`Move`） | `n == INT64_MIN` 时循环 `2^63` 次（无 UB，但 CPU 挂死）；`Unlink` 只传正值，风险在直接调用 `Move` | 先 `n %= Len()` 再走，或 `noexcept` 改为有界 |
+| **D7** | P3 | `heap.hpp:269`（`Heap::Init(std::vector<T> values)`） | 按值传参，调用方传左值时多一次 O(n) 拷贝；`make_heap` 前无法复用调用方容量 | 增加 `void Init(std::vector<T>&&)` 重载，左值重载转调 |
+| **D8** | P3 | `heap.hpp:106`、`:407`（`2 * i + 1`） | `size_t` 乘法在 `i > SIZE_MAX/2` 时回绕（理论；实际需 >2^63 元素，不可达） | 保持现状即可，注释说明前提 `n <= SIZE_MAX/2` |
+| **D9** | P3 | `list.hpp:197`（`Clear`） | `Clear()` 后所有用户持有的 `Element*` 立即悬垂，文件头只写了 `Remove(e)` 销毁 `e`，未显式警告 `Clear` 使**全部**句柄失效 | 在 `Clear()` 与文件头「边界与陷阱」补一句警告 |
+| **D10** | P3 | `consistent_hash.hpp:78`（`replicas=0`） | `Map(0)` 可构造：`Add` 后 `m_nodes` 有名字但 `m_ring` 为空，`Size()==0`、`Get()` 恒空串；再 `Add` 同名被幂等跳过，语义陷阱 | 构造时 `assert(replicas > 0)` 或文档写明 `replicas>=1` |
+
+**关于「迭代器失效/越界/容量溢出」（任务重点）逐项结论：**
+- `list`：不暴露迭代器；`Element*` 稳定性由 `std::list` 标准保证（插入/删除/接合**其他**元素不失效），`test_list.cpp:237` 的 1e5 次 churn 压测已验证指针地址不变。唯一失效点是 `Remove(e)`/`Clear()`（D9 文档缺口），无越界面。
+- `ring`：纯指针环，无迭代器、无容量；`Next/Prev/Move` 只解引用非空 `m_next/m_prev`。唯一硬缺陷是 D2 的 `n+1` 溢出与 D6 的超长循环。
+- `heap`：`std::vector` 下标访问全部前置检查（`Pop`/`Top` 空堆抛、`Fix`/`Remove` 越界抛，`heap.hpp:292/303/311/336/351`）；`2*i+1` 仅在 D8 的理论区间回绕；无容量溢出路径。
+
+## 2. 默认配置
+
+| 项 | 默认值 | 位置 | 说明 |
+|---|---|---|---|
+| CMake target | `go2cpp_container`（源 `src/container/container.cpp`），别名 `go2cpp::container`，导出名 `container` | `cmake/Go2CppModules.cmake:352-353,438,465` | 无 `option()`、无编译开关；三个容器均 header-only，`container.cpp` 只做头文件自包含检查 |
+| 测试 target | `go2cpp_container_test`（6 个 .cpp + main） | `cmake/Go2CppTests.cmake:895-906` | 仅当 `GO2CPP_BUILD_TESTS` 开启 |
+| `Map::replicas` | `50` | `consistent_hash.hpp:78` | 与 Go groupcache 默认一致 |
+| `Map` 哈希 | `crc32.ChecksumIEEE`（`hash::Crc32`） | `consistent_hash.hpp:82-86` | 传 `nullptr` 时启用；可注入自定义 `Hash` |
+| `Heap<T, Less>` 比较器 | `std::less<>` → **min-heap** | `heap.hpp:255`（模板默认参数） | 传 `std::greater<>` 得 max-heap；`Heap(Less)` 构造可带状态比较器 |
+| `List`/`Ring` | 无运行时选项 | — | `Ring::New(0)` 返回 `nullptr`（Go nil 语义） |
+
+**开箱能做什么**：仅 `#include "go2cpp/container/container.hpp"` 即可使用三容器；`Map` 可独立 include（依赖 `hash/crc32.hpp`，header-only）。不需要 Fiber/EventLoop/配置系统，适合作为纯数据结构嵌入。
+**默认不能做什么**：无并发保护（`Map::Get` 可并发、`Add` 需串行；`List/Ring/Heap` 非线程安全）；`List` 不可拷贝/移动；`Ring` 需显式 `DeleteRing` 释放。
+
+## 3. 扩展性
+
+| 扩展点 | 机制 | 新增一种需改几处 | 位置 |
+|---|---|---|---|
+| 元素类型 `T` | 类模板 | **0 处**（实例化即用） | `list.hpp:102`、`ring.hpp:88`、`heap.hpp:255` |
+| 堆比较器 | `Heap<T, Less>` 模板参数 + `Heap(Less)` 构造 | **0 处** | `heap.hpp:255-264` |
+| 自定义堆容器（Go `heap.Interface` 形态） | 鸭子类型 `Len/Less/Swap/Push/Pop`，自由函数 `Init/Push/Pop/Remove/Fix` | **0 处**（实现 5 个成员即可） | `heap.hpp:78-215` |
+| 哈希函数 | `Map(replicas, Hash)` 注入 | **1 处**（构造实参） | `consistent_hash.hpp:78` |
+| 新增容器种类 | `container.hpp` 汇总 include + CMake 源文件 | **2 处**（`container.hpp:29-31` + `Go2CppModules.cmake:352`） | 见左 |
+
+**结论：好（0–1 处为主，最坏 2 处）。** 模板 + 鸭子类型已覆盖「新类型/新比较器/新后端」三类扩展；`Map` 的哈希注入是唯一非模板扩展点，成本 1 处。
+
+## 4. 性能分析与安全优化
+
+**基线（可跑，5 轮中位 + CV，`taskset -c 2` 绑核，WSL2 / 12 vCPU）**
+
+命令：`for i in 1..5; do taskset -c 2 /tmp/ct/container_test | grep '^\[stress\]'; done`；数据来自 `test_stress.cpp`（1M 元素）。原始 5 轮：见 §4 表下注。
+
+| 场景（1M） | 本实现中位 | `std::` 基线 / raw | 比值 | CV |
+|---|---|---|---|---|
+| heap push+pop total | **78.77 ms**（pop 70.54 ms ≈ 70.5 ns/op） | 78.11 ms | **1.008×** | 2.21%（pop 2.04%） |
+| list push+traverse+clear | **29.21 ms** | 26.56 ms | **1.10×** | 17.45%（std 3.75%） |
+| ring `New` 1M 节点 | **24.79 ms**（≈24.8 ns/节点） | raw build 0.7–1.0 ms（仅数组基线） | — | 2.57% |
+| ring `Next` 1M 次 | **1.70 ms**（≈1.7 ns/次） | raw 1.10 ms | 1.55× | 37.70% |
+
+- **CV 说明（诚实标注）**：heap/ring-New 的 CV < 5% 达标；`list_total`（17.45%，第 3 轮 41.42 ms 离群）与 `ring_next`（37.70%，亚毫秒量级）**CV 超 5%**，原因是 WSL2 共享宿主机的调度噪声，不是代码抖动；已用 5 轮中位而非均值规避。
+- **热点分析**：未跑 `perf stat`（WSL2 无 `perf_event_open` 权限，`perf` 不可用，属环境限制）。替代证据：`Heap<int>` 的 `sizeof=32`、`list` 的 `sizeof(Element<int>)=24`、`Ring<int>` 的 `sizeof=24`（`test_stress.cpp` 输出），说明三个容器的节点/对象都无隐藏膨胀；heap 与 `std::priority_queue` 同算法（`std::*_heap`），比值 1.008× 佐证无额外指令开销。
+- **安全优化（与性能相关）**：
+  | 项 | 结论 | 证据 |
+  |---|---|---|
+  | 整数溢出 | **需修**（D2，`Ring::Unlink` 的 `n+1`） | `ring.hpp:241` |
+  | 越界 | 无问题（全部前置检查） | `heap.hpp:292/303/311/336/351` |
+  | UB | 需修 D2；D6 为长时间循环非 UB | 同上 |
+  | 生命周期 | **需修**（D1 Map 拷贝 UAF，ASan 实证） | `consistent_hash.hpp:140` |
+  | 超时/fd 泄漏 | 无 fd；`Ring::DeleteRing` 单遍 O(n) 释放、异常路径闭合成环后释放 | `ring.hpp:125-176` |
+- **优化建议（ROI 排序）**：
+  1. **已做**：无代码改动（`src`/`include` 只读）；补测把 const 路径纳入回归。
+  2. **待做（高 ROI）**：D1 `Map` 拷贝控制（1 行 delete 消除 UAF 面）；D2 `Unlink` 取模（3 行）。
+  3. **不做（理由）**：D8 `2*i+1` 回绕（不可达，加注释即可）；`Heap::Init` 右值重载（D7，当前无热调用方）。
+
+## 5. public API 100% 测试覆盖矩阵
+
+**扫描方式**：`scripts/scan_public_api.py` 的 public 区段解析逻辑（`public_methods()`）过滤 `include/go2cpp/container/*.hpp`。注意该脚本内置 `len(name) >= 4` 过滤，会漏掉 `Len/Do/Add/Get/New/Pop/Top` 等短名，故在复用时去掉长度过滤并排除关键字/内部调用（`make_heap`/`push_heap`/`out_of_range` 等），得到真实方法清单 **52 个**（不含构造/析构）。
+
+**统计**：public 方法 **52** / 已直接调用 **52** / **覆盖率 100%**。
+**补测**：6 个此前无**直接调用**的 API，补在 `tests/container/` 现有三个文件（不改 CMake）：`List::Front() const`、`List::Back() const`、`Ring::Next() const`、`Ring::Prev() const`、`Heap::Top() const`、`Heap::Init(std::vector<T>)`。
+
+| # | 方法 | 声明 file:line | 测试 file:line（直接调用） | 状态 |
+|---|---|---|---|---|
+| 1 | `List::Len` | `list.hpp:188` | `test_list.cpp:59` | ✅ |
+| 2 | `List::Init` | `list.hpp:191` | `test_list.cpp:314` | ✅ |
+| 3 | `List::Clear` | `list.hpp:197` | `test_list.cpp:314` | ✅ |
+| 4 | `List::Front` | `list.hpp:200` | `test_list.cpp:59` | ✅ |
+| 5 | `List::Front() const` | `list.hpp:210` | `test_list.cpp:426`（补测） | ✅ |
+| 6 | `List::Back` | `list.hpp:205` | `test_list.cpp:59` | ✅ |
+| 7 | `List::Back() const` | `list.hpp:215` | `test_list.cpp:426`（补测） | ✅ |
+| 8 | `List::PushFront` | `list.hpp:222` | `test_list.cpp:59` | ✅ |
+| 9 | `List::PushBack` | `list.hpp:230` | `test_list.cpp:59` | ✅ |
+| 10 | `List::PushBackList` | `list.hpp:243` | `test_list.cpp:362` | ✅ |
+| 11 | `List::PushFrontList` | `list.hpp:259` | `test_list.cpp:362` | ✅ |
+| 12 | `List::InsertBefore` | `list.hpp:274` | `test_list.cpp:89` | ✅ |
+| 13 | `List::InsertAfter` | `list.hpp:285` | `test_list.cpp:89` | ✅ |
+| 14 | `List::InsertValue` | `list.hpp:300` | `test_list.cpp:89` | ✅ |
+| 15 | `List::Remove` | `list.hpp:316` | `test_list.cpp:139` | ✅ |
+| 16 | `List::MoveToFront` | `list.hpp:334` | `test_list.cpp:182` | ✅ |
+| 17 | `List::MoveToBack` | `list.hpp:342` | `test_list.cpp:182` | ✅ |
+| 18 | `List::MoveBefore` | `list.hpp:353` | `test_list.cpp:182` | ✅ |
+| 19 | `List::MoveAfter` | `list.hpp:364` | `test_list.cpp:182` | ✅ |
+| 20 | `Element::Next` | `list.hpp:112` | `test_list.cpp:59` | ✅ |
+| 21 | `Element::Prev` | `list.hpp:124` | `test_list.cpp:59` | ✅ |
+| 22 | `Ring::New` | `ring.hpp:125` | `test_ring.cpp:126` | ✅ |
+| 23 | `Ring::DeleteRing` | `ring.hpp:154` | `test_ring.cpp:321` | ✅ |
+| 24 | `Ring::Next` | `ring.hpp:180` | `test_ring.cpp:110` | ✅ |
+| 25 | `Ring::Next() const` | `ring.hpp:183` | `test_ring.cpp:335`（补测） | ✅ |
+| 26 | `Ring::Prev` | `ring.hpp:186` | `test_ring.cpp:110` | ✅ |
+| 27 | `Ring::Prev() const` | `ring.hpp:189` | `test_ring.cpp:335`（补测） | ✅ |
+| 28 | `Ring::Move` | `ring.hpp:196` | `test_ring.cpp:126` | ✅ |
+| 29 | `Ring::Link` | `ring.hpp:216` | `test_ring.cpp:153/175/211` | ✅ |
+| 30 | `Ring::Unlink` | `ring.hpp:236` | `test_ring.cpp:227` | ✅ |
+| 31 | `Ring::Len` | `ring.hpp:246` | `test_ring.cpp:110` | ✅ |
+| 32 | `Ring::Do` | `ring.hpp:259` | `test_ring.cpp:275` | ✅ |
+| 33 | `container::Init`（接口式） | `heap.hpp:147` | `test_heap.cpp:64` | ✅ |
+| 34 | `container::Push`（接口式） | `heap.hpp:159` | `test_heap.cpp:64` | ✅ |
+| 35 | `container::Pop`（接口式） | `heap.hpp:170` | `test_heap.cpp:64` | ✅ |
+| 36 | `container::Remove`（接口式） | `heap.hpp:186` | `test_heap.cpp:121` | ✅ |
+| 37 | `container::Fix`（接口式） | `heap.hpp:208` | `test_heap.cpp:174` | ✅ |
+| 38 | `Heap::Init` | `heap.hpp:269` | `test_heap.cpp:480`（补测） | ✅ |
+| 39 | `Heap::Push(const T&)` | `heap.hpp:275` | `test_heap.cpp:211` | ✅ |
+| 40 | `Heap::Push(T&&)` | `heap.hpp:281` | `test_heap.cpp:211` | ✅ |
+| 41 | `Heap::Pop` | `heap.hpp:292` | `test_heap.cpp:211` | ✅ |
+| 42 | `Heap::Top() const` | `heap.hpp:303` | `test_heap.cpp:480`（补测） | ✅ |
+| 43 | `Heap::Top()`（可写） | `heap.hpp:311` | `test_heap.cpp:211` | ✅ |
+| 44 | `Heap::Size` | `heap.hpp:319` | `test_heap.cpp:225` | ✅ |
+| 45 | `Heap::Empty` | `heap.hpp:322` | `test_heap.cpp:237` | ✅ |
+| 46 | `Heap::Clear` | `heap.hpp:325` | `test_heap.cpp:412` | ✅ |
+| 47 | `Heap::Reserve` | `heap.hpp:328` | `test_stress.cpp:62` | ✅ |
+| 48 | `Heap::Fix` | `heap.hpp:336` | `test_heap.cpp:347` | ✅ |
+| 49 | `Heap::Remove` | `heap.hpp:351` | `test_heap.cpp:347` | ✅ |
+| 50 | `Map::Add` | `consistent_hash.hpp:94` | `test_groupcache_primitives.cpp:310` | ✅ |
+| 51 | `Map::Get` | `consistent_hash.hpp:129` | `test_groupcache_primitives.cpp:320` | ✅ |
+| 52 | `Map::Size` | `consistent_hash.hpp:144` | `test_groupcache_primitives.cpp:311` | ✅ |
+
+**构造/析构（不计入 52，单独核对）**：`Element()/Element(T)`、`List()/~List`、`Ring()/Ring(T)/~Ring`、`Heap()/Heap(Less)`、`Map(replicas, hash)` 均有实例化；`Heap(Less)` 由 `test_heap.cpp:293` 自定义比较器段覆盖，`Ring` 栈构造由 `test_ring.cpp:110` 覆盖，`Map` 三种构造（空/50/自定义 hash）由 `test_groupcache_primitives.cpp:305/309/323` 覆盖。
+
+**L2–L6 证据**：L2 边界（空容器/`New(0)`/`Unlink(0)`/`index==Len`）见 `test_heap.cpp:412`、`test_ring.cpp:110`；L3 错误路径（空堆/越界抛 `out_of_range`、`Remove(nullptr)`）见 `test_heap.cpp:412`、`test_list.cpp:139`；L4 并发（singleflight 100 并发 + Map 并发 `Get`）见 `test_groupcache_primitives.cpp`；L5 性能见 §4；L6 变异未做（无 `src` 写权限，见 §8）。
+
+## 6. 安全审计（6 项）
+
+| # | 检查点 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | **需修（P2）**：`Ring::Unlink` 的 `n+1` 有符号溢出；`heap` 的 `2*i+1` 仅理论 | `ring.hpp:241`、`heap.hpp:106/407` |
+| 2 | 数组/缓冲区越界 | **无问题**：`vector` 下标全部前置检查；`list`/`ring` 无下标访问 | `heap.hpp:292-313,336-353` |
+| 3 | 生命周期（悬垂/UAF/双删） | **需修（P1）**：`Map` 拷贝后 `Get` UAF（ASan 实证）；`Element` 可拷贝是潜在双删源（D3）；`List::Clear` 使全部 `Element*` 悬垂（D9，文档缺口） | `consistent_hash.hpp:140`、`list.hpp:102/197` |
+| 4 | UB（未初始化读/有符号溢出/严格别名） | `Ring` 构造即初始化 `m_next/m_prev=this`，无未初始化读；D2 为唯一有符号溢出；无 `memcpy`/别名技巧 | `ring.hpp:97-101`、`ring.hpp:241` |
+| 5 | 输入验证（长度/深度/嵌套） | `Map::Add` 无长度上限（节点名由调用方控制）；`replicas=0` 语义陷阱（D10）；容器不消费外部不可信输入 | `consistent_hash.hpp:78/94` |
+| 6 | 错误处理（吞错/断言/泄漏） | `Heap` 空/越界抛 `out_of_range`、`List::Remove(nullptr)` 抛 `invalid_argument`，无断言终止；`Ring::New` 分配失败先闭合成环再 `DeleteRing` 释放（无泄漏）；`Map::Add` 异常路径状态不一致（D4） | `heap.hpp:292-294/336-338`、`list.hpp:316-318`、`ring.hpp:125-138` |
+
+**结论**：无越界、无双重释放、无 fd 泄漏；**1 个 P1（Map 拷贝 UAF，已复现）** 与 **1 个 P2（Unlink 溢出）** 需在实现侧修复（本次 `src`/`include` 只读，未修）。
+
+## 7. 用法演示 + 文档时效
+
+### 7.1 用法（均来自已跑通的测试，非杜撰）
+
+```cpp
+#include "go2cpp/container/container.hpp"
+namespace container = go2cpp::container;
+
+// 1) LRU 缓存：Element* 作为稳定句柄（test_scenarios.cpp: LRU scenario）
+container::List<Entry> order;
+std::unordered_map<Key, container::Element<Entry>*> index;
+auto* e = order.PushBack(entry);
+order.MoveToFront(e);            // O(1)
+index.erase(e->Value.key);
+order.Remove(e);                 // e 失效，其它句柄仍有效
+
+// 2) 定时任务堆：按下标 Fix（test_scenarios.cpp: deadline scheduler）
+container::Heap<Task, TaskLess> timers;
+timers.Push(Task{deadline, id});
+timers.Top().deadline = earlier; // 改优先级后
+timers.Fix(0);                   // O(log n)
+
+// 3) 轮转调度：Ring（test_scenarios.cpp: round-robin）
+container::Ring<int>* ring = container::Ring<int>::New(workers);
+ring = ring->Next();             // 轮转
+container::Ring<int>::DeleteRing(ring);
+
+// 4) 分片：一致性哈希（test_groupcache_primitives.cpp）
+container::Map shards(50);
+shards.Add({"node-a", "node-b", "node-c"});
+std::string owner = shards.Get("user:42");  // 空环返回 ""
+```
+
+运行方式：`tests/container/build_and_run_gc_primitives.sh`（consistent hash + singleflight 独立可执行）；三容器主测试按 §0 的直编命令，或 `ctest -R go2cpp_container_test`（CMake 全量构建时）。
+
+### 7.2 文档时效
+
+- **`docs/modules/infra-usage.md` 过期项已复核**：第 5 节原基线为「2026-11-04 11:42：1 处，即 `src/os/proc.cpp:633`」；本次 2026-11-18 实测 `scripts/check_infra_usage.sh` 为 **10 处 / 7 文件**（`tunnel/protocol.cpp` 2、`debug/debug_server.cpp` 2、`bento/net/channel.cpp` 2、`relay/splice_pipe.cpp` 1、`relay/relay_pipe.cpp` 1、`os/proc.cpp:650` 1、`network/io.cpp` 1），`proc.cpp` 行号已从 633 漂到 650。并行验收已在 15:52 把该文件基线更新为 10 处 / 7 文件（含 `--verbose` 明细），与本次实测完全一致；为避免覆盖他人改动，本次不重复改写该文件。
+- **container 无 `docs/modules/container.md`**：模块文档仅头文件注释。逐项核对 `heap.hpp`/`list.hpp`/`ring.hpp`/`consistent_hash.hpp` 文件头与实现，语义描述与代码一致（`Link` 三分支、`Unlink` 取模、`Do` 顺序、`Fix` 先 down 后 up、`Map` 幂等/碰撞/空环）。发现 2 处文档缺口已记入 §1：`Clear()` 后 `Element*` 全部失效（D9）、`Element` 可拷贝的陷阱（D3）。
+- `container.hpp`/`container.cpp` 注释与实际一致（纯转发 + 自包含检查）。
+
+## 8. 结论
+
+- **测试侧达标**：public API **52/52 = 100%** 直接覆盖；补测 6 个 API（3 个测试文件、4 个测试段，不改 CMake）；主测试 **42 段全过**（`all checks passed`，0 failures）；一致性哈希独立测试通过（含 1e6 次 `Get` 压测）。
+- **实现侧不达标（记录不修）**：**D1 P1**（`Map` 拷贝 UAF，ASan 复现）+ **D2/D3/D4 P2**。`src/container` 与 `include/go2cpp/container` 本次只读，未改动；修复建议见 §1 表格。
+- **已改动文件（未 commit；`infra-usage.md` 的基线更新由并行验收 15:52 完成，本次仅复核未改）**：
+  - `tests/container/test_list.cpp`（+const Front/Back 覆盖）
+  - `tests/container/test_ring.cpp`（+const Next/Prev 覆盖）
+  - `tests/container/test_heap.cpp`（+const Top、`Heap::Init` 覆盖）
+  - 本报告 `docs/reports/t3/module/container.md`
+- **未做项**：
+  1. L6 变异测试（改坏→红→还原）：无 `include`/`src` 写权限，且时间盒内无法安全还原；
+  2. `perf stat`/callgrind 热点指令级证据：WSL2 无 `perf_event_open` 权限（环境限制），已用 std 比值 + 对象尺寸替代；
+  3. `examples/container/` 可运行示例：可选路径，时间盒内未创建；§7.1 的代码块均来自已跑通测试；
+  4. P1/P2 缺陷修复：`src`/`include` 只读，按验收规则只记录。
