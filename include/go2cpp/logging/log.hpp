@@ -574,7 +574,10 @@ private:
  * - 锁内只做一次 `stream->write()`，不做额外 IO；
  * - `Warn` 及以上在写完后立即 `flush()`（保证错误日志能被外部收集器马上读到），
  *   `Info`/`Debug` 留在流缓冲里，避免高吞吐退化成每条一次 flush；
- * - `Reopen()` 失败后 `m_stream == nullptr`，后续 `Write` 直接丢弃。
+ * - 同一路径的所有实例共享进程级路径锁，且文件以 O_APPEND + 无用户态
+ *   缓冲打开，每条日志一次 write(2)，同进程多实例/跨进程追加都不会拆行（D-02）；
+ * - 重开失败保留旧流与 `m_bytes`；`Write` 入口按 100 ms 限频自动重开，
+ *   失败计入 `write_errors()` 并写入 `last_error()`（D-03）。
  */
 class FileSink : public LogSink {
 public:
@@ -588,18 +591,42 @@ public:
     bool Reopen() override;
     /** @brief 返回日志文件路径。 */
     const std::string& path() const noexcept { return m_path; }
+    /** @brief 累计写/重开失败次数（进程内只增，诊断用）。 */
+    std::uint64_t write_errors() const noexcept {
+        return m_write_errors.load(std::memory_order_relaxed);
+    }
+    /** @brief 最近一次写/重开失败原因；成功后恢复为空串。 */
+    std::string last_error() const;
 
 protected:
+    /**
+     * @brief 锁内重开文件；失败时保留旧流（不丢已打开 fd）。
+     * @param force true 表示忽略限频（显式 Reopen() 用）。
+     * @return 打开成功返回 true；限频跳过或失败返回 false。
+     */
+    bool TryReopenLocked(bool force);
+    /// 锁内记录失败原因并递增 write_errors()。
+    void SetLastErrorLocked(std::string message);
     /// 日志文件路径；构造时固定，Reopen()/path() 使用。
     std::string m_path;
     /// 保护 m_stream；Write/Flush/Reopen 在同一把锁内串行化。
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
+    /// 同一路径共享的进程级写锁：跨实例串行化「写 + 轮转 + 重开」（D-02）。
+    std::shared_ptr<std::mutex> m_path_mutex;
     /// 输出流；Reopen() 创建/替换，Write/Flush 使用，失败时为 nullptr。
     std::unique_ptr<std::ostream> m_stream;
     /// `m_stream` 的具体类型视图（仅 Reopen 成功时非空）。
     /// 每条日志一次 `dynamic_cast` 实测约占 FileSink 写路径的三成，
     /// 这里在打开文件时缓存一次，热路径退化为一次空指针比较。
     std::ofstream* m_file_stream{nullptr};
+    /// 写/重开失败累计数；Write 失败、轮转重开失败时递增，只增不减。
+    std::atomic<std::uint64_t> m_write_errors{0};
+    /// 最近一次失败原因；SetLastErrorLocked 写，last_error() 拷贝读。
+    std::string m_last_error;
+    /// 上次自动重开尝试时刻；Write 入口用它做 100 ms 限频。
+    std::chrono::steady_clock::time_point m_last_reopen_attempt{};
+    /// 是否已有过自动重开尝试；false 时首次尝试不受限频影响。
+    bool m_reopen_attempted{false};
 };
 
 /**
@@ -912,6 +939,8 @@ public:
 
 private:
     LoggerManager();
+    /// 取/建指定路径的共享 FileSink；调用方必须持有 m_mutex。
+    std::shared_ptr<FileSink> SharedFileSinkLocked(const std::string& path);
     /// 保护 m_loggers/m_root/默认配置；Get/Configure/Remove/List 使用。
     mutable std::mutex m_mutex;
     /// 已注册 Logger；Get/Remove/List 在 m_mutex 内读写。
@@ -926,6 +955,9 @@ private:
     std::string m_file{"go2cpp.log"};
     /// 默认格式模式；为空时用 PatternFormatter 的内置默认值。
     std::string m_pattern;  ///< 占位符模式原文；构造时固定，pattern() 只读
+    /// 按规范化路径复用的 FileSink 注册表；Configure 热更新复用旧 sink（D-04），
+    /// 避免每次重新 open 泄漏 fd。value 与默认 worker 共享，生命周期不短于 Logger。
+    std::unordered_map<std::string, std::shared_ptr<FileSink>> m_file_sinks;
 };
 
 /**

@@ -34,6 +34,8 @@
 #include <sstream>
 #include <thread>
 #include <cstdio>
+#include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 
 
@@ -721,67 +723,136 @@ void PatternFormatter::FormatTo(std::string& out, const LogRecord& record) const
     }
 }
 
-FileSink::FileSink(std::string path) : m_path(std::move(path)) {
-    Reopen();
+namespace {
+
+/**
+ * @brief 按规范化路径共享的进程级写锁（D-02）。
+ *
+ * 同一进程内多个 `FileSink` 指向同一路径时，各自的 `m_mutex` 不跨实例；
+ * 这里用「路径 -> 弱引用 mutex」注册表让它们共享一把写锁，串行化
+ * 「写 / 轮转 / 重开」。弱引用保证最后一个 Sink 析构后锁自然回收。
+ */
+std::shared_ptr<std::mutex> PathWriteMutexFor(const std::string& path) {
+    static std::mutex registry_mutex;
+    static std::unordered_map<std::string, std::weak_ptr<std::mutex>> registry;
+    std::string key = path;
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (!error) key = absolute.lexically_normal().string();
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    auto& slot = registry[key];
+    if (auto existing = slot.lock()) return existing;
+    auto created = std::make_shared<std::mutex>();
+    slot = created;
+    return created;
 }
 
 /**
- * @brief 写一条日志到文件（锁内只写，Warn+ 立即刷盘）。
+ * @brief 以追加模式打开且禁用用户态缓冲的流（D-02）。
+ *
+ * `O_APPEND`（`std::ios::app`）让每次 `write(2)` 的偏移与写入在内核内原子；
+ * 关闭 `filebuf` 后每条格式化记录只对应一次 `write(2)`，同进程多实例由
+ * 路径锁串行化，跨进程也不会把一行拆成两段。
+ */
+std::unique_ptr<std::ofstream> OpenAppendStream(const std::string& path) {
+    auto stream = std::make_unique<std::ofstream>();
+    // libstdc++ 只在流未打开时记录 pubsetbuf(nullptr, 0)，因此先设置再 open。
+    (void)stream->rdbuf()->pubsetbuf(nullptr, 0);
+    stream->open(path, std::ios::app | std::ios::out);
+    if (!stream->is_open()) return nullptr;
+    return stream;
+}
+
+}  // namespace
+
+FileSink::FileSink(std::string path)
+    : m_path(std::move(path)), m_path_mutex(PathWriteMutexFor(m_path)) {
+    Reopen();
+}
+
+std::string FileSink::last_error() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_last_error;
+}
+
+void FileSink::SetLastErrorLocked(std::string message) {
+    m_write_errors.fetch_add(1, std::memory_order_relaxed);
+    m_last_error = std::move(message);
+}
+
+/**
+ * @brief 锁内重开文件；失败保留旧流（D-03）。
  *
  * ## 步骤
- * step1. 取锁；流为空或状态不 good 时直接返回（静默丢弃）；
- * step2. 一次 `stream->write()` 写出整条格式化文本；
- * step3. `Warn` 及以上立即 `flush()`，保证错误日志可被外部收集器马上读到；
- *         `Info`/`Debug` 留在流缓冲，避免高吞吐退化成每条一次系统调用。
+ * step1. 非强制调用做 100 ms 限频，避免磁盘故障时每条日志都 open 一次；
+ * step2. 创建父目录并以无缓冲追加模式打开；
+ * step3. 只有成功才替换 `m_stream`；失败记录 `last_error` 并保留旧流，
+ *        已打开的 fd 仍可继续写，不会因为一次拒绝而丢后续日志。
+ */
+bool FileSink::TryReopenLocked(bool force) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && m_reopen_attempted &&
+        now - m_last_reopen_attempt < std::chrono::milliseconds(100)) {
+        return false;
+    }
+    m_last_reopen_attempt = now;
+    m_reopen_attempted = true;
+    try {
+        const auto parent = std::filesystem::path(m_path).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+        auto stream = OpenAppendStream(m_path);
+        if (!stream) {
+            SetLastErrorLocked("打开日志文件失败: " + m_path);
+            return false;
+        }
+        m_stream = std::move(stream);
+        m_file_stream = static_cast<std::ofstream*>(m_stream.get());
+        m_last_error.clear();
+        return true;
+    } catch (...) {
+        SetLastErrorLocked("打开日志文件异常: " + m_path);
+        return false;
+    }
+}
+
+/**
+ * @brief 写一条日志到文件（路径锁内只写，Warn+ 立即刷盘）。
  *
- * ## 为什么不在这里无条件 flush
- * 无条件 flush 等价于每条日志一次 `write(2)` + 一次磁盘同步；放在锁内还会把
- * 临界区拉长到 IO 完成。需要确定性落盘时由调用方显式 `Logger::Flush()`。
+ * ## 步骤
+ * step1. 取实例锁 + 共享路径锁（同进程多实例串行化，D-02）；
+ * step2. 流为空或状态坏时按限频自动重开；失败保留旧流并计数（D-03）；
+ * step3. 一次 `stream->write()` 写出整条格式化文本（无用户态缓冲 = 一次 write）；
+ * step4. `Warn` 及以上立即 `flush()`，保证错误日志可被外部收集器马上读到。
  */
 void FileSink::Write(const LogRecord& record, std::string_view formatted) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    // step2: 锁内只做一次写，不做额外 IO。具体流类型在 Reopen 时缓存，
-    // 热路径不再做 dynamic_cast（RTTI 遍历基类链，实测约占写路径三成）。
-    auto* stream = m_file_stream;
-    if (stream == nullptr || !stream->good()) return;
-    stream->write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
-    // 发布默认只记录告警及错误；这些记录必须在调用返回后可被外部
-    // 日志收集器立即读取。Info/Debug 仍保留缓冲写入，避免把高吞吐
-    // 日志退化成每条一次 flush。
-    if (record.level >= Level::Warn) stream->flush();
+    std::lock_guard<std::mutex> path_lock(*m_path_mutex);
+    if (m_file_stream == nullptr || !m_file_stream->good()) {
+        if (!TryReopenLocked(false)) return;
+    }
+    m_file_stream->write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
+    if (!m_file_stream->good()) {
+        SetLastErrorLocked("写入日志文件失败: " + m_path);
+        return;
+    }
+    if (record.level >= Level::Warn) m_file_stream->flush();
 }
 
 void FileSink::Flush() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::mutex> path_lock(*m_path_mutex);
     if (m_file_stream != nullptr) m_file_stream->flush();
 }
 
 /**
- * @brief 创建父目录并重新打开日志文件（追加模式）。
+ * @brief 显式重开日志文件（追加模式）。
  *
- * ## 步骤
- * step1. 取父目录并 `create_directories`（失败/异常按打开失败处理）；
- * step2. 以 `app|out` 打开，保证重启后继续追加；
- * step3. 成功才替换 `m_stream`；失败时重置为空，后续 Write 直接丢弃。
+ * @return 成功返回 true；失败返回 false 且保留旧流，原因见 `last_error()`。
  */
 bool FileSink::Reopen() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    try {
-        // step1: 目录可能不存在；创建失败由 catch 统一处理
-        const auto parent = std::filesystem::path(m_path).parent_path();
-        if (!parent.empty()) std::filesystem::create_directories(parent);
-        // step2: 追加模式，避免 Reopen 清空已有日志
-        auto stream = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
-        if (!stream->is_open()) return false;
-        // step3: 只有成功打开才替换旧流，并同步具体类型视图
-        m_stream = std::move(stream);
-        m_file_stream = static_cast<std::ofstream*>(m_stream.get());
-        return true;
-    } catch (...) {
-        m_stream.reset();
-        m_file_stream = nullptr;
-        return false;
-    }
+    std::lock_guard<std::mutex> path_lock(*m_path_mutex);
+    return TryReopenLocked(true);
 }
 
 RotatingFileSink::RotatingFileSink(std::string path, std::size_t max_bytes,
@@ -810,6 +881,11 @@ RotatingFileSink::RotatingFileSink(std::string path, std::size_t max_bytes,
  */
 void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::mutex> path_lock(*m_path_mutex);
+    // step1: 上一轮旋转/重开失败可能留下坏流；入口限频重开，不再永久丢弃（D-03）。
+    if (m_file_stream == nullptr || !m_file_stream->good()) {
+        if (!TryReopenLocked(false)) return;
+    }
     // step2: 先滚动再写，避免本次记录被拆到两个文件。
     if (m_max_bytes != 0 && m_bytes + formatted.size() > m_max_bytes) {
         if (m_file_stream != nullptr) m_file_stream->close();
@@ -840,18 +916,11 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
             }
         }
         if (rotation_failed) {
-            // 重新打开当前文件（旧流已 close）。
-            auto reopened = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
-            if (reopened->is_open()) {
-                m_stream = std::move(reopened);
-                m_file_stream = static_cast<std::ofstream*>(m_stream.get());
-            } else {
-                m_file_stream = nullptr;
+            // 重新打开当前文件（旧流已 close）；失败时保留 m_bytes：文件没有被
+            // rename，大小不变，不能把它归零后假装空文件（D-03）。
+            if (!TryReopenLocked(true)) {
+                SetLastErrorLocked("轮转失败后重开日志文件失败: " + m_path);
             }
-            // 滚动失败：重置 m_bytes，避免「m_bytes >= max」条件恒真、每条日志都
-            // 重走 close/rename/open（旧注释写反了，A4 第 3 轮 ⑥）。代价是本周期
-            // 不再尝试滚动，下个周期再试。
-            m_bytes = 0;
         } else {
             std::error_code error;
             std::filesystem::remove(m_path, error);
@@ -860,18 +929,22 @@ void RotatingFileSink::Write(const LogRecord&, std::string_view formatted) {
             // 的 ofstream（UAF），触发滚动的那条日志丢失（滚动分支此前漏了
             // FileSink::Reopen 的同步步骤，实测 20 条 × 45B / max=300 时丢 1 条）。
             m_file_stream = nullptr;
-            auto stream = std::make_unique<std::ofstream>(m_path, std::ios::app | std::ios::out);
-            if (stream->is_open()) {
-                m_stream = std::move(stream);
-                m_file_stream = static_cast<std::ofstream*>(m_stream.get());
-            }
             m_bytes = 0;
+            if (!TryReopenLocked(true)) {
+                // 归档已完成，仅新建失败；错误计数 + last_error 可观测，
+                // 后续 Write 入口会限频重开，不再永久丢日志（D-03）。
+                SetLastErrorLocked("轮转后新建日志文件失败: " + m_path);
+                return;
+            }
         }
     }
-    if (auto* stream = m_file_stream) {
-        stream->write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
-        m_bytes += formatted.size();
+    if (m_file_stream == nullptr) return;
+    m_file_stream->write(formatted.data(), static_cast<std::streamsize>(formatted.size()));
+    if (!m_file_stream->good()) {
+        SetLastErrorLocked("写入日志文件失败: " + m_path);
+        return;
     }
+    m_bytes += formatted.size();
 }
 
 void StdoutSink::Write(const LogRecord&, std::string_view formatted) {
@@ -1154,6 +1227,25 @@ void Logger::Log(const LogRecord& record) const {
 }
 
 LoggerManager& LoggerManager::Instance() { static LoggerManager manager; return manager; }
+
+/**
+ * @brief 取/建指定路径的共享 FileSink（D-04）。
+ *
+ * 同一路径只打开一次文件；`Configure` 热更新复用旧 sink，不再每次重建
+ * `FileSink` 并 open 新 fd。路径未变时 fd 数量不随配置次数增长。
+ */
+std::shared_ptr<FileSink> LoggerManager::SharedFileSinkLocked(const std::string& path) {
+    std::string key = path;
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (!error) key = absolute.lexically_normal().string();
+    const auto iter = m_file_sinks.find(key);
+    if (iter != m_file_sinks.end()) return iter->second;
+    auto sink = std::make_shared<FileSink>(path);
+    m_file_sinks.emplace(key, std::move(sink));
+    return m_file_sinks[key];
+}
+
 LoggerManager::LoggerManager() : m_root(std::make_shared<Logger>("root")) {
     m_loggers.push_back(m_root);
     Configure(m_level, m_stdout_enabled, m_directory, m_file);
@@ -1182,7 +1274,7 @@ Logger::ptr LoggerManager::Get(const std::string& name) {
     const auto formatter = std::make_shared<PatternFormatter>(m_pattern);
     std::vector<LogItemWorker::ptr> defaults;
     defaults.push_back(std::make_shared<LogItemWorker>(std::make_shared<MinimumLevelFilter>(m_level), formatter,
-                                                       std::make_shared<FileSink>((std::filesystem::path(m_directory) / m_file).string())));
+                                                       SharedFileSinkLocked((std::filesystem::path(m_directory) / m_file).string())));
     if (m_stdout_enabled) defaults.push_back(std::make_shared<LogItemWorker>(std::make_shared<MinimumLevelFilter>(m_level), formatter, std::make_shared<StdoutSink>()));
     // step5: 默认 worker 与自定义 worker 分离，后续 Configure 只重建默认部分
     logger->ConfigureDefaults(std::move(defaults));
@@ -1220,7 +1312,7 @@ void LoggerManager::Configure(Level level, bool stdout_enabled, const std::strin
         std::vector<LogItemWorker::ptr> defaults;
         const auto formatter = std::make_shared<PatternFormatter>(m_pattern);
         defaults.push_back(std::make_shared<LogItemWorker>(std::make_shared<MinimumLevelFilter>(level), formatter,
-                                                           std::make_shared<FileSink>((std::filesystem::path(m_directory) / m_file).string())));
+                                                           SharedFileSinkLocked((std::filesystem::path(m_directory) / m_file).string())));
         if (m_stdout_enabled) defaults.push_back(std::make_shared<LogItemWorker>(std::make_shared<MinimumLevelFilter>(level), formatter, std::make_shared<StdoutSink>()));
         return defaults;
     };

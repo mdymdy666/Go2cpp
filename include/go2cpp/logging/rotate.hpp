@@ -100,9 +100,25 @@
 #include <vector>
 
 #if defined(_WIN32)
+// 只用到 MoveFileExA；限制 windows.h 的宏污染（min/max 会破坏 std::min）。
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <io.h>
+#include <windows.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#endif
+
+// RENAME_NOREPLACE 在部分 libc 头里没有定义（glibc 2.28+ 才有）。
+#if !defined(_WIN32) && !defined(RENAME_NOREPLACE)
+#define RENAME_NOREPLACE (1 << 0)
 #endif
 
 namespace go2cpp::log {
@@ -187,6 +203,58 @@ public:
 private:
     std::FILE* m_file{nullptr};  ///< 目标文件；不拥有，由压缩函数负责关闭。
 };
+
+/**
+ * @brief 原子改名，目标已存在时失败、绝不覆盖（D-01）。
+ *
+ * @details 普通 `rename(2)` 对已存在目标会静默覆盖；多进程/多实例写同一
+ *   日志路径时，两边都通过「先 exists 再 rename」的检查后，后一个 rename
+ *   会覆盖前一个归档，整份日志丢失。本函数把「占名」交给内核原子完成：
+ *   - Linux：`renameat2(..., RENAME_NOREPLACE)`；内核/文件系统不支持时
+ *     回退到 `link()` 占名再 `unlink()` 源文件（目标存在时 link 返回 EEXIST）；
+ *   - Windows：`MoveFileEx` 不带 `MOVEFILE_REPLACE_EXISTING`。
+ *
+ * @param source 源路径（当前日志文件）。
+ * @param target 目标归档路径。
+ * @param error 失败原因；目标已存在时等于 `std::errc::file_exists`，调用方
+ *              可据此换一个序号重试。
+ * @return 改名成功返回 true；失败返回 false 并写 `error`。
+ */
+inline bool RenameNoReplace(const std::string& source, const std::string& target,
+                            std::error_code& error) {
+    error.clear();
+#if defined(_WIN32)
+    if (::MoveFileExA(source.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED) != 0) {
+        return true;
+    }
+    error = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+    return false;
+#else
+#if defined(SYS_renameat2)
+    if (::syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(),
+                  RENAME_NOREPLACE) == 0) {
+        return true;
+    }
+    const int rename_errno = errno;
+    if (rename_errno != ENOSYS && rename_errno != EINVAL) {
+        error = std::error_code(rename_errno, std::generic_category());
+        return false;
+    }
+#endif
+    // 回退：link 占名是原子的，目标存在时返回 EEXIST（不会覆盖）。
+    if (::link(source.c_str(), target.c_str()) != 0) {
+        error = std::error_code(errno, std::generic_category());
+        return false;
+    }
+    if (::unlink(source.c_str()) != 0) {
+        // link 成功但源文件删除失败：目标已占名、源仍在；返回失败让调用方
+        // 换序号重试（不会覆盖任何已有归档）。
+        error = std::error_code(errno, std::generic_category());
+        return false;
+    }
+    return true;
+#endif
+}
 
 /**
  * @brief 把 `FILE*` 缓冲刷到内核并落盘（`fflush` + `fsync`/`_commit`）。
@@ -666,10 +734,29 @@ inline bool RotatingLogFile::RotateLocked(
     }
     m_file = nullptr;
     // step3: 改名为归档；失败则重新打开原文件继续写，不丢日志。
-    const std::string archive = NextArchivePathLocked(now);
-    if (archive.empty() || std::rename(m_path.c_str(), archive.c_str()) != 0) {
+    // D-01: 目标已存在时 rename 会静默覆盖，改用原子的「不覆盖改名」；
+    // 与其它进程撞名（EEXIST）时换下一个序号重试，绝不让两个实例写同一归档。
+    std::string archive;
+    std::error_code rename_error;
+    bool renamed = false;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        archive = NextArchivePathLocked(now);
+        if (archive.empty()) {
+            rename_error = std::make_error_code(std::errc::filename_too_long);
+            break;
+        }
+        if (rotate_detail::RenameNoReplace(m_path, archive, rename_error)) {
+            renamed = true;
+            break;
+        }
+        if (rename_error != std::errc::file_exists) {
+            break;
+        }
+    }
+    if (!renamed) {
         m_flush_errors.fetch_add(1, std::memory_order_relaxed);
-        SetErrorLocked("轮转改名失败: " + m_path);
+        SetErrorLocked("轮转改名失败: " + m_path +
+                       (rename_error ? (": " + rename_error.message()) : ""));
         (void)EnsureOpenLocked();
         return false;
     }

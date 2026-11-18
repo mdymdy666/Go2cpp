@@ -38,12 +38,14 @@
 #include "go2cpp/logging/rotate.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -496,6 +498,155 @@ void TestRedact() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// P1 regression tests (D-02 / D-03 / D-04)
+// ---------------------------------------------------------------------------
+
+/** @brief Count open descriptors via /proc/self/fd; -1 when unavailable. */
+int CountOpenFds() {
+#if defined(__linux__)
+    std::error_code error;
+    int count = 0;
+    for (fs::directory_iterator it("/proc/self/fd", error), end;
+         !error && it != end; it.increment(error)) {
+        ++count;
+    }
+    return error ? -1 : count;
+#else
+    return -1;
+#endif
+}
+
+/**
+ * @brief D-02: two FileSink instances on one path must not interleave records.
+ *
+ * Each record is a single 4 KiB line. Without the shared per-path write lock
+ * and one write(2) per record, a reader observes a partial line spliced into
+ * another thread's record. Mutation (split one record into two writes and drop
+ * the path lock) turns the completeness check red.
+ */
+void TestSamePathAtomicWrites(const fs::path& dir) {
+    using namespace go2cpp::log;
+    const fs::path path = dir / "same-path.log";
+    std::error_code ignored;
+    fs::remove(path, ignored);
+    FileSink first(path.string());
+    FileSink second(path.string());
+
+    constexpr int kThreads = 4;
+    constexpr int kRecordsPerThread = 40;
+    constexpr std::size_t kPayload = 4096;
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t]() {
+            FileSink& sink = (t % 2 == 0) ? first : second;
+            LogRecord record;
+            record.level = Level::Info;
+            for (int i = 0; i < kRecordsPerThread; ++i) {
+                std::string line = "T" + std::to_string(t) + "-" +
+                                   std::to_string(i) + "-";
+                line.append(kPayload, 'x');
+                line += "-END\n";
+                sink.Write(record, line);
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    first.Flush();
+    second.Flush();
+
+    const std::string content = ReadAll(path);
+    std::size_t lines = 0;
+    std::size_t offset = 0;
+    bool complete = true;
+    while (offset < content.size()) {
+        const std::size_t newline = content.find('\n', offset);
+        if (newline == std::string::npos) {
+            complete = false;
+            break;
+        }
+        const std::string line = content.substr(offset, newline - offset);
+        if (line.size() < kPayload + 7 ||
+            line.compare(line.size() - 4, 4, "-END") != 0) {
+            complete = false;
+        }
+        ++lines;
+        offset = newline + 1;
+    }
+    CHECK(complete);
+    CHECK(lines == static_cast<std::size_t>(kThreads * kRecordsPerThread));
+}
+
+/**
+ * @brief D-03: a failed post-rotation reopen must not lose logs forever.
+ *
+ * The log path is replaced by a directory so rotation's recreate step fails;
+ * after the obstacle is removed, the next Write must reopen and land the line.
+ * Mutation (drop the Write-entry reopen, i.e. the old behavior) turns the
+ * final content check red: write_errors() stays zero and the line is dropped.
+ */
+void TestRotationReopenRecovery(const fs::path& dir) {
+    using namespace go2cpp::log;
+    const fs::path path = dir / "recover.log";
+    std::error_code ignored;
+    fs::remove_all(path, ignored);
+    RotatingFileSink sink(path.string(), 200, 3);
+    LogRecord record;
+    record.level = Level::Info;
+    sink.Write(record, std::string(150, 'a'));
+
+    // Replace the current log with a directory and block the archive chain
+    // with non-empty directories: rename(current -> .1) then fails, so the
+    // rotation path cannot move the obstacle away and must report an error.
+    fs::remove(path, ignored);
+    fs::create_directories(path, ignored);
+    for (const char* slot : {".2", ".3"}) {
+        const std::string archive = path.string() + slot;
+        fs::create_directories(archive, ignored);
+        std::ofstream block(archive + "/block", std::ios::binary);
+        block << "x";
+    }
+    sink.Write(record, std::string(100, 'b'));  // rotation fails, reopen fails
+    CHECK(sink.write_errors() > 0);
+    CHECK(!sink.last_error().empty());
+
+    fs::remove_all(path, ignored);
+    for (const char* slot : {".1", ".2", ".3"}) {
+        fs::remove_all(path.string() + slot, ignored);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    sink.Write(record, std::string(10, 'c'));
+    sink.Flush();
+    const std::string content = ReadAll(path);
+    CHECK(content.find(std::string(10, 'c')) != std::string::npos);
+}
+
+/**
+ * @brief D-04: repeated Configure on the same path must not leak descriptors.
+ *
+ * Each Configure used to build a fresh FileSink per logger (new open(2)). The
+ * manager now reuses one FileSink per normalized path, so 40 reloads must not
+ * grow the /proc/self/fd count. Mutation (revert to per-call FileSink) is red.
+ */
+void TestConfigureFdReuse(const fs::path& dir) {
+    using namespace go2cpp::log;
+    if (CountOpenFds() < 0) {
+        std::printf("skip fd leak count (no /proc/self/fd)\n");
+        return;
+    }
+    LoggerManager& manager = LoggerManager::Instance();
+    manager.Get("fd-logger-a");
+    manager.Get("fd-logger-b");
+    manager.Configure(Level::Info, false, dir.string(), "hot.log");
+    const int baseline = CountOpenFds();
+    for (int i = 0; i < 40; ++i) {
+        manager.Configure(Level::Info, false, dir.string(), "hot.log");
+    }
+    const int after = CountOpenFds();
+    CHECK(after - baseline <= 2);
+}
+
 int main() {
     const fs::path dir = fs::temp_directory_path() / "go2cpp_log_api_test";
     std::error_code error;
@@ -509,12 +660,15 @@ int main() {
 
     TestFilterAndFormatter();
     TestFileSinks(dir);
+    TestSamePathAtomicWrites(dir);
+    TestRotationReopenRecovery(dir);
     TestWorker();
     TestLogger();
     TestManager(dir);
     TestStreamAndLine(dir);
     TestRotating(dir);
     TestRedact();
+    TestConfigureFdReuse(dir);
 
     fs::remove_all(dir, error);
     if (g_failures != 0) {

@@ -685,11 +685,50 @@ void ScenarioRandomized() {
 
 }  // namespace
 
+/**
+ * @brief D-01：归档改名必须「目标存在即失败」，不允许覆盖已有归档。
+ *
+ * 变异点：把 `rotate_detail::RenameNoReplace` 改回普通 `std::rename`
+ * （或先 remove 目标再 rename）时，第二条断言失败。
+ */
+void ScenarioRenameNoReplace() {
+    go2cpp_test::TempDir temp("rename-noreplace");
+    if (SkipIfNoTempDir(temp, "rename no-replace")) {
+        return;
+    }
+    const std::string source = temp.file("app.log");
+    const std::string target = temp.file("app.log.20260101-000000-00000");
+    {
+        std::ofstream out(source, std::ios::binary);
+        out << "source";
+    }
+    {
+        std::ofstream out(target, std::ios::binary);
+        out << "existing-archive";
+    }
+    std::error_code error;
+    // 目标已存在：必须失败、保留两边内容，绝不覆盖。
+    CHECK(!go2cpp::log::rotate_detail::RenameNoReplace(source, target, error));
+    CHECK(error == std::errc::file_exists);
+    CHECK(ReadFile(target) == "existing-archive");
+    CHECK(ReadFile(source) == "source");
+
+    // 目标不存在：改名成功，源文件消失、内容完整搬到归档名。
+    const std::string fresh_target = temp.file("app.log.20260101-000000-00001");
+    error.clear();
+    CHECK(go2cpp::log::rotate_detail::RenameNoReplace(source, fresh_target, error));
+    CHECK(!error);
+    CHECK(ReadFile(fresh_target) == "source");
+    std::error_code exists_error;
+    CHECK(!std::filesystem::exists(source, exists_error));
+}
+
 int main() {
     const auto start = Clock::now();
     ScenarioSizeAndGzip();
     ScenarioDailyRotation();
     ScenarioRetention();
+    ScenarioRenameNoReplace();
     ScenarioSinkWithoutCompression();
     ScenarioConcurrentWrites();
     ScenarioFailureRecovery();
