@@ -451,6 +451,23 @@ if (GO2CPP_WITH_BENTO)
             set_tests_properties(bento_ws_server PROPERTIES TIMEOUT 180)
         endif()
 
+        # T3 batch 6: industrial hardening supplement. HTTP lifecycle (re-Listen /
+        # re-Start after Stop), keep-alive request cap close, WS frame budget
+        # pass-through, PeerHub/Relay closed-class contract, error bridge leaf
+        # flattening / Join structure. Loopback sockets only, no external deps.
+        if (TARGET go2cpp_bento_http AND TARGET go2cpp_bento_ws)
+            add_executable(bento_test_hardening
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_bento_hardening.cpp)
+            target_include_directories(bento_test_hardening PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
+            target_link_libraries(bento_test_hardening PRIVATE
+                go2cpp_bento_http go2cpp_bento_ws go2cpp_bento_error)
+            target_compile_options(bento_test_hardening PRIVATE
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
+            add_test(NAME bento_hardening COMMAND bento_test_hardening)
+            set_tests_properties(bento_hardening PROPERTIES TIMEOUT 180)
+        endif()
+
         add_executable(bento_test_link_loopback
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_link_loopback.cpp)
         add_executable(bento_test_unreliable_dropstale

@@ -21,6 +21,7 @@
 | 5 | 用法演示 | **已改进** | `tests/bento` 108 文件 / ctest **58 项**（`.build-t3-bento` 实测）；无 examples → 新增 `examples/bento/README.md`；P2-15 stop-context 修复在 `http_server.hpp:302` + `http_server.cpp:359/415/760`；B/L 明细引用 `p2-17-details.md`（§5） |
 | 6 | 文档时效 | **已改进（9 篇全部复核）** | 9 篇全部带旧基线（`afc135a`/`046d39f`）；过期 7 类、**修正 15 处**（含 58 vs「6/48 个测试」、`bento-security.md` 反向引用、MTU/CRC 缺口、默认 OFF 开箱体验）（§6） |
 | 7 | 总结论 | **达标 + 已改进** | 遗留项见 §7.3：`PeerHub`/`Relay` 非插件式、行号全量漂移、S1 未复测（均为只读或环境限制，本轮不修生产代码） |
+| 8 | 第 6 批补审（§8–§10） | **已完成** | 8 条缺陷（4×P2 + 4×P3，均 file:line）；public API 435 个名字 100% 分类（直接调用 325 = 74.7%）；安全审计 6 项逐条；补测 `tests/bento/test_bento_hardening.cpp` **65 checks / 0 failures**（`ctest -R bento_hardening` 1/1 通过） |
 
 ---
 
@@ -383,6 +384,7 @@ bento-roadmap.md      ×1（测试数 + 现状）
 3. **public API**：434 个 public 方法、39 个 tests-only 候选逐条判定、0 删除；`PushInbound/TakeOutbound` 澄清属 network 模块、不在 bento。
 4. **用法演示**：58 个 ctest 覆盖 6 服务端 + Link/PeerHub/通道/安全/应用层；新增 `examples/bento/README.md`。
 5. **文档时效**：9 篇全部复核，13 处修正，6 类过期项有证据。
+6. **第 6 批补测**：`bento_test_hardening` 65 checks / 0 failures（HTTP 重启生命周期、keep-alive 上限关闭、WS 帧上限透传、PeerHub/Relay 封闭契约、error bridge 叶子化）；见 §8–§10。
 
 ### 7.2 已改进
 
@@ -434,3 +436,199 @@ python3 /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/scan_bento_api.py   # 一次性脚
 # 7) 文档修正复现（13 处精确替换，每处唯一匹配校验）
 python3 /mnt/e/CodexWorkspace/Go2Cpp/.dsh_tmp/patch_bento_docs.py  # 一次性脚本，已删除
 ```
+
+---
+
+## 8. 正确性缺陷清单（第 6 批，2026-11-18，审查基线 `489e7e4`）
+
+> 审查期间 HEAD 前进到 `ec603b4`（其他模块提交）；`git diff 489e7e4..ec603b4 -- src/bento include/go2cpp/bento` **为空**，故本报告全部 file:line 与 435 的 API 统计不受影响。
+
+- **审查范围**：`src/bento/**`（44 个 .cpp）+ `include/go2cpp/bento/**`（50 个头文件）；`src`/`include` 本轮**只读**，缺陷只记录不修。
+- **方法**：读实现 → 用补测复现（`tests/bento/test_bento_hardening.cpp`，2026-11-18 新增）→ 编译期反证（include 顺序）。
+- **严重度**：P0 不可用 / P1 数据错误或崩溃 / P2 协议或资源缺陷 / P3 维护性/文档化风险。
+
+| # | P | 缺陷 | 证据（file:line） | 影响 | 建议 |
+|---|---|---|---|---|---|
+| B-01 | **P2** | `ws_server.hpp` 不是自包含头：在 `namespace go2cpp::bento` 内用 `net::WebSocketConfig`/`net::WebSocketResult`，一旦 `go2cpp::bento::net` 已被声明，`net::` 解析到 `bento::net` 而非 `::go2cpp::net` | `include/go2cpp/bento/net/ws_server.hpp:144`、`:208`、`:211`、`:214`、`:217`；`include/go2cpp/bento/net/relay.hpp:96`（`namespace go2cpp::bento::net {`）；复现见 §8.1 | 下游任何「先 relay.hpp 再 ws_server.hpp」的包含顺序即编译失败；头文件不满足自包含 | 全部改为 `::go2cpp::net::X` 全限定（2 个类型、5 处），或把 `WebSocketConfig` 别名提到 `bento` 层 |
+| B-02 | **P2** | HTTP keep-alive 达到 `max_requests_per_connection` 后直接关连接，**末条响应不写 `Connection: close`** | `src/bento/net/http_server.cpp:602`（`for (served < max_requests_per_connection)`）、`:750-755`（只有 `request.close \|\| response.close` 才标记关闭，循环结束仅 `flush_out()` 后 return） | 第 N 条响应仍宣告 keep-alive；客户端据 RFC 7230 §6.6 继续复用连接 → 收到 FIN/RST，表现为偶发「连接被重置」；流水线客户端更易命中 | 在 `served + 1 == max` 时置 `response.close = true`（或补 `Connection: close` 头）；补 100 条 keep-alive 回归测试 |
+| B-03 | **P2** | HTTP 无「每连接读超时 / 连接级限流」：`ServeConnection` 里 `recv` 阻塞且不设超时；`max_queued_connections` 只约束 accept 队列，不约束已建立连接 | `include/go2cpp/bento/net/http_server.hpp:26`（文档自述未实现「每连接读超时、连接级限流」）、`:135`（`max_queued_connections` 语义）；`src/bento/net/http_server.cpp:626`（`connection->recv(read_buffer.data(), ...)`） | slowloris：慢速滴灌请求头可让一条 Fiber/fd 长期占用；默认 header 64 KiB 上限（`:563-565`）不阻止「1 字节/分钟」；N 个空闲 keep-alive 连接同样常驻 | `set_recv_timeout`/idle 计时（如 30 s）或 IOManager 定时器；增加 `max_connections` 硬上限；文档补「当前无读超时」告警 |
+| B-04 | **P2** | WsServer 继承 base 的 **16 MiB 帧 / 64 MiB 消息**默认预算且无聚合预算；帧解析按「声明长度」先 `resize` 再读 body | `include/go2cpp/bento/net/ws_server.hpp:144`（`net::WebSocketConfig websocket{}` 原样透传）；`include/go2cpp/network/websocket.hpp:91-92`（默认值）；`src/network/websocket.cpp:712`（`frame.payload.resize(length)` 在 `read_exact` 之前） | 单连接一条 16 MiB 声明即预分配 16 MiB；1000 个连接 ≈ 16 GiB，未发 1 字节 body 即可 OOM；bento 层无「每 server/每连接总预算」 | WsServer 默认下调（如 1 MiB 帧 / 8 MiB 消息）并在注释写明；读前按 `min(length, 预算余量)` 分块读；加连接级内存记账 |
+| B-05 | **P2** | `PeerHub`/`Relay` 为 `final` 封闭类，**0 个虚函数**，无传输/时钟注入缝 | `include/go2cpp/bento/net/peer_hub.hpp:202`（`class PeerHub final`）；`include/go2cpp/bento/net/relay.hpp:208`（`class Relay final`）；`grep -c virtual` 两文件均为 **0**；扩展计数见 §2.4（新增帧类型 66 处 case） | 单测/故障注入只能起真实 UDP 回环（`tests/bento/audit_peer_hub_stress.cpp` 全走真 socket）；无法替换传输/时钟/随机源；新增传输要改类内 `DispatchFrame` 22 处 | 抽 `IPeerTransport`（send/recv/now）与 `IRelayLink` 两个窄接口，构造注入；或至少给 `PeerHub` 加 `std::function` 缝（send/now） |
+| B-06 | **P3** | error bridge 把包装链**叶子化**：`ToGo2Cpp` 对非 Join 链一律产出单个 `NewError(展平文本, 最内层码)`；`ResolveLeafCode` 只取 `causes.front()` | `include/go2cpp/bento/error/bridge.hpp:314-329`（`ResolveLeafCode` 取 `causes.front()`）、`:349-352`（注释「叶子与包装链都按文本叶子化」+ `NewError(error->Message(), ResolveLeafCode(error))`）；补测 `tests/bento/test_bento_hardening.cpp:313-350` | 跨体系后 `UnwrapAll()` 为空、`TypeName`/`InheritanceDepth` 丢失；多 cause 包装只保留首 cause 的错误码（其余静默丢弃）；按结构化原因分类的调用方退化 | 增加 `ToGo2CppPreservingChain()`（逐层 Wrap）或保留 `BentoAdapter` 元数据；至少在文档标注「有损」；补多 cause 用例 |
+| B-07 | **P3** | Fiber 重写后遗留死代码：`WorkerLoop` 只有定义无调用，`m_workers`/`m_queue`/`m_queue_cv` 不再使用；`worker_threads` 注释仍写「worker 线程数」但实际映射为 IOManager 的 `processor_count` | `src/bento/net/http_server.cpp:494`（`WorkerLoop` 唯一出现）、`:368`（`config.processor_count = m_config.worker_threads`）；`include/go2cpp/bento/net/http_server.hpp:133`（注释）、`:322`（`m_workers`）、`:328-330`（`m_queue`） | 调参误导（`worker_threads=4` 不再是 4 个连接线程）；死代码增加维护面/覆盖率噪声 | 删除 `WorkerLoop`/`m_queue`/`m_workers`/`JoinWorkers`，或注释标记 legacy；`worker_threads` 改名为 `io_threads`（API 破坏需评审） |
+| B-08 | **P3** | `Stop()` 无「在 handler/fiber 内调用」的运行时防护：文档禁止，但实现仍会在调用线程执行 `manager->shutdown()` | `include/go2cpp/bento/net/http_server.hpp:36-37`（文档禁令）；`src/bento/net/http_server.cpp:430-433`（`m_manager.reset(); manager->shutdown();`）；对照 `JoinWorkers` 的 detach 兜底（`:801-824`） | 用户误在 handler 内 Stop 时，调度器在自己 Fiber 上等待自身退出 → 挂起/超时；文档约束无法被测试强制 | `Stop()` 检测 `io::IOManager` 当前线程，若在 Fiber 内则置停止标记并延后 shutdown（或返回 `WouldDeadlock`）；补负向测试 |
+
+### 8.1 B-01 复现（编译期反证）
+
+把 `relay.hpp` 放在 `ws_server.hpp` 之前，GCC 13.3 + `-Werror` 实测：
+
+```
+include/go2cpp/bento/net/ws_server.hpp:144:10: error: 'WebSocketConfig' in namespace
+'go2cpp::bento::net' does not name a type
+include/go2cpp/bento/net/ws_server.hpp:208:10: error: 'WebSocketResult' in namespace
+'go2cpp::bento::net' does not name a type
+```
+
+`tests/bento/test_bento_hardening.cpp:37-41` 把 `ws_server.hpp` 调到 `relay.hpp` 之前后编译通过（`Built target bento_test_hardening`）。生产 TU 恰好先包含 `ws_server.hpp`，所以现有构建不暴露该缺陷——属于「隐藏的包含顺序地雷」。
+
+### 8.2 本轮补测与缺陷对应
+
+| 缺陷 | 补测证据 | 结果 |
+|---|---|---|
+| B-02 | `tests/bento/test_bento_hardening.cpp:203-231`（`max_requests_per_connection=1`，`WaitForEof` + `[OBS]` 打印 `Connection: close`） | `[OBS] limit-close advertises Connection: close: no`（复现 B-02） |
+| B-04 | `:260-284`（`max_frame_payload=64`，65 B 帧必须被断开）+ `:286-295`（默认 16 MiB/64 MiB 写入断言） | 65 B 帧连接被关；默认值断言通过 |
+| B-05 | `:297-311`（`static_assert(is_final)` + `!has_virtual_destructor`） | 编译期锁定，类改动即失败 |
+| B-06 | `:313-350`（叶子化 `UnwrapAll().empty()`、Join 结构保留、200 层深链） | 通过（记录当前有损语义） |
+| B-03/B-08 | 未直接补测（需要超时/自停止时序），仅文档记录 | 见「未做」 |
+
+---
+
+## 9. public API 100% 覆盖矩阵（第 6 批）
+
+### 9.1 统计口径
+
+- **脚本**：与 `scripts/scan_public_api.py` 相同的 `public:` 状态机 + `NAME_RE` 规则，只扫 `include/go2cpp/bento/**`（排除 `/detail/`、`/internal/`）；本批用约 50 行包装脚本调用原模块函数，未改官方脚本。
+- **规模**：**50 个头文件、435 个 public 方法名**。
+- **与 §4.1 的 434 差异**：`a59b17f..HEAD` 在 `include/go2cpp/bento` 内**唯一变更**是 `error/error.hpp` +38 行（`git diff --stat`），新增 `Error::AddError`（`include/go2cpp/bento/error/error.hpp:108`，测试 `tests/bento/test_error.cpp:895`）→ **434 + 1 = 435**。
+- **口径限制（如实）**：脚本按「方法名」去重，同名方法（如 `Listen`/`Start`/`Stop` 分属 HttpServer/WsServer/Link/Heartbeat）合并计数，`file:line` 取首个声明 + 首个直接调用点；因此下表是「名字级」矩阵，不是「重载级」矩阵。
+- **分类规则**：`direct` = `tests/bento/**` 出现 `name(` 调用；`indirect` = 仅出现 `name` 标识符（类型使用/成员访问/回调注册），无直接调用；`zero` = 测试目录零出现。
+
+### 9.2 汇总（435 / 435 = 100% 已分类）
+
+| 分类 | 数量 | 占比 | 说明 |
+|---|---|---|---|
+| 直接调用（direct） | **325** | **74.7%** | 有 `tests/bento/**` 的 `name(` 证据（核心 30 条见 §9.3，全量 JSON 见 §9.1） |
+| 间接使用（indirect） | 57 | 13.1% | 类型/成员/回调使用，无直接调用点 |
+| 零引用（zero） | 53 | 12.2% | 逐条清单 + 理由见 §9.5 |
+| 合计 | **435** | **100%** | 无「未分类」项 |
+
+**书面 100% 判定**：435 个 public 名字**全部**落入 direct/indirect/zero 三类，零引用 53 条**逐条**给出 file:line 与不补测理由（§9.5）；**直接调用覆盖率 74.7%**（本批补测把 direct 从 324 提到 **325**，新增 `HttpServer::Route` 的直接调用点；另有 5 个名字此前已被其他测试覆盖，但本批新增了「生命周期/上限」语境下的直调点）。**不宣称 100% 直调**——剩余 53 条是下一批的补测输入。
+
+### 9.3 核心 API 逐条（先补核心；测试 file:line 为直接调用点）
+
+| API | 声明 file:line | 测试 file:line | 状态 |
+|---|---|---|---|
+| `HttpServer::Listen(host, port, config)` | `include/go2cpp/bento/net/http_server.hpp:201` | `tests/bento/test_bento_hardening.cpp:213` | ✅ |
+| `HttpServer::Listen(address)` | `http_server.hpp:198` | `tests/bento/test_bento_hardening.cpp:160`、`:192`（重启） | ✅ |
+| `HttpServer::OnRequest` | `http_server.hpp:206` | `tests/bento/test_bento_hardening.cpp:153` | ✅ |
+| `HttpServer::Route` | `http_server.hpp:215` | `tests/bento/test_bento_hardening.cpp:163` | ✅（本批新增直调） |
+| `HttpServer::AsSse` | `http_server.hpp:218` | `tests/bento/bench_protocols.cpp:419` | ✅ |
+| `HttpServer::Start` | `http_server.hpp:225` | `tests/bento/test_bento_hardening.cpp:170`、`:194` | ✅ |
+| `HttpServer::Stop` | `http_server.hpp:231` | `tests/bento/test_bento_hardening.cpp:186`、`:198` | ✅ |
+| `HttpServer::IsRunning` | `http_server.hpp:234` | `tests/bento/test_bento_hardening.cpp:171` | ✅ |
+| `HttpServer::IsStopping` | `http_server.hpp:237` | `tests/bento/test_http_server.cpp:405` | ✅ |
+| `HttpServer::Port` | `http_server.hpp:240` | `tests/bento/test_bento_hardening.cpp:161`、`:188` | ✅ |
+| `HttpServer::LocalAddress` | `http_server.hpp:243` | `tests/bento/test_bento_hardening.cpp:172`、`:189` | ✅ |
+| `HttpServer::ActiveConnections` | `http_server.hpp:246` | `tests/bento/test_bento_hardening.cpp:274` | ✅ |
+| `HttpServer::config` | `http_server.hpp:251` | `tests/bento/test_bento_hardening.cpp:214` | ✅ |
+| `WsServer::Listen(host, port, config)` | `include/go2cpp/bento/net/ws_server.hpp:294` | `tests/bento/test_bento_hardening.cpp:265` | ✅ |
+| `WsServer::OnConnection` | `ws_server.hpp:301` | `tests/bento/test_ws_server.cpp:328` | ✅ |
+| `WsServer::OnMessage` | `ws_server.hpp:304` | `tests/bento/bench_protocols.cpp:818` | ✅ |
+| `WsServer::Start`／`Stop` | `ws_server.hpp:311`／`:317` | `tests/bento/test_bento_hardening.cpp:266`／`:283` | ✅ |
+| `WsServer::Port`／`ActiveConnections`／`Stats` | `ws_server.hpp:326`／`:332`／`:337` | `tests/bento/test_bento_hardening.cpp:269`／`:274`／`:281` | ✅ |
+| `WsConnection::SendText`／`SendBinary`／`Ping` | `ws_server.hpp:208`／`:211`／`:214` | `tests/bento/test_ws_server.cpp:500`、`bench_protocols.cpp:819-820` | ✅ |
+| `WsConnection::close_code` | `ws_server.hpp:203` | —（零引用，§9.5） | ❌ 列清单 |
+| `Link::RunOnce` | `link.hpp:423` | `tests/bento/audit_crypto_stress.cpp:856` | ✅ |
+| `Link::RunFor`／`SendBarrier`／`SendVideoFrame`／`video_stats` | `link.hpp:426`／`:451`／`:448`／`:525` | —（零引用，§9.5） | ❌ 列清单（需真 UDP/视频通道） |
+| `PeerHub::AddPeer` | `peer_hub.hpp:219` | `tests/bento/audit_peer_hub_stress.cpp:342` | ✅ |
+| `PeerHub` 封闭契约（`final`/无虚析构） | `peer_hub.hpp:202` | `tests/bento/test_bento_hardening.cpp:297-305` | ✅（本批新增） |
+| `Relay` 封闭契约（`final`/无虚析构） | `relay.hpp:208` | `tests/bento/test_bento_hardening.cpp:297-311` | ✅（本批新增） |
+| `error::NewError`／`Wrap`／`Join` | `error/error.hpp:262`／`:265`／`:268` | `tests/bento/test_error.cpp:121`、`test_bento_hardening.cpp:317-341` | ✅ |
+| `error::ToGo2Cpp` | `error/bridge.hpp:362` | `tests/bento/test_bento_hardening.cpp:319` | ✅ |
+| `error::FromGo2Cpp` | `error/bridge.hpp:297` | `tests/bento/test_bento_hardening.cpp:330` | ✅ |
+| `error::ToBentoCode`／`BentoAdapter`／`Inner`／`Insert` | `bridge.hpp:236`／`:202`／`:286`；`error.hpp:312` | —（零引用，§9.5） | ❌ 列清单（跨体系边界，需专门用例） |
+
+> 完整 435 行矩阵（每行 `name | decl | direct | word`）由 `/tmp/bento_cov2.json` 生成；生成脚本逻辑 = 官方 `public_methods()` + 测试目录全文正则，可复跑。报告只内联「核心 30 条 + 头文件聚合 + 零引用 53 条」，避免 400+ 行表格淹没审查。
+
+### 9.4 按头文件聚合（35 个有 public 方法的头；其余 15 个头只有枚举/聚合类型，脚本不可见）
+
+| 头文件 | public | direct | indirect | zero |
+|---|---|---|---|---|
+| `bento/net/link.hpp` | 45 | 35 | 2 | 8 |
+| `bento/net/mqtt.hpp` | 26 | 19 | 5 | 2 |
+| `bento/net/bwe_gcc.hpp` | 22 | 1 | 2 | **19** |
+| `bento/net/congestion.hpp` | 21 | 16 | 4 | 1 |
+| `bento/net/file_transfer.hpp` | 21 | 16 | 2 | 3 |
+| `bento/app/session.hpp` | 19 | 17 | 2 | 0 |
+| `bento/net/session_control.hpp` | 19 | 18 | 1 | 0 |
+| `bento/net/fec.hpp` | 18 | 8 | 5 | 5 |
+| `bento/net/omni_server.hpp` | 18 | 14 | 3 | 1 |
+| `bento/net/log_hook.hpp` | 17 | 12 | 1 | 4 |
+| `bento/net/pairing.hpp` | 17 | 16 | 1 | 0 |
+| `bento/net/heartbeat.hpp` | 16 | 15 | 1 | 0 |
+| `bento/error/registry.hpp` | 16 | 14 | 2 | 0 |
+| `bento/net/coap.hpp` | 16 | 14 | 2 | 0 |
+| `bento/net/link_server.hpp` | 13 | 11 | 2 | 0 |
+| `bento/net/ws_server.hpp` | 12 | 7 | 4 | 1 |
+| `bento/error/bridge.hpp` | 12 | 9 | 0 | 3 |
+| `bento/net/token_pairing.hpp` | 11 | 10 | 1 | 0 |
+| `bento/net/peer_hub.hpp` | 10 | 9 | 1 | 0 |
+| `bento/app/zip.hpp` | 10 | 7 | 2 | 1 |
+| `bento/net/http_server.hpp` | 9 | 9 | 0 | 0 |
+| `bento/net/session_table.hpp` | 9 | 8 | 1 | 0 |
+| `bento/net/relation.hpp` | 8 | 5 | 1 | 2 |
+| `bento/net/frame.hpp` | 8 | 7 | 1 | 0 |
+| `bento/error/error.hpp` | 7 | 2 | 3 | 2 |
+| `bento/app/file_browser.hpp` | 6 | 5 | 1 | 0 |
+| `bento/net/crypto.hpp` | 5 | 5 | 0 | 0 |
+| `bento/net/keystore.hpp` | 5 | 5 | 0 | 0 |
+| `bento/net/memory_transport.hpp` | 5 | 4 | 1 | 0 |
+| `bento/net/command.hpp` | 3 | 1 | 2 | 0 |
+| `bento/net/tcp_transport.hpp` | 3 | 1 | 1 | 1 |
+| `bento/net/transport.hpp` | 3 | 2 | 1 | 0 |
+| `bento/net/relay.hpp` | 2 | 2 | 0 | 0 |
+| `bento/net/socks5.hpp` | 2 | 1 | 1 | 0 |
+| `bento/net/tcp_proxy.hpp` | 1 | 0 | 1 | 0 |
+
+### 9.5 零引用 53 条：清单 + 不补理由（按族分组）
+
+| 族 | 数量 | 条目（file:line） | 不补理由 / 下批动作 |
+|---|---|---|---|
+| BWE-GCC 内部估计器 | 19 | `SetConfig`(`bwe_gcc.hpp:136`)、`Update`(`:147`)、`accumulated_delay_ms`(`:150`)、`smoothed_delay_ms`(`:154`)、`trend`(`:158`)、`modified_trend`(`:162`)、`dropped_feedback`(`:178`)、`GccTrendlineEstimator`(`:133`)、`GccAimdRateController`(`:232`)、`OnState`(`:244`)、`TargetBitrate`(`:247`)、`IsHolding`(`:253`)、`hold_until_ms`(`:249`)、`increase_count`(`:257`)、`decrease_count`(`:261`)、`hold_block_count`(`:265`)、`BweGcc`(`:308`)、`OnPacketFeedback`(`:323`)、`target_bitrate_bytes_per_sec`(`:329`) | 设计为 GCC 内部观测/状态机，现有 `tests/bento/test_bwe_gcc.cpp` 通过控制器整体行为覆盖（word 命中 2 处）；逐 getter 直调收益低。**下批**：给 `test_bwe_gcc.cpp` 加 1 个「状态快照」用例即可一次覆盖 12 个 getter（预计 +12 direct） |
+| Link 观测/扩展 | 8 | `ConfigurePathMtu`(`link.hpp:207`)、`ReceiveMtuError`(`:213`)、`IsValidSocket`(`:220`)、`family`(`:231`)、`RunFor`(`:426`)、`SendVideoFrame`(`:448`)、`SendBarrier`(`:451`)、`video_stats`(`:525`) | 需要真 UDP 双端或非法 fd/视频通道注入；`RunFor`/`SendBarrier` 在 `test_link_loopback.cpp` 的 `RunOnce`/发送路径中语义等价但未直调。**下批**：`test_link_loopback.cpp` 增 2 个用例（RunFor 1 ms、Barrier round-trip） |
+| FEC 观测 | 5 | `parity_bytes`(`fec.hpp:109`)、`shard_count`(`:152`)、`has_parity`(`:172`)、`has_source`(`:174`)、`MaxPayloadFor`(`:116`) | `test_fec_codec.cpp` 走 AddSource/AddParity 主路径（§9.4 direct=8）；这 5 个是布局查询。**下批**：1 个「FEC 布局断言」用例覆盖 5 条 |
+| error 桥/错误图 | 5 | `BentoAdapter`(`bridge.hpp:202`)、`ToBentoCode`(`:236`)、`Inner`(`:286`)、`Insert`(`error.hpp:312`)、`m_message`(`error.hpp:153`) | 前 4 条是跨体系边界 API（本批只测 `ToGo2Cpp`/`FromGo2Cpp`）；`m_message` 是**脚本假阳性**（public 区段内的成员变量，非方法）。**下批**：`test_error.cpp` 加桥接用例；`scripts/scan_public_api.py` 修假阳性 |
+| LogHook 便捷级别 | 4 | `Debug`(`log_hook.hpp:258`)、`Trace`(`:253`)、`EmitDepthGuard`(`:168`)、`m_sink`(`:187`) | `Debug`/`Trace` 已被 `Info/Warn` 同族覆盖（`test_log_hook.cpp:89` 走 `Emit`）；`m_sink` 假阳性；`EmitDepthGuard` 是 RAII 类型名。**下批**：`test_log_hook.cpp` 补 2 行 `Debug`/`Trace` 调用 |
+| file_transfer | 3 | `target_path`(`file_transfer.hpp:360`)、`Rewind`(`:313`)、`MakeAck`(`:392`) | `test_file_transfer.cpp` 覆盖 ApplyChunk/ApplyChunkFrame 主路径；这 3 条是断点续传/应答构造辅助。**下批**：1 个续传用例 |
+| relation | 2 | `IsReady`(`relation.hpp:54`)、`Enqueue`(`:67`) | 因果序 BARRIER 辅助，`test_unreliable_dropstale.cpp` 走 `AdvanceUnreliable`；**下批**：BARRIER 用例 |
+| mqtt | 2 | `connect_options`(`mqtt.hpp:414`)、`ConsumeWill`(`:434`) | broker 遗嘱/连接参数；`bento_mqtt` 测试未用遗嘱路径。**下批**：遗嘱用例（含断连触发） |
+| 其他 | 5 | `AddExclusion`(`zip.hpp:221`)、`RawServer`(`omni_server.hpp:399`)、`is_listening`(`tcp_transport.hpp:145`)、`close_code`(`ws_server.hpp:203`)、`latest_rtt_ms`(`congestion.hpp:163`) | `AddExclusion` 是 zip 排除规则；`RawServer` 是类型名（脚本误入）；`is_listening` 需在 listen 失败态断言；`close_code` 需对端 Close 帧。**下批**：各 1 条小用例 |
+
+> 合计 19+8+5+5+4+3+2+2+5 = 53，与 §9.2 一致（无遗漏、无重复计数之外的隐藏项）。
+
+---
+
+## 10. 安全审计（6 项，第 6 批）
+
+| # | 检查项 | 关键证据（file:line） | 结论 | 说明 |
+|---|---|---|---|---|
+| S-01 | 整数溢出 / 无符号回绕 | `src/bento/net/protocol.cpp:305`（`size < kAckBytes \|\| size > kMaxFramePayload` 先拒）、`:634`（FEC `total > kMaxFramePayload` 先拒）、`:661`（`size != FecPayloadBytes(header)` 精确匹配）；`src/network/websocket.cpp:707-710`（64 位长度先判 `> SIZE_MAX`） | **无问题（有界）** | 所有线长先与 `kMaxFramePayload=1300`（`protocol.hpp:175`）或 `max_frame_payload` 比较再做 `size_t` 转换/分配；FEC 头字段为 `uint16_t`，`FecPayloadBytes` 的乘积上界可证（≤ 256×1300） |
+| S-02 | 数组/缓冲区越界 | `src/bento/net/channel.cpp:180`（`frag_count==0 \|\| > kMaxStreamFragments \|\| frag_index>=frag_count`）、`:413`；`include/go2cpp/bento/net/channel.hpp:153`（256 片上限）；`src/network/websocket.cpp:702-704`（控制帧 FIN+≤125）、`:746-747`（写方向同校验）；`protocol.cpp:642`（`lengths[i] > header.max_len` 拒） | **无问题** | 分片索引/数量、控制帧长度、FEC 分片长度均有显式上界；实测补测 `65 B > 64 B` 帧被断开 |
+| S-03 | 生命周期（悬垂/UAF/双释放） | `src/bento/net/http_server.cpp:469`、`:513`（登记活动表时值持 `shared_ptr`）、`:402-438`（Stop 顺序：取消 context → shutdown 连接 → shutdown listener → shutdown scheduler → 复扫）；`src/bento/net/ws_server.cpp:461-468`（Windows 改可 join 线程，注释记录 A4 P1-1 ASan UAF） | **已修主体，余 P3** | 活动表以裸指针为 key 但值持 `shared_ptr`（`http_server.hpp:332-334`），地址在表内不会复用；残余：B-08（handler 内 Stop 无防护） |
+| S-04 | 未定义行为（未初始化读/有符号溢出/严格别名/重叠 memcpy） | `http_server.cpp:469`/`:513` 写入前构造 `shared_ptr`；`protocol.cpp` 无 `memcpy` 重叠（全为显式偏移读写，`grep memcpy` 0 命中）；`m_active_count`/`m_write_*` 全 `std::atomic`（`http_server.hpp:311-317`）；`NowMs()` 返回 `uint64_t`（无符号回绕定义良好） | **无问题（本轮范围）** | 未发现未初始化读或有符号溢出；`network/websocket.cpp:712` 的 `resize` 有大 `bad_alloc` catch（`:713-717`） |
+| S-05 | 输入验证（长度/深度/嵌套上限） | `http_server.cpp:563-565`（header 64 KiB / body 8 MiB 来自 config）、`:48-53`（0 值回落默认）；`src/bento/net/omni_server.cpp:1210-1215`（PSK 非空必须 32 B）；`ws_server.hpp:141-145`（帧/消息上限透传 base）；`network/websocket.cpp` `ValidateUpgradeRequest`（GET+HTTP/1.1+Upgrade 校验） | **部分需修** | 长度/结构上限齐备；**缺连接级读超时/速率限制**（B-03），慢速滴灌不在现有上限覆盖内；`max_queued_connections` 只保护 accept 队列 |
+| S-06 | 错误处理（吞错/断言式终止/资源泄漏） | `http_server.cpp:661-665`（handler 异常→500+close，不穿透线程）、`:402`（`Stop() noexcept`，系统调用错误有意吞掉）、`:679-757`（写失败计数并 return，连接由 Fiber 收尾关闭）；`bridge.hpp:349-352`（叶子化有损） | **已记录（P3）** | 无 `assert` 式终止；没有 fd 泄漏路径（活动表/Fiber 闭包均 close）；B-06 的「错误码失真」是语义层面的有损转换，非资源泄漏 |
+
+### 10.1 安全结论
+
+- **无 P0/P1**：溢出/越界/UB/生命周期未发现可利用缺陷；WS 帧上限、HTTP 解析上限、PSK 长度校验均有效。
+- **需修 P2（2 条，本轮只记录）**：B-03（无读超时/连接级限流，slowloris）、B-04（WS 默认 16 MiB/64 MiB 预算 + 读前 resize，内存放大）；建议下一批优先于 B-01/B-02。
+- **P3（1 条）**：B-06 错误桥叶子化导致跨体系错误码/原因丢失；属「设计取舍」，需文档标注或提供保留链式 API。
+
+### 10.2 本批验证命令（可复跑）
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+# 目录 .build-t4-bento 已存在（Unix Makefiles）；-G Ninja 会报 generator 不匹配，故复用既有生成器
+cmake -B .build-t4-bento -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_BENTO=ON
+cmake --build .build-t4-bento --target bento_test_hardening -j12
+./.build-t4-bento/bento_test_hardening            # [PASS] test_bento_hardening (65 checks)
+ctest --test-dir .build-t4-bento -R bento_hardening --output-on-failure
+# 100% tests passed, 0 tests failed out of 1
+ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_bento + hardening）
+```
+
+- **验证基线**：审查 HEAD `489e7e4`（`feat/isolated`；跑测试时 HEAD 已前进到 `ec603b4`，但 `git diff 489e7e4..ec603b4 -- src/bento include/go2cpp/bento` 为空，代码行号不变），2026-11-18；`git status --porcelain` 本批只新增/修改
+  `tests/bento/test_bento_hardening.cpp`、`cmake/Go2CppBento.cmake`、本报告；未 commit。
+- **未改**：`src/bento/**`、`include/go2cpp/bento/**`（只读，缺陷全部只记录）。
