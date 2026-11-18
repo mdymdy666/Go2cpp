@@ -447,7 +447,11 @@ Result<void> RingBuffer::Init(void* region, std::size_t region_bytes, bool overw
         return MakeError(ProcErrorCode::kInvalidArgument, EINVAL, "内存区域为空",
                          "RingBuffer::Init");
     }
-    if (region_bytes <= sizeof(Header) + kAlignment) {
+    // 契约：`RequiredBytes(capacity)` 的返回值必须能原样传给本函数。
+    // RequiredBytes 对 capacity <= kAlignment 返回 sizeof(Header)+kAlignment
+    // （128B），因此这里用 `<` 而不是 `<=`：128B 正好容纳一个 64B 数据区，
+    // 是合法的最小区域；容量公式向下对齐后最小容量同样是 kAlignment。
+    if (region_bytes < sizeof(Header) + kAlignment) {
         return MakeError(ProcErrorCode::kInvalidArgument, EINVAL, "内存区域太小",
                          "RingBuffer::Init");
     }
@@ -519,15 +523,37 @@ std::uint64_t RingBuffer::Write(const void* data, std::uint64_t size) noexcept {
     }
     std::uint64_t free = m_capacity - used;
     if (m_overwrite && size > free) {
-        const std::uint64_t drop = size - free;
-        // 与消费者竞争推进 read_pos：用 CAS 保证指针单调、不回退。
+        // 覆盖模式：推进 read_pos 为本次写入腾空间。
+        //
+        // 这里的 CAS 必须以 write_pos 封顶，且每轮用最新的 read_pos 重算
+        // 目标：消费者在本函数前面 load 之后可能已经推进 read_pos，若仍按
+        // 「旧 read_pos + drop」推进，read_pos 会越过 write_pos，消费者的
+        // `write_pos - read_pos` 随即无符号下溢，被误判为「落后超过一圈」，
+        // 从而错误复位读指针并重复累加 dropped。
+        //
+        // `need` 是本写入要求的最小读位置：used 降到 capacity - size。
+        // `write` 是生产者独占的已发布位置，read_pos 最多推进到它。
+        const std::uint64_t need = write - (m_capacity - size);
         std::uint64_t expected = m_header->read_pos.load(std::memory_order_acquire);
-        while (!m_header->read_pos.compare_exchange_weak(
-            expected, expected + drop, std::memory_order_release,
-            std::memory_order_acquire)) {
+        std::uint64_t advanced = 0;
+        for (;;) {
+            const std::uint64_t target = std::min(need, write);
+            if (target <= expected) {
+                // 消费者已经腾出足够空间（或已读空），无需再推进。
+                break;
+            }
+            const std::uint64_t before = expected;
+            if (m_header->read_pos.compare_exchange_weak(
+                    expected, target, std::memory_order_release,
+                    std::memory_order_acquire)) {
+                advanced = target - before;
+                expected = target;
+                break;
+            }
+            // CAS 失败：expected 已更新为最新 read_pos，下一轮重算 target。
         }
-        m_header->dropped.fetch_add(drop, std::memory_order_relaxed);
-        free = size;
+        m_header->dropped.fetch_add(advanced, std::memory_order_relaxed);
+        free = m_capacity - (write - expected);
     }
     const std::uint64_t count = std::min<std::uint64_t>(size, free);
     if (count == 0) {

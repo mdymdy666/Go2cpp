@@ -169,7 +169,8 @@ class RingBuffer final {
 public:
     RingBuffer() noexcept = default;
 
-    /// 在 `region` 上初始化 header；`region_bytes` 至少为 `HeaderSize + capacity`。
+    /// 在 `region` 上初始化 header；`region_bytes` 至少为
+    /// `RequiredBytes(capacity)`（header + 至少 64B 数据区）。
     Result<void> Init(void* region, std::size_t region_bytes, bool overwrite);
 
     /// 连接到已初始化的环（校验 magic 与容量）。
@@ -193,7 +194,7 @@ public:
     /// @brief 返回是否有效。
     bool valid() const noexcept { return m_header != nullptr; }
 
-    /// header + 数据区所需的最小字节数。
+    /// 可直接传给 `Init` 的最小区域字节数（header + 64B 对齐的数据区）。
     static std::size_t RequiredBytes(std::size_t capacity) noexcept;
 
 private:

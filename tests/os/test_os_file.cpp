@@ -55,6 +55,12 @@ int main() {
 // A2 测试增强：压测 / 随机 / 三场景 / 混合并发（实现见头文件）。
 #include "test_os_a2_stress.hpp"
 
+// T3 API-gap: direct calls for shm/mq/pty/conditions/pool.
+#include "test_os_api_gap.hpp"
+
+// T4 os P2 fixes: RequiredBytes/Init contract + overwrite read_pos bound.
+#include "test_os_shm_p2_fixes.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <atomic>
@@ -1087,6 +1093,9 @@ int main() {
     g_failures += go2cpp::os::bridge_test::RunErrorBridgeTests().failures;
     std::printf("[os][场景19] A2 压测/随机/三场景/混合并发\n");
     g_failures += go2cpp_a2_os::RunA2OsStress();
+    g_failures += go2cpp_os_api_gap::RunApiGapTests();
+    std::printf("[os][场景20] shm P2 修复回归\n");
+    g_failures += go2cpp_os_shm_p2::RunShmP2Fixes();
 
     std::error_code cleanup_ec;
     std::filesystem::remove_all(kTmpDir, cleanup_ec);
