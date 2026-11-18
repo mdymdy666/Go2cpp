@@ -393,12 +393,17 @@ bool Scanner::ParseNumberSlow(Node& out, ErrorPtr& error) {
     }
     // 超出 int64：退化为 Decimal，保留全部十进制位。
     core::Decimal decimal;
-    if (core::StringToDecimal(text, decimal)) {
+    core::DecimalFailure decimal_failure = core::DecimalFailure::kNone;
+    if (core::Decimal::Parse(text, decimal, decimal_failure)) {
       out.kind = NodeKind::kDecimal;
       out.payload.decimal_index = m_doc->PushDecimal(std::move(decimal));
       return true;
     }
-    return FailAtOffset(JsonFailure::kInvalidNumber, start_offset, error);
+    // 语法已逐字节校验过：走到这里只剩「数量级超出 Decimal 上限」。
+    return FailAtOffset(decimal_failure == core::DecimalFailure::kOutOfRange
+                            ? JsonFailure::kNumberOutOfRange
+                            : JsonFailure::kInvalidNumber,
+                        start_offset, error);
   }
 
   const int total_exponent = exponent - fraction_digits;
@@ -423,12 +428,17 @@ bool Scanner::ParseNumberSlow(Node& out, ErrorPtr& error) {
   }
   // 超出 double：退化为 Decimal（如 1e400、1e-400）。
   core::Decimal decimal;
-  if (core::StringToDecimal(text, decimal)) {
+  core::DecimalFailure decimal_failure = core::DecimalFailure::kNone;
+  if (core::Decimal::Parse(text, decimal, decimal_failure)) {
     out.kind = NodeKind::kDecimal;
     out.payload.decimal_index = m_doc->PushDecimal(std::move(decimal));
     return true;
   }
-  return FailAtOffset(JsonFailure::kInvalidNumber, start_offset, error);
+  // double 与 Decimal 都装不下：与「语法非法」区分开（D5）。
+  return FailAtOffset(decimal_failure == core::DecimalFailure::kOutOfRange
+                          ? JsonFailure::kNumberOutOfRange
+                          : JsonFailure::kInvalidNumber,
+                      start_offset, error);
 }
 
 bool Scanner::ParseLiteral(std::string_view literal, Node& out, ErrorPtr& error) {

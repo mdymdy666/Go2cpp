@@ -2388,6 +2388,103 @@ bool BasicParser<Policy>::TryParseFlatObjectBody(Document& doc, detail::Scanner&
           return false;
         }
         break;
+      case '[': {
+        // 标量数组快路径（D3 收窄）：只接受「元素全是标量」的数组。
+        // 冒号后已 SkipWhitespace，scanner 指向 '['。
+        // 任何尾逗号 / 缺逗号 / 嵌套容器都 return false，由调用方
+        // doc.Clear() 后重建 Scanner，交给通用状态机给出唯一错误语义。
+        scanner.Advance();
+        const std::size_t element_scratch_begin = doc.ElementScratchSize();
+        std::uint32_t element_count = 0;
+        scanner.SkipWhitespace();
+        if (scanner.AtEnd()) {
+          return false;
+        }
+        if (scanner.Peek() == ']') {
+          scanner.Advance();
+        } else {
+          for (;;) {
+            scanner.SkipWhitespace();
+            if (scanner.AtEnd()) {
+              return false;
+            }
+            const char element_first = scanner.Peek();
+            if (element_first == '{' || element_first == '[') {
+              return false;  // 嵌套容器：回退通用状态机
+            }
+            // 元素节点在池搬迁后引用会失效，因此只记下标，解析时再用引用。
+            const std::uint32_t element_index = doc.NodeBegin();
+            detail::Node& element = doc.PushNodeSlotBare(detail::NodeKind::kNull);
+            switch (element_first) {
+              case '"': {
+                const std::size_t element_string_offset = kChecks ? scanner.Offset() : 0;
+                if (!scanner.ParseString(element.payload.text, error)) {
+                  return false;
+                }
+                if (!CheckStringToken<kChecks>(scanner, element_string_offset, error)) {
+                  return false;
+                }
+                element.kind = detail::NodeKind::kString;
+                break;
+              }
+              case 't':
+                if (!scanner.ParseLiteral("true", element, error)) {
+                  return false;
+                }
+                break;
+              case 'f':
+                if (!scanner.ParseLiteral("false", element, error)) {
+                  return false;
+                }
+                break;
+              case 'n':
+                if (!scanner.ParseLiteral("null", element, error)) {
+                  return false;
+                }
+                break;
+              default:
+                if (element_first == '-' ||
+                    (element_first >= '0' && element_first <= '9')) {
+                  const std::size_t element_number_offset = kChecks ? scanner.Offset() : 0;
+                  if (!scanner.ParseNumber(element, error)) {
+                    return false;
+                  }
+                  if (!CheckNumberToken<kChecks>(scanner, element_number_offset, error)) {
+                    return false;
+                  }
+                } else {
+                  return false;
+                }
+                break;
+            }
+            doc.PushElementScratch(element_index);
+            ++element_count;
+            scanner.SkipWhitespace();
+            if (scanner.AtEnd()) {
+              return false;
+            }
+            const char separator = scanner.Peek();
+            if (separator == ',') {
+              scanner.Advance();
+              scanner.SkipWhitespace();
+              if (scanner.AtEnd() || scanner.Peek() == ']') {
+                return false;  // 尾逗号：回退，由通用路径报 kTrailingComma
+              }
+              continue;
+            }
+            if (separator == ']') {
+              scanner.Advance();
+              break;
+            }
+            return false;  // 缺逗号：回退，由通用路径报 kUnexpectedChar
+          }
+        }
+        // 元素已由 CommitElements 搬到元素池尾部，span 与通用路径同语义。
+        const std::uint32_t element_begin = doc.CommitElements(element_scratch_begin);
+        doc.PatchSpan(value_index, element_begin, element_count);
+        doc.SetNodeKind(value_index, detail::NodeKind::kArray);
+        break;
+      }
       default:
         if (first == '-' || (first >= '0' && first <= '9')) {
           const std::size_t number_offset = kChecks ? scanner.Offset() : 0;

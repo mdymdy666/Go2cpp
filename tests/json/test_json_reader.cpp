@@ -58,13 +58,15 @@ void TestRowView() {
   CHECK(row[0] == "x");
 
   CHECK(row.At(0) == "x");
-  bool threw = false;
-  try {
-    (void)row.At(1);
-  } catch (const std::out_of_range&) {
-    threw = true;
-  }
-  CHECK(threw);
+  // D6: 越界返回空视图（不抛异常），用 Has() 区分「越界」与「合法空字段」。
+  CHECK(row.Has(0));
+  CHECK(!row.Has(1));
+  CHECK(row.At(1).empty());
+  row.Append("");
+  CHECK(row.Has(1));
+  CHECK(row.At(1).empty());
+  row.Clear();
+  row.Append("x");
 
   // N=1 边界：第 2 个字段切换堆。
   RowView<1> narrow;

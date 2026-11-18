@@ -11,7 +11,6 @@
  */
 
 #include <cstddef>
-#include <stdexcept>
 #include <string_view>
 
 #include "go2cpp/json/kstd/k_inline_vector.hpp"
@@ -37,10 +36,13 @@ class RowView {
   /// @brief 按下标取字段；越界未定义（与 vector 一致）。
   std::string_view operator[](std::size_t index) const noexcept { return m_fields[index]; }
 
-  /// @brief 按下标取字段；越界抛 `std::out_of_range`。
-  std::string_view At(std::size_t index) const {
-    if (index >= m_fields.size()) throw std::out_of_range("RowView::At");
-    return m_fields[index];
+  /// @brief 下标是否在范围内；需要区分「空字段」与「越界」时先调用本函数。
+  bool Has(std::size_t index) const noexcept { return index < m_fields.size(); }
+
+  /// @brief 按下标取字段；越界返回空视图（不抛异常、不终止进程）。
+  /// @note 合法的空字段与越界都返回空视图，两者用 `Has(index)` 区分。
+  std::string_view At(std::size_t index) const noexcept {
+    return index < m_fields.size() ? m_fields[index] : std::string_view{};
   }
 
   /// @brief 清空字段（不释放堆容量）。

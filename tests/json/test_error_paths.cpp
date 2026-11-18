@@ -229,6 +229,37 @@ void CheckEmptyArray() {
   }
   // Empty array followed by trailing comma is still rejected.
   CHECK_REJECT("{\"a\":[],}", JsonFailure::kTrailingComma, 8);
+
+  // D3: non-empty scalar arrays stay on the fast path (no fallback).
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[1,2,3],\"b\":4}", doc, error));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["a"].IsArray());
+    CHECK(doc.Root()["a"].Size() == 3);
+    CHECK(doc.Root()["a"].At(0).As<int>() == 1);
+    CHECK(doc.Root()["a"].At(2).As<int>() == 3);
+    CHECK(doc.Root()["b"].As<int>() == 4);
+    CHECK(doc.ValueCount() == 6);
+  }
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[true,null,-2.5]}", doc, error));
+    CHECK(doc.Root()["a"].Size() == 3);
+    CHECK(doc.Root()["a"].At(0).As<bool>());
+    CHECK(doc.Root()["a"].At(1).IsNull());
+    CHECK(doc.Root()["a"].At(2).As<double>() == -2.5);
+  }
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":1,\"b\":[],\"c\":[2]}", doc, error));
+    CHECK(doc.Root()["b"].Size() == 0);
+    CHECK(doc.Root()["c"].At(0).As<int>() == 2);
+    CHECK(doc.ValueCount() == 5);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +328,9 @@ void CheckNestedFallback() {
 void CheckNumberOverflow() {
   std::printf("[5] number overflow (fast-path companion)\n");
   // Huge exponent is rejected; a finite overflow degrades to Decimal, never inf.
-  CHECK_REJECT("1e999999999", JsonFailure::kInvalidNumber, 0);
+  // D5: 语法合法但 double/Decimal 都装不下 -> 独立的范围错误。
+  CHECK_REJECT("1e999999999", JsonFailure::kNumberOutOfRange, 0);
+  CHECK_REJECT("1e-999999999", JsonFailure::kNumberOutOfRange, 0);
   {
     Document doc;
     ErrorPtr error;

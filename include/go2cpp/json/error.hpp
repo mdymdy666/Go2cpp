@@ -39,6 +39,7 @@ enum class JsonFailure : std::uint8_t {
   kDuplicateKey,        ///< 对象内出现重复 key，且策略为 `DuplicateKeyPolicy::kError`。
   kStringTooLarge,      ///< 字符串/数字 token 超过 `ParserConfig::max_string_bytes`。
   kInvalidUtf8,         ///< 字符串内出现非法 UTF-8 序列（`validate_utf8=true` 时）。
+  kNumberOutOfRange,    ///< 数字语法合法，但超出 double 与 Decimal 的可表示范围。
 };
 
 /**
@@ -76,6 +77,8 @@ inline const char* JsonFailureName(JsonFailure failure) noexcept {
       return "string too large";
     case JsonFailure::kInvalidUtf8:
       return "invalid utf-8";
+    case JsonFailure::kNumberOutOfRange:
+      return "number out of range";
   }
   return "unknown";
 }

@@ -507,6 +507,11 @@ class Document {
     node.payload.span.count = count;
   }
 
+  /// @brief 按池下标回填节点种类（池搬迁后引用可能失效，快路径用索引回填）。
+  void SetNodeKind(std::uint32_t node_index, detail::NodeKind kind) noexcept {
+    m_nodes[node_index].kind = kind;
+  }
+
   /**
    * @brief 追加一条「坏值」错误（`kSkipValue` / `kCollect` 恢复路径专用）。
    * @param error [in] 错误对象；**所有权移交给本函数**，为 nullptr 时忽略。

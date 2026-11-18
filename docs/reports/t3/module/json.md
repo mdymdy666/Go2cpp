@@ -237,12 +237,39 @@ python3 scripts/scan_public_api.py --max 300                             # 2969 
 
 ### 8.2 判定与不修理由
 
-- **无 P0/P1**；P2 共 **2 项**（D1/D2，同一根因，应合并修）；P3 共 **5 项**（D3–D7）。均在只读范围，本轮**只记录不修**。
+- **无 P0/P1**；P2 共 **2 项**（D1/D2，同一根因，应合并修）；P3 共 **5 项**（D3–D7）。补审时均在只读范围；**大任务 4 收尾处置见 §8.5**（D5/D6 修、D3 部分修、D4/D7 不修）。
 - **设计取舍，不计缺陷**：
   1. 快路径失败后 `doc.Clear()` + `error.reset()` + 重建 `Scanner`（`parser.hpp:1755-1760`）是**有意**的——保证「快路径失败不改变对外错误语义」（同一输入由通用状态机给出唯一错误位置），代价是 D3 的双扫；不能简单去掉 `Clear`，否则残留节点会污染 `Document`。
   2. `1e400`/`1e-400` 退化为 Decimal 是已发布契约（`docs/json-number-contract.md`），不是缺陷——D5 只针对**错误码语义**，不要求改退化策略。
   3. 深度超限在恢复路径**不可恢复**（`parser.hpp:2030-2036` 直接 `scanner.Fail`，不走 `EXTNED_JSON_FAIL`）是有意防线，非缺陷。
 - **建议优先级**：D1+D2（恢复模式可用性）→ D3（快路径双扫，重做快路径时一并解决）→ D5/D6（错误码/异常契约）→ D4/D7。
+
+- **大任务 4 收尾处置**：D5/D6 已修、D3 部分修（标量数组快路径）、D4/D7 不修，逐条见 §8.5。
+
+---
+
+### 8.5 P2/P3 处置结论表（大任务 4 收尾，HEAD `0f77fb1`）
+
+> **基线**：`feat/isolated` @ `0f77fb1`；独立构建 `.build-t4-jsonp23`（Release, `GO2CPP_BUILD_TESTS=ON`）。
+> **判定口径**：**修** = 代码已改 + 测试锁定 + 变异红/还原绿；**不修** = 写明理由与替代证据。
+> **验收**：`ctest --test-dir .build-t4-jsonp23 -R json --output-on-failure` → **20/20 全过**；
+> `go2cpp_json_test_error_paths` **236 checks / 0 failures**（原 215 checks 的尾逗号/缺逗号/空数组/嵌套回退四类全保留并通过）。
+
+| # | P | 结论 | 改动（file:line，当前 HEAD） | 测试证据 | 变异（红 → 绿） |
+|---|---|---|---|---|---|
+| D3 | P3 | **部分修** | `parser.hpp:2449-2546` 快路径新增 `case '['`「标量数组」分支：元素走 `ParseString/ParseLiteral/ParseNumber`，`CommitElements` 提交 span；嵌套 `[`/`{`、尾逗号、缺逗号一律 `return false` 回退。`document.hpp:509-512` 新增 `SetNodeKind`（池搬迁后按索引回填 kind） | `{"a":[1,2,3],"b":4}`、`{"a":[true,null,-2.5]}`、`{"a":1,"b":[],"c":[2]}` 三组正向用例（快路径命中）；`{"a":[1,]}`/`{"a":[1 2]}`/`{"a":[]}`/`{"a":[[1]]}`/`{"a":1,"b":[2,]}` 原样通过 | 删 `++element_count` → **7 failures / 236**（Size 变 0，证明非空标量数组确实由快路径处理）；还原 → **236 全过**。再把尾逗号 `return false` 改成接受 → **9 failures / 230**；还原 → 全过 |
+| D4 | P3 | **不修** | — | 非默认 `duplicate_key` 策略仍整体绕过快路径（`parser.hpp:1871-1874`）；kLast/kError 语义由通用状态机保证，现有测试全过 | —（理由见下） |
+| D5 | P3 | **修** | `error.hpp:42` 新增 `JsonFailure::kNumberOutOfRange` + `JsonFailureName` 分支（`:80-81`）；`parser.cpp:397-408`（整数退化）与 `:432-443`（double 退化）改用 `core::Decimal::Parse(text, out, failure)`，`kOutOfRange` → `kNumberOutOfRange`，其余仍 `kInvalidNumber` | `1e999999999` / `1e-999999999` → `kNumberOutOfRange@0`；语法错误 `01`→`kInvalidNumber@1`、`[1.]`→`kInvalidNumber@3`（`test_json_parser.cpp:449,452` 原样通过） | 两处三元改回 `kInvalidNumber` → **2 failures / 236**；还原 → 全过 |
+| D6 | P3 | **修** | `row_view.hpp:40-47`：`At` 改 `noexcept` 越界返回空视图、新增 `Has(index)`；删除 `<stdexcept>`（全库 `throw` 归零） | `test_json_reader.cpp:60-68`：`Has(0)/!Has(1)/At(1).empty()`，空字段与越界由 `Has` 区分 | `At` 越界返回 `"x"` → **1 failure**（`row.At(1).empty()`）；还原 → `ALL TESTS PASSED` |
+| D7 | P3 | **不修** | — | —（理由见下） | — |
+
+**D3 剩余范围（有意保留）**：容器值（`{...}` 或数组内再嵌 `[`/`{`）仍回退重扫。保留原因：失败回退是「唯一错误语义」的保证（`doc.Clear()` + 重建 Scanner），且尾逗号/缺逗号必须由通用状态机给出准确 offset（`test_error_paths` 的硬约束）。本次把「标量数组」从回退面移出，覆盖 `json-vs-simdjson.md` §6.2 中「small 含数组」的主要形态；嵌套容器回退属 §8.2 设计取舍 1 的既有权衡。
+
+**D4 不修理由**：修法只有两条，代价都超过收益——① 快路径内每成员查重需哈希表（每次解析一次分配，纯标量小对象 45 ns 级会被吞掉）；② 线性扫描是 O(m²)。而当前「非默认策略整体绕过快路径」**语义零风险**（D4 自述「仅性能、语义正确」），且 `kLast` 覆盖写/`kError` 报 `kDuplicateKey` 已有通用状态机测试覆盖。保留现状并在 `parser.hpp:1871-1874` 注释写明。
+
+**D7 不修理由**：索引回绕需 >2^31 节点（节点池约 64 GB、输入 >8 GB），默认 `max_input_bytes=0` 也不拦，属理论不可达；修法要么改 `PushNode*` 族返回失败（破坏返回引用的热路径 API、每节点加分支），要么在入口按 `input.size()` 预检（只能拦 >2 GB 输入，50 分钟内无法构造可测用例）。结论：留作后续「引入 `ParserConfig::max_nodes`」时与容量策略一并做，不在本轮用未测试代码关闭该项。
+
+**结论**：P3 共 5 项 → **修 2（D5/D6）、部分修 1（D3，含数组快路径重做）、不修 2（D4/D7，理由如上）**；全部改动未 commit（按任务约束）。
 
 ---
 
