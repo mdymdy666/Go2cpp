@@ -666,7 +666,8 @@ bool ParseLevel(std::string_view text, Level* level) noexcept {
 
 bool MinimumLevelFilter::Accept(const LogRecord& record) const {
     const auto minimum = m_level.load(std::memory_order_acquire);
-    return record.level >= minimum && minimum != Level::Off;
+    return minimum != Level::Off && record.level != Level::Off &&
+           record.level >= minimum;
 }
 
 PatternFormatter::PatternFormatter(std::string pattern) : m_pattern(std::move(pattern)) {
@@ -1110,7 +1111,7 @@ void Logger::SetLevel(Level level) noexcept {
 Level Logger::level() const noexcept { return m_level.load(std::memory_order_acquire); }
 bool Logger::ShouldLog(Level value) const noexcept {
     const auto minimum = m_level.load(std::memory_order_relaxed);
-    return value >= minimum && minimum != Level::Off;
+    return minimum != Level::Off && value != Level::Off && value >= minimum;
 }
 void PublishLoggerWorkers(
     std::vector<LogItemWorker::ptr>* workers,
@@ -1383,6 +1384,15 @@ LogRecord MakePlaceholderRecord() {
     return record;
 }
 
+/// 保证单条格式化文本以换行结尾（D-07：绕过/立即/缓冲三条路径一致）。
+std::string NormalizedLine(std::string_view formatted) {
+    std::string line(formatted);
+    if (line.empty() || line.back() != '\n') {
+        line.push_back('\n');
+    }
+    return line;
+}
+
 }  // namespace
 
 BufferedSink::BufferedSink(LogSink::ptr inner, Config config)
@@ -1463,7 +1473,7 @@ void BufferedSink::Write(const LogRecord& record, std::string_view formatted) {
             FlushBatch(std::move(pending), MakePlaceholderRecord());
         }
         std::lock_guard<std::mutex> io_lock(m_io_mutex);
-        m_inner->Write(record, formatted);
+        m_inner->Write(record, NormalizedLine(formatted));
         m_inner->Flush();
         m_flush_count.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -1481,7 +1491,7 @@ void BufferedSink::Write(const LogRecord& record, std::string_view formatted) {
             FlushBatch(std::move(pending), MakePlaceholderRecord());
         }
         std::lock_guard<std::mutex> io_lock(m_io_mutex);
-        m_inner->Write(record, formatted);
+        m_inner->Write(record, NormalizedLine(formatted));
         m_inner->Flush();
         m_flush_count.fetch_add(1, std::memory_order_relaxed);
         return;

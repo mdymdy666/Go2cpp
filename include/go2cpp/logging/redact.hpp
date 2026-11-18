@@ -119,7 +119,7 @@ class Redactable {
     };
 
     /// @brief 构造空值（`key_id=empty` / `tok_empty`）。
-    Redactable() = default;
+    Redactable() : Redactable("", Kind::kKey) {}
 
     /**
      * @brief 包装一个敏感值。

@@ -489,6 +489,39 @@ python3 scripts/scan_public_api.py --max 400
 D-04 热更新 fd 泄漏），P2 × 9，P3 × 4。四类重点各有命中：Sink 生命周期/线程安全 = D-02/D-03/D-04/D-13，
 轮转边界 = D-01/D-05/D-09/D-11/D-12，缓冲刷盘 = D-07/D-10，格式化截断 = D-08（+D-06 脱敏空值）。
 `src` 只读，本轮**未修**；建议排期顺序 D-01 → D-02 → D-03 → D-04 → D-05/D-06。
+原始清单的逐条处置见 §8.1（大任务 4 收尾）。
+
+### 8.1 处置结论表（大任务 4 收尾）
+
+> **基线**：真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`；本轮开始 `c1d56d2`，验证时 HEAD `7a71ee6`（他人 network 提交，logging 零命中）；
+> P1×4 已由 `2016bcc` 修复。本轮可改 `src/logging`、`include/go2cpp/logging`、
+> `tests/logging`、本报告；**未 commit**。构建 `.build-t4-logp23`
+> （`-DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> **验收**：`ctest --test-dir .build-t4-logp23 -R log --output-on-failure` → **6/6 通过**。
+
+| 编号 | 原级别 | 决定 | 证据 / 理由 |
+|---|---|---|---|
+| D-05 | P2 | **修** | `rotate.hpp` 归档序号 `%05llu`→`%010llu`（固定 10 位）；`test_log_rotate.cpp ScenarioArchiveSequenceWidth` 断言归档名末 10 位全数字。**变异**：还原 `%05llu` → `sequence.find_first_not_of("0123456789")` 失败、exit=1；还原后绿。 |
+| D-06 | P2 | **修** | `redact.hpp` 默认构造委托 `Redactable("", Kind::kKey)`；新增 `TestRedactableDefault`，并把 `TestRedact` 中两处「空串」旧断言改为 `key_id=empty`。**变异**：还原 `= default` → 4 条断言红（含 `copied.value().redacted()=="key_id=empty"`）；还原后绿。 |
+| D-07 | P2 | **修** | `log.cpp` 新增 `NormalizedLine()`，缓冲/绕过/立即三条路径统一补 `\n`；`TestBufferedSinkNewlineNormalization` 用 `MemorySink` 断言 `BIG!\n` / `NOW\n`。**变异**：两处改回裸 `formatted` → 2 条红；还原后绿。 |
+| D-08 | P2 | **不修** | 触发需让 `Grow()` 分配失败（OOM），`LogStream` 无分配失败注入点；在热路径加 `m_overflowed` + 截断后缀属结构性改动。**影响**：OOM 时提交半条消息且无标记，事后无法区分业务截断与日志截断。**建议**：下轮加溢出状态位与 `truncated` 计数，用故障注入 allocator 测。 |
+| D-09 | P2 | **不修** | `fsync` 失败需 EIO/ENOSPC 或平台 mock；`SyncFile` 无注入点，POSIX/Windows 双实现替换成本高且测试不可复现。**影响**：归档可能只到页缓存，`flush_errors()==0` 造成健康误判（数据已写入文件，不丢内容）。**建议**：检查返回值→`m_flush_errors++`+`SetErrorLocked`，单测用 `#ifdef` 失败钩子。 |
+| D-10 | P2 | **不修** | 同 D-09：`fclose` 失败需故障注入；`fflush` 预检只能覆盖部分场景。**影响**：正常退出时最后一段日志可能静默丢失、`unflushed_bytes()==0`。**建议**：`fclose` 返回值计入 `m_flush_errors`，`Close()` 前 `fflush` 把 `FILE` 缓冲字节计入 `unflushed_bytes`。 |
+| D-11 | P2 | **修** | `rotate.hpp` 新增 `rotate_detail::IsArchiveName()`，`PruneArchives` 只接受 `<log>.<YYYYMMDD>-<HHMMSS>-<5+位序号>[.gz]`；`ScenarioPruneIgnoresForeignFiles` 造 `keep.log.keep`/`keep.log.2026-notes`，`max_files=0` 下断言两者保留且只剩 2 个运维文件。**变异**：还原前缀匹配（`if (false)`）→ keep 存在性断言红；还原后绿。 |
+| D-12 | P2 | **不修** | 需 `open(O_CREAT\|O_EXCL\|O_NOFOLLOW)`/Windows `CREATE_NEW` 平台分支 + 并发/符号链接复现；仅改 tmp 名不能消除竞态。**影响**：并发压缩可损坏 `.gz`，预置符号链接可截断任意可写文件。**建议**：tmp 名加 pid+序号，`O_EXCL\|O_NOFOLLOW` 打开，失败 `compress_errors++` 并保留原文件。 |
+| D-13 | P2 | **已修（本轮复核）** | `2016bcc` 随 D-03 同根修复：`FileSink::Write` 入口 100 ms 限频重开，`write_errors()`/`last_error()` 可观测；`TestRotationReopenRecovery` 断言 `write_errors()>0`、`last_error()` 非空、障碍移除后恢复写入。本轮 `go2cpp_log_api_test` 通过。 |
+| D-14 | P3 | **修** | `log.cpp` 的 `Logger::ShouldLog` 与 `MinimumLevelFilter::Accept` 均排除 `Level::Off`；`TestOffLevelFiltering` 断言 `Trace` 下限时 `Off` 不通过、`Trace` 通过。**变异**：去掉两处 `!= Level::Off` → 2 条红；还原后绿。 |
+| D-15 | P3 | **修（文档）** | 以现有实现（空文件也生成空归档并返回 true）为准修正 `RotateNow()` 的 `@return`，并注明「空文件不是失败，调用方不应重试」。行为未变，**无变异**；既有轮转场景继续钉住 true。 |
+| D-16 | P3 | **修（文档）** | `log.hpp` 的 `LogSink::WriteRaw` 不变量补一句：返回 false 必须保证**一个字节都未写**，否则缓冲层整批重写会产生重复日志。无代码变更，**无变异**。 |
+| D-17 | P3 | **不修** | 建议的落点是 `docs/modules/logging.md`，不在本轮文件所有权（仅 `src/logging`、`include/go2cpp/logging`、`tests/logging`、本报告），不得越权修改。**影响**：动态 logger 名仍可造成 fd/内存无界增长；**建议**：由文档 owner 在 §3.2 写明「logger 名必须是有限静态集合」，或后续加注册上限/LRU（API 行为变更，单独排期）。 |
+
+**处置统计**：代码修复 **5** 条（D-05/D-06/D-07/D-11/D-14，均测试+变异红/还原绿），
+文档修复 **2** 条（D-15/D-16），复核确认已修 **1** 条（D-13），明确不修 **5** 条
+（D-08/D-09/D-10/D-12/D-17，均给出影响评估与建议）。
+
+**变异记录（M1–M5）**：M1 D-06（api test，4 红）→ M2 D-14（api test，2 红）→
+M3 D-07（api test，2 红）→ M4 D-05（rotate test，1 红）→ M5 D-11（rotate test，
+keep 两项 + 既有场景连带红）；每次还原后重编并全绿，最终 `ctest -R log` 6/6 通过。
 
 ## 9. public API 100% 覆盖矩阵
 

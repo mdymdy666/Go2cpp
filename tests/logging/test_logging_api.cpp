@@ -44,6 +44,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -475,10 +476,8 @@ void TestRedact() {
     CHECK(empty.empty());
     CHECK(empty.secret().empty());
     CHECK(empty.kind() == Redactable::Kind::kKey);
-    // Defect D-06 (see docs/reports/t3/module/logging.md): the default
-    // constructor leaves m_redacted empty although the header promises
-    // kEmptyKeyId. Pin current behavior so the matrix stays green.
-    CHECK(empty.redacted().empty());
+    // D-06 fixed: the default constructor now uses the documented placeholder.
+    CHECK(empty.redacted() == "key_id=empty");
 
     Redactable token(std::string("abc"), Redactable::Kind::kToken);
     CHECK(!token.empty());
@@ -493,7 +492,7 @@ void TestRedact() {
     CHECK(field.ToString().size() == std::string("api_key=key_id=").size() + 8);
 
     RedactedField copied(std::string("f"), empty);
-    CHECK(copied.value().redacted().empty());
+    CHECK(copied.value().redacted() == "key_id=empty");
 }
 
 }  // namespace
@@ -623,6 +622,69 @@ void TestRotationReopenRecovery(const fs::path& dir) {
 }
 
 /**
+ * @brief D-06: default-constructed Redactable uses the documented placeholder.
+ *        Mutation: `Redactable() = default;` -> empty redacted string -> red.
+ */
+void TestRedactableDefault() {
+    using namespace go2cpp::log;
+    const Redactable empty;
+    CHECK(empty.empty());
+    CHECK(empty.kind() == Redactable::Kind::kKey);
+    CHECK(empty.redacted() == "key_id=empty");
+    std::ostringstream out;
+    out << empty;
+    CHECK(out.str() == "key_id=empty");
+    const Redactable token("", Redactable::Kind::kToken);
+    CHECK(token.redacted() == "tok_empty");
+}
+
+/**
+ * @brief D-14: Level::Off never passes a filter, even at minimum Trace.
+ *        Mutation: drop the `!= Level::Off` term -> red.
+ */
+void TestOffLevelFiltering() {
+    using namespace go2cpp::log;
+    Logger logger("off-filter");
+    logger.SetLevel(Level::Trace);
+    CHECK(!logger.ShouldLog(Level::Off));
+    CHECK(logger.ShouldLog(Level::Trace));
+    MinimumLevelFilter filter(Level::Trace);
+    LogRecord record;
+    record.level = Level::Off;
+    CHECK(!filter.Accept(record));
+    record.level = Level::Trace;
+    CHECK(filter.Accept(record));
+}
+
+/**
+ * @brief D-07: bypass/immediate paths append the same trailing newline as
+ *        the buffered path. Mutation: write `formatted` raw -> red.
+ */
+void TestBufferedSinkNewlineNormalization() {
+    using namespace go2cpp::log;
+    auto memory = std::make_shared<MemorySink>();
+    BufferedSink::Config config;
+    config.policy = BufferedSink::FlushPolicy::kBySize;
+    config.bypass_threshold = 4;
+    BufferedSink bypass(memory, config);
+    LogRecord record;
+    record.level = Level::Info;
+    bypass.Write(record, "BIG!");
+    auto lines = memory->Snapshot();
+    CHECK(lines.size() == 1);
+    CHECK(!lines.empty() && lines.back() == "BIG!\n");
+
+    memory->Clear();
+    BufferedSink::Config immediate_config;
+    immediate_config.policy = BufferedSink::FlushPolicy::kImmediate;
+    BufferedSink immediate(memory, immediate_config);
+    immediate.Write(record, "NOW");
+    lines = memory->Snapshot();
+    CHECK(lines.size() == 1);
+    CHECK(!lines.empty() && lines.back() == "NOW\n");
+}
+
+/**
  * @brief D-04: repeated Configure on the same path must not leak descriptors.
  *
  * Each Configure used to build a fresh FileSink per logger (new open(2)). The
@@ -668,6 +730,9 @@ int main() {
     TestStreamAndLine(dir);
     TestRotating(dir);
     TestRedact();
+    TestRedactableDefault();
+    TestOffLevelFiltering();
+    TestBufferedSinkNewlineNormalization();
     TestConfigureFdReuse(dir);
 
     fs::remove_all(dir, error);

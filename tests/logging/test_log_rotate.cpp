@@ -723,12 +723,93 @@ void ScenarioRenameNoReplace() {
     CHECK(!std::filesystem::exists(source, exists_error));
 }
 
+/**
+ * @brief D-05: archive sequence is zero-padded to a fixed 10 digits.
+ *        Mutation: back to "%05llu" -> the last-10-digit check is red.
+ */
+void ScenarioArchiveSequenceWidth() {
+    go2cpp_test::TempDir temp("archive-width");
+    if (SkipIfNoTempDir(temp, "archive width")) {
+        return;
+    }
+    RotationOptions options;
+    options.compress = false;
+    options.max_bytes = 0;
+    options.max_files = 5;
+    RotatingLogFile file(temp.file("width.log"), options);
+    file.Write("first\n");
+    CHECK(file.RotateNow());
+    file.Close();
+    bool found = false;
+    std::error_code error;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(temp.path(), error)) {
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("width.log.", 0) != 0) {
+            continue;
+        }
+        found = true;
+        const std::string suffix = name.substr(std::strlen("width.log."));
+        CHECK(suffix.size() >= 21);
+        const std::string sequence = suffix.substr(suffix.size() - 10);
+        CHECK(sequence.find_first_not_of("0123456789") == std::string::npos);
+    }
+    CHECK(found);
+}
+
+/**
+ * @brief D-11: pruning never deletes non-archive files sharing the prefix.
+ *        Mutation: revert to prefix matching -> keep checks turn red.
+ */
+void ScenarioPruneIgnoresForeignFiles() {
+    go2cpp_test::TempDir temp("prune-foreign");
+    if (SkipIfNoTempDir(temp, "prune foreign files")) {
+        return;
+    }
+    RotationOptions options;
+    options.compress = false;
+    options.max_bytes = 0;
+    options.max_files = 0;
+    RotatingLogFile file(temp.file("keep.log"), options);
+    const std::string keep_one = temp.file("keep.log.keep");
+    const std::string keep_two = temp.file("keep.log.2026-notes");
+    {
+        std::ofstream out(keep_one, std::ios::binary);
+        out << "keep";
+    }
+    {
+        std::ofstream out(keep_two, std::ios::binary);
+        out << "notes";
+    }
+    file.Write("rotate-me\n");
+    CHECK(file.RotateNow());
+    file.Close();
+    std::error_code error;
+    CHECK(std::filesystem::exists(keep_one, error));
+    CHECK(std::filesystem::exists(keep_two, error));
+    // max_files=0：合法归档必须被清掉，目录里只剩两个运维文件
+    // （当前日志文件 keep.log 本身不算归档，跳过它）。
+    std::size_t other_files = 0;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(temp.path(), error)) {
+        if (entry.path().filename().string() == "keep.log") {
+            continue;
+        }
+        if (entry.is_regular_file(error) && !error) {
+            ++other_files;
+        }
+    }
+    CHECK(other_files == 2);
+}
+
 int main() {
     const auto start = Clock::now();
     ScenarioSizeAndGzip();
     ScenarioDailyRotation();
     ScenarioRetention();
     ScenarioRenameNoReplace();
+    ScenarioArchiveSequenceWidth();
+    ScenarioPruneIgnoresForeignFiles();
     ScenarioSinkWithoutCompression();
     ScenarioConcurrentWrites();
     ScenarioFailureRecovery();

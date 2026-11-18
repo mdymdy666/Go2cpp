@@ -423,6 +423,8 @@ private:
  * - 基类**不承诺线程安全**：是否需要内部锁由实现决定；`BufferedSink` 用
  *   `m_io_mutex` 串行化对同一 Sink 的调用；
  * - `WriteRaw` 默认返回 false，表示不支持批量，缓冲层会退化为逐条 `Write`；
+ *   返回 false 必须保证**一个字节都未写**：缓冲层会整批重写，部分写入会
+ *   产生重复日志（D-16）；
  * - `Flush`/`Reopen` 默认无操作/成功，简单 Sink 无需覆写。
  */
 class LogSink {

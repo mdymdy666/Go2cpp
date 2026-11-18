@@ -274,6 +274,44 @@ inline bool SyncFile(std::FILE* file) noexcept {
 #endif
 }
 
+/**
+ * @brief 判断文件名是否是本日志文件的可解析归档名（D-11）。
+ *
+ * @details 合法格式：`<log_name>.<YYYYMMDD>-<HHMMSS>-<至少 5 位序号>[.gz]`。
+ *   保留策略只认这种名字，避免把同目录的 `app.log.keep`、`app.log.notes`
+ *   等运维文件当成归档计数并删除。
+ *
+ * @param name 目录项文件名。
+ * @param log_name 当前日志文件名（不含目录）。
+ * @return 可解析的归档名返回 true。
+ */
+inline bool IsArchiveName(std::string_view name, std::string_view log_name) {
+    if (name.size() <= log_name.size() + 1 ||
+        name.substr(0, log_name.size()) != log_name ||
+        name[log_name.size()] != '.') {
+        return false;
+    }
+    std::string_view rest = name.substr(log_name.size() + 1);
+    if (rest.size() >= 3 && rest.substr(rest.size() - 3) == ".gz") {
+        rest.remove_suffix(3);
+    }
+    const auto all_digits = [](std::string_view text) {
+        if (text.empty()) {
+            return false;
+        }
+        for (char c : text) {
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    };
+    // 8 位日期 + '-' + 6 位时间 + '-' + 至少 5 位序号 = 最少 21 字符。
+    return rest.size() >= 21 && all_digits(rest.substr(0, 8)) &&
+           rest[8] == '-' && all_digits(rest.substr(9, 6)) &&
+           rest[15] == '-' && all_digits(rest.substr(16));
+}
+
 }  // namespace rotate_detail
 
 /**
@@ -353,8 +391,10 @@ public:
 
     /**
      * @brief 立即执行一次轮转（手动触发，例如收到 `SIGHUP`）。
-     * @return 轮转成功返回 true；文件为空或 rename/打开失败返回 false。
-     * @note 当前文件为空时也会生成一个空归档，便于外部工具确认轮转发生过。
+     * @return 轮转成功（含当前文件为空、生成空归档）返回 true；已关闭或
+     *         rename/打开新文件失败返回 false。
+     * @note 当前文件为空时也会生成一个空归档，便于外部工具确认轮转发生过；
+     *       调用方不应把「空文件」当成失败来重试（D-15）。
      */
     bool RotateNow();
 
@@ -695,10 +735,11 @@ inline std::string RotatingLogFile::NextArchivePathLocked(
         (void)std::snprintf(stamp, sizeof(stamp), "%lld",
                             static_cast<long long>(seconds));
     }
-    // 同秒内可能轮转多次；序号固定 5 位保证字典序与轮转顺序一致。
+    // 同秒内可能轮转多次；序号固定 10 位零填充保证字典序与轮转顺序一致。
+    // 5 位宽度在轮转 10 万次后溢出会让字典序失真、删掉最新归档（D-05）。
     for (int attempt = 0; attempt < 1000; ++attempt) {
         char sequence[16] = {0};
-        (void)std::snprintf(sequence, sizeof(sequence), "%05llu",
+        (void)std::snprintf(sequence, sizeof(sequence), "%010llu",
                             static_cast<unsigned long long>(m_archive_seq++));
         std::string candidate =
             m_path + "." + stamp + "-" + std::string(sequence);
@@ -1022,16 +1063,15 @@ inline void RotatingLogFile::PruneArchives() {
     const std::filesystem::path parent = path.parent_path().empty()
                                              ? std::filesystem::path(".")
                                              : path.parent_path();
-    const std::string prefix = path.filename().string() + ".";
+    const std::string log_name = path.filename().string();
     std::vector<std::filesystem::path> archives;
     for (std::filesystem::directory_iterator it(parent, error), end;
          !error && it != end; it.increment(error)) {
         const std::string name = it->path().filename().string();
-        if (name.rfind(prefix, 0) != 0) {
-            continue;
-        }
-        // `.gz.tmp` 是压缩中间态，不能按归档计数或删除。
-        if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".tmp") == 0) {
+        // D-11: 只收「<日志名>.<YYYYMMDD-HHMMSS>-<序号>[.gz]」这种可解析的
+        // 归档名；`foo.log.keep` 之类的运维文件不计数、不删除（`.gz.tmp`
+        // 也不是合法归档名，同样被拒绝）。
+        if (!rotate_detail::IsArchiveName(name, log_name)) {
             continue;
         }
         const bool compressed = name.size() >= 3 &&
