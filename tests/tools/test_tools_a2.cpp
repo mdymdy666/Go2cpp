@@ -1309,6 +1309,145 @@ void RunApiGap() {
     }
 }
 
+/// 统计 `WriteTo` 是否调用目标、写入了多少字节。
+class WriteCountSink final : public go2cpp::streams::Writer {
+public:
+    go2cpp::streams::WriteResult Write(const char* data, std::size_t size) override {
+        (void)data;
+        ++calls;
+        total += size;
+        return go2cpp::streams::WriteResult{size, {}};
+    }
+    int calls{0};
+    std::size_t total{0};
+};
+
+/// 项 5b：`bytes::Buffer`/`bytes::Reader` 越界定位安全（P1 D1 回归）。
+/**
+ * @brief 覆盖 D1：`Seek` 越过末尾后 `Read`/`Next`/`WriteTo`/`Len`/访问器不得越界。
+ *
+ * 契约（与 Go 的 seek-past-end 对齐）：`Seek` 允许 `target > size()`，但所有读路径
+ * 必须按「未读 0 字节」处理——不得让 `size - offset` 下溢后 `memcpy` 越界读。
+ *
+ * ## 步骤
+ * step1. 越尾 + `Read`：断言返回 0/EOF，且不写调用方缓冲；回到开头仍能读全；
+ * step2. 越尾 + `Next`/`WriteTo`/`Len`/`String`/`Bytes_`/`ReadBytes`：断言 0 字节且不抛异常；
+ * step3. `Seek` 错误路径：负位置、非法 whence、`int64` 加法溢出（失败时游标不变）；
+ * step4. `Reader` 同契约（越尾后 `Len()==0`、`Read` EOF、`Seek` 溢出报错）。
+ */
+void RunBufferBounds() {
+    using go2cpp::bytes::Buffer;
+    using go2cpp::bytes::Reader;
+    using go2cpp::Is;
+    using go2cpp::streams::kSeekCurrent;
+    using go2cpp::streams::kSeekEnd;
+    using go2cpp::streams::kSeekStart;
+    using go2cpp::streams::IoEof;
+
+    ToolsLog("---- 项 5b：bytes::Buffer/Reader 越界定位安全（P1 D1） ----");
+
+    // 场景 1：Seek 越过末尾后 Read（原缺陷：size_t 下溢 → memcpy(out, data+10, 5)）
+    {
+        Buffer b("abc");
+        const auto seek = b.Seek(10, kSeekStart);
+        GO2CPP_CHECK(seek.ok() && seek.offset == 10);
+        GO2CPP_CHECK(b.Len() == 0);  // 不得下溢成 2^64-7
+        char out[5];
+        std::memset(out, 'Z', sizeof(out));
+        const auto read = b.Read(out, sizeof(out));
+        GO2CPP_CHECK(read.count == 0);
+        GO2CPP_CHECK(read.error != nullptr && Is(read.error, IoEof()));
+        GO2CPP_CHECK(out[0] == 'Z' && out[4] == 'Z');  // 不得写调用方缓冲
+        // 越尾定位不破坏内容：回到开头仍能读全
+        GO2CPP_CHECK(b.Seek(0, kSeekStart).ok());
+        char again[3];
+        const auto reread = b.Read(again, sizeof(again));
+        GO2CPP_CHECK(reread.ok() && reread.count == 3);
+        GO2CPP_CHECK(std::memcmp(again, "abc", 3) == 0);
+    }
+
+    // 场景 2：Next 越界（原缺陷：substr(pos > size) 抛异常 / available 下溢）
+    {
+        Buffer b("abc");
+        GO2CPP_CHECK(b.Seek(10, kSeekStart).ok());
+        GO2CPP_CHECK(b.Next(4).empty());
+        GO2CPP_CHECK(b.Len() == 0 && b.Raw().empty());
+        char one = 'Q';
+        const auto eof = b.Read(&one, 1);
+        GO2CPP_CHECK(eof.count == 0 && eof.error != nullptr && Is(eof.error, IoEof()));
+        GO2CPP_CHECK(one == 'Q');
+        // 正常路径不回归：n > available 时取剩余并清空
+        Buffer normal("abc");
+        GO2CPP_CHECK(normal.Next(10) == "abc");
+        GO2CPP_CHECK(normal.Len() == 0 && normal.Raw().empty());
+    }
+
+    // 场景 3：WriteTo 越界不得调用目标、不得推进游标
+    {
+        Buffer b("abc");
+        GO2CPP_CHECK(b.Seek(10, kSeekStart).ok());
+        WriteCountSink sink;
+        const auto written = b.WriteTo(sink);
+        GO2CPP_CHECK(written.ok() && written.count == 0);
+        GO2CPP_CHECK(sink.calls == 0 && sink.total == 0);
+        GO2CPP_CHECK(b.Len() == 0);
+    }
+
+    // 场景 4：Seek 边界与错误路径
+    {
+        Buffer b("abc");
+        const auto end = b.Seek(0, kSeekEnd);
+        GO2CPP_CHECK(end.ok() && end.offset == 3);
+        const auto past = b.Seek(5, kSeekEnd);
+        GO2CPP_CHECK(past.ok() && past.offset == 8);  // 超尾仍允许（Go 兼容）
+        GO2CPP_CHECK(!b.Seek(-100, kSeekEnd).ok());   // 目标为负
+        GO2CPP_CHECK(!b.Seek(0, 99).ok());            // 非法 whence
+        // 失败时游标不变：先定位到 2（Len=1），再触发负位置错误
+        GO2CPP_CHECK(b.Seek(2, kSeekStart).ok());
+        GO2CPP_CHECK(!b.Seek(-10, kSeekCurrent).ok());
+        GO2CPP_CHECK(b.Len() == 1);
+        // int64 加法溢出必须报错（有符号溢出是 UB）
+        const std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        const std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        GO2CPP_CHECK(b.Seek(kMax, kSeekStart).ok());
+        GO2CPP_CHECK(!b.Seek(1, kSeekCurrent).ok());
+        GO2CPP_CHECK(!b.Seek(kMin, kSeekStart).ok());  // 负位置
+        GO2CPP_CHECK(b.Len() == 0);
+    }
+
+    // 场景 5：Reader 越尾（Len 下溢回归）+ Seek 溢出
+    {
+        Reader r("abc");
+        const auto rseek = r.Seek(10, kSeekStart);
+        GO2CPP_CHECK(rseek.ok() && rseek.offset == 10);
+        GO2CPP_CHECK(r.Len() == 0);
+        char buf[4];
+        std::memset(buf, 'Z', sizeof(buf));
+        const auto rread = r.Read(buf, sizeof(buf));
+        GO2CPP_CHECK(rread.count == 0 && rread.error != nullptr && Is(rread.error, IoEof()));
+        GO2CPP_CHECK(buf[0] == 'Z');
+        GO2CPP_CHECK(r.Seek(0, kSeekStart).ok() && r.Len() == 3);
+        const auto cur = r.Seek(1, kSeekCurrent);
+        GO2CPP_CHECK(cur.ok() && cur.offset == 1);
+        const std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        GO2CPP_CHECK(!r.Seek(kMax, kSeekCurrent).ok());  // 1 + INT64_MAX 溢出
+        GO2CPP_CHECK(!r.Seek(-5, kSeekCurrent).ok());    // 负位置
+        GO2CPP_CHECK(r.Len() == 2);                      // 两次失败都不改游标
+    }
+
+    // 场景 6：越尾后的访问器不抛异常（String/Bytes_/ReadBytes）
+    {
+        Buffer b("a\nb");
+        GO2CPP_CHECK(b.Seek(99, kSeekStart).ok());
+        GO2CPP_CHECK(b.String().empty());
+        GO2CPP_CHECK(b.Bytes_().empty());
+        const auto part = b.ReadBytes('\n');
+        GO2CPP_CHECK(part.first.empty());
+        GO2CPP_CHECK(part.second != nullptr && Is(part.second, IoEof()));
+        GO2CPP_CHECK(b.Len() == 0);
+    }
+}
+
 /// 项 4 总入口：先并发混合，再边界与部分失败。
 void RunMixed() {
     ToolsLog("---- 项 4：混合压力（并发 + 边界 + 部分失败） ----");
@@ -1337,6 +1476,7 @@ void run_tools_a2_tests() {
     if (ToolsOnlyMatches("3c")) RunScenarioFrameStream();
     if (ToolsOnlyMatches("4")) RunMixed();
     RunApiGap();
+    RunBufferBounds();
     ToolsLog("A2 tools 子项完成");
 }
 

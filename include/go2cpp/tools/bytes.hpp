@@ -62,6 +62,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -272,8 +273,9 @@ inline Bytes TrimSuffix(std::string_view data, std::string_view suffix) {
  * 通过实现 `streams` 的接口与 `Copy`/`ReadAll` 等组合函数互操作。
  *
  * ## 不变量
- * - `m_read_offset <= m_data.size()`：读只推进游标，写只追加到末尾；
- * - `Len() == size - m_read_offset`（未读字节数）；
+ * - `m_read_offset` 可越过 `m_data.size()`（`Seek` 的 seek-past-end）；
+ *   越尾后所有读路径按「未读 0 字节」处理，禁止 `size - offset` 下溢；
+ * - `Len() == max(0, size - m_read_offset)`（未读字节数，不下溢）；
  * - `m_last_op_was_read` 只在成功读之后为真，`UnreadByte`/`UnreadRune` 依赖它。
  */
 class Buffer final : public streams::Reader,
@@ -322,12 +324,16 @@ public:
      * @brief 对应 `Buffer.Read`（缓冲为空返回 io.EOF）。
      *
      * ## 步骤
-     * step1. 计算未读字节数；
+     * step1. 计算未读字节数（`Available()`；读游标越过末尾时为 0，**不下溢**）；
      * step2. 取 `min(size, available)`，为 0 时返回 `IoEof()`；
      * step3. `memcpy` 到调用方缓冲，推进 `m_read_offset`，标记上一次是读。
+     *
+     * ## 不变量
+     * `Seek` 越过末尾（`m_read_offset > m_data.size()`）时返回 `{0, IoEof()}` 且
+     * **不写**调用方缓冲——禁止 `size - offset` 下溢后 `memcpy` 越界读。
      */
     streams::ReadResult Read(char* out, std::size_t size) override {
-        const std::size_t available = m_data.size() - m_read_offset;
+        const std::size_t available = Available();
         const std::size_t take = size < available ? size : available;
         if (take == 0) return streams::ReadResult{0, streams::IoEof()};
         std::memcpy(out, m_data.data() + m_read_offset, take);
@@ -357,16 +363,22 @@ public:
      * @brief 对应 `Buffer.Next(n)`：取走接下来 n 字节。
      *
      * ## 步骤
-     * step1. 取 `min(n, available)`，拷出子串；
-     * step2. 推进读游标；
-     * step3. 若读到末尾则清空缓冲并复位游标（Go 的回收语义）；
+     * step1. 取 `min(n, available)`（`available` 由 `Available()` 计算，不下溢）；
+     * step2. 拷出子串并推进读游标；
+     * step3. 若读到末尾（含越过末尾）则清空缓冲并复位游标（Go 的回收语义）；
      * step4. 缓冲为空时返回空串且**不带错误**。
+     *
+     * @note 越过末尾时 `m_read_offset > m_data.size()`，此时**不能**调用
+     *       `substr(pos, 0)`（会抛 `std::out_of_range`），直接返回空串并复位。
      */
     Bytes Next(std::size_t n) {
-        const std::size_t available = m_data.size() - m_read_offset;
+        const std::size_t available = Available();
         const std::size_t take = n < available ? n : available;
-        Bytes taken = m_data.substr(m_read_offset, take);
-        m_read_offset += take;
+        Bytes taken;
+        if (take > 0) {
+            taken = m_data.substr(m_read_offset, take);
+            m_read_offset += take;
+        }
         if (m_read_offset >= m_data.size()) {
             m_data.clear();
             m_read_offset = 0;
@@ -385,7 +397,9 @@ public:
     std::pair<Bytes, ErrorPtr> ReadBytes(char delimiter) {
         const auto position = m_data.find(delimiter, m_read_offset);
         if (position == std::string::npos) {
-            Bytes rest = m_data.substr(m_read_offset);
+            // 越过末尾时读游标可能 > size，直接 substr 会抛 out_of_range。
+            Bytes rest;
+            if (m_read_offset < m_data.size()) rest = m_data.substr(m_read_offset);
             m_data.clear();
             m_read_offset = 0;
             m_last_op_was_read = true;
@@ -456,23 +470,54 @@ public:
      * step3. 按实际写入量推进读游标（短写时保留剩余）。
      */
     streams::WriteResult WriteTo(streams::Writer& destination) override {
-        const std::size_t available = m_data.size() - m_read_offset;
+        const std::size_t available = Available();
         if (available == 0) return streams::WriteResult{0, {}};
         const streams::WriteResult written =
             destination.Write(m_data.data() + m_read_offset, available);
-        m_read_offset += written.count;
+        // 防御行为不端的 Writer 返回 count > available：读游标不得越过末尾。
+        m_read_offset += written.count < available ? written.count : available;
         return written;
     }
-    /// 对应 `Buffer.Seek`（Go 1.20+ 的 `bytes.Buffer` 未实现 Seeker；这里提供便于与 streams 组合）。
+    /// 对应 `Buffer.Seek`（Go 的 seek-past-end 语义；本类实现 `streams::Seeker` 以便组合）。
+    /**
+     * @brief 对应 `Buffer.Seek`：调整读游标，**允许越过末尾**（Go 的 seek-past-end 语义）。
+     *
+     * @param offset [in] 相对位移（字节，可负）；与 `whence` 的基准相加后必须落在
+     *        `[0, INT64_MAX]`；加法溢出视为非法并报错（不产生 UB）。
+     * @param whence [in] `streams::kSeekStart` / `kSeekCurrent` / `kSeekEnd`；其他值非法。
+     *
+     * @return
+     * - 成功：新的绝对位置（**可以 `> size()`**，表示越过末尾）；
+     * - 失败：`target < 0`、非法 `whence` 或 `int64` 加法溢出；此时**不改**读游标。
+     *
+     * ## 定位
+     * 读游标的唯一任意定位点。越尾后所有读路径（`Read`/`Next`/`WriteTo`/
+     * `ReadBytes`/`Bytes_`/`String`/`Len`）都必须按「未读 0 字节」处理：
+     * `size - offset` 一旦下溢，`memcpy` 就是**堆越界读**。
+     *
+     * ## 不变量
+     * - 成功后 `m_read_offset == target`（允许 `> m_data.size()`）；
+     * - 失败后 `m_read_offset` 与 `m_last_op_was_read` 均保持不变。
+     */
     streams::SeekResult Seek(std::int64_t offset, int whence) override {
-        std::int64_t target = 0;
-        if (whence == streams::kSeekStart) target = offset;
-        else if (whence == streams::kSeekCurrent) target = static_cast<std::int64_t>(m_read_offset) + offset;
-        else if (whence == streams::kSeekEnd) {
-            target = static_cast<std::int64_t>(m_data.size()) + offset;
+        std::int64_t base = 0;
+        if (whence == streams::kSeekStart) {
+            base = 0;
+        } else if (whence == streams::kSeekCurrent) {
+            base = static_cast<std::int64_t>(m_read_offset);
+        } else if (whence == streams::kSeekEnd) {
+            base = static_cast<std::int64_t>(m_data.size());
         } else {
             return streams::SeekResult{0, NewError("bytes.Buffer: invalid whence")};
         }
+        // 先检查 base + offset 是否溢出 int64（有符号溢出是 UB），再判负。
+        const std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        const std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        if ((offset > 0 && base > kMax - offset) ||
+            (offset < 0 && base < kMin - offset)) {
+            return streams::SeekResult{0, NewError("bytes.Buffer: seek position out of range")};
+        }
+        const std::int64_t target = base + offset;
         if (target < 0) return streams::SeekResult{0, NewError("bytes.Buffer: negative position")};
         m_read_offset = static_cast<std::size_t>(target);
         m_last_op_was_read = false;
@@ -482,14 +527,18 @@ public:
     // ---- 容量与状态 ----
     /// 对应 `Buffer.Grow(n)`：保证还能再写 `n` 字节而不重新分配。
     void Grow(std::size_t extra) { m_data.reserve(m_data.size() + extra); }
-    /// 对应 `Buffer.Len`：**未读**字节数。
-    std::size_t Len() const noexcept { return m_data.size() - m_read_offset; }
+    /// 对应 `Buffer.Len`：**未读**字节数；越过末尾时为 0（不下溢）。
+    std::size_t Len() const noexcept { return Available(); }
     /// 对应 `Buffer.Cap`。
     std::size_t Cap() const noexcept { return m_data.capacity(); }
-    /// 对应 `Buffer.Bytes`：返回未读部分（副本）。
-    Bytes Bytes_() const { return m_data.substr(m_read_offset); }
-    /// 对应 `Buffer.String`：返回未读部分。
-    std::string String() const { return m_data.substr(m_read_offset); }
+    /// 对应 `Buffer.Bytes`：返回未读部分（副本）；越过末尾时为空。
+    Bytes Bytes_() const {
+        return m_read_offset >= m_data.size() ? Bytes{} : m_data.substr(m_read_offset);
+    }
+    /// 对应 `Buffer.String`：返回未读部分；越过末尾时为空。
+    std::string String() const {
+        return m_read_offset >= m_data.size() ? std::string{} : m_data.substr(m_read_offset);
+    }
     /// 返回**全部**内容（含已读部分；便于查看缓冲全貌，Go 无对应方法）。
     const std::string& Raw() const noexcept { return m_data; }
     /// 对应 `Buffer.Reset`：清空但保留容量。
@@ -516,6 +565,11 @@ public:
     }
 
 private:
+    /// 未读字节数；`m_read_offset` 允许越过末尾（Seek past end），此时返回 0 而非下溢。
+    std::size_t Available() const noexcept {
+        return m_read_offset >= m_data.size() ? 0 : m_data.size() - m_read_offset;
+    }
+
     /// 全部内容（含已读部分）；Write 追加、读只推进游标。
     std::string m_data;
     /// 读游标；Read/Next/Seek 推进，Reset 清零。
@@ -536,9 +590,10 @@ private:
  * 调用方必须保证其生命周期覆盖 Reader。
  *
  * ## 不变量
- * - `m_offset <= m_data.size()`；
+ * - `m_offset` 可越过 `m_data.size()`（`Seek` 的 seek-past-end），
+ *   越尾后 `Read` 返回 EOF、`Len()` 为 0；
  * - `ReadAt` 不改变 `m_offset`（只有 `Read`/`ReadByte`/`ReadRune`/`Seek` 会）；
- * - `Len() == size - m_offset`，`Size()` 是总长度。
+ * - `Len() == max(0, size - m_offset)`，`Size()` 是总长度。
  */
 class Reader final : public streams::Reader,
                      public streams::ReaderAt,
@@ -596,22 +651,45 @@ public:
         --m_offset;
         return {};
     }
-    /// 对应 `Reader.Seek`。
+    /// 对应 `Reader.Seek`：与 Go 一致，**允许越过末尾**；越尾后 `Len()` 为 0、`Read` 返回 EOF。
+    /**
+     * @brief 对应 `Reader.Seek`：调整只读游标，允许越过末尾（Go 的 seek-past-end 语义）。
+     *
+     * @param offset [in] 相对位移（字节，可负）；加法结果必须落在 `[0, INT64_MAX]`。
+     * @param whence [in] `streams::kSeekStart` / `kSeekCurrent` / `kSeekEnd`；其他值非法。
+     *
+     * @return 成功：新的绝对位置（可 `> size()`）；失败：负位置/非法 whence/
+     *         `int64` 溢出，且**不改**读游标。
+     *
+     * ## 不变量
+     * 越尾后 `Len() == 0`、`Read` 返回 `IoEof()`——禁止 `size - offset` 下溢。
+     */
     streams::SeekResult Seek(std::int64_t offset, int whence) override {
-        std::int64_t target = 0;
-        if (whence == streams::kSeekStart) target = offset;
-        else if (whence == streams::kSeekCurrent) target = static_cast<std::int64_t>(m_offset) + offset;
-        else if (whence == streams::kSeekEnd) {
-            target = static_cast<std::int64_t>(m_data.size()) + offset;
+        std::int64_t base = 0;
+        if (whence == streams::kSeekStart) {
+            base = 0;
+        } else if (whence == streams::kSeekCurrent) {
+            base = static_cast<std::int64_t>(m_offset);
+        } else if (whence == streams::kSeekEnd) {
+            base = static_cast<std::int64_t>(m_data.size());
         } else {
             return streams::SeekResult{0, NewError("bytes.Reader: invalid whence")};
         }
+        const std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        const std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        if ((offset > 0 && base > kMax - offset) ||
+            (offset < 0 && base < kMin - offset)) {
+            return streams::SeekResult{0, NewError("bytes.Reader: seek position out of range")};
+        }
+        const std::int64_t target = base + offset;
         if (target < 0) return streams::SeekResult{0, NewError("bytes.Reader: negative position")};
         m_offset = static_cast<std::size_t>(target);
         return streams::SeekResult{target, {}};
     }
-    /// 对应 `Reader.Len`：剩余未读字节数。
-    std::size_t Len() const noexcept { return m_data.size() - m_offset; }
+    /// 对应 `Reader.Len`：剩余未读字节数；越过末尾时为 0（Go 同样 clamp，不下溢）。
+    std::size_t Len() const noexcept {
+        return m_offset >= m_data.size() ? 0 : m_data.size() - m_offset;
+    }
     /// 对应 `Reader.Size`：底层数据总长度。
     std::size_t Size() const noexcept { return m_data.size(); }
 
