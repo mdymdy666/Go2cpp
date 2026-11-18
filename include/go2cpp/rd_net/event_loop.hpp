@@ -53,6 +53,35 @@ namespace rd::net {
 using EventClock = std::chrono::steady_clock;
 using EventTimePoint = EventClock::time_point;
 
+/// @brief 事件循环内部实现细节（非稳定 API，仅同一模块与测试使用）。
+namespace detail {
+
+/// @brief 把剩余微秒向上取整为毫秒，并钳制到 [0, max_ms]；**先除后加**，不会溢出。
+///
+/// @param remaining_us [in] 距离最近定时器截止时间的微秒数；<=0 视为已到期。
+/// @param max_ms [in] 毫秒上限（调用方传正的常量，如 60000）；<=0 返回 0。
+///
+/// @return 范围 [0, max_ms] 的 poll 超时毫秒数。
+///
+/// @note P2 修复：旧实现 `(remaining_us + 999) / 1000` 在 remaining_us 接近
+///       LLONG_MAX 时是有符号溢出（未定义行为）。这里先整除再判断余数，
+///       whole_ms 最大约 LLONG_MAX/1000，`whole_ms + 1` 不可能溢出。
+///       放在 detail 命名空间**仅为边界测试**可覆盖（生产代码只经
+///       ComputePollTimeoutMs 调用），不构成稳定的公开 API 承诺。
+inline int PollTimeoutMsFromMicros(long long remaining_us, int max_ms) noexcept {
+    if (remaining_us <= 0 || max_ms <= 0) {
+        return 0;
+    }
+    const long long whole_ms = remaining_us / 1000;
+    if (whole_ms >= max_ms) {
+        return max_ms;
+    }
+    const long long ceiling_ms = whole_ms + (remaining_us % 1000 != 0 ? 1 : 0);
+    return static_cast<int>(ceiling_ms > max_ms ? max_ms : ceiling_ms);
+}
+
+}  // namespace detail
+
 /// @brief 单线程事件循环（POSIX: poll(2) + eventfd；Windows:
 ///        WSAEventSelect + WaitForMultipleObjects 唤醒事件），最小堆定时器。
 class EventLoop {

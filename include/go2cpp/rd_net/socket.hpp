@@ -125,8 +125,12 @@ struct MutableByteView {
 
 /// @brief UDP 打开选项。
 struct SocketOptions {
-    std::uint32_t recv_buffer_bytes{0};  ///< SO_RCVBUF，0 = 用系统默认。
-    std::uint32_t send_buffer_bytes{0};  ///< SO_SNDBUF，0 = 用系统默认。
+    /// @brief SO_RCVBUF，0 = 用系统默认；有效范围 (0, INT_MAX]。
+    /// @note 超过 INT_MAX 时 Open 返回 kInvalid/EOVERFLOW，不会静默截断为负数。
+    std::uint32_t recv_buffer_bytes{0};
+    /// @brief SO_SNDBUF，0 = 用系统默认；有效范围 (0, INT_MAX]。
+    /// @note 超过 INT_MAX 时 Open 返回 kInvalid/EOVERFLOW。
+    std::uint32_t send_buffer_bytes{0};
     bool reuse_address{false};           ///< SO_REUSEADDR。
     bool broadcast{false};               ///< SO_BROADCAST。
 
@@ -147,8 +151,12 @@ struct SocketOptions {
 struct DialOptions {
     std::chrono::milliseconds connect_timeout{std::chrono::milliseconds(3000)};
     bool tcp_no_delay{true};             ///< TCP_NODELAY。
-    std::uint32_t recv_buffer_bytes{0};  ///< SO_RCVBUF，0 = 用系统默认。
-    std::uint32_t send_buffer_bytes{0};  ///< SO_SNDBUF，0 = 用系统默认。
+    /// @brief SO_RCVBUF，0 = 用系统默认；有效范围 (0, INT_MAX]。
+    /// @note 超过 INT_MAX 时 Open 返回 kInvalid/EOVERFLOW。
+    std::uint32_t recv_buffer_bytes{0};
+    /// @brief SO_SNDBUF，0 = 用系统默认；有效范围 (0, INT_MAX]。
+    /// @note 超过 INT_MAX 时 Open 返回 kInvalid/EOVERFLOW。
+    std::uint32_t send_buffer_bytes{0};
 
     // ---- 批量写（同 SocketOptions，默认全关）----
     /// @brief 聚合阈值（字节）。0 = 关闭批量路径，走单次 send。
@@ -191,7 +199,8 @@ public:
     /// @param local [in] 本地绑定端点；host 为空表示通配地址（INADDR_ANY），
     ///        port=0 由内核分配，成功后可用 local_endpoint() 读回。
     /// @param options [in] socket 选项快照（收发缓冲/reuse/broadcast/批量写配置）；
-    ///        默认值等价于普通单次 send 的 UDP socket。
+    ///        默认值等价于普通单次 send 的 UDP socket。收发缓冲字节数须 <= INT_MAX，
+    ///        否则返回 kInvalid/EOVERFLOW（不做隐式截断）。
     ///
     /// @return
     /// - `ok()`：已绑定并处于非阻塞模式，用 `value()`/`operator->` 取对象；
@@ -372,7 +381,8 @@ public:
     ///
     /// @param remote [in] 远端端点（host 可为域名/IP，port 必填）；空 host 非法。
     /// @param options [in] 拨号选项（连接超时/TCP_NODELAY/收发缓冲/批量写）；
-    ///        默认 3s 超时、开启 TCP_NODELAY。
+    ///        默认 3s 超时、开启 TCP_NODELAY。收发缓冲字节数须 <= INT_MAX，
+    ///        否则返回 kInvalid/EOVERFLOW。
     ///
     /// @return
     /// - `ok()`：已连接且保持非阻塞，可 Send/Recv；

@@ -50,6 +50,8 @@ struct TimerEarlier {
 ///        保证同一 tick 内 poll 索引到 slot 的映射不会因 erase 而错位。
 struct Slot {
     int fd{-1};
+    /// @brief 每次 Attach 分配的单调序号；poll 快照用它识别「轮询期间槽位被复用」。
+    std::uint64_t generation{0};
     bool is_stream{false};
     bool active{false};
     DatagramSocket* datagram{nullptr};
@@ -73,8 +75,12 @@ struct EventLoop::Impl {
 
     int wake_fd{-1};
     std::vector<Slot> slots;
+    /// @brief 下一个 slot generation；0 保留给唤醒 fd 的 poll 项。
+    std::uint64_t next_slot_generation{1};
     std::vector<pollfd> pollfds;
     std::vector<std::size_t> poll_to_slot;
+    /// @brief 与 pollfds 同长：每项对应 slot 的 generation 快照。
+    std::vector<std::uint64_t> poll_generation;
     std::vector<std::uint8_t> scratch;
 
     ~Impl() {
@@ -164,6 +170,7 @@ bool EventLoop::AttachDatagram(DatagramSocket& socket, Protocol* handler) {
     // step2: 构造 Slot 前先查重——同 socket 已挂载时只替换 handler，避免同一 fd 被 poll 两次。
     Slot fresh;
     fresh.fd = socket.fd();
+    fresh.generation = impl_->next_slot_generation++;
     fresh.is_stream = false;
     fresh.active = true;
     fresh.datagram = &socket;
@@ -205,6 +212,7 @@ bool EventLoop::AttachStream(StreamSocket& socket, StreamProtocol* handler) {
     }
     Slot fresh;
     fresh.fd = socket.fd();
+    fresh.generation = impl_->next_slot_generation++;
     fresh.is_stream = true;
     fresh.active = true;
     fresh.stream = &socket;
@@ -498,15 +506,31 @@ void EventLoop::FireDueTimers(EventTimePoint cutoff) {
 void EventLoop::RefreshPollSet() {
     impl_->pollfds.clear();
     impl_->poll_to_slot.clear();
+    impl_->poll_generation.clear();
     impl_->pollfds.push_back(pollfd{impl_->wake_fd, POLLIN, 0});
     impl_->poll_to_slot.push_back(0);
+    impl_->poll_generation.push_back(0);
     for (std::size_t i = 0; i < impl_->slots.size(); ++i) {
         const Slot& slot = impl_->slots[i];
         if (!slot.active || slot.fd < 0) {
             continue;
         }
+        // P2 修复（fd 快照）：socket 可能在挂载后被 close 并由内核复用同一 fd 号，
+        // 若仍拿旧 fd 去 poll，会监视到无关对象（空转）或把事件派给错误的 socket。
+        // 轮询前核对「槽位缓存的 fd == socket 当前 fd」且 socket 仍 valid；不匹配
+        // 的槽位本轮跳过（不静默 Detach，回收仍由用户 Detach 或 POLLNVAL 路径负责）。
+        const bool fd_valid =
+            slot.is_stream
+                ? (slot.stream != nullptr && slot.stream->valid() &&
+                   slot.stream->fd() == slot.fd)
+                : (slot.datagram != nullptr && slot.datagram->valid() &&
+                   slot.datagram->fd() == slot.fd);
+        if (!fd_valid) {
+            continue;
+        }
         impl_->pollfds.push_back(pollfd{slot.fd, POLLIN, 0});
         impl_->poll_to_slot.push_back(i);
+        impl_->poll_generation.push_back(slot.generation);
     }
 }
 
@@ -525,13 +549,11 @@ int EventLoop::ComputePollTimeoutMs() {
     if (deadline <= now) {
         return 0;
     }
-    const auto remaining_us =
+    const long long remaining_us =
         std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-    const long long ceiling_ms = (remaining_us + 999) / 1000;
-    if (ceiling_ms > kMaxPollTimeoutMs) {
-        return kMaxPollTimeoutMs;
-    }
-    return static_cast<int>(ceiling_ms);
+    // P2 修复：先除后加 + 钳制，remaining_us 接近 LLONG_MAX 时不再有
+    // `(remaining_us + 999)` 的有符号溢出 UB。
+    return detail::PollTimeoutMsFromMicros(remaining_us, kMaxPollTimeoutMs);
 }
 
 void EventLoop::DispatchReadyEvents(int ready) {
@@ -547,11 +569,22 @@ void EventLoop::DispatchReadyEvents(int ready) {
             continue;
         }
         const std::size_t slot_index = impl_->poll_to_slot[i];
+        if (slot_index >= impl_->slots.size() || i >= impl_->poll_generation.size()) {
+            continue;
+        }
+        // P2 修复（fd 快照）：本轮 poll 返回后，前面的回调可能已 Detach 该槽位并让新
+        // socket 复用同一 slot/fd 号；generation 不一致说明 poll 项来自旧 socket，
+        // 必须丢弃，不能把旧 fd 的 revents 派发给新 socket。
+        const Slot& snapshot = impl_->slots[slot_index];
+        if (!snapshot.active || snapshot.fd != impl_->pollfds[i].fd ||
+            snapshot.generation != impl_->poll_generation[i]) {
+            continue;
+        }
         if ((revents & POLLNVAL) != 0) {
             DetachSlot(slot_index);
             continue;
         }
-        if (impl_->slots[slot_index].is_stream) {
+        if (snapshot.is_stream) {
             DrainStreamSlot(slot_index);
         } else {
             DrainDatagramSlot(slot_index);
@@ -1283,13 +1316,11 @@ int EventLoop::ComputePollTimeoutMs() {
     if (deadline <= now) {
         return 0;
     }
-    const auto remaining_us =
+    const long long remaining_us =
         std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-    const long long ceiling_ms = (remaining_us + 999) / 1000;
-    if (ceiling_ms > kMaxPollTimeoutMs) {
-        return kMaxPollTimeoutMs;
-    }
-    return static_cast<int>(ceiling_ms);
+    // P2 修复：先除后加 + 钳制，remaining_us 接近 LLONG_MAX 时不再有
+    // `(remaining_us + 999)` 的有符号溢出 UB。
+    return detail::PollTimeoutMsFromMicros(remaining_us, kMaxPollTimeoutMs);
 }
 
 /**

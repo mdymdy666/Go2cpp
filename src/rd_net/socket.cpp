@@ -132,6 +132,23 @@ Endpoint EndpointFromAddress(const AddressPtr& address) {
     return EndpointFromSockaddr(address->addr(), address->addr_len());
 }
 
+/// @brief uint32 字节数 → setsockopt 的 int；超过 INT_MAX 返回 false 并置 EOVERFLOW。
+///
+/// @note P2 修复：旧代码直接 `static_cast<int>(uint32)`，>2 GiB 的回绕成负数，
+///       setsockopt 收到负值后行为未定义（不同内核或直接 EINVAL），调用方却以为
+///       选项已按原值生效。这里选择「有界转换 + 显式报错」而不是静默截断。
+bool BufferBytesToInt(std::uint32_t value, int* out) noexcept {
+    if (out == nullptr) {
+        return false;
+    }
+    if (value > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    *out = static_cast<int>(value);
+    return true;
+}
+
 /// @brief 设置整数 socket 选项（走 go2cpp Socket，失败时 errno 由内核保留）。
 bool SetIntOption(Socket& socket, int level, int name, int value) {
     return socket.set_option(level, name, &value, sizeof(value));
@@ -340,15 +357,23 @@ Result<DatagramSocket> DatagramSocket::Open(const Endpoint& local,
     if (options.broadcast && !SetIntOption(*socket, SOL_SOCKET, SO_BROADCAST, 1)) {
         return Result<DatagramSocket>::Err(IoStatus::kIoError, errno);
     }
-    if (options.recv_buffer_bytes != 0 &&
-        !SetIntOption(*socket, SOL_SOCKET, SO_RCVBUF,
-                      static_cast<int>(options.recv_buffer_bytes))) {
-        return Result<DatagramSocket>::Err(IoStatus::kIoError, errno);
+    if (options.recv_buffer_bytes != 0) {
+        int recv_buffer = 0;
+        if (!BufferBytesToInt(options.recv_buffer_bytes, &recv_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kInvalid, EOVERFLOW);
+        }
+        if (!SetIntOption(*socket, SOL_SOCKET, SO_RCVBUF, recv_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kIoError, errno);
+        }
     }
-    if (options.send_buffer_bytes != 0 &&
-        !SetIntOption(*socket, SOL_SOCKET, SO_SNDBUF,
-                      static_cast<int>(options.send_buffer_bytes))) {
-        return Result<DatagramSocket>::Err(IoStatus::kIoError, errno);
+    if (options.send_buffer_bytes != 0) {
+        int send_buffer = 0;
+        if (!BufferBytesToInt(options.send_buffer_bytes, &send_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kInvalid, EOVERFLOW);
+        }
+        if (!SetIntOption(*socket, SOL_SOCKET, SO_SNDBUF, send_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kIoError, errno);
+        }
     }
     // step4: bind 到解析出的本地地址；失败按 kIoError 返回，fd 由 RAII 关闭。
     if (!socket->bind(*bind_address)) {
@@ -833,15 +858,23 @@ Result<StreamSocket> StreamSocket::Open(const Endpoint& remote,
         !SetIntOption(*socket, IPPROTO_TCP, TCP_NODELAY, 1)) {
         return Result<StreamSocket>::Err(IoStatus::kIoError, errno);
     }
-    if (options.recv_buffer_bytes != 0 &&
-        !SetIntOption(*socket, SOL_SOCKET, SO_RCVBUF,
-                      static_cast<int>(options.recv_buffer_bytes))) {
-        return Result<StreamSocket>::Err(IoStatus::kIoError, errno);
+    if (options.recv_buffer_bytes != 0) {
+        int recv_buffer = 0;
+        if (!BufferBytesToInt(options.recv_buffer_bytes, &recv_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kInvalid, EOVERFLOW);
+        }
+        if (!SetIntOption(*socket, SOL_SOCKET, SO_RCVBUF, recv_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kIoError, errno);
+        }
     }
-    if (options.send_buffer_bytes != 0 &&
-        !SetIntOption(*socket, SOL_SOCKET, SO_SNDBUF,
-                      static_cast<int>(options.send_buffer_bytes))) {
-        return Result<StreamSocket>::Err(IoStatus::kIoError, errno);
+    if (options.send_buffer_bytes != 0) {
+        int send_buffer = 0;
+        if (!BufferBytesToInt(options.send_buffer_bytes, &send_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kInvalid, EOVERFLOW);
+        }
+        if (!SetIntOption(*socket, SOL_SOCKET, SO_SNDBUF, send_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kIoError, errno);
+        }
     }
     std::chrono::milliseconds budget = options.connect_timeout;
     if (budget.count() <= 0) {
@@ -1254,6 +1287,19 @@ Endpoint EndpointFromSockaddr(const sockaddr* sa, int len) {
     return ep;
 }
 
+/// @brief uint32 字节数 → setsockopt 的 int；超过 INT_MAX 返回 false 并置 WSAEINVAL。
+bool BufferBytesToInt(std::uint32_t value, int* out) noexcept {
+    if (out == nullptr) {
+        return false;
+    }
+    if (value > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+        ::WSASetLastError(WSAEINVAL);
+        return false;
+    }
+    *out = static_cast<int>(value);
+    return true;
+}
+
 bool SetIntOption(SOCKET socket, int level, int name, int value) {
     return ::setsockopt(socket, level, name, reinterpret_cast<const char*>(&value),
                         static_cast<int>(sizeof(value))) == 0;
@@ -1513,15 +1559,23 @@ Result<DatagramSocket> DatagramSocket::Open(const Endpoint& local,
     if (options.broadcast && !SetIntOption(guard.get(), SOL_SOCKET, SO_BROADCAST, 1)) {
         return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
     }
-    if (options.recv_buffer_bytes != 0 &&
-        !SetIntOption(guard.get(), SOL_SOCKET, SO_RCVBUF,
-                      static_cast<int>(options.recv_buffer_bytes))) {
-        return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+    if (options.recv_buffer_bytes != 0) {
+        int recv_buffer = 0;
+        if (!BufferBytesToInt(options.recv_buffer_bytes, &recv_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kInvalid, WSAEINVAL);
+        }
+        if (!SetIntOption(guard.get(), SOL_SOCKET, SO_RCVBUF, recv_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+        }
     }
-    if (options.send_buffer_bytes != 0 &&
-        !SetIntOption(guard.get(), SOL_SOCKET, SO_SNDBUF,
-                      static_cast<int>(options.send_buffer_bytes))) {
-        return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+    if (options.send_buffer_bytes != 0) {
+        int send_buffer = 0;
+        if (!BufferBytesToInt(options.send_buffer_bytes, &send_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kInvalid, WSAEINVAL);
+        }
+        if (!SetIntOption(guard.get(), SOL_SOCKET, SO_SNDBUF, send_buffer)) {
+            return Result<DatagramSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+        }
     }
     // step4: bind + 非阻塞。
     if (::bind(guard.get(), reinterpret_cast<const sockaddr*>(&addr), addr_len) ==
@@ -1892,15 +1946,23 @@ Result<StreamSocket> StreamSocket::Open(const Endpoint& remote,
     if (options.tcp_no_delay && !SetIntOption(guard.get(), IPPROTO_TCP, TCP_NODELAY, 1)) {
         return Result<StreamSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
     }
-    if (options.recv_buffer_bytes != 0 &&
-        !SetIntOption(guard.get(), SOL_SOCKET, SO_RCVBUF,
-                      static_cast<int>(options.recv_buffer_bytes))) {
-        return Result<StreamSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+    if (options.recv_buffer_bytes != 0) {
+        int recv_buffer = 0;
+        if (!BufferBytesToInt(options.recv_buffer_bytes, &recv_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kInvalid, WSAEINVAL);
+        }
+        if (!SetIntOption(guard.get(), SOL_SOCKET, SO_RCVBUF, recv_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+        }
     }
-    if (options.send_buffer_bytes != 0 &&
-        !SetIntOption(guard.get(), SOL_SOCKET, SO_SNDBUF,
-                      static_cast<int>(options.send_buffer_bytes))) {
-        return Result<StreamSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+    if (options.send_buffer_bytes != 0) {
+        int send_buffer = 0;
+        if (!BufferBytesToInt(options.send_buffer_bytes, &send_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kInvalid, WSAEINVAL);
+        }
+        if (!SetIntOption(guard.get(), SOL_SOCKET, SO_SNDBUF, send_buffer)) {
+            return Result<StreamSocket>::Err(IoStatus::kIoError, ::WSAGetLastError());
+        }
     }
     // step3: 非阻塞 connect。
     u_long nonblocking = 1;
