@@ -354,7 +354,8 @@ bool GetCwd(std::string* out, std::string* error) {
  * step3. `..` 按已解析的 `dest` 回退；无斜杠可退或上一组件就是保留的 `..` 时写回；
  * step4. 普通组件拼进 `dest` 后 `lstat`；非链接且后面还有组件时要求它是目录；
  * step5. 命中链接：计数并检查 255 层上限，`readlink` 取目标；
- * step6. 绝对链接把 `dest` 重置到 `/`，相对链接退回所属目录并重新扫描链接内容；
+ * step6. 绝对链接把根前缀（`vol`/`vol_len`）与 `dest` 一起重置到 `/`，
+ *        相对链接退回所属目录并重新扫描链接内容；
  * step7. 对最终 `dest` 做一次 `Clean`。
  *
  * ## 失败语义
@@ -373,7 +374,9 @@ bool EvalSymlinksPosix(const std::string& input, std::string* out,
     if (!path.empty() && path[0] == '/') {
         vol_len = 1;
     }
-    const std::string vol = path.substr(0, vol_len);
+    // vol 不保持 const：绝对符号链接会把根从输入前缀改写成 "/"，
+    // 之后 `..` 与相对链接都必须以新根为边界。
+    std::string vol = path.substr(0, vol_len);
     std::string dest = vol;
 
     // start/end 指向当前组件；循环末尾 start = end。
@@ -466,8 +469,11 @@ bool EvalSymlinksPosix(const std::string& input, std::string* out,
         // step6: 把链接内容接回待处理路径；绝对链接会重置起点
         path = link + path.substr(end);
         if (!link.empty() && link[0] == '/') {
-            // 绝对链接：重置到根。
-            dest = "/";
+            // 绝对链接：重置到根。vol/vol_len 必须一起重置——否则相对输入
+            // 在跳转后仍以空串为 `..` 边界，多级 `..` 会退成 "../.." 逃出根。
+            vol = "/";
+            vol_len = 1;
+            dest = vol;
             end = 1;
         } else {
             // 相对链接：替换当前组件，并退回所属目录（可能是根）。

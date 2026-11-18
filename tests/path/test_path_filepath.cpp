@@ -1097,6 +1097,63 @@ void ScenarioEvalSymlinks() {
 
     Check(!fp::EvalSymlinks(Under("no/such/file"), &out, &error),
           "场景7 不存在路径应失败");
+
+    // P2/D1 回归：相对输入经**绝对符号链接**跳到 "/" 后，vol/vol_len 必须
+    // 随根一起重置。修复前 `..` 仍按空串边界回退，结果会变成 "../../.."，
+    // 即相对输入可以把解析结果带出根。
+    if (!TryMakeSymlink("/", root + "/up") ||
+        !TryMakeDirs(root + "/rel_plain/sub")) {
+        Skip(kCase, "准备绝对根链接/相对目录失败");
+    } else {
+        // 相对输入依赖进程 cwd；RAII 保证用例结束后恢复。
+        struct CwdGuard {
+            std::string saved;
+            bool active = false;
+
+            bool Change(const std::string& dir) {
+                char buffer[4096];
+                if (::getcwd(buffer, sizeof(buffer)) == nullptr) {
+                    return false;
+                }
+                saved = buffer;
+                if (::chdir(dir.c_str()) != 0) {
+                    return false;
+                }
+                active = true;
+                return true;
+            }
+            ~CwdGuard() {
+                if (active && ::chdir(saved.c_str()) != 0) {
+                    std::fprintf(stderr,
+                                 "[filepath] WARN: 恢复 cwd 失败\n");
+                }
+            }
+        } cwd;
+        if (!cwd.Change(root)) {
+            Skip(kCase, "chdir 到 links 失败");
+        } else {
+            std::string rel_out;
+            std::string rel_error;
+            Check(fp::EvalSymlinks("up/../../../../..", &rel_out, &rel_error),
+                  "场景7 相对输入+绝对链接应成功");
+            CheckEq(rel_out, Nat("/"),
+                    "场景7 相对输入经绝对链接后必须停在根");
+            Check(!rel_out.empty() && rel_out.front() == kSep,
+                  "场景7 相对输入经绝对链接后应是绝对根");
+
+            // 回归 1：普通相对路径保持相对形式，不受根重置影响。
+            Check(fp::EvalSymlinks("rel_plain/sub/..", &rel_out, &rel_error),
+                  "场景7 普通相对路径应成功");
+            CheckEq(rel_out, Nat("rel_plain"), "场景7 普通相对路径结果");
+
+            // 回归 2：绝对输入经同一绝对链接后仍停在根。
+            const std::string abs_escape = root + "/up/../../../../..";
+            Check(fp::EvalSymlinks(abs_escape, &rel_out, &rel_error),
+                  "场景7 绝对输入+绝对链接应成功");
+            CheckEq(rel_out, Nat("/"),
+                    "场景7 绝对输入经绝对链接后仍须停在根");
+        }
+    }
 #endif
 }
 
