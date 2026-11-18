@@ -30,7 +30,7 @@
 | 20 | network | `module/network.md` | ✅ 已完成 | 网络核心 |
 | 21 | os | `module/os.md` | ✅ 已完成 | OS 抽象 |
 | 22 | p2p | `module/p2p.md` | ✅ 已完成 | P2P NAT |
-| 23 | path | `module/path.md` | ⬜ 待做 | 路径 |
+| 23 | path | `module/path.md` | ✅ 已完成 | 路径 |
 | 24 | platform | `module/platform.md` | ✅ 已完成 | 平台兼容 |
 | 25 | rd_net | `module/rd_net.md` | ✅ 已完成 | JinShan rd::net 兼容 |
 | 26 | reflect | `module/reflect.md` | ✅ 已完成 | 反射序列化 |
