@@ -38,3 +38,7 @@ mcp/mcp.ini
 # 垃圾/临时
 app/douyin/
 temp/
+
+# protobuf 生成物
+tests/bench/gen/*.pb.cc
+tests/bench/gen/*.pb.h
