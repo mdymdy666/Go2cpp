@@ -8,6 +8,8 @@
  *     逐字节比对，确保两条路径一致；
  *   - **分位数**：与 `Histogram::Quantile()` 对拍（p50/p90/p99 + 自定义分位
  *     点），覆盖空直方图、全部落入 +Inf 桶、负值、标签冲突；
+ *   - **长度契约（P0/S3、P0/S4）**：`BucketView` 错误长度/空指针/溢出必须在
+ *     读桶前返回 NaN / false，输出缓冲一个字节都不改；
  *   - **并发**：8 个读线程并发导出 + 4 个写线程并发累加，校验每次输出可解析、
  *     counter 与 histogram `_count` 单调不减；
  *   - **真实场景**：HTTP 服务指标、延迟直方图、大指标集（1e4 系列）。
@@ -821,6 +823,80 @@ void TestQuantileEdgeCases() {
     }
 }
 
+void TestBucketContract() {
+    std::printf("[test] BucketView length contract (S3/S4)\n");
+    using go2cpp::metrics::prom::BucketQuantile;
+    using go2cpp::metrics::prom::BucketView;
+    using go2cpp::metrics::prom::LabelView;
+    using go2cpp::metrics::prom::TextWriter;
+
+    // 有效数据：bounds {1,2,10}，累计 {2,4,7,10}，count=10。
+    const double bounds[] = {1.0, 2.0, 10.0};
+    const std::uint64_t cumulative[] = {2, 4, 7, 10};
+    const BucketView valid(bounds, 3, cumulative, 4);
+    CHECK(valid.valid());
+    CHECK(BucketView::Assume(bounds, 3, cumulative).valid());
+
+    // S4：长度契约不成立时必须在读桶之前返回 NaN。
+    const BucketView short_cumulative(bounds, 3, cumulative, 3);
+    CHECK(!short_cumulative.valid());
+    CHECK(std::isnan(BucketQuantile(short_cumulative, 10, 0.5)));
+    const BucketView long_cumulative(bounds, 3, cumulative, 5);
+    CHECK(!long_cumulative.valid());
+    CHECK(std::isnan(BucketQuantile(long_cumulative, 10, 0.5)));
+    const BucketView null_cumulative(bounds, 3, nullptr, 4);
+    CHECK(std::isnan(BucketQuantile(null_cumulative, 10, 0.5)));
+    const BucketView null_bounds(nullptr, 3, cumulative, 4);
+    CHECK(std::isnan(BucketQuantile(null_bounds, 10, 0.5)));
+    // bound_count == SIZE_MAX 时 bound_count + 1 会回绕，不得被当成合法长度。
+    const BucketView overflow(nullptr, static_cast<std::size_t>(-1), cumulative, 0);
+    CHECK(!overflow.valid());
+    CHECK(std::isnan(BucketQuantile(overflow, 10, 0.5)));
+    // 默认构造的视图同样是拒绝状态。
+    CHECK(!BucketView{}.valid());
+    CHECK(std::isnan(BucketQuantile(BucketView{}, 10, 0.5)));
+
+    // 有效视图：结果与裸指针版一致，并与手算插值一致（rank=5 落在 (2,10] 桶）。
+    const double via_view = BucketQuantile(valid, 10, 0.5);
+    const double via_raw = BucketQuantile(bounds, 3, cumulative, 10, 0.5);
+    CHECK_NEAR(via_view, via_raw, 1e-12);
+    CHECK_NEAR(via_view, 2.0 + 8.0 / 3.0, 1e-12);
+    const double p99 = BucketQuantile(valid, 10, 0.99);
+    CHECK(p99 >= 2.0 && p99 <= 10.0);
+    CHECK(std::isinf(BucketQuantile(valid, 10, 1.5)));
+    CHECK(std::isnan(BucketQuantile(valid, 0, 0.5)));  // 空直方图
+
+    // S3：正确长度 → 与裸指针重载逐字节一致。
+    std::string from_view;
+    TextWriter view_writer(from_view);
+    CHECK(view_writer.Histogram("h", LabelView{}, valid, 4.0, 10));
+    std::string from_raw;
+    TextWriter raw_writer(from_raw);
+    raw_writer.Histogram("h", LabelView{}, bounds, 3, cumulative, 4.0, 10);
+    CHECK(from_view == from_raw);
+    CHECK(from_view.find("h_bucket{le=\"+Inf\"} 10\n") != std::string::npos);
+    CHECK(from_view.find("h_count 10\n") != std::string::npos);
+
+    // S3：错误长度 → 返回 false，且不写任何字节（含已有前缀也不改）。
+    std::string untouched = "# prefix\n";
+    TextWriter bad_writer(untouched);
+    CHECK(!bad_writer.Histogram("h", LabelView{}, short_cumulative, 4.0, 10));
+    CHECK(!bad_writer.Histogram("h", LabelView{}, long_cumulative, 4.0, 10));
+    CHECK(!bad_writer.Histogram("h", LabelView{}, null_cumulative, 4.0, 10));
+    CHECK(!bad_writer.Histogram("h", LabelView{}, null_bounds, 4.0, 10));
+    CHECK(untouched == "# prefix\n");
+
+    // 只有 +Inf 桶（bound_count==0、bounds==nullptr）是合法形态。
+    const std::uint64_t inf_only[] = {5};
+    const BucketView only_inf(nullptr, 0, inf_only, 1);
+    CHECK(only_inf.valid());
+    CHECK(std::isnan(BucketQuantile(only_inf, 5, 0.5)));
+    std::string inf_out;
+    TextWriter inf_writer(inf_out);
+    CHECK(inf_writer.Histogram("h0", LabelView{}, only_inf, 0.0, 5));
+    CHECK(inf_out.find("h0_bucket{le=\"+Inf\"} 5\n") != std::string::npos);
+}
+
 void TestOptions() {
     std::printf("[test] exporter options\n");
     Registry registry;
@@ -1107,6 +1183,7 @@ int main(int argc, char** argv) {
     TestNumericValues();
     TestQuantiles();
     TestQuantileEdgeCases();
+    TestBucketContract();
     TestOptions();
     TestTextWriterParity();
     TestQuantileAppend();

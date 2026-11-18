@@ -158,17 +158,88 @@ void AppendEscapedLabelValue(std::string& out, std::string_view value);
 void AppendEscapedHelp(std::string& out, std::string_view help);
 
 /**
+ * @brief 直方图桶数组的只读视图：有限上界 + 累计计数 + **显式长度**。
+ *
+ * ## 定位
+ * 裸指针版 `BucketQuantile` / `TextWriter::Histogram` 只收 `bound_count`，
+ * 无法在运行时知道 `cumulative` 实际分配了多少项；调用方传错长度时就是
+ * 越界读（P0/S3、P0/S4）。本视图把 `cumulative` 的实际长度一起带进来，
+ * 让入口能在**读任何元素之前**校验长度契约并返回 NaN / false。
+ *
+ * ## 不变量
+ * - `bounds` 指向 `bound_count` 个严格升序的有限上界；
+ * - `cumulative` 指向 `bound_count + 1` 个单调不减的累计计数，末项是
+ *   隐式 `+Inf` 桶；
+ * - 两个数组都由调用方持有，生命周期必须覆盖 `Quantile` / `Histogram`
+ *   调用；视图不接管所有权；
+ * - `valid() == false` 的视图是「拒绝状态」：调用方不得读取任何元素。
+ */
+struct BucketView {
+    const double* bounds{nullptr};  ///< 有限桶上界；bound_count > 0 时不可为空
+    std::size_t bound_count{0};     ///< 有限桶数量（不含隐式 +Inf）
+    const std::uint64_t* cumulative{nullptr};  ///< 累计计数；不可为空
+    std::size_t cumulative_count{0};  ///< cumulative 元素数，必须等于 bound_count + 1
+
+    /** @brief 空视图；`valid()` 为 false。 */
+    constexpr BucketView() noexcept = default;
+
+    /**
+     * @brief 显式给出两个数组长度的视图（推荐入口）。
+     * @param bounds_ptr       [in] 有限上界数组；bound_count > 0 时不可为 nullptr
+     * @param bounds_size      [in] 上界个数；可为 0（只有 +Inf 桶）
+     * @param cumulative_ptr   [in] 累计计数数组；不可为 nullptr
+     * @param cumulative_size  [in] 累计计数个数；必须等于 bounds_size + 1
+     */
+    constexpr BucketView(const double* bounds_ptr, std::size_t bounds_size,
+                         const std::uint64_t* cumulative_ptr,
+                         std::size_t cumulative_size) noexcept
+        : bounds(bounds_ptr),
+          bound_count(bounds_size),
+          cumulative(cumulative_ptr),
+          cumulative_count(cumulative_size) {}
+
+    /**
+     * @brief 按「cumulative 长度 = bound_count + 1」的硬契约构造视图。
+     *
+     * 只用于兼容无法提供 `cumulative` 实际长度的旧调用点。构造后
+     * `valid()` 仍会拒绝空指针与 `SIZE_MAX` 溢出，但**无法发现**调用方
+     * 实际分配长度不足；新代码应使用显式长度构造函数。
+     */
+    static constexpr BucketView Assume(const double* bounds_ptr,
+                                       std::size_t bounds_size,
+                                       const std::uint64_t* cumulative_ptr) noexcept {
+        return BucketView(bounds_ptr, bounds_size, cumulative_ptr,
+                          bounds_size + 1);
+    }
+
+    /// @brief 长度契约是否成立；false 时任何读桶操作都必须被拒绝。
+    constexpr bool valid() const noexcept {
+        return cumulative != nullptr &&
+               bound_count != static_cast<std::size_t>(-1) &&
+               cumulative_count == bound_count + 1 &&
+               (bound_count == 0 || bounds != nullptr);
+    }
+};
+
+/**
  * @brief 由累计桶计数估算 q 分位数（与 `Histogram::Quantile()` 同语义）。
  *
- * @param bounds      有限桶上界，严格升序，长度 `bound_count`。
- * @param bound_count 有限桶数量（不含隐式 `+Inf`）。
- * @param cumulative  累计桶计数，长度 `bound_count + 1`（末项是 `+Inf` 桶）。
- * @param count       样本总数（应等于 `cumulative[bound_count]`）。
- * @param q           分位数，取值 [0, 1]。
+ * @param bounds       [in] 有限桶上界，严格升序；长度必须为 `bound_count`
+ * @param bound_count  [in] 有限桶数量（不含隐式 `+Inf`）
+ * @param cumulative   [in] 累计桶计数；长度必须为 `bound_count + 1`（末项是
+ *                     `+Inf` 桶）
+ * @param count        [in] 样本总数（应等于 `cumulative[bound_count]`）
+ * @param q            [in] 分位数，取值 [0, 1]
+ *
+ * ## 硬约束（裸指针重载）
+ * 裸指针**无法在运行时验证**两个数组的实际分配长度：调用方必须保证
+ * `bounds` 有 `bound_count` 项、`cumulative` 有 `bound_count + 1` 项，
+ * 否则是未定义行为（越界读）。能提供 `cumulative` 实际长度时，应改用
+ * `BucketQuantile(const BucketView&, ...)`，该重载长度不符会返回 NaN。
  *
  * 返回值语义：
  *   - `q` 为 NaN → NaN；`q < 0` → `-Inf`；`q > 1` → `+Inf`；
- *   - `count == 0` → NaN（空直方图）；
+ *   - `count == 0` / 空指针 / `bound_count == 0` → NaN（空直方图）；
  *   - 目标落在 `+Inf` 桶 → 最后一个有限上界（Prometheus 经典行为）；
  *   - 落在第一个桶 → 下界取 `min(0, bounds[0])`，避免负宽度；
  *   - 桶内线性插值；空桶退化为该桶下界。
@@ -176,6 +247,26 @@ void AppendEscapedHelp(std::string& out, std::string_view help);
 double BucketQuantile(const double* bounds, std::size_t bound_count,
                       const std::uint64_t* cumulative, std::uint64_t count,
                       double q);
+
+/**
+ * @brief `BucketView` 重载：读桶前校验长度契约，不成立返回 NaN。
+ *
+ * @param buckets [in] 桶视图；`valid() == false` 时直接返回 NaN，不读元素
+ * @param count   [in] 样本总数（0 表示空直方图）
+ * @param q       [in] 分位数，取值 [0, 1]（NaN/负值/大于 1 的语义同裸指针重载）
+ *
+ * @return 估算分位数；长度契约不成立、空指针、`count == 0` 或
+ *         `bound_count == 0` 时返回 NaN——调用方应把 NaN 当作「无法估算」，
+ *         不要参与排序/比较。
+ *
+ * ## 定位
+ * 公共 API 的安全入口：错误长度在这里被挡住，不会把越界读传播到调用方。
+ *
+ * ## 并发/失败语义
+ * - 无锁、只读；数组由调用方保证在调用期间有效；
+ * - 失败统一返回 NaN，不修改任何状态，也不读取 `buckets` 指向的内存。
+ */
+double BucketQuantile(const BucketView& buckets, std::uint64_t count, double q);
 
 /**
  * @brief 直接拼进 `std::string` 的 Prometheus 文本写入器。
@@ -221,18 +312,50 @@ public:
     /**
      * @brief 写一个 histogram 序列的完整展开（`_bucket` / `_sum` / `_count`）。
      *
-     * @param name        指标名（不含 `_bucket` 等后缀）。
-     * @param labels      原标签（不含 `le`）。
-     * @param bounds      有限桶上界，升序，长度 `bound_count`。
-     * @param bound_count 有限桶数量。
-     * @param cumulative  累计桶计数，长度 `bound_count + 1`（末项 `+Inf`）。
-     * @param sum         样本和。
-     * @param count       样本数。
+     * @param name        [in] 指标名（不含 `_bucket` 等后缀）
+     * @param labels      [in] 原标签（不含 `le`）
+     * @param bounds      [in] 有限桶上界，升序；长度必须为 `bound_count`
+     * @param bound_count [in] 有限桶数量
+     * @param cumulative  [in] 累计桶计数；长度必须为 `bound_count + 1`（末项 `+Inf`）
+     * @param sum         [in] 样本和
+     * @param count       [in] 样本数
+     *
+     * ## 硬约束（裸指针重载）
+     * 裸指针无法验证 `cumulative` 的实际长度：调用方必须保证数组长度符合
+     * 契约，否则是未定义行为（越界读）。能提供长度时请改用
+     * `Histogram(..., const BucketView&, ...)`——长度不符返回 false 且
+     * 不写任何字节。裸指针入口在可检测的违约（空指针 / `bound_count`
+     * 为 `SIZE_MAX`）下不写输出；Debug 构建另有断言兜底。
      */
     void Histogram(std::string_view name, const LabelView& labels,
                    const double* bounds, std::size_t bound_count,
                    const std::uint64_t* cumulative, double sum,
                    std::uint64_t count);
+
+    /**
+     * @brief 写 histogram 序列的 **长度已校验** 版本。
+     *
+     * @param name    [in] 指标名（不含 `_bucket` 等后缀）
+     * @param labels  [in] 原标签（不含 `le`）
+     * @param buckets [in] 桶视图；`valid() == false` 时不写任何字节
+     * @param sum     [in] 样本和
+     * @param count   [in] 样本数
+     *
+     * @return
+     * - true：已完整写入 `_bucket` / `_sum` / `_count`，调用方可继续写同族指标；
+     * - false：长度契约不成立（空指针 / `cumulative_count != bound_count + 1` /
+     *   `SIZE_MAX` 溢出）——输出缓冲**保持调用前的内容**，调用方应修正数据后重试。
+     *
+     * ## 定位
+     * 导出层的安全入口：错误长度不会导致越界读，也不会留下「只有一半桶」
+     * 的坏文本行（先校验、后写入）。
+     *
+     * ## 并发/失败语义
+     * - 只操作调用方提供的输出缓冲；`TextWriter` 本身无共享状态；
+     * - 失败时不修改缓冲，不分配内存。
+     */
+    bool Histogram(std::string_view name, const LabelView& labels,
+                   const BucketView& buckets, double sum, std::uint64_t count);
 
     /** @brief 写分位数族的 HELP/TYPE（`<base>_quantile`，类型 gauge）。 */
     void QuantileHeader(std::string_view base_name);
@@ -251,6 +374,11 @@ public:
     std::size_t size() const noexcept { return m_out->size(); }
 
 private:
+    /// @brief 已通过长度校验后的实际写入（两个 Histogram 入口共用）。
+    void WriteHistogram(std::string_view name, const LabelView& labels,
+                        const BucketView& buckets, double sum,
+                        std::uint64_t count);
+
     std::string* m_out;  ///< 输出缓冲；由调用方持有，生命周期必须覆盖 writer
 };
 

@@ -25,6 +25,7 @@
 #include "go2cpp/metrics/prometheus.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -503,16 +504,46 @@ void TextWriter::Histogram(std::string_view name, const LabelView& labels,
                            const double* bounds, std::size_t bound_count,
                            const std::uint64_t* cumulative, double sum,
                            std::uint64_t count) {
+    // step1: 裸指针入口只能做「可检测」的契约检查（空指针 / SIZE_MAX 溢出）。
+    //        长度契约（cumulative 必须有 bound_count + 1 项）无法从裸指针验证：
+    //        Debug 下用断言挡住开发期错误，Release 下违约时选择「不写」而不是
+    //        继续越界读。
+    const BucketView view = BucketView::Assume(bounds, bound_count, cumulative);
+    assert(view.valid() &&
+           "TextWriter::Histogram: bounds/cumulative 长度契约被破坏");
+    if (!view.valid()) {
+        return;
+    }
+    // step2: 校验通过后统一走 WriteHistogram，与 BucketView 重载共用写入逻辑。
+    WriteHistogram(name, labels, view, sum, count);
+}
+
+bool TextWriter::Histogram(std::string_view name, const LabelView& labels,
+                           const BucketView& buckets, double sum,
+                           std::uint64_t count) {
+    // step1: 先校验、后写入：失败时输出缓冲保持调用前的内容，不产生半截族。
+    if (!buckets.valid()) {
+        return false;
+    }
+    // step2: 契约成立，读取下标 [0, bound_count] 全部落在数组内。
+    WriteHistogram(name, labels, buckets, sum, count);
+    return true;
+}
+
+void TextWriter::WriteHistogram(std::string_view name, const LabelView& labels,
+                                const BucketView& buckets, double sum,
+                                std::uint64_t count) {
     std::string& out = *m_out;
     char le_buffer[64];
-    for (std::size_t i = 0; i < bound_count; ++i) {
+    for (std::size_t i = 0; i < buckets.bound_count; ++i) {
         const std::size_t le_size =
-            FormatDoubleInto(bounds[i], le_buffer, sizeof(le_buffer));
+            FormatDoubleInto(buckets.bounds[i], le_buffer, sizeof(le_buffer));
         AppendBucketSample(out, name, labels,
-                           std::string_view(le_buffer, le_size), cumulative[i]);
+                           std::string_view(le_buffer, le_size),
+                           buckets.cumulative[i]);
     }
     AppendBucketSample(out, name, labels, std::string_view("+Inf", 4),
-                       cumulative[bound_count]);
+                       buckets.cumulative[buckets.bound_count]);
 
     out.append(name.data(), name.size());
     out.append("_sum", kSumSuffixSize);
@@ -572,6 +603,27 @@ void TextWriter::QuantileSample(std::string_view base_name,
 // 分位数
 // ---------------------------------------------------------------------------
 
+double BucketQuantile(const BucketView& buckets, std::uint64_t count,
+                      double q) {
+    // step1: 与裸指针重载保持一致的 q 边界语义（先判定，不碰桶数组）。
+    if (std::isnan(q)) {
+        return kNaN;
+    }
+    if (q < 0.0) {
+        return kNegInf;
+    }
+    if (q > 1.0) {
+        return kPosInf;
+    }
+    // step2: 长度契约校验必须在第一次读桶之前；不成立返回 NaN，绝不越界。
+    if (!buckets.valid()) {
+        return kNaN;
+    }
+    // step3: 视图已校验，委托裸指针实现做插值（读取范围 [0, bound_count] 合法）。
+    return BucketQuantile(buckets.bounds, buckets.bound_count,
+                          buckets.cumulative, count, q);
+}
+
 double BucketQuantile(const double* bounds, std::size_t bound_count,
                       const std::uint64_t* cumulative, std::uint64_t count,
                       double q) {
@@ -591,7 +643,8 @@ double BucketQuantile(const double* bounds, std::size_t bound_count,
 
     const double rank = q * static_cast<double>(count);
     std::size_t index = 0;
-    // cumulative 的有效下标是 [0, bound_count]；最后一个桶是隐式 +Inf。
+    // 硬契约：cumulative 长度必须是 bound_count + 1（裸指针无法运行时校验），
+    // 有效下标是 [0, bound_count]；最后一个桶是隐式 +Inf。
     while (index <= bound_count &&
            static_cast<double>(cumulative[index]) < rank) {
         ++index;

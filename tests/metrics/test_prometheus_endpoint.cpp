@@ -9,7 +9,9 @@
  *   - **真实服务端**：`PrometheusEndpoint::Attach` 挂到 `bento::HttpServer`，
  *     用 `http::Get` 真实抓取，校验状态码与指标文本；
  *   - **fallback**：`Attach(server, fallback)` 保留业务路由；
- *   - **并发**：4 线程 × 10 次抓取，全部 200 且内容完整。
+ *   - **并发**：4 线程 × 10 次抓取，全部 200 且内容完整；
+ *   - **生命周期（P0/S6）**：端点先于真实 `HttpServer` 销毁后再次抓取，
+ *     必须返回 503 而不是 UAF。
  *
  * 运行：
  *   ctest --test-dir .build-bento-wsl -R go2cpp_metrics_endpoint_test
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -216,6 +219,42 @@ void TestFallback() {
     server.Stop();
 }
 
+void TestEndpointDestroyedBeforeServer() {
+    std::printf("[test] endpoint destroyed before server callback\n");
+    Registry registry;
+    registry.GetCounter("gone_total", "Gone.").Inc();
+    go2cpp::bento::HttpServer server;
+    auto endpoint = std::make_unique<PrometheusEndpoint>(registry);
+    endpoint->Attach(server);
+    const auto listen = server.Listen("127.0.0.1:0");
+    CHECK(listen.ok());
+    if (!listen.ok()) {
+        return;
+    }
+    const auto started = server.Start();
+    CHECK(started.ok());
+    if (!started.ok()) {
+        server.Stop();
+        return;
+    }
+    const std::string base =
+        "http://127.0.0.1:" + std::to_string(server.Port());
+
+    const FetchResult before = Fetch(base + "/metrics");
+    CHECK(before.ok);
+    CHECK(before.status == 200);
+
+    // P0/S6：端点先于 server 销毁，worker 线程里已注册的 handler 仍会被调用。
+    // 旧实现捕获裸 this 会 UAF；新实现 weak_ptr 失效 → 503。
+    endpoint.reset();
+    const FetchResult after = Fetch(base + "/metrics");
+    CHECK(after.ok);
+    CHECK(after.status == 503);
+    CHECK(after.body.find("detached") != std::string::npos);
+
+    server.Stop();
+}
+
 void TestConcurrentFetch() {
     std::printf("[test] concurrent scrape\n");
     Registry registry;
@@ -271,6 +310,7 @@ int main() {
     TestHandleDirect();
     TestHttpServer();
     TestFallback();
+    TestEndpointDestroyedBeforeServer();
     TestConcurrentFetch();
     std::printf("[test] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
