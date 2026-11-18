@@ -28,7 +28,7 @@
 | 18 | metrics | `module/metrics.md` | ✅ 已完成 | 指标 |
 | 19 | net | `module/net.md` | ⬜ 待做 | 网络模拟/工具 |
 | 20 | network | `module/network.md` | ✅ 已完成 | 网络核心 |
-| 21 | os | `module/os.md` | ⬜ 待做 | OS 抽象 |
+| 21 | os | `module/os.md` | ✅ 已完成 | OS 抽象 |
 | 22 | p2p | `module/p2p.md` | ✅ 已完成 | P2P NAT |
 | 23 | path | `module/path.md` | ⬜ 待做 | 路径 |
 | 24 | platform | `module/platform.md` | ✅ 已完成 | 平台兼容 |
