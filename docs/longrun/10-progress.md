@@ -2707,3 +2707,14 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 - json 四类错误路径 140→215 checks；cmake/Go2CppP2P.cmake:97 路径问题闭环（489e7e4 已修，干净 configure 通过）。
 - 收尾：Linux（go2cpp_tests + 12 关键 exe）与 Windows（win_round19_keep 重跑）全量回归已启动；
   F7 更新与停定时任务待回归结果。
+
+
+**第 90-92 轮（Windows 兼容三连修 + Linux 全量回归全绿）**：
+- Windows 构建暴露 3 个真实兼容问题（全部修复并提交）：① `sha1.cpp:68` `__builtin_cpu_supports("sha")`
+  MinGW/MSVC 不支持 → 条件编译标量回退（50a895b）；② `net_types.hpp:896` `using pid_t` 与 MinGW
+  sys/types.h 冲突 → `!defined(__MINGW32__)` 守卫（c7c0660）；③ MinGW 老 winsock2.h 缺
+  `WSAPOLLFD/WSAPoll` → **select 实现的 poll 回退**（4700970，71 行）。
+- **Linux 全量回归全绿**：go2cpp_tests all checks passed + 24 个关键 exe 全过（FAILED none）——
+  tunnel 5,500,897/0、rpc 159/0、kv 2,436,126/0、p2p_stun 2342/0（+55）、platform 1,026,923/0、
+  json_error_paths 215/0、rpc_api 174/0、reflect_audit 5,139/0、config 71/0、frame PASSED 等。
+- Windows 全量回归重跑中（第三轮，job pwsh-fedcee5e585c43f6）。
