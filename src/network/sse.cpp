@@ -504,6 +504,15 @@ Stream::Stream(net::Socket::Ptr socket, ContextPtr context, StreamOptions option
 }
 
 Stream::~Stream() {
+    // D8：析构兜底关闭。调用方未显式 close() 时，chunked 终止块（0\r\n\r\n）
+    // 不会发出，客户端会把「正常结束」当成断流并触发重连。析构路径不能抛异常，
+    // 也不应对 Failed/Idle 状态写字节（close() 自身已按状态幂等处理）。
+    try {
+        if (m_writer.state() == http::StreamState::HeadersCommitted) {
+            (void)close();
+        }
+    } catch (...) {
+    }
     // step4: 注销回调放在锁外，避免与取消回调互等。
     disarm_context_callback();
     m_state.reset();

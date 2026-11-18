@@ -199,6 +199,12 @@ public:
      *
      * ## 失败语义
      * 协议错误走 `protocol_error()`：先发对应 close code，再返回 `Protocol`。
+     *
+     * ## Close 帧语义（D6）
+     * 收到对端 Close 帧时，其 payload 会**原样**写入
+     * `WebSocketMessage::payload`——即前 2 字节是网络序 code，其后是 reason。
+     * 这与 `close(code, reason)` 的发送参数不对称；调用方若按 reason 解析，
+     * 必须先跳过前 2 字节（`payload.size() < 2` 表示无 code 的空关闭帧）。
      * @param message [out] 成功时写入完整业务消息；失败时保持原值。
      * @return ok() 为 true 时 message 有效；其他状态按 error 处理，协议错误已发送对应 close code。
      */

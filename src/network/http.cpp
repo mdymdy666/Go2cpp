@@ -2027,7 +2027,22 @@ void Server::serve_connection(net::Socket::Ptr connection, std::size_t max_reque
                 if (count.transferred <= 0) return;
                 parsed = parser.feed(std::string_view(buffer.data(), static_cast<std::size_t>(count.transferred)), request);
             }
-            if (parsed.state == ParseState::Error) return;
+            if (parsed.state == ParseState::Error) {
+                // D3：解析错误不能静默关闭——客户端只看到 EOF 时无法区分
+                // 「请求非法」与「服务端异常」。不回显 parser.error（可能含
+                // 攻击者可控字节），统一 400 + Connection: close 后断开。
+                Response bad;
+                bad.status = Status::BadRequest;
+                bad.header.set("Content-Type", "text/plain; charset=utf-8");
+                bad.body = "bad request\n";
+                bad.close = true;
+                const auto wire = bad.to_string(false);
+                const auto deadline =
+                    std::chrono::steady_clock::now() + write_timeout;
+                (void)connection->SendAll(wire.data(), wire.size(), 0,
+                                          budget_left(deadline));
+                return;
+            }
         } while (parsed.state == ParseState::NeedMore);
         // step3: 同一 recv 里可能还有下一个请求，留给下一轮。
         pending = parser.take_remaining();

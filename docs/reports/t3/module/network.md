@@ -344,6 +344,37 @@ examples/network/build_and_run.sh
 
 ---
 
+## 8.1 处置结论表（2026-11-18，T3 大任务 4 收尾）
+
+> 口径：逐条处置 §8 的 12 项。`2abd6c2` 的 commit message 用 D5/D8 指代 keep-alive
+> 与 max_requests，与 §8 表格编号不同；按代码事实，该提交修的是 **D1/D2**。
+> §8 的 D5（WS 首片）经复核为**误报**，D8（SSE 析构）**未修**，本轮已处置。
+> 基线 `c1d56d2`；构建 `.build-t4-nwp23`（TLS OFF）；验收
+> `ctest --test-dir .build-t4-nwp23 -R 'network|http' --output-on-failure` → **10/10 通过（6.19s）**。
+
+| # | P | 结论 | 处置与证据 |
+|---|---|---|---|
+| D1 | P2 | **已修（2abd6c2）** | `Client::set_keep_alive` 默认 false，开启后复用连接；`tests/network/test_api_coverage_t3.cpp` `TestHttpKeepAliveReuse`：2 请求 `accepted()==1`，默认客户端每请求一条（`accepted()==3`）。本轮 ctest 回归通过。 |
+| D2 | P2 | **已修（2abd6c2）** | `serve_connection` 末轮序列化前 `response.close = true` + `net.http` 警告；`TestMaxRequestsClose`：响应含 `Connection: close`、随后 recv 返回 0、日志含 `max_requests reached`。 |
+| D3 | P3 | **已修（本轮）** | 解析错误回 `400` + `Connection: close`（不回显 parser.error）；`TestMalformedRequestGets400`。变异：恢复静默 `return` → `bad-request` 2 failures；还原 → 绿。 |
+| D4 | P3 | **不修** | 超时预算耗尽与 EOF 都走关闭连接，行为语义相同；两者已有不同代码路径（`budget_left<=0` vs `transferred<=0`）。加指标需给 `Server` 引入计数器 API，属可观测性增强而非缺陷，收益低于改动面。 |
+| D5 | P3 | **不修（报告误报）** | 首片（`fin=false`）在 `frame.payload.size() > max_message_payload` 处即拒绝，且位于 `m_fragment_payload.assign` 之前；`git show 665539a:src/network/websocket.cpp` 同位置已有该检查。帧缓冲受 `max_frame_payload` 限制，是读帧必需，不存在「message 累积先分配后报错」。 |
+| D6 | P3 | **已修（文档）** | `include/go2cpp/network/websocket.hpp` `read_message` 新增「Close 帧语义（D6）」：payload 原样含网络序 2 字节 code + reason，调用方须跳过前 2 字节。无代码行为变化，故无变异。 |
+| D7 | P3 | **不修** | 等待对端 Close 需新增「已发 Close / 待收 Close」状态与短超时，涉及读锁、写锁与 `abort_transport()` 生命周期；RFC 6455 §7.1.1 为建议而非 MUST。当前立即 abort 保证不阻塞、不泄漏，改动风险高于收益。 |
+| D8 | P2 | **已修（本轮）** | `~Stream` 在 `HeadersCommitted` 状态下 best-effort `close()`（`try/catch` 包裹，析构不抛）；`TestSseDestructorCloses`：不显式 close，对端仍读到 `0\r\n\r\n`。变异：`if (false)` → `sse-dtor` failure；还原 → 绿。 |
+| D9 | P3 | **部分满足 / 不修剩余项** | 重复 `close()` 已幂等返回 success（`Closed` 分支）；`Failed` 与「未启动」同回 `Error::Closed` 是枚举既有语义，新增独立错误码会扩展 public `sse::Error` 并影响所有调用点。`state()` 已能区分 `Failed`，调用方可据此分支。 |
+| D10 | P3 | **已修（本轮）** | `Decoder::DecodeBlock` 记录 `previous_table_size`；第二条更新小于第一条（先大后小）返回 `kInvalidTableSize`。`TestHpackTableSizeUpdateOrder`：`0→4096` 接受、`4096→0` 拒绝。变异：`false &&` → 2 failures；还原 → 绿。 |
+| D11 | P3 | **已修（清理）** | 删除 `hpack.cpp` 空 `if (decoded.size() != str_len) {}` 分支，保留注释。纯死代码删除、无行为变化，故无变异；编译 + 全量 ctest 绿即为证据。 |
+| D12 | P3 | **不修** | `max_header_block_size=64 KiB` 上限内最坏 O(n²) 的绝对量很小；固定 `reserve(64 KiB)` 会让**每个**请求多分配常驻内存，收益低于成本。边拼边判上限已阻止内存放大。 |
+
+**变异汇总**：三处修复点同时改坏后运行 T3 回归 →
+`sse-dtor: chunked terminator written by destructor`、`hpack-order: descending update rejected`、
+`hpack-order: rejection carries reason`、`bad-request: 400 status line`、
+`bad-request: explicit Connection: close header` 共 **5 failures**；还原后
+`[api-t3] all checks passed`，ctest 10/10。D6/D11 为文档/死代码清理，无行为可变异，已在表中注明。
+
+---
+
 ## 9. public API 100% 覆盖矩阵（2026-11-18 追加）
 
 ### 9.1 口径与命令

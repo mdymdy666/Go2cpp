@@ -14,6 +14,9 @@
 #include "go2cpp/network/byte_array.hpp"
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/http2/hpack.hpp"
+#include "go2cpp/network/sse.hpp"
+
+#include "go2cpp/context.hpp"
 
 #include "go2cpp/logging/log.hpp"
 #include "go2cpp/network/socket.hpp"
@@ -30,6 +33,7 @@
 
 #if defined(__linux__)
 #include <sys/uio.h>
+#include <sys/socket.h>
 #endif
 
 namespace {
@@ -350,6 +354,104 @@ void TestMaxRequestsClose() {
           "max_requests: server closes the connection after the last response");
 }
 
+// ---------------------------------------------------------------------------
+// 大任务 4 收尾：§8 残留缺陷的回归测试（D3 / D8 / D10）。
+// ---------------------------------------------------------------------------
+
+/// D8：SSE `Stream` 析构必须 best-effort 发送 chunked 终止块；未显式
+/// close() 时客户端不能把「正常结束」误判为断流。
+void TestSseDestructorCloses() {
+    int pair[2]{};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        Check(false, "sse-dtor: socketpair");
+        return;
+    }
+    auto server = go2cpp::net::Socket::FromFd(pair[0], AF_UNIX, SOCK_STREAM);
+    auto peer = go2cpp::net::Socket::FromFd(pair[1], AF_UNIX, SOCK_STREAM);
+    {
+        go2cpp::sse::StreamOptions options;
+        options.write_timeout = std::chrono::seconds(2);
+        go2cpp::sse::Stream stream(server, go2cpp::Context::Background(), options);
+        Check(stream.start().ok(), "sse-dtor: start");
+        std::string headers;
+        std::array<char, 512> buffer{};
+        while (headers.find("\r\n\r\n") == std::string::npos) {
+            const auto got = peer->recv(buffer.data(), buffer.size(), 0,
+                                        std::chrono::milliseconds(500));
+            if (got.transferred <= 0) break;
+            headers.append(buffer.data(), static_cast<std::size_t>(got.transferred));
+        }
+        go2cpp::sse::Event event;
+        event.data = "bye";
+        Check(stream.send(event).ok(), "sse-dtor: send");
+        // 故意不调用 close()：由析构兜底发终止块。
+    }
+    std::string tail;
+    std::array<char, 512> buffer{};
+    for (int i = 0; i < 4 && tail.find("0\r\n\r\n") == std::string::npos; ++i) {
+        const auto got = peer->recv(buffer.data(), buffer.size(), 0,
+                                    std::chrono::milliseconds(300));
+        if (got.transferred <= 0) break;
+        tail.append(buffer.data(), static_cast<std::size_t>(got.transferred));
+    }
+    Check(tail.find("data: bye") != std::string::npos, "sse-dtor: event body");
+    Check(tail.find("0\r\n\r\n") != std::string::npos,
+          "sse-dtor: chunked terminator written by destructor");
+    if (server) server->close();
+    if (peer) peer->close();
+}
+
+/// D10：RFC 7541 §4.2 动态表大小更新必须先最小值、后最终值；先大后小必须
+/// 被拒绝，否则本端已按中间值逐出、两端索引错位。
+void TestHpackTableSizeUpdateOrder() {
+    using namespace go2cpp::net::http2;
+    {
+        Decoder decoder(4096);
+        // 0 -> 4096（先小后大）合法；31/97 是 HPACK 5 位前缀整数编码。
+        const std::vector<std::uint8_t> ok_block{0x20, 0x3F, 0xE1, 0x1F};
+        std::vector<HeaderField> fields;
+        std::string error;
+        Check(decoder.DecodeBlock(ok_block.data(), ok_block.size(), &fields, &error) ==
+                  HpackStatus::kOk,
+              "hpack-order: min then final accepted");
+        Check(decoder.Table().MaxSize() == 4096,
+              "hpack-order: final table size applied");
+    }
+    {
+        Decoder decoder(4096);
+        // 4096 -> 0（先大后小）必须拒绝。
+        const std::vector<std::uint8_t> bad_block{0x3F, 0xE1, 0x1F, 0x20};
+        std::vector<HeaderField> fields;
+        std::string error;
+        Check(decoder.DecodeBlock(bad_block.data(), bad_block.size(), &fields, &error) ==
+                  HpackStatus::kInvalidTableSize,
+              "hpack-order: descending update rejected");
+        Check(!error.empty(), "hpack-order: rejection carries reason");
+    }
+}
+
+/// D3：解析错误必须回 400 + Connection: close，而不是静默 EOF；否则客户端
+/// 与扫描器都无法区分「请求非法」与「服务端异常」。
+void TestMalformedRequestGets400() {
+    TestHttpServer server(100);
+    Check(server.ok(), "bad-request: test server started");
+    if (!server.ok()) return;
+    auto socket = go2cpp::net::DialTCP("127.0.0.1", server.port(),
+                                       std::chrono::seconds(2));
+    Check(static_cast<bool>(socket), "bad-request: dial");
+    if (!socket) return;
+    const std::string wire =
+        "GET /ping HTTP/1.1\r\nHost: test\r\nBad Header Without Colon\r\n\r\n";
+    const auto sent = socket->SendAll(wire.data(), wire.size(), 0,
+                                      std::chrono::seconds(2));
+    Check(sent.ok(), "bad-request: sent");
+    const std::string raw = ReadHttpResponse(socket);
+    Check(raw.find("HTTP/1.1 400") != std::string::npos,
+          "bad-request: 400 status line");
+    Check(raw.find("Connection: close") != std::string::npos,
+          "bad-request: explicit Connection: close header");
+}
+
 }  // namespace
 
 int main() {
@@ -359,6 +461,9 @@ int main() {
     TestHpack();
     TestHttpKeepAliveReuse();
     TestMaxRequestsClose();
+    TestSseDestructorCloses();
+    TestHpackTableSizeUpdateOrder();
+    TestMalformedRequestGets400();
     if (g_failures != 0) {
         std::fprintf(stderr, "[api-t3] %d failure(s)\n", g_failures);
         return 1;
