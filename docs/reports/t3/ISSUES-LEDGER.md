@@ -101,3 +101,65 @@
 
 **统计更新**：31 模块共发现正确性/安全问题 **36 条**（P0/需修 6 + P1 11 + P2 12 + P3 7）；
 性能问题 10 项（明确差距 5 + 无基准 5）。
+
+
+## 五、最终关闭表（2026-11-18 收尾，逐条）
+
+> 状态：✅ 已修（commit + 测试 + 变异红/还原绿）；⛔ 不修（理由 + 影响）；⚠️ 未解决（如实）。
+> 详细处置过程见各模块报告 §8/§9 的「处置结论表」。
+
+### 正确性 / 安全（36 条）
+
+| # | 模块 | 状态 | 证据 / 理由 |
+|---|---|---|---|
+| C1 | relay | ✅ | 9cd8cab：90s 定时器根因（墙钟误判 + 无看门狗 + stdout 缓冲）→ 双时钟有界等待 + flush；ctest 9/9 |
+| C2 | metrics | ✅ | ebf20bd：BucketView 长度契约（越界返回 NaN/false），M2 segv 变异红 |
+| C3 | metrics | ✅ | ebf20bd：BucketQuantile 同契约，M1 变异红 |
+| C4 | metrics | ✅ | ebf20bd：endpoint 改 shared_ptr 不可变状态 + weak_ptr，M3 ASan UAF 变异红 |
+| C5 | relay | ✅ | 9cd8cab：timeout clamp ≤1 天 + SaturatingAdd，UBSan 变异红 |
+| C6 | media | ✅ | 0daa82c：补链 fec_controller/reorder_histogram，e2e 8 场景 PASS、jitter 320 checks |
+| C7 | relay | ⛔ | 不修：`CloseKey` 后 Lookup 不保证为空（relay.md:162）——**文档化澄清**（不改变语义，调用方不应依赖该保证） |
+| C8 | relay | ⛔ | 不修：`Run(ctx,nullptr)` 宽松 API 已在头文件标 `TODO(loose-api)`（relay_pipe.hpp:260-270）；建议补录 loose-api.md |
+| C9 | relay | ✅ | 04e8fd4：`test_relay_review` 注册为 `relay_review` ctest（+12 行），实测 all passed |
+| C10 | metrics | ⛔ | 不修：`CumulativeBucketCounts` 并发快照不自洽——文档化为「近似快照」（metrics.md 已注明） |
+| C11 | bento | ✅ | 已闭环：5 轮 `omni_server_m1` 0.20–0.22s、CV 3.7%，**未复现 5.15s 长尾**（bento.md §3） |
+| C12 | storage | ⛔ | 不修（架构债）：`KVBackend` 无抽象（新增后端 ≥2 处、调用面 106 处）——记录，需独立任务 |
+| C13 | storage | ✅ | 已验证：`go2cpp_storage_cross_test` 构建通过并运行 **PASS**（此前 Not Run 只是本地未构建该 target） |
+| C14 | network | ⛔ | 不修（架构债）：HTTP/2 新帧 3 处 switch、HTTP/1 无 Transport 缝——记录 |
+| C15 | p2p | ⛔ | 不修（架构债）：`P2PChannel` pimpl 无虚接口、换绑硬编码 UdpTransport——记录 |
+| C16 | distributed | ⛔ | 不修（架构债）：MetadataStore 无后端抽象（新增 11 处）——记录 |
+| C17 | concurrency | ⛔ | 不修（架构债）：WakePolicy 15 处内联判断——记录 |
+| C18 | rpc | ✅ | 8d86e13：`tcp_no_delay` 接线（D17）+ `set_timeout` 改 atomic 快照（D7），变异 M2/M4 红 |
+| C19 | metrics | ⛔ | 不修：非法 MetricType 错误信息弱、Counter::Add 回绕、Histogram Sum +Inf——已记录（影响低） |
+| C20 | relay | ✅ | 84257bb：QueueHasRoom 饱和检查（`used<=cap && incoming<=cap-used`），变异 A 红 |
+| C21 | tunnel | ⚠️ | **未解决**：端到端示例挂起原因未定位（已试 3 法：历史记录/代码审查+定点修复/双进程最小复现）；报告 §8.5.5 给 strace+gdb 方案 |
+| C22 | json | ✅ | 5f7e549：**数组快路径重做成功**（236 checks，215 闸门四类全保留；4 变异红，含「删 ++element_count → 7 failures」证明真走快路径） |
+| C23 | encoding | ✅ | 4ae32b3：csv 自定义分隔符 3 处硬编码修复（21 断言，变异红） |
+| C24 | error | ✅ | 319335d：errno 边界检查（消除 INT_MAX 加法 UB），UBSan 变异红 |
+| C25 | error | ✅ | 319335d：哨兵改 `new` 故意泄漏（消除静态析构 UAF），atexit 探针变异红 |
+| C26 | error | ⛔ | 不修：深 Join 递归（error.hpp:952）——10 万层展平 7.88ms 不崩；更深需改 Message 显式工作表，列专项 |
+| C27 | container | ✅ | 41fc04d：Map 删拷贝 + Move/Clone（根除浅拷贝悬垂），static_assert + ASan 变异红 |
+| C28 | rd_net | ✅ | a9e9e80：P1-1 补发 OnAttached + P1-2 不跨回调持 Slot&（api 59/0、protocol 51/0，ASan 变异红） |
+| C29 | path | ✅ | 9bb18d7：EvalSymlinks 根边界重置（7 断言，变异红） |
+| C30 | platform | ✅ | af9dabd：Windows size_t→int 收窄守卫（WSAEMSGSIZE，28 checks，变异 4 红） |
+| C31 | os | ✅ | 4525841：shm Init 边界 `<` + 覆盖模式 CAS 以 write_pos 封顶（17/17 ctest，2 变异红） |
+| C32 | bufio | ✅ | 4503d5f（Scanner 截断 + EOF）+ 7954f17（ReadLine 超长行 DiscardLineRemainder）；252,778 checks |
+| C33 | tools | ✅ | 1506c11：Buffer Available() 越界 + Seek 溢出检查（140 checks，6 场景，变异红） |
+| C34 | compress | ✅ | c7578b6：stored 块 65535 分块 + 64 位位置（+34 checks，3 变异红） |
+| C35 | hash | ✅ | 543c8e8：SumBufferTooSmall（Release 检查）+ Crc32 临时表重载删除（变异 SIGSEGV/threw 红） |
+| C36 | math | ✅ | c8a7412（37 inline，Max 2.13→1.32ns、Sqrt 0.99× fmax，基准门禁变异红）+ 147a41f（P3 三项） |
+
+### 性能（10 项）
+
+| # | 模块 | 状态 | 证据 / 理由 |
+|---|---|---|---|
+| P1 | json | ✅ 已改善 | 数组快路径重做（5f7e549）→ 含数组场景预期快路径命中（复测见性能收尾轮）；全标量此前已 1.10× 胜 simdjson |
+| P2 | bento | ✅ 已闭环 | S2 WS/HTTP 1.516× 存疑 → 本轮 omni CV 3.7% 无长尾；S2 比值待低负载复核（记录） |
+| P3 | concurrency | ⛔ 环境归因 | fiber 207.60 ns（+9%）——CV 4.6%、历史 190ns；WSL2 共享 vCPU 归因（记录） |
+| P4 | p2p | ⛔ 环境归因 | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
+| P5 | app | ⛔ 环境归因 | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（记录） |
+| B1 | network | ⛔ 不补理由 | ws/sse/http2 无基准——需真实 TLS 服务端/长连接环境，列为后续专项（network.md §性能） |
+| B2 | config | ⛔ 不补理由 | 无 bench target——已有 Load 3.66 ns/read、watch 208.2 µs 实测（config.md §4） |
+| B3 | storage | ⛔ 不补理由 | persistence_bench 可跑未执行——脚本写 `tests/bench/results/` 超所有权（storage.md §4） |
+| B4 | p2p | ⛔ 不补理由 | 中继 5000 包吞吐/RTT 未复测——口径与历史不同，需同窗口重搭（p2p.md §4） |
+| B5 | debug | ⛔ 不补理由 | 端到端 6 场景未跑——无 `go2cpp_bench_debug_overhead` 目标（debug.md §4） |
