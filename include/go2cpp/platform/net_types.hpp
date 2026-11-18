@@ -342,10 +342,69 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
 }
 
 #if defined(_WIN32) && defined(__MINGW32__)
-// MinGW-w64 的 winsock2.h 已提供 `struct pollfd`，且自带 <poll.h>（poll() 用 select
-// 模拟）：直接复用系统类型与函数，不自定义任何 poll 结构体。
-#include <poll.h>
-#define GO2CPP_MINGW_SYSTEM_POLL 1
+// MinGW-w64 的 winsock2.h 已提供 `struct pollfd`（= WSAPOLLFD），但**没有 <poll.h>**：
+// 复用系统结构体，poll() 用下面的 select 实现补齐。
+using nfds_t = ULONG;
+
+inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+    if (descriptors == nullptr || count == 0) {
+        if (timeout_ms > 0) {
+            ::Sleep(static_cast<DWORD>(timeout_ms));
+        }
+        return 0;
+    }
+    fd_set readfds;
+    fd_set writefds;
+    fd_set exceptfds;
+    FD_ZERO(&readfds);
+    FD_ZERO(&writefds);
+    FD_ZERO(&exceptfds);
+    for (nfds_t i = 0; i < count; ++i) {
+        descriptors[i].revents = 0;
+        if (descriptors[i].fd == INVALID_SOCKET) {
+            continue;
+        }
+        if ((descriptors[i].events & POLLIN) != 0) {
+            FD_SET(descriptors[i].fd, &readfds);
+        }
+        if ((descriptors[i].events & POLLOUT) != 0) {
+            FD_SET(descriptors[i].fd, &writefds);
+        }
+        FD_SET(descriptors[i].fd, &exceptfds);
+    }
+    struct timeval tv;
+    struct timeval* ptv = nullptr;
+    if (timeout_ms >= 0) {
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        ptv = &tv;
+    }
+    const int ready = ::select(0, &readfds, &writefds, &exceptfds, ptv);
+    if (ready == SOCKET_ERROR) {
+        return -1;
+    }
+    int count_ready = 0;
+    for (nfds_t i = 0; i < count; ++i) {
+        if (descriptors[i].fd == INVALID_SOCKET) {
+            continue;
+        }
+        SHORT revents = 0;
+        if (FD_ISSET(descriptors[i].fd, &readfds)) {
+            revents |= POLLIN;
+        }
+        if (FD_ISSET(descriptors[i].fd, &writefds)) {
+            revents |= POLLOUT;
+        }
+        if (FD_ISSET(descriptors[i].fd, &exceptfds)) {
+            revents |= POLLERR;
+        }
+        descriptors[i].revents = revents;
+        if (revents != 0) {
+            ++count_ready;
+        }
+    }
+    return count_ready;
+}
 #elif defined(_WIN32) && !defined(WSAPOLLFD)
 // MinGW-w64 自带 <poll.h>（提供 struct pollfd + poll()，内部用 select 模拟）：
 // 直接复用系统类型与函数，避免自定义 struct 重定义。
@@ -741,12 +800,12 @@ inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocke
 inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
                           short* revents) noexcept {
 #if defined(_WIN32)
-#if defined(GO2CPP_MINGW_SYSTEM_POLL)
+#if defined(__MINGW32__)
     struct pollfd descriptor{};
-    descriptor.fd = static_cast<int>(ToNative(fd));
+    descriptor.fd = ToNative(fd);
     descriptor.events = events;
     descriptor.revents = 0;
-    const int result = ::poll(&descriptor, 1, timeout_ms);
+    const int result = poll(&descriptor, 1, timeout_ms);
     if (revents != nullptr) *revents = descriptor.revents;
     return result;
 #else
@@ -793,12 +852,7 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
-#if defined(_WIN32) && defined(GO2CPP_MINGW_SYSTEM_POLL)
-    return ::poll(descriptors, static_cast<nfds_t>(count), 0);
-#elif defined(_WIN32) && defined(__MINGW32__)
-    // MinGW 无 poll.h：走上方 select 实现的 poll 回退（同一命名空间）。
-    return poll(descriptors, static_cast<nfds_t>(count), 0);
-#elif defined(_WIN32) && !defined(WSAPOLLFD)
+#if defined(__MINGW32__) || (defined(_WIN32) && !defined(WSAPOLLFD))
     return poll(descriptors, static_cast<nfds_t>(count), 0);
 #else
     return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
