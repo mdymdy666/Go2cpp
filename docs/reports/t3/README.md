@@ -25,7 +25,7 @@
 | 15 | logging | `module/logging.md` | ✅ 已完成 | 日志 |
 | 16 | math | `module/math.md` | ⬜ 待做 | 数学 |
 | 17 | media | `module/media.md` | ✅ 已完成 | 媒体（默认 OFF） |
-| 18 | metrics | `module/metrics.md` | ⬜ 待做 | 指标 |
+| 18 | metrics | `module/metrics.md` | ✅ 已完成 | 指标 |
 | 19 | net | `module/net.md` | ⬜ 待做 | 网络模拟/工具 |
 | 20 | network | `module/network.md` | ✅ 已完成 | 网络核心 |
 | 21 | os | `module/os.md` | ⬜ 待做 | OS 抽象 |
