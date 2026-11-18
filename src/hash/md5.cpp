@@ -195,7 +195,7 @@ void Md5::Finish(std::uint8_t* out) noexcept {
 }
 
 void Md5::Sum(ByteSpan out) const {
-    assert(out.size() >= kSize);
+    detail::CheckSumBuffer(out, kSize);
     Md5 copy = *this;
     std::uint8_t digest[kSize];
     copy.Finish(digest);

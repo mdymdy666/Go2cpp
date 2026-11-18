@@ -345,7 +345,7 @@ void Sha1::Finish(std::uint8_t* out) noexcept {
 }
 
 void Sha1::Sum(ByteSpan out) const {
-    assert(out.size() >= kSize);
+    detail::CheckSumBuffer(out, kSize);
     Sha1 copy = *this;
     std::uint8_t digest[kSize];
     copy.Finish(digest);

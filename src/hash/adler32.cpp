@@ -103,7 +103,7 @@ std::uint32_t Adler32::Checksum(ByteSpan data) noexcept {
 }
 
 void Adler32::Sum(ByteSpan out) const {
-    assert(out.size() >= kSize);
+    detail::CheckSumBuffer(out, kSize);
     // 与 Go `adler32.digest.Sum` 相同：大端写出。
     const std::uint32_t value = Sum32();
     out[0] = static_cast<std::uint8_t>(value >> 24);

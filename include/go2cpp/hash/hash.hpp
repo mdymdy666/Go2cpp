@@ -110,7 +110,8 @@
  * ## 阅读建议
  *
  * 先读 `Hash` 对 `Write`/`Sum` 的语义约定 —— 尤其是 **`Sum` 不改变自身
- * 状态**、**`out.size() >= Size()` 是调用方前置条件** 这两条，它们决定了
+ * 状态**、**`out.size() >= Size()` 是调用方前置条件（违约抛
+ * `SumBufferTooSmall`，Release 下同样检查）** 这两条，它们决定了
  * 「取完摘要还能不能继续写」；再看 `ByteSpan` 的所有权契约；最后才按需跳到
  * 具体算法。只要一次性摘要时，直接用各算法的静态 `Digest`/`Checksum` 即可，
  * 不必经过 `Hash` 接口。
@@ -120,6 +121,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -256,6 +258,41 @@ inline ByteSpan AsBytes(const std::array<std::uint8_t, N>& buffer) noexcept {
 }
 
 /**
+ * @brief `Sum(out)` 的输出缓冲小于摘要长度时抛出的异常。
+ *
+ * @details 旧实现只在 `Sum` 里 `assert(out.size() >= Size())`；`NDEBUG`
+ *          （Release）下断言消失，随后的 `memcpy`/逐字节写会越界 4–64 字节。
+ *          本异常把该前置条件升级为**运行期检查**：Release 同样生效，
+ *          且在写入任何字节之前抛出。异常携带所需/实际长度，便于定位。
+ */
+class SumBufferTooSmall : public std::length_error {
+ public:
+    SumBufferTooSmall(std::size_t required_bytes, std::size_t actual_bytes)
+        : std::length_error("go2cpp::hash: Sum output buffer too small"),
+          required(required_bytes),
+          actual(actual_bytes) {}
+
+    /// 摘要需要的字节数（即 `Size()`）。
+    std::size_t required;
+    /// 调用方实际传入的 `out.size()`。
+    std::size_t actual;
+};
+
+namespace detail {
+
+/**
+ * @brief `Sum(out)` 的统一前置检查：`out.size() < required` 时抛
+ *        `SumBufferTooSmall`，**在任何写入之前**。
+ */
+inline void CheckSumBuffer(ByteSpan out, std::size_t required) {
+    if (out.size() < required) {
+        throw SumBufferTooSmall(required, out.size());
+    }
+}
+
+}  // namespace detail
+
+/**
  * @brief Go `hash.Hash` 的 C++ 对应接口。
  *
  * @details 纯虚接口，五个摘要实现均继承它；用于「一次遍历、多个哈希」以及
@@ -289,6 +326,8 @@ class Hash {
     /**
      * @brief 把当前摘要写入 `out[0, Size())`，**不改变自身状态**。
      * @pre `out.size() >= Size()`。
+     * @throws SumBufferTooSmall 当 `out.size() < Size()`。检查在写入前完成，
+     *         且 **Release（NDEBUG）构建同样生效**，不会发生越界写。
      */
     virtual void Sum(ByteSpan out) const = 0;
 

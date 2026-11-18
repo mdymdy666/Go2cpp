@@ -332,7 +332,7 @@ std::uint32_t Crc32::Checksum(ByteSpan data, const Table& table) noexcept {
 }
 
 void Crc32::Sum(ByteSpan out) const {
-    assert(out.size() >= kSize);
+    detail::CheckSumBuffer(out, kSize);
     // 与 Go `crc32.digest.Sum` 相同：大端写出。
     out[0] = static_cast<std::uint8_t>(m_crc >> 24);
     out[1] = static_cast<std::uint8_t>(m_crc >> 16);

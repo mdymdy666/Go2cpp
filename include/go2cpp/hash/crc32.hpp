@@ -203,6 +203,11 @@ extern const Table KoopmanTable;
  * ## 生命周期与线程模型
  *
  * 构造时绑定 `Table`（存指针，不拥有）；调用方必须保证表比实例活得久。
+ * **临时表在编译期被拒绝**：`Crc32 c(MakeTable(poly))` 与
+ * `Crc32::New(MakeTable(poly))` 会命中删除的 `Table&&` 重载而编译失败
+ * （实例只存指针，临时表在完整表达式结束即析构，之后 `Write`/`Sum32`
+ * 都是悬垂读）。自定义表请先落成具名变量或 `static const Table`；三个
+ * 内建表是静态存储，永远安全。
  * 实例本身无锁：同一实例被多线程写需要外部同步，不同实例可并行。
  */
 class Crc32 final : public Hash {
@@ -218,12 +223,20 @@ class Crc32 final : public Hash {
      */
     explicit Crc32(const Table& table = IEEETable) noexcept : m_table(&table) {}
 
+    /**
+     * @brief 禁止绑定临时表（编译期）。
+     * @details 实例只存 `const Table*`；若允许 `Crc32(MakeTable(...))`，临时表
+     *          在完整表达式结束即析构，之后 `Write`/`Sum32` 解引用悬垂指针。
+     *          自定义表请先落成具名变量（或 `static const Table`）。
+     */
+    Crc32(Table&&) = delete;
+
     /// @brief 写入字节；返回实际字节数或负数错误。
     void Write(ByteSpan p) override {
         m_crc = Update(m_crc, *m_table, p);
     }
 
-    /// 不改变状态；`out.size()` 必须不小于 `kSize`。
+    /// 不改变状态；`out.size() < kSize` 时抛 `SumBufferTooSmall`（Release 同样检查）。
     void Sum(ByteSpan out) const override;
 
     /// @brief 复位到初始状态。
@@ -264,6 +277,9 @@ class Crc32 final : public Hash {
     static Crc32 New(const Table& table = IEEETable) noexcept {
         return Crc32(table);
     }
+
+    /// 禁止 `New` 绑定临时表，理由同删除的构造函数重载。
+    static Crc32 New(Table&&) = delete;
 
  private:
     const Table* m_table;      ///< 指向构造时传入的查表（不拥有）；Write 解引用传给 Update，构造后不再改

@@ -21,9 +21,12 @@
  */
 #include "hash_test_support.hpp"
 #include "../common/temp_dir.hpp"
+
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <cstdio>
+#include <type_traits>
 
 #include <algorithm>
 #include <chrono>
@@ -584,4 +587,101 @@ void RunApiCoverageTests() {
     HASH_CHECK_HEX("sha256(abc) regardless of HW path",
                    AsBytes(Sha256::Digest(AsBytes(std::string_view("abc")))),
                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+// ============================================================================
+// 大任务 4 · P2 修复回归（2026-11-18）：
+//   1. `Sum(out)` 的短缓冲在 Release（NDEBUG）下也必须被拒绝，而不是越界写；
+//   2. `Crc32` 只存 `const Table*`，临时表绑定必须在编译期被拒绝。
+// ============================================================================
+namespace {
+
+/// 用带 canary 的短缓冲调用 `Sum(out)`：必须抛 `SumBufferTooSmall`，且
+/// 在抛出前没有写入任何字节（canary 与视图内都保持 0xA5）。
+template <typename HashT>
+void CheckShortSumRejected() {
+    using namespace go2cpp::hash;
+
+    constexpr std::size_t kGuard = 8;
+    std::array<std::uint8_t, HashT::kSize - 1 + 2 * kGuard> storage{};
+    storage.fill(0xA5);
+
+    HashT hasher;
+    hasher.Write(AsBytes(std::string_view("sum-guard")));
+
+    bool threw = false;
+    try {
+        hasher.Sum(ByteSpan(storage.data() + kGuard, HashT::kSize - 1));
+    } catch (const SumBufferTooSmall& error) {
+        threw = true;
+        HASH_CHECK(error.required == HashT::kSize);
+        HASH_CHECK(error.actual == HashT::kSize - 1);
+    }
+    HASH_CHECK(threw);
+
+    // 失败调用不能写缓冲：检查必须发生在 memcpy / 逐字节写之前。
+    bool untouched = true;
+    for (std::uint8_t byte : storage) {
+        untouched = untouched && byte == 0xA5;
+    }
+    HASH_CHECK(untouched);
+
+    // 空视图（size == 0）同样拒绝，且不能解引用 nullptr。
+    bool threw_empty = false;
+    try {
+        hasher.Sum(ByteSpan());
+    } catch (const SumBufferTooSmall& error) {
+        threw_empty = true;
+        HASH_CHECK(error.actual == 0);
+    }
+    HASH_CHECK(threw_empty);
+
+    // 抛异常前后状态不变：`Sum` 不改变自身状态；合法缓冲结果与 `Sum()` 一致。
+    const std::vector<std::uint8_t> expected = hasher.Sum();
+    HASH_CHECK(expected.size() == HashT::kSize);
+    std::array<std::uint8_t, HashT::kSize> full{};
+    hasher.Sum(AsBytes(full));
+    HASH_CHECK(std::equal(full.begin(), full.end(), expected.begin()));
+}
+
+}  // namespace
+
+void RunSumBufferGuardTests() {
+    using namespace go2cpp::hash;
+
+    go2cpp_hash_test::Announce(
+        "P2 guards: short Sum buffer + Crc32 temporary table");
+
+    CheckShortSumRejected<Adler32>();
+    CheckShortSumRejected<Crc32>();
+    CheckShortSumRejected<Md5>();
+    CheckShortSumRejected<Sha1>();
+    CheckShortSumRejected<Sha256>();
+    CheckShortSumRejected<Sha512>();
+
+    // 多态路径（Hash&）同样受保护。
+    Md5 md5;
+    Hash& base = md5;
+    std::array<std::uint8_t, Md5::kSize - 1> short_out{};
+    bool threw = false;
+    try {
+        base.Sum(AsBytes(short_out));
+    } catch (const SumBufferTooSmall&) {
+        threw = true;
+    }
+    HASH_CHECK(threw);
+
+    // Crc32 生命周期：临时表在编译期被拒绝，具名表正常可用。
+    static_assert(!std::is_constructible<Crc32, Table&&>::value,
+                  "Crc32(Table&&) must be deleted: it only stores a pointer");
+    static_assert(std::is_constructible<Crc32, const Table&>::value,
+                  "Crc32(const Table&) must accept lvalue tables");
+    static_assert(std::is_constructible<Crc32, Table&>::value,
+                  "Crc32 must accept non-const lvalue tables");
+    const Table custom = MakeTable(0xedb88320u);
+    Crc32 named(custom);
+    std::array<std::uint8_t, Crc32::kSize> crc_out{};
+    named.Sum(AsBytes(crc_out));
+    HASH_CHECK_HEX("crc32(table) full-buffer path", AsBytes(crc_out),
+                   "00000000");
 }
