@@ -138,11 +138,23 @@ inline constexpr std::int32_t kPosixErrnoMax = 1200;
 
 /**
  * @brief 由 errno 值构造 `ErrorCode`（落在 POSIX 段）。
- * @param errno_value [in] POSIX `errno` 值；1–132。0 或负数非法，调用方保证。
- * @return `kPosixErrnoBase + errno_value` 对应的 `ErrorCode`。
- * @note 不校验范围——调用方传入的是 `errno`/`WSAGetLastError()` 的原始值。
+ *
+ * @param errno_value [in] POSIX `errno` 值；合法区间 **1–200**（Linux errno
+ *        实测 1–133，200 是段宽上限）；0、负数与超界值非法。
+ * @return 落在 POSIX 段的 `ErrorCode`；**非法输入返回 `ErrorCode::kUnknown`**，
+ *         不会把非法值带进相邻段。
+ *
+ * @details 边界检查不是可选的：
+ *          - `kPosixErrnoBase + errno_value` 在 `errno_value == INT_MAX` 时是
+ *            有符号加法溢出（UB）；
+ *          - 负数会落进 `[0, 1000]` 的内置码段，让 `ErrorCategoryOf` 把
+ *            一个非法值误判成某个具名错误。
+ *          合法输入（1–200）的行为与旧实现逐值一致。
  */
 constexpr ErrorCode FromPosixErrno(int errno_value) noexcept {
+    if (errno_value <= 0 || errno_value > kPosixErrnoMax - kPosixErrnoBase) {
+        return ErrorCode::kUnknown;
+    }
     return static_cast<ErrorCode>(kPosixErrnoBase + errno_value);
 }
 
@@ -173,12 +185,28 @@ inline constexpr std::int32_t kWinSockOffset = 10000;
 /// Winsock 段的上界（含）：`2000 + (11004 - 10000) = 3004`。
 inline constexpr std::int32_t kWinSockMax = 3004;
 
+/// WSA 输入的合法下界（含）：`WSAEINTR = 10004` 是实测最小 WSA 码。
+inline constexpr std::int32_t kWinSockInputMin = 10004;
+
+/// WSA 输入的合法上界（含）：`kWinSockMax - kWinSockBase + kWinSockOffset = 11004`。
+inline constexpr std::int32_t kWinSockInputMax =
+    kWinSockMax - kWinSockBase + kWinSockOffset;
+
 /**
  * @brief 由 Winsock 错误码构造 `ErrorCode`。
- * @param wsa [in] `WSAGetLastError()` 的返回值；通常 10004–11004。
- * @return 落在 Winsock 段的 `ErrorCode`。不校验范围。
+ *
+ * @param wsa [in] `WSAGetLastError()` 的返回值；合法区间 **10004–11004**。
+ * @return 落在 Winsock 段的 `ErrorCode`；**非法输入返回 `ErrorCode::kUnknown`**。
+ *
+ * @details 必须校验：`wsa < 10000` 时 `kWinSockBase + (wsa - 10000)` 会得到
+ *          负值（例如旧实现 `FromWinSockError(0) == -8000`），负的
+ *          `ErrorCode` 不只让 `ErrorCategoryOf` 落到默认分支，还可能被下游
+ *          当成任意一段的码；超出上界则落进 Win32 段，造成跨段误判。
  */
 constexpr ErrorCode FromWinSockError(int wsa) noexcept {
+    if (wsa < kWinSockInputMin || wsa > kWinSockInputMax) {
+        return ErrorCode::kUnknown;
+    }
     return static_cast<ErrorCode>(kWinSockBase + (wsa - kWinSockOffset));
 }
 
@@ -208,12 +236,25 @@ inline constexpr std::int32_t kWin32Base = 4000;
 /// Win32 段的上界（含）：`4000 + 2250 = 6250`。
 inline constexpr std::int32_t kWin32Max = 6250;
 
+/// `GetLastError()` 输入的合法上界（含）：`kWin32Max - kWin32Base = 2250`。
+inline constexpr std::int32_t kWin32InputMax = kWin32Max - kWin32Base;
+
 /**
  * @brief 由 Win32 `GetLastError()` 值构造 `ErrorCode`。
- * @param error [in] `GetLastError()` 的返回值；0–2250 为常用范围。
- * @return 落在 Win32 段的 `ErrorCode`。不校验范围。
+ *
+ * @param error [in] `GetLastError()` 的返回值；合法区间 **0–2250**。
+ *        0 是 `ERROR_SUCCESS`，映射到段基址 4000（反查仍为 0）。
+ * @return 落在 Win32 段的 `ErrorCode`；**负数或超过 2250 返回 `ErrorCode::kUnknown`**。
+ *
+ * @details 加法溢出是真实缺陷：`kWin32Base + error` 在
+ *          `error == INT_MAX` 时是**有符号加法溢出（UB）**，编译器可据此
+ *          做任意优化；负数则会落到 4000 以下，撞进 POSIX/Winsock 段。
+ *          合法输入（0–2250）与旧实现逐值一致。
  */
 constexpr ErrorCode FromWin32Error(int error) noexcept {
+    if (error < 0 || error > kWin32InputMax) {
+        return ErrorCode::kUnknown;
+    }
     return static_cast<ErrorCode>(kWin32Base + error);
 }
 

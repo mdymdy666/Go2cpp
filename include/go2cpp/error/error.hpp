@@ -768,9 +768,18 @@ struct DestroyWorkTable {
 };
 
 /// @brief 当前执行上下文的析构工作表。
+///
+/// @details **故意泄漏**：对象用 `new` 创建后永不析构。全局/静态 `ErrorPtr`
+///          可能在静态析构阶段才释放，此时仍会调用 `EnqueueDestroy()` →
+///          `DestroyTable()`；若哨兵本身是函数局部 `static`，它会先于这些
+///          全局对象被析构（后构造先析构），访问即 UAF。对象只含一个
+///          `ErrorLocal`（一个 slot id），泄漏它换取退出阶段的确定性，与
+///          项目里 `bufio::ErrTooLong()` 等哨兵错误同口径。工作表里真正
+///          存放的 `ErrorPtr` 仍由 `ThreadValues` / Fiber 上下文在结束时
+///          排空，不因此泄漏错误对象。
 inline ErrorLocal<DestroyWorkTable>& DestroyTable() noexcept {
-    static ErrorLocal<DestroyWorkTable> table;
-    return table;
+    static auto* const table = new ErrorLocal<DestroyWorkTable>();
+    return *table;
 }
 
 /// @brief 排空工作表；重入时直接返回，由外层循环负责。
@@ -1369,8 +1378,10 @@ inline std::string ErrorTreeString(const ErrorPtr& error) {
  *       传递 `ErrorPtr`，不要用本槽替代参数。
  */
 inline ErrorLocal<ErrorPtr>& CurrentErrorSlot() noexcept {
-    static ErrorLocal<ErrorPtr> slot;
-    return slot;
+    // 与 DestroyTable() 同口径：故意泄漏哨兵，避免静态析构顺序让
+    // 退出阶段的 SetCurrentError()/CurrentError() 访问已析构的槽。
+    static auto* const slot = new ErrorLocal<ErrorPtr>();
+    return *slot;
 }
 
 /// @brief 清除当前执行上下文的最近错误。

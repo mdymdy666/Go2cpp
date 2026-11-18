@@ -67,6 +67,22 @@ target_link_libraries(error_enhanced_test PRIVATE Threads::Threads)
 
 enable_testing()
 add_test(NAME error_enhanced COMMAND error_enhanced_test)
+
+# ---------------------------------------------------------------------------
+# public API 覆盖补测（2026-11-18）：ErrorString / 宏静态元数据 /
+# Registry::RegisterRoot / RegisterBuiltins 幂等。纯 header-only。
+# ---------------------------------------------------------------------------
+add_executable(error_api_coverage_test test_error_api_coverage.cpp)
+target_include_directories(error_api_coverage_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_api_coverage_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(error_api_coverage_test PRIVATE -O2)
+endif()
+target_link_libraries(error_api_coverage_test PRIVATE Threads::Threads)
+
+add_test(NAME error_api_coverage COMMAND error_api_coverage_test)
+set_tests_properties(error_api_coverage PROPERTIES TIMEOUT 60)
+
 set_tests_properties(error_enhanced PROPERTIES TIMEOUT 300)
 
 
@@ -189,4 +205,30 @@ if (GO2CPP_ERROR_NATIVE_CONTEXT)
     set_tests_properties(error_scope PROPERTIES TIMEOUT 300)
 else()
     message(STATUS "error_fiber_test: skipped (需要 Linux x86_64 原生 context)")
+endif()
+
+
+# ---------------------------------------------------------------------------
+# P1/P2 修复回归（2026-11-18，docs/reports/t3/module/error.md C-01/C-04）：
+#   1) 错误码转换边界（有符号溢出 / 负值 / 跨段误判）；
+#   2) 静态析构期使用哨兵（atexit + 全局析构两种时序，5000 层深链释放）。
+# 纯 header-only；dladdr 仅 Linux 用于识别「哨兵是否回退到静态存储」。
+# ---------------------------------------------------------------------------
+add_executable(error_p1_regression_test test_error_p1_regression.cpp)
+target_include_directories(error_p1_regression_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_p1_regression_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(error_p1_regression_test PRIVATE -O2)
+endif()
+target_link_libraries(error_p1_regression_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+
+add_test(NAME error_p1_regression COMMAND error_p1_regression_test)
+set_tests_properties(error_p1_regression PROPERTIES TIMEOUT 120)
+
+# 可选 sanitizer 构建（变异验证/CI）：只作用于本目标，避免拖慢既有压测。
+option(GO2CPP_ERROR_P1_SANITIZE "为 error_p1_regression_test 启用 ASan+UBSan" OFF)
+if (GO2CPP_ERROR_P1_SANITIZE AND NOT MSVC)
+    target_compile_options(error_p1_regression_test PRIVATE
+        -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    target_link_options(error_p1_regression_test PRIVATE -fsanitize=address,undefined)
 endif()
