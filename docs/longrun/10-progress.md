@@ -2561,3 +2561,23 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   13 条 tests-only 逐条判定 0 删除；`docs/json-number-contract.md` 修正 3 处过期 + 2 处口径（+20/−6）。
 - 累计 **14/31 模块**。
 - 进行中：reflect（e0d830d8）、config（06d8be79）。
+
+**第 35 轮（模块 reflect + config 完成，16/31）**：
+- reflect（f3abc61 + 索引 5ffd923）：`docs/reports/t3/module/reflect.md` 70 行；`GO2CPP_WITH_REFLECT`
+  默认 ON/关闭 FATAL_ERROR；FieldList 三层契约（主模板空/kId+kName 可选/Fields(size_t&) 必需）；
+  性能实测 bin_encode **55.03 ns（1247.8 MiB/s）**/bin_decode 53.67、text_encode 72.87/text_decode
+  151.40，同场 protobuf 80.63/80.45（reflect 二进制约 **1.5× 快**）；**新建 docs/modules/reflect.md**
+ （55 行，补上 modules 66 篇中唯一缺失的模块文档）；8 条 tests-only 逐条判定 0 删除。
+- config（2976067 + 索引 51a687c）：`docs/reports/t3/module/config.md`；Load **3.66 ns/读**（1e6 次
+  torn=0）、watch 208.2 µs/次变更（1e4 变更）、watch 实测 3.10s；扩展计数（加配置项 1 行/加类型 0/
+  env 源 0/换格式 2 处+新解析器/换监听 1 处）；3 条 API 候选全保留；docs/modules/config.md 修正 7 处。
+
+**json 补充测试（用户要求，2026-11-18）**：
+- t3/json-vs-simdjson.md（f59bfe8 + 2e28b3e）：simdjson 3.6.4 免 sudo 安装，同机同口径——
+  small（含数组）132.05 vs 63.33（慢 2.08×）；**flat（全标量）47.34 vs 52.03（快 1.10×，go2cpp 胜）**；
+  Document 复用使 medium 提升 **2.63×**（25.2µs→9.6µs）；
+- 优化尝试：数组快路径 +5–7% 但尾逗号语义回归（json_parser 3 断言）→ **已 git checkout 回滚**，
+  json 19/19 全过；教训与后续方案（四类错误路径单测先行）写入报告 §6。
+
+**第 36 轮（模块 metrics + relay 启动）**：
+- 并行 2 子 agent：metrics（2f761dce）、relay（d8c71874），7 项模板，限时 30 分钟。

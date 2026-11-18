@@ -683,3 +683,11 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - 14/31：+ frame（482c63c，encode 84ns/decode 91ns）、json（4fd24a3，138/232ns 引用，19/19 ctest）；
 - 超时的 json/frame 已限时重派成功（教训：限 30 分钟 + 先骨架 + 不跑全量构建）。
 - 进行中：reflect（e0d830d8）、config（06d8be79）。
+
+### 18.9 模块进度（2026-11-18 18:20）
+
+- 16/31：+ reflect（f3abc61，bin 55ns/1.5× protobuf，新建 modules/reflect.md）、
+  config（2976067，Load 3.66ns/watch 208µs）；
+- json 补充测试：全标量对象 47.34 vs simdjson 52.03（**快 1.10×**）、含数组慢 2.08×；数组快路径
+  优化因尾逗号回归已回滚（2e28b3e）。
+- 进行中：metrics（2f761dce）、relay（d8c71874）。
