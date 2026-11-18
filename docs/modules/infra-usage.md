@@ -201,3 +201,34 @@ scripts/check_infra_usage.sh --verbose  # 附带 file:line 明细
 3. **热路径**（`src/concurrency/`、`src/network/`）：只替换 `printf`，
    错误返回值另行迁移到 `ErrorPtr`，避免同时改动语义；
 4. 每批改完跑 `scripts/check_infra_usage.sh` 与对应模块测试，数字只降不升。
+
+## 5. 模块速查：encoding（2026-11-18 补）
+
+`include/go2cpp/encoding/encoding.hpp` 是总入口，四个子模块互不依赖：
+
+- `base64.hpp`：`StdEncoding` / `URLEncoding` / `RawStdEncoding` / `RawURLEncoding`，
+  失败锚点 `Base64CorruptInput()`；默认不校验尾部填充位，需要时 `.Strict()`。
+- `hex.hpp`：`Hex::EncodeToString` / `Hex::DecodeString`，错误锚点
+  `HexOddLength()` / `HexInvalidByte()`。
+- `binary.hpp`：`Binary::UintXX` / `PutUintXX` / `Uvarint` / `Varint`，短缓冲错误
+  `ErrShortBuffer()`；默认大端。
+- `csv.hpp`：`CsvReader` / `CsvWriter`；Reader 构造会复制整段文本，错误是粘性的。
+
+错误统一是 `ErrorPtr`，与第 1.3 节一致；本模块无日志/配置依赖，纯内存编解码。
+注意：`CsvReader` 当前只识别 `','` 分隔符（构造参数 `comma` 未在解析路径使用），
+非逗号 CSV 需等待修复（见 `docs/reports/t3/module/encoding.md` D1）。
+
+## 7. 模块速查：hash（2026-11-18 补）
+
+`hash` 是纯计算模块（无 IO/线程/配置依赖），第二批迁移的 13 处已清零：
+`grep -rn "printf\|std::cout\|getenv" src/hash` 为 0 命中。使用入口：
+
+- 接口与 `ByteSpan`：`include/go2cpp/hash/hash.hpp`（`Hash` 的
+  `Write`/`Sum`/`Reset`/`Size`/`BlockSize` 对齐 Go `hash.Hash`）；
+- 算法：`adler32.hpp`、`crc32.hpp`（IEEE/Castagnoli/Koopman + 硬件加速）、
+  `md5.hpp`、`sha1.hpp`、`sha256.hpp`、`sha512.hpp`、`fnv.hpp`；
+- 流式用法：`Sha256 h; h.Write(AsBytes(view)); auto d = h.Sum();`
+  （`Sum` 不改变状态，可继续 `Write`）；
+- 测试与对拍：`tests/hash/`（RFC/FIPS 向量 + Python `hashlib/zlib` oracle）；
+- 工业级验收报告：`docs/reports/t3/module/hash.md`（2026-11-18，
+  HEAD `f558473`，54/54 public API 覆盖）。

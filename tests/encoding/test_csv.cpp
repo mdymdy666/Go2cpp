@@ -408,4 +408,47 @@ void RunCsvTests() {
         CheckRecord(mixed.Read().record, {"a", "b"}, "blank/comment interleaved");
         ENCODING_CHECK(mixed.Read().eof);
     }
+
+    // ------------------------------------------------------------------
+    // API 覆盖补测（2026-11-18，T3 工业级验收）：
+    // Line / Offset / Flush / IsValidDelimiter / Comma 的直接调用与边界。
+    // ------------------------------------------------------------------
+    go2cpp_encoding_test::Announce("csv: Line/Offset/Flush/IsValidDelimiter");
+    {
+        e::CsvReader reader("a,b\nc,d\n");
+        ENCODING_CHECK(reader.Line() == 1);
+        ENCODING_CHECK(reader.Offset() == 0);
+        CheckRecord(reader.Read().record, {"a", "b"}, "line/offset first record");
+        ENCODING_CHECK(reader.Line() == 2);
+        ENCODING_CHECK(reader.Offset() == 4);
+        CheckRecord(reader.Read().record, {"c", "d"}, "line/offset second record");
+        ENCODING_CHECK(reader.Line() == 3);
+        ENCODING_CHECK(reader.Offset() == 8);
+        ENCODING_CHECK(reader.Read().eof);
+
+        // 空输入：Line 从 1 起，Offset 为 0，直接 EOF。
+        e::CsvReader empty("");
+        ENCODING_CHECK(empty.Line() == 1);
+        ENCODING_CHECK(empty.Offset() == 0);
+        ENCODING_CHECK(empty.Read().eof);
+
+        ENCODING_CHECK(e::CsvWriter::IsValidDelimiter(','));
+        ENCODING_CHECK(e::CsvWriter::IsValidDelimiter(';'));
+        ENCODING_CHECK(e::CsvWriter::IsValidDelimiter('\t'));
+        ENCODING_CHECK(!e::CsvWriter::IsValidDelimiter('\0'));
+        ENCODING_CHECK(!e::CsvWriter::IsValidDelimiter('"'));
+        ENCODING_CHECK(!e::CsvWriter::IsValidDelimiter('\r'));
+        ENCODING_CHECK(!e::CsvWriter::IsValidDelimiter('\n'));
+
+        e::CsvWriter writer;
+        ENCODING_CHECK(writer.Comma() == ',');
+        writer.Flush();  // Go 兼容空操作：不得改变缓冲
+        ENCODING_CHECK(writer.Str().empty());
+        ENCODING_CHECK(writer.Write({"x"}) == nullptr);
+        writer.Flush();
+        ENCODING_CHECK(writer.Str() == "x\n");
+        ENCODING_CHECK(writer.Release() == "x\n");
+        ENCODING_CHECK(writer.Str().empty());
+        ENCODING_CHECK(writer.Comma() == ',');
+    }
 }
