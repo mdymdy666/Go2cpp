@@ -14,7 +14,13 @@
  * - No production source is modified; rows for known defects still assert the
  *   current behavior and are referenced from docs/reports/t3/module/config.md.
  */
+#if defined(_WIN32)
+#include <process.h>
+#define GO2CPP_TEST_GETPID _getpid
+#else
 #include <unistd.h>
+#define GO2CPP_TEST_GETPID getpid
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -103,7 +109,7 @@ void ScenarioConfigRegistryAndWatcher() {
     port->SetValue(0);
 
     const std::string path = "/tmp/go2cpp_config_api_test_" +
-                             std::to_string(static_cast<long>(::getpid())) +
+                             std::to_string(static_cast<long>(GO2CPP_TEST_GETPID())) +
                              ".ini";
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -160,7 +166,7 @@ void ScenarioReloaderQueries() {
 /// FileWatcher ctor + full lifecycle + counters + callback registration.
 void ScenarioFileWatcherSurface() {
     const std::string path = "/tmp/go2cpp_config_api_fw_" +
-                             std::to_string(static_cast<long>(::getpid())) +
+                             std::to_string(static_cast<long>(GO2CPP_TEST_GETPID())) +
                              ".ini";
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
