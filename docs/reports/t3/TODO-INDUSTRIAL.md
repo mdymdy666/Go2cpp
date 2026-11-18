@@ -1,0 +1,57 @@
+# 工业级验收 TODO：不严格模块补做清单（2026-11-18）
+
+> 判定标准（用户四维 + `ACCEPTANCE-TEMPLATE.md` 8 节）：
+> ① 代码正确性缺陷清单；② 默认配置；③ 扩展性；④ 性能+安全优化；⑤ **public API 100% 覆盖矩阵
+> （逐 API → 测试证据，缺失补测）**；⑥ 安全审计（6 项）；⑦ 用法+文档；⑧ 结论；
+> 另：AGENT.md 六层测试（L1 功能/L2 边界/L3 错误/L4 并发/L5 性能/**L6 变异**）。
+
+## 一、已达标（8 节 + API 矩阵 + 安全审计 + 正确性清单）
+
+| 模块 | 报告 | 备注 |
+|---|---|---|
+| metrics | 10 节 | 42 API 矩阵、9 缺口补测（14 checks）、S1–S6 |
+| relay | 10 节 | 20/20 API、6 项安全、5 条正确性 |
+| platform | 8 节 | 49/49 API、12 项补测（39 checks）、P1×2/P2×4 |
+
+## 二、不严格模块（16 个）→ 逐模块 TODO
+
+> 「旧 7 项」= 默认配置/扩展性/性能/API 统计/用法/文档/结论——**缺**：正确性缺陷清单、
+> 100% API 覆盖矩阵（逐 API 判定 + 补测）、安全审计、L6 变异。
+
+| # | 模块 | 缺口（对照 8 节） | 补做 TODO | 量级 |
+|---|---|---|---|---|
+| 1 | concurrency | 旧 7 项；无正确性清单/无安全审计/无逐 API 矩阵（769 条目/365 去重）；无 L6 变异 | 补 3 节 + 逐 API 矩阵 + 缺测补测 + 变异（fiber/channel 各 1 条） | L |
+| 2 | network | 旧 7 项；缺 3 节；ws/sse/http2 无基准 | 补 3 节 + API 矩阵 + 3 个基准 target + 变异 | L |
+| 3 | tunnel | 旧 7 项；缺 3 节；85 声明仅统计 | 补 3 节 + API 矩阵（85）+ 变异 | M |
+| 4 | rpc | 旧 7 项；缺 3 节；68 声明仅统计；`tcp_no_delay` 死字段 | 补 3 节 + API 矩阵（68）+ 修死字段 + 变异 | M |
+| 5 | distributed | 旧 7 项；缺 3 节；108 唯一名仅判定 | 补 3 节 + API 矩阵（108）+ 变异 | L |
+| 6 | p2p | 旧 7 项；缺 3 节；139 唯一名；中继吞吐未复测 | 补 3 节 + API 矩阵（139）+ 中继基准 + 变异 | L |
+| 7 | storage | 旧 7 项；缺 3 节；253 public 仅统计 | 补 3 节 + API 矩阵（253）+ 变异 | L |
+| 8 | logging | 旧 7 项；缺 3 节；101 唯一名 | 补 3 节 + API 矩阵（101）+ 变异 | M |
+| 9 | debug | 旧 7 项；缺 3 节；190 唯一名；端到端 6 场景未跑 | 补 3 节 + API 矩阵（190）+ 端到端基准 + 变异 | L |
+| 10 | bento | 旧 7 项；缺 3 节；434 public 仅统计；S1/S2 未低负载复测 | 补 3 节 + API 矩阵（434）+ S1/S2 复测 + 变异 | XL |
+| 11 | media | 旧 7 项；缺 3 节；729 public 仅统计；examples 链接失败 | 补 3 节 + API 矩阵（729）+ 修 examples 链接 + 变异 | XL |
+| 12 | app | 旧 7 项；缺 3 节；179 唯一名 | 补 3 节 + API 矩阵（179）+ 变异 | M |
+| 13 | frame | 旧 7 项（93 行，仅 1 条 tests-only）；缺 3 节 | 补 3 节 + API 矩阵（小）+ 变异 | S |
+| 14 | json | 旧 7 项 + 补充测试；缺安全审计/正确性清单；数组快路径回滚 | 补 2 节 + 四类错误路径测试 + 重做数组快路径 + 变异 | M |
+| 15 | reflect | 旧 7 项（70 行）；缺 3 节 | 补 3 节 + API 矩阵（小）+ 变异 | S |
+| 16 | config | 旧 7 项；缺 3 节；无 bench 目标 | 补 3 节 + bench target + 变异 | S |
+
+## 三、跨模块 TODO（所有模块共享缺口）
+
+| # | 项 | 说明 | 量级 |
+|---|---|---|---|
+| G1 | **L6 变异测试** | 目前仅 json 数组快路径做过（已回滚）、debug 4 条、rpc 3 条做过；其余模块基本没有。每个模块至少 1 个「改坏→红→还原→绿」 | L（按模块分摊） |
+| G2 | **Windows 实机验证** | platform 明确未做 Windows 编译/运行；media 的 X11/音频在 Windows 无等价 | M |
+| G3 | **性能 5 轮基线** | 部分模块引用历史数字（bento S1、network ws/sse/h2、config、storage persistence、p2p 中继、debug 端到端） | L |
+| G4 | **示例覆盖** | examples/ 现有 15 个目录；p2p/distributed/debug/bento/config/reflect 无独立示例（部分有理由） | M |
+| G5 | **正确性缺陷修复** | 见 `ISSUES-LEDGER.md`：P0 6 项 + P1 5 项（relay 90s、metrics 越界/UAF、relay 溢出、media 示例链接） | M |
+
+## 四、执行顺序建议
+
+1. **P0 修复批次**（ISSUES-LEDGER C1–C6）：relay 90s + metrics 越界/UAF + relay 溢出 + media 示例；
+2. **小模块补 3 节**：frame/reflect/config/tunnel（4 个，各 1 轮）；
+3. **中模块补 3 节 + API 矩阵**：rpc/logging/app（3 个，各 1 轮）；
+4. **大模块**：concurrency/network/distributed/p2p/storage/debug（各 1–2 轮，含基准）；
+5. **超大模块**：bento/media（各 2 轮，含低负载复测/examples 修复）；
+6. **跨模块**：G1 变异（每模块 1 条）+ G2 Windows + G3 基准 + G4 示例。
