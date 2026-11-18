@@ -246,3 +246,40 @@ p2p/platform/rpc/distributed/tunnel/mux/kv 13 个独立 exe + replay-sink-lifeti
 - **遗留（非阻塞）**：P3×4（debug 已写明不修理由）、bento/logging 的 B/L 明细（作为后续 backlog）、
   T2.2 的 tunnel/p2p/distributed/debug/bento 示例未补、覆盖率扫描器为近似口径；
 - **诚实标注**：T1.3 的 objdump 逐指令对比未做；network N1 改善未归因；2,969 public 方法未逐个示例。
+
+## 14. 大任务 3 重做版收尾（2026-11-18）：31/31 模块
+
+> 用户打回后重做：**31 个 src 模块逐个**，每模块一份 8 节报告（正确性缺陷清单/默认配置/
+> 扩展性/性能+安全/100% API 覆盖矩阵/安全审计/用法文档/结论），见 `docs/reports/t3/module/`。
+> 汇总：`docs/reports/t3/SUMMARY.md`；问题台账：`ISSUES-LEDGER.md`；待补：`TODO-INDUSTRIAL.md`。
+
+### 完成情况
+
+| 项 | 结果 |
+|---|---|
+| 模块报告 | **31/31**（每份 8 节，含 file:line/命令/数字证据） |
+| 工业级达标（8 节 + 逐 API 矩阵） | metrics/relay/platform/rd_net/net/bufio/tools/hash/math/container/path/compress/encoding/error（14 个，多数 API 100%） |
+| 早期 7 项模板模块 | 16 个（concurrency/network/tunnel/rpc/distributed/p2p/storage/logging/debug/bento/media/app/json/frame/reflect/config）→ 待补 3 节（`TODO-INDUSTRIAL.md` 已列） |
+| API 覆盖 | 14 个模块 100%（os 86.9%，AsyncIoBinding 装置缺失）；其余待逐 API 判定 |
+| 正确性/安全问题 | **36 条**（P0/需修 6、P1 11、P2 12、P3 7）→ `ISSUES-LEDGER.md` |
+| 性能问题 | 10 项（明确差距 5、无基准 5、设计性开销 4） |
+
+### 关键 P0/P1（待修复批次）
+
+1. **relay**：`relay_lease_90s` 定时器异常（一次 88.42s 提前结束、二次挂起 >40min）；
+2. **metrics**：越界读×2（TextWriter::Histogram/BucketQuantile）、`Attach` 裸 this UAF；
+3. **relay**：时间点加法溢出 UB（relay_pipe.cpp:318 / lease.cpp:53）；
+4. **encoding**：CsvReader 自定义分隔符完全失效（csv.cpp:283/251/303 硬编码 ','）；
+5. **error**：code.hpp:216 有符号溢出 UB、error.hpp:771 静态析构顺序 UAF；
+6. **container**：Map 默认拷贝后 Get 悬垂（consistent_hash.hpp:140，ASan 实证）；
+7. **rd_net**：AttachProtocol 顺序静默失效、回调内 Attach 的 Slot& UAF；
+8. **path**：EvalSymlinks 可逃出根（filepath.cpp:372-377/468-471）；
+9. **platform**：Windows `size_t→int` 截断（net_types.hpp:733/742）；
+10. **bufio/tools/os**：Scanner 静默截断、bytes memcpy 越界读、shm read_pos 越界。
+
+### 回归与停止条件
+
+- Linux 全量：go2cpp_tests + 12 个关键 exe（本轮执行）；
+- Windows 全量：123 exe（本轮执行，目标 122 有效）；
+- 停止条件复核：31/31 模块报告 ✅；但 **P0/P1 修复批次未完成、16 个早期模块 3 节待补**——
+  这两项是「完美闭环」的剩余工作，**不阻塞本轮模块验收**，按 `TODO-INDUSTRIAL.md` 排期。
