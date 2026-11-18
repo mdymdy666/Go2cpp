@@ -111,3 +111,5 @@ JinShan 已做：
 > - **跨平台不是「改几个宏」**——还需「IOCP/WAITONADDRESS/VIRTUALALLOC 封装层 + ARM64/RISC-V 汇编」。
 > - **JinShan 的跨平台经验（Win32 封装 + 条件编译）可借鉴**，但它的并发/网络在 Go 侧（天然跨平台），
 >   不直接适用于 C++ 基座。
+
+> **2026-11-18 os 现状更新**：`src/os/proc_win.cpp` 已作为 Windows 进程后端按平台分 TU 编入 `go2cpp_os`（`cmake/Go2CppModules.cmake:327`），并有 `tests/os/test_os_platform_contract.cpp` 断言 Windows 侧返回 `kUnsupported`/`ENOSYS` 而不是空实现。其余 os 文件（file/dir/channel/shm/mq/pty）仍是 POSIX-only，故上文「Linux/x86_64 专用」结论对 os 依然成立。

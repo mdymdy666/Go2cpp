@@ -473,6 +473,8 @@ ctest --test-dir /UserData/build/go2cpp-mcp-integrated --output-on-failure
 这是 HEAD 的既有缺陷，**不是本文改动引入**；按「不改代码」约束，文档按源码现状
 描述，测试数据引用迁移前基线。
 
+**T3 复验（2026-11-18，HEAD 3da0a94）**：`detail::ContainsNul` 已可在 `src/os/dir.cpp` 中解析（7 处调用），`.build-p204` 里 `ninja go2cpp_os_test` 构建通过，二进制输出 `[os] failures=0`（error_bridge 276 checks + A2 134 checks + T3 API-gap 全过）。上文「构建阻塞」是 2026-10-26 的历史记录，已不适用。IPC 专项装置仍未整批迁入，但 T3 已在 `tests/os/test_os_api_gap.hpp` 补了 shm/ring/mq/pty/conditions/pool 的直接调用冒烟（挂在 `go2cpp_os_test` 场景 20）。
+
 ### 6.4 复现单项
 
 ```bash
