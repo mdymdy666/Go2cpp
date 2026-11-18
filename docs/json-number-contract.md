@@ -30,10 +30,23 @@
 - 往返：`Decimal → ToString → Decimal::Parse` 值相等（`Compare == 0`），且二次
   `ToString` 完全一致（小数位数稳定）。
 - 边界：`0` / `-0` / 0 位小数（整数）/ 最大数量级 `1e±1000000`（指数上限 10^6，
-  `1e-1000001` 报 `kOutOfRange`）/ 小数位受 1 MiB 输入上限与 `scale ≤ 2^20` 约束。
+  `1e-1000001` 报 `kOutOfRange`）/ 小数位受 **`Decimal::Parse` 输入文本 1 MiB 上限**
+  （`src/json/core/decimal.cpp:27` `kMaxInputBytes`，与 `ParserConfig::max_input_bytes`
+  无关，后者默认 0 = 不限）与 `scale ≤ 2^20`（`decimal.cpp:30` `kMaxScale`）约束。
 - **JSON 文本不能保 Decimal 类型**：JSON 没有 Decimal；小数形态回读成 double（可能丢精度），
   int64 范围内的整数回读成 int。只有超出 int64 / double 的数值才回读成 Decimal。
   精确往返在 `Decimal → Decimal` 层保证，不要依赖 JSON 文本保类型。
+
+## 深度限制契约（解析器，与数值无关但同属默认安全参数）
+
+- `ParserConfig::max_depth` 默认 **1024**（`include/go2cpp/json/config.hpp:92`）；容器嵌套
+  深度达到该值返回 `JsonFailure::kDepthExceeded`（`include/go2cpp/json/error.hpp:35`），
+  错误恢复路径也不能用「跳过」绕过它（`include/go2cpp/json/parser.hpp:163`）。
+- `max_depth = 0` 表示按输入自动：`min(input.size() / 2 + 1, 65536)`
+  （`include/go2cpp/json/parser.hpp:1737-1741`）。
+- 实现是迭代式显式帧栈（`BasicParser<Policy>`），原生栈深度与输入嵌套无关，深嵌套不会
+  爆栈；默认 `InlinePolicy` 内联 8 帧（`config.hpp:143-147`），小文档零堆分配。
+- 覆盖：`tests/json/test_deep_nesting.cpp`；本契约的 double / Decimal 行为不随深度改变。
 
 ## 与 nlohmann 3.11.3 的实测差异
 
@@ -66,10 +79,11 @@
 cd /UserData/CodexWorkSpace/Go2cpp
 g++ -std=c++17 -O1 -Wall -Wextra -Wpedantic -Werror -Iinclude \
     tests/json/test_number_contract.cpp src/json/*.cpp src/json/core/*.cpp \
-    src/tools/error.cpp src/reflect/type.cpp -o /tmp/tnc && /tmp/tnc
-# ALL TESTS PASSED (1008438 checks, 136 ms)
+    src/error/legacy.cpp src/reflect/type.cpp -o /tmp/tnc && /tmp/tnc
+# ALL TESTS PASSED (1008438 checks, 136–149 ms)
 ```
 
-原 10 个可编译的 JSON 测试全部 PASS（其中 8 个带 checks 输出，合计 142,454，与改动前
-基线一致）；另 7 个测试是库并入时的命名空间迁移残留（`extened::` / `go2cpp::reflect::kDecimalType`），
-与本契约无关。
+`tests/json` 的 **19 个用例已全部由根 CMake 注册为独立 ctest**
+（`cmake/Go2CppTests.cmake:1601-1640`），2026-11-18 在 `f1a677b` 上 **19/19 通过**
+（`ctest -R '^go2cpp_json_'`，0.51 s）；本节命令只覆盖契约相关的这一个
+（`test_number_contract`，1,008,438 checks）。
