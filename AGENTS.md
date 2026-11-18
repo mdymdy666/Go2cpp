@@ -1,0 +1,138 @@
+# AGENTS.md — Go2Cpp 项目协作规范（多 Agent / 提示词 / 报告）
+
+> 本文件是**项目级**协作契约，优先级高于全局 `~/.dsh/AGENTS.md` 的通用条款；冲突时以本文件为准。
+> 适用范围：所有 subagent / subagent_fork / workflow 派发，以及所有交付报告与提交。
+> 原则：**不节约 token**——提示词与报告都要「够详细、可复跑、可审计」，宁可长，不可含糊。
+
+---
+
+## 一、提示词规范（Prompt Contract）：每个 subagent prompt 必须包含 10 节
+
+> 缺任何一节，父 agent 视为不合格 prompt；子 agent 可要求补充后再开工。
+
+### 1. 任务标识
+- 项目、阶段（如「大任务 4 · 第 3 批」）、模块名、任务类型（验收 / 修复 / 补节 / 基准）。
+- 一句话完成定义（Definition of Done）。
+
+### 2. 背景与证据
+- 真树绝对路径（`/UserData/CodexWorkSpace/Go2cpp`），并显式写「**不是 E:\CodexWorkspace\Go2Cpp 旧副本**」。
+- 分支、HEAD commit。
+- 问题来源：报告路径 + 章节/行号（如 `docs/reports/t3/module/relay.md §10-1`）、历史 commit、复现命令。
+- **禁止**让子 agent 猜背景；不允许「你应该知道」。
+
+### 3. 目标（可验收）
+- 具体产物（文件路径 / 报告章节 / 接口签名）。
+- 可验收的完成条件（测试数字 / ctest 结果 / 变异红绿 / 报告节数）。
+
+### 4. 范围与文件所有权
+- **可改**：精确路径清单（文件或目录）。
+- **只读**：`src/`、`include/` 等。
+- **禁止**：他人正在改的文件、`git add -A`、裸 `git commit`。
+- 共享文件（`cmake/Go2CppTests.cmake`、`include/go2cpp/error/error.hpp` 等）同一时刻只允许 1 个 agent 改；
+  发现冲突**立即上报**，不得「先改我的，他再合并」。
+
+### 5. 环境
+- 构建目录：`.build-t4-<module>`（独立，不共用 `.build-p204`）。
+- CMake 关键参数（`-DCMAKE_BUILD_TYPE=Release`、`-DGO2CPP_BUILD_TESTS=ON`、`-DGO2CPP_WITH_BENTO=ON` 等）。
+- 工具链与限制（WSL2 无 sudo/perf_event、Windows 无 OpenSSL、`/tmp` 会被清理等）。
+- 网络限制（如需 apt 下载，写清免 sudo 方案）。
+
+### 6. 方法与步骤
+- 先读哪些文件（按顺序）、再改哪些、最后如何验证。
+- 复杂改动给「最小可行方案 + 备选方案」。
+- 明确「先骨架后证据」还是「先实现后测试」。
+
+### 7. 验收命令（可复跑）
+- 完整命令（`cmake … && ninja … && ctest …` 或单文件直编），**写全参数与工作目录**。
+- 期望输出（数字/关键字，如 `checks=1540 failures=0`、`100% tests passed`）。
+- 多轮性能要求：5 轮中位 + CV + `taskset` 绑核 + 与对照同窗口。
+
+### 8. 变异要求（修复/新增接口必做）
+- 「改坏 → 测试红 → 还原 → 测试绿」，记录每步命令与输出摘要。
+- 变异点必须对应修复点，不允许无关断言。
+- 无法变异时写明原因与替代证据（如 ASan/UBSan 报告）。
+
+### 9. 汇报格式
+- 按「二、报告规范」执行；≤15 行，结构化字段齐全。
+
+### 10. 禁止事项（硬约束）
+- 不 commit（除非父 agent 明确授权）；不 `git add -A`；不裸 `git commit`。
+- 不把失败写成通过；不隐瞒未做项；不「应该没问题」。
+- 不改他人文件、不 `git checkout/reset/stash` 他人改动。
+- 不跑全量构建/全量测试，除非 prompt 授权（超时风险）。
+- 不模仿「时间 XX:XX——执行」「执行。快。省 token」式空转输出。
+
+---
+
+## 二、报告规范（Report Contract，仿 GitHub PR / Issue 模板）
+
+### 2.1 子 agent 汇报（≤15 行，必须含 8 个字段）
+
+```
+任务：<module / 阶段> @ <HEAD>
+结论：完成 / 部分完成 / 阻塞（三选一，必须明确）
+变更：<文件清单 + 行数 + 关键 diff 摘要>
+验证：<命令 + 输出数字：checks/failures/耗时/CV>
+变异：<改坏点 → 红输出摘要 → 还原绿（无则写理由）>
+未做：<清单 + 每条理由（不得省略）>
+风险与回滚：<影响面 + 回滚方式/commit 可 revert>
+下一步：<一个具体可执行动作>
+```
+
+### 2.2 模块报告（8 节模板）
+按 `docs/reports/t3/ACCEPTANCE-TEMPLATE.md`：
+①代码正确性缺陷清单（P0–P3）②默认配置 ③扩展性 ④性能分析+安全优化
+⑤public API 100% 覆盖矩阵（逐 API → 测试 file:line）⑥安全审计 6 项
+⑦用法+文档时效 ⑧结论（达标 / 已改进 / 不修理由）。
+
+### 2.3 修复报告（Bug 模板，仿 GitHub Bug Report + PR）
+```
+Context / Reproduction / Root cause / Fix / Verification（命令+数字）
+/ Mutation / Regression risk / Rollback / Follow-ups
+```
+每条必须带 `file:line`、commit hash、可复跑命令。
+
+### 2.4 commit message（Conventional Commits + GitHub 风格）
+- 标题：`type(scope): subject`（type ∈ feat/fix/refactor/test/docs/build/perf/chore）。
+- 正文：What（改了什么）/ Why（为什么）/ How（怎么验证）。
+- Footer：`Refs: docs/reports/t3/module/<module>.md §N`、`Verified: <命令>`。
+- 一个逻辑单元一个 commit；提交必须**指名文件**，禁止裸 commit。
+
+### 2.5 证据标准（强制）
+- 每个结论必须有：**file:line** 或 **命令 + 输出数字** 或 **commit hash**。
+- 禁止「应该没问题」「大概」「基本可用」；失败必须写成失败。
+- 性能数字必须给：环境（WSL2/Windows）、绑核、轮数、中位、CV。
+
+---
+
+## 三、并发与隔离
+
+1. **文件所有权按模块隔离**：每个 agent 一个模块目录（`src/<module>`、`tests/<module>`、`docs/module`）。
+2. **独立 build 目录**：`.build-t4-<module>`；子任务间不共用；不碰 `.build-p204`（父 agent 独占）。
+3. **共享文件串行**：`cmake/*.cmake`、`include/go2cpp/error/error.hpp` 等同一时刻 1 个 agent 改；
+   多个 agent 需要注册测试时，由父 agent 统一改一次，子 agent 只提交测试源文件。
+4. **完成信号**：测试通过 + 验收命令可复跑 + 汇报字段齐全；「大概做完」不算完成。
+5. **父 agent 验收职责**：跑验收命令 + 抽查证据密度（file:line/数字/变异）+ 打回敷衍/缺证据的报告。
+
+---
+
+## 四、验收清单（Checklist，仿 GitHub PR checklist）
+
+提交前逐项打勾，缺项必须写理由：
+
+- [ ] 编译通过（0 error；warning 数量记录）
+- [ ] 测试通过（给数字：checks / failures / ctest 通过率）
+- [ ] 变异红/还原绿（或写明替代证据）
+- [ ] 报告 8 节齐全（或修复模板齐全）
+- [ ] 文档更新（API 变更时）
+- [ ] 未做项列明 + 理由
+- [ ] 提交指名文件（无 `git add -A`、无裸 commit）
+- [ ] 工作区无残留（临时脚本已删、变异已还原）
+
+---
+
+## 五、与全局规则的关系
+
+- 全局 `~/.dsh/AGENTS.md` 的「多 agent 协作规则（强制）」仍然有效；
+- 本文件在其基础上补充：**提示词 10 节**、**报告 8 字段**、**修复模板**、**commit 规范**、**checklist**；
+- 两者冲突时，以**更严格**的一方为准。
