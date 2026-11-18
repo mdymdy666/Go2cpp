@@ -81,3 +81,29 @@
 8. MinGW 编译 0 错（阶段 2 第 1 遍验收）；
 9. MSVC 构建 0 回归（阶段 2 第 2 遍）；
 10. 更新 00-OVERVIEW 的「已修复」表 + 04-VERIFICATION（阶段 3）。
+
+
+## G. 第 3 遍：MinGW 真实编译错误反查（pass 3/3）
+
+> 方法：rsync 真树 → `cmake -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=D:/mingw64-13/mingw64/bin/g++.exe`
+> → 迭代构建，把每条错误归到 §B 矩阵行并修复。**工具链：winlibs GCC 13.2.0（x86_64-posix-seh）**。
+> 过程：GCC 8.1.0 → 60 错误（标准库不全，弃用）；GCC 13.2 → 逐轮 9 → 6 → 3 → 1 → **0 error（rc=0）**。
+
+| # | 真实错误 | 归类 | 修法 | commit |
+|---|---|---|---|---|
+| 1 | `__imp_ntohs/htons/inet_ntop` undefined（go2cpp_net_addr） | 链接库 | `target_link_libraries(go2cpp_net_addr PUBLIC ws2_32)` | 2c553a8 |
+| 2 | `fake_clock_jump.cpp: dlfcn.h` 缺失 | POSIX 头（测试） | 守卫 `NOT MSVC` → `NOT WIN32`（target + add_test 两处） | 2c553a8 |
+| 3 | `test_http2_boundary.cpp: sys/wait.h` 缺失 | POSIX 头（测试） | 同上（Go2CppTests.cmake 两处守卫） | 2c553a8 |
+| 4 | `cannot convert pollfd* to go2cpp_pollfd*`（socket_compat/stun） | 类型 | MinGW 下 `using pollfd = WSAPOLLFD`（系统类型），删自定义结构 | 2c553a8 |
+| 5 | `stun_message.cpp: memcpy bound 负数`（fortify） | 越界防御 | memcpy 前 `(std::min)(base.size(), output.size())` | 2c553a8 |
+| 6 | `_S_IREAD/_S_IWRITE` 未声明 | MSVC 宏 | 改数字 `0x0100 \| 0x0080` | 2c553a8 |
+| 7 | `RotateLeft32` 解析失败（winnt.h 宏冲突） | 宏冲突 | 改名 `RotateBits32`（11 处） | 2c553a8 |
+| 8 | `__imp_*` 全部 undefined（多 target） | 链接顺序 | `CMAKE_CXX_STANDARD_LIBRARIES` 追加（链接行末尾） | 2c553a8 |
+| 9 | 同上（根因） | **链接库位置** | **`link_libraries(ws2_32 iphlpapi winmm)` 从 `if (MSVC)` 移到 `if (WIN32)`** | 2c553a8 |
+| 10 | `multiple definition`（config/reflect） | 共享/静态库 | `BUILD_SHARED_LIBS OFF` 对所有 WIN32（原仅 MSVC） | 2c553a8 |
+| 11 | `go2cpp::net::EnsureWinsock()` undefined（io） | 分层依赖 | `go2cpp_io` 补 `PUBLIC go2cpp_platform`；io_backend 改 `platform::EnsureWinsockOnce()` + include socket_compat | 2c553a8 |
+| 12 | `SyncDirectoryPath` unused（-Werror） | 警告 | `[[maybe_unused]]` | 2c553a8 |
+| 13 | `socketpair` 未声明（test_api_coverage_t3） | POSIX API（测试） | 整函数 `#if defined(_WIN32) return; #else ... #endif` | 2c553a8 |
+
+**结论**：MinGW GCC 13.2 全量构建（126 exe）**rc=0、0 error**；13 类错误全部归入矩阵（新增「链接库位置」
+与「分层依赖」两行）。下一步：MSVC 0 回归（阶段 2 第 2 遍）+ MinGW 126 exe 运行（阶段 3）。
