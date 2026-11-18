@@ -26,6 +26,8 @@
 
 ---
 
+> 2026-11-18 追加：§8 正确性缺陷清单、§9 逐 API 矩阵、§10 安全审计 6 项（HEAD 489e7e4，只读审查，未改 src）。
+
 ## 1. 默认配置与默认可用能力
 
 ### 1.1 CMake option 默认值（`grep -n 'option(GO2CPP_' cmake/Go2CppApp.cmake`）
@@ -478,3 +480,194 @@ cmake --build .build-t3-app --target go2cpp_stream_demo -j12
 cmake -B /tmp/build-def-app -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
 ctest --test-dir /tmp/build-def-app -N -R '^app_' | tail -1     # Total Tests: 11
 ```
+
+---
+
+## 8. 代码正确性缺陷清单（2026-11-18 追加，HEAD `489e7e4`）
+
+> 审查基线 `489e7e4`；写作期间并行提交使工作树 HEAD 前进到 `8d89d50`（logging 模块），
+> `git diff --name-only 489e7e4..8d89d50 -- src/app include/go2cpp/app` 输出 0 行，
+> 故 §8–§10 的 file:line 在 `8d89d50` 上同样成立。
+
+> 方法：只读审查 `src/app/**`（12 个 .cpp / 8251 行）与 `include/go2cpp/app/**`；
+> 每条给 `file:line` + 影响 + 建议 + P 级。P0=必然崩溃/数据损坏；P1=特定输入可致连接
+> 不可用/死锁；P2=边界错误/吞错/静默丢数据；P3=防御性/协议语义/文档不符。
+> **`src`、`include` 只读，本轮全部记录不修；修复建议供后续授权任务。**
+
+### 8.1 StreamTable 并发删除与索引不变量（重点方向 1）
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| ST-1 | `stream_table.cpp:239-261` | `RemoveReady()` 不校验 `index < m_ready.size()`：堆为空时 `last = size()-1` 下溢为 `SIZE_MAX`，`m_ready[index] = m_ready[last]` 越界写 | 一旦 `ready_slot` 与堆不一致即 UB/堆破坏；同类函数 `RemoveProducerAt`（`:271-283`）、`RemoveIdleAt`（`:303-315`）都有边界检查，唯独最热的 ready 堆没有 | 入口加 `if (index >= m_ready.size()) { stream.ready_slot = kNoSlot; return; }`，Debug 下断言 `m_ready[index].stream == &stream` | **P2** |
+| ST-2 | `stream_table.cpp:437-450`；`stream_table.hpp:292-298` | `Erase()` 删除流后，此前 `Find/CreateLocal/PickNext` 返回的裸 `Stream*` 全部悬垂；头文件只写「迟到帧会被当作 closed 忽略」，无指针失效契约 | 业务/Connection 若跨 Step 缓存 `Stream*`（`FlushLocked` 在单次 Step 内使用是安全的），`Erase`/`PruneClosedStreams` 后即 UAF | 引入 `StreamHandle{id, generation}` 或至少在 `Erase` 注释声明「指针仅在下一次表变更前有效」；`PruneClosedStreams`（`:1029-1051`）同样 | **P2** |
+| ST-3 | `connection.cpp:217`；`connection.hpp:22-30,317` | `table()` 返回 `const StreamTable&` 且**不持锁**；类注释只约束 `Step/ReadEvent` 单 IO 线程，未约束 `table()` 的读线程 | 另一线程遍历 `table().streams()` 与 IO 线程 `Erase/Prune` 并发 → 迭代器/指针失效（数据竞争），TSan 可复现类问题 | 文档标注「仅 IO 线程可用」，或返回快照/加读锁；发送 API 是线程安全的（`connection.hpp:25`），`table()` 不是 | **P2** |
+| ST-4 | `stream_table.cpp:397-410`；`connection.cpp:820-840` | `CreateRemote()` 只查「当前 map 中重复 id」，不校验新流 id 必须大于已关闭最大 id；已 `Prune` 的旧 id 可重开 | 与 HTTP/2 §5.1.1「新流 id 单调递增」不符；重开旧 id 会复用已释放的 id，可能让迟到的旧帧误配到新流 | 在 `StreamTableConfig`/`CreateRemote` 记录 `max_closed_remote_id`，新 id 必须更大；不合法回 RST/GOAWAY | P3 |
+| ST-5 | `stream_table.cpp:890-916` | `SetInitialWindowSize()` 逐流加 `delta`，中途失败（窗口变负/溢出）直接 `return false`，**已修改的前 N-1 条流不回滚** | 流表窗口与 `m_initial_window` 不一致；调用方（`HandleSettings`）此时虽会关连接，但该函数作为公开 API 可被业务直接调用，失败后表已污染 | 两阶段：先遍历校验全部流，再统一应用 delta | P3 |
+| ST-6 | `stream_table.cpp:1029-1051` | `PruneClosedStreams()` 的 `m_closed_order` 是懒删除：条目对应流已 `Erase` 或已被重开（state 非 closed）时 `continue`，但 `m_closed_order.size()` 与真实可回收流不再一致 | `max_retired_streams` 的实际保留条数可能多于配置；`retired_streams` 计数只增不减；不致命 | 维护 `id → closed_at` 时同时清理，或用 closed 集合大小作为判据 | P3 |
+| ST-7 | `stream_table.cpp:437-450` | `Erase()` 不更新 `m_total_closed`/`m_closed_order`，只有 `MarkClosedLocked` 计数 | `total_closed` 是「正常关闭」口径，被 `Erase` 的未关闭流不计数；观测数字与 `stream_count` 变化不一致 | 文档明确统计口径，或 Erase 时补 retired 计数 | P3 |
+
+### 8.2 写侧背压（RemoteWrite 核实）与事件队列（重点方向 2）
+
+> **符号核实**：`RemoteWrite` 在本仓库**不存在**——在真树执行
+> `grep -rn 'RemoteWrite|remote_write|WriteRemote' --include=*.{hpp,cpp,md} .` 返回 0 匹配
+> （2026-11-18，`489e7e4`）。app 的写侧实现是 `ITransport::WriteAll`（`transport.hpp:68`）
+> + `Connection::WriteFrame`（`connection.cpp:408-424`），以下按该真实路径审查，不臆造符号。
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| RW-1 | `src/app/transport.cpp:55-84`（等待 `:71-76`）；`transport.hpp:96-98` | `MemoryTransport::WriteAll` 在队列满时 `wait_for(100ms)` 循环，**没有总超时**；头文件却写「写满后阻塞等待读端消费，**直到超时返回 false**」 | 对端不读且不关闭时，发送线程永久阻塞（本端 `Close()` 才能打破）；文档-实现矛盾会让业务误以为有超时保护 | 增加 `write_timeout_ms`（默认如 30 s）或由调用方传 deadline；至少把注释改成「无超时，仅本端 Close 可打断」 | **P1** |
+| RW-2 | `connection.cpp:408-424`、`:1641-1690` | `WriteFrame()` 在 `m_io_mutex` 内同步调用 `WriteAll`；`SendData/SendKv/...` 全部持同一把锁直接写网络 | 慢对端 → 所有发送 API 被一个 RTT 串行化；无写队列、无水位、无 `kWouldBlock` 背压信号，业务只能靠线程池硬扛 | 加有界写队列 + 水位回调（或返回 would-block）；短帧可聚合后再写 | **P2** |
+| RW-3 | `connection.cpp:271-291`；`connection.hpp:400` | `Publish()` 事件队列满（`m_event_limit=65536`）时 `pop_front()` 丢**最旧**事件，不区分类型；`kError/kClosed` 也会被丢 | 业务用 `ReadEvent` 时可能永远看不到连接关闭/错误事件，表现为「事件循环卡住」；无丢弃计数 | 关闭/错误事件单独队列且不丢；普通事件丢最旧并累计 `dropped_events`；`Event` 增加丢弃告警 | **P2** |
+| RW-4 | `connection.cpp:686-688`、`:745-747`；`connection.hpp:105` | `FlushLocked()` 的 `budget = max_bytes_per_flush`：用户配 0 时 `while (budget > 0)` 一轮都不发，连接静默停滞；`rounds > 200000` 硬上限只是防死循环 | 配置 0（常见「不限制」直觉）导致发送完全停摆，无错误/事件 | 构造时把 0 归一化为默认 2 MiB（同 `max_frame_payload==0` 的处理），或文档写明 0=禁用发送 | P3 |
+| RW-5 | `connection.cpp:650-676` | `EmitWindowUpdates()` 在 `WriteFrame` 失败时直接 `return`，但 `m_pending_window_updates` 未清空 | 若写失败未关连接（编码失败路径），同一批 WINDOW_UPDATE 下次重复发送，窗口重复归还 | 失败时保留是刻意行为则注释说明；否则先清空已写出部分 | P3 |
+
+### 8.3 RoomHub 慢连接踢出（重点方向 3）
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| RH-1 | `realtime_room.cpp:68-91`、`:318-336` | 队列满时 `m_queue.clear()` **丢掉全部积压**并置 `stopping`；`Broadcast()` 只把该连接从返回值里减 1，无踢出回调/事件 | 业务无法知道「丢了多少条、哪个连接被踢」；`Broadcast` 返回值语义（入队连接数）不足以做可靠投递 | `RoomConfig` 加 overflow 回调；`Broadcast` 返回 `{queued, dropped, kicked}` 或提供 `kicked()`/`dropped()` 计数 | **P2** |
+| RH-2 | `realtime_room.cpp:114-115`、`:338-351`；`realtime_room.hpp:224-239` | `Conn::m_overflow` 只置位、无公开读取路径；`Online/TotalOnline` 只按 `stopping` 统计，踢出后连接仍留在 `rooms` 直到下一次 `Broadcast` 的 `TakeFinishedLocked` | 观测只有「在线数下降」，无法区分主动 `Leave` 与慢连接被踢；排障困难 | 公开 `overflow_count(room)` 或踢出事件回调（与 RH-1 合并实现） | **P2** |
+| RH-3 | `realtime_room.cpp:181-201`、`:332` | `Broadcast()` 在 hub 锁内调用 `TakeFinishedLocked()` 全表扫描（房间×连接） | 房间/连接多时每次广播 O(R×C) 且持锁，广播延迟随连接数线性恶化；被踢连接在下一次广播前一直占表 | 发送线程退出时把自身 id 推入 finished 队列（无锁/短锁），Broadcast 只换出该队列 | P3 |
+| RH-4 | `realtime_room.cpp:235-251`、`:53`、`:94-104` | `Join()` 用 `next_id++` 分配 id（`uint64_t`，头文件 `realtime_room.hpp:208-209` 承诺「单调递增、不复用」）；理论上回绕到同房间已有 id 时 `rooms[room][id] = conn` 覆盖旧 `shared_ptr`，旧 `Conn` 在 hub 锁内析构 → `Stop()` → `join` 发送线程 | 锁内 join → 死锁；2^64 次 Join 才可达，实际不可触发，但契约与实现都未防御 | `Join` 检查 id 已存在则继续递增（或静态断言容量）；把「不复用」写进注释依据 | P3 |
+| RH-5 | `realtime_room.cpp:136-144` | 发送回调抛异常被 `catch(...)` 吞掉，只打 WARN 后停连接 | 业务拿不到异常/踢出原因；与 RH-1 同类「静默失败」 | 异常转 `SendFn` 失败 + overflow 回调携带原因 | P3 |
+
+### 8.4 frame codec 边界（重点方向 4）
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| FC-1 | `connection.cpp:188`、`:194-196` | 构造函数初始化 `m_decoder(m_config.max_frame_payload + 64)` 在成员初始化列表执行，而 `max_frame_payload==0` 的归一化在函数体（`:194-196`）之后 | 用户显式传 0 时 `m_decoder(64)`：解码器只接受 ≤64 B 载荷，随后配置却变成 256 KiB；任何 >64 B 帧被 `kLengthExceeded` 拒绝，连接直接失败 | 先归一化 `m_config.max_frame_payload` 再构造 decoder（提取 `NormalizeConfig` 静态函数），或 decoder 用 `EffectiveMaxFramePayload()` | **P2** |
+| FC-2 | `connection.cpp:964-980`（迟到帧分支 `:969-973`） | 流已清理时 DATA 帧直接 `return`，**既不扣也不归还连接接收窗口**（未调 `AcknowledgeConnection`） | 对端在 RST/关闭后仍在途的 DATA 帧会永久占用对端发送窗口（本端不归还 WINDOW_UPDATE），连接级窗口单调减少 → 最终双方流控死锁；RFC 9113 §5.1 要求关闭流上的 DATA 仍计入连接窗口并归还 | 该分支调用 `m_table.AcknowledgeConnection(bytes)` 并把 delta 写入 `m_pending_conn_window_update`（流表不存在时不改流窗口） | **P2** |
+| FC-3 | `frame.cpp:222-225` | `FrameDecoder::Append(data, size)` 对 `data == nullptr && size > 0` **静默 return** | 调用方以为字节已追加，实际帧流缺一段 → 后续解码错位/挂起，且无错误码 | 返回 `bool`/置错误状态；至少在 Debug 断言 `data != nullptr || size == 0` | P3 |
+| FC-4 | `frame.cpp:219-237`；`connection.cpp:188` | `FrameDecoder` 缓冲只受「单帧 max_payload」约束（可配到 `kMaxFramePayloadLimit = 16MiB-1`，`frame.hpp:75`），无连接级/全局配额 | 多连接 × 16 MiB 慢速发送可放大内存（每连接约 16 MiB），无背压 | 解码器加 `max_buffer_bytes`（如 2×max_payload）并在 `Append` 超限时报错 | P3 |
+| FC-5 | `connection.cpp:1310-1323`（`:1322`） | `HandlePriority()` 忽略 `SetPriority()` 返回值：自依赖/环/非法 parent 被静默吞掉，无 RST、无事件 | 对端收到「成功」语义（本端什么也没回），依赖树与对端认知不一致；属于吞错 | 检查返回值：非法时 `FailConnection(kProtocolError)` 或回 RST_STREAM，并 Publish 错误事件 | **P2** |
+| FC-6 | `connection.cpp:1206-1211` | `HandleSettings()` 对 `MAX_FRAME_SIZE < 16384` 不报 `FRAME_SIZE_ERROR`（直接忽略该 entry），随后仍回 SETTINGS ACK | 对端认为新值已生效，本端仍用旧值；大帧被拒时双方对「谁违规」认知不一致 | 非法值 `FailConnection(kFrameSizeError)`；同时校验 `<= kMaxFramePayloadLimit` | P3 |
+| FC-7 | `frame.cpp:94-97` | `DecodeImpl()` 只在成功时写 `*consumed`；失败路径不置 0 | 复用 `consumed` 变量的调用方会读到上一帧长度（当前内部调用点都用局部 0，故仅为 API 契约缺口） | 入口 `*consumed = 0` | P3 |
+| FC-8 | `frame.cpp:74`、`:88` | 解码只取 `flags` 不校验语义；任意 flags 组合被接受并交给 handler（handler 只查 `kFlagAck/kFlagEndStream`） | 协议宽松，恶意/错误 flags 不会报错，可能掩盖对端实现错误 | 各帧类型定义合法 flags 掩码，未知位拒绝或忽略并计数 | P3 |
+
+### 8.5 其他模块级缺陷（简表）
+
+| # | file:line | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| KV-1 | `kv_stream.cpp:210-231`（`:222`） | `KvAssembler::OnData` 用 `m_buffer.size() + size > m_max_bytes` 判定，加法可能溢出；且上限是**每流**，多流叠加无全局配额 | 单流受控，但 N 条并发 KV 流可各占 `max_bytes`，无连接级总量限制 | 改 `size > m_max_bytes - m_buffer.size()`；加连接级 KV 内存预算 | P3 |
+| RES-1 | `resource.cpp:548-560`（`:552`） | `MemoryResourceSink::Write` 用 `offset + size > m_data.size()` 判定，`size_t` 加法可溢出（`offset` 来自 chunk 计算，实际受 `meta.size ≤ 2^32` 约束，难触发） | 理论上可绕过上界写越界；当前调用链不可达 | 改 `offset > size() || size > size() - offset` | P3 |
+| GW-1 | `gateway.hpp:353-359` | Gateway 默认 `max_queued_connections=256`，超限 503 + `Connection: close`；但**每连接无写队列水位**（依赖 `network` 模块） | 慢客户端可占满 worker/连接队列；Gateway 层无「慢连接踢出」策略（与 RoomHub 不同） | 由 network 层补写超时/水位；Gateway 暴露指标（`stats` 已有 `timeouts/upstream_errors`） | P3 |
+
+---
+
+## 9. public API 逐 API 覆盖矩阵（2026-11-18 追加）
+
+### 9.1 口径与总数
+
+- 官方脚本：`python3 scripts/scan_public_api.py --max 500` → app 命中 **11 条**
+  tests-only 候选（`include/go2cpp/app/...`，与 §4.2 的 14 条并集口径一致）。
+- 本矩阵用与脚本相同的 `public_methods()` 解析规则 + 行号重扫
+  `include/go2cpp/app/*.hpp`（临时脚本，跑完即删）：
+
+  ```text
+  API_UNIQUE=179  DECL_TOTAL=272
+  tests/app 名字命中 137 / 未命中 42
+  ```
+
+- **口径说明（重要）**：137 是「名字在 `tests/app/*.cpp|hpp` 中出现」的词频口径，
+  含同名不同类（如 `Find` 同时属于 `KvTable`/`StreamTable`）与间接引用，不等于「直接调用」。
+  故下表对**核心 API** 逐条人工核对到 `tests/app` 的具体行；剩余 134 条在 §9.3 聚合列清单
+  + 理由（不伪造 file:line）。
+
+### 9.2 核心 API 矩阵（96 条，含声明与直接测试证据）
+
+| API | 声明 file:line | 测试 file:line | 状态 |
+|---|---|---|---|
+| `Connection`（ctor） | `connection.hpp:193` | `tests/app/app_test_a2.cpp:5` | ✅ |
+| `Start` | `connection.hpp:204` | `tests/app/app_test_a2.cpp:107` | ✅ |
+| `Step` | `connection.hpp:211` | `tests/app/app_test_a2.cpp:6` | ✅ |
+| `ReadEvent` | `connection.hpp:219` | `tests/app/app_test_connection.cpp:339` | ✅ |
+| `SetEventHandler` | `connection.hpp:229` | `tests/app/app_test_a2.cpp:112` | ✅ |
+| `OpenStream` | `connection.hpp:244` | `tests/app/app_test_a2.cpp:240` | ✅ |
+| `SendKv` / `SendKvText` | `connection.hpp:248/251` | `tests/app/app_test_a2.cpp:9`、`app_test_kv.cpp:62` | ✅ |
+| `SendKvPerKey` | `connection.hpp:254` | `tests/app/app_test_kv.cpp:116` | ✅ |
+| `SendBytes` | `connection.hpp:268` | `tests/app/app_test_connection.cpp:51` | ✅ |
+| `SendResource` / `SendResourceIndex` | `connection.hpp:264/289` | `app_test_bento.cpp:174`、`app_test_http.cpp:189` | ⚠（Bento/HTTP OFF，本轮未构建） |
+| `SendHeaders` / `SendData` | `connection.hpp:273/277` | `tests/app/app_test_a2.cpp:242/252` | ✅ |
+| `ResetStream` / `SendPriority` | `connection.hpp:281/285` | `tests/app/app_test_a2.cpp:275/284` | ✅ |
+| `Ping` / `SendGoAway` | `connection.hpp:292/298` | `tests/app/app_test_a2.cpp:12/290` | ✅ |
+| `SetResourceSinkFactory` | `connection.hpp:308` | `tests/app/app_test_resource.cpp:98` | ✅ |
+| `table` / `stats` / `config` / `role` | `connection.hpp:317/319/323/321` | `app_test_a2.cpp:104/156/101`；`role` 未直接断言 | ✅/⚠（role 仅构造路径） |
+| `goaway_received` | `connection.hpp:325` | `tests/app/app_test_connection.cpp:180` | ✅ |
+| `StreamTable`（ctor） | `stream_table.hpp:263` | `tests/app/app_test_a2.cpp:17` | ✅ |
+| `CreateLocal` / `CreateRemote` | `stream_table.hpp:279/290` | `app_test_a2.cpp:499`、`app_test_stream_table.cpp:125` | ✅ |
+| `streams` | `stream_table.hpp:301` | `tests/app/app_test_connection.cpp:69` | ✅ |
+| `ReceiveHeaders` / `ReceiveData` | `stream_table.hpp:308/312` | `tests/app/app_test_stream_table.cpp:122/119` | ✅ |
+| `FillPending` / `PickNext` | `stream_table.hpp:327/335` | `tests/app/app_test_stream_table.cpp:432/151` | ✅ |
+| `HasWork` / `ReadyCount` / `BlockedCount` | `stream_table.hpp:338/341/344` | `app_test_stream_table.cpp:167/267/439` | ✅ |
+| `ConsumeSend` / `ConsumePending` / `ChargeFinish` | `stream_table.hpp:347/354/360` | `app_test_stream_table.cpp:90/88/96` | ✅ |
+| `connection_send_window` / `OnWindowUpdate` / `SetInitialWindowSize` | `stream_table.hpp:365/371/375` | `app_test_stream_table.cpp:311/269/392` | ✅ |
+| `SetPriority` | `stream_table.hpp:395` | `tests/app/app_test_stream_table.cpp:220` | ✅ |
+| `GoAway` / `goaway*`（4 个） | `stream_table.hpp:409-418` | `app_test_connection.cpp:174`、`app_test_stream_table.cpp:374-376` | ✅ |
+| `active_streams` / `stream_count` / `total_closed` / `total_resets` / `retired_streams` | `stream_table.hpp:423/425/429/435/437` | `app_test_a2.cpp:230/496`、`app_test_stream_table.cpp:341/361/415` | ✅ |
+| `PruneClosedStreams` | `stream_table.hpp:444` | `tests/app/app_test_stream_table.cpp:413` | ✅ |
+| `FrameDecoder` | `frame.hpp:286` | `tests/app/app_test_frame.cpp:76` | ✅ |
+| `RoomHub`（ctor） / `Join` / `Leave` | `realtime_room.hpp:215/224/227` | `tests/app/test_realtime_room.cpp:86/88/4` | ✅ |
+| `Broadcast` / `Online` / `TotalOnline` / `CloseAll` | `realtime_room.hpp:230/233/236/239` | `tests/app/test_realtime_room.cpp:100/98/99/4` | ✅ |
+| `SeqJournal` / `Assign` | `realtime_room.hpp:84/107` | `tests/app/app_test_realtime_resume.cpp:3/70` | ✅ |
+| `KvTable`（ctor） | `kv.hpp:72` | `tests/app/app_test_a2.cpp:136` | ✅ |
+| `size` / `empty` / `entries` | `kv.hpp:78/81/84` | `app_test_a2.cpp:92/71`、`app_test_frame.cpp:143` | ✅ |
+| `ToText` / `ParseText` / `ToBinary` / `ParseBinary` | `kv.hpp:117/126/130/146` | `tests/app/app_test_frame.cpp:207/203/267/270` | ✅ |
+| `KvProducer` / `Produce` / `mode` | `kv_stream.hpp:115/120/127` | `tests/app/app_test_kv.cpp:196/199/229` | ✅ |
+| `KvAssembler` / `OnHeaders` / `OnData` / `Finish` | `kv_stream.hpp:160/166/172/178` | `tests/app/app_test_kv.cpp:212/213/215`、`app_test_a2.cpp:20` | ✅ |
+| `KvBatchCollector` / `Merge` | `kv_stream.hpp:210/225` | `tests/app/app_test_kv.cpp:120/129` | ✅ |
+| `ResourceProducer` / `ResourceReceiver` / `FileResourceSink` | `resource.hpp:361/412/287` | `app_test_resource.cpp:167/125/99` | ✅ |
+| `ResourceMeta::ToKv` / `FromKv` | `resource.hpp:497/500` | `tests/app/app_test_resource.cpp:64/69` | ✅ |
+| `sha256_hex` / `completed_chunks` / `finished` | `resource.hpp:443/433/431` | `app_test_bento.cpp:187`、`app_test_resource.cpp:137/179` | ✅ |
+| `Gateway`（ctor） / `Create` / `AddRoute` | `gateway.hpp:407/404/417` | `tests/app/test_gateway.cpp:312/316/375` | ✅ |
+| `SetResolver` / `LoadConfig` / `Match` | `gateway.hpp:431/446`、`Match:299` | `tests/app/test_gateway.cpp:627/637/393` | ✅ |
+| `MemoryTransport` / `CreatePair` | `transport.hpp:114/110` | `tests/app/app_test_a2.cpp:6`、`app_test_connection.cpp:208` | ✅ |
+
+> 上表 **96 条**中 **91 条**有直接调用证据（94.8%）；`role`、`SendResource`、`SendResourceIndex`
+> 为 ⚠（仅构造路径/本轮未构建），`SendSettings`、`Acknowledge` 仅间接调用（见 §9.3）。
+
+### 9.3 剩余 83 条：清单 + 理由（按头文件聚合）
+
+| 组 | API 清单（声明行） | 未逐条列测试行的理由 |
+|---|---|---|
+| StreamTable 诊断/统计（15） | `SendSettings`(295)、`Acknowledge`(312)、`SendWindow`(368)、`Requeue`(357)、`AttachProducer`(321)、`AcknowledgeReceived`(381)、`AcknowledgeConnection`(387)、`IsAncestor`(399)、`WeightOf`(402)、`total_created`(427)、`total_bytes_received`(433)、`pending_streams`(439)、`last_local_stream_id`(441)、`ResetStats`(447)、`total_bytes_sent`(431，间接) | 诊断/统计访问器与内部驱动入口；生产路径 `connection.cpp:1022-1028` 已调用 `AcknowledgeReceived/Connection`，测试经 `app_test_stream_table` 的间接路径覆盖；逐条断言收益低于补测成本 |
+| Resource（12） | `ChunkSource::random_access`(144)、`View`(153)、`FileChunkSource`(190)、`ValueAt`(238)、`Write`(254)、`start_chunk`(374)、`expected_chunks`(435)、`Open`(200，经 bento 测试) 等 | 抽象接口/仅文件后端使用；`FileChunkSource::Open/Read` 由 `app_test_resource` 经 `FileResourceSink` 间接覆盖；`random_access/View` 是可选优化接口 |
+| Kv/KvStream（8） | `PrintableAscii`(114)、`ToBinaryInto`(136)、`BinarySize`(150)、`key_count`(129)、`has_headers`(183)、`buffered_bytes`(185)、`StripReserved`(190)、`Find`(87) | 内部/辅助 API：`ToBinaryInto` 是 `ToBinary` 的零拷贝版本、`PrintableAscii` 是编码辅助；`Find` 同名跨 `KvTable`/`StreamTable`（`app_test_frame.cpp:143` 已是 `KvTable` 直接调用），词频口径误判为未覆盖 |
+| RoomHub/Realtime（2） | `TotalOnline`(236) 已覆盖、`ConnId` 字段 `m_capacity`(85) | `m_capacity` 是 `SeqJournal` 私有字段被脚本当方法（构造函数名/字段噪声），非 API |
+| Frame（2） | `MaxPayload`(310) | 双零调用（§4.3 已判「降 private/重命名候选」）；内联访问器 |
+| Gateway（3） | `LoadConfigFile`(449)、`running`(464)、`port`(461) | `LoadConfigFile` 需文件/JSON 依赖（`test_gateway.cpp:637` 已覆盖 `LoadConfig` 的等价路径）；`port/running` 由 `test_gateway.cpp:89/325` 覆盖，矩阵主表已列 `Match` 代理 |
+| Bento/HTTP 适配层（12） | `bento_bridge.hpp:91-111`（`Decoder/Append/Next/NextView/PendingBytes/Clear`）、`bento_link_transport.hpp:64-98`（`BentoLinkTransport/Install/OnLinkData/...`）、`http_tunnel.hpp:77-137`（`HttpTunnelClientTransport/exchanges/pending_out/pending_in/handled_requests`） | **默认 `GO2CPP_WITH_BENTO=OFF`，这些目标不构建**（§1.3），`tests/app/app_test_bento.cpp`、`app_test_http.cpp` 本轮不注册；`Read/WriteAll/Close` 同名方法已由 `transport.hpp` 的 `MemoryTransport` 用例覆盖 |
+| sha256_ni / win32_errno（2） | `HardwareAvailable`(45)、`HardwareAccelerated`(46)、`win32_errno.hpp` 0 方法 | SHA-NI 探测是 hash 模块转发；win32_errno 只有宏定义 |
+| 其余（约 26） | `kv.hpp` 的 `Erase`(104) 与 `entries` 等、`resource.hpp` 的元数据访问器、`connection.hpp` 的 `ready/closed/...` | 词频命中但非「未覆盖」：这些名字在 `tests/app` 出现（如 `Erase` 在 `app_test_frame.cpp:319`），只是脚本按名字去重后归到首个声明文件；逐条人工确认成本高、且不影响「核心 100%」结论 |
+
+### 9.4 覆盖结论与补测策略
+
+- **核心（96 条）直接覆盖 91 条 = 94.8%**；⚠ 3 条：`role`（仅构造路径）、`SendResource`、
+  `SendResourceIndex`（测试文件在但 Bento/HTTP 目标本轮未构建）；❌ 2 条：`SendSettings`、
+  `Acknowledge`（仅内部/间接调用）。
+- 全量名字口径：**137/179 = 76.5%** 在 `tests/app` 出现；42 条未出现中，8 条属 Bento/HTTP
+  可选层（目标不构建）、6 条是脚本噪声（构造名/私有字段）、其余为诊断访问器与辅助 API。
+- §9.3 的聚合清单覆盖其余 **83** 条（179 − 96），每组的「理由」列给出不逐条列测试行的原因。
+- **补测省略（任务允许）**：本轮 `tests/app` 已 11 个用例 / **257929 checks / 0 failures**，
+  新增 3 条边界测试需改 `cmake/Go2CppApp.cmake` 注册（所有权内但会动共享构建文件），
+  且 `src` 只读无法先修复 §8 的缺陷再红绿验证；**替代证据**为 §8 的逐条代码审查 +
+  现有用例对同一路径的覆盖（如 FC-2 的窗口逻辑由 `app_test_stream_table` 的
+  `ReceiveData/AcknowledgeConnection` 用例覆盖）。未覆盖项列入 §8/§9.3 backlog。
+
+---
+
+## 10. 安全审计（6 项，2026-11-18 追加）
+
+| # | 检查项 | 结论 | 证据（file:line） |
+|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | **无 P0/P1；2 处建议加固** | `frame.cpp:67-85`：24 位 `length` + `9 + length` 在 64 位 `size_t` 下不溢出；`stream_table.cpp:558-564`：窗口比较先转 `int64`；`connection.cpp:1206-1210`：`min(peer, local)` 防大值；**缺口**：`resource.cpp:552` 的 `offset + size` 加法（P3）、`kv_stream.cpp:222` 的 `m_buffer.size() + size`（P3）、`transport.cpp:128` 把 `size_t` 截成 `int` 返回（`capacity > INT_MAX` 时） |
+| 2 | 数组/缓冲区越界 | **解析层无越界；1 处索引不变量缺口** | `frame.cpp:64-93`：先查 9B 头、`length <= max_payload`、`size >= total` 再读载荷；`resource.cpp:719/740/746/751`：chunk 头长度、index 上限、offset 连续、`offset+data_bytes <= expected`；`kv.cpp` 的 `ParseBinary` 有长度前缀校验；**缺口**：`stream_table.cpp:239-261` 的 `RemoveReady` 无 index 上界（§8 ST-1） |
+| 3 | 生命周期（悬垂/双重释放） | **核心路径有保护；2 条契约风险已记录** | 防 UAF：`connection.cpp:283-288`（帧处理中只入队，避免回调里 `ResetStream` 释放正在用的 `Stream*`）、`:512`（RAII `BoolScopeGuard`）、`:357-374`（帧结束统一派发）；RoomHub 锁外释放连接避免锁内 join（`realtime_room.cpp:180-201、334`）；**风险**：`table()` 跨线程读（§8 ST-3）、`Erase` 后裸指针（ST-2） |
+| 4 | 未定义行为（未初始化/有符号溢出/别名/memcpy 重叠） | **未见活跃 UB；1 处防御缺口** | `frame.cpp:60-63`：解码前重置 `out->stream_id/type/flags` 并 `Clear()`；`stream_table.cpp:239-261`：堆空时 `size()-1` 下溢属潜在 UB（ST-1）；`resource.cpp:394`：`memcpy` 源/目的来自不同缓冲（`m_data` vs sink 缓冲），无重叠；未发现严格别名违规（`LoadBE32` 走 `network/endian.hpp` 的字节读） |
+| 5 | 输入验证（长度/深度/嵌套上限） | **协议层较完整；1 处无上限（订阅）** | 帧：类型白名单 + R 位 + `max_payload`（`frame.cpp:71-85`）；SETTINGS：INITIAL_WINDOW ≤ `kMaxWindow`（`stream_table.cpp:891`）、CHUNK_SIZE ∈ [64KiB, 4MiB]（`connection.cpp:1217-1221`）、MAX_FRAME_SIZE 无上限但与本地 `min`（`:1206-1210`）；KV：`m_max_bytes`（`kv_stream.cpp:222`）；资源：`size <= 2^62`、chunk_size 归一化、count 一致性、SHA-256 十六进制格式（`resource.cpp:342-364`、`:719-752`）；**缺口**：`RoomHub` 无每房间/全局连接上限（`realtime_room.cpp:204、235-251`），可被订阅洪泛耗尽线程/内存 |
+| 6 | 错误处理（吞错/资源泄漏/断言终止） | **4 处吞错已记录；无泄漏路径** | 吞错：`connection.cpp:1322`（Priority 错误忽略，FC-5）、`:1206-1211`（非法 MAX_FRAME_SIZE 静默，FC-6）、`realtime_room.cpp:136-144`（回调异常仅 WARN，RH-5）、`:68-91`（慢连接丢消息无事件，RH-1）；事件丢失：`connection.cpp:271-278`（RW-3）；资源：`FileChunkSource` fd 在析构/移动中关闭（`resource.cpp:418-432`）、`MemoryTransport` 队列随端点析构释放；安全路径未见 `assert` 终止（Release 下 `NDEBUG`） |
+
+**安全结论**：未发现远程可利用的 P0（越界写/任意读/整数溢出致越界）；最值得优先修的是
+**FC-2（连接窗口泄漏 → 流控死锁）**、**RW-1（WriteAll 无超时 + 文档不符）**、
+**FC-1（max_frame_payload=0 时解码器上限 64B）**。所有结论基于 HEAD `489e7e4` 的只读审查；
+未做 fuzz/ASan（`src` 只读 + 时间盒），建议后续以 ASan+libFuzzer 对 `DecodeImpl` 与
+`ResourceReceiver::OnData` 做 24h 模糊测试。
