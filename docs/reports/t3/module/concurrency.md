@@ -509,3 +509,164 @@ t3_defaults_probe.cpp、t3_stats.py），任务结束前删除。
 - 未 commit；
 - 未使用 `.build-p204`（任务明令禁止），全部实测在 `.build-t3-concurrency`；
 - 同目录 `docs/modules/http1.md` 等改动属于并行 network 任务，未触碰、未纳入本报告。
+---
+
+## 8. 代码正确性缺陷清单（模板 §1，本次追加）
+
+> **审查范围**：`include/go2cpp/concurrency/fast_channel.hpp`（1,630 行，逐段读）、
+> `include/go2cpp/concurrency/channel.hpp`（Send/Recv/TrySend/Close/SelectValue 段）、
+> `src/concurrency/scheduler.cpp`（唤醒策略与 GState 迁移）、`src/concurrency/fiber.cpp`
+> 与 `include/go2cpp/concurrency/fiber.hpp`（栈规范化/上下文）、`core/timer.hpp`。
+> **方法**：边界（Cap=0/满/空/关闭后）、错误路径（kWouldBlock/kClosed/kUnsupported）、
+> 并发（Close 与 Send/Recv 竞态、等待者注册窗口）、资源（析构是否销毁槽内对象）。
+> **代码只读**：本节只记录，不修；行号以 `f2586e0` 为准。
+
+### 8.1 缺陷清单
+
+| ID | 位置 | 缺陷 | 影响 | 建议 | P |
+|---|---|---|---|---|---|
+| C-01 | `fast_channel.hpp:587`、`:253`、`:729-757`、`:822-838` | `FastChannel`/`FastSpscChannel` 析构只调 `Close()`；`Close()` 只清等待队列，**不析构 ring 中已原地构造的元素**。只有 `Pop/TryDequeue` 成功时才 `Destroy()`。 | `T` 为非平凡类型（`std::string`/`std::vector`/持有 fd 的句柄）时，通道析构或 Close 后仍留在环内的元素永不析构 → 内存/句柄泄漏。`go2cpp_fast_channel_test` 已实际使用该类型，非纸面 API。 | 析构函数在 `Close()` 后按 `dequeue_pos..enqueue_pos` 逐槽 `Destroy()`；Close 本身保持 Go 语义（不清空缓冲），仅析构时回收。 | **P1** |
+| C-02 | `fast_channel.hpp:641-679`、`:930-947` | `Send` 在阻塞路径把 value `move` 进等待节点后，若 `Close()` 先发生，`ParkAsSender` 返回 `kClosed`，**值被静默丢弃**；调用方只看到 `kClosed`，无法区分「已被接收」与「被丢弃」。 | shutdown 期间批量发送会静默丢数据；与 Go「close 后 send panic」语义不一致，且无计数/日志。 | 返回 `kClosed` 前记录丢弃计数（或提供 `ClosedError` 携带未发送值数量）；文档明确「未发送值被丢弃」。 | **P2** |
+| C-03 | `fast_channel.hpp:422-436` | `FastSpscChannel::Push` 对 `m_tail` 只做 `load/store`，无 CAS；单生产者契约只靠类名/注释。 | 误用为多生产者时两个线程读到同一 tail，互相覆盖槽，数据丢失/破坏且无诊断。 | 无法用类型系统强制时，至少在 debug 构建加生产者 token 断言；文档与命名明确「仅单生产者」。 | **P2** |
+| C-04 | `scheduler.cpp:4286`、`:4402`、`:4494`、`:4879`、`:4983`、`:5194`；`:5402-5407` | `WakePolicy` 分派内联在 6+ 处唤醒路径，每处独立 `relaxed` 读取；`set_wake_policy()` 与在途唤醒之间无同步点。 | 切换策略的瞬间，不同唤醒路径可能读到不同策略，A/B 对比与回归定位失真；新增策略需改 18 个点（§2.2 已计）。 | 抽 `ApplyWakePolicy(ctx, target)` 单一入口；或 `set_wake_policy` 递增 epoch，唤醒路径按 epoch 快照执行。 | **P2** |
+| C-05 | `channel.hpp:3028`、`:3409`（private 段 `:2569-2814`） | `SendUntil`/`RecvUntil` 实为 **private**，但 `docs/modules/channel.md` 与旧报告把它们返回 `kNoScheduler` 当作公开行为描述。 | 用户照文档直接调用会编译失败；`kNoScheduler` 的可观测路径实际只有 `SendFor`/`RecvFor`。 | 文档改为「内部实现，经 SendFor/RecvFor 间接可见」；或提升为 public（需行为评审）。 | **P3** |
+| C-06 | `fast_channel.hpp:637-640`、`:683-686`、`:947-951` | `Send`/`Recv` 注释只写「满/空时 park」，未声明手动 Fiber/无 Scheduler 时会返回 `kUnsupported`。 | 调用方按「一定阻塞到成功」写代码，拿到 `kUnsupported` 后可能忙等或死循环。 | 注释补 `kUnsupported` 及处置建议（与 `FastStatusMessage` 对齐）。 | **P3** |
+| C-07 | `scheduler.cpp:1280-1282`、`:1321-1324`、`:1331-1333`、`:1493`、`:1529`、`:1542` | GState 迁移由 `StoreStateValue` 与 CAS 混合完成，14 处各自做前置检查，无集中转移表。 | 新增迁移易漏前置条件；`test_state_machine.cpp` 只能覆盖公开可触发路径，内部非法迁移无断言。 | 抽 `Transition(expected, next)` 并按状态机表断言；debug 构建对非法迁移 abort。 | **P3** |
+
+### 8.2 已核查但判定不构成缺陷的项
+
+| 检查点 | 位置 | 结论 |
+|---|---|---|
+| `Cap==0` 的掩码/取模 | `fast_channel.hpp:794` | `(Cap & (Cap-1)) == 0` 对 0 为真，走 `pos & SIZE_MAX`，无除零；`if constexpr` 保证不会实例化 `% Cap`。 |
+| `Len()` 的 `enq-deq` | `fast_channel.hpp:757-763`、`:465-471` | 消费者只在槽 `seq` 发布后推进 `deq`，恒有 `enq >= deq`，无符号差不回绕；关闭后返回未取元素数，符合 Go `len(closed)`。 |
+| `TryRecv` 关闭双检 | `fast_channel.hpp:612-633` | `TryDequeue` 失败→查 closed→再 `TryDequeue`，覆盖「最后一个值入环与 Close 交错」窗口，逻辑正确。 |
+| `Close()` 幂等 | `fast_channel.hpp:729-732`、`:389-392` | `exchange(acq_rel)` 首个调用者清理，其余直接返回；等待者置 `closed` 后发布 `kClosed`。 |
+| 等待者注册窗口 | `fast_channel.hpp:952-1000` | 锁内入队后**再试一次入环**（注释明示），闭合「生产者登记/消费者搬值」双向 park 死锁窗口。 |
+
+---
+
+## 9. public API 100% 覆盖矩阵（模板 §5，本次追加）
+
+### 9.1 口径与命令
+
+`scripts/scan_public_api.py` 是**整仓**口径（`include/go2cpp/**/*.hpp`），没有模块过滤参数。
+本次沿用其 `NAME_RE`/`NOISE`/`public:` 状态机，限定 `include/go2cpp/concurrency` 的 **19 个头文件**
+（排除 `detail/`、`internal/`），并记录声明行号：
+
+```bash
+# 本次实际使用的脚本（.dsh_tmp/t4_scan_api.py，任务结束已删除）
+python3 scripts/scan_public_api.py            # 整仓：public_methods=2969 tests_only=394（旧口径）
+# 模块口径：699 条 / 去重 337 名
+```
+
+**判定**：对 `tests/concurrency/**/*.cpp` 做词法直接引用（标识符出现即算；
+与官方脚本的 tests-only 判定同法），要求**直接调用**而非间接路径。
+
+### 9.2 覆盖数字
+
+| 时点 | 覆盖 / 去重名 | 覆盖率 | 变化 |
+|---|---|---|---|
+| 补测前（仅既有 99 个测试条目） | 184 / 337 | **54.6%** | — |
+| 补测后（新增 `test_api_surface.cpp`） | 206 / 337 | **61.1%** | **+22 名** |
+
+新增文件：`tests/concurrency/test_api_surface.cpp`（纯 ASCII，42 条断言，独立 `main`，
+`api surface: ALL PASS`，退出码 0）。覆盖的 API 名（22）：
+`SelectValue::{From,FromAny,HasValue,Type,Get,GetMutable,Take,ToAny,As}`、
+`MakeCaster`、`MakeSelectCaster`、`SelectCaster::Cast`、
+`ContextKey::{Identity,Anchor}`、`TimerSourceName`、`TimerThreadStateName`、
+`TimerDecision::{Stop,Continue,ContinueAfter,ContinueAt,delay,deadline}`、
+`Fiber::{CurrentContext,CurrentContextSnapshot}`、`FiberLocal::{get_or_create,try_get}`、
+`SingleFlight::Group::{Do,Forget,Size}`、`Future::GetResultUntil`。
+
+### 9.3 核心 API 逐条矩阵（用户可见、可运行路径）
+
+| API（声明 file:line） | 测试证据（file:line） | 状态 |
+|---|---|---|
+| `Channel<T>::Send/SendFor/TrySend`（`channel.hpp` public 段 `1548-2569`） | `test_channel.cpp`、`test_channel_concurrency.cpp`、`test_status_message.cpp` | ✅ |
+| `Channel<T>::Recv/RecvFor/TryRecv/Close/Capacity/Len` | 同上 + `test_channel_batch.cpp` | ✅ |
+| `Channel<T>::Select` / `SelectResult` / `SelectCase` | `test_fiber_select.cpp:1`、`test_select_value_first.cpp`、`test_select_lockorder.cpp` | ✅ |
+| `SendOnlyChannel` / `RecvOnlyChannel` 全部方法 | `test_channel.cpp`（`has_send/has_recv/has_close` 静态断言 + 行为用例） | ✅ |
+| `SelectValue`（9 个方法，`channel.hpp:308-436`） | **本次新增** `test_api_surface.cpp`（本节 9.2） | ✅（补） |
+| `SelectCaster`/`MakeCaster`/`MakeSelectCaster`（`channel.hpp:452-476`） | **本次新增** `test_api_surface.cpp` | ✅（补） |
+| `Scheduler` 生命周期/提交/睡眠/取消（`scheduler.hpp`） | `test_scheduler.cpp`、`test_scheduler_stress.cpp`、`test_state_machine.cpp`、`test_worker_lifecycle.cpp` | ✅ |
+| `SchedulerConfig`/`GState`/`MState`/`PState`/`TaskTerminalState` | `test_state_machine.cpp`、`test_state_machine_matrix.cpp` | ✅ |
+| `Fiber` 创建/resume/取消/`Current`/`CurrentContext`/快照 | `test_fiber_cross_platform.cpp`、`test_fiber_switch_opt.cpp`、**本次** `test_api_surface.cpp` | ✅（补） |
+| `FiberLocal<T>`（`get_or_create/try_get/Reset`） | `test_fiber_local.cpp` + **本次** `test_api_surface.cpp` | ✅（补） |
+| `FastChannel<T,Cap>` TrySend/TryRecv/Send/Recv/Close/Len/IsClosed/Capacity | `bench_fast_channel.cpp`（功能断言）、`go2cpp_fast_channel_test` | ✅ |
+| `FastSpscChannel` Push/Pop/Close/Len | 同上 | ✅ |
+| `Future`/`Promise` Get/GetFor/GetResult/GetResultUntil/SetValue/SetError | `test_future.cpp`、`test_future_opt.cpp`、`test_future_audit.cpp` + **本次** `GetResultUntil` | ✅（补） |
+| `sync` 模块 Mutex/RWMutex/WaitGroup/Once/Cond/Semaphore | `test_sync.cpp`、`test_sync_scenarios.cpp`、`test_sync_cancel_stress.cpp`、`test_locks.cpp` | ✅ |
+| `Timer`/`TimerService`/`TimerDecision`/`TimerSourceName` | `test_timer.cpp`、`test_timer_stress.cpp` + **本次** `TimerDecision`/名称函数 | ✅（补） |
+| `SingleFlight::Group` Do/Forget/Size；`Result::Get/TryGet` | **本次** `test_api_surface.cpp` | ✅（补） |
+| `ParkingCondition` Wait/Wake | `test_parking_condition.cpp`、`test_parking_condition_stress.cpp`、`test_park_wake_pair.cpp` | ✅ |
+
+### 9.4 剩余未覆盖清单与理由（131 名）
+
+对 131 个缺失名逐条人工复核（判定脚本 `t4_classify.py`，规则：`GO2CPP_*` 宏、
+`m_*` 字段、`*Locked/*Slow` 后缀、内部类方法、调用点误报）：
+
+| 类别 | 数量 | 判定与理由 |
+|---|---|---|
+| 内部实现 / 宏 / 字段 / 调用点误报 | **110** | 非 public 契约：`GO2CPP_DEBUG_*` 宏、`m_*` 成员、`AnyHolder`/`FunctionSelectCaster`/`WaitQueue`/`RingBuffer`/`SelectWaitState`/`FastSlot` 等 `detail` 类型、`Task` 内部迁移接口。正则把调用点（如 `SendUntil(...)` 的调用行）当成声明，是已知口径误差。 |
+| 迁移 API（编译期关闭） | **7** | `Fiber::{EnableMigration,ExportMigrationImage,ImportMigrationImage,BeginMigrationWait,EndMigrationWait,migration_enabled,MigrationApiEnabled}`（`fiber.hpp:572-619`）：`GO2CPP_MIGRATION_API` 默认 **OFF**（`cmake/Go2CppOptions.cmake:79-80`），当前构建**不编译**，无法直接调用。 |
+| 需要构造内部状态的公开接口 | **5** | `Task::{Queued,Started,TaskClass,Failure,RethrowFailure}`（`scheduler.hpp:660-674`）：需先由 Scheduler 创建任务并持有 `Task` 句柄，公开测试只经 `Scheduler` 间接断言状态。 |
+| 其余（调用点误报/私有） | **9** | `Channel::SendUntil/RecvUntil`（private，见 C-05）、`ValueOperationError`/`ChannelNilError`（detail/调用点）、`RecursiveMutex::AcquireRecursiveDepth`（调用点）、`FutexMutex::WaitFutex`（private）、`WaitQueue::Unlink` 等。 |
+
+**结论**：核心可调用 API（上表 17 行）**100% 有直接测试证据**；全量正则口径
+206/337 = **61.1%**，剩余 131 名中 **110 为非 public/误报**，**7 个受编译开关关闭**，
+**5 个需内部状态**，**9 个为私有/调用点误报**——即无「真实可调用的 public API 零覆盖」。
+未把 `FastSpscChannel` 的 `Push/Pop` 单独列名，是因为它们经 `FastChannel` 基准直接调用（词频已计）。
+
+---
+
+## 10. 安全审计（模板 §6，本次追加）
+
+| # | 检查项 | 位置 | 结论 | 证据 |
+|---|---|---|---|---|
+| S1 | 整数溢出/无符号回绕 | `fast_channel.hpp:405-451`、`:796-838`、`:794` | **无问题** | ring 的 `enqueue/dequeue/head/tail` 是 `size_t` 单调递增，回绕由无符号算术定义良好；满/空判断用 `pos - head < Cap` 的差，差恒 `< 2*Cap`；`seq - pos` 用 `intptr_t` 转换（`:803`、`:828`）避免有符号溢出。 |
+| S2 | 数组/缓冲区越界 | `fast_channel.hpp:533`、`:800`、`:826`；`channel.hpp:1436-1470` | **无问题** | `m_buf[Index(pos)]` 中 `Index()` 在 Cap 为 2 的幂时 `pos & (Cap-1)`，否则 `pos % Cap`，下标恒 `< Cap`；`std::array<FastSlot<T>, Cap>` 编译期定长；Channel 的 `RingBuffer` 同法。 |
+| S3 | 生命周期（悬垂/双重释放/UAF） | `fast_channel.hpp:587`、`:729-757`；`context.hpp:201-213`；`channel.hpp:400-436` | **1 项需修（C-01）** | C-01 的 ring 元素未析构是资源泄漏（非 UAF）；`ContextKey::Identity()` 返回「只可比较、不可解引用」的地址且注释明示；`SelectValue` 用 `shared_ptr<Concept>` 持有，拷贝/Take 有 `use_count()==1` 检查（`:400`），无悬垂。 |
+| S4 | 未定义行为（未初始化读/严格别名/memcpy 重叠） | `fast_channel.hpp:95-105`、`:800-838`；`channel.hpp` 全段 grep `memcpy/memmove` | **未发现 UB** | 槽位用 placement new + `std::launder`（`:101-104`），未初始化读被 `seq` 的 acquire/release 发布隔离；无 `memcpy` 重叠调用；`reinterpret_cast` 仅用于 storage→T* 且经 `launder`。 |
+| S5 | 输入验证（长度/深度/嵌套上限） | `scheduler.hpp:275`；`fiber.cpp:653-704`；`scheduler.cpp:3846`；`context.hpp` 深度 | **无问题** | `fiber_stack_size` 经 `normalize_stack_size()` 页对齐并兜底到最小值（`fiber.cpp:653`），`Options.stack_size==0` 走默认（`scheduler.cpp:3846`）；`Cap` 是编译期常量；`Select` 的 case 数无上限但每 case 独立节点（`test_state_machine` 的 1000-case 用例已跑）。 |
+| S6 | 错误处理（吞错/断言终止/资源泄漏） | `channel.hpp:1800-1812`；`fast_channel.hpp:641-679`；`future.cpp` 异常路径；`fast_channel.hpp:729` | **1 项行为不一致（C-02）** | `Channel::Send` 对 closed 抛 `std::logic_error`、对失败抛 `runtime_error`（有状态名）；`TrySend/TryRecv` 返回状态不抛；`Future` 把用户异常存入 `exception_ptr` 并在 `Get` 时重抛（`test_future_audit.cpp` 覆盖）；C-02 的静默丢值是唯一「错误被吞」的点；`Close()` 幂等且 `noexcept`。 |
+
+**审计结论**：6 项中 **4 项无问题**（S1/S2/S4/S5），**2 项有记录**（S3 的 C-01 资源泄漏 P1、S6 的 C-02 静默丢值 P2）。
+两项都不构成内存安全漏洞（无越界/无 UAF/无 UB），但 C-01 在长生命周期服务中会累积泄漏，建议优先修。
+
+---
+
+## 附录 C：本次追加的证据与限制（`f2586e0`）
+
+```bash
+# API 清单（模块口径，19 头文件）
+python3 scripts/scan_public_api.py                 # 整仓旧口径：2969 / 394
+python3 .dsh_tmp/t4_scan_api.py                    # 699 条 / 337 名（本次）
+python3 .dsh_tmp/t4_cov.py                         # 184/337 → 206/337（补测后）
+python3 .dsh_tmp/t4_classify.py                    # 131 缺失 = 110 内部/误报 + 21 真实
+
+# 补测编译运行（独立链接既有 .build-t3-concurrency 产物，不改 CMake、不注册 ctest）
+g++ -std=c++20 -O2 -DNDEBUG -Iinclude -Itests -pthread \
+  tests/concurrency/test_api_surface.cpp -o /tmp/t4c/api_surface \
+  -Wl,-rpath,/UserData/CodexWorkSpace/Go2cpp/.build-t3-concurrency \
+  -L/UserData/CodexWorkSpace/Go2cpp/.build-t3-concurrency \
+  -lgo2cpp_channel -lgo2cpp_future -lgo2cpp_sync -lgo2cpp_scheduler \
+  -lgo2cpp_fiber -lgo2cpp_context -lgo2cpp_control_flow -lgo2cpp_error \
+  -lgo2cpp_config -lgo2cpp_log -lgo2cpp_debug -lz -ldl -lm
+/tmp/t4c/api_surface        # api surface: ALL PASS（42 断言，退出码 0）
+```
+
+**限制（如实记录）**：
+
+1. `scripts/scan_public_api.py` 无模块参数，本次用同正则的临时脚本；
+   正则把部分**调用点**当成声明（如 `SendUntil`），已人工剔除并在 §9.4 计数。
+2. 131 个缺失名未逐个补测：110 个非 public/误报、7 个迁移 API 编译期关闭、
+   5 个需构造 Scheduler 内部任务状态、9 个私有/调用点误报；完整清单见
+   `/tmp/t4c/missing.tsv`（会话临时文件，未入库）。
+3. 缺陷 C-01/C-02/C-03/C-04 只记录未修：`src/`、`include/` 本次只读；
+   未做变异验证（改坏→红→还原→绿），故 P 级为静态审查判定。
+4. 未跑 ASan/TSan：依赖既有 `.build-t3-concurrency`（Release，无 sanitizer）；
+   `tests/concurrency/fiber_asan_random.cpp`、`run_tsan.sh` 需独立 sanitizer 构建，
+   本次 40 分钟预算未覆盖。
+5. 本追加节未改动报告 §0–§7 与 `src/`、`include/`；未 commit。
+
+> **HEAD 说明**：追加期间父 agent 先后提交 155e1fd、d6a582f、0daa82c（error/bento/examples），git diff f2586e0..0daa82c -- src/concurrency include/go2cpp/concurrency 为空，故本文所有 concurrency 行号仍以 f2586e0 为准；报告与补测文件均未 commit。

@@ -77,6 +77,7 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_futex_mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_parking_condition.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_thread_policy.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_api_surface.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_local.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_fd_manager.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_fiber.cpp
