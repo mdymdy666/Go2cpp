@@ -196,7 +196,13 @@ void LeaseSession::SetLostCallback(LostFn callback) {
         }
     }
     if (immediate) {
-        immediate();
+        // 同上：SetLostCallback 发现「已失效」时会立即回调一次，
+        // 同样不允许异常从调用方线程逸出。
+        try {
+            immediate();
+        } catch (...) {
+            metrics::LeaseCallbackError().Inc();
+        }
     }
 }
 
@@ -246,7 +252,14 @@ void LeaseSession::MarkLostState(const std::shared_ptr<State> &state, std::strin
         callback = state->on_lost;
     }
     if (callback) {
-        callback();
+        // P1：回调由后台心跳/本地 Lease 计时线程触发，异常逸出会
+        // std::terminate 整个进程。回调约定「短小、不抛」，但用户代码
+        // 不可信，这里兜底吞掉并计数（与 MetadataStore 回调一致）。
+        try {
+            callback();
+        } catch (...) {
+            metrics::LeaseCallbackError().Inc();
+        }
     }
 }
 

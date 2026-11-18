@@ -10,12 +10,16 @@
 
 #include "go2cpp/distributed/election.hpp"
 
+#include "go2cpp/distributed/lease_session.hpp"
+
 #include "distributed_test_support.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <atomic>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -207,6 +211,71 @@ void TestInvalidArguments() {
     GO2CPP_CHECK(election.State("unknown").candidates.empty());
 }
 
+/**
+ * @brief P1：失效回调抛异常不得逸出（手动路径）。
+ *
+ * 旧实现直接 `callback()`：用户回调一抛，手动 MarkLost 的调用方线程
+ * 收到异常；后台心跳/本地 Lease 线程走同一函数时则直接 std::terminate。
+ * 这里在测试线程验证「被吞掉」，变异后测试进程被异常带崩（ctest 红）。
+ */
+void TestLostCallbackExceptionSwallowed() {
+    go2cpp_tests::announce("election.lost_callback_exception");
+    auto session = std::make_unique<detail::LeaseSession>(
+        Duration(1000), Duration(100),
+        [] { return Result<LeaseView>::Failure(Status::kUnavailable, "unreachable"); },
+        [] { throw std::runtime_error("user callback boom"); });
+    session->Start(false);
+    session->MarkLost("test");
+    GO2CPP_CHECK(session->lost());
+    session->Stop();
+}
+
+/**
+ * @brief P1：后台心跳触发失效回调且回调抛异常时，进程必须存活。
+ *
+ * renew 返回 kNotFound（非暂时性）→ 心跳线程 MarkLostState → 用户回调
+ * 抛异常。旧实现从背景线程逸出 → std::terminate；修复后吞掉并计数。
+ */
+void TestHeartbeatLostCallbackExceptionDoesNotTerminate() {
+    go2cpp_tests::announce("election.heartbeat_callback_exception");
+    std::atomic<int> calls{0};
+    auto session = std::make_unique<detail::LeaseSession>(
+        Duration(300), Duration(20),
+        [] { return Result<LeaseView>::Failure(Status::kNotFound, "gone"); },
+        [&calls] {
+            calls.fetch_add(1);
+            throw std::runtime_error("user callback boom");
+        });
+    session->Start(true);
+    const bool lost = WaitUntil([&] { return session->lost(); }, 2000ms);
+    GO2CPP_CHECK(lost);
+    GO2CPP_CHECK(calls.load() >= 1);
+    session->Stop();
+}
+
+/**
+ * @brief P1：`OnLeaderChange` 回调抛异常不得影响选举状态机。
+ */
+void TestLeaderCallbackExceptionSwallowed() {
+    go2cpp_tests::announce("election.leader_callback_exception");
+    Coordinator coordinator(MakeOptions());
+    LeaderElection election(coordinator);
+    auto candidate = election.Join("cb", "node-1", 100ms, CandidateOptions{false, Duration(0)});
+    GO2CPP_REQUIRE(candidate.ok());
+    bool called = false;
+    candidate.value.OnLeaderChange([&called](const std::optional<LeaderInfo> &) {
+        called = true;
+        throw std::runtime_error("user callback boom");
+    });
+    // 关闭自动续约，等租约过期并同步清扫：leader 从 node-1 → 空、epoch 递增，
+    // Refresh() 才能触发「变化」回调。
+    SleepMs(150);
+    coordinator.SweepExpired();
+    GO2CPP_CHECK(candidate.value.Refresh().ok());
+    GO2CPP_CHECK(called);
+    candidate.value.Leave();
+}
+
 } // namespace
 
 int main() {
@@ -219,6 +288,9 @@ int main() {
     TestLeaderChangeCallback();
     TestEpochMonotonicAcrossChurn();
     TestInvalidArguments();
+    TestLostCallbackExceptionSwallowed();
+    TestHeartbeatLostCallbackExceptionDoesNotTerminate();
+    TestLeaderCallbackExceptionSwallowed();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

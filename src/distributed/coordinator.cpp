@@ -50,6 +50,30 @@ const char *StatusName(Status status) noexcept {
     return "unknown";
 }
 
+namespace detail {
+
+bool EraseServiceIndexIfOwned(
+    std::unordered_map<std::string, std::unordered_map<std::string, LeaseId>> &services,
+    const std::string &service, const std::string &instance, LeaseId id) {
+    auto service_it = services.find(service);
+    if (service_it == services.end()) {
+        return false;
+    }
+    const auto instance_it = service_it->second.find(instance);
+    // 只删除仍指向本租约的索引：回滚窗口内同 instance 可能已被新租约
+    // 覆盖，此时删除会制造「m_leases 有记录、服务发现看不到」的幽灵。
+    if (instance_it == service_it->second.end() || instance_it->second != id) {
+        return false;
+    }
+    service_it->second.erase(instance_it);
+    if (service_it->second.empty()) {
+        services.erase(service_it);
+    }
+    return true;
+}
+
+} // namespace detail
+
 Coordinator::Coordinator(CoordinatorOptions options) : m_options(std::move(options)) {
     // P1: 先恢复快照再启动清扫线程——避免清扫线程在恢复过程中读半初始化状态。
     // 加载失败必须 fail-stop：healthy() == false 且所有写操作返回 kUnavailable，
@@ -389,14 +413,11 @@ Result<LeaseView> Coordinator::RegisterService(const ServiceRegistration &regist
     if (Outcome persisted = PersistAfterWrite(); !persisted.ok()) {
         // 落盘失败必须回滚内存登记：否则调用方看到失败，但 TTL 内 Lookup 仍能
         // 发现它（幽灵注册），唯一候选者甚至会成为 leader（P2-08 ⑥）。
+        // P1：回滚按 (service, instance) + lease id 双条件校验——unlock 到
+        // 回滚之间另一线程可能已用同一 instance 注册了新租约，无条件按名
+        // 删索引会把新租约的服务发现条目删掉（旧租约留在 m_leases 成为幽灵）。
         std::lock_guard<std::mutex> rollback_lock(m_mutex);
-        const auto service_it = m_services.find(service_name);
-        if (service_it != m_services.end()) {
-            service_it->second.erase(instance_name);
-            if (service_it->second.empty()) {
-                m_services.erase(service_it);
-            }
-        }
+        detail::EraseServiceIndexIfOwned(m_services, service_name, instance_name, id);
         m_leases.erase(id);
         return Result<LeaseView>::Failure(persisted.status, persisted.message);
     }
@@ -640,15 +661,36 @@ Result<LeaseView> Coordinator::JoinElection(std::string_view election_name,
         if (record_it != m_leases.end() && record_it->second.deadline > now) {
             // 重复加入：原地续约，保留租约编号（也就保留了排队位置）。
             LeaseRecord &record = record_it->second;
+            const LeaseId existing_id = record.id;
+            const LeaseRecord before = record;  // P2：失败时恢复 deadline/ttl。
             record.ttl = ttl;
             record.deadline = now + ttl;
             ++record.revision;
+            // 续约改写了 ttl/deadline，快照内容已变化：必须标脏，否则
+            // PersistAfterWrite 会因 dirty=false 直接返回成功，失败不可见，
+            // 回滚分支也就永远不会触发。
+            m_dirty = true;
             RecomputeLeaderLocked(election, now);
             metrics::LeasesGranted().Inc();
             Result<LeaseView> result =
                 Result<LeaseView>::Success(MakeViewLocked(record, now));
             lock.unlock();
             if (Outcome persisted = PersistAfterWrite(); !persisted.ok()) {
+                // P2：续约已延长本地 deadline/ttl，落盘失败时调用方会以为
+                // 续约未生效。只在租约仍属于同一候选者时恢复旧记录（期间
+                // 可能被 Release/替换）；leader/epoch 不回退，重算即可。
+                std::lock_guard<std::mutex> rollback_lock(m_mutex);
+                const auto restore_it = m_leases.find(existing_id);
+                if (restore_it != m_leases.end() &&
+                    restore_it->second.owner == before.owner &&
+                    restore_it->second.kind == before.kind) {
+                    restore_it->second = before;
+                }
+                auto election_it = m_elections.find(std::string(election_name));
+                if (election_it != m_elections.end()) {
+                    RecomputeLeaderLocked(election_it->second, Clock::now());
+                }
+                m_dirty = true;
                 return Result<LeaseView>::Failure(persisted.status, persisted.message);
             }
             return result;
@@ -674,6 +716,26 @@ Result<LeaseView> Coordinator::JoinElection(std::string_view election_name,
     Result<LeaseView> result = Result<LeaseView>::Success(MakeViewLocked(m_leases.at(id), now));
     lock.unlock();
     if (Outcome persisted = PersistAfterWrite(); !persisted.ok()) {
+        // P1：新建候选者的租约/索引在持久化失败前已经对外可见，
+        // RecomputeLeaderLocked 甚至已把它选为主并 ++epoch。失败必须
+        // 回滚候选者与租约并重算 leader；epoch 不回退（任期/fencing 只升
+        // 不降），重算带来的额外递增是安全方向。`election` 引用在 unlock
+        // 后可能因 rehash 失效，回滚时重新查找。
+        std::lock_guard<std::mutex> rollback_lock(m_mutex);
+        auto election_it = m_elections.find(std::string(election_name));
+        if (election_it != m_elections.end()) {
+            auto candidate_it = election_it->second.candidates.find(
+                std::string(candidate));
+            if (candidate_it != election_it->second.candidates.end() &&
+                candidate_it->second == id) {
+                election_it->second.candidates.erase(candidate_it);
+            }
+        }
+        m_leases.erase(id);
+        if (election_it != m_elections.end()) {
+            RecomputeLeaderLocked(election_it->second, Clock::now());
+        }
+        m_dirty = true;
         return Result<LeaseView>::Failure(persisted.status, persisted.message);
     }
     return result;

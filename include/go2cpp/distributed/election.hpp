@@ -108,6 +108,8 @@ public:
     /**
      * @brief 设置 leader 变化回调。
      * @param callback 参数为空表示当前无主；在后台线程执行，必须短小。
+     *        回调抛出的异常会被吞掉并计入 `metrics::LeaseCallbackError`，
+     *        不会终止进程或影响选举状态机。
      * @note 只有当 leader 节点或 epoch 发生变化时才触发；设置时不会补发
      *       当前状态。若已经退出，回调不再触发。
      */

@@ -49,6 +49,9 @@ inline constexpr const char* kFencingAdvancedTotal = "go2cpp_distributed_fencing
 inline constexpr const char* kLeaseRenewTotal = "go2cpp_distributed_lease_renew_total";
 /// 租约会话累计失效次数（心跳失败 / 本地到期 / 显式标记）。
 inline constexpr const char* kLeaseLostTotal = "go2cpp_distributed_lease_lost_total";
+/// 用户回调（OnLost/OnLeaderChange）抛异常被兜底吞掉的次数。
+inline constexpr const char* kCallbackErrorTotal =
+    "go2cpp_distributed_callback_error_total";
 /// 分布式锁累计获取尝试次数（含失败）。
 inline constexpr const char* kLockAcquireTotal = "go2cpp_distributed_lock_acquire_total";
 /// 分布式锁累计获取失败次数（冲突/非法/不可达）。
@@ -99,6 +102,14 @@ inline ::go2cpp::metrics::Counter& LeaseRenew() {
 inline ::go2cpp::metrics::Counter& LeaseLost() {
     static auto& counter = ::go2cpp::metrics::Registry::Default().GetCounter(
         kLeaseLostTotal, kLeaseLostHelp);
+    return counter;
+}
+
+/// 用户回调抛异常被吞掉的累计次数（回调异常不得终止进程）。
+inline ::go2cpp::metrics::Counter& LeaseCallbackError() {
+    static auto& counter = ::go2cpp::metrics::Registry::Default().GetCounter(
+        kCallbackErrorTotal,
+        "User lease/election callbacks whose exception was swallowed.");
     return counter;
 }
 

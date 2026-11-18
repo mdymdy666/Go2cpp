@@ -7,6 +7,8 @@
 
 #include "go2cpp/distributed/lease_session.hpp"
 
+#include "go2cpp/distributed/metrics.hpp"
+
 #include <mutex>
 #include <utility>
 
@@ -58,7 +60,13 @@ void Candidate::Impl::UpdateCache(Impl *impl, const std::string &leader, std::ui
         }
     }
     if (callback) {
-        callback(change);
+        // P1：UpdateCache 会被后台续约线程调用，回调异常逸出会
+        // std::terminate。吞掉并计数，保证用户回调错误不影响选举状态机。
+        try {
+            callback(change);
+        } catch (...) {
+            metrics::LeaseCallbackError().Inc();
+        }
     }
 }
 

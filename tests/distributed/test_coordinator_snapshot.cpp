@@ -21,14 +21,25 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 
 #include <unistd.h>
+
+// 白盒：与 RegisterService 回滚共用同一个内部函数（见 coordinator.cpp
+// 的 `detail::EraseServiceIndexIfOwned`），直接验证「按 lease id 校验」
+// 这一条回滚条件。
+namespace go2cpp::distributed::detail {
+bool EraseServiceIndexIfOwned(
+    std::unordered_map<std::string, std::unordered_map<std::string, LeaseId>> &services,
+    const std::string &service, const std::string &instance, LeaseId id);
+} // namespace go2cpp::distributed::detail
 
 namespace {
 
 using go2cpp::distributed::Coordinator;
 using go2cpp::distributed::CoordinatorOptions;
 using go2cpp::distributed::Duration;
+using go2cpp::distributed::LeaseId;
 using go2cpp::distributed::Status;
 
 std::string MakeTempDir(const std::string &name) {
@@ -407,6 +418,81 @@ void TestOversizedSnapshotRejected() {
     std::filesystem::remove_all(dir, error);
 }
 
+/**
+ * @brief P1：`JoinElection` 落盘失败必须回滚候选者/租约并重算 leader。
+ *
+ * 旧实现失败后仍把候选者留在索引里、把它选为主并 ++epoch：调用方收到
+ * kUnavailable，但 QueryElection 在 TTL 内仍能看见一个幽灵 leader。
+ * 用 `path + ".tmp"` 目录让 open 稳定失败（EISDIR），与既有回滚用例同法。
+ */
+void TestJoinElectionRollbackOnPersistFailure() {
+    go2cpp_tests::announce("coordinator_snapshot.join_election_rollback");
+    const std::string dir = MakeTempDir("go2cpp_join_rollback");
+    const std::string path = dir + "/coordinator.snapshot";
+    Coordinator coordinator(MakeOptions(path));
+    std::error_code ignored;
+    GO2CPP_CHECK(std::filesystem::create_directory(path + ".tmp", ignored));
+
+    const auto failed = coordinator.JoinElection("primary", "node-a", Duration(60000));
+    GO2CPP_CHECK(!failed.ok());
+    GO2CPP_CHECK(failed.status == Status::kUnavailable);
+    // 关键断言：失败后不能留下幽灵候选者/leader。
+    const auto state = coordinator.QueryElection("primary");
+    GO2CPP_CHECK(state.candidates.empty());
+    GO2CPP_CHECK(state.leader.empty());
+
+    std::filesystem::remove_all(dir, ignored);
+}
+
+/**
+ * @brief P2：重复加入的幂等续约落盘失败必须恢复旧 deadline/ttl。
+ *
+ * 旧实现先延长本地 deadline，再落盘；失败时调用方以为续约没生效，实际
+ * 租约已按新 TTL 延长（这里 10s → 60s）。回滚后剩余时间必须接近旧 TTL。
+ */
+void TestJoinElectionRenewRollbackOnPersistFailure() {
+    go2cpp_tests::announce("coordinator_snapshot.join_election_renew_rollback");
+    const std::string dir = MakeTempDir("go2cpp_join_renew_rollback");
+    const std::string path = dir + "/coordinator.snapshot";
+    Coordinator coordinator(MakeOptions(path));
+    const auto first = coordinator.JoinElection("primary", "node-a", Duration(10000));
+    GO2CPP_REQUIRE(first.ok());
+    GO2CPP_CHECK(first.value.remaining > Duration(5000));
+
+    std::error_code ignored;
+    GO2CPP_CHECK(std::filesystem::create_directory(path + ".tmp", ignored));
+    const auto failed = coordinator.JoinElection("primary", "node-a", Duration(60000));
+    GO2CPP_CHECK(!failed.ok());
+    GO2CPP_CHECK(failed.status == Status::kUnavailable);
+    // 关键断言：失败不得把本地 deadline 延长到新 TTL（约 60s）。
+    const auto state = coordinator.QueryElection("primary");
+    GO2CPP_REQUIRE(state.candidates.size() == 1);
+    GO2CPP_CHECK(state.candidates[0].remaining <= Duration(12000));
+
+    std::filesystem::remove_all(dir, ignored);
+}
+
+/**
+ * @brief P1：`RegisterService` 回滚删除索引前必须校验 lease id。
+ *
+ * 回滚窗口内同 instance 可能已被新租约覆盖；无条件按名字删除会删掉新
+ * 租约的索引（服务发现看不到、m_leases 里仍是幽灵）。这里直接验证回滚
+ * 辅助函数：索引指向 42 时，租约 7 的回滚必须返回 false 且不删除。
+ */
+void TestRollbackEraseChecksLeaseId() {
+    go2cpp_tests::announce("coordinator_snapshot.rollback_erase_lease_id");
+    std::unordered_map<std::string, std::unordered_map<std::string, LeaseId>> services;
+    services["svc"]["inst"] = 42;
+    GO2CPP_CHECK(!go2cpp::distributed::detail::EraseServiceIndexIfOwned(
+        services, "svc", "inst", 7));
+    GO2CPP_REQUIRE(services.count("svc") == 1);
+    GO2CPP_CHECK(services["svc"].at("inst") == 42);
+    // 索引仍指向自己：正常回滚删除，最后一个实例清空 service 键。
+    GO2CPP_CHECK(go2cpp::distributed::detail::EraseServiceIndexIfOwned(
+        services, "svc", "inst", 42));
+    GO2CPP_CHECK(services.find("svc") == services.end());
+}
+
 } // namespace
 
 int main() {
@@ -422,6 +508,9 @@ int main() {
     TestReloadClearsDegraded();
     TestSweepPersistCoalescing();
     TestOversizedSnapshotRejected();
+    TestJoinElectionRollbackOnPersistFailure();
+    TestJoinElectionRenewRollbackOnPersistFailure();
+    TestRollbackEraseChecksLeaseId();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

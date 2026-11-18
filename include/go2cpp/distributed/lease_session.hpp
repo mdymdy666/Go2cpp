@@ -67,6 +67,8 @@ public:
     /// 续约函数：成功返回协调者的租约视图，失败返回对应状态。
     using RenewFn = std::function<Result<LeaseView>()>;
     /// 失效回调：最多执行一次，在后台线程上。
+    /// @note 回调抛出的异常会被吞掉并计入 `metrics::LeaseCallbackError`，
+    ///       不会从后台线程逸出终止进程；仍要求回调自身短小、不阻塞。
     using LostFn = std::function<void()>;
 
     /**

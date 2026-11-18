@@ -619,3 +619,40 @@ P2 4 项（Release 静默、无连接数上限、WAL 无文件锁、`RegisterSer
 **未做项**：① 未跑全量 `ctest -L distributed`（时间预算，仅新 target + 库编译）；② 未跑 ASan/TSan
 验证生命周期与回调异常；③ 未修任何 P1/P2（`src` 只读）；④ `scripts/scan_public_api.py` 的
 `len(name)<4` 与 public 区段误报未修（脚本属 `scripts/`，不在本轮所有权）。
+
+---
+
+## 8.5 §8 处置结论表（大任务 4 收尾，2026-11-18）
+
+> 编号说明：§8.1–§8.4 已被缺陷清单占用，处置结论表按任务约定使用 §8.5。
+> 基线：分支 `feat/isolated`，HEAD `0f77fb1`（改动未提交）；构建目录 `.build-t4-dstp23`
+> （Release，`-DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`，独立目录）。
+> 验收命令：`ctest --test-dir .build-t4-dstp23 -R distributed --output-on-failure`
+> → **14/14 Passed，0 failed，14.06 s**（2026-11-18，`.build-t4-dstp23/Testing/Temporary/LastTest.log`）。
+
+| # | 级别 | 缺陷（§） | 处置 | 证据 / 理由 |
+|---|---|---|---|---|
+| 1 | **P1** | `JoinElection` 持久化失败无回滚（§8.1） | **已修** | `src/distributed/coordinator.cpp` 失败路径删除 `candidates[owner]`/`m_leases[id]`（按 lease id 校验后），并 `RecomputeLeaderLocked` 重算 leader；**epoch 不回退**（任期只升不降，重算的额外递增安全）。测试 `tests/distributed/test_coordinator_snapshot.cpp::TestJoinElectionRollbackOnPersistFailure`（把 `path+".tmp"` 变目录让落盘稳定失败）；变异 `p1_join_rollback`（删除回滚块）→ `check failed: state.candidates.empty()` / `state.leader.empty()`，`RUN_EXIT:1`；还原后绿 |
+| 2 | P2 | 重复加入失败不回滚 deadline/ttl（§8.1） | **已修** | 保存 `LeaseRecord before`，失败时按 owner/kind 校验后恢复旧记录；**顺带修复根因**：该路径原来不置 `m_dirty`，`PersistAfterWrite` 因 `dirty=false` 直接成功 → 失败不可见、回滚分支永不触发。测试 `TestJoinElectionRenewRollbackOnPersistFailure`（10 s → 60 s，断言 remaining ≤ 12 s）；变异 `p2_renew_restore`（删恢复语句）→ `remaining <= Duration(12000)` 红，`RUN_EXIT:1`；还原绿 |
+| 3 | P2 | leader 过期但未清扫时 epoch 不推进（§8.1） | **不修** | `QueryElection`/`MakeViewLocked` 是 `const`；修正需锁升级/`mutable` 或改 `ElectionState`（新增 `leader_valid`）与快照格式。默认清扫 10 ms，且 `MakeViewLocked`/`QueryElection` 已隐藏过期 leader，窗口极短；作为已知边界保留 |
+| 4 | P2 | 无投票/term/quorum 状态机（§8.1） | **不修** | 架构级：Raft 的 term/votedFor/quorum 需新增协议字段、持久化格式与多协调者测试，超出收尾范围；单协调者语义自洽，`docs/modules/distributed.md` 已声明无 Raft |
+| 5 | **P1** | 失效回调异常逸出 → `std::terminate`（§8.2） | **已修** | `src/distributed/lease_session.cpp`（`MarkLostState`、`SetLostCallback` 立即回调）与 `src/distributed/election.cpp::UpdateCache` 全部 `try/catch(...)`，新增 `metrics::LeaseCallbackError()` 计数（`include/go2cpp/distributed/metrics.hpp`）；头文件补「异常被吞掉」说明。测试 `tests/distributed/test_election.cpp` 三条：手动 `MarkLost`、**后台心跳**触发（复现 terminate 场景）、`OnLeaderChange`；变异 `p1_callback_catch`（删 try/catch）→ `terminate called after throwing an instance of 'std::runtime_error' / what(): user callback boom`，`RUN_EXIT:134`；还原绿 |
+| 6 | P2 | `ReleaseLease`/`Leave` 失败静默（§8.2） | **不修** | 需公开 API 变更（返回 `Outcome`）或新增 metrics/日志；`ReleaseLease` 签名属公共契约，收尾轮不做破坏性变更。TTL 兜底已存在，建议独立任务 |
+| 7 | P3 | `RenewNow()` 与 `Stop()` 竞态（§8.2） | **不修** | §8 已论证不产生双持有（Stop 后紧接 Release 会删除租约），代价仅一次无效续约 RTT；属文档说明项 |
+| 8 | P3 | `valid()/lost()` 只信本地时钟（§8.2） | **不修** | 设计边界：`lock.hpp:99-102` 已声明 fencing token 是跨进程唯一防线，`valid()` 只是快速失败；不改语义 |
+| 9 | **P1** | `RegisterService` 回滚按名删索引竞态（§8.3） | **已修** | 抽取 `go2cpp::distributed::detail::EraseServiceIndexIfOwned`（仅当 `instance_it->second == id` 才删，空 service 键清理），`RegisterService` 回滚调用它；与 `EraseLeaseLocked` 既有 id 校验一致。测试 `TestRollbackEraseChecksLeaseId`（白盒直接调用同一内部函数：索引指向 42 时回滚 7 不删）；变异 `p1_register_idcheck`（去掉 id 条件）→ `check failed: !EraseServiceIndexIfOwned(..., 7)`，`RUN_EXIT:134`；还原绿 |
+| 10 | P3 | `Registration` 锁外读 `unique_ptr session`（§8.3） | **不修** | 正常路径安全；move 赋值与并发读属调用方生命周期错误；头文件线程安全边界说明属文档项，不改代码 |
+| 11 | P3 | `MakeOwner` 只用 pid、无 nonce（§8.3） | **不修** | 「同进程同 instance 幂等续约」是既定语义；加 nonce 会改变该行为。注释已说明取舍 |
+| 12 | P3 | `ServiceRegistry::Get` 全量拷贝 + 线性扫描（§8.3） | **不修** | facade 便利方法；优化需 Coordinator 新查询 API 或缓存，属性能项非正确性 |
+| 13 | P2 | MetadataStore 无后端抽象（§8.4） | **不修** | 需抽 `IWalBackend`（Open/ReadAll/Append/Sync/Truncate/Close）并改 10+ 处及恢复/刷盘语义；大改，独立任务 |
+| 14 | P2 | WAL 无文件锁（§8.4） | **不修** | 需 POSIX `flock` + Windows 分支与双进程用例；头文件已声明不得共享 WAL；独立任务 |
+| 15 | P3 | 启动全量读 WAL 到内存（§8.4） | **不修** | 256 MiB 上限已有；增量恢复/mmap 属优化，当前启动延迟可接受 |
+
+**统计与结论**
+
+- **P1 3/3 已修**（§8.1 #1、§8.2 #5、§8.3 #9），每条都有新增测试 + 独立变异红/还原绿。
+- **P2 1/7 已修**（§8.1 #2，含根因 `m_dirty` 缺失）；其余 6 条逐条给出不修理由。
+- **P3 0/5**：均为文档/优化/设计边界项，逐条给出不修理由。
+- 变异汇总：`p1_join_rollback`（RUN_EXIT 1）、`p1_register_idcheck`（134）、`p2_renew_restore`（1）、`p1_callback_catch`（134，terminate 复现）；四处还原后统一 `touch` 源文件强制重编（变异脚本 `copy2` 保留 mtime 曾导致一次「未重编的假绿」，已纠正），最终 14/14 通过。
+- 改动范围：`src/distributed/{coordinator,election,lease_session}.cpp`、`include/go2cpp/distributed/{election,lease_session,metrics}.hpp`、`tests/distributed/{test_coordinator_snapshot,test_election}.cpp`、本报告；**未触碰 `include/go2cpp/platform/net_types.hpp`**（他人未提交改动）。
+- 未做项：① 未跑 ASan/TSan（时间预算）；② P2 剩余 6 条与 P3 5 条按上表理由保留；③ 未 commit（按任务纪律）。
