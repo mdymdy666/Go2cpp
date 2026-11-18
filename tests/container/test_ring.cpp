@@ -15,6 +15,8 @@
 #include "go2cpp/container/ring.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace container = go2cpp::container;
@@ -302,6 +304,56 @@ void TestUnlinkSubring() {
     IntRing::DeleteRing(ring);
 }
 
+/**
+ * @brief Unlink 的超大 n：`n + 1` 不得有符号溢出，步数按环长取模。
+ * @details 旧实现 `Link(Move(n + 1))` 在 n == INT64_MAX 时先溢出（C++ UB），
+ *          再试图走约 2^63 步。修复后应立刻返回：摘掉 n % Len 个元素，等价于
+ *          `Move((n + 1) % Len)` 的化简结果。
+ */
+void TestUnlinkLargeN() {
+    go2cpp_container_test::Announce(
+        "ring: Unlink(INT64_MAX) overflow boundary");
+
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+
+    // 环长 10，n = INT64_MAX：2^63 % 10 == 8，移动 8 步，摘掉 2..8。
+    IntRing* ring = MakeN(10);
+    IntRing* removed = ring->Unlink(kMax);
+    CONTAINER_REQUIRE(removed != nullptr);
+    Verify(ring, 3, 1 + 9 + 10);
+    Verify(removed, 7, 2 + 3 + 4 + 5 + 6 + 7 + 8);
+    CONTAINER_CHECK(Values(ring) == (std::vector<int>{1, 9, 10}));
+    CONTAINER_CHECK(Values(removed) == (std::vector<int>{2, 3, 4, 5, 6, 7, 8}));
+    IntRing::DeleteRing(removed);
+    IntRing::DeleteRing(ring);
+
+    // 环长 10，n = INT64_MAX - 1：移动 7 步，摘掉 2..7。
+    ring = MakeN(10);
+    removed = ring->Unlink(kMax - 1);
+    CONTAINER_REQUIRE(removed != nullptr);
+    Verify(ring, 4, 1 + 8 + 9 + 10);
+    Verify(removed, 6, 2 + 3 + 4 + 5 + 6 + 7);
+    CONTAINER_CHECK(Values(ring) == (std::vector<int>{1, 8, 9, 10}));
+    CONTAINER_CHECK(Values(removed) == (std::vector<int>{2, 3, 4, 5, 6, 7}));
+    IntRing::DeleteRing(removed);
+    IntRing::DeleteRing(ring);
+
+    // 环长 7，n = INT64_MAX 即 0 (mod 7)：一个元素都不摘，返回旧 Next()。
+    ring = MakeN(7);
+    removed = ring->Unlink(kMax);
+    CONTAINER_REQUIRE(removed != nullptr);
+    Verify(ring, 7, SumN(7));
+    CONTAINER_CHECK(removed == ring->Next());
+    IntRing::DeleteRing(ring);  // removed 与 ring 同环，只能释放一次
+
+    // 单元素环：任何 n 都走 (n+1) % 1 == 0 步，环不变。
+    ring = MakeN(1);
+    removed = ring->Unlink(kMax);
+    CONTAINER_REQUIRE(removed == ring);
+    Verify(ring, 1, 1);
+    IntRing::DeleteRing(ring);
+}
+
 void TestSingleNodeDestructor() {
     go2cpp_container_test::Announce("ring: deleting one node unlinks it");
 
@@ -361,6 +413,7 @@ void RunRingTests() {
     TestLinkUnlink();
     TestDoOrder();
     TestUnlinkSubring();
+    TestUnlinkLargeN();
     TestSingleNodeDestructor();
     TestDeleteRingNull();
     TestConstAccessors();

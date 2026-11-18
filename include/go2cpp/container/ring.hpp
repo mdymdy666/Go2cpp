@@ -230,14 +230,22 @@ class Ring {
     /**
      * @brief 从 `this->Next()` 开始摘掉 n 个元素（对应 Go `Unlink`）。
      * @return 被摘下的元素组成的环；没有元素被摘下时返回 `nullptr`。
-     * @details 实现与 Go 相同：`n <= 0` 返回 nil，否则 `Link(Move(n + 1))`。
-     *          `n` 超过环长时按 `n % Len` 处理。
+     * @details 语义与 Go 相同：`n <= 0` 返回 nil，否则等价于 `Link(Move(n + 1))`；
+     *          实现先计算 `(n + 1) % Len` 再按该偏移移动，避免 `n == INT64_MAX`
+     *          时 `n + 1` 有符号溢出（C++ UB）与约 2^63 步的移动。
      */
     Ring* Unlink(std::int64_t n) noexcept {
         if (n <= 0) {
             return nullptr;
         }
-        return Link(Move(n + 1));
+        // Go 版为 r.Link(r.Move(n + 1))，但 n == INT64_MAX 时 n + 1 会
+        // 有符号溢出（C++ 中是 UB），且 Move 随后要尝试走约 2^63 步。
+        // 环上移动只取决于步数对环长取模，因此先用无符号算术求
+        // (n + 1) % Len，再按该偏移移动；对正常 n 语义完全一致。
+        const std::size_t len = Len();
+        const std::uint64_t steps = static_cast<std::uint64_t>(n) + 1u;
+        const std::size_t offset = static_cast<std::size_t>(steps % len);
+        return Link(Move(static_cast<std::int64_t>(offset)));
     }
 
     /**

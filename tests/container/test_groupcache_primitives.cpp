@@ -23,6 +23,8 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -301,6 +303,66 @@ void TestSingleflightForget() {
 // consistent hash
 // ---------------------------------------------------------------------------
 
+/**
+ * @brief Map 的拷贝/移动语义：拷贝被删除，Clone 与移动后仍可用。
+ * @details P1（默认拷贝后 `Get` 读悬垂内存，报告定位 `consistent_hash.hpp:140`）
+ *          的回归测试：编译期确认拷贝构造/赋值被删除，运行期确认 `Clone()` 的
+ *          副本在源析构后仍可安全查询、移动后的目标对象完全可用。
+ */
+void TestConsistentHashCopyMoveSemantics() {
+    static_assert(!std::is_copy_constructible_v<Map>,
+                  "Map 拷贝构造必须被删除（默认拷贝会让 Get 悬垂）");
+    static_assert(!std::is_copy_assignable_v<Map>, "Map 拷贝赋值必须被删除");
+    static_assert(std::is_move_constructible_v<Map>, "Map 必须可移动构造");
+    static_assert(std::is_move_assignable_v<Map>, "Map 必须可移动赋值");
+    static_assert(std::is_nothrow_move_constructible_v<Map>,
+                  "移动构造不应抛异常");
+    static_assert(std::is_nothrow_move_assignable_v<Map>, "移动赋值不应抛异常");
+
+    // Clone 的副本在源析构后仍可查询（旧默认拷贝在这里是 heap-use-after-free）。
+    std::string expected;
+    Map clone = [&expected]() {
+        Map source(10);
+        source.Add({"alpha", "beta", "gamma"});
+        expected = source.Get("user:42");
+        return source.Clone();
+    }();
+    GC_REQUIRE(!expected.empty());
+    GC_CHECK(clone.Size() == 30);
+    GC_CHECK(clone.Get("user:42") == expected);
+
+    // 副本与源相互独立：给第二份副本加节点，不影响第一份。
+    Map second = clone.Clone();
+    second.Add({"delta"});
+    GC_CHECK(second.Size() == 40);
+    GC_CHECK(clone.Size() == 30);
+    GC_CHECK(clone.Get("user:42") == expected);
+    GC_CHECK(second.Get("user:42") == expected);
+
+    // 移动构造：目标接管内容；被移动对象可重新赋值并继续使用。
+    Map moved(std::move(clone));
+    GC_CHECK(moved.Size() == 30);
+    GC_CHECK(moved.Get("user:42") == expected);
+    clone = Map(2);
+    GC_CHECK(clone.Size() == 0);
+    GC_CHECK(clone.Get("anything").empty());
+
+    // 移动赋值：覆盖目标原有环，目标随后可正常查询。
+    Map target(3);
+    target.Add({"z"});
+    target = std::move(moved);
+    GC_CHECK(target.Size() == 30);
+    GC_CHECK(target.Get("user:42") == expected);
+
+    // 空环的 Clone / 移动。
+    Map empty;
+    Map empty_clone = empty.Clone();
+    GC_CHECK(empty_clone.Size() == 0);
+    GC_CHECK(empty_clone.Get("anything").empty());
+    Map empty_moved(std::move(empty_clone));
+    GC_CHECK(empty_moved.Size() == 0);
+}
+
 void TestConsistentHashBasics() {
     Map empty;
     GC_CHECK(empty.Size() == 0);
@@ -484,6 +546,7 @@ int main() {
     TestSingleflightException();
     TestSingleflightForget();
     TestConsistentHashBasics();
+    TestConsistentHashCopyMoveSemantics();
     TestConsistentHashDistribution();
     TestConsistentHashMigration();
     BenchmarkSingleflight();

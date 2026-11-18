@@ -63,6 +63,16 @@ namespace container {
  * @details `Map` 构造后即可并发调用 `Get`；`Add` 会改写环，必须与 `Get`
  *          串行（groupcache 只在初始化/成员变更时 `Add`，变更后用新 `Map`
  *          整体替换）。本实现不额外加锁，避免给热路径 `Get` 增加原子操作。
+ *
+ * ## 拷贝与移动
+ *
+ * `m_ring` 里的虚拟节点保存指向 `m_nodes` 元素（`std::string`）的裸指针，
+ * 默认拷贝会把指针原样复制、仍指向源对象的节点，源对象析构后副本的 `Get`
+ * 读悬垂内存（ASan 实证的 P1）。因此**本类禁止拷贝**：
+ * - 需要独立副本时调用 `Clone()`，它复制节点名并把环指针重绑到副本自己的
+ *   `m_nodes`，副本生命周期与源完全独立；
+ * - 移动构造/移动赋值转移节点所有权并重绑环指针，移动后目标对象完全可用；
+ *   被移动对象只保证可析构、可重新赋值（其环为空）。
  */
 class Map {
  public:
@@ -82,6 +92,57 @@ class Map {
                 return hash::Crc32::ChecksumIEEE(hash::AsBytes(data));
             };
         }
+    }
+
+    // ---- 拷贝控制：禁用拷贝，需要副本时用 Clone() ----
+
+    Map(const Map&) = delete;
+    Map& operator=(const Map&) = delete;
+
+    /**
+     * @brief 移动构造：接管 `other` 的节点与环，并重绑环指针。
+     * @note 移动后 `other` 为空环，只保证可析构、可重新赋值。
+     */
+    Map(Map&& other) noexcept
+        : m_replicas(other.m_replicas),
+          m_hash(std::move(other.m_hash)),
+          m_nodes(std::move(other.m_nodes)),
+          m_ring(std::move(other.m_ring)) {
+        RebindRingNodes();
+        other.m_replicas = 0;
+    }
+
+    /** @brief 移动赋值：语义同移动构造；自赋值安全。 */
+    Map& operator=(Map&& other) noexcept {
+        if (this != &other) {
+            m_replicas = other.m_replicas;
+            m_hash = std::move(other.m_hash);
+            m_nodes = std::move(other.m_nodes);
+            m_ring = std::move(other.m_ring);
+            RebindRingNodes();
+            other.m_replicas = 0;
+        }
+        return *this;
+    }
+
+    /**
+     * @brief 返回与 `*this` 等价的独立副本（拷贝的显式替代）。
+     * @details 复制真实节点名与环上哈希，并把每个虚拟节点的指针重绑到副本
+     *          自己的 `m_nodes` 元素；副本生命周期与源完全独立，不会复现
+     *          「默认拷贝后 Get 悬垂」的 P1。
+     * @throws std::bad_alloc 内存不足；副本是局部对象，异常时自动析构。
+     */
+    Map Clone() const {
+        Map copy(m_replicas, m_hash);
+        copy.m_nodes = m_nodes;
+        copy.m_ring.reserve(m_ring.size());
+        for (const VirtualNode& node : m_ring) {
+            const auto it = copy.m_nodes.find(*node.node);
+            if (it != copy.m_nodes.end()) {
+                copy.m_ring.push_back(VirtualNode{node.hash, &*it});
+            }
+        }
+        return copy;
     }
 
     /**
@@ -149,6 +210,21 @@ class Map {
         std::uint32_t hash;   ///< 虚拟节点哈希
         const std::string* node;  ///< 所属真实节点名
     };
+
+    /**
+     * @brief 把环上每个虚拟节点的指针重绑到 `m_nodes` 的元素上。
+     * @note 仅由移动构造/移动赋值调用。标准保证关联容器移动后元素地址不变，
+     *       因此 `*node.node` 仍可读；重绑显式表达「环指针属于本对象」这一
+     *       不变量，不依赖具体实现的分配器行为。
+     */
+    void RebindRingNodes() noexcept {
+        for (VirtualNode& node : m_ring) {
+            const auto it = m_nodes.find(*node.node);
+            if (it != m_nodes.end()) {
+                node.node = &*it;
+            }
+        }
+    }
 
     std::size_t m_replicas;  ///< 每个真实节点的虚拟节点数
     Hash m_hash;             ///< 哈希函数（默认 CRC32）
