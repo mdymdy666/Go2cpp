@@ -926,6 +926,33 @@ class WrappedError final : public Error {
     /// @brief 返回展开后的全部下层错误。
     std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const override;
 
+    /**
+     * @brief 追加一个内层错误（挂到链尾，保持单链展平语义）。
+     * @param cause 要追加的错误；空指针返回 false 且不改变链。
+     * @return 追加成功 true；链深超过 kMaxErrorDepth 返回 false（不改变链）。
+     * @note 链尾若是普通错误，先包一层空消息的 WrappedError 再挂；空消息在
+     *       Message() 展平中被跳过，不影响用户文本。
+     */
+    bool AddError(ErrorPtr cause) {
+        if (!cause) {
+            return false;
+        }
+        ErrorPtr* slot = &m_cause;
+        for (std::size_t depth = 0; depth < kMaxErrorDepth; ++depth) {
+            if (!*slot) {
+                *slot = std::move(cause);
+                return true;
+            }
+            auto* wrapped = dynamic_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+            if (wrapped == nullptr) {
+                *slot = std::make_shared<WrappedError>(std::string(), std::move(*slot));
+                wrapped = static_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+            }
+            slot = &wrapped->m_cause;
+        }
+        return false;
+    }
+
  private:
     std::string m_message; ///< 当前层描述。
     ErrorPtr m_cause;      ///< 被包装的直接原因。

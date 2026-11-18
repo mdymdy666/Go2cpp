@@ -232,3 +232,8 @@ if (GO2CPP_ERROR_P1_SANITIZE AND NOT MSVC)
         -fsanitize=address,undefined -fno-omit-frame-pointer -g)
     target_link_options(error_p1_regression_test PRIVATE -fsanitize=address,undefined)
 endif()
+
+add_executable(wrapped_add_error_test test_wrapped_add_error.cpp)
+target_include_directories(wrapped_add_error_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(wrapped_add_error_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+add_test(NAME wrapped_add_error_test COMMAND wrapped_add_error_test)
