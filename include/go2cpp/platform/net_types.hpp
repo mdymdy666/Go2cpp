@@ -891,7 +891,7 @@ inline int GetSockOpt(SocketHandle fd, int level, int name, void* value,
 // 守卫宏与 MinGW-w64 的 `<sys/types.h>` 一致（它 typedef 后置 `_PID_T_DEFINED`），
 // 因此 MinGW 下本段自动让位，不会重复 typedef；MSVC 的 `<sys/types.h>` 不提供
 // `pid_t`，本段生效。
-#if defined(_WIN32) && !defined(_PID_T_DEFINED)
+#if defined(_WIN32) && !defined(__MINGW32__) && !defined(_PID_T_DEFINED)
 #define _PID_T_DEFINED
 using pid_t = int;
 #endif
