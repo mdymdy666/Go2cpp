@@ -65,7 +65,15 @@ inline std::uint32_t LoadBE32(const std::uint8_t* p) noexcept {
  * 无状态只读；`__builtin_cpu_supports` 读编译器启动时填好的 CPUID 缓存。
  */
 inline bool Sha1HasShani() noexcept {
+#if defined(_MSC_VER)
+    // MSVC 无 __builtin_cpu_supports：保守走标量路径（正确性不变）。
+    return false;
+#elif defined(__MINGW32__)
+    // MinGW 的 GCC 不接受 "sha" 特性字符串；保守走标量路径。
+    return false;
+#else
     return __builtin_cpu_supports("sha") != 0;
+#endif
 }
 
 // 一组 4 轮：E 侧输入 → ABCD 侧 4 轮 → 消息调度（msg1/msg2/xor 三者轮转）。
