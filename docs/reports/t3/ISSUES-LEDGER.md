@@ -79,3 +79,25 @@
 2. **第 2 优先**：C5/C7/C8/C9（relay 剩余）+ C6（media 示例链接）；
 3. **第 3 优先**：B1/B2（补 network/config 基准）+ json 数组快路径（先写四类错误路径单测）；
 4. **架构债**（C12/C14/C15/C16/C17）：单独立项，不在本轮范围。
+
+## 四、新模块新增项（第 44-52 轮，2026-11-18）
+
+| # | 模块 | 问题 | 位置 | 状态 |
+|---|---|---|---|---|
+| C23 | **encoding** | **P1：CsvReader 自定义分隔符完全失效**（硬编码 ','；实测 `CsvReader("a;b\n", ';')` 返回 1 字段） | `src/encoding/csv.cpp:283/251/303` | ❌ 需修 |
+| C24 | **error** | P0/需修：`code.hpp:216` 有符号溢出 UB | `code.hpp:216` | ❌ 需修 |
+| C25 | error | P1：`error.hpp:771` 静态析构顺序 UAF | `error.hpp:771` | ❌ 需修 |
+| C26 | error | P1：`error.hpp:952` 深 Join 递归爆栈（10 万层展平 7.88ms 不崩，但更深会爆） | `error.hpp:952` | ⚠️ 记录 |
+| C27 | **container** | P1：Map 默认拷贝后 Get 悬垂（ASan 实证） | `consistent_hash.hpp:140` | ❌ 需修 |
+| C28 | **rd_net** | P1×2（已在 §一 C7/C8 之外新增）：AttachProtocol 顺序静默失效、回调内 Attach 的 Slot& UAF | `protocol.hpp:263`、`event_loop.cpp:550/581` | ❌ 需修 |
+| C29 | **path** | P2：EvalSymlinks 相对输入经绝对符号链接跳转后 vol_len 未重置 → **路径逃出根**（实测返回 ".."） | `src/path/filepath.cpp:372-377/468-471` | ❌ 需修（1 行 + 回归） |
+| C30 | **platform** | P1×2：Windows `size_t→int` 截断 | `net_types.hpp:733/742` | ❌ 需修 |
+| C31 | **os** | P2×2：shm RequiredBytes 契约不一致、覆盖模式 read_pos 可越过 write_pos | `shm.cpp:436-456/519-530` | ❌ 需修 |
+| C32 | **bufio** | P1×2：Scanner 静默截断底层谎报 count、Err() 残留 EOF；吞错/超长行不可恢复 | `scanner.hpp:387/260` | ❌ 需修 |
+| C33 | **tools** | P1：bytes.hpp:467 Seek 越界 + :330 Read 的 size_t 下溢 → memcpy 越界读 | `bytes.hpp:467/330` | ❌ 需修 |
+| C34 | **compress** | P2×2（stored LEN 依赖调用方、uint32 偏移 >4GiB 回绕）；P3×2 | 报告 §1 | ⚠️ 记录 |
+| C35 | **hash** | P2×2（Sum 仅 assert 越界写、Crc32 可绑临时表悬垂） | 报告 §6 | ⚠️ 记录 |
+| C36 | **math** | P2/P3×7（Max/Min 7.5ns vs fmax 2.2ns、26 函数 out-of-line 1.4×、span 无断言等） | 报告 §1 | ⚠️ 记录 |
+
+**统计更新**：31 模块共发现正确性/安全问题 **36 条**（P0/需修 6 + P1 11 + P2 12 + P3 7）；
+性能问题 10 项（明确差距 5 + 无基准 5）。
