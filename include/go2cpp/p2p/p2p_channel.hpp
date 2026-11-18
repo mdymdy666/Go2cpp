@@ -128,6 +128,10 @@ struct P2PStats {
     std::uint64_t ice_pair_switches = 0;
     /// 角色冲突次数（收到同角色检查请求并回 487，RFC 8445 §7.3.1.1）。
     std::uint64_t role_conflicts = 0;
+    /// 候选对注册被拒次数（重复/超过 `max_pairs` 上限）：这些路径不参与选路。
+    std::uint64_t pairs_dropped = 0;
+    /// 当前保留的已退役传输数（热切换代数回收）；上界固定为 2，不随切换次数增长。
+    std::uint64_t retired_transports = 0;
 };
 
 struct P2PConfig {
@@ -335,7 +339,13 @@ public:
     /// 当前生效的 64 位 tie-breaker（配置为 0 时是构造期随机值）。
     std::uint64_t tie_breaker() const;
 
-    /// 关闭通道（释放中继 allocation）；可重复调用。
+    /**
+     * @brief 关闭通道：释放中继 allocation，并关闭底层 UDP socket（归还 fd
+     *        与本地端口）。
+     * @details 可重复调用。关闭后 `LocalEndpoint()` 返回无效端点、`Send()`
+     *          一律失败。为防并发 UAF，transport 对象保留在内部退役容器
+     *          （最多 2 代），但 fd 在 `Close()` 返回前已关闭。
+     */
     void Close();
 
 private:

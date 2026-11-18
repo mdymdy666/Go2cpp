@@ -848,6 +848,9 @@ public:
         out.ice_pair_switches =
             m_stats.ice_pair_switches.load(std::memory_order_relaxed);
         out.role_conflicts = m_stats.role_conflicts.load(std::memory_order_relaxed);
+        out.pairs_dropped = m_stats.pairs_dropped.load(std::memory_order_relaxed);
+        out.retired_transports =
+            m_retired_transport_count.load(std::memory_order_relaxed);
         return out;
     }
 
@@ -898,12 +901,20 @@ public:
         PublishState(P2PState::kClosed, Endpoint());
         // 停掉中继续租调度：Close 之后不再碰控制面（allocation 交给 Release）。
         m_relay_refresh_due_ns.store(0, std::memory_order_relaxed);
-        RelayClient* relay = m_relay.load(std::memory_order_acquire);
+        // 先摘掉中继裸指针：它指向当前 transport，Close 之后 Send 若还看到它
+        // 就会对着已关闭的 fd 发送。
+        m_relay.store(nullptr, std::memory_order_release);
+        RelayClient* relay = m_relay_owner.get();
         if (relay != nullptr) {
             // 不销毁 relay 对象：Close 可能与 Send/Recv 并发，销毁会让在途
             // 调用访问已释放内存。对象保留到 Impl 析构，Release 只放弃 allocation。
             relay->Release();
         }
+        // 关闭并退役底层 UDP socket：Close 的语义是释放资源，fd 与本地端口
+        // 必须在这里归还，不能拖到 Impl 析构（固定端口反复
+        // 构造-Close-再构造会 EADDRINUSE）。并发 Send/Recv 可能已在调用栈里
+        // 持有裸指针，对象移入退役容器继续存活（Stop 只关 fd），不会 UAF。
+        RetireCurrentTransport();
     }
 
     /**
@@ -1013,6 +1024,7 @@ public:
                     if (m_relay_owner != nullptr) {
                         m_retired_relays.push_back(std::move(m_relay_owner));
                     }
+                    TrimRetired();
                     RestoreTransportBinding(old_local);
                     SetError("本地 socket 重建失败: 新绑定 " + target.ToString() +
                              " 无法到达对端 " + current_peer.ToString() +
@@ -1021,11 +1033,13 @@ public:
                 }
             }
         }
-        // step5: 中继客户端指向旧传输，摘掉裸指针并退役对象（不销毁）。
+        // step5: 中继客户端指向旧传输，摘掉裸指针并退役对象（不销毁）；
+        // 退役数超过上限时回收最旧一代（关闭其 fd）。
         m_relay.store(nullptr, std::memory_order_release);
         if (m_relay_owner != nullptr) {
             m_retired_relays.push_back(std::move(m_relay_owner));
         }
+        TrimRetired();
         // step6: 重采集本地候选；保持 kConnected，不发布 Gather 中间态。
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -1075,9 +1089,29 @@ private:
         m_transport = std::move(transport);
     }
 
+    /// @brief 退役容器最多保留的代数（含刚退役的那一代）。
+    /// @details 刚退役的 transport 可能被并发 Send/Recv 在栈上持有，必须留着；
+    ///          更早的已经历完整一代 Rebind（该 API 禁止与 Send/Recv 并发），
+    ///          可以安全释放。上限固定为 2：既是并发安全余量，也保证
+    ///          「WiFi 与 4G 反复切换」不会线性泄漏 fd。
+    static constexpr std::size_t kMaxRetiredGenerations = 2;
+
+    /// @brief 回收超过代数上限的退役对象（关闭其 fd / 析构 relay）。
+    void TrimRetired() noexcept {
+        while (m_retired_transports.size() > kMaxRetiredGenerations) {
+            m_retired_transports.erase(m_retired_transports.begin());
+        }
+        while (m_retired_relays.size() > kMaxRetiredGenerations) {
+            m_retired_relays.erase(m_retired_relays.begin());
+        }
+        m_retired_transport_count.store(m_retired_transports.size(),
+                                        std::memory_order_relaxed);
+    }
+
     /// @brief 退役当前传输：先切断热路径指针，再真正关闭旧 socket。
-    /// @details 对象移入 `m_retired_transports` 直到 Impl 析构——并发收发的线程
-    ///          可能已在调用栈里持有裸指针，提前释放就是 UAF。
+    /// @details 对象移入 `m_retired_transports`；超过 `kMaxRetiredGenerations`
+    ///          的最旧一代立即释放（回收 fd）。最近一代必须保留：并发收发的
+    ///          线程可能已在调用栈里持有裸指针，提前释放就是 UAF。
     void RetireCurrentTransport() {
         DatagramTransport* raw = m_transport_raw.exchange(nullptr, std::memory_order_acq_rel);
         if (auto* udp = dynamic_cast<UdpTransport*>(raw)) {
@@ -1087,6 +1121,7 @@ private:
             m_retired_transports.push_back(std::move(m_transport));
         }
         m_transport = nullptr;
+        TrimRetired();
     }
 
     /// @brief 回滚：重建失败时把旧端点重新绑上，避免把「换失败」变成「连接断」。
@@ -1211,8 +1246,9 @@ private:
      * - 调用约束：只在 Connect 线程调用；与 GatherCandidates 不并发。
      * - 原子性：`m_ice_active` 是 release store，读侧 relaxed 即可（只需要
      *   「看到 true 时候选对已经注册完」这一个方向）。
-     * - 失败语义：`AddPair` 失败（重复/超上限）被忽略；注册数为 0 时
-     *   `m_ice_has_pairs` 保持 false，角色/提名按「无候选对」处理。
+     * - 失败语义：`AddPair` 失败（重复/超上限）逐条计入
+     *   `P2PStats::pairs_dropped` 并写 `LastError()`（注册数为 0 时
+     *   `m_ice_has_pairs` 保持 false，角色/提名按「无候选对」处理）。
      */
     void RegisterCandidatePairs(const std::vector<Endpoint>& direct_targets,
                                 const std::vector<Candidate>& remote) {
@@ -1236,6 +1272,7 @@ private:
         // 切换会选中 remote 相同、仅 local 不同的那条——`peer` 根本没变，
         // 表现为「代数涨了但地址没变」的假切换。这里每个远端只保留本地
         // 优先级最高的那条，与「候选对 = 一条实际路径」的语义对齐。
+        std::uint64_t dropped = 0;
         for (const Endpoint& target : direct_targets) {
             const Candidate* best_local = nullptr;
             for (const Candidate& local : locals) {
@@ -1252,8 +1289,15 @@ private:
             const std::uint32_t remote_priority = RemotePriorityOf(remote, target);
             // 四参重载按当前角色计算 G/D；旧接口主观假设本端永远是 G，controlled
             // 端会把 checklist 排成相反顺序（双方对同一路径选出不同优先级）。
-            (void)m_ice.AddPair(best_local->endpoint, target, best_local->priority,
-                                remote_priority);
+            if (!m_ice.AddPair(best_local->endpoint, target, best_local->priority,
+                               remote_priority)) {
+                ++dropped;
+            }
+        }
+        if (dropped > 0) {
+            m_stats.pairs_dropped.fetch_add(dropped, std::memory_order_relaxed);
+            SetError("候选对注册被拒 " + std::to_string(dropped) +
+                     " 条（重复或超过 max_pairs 上限），这些路径不参与选路");
         }
         // step4: 单对只参与角色/提名（不发周期探测、不切换）；>=2 对且热切换
         // 打开时才让探测/切换进入收发路径。
@@ -2106,10 +2150,12 @@ private:
     ///          带引用计数的原子操作，在 ~1μs 的收发包上会被观察到；裸指针的
     ///          release/acquire 在 x86 上就是一次普通 load/store。
     std::atomic<DatagramTransport*> m_transport_raw{nullptr};
-    /// 已退役的传输：`RebindLocalSocket` 换下来的旧 socket 保留到析构。
-    /// @details 与 `Close()` 对 RelayClient 的处理同因：并发收发线程可能已在调用栈里
-    ///          持有裸指针，提前释放就是 UAF；多留一个 fd 对象的代价可以忽略。
+    /// 已退役的传输：只保留最近 `kMaxRetiredGenerations` 代（见 `TrimRetired`）。
+    /// @details 最近一代可能被并发收发线程在栈上持有裸指针，必须保留；更早的
+    ///          代在下一次退役时立即释放，避免频繁换网卡线性泄漏 fd。
     std::vector<std::shared_ptr<DatagramTransport>> m_retired_transports;
+    /// `m_retired_transports` 的当前大小（供 `Stats()` 无锁读）。
+    std::atomic<std::size_t> m_retired_transport_count{0};
     /// 已退役的中继客户端：它持有旧 transport 的裸指针，重建后不能继续用。
     std::vector<std::unique_ptr<RelayClient>> m_retired_relays;
     /// 保护 error / 候选集合 / 快照历史；收发热路径不再使用它。
@@ -2142,6 +2188,8 @@ private:
         std::atomic<std::uint64_t> ice_probes_sent{0};
         std::atomic<std::uint64_t> ice_pair_switches{0};
         std::atomic<std::uint64_t> role_conflicts{0};
+        /// 候选对注册被拒（重复/超过 `max_pairs`）累计数。
+        std::atomic<std::uint64_t> pairs_dropped{0};
         /// 中继续租计数：只由 Recv 线程在 lifetime/3 的节奏上写，不属热路径。
         std::atomic<std::uint64_t> relay_refresh_sent{0};
         std::atomic<std::uint64_t> relay_refresh_failed{0};

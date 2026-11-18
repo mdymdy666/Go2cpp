@@ -379,7 +379,7 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 
 ## 9. 代码正确性缺陷清单（补审：STUN/TURN 解析、ICE 状态机、pimpl 生命周期、UDP 换绑）
 
-> **补审基线**：`feat/isolated` @ `cca9cea`（上一版报告为 `d23a921`）。`src/p2p/**`、`include/go2cpp/p2p/**` 只读，**只记录不修**；下列行号均为当前 `nl -ba` 结果。
+> **补审基线**：`feat/isolated` @ `cca9cea`（上一版报告为 `d23a921`）；**大任务 4 收尾基线** `feat/isolated` @ `c1d56d2`。下列行号均为 `cca9cea` 的 `nl -ba` 结果，修复行号以收尾提交为准。**收尾轮已修 D2/D3/D7**（见 §9.3），其余条目保留待办并给出不修理由。
 > **静态分析**：`cppcheck --enable=warning,style,performance,portability --std=c++17 --inline-suppr -I include -I src/p2p src/p2p/*.cpp` → **0 error / 0 warning**，仅 1 条 style（`src/p2p/turn_server.cpp:145` `entry` 可声明为 const 引用）与 1 条「多 #ifdef 配置只检查 12 组」提示。静态分析未发现未初始化读、越界或资源泄漏。
 
 ### 9.1 缺陷清单（按 P 级、区域排序）
@@ -400,7 +400,7 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 
 ### 9.2 判定与不修理由
 
-- **无 P0/P1**；P2 共 **4 项**（D1–D4），P3 共 **7 项**（D5–D11）。均在只读的 `src/p2p/**`，本轮只记录不修。
+- **无 P0/P1**；P2 共 **4 项**（D1–D4），P3 共 **7 项**（D5–D11）。**大任务 4 收尾（`c1d56d2`）已修 D2/D3/D7**；其余条目的处置结论与理由见 §9.3。
 - **设计取舍，不计缺陷**：
   1. `RebindLocalSocket` 只允许 `kConnected`、拒绝 `kRelayed`（`src/p2p/p2p_channel.cpp:946-953`）——中继态换 socket 会让 allocation 失去意义，属 API 语义约束；
   2. `Close()` 不销毁 `RelayClient`（`:901-906`）——与 `Send/Recv` 并发时销毁是 UAF，保留到析构是有意为之（与 D2 的 fd 保留是同一权衡的两面）；
@@ -408,6 +408,30 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 - **建议优先级**：D1（探测越权）→ D4（假 connected）→ D2/D3（fd 生命周期）→ D7/D9/D10（静默丢弃/校验缺口）。
 
 ---
+
+### 9.3 处置结论表（大任务 4 收尾，任务编号 §9.1）
+
+> **基线**：`feat/isolated` @ `c1d56d2`。**build**：`.build-t4-p2pp23`
+> （Release，`-DGO2CPP_BUILD_TESTS=ON`）。**验收**：`ctest --test-dir .build-t4-p2pp23 -R p2p`。
+> **验证数字**：`p2p_test_ice_switchover` 3937 checks / 0 failures（修复后，含新增 2 例）；
+> `p2p_test_p2p` 112 checks / 0 failures（含新增 1 例）；D2/D3/D7 三处均完成
+> 「变异红 → 还原绿」。
+>
+> 说明：本节即任务要求的「§9.1 处置结论表」；§9.1/§9.2 已被缺陷清单与判定占用，故顺延编号为 9.3。
+
+| # | P | 处置 | 修复/证据 | 变异 |
+|---|---|---|---|---|
+| D1 | P2 | **不修**（下一轮专项） | 探测越权同时牵动 `DueProbeTargets`/`OnCheckSent`/pacing 三处语义，并与 D8 的 Failed 重试共用调度面；单改一处会让 checklist 顺序推进与 `max_in_progress` 再次不一致，需连同 §10 的 checklist 测试矩阵一起设计。本轮 45 分钟预算优先 D2/D3/D7。 | — |
+| D2 | P2 | **已修** | `Close()` 增加 `RetireCurrentTransport()`：立即 `Stop()` 当前 UDP socket（fd 与本地端口归还），对象留在退役容器防并发 UAF；`Close()` 后 `LocalEndpoint()` 返回无效端点。头文件 `Close()` 文档已同步。<br>测试：`tests/p2p/test_ice_switchover.cpp:1023` `TestCloseReleasesSocket`（关闭后用 `reuse_address=false` 独占重绑原端点）。 | 注释掉 `Close()` 内的 `RetireCurrentTransport()` → 红：`failures=2`（端点仍有效 + `bind 0.0.0.0:41528 失败: Address already in use`）；还原 → `failures=0`。 |
+| D3 | P2 | **已修** | 新增 `kMaxRetiredGenerations = 2` 与 `TrimRetired()`：退役 transport / relay 只保留最近 2 代，更早的立即释放（关闭 fd）；`P2PStats::retired_transports` 暴露当前代数（`include/go2cpp/p2p/p2p_channel.hpp:132-134`）。<br>测试：`tests/p2p/test_ice_switchover.cpp:1062` `TestRetiredTransportsBounded`（连续 4 次 `RebindLocalSocket` 后每轮 ≤ 2）。 | 上限由 2 改为 64 → 红：`failures=2`（`退役传输超过上限: 3/4`）；还原 → `failures=0`。 |
+| D4 | P2 | **不修**（记录待办） | 回滚失败仍报 connected：需在 `RestoreTransportBinding` 失败时 `PublishState(kFailed)` 并区分「原始换绑失败 / 回滚失败」两条错误文本，还要新增「旧端点被抢占」双分支测试（现有 `TestRebindFailureKeepsOldPath` 只覆盖回滚成功路径）。本轮预算用于 D2/D3/D7，按 §9.2 建议优先级留到下一轮（D4 为第二优先）。 | — |
+| D5 | P3 | **不修** | 需要新增「keepalive + ACK 往返」才能判定回程可达，属协议路径改造；当前 API 文档已明示只验证发送路径，上层有业务 ACK 兜底。收益小于改动面。 | — |
+| D6 | P3 | **不修** | `CurrentSnapshot()` 返回 `const ConnectionSnapshot&`，裁剪历史必须先把读路径改成 `shared_ptr` + 读者计数（或返回值语义），否则 UAF；属 API 语义改造，非本轮小修。 | — |
+| D7 | P3 | **已修** | `RegisterCandidatePairs` 检查 `AddPair` 返回值：失败逐条累加 `P2PStats::pairs_dropped` 并写 `LastError()`（不再静默丢弃）。<br>测试：`tests/p2p/test_p2p.cpp:707` `TestAddPairOverflowReported`（1 本地候选 × 33 远端候选，`max_pairs=32`）。 | 恢复 `(void)m_ice.AddPair(...)` → 红：`failures=1`（`pairs_dropped == 0`）；还原 → `failures=0`（`pairs_dropped=1`）。 |
+| D8 | P3 | **不修** | 与 D1 同一调度面：Failed 对的降频重试必须和 checklist 的 Frozen/Waiting 顺序、pacing 一起改，单独加 `failed_probe_backoff` 会与 D1 修复重复/冲突；归入 D1 专项。 | — |
+| D9 | P3 | **不修** | STUN 类型最高 2 位校验要同步改 3 个解析入口（`ValidateStunWireHeader`、`ParseStunMessage`、`ParseStunMessageView`），否则三条路径行为不一致；还需补畸形消息用例。属解析层加固，优先级低于连接生命周期问题。 | — |
+| D10 | P3 | **不修** | `relay_protocol` 是模块内部简化协议（非 RFC 对外协议），未知 type 只影响错误统计/是否回包，不影响内存安全；修复需改公共解析函数并同步既有编解码测试，优先级低。 | — |
+| D11 | P3 | **不修**（不可触发，附计算） | STUN 消息上限 `kStunMaxMessageSize=65535`，减去 20 B 头、4 B DATA 属性头、12 B XOR-PEER-ADDRESS（IPv4）⇒ DATA ≤ **65499 B** < **65507 B**（IPv4 UDP 载荷上限）；IPv6 下 XOR-PEER-ADDRESS 24 B，上限更低。因此 `HandleSend` 的 `EMSGSIZE` 分支在当前协议上限下不可达，加截断/拒绝逻辑无法用真实报文触发（无红绿变异可做）；若未来放宽 STUN 上限再补校验。 | — |
 
 ## 10. public API 100% 覆盖矩阵（补审）
 

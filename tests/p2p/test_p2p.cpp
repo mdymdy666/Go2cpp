@@ -690,6 +690,56 @@ void TestPortZeroAndOversizedFrame() {
     pair.Close();
 }
 
+
+/**
+ * @brief 场景 12：超过 `max_pairs` 的候选对必须可观测，不能被静默丢弃。
+ *
+ * ## 步骤
+ * step1. 单通道采集本地候选（至少 1 条），关闭中继与信令；
+ * step2. 塞入 33 个远端 host 候选——`IcePairController` 默认 `max_pairs=32`，
+ *        按「每个远端一条」注册必有至少 1 条被拒；
+ * step3. `Connect()` 超时失败后检查 `P2PStats::pairs_dropped >= 1`。
+ *
+ * ## 定位
+ * 修复前调用点 `(void)m_ice.AddPair(...)` 吞掉返回值：远端候选过多时多余
+ * 路径不参与选路，上层却没有任何统计/错误可查（D7）。
+ */
+void TestAddPairOverflowReported() {
+    P2PConfig config;
+    config.bind_endpoint = Endpoint::Loopback(0);
+    config.gather_host_candidates = true;
+    config.enable_relay = false;
+    config.connect_timeout = 150ms;
+    config.check_interval = 20ms;
+    P2PChannel channel(config);
+    const std::vector<Candidate> locals = channel.GatherCandidates();
+    if (locals.empty()) {
+        p2p_test::Skip("没有本地候选，无法注册候选对");
+        return;
+    }
+    for (int index = 0; index < 33; ++index) {
+        Candidate remote;
+        remote.type = CandidateType::kHost;
+        const auto endpoint =
+            Endpoint::Parse("127.0.0.1:" + std::to_string(40000 + index));
+        if (!endpoint.has_value()) {
+            p2p_test::Skip("无法构造远端候选端点");
+            return;
+        }
+        remote.endpoint = *endpoint;
+        remote.base = remote.endpoint;
+        go2cpp::p2p::FinalizeCandidate(&remote);
+        channel.AddRemoteCandidate(remote);
+    }
+    (void)channel.Connect(150ms);
+    const auto stats = channel.Stats();
+    P2P_CHECK_MSG(stats.pairs_dropped >= 1,
+                  "超过 max_pairs 的候选对被静默丢弃（pairs_dropped == 0）");
+    std::printf("[INFO] 33 个远端候选 -> pairs_dropped=%llu\n",
+                static_cast<unsigned long long>(stats.pairs_dropped));
+    channel.Close();
+}
+
 int main() {
     std::printf("=== P2P 通道测试 ===\n");
     TestCandidateOrdering();
@@ -705,5 +755,6 @@ int main() {
     TestThroughput();
     TestEndpointIPv6Scope();
     TestPortZeroAndOversizedFrame();
+    TestAddPairOverflowReported();
     return p2p_test::Summary("test_p2p");
 }

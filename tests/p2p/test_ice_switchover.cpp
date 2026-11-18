@@ -1010,6 +1010,93 @@ void TestLiveUseCandidateNomination() {
 
 }  // namespace
 
+
+/**
+ * @brief 场景 11：`Close()` 必须关闭底层 UDP socket（归还 fd 与本地端口）。
+ *
+ * ## 断言链
+ * 1. `Close()` 后状态是 kClosed；
+ * 2. `LocalEndpoint()` 立即失效（不再返回「还占着却不可用」的地址）；
+ * 3. 用一个**不允许地址复用**的新 socket 能绑上原端点——这是 fd 已归还的
+ *    直接内核证据（旧 socket 若仍开着，即使带 SO_REUSEADDR 也会 EADDRINUSE）。
+ */
+void TestCloseReleasesSocket() {
+    LivePair pair;
+    std::string error;
+    if (!BuildLivePair(&pair, &error)) {
+        p2p_test::Skip("建链失败: " + error);
+        return;
+    }
+    P2PChannel& a = *pair.a;
+    P2PChannel& b = *pair.b;
+    const Endpoint local_before = a.LocalEndpoint();
+    P2P_CHECK_MSG(local_before.valid(), "建链后本地端点应有效");
+    P2P_CHECK(local_before.port() != 0);
+
+    a.Close();
+    P2P_CHECK(a.state() == P2PState::kClosed);
+    P2P_CHECK_MSG(!a.LocalEndpoint().valid(),
+                  "Close 后本地端点应失效（底层 socket 已关闭）");
+
+    UdpTransportConfig probe_config;
+    probe_config.bind_endpoint = local_before;
+    probe_config.reuse_address = false;
+    UdpTransport probe(probe_config);
+    std::string probe_error;
+    const bool rebound = probe.Start(&probe_error);
+    P2P_CHECK_MSG(rebound, ("Close 后端口未归还，重新绑定失败: " + probe_error).c_str());
+    probe.Stop();
+    std::printf("[INFO] Close 后原端点 %s 可被独占重绑（fd 已归还）\n",
+                local_before.ToString().c_str());
+    b.Close();
+}
+
+/**
+ * @brief 场景 12：退役传输容器有代数上限，反复换绑不会线性泄漏 fd。
+ *
+ * ## 断言链
+ * 1. 连续 4 次 `RebindLocalSocket` 都成功、状态保持 kConnected；
+ * 2. 每次重建后 `Stats().retired_transports <= 2`（只保留最近两代）；
+ * 3. 本地端点始终有效（最近一代仍存活）。
+ */
+void TestRetiredTransportsBounded() {
+    LivePair pair;
+    std::string error;
+    if (!BuildLivePair(&pair, &error)) {
+        p2p_test::Skip("建链失败: " + error);
+        return;
+    }
+    P2PChannel& a = *pair.a;
+    P2PChannel& b = *pair.b;
+    const std::uint16_t port = a.LocalEndpoint().port();
+    const auto target = Endpoint::Parse("127.0.0.2:" + std::to_string(port));
+    if (!target.has_value()) {
+        p2p_test::Skip("无法构造 127.0.0.2 绑定端点");
+        a.Close();
+        b.Close();
+        return;
+    }
+    for (int round = 0; round < 4; ++round) {
+        if (!a.RebindLocalSocket(*target)) {
+            P2P_CHECK_MSG(false, ("第 " + std::to_string(round + 1) +
+                                  " 次重建失败: " + a.LastError())
+                                     .c_str());
+            a.Close();
+            b.Close();
+            return;
+        }
+        const std::uint64_t retired = a.Stats().retired_transports;
+        P2P_CHECK_MSG(retired <= 2U,
+                      ("退役传输超过上限: " + std::to_string(retired)).c_str());
+        P2P_CHECK_MSG(a.LocalEndpoint().valid(), "重建后本地端点不应失效");
+        P2P_CHECK(a.state() == P2PState::kConnected);
+    }
+    std::printf("[INFO] 4 次重建后 retired_transports=%llu（上限 2）\n",
+                static_cast<unsigned long long>(a.Stats().retired_transports));
+    a.Close();
+    b.Close();
+}
+
 int main() {
     TestSwitchOnReceiveTimeout();
     TestNoSwitchBackByDefault();
@@ -1023,6 +1110,8 @@ int main() {
     TestRebindFailureKeepsOldPath();
     TestLiveRoleConflict();
     TestLiveUseCandidateNomination();
+    TestCloseReleasesSocket();
+    TestRetiredTransportsBounded();
     p2p_g10::Run();
     return p2p_test::Summary("ice_switchover");
 }
