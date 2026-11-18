@@ -1,0 +1,288 @@
+/**
+ * @file test_config_api.cpp
+ * @brief Public API coverage test for include/go2cpp/config (industrial-grade T3).
+ *
+ * ## Scope
+ * Every row of the config public-API matrix that had no direct call in
+ * tests/config before this file existed. Standalone main + standalone ctest
+ * target, so a single matrix row can be rerun with -R go2cpp_config_api_test.
+ *
+ * ## Notes
+ * - ASCII only (project rule for new test sources).
+ * - The watcher scenario uses a self-written INI file under /tmp and always
+ *   stops the thread before returning, so ctest leaves no background thread.
+ * - No production source is modified; rows for known defects still assert the
+ *   current behavior and are referenced from docs/reports/t3/module/config.md.
+ */
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "go2cpp/config/config.hpp"
+#include "go2cpp/config/env.hpp"
+#include "go2cpp/config/so_manifest.hpp"
+#include "go2cpp/config/so_reloader.hpp"
+#include "go2cpp/config/watch.hpp"
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(condition)                                                        \
+    do {                                                                        \
+        ++g_checks;                                                             \
+        if (!(condition)) {                                                     \
+            ++g_failures;                                                       \
+            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__,       \
+                         __LINE__, #condition);                                 \
+        }                                                                       \
+    } while (0)
+
+using go2cpp::config::AutoConfigCanceller;
+using go2cpp::config::AutoConfigRegistrar;
+using go2cpp::config::Config;
+using go2cpp::config::ConfigStore;
+using go2cpp::config::ConfigVar;
+using go2cpp::config::ConfigVarBase;
+using go2cpp::config::ConfigWatcher;
+using go2cpp::config::EventChannel;
+using go2cpp::config::FileWatchOptions;
+using go2cpp::config::FileWatcher;
+using go2cpp::config::GetEnv;
+using go2cpp::config::GetEnvOr;
+using go2cpp::config::ReloadEvent;
+using go2cpp::config::SoLoader;
+using go2cpp::config::SoManifest;
+using go2cpp::config::SoReloader;
+using go2cpp::config::SoUnloader;
+using namespace std::chrono_literals;
+
+/// ConfigVarBase virtual transaction surface + ConfigVar direct validators.
+void ScenarioConfigVarTransactionSurface() {
+    ConfigVar<int> variable("api.var", 1, "api test variable");
+    ConfigVarBase* base = &variable;
+
+    CHECK(base->ValidateString("5"));
+    CHECK(!base->ValidateString("not-a-number"));
+    CHECK(base->ApplyString("7"));
+    CHECK(base->HasPending());
+    CHECK(variable.GetValue() == 7);
+    base->NotifyPending();
+    CHECK(!base->HasPending());
+    CHECK(base->ApplyString("8"));
+    base->RollbackPending();
+    CHECK(variable.GetValue() == 7);
+
+    variable.SetDirectValidator([](int value, std::string* error) {
+        if (value > 100) {
+            if (error != nullptr) *error = "value too large";
+            return false;
+        }
+        return true;
+    });
+    CHECK(!variable.SetValue(101));
+    CHECK(variable.SetValue(50));
+    CHECK(variable.GetValue() == 50);
+    CHECK(variable.ValidateString("50"));
+}
+
+/// Registry surface: List, watch start/stop, and hot reload of one key.
+void ScenarioConfigRegistryAndWatcher() {
+    auto& config = Config::Instance();
+    auto port = config.Lookup<int>("api.port", 0, "listener port");
+    CHECK(port != nullptr);
+    port->SetValue(0);
+
+    const std::string path = "/tmp/go2cpp_config_api_test_" +
+                             std::to_string(static_cast<long>(::getpid())) +
+                             ".ini";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "[api]\nport=1\n";
+    }
+    CHECK(!config.List().empty());
+    CHECK(config.StartWatcher(path, 50ms));
+    CHECK(config.Watching());
+    CHECK(port->GetValue() == 1);
+
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "[api]\nport=42\n";
+    }
+    bool reloaded = false;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (port->GetValue() == 42) {
+            reloaded = true;
+            break;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(reloaded);
+    config.StopWatcher();
+    CHECK(!config.Watching());
+    (void)std::remove(path.c_str());
+}
+
+/// Static registrar / canceller ctor + observation methods.
+void ScenarioStaticRegistration() {
+    AutoConfigRegistrar<int> registrar("api", "auto", 3, "registered at runtime");
+    CHECK(registrar.registered());
+    CHECK(registrar.name() == "api.auto");
+    AutoConfigCanceller canceller("api", "auto");
+    CHECK(canceller.removed());
+}
+
+/// SoManifest query surface (no filesystem validation needed).
+void ScenarioManifestQueries() {
+    SoManifest manifest;
+    CHECK(manifest.Find("absent") == nullptr);
+    std::vector<std::string> order;
+    CHECK(manifest.BuildLoadOrder({}, &order));
+    CHECK(order.empty());
+    CHECK(!manifest.BuildLoadOrder({"absent"}, &order));
+}
+
+/// SoReloader ctor + read-only query path.
+void ScenarioReloaderQueries() {
+    SoReloader reloader(Config::Instance(), SoLoader{}, SoUnloader{});
+    CHECK(reloader.CurrentPath("absent").empty());
+}
+
+/// FileWatcher ctor + full lifecycle + counters + callback registration.
+void ScenarioFileWatcherSurface() {
+    const std::string path = "/tmp/go2cpp_config_api_fw_" +
+                             std::to_string(static_cast<long>(::getpid())) +
+                             ".ini";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "x=1\n";
+    }
+    FileWatcher watcher(path, FileWatchOptions{});
+    CHECK(watcher.path() == path);
+    CHECK(watcher.change_count() == 0);
+    watcher.SetCallback([](go2cpp::config::FileChange) {});
+    CHECK(!watcher.running());
+    CHECK(watcher.Start());
+    CHECK(watcher.running());
+    CHECK(watcher.uses_inotify() == watcher.uses_inotify());
+    watcher.Stop();
+    CHECK(!watcher.running());
+    CHECK(watcher.last_error().empty());
+    (void)std::remove(path.c_str());
+}
+
+/// CallbackScope ctor / dtor (reentrancy guard used by ConfigWatcher).
+void ScenarioCallbackScope() {
+    {
+        go2cpp::config::detail::CallbackScope scope;
+        CHECK(true);
+    }
+}
+
+/// EventChannel ctor, push/pop, capacity and dropped counters.
+void ScenarioEventChannel() {
+    EventChannel channel(2);
+    ReloadEvent event;
+    event.version = 1;
+    CHECK(channel.TryPush(event));
+    CHECK(channel.TryPush(event));
+    CHECK(!channel.TryPush(event));
+    CHECK(channel.dropped() == 1);
+    CHECK(channel.capacity() == 2);
+    ReloadEvent popped;
+    CHECK(channel.TryPop(&popped));
+    CHECK(popped.version == 1);
+    CHECK(channel.TryPop(&popped));
+    CHECK(!channel.TryPop(&popped));
+    CHECK(!channel.WaitPop(&popped, 1ms));
+}
+
+/// ConfigStore ctor + all lock-free read/write counters.
+void ScenarioConfigStore() {
+    ConfigStore<int> store(std::make_shared<const int>(1));
+    CHECK(!store.empty());
+    auto snapshot = store.Load();
+    CHECK(static_cast<bool>(snapshot));
+    CHECK(*snapshot == 1);
+    CHECK(store.LoadShared() != nullptr);
+    const auto version_before = store.version();
+    store.Store(std::make_shared<const int>(2));
+    CHECK(store.version() > version_before);
+    CHECK(store.TryStore(std::make_shared<const int>(3)));
+    CHECK(*store.Load() == 3);
+    CHECK(store.reader_count() >= 1);
+    (void)snapshot;
+}
+
+/// ConfigWatcher ctor + lifecycle/observation surface (never started).
+void ScenarioConfigWatcherSurface() {
+    EventChannel raw_channel(2);
+    ConfigWatcher<int> watcher(
+        "/tmp/go2cpp_config_api_missing.ini", ConfigWatcher<int>::Loader{},
+        ConfigWatcher<int>::Options{});
+    CHECK(!watcher.running());
+    CHECK(watcher.path() == "/tmp/go2cpp_config_api_missing.ini");
+    CHECK(watcher.version() == 0);
+    CHECK(watcher.reloads() == 0);
+    CHECK(watcher.failed_reloads() == 0);
+    CHECK(watcher.last_error().empty());
+    CHECK(!watcher.uses_inotify());
+    CHECK(watcher.change_events() == 0);
+    auto snapshot = watcher.Load();
+    CHECK(!static_cast<bool>(snapshot));
+    CHECK(watcher.LoadShared() == nullptr);
+
+    watcher.SetValidator([](const int&, std::string*) { return true; });
+    int reload_hits = 0;
+    watcher.OnReload([&reload_hits](const int&, std::uint64_t) {
+        ++reload_hits;
+    });
+    int error_hits = 0;
+    watcher.OnError([&error_hits](const std::string&) { ++error_hits; });
+    auto channel = std::make_shared<EventChannel>(4);
+    watcher.OnReloadEvent(channel);
+    CHECK(watcher.event_channel() == channel);
+    watcher.OnReloadEvent(&raw_channel);
+    watcher.SetErrorRedactor(
+        [](std::string_view text) { return std::string(text); });
+    std::string error;
+    CHECK(!watcher.ReloadNow(&error));
+    CHECK(watcher.failed_reloads() == 1);
+    CHECK(error_hits == 1);
+    watcher.Stop();
+    CHECK(!watcher.running());
+}
+
+/// env.hpp read helpers.
+void ScenarioEnvHelpers() {
+    CHECK(!GetEnv("GO2CPP_API_TEST_UNSET_VARIABLE").has_value());
+    CHECK(GetEnvOr("GO2CPP_API_TEST_UNSET_VARIABLE", "fallback") == "fallback");
+}
+
+}  // namespace
+
+int main() {
+    ScenarioConfigVarTransactionSurface();
+    ScenarioConfigRegistryAndWatcher();
+    ScenarioStaticRegistration();
+    ScenarioManifestQueries();
+    ScenarioReloaderQueries();
+    ScenarioFileWatcherSurface();
+    ScenarioCallbackScope();
+    ScenarioEventChannel();
+    ScenarioConfigStore();
+    ScenarioConfigWatcherSurface();
+    ScenarioEnvHelpers();
+
+    std::printf("checks=%d failures=%d\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

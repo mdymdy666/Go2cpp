@@ -64,3 +64,21 @@ target_compile_options(go2cpp_config_watch_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 add_test(NAME go2cpp_config_watch_test COMMAND go2cpp_config_watch_test)
 set_tests_properties(go2cpp_config_watch_test PROPERTIES TIMEOUT 300)
+
+# ---- public API coverage: call every matrix row of include/go2cpp/config ----
+# Standalone main + standalone target, so a single row can be rerun with
+# `ctest -R go2cpp_config_api_test`. Links the production go2cpp_config
+# library (not header-only) because IniFile/Config/SoManifest/SoReloader are
+# compiled into it; watch.hpp stays header-only via the same include dir.
+if (TARGET go2cpp_config)
+    add_executable(go2cpp_config_api_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_api.cpp)
+    target_include_directories(go2cpp_config_api_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_config_api_test PRIVATE
+        go2cpp_config Threads::Threads)
+    target_compile_options(go2cpp_config_api_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME go2cpp_config_api_test COMMAND go2cpp_config_api_test)
+    set_tests_properties(go2cpp_config_api_test PROPERTIES TIMEOUT 120)
+endif()

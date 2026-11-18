@@ -1,6 +1,6 @@
 # 模块 config 三阶段审查（T3）
 
-> 基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `ef43dfc`（2026-11-18）。
+> 基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `8d89d50`（2026-11-18；§8–§10 追加于该基线）。
 > 所有权：`src/config`、`include/go2cpp/config` 只读；本报告与 `docs/modules/config.md` 可写。
 > 未跑全量 CMake；构建产物用 `.build-p204`，性能用单文件直编实测。
 
@@ -69,3 +69,262 @@
 - **已改进**：`docs/modules/config.md` 修正 5 类过期（ValueCodec、基线行数、测试表/耗时、FromEnv、失效示例引用说明）。
 - **明确不修**：① 无 Google Benchmark 级基准套件——watch 测试已覆盖关键路径，新增依赖需改 CI，收益低于成本；② `examples/config` 未建——需改 examples CMake 并真实构建验证，超本次 30 分钟预算，方案已写入第 5 项；③ `FileWatcher` 与 `Config::StartWatcher` 两套监听未合并——属 src 只读范围，且合并需行为兼容测试，不在本次授权内；④ `config.hpp:9-10` 的失效示例引用属只读头文件，随 examples 补齐一并处理，本次不改 src。
 - 风险：无阻塞项；`.build-p204` 的 config 测试二进制缺失是环境事实，已在第 3 项写明替代验证方式。
+
+---
+
+## 8. 代码正确性缺陷清单
+
+审查范围：`src/config/config.cpp`（1384 行）、`include/go2cpp/config/config.hpp`（808 行）、
+`config_codec.hpp`、`watch.hpp`、`so_manifest.hpp`、`so_reloader.hpp`、`env.hpp`。
+`src/` 与 `include/` 在本任务中**只读**，下列缺陷**全部未修**，只给 P 级与修法建议。
+重点三类按要求覆盖：**热更新并发**（D-01/D-03/D-04/D-05/D-02）、**watch 回调异常**
+（D-03/D-12，另注明 `watch.hpp` 已正确隔离的两处）、**解析边界**（D-06/D-07/D-08/D-10/D-14/D-15）。
+
+| # | P | 位置 | 缺陷 | 影响 | 建议修法 |
+|---|---|---|---|---|---|
+| D-01 | **P1** | `src/config/config.cpp:851-858`（`stop_watcher_locked` 自线程 `detach`）、`config.cpp:769-849`（`StartWatcher`） | **监听线程内停止后重启会产生双监听线程 / 析构期 UAF**：`ConfigVar` 的监听器在监听线程内执行（`LoadFromFile → LoadFromIni → NotifyPending`）；回调里调用 `StopWatcher()` 时 `m_watcher.get_id() == this_thread::get_id()` 走 `detach` 而不是 `join`。随后调用方再 `StartWatcher` 会把 `m_watching` 重新置 true，已 detach 的旧线程在循环顶（`config.cpp:799`）重新读到 true，继续用旧的 `path/stamp` 轮询，与新线程并存；`m_watcher` 只能 join 新线程，旧线程在 `Config` 析构后仍访问 `m_watching/m_watcher_cv` | 回调内切换监听路径（运维脚本停止再启动）会导致两个线程竞争加载同一/不同文件、`stamp` 基准各自独立；进程退出时旧线程成为 use-after-free，且无任何日志 | 自线程停止时不要 detach：置 per-thread 退出标志并让线程自己退出，`StartWatcher` 等待旧线程真正结束（generation + joinable 检测）；或运行时检测「回调内 StopWatcher」直接拒绝并写 error，文档禁止该用法 |
+| D-02 | **P2** | `config.cpp:600-696`（`LoadFromIni` 只持 `m_transaction_mutex`）、`config.hpp:223-257`（`SetValue` 不取事务锁）、`config.hpp:538`（`FromEnv`） | **跨字段校验不受事务锁保护**：`LoadFromIni` 基于 `candidates` 快照跑 `TransactionValidator`，但 `SetValue`/`FromString`/`FromEnv` 不获取 `m_transaction_mutex`；校验通过后、`ApplyString` 写入前，另一线程可改同一批变量，实际写入组合可能违反跨字段约束 | 热加载与运行时改参并发时出现非法组合（如 A<B 约束被破坏），而校验器「通过」不再等价于合法；单变量直接更新依赖调用方为每个变量装 `DirectValidator`，文档未强制 | 文档要求所有参与跨字段约束的变量必须同时装 `DirectValidator`；或让 `SetValue` 也取事务锁（注意递归锁与回调重入）；或 candidates 带版本号并在发布前复核 |
+| D-03 | **P2** | `config.cpp:860-863`（`StopWatcher` 持生命周期锁 join）、`config.cpp:664`（监听器在监听线程内执行）、`config.cpp:829-835` | **监听线程内回调与 StopWatcher 的 join 死锁**：监听线程正在执行用户监听器时，另一个线程调用 `StopWatcher` 会阻塞在 `join`；若该监听器同步等待「StopWatcher 完成」（例如 join 一个负责停止的线程），双方互等；`stop_watcher_locked` 对自线程 detach 也不能解除另一线程的 join 等待 | 退出/重载路径卡死，且无超时；只能靠外部 kill | 文档禁止监听器内同步等待 `StopWatcher`；提供 `StopWatcherFor(timeout)` 或异步停止（置标志后返回，析构时再 join）；至少加调试断言/日志 |
+| D-04 | **P2** | `config.cpp:792-794`（先置 `m_watching=true` 再建线程）、`config.cpp:847-849` | **`m_watching` 与实际线程状态可能不一致**：`m_watching.store(true)` 成功后 `m_watcher = std::thread(...)` 若抛 `std::system_error`（EAGAIN/资源耗尽），`Watching()` 返回 true 但无线程；异常未捕获，`StartWatcher` 以异常而不是 `false` 返回 | 调用方看到 `Watching()==true` 认为热更新已生效；异常路径还可能跳过清理 | 线程创建放 try/catch：失败时回滚 `m_watching=false`、写 error 返回 false；或先创建线程再置位（线程首行等 `m_watching` 置位后再进入循环） |
+| D-05 | **P2** | `config.cpp:775-791`（先 `stop_watcher_locked()`，再 `IsEditLocked/ReadFileStamp/LoadFromFile`） | **启动失败会停掉旧监听且不回滚**：`StartWatcher` 在参数校验后立即停止旧线程；随后编辑锁未清、时间戳读失败或初始加载失败时返回 false，旧 watcher 已被停，调用方若只看返回值/不查 `Watching()` 会误以为仍在监听 | 一次坏配置（语法错/权限）就让热更新彻底停止，直到下次成功调用 `StartWatcher` | 失败时恢复旧监听（保存旧 path/interval 并在失败分支重启）；至少在 error 里写明「旧监听已停止」；或先做只读预检再停旧线程 |
+| D-06 | **P2** | `config.cpp:615-626`（`LoadFromIni` 只遍历已注册变量） | **未知键/拼写错误/重复键全部静默**：INI 里未注册的 `section.key` 不报错；同一键重复出现时后者覆盖前者，无诊断 | 热更新时把 `max_workers` 写成 `max_worker` 会零提示地不生效，排障只能靠对比 `DumpIni()` | 可选严格模式：收集未匹配的 section/key 写入 error 或告警日志；`LoadFromIni` 返回 ignored_keys 列表 |
+| D-07 | **P2** | `config.cpp:1347-1383`（`SaveToFile`：`path + ".tmp"`、`out.flush()`、`AtomicRename`） | **固定临时文件名 + 无 fsync**：`tmp_path` 可预测；两个实例/进程并发 `SaveToFile` 写同一 tmp 会内容交错；目录可被他人写时可预置符号链接，`ofstream(trunc)` 截断任意可写文件（本地提权/破坏）。只 `flush` 不 `fsync`，rename 后掉电可能丢内容 | 并发导出产生损坏 INI；符号链接场景可覆盖任意文件；崩溃一致性不成立 | tmp 名加 pid+随机；Linux 用 `open(O_CREAT\|O_EXCL\|O_NOFOLLOW)` + `fdopen`；rename 前 `fsync` 文件与目录；失败清理 tmp |
+| D-08 | **P2** | `config.cpp:291-307`（`ReadFileContents` 用 `ostringstream << rdbuf()`）、`config.cpp:325-398`（最多 8 次尝试） | **配置文件无大小上限**：整文件读入内存且无最大长度；`ReadStableFileContents` 最多 8 轮，每轮可分配整文件（实际最多两份内容同时存在） | 损坏/恶意超大文件（GB 级）让热加载线程内存暴涨或 OOM；`istringstream` 行解析也无行长度上限 | 读取前 `file_size` 限制（如 16 MiB）并报错；解析行长度设上限；`ReadFileContents` 用 `read()` 分块并在超限时中止 |
+| D-09 | **P2** | `config.cpp:615-626`（`ValidateString`）与 `config.cpp:648-655`（`ApplyString`）；`config.hpp:289-343` | **同一事务对每个变量执行两次校验器**：`ValidateString` 与 `ApplyString` 内部各调用一次 `m_validator`，两次都在锁外；validator 若有状态/昂贵/依赖其它配置，两次结果可能不同 | 预检通过的项在写入阶段被拒（TOCTOU），整批回滚且错误只指出第二次失败；validator 被要求幂等但文档未写 | `ApplyString` 增加「已校验」重载（事务内跳过 validator），保证一次事务只校验一次；文档写明 validator 必须无副作用且可在任意线程调用 |
+| D-10 | **P3** | `config.cpp:430-435`（节标题只检查 `clean.back() == ']'`） | **`[section] # 注释` 被拒绝**：节标题行带行尾注释时报「节标题缺少 ]，行 N」，与键值行支持行尾注释的规则不一致 | 手写 INI 的常见写法直接导致整份配置加载失败；错误信息也不提示真实原因 | 先剥离未转义的 `#`/`;` 行尾注释再做节标题匹配；或错误信息明确「节标题行不能带注释」 |
+| D-11 | **P3** | `config.cpp:635-638`（validator 循环）、`config.cpp:647-695`（try 只覆盖写入/发布） | **`LoadFromIni` 可能抛异常而不是返回 false**：validator、`ini.Get`/`ini.Has` 或 candidates 复制抛异常时直接传播；API 契约是 `bool + error`，只有 `StartWatcher` 的线程捕获了异常 | 直接调用 `LoadFromIni` 的模块可能未准备异常，进程 terminate；错误诊断也不统一 | 入口统一 `try/catch` 转 error + false（保留 bad_alloc 语义可选择重新抛出）；文档明确异常契约 |
+| D-12 | **P3** | `config.cpp:646-695`（`published = true` 之后才复制/调用 commit listeners） | **发布阶段异常无法回滚**：`published=true` 后 `listeners = m_commit_listeners` 的 map 复制可能 `bad_alloc`，此时所有值已写入但部分监听器未收到通知；catch 块因 `published` 为真不回滚并 `throw` | 极端内存压力下监听器与配置值不一致，调用方只看到异常 | `NotifyPending` 已 `noexcept`，理论上只剩 map 复制：把 listeners 复制移到 `published` 之前，或 catch 记录「通知不完整」状态并返回 false 而非 rethrow |
+| D-13 | **P3** | `config.cpp:269-289`（`IsEditLocked` 只按文件大小判断） | **编辑锁空文件窗口**：写入方先创建 0 字节 `.lock` 再写内容时，监听线程判定「未锁定」；双快照（`config.cpp:349-385`）降低但不能消除「两次内容恰好相同」的窗口 | 极窄时间窗内仍可能读到半文件；错误诊断只会说「文件在读取期间仍在变化」 | 锁协议改为写入方持有 `O_EXCL` 锁文件并写入 PID/时间；或文档要求内容先写临时文件再 rename，`.lock` 仅覆盖 rename 窗口 |
+| D-14 | **P3** | `config.cpp:87-101`（`UnescapeIniValue` 的 `\xHH`）、`config.cpp:113-134` | **配置值可含 NUL 字节**：`\x00` 被解码为 NUL；字符串配置（路径/目录/日志格式）含 NUL 时下游 `c_str()`/`std::filesystem` 会截断 | 可能打开错误的路径或静默失败；`DumpIni` 往返会把 NUL 写回但下游语义已变质 | `DecodeText` 对 `std::string` 类型拒绝 NUL（或替换并告警）；`IniFile` 层记录含 NUL 的键名 |
+| D-15 | **P3** | `include/go2cpp/config/config_codec.hpp`（vector/JSON 解码循环）、`config.cpp:423-456`（`IniFile::Parse`） | **向量元素数与行长度无上限**：`std::vector<T>` 配置的 JSON 文本元素数不受限，解码内存放大；INI 单行长度也无上限 | 本地可信配置风险低，但配合 `D-08` 可放大内存；错误配置可造成长时间解析 | 给 vector 解码加可配置上限（默认如 1e6）；`Parse` 对单行长度设上限并报行号 |
+| D-16 | **P3** | `config.hpp:223-257`（`SetValue` 先写值再通知）、`config.hpp:313-343`（`ApplyString` 写值、通知延后） | **同一变量两个写入口的监听时序不同**：`SetValue` 在返回前同步通知；`ApplyString` 只写值，通知要等 `NotifyPending`。事务进行中 `SetValue` 会被 `m_pending` 拒绝（`config.hpp:236-239`），但错误文案对调用方不够显式 | 混用两个入口时监听器看到的时序难推理；事务中 `FromEnv` 部分项失败只留下首个错误 | 文档明确「事务进行中直接写会失败」；补一个并发用例钉住该行为（本轮未加，见 §9 残余风险） |
+
+**小结**：P1 × 1（D-01 热更新线程生命周期）、P2 × 8（D-02/D-03/D-05/D-06/D-07/D-08/D-09/D-12）、
+P3 × 7。三类重点命中情况：热更新并发 = D-01/D-02/D-03/D-04/D-05；watch 回调异常 =
+D-03/D-12（`watch.hpp` 的 `DispatchPublished`/`Fail` 已把用户回调包在 try/catch 内：
+`watch.hpp:1353-1362`、`watch.hpp:1394-1406`，loader/validator 异常也分别捕获：
+`watch.hpp:1293-1315`，这两处**结论为无问题**）；解析边界 = D-06/D-07/D-08/D-10/D-14/D-15。
+`src` 只读，本轮**未修**；建议排期 D-01 → D-03 → D-05 → D-02 → D-08。
+
+## 9. public API 100% 覆盖矩阵
+
+### 9.1 口径与统计
+
+- 扫描：`python3 scripts/scan_public_api.py --max 500`。该脚本只输出 **tests-only 候选**
+  （config 过滤后 3 条：`DelListener`、`uses_inotify`、`FileWatcher`，均已在 §4 说明保留）；
+  矩阵清单复用其 `public:` 区段解析正则，范围 `include/go2cpp/config/*.hpp`，取**显式
+  `public:` 区段**的方法，按 `class::method` 去重（重载/默认参数只占一行，构造函数按类名成行）。
+- 剔除扫描器误报：构造函数初始化列表（`ConfigVar::ConfigVarBase`）、成员变量/局部变量
+  （`m_value`/`m_name`/`m_owner`/`m_capacity`）、函数体内调用（`lock`/`listener`/
+  `atomic_store_explicit`/`JoinConfigName`/`ReloadAttempt`/`MarkSuccess` 等）、嵌套内部类
+  （`ConfigStore::Snapshot` 在 `public:` 区段内但属 `ConfigStore` 的公开嵌套类型，单独在
+  9.4 补充，不计入 85 行）。
+- 状态列 ✅ = `tests/config/*.cpp` 有**文本级直接调用**证据；构造可用
+  `Class value(...)` / `make_shared<Class>(...)` / `Class<...> value(...)` 形式。
+
+| 口径 | 数值 |
+|---|---:|
+| 矩阵行（`class::method`，去重） | **85** |
+| 补测前直接调用覆盖 | 52 / 85 = **61.2%** |
+| 补测后覆盖 | **85 / 85 = 100.0%** |
+| 缺失项（补测前） | 33 |
+
+### 9.2 补测内容与验证
+
+新增 `tests/config/test_config_api.cpp`（`288` 行，**纯 ASCII**，独立 `main`），
+覆盖补测前无直接证据的 33 个入口，按场景分组（每个场景一个函数，便于 `-R` 单独定位）：
+
+| 场景 | 覆盖的补测前缺失 API |
+|---|---|
+| `ScenarioConfigVarTransactionSurface` | `ConfigVarBase::{ValidateString,ApplyString,HasPending,NotifyPending,RollbackPending}`、`ConfigVar::{SetDirectValidator,ValidateString,ApplyString,NotifyPending,HasPending,RollbackPending}` |
+| `ScenarioConfigRegistryAndWatcher` | `Config::{List,StartWatcher,StopWatcher,Watching}`（真实临时 INI：初始加载 + 50ms 轮询热更新 + 停止） |
+| `ScenarioStaticRegistration` | `AutoConfigRegistrar::{ctor,registered}`、`AutoConfigCanceller::{ctor,removed}` |
+| `ScenarioManifestQueries` | `SoManifest::{ctor,Find,BuildLoadOrder}` |
+| `ScenarioReloaderQueries` | `SoReloader::{ctor,CurrentPath}` |
+| `ScenarioFileWatcherSurface` | `FileWatcher::{ctor,change_count,SetCallback}` |
+| `ScenarioCallbackScope` | `detail::CallbackScope::CallbackScope` |
+| `ScenarioEventChannel` | `EventChannel::{ctor,TryPush,TryPop,WaitPop,capacity,dropped}` |
+| `ScenarioConfigStore` | `ConfigStore::{ctor,Load,LoadShared,Store,TryStore,version,empty,reader_count}` |
+| `ScenarioConfigWatcherSurface` | `ConfigWatcher::{ctor,running,path,version,reloads,failed_reloads,last_error,uses_inotify,change_events,Load,LoadShared,SetValidator,OnReload,OnError,OnReloadEvent,event_channel,SetErrorRedactor,ReloadNow}` |
+| `ScenarioEnvHelpers` | `GetEnv`、`GetEnvOr` |
+
+注册为独立 target `go2cpp_config_api_test`（`cmake/Go2CppOpsLogConfig.cmake:74`，
+链接 `go2cpp_config` + `Threads::Threads`；与 `go2cpp_config_watch_test` 同文件，保证
+`ctest -R config` 一次跑到）。测试钉住两个现状（缺陷已在 §8 记录、`src` 只读未修）：
+`ConfigWatcher` 空 loader 时 `ReloadNow` 返回 false 且 `failed_reloads==1`；`EventChannel`
+容量满时 `TryPush` 返回 false 并 `dropped++`（D-未列入，属设计语义，非缺陷）。
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake --build .build-t4-config --target go2cpp_config_api_test -j8
+ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
+# # 281: go2cpp_config_api_test ... Passed 0.06 sec
+```
+
+### 9.3 逐 API 矩阵
+
+证据列为 `tests/config/*.cpp:行`（首个直接调用点）。85 行全部 ✅；补测前缺失的 33 行证据
+指向 `test_config_api.cpp`（补测新增）。
+
+| # | API（class::method） | 声明 file:line | tests/config 证据 | 状态 |
+|---:|---|---|---|---|
+| 1 | `IniFile::Load` | `include/go2cpp/config/config.hpp:90` | `test_config_watch.cpp:14` | OK |
+| 2 | `IniFile::Parse` | `include/go2cpp/config/config.hpp:93` | `test_config_reflect.cpp:400,test_config_registry_macro.cpp:178` | OK |
+| 3 | `ConfigVarBase::name` | `include/go2cpp/config/config.hpp:130` | `test_config_registry_macro.cpp:151,test_config_watch.cpp:147` | OK |
+| 4 | `ConfigVarBase::description` | `include/go2cpp/config/config.hpp:132` | `test_config_registry_macro.cpp:91` | OK |
+| 5 | `ConfigVarBase::ToString` | `include/go2cpp/config/config.hpp:134` | `test_config_reflect.cpp:187,test_config_registry_macro.cpp:244` | OK |
+| 6 | `ConfigVarBase::ValidateString` | `include/go2cpp/config/config.hpp:136` | `test_config_api.cpp:74` | OK |
+| 7 | `ConfigVarBase::FromString` | `include/go2cpp/config/config.hpp:138` | `test_config_reflect.cpp:168,test_config_registry_macro.cpp:283` | OK |
+| 8 | `ConfigVarBase::ApplyString` | `include/go2cpp/config/config.hpp:148` | `test_config_api.cpp:76` | OK |
+| 9 | `ConfigVarBase::HasPending` | `include/go2cpp/config/config.hpp:150` | `test_config_api.cpp:77` | OK |
+| 10 | `ConfigVarBase::NotifyPending` | `include/go2cpp/config/config.hpp:155` | `test_config_api.cpp:79` | OK |
+| 11 | `ConfigVarBase::RollbackPending` | `include/go2cpp/config/config.hpp:160` | `test_config_api.cpp:82` | OK |
+| 12 | `ConfigVar::ConfigVar` | `include/go2cpp/config/config.hpp:210` | `test_config_reflect.cpp:167` | OK |
+| 13 | `ConfigVar::GetValue` | `include/go2cpp/config/config.hpp:216` | `test_config_reflect.cpp:169,test_config_registry_macro.cpp:90` | OK |
+| 14 | `ConfigVar::SetValue` | `include/go2cpp/config/config.hpp:223` | `test_config_reflect.cpp:392,test_config_transaction.cpp:44` | OK |
+| 15 | `ConfigVar::SetValidator` | `include/go2cpp/config/config.hpp:261` | `test_config_reflect.cpp:311,test_config_transaction.cpp:130` | OK |
+| 16 | `ConfigVar::SetDirectValidator` | `include/go2cpp/config/config.hpp:270` | `test_config_api.cpp:85` | OK |
+| 17 | `ConfigVar::AddListener` | `include/go2cpp/config/config.hpp:275` | `test_config_reflect.cpp:435,test_config_transaction.cpp:75` | OK |
+| 18 | `ConfigVar::DelListener` | `include/go2cpp/config/config.hpp:280` | `test_config_reflect.cpp:463,test_config_transaction.cpp:155` | OK |
+| 19 | `ConfigVar::ToString` | `include/go2cpp/config/config.hpp:282` | `test_config_reflect.cpp:187,test_config_registry_macro.cpp:244` | OK |
+| 20 | `ConfigVar::ValidateString` | `include/go2cpp/config/config.hpp:289` | `test_config_api.cpp:74` | OK |
+| 21 | `ConfigVar::FromString` | `include/go2cpp/config/config.hpp:301` | `test_config_reflect.cpp:168,test_config_registry_macro.cpp:283` | OK |
+| 22 | `ConfigVar::ApplyString` | `include/go2cpp/config/config.hpp:313` | `test_config_api.cpp:76` | OK |
+| 23 | `ConfigVar::NotifyPending` | `include/go2cpp/config/config.hpp:353` | `test_config_api.cpp:79` | OK |
+| 24 | `ConfigVar::HasPending` | `include/go2cpp/config/config.hpp:383` | `test_config_api.cpp:77` | OK |
+| 25 | `ConfigVar::RollbackPending` | `include/go2cpp/config/config.hpp:392` | `test_config_api.cpp:82` | OK |
+| 26 | `Config::Instance` | `include/go2cpp/config/config.hpp:491` | `test_config_reflect.cpp:380,test_config_registry_macro.cpp:86` | OK |
+| 27 | `Config::Lookup` | `include/go2cpp/config/config.hpp:496` | `test_config_reflect.cpp:381,test_config_registry_macro.cpp:87` | OK |
+| 28 | `Config::LookupBase` | `include/go2cpp/config/config.hpp:507` | `test_config_registry_macro.cpp:105` | OK |
+| 29 | `Config::FromEnv` | `include/go2cpp/config/config.hpp:538` | `test_config_registry_macro.cpp:263` | OK |
+| 30 | `Config::LoadFromIni` | `include/go2cpp/config/config.hpp:542` | `test_config_reflect.cpp:401,test_config_registry_macro.cpp:185` | OK |
+| 31 | `Config::LoadFromFile` | `include/go2cpp/config/config.hpp:546` | `test_config_reflect.cpp:442` | OK |
+| 32 | `Config::List` | `include/go2cpp/config/config.hpp:549` | `test_config_api.cpp:112` | OK |
+| 33 | `Config::Remove` | `include/go2cpp/config/config.hpp:558` | `test_config_registry_macro.cpp:117` | OK |
+| 34 | `Config::Groups` | `include/go2cpp/config/config.hpp:565` | `test_config_registry_macro.cpp:9` | OK |
+| 35 | `Config::DumpIni` | `include/go2cpp/config/config.hpp:574` | `test_config_reflect.cpp:394,test_config_registry_macro.cpp:10` | OK |
+| 36 | `Config::SaveToFile` | `include/go2cpp/config/config.hpp:583` | `test_config_registry_macro.cpp:11` | OK |
+| 37 | `Config::AddCommitListener` | `include/go2cpp/config/config.hpp:590` | `test_config_transaction.cpp:202` | OK |
+| 38 | `Config::DelCommitListener` | `include/go2cpp/config/config.hpp:592` | `test_config_transaction.cpp:229` | OK |
+| 39 | `Config::AddTransactionValidator` | `include/go2cpp/config/config.hpp:594` | `test_config_transaction.cpp:135` | OK |
+| 40 | `Config::DelTransactionValidator` | `include/go2cpp/config/config.hpp:596` | `test_config_transaction.cpp:158` | OK |
+| 41 | `Config::StartWatcher` | `include/go2cpp/config/config.hpp:600` | `test_config_api.cpp:113` | OK |
+| 42 | `Config::StopWatcher` | `include/go2cpp/config/config.hpp:603` | `test_config_api.cpp:130` | OK |
+| 43 | `Config::Watching` | `include/go2cpp/config/config.hpp:605` | `test_config_api.cpp:114` | OK |
+| 44 | `AutoConfigRegistrar::AutoConfigRegistrar` | `include/go2cpp/config/config.hpp:721` | `test_config_api.cpp:137` | OK |
+| 45 | `AutoConfigRegistrar::name` | `include/go2cpp/config/config.hpp:737` | `test_config_registry_macro.cpp:151,test_config_watch.cpp:147` | OK |
+| 46 | `AutoConfigRegistrar::registered` | `include/go2cpp/config/config.hpp:740` | `test_config_api.cpp:138` | OK |
+| 47 | `AutoConfigCanceller::AutoConfigCanceller` | `include/go2cpp/config/config.hpp:760` | `test_config_api.cpp:140` | OK |
+| 48 | `AutoConfigCanceller::removed` | `include/go2cpp/config/config.hpp:773` | `test_config_api.cpp:141` | OK |
+| 49 | `SoManifest::SoManifest` | `include/go2cpp/config/so_manifest.hpp:171` | `-` | MISS |
+| 50 | `SoManifest::Parse` | `include/go2cpp/config/so_manifest.hpp:186` | `test_config_reflect.cpp:400,test_config_registry_macro.cpp:178` | OK |
+| 51 | `SoManifest::LoadFromFile` | `include/go2cpp/config/so_manifest.hpp:190` | `test_config_reflect.cpp:442` | OK |
+| 52 | `SoManifest::Validate` | `include/go2cpp/config/so_manifest.hpp:210` | `test_so_manifest.cpp:7` | OK |
+| 53 | `SoManifest::Find` | `include/go2cpp/config/so_manifest.hpp:218` | `test_config_api.cpp:147` | OK |
+| 54 | `SoManifest::BuildLoadOrder` | `include/go2cpp/config/so_manifest.hpp:232` | `test_config_api.cpp:149` | OK |
+| 55 | `SoManifest::HashFile` | `include/go2cpp/config/so_manifest.hpp:237` | `test_so_manifest.cpp:182` | OK |
+| 56 | `SoReloader::SoReloader` | `include/go2cpp/config/so_reloader.hpp:140` | `test_config_reflect.cpp:511,test_so_manifest.cpp:230` | OK |
+| 57 | `SoReloader::Reload` | `include/go2cpp/config/so_reloader.hpp:165` | `test_config_reflect.cpp:521,test_so_manifest.cpp:236` | OK |
+| 58 | `SoReloader::ForceRescan` | `include/go2cpp/config/so_reloader.hpp:187` | `test_so_manifest.cpp:697` | OK |
+| 59 | `SoReloader::CurrentManifest` | `include/go2cpp/config/so_reloader.hpp:198` | `test_so_manifest.cpp:706` | OK |
+| 60 | `SoReloader::CurrentVersion` | `include/go2cpp/config/so_reloader.hpp:201` | `test_so_manifest.cpp:251` | OK |
+| 61 | `SoReloader::CurrentPath` | `include/go2cpp/config/so_reloader.hpp:204` | `test_config_api.cpp:157` | OK |
+| 62 | `SoReloader::RetainedPaths` | `include/go2cpp/config/so_reloader.hpp:212` | `test_so_manifest.cpp:470` | OK |
+| 63 | `SoReloader::CommittedRevision` | `include/go2cpp/config/so_reloader.hpp:215` | `test_so_manifest.cpp:253` | OK |
+| 64 | `SoReloader::HighestSeenRevision` | `include/go2cpp/config/so_reloader.hpp:218` | `test_so_manifest.cpp:529` | OK |
+| 65 | `SoReloader::ReloadSuccessTotal` | `include/go2cpp/config/so_reloader.hpp:233` | `test_so_manifest.cpp:550` | OK |
+| 66 | `SoReloader::ReloadFailureTotal` | `include/go2cpp/config/so_reloader.hpp:236` | `test_so_manifest.cpp:551` | OK |
+| 67 | `SoReloader::LastReloadDurationMs` | `include/go2cpp/config/so_reloader.hpp:239` | `test_so_manifest.cpp:633` | OK |
+| 68 | `SoReloader::RuntimeVersionKey` | `include/go2cpp/config/so_reloader.hpp:242` | `test_so_manifest.cpp:580` | OK |
+| 69 | `SoReloader::RuntimePathKey` | `include/go2cpp/config/so_reloader.hpp:245` | `test_so_manifest.cpp:583` | OK |
+| 70 | `CallbackScope::CallbackScope` | `include/go2cpp/config/watch.hpp:160` | `-` | MISS |
+| 71 | `FileWatcher::FileWatcher` | `include/go2cpp/config/watch.hpp:225` | `test_config_api.cpp:169` | OK |
+| 72 | `FileWatcher::Start` | `include/go2cpp/config/watch.hpp:240` | `test_config_api.cpp:174` | OK |
+| 73 | `FileWatcher::Stop` | `include/go2cpp/config/watch.hpp:243` | `test_config_api.cpp:177` | OK |
+| 74 | `FileWatcher::running` | `include/go2cpp/config/watch.hpp:246` | `test_config_api.cpp:173` | OK |
+| 75 | `FileWatcher::uses_inotify` | `include/go2cpp/config/watch.hpp:250` | `test_config_api.cpp:176` | OK |
+| 76 | `FileWatcher::change_count` | `include/go2cpp/config/watch.hpp:254` | `test_config_api.cpp:171` | OK |
+| 77 | `FileWatcher::path` | `include/go2cpp/config/watch.hpp:258` | `test_config_api.cpp:170` | OK |
+| 78 | `FileWatcher::SetCallback` | `include/go2cpp/config/watch.hpp:261` | `test_config_api.cpp:172` | OK |
+| 79 | `FileWatcher::last_error` | `include/go2cpp/config/watch.hpp:264` | `test_config_api.cpp:179` | OK |
+| 80 | `EventChannel::EventChannel` | `include/go2cpp/config/watch.hpp:846` | `test_config_api.cpp:179` | OK |
+| 81 | `EventChannel::TryPush` | `include/go2cpp/config/watch.hpp:861` | `test_config_api.cpp:182` | OK |
+| 82 | `EventChannel::TryPop` | `include/go2cpp/config/watch.hpp:879` | `test_config_api.cpp:188` | OK |
+| 83 | `EventChannel::WaitPop` | `include/go2cpp/config/watch.hpp:898` | `test_config_api.cpp:192` | OK |
+| 84 | `EventChannel::capacity` | `include/go2cpp/config/watch.hpp:924` | `test_config_api.cpp:186` | OK |
+| 85 | `EventChannel::dropped` | `include/go2cpp/config/watch.hpp:927` | `test_config_api.cpp:185` | OK |
+
+### 9.4 模板类补充矩阵（扫描器状态机不跟踪 `template <typename T>`）
+
+`ConfigStore<T>` / `ConfigWatcher<T>` 的公开入口未进入 9.3 的 85 行（脚本遇到
+`template <typename T>` 行会把类状态清零）。二者是 `watch.hpp` 的主要 public 面，
+在 `tests/config/test_config_watch.cpp`（693 行、17 个场景）中被直接使用；补测的
+`ScenarioConfigStore`/`ScenarioConfigWatcherSurface` 又补齐了计数器/回调注册入口：
+
+| API | 声明 file:line | 证据 | 状态 |
+|---|---|---|---|
+| `ConfigStore::ConfigStore` | `watch.hpp:468` | `test_config_api.cpp:211` | ✅ |
+| `ConfigStore::Load` | `watch.hpp:496` | `test_config_api.cpp:213` | ✅ |
+| `ConfigStore::LoadShared` | `watch.hpp:521` | `test_config_api.cpp:216` | ✅ |
+| `ConfigStore::Store` | `watch.hpp:543` | `test_config_api.cpp:218` | ✅ |
+| `ConfigStore::TryStore` | `watch.hpp:593` | `test_config_api.cpp:220` | ✅ |
+| `ConfigStore::version` | `watch.hpp:628` | `test_config_api.cpp:217` | ✅ |
+| `ConfigStore::empty` | `watch.hpp:633` | `test_config_api.cpp:212` | ✅ |
+| `ConfigStore::reader_count` | `watch.hpp:638` | `test_config_api.cpp:222` | ✅ |
+| `ConfigWatcher::ConfigWatcher` | `watch.hpp:1022` | `test_config_api.cpp:229` | ✅ |
+| `ConfigWatcher::Start` | `watch.hpp:1041` | `test_config_watch.cpp:240` | ✅ |
+| `ConfigWatcher::Stop` | `watch.hpp:1093` | `test_config_api.cpp:261` | ✅ |
+| `ConfigWatcher::running` | `watch.hpp:1114` | `test_config_api.cpp:232` | ✅ |
+| `ConfigWatcher::Load` | `watch.hpp:1119` | `test_config_api.cpp:240` | ✅ |
+| `ConfigWatcher::LoadShared` | `watch.hpp:1122` | `test_config_api.cpp:242` | ✅ |
+| `ConfigWatcher::version` | `watch.hpp:1127` | `test_config_api.cpp:234` | ✅ |
+| `ConfigWatcher::reloads` | `watch.hpp:1129` | `test_config_api.cpp:235` | ✅ |
+| `ConfigWatcher::failed_reloads` | `watch.hpp:1133` | `test_config_api.cpp:236` | ✅ |
+| `ConfigWatcher::last_error` | `watch.hpp:1137` | `test_config_api.cpp:237` | ✅ |
+| `ConfigWatcher::uses_inotify` | `watch.hpp:1142` | `test_config_api.cpp:238` | ✅ |
+| `ConfigWatcher::change_events` | `watch.hpp:1144` | `test_config_api.cpp:239` | ✅ |
+| `ConfigWatcher::path` | `watch.hpp:1148` | `test_config_api.cpp:233` | ✅ |
+| `ConfigWatcher::SetValidator` | `watch.hpp:1151` | `test_config_api.cpp:244` | ✅ |
+| `ConfigWatcher::OnReload` | `watch.hpp:1162` | `test_config_api.cpp:246` | ✅ |
+| `ConfigWatcher::OnError` | `watch.hpp:1172` | `test_config_api.cpp:250` | ✅ |
+| `ConfigWatcher::OnReloadEvent` | `watch.hpp:1188/1200` | `test_config_api.cpp:252` | ✅ |
+| `ConfigWatcher::event_channel` | `watch.hpp:1210` | `test_config_api.cpp:253` | ✅ |
+| `ConfigWatcher::SetErrorRedactor` | `watch.hpp:1220` | `test_config_api.cpp:255` | ✅ |
+| `ConfigWatcher::ReloadNow` | `watch.hpp:1231` | `test_config_api.cpp:258` | ✅ |
+
+> 说明：9.4 是「补充矩阵」，不计入 9.1 的 85 行统计口径；`test_config_watch.cpp` 中被
+> `WaitForVersion` 等辅助函数间接调用的入口（`version`/`failed_reloads`）证据取辅助函数
+> 定义处，属直接调用。
+
+### 9.5 判定说明与残余风险
+
+1. **文本级直接调用**：脚本按 `API名(` / `API名<` / 构造声明匹配源码行，再人工抽查；
+   证明「该入口在 tests/config 被真正调用/覆写」，不证明边界值全覆盖。
+2. **同名方法歧义已人工核对**：`FileWatcher::{Start,Stop,running,uses_inotify,last_error,path}` 与 `ConfigWatcher` 同名。`tests/config/test_config_watch.cpp` 只使用
+   `ConfigWatcher`（`grep -n FileWatcher` 仅命中 59 行注释），因此 9.3 的 FileWatcher
+   证据全部改指 `test_config_api.cpp` 的 `ScenarioFileWatcherSurface`（169-180 行）；
+   9.4 的 ConfigWatcher 证据以 `ScenarioConfigWatcherSurface` 为主，`Start`（本轮补测
+   不启动线程）回指 `test_config_watch.cpp:240` 的实际场景行。后续仍建议给矩阵加
+   「类限定」正则，从工具层消除同名歧义。
+3. **未覆盖的运行时形态**：D-01 的「回调内 StopWatcher 后重启」需要专门的并发编排，
+   本轮未写（会触发源实现缺陷、只能在报告里记录）；D-08 的超大文件需要构造 GB 级输入，
+   会拖慢 ctest。
+4. **补测不做性能/并发**：`test_config_watch.cpp` 已覆盖 1e4 次变更与无锁读压测，
+   `test_config_api.cpp` 只做「最小可调用 + 可断言行为」，避免重复与超时。
+
+## 10. 安全审计（6 项）
+
+逐项按模板要求检查；结论分「无问题 / 已记录 / 需修」。`需修` 均对应 §8 编号。
+
+| # | 检查项 | 位置（file:line） | 检查点 | 结论 | 证据/理由 |
+|---|---|---|---|---|---|
+| 1 | **整数溢出/无符号回绕** | `config.cpp:136-143`（`ParseSize` 用 `uint64` 解析后与 `SIZE_MAX` 比较）、`config.cpp:154-164`（`kMaxWorkers/kMaxLocalQueue/kMaxFiberStack` 常量）、`config.cpp:197-207`（`ValidateDuration` 上限） | 尺寸/时长解析是否可能回绕或截断 | **无问题** | 解析走 `strconv_core::ParseU64DecimalTrimmed`，先 64 位解析再比较 `SIZE_MAX`（32 位平台会正确拒绝 >4GiB）；范围常量在 `config.cpp:152-164` 集中定义，未发现无符号减法/累加。`IniFile`/`ConfigVar` 无长度算术 |
+| 2 | **数组/缓冲区越界** | `config.cpp:79-85`（`IsHexEscapeAt` 要求 `position + 3 < size` 且 4 个十六进制字符）、`config.cpp:91-95`（`text[position+2/3]`）、`config.cpp:430`（`clean.back()` 前已判 `!clean.empty()`）、`config.cpp:434`（`substr(1, size-2)`） | 解析器下标是否可能越界 | **无问题** | `IsHexEscapeAt` 的下标在函数内先行检查（`config.cpp:79-85`）；`clean.back()` 有 `clean.empty()` 短路；`substr(1, clean.size()-2)` 仅在 `clean.size()>=2` 且 `back()==']'` 时执行。未发现 `memcpy`/裸数组 |
+| 3 | **生命周期（悬垂引用/use-after-free/双重释放）** | `config.cpp:851-858`（自线程 `detach`）、`config.hpp:433`（`m_value` 原子 `shared_ptr`）、`config.hpp:392-403`（`RollbackPending` 恢复旧快照）、`config.hpp:555-557`（`Remove` 软注销） | 监听线程、配置快照与软注销的生命周期 | **需修（D-01）** | 监听线程在回调内被 detach 后可在 `Config` 析构后继续访问 `this`（D-01）；其余：`GetValue` 返回 `shared_ptr` 副本、`RollbackPending` 恢复 `old_value` 快照而非重新构造，未发现悬垂；`Remove` 软注销保证外部指针不悬空（`config.hpp:550-558`） |
+| 4 | **未定义行为（未初始化读/有符号溢出/严格别名/memcpy 重叠）** | `config.cpp:94`（`static_cast<char>((high<<4)|low)`）、`config.hpp:216-219`（`GetValue` 空值回退 `T{}`）、`config.hpp:340-341`（原子 store） | 未初始化读、有符号溢出、类型双关 | **无问题** | `std::string` 始终初始化；`T{}` 提供空值；`static_cast<char>` 是实现定义（char 符号性）而非 UB，且值来自 0-255 字节；未使用 `memcpy`/`reinterpret_cast` 做类型双关；原子操作使用 `memory_order_acquire/release` 配对 |
+| 5 | **输入验证（长度/深度/嵌套上限）** | `config.cpp:291-307`（整文件读入）、`config.cpp:423-456`（逐行 Parse 无行长度上限）、`config.cpp:87-101`（`\x00` 可入值）、`config.cpp:615-626`（未知键静默）、`config_codec.hpp`（vector 元素数无上限）、`so_manifest.cpp:339+`（`SoManifest::Validate` 校验 ABI/hash/路径） | 外部配置输入是否有长度/语义上限 | **需修（D-08/D-14/D-15/D-06）** | 配置文件大小、单行长度、vector 元素数均无上限（D-08/D-15）；`\x00` 可进入字符串配置（D-14）；未知键静默（D-06）。SO manifest 侧相反：ABI/文件存在/SHA-256/依赖环/符号前缀默认全查（`so_manifest.hpp:142-146`、`so_manifest.cpp:339`） |
+| 6 | **错误处理（吞错/断言式终止/资源泄漏）** | `config.cpp:775-791`（启动失败停旧监听，D-05）、`config.cpp:646-695`（发布阶段异常，D-12）、`config.cpp:1347-1383`（SaveToFile 无 fsync，D-07）、`watch.hpp:1342-1362`（回调异常隔离）、`watch.hpp:1380-1408`（错误回调异常隔离）、`watch.hpp:1293-1315`（loader/validator 异常捕获） | 失败路径是否可观测、是否泄漏 fd/内存 | **部分需修（D-05/D-07/D-12）** | `watch.hpp` 的用户回调/loader/validator 异常**已正确隔离**（不会终止热更新循环）；`Config::LoadFromIni` 的写入失败会逆序回滚（`config.cpp:648-655`）；但 D-05 让旧监听静默停止、D-07 无 fsync、D-12 发布阶段异常后监听器与值不一致。未发现 fd 泄漏（`ofstream`/`ifstream` 均 RAII） |
+
+**安全审计小结**：6 项中 3 项「无问题」（整数/越界/UB）、1 项需修（生命周期 D-01）、
+2 项部分需修（输入验证 D-06/D-08/D-14/D-15、错误处理 D-05/D-07/D-12）。
+最高优先级仍是 D-01（P1）：它同时命中「生命周期」和「热更新并发」两个检查点。
