@@ -34,7 +34,7 @@
 | 24 | platform | `module/platform.md` | ⬜ 待做 | 平台兼容 |
 | 25 | rd_net | `module/rd_net.md` | ⬜ 待做 | JinShan rd::net 兼容 |
 | 26 | reflect | `module/reflect.md` | ✅ 已完成 | 反射序列化 |
-| 27 | relay | `module/relay.md` | ⬜ 待做 | Relay Hub/Pipe |
+| 27 | relay | `module/relay.md` | ✅ 已完成 | Relay Hub/Pipe |
 | 28 | rpc | `module/rpc.md` | ✅ 已完成 | RPC |
 | 29 | storage | `module/storage.md` | ✅ 已完成 | KV/LevelDB/SQLite/ORM |
 | 30 | tools | `module/tools.md` | ⬜ 待做 | 工具 |
