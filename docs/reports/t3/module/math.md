@@ -36,7 +36,7 @@
 | 6 | `src/math/rand.cpp:296-310` | `Perm(n)` 对 `n > vector::max_size` 抛 `length_error`、内存不足抛 `bad_alloc`；Go 为 OOM panic | 异常类型未归一，调用方需 catch 两种 | 文档列出可能异常；或统一转 `std::invalid_argument` | P3 |
 | 7 | `src/math/rand.cpp:93-102` | `GlobalMutex`/`GlobalRand` 为函数内静态对象；其他静态对象析构期调用 rand 全局函数存在静态析构顺序风险 | 理论 UAF；模块内无可触发路径 | 改为 `new` 泄漏式单例或 `atexit` 顺序保护 | P3 |
 
-> 说明：`src/math` 与 `include/go2cpp/math` 本轮**只读**，以上均记录不修（模板允许「记录不修」并给理由）。
+> 说明：`src/math` 与 `include/go2cpp/math` 在 T3 审查轮为只读，以上均记录不修；**大任务 4 收尾轮已处置 #5/#6/#7**，逐条结论与变异证据见 §1.3。
 
 ### 1.2 边界/溢出/除零/浮点比较逐项结论
 
@@ -48,6 +48,30 @@
 | 浮点比较 | 无缺陷。`x == 0.0 && x == y` 仅用于 ±0 判别（正确且必要）；`Float64` 的 `value != 1.0` 是重采样判据（`(2^63-1)/2^63` 会舍入到 1.0，必须重采样） | `src/math/math.cpp:112`、`141`；`src/math/rand.cpp:245-254` |
 | NaN 传播顺序 | 与 Go 一致：先 `±Inf` 后 NaN（`Max(+Inf,NaN)=+Inf`、`Max(x,NaN)=NaN`）；`Modf(NaN)={NaN,NaN}` | `src/math/math.cpp:99-146`、`188-191` |
 | 拒绝采样终止性 | 无死循环：阈值恒 > 0（`max ≥ 2^63-un ≥ 1`），拒绝概率 < 0.5 | `src/math/rand.cpp:194-213` |
+
+### 1.3 P3 处置结论（大任务 4 收尾，HEAD 0f77fb1）
+
+> 本节只处置 §1.1 的 #5/#6/#7 三条 P3；#1/#2（性能）不在本轮范围，#3/#4 经核对已在 HEAD
+> 修复（`rand.hpp:141-147` 的 `span` 运行期检查、`rand.cpp:186-193` 的 `Int()` 32 位分支）。
+> 验证环境：独立 build `.build-t4-mathp3`（Release），命令
+> `ctest --test-dir .build-t4-mathp3 -R 'math|rand'` → **4/4 tests passed**
+> （go2cpp_math_test / go2cpp_rand_test / go_api_crypto_rand / distributed_random）。
+
+| # | 缺陷 | 处置 | 实现（file:line） | 测试证据 | 变异（改坏→红→还原绿） |
+|---|---|---|---|---|---|
+| 5 | 全局 `Seed(int64_t)` 有符号播种语义未写明 | **修（写进契约 + 回归测试）**：实现按 uint64 位模式播种**保持不变**（改变会让已对拍向量全变；Go 1.20+ 已 deprecated），把「不取绝对值 / 不取模 / 按二进制补码位模式」写进文档并加测试锁行为 | `include/go2cpp/math/rand.hpp:345-357` | `tests/math/test_rand.cpp:393`（`RunP3FixChecks`）：`Seed(-1)≡Rand(0xFFFF…FF)`、`Seed(INT64_MIN)≡Rand(0x8000…00)`、`Seed(-1)≠Seed(1)`、全局/本地负种子同序列 | 在 `Rand::Seed` 开头加「负数取负」→ 红 1 条 `FAILED: Seed(-1) differs from Seed(1)`；还原 → `failures=0` |
+| 6 | `Perm(n)` 对 `n > max_size` 抛 `length_error`，异常类型不归一 | **修**：分配前按 `vector<int64_t>::max_size()` 显式拒绝，抛 `invalid_argument`；真实 OOM 的 `bad_alloc` **保留**并在 `@throws` 写明（资源错误 ≠ 参数错误，对应 Go 的 OOM panic） | `src/math/rand.cpp:329-340`；`rand.hpp` 的 `Rand::Perm` / 全局 `Perm` 两处 `@throws` | `Perm(INT64_MAX)` 本地/全局均抛 `invalid_argument`；`Perm(8)` 正常；`Perm(-1)` 仍抛 | 删除 max_size 前置检查 → 红 2 条 `FAILED: Perm(INT64_MAX) throws std::invalid_argument`（本地/全局）；还原 → 绿 |
+| 7 | `GlobalMutex`/`GlobalRand` 为函数内静态对象，退出期析构顺序风险 | **修**：改为 `new` 后不 delete 的泄漏式单例（与 `bufio`/`compress` 哨兵同口径，见 `src/bufio/bufio.cpp:69`）；锁与生成器在含退出期在内的整个进程生命周期有效 | `src/math/rand.cpp:92-112` | `test_rand.cpp:368` 的 `RunExitProbe`：`atexit` 注册**早于**首次全局调用（退出链逆序 ⇒ 回调排在 `GlobalRand` 析构之后），退出期 `Uint64/Seed/Perm` 全部成功，输出 `[rand][exit-probe] ok` | **无法构造决定性变异（实测）**：改回静态对象后同一探针仍 `ok`——`Rand` 平凡析构、glibc `pthread_mutex_destroy` 对默认 mutex 近乎 no-op，析构后再调用静默通过。故以「泄漏式实现 + 退出期探针 + 代码审查」作替代证据 |
+
+**变异矩阵实录**（`/tmp` 副本编译，真树构建不受影响）：
+
+| 变异 | 结果 |
+|---|---|
+| 基线（补丁后） | `exit=0 failures=0`，probe `ok` |
+| M1 `Rand::Seed` 负数取负 | `exit=1 failures=1`（`Seed(-1) differs from Seed(1)`） |
+| M2 删除 `Perm` max_size 检查 | `exit=1 failures=2`（本地/全局 `Perm(INT64_MAX)` 不再抛 `invalid_argument`） |
+| M3 恢复函数内静态对象（P3-7） | `exit=0 failures=0`，probe 仍 `ok` → **不可判红**（原因见上表） |
+
 
 ## 2. 默认配置
 
@@ -265,7 +289,7 @@ std::int64_t v = rng.Intn(100);                     // [0,100)
 - **已改进**：
   1. `tests/math/test_rand.cpp:639-682` 新增 `RunSpanChecks()`（14 条断言），补 `span` 成员直接覆盖；
   2. `docs/modules/infra-usage.md` 基线数字从 15:44 版的「6 处 / 6 文件」更正为「10 处 / 7 文件」（2026-11-18 15:52 实测），并在第 3 节补纯计算模块豁免。
-- **未修（src 只读）**：§1 的 7 条 P2/P3。
+- **未修**：§1 的 P2-1/P2-2（性能：inline/LTO，属另一批）；P3-5/6/7 已在大任务 4 收尾轮处置（见 §1.3）。
 - **未做项（含原因）**：
   1. `docs/modules/math.md` 缺失 —— 不在本轮文件所有权内，建议下轮补；
   2. rand 性能只跑 1 轮 —— 35 分钟预算内优先保覆盖矩阵；math 已 5 轮；rand 数字仅作量级参考；

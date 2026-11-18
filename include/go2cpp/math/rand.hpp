@@ -295,7 +295,10 @@ public:
 
     /**
      * @brief 对应 `Rand.Perm(n)`：返回 `[0, n)` 的一个随机排列。
-     * @throws std::invalid_argument 当 `n < 0`（Go 对应 panic）。
+     * @throws std::invalid_argument 当 `n < 0`，或 `n` 超过 `vector<int64_t>` 的
+     *         `max_size()`（参数错误统一为此类型；Go 对应 panic）。
+     * @throws std::bad_alloc 仅当参数合法但真实内存不足（对应 Go 的 OOM panic；
+     *         它是资源错误而非参数错误，故不归一到 `invalid_argument`）。
      */
     std::vector<std::int64_t> Perm(std::int64_t n);
 
@@ -338,6 +341,18 @@ private:
 // ============================================================================
 
 /// 对应 `rand.Seed(seed)`：重新播种全局生成器。注意 Go 1.20+ 已把它标记为 deprecated。
+///
+/// ## 有符号种子的语义（P3 修复：把约定写进契约）
+/// 实现按 `static_cast<std::uint64_t>(seed)` 把 int64 的**二进制补码位模式**原样
+/// 交给 `Rand::Seed(uint64_t)`：负种子与同值的 `uint64_t` 播种结果完全等价
+/// （`Seed(-1)` 与 `Rand(0xFFFF'FFFF'FFFF'FFFF)` 的序列逐位相同），
+/// **不**取绝对值、**不**取模、**不**做有符号归一。
+///
+/// ## 与 Go 1.19 及更早版本的差异
+/// 旧版 Go 的 `rngSource.Seed` 先执行 `seed %= 2^31-1`（负数再 `+= 2^31-1`），
+/// 丢掉了高位；本模块保留全部 64 位，因此 `Seed(-1)` 两边播出的序列不同。
+/// 两者底层 PRNG 本来就不同（见类注释「与 Go 序列不互通」），所以这里不追求
+/// 跨语言逐位一致，只保证「同一进程内同种子可复现」。
 void Seed(std::int64_t seed);
 
 /// 对应全局 `rand.Uint64()`。
@@ -364,7 +379,8 @@ float Float32();
 double NormFloat64();
 /// 对应全局 `rand.ExpFloat64()`。
 double ExpFloat64();
-/// 对应全局 `rand.Perm(n)`；`n < 0` 抛 `std::invalid_argument`。
+/// 对应全局 `rand.Perm(n)`；参数非法（`n < 0` 或超过 `max_size()`）抛
+/// `std::invalid_argument`，真实内存不足抛 `std::bad_alloc`（语义同 `Rand::Perm`）。
 std::vector<std::int64_t> Perm(std::int64_t n);
 /// 对应全局 `rand.Read(p)`：线程安全，恒填满 `p`。
 std::size_t Read(ByteSpan p);

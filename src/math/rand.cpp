@@ -88,14 +88,27 @@ std::uint64_t EntropySeed() noexcept {
     return seed;
 }
 
+/**
+ * @brief 进程级互斥锁；**故意泄漏**（`new` 后不 delete）。
+ *
+ * ## 为什么不用函数内静态对象（P3 修复）
+ * 其他静态对象的析构函数若在进程退出期调用全局 rand API（`Uint64`/`Perm`/…），
+ * 而本锁先于它被销毁，就是对已析构 mutex 加锁（UB）。glibc 的
+ * `pthread_mutex_destroy` 对默认 mutex 近乎 no-op，事后加锁常常**静默通过**，
+ * 使这类错误既难在测试里复现、又可能在别的 libc 上崩溃。
+ * 改成泄漏式后，锁与生成器在整个进程生命周期（含退出期）始终有效；
+ * 代价是恒定一小块内存，与 `bufio`/`compress` 哨兵错误同口径
+ * （见 `src/bufio/bufio.cpp:69`）。
+ */
 std::mutex& GlobalMutex() {
-    static std::mutex mutex;
-    return mutex;
+    static std::mutex* const mutex = new std::mutex();
+    return *mutex;
 }
 
+/// @brief 进程级生成器；与 `GlobalMutex` 同理**故意泄漏**，不参与静态析构链。
 Rand& GlobalRand() {
-    static Rand generator(EntropySeed());
-    return generator;
+    static Rand* const generator = new Rand(EntropySeed());
+    return *generator;
 }
 
 }  // namespace
@@ -312,6 +325,16 @@ double Rand::ExpFloat64() noexcept {
 std::vector<std::int64_t> Rand::Perm(std::int64_t n) {
     if (n < 0) {
         throw std::invalid_argument("rand.Perm: negative n");
+    }
+    // P3 修复：分配前先按 vector 的 max_size() 显式拒绝，把 length_error 归一成
+    // invalid_argument——调用方只需处理一种「参数错误」异常（Go 侧对应 panic）。
+    // 默认构造的 vector 不分配内存（libstdc++ 为空指针），这里只读它的上限。
+    // 注意：真实 OOM 时 vector 仍抛 bad_alloc，那是资源错误、不是参数错误，
+    // 语义上对应 Go 的 OOM panic，因此**不**转成 invalid_argument。
+    const std::int64_t max_perm =
+        static_cast<std::int64_t>(std::vector<std::int64_t>().max_size());
+    if (n > max_perm) {
+        throw std::invalid_argument("rand.Perm: n exceeds vector max_size");
     }
     std::vector<std::int64_t> result(static_cast<std::size_t>(n));
     // Go 的原地算法：i=0 时也执行一次 m[0] = m[0]，这会消耗一次随机数；

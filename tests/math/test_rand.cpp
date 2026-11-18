@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -357,6 +358,99 @@ void RunBoundsChecks() {
     Check(ThrowsInvalidArgument(
               [] { r::Shuffle(-1, [](std::int64_t, std::int64_t) {}); }),
           "global Shuffle(-1) throws");
+}
+
+/// P3-7 探针：在进程退出期（静态析构链中）调用全局 rand API。
+/// 本函数由 `main` 第一行的 `std::atexit` 注册，**早于** `GlobalRand()` 的首次
+/// 构造；退出链按注册逆序执行，所以它排在 `GlobalRand` 析构**之后**——正是
+/// 「函数内静态对象」版会踩到已析构对象的顺序。泄漏式实现下锁与生成器始终有效，
+/// 回调应完整跑完并打印 ok。
+void RunExitProbe() {
+    try {
+        const std::uint64_t a = r::Uint64();
+        r::Seed(0x5EED2026);
+        const std::uint64_t b = r::Uint64();
+        std::vector<std::int64_t> perm = r::Perm(16);
+        const bool ok = (perm.size() == 16) && (a != b);
+        std::printf("[rand][exit-probe] %s a=%llu b=%llu\n", ok ? "ok" : "bad",
+                    static_cast<unsigned long long>(a),
+                    static_cast<unsigned long long>(b));
+        std::fflush(stdout);
+        if (!ok) {
+            std::_Exit(4);
+        }
+    } catch (...) {
+        std::fprintf(stderr, "[rand][exit-probe] threw during exit\n");
+        std::fflush(stderr);
+        std::_Exit(5);
+    }
+}
+
+/// 大任务 4 收尾：P3-5/6/7 回归测试。
+///   - P3-5 负种子按 uint64 位模式播种（不取绝对值、不取模）；
+///   - P3-6 `Perm` 的参数错误统一为 `std::invalid_argument`（不再是 `length_error`）；
+///   - P3-7 全局实例故意泄漏，退出期（`atexit` 链）仍可安全调用。
+void RunP3FixChecks() {
+    std::printf("[rand][p3] 负种子位模式 / Perm 异常归一 / 退出期全局调用\n");
+
+    // --- P3-5: Seed(int64) 的位模式契约 ---
+    r::Rand neg_one(-1);
+    r::Rand bits_all_ones(std::numeric_limits<std::uint64_t>::max());
+    bool bit_pattern_ok = true;
+    for (int i = 0; i < 8; ++i) {
+        if (neg_one.Uint64() != bits_all_ones.Uint64()) {
+            bit_pattern_ok = false;
+        }
+    }
+    Check(bit_pattern_ok, "Seed(-1) equals Seed(0xFFFFFFFFFFFFFFFF) (bit pattern)");
+
+    const std::int64_t int64_min = std::numeric_limits<std::int64_t>::min();
+    r::Rand neg_min(int64_min);
+    r::Rand bits_min(std::uint64_t{0x8000000000000000ULL});
+    bool sign_bit_ok = true;
+    for (int i = 0; i < 8; ++i) {
+        if (neg_min.Uint64() != bits_min.Uint64()) {
+            sign_bit_ok = false;
+        }
+    }
+    Check(sign_bit_ok, "Seed(INT64_MIN) equals Seed(0x8000000000000000)");
+
+    // 若实现改成取绝对值/有符号归一，Seed(-1) 会退化成 Seed(1)，此断言变红。
+    r::Rand neg(-1);
+    r::Rand pos(1);
+    bool differs = false;
+    for (int i = 0; i < 8; ++i) {
+        if (neg.Uint64() != pos.Uint64()) {
+            differs = true;
+        }
+    }
+    Check(differs, "Seed(-1) differs from Seed(1) (no abs/normalization)");
+
+    // 全局 Seed 与本地 Rand 对负种子保持同一序列。
+    const std::int64_t neg_seed = -20261118;
+    r::Seed(neg_seed);
+    r::Rand local_neg(static_cast<std::uint64_t>(neg_seed));
+    bool global_neg_ok = true;
+    for (int i = 0; i < 8; ++i) {
+        if (r::Uint64() != local_neg.Uint64()) {
+            global_neg_ok = false;
+        }
+    }
+    Check(global_neg_ok, "global Seed(negative) matches Rand(negative)");
+
+    // --- P3-6: Perm 参数错误类型归一 ---
+    r::Rand perm_gen(2026);
+    const std::int64_t huge = std::numeric_limits<std::int64_t>::max();
+    Check(ThrowsInvalidArgument([&] { perm_gen.Perm(huge); }),
+          "Perm(INT64_MAX) throws std::invalid_argument (was length_error)");
+    Check(ThrowsInvalidArgument([] { r::Perm(huge); }),
+          "global Perm(INT64_MAX) throws std::invalid_argument");
+    Check(ThrowsInvalidArgument([] { r::Perm(-1); }),
+          "Perm(-1) still throws std::invalid_argument");
+
+    // 正常路径不受上限检查影响。
+    const std::vector<std::int64_t> perm8 = perm_gen.Perm(8);
+    Check(IsPermutationOf(perm8, 8), "Perm(8) unaffected by max_size guard");
 }
 
 void RunDistributionChecks() {
@@ -1000,6 +1094,8 @@ void RunBenchmarks() {
 }  // namespace
 
 int main() {
+    // P3-7 探针：必须早于任何全局 rand 调用注册（见 RunExitProbe 注释）。
+    std::atexit(RunExitProbe);
     std::printf("=== go2cpp::math/rand 模块测试 ===\n");
     go2cpp_math_test::PrintEnvironment("rand");
 
@@ -1011,6 +1107,7 @@ int main() {
     RunReadChecks();
     RunSpanChecks();
     RunGlobalChecks();
+    RunP3FixChecks();
     RunRealScenarios();
     RunBenchmarks();
 
