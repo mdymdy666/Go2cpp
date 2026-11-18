@@ -53,6 +53,15 @@ int main() {
         Check(!extra, "ownership moved");
         Check(outer->Message() == "outer: once", "message after move");
     }
+
+    // 5) 基类默认实现：非包装错误调用 AddError 返回 false 且文本不变。
+    {
+        auto plain = std::make_shared<go2cpp::error::StringError>(std::string("plain"));
+        go2cpp::error::Error& base = *plain;
+        Check(!base.AddError(Wrap("ignored", nullptr)), "base default AddError == false");
+        Check(plain->Message() == "plain", "base message unchanged");
+    }
+
     std::printf("[wrapped-add-error] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -145,6 +145,18 @@ class Error {
     }
 
     /**
+     * @brief 追加一个内层错误。
+     * @param cause 要追加的错误；基类默认**空实现**（无链结构，不改变任何状态）。
+     * @return 基类默认 false（不支持追加）；`WrappedError` 覆盖并返回是否成功。
+     * @note 可变接口：`ErrorPtr` 是 const 视图，需要可变对象时先取得 `WrappedError*`
+     *       （见 `tests/error/test_wrapped_add_error.cpp`）。
+     */
+    virtual bool AddError(ErrorPtr cause) {
+        (void)cause;
+        return false;
+    }
+
+    /**
      * @brief 类型链身份判断：`target` 的类型名是否在本对象祖先链上。
      * @note 与旧体系 `go2cpp::Is(error, target)`（指针身份）语义不同：
      *       这里判的是“是不是某种错误”，不是“是不是同一条错误”。
@@ -933,7 +945,7 @@ class WrappedError final : public Error {
      * @note 链尾若是普通错误，先包一层空消息的 WrappedError 再挂；空消息在
      *       Message() 展平中被跳过，不影响用户文本。
      */
-    bool AddError(ErrorPtr cause) {
+    bool AddError(ErrorPtr cause) override {
         if (!cause) {
             return false;
         }
