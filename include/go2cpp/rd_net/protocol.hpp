@@ -260,9 +260,10 @@ public:
 
 /// @brief 把 UDP 协议挂到一个已绑定的事件循环 socket 上；失败返回 nullptr。
 ///
-/// @param loop [in,out] 已创建、且已 AttachDatagram 该 socket 的事件循环；须比
-///        返回的 attachment 活得久。
-/// @param socket [in,out] 已绑定到 loop 的 UDP socket；须比 attachment 活得久。
+/// @param loop [in,out] 已创建的事件循环；socket 尚未挂载时本函数自动挂载，
+///        已 AttachDatagram 过的 socket 也可直接调用（新桥接器会收到 OnAttached）；
+///        须比返回的 attachment 活得久。
+/// @param socket [in,out] 已在 OS 层绑定、且未关闭的 UDP socket；须比 attachment 活得久。
 /// @param handler [in,out] 协议实现；须比 attachment 活得久。桥接器接管事件循环层
 ///        回调并转发到 handler 的协议层回调。
 ///
@@ -277,9 +278,10 @@ std::unique_ptr<ProtocolAttachment> AttachProtocol(EventLoop& loop,
 
 /// @brief 把 TCP 流协议挂到一个已绑定的事件循环 socket 上；失败返回 nullptr。
 ///
-/// @param loop [in,out] 已创建、且已 AttachStream 该 socket 的事件循环；须比返回
-///        的 attachment 活得久。
-/// @param socket [in,out] 已绑定到 loop 的 TCP socket；须比 attachment 活得久。
+/// @param loop [in,out] 已创建的事件循环；socket 尚未挂载时本函数自动挂载，
+///        已 AttachStream 过的 socket 也可直接调用（新桥接器会收到 OnAttached）；
+///        须比返回的 attachment 活得久。
+/// @param socket [in,out] 已在 OS 层连接、且未关闭的 TCP socket；须比 attachment 活得久。
 /// @param handler [in,out] 流协议实现；须比 attachment 活得久。桥接器接管事件循环
 ///        层回调并转发到 handler 的协议层回调。
 ///

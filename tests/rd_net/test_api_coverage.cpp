@@ -218,11 +218,16 @@ void TestStreamAttachDataClosed() {
 struct DatagramProbe final : rd::net::Protocol {
     bool attached{false};
     int detached{0};
+    int datagrams{0};
     std::uint16_t local_port{0};
 
     void OnAttached(rd::net::ProtocolContext& context) override {
         local_port = context.LocalEndpoint().port;
         attached = true;
+    }
+    void OnDatagram(rd::net::ProtocolContext&, rd::net::ByteView,
+                    const rd::net::Endpoint&) override {
+        ++datagrams;
     }
     void OnDetached(rd::net::ProtocolContext&, rd::net::DetachReason) override {
         ++detached;
@@ -251,7 +256,7 @@ void TestProtocolContextLocalEndpoint() {
     CHECK(probe.detached >= 1);
 }
 
-// ---- 7. 已知契约缺口：先 AttachDatagram 再 AttachProtocol 时收不到 OnAttached ----
+// ---- 7. 契约：先 AttachDatagram 再 AttachProtocol 也必须真正生效 ----
 void TestAttachOrderContractGap() {
     auto opened = rd::net::DatagramSocket::Open(rd::net::Endpoint{"127.0.0.1", 0});
     CHECK(opened.ok());
@@ -265,12 +270,27 @@ void TestAttachOrderContractGap() {
     }
     auto loop = std::move(created.value());
     DatagramProbe probe;
-    // protocol.hpp:263 要求调用方先 AttachDatagram；此路径下 AttachDatagram 只替换
-    // handler、不回调 OnAttached，桥接器 attached_ 保持 false（协议层静默失效）。
+    // protocol.hpp 允许调用方先 AttachDatagram；修复 P1-1 后，替换 handler 必须
+    // 给新桥接器补发 OnAttached，并且后续数据报要真正转发到协议层。
     CHECK(loop->AttachDatagram(opened.value(), nullptr));
     auto attachment = rd::net::AttachProtocol(*loop, opened.value(), probe);
     CHECK(attachment != nullptr);
-    CHECK(!probe.attached);  // 记录当前缺陷行为（应为 true）
+    CHECK(probe.attached);
+    if (attachment != nullptr) {
+        auto sender = rd::net::DatagramSocket::Open(
+            rd::net::Endpoint{"127.0.0.1", 0});
+        CHECK(sender.ok());
+        if (sender.ok()) {
+            const std::uint8_t payload[] = {0x5a};
+            CHECK(sender.value().SendTo(
+                      rd::net::ByteView{payload, sizeof(payload)},
+                      opened.value().local_endpoint(), nullptr) ==
+                  rd::net::IoStatus::kOk);
+        }
+        loop->ScheduleAfter(ms(100), [&loop] { loop->Stop(); });
+        loop->Run();
+        CHECK(probe.datagrams == 1);
+    }
     attachment.reset();
 }
 

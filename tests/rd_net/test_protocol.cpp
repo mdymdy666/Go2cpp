@@ -537,6 +537,68 @@ private:
     p::DetachReason reason_{p::DetachReason::kError};
 };
 
+// ---------------------------------------------------------------------------
+// P1-2 回归：协议回调内 AttachProtocol 使 slots 扩容，drain 不能持有悬垂 Slot&
+// ---------------------------------------------------------------------------
+class AttachDuringCallbackProtocol : public p::Protocol {
+public:
+    AttachDuringCallbackProtocol(p::EventLoop& loop, p::DatagramSocket& extra)
+        : loop_(loop), extra_(extra) {}
+
+    void OnDatagram(p::ProtocolContext&, p::ByteView, const Endpoint&) override {
+        ++received_;
+        if (!nested_attachment_) {
+            nested_attachment_ = p::AttachProtocol(loop_, extra_, nested_handler_);
+            nested_ok_ = nested_attachment_ != nullptr;
+        }
+        // 第二包证明：回调返回后 EventLoop 还能安全地继续排空原 socket。
+        if (received_ >= 2) {
+            loop_.Stop();
+        }
+    }
+
+    int received() const { return received_; }
+    bool nested_ok() const { return nested_ok_; }
+
+private:
+    p::EventLoop& loop_;
+    p::DatagramSocket& extra_;
+    p::Protocol nested_handler_;
+    std::unique_ptr<p::ProtocolAttachment> nested_attachment_;
+    int received_{0};
+    bool nested_ok_{false};
+};
+
+void TestAttachInsideCallback() {
+    const auto loop = MakeLoop();
+    const auto srv = OpenUdp();
+    const auto cli = OpenUdp();
+    const auto extra = OpenUdp();
+    if (!loop || !srv || !cli || !extra) {
+        return;
+    }
+    AttachDuringCallbackProtocol probe(*loop, *extra);
+    auto attach = p::AttachProtocol(*loop, *srv, probe);
+    CHECK_TRUE(attach != nullptr);
+    if (!attach) {
+        return;
+    }
+    const std::array<std::uint8_t, 8> payload{};
+    for (int i = 0; i < 4; ++i) {
+        const auto status = cli->SendTo(
+            p::ByteView{payload.data(), payload.size()}, srv->local_endpoint(),
+            nullptr);
+        CHECK_TRUE(status == IoStatus::kOk);
+    }
+    // 兜底：若第二包丢失，也不能让测试卡死；正常路径在收到 2 包时立即 Stop。
+    loop->ScheduleAfter(std::chrono::milliseconds(500), [&loop] { loop->Stop(); });
+    loop->Run();
+    std::printf("[ATTACH-IN-CALLBACK] received=%d nested=%d\n", probe.received(),
+                probe.nested_ok() ? 1 : 0);
+    CHECK_TRUE(probe.nested_ok());
+    CHECK_TRUE(probe.received() >= 2);
+}
+
 void TestTimerAndDetach() {
     const auto loop = MakeLoop();
     const auto sock = OpenUdp();
@@ -576,6 +638,7 @@ int main() {
     TestAckBitmap32To64();
     TestSendToNonBlocking();
     TestPerTickCap();
+    TestAttachInsideCallback();
     TestTimerAndDetach();
     std::printf("checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

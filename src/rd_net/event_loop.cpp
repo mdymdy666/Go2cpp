@@ -132,7 +132,9 @@ void EventLoop::DrainWakeFd() {
  *
  * ## 步骤
  * step1. 校验 impl_ 与 socket 有效性，失败即返回 false；
- * step2. 先查重：同一 socket 已挂载时只替换 handler，不新增 slot（避免同一 fd 被 poll 两次、事件被消费两遍）；
+ * step2. 先查重：同一 socket 已挂载时替换 handler，不新增 slot（避免同一 fd 被 poll 两次、事件被消费两遍）；
+ *         handler 变化时立即回调新 handler 的 OnAttached，保证「先 AttachDatagram 再
+ *         AttachProtocol」不会因静默替换而让桥接器一直处于未挂载状态；
  * step3. 构造 Slot 并优先复用空闲槽位；复用失败才 push_back 并预留 poll 表容量；
  * step4. 挂载成功后立即回调 handler->OnAttached，让协议层可以马上发起首包或注册定时器。
  *
@@ -149,7 +151,13 @@ bool EventLoop::AttachDatagram(DatagramSocket& socket, Protocol* handler) {
     }
     for (Slot& slot : impl_->slots) {
         if (slot.active && slot.datagram == &socket) {
+            Protocol* const previous = slot.datagram_handler;
             slot.datagram_handler = handler;
+            // 预挂载后再 AttachProtocol：必须让新 handler 收到 OnAttached，
+            // 否则桥接器的 attached_ 永远为 false，协议层会静默丢包。
+            if (handler != nullptr && handler != previous) {
+                handler->OnAttached(*this);
+            }
             return true;
         }
     }
@@ -186,7 +194,12 @@ bool EventLoop::AttachStream(StreamSocket& socket, StreamProtocol* handler) {
     }
     for (Slot& slot : impl_->slots) {
         if (slot.active && slot.stream == &socket) {
+            StreamProtocol* const previous = slot.stream_handler;
             slot.stream_handler = handler;
+            // 与 UDP 同理：预挂载后换 handler 也必须补发 OnAttached。
+            if (handler != nullptr && handler != previous) {
+                handler->OnAttached(*this);
+            }
             return true;
         }
     }
@@ -547,27 +560,40 @@ void EventLoop::DispatchReadyEvents(int ready) {
 }
 
 void EventLoop::DrainDatagramSlot(std::size_t slot_index) {
-    Slot& slot = impl_->slots[slot_index];
-    if (!slot.active || slot.datagram == nullptr) {
+    // 记录本次派发的 socket：回调内可能 Detach 后让别的 socket 复用同一槽位。
+    if (slot_index >= impl_->slots.size()) {
+        return;
+    }
+    DatagramSocket* const socket = impl_->slots[slot_index].active
+                                       ? impl_->slots[slot_index].datagram
+                                       : nullptr;
+    if (socket == nullptr) {
         return;
     }
     for (std::size_t i = 0; i < kMaxPacketsPerTick; ++i) {
-        if (!slot.active || slot.datagram == nullptr) {
+        // 每轮重取 slot：回调内 Attach 可能 push_back 导致 slots 扩容，
+        // 上一轮持有的 Slot& 会悬垂（UAF），因此引用绝不跨用户回调。
+        if (slot_index >= impl_->slots.size()) {
             return;
         }
+        Slot& slot = impl_->slots[slot_index];
+        if (!slot.active || slot.datagram != socket) {
+            return;
+        }
+        Protocol* const handler = slot.datagram_handler;
         Endpoint from;
         std::size_t received = 0;
         MutableByteView view{impl_->scratch.data(), impl_->scratch.size()};
-        const IoStatus status = slot.datagram->RecvFrom(view, &from, &received);
+        const IoStatus status = socket->RecvFrom(view, &from, &received);
         if (status == IoStatus::kWouldBlock) {
             return;
         }
         if (status == IoStatus::kOk || status == IoStatus::kTruncated) {
             const std::size_t length =
                 received < impl_->scratch.size() ? received : impl_->scratch.size();
-            if (slot.datagram_handler != nullptr) {
+            if (handler != nullptr) {
                 ByteView data{impl_->scratch.data(), length};
-                slot.datagram_handler->OnDatagram(data, from);
+                handler->OnDatagram(data, from);
             }
             continue;
         }
@@ -578,32 +604,49 @@ void EventLoop::DrainDatagramSlot(std::size_t slot_index) {
 }
 
 void EventLoop::DrainStreamSlot(std::size_t slot_index) {
-    Slot& slot = impl_->slots[slot_index];
-    if (!slot.active || slot.stream == nullptr) {
+    // 与 UDP 相同：槽位引用绝不跨用户回调，回调后按 socket 身份重新确认。
+    if (slot_index >= impl_->slots.size()) {
+        return;
+    }
+    StreamSocket* const socket = impl_->slots[slot_index].active
+                                     ? impl_->slots[slot_index].stream
+                                     : nullptr;
+    if (socket == nullptr) {
         return;
     }
     for (std::size_t i = 0; i < kMaxPacketsPerTick; ++i) {
-        if (!slot.active || slot.stream == nullptr) {
+        if (slot_index >= impl_->slots.size()) {
             return;
         }
+        Slot& slot = impl_->slots[slot_index];
+        if (!slot.active || slot.stream != socket) {
+            return;
+        }
+        StreamProtocol* const handler = slot.stream_handler;
         std::size_t received = 0;
         MutableByteView view{impl_->scratch.data(), impl_->scratch.size()};
-        const IoStatus status = slot.stream->Recv(view, &received);
+        const IoStatus status = socket->Recv(view, &received);
         if (status == IoStatus::kWouldBlock) {
             return;
         }
         if (status == IoStatus::kOk && received > 0) {
-            if (slot.stream_handler != nullptr) {
+            if (handler != nullptr) {
                 ByteView data{impl_->scratch.data(), received};
-                slot.stream_handler->OnData(data);
+                handler->OnData(data);
             }
             continue;
         }
         // kClosed / kReset / 读 0 字节 / 错误：通知后摘除。
-        if (slot.stream_handler != nullptr) {
-            slot.stream_handler->OnClosed();
+        if (handler != nullptr) {
+            handler->OnClosed();
         }
-        DetachSlot(slot_index);
+        // OnClosed 可能已 Detach/复用槽位；只摘除仍然指向本 socket 的槽位。
+        if (slot_index < impl_->slots.size()) {
+            const Slot& current = impl_->slots[slot_index];
+            if (current.active && current.stream == socket) {
+                DetachSlot(slot_index);
+            }
+        }
         return;
     }
 }
@@ -823,7 +866,7 @@ void EventLoop::DrainWakeFd() {}
  * 写错会把 A 的可读事件派发给 B（数据错配）。
  *
  * ## 步骤
- * step1. 校验 impl_ 与 socket，查重（同 socket 只替换 handler）；
+ * step1. 校验 impl_ 与 socket，查重（同 socket 只替换 handler，并补发新 handler 的 OnAttached）；
  * step2. 配额检查：slots 已满 63 时拒绝（等待句柄上限 64 含唤醒事件）；
  * step3. WSACreateEvent + WSAEventSelect 注册 FD_READ（UDP 无 FD_CLOSE 语义）；
  * step4. 复用空槽位或追加，成功后回调 OnAttached。
@@ -840,7 +883,13 @@ bool EventLoop::AttachDatagram(DatagramSocket& socket, Protocol* handler) {
     }
     for (Slot& slot : impl_->slots) {
         if (slot.active && slot.datagram == &socket) {
+            Protocol* const previous = slot.datagram_handler;
             slot.datagram_handler = handler;
+            // 预挂载后再 AttachProtocol：必须让新 handler 收到 OnAttached，
+            // 否则桥接器的 attached_ 永远为 false，协议层会静默丢包。
+            if (handler != nullptr && handler != previous) {
+                handler->OnAttached(*this);
+            }
             return true;
         }
     }
@@ -887,7 +936,12 @@ bool EventLoop::AttachStream(StreamSocket& socket, StreamProtocol* handler) {
     }
     for (Slot& slot : impl_->slots) {
         if (slot.active && slot.stream == &socket) {
+            StreamProtocol* const previous = slot.stream_handler;
             slot.stream_handler = handler;
+            // 与 UDP 同理：预挂载后换 handler 也必须补发 OnAttached。
+            if (handler != nullptr && handler != previous) {
+                handler->OnAttached(*this);
+            }
             return true;
         }
     }
@@ -1284,27 +1338,40 @@ void EventLoop::DispatchReadyEvents(int ready) {
 }
 
 void EventLoop::DrainDatagramSlot(std::size_t slot_index) {
-    Slot& slot = impl_->slots[slot_index];
-    if (!slot.active || slot.datagram == nullptr) {
+    // 记录本次派发的 socket：回调内可能 Detach 后让别的 socket 复用同一槽位。
+    if (slot_index >= impl_->slots.size()) {
+        return;
+    }
+    DatagramSocket* const socket = impl_->slots[slot_index].active
+                                       ? impl_->slots[slot_index].datagram
+                                       : nullptr;
+    if (socket == nullptr) {
         return;
     }
     for (std::size_t i = 0; i < kMaxPacketsPerTick; ++i) {
-        if (!slot.active || slot.datagram == nullptr) {
+        // 每轮重取 slot：回调内 Attach 可能 push_back 导致 slots 扩容，
+        // 上一轮持有的 Slot& 会悬垂（UAF），因此引用绝不跨用户回调。
+        if (slot_index >= impl_->slots.size()) {
             return;
         }
+        Slot& slot = impl_->slots[slot_index];
+        if (!slot.active || slot.datagram != socket) {
+            return;
+        }
+        Protocol* const handler = slot.datagram_handler;
         Endpoint from;
         std::size_t received = 0;
         MutableByteView view{impl_->scratch.data(), impl_->scratch.size()};
-        const IoStatus status = slot.datagram->RecvFrom(view, &from, &received);
+        const IoStatus status = socket->RecvFrom(view, &from, &received);
         if (status == IoStatus::kWouldBlock) {
             return;
         }
         if (status == IoStatus::kOk || status == IoStatus::kTruncated) {
             const std::size_t length =
                 received < impl_->scratch.size() ? received : impl_->scratch.size();
-            if (slot.datagram_handler != nullptr) {
+            if (handler != nullptr) {
                 ByteView data{impl_->scratch.data(), length};
-                slot.datagram_handler->OnDatagram(data, from);
+                handler->OnDatagram(data, from);
             }
             continue;
         }
@@ -1315,32 +1382,49 @@ void EventLoop::DrainDatagramSlot(std::size_t slot_index) {
 }
 
 void EventLoop::DrainStreamSlot(std::size_t slot_index) {
-    Slot& slot = impl_->slots[slot_index];
-    if (!slot.active || slot.stream == nullptr) {
+    // 与 UDP 相同：槽位引用绝不跨用户回调，回调后按 socket 身份重新确认。
+    if (slot_index >= impl_->slots.size()) {
+        return;
+    }
+    StreamSocket* const socket = impl_->slots[slot_index].active
+                                     ? impl_->slots[slot_index].stream
+                                     : nullptr;
+    if (socket == nullptr) {
         return;
     }
     for (std::size_t i = 0; i < kMaxPacketsPerTick; ++i) {
-        if (!slot.active || slot.stream == nullptr) {
+        if (slot_index >= impl_->slots.size()) {
             return;
         }
+        Slot& slot = impl_->slots[slot_index];
+        if (!slot.active || slot.stream != socket) {
+            return;
+        }
+        StreamProtocol* const handler = slot.stream_handler;
         std::size_t received = 0;
         MutableByteView view{impl_->scratch.data(), impl_->scratch.size()};
-        const IoStatus status = slot.stream->Recv(view, &received);
+        const IoStatus status = socket->Recv(view, &received);
         if (status == IoStatus::kWouldBlock) {
             return;
         }
         if (status == IoStatus::kOk && received > 0) {
-            if (slot.stream_handler != nullptr) {
+            if (handler != nullptr) {
                 ByteView data{impl_->scratch.data(), received};
-                slot.stream_handler->OnData(data);
+                handler->OnData(data);
             }
             continue;
         }
         // kClosed / kReset / 读 0 字节 / 错误：通知后摘除。
-        if (slot.stream_handler != nullptr) {
-            slot.stream_handler->OnClosed();
+        if (handler != nullptr) {
+            handler->OnClosed();
         }
-        DetachSlot(slot_index);
+        // OnClosed 可能已 Detach/复用槽位；只摘除仍然指向本 socket 的槽位。
+        if (slot_index < impl_->slots.size()) {
+            const Slot& current = impl_->slots[slot_index];
+            if (current.active && current.stream == socket) {
+                DetachSlot(slot_index);
+            }
+        }
         return;
     }
 }

@@ -74,7 +74,8 @@ public:
     /// @brief 禁止赋值：同拷贝构造，避免双重关闭。
     EventLoop& operator=(const EventLoop&) = delete;
 
-    /// @brief 绑定 UDP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler。
+    /// @brief 绑定 UDP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler；
+    ///        新 handler 会在返回前收到 OnAttached。
     ///
     /// @param socket [in,out] 已打开且非阻塞的 UDP socket；本函数只登记 fd 与读
     ///        事件，不改 socket 选项。对象须存活到 Detach 或循环析构。
@@ -87,7 +88,8 @@ public:
     ///   调用方**不要**再用该 socket 发数据，先关闭它并降级到独立循环。
     bool AttachDatagram(DatagramSocket& socket, Protocol* handler);
 
-    /// @brief 绑定 TCP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler。
+    /// @brief 绑定 TCP socket。fd 无效时返回 false（不注册）。重复绑定只更新 handler；
+    ///        新 handler 会在返回前收到 OnAttached。
     ///
     /// @param socket [in,out] 已连接且非阻塞的 TCP socket；只登记 fd 与读事件，
     ///        socket 选项保持不变。对象须存活到 Detach 或循环析构。
