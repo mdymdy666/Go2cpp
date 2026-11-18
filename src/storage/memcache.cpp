@@ -308,7 +308,11 @@ class MemCache::Impl {
     return error_.empty();
   }
 
-  const std::string& LastError() const { return error_; }
+  std::string LastError() const {
+    // P2（F1）：同 Watcher，持锁拷贝，避免并发 Fail() 读到悬垂文本。
+    std::lock_guard<std::mutex> lk(err_mu_);
+    return error_;
+  }
 
   bool Fail(const std::string& what) {
     std::lock_guard<std::mutex> lk(err_mu_);
@@ -602,7 +606,7 @@ std::string MemCache::StatsString() const { return impl_->StatsString(); }
 
 bool MemCache::ok() const { return impl_->ok(); }
 
-const std::string& MemCache::LastError() const { return impl_->LastError(); }
+std::string MemCache::LastError() const { return impl_->LastError(); }
 
 }  // namespace storage
 }  // namespace go2cpp

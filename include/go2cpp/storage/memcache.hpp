@@ -149,8 +149,8 @@ class MemCache {
   bool ok() const;
   /// @brief 最近一次失败的错误文本。
   ///
-  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
-  const std::string& LastError() const;
+  /// @return 错误文本副本（并发失败安全）；从未失败时为空串。
+  std::string LastError() const;
   /// @brief 构造时使用的配置。
   ///
   /// @return MemCacheOptions 常量引用；生命周期同本对象。

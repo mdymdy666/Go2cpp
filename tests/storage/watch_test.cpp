@@ -22,10 +22,19 @@ int main() {
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <thread>
 #include <vector>
 
 #include "../common/temp_dir.hpp"
+template <typename T>
+struct LastErrorTypeProbe {
+  using Type = decltype(std::declval<T&>().LastError());
+};
+// P2（F1）：错误文本必须按值返回，避免并发失败时读到被改写的引用。
+static_assert(std::is_same<typename LastErrorTypeProbe<go2cpp::storage::Watcher>::Type, std::string>::value,
+              "Watcher::LastError must return std::string by value");
 
 using go2cpp::storage::KV;
 using go2cpp::storage::WatchEvent;
@@ -326,6 +335,55 @@ void TestNoSubscriberFastPath() {
 // 修复后：FlushOffsets/Put/Delete/Write 都返回 false 且不解引用已释放的
 // KV；~Watcher（内部 Close -> FlushOffsets）也不崩溃。旧实现在这里会
 // 解引用悬垂 KV*（ASan 下 heap-use-after-free，Release 下可能崩溃）。
+
+// P2（C4）：先持久化事件、Close，再以 persist_events=false 重开时，内存事件
+// 序号必须从上一次 last_seq 续起，不能回退到 1（否则 Offset/Replay 游标倒退）。
+void TestSeqAcrossReopenModes() {
+  const std::string dir = go2cpp_test::MakeTempDir("seq_reopen");
+  std::uint64_t last = 0;
+  {
+    auto kv = KV::Open(dir);
+    auto watcher = Watcher::Open(kv.get(), dir + "/watch");
+    CHECK(watcher != nullptr);
+    if (watcher == nullptr) {
+      return;
+    }
+    CHECK(watcher->Watch("s/", [](const WatchEvent&) {}) != 0);
+    for (int i = 0; i < 3; ++i) {
+      CHECK(watcher->Put("s/" + std::to_string(i), "v"));
+    }
+    last = watcher->last_seq();
+    CHECK(last >= 2);
+    CHECK(watcher->FlushOffsets());
+    watcher.reset();
+    kv->Close();
+  }
+  {
+    auto kv = KV::Open(dir);
+    WatchOptions options;
+    options.persist_events = false;
+    auto watcher = Watcher::Open(kv.get(), dir + "/watch", options);
+    CHECK(watcher != nullptr);
+    if (watcher == nullptr) {
+      return;
+    }
+    CHECK(watcher->last_seq() == last);
+    std::vector<std::uint64_t> seqs;
+    CHECK(watcher->Watch("s/", [&seqs](const WatchEvent& e) {
+      seqs.push_back(e.seq);
+    }) != 0);
+    CHECK(watcher->Put("s/new", "v"));
+    CHECK(seqs.size() == 1);
+    if (!seqs.empty()) {
+      // 旧实现：mem_seq_ 从 0 起，这里会是 1（倒退）。
+      CHECK(seqs[0] > last);
+    }
+    CHECK(watcher->last_seq() > last);
+    watcher.reset();
+    kv->Close();
+  }
+}
+
 void TestKvDestroyedBeforeWatcher() {
   const std::string dir = go2cpp_test::MakeTempDir("watch_kv_gone");
   KV* kv = KV::Open(dir).release();
@@ -378,6 +436,7 @@ int main(int argc, char** argv) {
   TestAsync();
   TestManyWrites(n);
   TestKvDestroyedBeforeWatcher();
+  TestSeqAcrossReopenModes();
   std::printf("%s: %d checks, %d failures\n",
               g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

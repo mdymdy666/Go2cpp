@@ -132,18 +132,23 @@ class Watcher::Impl {
     }
     last_seq_.store(log_->next_seq() == 0 ? 0 : log_->next_seq() - 1,
                     std::memory_order_relaxed);
+    // P2（C4）：内存事件序号必须从日志末尾续起；否则先持久化、再以
+    // persist_events=false 重开时 seq 从 1 重来，Offset/游标倒退。
+    mem_seq_.store(last_seq_.load(std::memory_order_relaxed),
+                   std::memory_order_relaxed);
     if (!opt_.sync_callbacks) {
       worker_ = std::thread(&Impl::WorkerLoop, this);
     }
-    opened_ = true;
+    opened_.store(true, std::memory_order_release);
     return true;
   }
 
   void Close() {
-    if (!opened_) {
+    // P2（C3）：opened_ 由多线程读写：用 exchange 原子地取走关闭权，
+    // 并发 Close 只有一个线程继续清理，其余直接返回（幂等）。
+    if (!opened_.exchange(false, std::memory_order_acq_rel)) {
       return;
     }
-    opened_ = false;
     if (worker_.joinable()) {
       {
         std::lock_guard<std::mutex> lk(q_mu_);
@@ -162,7 +167,7 @@ class Watcher::Impl {
 
   std::uint64_t Watch(std::string_view prefix, Callback cb,
                       std::uint64_t stable_id) {
-    if (!opened_ || !cb) {
+    if (!opened_.load(std::memory_order_acquire) || !cb) {
       Fail("watcher not open or null callback");
       return 0;
     }
@@ -480,7 +485,12 @@ class Watcher::Impl {
     return error_.empty();
   }
 
-  const std::string& LastError() const { return error_; }
+  std::string LastError() const {
+    // P2（F1）：error_ 可能被另一线程的 Fail() 改写，必须持锁拷贝；
+    // 返回引用会让调用方在锁外读到被重新分配的 std::string（UAF/竞争）。
+    std::lock_guard<std::mutex> lk(err_mu_);
+    return error_;
+  }
 
   const WatchOptions& options() const { return opt_; }
 
@@ -574,7 +584,7 @@ class Watcher::Impl {
 
   mutable std::mutex err_mu_;
   std::string error_;
-  bool opened_ = false;
+  std::atomic<bool> opened_{false};
 
   std::mutex q_mu_;
   std::condition_variable q_cv_;
@@ -653,7 +663,7 @@ std::string Watcher::StatsString() const { return impl_->StatsString(); }
 
 bool Watcher::ok() const { return impl_->ok(); }
 
-const std::string& Watcher::LastError() const { return impl_->LastError(); }
+std::string Watcher::LastError() const { return impl_->LastError(); }
 
 const WatchOptions& Watcher::options() const { return impl_->options(); }
 

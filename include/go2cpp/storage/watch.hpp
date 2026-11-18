@@ -144,6 +144,9 @@ class Watcher {
   bool Notify(std::string_view key, std::string_view value, bool deleted);
 
   /// @brief 从变更日志重放 seq >= from_seq 且匹配订阅前缀的事件。
+  /// @note 只有「产生时至少有一个匹配订阅」的事件才写日志：无订阅或
+  ///       无前缀匹配期间的写不会被记录，Replay 也看不到（设计如此）。
+  ///       需要完整历史时，必须在写发生之前先 Watch()。
   ///
   /// @param id [in] 订阅 id（决定前缀与回调）。
   /// @param from_seq [in] 起始事件序号（含）；通常传 Offset(id)。
@@ -188,8 +191,8 @@ class Watcher {
   bool ok() const;
   /// @brief 最近一次失败的错误文本。
   ///
-  /// @return 错误文本常量引用（生命周期同本对象）；从未失败时为空串。
-  const std::string& LastError() const;
+  /// @return 错误文本副本（并发失败安全）；从未失败时为空串。
+  std::string LastError() const;
   /// @brief 打开时使用的配置。
   ///
   /// @return WatchOptions 常量引用；生命周期同本对象。

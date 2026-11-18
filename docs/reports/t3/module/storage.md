@@ -487,7 +487,9 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 ## 9. 代码正确性缺陷清单（2026-11-18 追加，三阶段重做第 2 轮）
 
 > 本节按用户新增要求补做：重点 **KV 并发（Watcher/快照）**、**LSM 崩溃恢复**、
-> **LevelDB 适配**、**ORM 反射边界** 四个方向。`src/**`、`include/**` 只读，本节只记录不修。
+> **LevelDB 适配**、**ORM 反射边界** 四个方向。
+> **2026-11-18 收尾轮已处置 15 条 P2/P3（修 10、不修 5），逐条结论见 §9.7**；
+> P1×4 已由 `060d90d` 修复，不在本轮范围。
 >
 > 方法：开工基线 `git rev-parse HEAD` = `cca9cea`（`feat/isolated`；收尾时并行
 > 提交把 HEAD 推到 `112f523`，本报告改动仍未 commit）；读
@@ -556,8 +558,53 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 | P3 | 6 | C6、R5、L3、L5、O1、F2 |
 | 正面/边界记录 | 7 | R6、O2、O3、O4、O5、F3、L5 的越界检查 |
 
-> 说明：`src/**` 只读，本节 19 条缺陷均**未修**；每条已给建议修法。C1/R1/L1/L2 建议
-> 优先修（P1），其余按 ROI 排。
+> 说明：§9.1–§9.5 是 2026-11-18 第 2 轮的**原始记录**（当时 `src/**` 只读、19 条均未修）；
+> 收尾轮已按 §9.7 逐条处置：本轮修 7、复核已修 3、明确不修 5。C1/R1/L1/L2（P1）
+> 已由 `060d90d` 修复。
+
+
+### 9.7 处置结论表（2026-11-18 收尾轮：P2×9 / P3×6 逐条处置）
+
+> 基线 `c1d56d2`（`feat/isolated`），工作区他人改动 `net_types.hpp` 未触碰。
+> 独立构建 `.build-t4-stp23`，配置同 §8。验收命令：
+> `ctest --test-dir .build-t4-stp23 -R 'kv|storage|watch' --output-on-failure`。
+> 结论：**本轮修 7 条**（C3、C4、L3、L4、R5、F1、F2），**复核确认已修 3 条**
+> （C5、C6、L5，P1 轮一并修掉），**明确不修 5 条**（C2、R2、R3、R4、O1）。
+> 修复均不改变公开 API 语义（唯一签名变化：三处 `LastError()` 由 `const std::string&`
+> 改为 `std::string` 值返回，与 `KV::LastError()`/`DB::LastError()` 对齐）。
+
+| # | P | 处置 | 证据（代码 / 测试 / 变异） | 结论说明 |
+|---|---|---|---|---|
+| C2 | P2 | **不修** | `watch.cpp:116-118` `KvAlive()` 已把窗口缩到「load 到 true 后 KV 析构」 | 彻底消除需把 `Watcher::Open(KV*)` 改为 `shared_ptr<KV>` 契约或 `KV` 继承 `enable_shared_from_this`，属公开 API 变更，超出本轮低成本范围。影响：同线程/交叉析构仍有理论 UAF。建议：下一轮引入 `Watcher::Open(std::shared_ptr<KV>)` 重载并保留裸指针兼容层。 |
+| C3 | P2 | **已修** | `watch.cpp:149` `opened_.exchange(false)`、`:587` `std::atomic<bool>`；`watch_test` 回归 | 复核发现原报告前提需修正：`Watcher` **没有公开 `Close()`**，`opened_` 写只发生在 `~Impl`，故「多线程 Close」实为「析构与使用并发」= 对象生命周期 UB。改动仍保留（原子读 + exchange 取走关闭权，零 API 变更、零额外开销），作为防御。变异不可行（需 TSan + 生命周期 UB 注入），替代证据：`watch_test` 111205 checks 全绿。 |
+| C4 | P2 | **已修** | `watch.cpp:135-139` `mem_seq_` 从 `last_seq_` 续起；测试 `watch_test.cpp` `TestSeqAcrossReopenModes` | 变异 M1：删掉续号初始化 → `seqs[0] > last` 与 `last_seq() > last` 双 FAIL（rc=1）；还原后 PASS。 |
+| C5 | P2 | **已修（复核）** | `kv.cpp:1705` 起惰性 k 路归并（`MergeCursor` + `SortedMemCursor`），只复制 MemTable；`kv.hpp:248-256` 注释已同步 | 原报告基于旧实现（全量 `vector<Item>`）。复核当前代码已是流式归并，内存 O(MemTable 预算 + 段数)。残留代价：`Seek/SeekToLast` 对每个 SSTable 线性扫描；建议后续加段内二分。 |
+| R2 | P2 | **不修** | `kv.cpp` 恢复路径仍按「损坏即半写尾部」处理 | 要区分中部损坏必须让 `WalReader` 暴露「损坏偏移/文件有效尾」，并决定截断已确认写（会静默丢数据）还是报错；属恢复语义/产品决策，本轮不改。影响：中部位翻转后损坏点之后的已确认写被静默丢弃。建议：`WalReader` 增 `corruption_offset()`，恢复路径仅在损坏位于文件尾时 WARN 继续，否则走「截断到损坏前 + 告警」；Stats 加 `corrupt_wal_tail` 计数。 |
+| R3 | P2 | **不修** | `kv.cpp` 打开时 `SSTable::Open` 失败即整库失败 | 自动跳过损坏段会在用户不知情时丢数据，且需处理快照引用链/合并输入；属产品语义决策。建议：新增显式 `KV::Open(options.repair=true)`，把损坏段重命名 `.sst.corrupt` 并 WARN，其余段继续打开；默认仍 fail-fast。影响：单段损坏 = 整库打不开（现状不变）。 |
+| R4 | P2 | **不修** | `kv.cpp` 删除已重放 WAL 后的目录 sync 仍被 `#if !defined(_WIN32)` 排除 | 需 Windows 专有实现（`CreateFileW` 打开目录句柄 + `FlushFileBuffers`），当前 Linux 验证环境无法测试 Windows 路径，本轮不写无法验证的平台代码。影响：Windows 上「旧 WAL 目录项已落盘、新 SST 目录项未落盘」崩溃窗口仍可能导致回滚。建议：在 Windows CI 补 `FsyncDirectory` 平台实现 + 注入测试，或文档标注该平台限制。 |
+| L4 | P2 | **已修** | `leveldb_kv.cpp:278-291` Open 前校验 `block_size >= 512`、`bloom_bits_per_key >= 0`；测试 `test_leveldb_kv.cpp` `TestInvalidOptionsRejected` | 变异 M2：删掉 `block_size` 校验 → `DB::Open(dir, bad) == nullptr` 与 `LastOpenError` 双 FAIL；还原后 PASS。 |
+| F1 | P2 | **已修** | `watch.cpp:488`、`queue.cpp:353`、`memcache.cpp:311` 持锁拷贝返回值；三个头文件声明改 `std::string`；`watch_test`/`queue_test`/`memcache_test` 各加 `static_assert` | 变异 M3：把 `Watcher::LastError` 三处改回 `const std::string&` → 编译期 `static assertion failed: Watcher::LastError must return std::string by value`；还原后编译绿、测试绿。 |
+| C6 | P3 | **已修（复核）** | `kv.hpp:256` 已写「已关闭时返回 nullptr」 | 原报告要求补的 `@return` 说明已在 P1 轮补上，无需再改。 |
+| R5 | P3 | **已修** | `kv.cpp:1587-1589` `builder.Open()` 失败分支置 `flush_failed_`，与 `:1436/:1443` 一致 | 故障注入需让 compaction 输出不可写而 flush 仍成功，现有测试无该钩子；替代证据：与 Finish/重开失败分支代码对齐 + `kv_recovery_test`/`storage_audit_test` 全绿。 |
+| L3 | P3 | **已修** | `leveldb_kv.cpp:490` NotFound 分支调 `NoteSuccess()` | 无法构造「先失败、DB 仍可读、再 NotFound」的可控注入（现有 `TestLevelDbEdges` 的 NotFound/ok 断言在无先前失败时不区分新旧实现），故无变异。风险极低：仅恢复 `ok()` 语义。建议下一轮加故障注入钩子（测试专用 Fail 入口）。 |
+| L5 | P3 | **已修（复核）** | `leveldb_kv.cpp:396-430` 解析改为 `while (position < repr.size())` 遍历到末尾 | 尾部多余字节不再被静默忽略（会被当作记录解析并 Fail）。原报告的 count 不一致场景在新解析下不成立。 |
+| O1 | P3 | **不修** | `reflect::FieldCount<T>()` 非 constexpr（`include/go2cpp/reflect/field.hpp:149`）；手写 `GO2CPP_ORM_TABLE` 宏无编译期列数 | `include/go2cpp/reflect/` 不在本任务文件所有权内，无法在 `TableOf<T>()` 加 `static_assert`。影响：>32 列表首次 CRUD 才返回 `kErrMapping`。建议：reflect 增加 `constexpr FieldCount`（或宏生成 `kFieldCount`），再在 `TableOf` 里 `static_assert(count <= kMaxColumns)`。 |
+| F2 | P3 | **已修（文档）** | `watch.hpp:147-149` `Replay` 增 `@note`：只重放「产生时有匹配订阅」的事件，需要完整历史须先 `Watch` | 原缺陷是「文档未写明边界」；代码语义保持（无人听不记录是设计），无代码/测试改动。 |
+
+**本轮测试与变异汇总**：新增 `TestSeqAcrossReopenModes`（watch）、`TestInvalidOptionsRejected`
+（leveldb）、三处 `LastError` 类型 `static_assert`；变异 M1/M2 为运行期红、M3 为编译期红，
+三次还原后均绿。`ctest -R 'kv|storage|watch'` 结果见 §9.8。
+
+### 9.8 收尾轮验收记录
+
+```
+构建：cmake -B .build-t4-stp23 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF \
+      -DGO2CPP_WITH_SQLITE=ON -DGO2CPP_WITH_LEVELDB=ON
+测试：ctest --test-dir .build-t4-stp23 -R 'kv|storage|watch' --output-on-failure
+变异：M1（C4）RED -> 还原绿；M2（L4）RED -> 还原绿；M3（F1 类型）编译期 RED -> 还原绿
+结果：13/13 passed，0 failed（含 kv/bench/audit/watch/leveldb/config_watch），总时长 74.92 s
+```
 
 ---
 

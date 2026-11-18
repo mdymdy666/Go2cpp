@@ -1584,6 +1584,9 @@ void KV::Impl::MaybeCompactLocked() {
   SSTableBuilder builder(opt_, path, inputs[0]->logical_seq());
   if (!builder.Open()) {
     SetError("open compaction output failed: " + path);
+    // P3（R5）：与 Finish/重开失败分支一致，必须进入故障态；否则
+    // compaction 反复失败、写却继续成功，段数增长、读放大恶化。
+    flush_failed_ = true;
     return;
   }
 

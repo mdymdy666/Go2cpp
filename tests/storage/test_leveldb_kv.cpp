@@ -617,6 +617,33 @@ void TestIteratorLifetime() {
 
 // P1-d：DB::LastError 返回副本（不返回指向会被 Fail() 覆盖的成员引用）；
 // Close 与读写并发不再 delete 裸指针（旧实现 use-after-free）。
+
+// P2（L4）：block_size=0 / 负 Bloom 位数必须在 Open 前被拒绝；合法边界可开。
+void TestInvalidOptionsRejected() {
+  const std::string dir = go2cpp_test::MakeTempDir("ldb_badopt");
+  {
+    ldb::Options bad;
+    bad.block_size = 0;
+    CHECK(ldb::DB::Open(dir, bad) == nullptr);
+    CHECK(ldb::DB::LastOpenError().find("block_size") != std::string::npos);
+
+    bad = ldb::Options();
+    bad.bloom_bits_per_key = -1;
+    CHECK(ldb::DB::Open(dir, bad) == nullptr);
+    CHECK(ldb::DB::LastOpenError().find("bloom_bits_per_key") !=
+          std::string::npos);
+
+    ldb::Options ok;
+    ok.block_size = 512;
+    auto db = ldb::DB::Open(dir, ok);
+    CHECK(db != nullptr);
+    if (db != nullptr) {
+      db->Close();
+    }
+  }
+  std::filesystem::remove_all(dir);
+}
+
 void TestLastErrorCopyAndConcurrentClose() {
   const std::string dir = go2cpp_test::MakeTempDir("ldb_p1d");
   ldb::Options options;
@@ -1178,6 +1205,7 @@ int main(int argc, char** argv) {
   TestLevelDbEdges();
   TestIteratorLifetime();
   TestLastErrorCopyAndConcurrentClose();
+  TestInvalidOptionsRejected();
   std::printf("[2/3] 与自研 KV 对拍\n");
 #ifdef GO2CPP_LEVELDB_HAVE_KV
   DifferentialTest();

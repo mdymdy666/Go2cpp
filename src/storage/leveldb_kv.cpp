@@ -277,6 +277,17 @@ DB::~DB() = default;
 const std::string& DB::LastOpenError() { return g_last_open_error; }
 
 std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
+  // P2（L4）：非法底层参数直接拒绝。block_size=0 会让 LevelDB 内部块
+  // 构建退化（断言/异常行为），负 Bloom 位数会被静默当作关闭，用户
+  // 以为开了 Bloom。
+  if (options.block_size < 512) {
+    g_last_open_error = "leveldb: block_size must be >= 512";
+    return nullptr;
+  }
+  if (options.bloom_bits_per_key < 0) {
+    g_last_open_error = "leveldb: bloom_bits_per_key must be >= 0";
+    return nullptr;
+  }
   auto wrapper = std::unique_ptr<DB>(new DB());
   DbImpl& impl = *wrapper->impl_;
   impl.path = path;
@@ -476,6 +487,9 @@ bool DB::Get(std::string_view key, std::string* value,
     return true;
   }
   if (status.IsNotFound()) {
+    // P3（L3）：NotFound 是正常读结果，不能把 ok() 留在上一次失败态；
+    // Put/Write 的成功分支都调 NoteSuccess()，读路径对齐。
+    impl_->NoteSuccess();
     return false;
   }
   impl_->Fail(status);

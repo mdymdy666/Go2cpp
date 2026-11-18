@@ -21,10 +21,19 @@ int main() {
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <thread>
 #include <vector>
 
 #include "../common/temp_dir.hpp"
+template <typename T>
+struct LastErrorTypeProbe {
+  using Type = decltype(std::declval<T&>().LastError());
+};
+// P2（F1）：错误文本必须按值返回，避免并发失败时读到被改写的引用。
+static_assert(std::is_same<typename LastErrorTypeProbe<go2cpp::storage::MemCache>::Type, std::string>::value,
+              "MemCache::LastError must return std::string by value");
 
 using go2cpp::storage::KV;
 using go2cpp::storage::MemCache;

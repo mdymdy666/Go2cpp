@@ -350,7 +350,11 @@ class Queue::Impl {
     return error_.empty();
   }
 
-  const std::string& LastError() const { return error_; }
+  std::string LastError() const {
+    // P2（F1）：同 Watcher，持锁拷贝，避免并发 Fail() 读到悬垂文本。
+    std::lock_guard<std::mutex> lk(err_mu_);
+    return error_;
+  }
 
   const QueueOptions& options() const { return opt_; }
 
@@ -667,7 +671,7 @@ std::string Queue::StatsString() const { return impl_->StatsString(); }
 
 bool Queue::ok() const { return impl_->ok(); }
 
-const std::string& Queue::LastError() const { return impl_->LastError(); }
+std::string Queue::LastError() const { return impl_->LastError(); }
 
 const QueueOptions& Queue::options() const { return impl_->options(); }
 
