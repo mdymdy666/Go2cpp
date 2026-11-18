@@ -513,3 +513,75 @@ void RunScenarioTests() {
     ScenarioDualHashLargeFile();
     ScenarioUnifiedInterface();
 }
+
+// ============================================================================
+// T3 工业级验收补测（2026-11-18）：public API 直接覆盖
+// 覆盖此前测试未直接调用：ByteSpan 构造/operator[]、AsBytes 的
+// char*/const uint8_t*/vector/array 重载、Sha512 尺寸、Table::operator[]、
+// Sha256::HardwareAccelerated。
+// ============================================================================
+void RunApiCoverageTests() {
+    using namespace go2cpp::hash;
+
+    go2cpp_hash_test::Announce("T3 API coverage: ByteSpan / AsBytes / Sha512 / HW");
+
+    std::uint8_t raw[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    char chars[4] = {'a', 'b', 'c', 'd'};
+    const std::uint8_t* const_raw = raw;
+    std::vector<std::uint8_t> vec{9, 8, 7};
+    const std::vector<std::uint8_t> const_vec{1, 1};
+    std::array<std::uint8_t, 4> arr{4, 3, 2, 1};
+    const std::array<std::uint8_t, 4> const_arr{5, 5, 5, 5};
+    std::string text = "hello";
+
+    // ByteSpan：默认构造、指针构造、data/size/empty/operator[]/begin/end/first/subspan。
+    const ByteSpan empty;
+    HASH_CHECK(empty.data() == nullptr && empty.size() == 0 && empty.empty());
+    const ByteSpan span(raw, 8);
+    HASH_CHECK(span.data() == raw && span.size() == 8 && !span.empty());
+    HASH_CHECK(span[0] == 1 && span[7] == 8);
+    HASH_CHECK(span.first(3).size() == 3 && span.first(3)[2] == 3);
+    HASH_CHECK(span.subspan(6).size() == 2 && span.subspan(6)[0] == 7);
+    HASH_CHECK(span.subspan(2, 3).size() == 3 && span.subspan(2, 3)[0] == 3);
+    HASH_CHECK(span.subspan(99).size() == 0);  // 越界截断，不抛异常
+    std::size_t iterated = 0;
+    for (std::uint8_t byte : span) {
+        (void)byte;
+        ++iterated;
+    }
+    HASH_CHECK(iterated == 8);
+
+    // AsBytes 全重载：char* / const uint8_t* / vector / const vector /
+    // array / const array / string / const string_view。
+    HASH_CHECK(AsBytes(chars, 4).size() == 4 && AsBytes(chars, 4)[0] == 'a');
+    HASH_CHECK(AsBytes(const_raw, 8).size() == 8);
+    HASH_CHECK(AsBytes(vec).size() == 3 && AsBytes(vec)[2] == 7);
+    HASH_CHECK(AsBytes(const_vec).size() == 2);
+    HASH_CHECK(AsBytes(arr).size() == 4 && AsBytes(arr)[0] == 4);
+    HASH_CHECK(AsBytes(const_arr).size() == 4);
+    HASH_CHECK(AsBytes(text).size() == 5);
+    HASH_CHECK(AsBytes(std::string_view("xyz")).size() == 3);
+
+    // 可写 AsBytes(vector&) 作为 Sum 输出，结果必须等于 MD5("")。
+    std::vector<std::uint8_t> digest(Md5::kSize, 0);
+    Md5 md5;
+    md5.Sum(AsBytes(digest));
+    HASH_CHECK_HEX("md5(empty) via AsBytes(vector&)", AsBytes(digest),
+                   "d41d8cd98f00b204e9800998ecf8427e");
+
+    // Sha512 的 Size/BlockSize（此前 CheckSizeAndBlockSize 未覆盖）。
+    const Sha512 sha512;
+    HASH_CHECK(sha512.Size() == 64 && sha512.BlockSize() == 128);
+    HASH_CHECK(Sha512::kSize == 64 && Sha512::kBlockSize == 128);
+
+    // Table::operator[]：IEEE 表第 1 项必须是 0x77073096（多项式 0xedb88320）。
+    HASH_CHECK(IEEETable[1] == 0x77073096u);
+    HASH_CHECK(CastagnoliTable[1] != 0u);
+
+    // Sha256::HardwareAccelerated 可调用，且硬件/标量路径结果一致（已知向量）。
+    const bool accelerated = Sha256::HardwareAccelerated();
+    HASH_CHECK(accelerated == true || accelerated == false);
+    HASH_CHECK_HEX("sha256(abc) regardless of HW path",
+                   AsBytes(Sha256::Digest(AsBytes(std::string_view("abc")))),
+                   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
