@@ -73,3 +73,13 @@ add_executable(rd_net_test_cross_platform test_cross_platform.cpp
                                           "${RD_NET_LOOP_SRC}")
 rd_net_configure(rd_net_test_cross_platform)
 add_test(NAME rd_net_cross_platform COMMAND rd_net_test_cross_platform)
+
+
+# public API 覆盖补测（验收补齐）：valid/peer_endpoint/timer_count/AttachStream/
+# StreamProtocol 事件循环层回调/ProtocolContext::LocalEndpoint/RttEstimator::params。
+add_executable(rd_net_test_api_coverage test_api_coverage.cpp
+                                          "${RD_NET_SOCKET_SRC}"
+                                          "${RD_NET_LOOP_SRC}"
+                                          "${RD_NET_PROTOCOL_SRC}")
+rd_net_configure(rd_net_test_api_coverage)
+add_test(NAME rd_net_api_coverage COMMAND rd_net_test_api_coverage)
