@@ -20,7 +20,7 @@
 | 10 | encoding | `module/encoding.md` | ✅ 已完成 | 编码 |
 | 11 | error | `module/error.md` | ✅ 已完成 | 错误 |
 | 12 | frame | `module/frame.md` | ✅ 已完成 | 帧编解码 |
-| 13 | hash | `module/hash.md` | ⬜ 待做 | 哈希 |
+| 13 | hash | `module/hash.md` | ✅ 已完成 | 哈希 |
 | 14 | json | `module/json.md` | ✅ 已完成 | JSON（自研引擎） |
 | 15 | logging | `module/logging.md` | ✅ 已完成 | 日志 |
 | 16 | math | `module/math.md` | ⬜ 待做 | 数学 |
