@@ -50,6 +50,17 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_definitions(go2cpp_replay_core PRIVATE
         GO2CPP_REPLAY_LINK_RUNTIME=1)
 
+
+    # concurrency public API 覆盖补测（独立 main，2026-11-18）
+    add_executable(go2cpp_concurrency_api_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_api_surface.cpp)
+    target_link_libraries(go2cpp_concurrency_api_test PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_concurrency_api_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(go2cpp_concurrency_api_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_concurrency_api_test COMMAND go2cpp_concurrency_api_test)
+    set_tests_properties(go2cpp_concurrency_api_test PROPERTIES TIMEOUT 120)
+
     add_executable(go2cpp_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_error.cpp
@@ -77,7 +88,6 @@ if (GO2CPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_futex_mutex.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_parking_condition.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_thread_policy.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_api_surface.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_local.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_fd_manager.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_debug_fiber.cpp
