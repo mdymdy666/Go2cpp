@@ -68,6 +68,13 @@ constexpr std::size_t kDefaultCopyBuf = 32U * 1024U;
 constexpr std::size_t kDefaultQueueCap = 256U * 1024U;
 constexpr std::chrono::milliseconds kDefaultWriteTimeout{30000};
 
+/// 写超时的硬上限（1 天）。
+///
+/// `Clock::now() + write_timeout` 是有符号加法：传入 `milliseconds::max()`
+/// 会触发有符号溢出 UB（-O2 下回绕成过去的 deadline，写路径立刻判超时）。
+/// 业务上不存在超过 1 天的单 chunk 写预算，构造时统一封顶。
+constexpr std::chrono::milliseconds kMaxWriteTimeout = std::chrono::hours(24);
+
 /// 连续空读/零进展写达到该次数即判定对端违约，避免忙等。
 constexpr int kMaxNoProgress = 100;
 
@@ -102,6 +109,11 @@ PipeConfig NormalizeConfig(PipeConfig cfg) {
     if (cfg.write_timeout <= std::chrono::milliseconds::zero()) {
         cfg.write_timeout = kDefaultWriteTimeout;
     }
+    if (cfg.write_timeout > kMaxWriteTimeout) {
+        // 封顶：超过 1 天的 timeout 会让 `now + timeout` 的有符号加法溢出，
+        // 按 1 天处理（见 kMaxWriteTimeout 的说明）。
+        cfg.write_timeout = kMaxWriteTimeout;
+    }
     // 直通开关默认关；环境变量只在字段未显式置位时生效（便于 A/B 对比）。
     if (!cfg.direct) {
         cfg.direct = EnvDirectMode();
@@ -117,6 +129,25 @@ std::string DirectionLabel(int index) {
 /// 超时错误的统一包装：保留 `Is(err, ErrTimeout())` 的可识别性。
 ErrorPtr TimeoutError(const std::string& where) {
     return Wrap(ErrTimeout(), where);
+}
+
+/**
+ * @brief 饱和加法：返回 `base + delta`，超过 `time_point::max()` 时封顶。
+ *
+ * 调用方（`NormalizeConfig` / `ChunkQueue` 构造）已把超时夹到 1 天以内，
+ * 正常路径不会走到封顶分支；保留饱和语义是为了让所有时间点加法都不会
+ * 触发有符号溢出 UB（`m_stall_start + m_stall_timeout` 曾是可触发点）。
+ */
+TimePoint SaturatingAdd(TimePoint base, std::chrono::milliseconds delta) {
+    if (delta <= std::chrono::milliseconds::zero()) {
+        return base;
+    }
+    const Clock::duration room = TimePoint::max() - base;
+    const auto widened = std::chrono::duration_cast<Clock::duration>(delta);
+    if (widened >= room) {
+        return TimePoint::max();
+    }
+    return base + widened;
 }
 
 }  // namespace
@@ -315,7 +346,8 @@ public:
             if (now - m_stall_start >= m_stall_timeout) {
                 return PushResult::kStalled;
             }
-            m_not_full.wait_until(lock, m_stall_start + m_stall_timeout);
+            m_not_full.wait_until(lock,
+                                  SaturatingAdd(m_stall_start, m_stall_timeout));
         }
         if (!waited) {
             // 本次入队没有等待，说明消费者跟得上，清除持续满计时。
@@ -704,7 +736,8 @@ private:
      * - 失败后本方向 abort，队列剩余由 `DiscardAll` 计为 dropped。
      */
     bool WriteChunk(const char* data, std::size_t size) {
-        const TimePoint deadline = Clock::now() + m_state->cfg.write_timeout;
+        const TimePoint deadline =
+            SaturatingAdd(Clock::now(), m_state->cfg.write_timeout);
         std::size_t offset = 0;
         int no_progress = 0;
         while (offset < size) {

@@ -497,6 +497,49 @@ void TestContextCancel() {
 // ---------------------------------------------------------------------------
 // 8. API 边界：参数归一化 / 空 Stream / 重复 Run / 已取消 Context
 // ---------------------------------------------------------------------------
+/**
+ * @brief A huge `write_timeout` must be clamped before any `now + timeout`.
+ *
+ * `Clock::now() + milliseconds::max()` is signed overflow (UB); -O2 wraps it
+ * into a past deadline and the write path would time out instantly. The
+ * constructor clamps to 1 day, which is observable through `Config()`.
+ */
+void TestHugeWriteTimeoutIsClamped() {
+    std::printf("[test] 9. huge write_timeout clamped (overflow guard)\n");
+    std::fflush(stdout);
+
+    StreamOptions a_opts;
+    a_opts.seed = 0x9101;
+    a_opts.inbound_bytes = 64U * 1024U;
+    StreamOptions b_opts;
+    b_opts.seed = 0x9102;
+    b_opts.inbound_bytes = 64U * 1024U;
+    TestStream a(a_opts);
+    TestStream b(b_opts);
+    PipeConfig cfg;
+    cfg.copy_buf = 4096;
+    cfg.queue_cap = 256U * 1024U;
+    cfg.write_timeout = std::chrono::milliseconds::max();
+    RelayPipe pipe(&a, &b, cfg);
+
+    const std::uint64_t one_day_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::hours(24))
+            .count());
+    // Clamped, not passed through: otherwise `now + timeout` overflows.
+    RELAY_CHECK_U64(pipe.Config().write_timeout.count(), one_day_ms);
+
+    ErrorPtr error;
+    RELAY_CHECK(pipe.Run(&error));
+    RELAY_CHECK(!error);
+    const PipeStats stats = pipe.Stats();
+    RELAY_CHECK_U64(stats.a_to_b, 64U * 1024U);
+    RELAY_CHECK_U64(stats.b_to_a, 64U * 1024U);
+    RELAY_CHECK_U64(stats.dropped, 0);
+    RELAY_CHECK_U64(stats.timeouts, 0);
+    std::fflush(stdout);
+}
+
 void TestApiEdges() {
     std::printf("[test] 8. API 边界\n");
     std::fflush(stdout);
@@ -575,6 +618,7 @@ int main() {
     TestRandomized();
     TestContextCancel();
     TestApiEdges();
+    TestHugeWriteTimeoutIsClamped();
     Test100MBStress();
 
     const int failures = Failures().load(std::memory_order_relaxed);

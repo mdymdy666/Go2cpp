@@ -159,7 +159,9 @@ public:
  *
  * @details 零值会在构造时归一化为默认值：`copy_buf == 0` → 32 KiB，
  *          `queue_cap == 0` → 256 KiB，`write_timeout <= 0` → 30 s。
- *          `queue_cap` 小于 `copy_buf` 时会被提升到 `copy_buf`。
+ *          `queue_cap` 小于 `copy_buf` 时会被提升到 `copy_buf`；
+ *          `write_timeout` 超过 1 天时按 1 天封顶（防止 `now + timeout`
+ *          的有符号加法溢出）。
  */
 struct PipeConfig {
     /// 单次 Read 缓冲大小，也是队列里单个 chunk 的上限；默认 32 KiB。

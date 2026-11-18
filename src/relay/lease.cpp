@@ -37,9 +37,58 @@ namespace {
 /// 心跳最小间隔：`interval <= 0` 会被夹到这里，防止后台线程忙等把 CPU 打满。
 constexpr std::chrono::milliseconds kMinHeartbeatInterval{1};
 
+/// 租约超时上限（1 天）。
+///
+/// 硬上限不是为了限制业务（没人会给连接租约配 1 天以上），而是为了守住
+/// `Clock::now() + timeout` 这条有符号加法：`steady_clock` 的 rep 是 int64
+/// 纳秒，`timeout` 取 `milliseconds::max()` 时相加是**有符号溢出 UB**，在
+/// -O2 下通常回绕成「已经过去」的截止时间，租约会在构造后立刻到期。
+constexpr std::chrono::milliseconds kMaxLeaseTimeout = std::chrono::hours(24);
+
+/// 计时线程单次最长睡眠。
+///
+/// 等待被切成小片有两个作用：① 单调时钟回拨（容器 / VM 的时间同步会调整
+/// `CLOCK_MONOTONIC`）能在 1 秒内被发现并纠正，而不是把租约延长整段回拨量；
+/// ② 到期判定回到循环顶部用 `now >= deadline` 复核，不再依赖单次
+/// `wait_until` 的返回值作为唯一真相。
+constexpr std::chrono::milliseconds kMaxWaitSlice = std::chrono::seconds(1);
+
 /** @brief 把非法（<=0）的心跳间隔夹到 1ms。 */
 std::chrono::milliseconds NormalizeInterval(std::chrono::milliseconds interval) {
     return interval < kMinHeartbeatInterval ? kMinHeartbeatInterval : interval;
+}
+
+/**
+ * @brief 把租约超时夹到 `[0, kMaxLeaseTimeout]`。
+ *
+ * `<= 0` 保持「立即到期」语义（测试与降级路径依赖它），只对正数封顶。
+ */
+std::chrono::milliseconds NormalizeTimeout(std::chrono::milliseconds timeout) {
+    if (timeout <= std::chrono::milliseconds::zero()) {
+        return std::chrono::milliseconds::zero();
+    }
+    return timeout > kMaxLeaseTimeout ? kMaxLeaseTimeout : timeout;
+}
+
+/**
+ * @brief 饱和加法：返回 `base + delta`，超过 `time_point::max()` 时封顶。
+ *
+ * 调用方已把 `delta` 夹到 1 天以内，正常路径不会走到封顶分支；这里保留
+ * 饱和语义是为了让「即使有人绕过 clamp」也不会触发有符号溢出 UB。
+ */
+Lease::Clock::time_point SaturatingAdd(Lease::Clock::time_point base,
+                                       std::chrono::milliseconds delta) {
+    if (delta <= std::chrono::milliseconds::zero()) {
+        return base;
+    }
+    const Lease::Clock::duration room =
+        Lease::Clock::time_point::max() - base;
+    const auto widened =
+        std::chrono::duration_cast<Lease::Clock::duration>(delta);
+    if (widened >= room) {
+        return Lease::Clock::time_point::max();
+    }
+    return base + widened;
 }
 
 } // namespace
@@ -49,8 +98,8 @@ std::chrono::milliseconds NormalizeInterval(std::chrono::milliseconds interval) 
 // ---------------------------------------------------------------------------
 
 Lease::Lease(std::chrono::milliseconds timeout, std::function<void()> on_expire)
-    : m_timeout(std::max(timeout, std::chrono::milliseconds::zero())),
-      m_on_expire(std::move(on_expire)), m_deadline(Clock::now() + m_timeout) {
+    : m_timeout(NormalizeTimeout(timeout)), m_on_expire(std::move(on_expire)),
+      m_deadline(SaturatingAdd(Clock::now(), m_timeout)) {
     // 构造即布防：验收要求「90s 无 Renew 触发一次」，从构造时刻开始计时，
     // 而不是从第一次 Renew 开始（否则永远不续约的租约永远不到期）。
     m_thread = std::thread([this] { Run(); });
@@ -66,7 +115,7 @@ void Lease::Renew() {
         if (m_stopped || m_expired) {
             return;
         }
-        m_deadline = Clock::now() + m_timeout;
+        m_deadline = SaturatingAdd(Clock::now(), m_timeout);
         ++m_generation;
     }
     // 锁外通知：避免把计时线程唤醒到「等锁」状态；它拿到锁后会按新的
@@ -97,29 +146,49 @@ void Lease::Stop() {
 
 void Lease::Run() {
     std::unique_lock<std::mutex> lock(m_mutex);
+    Clock::time_point last_now = Clock::now();
     for (;;) {
         if (m_stopped || m_expired) {
             return;
         }
         const std::uint64_t generation = m_generation;
-        const Clock::time_point deadline = m_deadline;
-        // 谓词同时覆盖「续约」与「停止」两种唤醒：续约后 generation 变了，
-        // 回到循环顶部用新 deadline 重算；停止则直接返回。
-        const bool woken = m_cv.wait_until(lock, deadline, [this, generation] {
+        Clock::time_point deadline = m_deadline;
+        const Clock::time_point now = Clock::now();
+        if (now < last_now) {
+            // 单调时钟回拨（容器 / VM 的时间同步会调整 CLOCK_MONOTONIC）：
+            // 继续用原截止点会让租约被无谓延长「回拨量」。按同样的回拨量
+            // 前移截止点，窗口长度语义不变；已到期则下一行立刻结束。
+            const Clock::duration backward = last_now - now;
+            const Clock::time_point earliest =
+                Clock::time_point::min() + backward;
+            deadline = deadline > earliest ? deadline - backward
+                                           : Clock::time_point::min();
+            m_deadline = deadline;
+        }
+        last_now = now;
+        if (now >= deadline) {
+            m_expired = true;
+            // 把回调搬出成员后再解锁执行：回调里可能删除本对象，执行期间
+            // 不再触碰 this（除了已经搬出的局部副本）。
+            std::function<void()> callback = std::move(m_on_expire);
+            lock.unlock();
+            if (callback) {
+                callback();
+            }
+            return;
+        }
+        // 分片等待：最多睡 1s 就回到顶部重新取 now 复核是否到期。谓词同时
+        // 覆盖「续约」与「停止」两种唤醒：续约后 generation 变了，回到顶部
+        // 用新 deadline 重算；停止则直接返回。
+        const Clock::time_point slice_end = SaturatingAdd(now, kMaxWaitSlice);
+        const Clock::time_point wake_at =
+            deadline < slice_end ? deadline : slice_end;
+        const bool woken = m_cv.wait_until(lock, wake_at, [this, generation] {
             return m_stopped || m_generation != generation;
         });
         if (woken) {
             continue;
         }
-        m_expired = true;
-        // 把回调搬出成员后再解锁执行：回调里可能删除本对象，执行期间不再
-        // 触碰 this（除了已经搬出的局部副本）。
-        std::function<void()> callback = std::move(m_on_expire);
-        lock.unlock();
-        if (callback) {
-            callback();
-        }
-        return;
     }
 }
 

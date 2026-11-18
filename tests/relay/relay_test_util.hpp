@@ -75,6 +75,19 @@ inline std::int64_t SteadyNowMs() {
         .count();
 }
 
+/**
+ * @brief Current wall-clock milliseconds (`system_clock`).
+ *
+ * Diagnostics and bounded waits only: never used for lease/timeout decisions.
+ * WSL2/VM time sync adjusts `CLOCK_REALTIME`, so the wall and monotonic clocks
+ * can differ by seconds inside one process.
+ */
+inline std::int64_t WallNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 /** @brief 把毫秒样本排序后取分位数（p 取 0..100）。 */
 inline double Percentile(std::vector<double> samples, double p) {
     if (samples.empty()) {

@@ -132,6 +132,35 @@ void test_destructor_after_expiry_does_not_duplicate() {
     GO2CPP_CHECK(counter.count.load() == 1);
 }
 
+/**
+ * @brief A huge timeout must not overflow `now + timeout` (signed overflow UB).
+ *
+ * Without the clamp `steady_clock::now() + milliseconds::max()` wraps around
+ * to a deadline in the past, so the lease fires immediately. With the 1-day
+ * clamp nothing fires within 150 ms.
+ */
+void test_huge_timeout_does_not_overflow() {
+    ExpiryCounter counter;
+    Lease lease(std::chrono::milliseconds::max(),
+                [&counter] { counter.OnExpire(); });
+    SleepMs(150);
+    GO2CPP_CHECK(counter.count.load() == 0);
+    lease.Stop();
+    SleepMs(100);
+    GO2CPP_CHECK(counter.count.load() == 0);
+}
+
+/** @brief A huge timeout must still renew/stop without overflow or hang. */
+void test_huge_timeout_renew_and_stop() {
+    ExpiryCounter counter;
+    Lease lease(std::chrono::milliseconds::max(),
+                [&counter] { counter.OnExpire(); });
+    lease.Renew();
+    GO2CPP_CHECK(counter.count.load() == 0);
+    lease.Stop();
+    GO2CPP_CHECK(counter.count.load() == 0);
+}
+
 void test_non_positive_timeout_expires_immediately() {
     ExpiryCounter zero_counter;
     const Lease zero(0ms, [&zero_counter] { zero_counter.OnExpire(); });
@@ -264,6 +293,8 @@ int main() {
     test_destructor_cancels();
     test_destructor_after_expiry_does_not_duplicate();
     test_non_positive_timeout_expires_immediately();
+    test_huge_timeout_does_not_overflow();
+    test_huge_timeout_renew_and_stop();
     test_callback_can_stop_self();
     test_concurrent_renew_keeps_alive();
     test_many_leases_fire_once();
