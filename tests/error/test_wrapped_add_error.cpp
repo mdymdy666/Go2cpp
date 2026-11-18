@@ -73,6 +73,16 @@ int main() {
         Check(!join->AddError(nullptr), "join AddError(nullptr) == false");
     }
 
+
+    // 7) 链尾是普通错误（非 WrappedError）：一次性包装，不重复重包。
+    {
+        auto leaf = std::make_shared<go2cpp::error::StringError>(std::string("leaf"));
+        auto outer = Wrap("outer", leaf);
+        Check(outer->AddError(Wrap("extra", nullptr)), "append after plain leaf");
+        Check(outer->Message() == "outer: leaf: extra", "plain leaf wrapped once");
+        Check(outer->UnwrapAll(0).size() == 2, "2 descendants after plain leaf wrap");
+    }
+
     std::printf("[wrapped-add-error] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

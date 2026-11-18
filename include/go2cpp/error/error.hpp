@@ -957,8 +957,11 @@ class WrappedError final : public Error {
             }
             auto* wrapped = dynamic_cast<WrappedError*>(const_cast<Error*>(slot->get()));
             if (wrapped == nullptr) {
-                *slot = std::make_shared<WrappedError>(std::string(), std::move(*slot));
-                wrapped = static_cast<WrappedError*>(const_cast<Error*>(slot->get()));
+                // 链尾是普通错误：无法在其后再挂原因，一次性包装成
+                // WrappedError(该错误文本, cause) 替换链尾（旧实现会反复重包同一叶子）。
+                const std::string leaf_text = (*slot)->Message();
+                *slot = std::make_shared<WrappedError>(leaf_text, std::move(cause));
+                return true;
             }
             slot = &wrapped->m_cause;
         }
