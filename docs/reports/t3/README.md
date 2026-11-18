@@ -18,7 +18,7 @@
 | 8 | debug | `module/debug.md` | ✅ 已完成 | 调试（默认 OFF） |
 | 9 | distributed | `module/distributed.md` | ✅ 已完成 | 分布式 |
 | 10 | encoding | `module/encoding.md` | ⬜ 待做 | 编码 |
-| 11 | error | `module/error.md` | ⬜ 待做 | 错误 |
+| 11 | error | `module/error.md` | ✅ 已完成 | 错误 |
 | 12 | frame | `module/frame.md` | ✅ 已完成 | 帧编解码 |
 | 13 | hash | `module/hash.md` | ⬜ 待做 | 哈希 |
 | 14 | json | `module/json.md` | ✅ 已完成 | JSON（自研引擎） |
