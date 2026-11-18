@@ -23,7 +23,7 @@
 | 13 | hash | `module/hash.md` | ✅ 已完成 | 哈希 |
 | 14 | json | `module/json.md` | ✅ 已完成 | JSON（自研引擎） |
 | 15 | logging | `module/logging.md` | ✅ 已完成 | 日志 |
-| 16 | math | `module/math.md` | ⬜ 待做 | 数学 |
+| 16 | math | `module/math.md` | ✅ 已完成 | 数学 |
 | 17 | media | `module/media.md` | ✅ 已完成 | 媒体（默认 OFF） |
 | 18 | metrics | `module/metrics.md` | ✅ 已完成 | 指标 |
 | 19 | net | `module/net.md` | ✅ 已完成 | 网络模拟/工具 |
