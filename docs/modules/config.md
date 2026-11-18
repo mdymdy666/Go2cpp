@@ -1,9 +1,10 @@
 # 模块文档：配置（config）
 
-> 适用基线：`HEAD 27e892b`（2026-10-26），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
-> 源码：`include/go2cpp/config/`（`config.hpp` 820 行、`so_manifest.hpp` 214 行、
-> `so_reloader.hpp` 311 行）、`src/config/`（`config.cpp` 1,325 行、
-> `so_manifest.cpp` 669 行、`so_reloader.cpp` 507 行）；CMake 目标 `go2cpp_config`。
+> 适用基线：`HEAD ef43dfc`（2026-11-18），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
+> 源码：`include/go2cpp/config/`（`config.hpp` 808 行、`so_manifest.hpp` 291 行、
+> `so_reloader.hpp` 322 行）、`src/config/`（`config.cpp` 1,383 行、
+> `so_manifest.cpp` 689 行、`so_reloader.cpp` 521 行）；CMake 目标 `go2cpp_config`。
+> 行号以本基线为准；功能改动时请同步重校，勿沿用旧行号。
 > 引用约定：`config.hpp` / `so_manifest.hpp` / `so_reloader.hpp` 指
 > `include/go2cpp/config/` 下同名文件；`config.cpp` / `so_manifest.cpp` /
 > `so_reloader.cpp` 指 `src/config/` 下实现；`scheduler.hpp` 指
@@ -20,7 +21,7 @@
 | 层 | 类型 | 职责 | 不负责 |
 |---|---|---|---|
 | 语法 | `IniFile` | `[section]`、`key=value`、`#`/`;` 注释、转义还原 | 类型转换、范围校验、同步 |
-| 类型 | `ValueCodec<T>` / `ConfigVar<T>` | 文本↔值、校验器、监听器、事务暂存 | 文件监听 |
+| 类型 | `ConfigEncode`/`ConfigDecode` + `ConfigVar<T>` | 文本↔值（Reflect/JSON）、校验器、监听器、事务暂存 | 文件监听 |
 | 注册表 | `Config` | 名字表、事务提交、提交回调、跨字段校验器、watcher | 具体业务字段语义 |
 | 快照 | `RuntimeConfig` | 调度器/日志/timer 的只读参数集合 + 统一校验 | 在线改队列拓扑 |
 
@@ -81,20 +82,22 @@ log.format = {time} [{level}] {message}\n
 
 ## 3. 强类型配置变量
 
-### 3.1 ValueCodec
+### 3.1 文本编解码（ConfigEncode / ConfigDecode）
 
-`ValueCodec<T>` 是文本编解码策略（`config.hpp:105-187`）：
+`ConfigEncode<T>` / `ConfigDecode<T>` 是统一编解码入口（`config_codec.hpp:79`、`89`），
+委托 Reflect 字段表与 JSON 文本；旧流式 `ValueCodec` 已移除（`config.hpp:109`）。
 
 | 类型 | 编码 | 解码 |
 |---|---|---|
-| 标量（主模板） | `operator<<` | `operator>>`，且必须消费**整个**文本（`stream >> ws` 后要求 eof），否则 `"1x"` 会被误读成 `1` |
-| `std::string` | 原样 | 原样 |
-| `bool` | `true`/`false` | `1/true/yes/on`、`0/false/no/off`，大小写不敏感 |
+| 标量/枚举 | JSON 标量文本 | 解析 JSON 文本并做范围/合法性校验 |
+| `std::string` | JSON 字符串（含转义） | JSON 字符串，还原转义 |
+| `bool` | `true`/`false` | 兼容 `1/true/yes/on`、`0/false/no/off`（大小写不敏感） |
 | `log::Level` | `log::ToString` | `log::ParseLevel` |
-| `std::vector<T>` | 逗号分隔 | 逗号分隔逐项解码，任一项失败整体失败 |
+| `std::vector<T>` | 旧格式 `1,2,3` 或 JSON 数组 | 两种格式均接受，逐项解码，任一项失败整体失败 |
+| 结构体（`GO2CPP_REFLECT_FIELD`） | 字段表逐字段 JSON | 逐字段解码并做字段级 diff/校验 |
 
-`Decode` 失败不得修改输出参数；`Encode` 的结果必须能被同一 `Decode` 读回
-（`config.hpp:112-116`）。
+`ConfigDecode` 失败不得修改输出参数；`ConfigEncode` 的结果必须能被同一
+`ConfigDecode` 读回（`config_codec.hpp:39-44`）。
 
 ### 3.2 ConfigVar 的读写
 
@@ -245,7 +248,8 @@ P/M 上限（`docs/configuration.md` 原文，当前实现未提供在线重建�
 |---|---|---|
 | `BindLoggingConfig(config, error)` | 把 `log.*` 五项注册为 ConfigVar，并让任一项变化都重建 LoggerManager 配置（一次读全五项，避免中间态） | `config.hpp:645`；`config.cpp:868-900` |
 | `BindRuntimeConfig(config, target, error)` | 把 `scheduler.*`/`timer.*`/`log.*` 绑定到 `RuntimeConfig` 目标；先校验目标当前值，类型冲突整体失败 | `config.hpp:649-650`；`config.cpp:919-923` |
-| `LoadAndWatch(config, path, interval, error)` | 新手入口 = `BindLoggingConfig` + `StartWatcher` | `config.hpp:655-660` |
+| `LoadAndWatch(config, path, interval, error)` | 新手入口 = `BindLoggingConfig` + `StartWatcher` | `config.hpp:643-648` |
+| `Config::FromEnv(prefix, error)` | 按 `GO2CPP_<PREFIX>_<MODULE>_<KEY>` 覆盖已注册变量；逐项非事务，失败继续 | `config.hpp:538`；`config.cpp:1261`；`env.hpp:46-70` |
 
 生命周期约束：`target` 必须比所有监听器活得久；监听器用裸指针捕获目标字段
 （`config.cpp:916-918`）。`BindLoggingConfig` 用 `weak_ptr` 捕获配置变量，避免
@@ -301,7 +305,7 @@ GO2CPP_CONFIG_CANCEL(scheduler, obsolete_key);
 | 层 | API | 位置 |
 |---|---|---|
 | INI | `IniFile::Load/Parse/Get/Has` | `config.hpp:83-103` |
-| 编解码 | `ValueCodec<T>::Encode/Decode`（标量/string/bool/Level/vector 特化） | `config.hpp:117-187` |
+| 编解码 | `ConfigEncode<T>` / `ConfigDecode<T>`（Reflect/JSON，标量与结构体统一） | `config_codec.hpp:79`、`89` |
 | 基类 | `ConfigVarBase::name/description/ToString/ValidateString/FromString/ApplyString/HasPending/NotifyPending/RollbackPending` | `config.hpp:203-239` |
 | 变量 | `ConfigVar<T>::GetValue/SetValue/SetValidator/SetDirectValidator/AddListener/DelListener` | `config.hpp:274-373` |
 | 注册表 | `Config::Instance/Lookup/LookupBase/LoadFromIni/LoadFromFile/List/Remove/Groups/DumpIni/SaveToFile` | `config.hpp:516-596` |
@@ -360,15 +364,18 @@ GO2CPP_CONFIG_CANCEL(scheduler, obsolete_key);
 
 | ctest | 覆盖 | 源码 |
 |---|---|---|
-| `go2cpp_config_registry_macro_test` | `GO2CPP_CONFIG_REGISTER/CANCEL`、类型冲突、静态注册期不抛 | `tests/config/test_config_registry_macro.cpp`；`cmake/Go2CppTests.cmake:647-654` |
-| `go2cpp_so_manifest_test` | manifest 解析、哈希/ABI/依赖环/前缀、拓扑排序 | `tests/config/test_so_manifest.cpp`；`cmake/Go2CppTests.cmake:663` |
+| `go2cpp_config_watch_test` | 1e4 次热更新、原子替换、删除重建、4 读并发无撕裂、轮询回退、1e6 次无锁读 | `tests/config/test_config_watch.cpp`；`cmake/Go2CppOpsLogConfig.cmake:44-57` |
+| `go2cpp_config_registry_macro_test` | `GO2CPP_CONFIG_REGISTER/CANCEL`、类型冲突、静态注册期不抛 | `tests/config/test_config_registry_macro.cpp`；`cmake/Go2CppTests.cmake:911-918` |
+| `go2cpp_config_reflect_test` | Reflect 编解码、结构体配置、旧格式兼容、字段级 diff | `tests/config/test_config_reflect.cpp`；`cmake/Go2CppTests.cmake:922-930` |
+| `go2cpp_config_transaction_test` | 并发 `LoadFromIni` 整批原子发布、监听器重入 | `tests/config/test_config_transaction.cpp`；`cmake/Go2CppTests.cmake:66-70` |
+| `go2cpp_so_manifest_test` | manifest 解析、哈希/ABI/依赖环/前缀、拓扑排序 | `tests/config/test_so_manifest.cpp`；`cmake/Go2CppTests.cmake:933-939` |
 | `go2cpp_tests`（filter `log`） | INI 解析失败不覆盖旧快照、`RuntimeConfig::FromIni/Validate`、日志热加载 | `tests/logging/test_log_config.cpp`；`tests/test_main.cpp:99` |
 
 ```bash
 ctest --test-dir /tmp/build-ci-sim -R 'config_registry|so_manifest' --output-on-failure
 GO2CPP_TEST_FILTER=log /tmp/build-ci-sim/go2cpp_tests
-# 2026-10-26 实跑：config_registry_macro_test 0.01 s、so_manifest_test 0.01 s，
-# go2cpp_tests（含 log/config 模块）39.48 s，均通过。
+# 2026-11-18 实跑（HEAD ef43dfc）：go2cpp_config_watch_test PASS 3.10 s
+# （.build-p204 缺 config 测试二进制，watch 用单文件直编复现；其余 ctest 未重跑）。
 ```
 
 ## 15. 合并说明与变更记录
