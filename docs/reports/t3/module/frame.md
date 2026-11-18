@@ -91,3 +91,155 @@ LD_LIBRARY_PATH=.build-t3-frame taskset -c 2 /tmp/bench_frame --payload 1024 --i
 2. `Encode`/`Feed` 的 `err = nullptr` 宽松形态仍挂 `TODO(loose-api)`，应并入 `docs/modules/loose-api.md` §2；
 3. 文档 5 处过期已修；
 4. `examples/frame/` 仍未纳入 git（`??` 未跟踪），本次补 README，提交由父任务决定。
+
+---
+
+## 8. 代码正确性缺陷清单（P0–P3）
+
+> 审查范围：`include/go2cpp/frame/frame_codec.hpp`（380 行）、`src/frame/frame_codec.cpp`（369 行）、
+> `include/go2cpp/frame/error_bridge.hpp`（174 行）。审查基线 HEAD `8d89d50`。
+> **结论：未发现 P0/P1（内存安全/崩溃级）缺陷**；以下为 P2/P3。
+
+### 8.1 重点项核查（任务点名，先给「不成立」的证据）
+
+**A. 长度字段 32 位溢出 —— 当前实现无截断、无回绕（结论：无缺陷）**
+
+- 编码侧先限 `payload_bytes <= max_payload`（`src/frame/frame_codec.cpp:143-151`），`max_payload`
+  是 `int`（`frame_codec.hpp:195`），最大 2147483647 < 2^32，故
+  `static_cast<std::uint32_t>(payload_bytes)`（`:170`）不会截断。
+- 解码侧把线上 `uint32 length` 提升到 `uint64` 再与 `int max_payload` 比较
+  （`src/frame/frame_codec.cpp:321-323`），负数配置已被 `Valid()` 拒绝（`frame_codec.hpp:204-207`）。
+- `frame_bytes = header_len + length + 4`（`:331-333`）的理论最大值为 4096 + 2147483647 + 4 =
+  0x80000FFC < 2^32，32 位 `size_t` 亦不溢出。
+- `Encode` 的 `total`（`:153-155`）同界。**因此「长度字段溢出」不成立**；真正可报的是
+  「超长长度头的等待/缓冲放大」语义（F-1）与 32 位分配器的 `length_error`（F-2）。
+
+**B. CRC 校验路径 —— 覆盖范围与帧尾读取正确（结论：功能无缺陷）**
+
+- 编码：CRC 覆盖 `header_len + payload`，不含校验和自身（`src/frame/frame_codec.cpp:179-182`）；
+- 解码：从帧尾 `frame + header_len + payload_bytes` 读 4 字节（`:345`），对同一范围重算（`:346`）；
+- 扩展帧头（12–4096）同样参与校验（`:171-175` 与 `:346`）；
+- 补测 `tests/frame/test_frame_extra.cpp:177-247` 对 magic/version/type/flags/扩展区/payload/
+  帧尾 4 字节逐一翻转，均命中预期错误码。
+- 可报问题只有诊断文本 got/want 颠倒（F-4）与「长度字段篡改的检测延迟」（F-1）。
+
+**C. `error_bridge.hpp` 174 行死代码（生产零引用）**
+
+- 头文件自身 174 行（`include/go2cpp/frame/error_bridge.hpp:1-174`）；
+- 全仓唯一 include 为测试 `tests/frame/test_frame_codec.cpp:26`，`ToErrorPtr` 调用点仅
+  `:1151`、`:1175`、`:1184`、`:1197`、`:1211`；
+- `grep -rn 'ToErrorPtr|error_bridge' src include` 除本文件外只命中 `include/go2cpp/os/error_bridge.hpp`
+  （os 模块的独立桥接，非本模块消费者）；
+- frame 的真实生产消费者 `src/rpc/client.cpp:145`、`src/rpc/server.cpp:36`、
+  `include/go2cpp/tunnel/mux.hpp:108`、`include/go2cpp/rpc/protocol.hpp:58`、
+  `include/go2cpp/tunnel/protocol.hpp:62` 全部直接消费 `frame::Error`，无一调用桥接。
+- 判定：**生产零引用的设计预留层**（不是编译期死代码，但等价于未被验证的 API 面）→ F-5。
+
+### 8.2 缺陷明细
+
+| ID | P 级 | 位置 | 问题 | 影响 | 建议 |
+|---|---|---|---|---|---|
+| F-1 | P2 | `src/frame/frame_codec.cpp:321-333`、`:344-354` | 长度字段被篡改后，解码器先按**新长度**等数据，CRC 要等整帧收齐才校验；length 变大表现为半包而非立即报错 | 接收端缓冲可按 `max_payload` 放大并吞掉后续帧字节；头文件 `frame_codec.hpp:28-29`「篡改长度字段会被校验和发现」表述过强 | 文档写明「检测延迟」；如需硬上限，加半包等待上限/超时或限制 `max_payload` |
+| F-2 | P2 | `src/frame/frame_codec.cpp:153-163`、`:209-216` | `Encode`/`Feed` 只捕获 `std::bad_alloc`；`total > out->max_size()` 时 `resize` 抛 `std::length_error` 会逃逸 | 32 位进程/受限分配器 + `max_payload=INT_MAX` 时异常穿透，违背「解码路径不向调用方抛异常」的承诺 | 先判 `total > out->max_size()` 返回 `kPayloadTooLarge`；catch 增补 `std::length_error` |
+| F-3 | P3 | `src/frame/frame_codec.cpp:255` | `frame_bytes - m_buffer.size()` 依赖「缓冲不超过一帧」的隐含不变量，无防御/断言 | 当前不可触发；未来阶段 1 若预读多帧会下溢成极大 `take`，导致越界读 | 加 `m_buffer.size() > frame_bytes` 的显式检查（清空 + 报错）或断言 |
+| F-4 | P3 | `src/frame/frame_codec.cpp:345-351` | 错误文本 `got`/`want` 颠倒：线上值赋给 `want`、本地计算值赋给 `got` | 排障时误判篡改方向；不影响功能 | 改为 `computed=… wire=…` 或交换命名 |
+| F-5 | P2 | `include/go2cpp/frame/error_bridge.hpp:1-174` | 174 行桥接层生产零引用，仅测试 `test_frame_codec.cpp:1151-1211` 使用；`detail::BridgeCodeName/BridgeErrorCode` 无生产验证 | 设计债：API 面无人用、映射错误只能靠测试；文档 §5 称「唯一入口」与事实不符 | 二选一：接入 rpc/tunnel 错误传播并补集成测试；或标注「无生产消费者」并移入 detail |
+| F-6 | P3 | `include/go2cpp/frame/frame_codec.hpp:293`、`src/frame/frame_codec.cpp:119` | 构造函数不校验 spec，非法配置延迟到首次 `Encode`/`Feed` 才报 `kInvalidSpec` | 配置错误上线后才暴露 | 文档示例先调 `SpecValid()`；或提供静态校验入口（不破坏现有 API） |
+| F-7 | P3 | `include/go2cpp/frame/frame_codec.hpp:195`、`:204-207` | `max_payload` 无业务硬上限，可配到 `INT_MAX`（2 GiB） | 默认 64 KiB 安全；配置过大时单连接缓冲上限随之放大 | 文档给推荐上限；或增加 `kMaxPayloadHardLimit` |
+
+**P 级汇总**：P0 = 0，P1 = 0，P2 = 3（F-1/F-2/F-5），P3 = 4（F-3/F-4/F-6/F-7）。
+`src/` 只读，本批**未修**，修法已写进上表。
+
+---
+
+## 9. public API 100% 覆盖矩阵
+
+### 9.1 清单来源与口径
+
+- `python3 scripts/scan_public_api.py --max 100000`：全仓 `public_methods=2969`、`tests_only=394`；
+  过滤 `include/go2cpp/frame/` 后仅 1 条 `SpecValid`（test=2、生产 0 引用）。
+- 脚本只抓「`public:` 段内的方法名」（`scripts/scan_public_api.py:26-49`），不含自由函数
+  （`MakeMagic`/`MakeFrameSpec`/`Crc32IeeeFrameChecksum`/`ErrorCodeName`/`ToErrorPtr`）与结构体
+  方法；因此矩阵以头文件人工枚举为准，共 **17 项 public API**（另 2 项 `detail::` 内部入口单列）。
+
+### 9.2 逐 API 矩阵
+
+| # | API | 声明 file:line | 测试 file:line（直接调用） | 状态 |
+|---|---|---|---|---|
+| 1 | `MakeMagic` | `frame_codec.hpp:227-233` | `test_frame_codec.cpp:94`（经 `RdrlSpec`）；`test_frame_extra.cpp:103-104`（字节序断言） | ✅ |
+| 2 | `MakeFrameSpec` | `frame_codec.hpp:243-251` | `test_frame_codec.cpp:94`、`:98`、`:265` | ✅ |
+| 3 | `FrameSpec::HasChecksum` | `frame_codec.hpp:201` | `test_frame_codec.cpp:510` | ✅ |
+| 4 | `FrameSpec::Valid` | `frame_codec.hpp:204-207` | `test_frame_extra.cpp:73-100`（12/4096/11/4097/max_payload=-1 边界） | ✅（本批补） |
+| 5 | `FrameSpec::MaxFrameBytes` | `frame_codec.hpp:210-217` | `test_frame_codec.cpp:746`、`:771`、`:920`、`:1095`；`test_frame_extra.cpp:75-100` | ✅ |
+| 6 | `Crc32IeeeFrameChecksum` | `frame_codec.hpp:116-117` | `test_frame_extra.cpp:110-127`（黄金 0xCBF43926、`nullptr,0`、与独立逐位 CRC 对拍 0–256 B） | ✅（本批补） |
+| 7 | `ErrorCodeName` | `frame_codec.hpp:138` | `test_frame_codec.cpp:150`、`:462`、`:896`；`test_frame_extra.cpp:324-334`（9 码全覆盖） | ✅ |
+| 8 | `Error::Ok` | `frame_codec.hpp:154` | `test_frame_codec.cpp:677`、`:1174`；`test_frame_extra.cpp:314-321` | ✅ |
+| 9 | `Error::Clear` | `frame_codec.hpp:156-159` | `test_frame_codec.cpp:1212`；`test_frame_extra.cpp:318` | ✅ |
+| 10 | `FrameCodec::FrameCodec` | `frame_codec.hpp:293` | `test_frame_codec.cpp:212`、`:233`、`:240`、`:301`、`:320` 等 20+ 处 | ✅ |
+| 11 | `FrameCodec::Encode` | `frame_codec.hpp:320-321` | `test_frame_codec.cpp:146`（`EncodeOk` 封装覆盖全部用例）、`:663-690`（空指针/复用缓冲）；`test_frame_extra.cpp:60-68` | ✅ |
+| 12 | `FrameCodec::Feed` | `frame_codec.hpp:346-348` | `test_frame_codec.cpp:168`（`FeedBytes` 封装）、`:674-690`（直接调用/半包）、`:317-365`（逐字节）；`test_frame_extra.cpp:248-287`（逐切分点） | ✅ |
+| 13 | `FrameCodec::Reset` | `frame_codec.hpp:354` | `test_frame_codec.cpp:794`、`:797`、`:1062`、`:1096`；`test_frame_extra.cpp:302` | ✅ |
+| 14 | `FrameCodec::Spec` | `frame_codec.hpp:357` | `test_frame_codec.cpp:271`、`:746`、`:771`、`:920`、`:1095`；`test_frame_extra.cpp:304` | ✅ |
+| 15 | `FrameCodec::SpecValid` | `frame_codec.hpp:359` | `test_frame_codec.cpp:270`、`:611`；`test_frame_extra.cpp:305` | ✅ |
+| 16 | `FrameCodec::BufferedBytes` | `frame_codec.hpp:361` | `test_frame_codec.cpp:291`、`:335`、`:353`、`:402`、`:460`、`:492` 等；`test_frame_extra.cpp:259-286` | ✅ |
+| 17 | `ToErrorPtr` | `error_bridge.hpp:157-172` | `test_frame_codec.cpp:1151`、`:1175`、`:1184`、`:1197`、`:1211`（8 码 + kOk + 越界 + 空文本 + 生命周期） | ✅（仅测试，生产零调用见 F-5） |
+| — | `detail::BridgeCodeName` | `error_bridge.hpp:57-81` | 经 `ToErrorPtr` 间接（`test_frame_codec.cpp:1165-1170` 断言码名出现） | ⚠️ detail 内部，不计 public |
+| — | `detail::BridgeErrorCode` | `error_bridge.hpp:89-115` | 经 `ToErrorPtr` 间接（`test_frame_codec.cpp:1151-1156` 逐码断言） | ⚠️ detail 内部，不计 public |
+
+### 9.3 汇总
+
+- public API 总数 **17**，直接测试覆盖 **17**，覆盖率 **100%**；本批新增 2 项（`Valid`、
+  `Crc32IeeeFrameChecksum`），此前二者只有间接覆盖。
+- 补充测试：`tests/frame/test_frame_extra.cpp`（395 checks，独立 `main`），CMake 注册为新目标
+  `go2cpp_frame_extra_test`（`cmake/Go2CppFrame.cmake:46-53`），未并入原聚合测试。
+- 唯一 tests-only 判定 `SpecValid`（扫描器口径）在 `test_frame_codec.cpp:270`、`:611` 与
+  `test_frame_extra.cpp:305` 有直接调用，符合预期。
+
+---
+
+## 10. 安全审计（6 项）
+
+> 方法：逐条对照实现与边界输入；每条给「位置 + 结论 + 证据」。基线 HEAD `8d89d50`。
+
+| # | 检查项 | 位置 | 结论 | 证据 |
+|---|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | `frame_codec.cpp:143-151`、`:170`、`:321-333` | **无问题**（附 F-2 可移植性备注） | 编码前限 `payload <= max_payload(int)`，`uint32` 转换不截断；解码用 `uint64` 比较；`frame_bytes` 上界 0x80000FFC < 2^32。补测 `test_frame_extra.cpp:131-175` 用 0xFFFFFFFF/0x80000000/0x7FFFFFFF/65537 四种长度均返回 `kLengthExceeded` 且 `BufferedBytes()==0` |
+| 2 | 数组/缓冲区越界 | `frame_codec.cpp:238-247`、`:275-281`、`:359`、`:172-175` | **无越界**（附 F-3 防御性建议） | 所有帧头读取前保证 `size >= header_len >= 12`；payload 区间由已验证的 `frame_bytes` 反推；扩展区 memset 长度 `header_len-12 <= 4084` 且已计入 `total`。补测逐切分点 `test_frame_extra.cpp:248-287`：0..N 每个切分点只产生 1 帧 |
+| 3 | 生命周期（悬垂/UAF/双重释放） | `frame_codec.cpp:227-234`、`:359`、`:364-367`；`error_bridge.hpp:163-171` | **无问题** | `Frame::payload` 是拷贝（`:359`）；`Feed` 的 `data` 仅在调用内 `memcpy`（`:227-234`），不保存指针；`Reset` 用交换空 vector 释放容量（`:364-367`）；`ToErrorPtr` 复制文本，测试 `test_frame_codec.cpp:1197-1212` 验证入参 `Clear()` 后返回对象仍自洽 |
+| 4 | 未定义行为（未初始化读/有符号溢出/严格别名/memcpy 重叠） | `frame_codec.cpp:166-183`、`:88-93`；`frame_codec.hpp:168-175` | **未发现 UB** | `Frame` 成员有默认初始化（`frame_codec.hpp:170-174`）；无 `reinterpret_cast`/严格别名；`memcpy` 源与目标不重叠（`frame.payload`→`out`、`data`→`m_buffer`）；`Crc32IeeeFrameChecksum(nullptr,0)` 在补测 `test_frame_extra.cpp:112` 实测返回 0，无空指针解引用 |
+| 5 | 输入验证（长度/深度/嵌套上限） | `frame_codec.cpp:195-208`、`:304-330`；`frame_codec.hpp:204-207` | **基本充分，2 项建议** | 出参空指针（`:195-199`）、`data==nullptr && len!=0`（`:200-204`）、magic（`:304-312`）、version（`:313-320`）、length（`:321-330`）全部有独立错误码；`header_len ∈ [12,4096]`、`max_payload >= 0` 在 `Valid()` 校验。建议：`max_payload` 硬上限（F-7）、半包等待上限/超时（F-1） |
+| 6 | 错误处理（吞错/断言式终止/资源泄漏） | `frame_codec.cpp:121-127`、`:158-163`、`:211-216`、`:251`、`:265` | **良好，1 项需修** | `err==nullptr` 是有文档的宽松 API（`frame_codec.hpp:310-321`、`:337-348`）；`bad_alloc → kOutOfMemory` 且清空缓冲；畸形后 `m_buffer.clear()`（`:251`、`:265`）；无 `assert`/`abort`/`std::terminate`；已解出的帧保留（测试 `test_frame_codec.cpp:471-479`）。需修：`std::length_error` 逃逸（F-2） |
+
+**安全审计汇总**：6 项中 4 项「无问题/未发现」，2 项给出改进建议（F-1、F-7），1 项需修
+（F-2，仅 32 位/受限分配器路径）。与 §8 的 P 级一致：无 P0/P1。
+
+---
+
+## 11. 本批验证证据（可复跑）
+
+环境：WSL2 Ubuntu，真树 `/UserData/CodexWorkSpace/Go2cpp`，HEAD `8d89d50`，分支 `feat/isolated`。
+
+```bash
+cmake -B .build-t4-frame -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+cmake --build .build-t4-frame --target go2cpp_frame_codec_test go2cpp_frame_extra_test -j 8
+ctest --test-dir .build-t4-frame -R 'go2cpp_frame_(codec|extra)_test' --output-on-failure
+```
+
+输出：`100% tests passed, 0 tests failed out of 2`（0.24 s）。
+
+直接运行两个可执行文件：
+
+- `./go2cpp_frame_codec_test` → `checks=117792 failures=0`（含 1e6 帧压测：0.230 s，4.35 Mframes/s）；
+- `./go2cpp_frame_extra_test` → `checks=395 failures=0`。
+
+口径说明：宽命令 `ctest -R frame` 会匹配 6 个测试，其中 `go2cpp_frame_test`（network/http2）、
+`media_frame`、`app_frame`、`app_frame_bits` 属其它模块且未在本构建目录编译（Not Run）；
+本模块精确正则 2/2 = 100%。
+
+**变异**：`src/` 只读，未做源码改坏。替代证据：补测首轮对 length 篡改按「立即
+`kChecksumMismatch`」断言，实际运行红 3 处（`offset 8: got none want checksum-mismatch`），
+证明断言对行为差异敏感；据此修正为「先半包、补 1 字节后 `kChecksumMismatch`」（`test_frame_extra.cpp:216-243`），
+还原后 395 checks 全绿。此过程同时构成 F-1 的实证。
+
+**工作区**：本批只改 `docs/reports/t3/module/frame.md`、`tests/frame/test_frame_extra.cpp`（新增）、
+`cmake/Go2CppFrame.cmake`（+10 行注册）；未 commit。`git status` 中其它 `M` 项为并行 agent 改动，未触碰。

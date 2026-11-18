@@ -41,4 +41,14 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     add_test(NAME go2cpp_frame_codec_test COMMAND go2cpp_frame_codec_test)
     set_tests_properties(go2cpp_frame_codec_test PROPERTIES TIMEOUT 900)
+
+    # 补充用例（T4 batch 7）：spec 谓词、CRC 入口、长度字段 32 位溢出、
+    # 校验和篡改矩阵、逐字节切分。独立可执行文件（自带 main），不并入聚合测试。
+    add_executable(go2cpp_frame_extra_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/frame/test_frame_extra.cpp)
+    target_link_libraries(go2cpp_frame_extra_test PRIVATE go2cpp_frame)
+    target_compile_options(go2cpp_frame_extra_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME go2cpp_frame_extra_test COMMAND go2cpp_frame_extra_test)
+    set_tests_properties(go2cpp_frame_extra_test PROPERTIES TIMEOUT 300)
 endif()
