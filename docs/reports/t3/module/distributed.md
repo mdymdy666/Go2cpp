@@ -497,3 +497,124 @@ python3 scripts/scan_public_api.py --max 400
 - `scripts/scan_public_api.py` 的 2969/394 输出（全库）
 - distributed 过滤脚本：`include/go2cpp/distributed/*.hpp` 的 191 条原始声明；
   3 字母方法 `Get`/`Put` 补漏后 193 条
+
+---
+
+# 大任务 4 追加（2026-11-18，HEAD `665539a`，分支 `feat/isolated`）
+
+> 本节只追加 3 节，不改前 7 节结论。构建目录 `.build-t4-distributed`（Release，12 核，
+> `-DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF`）；补测 `tests/distributed/test_api_surface.cpp`
+> 在 `ctest -R distributed_api_surface` 下 1/1 通过。`src`/`include` 只读，未 commit。
+
+## 8. 代码正确性缺陷清单
+
+### 8.1 选举状态机（任期/投票）
+
+| P | 缺陷 | file:line | 影响 | 建议 |
+|---|---|---|---|---|
+| **P1** | `JoinElection` 新建候选者后 `PersistAfterWrite()` 失败**不回滚** | `src/distributed/coordinator.cpp:660-679` | 调用方收到 `kUnavailable`，但 `election.candidates[owner]`、`m_leases[id]` 仍在，且 `RecomputeLeaderLocked` 可能已把它选为主并 `++epoch`（:672）。TTL 内该候选者仍是幽灵 leader；重启后快照未落盘，epoch 可能回退，旧 leader 按新 epoch 写过的下游会看到任期倒退。对比 `RegisterService`/`AcquireLock` 都有回滚（:389-402、:550-566）。 | 失败路径删除 `candidates[owner]`/`m_leases[id]`，恢复 leader/epoch（或标脏后重算），并补「快照失败 + 选举」用例。 |
+| P2 | 重复加入（幂等续约）失败**不回滚 deadline/ttl/epoch** | `coordinator.cpp:641-654` | `deadline/ttl` 已延长、`RecomputeLeaderLocked` 可能已改 leader 并 `++epoch`，随后返回失败；调用方以为续约失败，实际仍持有。 | 失败时恢复旧 deadline/ttl，leader/epoch 保持单调并置 dirty；或失败即降级（fail-stop）直到下次成功快照。 |
+| P2 | leader 租约过期但**尚未清扫**时 `epoch` 不推进 | `coordinator.cpp:237-263`（仅 leader 实际变化才 `++epoch`）、`:682-714`（`QueryElection` 过滤过期者但不改 state）、`:276-298`（`MakeViewLocked` 隐藏过期 leader） | 默认清扫 10ms；`start_sweeper=false` 或调度延迟时，`QueryElection().leader` 为空但 `epoch` 仍是旧值。依赖 epoch 做 fencing 的下游会把「无主窗口」误判为同一任期，新主选出后 epoch 跳变。 | 查询路径发现 leader 过期时立即重算（读锁升级/延迟写），或 `ElectionState` 增加 `leader_valid` 并把「无主」也计为换代。 |
+| P2 | **没有投票/term/quorum 状态机** | `include/go2cpp/distributed/coordinator.hpp:357-363`（`ElectionRecord` 只有 `epoch/leader/candidates`）、`coordinator.cpp:619-680` | `epoch` 是「leader 变化代数」，不是 Raft term；`JoinElection` 不比较任期、不请求投票、不检查多数派。单协调者下自洽，多协调者/分区无法防脑裂（文档 §9 已声明无 Raft）。 | 若要多协调者：新增 `term/votedFor/quorum`，把 epoch 与 term 分离；当前保留单协调者并明确「epoch 不是投票任期」。 |
+
+### 8.2 锁租约续约
+
+| P | 缺陷 | file:line | 影响 | 建议 |
+|---|---|---|---|---|
+| **P1** | 失效回调在**后台线程无异常保护** | `src/distributed/lease_session.cpp:236-250`（`MarkLostState` 直接 `callback()`）；调用点 `:203-234`；`src/distributed/election.cpp:60-62`（`UpdateCache`） | 用户 `OnLost`/`OnLeaderChange` 回调抛异常 → 从 `relay::Heartbeat`/`Lease` 线程逸出 → `std::terminate`，整进程崩溃。头文件只要求「短小」，未约定 noexcept；`MetadataStore` 对回调异常明确捕获，此处不一致。 | `try { callback(); } catch (...) { 计数/记录 }`，并在头文件写「异常被吞掉」；补回调抛异常用例（变异验证）。 |
+| P2 | `ReleaseLease`/`Leave` 失败被**静默忽略** | `src/distributed/registry.cpp:176`、`src/distributed/lock.cpp:147`、`src/distributed/election.cpp:199` | 协调者不可达/降级时调用方认为已释放，实际租约保留到 TTL；滚动发布/锁交接延迟，且无错误可观测（`kUnavailable` 被丢弃）。 | 返回 `Outcome`（API 变更）或至少 metrics/日志；保留 TTL 兜底并文档说明。 |
+| P3 | `RenewNow()` 与 `Stop()` 的竞态窗口 | `lease_session.cpp:152-183` | `renew()` 在锁外执行；Stop 置 stopped 后 join 后台线程，但不等调用方线程的 `RenewNow`。若续约成功、随后返回 `kClosed`，协调者租约已被延长。对 Lock/Registration，Stop 后紧接 `ReleaseLease` 会删除，**不产生双持有**（已验证）；代价是一次无效续约 RTT。 | 文档说明；或在续约成功后检测 stopped 并记录「迟到续约」。 |
+| P3 | `valid()/lost()` 只信本地时钟 | `lock.cpp:48-78`、`registry.cpp:95-122` | 网络分区/时钟漂移时旧持有者仍 `valid()`，直到本地 TTL；跨进程唯一防线是 fencing token（lock.hpp:99-102 已声明）。 | 文档强调「valid 不是租约真相」，每次写带 fencing；不要用 valid 做跨进程互斥证明。 |
+
+### 8.3 注册表并发
+
+| P | 缺陷 | file:line | 影响 | 建议 |
+|---|---|---|---|---|
+| **P1** | `RegisterService` 落盘失败回滚**按名字删索引，未校验 lease id** | `coordinator.cpp:392-400` | `m_services[service].erase(instance)` 无条件删除。若 unlock（:388）到 rollback 之间另一线程用同一 instance 注册了新租约，回滚会把**新租约的索引**删掉：`Lookup` 看不到，但 `m_leases` 仍有记录（幽灵租约占 TTL）。对比 `AcquireLock` 回滚检查 `held->second == id`（:557-559）。 | 回滚前检查 `service_it->second[instance] == id` 再 erase；补「持久化失败 + 并发同 instance 注册」用例。 |
+| P3 | `Registration::instance()/valid()/lost()` 在锁外读 `unique_ptr session` | `registry.cpp:105`、`:120-121`、`:136-138` | `Stop()` 不改 session，正常路径安全；move 赋值与并发读属调用方生命周期错误，但头文件未写明句柄线程安全边界。 | 把 session 指针读取移入 mutex，或头文件明确「句柄除注明外非线程安全」。 |
+| P3 | `MakeOwner` 只用 pid、无 nonce | `registry.cpp:33-45` | 同进程内两个逻辑实例对同一 instance 注册会共享 owner → 幂等续约合并；先 Stop 者会删掉后者租约。注释解释了「同进程同 instance 幂等」的取舍，但未禁止同进程两个服务实例同名。 | owner 增加 per-registry nonce，或文档禁止同进程同 instance 多注册。 |
+| P3 | `ServiceRegistry::Get` 是 `Lookup` 全量拷贝 + 线性扫描 | `registry.cpp:232-240` | O(n) 拷贝；1000 实例下每次 Get 复制整张服务表。 | Coordinator 增加按 (service,instance) 直接查询，或 facade 缓存。 |
+
+### 8.4 MetadataStore 无后端抽象
+
+| P | 缺陷 | file:line | 影响 | 建议 |
+|---|---|---|---|---|
+| P2 | **无存储后端接口**，WAL 直接绑 POSIX | `include/go2cpp/distributed/metadata_store.hpp:105-136`（options 无 backend）、`:389-398`（`m_wal_fd/m_wal_broken` 私有状态）；`src/distributed/metadata_store.cpp:189-414`（OpenWal/CloseWal/AppendWalLocked/SyncWalLocked/MaybeSyncWalLocked/Sync） | 新增后端需改 10 处代码 + 1 处 CMake（§2.1 已列）；恢复语义（尾截断 vs 中间 CRC 失败）与刷盘策略是过程式实现，无法覆盖；Windows 依赖 CRT `_commit` 映射（:375-380）。 | 抽 `IWalBackend`（Open/ReadAll/Append/Sync/Truncate/Close），`OpenWal/AppendWalLocked` 改为调用接口；保留现有 POSIX 实现为默认后端。 |
+| P2 | **WAL 无文件锁**，多实例/多进程共享同一路径无防护 | `metadata_store.hpp:182`（注释「不得与其他实例共享同一 WAL 文件（无文件锁）」）、`metadata_store.cpp:195-196`（`open` 无 `flock`） | 两个进程同时打开同一 WAL 会交错追加，revision 乱序 → 后开者 `OpenWal` 判 damaged 拒绝，或内存索引错乱；调用方只能靠文档自律。 | `Open` 时 `flock(LOCK_EX|LOCK_NB)`，失败返回 `kUnavailable`；补双进程打开用例。 |
+| P3 | 启动全量读入 WAL 到内存 | `metadata_store.cpp:202-216`（256MiB 上限 + `std::string content(size)`） | 大 WAL 启动时一次分配/扫描 O(n)，首字节延迟随文件增长。 | 增量恢复或 mmap；把 256MiB 上限做成 option。 |
+
+## 9. public API 100% 覆盖矩阵
+
+### 9.1 口径与统计
+
+```bash
+python3 scripts/scan_public_api.py --max 400   # 全库 public_methods=2969 tests_only=394
+# 过滤 include/go2cpp/distributed/*.hpp（脚本同名正则，补 len(name)<4 的 Get/Put）
+```
+
+- 脚本原始：**198 条声明 / 111 个唯一名字**（含构造/移动/被删除的拷贝、`detail::LeaseSession`、
+  以及 `trace_detail` 自由函数被误判为 `TraceId::text/WriteHex`、`SpanId::text/WriteHex`）。
+- 去掉**构造/析构/删除的拷贝移动 30 条**、**脚本误报 8 条**（4 个自由函数 + `TraceScope` 构造体内
+  调用 `SetCurrentTraceContext` 等），得到**可调用 public 方法 156 条**（含 `detail::LeaseSession` 11 条；
+  该命名空间不承诺 ABI，单列）。
+- 按「类::方法」逐条人工核对直接调用证据（不是词频）：补测前 **138/156 = 88.5%**；
+  18 条零命中已全部补测，**补测后 156/156 = 100%**。
+- 同名歧义（`Candidate::remaining` 与 `LockHandle::remaining`、`Candidate::election` 与构造变量名）
+  原扫描按词频误判为已覆盖；本次补测显式消歧。
+
+### 9.2 分组矩阵（每个方法名均列出；证据为直接调用文件:行）
+
+| 类 / 接口 | public 方法（全部） | 直接测试证据 | 状态 |
+|---|---|---|---|
+| `ICoordinator`（13） | RegisterService / RenewLease / ReleaseLease / LookupService / ListServices / AcquireLock / QueryLock / ListLocks / JoinElection / QueryElection / ListElections / SweepExpired / Stats | `tests/distributed/bench_distributed.cpp:104,117,106,176`；`test_concurrent.cpp:110`；`test_cross_process_trace.cpp:571-572`；`test_coordinator_snapshot.cpp:126,293`；`test_registry.cpp:105` | 13/13 |
+| `Coordinator`（24） | 上述 13 个 override + options / snapshot_path / Restore / Reload / Snapshot / healthy / load_error / persist_error / Start / Stop / running | 上述证据 + `test_coordinator_snapshot.cpp:72,68,78,311`；`test_cross_process_trace.cpp:611`；`test_transport.cpp:40`；**补测 `test_api_surface.cpp:43-46`**（options/snapshot_path） | 24/24 |
+| `Candidate`（13） | valid / lost / is_leader / leader_id / epoch / node / election / lease / remaining / Refresh / Renew / Leave / OnLeaderChange | `test_concurrent.cpp:76,243,199`；`test_election.cpp:91,159`；`stress_dist.cpp:156`；`bench_distributed.cpp:95,284`；**补测 `test_api_surface.cpp:90-95`**（node/election/leader_id/epoch） | 13/13 |
+| `LeaderElection`（4） | Join / State / Leader / Elections | `bench_distributed.cpp:151,155`；`test_concurrent.cpp:198`；`test_random.cpp:95` | 4/4 |
+| `LeaseSession`（detail，11） | Start / Stop / started / lost / stopped / alive / ttl / remaining / RenewNow / MarkLost / SetLostCallback | `test_registry.cpp:318`；`test_lock.cpp:64`；`test_trace.cpp:269,271`；**补测 `test_api_surface.cpp:150-164`**（started/stopped/ttl/SetLostCallback/MarkLost） | 11/11 |
+| `LockHandle`（11） | valid / lost / lease / fencing_token / key / owner / remaining / info / Renew / Release / OnLost | `test_concurrent.cpp:76`；`test_election.cpp:91`；`test_cross_process_trace.cpp:380`；`stress_dist.cpp:114`；`test_lock.cpp:87,164`；`bench_distributed.cpp:126,284`；**补测 `:72,75,135`**（key/info） | 11/11 |
+| `DistributedLock`（3） | Acquire / Query / Locks | `bench_distributed.cpp:123`；`test_concurrent.cpp:93`；`test_lock.cpp:189` | 3/3 |
+| `MetadataStore`（15） | Open / OpenMemory / Get / List / Put / Delete / Revision / Watch / Unwatch / Replay / Flush / Sync / GetStats / LastError / persistent | `test_metadata_store.cpp:162,48,53,67,75,97,111,132,178,121,416,153`；`test_cross_process_trace.cpp:398`；**补测 `:105-106`**（persistent/LastError） | 15/15 |
+| `NodeId`（9） | FromParts / Generate / Parse / TryParse / ParseChecked / high / low / IsValid / ToString | `test_node_id.cpp:112,56,101,128,191,48`；`test_cross_process_trace.cpp:180,296` | 9/9 |
+| `Registration`（8） | valid / lost / lease / owner / instance / Renew / Stop / OnLost | `test_concurrent.cpp:76`；`test_election.cpp:91`；`test_cross_process_trace.cpp:380`；`test_registry.cpp:210,258`；`test_lock.cpp:87,164`；**补测 `:60`**（instance） | 8/8 |
+| `ServiceRegistry`（5） | Register / Lookup / Services / Get / options | `bench_distributed.cpp:138,145`；`test_cross_process_trace.cpp:407,398`；**补测 `:52`**（options） | 5/5 |
+| `TraceId`（8） | FromParts / Generate / IsValid / high / low / ToString / Parse / TryParse | `test_node_id.cpp:112,56,48,101,128`；`test_cross_process_trace.cpp:180,296`；**补测 `:169`**（ToString/Parse 往返） | 8/8 |
+| `SpanId`（7） | FromParts / Generate / IsValid / value / ToString / Parse / TryParse | `test_node_id.cpp:112,56,48,101,128`；`test_trace.cpp:55`；`test_cross_process_trace.cpp:180,296` | 7/7 |
+| `CoordinatorServer`（7） | Start / Stop / running / port / active_connections / requests_served / options | `bench_distributed.cpp:257-258`；`test_transport.cpp:40,84`；**补测 `:116-119`**（options/active_connections） | 7/7 |
+| `CoordinatorClient`（18） | 13 个 ICoordinator override + Connect / Close / connected / host / port | `bench_distributed.cpp:259,311`；`test_transport.cpp:44`；其余同 ICoordinator；**补测 `:124`**（host） | 18/18 |
+| `TraceScope`（0 方法） | 仅构造/析构（RAII） | `test_cross_process_trace.cpp:204`（`trace_detail::TraceScope`） | 构造路径覆盖 |
+
+**汇总：156 条可调用 public 方法 / 补测后 156 条有直接证据 / 覆盖率 100%。**
+新增补测 18 项 + 默认构造 4 项（`Registration`/`LockHandle`/`Candidate`/`NodeId`），
+文件 `tests/distributed/test_api_surface.cpp`（纯 ASCII，独立 `main`），注册在
+`cmake/Go2CppTests.cmake:66-77`（target `go2cpp_distributed_api_test`，ctest 名
+`distributed_api_surface`）；实测 `1/1 Passed 0.01s`。
+
+## 10. 安全审计（6 项）
+
+| # | 检查点 | file:line | 结论 | 证据 |
+|---|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | `src/distributed/node_id.cpp:89`；`transport.cpp:252-259`；`metadata_store.cpp:265-267`；`coordinator.cpp:136-143`；`coordinator.hpp:410` | **基本无问题（P3×3）**：`NowMillis()<<32` 是无符号截断（非 UB），2106 后低位时间戳丢失；帧长 u32 转 size_t 前有 `length > max_bytes`；WAL `record_size` 加法在 64 位安全且 256MiB 上限；`EpochSum`/`m_next_lease++` 无符号回绕定义良好，后者到 0 与 `kInvalidLease` 冲突需 2^64 次，不可达。 | 逐行读 + 上限常量（`kMaxWalBytes` 256MiB、`kMaxKeyBytes/kMaxValueBytes`） |
+| 2 | 数组/缓冲区越界 | `src/distributed/snapshot_codec.hpp:166-172`；`transport.cpp:161-166`；`node_id.cpp:112-131`；`metadata_store.cpp:289-290` | **无问题**：`Take/Ensure` 用 `size > m_size - m_pos`，`m_pos` 只由受检 `Take` 增加，不下溢；NodeId 固定 32 字符先校验长度；WAL key/value 偏移由 `record_size` 上界保证。 | 读代码 + 现有坏帧/截断测试（`test_transport.cpp`、`test_metadata_store.cpp`） |
+| 3 | 生命周期（悬垂/use-after-free/双重释放） | `src/distributed/election.cpp:228-242`（心跳 lambda 捕获裸 `impl_ptr`）；`lease_session.cpp:71-93`（weak_ptr）；`transport.cpp:485`（detach 线程） | **需关注（P2/P3）**：`Candidate` 心跳捕获裸 `Impl*`，依赖 `Leave()` 先 `session->Stop()` join（`election.cpp:198`）再析构 `m_impl`；当前顺序安全，但若未来把 session 移出 Impl 会悬垂 → 建议改 `weak_ptr`/`shared_ptr`。`LeaseSession` 已用 weak_ptr。`CoordinatorServer` 每连接 `detach`、Stop 用 `workers_cv` 等 `workers==0`（`transport.cpp:784-785`），当前安全但设计脆弱。 | 析构顺序逐行核对；无 ASan 运行（本轮未跑） |
+| 4 | 未定义行为（未初始化/有符号溢出/严格别名/memcpy 重叠） | `snapshot_codec.hpp:101-151`；`coordinator.hpp:344-363`；`node_id.cpp:56` | **无问题**：读取前 `Take` 校验，输出参数失败保持原值；`LeaseRecord/ElectionRecord` 成员均有默认初始化；无 `memcpy`（用 `std::string::assign`）；`reinterpret_cast<uintptr_t>(&value)` 仅作地址熵，合法。 | 读代码 + `-Wall -Wextra -Wpedantic` 构建无告警（本模块） |
+| 5 | 输入验证（长度/深度/嵌套上限） | `transport.cpp:256`（帧长 1MiB/4MiB）；`metadata_store.cpp:251-287`（魔数/CRC/key/value 上限）；`coordinator.cpp:317-325,504-511,621-628`（非空/TTL）；`docs/modules/distributed.md` §6（无认证/TLS） | **有边界，但有 2 个 P2**：帧长/WAL/快照均有上限并测试；服务名/实例/owner/TTL 校验齐全。缺 **连接数上限**（`CoordinatorServerOptions` 无 `max_connections`，每连接 detach 线程，`transport.cpp:485`）→ 本地/内网可被大量连接耗尽线程；协议**无认证/TLS**，默认只监听回环（文档已声明），暴露公网即风险。 | `test_transport.cpp` 坏帧/超大帧；`test_metadata_store.cpp` 截断/中间损坏；配置默认值 `transport.hpp:49-54` |
+| 6 | 错误处理（吞错/断言终止/资源泄漏） | `registry.cpp:176`、`lock.cpp:147`、`election.cpp:199`（Release 静默）；`lease_session.cpp:248-250`、`election.cpp:60-62`（回调异常）；`metadata_store.cpp:346-367`（WAL 回滚失败置 read-only）；`coordinator.cpp:75-80`（析构吞异常） | **2 个 P1、1 个 P2**：回调异常可从后台线程逸出 → `std::terminate`（P1）；Release 失败静默（P2）；WAL 回滚失败置 read-only、Coordinator 析构捕获异常、`Start` 重复启动返回 `kClosed` 均已正确处理。 | 逐行读 + 现有 `test_metadata_store` 回滚失败用例 |
+
+**安全结论**：无 P0；P1 2 项（后台回调异常 terminate、`JoinElection` 持久化失败无回滚），
+P2 4 项（Release 静默、无连接数上限、WAL 无文件锁、`RegisterService` 回滚竞态），
+其余为 P3/已记录边界。建议下一轮优先修 P1 回调异常与两处回滚，并补并发/异常变异用例。
+
+## 11. 本轮改动与验证
+
+| 项 | 内容 |
+|---|---|
+| 报告 | 本文件追加 §8–§10（3 节） |
+| 补测 | `tests/distributed/test_api_surface.cpp`（新建，纯 ASCII，独立 main，18 项零命中 + 默认构造） |
+| 注册 | `cmake/Go2CppTests.cmake:66-77`（`go2cpp_distributed_api_test` → ctest `distributed_api_surface`） |
+| 构建 | `.build-t4-distributed`（新目录，未复用他人 build） |
+| 验证 | `ctest -R distributed_api_surface`：`1/1 Passed 0.01s`；直接运行输出 `distributed_api_surface: PASS (0 failures)` |
+| HEAD | `665539a`（未 commit；`src`/`include` 未改） |
+
+**未做项**：① 未跑全量 `ctest -L distributed`（时间预算，仅新 target + 库编译）；② 未跑 ASan/TSan
+验证生命周期与回调异常；③ 未修任何 P1/P2（`src` 只读）；④ `scripts/scan_public_api.py` 的
+`len(name)<4` 与 public 区段误报未修（脚本属 `scripts/`，不在本轮所有权）。
