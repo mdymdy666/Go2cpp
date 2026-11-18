@@ -15,9 +15,17 @@
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/http2/hpack.hpp"
 
+#include "go2cpp/logging/log.hpp"
+#include "go2cpp/network/socket.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__linux__)
@@ -181,6 +189,167 @@ void TestHpack() {
           "DecodeBlock value");
 }
 
+// ---------------------------------------------------------------------------
+// 真实 TCP 上的 HTTP keep-alive / max_requests 行为测试（P2 D5/D8）。
+// ---------------------------------------------------------------------------
+
+/// 单连接串行处理请求的测试服务端：accept 循环 + `serve_connection()`。
+class TestHttpServer {
+public:
+    explicit TestHttpServer(std::size_t max_requests) : m_max_requests(max_requests) {
+        m_listener = go2cpp::net::Socket::CreateTCP(AF_INET);
+        if (!m_listener) return;
+        const auto address = go2cpp::net::IPv4Address::Create("127.0.0.1", 0);
+        if (!address || !m_listener->bind(*address) || !m_listener->listen(16)) return;
+        const auto local = std::dynamic_pointer_cast<go2cpp::net::IPv4Address>(
+            m_listener->local_address());
+        m_port = local ? local->port() : 0;
+        if (m_port == 0) return;
+        m_server = std::make_shared<go2cpp::http::Server>(m_listener);
+        m_server->route(go2cpp::http::Method::Get, "/ping",
+                        [](const go2cpp::http::Request&) {
+                            go2cpp::http::Response response;
+                            response.body = "pong";
+                            return response;
+                        });
+        m_server->set_fallback([](const go2cpp::http::Request&) {
+            go2cpp::http::Response response;
+            response.status = go2cpp::http::Status::NotFound;
+            return response;
+        });
+        m_thread = std::thread([this] { AcceptLoop(); });
+    }
+
+    ~TestHttpServer() {
+        m_stop.store(true, std::memory_order_release);
+        if (m_listener) (void)m_listener->close();
+        if (m_thread.joinable()) m_thread.join();
+    }
+
+    TestHttpServer(const TestHttpServer&) = delete;
+    TestHttpServer& operator=(const TestHttpServer&) = delete;
+
+    bool ok() const noexcept { return m_port != 0; }
+    std::uint16_t port() const noexcept { return m_port; }
+    int accepted() const noexcept { return m_accepted.load(std::memory_order_acquire); }
+
+private:
+    void AcceptLoop() {
+        while (!m_stop.load(std::memory_order_acquire)) {
+            auto connection = m_listener->accept(std::chrono::milliseconds(50));
+            if (!connection) continue;
+            m_accepted.fetch_add(1, std::memory_order_acq_rel);
+            m_server->serve_connection(connection, m_max_requests);
+            (void)connection->close();
+        }
+    }
+
+    go2cpp::net::Socket::Ptr m_listener;
+    std::shared_ptr<go2cpp::http::Server> m_server;
+    std::thread m_thread;
+    std::atomic<bool> m_stop{false};
+    std::atomic<int> m_accepted{0};
+    std::size_t m_max_requests{100};
+    std::uint16_t m_port{0};
+};
+
+/// 读取一条按 Content-Length 定界的完整 HTTP 响应（测试用最小读取器）。
+std::string ReadHttpResponse(const go2cpp::net::Socket::Ptr& socket) {
+    std::string data;
+    std::array<char, 4096> buffer{};
+    for (;;) {
+        const auto got = socket->recv(buffer.data(), buffer.size(), 0,
+                                      std::chrono::milliseconds(2000));
+        if (got.transferred <= 0) return data;
+        data.append(buffer.data(), static_cast<std::size_t>(got.transferred));
+        const auto header_end = data.find("\r\n\r\n");
+        if (header_end == std::string::npos) continue;
+        std::size_t content_length = 0;
+        const auto position = data.find("Content-Length: ");
+        if (position != std::string::npos && position < header_end)
+            content_length = static_cast<std::size_t>(std::stoul(data.substr(position + 16)));
+        if (data.size() >= header_end + 4 + content_length) return data;
+    }
+}
+
+/// D5：同一 Client 开启 keep-alive 后，连续两次请求只建一条 TCP 连接；
+/// 默认（关闭）仍保持「每请求一条连接 + Connection: close」的旧语义。
+void TestHttpKeepAliveReuse() {
+    TestHttpServer server(1000);
+    Check(server.ok(), "keep-alive: test server started");
+    if (!server.ok()) return;
+    const std::string url =
+        "http://127.0.0.1:" + std::to_string(server.port()) + "/ping";
+
+    // keep-alive 客户端放在独立作用域：析构会关闭空闲连接，让单线程 accept
+    // 循环从 serve_connection 返回，后续「默认客户端」才能被 accept。
+    {
+        go2cpp::http::Client client(std::chrono::seconds(3));
+        Check(!client.keep_alive(), "keep-alive: default disabled");
+        client.set_keep_alive(true);
+        Check(client.keep_alive(), "keep-alive: enabled by setter");
+        const auto first = client.get(url);
+        Check(first.ok() && first.response, "keep-alive: first request ok");
+        Check(first.response && first.response->body == "pong",
+              "keep-alive: first body");
+        Check(first.response && !first.response->close,
+              "keep-alive: first response not close");
+        const auto second = client.get(url);
+        Check(second.ok() && second.response && second.response->body == "pong",
+              "keep-alive: second request reuses connection");
+        Check(server.accepted() == 1,
+              "keep-alive: two requests use one TCP connection");
+    }
+
+    go2cpp::http::Client plain(std::chrono::seconds(3));
+    Check(plain.get(url).ok(), "default: third request ok");
+    Check(plain.get(url).ok(), "default: fourth request ok");
+    Check(server.accepted() == 3,
+          "default: each request opens its own TCP connection");
+}
+
+/// D8：`max_requests` 到达上限时，末轮响应必须显式 `Connection: close`、
+/// 记录关闭原因，并在响应后真正关闭连接（不是静默 FIN）。
+void TestMaxRequestsClose() {
+    auto sink = std::make_shared<go2cpp::log::MemorySink>();
+    auto worker = std::make_shared<go2cpp::log::LogItemWorker>(
+        std::make_shared<go2cpp::log::MinimumLevelFilter>(
+            go2cpp::log::Level::Trace),
+        std::make_shared<go2cpp::log::PatternFormatter>(), sink);
+    go2cpp::log::LoggerManager::Instance().Get("net.http")
+        ->AddWorker(worker);
+
+    TestHttpServer server(1);
+    Check(server.ok(), "max_requests: test server started");
+    if (!server.ok()) return;
+    auto socket = go2cpp::net::DialTCP("127.0.0.1", server.port(),
+                                       std::chrono::seconds(2));
+    Check(static_cast<bool>(socket), "max_requests: dial");
+    if (!socket) return;
+    const std::string wire = "GET /ping HTTP/1.1\r\nHost: test\r\n\r\n";
+    const auto sent = socket->SendAll(wire.data(), wire.size(), 0,
+                                      std::chrono::seconds(2));
+    Check(sent.ok(), "max_requests: request sent");
+    const std::string raw = ReadHttpResponse(socket);
+    Check(raw.find("HTTP/1.1 200") != std::string::npos,
+          "max_requests: status line");
+    Check(raw.find("Connection: close") != std::string::npos,
+          "max_requests: explicit Connection: close header");
+    Check(raw.find("pong") != std::string::npos, "max_requests: body");
+
+    bool saw_reason = false;
+    for (const auto& line : sink->Snapshot()) {
+        if (line.find("max_requests reached") != std::string::npos) saw_reason = true;
+    }
+    Check(saw_reason, "max_requests: close reason logged");
+
+    std::array<char, 8> extra{};
+    const auto after = socket->recv(extra.data(), extra.size(), 0,
+                                    std::chrono::milliseconds(2000));
+    Check(after.transferred == 0,
+          "max_requests: server closes the connection after the last response");
+}
+
 }  // namespace
 
 int main() {
@@ -188,6 +357,8 @@ int main() {
     TestByteArray();
     TestHttpConvenience();
     TestHpack();
+    TestHttpKeepAliveReuse();
+    TestMaxRequestsClose();
     if (g_failures != 0) {
         std::fprintf(stderr, "[api-t3] %d failure(s)\n", g_failures);
         return 1;

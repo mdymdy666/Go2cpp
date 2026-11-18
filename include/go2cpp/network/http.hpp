@@ -31,7 +31,8 @@
  * - 解析器**有状态**：一次 `feed()` 可以只喂半包，必须持续喂到 Complete；
  * - 收到 `Error` 后应丢弃该 Parser（`reset()` 或重建），不要继续复用；
  * - 响应若无 Content-Length 且非 chunked，body 由连接 EOF 定界，需要 `finish()`；
- * - `Client` 的 socket 不跨请求复用；`Server::serve_connection()` 不设 recv 超时；
+ * - `Client` 默认不跨请求复用，`set_keep_alive(true)` 后同一实例可复用一条
+ *   串行连接；`Server::serve_connection()` 不设 recv 超时；
  * - `Response::file` 非空时 body 不参与序列化：`to_string()` 只回头，文件体由
  *   Server 发送；`ResponseWriter`（chunked 流）会忽略文件体；
  * - HEAD 未注册时路由回退到同路径 GET（`StaticFiles` 因此可直接用于 HEAD）。
@@ -445,11 +446,22 @@ struct Result {
 Result::Error classify_io_error(Result::Error normal, int error) noexcept;
 
 /**
- * @brief 基于 Socket 的最小 HTTP/1.1 客户端，连接不跨协程共享。
+ * @brief 基于 Socket 的最小 HTTP/1.1 客户端，单实例不跨线程/Fiber 并发使用。
  *
  * ## 定位
- * 被 `go2cpp::Get/Post/Head` 等自由函数与业务代码使用；每次 `do_request()`
- * 自行建连（不复用连接池）。
+ * 被 `go2cpp::Get/Post/Head` 等自由函数与业务代码使用。默认每次 `do_request()`
+ * 新建连接并发送 `Connection: close`；`set_keep_alive(true)` 后同一实例对同一
+ * host:port 的连续请求复用一条串行连接（不做 pipelining）。
+ *
+ * ## 复用边界
+ * - 只有响应完整、`HTTP/1.1`、未带 `Connection: close`，且同一 recv 中没有
+ *   多余报文时才回收连接；
+ * - 服务端返回 HTTP/1.0、`Connection: close`、close-delimited 响应或解析失败
+ *   时关闭连接；
+ * - 复用连接在收到任何响应字节前断开（服务端 keep-alive 上限）时，仅幂等方法
+ *   （GET/HEAD/PUT/DELETE/OPTIONS/TRACE）在新连接上重发一次；POST/PATCH 不重发；
+ * - 复用连接时不再做 DNS 解析；
+ * - 实例内部缓存一条空闲连接，因此不可跨线程/Fiber 并发使用。
  *
  * ## 不变量
  * - 错误通过 `Result::error` 返回，不抛异常（可安全跨 Fiber/线程传递结果）；
@@ -470,10 +482,26 @@ public:
                 std::string content_type = "application/octet-stream");
     /// @brief 当前默认超时。
     std::chrono::milliseconds timeout() const noexcept { return m_timeout; }
+    /// @brief 开关连接复用（keep-alive）。
+    /// @param enabled false（默认）：每次请求新建连接并发送 `Connection: close`；
+    ///        true：同一实例对同一 host:port 的连续请求复用上一条连接，
+    ///        响应要求关闭时自动丢弃并在下次请求重建。
+    /// @note 开启后实例内部缓存一条空闲连接，不可跨线程/Fiber 并发使用。
+    void set_keep_alive(bool enabled) noexcept { m_keep_alive = enabled; }
+    /// @brief 是否开启连接复用。
+    bool keep_alive() const noexcept { return m_keep_alive; }
 
 private:
     /// 超时；构造时固定，do_request() 用它做 connect/send/recv 的 deadline。
     std::chrono::milliseconds m_timeout;
+    /// 是否复用连接；set_keep_alive() 切换，默认 false（兼容旧行为）。
+    bool m_keep_alive{false};
+    /// 空闲可复用连接（仅对 m_idle_host:m_idle_port 有效）。
+    net::Socket::Ptr m_idle_socket;
+    /// 空闲连接对应的主机名；与 m_idle_socket 同生命周期。
+    std::string m_idle_host;
+    /// 空闲连接对应的端口；0 表示无空闲连接。
+    std::uint16_t m_idle_port{0};
 };
 
 /** @brief HTTP/1.1 分块流式响应写入器。

@@ -6,6 +6,8 @@
  */
 #include "go2cpp/network/http.hpp"
 
+#include "go2cpp/logging/log.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -814,6 +816,136 @@ Result::Error classify_io_error(Result::Error normal, int error) noexcept {
     return normal;
 }
 Client::Client(std::chrono::milliseconds timeout) : m_timeout(timeout) {}
+
+namespace {
+
+/// 一次「写请求 + 读响应」交换的产物（连接池判定用）。
+struct ExchangeOutcome {
+    /// 本次交换的最终结果（`Error::None` 表示拿到完整响应）。
+    Result result;
+    /// 是否收到过任何响应字节：区分「复用连接已被对端关闭」与「响应可能
+    /// 已经丢在路上」——只有前者可以安全重发幂等请求。
+    bool received_any{false};
+    /// 响应语义是否允许把该连接放回空闲池。
+    bool reusable{false};
+};
+
+/// 幂等方法：复用连接在收到任何响应字节前断开时，这些方法可以安全重发；
+/// POST/PATCH/CONNECT 不自动重发，因为服务端可能已经处理过请求。
+bool method_is_idempotent(Method method) noexcept {
+    switch (method) {
+        case Method::Get: case Method::Head: case Method::Put:
+        case Method::Delete: case Method::Options: case Method::Trace:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// 在已连接的 socket 上完成一次请求-响应交换（不接管连接所有权）。
+/// @param socket 已建连的 socket；本函数只读写，不 close。
+/// @param request 原始请求（方法决定 HEAD 响应体处理）。
+/// @param wire 已序列化的请求字节。
+/// @param deadline 本次请求的绝对 deadline（send/recv 共享）。
+/// @return 结果 + 「是否收到响应字节」+「连接能否复用」。
+ExchangeOutcome exchange_once(net::Socket::Ptr& socket, const Request& request,
+                              std::string_view wire,
+                              SteadyClock::time_point deadline) {
+    ExchangeOutcome outcome;
+    // send 可能部分写：循环到整个 wire 发完。单次 send 限制 1 MiB：大 body
+    // 一次性 send 会在内核发送缓冲边界上返回 EPIPE/短写。
+    std::size_t sent = 0;
+    while (sent < wire.size()) {
+        const auto remaining = remaining_time(deadline);
+        if (remaining == std::chrono::milliseconds::zero()) {
+            outcome.result = {Result::Error::Timeout, "request deadline exceeded", {}};
+            return outcome;
+        }
+        const std::size_t chunk =
+            std::min<std::size_t>(wire.size() - sent, static_cast<std::size_t>(1) << 20);
+        const auto written = socket->send(wire.data() + sent, chunk, 0, remaining);
+        if (!written.ok() || written.transferred == 0) {
+            const int error = written.error == 0 ? (errno == 0 ? EIO : errno) : written.error;
+            outcome.result = {classify_io_error(Result::Error::Send, error),
+                              std::strerror(error), {}};
+            return outcome;
+        }
+        sent += static_cast<std::size_t>(written.transferred);
+    }
+    Parser parser;
+    parser.set_response_to_head(request.method == Method::Head);
+    auto response = std::make_shared<Response>();
+    std::array<char, 8192> buffer{};
+    std::string pending;
+    // C6：1xx 中间响应不设上限时，故障或恶意对端可以无限回 100 Continue。
+    std::size_t informational_count = 0;
+    for (;;) {
+        ParseResult parsed;
+        if (!pending.empty()) {
+            parsed = parser.feed(pending, *response);
+            pending.clear();
+        } else {
+            const auto remaining = remaining_time(deadline);
+            if (remaining == std::chrono::milliseconds::zero()) {
+                outcome.result = {Result::Error::Timeout, "request deadline exceeded", {}};
+                return outcome;
+            }
+            auto received = socket->recv(buffer.data(), buffer.size(), 0, remaining);
+            if (!received.ok()) {
+                outcome.result = {classify_io_error(Result::Error::Receive, received.error),
+                                  std::strerror(received.error), {}};
+                return outcome;
+            }
+            if (received.transferred == 0) {
+                parsed = parser.finish(*response);
+                if (parsed.state == ParseState::Complete) {
+                    // close-delimited 响应：finish() 已置 response.close=true，
+                    // 对端已经关闭，连接不可复用。
+                    outcome.received_any = true;
+                    outcome.result = {Result::Error::None, {}, std::move(response)};
+                    return outcome;
+                }
+                outcome.result = {Result::Error::Closed,
+                                  "peer closed before response completed", {}};
+                return outcome;
+            }
+            outcome.received_any = true;
+            parsed = parser.feed(
+                std::string_view(buffer.data(), static_cast<std::size_t>(received.transferred)),
+                *response);
+        }
+        if (parsed.state == ParseState::Complete) {
+            const int status = static_cast<int>(response->status);
+            // 100 Continue 等 informational 响应不是最终结果；保留同一 recv 中的
+            // 流水线剩余并重新建立响应对象，直到收到最终响应。
+            if (status >= 100 && status < 200 && status != 101) {
+                if (++informational_count > 10) {
+                    outcome.result = {Result::Error::Parse,
+                                      "too many informational responses", {}};
+                    return outcome;
+                }
+                pending = parser.take_remaining();
+                *response = Response{};
+                parser.set_response_to_head(request.method == Method::Head);
+                continue;
+            }
+            // 同一 recv 里若还有下一条报文的字节，说明对端在流水线化响应；
+            // 本客户端没有为这些字节发过请求，无法安全归属，直接不复用。
+            const bool has_pending = !parser.take_remaining().empty();
+            const bool http11 = response->version == "HTTP/1.1";
+            outcome.reusable = http11 && !response->close && !has_pending;
+            outcome.result = {Result::Error::None, {}, std::move(response)};
+            return outcome;
+        }
+        if (parsed.state == ParseState::Error) {
+            outcome.result = {Result::Error::Parse, parsed.error, {}};
+            return outcome;
+        }
+    }
+}
+
+}  // namespace
+
 /**
  * @brief 执行一次完整的 HTTP/1.x 请求：解析地址 → 连接 → 发送 → 读响应。
  * @param request 请求（方法、目标、头、体）；未设置 `Host`/`Connection` 时自动补。
@@ -825,8 +957,10 @@ Client::Client(std::chrono::milliseconds timeout) : m_timeout(timeout) {}
  * ## 定位
  *
  * `Client::get/head/post` 的共同实现，也是 HTTP 客户端**唯一的请求生命周期**：
- * 一次调用内完成建连、发送、接收、协议解析，**不复用连接**（固定发
- * `Connection: close`）。
+ * 一次调用内完成建连、发送、接收、协议解析。默认**不复用连接**（固定发
+ * `Connection: close`，与历史行为一致）；`Client::set_keep_alive(true)` 后
+ * 同一实例对同一 host:port 的连续请求复用一条串行连接（复用边界见
+ * `Client` 类注释）。
  *
  * ## 步骤
  *
@@ -864,90 +998,77 @@ Client::Client(std::chrono::milliseconds timeout) : m_timeout(timeout) {}
  * - 本函数**不做重定向跟随**，3xx 原样返回给调用方。
  */
 Result Client::do_request(const Request& request, const std::string& host, std::uint16_t port) {
-    // step1: 错误分类统一走 classify_io_error（超时/取消/对端复位各有独立语义）。
     const auto deadline = make_deadline(m_timeout);
-    // step2: 计算全局 deadline 后做 DNS 解析。
-    auto address = net::Address::LookupAny(host + ":" + std::to_string(port), AF_UNSPEC, SOCK_STREAM);
-    if (!address) return {Result::Error::Resolve, "resolve failed", {}};
-    auto remaining = remaining_time(deadline);
-    if (remaining == std::chrono::milliseconds::zero())
-        return {Result::Error::Timeout, "request deadline exceeded", {}};
-    // step3: 建 TCP 连接（超时用 deadline 的剩余时间）。
-    auto socket = net::Socket::CreateTCP(address->family());
-    if (!socket || !socket->connect(*address, remaining)) {
-        // C5：connect 内部依次经历 connect/wait_ready/SO_ERROR，失败原因以
-        // Socket 自己记录的 error 为准；errno 只做兜底——异步等待路径可能把
-        // 线程 errno 覆盖成与建连失败无关的值，拿它当首选会误报失败原因。
-        int error = socket ? socket->last_error() : 0;
-        if (error == 0) error = errno;
-        if (error == 0) error = EIO;
-        return {classify_io_error(Result::Error::Connect, error), std::strerror(error), {}};
+    // 复用条件：开启 keep-alive，且池中空闲连接的目标与本次一致。
+    // 复用命中时跳过 DNS 与 TCP 握手；池中只保留一条连接（串行请求）。
+    bool reused = false;
+    net::Socket::Ptr socket;
+    if (m_keep_alive && m_idle_socket && m_idle_host == host && m_idle_port == port) {
+        socket = std::move(m_idle_socket);
+        m_idle_host.clear();
+        m_idle_port = 0;
+        reused = true;
     }
-    Request outgoing = request; if (!outgoing.header.has("Host")) outgoing.header.set("Host", host); if (!outgoing.header.has("Connection")) outgoing.header.set("Connection", "close");
-    const auto wire = outgoing.to_string();
-    if (wire.empty()) return {Result::Error::Parse, "invalid request line", {}};
-    // step4: 循环发送——send 可能部分写，必须发完整个 wire。
-    std::size_t sent = 0;
-    while (sent < wire.size()) {
-        remaining = remaining_time(deadline);
-        if (remaining == std::chrono::milliseconds::zero())
-            return {Result::Error::Timeout, "request deadline exceeded", {}};
-        // 单次 send 限制 1 MiB：大 body（如 6+ MiB 上传）一次性 send 会在内核发送
-        // 缓冲边界上返回 EPIPE/短写，分块后每块都能被对端稳定接收。
-        const std::size_t chunk =
-            std::min<std::size_t>(wire.size() - sent, static_cast<std::size_t>(1) << 20);
-        const auto written = socket->send(wire.data() + sent, chunk, 0, remaining);
-        if (!written.ok() || written.transferred == 0) {
-            const int error = written.error == 0 ? (errno == 0 ? EIO : errno) : written.error;
-            return {classify_io_error(Result::Error::Send, error), std::strerror(error), {}};
-        }
-        sent += static_cast<std::size_t>(written.transferred);
-    }
-    // step5: 准备响应解析器与栈上接收缓冲。
-    Parser parser; parser.set_response_to_head(request.method == Method::Head);
-    auto response = std::make_shared<Response>(); std::array<char, 8192> buffer{};
-    std::string pending;
-    // C6：1xx 中间响应不设上限时，故障或恶意对端可以无限回 100 Continue，
-    // do_request 会一直消费 pending 而不返回，表现为客户端假死。
-    std::size_t informational_count = 0;
-    // step6: 接收 + 解析循环（含 1xx informational 响应的处理）。
     for (;;) {
-        ParseResult parsed;
-        if (!pending.empty()) {
-            parsed = parser.feed(pending, *response);
-            pending.clear();
-        } else {
-            remaining = remaining_time(deadline);
+        if (!socket) {
+            // 建连：DNS 只在需要新建连接时做（复用命中时省掉解析与握手）。
+            auto address = net::Address::LookupAny(host + ":" + std::to_string(port),
+                                                   AF_UNSPEC, SOCK_STREAM);
+            if (!address) return {Result::Error::Resolve, "resolve failed", {}};
+            auto remaining = remaining_time(deadline);
             if (remaining == std::chrono::milliseconds::zero())
                 return {Result::Error::Timeout, "request deadline exceeded", {}};
-            auto received = socket->recv(buffer.data(), buffer.size(), 0, remaining);
-            if (!received.ok()) return {classify_io_error(Result::Error::Receive, received.error), std::strerror(received.error), {}};
-            if (received.transferred == 0) {
-                parsed = parser.finish(*response);
-                if (parsed.state == ParseState::Complete)
-                    return {Result::Error::None, {}, std::move(response)};
-                return {Result::Error::Closed, "peer closed before response completed", {}};
+            socket = net::Socket::CreateTCP(address->family());
+            if (!socket || !socket->connect(*address, remaining)) {
+                // C5：connect 内部依次经历 connect/wait_ready/SO_ERROR，失败原因以
+                // Socket 自己记录的 error 为准；errno 只做兜底。
+                int error = socket ? socket->last_error() : 0;
+                if (error == 0) error = errno;
+                if (error == 0) error = EIO;
+                return {classify_io_error(Result::Error::Connect, error),
+                        std::strerror(error), {}};
             }
-            parsed = parser.feed(std::string_view(buffer.data(), static_cast<std::size_t>(received.transferred)), *response);
         }
-        if (parsed.state == ParseState::Complete) {
-            const int status = static_cast<int>(response->status);
-            // 100 Continue 等 informational 响应不是最终结果；保留同一
-            // recv 中的流水线剩余并重新建立响应对象，直到收到最终响应。
-            if (status >= 100 && status < 200 && status != 101) {
-                if (++informational_count > 10)
-                    return {Result::Error::Parse, "too many informational responses", {}};
-                pending = parser.take_remaining();
-                *response = Response{};
-                parser.set_response_to_head(request.method == Method::Head);
-                continue;
+        // 请求头：默认（不复用）维持旧语义 Connection: close；开启 keep-alive 时
+        // 保留 HTTP/1.1 的默认持久连接，除非调用方显式要求关闭。
+        Request outgoing = request;
+        if (!outgoing.header.has("Host")) outgoing.header.set("Host", host);
+        if (!outgoing.header.has("Connection")) {
+            if (!m_keep_alive || request.close)
+                outgoing.header.set("Connection", "close");
+        }
+        const auto wire = outgoing.to_string();
+        if (wire.empty()) return {Result::Error::Parse, "invalid request line", {}};
+        // 调用方显式要求 close 时，响应后即使对端没写 close 也不能回收连接。
+        const bool client_forced_close =
+            outgoing.close || has_connection_token(outgoing.header, "close");
+        auto outcome = exchange_once(socket, request, wire, deadline);
+        if (outcome.result.ok()) {
+            if (m_keep_alive && outcome.reusable && !client_forced_close) {
+                m_idle_socket = std::move(socket);
+                m_idle_host = host;
+                m_idle_port = port;
+            } else {
+                (void)socket->close();
+                socket.reset();
             }
-            return {Result::Error::None, {}, std::move(response)};
+            return std::move(outcome.result);
         }
-        if (parsed.state == ParseState::Error) return {Result::Error::Parse, parsed.error, {}};
+        // 失败：连接不可继续使用。复用连接在「一个响应字节都没收到」时通常是
+        // 服务端已按 keep-alive 上限显式关闭（陈旧连接），幂等请求可以安全地
+        // 在新连接上重发一次；POST 等非幂等方法不重发（可能已被服务端处理）。
+        (void)socket->close();
+        socket.reset();
+        const bool retryable = reused && !outcome.received_any &&
+            method_is_idempotent(request.method) &&
+            (outcome.result.error == Result::Error::Closed ||
+             outcome.result.error == Result::Error::Send ||
+             outcome.result.error == Result::Error::Receive);
+        if (!retryable) return std::move(outcome.result);
+        reused = false;
     }
-    return {Result::Error::Closed, "peer closed before response", {}};
 }
+
 Result Client::get(const std::string& url) { Request request; request.method = Method::Get; std::string host, target; std::uint16_t port = 0; if (!split_url(url, host, target, port)) return {Result::Error::InvalidUrl, "invalid http url", {}}; request.target = std::move(target); return do_request(request, host, port); }
 Result Client::head(const std::string& url) { Request request; request.method = Method::Head; std::string host, target; std::uint16_t port = 0; if (!split_url(url, host, target, port)) return {Result::Error::InvalidUrl, "invalid http url", {}}; request.target = std::move(target); return do_request(request, host, port); }
 Result Client::post(const std::string& url, std::string body, std::string content_type) {
@@ -1847,6 +1968,8 @@ void Server::set_fallback(Handler handler) { m_fallback = std::move(handler); }
  *
  * step1. 空连接直接返回；初始化 `Parser` 与 `pending`（跨 recv 的流水线剩余）；
  * step2. `for` 循环（上限 `max_requests`，且 `m_stopped` 为假）：
+ *        到达上限的最后一轮在序列化前强制 `response.close = true`，
+ *        让响应头带 `Connection: close`，并用 `net.http` 警告记录原因；
  *        用 `do { feed/recv } while (NeedMore)` 读出一个**完整**请求；
  *        收到 0 字节或解析错误就返回（连接结束）；
  * step3. `pending = take_remaining()`：同一 recv 里可能还有下一个请求的字节，
@@ -1863,6 +1986,9 @@ void Server::set_fallback(Handler handler) { m_fallback = std::move(handler); }
  * - **单连接单线程**：本函数在调用它的 Fiber/线程上顺序执行，不并发处理
  *   同一连接的多个请求（HTTP/1.1 的串行语义）；
  * - **`max_requests` 是公平性保护**：防止一个 keep-alive 连接长期占用 worker；
+ *   到达上限的**最后一轮**强制 `response.close = true`（输出 `Connection: close`）
+ *   并记录 `net.http` 警告——不能静默发 FIN，否则对端按 keep-alive 复用会撞上
+ *   EOF/RST（keep-alive 竞态）；
  * - **handler 异常必须转 500**：否则异常会穿过网络栈；
  *   同时设 `response.close = true`，因为此时协议状态可能已不可信；
  * - **`pending` 不能丢**：`take_remaining()` 返回的是下一次请求的开头，
@@ -1920,6 +2046,16 @@ void Server::serve_connection(net::Socket::Ptr connection, std::size_t max_reque
             try { response = (*selected)(request); }
             catch (...) { response = Response{}; response.status = Status::InternalError; response.close = true; }
         } else response.status = Status::NotFound;
+        // D8：本轮是 max_requests 允许的最后一轮时，必须在序列化前显式标记
+        // close 并记录原因。否则服务端发完响应就 return（发 FIN），而客户端按
+        // keep-alive 语义继续复用，下一请求会收到 EOF/RST——经典的 keep-alive
+        // 竞态；且现场没有任何日志能说明「为什么断」。
+        if (i + 1 >= max_requests) {
+            response.close = true;
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("net.http"))
+                << "max_requests reached (" << max_requests
+                << "), closing connection after explicit Connection: close";
+        }
         // step5: 写响应头；文件体走 sendfile(2)（HEAD 只回头）。
         const auto wire = response.to_string(request.method == Method::Head);
         const auto write_deadline =
