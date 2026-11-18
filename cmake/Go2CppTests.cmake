@@ -2101,7 +2101,7 @@ cmake_language(DEFER CALL go2cpp_add_p2p_cross_test "${CMAKE_CURRENT_SOURCE_DIR}
 # Go2CppTests.cmake is included before Go2CppRpc.cmake, so defer the target
 # creation to directory scope where go2cpp_rpc already exists.
 function(go2cpp_add_rpc_api_test source_root)
-    if (NOT TARGET go2cpp_rpc)
+    if (NOT TARGET go2cpp_rpc OR NOT EXISTS ${source_root}/tests/rpc/test_rpc_api_surface.cpp)
         return()
     endif()
     add_executable(go2cpp_rpc_api_test

@@ -408,3 +408,262 @@ python3 scripts/scan_public_api.py --max 400
 # 文档 diff
 git diff --stat docs/modules/tunnel.md
 ```
+
+---
+
+> **以下三节为 2026-11-18 追加（分支 `feat/isolated`，HEAD `665539a`）**。审查范围：
+> `include/go2cpp/tunnel/*.hpp`（2,002 行）、`src/tunnel/mux.cpp`（1,191 行）、
+> `src/tunnel/server.cpp` 的 raw/splice 路径（:1407-1564）、`src/tunnel/net.cpp` 的
+> `WriteV`/`ShutdownWrite`、以及 `include/go2cpp/relay/splice_pipe.hpp` 的 fd 契约。
+> `src/`、`include/` **只读**：本次未改代码、未 commit；缺陷只记录不修（所有权外）。
+
+## 8. 代码正确性缺陷清单（模板 §1）
+
+### 8.1 结论
+
+共 15 条：**P1 2 条、P2 10 条、P3 3 条**。核心问题集中在三处：
+**(a) mux 流状态机没有真正的 half-close / reset 区分**（P1×2）；
+**(b) 流控只有「每流 8 MiB 上限 + 溢出杀流」，没有 credit 窗口**（P2）；
+**(c) raw/splice 路径的停止语义不受取消上下文约束**（P2×3）。
+splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用方以局部
+`shared_ptr` 保活到 `Run()` 返回），缺陷在「停止时无条件 `Shutdown`」而非悬垂。
+
+### 8.2 mux 流状态机（half-close / reset）
+
+| # | P | 位置 | 缺陷 | 影响 | 建议 |
+|---|---|---|---|---|---|
+| 1 | **P1** | `mux.hpp:198-199`（只有 `m_closed`/`m_eof` 两个原子布尔）、`mux.cpp:466-469`、`mux.cpp:1074` | **无 half-close**：收到对端 `CLOSE` 即置 `m_eof`，此后 `Write` 直接失败；本端没有「已发 FIN 但仍可读」的状态。CLOSE 同时被当成 FIN 与 RST。 | 对端单向关闭后无法再回写响应（HTTP「客户端关请求、等响应」语义无法表达）；现实现靠 `EofClosingStream`（`net.hpp:353-371`）把 EOF 翻译成全关，可能砍断反方向在途响应。 | 区分 `FIN`/`RESET` 两种 CLOSE code；增加 `write_closed` 状态，仅在本端已发 FIN 后拒绝写；补「对端 FIN 后仍能写」用例。 |
+| 2 | **P1** | `mux.cpp:1057-1076`（`DecodeClose` 后只用 `close.stream_id`）、`mux.cpp:71-78`、`:505`、`:938` | **CLOSE 的 `code` 被丢弃**：正常关闭（0）、队列溢出（1）、协议错误无法区分；`MuxStream` 不记录关闭原因。 | 上层无法区分优雅收尾与被重置，重试/计费/日志语义丢失；reset 语义事实上不存在。 | 把 `code` 存进 `MuxStream::close_reason()` 并向 `RelayPipe` 暴露；`FailStream` 用独立 code。 |
+| 3 | P2 | `mux.cpp:435-439` | 本地 `Close()` 后 `Read` **先判 `m_closed` 再判队列**，队列中已接收数据被直接丢弃。 | 优雅关闭丢最后一段响应；keep-alive 复用下可能截断。 | 与 `m_eof` 分支对齐：先把队列排空再返回 EOF。 |
+| 4 | P2 | `mux.cpp:1037-1049` | `Dispatch` 取到 `MuxStream::Ptr` 后**释放流表锁**再 `PushData`；期间本地 `Close()` 已 `RemoveStream`，`PushData` 见 `m_closed` 返回 true **静默丢弃**。 | 关闭瞬间对端已发送的数据被丢，且不回 RST，对端认为送达。 | `PushData` 返回「已关闭」三态；Dispatch 对已关闭流补发 CLOSE。 |
+| 5 | P2 | `mux.cpp:744-830`（`SendData`）、`mux.cpp:466-481`（`Write`） | `SendData` 不查 `m_streams`，`Write` 只查本地 `m_closed`/`m_eof`。 | 对已关闭/错误 id 写入返回 true，数据在对端被静默丢弃；调用方误以为成功。 | 发送前查表，或让 `SendData` 返回 `false` 表示流不存在。 |
+| 6 | P3 | `mux.cpp:481` | `Write` 仅在 `SendData` 成功后累加 `m_bytes_out`；而 `TcpConn::WriteV` 文档明确失败时**可能已有部分字节上线**（`net.hpp:121-122`）。 | 统计偏小；调用方若重试可能重复发送。 | 失败即把流标记为不可用（与连接失效同级）。 |
+| 7 | P3 | `mux.cpp:71-78` | `MakeClosePayload` 用 `(void)EncodeClose(...)` 忽略编码失败；失败时 payload 为空，发出去会被对端 `DecodeClose` 判为畸形并 `Shutdown("malformed CLOSE")`。 | 极端内存失败下把「关一条流」升级为「断整条会话」。 | 检查返回值，失败时改为关闭会话或跳过发送并记日志。 |
+
+### 8.3 窗口 / 流控
+
+| # | P | 位置 | 缺陷 | 影响 | 建议 |
+|---|---|---|---|---|---|
+| 8 | **P2** | `mux.hpp:121-122`、`mux.cpp:522-524`、`:1049-1054`、`mux_aux.hpp:15-25` | **没有按流 credit 窗口**：每流固定 `recv_queue_cap`（默认 8 MiB），溢出即 `FailStream`（发 CLOSE code=1 并删流）；发送端没有任何减速信号。文件头 `mux.hpp:24-27` 自认「真正的按流窗口留给后续版本」。 | 慢消费者流被直接杀掉（不是背压）；发送端在溢出前可继续灌 8 MiB/流；`max_streams_per_tunnel=256` 时单隧道最坏排队内存 256×8 MiB = **2 GiB**（`server.hpp:79`、`server.cpp:1315-1323`）。 | 实现 yamux 式 `WINDOW_UPDATE`；短期至少加「会话级已排队字节上限」并在超限时拒绝新 OPEN。 |
+| 9 | P2 | `mux.cpp:987-999` | `Dispatch` 的 `kOpen` 分支只查 stream_id 唯一，**不查会话内流数上限**；限流完全在服务端 `HandlePublic`（`server.cpp:1315`）与 `TryAcquireRawSlot`（`server.cpp:1429-1452`）。 | 直接嵌入 `MuxSession` 的调用方（客户端侧、测试夹具、后续复用者）可被对端无限开流，每流 8 MiB 队列 → 内存耗尽。 | `MuxConfig` 增加 `max_streams`，`kOpen` 超限回 CLOSE(code=1)。 |
+| 10 | P2 | `mux_aux.hpp:69`（`kMaxControlFrames=1024`）、`mux.cpp:238-241`、调用点 `:504`、`:938`、`:1082` | 控制帧队列满时**静默丢帧**；PONG 丢失可接受，但 **CLOSE 丢失**后对端流只能等 `idle_timeout_ms=90 s` 兜底。 | 队列积压（对端不读）时关闭语义延迟 90 s，流与 fd 悬挂。 | CLOSE 单独高优先级队列，或队列满时同步降级发送；至少记日志/metrics。 |
+
+### 8.4 splice / raw 生命周期
+
+| # | P | 位置 | 缺陷 | 影响 | 建议 |
+|---|---|---|---|---|---|
+| 11 | P2 | `server.cpp:1492-1497` | `ServeRawStream` 等数据连接绑定时只等 `waiter->bound`，**不监听 `m_stop_ctx`**；`raw_bind_timeout_ms` 默认 10 s。 | `Stop()` 最坏要等 10 s/流；并发 raw 流时 Stop 延迟叠加、连接堆积。 | 谓词加 `m_stop_ctx->Done()`/stop 标志，取消时回 503。 |
+| 12 | P2 | `server.cpp:1510-1515` | 已预读的 `prefix`（HTTP 头 + 预读 body）用 `WriteAll(..., 30000)` 写数据通道，**不受 Stop 打断**。 | 客户端不读时服务端线程阻塞 30 s，Stop 卡住。 | 缩短超时并检查 stop；或先 `poll` 可写再写。 |
+| 13 | P2 | `server.cpp:1523-1535` | `SplicePipe::Run` 返回后**无条件 `data_conn->Shutdown()` + `conn->Shutdown()`**；`Run` 因 `m_stop_ctx` 取消而返回时也会执行，已进内核缓冲的数据可能被 RST 截断。 | 服务端关闭期在途 raw 响应被截断（与 mux 路径的 drain 语义不一致）。 | 区分「两端 EOF」与「取消」：取消路径先 `ShutdownWrite` 再限时 drain。 |
+| 14 | P3 | `server.cpp:1526` | splice 错误被 `(void)splice_pipe.Run(...)` 丢弃；同文件 mux 路径已改为记日志（`:1395-1401`）。 | raw 数据面故障不可观测。 | 记 WARN + metrics（与 mux 路径一致）。 |
+
+**splice fd 生命周期核对（无 UAF）**：`SplicePipe` 构造注释明确「不拥有 fd，必须存活到
+`Run` 返回」（`splice_pipe.hpp:91-92`）；`ServeRawStream` 中 `conn`（`:1454` 参数）、
+`data_conn`（`:1490`）、`control`（`:1465`）三个 `shared_ptr` 都存活到 `:1526` 的
+`Run` 返回之后，满足契约。`BindRawStream` 在 waiter 已被 erase 时直接 `Shutdown`
+（`server.cpp:1550-1556`），晚到的绑定连接由 `shared_ptr` 析构关闭，无泄漏。
+
+## 9. public API 100% 覆盖矩阵（模板 §5）
+
+### 9.1 口径
+
+复用 `scripts/scan_public_api.py` 的 `public_methods` 状态机（`NAME_RE` + NOISE/长度过滤），
+只遍历 `include/go2cpp/tunnel/*.hpp`，并按类归属，剔除：
+
+- **构造函数 / 析构 / 删除拷贝**（非行为 API）；
+- **`std::lock_guard` 等局部变量误报**（如 `conn()` 内联函数里的 `lock`）；
+- **`TunnelServer::Entry`**：它是 `private:` 区段里的嵌套 `struct`，其成员不是公共 API
+  （脚本按 `struct` 默认 public 会误收 19 个内部方法）。
+
+结果：**public 方法 85 个 + `protocol.hpp` 自由函数 26 个 = 111 个公共符号**。
+逐项在 `tests/tunnel/*.cpp` 中找**直接调用点**（`obj.method(` / `ptr->method(`；
+自由函数 `name(`）；同一名字被多个 Stream 实现共享时，证据优先取
+`tests/tunnel/test_api_coverage.cpp`（本次补测对 5 个适配器是**真实构造后调用**，
+不是同名匹配）。
+
+### 9.2 补测（缺失项全部补齐）
+
+补测前覆盖：方法 58/85、自由函数 14/26，合计 **72/111 = 64.9%**。
+缺失 39 项（27 方法 + 12 自由函数）全部补在：
+
+- `tests/tunnel/test_api_coverage.cpp`（400 行，**纯 ASCII**，独立 `main()`）；
+- 独立 target `go2cpp_tunnel_api_test`，ctest 名 `tunnel_api`，
+  注册于 `cmake/Go2CppTunnel.cmake:114-123`（tunnel 测试的注册点就在此文件，
+  不在 `cmake/Go2CppTests.cmake`）。
+
+实测（HEAD `665539a` + 本次工作区改动，Release，`.build-t3-tunnel-api`）：
+
+```bash
+cmake --build .build-t3-tunnel-api --target go2cpp_tunnel_api_test -j 8
+./.build-t3-tunnel-api/go2cpp_tunnel_api_test
+# [api-test] checks=89 failures=0
+```
+
+### 9.3 矩阵（111/111）
+
+| API | 声明 | 测试证据（首个直接调用） | 状态 |
+|---|---|---|---|
+| `TunnelClient::Start` | `client.hpp:132` | `test_api_coverage.cpp:184` | ✅ |
+| `TunnelClient::Stop` | `client.hpp:135` | `test_api_coverage.cpp:192` | ✅ |
+| `TunnelClient::WaitOnline` | `client.hpp:142` | `bench_tunnel.cpp:402` | ✅ |
+| `TunnelClient::fatal` | `client.hpp:151` | `test_api_coverage.cpp:211` | ✅ |
+| `TunnelClient::online` | `client.hpp:156` | `test_api_coverage.cpp:210` | ✅ |
+| `TunnelClient::public_url` | `client.hpp:161` | `test_api_coverage.cpp:212` | ✅ |
+| `TunnelClient::subdomain` | `client.hpp:164` | `test_api_coverage.cpp:208` | ✅ |
+| `TunnelClient::Stats` | `client.hpp:167` | `test_tunnel.cpp:713` | ✅ |
+| `TunnelClient::server_draining` | `client.hpp:170` | `test_api_coverage.cpp:209` | ✅ |
+| `TunnelClient::data_connections` | `client.hpp:175` | `test_api_coverage.cpp:207` | ✅ |
+| `TunnelClient::set_event_handler` | `client.hpp:180` | `test_tunnel.cpp:816` | ✅ |
+| `FrameReader::Next` | `mux.hpp:88` | `test_tunnel.cpp:1748` | ✅ |
+| `FrameReader::NextExact` | `mux.hpp:104` | `test_mux_session.cpp:105` | ✅ |
+| `MuxStream::Read` | `mux.hpp:148` | `test_api_coverage.cpp:144` | ✅ |
+| `MuxStream::Write` | `mux.hpp:150` | `test_api_coverage.cpp:314` | ✅ |
+| `MuxStream::Close` | `mux.hpp:152` | `test_api_coverage.cpp:315` | ✅ |
+| `MuxStream::peer_closed` | `mux.hpp:157` | `test_api_coverage.cpp:277` | ✅ |
+| `MuxStream::bytes_in` | `mux.hpp:161` | `test_api_coverage.cpp:273` | ✅ |
+| `MuxStream::bytes_out` | `mux.hpp:165` | `test_mux_session.cpp:302` | ✅ |
+| `MuxStream::PushData` | `mux.hpp:179` | `test_api_coverage.cpp:271` | ✅ |
+| `MuxStream::MarkPeerClosed` | `mux.hpp:182` | `test_api_coverage.cpp:276` | ✅ |
+| `MuxSession::Create` | `mux.hpp:222` | `test_api_coverage.cpp:223` | ✅ |
+| `MuxSession::Start` | `mux.hpp:246` | `test_api_coverage.cpp:184` | ✅ |
+| `MuxSession::WaitHelloAck` | `mux.hpp:256` | `test_mux_session.cpp:200` | ✅ |
+| `MuxSession::OpenStream` | `mux.hpp:264` | `test_api_coverage.cpp:246` | ✅ |
+| `MuxSession::set_on_raw_open` | `mux.hpp:272` | `test_api_coverage.cpp:232` | ✅ |
+| `MuxSession::AllocateStreamId` | `mux.hpp:279` | `test_api_coverage.cpp:287` | ✅ |
+| `MuxSession::SendOpenRaw` | `mux.hpp:288` | `test_api_coverage.cpp:289` | ✅ |
+| `MuxSession::DetachConn` | `mux.hpp:299` | `test_mux_session.cpp:460` | ✅ |
+| `MuxSession::SendPayload` | `mux.hpp:302` | `test_api_coverage.cpp:281` | ✅ |
+| `MuxSession::SendData` | `mux.hpp:334` | `test_api_coverage.cpp:280` | ✅ |
+| `MuxSession::SendGoAway` | `mux.hpp:342` | `test_mux_session.cpp:390` | ✅ |
+| `MuxSession::draining` | `mux.hpp:345` | `test_api_coverage.cpp:182` | ✅ |
+| `MuxSession::Shutdown` | `mux.hpp:350` | `test_api_coverage.cpp:156` | ✅ |
+| `MuxSession::Stop` | `mux.hpp:353` | `test_api_coverage.cpp:192` | ✅ |
+| `MuxSession::alive` | `mux.hpp:356` | `test_api_coverage.cpp:297` | ✅ |
+| `MuxSession::conn` | `mux.hpp:359` | `test_mux_session.cpp:459` | ✅ |
+| `MuxSession::last_rx_ms` | `mux.hpp:365` | `test_api_coverage.cpp:282` | ✅ |
+| `MuxSession::streams_total` | `mux.hpp:370` | `test_mux_session.cpp:283` | ✅ |
+| `MuxSession::streams_active` | `mux.hpp:374` | `test_mux_session.cpp:455` | ✅ |
+| `MuxSession::bytes_in` | `mux.hpp:376` | `test_api_coverage.cpp:273` | ✅ |
+| `MuxSession::bytes_out` | `mux.hpp:380` | `test_mux_session.cpp:302` | ✅ |
+| `MuxSession::hello_ack` | `mux.hpp:384` | `test_mux_session.cpp:267` | ✅ |
+| `TcpConn::Dial` | `net.hpp:78` | `test_api_coverage.cpp:96` | ✅ |
+| `TcpConn::FromFd` | `net.hpp:84` | `test_api_coverage.cpp:152` | ✅ |
+| `TcpConn::Read` | `net.hpp:100` | `test_api_coverage.cpp:144` | ✅ |
+| `TcpConn::WriteAll` | `net.hpp:110` | `test_api_coverage.cpp:139` | ✅ |
+| `TcpConn::WriteV` | `net.hpp:134` | `test_tunnel.cpp:1621` | ✅ |
+| `TcpConn::Shutdown` | `net.hpp:138` | `test_api_coverage.cpp:156` | ✅ |
+| `TcpConn::ShutdownWrite` | `net.hpp:150` | `test_api_coverage.cpp:163` | ✅ |
+| `TcpConn::closed` | `net.hpp:153` | `test_api_coverage.cpp:137` | ✅ |
+| `TcpConn::write_closed` | `net.hpp:156` | `test_api_coverage.cpp:136` | ✅ |
+| `TcpConn::handle` | `net.hpp:164` | `test_api_coverage.cpp:141` | ✅ |
+| `TcpConn::PeerText` | `net.hpp:172` | `test_api_coverage.cpp:134` | ✅ |
+| `TcpConn::LocalText` | `net.hpp:175` | `test_api_coverage.cpp:135` | ✅ |
+| `TcpConn::PollFd` | `net.hpp:184` | `test_api_coverage.cpp:141` | ✅ |
+| `TcpListener::Listen` | `net.hpp:250` | `test_api_coverage.cpp:91` | ✅ |
+| `TcpListener::Accept` | `net.hpp:259` | `test_api_coverage.cpp:95` | ✅ |
+| `TcpListener::Close` | `net.hpp:262` | `test_api_coverage.cpp:315` | ✅ |
+| `TcpListener::BoundPort` | `net.hpp:265` | `test_api_coverage.cpp:96` | ✅ |
+| `TcpListener::valid` | `net.hpp:268` | `test_api_coverage.cpp:117` | ✅ |
+| `SocketStream::Read` | `net.hpp:300` | `test_api_coverage.cpp:144` | ✅ |
+| `SocketStream::Write` | `net.hpp:302` | `test_api_coverage.cpp:314` | ✅ |
+| `SocketStream::Close` | `net.hpp:304` | `test_api_coverage.cpp:315` | ✅ |
+| `SocketStream::conn` | `net.hpp:307` | `test_mux_session.cpp:459` | ✅ |
+| `SocketStream::NativeFd` | `net.hpp:310` | `test_api_coverage.cpp:309` | ✅ |
+| `PrefixedStream::Read` | `net.hpp:333` | `test_api_coverage.cpp:144` | ✅ |
+| `PrefixedStream::Write` | `net.hpp:335` | `test_api_coverage.cpp:314` | ✅ |
+| `PrefixedStream::Close` | `net.hpp:337` | `test_api_coverage.cpp:315` | ✅ |
+| `EofClosingStream::Read` | `net.hpp:362` | `test_api_coverage.cpp:144` | ✅ |
+| `EofClosingStream::Write` | `net.hpp:364` | `test_api_coverage.cpp:314` | ✅ |
+| `EofClosingStream::Close` | `net.hpp:366` | `test_api_coverage.cpp:315` | ✅ |
+| `TunnelServer::Start` | `server.hpp:147` | `test_api_coverage.cpp:184` | ✅ |
+| `TunnelServer::Stop` | `server.hpp:150` | `test_api_coverage.cpp:192` | ✅ |
+| `TunnelServer::control_port` | `server.hpp:153` | `test_api_coverage.cpp:186` | ✅ |
+| `TunnelServer::public_port` | `server.hpp:155` | `test_api_coverage.cpp:187` | ✅ |
+| `TunnelServer::display_host` | `server.hpp:158` | `test_api_coverage.cpp:185` | ✅ |
+| `TunnelServer::tunnels` | `server.hpp:161` | `test_api_coverage.cpp:178` | ✅ |
+| `TunnelServer::PublicUrlFor` | `server.hpp:164` | `test_api_coverage.cpp:179` | ✅ |
+| `TunnelServer::set_event_handler` | `server.hpp:167` | `test_tunnel.cpp:816` | ✅ |
+| `TunnelServer::BeginDrain` | `server.hpp:173` | `test_api_coverage.cpp:188` | ✅ |
+| `TunnelServer::draining` | `server.hpp:176` | `test_api_coverage.cpp:182` | ✅ |
+| `TunnelServer::auth_required` | `server.hpp:181` | `test_api_coverage.cpp:180` | ✅ |
+| `TunnelServer::connections_total` | `server.hpp:184` | `test_api_coverage.cpp:181` | ✅ |
+| `TunnelServer::DetectLocalAddress` | `server.hpp:189` | `test_api_coverage.cpp:199` | ✅ |
+| `free::RawStreamEnabledFromEnv` | `protocol.hpp:126` | `test_api_coverage.cpp:373` | ✅ |
+| `free::RawStreamThresholdBytesFromEnv` | `protocol.hpp:135` | `test_api_coverage.cpp:378` | ✅ |
+| `free::ShouldUseRawStream` | `protocol.hpp:147` | `test_api_coverage.cpp:368` | ✅ |
+| `free::EncodeHello` | `protocol.hpp:252` | `test_mux_session.cpp:168` | ✅ |
+| `free::DecodeHello` | `protocol.hpp:268` | `test_mux_session.cpp:113` | ✅ |
+| `free::EncodeHelloAck` | `protocol.hpp:284` | `test_mux_session.cpp:123` | ✅ |
+| `free::DecodeHelloAck` | `protocol.hpp:300` | `test_tunnel.cpp:393` | ✅ |
+| `free::EncodeOpen` | `protocol.hpp:316` | `test_tunnel.cpp:406` | ✅ |
+| `free::DecodeOpen` | `protocol.hpp:332` | `test_tunnel.cpp:408` | ✅ |
+| `free::EncodeData` | `protocol.hpp:350` | `test_tunnel.cpp:417` | ✅ |
+| `free::DecodeData` | `protocol.hpp:367` | `test_tunnel.cpp:423` | ✅ |
+| `free::EncodeClose` | `protocol.hpp:383` | `test_tunnel.cpp:436` | ✅ |
+| `free::DecodeClose` | `protocol.hpp:399` | `test_tunnel.cpp:438` | ✅ |
+| `free::EncodeNonce` | `protocol.hpp:403` | `test_tunnel.cpp:445` | ✅ |
+| `free::DecodeNonce` | `protocol.hpp:405` | `test_tunnel.cpp:448` | ✅ |
+| `free::MakeChallenge` | `protocol.hpp:425` | `test_api_coverage.cpp:324` | ✅ |
+| `free::ComputeAuthTag` | `protocol.hpp:435` | `test_api_coverage.cpp:332` | ✅ |
+| `free::VerifyAuthTag` | `protocol.hpp:442` | `test_api_coverage.cpp:333` | ✅ |
+| `free::EncodeChallenge` | `protocol.hpp:446` | `test_api_coverage.cpp:338` | ✅ |
+| `free::DecodeChallenge` | `protocol.hpp:448` | `test_api_coverage.cpp:341` | ✅ |
+| `free::EncodeAuth` | `protocol.hpp:452` | `test_api_coverage.cpp:349` | ✅ |
+| `free::DecodeAuth` | `protocol.hpp:454` | `test_api_coverage.cpp:352` | ✅ |
+| `free::EncodeGoAway` | `protocol.hpp:470` | `test_api_coverage.cpp:360` | ✅ |
+| `free::DecodeGoAway` | `protocol.hpp:487` | `test_api_coverage.cpp:362` | ✅ |
+| `free::IsValidSubdomain` | `protocol.hpp:495` | `test_tunnel.cpp:484` | ✅ |
+| `free::MakeRandomSubdomain` | `protocol.hpp:502` | `test_tunnel.cpp:497` | ✅ |
+
+### 9.4 汇总
+
+| 口径 | 总数 | 已覆盖 | 覆盖率 |
+|---|---|---|---|
+| public 方法（类成员） | 85 | 85 | **100%** |
+| `protocol.hpp` 自由函数 | 26 | 26 | **100%** |
+| **合计** | **111** | **111** | **100%** |
+
+补测直接覆盖的关键缺口（此前 0 调用点）：`TcpConn::Dial/FromFd/PeerText/LocalText/
+PollFd/handle/write_closed`、`TcpListener::Listen/valid`、`MuxSession::Create/SendData/
+SendOpenRaw/set_on_raw_open/last_rx_ms`、`MuxStream::PushData/MarkPeerClosed`、
+`TunnelServer::display_host/tunnels/PublicUrlFor/BeginDrain/auth_required/
+connections_total/DetectLocalAddress`、`TunnelClient::subdomain/server_draining/
+data_connections`、`SocketStream::NativeFd`、`PrefixedStream`/`EofClosingStream` 的
+`Read/Write/Close`，以及 12 个协议自由函数（挑战-应答、Challenge/Auth/GOAWAY 编解码、
+raw 开关/阈值）。
+
+### 9.5 未做项
+
+- `MuxSession::Entry` 等内部方法不计入公共 API（理由见 9.1）；
+- `FrameReader` 的构造函数、`IoResult::ok()` 等 trivially inline 项按脚本口径计入
+  85 个方法内（`FrameReader` 构造不计；`IoResult::ok` 在 struct 默认 public 区，
+  由现有 `test_tunnel.cpp` 的 `io.ok()` 覆盖）。
+
+## 10. 安全审计（模板 §6）
+
+| # | 检查点 | 位置 | 结论 | 证据 / 说明 |
+|---|---|---|---|---|
+| 1 | 整数溢出 / 无符号回绕 | `mux.cpp:522`、`:801-803`、`:640-644`、`protocol.cpp:673-690` | **未发现可利用溢出** | `m_queued_bytes + length` 上界 8 MiB + 64 KiB（`kMaxDataChunk`），`size_t` 不溢出；DATA 帧长 `chunk+4`，chunk ≤ 64 KiB，`uint32` 安全；stream id 单调递增，耗尽返回 0 而非回绕（`:641-644`）；阈值解析用 `stoll` + `consumed` 全长校验 + `catch(...)`（`protocol.cpp:678-690`）。 |
+| 2 | 数组 / 缓冲区越界 | `protocol.cpp:363-379`（DecodeData）、`mux.cpp:776-813`（SendData 栈数组）、`mux.cpp:445-457`（Read 批量拷） | **无问题** | `DecodeData` 先查 `length < 4`，body 长度由 `length-4` 推出；`SendData` 的 `headers[kMaxSendBatchFrames][...]`、`vectors[2*kMaxSendBatchFrames]` 由 `frames < kMaxSendBatchFrames` 严格约束（`:793`）；`Read` 用 `min(size-copied, front.size())`。 |
+| 3 | 生命周期（悬垂 / UAF / 双释放） | `mux.hpp:190`（weak_ptr）、`mux.cpp:884-886`（self-detach）、`splice_pipe.hpp:91-92`、`server.cpp:1454-1535`、`:1550-1556` | **无 UAF / 双释放**；停止路径有 3 条 P2（见 §8.4 #11-13） | `MuxStream` 只持 `weak_ptr<MuxSession>`，无循环引用；`Stop()` 对「当前线程」做 detach 避免 self-join（`:884-886`）；`SplicePipe` 不拥有 fd，`conn`/`data_conn` 局部 `shared_ptr` 保活到 `Run` 返回；`BindRawStream` 找不到 waiter 时直接 `Shutdown`，无悬挂。 |
+| 4 | 未定义行为 | `mux.cpp:808`（iovec `const_cast`）、`mux.cpp:445-457`（memcpy）、`mux.cpp:1057-1062`（`Close close;`） | **无 UB** | `const_cast` 只用于 `writev` 的输入 iovec（内核不写该内存）；两处 `memcpy` 源/目的不重叠；`Close`/`Open` 等 POD 在解码失败时立即 return，不读未初始化字段；未使用严格别名技巧（`StoreU32Le` 按字节写）。 |
+| 5 | 输入验证（长度/深度/嵌套） | `protocol.hpp:187`（`max_payload=64 KiB`）、`protocol.cpp:370-372`（`Str8` ≤255）、`protocol.cpp:495`（subdomain 1..63）、`protocol.cpp:487`（GOAWAY） | **基本充分；1 条 P3** | 帧载荷上限 64 KiB 由 `MakeTunnelFrameSpec` 固定，`FrameCodec` 按它拒绝超长；`OPEN.peer_ip` 走 `Str8`（1 字节长度，≤255）；子域名严格 `[a-z0-9-]`、1..63；**P3**：`GOAWAY.retry_after_ms` 为任意 `uint32`，客户端可被要求等 49 天——建议夹取上限。 |
+| 6 | 错误处理（吞错/断言/泄漏） | `mux.cpp:238-241`、`:504`/`:938`/`:1082`、`server.cpp:1526`、`mux.hpp:237-245`、`mux.cpp:71-78` | **2 条 P2 + 2 条 P3 已记录** | 控制帧队列满静默丢 CLOSE（P2，§8.3 #10）；splice 错误 `(void)`（P3 #14）；`Start(nullptr)` 是文档化的 Loose API（P2，`mux.hpp:237-245`）；`MakeClosePayload` 忽略编码失败（P3 #7）。**无 `assert`/`abort` 在数据路径**；fd 由 `TcpConn`/`TcpListener` 析构关闭，线程在 `Stop()` 中 join（`mux.cpp:876-906`）。 |
+
+### 10.1 安全结论
+
+**未发现可远程利用的内存破坏**（溢出/越界/UAF/UB 五项均无）。可被远端触发的
+风险是**资源耗尽类**，均已记录并给出修法：
+
+1. **P2 流控缺失**（§8.3 #8/#9）：对端可用大量 OPEN + 慢读把单隧道排队内存推到 GiB 级；
+   服务端有 `max_streams_per_tunnel=256` 兜底，库层无。
+2. **P2 CLOSE 丢失**（§8.3 #10）：对端不读时关闭延迟到 90 s idle 超时。
+3. **P2 raw 停止路径**（§8.4 #11-13）：Stop 时最坏 10 s/流 + 30 s 写阻塞。
+
+### 10.2 未做项（含原因）
+
+- **未做 L6 变异验证**：`src/` 只读，无法「改坏→红→还原」；补测只做了直接调用覆盖。
+- **未跑 ASan/TSan 全量**：本次限时 40 分钟，只做了单目标编译 + 运行；建议后续用
+  `.build-t3-tunnel-api` 加 `-fsanitize=address,thread` 跑 `tunnel_api` 与
+  `go2cpp_mux_session_test`。
+- **未修任何缺陷**：`src/`、`include/` 只读（文件所有权），15 条缺陷只记录不修。
