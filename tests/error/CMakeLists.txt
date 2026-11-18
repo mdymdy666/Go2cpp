@@ -237,3 +237,17 @@ add_executable(wrapped_add_error_test test_wrapped_add_error.cpp)
 target_include_directories(wrapped_add_error_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
 target_compile_options(wrapped_add_error_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 add_test(NAME wrapped_add_error_test COMMAND wrapped_add_error_test)
+
+# ---------------------------------------------------------------------------
+# legacy 错误体系 AddError 功能测试（2026-11-18，大任务 4）。
+# 覆盖 WrappedError 链尾追加（空链/已有链/普通链尾/nullptr/移动语义）、
+# JoinError push_back 追加与基类默认实现；需要 src/error/legacy.cpp 的
+# 实现单元（vtable/typeinfo/工厂/WalkErrors）。
+# ---------------------------------------------------------------------------
+add_executable(legacy_add_error_test
+    test_legacy_add_error.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/error/legacy.cpp)
+target_include_directories(legacy_add_error_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(legacy_add_error_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+add_test(NAME legacy_add_error COMMAND legacy_add_error_test)
+set_tests_properties(legacy_add_error PROPERTIES TIMEOUT 60)

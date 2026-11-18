@@ -883,6 +883,75 @@ void TestMappingPolicyInjection() {
     BENTO_ERROR_CHECK_EQ(MapHttpStatus(ErrorCode::kNotFound, defaults), 404);
 }
 
+
+// ---------------------------------------------------------------------------
+// AddError：WrappedError 链尾追加、JoinError push_back、基类默认实现。
+// 大任务 4（2026-11-18）：与 core/legacy 保持同一契约。
+// ---------------------------------------------------------------------------
+void TestAddErrorContract() {
+    // 1) nullptr 拒绝：链与文本均不变。
+    {
+        auto outer = std::make_shared<WrappedError>(std::string("outer"), ErrorPtr{});
+        BENTO_ERROR_CHECK(!outer->AddError(nullptr));
+        BENTO_ERROR_CHECK_EQ(outer->Message(), std::string("outer"));
+        BENTO_ERROR_CHECK(outer->UnwrapAll().empty());
+    }
+    // 2) 空链追加：成为唯一原因，文本展平。
+    {
+        auto outer = std::make_shared<WrappedError>(std::string("outer"), ErrorPtr{});
+        auto inner = NewError("inner");
+        BENTO_ERROR_CHECK(outer->AddError(inner));
+        BENTO_ERROR_CHECK_EQ(outer->Message(), std::string("outer: inner"));
+        BENTO_ERROR_CHECK_EQ(outer->UnwrapAll().size(), std::size_t{1});
+        BENTO_ERROR_CHECK(outer->UnwrapAll()[0] == inner);
+    }
+    // 3) 已有 Wrap 链：追加到链尾，头节点不变。
+    {
+        auto outer = std::make_shared<WrappedError>(
+            std::string("outer"),
+            std::make_shared<WrappedError>(std::string("mid"), NewError("leaf")));
+        BENTO_ERROR_CHECK_EQ(outer->Message(), std::string("outer: mid: leaf"));
+        auto extra = NewError("extra");
+        BENTO_ERROR_CHECK(outer->AddError(extra));
+        BENTO_ERROR_CHECK_EQ(outer->Message(),
+                             std::string("outer: mid: leaf: extra"));
+        BENTO_ERROR_CHECK(outer->UnwrapAll()[0] != extra);
+    }
+    // 4) 链尾普通错误：一次性包装后追加成功（回归：曾无限重包返回 false）。
+    {
+        auto outer = std::make_shared<WrappedError>(std::string("outer"),
+                                                    NewError("leaf"));
+        BENTO_ERROR_CHECK(outer->AddError(NewError("extra")));
+        BENTO_ERROR_CHECK_EQ(outer->Message(),
+                             std::string("outer: leaf: extra"));
+        const WalkResult walked = WalkErrors(outer, [](const ErrorPtr&) {
+            return ErrorVisitResult::kContinue;
+        });
+        BENTO_ERROR_CHECK(walked.ok);
+        BENTO_ERROR_CHECK_EQ(walked.errors.size(), std::size_t{3});
+    }
+    // 5) JoinError：push_back 追加原因与换行文本。
+    {
+        auto join = std::make_shared<JoinError>(
+            std::vector<ErrorPtr>{NewError("first")});
+        BENTO_ERROR_CHECK_EQ(join->Message(), std::string("first"));
+        auto second = NewError("second");
+        BENTO_ERROR_CHECK(join->AddError(second));
+        BENTO_ERROR_CHECK_EQ(join->UnwrapAll().size(), std::size_t{2});
+        BENTO_ERROR_CHECK(join->UnwrapAll()[1] == second);
+        BENTO_ERROR_CHECK_EQ(join->Message(), std::string("first\nsecond"));
+        BENTO_ERROR_CHECK(!join->AddError(nullptr));
+        BENTO_ERROR_CHECK_EQ(join->UnwrapAll().size(), std::size_t{2});
+    }
+    // 6) 基类默认实现：叶子错误返回 false，状态不变。
+    {
+        auto plain = std::make_shared<StringError>(std::string("plain"));
+        Error& base = *plain;
+        BENTO_ERROR_CHECK(!base.AddError(NewError("ignored")));
+        BENTO_ERROR_CHECK_EQ(base.Message(), std::string("plain"));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -932,5 +1001,6 @@ int main() {
     TestJsonCycleAndChildrenError();
     TestJsonDeepTruncated();
     TestMappingPolicyInjection();
+    TestAddErrorContract();
     return bento_error_test::Finish("bento_test_error");
 }
