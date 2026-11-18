@@ -2600,3 +2600,19 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 
 **第 39 轮（模块 os + platform 启动）**：
 - 并行 2 子 agent：os（83c508b4）、platform（ca1aeb44），工业级 8 节模板，限时 35 分钟。
+
+**第 40-43 轮（problem ledger + TODO + platform/os 完成，20/31）**：
+- `docs/reports/t3/ISSUES-LEDGER.md`（0a5cbf0）：18 个模块问题台账——正确性 22 项（**P0 6 项**：
+  relay 90s 定时器异常、metrics 越界读×2/UAF、relay 时间点溢出 UB、media 示例链接失败）、P1 5 项、
+  P2 11 项；性能 10 项（明确差距 5、无基准 5、设计性开销 4）；修复排期建议。
+- `docs/reports/t3/TODO-INDUSTRIAL.md`（5484234）：工业级判定——**已达标 3 个**（metrics/relay/platform）；
+  **不严格 16 个**逐模块列缺口与补做 TODO（M/L/XL 分级）；5 个跨模块缺口（L6 变异/Windows/性能基线/
+  示例/缺陷修复）；执行顺序 6 批。
+- platform（6b95b2c + 索引 2e93324，19/31）：8 节；**API 49/49**，补测 12 项（39 checks，已注册 CMake）；
+  P1×2（Windows `size_t→int` 截断 `net_types.hpp:733/742`）；`platform::Send` -O2 = 6 指令 +
+  `call send@PLT`。
+- os（9e36558 + 索引 32f795f，20/31）：8 节；API **345/397 = 86.9%**（补测 9 场景 ≈85 断言，
+  `[os][gap] failures=0`）；安全 6 项无 P0/P1、shm 2 个 P2（RequiredBytes 契约不一致、覆盖模式
+  read_pos 可越过 write_pos）；未做 AsyncIoBinding 6 项（需 IOManager/Fiber 装置）。
+- 累计 **20/31 模块**。
+- 进行中：net（ac20ec54）、rd_net（b141bf41）。

@@ -697,3 +697,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - 18/31：+ metrics（6f69045，9 缺口补测 14 checks）、relay（8a33d9f，20/20 API，**90s 用例挂起缺陷**）；
 - 工业级模板 ACCEPTANCE-TEMPLATE.md 生效（8 节 + 100% API 覆盖 + 安全审计 + 正确性清单）。
 - 进行中：os（83c508b4）、platform（ca1aeb44）。
+
+### 18.11 模块进度（2026-11-18 15:55）
+
+- 20/31：+ platform（6b95b2c，API 49/49）、os（9e36558，API 86.9% 345/397）；
+- 问题台账 ISSUES-LEDGER（6 P0/5 P1/11 P2 + 10 性能问题）与 TODO-INDUSTRIAL（16 模块补 3 节 + 5 跨模块缺口）已落盘。
+- 进行中：net（ac20ec54）、rd_net（b141bf41）。
