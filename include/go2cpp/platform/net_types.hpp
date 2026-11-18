@@ -341,6 +341,76 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
+#if defined(_WIN32) && !defined(WSAPOLLFD)
+// MinGW 老版本 winsock2.h 不声明 WSAPOLLFD/WSAPoll：用 select 实现最小 poll（仅 socket）。
+// 语义与 POSIX poll 对齐：timeout_ms<0 无限等待、0 立即返回；仅支持 socket。
+struct pollfd {
+    SOCKET fd;
+    SHORT events;
+    SHORT revents;
+};
+using nfds_t = ULONG;
+
+inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+    if (descriptors == nullptr || count == 0) {
+        if (timeout_ms > 0) {
+            ::Sleep(static_cast<DWORD>(timeout_ms));
+        }
+        return 0;
+    }
+    fd_set readfds;
+    fd_set writefds;
+    fd_set exceptfds;
+    FD_ZERO(&readfds);
+    FD_ZERO(&writefds);
+    FD_ZERO(&exceptfds);
+    for (nfds_t i = 0; i < count; ++i) {
+        descriptors[i].revents = 0;
+        if (descriptors[i].fd == INVALID_SOCKET) {
+            continue;
+        }
+        if ((descriptors[i].events & POLLIN) != 0) {
+            FD_SET(descriptors[i].fd, &readfds);
+        }
+        if ((descriptors[i].events & POLLOUT) != 0) {
+            FD_SET(descriptors[i].fd, &writefds);
+        }
+        FD_SET(descriptors[i].fd, &exceptfds);
+    }
+    struct timeval tv;
+    struct timeval* ptv = nullptr;
+    if (timeout_ms >= 0) {
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        ptv = &tv;
+    }
+    const int ready = ::select(0, &readfds, &writefds, &exceptfds, ptv);
+    if (ready == SOCKET_ERROR) {
+        return -1;
+    }
+    int count_ready = 0;
+    for (nfds_t i = 0; i < count; ++i) {
+        if (descriptors[i].fd == INVALID_SOCKET) {
+            continue;
+        }
+        SHORT revents = 0;
+        if (FD_ISSET(descriptors[i].fd, &readfds)) {
+            revents |= POLLIN;
+        }
+        if (FD_ISSET(descriptors[i].fd, &writefds)) {
+            revents |= POLLOUT;
+        }
+        if (FD_ISSET(descriptors[i].fd, &exceptfds)) {
+            revents |= POLLERR;
+        }
+        descriptors[i].revents = revents;
+        if (revents != 0) {
+            ++count_ready;
+        }
+    }
+    return count_ready;
+}
+#else
 // ---- poll：类型映射到 WSAPOLLFD，函数包装 WSAPoll -------------------------
 // `WSAPOLLFD` 的字段是 `SOCKET fd; SHORT events; SHORT revents;`，与 POSIX
 // `pollfd`（`int fd; short events; short revents;`）布局兼容（fd 更宽）。
@@ -364,6 +434,7 @@ using nfds_t = ULONG;
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
     return ::WSAPoll(descriptors, count, timeout_ms);
 }
+#endif  // _WIN32 && !WSAPOLLFD
 
 // ===========================================================================
 // POSIX 文件 / 进程基础类型与打开标志的 Windows 等价（uid_t / fsync / O_*）
