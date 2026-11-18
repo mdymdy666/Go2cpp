@@ -102,7 +102,7 @@ std::string JoinPath(const std::string& dir, const std::string& name) {
  * - 不变量：返回 true 时 `path` 一定是可访问目录。
  */
 /// @brief POSIX 上把目录 fsync 一次；Windows 返回 true（无等价原语）。
-bool SyncDirectoryPath(const std::string& dir) {
+[[maybe_unused]] bool SyncDirectoryPath(const std::string& dir) {
 #if defined(_WIN32)
   (void)dir;
   return true;

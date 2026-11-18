@@ -794,7 +794,7 @@ if (GO2CPP_BUILD_TESTS)
     # TODO(windows): test_http2_boundary.cpp 用 fork/waitpid/kill 在子进程里
     # 跑「必须不崩溃」的用例；MSVC 没有这些 API，需要改用 CreateProcess 或
     # Job Object 重写隔离逻辑。见 docs/plans/windows-autopilot.md 的 R5。
-    if (NOT MSVC)
+    if (NOT WIN32)
     add_executable(go2cpp_http2_boundary
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_http2_boundary.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/network/http2/connection.cpp
@@ -1399,7 +1399,7 @@ endif()
     # setsockopt 的 const void* 参数）并需要 WSAStartup，MSVC 下语义不对齐，
     # 跳过；见 docs/plans/windows-autopilot.md 的 R5。文件 I/O 版的
     # go2cpp_bufio_test / go2cpp_bufio_stress 仍构建。
-    if (NOT MSVC)
+    if (NOT WIN32)
     # ---- bufio 批量 flush：策略/段/部分写/并发/TCP 真实写入 ----
     add_executable(go2cpp_bufio_batch_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/bufio/test_bufio_batch.cpp)

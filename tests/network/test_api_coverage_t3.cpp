@@ -361,6 +361,11 @@ void TestMaxRequestsClose() {
 /// D8：SSE `Stream` 析构必须 best-effort 发送 chunked 终止块；未显式
 /// close() 时客户端不能把「正常结束」误判为断流。
 void TestSseDestructorCloses() {
+#if defined(_WIN32)
+    // Windows 无 socketpair/AF_UNIX；该用例在 Linux 覆盖（大任务 4 阶段 2 修复）。
+    return;
+#else
+
     int pair[2]{};
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
         Check(false, "sse-dtor: socketpair");
@@ -399,6 +404,7 @@ void TestSseDestructorCloses() {
           "sse-dtor: chunked terminator written by destructor");
     if (server) server->close();
     if (peer) peer->close();
+#endif
 }
 
 /// D10：RFC 7541 §4.2 动态表大小更新必须先最小值、后最终值；先大后小必须

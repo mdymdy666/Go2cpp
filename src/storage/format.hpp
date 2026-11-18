@@ -129,7 +129,7 @@ inline std::size_t VarintLength(std::uint64_t v) {
 // 16 字节 key 实测快 ~2.5x（见 docs/modules/storage-kv.md）。
 // ---------------------------------------------------------------------------
 
-inline std::uint32_t RotateLeft32(std::uint32_t v, int shift) {
+inline std::uint32_t RotateBits32(std::uint32_t v, int shift) {
   return (v << shift) | (v >> (32 - shift));
 }
 
@@ -158,17 +158,17 @@ inline std::uint32_t Hash32(const char* data, std::size_t len,
     std::uint32_t v4 = seed - kP1;
     const std::uint8_t* const limit = end - 16;
     do {
-      v1 = RotateLeft32(v1 + Read32LE(p) * kP2, 13) * kP1;
+      v1 = RotateBits32(v1 + Read32LE(p) * kP2, 13) * kP1;
       p += 4;
-      v2 = RotateLeft32(v2 + Read32LE(p) * kP2, 13) * kP1;
+      v2 = RotateBits32(v2 + Read32LE(p) * kP2, 13) * kP1;
       p += 4;
-      v3 = RotateLeft32(v3 + Read32LE(p) * kP2, 13) * kP1;
+      v3 = RotateBits32(v3 + Read32LE(p) * kP2, 13) * kP1;
       p += 4;
-      v4 = RotateLeft32(v4 + Read32LE(p) * kP2, 13) * kP1;
+      v4 = RotateBits32(v4 + Read32LE(p) * kP2, 13) * kP1;
       p += 4;
     } while (p <= limit);
-    h = RotateLeft32(v1, 1) + RotateLeft32(v2, 7) + RotateLeft32(v3, 12) +
-        RotateLeft32(v4, 18);
+    h = RotateBits32(v1, 1) + RotateBits32(v2, 7) + RotateBits32(v3, 12) +
+        RotateBits32(v4, 18);
   } else {
     h = seed + kP5;
   }
@@ -176,11 +176,11 @@ inline std::uint32_t Hash32(const char* data, std::size_t len,
   h += static_cast<std::uint32_t>(len);
 
   while (p + 4 <= end) {
-    h = RotateLeft32(h + Read32LE(p) * kP3, 17) * kP4;
+    h = RotateBits32(h + Read32LE(p) * kP3, 17) * kP4;
     p += 4;
   }
   while (p < end) {
-    h = RotateLeft32(h + (*p) * kP5, 11) * kP1;
+    h = RotateBits32(h + (*p) * kP5, 11) * kP1;
     ++p;
   }
 

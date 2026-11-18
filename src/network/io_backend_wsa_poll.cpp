@@ -33,6 +33,7 @@
 #include "go2cpp/network/io_backend.hpp"
 #include "go2cpp/platform/wake_event.hpp"
 #include "go2cpp/platform/last_error.hpp"
+#include "go2cpp/platform/socket_compat.hpp"
 
 // 进程级 Winsock 初始化的唯一入口（与 socket/address 共用同一个 call_once）。
 #include "winsock_init.hpp"
@@ -57,7 +58,7 @@ class WsaPollBackend final : public IOBackend {
  public:
   bool initialize(int* error) noexcept override {
     // 与 socket()/getaddrinfo() 共用同一个进程级初始化：WSAStartup 只调一次。
-    if (!go2cpp::net::EnsureWinsock()) {
+    if (!go2cpp::platform::EnsureWinsockOnce()) {
       if (error != nullptr) *error = errno;
       return false;
     }
@@ -138,7 +139,7 @@ class WsaPollBackend final : public IOBackend {
    */
   int wait(BackendEvent* output, std::size_t capacity,
            int timeout_ms) noexcept override {
-    if (!go2cpp::net::EnsureWinsock()) return -ENETDOWN;
+    if (!go2cpp::platform::EnsureWinsockOnce()) return -ENETDOWN;
     if (output == nullptr || capacity == 0) return -EINVAL;
 
     // 无注册 fd：WSAPoll(NULL, 0, .) 返回 WSAEINVAL，不能当作「等到超时」。

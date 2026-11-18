@@ -428,6 +428,11 @@ set_target_properties(go2cpp_scheduler PROPERTIES EXPORT_NAME scheduler)
 set_target_properties(go2cpp_fiber PROPERTIES EXPORT_NAME fiber)
 set_target_properties(go2cpp_sync PROPERTIES EXPORT_NAME sync)
 set_target_properties(go2cpp_future PROPERTIES EXPORT_NAME future)
+# go2cpp_io 的 Windows 后端（io_backend_wsa_poll.cpp）用到 platform 层的
+# WakeEvent/WsaToErrno/EnsureWinsockOnce；MinGW 静态链接不会隐式解析，
+# 必须显式声明（大任务 4 阶段 2 修复；platform 是最底层，无循环依赖）。
+target_link_libraries(go2cpp_io PUBLIC go2cpp_platform)
+
 set_target_properties(go2cpp_io PROPERTIES EXPORT_NAME io)
 set_target_properties(go2cpp_network PROPERTIES EXPORT_NAME network)
 set_target_properties(go2cpp_log PROPERTIES EXPORT_NAME log)

@@ -84,7 +84,9 @@ if (GO2CPP_BUILD_TESTS)
     # TODO(windows): 墙钟跳变垫片靠 LD_PRELOAD + dlsym(RTLD_NEXT) 拦截
     # clock_gettime；MSVC/Windows 无 dlopen/LD_PRELOAD 等价机制，跳过该用例。
     # 见 docs/plans/windows-autopilot.md 的 R5。
-    if (NOT MSVC)
+    # 注意：判据必须是 NOT WIN32——MinGW 虽然定义了 __GNUC__，但没有 dlfcn.h，
+    # 旧写法 `NOT MSVC` 会让 MinGW 走进来并编译失败（大任务 4 阶段 2 修复）。
+    if (NOT WIN32)
     # 墙钟跳变垫片：只在测试进程内通过 LD_PRELOAD 生效，不链接 relay 库。
     add_library(go2cpp_relay_fake_clock SHARED
         ${GO2CPP_RELAY_TESTS_DIR}/fake_clock_jump.cpp)
@@ -108,8 +110,8 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME relay_lease_90s COMMAND go2cpp_relay_lease_90s_test)
     set_tests_properties(relay_hub relay_lease relay_heartbeat relay_scenarios
         PROPERTIES LABELS relay TIMEOUT 180)
-    # 墙钟跳变用例依赖 LD_PRELOAD 垫片，MSVC 下该 target 不构建（见上方 TODO）。
-    if (NOT MSVC)
+    # 墙钟跳变用例依赖 LD_PRELOAD 垫片，Windows（MSVC/MinGW）下该 target 不构建（见上方 TODO）。
+    if (NOT WIN32)
         add_test(NAME relay_lease_clockjump
             COMMAND ${CMAKE_COMMAND} -E env
                 "LD_PRELOAD=$<TARGET_FILE:go2cpp_relay_fake_clock>"

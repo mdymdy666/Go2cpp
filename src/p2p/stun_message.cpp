@@ -661,7 +661,10 @@ std::vector<std::uint8_t> EncodeStunMessage(const StunMessage& message,
     }
     // step3: 追加 MI 属性头 + 20 字节零占位值。
     std::vector<std::uint8_t> output(total, 0);
-    std::memcpy(output.data(), base.data(), base.size());
+    // 防御：base 可能比 total 大（mi_offset 落在 base 之外时），clamp 避免越界写；
+    // MinGW 的 _FORTIFY_SOURCE 会直接编译报错（大任务 4 阶段 2 修复）。
+    const std::size_t copy_size = (std::min)(base.size(), output.size());
+    std::memcpy(output.data(), base.data(), copy_size);
     static const std::uint8_t kEmptyIntegrity[kStunMessageIntegritySize] = {};
     if (WriteAttribute(output.data(), output.size(), mi_offset,
                        kStunAttributeMessageIntegrity, kEmptyIntegrity,

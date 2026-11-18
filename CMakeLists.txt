@@ -56,8 +56,23 @@ if (MSVC)
     # `LNK2019: 无法解析的外部符号 __imp_htonl`。
     # link_libraries 是目录级命令，对之后创建的全部 target 生效
     # （模块库、测试、示例），避免逐 target 重复声明。
-    link_libraries(ws2_32 iphlpapi winmm)
     set(GO2CPP_WERROR_FLAGS)
+endif()
+# Windows 系统库（MSVC 与 MinGW 都需要；此前误放在 if (MSVC) 内，MinGW 完全
+# 不链接 ws2_32/iphlpapi/winmm，导致 __imp_closesocket/WSAStartup/timeBeginPeriod
+# 等全部 undefined。大任务 4 阶段 2 修复）。
+if (WIN32)
+    # MinGW 同样用静态库：默认 SHARED 会让 config 库把 reflect 源码重复编入，
+    # 测试同时链两者时报 multiple definition（大任务 4 阶段 2 修复）。
+    set(BUILD_SHARED_LIBS OFF)
+    link_libraries(ws2_32 iphlpapi winmm)
+    if (MINGW)
+        # MinGW ld 顺序敏感：同一组库再追加到标准库变量（链接行末尾）。
+        set(CMAKE_CXX_STANDARD_LIBRARIES
+            "${CMAKE_CXX_STANDARD_LIBRARIES} -lws2_32 -liphlpapi -lwinmm")
+    endif()
+endif()
+if (FALSE)
 else()
     set(GO2CPP_WARN_FLAGS -Wall -Wextra -Wpedantic)
     set(GO2CPP_OPT_FLAGS -O2)

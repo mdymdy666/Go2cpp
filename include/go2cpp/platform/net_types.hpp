@@ -342,16 +342,13 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
 }
 
 #if defined(_WIN32) && defined(__MINGW32__)
-// MinGW-w64 无 <poll.h>，且系统 pollfd 声明随版本/头序不稳定：用独立名字
-// `go2cpp_pollfd` 彻底避开与系统 `struct pollfd` 的冲突；poll() 用 select 实现。
-struct go2cpp_pollfd {
-    SOCKET fd;
-    SHORT events;
-    SHORT revents;
-};
+// MinGW-w64 无 <poll.h>，但 winsock2.h **已有** `WSAPOLLFD`（= struct pollfd）：
+// 直接复用系统类型（与 socket_compat/stun 使用的 pollfd 完全一致），poll() 用
+// select 实现。早先自定义 `go2cpp_pollfd` 会导致跨模块类型不匹配（大任务 4 修复）。
+using pollfd = WSAPOLLFD;
 using nfds_t = ULONG;
 
-inline int poll(struct go2cpp_pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+inline int poll(pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
     if (descriptors == nullptr || count == 0) {
         if (timeout_ms > 0) {
             ::Sleep(static_cast<DWORD>(timeout_ms));
@@ -806,7 +803,7 @@ inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
                           short* revents) noexcept {
 #if defined(_WIN32)
 #if defined(__MINGW32__)
-    struct go2cpp_pollfd descriptor{};
+    pollfd descriptor{};
     descriptor.fd = ToNative(fd);
     descriptor.events = events;
     descriptor.revents = 0;
@@ -858,8 +855,7 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
 #if defined(__MINGW32__)
-    return poll(reinterpret_cast<struct go2cpp_pollfd*>(descriptors),
-                static_cast<nfds_t>(count), 0);
+    return poll(descriptors, static_cast<nfds_t>(count), 0);
 #elif defined(_WIN32) && !defined(WSAPOLLFD)
     return poll(descriptors, static_cast<nfds_t>(count), 0);
 #else

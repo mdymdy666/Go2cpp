@@ -1060,7 +1060,7 @@ void TestForEachDirEntry() {
 int OpenReadWriteFd(const std::string& path) {
 #if defined(_WIN32)
   return ::_open(path.c_str(), _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY,
-                 _S_IREAD | _S_IWRITE);
+                 0x0100 | 0x0080 /* _S_IREAD | _S_IWRITE */);
 #else
   return ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
 #endif

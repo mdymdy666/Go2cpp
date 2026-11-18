@@ -24,3 +24,9 @@ add_library(go2cpp_net_addr
 
 set_target_properties(go2cpp_net_addr PROPERTIES EXPORT_NAME net_addr)
 add_library(go2cpp::net_addr ALIAS go2cpp_net_addr)
+
+# Windows：htons/ntohs/inet_ntop 等符号来自 ws2_32（MSVC 由目录级 link_libraries 兜底，
+# MinGW 必须显式链接，否则 __imp_ntohs 等全部 undefined）。
+if (WIN32)
+    target_link_libraries(go2cpp_net_addr PUBLIC ws2_32)
+endif()
