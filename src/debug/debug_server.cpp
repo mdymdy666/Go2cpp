@@ -635,6 +635,8 @@ std::string DebugServer::DefaultPath() {
 }
 
 bool DebugServer::Start(const std::string& path) {
+    // P3 #6：与 Stop 串行化（两者都会写 m_listen_fd/m_thread/m_path）。
+    std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
     if (running()) {
         return true;
     }
@@ -712,6 +714,24 @@ bool DebugServer::Start(const std::string& path) {
 }
 
 void DebugServer::Stop() {
+    // P3 #6：与 Start 串行化，避免 m_listen_fd 的 double-close / 泄漏。
+    std::lock_guard<std::mutex> lifecycle_lock(m_lifecycle_mutex);
+    // P2 #2：先等在途 SUBSCRIBE 线程退出，再拆监听资源。订阅线程由 accept 循环
+    // detach，Stop 返回后它仍会读 m_stop/m_subscribers 并写 socket；嵌入方一旦
+    // 在 Stop 后析构本对象（析构是 public）就是 UAF。上限 3s 防卡死，超时记录
+    // 错误而不是静默。
+    {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (m_detached_threads.load(std::memory_order_acquire) != 0) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                std::lock_guard<std::mutex> error_lock(m_error_mutex);
+                m_last_error = "stop-subscriber-timeout";
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     if (!running() && m_listen_fd < 0 && !http_running()) {
         StopHttp();
         return;
@@ -894,19 +914,29 @@ void DebugServer::HandleClient(int client_fd) noexcept {
                                 ErrorResponse("internal", "dup-failed");
                         } else {
                             try {
+                                // P2 #2：线程启动前登记，Stop 的等待覆盖
+                                // 「已创建但尚未进入 ServeSubscription」的窗口。
+                                m_detached_threads.fetch_add(
+                                    1, std::memory_order_acq_rel);
                                 std::thread([this, subscription_fd, argument] {
                                     struct Release {
+                                        DebugServer* self;
                                         ~Release() {
                                             g_subscription_threads.fetch_sub(
                                                 1,
                                                 std::memory_order_acq_rel);
+                                            self->m_detached_threads.fetch_sub(
+                                                1,
+                                                std::memory_order_acq_rel);
                                         }
-                                    } release;
+                                    } release{this};
                                     ServeSubscription(subscription_fd,
                                                       argument);
                                 }).detach();
                                 detached = true;
                             } catch (...) {
+                                (void)m_detached_threads.fetch_sub(
+                                    1, std::memory_order_acq_rel);
                                 ::close(subscription_fd);
                                 (void)g_subscription_threads.fetch_sub(
                                     1, std::memory_order_acq_rel);

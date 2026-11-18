@@ -617,6 +617,60 @@ FILE diagnostic_protocol.hpp      methods=9
 
 ---
 
+### 8.4 处置结论表（P1/P2/P3 逐条，大任务 4 收尾）
+
+> **处置基线**：`feat/isolated` @ `8fbe420`（真树 `/UserData/CodexWorkSpace/Go2cpp`）。
+> 处置与验证期间他人并行提交使 HEAD 前进到 `c5ca331`；本轮改动始终是**工作区未提交修改**，验收跑在包含该提交的工作树上（未 commit）。
+> §8.1 的行号基于 `cca9cea`，本轮按 `8fbe420` 复核；源码已修改，行号会继续漂移，以符号名为准。
+> §8 开头的「`src/debug` / `include/go2cpp/debug` 只读」是上一轮（审查）的约束；本轮为**处置轮**，
+> 已按任务授权修改这两个目录，其余文件（含他人未提交的 `net_types.hpp`）未触碰。
+>
+> **验收命令**：`ctest --test-dir .build-t4-debugp23 -R debug --output-on-failure` → **5/5 passed**（连续 3 次）。
+> 说明：曾有一次 `go2cpp_debug_module_demo` 瞬时失败，单跑及随后连续 3 次均通过；未能定位到与本次改动的
+> 因果关系（demo 自带 SIGUSR1/跟随时限，属已知时序敏感），如实记录，不写成「从未失败」。
+> 分模块：`GO2CPP_TEST_FILTER=debug_events|debug_breakpoints|debug_signal_dump` → 均 `all checks passed`。
+
+| # | P | 缺陷（§8.1） | 处置 | 修复点 / 不修理由 | 测试覆盖 | 变异（改坏→红→还原→绿） |
+|---:|---|---|---|---|---|---|
+| 1 | **P1** | 多生产者 `PushBatch` 数据竞争（head 读-算-写非原子） | **修** | `debug_events.hpp`：`Push`/`PushBatch` 增加生产者互斥 `m_push_mutex`，把 head 的「读-算-写」整体串行化（每批只取一次锁，批量化后开销摊到 1/32）；类注释由「单生产者」改为「多生产者」，并声明消费者侧仍无锁 | `test_debug_events.cpp` 场景 7：8 线程 × 8000 条并发 `PushBatch`，断言 `Pushed()==64000`、64k 个 `task_id` 无重复、`Pop` 数量守恒 | 删除两处 `push_lock` → `test_debug_events.cpp:446 popped == seen.size()` 失败（build 21.4s）；还原后绿 |
+| 2 | **P2** | `Stop()` 不等 detach 的 SUBSCRIBE 线程（UAF 风险） | **修（代码）/ 未验证** | `debug_server.hpp/cpp`：新增 `m_detached_threads`（accept 循环在**线程创建前** +1、线程退出 -1，覆盖「已创建未进函数」窗口）；`Stop()` 在拆监听资源前做 3s 有界等待，超时写 `stop-subscriber-timeout`（不静默）；新增 `active_subscribers()` 观测 | **无**：默认 `GO2CPP_DEBUG_DUMP=OFF` 构建不编译 socket/订阅路径，本构建无法红绿 | 未做（OFF 构建无该路径）。**遗留**：需 ON 构建补「Stop 时仍有订阅连接」回归 |
+| 3 | **P2** | `PollOnce()` 与 `Uninstall()` 竞态（悬垂 Scheduler） | **修** | `debug_signal_dump.hpp`：`State` 增 `poll_mutex` / `active_dumps` / `poll_cv`；`PollOnce` 持锁登记在途计数（RAII 撤销），`Uninstall` 解绑后 `wait` 到计数归零才返回；新增 `SetDumpHookForTest` 测试钩子；文件头补同步契约 | `test_debug_signal_dump.cpp` 场景 9：dump 进行中调用 `Uninstall()` 必须阻塞 ≥80ms，且返回时 dump 已完成 | 删除 `poll_cv.wait(...)` → `test_debug_signal_dump.cpp:363 waited_ms >= 80` + `:364 dump_done` 失败（10.1s）；还原后绿 |
+| 4 | **P2** | 环形覆盖无全局 dropped 计数 | **不修** | 需同时改 EventRing 写路径（热路径加原子）、头文件导出、`SUBSCRIBE` 头/`stats` 协议字段三处；本轮预算内无法完成「改+测+变异」闭环，且涉及订阅协议兼容。不是「不值得修」，是**本轮未做**（建议下一轮单项处理） | — | — |
+| 5 | **P2** | 断点 waiting 覆盖（只留最后一个 G） | **修** | `debug_breakpoints.hpp`：`m_waiting` 键改为 `(断点 id, task_id)`，多 G 命中各留一条；同一 G 重复命中只刷新自己的记录（不会无界增长）；`Resume(id)` 清除该断点全部等待记录，`Waiting()` 返回全部等待者 | 场景 8：两个 G 命中同一断点 → `Waiting().size()==2`；同一 G 重复命中后仍为 2 | 键改回 `(id, 0)`（复刻旧覆盖行为）→ `test_debug_breakpoints.cpp:298 waiting.size() == 2` 失败（11.5s）；还原后绿 |
+| 6 | **P3** | `m_listen_fd` 无互斥（Start/Stop 并发） | **修（代码）/ 未验证** | `debug_server.hpp/cpp`：新增 `m_lifecycle_mutex`，`Start`/`Stop` 全程串行；`Stop` 注释写清「会等待订阅线程」 | 无（OFF 构建不进入 socket 路径；并发 Start/Stop 的竞争需 ON+TSAN 才能证伪） | 未做。**遗留**：ON+TSAN 并发启停用例 |
+| 7 | **P3** | HTTP 绑定失败静默（`Start()` 仍 true） | **不修** | `Start()==true` 是既有契约：HTTP 在文档中明确为「附加能力」，失败原因由 `http_last_error()` 提供；改返回值语义会破坏 CLI/测试/嵌入方的现有判断 | — | — |
+| 8 | **P3** | `EventBuffer(capacity)` 未校验（回绕除零） | **修** | `debug_events.hpp`：新增 `NormalizeCapacity`（0→1，上限 `2^18`）并用于构造，杜绝 `SIZE_MAX+1` 回绕成 0 后 `%0` | `test_debug_events.cpp` 场景 8：`EventBuffer(0)` 与 `EventBuffer(SIZE_MAX)` 均可构造并 Push，`Capacity()` 落在 [1, 2^18] | `NormalizeCapacity` 改为 `return capacity;` → `:452`/`:453`/`:456` 三条断言失败（8.3s）；还原后绿 |
+| 9 | **P3** | `PollOnce()` 不可并发（同名文件互相截断） | **修** | 同 #3：`State::poll_mutex` 覆盖整个 dump，两线程不再并发 `BuildPath`/写文件/递增计数 | 场景 8：4 线程 × 12 轮 `raise(SIGUSR1)`+`PollOnce`，钩子内并发计数 `max_in_dump==1` | 删除 `poll_lock` → `test_debug_signal_dump.cpp:329 max_in_dump.load() == 1` 失败（9.8s）；还原后绿 |
+| 10 | **P3** | events ini 写失败被吞 / `DumpIni` 异常穿透 | **修（代码）/ 无自动化测试** | `debug_signal_dump.hpp`：事件段失败写回 `error`（`events: ...`），`DumpIni` 包 `try/catch`（含 `std::exception` 与 `...`） | 无可控的「仅事件段失败」注入点：需构造 ~4KB 路径使主 dump 成功、`path + ".events.ini"` 超限，测试成本高于收益，本轮不加 | 未做（无测试则不做变异，避免「假变异」） |
+| 11 | **P3** | 线程局部暂存：析构只排空当前线程，其余线程 < batch 条丢失 | **不修** | 头文件已如实声明该代价；进程退出时丢失的条数在进程内不可观测（析构后已无法读计数）；加「进程级暂存总数」会给 `OnEvent` 引入跨线程原子争用，违背「回调不阻塞/不争夺」的设计前提 | — | — |
+
+**汇总**：11 条 = 修 8（#1/#2/#3/#5/#6/#8/#9/#10）+ 不修 3（#4/#7/#11）；8 条修复中 **5 条带「测试+变异红绿」**（#1/#3/#5/#8/#9），3 条为代码级修复但受构建配置或注入点限制**未验证**（#2/#6/#10）。未做项不写成已完成。
+
+### 8.5 变异证据（改坏 → 测试红 → 还原 → 绿）
+
+统一命令（真树、独立 build `.build-t4-debugp23`，Release）：
+
+```bash
+cmake --build .build-t4-debugp23 -j8 --target go2cpp_tests
+GO2CPP_TEST_FILTER=<module> .build-t4-debugp23/go2cpp_tests
+```
+
+| 变异点 | 改坏方式 | 红输出（摘要） | 还原后 |
+|---|---|---|---|
+| P1 #1 | 删除 `Push`/`PushBatch` 两处 `push_lock` | `test_debug_events.cpp:446: check failed: popped == seen.size()`；`[test] failures=1` | 绿 |
+| P2 #3 | 删除 `Uninstall` 的 `poll_cv.wait(...)` | `:363 waited_ms >= 80`、`:364 dump_done` 失败；`failures=2` | 绿 |
+| P2 #5 | `make_pair(id, task_id)` → `make_pair(id, 0)`（复刻覆盖） | `test_debug_breakpoints.cpp:298 waiting.size() == 2`；`failures=1` | 绿 |
+| P3 #8 | `NormalizeCapacity` 改为 `return capacity;` | `:452 Capacity() >= 1`、`:453 Push`、`:456 Capacity() <= 2^18` 失败 | 绿 |
+| P3 #9 | 删除 `PollOnce` 的 `poll_lock` | `test_debug_signal_dump.cpp:329 max_in_dump.load() == 1`；`failures=1` | 绿 |
+
+还原后最终验证：上述三个 filter 全部 `all checks passed`；`ctest -R debug` 连续 3 次 **5/5 passed**。
+
+**覆盖缺口（如实声明）**：本轮验收构建是默认配置（`GO2CPP_DEBUG_DUMP=OFF`），`DebugServer` 的
+socket/订阅路径不参与编译，因此 #2（Stop 等订阅线程）与 #6（lifecycle mutex）只有代码修复、没有
+红绿证据；#10 缺少「仅事件段失败」的可控注入点。三者列为遗留项，建议后续用
+`-DGO2CPP_DEBUG_DUMP=ON` 的独立构建（配合 `tests/debug/run_subscribe_demo.sh` 与新的
+「Stop 时仍有订阅连接」用例）补齐，再补 #2/#6 的变异。
+
 ## 9. public API 100% 覆盖矩阵（大任务 4 追加）
 
 ### 9.1 口径

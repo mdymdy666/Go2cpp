@@ -54,7 +54,9 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <map>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace go2cpp::debug {
@@ -210,7 +212,10 @@ public:
             record.name = name;
             record.task_id = task_id;
             record.sequence = m_total_hits;
-            m_waiting[id] = std::move(record);
+            // 以 (断点 id, task_id) 为键：同一断点被多个 G 命中时**保留每个等待者**
+            // （P2 #5：旧实现 `m_waiting[id] = record` 会覆盖，只剩最后一个 G 的证据）；
+            // 同一个 G 重复命中同一断点只刷新它自己的记录，因此不会无界增长。
+            m_waiting[std::make_pair(id, task_id)] = std::move(record);
             return id;
         }
         return 0;
@@ -219,7 +224,17 @@ public:
     /// 标记某断点已被恢复（从 waiting 表移除）。@return waiting 表里是否有它。
     bool Resume(std::uint64_t id) {
         std::lock_guard<std::mutex> lock(m_mutex);
-        return m_waiting.erase(id) > 0;
+        // 一个断点可能被多个 G 等待：Resume 清掉该断点的**全部**等待记录。
+        std::size_t removed = 0;
+        for (auto it = m_waiting.begin(); it != m_waiting.end();) {
+            if (it->first.first == id) {
+                it = m_waiting.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed > 0;
     }
 
     /// 恢复全部等待中的断点。
@@ -235,7 +250,7 @@ public:
         out.reserve(m_waiting.size());
         for (const auto& pair : m_waiting) {
             BreakpointHit hit;
-            hit.id = pair.first;
+            hit.id = pair.first.first;
             hit.name = pair.second.name;
             hit.task_id = pair.second.task_id;
             hit.sequence = pair.second.sequence;
@@ -345,7 +360,9 @@ private:
 
     mutable std::mutex m_mutex; ///< 保护 entries/waiting/计数器；所有公开方法都持锁
     std::unordered_map<std::uint64_t, Entry> m_entries; ///< id → 断点；Add/Remove/Clear 修改
-    std::unordered_map<std::uint64_t, HitRecord> m_waiting; ///< 已命中未恢复；ShouldStop 写，Resume 删
+    /// 已命中未恢复：键 = (断点 id, task_id)，因此多 G 命中同一断点各自有一条记录。
+    /// ShouldStop 写（同一 G 重复命中只刷新），Resume 删该断点的全部记录。
+    std::map<std::pair<std::uint64_t, std::uint64_t>, HitRecord> m_waiting;
     std::uint64_t m_next_id{0}; ///< 下一个断点 id；Add 递增，永不复用
     std::uint64_t m_total_hits{0}; ///< 累计命中数；ShouldStop 递增，ResetStats 清零
 };

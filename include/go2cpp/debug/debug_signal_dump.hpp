@@ -45,9 +45,11 @@
  *
  * 未 `Install` 时 `SIGUSR1` 走内核默认动作（终止进程）；处理器内只做一次
  * 原子置位，绝不能在信号上下文里 dump；`Install` 重复调用会替换绑定。
- * `scheduler`/`collector`/`output_dir` 由 `State::mutex` 保护，允许别的线程
- * 并发 `PollOnce`；`Install` 失败（含非 POSIX 平台）会回滚 `installed`，
- * 不会留下「看起来已安装」的假状态。
+ * `scheduler`/`collector`/`output_dir` 由 `State::mutex` 保护；`PollOnce` 之间
+ * 由 `State::poll_mutex` **串行**（并发调用不会互相截断文件）；`Uninstall()`
+ * 会**等待**在途 `PollOnce` 结束再解绑，因此返回后销毁被绑定对象是安全的。
+ * `Install` 失败（含非 POSIX 平台）会回滚 `installed`，不会留下「看起来
+ * 已安装」的假状态。
  */
 
 #include "go2cpp/debug/debug_cli.hpp"
@@ -56,6 +58,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -156,10 +161,28 @@ public:
         state.signal_installer = installer;
     }
 
-    /// 卸载：恢复默认动作并解绑。
-    static void Uninstall() {
+    /**
+     * @brief 仅供测试：注入 dump 前的钩子（消耗一次信号请求后调用）。
+     * @param hook 非空时在真正采快照前执行；传 nullptr 清除。
+     * @note 用于把 dump 窗口拉长到可观测长度，从而验证 `Uninstall()` 的等待契约。
+     */
+    static void SetDumpHookForTest(std::function<void()> hook) {
         State& state = Get();
         std::lock_guard<std::mutex> lock(state.mutex);
+        state.dump_hook = std::move(hook);
+    }
+
+    /**
+     * @brief 卸载：恢复默认动作并解绑。
+     *
+     * @note **同步契约（P2 #3）**：本函数会等待已经开始、尚未结束的 `PollOnce`
+     *       全部完成才返回。因此调用方在 `Uninstall()` 返回后销毁 `Scheduler` /
+     *       `DebugEventCollector` 是安全的；否则 `PollOnce` 可能仍持有裸指针
+     *       并访问已释放对象（UAF）。
+     */
+    static void Uninstall() {
+        State& state = Get();
+        std::unique_lock<std::mutex> lock(state.mutex);
         state.installed.store(false, std::memory_order_release);
 #if defined(__unix__) || defined(__APPLE__)
         (void)std::signal(kSignal, SIG_DFL);
@@ -168,6 +191,8 @@ public:
         state.collector = nullptr;
         state.output_dir.clear();
         state.requested.store(false, std::memory_order_release);
+        // 等在途 dump 结束；wait 会释放 mutex，PollOnce 的 ActiveDumpGuard 才能减计数。
+        state.poll_cv.wait(lock, [&state] { return state.active_dumps == 0; });
     }
 
     /// 是否有待处理的信号请求（不消费）。
@@ -188,12 +213,16 @@ public:
      * step5. 递增 dump 计数并返回 1。
      */
     static std::size_t PollOnce(std::string* last_path = nullptr, std::string* error = nullptr) {
-        // step1: 必须已安装
         State& state = Get();
-        // 绑定字段在锁内快照；dump 本身很慢，绝不能持锁执行。
+        // P3 #9：PollOnce 必须串行 —— 两个线程同时调用会并发写同名路径、
+        // 并发递增 dump_count、并互相截断输出文件。此锁覆盖整个 dump 过程。
+        std::lock_guard<std::mutex> poll_lock(state.poll_mutex);
+        // step1: 必须已安装，并在同一临界区登记「有一个 dump 在进行」，
+        // 让 Uninstall 能等到它结束（P2 #3）。
         Scheduler* scheduler = nullptr;
         DebugEventCollector* collector = nullptr;
         std::string output_dir;
+        std::function<void()> dump_hook;
         {
             std::lock_guard<std::mutex> lock(state.mutex);
             if (!state.installed.load(std::memory_order_acquire)) {
@@ -203,6 +232,21 @@ public:
             scheduler = state.scheduler;
             collector = state.collector;
             output_dir = state.output_dir;
+            dump_hook = state.dump_hook;
+            ++state.active_dumps;
+        }
+        // 任何返回路径都要撤销登记并唤醒 Uninstall。
+        struct ActiveDumpGuard {
+            State* state;
+            ~ActiveDumpGuard() {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                --state->active_dumps;
+                state->poll_cv.notify_all();
+            }
+        } active_dump{&state};
+        if (dump_hook) {
+            // 仅供测试：拉长 dump 窗口，用于验证 Uninstall 的等待契约。
+            dump_hook();
         }
         // step2: 消费一次信号请求
         if (!state.requested.exchange(false, std::memory_order_acq_rel)) {
@@ -226,7 +270,19 @@ public:
         if (collector != nullptr) {
             const std::string events_path = path + ".events.ini";
             std::string events_error;
-            (void)WriteDumpFile(events_path, collector->DumpIni(0), false, &events_error);
+            try {
+                if (!WriteDumpFile(events_path, collector->DumpIni(0), false,
+                                   &events_error) &&
+                    error != nullptr) {
+                    // P3 #10：事件段是附加输出，失败不能让排障者误以为「事件为空」；
+                    // 主 dump 已成功（返回 1），这里把次生错误如实交回调用方。
+                    *error = "events: " + events_error;
+                }
+            } catch (const std::exception& e) {
+                if (error != nullptr) *error = std::string("events: ") + e.what();
+            } catch (...) {
+                if (error != nullptr) *error = "events: unknown error";
+            }
         }
         // step5: 计数并返回路径
         ++state.dump_count;
@@ -310,6 +366,14 @@ private:
         std::mutex mutex;
         /// 信号安装函数（测试注入替身用）；nullptr 表示 `std::signal`。
         SignalInstaller signal_installer{nullptr};
+        /// 串行化 PollOnce（P3 #9）；必须在 mutex 之前取（锁序：poll_mutex → mutex）。
+        std::mutex poll_mutex;
+        /// 正在进行中的 dump 数；Uninstall 等它归零（P2 #3）。受 mutex 保护。
+        std::size_t active_dumps{0};
+        /// 唤醒 Uninstall（active_dumps 归零时 notify_all）。
+        std::condition_variable poll_cv;
+        /// 测试钩子：dump 前的可选回调（SetDumpHookForTest）。
+        std::function<void()> dump_hook;
     };
 
     static State& Get() noexcept {

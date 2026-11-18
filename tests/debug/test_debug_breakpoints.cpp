@@ -282,4 +282,24 @@ void run_debug_breakpoints_tests() {
         GO2CPP_CHECK(registry.Size() == live_ids.size());
         registry.Clear();
     }
+
+    // 场景 8（P2 #5）：同一断点被多个 G 命中时 Waiting() 必须保留每个等待者；
+    // 同一个 G 重复命中只刷新自己的记录（按 (id, task_id) 去重，不会无界增长）。
+    {
+        auto& breakpoints = DebugBreakpoints::Instance();
+        breakpoints.Clear();
+        BreakpointSpec spec;
+        spec.name = "waiting-multi";
+        const std::uint64_t id = breakpoints.Add(spec);
+        GO2CPP_CHECK(breakpoints.ShouldStop("waiting-multi", 7) == id);
+        GO2CPP_CHECK(breakpoints.ShouldStop("waiting-multi", 8) == id);
+        GO2CPP_CHECK(breakpoints.ShouldStop("waiting-multi", 8) == id);  // 同一 G 重复命中
+        const auto waiting = breakpoints.Waiting();
+        GO2CPP_CHECK(waiting.size() == 2);  // 旧实现覆盖成 1 条
+        GO2CPP_CHECK(waiting[0].task_id != waiting[1].task_id);
+        GO2CPP_CHECK(breakpoints.Resume(id));  // 清掉该断点的全部等待记录
+        GO2CPP_CHECK(breakpoints.Waiting().empty());
+        breakpoints.Clear();
+    }
+
 }

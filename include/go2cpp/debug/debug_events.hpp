@@ -89,7 +89,7 @@ inline const char* EventTypeName(SchedulerEventType type) noexcept {
 inline constexpr std::size_t kDefaultFlushBatch = 32;
 
 /**
- * @brief 有界环形事件缓冲（单生产者多消费者安全，非阻塞）。
+ * @brief 有界环形事件缓冲（多生产者多消费者安全，非阻塞）。
  *
  * 依赖：`std::vector` + 原子下标；容量在构造时固定，运行期不分配。
  * 对上层提供：`Push`/`Pop` 均**不阻塞、不抛异常**；满时 `Push` 失败并累加 `dropped`。
@@ -98,8 +98,10 @@ inline constexpr std::size_t kDefaultFlushBatch = 32;
  *       因此**实际可存容量 = 构造参数**（内部数组为 capacity+1）。
  *
  * ## 定位
- * 采集器的存储后端：单生产者（`OnEvent`）多消费者（`Drain`/`Peek`）的
- * 无锁环形队列；被 `DebugEventCollector` 独占使用。
+ * 采集器的存储后端：多生产者（多个 worker 线程的 `OnEvent`）多消费者
+ * （`Drain`/`Peek`）的环形队列；被 `DebugEventCollector` 独占使用。
+ * **生产者侧用互斥把 head 的「读-算-写」串行化**（P1：多 worker 并发
+ * `PushBatch` 会读到同一 head、覆盖同一槽位并丢事件）；消费者侧仍无锁。
  *
  * ## 不变量
  * - `m_slots.size() == m_capacity + 1`，始终留一个空槽；
@@ -108,11 +110,24 @@ inline constexpr std::size_t kDefaultFlushBatch = 32;
  */
 class EventBuffer {
 public:
+    /// 容量安全上限：避免 `capacity + 1U` 在 `SIZE_MAX` 附近回绕，也避免
+    /// 构造参数误传巨大值时一次性分配过量内存（P3 #8）。
+    static constexpr std::size_t kMaxCapacity = std::size_t{1} << 18;
+
+    /// 容量归一化：`0` 至少给 1 个槽（否则 `% m_slots.size()` 除零）。
+    static constexpr std::size_t NormalizeCapacity(std::size_t capacity) noexcept {
+        return capacity == 0U ? 1U
+                              : (capacity > kMaxCapacity ? kMaxCapacity : capacity);
+    }
+
     explicit EventBuffer(std::size_t capacity = 8192)
-        : m_slots(capacity + 1U), m_capacity(capacity) {}
+        : m_slots(NormalizeCapacity(capacity) + 1U),
+          m_capacity(NormalizeCapacity(capacity)) {}
 
     /// @return 入队成功为 true；缓冲满时为 false（调用方应记 dropped）。
     bool Push(const SchedulerEvent& event) noexcept {
+        // 生产者串行化：`OnEvent` 可能在多个 worker 线程上同时调用（P1）。
+        std::lock_guard<std::mutex> push_lock(m_push_mutex);
         const std::size_t head = m_head.load(std::memory_order_relaxed);
         const std::size_t next = (head + 1U) % m_slots.size();
         if (next == m_tail.load(std::memory_order_acquire)) {
@@ -174,7 +189,9 @@ public:
         if (data == nullptr || count == 0) {
             return 0;
         }
-        // step2: 计算剩余空间
+        // step2: 计算剩余空间（整段「读 head/tail → 定 accepted → 写 head」
+        // 必须在同一把生产者锁内，否则两个线程会预留同一段槽位：P1）
+        std::lock_guard<std::mutex> push_lock(m_push_mutex);
         const std::size_t head = m_head.load(std::memory_order_relaxed);
         const std::size_t tail = m_tail.load(std::memory_order_acquire);
         // 可用空间 = capacity - 已用量（内部数组比容量多 1 个哨兵槽）
@@ -219,6 +236,9 @@ private:
     std::atomic<std::size_t> m_tail{0};  ///< 消费者下标；Pop 以 release 推进，Clear 重置
     std::atomic<std::uint64_t> m_pushed{0};  ///< 成功入队总数；Push/PushBatch 累加
     std::atomic<std::uint64_t> m_dropped{0}; ///< 因满丢弃总数；Push/PushBatch 累加
+    /// 生产者侧互斥：head 的「读-算-写」必须整体原子（多 worker 并发 OnEvent，P1）。
+    /// 只在提交路径上取一次，消费者（Pop/PeekAt）完全不碰它。
+    mutable std::mutex m_push_mutex;
 };
 
 /**

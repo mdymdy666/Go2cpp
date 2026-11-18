@@ -120,6 +120,8 @@ public:
      */
     bool Start(const std::string& path = {});
     /// 停止监听并删除 socket 文件（可重复调用，线程安全）。
+    /// @note **会等待**所有已 detach 的 SUBSCRIBE 线程退出后才返回（上限 3s，
+    ///       超时写 `stop-subscriber-timeout`），因此返回后即可安全析构本对象。
     void Stop();
 
     /// @brief 返回是否正在运行。
@@ -130,6 +132,11 @@ public:
     std::string path() const;
     /// @brief 返回最近一次错误码。
     std::string last_error() const;
+    /// @brief 当前活跃订阅连接数（Stop 返回后必须为 0）。
+    std::size_t active_subscribers() const noexcept {
+        return static_cast<std::size_t>(
+            m_subscribers.load(std::memory_order_acquire));
+    }
 
     /// 注册/覆盖组件（线程安全）。name 为空或 provider 为空返回 false。
     bool Register(const std::string& name, const std::string& description,
@@ -213,6 +220,11 @@ private:
     std::string m_last_error;
     std::thread m_thread;
     int m_listen_fd{-1};
+    /// 串行化 Start/Stop（P3 #6）：m_listen_fd/m_thread/m_path 的读改写必须串行。
+    std::mutex m_lifecycle_mutex;
+    /// 已 detach 的 SUBSCRIBE 线程数；Stop 等它归零后才返回（P2 #2）。
+    /// 在 accept 循环里**线程创建前**递增，线程退出时递减，覆盖全部窗口。
+    std::atomic<std::size_t> m_detached_threads{0};
     /// 当前活跃的订阅连接数（STATUS 里可见；用于测试与运维观测）。
     std::atomic<std::uint64_t> m_subscribers{0};
     std::uint64_t m_started_ns{0};

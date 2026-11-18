@@ -295,5 +295,75 @@ void run_debug_signal_dump_tests() {
         GO2CPP_CHECK(polls.load() > 0);
         DebugSignalDumper::Uninstall();
     }
+
+    // 场景 8（P3 #9）：并发 PollOnce 必须串行 —— 不得两个线程同时进入 dump 窗口。
+    {
+        Fixture fixture(1);
+        std::string error;
+        GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        std::atomic<int> in_dump{0};
+        std::atomic<int> max_in_dump{0};
+        DebugSignalDumper::SetDumpHookForTest([&] {
+            const int now = in_dump.fetch_add(1) + 1;
+            int observed = max_in_dump.load();
+            while (now > observed &&
+                   !max_in_dump.compare_exchange_weak(observed, now)) {
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            in_dump.fetch_sub(1);
+        });
+        constexpr int kRounds = 12;
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&] {
+                for (int r = 0; r < kRounds; ++r) {
+                    (void)std::raise(sig);
+                    (void)DebugSignalDumper::PollOnce();
+                }
+            });
+        }
+        for (auto& th : threads) {
+            th.join();
+        }
+        DebugSignalDumper::SetDumpHookForTest(nullptr);
+        GO2CPP_CHECK(max_in_dump.load() == 1);
+        DebugSignalDumper::Uninstall();
+    }
+
+    // 场景 9（P2 #3）：PollOnce 进行中调用 Uninstall 必须等 dump 结束才返回，
+    // 否则调用方随后销毁 Scheduler 会让 PollOnce 持有悬垂指针（UAF）。
+    {
+        Fixture fixture(1);
+        std::string error;
+        GO2CPP_CHECK(DebugSignalDumper::Install(*fixture.scheduler, nullptr, "/tmp", &error));
+        std::atomic<bool> dump_started{false};
+        DebugSignalDumper::SetDumpHookForTest([&] {
+            dump_started.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        });
+        GO2CPP_CHECK(std::raise(sig) == 0);
+        std::atomic<bool> dump_done{false};
+        std::thread poller([&] {
+            (void)DebugSignalDumper::PollOnce();
+            dump_done.store(true, std::memory_order_release);
+        });
+        const auto wait_until = std::chrono::steady_clock::now() +
+                                std::chrono::seconds(2);
+        while (!dump_started.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < wait_until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        GO2CPP_CHECK(dump_started.load(std::memory_order_acquire));
+        const auto uninstall_start = std::chrono::steady_clock::now();
+        DebugSignalDumper::Uninstall();
+        const auto waited_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - uninstall_start)
+                .count();
+        GO2CPP_CHECK(waited_ms >= 80);  // 旧实现立即返回（≈0ms）
+        GO2CPP_CHECK(dump_done.load(std::memory_order_acquire));
+        poller.join();
+        DebugSignalDumper::SetDumpHookForTest(nullptr);
+    }
 #endif
 }

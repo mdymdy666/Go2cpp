@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
@@ -403,4 +404,57 @@ void run_debug_events_tests() {
         }
         GO2CPP_CHECK(ok);
     }
+
+    // 场景 7（P1）：多生产者并发提交 —— 不得读到同一 head 并覆盖同一槽位。
+    // 8 线程各推 8000 条、task_id 全局唯一；无锁实现会丢事件或让同一 id 出现两次。
+    {
+        constexpr int kProducers = 8;
+        constexpr int kPerProducer = 8000;
+        constexpr std::size_t kBatch = 32;
+        EventBuffer buffer(static_cast<std::size_t>(kProducers) * kPerProducer);
+        std::vector<std::thread> producers;
+        producers.reserve(kProducers);
+        for (int t = 0; t < kProducers; ++t) {
+            producers.emplace_back([&buffer, t] {
+                std::vector<SchedulerEvent> batch(kBatch);
+                for (int i = 0; i < kPerProducer; i += static_cast<int>(kBatch)) {
+                    for (std::size_t k = 0; k < kBatch; ++k) {
+                        batch[k] = MakeEvent(
+                            static_cast<go2cpp::GId>(t * kPerProducer + i +
+                                                     static_cast<int>(k)),
+                            SchedulerEventType::kTaskStarted);
+                    }
+                    buffer.PushBatch(batch.data(), batch.size());
+                }
+            });
+        }
+        for (auto& producer : producers) {
+            producer.join();
+        }
+        GO2CPP_CHECK(buffer.Pushed() ==
+                     static_cast<std::uint64_t>(kProducers) * kPerProducer);
+        std::vector<bool> seen(static_cast<std::size_t>(kProducers) * kPerProducer, false);
+        std::size_t popped = 0;
+        SchedulerEvent event;
+        while (buffer.Pop(&event)) {
+            const auto id = static_cast<std::size_t>(event.task_id);
+            GO2CPP_CHECK(id < seen.size());
+            GO2CPP_CHECK(!seen[id]);  // 覆盖会表现为同一 id 出现两次
+            seen[id] = true;
+            ++popped;
+        }
+        GO2CPP_CHECK(popped == seen.size());
+    }
+
+    // 场景 8（P3 #8）：极端容量参数不得除零/回绕。
+    {
+        EventBuffer zero(0);
+        GO2CPP_CHECK(zero.Capacity() >= 1);
+        GO2CPP_CHECK(zero.Push(MakeEvent(1, SchedulerEventType::kStarted)));
+        EventBuffer huge(std::numeric_limits<std::size_t>::max());
+        GO2CPP_CHECK(huge.Capacity() >= 1);
+        GO2CPP_CHECK(huge.Capacity() <= (std::size_t{1} << 18));
+        GO2CPP_CHECK(huge.Push(MakeEvent(2, SchedulerEventType::kStarted)));
+    }
+
 }
