@@ -691,3 +691,9 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - json 补充测试：全标量对象 47.34 vs simdjson 52.03（**快 1.10×**）、含数组慢 2.08×；数组快路径
   优化因尾逗号回归已回滚（2e28b3e）。
 - 进行中：metrics（2f761dce）、relay（d8c71874）。
+
+### 18.10 模块进度（2026-11-18 16:50）
+
+- 18/31：+ metrics（6f69045，9 缺口补测 14 checks）、relay（8a33d9f，20/20 API，**90s 用例挂起缺陷**）；
+- 工业级模板 ACCEPTANCE-TEMPLATE.md 生效（8 节 + 100% API 覆盖 + 安全审计 + 正确性清单）。
+- 进行中：os（83c508b4）、platform（ca1aeb44）。

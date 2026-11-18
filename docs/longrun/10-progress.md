@@ -2581,3 +2581,22 @@ goal `goal-7f2fb2f7`（60 轮上限）。
 
 **第 36 轮（模块 metrics + relay 启动）**：
 - 并行 2 子 agent：metrics（2f761dce）、relay（d8c71874），7 项模板，限时 30 分钟。
+
+**第 37 轮（工业级标准升级）**：
+- 用户升级四维要求（正确性/工业级测试 100% public 覆盖/性能+安全/文档）→ 新增
+  `docs/reports/t3/ACCEPTANCE-TEMPLATE.md`（8 节模板 + AGENT.md 六层测试 + 证据标准），
+  并给进行中的 metrics/relay 发送追加要求（API 矩阵/安全审计/正确性清单）。
+
+**第 38 轮（metrics + relay 完成，18/31）**：
+- metrics（6f69045 + 索引 3fb7653）：报告 10 节；42 个有效 public API 矩阵；**9 个无测试缺口
+  全部补测**（新增 `tests/metrics/test_metrics_api_coverage.cpp`，**14 checks / 0 failures**，已注册
+  CMake）；安全审计 S1–S6（S3/S4 越界读需修、S5 标签基数无上限）；Counter::Inc **1.727 ns/op**、
+  writer 26.09 ns/指标。
+- relay（8a33d9f + 索引 3da0a94）：报告 10 节；**20/20 public API 有直接测试**（补
+  `tests/relay/test_relay_api_matrix.cpp`）；安全 6 项（1 需修：time_point 加法溢出无 clamp）；
+  **重大发现：relay_lease_90s 异常**——一次 88.42 s 提前结束（<89 s 断言）、二次挂起 >40 min
+  被终止（缺陷 §10-1）；正确性 5 条（CloseKey Lookup 空保证不成立、test_relay_review 未注册）。
+- 累计 **18/31 模块**。
+
+**第 39 轮（模块 os + platform 启动）**：
+- 并行 2 子 agent：os（83c508b4）、platform（ca1aeb44），工业级 8 节模板，限时 35 分钟。
