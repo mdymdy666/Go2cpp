@@ -341,19 +341,19 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
-#if defined(_WIN32) && (defined(__MINGW32__) || !defined(WSAPOLLFD))
-// MinGW 老版本 winsock2.h 不声明 WSAPoll（函数），但类型 WSAPOLLFD 可能存在；
-// 有类型时复用，避免与系统 struct pollfd 冲突。用 select 实现最小 poll（仅 socket）。
+#if defined(_WIN32) && defined(__MINGW32__) && __has_include(<poll.h>)
+// MinGW-w64 自带 <poll.h>（提供 struct pollfd + poll()，内部用 select 模拟）：
+// 直接复用系统类型与函数，避免自定义 struct 重定义。
+#include <poll.h>
+#define GO2CPP_MINGW_SYSTEM_POLL 1
+#elif defined(_WIN32) && (defined(__MINGW32__) || !defined(WSAPOLLFD))
+// MinGW 无 poll.h 时：用 select 实现最小 poll（仅 socket）。
 // 语义与 POSIX poll 对齐：timeout_ms<0 无限等待、0 立即返回；仅支持 socket。
-#if defined(WSAPOLLFD)
-using pollfd = WSAPOLLFD;
-#else
 struct pollfd {
     SOCKET fd;
     SHORT events;
     SHORT revents;
 };
-#endif
 using nfds_t = ULONG;
 
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
@@ -778,9 +778,13 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
-#if defined(_WIN32) && (defined(__MINGW32__) || !defined(WSAPOLLFD))
-    // MinGW 缺 WSAPoll 函数：走上方 select 实现的 poll 回退。
-    return ::go2cpp::platform::poll(descriptors, static_cast<nfds_t>(count), 0);
+#if defined(_WIN32) && defined(GO2CPP_MINGW_SYSTEM_POLL)
+    return ::poll(descriptors, static_cast<nfds_t>(count), 0);
+#elif defined(_WIN32) && defined(__MINGW32__)
+    // MinGW 无 poll.h：走上方 select 实现的 poll 回退（同一命名空间）。
+    return poll(descriptors, static_cast<nfds_t>(count), 0);
+#elif defined(_WIN32) && !defined(WSAPOLLFD)
+    return poll(descriptors, static_cast<nfds_t>(count), 0);
 #else
     return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
 #endif
