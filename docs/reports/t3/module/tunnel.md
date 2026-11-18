@@ -428,6 +428,12 @@ git diff --stat docs/modules/tunnel.md
 splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用方以局部
 `shared_ptr` 保活到 `Run()` 返回），缺陷在「停止时无条件 `Shutdown`」而非悬垂。
 
+> **收尾更新（2026-11-18，大任务 4）**：§8 表内实为 **14 条**
+> （P1×2 + P2×9 + P3×3；§8.1 原文「共 15 条」计数有误，已按实际条目处置）。
+> 其中 **6 条已修**（附测试与变异红/绿），**8 条明确不修**并给理由；
+> 逐条结论见 **§8.5 处置结论表**。
+
+
 ### 8.2 mux 流状态机（half-close / reset）
 
 | # | P | 位置 | 缺陷 | 影响 | 建议 |
@@ -462,6 +468,89 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 `data_conn`（`:1490`）、`control`（`:1465`）三个 `shared_ptr` 都存活到 `:1526` 的
 `Run` 返回之后，满足契约。`BindRawStream` 在 waiter 已被 erase 时直接 `Shutdown`
 （`server.cpp:1550-1556`），晚到的绑定连接由 `shared_ptr` 析构关闭，无泄漏。
+
+### 8.5 处置结论表（大任务 4 收尾，2026-11-18）
+
+> **对象**：`feat/isolated` @ `c1d56d2`（工作区他人未提交的 `net_types.hpp` 未触碰）。
+> **构建**：`.build-t4-tnp23`（Release，`GO2CPP_BUILD_TESTS=ON`、TLS/Bento OFF）。
+> **口径**：§8.1 写「共 15 条」，但 §8.2–8.4 表内实际 **14 条**（P1×2 + P2×9 + P3×3）；
+> 本表按实际 14 条逐条处置，修复点均执行「改坏 → 红 → 还原 → 绿」。
+
+#### 8.5.1 逐条处置
+
+| # | P | 缺陷（位置） | 处置 | 测试 / 变异 | 结论与理由 |
+|---|---|---|---|---|---|
+| 1 | P1 | 无 half-close，CLOSE 同时当 FIN 与 RST（`mux.hpp` 流状态、`mux.cpp` DecodeClose） | **不修** | — | 需协议新增「写方向 FIN」语义：扩展 `protocol.hpp` 帧格式 + `MuxStream` 写状态 + `RelayPipe` 生命周期，两端版本兼容；改错会把「单向关」升级为「双向断」。建议单独立项，不在收尾窗口内做。 |
+| 2 | P1 | CLOSE 的 `code` 被丢弃（`mux.cpp` DecodeClose / MuxStream） | **不修** | — | 是 #1 的前置依赖：没有 FIN/RST 区分时 `code` 无处生效；还需扩展公共 `close_reason()` 接口并贯穿 `RelayPipe` 错误映射。与 #1 同批立项。 |
+| 3 | P2 | 本地 `Close()` 后 `Read` 先判 `m_closed`，丢弃队列中已收数据（`mux.cpp` `MuxStream::Read`） | **已修** | `test_mux_session.cpp` `TestCloseDrainsReceivedQueue`；变异（提前判 closed）→ `drained.count`/`memcmp` 红 | 改为「队列空才返回 EOF」，先排空再 EOF；读线程仍会在排空后退出。 |
+| 4 | P2 | `Dispatch` 释放流表锁后 `PushData`，与本地 `Close` 竞态静默丢数据（`mux.cpp` kData/kClose） | **不修** | — | 补偿需引入「已发 CLOSE」状态位与三态 `PushData`，并去重本地 `Close()` 已入队的 CLOSE；改动面大于收益。#5 收紧后误写不再谎报成功，剩余风险限于「关闭瞬间已在线上的尾帧」。 |
+| 5 | P2 | `SendData` 不查流表，对已关闭/错误 id 写入返回 true（`mux.cpp` `SendData`） | **已修** | `TestSendDataRejectsClosedStream`；变异（删查表）→ `!SendData` 红 | 发送入口按流表判定，流已移除即返回 false；对端不再收到「成功但被丢弃」的 DATA。 |
+| 6 | P3 | `Write` 仅在成功后累加 `m_bytes_out`，`WriteV` 部分写时统计偏小（`mux.cpp`） | **不修** | — | 纯统计偏差，无行为正确性影响；修正需把「部分写失败」整流通告并改 `MuxStream::Write` 返回语义与全部调用方，收益低。 |
+| 7 | P3 | `MakeClosePayload` 忽略 `EncodeClose` 失败（`mux.cpp`） | **不修** | — | `EncodeClose` 只在载荷 >64 KiB 时失败，而 CLOSE 固定 5 字节，实际只有内存分配失败（OOM）能触发；无注入点，加分支不可测且 OOM 下主路径已不可用。 |
+| 8 | P2 | 无按流 credit 窗口，慢消费者被 `FailStream`（`mux.cpp`、`mux_aux.hpp`） | **不修** | — | yamux 式 `WINDOW_UPDATE` 是协议扩展（新帧类型 + 两端协商 + 版本兼容），超出本轮窗口；已由 #9 的 `max_streams` 硬上限把最坏排队内存从「无界」收到 1024×8 MiB，建议单独立项做窗口。 |
+| 9 | P2 | `Dispatch` 的 `kOpen` 不查会话内流数上限（`mux.cpp`） | **已修** | `TestStreamLimitRejectsOpen`（`max_streams=2`，第 3 条 OPEN 被回 CLOSE）；变异（`if (false)`）→ `third_closed` 红 | `MuxConfig` 新增 `max_streams`（默认 1024，0=不限制）；判定与插表同锁，超限回 `CLOSE(code=1)`、不建流不回调。 |
+| 10 | P2 | 控制帧队列满时静默丢 CLOSE，对端只能等 90 s 空闲超时（`mux_aux.hpp`、`mux.cpp`） | **已修** | `TestCloseSurvivesControlQueueOverflow`（白盒，不启动线程）；变异（CLOSE 回普通队列）→ 2 条断言红 | CLOSE 走独立高优先级队列（发送线程绝对优先取）；普通队列满仍丢 PONG；CLOSE 队列满时降级同步发送，**绝不丢 CLOSE**。 |
+| 11 | P2 | `ServeRawStream` 等绑定不监听 `m_stop_ctx`，Stop 最坏 10 s/流（`server.cpp`） | **已修** | `TestRawBindInterruptedByStop`（超时设 10 s，断言 Stop<2 s）；变异（删 stop 分支）→ Stop 9831 ms、断言红 | 取消上下文**不会 notify** 该条件变量，故改 100 ms 分片等待 + 每片查 stop；取消路径回 503（区别于绑定超时的 504）。实测 Stop 9831 ms → 198 ms。 |
+| 12 | P2 | 预读 `prefix` 用 30 s 超时整段写，不受 Stop 打断（`server.cpp`） | **已修（加固，无独立用例）** | 无独立测试/变异；回归：现有 raw 用例全绿 | 改 64 KiB 分段、每段 3 s，并在每段前检查 stop：单次 Stop 最多阻塞一段。无独立用例的理由：需构造「数据通道已绑定 + 停止瞬间正在写 2 MiB 前缀」的不可重复时序；本轮如实标注，供代码所有者补集成用例。 |
+| 13 | P2 | `SplicePipe::Run` 返回后无条件 `Shutdown`，取消路径可能截断内核缓冲（`server.cpp`） | **不修** | — | 需让 `SplicePipe::Run` 暴露「EOF vs 取消」返回值并引入限时 drain 窗口；fd 由 `TcpConn` 拥有、无 UAF，影响限于关闭瞬间的尾部，风险高于收益。 |
+| 14 | P3 | splice 错误被 `(void)Run(...)` 丢弃（`server.cpp`） | **不修** | — | 纯可观测性，无行为缺陷；注入 splice 失败需 mock fd/错误注入层，成本高于收益。可随 #13 一起做。 |
+
+**统计**：已修 6 条（#3 #5 #9 #10 #11 #12），不修 8 条（#1 #2 #4 #6 #7 #8 #13 #14）；
+P1 2 条均不修（协议层，需单独立项）。任务口径中的「控制队列满丢 CLOSE / raw 停止不受 ctx
+打断 / 按流窗口」在报告原表中分别是 P2 #10、P2 #11/#12、P2 #8；前两者已修，按流窗口不修。
+
+#### 8.5.2 测试变更
+
+| 文件 | 变更 | checks |
+|---|---|---|
+| `tests/tunnel/test_mux_session.cpp` | +4 用例（CLOSE 队列白盒、流数上限、Close 后排空、SendData 拒写） | 62 → **97**（failures=0） |
+| `tests/tunnel/test_tunnel.cpp` | +1 用例（raw bind 等待受 Stop 打断） | 5,500,897 → **5,500,909**（failures=0） |
+| `tests/tunnel/test_api_coverage.cpp` | 未改 | 0.06 s 通过 |
+
+#### 8.5.3 变异记录（改坏 → 红 → 还原 → 绿）
+
+| 修复点 | 改坏方式 | 红输出（摘要） | 还原 |
+|---|---|---|---|
+| #10 | `const bool critical = frame_type == 5` → `false` | `mux_session checks=97 failures=6`：CLOSE 入队返回 false、`critical.size()!=1` | 97/0 |
+| #5 | 删除 `SendData` 流表查询块 | 同上：`!pair.server->SendData(id, "x", 1)` 失败 | 97/0 |
+| #9 | `if (m_config.max_streams != 0 && ...)` → `if (false)` | 同上：`third_closed` 失败（第 3 条流未被 CLOSE） | 97/0 |
+| #3 | `Read` 恢复「先判 `m_closed`」 | 同上：`drained.count != 5`、`memcmp` 失败 | 97/0 |
+| #11 | 删除 bind 等待循环里的 stop 分支 | `tunnel checks=5,500,909 failures=1`：`Stop() 用时 9831 ms`、`elapsed < 2000.0` 失败 | 5,500,909/0 |
+
+还原后实测：`Stop() 用时 198 ms`；两套测试 failures=0。
+
+#### 8.5.4 验收命令
+
+```bash
+ctest --test-dir .build-t4-tnp23 -R tunnel --output-on-failure   # tunnel + tunnel_api：2/2 passed（52.56 s + 0.06 s）
+ctest --test-dir .build-t4-tnp23 -R 'tunnel|mux_session' --output-on-failure  # 含 mux_session：3/3
+```
+
+**注意**：`-R tunnel` **不匹配** `mux_session`（测试名不含 tunnel），修复前的验收命令
+覆盖不到 MuxSession 用例；建议日后统一用 `-R 'tunnel|mux_session'`（或给测试改名）。
+
+**复跑抖动（如实记录）**：17:52 在同一构建上复跑 `ctest -R '^tunnel$'` 出现
+`checks=5,500,909 failures=2`，两条均为**既有性能用例**的阈值断言
+（`test_tunnel.cpp:1057 tunnel_cv < 10.0`、`:1075 tunnel_p50 < 6.0`）；同次输出自带
+`[perf] WARN: 隧道 CV=15.4%（共享机器噪声；独占机器实测 2.8%）`，直连 p50 亦从基线
+~1 ms 升到 3.4 ms。功能断言（含本轮新增用例）全部通过。判定为**共享机器负载导致的
+性能 flaky，非功能回归**；建议独占机器复跑确认。
+
+#### 8.5.5 「端到端示例挂起」定位结论：**未定位（已尝试 3 种方法）**
+
+| # | 方法 | 证据 | 结果 |
+|---|---|---|---|
+| 1 | 历史证据检索 | `docs/longrun/90-checkpoint.md` §17.19、`docs/longrun/10-progress.md` 第 19 轮：示例「编译通过但运行挂起 >10 分钟，疑在 `client.Stop()/server.Stop()` 生命周期或 public 端口连接超时」，示例已回退删除、无代码留存 | 只有现象，无栈/无复现脚本 |
+| 2 | 代码路径审查 + 定点修复 | 找到两个能造成「关闭等 10 s～90 s」的真实缺陷：#11 raw bind 等满 `raw_bind_timeout_ms`、#10 CLOSE 丢失后等 90 s 空闲超时；修复前后实测 Stop 9831 ms → 198 ms | 解释了「关闭慢」，**不能解释 >10 分钟整体挂起** |
+| 3 | 双进程最小复现（本轮重建） | `tunnel-server` + `tunnel-client` + `python3 -m http.server`：3 次 `GET /shop/` 全 200（2–25 ms）；SIGTERM 后 client 0.1 s、server 0.2 s 退出；日志正常 `drain: 已发送 GOAWAY，等待 0 条会话` | **未复现挂起** |
+
+**未定位**：原示例走库 API（`StartStack` + `Stop`），与 CLI 入口不等价；示例代码已删除，
+无法原样复跑；本轮未抓到挂起时的线程栈。**下一步最小复现**（建议）：按
+`10-progress.md` 第 19 轮的 API 序列重建 `examples/tunnel`（`client.Start` +
+`WaitOnline` → `server.Start` → 请求 → `Stop`），用
+`timeout 120 strace -f -tt -o /tmp/t4.strace ./example` 复跑，挂起时用
+`gdb -p <pid> -batch -ex 'thread apply all bt'` 抓栈；重点看
+`TunnelServer::Stop` 的 join 与 `TunnelClient` 重连线程。
 
 ## 9. public API 100% 覆盖矩阵（模板 §5）
 

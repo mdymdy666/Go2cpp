@@ -56,17 +56,28 @@ struct MuxSessionAux {
     std::mutex mutex;
     /// 唤醒发送线程（有新帧入队或会话要停）。
     std::condition_variable cv;
-    /// 待发送控制帧（FIFO）。
+    /// 待发送控制帧（FIFO，PONG 等可丢失帧）。
     std::deque<MuxControlFrame> control;
+    /// 待发送的 CLOSE 帧（FIFO，**不得丢弃**）。独立于 `control`：
+    /// 发送线程写阻塞时普通队列会先满，CLOSE 若与 PONG 共用队列会被
+    /// 一起丢掉，对端只能等 90 s 空闲超时才发流已关闭。发送线程绝对
+    /// 优先取本队列；本队列满时降级为同步发送，见 `QueueControlFrame`。
+    std::deque<MuxControlFrame> critical;
     /// 控制帧发送线程；由 `MuxSession::Start` 启动、`Stop` 回收。
     std::thread sender;
     /// 停止请求；受 `mutex` 保护。
     bool stop_requested = false;
 };
 
-/// 控制帧队列上限。PONG/CLOSE 都是十几个字节的小帧，正常流量到不了这个
-/// 量级；上限只用来防止「对端持续发 PING 且本地写阻塞」时内存无界增长。
+/// 普通控制帧（PONG）队列上限。小帧，正常流量到不了这个量级；上限只
+/// 用来防止「对端持续发 PING 且本地写阻塞」时内存无界增长。满了丢 PONG
+/// 可接受（晚一个心跳周期）。
 constexpr std::size_t kMaxControlFrames = 1024;
+
+/// CLOSE 专用队列上限。每条流最多产生一条 CLOSE，正常远小于流表上限；
+/// 取 4096 只为给「流表异常膨胀」兜底。队列满时 `QueueControlFrame`
+/// 降级为同步发送，**不丢 CLOSE**（宁可阻塞调用线程，也不让对端等 90 s）。
+constexpr std::size_t kMaxCriticalControlFrames = 4096;
 
 /// @brief 会话构造时登记扩展状态。
 /// @param session [in] 会话地址；不可为 nullptr。

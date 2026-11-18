@@ -230,20 +230,39 @@ bool QueueControlFrame(MuxSession* session, int frame_type,
     if (aux == nullptr) {
         return false;
     }
+    // CLOSE 走独立高优先级队列：PONG 满了可以丢，CLOSE 不能丢（丢了只能
+    // 等对端 90 s 空闲超时，期间流与 fd 悬挂）。这里用协议枚举的数值 5
+    // （FrameType::kClose），不引 protocol.hpp，保持模块内部头独立。
+    const bool critical = frame_type == 5;
+    bool overflow = false;
     {
         std::lock_guard<std::mutex> lock(aux->mutex);
         if (aux->stop_requested) {
             return false;
         }
-        if (aux->control.size() >= kMaxControlFrames) {
-            // 队列满说明发送线程长时间被写阻塞。PONG 丢一个只是晚一个心跳
-            // 周期；CLOSE 丢了由对端空闲超时兜底——都不能反压接收线程。
-            return false;
-        }
         MuxControlFrame frame;
         frame.type = frame_type;
         frame.payload = std::move(payload);
-        aux->control.push_back(std::move(frame));
+        if (critical) {
+            if (aux->critical.size() >= kMaxCriticalControlFrames) {
+                // 极端兜底：CLOSE 队列也满（发送线程长期阻塞，积压 4096
+                // 条）。锁外同步发一次也不丢帧。
+                overflow = true;
+            } else {
+                aux->critical.push_back(std::move(frame));
+            }
+        } else {
+            if (aux->control.size() >= kMaxControlFrames) {
+                // 普通队列满说明发送线程长时间被写阻塞。PONG 丢一个只是晚
+                // 一个心跳周期，不能反压接收线程。
+                return false;
+            }
+            aux->control.push_back(std::move(frame));
+        }
+    }
+    if (overflow) {
+        return session->SendPayload(static_cast<FrameType>(frame_type),
+                                    payload);
     }
     aux->cv.notify_one();
     return true;
@@ -265,13 +284,16 @@ void ControlSendLoop(MuxSession* session) {
             // 时线程空等到下一个超时。
             aux->cv.wait(lock, [session, aux] {
                 return aux->stop_requested || !aux->control.empty() ||
-                       !session->alive();
+                       !aux->critical.empty() || !session->alive();
             });
             if (aux->stop_requested || !session->alive()) {
                 return;
             }
-            frame = std::move(aux->control.front());
-            aux->control.pop_front();
+            // CLOSE 绝对优先：普通队列再长，关闭语义也不能排在 PONG 后面。
+            std::deque<MuxControlFrame>& source =
+                aux->critical.empty() ? aux->control : aux->critical;
+            frame = std::move(source.front());
+            source.pop_front();
         }
         // 持锁外发：写可能阻塞到 30 s 写超时，但阻塞的只是本线程。
         (void)session->SendPayload(static_cast<FrameType>(frame.type),
@@ -431,10 +453,9 @@ streams::ReadResult MuxStream::Read(char* data, std::size_t size) {
         return !m_queue.empty() || m_closed.load(std::memory_order_acquire) ||
                m_eof.load(std::memory_order_acquire);
     });
-    // 本地主动关闭（RelayPipe 超时/取消）：立刻 EOF，让读线程退出。
-    if (m_closed.load(std::memory_order_acquire)) {
-        return {0, streams::IoEof()};
-    }
+    // 先排空队列，再判 EOF：本地 `Close()` 置位时队列里可能还有已接收
+    // 的数据，此前先判 `m_closed` 会把最后一段响应直接丢掉（§8.2 #3）。
+    // 队列排空后才返回 EOF，读线程随即退出。
     if (m_queue.empty()) {
         return {0, streams::IoEof()};
     }
@@ -749,6 +770,15 @@ bool MuxSession::SendData(std::uint32_t stream_id, const char* data,
     if (data == nullptr || !alive()) {
         return false;
     }
+    // 流必须仍在本会话流表中：`Close()`/`FailStream()` 会先置本地状态再
+    // 删表，上层也可能在流移除后继续持有指针写入。此前不查表，DATA 发
+    // 出去在对端被「未知 stream_id」静默丢弃，调用方却收到成功（§8.2 #5）。
+    {
+        std::lock_guard<std::mutex> lock(m_streams_mutex);
+        if (m_streams.find(stream_id) == m_streams.end()) {
+            return false;
+        }
+    }
     // 启用帧尾 CRC 时无法用 iovec 直写（校验和覆盖帧头 + 载荷），
     // 回退到逐帧 Encode + SendPayload；默认配置走批量路径。
     if (m_config.with_checksum) {
@@ -986,16 +1016,37 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
             }
             MuxStream::Ptr stream(new MuxStream(weak_from_this(), open.stream_id,
                                                 m_config.recv_queue_cap));
+            bool over_limit = false;
+            bool duplicate = false;
             {
                 std::lock_guard<std::mutex> lock(m_streams_mutex);
-                if (!m_streams.emplace(open.stream_id, stream).second) {
+                // 会话内流数硬上限：限流此前只在服务端 HTTP 入口，直接嵌入
+                // MuxSession 的调用方可被对端无限开流，每流 8 MiB 队列 →
+                // 内存耗尽（§8.3 #9）。判定与插入必须在同一把锁内。
+                if (m_config.max_streams != 0 &&
+                    m_streams.size() >= m_config.max_streams) {
+                    over_limit = true;
+                } else if (!m_streams.emplace(open.stream_id, stream).second) {
                     // 对端重复使用同一 stream_id：会话内 id 必须唯一，否则
                     // 后到的 DATA 会被路由到错误的流，两条请求的数据互相
                     // 串写。不建流、不回调，直接忽略这条 OPEN。
-                    GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
-                        << "duplicate OPEN stream=" << open.stream_id;
-                    return;
+                    duplicate = true;
                 }
+            }
+            if (over_limit) {
+                // 回 CLOSE(code=1) 让对端收尾；不建流、不回调。
+                GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+                    << "stream limit reached stream=" << open.stream_id
+                    << " limit=" << m_config.max_streams;
+                (void)QueueControlFrame(this,
+                                        static_cast<int>(FrameType::kClose),
+                                        MakeClosePayload(open.stream_id, 1));
+                return;
+            }
+            if (duplicate) {
+                GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+                    << "duplicate OPEN stream=" << open.stream_id;
+                return;
             }
             m_streams_total.fetch_add(1, std::memory_order_relaxed);
             if (m_on_open) {

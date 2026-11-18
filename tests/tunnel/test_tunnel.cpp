@@ -2265,6 +2265,83 @@ void TestHostModeRouting() {
     }
 }
 
+/**
+ * @brief §8.4 #11：raw 数据通道绑定等待必须被 Stop() 打断。
+ *
+ * @details 修复前 `ServeRawStream` 只等 `raw_bind_timeout_ms`（默认 10 s），
+ *          `Stop()` 要逐流叠加这个等待；本用例把超时设成 10 s 后调用
+ *          `Stop()`，断言 2 s 内返回（取消上下文必须立刻唤醒等待者）。
+ */
+void TestRawBindInterruptedByStop() {
+    std::printf("[test] 16. raw bind 等待受 Stop 打断\n");
+    SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "1");
+    SetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD", "0");
+
+    TunnelServerConfig server_config;
+    server_config.control_port = 0;
+    server_config.public_port = 0;
+    server_config.display_host = "127.0.0.1";
+    server_config.raw_bind_timeout_ms = 10000;
+    auto server = std::make_unique<TunnelServer>(server_config);
+    go2cpp::ErrorPtr server_error;
+    TUNNEL_CHECK(server->Start(&server_error));
+    if (!server->control_port()) {
+        return;
+    }
+
+    // 假客户端：握手成功但永不应答 OPEN_RAW（让 ServeRawStream 卡在等待）。
+    std::string error;
+    TcpConn::Ptr control = TcpConn::Dial("127.0.0.1", server->control_port(),
+                                         3000, &error);
+    TUNNEL_CHECK(control != nullptr);
+    if (!control) {
+        server->Stop();
+        return;
+    }
+    go2cpp::tunnel::FrameReader reader(control, false);
+    go2cpp::frame::Frame frame;
+    std::string read_error;
+    TUNNEL_CHECK(reader.Next(3000, &frame, &read_error));
+    TUNNEL_CHECK(static_cast<FrameType>(frame.type) == FrameType::kChallenge);
+    std::uint8_t zero_tag[go2cpp::tunnel::kAuthTagBytes] = {};
+    TUNNEL_CHECK(go2cpp::tunnel::WriteFrame(
+        control, false, FrameType::kAuth,
+        go2cpp::tunnel::EncodeAuth(zero_tag)));
+    go2cpp::tunnel::Hello hello;
+    hello.version = go2cpp::tunnel::kProtocolVersion;
+    hello.subdomain = "rawstop";
+    hello.local_port = 8080;
+    std::vector<std::uint8_t> hello_payload;
+    TUNNEL_CHECK(go2cpp::tunnel::EncodeHello(hello, &hello_payload, nullptr));
+    TUNNEL_CHECK(go2cpp::tunnel::WriteFrame(control, false, FrameType::kHello,
+                                            hello_payload));
+    TUNNEL_CHECK(reader.Next(5000, &frame, &read_error));
+    TUNNEL_CHECK(static_cast<FrameType>(frame.type) == FrameType::kHelloAck);
+
+    TcpConn::Ptr pub = TcpConn::Dial("127.0.0.1", server->public_port(), 3000,
+                                     &error);
+    TUNNEL_CHECK(pub != nullptr);
+    if (!pub) {
+        control->Shutdown();
+        server->Stop();
+        return;
+    }
+    const std::string head =
+        "POST /rawstop/upload HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        "Content-Length: 2097152\r\n\r\n";
+    TUNNEL_CHECK(pub->WriteAll(head.data(), head.size(), 3000, nullptr));
+    // 等 ServeRawStream 真正进入 wait_for；200 ms 远大于线程调度延迟。
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto begin = Now();
+    server->Stop();
+    const double elapsed = MsBetween(begin, Now());
+    std::printf("  Stop() 用时 %.0f ms（修复前约 10000 ms）\n", elapsed);
+    TUNNEL_CHECK(elapsed < 2000.0);
+    pub->Shutdown();
+    control->Shutdown();
+    SetEnv("GO2CPP_TUNNEL_RAW_STREAM", "0");
+    UnsetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD");
+}
 
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
@@ -2287,6 +2364,7 @@ int main() {
     TestReadZeroBytes();
     TestWriteVEdgeCases();
     TestRawBindTimeout504();
+    TestRawBindInterruptedByStop();
     TestA2BulkCodec();
     TestA2RandomCodec();
     TestMuxReceiveNotBlockedBySend();

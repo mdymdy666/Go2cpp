@@ -1490,10 +1490,26 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
     TcpConn::Ptr data_conn;
     {
         std::unique_lock<std::mutex> lock(waiter->mutex);
-        waiter->cv.wait_for(
-            lock,
-            std::chrono::milliseconds(std::max(100, m_config.raw_bind_timeout_ms)),
-            [&waiter] { return waiter->bound; });
+        // 停止时不能只等 `raw_bind_timeout_ms`（默认 10 s）：`Stop()` 会逐流
+        // 叠加这个等待，并发 raw 流时关闭被拖到几十秒（§8.4 #11）。
+        // 取消上下文只置标志、**不会 notify 本条件变量**，因此分片等待
+        // （100 ms 一格），每格醒来重查 stop / bound；取消后最多延迟 100 ms。
+        const auto bind_deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(
+                std::max(100, m_config.raw_bind_timeout_ms));
+        for (;;) {
+            if (waiter->bound) {
+                break;
+            }
+            if (m_stop_ctx != nullptr && m_stop_ctx->IsDone()) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= bind_deadline) {
+                break;
+            }
+            waiter->cv.wait_for(lock, std::chrono::milliseconds(100));
+        }
         data_conn = waiter->conn;
     }
     {
@@ -1501,17 +1517,43 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
         entry->raw_waiters.erase(stream_id);
     }
     if (!data_conn) {
-        SendResponse(conn, 504, "Gateway Timeout", "text/plain; charset=utf-8",
-                     "raw data channel bind timeout\n");
+        // 区分「服务端正在停」与「客户端迟迟不建数据通道」：前者回 503
+        // 让公网客户端快速重试别的实例，后者保持 504。
+        if (m_stop_ctx != nullptr && m_stop_ctx->IsDone()) {
+            SendResponse(conn, 503, "Service Unavailable",
+                         "text/plain; charset=utf-8",
+                         "tunnel server is stopping\n");
+        } else {
+            SendResponse(conn, 504, "Gateway Timeout",
+                         "text/plain; charset=utf-8",
+                         "raw data channel bind timeout\n");
+        }
         return;
     }
     // 已读走的 HTTP 头（含预读 body）必须先写进数据通道，再交给 splice；
     // 否则本地服务收到的请求缺头。
-    if (!prefix.empty() &&
-        !data_conn->WriteAll(prefix.data(), prefix.size(), 30000, nullptr)) {
-        data_conn->Shutdown();
-        conn->Shutdown();
-        return;
+    // 已读走的 HTTP 头（含预读 body）必须先写进数据通道，再交给 splice；
+    // 否则本地服务收到的请求缺头。分段写 + 每段查停止：单段最长阻塞 3 s
+    // （原整段 30 s），`Stop()` 后最多阻塞一段即退出（§8.4 #12）。
+    if (!prefix.empty()) {
+        std::size_t prefix_offset = 0;
+        while (prefix_offset < prefix.size()) {
+            if (m_stop_ctx != nullptr && m_stop_ctx->IsDone()) {
+                data_conn->Shutdown();
+                conn->Shutdown();
+                return;
+            }
+            const std::size_t chunk =
+                std::min<std::size_t>(prefix.size() - prefix_offset,
+                                      64U * 1024U);
+            if (!data_conn->WriteAll(prefix.data() + prefix_offset, chunk,
+                                     3000, nullptr)) {
+                data_conn->Shutdown();
+                conn->Shutdown();
+                return;
+            }
+            prefix_offset += chunk;
+        }
     }
     if (m_metric_streams != nullptr) {
         m_metric_streams->Inc();

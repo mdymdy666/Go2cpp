@@ -128,6 +128,11 @@ struct MuxConfig {
     int read_slice_ms = 1000;
     /// 是否启用帧尾 CRC；必须与对端一致，默认关闭。
     bool with_checksum = false;
+    /// 会话内同时存活的流数上限（含 mux 流；raw 流不建表，由服务端另限）。
+    /// `0` 表示不限制。默认 1024：库层提供硬上限，避免对端无限 `OPEN`
+    /// 配合每流 8 MiB 队列耗尽内存（§8.3 #9）；超限的 `OPEN` 回
+    /// `CLOSE(code=1)`。部署方应按内存预算下调。
+    std::size_t max_streams = 1024;
 };
 
 /**

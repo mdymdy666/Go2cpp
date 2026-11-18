@@ -22,6 +22,10 @@
 #include "go2cpp/tunnel/net.hpp"
 #include "go2cpp/tunnel/protocol.hpp"
 
+// 模块内部头：用于 §8.3 #10 的白盒队列测试（生产代码只在 src/tunnel
+// 内引用；测试直连带相对路径，避免为测试扩公共 include 目录）。
+#include "../../src/tunnel/mux_aux.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -482,6 +486,188 @@ void TestLifecycleAndStats() {
     }
 }
 
+
+/// §8.3 #10 白盒：控制帧队列满时 CLOSE 必须走独立队列、不得被丢弃。
+/// 不启动会话线程，队列状态完全由测试控制，避免与发送线程竞态。
+void TestCloseSurvivesControlQueueOverflow() {
+    std::string error;
+    TcpPair tcp;
+    MUX_CHECK(tcp.Open(&error));
+    if (!tcp.server || !tcp.client) {
+        return;
+    }
+    MuxSession::Ptr session = MuxSession::Create(tcp.client, MakeConfig());
+    MUX_CHECK(session != nullptr);
+    if (!session) {
+        return;
+    }
+    go2cpp::tunnel::MuxSessionAux* aux =
+        go2cpp::tunnel::FindMuxSessionAux(session.get());
+    MUX_CHECK(aux != nullptr);
+    if (aux == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(aux->mutex);
+        for (std::size_t index = 0;
+             index < go2cpp::tunnel::kMaxControlFrames; ++index) {
+            go2cpp::tunnel::MuxControlFrame frame;
+            frame.type = static_cast<int>(FrameType::kPong);
+            frame.payload = {0x01, 0x02};
+            aux->control.push_back(std::move(frame));
+        }
+    }
+    const std::vector<std::uint8_t> payload = {0x2A, 0x00, 0x00, 0x00, 0x00};
+    // 普通队列已满：PONG 丢弃（可接受）。
+    MUX_CHECK(!go2cpp::tunnel::QueueControlFrame(
+        session.get(), static_cast<int>(FrameType::kPong), payload));
+    // CLOSE 必须仍然入队（修复前与 PONG 共用队列 → 返回 false → 关闭丢失）。
+    MUX_CHECK(go2cpp::tunnel::QueueControlFrame(
+        session.get(), static_cast<int>(FrameType::kClose), payload));
+    {
+        std::lock_guard<std::mutex> lock(aux->mutex);
+        MUX_CHECK_EQ(aux->critical.size(), static_cast<std::size_t>(1));
+        MUX_CHECK_EQ(aux->control.size(), go2cpp::tunnel::kMaxControlFrames);
+    }
+    session->Stop();
+}
+
+/// §8.3 #9：会话内流数上限，超限的 OPEN 回 CLOSE(code=1)，不建流。
+void TestStreamLimitRejectsOpen() {
+    std::string error;
+    TcpPair tcp;
+    MUX_CHECK(tcp.Open(&error));
+    if (!tcp.server || !tcp.client) {
+        return;
+    }
+    MuxConfig server_config = MakeConfig();
+    MuxConfig client_config = MakeConfig();
+    client_config.max_streams = 2;
+    MuxSession::Ptr server = MuxSession::Create(tcp.server, server_config);
+    MuxSession::Ptr client = MuxSession::Create(tcp.client, client_config);
+    MUX_CHECK(server != nullptr);
+    MUX_CHECK(client != nullptr);
+    if (!server || !client) {
+        return;
+    }
+    Hello hello;
+    hello.subdomain = "unit";
+    std::vector<std::uint8_t> hello_payload;
+    MUX_CHECK(go2cpp::tunnel::EncodeHello(hello, &hello_payload, nullptr));
+    MUX_CHECK(client->SendPayload(FrameType::kHello, hello_payload));
+    MUX_CHECK(ServerHandshake(tcp.server, &error));
+    MUX_CHECK(server->Start(MuxSession::OnOpen(), nullptr));
+    std::mutex opened_mutex;
+    std::vector<MuxStream::Ptr> opened;
+    MUX_CHECK(client->Start(
+        [&](MuxStream::Ptr stream) {
+            std::lock_guard<std::mutex> lock(opened_mutex);
+            opened.push_back(std::move(stream));
+        },
+        nullptr));
+    HelloAck ack;
+    MUX_CHECK(client->WaitHelloAck(3000, &ack));
+    MUX_CHECK(ack.status == Status::kOk);
+
+    MuxStream::Ptr first = server->OpenStream("127.0.0.1", 1);
+    MuxStream::Ptr second = server->OpenStream("127.0.0.1", 2);
+    MuxStream::Ptr third = server->OpenStream("127.0.0.1", 3);
+    MUX_CHECK(first != nullptr);
+    MUX_CHECK(second != nullptr);
+    MUX_CHECK(third != nullptr);
+    // 等前两条到达对端回调；第三条只会收到 CLOSE(code=1)。
+    for (int waited = 0; waited < 2000; waited += 20) {
+        {
+            std::lock_guard<std::mutex> lock(opened_mutex);
+            if (opened.size() >= 2) {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::size_t opened_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(opened_mutex);
+        opened_count = opened.size();
+    }
+    MUX_CHECK_EQ(opened_count, static_cast<std::size_t>(2));
+    // 第三条流应被对端 CLOSE(code=1) 关闭（本端 MarkPeerClosed）。
+    bool third_closed = false;
+    for (int waited = 0; waited < 2000; waited += 20) {
+        if (third->peer_closed()) {
+            third_closed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    MUX_CHECK(third_closed);
+    client->Stop();
+    server->Stop();
+}
+
+/// §8.2 #3：本地 Close() 后，队列里已接收的数据仍应先被读出，而不是直接 EOF。
+void TestCloseDrainsReceivedQueue() {
+    std::string error;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr remote = pair.server->OpenStream("127.0.0.1", 1);
+    MuxStream::Ptr local = pair.WaitOpened(1, 3000);
+    MUX_CHECK(remote != nullptr);
+    MUX_CHECK(local != nullptr);
+    if (!remote || !local) {
+        pair.Stop();
+        return;
+    }
+    const std::string payload = "hello";
+    MUX_CHECK_EQ(remote->Write(payload.data(), payload.size()).count,
+                 payload.size());
+    bool arrived = false;
+    for (int waited = 0; waited < 2000; waited += 10) {
+        if (local->bytes_in() >= payload.size()) {
+            arrived = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(arrived);
+    // 本地关闭：此后不再接收新数据，但已入队的 5 字节不能丢。
+    local->Close();
+    char buffer[8] = {};
+    const auto drained = local->Read(buffer, payload.size());
+    MUX_CHECK_EQ(drained.count, payload.size());
+    MUX_CHECK(std::memcmp(buffer, payload.data(), payload.size()) == 0);
+    const auto eof = local->Read(buffer, 1);
+    MUX_CHECK_EQ(eof.count, static_cast<std::size_t>(0));
+    pair.Stop();
+}
+
+/// §8.2 #5：流已从会话流表移除后，SendData 必须失败，不能谎报成功。
+void TestSendDataRejectsClosedStream() {
+    std::string error;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr remote = pair.server->OpenStream("127.0.0.1", 1);
+    MuxStream::Ptr local = pair.WaitOpened(1, 3000);
+    MUX_CHECK(remote != nullptr);
+    MUX_CHECK(local != nullptr);
+    if (!remote || !local) {
+        pair.Stop();
+        return;
+    }
+    const std::uint32_t id = remote->id();
+    remote->Close();
+    MUX_CHECK_EQ(pair.server->streams_active(), static_cast<std::size_t>(0));
+    // 修复前该调用静默返回 true，DATA 发到对端后被当作未知 stream_id 丢弃。
+    MUX_CHECK(!pair.server->SendData(id, "x", 1));
+    pair.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -491,6 +677,10 @@ int main() {
     TestGoAway();
     TestShutdownWakesReader();
     TestLifecycleAndStats();
+    TestCloseSurvivesControlQueueOverflow();
+    TestStreamLimitRejectsOpen();
+    TestCloseDrainsReceivedQueue();
+    TestSendDataRejectsClosedStream();
     std::printf("\n[mux-session] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
