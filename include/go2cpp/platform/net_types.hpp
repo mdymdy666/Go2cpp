@@ -773,7 +773,12 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
+#if defined(_WIN32) && (defined(__MINGW32__) || !defined(WSAPOLLFD))
+    // MinGW 缺 WSAPoll 函数：走上方 select 实现的 poll 回退。
+    return ::go2cpp::platform::poll(descriptors, static_cast<nfds_t>(count), 0);
+#else
     return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
+#endif
 #else
     return ::poll(descriptors, static_cast<nfds_t>(count), 0);
 #endif
