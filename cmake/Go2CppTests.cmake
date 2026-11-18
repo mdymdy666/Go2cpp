@@ -1317,6 +1317,16 @@ endif()
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_options(go2cpp_bufio_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_bufio_test COMMAND go2cpp_bufio_test)
+
+    # bufio public API 覆盖补测（100% 覆盖，2026-11-18）
+    add_executable(go2cpp_bufio_api_cover_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/bufio/test_bufio_api_cover.cpp)
+    target_link_libraries(go2cpp_bufio_api_cover_test PRIVATE go2cpp_bufio)
+    target_include_directories(go2cpp_bufio_api_cover_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(go2cpp_bufio_api_cover_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_bufio_api_cover_test COMMAND go2cpp_bufio_api_cover_test)
+    set_tests_properties(go2cpp_bufio_api_cover_test PROPERTIES TIMEOUT 120)
     set_tests_properties(go2cpp_bufio_test PROPERTIES TIMEOUT 180)
 
     add_executable(go2cpp_bufio_stress

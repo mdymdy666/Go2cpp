@@ -306,3 +306,21 @@ ET 下的三个必要动作：
   默认构建看不到单次等待的资源事件。
 - 本文不覆盖 Socket/Stream/HTTP 的读写语义，见 [network.md](../network.md)；
   与 Timer 的分工见 [timer.md](timer.md)。
+
+---
+
+## 附录：bufio（缓冲 I/O）交叉引用
+
+> 2026-11-18 T3 验收补记。核对结论：**本文不覆盖 `bufio`**——
+> `grep -c bufio docs/modules/io.md` 为 0，`docs/modules/bufio.md` 也不存在。
+> `bufio` 与 `io`（IOManager/epoll）职责正交，读者不要把它当作 `io` 的子模块。
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `include/go2cpp/bufio/`（9 个头文件，2417 行）+ `src/bufio/bufio.cpp`（211 行） |
+| 职责 | 给任意 `Read(char*,size_t)` / `Write(const char*,size_t)` 源加一层缓冲：`Reader`（Peek/ReadLine/ReadSlice/ReadRune/Unread）、`Writer`（批量 flush/部分写循环）、`Scanner`（SplitFunc 切分、64 KiB token 上限） |
+| 现行文档 | 以头文件注释为准：`reader.hpp:1-71`（契约/差异/状态机）、`scanner.hpp:1-67`、`writer.hpp:1-77`、`limits.hpp:34-58`（默认值） |
+| 测试入口 | `tests/bufio/test_bufio.cpp`（252696 断言）、`test_bufio_batch.cpp`（67481）、`test_bufio_stress.cpp`、`test_bufio_api_cover.cpp`（API 覆盖补测） |
+| 验收报告 | [docs/reports/t3/module/bufio.md](../reports/t3/module/bufio.md)（8 节，含 3 项 P1 待修） |
+| 与本文边界 | `io` 只等 fd 就绪、不搬运数据；`bufio` 只做用户态缓冲与切分、不碰 fd/epoll |
+| 已知缺口 | `bufio` 未进入根 `CMakeLists.txt`（无 `go2cpp_bufio` target，ctest 不跑），需单独直编验证 |
