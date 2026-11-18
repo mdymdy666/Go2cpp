@@ -2718,3 +2718,16 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   tunnel 5,500,897/0、rpc 159/0、kv 2,436,126/0、p2p_stun 2342/0（+55）、platform 1,026,923/0、
   json_error_paths 215/0、rpc_api 174/0、reflect_audit 5,139/0、config 71/0、frame PASSED 等。
 - Windows 全量回归重跑中（第三轮，job pwsh-fedcee5e585c43f6）。
+
+
+**第 90-101 轮（Windows/MinGW 兼容 10 轮修复 + 方向纠正）**：
+- Windows 全量回归从第 90 轮起连续暴露 MinGW 工具链差异，**逐轮修复并提交**（每轮由真实编译错误驱动，
+  Linux 侧每次先验证 BUILD=0）：① sha1 `__builtin_cpu_supports("sha")`（50a895b）② `using pid_t` 冲突
+  （c7c0660）③ `WSAPOLLFD` 缺失 select 回退（4700970）④ `::WSAPoll` 未声明 guard（f906292）
+  ⑤ `PollSocketsOnce` 第二处（72e1c0f）⑥ `struct pollfd` 重定义（7fe5bc9）⑦ `#include <poll.h>` 不存在
+  （75525a2）⑧ 系统 poll.h 不存在（abffb6b）⑨ `go2cpp_pollfd` 独立类型（6d7b8bd）⑩ 事件宏 `POLLIN`
+  等缺失（进行中，已派 subagent 3cd2b110 独占 `net_types.hpp` 修复）。
+- **方向纠正（用户指出）**：第 90-100 轮 Windows 兼容由**父 agent 直接修**（折在「快速迭代」），偏离
+  「模块化派遣」；第 101 轮起已切回：Windows 兼容按 platform 模块派 1 个 subagent（AGENTS.md 10 节契约、
+  每轮「错误 → 修法」写入汇报、Linux 0 error 回归、不 commit），父 agent 只做验收与指名提交。
+- 当前 Windows 状态：构建仍红（只剩 platform 的事件宏问题），126 exe 未跑；Linux 全量回归已全绿（829f536）。
