@@ -248,7 +248,7 @@ CsvReadResult CsvReader::Read() {
 
             if (m_pos < size) {
                 const char after = m_data[m_pos];
-                if (after == ',') {
+                if (after == m_comma) {
                     record.push_back(std::move(field));
                     ++m_pos;
                     continue;
@@ -280,7 +280,7 @@ CsvReadResult CsvReader::Read() {
         // step4: 非引号字段
         while (m_pos < size) {
             const char c = m_data[m_pos];
-            if (c == ',') break;
+            if (c == m_comma) break;
             if (c == '\n') break;
             if (c == '\r' && m_pos + 1 < size && m_data[m_pos + 1] == '\n') {
                 break;
@@ -300,7 +300,7 @@ CsvReadResult CsvReader::Read() {
             break;
         }
         const char separator = m_data[m_pos];
-        if (separator == ',') {
+        if (separator == m_comma) {
             ++m_pos;
             if (m_pos >= size) {
                 record.emplace_back();

@@ -52,6 +52,26 @@ std::vector<std::vector<std::string>> ReadAll(const std::string& text,
     return records;
 }
 
+std::vector<std::vector<std::string>> ReadAllWithDelimiter(
+    const std::string& text, char delimiter) {
+    e::CsvReader reader(text, delimiter);
+    std::vector<std::vector<std::string>> records;
+    for (;;) {
+        const auto result = reader.Read();
+        if (result.eof) {
+            break;
+        }
+        if (result.error) {
+            ENCODING_CHECK(false);
+            std::fprintf(stderr, "    unexpected CSV error: %s\n",
+                         ErrorMessage(result.error).c_str());
+            break;
+        }
+        records.push_back(result.record);
+    }
+    return records;
+}
+
 void CheckRecord(const std::vector<std::string>& actual,
                  const std::vector<std::string>& expected, const char* what) {
     if (actual == expected) {
@@ -450,5 +470,56 @@ void RunCsvTests() {
         ENCODING_CHECK(writer.Release() == "x\n");
         ENCODING_CHECK(writer.Str().empty());
         ENCODING_CHECK(writer.Comma() == ',');
+    }
+
+    // ------------------------------------------------------------------
+    // 自定义分隔符（P1 回归）：构造参数必须贯通到 Read() 的三个分派点
+    // —— 引号字段闭合后、非引号字段扫描、记录级分隔符。
+    // ------------------------------------------------------------------
+    go2cpp_encoding_test::Announce("csv: custom delimiter");
+    {
+        const auto semicolon = ReadAllWithDelimiter("a;b\nc;d\n", ';');
+        ENCODING_REQUIRE(semicolon.size() == 2);
+        CheckRecord(semicolon[0], {"a", "b"}, "semicolon");
+        CheckRecord(semicolon[1], {"c", "d"}, "semicolon second");
+
+        const auto tab = ReadAllWithDelimiter("a\tb\n", '\t');
+        ENCODING_REQUIRE(tab.size() == 1);
+        CheckRecord(tab[0], {"a", "b"}, "tab");
+
+        const auto pipe = ReadAllWithDelimiter("a|b\n", '|');
+        ENCODING_REQUIRE(pipe.size() == 1);
+        CheckRecord(pipe[0], {"a", "b"}, "pipe");
+
+        // 引号内的分隔符不切分；闭合引号后紧跟自定义分隔符走另一分支。
+        const auto quoted = ReadAllWithDelimiter("\"a;b\";c\n", ';');
+        ENCODING_REQUIRE(quoted.size() == 1);
+        CheckRecord(quoted[0], {"a;b", "c"}, "semicolon inside quotes");
+        const auto quoted_pipe = ReadAllWithDelimiter("\"a|b\"|c\n", '|');
+        ENCODING_REQUIRE(quoted_pipe.size() == 1);
+        CheckRecord(quoted_pipe[0], {"a|b", "c"}, "pipe inside quotes");
+
+        // 默认逗号行为不变：',' 仍切分，';' 在默认配置下是普通字符。
+        const auto comma = ReadAll("a,b\n");
+        ENCODING_REQUIRE(comma.size() == 1);
+        CheckRecord(comma[0], {"a", "b"}, "default comma");
+        const auto default_semicolon = ReadAll("a;b\n");
+        ENCODING_REQUIRE(default_semicolon.size() == 1);
+        CheckRecord(default_semicolon[0], {"a;b"},
+                    "semicolon is data by default");
+
+        // 自定义分隔符：Comma() 贯通、结尾分隔符产生空尾字段。
+        e::CsvReader trailing("a;\n", ';');
+        ENCODING_CHECK(trailing.Comma() == ';');
+        CheckRecord(trailing.Read().record, {"a", ""},
+                    "trailing custom delimiter");
+        ENCODING_CHECK(trailing.Read().eof);
+
+        // 非引号字段扫描 + 记录级分派后，字段数校验仍按记录生效。
+        e::CsvReader counts("a;b\nc;d;e\n", ';');
+        ENCODING_REQUIRE(counts.Read());
+        const auto mismatch = counts.Read();
+        ENCODING_CHECK(mismatch.error != nullptr);
+        ENCODING_CHECK(Is(mismatch.error, e::CsvErrFieldCount()));
     }
 }
