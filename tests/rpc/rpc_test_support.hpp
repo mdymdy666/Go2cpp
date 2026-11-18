@@ -392,10 +392,23 @@ class UserService {
     }
 
     /// @brief 服务端推流。
+    ///
+    /// `count < 0` 是 D14 专用分支：先验证 `SendSerialized(nullptr, size>0)` 被拒绝、
+    /// `nullptr && size==0` 仍可发，再推一条 seq=42 的合法消息（之后流仍可用）。
     Status Watch(const WatchRequest& request, rpc::ServerStream* stream) {
         m_calls.fetch_add(1, std::memory_order_relaxed);
         if (stream == nullptr) {
             return Status(StatusCode::kInternal, "null stream");
+        }
+        if (request.count < 0) {
+            m_null_send_rejected.store(stream->SendSerialized(nullptr, 8) ? 0 : 1);
+            ChatMessage special;
+            special.seq = 42;
+            special.text = "after-null";
+            if (!stream->Send(special)) {
+                return Status(StatusCode::kUnavailable, "send failed");
+            }
+            return Status::Ok();
         }
         for (std::int32_t index = 0; index < request.count; ++index) {
             if (stream->cancelled()) {
@@ -415,6 +428,11 @@ class UserService {
         }
         return Status::Ok();
     }
+
+    /// @brief D14 记录：1 = 正确拒绝 `nullptr && size>0`。
+    std::int64_t null_send_rejected() const { return m_null_send_rejected.load(); }
+    /// @brief D14 记录：1 = 空消息（`nullptr && size==0`）仍被接受。
+    std::int64_t zero_send_ok() const { return m_zero_send_ok.load(); }
 
     /// @brief 慢 handler（用于超时/取消测试）。
     Status Slow(const UserId& id) {
@@ -498,6 +516,8 @@ class UserService {
     std::atomic<std::int64_t> m_touches{0};
     std::atomic<std::int64_t> m_cancelled{0};
     std::atomic<std::int64_t> m_send_failures{0};
+    std::atomic<std::int64_t> m_null_send_rejected{0};  ///< D14：非法空指针是否被拒。
+    std::atomic<std::int64_t> m_zero_send_ok{0};        ///< D14：空消息是否仍可发。
     std::atomic<std::int64_t> m_next_id{0};
 };
 

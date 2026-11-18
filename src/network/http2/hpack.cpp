@@ -448,10 +448,8 @@ HpackStatus DecodeString(const std::uint8_t* in, std::size_t length,
             }
             return HpackStatus::kHuffmanInvalid;
         }
-        if (decoded.size() != str_len) {
-            // 解码后长度与声明的编码长度不同是正常现象（Huffman 是变长压缩），
-            // 这里只保留原编码长度用于 consumed 计算，不做长度相等断言。
-        }
+        // 解码后长度与声明的编码长度不同是正常现象（Huffman 是变长压缩），
+        // 这里只保留原编码长度用于 consumed 计算，不做长度相等断言。
         *out = std::move(decoded);
         *consumed = total + static_cast<std::size_t>(str_len);
         return HpackStatus::kOk;
@@ -489,6 +487,10 @@ HpackStatus Decoder::DecodeBlock(const std::uint8_t* in, std::size_t length,
     // 否则编码端可以在任意位置改变表的解释方式，两端索引必然错位。
     bool emitted_field = false;
     unsigned table_size_updates = 0;
+    // D10：RFC 7541 §4.2 要求一个区间内「最小值先发、最终值后发」。若第二条
+    // 更新小于第一条（先大后小），本端已按第一条放大过表并可能逐出条目，
+    // 后续索引会与对端错位，必须拒绝。
+    std::uint64_t previous_table_size = 0;
     while (offset < length) {
         const std::uint8_t byte = in[offset];
         // §6.3 动态表大小更新：001xxxxx
@@ -515,6 +517,15 @@ HpackStatus Decoder::DecodeBlock(const std::uint8_t* in, std::size_t length,
                 }
                 return HpackStatus::kInvalidTableSize;
             }
+            if (table_size_updates > 1 && new_size < previous_table_size) {
+                if (error != nullptr) {
+                    *error = "HPACK 表大小更新必须先最小值后最终值: " +
+                             std::to_string(new_size) + " < " +
+                             std::to_string(previous_table_size);
+                }
+                return HpackStatus::kInvalidTableSize;
+            }
+            previous_table_size = new_size;
             m_table.SetMaxSize(static_cast<std::size_t>(new_size));
             offset += consumed;
             continue;
