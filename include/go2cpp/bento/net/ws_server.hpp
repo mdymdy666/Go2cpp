@@ -140,8 +140,16 @@ struct WsServerConfig {
     /// 4 KiB 足够；0 表示沿用 base 默认 16 KiB。大消息仍按需分段读取，
     /// 该值只影响单次 recv 的粒度，不改变帧/消息语义。
     std::size_t websocket_prefetch_bytes{1024};
-    /// 帧/消息上限、帧层 IO 超时等，原样透传给 base WebSocket。
-    net::WebSocketConfig websocket{};
+    /// 帧/消息上限、帧层 IO 超时等，透传给 base WebSocket。bento 服务端是
+    /// 多连接常驻场景，默认比 base 更紧：单帧 1 MiB、单消息 8 MiB，避免
+    /// 一条 16 MiB 声明帧按长度预分配造成连接级内存放大（B-04）。
+    /// 需要更大消息的调用方可显式调高这两个字段（上限仍由 base 解析器强制）。
+    ::go2cpp::net::WebSocketConfig websocket = [] {
+        ::go2cpp::net::WebSocketConfig config{};
+        config.max_frame_payload = std::size_t{1} * 1024 * 1024;
+        config.max_message_payload = std::size_t{8} * 1024 * 1024;
+        return config;
+    }();
 };
 
 /// @brief 服务端统计快照（原子读取，不保证各项严格同一时刻）。
@@ -205,30 +213,30 @@ public:
     }
 
     /// @brief 发送文本消息；payload 为空也是合法的空文本消息。
-    net::WebSocketResult SendText(std::string_view payload);
+    ::go2cpp::net::WebSocketResult SendText(std::string_view payload);
 
     /// @brief 发送二进制消息。
-    net::WebSocketResult SendBinary(std::string_view payload);
+    ::go2cpp::net::WebSocketResult SendBinary(std::string_view payload);
 
     /// @brief 发送 Ping 控制帧；payload 不得超过 125 字节。
-    net::WebSocketResult Ping(std::string_view payload = {});
+    ::go2cpp::net::WebSocketResult Ping(std::string_view payload = {});
 
     /// @brief 发送 Pong 控制帧；payload 不得超过 125 字节。
-    net::WebSocketResult Pong(std::string_view payload = {});
+    ::go2cpp::net::WebSocketResult Pong(std::string_view payload = {});
 
     /// @brief 发送 Close 帧并标记连接关闭；重复调用幂等。
-    net::WebSocketResult Close(std::uint16_t code = 1000, std::string_view reason = {});
+    ::go2cpp::net::WebSocketResult Close(std::uint16_t code = 1000, std::string_view reason = {});
 
 private:
     friend class WsServer;
 
-    WsConnection(std::uint64_t id, net::WebSocket::Ptr websocket, http::Request request,
+    WsConnection(std::uint64_t id, ::go2cpp::net::WebSocket::Ptr websocket, http::Request request,
                  std::string peer);
 
-    net::WebSocketResult SendData(net::WebSocketOpcode opcode, std::string_view payload);
-    net::WebSocketResult SendControl(net::WebSocketOpcode opcode, std::string_view payload);
+    ::go2cpp::net::WebSocketResult SendData(::go2cpp::net::WebSocketOpcode opcode, std::string_view payload);
+    ::go2cpp::net::WebSocketResult SendControl(::go2cpp::net::WebSocketOpcode opcode, std::string_view payload);
     /// 传输层错误（Io/Timeout/Closed）后标记连接不可再用；协议错误不标记。
-    void MarkClosedOnTransportError(const net::WebSocketResult& result) noexcept;
+    void MarkClosedOnTransportError(const ::go2cpp::net::WebSocketResult& result) noexcept;
     void MarkClosed(std::uint16_t code) noexcept;
     /// 半关闭底层 socket，唤醒阻塞中的读写；供 Stop() 使用。
     void ShutdownTransport() noexcept;
@@ -236,7 +244,7 @@ private:
     /// 连接序号；构造时由 WsServer 分配，只读。
     std::uint64_t m_id{0};
     /// base 协议对象；握手成功后由本类独占持有（内含 socket）。
-    net::WebSocket::Ptr m_websocket;
+    ::go2cpp::net::WebSocket::Ptr m_websocket;
     /// 握手请求副本；构造时拷贝，之后只读。
     http::Request m_request;
     /// 对端地址文本；构造时解析，只读。
@@ -274,7 +282,7 @@ public:
     using ConnectionHandler = std::function<void(const WsConnection::Ptr&)>;
     /// 消息回调：只对 Text/Binary 调用，payload 已由 base 完成分片重组。
     using MessageHandler =
-        std::function<void(const WsConnection::Ptr&, const net::WebSocketMessage&)>;
+        std::function<void(const WsConnection::Ptr&, const ::go2cpp::net::WebSocketMessage&)>;
 
     WsServer();
     ~WsServer();
@@ -342,13 +350,13 @@ public:
 private:
     void AcceptLoop();
     void WorkerLoop();
-    void ServeConnection(const net::Socket::Ptr& connection);
+    void ServeConnection(const ::go2cpp::net::Socket::Ptr& connection);
     /// 读一个完整的 HTTP Upgrade 请求；成功后把 Parser 多读的首帧字节交给 pending。
     /// 握手缓冲只在本调用内存在（1 KiB），避免每条连接常驻 4 KiB。
-    bool ReadHandshake(const net::Socket::Ptr& connection, http::Request& request,
+    bool ReadHandshake(const ::go2cpp::net::Socket::Ptr& connection, http::Request& request,
                        std::string& pending);
     /// 对非法 Upgrade 请求回 400 并关闭（只写响应，不进入 WebSocket 状态）。
-    void RejectHandshake(const net::Socket::Ptr& connection) noexcept;
+    void RejectHandshake(const ::go2cpp::net::Socket::Ptr& connection) noexcept;
     ConnectionHandler FindConnectionHandler() const;
     MessageHandler FindMessageHandler() const;
     void CloseAllConnections() noexcept;
@@ -358,7 +366,7 @@ private:
     /// 配置快照；Listen() 写入，Start 后不再变更。
     WsServerConfig m_config;
     /// 监听 socket；Listen() 创建，Stop() 关闭并重置。
-    net::Socket::Ptr m_listener;
+    ::go2cpp::net::Socket::Ptr m_listener;
     /// 每连接一 Fiber 的调度器（IOManager）；Start() 创建，Stop() 关闭。
     std::shared_ptr<io::IOManager> m_manager;
     /// 实际监听地址字符串；Port()/LocalAddress() 读取。
@@ -397,13 +405,13 @@ private:
     std::mutex m_queue_mutex;
     std::condition_variable m_queue_cv;
     /// 待处理连接队列；受 m_queue_mutex 保护。
-    std::deque<net::Socket::Ptr> m_queue;
+    std::deque<::go2cpp::net::Socket::Ptr> m_queue;
     /// 队列关闭标记；受 m_queue_mutex 保护，Stop() 置位后 worker 退出。
     bool m_queue_closed{false};
 
     /// 活动连接表（fd 裸指针作为 key，值持有 shared_ptr）；受 m_active_mutex 保护。
     mutable std::mutex m_active_mutex;
-    std::unordered_map<net::Socket*, net::Socket::Ptr> m_active;
+    std::unordered_map<::go2cpp::net::Socket*, ::go2cpp::net::Socket::Ptr> m_active;
 #if defined(_WIN32)
     /// Windows：一连接一线程。必须是 joinable 并由 Stop() 统一 join——
     /// 旧的 detach 会在 WsServer 析构后仍访问 this（A4 P1-1，ASan heap-UAF）。

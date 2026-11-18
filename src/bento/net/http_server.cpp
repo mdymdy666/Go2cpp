@@ -670,6 +670,13 @@ void HttpServer::ServeConnection(const net::Socket::Ptr& connection) {
         if (m_stopping.load(std::memory_order_acquire)) {
             response.close = true;
         }
+        // 本连接请求配额用尽：最后一条响应必须在序列化前宣告关闭，否则
+        // 客户端仍按 keep-alive 复用连接，随后收到 FIN/RST（B-02）。
+        // Response::to_string() 只在 close == true 且响应头未自带
+        // Connection 时补 "Connection: close"。
+        if (served + 1 >= m_config.max_requests_per_connection) {
+            response.close = true;
+        }
         const bool head_request = request.method == http::Method::Head;
         const std::string wire = response.to_string(head_request);
         if (wire.empty()) {
