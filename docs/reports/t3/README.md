@@ -13,7 +13,7 @@
 | 3 | bufio | `module/bufio.md` | ⬜ 待做 | 缓冲 IO |
 | 4 | compress | `module/compress.md` | ⬜ 待做 | gzip/CRC |
 | 5 | concurrency | `module/concurrency.md` | ✅ 已完成 | channel/fiber/scheduler/sync/timer |
-| 6 | config | `module/config.md` | ⬜ 待做 | 配置 |
+| 6 | config | `module/config.md` | ✅ 已完成 | 配置 |
 | 7 | container | `module/container.md` | ⬜ 待做 | 容器 |
 | 8 | debug | `module/debug.md` | ✅ 已完成 | 调试（默认 OFF） |
 | 9 | distributed | `module/distributed.md` | ✅ 已完成 | 分布式 |
