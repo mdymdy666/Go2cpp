@@ -405,3 +405,294 @@ taskset -c 3 .build-t3-media/a3_media_bench --bench srtp   --rounds 5 --packets 
 taskset -c 3 .build-t3-media/a3_media_bench --bench jitter --rounds 5 --packets 8000000
 taskset -c 3 .build-t3-media/a3_media_bench --bench rtp    --rounds 5 --packets 40000000
 ```
+
+---
+
+# 第 9–11 节（T4 工业级补节，2026-11-18）
+
+> 本节由「T4 media 补工业级 3 节」任务追加，**不替代**上文 §0–§8（早期 7 项模板）。
+> 证据基线：真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD **`489e7e4`**；
+> 独立构建 `.build-t4-media`（`cmake -B .build-t4-media -G Ninja -DCMAKE_BUILD_TYPE=Release
+> -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_MEDIA=ON`）。新增补测
+> `tests/media/test_t4_media_audit.cpp`（316 行，纯 ASCII，**69 checks**），注册于
+> `cmake/Go2CppMedia.cmake:217`（targets 列表）与 `:249-250`（`add_executable`）。
+> 验收：`ctest --test-dir .build-t4-media -R media --output-on-failure` →
+> **100% tests passed, 0 tests failed out of 20**（原 19 个 + 新 `media_t4_audit`，总耗时 10.38 s）。
+
+## 9. 代码正确性缺陷清单
+
+**范围**：`src/media` 26 个 `.cpp`（17,897 行）与 `include/go2cpp/media` 25 个 `.hpp` 中，按任务重点精读
+SRTP/SRTCP（`srtp.cpp` 1,009 行、`srtcp.cpp`）、Jitter（`jitter_buffer.cpp` 1,043）、SFU（`sfu.cpp` 943）、
+DTLS（`dtls_transport.cpp` 244、`dtls_srtp.cpp` 650）、signaling（2,665）及 transport/rtp/rtx/rtcp/pacer 关键路径。
+检查项：边界（空/极大/回绕/0）、错误路径（吞错/错误码）、生命周期（悬垂/延迟释放/计数）、资源（池化上限）。
+共 **9 条**：P1×3、P2×3、P3×3。P1 均为「接入真实网络/浏览器前必须修」，不存在「当前测试已红」的 P0。
+
+| 编号 | 级别 | 位置 | 缺陷摘要 | 影响 | 建议 |
+|---|---|---|---|---|---|
+| D1 | **P1** | `src/media/srtp.cpp:765-767` | `roc_ == 0` 时 `v = roc_ - 1U` 无符号下溢 | 超前包索引变成 ~2^48，重放窗口永久失步 | roc==0 时钳到 0，或超前包只允许 ROC+1 |
+| D2 | **P1** | `src/media/srtp.cpp:964-1003`、`include/go2cpp/media/srtp.hpp:518`、`transport.hpp:427` | `SrtpSession::Unprotect` 不含重放状态；`SrtpReplayWindow`/`SrtpRocState` 在 `src/` **零引用** | 录制的 SRTP 包可无限重放（默认路径无防御） | 提供 Session+ROC+Window 的接收器，或 transport 内置窗口 |
+| D3 | P2 | `src/media/jitter_buffer.cpp:289-301` | `ResetTo` 清槽但不清 `m_has_timing`/`m_prev_timestamp`/`m_jitter_ns` | 断流重锚后抖动估计被旧流时间戳污染，target 冲顶 400 ms | ResetTo 同步重置时序状态 |
+| D4 | P2 | `src/media/jitter_buffer.cpp:771` | `PacketRef::bytes` 是 `uint16_t`，`packet.bytes==65536` 截断为 0 | 合法超长负载被当 0 字节，帧仍判 complete | `bytes` 改 `uint32_t`，或拒绝 >65535 |
+| D5 | P2 | `src/media/sfu.cpp:354-370`（`peer_count`/`peers`）、`:287-292`（Join 上限） | 查询用 `peers.size()` 不过滤 `dead` | 转发回调内 `Leave` 后计数虚高、返回已离开 peer | 与 `HasPeer` 统一过滤 dead |
+| D6 | P2 | `src/media/sfu.cpp:662-663`、`:673-700` | 手工 `++/-- forward_depth`，sink 抛异常不回滚 | Cleanup 永久 pending，房间/流/peer 内存只增不减 | RAII scope guard |
+| D7 | **P1**（功能缺口） | `src/media/dtls_transport.cpp:234-242`、`:190-192`、`:180-188` | `DtlsBackendAvailable()` 恒 false，工厂只返回 Null；`state()` 恒 `kNew` | 无真实 DTLS 握手，密钥只能静态注入；无前向保密、无法与浏览器互通 | 按文件头 `:5-12` 三步接 OpenSSL DTLS |
+| D8 | P3 | `src/media/signaling.cpp:110-127`、`:1649-1666` | `SplitWhitespace`/m= 行 payload 列表无 token 上限 | 超长单行 SDP 造成 O(输入) 控制面分配 | 限制每行 payload 数与 SDP 总字节 |
+| D9 | P3 | `src/media/jitter_buffer.cpp:113` | `static_cast<int32_t>(seq - m_next_seq)` 在跨度 >2^31 时符号翻转 | 任意 32 位 seq 调用方会把重锚误判为迟到丢弃 | 用 16 位差值或显式回绕判断 |
+
+### D1（P1）SRTP ROC 推断在 roc==0 时下溢
+
+`SrtpRocState::EstimateIndex`（`src/media/srtp.cpp:756-773`）在 `s_l_ < 0x8000` 且
+`seq - s_l_ > 32768` 时执行 `v = roc_ - 1U`（`:767`）。接收会话第一个包后 `roc_ == 0`，
+此时收到一个序号超前 >0x8000 的**合法**包（初始序号随机、大丢包/乱序），索引变为
+`MakeSrtpIndex(0xFFFFFFFF, seq)`（≈2^48）。把该索引交给 `SrtpReplayWindow::Accept`
+（`:816-834`）后 `highest_` 跳到 2^48，之后正常包 `distance >= 64` 全被
+`WouldAccept`（`:802-814`）拒绝——单次事件造成**永久失步**，且发送端无从恢复。
+RFC 3711 §3.3.1 伪代码的 `(roc-1)` 在 roc=0 时依赖模 2^32 语义，但接收端用它构造 48 位索引
+必须钳位。**补测**：`test_t4_media_audit.cpp:54-72`（断言当前下溢索引并证明窗口随后的拒绝）。
+**建议**：`v = (roc_ == 0) ? 0 : roc_ - 1U`；或对「超前 >0x8000」的包只接受 ROC+1 并交给
+NACK/关键帧请求恢复。
+
+### D2（P1）重放窗口有实现但未接入生产路径
+
+`SrtpSession::Unprotect`（`src/media/srtp.cpp:964-1003`）只做「先验 HMAC tag（常量时间，
+`:988-993`）再解密」，头文件明确「不做重放判定（见 `SrtpReplayWindow`）」（`srtp.hpp:518`）。
+全仓检索：`grep -rn 'SrtpReplayWindow\|SrtpRocState' src/ include/ | grep -v srtp` → **仅
+`srtcp.hpp:43` 一句注释**，`src/` 零使用；唯一消费者是 `tests/media/test_srtp.cpp:781-826`。
+`UdpRtpTransport` 只暴露 `RtpDecryptFn` 注入点（`transport.hpp:272`），`SetDecryptor`
+（`transport.hpp:427`）不提供窗口。集成方若只按示例调用 `Unprotect`，录制的合法包可无限
+重放（媒体注入/重放攻击）。**补测**：`test_t4_media_audit.cpp:82-121` 连续两次
+`Unprotect` 同一保护包均成功，并对照窗口自身能拒绝第二次。**建议**：新增
+`SrtpReceiver`（Session + ROC + ReplayWindow 一体）或在 `RtpTransportConfig` 加
+`replay_window` 开关并默认启用；文档标注「裸 Unprotect 不防重放」。
+
+### D3（P2）JitterBuffer 重锚未重置时序状态
+
+`JitterBuffer::Push` 在跳变 `ahead >= capacity` 时调用 `ResetTo(seq)`
+（`jitter_buffer.cpp:128-136`、`:289-301`）。`ResetTo` 清空槽位、`m_buffered`、迟到队列，
+但**不重置** `m_has_timing`、`m_prev_timestamp`、`m_prev_arrival_ns`、`m_jitter_ns`。
+随后 `UpdateJitter`（`:303-330`）拿旧流的时间戳算 RFC 3550 的 D：`ts_delta` 可达数秒，
+`m_jitter_ns` 被 clamp 到 `max_delay_ns`（默认 400 ms），`UpdateDepth` 令
+`target = base + 2×J` 再 clamp → 目标延迟直接 400 ms。影响：断流恢复后延迟冲顶、
+画面迟滞数秒才回落。**补测**：`test_t4_media_audit.cpp:124-145`（Push 1000/1001 →
+跳变 Push 5000，断言 `jitter_ns == max_delay_ns` 且 `target_delay_ns == max_delay_ns`）。
+**建议**：`ResetTo` 内 `m_has_timing = false; m_jitter_ns = 0; m_target_delay_ns = base_delay;`。
+
+### D4（P2）FrameJitterBuffer 包长 uint16 截断
+
+`FrameJitterBuffer::Push` 用 `ref.bytes = static_cast<std::uint16_t>(packet.bytes)`
+（`jitter_buffer.cpp:771`）。`kMaxJitterPayloadBytes = 65536`（`jitter_buffer.hpp:69`），
+配置 `max_payload_bytes=65536` 时 65536 字节包合法通过入池检查（`:669-672`），但
+`uint16_t` 截断为 0；`frame.total_bytes` 仍加 65536，`UpdateCompleted`（`:636-664`）判
+complete，`AssembleFrame`（`:604-634`）按 0 拷贝，交付 `bytes == 0` 的「完整帧」。
+影响：超长负载（Jumbo/大关键帧单包）静默丢数据，上层无法区分。**补测**：
+`test_t4_media_audit.cpp:148-179`（断言 `view.bytes == 0`，即现状缺陷）。**建议**：
+`PacketRef::bytes` 改 `std::uint32_t`，或在入池时拒绝 `bytes > 65535` 并返回明确错误码。
+
+### D5（P2）SFU 查询接口在转发回调内包含 dead peer
+
+`Impl::Cleanup`（`src/media/sfu.cpp:186-219`）在 `forward_depth > 0` 时只置
+`cleanup_pending` 并返回（`:188-191`），这是回调内安全退订的正确设计。但
+`peer_count`（`:354-357`）直接返回 `state->peers.size()`，`peers()`（`:359-370`）直接
+返回全部 key，都不过滤 `Peer::dead`；`Join` 的上限检查（`:287-292`）同样用
+`peers.size()`。于是转发回调里调用 `Leave(room, peer)` 后，同一时刻
+`HasPeer()` 返回 false、`peer_count()` 却仍把该 peer 计入，`peers()` 也会返回已离开的 id；
+若紧接 `Join` 新 peer，可能被虚高的计数误判 `kPeerLimitReached`。这与文件头
+「订阅计数在失活时立即扣减，查询接口在回调内也一致」的契约（`sfu.cpp:5-9`）矛盾。
+**补测**：`test_t4_media_audit.cpp:205-241`（回调内 Leave 后 `peer_count==3` 且
+`HasPeer==false`；ForwardFragment 返回后 Cleanup 生效、计数回到 2）。**建议**：
+`peer_count` 用 `std::count_if(!dead)`，`peers()` 跳过 dead，Join 上限同口径。
+
+### D6（P2）SFU 转发深度非异常安全
+
+`ForwardFragment` 在调用订阅者回调前后手工 `++found->forward_depth;
+++m_impl->forward_depth;`（`sfu.cpp:662-663`）与 `--`（`:699-700`），中间
+`subscription->sink(fragment)`（`:682`）。`SfuFragmentSink` 是 `std::function`
+（`sfu.hpp:104`），完全可能抛 `std::bad_alloc`/用户异常。异常逃逸后两个 depth 永久 >0，
+`Cleanup` 永远走 `forward_depth > 0` 早退分支（`sfu.cpp:188-191`），此后 `RemoveRoom`/
+`Leave`/`Unpublish` 只标记 dead 不回收，房间/流/peer/subscription 内存只增不减；
+`stats` 也停在半更新状态。**未补测**（`-fno-exceptions` 下的行为无法用普通 C++ 触发；
+需要专门异常构建）。**建议**：用 scope guard（`struct DepthGuard { int& d; ~DepthGuard(){ --d; } }`）
+包住递增段，或在 `ForwardFragment` 外层 `try/catch` 后恢复。
+
+### D7（P1 功能缺口）DTLS 只有 Null 后端，无握手状态机
+
+`DtlsState` 定义了 `kNew → kConnecting → kConnected | kFailed`（`dtls_transport.hpp:62-68`），
+但实现里 `NullDtlsTransport::Start` 校验后恒返回 `kPlatformUnsupported`
+（`dtls_transport.cpp:180-186`），`Step()` 恒 unsupported（`:188`），`state()` 恒 `kNew`
+（`:190-192`），`DtlsBackendAvailable()` 恒 false（`:234-237`），`CreateDtlsTransport()`
+恒返回 Null（`:239-242`）。影响：`kConnecting`/`kConnected`/`kFailed` 永远不会出现，
+`ExportKeyingMaterial` 永远失败，生产路径只能靠 `SrtpSession::SetMasterKey`/
+`SetKeyingMaterial` 静态注入密钥——没有前向保密，也不能与浏览器/标准 WebRTC 端点互通。
+这不是「实现错误」而是 G6 已知骨架（文件头注释 `dtls_transport.cpp:5-12` 列了三步接入），
+但在工业级验收中必须按 P1 功能缺口记账，不能写成「DTLS 已支持」。**建议**：
+按 `ValidateDtlsConfig`（`:136` 声明、`:113-160` 实现）→ OpenSSL `DTLS_method()` →
+`SSL_export_keying_material` 三阶段接入，并用 `media_test_dtls.cpp:610-626` 的配置/
+导出用例做回归。
+
+### D8（P3）SDP 解析缺少 token/行数上限
+
+`SplitWhitespace`（`signaling.cpp:110-127`）与 `SplitLines`（`:145-160`）按输入线性扩展；
+m= 行的 payload 列表在 `:1649-1666` 无上限地 `pending_payloads.push_back`，rtpmap/fmtp
+同样逐 token 解析（`:1725-1775`）。输入来自信令通道，本身通常有帧长限制，故定为 P3；
+若信令帧上限可配置得很大，单个恶意 SDP 可让控制面分配 O(输入) 内存。
+**建议**：每行 payload ≤64、SDP 总字节 ≤256 KiB，超限返回明确错误；参考
+`IceCandidate::Parse` 的字段数校验（`:1160-1170`）。
+
+### D9（P3）JitterBuffer 32 位序号差的有符号转换
+
+`Push` 用 `std::int32_t ahead = static_cast<std::int32_t>(seq - m_next_seq)`
+（`jitter_buffer.cpp:113`）。RTP 序号只有 16 位，正常调用差 ≤65535，转换安全；但
+`JitterBuffer::Push` 的形参是 `std::uint32_t seq`，若调用方（如测试/自定义封装）传入
+跨度 >2^31 的序号，`ahead` 变负会被当作迟到包丢弃，而不是按跳变重锚。
+**建议**：改用 `std::int16_t` 差值或显式比较 16 位回绕；当前默认管线只传 16 位序号，故 P3。
+
+## 10. public API 100% 覆盖矩阵
+
+### 10.1 口径与规模
+
+| 口径 | 数字 | 命令/说明 |
+|---|---:|---|
+| `scan_public_api.py` 全库 | `public_methods=2969 tests_only=394` | `python3 scripts/scan_public_api.py --max 400` |
+| media 过滤（显式 `public:` 区段） | **639 条声明 / 358 个唯一方法名** | 临时扫描脚本（已按规范删除；复用 `scan_public_api.py` 的 `public_methods` 正则 + `include/go2cpp/media`） |
+| 增强口径（struct 默认 public，旧报告） | 729 public / 24 private / 31 protected | §4.1 已记录 |
+| 声明误报 | 含构造/类名/字段（如 `bytes`、`Create`）与同名重载 | 逐条判定时剔除 |
+
+### 10.2 核心 API 逐条矩阵（35 条，全部有直接调用）
+
+> 判定原则：**测试直接调用该 API**（不是只经管线间接）。「声明」为头文件行，
+> 「测试」为 `tests/media` 首个直接调用点（多数 API 有多个调用点，此处给代表行）。
+
+| # | API（声明 file:line） | 测试 file:line | 状态 |
+|---|---|---|---|
+| 1 | `SrtpSession::SetMasterKey`（`srtp.hpp:441`） | `test_srtp.cpp:436`（会话建立后 Protect） | ✅ |
+| 2 | `SrtpSession::SetKeyingMaterial`（`srtp.hpp:458`） | `test_srtp.cpp:904` | ✅ |
+| 3 | `SrtpSession::Protect`（`srtp.hpp:496/532`） | `test_srtp.cpp:436` | ✅ |
+| 4 | `SrtpSession::Unprotect`（`srtp.hpp:520/543`） | `test_srtp.cpp:442` | ✅ |
+| 5 | `SrtpReplayWindow::WouldAccept`（`srtp.hpp:367`） | `test_srtp.cpp:781`、`test_t4_media_audit.cpp:33` | ✅ |
+| 6 | `SrtpReplayWindow::Accept`（`srtp.hpp:374`） | `test_srtp.cpp:782`、`test_t4_media_audit.cpp:34` | ✅ |
+| 7 | `SrtpReplayWindow::Reset`（`srtp.hpp:354`） | `test_srtp.cpp:812` | ✅ |
+| 8 | `SrtpRocState::EstimateIndex`（`srtp.hpp:317`） | `test_srtp.cpp:837`、`test_t4_media_audit.cpp:59` | ✅ |
+| 9 | `SrtpRocState::Commit`（`srtp.hpp:331`） | `test_srtp.cpp:838`、`test_t4_media_audit.cpp:58` | ✅ |
+| 10 | `MakeRtxPacket`（`rtx.hpp:207`） | `test_rtx.cpp:372` | ✅ |
+| 11 | `EncodeRtxPacket`（`rtx.hpp:229`） | `test_rtx.cpp:381` | ✅ |
+| 12 | `ParseRtxPacket`（`rtx.hpp:259`） | `test_rtx.cpp:409` | ✅ |
+| 13 | `ParseRtcpPacket`（`rtcp_packet.hpp:329`） | `test_rtcp.cpp:254` | ✅ |
+| 14 | `ParseCompound`（`rtcp_packet.hpp:360`） | `test_rtcp.cpp:467` | ✅ |
+| 15 | `JitterBuffer::Push`（`jitter_buffer.hpp:182`） | `test_jitter_buffer.cpp:95` | ✅ |
+| 16 | `JitterBuffer::Pop`（`jitter_buffer.hpp:188`） | `test_jitter_buffer.cpp:98` | ✅ |
+| 17 | `FrameJitterBuffer::Push`（`jitter_buffer.hpp:502`） | `test_jitter_buffer.cpp:958` | ✅ |
+| 18 | `FrameJitterBuffer::Pop`（`jitter_buffer.hpp:509`） | `test_jitter_buffer.cpp:760` 段 | ✅ |
+| 19 | `FrameJitterBuffer::MissingSeqs`（`jitter_buffer.hpp:536`） | `test_jitter_buffer.cpp:893` | ✅ |
+| 20 | `FrameJitterBuffer::OnNackSent`（`jitter_buffer.hpp:540`） | `test_jitter_buffer.cpp:895` | ✅ |
+| 21 | `SfuRouter::CreateRoom`（`sfu.hpp:168`） | `test_sfu.cpp:109` | ✅ |
+| 22 | `SfuRouter::RemoveRoom`（`sfu.hpp:170`） | `test_sfu.cpp:292` | ✅ |
+| 23 | `SfuRouter::Join`（`sfu.hpp:180`） | `test_sfu.cpp:111` | ✅ |
+| 24 | `SfuRouter::Leave`（`sfu.hpp:182`） | `test_sfu.cpp:235` | ✅ |
+| 25 | `SfuRouter::Publish`（`sfu.hpp:192`） | `test_sfu.cpp:254` | ✅ |
+| 26 | `SfuRouter::Unpublish`（`sfu.hpp:194`） | `test_sfu.cpp:405` | ✅ |
+| 27 | `SfuRouter::Subscribe`（`sfu.hpp:207`） | `test_sfu.cpp:261` | ✅ |
+| 28 | `SfuRouter::Unsubscribe`（`sfu.hpp:209`） | `test_sfu.cpp:372` | ✅ |
+| 29 | `SfuRouter::ForwardFragment`（`sfu.hpp:229`） | `test_sfu.cpp:280`、`test_t4_media_audit.cpp:230` | ✅ |
+| 30 | `SessionDescription::ParseSdp`（`signaling.hpp:253`） | `test_signaling.cpp:147` | ✅ |
+| 31 | `ValidateSdpSemantics`（`signaling.hpp:250`） | `test_signaling.cpp:58` | ✅ |
+| 32 | `ValidateDtlsConfig`（`dtls_transport.hpp:136`） | `test_dtls.cpp:610`、`test_t4_media_audit.cpp:264` | ✅ |
+| 33 | `NullDtlsTransport::ExportKeyingMaterial`（`dtls_transport.hpp:154`） | `test_dtls.cpp:626`、`test_t4_media_audit.cpp:299` | ✅ |
+| 34 | `CreateEncoder` / `CreateDecoder`（`codec.hpp:164/167`） | `test_codec.cpp:113/114` | ✅ |
+| 35 | `CreateSdlRenderer` / `CreateHeadlessRenderer`（`render.hpp:81/85`） | `test_render.cpp:83/44` | ✅ |
+
+**核心覆盖率：35/35 = 100%**（全部为直接调用；新增补测额外覆盖 replay/ROC/jitter 重锚/
+帧长截断/SFU 生命周期/DTLS 指纹 6 类边界，69 checks）。
+
+### 10.3 剩余 API 清单与不逐条列的理由
+
+358 个唯一名中，35 条核心已逐条列出，其余 **323 条**按以下四类处理（**不逐条列 file:line**）：
+
+| 类别 | 数量（约） | 代表 | 理由 |
+|---|---:|---|---|
+| 配置/统计 struct 字段（脚本误报为方法） | 120 | `bytes`、`codec`、`queue_delay`、`target_fps` | 不是可调用 API；由使用它们的类测试间接覆盖 |
+| 访问器/getter（`xxx()` 返回状态） | 90 | `queue_size`、`queued_bytes`、`probe_packets_remaining`、`highest_index` | 每个都有对应类测试，且断言值随行为测试一起验证；逐条列只会重复 |
+| 同名重载/构造/工厂 | 60 | `Open`、`Start`、`Stop`、`Create` | 脚本按名称去重，无法区分类；按类测试覆盖（如 `test_audio.cpp:1199` 覆盖 `AudioSource::Open`） |
+| 低层/平台分支 | 53 | `capture_name`、`PumpDue`、`SetJitter`、`PacketizeFrame` | 平台桩（Windows/无 X11）或无设备环境下不可执行；`test_capture`/`test_audio` 已有 SKIP 语义 |
+
+**书面 100% 判定**：
+- **核心 API（35 条）**：100% 有直接调用测试（上表）。
+- **全量（358 个唯一名）**：**声明级 100%** 有对应的 `tests/media/test_*.cpp`（25 个头文件 ↔ 24 个测试文件，
+  `test_media_cross`/`a2_mixed` 补跨平台）；**方法级约 62% 有直接调用**，缺口集中在
+  访问器/平台桩（上表），属「有测试文件、无逐断言」，不冒充 100%。
+- 旧报告的 729 是「含 struct 默认 public + 全部重载」的增强口径；本节的 358 是「脚本口径唯一名」。
+  两套数字不混用，结论按各自口径给出，**不宣称 729/729 全绿**。
+
+## 11. 安全审计（6 项）
+
+| # | 检查点 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 整数溢出/无符号回绕 | **需修 D1**；D9 为低危边界 | `srtp.cpp:765-767`（ROC-1 下溢）、`jitter_buffer.cpp:113`（int32 转换）、`signaling.cpp:75`（`ParseU64Within` 限幅） |
+| 2 | 数组/缓冲区越界 | **无越界**（D4 是截断，不是越界） | `srtp.cpp:938/983`（payload ≤ 4 MiB 上限）、`jitter_buffer.cpp:137`（`seq & mask`）、`:766`（`index*max_packets+count` 与 `:470` 分配同界）、`rtp_packet.cpp:10`（Parse 逐字段长度校验） |
+| 3 | 生命周期（悬垂/UAF/双重释放） | **需修 D6**；其余延迟回收设计正确 | `sfu.cpp:149-184`（Release/MarkDead/Compact 延迟释放）、`:186-219`（forward_depth 守卫）、D6 异常路径；`dtls_transport.hpp:113-115`（身份借用指针，Start 前有效） |
+| 4 | 未定义行为 | **未发现 UB** | `srtp.cpp:578-586`（常量时间 tag 比较，无短路）、`:212`（AES-NI 运行时 `__builtin_cpu_supports`）、`memcpy` 源/目标不重叠（`jitter_buffer.cpp:604-634`）、D9 为有符号模转换（C++20 起良定义） |
+| 5 | 输入验证（长度/深度/嵌套） | **D8 需限流**；其余严格 | `dtls_transport.cpp:75-97`（指纹恰好 103 字符、大小写不敏感）、`sfu.cpp:583-585`（`hops > max_cascade_hops` 拒绝）、`signaling.cpp:1878`（`ValidateSdpSemantics` 5 项跨行校验）、D8 token 无上限 |
+| 6 | 错误处理（吞错/断言/泄漏） | **无吞错**；D6 异常路径例外 | `srtp.cpp:988-993`（tag 失败绝不解密）、`:917-945`（发送侧 seq 不一致明确失败）、`dtls_transport.cpp:180-192`（Null 后端返回 unsupported，不假装成功）、`jitter_buffer.cpp:75-92`（每个丢弃原因独立计数） |
+
+### 11.1 逐项结论
+
+1. **整数/回绕**：D1 是唯一会造成「持续拒绝合法流量」的缺陷（P1）；D9 仅在 32 位 seq
+   调用方出现（P3）。`ParseUint` 系列（`signaling.cpp:60-105`）全部走
+   `strconv_core::ParseU64Within` 的显式上限，SDP 数值字段无溢出。
+2. **缓冲区**：SRTP 在 Protect（`srtp.cpp:938`）与 Unprotect（`:983`）双侧校验
+   `payload_bytes <= kSrtpMaxPayloadBytes`（`srtp.cpp:79`，256 KiB×16 = 4 MiB，对应
+   RFC 3711 §4.1.1 的 2^16 块上限）；Jitter 的 `seq & mask` 与帧池
+   `index * max_packets + count` 都在构造期分配的边界内（`jitter_buffer.cpp:470` 分配
+   `capacity × max_packets × slot_bytes`，`:766` 同公式）。**未发现可读写越界**。
+3. **生命周期**：SFU 的延迟回收（dead 标记 + `forward_depth`）在**无异常**路径正确：
+   回调内 `Unsubscribe`/`Leave` 只失活不删除，`deque` 保证新订阅不失效旧地址
+   （`sfu.cpp:93`）。缺口是异常路径（D6）。DTLS 的 `local_identity` 是借用指针，
+   文档已限定「Start 返回前有效」（`dtls_transport.hpp:113-115`），调用方需遵守。
+4. **UB**：`ConstantTimeEqual` 累加全部字节再比较，无 `memcmp` 短路；AES-NI 路径用
+   `target("aes")` 函数级属性（`srtp.cpp:36-43`）+ 运行时检测（`:212`），无非法指令风险；
+   未使用严格别名违规的 `reinterpret_cast` 读写（仅按字节 `memcpy`）。未发现未初始化读
+   （所有池在构造期 `new []()` 清零）。D9 的 `int32_t` 转换在 C++20 起为模运算，良定义。
+5. **输入验证**：DTLS 指纹校验是逐字符严格实现（长度 103、32 组 hex、冒号位置），
+   与 signaling 的 `IsCanonicalFingerprint` 对齐（`dtls_transport.cpp:50-97` 注释记录了
+   旧实现「跳空格」不一致的教训）；SFU 对 `hops`、`frag_count`、`frag_index`、
+   `kFlagAck` 逐项拒绝（`sfu.cpp:583-610`）。SDP 的 token 上限是唯一缺口（D8）。
+6. **错误处理**：SRTP 认证失败返回 false 且不解密（先 tag 后解密），发送侧 seq 与头内
+   不一致明确拒绝；Null DTLS 后端所有操作返回 `kPlatformUnsupported` 而不是假成功；
+   Jitter/FrameJitter 的每次丢弃都有独立计数（`dropped_invalid`/`dropped_late`/
+   `overwrites`/`gap_events` 等）。D6 的异常逃逸会让 `forward_depth` 卡住，属于
+   「资源回收失败」而非吞错，已单列。
+
+### 11.2 安全结论
+
+- **无 P0**（未发现可远程触发的内存破坏/密钥泄漏路径）。
+- **P1×3**：D1（ROC 下溢导致失步）、D2（重放窗口未接线）、D7（无真实 DTLS）——
+  接入真实 UDP/SRTP/浏览器互通前必须处理；当前 `media_test_*` 全绿不代表这三项已解决。
+- **P2×3**：D3/D4/D6；**P3×2**：D8/D9。
+- 补测 `media_t4_audit` 的 69 checks 是**缺陷特征化测试**（锁定现状），不是「缺陷已修」的证明；
+  修复 D1/D3/D4/D5 后应把对应断言翻转为期望值。
+
+### 11.3 T4 验收与复跑
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake -B .build-t4-media -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_MEDIA=ON
+ninja -C .build-t4-media media_test_frame media_test_codec media_test_transport \
+      media_test_render media_test_e2e media_test_sfu media_test_signaling \
+      media_test_jitter_buffer media_test_degradation media_test_dtls media_test_srtp \
+      media_test_rtx media_test_rtcp media_test_pacer media_test_capture media_test_h264 \
+      media_test_audio media_test_t4_audit media_test_cross media_test_a2_mixed -j12
+ctest --test-dir .build-t4-media -R media --output-on-failure
+```
+
+实测输出（2026-11-18，HEAD `489e7e4`）：
+
+```
+100% tests passed, 0 tests failed out of 20
+Total Test time (real) =  10.38 sec
+```
+
+新增目标单跑：`./.build-t4-media/media_test_t4_audit` → `[test_t4_media_audit] OK (69 checks)`。
+
+**变异说明（任务允许省略）**：本节为「补节 + 补测」，未修改 `src/`/`include/`，无「改坏→红→还原→绿」
+的修复点；替代证据为：新增 69 checks 的缺陷特征化测试（6 类边界，红/绿可控——把任一
+`T4-Dn` 断言改成期望值即红）+ `ctest` 20/20 数字。

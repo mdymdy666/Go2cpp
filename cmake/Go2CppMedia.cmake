@@ -213,7 +213,8 @@ if (GO2CPP_WITH_MEDIA)
             media_test_srtp
             media_test_rtx
             media_test_rtcp
-            media_test_pacer)
+            media_test_pacer
+            media_test_t4_audit)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
@@ -244,6 +245,9 @@ if (GO2CPP_WITH_MEDIA)
         # 丢包兜底、Pacer 5ms 预算/欠债/空队列不空转。
         add_executable(media_test_pacer
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_pacer.cpp)
+        # T4 audit: defect characterization + safety invariants (SRTP replay/ROC, jitter reanchor/truncation, SFU lifecycle, DTLS).
+        add_executable(media_test_t4_audit
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_t4_media_audit.cpp)
 
         if (WIN32)
             message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
