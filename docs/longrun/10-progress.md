@@ -2616,3 +2616,19 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   read_pos 可越过 write_pos）；未做 AsyncIoBinding 6 项（需 IOManager/Fiber 装置）。
 - 累计 **20/31 模块**。
 - 进行中：net（ac20ec54）、rd_net（b141bf41）。
+
+**第 44-45 轮（rd_net + net 完成，22/31）**：
+- rd_net（fd2cd26 + 索引 1e387ee）：报告 168 行 8 节；**API 56/56 = 100%**（补测 9 项：
+  valid×2/peer_endpoint/timer_count/AttachStream/Detach(Stream&)/StreamProtocol OnData/OnClosed/
+  LocalEndpoint/params，新增 tests/rd_net/test_api_coverage.cpp 298 行，**checks=56 failures=0** 直编复验）；
+  安全无 P0、**2×P1**（AttachProtocol 顺序契约静默失效 `protocol.hpp:263` vs `event_loop.cpp:152`；
+  回调内 Attach 导致 Slot& 悬垂 UAF `event_loop.cpp:550/581`）、3×P2、4×P3。
+- net（79c729b + 索引 43ec5fd）：报告 222 行 9 节；**API 43/43 = 100%**（45 声明，2 N/A）；
+  补测 tests/net/test_net_api_gaps.cpp（276 行，5 个缺失 API）——**父 agent 复验：补链接
+  p2p/reorder_histogram/fec_controller 后 checks=110 failures=0**（子任务原命令漏 3 库，已补正）；
+  基线 107,187/100/117 checks 全绿；性能 5 轮绑核中位 **3.46/5.74/73.5 ns（CV 0.95%/1.9%/6.5%）**；
+  安全无 P0/P1、4×P2、3×P3。
+- 累计 **22/31 模块**。
+
+**第 46 轮（模块 tools + bufio 启动）**：
+- 并行 2 子 agent：tools（685b52b3）、bufio（b3a2cdb0），工业级 8 节模板，限时 35 分钟。

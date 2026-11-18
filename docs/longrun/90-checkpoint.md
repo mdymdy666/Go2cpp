@@ -703,3 +703,8 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - 20/31：+ platform（6b95b2c，API 49/49）、os（9e36558，API 86.9% 345/397）；
 - 问题台账 ISSUES-LEDGER（6 P0/5 P1/11 P2 + 10 性能问题）与 TODO-INDUSTRIAL（16 模块补 3 节 + 5 跨模块缺口）已落盘。
 - 进行中：net（ac20ec54）、rd_net（b141bf41）。
+
+### 18.12 模块进度（2026-11-18 15:40）
+
+- 22/31：+ rd_net（fd2cd26，API 56/56，2 P1）、net（79c729b，API 43/43，110 checks 复验）；
+- 进行中：tools（685b52b3）、bufio（b3a2cdb0）。
