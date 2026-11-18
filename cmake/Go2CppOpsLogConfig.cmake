@@ -41,6 +41,18 @@ target_compile_options(go2cpp_log_rotate_test PRIVATE
 add_test(NAME go2cpp_log_rotate_test COMMAND go2cpp_log_rotate_test)
 set_tests_properties(go2cpp_log_rotate_test PROPERTIES TIMEOUT 600)
 
+# ---- public API coverage: call every public entry of log/rotate/redact ----
+# Standalone main + standalone target, so the matrix rows can be rerun alone;
+# no runtime dependency, only log + gzip + SHA-256 (redact key_id).
+add_executable(go2cpp_log_api_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/logging/test_logging_api.cpp)
+target_link_libraries(go2cpp_log_api_test PRIVATE
+    go2cpp_log go2cpp_compress go2cpp_hash)
+target_compile_options(go2cpp_log_api_test PRIVATE
+    ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+add_test(NAME go2cpp_log_api_test COMMAND go2cpp_log_api_test)
+set_tests_properties(go2cpp_log_api_test PROPERTIES TIMEOUT 120)
+
 # ---- 配置热更新：1e4 次变更 / 无锁读 / 原子替换 / 轮询回退 ----
 # header-only：不链接 runtime，避免把测试与调度器初始化绑定。
 add_executable(go2cpp_config_watch_test

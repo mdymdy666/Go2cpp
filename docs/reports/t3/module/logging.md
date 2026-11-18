@@ -448,3 +448,246 @@ python3 scripts/scan_public_api.py --max 400
 | 临时 API 统计脚本 | 工作区 `.dsh_tmp/t3_scan_logging.py`（任务结束即删） |
 | 模块文档 | `docs/modules/logging.md`、`docs/modules/ops-log-config.md` |
 | 示例 | `examples/logging/{logging_demo.cpp,README.md,build_and_run.sh}` |
+
+---
+
+> **以下 3 节为「大任务 4」追加**（2026-11-18）。审查树 `/UserData/CodexWorkSpace/Go2cpp`，
+> 分支 `feat/isolated`；本轮开始时 HEAD `cca9cea`，验证时 HEAD `112f523`
+> （`112f523` 只改 `docs/agents` 协作契约，`git diff --stat cca9cea..112f523 -- src/logging
+> include/go2cpp/logging` 零命中）。`src/logging` 与 `include/go2cpp/logging` **只读**，
+> 本轮**未修任何实现**（缺陷只记录）；只新增 `tests/logging/test_logging_api.cpp` 与
+> `cmake/Go2CppOpsLogConfig.cmake` 的 12 行目标注册。**未 commit**。
+> 构建：`.build-t3-logging`（Release，`GO2CPP_BUILD_TESTS=ON`）。
+
+## 8. 代码正确性缺陷清单
+
+审查范围：`src/logging/log.cpp`（1471 行）+ 三个头（2473 行）。重点四类：**Sink 生命周期/线程安全**、
+**轮转边界（rename 竞态）**、**缓冲刷盘**、**格式化截断**。`src` 只读，下列缺陷**全部未修**，
+按 P 级给修法建议；每条都有 file:line 与触发条件。
+
+| # | P | 位置 | 缺陷 | 影响 | 建议修法 |
+|---|---|---|---|---|---|
+| D-01 | **P1** | `rotate.hpp:631-641`（`NextArchivePathLocked`）、`rotate.hpp:670`（`std::rename`） | **跨进程轮转 rename 覆盖竞态**：归档名 = 时间戳 + 每进程从 0 起的 `m_archive_seq`，`exists()` 检查与 `rename()` 之间是 TOCTOU；POSIX `rename(2)` 对已存在目标**原子覆盖** | 两个进程/实例写同一日志路径时，同一秒内双方都能通过 `exists()` 检查，第二个 `rename` 静默覆盖第一个归档：**整份归档日志丢失且 `rotations()` 仍 +1**，运维看不到任何错误 | 用 `renameat2(RENAME_NOREPLACE)`（Linux）/ `MoveFileEx` 不带 `MOVEFILE_REPLACE_EXISTING`（Windows）；或先 `link()` 占名再 `unlink` 原文件；归档名加 pid/随机后缀并保留重试 |
+| D-02 | **P1** | `log.cpp:1174-1193`（`Get` 每个 logger 建独立 `FileSink`）、`log.cpp:1219-1228`（`Configure`）、`log.cpp:741-747`（每实例独立 `ofstream` 缓冲 + 实例私有锁） | **同一路径被多个 `FileSink` 实例并发追加**：每个 logger 一个 `FileSink`，各自 8 KiB 流缓冲、各自 `m_mutex`；锁不跨实例 | `Warn+` 立即 flush 时单条一般不撕裂，但 `Info` 级批量缓冲在两条 logger 同时 flush 时，**行与行可交错、同一行可被拆成两段**（缓冲边界落在行中间）——日志解析器读到半条记录 | 共享一个 `FileSink`（按路径注册表）；或改为 `FILE*` + `O_APPEND` 整行 `fwrite`（单次 `write` ≤ PIPE_BUF 不交错）+ 进程级锁；至少给 `FileSink` 加进程级路径锁 |
+| D-03 | **P1** | `log.cpp:856-874`（`RotatingFileSink::Write` 轮转成功分支） | **轮转后重开失败 → 永久静默丢日志**：`remove(m_path)` 后新建 `ofstream`，`is_open()` 失败只把 `m_file_stream` 置空、`m_bytes=0`；后续 `Write` 只在 `m_bytes+len > max_bytes` 时才再进轮转分支，常规长度记录**永远不会重试 open** | 一次 `ENOSPC`/`EMFILE`/权限抖动（`remove` 后、`open` 前）就让该 Sink **此后所有日志静默消失**，无错误计数、无 `last_error` | `Write` 入口若 `m_file_stream==nullptr` 先限频重开（如每秒一次）；加 `write_errors` 原子计数；重开失败保留 `m_bytes` 不归零 |
+| D-04 | **P1** | `log.cpp:1047-1049`（`PublishLoggerWorkers`）、`log.hpp:877`（`m_worker_versions` 只增）、`log.cpp:1228`（`Configure` 每次重建默认 worker） | **热更新泄漏文件描述符**：为保证无锁读者指针不悬空，旧 worker 列表全部保留到 Logger 析构；而 `Configure` 每次给每个 logger 新建 `FileSink`（重新 `open`） | 配置热加载 N 次 × M 个 logger ⇒ **M×N 个 fd 与旧 Sink 常驻**；`config` watch 高频触发时可把进程 fd 耗尽（默认 1024），后续 `FileSink::Reopen` 失败即 D-03 | 路径/参数未变时复用 `FileSink`，只换 formatter/level；或引入 epoch/RCU 回收（读者计数归零后释放旧版本）；至少给版本数设上限并告警 |
+| D-05 | **P2** | `rotate.hpp:630-636`（`%05llu` 只是**最小**宽度）、`rotate.hpp:973-985`（按文件名 `std::sort` 后删最旧） | **归档序号溢出 5 位后字典序失真**：轮转 10 万次后序号变为 6 位（`100000`），字符串比较时 `"...-100000" < "...-99999"`，排序把**最新**归档当成最旧 | 长跑 + 小 `max_bytes`（高频轮转）场景，保留策略**删掉最新归档、留下最旧**；`pruned_files` 正常递增，无异常信号 | 序号用固定 10 位零填充（`%010llu`），或解析文件名中的时间戳+序号做数值排序；轮转次数上限写进文档 |
+| D-06 | **P2** | `redact.hpp:121-139`（默认构造 `Redactable() = default` 未初始化 `m_redacted`） | **默认构造的 `Redactable` 输出空串**，与头文件契约 `key_id=empty` / `tok_empty` 不符；只有 `(secret, kind)` 构造函数走空值占位分支 | `LogRedacted("api_key", Redactable{})` 输出 `api_key=`（字段存在但值为空），下游可能当成"已脱敏/未提供"；安全日志里出现无法区分的空值 | 把占位逻辑放进 `m_redacted` 的成员初值（`std::string m_redacted{std::string(kEmptyKeyId)}`），或默认构造委托给 `Redactable("", Kind::kKey)` |
+| D-07 | **P2** | `log.cpp:1402-1406`（缓冲路径补 `\n`）vs `log.cpp:1360-1377`（bypass）、`log.cpp:1381-1395`（`kImmediate`） | **换行归一化只在缓冲路径生效**：`bypass_threshold` 命中或 `kImmediate` 时，`formatted` 原样写出；缓冲路径会补 `\n` | 同一个 Sink 在"大记录/立即策略"下与普通记录**输出格式不一致**：自定义 pattern 不以 `\n` 结尾时，大记录与相邻记录粘连成一行，行数统计/采集器解析错位 | 三条路径统一走 `AppendNormalized()`：拷贝 `formatted`，不足结尾补 `\n` 再写；同时保持 bypass 的顺序语义 |
+| D-08 | **P2** | `log.cpp:63-68`（`AppendSlow`：`if (!Grow(count)) return;`）、`log.cpp:46-52`（`Grow` 的 `used + needed` 无溢出检查） | **扩容失败静默截断**：`Grow` 返回 false 时 `AppendSlow` 直接丢弃本次追加，`LogStream` 不感知，`LogLine` 照常提交**半条消息**；`used+needed` 在极端长度下可回绕 | OOM/超长消息（`LogStream` 无上限）时日志被截断且**无标记、无计数**，事后无法区分"业务只打了半句"与"日志系统截断" | 加 `bool m_overflowed`；失败后 `LogLine` 追加固定后缀（如 `...[truncated]`）或拒绝提交并计数；`Grow` 用 `needed > SIZE_MAX - used` 提前返回 |
+| D-09 | **P2** | `rotate.hpp:658-660`（`(void)SyncFile(m_file)`） | **`fsync_on_rotate` 的 fsync 失败被忽略**：默认 true 的语义是"崩溃一致性优先"，但返回值被丢弃，不加 `flush_errors`、不写 `last_error` | `ENOSPC`/`EIO` 下归档可能只到页缓存，崩溃/掉电后**归档残缺或丢失**，而运维侧 `flush_errors()==0`，误判为健康 | 检查返回值：失败时 `m_flush_errors++` + `SetErrorLocked("轮转 fsync 失败: ...")`，并继续轮转（数据已在文件里，但必须可观测） |
+| D-10 | **P2** | `rotate.hpp:996-1005`（`Close`：`(void)SyncFile`、`(void)fclose`） | **关闭路径吞掉 `fclose` 失败**：`fclose` 会把 `FILE` 内部缓冲刷盘，失败时那部分字节既不在 `m_pending`（`unflushed_bytes` 统计不到）也没有错误计数 | 进程正常退出时最后一段日志**静默丢失**，`unflushed_bytes()==0` 给人"全部落盘"的错误结论 | `fclose` 返回值参与统计：失败 `m_flush_errors++`；把 `FILE` 缓冲字节也计入 `m_unflushed_bytes`（可在 close 前 `fflush` 判定） |
+| D-11 | **P2** | `rotate.hpp:938-962`（前缀匹配收集归档）、`rotate.hpp:964-985`（按 `max_files` 删除） | **保留策略会删除同目录同前缀的非归档文件**：任何 `<logfile>.` 开头且非 `.tmp` 的普通文件都会被当成归档计数/删除（压缩开启时只收 `.gz`，关闭时收任意后缀） | 运维放在同目录的 `go2cpp.log.keep`、`go2cpp.log.2026-notes` 等**会被静默删除**；`compress=false` 时风险更大 | 只接受可解析的文件名（正则 `^<name>\.\d{8}-\d{6}-\d{5,}(\.gz)?$`），解析失败的文件跳过；文档写明目录独占约定 |
+| D-12 | **P2** | `rotate.hpp:868-876`（`input + ".gz.tmp"` + `fopen(tmp,"wb")`） | **压缩临时文件名固定且跟随符号链接**：两个实例/进程压缩同一归档写同一 tmp；日志目录若可被他人写，可预置 `xxx.gz.tmp` 符号链接 | 并发压缩 ⇒ tmp 内容交错、`.gz` 损坏（随后原文件被删，D-05 之外的**真实日志丢失**）；符号链接 ⇒ `fopen("wb")` **截断任意可写文件**（本地提权/破坏） | tmp 名加 `pid + 序号`；Linux 用 `open(O_CREAT\|O_EXCL\|O_NOFOLLOW)` + `fdopen`；失败即 `compress_errors++` 并保留原文件 |
+| D-13 | **P2** | `log.cpp:741-752`（`FileSink::Write` 的 `stream==nullptr || !stream->good()` 直接 return） | **写失败后永久丢弃且无计数**：磁盘满/EIO 后 `ofstream::good()` 持续 false，`FileSink` 不再尝试 `Reopen`，也不报错 | 生产环境磁盘满一次后，**该 logger 直到下次 `Configure` 前全部日志丢失**；`LoggerManager::Flush()` 也救不回来 | `Write` 失败时置脏标志并限频 `Reopen()`；增加 `write_errors` 计数（`FileSink` 目前没有任何可观测量） |
+| D-14 | **P3** | `log.cpp:1038-1041`（`ShouldLog`） | **`Level::Off` 作为记录级别仍会通过过滤**：`value >= minimum && minimum != Off`，当 `minimum=Trace` 时 `Off >= Trace` 为真 | 手工构造 `LogRecord{level=Off}` 或未来把 `Off` 当"不记录"传入时，记录会被输出，与 `Level::Off` 的语义相反 | 改为 `minimum != Level::Off && value != Level::Off && value >= minimum` |
+| D-15 | **P3** | `rotate.hpp:288-291`（文档）vs `rotate.hpp:645-690`（实现） | **`RotateNow()` 空文件返回值自相矛盾**：`@return` 写"文件为空…返回 false"，`@note` 写"空文件也会生成空归档"，实现返回 true（rename 成功） | 调用方按 `@return` 写 `if (!RotateNow())` 重试逻辑会**永远重试**；按 `@note` 写则正常。文档与实现二选一必须先定 | 以实现为准修文档（空文件也轮转、返回 true），或实现改成空文件直接返回 false；本报告 §9 的测试**钉住实现行为（true）** |
+| D-16 | **P3** | `log.cpp:1334-1337`（`FlushBatch`：`WriteRaw` 返回 false 后回退 `Write`） | **批量写回退契约未定义"false 是否已写部分数据"**：若自定义 Sink 的 `WriteRaw` 部分写入后返回 false，回退 `Write` 会把整批**再写一遍** | 自定义 Sink 出现重复日志行；内置 `RotatingLogSink::WriteRaw` 只返回 0/全量，当前不触发 | 在 `log.hpp:443` 契约里明确"false = 一个字节都没写"；内置实现已满足，文档补一句即可 |
+| D-17 | **P3** | `log.cpp:1174-1193`（`Get` 线性查找 + 无界入表） | **Logger 名字无上限**：每个不同名字都新建 Logger + `FileSink`（打开文件），`m_loggers` 只增（`Remove` 需显式调用） | 若 logger 名来自请求/租户 ID（动态命名），**fd 与内存无界增长**，等价于资源耗尽 DoS | 文档写明"logger 名必须是有限静态集合"；或 `Get` 对动态名走无 Sink 的路径/加注册上限与 LRU |
+
+**小结**：P1 × 4（D-01 跨进程 rename 覆盖、D-02 多 Sink 行交错、D-03 轮转后永久丢日志、
+D-04 热更新 fd 泄漏），P2 × 9，P3 × 4。四类重点各有命中：Sink 生命周期/线程安全 = D-02/D-03/D-04/D-13，
+轮转边界 = D-01/D-05/D-09/D-11/D-12，缓冲刷盘 = D-07/D-10，格式化截断 = D-08（+D-06 脱敏空值）。
+`src` 只读，本轮**未修**；建议排期顺序 D-01 → D-02 → D-03 → D-04 → D-05/D-06。
+
+## 9. public API 100% 覆盖矩阵
+
+### 9.1 口径与统计
+
+- 扫描：`scripts/scan_public_api.py` 的 `public:` 区段解析（复用其 `public_methods()` 正则），
+  范围限定 `include/go2cpp/logging/{log,rotate,redact}.hpp`；
+- 归并：**class::method 去重**（同一方法的多个重载/默认参数只占一行；构造函数按类名单独成行）；
+- 剔除 3 条扫描器误报：`LogStreamBuf::AppendSlow`、`LogStream::PutSigned`、`LogStream::PutUnsigned`
+  ——它们是 public 方法体内的调用，声明在随后的 `private:` 区段（扫描器按行状态判断，无法回看）；
+- 另修正 1 处嵌套类归属：`Item` 内部类结束后，`LogFormatter::AddFormat/Formats/...` 仍被记在
+  `Item` 名下（状态机不跟踪嵌套深度），矩阵中已归回 `LogFormatter`。
+
+| 口径 | 数值 |
+|---|---:|
+| public 方法条目（§4.1 扫描器原始口径） | 145 |
+| 去重方法名 | 101 |
+| **class::method 矩阵行（本表）** | **114** |
+| 补测前 tests/logging 直接调用覆盖 | 75 / 114 = **65.8%** |
+| **补测后覆盖** | **114 / 114 = 100.0%** |
+| 缺失项 | **0** |
+
+### 9.2 补测内容与验证
+
+新增 `tests/logging/test_logging_api.cpp`（526 行，**纯 ASCII**，独立 `main`），
+按「独立 main → 独立 target」注册为 `go2cpp_log_api_test`
+（`cmake/Go2CppOpsLogConfig.cmake:44-56`，链接 `go2cpp_log` + `go2cpp_compress` + `go2cpp_hash`）。
+共 **111 个 CHECK**，覆盖 39 个补测前缺失入口 + 原有入口的直接调用：
+
+| 分组 | 覆盖的缺失 API（补测前 39 项） |
+|---|---|
+| Filter/Formatter | `LogFilter::Accept`、`MinimumLevelFilter::{ctor,Accept}`、`Item::{FormatTo,FormatToRaw}`、`LogFormatter::Formats`、`PatternFormatter::{ctor,FormatTo}` |
+| Sink | `FileSink::FileSink`、`RotatingFileSink::RotatingFileSink`、`CallbackSink::CallbackSink` |
+| Worker/Logger | `LogItemWorker::{ctor,Submit,SetFilter,SetMinimumLevel,SetFormatter,SetSink,Sink}`、`Logger::{ctor,ShouldLog,RemoveWorker,AddDefaultWorker,ClearWorkers,propagate}` |
+| Manager | `LoggerManager::{Root,Configure,ConfigureLogger,Remove,List}` |
+| Stream/Line | `LogStreamBuf::{ctor,Append}`、`LogStream::LogStream`、`LogLine::LogLine` |
+| rotate | `FileWriter::FileWriter`、`RotatingLogFile::{ctor,Sync,RotateNow,closed,options,compressed_files,current_file_bytes,last_error}`、`RotatingLogSink::RotatingLogSink` |
+| redact | `Redactable::{ctor,kind}`、`RedactedField::{ctor,field,value}` |
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake --build .build-t3-logging --target go2cpp_log_api_test -j8
+ctest --test-dir .build-t3-logging -R go2cpp_log_api_test --output-on-failure
+# 275: go2cpp_log_api_test ... Passed 0.01 sec
+```
+
+**测试钉住的两个现状**（缺陷已在 §8 记录，src 只读未修）：
+`Redactable{}` 的 `redacted()` 为空（`D-06`）；`RotateNow()` 对空文件返回 true（`D-15`）。
+矩阵状态列因此全部 ✅，但这两行是「有证据 + 记录缺陷」，不是「行为正确」。
+
+### 9.3 逐 API 矩阵
+
+证据列为 `tests/logging/*.cpp:行`（首个直接调用/覆写点；构造亦可用 `Class value(...)` 或
+`make_shared<Class>(...)` 形式）。✅ = 有直接调用证据。
+
+| # | API（class::method） | 声明 file:line | tests/logging 证据 | 状态 |
+|---:|---|---|---|---|
+| 1 | `LogFilter::Accept` | `log.hpp:150` | test_logging_api.cpp:117 | ✅ |
+| 2 | `MinimumLevelFilter::MinimumLevelFilter` | `log.hpp:166` | test_logging_api.cpp:113, test_logging_a2.cpp:313 | ✅ |
+| 3 | `MinimumLevelFilter::Accept` | `log.hpp:168` | test_logging_api.cpp:117 | ✅ |
+| 4 | `MinimumLevelFilter::SetLevel` | `log.hpp:170` | test_logging_api.cpp:121, test_logging_a2.cpp:294 | ✅ |
+| 5 | `MinimumLevelFilter::level` | `log.hpp:172` | test_logging_api.cpp:120, test_log_config.cpp:191 | ✅ |
+| 6 | `Item::Format` | `log.hpp:224` | test_logging_api.cpp:81, test_log_buffer.cpp:128 | ✅ |
+| 7 | `Item::format` | `log.hpp:226` | test_log_config.cpp:101 | ✅ |
+| 8 | `Item::FormatTo` | `log.hpp:252` | test_logging_api.cpp:127 | ✅ |
+| 9 | `Item::FormatToRaw` | `log.hpp:280` | test_logging_api.cpp:89 | ✅ |
+| 10 | `LogFormatter::AddFormat` | `log.hpp:301` | test_log_config.cpp:106 | ✅ |
+| 11 | `LogFormatter::RemoveFormat` | `log.hpp:314` | test_log_config.cpp:121 | ✅ |
+| 12 | `LogFormatter::HasFormat` | `log.hpp:317` | test_log_config.cpp:105 | ✅ |
+| 13 | `LogFormatter::Formats` | `log.hpp:320` | test_logging_api.cpp:141 | ✅ |
+| 14 | `LogFormatter::addFormat` | `log.hpp:340` | test_log_config.cpp:112 | ✅ |
+| 15 | `PatternFormatter::PatternFormatter` | `log.hpp:388` | test_logging_api.cpp:140, test_logging_a2.cpp:287 | ✅ |
+| 16 | `PatternFormatter::Format` | `log.hpp:392` | test_logging_api.cpp:81, test_log_buffer.cpp:128 | ✅ |
+| 17 | `PatternFormatter::FormatTo` | `log.hpp:394` | test_logging_api.cpp:127 | ✅ |
+| 18 | `PatternFormatter::pattern` | `log.hpp:396` | test_logging_api.cpp:149, test_log_buffer.cpp:385 | ✅ |
+| 19 | `PatternFormatter::HasError` | `log.hpp:401` | test_logging_api.cpp:150, test_log_config.cpp:117 | ✅ |
+| 20 | `LogSink::Write` | `log.hpp:433` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 21 | `LogSink::WriteRaw` | `log.hpp:443` | test_logging_api.cpp:450, test_log_buffer.cpp:57 | ✅ |
+| 22 | `LogSink::Flush` | `log.hpp:445` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 23 | `LogSink::Reopen` | `log.hpp:447` | test_logging_api.cpp:167, test_logging_a2.cpp:834 | ✅ |
+| 24 | `FileSink::FileSink` | `log.hpp:582` | test_logging_api.cpp:163, test_logging_a2.cpp:346 | ✅ |
+| 25 | `FileSink::Write` | `log.hpp:584` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 26 | `FileSink::Flush` | `log.hpp:586` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 27 | `FileSink::Reopen` | `log.hpp:588` | test_logging_api.cpp:167, test_logging_a2.cpp:834 | ✅ |
+| 28 | `FileSink::path` | `log.hpp:590` | test_logging_api.cpp:164, test_logging_a2.cpp:1173 | ✅ |
+| 29 | `RotatingFileSink::RotatingFileSink` | `log.hpp:625` | test_logging_api.cpp:173, test_logging_a2.cpp:693 | ✅ |
+| 30 | `RotatingFileSink::Write` | `log.hpp:628` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 31 | `StdoutSink::Write` | `log.hpp:652` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 32 | `StderrSink::Write` | `log.hpp:671` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 33 | `MemorySink::Write` | `log.hpp:691` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 34 | `MemorySink::Snapshot` | `log.hpp:693` | test_logging_api.cpp:193, test_logging_a2.cpp:324 | ✅ |
+| 35 | `MemorySink::Clear` | `log.hpp:695` | test_logging_api.cpp:274, test_log_buffer.cpp:76 | ✅ |
+| 36 | `CallbackSink::CallbackSink` | `log.hpp:718` | test_logging_api.cpp:227, test_logging_a2.cpp:395 | ✅ |
+| 37 | `CallbackSink::Write` | `log.hpp:720` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 38 | `LogItemWorker::LogItemWorker` | `log.hpp:747` | test_logging_api.cpp:187, test_logging_a2.cpp:286 | ✅ |
+| 39 | `LogItemWorker::Submit` | `log.hpp:753` | test_logging_api.cpp:192 | ✅ |
+| 40 | `LogItemWorker::ReentrantDropCount` | `log.hpp:759` | test_logging_api.cpp:222, test_log_buffer.cpp:311 | ✅ |
+| 41 | `LogItemWorker::ResetReentrantDropCount` | `log.hpp:764` | test_logging_api.cpp:221, test_log_buffer.cpp:290 | ✅ |
+| 42 | `LogItemWorker::SetFilter` | `log.hpp:766` | test_logging_api.cpp:196 | ✅ |
+| 43 | `LogItemWorker::SetMinimumLevel` | `log.hpp:768` | test_logging_api.cpp:203 | ✅ |
+| 44 | `LogItemWorker::SetFormatter` | `log.hpp:770` | test_logging_api.cpp:207 | ✅ |
+| 45 | `LogItemWorker::SetSink` | `log.hpp:772` | test_logging_api.cpp:214 | ✅ |
+| 46 | `LogItemWorker::Flush` | `log.hpp:774` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 47 | `LogItemWorker::Sink` | `log.hpp:776` | test_logging_api.cpp:194 | ✅ |
+| 48 | `Logger::Logger` | `log.hpp:823` | test_logging_api.cpp:249, test_logging_a2.cpp:276 | ✅ |
+| 49 | `Logger::name` | `log.hpp:826` | test_logging_api.cpp:250, test_logging_a2.cpp:279 | ✅ |
+| 50 | `Logger::SetLevel` | `log.hpp:828` | test_logging_api.cpp:121, test_logging_a2.cpp:294 | ✅ |
+| 51 | `Logger::level` | `log.hpp:830` | test_logging_api.cpp:120, test_log_config.cpp:191 | ✅ |
+| 52 | `Logger::ShouldLog` | `log.hpp:832` | test_logging_api.cpp:253 | ✅ |
+| 53 | `Logger::AddWorker` | `log.hpp:834` | test_logging_api.cpp:263, test_log_buffer.cpp:296 | ✅ |
+| 54 | `Logger::RemoveWorker` | `log.hpp:839` | test_logging_api.cpp:273 | ✅ |
+| 55 | `Logger::AddDefaultWorker` | `log.hpp:841` | test_logging_api.cpp:262 | ✅ |
+| 56 | `Logger::ConfigureDefaults` | `log.hpp:843` | test_logging_api.cpp:283, test_logging_a2.cpp:295 | ✅ |
+| 57 | `Logger::ClearWorkers` | `log.hpp:845` | test_logging_api.cpp:278 | ✅ |
+| 58 | `Logger::SetParent` | `log.hpp:847` | test_logging_api.cpp:291, test_log_config.cpp:86 | ✅ |
+| 59 | `Logger::SetPropagate` | `log.hpp:849` | test_logging_api.cpp:284, test_log_config.cpp:87 | ✅ |
+| 60 | `Logger::propagate` | `log.hpp:851` | test_logging_api.cpp:285 | ✅ |
+| 61 | `Logger::Flush` | `log.hpp:853` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 62 | `LoggerManager::Instance` | `log.hpp:895` | test_logging_api.cpp:299, test_log_config.cpp:171 | ✅ |
+| 63 | `LoggerManager::Root` | `log.hpp:899` | test_logging_api.cpp:302 | ✅ |
+| 64 | `LoggerManager::Configure` | `log.hpp:901` | test_logging_api.cpp:300 | ✅ |
+| 65 | `LoggerManager::ConfigureLogger` | `log.hpp:904` | test_logging_api.cpp:313 | ✅ |
+| 66 | `LoggerManager::Remove` | `log.hpp:907` | test_logging_api.cpp:328 | ✅ |
+| 67 | `LoggerManager::List` | `log.hpp:909` | test_logging_api.cpp:321 | ✅ |
+| 68 | `LoggerManager::Flush` | `log.hpp:911` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 69 | `LogStreamBuf::LogStreamBuf` | `log.hpp:952` | test_logging_api.cpp:350 | ✅ |
+| 70 | `LogStreamBuf::data` | `log.hpp:959` | test_logging_api.cpp:230, test_log_buffer.cpp:53 | ✅ |
+| 71 | `LogStreamBuf::size` | `log.hpp:961` | test_logging_api.cpp:193, test_logging_a2.cpp:164 | ✅ |
+| 72 | `LogStreamBuf::Append` | `log.hpp:969` | test_logging_api.cpp:352 | ✅ |
+| 73 | `LogStreamBuf::Push` | `log.hpp:978` | test_logging_api.cpp:353 | ✅ |
+| 74 | `LogStream::LogStream` | `log.hpp:1023` | test_logging_api.cpp:361 | ✅ |
+| 75 | `LogLine::LogLine` | `log.hpp:1140` | test_logging_api.cpp:389 | ✅ |
+| 76 | `LogLine::stream` | `log.hpp:1149` | test_logging_api.cpp:82, test_log_config.cpp:102 | ✅ |
+| 77 | `FileWriter::FileWriter` | `rotate.hpp:169` | test_logging_api.cpp:458 | ✅ |
+| 78 | `RotatingLogFile::RotatingLogFile` | `rotate.hpp:239` | test_logging_api.cpp:421, test_log_rotate.cpp:281 | ✅ |
+| 79 | `RotatingLogFile::Write` | `rotate.hpp:264` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 80 | `RotatingLogFile::Flush` | `rotate.hpp:270` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 81 | `RotatingLogFile::Sync` | `rotate.hpp:276` | test_logging_api.cpp:428 | ✅ |
+| 82 | `RotatingLogFile::Reopen` | `rotate.hpp:284` | test_logging_api.cpp:167, test_logging_a2.cpp:834 | ✅ |
+| 83 | `RotatingLogFile::RotateNow` | `rotate.hpp:291` | test_logging_api.cpp:434 | ✅ |
+| 84 | `RotatingLogFile::Close` | `rotate.hpp:297` | test_logging_api.cpp:436, test_log_rotate.cpp:288 | ✅ |
+| 85 | `RotatingLogFile::closed` | `rotate.hpp:300` | test_logging_api.cpp:424 | ✅ |
+| 86 | `RotatingLogFile::path` | `rotate.hpp:303` | test_logging_api.cpp:164, test_logging_a2.cpp:1173 | ✅ |
+| 87 | `RotatingLogFile::options` | `rotate.hpp:305` | test_logging_api.cpp:423 | ✅ |
+| 88 | `RotatingLogFile::rotations` | `rotate.hpp:308` | test_logging_api.cpp:435, test_log_rotate.cpp:292 | ✅ |
+| 89 | `RotatingLogFile::compressed_files` | `rotate.hpp:312` | test_logging_api.cpp:431 | ✅ |
+| 90 | `RotatingLogFile::pruned_files` | `rotate.hpp:316` | test_log_rotate.cpp:294 | ✅ |
+| 91 | `RotatingLogFile::compress_errors` | `rotate.hpp:320` | test_log_rotate.cpp:293 | ✅ |
+| 92 | `RotatingLogFile::flush_errors` | `rotate.hpp:324` | test_logging_api.cpp:433, test_log_rotate.cpp:546 | ✅ |
+| 93 | `RotatingLogFile::dropped_bytes` | `rotate.hpp:328` | test_logging_api.cpp:432, test_log_rotate.cpp:290 | ✅ |
+| 94 | `RotatingLogFile::accepted_bytes` | `rotate.hpp:332` | test_logging_api.cpp:430, test_log_rotate.cpp:619 | ✅ |
+| 95 | `RotatingLogFile::current_file_bytes` | `rotate.hpp:336` | test_logging_api.cpp:429 | ✅ |
+| 96 | `RotatingLogFile::pending_bytes` | `rotate.hpp:338` | test_logging_api.cpp:427, test_log_rotate.cpp:545 | ✅ |
+| 97 | `RotatingLogFile::last_error` | `rotate.hpp:340` | test_logging_api.cpp:425 | ✅ |
+| 98 | `RotatingLogFile::unflushed_bytes` | `rotate.hpp:342` | test_logging_api.cpp:439, test_log_rotate.cpp:291 | ✅ |
+| 99 | `RotatingLogSink::RotatingLogSink` | `rotate.hpp:454` | test_logging_api.cpp:445, test_log_rotate.cpp:417 | ✅ |
+| 100 | `RotatingLogSink::Write` | `rotate.hpp:458` | test_logging_api.cpp:165, test_log_buffer.cpp:50 | ✅ |
+| 101 | `RotatingLogSink::WriteRaw` | `rotate.hpp:468` | test_logging_api.cpp:450, test_log_buffer.cpp:57 | ✅ |
+| 102 | `RotatingLogSink::Flush` | `rotate.hpp:478` | test_logging_api.cpp:166, test_logging_a2.cpp:322 | ✅ |
+| 103 | `RotatingLogSink::Reopen` | `rotate.hpp:481` | test_logging_api.cpp:167, test_logging_a2.cpp:834 | ✅ |
+| 104 | `RotatingLogSink::file` | `rotate.hpp:484` | test_logging_api.cpp:421, test_logging_a2.cpp:345 | ✅ |
+| 105 | `RotatingLogSink::sink_errors` | `rotate.hpp:488` | test_logging_api.cpp:452, test_log_rotate.cpp:433 | ✅ |
+| 106 | `Redactable::Redactable` | `redact.hpp:122` | test_logging_api.cpp:472, test_log_redact.cpp:175 | ✅ |
+| 107 | `Redactable::secret` | `redact.hpp:142` | test_logging_api.cpp:474, test_log_redact.cpp:179 | ✅ |
+| 108 | `Redactable::redacted` | `redact.hpp:144` | test_logging_api.cpp:479, test_log_redact.cpp:111 | ✅ |
+| 109 | `Redactable::kind` | `redact.hpp:146` | test_logging_api.cpp:475 | ✅ |
+| 110 | `Redactable::empty` | `redact.hpp:148` | test_logging_api.cpp:142, test_logging_a2.cpp:155 | ✅ |
+| 111 | `RedactedField::RedactedField` | `redact.hpp:179` | test_logging_api.cpp:487 | ✅ |
+| 112 | `RedactedField::field` | `redact.hpp:183` | test_logging_api.cpp:487 | ✅ |
+| 113 | `RedactedField::value` | `redact.hpp:185` | test_logging_api.cpp:489 | ✅ |
+| 114 | `RedactedField::ToString` | `redact.hpp:188` | test_logging_api.cpp:490, test_log_redact.cpp:124 | ✅ |
+
+### 9.4 覆盖判定说明与残余风险
+
+1. **判定是「文本级直接调用」**：脚本按 `API名(` / `API名<` / 构造声明匹配源码行，再人工抽查；
+   它证明"该入口在 tests/logging 被真正调用/覆写"，不证明边界值全覆盖（边界见 §5 与各测试头注释）。
+2. **虚函数以覆写为证据**：`LogFormatter::Item::Format`、`LogSink::Write` 等由派生类覆写，
+   矩阵证据指向覆写点，属直接使用。
+3. **补测只做"最小可调用 + 可断言行为"**：不做性能/并发（已有 `test_log_buffer` /
+   `test_log_rotate` / `test_logging_a2` 覆盖），避免重复与超时。
+4. **未覆盖的运行时形态**：`LoggerManager` 单例的进程级并发 `Configure`（需要独立进程编排）、
+   跨进程 rename 竞态（`D-01`，需要 fork + 同一路径，未在单测中复现——列为后续 L4 并发用例）。
+
+## 10. 安全审计（6 项）
+
+逐项按模板要求检查；结论分「无问题 / 已记录 / 需修」。`需修` 均已在 §8 有对应编号。
+
+| # | 检查项 | 位置（file:line） | 检查点 | 结论 | 证据/理由 |
+|---|---|---|---|---|---|
+| 1 | **整数溢出/无符号回绕** | `rotate.hpp:698-702`（`m_bytes + m_pending.size() + incoming`）、`rotate.hpp:732`（`m_pending.size()+incoming`）、`log.cpp:814`（`m_bytes + formatted.size()`） | 大小比较处的 `size_t` 加法是否可回绕 | **无问题（实际不可达）** | `incoming = string_view::size()`，来源是进程内已分配字符串，长度 ≤ 可用地址空间；要使 `a+b` 回绕需单条记录接近 `SIZE_MAX`，在此之前分配已失败。仍建议改成 `incoming > max - already` 形式（防御性，零成本） |
+| 1b | 整数溢出（扩容） | `log.cpp:49`（`while (next < used + needed)`） | `used + needed` 回绕后 `Grow` 返回超大 `next` 或死循环 | **需修（P3）** | 与 D-08 同源：加 `needed > SIZE_MAX - used` 判定即可；当前仅超长恶意消息可触发 |
+| 2 | **数组/缓冲区越界** | `log.cpp:73-103`（`CopyRaw`/`FormatUnsignedRaw`/`FormatSignedRaw` 均先判 `size > capacity`）；`log.cpp:184-201`（`AppendTimeRaw` 判 `length+4 > capacity`）；`log.cpp:698-722`（512 B scratch + 每项 `capacity = sizeof - used`）；`log.cpp:319/334/350`（`strftime` 128 B 栈缓冲并检查返回值） | 所有裸缓冲区写入是否有容量检查 | **无问题** | 内置 Item 的 `FormatToRaw` 全部先检查容量再写；`PatternFormatter` 任一项失败即整行回退慢路径（不拼接半行）。`DateItem` 的 `strftime` 返回 0 时输出空而非越界 |
+| 2b | 越界（截断而非溢出） | `log.cpp:63-68` | `Grow` 失败后 `memcpy` 是否仍执行 | **无问题（但静默丢数据）** | 失败路径直接 `return`，不会越界；数据丢失问题记为 D-08 |
+| 3 | **生命周期（悬垂/UAF/双释放）** | `rotate.hpp:825-841`（`StopCompressor` 从压缩线程调用时 `detach`）；`log.hpp:713-724`（`CallbackSink` 保存 `std::function`，可捕获外部 `this`）；`log.cpp:1047-1049` + `log.hpp:877`（旧 worker 版本永不释放）；`rotate.hpp:1006-1008`（`Close` 等压缩线程） | 线程/回调/共享指针的生命周期 | **已记录（1 项需修）** | ① `RotatingLogFile` 析构 `Close()` 会 join 压缩线程，正常路径无 UAF；但**从压缩线程内部 Close 会 detach**，对象随后析构则分离线程仍可访问 `this`（`rotate.hpp:833-840`）——P3 边界，建议改为 `std::terminate` 前 `stop_token` 检查而非 detach。② `CallbackSink` 的回调捕获由调用方保证（头文件已注明），属 API 契约。③ 旧 worker 版本只增不减是**故意**（无锁读者），代价是 D-04 的 fd 泄漏，已记录 |
+| 4 | **未定义行为** | `log.cpp:46-68`（`memcpy` 源/目标）；`log.hpp:969-976`（`Append` 公开，允许 `source` 指向自身缓冲）；`log.cpp:112-117`（`to_chars` 不检查 `ec`，但 24 B ≥ 20 位 + 符号）；`log.cpp:1277-1284`（析构 `try/catch(...)`） | memcpy 重叠、有符号溢出、未初始化读、异常穿越 `noexcept` | **无问题（1 条 API 注意项）** | ① 内部 `memcpy` 源均为外部字符串或旧堆块，与目标不重叠；但 **`LogStreamBuf::Append` 是 public**，调用方若传自身区间会 `memcpy` 重叠（UB）——建议文档标注"source 不得指向本缓冲"。② `PutSigned/PutUnsigned` 的 `to_chars` 结果未检查 `ec`：24 B 对 `int64`/`uint64` 十进制/八进制/十六进制都足够（最大 64 位二进制 64 字符仅在 `base=2`，而 `m_base` 只能被 `hex/oct/dec` 设为 16/8/10，不可达）。③ `LogLine::~LogLine` 标 `noexcept` 且内部 `catch(...)`，无 `std::terminate` 路径 |
+| 5 | **输入验证（长度/深度/嵌套上限）** | `log.cpp:1174-1193`（logger 名无上限）；`log.cpp:1211-1228`（`directory/file/pattern` 直接使用）；`log.cpp:491`（`ParsePattern` 对模式长度无上限）；`rotate.hpp:133-153`（`RotationOptions` 无校验：`write_buffer_bytes=0` 等价每条刷、`max_pending_bytes=0` 拒收一切、`compression_level` 非法→`compress_errors`） | 外部可控输入是否设上限 | **需修（P2）** | ① logger 名若来自请求 → `m_loggers`/fd 无界（D-17）。② 日志目录/文件名来自配置，未做路径规范化（`../` 可写出工作目录），属"配置可信"假设，建议文档写明。③ 格式模式长度无上限，仅影响首次解析内存。④ `RotationOptions` 的 0 值语义分散在代码里，建议构造时 `clamp` 并文档化（`write_buffer_bytes=0` 当前是"每条 flush"，不是"关闭缓冲"） |
+| 6 | **错误处理（吞错/断言/资源泄漏）** | `log.cpp:741-752`（FileSink 丢弃）；`rotate.hpp:658-660`（fsync 忽略）；`rotate.hpp:996-1005`（fclose 忽略）；`rotate.hpp:458-475`（`RotatingLogSink` `catch(...)` 只加 `sink_errors`）；`log.cpp:902-904`（空回调静默 no-op）；`log.cpp:1277-1284`（`LogLine` 吞一切） | 失败是否可观测、是否吞错 | **已记录（多项需修）** | 日志系统的"绝不向业务抛异常"是正确设计（`LogLine`/`RotatingLogSink` 的 catch 均如此），问题在**可观测性**：`FileSink` 无任何错误计数（D-13）、`fsync`/`fclose` 失败不可见（D-09/D-10）、`RotatingLogFile::Write` 返回 0 时调用方常忽略。建议统一"错误计数 + `last_error()`"契约，并在 `LoggerManager::Flush()` 汇总返回失败数 |
+
+**安全结论**：未发现**可直接远程利用**的内存破坏（越界/UB 路径均有边界检查或不可达）；
+真实风险集中在**可用性与数据完整性**：跨进程归档覆盖（D-01）、多 Sink 行交错（D-02）、
+轮转失败后静默丢日志（D-03）、保留策略误删（D-05/D-11）、压缩临时文件符号链接（D-12）。
+其中 D-01/D-12 在"日志目录可被低权限进程写"的部署下可升级为**本地数据破坏**，建议优先修。
