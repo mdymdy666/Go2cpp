@@ -27,9 +27,10 @@
  * - `allow_trailing_comma=true` accepts all four trailing-comma inputs and
  *   yields the same structure as the comma-free variant;
  * - number overflow never produces infinity: `1e400` degrades to Decimal;
- * - `kCollect` recovery handles value-level errors (`@`, `01`, `tru`) but NOT
- *   separator-level errors (trailing/missing comma) today; see
- *   `CheckRecoveryKnownLimit` and defect P2-1 in the module report.
+ * - `kCollect` recovery handles both value-level errors (`@`, `01`, `tru`) and
+ *   separator-level errors (trailing/missing comma, defects P2-D1/D2); the
+ *   recovered document keeps the surrounding members and `Errors()` carries
+ *   the exact failure kind plus byte offset (see `CheckRecoverySeparator`).
  *
  * The file is plain ASCII on purpose (source-encoding agnostic on MSVC).
  */
@@ -327,9 +328,31 @@ void CheckNumberOverflow() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. recovery mode: positive control + known limitation
+// 6. recovery mode: separator-level errors (P2-D1/D2)
 // ---------------------------------------------------------------------------
-void CheckRecoveryKnownLimit() {
+/// Assert that `doc.Errors()[index]` is a JsonError with the expected failure
+/// kind and byte offset.
+#define CHECK_ERROR_AT(doc_, index_, expected_failure_, expected_offset_)              \
+  do {                                                                                 \
+    const JsonError* recorded_ =                                                       \
+        (doc_).ErrorCount() > static_cast<std::size_t>(index_)                         \
+            ? FailureOf((doc_).Errors()[static_cast<std::size_t>(index_)])             \
+            : nullptr;                                                                 \
+    ++g_checks;                                                                        \
+    if (recorded_ == nullptr || recorded_->Failure() != (expected_failure_)) {         \
+      std::fprintf(stderr, "CHECK failed at %s:%d: error[%d] wrong kind\n", __FILE__,  \
+                   __LINE__, (index_));                                                \
+      ++g_failures;                                                                    \
+    }                                                                                  \
+    ++g_checks;                                                                        \
+    if (recorded_ == nullptr || recorded_->Offset() != (expected_offset_)) {           \
+      std::fprintf(stderr, "CHECK failed at %s:%d: error[%d] wrong offset\n", __FILE__, \
+                   __LINE__, (index_));                                                \
+      ++g_failures;                                                                    \
+    }                                                                                  \
+  } while (false)
+
+void CheckRecoverySeparator() {
   std::printf("[6] recovery mode (kCollect)\n");
   ParserConfig config;
   config.error_policy = ErrorPolicy::kCollect;
@@ -347,32 +370,159 @@ void CheckRecoveryKnownLimit() {
     CHECK(doc.ErrorCount() == 1);
   }
 
-  // Known limitation P2-1 (locked here as a regression anchor, not as an
-  // endorsement): separator-level errors have no value boundary to skip, so
-  // kCollect currently fails the whole document instead of recovering.
-  // `IsRecoverableFailure` lists kTrailingComma as recoverable, but
-  // `try_recover()` sees recovery.active == false here.
-  // When P2-1 is fixed, invert these assertions and delete the comment.
+  // P2-D1: trailing comma inside an array member. The array closes at `]` with
+  // one element, the sibling member `b` still parses, and the error is
+  // recorded with the exact kind and offset.
   {
     Document doc;
     ErrorPtr error;
-    const bool ok = ParseText("{\"a\":[1,],\"b\":2}", doc, error, config);
-    CHECK(!ok);
-    CHECK(doc.Root().IsNull());
-    CHECK(doc.ValueCount() == 0);
-    CHECK(doc.ErrorCount() == 0);
-    const JsonError* failure = FailureOf(error);
-    CHECK(failure != nullptr);
-    CHECK(failure != nullptr && failure->Failure() == JsonFailure::kTrailingComma);
-    CHECK(failure != nullptr && failure->Offset() == 8);
+    CHECK(ParseText("{\"a\":[1,],\"b\":2}", doc, error, config));
+    CHECK(doc.Root().IsObject());
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["a"].IsArray());
+    CHECK(doc.Root()["a"].Size() == 1);
+    CHECK(doc.Root()["a"].At(0).As<int>() == 1);
+    CHECK(doc.Root()["b"].As<int>() == 2);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 8);
+  }
+
+  // P2-D2: missing comma between array elements: both elements survive.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[1 2],\"b\":3}", doc, error, config));
+    CHECK(doc.Root()["a"].IsArray());
+    CHECK(doc.Root()["a"].Size() == 2);
+    CHECK(doc.Root()["a"].At(0).As<int>() == 1);
+    CHECK(doc.Root()["a"].At(1).As<int>() == 2);
+    CHECK(doc.Root()["b"].As<int>() == 3);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kUnexpectedChar, 8);
+  }
+
+  // Object forms: missing comma between members and trailing comma at the end
+  // of the object.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":1 \"b\":2}", doc, error, config));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["a"].As<int>() == 1);
+    CHECK(doc.Root()["b"].As<int>() == 2);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kUnexpectedChar, 7);
   }
   {
     Document doc;
     ErrorPtr error;
-    const bool ok = ParseText("{\"a\":[1 2],\"b\":3}", doc, error, config);
-    CHECK(!ok);
+    CHECK(ParseText("{\"a\":1,}", doc, error, config));
+    CHECK(doc.Root().Size() == 1);
+    CHECK(doc.Root()["a"].As<int>() == 1);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 7);
+  }
+
+  // Nested container: the inner object's trailing comma must not swallow the
+  // outer sibling member.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":{\"b\":1,},\"c\":3}", doc, error, config));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["a"]["b"].As<int>() == 1);
+    CHECK(doc.Root()["c"].As<int>() == 3);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 12);
+  }
+
+  // Root array trailing comma closes the document.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("[1,]", doc, error, config));
+    CHECK(doc.Root().IsArray());
+    CHECK(doc.Root().Size() == 1);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 3);
+  }
+
+  // Container values followed by a missing comma: the "after value" states
+  // must recover too (object member and array element).
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":{} \"b\":2}", doc, error, config));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["a"].IsObject());
+    CHECK(doc.Root()["b"].As<int>() == 2);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kUnexpectedChar, 8);
+  }
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("[[1] [2]]", doc, error, config));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root().At(0).Size() == 1);
+    CHECK(doc.Root().At(1).At(0).As<int>() == 2);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kUnexpectedChar, 5);
+  }
+
+  // Multiple separator errors in one document: both recorded in order, and
+  // every later member still parses.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[1,],\"b\":[2 3],\"c\":4}", doc, error, config));
+    CHECK(doc.Root().Size() == 3);
+    CHECK(doc.Root()["a"].Size() == 1);
+    CHECK(doc.Root()["b"].Size() == 2);
+    CHECK(doc.Root()["c"].As<int>() == 4);
+    CHECK(doc.ErrorCount() == 2);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 8);
+    CHECK_ERROR_AT(doc, 1, JsonFailure::kUnexpectedChar, 17);
+  }
+
+  // kSkipValue keeps only the first recorded error while still recovering the
+  // following separator errors.
+  {
+    ParserConfig skip;
+    skip.error_policy = ErrorPolicy::kSkipValue;
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[1,],\"b\":[2 3],\"c\":4}", doc, error, skip));
+    CHECK(doc.Root().Size() == 3);
+    CHECK(doc.Root()["c"].As<int>() == 4);
+    CHECK(doc.ErrorCount() == 1);
+    CHECK_ERROR_AT(doc, 0, JsonFailure::kTrailingComma, 8);
+  }
+
+  // max_errors == 0: recover without recording (existing contract).
+  {
+    ParserConfig quiet;
+    quiet.error_policy = ErrorPolicy::kCollect;
+    quiet.max_errors = 0;
+    Document doc;
+    ErrorPtr error;
+    CHECK(ParseText("{\"a\":[1,],\"b\":2}", doc, error, quiet));
+    CHECK(doc.Root().Size() == 2);
+    CHECK(doc.Root()["b"].As<int>() == 2);
+    CHECK(doc.ErrorCount() == 0);
+    CHECK(FailureOf(error) == nullptr);
+  }
+
+  // Control: default kAbort keeps first-error-fail semantics with the same
+  // kind and offset as before the fix.
+  {
+    Document doc;
+    ErrorPtr error;
+    CHECK(!ParseText("{\"a\":[1,],\"b\":2}", doc, error));
+    CHECK(doc.Root().IsNull());
+    CHECK(doc.ErrorCount() == 0);
     const JsonError* failure = FailureOf(error);
-    CHECK(failure != nullptr && failure->Failure() == JsonFailure::kUnexpectedChar);
+    CHECK(failure != nullptr && failure->Failure() == JsonFailure::kTrailingComma);
     CHECK(failure != nullptr && failure->Offset() == 8);
   }
 }
@@ -386,7 +536,7 @@ int main() {
   CheckEmptyArray();
   CheckNestedFallback();
   CheckNumberOverflow();
-  CheckRecoveryKnownLimit();
+  CheckRecoverySeparator();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "FAILED: %zu check(s) failed out of %zu\n", g_failures, g_checks);

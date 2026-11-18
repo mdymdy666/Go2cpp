@@ -70,10 +70,11 @@ enum class DuplicateKeyPolicy : std::uint8_t {
  *            都收进 `Document::Errors()`，直到 `max_errors` 上限；超过上限后
  *            仍继续恢复，只是不再记录新错误。
  *
- * @note 恢复只覆盖「容器内某个值坏了」这一类错误；结构错误（缺冒号、缺逗号、
- *       键不是字符串、根值本身坏）、`kTimeout` / `kTooLarge` / `kDepthExceeded` /
- *       `kDuplicateKey` / `kTrailingGarbage` 一律按 `kAbort` 处理（返回 false）。
- *       详见 `BasicParser::RecoverValue` 的「已知限制」。
+ * @note 恢复覆盖两类：①容器内某个值坏了（`BasicParser::RecoverValue`）；
+ *       ②成员/元素之间的尾逗号、缺逗号（`BasicParser::RecoverSeparator`）。
+ *       其余结构错误（缺冒号、键不是字符串、双逗号、根值本身坏）与
+ *       `kTimeout` / `kTooLarge` / `kDepthExceeded` / `kDuplicateKey` /
+ *       `kTrailingGarbage` 一律按 `kAbort` 处理（返回 false）。
  */
 enum class ErrorPolicy : std::uint8_t {
   kAbort,      ///< 默认：首个错误即停，失败时清空文档。

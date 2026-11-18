@@ -165,7 +165,9 @@ struct RecoveryStub {};
  * - `kTrailingGarbage`：根值已经解析完，没有「值」可恢复。
  *
  * 其余（标量语法错误、容器内部的尾逗号/缺值/非法字符等）都按括号深度跳过：
- * 它们只影响坏值本身，兄弟成员/元素仍然是独立可用的数据。
+ * 它们只影响坏值本身，兄弟成员/元素仍然是独立可用的数据。分隔符级错误
+ * （尾逗号/缺逗号）走 `BasicParser::RecoverSeparator`，不经过本清单的
+ * 「跳过坏值」路径。
  */
 inline bool IsRecoverableFailure(JsonFailure failure) noexcept {
   switch (failure) {
@@ -1394,14 +1396,54 @@ class BasicParser {
    *
    * ## 已知限制
    * 只恢复「容器内某个值坏了」。以下情况按 `kAbort` 处理（`Parse` 返回 false）：
-   * 根值本身坏、缺冒号/缺逗号/键不是字符串等结构错误、`kTimeout`、`kTooLarge`、
+   * 根值本身坏、缺冒号/键不是字符串等结构错误、双逗号、`kTimeout`、`kTooLarge`、
    * `kDepthExceeded`、`kDuplicateKey`（`kError` 策略）、`kTrailingGarbage`，以及
-   * 坏值延伸到输入末尾（未闭合，没有同步点）。
+   * 坏值延伸到输入末尾（未闭合，没有同步点）。成员/元素之间的分隔符错误
+   * （尾逗号、缺逗号）不经过本函数，由 `RecoverSeparator` 修补后继续。
    */
   template <typename Stack>
   detail::RecoverResult RecoverValue(Stack& stack, Document& doc, detail::Scanner& scanner,
                                      const ParserConfig& config, ErrorPtr& error,
                                      detail::RecoveryPoint& recovery) const;
+
+  /**
+   * @brief 从「分隔符级」错误中恢复：值本身已完成，只修补成员/元素之间的分隔符。
+   *
+   * @param stack [in,out] 帧栈；栈顶必须是被恢复的父容器帧（调用方保证非空）。
+   * @param doc [in,out] 结果池；成功时不改结构，只把错误追加进 `Errors()`。
+   * @param scanner [in,out] 扫描器；尾逗号时消费闭合符，缺逗号时只退状态、不消费字节。
+   * @param config [in] 运行期配置；读取 `error_policy` 与 `max_errors`。
+   * @param error [in,out] 本次失败的错误；成功时移入 `doc.Errors()` 并清空。
+   *
+   * @return
+   * - `kContinued`：已恢复，父容器仍打开——调用方**必须** `continue`；
+   * - `kRootClosed`：已恢复且刚闭合的是根——调用方置 `root_done` 后 `continue`；
+   * - `kFailed`：不是可恢复的分隔符错误——调用方**必须** `return false`。
+   *
+   * ## 定位
+   * `RecoverValue` 只覆盖「坏值内部」的失败；尾逗号和缺逗号发生在**相邻两个值
+   * 之间**，此时上一个值提交时已经把恢复边界清成 `active == false`，旧的
+   * `try_recover` 于是直接放弃整篇文档（P2-D1/D2）。本函数补上这一层：值已经
+   * 成功写入，绝不能回滚或填 `null`，只把父容器的语法位置修正到「能继续读下一个
+   * 键/值」，错误照样进 `Errors()`。
+   *
+   * ## 步骤
+   * step1. 对象/数组的尾逗号（`{"a":1,}` / `[1,]`）：游标正指着闭合符，消费它并
+   *        闭合当前容器（结构等价于 `allow_trailing_comma`，但保留错误计数）。
+   * step2. 缺逗号（`[1 2]` / `{"a":1 "b":2}` / `[[1] [2]]`）：不消费字节，只把帧
+   *        状态退回「读键」/「读值」，下一轮主循环自然读出下一个值。
+   * step3. 其它状态/字节组合一律不猜：双逗号、缺冒号、键不是字符串等仍按失败处理。
+   * step4. 记录错误：与 `RecoverValue` step6 同一套 `kSkipValue` / `kCollect` 与
+   *        `max_errors` 规则（`max_errors == 0` 表示恢复但不记录）。
+   *
+   * ## 并发/失败语义
+   * - 只在恢复实例（`kRecovering == true`）里被调用，默认 `kAbort` 路径不含它；
+   * - 成功返回时栈深度除「尾逗号闭合一层」外不变，父容器状态已推进；
+   * - 失败时不修改 `doc` / `stack` / 游标——调用方丢弃整个文档。
+   */
+  template <typename Stack>
+  detail::RecoverResult RecoverSeparator(Stack& stack, Document& doc, detail::Scanner& scanner,
+                                         const ParserConfig& config, ErrorPtr& error) const;
 };
 
 /// @brief 默认解析器别名。
@@ -1670,6 +1712,87 @@ detail::RecoverResult BasicParser<Policy>::RecoverValue(Stack& stack, Document& 
 }
 
 template <typename Policy>
+template <typename Stack>
+detail::RecoverResult BasicParser<Policy>::RecoverSeparator(Stack& stack, Document& doc,
+                                                             detail::Scanner& scanner,
+                                                             const ParserConfig& config,
+                                                             ErrorPtr& error) const {
+  // step0: 只处理容器内部、且错误对象确实是两类分隔符错误；根值没有父容器可修补。
+  const auto* json_error = dynamic_cast<const JsonError*>(error.get());
+  if (json_error == nullptr || stack.empty() || scanner.AtEnd()) {
+    return detail::RecoverResult::kFailed;
+  }
+  const JsonFailure failure = json_error->Failure();
+  if (failure != JsonFailure::kTrailingComma && failure != JsonFailure::kUnexpectedChar) {
+    return detail::RecoverResult::kFailed;
+  }
+
+  detail::Frame& frame = detail::TopFrame(stack);
+  detail::RecoverResult result = detail::RecoverResult::kFailed;
+  switch (frame.state) {
+    case detail::ContainerState::kObjectKey:
+      // step1: 对象尾逗号：游标停在 `}` 上，等价于「没有下一个成员」。
+      if (failure == JsonFailure::kTrailingComma) {
+        scanner.Advance();
+        result = CloseContainer(stack, doc) ? detail::RecoverResult::kRootClosed
+                                            : detail::RecoverResult::kContinued;
+      }
+      break;
+    case detail::ContainerState::kArrayFirst:
+    case detail::ContainerState::kArrayValue:
+      if (failure == JsonFailure::kTrailingComma) {
+        // step1: 数组尾逗号：游标停在 `]` 上。
+        scanner.Advance();
+        result = CloseContainer(stack, doc) ? detail::RecoverResult::kRootClosed
+                                            : detail::RecoverResult::kContinued;
+      } else {
+        // step2: 标量已提交、`[1 2]` 的就地分隔符检查失败。首元素时状态还是
+        //        kArrayFirst，两者都按「等值」处理：不消费字节，下一轮把当前
+        //        字节当新元素读。
+        result = detail::RecoverResult::kContinued;
+      }
+      break;
+    case detail::ContainerState::kObjectValue:
+      // step2: 标量已提交、`{"a":1 "b":2}`：标量提交路径没有把状态推到
+      //        AfterValue，下一个字节必须是键的开引号，退回到「读键」。
+      if (scanner.Peek() == '"') {
+        frame.state = detail::ContainerState::kObjectKey;
+        result = detail::RecoverResult::kContinued;
+      }
+      break;
+    case detail::ContainerState::kObjectAfterValue:
+      // step2: 容器值闭合后缺逗号 `{"a":[1] "b":2}`：同上，退回到「读键」。
+      if (scanner.Peek() == '"') {
+        frame.state = detail::ContainerState::kObjectKey;
+        result = detail::RecoverResult::kContinued;
+      }
+      break;
+    case detail::ContainerState::kArrayAfterValue:
+      // step2: 容器值闭合后缺逗号 `[[1] [2]]`：退回到「读值」。
+      frame.state = detail::ContainerState::kArrayValue;
+      result = detail::RecoverResult::kContinued;
+      break;
+    default:
+      break;
+  }
+  if (result == detail::RecoverResult::kFailed) {
+    return result;
+  }
+
+  // step4: 与 RecoverValue step6 相同的记录规则（kSkipValue 只留首个，
+  //        kCollect 收集到 max_errors 上限；0 = 恢复但不记录）。
+  const bool keep_error = config.max_errors != 0 &&
+                          (config.error_policy == ErrorPolicy::kCollect
+                               ? doc.ErrorCount() < config.max_errors
+                               : doc.ErrorCount() == 0);
+  if (keep_error) {
+    doc.PushError(std::move(error));
+  }
+  error.reset();
+  return result;
+}
+
+template <typename Policy>
 bool BasicParser<Policy>::ParseInternal(std::string_view input, Document& doc, ErrorPtr& error,
                                         const ParserConfig& config) const {
   // 运行期只分叉一次：默认配置（max=0 且 validate=false）走 kChecks=false 实例，
@@ -1774,11 +1897,14 @@ bool BasicParser<Policy>::ParseInternalBody(std::string_view input, Document& do
     if constexpr (!kRecovering) {
       return false;
     } else {
-      if (!recovery.active) {
-        return false;
+      // 值内部失败走 RecoverValue；值已提交后的分隔符失败（尾逗号/缺逗号）
+      // 走 RecoverSeparator——后者的恢复边界已被上一个值清成 false。
+      detail::RecoverResult result = detail::RecoverResult::kFailed;
+      if (recovery.active) {
+        result = RecoverValue(stack, doc, scanner, config, error, recovery);
+      } else {
+        result = RecoverSeparator(stack, doc, scanner, config, error);
       }
-      const detail::RecoverResult result =
-          RecoverValue(stack, doc, scanner, config, error, recovery);
       if (result == detail::RecoverResult::kFailed) {
         return false;
       }

@@ -2034,22 +2034,34 @@ void TestErrorRecoveryCollect() {
     CHECK(literal != nullptr && literal->Failure() == JsonFailure::kUnexpectedChar);
   }
 
-  // ---- 容器内部的**结构**错误（尾逗号）不是「坏值」，按不可恢复处理 --------
+  // ---- 容器内部的分隔符错误（尾逗号 / 缺逗号）按分隔符级恢复（P2-D1/D2）----
   {
     Parser parser;
     Document array_trailing;
     ErrorPtr error1;
-    CHECK(!parser.Parse(R"({"a":[1,],"b":2})", array_trailing, error1,
-                        MakeRecoveryConfig(ErrorPolicy::kCollect)));
-    CHECK(array_trailing.Empty());
-    const JsonError* failure = dynamic_cast<const JsonError*>(error1.get());
+    CHECK(parser.Parse(R"({"a":[1,],"b":2})", array_trailing, error1,
+                       MakeRecoveryConfig(ErrorPolicy::kCollect)));
+    CHECK(array_trailing.Root()["a"].Size() == 1);
+    CHECK(array_trailing.Root()["b"].As<int>() == 2);
+    CHECK(array_trailing.ErrorCount() == 1);
+    const JsonError* failure = RecoveryErrorAt(array_trailing, 0);
     CHECK(failure != nullptr && failure->Failure() == JsonFailure::kTrailingComma);
 
     Document object_trailing;
     ErrorPtr error2;
-    CHECK(!parser.Parse(R"({"a":{"x":1,},"b":2})", object_trailing, error2,
-                        MakeRecoveryConfig(ErrorPolicy::kCollect)));
-    CHECK(object_trailing.Empty());
+    CHECK(parser.Parse(R"({"a":{"x":1,},"b":2})", object_trailing, error2,
+                       MakeRecoveryConfig(ErrorPolicy::kCollect)));
+    CHECK(object_trailing.Root()["a"]["x"].As<int>() == 1);
+    CHECK(object_trailing.Root()["b"].As<int>() == 2);
+    CHECK(object_trailing.ErrorCount() == 1);
+
+    Document missing_comma;
+    ErrorPtr error3;
+    CHECK(parser.Parse(R"({"a":[1 2],"b":3})", missing_comma, error3,
+                       MakeRecoveryConfig(ErrorPolicy::kCollect)));
+    CHECK(missing_comma.Root()["a"].Size() == 2);
+    CHECK(missing_comma.Root()["b"].As<int>() == 3);
+    CHECK(missing_comma.ErrorCount() == 1);
   }
 
   // ---- 嵌套数组里的坏值：只影响它所在的位置，兄弟元素照常保留 ---------------
@@ -2131,10 +2143,10 @@ void TestErrorRecoveryLimits() {
     const char* text;
     JsonFailure failure;
   };
+  // 缺逗号（`{"a":1 "b":2}`）已归入分隔符级恢复（P2-D2），不在本表内。
   const FailureCase cases[] = {
       {"@abc", JsonFailure::kUnexpectedChar},              // 根值本身坏
       {"{\"a\":1,\"\\q\":2}", JsonFailure::kInvalidEscape},  // 键不是合法字符串
-      {R"({"a":1 "b":2})", JsonFailure::kUnexpectedChar},  // 值后缺逗号
       {R"({"a":[1,2})", JsonFailure::kUnexpectedChar},     // 坏值延伸到输入末尾
       {R"({"a":"oops})", JsonFailure::kUnclosedString},    // 字符串未闭合
       {R"({"a":@}x)", JsonFailure::kTrailingGarbage},      // 恢复后又出现尾随垃圾
