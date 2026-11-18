@@ -125,6 +125,18 @@ struct SplicePipe::State final
     /// `Run` 是否已进入；只允许一次。
     std::atomic<bool> run_started{false};
 
+#if defined(__linux__)
+    /**
+     * @brief 运行期自持的 fd 副本（`F_DUPFD_CLOEXEC`）。
+     *
+     * @details `poll`/`splice` 只使用这里的副本，不用调用方的 fd 号：
+     *          调用方在 `Run` 期间 close 并复用原 fd 号时，本模块仍绑定原
+     *          socket，不会把无关 fd 上的数据读写进转发链路（stale fd）。
+     *          -1 表示尚未创建或已关闭；取消路径回退到原 fd。
+     */
+    std::atomic<int> owned_fd[2]{{-1}, {-1}};
+#endif
+
     /// 保护 `done_count` 与等待通知。
     std::mutex done_mutex;
     /// 两个方向都结束时（或取消时）唤醒 `Run`。
@@ -173,17 +185,28 @@ struct SplicePipe::State final
     /// 记一次 timeout（每方向由调用方保证只调一次）。
     void NoteTimeout() { timeouts.fetch_add(1, std::memory_order_relaxed); }
 
+    /// 析构：释放自持 fd 副本。
+    ~State();
+
+    /// 复制两端 fd 为自持副本（`F_DUPFD_CLOEXEC`）；失败时回滚并返回 false。
+    bool PrepareOwnedFds(ErrorPtr* err);
+    /// 关闭自持副本（幂等；`Run` 返回与析构都会调用）。
+    void CloseOwnedFds();
+
     /// 取消：置标志并 shutdown 两端，打断阻塞中的 `poll`/`splice`。
     void Cancel() {
         cancel.store(true, std::memory_order_release);
 #if defined(__linux__)
         // 非 Linux 平台没有 splice 路径（Run 因 Supported() 为假直接返回），
         // 这里也必须隔离 ::shutdown，否则非 Linux 编译缺少声明。
-        if (a_fd >= 0) {
-            (void)::shutdown(a_fd, SHUT_RDWR);
-        }
-        if (b_fd >= 0) {
-            (void)::shutdown(b_fd, SHUT_RDWR);
+        // 优先 shutdown 自持副本：调用方可能已关闭并复用原 fd 号，直接
+        // shutdown 原 fd 会作用到无关对象上（副本创建前回退原 fd）。
+        for (int index = 0; index < 2; ++index) {
+            const int owned = owned_fd[index].load(std::memory_order_acquire);
+            const int fd = owned >= 0 ? owned : (index == 0 ? a_fd : b_fd);
+            if (fd >= 0) {
+                (void)::shutdown(fd, SHUT_RDWR);
+            }
         }
 #endif
         std::lock_guard<std::mutex> lock(done_mutex);
@@ -234,6 +257,42 @@ struct SplicePipe::State final
     /// 起两个方向线程并等待结束。
     bool Run(const ContextPtr& ctx, ErrorPtr* err);
 };
+
+SplicePipe::State::~State() { CloseOwnedFds(); }
+
+#if defined(__linux__)
+bool SplicePipe::State::PrepareOwnedFds(ErrorPtr* err) {
+    for (int index = 0; index < 2; ++index) {
+        const int source = index == 0 ? a_fd : b_fd;
+        // `F_DUPFD_CLOEXEC` 让新 fd 号指向同一个打开文件描述：调用方之后
+        // close 原 fd 只减少引用计数，本模块的 poll/splice 仍绑定原 socket；
+        // 副本也不会被 exec 的子进程继承。
+        const int owned = ::fcntl(source, F_DUPFD_CLOEXEC, 0);
+        if (owned < 0) {
+            const int saved = errno;
+            CloseOwnedFds();
+            if (err != nullptr) {
+                *err = NewError("splice: cannot duplicate fd: " + ErrnoText(saved));
+            }
+            return false;
+        }
+        owned_fd[index].store(owned, std::memory_order_release);
+    }
+    return true;
+}
+
+void SplicePipe::State::CloseOwnedFds() {
+    for (std::atomic<int>& slot : owned_fd) {
+        const int fd = slot.exchange(-1, std::memory_order_acq_rel);
+        if (fd >= 0) {
+            (void)::close(fd);
+        }
+    }
+}
+#else
+bool SplicePipe::State::PrepareOwnedFds(ErrorPtr*) { return false; }
+void SplicePipe::State::CloseOwnedFds() {}
+#endif
 
 void SplicePipe::State::Loop(int index, int in_fd, int out_fd) {
 #if !defined(__linux__)
@@ -365,6 +424,14 @@ bool SplicePipe::State::Run(const ContextPtr& context, ErrorPtr* err) {
         return false;
     }
 
+#if defined(__linux__)
+    // 先持有 fd 副本再启动线程：之后所有 poll/splice 都用自己的副本，
+    // 调用方在 Run 期间关闭/复用原 fd 不会让转发读写到无关对象。
+    if (!PrepareOwnedFds(err)) {
+        return false;
+    }
+#endif
+
     // 取消回调只捕获 state：`Run` 返回后回调仍可安全执行（只碰 fd 与原子量）。
     const std::shared_ptr<State> keep = shared_from_this();
     const DoneSignal::CallbackId callback_id = ctx->Done().AddCallback([keep] {
@@ -372,27 +439,30 @@ bool SplicePipe::State::Run(const ContextPtr& context, ErrorPtr* err) {
     });
 
     try {
+#if defined(__linux__)
+        // 方向线程只使用自持副本：与调用方的 fd 生命周期解耦。
+        const int owned_a = owned_fd[0].load(std::memory_order_acquire);
+        const int owned_b = owned_fd[1].load(std::memory_order_acquire);
+        workers[0] =
+            std::thread([this, owned_a, owned_b] { Loop(0, owned_a, owned_b); });
+        workers[1] =
+            std::thread([this, owned_a, owned_b] { Loop(1, owned_b, owned_a); });
+#else
         workers[0] = std::thread([this] { Loop(0, a_fd, b_fd); });
         workers[1] = std::thread([this] { Loop(1, b_fd, a_fd); });
+#endif
     } catch (...) {
         // 已启动的方向线程可能正阻塞在 poll/splice：先置取消并 shutdown 两端，
         // 再回收。否则 joinable 的 std::thread 在 State 析构时 std::terminate，
         // 且线程会继续访问即将销毁的 State（use-after-free）。
-        cancel.store(true, std::memory_order_release);
-#if defined(__linux__)
-        if (a_fd >= 0) {
-            (void)::shutdown(a_fd, SHUT_RDWR);
-        }
-        if (b_fd >= 0) {
-            (void)::shutdown(b_fd, SHUT_RDWR);
-        }
-#endif
+        Cancel();
         for (std::thread& worker : workers) {
             if (worker.joinable()) {
                 worker.join();
             }
         }
         ctx->Done().RemoveCallback(callback_id);
+        CloseOwnedFds();
         if (err != nullptr) {
             *err = NewError("splice: cannot start worker thread");
         }
@@ -411,6 +481,8 @@ bool SplicePipe::State::Run(const ContextPtr& context, ErrorPtr* err) {
         }
     }
     ctx->Done().RemoveCallback(callback_id);
+    // 两个方向线程都已 join，关闭自持副本；原 fd 仍归调用方所有。
+    CloseOwnedFds();
 
     if (cancel.load(std::memory_order_acquire)) {
         if (err != nullptr) {

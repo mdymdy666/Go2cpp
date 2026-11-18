@@ -10,7 +10,10 @@
  *          5. 1e8 字节压测（双向各 1e8）；
  *          6. 40 轮随机规模/队列/短写/慢写；
  *          7. Context 取消 → 强制关闭两端并回收线程；
- *          8. 参数归一化、空 Stream、重复 Run、已取消 Context 的 API 边界。
+ *          8. 参数归一化、空 Stream、重复 Run、已取消 Context 的 API 边界；
+ *          9. 巨大 write_timeout 封顶（`now + timeout` 有符号溢出防护）；
+ *         10. 队列容量判断的 `size_t` 回绕边界（饱和写法，覆盖 SIZE_MAX 附近）；
+ *         11. splice fd 快照：Run 期间源端 fd 关闭并被复用，不得读写到复用 fd。
  *
  *          运行：`./go2cpp_relay_test`；fail 时退出码 1，并打印文件:行号。
  *
@@ -24,16 +27,26 @@
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/error.hpp"
 #include "go2cpp/relay/relay_pipe.hpp"
+#include "go2cpp/relay/splice_pipe.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -540,6 +553,113 @@ void TestHugeWriteTimeoutIsClamped() {
     std::fflush(stdout);
 }
 
+// ---------------------------------------------------------------------------
+// 10. 队列容量判断的 size_t 回绕边界
+// ---------------------------------------------------------------------------
+void TestQueueCapacityHasRoomGuard() {
+    std::printf("[test] 10. 队列容量回绕边界（饱和判定）\n");
+    std::fflush(stdout);
+
+    using go2cpp::relay::detail::QueueHasRoom;
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+
+    // 常规边界：恰好塞满允许，超出 1 字节拒绝。
+    RELAY_CHECK(QueueHasRoom(0, 0, 0));
+    RELAY_CHECK(QueueHasRoom(0, 100, 100));
+    RELAY_CHECK(!QueueHasRoom(0, 101, 100));
+    RELAY_CHECK(QueueHasRoom(50, 50, 100));
+    RELAY_CHECK(!QueueHasRoom(50, 51, 100));
+
+    // 回绕边界：`used + incoming` 在 size_t 上回绕，旧写法的
+    // `used + incoming > capacity` 会判假（误以为有空间），从而绕过容量上限。
+    RELAY_CHECK(!QueueHasRoom(kMax, 1, kMax));
+    RELAY_CHECK(!QueueHasRoom(kMax - 10, 100, kMax));
+    // 恰好到 kMax：允许，验证等号方向没有被防御写法写反。
+    RELAY_CHECK(QueueHasRoom(kMax - 10, 10, kMax));
+    // 不变量被破坏（used > capacity）时拒绝，且不能因减法下溢而误判有空间。
+    RELAY_CHECK(!QueueHasRoom(kMax, 0, kMax - 1));
+
+    std::printf("  9 boundary checks passed (SIZE_MAX wrap guarded)\n");
+    std::fflush(stdout);
+}
+
+#if defined(__linux__)
+// ---------------------------------------------------------------------------
+// 11. splice fd 快照：Run 期间关闭并复用源端 fd 号
+// ---------------------------------------------------------------------------
+void TestSpliceStaleFdSnapshot() {
+    std::printf("[test] 11. splice: 源端 fd 关闭并被复用后不得使用 stale fd\n");
+    std::fflush(stdout);
+
+    int source_pair[2] = {-1, -1};
+    int sink_pair[2] = {-1, -1};
+    int reused_pair[2] = {-1, -1};
+    RELAY_CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, source_pair) == 0);
+    RELAY_CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, sink_pair) == 0);
+    RELAY_CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, reused_pair) == 0);
+
+    const int a = source_pair[1];  // SplicePipe 源端：稍后关闭并复用它的 fd 号
+    const int b = sink_pair[1];    // SplicePipe 目的端
+    go2cpp::relay::SpliceConfig cfg;
+    cfg.write_timeout = std::chrono::milliseconds(30000);
+    go2cpp::relay::SplicePipe pipe(a, b, cfg);
+
+    const auto ctx = Context::WithCancel(Context::Background());
+    std::atomic<bool> done{false};
+    bool run_ok = false;
+    ErrorPtr run_error;
+    std::thread worker([&] {
+        run_ok = pipe.Run(ctx.first, &run_error);
+        done.store(true, std::memory_order_release);
+    });
+
+    // 让两个方向线程完成首轮 splice 并停到 poll 上。
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // 关闭 A 端原 fd，并把一个无关 socket 塞进同一个 fd 号：这是「fd 号
+    // 已被复用」的 stale 场景。之后往无关 socket 写入的数据**不得**出现在
+    // 转发链路的 B 端。
+    RELAY_CHECK(::close(a) == 0);
+    const int reused_fd = reused_pair[0];
+    RELAY_CHECK(::dup2(reused_fd, a) == a);
+    const char payload[] = "STALE-FD-LEAK";
+    RELAY_CHECK(::write(reused_pair[1], payload, sizeof(payload)) > 0);
+
+    // 旧实现会把 reused fd 上的数据读出来写进 B 端；防护实现仍绑定原
+    // socket，B 端收不到任何字节。等待窗口 > poll 的 500 ms 分片，确保
+    // 关闭前已在 poll 上的实现也有机会返回并再次轮询。
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    pollfd ready{};
+    ready.fd = sink_pair[0];
+    ready.events = POLLIN;
+    const int leaked = ::poll(&ready, 1, 0);
+    RELAY_CHECK(leaked == 0);
+
+    // 取消：线程必须有界退出，且 Run 报告失败而不是崩溃。
+    ctx.second();
+    const bool finished = WaitUntil(
+        [&] { return done.load(std::memory_order_acquire); },
+        std::chrono::milliseconds(5000));
+    RELAY_CHECK(finished);
+    if (finished) {
+        worker.join();
+        RELAY_CHECK(!run_ok);
+        RELAY_CHECK(run_error != nullptr);
+    } else {
+        std::abort();
+    }
+
+    (void)::close(source_pair[0]);
+    (void)::close(a);  // a 号此时是 reused_fd 的副本
+    (void)::close(sink_pair[0]);
+    (void)::close(b);
+    (void)::close(reused_fd);
+    (void)::close(reused_pair[1]);
+    std::printf("  stale fd after reuse not forwarded; run ended on cancel\n");
+    std::fflush(stdout);
+}
+#endif  // defined(__linux__)
+
 void TestApiEdges() {
     std::printf("[test] 8. API 边界\n");
     std::fflush(stdout);
@@ -619,6 +739,10 @@ int main() {
     TestContextCancel();
     TestApiEdges();
     TestHugeWriteTimeoutIsClamped();
+    TestQueueCapacityHasRoomGuard();
+#if defined(__linux__)
+    TestSpliceStaleFdSnapshot();
+#endif
     Test100MBStress();
 
     const int failures = Failures().load(std::memory_order_relaxed);

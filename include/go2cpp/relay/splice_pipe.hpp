@@ -74,6 +74,8 @@ struct SpliceStats {
  *
  * ## 不变量
  * - 数据不进入用户态：全程只有 `splice` 与 `poll`；
+ * - 轮询与转发只使用 `Run` 开始时 `dup` 的自持 fd 副本，不使用调用方的
+ *   fd 号快照：调用方关闭/复用原 fd 不会造成 stale fd 读写；
  * - 每个方向独立失败、独立统计；EOF 时只 `shutdown(目的端, SHUT_WR)`；
  * - `Run()` 至多成功进入一次，返回后所有线程已回收、管道已关闭。
  */
@@ -81,7 +83,10 @@ class SplicePipe final {
 public:
     /**
      * @brief 构造并归一化配置。
-     * @param a_fd [in] A 端 fd（不拥有；必须存活到 `Run` 返回）。
+     * @param a_fd [in] A 端 fd（不拥有；`Run` 开始时必须有效）。实现会在
+     *                    `Run` 开始时 `dup` 一份自持副本，之后所有 `poll`/
+     *                    `splice` 只用副本——运行期关闭并复用原 fd 号不会让
+     *                    转发读写到无关 fd（stale fd），副本在 `Run` 返回时关闭。
      * @param b_fd [in] B 端 fd（不拥有；同上）。
      * @param cfg  [in] 参数；零值按 `SpliceConfig` 注释归一化。
      */

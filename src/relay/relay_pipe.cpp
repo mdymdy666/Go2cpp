@@ -322,7 +322,9 @@ public:
             return PushResult::kClosed;
         }
         bool waited = false;
-        while (m_bytes + bytes > m_capacity) {
+        // 防回绕：用减法判定（等价 `m_bytes + bytes > m_capacity`，但不会在
+        // `size_t` 上回绕）。`m_bytes <= m_capacity` 是 ChunkQueue 的不变量。
+        while (!detail::QueueHasRoom(m_bytes, bytes, m_capacity)) {
             if (m_closed) {
                 return PushResult::kClosed;
             }

@@ -216,6 +216,24 @@ inline ErrorPtr ErrTimeout() {
 namespace detail {
 /// 实现状态；定义在 `src/relay/relay_pipe.cpp`，对外保持不透明。
 struct RelayPipeState;
+
+/**
+ * @brief 有界队列是否还能容纳 `incoming` 字节。
+ *
+ * @details 用减法判定而不是 `used + incoming > capacity`：后者是 `size_t`
+ *          加法，`used` 接近 `SIZE_MAX` 时回绕会让比较判假，从而绕过容量上限。
+ *          前置不变量是 `used <= capacity`（`ChunkQueue` 的 `m_bytes` 恒满足）；
+ *          即使该不变量被破坏也返回 false，不会发生 `capacity - used` 下溢。
+ *
+ * @param used [in] 队列已占用字节数。
+ * @param incoming [in] 待入队字节数。
+ * @param capacity [in] 队列容量（字节）。
+ * @return 入队后不超过容量返回 true。
+ */
+constexpr bool QueueHasRoom(std::size_t used, std::size_t incoming,
+                            std::size_t capacity) noexcept {
+    return used <= capacity && incoming <= capacity - used;
+}
 }  // namespace detail
 
 /**
