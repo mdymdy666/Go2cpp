@@ -21,6 +21,7 @@
 
 ```text
 include/go2cpp/frame/frame_codec.hpp   # FrameSpec / Frame / FrameCodec / Error
+include/go2cpp/frame/error_bridge.hpp   # frame::Error -> go2cpp::error::ErrorPtr（可选头）
 src/frame/frame_codec.cpp              # 编解码实现（复用 hash::Crc32）
 tests/frame/test_frame_codec.cpp       # 验收测试（单文件，自包含）
 cmake/Go2CppFrame.cmake                # go2cpp_frame（STATIC）+ go2cpp_frame_codec_test
@@ -36,11 +37,12 @@ docs/modules/frame-codec.md            # 本文
 测试随 `GO2CPP_BUILD_TESTS` 构建。
 
 ```bash
-cmake -S . -B .build-bento-wsl
-cmake --build .build-bento-wsl --target go2cpp_frame_codec_test -j8
-cd .build-bento-wsl && ctest -R go2cpp_frame_codec_test --output-on-failure
+# 目录名任意，这里用 .build-frame；仓库当前也在用 .build-p204 / .build-t3-frame
+cmake -S . -B .build-frame
+cmake --build .build-frame --target go2cpp_frame_codec_test -j8
+cd .build-frame && ctest -R go2cpp_frame_codec_test --output-on-failure
 # 直接跑（打印帧率 / 峰值内存）：
-./.build-bento-wsl/go2cpp_frame_codec_test
+./.build-frame/go2cpp_frame_codec_test
 ```
 
 ## 3. 线上格式
@@ -110,9 +112,10 @@ class FrameCodec {
 public:
     explicit FrameCodec(FrameSpec spec);
 
-    bool Encode(const Frame& frame, std::vector<std::uint8_t>* out, Error* err) const;
+    bool Encode(const Frame& frame, std::vector<std::uint8_t>* out,
+                Error* err = nullptr) const;
     bool Feed(const std::uint8_t* data, std::size_t len, std::vector<Frame>* frames,
-              std::size_t* consumed, Error* err);
+              std::size_t* consumed, Error* err = nullptr);
     void Reset() noexcept;
 
     const FrameSpec& Spec() const noexcept;
@@ -133,7 +136,7 @@ public:
 | 粘包 | 一次 `Feed` 解出全部完整帧，顺序不变 |
 | 出错 | 返回 `false`，内部缓冲**立即清空**（帧边界已不可信，调用方应断开连接）；出错前已解出的完整帧仍留在 `*frames` 里 |
 | `Reset` | 丢弃半包并释放缓冲（重连 / 换协议）。不影响 spec 与已交付的 Frame |
-| `err` 指针 | 可传 `nullptr`；进入 `Encode`/`Feed` 时先 `Clear()`，成功时保持空 |
+| `err` 指针 | 可传 `nullptr`（**宽松 API：传 nullptr 会吞掉全部错误诊断**，业务路径必须传）；进入 `Encode`/`Feed` 时先 `Clear()`，成功时保持空 |
 | 线程模型 | 一个实例对应一条字节流，`Feed` 不可并发；`Encode` 只读 spec，可并发（自定义 checksum 需无共享状态） |
 
 ### 4.2 错误码
@@ -218,12 +221,15 @@ Bento 传输层继续用 `bento::net::Frame`；**JinShan 的 RDRL/RDCH 用本模
 - **实测**（WSL2 / GCC 13 / Release `-O3` / 单线程 / 混合载荷 0–119 B）：
   1e6 帧 encode→随机切分 Feed→逐帧字节校验 **0.218 s ≈ 4.59 Mframes/s**，
   载荷合计 59.5 MB，进程 VmHWM 8.58 MB；
+- **实测（1024 B 定长载荷，`examples/frame/bench_frame.cpp`，`-O2` 直编、绑核）**：
+  encode **84.09 ns/帧**、decode **90.91 ns/帧**（3 轮中位，CRC 开），约 11.9 / 11.0 Mframes/s；
+  复现命令见 `examples/frame/README.md`（大载荷下固定开销被摊薄，帧率高于小载荷压测）；
 - 压测代码在 `tests/frame/test_frame_codec.cpp`（`TestStressMillionFrames`），
   ASan/UBSan/LSan 下同一用例通过（无泄漏、无越界，见 §7）。
 
 ## 7. 测试
 
-`tests/frame/test_frame_codec.cpp`（自包含，无外部测试框架依赖）：
+`tests/frame/test_frame_codec.cpp`（自包含，无外部测试框架依赖；**共 17 个 `Test*` 用例**，`main` 逐个注册）：
 
 | 用例 | 覆盖点 |
 |---|---|
