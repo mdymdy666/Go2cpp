@@ -2672,3 +2672,19 @@ goal `goal-7f2fb2f7`（60 轮上限）。
   JoinError override 改 false → 红，还原绿；全仓 `go2cpp_tests` 编译 FULL=0（legacy/bento 头文件
   无语法错误）。
 - 未做：bento/legacy 的功能测试（结构同核心、编译已过；下轮补 bento 测试用例）。
+
+**第 70-72 轮（补节 10/16 + P1 修复批启动）**：
+- 补节完成（累计 10 个）：concurrency（API 61.1%，P1 元素析构泄漏）、network（83.7%）、distributed
+  （100%）、tunnel（100%）、rpc（100%）、storage（92.1%/默认 100%）、debug（95.7% 有效）、p2p（100%）、
+  logging（100%）、app（96 核心矩阵）——每份报告追加「缺陷清单 + 逐 API 矩阵 + 安全审计」3 节，
+  补测均含独立 target 注册与运行数字。
+- **json 四类错误路径测试**（父 agent 注册 cmake 并实测）：tests/json/test_error_paths.cpp
+  **140 checks / 0 failures**（尾逗号 kTrailingComma@8、缺逗号 kUnexpectedChar@8、空数组、嵌套回退）；
+  发现真实 P2：kCollect 恢复模式对分隔符级错误整篇失败且 Errors()==0（IsRecoverableFailure 与
+  try_recover 的 recovery.active 不一致），已锁为回归锚点。
+- **P1 修复批启动**：logging 4 P1（8a077798）、storage 4 P1（2932dd1e）；concurrency P1（元素析构泄漏）
+  因 delegation 并发上限 8 暂未启动，待槽位。
+- 补节在跑：bento（75%，补测 65 checks）、reflect（5 条缺陷定位）、config（热更新/事务锁/解析边界）、
+  media、json、frame。
+- 全局 AGENTS.md 追加「多 Agent 父子协作规范」（34014B，已同步 .codex 副本）——提示词 10 节 +
+  子交付 8 字段 + 修复模板 + commit 规范 + 验收 checklist。

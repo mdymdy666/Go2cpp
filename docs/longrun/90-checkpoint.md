@@ -722,3 +722,10 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - **全仓 AddError 接口**（用户需求）：核心 Error 虚接口（98fd0d8）+ WrappedError/JoinError override、
   legacy 3 处、bento 3 处（b06e77f）；15 checks/0、变异红/绿、全仓编译 FULL=0；
 - 未做：bento/legacy 功能测试（下轮补）。
+
+### 19.3 第 5-7 批（2026-11-18 18:30）
+
+- 补节 10/16 完成（concurrency/network/distributed/tunnel/rpc/storage/debug/p2p/logging/app）；
+- json 错误路径 140 checks 全绿 + P2 恢复模式缺陷锁定；
+- P1 修复批：logging（8a077798）、storage（2932dd1e）；concurrency 待槽位；
+- 在跑：bento/media/json/frame/reflect/config。
