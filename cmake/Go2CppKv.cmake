@@ -141,4 +141,13 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_storage_features_bench
              COMMAND go2cpp_storage_features_bench --n=1000000)
     set_tests_properties(go2cpp_storage_features_bench PROPERTIES TIMEOUT 900)
+    # ---- public API gap coverage（T3 2026-11-18：Data/ApproximateSize/
+    # alive_flag/Files/Capacity/options/Topics/ReadRaw/Offset 等直接调用） ----
+    add_executable(go2cpp_public_api_gap_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/storage/public_api_gap_test.cpp)
+    target_link_libraries(go2cpp_public_api_gap_test PRIVATE go2cpp_kv)
+    target_compile_options(go2cpp_public_api_gap_test PRIVATE ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_public_api_gap_test COMMAND go2cpp_public_api_gap_test)
+    set_tests_properties(go2cpp_public_api_gap_test PROPERTIES TIMEOUT 300)
+
 endif()

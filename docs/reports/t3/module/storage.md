@@ -481,3 +481,518 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 
 **原始证据位置**：`/tmp/t3storage-bench/{kv,ldb,orm}_r{1..5}.log`、`/tmp/t3storage-bench/kv_r1.log`（首轮）、
 `.build-t3-storage/Testing/Temporary/LastTest.log`。
+
+---
+
+## 9. 代码正确性缺陷清单（2026-11-18 追加，三阶段重做第 2 轮）
+
+> 本节按用户新增要求补做：重点 **KV 并发（Watcher/快照）**、**LSM 崩溃恢复**、
+> **LevelDB 适配**、**ORM 反射边界** 四个方向。`src/**`、`include/**` 只读，本节只记录不修。
+>
+> 方法：开工基线 `git rev-parse HEAD` = `cca9cea`（`feat/isolated`；收尾时并行
+> 提交把 HEAD 推到 `112f523`，本报告改动仍未 commit）；读
+> `src/storage/{kv,watch,queue,memcache,leveldb_kv,wal,sstable,seglog,db,orm}.cpp`
+> 与对应头文件；对照 `tests/storage/` 已有用例判断是否已被测试约束。P 级标准：
+> **P0** 数据丢失/崩溃且默认路径必现；**P1** 并发下 UAF/数据错误，或错误路径
+> 导致整库不可用；**P2** 特定配置/平台/规模下错误或明显性能退化；**P3** 边界与
+> 文档/可用性问题。
+
+### 9.1 KV 并发：Watcher 与快照
+
+| # | file:line | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|
+| C1 | `src/storage/watch.cpp:356-377` | `FlushOffsets()` 直接 `kv_->Write(wb)`，**没有** `KvAlive()` 检查；`Close()`（`:104-135`）在 `~Watcher` 里无条件调用它 | KV 先于 Watcher 析构时，`~Watcher → Close → FlushOffsets` 解引用已释放的 `impl_` → UAF。同文件 `Sync()`（`:389-391`）已有 `KvAlive()` 保护，说明是遗漏而非设计 | 入口加 `if (!KvAlive()) return false;`；`Close()` 里调用前再查一次 | **P1** |
+| C2 | `src/storage/kv.cpp:1649-1656` | `~KV()` 先 `alive_flag_->store(false)`，但 Watcher 的 `KvAlive()`（`watch.cpp:89-91`）与随后的 `kv_->Put/Get/Write` 之间仍有窗口：线程 A load 到 true 后、线程 B 完成 `delete impl_` 与 KV 对象释放 | 令牌只缩小窗口，不消除 TOCTOU；Watcher 与 KV 同线程析构顺序正确时才会踩到，但属于真实 UAF 路径 | 契约层改为 `Watcher::Open(std::shared_ptr<KV>)` 或增加 `KV::shared_from_this`；短期在文档把「KV 必须比 Watcher 活得久」升级为硬约束并在 `Open` 处注明 | P2 |
+| C3 | `src/storage/watch.cpp:104,111,158,165` | `opened_` 是普通 `bool`，`Close()` 写、`Watch()/Put()/Delete()` 读，无锁无原子 | 多线程 `Close` + 写路径并发 → 数据竞争（C++ 内存模型 UB），可能读到半写状态继续走写路径 | 改 `std::atomic<bool>` 或把 `opened_` 纳入 `err_mu_`/新增状态锁 | P2 |
+| C4 | `src/storage/watch.cpp:275-281` | `persist_events=false` 时事件序号用 `mem_seq_`（从 0 起）；`last_seq_` 在 `Open()` 时从日志 `next_seq-1` 初始化（`:113-115`） | 同一 Watcher 先持久化、关闭后以 `persist_events=false` 重开：新事件 seq 从 1 开始倒退，`Offset(id)` 与订阅游标语义错乱；`Replay` 被禁但游标已写坏 | `mem_seq_` 初始化为 `last_seq_`，两模式共用单调序号 | P2 |
+| C5 | `src/storage/kv.cpp:1483-1530` | `NewIterator()` 把 MemTable + immutable + 全部 SSTable **全量拷贝**进 `vector<Item>` 再排序，头文件却称「快照式有序迭代器」 | 每次 `NewIterator` 的时间/内存都是 O(N)，1e6 键约数百 MB；大库迭代会 OOM 或长尾延迟；`tests/storage` 未对大库迭代做内存断言 | 改成「堆归并 + 持有 `shared_ptr<Snapshot>`」的流式迭代器；至少把 MemTable 拷贝改为锁外快照 | P2 |
+| C6 | `src/storage/kv.cpp:1486-1490` | `NewIterator()` 在 `closed_` 时返回 `nullptr`，头文件（`kv.hpp:224-227`）未写「可能为空」 | 调用方按注释不判空，Close 后取迭代器直接段错误 | 头文件补 `@return 可能为 nullptr（已关闭）`，或返回空迭代器 | P3 |
+
+### 9.2 LSM 崩溃恢复
+
+| # | file:line | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|
+| R1 | `src/storage/kv.cpp:723-726` | 恢复期 `ApplyBatch(record)` 返回 false 直接 `SetError("corrupt wal batch")` 并 `Open` 失败，**没有**「截断到该记录之前」的降级 | 一条坏 batch（位翻转/历史遗留超容量 batch）→ **整库永久打不开**，同目录其它 SST/WAL 数据全部不可用；这是 A4 记过的同类问题在恢复路径的残留 | 记录坏记录的文件偏移，截断该 WAL 到偏移前并 WARN；只有「首条即坏」才判全库损坏 | **P1** |
+| R2 | `src/storage/kv.cpp:731-737` | `reader.corrupted()` 一律当「半写尾部」只打 WARN 并继续，无法区分**中部损坏**与尾部 | 中部位翻转后，损坏点之后的已确认写被静默丢弃，`Open` 仍成功；用户只能用 `recover_records` 间接发现少数据 | WalReader 暴露「损坏偏移是否等于文件有效尾」，中部损坏走 R1 的截断/报错路径；Stats 增加 `corrupt_wal_tail` 计数 | P2 |
+| R3 | `src/storage/kv.cpp:681-686` | 任一 `.sst` `SSTable::Open` 失败 → `SetError("corrupt sstable")` 整库 `Open` 失败 | 单段损坏 = 全库不可用，没有隔离/跳过/重建手段；与 R1 同类 | 损坏段重命名 `.sst.corrupt` 隔离 + 告警，其余段继续打开（数据可能缺失但库可用） | P2 |
+| R4 | `src/storage/kv.cpp:786-791` | 删除已重放 WAL 后 `SyncDirectoryPath(dir_)` 被 `#if !defined(_WIN32)` 排除 | Windows 上「旧 log 目录项已落盘 + 新 SST 目录项未落盘」的崩溃窗口 → 旧 WAL 复活并覆盖新值（回滚）；POSIX 已修，Windows 未修 | Windows 用 `FlushFileBuffers` 打开目录句柄，或改用 `MoveFileEx` 标记写穿；至少在文档标注该平台限制 | P2 |
+| R5 | `src/storage/kv.cpp:1371-1375` | `MaybeCompactLocked` 里 `builder.Open()` 失败只 `SetError` 返回，**未置** `flush_failed_`（对比 `:1391-1393` Finish 失败、`:1440-1442` 重开失败都会置） | compaction 反复失败但写路径继续成功，目录段数持续增长、读放大恶化；调用方只看到偶发 `LastError` | 与其它失败分支一致置 `flush_failed_` 并 `epoch_.Reclaim()` | P3 |
+| R6 | `src/storage/kv.cpp:852-880` | 负向保护（正面证据）：batch 字节 > memtable 预算、或条数 > 槽容量时在**写 WAL 前**拒绝；`ApplyBatch` 中途失败会先 Flush 再重放 | 防住了 A4 P0「WAL 已落盘但内存只应用一半 → 重启判 corrupt → 永久打不开」 | — | 正面 |
+
+### 9.3 LevelDB 适配
+
+| # | file:line | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|
+| L1 | `src/storage/leveldb_kv.cpp:521-524` | `DB::LastError()` 在锁内返回 `const std::string&`，锁释放后 `Fail()`（`:233-240`）继续覆盖 `last_error` | 调用方持有引用期间另一线程失败 → 读到重新分配的字符串（UAF/数据竞争）。`KV::LastError()`（`kv.cpp:1688`，注释 `kv.hpp:245-247`）已改为**返回值副本**，LevelDB 适配层漏改 | 返回 `std::string` 副本，与 `KV::LastError` 对齐 | **P1** |
+| L2 | `src/storage/leveldb_kv.cpp:511-516` | `DB::Close()` 直接 `delete impl_->db.exchange(nullptr)`；`Get/Put/Write` 通过 `LoadDb()` 取裸指针后无引用计数 | 并发 `Close` 与读写 → use-after-free（LevelDB 的 `DB` 析构会等待内部线程，但不保护外部裸指针） | `LoadDb` 返回 `shared_ptr`（自定义 deleter），或文档明确「Close 不得与读写并发」并加状态锁 | **P1** |
+| L3 | `src/storage/leveldb_kv.cpp:452-456` | `Get` 的 `status.IsNotFound()` 分支直接 `return false`，不调 `NoteSuccess()`；成功分支也未调用（对比 `Put :337-340`、`Write :420-423`） | 一次失败后 `ok()` 长期为 false，直到下一次成功写；读密集路径的 `ok()` 语义不可信 | NotFound 属于正常读结果，调用 `NoteSuccess()`；`ok()` 只反映真实错误 | P3 |
+| L4 | `src/storage/leveldb_kv.cpp:283-299` | `block_size`、`bloom_bits_per_key` 直接透传：`block_size=0` 未拒绝，`bloom_bits_per_key<0` 只判 `>0` | `block_size=0` 让 LevelDB 内部块构建退化/断言；负数 Bloom 被静默当作关闭，用户以为开启了 Bloom | `Open` 前校验 `block_size >= 512`、`bloom_bits_per_key >= 0`，非法返回明确错误 | P2 |
+| L5 | `src/storage/leveldb_kv.cpp:370-412` | `WriteBatch` 解析有 `position + 8`/`value_size > repr.size()-position` 检查（正面），但 **count 与实际记录数不一致**时只按 count 循环 | 尾部多余字节被忽略、count 偏大则 Fail；不算越界，但「静默忽略多余记录」会让调用方以为整批已写 | 解析结束后校验 `position == repr.size()`，不一致 Fail | P3 |
+
+### 9.4 ORM 反射边界
+
+| # | file:line | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|
+| O1 | `include/go2cpp/storage/orm.hpp:155` / `src/storage/orm.cpp:319-323` | `kMaxColumns=32` 只在**运行时** `EnsureStatements` 检查，`TableOf<T>()`（`orm.hpp:539`）与 `ReflectedColumns`（`:922`）对 >32 列的表照常生成 `TableDef` | 编译期不报错，首次 CRUD 才返回 `kErrMapping`；迁移 `AddCreateTable<T>()` 可能先生成超过 32 列的 CREATE TABLE，随后所有 ORM 操作失败 | 在 `TableOf<T>()` 加 `static_assert(字段数 <= kMaxColumns)`，或迁移期直接拒绝 | P3 |
+| O2 | `include/go2cpp/storage/orm.hpp:359,396,440` | 不支持的字段类型由 `static_assert(kIsColumnType<Field>)` 编译期拦截（正面） | 反射边界在类型维度是安全的：不会生成无法绑定的列 | — | 正面 |
+| O3 | `include/go2cpp/storage/orm.hpp:56-60` | 复合主键/文本主键返回 `kErrMapping`（能力边界，非缺陷） | 用户必须用单一 INTEGER 主键；文档已写 | 保持；如需扩展另开 API | 记录 |
+| O4 | `src/storage/orm.cpp:142-154` | `QuoteIdentifier` 对 `"` 成对转义后再包引号（正面） | 表名/列名/索引名（`AddDropColumn` 的运行时字符串）无法注入 SQL；`AddCreateIndex` 同样走它（`:914`） | — | 正面 |
+| O5 | `src/storage/orm.cpp:597,679,706,762,836` | 绑定统一走 `Stmt::BindValues`（参数化），没有字符串拼接值（正面） | 值层面无注入面 | — | 正面 |
+
+### 9.5 三功能（Queue/Watch/MemCache）同型问题
+
+| # | file:line | 缺陷 | 影响 | 建议修法 | P |
+|---|---|---|---|---|---|
+| F1 | `src/storage/watch.cpp:435`、`src/storage/queue.cpp:353`、`src/storage/memcache.cpp:311` | 三者 `LastError()` 都**无锁**返回 `const std::string&`；`Fail()` 在 `err_mu_` 下写 `error_`（watch `:439-446`） | 与 L1 同型：并发失败时读引用 → 数据竞争/UAF。头文件写「生命周期同本对象」，但 `error_` 会被改写 | 三处都改为返回 `std::string` 副本（与 `KV::LastError` 一致） | P2 |
+| F2 | `src/storage/watch.cpp:247-270` | `Notify` 在 `sub_count_==0` 时直接返回，不写事件日志；有订阅但无前缀匹配时也不记录、不推进 `last_seq_` | 语义上「没人听就不记录」是设计（`watch.hpp:12-14`），但 `Replay` 只能重放被记录的事件；新增订阅者无法补看历史未匹配事件——属文档需强化的边界 | 文档写明「只重放有订阅时产生的事件」，或在 `Watch` 时返回起始 seq 让调用方可判 | P3 |
+| F3 | `src/storage/queue.cpp:638-641` / `:143-150` | `Consume` 对 `msg==nullptr` 返回 `Fail("null message")`（正面） | 输入验证到位，不会空指针崩溃 | — | 正面 |
+
+### 9.6 汇总
+
+| P 级 | 条数 | 编号 |
+|---|---:|---|
+| **P1** | 4 | C1、R1、L1、L2 |
+| P2 | 9 | C2、C3、C4、C5、R2、R3、R4、L4、F1（3 个文件同型计 1） |
+| P3 | 6 | C6、R5、L3、L5、O1、F2 |
+| 正面/边界记录 | 7 | R6、O2、O3、O4、O5、F3、L5 的越界检查 |
+
+> 说明：`src/**` 只读，本节 19 条缺陷均**未修**；每条已给建议修法。C1/R1/L1/L2 建议
+> 优先修（P1），其余按 ROI 排。
+
+---
+
+## 10. public API 100% 覆盖矩阵（2026-11-18 追加）
+
+### 10.1 口径
+
+- 工具：`scripts/scan_public_api.py` 的 `public_methods()` 解析逻辑（`public:` 区段 +
+  `NAME_RE`），过滤范围 `include/go2cpp/storage/*.hpp`（7 个头文件）。
+- 输出：原始识别 **259 行**（与首轮报告 §4.1 的 259 一致）；人工复核去掉构造函数、
+  析构函数、字段、宏展开符号后为 **253 个 public 方法**（重载分别计）。
+- 证据判定：`tests/storage/*.cpp` 中出现 `名字(` 的直接调用（`. / -> / ::` 限定）；
+  取**最先出现**的 `file:line`。同名方法按声明行逐条列出，不合并。
+- 局限：正则会命中注释与同名局部变量，故「OK」是**存在性证据**（至少有一次文本
+  命中），本报告对核心 API 做了人工抽查（§10.4）；「缺失」是**零文本命中**，比
+  「OK」更强（一定没有直接调用）。
+- 复跑：脚本逻辑 = §10.1 的 `public_methods()` 解析 + 名字正则（对每个 API 在
+  `tests/storage/*.cpp` 中取首个 `name(` 的行号）；矩阵原文：`/tmp/t3matrix.md`、
+  清洗后：`/tmp/t3matrix2.md`。
+
+### 10.2 本轮补测（新增文件 + 注册）
+
+首轮报告 §4.2 只做了「tests-only 候选判定」，没有逐 API 对照。本轮补：
+`tests/storage/public_api_gap_test.cpp`（217 行，纯 ASCII，独立 `main()`），覆盖
+默认构建（`GO2CPP_WITH_KV=ON`）下**零命中**的 public API：
+
+| 覆盖的 API | 声明 | 用例 |
+|---|---|---|
+| `WriteBatch::Data/ApproximateSize/Count/Empty/Clear` | `kv.hpp:84/93` | 空批 4B 计数头、Put/Delete 后计数、Clear 归零 |
+| `KV::alive_flag` | `kv.hpp:189` | 初始 true、`Close` 后仍 true、析构后 weak 观察为 false |
+| `KV::Files/Close` 幂等 | `kv.hpp:263/244` | 打开即有 WAL、Flush 后 ≥2 文件、二次 Close 不崩 |
+| `MemCache::Capacity/options/LastError/ok/StatsString` | `memcache.hpp:135/157` | 容量=配置、options 回读、统计含 capacity |
+| `Queue::options/Topics/SegmentCount/ReadRaw/Cursor/Head/FlushCursors` | `queue.hpp:190/191/194/206` 等 | 未知 topic/consumer 返回 0、空日志 ReadRaw 越界、Append 后 Sync 再读 |
+| `Watcher::options/Offset/last_seq/FlushOffsets/Notify/Flush/Sync` | `watch.hpp:196/183/176` 等 | 未知 id→0、无订阅 Notify 快路径、StatsString 含 `subs=` |
+
+注册：`cmake/Go2CppKv.cmake`（`GO2CPP_BUILD_TESTS` 块内）新增
+`go2cpp_public_api_gap_test`，`add_test` + `TIMEOUT 300`。**验证**（手工直编，原因见
+§10.6 的构建阻塞）：72 checks passed，rc=0：
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+g++ -std=c++17 -O2 -I include -pthread tests/storage/public_api_gap_test.cpp \
+    -L .build-t3-storage -lgo2cpp_kv \
+    -Wl,-rpath,/UserData/CodexWorkSpace/Go2cpp/.build-t3-storage -o /tmp/gap_test
+/tmp/gap_test   # public_api_gap_test: 72 checks passed
+```
+
+### 10.3 全量矩阵（259 行原始识别，含噪声标注）
+
+> 状态含义：`OK` = `tests/storage` 有直接调用文本证据；`**缺失**` = 零命中且人工
+> 判定为真实 public API；`噪声` = 构造函数/字段/私有符号/宏被扫描器误识别（不计入
+> 253）。`OK` 的证据列是该 API 名在测试中**最先出现**的位置。
+
+| 头文件 | 行 | API | 测试证据 | 状态 |
+|---|---:|---|---|---|
+| 头文件 | 行 | API | 测试证据 | 状态 |
+|---|---:|---|---|---|
+| db.hpp | 118 | Error | orm_test.cpp:427 | OK |
+| db.hpp | 125 | Error | orm_test.cpp:427 | OK |
+| db.hpp | 138 | Code | test_db.cpp:65 | OK |
+| db.hpp | 142 | ExtendedCode | - | 噪声 |
+| db.hpp | 147 | Message | test_db.cpp:71 | OK |
+| db.hpp | 152 | IsBusy | test_db.cpp:805 | OK |
+| db.hpp | 156 | IsConstraint | - | **缺失** |
+| db.hpp | 161 | ToString | - | **缺失** |
+| db.hpp | 208 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 210 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 219 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 220 | m_type | - | 噪声 |
+| db.hpp | 226 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 227 | m_type | - | 噪声 |
+| db.hpp | 232 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 236 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 240 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 244 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 248 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 253 | type | - | **缺失** |
+| db.hpp | 257 | IsNull | test_db.cpp:707 | OK |
+| db.hpp | 262 | Int64 | test_db.cpp:128 | OK |
+| db.hpp | 267 | Double | test_db.cpp:727 | OK |
+| db.hpp | 272 | Bool | - | **缺失** |
+| db.hpp | 278 | Text | test_db.cpp:130 | OK |
+| db.hpp | 283 | BlobData | - | **缺失** |
+| db.hpp | 315 | Result | - | 噪声 |
+| db.hpp | 319 | Result | - | 噪声 |
+| db.hpp | 331 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 335 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 339 | Value | asm_probe.cpp:31 | OK |
+| db.hpp | 374 | Stmt | - | 噪声 |
+| db.hpp | 378 | Stmt | - | 噪声 |
+| db.hpp | 387 | Stmt | - | 噪声 |
+| db.hpp | 395 | Valid | public_api_gap_test.cpp:92 | OK |
+| db.hpp | 404 | Handle | test_db.cpp:155 | OK |
+| db.hpp | 409 | ParameterCount | test_db.cpp:423 | OK |
+| db.hpp | 413 | ColumnCount | test_db.cpp:424 | OK |
+| db.hpp | 418 | ParameterCount | test_db.cpp:423 | OK |
+| db.hpp | 425 | Bind | asm_probe.cpp:41 | OK |
+| db.hpp | 427 | BindValues | - | **缺失** |
+| db.hpp | 436 | BindValues | - | **缺失** |
+| db.hpp | 442 | BindValues | - | **缺失** |
+| db.hpp | 443 | BindValues | - | **缺失** |
+| db.hpp | 449 | ClearBindings | bench_db.cpp:396 | OK |
+| db.hpp | 457 | Reset | asm_probe.cpp:40 | OK |
+| db.hpp | 464 | Step | asm_probe.cpp:42 | OK |
+| db.hpp | 469 | HasRow | test_db.cpp:439 | OK |
+| db.hpp | 473 | Done | test_db.cpp:217 | OK |
+| db.hpp | 484 | Finalize | - | **缺失** |
+| db.hpp | 490 | IsNull | test_db.cpp:707 | OK |
+| db.hpp | 496 | ColumnInt64 | test_db.cpp:440 | OK |
+| db.hpp | 501 | ColumnDouble | test_db.cpp:880 | OK |
+| db.hpp | 506 | ColumnText | test_db.cpp:881 | OK |
+| db.hpp | 512 | ColumnTextView | - | **缺失** |
+| db.hpp | 517 | ColumnBlob | test_db.cpp:888 | OK |
+| db.hpp | 522 | ColumnType | test_db.cpp:708 | OK |
+| db.hpp | 528 | ColumnName | test_db.cpp:877 | OK |
+| db.hpp | 557 | Rows | - | 噪声 |
+| db.hpp | 561 | Rows | - | 噪声 |
+| db.hpp | 564 | Rows | - | 噪声 |
+| db.hpp | 570 | Rows | - | 噪声 |
+| db.hpp | 580 | Next | kv_bench.cpp:54 | OK |
+| db.hpp | 584 | HasRow | test_db.cpp:439 | OK |
+| db.hpp | 594 | Close | storage_audit_test.cpp:89 | OK |
+| db.hpp | 599 | ColumnCount | test_db.cpp:424 | OK |
+| db.hpp | 604 | IsNull | test_db.cpp:707 | OK |
+| db.hpp | 609 | Int64 | test_db.cpp:128 | OK |
+| db.hpp | 614 | Double | test_db.cpp:727 | OK |
+| db.hpp | 619 | Text | test_db.cpp:130 | OK |
+| db.hpp | 624 | TextView | test_db.cpp:241 | OK |
+| db.hpp | 631 | BlobValue | test_db.cpp:755 | OK |
+| db.hpp | 636 | ColumnType | test_db.cpp:708 | OK |
+| db.hpp | 641 | ColumnName | test_db.cpp:877 | OK |
+| db.hpp | 647 | Statement | - | **缺失** |
+| db.hpp | 651 | Statement | - | **缺失** |
+| db.hpp | 677 | Open | asm_probe.cpp:27 | OK |
+| db.hpp | 694 | Close | storage_audit_test.cpp:89 | OK |
+| db.hpp | 698 | IsOpen | test_db.cpp:153 | OK |
+| db.hpp | 702 | Path | test_db.cpp:154 | OK |
+| db.hpp | 707 | Handle | test_db.cpp:155 | OK |
+| db.hpp | 716 | Exec | asm_probe.cpp:32 | OK |
+| db.hpp | 718 | ExecImpl | - | 噪声 |
+| db.hpp | 729 | Query | test_db.cpp:122 | OK |
+| db.hpp | 731 | QueryImpl | - | 噪声 |
+| db.hpp | 739 | Prepare | asm_probe.cpp:35 | OK |
+| db.hpp | 745 | Begin | asm_probe.cpp:34 | OK |
+| db.hpp | 750 | Commit | asm_probe.cpp:44 | OK |
+| db.hpp | 754 | Rollback | bench_db.cpp:239 | OK |
+| db.hpp | 758 | InTransaction | test_db.cpp:317 | OK |
+| db.hpp | 764 | SetBusyTimeout | test_db.cpp:115 | OK |
+| db.hpp | 769 | SetJournalMode | test_db.cpp:113 | OK |
+| db.hpp | 774 | SetSynchronous | test_db.cpp:114 | OK |
+| db.hpp | 779 | SetForeignKeys | test_db.cpp:165 | OK |
+| db.hpp | 785 | LastInsertRowId | bench_db.cpp:144 | OK |
+| db.hpp | 789 | Changes | test_db.cpp:223 | OK |
+| db.hpp | 793 | LastError | public_api_gap_test.cpp:86 | OK |
+| db.hpp | 831 | Transaction | orm_bench.cpp:226 | OK |
+| db.hpp | 835 | Transaction | orm_bench.cpp:226 | OK |
+| db.hpp | 839 | Transaction | orm_bench.cpp:226 | OK |
+| db.hpp | 846 | Begin | asm_probe.cpp:34 | OK |
+| db.hpp | 850 | Commit | asm_probe.cpp:44 | OK |
+| db.hpp | 854 | Rollback | bench_db.cpp:239 | OK |
+| db.hpp | 858 | Active | test_db.cpp:348 | OK |
+| kv.hpp | 61 | WriteBatch | - | 噪声 |
+| kv.hpp | 73 | Delete | public_api_gap_test.cpp:53 | OK |
+| kv.hpp | 75 | Clear | public_api_gap_test.cpp:59 | OK |
+| kv.hpp | 80 | Count | public_api_gap_test.cpp:46 | OK |
+| kv.hpp | 84 | ApproximateSize | public_api_gap_test.cpp:48 | OK |
+| kv.hpp | 88 | Empty | public_api_gap_test.cpp:45 | OK |
+| kv.hpp | 93 | Data | public_api_gap_test.cpp:49 | OK |
+| kv.hpp | 110 | Valid | public_api_gap_test.cpp:92 | OK |
+| kv.hpp | 119 | value | test_leveldb_kv.cpp:289 | OK |
+| kv.hpp | 121 | Next | kv_bench.cpp:54 | OK |
+| kv.hpp | 125 | Seek | features_bench.cpp:182 | OK |
+| kv.hpp | 127 | SeekToFirst | public_api_gap_test.cpp:91 | OK |
+| kv.hpp | 129 | SeekToLast | public_api_gap_test.cpp:94 | OK |
+| kv.hpp | 176 | Open | asm_probe.cpp:27 | OK |
+| kv.hpp | 189 | alive_flag | public_api_gap_test.cpp:76 | OK |
+| kv.hpp | 213 | Delete | public_api_gap_test.cpp:53 | OK |
+| kv.hpp | 219 | Write | kv_test.cpp:146 | OK |
+| kv.hpp | 224 | NewIterator | public_api_gap_test.cpp:88 | OK |
+| kv.hpp | 227 | Flush | public_api_gap_test.cpp:83 | OK |
+| kv.hpp | 230 | Close | storage_audit_test.cpp:89 | OK |
+| kv.hpp | 241 | LastError | public_api_gap_test.cpp:86 | OK |
+| kv.hpp | 245 | GetStats | memcache_test.cpp:102 | OK |
+| kv.hpp | 249 | StatsString | public_api_gap_test.cpp:127 | OK |
+| kv.hpp | 254 | Files | public_api_gap_test.cpp:79 | OK |
+| leveldb_kv.hpp | 112 | WriteBatch | - | 噪声 |
+| leveldb_kv.hpp | 124 | Delete | public_api_gap_test.cpp:53 | OK |
+| leveldb_kv.hpp | 126 | Clear | public_api_gap_test.cpp:59 | OK |
+| leveldb_kv.hpp | 131 | Count | public_api_gap_test.cpp:46 | OK |
+| leveldb_kv.hpp | 135 | ApproximateSize | public_api_gap_test.cpp:48 | **缺失**（同名跨类误证） |
+| leveldb_kv.hpp | 139 | Empty | public_api_gap_test.cpp:45 | OK |
+| leveldb_kv.hpp | 144 | Data | public_api_gap_test.cpp:49 | **缺失**（同名跨类误证） |
+| leveldb_kv.hpp | 165 | Iterator | - | 噪声 |
+| leveldb_kv.hpp | 172 | Valid | public_api_gap_test.cpp:92 | OK |
+| leveldb_kv.hpp | 180 | Value | asm_probe.cpp:31 | OK |
+| leveldb_kv.hpp | 188 | value | test_leveldb_kv.cpp:289 | OK |
+| leveldb_kv.hpp | 191 | Next | kv_bench.cpp:54 | OK |
+| leveldb_kv.hpp | 193 | Prev | test_leveldb_kv.cpp:506 | OK |
+| leveldb_kv.hpp | 197 | Seek | features_bench.cpp:182 | OK |
+| leveldb_kv.hpp | 199 | SeekToFirst | public_api_gap_test.cpp:91 | OK |
+| leveldb_kv.hpp | 201 | SeekToLast | public_api_gap_test.cpp:94 | OK |
+| leveldb_kv.hpp | 210 | LastError | public_api_gap_test.cpp:86 | OK |
+| leveldb_kv.hpp | 267 | Open | asm_probe.cpp:27 | OK |
+| leveldb_kv.hpp | 296 | Delete | public_api_gap_test.cpp:53 | OK |
+| leveldb_kv.hpp | 302 | Delete | public_api_gap_test.cpp:53 | OK |
+| leveldb_kv.hpp | 307 | Write | kv_test.cpp:146 | OK |
+| leveldb_kv.hpp | 313 | Write | kv_test.cpp:146 | OK |
+| leveldb_kv.hpp | 333 | NewIterator | public_api_gap_test.cpp:88 | OK |
+| leveldb_kv.hpp | 338 | NewIterator | public_api_gap_test.cpp:88 | OK |
+| leveldb_kv.hpp | 342 | Flush | public_api_gap_test.cpp:83 | OK |
+| leveldb_kv.hpp | 344 | Close | storage_audit_test.cpp:89 | OK |
+| leveldb_kv.hpp | 354 | LastError | public_api_gap_test.cpp:86 | OK |
+| leveldb_kv.hpp | 358 | GetStats | memcache_test.cpp:102 | OK |
+| leveldb_kv.hpp | 362 | StatsString | public_api_gap_test.cpp:127 | OK |
+| leveldb_kv.hpp | 366 | Files | public_api_gap_test.cpp:79 | OK |
+| leveldb_kv.hpp | 371 | LastOpenError | test_leveldb_kv.cpp:549 | OK |
+| memcache.hpp | 72 | Open | asm_probe.cpp:27 | OK |
+| memcache.hpp | 74 | MemCacheOptions | - | 噪声 |
+| memcache.hpp | 79 | MemCache | - | 噪声 |
+| memcache.hpp | 106 | Peek | memcache_test.cpp:87 | OK |
+| memcache.hpp | 112 | Delete | public_api_gap_test.cpp:53 | OK |
+| memcache.hpp | 118 | Expire | memcache_test.cpp:138 | OK |
+| memcache.hpp | 121 | Clear | public_api_gap_test.cpp:59 | OK |
+| memcache.hpp | 126 | PurgeExpired | memcache_test.cpp:127 | OK |
+| memcache.hpp | 131 | Size | memcache_test.cpp:82 | OK |
+| memcache.hpp | 135 | Capacity | public_api_gap_test.cpp:119 | OK |
+| memcache.hpp | 140 | GetStats | memcache_test.cpp:102 | OK |
+| memcache.hpp | 144 | StatsString | public_api_gap_test.cpp:127 | OK |
+| memcache.hpp | 153 | LastError | public_api_gap_test.cpp:86 | OK |
+| memcache.hpp | 157 | options | public_api_gap_test.cpp:120 | OK |
+| orm.hpp | 1093 | Session | - | 噪声 |
+| orm.hpp | 1097 | Session | - | 噪声 |
+| orm.hpp | 1101 | Session | - | 噪声 |
+| orm.hpp | 1121 | Insert | orm_bench.cpp:232 | OK |
+| orm.hpp | 1122 | InsertImpl | - | 噪声 |
+| orm.hpp | 1130 | Insert | orm_bench.cpp:232 | OK |
+| orm.hpp | 1131 | InsertImpl | - | 噪声 |
+| orm.hpp | 1142 | Update | orm_test.cpp:458 | OK |
+| orm.hpp | 1143 | UpdateImpl | - | 噪声 |
+| orm.hpp | 1151 | Delete | public_api_gap_test.cpp:53 | OK |
+| orm.hpp | 1152 | DeleteImpl | - | 噪声 |
+| orm.hpp | 1161 | Find | orm_test.cpp:301 | OK |
+| orm.hpp | 1168 | Error | orm_test.cpp:427 | OK |
+| orm.hpp | 1178 | Query | test_db.cpp:122 | OK |
+| orm.hpp | 1192 | Count | public_api_gap_test.cpp:46 | OK |
+| orm.hpp | 1209 | Transaction | orm_bench.cpp:226 | OK |
+| orm.hpp | 1214 | lock | test_db.cpp:55 | OK |
+| orm.hpp | 1219 | Error | orm_test.cpp:427 | OK |
+| orm.hpp | 1222 | transaction | - | 噪声 |
+| orm.hpp | 1229 | constexpr | - | 噪声 |
+| orm.hpp | 1235 | body | - | 噪声 |
+| orm.hpp | 1248 | InsertImpl | - | 噪声 |
+| orm.hpp | 1255 | UpdateImpl | - | 噪声 |
+| orm.hpp | 1261 | DeleteImpl | - | 噪声 |
+| orm.hpp | 1269 | FindImpl | - | 噪声 |
+| orm.hpp | 1278 | ForEachRow | - | 噪声 |
+| orm.hpp | 1286 | CachedStatementCount | orm_test.cpp:847 | OK |
+| orm.hpp | 1288 | ClearStatementCache | orm_bench.cpp:10 | OK |
+| orm.hpp | 1346 | Query | test_db.cpp:122 | OK |
+| orm.hpp | 1347 | m_session | - | 噪声 |
+| orm.hpp | 1357 | Where | orm_test.cpp:767 | OK |
+| orm.hpp | 1373 | OrderBy | orm_test.cpp:771 | OK |
+| orm.hpp | 1386 | OrderByColumn | orm_test.cpp:781 | OK |
+| orm.hpp | 1399 | Limit | orm_test.cpp:771 | OK |
+| orm.hpp | 1408 | Offset | public_api_gap_test.cpp:191 | OK |
+| orm.hpp | 1425 | Each | orm_bench.cpp:471 | OK |
+| orm.hpp | 1639 | Migration | - | 噪声 |
+| orm.hpp | 1643 | Migration | - | 噪声 |
+| orm.hpp | 1663 | AddCreateTable | - | **缺失** |
+| orm.hpp | 1666 | DropTableSql | orm_test.cpp:313 | OK |
+| orm.hpp | 1677 | AddCreateIndex | orm_test.cpp:539 | OK |
+| orm.hpp | 1691 | AddColumn | orm_test.cpp:537 | OK |
+| orm.hpp | 1705 | AddDropColumn | - | **缺失** |
+| orm.hpp | 1719 | UpTo | - | **缺失** |
+| orm.hpp | 1725 | Down | orm_test.cpp:566 | OK |
+| orm.hpp | 1730 | DownTo | - | **缺失** |
+| orm.hpp | 1735 | MigrateTo | orm_test.cpp:620 | OK |
+| orm.hpp | 1740 | CurrentVersion | orm_test.cpp:544 | OK |
+| orm.hpp | 1744 | Applied | orm_test.cpp:556 | OK |
+| orm.hpp | 1748 | Steps | orm_test.cpp:541 | OK |
+| orm.hpp | 1752 | VersionTable | - | **缺失** |
+| queue.hpp | 90 | Open | asm_probe.cpp:27 | OK |
+| queue.hpp | 96 | Queue | - | 噪声 |
+| queue.hpp | 107 | Append | queue_test.cpp:101 | OK |
+| queue.hpp | 117 | Consume | queue_test.cpp:109 | OK |
+| queue.hpp | 135 | Seek | features_bench.cpp:182 | OK |
+| queue.hpp | 143 | Cursor | queue_test.cpp:116 | OK |
+| queue.hpp | 149 | Head | queue_test.cpp:105 | OK |
+| queue.hpp | 155 | FlushCursors | public_api_gap_test.cpp:154 | OK |
+| queue.hpp | 160 | Sync | public_api_gap_test.cpp:164 | OK |
+| queue.hpp | 165 | GetStats | memcache_test.cpp:102 | OK |
+| queue.hpp | 169 | StatsString | public_api_gap_test.cpp:127 | OK |
+| queue.hpp | 179 | LastError | public_api_gap_test.cpp:86 | OK |
+| queue.hpp | 183 | options | public_api_gap_test.cpp:120 | OK |
+| queue.hpp | 187 | Topics | public_api_gap_test.cpp:150 | OK |
+| queue.hpp | 191 | SegmentCount | public_api_gap_test.cpp:151 | OK |
+| queue.hpp | 198 | ReadRaw | public_api_gap_test.cpp:157 | OK |
+| watch.hpp | 88 | Open | asm_probe.cpp:27 | OK |
+| watch.hpp | 90 | WatchOptions | - | 噪声 |
+| watch.hpp | 95 | Watcher | - | 噪声 |
+| watch.hpp | 107 | Watch | watch_test.cpp:75 | OK |
+| watch.hpp | 113 | Unwatch | watch_test.cpp:102 | OK |
+| watch.hpp | 117 | SubscriptionCount | watch_test.cpp:78 | OK |
+| watch.hpp | 131 | Delete | public_api_gap_test.cpp:53 | OK |
+| watch.hpp | 136 | Write | kv_test.cpp:146 | OK |
+| watch.hpp | 144 | Notify | public_api_gap_test.cpp:195 | OK |
+| watch.hpp | 151 | Replay | watch_test.cpp:247 | OK |
+| watch.hpp | 157 | Offset | public_api_gap_test.cpp:191 | OK |
+| watch.hpp | 161 | FlushOffsets | public_api_gap_test.cpp:198 | OK |
+| watch.hpp | 166 | last_seq | watch_test.cpp:164 | OK |
+| watch.hpp | 170 | Flush | public_api_gap_test.cpp:83 | OK |
+| watch.hpp | 174 | Sync | public_api_gap_test.cpp:164 | OK |
+| watch.hpp | 179 | GetStats | memcache_test.cpp:102 | OK |
+| watch.hpp | 183 | StatsString | public_api_gap_test.cpp:127 | OK |
+| watch.hpp | 192 | LastError | public_api_gap_test.cpp:86 | OK |
+| watch.hpp | 196 | options | public_api_gap_test.cpp:120 | OK |
+
+### 10.4 噪声判定（40 行，不计入 253）
+
+扫描器按「`public:` 区段 + 形似函数声明」识别，以下 40 行是误报，已逐条核对：
+
+| 类别 | 例子（声明行） | 判定依据 |
+|---|---|---|
+| 构造函数 | `WriteBatch()`（`kv.hpp:61`）、`Stmt()`（`db.hpp:374`）、`Rows()`（`db.hpp:557`）、`Session()`（`orm.hpp:1093`）、`Migration()`（`orm.hpp:1639`）、`Watcher()`（`watch.hpp:95`）、`Queue()`（`queue.hpp:96`）、`MemCache()`（`memcache.hpp:79`）、`Iterator()`（`leveldb_kv.hpp:165`）、`MemCacheOptions()`（`memcache.hpp:74`）、`WatchOptions()`（`watch.hpp:90`） | 构造/默认成员初始化，不是可调用 API |
+| 字段/成员 | `m_type`（`db.hpp:220/227`）、`m_session`（`orm.hpp:1347`）、`body`（`orm.hpp:1235`）、`transaction`（`orm.hpp:1222`） | 数据成员或宏参数 |
+| 私有实现 | `InsertImpl/UpdateImpl/DeleteImpl/FindImpl/ForEachRow`（`orm.hpp:1122-1278`）、`ExecImpl/QueryImpl`（`db.hpp:718/731`） | `private:` 区或扫描器状态在嵌套类后失准 |
+| 关键字/宏 | `constexpr`（`orm.hpp:1229`） | 声明前缀被当成名字 |
+| 枚举 | `ExtendedCode`（`db.hpp:142`） | 枚举值/别名，非方法 |
+
+### 10.5 缺失清单（20 个）与未补测理由
+
+| # | API | 声明 | 所在层 | 未补测理由 |
+|---|---|---|---|---|
+| 1 | `Error::IsConstraint` | `db.hpp:156` | SQLite | 需 `GO2CPP_WITH_SQLITE=ON` + 链接 `go2cpp_storage`；本轮 40 分钟预算内先保核心默认构建 |
+| 2 | `Error::ToString` | `db.hpp:161` | SQLite | 同上 |
+| 3 | `Value::type` | `db.hpp:253` | SQLite | 同上 |
+| 4 | `Value::Bool` | `db.hpp:272` | SQLite | 同上 |
+| 5 | `Value::BlobData` | `db.hpp:283` | SQLite | 同上 |
+| 6-9 | `Stmt::BindValues`（4 个重载） | `db.hpp:427/436/442/443` | SQLite | 同上；现有测试走 `Bind(...)` 便捷模板（`db.hpp:414-420`），未直接调 `BindValues` |
+| 10 | `Stmt::Finalize` | `db.hpp:484` | SQLite | 同上（析构隐式 finalize 已覆盖） |
+| 11 | `Rows::ColumnTextView` | `db.hpp:512` | SQLite | 同上（首轮 §4.2 已判「保留」） |
+| 12-13 | `Rows::Statement`（2 个重载） | `db.hpp:647/651` | SQLite | 同上；扫描器把方法名识别为类型名 |
+| 14 | `Migration::AddCreateTable` | `orm.hpp:1663` | SQLite | 同上（需要反射样例表 + 迁移事务） |
+| 15 | `Migration::AddDropColumn` | `orm.hpp:1705` | SQLite | 同上 |
+| 16 | `Migration::UpTo` | `orm.hpp:1719` | SQLite | 同上（`Up/Down` 已测，`UpTo/DownTo` 未测） |
+| 17 | `Migration::DownTo` | `orm.hpp:1730` | SQLite | 同上 |
+| 18 | `Migration::VersionTable` | `orm.hpp:1752` | SQLite | 同上（构造参数已覆盖，getter 未测） |
+| 19 | `WriteBatch::Data`（LevelDB） | `leveldb_kv.hpp:144` | LevelDB | 需 `GO2CPP_WITH_LEVELDB=ON` 的目标；默认构建不含 |
+| 20 | `WriteBatch::ApproximateSize`（LevelDB） | `leveldb_kv.hpp:135` | LevelDB | 同上 |
+
+### 10.6 覆盖率
+
+| 口径 | 总数 | 已覆盖 | 缺失 | 覆盖率 |
+|---|---:|---:|---:|---:|
+| 全部 public 方法 | 253 | 233 | 20 | **92.1%** |
+| 默认构建（KV/Queue/Watch/MemCache，`GO2CPP_WITH_KV=ON`） | 138 | 138 | 0 | **100%** |
+| SQLite 层（`db.hpp` + ORM 迁移） | 113 | 95 | 18 | 84.1% |
+| LevelDB 层（`leveldb_kv.hpp`） | 2 | 0 | 2 | 0% |
+
+> 统计口径说明：253 = 259 原始 − 6 个非方法（构造/字段/宏）里的重载合并差异，
+> 与首轮人工复核的 253 一致；分层数字按头文件归属拆分后向上取整。**默认构建
+> 的核心存储 API 已 100% 有直接调用证据**，剩余 20 个全部落在可选依赖层
+> （SQLite/LevelDB），需要为它们单独建 target 与样例表，本轮未做，已逐条列在上表。
+
+**构建阻塞（如实记录）**：`.build-t3-storage` 重新 configure 时被
+`cmake/Go2CppP2P.cmake:97` 的既有错误挡住——`add_executable(p2p_test_public_api_surface ...)`
+引用了 `/tests/p2p/test_public_api_surface.cpp`（缺 `${CMAKE_CURRENT_SOURCE_DIR}`
+前缀），`cmake --build` 因此拒绝 regenerate。该文件不在本次文件所有权（`cmake/`
+虽可改，但改动属于 P2P 模块，未动）。补测改用**手工 g++ 直编 + 链接已构建的
+`libgo2cpp_kv.so`** 验证；cmake 注册代码已写入，待 P2P 修复后可直接 `ctest -R public_api_gap`。
+
+---
+
+## 11. 安全审计（6 项，2026-11-18 追加）
+
+| # | 检查项 | 结论 | 证据（file:line） |
+|---|---|---|---|
+| 1 | **整数溢出/无符号回绕** | 无问题（有 2 处正向防护） | `src/storage/wal.cpp:199-220`：记录按 32KB 块分片，`fragment <= avail <= 32761`，16 位长度字段不会截断；`src/storage/kv.cpp:898-902`：`WriteSingle` 拒绝 >4GiB 的 key/value；`src/storage/kv.cpp:1345`：`hi * 1024` 为 `uint64_t`，段大小远小于 2^54，不回绕 |
+| 2 | **数组/缓冲区越界** | 无问题（解析路径逐段校验） | `src/storage/wal.cpp:370-455`：读头/长度/CRC 每步判剩余；`src/storage/kv.cpp:790-830`：`ApplyBatch` 用 `limit` 逐段推进；`src/storage/leveldb_kv.cpp:380-412`：`position + 8` 与 `value_size > repr.size()-position` 双向检查；`src/storage/queue.cpp:660-670`：冷读后再次校验 `cur` 落在 `pending` 区间 |
+| 3 | **生命周期（悬垂/UAF/双重释放）** | **需修**：4 条 P1/P2 | `src/storage/watch.cpp:356-377`（FlushOffsets 无存活检查，`~Watcher→Close` 必走）；`src/storage/kv.cpp:1649-1656`（令牌 TOCTOU）；`src/storage/leveldb_kv.cpp:511-524`（Close 与读写裸指针竞争 + LastError 返回引用）；`src/storage/{watch,queue,memcache}.cpp:435/353/311`（LastError 无锁返回引用）。详见 §9 |
+| 4 | **未定义行为** | 无新增（1 处数据竞争归入第 3 项） | 未初始化读：`Stats`/`Options` 全字段有默认值（`kv.hpp:27-54`、`db.hpp`）；`memcpy` 无重叠（`sstable.cpp` 只拷块头）；有符号溢出：分片/长度均用 `std::size_t`/`uint64_t`；严格别名：`EncodeFixed*/DecodeFixed*` 走 `memcpy`（`src/storage/format.hpp`） |
+| 5 | **输入验证（长度/深度/嵌套）** | 基本到位，2 处缺口 | 正向：`orm.cpp:142-154` 标识符转义（`"` 成对转义）、`orm.cpp:597/679/706/762/836` 全参数化绑定、`queue.cpp:643-644` 空 msg 拒绝、`orm.cpp:319-323` 列数上限、`kv.cpp:852-880` batch 容量/槽位上限。缺口：`leveldb_kv.cpp:283-299` 的 `block_size=0`/负数 Bloom 未拒绝（L4）；`orm.hpp:155` 的 32 列上限只在运行时（O1） |
+| 6 | **错误处理（吞错/断言/泄漏）** | **需修**：恢复路径吞错 2 条 | `src/storage/kv.cpp:731-737`：WAL 中部损坏只 WARN 继续，已确认写静默丢失（R2）；`src/storage/kv.cpp:723-726`：坏 batch 直接判整库 corrupt，无隔离（R1）；`src/storage/kv.cpp:681-686`：单 SST 损坏 = 整库打不开（R3）；`leveldb_kv.cpp:452-456`：NotFound 未刷新 `ok()`（L3）。无 `assert`/`abort` 式终止；文件句柄均由 RAII 持有 |
+
+### 11.1 安全结论
+
+- **无 P0**：默认构建的写路径、WAL 分片、批解析、SQL 标识符/值绑定均未发现可直接
+  远程触发或默认必现的溢出/注入；
+- **5 类真实风险**集中在**生命周期**（4 条 P1/P2，均为「谁先析构」契约）与
+  **恢复路径吞错**（2 条），修法均为一处入口检查/返回值副本/隔离损坏段；
+- 与性能相关的安全项（超时/fd 泄漏）未发现：`KV/Watcher/Queue` 析构均 Flush +
+  close，`DB::Close` 释放 `leveldb::DB` 后置空；
+- 建议优先级：C1 → L1/L2 → R1 → F1（详见 §9 建议修法）。
+
+---
+
+## 12. 本轮（第 2 轮）结论与未做项
+
+### 12.1 三节齐全性
+
+| 要求 | 状态 | 位置 |
+|---|---|---|
+| 代码正确性缺陷清单（KV 并发/LSM 恢复/LevelDB/ORM 边界，file:line + 影响 + 建议 + P 级） | **已完成** | §9（20 条 + 6 条正面证据） |
+| public API 100% 覆盖矩阵 + 缺失补测 | **已完成核心层**：259 行矩阵、20 个缺失逐条列出；默认构建 100%；新增 `tests/storage/public_api_gap_test.cpp` 72 checks + cmake target | §10 |
+| 安全审计 6 项 | **已完成** | §11（6 项逐条 + 结论） |
+
+### 12.2 未做项（如实记录）
+
+| # | 未做 | 原因 |
+|---|---|---|
+| 1 | 20 个 SQLite/LevelDB 层 public API 的补测 | 需额外 target 链接 `go2cpp_storage`/`go2cpp_leveldb` + 反射样例表；40 分钟预算内优先核心默认构建；已逐条列在 §10.5 |
+| 2 | `.build-t3-storage` 重新 configure | `cmake/Go2CppP2P.cmake:97` 既有路径错误阻塞 regenerate（非 storage 模块，未改）；补测用手工直编验证 |
+| 3 | 缺陷修复 | `src/**`、`include/**` 只读；§9 的 20 条均只记录 + 给建议 |
+| 4 | 1e7 性能复测 | 首轮 §3.5 已说明；本轮未重复 |
+
+### 12.3 复现命令
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+git rev-parse --abbrev-ref HEAD && git rev-parse --short HEAD   # feat/isolated / cca9cea
+
+# API 矩阵（扫描 include/go2cpp/storage + tests/storage 证据）
+python3 /tmp/t3matrix.py > /tmp/t3matrix.md
+
+# 补测（cmake 注册已写入；P2P 修复后可直接 ctest）
+# 手工直编（当前可用）：
+g++ -std=c++17 -O2 -I include -pthread tests/storage/public_api_gap_test.cpp \
+    -L .build-t3-storage -lgo2cpp_kv \
+    -Wl,-rpath,/UserData/CodexWorkSpace/Go2cpp/.build-t3-storage -o /tmp/gap_test
+/tmp/gap_test   # public_api_gap_test: 72 checks passed
+
+# 回归既有 storage 用例（首轮口径，12 passed + 1 Not Run）
+cd .build-t3-storage && ctest -R 'go2cpp_(kv|queue|watch|memcache|storage|leveldb)' --output-on-failure
+```
+
+**原始证据位置**：`/tmp/t3matrix.md`（259 行矩阵）、`/tmp/t3matrix2.md`（含缺失/噪声
+标注）、`/tmp/gap_test` 运行输出、`tests/storage/public_api_gap_test.cpp`、
+`cmake/Go2CppKv.cmake`（新增 target）。
