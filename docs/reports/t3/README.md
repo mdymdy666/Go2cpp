@@ -14,7 +14,7 @@
 | 4 | compress | `module/compress.md` | ✅ 已完成 | gzip/CRC |
 | 5 | concurrency | `module/concurrency.md` | ✅ 已完成 | channel/fiber/scheduler/sync/timer |
 | 6 | config | `module/config.md` | ✅ 已完成 | 配置 |
-| 7 | container | `module/container.md` | ⬜ 待做 | 容器 |
+| 7 | container | `module/container.md` | ✅ 已完成 | 容器 |
 | 8 | debug | `module/debug.md` | ✅ 已完成 | 调试（默认 OFF） |
 | 9 | distributed | `module/distributed.md` | ✅ 已完成 | 分布式 |
 | 10 | encoding | `module/encoding.md` | ✅ 已完成 | 编码 |
