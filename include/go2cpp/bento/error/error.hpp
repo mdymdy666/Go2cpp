@@ -104,6 +104,11 @@ class Error {
     virtual bool IsWrapping() const noexcept { return false; }
     /// @brief 返回直接原因（`level != 0`）或全部后代（`level == 0`）。
     virtual std::vector<ErrorPtr> UnwrapAll(std::size_t level = 1) const;
+    /// @brief 追加一个内层错误；基类默认空实现（无链结构，不改变状态）。
+    virtual bool AddError(ErrorPtr cause) {
+        (void)cause;
+        return false;
+    }
     /// @brief 身份判断；默认按对象地址，自定义类型可覆写。
     virtual bool Is(const Error& target) const noexcept { return this == &target; }
 };
