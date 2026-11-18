@@ -341,7 +341,12 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
-#if defined(_WIN32) && defined(__MINGW32__) && __has_include(<poll.h>)
+#if defined(_WIN32) && defined(__MINGW32__)
+// MinGW-w64 的 winsock2.h 已提供 `struct pollfd`，且自带 <poll.h>（poll() 用 select
+// 模拟）：直接复用系统类型与函数，不自定义任何 poll 结构体。
+#include <poll.h>
+#define GO2CPP_MINGW_SYSTEM_POLL 1
+#elif defined(_WIN32) && !defined(WSAPOLLFD)
 // MinGW-w64 自带 <poll.h>（提供 struct pollfd + poll()，内部用 select 模拟）：
 // 直接复用系统类型与函数，避免自定义 struct 重定义。
 #include <poll.h>
@@ -736,6 +741,15 @@ inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocke
 inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
                           short* revents) noexcept {
 #if defined(_WIN32)
+#if defined(GO2CPP_MINGW_SYSTEM_POLL)
+    struct pollfd descriptor{};
+    descriptor.fd = static_cast<int>(ToNative(fd));
+    descriptor.events = events;
+    descriptor.revents = 0;
+    const int result = ::poll(&descriptor, 1, timeout_ms);
+    if (revents != nullptr) *revents = descriptor.revents;
+    return result;
+#else
     WSAPOLLFD descriptor{};
     descriptor.fd = ToNative(fd);
     descriptor.events = events;
@@ -743,6 +757,7 @@ inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
     const int result = ::WSAPoll(&descriptor, 1, timeout_ms);
     if (revents != nullptr) *revents = descriptor.revents;
     return result;
+#endif
 #else
     pollfd descriptor{ToNative(fd), events, 0};
     const int result = ::poll(&descriptor, 1, timeout_ms);
