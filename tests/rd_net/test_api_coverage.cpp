@@ -1,3 +1,12 @@
+// Windows：本补测使用 POSIX socket 头（arpa/inet.h 等），Windows 构建下整文件跳过。
+#if defined(_WIN32)
+#include <cstdio>
+int main() {
+    std::printf("[SKIP] rd_net api coverage: POSIX-only\n");
+    return 0;
+}
+#else
+
 // rd_net public API 覆盖补测（验收补齐，POSIX 专用，不依赖第三方测试框架）。
 // 覆盖项：DatagramSocket/StreamSocket::valid、StreamSocket::peer_endpoint、
 // EventLoop::timer_count、EventLoop::AttachStream/Detach(StreamSocket&)、
@@ -296,3 +305,4 @@ int main() {
     std::printf("== checks=%d failures=%d ==\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
+#endif  // !_WIN32
