@@ -22,7 +22,7 @@
  * 1. **当前线程必须先 `ConvertThreadToFiber`**——否则 `SwitchToFiber` 失败；
  *    本文件在首次 `JumpContext` 时懒初始化（`thread_local` 标记）。
  * 2. `Transfer.context` 用 `GetCurrentFiber()`（与 `CreateFiber` 返回的句柄同类型）。
- * 3. TLS 中转 `g_payload`：`JumpContext` 先写「我要给对方的」→ `SwitchToFiber`
+ * 3. TLS 中转 `State().payload`：`JumpContext` 先写「我要给对方的」→ `SwitchToFiber`
  *    → 被切回后读「对方给我的」（对方已覆盖）。
  * 4. **fiber 入口返回后不能直接 `return`**——必须 `SwitchToFiber` 回主 fiber，
  *    否则线程直接退出。本实现让 `entry` 返回后切回「调度 fiber」（由上层保证
@@ -48,17 +48,43 @@
 namespace go2cpp::detail {
 namespace {
 
-/// @brief 每个线程的「当前切换载荷」：JumpContext 前写「给对方」，切回后读「对方给的」。
-thread_local Transfer g_payload{nullptr, nullptr};
+/// @brief 每线程的 fiber 切换状态。
+///
+/// 为什么不用 C++ `thread_local`：MinGW 的 `thread_local` 析构走
+/// `__cxa_thread_atexit` → 线程退出时 `run_dtor_list()` 在 msvcrt!free 上
+/// 触发 0xC0000374 堆损坏（gdb 实证：tls_callback → run_dtor_list → free）。
+/// Win32 TLS（TlsAlloc/TlsGetValue）不参与 C++ 析构，与 fiber 切换兼容；
+/// 状态对象故意泄漏（进程生命周期），与 Go 的 per-M 结构同构。
+struct TlsState {
+  Transfer payload{nullptr, nullptr};
+  bool thread_is_fiber = false;
+  void* thread_root_fiber = nullptr;
+};
 
-/// @brief 当前线程是否已 ConvertThreadToFiber（每线程只能转一次）。
-thread_local bool g_thread_is_fiber = false;
+/// @brief 进程级 TLS 索引（TlsAlloc 一次，故意不 Free）。
+DWORD TlsSlotIndex() noexcept {
+  static const DWORD index = ::TlsAlloc();
+  return index;
+}
 
-/// @brief 当前线程的「根 fiber」——`ConvertThreadToFiber` 返回的句柄。
-/// @details 线程把自己从 OS 栈转成 fiber 后，这个句柄就是线程调度循环
-/// 所在的 fiber。fiber 的 entry 结束时若切不回原调用者（句柄已失效），
-/// 回落到它可以安全地把控制权还给线程，而不是 `std::terminate()`。
-thread_local void* g_thread_root_fiber = nullptr;
+/// @brief 当前线程的 TlsState（懒分配；new 失败时退回进程级静态，避免空解引用）。
+TlsState& State() noexcept {
+  const DWORD index = TlsSlotIndex();
+  if (index == TLS_OUT_OF_INDEXES) {
+    static TlsState fallback;
+    return fallback;
+  }
+  auto* state = static_cast<TlsState*>(::TlsGetValue(index));
+  if (state == nullptr) {
+    state = new (std::nothrow) TlsState();
+    if (state == nullptr) {
+      static TlsState fallback;
+      return fallback;
+    }
+    ::TlsSetValue(index, state);
+  }
+  return *state;
+}
 
 /// @brief NO-OP 诊断的输出限流：失败路径不应刷屏。
 std::atomic<int> g_noop_reports{0};
@@ -96,17 +122,17 @@ void CALLBACK FiberTrampoline(void* param) {
     // 第一次进入时，`EntryContext::initial` 必然是空的：`MakeContext` 执行时还
     // 不知道谁会第一个 resume 这个上下文，只能填 {nullptr, nullptr}。
     // 真正的「调用者句柄 + data」由 `JumpContext` 在 `SwitchToFiber` **之前**
-    // 写进 thread_local `g_payload`——所以这里必须读 TLS。
+    // 写进 thread_local `State().payload`——所以这里必须读 TLS。
     //
     // 早期实现读的是 `ec->initial`，导致上层 entry 收到全空的 Transfer，
     // 把 `transfer.data`（期望是 `Fiber*`）解引用成空指针：Windows 上凡是走
     // 协程路径的用例（约 40 个，含全部 `*_demo` / `*_full` 示例）一律 SEGFAULT。
-    ec->entry(g_payload);
+    ec->entry(State().payload);
   }
   // 正常情况 entry 永不返回（上层用 SwitchToFiber 切走）；若返回了，
-  // 说明上层逻辑异常——切回 g_payload.context（上一次的调用者）。
-  if (g_payload.context != nullptr) {
-    ::SwitchToFiber(g_payload.context);
+  // 说明上层逻辑异常——切回 State().payload.context（上一次的调用者）。
+  if (State().payload.context != nullptr) {
+    ::SwitchToFiber(State().payload.context);
   }
   // 无人可切：让线程结束（避免 UB）
   ::ExitThread(0);
@@ -114,7 +140,7 @@ void CALLBACK FiberTrampoline(void* param) {
 
 /// @brief 懒初始化：把当前线程转成 fiber。
 bool EnsureThreadIsFiber() noexcept {
-  if (g_thread_is_fiber) {
+  if (State().thread_is_fiber) {
     return true;
   }
   void* const fiber = ::ConvertThreadToFiber(nullptr);
@@ -122,14 +148,14 @@ bool EnsureThreadIsFiber() noexcept {
     // 已转换过（ERROR_ALREADY_FIBER）也算成功。此时当前执行流可能已经
     // 是某个派生 fiber，能知道的只是「当前句柄」，把它当根 fiber 兜底。
     if (::GetLastError() == ERROR_ALREADY_FIBER) {
-      g_thread_is_fiber = true;
-      g_thread_root_fiber = ::GetCurrentFiber();
+      State().thread_is_fiber = true;
+      State().thread_root_fiber = ::GetCurrentFiber();
       return true;
     }
     return false;
   }
-  g_thread_is_fiber = true;
-  g_thread_root_fiber = fiber;
+  State().thread_is_fiber = true;
+  State().thread_root_fiber = fiber;
   return true;
 }
 
@@ -154,7 +180,7 @@ bool EnsureThreadIsFiber() noexcept {
  * - 不变量：返回 false 时执行流没有任何变化，调用方必须 fail-fast。
  */
 bool SwitchToThreadRoot() noexcept {
-  void* const root = g_thread_root_fiber;
+  void* const root = State().thread_root_fiber;
   if (root == nullptr || root == ::GetCurrentFiber()) {
     return false;
   }
@@ -214,8 +240,8 @@ Transfer JumpContext(Context target, const void* data) noexcept {
   }
   // 把「我要给对方的」放进 TLS：对方被切回来时会读到（并覆盖）。
   void* const before = ::GetCurrentFiber();
-  g_payload.context = before;
-  g_payload.data = data;
+  State().payload.context = before;
+  State().payload.data = data;
   ::SetLastError(ERROR_SUCCESS);
   ::SwitchToFiber(target);
   // `SwitchToFiber` 没有返回值，失败也不设 `LastError`：目标句柄已删除
@@ -226,13 +252,13 @@ Transfer JumpContext(Context target, const void* data) noexcept {
   // 两者都没变，说明执行流从未离开本函数——绝不能假装成功返回载荷，否则
   // 调用方会以为已经挂起，继续在错误的栈上执行，最终 `std::terminate`。
   const void* const after = ::GetCurrentFiber();
-  if (after == before && g_payload.context == before &&
-      g_payload.data == data) {
+  if (after == before && State().payload.context == before &&
+      State().payload.data == data) {
     ReportSwitchNoOp(target, before);
     return {nullptr, nullptr};
   }
-  // 被切回：g_payload 已被对方覆盖为「对方给我的」
-  return g_payload;
+  // 被切回：State().payload 已被对方覆盖为「对方给我的」
+  return State().payload;
 }
 
 }  // namespace go2cpp::detail
