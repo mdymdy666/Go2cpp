@@ -2754,3 +2754,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 另修 CMake `if (FALSE) else()` 结构错误（MSVC 曾误走 GNU flags 报 D8021）→ `if (NOT MSVC)`。
 
 **进行中**：阶段 3（MinGW 126 exe 逐个运行）+ 阶段 2 第 2 遍（MSVC 构建回归）。
+
+### 大任务 4 副线（fiber 栈 / MinGW 运行时）
+
+- **栈语义对齐 Go/Linux**：`CreateFiber` 由 64 KiB 下限改为 **8 MiB 预留**（系统按访问自动提交，等价
+  Linux 的 8 MiB 预留 + SIGSEGV 提交）；提交 0a8c1ef。**崩溃未改善** → 证伪「栈容量/预留」假设。
+- **TLS 改造**：`context_backend_win32.cpp` 的 3 个 `thread_local`（21 处）改为 Win32 TLS
+  （TlsAlloc/TlsGetValue），避开 MinGW `__cxa_thread_atexit` 析构路径；提交 8055a10。**崩溃仍复现**
+  （0xC0000374）。
+- **已排除**：栈容量（512 KiB / 8 MiB 均无效）、TLS 析构（改 Win32 TLS 无效）、异常模型
+  （GCC 13.2 无 -fseh-exceptions）、ASan（winlibs 无 libasan）、gflags/PageHeap（未安装）。
+- **结论（如实）**：MinGW 下 fiber 系列 exe（50 个）在 **0xC0000374 堆损坏**，根因未定位；与 MSVC
+  （同 native 后端、同测试）对比为 **MinGW 特有**，高度可疑 MinGW 的 C++ 运行时
+  （libstdc++/libgcc/libwinpthread）与 CreateFiber 栈切换的交互。列为**已知限制 + 后续专项**，不写成通过。
