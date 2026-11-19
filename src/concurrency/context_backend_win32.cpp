@@ -214,9 +214,15 @@ Context MakeContext(void* /*stack_bottom*/, std::size_t stack_size,
   // 触发栈耗尽」的场景在 Windows 上不会那么早触发（见 WindowsCantDo/）。
   // 判别实验：1 MiB。默认 128 KiB 在多 Fiber 并发场景下崩溃（0xC0000005，
   // IP == 访问地址），需要区分「栈帧太深」与「内存破坏」。
-  constexpr std::size_t kMinFiberStackBytes = 64U * 1024U;
+  //
+  // 栈语义对齐 Go / Linux（大任务 4 副线 2）：`CreateFiber` 的 dwStackSize
+  // 是**预留**尺寸，系统按访问自动提交（PAGE_GUARD + SEH 栈增长），因此直接
+  // 传 8 MiB 预留即可获得「预留 8 MiB、按需提交」的语义，与 Linux 的
+  // growable stack（8 MiB 预留 + SIGSEGV 提交）和 Go 的栈增长语义一致；
+  // 而不是把栈固定死成 64 KiB/512 KiB。
+  constexpr std::size_t kReserveFiberStackBytes = 8U * 1024U * 1024U;
   const std::size_t wanted =
-      stack_size < kMinFiberStackBytes ? kMinFiberStackBytes : stack_size;
+      stack_size < kReserveFiberStackBytes ? kReserveFiberStackBytes : stack_size;
   const SIZE_T size = static_cast<SIZE_T>(wanted);
   void* fiber = ::CreateFiber(size, &FiberTrampoline, ec);
   if (fiber == nullptr) {
