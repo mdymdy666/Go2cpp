@@ -2767,3 +2767,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **结论（如实）**：MinGW 下 fiber 系列 exe（50 个）在 **0xC0000374 堆损坏**，根因未定位；与 MSVC
   （同 native 后端、同测试）对比为 **MinGW 特有**，高度可疑 MinGW 的 C++ 运行时
   （libstdc++/libgcc/libwinpthread）与 CreateFiber 栈切换的交互。列为**已知限制 + 后续专项**，不写成通过。
+
+### 大任务 4 阶段 3 收尾（2026-11-20）
+
+- **04-VERIFICATION.md 定稿（e7537bc）**：编译双方 0 error；MSVC 242/266（90.6%）、MinGW 178/249（71.5%）；
+  失败三分类（共同 16 / MinGW 特有 52=50 fiber 崩 + 2 其他 / MSVC 特有 3）；五维判据；6 项未做项。
+- **mingw-test-run.md（523 行）**：MinGW 249 + MSVC 266 逐 exe 原始结果。
+- **最小复现进展**：纯 Win32 CreateFiber（100 次 create/switch/delete）**rc=0 正常** → 排除「MinGW+CreateFiber
+  本身」；项目 Fiber 构造/析构可编译链接（libgo2cpp_fiber.a），直接运行需 PATH 含 mingw bin（否则 0xC0000139）。
+- **并行提速**：2 个子 agent（≤2）——A：fiber 崩溃最小复现定位（0f1f06d3）；B：compiler.hpp 宏层落地
+  （4157bf42）。
