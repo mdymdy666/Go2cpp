@@ -688,6 +688,13 @@ bool Connection::CancelStream(std::uint64_t call_id) {
         }
         state->ended = true;
         state->end_status = Status(StatusCode::kCancelled, "stream cancelled by client");
+        // 取消语义优先于数据面：`Cancel` 之后的下一次 `Next` 必须立刻拿到
+        // `kCancelled`，不能先把取消前已入队的帧逐条吐完。高吞吐流（本地
+        // `Watch` 每 500us 一条）在调用 `Cancel` 时缓冲里通常已有几十帧，
+        // 若继续消费，调用方看到的是「取消成功却还在收 kOk 消息」——
+        // 取消与正常结束的语义被混在一起，`Next` 还会被残留帧拖住。
+        state->frames.clear();
+        state->buffered_bytes = 0;
     }
     state->cv.notify_all();
     SendCancel(call_id);

@@ -1454,8 +1454,19 @@ private:
      * - 不变量：不会把任何未注册/不可写的源判为合法。
      */
     bool AcceptSource(const Endpoint& source, std::int64_t now_ns) {
-        // step1: 快路径。
+        // step1: 快路径：命中当前选定 peer 直接通过。开启候选对热切换时仍要
+        // 刷新该对的 receiving——controller 的「当前对是否还活着」只认数据面
+        // 证据，业务数据帧不走 STUN 检查；若这里跳过，selected 对会在
+        // no_receive_timeout 后被误判为「已死」，双方都开始无意义地周期性
+        // 切换，把对端的发送目标带到一条从未传输过业务数据的候选上
+        // （MinGW 实测：对端被切到 Tailscale 虚拟接口地址后，数据包延迟数秒
+        // 才批量到达，双向恢复断言因此超时）。单对场景 m_ice_active 为 false，
+        // 热路径仍是原来的零开销。
         if (source == CurrentSnapshot().peer) {
+            if (m_ice_active.load(std::memory_order_relaxed)) {
+                const std::int64_t stamp = now_ns > 0 ? now_ns : NowNanos();
+                m_ice.OnPacketReceived(source, stamp);
+            }
             return true;
         }
         // step2: 功能关闭时行为与旧版本一致（只有 peer）。

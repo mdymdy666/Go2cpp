@@ -1388,16 +1388,20 @@ inline void ScenarioMobilityJitter(double scale) {
                   "切换后选定对应指向新路径");
 
     // 切换后仍能双向通信（丢包仍在，允许重试）。
+    // 恢复窗口 15s（60 x 250ms）：候选集中可能包含虚拟网卡（如 Tailscale
+    // 100.x）地址，热切换选中该路径时同主机 UDP 有约 4.5s 的队列延迟；
+    // 再加上 15% 丢包，5s 窗口会把「恢复」误判成「未恢复」。
     bool recovered = false;
-    for (int attempt = 0; attempt < 20 && !recovered; ++attempt) {
+    for (int attempt = 0; attempt < 60 && !recovered; ++attempt) {
         recovered = SendRecv(pair.a.get(), pair.b.get(), "after-switch-a2b-" +
                                                              std::to_string(attempt), 250ms);
     }
     P2P_CHECK_MSG(recovered, "候选切换后 A→B 数据面未恢复");
     // 旧路径的阻断在真实场景里是「网络切走」而不是永久黑洞：解除后验证反向。
     shape_a->ClearBlockedSources();
+    // 反向同样按 15s 窗口取（见上面单向恢复的说明）。
     bool recovered_back = false;
-    for (int attempt = 0; attempt < 20 && !recovered_back; ++attempt) {
+    for (int attempt = 0; attempt < 60 && !recovered_back; ++attempt) {
         recovered_back = SendRecv(pair.b.get(), pair.a.get(), "after-switch-b2a-" +
                                                                   std::to_string(attempt), 250ms);
     }
