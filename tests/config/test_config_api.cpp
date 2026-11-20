@@ -9,7 +9,8 @@
  *
  * ## Notes
  * - ASCII only (project rule for new test sources).
- * - The watcher scenario uses a self-written INI file under /tmp and always
+ * - The watcher scenario uses a self-written INI file under the per-platform
+ *   temp directory (tests/common/temp_dir.hpp) and always
  *   stops the thread before returning, so ctest leaves no background thread.
  * - No production source is modified; rows for known defects still assert the
  *   current behavior and are referenced from docs/reports/t3/module/config.md.
@@ -31,6 +32,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../common/temp_dir.hpp"
 
 #include "go2cpp/config/config.hpp"
 #include "go2cpp/config/env.hpp"
@@ -108,9 +111,15 @@ void ScenarioConfigRegistryAndWatcher() {
     CHECK(port != nullptr);
     port->SetValue(0);
 
-    const std::string path = "/tmp/go2cpp_config_api_test_" +
-                             std::to_string(static_cast<long>(GO2CPP_TEST_GETPID())) +
-                             ".ini";
+    // 跨平台临时目录：POSIX 用 /tmp/go2cpp-<tag>-XXXXXX，Windows 用工作
+    // 目录或 GetTempPathA 下的唯一目录（tests/common/temp_dir.hpp）；
+    // 不再写死 /tmp（Windows 没有该目录）。
+    go2cpp_test::TempDir temp_dir("config-api-watcher");
+    if (temp_dir.empty()) {
+        CHECK(false);
+        return;
+    }
+    const std::string path = temp_dir.file("watcher.ini");
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out << "[api]\nport=1\n";
@@ -165,9 +174,12 @@ void ScenarioReloaderQueries() {
 
 /// FileWatcher ctor + full lifecycle + counters + callback registration.
 void ScenarioFileWatcherSurface() {
-    const std::string path = "/tmp/go2cpp_config_api_fw_" +
-                             std::to_string(static_cast<long>(GO2CPP_TEST_GETPID())) +
-                             ".ini";
+    go2cpp_test::TempDir temp_dir("config-api-file-watcher");
+    if (temp_dir.empty()) {
+        CHECK(false);
+        return;
+    }
+    const std::string path = temp_dir.file("watch.ini");
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out << "x=1\n";
@@ -231,12 +243,17 @@ void ScenarioConfigStore() {
 
 /// ConfigWatcher ctor + lifecycle/observation surface (never started).
 void ScenarioConfigWatcherSurface() {
+    go2cpp_test::TempDir temp_dir("config-api-missing");
+    if (temp_dir.empty()) {
+        CHECK(false);
+        return;
+    }
+    const std::string missing_path = temp_dir.file("missing.ini");
     EventChannel raw_channel(2);
-    ConfigWatcher<int> watcher(
-        "/tmp/go2cpp_config_api_missing.ini", ConfigWatcher<int>::Loader{},
-        ConfigWatcher<int>::Options{});
+    ConfigWatcher<int> watcher(missing_path, ConfigWatcher<int>::Loader{},
+                               ConfigWatcher<int>::Options{});
     CHECK(!watcher.running());
-    CHECK(watcher.path() == "/tmp/go2cpp_config_api_missing.ini");
+    CHECK(watcher.path() == missing_path);
     CHECK(watcher.version() == 0);
     CHECK(watcher.reloads() == 0);
     CHECK(watcher.failed_reloads() == 0);

@@ -1,5 +1,9 @@
 #include "go2cpp/config.hpp"
 
+// 示例的临时文件统一走测试公共入口（POSIX: /tmp，Windows: 工作目录/
+// GetTempPathA 下的唯一目录），避免写死 /tmp。
+#include "../../../tests/common/temp_dir.hpp"
+
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -215,7 +219,12 @@ bool scenario_file_watcher() {
     auto& config = Config::Instance();
     auto threads = config.Lookup<int>("demo.threads", 4, "工作线程数");
 
-    const std::string path = "/tmp/go2cpp-config-center-demo.ini";
+    go2cpp_test::TempDir temp_dir("config-center-demo");
+    if (temp_dir.empty()) {
+        std::cout << "  无法创建临时目录（跳过）\n";
+        return false;
+    }
+    const std::string path = temp_dir.file("demo.ini");
 
     // 写一个初始配置文件
     {

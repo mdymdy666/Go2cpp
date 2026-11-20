@@ -325,6 +325,9 @@ void TestFiberWaitAndCancel() {
     go2cpp::Scheduler scheduler(config);
     scheduler.start();
 
+    // 这里断言的是「16 个 G 最终都能被唤醒」，不是延迟基准；Windows/高负载
+    // 下 3s 可能不足（docs/reports/t3/mingw-common-failures.md #7 的 flaky），
+    // 放宽到 10s 只影响失败等待时间，不改变功能断言。
     constexpr int kWaiterCount = 16;
     auto pair = MakePromise<int>();
     auto promise = std::move(pair.first);
@@ -344,7 +347,7 @@ void TestFiberWaitAndCancel() {
     std::this_thread::sleep_for(50ms);
     CHECK(promise.SetValue(5));
     for (const auto& task : tasks) {
-        CHECK(task->wait_for(3s));
+        CHECK(task->wait_for(10s));
     }
     CHECK(done.load() == kWaiterCount);
     CHECK(wrong.load() == 0);
@@ -369,7 +372,7 @@ void TestFiberWaitAndCancel() {
     std::this_thread::sleep_for(50ms);
     context_pair.second();
     for (const auto& task : cancel_tasks) {
-        CHECK(task->wait_for(3s));
+        CHECK(task->wait_for(10s));
     }
     CHECK(cancelled.load() == 8);
     CHECK(cancel_promise.SetValue(1));  // 取消不改变 Future 状态。

@@ -73,6 +73,16 @@ constexpr std::size_t kDefaultSize = 1024U * 1024U;
 constexpr std::size_t kDefaultBufferSize = 4096;
 constexpr std::size_t kDefaultRequestSize = 128;
 
+#if defined(_WIN32)
+// Windows CRT 默认文本模式：0x1A（Ctrl+Z）在读取时被当成 EOF，`\n` 还会被
+// 翻译成 `\r\n`；本文件按字节构造并逐个比对（模式 (i*31+7)&0xFF 的首个
+// 0x1A 在 141 字节处），文本模式会让所有 read 路径只读到 141 字节。所有
+// open 必须显式加 _O_BINARY（MinGW/MSVC 的 <fcntl.h> 都提供）。
+constexpr int kBinaryFlag = _O_BINARY;
+#else
+constexpr int kBinaryFlag = 0;
+#endif
+
 std::uint8_t ExpectedByte(std::size_t position) {
     return static_cast<std::uint8_t>((position * 31U + 7U) & 0xFFU);
 }
@@ -81,7 +91,7 @@ std::uint8_t ExpectedByte(std::size_t position) {
 class FileSource {
 public:
     explicit FileSource(const std::string& path)
-        : m_descriptor(::open(path.c_str(), O_RDONLY)) {}
+        : m_descriptor(::open(path.c_str(), O_RDONLY | kBinaryFlag)) {}
     ~FileSource() {
         if (m_descriptor >= 0) {
             ::close(m_descriptor);
@@ -130,7 +140,8 @@ double Median(std::vector<double> values) {
 }
 
 bool WriteFixture(const std::string& path, std::size_t total) {
-    const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const int descriptor =
+        ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | kBinaryFlag, 0644);
     if (descriptor < 0) {
         return false;
     }
@@ -166,7 +177,7 @@ Measurement MeasureBare(const std::string& path, std::size_t total,
                         int repetitions) {
     Measurement measurement;
     for (int repetition = 0; repetition < repetitions; ++repetition) {
-        const int descriptor = ::open(path.c_str(), O_RDONLY);
+        const int descriptor = ::open(path.c_str(), O_RDONLY | kBinaryFlag);
         if (descriptor < 0) {
             return measurement;
         }
@@ -334,7 +345,7 @@ int main(int argc, char** argv) {
 
     if (options.mode == "noop") {
         // 只 open/close：给 strace 提供「解释器 + 动态加载器自身 read」的基线。
-        const int descriptor = ::open(path.c_str(), O_RDONLY);
+        const int descriptor = ::open(path.c_str(), O_RDONLY | kBinaryFlag);
         if (descriptor >= 0) {
             ::close(descriptor);
         }

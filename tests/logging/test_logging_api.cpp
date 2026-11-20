@@ -600,6 +600,14 @@ void TestRotationReopenRecovery(const fs::path& dir) {
     // rotation path cannot move the obstacle away and must report an error.
     fs::remove(path, ignored);
     fs::create_directories(path, ignored);
+    if (!fs::is_directory(path)) {
+        // Windows: sink 仍持有该文件句柄（无 FILE_SHARE_DELETE），unlink 失败，
+        // 无法用目录替换文件来构造「rotation 重组失败」场景；POSIX 的
+        // unlink-on-open 语义让本场景成立。这是平台文件锁语义差异，跳过而不是
+        // 放宽断言（理由记录在 docs/reports/t3/mingw-common-failures.md #9）。
+        std::printf("[logging] rotation-reopen: 平台不支持替换打开中的文件，跳过\n");
+        return;
+    }
     for (const char* slot : {".2", ".3"}) {
         const std::string archive = path.string() + slot;
         fs::create_directories(archive, ignored);

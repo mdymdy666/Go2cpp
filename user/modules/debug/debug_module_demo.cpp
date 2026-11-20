@@ -20,6 +20,10 @@
 #include "go2cpp/scheduler.hpp"
 #include "go2cpp/sync.hpp"
 
+// 示例的临时文件统一走测试公共入口（POSIX: /tmp，Windows: 工作目录/
+// GetTempPathA 下的唯一目录），避免写死 /tmp。
+#include "../../../tests/common/temp_dir.hpp"
+
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -63,6 +67,14 @@ int main() {
     using namespace go2cpp;
     using namespace go2cpp::debug;
 
+    // 本示例所有临时产物（dump 文件、信号 dump 目录）都放在这里：
+    // POSIX 用 /tmp，Windows 用工作目录/GetTempPathA 下的唯一目录。
+    go2cpp_test::TempDir temp_dir("debug-module-demo");
+    if (temp_dir.empty()) {
+        std::printf("  临时目录创建失败\n");
+        return 1;
+    }
+
     // ---------- 1. 建调度器并挂上事件采集器 ----------
     Section("1. 启动调度器 + 事件采集");
     SchedulerConfig config;
@@ -86,7 +98,7 @@ int main() {
 
     std::vector<std::shared_ptr<Task>> tasks;
     for (int i = 0; i < 20; ++i) {
-        tasks.push_back(scheduler.spawn([] {
+        tasks.push_back(scheduler.spawn([collector] {
             // 阶段 1：业务代码
             std::this_thread::yield();
             // 阶段 2：协作式检查点（不阻塞，只登记命中）
@@ -94,6 +106,11 @@ int main() {
             if (checkpoint.hit()) {
                 // 真实场景里这里可以等待观测方 Resume
             }
+            // 事件采集器按「线程局部暂存 + 每 32 条一批」提交，且
+            // SetFlushBatch 只作用于调用线程；必须由 worker 线程自己提交，
+            // 否则任务产生的不足一批事件会滞留 TLS，主线程读 Captured()
+            // 时看到 0（Linux 与 Windows 相同，Windows 复核先暴露）。
+            collector->Flush();
         }));
     }
     for (auto& task : tasks) {
@@ -207,7 +224,7 @@ int main() {
     // ---------- 6. dump CLI + 原子写文件 ----------
     Section("6. dump CLI（写文件）");
     {
-        const std::string path = "/tmp/go2cpp-debug-demo-dump.ini";
+        const std::string path = temp_dir.file("dump.ini");
         std::remove(path.c_str());
         // 必须先把拼好的参数存入**具名** std::string 再取 c_str()。
         // 早期版本直接写 ("--output=" + path).c_str()：临时 std::string 在整条语句
@@ -326,9 +343,11 @@ int main() {
 
     // ---------- 10. 信号驱动的跨进程 dump ----------
     Section("10. 跨进程 dump（SIGUSR1）");
+#if defined(__unix__) || defined(__APPLE__)
     {
         std::string error;
-        const bool installed = DebugSignalDumper::Install(scheduler, collector.get(), "/tmp", &error);
+        const bool installed = DebugSignalDumper::Install(
+            scheduler, collector.get(), temp_dir.path(), &error);
         Check(installed, "Install 应成功");
         std::printf("  已安装 SIGUSR1 处理器（signal=%d）；真实场景下用 `kill -USR1 <pid>` 触发\n",
                     DebugSignalDumper::SignalNumber());
@@ -346,6 +365,12 @@ int main() {
             DebugSignalDumper::Uninstall();
         }
     }
+#else
+    // 非 POSIX 平台没有 SIGUSR1：DebugSignalDumper::Install 明确返回 false
+    // （include/go2cpp/debug/debug_signal_dump.hpp 的平台契约），示例不把它
+    // 当成失败，与 Linux 侧「信号驱动 dump 是 POSIX 能力」的定位一致。
+    std::printf("  当前平台无 SIGUSR1，跳过信号驱动 dump（实现显式返回不支持）\n");
+#endif
 
     // ---------- 收尾 ----------
     shutdown_default_scheduler();

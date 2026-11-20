@@ -215,7 +215,14 @@ void TestServerQueries() {
     CHECK(!server.running());
     CHECK(!server.http_running());
     CHECK(server.http_port() == 0);
+#if defined(_WIN32)
+    // Windows 契约：没有 Unix socket，DebugServer::DefaultPath() 返回空串
+    // （src/debug/debug_server.cpp）；tests/debug/test_debug_platform.cpp
+    // 的 Windows 契约测试同样断言为空。Linux 返回真实 socket 路径。
+    CHECK(server.DefaultPath().empty());
+#else
     CHECK(!server.DefaultPath().empty());
+#endif
     CHECK(server.DefaultHttpPort() <= 65535U);
 }
 
