@@ -311,7 +311,7 @@ class FastSpscChannel final {
         return FastStatus::kUnsupported;
       }
       {
-        std::lock_guard<std::mutex> lock(m_wait_mutex);
+        std::lock_guard<core::FutexMutex> lock(m_wait_mutex);
         if (m_closed.load(std::memory_order_acquire)) {
           return FastStatus::kClosed;
         }
@@ -361,7 +361,7 @@ class FastSpscChannel final {
         return FastStatus::kUnsupported;
       }
       {
-        std::lock_guard<std::mutex> lock(m_wait_mutex);
+        std::lock_guard<core::FutexMutex> lock(m_wait_mutex);
         if (m_closed.load(std::memory_order_acquire)) {
           out = T{};
           return FastStatus::kClosed;
@@ -395,7 +395,7 @@ class FastSpscChannel final {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
-    std::lock_guard<std::mutex> lock(m_wait_mutex);
+    std::lock_guard<core::FutexMutex> lock(m_wait_mutex);
     WakeLocked(m_sender_waiter);
     WakeLocked(m_receiver_waiter);
   }
@@ -513,7 +513,7 @@ class FastSpscChannel final {
     if (slot.load(std::memory_order_relaxed) == nullptr) {
       return;
     }
-    std::lock_guard<std::mutex> lock(m_wait_mutex);
+    std::lock_guard<core::FutexMutex> lock(m_wait_mutex);
     WakeLocked(slot);
   }
 
@@ -537,7 +537,7 @@ class FastSpscChannel final {
 
   void Unregister(std::atomic<detail::WaitNodeBase*>& slot,
                   detail::WaitNodeBase* node) noexcept {
-    std::lock_guard<std::mutex> lock(m_wait_mutex);
+    std::lock_guard<core::FutexMutex> lock(m_wait_mutex);
     detail::WaitNodeBase* const registered =
         slot.load(std::memory_order_acquire);
     if (registered == node) {
@@ -548,7 +548,7 @@ class FastSpscChannel final {
   alignas(64) std::atomic<std::size_t> m_tail{0};
   alignas(64) std::atomic<std::size_t> m_head{0};
   alignas(64) std::atomic<bool> m_closed{false};
-  alignas(64) mutable std::mutex m_wait_mutex;
+  alignas(64) mutable core::FutexMutex m_wait_mutex;
   std::atomic<detail::WaitNodeBase*> m_sender_waiter{nullptr};
   std::atomic<detail::WaitNodeBase*> m_receiver_waiter{nullptr};
   alignas(64) std::array<detail::FastSlot<T>, Cap> m_slots;
@@ -754,7 +754,7 @@ class FastChannel final {
       return;
     }
     detail::FastWakeHint hint;
-    std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     while (SendNode* const sender = m_senders.pop_front()) {
       sender->closed = true;
       detail::FastPublishNodeLocked(
@@ -894,7 +894,7 @@ class FastChannel final {
 
   /// @brief 发送者把值直接交给一个等待中的接收者（锁内）。
   FastStatus HandoffSend(T& value, detail::FastWakeHint* hint) {
-    std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     if (m_closed.load(std::memory_order_relaxed)) {
       return FastStatus::kClosed;
     }
@@ -913,7 +913,7 @@ class FastChannel final {
 
   /// @brief 接收者从一个等待中的发送者直接取值（锁内）。
   FastStatus HandoffRecv(T& out, detail::FastWakeHint* hint) {
-    std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     SendNode* const sender = m_senders.pop_front();
     if (sender == nullptr) {
       return FastStatus::kWouldBlock;
@@ -934,7 +934,7 @@ class FastChannel final {
   /// 由 `TryDequeue` 从 ring 取。`ready` 只用于「直交已经把值写进节点」。
   void WakeOneReceiver() {
     detail::FastWakeHint hint;
-    std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     RecvNode* const receiver = m_receivers.pop_front();
     if (receiver == nullptr) {
       return;
@@ -953,7 +953,7 @@ class FastChannel final {
   /// FIFO 违规）。这里只推进唤醒字，发送者醒来自己重新 TryEnqueue。
   void WakeOneSender() {
     detail::FastWakeHint hint;
-    std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     SendNode* const sender = m_senders.pop_front();
     if (sender == nullptr) {
       return;
@@ -975,7 +975,7 @@ class FastChannel final {
     SendNode* const node = detail::WaitNodePool<SendNode>::Acquire();
     {
       detail::FastWakeHint hint;
-      std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
       if (m_closed.load(std::memory_order_relaxed)) {
         lock.unlock();
         detail::WaitNodePool<SendNode>::Release(node);
@@ -1034,7 +1034,7 @@ class FastChannel final {
     }
     const bool signaled = detail::FastWaitNode(node);
     {
-      std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
       if (node->accepted) {
         lock.unlock();
         detail::WaitNodePool<SendNode>::Release(node);
@@ -1071,7 +1071,7 @@ class FastChannel final {
     RecvNode* const node = detail::WaitNodePool<RecvNode>::Acquire();
     {
       detail::FastWakeHint hint;
-      std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
       // 锁内重试：有缓冲时**只出环**（数据只走 ring）。此时节点尚未入队，
       // 成功路径不能动等待计数。
       if constexpr (Cap > 0) {
@@ -1131,7 +1131,7 @@ class FastChannel final {
     }
     const bool signaled = detail::FastWaitNode(node);
     {
-      std::unique_lock<detail::ChannelSpinLock> lock(m_wait_lock);
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
       if (node->ready) {
         out = std::move(*node->value);
         node->value.reset();
@@ -1215,7 +1215,7 @@ class FastChannel final {
   // 关闭标记（读多写少，独立 cacheline）。
   alignas(64) std::atomic<bool> m_closed{false};
   // 等待队列互斥量（冷路径）。
-  alignas(64) mutable detail::ChannelSpinLock m_wait_lock;
+  alignas(64) mutable core::FutexMutex m_wait_lock;
   // 阻塞中的发送者/接收者计数（锁内维护；热路径 relaxed 读）。
   std::atomic<std::uint32_t> m_waiting_senders{0};
   std::atomic<std::uint32_t> m_waiting_receivers{0};

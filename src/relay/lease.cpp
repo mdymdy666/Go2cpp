@@ -108,6 +108,7 @@ Lease::Lease(std::chrono::milliseconds timeout, std::function<void()> on_expire)
 Lease::~Lease() { Stop(); }
 
 void Lease::Renew() {
+    bool need_wake = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         // 已到期/已停止的租约不复活：否则「到期后立刻 Renew」会把一次
@@ -117,10 +118,23 @@ void Lease::Renew() {
         }
         m_deadline = SaturatingAdd(Clock::now(), m_timeout);
         ++m_generation;
+        // 唤醒判断在锁内取一致快照（m_wait_wake 与 m_waiters 由等待者在
+        // 同一个睡眠窗口内成对维护）：
+        // - 没有等待者：notify 只会白跑一次条件变量唤醒，直接跳过；
+        // - 等待者的唤醒点不晚于新截止点：它按自己的分片（<= 1s）醒来后
+        //   会重读 m_deadline，不会睡过到期时刻，同样不必唤醒。
+        // 只有「唤醒点晚于新截止点」（截止点被提前，当前实现不会发生）
+        // 才必须立刻叫醒它。
+        if (m_waiters.load(std::memory_order_acquire) != 0) {
+            need_wake = m_wait_wake.load(std::memory_order_acquire) >
+                        m_deadline.time_since_epoch().count();
+        }
     }
-    // 锁外通知：避免把计时线程唤醒到「等锁」状态；它拿到锁后会按新的
-    // generation/deadline 重新计算，因此这里不会丢唤醒。
-    m_cv.notify_all();
+    if (need_wake) {
+        // 锁外通知：避免把计时线程唤醒到「等锁」状态；它拿到锁后会按新的
+        // generation/deadline 重新计算。
+        m_cv.notify_all();
+    }
 }
 
 void Lease::Stop() {
@@ -183,9 +197,16 @@ void Lease::Run() {
         const Clock::time_point slice_end = SaturatingAdd(now, kMaxWaitSlice);
         const Clock::time_point wake_at =
             deadline < slice_end ? deadline : slice_end;
+        // 先发布「等到哪个时刻」，再发布「我在等」：Renew() 用 acquire 读
+        // 这两个原子，配对后最坏只是多一次（无害的）notify；反过来若先
+        // 增计数再写唤醒点，Renew 可能读到旧唤醒点而漏掉唯一需要的唤醒。
+        m_wait_wake.store(wake_at.time_since_epoch().count(),
+                          std::memory_order_release);
+        m_waiters.fetch_add(1, std::memory_order_acq_rel);
         const bool woken = m_cv.wait_until(lock, wake_at, [this, generation] {
             return m_stopped || m_generation != generation;
         });
+        m_waiters.fetch_sub(1, std::memory_order_acq_rel);
         if (woken) {
             continue;
         }

@@ -53,6 +53,7 @@
  * - `Heartbeat::Start` 需要先 `Stop` 才能再次启动（重复 `Start` 是空操作）。
  */
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -129,6 +130,21 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     Clock::time_point m_deadline;
+    /// 正在 `m_cv` 上等待的计时线程数（当前实现恒为 0 或 1）。
+    ///
+    /// `Renew()` 用它决定要不要 `notify_all()`：为 0 时唤醒是纯浪费——
+    /// winpthreads 的条件变量唤醒要走一次内核调用并拿内部锁，而热路径
+    /// 每次续约都付这笔钱。计数在锁外按 acquire 读，最坏只是多一次
+    /// 无害的唤醒，不会漏唤醒（漏掉的唯一后果是等待者按自己的分片醒来）。
+    std::atomic<std::uint32_t> m_waiters{0};
+    /// 等待者本次 `wait_until` 的唤醒时刻（`Clock::duration::rep`，0 表示未登记）。
+    ///
+    /// `Renew()` 只把截止点往后推，等待者按旧唤醒点醒来后会重读
+    /// `m_deadline`，因此通常不需要立刻叫醒它；只有当这个唤醒点**晚于**
+    /// 新截止点（意味着截止点被提前，当前实现不会发生）时才必须唤醒，
+    /// 否则等待者会睡过真正的到期时刻。这个不变量让「有等待者」也不再
+    /// 等于「必须 notify」。
+    std::atomic<Clock::rep> m_wait_wake{0};
     /// 每次 Renew 自增；计时线程用它判断「醒来是因为续约」而不是超时，
     /// 避免把一次续约误判为到期（条件变量没有「代际」概念，必须自己带）。
     std::uint64_t m_generation{0};
