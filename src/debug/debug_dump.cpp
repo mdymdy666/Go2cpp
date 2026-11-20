@@ -10,6 +10,7 @@
 #include "go2cpp/debug/debug_server.hpp"
 
 #include "go2cpp/json.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_GCC
 
 #include <algorithm>
 #include <cerrno>
@@ -1588,7 +1589,7 @@ void WriteGmp(json::JsonBuilder& gmp, const json::Value& scheduler,
 // GCC 13 在 -O3 下会针对 std::variant 递归存储的移动构造报
 // -Wmaybe-uninitialized 误报（位置落在 basic_string/stl_tree 的系统头里）。
 // 这里只对这一个函数做抑制，避免把项目级的 -Wno-... 打开。
-#if defined(__GNUC__) && !defined(__clang__)
+#if GO2CPP_CC_GCC
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
@@ -1822,7 +1823,7 @@ void WriteTimer(json::JsonBuilder& view, const json::Value& timer_service,
     WriteTimerBody(view, events);
     view.EndObject();
 }
-#if defined(__GNUC__) && !defined(__clang__)
+#if GO2CPP_CC_GCC
 #pragma GCC diagnostic pop
 #endif
 

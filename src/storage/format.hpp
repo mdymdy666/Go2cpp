@@ -14,8 +14,10 @@
 #include <cstring>
 #include <string_view>
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <immintrin.h>  // SSE2/AVX2：短 key 比较（见 internal::CompareBytes）
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_* / INTRIN_HEADER / CPU_SUPPORTS
+
+#if defined(__x86_64__) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG)
+#include GO2CPP_INTRIN_HEADER  // SSE2/AVX2：短 key 比较（见 internal::CompareBytes）
 #endif
 
 namespace go2cpp {
@@ -209,7 +211,7 @@ inline std::uint32_t Hash32(std::string_view s,
 // ## 实现分层（无 inline asm）
 //   * x86-64：SSE2 16B 分块（SSE2 是 x86-64 ABI 基线，无需运行期探测），
 //     块内首个不同字节用 `pcmpeqb + pmovmskb + ctz` 定位；
-//   * 长度 >=32B：运行期 `__builtin_cpu_supports("avx2")` 走 32B 分块，
+//   * 长度 >=32B：运行期 `GO2CPP_CPU_SUPPORTS("avx2")` 走 32B 分块，
 //     否则回落 SSE2（20B 短 key 不进这个分支）；
 //   * 尾部 <16B / 非 x86：8/4/2/1 字节大端 SWAR 标量回落。
 //
@@ -220,7 +222,7 @@ inline std::uint32_t Hash32(std::string_view s,
 namespace keycmp_detail {
 
 inline std::uint32_t Bswap32(std::uint32_t v) {
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC
   // 便携位运算：MSVC 的 _byteswap_* 声明在 <cstdlib>，此处不引入额外头。
   return ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) |
          ((v & 0x00FF0000u) >> 8) | ((v & 0xFF000000u) >> 24);
@@ -230,7 +232,7 @@ inline std::uint32_t Bswap32(std::uint32_t v) {
 }
 
 inline std::uint64_t Bswap64(std::uint64_t v) {
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC
   return (static_cast<std::uint64_t>(Bswap32(static_cast<std::uint32_t>(v)))
           << 32) |
          Bswap32(static_cast<std::uint32_t>(v >> 32));
@@ -294,7 +296,7 @@ inline int CompareScalar(const char* a, const char* b, std::size_t n) {
   return 0;
 }
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__x86_64__) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG)
 #define GO2CPP_KEYCMP_X86_64 1
 
 /// @brief SSE2 版本：16B 分块定位首个不同字节，尾部交给标量 SWAR。
@@ -340,9 +342,9 @@ __attribute__((target("avx2"))) inline int CompareAvx2(const char* a,
 }
 
 /// @brief 运行期 CPU 能力：首次调用后为常量，热路径只多一次可预测的静态布尔
-/// 加载。GCC/Clang 的 libgcc 构造器已完成 __cpu_model 初始化。
+/// 加载。经 compiler.hpp 统一判定：MinGW 返回 0（走 SSE2 回退），GCC/Clang 走 libgcc。
 inline bool CpuHasAvx2() {
-  static const bool has = __builtin_cpu_supports("avx2") != 0;
+  static const bool has = GO2CPP_CPU_SUPPORTS("avx2") != 0;
   return has;
 }
 #endif  // x86-64 + GCC/Clang

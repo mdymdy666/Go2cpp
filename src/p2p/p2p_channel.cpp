@@ -25,6 +25,7 @@
 #include "go2cpp/p2p/stun_client.hpp"
 #include "go2cpp/p2p/stun_message.hpp"
 #include "go2cpp/p2p/turn.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC
 
 namespace go2cpp::p2p {
 namespace {
@@ -50,7 +51,7 @@ enum class FrameType : std::uint8_t {
 
 // 线上字节序固定大端。x86-64 是 little-endian：一次 unaligned load/store
 // 加 bswap（2~3 条指令）比逐字节移位拼接（8~12 条）省一半以上。
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC
 #include <stdlib.h>  // _byteswap_ushort / _byteswap_ulong / _byteswap_uint64
 #define GO2CPP_BSWAP16 _byteswap_ushort
 #define GO2CPP_BSWAP32 _byteswap_ulong

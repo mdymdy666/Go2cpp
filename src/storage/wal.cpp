@@ -9,6 +9,7 @@
 // O_CLOEXEC / fsync / fdatasync 的平台差异统一由 platform 头吸收：
 // POSIX 分支带来 <unistd.h>/<fcntl.h>，Windows 分支提供 O_NOINHERIT / _commit。
 #include "go2cpp/platform/file_io.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_INTRIN_HEADER / CPU_SUPPORTS
 
 #include "format.hpp"
 #include "go2cpp/storage/kv.hpp"
@@ -16,7 +17,7 @@
 #include "go2cpp/logging/log.hpp"
 
 #if defined(__x86_64__) || defined(__i386__)
-#include <nmmintrin.h>
+#include GO2CPP_INTRIN_HEADER
 #define GO2CPP_HAVE_SSE42 1
 #endif
 
@@ -126,7 +127,7 @@ __attribute__((target("sse4.2"))) std::uint32_t Crc32cHw(std::uint32_t crc,
 bool CpuHasSse42() {
 #if defined(GO2CPP_HAVE_SSE42)
   __builtin_cpu_init();
-  return __builtin_cpu_supports("sse4.2") != 0;
+  return GO2CPP_CPU_SUPPORTS("sse4.2") != 0;
 #else
   return false;
 #endif
