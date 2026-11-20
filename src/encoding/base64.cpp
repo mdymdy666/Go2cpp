@@ -242,7 +242,9 @@ ErrorPtr Base64Encoding::Decode(std::string& dst, std::string_view src) const {
     }
 
     // step2: 解码到线程本地 scratch（复用容量，避免每次分配）。
-    thread_local std::string scratch;
+    static thread_local std::string* scratch_slot = nullptr;
+    if (scratch_slot == nullptr) scratch_slot = new (std::nothrow) std::string();
+    std::string& scratch = *scratch_slot;
     const std::size_t decoded_len = DecodedLen(len);
     scratch.resize(decoded_len + 4);  // +4：允许最后一个 quantum 的 4 字节 store
     char* out = scratch.data();

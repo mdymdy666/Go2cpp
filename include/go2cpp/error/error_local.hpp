@@ -115,7 +115,9 @@ struct ThreadLocalValues {
 /// @brief 当前线程的 `ErrorLocal` 值表。
 inline ThreadLocalValues& ThreadValues() noexcept {
     // 函数局部 thread_local：每个线程一份；值的析构由 ~ThreadLocalValues 统管。
-    static thread_local ThreadLocalValues values;
+    static thread_local ThreadLocalValues* values_slot = nullptr;
+    if (values_slot == nullptr) values_slot = new (std::nothrow) ThreadLocalValues();
+    ThreadLocalValues& values = *values_slot;
     return values;
 }
 
