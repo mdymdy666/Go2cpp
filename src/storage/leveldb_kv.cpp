@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <new>
 #include <system_error>
 #include <utility>
 
@@ -93,7 +94,20 @@ std::uint64_t ParseU64(const std::string& text) {
 }
 
 // 最近一次 Open 失败原因。thread_local：多线程并发 Open 时互不覆盖。
-thread_local std::string g_last_open_error;
+// 用「平凡 TLS 指针 + 惰性 new」而不是 `thread_local std::string`：
+// MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调先于 C++ TLS 析构释放，
+// 析构 string 会访问已释放块（见 fiber.cpp 顶部注释）。指针没有析构，
+// 线程归属不变。
+thread_local std::string* g_last_open_error_slot = nullptr;
+
+std::string& LastOpenErrorSlot() noexcept {
+  if (g_last_open_error_slot == nullptr) {
+    g_last_open_error_slot = new (std::nothrow) std::string();
+  }
+  static std::string fallback;
+  return g_last_open_error_slot != nullptr ? *g_last_open_error_slot
+                                           : fallback;
+}
 
 }  // namespace
 
@@ -274,18 +288,18 @@ Iterator::~Iterator() {
 DB::DB() : impl_(std::make_shared<DbImpl>()) {}
 DB::~DB() = default;
 
-const std::string& DB::LastOpenError() { return g_last_open_error; }
+const std::string& DB::LastOpenError() { return LastOpenErrorSlot(); }
 
 std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
   // P2（L4）：非法底层参数直接拒绝。block_size=0 会让 LevelDB 内部块
   // 构建退化（断言/异常行为），负 Bloom 位数会被静默当作关闭，用户
   // 以为开了 Bloom。
   if (options.block_size < 512) {
-    g_last_open_error = "leveldb: block_size must be >= 512";
+    LastOpenErrorSlot() = "leveldb: block_size must be >= 512";
     return nullptr;
   }
   if (options.bloom_bits_per_key < 0) {
-    g_last_open_error = "leveldb: bloom_bits_per_key must be >= 0";
+    LastOpenErrorSlot() = "leveldb: bloom_bits_per_key must be >= 0";
     return nullptr;
   }
   auto wrapper = std::unique_ptr<DB>(new DB());
@@ -316,7 +330,7 @@ std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
   leveldb::DB* raw = nullptr;
   const leveldb::Status status = leveldb::DB::Open(level_options, path, &raw);
   if (!status.ok()) {
-    g_last_open_error = status.ToString();
+    LastOpenErrorSlot() = status.ToString();
     return nullptr;
   }
   // deleter 捕获 cache/filter_policy 的副本：DB 析构期间它们必须存活。
@@ -330,7 +344,7 @@ std::unique_ptr<DB> DB::Open(const std::string& path, const Options& options) {
     std::lock_guard<std::mutex> lock(impl.db_mutex);
     impl.db = std::move(holder);
   }
-  g_last_open_error.clear();
+  LastOpenErrorSlot().clear();
   return wrapper;
 }
 

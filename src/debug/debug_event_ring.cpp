@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <unordered_map>
 
@@ -104,7 +105,25 @@ std::uint64_t NowNs() noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
 
 thread_local ThreadRing* t_ring = nullptr;
-thread_local std::shared_ptr<ThreadRing> t_ring_owner;
+
+/// 每线程 ring 持有者槽：平凡 TLS 指针 + 惰性创建。
+///
+/// 用「平凡 TLS 指针 + 惰性创建」而不是 `thread_local std::shared_ptr`：
+/// MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调先于 C++ TLS 析构释放，
+/// shared_ptr 析构访问自身块会读到 0xFEEEFEEE，按控制块解引用即
+/// 0xC0000374（见 fiber.cpp 顶部注释）。指针没有析构，线程退出不注册
+/// 回调；槽对象故意保留到进程结束，owner 的 shared_ptr 永远有效，
+/// Snapshot/CurrentCursor 读者不会 UAF。
+thread_local std::shared_ptr<ThreadRing>* t_ring_owner_slot = nullptr;
+
+std::shared_ptr<ThreadRing>& RingOwnerSlot() noexcept {
+    if (t_ring_owner_slot == nullptr) {
+        t_ring_owner_slot = new (std::nothrow) std::shared_ptr<ThreadRing>();
+    }
+    static std::shared_ptr<ThreadRing> fallback;
+    return t_ring_owner_slot != nullptr ? *t_ring_owner_slot : fallback;
+}
+
 /// 当前线程的稳定 id（1 起；0=未分配，首次记录时分配一次）。
 thread_local std::uint32_t t_thread_id = 0;
 /// 当前线程的事件序号（1 起；普通自增，无原子）。
@@ -119,8 +138,26 @@ struct HintSlot {
     std::uint16_t reason{0};
     std::uint64_t context{0};
 };
-thread_local HintSlot t_park_hint;
-thread_local HintSlot t_wake_hint;
+/// 原语提示槽访问器：平凡 TLS 指针 + 惰性创建（原因同上）。
+thread_local HintSlot* t_park_hint_slot = nullptr;
+thread_local HintSlot* t_wake_hint_slot = nullptr;
+
+HintSlot& ParkHintSlot() noexcept {
+    if (t_park_hint_slot == nullptr) {
+        t_park_hint_slot = new (std::nothrow) HintSlot();
+    }
+    static HintSlot fallback;
+    return t_park_hint_slot != nullptr ? *t_park_hint_slot : fallback;
+}
+
+HintSlot& WakeHintSlot() noexcept {
+    if (t_wake_hint_slot == nullptr) {
+        t_wake_hint_slot = new (std::nothrow) HintSlot();
+    }
+    static HintSlot fallback;
+    return t_wake_hint_slot != nullptr ? *t_wake_hint_slot : fallback;
+}
+
 /// 采样计数器（按事件码低 8 位索引；只在本线程读写）。
 thread_local std::uint32_t t_sample_counters[256] = {};
 /// 资源事件记录采样计数器（v7；与 t_sample_counters 分开，避免相位耦合）。
@@ -196,23 +233,45 @@ struct Registration {
             g_next_thread_id.fetch_add(1, std::memory_order_relaxed);
         t_tid_hash = static_cast<std::uint32_t>(
             std::hash<std::thread::id>{}(std::this_thread::get_id()));
-        t_ring_owner = std::make_shared<ThreadRing>();
-        t_ring = t_ring_owner.get();
+        std::shared_ptr<ThreadRing>& owner = RingOwnerSlot();
+        owner = std::make_shared<ThreadRing>();
+        t_ring = owner.get();
         t_ring->tid.store(t_tid_hash, std::memory_order_relaxed);
         t_totals = &GetTotals();
         t_total_shard = static_cast<std::uint32_t>(
             t_thread_id & (kTotalShards - 1U));
-        AddRing(t_ring_owner);
+        AddRing(owner);
     }
     ~Registration() {
         RemoveRing(t_ring);
         t_ring = nullptr;
         // 释放本线程的引用；Snapshot 若已拷贝 shared_ptr 会保活到遍历结束。
-        t_ring_owner.reset();
+        RingOwnerSlot().reset();
     }
 };
 
-thread_local Registration t_registration;
+thread_local Registration* t_registration = nullptr;
+
+/// @brief 取当前线程的注册对象；线程首次记录事件时惰性构造。
+///
+/// @details 用平凡 TLS 指针而不是 `thread_local Registration`：
+///          MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调先于 C++ TLS
+///          析构释放，`~Registration` 访问自身 TLS 块会读到 0xFEEEFEEE
+///          （见 fiber.cpp 顶部注释）。指针没有析构，线程退出不再注销
+///          ring，表项按进程生命周期保留（debug 构建的取舍）；Snapshot
+///          仍由 shared_ptr 保活，不存在 UAF。
+Registration& RegistrationSlot() noexcept {
+    if (t_registration == nullptr) {
+        t_registration = new (std::nothrow) Registration();
+        if (t_registration == nullptr) {
+            // 分配失败的兜底：构造一个进程级注册对象，避免 Record
+            // 解引用空 ring；正常路径不会走到这里。
+            static Registration fallback;
+            return fallback;
+        }
+    }
+    return *t_registration;
+}
 
 /// 把一条记录写入指定段（调用方保证本线程独占该 ring）。
 static_assert(std::is_trivially_copyable<EventRecord>::value,
@@ -868,10 +927,8 @@ bool EventRing::Enabled() noexcept {
 void EventRing::Record(SchedEventCode code, std::uint64_t gid,
                        std::uint64_t arg2) noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
-    // 强制 odr-use 注册对象：thread_local 的动态初始化只在首次 odr-use
-    // 之前发生；若这里不引用它，编译器可以合法地永不构造它，ring 就
-    // 不会被登记到全局表（实测：ON 构建 Dump 为空）。
-    (void)t_registration;
+    // 首次调用会惰性构造注册对象并登记本线程 ring（见 RegistrationSlot）。
+    (void)RegistrationSlot();
     // v7：调度器高频事件默认降采样。pc/select 场景里 enqueue/push/pop/
     // claim/resume 合计 4~8 条/op，是环形窗口被覆盖 490~1354 倍的主因；
     // 采样在**累计计数之前**返回，事件量与窗口覆盖同步下降。
@@ -905,10 +962,11 @@ void EventRing::Record(SchedEventCode code, std::uint64_t gid,
     }
     // park/wake 事件带上当前线程的原语原因（RAII 作用域写入）。
     if (code == SchedEventCode::kParkEnter) {
-        record.arg3 = t_park_hint.reason;
-        record.arg4 = t_park_hint.context;
+        const HintSlot& hint = ParkHintSlot();
+        record.arg3 = hint.reason;
+        record.arg4 = hint.context;
     } else if (IsWakeCodeValue(code_value)) {
-        record.arg3 = t_wake_hint.reason;
+        record.arg3 = WakeHintSlot().reason;
     }
     if (SchedEventCodeIsCritical(code)) {
         WriteSlot(t_ring->critical, record, kCriticalSlots);
@@ -926,8 +984,8 @@ void EventRing::RecordTimer(SchedEventCode code, std::uint64_t timer_id,
                             std::uint64_t deadline_ns, std::uint8_t kind,
                             std::uint32_t source_gid) noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
-    // 与 Record 相同：先 odr-use 注册对象，保证线程 ring 已登记。
-    (void)t_registration;
+    // 与 Record 相同：先惰性注册本线程，保证 ring 已登记。
+    (void)RegistrationSlot();
     EventRecord record;
     record.seq = ++t_local_seq;
     record.ts_ns = NowNs();
@@ -961,7 +1019,7 @@ PrimitiveHintScope::PrimitiveHintScope(bool wake_hint,
                                        std::uint64_t context) noexcept
     : m_wake_hint(wake_hint) {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
-    HintSlot& slot = m_wake_hint ? t_wake_hint : t_park_hint;
+    HintSlot& slot = m_wake_hint ? WakeHintSlot() : ParkHintSlot();
     // 外层优先：已有一个未退出的原因作用域时不覆盖。
     if (slot.reason == 0) {
         m_active = true;
@@ -981,7 +1039,7 @@ PrimitiveHintScope::~PrimitiveHintScope() {
     if (!m_active) {
         return;
     }
-    HintSlot& slot = m_wake_hint ? t_wake_hint : t_park_hint;
+    HintSlot& slot = m_wake_hint ? WakeHintSlot() : ParkHintSlot();
     slot.reason = static_cast<std::uint16_t>(m_prior_reason);
     slot.context = m_prior_context;
 #endif
@@ -2273,7 +2331,7 @@ void RecordResourceEvent(const ResourceEventRecord& event) noexcept {
     }
     const auto write_ring = [&event]() {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
-        (void)t_registration;
+        (void)RegistrationSlot();
         const std::uint32_t code_value =
             static_cast<std::uint32_t>(event.code);
         const bool critical =
@@ -2300,8 +2358,9 @@ void RecordResourceEvent(const ResourceEventRecord& event) noexcept {
         record.value = event.value;
         record.waiters = event.waiters;
         if (event.code == SchedEventCode::kParkCaptured) {
-            record.arg3 = t_park_hint.reason;
-            record.arg4 = t_park_hint.context;
+            const HintSlot& hint = ParkHintSlot();
+            record.arg3 = hint.reason;
+            record.arg4 = hint.context;
         }
         // v7：资源路径独立采样周期，critical 同样受约束（STACK_SAMPLE=1
         // 不再意味着「每条 Mutex ok 事件都 backtrace」）。

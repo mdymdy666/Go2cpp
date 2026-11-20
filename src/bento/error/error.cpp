@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -58,11 +59,26 @@ struct ReleaseState {
     }
 };
 
-thread_local ReleaseState g_release_state;
+/// 当前线程的释放队列槽位：平凡 TLS 指针 + 惰性创建。
+///
+/// 用「平凡 TLS 指针 + 惰性创建」而不是 `thread_local ReleaseState`：
+/// MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调先于 C++ TLS 析构释放，
+/// 析构 vector 会访问已释放块（见 fiber.cpp 顶部注释）。指针没有析构，
+/// 线程归属不变；队列在每次入队后同步排空，不依赖线程退出清理。
+thread_local ReleaseState* g_release_state_slot = nullptr;
+
+ReleaseState& ReleaseStateSlot() noexcept {
+    if (g_release_state_slot == nullptr) {
+        g_release_state_slot = new (std::nothrow) ReleaseState();
+    }
+    static ReleaseState fallback;
+    return g_release_state_slot != nullptr ? *g_release_state_slot
+                                           : fallback;
+}
 
 /// @brief 排空当前线程的释放队列；重入时直接返回，由外层循环负责。
 void DrainReleaseQueue() noexcept {
-    ReleaseState& state = g_release_state;
+    ReleaseState& state = ReleaseStateSlot();
     if (state.draining) {
         return;
     }
@@ -80,7 +96,7 @@ void EnqueueRelease(ErrorPtr cause) noexcept {
     if (!cause) {
         return;
     }
-    ReleaseState& state = g_release_state;
+    ReleaseState& state = ReleaseStateSlot();
     try {
         state.pending.push_back(std::move(cause));
     } catch (...) {
@@ -93,7 +109,7 @@ void EnqueueRelease(ErrorPtr cause) noexcept {
 
 /// @brief 把一批原因交给释放队列（供 JoinError 析构使用）。
 void ReleaseAll(std::vector<ErrorPtr>& causes) noexcept {
-    ReleaseState& state = g_release_state;
+    ReleaseState& state = ReleaseStateSlot();
     for (auto& cause : causes) {
         if (!cause) {
             continue;

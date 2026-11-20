@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <thread>
 
 #include "go2cpp/go/crypto_rand.hpp"
@@ -48,7 +49,22 @@ struct RandomPool {
     std::size_t used = kRandomPoolSize;
 };
 
-thread_local RandomPool g_random_pool;
+/// 当前线程的随机池槽位：平凡 TLS 指针 + 惰性创建。
+///
+/// 用「平凡 TLS 指针 + 惰性创建」而不是 `thread_local RandomPool`：
+/// MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调先于 C++ TLS 析构释放，
+/// 非平凡 TLS 状态在清理阶段访问自身块会读到 0xFEEEFEEE（见 fiber.cpp
+/// 顶部注释）。指针没有析构，线程退出不注册回调；池对象故意保留到进程
+/// 结束（每线程 1 KiB），线程隔离语义不变。
+thread_local RandomPool* g_random_pool_slot = nullptr;
+
+RandomPool& RandomPoolSlot() noexcept {
+    if (g_random_pool_slot == nullptr) {
+        g_random_pool_slot = new (std::nothrow) RandomPool();
+    }
+    static RandomPool fallback;
+    return g_random_pool_slot != nullptr ? *g_random_pool_slot : fallback;
+}
 
 void RefillPool(RandomPool* pool) noexcept {
     // 唯一 CSPRNG 实现：go::crypto::rand（getrandom(2) → /dev/urandom）。
@@ -66,7 +82,7 @@ void SecureRandomBytes(void* data, std::size_t length) {
         return;
     }
     auto* bytes = static_cast<std::uint8_t*>(data);
-    RandomPool& pool = g_random_pool;
+    RandomPool& pool = RandomPoolSlot();
     while (length > 0) {
         if (pool.used >= kRandomPoolSize) {
             RefillPool(&pool);
