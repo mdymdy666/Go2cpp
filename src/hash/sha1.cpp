@@ -22,7 +22,7 @@
 #include "go2cpp/hash/hash.hpp"
 #include "go2cpp/network/endian.hpp"
 
-// 编译器身份 / CPU 特性能力宏（大任务 4 阶段 2：替代裸 _MSC_VER / __MINGW32__）。
+// 编译器身份 / CPU 特性能力宏（大任务 4 阶段 2：替代裸编译器身份宏）。
 #include "go2cpp/platform/compiler.hpp"
 
 #include <cassert>
@@ -35,7 +35,7 @@
 // `GO2CPP_SHA1_FORCE_SOFTWARE` 是测试开关：强制关闭硬件路径以验证回退实现。
 #if defined(__x86_64__) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG) && \
     !defined(GO2CPP_SHA1_FORCE_SOFTWARE)
-#include <immintrin.h>
+#include GO2CPP_INTRIN_HEADER  // SHA-NI intrinsics：sha1rnds4 / sha1msg1 / sha1msg2
 #define GO2CPP_SHA1_HAVE_SHANI_INTRINSICS 1
 #else
 #define GO2CPP_SHA1_HAVE_SHANI_INTRINSICS 0

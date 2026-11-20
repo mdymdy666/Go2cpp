@@ -9,6 +9,7 @@
 
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/hash/sha256.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_* / GO2CPP_INTRIN_HEADER
 
 #include <cassert>
 #include <cstddef>
@@ -20,8 +21,8 @@
 
 // SHA-NI 只在 x86 的 GCC/Clang 上启用：`__attribute__((target("sha")))` 与
 // `__builtin_cpu_supports` 都是编译器扩展；其它平台（含 MSVC）走标量路径。
-#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-#include <immintrin.h>
+#if (defined(__x86_64__) || defined(__i386__)) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG)
+#include GO2CPP_INTRIN_HEADER  // SHA-NI intrinsics：_mm_sha256rnds2_epu32 等
 #define GO2CPP_HASH_SHA_NI 1
 #else
 #define GO2CPP_HASH_SHA_NI 0
@@ -425,7 +426,7 @@ __attribute__((target("sha,sse4.1"))) void CompressBlocksShaNi(
 /// 返回 bool 供调用方分支。
 bool ShaNiAvailable() noexcept {
     static const bool available = []() noexcept {
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC
         int info[4] = {0, 0, 0, 0};
         __cpuidex(info, 7, 0);
         return (info[1] & (1u << 29)) != 0;

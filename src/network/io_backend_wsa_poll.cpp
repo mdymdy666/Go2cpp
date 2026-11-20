@@ -56,7 +56,7 @@ namespace {
 constexpr int kPollSliceMs = 10;  // 短超时轮询：wake 的最大延迟
 
 // poll 能力路由（大任务 4 阶段 2）：本文件是 Winsock 后端，属「后端例外」，
-// 但「有没有可靠的 WSAPoll」由编译器层统一回答，避免 `__MINGW32__` 散落。
+// 但「有没有可靠的 WSAPoll」由编译器层统一回答，避免裸编译器宏散落。
 #if GO2CPP_HAS_POLL
 /// @brief 转发 `WSAPoll`（MSVC / clang-cl：winsock2.h 提供函数声明与 ws2_32 导出）。
 /// @return >0 就绪个数；0 超时；SOCKET_ERROR 失败（错误码走 `WSAGetLastError`）。

@@ -26,16 +26,15 @@
  */
 
 #include "go2cpp/hash/crc32.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_* / GO2CPP_INTRIN_HEADER
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <nmmintrin.h>  // SSE4.2：_mm_crc32_u8/u64
-#include <smmintrin.h>  // SSE4.1：_mm_blend_epi16 / _mm_extract_epi32
-#include <wmmintrin.h>  // PCLMUL：_mm_clmulepi64_si128
+#if defined(__x86_64__) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG)
+#include GO2CPP_INTRIN_HEADER  // SSE4.2 / SSE4.1 / PCLMUL：_mm_crc32_u8/u64、_mm_blend_epi16、_mm_clmulepi64_si128
 #define GO2CPP_CRC32_X86_64 1
 #endif
 

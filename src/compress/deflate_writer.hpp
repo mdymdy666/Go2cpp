@@ -34,6 +34,8 @@
  */
 #pragma once
 
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -642,7 +644,7 @@ private:
             std::memcpy(&b, rhs + length, sizeof(b));
             const std::uint64_t diff = a ^ b;
             if (diff != 0) {
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC
                 // MSVC 既不定义 __BYTE_ORDER__ 也没有 __builtin_clzll：逐位扫描
                 // 最低有效位。deflate 匹配长度不是热点，正确性优先；Linux 仍走
                 // 下面的 ctzll 快路径。

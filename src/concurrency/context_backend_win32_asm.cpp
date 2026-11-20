@@ -50,6 +50,7 @@
 #if defined(_WIN32) && defined(GO2CPP_FIBER_BACKEND_ASM)
 
 #include "go2cpp/concurrency/detail/context_backend.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_INTRIN_HEADER
 
 #include <cstddef>
 #include <cstdint>
@@ -63,7 +64,7 @@
 #endif
 #include <windows.h>
 
-#include <intrin.h>
+#include GO2CPP_INTRIN_HEADER
 
 // TEB.StackBase / TEB.StackLimit 来自 winnt.h 的 NT_TIB（有文档）；
 // TEB.DeallocationStack 是 x64 TEB 的 0x1478（未文档化，POC 在 Win10/11
