@@ -2803,3 +2803,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **性能归因**（96d4bbd，05-PERF-ANALYSIS.md）：22/26 未达标项；exp/log 为 MinGW libmingwex x87 80 位固有；
   Max/Min 的 isinf/isnan CRT 调用可 P0 优化；Lease winpthreads 部分可修；bufio MinGW 反胜。
 - **进行中**：253 exe 第 4 轮重跑（最新构建）；P0 math Max/Min 位运算优化（子 agent）。
+
+### 大任务 4 阶段 3 收尾（2026-11-20 18:15）
+
+- **MinGW 第 5 轮重跑：244 pass / 1 skip / 8 fail / 253（96.4%）**（178→234→237→240→244）；
+  剩余 8 个全部为 flaky/环境/测试断言/工具链固有（debug_module_demo、future_audit、park_wake_pair、
+  parking_condition_full、rpc_cross、go2cpp_tests、tunnel-client/server），**0 条稳定产品缺陷**。
+- **MSVC 最终：256/270（94.8%）**，历史 242/266（91.0%）→ 无回归；11 条历史失败转绿。
+- **04-VERIFICATION 最终定稿**（914f1a7 + 0341c74）：头部数字、§7 逐条定性、§8 结论（fiber 根因已修复、
+  compiler.hpp 已落地、性能判据未达标但已归因）。
+- **剩余已知项**：性能 ≤10% 判据未达标（22/26，归因在 05-PERF-ANALYSIS）；compiler.hpp 宏观迁移 135 处待续；
+  大任务 3 的 C21 tunnel 端到端挂起仍为历史未解决项。
