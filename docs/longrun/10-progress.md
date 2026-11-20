@@ -2777,3 +2777,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   本身」；项目 Fiber 构造/析构可编译链接（libgo2cpp_fiber.a），直接运行需 PATH 含 mingw bin（否则 0xC0000139）。
 - **并行提速**：2 个子 agent（≤2）——A：fiber 崩溃最小复现定位（0f1f06d3）；B：compiler.hpp 宏层落地
   （4157bf42）。
+
+### 大任务 4 阶段 3：emutls 根因修复里程碑（2026-11-20 16:15）
+
+- **根因**：MinGW-w64 emutls 析构顺序缺陷（libgcc_s 的 `__mingwthr_run_key_dtors` 先释放 emutls 块，
+  exe CRT 的 `run_dtor_list` 后跑 C++ TLS 析构 → 0xC0000374）；最小触发：`std::thread` 内
+  `go2cpp::Fiber f([]{}) ; f.resume();` 后线程退出。
+- **修复**：**32 处非平凡 `thread_local` 全部清零**（改平凡 TLS 指针 + nothrow 惰性 new / 函数级访问器），
+  7 个 commit：ec41da4、ef99c81、8adf471、50dd2cf、02f000a、c3f8970、dd5eead。
+- **效果**：MinGW 249 exe **178 pass（71.5%）→ 234 pass / 1 skip / 18 fail / 253（92.5%）**；fiber 家族 50 个
+  0xC0000374 **全部消失**；**MinGW 通过率超过 MSVC 90.6%**（全量 exe 口径）。
+- **16 个共同失败归因**（b7cedf7，`docs/reports/t3/mingw-common-failures.md`）：环境假设 7 / flaky 4 / 真实缺陷 5
+  （kv Close sst 句柄、math Min/Mo​df 符号零、mixed_runtime 交锁、rpc TCP_NODELAY、go_api_net UDP Accept）。
+- **7 项环境假设修复**（c30b9b5）：bufio O_BINARY、config /tmp→TempDir ×3、debug DefaultPath 契约、
+  debug_module_demo flush、future_audit 10s、log_api 文件锁守卫。
+- 剩余：Agent C 修 3 个真实缺陷（kv/math/rpc）；mixed_runtime_demo / go_api_net 待修。
