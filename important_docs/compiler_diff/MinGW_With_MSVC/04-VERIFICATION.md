@@ -1,8 +1,9 @@
 # 04 · 验证报告（MinGW × MSVC 跨编译器对齐，阶段 3 定稿）
 
 > HEAD：`dd5eead`（`feat/isolated`；**emutls 修复后**重测）。证据：`docs/reports/mingw-test-run.md`（逐 exe 原始结果）。
-> **修复后重测（2026-11-20，含 32 处非平凡 `thread_local` 清零）**：MinGW **234 pass / 1 skip / 18 fail / 253**
-> （**92.5%**，修复前 178/249=71.5%）；MSVC 242/266（90.6%）。**MinGW 通过率已超过 MSVC**（含示例/bench 全量口径）。
+> **修复后重测（2026-11-20，含 32 处非平凡 `thread_local` 清零 + 8 项环境/测试修复 + 5 个真实缺陷修复）**：
+> **MinGW 244 pass / 1 skip / 8 fail / 253（96.4%）**；**MSVC 256 pass / 1 skip / 13 fail / 270（94.8%）**。
+> 修复前：MinGW 178/249（71.5%）、MSVC 242/266（90.6%）。**MinGW 通过率已超过 MSVC**（全量 exe 口径）。
 > 工具链：**MSVC 14.44**（VS 2022 Community）；**MinGW winlibs GCC 13.2.0**（`D:\mingw64-13\mingw64\bin\g++.exe`，
 > x86_64-posix-seh，msvcrt）。旧 `D:\MinGW_win64`（8.1.0）仅作对照——其标准库不完整（无完整 `std::filesystem`/
 > `charconv` 浮点），**不能作为验证工具链**，这一结论本身写进阶段 1 §G。
