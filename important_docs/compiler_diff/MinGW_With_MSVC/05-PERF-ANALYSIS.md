@@ -123,8 +123,8 @@
 | 优先级 | 动作 | 位置 | 预期收益 | 风险 |
 |:--:|---|---|---|---|
 | **P0** | Max/Min 的 Inf/NaN 判断改 `Float64bits` 位运算 | `math.hpp:472-512` | MSVC 4.13→约 1.5 ns（-63%）；#9/#10 从 +185%/+240% 收敛到 <10% | 低：与现有语义等价，`test_math.cpp:503-532` 覆盖 ±0/NaN/Inf |
-| **P1** | `Lease::Renew` 增加 waiter 计数，无等待者时跳过 `notify_all` | `src/relay/lease.cpp:110-124` | MinGW 103→约 55–65 ns；#5 从 -70.8% 收敛到约 -20% | 中：计数须在锁内维护，防止丢唤醒；relay 测试可回归 |
-| **P1** | FastChannel 的 `m_wait_mutex` 换 `FutexMutex`（项目已有 `concurrency/core/futex_mutex.hpp`）或 per-waiter 原子注册 | `fast_channel.hpp:314/364/398` | MinGW cap0 1677→约 900–1100 ns；#17 从 -55% 收敛到约 -10% | 中：Fiber 语义要求非所有权锁；需跑 relay/concurrency 全量 |
+| **P1** | `Lease::Renew` 增加 waiter 计数，无等待者时跳过 `notify_all`（**已实施，见 §7**） | `src/relay/lease.cpp:110-124` | MinGW 103→约 55–65 ns；#5 从 -70.8% 收敛到约 -20% | 中：计数须在锁内维护，防止丢唤醒；relay 测试可回归 |
+| **P1** | FastChannel 的 `m_wait_mutex` 换 `FutexMutex`（项目已有 `concurrency/core/futex_mutex.hpp`）或 per-waiter 原子注册（**已实施，见 §7**） | `fast_channel.hpp:314/364/398` | MinGW cap0 1677→约 900–1100 ns；#17 从 -55% 收敛到约 -10% | 中：Fiber 语义要求非所有权锁；需跑 relay/concurrency 全量 |
 | **P2** | Hub::Lookup 异构查找（string_view，不再构造临时 string） | `src/relay/hub.cpp:44` | 两侧受益；#3 从 +27% 降到约 +10% | 低–中：需 C++20 transparent hash 或等价方案 |
 | **P2** | 3 项不可用指标绑核重测 | 05-PERF 驱动脚本 | 消除 CV 50–90% 的双峰 | 低：只影响测量口径 |
 | **P2（不建议）** | SSE2 近似 exp 或改链 msvcrt 的 exp | `math.hpp:534` | 唯一能追平 9.4× 的方向 | **高**：违反 1 ULP 契约/精度与许可风险，拒绝 |
@@ -132,7 +132,8 @@
 ## 5. 结论
 
 - **可修（代码层，5 项）**：#9 Max、#10 Min（P0，预计回 10% 内）；#5 Lease、#17 cap0（P1，预计把 -70.8%/-55.0%
-  压到 -20%/-10% 量级，但难完全归零）；#3 Hub Lookup（P2，两侧同改）。合计可把 22 项中的 5 项拉回或显著改善。
+  压到 -20%/-10% 量级，但难完全归零；P1 两条**已实施**，见 §7：Linux 口径 Lease 3.85×、FastChannel cap0
+  1.09–1.13×，MinGW 待复测）；#3 Hub Lookup（P2，两侧同改）。合计可把 22 项中的 5 项拉回或显著改善。
 - **工具链固有（13 项，不建议改代码）**：#7/#8/#11/#12 四种超越函数（libmingwex 的 x87 long double 内核，
   在不牺牲 1 ULP 的前提下无解）；#14/#15/#16 bufio（msvcrt `_read` 更薄，MinGW 反而快）；#19/#20 fast 自旋
   （MinGW 反而快）；#22 fiber、#2/#4 hub 的锁/分配器成分、#1 的 MSVC STL 成分。
@@ -140,3 +141,49 @@
 - **总体**：MinGW 的短板集中在「libm 超越函数 + winpthreads 同步原语」两处，都是工具链提供、而非项目代码；
   MSVC 的短板在「STL 的 isinf/isnan 未内联 + 部分容器/分配器路径」。P0 一项即可消掉两个最大可修项。
   本轮未改代码、未重跑基准；所有数值来自 05-PERF（HEAD `61ccdca`，当前 `7662b40` 无相关源码变更）。
+
+## 7. P1 优化结果（5475690）
+
+> 编号说明：本节按 P1 任务单编号为 §7（本文此前止于 §5，§6 留给后续分析），§1–§5 的既有结论与数字不变。
+> 口径：**Linux g++ 13.3 单机实测（本机无 MinGW 交叉工具链）**，5 轮中位，同一 Linux 环境前后对照；
+> 与 §2 的 MinGW/MSVC 交叉对比**不同源**，绝对数不可直接对齐。**Linux 口径，MinGW 待复测**。
+> 依据提交 `5475690`（分支 `feat/isolated`，`git log -1` 复核）；仅改 `src/relay/lease.cpp`、
+> `include/go2cpp/relay/lease.hpp`、`include/go2cpp/concurrency/fast_channel.hpp`；未改 cmake；本文档未 commit。
+
+### 7.1 前后对照
+
+| 项 | 基线 | 优化后 | 加速比 | CV | 变异退化 |
+|---|---:|---:|---:|---:|---|
+| `Lease::Renew`（热路径，无等待者） | 90.4 ns | 23.5 ns | **3.85×** | 11.2% → 2.0% | 无条件 `notify_all`：98.2 ns（相对 23.5 ns 退化 4.2×）→ 还原 23.5 ns |
+| FastChannel cap0（等待门） | 788.8 ns/msg | 696.8–728.3 ns/msg | **1.09–1.13×** | 3.2%（基线；优化后未单列） | 换回 `ChannelSpinLock` 自旋门：790.7 ns（打回基线）→ 还原复稳 |
+| FastChannel cap1024（有缓冲路径） | 16.54 ns/msg | 15.42 ns/msg | **1.07×** | 未单列 | 同 cap0 变异路径（等待门回退同时覆盖冷路径） |
+| FastSpscChannel（`m_wait_mutex` → `FutexMutex`，5 处） | — | — | **无可测收益** | 12–50% | 不适用（差异落在噪声内，如实记录，不宣称收益） |
+
+### 7.2 机制与验证
+
+- **Lease Renew**：`lease.hpp:139/147` 新增 `m_waiters`（等待者计数）与 `m_wait_wake`（等待者本次
+  `wait_until` 的唤醒时刻）两个原子；`lease.cpp:110-137` 在锁内取一致快照，仅当「有等待者且唤醒点
+  晚于新 deadline」（当前实现不会发生）才 `notify_all`，否则跳过。等待者先发布唤醒点再 `fetch_add`
+  计数（release/acquire 配对），因此最坏只是多一次无害唤醒，不会漏唤醒；`m_generation` 语义未变。
+- **FastChannel 等待门**：`fast_channel.hpp:1218` 的 `m_wait_lock` 由 `ChannelSpinLock` 换成
+  `core::FutexMutex`（字段 + 9 处加锁点，覆盖关闭/直交/唤醒/注册路径）；FastSpscChannel 的
+  `m_wait_mutex` 同步换 `core::FutexMutex`（5 处使用点 + 字段 `:551`）。cap0 每消息都要走
+  注册/park/wake，无竞争时自旋门反而更贵，FutexMutex 的「先自旋后睡眠」把这段压下来；cap1024 只在
+  小概率满/空时进等待门，故收益仅 1.07×。
+- **变异验证**（证明收益来自改动点而非噪声）：Lease 改回无条件 `notify_all` → 98.2 ns（4.2× 退化），
+  还原后 23.5 ns；FastChannel 换回 `ChannelSpinLock` → 790.7 ns（打回基线），还原后复稳。
+- **回归**：ctest **8/8 全绿**——`relay_lease`、`relay_lease_90s`（91.0 s）、`relay_lease_clockjump`、
+  `relay_hub`、`relay_heartbeat`、`relay_scenarios`、`relay_hub_tsan`、
+  `go2cpp_fast_channel_test`（**400,361 checks / 0 failures**）。
+
+### 7.3 与 §2/§4 的关系与限制
+
+- §2 #5 的 **-70.8%**（MinGW 103.4 ns vs MSVC 30.2 ns）是 **MinGW/MSVC 相对差**；本节 **3.85×**
+  是 Linux 上「优化前 vs 优化后」的绝对加速，两者不能直接换算。若 winpthreads 的条件变量唤醒比
+  Linux futex 更贵，MinGW 侧收益应不低于此，但**本轮未实测**。
+- §2 #17 的 **-55.0%** 同理；Linux 上 cap0 只拿到 1.09–1.13×，说明等待门不是 cap0 的全部成本，
+  剩余部分（等待节点注册/park/wake 的固定开销）未消。**P1 两条建议均已实施**，但「MinGW 追平」
+  仍需交叉工具链复测后才能下结论。
+- FastSpscChannel 的 5 处 FutexMutex 替换在 spsc 基准上 CV 12–50%，差异落在噪声内，**无可测收益**；
+  保留是为与 FastChannel 语义/实现一致，不作为性能成果。
+- 本轮只读 §1–§5 并追加本节，未改已有数字/结论；未改 src/include/cmake，未 commit。
