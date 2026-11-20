@@ -532,6 +532,47 @@ void RunSemanticChecks() {
     CheckBits("Max(-0,+0) volatile bits", m::Max(v_neg_zero, v_pos_zero),
               0x0000000000000000ULL);
 
+    // --- Go 1.23 math.Max/Min 特殊值矩阵（阶段 3 P0 位运算改造的回归断言） ---
+    // 1) NaN 传播：任一侧 NaN 都返回 NaN；唯一例外是另一侧的「优先无穷」
+    //    （Max 的 +Inf、Min 的 -Inf），由 step1 先短路。
+    Check(std::isnan(m::Max(m::NaN(), m::NaN())), "Max(NaN, NaN) == NaN");
+    Check(std::isnan(m::Max(-m::Inf, m::NaN())), "Max(-Inf, NaN) == NaN");
+    Check(std::isnan(m::Max(m::NaN(), -m::Inf)), "Max(NaN, -Inf) == NaN");
+    Check(std::isnan(m::Max(-0.0, m::NaN())), "Max(-0, NaN) == NaN");
+    Check(std::isnan(m::Max(m::NaN(), 0.0)), "Max(NaN, +0) == NaN");
+    Check(std::isnan(m::Min(m::NaN(), m::NaN())), "Min(NaN, NaN) == NaN");
+    Check(std::isnan(m::Min(m::Inf, m::NaN())), "Min(+Inf, NaN) == NaN");
+    Check(std::isnan(m::Min(m::NaN(), m::Inf)), "Min(NaN, +Inf) == NaN");
+    Check(std::isnan(m::Min(0.0, m::NaN())), "Min(+0, NaN) == NaN");
+    Check(std::isnan(m::Min(m::NaN(), -0.0)), "Min(NaN, -0) == NaN");
+    // 2) 位判据必须识别所有 NaN（负 NaN / signalling NaN），不能只看 quiet 正 NaN。
+    const double neg_nan = m::Float64frombits(0xfff8000000000000ULL);
+    const double snan = m::Float64frombits(0x7ff0000000000001ULL);
+    Check(std::isnan(m::Max(neg_nan, 1.0)), "Max(-NaN, 1) == NaN");
+    Check(std::isnan(m::Max(snan, neg_nan)), "Max(sNaN, -NaN) == NaN");
+    Check(std::isnan(m::Min(neg_nan, 1.0)), "Min(-NaN, 1) == NaN");
+    Check(std::isnan(m::Min(snan, 1.0)), "Min(sNaN, 1) == NaN");
+    Check(m::Max(m::Inf, snan) == m::Inf, "Max(+Inf, sNaN) == +Inf");
+    Check(m::Min(-m::Inf, neg_nan) == -m::Inf, "Min(-Inf, -NaN) == -Inf");
+    // 3) 无穷：同号/异号/与有限数/与 ±0 的取舍（位级断言，区分 ±0 与 ±Inf）。
+    CheckBits("Max(-Inf,-Inf) bits", m::Max(-m::Inf, -m::Inf), 0xfff0000000000000ULL);
+    CheckBits("Max(+Inf,+Inf) bits", m::Max(m::Inf, m::Inf), 0x7ff0000000000000ULL);
+    CheckBits("Min(-Inf,+Inf) bits", m::Min(-m::Inf, m::Inf), 0xfff0000000000000ULL);
+    CheckBits("Min(+Inf,+Inf) bits", m::Min(m::Inf, m::Inf), 0x7ff0000000000000ULL);
+    CheckBits("Max(-Inf,-2) bits", m::Max(-m::Inf, -2.0), 0xc000000000000000ULL);
+    CheckBits("Max(-Inf,+0) bits", m::Max(-m::Inf, 0.0), 0x0000000000000000ULL);
+    CheckBits("Max(-0,-Inf) bits", m::Max(-0.0, -m::Inf), 0x8000000000000000ULL);
+    CheckBits("Min(+Inf,-0) bits", m::Min(m::Inf, -0.0), 0x8000000000000000ULL);
+    CheckBits("Min(-Inf,-0) bits", m::Min(-m::Inf, -0.0), 0xfff0000000000000ULL);
+    CheckBits("Min(-0,+Inf) bits", m::Min(-0.0, m::Inf), 0x8000000000000000ULL);
+    // 4) ±0 补全（此前缺 Min(-0,-0) 与 Max(+0,+0) 的精确位断言）。
+    CheckBits("Min(-0,-0) bits", m::Min(-0.0, -0.0), 0x8000000000000000ULL);
+    CheckBits("Max(+0,+0) bits", m::Max(0.0, 0.0), 0x0000000000000000ULL);
+    // 5) volatile 输入：防「整段被常量折叠」掩盖位判据错误。
+    volatile double v_nan = m::NaN();
+    Check(std::isnan(m::Max(v_nan, 1.0)), "Max(volatile NaN, 1) == NaN");
+    Check(std::isnan(m::Min(1.0, v_nan)), "Min(1, volatile NaN) == NaN");
+
     // Float32bits / Float64bits 的位级往返（对应 Go math 的同名函数）。
     Check(m::Float64bits(1.0) == 0x3ff0000000000000ULL, "Float64bits(1.0)");
     Check(m::Float64bits(-0.0) == 0x8000000000000000ULL, "Float64bits(-0.0)");
@@ -1043,15 +1084,51 @@ double ReportBenchmarkPair(const char* name, const BenchmarkSample& ours,
 }
 
 /**
- * @brief 与 `math.hpp` 实现逐行相同的「本地 inline 参照」。
+ * @brief 与 `math.hpp` 实现逐行相同的「本地 inline 参照」（P0 位运算版）。
  *
- * @details 基准里拿 `m::Max` 和它比，而不是只和 `std::fmax` 比：两者语义相同、
- *          代码相同，唯一差别是**调用边界**——参照函数在测试 TU 内必然被内联，
- *          `m::Max` 修复前是跨 DSO 的 out-of-line 调用。比值因此只反映
- *          「是否 inline」，不会被 libm 实现差异或 fmax 自身是否内联污染。
- *          NaN/Inf 用 local 构造而非 `m::NaN()`，避免参照函数自己引入 PLT 调用。
+ * @details 基准里拿 `m::Max` 和它比：两者语义相同、代码相同，唯一差别是
+ *          **调用边界**——参照函数在测试 TU 内必然被内联，`m::Max` 是头文件
+ *          inline；两者都内联时比值应 ≈1.0，若 `m::Max` 退化成跨 DSO 调用或
+ *          CRT 调用则明显 >1。NaN/Inf 用 local 构造而非 `m::NaN()`，避免参照
+ *          函数自己引入 PLT 调用。
  */
 inline double InlineReferenceMax(double x, double y) noexcept {
+    const std::uint64_t bx = m::Float64bits(x);
+    const std::uint64_t by = m::Float64bits(y);
+    if (bx == 0x7FF0000000000000ULL || by == 0x7FF0000000000000ULL) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if ((bx & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL ||
+        (by & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (((bx | by) & 0x7FFFFFFFFFFFFFFFULL) == 0) {
+        return m::Float64frombits(bx & by);
+    }
+    return x > y ? x : y;
+}
+
+/// `Min` 的本地 inline 参照（位运算版，与 `math.hpp` 逐行相同）。
+inline double InlineReferenceMin(double x, double y) noexcept {
+    const std::uint64_t bx = m::Float64bits(x);
+    const std::uint64_t by = m::Float64bits(y);
+    if (bx == 0xFFF0000000000000ULL || by == 0xFFF0000000000000ULL) {
+        return -std::numeric_limits<double>::infinity();
+    }
+    if ((bx & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL ||
+        (by & 0x7FFFFFFFFFFFFFFFULL) > 0x7FF0000000000000ULL) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    if (((bx | by) & 0x7FFFFFFFFFFFFFFFULL) == 0) {
+        return m::Float64frombits(bx | by);
+    }
+    return x < y ? x : y;
+}
+
+/// 阶段 3 P0 **改造前**的实现（`std::isinf`/`std::isnan`），只用于基准对照，
+/// 记录位运算相对 CRT 调用路径的收益；功能正确性由 `ReferenceMax/Min` 与
+/// 上面的特殊值矩阵独立覆盖，不依赖这两个函数。
+inline double LegacyReferenceMax(double x, double y) noexcept {
     if ((std::isinf(x) && x > 0.0) || (std::isinf(y) && y > 0.0)) {
         return std::numeric_limits<double>::infinity();
     }
@@ -1064,8 +1141,8 @@ inline double InlineReferenceMax(double x, double y) noexcept {
     return x > y ? x : y;
 }
 
-/// `Min` 的本地 inline 参照，语义与 `math.hpp` 完全一致。
-inline double InlineReferenceMin(double x, double y) noexcept {
+/// `Min` 的改造前实现（与 `LegacyReferenceMax` 对称）。
+inline double LegacyReferenceMin(double x, double y) noexcept {
     if ((std::isinf(x) && x < 0.0) || (std::isinf(y) && y < 0.0)) {
         return -std::numeric_limits<double>::infinity();
     }
@@ -1154,6 +1231,28 @@ void RunBenchmarks() {
                                             [](double x, double y) {
                                                 return InlineReferenceMin(x, y);
                                             }));
+    // P0 改造前后对照：位运算版 vs 改造前的 isinf/isnan 版（同 TU、同输入）。
+    // 只记录不设门禁：MSVC 上旧版是 CRT 调用（报告实测 4.13 ns/op），GCC 上
+    // isinf/isnan 被内建成 ucomisd，差异只剩指令条数。
+    const double max_legacy_ratio =
+        ReportBenchmarkPair("Max/old",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Max(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) {
+                                                return LegacyReferenceMax(x, y);
+                                            }));
+    const double min_legacy_ratio =
+        ReportBenchmarkPair("Min/old",
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) { return m::Min(x, y); }),
+                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                                            [](double x, double y) {
+                                                return LegacyReferenceMin(x, y);
+                                            }));
+    (void)max_legacy_ratio;
+    (void)min_legacy_ratio;
+
     const double sqrt_inline_ratio =
         ReportBenchmarkPair("Sqrt/ref",
                             BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
@@ -1163,7 +1262,7 @@ void RunBenchmarks() {
                                                 return InlineReferenceSqrt(x);
                                             }));
 
-    // 门禁（P2 修复的验收线）：
+    // 门禁（P2 修复的验收线；阶段 3 P0 位运算改造后重新校准）：
     // - Max/Min：报告 §1 记录的 7.5ns 是更早的「5 次 PLT」版本；当前源码已改用
     //   内建 isinf，实测 out-of-line 仍约 1.25–1.38×（2.3 vs 1.85 ns）。移到头文件
     //   inline 后应回到 ≈1.0×。阈值 1.20× 用**同体参照**判定，只盯调用边界，

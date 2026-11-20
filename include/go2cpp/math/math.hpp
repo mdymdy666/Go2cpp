@@ -463,28 +463,54 @@ inline double Copysign(double x, double y) noexcept { return std::copysign(x, y)
 /// @copydoc Abs(double)
 inline double Abs(double x) noexcept { return std::fabs(x); }
 
+// ----------------------------------------------------------------------------
+// IEEE-754 位模式常量：`Max`/`Min` 的特殊值判断全部用整数比较完成，不再调用
+// `std::isinf`/`std::isnan`。MSVC 把这两个标准库函数降级成 CRT 调用（阶段 3
+// 归因 #9/#10：4.1 ns/op 里约 2.5 ns 是调用开销），位判断只需一次 mov 加两三条
+// 整数比较，且对 quiet/signalling、正/负 NaN 一律成立。
+// ----------------------------------------------------------------------------
+namespace detail {
+
+/// double 的绝对值掩码（清符号位）。
+inline constexpr std::uint64_t kFloat64AbsMask = 0x7FFFFFFFFFFFFFFFULL;
+/// `+Inf` 的位模式；任何 NaN 的 `bits & kFloat64AbsMask` 都严格大于它。
+inline constexpr std::uint64_t kFloat64PosInfBits = 0x7FF0000000000000ULL;
+/// `-Inf` 的位模式。
+inline constexpr std::uint64_t kFloat64NegInfBits = 0xFFF0000000000000ULL;
+
+}  // namespace detail
+
 /**
  * @brief 对应 `math.Max`（inline 版，判断顺序与 Go 完全一致）。
  * @details 先 `+Inf`、再 NaN、最后 `±0`，最后常规比较。顺序是语义的一部分：
  *          `Max(+Inf, NaN) = +Inf`、`Max(x, NaN) = NaN`、`Max(+0, -0) = +0`。
  *          不能替换成 `std::max`（它对 `Max(+Inf, NaN)` 返回 NaN）。
+ *
+ *          特殊值判断走 IEEE-754 位模式（`Float64bits` + 整数比较），**不调用**
+ *          `std::isinf`/`std::isnan`：后两者在 MSVC 上是 CRT 调用（阶段 3 归因
+ *          #9/#10，实测 4.13 ns/op）。`|bits| > 0x7ff0000000000000` 等价于
+ *          「指数位全 1 且尾数非 0」，即 NaN；`|bits|` 等于该值即 Inf。
  */
 inline double Max(double x, double y) noexcept {
-    // step1: +Inf 优先于 NaN。
-    if ((std::isinf(x) && x > 0.0) || (std::isinf(y) && y > 0.0)) {
+    const std::uint64_t bx = Float64bits(x);
+    const std::uint64_t by = Float64bits(y);
+    // step1: +Inf 优先于 NaN（+Inf 的位模式精确等于 0x7ff0000000000000）。
+    if (bx == detail::kFloat64PosInfBits || by == detail::kFloat64PosInfBits) {
         return Inf(1);
     }
     // step2: 已排除 +Inf，任一 NaN 都返回 NaN。
-    if (std::isnan(x) || std::isnan(y)) {
+    if ((bx & detail::kFloat64AbsMask) > detail::kFloat64PosInfBits ||
+        (by & detail::kFloat64AbsMask) > detail::kFloat64PosInfBits) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    // step3: ±0 的取舍 —— 只要有一个是 +0 就返回 +0；两个 -0 才返回 -0。
-    //        必须用位级判符号：std::signbit 在 MinGW 的 msvcrt 上对 -0 返回
-    //        false，且 -O3 会依据 `x == y` 把 ±0 当成同一值折叠掉符号位。
-    if (x == 0.0 && x == y) {
-        return SignbitFromBits(x) ? y : x;
+    // step3: 两者都是 ±0 时按符号位取舍 —— 两个 -0 才返回 -0，否则返回 +0。
+    //        结果符号位 = 两个输入符号位的 AND（±0 其余位全 0）。必须走位级：
+    //        MinGW 的 msvcrt `_signbit(-0)` 返回 false，且 -O3 会依据 `x == y`
+    //        把 ±0 折成同一值（阶段 3 归因 #10）。
+    if (((bx | by) & detail::kFloat64AbsMask) == 0) {
+        return Float64frombits(bx & by);
     }
-    // step4: 常规比较。
+    // step4: 常规比较（此时无 NaN，±0 已在 step3 处理）。
     return x > y ? x : y;
 }
 
@@ -492,20 +518,23 @@ inline double Max(double x, double y) noexcept {
  * @brief 对应 `math.Min`（inline 版，与 `Max` 对称）。
  * @details 先 `-Inf`、再 NaN、最后 `±0`；`Min(-Inf, NaN) = -Inf`、
  *          `Min(x, NaN) = NaN`、`Min(-0, +0) = -0`。不能替换成 `std::min`。
+ *          特殊值判断同样走位模式，理由见 `Max`。
  */
 inline double Min(double x, double y) noexcept {
+    const std::uint64_t bx = Float64bits(x);
+    const std::uint64_t by = Float64bits(y);
     // step1: -Inf 优先于 NaN。
-    if ((std::isinf(x) && x < 0.0) || (std::isinf(y) && y < 0.0)) {
+    if (bx == detail::kFloat64NegInfBits || by == detail::kFloat64NegInfBits) {
         return Inf(-1);
     }
-    // step2: 任一 NaN 都返回 NaN。
-    if (std::isnan(x) || std::isnan(y)) {
+    // step2: 任一 NaN 都返回 NaN（位判据与 Max 相同）。
+    if ((bx & detail::kFloat64AbsMask) > detail::kFloat64PosInfBits ||
+        (by & detail::kFloat64AbsMask) > detail::kFloat64PosInfBits) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    // step3: 只要有一个是 -0 就返回 -0；两个 +0 才返回 +0。
-    //        位级判符号（理由同 Max step3；阶段 3 归因 #10）。
-    if (x == 0.0 && x == y) {
-        return SignbitFromBits(x) ? x : y;
+    // step3: 任一 -0 就返回 -0：结果符号位 = 两个输入符号位的 OR。
+    if (((bx | by) & detail::kFloat64AbsMask) == 0) {
+        return Float64frombits(bx | by);
     }
     // step4: 常规比较。
     return x < y ? x : y;
