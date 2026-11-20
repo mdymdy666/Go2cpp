@@ -681,8 +681,20 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
     // WaitNode 的所有权会随 Fiber 迁移到不同 M；用当前 M 的 TLS 小缓存
     // 避免每轮 wait 都争用 State 总锁。缓存项不持有 State，只带原始键，
     // 因而 State 销毁不会形成反向生命周期。
-    inline static thread_local std::vector<std::pair<State*, NodePtr>>
-        s_node_cache;
+    //
+    // 用「平凡 TLS 指针 + 惰性 new」而不是非平凡 thread_local：MinGW-w64 的
+    // emutls 析构顺序（libgcc_s 先释放块、CRT 后跑析构）会让 vector 析构访问
+    // 已释放块 → 0xC0000374（大任务 4 根因）。
+    inline static thread_local std::vector<std::pair<State*, NodePtr>>* s_node_cache_slot =
+        nullptr;
+
+    static std::vector<std::pair<State*, NodePtr>>& s_node_cache() noexcept {
+        if (s_node_cache_slot == nullptr) {
+            s_node_cache_slot = new (std::nothrow) std::vector<std::pair<State*, NodePtr>>();
+        }
+        static std::vector<std::pair<State*, NodePtr>> fallback;
+        return s_node_cache_slot != nullptr ? *s_node_cache_slot : fallback;
+    }
 
     class WakeList {
     public:
@@ -1071,10 +1083,10 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                 return {};
             }
 
-            for (auto it = s_node_cache.begin(); it != s_node_cache.end(); ++it) {
+            for (auto it = s_node_cache().begin(); it != s_node_cache().end(); ++it) {
                 if (it->first == this) {
                     node = std::move(it->second);
-                    s_node_cache.erase(it);
+                    s_node_cache().erase(it);
                     node->reset();
                     break;
                 }
@@ -1299,8 +1311,8 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
         try {
             // 常见高并发 IO 会在同一批 Fiber 上反复等待；保留较大的
             // M-local 节点缓存，减少 shared_ptr/WaitNode 的重复分配。
-            if (s_node_cache.size() < 4096) {
-                s_node_cache.emplace_back(this, std::move(node));
+            if (s_node_cache().size() < 4096) {
+                s_node_cache().emplace_back(this, std::move(node));
             }
         } catch (...) {
             // 缓存只是性能优化，分配失败不影响等待语义。
