@@ -408,7 +408,10 @@ void TestChannelBindAndChannelData() {
     }
     P2P_CHECK_MSG(server.stats().channel_data_packets_client_to_peer == 1,
                   "未绑定 peer 误走了 ChannelData 路径");
-    P2P_CHECK(server.stats().packets_client_to_peer == 2);
+    // 服务端先 sendto 再 ++ 统计（turn_rfc.cpp step5）；raw_peer 收到包时计数可能还没
+    // 更新，直接读会偶发少 1。等待计数追上，超时仍失败则说明真的没转发。
+    P2P_CHECK_MSG(WaitFor([&server]() { return server.stats().packets_client_to_peer == 2; }),
+                  "Send indication 转发后 packets_client_to_peer 未达到 2");
 
     // step5: 边界与编码。
     P2P_CHECK(!client.BindChannel(0x3FFF, echo.endpoint(), &error));
@@ -418,9 +421,21 @@ void TestChannelBindAndChannelData() {
     P2P_CHECK(go2cpp::p2p::EncodeTurnChannelData(0x4000, nullptr, 1).empty());
     const auto empty_frame = go2cpp::p2p::EncodeTurnChannelData(0x4000, nullptr, 0);
     P2P_CHECK(empty_frame.size() == 4);
+    // 最大帧必须给真实 65535 字节载荷：旧代码把 100 字节的 payload 当 65535 读，
+    // 编码器 memcpy 时越过 vector 尾（MinGW 上实测 ~12% 概率 0xC0000005，读跨到未映射页）。
+    std::vector<std::uint8_t> max_payload(go2cpp::p2p::kStunMaxAttributeValue);
+    for (std::size_t index = 0; index < max_payload.size(); ++index) {
+        max_payload[index] = static_cast<std::uint8_t>((index * 7U + 3U) & 0xFFU);
+    }
     const auto max_frame = go2cpp::p2p::EncodeTurnChannelData(
-        0x7FFF, payload.data(), go2cpp::p2p::kStunMaxAttributeValue);
+        0x7FFF, max_payload.data(), max_payload.size());
     P2P_CHECK(max_frame.size() == 4 + go2cpp::p2p::kStunMaxAttributeValue);
+    if (max_frame.size() == 4 + go2cpp::p2p::kStunMaxAttributeValue) {
+        // 长度字段是网络序的 0xFFFF，载荷逐字节必须是喂进去的数据（证明没有搬错）。
+        P2P_CHECK(max_frame[2] == 0xFFU && max_frame[3] == 0xFFU);
+        P2P_CHECK(std::memcmp(max_frame.data() + 4, max_payload.data(),
+                              max_payload.size()) == 0);
+    }
 
     // step6: 同一 peer 迁移到新 channel（0x7FFF），旧 0x4000 映射被删除。
     P2P_CHECK_MSG(client.BindChannel(0x7FFF, echo.endpoint(), &error), error.c_str());

@@ -115,7 +115,12 @@
 2 轮 1 红 1 绿 = flaky）、park_wake_pair（watchdog/时序 flaky）、parking_condition_full（TIMEOUT）、
 rpc_cross（failure matrix 的 `other` 类别断言过严）、go2cpp_tests（test_locks 读者时序假设；压测输出行被判失败）、
 tunnel-client/server（需配对启动的端到端示例；`connect Unknown error` 为 msvcrt strerror 工具链固有）。
-**0 条稳定的产品缺陷**（Agent 复核：sync_cancel_stress 单跑 155.7s 通过，仅超 150s 门禁）。
+**2 个真实缺陷已定位并修复**：p2p turn_permission 的 0xC0000005 是**测试越界读**（把 100 B payload 当 65535
+传给 `EncodeTurnChannelData`，memcpy 越界 64 KiB；修复后 90/90 rc=0，变异还原 25 次中 3 次崩溃）、rpc_cross 的
+10 条错误文本是 MinGW msvcrt `strerror` 不覆盖 socket errno（新增 Windows errno→POSIX 文本表，修复后 2728879
+checks/0 failures）。**1 个未修风险**：p2p 偶发 `TurnServer::Stop` 卡死（2/90，gdb attach：Run 在 poll/select
+不响应 `m_stop`）；**1 个真实竞态**：future_audit 取消丢唤醒（cancelled=7≠8，flaky 1/3）。其余
+sync_cancel_stress 单跑 155.7s 通过（仅超 150s 门禁）。
 
 **MSVC 剩余 13 个（94.8%）**：12 条命中历史 23 条清单（环境/flaky/工具链固有），唯一新面孔
 `go2cpp_config_watch_test` 单跑 3/3 PASS（12.4–13.0s/20s 阈值）= flaky；历史 11 条转绿（bufio/config/debug/

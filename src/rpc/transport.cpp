@@ -53,6 +53,61 @@ using Clock = std::chrono::steady_clock;
 /// @note **必须紧跟失败调用**读取：中间任何一次可能失败的系统调用都会覆盖它。
 int LastSocketError() noexcept { return platform::LastSocketErrorCode(); }
 
+#if defined(_WIN32)
+/// @brief socket errno 的 POSIX 语义文本（Windows 专用）。
+/// @details MinGW 链接的 msvcrt `std::strerror` 只覆盖 0..43，100..140 的 socket errno
+///          （ECONNREFUSED=107、ECONNRESET=108、ETIMEDOUT=138、ECONNABORTED=106）
+///          一律返回 "Unknown error"；只有 MSVC/UCRT 才带该段文本。跨平台测试要求
+///          两平台都出现 "refus"/"reset"/"timed out"/"abort" 词根，故这里显式建表。
+/// @param errno_value 已经过 `platform::WsaToErrno` 归一的 errno。
+/// @return 表内文本；未命中返回 nullptr（调用方回退 strerror）。
+const char* WindowsSocketErrnoText(int errno_value) noexcept {
+    switch (errno_value) {
+        case ECONNREFUSED:
+            return "Connection refused";
+        case ECONNRESET:
+            return "Connection reset by peer";
+        case ETIMEDOUT:
+            return "Connection timed out";
+        case ECONNABORTED:
+            return "Software caused connection abort";
+        case EPIPE:
+            return "Broken pipe";
+        case ENOTCONN:
+            return "Transport endpoint is not connected";
+        case EAGAIN:
+            return "Resource temporarily unavailable";
+        case EINTR:
+            return "Interrupted system call";
+        case EINPROGRESS:
+            return "Operation now in progress";
+        case EALREADY:
+            return "Operation already in progress";
+        case EBADF:
+            return "Bad file descriptor";
+        case EINVAL:
+            return "Invalid argument";
+        case EMSGSIZE:
+            return "Message too long";
+        case EAFNOSUPPORT:
+            return "Address family not supported by protocol";
+        case ENOBUFS:
+            return "No buffer space available";
+        case EADDRINUSE:
+            return "Address already in use";
+        case EADDRNOTAVAIL:
+            return "Cannot assign requested address";
+        case ENETUNREACH:
+            return "Network is unreachable";
+        case ENETDOWN:
+            return "Network is down";
+        default:
+            break;
+    }
+    return nullptr;
+}
+#endif
+
 /// @brief 设置阻塞/非阻塞（POSIX `fcntl` / Windows `ioctlsocket(FIONBIO)`）。
 /// @param fd [in] socket 句柄；借用，不接管所有权。
 /// @param non_blocking [in] true = 非阻塞。
@@ -174,7 +229,22 @@ Status SocketErrorStatus(const char* action, int error_number) {
     const int normalized = platform::WsaToErrno(error_number);
     std::string message(action != nullptr ? action : "socket");
     message += ": ";
+#if defined(_WIN32)
+    if (const char* mapped = WindowsSocketErrnoText(normalized); mapped != nullptr) {
+        message += mapped;
+    } else {
+        const char* fallback = std::strerror(normalized);
+        if (fallback == nullptr || std::strncmp(fallback, "Unknown error", 13) == 0) {
+            // MinGW 的 msvcrt strerror 不认识该码：退化成原始 WSA 码，避免「Unknown error」。
+            message += "socket error ";
+            message += std::to_string(error_number);
+        } else {
+            message += fallback;
+        }
+    }
+#else
     message += std::strerror(normalized);
+#endif
 #if defined(_WIN32)
     message += " (socket error ";
     message += std::to_string(error_number);
