@@ -228,6 +228,10 @@ void TestIterator() {
   it2->SeekToLast();
   CHECK(!it2->Valid());
   db2.reset();
+  // 迭代器按零复制语义持有 SSTable（shared_ptr）。必须先销毁迭代器再销毁
+  // KV，否则 Windows 上 remove_all 会撞到仍打开的 .sst（rc=3）。Close 的
+  // ReleaseAll 也能释放，但显式 reset 让生命周期在测试里可见。
+  it.reset();
   db.reset();
   std::filesystem::remove_all(dir2);
   std::filesystem::remove_all(dir);
@@ -655,6 +659,10 @@ void TestLazyIterator() {
     CHECK(count == kCount);
   }
 #endif
+  // Windows：remove_all 遇到仍被打开的 .sst 会抛 filesystem_error（rc=3）。
+  // db/it 是栈对象，原本要到函数返回才析构——必须先显式销毁再删目录。
+  it.reset();
+  db.reset();
   std::filesystem::remove_all(dir);
 }
 

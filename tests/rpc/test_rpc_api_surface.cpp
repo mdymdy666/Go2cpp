@@ -456,7 +456,11 @@ void TestTcpTransportSurface() {
     CHECK_TRUE(server_side != nullptr);
     // 服务端 accept 路径必须恒开 NODELAY（transport.hpp 契约）。
     if (server_side != nullptr) {
-        int server_flag = -1;
+        // **初值必须是 0 而不是 -1**：Windows 的 winsock 对 TCP_NODELAY 的
+        // getsockopt 只回写 1 字节（BOOLEAN，实测 Python/原生/封装一致），
+        // 用 -1（0xFFFFFFFF）接收时低字节变成 1 → 读到 0xFFFFFF01 = -255。
+        // 该行为与 MinGW/MSVC 无关，是平台选项长度语义（阶段 3 归因 #14 复核）。
+        int server_flag = 0;
         CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(
             server_side->fd(), IPPROTO_TCP, TCP_NODELAY, &server_flag));
         std::fprintf(stderr, "[rpc] accepted TCP_NODELAY=%d errno=%d\n",
@@ -466,7 +470,7 @@ void TestTcpTransportSurface() {
 
     // D17：`tcp_no_delay` 必须真正落到 socket 选项（修复前是死字段，恒开）。
     if (client != nullptr) {
-        int no_delay_flag = -1;
+        int no_delay_flag = 0;  // 同 :459 注释：Windows 只回写 1 字节。
         CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(client->fd(), IPPROTO_TCP,
                                                        TCP_NODELAY, &no_delay_flag));
         // 失败时打印实际值 + errno：Windows 侧诊断（阶段 3 归因 #14）。
@@ -478,7 +482,7 @@ void TestTcpTransportSurface() {
                                        std::chrono::milliseconds(1000), &status, false);
     CHECK_TRUE(plain != nullptr);
     if (plain != nullptr) {
-        int no_delay_flag = -1;
+        int no_delay_flag = 0;  // 同 :459 注释：Windows 只回写 1 字节。
         CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(plain->fd(), IPPROTO_TCP,
                                                        TCP_NODELAY, &no_delay_flag));
         std::fprintf(stderr, "[rpc] explicit-false TCP_NODELAY=%d errno=%d\n",
