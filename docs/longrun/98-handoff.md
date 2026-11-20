@@ -31,7 +31,7 @@
 
 ## ③ 卡点（4 项）
 
-1. **性能 exp/log 9.4×/6.9×**：MinGW `libmingwex` 的 `__expl_internal`/`__logl_internal` 是 **x87 80 位**实现，MSVC UCRT 是 SSE2——**当前 msvcrt 版 MinGW 下无法用代码消除**。最高要求的唯一正解：**换 UCRT 版 MinGW（winlibs UCRT 或 MSYS2 UCRT64）重装 + 重验 254 exe**（预计 2–3 小时），或 LLVM-MinGW。**禁止 SSE2 近似**（违反 1 ULP 契约）。
+1. **性能 exp/log 9.4×/6.9×**：MinGW `libmingwex` 的 `__expl_internal`/`__logl_internal` 是 **x87 80 位**实现，MSVC UCRT 是 SSE2。**决策（用户 2026-11-20）：不自研**，直接**移植工业库**（fdlibm/musl/ARM optimized-routines，≤1 ULP），`#if GO2CPP_CC_MINGW` 使用、MSVC 保留 UCRT；已登记到 `docs/reports/t3/TODO-INDUSTRIAL.md`「大任务 4 遗留 TODO」。**禁止 SSE2 近似**（违反 1 ULP 契约）。
 2. **tunnel-client/server**：需成对启动的端到端示例；单独跑必失败（connect refused），需写配对 launcher 或标记为集成测试。
 3. **go2cpp_tests（test_locks）**：环境敏感断言（:1418 reads、:1519 grow_events），时好时坏。
 4. **WSL 卡死**：配置已修但需重启生效；`\\wsl.localhost` 偶发不可用 → 一律用 `wsl bash -lc` + WSL 内路径。

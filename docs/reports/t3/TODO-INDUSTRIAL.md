@@ -55,3 +55,12 @@
 4. **大模块**：concurrency/network/distributed/p2p/storage/debug（各 1–2 轮，含基准）；
 5. **超大模块**：bento/media（各 2 轮，含低负载复测/examples 修复）；
 6. **跨模块**：G1 变异（每模块 1 条）+ G2 Windows + G3 基准 + G4 示例。
+
+## 大任务 4 遗留 TODO（2026-11-20 21:15）
+
+- [ ] **MinGW 的 exp/log 性能（9.4×/6.9×）**：不自行研发，**直接移植工业库实现**——候选：
+  - **fdlibm**（Sun，freely redistributable，需带版权声明）：`__ieee754_exp`/`__ieee754_log` 纯 double 多项式，精度 ≤1 ULP；
+  - **musl libm**（MIT）：`exp.c`/`log.c`，结构更现代（含 `exp2`/`log2`）；
+  - 或 **ARM optimized-routines**（BSD）：SSE2/AVX2 版本，性能更好。
+  移植后：`#if GO2CPP_CC_MINGW` 使用移植实现（MSVC 保留 UCRT std::exp/std::log，不降低 MSVC 性能），
+  对拍 100 万随机点 + 边界（max_ulp ≤1）+ 性能 5 轮中位；验收标准「MinGW exp/log 相对 MSVC ≤2×」。
