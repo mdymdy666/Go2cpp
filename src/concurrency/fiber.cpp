@@ -4484,20 +4484,36 @@ void ResetFiberChains() noexcept {
 
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
 namespace {
-thread_local std::string t_next_fiber_name;
+// 非平凡 thread_local 是 MinGW emutls 析构崩溃源（见文件顶部注释）。
+thread_local std::string* t_next_fiber_name = nullptr;
+}  // namespace
+#endif
+
+#if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
+namespace {
+/// @brief 懒初始化「下一个 Fiber 名字」的平凡 TLS 指针（故意泄漏，见文件顶部注释）。
+std::string& NextFiberNameSlot() noexcept {
+    if (t_next_fiber_name == nullptr) {
+        t_next_fiber_name = new (std::nothrow) std::string();
+    }
+    static std::string fallback;
+    return t_next_fiber_name != nullptr ? *t_next_fiber_name : fallback;
+}
 }  // namespace
 #endif
 
 void SetNextFiberName(const char* name) noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     try {
+        std::string& slot = NextFiberNameSlot();
         if (name != nullptr) {
-            t_next_fiber_name.assign(name);
+            slot.assign(name);
         } else {
-            t_next_fiber_name.clear();
+            slot.clear();
         }
     } catch (...) {
-        t_next_fiber_name.clear();
+        // 名字只是调试信息，失败时静默清空，不影响调度。
+        NextFiberNameSlot().clear();
     }
 #else
     (void)name;
@@ -4506,17 +4522,20 @@ void SetNextFiberName(const char* name) noexcept {
 
 const char* TakeNextFiberName() noexcept {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
-    if (t_next_fiber_name.empty()) {
+    std::string& slot = NextFiberNameSlot();
+    if (slot.empty()) {
         return nullptr;
     }
-    static thread_local std::string taken;
+    static thread_local std::string* taken = nullptr;
+    if (taken == nullptr) taken = new (std::nothrow) std::string();
+    if (taken == nullptr) return nullptr;
     try {
-        taken = t_next_fiber_name;
+        *taken = slot;
     } catch (...) {
         return nullptr;
     }
-    t_next_fiber_name.clear();
-    return taken.c_str();
+    slot.clear();
+    return taken->c_str();
 #else
     return nullptr;
 #endif
