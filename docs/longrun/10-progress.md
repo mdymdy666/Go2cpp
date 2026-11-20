@@ -2792,3 +2792,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **7 项环境假设修复**（c30b9b5）：bufio O_BINARY、config /tmp→TempDir ×3、debug DefaultPath 契约、
   debug_module_demo flush、future_audit 10s、log_api 文件锁守卫。
 - 剩余：Agent C 修 3 个真实缺陷（kv/math/rpc）；mixed_runtime_demo / go_api_net 待修。
+
+### 大任务 4 阶段 3：缺陷修复与性能归因（2026-11-20 16:45）
+
+- **第 3 轮重跑**（含 7 项环境假设修复，旧构建）：MinGW **237/253（93.7%）**；fiber 50 崩保持全消失。
+- **真实缺陷修复**（61ccdca：kv IteratorRegistry 释放 sst 句柄 / math 位级 signbit / rpc TCP_NODELAY 双向；
+  7662b40：go_api_net UDP Accept 降级 / mixed_runtime_demo 120ms 有界阻塞）——均在 MinGW 上 rc=0 + 变异红绿。
+- **MSVC 编译回归修复**（87b292c）：compiler_layer 测试 30 个 stringify 断言在 MSVC 前端加守卫（`__declspec`
+  不能作表达式实参）+ `__builtin_cpu_supports` 守卫 → **MSVC 全量构建 rc=0**。
+- **性能归因**（96d4bbd，05-PERF-ANALYSIS.md）：22/26 未达标项；exp/log 为 MinGW libmingwex x87 80 位固有；
+  Max/Min 的 isinf/isnan CRT 调用可 P0 优化；Lease winpthreads 部分可修；bufio MinGW 反胜。
+- **进行中**：253 exe 第 4 轮重跑（最新构建）；P0 math Max/Min 位运算优化（子 agent）。
