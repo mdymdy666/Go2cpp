@@ -306,7 +306,9 @@ void Connection::RemovePending(std::uint64_t call_id) {
 
 Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
                                const reflect::Buffer& args, bool streaming, bool sync_only) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     // P0：把调用线程当前的 TraceContext 注入请求帧；未设置时保持旧格式。
     const distributed::TraceContext& trace = distributed::CurrentTraceContext();
     const std::uint16_t trace_flag = trace.IsValid() ? kFlagTrace : 0;
@@ -321,13 +323,17 @@ Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
 }
 
 void Connection::SendCancel(std::uint64_t call_id) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodeCancel(payload, call_id);
     (void)SendFrame(FrameType::kCancel, 0, payload);
 }
 
 Status Connection::SendPing(std::uint64_t call_id) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodePing(payload, call_id, false);
     return SendFrame(FrameType::kPing, 0, payload)
                ? Status::Ok()
@@ -343,7 +349,9 @@ bool Connection::SendFrame(FrameType type, std::uint16_t flags,
     frame.type = static_cast<std::uint8_t>(type);
     frame.flags = flags;
     frame.payload = payload;
-    thread_local std::vector<std::uint8_t> wire;
+    static thread_local std::vector<std::uint8_t>* wire_slot = nullptr;
+    if (wire_slot == nullptr) wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& wire = *wire_slot;
     frame::Error error;
     if (!m_codec.Encode(frame, &wire, &error)) {
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))

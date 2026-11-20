@@ -137,7 +137,9 @@ class Queue::Impl {
     {
       std::lock_guard<std::mutex> lk(state.mu);
       const std::uint64_t off = state.next_offset;
-      thread_local std::string rec;
+      static thread_local std::string* rec_slot = nullptr;
+      if (rec_slot == nullptr) rec_slot = new (std::nothrow) std::string();
+      std::string& rec = *rec_slot;
       EncodeRecord(&rec, topic, off, msg);
       std::uint64_t gseq = 0;
       {

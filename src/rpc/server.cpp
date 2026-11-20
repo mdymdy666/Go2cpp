@@ -369,7 +369,9 @@ bool ServerConnection::SendPayload(FrameType type, std::uint16_t flags,
     frame.type = static_cast<std::uint8_t>(type);
     frame.flags = flags;
     frame.payload = payload;
-    thread_local std::vector<std::uint8_t> wire;
+    static thread_local std::vector<std::uint8_t>* wire_slot = nullptr;
+    if (wire_slot == nullptr) wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& wire = *wire_slot;
     frame::Error error;
     if (!m_codec.Encode(frame, &wire, &error)) {
         return false;
@@ -380,7 +382,9 @@ bool ServerConnection::SendPayload(FrameType type, std::uint16_t flags,
 
 bool ServerConnection::SendResponse(std::uint64_t call_id, const Status& status,
                               const reflect::Buffer& result) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     if (!EncodeResponse(payload, call_id, status, result)) {
         return false;
     }
@@ -389,13 +393,17 @@ bool ServerConnection::SendResponse(std::uint64_t call_id, const Status& status,
 
 bool ServerConnection::SendStreamData(std::uint64_t call_id, std::uint64_t sequence, const void* data,
                                 std::size_t size) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodeStreamData(payload, call_id, sequence, data, size);
     return SendPayload(FrameType::kStreamData, 0, payload);
 }
 
 bool ServerConnection::SendStreamEnd(std::uint64_t call_id, const Status& status) {
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     if (!EncodeStreamEnd(payload, call_id, status)) {
         return false;
     }
@@ -586,7 +594,9 @@ bool ServerConnection::HandlePing(const Frame& frame_value) {
     if (!DecodeCallId(frame_value, &call_id, &error)) {
         return false;
     }
-    thread_local std::vector<std::uint8_t> payload;
+    static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodePing(payload, call_id, true);
     return SendPayload(FrameType::kPong, 0, payload);
 }
@@ -678,7 +688,9 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
     const BoundMethod* bound = m_server->Registry().Find(request->method);
     if (bound == nullptr) {
         if (request->streaming) {
-            thread_local std::vector<std::uint8_t> payload;
+            static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+            if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+            std::vector<std::uint8_t>& payload = *payload_slot;
             (void)EncodeStreamEnd(payload, request->call_id,
                                   Status(StatusCode::kNotFound, "method not registered"));
             (void)SendPayload(FrameType::kStreamEnd, 0, payload);
@@ -695,7 +707,9 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
                               "streaming flag does not match registered method");
         if (request->streaming) {
             // 客户端按流打开：必须用 StreamEnd 结束，否则它会一直等消息。
-            thread_local std::vector<std::uint8_t> payload;
+            static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
+            if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+            std::vector<std::uint8_t>& payload = *payload_slot;
             (void)EncodeStreamEnd(payload, request->call_id, mismatch);
             (void)SendPayload(FrameType::kStreamEnd, 0, payload);
         } else {

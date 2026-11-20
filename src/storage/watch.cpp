@@ -308,7 +308,9 @@ class Watcher::Impl {
     event.timestamp_ns = NowNs();
 
     if (opt_.persist_events) {
-      thread_local std::string rec;
+      static thread_local std::string* rec_slot = nullptr;
+      if (rec_slot == nullptr) rec_slot = new (std::nothrow) std::string();
+      std::string& rec = *rec_slot;
       EncodeEvent(&rec, key, value, deleted);
       std::uint64_t seq = 0;
       std::lock_guard<std::mutex> lk(log_mu_);
