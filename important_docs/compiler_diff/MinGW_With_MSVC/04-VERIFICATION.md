@@ -1,6 +1,8 @@
 # 04 · 验证报告（MinGW × MSVC 跨编译器对齐，阶段 3 定稿）
 
-> HEAD：`0c48f29`（`feat/isolated`）。证据：`docs/reports/mingw-test-run.md`（逐 exe 原始结果）。
+> HEAD：`dd5eead`（`feat/isolated`；**emutls 修复后**重测）。证据：`docs/reports/mingw-test-run.md`（逐 exe 原始结果）。
+> **修复后重测（2026-11-20，含 32 处非平凡 `thread_local` 清零）**：MinGW **234 pass / 1 skip / 18 fail / 253**
+> （**92.5%**，修复前 178/249=71.5%）；MSVC 242/266（90.6%）。**MinGW 通过率已超过 MSVC**（含示例/bench 全量口径）。
 > 工具链：**MSVC 14.44**（VS 2022 Community）；**MinGW winlibs GCC 13.2.0**（`D:\mingw64-13\mingw64\bin\g++.exe`，
 > x86_64-posix-seh，msvcrt）。旧 `D:\MinGW_win64`（8.1.0）仅作对照——其标准库不完整（无完整 `std::filesystem`/
 > `charconv` 浮点），**不能作为验证工具链**，这一结论本身写进阶段 1 §G。
@@ -66,16 +68,25 @@
 | `go2cpp_p2p_demo` | p2p demo 的 Windows 网络时序 |
 | `go2cpp_stream_demo` | stream demo 的平台 I/O 假设 |
 
-## 4. 已知限制（不写成通过）
+## 4. 已解决：MinGW emutls 析构顺序缺陷（fiber 50 崩的根因）
 
-**MinGW fiber 家族 50 个 exe 在 0xC0000374 堆损坏，根因未定位。**
-- 已排除（逐项有实验证据）：栈容量（512 KiB 无效）、栈预留（CreateFiber 8 MiB 预留无效）、TLS 析构
-  （thread_local → Win32 TLS 无效）、异常模型（GCC 13.2 不支持 `-fseh-exceptions`）、ASan/PageHeap
-  （winlibs 无 libasan、无 gflags）。
-- 对比事实：**MSVC 用同一个 native(CreateFiber) 后端、跑同一套测试通过** → 问题为 **MinGW 运行时**
-  （libstdc++/libgcc/libwinpthread）与 CreateFiber 栈切换的交互，列为**后续专项**（需 MinGW 专用 asm 后端
-  或 GCC 版本升级验证）。
-- 影响面：仅 concurrency fiber 路径；其余 178 个 exe 通过（含 network/storage/logging/json/rpc/tunnel/p2p 等）。
+**根因（gdb 实证）**：MinGW-w64 的 emutls 析构顺序是 libgcc_s 的 `__mingw_TLScallback` →
+`__mingwthr_run_key_dtors` **先**释放 thread_local 的 emutls 块，exe CRT 的 `tls_callback` →
+`run_dtor_list` **后**执行 C++ TLS 析构；析构函数访问已释放块（0xFEEEFEEE 填充）把垃圾指针当
+`unique_ptr`/`vector`/`string` 解引用 → **0xC0000374**。最小触发：`std::thread` 内
+`go2cpp::Fiber f([]{}) ; f.resume();` 后线程退出。
+
+**修复（32 处，5 个 commit）**：把**非平凡 `thread_local`** 全部改为「平凡 TLS 指针 + 惰性 `new`
+（故意泄漏，进程生命周期）」或函数级访问器：
+- `ec41da4`（9 文件）：fiber/channel/context/scheduler/sync/fiber_local/parking_condition + channel.hpp + logging；
+- `ef99c81`（fiber 名字）、`8adf471`（rpc/storage 14 处）、`50dd2cf`（logging/http/kv/json/debug/rpc/distributed 8 处）、
+  `02f000a`（base64/error_local）、`c3f8970`（io s_node_cache）、`dd5eead`（debug_event_ring/random/leveldb/bento 7 处）。
+
+**效果**：MinGW 249 exe **178 pass → 234 pass（71.5% → 92.5%）**，fiber 家族 50 个 0xC0000374 **全部消失**；
+`go2cpp_context_demo`/`channel_demo`/`concurrency_combinations` 均 rc=0。MSVC 侧同测试不受影响。
+
+**遗留**：18 个失败见 §3.1（16 个共同 + 2 个 MinGW 特有），逐条归因见
+`docs/reports/t3/mingw-common-failures.md`（环境假设 7 / flaky 4 / 真实缺陷 5）。
 
 ## 5. 五维判据
 
