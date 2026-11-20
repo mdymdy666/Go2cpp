@@ -383,6 +383,77 @@ void TestReopenAfterKill() {
   std::filesystem::remove_all(dir);
 }
 
+// 统计进程内仍指向 dir 下文件的 fd 数（Linux 直接读 /proc/self/fd）。
+// Windows 没有等价的可移植接口：那边用「Close 后 remove_all 成功」判定，
+// 因为 DeleteFileW 对打开中的文件返回 ACCESS_DENIED。
+int CountOpenFilesUnder(const std::string& dir) {
+#if defined(__linux__)
+  int count = 0;
+  std::error_code ec;
+  const std::string prefix = dir + "/";
+  for (const auto& entry :
+       std::filesystem::directory_iterator("/proc/self/fd", ec)) {
+    std::error_code link_ec;
+    const auto target = std::filesystem::read_symlink(entry.path(), link_ec);
+    if (link_ec) {
+      continue;
+    }
+    const std::string path = target.string();
+    if (path.compare(0, prefix.size(), prefix) == 0) {
+      ++count;
+    }
+  }
+  return count;
+#else
+  (void)dir;
+  return 0;
+#endif
+}
+
+// 真实缺陷（阶段 3 归因 #8）：Close 必须释放全部 SSTable 句柄/映射。
+// 修复前 Close 只换掉 KV 快照，存活迭代器仍持 shared_ptr<SSTable>：
+// Windows 上 remove_all 报 000002.sst 被占用（rc=3），Linux 的 unlink-on-open
+// 掩盖了问题。这里用 /proc/self/fd 做平台无关的「句柄已释放」证据，并在
+// 两平台都断言 Close 后目录可删。
+void TestCloseReleasesSSTableHandles() {
+  const std::string dir = go2cpp_test::MakeTempDir("close-release");
+  Options opt;
+  opt.memtable_size = 16 * 1024;
+  opt.max_sstables = 8;
+  auto db = KV::Open(dir, opt);
+  CHECK(db != nullptr);
+  if (!db) {
+    return;
+  }
+  for (int i = 0; i < 2000; ++i) {
+    CHECK(db->Put(Key(i), Value(i)));
+  }
+  db->Flush();
+  const auto stats = db->GetStats();
+  CHECK(stats.sstable_count >= 1);
+
+  // 故意让迭代器活过 Close：它按零复制语义持有全部 SSTable。
+  auto it = db->NewIterator();
+  CHECK(it != nullptr);
+  if (it != nullptr) {
+    it->SeekToFirst();
+    CHECK(it->Valid());
+  }
+
+  db->Close();
+  // Close 契约：句柄全部释放（Linux 观测 fd，Windows 观测 remove_all）。
+  CHECK(CountOpenFilesUnder(dir) == 0);
+  if (it != nullptr) {
+    it->SeekToFirst();
+    CHECK(!it->Valid());  // Close 后迭代器退化为空，不读到半释放快照
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  CHECK(!ec);
+  it.reset();
+  db.reset();
+}
+
 void TestClosedState() {
   // Close 之后指针仍可能被调用方持有（嵌入式场景常见）：所有入口必须
   // 返回确定的失败/空值，不能崩溃、不能继续写、不能留下 .log。
@@ -598,6 +669,7 @@ int main() {
   TestReopenAfterKill();
   TestSSTableDeleteOnClose();
   TestClosedState();
+  TestCloseReleasesSSTableHandles();
   TestOptionsVariants();
   TestLazyIterator();
   // A2：大数据量 / 随机 / 三场景；各用例自行打印 [A2] 结果行。

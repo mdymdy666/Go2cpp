@@ -481,6 +481,10 @@ class MergeCursor {
   virtual void SeekToFirst() = 0;
   virtual void Seek(std::string_view target) = 0;
   virtual void SeekToLast() = 0;
+  // Close() 时由 IteratorRegistry 调用：立即释放底层文件句柄/映射，
+  // 让快照对象即使仍被迭代器引用也不再占用 SST 文件（Windows 下否则
+  // remove_all 会因 00000N.sst 被打开而失败）。内存游标无资源可放。
+  virtual void ReleaseFiles() {}
 };
 
 struct MemItem {
@@ -530,7 +534,9 @@ class SSTableCursor : public MergeCursor {
     SeekToFirst();
   }
 
-  bool Valid() const override { return iter_ != nullptr && iter_->Valid(); }
+  bool Valid() const override {
+    return !released_ && iter_ != nullptr && iter_->Valid();
+  }
   std::string_view key() const override { return iter_->key(); }
   std::string_view value() const override { return iter_->value(); }
   bool deleted() const override {
@@ -542,6 +548,10 @@ class SSTableCursor : public MergeCursor {
     }
   }
   void SeekToFirst() override {
+    if (released_ || table_ == nullptr) {
+      iter_.reset();
+      return;
+    }
     iter_ = std::make_unique<SSTableIterator>(*table_);
   }
   void Seek(std::string_view target) override {
@@ -565,17 +575,25 @@ class SSTableCursor : public MergeCursor {
     Seek(last);
   }
 
+  void ReleaseFiles() override {
+    released_ = true;
+    iter_.reset();
+    table_.reset();
+  }
+
  private:
   std::shared_ptr<SSTable> table_;
   std::unique_ptr<SSTableIterator> iter_;
+  bool released_ = false;
 };
+
+class IteratorRegistry;  // 定义在 MergingIterator 之后（需完整类型）。
 
 class MergingIterator : public Iterator {
  public:
-  explicit MergingIterator(std::vector<std::unique_ptr<MergeCursor>> cursors)
-      : cursors_(std::move(cursors)) {
-    SeekToFirst();
-  }
+  MergingIterator(std::vector<std::unique_ptr<MergeCursor>> cursors,
+                  std::shared_ptr<IteratorRegistry> registry);
+  ~MergingIterator() override;
 
   bool Valid() const override { return valid_; }
   std::string_view key() const override { return key_; }
@@ -599,6 +617,9 @@ class MergingIterator : public Iterator {
   }
 
   void Seek(std::string_view target) override {
+    if (released_) {
+      return;
+    }
     at_last_ = false;
     for (auto& c : cursors_) {
       c->Seek(target);
@@ -607,6 +628,9 @@ class MergingIterator : public Iterator {
   }
 
   void SeekToFirst() override {
+    if (released_) {
+      return;
+    }
     at_last_ = false;
     for (auto& c : cursors_) {
       c->SeekToFirst();
@@ -615,11 +639,28 @@ class MergingIterator : public Iterator {
   }
 
   void SeekToLast() override {
+    if (released_) {
+      return;
+    }
     at_last_ = true;
     for (auto& c : cursors_) {
       c->SeekToLast();
     }
     Rebuild(true);
+  }
+
+  /// @brief Close 时由 IteratorRegistry 调用：释放全部文件句柄并退化为空。
+  void ReleaseFiles() {
+    released_ = true;
+    for (auto& c : cursors_) {
+      c->ReleaseFiles();
+    }
+    cursors_.clear();
+    winners_.clear();
+    valid_ = false;
+    at_last_ = false;
+    key_.clear();
+    value_.clear();
   }
 
  private:
@@ -707,7 +748,66 @@ class MergingIterator : public Iterator {
   std::string value_;
   bool valid_ = false;
   bool at_last_ = false;
+  bool released_ = false;
+  std::shared_ptr<IteratorRegistry> registry_;
 };
+
+// ---------------------------------------------------------------------------
+// 存活迭代器注册表（Close 同步释放 SST 句柄）
+//
+// 迭代器按零复制语义持 shared_ptr<SSTable>；Close 只换掉 KV 的快照不够——
+// 存活迭代器仍让 SST 文件保持打开。Windows 的 DeleteFileW 对打开中的文件
+// 返回 ACCESS_DENIED（Linux 的 unlink-on-open 掩盖了这点），实测 kv 测试
+// remove_all 报 000002.sst 被占用。Close 因此通过本表同步调用每个存活
+// 迭代器的 ReleaseFiles()：关闭 fd、迭代器退化为空迭代器。
+//
+// 由 Impl 与每个迭代器以 shared_ptr 共享：迭代器比 KV 活得久也不会 UAF。
+// 并发约束：Close 与「正在被另一线程使用的迭代器」并发不安全；Close 后
+// 继续使用迭代器是调用方错误（现在得到空迭代器，而非读到已释放的数据）。
+// ---------------------------------------------------------------------------
+class IteratorRegistry {
+ public:
+  void Add(MergingIterator* it) {
+    std::lock_guard<std::mutex> lk(mu_);
+    live_.push_back(it);
+  }
+  void Remove(MergingIterator* it) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto i = live_.begin(); i != live_.end(); ++i) {
+      if (*i == it) {
+        live_.erase(i);
+        return;
+      }
+    }
+  }
+  void ReleaseAll() {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto* it : live_) {
+      it->ReleaseFiles();
+    }
+    live_.clear();
+  }
+
+ private:
+  std::mutex mu_;
+  std::vector<MergingIterator*> live_;
+};
+
+inline MergingIterator::MergingIterator(
+    std::vector<std::unique_ptr<MergeCursor>> cursors,
+    std::shared_ptr<IteratorRegistry> registry)
+    : cursors_(std::move(cursors)), registry_(std::move(registry)) {
+  if (registry_ != nullptr) {
+    registry_->Add(this);
+  }
+  SeekToFirst();
+}
+
+inline MergingIterator::~MergingIterator() {
+  if (registry_ != nullptr) {
+    registry_->Remove(this);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // WriteBatch
@@ -838,6 +938,9 @@ class KV::Impl {
   // 刷盘失败后置位：写路径在故障态直接拒绝写入，直到一次成功 flush
   // 清除。没有它时失败后的写会继续进 WAL/memtable，调用方误以为已持久化。
   bool flush_failed_ = false;
+  // 存活迭代器：Close 时同步释放它们的 SSTable 句柄（见 IteratorRegistry）。
+  std::shared_ptr<IteratorRegistry> iter_registry_ =
+      std::make_shared<IteratorRegistry>();
 };
 
 std::string KV::Impl::PathFor(std::uint64_t no, const char* ext) const {
@@ -1756,7 +1859,8 @@ std::unique_ptr<Iterator> KV::Impl::NewIterator() {
   for (const auto& table : tables) {
     cursors.push_back(std::make_unique<SSTableCursor>(table));
   }
-  return std::make_unique<MergingIterator>(std::move(cursors));
+  return std::make_unique<MergingIterator>(std::move(cursors),
+                                           iter_registry_);
 }
 
 void KV::Impl::Close() {
@@ -1788,6 +1892,9 @@ void KV::Impl::Close() {
       wal_.reset();
     }
     closed_ = true;
+    // Close 契约：释放全部文件句柄。存活迭代器仍持有快照里的 SSTable
+    // shared_ptr，必须在这里同步断开（Windows：否则 remove_all 报文件占用）。
+    iter_registry_->ReleaseAll();
     const Snapshot* dummy = new Snapshot();
     const Snapshot* old = snapshot_.exchange(dummy, std::memory_order_acq_rel);
     if (old != nullptr) {

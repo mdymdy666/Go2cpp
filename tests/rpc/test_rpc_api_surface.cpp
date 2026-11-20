@@ -454,12 +454,24 @@ void TestTcpTransportSurface() {
     }
     auto server_side = listener->Accept(1000, &status);
     CHECK_TRUE(server_side != nullptr);
+    // 服务端 accept 路径必须恒开 NODELAY（transport.hpp 契约）。
+    if (server_side != nullptr) {
+        int server_flag = -1;
+        CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(
+            server_side->fd(), IPPROTO_TCP, TCP_NODELAY, &server_flag));
+        std::fprintf(stderr, "[rpc] accepted TCP_NODELAY=%d errno=%d\n",
+                     server_flag, errno);
+        CHECK_TRUE(server_flag == 1);
+    }
 
     // D17：`tcp_no_delay` 必须真正落到 socket 选项（修复前是死字段，恒开）。
     if (client != nullptr) {
         int no_delay_flag = -1;
         CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(client->fd(), IPPROTO_TCP,
                                                        TCP_NODELAY, &no_delay_flag));
+        // 失败时打印实际值 + errno：Windows 侧诊断（阶段 3 归因 #14）。
+        std::fprintf(stderr, "[rpc] client TCP_NODELAY=%d errno=%d\n",
+                     no_delay_flag, errno);
         CHECK_TRUE(no_delay_flag == 1);  // 默认开启
     }
     auto plain = TcpTransport::Connect(Endpoint{"127.0.0.1", listener->port()},
@@ -469,6 +481,8 @@ void TestTcpTransportSurface() {
         int no_delay_flag = -1;
         CHECK_TRUE(go2cpp::platform::GetSocketOptionInt(plain->fd(), IPPROTO_TCP,
                                                        TCP_NODELAY, &no_delay_flag));
+        std::fprintf(stderr, "[rpc] explicit-false TCP_NODELAY=%d errno=%d\n",
+                     no_delay_flag, errno);
         CHECK_TRUE(no_delay_flag == 0);  // 显式 false 必须关闭 NODELAY
         plain->Close();
     }

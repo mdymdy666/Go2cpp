@@ -62,10 +62,15 @@ bool SetNonBlocking(SocketHandle fd, bool non_blocking) noexcept {
                         : platform::SetBlockingSocket(fd);
 }
 
-/// @brief 开启 TCP_NODELAY（RPC 小消息延迟的关键）。
+/// @brief 设置 TCP_NODELAY（RPC 小消息延迟的关键）。
 /// @param fd [in] socket 句柄；借用。
-void SetNoDelay(SocketHandle fd) noexcept {
-    (void)platform::SetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
+/// @param enabled [in] true=1（开启，默认）、false=0（显式关闭）。
+/// @return true 成功；false 失败（`errno` / `WSAGetLastError` 由调用点紧跟读取）。
+/// @note 必须显式写 0/1 两个方向：旧实现只在 true 时 setsockopt，false 依赖
+///       平台默认值（Windows 上曾出现设置未生效且返回值被丢弃，阶段 3 归因 #14）。
+bool SetNoDelay(SocketHandle fd, bool enabled) noexcept {
+    return platform::SetSocketOptionInt(fd, IPPROTO_TCP, TCP_NODELAY,
+                                        enabled ? 1 : 0);
 }
 
 /// @brief 计算剩余超时毫秒（至少 0）。
@@ -281,8 +286,13 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
             platform::CloseSocket(fd);
             continue;
         }
-        if (no_delay) {
-            SetNoDelay(fd);
+        // TCP_NODELAY 必须双向显式设置并检查返回值：丢返回值会把
+        // 「选项没落地」伪装成连接成功（WinSock 上 setsockopt 失败不会
+        // 让 connect 失败），测试侧 getsockopt 才暴露。
+        if (!SetNoDelay(fd, no_delay)) {
+            last_error = SocketErrorStatus("TCP_NODELAY", LastSocketError());
+            platform::CloseSocket(fd);
+            continue;
         }
         transport = std::unique_ptr<TcpTransport>(new TcpTransport(fd, no_delay));
         break;
@@ -304,8 +314,13 @@ std::unique_ptr<TcpTransport> TcpTransport::Connect(const Endpoint& endpoint,
 }
 
 TcpTransport::TcpTransport(SocketHandle fd, bool no_delay) noexcept : m_fd(fd) {
-    if (no_delay && IsValidSocket(m_fd)) {
-        SetNoDelay(m_fd);
+    if (IsValidSocket(m_fd)) {
+        // Connect 已设置过；这里幂等重设并显式落 0，保证「默认关闭」不再
+        // 依赖平台默认值。失败只告警（连接本身仍可用，仅延迟特性缺失）。
+        if (!SetNoDelay(m_fd, no_delay)) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("rpc"))
+                << "TCP_NODELAY setup failed: errno=" << LastSocketError();
+        }
     }
 }
 
@@ -522,8 +537,13 @@ std::unique_ptr<TcpTransport> TcpListener::Accept(int timeout_ms, Status* status
         }
         return nullptr;
     }
-    // platform::Accept 已保证 close-on-exec；这里只补 TCP_NODELAY。
-    SetNoDelay(accepted);
+    // platform::Accept 已保证 close-on-exec；这里补 TCP_NODELAY（服务端
+    // accept 路径恒开，见 transport.hpp）。失败只告警：连接可用，但延迟
+    // 特性缺失必须可诊断（别再把返回值丢弃）。
+    if (!SetNoDelay(accepted, true)) {
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("rpc"))
+            << "TCP_NODELAY on accepted socket failed: errno=" << LastSocketError();
+    }
     if (status != nullptr) {
         *status = Status::Ok();
     }

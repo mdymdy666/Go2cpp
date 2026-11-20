@@ -73,7 +73,13 @@ ModfResult Modf(double f) noexcept {
     if (std::isnan(f)) {
         return ModfResult{f, f};
     }
-    // step3: 有限值（含 ±0 与次正规数）委托 libm。
+    // step3: ±0 显式返回 {f, f} 保留符号。不能交给 std::modf：-O3 会把
+    //        它内联成常量折叠，对 -0 的 fractional 产出 +0（实测 GCC -O3
+    //        丢符号位，与 Go 的 Modf(-0) = (-0, -0) 冲突）。
+    if (f == 0.0) {
+        return ModfResult{f, f};
+    }
+    // step4: 有限非零值委托 libm。
     double integral = 0.0;
     const double fractional = std::modf(f, &integral);
     return ModfResult{integral, fractional};

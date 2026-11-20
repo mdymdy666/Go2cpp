@@ -262,6 +262,21 @@ inline double Float64frombits(std::uint64_t bits) noexcept {
     return f;
 }
 
+/**
+ * @brief 按 IEEE-754 位模式判断 double 的符号位（`-0.0` 返回 true）。
+ *
+ * @details 不直接依赖 `std::signbit`：MinGW（MSVCRT）的 `_signbit` 以
+ *          `x < 0` 实现，对 `-0.0` 返回 false；而 Go 的 `math.Min` 要求
+ *          `Min(+0, -0) = -0`。位级判断同时不受 `-O3` 下「`x == y` 等式
+ *          推理 + 常量折叠」影响（阶段 3 归因 #10：实测 -O3 丢符号位）。
+ *
+ * @param x [in] 任意 double（含 ±0、NaN、Inf）。
+ * @return true 表示符号位为 1。
+ */
+inline bool SignbitFromBits(double x) noexcept {
+    return (Float64bits(x) >> 63) != 0;
+}
+
 // ============================================================================
 // 基本运算
 // ============================================================================
@@ -440,7 +455,7 @@ inline bool IsInf(double x, int sign) noexcept {
 }
 
 /// @copydoc Signbit(double)
-inline bool Signbit(double x) noexcept { return std::signbit(x); }
+inline bool Signbit(double x) noexcept { return SignbitFromBits(x); }
 
 /// @copydoc Copysign(double, double)
 inline double Copysign(double x, double y) noexcept { return std::copysign(x, y); }
@@ -464,8 +479,10 @@ inline double Max(double x, double y) noexcept {
         return std::numeric_limits<double>::quiet_NaN();
     }
     // step3: ±0 的取舍 —— 只要有一个是 +0 就返回 +0；两个 -0 才返回 -0。
+    //        必须用位级判符号：std::signbit 在 MinGW 的 msvcrt 上对 -0 返回
+    //        false，且 -O3 会依据 `x == y` 把 ±0 当成同一值折叠掉符号位。
     if (x == 0.0 && x == y) {
-        return std::signbit(x) ? y : x;
+        return SignbitFromBits(x) ? y : x;
     }
     // step4: 常规比较。
     return x > y ? x : y;
@@ -486,8 +503,9 @@ inline double Min(double x, double y) noexcept {
         return std::numeric_limits<double>::quiet_NaN();
     }
     // step3: 只要有一个是 -0 就返回 -0；两个 +0 才返回 +0。
+    //        位级判符号（理由同 Max step3；阶段 3 归因 #10）。
     if (x == 0.0 && x == y) {
-        return std::signbit(x) ? x : y;
+        return SignbitFromBits(x) ? x : y;
     }
     // step4: 常规比较。
     return x < y ? x : y;

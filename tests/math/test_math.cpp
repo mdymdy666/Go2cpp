@@ -516,6 +516,22 @@ void RunSemanticChecks() {
     Check(std::signbit(m::Min(-0.0, 0.0)), "Min(-0, +0) == -0");
     Check(!std::signbit(m::Min(0.0, 0.0)), "Min(+0, +0) == +0");
 
+    // -O3/常量折叠回归（阶段 3 归因 #10）：位级断言，**不能**只用
+    // std::signbit——MinGW msvcrt 的 _signbit(-0.0) 返回 0，测试自己会被
+    // 平台骗过。volatile 输入再覆盖「调用点整段被常量折叠」的路径。
+    CheckBits("Min(+0,-0) bits", m::Min(0.0, -0.0), 0x8000000000000000ULL);
+    CheckBits("Min(-0,+0) bits", m::Min(-0.0, 0.0), 0x8000000000000000ULL);
+    CheckBits("Min(+0,+0) bits", m::Min(0.0, 0.0), 0x0000000000000000ULL);
+    CheckBits("Max(+0,-0) bits", m::Max(0.0, -0.0), 0x0000000000000000ULL);
+    CheckBits("Max(-0,+0) bits", m::Max(-0.0, 0.0), 0x0000000000000000ULL);
+    CheckBits("Max(-0,-0) bits", m::Max(-0.0, -0.0), 0x8000000000000000ULL);
+    volatile double v_neg_zero = -0.0;
+    volatile double v_pos_zero = 0.0;
+    CheckBits("Min(+0,-0) volatile bits", m::Min(v_pos_zero, v_neg_zero),
+              0x8000000000000000ULL);
+    CheckBits("Max(-0,+0) volatile bits", m::Max(v_neg_zero, v_pos_zero),
+              0x0000000000000000ULL);
+
     // Float32bits / Float64bits 的位级往返（对应 Go math 的同名函数）。
     Check(m::Float64bits(1.0) == 0x3ff0000000000000ULL, "Float64bits(1.0)");
     Check(m::Float64bits(-0.0) == 0x8000000000000000ULL, "Float64bits(-0.0)");
@@ -625,6 +641,16 @@ void RunSemanticChecks() {
     const m::ModfResult modf_zero = m::Modf(-0.0);
     Check(std::signbit(modf_zero.integral) && std::signbit(modf_zero.fractional),
           "Modf(-0) == -0, -0");
+    // 位级 + volatile：-O3 下 std::modf 内联折叠会丢掉 fractional 的符号。
+    CheckBits("Modf(-0) integral bits", modf_zero.integral,
+              0x8000000000000000ULL);
+    CheckBits("Modf(-0) fractional bits", modf_zero.fractional,
+              0x8000000000000000ULL);
+    const m::ModfResult modf_zero_volatile = m::Modf(v_neg_zero);
+    CheckBits("Modf(volatile -0) integral bits", modf_zero_volatile.integral,
+              0x8000000000000000ULL);
+    CheckBits("Modf(volatile -0) fractional bits", modf_zero_volatile.fractional,
+              0x8000000000000000ULL);
     const m::FrexpResult frexp_zero = m::Frexp(-0.0);
     Check(std::signbit(frexp_zero.frac) && frexp_zero.exp == 0, "Frexp(-0) == -0, 0");
     const m::FrexpResult frexp_inf = m::Frexp(-m::Inf);
