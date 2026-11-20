@@ -82,7 +82,9 @@ class ServerStream {
      */
     template <typename T>
     bool Send(const T& value) {
-        thread_local reflect::Buffer scratch;
+        static thread_local reflect::Buffer* scratch_slot = nullptr;
+        if (scratch_slot == nullptr) scratch_slot = new (std::nothrow) reflect::Buffer();
+        reflect::Buffer& scratch = *scratch_slot;
         scratch.Clear();
         if (!reflect::Serialize(value, scratch)) {
             return false;

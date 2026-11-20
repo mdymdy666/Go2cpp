@@ -145,7 +145,9 @@ struct TimeTextCache {
 
 /// 返回当前线程的时间缓存；`AppendTime` 与 `AppendTimeRaw` 共享同一份。
 TimeTextCache& LocalTimeCache() {
-    thread_local TimeTextCache cache;
+    static thread_local TimeTextCache* cache_slot = nullptr;
+    if (cache_slot == nullptr) cache_slot = new (std::nothrow) TimeTextCache();
+    TimeTextCache& cache = *cache_slot;
     return cache;
 }
 

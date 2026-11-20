@@ -96,7 +96,9 @@ Status WaitForStreamEnd(const std::shared_ptr<Connection>& connection,
 /// @brief 把参数按「varint 长度 + 序列化字节」逐个追加。
 template <typename T>
 void PackArgument(reflect::Buffer& out, const T& value) {
-    thread_local reflect::Buffer scratch;
+    static thread_local reflect::Buffer* scratch_slot = nullptr;
+    if (scratch_slot == nullptr) scratch_slot = new (std::nothrow) reflect::Buffer();
+    reflect::Buffer& scratch = *scratch_slot;
     scratch.Clear();
     if (!reflect::Serialize(value, scratch)) {
         out.Fail();

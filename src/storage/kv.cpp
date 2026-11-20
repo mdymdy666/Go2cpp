@@ -391,7 +391,9 @@ class EpochManager {
   };
 
   static Tls& TlsRef() {
-    static thread_local Tls tls;
+    static thread_local Tls* tls_slot = nullptr;
+    if (tls_slot == nullptr) tls_slot = new (std::nothrow) Tls();
+    Tls& tls = *tls_slot;
     return tls;
   }
 

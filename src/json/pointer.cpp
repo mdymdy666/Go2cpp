@@ -173,7 +173,9 @@ const Value* Find(const Document& doc, std::string_view pointer) {
   // thread_local 槽位：返回指针必须指向稳定存储，而 Value 是 16 B 句柄，
   // 无法指向文档内部（文档没有 Value 数组）。同一线程连续调用会覆盖上一次
   // 结果，这是该便捷签名的固有限制，头文件已写明。
-  thread_local Value result;
+  static thread_local Value* result_slot = nullptr;
+  if (result_slot == nullptr) result_slot = new (std::nothrow) Value();
+  Value& result = *result_slot;
   PointerError error;
   if (!Find(doc, pointer, &result, &error)) {
     return nullptr;

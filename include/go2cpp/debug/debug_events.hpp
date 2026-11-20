@@ -481,7 +481,9 @@ private:
         std::size_t batch{kDefaultFlushBatch}; ///< 每批提交条数；SetFlushBatch 设置
     };
     static StagingSlot& Staging() {
-        static thread_local StagingSlot slot;
+        static thread_local StagingSlot* slot_slot = nullptr;
+        if (slot_slot == nullptr) slot_slot = new (std::nothrow) StagingSlot();
+        StagingSlot& slot = *slot_slot;
         return slot;
     }
     static const StagingSlot& StagingConst() {

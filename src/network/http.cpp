@@ -1723,7 +1723,9 @@ struct CachedFileMetaView {
 
 CachedFileMetaView cached_file_meta(std::uint64_t size, std::time_t modified) {
     static constexpr std::size_t kSlots = 4;
-    static thread_local std::array<CachedFileMeta, kSlots> slots;
+    static thread_local std::array<CachedFileMeta, kSlots>* slots_slot = nullptr;
+    if (slots_slot == nullptr) slots_slot = new (std::nothrow) std::array<CachedFileMeta, kSlots>();
+    std::array<CachedFileMeta, kSlots>& slots = *slots_slot;
     static thread_local std::size_t next = 0;
     for (const auto& slot : slots) {
         if (!slot.etag.empty() && slot.size == size && slot.modified == modified) {

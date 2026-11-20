@@ -713,7 +713,9 @@ inline bool ExtractTrace(const std::map<std::string, std::string>& headers,
  * @return 线程局部对象的引用；同一线程内所有调用共享同一实例。
  */
 inline TraceContext& CurrentTraceContextStorage() noexcept {
-    static thread_local TraceContext current;
+    static thread_local TraceContext* current_slot = nullptr;
+    if (current_slot == nullptr) current_slot = new (std::nothrow) TraceContext();
+    TraceContext& current = *current_slot;
     return current;
 }
 
