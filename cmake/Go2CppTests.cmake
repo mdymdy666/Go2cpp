@@ -1754,6 +1754,39 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_platform_api_gaps_test COMMAND go2cpp_platform_api_gaps_test)
     set_tests_properties(go2cpp_platform_api_gaps_test PROPERTIES TIMEOUT 120)
 
+    # ---- go2cpp::platform 编译器层（compiler.hpp）：4 组合宏自洽 ----
+    # 同一份源码编 4 个目标：native / msvc 模拟 / mingw 模拟 / clang 模拟。
+    # GO2CPP_TEST_FORCE_* 只改变 compiler.hpp 的宏判定，不改变任何 include 分支；
+    # MSVC/MinGW 模拟同时强制平台为 Windows，从而在 Linux 上也能断言
+    # HAS_POLL / PID_T_DEFINED 的 Windows 语义（测试只把语法宏字符串化，
+    # 不会把 __declspec 真的喂给 GCC）。Windows 下同样编译这四个组合。
+    # 覆盖：身份互斥（clang 先于 MSVC、MSVC 先于 GCC）、EXPORT/IMPORT、
+    # FORCE_INLINE、ALIGN、PACKED/PACK_BEGIN/PACK_END、STRCASECMP、
+    # INTRIN_HEADER、CPU_SUPPORTS、HAS_POLL、PID_T_DEFINED。
+    foreach(_go2cpp_cc_case IN ITEMS native msvc mingw clang)
+        add_executable(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/test_compiler_layer.cpp)
+        target_include_directories(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+            PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+        if (_go2cpp_cc_case STREQUAL "msvc")
+            target_compile_definitions(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+                PRIVATE GO2CPP_TEST_FORCE_CC_MSVC=1 GO2CPP_TEST_FORCE_PLATFORM_WIN32=1)
+        elseif (_go2cpp_cc_case STREQUAL "mingw")
+            target_compile_definitions(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+                PRIVATE GO2CPP_TEST_FORCE_CC_GCC=1 GO2CPP_TEST_FORCE_CC_MINGW=1
+                        GO2CPP_TEST_FORCE_PLATFORM_WIN32=1)
+        elseif (_go2cpp_cc_case STREQUAL "clang")
+            target_compile_definitions(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+                PRIVATE GO2CPP_TEST_FORCE_CC_CLANG=1)
+        endif()
+        add_test(NAME go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+                 COMMAND go2cpp_compiler_layer_${_go2cpp_cc_case}_test)
+        set_tests_properties(go2cpp_compiler_layer_${_go2cpp_cc_case}_test
+                             PROPERTIES TIMEOUT 60)
+    endforeach()
+
     # ---- go2cpp::platform 跨平台语义测试（第二个目标）----
     # 补现有 test_platform.cpp 未覆盖的 5 个缺口：WakeEvent 合并/累积
     # 语义与 NativeHandle 能力边界（Windows 句柄进 WSAPoll 必须 WSAENOTSOCK）、

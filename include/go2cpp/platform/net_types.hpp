@@ -84,6 +84,16 @@
  *   `ADDRESS_FAMILY`，即 `USHORT`），本头在 Windows 分支补一个等价 typedef；
  *   用 `_SA_FAMILY_T_DEFINED` 守卫，避免与将来提供该名的工具链冲突。
  *
+ * ## 编译器差异（大任务 4 阶段 2 起）
+ * 本头的 `poll` 段、`pid_t` / `ssize_t` 守卫不再写裸 `__MINGW32__` / `_MSC_VER`，
+ * 统一读 `go2cpp/platform/compiler.hpp` 的归一宏：
+ * - `GO2CPP_HAS_POLL`：1 = Windows 走 `WSAPoll`；0 = MinGW 走 `select` 回退；
+ * - `GO2CPP_PID_T_DEFINED`：0 = 本头补 `using pid_t = int;`；1 = 系统头已提供；
+ * - `GO2CPP_CC_MSVC_SYNTAX`：MSVC 方言/CRT（含 clang-cl）下补 `ssize_t` / `mode_t`。
+ * 判定依据与红线见 `important_docs/compiler_diff/MinGW_With_MSVC/03-DECISION.md`。
+ * 本头仍是「Windows 头必须先包含 winsock2.h」的唯一入口，编译器层头不含系统头，
+ * 因此可以安全地放在最前面。
+ *
  * ## 用法
  * ```cpp
  * #include "go2cpp/platform/net_types.hpp"  // 必须早于任何其它 Windows 头
@@ -93,6 +103,9 @@
  * `winsock2.h` 的顺序保护就失效了——必须先包含本头。
  */
 #pragma once
+
+// 编译器身份/能力宏的唯一判定入口（只有宏与 typedef，无系统头，可安全前置）。
+#include "go2cpp/platform/compiler.hpp"
 
 // 公共 C++ 头：本头末尾的 SocketHandle / socket 调用包装在两个分支之外，POSIX 的
 // 系统头不提供 std::size_t/std::uintptr_t 的 C++ 命名空间版本，因此这里
@@ -189,20 +202,23 @@ typedef struct sockaddr_un {
 typedef ADDRESS_FAMILY sa_family_t;
 #endif
 
-// MSVC 的 <sys/types.h> 不提供 POSIX 的 ssize_t（MinGW-w64 提供）。
+// MSVC / clang-cl 的 <sys/types.h> 不提供 POSIX 的 ssize_t（MinGW-w64 提供）。
+// 用编译器层的 `GO2CPP_CC_MSVC_SYNTAX`（MSVC 方言 + MSVC CRT，含 clang-cl）而不是
+// 裸 `_MSC_VER`：clang-cl 同样是 MSVC CRT，漏掉它会缺 ssize_t 定义。
 // Windows 的等价类型是 SSIZE_T（BaseTsd.h：Win64 下 LONG_PTR，与 size_t 同宽，
 // 同为「有符号字节计数」）；本头 readv/writev/pread/pwrite 包装的返回类型依赖它。
 // 用本项目独立守卫，避免与将来引入的、同样 typedef ssize_t 的第三方头冲突。
-#if defined(_MSC_VER) && !defined(GO2CPP_SSIZE_T_DEFINED)
+#if GO2CPP_CC_MSVC_SYNTAX && !defined(GO2CPP_SSIZE_T_DEFINED)
 #define GO2CPP_SSIZE_T_DEFINED 1
 typedef SSIZE_T ssize_t;
 #endif
 
-// MSVC 的 <sys/types.h> 不提供 POSIX 的 mode_t（MinGW-w64 提供）。
+// MSVC / clang-cl 的 <sys/types.h> 不提供 POSIX 的 mode_t（MinGW-w64 提供）。
+// 与 ssize_t 同理，用 `GO2CPP_CC_MSVC_SYNTAX` 覆盖 clang-cl 的 MSVC CRT。
 // Windows 的权限位由 _S_IFMT/_S_IFDIR 表达，语义与 POSIX 一致，仅类型名缺；
 // os::File::Open/Create 与 os::MkdirAll 的默认参数需要它。
 // 用本项目独立守卫，避免与将来引入的、同样 typedef mode_t 的第三方头冲突。
-#if defined(_MSC_VER) && !defined(GO2CPP_MODE_T_DEFINED)
+#if GO2CPP_CC_MSVC_SYNTAX && !defined(GO2CPP_MODE_T_DEFINED)
 #define GO2CPP_MODE_T_DEFINED 1
 typedef unsigned short mode_t;
 #endif
@@ -341,10 +357,12 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
-#if defined(_WIN32) && defined(__MINGW32__)
+#if defined(_WIN32) && !GO2CPP_HAS_POLL
 // MinGW-w64 无 <poll.h>，但 winsock2.h **已有** `WSAPOLLFD`（= struct pollfd）：
 // 直接复用系统类型（与 socket_compat/stun 使用的 pollfd 完全一致），poll() 用
 // select 实现。早先自定义 `go2cpp_pollfd` 会导致跨模块类型不匹配（大任务 4 修复）。
+// 大任务 4 阶段 2：条件从裸 `__MINGW32__` 改为编译器层的 `GO2CPP_HAS_POLL`
+// （MinGW = 0，MSVC/clang-cl = 1），判定依据见 03-DECISION §3.2。
 using pollfd = WSAPOLLFD;
 using nfds_t = ULONG;
 
@@ -431,7 +449,7 @@ using nfds_t = ULONG;
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
     return ::WSAPoll(descriptors, count, timeout_ms);
 }
-#endif  // _WIN32 && !WSAPOLLFD
+#endif  // _WIN32 && !GO2CPP_HAS_POLL（MinGW 走上方 select 回退，其余走 WSAPoll）
 
 // ===========================================================================
 // POSIX 文件 / 进程基础类型与打开标志的 Windows 等价（uid_t / fsync / O_*）
@@ -728,7 +746,8 @@ inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocke
 inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
                           short* revents) noexcept {
 #if defined(_WIN32)
-#if defined(__MINGW32__)
+#if !GO2CPP_HAS_POLL
+    // MinGW：无可靠的 WSAPoll 函数声明，走本头的 select 回退（同一 pollfd 类型）。
     pollfd descriptor{};
     descriptor.fd = ToNative(fd);
     descriptor.events = events;
@@ -780,9 +799,8 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
-#if defined(__MINGW32__)
-    return poll(descriptors, static_cast<nfds_t>(count), 0);
-#elif defined(_WIN32) && !defined(WSAPOLLFD)
+#if !GO2CPP_HAS_POLL
+    // MinGW：winsock2.h 的函数声明在目标工具链矩阵中不可靠，走 select 回退。
     return poll(descriptors, static_cast<nfds_t>(count), 0);
 #else
     return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
@@ -972,10 +990,11 @@ inline int GetSockOpt(SocketHandle fd, int level, int name, void* value,
 // 0..0xFFFFFF），用 32 位有符号 `int` 承载与 POSIX 的 `pid_t` 同宽、同语义：
 // 本项目只做相等比较、打印与传参，不做算术。
 //
-// 守卫宏与 MinGW-w64 的 `<sys/types.h>` 一致（它 typedef 后置 `_PID_T_DEFINED`），
-// 因此 MinGW 下本段自动让位，不会重复 typedef；MSVC 的 `<sys/types.h>` 不提供
-// `pid_t`，本段生效。
-#if defined(_WIN32) && !defined(__MINGW32__) && !defined(_PID_T_DEFINED)
+// 编译器层 `GO2CPP_PID_T_DEFINED` 是「系统/平台是否已提供 pid_t」的归一答案：
+// 0 = Windows + 非 MinGW（MSVC / clang-cl 的 CRT），1 = MinGW 或 POSIX。
+// 再叠加 `_PID_T_DEFINED` 二重守卫：本宏在包含本头时判定，而 `<sys/types.h>`
+// 在文件前部的 include 段才被包含，系统头自己的 typedef 仍然优先。
+#if !GO2CPP_PID_T_DEFINED && !defined(_PID_T_DEFINED)
 #define _PID_T_DEFINED
 using pid_t = int;
 #endif

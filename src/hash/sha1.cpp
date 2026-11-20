@@ -11,7 +11,8 @@
  * ## 实现层次
  * - 计算核心：x86-64 + GCC/Clang 且 CPU 支持 SHA 扩展时走 **SHA-NI**
  *   （`sha1rnds4` / `sha1nexte` / `sha1msg1` / `sha1msg2`，运行时
- *   `__builtin_cpu_supports("sha")` 检测）；否则走标量 80 轮实现；
+ *   `GO2CPP_CPU_SUPPORTS("sha")` 检测——编译器层统一判定；MinGW / MSVC
+ *   保守返回 0，走标量实现）；否则走标量 80 轮实现；
  * - 两条路径输出逐字节一致；标量实现**始终保留**（非 x86 / 无 SHA 扩展可跑，
  *   且 `GO2CPP_SHA1_FORCE_SOFTWARE` 可强制回退做对拍）。
  */
@@ -21,6 +22,9 @@
 #include "go2cpp/hash/hash.hpp"
 #include "go2cpp/network/endian.hpp"
 
+// 编译器身份 / CPU 特性能力宏（大任务 4 阶段 2：替代裸 _MSC_VER / __MINGW32__）。
+#include "go2cpp/platform/compiler.hpp"
+
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -29,7 +33,7 @@
 // SHA-NI 加速：只为 x86-64 + GCC/Clang 打开；整 TU **不加** `-msha`，靠函数级
 // `target("sha,ssse3,sse4.1")`，这样无 SHA 扩展的机器仍能执行本文件（走标量）。
 // `GO2CPP_SHA1_FORCE_SOFTWARE` 是测试开关：强制关闭硬件路径以验证回退实现。
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+#if defined(__x86_64__) && (GO2CPP_CC_GCC || GO2CPP_CC_CLANG) && \
     !defined(GO2CPP_SHA1_FORCE_SOFTWARE)
 #include <immintrin.h>
 #define GO2CPP_SHA1_HAVE_SHANI_INTRINSICS 1
@@ -62,18 +66,16 @@ inline std::uint32_t LoadBE32(const std::uint8_t* p) noexcept {
  * @return true = 当前 CPU 支持 `sha1rnds4` 等指令，可调用下面的 target 函数。
  *
  * ## 并发/失败语义
- * 无状态只读；`__builtin_cpu_supports` 读编译器启动时填好的 CPUID 缓存。
+ * 无状态只读；GCC/Clang 下 `GO2CPP_CPU_SUPPORTS` 展开为
+ * `__builtin_cpu_supports`（读编译器启动时填好的 CPUID 缓存）；MinGW / MSVC
+ * 由编译器层直接返回 0，不进入任何 CPUID 指令。
  */
 inline bool Sha1HasShani() noexcept {
-#if defined(_MSC_VER)
-    // MSVC 无 __builtin_cpu_supports：保守走标量路径（正确性不变）。
-    return false;
-#elif defined(__MINGW32__)
-    // MinGW 的 GCC 不接受 "sha" 特性字符串；保守走标量路径。
-    return false;
-#else
-    return __builtin_cpu_supports("sha") != 0;
-#endif
+    // 编译器层统一判定（03-DECISION §3.2）：
+    // - GCC/Clang（非 MinGW）：`__builtin_cpu_supports("sha")`；
+    // - MinGW：目标工具链矩阵含 g++ 8.1，不接受 "sha" 字符串 → 保守 0（标量）；
+    // - MSVC / clang-cl：无内建函数，且本函数所在分支已按 GNU/Clang 排除。
+    return GO2CPP_CPU_SUPPORTS("sha") != 0;
 }
 
 // 一组 4 轮：E 侧输入 → ABCD 侧 4 轮 → 消息调度（msg1/msg2/xor 三者轮转）。

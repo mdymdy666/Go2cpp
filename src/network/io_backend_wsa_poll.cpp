@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "go2cpp/network/io_backend.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_HAS_POLL：WSAPoll / select 路由
 #include "go2cpp/platform/wake_event.hpp"
 #include "go2cpp/platform/last_error.hpp"
 #include "go2cpp/platform/socket_compat.hpp"
@@ -53,6 +54,27 @@ namespace go2cpp::io {
 namespace {
 
 constexpr int kPollSliceMs = 10;  // 短超时轮询：wake 的最大延迟
+
+// poll 能力路由（大任务 4 阶段 2）：本文件是 Winsock 后端，属「后端例外」，
+// 但「有没有可靠的 WSAPoll」由编译器层统一回答，避免 `__MINGW32__` 散落。
+#if GO2CPP_HAS_POLL
+/// @brief 转发 `WSAPoll`（MSVC / clang-cl：winsock2.h 提供函数声明与 ws2_32 导出）。
+/// @return >0 就绪个数；0 超时；SOCKET_ERROR 失败（错误码走 `WSAGetLastError`）。
+inline int PollDescriptors(WSAPOLLFD* descriptors, std::size_t count,
+                           int timeout_ms) noexcept {
+  return ::WSAPoll(descriptors, static_cast<ULONG>(count), timeout_ms);
+}
+#else
+/// @brief MinGW：`winsock2.h` 的 `WSAPoll` 函数声明在目标工具链矩阵中不可靠，
+///        改走 `platform/net_types.hpp` 的 `select` 回退（同一 `WSAPOLLFD` 布局）。
+/// @return 同 poll 语义：>0 就绪个数；0 超时；-1 失败（select 设置 WSA 错误码）。
+/// @note  `net_types.hpp` 的回退只识别 `POLLIN` / `POLLOUT` 事件位（不是
+///        `POLLRDNORM` / `POLLWRNORM`），`InterestToEvents` 已按本宏分支适配。
+inline int PollDescriptors(WSAPOLLFD* descriptors, std::size_t count,
+                           int timeout_ms) noexcept {
+  return ::poll(descriptors, static_cast<nfds_t>(count), timeout_ms);
+}
+#endif
 
 class WsaPollBackend final : public IOBackend {
  public:
@@ -191,7 +213,15 @@ class WsaPollBackend final : public IOBackend {
       // 因此注册/注销不会被一次系统调用阻塞。
       std::lock_guard<std::mutex> registration_lock(m_registration_mutex);
       const std::size_t total = m_entries.size();
+#if GO2CPP_HAS_POLL
       const std::size_t batch = std::min(capacity, total);
+#else
+      // MinGW 走 select 回退：`fd_set` 容量由 FD_SETSIZE（winsock 默认 64）限定，
+      // 单批超过它会让 FD_SET 越界。下面的 m_scan_cursor 轮转保证剩余 fd 在
+      // 下一片被覆盖，不会固定饥饿。
+      const std::size_t batch =
+          std::min({capacity, total, static_cast<std::size_t>(FD_SETSIZE)});
+#endif
       const std::size_t start = (total == 0) ? 0 : (m_scan_cursor % total);
       m_scratch.resize(batch);
       m_batch_tokens.resize(batch);
@@ -231,7 +261,7 @@ class WsaPollBackend final : public IOBackend {
         (void)m_wakeup_pending.exchange(false);
         return 0;
       }
-      const int rc = ::WSAPoll(m_scratch.data(), static_cast<ULONG>(batch), 0);
+      const int rc = PollDescriptors(m_scratch.data(), batch, 0);
       if (rc > 0) return collect(batch);
       if (rc == 0) {
         (void)m_wakeup_pending.exchange(false);
@@ -258,7 +288,7 @@ class WsaPollBackend final : public IOBackend {
         }
         continue;
       }
-      const int rc = ::WSAPoll(m_scratch.data(), static_cast<ULONG>(batch), slice);
+      const int rc = PollDescriptors(m_scratch.data(), batch, slice);
       if (rc > 0) return collect(batch);
       if (rc == 0) {
         // 超时片到了：检查是否被 wake
@@ -308,8 +338,16 @@ class WsaPollBackend final : public IOBackend {
 
   static short InterestToEvents(std::uint32_t interest) noexcept {
     short ev = 0;
+#if GO2CPP_HAS_POLL
     if (interest & 0x01U) ev |= POLLRDNORM;
     if (interest & 0x02U) ev |= POLLWRNORM;
+#else
+    // net_types.hpp 的 select 回退只识别 POLLIN / POLLOUT（Windows 数值：
+    // POLLIN=0x0300、POLLOUT=0x0010）；WSAPoll 侧的 POLLRDNORM/POLLWRNORM
+    // 在回退实现里不会被检查，必须换成通用事件位。
+    if (interest & 0x01U) ev |= POLLIN;
+    if (interest & 0x02U) ev |= POLLOUT;
+#endif
     return ev;
   }
 
