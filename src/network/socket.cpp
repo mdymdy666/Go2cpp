@@ -280,6 +280,14 @@ const GUID kWsaIdRecvMsg{0xf689d7c8, 0x6f1f, 0x436b,
 std::atomic<WsaSendMsgFn> g_wsa_send_msg{nullptr};
 /// @brief 进程级缓存的 `WSARecvMsg` 指针；nullptr 表示不可用（走降级路径）。
 std::atomic<WsaRecvMsgFn> g_wsa_recv_msg{nullptr};
+/// @brief `WSARecvMsg` 是否仍可用于接收（运行期降级开关，见 RecvMsgOnce）。
+/// @details 扩展指针能取到不代表能调用：MinGW 13 + Windows 上，UDP socket
+///          调用 `WSARecvMsg` 返回 `ERROR_INVALID_HANDLE(6)`，经 `WsaToErrno`
+///          变成 `EIO`，而同一 socket 的 `WSARecvFrom` 正常。因此首次遇到
+///          「非 WSAEWOULDBLOCK 的扩展调用失败」就永久关闭扩展路径，后续
+///          直接走静态导出的 `WSARecv`/`WSARecvFrom`——后者同样保证
+///          「一包一个数据报」并回写来源地址，覆盖 `recv_from` 的全部契约。
+std::atomic<bool> g_wsa_recv_msg_usable{true};
 /// @brief 是否已经完成一次解析（成功或失败都置真，失败不重试）。
 std::atomic<bool> g_wsa_msg_resolved{false};
 /// @brief 保护首次解析（进程级只做一次 WSAIoctl 探测）。
@@ -545,7 +553,8 @@ int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension
     DWORD wsa_flags = ToWsaRecvFlags(flags);
 
     // step2: 扩展函数可用时优先走它。
-    if (prefer_extension) {
+    if (prefer_extension &&
+        g_wsa_recv_msg_usable.load(std::memory_order_acquire)) {
         if (const WsaRecvMsgFn recv_msg =
                 g_wsa_recv_msg.load(std::memory_order_acquire)) {
             WSAMSG translated{};
@@ -556,8 +565,12 @@ int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension
             translated.Control.buf = static_cast<char*>(message.msg_control);
             translated.Control.len = static_cast<ULONG>(message.msg_controllen);
             translated.dwFlags = wsa_flags;
-            if (recv_msg(socket, &translated, received_bytes, &wsa_flags, nullptr,
-                         nullptr) == 0) {
+            // 扩展调用的 in/out flags 必须与降级路径隔离：失败时 provider
+            // 可能已回写非零值，复用同一个变量会让 WSARecvFrom 因非法
+            // flags 返回 WSAEOPNOTSUPP，把「可降级」变成整次接收失败。
+            DWORD extension_flags = wsa_flags;
+            if (recv_msg(socket, &translated, received_bytes, &extension_flags,
+                         nullptr, nullptr) == 0) {
                 // 回写双向字段：POSIX msghdr 与 WSAMSG 都是 in/out 结构。
                 message.msg_namelen = static_cast<socklen_t>(translated.namelen);
                 message.msg_controllen =
@@ -574,8 +587,13 @@ int RecvMsgOnce(SOCKET socket, msghdr& message, int flags, bool prefer_extension
                     static_cast<int>(translated.dwFlags | MSG_TRUNC);
                 return 0;
             }
-            // provider 不认扩展函数：退回 WSARecv/WSARecvFrom 路径。
-            if (error != WSAEOPNOTSUPP) return error;
+            // 非「暂无数据」的失败说明扩展函数不可调用（provider 声明支持
+            // 但实际返回 WSAEOPNOTSUPP/ERROR_INVALID_HANDLE 等）。此时不能
+            // 把错误直接抛给上层：WSARecv/WSARecvFrom 是静态导出的等价
+            // 路径，同样保证数据报边界并回写来源地址，能把本次接收完成。
+            // 关闭扩展路径可避免每个数据报重复一次失败调用。
+            if (error == WSAEWOULDBLOCK) return error;
+            g_wsa_recv_msg_usable.store(false, std::memory_order_release);
         }
     }
 

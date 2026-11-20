@@ -155,7 +155,11 @@ void TestUdpEcho() {
 
     auto accepted = listen.listener->Accept();
     GO_REQUIRE(accepted.first != nullptr);
+    // 成功时不得同时带错误；UDP Accept 必须回写数据报来源地址。
+    GO_CHECK(accepted.second == nullptr);
     auto server = accepted.first;
+    GO_CHECK(server->RemoteAddr().String().find("127.0.0.1") !=
+             std::string::npos);
 
     char buffer[64] = {};
     const auto read = server->Read(buffer, sizeof(buffer));

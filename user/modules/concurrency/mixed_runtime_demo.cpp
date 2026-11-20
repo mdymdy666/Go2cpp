@@ -96,7 +96,6 @@ int main() {
     std::atomic<bool> condition_waiting{false};
     std::atomic<bool> condition_ready{false};
     std::atomic<bool> blocking_entered{false};
-    std::atomic<bool> release_blocking{false};
     std::atomic<bool> external_policy_seen{false};
     std::atomic<std::size_t> peak_workers{0};
 
@@ -231,17 +230,18 @@ int main() {
         }
         blocking_entered.store(true, std::memory_order_release);
         int& value = fiber_value.GetOrCreate(20);
-        while (!release_blocking.load(std::memory_order_acquire) &&
-               !stop.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(1ms);
-        }
+        // 有限阻塞：本示例三个场景共享同一个 P（processor_count=1）。
+        // 若这里一直轮询到主线程释放（约 2s），唯一 P 会被场景 3 长期
+        // 占住，场景 1 的 Fiber 无法从 yield 恢复，native 的 2s LockFor
+        // 必然超时——这是场景耦合，不是 Mutex 交接实现缺陷。120ms 足以
+        // 越过 sysmon 的长期阻塞阈值并演示替代 M，又不会饿死其他场景。
+        std::this_thread::sleep_for(120ms);
         value += 1;
         group.Done();
     });
 
     if (!wait_flag(blocking_entered, 2s)) {
         stop.store(true, std::memory_order_release);
-        release_blocking.store(true, std::memory_order_release);
         join_with_watchdog(native_owner, 3s, "native owner");
         join_with_watchdog(native_notifier, 3s, "native notifier");
         go2cpp::shutdown_default_scheduler();
@@ -256,7 +256,6 @@ int main() {
                      scheduler.WorkerCount()),
             std::memory_order_relaxed);
     }
-    release_blocking.store(true, std::memory_order_release);
 
     const bool all_done = group.WaitFor(3s);
     stop.store(true, std::memory_order_release);
@@ -278,6 +277,10 @@ int main() {
               << " native_reacquired=" << native_reacquired.load()
               << " external_policy=" << external_policy_seen.load() << '\n';
 
+    if (!native_reacquired.load(std::memory_order_acquire)) {
+        std::cerr << "[mixed][FAIL] native 线程未在 2s 内重新获得 Fiber "
+                     "释放的 Mutex（交接失败）\n";
+    }
     std::cout << "mixed sync: native_reacquired="
               << native_reacquired.load() << " external_policy="
               << external_policy_seen.load() << " peak_workers="
