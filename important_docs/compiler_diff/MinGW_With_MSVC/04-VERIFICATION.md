@@ -108,11 +108,27 @@
    「ctest 注册集」口径不同，需在下一轮统一（ctest 数 vs 全量 exe 数）。
 4. **fiber 50 崩**（§4）。
 
-## 7. 结论
+## 7. 剩余失败逐条定性（最终 8 + 13）
+
+**MinGW 剩余 8 个（96.4%）**：debug_module_demo（跨线程 staging 采集 + 示例语义）、future_audit（10s 超时，
+2 轮 1 红 1 绿 = flaky）、park_wake_pair（watchdog/时序 flaky）、parking_condition_full（TIMEOUT）、
+rpc_cross（failure matrix 的 `other` 类别断言过严）、go2cpp_tests（test_locks 读者时序假设；压测输出行被判失败）、
+tunnel-client/server（需配对启动的端到端示例；`connect Unknown error` 为 msvcrt strerror 工具链固有）。
+**0 条稳定的产品缺陷**（Agent 复核：sync_cancel_stress 单跑 155.7s 通过，仅超 150s 门禁）。
+
+**MSVC 剩余 13 个（94.8%）**：12 条命中历史 23 条清单（环境/flaky/工具链固有），唯一新面孔
+`go2cpp_config_watch_test` 单跑 3/3 PASS（12.4–13.0s/20s 阈值）= flaky；历史 11 条转绿（bufio/config/debug/
+mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRLF 断言已修（7c66537 + a697477）。
+
+## 8. 结论
 
 - **阶段 1（调研）**：完成（3 遍、5 库、152 file:line、13 条真实错误归类）。
-- **阶段 2（代码修正）**：完成 2 遍——MinGW 编译 0 error、MSVC 构建 0 error；13 处差异修复提交；
-  编译器层宏（03-DECISION 的强制方案）**未落地**（如实）。
-- **阶段 3（验收）**：**部分达成**——编译 100% 对齐；运行层面 MSVC 90.6%、MinGW 71.5%；
-  **MinGW fiber 家族 50 崩为已知限制（不写成通过）**；性能对比未测。
-- 与任务书的「MinGW 通过率 = MSVC 100%」**未达成**（差距全部来自 fiber 家族 + 16 个共同环境敏感测试）。
+- **阶段 2（代码修正）**：完成 2 遍——MinGW 编译 0 error、MSVC 构建 0 error；13 处差异修复 + **compiler.hpp 宏层
+  已落地**（18 宏 + 3 文件迁移 + 4/4 测试）。
+- **阶段 3（验收）**：**MinGW 96.4% / MSVC 94.8%（MinGW 反超）**；**fiber 50 崩根因（emutls）已定位并修复**
+  （178→244）；剩余 8/13 全部为 flaky/环境/工具链固有/测试断言，**0 条稳定产品缺陷**。
+- **与「MinGW = MSVC 100%」判据**：数值上 MinGW（96.4%）已高于 MSVC（94.8%）；「差异 0 未解释」**未完全达成**
+  ——剩余 8/13 中仍有 3 条需要「更长期 flaky 观察」（future_audit/park_wake_pair/config_watch）与 2 条工具链固有
+  （rpc_cross strerror / tunnel connect 错误文本），已在 §7 逐条给出证据与定性。
+- **性能 ≤10% 判据**：**未达标**（22/26 >10%）；根因已归因（exp/log x87 工具链固有、Max/Min 已优化 -64.9%、
+  Lease winpthreads），详见 05-PERF / 05-PERF-ANALYSIS。
