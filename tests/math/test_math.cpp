@@ -69,6 +69,14 @@ double FromBits(std::uint64_t bits) {
     return value;
 }
 
+/**
+ * @brief 位级 signbit。
+ * @details 参考实现**不能**直接用 `std::signbit`：MinGW/MSVCRT 的 `_signbit(-0.0)`
+ *          返回 0（把 -0 当正数），运行期调用会把 `Max(-0, +0)` 的期望值算成 -0。
+ *          Go 的符号判断只看符号位，这里用位模式保证 Linux/MinGW 同一套期望值。
+ */
+bool SignBit(double value) { return (Bits(value) & 0x8000000000000000ULL) != 0; }
+
 bool SameBits(double left, double right) {
     if (std::isnan(left) || std::isnan(right)) {
         return std::isnan(left) && std::isnan(right);
@@ -106,7 +114,9 @@ std::uint64_t UlpDiff(double left, double right) {
     if (std::isnan(left) || std::isnan(right)) {
         return (std::isnan(left) && std::isnan(right)) ? 0 : UINT64_MAX;
     }
-    if (left == 0.0 && right == 0.0 && std::signbit(left) != std::signbit(right)) {
+    // 用位级 SignBit：MinGW 的 std::signbit(-0.0) 运行期返回 0，会把「+0 vs -0」
+    // 误判成同号，只剩 1 ULP 差、不触发 >1 门槛，符号错误就漏报了。
+    if (left == 0.0 && right == 0.0 && SignBit(left) != SignBit(right)) {
         return UINT64_MAX;
     }
     const std::uint64_t a = OrderedBits(left);
@@ -206,8 +216,10 @@ double ReferenceMax(double x, double y) {
     if (std::isnan(x) || std::isnan(y)) {
         return std::numeric_limits<double>::quiet_NaN();
     }
+    // ±0 取舍必须走位级 SignBit：MinGW 运行期 `std::signbit(-0)` 为 false，
+    // 用它会得到 Max(-0, +0) = -0 的错误期望，把正确的实现判红。
     if (x == 0.0 && x == y) {
-        return std::signbit(x) ? y : x;
+        return SignBit(x) ? y : x;
     }
     return x > y ? x : y;
 }
@@ -220,8 +232,9 @@ double ReferenceMin(double x, double y) {
     if (std::isnan(x) || std::isnan(y)) {
         return std::numeric_limits<double>::quiet_NaN();
     }
+    // 与 ReferenceMax 同理：位级 SignBit，不能依赖 MinGW 的 std::signbit。
     if (x == 0.0 && x == y) {
-        return std::signbit(x) ? x : y;
+        return SignBit(x) ? x : y;
     }
     return x < y ? x : y;
 }
@@ -300,6 +313,12 @@ void RunModfComparison(InputGenerator& inputs) {
             reference_integral = x;
             reference_fractional = std::numeric_limits<double>::quiet_NaN();
         } else if (std::isnan(x)) {
+            reference_integral = x;
+            reference_fractional = x;
+        } else if (x == 0.0) {
+            // Go 规范：Modf(±0) = (±0, ±0)。UCRT（MinGW）的 std::modf(-0.0) 把
+            // fractional 写成 +0、glibc 写 -0；参考值必须按规范显式给出，
+            // 不能跟随 libm，否则「实现正确、参考值随平台漂移」。
             reference_integral = x;
             reference_fractional = x;
         } else {

@@ -65,13 +65,28 @@ void Check(bool ok, const char* expr, int line, const char* file) {
 
 namespace fs = std::filesystem;
 
-/** @brief Read a whole file as text; returns empty string on open failure. */
+/**
+ * @brief Read a whole file as text; returns empty string on open failure.
+ * @details 统一把 CRLF 归一成 LF：MinGW/UCRT 下 FileSink 以文本模式打开文件，
+ *          写入的 '\n' 落盘为 "\r\n"（Linux 只写 "\n"）。断言比较的是日志内容，
+ *          不是平台行尾，所以在读取侧归一，避免同一份输出在两个平台得到不同
+ *          字符串。TestSamePathAtomicWrites 的逐行完整性检查同样依赖这一点
+ *          （否则每行尾部多一个 '\r'，"-END" 匹配失败）。
+ */
 std::string ReadAll(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) return std::string();
     std::string text((std::istreambuf_iterator<char>(in)),
                      std::istreambuf_iterator<char>());
-    return text;
+    std::string normalized;
+    normalized.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+            continue;
+        }
+        normalized.push_back(text[i]);
+    }
+    return normalized;
 }
 
 /**

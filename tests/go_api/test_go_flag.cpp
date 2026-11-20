@@ -24,7 +24,22 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace {
+
+/// 当前进程号：给临时文件命名，避免并发/重跑时同名文件互删。
+long ProcessId() {
+#if defined(_WIN32)
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 namespace goflag = go2cpp::go::flag;
 using goflag::ParseResult;
@@ -241,15 +256,24 @@ void TestPrintDefaults() {
     goflag::FlagSet set("printer");
     set.String("addr", "127.0.0.1:8080", "listen address");
     set.Bool("debug", false, "enable debug");
-    std::FILE* temporary = std::tmpfile();
+    // 不用 std::tmpfile()：MinGW/UCRT 在无可用 TMP 目录的环境返回 nullptr，
+    // 测试会死在 GO_REQUIRE。改为在 cwd 建「进程号命名」的显式临时文件，读完即删；
+    // "wb+" 也避免文本模式把 '\n' 改写成 "\r\n"（断言只 find 子串，但保持可控）。
+    char temporary_name[64] = {0};
+    std::snprintf(temporary_name, sizeof(temporary_name),
+                  "go2cpp_flag_print_defaults_%ld.tmp",
+                  static_cast<long>(ProcessId()));
+    std::FILE* temporary = std::fopen(temporary_name, "wb+");
     GO_REQUIRE(temporary != nullptr);
     set.SetOutput(temporary);
     set.PrintDefaults();
+    std::fflush(temporary);
     std::rewind(temporary);
     std::string output(4096, '\0');
     const std::size_t read = std::fread(output.data(), 1, output.size() - 1, temporary);
     output.resize(read);
     std::fclose(temporary);
+    std::remove(temporary_name);
     GO_CHECK(output.find("-addr") != std::string::npos);
     GO_CHECK(output.find("listen address") != std::string::npos);
     GO_CHECK(output.find("127.0.0.1:8080") != std::string::npos);
