@@ -570,7 +570,19 @@ void TestSamePathAtomicWrites(const fs::path& dir) {
     first.Flush();
     second.Flush();
 
-    const std::string content = ReadAll(path);
+    std::string content = ReadAll(path);
+    // Windows 文本模式把写入的 "\n" 落盘为 "\r\n"（与 7c66537 的 ReadAll 归一
+    // 同源）：按行解析前统一去掉 '\r'，否则 "-END" 比较拿到 "\r-EN" 恒失败。
+    {
+        std::string normalized;
+        normalized.reserve(content.size());
+        for (const char ch : content) {
+            if (ch != '\r') {
+                normalized.push_back(ch);
+            }
+        }
+        content.swap(normalized);
+    }
     std::size_t lines = 0;
     std::size_t offset = 0;
     bool complete = true;
