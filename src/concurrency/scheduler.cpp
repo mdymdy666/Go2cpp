@@ -227,7 +227,26 @@ std::atomic<MId> s_next_m_id{1};
 #endif
 
 thread_local Scheduler* t_scheduler GO2CPP_SCHED_HOT_TLS = nullptr;
-thread_local std::shared_ptr<Task> t_task GO2CPP_SCHED_HOT_TLS;
+// 线程当前任务槽：必须用「平凡 TLS 指针 + 惰性创建」，不能直接声明为
+// `thread_local std::shared_ptr<Task>`。MinGW-w64 的 emutls 块由 libgcc_s
+// 的 TLS 回调**先于** C++ `thread_local` 析构释放（gdb 实证：
+// __mingwthr_run_key_dtors → tls_callback/run_dtor_list）；shared_ptr 的
+// 析构函数访问自身 emutls 块时内容已是 0xFEEEFEEE（free 填充），把垃圾
+// 指针当控制块解引用，最终 0xC0000374 堆损坏。
+// 指针类型没有析构 → 线程退出不注册任何回调；槽对象故意不释放
+// （每线程一个空 shared_ptr，线程生命周期内本来也一直存在）。
+std::shared_ptr<Task>& t_task() noexcept {
+    static thread_local std::shared_ptr<Task>* slot = nullptr;
+    if (slot == nullptr) {
+        try {
+            slot = new std::shared_ptr<Task>();
+        } catch (...) {
+            slot = nullptr;
+        }
+    }
+    static std::shared_ptr<Task> fallback;
+    return slot != nullptr ? *slot : fallback;
+}
 // 热路径只读的裸指针镜像：`current_task_ptr()` 的唯一数据源。
 //
 // 为什么需要镜像：`t_task` 是 std::shared_ptr（非平凡类型），每次访问都要过
@@ -5631,7 +5650,7 @@ SchedulerMetrics Scheduler::metrics() const noexcept {
 }
 
 std::shared_ptr<Task> Scheduler::current_task() noexcept {
-    return t_task;
+    return t_task();
 }
 
 Task* Scheduler::current_task_ptr() noexcept {
@@ -6259,37 +6278,37 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
             // lock inc/dec 在热路径上约 10ns/往返），而移动是纯指针搬运。
             // 本轮结束时再移动回 task，TLS 槽恢复为空，语义与原先的
             // t_task = task / t_task.reset() 完全一致。
-            t_task = std::move(task);
+            t_task() = std::move(task);
             // 与 t_task 同点更新裸指针镜像（见 t_task_raw 的注释）。
-            t_task_raw = t_task.get();
-            GO2CPP_DEBUG_BIND_TASK(t_task->id());
+            t_task_raw = t_task().get();
+            GO2CPP_DEBUG_BIND_TASK(t_task()->id());
             Fiber::BindCurrentExecution(FiberExecutionBinding{
                 reinterpret_cast<std::uintptr_t>(this), 0, t_machine_id,
                 t_processor_id, true});
             m_impl->emit_event(SchedulerEvent{
-                SchedulerEventType::kTaskStarted, t_task->id(), t_machine_id,
+                SchedulerEventType::kTaskStarted, t_task()->id(), t_machine_id,
                 t_processor_id, GState::kRunning});
             const bool collect_metrics = hot_stats;
             const auto run_started = collect_metrics ? steady_now_ns() : 0;
             // step5: 执行 G。返回值通过 task 的终态体现（Dead/Failed/
             // Cancelled/Yielded/Parked），这里只负责记账与后续回收。
-            t_task->run();
-            const auto task_state_after_run = t_task->state();
+            t_task()->run();
+            const auto task_state_after_run = t_task()->state();
             if (task_state_after_run == GState::kDead ||
                 task_state_after_run == GState::kCancelled ||
                 task_state_after_run == GState::kFailed) {
                 ++terminal_since_collect;
-                if (t_task->held_mutex_count() != 0U) {
+                if (t_task()->held_mutex_count() != 0U) {
                     // Doctor 的 owner-gone 判定依赖「按 gid 查得到终态」。
                     // 持锁退出的 G 是唯一需要这条证据的类别（数量等于
                     // 泄漏的同步原语数，不随历史任务数增长），因此只对它们
                     // 补注册；普通 run-to-completion 的 G 永远不进表。
-                    ensure_registered(t_task);
+                    ensure_registered(t_task());
                 }
                 // main G 返回：通知所有 M 退出循环（Go 的 main 返回即进程
                 // 退出；这里保留 shutdown 的 draining 收尾，而不是直接杀
                 // 线程），由 run_main 在主线程上完成 join。
-                if (m_impl->main_task && t_task == m_impl->main_task) {
+                if (m_impl->main_task && t_task() == m_impl->main_task) {
                     m_impl->main_done.store(true, std::memory_order_release);
                     m_impl->notify_all_workers();
                 }
@@ -6303,7 +6322,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                     ? SchedulerEventType::kTaskCancelled
                     : SchedulerEventType::kTaskSuspended;
             m_impl->emit_event(SchedulerEvent{
-                task_event_type, t_task->id(), t_machine_id, t_processor_id,
+                task_event_type, t_task()->id(), t_machine_id, t_processor_id,
                 task_state_after_run});
             if (collect_metrics) {
                 const auto resume_elapsed =
@@ -6313,7 +6332,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                     1, std::memory_order_relaxed);
                 m_impl->metric_fiber_resume_ns.fetch_add(
                     resume_elapsed, std::memory_order_relaxed);
-                if (t_task->terminal()) {
+                if (t_task()->terminal()) {
                     m_impl->metric_task_completions.fetch_add(
                         1, std::memory_order_relaxed);
                 }
@@ -6322,7 +6341,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                         1, std::memory_order_relaxed);
                 }
             }
-            task = std::move(t_task);
+            task = std::move(t_task());
             // 与 t_task 同点清空裸指针镜像。
             t_task_raw = nullptr;
             GO2CPP_DEBUG_UNBIND_TASK();
@@ -6732,7 +6751,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                                       0, machine->id, machine->processor});
     GO2CPP_DEBUG_EVENT(kThreadStop, machine->id, machine->processor);
     m_impl->notify_all_workers();
-    t_task.reset();
+    t_task().reset();
     t_task_raw = nullptr;
     GO2CPP_DEBUG_UNBIND_TASK();
     Fiber::BindCurrentExecution(FiberExecutionBinding{});

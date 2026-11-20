@@ -1328,14 +1328,37 @@ namespace go2cpp
         // shared_ptr 析构会递归释放很长的父链。把每个父对象移入线程本地释放队列，
         // 再由排空循环迭代释放，避免深层 Context 树耗尽原生栈。
         thread_local bool t_draining_state_releases = false;
-        thread_local std::vector<std::shared_ptr<Context::State>>
-            t_state_release_queue;
+        // 释放队列同样必须用「平凡 TLS 指针 + 惰性创建」：MinGW-w64 的 emutls
+        // 块由 libgcc_s 的 TLS 回调先于 C++ `thread_local` 析构释放（gdb：
+        // __mingwthr_run_key_dtors → tls_callback/run_dtor_list），vector 析构
+        // 读到的已是 0xFEEEFEEE 填充，free 垃圾指针 → 0xC0000374。
+        // 指针无析构，线程退出不注册回调；队列对象故意不释放。
+        inline std::vector<std::shared_ptr<Context::State>>
+            &StateReleaseQueue() noexcept
+        {
+            static thread_local std::vector<std::shared_ptr<Context::State>>
+                *queue = nullptr;
+            if (queue == nullptr)
+            {
+                try
+                {
+                    queue =
+                        new std::vector<std::shared_ptr<Context::State>>();
+                }
+                catch (...)
+                {
+                    queue = nullptr;
+                }
+            }
+            static std::vector<std::shared_ptr<Context::State>> fallback;
+            return queue != nullptr ? *queue : fallback;
+        }
 
         void QueueStateParent(std::shared_ptr<Context::State> parent) noexcept
         {
             if (parent)
             {
-                t_state_release_queue.emplace_back(std::move(parent));
+                StateReleaseQueue().emplace_back(std::move(parent));
             }
         }
 
@@ -1362,10 +1385,11 @@ namespace go2cpp
                 return;
             }
             t_draining_state_releases = true;
-            while (!t_state_release_queue.empty())
+            auto &queue = StateReleaseQueue();
+            while (!queue.empty())
             {
-                auto next = std::move(t_state_release_queue.back());
-                t_state_release_queue.pop_back();
+                auto next = std::move(queue.back());
+                queue.pop_back();
                 next.reset();
             }
             t_draining_state_releases = false;

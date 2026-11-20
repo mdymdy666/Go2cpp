@@ -1045,9 +1045,18 @@ bool LogItemWorker::Submit(const LogRecord& record) {
     // step3: 锁外调用用户代码；重入的日志由 step0 的守卫丢弃。
     // 复用线程局部缓冲：首次格式化后容量常驻，后续每条日志零分配。
     // 重入已被 step0 丢弃，所以同一线程不会有第二条日志覆盖同一块缓冲。
-    static thread_local std::string t_formatted;
-    snapshot->formatter->FormatTo(t_formatted, record);
-    snapshot->sink->Write(record, t_formatted);
+    //
+    // 注意：**不能**用 `static thread_local std::string`——MinGW-w64 的
+    // emutls 析构顺序是 libgcc_s 的 __mingwthr_run_key_dtors 先释放 emutls
+    // 块、exe CRT 的 run_dtor_list 后跑 C++ 析构，析构访问已释放块 →
+    // 0xC0000374（大任务 4 根因，见 fiber 同模式修复）。平凡指针 + 惰性
+    // new（故意泄漏，进程生命周期）无析构，也就没有顺序问题。
+    static thread_local std::string* t_formatted = nullptr;
+    if (t_formatted == nullptr) {
+        t_formatted = new std::string();
+    }
+    snapshot->formatter->FormatTo(*t_formatted, record);
+    snapshot->sink->Write(record, *t_formatted);
     return true;
 }
 

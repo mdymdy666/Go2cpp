@@ -199,6 +199,18 @@ inline int munmap(void* addr, std::size_t /*length*/) noexcept {
 // 开销之一。本库由 DT_NEEDED 在进程启动时加载，initial-exec 是安全的；
 // 若未来需要 dlopen 本库，必须回退 general-dynamic（与 channel.cpp 中
 // Select 游标的取舍一致）。
+// MinGW-w64 的 emutls 线程数据由 **libgcc_s 的 TLS 回调**在线程退出时释放，
+// 而 C++ `thread_local` 的析构由 **exe CRT 的 tls_callback** 稍后执行
+// （gdb 实证：__mingwthr_run_key_dtors 先于 run_dtor_list）。析构函数访问
+// 自身 emutls 块时该块已被 free（内容为 0xFEEEFEEE），于是把垃圾指针当
+// unique_ptr/Fiber 解引用，最终 0xC0000374（堆损坏）。
+//
+// 因此本文件不把**非平凡**对象直接放进 `thread_local`：栈缓存与 FiberBin
+// 都改为「平凡 TLS 指针 + 惰性分配」（见下方 ThreadStackPool/ThreadFiberBin）。
+// 指针类型没有析构，线程退出时不注册任何回调，也就不会触碰已释放的
+// emutls 块。池对象本身故意留在进程生命周期内（与 context_backend_win32
+// 的 TlsState 同一策略），代价是线程结束时不归还缓存的栈/Fiber。
+// Linux/glibc 与 MSVC 的 TLS 析构顺序正确，本取舍只是 MinGW 兜底。
 #if defined(__GNUC__)
 #define GO2CPP_FIBER_TLS __attribute__((tls_model("initial-exec")))
 #else
@@ -357,7 +369,26 @@ struct StackCache {
 
 std::mutex s_stack_pool_mutex;
 StackCache s_stack_pool;
-GO2CPP_FIBER_TLS thread_local StackCache s_thread_stack_pool;
+
+// 每线程栈缓存：只暴露平凡指针（无析构），对象惰性创建并故意不释放。
+// 原因见文件顶部「MinGW emutls 析构顺序」注释：非平凡 thread_local 的
+// 析构函数在线程退出时运行于已释放的 emutls 块上。
+GO2CPP_FIBER_TLS thread_local StackCache* t_thread_stack_pool = nullptr;
+
+/// @brief 返回当前线程的栈缓存（首次调用惰性创建）。
+/// @return 线程级缓存引用；OOM 时退回进程级静态兜底，绝不返回悬空引用。
+/// @note 线程退出时不析构（泄漏），避免 MinGW emutls 释放顺序导致的 UAF。
+StackCache& ThreadStackPool() noexcept {
+    if (t_thread_stack_pool == nullptr) {
+        try {
+            t_thread_stack_pool = new StackCache();
+        } catch (...) {
+            t_thread_stack_pool = nullptr;
+        }
+    }
+    static StackCache fallback;
+    return t_thread_stack_pool != nullptr ? *t_thread_stack_pool : fallback;
+}
 
 // 仅由 Scheduler 内部使用的 FiberBin。一个 M 只访问自己的 TLS 池，
 // 因而不会把仍可能被其他 M resume 的 Fiber 放进共享容器。完成 Fiber
@@ -376,7 +407,22 @@ struct FiberBin {
 // 每个 M 一个槽（M 与 P 一对一绑定，等价 per-P 槽）。Fiber 的公开接口
 // （fiber.hpp）不在本次改动范围内，而 TLS 槽与「把槽挂在 Processor 上」
 // 是同一份数据、同一条访问路径，且天然没有跨 M 竞争。
-GO2CPP_FIBER_TLS thread_local FiberBin s_thread_fiber_bin;
+// 每线程 FiberBin：与栈缓存同样的理由改用「平凡指针 + 惰性创建」。
+GO2CPP_FIBER_TLS thread_local FiberBin* t_thread_fiber_bin = nullptr;
+
+/// @brief 返回当前 M 的 FiberBin（首次调用惰性创建，线程退出不析构）。
+/// @return 线程级 FiberBin 引用；OOM 时退回进程级静态兜底。
+FiberBin& ThreadFiberBin() noexcept {
+    if (t_thread_fiber_bin == nullptr) {
+        try {
+            t_thread_fiber_bin = new FiberBin();
+        } catch (...) {
+            t_thread_fiber_bin = nullptr;
+        }
+    }
+    static FiberBin fallback;
+    return t_thread_fiber_bin != nullptr ? *t_thread_fiber_bin : fallback;
+}
 constexpr std::size_t kDefaultFiberBinCapacity = 32U;
 // 防止误配把每个 M 变成无界对象保留池。FiberBin 只应缓存短期突发，
 // 更大的容量不会带来线性收益，且会长期占用 Fiber/闭包对象内存。
@@ -1248,12 +1294,13 @@ private:
                                                   std::size_t reserve,
                                                   std::size_t page,
                                                   std::size_t mapping_size) {
-        for (auto it = s_thread_stack_pool.entries.rbegin();
-             it != s_thread_stack_pool.entries.rend(); ++it) {
+        StackCache& cache = ThreadStackPool();
+        for (auto it = cache.entries.rbegin();
+             it != cache.entries.rend(); ++it) {
             if (it->usable == usable && it->reserve == reserve &&
                 it->mapping != nullptr) {
                 void* mapping = it->mapping;
-                s_thread_stack_pool.entries.erase(std::next(it).base());
+                cache.entries.erase(std::next(it).base());
                 // 池里的 growable 栈在 release_to_cache() 时已经把增长过的
                 // 区间重新 mprotect(PROT_NONE)，committed 也重置回
                 // top - initial_usable；这里不需要再次改动页保护。
@@ -1350,8 +1397,9 @@ private:
         }
         if (reset_ok) {
             try {
-                if (s_thread_stack_pool.entries.size() < 32U) {
-                    s_thread_stack_pool.entries.push_back(
+                StackCache& cache = ThreadStackPool();
+                if (cache.entries.size() < 32U) {
+                    cache.entries.push_back(
                         CachedStack{m_initial_usable, m_reserve, m_mapping,
                                     m_mapping_size});
                     m_mapping = nullptr;
@@ -2852,9 +2900,10 @@ std::unique_ptr<Fiber> Fiber::AcquireForScheduler(
         kMaxFiberBinCapacity,
         bin_capacity == 0 ? kDefaultFiberBinCapacity : bin_capacity);
     const std::size_t slots = std::min(capacity, FiberBin::kSlots);
-    if (slots != 0 && s_thread_fiber_bin.count != 0) {
+    FiberBin& bin = ThreadFiberBin();
+    if (slots != 0 && bin.count != 0) {
         auto fiber =
-            std::move(s_thread_fiber_bin.entries[--s_thread_fiber_bin.count]);
+            std::move(bin.entries[--bin.count]);
         try {
             fiber->m_impl->reset_for_scheduler(
                 std::move(function), stack_size, stack_reserve_size,
@@ -2919,9 +2968,10 @@ void Fiber::RecycleForScheduler(std::unique_ptr<Fiber> fiber,
     }
     {
         // P9：定长槽内联存放，不做堆分配，也不再有 vector 扩容路径。
+        FiberBin& bin = ThreadFiberBin();
         const std::size_t slots = std::min(capacity, FiberBin::kSlots);
-        if (s_thread_fiber_bin.count < slots) {
-            s_thread_fiber_bin.entries[s_thread_fiber_bin.count++] =
+        if (bin.count < slots) {
+            bin.entries[bin.count++] =
                 std::move(fiber);
         }
         // 槽位已满：unique_ptr 析构该 Fiber（FiberStack 仍回收到栈缓存）。

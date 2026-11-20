@@ -1154,8 +1154,15 @@ class WaitNodePool {
   };
 
   static LocalPool& Local() {
-    static thread_local LocalPool pool;
-    return pool;
+    // 「平凡 TLS 指针 + 惰性创建」，不能直接声明 `thread_local LocalPool`。
+    // MinGW-w64 的 emutls 块由 libgcc_s 的 TLS 回调**先于** C++ `thread_local`
+    // 析构释放（gdb 实证：__mingwthr_run_key_dtors → tls_callback/
+    // run_dtor_list）；LocalPool 析构在已释放的块上遍历 slots，会把
+    // 0xFEEEFEEE 填充当 Node* 去 delete → 0xC0000374 堆损坏。
+    // 指针类型没有析构，线程退出不注册回调；池故意不释放（每线程最多
+    // 128 个已 Reset 的空节点，进程生命周期内本来也常驻）。
+    static thread_local LocalPool* pool = new LocalPool();
+    return *pool;
   }
 };
 

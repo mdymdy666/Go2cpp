@@ -29,7 +29,24 @@ namespace {
 
 using ValueMap = std::unordered_map<KeyId, std::shared_ptr<void>>;
 
-thread_local ValueMap s_thread_values;
+// 线程局部值表：用「平凡 TLS 指针 + 惰性创建」。MinGW-w64 的 emutls 块由
+// libgcc_s 的 TLS 回调先于 C++ `thread_local` 析构释放（gdb：
+// __mingwthr_run_key_dtors → tls_callback/run_dtor_list），unordered_map 的
+// 析构会读到 0xFEEEFEEE 填充并 free 垃圾指针 → 0xC0000374。
+// 指针无析构，线程退出不注册回调；值表故意不释放（每线程一个，进程
+// 生命周期内本来也会保留）。
+ValueMap& ThreadValuesStorage() noexcept {
+    static thread_local ValueMap* values = nullptr;
+    if (values == nullptr) {
+        try {
+            values = new ValueMap();
+        } catch (...) {
+            values = nullptr;
+        }
+    }
+    static ValueMap fallback;
+    return values != nullptr ? *values : fallback;
+}
 
 /**
  * @brief 进程级「Fiber 局部存储」注册表：`Fiber* → {KeyId → 值}`。
@@ -68,7 +85,7 @@ std::atomic<KeyId> s_next_key{1};
 
 }  // namespace
 
-ThreadValueMap& ThreadValues() noexcept { return s_thread_values; }
+ThreadValueMap& ThreadValues() noexcept { return ThreadValuesStorage(); }
 
 KeyId AllocateKey() noexcept {
     // Zero is reserved as the invalid/sentinel key.  A fetch_add based

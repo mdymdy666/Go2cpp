@@ -784,10 +784,32 @@ namespace go2cpp::core
         };
 
         /// @brief 线程本地节点池（只被本线程的 Acquire/Release 访问）。
+        ///
+        /// ## 为什么用「平凡指针 + 惰性创建」而不是 `thread_local LocalPool`
+        ///
+        /// MinGW-w64 的 emutls 线程数据由 libgcc_s 的 TLS 回调在线程退出时
+        /// **先**释放，C++ `thread_local` 析构由 exe CRT 的 tls_callback
+        /// **后**执行（gdb 实证：__mingwthr_run_key_dtors → run_dtor_list）。
+        /// 析构函数访问自身 emutls 块时内容已是 0xFEEEFEEE（free 填充），
+        /// 把垃圾指针当容器解引用 → 0xC0000374 堆损坏。
+        /// 指针类型没有析构，线程退出时不注册任何回调；池对象故意不释放
+        /// （每线程一个，量级为 1~2 个 shared_ptr），从而绕开该顺序问题。
         static LocalPool &t_pool()
         {
-            static thread_local LocalPool pool;
-            return pool;
+            static thread_local LocalPool *pool = nullptr;
+            if (pool == nullptr)
+            {
+                try
+                {
+                    pool = new LocalPool();
+                }
+                catch (...)
+                {
+                    pool = nullptr;
+                }
+            }
+            static LocalPool fallback;
+            return pool != nullptr ? *pool : fallback;
         }
 
         /// @brief 进程级回收站：接收线程退出时移交的节点，永不释放。
@@ -1067,7 +1089,23 @@ namespace go2cpp::core
         // 沿 `next()` 遍历已摘链 —— 等待者随时可能 cleanup 并把节点放回池，
         // `Reset` 会清掉它的 next 指针，遍历会漏掉后面的节点（丢唤醒），
         // 甚至顺着被复用的地址走进无关内存。
-        static thread_local std::vector<WaitNode *> t_wake_list;
+        // 复用容量用「平凡 TLS 指针 + 惰性创建」：非平凡 thread_local 容器
+        // 的析构在 MinGW 上会运行于已释放的 emutls 块（详见 t_pool 注释）。
+        static thread_local std::vector<WaitNode *> *wake_slot = nullptr;
+        if (wake_slot == nullptr)
+        {
+            try
+            {
+                wake_slot = new std::vector<WaitNode *>();
+            }
+            catch (...)
+            {
+                wake_slot = nullptr;
+            }
+        }
+        static std::vector<WaitNode *> wake_fallback;
+        std::vector<WaitNode *> &t_wake_list =
+            wake_slot != nullptr ? *wake_slot : wake_fallback;
         t_wake_list.clear();
         [[maybe_unused]] std::size_t detached_count = 0;
         std::size_t native_notified = 0;

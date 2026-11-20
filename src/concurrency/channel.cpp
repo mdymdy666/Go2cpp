@@ -85,19 +85,20 @@ void WarnNativeBlockingOnce() noexcept {
     return;
   }
   warned = true;
-  // stderr 兜底：日志系统未初始化（单测、示例、早期 main）时 WARN 会静默
-  // 丢弃，而这条告警的全部价值就是「在卡住之前看见」。
+  // 只走 stderr，**不**再写日志系统：这条告警发生在「任意用户线程第一次
+  // 阻塞等待」的时机，而 logging 的格式化缓冲是 `thread_local std::string`
+  // （src/logging/log.cpp 的 LogItemWorker::Submit）。MinGW-w64 的 emutls
+  // 块由 libgcc_s 的 TLS 回调先于 C++ `thread_local` 析构释放（gdb 实证：
+  // __mingwthr_run_key_dtors → tls_callback/run_dtor_list），string 析构会
+  // free 0xFEEEFEEE 垃圾指针 → 0xC0000374。告警的全部价值是「在卡住之前
+  // 看见」，stderr 已经满足；避免由 concurrency 的诊断路径替用户线程
+  // 初始化一份注定在退出时被破坏的日志 TLS 缓冲。
   std::fprintf(stderr,
                "[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），"
                "会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 "
                "TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 "
                "Scheduler::BlockingRegion 声明\n");
   std::fflush(stderr);
-  auto logger = GO2CPP_LOG_NAME("Channel");
-  GO2CPP_LOG_WARN(logger)
-      << "Channel 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；"
-         "在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；"
-         "若确属有意阻塞，请用 Scheduler::BlockingRegion 声明";
 }
 
 ErrorPtr make_channel_error(const char* message) noexcept {

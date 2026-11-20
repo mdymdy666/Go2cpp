@@ -916,14 +916,31 @@ private:
 #define GO2CPP_SYNC_HOT_TLS
 #endif
 
-thread_local std::vector<std::shared_ptr<WaitNode>> t_wait_node_cache
-    GO2CPP_SYNC_HOT_TLS;
+// 等待节点缓存：必须用「平凡 TLS 指针 + 惰性创建」，不能直接声明为
+// `thread_local std::vector<...>`。MinGW-w64 的 emutls 块由 libgcc_s 的
+// TLS 回调**先于** C++ `thread_local` 析构释放（gdb：__mingwthr_run_key_dtors
+// → tls_callback/run_dtor_list），vector 析构读到的已是 0xFEEEFEEE，最终
+// 0xC0000374。指针无析构 → 线程退出不触发任何回调；缓存对象故意不释放
+// （每线程最多 32 个 shared_ptr）。
+std::vector<std::shared_ptr<WaitNode>>& WaitNodeCache() noexcept {
+    static thread_local std::vector<std::shared_ptr<WaitNode>>* cache = nullptr;
+    if (cache == nullptr) {
+        try {
+            cache = new std::vector<std::shared_ptr<WaitNode>>();
+        } catch (...) {
+            cache = nullptr;
+        }
+    }
+    static std::vector<std::shared_ptr<WaitNode>> fallback;
+    return cache != nullptr ? *cache : fallback;
+}
 
 std::shared_ptr<WaitNode> AcquireWaitNode(Scheduler* scheduler,
                                           std::shared_ptr<Task> task) {
-    if (!t_wait_node_cache.empty()) {
-        auto waiter = std::move(t_wait_node_cache.back());
-        t_wait_node_cache.pop_back();
+    auto& cache = WaitNodeCache();
+    if (!cache.empty()) {
+        auto waiter = std::move(cache.back());
+        cache.pop_back();
         waiter->Reset(scheduler, std::move(task));
         return waiter;
     }
@@ -941,8 +958,9 @@ void ReleaseWaitNode(std::shared_ptr<WaitNode> waiter) noexcept {
     if (waiter->managed()) {
         waiter->Reset(nullptr, {});
     }
-    if (t_wait_node_cache.size() < 32U) {
-        t_wait_node_cache.push_back(std::move(waiter));
+    auto& cache = WaitNodeCache();
+    if (cache.size() < 32U) {
+        cache.push_back(std::move(waiter));
     }
 }
 
