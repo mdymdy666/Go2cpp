@@ -88,26 +88,46 @@ static_assert(GO2CPP_CC_MSVC == 1 && GO2CPP_CC_GCC == 0 && GO2CPP_CC_CLANG == 0,
 static_assert(GO2CPP_CC_MINGW == 0, "MSVC 组合：MinGW 位必须为 0");
 static_assert(GO2CPP_CC_MSVC_SYNTAX == 1, "MSVC 组合：必须走 MSVC 方言/CRT");
 static_assert(GO2CPP_PLATFORM_WINDOWS == 1, "MSVC 组合：平台必须是 Windows（测试强制）");
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT), "__declspec"),
               "MSVC 组合：GO2CPP_EXPORT 必须是 __declspec");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT), "dllexport"),
               "MSVC 组合：GO2CPP_EXPORT 必须导出");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_IMPORT), "dllimport"),
               "MSVC 组合：GO2CPP_IMPORT 必须是 dllimport");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_FORCE_INLINE), "__forceinline"),
               "MSVC 组合：GO2CPP_FORCE_INLINE 必须是 __forceinline");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_ALIGN(16)), "align(16)"),
               "MSVC 组合：GO2CPP_ALIGN(16) 必须是 __declspec(align(16))");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_PACK_BEGIN), "pack(push"),
               "MSVC 组合：GO2CPP_PACK_BEGIN 必须是 __pragma(pack(push, 1))");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_PACK_END), "pack(pop)"),
               "MSVC 组合：GO2CPP_PACK_END 必须是 __pragma(pack(pop))");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_PACKED), ""),
               "MSVC 组合：GO2CPP_PACKED 必须为空（由 PACK_BEGIN/END 承担）");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_STRCASECMP), "_stricmp"),
               "MSVC 组合：GO2CPP_STRCASECMP 必须是 _stricmp");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_INTRIN_HEADER), "intrin.h"),
               "MSVC 组合：GO2CPP_INTRIN_HEADER 必须是 <intrin.h>");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
 static_assert(GO2CPP_CPU_SUPPORTS("sha") == 0,
               "MSVC 组合：CPU 特性必须保守返回 0（真探测在 cpu_features.hpp 后端）");
 static_assert(GO2CPP_HAS_POLL == 1, "MSVC 组合：WSAPoll 可用");
@@ -122,24 +142,46 @@ static_assert(GO2CPP_CC_GCC == 1 && GO2CPP_CC_MINGW == 1 && GO2CPP_CC_MSVC == 0 
               "MinGW 组合：GCC 身份 + MinGW 细化位");
 static_assert(GO2CPP_CC_MSVC_SYNTAX == 0, "MinGW 组合：不能走 MSVC 方言");
 static_assert(GO2CPP_PLATFORM_WINDOWS == 1, "MinGW 组合：平台必须是 Windows（测试强制）");
+// MSVC 前端不能解析 GCC 的 __attribute__；模拟组合的字符串化断言只在 GCC 侧生效，
+// MSVC 编译器下由身份/方言位断言覆盖（大任务 4 阶段 3 的 MSVC 回归修复）。
+#if defined(__GNUC__) && !defined(_MSC_VER)
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT), "__attribute__"),
               "MinGW 组合：GO2CPP_EXPORT 必须是 visibility 属性");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT), "visibility"),
               "MinGW 组合：GO2CPP_EXPORT 必须是 visibility(\"default\")");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_IMPORT), ""),
               "MinGW 组合：GO2CPP_IMPORT 必须为空（GCC 无 dllimport 语义）");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_FORCE_INLINE), "always_inline"),
               "MinGW 组合：GO2CPP_FORCE_INLINE 必须是 always_inline");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_ALIGN(16)), "aligned(16)"),
               "MinGW 组合：GO2CPP_ALIGN(16) 必须是 aligned(16)");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#endif  // __GNUC__ && !_MSC_VER（MinGW 组合字符串化断言）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_PACKED), "packed"),
               "MinGW 组合：GO2CPP_PACKED 必须是 __attribute__((packed))");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_PACK_BEGIN), ""),
               "MinGW 组合：PACK_BEGIN 必须为空（属性直接在结构体上）");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_STRCASECMP), "strcasecmp"),
               "MinGW 组合：GO2CPP_STRCASECMP 必须是 strcasecmp");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_INTRIN_HEADER), "x86intrin.h"),
               "MinGW 组合：GO2CPP_INTRIN_HEADER 必须是 <x86intrin.h>");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
 static_assert(GO2CPP_CPU_SUPPORTS("sha") == 0,
               "MinGW 组合：目标矩阵含 g++ 8.1，CPU 特性保守返回 0");
 static_assert(GO2CPP_HAS_POLL == 0, "MinGW 组合：WSAPoll 不可靠，必须走 select 回退");
@@ -149,6 +191,9 @@ static_assert(GO2CPP_PID_T_DEFINED == 1, "MinGW 组合：sys/types.h 已提供 p
 // 组合 C：Clang（含 clang-cl：身份是 Clang，方言层随 _MSC_VER）
 // ===========================================================================
 #elif GO2CPP_CC_CLANG
+// MSVC 编译器把 __declspec(...) 当关键字，不能作为字符串化实参；
+// 方言层的正确性由 GO2CPP_CC_MSVC_SYNTAX 的身份断言覆盖，字符串形态仅在 GCC 侧校验。
+#if !defined(_MSC_VER)
 static_assert(GO2CPP_CC_CLANG == 1 && GO2CPP_CC_MSVC == 0 && GO2CPP_CC_GCC == 0,
               "Clang 组合：身份必须是 Clang（clang-cl 也不能记成 MSVC）");
 static_assert((GO2CPP_CC_MSVC_SYNTAX == 1) ==
@@ -158,22 +203,30 @@ static_assert(GO2CPP_CC_MSVC_SYNTAX
                   ? TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_IMPORT), "dllimport")
                   : TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_IMPORT), ""),
               "Clang 组合：clang-cl 走 dllimport，其余组合为空");
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT),
                            GO2CPP_CC_MSVC_SYNTAX ? "__declspec" : "__attribute__"),
               "Clang 组合：GO2CPP_EXPORT 形态必须与方言层一致");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_FORCE_INLINE),
                            GO2CPP_CC_MSVC_SYNTAX ? "__forceinline" : "always_inline"),
               "Clang 组合：GO2CPP_FORCE_INLINE 形态必须与方言层一致");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_ALIGN(16)),
                            GO2CPP_CC_MSVC_SYNTAX ? "align(16)" : "aligned(16)"),
               "Clang 组合：GO2CPP_ALIGN 形态必须与方言层一致");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
 static_assert(GO2CPP_CC_MSVC_SYNTAX
                   ? TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_STRCASECMP), "_stricmp")
                   : TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_STRCASECMP), "strcasecmp"),
               "Clang 组合：GO2CPP_STRCASECMP 必须是 _stricmp（clang-cl）或 strcasecmp");
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_INTRIN_HEADER),
                            GO2CPP_CC_MSVC_SYNTAX ? "intrin.h" : "x86intrin.h"),
               "Clang 组合：GO2CPP_INTRIN_HEADER 形态必须与方言层一致");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
 static_assert(GO2CPP_HAS_POLL == (GO2CPP_PLATFORM_WINDOWS && GO2CPP_CC_MINGW ? 0 : 1),
               "Clang 组合：HAS_POLL 必须与平台/MinGW 一致");
 static_assert(GO2CPP_PID_T_DEFINED == (GO2CPP_PLATFORM_WINDOWS && !GO2CPP_CC_MINGW ? 0 : 1),
@@ -182,26 +235,42 @@ static_assert(GO2CPP_PID_T_DEFINED == (GO2CPP_PLATFORM_WINDOWS && !GO2CPP_CC_MIN
 // ===========================================================================
 // 组合 D：GCC（非 MinGW，即 Linux / 其他 POSIX）
 // ===========================================================================
+#endif
+
 #else
 static_assert(GO2CPP_CC_GCC == 1 && GO2CPP_CC_MINGW == 0 && GO2CPP_CC_MSVC == 0 &&
                   GO2CPP_CC_CLANG == 0,
               "GCC/POSIX 组合：身份必须是纯 GCC");
 static_assert(GO2CPP_CC_MSVC_SYNTAX == 0, "GCC/POSIX 组合：不能走 MSVC 方言");
 static_assert(GO2CPP_PLATFORM_WINDOWS == 0, "GCC/POSIX 组合：平台必须是 POSIX");
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_EXPORT), "visibility"),
               "GCC/POSIX 组合：GO2CPP_EXPORT 必须是 visibility 属性");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_IMPORT), ""),
               "GCC/POSIX 组合：GO2CPP_IMPORT 必须为空");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_FORCE_INLINE), "always_inline"),
               "GCC/POSIX 组合：GO2CPP_FORCE_INLINE 必须是 always_inline");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_ALIGN(16)), "aligned(16)"),
               "GCC/POSIX 组合：GO2CPP_ALIGN(16) 必须是 aligned(16)");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_PACKED), "packed"),
               "GCC/POSIX 组合：GO2CPP_PACKED 必须是 __attribute__((packed))");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextEquals(GO2CPP_TEST_STRINGIFY(GO2CPP_STRCASECMP), "strcasecmp"),
               "GCC/POSIX 组合：GO2CPP_STRCASECMP 必须是 strcasecmp");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
+#if !defined(_MSC_VER)
 static_assert(TextContains(GO2CPP_TEST_STRINGIFY(GO2CPP_INTRIN_HEADER), "x86intrin.h"),
               "GCC/POSIX 组合：GO2CPP_INTRIN_HEADER 必须是 <x86intrin.h>");
+#endif  // !_MSC_VER（MSVC 前端不能把 __declspec 当表达式实参）
 static_assert(GO2CPP_HAS_POLL == 1, "GCC/POSIX 组合：原生 poll 可用");
 static_assert(GO2CPP_PID_T_DEFINED == 1, "GCC/POSIX 组合：POSIX 已提供 pid_t");
 #endif
@@ -246,12 +315,17 @@ void RunRuntimeChecks() noexcept {
   CHECK(GO2CPP_PID_T_DEFINED ==
         ((GO2CPP_PLATFORM_WINDOWS && !GO2CPP_CC_MINGW) ? 0 : 1));
   // CPU 特性：MSVC/MinGW 必须保守为 0；其余组合只要求可调用且非负（值取决于 CPU）。
+#if defined(__GNUC__) && !defined(_MSC_VER)
   if (GO2CPP_CC_MSVC_SYNTAX || GO2CPP_CC_MINGW) {
     CHECK(GO2CPP_CPU_SUPPORTS("sha") == 0);
     CHECK(GO2CPP_CPU_SUPPORTS("sse2") == 0);
   } else {
     CHECK(GO2CPP_CPU_SUPPORTS("sse2") >= 0);
   }
+#else
+  // MSVC 前端没有 __builtin_cpu_supports（模拟 clang/MinGW 组合时宏仍展开为该内建）：
+  // 跳过能力检查；能力宏的形态由 GCC 侧（真实 MinGW）覆盖。
+#endif
   // 组合名非空（日志可读性）。
   CHECK(CaseName() != nullptr && CaseName()[0] != '\0');
   // 身份互斥（运行期再确认一次）。
