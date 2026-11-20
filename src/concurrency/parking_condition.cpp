@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <utility>
 #include <vector>
 
@@ -1089,23 +1090,51 @@ namespace go2cpp::core
         // 沿 `next()` 遍历已摘链 —— 等待者随时可能 cleanup 并把节点放回池，
         // `Reset` 会清掉它的 next 指针，遍历会漏掉后面的节点（丢唤醒），
         // 甚至顺着被复用的地址走进无关内存。
-        // 复用容量用「平凡 TLS 指针 + 惰性创建」：非平凡 thread_local 容器
-        // 的析构在 MinGW 上会运行于已释放的 emutls 块（详见 t_pool 注释）。
-        static thread_local std::vector<WaitNode *> *wake_slot = nullptr;
-        if (wake_slot == nullptr)
+        //
+        // 重入安全：`Wake()` 会调用 `Scheduler::wake_or_cancel`，其入队路径会在
+        // **同一线程**再次进入本对象的 `notify_all`（scheduler 内部的条件等待也
+        // 走 ParkingCondition）。旧实现用单个 thread_local vector 暂存，内层调用
+        // 的 `clear()` 会覆盖外层尚未唤醒的节点，造成「Finish 已成功、Wake 永不
+        // 发生」的丢唤醒（MinGW 实测约 1/2 的运行丢 1 个 G；Linux 因
+        // wake_or_cancel 的时序不同未复现）。这里改成按调用深度分层的暂存队列：
+        // 每层独占一个 vector，外层列表在内层调用期间保持不变。
+        //
+        // 用「平凡 TLS 指针 + 惰性创建」：非平凡 thread_local 容器的析构在 MinGW
+        // 上会运行于已释放的 emutls 块（详见 t_pool 注释）。`std::deque` 在尾部
+        // 插入不使已有元素的引用失效，因此外层持有的 `t_wake_list` 在内层
+        // emplace_back 之后仍然有效。
+        struct WakeScratch
+        {
+            std::deque<std::vector<WaitNode *>> levels;
+            std::size_t depth{0};
+        };
+        static thread_local WakeScratch *wake_scratch = nullptr;
+        if (wake_scratch == nullptr)
         {
             try
             {
-                wake_slot = new std::vector<WaitNode *>();
+                wake_scratch = new WakeScratch();
             }
             catch (...)
             {
-                wake_slot = nullptr;
+                wake_scratch = nullptr;
             }
         }
-        static std::vector<WaitNode *> wake_fallback;
-        std::vector<WaitNode *> &t_wake_list =
-            wake_slot != nullptr ? *wake_slot : wake_fallback;
+        static WakeScratch wake_fallback;
+        WakeScratch &wake_state =
+            wake_scratch != nullptr ? *wake_scratch : wake_fallback;
+        if (wake_state.levels.size() <= wake_state.depth)
+        {
+            wake_state.levels.emplace_back();
+        }
+        std::vector<WaitNode *> &t_wake_list = wake_state.levels[wake_state.depth];
+        ++wake_state.depth;
+        // 深度守护：任何返回路径（含将来新增的提前 return）都恢复深度。
+        struct WakeDepthGuard
+        {
+            std::size_t &depth;
+            ~WakeDepthGuard() { --depth; }
+        } wake_depth_guard{wake_state.depth};
         t_wake_list.clear();
         [[maybe_unused]] std::size_t detached_count = 0;
         std::size_t native_notified = 0;

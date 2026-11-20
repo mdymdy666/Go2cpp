@@ -347,7 +347,16 @@ void TestFiberWaitAndCancel() {
     std::this_thread::sleep_for(50ms);
     CHECK(promise.SetValue(5));
     for (const auto& task : tasks) {
-        CHECK(task->wait_for(10s));
+        const bool joined = task->wait_for(10s);
+        if (!joined) {
+            std::fprintf(stderr,
+                         "[future-audit] diag: 正常等待超时 gid=%llu state=%d "
+                         "queued=%d started=%d\n",
+                         static_cast<unsigned long long>(task->id()),
+                         static_cast<int>(task->State()),
+                         task->Queued() ? 1 : 0, task->Started() ? 1 : 0);
+        }
+        CHECK(joined);
     }
     CHECK(done.load() == kWaiterCount);
     CHECK(wrong.load() == 0);
@@ -372,7 +381,17 @@ void TestFiberWaitAndCancel() {
     std::this_thread::sleep_for(50ms);
     context_pair.second();
     for (const auto& task : cancel_tasks) {
-        CHECK(task->wait_for(10s));
+        const bool joined = task->wait_for(10s);
+        if (!joined) {
+            std::fprintf(stderr,
+                         "[future-audit] diag: 取消等待超时 gid=%llu state=%d "
+                         "queued=%d started=%d cancel=%d\n",
+                         static_cast<unsigned long long>(task->id()),
+                         static_cast<int>(task->State()),
+                         task->Queued() ? 1 : 0, task->Started() ? 1 : 0,
+                         task->CancellationRequested() ? 1 : 0);
+        }
+        CHECK(joined);
     }
     CHECK(cancelled.load() == 8);
     CHECK(cancel_promise.SetValue(1));  // 取消不改变 Future 状态。

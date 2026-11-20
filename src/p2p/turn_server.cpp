@@ -33,6 +33,22 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kPollTimeoutMs = 100;
 
+/// @brief 等待 socket 就绪；Windows 上使用 WSAPoll 而不是 platform::poll。
+/// @details MinGW 的 `platform::poll` 是 select 回退：`FD_SET` 在 `fd_count`
+///          达到 `FD_SETSIZE`(64) 时会**静默丢弃**后续 fd。本服务器的 poll
+///          集合是「监听 fd + 每个 allocation 一个 relay fd」，allocation
+///          超过 63 个后，后面的 relay socket 完全不被监听，数据面静默断流
+///          （`Stop()` 也只能等 100ms 超时，见 gdb 栈 `Run -> poll -> select`
+///          的偶发 join 卡死）。`WSAPoll` 没有这个数量上限，事件常量与本文件
+///          使用的 `POLLIN` 宏同属 Winsock 语义；Linux 仍走系统 `poll`。
+int PollSockets(pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+#if defined(_WIN32)
+    return ::WSAPoll(descriptors, count, timeout_ms);
+#else
+    return ::poll(descriptors, count, timeout_ms);
+#endif
+}
+
 std::string ErrorText(const std::string& what, int error_number) {
     return what + " 失败: " + platform::LastErrorMessage(error_number);
 }
@@ -128,6 +144,13 @@ public:
             m_listen_fd = -1;
             return false;
         }
+        // 唤醒 socket：Stop() 必须让阻塞在 poll 的 Run 立即返回，不能依赖
+        // 100ms 超时到点（超时还承担 allocation 过期检查，不能改大/取消）。
+        if (!CreateWakeSocket(error)) {
+            platform::CloseSocket(static_cast<SocketHandle>(m_listen_fd));
+            m_listen_fd = -1;
+            return false;
+        }
         m_stop.store(false);
         m_started = true;
         m_thread = std::thread([this]() { Run(); });
@@ -139,9 +162,13 @@ public:
             return;
         }
         m_stop.store(true);
+        // 显式唤醒：即使 poll 因平台实现/超时语义没有及时返回，Run 也会在
+        // 下一轮 poll 看到唤醒 fd 并检查 m_stop，Stop 的 join 不会无限等待。
+        WakeRunLoop();
         if (m_thread.joinable()) {
             m_thread.join();
         }
+        CloseWakeSocket();
         for (auto& entry : m_allocations) {
             if (entry.second.fd >= 0) {
                 platform::CloseSocket(static_cast<SocketHandle>(entry.second.fd));
@@ -178,6 +205,72 @@ public:
     }
 
 private:
+    /// @brief 创建唤醒 socket（绑定 127.0.0.1 的 loopback UDP，端口由内核分配）。
+    /// @details 用「发送 1 字节给自己」唤醒 poll，而不是靠缩短超时：超时保持
+    ///          100ms（`ExpireAllocations` 的节拍），Stop 的响应不受它限制。
+    bool CreateWakeSocket(std::string* error) {
+        const int fd = static_cast<int>(platform::CreateSocket(AF_INET, SOCK_DGRAM, 0));
+        if (fd < 0) {
+            if (error != nullptr) {
+                *error = ErrorText("socket(wake)", platform::LastSocketErrorCode());
+            }
+            return false;
+        }
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+            const int saved = platform::LastSocketErrorCode();
+            platform::CloseSocket(static_cast<SocketHandle>(fd));
+            if (error != nullptr) {
+                *error = ErrorText("bind(wake)", saved);
+            }
+            return false;
+        }
+        socklen_t length = sizeof(address);
+        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+            const int saved = platform::LastSocketErrorCode();
+            platform::CloseSocket(static_cast<SocketHandle>(fd));
+            if (error != nullptr) {
+                *error = ErrorText("getsockname(wake)", saved);
+            }
+            return false;
+        }
+        m_wake_fd = fd;
+        std::memcpy(&m_wake_target, &address, sizeof(address));
+        m_wake_target_length = static_cast<socklen_t>(sizeof(address));
+        return true;
+    }
+
+    /// @brief 关闭唤醒 socket；可重复调用。
+    void CloseWakeSocket() noexcept {
+        if (m_wake_fd >= 0) {
+            platform::CloseSocket(static_cast<SocketHandle>(m_wake_fd));
+            m_wake_fd = -1;
+        }
+    }
+
+    /// @brief 向唤醒 socket 发送 1 字节，使 poll 立即返回。
+    void WakeRunLoop() noexcept {
+        if (m_wake_fd < 0) {
+            return;
+        }
+        const std::uint8_t token = 1;
+        (void)platform::SendTo(static_cast<SocketHandle>(m_wake_fd), &token, sizeof(token), 0,
+                               reinterpret_cast<const sockaddr*>(&m_wake_target),
+                               m_wake_target_length);
+    }
+
+    /// @brief 排空唤醒 socket 上累积的字节（正常只有 Stop 前的一两个）。
+    void DrainWake() noexcept {
+        std::uint8_t buffer[64];
+        sockaddr_storage source{};
+        socklen_t source_length = sizeof(source);
+        (void)platform::RecvFrom(static_cast<SocketHandle>(m_wake_fd), buffer, sizeof(buffer), 0,
+                                 reinterpret_cast<sockaddr*>(&source), &source_length);
+    }
+
     struct Allocation {
         Endpoint client;
         Endpoint relay;
@@ -191,18 +284,24 @@ private:
             std::vector<int> owners;
             descriptors.push_back(pollfd{static_cast<SocketHandle>(m_listen_fd), POLLIN, 0});
             owners.push_back(-1);
+            if (m_wake_fd >= 0) {
+                descriptors.push_back(pollfd{static_cast<SocketHandle>(m_wake_fd), POLLIN, 0});
+                owners.push_back(-2);
+            }
             for (const auto& entry : m_allocations) {
                 descriptors.push_back(pollfd{static_cast<SocketHandle>(entry.second.fd), POLLIN, 0});
                 owners.push_back(entry.second.fd);
             }
-            const int ready = ::poll(descriptors.data(),
-                                     static_cast<nfds_t>(descriptors.size()), kPollTimeoutMs);
+            const int ready = PollSockets(descriptors.data(),
+                                          static_cast<nfds_t>(descriptors.size()), kPollTimeoutMs);
             if (ready > 0) {
                 for (std::size_t index = 0; index < descriptors.size(); ++index) {
                     if ((descriptors[index].revents & POLLIN) == 0) {
                         continue;
                     }
-                    if (owners[index] < 0) {
+                    if (owners[index] == -2) {
+                        DrainWake();
+                    } else if (owners[index] < 0) {
                         HandleControl();
                     } else {
                         HandleRelay(descriptors[index].fd);
@@ -498,6 +597,9 @@ private:
     bool m_started = false;
     std::atomic<bool> m_stop{false};
     std::thread m_thread;
+    int m_wake_fd = -1;
+    sockaddr_in m_wake_target{};
+    socklen_t m_wake_target_length = 0;
     std::unordered_map<Endpoint, Allocation, EndpointHash> m_allocations;
     std::unordered_map<int, Endpoint> m_fd_to_client;
     std::atomic<std::size_t> m_allocation_count{0};

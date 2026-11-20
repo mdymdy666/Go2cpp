@@ -96,12 +96,16 @@ if (GO2CPP_WITH_P2P)
         # T3 p2p supplement: direct-call coverage for public getters/accessors.
         add_executable(p2p_test_public_api_surface
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_public_api_surface.cpp)
+        # RelayServer::Stop 响应回归：空闲/1/101 个 allocation 下 Stop <= 2s。
+        # 101 个 allocation 覆盖 MinGW select 回退的 FD_SETSIZE(64) 越界写点。
+        add_executable(p2p_test_relay_stop
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_relay_stop.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
                 p2p_test_ice_switchover p2p_test_relay_refresh
                 p2p_test_turn_allocate p2p_test_turn_permission
-                p2p_test_public_api_surface)
+                p2p_test_public_api_surface p2p_test_relay_stop)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
