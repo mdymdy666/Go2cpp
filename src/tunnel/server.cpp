@@ -478,13 +478,18 @@ bool TlsEnabledFromEnv() {
 ///          可观测语义——只有确实设置了 NPROC 上限时才真的探测一次线程创建，
 ///          正常部署（无限）只是一次 getrlimit，零额外线程。
 bool ThreadCreationAvailable() {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    // Windows 没有 `RLIMIT_NPROC`；协程模式也不再为每条连接建线程。若继续走
+    // 下面的 create+join 探测，等于每连接一次线程创建（实测 1000 并发 6032
+    // 线程的元凶之一），必须短路。真正的线程耗尽会由 accept/worker 线程的
+    // 创建失败在启动期暴露。
+    return true;
+#else
     struct rlimit limit {};
     if (::getrlimit(RLIMIT_NPROC, &limit) != 0 ||
         limit.rlim_cur == RLIM_INFINITY) {
         return true;
     }
-#endif
     try {
         std::thread probe([] {});
         probe.join();
@@ -492,6 +497,7 @@ bool ThreadCreationAvailable() {
     } catch (...) {
         return false;
     }
+#endif
 }
 
 /// 协程感知的读：协程上下文里直接 recv + `WaitFd()`（让出 CPU），否则走
@@ -1299,18 +1305,26 @@ bool TunnelServer::Start(ErrorPtr* err) {
     m_public_port = m_public_listener->BoundPort();
 
     // T-04：数据面协程运行时。TLS 下保持线程模式（fd 上是密文，SSL_read 的
-    // 等待不能绕开 TLS 解密）；Windows 构建的 FiberRuntime 退化为线程。
+    // 等待不能绕开 TLS 解密）。Windows 与 POSIX 同构：CoroutineRuntime 的
+    // Windows 后端用项目已有的 detail::MakeContext/JumpContext
+    // （CreateFiber/SwitchToFiber），不再退化为每连接一线程。
     m_fiber_mode = false;
-#if !defined(_WIN32)
     if (!TlsEnabledFromEnv()) {
         m_fiber_runtime.reset(new (std::nothrow) detail::FiberRuntime());
-        if (m_fiber_runtime && m_fiber_runtime->Start(4, 32U * 1024U)) {
+#if defined(_WIN32)
+        // Windows 的 CreateFiber 由 context_backend 统一抬高预留（8 MiB），
+        // 这里的 stack_bytes 只是提交语义的提示；沿用试点验证过的 64 KiB。
+        constexpr std::size_t kFiberStackBytes = 64U * 1024U;
+#else
+        constexpr std::size_t kFiberStackBytes = 32U * 1024U;
+#endif
+        if (m_fiber_runtime &&
+            m_fiber_runtime->Start(4, kFiberStackBytes)) {
             m_fiber_mode = true;
         } else {
             m_fiber_runtime.reset();
         }
     }
-#endif
 
     // T-03 同类：启动期线程创建失败不能把 std::system_error 抛给调用方
     // T-03 同类：启动期线程创建失败不能把 std::system_error 抛给调用方

@@ -161,7 +161,8 @@ struct TunnelSnapshot {
 // 极小的协作式调度器把「每连接一线程」换成「每连接一协程」：
 //
 //   - K 条 worker 线程，每条自己 poll 自己分管的 fd；
-//   - 每个连接 / 流的每个方向是一个有栈协程（ucontext 切换）；
+//   - 每个连接 / 流的每个方向是一个有栈协程（POSIX `ucontext` / Windows
+//     `detail::MakeContext`，即 `CreateFiber`）；
 //   - 唯一阻塞点是 fd 等待与定时等待（WaitFd / Sleep），都会把 CPU 让给同
 //     worker 的其它协程，因此 K 条线程可以承载上万连接；
 //   - **协程内不得调用会阻塞线程的接口**（TcpConn::Read/WriteAll、SSL_read、
@@ -174,8 +175,6 @@ struct TunnelSnapshot {
 // ============================================================================
 namespace detail {
 
-#if !defined(_WIN32)
-
 /**
  * @brief 兼容别名层：旧名 `FiberRuntime` 指向
  *        `go2cpp::concurrency::CoroutineRuntime`。
@@ -186,83 +185,22 @@ namespace detail {
  *          `class FiberRuntime;`（不在本次改动范围），`using` 会与类前置声明
  *          在同一 TU 冲突。派生类不增加成员，构造/析构/`InFiber`/`WaitFd`/
  *          `Sleep` 全部沿用基类，行为与原类一致。
+ *
+ * @note Windows 也走这个类：`CoroutineRuntime` 在 Windows 上用项目已有的
+ *       `detail::MakeContext/JumpContext`（`CreateFiber`/`SwitchToFiber`）
+ *       实现同一套接口，不再退化为「每任务一条线程」。
  */
 class FiberRuntime final : public ::go2cpp::concurrency::CoroutineRuntime {};
 
-#else  // _WIN32
-
-/// Windows：退化为「每个任务一条线程」（行为与改造前一致，编译可用）。
-class FiberRuntime final {
-public:
-    FiberRuntime() = default;
-    ~FiberRuntime() { Stop(); }
-    FiberRuntime(const FiberRuntime&) = delete;
-    FiberRuntime& operator=(const FiberRuntime&) = delete;
-
-    bool Start(int /*workers*/ = 4, std::size_t /*stack_bytes*/ = 32768U) {
-        if (m_started.exchange(true)) {
-            return false;
-        }
-        m_stopping.store(false);
-        return true;
-    }
-    void Stop() {
-        if (!m_started.exchange(false)) {
-            return;
-        }
-        m_stopping.store(true);
-        std::unique_lock<std::mutex> lock(m_mutex);
-        m_cv.wait_for(lock, std::chrono::seconds(5),
-                      [this] { return m_active == 0; });
-    }
-    bool started() const noexcept {
-        return m_started.load(std::memory_order_acquire);
-    }
-    bool Spawn(std::function<void()> fn) {
-        if (!started()) {
-            return false;
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            ++m_active;
-        }
-        try {
-            std::thread([this, task = std::move(fn)]() mutable {
-                task();
-                std::lock_guard<std::mutex> lock(m_mutex);
-                --m_active;
-                m_cv.notify_all();
-            }).detach();
-            return true;
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            --m_active;
-            m_cv.notify_all();
-            return false;
-        }
-    }
-    static bool InFiber() noexcept { return false; }
-    static int WaitFd(SocketHandle fd, short events, int timeout_ms) {
-        return TcpConn::PollFd(fd, events, timeout_ms);
-    }
-    static void Sleep(int ms) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, ms)));
-    }
-
-private:
-    std::atomic<bool> m_started{false};
-    std::atomic<bool> m_stopping{false};
-    std::mutex m_mutex;
-    std::condition_variable m_cv;
-    std::size_t m_active = 0;
-};
-
-#endif  // _WIN32
-
-/// @brief 隧道数据面的 socket 错误码（跨平台）。
+/// @brief 隧道数据面的 socket 错误码（跨平台，统一到 errno 域）。
+///
+/// @details Windows 的 `WSAGetLastError()` 返回 WSA 码
+///          （`WSAEWOULDBLOCK=10035`），与 `EAGAIN=11` 是两个值域：不归一的话
+///          `FiberSocketStream` 的 `EAGAIN/EWOULDBLOCK` 分支永远不成立，
+///          非阻塞读 100% 走错误路径（Windows 协程试点的实证）。
 inline int LastSocketError() noexcept {
 #if defined(_WIN32)
-    return WSAGetLastError();
+    return platform::WsaToErrno(::WSAGetLastError());
 #else
     return errno;
 #endif
@@ -553,7 +491,14 @@ inline TcpConn::Ptr FiberDial(const std::string& host, std::uint16_t port,
 
 #else  // _WIN32
 
-/// Windows：协程模式不启用（FiberRuntime 退化为线程），直接用阻塞 Dial。
+/// Windows：保留阻塞 Dial（与 2026-11-22 的 1000 并发试点一致，实测 100%）。
+///
+/// @details 不在这里做「非阻塞 connect + WaitFd」的原因：`WSAPoll` 对
+///          **connect 失败**的报告不可靠（它不像 Linux 的 poll 那样稳定给出
+///          POLLERR/POLLHUP），失败 connect 可能一直等到超时；本地目标通常是
+///          回环地址，阻塞 Dial 的耗时是微秒级。慢目标耗尽 worker 的风险与
+///          POSIX 侧 `MuxSession::SendPayload → WriteAll` 同类，已记录在
+///          `docs/reports/t3/tunnel-windows-coroutine.md` 的残余阻塞点。
 inline TcpConn::Ptr FiberDial(const std::string& host, std::uint16_t port,
                               int timeout_ms, std::string* err) {
     return TcpConn::Dial(host, port, timeout_ms, err);
@@ -942,9 +887,10 @@ private:
     /// 数据面协程调度器（T-04）。
     ///
     /// @details 非 TLS 时 `Start()` 创建固定数量的 worker，公网连接与每条
-    ///          流的两个方向都跑协程：线程数不再随并发增长。TLS 连接（fd
-    ///          上是密文，`SSL_read` 不能协程化）与 Windows 构建自动退回
-    ///          「每连接一线程」的旧模式。
+    ///          流的两个方向都跑协程：线程数不再随并发增长。只有 TLS 连接
+    ///          （fd 上是密文，`SSL_read` 不能协程化）退回「每连接一线程」的
+    ///          旧模式；Windows 与 POSIX 同构（Windows 的换栈走项目已有的
+    ///          `detail::MakeContext/JumpContext`）。
     std::unique_ptr<detail::FiberRuntime> m_fiber_runtime;
     /// 是否启用协程模式（非 TLS 且运行时启动成功）。
     bool m_fiber_mode = false;
