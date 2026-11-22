@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -214,6 +215,12 @@ void TestStrongAtomic() {
 
     constexpr int kReaders = 8;
     constexpr int kReadsPerThread = 100000;
+    // Hard bounds: a reader must never spin forever when the writer stalls.
+    // Regression (2026-11-22): the loop used to exit only after the writer set
+    // `stop`; when SetMany blocked, 8 readers burned ~800% CPU for 30+ minutes.
+    constexpr int kMaxReadsPerThread = 5000000;
+    constexpr auto kReaderGrace = std::chrono::seconds(5);
+    constexpr auto kScenarioDeadline = std::chrono::seconds(20);
     constexpr int kUpdates = 100;
 
     std::atomic<bool> start{false};
@@ -226,9 +233,12 @@ void TestStrongAtomic() {
         while (!start.load(std::memory_order_acquire)) {
             std::this_thread::yield();
         }
+        const auto grace_deadline = std::chrono::steady_clock::now() + kReaderGrace;
         // At least kReadsPerThread reads, and keep reading until the writer is
-        // done: the concurrency window must cover all 100 updates.
-        for (int iteration = 0;; ++iteration) {
+        // done: the concurrency window must cover all 100 updates. The loop is
+        // nevertheless bounded (target count + grace period + hard ceiling) so
+        // a stalled writer can never turn the readers into an endless spin.
+        for (int iteration = 0; iteration < kMaxReadsPerThread; ++iteration) {
             const auto snapshot = config.Acquire();
             if (!snapshot.valid()) {
                 invalid_snapshots.fetch_add(1, std::memory_order_relaxed);
@@ -243,12 +253,40 @@ void TestStrongAtomic() {
                 torn_snapshots.fetch_add(1, std::memory_order_relaxed);
             }
             total_reads.fetch_add(1, std::memory_order_relaxed);
-            if (iteration + 1 >= kReadsPerThread &&
-                stop.load(std::memory_order_acquire)) {
+            if (iteration + 1 < kReadsPerThread) {
+                continue;
+            }
+            if (stop.load(std::memory_order_acquire)) {
+                break;
+            }
+            if ((iteration & 0x3FF) == 0 &&
+                std::chrono::steady_clock::now() >= grace_deadline) {
                 break;
             }
         }
     };
+
+    // Hard safety net: if the writer (this thread) or any reader makes no
+    // progress before kScenarioDeadline, fail fast with exit code 3 instead of
+    // hanging the suite (the old structure hung for 30+ minutes in that case).
+    std::atomic<bool> finished{false};
+    std::thread watchdog([&]() {
+        const auto deadline = std::chrono::steady_clock::now() + kScenarioDeadline;
+        while (!finished.load(std::memory_order_acquire)) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                std::fprintf(stderr,
+                             "FATAL: strong-atomic scenario exceeded %llds "
+                             "(writer/reader stalled); failing fast\n",
+                             static_cast<long long>(
+                                 std::chrono::duration_cast<std::chrono::seconds>(
+                                     kScenarioDeadline)
+                                     .count()));
+                std::fflush(stderr);
+                std::_Exit(3);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
 
     std::vector<std::thread> threads;
     threads.reserve(kReaders);
@@ -277,6 +315,8 @@ void TestStrongAtomic() {
     for (std::thread& thread : threads) {
         thread.join();
     }
+    finished.store(true, std::memory_order_release);
+    watchdog.join();
 
     CHECK(applied == kUpdates);
     CHECK(total_reads.load() >=
