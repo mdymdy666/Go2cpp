@@ -158,7 +158,51 @@ int SockErrno() noexcept {
 /// @brief 错误码 → 人类可读文本。
 /// @param code [in] 已归一的 errno 值（`SockErrno()` 或 `ETIMEDOUT` 等内部码）。
 /// @return 两平台都可读的错误串；Windows 上不会再出现「No error」。
-std::string SockErrText(int code) { return std::string(std::strerror(code)); }
+std::string SockErrText(int code) {
+#if defined(_WIN32)
+    // Windows 的 socket 错误经 WsaToErrno 归一后是 MSVC errno 值
+    // （ECONNREFUSED=107 等），msvcrt/UCRT 的 strerror 只覆盖 0..43，对这些
+    // 值统一返回 "Unknown error"。这里给 POSIX 语义的稳定文本，覆盖本模块
+    // 会遇到的错误码；未命中时保留 strerror，并把 "Unknown error" 改写为
+    // "socket error <code>"，不把未知错误伪装成普通 errno 文本。
+    switch (code) {
+        case 0: return "No error";
+        case EAGAIN: return "Resource temporarily unavailable";
+        case EINTR: return "Interrupted system call";
+        case EINPROGRESS: return "Operation now in progress";
+        case EALREADY: return "Operation already in progress";
+        case ECONNRESET: return "Connection reset by peer";
+        case ECONNABORTED: return "Software caused connection abort";
+        case ECONNREFUSED: return "Connection refused";
+        case ETIMEDOUT: return "Connection timed out";
+        case EPIPE: return "Broken pipe";
+        case ENOTCONN: return "Socket is not connected";
+        case EBADF: return "Bad file descriptor";
+        case EINVAL: return "Invalid argument";
+        case EMSGSIZE: return "Message too long";
+        case EAFNOSUPPORT: return "Address family not supported";
+        case ENOBUFS: return "No buffer space available";
+        case EADDRINUSE: return "Address already in use";
+        case EADDRNOTAVAIL: return "Cannot assign requested address";
+        case ENETUNREACH: return "Network is unreachable";
+        case EHOSTUNREACH: return "No route to host";
+        case EACCES: return "Permission denied";
+        case EOPNOTSUPP: return "Operation not supported";
+        case EFAULT: return "Bad address";
+        case EMFILE: return "Too many open files";
+        case EIO: return "Input/output error";
+        case ECANCELED: return "Operation canceled";
+        default: break;
+    }
+    std::string text = std::strerror(code);
+    if (text.empty() || text == "Unknown error") {
+        return "socket error " + std::to_string(code);
+    }
+    return text;
+#else
+    return std::string(std::strerror(code));
+#endif
+}
 
 }  // namespace
 
@@ -195,7 +239,7 @@ static PumpOutcome PumpOne(TcpConn* from, TcpConn* to) {
         }
         if (!read.ok()) {
             outcome.failed = true;
-            outcome.detail = "read: " + std::string(std::strerror(read.error));
+            outcome.detail = "read: " + SockErrText(read.error);
             return outcome;
         }
         if (read.count == 0) {
@@ -365,8 +409,13 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
                                           SOL_SOCKET, SO_ERROR, &pending) ||
             pending != 0) {
             if (err != nullptr) {
+                // SO_ERROR 在 Windows 上返回的是 WSA 原始码（如 10061），而
+                // SockErrno() 已归一到 errno 域。这里先统一成 errno 再取文本；
+                // 否则 msvcrt 的 strerror(10061) 只会打印 "Unknown error"。
+                const int connect_error =
+                    pending != 0 ? platform::WsaToErrno(pending) : SockErrno();
                 *err = "connect " + host + ":" + std::to_string(port) + ": " +
-                       SockErrText(pending != 0 ? pending : SockErrno());
+                       SockErrText(connect_error);
             }
             platform::CloseSocket(fd);
             return nullptr;
@@ -796,8 +845,7 @@ streams::ReadResult SocketStream::Read(char* data, std::size_t size) {
         if (result.error == ECANCELED) {
             return {0, NewError("tunnel: stream closed")};
         }
-        return {0, NewError("tunnel: read: " +
-                            std::string(std::strerror(result.error)))};
+        return {0, NewError("tunnel: read: " + SockErrText(result.error))};
     }
 }
 

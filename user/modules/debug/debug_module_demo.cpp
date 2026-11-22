@@ -16,6 +16,7 @@
  */
 
 #include "go2cpp/go.hpp"
+#include "go2cpp/channel.hpp"
 #include "go2cpp/debug.hpp"
 #include "go2cpp/scheduler.hpp"
 #include "go2cpp/sync.hpp"
@@ -164,6 +165,17 @@ int main() {
 
     // ---------- 4. 事件 dump ----------
     Section("4. dump events");
+    // 采集器是「线程局部暂存 + 满批提交」：20 个任务在各自 worker 线程里
+    // 已 Flush，但主线程读 Captured() 前仍显式等待条件成立（轮询+超时），
+    // 不依赖「任务 wait 返回时 worker 的提交一定已被主线程可见」这一假设。
+    {
+        const auto events_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (collector->Captured() == 0 &&
+               std::chrono::steady_clock::now() < events_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
     std::printf("  采集到 %llu 个事件（丢弃 %llu，待取 %zu）\n",
                 static_cast<unsigned long long>(collector->Captured()),
                 static_cast<unsigned long long>(collector->Dropped()),
@@ -274,25 +286,24 @@ int main() {
     // ---------- 8. 枚举全部 G（dump scheduler --include-fibers）----------
     Section("8. 枚举全部 G（fibers 段）");
     {
-        // 制造一个长命阻塞 G，让它留在注册表里
-        sync::Mutex gate;
-        (void)gate.TryLock();
-        auto blocked = scheduler.spawn([&gate] {
-            if (gate.Lock()) {
-                gate.Unlock();
-            }
+        // 制造一个确定会 park 的长命 G：无缓冲 channel 的 Recv 在没有发送者
+        // 时必然阻塞。旧实现用 sync::Mutex + DebugMutex::Waiters() 轮询：
+        // Waiters 只是瞬时观测，Windows 上任务可能还没进入等待队列，导致
+        // 快照里枚举不到存活 G（MinGW 实测 0 个）。改为轮询快照条件（带超时）。
+        auto gate = Channel<int>::Create(0);
+        auto blocked = scheduler.spawn([gate] {
+            (void)gate->Recv();  // 主线程 Close 前一直 park
         });
-        {
-            DebugMutex probe(gate);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-            while (std::chrono::steady_clock::now() < deadline && probe.Waiters() == 0) {
-                std::this_thread::yield();
-            }
-        }
-
         DumpOptions with_fibers;
         with_fibers.include_fibers = true;
-        const auto snap = proxy.SnapshotWith(with_fibers);
+        SchedulerDebugSnapshot snap = proxy.SnapshotWith(with_fibers);
+        const auto fibers_deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (snap.tasks.empty() &&
+               std::chrono::steady_clock::now() < fibers_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            snap = proxy.SnapshotWith(with_fibers);
+        }
         std::printf("  枚举到 %zu 个存活 G：\n", snap.tasks.size());
         std::size_t shown = 0;
         for (const auto& t : snap.tasks) {
@@ -313,7 +324,7 @@ int main() {
         Check(proxy.DumpJson().find("\"fibers\": null") != std::string::npos,
               "默认 json 的 fibers 应为 null");
 
-        gate.Unlock();
+        gate->Close();
         blocked->wait();
     }
 

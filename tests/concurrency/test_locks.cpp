@@ -1387,10 +1387,16 @@ void TestScenarioConfigHotReload() {
         done.store(true, std::memory_order_release);
     });
 
+    // 每个读者至少完整读一次再检查 done：Windows 上 8 个读者线程的创建
+    // 可能晚于写者完成（200 x 200us ~= 40ms），旧写法 while(!done) 会让
+    // reads==0（MinGW 实测 1/3 复现）。do-while 把「读者确实读过」变成
+    // 确定性事实，再由主线程等待 8 个读者全部启动后才 join 写者。
+    std::atomic<int> readers_started{0};
     std::vector<std::thread> readers;
     for (int t = 0; t < 8; ++t) {
         readers.emplace_back([&] {
-            while (!done.load(std::memory_order_acquire)) {
+            readers_started.fetch_add(1, std::memory_order_relaxed);
+            do {
                 mutex.RLock();
                 const Config snapshot = config;
                 // `RUnlock` 是 release 操作，只保证之前的写不下沉，不约束
@@ -1404,9 +1410,12 @@ void TestScenarioConfigHotReload() {
                     torn_reads.fetch_add(1, std::memory_order_relaxed);
                 }
                 reads.fetch_add(1, std::memory_order_relaxed);
-            }
+            } while (!done.load(std::memory_order_acquire));
         });
     }
+    // 先等读者全部进入循环，再等写者收尾：避免「写者先完成 -> 读者看到
+    // done 直接退出」的调度顺序（环境敏感断言的根因）。
+    GO2CPP_REQUIRE_EVENTUALLY(readers_started.load() == 8, 10s);
     GO2CPP_JOIN_WITH_WATCHDOG(writer, 30s);
     for (auto& reader : readers) {
         GO2CPP_JOIN_WITH_WATCHDOG(reader, 30s);
@@ -1476,11 +1485,20 @@ void TestScenarioConnectionPool() {
 
     std::atomic<bool> done{false};
     std::atomic<std::uint64_t> stats_reads{0};
+    // 启动闸门：4 个 worker 全部就绪后才开始 acquire，确保「4 个并发抢
+    // 2 个初始连接」这一扩容条件真实发生。旧写法在 Windows 上可能因线程
+    // 启动慢而串行执行（grows=0，MinGW 稳定复现），属于测试构造缺陷。
+    std::atomic<int> started{0};
+    std::atomic<bool> go{false};
     std::vector<std::thread> workers;
     constexpr int kWorkers = 4;
     constexpr int kCycles = 2000;
     for (int t = 0; t < kWorkers; ++t) {
         workers.emplace_back([&] {
+            started.fetch_add(1, std::memory_order_relaxed);
+            while (!go.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
             for (int i = 0; i < kCycles; ++i) {
                 const int id = acquire();
                 // 模拟真实使用连接的时间：4 个 worker 只有 2 个初始连接，
@@ -1503,6 +1521,8 @@ void TestScenarioConnectionPool() {
             }
         });
     }
+    GO2CPP_REQUIRE_EVENTUALLY(started.load() == kWorkers, 10s);
+    go.store(true, std::memory_order_release);
     for (auto& worker : workers) {
         GO2CPP_JOIN_WITH_WATCHDOG(worker, 60s);
     }
