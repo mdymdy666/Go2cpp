@@ -227,3 +227,9 @@ include(cmake/Go2CppRdNet.cmake)
 # install(DIRECTORY include/) 安装。
 include(cmake/Go2CppTunnel.cmake)
 
+# P2 安全加固（解析边界 TU 的栈保护 / FORTIFY / CET / CFG）：见
+# cmake/Go2CppHardening.cmake。必须放在最后 include：它按源文件路径给
+# json/encoding/http2/rpc 的解析 TU 加编译选项，并用 cmake_language(DEFER)
+# 推迟到目录处理结束——那时 Tests/P2P/Rpc 等文件定义的目标才全部存在。
+include(cmake/Go2CppHardening.cmake)
+

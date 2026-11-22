@@ -1099,7 +1099,7 @@ void SelectHelperR1RandomSources() {
     std::size_t done_hits = 0;
     std::size_t timer_hits = 0;
     std::size_t mismatches = 0;
-    const auto far = SteadyClock::now() + std::chrono::seconds(60);
+    const auto far_deadline = SteadyClock::now() + std::chrono::seconds(60);
     const auto past = SteadyClock::now() - std::chrono::seconds(1);
     const auto start = SteadyClock::now();
     for (int i = 0; i < 3000; ++i) {
@@ -1110,7 +1110,7 @@ void SelectHelperR1RandomSources() {
         if (kind == 0U) {
             GO2CPP_CHECK(channel->TrySend(7).Ok());
             const auto result =
-                Select({RecvCase(channel), DoneCase(live.first), AfterCase(far)});
+                Select({RecvCase(channel), DoneCase(live.first), AfterCase(far_deadline)});
             if (result.selected && result.index == 0 &&
                 result.Value<int>().value_or(0) == 7) {
                 ++recv_hits;
@@ -1120,7 +1120,7 @@ void SelectHelperR1RandomSources() {
         } else if (kind == 1U) {
             pair.second();
             const auto result =
-                Select({RecvCase(channel), DoneCase(pair.first), AfterCase(far)});
+                Select({RecvCase(channel), DoneCase(pair.first), AfterCase(far_deadline)});
             if (result.selected && result.index == 1 &&
                 result.status == ChannelStatus::kCancelled) {
                 ++done_hits;

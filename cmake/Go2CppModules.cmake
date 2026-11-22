@@ -409,6 +409,24 @@ if (WIN32)
     # 唯一显式关闭 IPO 的目标（见 cmake/Go2CppLto.cmake）。
     set_target_properties(go2cpp_hook PROPERTIES
         INTERPROCEDURAL_OPTIMIZATION OFF)
+    # MinGW 链接闭环（P2 验证前置，非安全选项）：Windows 上本 stub 与所有
+    # 可执行文件都带顶层 `-static-libgcc`。MinGW ld 默认 --export-all-symbols，
+    # 会把静态链入本 DLL 的 libgcc_eh.a 中的 `_Unwind_Resume` 一并写进导出表；
+    # 可执行文件先看到 libgo2cpp_hook.dll.a 里的该符号、再看到自己的
+    # libgcc_eh.a，报 `multiple definition of '_Unwind_Resume'`（HEAD 47039f2
+    # 基线实测：8 个测试 exe 因此链接失败，与 P2 加固无关）。
+    # 只排除 gcc 运行时 archive，不能用 ALL：CMake 对 SHARED 库会把自身对象
+    # 打包成 objects.a 再 --whole-archive 链接，ALL 会把 hook_win32_stub.cpp
+    # 自己的 enabled()/mark_system_nonblocking() 也隐藏掉（实测 socket.cpp
+    # 立刻报 undefined reference）。libgcc.a/libgcc_eh.a 才是冲突源。
+    if (MINGW)
+        # 必须用 `--exclude-libs=<name>` 的等号形式：写成 -Wl,--exclude-libs,a,b
+        # 时 gcc 会把逗号拆成三个独立 ld 参数，ld 把 a/b 当输入文件（实测报
+        # `cannot find libgcc_eh.a`）。每个库一个等号参数。
+        target_link_options(go2cpp_hook PRIVATE
+            -Wl,--exclude-libs=libgcc.a
+            -Wl,--exclude-libs=libgcc_eh.a)
+    endif()
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GO2CPP_BUILD_HOOK)
     add_library(go2cpp_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/network/hook.cpp)
     # 同上：LD_PRELOAD 拦截器必须关 IPO，否则库内调用被内联后绕过拦截点。
