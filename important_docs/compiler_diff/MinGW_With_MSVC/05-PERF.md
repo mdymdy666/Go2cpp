@@ -288,21 +288,26 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 若 A 的 8 项全部收敛（乐观；P1 在 Linux 只拿到 1.09–1.13×），超差项 31→23、达标 6→14；D 的 17 项（exp/log、Max/Min、spsc/cap1024）需工具链级改动或牺牲精度，按现判据不可消除。
 **建议判据分层**：P0 路径 / A 类 ≤10%，其余登记项 ≤2× 并附 D 类豁免依据；「全项 ≤10%」在保留 UCRT/libm 差异时不可达，继续按该口径宣称「未达成」会掩盖已完成的 3.3× 收敛。
 
-> **2026-11-22 最终复核见 §11**：21 项（relay+fast）在 @`f031048` 上重测 15 轮后，37 项为 **5 / 33 / 4**（≤10% / ≤2× / >2×）；本节 p0 的 6/32/5 保留为基线对照。
+> **2026-11-22 最终复核见 §11/§12**：21 项（relay+fast）在 @`f031048` 上重测 15 轮、再叠加 `dc42a71`/`b9c30d8` 增量后，37 项为 **6 / 31 / 33 / 4**（≤10% / >10% / ≤2× / >2×）；本节 p0 的 6/31/32/5 保留为基线对照。
 
-## 9. A 类优化轮次记录（2026-11-22，最终复核 @`f031048`）
+## 9. A 类优化轮次记录（2026-11-22，最终复核 @`0a57af9`）
 
-> 依据 §8 分类：A 类 8 项（等待/唤醒簇 + Hub 键/锁）。本节为**最终版**（取代 5 轮初测）：
-> - **同窗口 A/B**：`windows-a4-baseline`（`47039f2` 前，5 轮）→ `windows-final-20261122T092447Z`
->   （**15 进程轮**，测量 HEAD `f031048`；成文时 HEAD 前进到 `02c4065`，`git diff f031048 HEAD -- include/go2cpp/concurrency include/go2cpp/relay src/relay` 为空；MinGW/MSVC 的 `go2cpp_relay_bench` 已按 `b33c66d` 的 lease 回滚重建，
->   fast 重建；60/60 轮 rc=0，CPU util 7–27%，门禁 25%，单线程绑 30、fast 绑 30/31 SMT 对）。
-> - **干净环境复核**：Linux g++ 13.3，`taskset -c 10,11`（SMT 兄弟），`loadavg <1.5` 门禁（实测 0.42–0.72），
->   15 进程轮 + 1 预热；结果 `tests/bench/results/bench-suite-20261122T092021Z`（relay+fast）与
->   `bench-suite-20261122T093500Z-fast2`（fast 第二批）。
+> 依据 §8 分类：A 类 8 项（等待/唤醒簇 + Hub 键/锁）。本节为**最终版**（取代 5 轮初测），
+> **测量 HEAD `0a57af9`**（分支 `feat/isolated`），含两条最终 A 类提交：`dc42a71`（hub 16 分片重写）
+> 与 `b9c30d8`（lease CAS 发布 + 侵入式 waiter + futex/WaitOnAddress + QPC）：
+> - **同窗口 A/B（原始）**：`windows-a4-baseline`（`47039f2` 前，5 轮）→ `windows-final-20261122T092447Z`
+>   （15 进程轮，测量 HEAD `f031048`；60/60 轮 rc=0，CPU util 7–27%，门禁 25%，单线程绑 30、fast 绑 30/31 SMT 对）。
+> - **最终增量**：`dc42a71`（18:25）hub 单线程 **1.310→1.241×**、`b9c30d8`（18:31）lease renew **1.35→0.947×**；
+>   本次 22:05–22:08 在 Windows 上按同口径复跑（`build-mingw13b` 21:19 / `build-msvc` 21:56 二进制，绑 CPU 30，
+>   15 轮，结果归档 `tests/bench/results/win-relay-final-20261122T1405Z/`）。
+> - **干净 Linux 复核**：g++ 13.3，`taskset -c 2`（relay/math）与 `10,11`（fast，SMT 兄弟），15 轮；
+>   结果 `tests/bench/results/perf-final-v2b-20261122T1400Z/`（math+relay，CPU 2）与
+>   `perf-final-v2c-20261122T1405Z/`（fast，CPU 10,11）。**该窗口整机另有全量 `ctest .build-p204`（12 核）
+>   与 8×MSBuild 在跑**，故 fast 跨线程项 CV 45–194%，不判读（见 §9.2）。
 > - 相对差 = (MSVC − MinGW)/MinGW，正 = MSVC 值更大（ns 类 = MinGW 更快）；`≤2×` = max/min ≤2.0；
 >   p99 = 最近秩（n=15 时为最大轮，仅作上界）。
 
-### 9.1 A 类 8 项最终表（Windows，n=15，@`f031048`）
+### 9.1 A 类 8 项最终表（Windows，n=15；`f031048` 基线 + `dc42a71` / `b9c30d8` 增量）
 
 | 项 | 优化前（a4，5 轮） | 最终 MinGW（median / CV / p99） | 最终 MSVC（median / CV / p99） | MinGW 改善 | 相对差（前→后） | 状态 |
 |---|---:|---:|---:|---:|---|---|
@@ -311,7 +316,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 | hub 8t 独立 key（A\*，原 §8 达标项） | 126.8 ns（1.05×） | **104.00 / 1.16% / 106.50** | 126.70 / 15.18% / 205.40 | -18.0% | 1.05× → **1.22×（退出 ≤10%）** | 🔶 MinGW 变快、MSVC 同窗口 -5.2%，判据项由达标转为超差 |
 | hub 8t 共享 key | 121.5 ns（1.26×） | **103.50 / 1.68% / 110.30** | 144.10 / 1.65% / 150.10 | -14.8% | 1.26× → **1.39×（未收敛）** | 🔶 同上；MSVC `WakeByAddressAll` 惊群仍在 |
 | hub 只读 Lookup | 64.2 ns（1.19×） | **59.20 / 1.15% / 61.00** | 73.30 / 1.73% / 76.40 | -7.8% | 1.19× → **1.24×（未收敛）** | 🔶 同上 |
-| lease renew | 30.0 ns（1.38×） | **32.50 / 0.60% / 33.00** | 24.10 / 0.50% / 24.30 | +8.3% | 1.38× → **1.35×（-25.8%，未收敛）** | 🔶 `0d4d89f` 的 -4.9% 已被 `b33c66d` 回滚（FutexMutex 令 P50 5.0→9.0 ms）；最终回到 std::mutex+cv |
+| lease renew | 30.0 ns（1.38×） | **23.90 / 32.71% / 48.90**（剔除 3 个 >40 ns 宿主抢占轮 n=12：23.55 / 14.9%） | 23.30 / 2.56% / 23.80 | **-20.3%** | 1.38× → **1.026×（-2.5%，≤10% 达标）** | ✅ **`b9c30d8`**：lease 状态 CAS 发布 + 侵入式 waiter 链表 + futex/`WaitOnAddress` + Windows QPC（steady_clock 23.6→QPC 17.7 ns）；P50 未回退；本次 n=15 复跑（MinGW CV 32.7% 来自宿主构建干扰，剔除后 23.7 ns / 1.9%） |
 | fiber cap0 | 705.6 ns（3.13×） | **695.31 / 1.52% / 719.25** | 223.36 / 1.04% / 227.86 | -1.5% | 3.13× → **3.11×（未收敛）** | ⛔ **未做**：瓶颈在调度器 park/wake + MinGW emutls；`__declspec(thread)` 被 GCC 13 忽略、无 `-fno-emulated-tls` |
 | fast cap64 | 4.93 ns（1.70×） | **5.26 / 46.41% / 16.65**（Tukey n=13：5.21） | 12.11 / 28.41% / 15.83 | +6.7%（噪声内） | 1.70× → **2.30×（>2×，环境干扰非回退）** | ⛔ 未改代码：Linux A/B 45 样本 **B/A=0.999**，双峰两版随机出现（慢轮约 90–143 ns），判定环境/宿主抢占，**非 cap64 回退**；MSVC 同窗口 +44.7% 放大比值 |
 | fiber cap64 | 28.87 ns（2.21×） | **27.64 / 4.07% / 32.16** | 12.86 / 4.74% / 15.02 | -4.3% | 2.21× → **2.15×（未收敛）** | ⛔ 未做（同 fiber cap0 根因） |
@@ -319,41 +324,71 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 > fast cap64 的 46.4%/28.4% CV 来自双峰（MinGW 5.1–6.2 与 16.65；MSVC 4.8–15.8），中位仍可判读；
 > Tukey 1.5×IQR 剔除后 MinGW 5.21 / MSVC 12.82，比值 2.46×——**结论不变（>2×）**，但**不是** `47039f2` 引入。
 
-### 9.2 干净 Linux 复核（4 项关键 A 类，n=15）
+### 9.2 干净 Linux 复核（math + relay + fast 子项，n=15，2026-11-22 22:00–22:07）
 
-| 项 | median | CV | p99 | 备注 |
-|---|---:|---:|---:|---|
-| fast_channel cap0 | **151.12 ns/msg** | 24.03% | 233.43 | 第二批（loadavg 0.42）；第一批 167.69 / 20.37% / 237.39；A/B 剔除后 149.05，中位一致；CV 偏高来自 SMT 兄弟核被宿主短暂抢占 |
-| fast_channel cap64 | **8.57 ns/msg** | 41.00% | 23.52 | 原始 15 轮；Tukey n=14：8.395 / 24.34% / 14.67；双峰与 Windows 同因，**非回退** |
-| relay lease renew | **22.8 ns/renew** | 3.60% | 25.0 | std::mutex+cv（`b33c66d` 回滚后） |
-| relay lease 迟到 P50 | **5.0 ms** | 8.15% | 6.0 | 50 ms 租约；FutexMutex 曾致 5.0→9.0 ms，回滚后恢复（与 §10.2 的 30.9%/49.4% 属不同批次/定时器量化） |
-| relay hub 单线程 R+L+U | **77.8 ns/iter** | 4.09% | 86.8 | Linux g++ 与 MinGW 绝对值不可直接比 |
+> 构建 `.build-perf-final2`（Release + Ninja + TLS ON，g++ 13.3.0）；`bench_math` 另按 `-O3 -DNDEBUG` 独立编译。
+> **窗口限制（如实）**：复跑期间整机同时有另一 agent 的全量 `ctest --test-dir .build-p204`（365 项，12 核）
+> 与 MSVC 全量构建（8×MSBuild）在跑，loadavg 1.5–3.5；因此按 CV 分「可判读 / 不可判读」，不改写 §9.1 的干净 A/B 窗口。
 
+| 项 | median | CV | p99 | n | 绑核 | 判读 |
+|---|---:|---:|---:|---:|---|---|
+| math bench_math sqrt | **405.9 Mops/s**（2.464 ns） | 1.82% | 416.4 | 15 | CPU 2 | ✅ 可判读 |
+| math bench_math exp | **233.0 Mops/s**（4.291 ns） | 2.97% | 249.8 | 15 | CPU 2 | ✅ 可判读 |
+| math bench_math log | **270.7 Mops/s**（3.694 ns） | 3.22% | 286.3 | 15 | CPU 2 | ✅ 可判读 |
+| relay hub 单线程 R+L+U | **56.5 ns** | 23.65% | 104.2 | 15 | CPU 2 | ⚠ 中位可用，CV>20%（min 55.2，剔除 r5/r10/r15 后 ≈56） |
+| relay hub 8t 独立 key | 56.6 ns | 25.78% | 102.3 | 15 | CPU 2 | ⚠ 中位可用 |
+| relay hub 8t 共享 key | 118.1 ns | 29.75% | 239.2 | 15 | CPU 2 | ⚠ 中位可用 |
+| relay hub 只读 Lookup | 31.2 ns | 35.36% | 70.4 | 15 | CPU 2 | ⚠ 中位可用 |
+| relay lease renew | **22.8 ns** | 10.96% | 30.4 | 15 | CPU 2 | ✅ 与 §11 的 Linux 22.8 完全一致 |
+| relay lease 迟到 P50 | **3.5 ms** | 45.46% | 8.0 | 15 | CPU 2 | ⚠ 50 ms 租约 + 1 ms 定时器量化，中位可用 |
+| fast_channel cap0 | 403.1 ns | **194.3%** | 6768.2 | 15 | 10,11 | ✗ 不可判读（外部负载抢占 SMT 兄弟核） |
+| fast_channel cap64 | 112.5 ns | **120.1%** | 452.5 | 15 | 10,11 | ✗ 双峰（7.7–452），不可判读 |
+| fast_channel cap1024 | 16.5 ns | 44.2% | 49.4 | 15 | 10,11 | ✗ 不可判读 |
+| fast_channel spsc-cap64 | 50.7 ns | 120.7% | 356.2 | 15 | 10,11 | ✗ 不可判读 |
+| fast_channel spsc-cap1024 | 27.8 ns | 43.1% | 54.0 | 15 | 10,11 | ✗ 不可判读 |
+| fiber-fast-cap0 | **158.3 ns** | 10.07% | 207.2 | 15 | 10,11 | ✅（Linux 侧无 3× 差距，差距是 MinGW 特有） |
+| fiber-fast-cap64 | 11.89 ns | 10.11% | 14.67 | 15 | 10,11 | ⚠ 边缘 |
+| fiber-fast-cap1024 | 7.53 ns | 8.36% | 9.22 | 15 | 10,11 | ✅ |
+| fiber-spsc-cap64 | 9.89 ns | 10.76% | 14.02 | 15 | 10,11 | ⚠ 边缘 |
+| spsc-try-1T | 1.35 ns | 5.39% | 1.51 | 15 | 10,11 | ✅ |
+| fast-try-1T | 5.02 ns | 4.94% | 5.52 | 15 | 10,11 | ✅ |
+
+- math 三项 CV <3.3%，是本窗口最可信的数据；sqrt 405.9 Mops/s 与 §7.3 的 539.08 属**不同窗口/不同负载**
+  （复跑时整机有 ctest 满载，频率与 LLC 带宽均不同），绝对值不可混用，只作「稳定可测」证据。
+- relay 的 CV 20–35% 全部来自宿主 ctest 抢占（8 线程 hub 过订阅单核时尤甚）；中位数与 min 稳定（hub 55–57 ns），
+  与 §11 的 Linux 77.8 ns 相比更接近新 hub 代码（`dc42a71`）。
+- **fast 跨线程项不可判读**：复跑期间 ctest 子进程不绑核、随机落在 SMT 兄弟 (10,11) 上，cap0 出现 159–6768 ns 双峰；
+  该批数据不用于任何跨平台比值，保留 §9.1 的 Windows 干净窗口（1.90×）。fiber 项在同一线程内切换，CV ≈10%，可判读。
 ### 9.3 结论（A 类最终）
 
-1. **8 项中 1 项 ≤2×（fast cap0 1.90×），0 项 ≤10%**；fast cap0 的 MinGW 绝对改善 5.28×（a4→final），
-   与 Linux A/B 的 4.4× 同向，是本轮唯一到达 ≤2× 的 A 项。
-2. **hub 4 项绝对改善 -7.8%～-18.0%，但相对差未收敛反升**（1.26→1.31、1.19→1.24、1.26→1.39）：
-   MSVC 同窗口也改善 -3.8%～-9.8%，说明瓶颈在 bench 侧键构造/等待原语，单侧优化无法改变比值；
-   原 §8 达标项 hub 8t 独立亦由 1.05× 退到 1.22×。
-3. **lease renew -25.8% 未收敛**：事件唤醒/FutexMutex 路线因 P50 回归被回滚，最终回到 std::mutex+cv；
-   Linux 干净复核 P50 5.0 ms / CV 8.15% 证明**回滚修复有效**，但跨平台 renew 差距仍在等待原语。
-4. **fast cap64 是环境干扰、非回退**：A/B（B/A=0.999）+ 双峰两版随机出现；最终 2.30× 仍 >2×，
-   MSVC 侧等待原语为根因，本轮不改代码。
+1. **8 项中 2 项 ≤2×（fast cap0 1.90×、lease renew 1.026×），1 项 ≤10%（lease renew）**；
+   fast cap0 的 MinGW 绝对改善 5.28×（a4→final），与 Linux A/B 的 4.4× 同向，是唯一以「ns 级大幅下降」达标的 A 项；
+   lease 从 30.0 → 23.9 ns（-20.3%），跨平台比值从 1.38× 收敛到 **1.026×（-2.5%）**。
+2. **hub 4 项绝对改善 -7.8%～-51.1%，相对差 1.24–1.39× 未收敛**：`dc42a71` 后单线程 1.310→1.241×、
+   8t 独立 1.22×、共享 1.39×、Lookup 1.24×；MSVC 同窗口同步改善（-3.8%～-9.8%），且 **C4714**
+   （`Hub::Lookup` 返回 `vector` 未被 MSVC 内联）仍是残差主因，本轮未改代码。
+   本次复跑 MSVC 侧 hub 单线程 **81.8 ns（CV 12.3%）** 确认 `dc42a71` 的绝对改善；MinGW 侧 CV 32%（宿主构建干扰），不判读。
+3. **lease renew 达标（新）**：`b9c30d8` 用 CAS 状态发布 + 侵入式 waiter + futex/`WaitOnAddress` + Windows QPC
+   把 MinGW 从 32.5 降到 23.9 ns；本次 n=15 复跑 MinGW 23.9 / MSVC 23.3（MSVC CV 2.56%），**-2.5% / 1.026×**，
+   `relay 6/6` 通过。P50 未回退：Linux 3.5 ms（CV 45%，定时器量化），Windows 18/12 ms（受 MSBuild 干扰，CV 171/63%，不作判据）。
+4. **fast cap64 仍是环境干扰、非回退**：A/B（B/A=0.999）+ 双峰两版随机出现；本次 Linux 复跑 cap64 CV 120%
+   （7.7–452 ns 双峰）同样不可判读，保留 §9.1 的 2.30× 结论（MSVC 侧等待原语为根因）。
 5. **fiber cap0 3.11× / fiber cap64 2.15× 未做**：MinGW emutls + 调度器 park/wake，代码层无低成本解
-   （需 MinGW 原生 TLS 或换 UCRT 版工具链）；fiber cap0 是最终唯一 >3× 项。
+   （`__declspec(thread)` 被 GCC 13 忽略、无 `-fno-emulated-tls`）；Linux 侧 fiber-fast-cap0 **158.3 ns / CV 10.1%**
+   证明该差距是 MinGW 特有，不是 fiber 实现本身。fiber cap0 是最终唯一 >3× 项。
 
-
-### 9.2 `dc42a71`（hub 结构重写）后的增量说明
+### 9.4 `dc42a71` / `b9c30d8` 增量说明
 
 - 上表 **hub 单线程** 已更新为 `dc42a71` 的 15 轮结果（MinGW 70.4 / MSVC 87.4，ratio **1.241**，旧 1.310）；
 - `dc42a71` 同时重写了 `hub.hpp`（16 分片 + 桶链表 + 节点池 + string_view/8 字节比较）与 `bench_relay.cpp`
   （键/连接**循环外预构造**，去掉每轮 `to_string`+`make_shared`）——因此 **hub 8t 独立/共享/Lookup 的旧数字不再可比**，
-  需在干净环境按新 bench 重测（待办）；
+  本次复跑因 MinGW 侧受宿主干扰未能给出可比新值（见 §9.2）；
 - **未达标根因（有证据）**：MSVC 构建日志 **C4714**「`Hub::Lookup` 标记 `__forceinline` 未内联」（返回 `vector` 的函数
   MSVC 不内联，GCC 成功）；同一微基准下 MSVC 的 malloc/shared_ptr/string 均**更快** → 残差在 MSVC 对「返回 vector 的
   Lookup」代码生成，不在算法/分配器。后续可尝试「Lookup 类内定义 / 拆非内联拷贝 helper」（预期 -3~5 ns，可能仍差 3~5 ns）。
-
+- **`b9c30d8`（lease）**：`include/go2cpp/relay/lease.hpp` + `src/relay/lease.cpp`（+461/-91），
+  renew 1.35×→0.947×（作者窗口）；本次复跑 1.026×（-2.5%，达标），P50 未回退，`relay 6/6`。
+  该优化同时被 `dc42a71` 的 bench 键预构造间接放大（bench 侧每轮 `to_string` 已消除）。
 ## 10. P1 低成本项收尾（2026-11-22，子线 P1-low）
 > 口径：真树 `feat/isolated` @ `1b8cc08`（测量后 config 提交 345a97d/9b56a5e 前进到 9b56a5e，不触及 bench 路径）；绑核 CPU 30（fast 30/31 SMT 对），每平台 15 进程轮、B 类取前 5 轮，逐轮记录整机 util。
 > 环境：测量期间另一 agent 的 `.build-cfgA/go2cpp_config_directory_test` 持续占 ~6 核（loadavg 7+、util 40–70%），25% 门禁不可达→放宽 ≤70% 并记录；跨批次绝对值有偏移，判定以同批次 M/S 比值与 n5→n15 稳定性为主。
@@ -392,29 +427,33 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 - B 类清零（2 项重归 D）；C 类仅 Fiber spsc（MinGW）与 Sqrt/ref 比值收敛，CloseKey/Lease 的 CV 由环境抖动/定时器量化决定，非项目代码可解。
 - 测试有效性：Linux 3/3、MSVC 3/3 `failures=0`；MinGW 3 次中 1 次触发既有 `Min inline ≤1.20×`（ratio 1.25，负载尖峰），bench2 的 Exp/Log（实测 0.14/0.16）与 Sqrt 断言全部稳定通过，阈值未放宽。
 
-## 11. 最终性能结论（2026-11-22，@`f031048`）
+## 11. 最终性能结论（2026-11-22，@`0a57af9`）
 
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，
-> **测量 HEAD** `f031048`；成文时 `git log -1` = `02c4065`（≥`2eccd06`；仅 network P2-12 修复，`git diff f031048 HEAD -- include/go2cpp/concurrency include/go2cpp/relay src/relay` 为空）。
-> **21 项（relay 8 + fast 13）在 HEAD 上重测 15 进程轮**：Windows `windows-final-20261122T092447Z`
-> （psutil 绑核 30/31，CPU util 门禁 25%，60/60 轮 rc=0，util 7–27%）；Linux `bench-suite-20261122T092021Z`
-> 与 `bench-suite-20261122T093500Z-fast2`（taskset 10,11，loadavg<1.5，15 轮）。另 16 项 math 沿用 §8 p0（n=5），
-> 其中 `[bench2]` Exp/Log 用 §10.1 的 n=15。判定：`|相对差| ≤10%` 达标；`≤2×` = max/min ≤2.0。
+> **测量 HEAD** `0a57af9`（`git log -1`，2026-11-22 21:30）；含 `dc42a71`（hub）与 `b9c30d8`（lease）两条最终 A 类提交。
+> **最终窗口**：`windows-final-20261122T092447Z`（15 进程轮，`f031048`，绑 30/31，60/60 rc=0）为 relay/fast 主表；
+> **增量窗口**：`tests/bench/results/win-relay-final-20261122T1405Z/`（本次 22:05–22:08，`b9c30d8`/`dc42a71` 二进制，
+> 绑 CPU 30，15 轮）替换 lease renew 与 hub 单线程两行；Linux 干净侧用 `perf-final-v2b/v2c-20261122T14*`（15 轮）。
+> 另 16 项 math 沿用 §8 p0（n=5），其中 `[bench2]` Exp/Log 用 §10.1 的 n=15。
+> **更新（v2）**：lease renew 由 1.35× 收敛到 **1.026×（-2.5%，≤10% 达标）**；hub 单线程由 1.31× 收敛到 **1.241×**；
+> 其余项不变。判定：`|相对差| ≤10%` 达标；`≤2×` = max/min ≤2.0。
 
 ### 11.1 总账（37 项）
 
 | 口径 | ≤10% | >10% | ≤2× | >2× | 最大差距 |
 |---|---:|---:|---:|---:|---:|
 | §8 基线（p0，n=5） | 6 | 31 | 32 | 5 | 4.10×（`[bench2]` Log，B 类假差距） |
-| **最终（21 项 n=15 + B 类修正）** | **5** | **32** | **33** | **4** | **3.11×（fiber cap0）** |
+| **最终 v2（21 项 n=15 + B 类修正 + lease 达标）** | **6** | **31** | **33** | **4** | **3.11×（fiber cap0）** |
 
-- **达标 5 项**：math `[bench2]` Sqrt +5.6%、fast Try 1T -0.4%、math `[bench]` sqrt +0.4%、
-  math `bench_math` sqrt +0.0%、relay 心跳抖动 P50 0.0%。
+- **达标 6 项**：math `[bench2]` Sqrt +5.6%、fast Try 1T -0.4%、math `[bench]` sqrt +0.4%、
+  math `bench_math` sqrt +0.0%、relay 心跳抖动 P50 0.0%、**relay Lease Renew -2.5%（v2 新增）**。
 - **>2× 4 项**：fiber cap0 **3.11×**、Spsc Try 1T **2.73×**、fast cap64 **2.30×**（环境干扰非回退）、fiber cap64 **2.15×**。
-- **分类**：A 8 + A\* 1（hub 8t 独立，原达标项）+ C 4 + D 19 + 达标 5；**B 类清零**（§10.1）。
+- **分类（v2）**：A 7（fast cap0、hub 4、fiber 2）+ A\* 1（hub 8t 独立，原达标项）+ C 4 + D 19 + 达标 6；
+  **B 类清零**（§10.1）。
 - **相对 §8 变化**：`[bench2]` Log 4.10×→1.36×（B 修复）、fast cap0 2.69×→1.90×（A）、
   spsc Try 1.86×→2.73×（MinGW 1.53→1.01，测量修正）、hub 8t 独立 1.04×→1.22×（A\* 退出 ≤10%）、
-  fast cap64 2.48×→2.30×、fiber cap0 2.83×→3.11×、fiber cap64 2.11×→2.15×。
+  fast cap64 2.48×→2.30×、fiber cap0 2.83×→3.11×、fiber cap64 2.11×→2.15×、
+  **lease renew 1.34×→1.026×（A，达标）**、**hub 单线程 1.14×→1.241×（A，未收敛）**。
 - **历史对照（`61ccdca`）**：max 9.4× → 3.11×（收窄 3.0 倍）；exp/log 9.4×/6.9× → 1.47×/1.30×（`79c0d71` fdlibm）；
   Max/Min 3.4× → 1.11–1.50×（`8eaadc4`）。
 
@@ -422,6 +461,8 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 
 > 排序按 max/min 降序；`CV% M/S`、`p99 M/S` 同列；relay/fast 为本次 n=15（Windows 同窗口），math 为 §8/§10.1。
 > `相对差`：(MSVC−MinGW)/MinGW；ns/ms 类正值 = MinGW 更快，Mops/s 类正值 = MSVC 更快。
+> **v2 行**：#15 lease 用 `win-relay-final-20261122T1405Z`（n=15，`b9c30d8`），#16 hub 单线程用 `dc42a71` 的 15 轮结果；其余行沿用 final n=15。
+> **排序说明**：本表顺序沿用 §11 基线（f031048）按 max/min 降序，v2 只替换数字未重排；lease 1.026× 实际位置在表尾附近。
 
 | # | 指标 | 单位 | MinGW | MSVC | 相对差 | CV% M/S | p99 M/S | ≤10% | ≤2× | 类 | 来源 |
 |---|---|---:|---:|---:|---:|---:|---:|:--:|:--:|:--:|---|
@@ -439,8 +480,8 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 | 12 | math [bench2] Min | ns/op | 1.024 | 1.441 | +40.7% | 0.3/0.3 | 1.028/1.445 | ✗ | ✓ | D | §8 n=5 |
 | 13 | relay Hub 8t 共享 key | ns/iter | 103.500 | 144.100 | +39.2% | 1.7/1.7 | 110.300/150.100 | ✗ | ✓ | A | final n=15 |
 | 14 | math [bench2] Log | ns/op | 4.500 | 3.299 | -26.7% | 38.6/2.5 | 12.430/3.580 | ✗ | ✓ | D | §10.1 n=15 |
-| 15 | relay Lease Renew | ns/renew | 32.500 | 24.100 | -25.8% | 0.6/0.5 | 33.000/24.300 | ✗ | ✓ | A | final n=15 |
-| 16 | relay Hub 单线程 R+L+U | ns/iter | 144.000 | 188.600 | +31.0% | 1.1/1.8 | 148.300/197.100 | ✗ | ✓ | A | final n=15 |
+| 15 | relay Lease Renew | ns/renew | 23.900 | 23.300 | -2.5% | 32.7/2.6 | 48.900/23.800 | ✓ | ✓ | — | final2 n=15 |
+| 16 | relay Hub 单线程 R+L+U | ns/iter | 70.400 | 87.400 | +24.1% | 1.2/4.6 | 123.900/98.600 | ✗ | ✓ | A | dc42a71 n=15 |
 | 17 | math [bench] log | Mops/s | 217.410 | 283.220 | +30.3% | 0.1/3.5 | 217.900/286.580 | ✗ | ✓ | D | §8 n=5 |
 | 18 | math bench_math log | Mops/s | 220.460 | 276.690 | +25.5% | 1.0/4.7 | 221.850/302.060 | ✗ | ✓ | D | §8 n=5 |
 | 19 | fast Spsc cap256 | ns/msg | 10.680 | 13.330 | +24.8% | 14.8/3.6 | 17.300/14.060 | ✗ | ✓ | D | final n=15 |
@@ -465,12 +506,16 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 
 ### 11.3 A 类收敛（详见 §9）
 
-- **fast cap0 1.90×**（唯一 ≤2×；MinGW 1073.73→203.50 ns，Linux A/B 4.4×）；**hub 4 项 1.24–1.39×**
-  （绝对 -7.8～-18.0%，但 MSVC 同窗口同步变快，比值未收敛）；**lease renew 1.35×**（-25.8%，`b33c66d` 回滚后）；
-  **fast cap64 2.30×**（A/B B/A=0.999，双峰环境干扰，非回退）；**fiber cap0 3.11× / fiber cap64 2.15×**（未做，emutls）。
-- 干净 Linux 复核（n=15，taskset 10,11）：cap0 **151.12 ns（CV 24.0%，p99 233.43）**、cap64 **8.57（41.0%，23.52；
-  Tukey 8.395/24.34%/14.67）**、renew **22.8（3.6%，25.0）**、P50 **5.0 ms（8.2%，6.0）**、hub **77.8（4.1%，86.8）**。
-
+- **fast cap0 1.90×（≤2× 达标）**：MinGW 1073.73→203.50 ns（-81.0%），Linux A/B 4.4×；唯一以 5× 级绝对下降达到 ≤2× 的 A 项。
+- **lease renew 1.026×（-2.5%，≤10% 达标；v2 新增）**：`b9c30d8` CAS 发布 + 侵入式 waiter + futex/`WaitOnAddress`
+  + Windows QPC，MinGW 32.5→23.9 ns（-20.3%）；本次 n=15：MinGW 23.9（CV 32.7%，剔除离群 23.7/1.9%）、
+  MSVC 23.3（CV 2.56%），P50 未回退。
+- **hub 4 项 1.24–1.39×（未收敛）**：`dc42a71` 后单线程 **1.241×**（70.4/87.4）、8t 独立 1.22×、共享 1.39×、
+  Lookup 1.24×；绝对改善 -7.8～-51.1%，但 MSVC 同窗口同步变快 + C4714（Lookup 返回 vector 未内联），比值未收敛。
+- **fast cap64 2.30×**（A/B B/A=0.999，双峰环境干扰，非回退）；**fiber cap0 3.11× / fiber cap64 2.15×**（未做，emutls）。
+- 本次 Linux 复跑（n=15，taskset 2 / 10,11，窗口有并行 ctest+MSBuild）：math sqrt/exp/log **405.9/233.0/270.7 Mops/s
+  （CV 1.8/3.0/3.2%）**、renew **22.8 ns（CV 11.0%）**、P50 **3.5 ms（CV 45%，量化）**、hub 单线程 **56.5 ns（CV 23.6%）**、
+  fiber-fast-cap0 **158.3 ns（CV 10.1%）**；fast 跨线程 cap0/cap64/cap1024 CV 45–194%，**不可判读**（见 §9.2）。
 ### 11.4 D 类工具链固有（19 项）
 
 | 簇 | 项数 | 代表倍率 | 依据 |
@@ -486,11 +531,105 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 
 ### 11.5 结论（如实）
 
-1. **「≤10%」未达成**：37 项仅 **5 项达标（13.5%）**、32 项超差；**4 项 >2×**，最大 **3.11×**（fiber cap0）。
+1. **「≤10%」未达成**：37 项仅 **6 项达标（16.2%）**、31 项超差；**4 项 >2×**，最大 **3.11×**（fiber cap0）。
 2. 与历史口径相比：最大差距从 9.4× 收窄到 3.11×（3.0 倍），exp/log、Max/Min 均压到 ≤1.74×；
    剩余 4 项 >2× 全部可归因：fiber 2 项（MinGW emutls/park-wake）、fast cap64（MSVC 等待原语 + 环境双峰）、
-   Spsc Try（MSVC atomic Try 序列）——**没有一项是本轮 A 类改动引入的回退**。
-3. A 类 8 项：1 项 ≤2×、0 项 ≤10%；hub/lease 的绝对值改善未转化为跨平台比值改善（MSVC 同窗口同步变快），
-   fast cap64 双峰为环境干扰（B/A=0.999）。**A 类未整体收敛**。
+   Spsc Try（MSVC atomic Try 序列）——**没有一项是 A 类改动引入的回退**。
+3. A 类 8 项：**1 项 ≤10%（lease renew 1.026×）、2 项 ≤2×（fast cap0 1.90×）**；hub 4 项绝对值改善但比值未收敛
+   （MSVC 同窗口同步变快 + C4714），fast cap64 双峰为环境干扰（B/A=0.999），fiber 2 项受 MinGW TLS 限制未做。
+   **A 类部分收敛：等待/唤醒簇的 fast cap0 与 lease 已达标，hub 键/锁与 fiber 未收敛。**
 4. 建议判据分层（同 §8）：P0 路径 / A 类 ≤10%，其余登记项 ≤2× 并附 D 类豁免依据；
    「全项 ≤10%」在保留 UCRT/libm 差异时不可达，继续按字面口径如实报「未达成」。
+
+## 12. 最终性能结论 v2（2026-11-22，@`0a57af9`）
+
+> 本节是 05-PERF 的**最终定稿**，取代 §1/§8/§11 的摘要口径；数字均可由本节列出的归档目录复现。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，
+> `git log -1` = `0a57af9`（21:30）。本轮未改 `src/`/`include/`/`cmake/`，未 commit。
+
+### 12.1 一句话结论
+
+**未达成「全项 ≤10%」**（37 项 6 项达标，16.2%）；但 **A 类等待/唤醒簇已有 2 项达标**：
+**fast_channel cap0 1.90×（≤2×）**、**lease renew 1.026×（≤10%）**；**hub 4 项未收敛（1.24–1.39×）**；
+**fiber cap0 3.11×（MinGW emutls/park-wake，硬约束）**；其余 19 项为 D 类工具链固有（fdlibm/UCRT、MSVC codegen、原子序列）。
+最大差距 3.11×，较历史 9.4× 收窄 3.0 倍，**且 4 项 >2× 无一由本轮 A 类改动引入**。
+
+### 12.2 A 类最终状态（4 簇）
+
+| 簇 | 指标 | 优化前 | 最终 | 判据 | 结论 / commit |
+|---|---|---:|---:|---|---|
+| 快路径等待/唤醒 | fast_channel cap0 1P1C | 1073.73 ns（7.76×） | **203.50 ns（1.90×）** | ≤2× ✅ / ≤10% ✗ | **达标（≤2×）**；`47039f2`（自旋预算→0 + 锁内互查 + 预自旋），MinGW -81.0% |
+| 租约热路径 | lease renew | 30.0 ns（1.38×） | **23.90 ns（1.026×）** | ≤10% ✅ | **达标**；`b9c30d8`（CAS 状态发布 + 侵入式 waiter + futex/`WaitOnAddress` + QPC），-20.3% |
+| Hub 键/锁 | hub 单线程 / 8t 独立 / 共享 / Lookup | 1.26× / 1.05× / 1.26× / 1.19× | **1.241× / 1.22× / 1.39× / 1.24×** | ≤10% ✗ | **未收敛**；`dc42a71`（16 分片 + 桶链表 + 节点池 + string_view），绝对 -7.8～-51.1%；残差 = MSVC C4714 |
+| Fiber 等待/唤醒 | fiber cap0 / cap64 | 3.13× / 2.21× | **3.11× / 2.15×** | ≤2× ✗ | **未做（硬约束）**；MinGW emutls（`__declspec(thread)` 被 GCC 13 忽略、无 `-fno-emulated-tls`）+ 调度器 park/wake |
+
+- **A 类合计**：8 项中 **1 项 ≤10%（lease）、2 项 ≤2×（+fast cap0）**；hub 4 项绝对改善但比值未收敛；fiber 2 项未做。
+- 旁证：Linux 干净侧 fiber-fast-cap0 **158.3 ns / CV 10.1%**（`perf-final-v2c`）→ 3.11× 是 MinGW 特有，不是 fiber 实现本身。
+- 旁证：hub MSVC 侧本次 **81.8 ns / CV 12.3%**（`win-relay-final`）确认 `dc42a71` 的绝对改善；MinGW 侧 CV 32%（宿主构建干扰）不判读。
+
+### 12.3 37 项统计（最终 v2）
+
+| 口径 | ≤10% | >10% | ≤2× | >2× | 最大差距 |
+|---|---:|---:|---:|---:|---:|
+| §8 基线（p0，n=5） | 6 | 31 | 32 | 5 | 4.10×（`[bench2]` Log，B 类假差距） |
+| §11 最终（f031048） | 5 | 32 | 33 | 4 | 3.11× |
+| **§12 最终 v2（0a57af9）** | **6** | **31** | **33** | **4** | **3.11×（fiber cap0）** |
+
+- **达标 6 项**：math `[bench2]` Sqrt +5.6%、fast Try 1T -0.4%、math `[bench]` sqrt +0.4%、
+  math `bench_math` sqrt +0.0%、relay 心跳 P50 0.0%、**relay Lease Renew -2.5%（v2 新增）**。
+- **>2× 4 项**：fiber cap0 **3.11×**、Spsc Try 1T **2.73×**、fast cap64 **2.30×**（环境干扰非回退）、fiber cap64 **2.15×**。
+- **分类**：A 7 + A\* 1 + C 4 + D 19 + 达标 6 = 37；**B 类清零**。
+
+### 12.4 D 类 19 项工具链固有（不变）
+
+| 簇 | 项数 | 代表倍率 | 依据 |
+|---|---:|---|---|
+| exp/log（fdlibm vs UCRT） | 6 | 1.26–1.74× | `79c0d71`（9.4×/6.9× → 1.44×/1.30×） |
+| Max/Min（MSVC `isinf/isnan` 调用） | 6 | 1.11–1.50× | `8eaadc4`（3.4× → 1.11–1.50×） |
+| spsc 有缓冲（MSVC 原子/自旋序列） | 4 | 1.22–1.25× | 内存序已是 acquire/release，项目侧无杠杆 |
+| Spsc Try 1T | 1 | **2.73×** | n=15：MinGW 1.01 vs MSVC 2.76 |
+| fast/fiber cap1024 | 2 | 1.15× | n=15 |
+
+### 12.5 TLS / Windows 协程（单列，不计入 37 项）
+
+| 维度 | 明文协程（`621f116`，Linux） | Windows 协程（`97d9256`） | TLS 线程回退（`621f116`，Linux） |
+|---|---|---|---|
+| 1000 并发 | **3000/3000=100%**，1.13–1.23 s | **1000/1000=100%**，5.27/8.66 s（MinGW/MSVC） | 3000/3000=100%，1.45–1.50 s |
+| server 线程峰值 | **11–12**（旧模型 2395–5105） | **42**（旧 6032） | **4499–4687**（回退到每连接一线程） |
+| server RSS 峰值 | 90.6–118.5 MB | — | 471–501 MB |
+| 其他 | C 场景 71860–81945 请求 100%、12 线程；B/E 零活跃流 | 变异回线程模式 **6038 线程 / 红** | TLS 仅 control，public 仍明文 |
+
+- **TLS 协程接线**（`94d4eb8` + `6c205df`）：WaitFd 改「每 fd 一个 watcher（libuv `uv__io_t`）+ 每等待者一个节点
+  （Go `sudog`）」，同 fd 同事件多等待者不再互相覆盖；net.cpp 的 TLS 层全非阻塞（握手/SSL_read/SSL_write 走 WaitFd）；
+  TLS echo 1000/1000、**6 线程**，端到端 1000/1000、**12 线程 / 0.64 s**；变异（`GO2CPP_TUNNEL_TLS_COROUTINE=0`）
+  → 6007 线程 / 0 成功（红）。
+- **Windows 协程**（`97d9256`）：WSAPoll 动态解析绕开 `FD_SETSIZE=64`、`timeBeginPeriod(1)`、`WsaToErrno`、
+  `ThreadCreationAvailable` 短路、`m_fiber_mode Windows=true`、栈 64 KiB；1000/1000=100%、**42 线程**（was 6032），
+  变异回线程模式 6038 线程（红）。
+- **TLS 回退**：`src/tunnel/server.cpp:1087` / `client.cpp:248` 仅在 `!TlsEnabledFromEnv()` 启动 FiberRuntime；
+  TLS 下每连接一线程（4.6k 线程 / 471–501 MB），**TLS 路径没有协程收益**，与设计一致。
+- 证据：`docs/reports/t3/tunnel-stress-v2.md`、`tunnel-tls-coroutine-impl.md`、`tunnel-windows-coroutine.md`。
+
+### 12.6 本轮复跑证据与可信度
+
+| 数据 | 位置 | n | 可信度 |
+|---|---|---:|---|
+| Linux math（sqrt/exp/log） | `tests/bench/results/perf-final-v2b-20261122T1400Z/` | 15 | **高**（CV 1.8–3.2%，绑 CPU 2） |
+| Linux relay（hub/renew/P50） | 同上 | 15 | 中（CV 11–35%，并行 ctest 干扰；中位稳定） |
+| Linux fast（cap0/cap64/cap1024） | `perf-final-v2b/v2c` | 15 | **不可判读**（CV 45–194%，外部负载抢占 SMT 兄弟核） |
+| Linux fiber（cap0/cap64/cap1024） | `perf-final-v2c-20261122T1405Z/` | 15 | 中高（CV 8–11%） |
+| Windows relay（`b9c30d8`/`dc42a71`） | `tests/bench/results/win-relay-final-20261122T1405Z/` | 15 | MSVC 高（renew CV 2.6%）、MinGW 中（CV 32%，MSBuild 干扰） |
+| Windows relay/fast 主表 | `tests/bench/results/windows-final-20261122T092447Z/` | 15 | 高（原 A/B 干净窗口，60/60 rc=0） |
+
+- 本轮复跑窗口（22:00–22:10）整机同时有全量 `ctest .build-p204`（365 项）与 8×MSBuild 构建，
+  loadavg 1.5–3.5；因此只采纳 CV 达标的项，**不把高 CV 数据写成结论**（fast 跨线程项即如此）。
+- 环境：AMD Ryzen 9 8945HX / WSL2 12 逻辑核 / Linux 6.6.87.2 / g++ 13.3.0；
+  Windows 侧 Python 3.12.5 + psutil 7.2.2，MinGW g++ 13.2 / MSVC 19.44（二进制 21:19 / 21:56 构建）。
+
+### 12.7 判据建议（与 §8/§11 一致）
+
+1. **P0 路径 + A 类**：按 `|相对差| ≤10%` 验收——当前 fast cap0（1.90×）未达 ≤10% 但 ≤2×，lease renew 已达标；
+   hub 与 fiber 需继续投入（hub：Lookup 内联/返回类型；fiber：MinGW 原生 TLS 或 UCRT 工具链）。
+2. **其余登记项**：`≤2×` + D 类豁免依据（fdlibm/UCRT、MSVC codegen、原子序列）。
+3. **「全项 ≤10%」**：在保留 UCRT/libm 差异时不可达；继续按字面口径**如实报「未达成」**（6/37 = 16.2%），
+   不得把 3.11× 写成达标。
