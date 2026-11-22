@@ -20,6 +20,10 @@
 
 #include "go2cpp/tunnel/client.hpp"
 
+// T-04：协程运行时与流适配器定义在 server.hpp 的 detail 命名空间里（两端共用
+// 一份实现；该头文件不反向依赖 client）。
+#include "go2cpp/tunnel/server.hpp"
+
 #include "go2cpp/hash/sha256.hpp"
 #include "go2cpp/logging/log.hpp"
 #include "go2cpp/relay/splice_pipe.hpp"
@@ -28,6 +32,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <new>
 #include <utility>
 
 #if defined(__GLIBC__)
@@ -40,6 +45,23 @@ namespace {
 
 /// `Stop()` 等待转发线程退出的上限（毫秒），与 server 侧同口径。
 constexpr int kStopTimeoutMs = 15000;
+
+/// 是否要求 TLS（`GO2CPP_TUNNEL_TLS` 为真）。TLS 下数据面保持线程模式：
+/// 控制连接是密文，`MuxStream::Write` 内部的 `SSL_write` 会把协程 worker
+/// 卡住，而 TLS 不在本次改动范围（net.cpp 只读）。
+bool TlsEnabledFromEnv() {
+    const char* value = std::getenv("GO2CPP_TUNNEL_TLS");
+    if (value == nullptr) {
+        return false;
+    }
+    std::string text(value);
+    for (char& character : text) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    return text == "1" || text == "true" || text == "on" || text == "yes";
+}
 
 /// 空闲回收的默认阈值（毫秒）：连续这么久没有在途流就把空闲堆还给内核。
 ///
@@ -223,6 +245,18 @@ bool TunnelClient::Start(ErrorPtr* err) {
     // 重启复位的另一半：上次因 fatal 停下的客户端再次 Start 时必须重新允许
     // 连接，否则 RunLoop 首次判断就退出（表现为「启动即停」）。
     m_fatal.store(false, std::memory_order_release);
+    // T-04：数据面协程运行时（TLS 下保持线程模式，原因见 server.hpp）。
+    m_fiber_mode = false;
+#if !defined(_WIN32)
+    if (!TlsEnabledFromEnv()) {
+        m_fiber_runtime.reset(new (std::nothrow) detail::FiberRuntime());
+        if (m_fiber_runtime && m_fiber_runtime->Start(4, 32U * 1024U)) {
+            m_fiber_mode = true;
+        } else {
+            m_fiber_runtime.reset();
+        }
+    }
+#endif
     try {
         m_run_thread = std::thread([this] { RunLoop(); });
     } catch (const std::exception& error) {
@@ -299,6 +333,13 @@ void TunnelClient::Stop() {
     }
     m_data_threads.clear();
     (void)WaitWorkers(kStopTimeoutMs);
+    // T-04：协程运行时最后停：上面已 shutdown 在途本地连接，协程读到 EOF /
+    // ECANCELED 后自行退出；Stop() 再等协程收尾并 join worker 线程。
+    if (m_fiber_runtime) {
+        m_fiber_runtime->Stop();
+        m_fiber_runtime.reset();
+    }
+    m_fiber_mode = false;
     // 与 RunOnce 一致：Stop 也不能清掉服务端分配的随机子域名，否则下次 Start
     // 会拿新名字、旧公网 URL 失效（A4 P1-2 的另一半）。
     std::string last_subdomain;
@@ -840,6 +881,18 @@ bool TunnelClient::RunOnce() {
     return true;
 }
 
+bool TunnelClient::SpawnTask(std::function<void()> task) {
+    if (m_fiber_mode && m_fiber_runtime) {
+        return m_fiber_runtime->Spawn(std::move(task));
+    }
+    try {
+        std::thread(std::move(task)).detach();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
     if (!stream) {
         return;
@@ -886,33 +939,32 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
             std::lock_guard<std::mutex> lock(registry->mutex);
             ++registry->active;
         }
-        try {
-            // 线程只捕获 registry（shared_ptr）与 stream，不碰 `this`：
-            // 即使 Stop 已经返回、客户端开始析构也不会悬垂。
-            std::thread([registry, stream] {
-                const std::string response = LocalErrorResponse(
-                    503, "Service Unavailable", "too many concurrent streams");
-                (void)stream->Write(response.data(), response.size());
-                // 不能立刻 Close：CLOSE 走独立的控制帧队列，服务端可能先
-                // 收到 CLOSE（把它从流表 erase）再收到 503，DATA 因找不到
-                // stream_id 被丢，浏览器只看到空响应——实测 300 并发超限
-                // 172 个里只有 19 个拿到 503。写完 503 后等对端读完并关闭
-                // （浏览器按 `Connection: close` 关闭 → 服务端发 CLOSE），
-                // 最多等 200 ms 后兜底 Close，避免对端不守约时流悬挂。
-                constexpr int kRejectDrainMs = 200;
-                for (int elapsed_ms = 0;
-                     elapsed_ms < kRejectDrainMs && !stream->peer_closed();
-                     elapsed_ms += 5) {
-                    std::this_thread::sleep_for(
-                        std::chrono::milliseconds(5));
-                }
-                (void)stream->Close();
-                std::lock_guard<std::mutex> lock(registry->mutex);
-                --registry->active;
-                registry->cv.notify_all();
-            }).detach();
-        } catch (...) {
-            // 线程创建失败是真正的资源耗尽：已无法异步写响应，只能关流，
+        // T-04：协程模式下拒绝路径同样不阻塞接收线程，只是不再占一条线程。
+        // task 只捕获 registry（shared_ptr）与 stream，不碰 `this`：即使
+        // Stop 已经返回、客户端开始析构也不会悬垂。
+        const auto reject_task = [registry, stream] {
+            const std::string response = LocalErrorResponse(
+                503, "Service Unavailable", "too many concurrent streams");
+            (void)stream->Write(response.data(), response.size());
+            // 不能立刻 Close：CLOSE 走独立的控制帧队列，服务端可能先
+            // 收到 CLOSE（把它从流表 erase）再收到 503，DATA 因找不到
+            // stream_id 被丢，浏览器只看到空响应——实测 300 并发超限
+            // 172 个里只有 19 个拿到 503。写完 503 后等对端读完并关闭
+            // （浏览器按 `Connection: close` 关闭 → 服务端发 CLOSE），
+            // 最多等 200 ms 后兜底 Close，避免对端不守约时流悬挂。
+            constexpr int kRejectDrainMs = 200;
+            for (int elapsed_ms = 0;
+                 elapsed_ms < kRejectDrainMs && !stream->peer_closed();
+                 elapsed_ms += 5) {
+                detail::FiberRuntime::Sleep(5);
+            }
+            (void)stream->Close();
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            --registry->active;
+            registry->cv.notify_all();
+        };
+        if (!SpawnTask(reject_task)) {
+            // 投递失败是真正的资源耗尽：已无法异步写响应，只能关流，
             // 但必须留下日志（旧实现静默丢弃，运维没有任何线索）。
             GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
                 << "cannot spawn 503 worker (thread creation failed), "
@@ -934,16 +986,14 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
     if (m_metric_streams != nullptr) {
         m_metric_streams->Inc();
     }
-    try {
-        // 递减与 notify 同在锁内：等待方看到 active == 0 时，本线程对 cv
-        // 的访问必然已经结束（否则析构会与 broadcast 竞争）。
-        std::thread([this, registry, stream] {
+    // 递减与 notify 同在锁内：等待方看到 active == 0 时，本 worker 对 cv
+    // 的访问必然已经结束（否则析构会与 broadcast 竞争）。
+    if (!SpawnTask([this, registry, stream] {
             RelayLocal(stream);
             std::lock_guard<std::mutex> lock(registry->mutex);
             --registry->active;
             registry->cv.notify_all();
-        }).detach();
-    } catch (...) {
+        })) {
         {
             std::lock_guard<std::mutex> lock(registry->mutex);
             --registry->active;
@@ -955,7 +1005,9 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
 
 void TunnelClient::RelayLocal(const MuxStream::Ptr& stream) {
     std::string error;
-    TcpConn::Ptr local = TcpConn::Dial(
+    // T-04：协程里用非阻塞 connect + 协程等待（`TcpConn::Dial` 的阻塞 poll
+    // 会在本地 accept 队列满时卡住整条 worker）。
+    TcpConn::Ptr local = detail::FiberDial(
         m_config.local_host, m_config.local_port,
         std::max(100, m_config.dial_timeout_ms), &error);
     if (!local) {
@@ -979,21 +1031,50 @@ void TunnelClient::RelayLocal(const MuxStream::Ptr& stream) {
     // 关闭隧道流，CLOSE 帧会先于剩余 DATA 到达服务端，响应体被截断。因此
     // **本地侧 EOF 不传播**：让服务端在公网侧读到 EOF（浏览器收到完整响应后
     // 关闭连接）再关闭隧道流，本端随隧道流 EOF 一起收尾。
-    SocketStream local_stream(local, 1000);
-    EofClosingStream tunnel_side(stream.get(), &local_stream);
+    // T-04：协程上下文里用 FiberSocketStream / MuxFiberStream（等待时让出
+    // worker）；线程模式（TLS / Windows）保持原适配器。
+    const bool fiber_mode = m_fiber_mode && detail::FiberRuntime::InFiber();
+    std::unique_ptr<SocketStream> local_stream_thread;
+    std::unique_ptr<detail::FiberSocketStream> local_stream_fiber;
+    relay::Stream* local_base = nullptr;
+    if (fiber_mode) {
+        local_stream_fiber.reset(new detail::FiberSocketStream(local, 1000));
+        local_base = local_stream_fiber.get();
+    } else {
+        local_stream_thread.reset(new SocketStream(local, 1000));
+        local_base = local_stream_thread.get();
+    }
+    std::unique_ptr<detail::MuxFiberStream> mux_fiber;
+    relay::Stream* tunnel_stream = stream.get();
+    if (fiber_mode) {
+        mux_fiber.reset(new detail::MuxFiberStream(stream));
+        tunnel_stream = mux_fiber.get();
+    }
+    EofClosingStream tunnel_side(tunnel_stream, local_base);
     relay::PipeConfig pipe_config;
     // 合并写：与 server 侧同口径，单 chunk 256 KiB（MuxStream::Write 一次提交）。
     pipe_config.copy_buf = 256U * 1024U;
     pipe_config.queue_cap = 512U * 1024U;
     pipe_config.write_timeout = std::chrono::milliseconds(30000);
-    if (relay::SpliceEnabledFromEnv() && relay::SplicePipe::Supported() &&
-        local_stream.NativeFd() >= 0 && stream->NativeFd() >= 0) {
-        relay::SplicePipe splice_pipe(local_stream.NativeFd(),
+    if (fiber_mode) {
+        // T-04：每方向一份 32 KiB 缓冲（256 KiB × 2 方向 × 1000 并发会把
+        // 线程栈省下的内存全吃掉）。
+        const std::size_t fiber_buf =
+            std::min<std::size_t>(pipe_config.copy_buf, 32U * 1024U);
+        if (!detail::FiberRelay(*m_fiber_runtime, local_base, &tunnel_side,
+                                fiber_buf, 30000)) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "client fiber relay ended with error";
+        }
+    } else if (relay::SpliceEnabledFromEnv() &&
+        relay::SplicePipe::Supported() && local_base->NativeFd() >= 0 &&
+        stream->NativeFd() >= 0) {
+        relay::SplicePipe splice_pipe(local_base->NativeFd(),
                                       stream->NativeFd());
         ErrorPtr splice_error;
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);
     } else {
-        relay::RelayPipe pipe(&local_stream, &tunnel_side, pipe_config);
+        relay::RelayPipe pipe(local_base, &tunnel_side, pipe_config);
         ErrorPtr pipe_error;
         if (!pipe.Run(m_stop_ctx, &pipe_error)) {
             // 见 server.cpp 同处注释：数据面失败不能被丢。

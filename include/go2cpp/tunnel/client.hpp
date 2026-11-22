@@ -48,6 +48,10 @@
 namespace go2cpp {
 namespace tunnel {
 
+namespace detail {
+class FiberRuntime;
+}  // namespace detail
+
 /// `TunnelClient` 配置。
 struct TunnelClientConfig {
     /// 服务端控制端口主机。
@@ -208,6 +212,9 @@ private:
     void HandleOpen(const MuxStream::Ptr& stream);
     /// 在独立线程里把隧道流与本地 TCP 对接。
     void RelayLocal(const MuxStream::Ptr& stream);
+    /// 投递一个流 worker：协程模式进协程调度器，否则起 detached 线程。
+    /// @return true 已投递；false 资源不足（调用方关流并记日志）。
+    bool SpawnTask(std::function<void()> task);
     void Emit(const std::string& message) const;
     void SetState(bool online_now, const std::string& subdomain,
                   const std::string& url);
@@ -291,6 +298,12 @@ private:
     std::atomic<bool> m_server_draining{false};
     std::atomic<bool> m_data_started{false};
     std::vector<std::thread> m_data_threads;
+
+    /// 数据面协程调度器（T-04）：非 TLS 时每条流的两个方向都跑协程，线程数
+    /// 不再随并发流数增长。TLS / Windows 下退化为线程模式。
+    std::unique_ptr<detail::FiberRuntime> m_fiber_runtime;
+    /// 是否启用协程模式（非 TLS 且运行时启动成功）。
+    bool m_fiber_mode = false;
 
     /// `Stop()` 的取消信号：所有在途 `RelayPipe::Run` / `SplicePipe::Run`
     /// 都挂在它下面。

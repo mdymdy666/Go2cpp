@@ -34,8 +34,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#if !defined(_WIN32)
+#include <sys/resource.h>  // getrlimit(RLIMIT_NPROC)：线程资源健康检查
+#endif
 #include <deque>
 #include <cstring>
+#include <memory>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -290,6 +295,13 @@ std::int64_t NowMs() {
         .count();
 }
 
+// 协程感知的读写（定义在 SendResponse 之前，这里先声明：ReadHttpHead 在
+// 文件里出现得更早）。
+IoResult FiberRead(const TcpConn::Ptr& conn, void* data, std::size_t length,
+                   int timeout_ms);
+bool FiberWriteAll(const TcpConn::Ptr& conn, const void* data,
+                   std::size_t length, int timeout_ms);
+
 /// 先把请求头读出来；`*extra` 是多读的 body 字节（不能丢）。
 bool ReadHttpHead(TcpConn::Ptr conn, std::string* head, std::string* extra,
                   std::string* err) {
@@ -310,7 +322,7 @@ bool ReadHttpHead(TcpConn::Ptr conn, std::string* head, std::string* extra,
             }
             return false;
         }
-        const IoResult result = conn->Read(chunk.data(), chunk.size(), 2000);
+        const IoResult result = FiberRead(conn, chunk.data(), chunk.size(), 2000);
         if (result.ok()) {
             buffer.append(chunk.data(), result.count);
             continue;
@@ -385,11 +397,171 @@ std::string RewriteRequestHead(const HttpHead& head, const std::string& path,
     return out;
 }
 
+/// 是否要求 TLS（`GO2CPP_TUNNEL_TLS` 为真）。
+///
+/// @details TLS 下数据面**必须**保持「每连接一线程」：fd 上是密文，
+///          `SSL_read/SSL_write` 的等待不能交给协程（直接 recv 会读到
+///          密文），而 net.cpp 不在本次改动范围内。TLS 压测规模小，线程
+///          模式可接受。
+bool TlsEnabledFromEnv() {
+    const char* value = std::getenv("GO2CPP_TUNNEL_TLS");
+    if (value == nullptr) {
+        return false;
+    }
+    const std::string text = ToLower(value);
+    return text == "1" || text == "true" || text == "on" || text == "yes";
+}
+
+/// 线程资源健康检查（T-03 语义在协程模式下的保留）。
+///
+/// @details 协程模式不再为每条连接创建线程，但「进程已经建不出线程」仍是
+///          不可运维状态：MuxSession / accept 之外的按需线程都会失败。旧
+///          实现用 `RLIMIT_NPROC` 注入验证「资源耗尽 → 503」；这里保留同一
+///          可观测语义——只有确实设置了 NPROC 上限时才真的探测一次线程创建，
+///          正常部署（无限）只是一次 getrlimit，零额外线程。
+bool ThreadCreationAvailable() {
+#if !defined(_WIN32)
+    struct rlimit limit {};
+    if (::getrlimit(RLIMIT_NPROC, &limit) != 0 ||
+        limit.rlim_cur == RLIM_INFINITY) {
+        return true;
+    }
+#endif
+    try {
+        std::thread probe([] {});
+        probe.join();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+/// 协程感知的读：协程上下文里直接 recv + `WaitFd()`（让出 CPU），否则走
+/// 协程感知的读：协程上下文里直接 recv + `WaitFd()`（让出 CPU），否则走
+/// `TcpConn::Read`（TLS / 线程模式）。
+IoResult FiberRead(const TcpConn::Ptr& conn, void* data, std::size_t length,
+                   int timeout_ms) {
+    IoResult result;
+    if (!conn) {
+        result.error = EBADF;
+        return result;
+    }
+    if (length == 0) {
+        return result;
+    }
+    if (!detail::FiberRuntime::InFiber()) {
+        return conn->Read(data, length, timeout_ms);
+    }
+    auto* bytes = static_cast<std::uint8_t*>(data);
+    const auto deadline =
+        timeout_ms < 0
+            ? std::chrono::steady_clock::time_point::max()
+            : std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        if (conn->closed()) {
+            result.error = ECANCELED;
+            return result;
+        }
+        const auto received = platform::Recv(conn->handle(), bytes, length, 0);
+        if (received > 0) {
+            result.count = static_cast<std::size_t>(received);
+            return result;
+        }
+        if (received == 0) {
+            result.eof = true;
+            return result;
+        }
+        const int error = detail::LastSocketError();
+        if (error == EINTR) {
+            continue;
+        }
+        if (error == ECONNRESET || error == EPIPE) {
+            result.eof = true;
+            return result;
+        }
+        if (error != EAGAIN && error != EWOULDBLOCK) {
+            result.error = error;
+            return result;
+        }
+        int wait_ms = -1;
+        if (timeout_ms >= 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                result.error = ETIMEDOUT;
+                return result;
+            }
+            wait_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now)
+                    .count());
+            if (wait_ms <= 0) {
+                result.error = ETIMEDOUT;
+                return result;
+            }
+        }
+        const int waited =
+            detail::FiberRuntime::WaitFd(conn->handle(), POLLIN, wait_ms);
+        if (waited == 0 || waited == ETIMEDOUT) {
+            continue;
+        }
+        result.error = waited;
+        return result;
+    }
+}
+
+/// 协程感知的「写满」：与 `TcpConn::WriteAll` 语义一致，只有等待方式不同。
+bool FiberWriteAll(const TcpConn::Ptr& conn, const void* data,
+                   std::size_t length, int timeout_ms) {
+    if (!conn) {
+        return false;
+    }
+    if (!detail::FiberRuntime::InFiber()) {
+        return conn->WriteAll(data, length, timeout_ms, nullptr);
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::size_t offset = 0;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max(0, timeout_ms));
+    while (offset < length) {
+        if (conn->write_closed()) {
+            return false;
+        }
+        const auto sent = platform::Send(conn->handle(), bytes + offset,
+                                         length - offset, MSG_NOSIGNAL);
+        if (sent > 0) {
+            offset += static_cast<std::size_t>(sent);
+            continue;
+        }
+        const int error = detail::LastSocketError();
+        if (sent < 0 && error == EINTR) {
+            continue;
+        }
+        if (sent < 0 && error != EAGAIN && error != EWOULDBLOCK) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        const int wait_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
+                .count());
+        const int waited = detail::FiberRuntime::WaitFd(
+            conn->handle(), POLLOUT, std::max(1, wait_ms));
+        if (waited != 0 && waited != ETIMEDOUT) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// 向公网连接写一段响应并关闭。
 /// 向公网连接写一段响应并关闭。
 void SendResponse(TcpConn::Ptr conn, int code, const char* reason,
                   const std::string& content_type, const std::string& body) {
     const std::string response = BuildResponse(code, reason, content_type, body);
-    (void)conn->WriteAll(response.data(), response.size(), 10000, nullptr);
+    (void)FiberWriteAll(conn, response.data(), response.size(), 10000);
     conn->Shutdown();
 }
 
@@ -912,6 +1084,21 @@ bool TunnelServer::Start(ErrorPtr* err) {
     m_control_port = m_control_listener->BoundPort();
     m_public_port = m_public_listener->BoundPort();
 
+    // T-04：数据面协程运行时。TLS 下保持线程模式（fd 上是密文，SSL_read 的
+    // 等待不能绕开 TLS 解密）；Windows 构建的 FiberRuntime 退化为线程。
+    m_fiber_mode = false;
+#if !defined(_WIN32)
+    if (!TlsEnabledFromEnv()) {
+        m_fiber_runtime.reset(new (std::nothrow) detail::FiberRuntime());
+        if (m_fiber_runtime && m_fiber_runtime->Start(4, 32U * 1024U)) {
+            m_fiber_mode = true;
+        } else {
+            m_fiber_runtime.reset();
+        }
+    }
+#endif
+
+    // T-03 同类：启动期线程创建失败不能把 std::system_error 抛给调用方
     // T-03 同类：启动期线程创建失败不能把 std::system_error 抛给调用方
     // （server_main 未捕获 → std::terminate）。统一转成 Start 的 false + err，
     // 并停掉已启动的部分（Stop() 会 join 已起的 accept 线程、关闭监听）。
@@ -1037,6 +1224,13 @@ void TunnelServer::Stop() {
     }
     m_workers->cv.notify_all();
     (void)WaitWorkers(kHeadTimeoutMs + 5000);
+    // T-04：协程运行时最后停：上面已 shutdown 所有在途连接，协程读到 EOF /
+    // ECANCELED 后自行退出；Stop() 再等协程收尾并 join worker 线程。
+    if (m_fiber_runtime) {
+        m_fiber_runtime->Stop();
+        m_fiber_runtime.reset();
+    }
+    m_fiber_mode = false;
     Emit("server stopped");
 }
 
@@ -1111,12 +1305,36 @@ void TunnelServer::PublicAcceptLoop() {
                          "server connection limit reached\n");
             continue;
         }
-        // T-03：先确认工作线程真的起来，再计「已接受连接」。Spawn 失败
-        // 时回 503 并关闭，不把失败连接算成成功（成功路径语义不变）。
-        if (!Spawn([this, conn, lease] {
+        // T-04：协程模式把连接交给固定数量的 worker（不再每连接一线程）；
+        // 线程模式（TLS / Windows / 运行时启动失败）保持原语义。
+        bool dispatched = false;
+        // T-03 的可观测语义在协程模式下保留：进程建不出线程时用 503 拒绝，
+        // 并递增 spawn_failures / 打事件日志，而不是把失败静默成半开连接。
+        if (m_fiber_mode && !ThreadCreationAvailable()) {
+            if (m_metric_spawn_failures != nullptr) {
+                m_metric_spawn_failures->Inc();
+            }
+            Emit("[tunnel] public connection rejected: worker spawn failed (503)");
+            SendResponse(conn, 503, "Service Unavailable",
+                         "text/plain; charset=utf-8",
+                         "server worker unavailable (thread spawn failed)\n");
+            continue;
+        }
+        if (m_fiber_mode && m_fiber_runtime) {
+            dispatched = m_fiber_runtime->Spawn([this, conn, lease] {
+                (void)lease;  // 租约只负责在协程结束时归还名额
+                HandlePublic(conn);
+            });
+        }
+        if (!dispatched && !m_fiber_mode) {
+            // T-03：先确认工作线程真的起来，再计「已接受连接」。Spawn 失败
+            // 时回 503 并关闭，不把失败连接算成成功（成功路径语义不变）。
+            dispatched = Spawn([this, conn, lease] {
                 (void)lease;  // 租约只负责在 worker 结束时归还名额
                 HandlePublic(conn);
-            })) {
+            });
+        }
+        if (!dispatched) {
             Emit("[tunnel] public connection rejected: worker spawn failed (503)");
             SendResponse(conn, 503, "Service Unavailable",
                          "text/plain; charset=utf-8",
@@ -1674,17 +1892,36 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         m_config.strip_prefix && !route.host_mode);
     prefix += extra;
 
-    SocketStream public_stream(conn, 1000);
-    PrefixedStream public_with_prefix(&public_stream, std::move(prefix));
+    // T-04：协程上下文里用 FiberSocketStream（等待时让出 worker）；线程模式
+    // （TLS / Windows / 运行时未启动）保持 SocketStream。
+    std::unique_ptr<SocketStream> public_stream_thread;
+    std::unique_ptr<detail::FiberSocketStream> public_stream_fiber;
+    relay::Stream* public_base = nullptr;
+    if (m_fiber_mode && detail::FiberRuntime::InFiber()) {
+        public_stream_fiber.reset(new detail::FiberSocketStream(conn, 1000));
+        public_base = public_stream_fiber.get();
+    } else {
+        public_stream_thread.reset(new SocketStream(conn, 1000));
+        public_base = public_stream_thread.get();
+    }
+    PrefixedStream public_with_prefix(public_base, std::move(prefix));
     // 只有「路径前缀 + 强制 close」模式才按 Content-Length 主动收尾：
     // 子域名模式下一个隧道流可能承载多个 keep-alive 响应，不能提前关。
     // HEAD 请求的响应没有 body（RFC 7231 §4.3.2），必须把方法传进去：否则
     // CL 描述的是 GET 体积、body 永不到达，流永远不会完成（P0-1/T-01）。
+    // 隧道侧：协程模式下用 MuxFiberStream（轮询 bytes_in 等待数据），避免
+    // 阻塞式 MuxStream::Read 的条件变量卡住整条 worker 线程。
+    std::unique_ptr<detail::MuxFiberStream> mux_fiber;
+    relay::Stream* tunnel_stream = stream.get();
+    if (m_fiber_mode && detail::FiberRuntime::InFiber()) {
+        mux_fiber.reset(new detail::MuxFiberStream(stream));
+        tunnel_stream = mux_fiber.get();
+    }
     ResponseCompletionGuard public_guard(
-        &public_with_prefix, stream.get(),
+        &public_with_prefix, tunnel_stream,
         m_config.strip_prefix && !route.host_mode, head.method == "HEAD");
-    EofClosingStream public_side(&public_guard, stream.get());
-    EofClosingStream tunnel_side(stream.get(), &public_with_prefix);
+    EofClosingStream public_side(&public_guard, tunnel_stream);
+    EofClosingStream tunnel_side(tunnel_stream, &public_with_prefix);
     if (m_metric_streams != nullptr) {
         m_metric_streams->Inc();
     }
@@ -1697,9 +1934,21 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     // splice 零拷贝：两端都必须是内核 socket。隧道侧是 MuxStream（用户态帧化），
     // NativeFd() 返回 -1，因此当前拓扑下恒回退 RelayPipe——保留接线是为了让
     // 「raw socket 对 socket」的转发（裸 TCP 隧道 / 后续 per-stream 数据通道）直接受益。
-    if (relay::SpliceEnabledFromEnv() && relay::SplicePipe::Supported() &&
-        public_stream.NativeFd() >= 0 && stream->NativeFd() >= 0) {
-        relay::SplicePipe splice_pipe(public_stream.NativeFd(),
+    if (m_fiber_mode && detail::FiberRuntime::InFiber()) {
+        // T-04：两条协程双向中继（一方向本协程，另一方向投递给别的 worker）。
+        // 每方向一份缓冲：协程模式下按 32 KiB 上限算（256 KiB × 2 方向 ×
+        // 1000 并发 = 512 MB，会吃掉线程栈省下的全部内存收益）。
+        const std::size_t fiber_buf =
+            std::min<std::size_t>(pipe_config.copy_buf, 32U * 1024U);
+        if (!detail::FiberRelay(*m_fiber_runtime, &public_side, &tunnel_side,
+                                fiber_buf, 30000)) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "server fiber relay ended with error: stream="
+                << stream->id();
+        }
+    } else if (relay::SpliceEnabledFromEnv() && relay::SplicePipe::Supported() &&
+        public_base->NativeFd() >= 0 && stream->NativeFd() >= 0) {
+        relay::SplicePipe splice_pipe(public_base->NativeFd(),
                                       stream->NativeFd());
         ErrorPtr splice_error;
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);

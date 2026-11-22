@@ -41,12 +41,18 @@
 
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/metrics/metrics.hpp"
+#include "go2cpp/platform/socket_compat.hpp"  // platform::Recv / platform::Send
 #include "go2cpp/tunnel/mux.hpp"
 
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -55,6 +61,15 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <ucontext.h>
+#include <unistd.h>
+#endif
 
 namespace go2cpp {
 namespace tunnel {
@@ -128,6 +143,980 @@ struct TunnelSnapshot {
     std::size_t data_connections = 0;  ///< 该隧道的数据连接数（控制/数据分离）。
     bool draining = false;             ///< 是否正在优雅关闭。
 };
+
+// ============================================================================
+// 内部（非公开 API）：事件循环 + 有栈协程（T-04）
+//
+// 背景：改造前「每条公网连接 / 每条数据流」各起 detached 线程，1000 并发时
+// server 峰值 4807–5105 线程 / 482–512 MB，容量随线程数线性见顶。这里用一个
+// 极小的协作式调度器把「每连接一线程」换成「每连接一协程」：
+//
+//   - K 条 worker 线程，每条自己 poll 自己分管的 fd；
+//   - 每个连接 / 流的每个方向是一个有栈协程（ucontext 切换）；
+//   - 唯一阻塞点是 fd 等待与定时等待（WaitFd / Sleep），都会把 CPU 让给同
+//     worker 的其它协程，因此 K 条线程可以承载上万连接；
+//   - **协程内不得调用会阻塞线程的接口**（TcpConn::Read/WriteAll、SSL_read、
+//     condition_variable::wait）——这些会把整条 worker 卡住。隧道的数据面
+//     IO 因此统一走下面三个适配器（FiberSocketStream / MuxFiberStream /
+//     FiberRelay），TLS 连接不进入该模式（见 TunnelServer 的 m_fiber_mode）。
+//
+// 该命名空间不是公开 API：仅 server.cpp / client.cpp 使用，签名可能随实现
+// 调整；对外承诺只有 TunnelServer / TunnelClient 的既有接口。
+// ============================================================================
+namespace detail {
+
+#if !defined(_WIN32)
+
+/**
+ * @brief 协作式协程调度器（POSIX：ucontext 栈切换）。
+ *
+ * ## 定位
+ * 隧道数据面的**唯一执行器**：每条公网连接 / 数据流在 `Spawn()` 投递的
+ * 协程里跑原有的线性代码，阻塞的 socket 等待改写为 `WaitFd()`。
+ *
+ * ## 并发/失败语义
+ * - `Spawn()` 任意线程可调；协程固定在一个 worker 上，不迁移。
+ * - 协程体内抛出的异常被就地吞掉（穿越 ucontext 会 std::terminate）。
+ * - `Stop()` 幂等：唤醒所有等待者、等协程退出（最多 5 s），join worker。
+ * - 不变量：`Stop()` 返回后不再有协程运行；`Spawn()` 在停止后返回 false。
+ */
+class FiberRuntime final {
+public:
+    FiberRuntime() = default;
+    ~FiberRuntime() { Stop(); }
+
+    FiberRuntime(const FiberRuntime&) = delete;
+    FiberRuntime& operator=(const FiberRuntime&) = delete;
+
+    /// @brief 启动 worker 线程。
+    /// @param workers worker 数（建议 2–8；每 worker 一条 OS 线程）。
+    /// @param stack_bytes 每个协程栈大小（默认 32 KiB）。
+    /// @return 成功 true；已启动或线程创建失败 false。
+    bool Start(int workers = 4, std::size_t stack_bytes = 32U * 1024U);
+
+    /// @brief 停止并回收（幂等）。
+    void Stop();
+
+    /// @brief 是否已启动。
+    bool started() const noexcept {
+        return m_started.load(std::memory_order_acquire);
+    }
+
+    /// @brief 投递一个协程。
+    /// @return true 已入队；false 未启动或资源不足（调用方按失败处理）。
+    bool Spawn(std::function<void()> fn);
+
+    /// @brief 当前线程是否跑在协程上（决定 IO 走协程等待还是阻塞调用）。
+    static bool InFiber() noexcept { return tl_fiber != nullptr; }
+
+    /**
+     * @brief 等待 fd 就绪（协程上让出 CPU；普通线程退化为 poll）。
+     * @return 0 就绪；ETIMEDOUT 超时；ECANCELED 运行时已停止；其它 errno。
+     */
+    static int WaitFd(SocketHandle fd, short events, int timeout_ms);
+
+    /// @brief 定时等待（协程上让出；普通线程 sleep_for）。
+    static void Sleep(int ms);
+
+private:
+    /// 一个协程：独立栈 + 保存的寄存器上下文。
+    struct Fiber {
+        ucontext_t ctx{};
+        char* stack = nullptr;
+        std::size_t stack_size = 0;
+        std::function<void()> fn;
+        FiberRuntime* runtime = nullptr;
+        bool finished = false;
+        /// WaitFd/Sleep 的唤醒结果（0 / ETIMEDOUT / ECANCELED）。
+        int wait_result = 0;
+        /// Sleep 到期时刻（毫秒）；-1 表示不在定时队列。
+        std::int64_t wake_at_ms = -1;
+    };
+
+    struct Waiter {
+        Fiber* fiber = nullptr;
+        int fd = -1;
+        short events = 0;
+        std::int64_t deadline_ms = -1;  ///< -1 表示无限等待。
+    };
+
+    struct Worker {
+        std::thread thread;
+        ucontext_t sched{};
+        std::deque<Fiber*> ready;
+        /// key = (fd << 8) | events，同一 fd 的读/写方向各占一格。
+        std::map<std::uint64_t, Waiter> waiters;
+        std::vector<Fiber*> sleepers;
+        std::vector<char*> free_stacks;
+        std::mutex mutex;
+        int wake_read = -1;
+        int wake_write = -1;
+        bool stop = false;
+    };
+
+    static void FiberEntry();
+    static void WorkerLoop(FiberRuntime* runtime, Worker* worker);
+    static std::int64_t NowMs();
+    static void WakeWorker(Worker* worker);
+    void RecycleFiber(Worker* worker, Fiber* fiber);
+
+    std::vector<std::unique_ptr<Worker>> m_workers;
+    std::atomic<bool> m_started{false};
+    std::atomic<std::size_t> m_next{0};
+    std::atomic<std::size_t> m_active{0};
+    std::size_t m_stack_bytes = 32U * 1024U;
+    std::mutex m_idle_mutex;
+    std::condition_variable m_idle_cv;
+
+    inline static thread_local Worker* tl_worker = nullptr;
+    inline static thread_local Fiber* tl_fiber = nullptr;
+    inline static thread_local Fiber* tl_launch = nullptr;
+};
+
+/// @brief 协程栈上限（超过此数目的空闲栈立即 free，避免压测后 RSS 不回落）。
+constexpr std::size_t kFiberStackCache = 32U;
+
+inline std::int64_t FiberRuntime::NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+inline void FiberRuntime::WakeWorker(Worker* worker) {
+    if (worker == nullptr || worker->wake_write < 0) {
+        return;
+    }
+    const char token = 'w';
+    // 写阻塞时说明唤醒事件已经排队（pipe 满），无需再写。
+    const ssize_t ignored = ::write(worker->wake_write, &token, 1);
+    (void)ignored;
+}
+
+inline void FiberRuntime::FiberEntry() {
+    Fiber* fiber = tl_launch;
+    tl_launch = nullptr;
+    if (fiber != nullptr) {
+        try {
+            if (fiber->fn) {
+                fiber->fn();
+            }
+        } catch (...) {
+            // 协程体异常必须就地吞掉：异常跨 ucontext 栈会 std::terminate。
+        }
+        fiber->fn = nullptr;
+        fiber->finished = true;
+    }
+    // 回到调度器栈（uc_link 不可靠：入口是 static 函数，统一显式切回）。
+    swapcontext(&fiber->ctx, &tl_worker->sched);
+}
+
+inline bool FiberRuntime::Start(int workers, std::size_t stack_bytes) {
+    if (m_started.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const int count = std::max(1, workers);
+    m_stack_bytes = std::max<std::size_t>(8U * 1024U, stack_bytes);
+    m_workers.clear();
+    m_workers.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
+        std::unique_ptr<Worker> worker(new (std::nothrow) Worker());
+        if (!worker) {
+            return false;
+        }
+        int fds[2] = {-1, -1};
+        if (::pipe(fds) != 0) {
+            return false;
+        }
+        // 唤醒 pipe 必须非阻塞：worker 不在 poll 时写端不能把 Stop() 卡住。
+        for (int fd : fds) {
+            const int flags = ::fcntl(fd, F_GETFL, 0);
+            if (flags >= 0) {
+                (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+            }
+        }
+        worker->wake_read = fds[0];
+        worker->wake_write = fds[1];
+        m_workers.push_back(std::move(worker));
+    }
+    m_started.store(true, std::memory_order_release);
+    for (const auto& worker : m_workers) {
+        try {
+            worker->thread = std::thread([this, raw = worker.get()] {
+                WorkerLoop(this, raw);
+            });
+        } catch (...) {
+            m_started.store(false, std::memory_order_release);
+            for (const auto& started : m_workers) {
+                if (started->thread.joinable()) {
+                    started->thread.join();
+                }
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+inline void FiberRuntime::Stop() {
+    if (!m_started.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+    for (const auto& worker : m_workers) {
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            worker->stop = true;
+        }
+        WakeWorker(worker.get());
+    }
+    // 等协程退出：正常路径毫秒级（等待者被唤醒后走向 EOF/取消分支）。
+    {
+        std::unique_lock<std::mutex> lock(m_idle_mutex);
+        m_idle_cv.wait_for(lock, std::chrono::seconds(5),
+                           [this] { return m_active.load() == 0; });
+    }
+    for (const auto& worker : m_workers) {
+        if (worker->thread.joinable()) {
+            worker->thread.join();
+        }
+        for (char* stack : worker->free_stacks) {
+            std::free(stack);
+        }
+        worker->free_stacks.clear();
+        if (worker->wake_read >= 0) {
+            ::close(worker->wake_read);
+        }
+        if (worker->wake_write >= 0) {
+            ::close(worker->wake_write);
+        }
+        worker->wake_read = -1;
+        worker->wake_write = -1;
+    }
+}
+
+inline bool FiberRuntime::Spawn(std::function<void()> fn) {
+    if (!m_started.load(std::memory_order_acquire) || m_workers.empty()) {
+        return false;
+    }
+    Worker* worker =
+        m_workers[m_next.fetch_add(1, std::memory_order_relaxed) %
+                  m_workers.size()]
+            .get();
+    Fiber* fiber = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        char* stack = nullptr;
+        if (!worker->free_stacks.empty()) {
+            stack = worker->free_stacks.back();
+            worker->free_stacks.pop_back();
+        } else {
+            stack = static_cast<char*>(std::malloc(m_stack_bytes));
+        }
+        if (stack == nullptr) {
+            return false;
+        }
+        fiber = new (std::nothrow) Fiber();
+        if (fiber == nullptr) {
+            std::free(stack);
+            return false;
+        }
+        fiber->stack = stack;
+        fiber->stack_size = m_stack_bytes;
+        fiber->fn = std::move(fn);
+        fiber->runtime = this;
+        getcontext(&fiber->ctx);
+        fiber->ctx.uc_stack.ss_sp = stack;
+        fiber->ctx.uc_stack.ss_size = m_stack_bytes;
+        fiber->ctx.uc_link = nullptr;
+        makecontext(&fiber->ctx,
+                    reinterpret_cast<void (*)()>(&FiberRuntime::FiberEntry), 0);
+        worker->ready.push_back(fiber);
+        m_active.fetch_add(1, std::memory_order_acq_rel);
+    }
+    WakeWorker(worker);
+    return true;
+}
+
+inline void FiberRuntime::RecycleFiber(Worker* worker, Fiber* fiber) {
+    if (fiber == nullptr) {
+        return;
+    }
+    char* stack = fiber->stack;
+    fiber->stack = nullptr;
+    delete fiber;
+    if (worker != nullptr && stack != nullptr) {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (worker->free_stacks.size() < kFiberStackCache) {
+            worker->free_stacks.push_back(stack);
+        } else {
+            std::free(stack);
+        }
+    } else if (stack != nullptr) {
+        std::free(stack);
+    }
+    if (m_active.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        std::lock_guard<std::mutex> lock(m_idle_mutex);
+        m_idle_cv.notify_all();
+    }
+}
+
+inline int FiberRuntime::WaitFd(SocketHandle fd, short events, int timeout_ms) {
+    Worker* worker = tl_worker;
+    Fiber* fiber = tl_fiber;
+    if (worker == nullptr || fiber == nullptr) {
+        // 普通线程：退化为一次阻塞 poll。
+        ::pollfd entry{};
+        entry.fd = static_cast<int>(ToNative(fd));
+        entry.events = events;
+        const int ready = ::poll(&entry, 1, timeout_ms);
+        if (ready == 0) {
+            return ETIMEDOUT;
+        }
+        if (ready < 0) {
+            return errno == EINTR ? 0 : errno;
+        }
+        return 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (worker->stop) {
+            return ECANCELED;
+        }
+        Waiter waiter;
+        waiter.fiber = fiber;
+        waiter.fd = static_cast<int>(ToNative(fd));
+        waiter.events = events;
+        waiter.deadline_ms =
+            timeout_ms < 0 ? -1 : NowMs() + std::max(0, timeout_ms);
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(
+                 static_cast<std::uint32_t>(waiter.fd)) << 8U) |
+            static_cast<std::uint64_t>(static_cast<unsigned short>(events));
+        worker->waiters[key] = waiter;
+    }
+    swapcontext(&fiber->ctx, &worker->sched);
+    return fiber->wait_result;
+}
+
+inline void FiberRuntime::Sleep(int ms) {
+    Worker* worker = tl_worker;
+    Fiber* fiber = tl_fiber;
+    if (worker == nullptr || fiber == nullptr) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, ms)));
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (worker->stop) {
+            return;
+        }
+        fiber->wake_at_ms = NowMs() + std::max(0, ms);
+        worker->sleepers.push_back(fiber);
+    }
+    swapcontext(&fiber->ctx, &worker->sched);
+}
+
+inline void FiberRuntime::WorkerLoop(FiberRuntime* runtime, Worker* worker) {
+    tl_worker = worker;
+    std::vector<::pollfd> poll_fds;
+    std::vector<std::uint64_t> poll_keys;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            if (worker->stop) {
+                break;
+            }
+        }
+        // step1: 跑完本轮 ready（每个协程跑到下一次等待/结束）。
+        std::deque<Fiber*> batch;
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            batch.swap(worker->ready);
+        }
+        for (Fiber* fiber : batch) {
+            if (fiber == nullptr) {
+                continue;
+            }
+            tl_launch = fiber;
+            tl_fiber = fiber;
+            swapcontext(&worker->sched, &fiber->ctx);
+            tl_fiber = nullptr;
+            tl_launch = nullptr;
+            if (fiber->finished) {
+                runtime->RecycleFiber(worker, fiber);
+            }
+        }
+        // step2: 定时等待到期。
+        {
+            const std::int64_t now = NowMs();
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            for (auto it = worker->sleepers.begin();
+                 it != worker->sleepers.end();) {
+                if ((*it)->wake_at_ms <= now) {
+                    (*it)->wake_at_ms = -1;
+                    worker->ready.push_back(*it);
+                    it = worker->sleepers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        // step3: 组 poll 集合（唤醒 pipe + 所有 fd 等待者）。
+        poll_fds.clear();
+        poll_keys.clear();
+        ::pollfd wake_entry{};
+        wake_entry.fd = worker->wake_read;
+        wake_entry.events = POLLIN;
+        poll_fds.push_back(wake_entry);
+        // 上限 2 ms：空闲 worker 的 poll 超时。20 ms 曾让「请求已就绪但唤醒
+        // 依赖下一轮 poll」的路径表现为固定 20 ms 延迟（测试 9 的隧道 p50
+        // 22.8 ms）；fd 事件与唤醒 pipe 仍是立即返回，空闲成本只是每 worker
+        // 500 次/s 的空 poll，可忽略。
+        int timeout = 2;
+        {
+            const std::int64_t now = NowMs();
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            for (const auto& item : worker->waiters) {
+                ::pollfd entry{};
+                entry.fd = item.second.fd;
+                entry.events = item.second.events;
+                poll_fds.push_back(entry);
+                poll_keys.push_back(item.first);
+                if (item.second.deadline_ms >= 0) {
+                    timeout = static_cast<int>(std::min<std::int64_t>(
+                        timeout,
+                        std::max<std::int64_t>(0,
+                                               item.second.deadline_ms - now)));
+                }
+            }
+            for (const Fiber* sleeper : worker->sleepers) {
+                timeout = static_cast<int>(std::min<std::int64_t>(
+                    timeout,
+                    std::max<std::int64_t>(0, sleeper->wake_at_ms - now)));
+            }
+        }
+        const int ready =
+            ::poll(poll_fds.data(), poll_fds.size(), std::max(1, timeout));
+        if (ready > 0) {
+            if ((poll_fds[0].revents & POLLIN) != 0) {
+                char sink[64];
+                while (::read(worker->wake_read, sink, sizeof(sink)) > 0) {
+                }
+            }
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            for (std::size_t index = 0; index < poll_keys.size(); ++index) {
+                if (poll_fds[index + 1].revents == 0) {
+                    continue;
+                }
+                auto found = worker->waiters.find(poll_keys[index]);
+                if (found == worker->waiters.end()) {
+                    continue;
+                }
+                found->second.fiber->wait_result = 0;
+                worker->ready.push_back(found->second.fiber);
+                worker->waiters.erase(found);
+            }
+        }
+        // 超时等待者**每轮**都要处理：poll 返回 0（纯超时）时若跳过这一段，
+        // 过期等待者永远不会被唤醒——协程永久挂起，栈与连接一起泄漏（实测
+        // 6 轮压测 RSS 阶梯上涨、第 5 轮起 503）。
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            const std::int64_t now = NowMs();
+            for (auto it = worker->waiters.begin();
+                 it != worker->waiters.end();) {
+                if (it->second.deadline_ms >= 0 &&
+                    it->second.deadline_ms <= now) {
+                    it->second.fiber->wait_result = ETIMEDOUT;
+                    worker->ready.push_back(it->second.fiber);
+                    it = worker->waiters.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
+    // step4: 退出前取消所有等待者并跑完，保证协程体收尾（shared_ptr 释放）。
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        for (auto& item : worker->waiters) {
+            item.second.fiber->wait_result = ECANCELED;
+            worker->ready.push_back(item.second.fiber);
+        }
+        worker->waiters.clear();
+        for (Fiber* sleeper : worker->sleepers) {
+            sleeper->wake_at_ms = -1;
+            sleeper->wait_result = ECANCELED;
+            worker->ready.push_back(sleeper);
+        }
+        worker->sleepers.clear();
+    }
+    for (;;) {
+        std::deque<Fiber*> batch;
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            if (worker->ready.empty()) {
+                break;
+            }
+            batch.swap(worker->ready);
+        }
+        for (Fiber* fiber : batch) {
+            if (fiber == nullptr) {
+                continue;
+            }
+            tl_launch = fiber;
+            tl_fiber = fiber;
+            swapcontext(&worker->sched, &fiber->ctx);
+            tl_fiber = nullptr;
+            tl_launch = nullptr;
+            if (fiber->finished) {
+                runtime->RecycleFiber(worker, fiber);
+            }
+        }
+    }
+    tl_worker = nullptr;
+}
+
+#else  // _WIN32
+
+/// Windows：退化为「每个任务一条线程」（行为与改造前一致，编译可用）。
+class FiberRuntime final {
+public:
+    FiberRuntime() = default;
+    ~FiberRuntime() { Stop(); }
+    FiberRuntime(const FiberRuntime&) = delete;
+    FiberRuntime& operator=(const FiberRuntime&) = delete;
+
+    bool Start(int /*workers*/ = 4, std::size_t /*stack_bytes*/ = 32768U) {
+        if (m_started.exchange(true)) {
+            return false;
+        }
+        m_stopping.store(false);
+        return true;
+    }
+    void Stop() {
+        if (!m_started.exchange(false)) {
+            return;
+        }
+        m_stopping.store(true);
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_cv.wait_for(lock, std::chrono::seconds(5),
+                      [this] { return m_active == 0; });
+    }
+    bool started() const noexcept {
+        return m_started.load(std::memory_order_acquire);
+    }
+    bool Spawn(std::function<void()> fn) {
+        if (!started()) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            ++m_active;
+        }
+        try {
+            std::thread([this, task = std::move(fn)]() mutable {
+                task();
+                std::lock_guard<std::mutex> lock(m_mutex);
+                --m_active;
+                m_cv.notify_all();
+            }).detach();
+            return true;
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            --m_active;
+            m_cv.notify_all();
+            return false;
+        }
+    }
+    static bool InFiber() noexcept { return false; }
+    static int WaitFd(SocketHandle fd, short events, int timeout_ms) {
+        return TcpConn::PollFd(fd, events, timeout_ms);
+    }
+    static void Sleep(int ms) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, ms)));
+    }
+
+private:
+    std::atomic<bool> m_started{false};
+    std::atomic<bool> m_stopping{false};
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::size_t m_active = 0;
+};
+
+#endif  // _WIN32
+
+/// @brief 隧道数据面的 socket 错误码（跨平台）。
+inline int LastSocketError() noexcept {
+#if defined(_WIN32)
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+/// @brief 把 `TcpConn` 当作协程感知的 `relay::Stream`（fd 非阻塞 + WaitFd）。
+///
+/// @details 与 `SocketStream` 的区别只有等待方式：`SocketStream::Read` 走
+///          `TcpConn::Read` 内部的阻塞 poll，会把整条 worker 线程卡住；这里
+///          直接对 fd 做 recv/send，EAGAIN 时 `WaitFd()` 让出协程。
+///
+/// @note **TLS 连接不能走这里**（fd 上是密文）；TLS 下调用方保持线程模式。
+class FiberSocketStream final : public relay::Stream {
+public:
+    FiberSocketStream(TcpConn::Ptr conn, int read_timeout_ms)
+        : m_conn(std::move(conn)), m_read_timeout_ms(read_timeout_ms) {}
+
+    streams::ReadResult Read(char* data, std::size_t size) override {
+        if (!m_conn) {
+            return {0, NewError("tunnel: null connection")};
+        }
+        if (size == 0) {
+            return {0, nullptr};
+        }
+        for (;;) {
+            if (m_conn->closed()) {
+                return {0, streams::IoEof()};
+            }
+            const ssize_t received =
+                platform::Recv(m_conn->handle(), data, size, 0);
+            if (received > 0) {
+                return {static_cast<std::size_t>(received), nullptr};
+            }
+            if (received == 0) {
+                return {0, streams::IoEof()};
+            }
+            const int error = LastSocketError();
+            if (error == EINTR) {
+                continue;
+            }
+            if (error == EAGAIN || error == EWOULDBLOCK) {
+                const int waited = FiberRuntime::WaitFd(
+                    m_conn->handle(), POLLIN, m_read_timeout_ms);
+                if (waited == 0 || waited == ETIMEDOUT) {
+                    continue;  // 空闲不是失败：keep-alive 常见。
+                }
+                return {0, streams::IoEof()};  // 运行期停止 / fd 错误
+            }
+            if (error == ECONNRESET || error == EPIPE) {
+                return {0, streams::IoEof()};
+            }
+            return {0, NewError("tunnel: read: " + std::to_string(error))};
+        }
+    }
+
+    streams::WriteResult Write(const char* data, std::size_t size) override {
+        if (!m_conn) {
+            return {0, NewError("tunnel: null connection")};
+        }
+        std::size_t offset = 0;
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(m_write_timeout_ms);
+        while (offset < size) {
+            if (m_conn->write_closed()) {
+                return {offset, NewError("tunnel: write: connection closed")};
+            }
+            const ssize_t sent = platform::Send(
+                m_conn->handle(), data + offset, size - offset, MSG_NOSIGNAL);
+            if (sent > 0) {
+                offset += static_cast<std::size_t>(sent);
+                continue;
+            }
+            const int error = LastSocketError();
+            if (sent < 0 && error == EINTR) {
+                continue;
+            }
+            if (sent < 0 && error != EAGAIN && error != EWOULDBLOCK) {
+                return {offset,
+                        NewError("tunnel: write: " + std::to_string(error))};
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                return {offset, NewError("tunnel: write: timeout")};
+            }
+            const int wait_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now)
+                    .count());
+            const int waited = FiberRuntime::WaitFd(
+                m_conn->handle(), POLLOUT, std::max(1, wait_ms));
+            if (waited != 0 && waited != ETIMEDOUT) {
+                return {offset, NewError("tunnel: write: wait failed")};
+            }
+        }
+        return {size, nullptr};
+    }
+
+    ErrorPtr Close() override {
+        if (m_conn) {
+            m_conn->Shutdown();
+        }
+        return nullptr;
+    }
+
+    int NativeFd() const noexcept override {
+        return m_conn ? m_conn->fd() : -1;
+    }
+
+    const TcpConn::Ptr& conn() const noexcept { return m_conn; }
+
+private:
+    TcpConn::Ptr m_conn;
+    int m_read_timeout_ms = 1000;
+    int m_write_timeout_ms = 30000;
+};
+
+/**
+ * @brief 把 `MuxStream` 适配成协程感知的 `relay::Stream`。
+ *
+ * @details `MuxStream::Read` 用条件变量等数据，协程里调用会卡住整条 worker。
+ *          这里改成「先查 `bytes_in()` 计数，没有数据就 `Sleep(2)` 让出」：
+ *          `bytes_in` 在 `PushData` 入队时单调递增，`m_consumed` 是本包装器
+ *          已读走的字节数，两者之差就是队列里还有没有数据。
+ *
+ * @note 轮询间隔 `kPollMs` 是延迟与 CPU 的折中：1000 条空闲流约 50 万次/s
+ *       的原子读；换来的是不需要改 mux 层（该文件不在本次改动范围内）。
+ */
+class MuxFiberStream final : public relay::Stream {
+public:
+    explicit MuxFiberStream(MuxStream::Ptr stream)
+        : m_stream(std::move(stream)) {}
+
+    streams::ReadResult Read(char* data, std::size_t size) override {
+        for (;;) {
+            if (!m_stream) {
+                return {0, streams::IoEof()};
+            }
+            const std::uint64_t received = m_stream->bytes_in();
+            if (received > m_consumed) {
+                streams::ReadResult result = m_stream->Read(data, size);
+                if (result.count != 0) {
+                    m_consumed += result.count;
+                }
+                return result;
+            }
+            if (m_stream->peer_closed()) {
+                // 对端已关：队列可能还有数据，先排空（Read 立即返回）。
+                streams::ReadResult result = m_stream->Read(data, size);
+                if (result.count != 0) {
+                    m_consumed += result.count;
+                }
+                return result;
+            }
+            // 本地已 Close（对端还没回 CLOSE 帧）：必须直接返回 EOF。否则
+            // 读协程会一直轮询到对端回 CLOSE——对端不会回（它只置位 m_eof
+            // 不发帧），fiber 与整条连接一起永久泄漏（实测每轮压测 +73 MB
+            // 且第 5 轮起 503）。
+            if (m_local_closed.load(std::memory_order_acquire)) {
+                return {0, streams::IoEof()};
+            }
+            FiberRuntime::Sleep(kPollMs);
+        }
+    }
+
+    streams::WriteResult Write(const char* data, std::size_t size) override {
+        if (!m_stream) {
+            return {0, NewError("tunnel: null stream")};
+        }
+        return m_stream->Write(data, size);
+    }
+
+    ErrorPtr Close() override {
+        m_local_closed.store(true, std::memory_order_release);
+        if (m_stream) {
+            return m_stream->Close();
+        }
+        return nullptr;
+    }
+
+    int NativeFd() const noexcept override { return -1; }
+
+    /// 轮询间隔（毫秒）。1 ms 是延迟与 CPU 的折中：mux 层没有「数据到达」
+    /// 回调（mux.cpp 不在本次改动范围），等待方只能定时轮询 `bytes_in()`。
+    static constexpr int kPollMs = 1;
+
+private:
+    MuxStream::Ptr m_stream;
+    std::uint64_t m_consumed = 0;
+    /// 本地是否已 Close（由另一个方向的协程调用，必须原子）。
+    std::atomic<bool> m_local_closed{false};
+};
+
+#if !defined(_WIN32)
+
+/// @brief 解析 `host:port` 到 sockaddr（IPv4 / IPv6 均可）。
+inline bool ResolveEndpoint(const std::string& host, std::uint16_t port,
+                            sockaddr_storage* storage, socklen_t* length) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* result = nullptr;
+    const std::string service = std::to_string(port);
+    if (::getaddrinfo(host.c_str(), service.c_str(), &hints, &result) != 0 ||
+        result == nullptr) {
+        return false;
+    }
+    std::memcpy(storage, result->ai_addr, result->ai_addrlen);
+    *length = static_cast<socklen_t>(result->ai_addrlen);
+    ::freeaddrinfo(result);
+    return true;
+}
+
+/**
+ * @brief 协程感知的 `TcpConn::Dial`：非阻塞 connect + `WaitFd()`。
+ *
+ * @details 为什么不能直接用 `TcpConn::Dial`：它内部 `PollFd(POLLOUT)` 是
+ *          **阻塞 poll**。本地服务的 accept 队列（backlog）满时，一次
+ *          connect 可能在 worker 上卡数秒；压测中 4 条 worker 全被这种
+ *          connect 堵死，1000 并发成功率从 100% 掉到 0.1%（实测）。
+ *
+ * @note `getaddrinfo` 对域名可能阻塞（IP 字面量不会）；本地目标通常是
+ *       回环地址或 IP，可接受。
+ */
+inline TcpConn::Ptr FiberDial(const std::string& host, std::uint16_t port,
+                              int timeout_ms, std::string* err) {
+    if (!FiberRuntime::InFiber()) {
+        return TcpConn::Dial(host, port, timeout_ms, err);
+    }
+    sockaddr_storage storage{};
+    socklen_t storage_length = 0;
+    if (!ResolveEndpoint(host, port, &storage, &storage_length)) {
+        if (err != nullptr) {
+            *err = "resolve " + host + ":" + std::to_string(port);
+        }
+        return nullptr;
+    }
+    const SocketHandle fd =
+        platform::CreateSocket(storage.ss_family, SOCK_STREAM, 0);
+    if (!IsValidSocket(fd)) {
+        if (err != nullptr) {
+            *err = "socket: " + std::to_string(errno);
+        }
+        return nullptr;
+    }
+    if (!platform::SetNonBlockingSocket(fd)) {
+        if (err != nullptr) {
+            *err = "nonblocking: " + std::to_string(errno);
+        }
+        platform::CloseSocket(fd);
+        return nullptr;
+    }
+    const int connect_rc =
+        ::connect(ToNative(fd), reinterpret_cast<const sockaddr*>(&storage),
+                  storage_length);
+    if (connect_rc != 0 && errno != EINPROGRESS && errno != EAGAIN) {
+        if (err != nullptr) {
+            *err = "connect " + host + ":" + std::to_string(port) + ": " +
+                   std::to_string(errno);
+        }
+        platform::CloseSocket(fd);
+        return nullptr;
+    }
+    if (connect_rc != 0) {
+        const int waited = FiberRuntime::WaitFd(fd, POLLOUT, timeout_ms);
+        if (waited != 0) {
+            if (err != nullptr) {
+                *err = waited == ETIMEDOUT
+                           ? "connect timeout " + host + ":" +
+                                 std::to_string(port)
+                           : "connect poll: " + std::to_string(waited);
+            }
+            platform::CloseSocket(fd);
+            return nullptr;
+        }
+        int pending = 0;
+        if (!platform::GetSocketOptionInt(fd, SOL_SOCKET, SO_ERROR, &pending) ||
+            pending != 0) {
+            if (err != nullptr) {
+                *err = "connect " + host + ":" + std::to_string(port) + ": " +
+                       std::to_string(pending);
+            }
+            platform::CloseSocket(fd);
+            return nullptr;
+        }
+    }
+    return TcpConn::FromFd(fd);
+}
+
+#else  // _WIN32
+
+/// Windows：协程模式不启用（FiberRuntime 退化为线程），直接用阻塞 Dial。
+inline TcpConn::Ptr FiberDial(const std::string& host, std::uint16_t port,
+                              int timeout_ms, std::string* err) {
+    return TcpConn::Dial(host, port, timeout_ms, err);
+}
+
+#endif  // _WIN32
+
+/**
+ * @brief 协程版双向中继（语义对齐 `relay::RelayPipe` 的 HTTP 子集）。
+ *
+ * @details 两条协程各跑一个方向：读 → 写；读端 EOF/出错时关闭目的端
+ *          （与 `EofClosingStream` 的收尾语义一致，Close 幂等）。主协程跑
+ *          反方向，另一条由 `runtime.Spawn()` 投递到别的 worker，避免两条
+ *          方向争用同一条线程的 CPU。
+ *
+ * @return 两个方向都正常 EOF 返回 true；任方向读写失败返回 false。
+ */
+inline bool FiberRelay(FiberRuntime& runtime, relay::Stream* a,
+                       relay::Stream* b, std::size_t copy_buf,
+                       int /*write_timeout_ms*/) {
+    if (a == nullptr || b == nullptr || !runtime.started()) {
+        return false;
+    }
+    struct State {
+        std::atomic<int> pending{2};
+        std::atomic<bool> failed{false};
+    };
+    auto state = std::make_shared<State>();
+    std::vector<char> buffer_a(copy_buf);
+    std::vector<char> buffer_b(copy_buf);
+
+    const auto pump = [](relay::Stream* src, relay::Stream* dst, char* buffer,
+                         std::size_t capacity,
+                         const std::shared_ptr<State>& st) {
+        for (;;) {
+            const streams::ReadResult read = src->Read(buffer, capacity);
+            if (read.count == 0) {
+                break;
+            }
+            const streams::WriteResult write = dst->Write(buffer, read.count);
+            if (write.count != read.count) {
+                st->failed.store(true, std::memory_order_relaxed);
+                break;
+            }
+        }
+        (void)dst->Close();
+        st->pending.fetch_sub(1, std::memory_order_acq_rel);
+    };
+
+    relay::Stream* a_ptr = a;
+    relay::Stream* b_ptr = b;
+    char* buffer_a_ptr = buffer_a.data();
+    char* buffer_b_ptr = buffer_b.data();
+    const std::size_t capacity = copy_buf;
+    const std::shared_ptr<State> shared = state;
+    if (!runtime.Spawn([a_ptr, b_ptr, buffer_a_ptr, capacity, shared, pump] {
+            pump(a_ptr, b_ptr, buffer_a_ptr, capacity, shared);
+        })) {
+        return false;
+    }
+    pump(b_ptr, a_ptr, buffer_b_ptr, capacity, shared);
+    // 等待另一方向收尾：1→16 ms 指数退避。固定 1 ms 轮询会让 1000 条并发
+    // 连接每秒产生百万次定时唤醒（4 条 worker 直接跑满），退避后空闲等待
+    // 的成本趋近于 0，而典型连接只多等 1–2 轮。
+    int wait_ms = 1;
+    while (shared->pending.load(std::memory_order_acquire) > 0) {
+        if (!runtime.started()) {
+            break;
+        }
+        FiberRuntime::Sleep(wait_ms);
+        wait_ms = std::min(16, wait_ms * 2);
+    }
+    return !shared->failed.load(std::memory_order_relaxed);
+}
+
+}  // namespace detail
 
 /**
  * @brief 公网隧道服务端。
@@ -408,6 +1397,16 @@ private:
     std::atomic<bool> m_running{false};
     std::thread m_control_thread;
     std::thread m_public_thread;
+
+    /// 数据面协程调度器（T-04）。
+    ///
+    /// @details 非 TLS 时 `Start()` 创建固定数量的 worker，公网连接与每条
+    ///          流的两个方向都跑协程：线程数不再随并发增长。TLS 连接（fd
+    ///          上是密文，`SSL_read` 不能协程化）与 Windows 构建自动退回
+    ///          「每连接一线程」的旧模式。
+    std::unique_ptr<detail::FiberRuntime> m_fiber_runtime;
+    /// 是否启用协程模式（非 TLS 且运行时启动成功）。
+    bool m_fiber_mode = false;
 
     /// `Stop()` 的取消信号：所有在途公网请求的 `RelayPipe` 都挂在它下面。
     ///
