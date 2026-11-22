@@ -2385,8 +2385,16 @@ void TestRawBindInterruptedByStop() {
     UnsetEnv("GO2CPP_TUNNEL_RAW_THRESHOLD");
 }
 
+#include "tunnel_features.inc"
+
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
+    if (std::getenv("TUNNEL_TEST_ONLY_FEATURES") != nullptr) {
+        RunTunnelFeatureTests();
+        std::printf("\n[summary] checks=%d failures=%d\n", g_checks,
+                    g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     TestProtocol();
     TestSubdomain();
     TestTcp();
@@ -2412,6 +2420,7 @@ int main() {
     TestA2RandomCodec();
     TestMuxReceiveNotBlockedBySend();
     TestMuxStreamIdUniqueness();
+    RunTunnelFeatureTests();
 
     std::printf("\n[summary] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
