@@ -2863,3 +2863,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   Linux 13/13 + MinGW 133+26 checks；MSVC forceinline 修复（Get 44→17ns）。
 - **性能 A 类**（进行中）：hub（39941cfb：string_view/分片锁/bench 键构造）、lease（238dc387：平台事件替代 cv）；
   fast cap0 已达标 1.90×；fiber cap0 3.11× 受 emutls 限制（登记）。
+
+### tunnel 质量攻坚（2026-11-22 19:00）
+
+- **审查结论**（`tunnel-audit.md`，ff54470）：**2 个 P0 真实缺陷**——①路径模式 HEAD/304 流永不完成（50 个 HEAD
+  100s 后 0 释放，4.3h 耗尽 256 流后全站 503）；②两端 max-streams 不一致（client 128 vs server 256，超限直接 Close →
+  300 并发 164/300 重置、**1000 并发仅 21% 成功**）；线程峰值 4705/497MB；文档矛盾（flags 4B vs 2B、队列 512KiB 等）。
+- **C21 澄清**：100 轮×8 并发 + 1000 并发短连接**未复现挂起**；88.42s/40min 实为 C1 `relay_lease_90s`（ISSUES-LEDGER:12）；
+  bench 0.07% integrity 为测试/环境 flaky（MSVC 直连也失败）。
+- **易用性**（0891cb9）：`run_pair.py` 零参数一条命令（自动端口/内置 HTTP/URL/ngrok-frp 对照/--local/FAIL 诊断）+
+  `tunnel-quickstart.md` 60 行；Linux/MinGW 实测 PASS。
+- **文档修正**（10c2cc8）：6 条核实（HELLO flags 4B U32、queue 512KiB、无流级 90s 释放、max-streams 1024 工作树）+
+  C21 注记。
+- **修复中**：72d89906（流泄漏）、ac1e87bc（并发/max-streams）、5799cb2f（独立压测）、c7a217ac（安全/鉴权审查）。
+- **教训**：并行派发必须严格文件所有权——本次 e8129c2c（线程模型）与 ac1e87bc（P0-2）同改 client 两文件冲突，
+  已中断前者（P0 优先）。
