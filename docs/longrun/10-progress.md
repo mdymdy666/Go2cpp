@@ -2937,3 +2937,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **工作树清理**（afd2495）：coroutine 告警修复、回滚中断 bench_tunnel、保留裁剪半成品 cmake（+47，待续）。
 - **大任务 4 收尾中**：全量复测（6d8d278e）、性能定稿（071023cb）、代码质量（24f3567c）、atomic 跨平台（48a408d5）。
 - **Go API**：28.37%（942/3320，atomic 94 后）；A 类第一批 170 别名已提交；第二批（4844fb70）已中断待续。
+
+### agent 意外停止与重派（2026-11-22 22:00）
+
+- **事件**：21:50 发现 4 个收尾 agent（48a408d5/6d8d278e/071023cb/24f3567c）**全部 inactive 且无产出**——意外停止
+  （非人为 interrupt；定时任务仍 active）。HEAD 停在前一提交 0a57af9，工作树仅保留裁剪半成品 `cmake/Go2CppModules.cmake`。
+- **处置**：原样重派 4 个——9286fa03（全量复测→04）、3b207d5b（性能定稿→05）、c8f8389e（代码质量→compiler-exceptions）、
+  a8a40d61（atomic 跨平台验证）。
+- **流程改进**：每轮汇报附带「agent 存活状态」；发现 inactive 立即重派（不等到用户问）。
+- **保留待续**（新 TODO，非大任务 4）：项目裁剪（cmake 半成品 +47 行，模块开关）、Go API A 类第二批（中断）、
+  T-05（Windows 路径模式）、Windows TLS 真加密（Schannel/静态 OpenSSL）。
