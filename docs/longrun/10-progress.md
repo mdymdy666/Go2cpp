@@ -2823,3 +2823,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **04 口径同步**（9f2e893）：MinGW **247/254（97.2%）**；注明 rpc_cross/p2p_cross 2/3 复现（流式 Next 超时、
   ICE 候选切换）为稳定失败模式，已派专项修复。
 - **compiler.hpp 第二波**（8136cac）：11 处裸宏替换 + 4 include；剩余 3 处（__attribute__((target)) ×2、emmintrin.h ×1）。
+
+### 大任务 4 阶段 3 最高要求收尾（2026-11-22 09:30）
+
+- **compiler.hpp 第三波**（b965977）：10 处裸宏替换 + 2 注释 + 4 include；3 批 0 error；hash/compress 测试全绿。
+- **MinGW 剩余 4 项**（c178e32）：test_locks 确定性读者（do-while + readers_started + REQUIRE_EVENTUALLY）、
+  tunnel strerror 文本、debug_module_demo flush/TempDir。
+- **MSVC 13 项**（91371a5）：修 3（log FileSink 逐条 flush / stream_demo 临时目录 / math MSVC 1.40 门槛）+
+  flaky 1 + 环境 4 + 已绿 5；**13×3=39/39 rc=0**；tunnel 配对 launcher（tests/tunnel/run_pair.py）。
+- **性能突破**（79c0d71）：移植 Sun fdlibm exp/log（`#if GO2CPP_CC_MINGW`，MSVC 保留 UCRT）；
+  三平台 max_ulp=1（100 万点）；MinGW exp **31.5→4.24 ns（7.4×）**、log 24.4→3.97（6.1×），vs MSVC **1.71×/1.34×（≤2× 达标）**；
+  cmake 源列表规范化（去掉 TU include hack）。
+- **warning**：Linux **0**（43fd0ce 修 unsigned>=0）；MinGW 18 个 `winsock2.h 顺序` 系统头提示
+  （非项目缺陷；debug_dump 链路已加 net_types 优先 430b07a，其余 TU 待系统排查）。
+- **进行中**：MinGW 全量复跑（254 exe，agent 8998d14b）+ 性能测试方法论子专项（agent 147e8d7a，
+  产出 `docs/reports/t3/bench-methodology.md`：工业标准/预热/负载控制/统计/差距/改进清单）。
