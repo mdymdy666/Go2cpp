@@ -236,6 +236,88 @@ def _http_get(url: str, timeout: float = 2.0) -> tuple[int | None, bytes]:
         return None, b""
 
 
+def _find_openssl() -> str | None:
+    """返回 openssl 可执行文件；--tls 生成自签证书与 s_client 验证都要用。"""
+    for name in ("openssl", "openssl.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _generate_self_signed_cert(directory: Path) -> tuple[Path, Path]:
+    """生成 CN/SAN 都是 127.0.0.1 的自签证书（1 天有效，仅测试用）。"""
+    openssl = _find_openssl()
+    if openssl is None:
+        raise RuntimeError("--tls 需要 openssl 命令（生成自签证书）")
+    cert = directory / "tls-cert.pem"
+    key = directory / "tls-key.pem"
+    try:
+        proc = subprocess.run(
+            [
+                openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(key), "-out", str(cert), "-days", "1",
+                "-subj", "/CN=127.0.0.1",
+                "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+                "-addext", "basicConstraints=critical,CA:TRUE",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"生成自签证书失败: {exc}") from exc
+    if proc.returncode != 0 or not cert.is_file() or not key.is_file():
+        detail = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"生成自签证书失败: {detail[:200]}")
+    return cert, key
+
+
+def _tls_certificate_subject(openssl: str, port: int, cafile: Path) -> str:
+    """openssl s_client 校验 control 端口证书链，返回 subject 行（失败返回空串）。"""
+    try:
+        proc = subprocess.run(
+            [
+                openssl, "s_client", "-connect", f"127.0.0.1:{port}",
+                "-servername", "127.0.0.1", "-verify_ip", "127.0.0.1",
+                "-CAfile", str(cafile), "-verify_return_error", "-brief",
+            ],
+            input=b"",
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+    for line in output.splitlines():
+        stripped = line.strip()
+        if (stripped.startswith("subject=") or stripped.startswith("Subject:")
+                or stripped.startswith("Peer certificate:")):
+            return stripped
+    return ""
+
+
+def _tls_plaintext_rejected(port: int) -> tuple[bool, str]:
+    """明文 TCP 探 control 端口：TLS 服务端应回 alert 或直接断开，而不是 16B challenge。"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+            # 16 字节伪帧：明文服务端会把它当成未知帧并回 challenge。
+            sock.sendall(b"G2CT" + b"\x00" * 12)
+            sock.settimeout(2.0)
+            try:
+                data = sock.recv(64)
+            except socket.timeout:
+                return False, "明文连接未被拒绝（2s 无响应）"
+    except OSError as exc:
+        return True, f"连接被拒绝（{exc}）"
+    if not data:
+        return True, "对端直接关闭"
+    if data[0] == 0x15 and len(data) != 16:
+        return True, f"收到 TLS alert（{len(data)}B）"
+    return False, f"收到 {len(data)}B 疑似明文响应: {data[:16]!r}"
+
+
 def _find_curl() -> str | None:
     if os.environ.get("GO2CPP_TUNNEL_NO_CURL"):
         return None
@@ -450,6 +532,16 @@ def _run(argv: list[str] | None = None) -> int:
     parser.add_argument("--public-port", type=int, default=0, help="0 = 自动选空闲端口")
     parser.add_argument("--keep-logs", action="store_true", help="保留两端日志文件")
     parser.add_argument(
+        "--tls",
+        action="store_true",
+        help="启用 control/data 连接 TLS（自签证书；仅 Linux 构建）",
+    )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="server/client 共享 token（缺省随机生成）",
+    )
+    parser.add_argument(
         "--no-curl",
         action="store_true",
         help="不用 curl，改用 Python urllib 探测",
@@ -490,6 +582,10 @@ def _run(argv: list[str] | None = None) -> int:
         return 2
     assert build_dir is not None
 
+    if args.tls and (server_exe.suffix == ".exe" or client_exe.suffix == ".exe"):
+        _log("FAIL --tls 仅支持 Linux 构建（Windows 侧 TLS 未实现，见 docs/reports/t3/tunnel-tls.md）")
+        return 2
+
     # ---- 目标与端口 -------------------------------------------------------
     local_spec = args.local
     if local_spec:
@@ -510,6 +606,7 @@ def _run(argv: list[str] | None = None) -> int:
     curl = _find_curl()
 
     _log(f"二进制   : {server_exe.name} + {client_exe.name}")
+    token = args.token or os.urandom(8).hex()
     _log(f"端口     : control={control_port} public={public_port} local={local_port}")
     _log(f"探测工具 : curl（{curl}）" if curl else "探测工具 : urllib（系统无 curl）")
 
@@ -518,6 +615,38 @@ def _run(argv: list[str] | None = None) -> int:
     log_dir = Path(tempfile.mkdtemp(prefix="tunnel-pair-"))
     server_log = log_dir / "server.log"
     client_log = log_dir / "client.log"
+    server_env = dict(env)
+    client_env = dict(env)
+    tls_cert: Path | None = None
+    tls_key: Path | None = None
+    tls_openssl: str | None = None
+    if args.tls:
+        tls_openssl = _find_openssl()
+        if tls_openssl is None:
+            _log("FAIL --tls 需要 openssl 命令（生成自签证书与 s_client 验证）")
+            shutil.rmtree(log_dir, ignore_errors=True)
+            return 2
+        try:
+            tls_cert, tls_key = _generate_self_signed_cert(log_dir)
+        except RuntimeError as exc:
+            _log(f"FAIL {exc}")
+            shutil.rmtree(log_dir, ignore_errors=True)
+            return 2
+        # 服务端：只对 control 监听端口要求 TLS，public 入口保持明文 HTTP。
+        server_env.update({
+            "GO2CPP_TUNNEL_TLS": "1",
+            "GO2CPP_TUNNEL_TLS_CERT": str(tls_cert),
+            "GO2CPP_TUNNEL_TLS_KEY": str(tls_key),
+            "GO2CPP_TUNNEL_TLS_PORTS": str(control_port),
+        })
+        # 客户端：只对 server_host:server_port 启用 TLS；local Dial 保持明文。
+        client_env.update({
+            "GO2CPP_TUNNEL_TLS": "1",
+            "GO2CPP_TUNNEL_TLS_SERVER": f"127.0.0.1:{control_port}",
+            "GO2CPP_TUNNEL_TLS_CA": str(tls_cert),
+            "GO2CPP_TUNNEL_TLS_SERVER_NAME": "127.0.0.1",
+        })
+        _log(f"tls          : 自签证书 {tls_cert.name}（CN/SAN=127.0.0.1）")
     server_out = client_out = None
 
     local_http: http.server.ThreadingHTTPServer | None = None
@@ -556,11 +685,12 @@ def _run(argv: list[str] | None = None) -> int:
                 "--display-host", "127.0.0.1",
                 "--control-port", str(control_port),
                 "--public-port", str(public_port),
+                "--token", token,
             ],
             cwd=_cwd_for(server_exe),
             stdout=server_out,
             stderr=subprocess.STDOUT,
-            env=env,
+            env=server_env,
         )
         _log(f"server start : {server_exe.name} control={control_port} public={public_port}")
 
@@ -575,6 +705,23 @@ def _run(argv: list[str] | None = None) -> int:
             return 1
         _log(f"server ready : control {control_port} 就绪（{time.monotonic() - ready_started:.2f}s）")
 
+        # step3.5: TLS 证书可见 + 明文端口拒绝（--tls）
+        tls_subject = ""
+        tls_plaintext = ""
+        if args.tls:
+            assert tls_openssl is not None and tls_cert is not None
+            tls_subject = _tls_certificate_subject(tls_openssl, control_port, tls_cert)
+            if not tls_subject:
+                _log("FAIL openssl s_client 未能验证 control 端口证书")
+                _log(f"server 日志尾部:\n{_tail(server_log)}")
+                return 1
+            rejected, tls_plaintext = _tls_plaintext_rejected(control_port)
+            if not rejected:
+                _log(f"FAIL 明文探测 control 端口未被拒绝: {tls_plaintext}")
+                return 1
+            _log(f"tls verify   : {tls_subject}")
+            _log(f"tls plaintext: 已拒绝（{tls_plaintext}）")
+
         # step4: client 连入
         _step(4, 6, "启动 tunnel-client（NAT 后的本地侧）")
         client_out = client_log.open("wb")
@@ -584,11 +731,12 @@ def _run(argv: list[str] | None = None) -> int:
                 "--server", f"127.0.0.1:{control_port}",
                 "--local", local_spec or f"127.0.0.1:{local_port}",
                 "--subdomain", args.subdomain,
+                "--token", token,
             ],
             cwd=_cwd_for(client_exe),
             stdout=client_out,
             stderr=subprocess.STDOUT,
-            env=env,
+            env=client_env,
         )
         _log(f"client start : {client_exe.name} --server 127.0.0.1:{control_port} "
              f"--local {local_spec or f'127.0.0.1:{local_port}'}")
@@ -622,6 +770,8 @@ def _run(argv: list[str] | None = None) -> int:
         else:
             _step(6, 6, "跳过 404 透传校验（--local 模式不臆测用户服务语义）")
 
+        if args.tls:
+            _log("tls          : control/data 连接已强制 TLS（握手 + 证书校验通过）")
         outcome = 0
         status_for_summary = status
         curl_cmd = None

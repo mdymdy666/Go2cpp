@@ -25,10 +25,29 @@
 #include <cstring>
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
+
+#if !defined(_WIN32)
+// 隧道 control/data 连接的传输层加密：Linux/POSIX 用 OpenSSL 实现。
+// Windows 侧没有 OpenSSL 交叉工具链（见 docs/reports/t3/tunnel-tls.md），
+// 本文件在 Windows 上保持明文并给出 Schannel/静态 OpenSSL 的移植方案。
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+
+#include <csignal>
+#endif
 
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/last_error.hpp"  // WsaToErrno / LastSocketErrorCode
@@ -209,6 +228,672 @@ std::string SockErrText(int code) {
     return text;
 #endif
 }
+
+
+#if !defined(_WIN32)
+// ============================================================================
+// TLS 传输层（OpenSSL）
+// ============================================================================
+//
+// 定位：tunnel 的 control/data 连接都经由 `TcpConn::Dial` /
+// `TcpListener::Accept` 建立。TLS 做成**连接级透明层**：握手完成后
+// Read/Write/Shutdown 自动走 SSL_*，mux/protocol/relay 代码零改动。
+//
+// 配置（环境变量；tunnel 的 CLI parser 不在本次改动范围，等价映射见报告）：
+//   服务端：GO2CPP_TUNNEL_TLS=1
+//           GO2CPP_TUNNEL_TLS_CERT=<PEM 证书链>
+//           GO2CPP_TUNNEL_TLS_KEY=<PEM 私钥>
+//           GO2CPP_TUNNEL_TLS_PORTS=<要求 TLS 的监听端口，逗号分隔；缺省全部>
+//           GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS=<默认 5000>
+//   客户端：GO2CPP_TUNNEL_TLS=1
+//           GO2CPP_TUNNEL_TLS_SERVER=<host:port；仅该目标 TLS，缺省 fail-closed>
+//           GO2CPP_TUNNEL_TLS_CA=<CA PEM；缺省系统信任库>
+//           GO2CPP_TUNNEL_TLS_INSECURE=1（跳过校验，仅测试）
+//           GO2CPP_TUNNEL_TLS_SERVER_NAME=<SNI/校验名；缺省 host>
+//
+// 线程模型：OpenSSL 的 SSL 对象不是线程安全的，而 mux 的接收线程与发送线程
+// 会并发读写同一条 control 连接。每次 SSL_* 调用都在 `TlsSession::io` 内完成，
+// 遇到 WANT_READ/WANT_WRITE 时释放锁再 poll——因此读阻塞不会挡住写线程。
+
+/// 一条连接上的 TLS 会话；fd → 会话由 `TlsRegistry()` 维护。
+struct TlsSession {
+    SSL* ssl = nullptr;
+    std::mutex io;                 ///< 串行化 SSL_*（读/写线程共享）
+    std::atomic<bool> eof{false};  ///< 对端 close_notify 或连接已断
+    std::atomic<bool> shutdown_sent{false};
+
+    ~TlsSession() {
+        if (ssl != nullptr) {
+            SSL_free(ssl);
+            ssl = nullptr;
+        }
+    }
+};
+
+std::mutex& TlsRegistryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<SocketHandle, std::shared_ptr<TlsSession>>& TlsRegistry() {
+    static std::unordered_map<SocketHandle, std::shared_ptr<TlsSession>> registry;
+    return registry;
+}
+
+std::shared_ptr<TlsSession> FindTlsSession(SocketHandle fd) {
+    std::lock_guard<std::mutex> lock(TlsRegistryMutex());
+    auto& registry = TlsRegistry();
+    const auto it = registry.find(fd);
+    return it == registry.end() ? nullptr : it->second;
+}
+
+void RegisterTlsSession(SocketHandle fd, std::shared_ptr<TlsSession> session) {
+    std::lock_guard<std::mutex> lock(TlsRegistryMutex());
+    TlsRegistry()[fd] = std::move(session);
+}
+
+void UnregisterTlsSession(SocketHandle fd) {
+    std::shared_ptr<TlsSession> released;
+    {
+        std::lock_guard<std::mutex> lock(TlsRegistryMutex());
+        auto& registry = TlsRegistry();
+        const auto it = registry.find(fd);
+        if (it == registry.end()) {
+            return;
+        }
+        released = std::move(it->second);
+        registry.erase(it);
+    }
+    // SSL_free 在锁外执行（可能触发 BIO 析构等内部锁）。
+}
+
+std::string TlsEnv(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+}
+
+bool TlsEnvFlag(const char* name) {
+    std::string value = TlsEnv(name);
+    if (value.empty()) {
+        return false;
+    }
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value == "1" || value == "true" || value == "on" || value == "yes";
+}
+
+int TlsEnvInt(const char* name, int fallback) {
+    const std::string text = TlsEnv(name);
+    if (text.empty()) {
+        return fallback;
+    }
+    char* end = nullptr;
+    const long parsed = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str() || parsed <= 0 || parsed > 600000) {
+        return fallback;
+    }
+    return static_cast<int>(parsed);
+}
+
+/// 取空 OpenSSL 错误队列，拼成一行诊断文本。
+std::string TlsErrorQueue() {
+    std::string out;
+    char buffer[256] = {};
+    unsigned long code = 0;
+    while ((code = ERR_get_error()) != 0) {
+        ERR_error_string_n(code, buffer, sizeof(buffer));
+        if (!out.empty()) {
+            out += "; ";
+        }
+        out += buffer;
+    }
+    return out;
+}
+
+/// 进程级一次性初始化：忽略 SIGPIPE 并初始化 OpenSSL。
+/// @note OpenSSL 的 socket BIO 用 write(2)；对端先关闭时默认动作会杀进程。
+///       tunnel-server/client 是独立守护进程，忽略 SIGPIPE 是常规做法，
+///       所有写失败统一转成 EPIPE / SSL_ERROR_SYSCALL 由上层收尾。
+void TlsInitOnce() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::signal(SIGPIPE, SIG_IGN);
+        (void)OPENSSL_init_ssl(
+            OPENSSL_INIT_LOAD_SSL_STRINGS | OPENSSL_INIT_LOAD_CRYPTO_STRINGS,
+            nullptr);
+    });
+}
+
+/// 服务端 TLS 配置（进程级缓存；改 env 需重启进程）。
+struct TlsServerConfig {
+    bool enabled = false;
+    std::string cert;
+    std::string key;
+    std::vector<std::uint16_t> ports;  ///< 空 = 所有监听端口都要求 TLS
+    int handshake_timeout_ms = 5000;
+};
+
+const TlsServerConfig& ServerTlsConfig() {
+    static const TlsServerConfig config = [] {
+        TlsServerConfig cfg;
+        cfg.enabled = TlsEnvFlag("GO2CPP_TUNNEL_TLS");
+        cfg.cert = TlsEnv("GO2CPP_TUNNEL_TLS_CERT");
+        cfg.key = TlsEnv("GO2CPP_TUNNEL_TLS_KEY");
+        cfg.handshake_timeout_ms =
+            TlsEnvInt("GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS", 5000);
+        const std::string ports = TlsEnv("GO2CPP_TUNNEL_TLS_PORTS");
+        std::size_t start = 0;
+        while (!ports.empty() && start < ports.size()) {
+            const std::size_t comma = ports.find(',', start);
+            const std::string piece = ports.substr(
+                start, comma == std::string::npos ? std::string::npos
+                                                  : comma - start);
+            if (!piece.empty()) {
+                const long port = std::strtol(piece.c_str(), nullptr, 10);
+                if (port > 0 && port <= 65535) {
+                    cfg.ports.push_back(static_cast<std::uint16_t>(port));
+                }
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        if (cfg.enabled && (cfg.cert.empty() || cfg.key.empty())) {
+            std::fprintf(stderr,
+                         "tunnel TLS: GO2CPP_TUNNEL_TLS=1 但缺少 "
+                         "GO2CPP_TUNNEL_TLS_CERT/GO2CPP_TUNNEL_TLS_KEY，"
+                         "TLS 监听将拒绝连接（fail-closed）\n");
+        }
+        return cfg;
+    }();
+    return config;
+}
+
+/// 该监听端口是否要求 TLS。开关打开且未指定 PORTS 时全部要求（安全默认）。
+bool ServerTlsForPort(std::uint16_t port) {
+    const TlsServerConfig& config = ServerTlsConfig();
+    if (!config.enabled) {
+        return false;
+    }
+    if (config.ports.empty()) {
+        return true;
+    }
+    return std::find(config.ports.begin(), config.ports.end(), port) !=
+           config.ports.end();
+}
+
+/// 客户端 TLS 配置。
+struct TlsClientConfig {
+    bool enabled = false;
+    std::string server;  ///< host:port；只对匹配目标的 Dial 启用 TLS
+    std::string ca;
+    std::string server_name;
+    bool insecure = false;
+    int handshake_timeout_ms = 5000;
+};
+
+const TlsClientConfig& ClientTlsConfig() {
+    static const TlsClientConfig config = [] {
+        TlsClientConfig cfg;
+        cfg.enabled = TlsEnvFlag("GO2CPP_TUNNEL_TLS");
+        cfg.server = TlsEnv("GO2CPP_TUNNEL_TLS_SERVER");
+        cfg.ca = TlsEnv("GO2CPP_TUNNEL_TLS_CA");
+        cfg.server_name = TlsEnv("GO2CPP_TUNNEL_TLS_SERVER_NAME");
+        cfg.insecure = TlsEnvFlag("GO2CPP_TUNNEL_TLS_INSECURE");
+        cfg.handshake_timeout_ms =
+            TlsEnvInt("GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS", 5000);
+        if (cfg.enabled && cfg.server.empty()) {
+            std::fprintf(stderr,
+                         "tunnel TLS: GO2CPP_TUNNEL_TLS=1 但缺少 "
+                         "GO2CPP_TUNNEL_TLS_SERVER，Dial 将拒绝明文回退\n");
+        }
+        return cfg;
+    }();
+    return config;
+}
+
+/// 服务端 SSL_CTX（进程级缓存；加载失败后不再重试，避免每条连接刷错误）。
+std::shared_ptr<SSL_CTX> ServerTlsContext(std::string* err) {
+    static std::mutex mutex;
+    static std::shared_ptr<SSL_CTX> context;
+    static std::string failure;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (context) {
+        return context;
+    }
+    if (!failure.empty()) {
+        if (err != nullptr) {
+            *err = failure;
+        }
+        return nullptr;
+    }
+    const TlsServerConfig& config = ServerTlsConfig();
+    SSL_CTX* created = SSL_CTX_new(TLS_server_method());
+    std::string detail;
+    if (created == nullptr) {
+        detail = "SSL_CTX_new: " + TlsErrorQueue();
+    } else {
+        (void)SSL_CTX_set_min_proto_version(created, TLS1_2_VERSION);
+        SSL_CTX_set_options(created, SSL_OP_NO_COMPRESSION);
+        SSL_CTX_set_mode(created, SSL_MODE_ENABLE_PARTIAL_WRITE |
+                                      SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        if (config.cert.empty() || config.key.empty()) {
+            detail = "GO2CPP_TUNNEL_TLS_CERT / GO2CPP_TUNNEL_TLS_KEY 未设置";
+        } else if (SSL_CTX_use_certificate_chain_file(
+                       created, config.cert.c_str()) != 1) {
+            detail = "加载证书失败(" + config.cert + "): " + TlsErrorQueue();
+        } else if (SSL_CTX_use_PrivateKey_file(created, config.key.c_str(),
+                                               SSL_FILETYPE_PEM) != 1) {
+            detail = "加载私钥失败(" + config.key + "): " + TlsErrorQueue();
+        } else if (SSL_CTX_check_private_key(created) != 1) {
+            detail = "证书与私钥不匹配: " + TlsErrorQueue();
+        }
+        if (!detail.empty()) {
+            SSL_CTX_free(created);
+            created = nullptr;
+        }
+    }
+    if (created == nullptr) {
+        failure = "tunnel TLS 服务端配置错误: " + detail;
+        std::fprintf(stderr, "%s\n", failure.c_str());
+        if (err != nullptr) {
+            *err = failure;
+        }
+        return nullptr;
+    }
+    context = std::shared_ptr<SSL_CTX>(
+        created, [](SSL_CTX* ctx) { SSL_CTX_free(ctx); });
+    return context;
+}
+
+/// 客户端 SSL_CTX（进程级缓存）。
+std::shared_ptr<SSL_CTX> ClientTlsContext(std::string* err) {
+    static std::mutex mutex;
+    static std::shared_ptr<SSL_CTX> context;
+    static std::string failure;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (context) {
+        return context;
+    }
+    if (!failure.empty()) {
+        if (err != nullptr) {
+            *err = failure;
+        }
+        return nullptr;
+    }
+    const TlsClientConfig& config = ClientTlsConfig();
+    SSL_CTX* created = SSL_CTX_new(TLS_client_method());
+    std::string detail;
+    if (created == nullptr) {
+        detail = "SSL_CTX_new: " + TlsErrorQueue();
+    } else {
+        (void)SSL_CTX_set_min_proto_version(created, TLS1_2_VERSION);
+        SSL_CTX_set_options(created, SSL_OP_NO_COMPRESSION);
+        SSL_CTX_set_mode(created, SSL_MODE_ENABLE_PARTIAL_WRITE |
+                                      SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        if (config.insecure) {
+            // 测试便利：不校验链与主机名。生产必须用 CA 校验（默认路径）。
+            SSL_CTX_set_verify(created, SSL_VERIFY_NONE, nullptr);
+        } else {
+            SSL_CTX_set_verify(created, SSL_VERIFY_PEER, nullptr);
+            int loaded = 0;
+            if (!config.ca.empty()) {
+                loaded = SSL_CTX_load_verify_locations(created, config.ca.c_str(),
+                                                       nullptr);
+            } else {
+                loaded = SSL_CTX_set_default_verify_paths(created);
+            }
+            if (loaded != 1) {
+                detail = "加载 CA 失败: " + TlsErrorQueue();
+            }
+        }
+        if (!detail.empty()) {
+            SSL_CTX_free(created);
+            created = nullptr;
+        }
+    }
+    if (created == nullptr) {
+        failure = "tunnel TLS 客户端配置错误: " + detail;
+        std::fprintf(stderr, "%s\n", failure.c_str());
+        if (err != nullptr) {
+            *err = failure;
+        }
+        return nullptr;
+    }
+    context = std::shared_ptr<SSL_CTX>(
+        created, [](SSL_CTX* ctx) { SSL_CTX_free(ctx); });
+    return context;
+}
+
+/// 设置证书主机名校验（IP 字面量走 set1_ip_asc，DNS 走 SSL_set1_host）。
+bool TlsConfigurePeerName(SSL* ssl, const std::string& name) {
+    if (name.empty()) {
+        return true;
+    }
+    unsigned char address[sizeof(struct in6_addr)] = {};
+    X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+    X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    const bool is_ip = ::inet_pton(AF_INET, name.c_str(), address) == 1 ||
+                       ::inet_pton(AF_INET6, name.c_str(), address) == 1;
+    const int ok = is_ip ? X509_VERIFY_PARAM_set1_ip_asc(param, name.c_str())
+                         : SSL_set1_host(ssl, name.c_str());
+    return ok == 1;
+}
+
+/// 非阻塞握手循环：WANT_READ/WANT_WRITE 时按剩余预算 poll。
+bool TlsHandshake(SSL* ssl, SocketHandle fd, bool server, int timeout_ms,
+                  std::string* err) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max(1, timeout_ms));
+    for (;;) {
+        ERR_clear_error();
+        const int rc = server ? SSL_accept(ssl) : SSL_connect(ssl);
+        if (rc == 1) {
+            return true;
+        }
+        const int ssl_error = SSL_get_error(ssl, rc);
+        short events = 0;
+        if (ssl_error == SSL_ERROR_WANT_READ) {
+            events = POLLIN;
+        } else if (ssl_error == SSL_ERROR_WANT_WRITE) {
+            events = POLLOUT;
+        } else {
+            std::string detail = TlsErrorQueue();
+            if (err != nullptr) {
+                *err = server ? "TLS 服务端握手失败" : "TLS 客户端握手失败";
+                if (!detail.empty()) {
+                    *err += ": " + detail;
+                }
+            }
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            if (err != nullptr) {
+                *err = "TLS 握手超时";
+            }
+            return false;
+        }
+        const int wait_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
+                .count());
+        const int poll_error = TcpConn::PollFd(fd, events, std::max(1, wait_ms));
+        if (poll_error != 0) {
+            if (err != nullptr) {
+                *err = "TLS 握手等待失败: " + SockErrText(poll_error);
+            }
+            return false;
+        }
+    }
+}
+
+/// 客户端握手并登记会话；成功返回会话，失败返回 nullptr。
+std::shared_ptr<TlsSession> TlsClientHandshake(SocketHandle fd,
+                                               const std::string& host,
+                                               std::string* err) {
+    TlsInitOnce();
+    std::shared_ptr<SSL_CTX> context = ClientTlsContext(err);
+    if (!context) {
+        return nullptr;
+    }
+    SSL* ssl = SSL_new(context.get());
+    if (ssl == nullptr) {
+        if (err != nullptr) {
+            *err = "SSL_new: " + TlsErrorQueue();
+        }
+        return nullptr;
+    }
+    if (SSL_set_fd(ssl, static_cast<int>(ToNative(fd))) != 1) {
+        if (err != nullptr) {
+            *err = "SSL_set_fd: " + TlsErrorQueue();
+        }
+        SSL_free(ssl);
+        return nullptr;
+    }
+    const TlsClientConfig& config = ClientTlsConfig();
+    const std::string name =
+        config.server_name.empty() ? host : config.server_name;
+    if (!name.empty() &&
+        SSL_set_tlsext_host_name(ssl, name.c_str()) != 1) {
+        if (err != nullptr) {
+            *err = "设置 SNI 失败: " + TlsErrorQueue();
+        }
+        SSL_free(ssl);
+        return nullptr;
+    }
+    if (!config.insecure && !name.empty() &&
+        !TlsConfigurePeerName(ssl, name)) {
+        if (err != nullptr) {
+            *err = "设置证书校验主机名失败";
+        }
+        SSL_free(ssl);
+        return nullptr;
+    }
+    if (!TlsHandshake(ssl, fd, false, config.handshake_timeout_ms, err)) {
+        SSL_free(ssl);
+        return nullptr;
+    }
+    auto session = std::make_shared<TlsSession>();
+    session->ssl = ssl;
+    RegisterTlsSession(fd, session);
+    return session;
+}
+
+/// 服务端握手并登记会话；成功返回会话，失败返回 nullptr。
+std::shared_ptr<TlsSession> TlsServerHandshake(SocketHandle fd,
+                                               std::string* err) {
+    TlsInitOnce();
+    std::shared_ptr<SSL_CTX> context = ServerTlsContext(err);
+    if (!context) {
+        return nullptr;
+    }
+    SSL* ssl = SSL_new(context.get());
+    if (ssl == nullptr) {
+        if (err != nullptr) {
+            *err = "SSL_new: " + TlsErrorQueue();
+        }
+        return nullptr;
+    }
+    if (SSL_set_fd(ssl, static_cast<int>(ToNative(fd))) != 1) {
+        if (err != nullptr) {
+            *err = "SSL_set_fd: " + TlsErrorQueue();
+        }
+        SSL_free(ssl);
+        return nullptr;
+    }
+    if (!TlsHandshake(ssl, fd, true, ServerTlsConfig().handshake_timeout_ms,
+                      err)) {
+        SSL_free(ssl);
+        return nullptr;
+    }
+    auto session = std::make_shared<TlsSession>();
+    session->ssl = ssl;
+    RegisterTlsSession(fd, session);
+    return session;
+}
+
+/// TLS 读：错误分类与 `TcpConn::Read` 一致（ETIMEDOUT / ECANCELED / eof）。
+IoResult TlsReadImpl(TlsSession& session, const std::atomic<bool>& closed,
+                     SocketHandle fd, void* data, std::size_t length,
+                     int timeout_ms) {
+    IoResult result;
+    auto* bytes = static_cast<std::uint8_t*>(data);
+    const auto deadline =
+        timeout_ms < 0
+            ? std::chrono::steady_clock::time_point::max()
+            : std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(timeout_ms);
+    const int request = length > static_cast<std::size_t>(INT_MAX)
+                            ? INT_MAX
+                            : static_cast<int>(length);
+    for (;;) {
+        if (closed.load(std::memory_order_acquire)) {
+            result.error = ECANCELED;
+            return result;
+        }
+        int received = 0;
+        int ssl_error = SSL_ERROR_NONE;
+        {
+            std::lock_guard<std::mutex> lock(session.io);
+            if (session.eof.load(std::memory_order_acquire)) {
+                result.eof = true;
+                return result;
+            }
+            ERR_clear_error();
+            received = SSL_read(session.ssl, bytes, request);
+            if (received <= 0) {
+                ssl_error = SSL_get_error(session.ssl, received);
+            }
+        }
+        if (received > 0) {
+            result.count = static_cast<std::size_t>(received);
+            return result;
+        }
+        if (ssl_error == SSL_ERROR_WANT_READ ||
+            ssl_error == SSL_ERROR_WANT_WRITE) {
+            const short events =
+                ssl_error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT;
+            int wait_ms = -1;
+            if (timeout_ms >= 0) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) {
+                    result.error = ETIMEDOUT;
+                    return result;
+                }
+                wait_ms = static_cast<int>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline - now)
+                        .count());
+                if (wait_ms <= 0) {
+                    result.error = ETIMEDOUT;
+                    return result;
+                }
+            }
+            const int poll_error = TcpConn::PollFd(fd, events, wait_ms);
+            if (poll_error == ETIMEDOUT) {
+                result.error = ETIMEDOUT;
+                return result;
+            }
+            if (poll_error != 0) {
+                result.error = poll_error;
+                return result;
+            }
+            continue;
+        }
+        if (ssl_error == SSL_ERROR_ZERO_RETURN) {
+            session.eof.store(true, std::memory_order_release);
+            result.eof = true;
+            return result;
+        }
+        if (ssl_error == SSL_ERROR_SYSCALL && ERR_peek_error() == 0) {
+            // 对端直接关 TCP（没有 close_notify）：与明文 Read 的 eof 语义一致。
+            session.eof.store(true, std::memory_order_release);
+            result.eof = true;
+            return result;
+        }
+        session.eof.store(true, std::memory_order_release);
+        result.error = EPIPE;
+        return result;
+    }
+}
+
+/// TLS 写：整段写满或失败；超时按总预算而不是单次调用。
+bool TlsWriteImpl(TlsSession& session, const std::atomic<bool>& closed,
+                  const std::atomic<bool>& write_closed, SocketHandle fd,
+                  const void* data, std::size_t length, int timeout_ms,
+                  std::string* err) {
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::size_t offset = 0;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max(0, timeout_ms));
+    while (offset < length) {
+        if (closed.load(std::memory_order_acquire) ||
+            write_closed.load(std::memory_order_acquire)) {
+            if (err != nullptr) {
+                *err = "write: connection closed";
+            }
+            return false;
+        }
+        const std::size_t remaining = length - offset;
+        const int chunk = remaining > static_cast<std::size_t>(INT_MAX)
+                              ? INT_MAX
+                              : static_cast<int>(remaining);
+        int written = 0;
+        int ssl_error = SSL_ERROR_NONE;
+        {
+            std::lock_guard<std::mutex> lock(session.io);
+            if (session.eof.load(std::memory_order_acquire)) {
+                if (err != nullptr) {
+                    *err = "write: TLS connection closed";
+                }
+                return false;
+            }
+            ERR_clear_error();
+            written = SSL_write(session.ssl, bytes + offset, chunk);
+            if (written <= 0) {
+                ssl_error = SSL_get_error(session.ssl, written);
+            }
+        }
+        if (written > 0) {
+            offset += static_cast<std::size_t>(written);
+            continue;
+        }
+        if (ssl_error == SSL_ERROR_WANT_WRITE ||
+            ssl_error == SSL_ERROR_WANT_READ) {
+            const short events =
+                ssl_error == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                if (err != nullptr) {
+                    *err = "write: timeout";
+                }
+                return false;
+            }
+            const int wait_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                     now)
+                    .count());
+            const int poll_error =
+                TcpConn::PollFd(fd, events, std::max(1, wait_ms));
+            if (poll_error != 0) {
+                if (err != nullptr) {
+                    *err = "write: " + std::string(SockErrText(poll_error));
+                }
+                return false;
+            }
+            continue;
+        }
+        std::string detail = TlsErrorQueue();
+        session.eof.store(true, std::memory_order_release);
+        if (err != nullptr) {
+            *err = detail.empty() ? "write: TLS error" : "write: TLS: " + detail;
+        }
+        return false;
+    }
+    return true;
+}
+
+/// 发 close_notify（尽力而为；不等待对端回包）。
+void TlsShutdownImpl(TlsSession& session) {
+    if (session.shutdown_sent.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(session.io);
+    ERR_clear_error();
+    (void)SSL_shutdown(session.ssl);
+}
+
+/// 握手失败日志限流（端口扫描/健康检查会打大量半开连接）。
+void LogTlsHandshakeFailure(const std::string& detail) {
+    static std::atomic<std::uint64_t> count{0};
+    const std::uint64_t value = count.fetch_add(1, std::memory_order_relaxed);
+    if (value < 16 || value % 100 == 0) {
+        std::fprintf(stderr, "tunnel TLS: 服务端握手失败: %s\n",
+                     detail.c_str());
+    }
+}
+#endif  // !defined(_WIN32)
 
 }  // namespace
 
@@ -403,7 +1088,14 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
         const int poll_error = PollFd(fd, POLLOUT, timeout_ms);
         if (poll_error != 0) {
             if (err != nullptr) {
-                *err = "connect timeout " + host + ":" + std::to_string(port);
+                // 区分「等满超时」与「poll 本身失败」：此前两者都写成
+                // connect timeout，bench 里看到的是同一句话，无法判断是
+                // 对端 accept 队列吃不下（真超时）还是 WSAPoll 报错。
+                *err = poll_error == ETIMEDOUT
+                           ? "connect timeout " + host + ":" +
+                                 std::to_string(port)
+                           : "connect poll: " + SockErrText(poll_error) + " " +
+                                 host + ":" + std::to_string(port);
             }
             platform::CloseSocket(fd);
             return nullptr;
@@ -427,7 +1119,32 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
             return nullptr;
         }
     }
-    return Ptr(new TcpConn(fd));
+    Ptr conn(new TcpConn(fd));
+#if !defined(_WIN32)
+    if (ClientTlsConfig().enabled) {
+        const TlsClientConfig& tls_config = ClientTlsConfig();
+        if (tls_config.server.empty()) {
+            if (err != nullptr) {
+                *err = "TLS 客户端配置错误: GO2CPP_TUNNEL_TLS=1 但未设置 "
+                       "GO2CPP_TUNNEL_TLS_SERVER（拒绝明文回退）";
+            }
+            conn->Shutdown();
+            return nullptr;
+        }
+        if (tls_config.server == host + ":" + std::to_string(port)) {
+            std::string tls_error;
+            if (!TlsClientHandshake(conn->handle(), host, &tls_error)) {
+                if (err != nullptr) {
+                    *err = "TLS " + host + ":" + std::to_string(port) + ": " +
+                           tls_error;
+                }
+                conn->Shutdown();
+                return nullptr;
+            }
+        }
+    }
+#endif
+    return conn;
 }
 
 TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
@@ -443,6 +1160,9 @@ TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
 
 TcpConn::~TcpConn() {
     Shutdown();
+#if !defined(_WIN32)
+    UnregisterTlsSession(m_fd);
+#endif
     if (IsValidSocket(m_fd)) {
         platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
@@ -461,6 +1181,11 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
         return result;
     }
     auto* bytes = static_cast<std::uint8_t*>(data);
+#if !defined(_WIN32)
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        return TlsReadImpl(*tls, m_closed, m_fd, data, length, timeout_ms);
+    }
+#endif
     std::size_t offset = 0;
     const auto deadline = timeout_ms < 0
                               ? std::chrono::steady_clock::time_point::max()
@@ -534,6 +1259,12 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::size_t offset = 0;
     std::lock_guard<std::mutex> lock(m_write_mutex);
+#if !defined(_WIN32)
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        return TlsWriteImpl(*tls, m_closed, m_write_closed, m_fd, data, length,
+                            timeout_ms, err);
+    }
+#endif
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
     while (offset < length) {
@@ -607,6 +1338,33 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
     std::lock_guard<std::mutex> lock(m_write_mutex);
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
+#if !defined(_WIN32)
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        // TLS 不支持 writev：按原顺序逐段 SSL_write，字节序不变。
+        for (int index = 0; index < count; ++index) {
+            if (local[index].iov_len == 0) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                if (err != nullptr) {
+                    *err = "writev: timeout";
+                }
+                return false;
+            }
+            const int wait_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                     now)
+                    .count());
+            if (!TlsWriteImpl(*tls, m_closed, m_write_closed, m_fd,
+                              local[index].iov_base, local[index].iov_len,
+                              std::max(0, wait_ms), err)) {
+                return false;
+            }
+        }
+        return true;
+    }
+#endif
     while (remaining > 0) {
         if (write_closed()) {
             if (err != nullptr) {
@@ -685,6 +1443,11 @@ void TcpConn::Shutdown() noexcept {
     if (m_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+#if !defined(_WIN32)
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        TlsShutdownImpl(*tls);
+    }
+#endif
     if (IsValidSocket(m_fd)) {
         (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
     }
@@ -697,6 +1460,13 @@ void TcpConn::ShutdownWrite() noexcept {
     if (m_write_closed.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
+#if !defined(_WIN32)
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        // TLS 没有半关闭：close_notify 即「写方向结束」，读方向继续可用。
+        TlsShutdownImpl(*tls);
+        return;
+    }
+#endif
     if (IsValidSocket(m_fd)) {
         (void)platform::ShutdownSocket(m_fd, SHUT_WR);
     }
@@ -807,6 +1577,16 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
         // 不能经 `int` 中转：Windows 的 SOCKET 是 64 位，截断后句柄永久失效。
         TcpConn::Ptr conn = TcpConn::FromFd(accepted);
         if (conn) {
+#if !defined(_WIN32)
+            if (ServerTlsForPort(m_port)) {
+                std::string tls_error;
+                if (!TlsServerHandshake(conn->handle(), &tls_error)) {
+                    LogTlsHandshakeFailure(tls_error);
+                    conn->Shutdown();
+                    continue;
+                }
+            }
+#endif
             return conn;
         }
     }

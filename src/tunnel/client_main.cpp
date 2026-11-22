@@ -270,7 +270,34 @@ int main(int argc, char** argv) {
         << "tunnel-client 正在连接 " << config.server_host << ":"
         << static_cast<unsigned>(config.server_port) << " …";
 
-    if (!client.WaitOnline(15000)) {
+    // 15 秒上线等待必须可被 SIGINT/SIGTERM 打断：固定超时的单次
+    // `WaitOnline(15000)` 会让 launcher 的 terminate→wait(5 s) 直接走
+    // SIGKILL——实测「假 server 只 accept、不回 challenge」时 SIGTERM 后
+    // 16.8 s 才退出，其中 15 s 全耗在这里。小步轮询保持 15 s 总窗口不变，
+    // 同时把信号响应压到 ≤200 ms。
+    bool online = false;
+    const auto online_deadline = std::chrono::steady_clock::now() +
+                                 std::chrono::milliseconds(15000);
+    while (!g_stop.load(std::memory_order_relaxed)) {
+        if (client.WaitOnline(200)) {
+            online = true;
+            break;
+        }
+        if (client.fatal()) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= online_deadline) {
+            break;
+        }
+    }
+    if (!online) {
+        if (g_stop.load(std::memory_order_relaxed)) {
+            // 信号中断：与正常停止同路径，不误报「15 秒未上线」。
+            client.Stop();
+            GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+                << "tunnel-client 已停止";
+            return 0;
+        }
         if (client.fatal()) {
             // 服务端明确拒绝（token 错 / 版本不符 / 子域名非法）：不再重连，
             // 直接退出。旧实现会无限重连且日志刷屏（P1-01）。
