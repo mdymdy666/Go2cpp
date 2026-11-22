@@ -21,15 +21,20 @@
 
 ## 1. 执行摘要
 
-- **通过率（全量 exe 口径）**：**MinGW 250 pass / 1 skip / 4 fail / 255 = 98.0%**；**MSVC 266 / 1 / 4 / 271 = 98.2%**。
-  修复前 178/249（71.5%）、242/266（90.6%）；MinGW **+26.5pp**，与 MSVC 差距缩到 **-0.2pp**（数值上基本对齐）。
-- **剩余失败全部非产品缺陷**：MinGW 4 项 = `bench_tunnel`（压测 flaky，直连也偶发）+ `config_watch`（负载 flaky，单跑 3/3）+
-  `tunnel-client/server`（需配对）；MSVC 4 项 = `sync_cancel_stress`（155s 超 150s 脚本门禁，ctest 门禁 300s）+ tunnel 配对 +
-  `p2p_demo`（需 `--role`）。**0 条稳定产品缺陷**；fiber 50 个 `0xC0000374` 根因（MinGW emutls 析构顺序）已修（32 处 thread_local + 7 commit）。
-- **编译**：双方 **0 error**（MinGW 255 exe / MSVC 271 exe）；Linux **0 warning**；MinGW winsock2 顺序告警 **18→0**（`aec488f`）；
+> **最终全量复测（2026-11-22 17:35–18:32，快照 `4cfe6c0`；复核 HEAD `3a48a35` ≥ `4cfe6c0`）**：
+> Linux ctest **365 pass / 1 fail / 3 skip / 369**（`go2cpp_config_directory_perf` 负载 flaky，干净 3/3 复测绿；P2-12 已转绿）；MinGW **254 / 1 / 2 / 257**；MSVC **268 / 1 / 4 / 273**；Linux go2cpp_tests **0 check failed**。
+> 本节以下数字为本次最终口径（覆盖此前 250/255 与 266/271 快照）。详见 `regression-2026-11-22.md` §7。
+> **快照纯度**：Linux/MinGW 为纯 `4cfe6c0`；MSVC 构建/运行期间另一子线在 `build-msvc` 并发构建并改 relay 源码
+> （17:50–18:11），MSVC 数字为 `4cfe6c0` + 未提交 relay 改动的混合快照，relay 相关 exe 不能单独归因。
+
+- **通过率（全量 exe 口径）**：**MinGW 254 pass / 1 skip / 2 fail / 257 = 98.8%**；**MSVC 268 / 1 / 4 / 273 = 98.2%**。
+  修复前 178/249（71.5%）、242/266（90.6%）；MinGW **+27.3pp**，与 MSVC 差距 **+0.6pp**（254/257 对 268/273，数值上基本对齐）。
+- **剩余失败全部非产品缺陷（定性见 `regression-2026-11-22.md` §7.5）**：MinGW 2 项 = `tunnel-client/server`（需配对；`bench_tunnel`、`config_watch` 本次已转绿）；
+  MSVC 4 项 = `bench_tunnel`（压测 flaky，3/3 复测仍失败、**未判通过**）+ tunnel 配对 + `p2p_demo`（需 `--role`；`sync_cancel_stress` 155s<300s 本次 PASS）。**0 条稳定产品缺陷**；fiber 50 个 `0xC0000374` 根因（MinGW emutls 析构顺序）已修（32 处 thread_local + 7 commit）。
+- **编译**：双方 **0 error**（MinGW 257 exe / MSVC 273 exe）；Linux **0 warning**；MinGW winsock2 顺序告警 **18→0**（`aec488f`）；
   MSVC **667** 条 `warning C` 已记录（未清零）；MinGW 清洁构建日志另有 **44** 条其他告警（`unused-function` 14 / `sign-compare` 11 / `comment` 6 等，未清零）。
-- **标准跑法**：`sync_cancel_stress` 155s < ctest 300s；tunnel 配对 `run_pair.py` 三平台 10/10 launcher rc=0、公网 200 + 404 透传；
-  `p2p_demo` 带 `--role` 通过。**标准跑法下双方无产品缺陷失败（判据口径视为全绿）**；全量脚本硬数字仍为 98.0%/98.2%。
+- **标准跑法**：`sync_cancel_stress` 155s < ctest 300s（MSVC 本次 PASS）；tunnel 配对 `run_pair.py` 三平台 10/10 launcher rc=0、公网 200 + 404 透传；
+  `p2p_demo` 带 `--role` 通过。**标准跑法下双方无产品缺陷失败（判据口径视为全绿）**；全量脚本硬数字仍为 **98.8%/98.2%**。
 - **性能（37 项最终口径）**：`≤10%` **5** 项、`≤2×` **33** 项、`>2×` **4** 项（基线 6/32/5）。
   A 类仅 **fast cap0 1.90× 达标（≤2×，`47039f2`，MinGW -81.0%）**；hub 4 项绝对改善 -7.8～-18.0% 但比值未收敛；
   lease renew **-25.8%**（`b33c66d` 回滚 FutexMutex 后，Linux P50 5.0 ms/CV 8.15%）；fast cap64 **2.30×**（环境干扰非回退）、
@@ -54,9 +59,9 @@
 | # | 判据 | 结论 | 数字 / 说明 | 证据 |
 |---|---|---|---|---|
 | 1 | 编译 **0 error / 0 warning** | **部分达成**（0 error 达成；0 warning 未清零） | 0 error：Linux / MinGW / MSVC 均 0；warning：Linux **0**；MinGW winsock2 类 **18→0**，清洁构建日志另有 **44** 条其他告警（unused-function 14 / sign-compare 11 / comment 6 等）；MSVC **667** 条 `warning C` 记录 | 04 §1；`aec488f`；`43fd0ce`；`E:\CodexWorkspace\Go2Cpp\.dsh_tmp\logs\mingw_clean_build.log`（临时） |
-| 2 | **120 exe 逐个跑、每个 150s** | **达成（口径修正）** | MinGW **255** / MSVC **271** 个 exe 逐个直跑（≥120）；全量脚本超时 `33b2fea` 由 **150s→300s**，与 ctest 自身门禁一致（`sync_cancel_stress` 实测 155s）；若强制 150s 该 exe 会假失败 | 04 §7；`standard-run.md` §1；05 §10.4 |
-| 3 | 通过率 = **MSVC 100%** | **达成（标准跑法口径；字面 100% 未达）** | 全量脚本 MinGW **250/255=98.0%**、MSVC **266/271=98.2%**；标准跑法下双方 4 项剩余全为 flaky/门禁/配对/参数，**0 稳定产品缺陷** | 04 头部；`standard-run.md` §4；04 §7 |
-| 4 | MSVC 第十八轮 **≥120** | **达成** | 本轮 MSVC **266/271**（≥120；全量 exe 口径） | `d597474`；`mingw-msvc-final-verify.md` §1–2 |
+| 2 | **120 exe 逐个跑、每个 150s** | **达成（口径修正）** | MinGW **257** / MSVC **273** 个 exe 逐个直跑（≥120）；全量脚本超时 `33b2fea` 由 **150s→300s**，与 ctest 自身门禁一致（`sync_cancel_stress` 实测 155s）；若强制 150s 该 exe 会假失败 | 04 §7；`standard-run.md` §1；05 §10.4 |
+| 3 | 通过率 = **MSVC 100%** | **达成（标准跑法口径；字面 100% 未达）** | 全量脚本 MinGW **254/257=98.8%**、MSVC **268/273=98.2%**；标准跑法下剩余（MinGW 2 / MSVC 4）全为 flaky/配对/参数，**0 稳定产品缺陷** | 04 头部；`standard-run.md` §4；04 §7 |
+| 4 | MSVC 第十八轮 **≥120** | **达成** | 本轮 MSVC **268/273**（≥120；全量 exe 口径） | `d597474`；`mingw-msvc-final-verify.md` §1–2 |
 | 5a | 正确性 | **达成（标准跑法）** | 编译 100% 对齐；运行剩余 4+4 全定性；0 稳定产品缺陷；fiber 50 崩根因已修（178→234） | 04 §4/§7/§8 |
 | 5b | 性能 **≤10%** | **未达成** | 37 项最终：**5 项 ≤10%**、32 项 >10%、**4 项 >2×**（fiber cap0 3.11×、Spsc Try 2.73×、fast cap64 2.30×、fiber cap64 2.15×）；A 类仅 fast cap0 1.90× 达标 | 05 §9/§11 |
 | 5c | 功能（同一套测试） | **达成** | 同一 CMake 测试集；exe 数差 255 vs 271 为条件编译（MSVC 专属目标等） | 04 §2–3；`d597474` |

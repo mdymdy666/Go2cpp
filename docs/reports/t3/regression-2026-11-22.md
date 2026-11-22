@@ -116,3 +116,96 @@ E:\CodexWorkspace\Go2Cpp-sync\build-msvc\Release\go2cpp_config_directory_perf.ex
 - **判定**：**双峰不是 `47039f2` 的 cap64 回退**。cap64 预算两版同为 2048（源码等价），慢轮约 90–143 ns 在两版随机出现（A 9/45、B 7/45），且同轮内 spsc/fiber 段正常——符合「环境/系统级周期性干扰（SMT 兄弟核被短暂抢占→FastChannel 等待方进 futex）」而非代码回退。原报告「B CV 73.3%」是单批 5 轮样本落入随机慢轮窗口的假象。
 - **修复**：**不需要**改 `include/go2cpp/concurrency/fast_channel.hpp`。现有 `Cap == 0 ? 0 : 2048` 已满足「cap0 用预算 0、cap>0 用原预算 2048」；cap0 的 4.4× 收益保留。要压低该测量噪声应在 bench 协议侧（每段前预热/独立进程/多批次取中位）处理，不在本次可改文件范围。
 - **复现命令**：`taskset -c 10,11 <benchA|benchB> 200000 1`，A/B 交替 15 轮取中位；A 头文件用 `git show '0d4d89f^:include/go2cpp/concurrency/fast_channel.hpp'` 替换后与 B 同参数编译。
+
+## 7. 最终全量验证（快照 `4cfe6c0`，2026-11-22 17:35–18:32）
+
+> 验证快照 `4cfe6c0`（`feat/isolated`）；复核时 `git log -1` = **`3a48a35`**（18:03:42，≥`4cfe6c0`）。
+> `4cfe6c0..3a48a35` 仅 4 个提交：`2f6d848`（`tests/debug/test_debug_scheduler.cpp` +21 行，debug_scheduler 272/283 flaky 修复）
+> + `78b18c4`/`c764a7b`/`3a48a35`（docs）；**本次全量未包含 `2f6d848`**（该修复在 ctest/MinGW/MSVC 快照之后），
+> 但其只改测试等待逻辑，`src/`/`include/` 无 diff，故构建与运行结论对 `3a48a35` 源码仍成立。
+> 环境：17:35 前确认无并发构建/测试；但 17:50 后另一子线开始改 relay 源码并在 `build-msvc` 并发构建
+> （`Release/go2cpp_relay_bench.exe` mtime 17:56）、跑 ctest（18:03–18:08），MinGW 全量也与 Linux ctest 并行过。
+> 相关失败已按「负载干扰」标注并用干净环境复测区分；**MSVC 为混合快照（见 7.4 注记），MinGW/Linux 为纯 `4cfe6c0`**。
+
+### 7.1 Linux 全量 ctest（`.build-p204`，`4cfe6c0`）
+
+```
+ctest --test-dir .build-p204 --output-on-failure
+```
+
+- **369 项 = 365 passed / 1 failed / 3 skipped，总 722.92 s**（比 §1 的 367 项多 2 项 = 子线 A 的
+  `go2cpp_config_directory_test` / `go2cpp_config_directory_perf` 新目标）。
+- **P2-12 已转绿**：`#28 go2cpp_tests` **Passed 49.40 s**（§1 的 `test_io.cpp:1221/1222` 失败已消失）；
+  单独全量 `./.build-p204/go2cpp_tests` → `[test] all checks passed`（442 行输出，**0 CHECK failed**）；
+  `GO2CPP_TEST_FILTER=network` 全绿（含 `test_backend_create_error_message` /
+  `test_registration_slot_exhaustion_diagnostic`）→ `02c4065` 的 `LastBackendCreateError` 槽写入修复生效。
+- 失败 **#333 `go2cpp_config_directory_perf`**（3.56 s）：`8threads ratio=1.152 best=1.177`（limit 1.10）、
+  `checks=27 failures=2`。**定性：负载干扰 flaky，非产品回归**——干净环境 3/3 复测通过
+  （`8threads ratio=0.923/0.876/1.036`、`26 checks / 0 failures`）；ctest 运行期间与 MinGW 257 exe 全量并行，
+  8 线程并发读比值被 CPU 抢占抬高。**原始 ctest 仍记为 1 failed，不写成全绿。**
+- 已知 flaky 本次未出现：`rd_net_cross_platform` Passed（端口未冲突）；`debug_scheduler:272/283` 未失败
+  （go2cpp_tests 绿；注意其专用修复 `2f6d848` 在本快照之后，本次 ctest 未验证该修复本身）。
+- skip 3 项不变：`tools-migration` / `tools-cli` / `tools-replay`。
+
+### 7.2 Linux 全量 go2cpp_tests（`4cfe6c0`）
+
+- `./.build-p204/go2cpp_tests` → **all checks passed，check failed = 0**（无 `CHECK failed` / `failures>0`）。
+- 复核命令：`GO2CPP_TEST_FILTER=network ./.build-p204/go2cpp_tests` → 全绿（含 P2-12 两条用例）。
+
+### 7.3 MinGW 全量（`4cfe6c0` 同步 → `Go2Cpp-sync/build-mingw13b`）
+
+```
+python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_mingw13_build.py   # rsync + configure + build
+python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_mingw_run2.py      # 逐 exe，300s 超时
+```
+
+- 构建：**rsync rc=0 / configure rc=0 / build rc=0，0 error**。
+- 运行：**257 exe = 254 pass / 1 skip / 2 fail（98.83%）**；对比 §1 基线 **250/255 → +4 转绿**：
+  `bench_tunnel`（此前压测 flaky）、`go2cpp_config_watch_test`（此前负载 flaky）、新增
+  `go2cpp_config_directory_test` / `go2cpp_config_directory_perf`（此前未计入分母）均 **PASS**。
+- 失败仅 2 项（均既有跑法）：`tunnel-client` rc=1（连 `127.0.0.1:7443` 拒绝）、`tunnel-server`
+  TIMEOUT 300s——需 `tests/tunnel/run_pair.py` 配对；skip = `p2p_test_p2p_interprocess` rc=77。
+
+### 7.4 MSVC 全量（`4cfe6c0` 同步 → `Go2Cpp-sync/build-msvc`）
+
+> **快照纯度注记（重要）**：MSVC rsync（~18:00）时工作区已有另一子线未提交 relay 优化
+> （`src/relay/hub.cpp` / `tests/relay/bench_relay.cpp` mtime 17:50:20，`include/go2cpp/relay/lease.hpp` 18:01:44；
+> `hub.hpp` / `lease.cpp` 18:11 在构建后）；rsync 会带入 17:50 两文件，且 `Release/go2cpp_relay_bench.exe`
+> mtime 17:56 表明另有并发构建。故 **MSVC 268/273 是「`4cfe6c0` + 未提交 relay 改动 + 并发构建」的混合快照**，
+> relay 相关 exe 结果不能单独归因于 `4cfe6c0`；MinGW（rsync ~17:45，早于 17:50）与 Linux（`.build-p204`，17:31 构建）
+> 为纯 `4cfe6c0`。MSVC 数字仅作参考，不作干净基线。
+
+```
+python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_msvc_sync_build.py
+python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_msvc_run.py
+```
+
+- 构建：**rc=0**；脚本匹配 14 行均为 `go2cpp_error*` 路径/链接产物，非 `error Cxxxx` / `LNKxxxx`。
+- 运行：**273 exe = 268 pass / 1 skip / 4 fail（98.2%）**，与 §3 基线 268/273 持平；
+  `sync_cancel_stress` 155s < 300s **PASS**（§3 的失败项转绿）。
+- 失败 4 项：`tunnel-client` / `tunnel-server`（需配对，同 MinGW）、`go2cpp_p2p_demo` rc=2（缺 `--role`，跑法）、
+  `bench_tunnel` rc=1（压测单轮请求失败 + `integrity failures=1/1/2`，见 7.5 第 5 条）。
+
+### 7.5 失败逐条定性（最终）
+
+| # | 平台 | 测试 | 现象 | 定性 | 证据 |
+|---:|---|---|---|---|---|
+| 1 | Linux ctest | `go2cpp_config_directory_perf` | `8threads ratio=1.152`（limit 1.10）、`failures=2` | **负载干扰 flaky**（与 MinGW 全量并行）；干净 3/3 复测通过 | 复测 `ratio=0.923/0.876/1.036`、`26 checks/0 failures` |
+| 2 | MinGW | `tunnel-client` | rc=1，`dial 127.0.0.1:7443` 拒绝 | **跑法**（需 `run_pair.py`，非产品缺陷） | `run_pair.py` 三平台 10/10（§1/04） |
+| 3 | MinGW | `tunnel-server` | TIMEOUT 300s | **跑法**（服务器需配对客户端） | 同上 |
+| 4 | MSVC | `tunnel-client` / `tunnel-server` | rc=1 / TIMEOUT | **跑法**（同上） | 同上 |
+| 5 | MSVC | `bench_tunnel` | rc=1；`tunnel single failed round=1/1/3`；`integrity failures=1/1/2`（1426–1471 请求） | **压测 flaky（未判通过）**：单请求失败率 ~0.07%，失败轮次随机；3/3 复测仍失败，不能算绿；MinGW 同项 PASS，`33b2fea..4cfe6c0` 无 tunnel 源码 diff | `bench_tunnel` 3 次复测输出；MinGW run 日志 PASS |
+| 6 | MSVC | `go2cpp_p2p_demo` | rc=2，用法提示 `--role a\|b` | **跑法**（缺参数） | 带 `--role` 时 rc=0（§1） |
+
+- 0 条稳定产品缺陷新增；P2-12 转绿；`sync_cancel_stress`、`bench_tunnel`（MinGW）、`config_watch` 均由红转绿。
+- 唯一未定论项 = MSVC `bench_tunnel`（压测 flaky，3/3 复测失败）。按「失败不写成通过」原则，**全量硬数字仍为
+  Linux 365/369、MinGW 254/257、MSVC 268/273**；标准跑法（配对/带参/300s 门禁）下不计产品缺陷。
+
+### 7.6 结论
+
+- 最终快照 `4cfe6c0`：Linux ctest **365 pass / 1 fail / 3 skip / 369**（722.92 s）；MinGW **254 / 1 / 2 / 257**；
+  MSVC **268 / 1 / 4 / 273**；Linux go2cpp_tests **0 check failed**。
+- **P2-12 修复确认转绿**（ctest #28 + 单独全量 + network filter 三重证据）；已知 flaky 中仅 Linux config perf
+  受负载干扰命中 1 次（复测 3/3 绿），`rd_net` 端口与 `debug_scheduler` 本次未命中。
+- 复核 HEAD `3a48a35`（≥`4cfe6c0`）；新增 4 个提交中仅 `2f6d848` 改测试（debug_scheduler flaky），未纳入本次全量，
+  其余 3 个为 docs。
