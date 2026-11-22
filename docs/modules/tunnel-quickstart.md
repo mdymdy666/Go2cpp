@@ -1,6 +1,6 @@
 # tunnel 快速上手（一条命令跑通）
 
-一条命令把本地服务发布成公网 HTTP URL；模块全貌/协议/性能见 [tunnel.md](tunnel.md)。
+一条命令把本地服务发布成公网 HTTP URL；模块全貌/协议/性能见 [tunnel.md](tunnel.md)，上生产（systemd / 容器 / 反向代理 / 多租户）见 [tunnel-deploy.md](tunnel-deploy.md)。
 
 ## 1. 一条命令（零参数）
 
@@ -29,7 +29,7 @@ python  tests\tunnel\run_pair.py         # Windows（MinGW，自动加 DLL 路�
 python3 tests/tunnel/run_pair.py --local 8080   # 换成你的端口或 host:port（200/302 都算通）
 ```
 
-## 3. 公网部署（与 ngrok / frp 对照）
+## 3. 公网部署（与 ngrok / frp 对照；完整步骤见 [tunnel-deploy.md](tunnel-deploy.md)）
 
 | 方案 | 公网侧 | 本地侧 |
 |---|---|---|

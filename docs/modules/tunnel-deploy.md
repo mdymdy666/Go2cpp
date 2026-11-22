@@ -1,6 +1,6 @@
 # tunnel 生产部署（systemd / 容器 / 反向代理 / 多租户）
 
-参数名以 [tunnel.md](tunnel.md) §2 的 server 16 项 + client 10 项为准（本文只列部署用到的）；行号按当前工作区（HEAD `34b58f8`，≥`25611b6`；含未提交的 T-04 改动）。**先读 §7 再照抄命令。**
+参数名以 [tunnel.md](tunnel.md) §2 的 server 16 项 + client 10 项为准（本文只列部署用到的），首次接触先跑 [tunnel-quickstart.md](tunnel-quickstart.md) 确认两端能通；行号按当前 HEAD `621f116`（T-04 协程改造已提交，`git status -- src include` 为空）。**先读 §7 再照抄命令。**
 ## 1. systemd
 
 ```bash
@@ -92,7 +92,7 @@ server {
 | 维度 | 做法 |
 |---|---|
 | 凭据/端口/子域 | 每租户独立 token + 独立 `EnvironmentFile` + 独立 `--control-port`/`--public-port`（17443/18443、27443/28443）+ 独立 `--domain`，nginx 按 `server_name` 分流；泄露只影响该实例 |
-| 上限配比 | `--max-registrations` = 该租户 client 数（滚动升级 ≥2）；`--max-connections` ≈ 峰值在途请求 + 控制连接；T-04 未修时按「~6 线程/流」反推，单实例建议 ≤500 |
+| 上限配比 | `--max-registrations` = 该租户 client 数（滚动升级 ≥2）；`--max-connections` ≈ 峰值在途请求 + 控制连接；T-04 已改协程（`621f116`），按内存/fd 与新模型实测规划，不再按「~6 线程/流」反推 |
 | cgroup | 模板单元加 `Slice=tunnel-<租户>.slice`、`MemoryMax=1G`、`CPUQuota=200%`、`TasksMax=4096`；超限先 503，不拖垮整机 |
 ## 5. 健康检查与监控
 
@@ -113,7 +113,7 @@ systemctl restart tunnel-client@shop                              # 逐台；旧
 | 项 | 事实 | 部署含义 |
 |---|---|---|
 | Windows TLS | 未实现、fail-closed：CLI `--tls*` → rc=2（`server_main.cpp:333-340`、`client_main.cpp:283-289`）；设 env 则 Accept 关连接 / Dial 报错 | Windows 不能直连公网，须 Linux server 或前置反代 |
-| T-04 每流线程 | 未修：50 并发 307 线程；1000 并发峰值 4633 线程 / 518.2 MB；工作树协程改造**未提交** | 4096 只是阈值；按 ≤500 并发/实例规划，`TasksMax` 兜底 |
+| T-04 每流线程 | **已修**（`621f116`）：协程模型，据提交说明 1000 并发 11-12 线程 / 70.3 MB（旧 4633 线程 / 518.2 MB）；TLS/Windows 自动回退线程模型 | 4096 仍是拒绝阈值；线程不再随流数线性增长，但仍按 `TasksMax` 兜底并按新模型压测 |
 | T-05 / Windows 验证面 | Windows `RelayBytes` 无 idle 看门狗、server raw splice 无超时；Windows 只验证 fail-closed + 冒烟，路径模式压测未覆盖 | 半开连接会长期占线程+fd；Windows 客户端只用于内网/演示 |
 | TLS + raw | raw 默认启用（≥1 MiB 走 raw，`protocol.cpp:656-687`），TLS 下 splice 直搬密文（`tunnel-tls.md` §6.3，未修） | **TLS 部署必须 `GO2CPP_TUNNEL_RAW_STREAM=0`**（或 `RAW_THRESHOLD=-1`），否则大响应损坏 |
 | public 明文 / 管理面 | `--tls` 只加密 control；status 无鉴权；token 在 argv；无 per-token ACL；无 `/metrics` | 必须反代且 `--public-host 127.0.0.1`；不要多租户共享 token |

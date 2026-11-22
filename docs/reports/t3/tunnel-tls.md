@@ -73,7 +73,7 @@ rc           : server=0 client=0    PASS rc=0
 2. TLS 下 `WriteV` 退化为逐段 `SSL_write`（每段一个 record），帧合并写收益下降。
 3. Linux 的 raw 流（`client.cpp:875`）在 TLS 下仍会走 `splice`，密文被直接搬运 → **raw 模式不可用**；默认 mux 模式不受影响。修复需改 `client.cpp`（本次只读），按 `TlsSession` 存在时禁用 splice。
 4. 进程级 `SIGPIPE=SIG_IGN`（守护进程常规）；证书/私钥权限未校验，env 配置需重启生效。
-5. 未做 TLS1.3 resumption/0-RTT；CLI 参数与运维文档待补。
+5. 未做 TLS1.3 resumption/0-RTT；CLI 参数已补（`aa10aa9`），运维文档见 [tunnel-deploy.md](../../modules/tunnel-deploy.md)（`6573734`）。
 
 ## 7. Windows 探测结果（2026-11-22，HEAD `aa10aa9` + 工作区改动）
 
@@ -97,7 +97,7 @@ rc           : server=0 client=0    PASS rc=0
 
 ## 8. Windows 落地（本次）与后续工作量
 
-### 8.1 本次改动（工作区，未提交）
+### 8.1 本次改动（已提交 `7ca1d09`）
 
 | 文件 | 改动 |
 |---|---|

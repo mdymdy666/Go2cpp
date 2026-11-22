@@ -6,7 +6,7 @@
 > `user/modules/app/stream_demo/main.cpp`）。三平台增量构建均 **0 error**：
 > Linux `.build-p204` 08:22（293 目标）、MinGW `build-mingw13b` 08:05 tunnel 目标（修复后再建 3 个测试目标）、
 > MSVC `build-msvc` 08:22（全量增量）。
-> 新增文件：`tests/tunnel/run_pair.py`（未提交）；本文件为复跑说明，无 cmake 改动。
+> 新增文件：`tests/tunnel/run_pair.py` 已提交 `91371a5`（后续 `0891cb9`/`0ad8c14` 继续更新）；本文件为复跑说明，无 cmake 改动。
 
 ## 1. 背景：为什么必须配对跑
 

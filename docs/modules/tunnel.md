@@ -2,13 +2,15 @@
 
 把 NAT 后的本地 HTTP 服务发布成公网 URL：公网 VPS 跑 `tunnel-server`，本地跑 `tunnel-client`，一条控制连接复用该隧道上的所有浏览器请求。零参数演示见 [tunnel-quickstart.md](tunnel-quickstart.md)；本页回答「上生产前必须知道什么」。
 
-> 行号基准：`7ca1d09`（feat/isolated，2026-11-22；当前 HEAD `4954f97` 仅追加 longrun 文档，代码未变）。工作树有未提交的 T-04 改造，`src/tunnel/{server,client}.cpp` 等行号会偏移，引用以提交版为准。
+**相关文档**：[快速上手](tunnel-quickstart.md) · [生产部署](tunnel-deploy.md)（systemd / 容器 / nginx TLS 卸载 / 多租户） · 专项报告：[audit](../reports/t3/tunnel-audit.md) · [stress](../reports/t3/tunnel-stress.md) · [stress-final](../reports/t3/tunnel-stress-final.md) · [security](../reports/t3/tunnel-security.md) · [tls](../reports/t3/tunnel-tls.md) · [before-after](../reports/t3/tunnel-before-after.md) · [doc-fixes](../reports/t3/tunnel-doc-fixes.md) · [pair](../reports/t3/tunnel-pair.md) · [reply](../reports/t3/tunnel-reply.md)；索引见 [docs/INDEX.md](../INDEX.md)。
+
+> 行号基准：`7ca1d09`（feat/isolated，2026-11-22）；其后 T-04 协程改造 `621f116` 改了 `src/tunnel/{server,client}.cpp` 与 `include/go2cpp/tunnel/{server,client}.hpp`，行号偏移，引用以提交版为准。当前 HEAD `621f116`，`git status -- src include` 为空。
 
 ## 0. 生产使用前置条件（TL;DR）
 
 1. **必须开 TLS（仅 Linux/POSIX）**：两端 `--tls`（或 `GO2CPP_TUNNEL_TLS=1`），服务端另给 `--tls-cert/--tls-key`。默认只保护 control 端口，public 端口仍是明文 HTTP（§2.3）。Windows 无加密实现：`--tls*` 直接 rc=2，环境变量路径 fail-closed（§4），不要直连公网。
 2. **必须设 `--token`**：服务端空 token 拒绝启动（`server_main.cpp:323-328`），不再有「无鉴权模式」。
-3. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 每流线程未修：50 并发稳态 307 线程，1000 并发历史峰值 4633 线程 / 518.2 MB（§4、§5）。
+3. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 已由 `621f116` 改为协程模型（据提交说明 1000 并发 11-12 线程 / 70.3 MB；旧每流线程模型历史峰值 4633 线程 / 518.2 MB，§4、§5）。
 
 ## 1. 一条命令上手
 
@@ -104,7 +106,7 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 | Windows TLS | **未实现（fail-closed）** | Windows 无 OpenSSL（MinGW/MSVC/vcpkg 全无，见 `tunnel-tls.md` §7）。CLI `--tls/--tls-cert/--tls-key/--tls-ports` → rc=2（`server_main.cpp:333-340`）；client `--tls/--tls-ca` → rc=2（`client_main.cpp:283-289`）。直接设 env `GO2CPP_TUNNEL_TLS=1`：server Accept **关闭连接**（客户端观测 0 字节）、client Dial **报错不发字节**（`net.cpp:1312-1323`、`:1767-1775`），不再静默明文。**没有加密能力**，公网需 Linux 或前置 nginx/caddy。 |
 | Windows 构建 | 限制 | `-DGO2CPP_WITH_TLS=ON` 会在配置期 `find_package(OpenSSL REQUIRED)` 失败；Windows 需显式 `-DGO2CPP_WITH_TLS=OFF`（`cmake/Go2CppTunnel.cmake:60-71`）。 |
 | T-03 Spawn 静默 | **已修**（`219b3d4`） | `Spawn()` 返回 bool；线程创建失败回滚 active、递增 `go2cpp_tunnel_spawn_failures_total`、写 ERROR 日志（含 errno）、public 回 503、control 关闭（`server.cpp:2173-2237`、`:1114-1125`）。1000 并发 ×3 仍 100%。 |
-| T-04 每流线程 | **未修，改造中** | 50 并发稳态 307 线程（每流约 6 线程，`tunnel-stress-final.md` §1）；1000 并发历史峰值 4633 线程 / 518.2 MB（`tunnel-stress.md:39`）。本次 100 ms 采样 2395 线程 / 275.3 MB 是下界，不判改善。工作树已加 `FiberRuntime` 协程调度（`server.hpp`/`client.hpp` 未提交），完成后线程数不再随流数线性增长。 |
+| T-04 每流线程 | **已修**（`621f116`） | 改为 accept 单线程 + 每连接协程（ucontext，4 workers）；据提交说明 1000 并发 server **11-12 线程 / 70.3 MB**（旧 4807-5105 线程 / 482-512 MB）、client 9 线程 / 70.2 MB，3000/3000，ctest 3/3；本索引未复跑。旧数据（50 并发 307 线程、1000 并发 4633 线程）见 `tunnel-stress-final.md` §1、`tunnel-stress.md:39`。TLS/Windows 自动回退线程模型。 |
 | T-08 client RSS | **已修**（`d2773a1`） | 1000 并发后 client RSS 66.5→10.0 MB；C 场景结束 12.8 MB（5aff4d3 为 105.7 MB，−88%）。`GO2CPP_TUNNEL_ALLOC_TUNE=0` 关闭 mallopt 调优，`GO2CPP_TUNNEL_TRIM_IDLE_MS` 覆盖 60 s 空闲 trim（`client.cpp:44-93`、`:165-183`、`:319-343`）。 |
 | 验证面 | 仅 Linux 回环 | 1000 并发与 TLS 压测只在 Linux/路径模式跑过；Windows 只验证 fail-closed 与冒烟；TLS 数据连接（`--data-conns`）、raw、24 h 斜率未测。 |
 | 路径模式 | 限制 | 强制 `Connection: close`（一请求一条流）；不重写响应绝对路径，需相对路径或 `<base href="/shop/">`；正式部署推荐子域模式。 |
@@ -120,7 +122,7 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 | C：60 s × 50 混合 | **61605 请求 100%**；结束流 0、fd/线程 7/7；client RSS **12.8 MB**（T-08） |
 | D：TLS 300×3 | **900/900 100%**；P50 **97.2 ms vs 明文 123.1 ms（−25.9 ms）**；P99 146.6 vs 141.7 ms（+3.5%，噪声内） |
 
-- 1000 并发单轮 1.51–1.63 s，server 峰值 2395 线程 / 398 fd / 275.3 MB（100 ms 采样，下界）。T-04 未改善，不据此扩容。
+- 1000 并发单轮 1.51–1.63 s，server 峰值 2395 线程 / 398 fd / 275.3 MB（100 ms 采样，下界；`b63d121` 时点）。T-04 已于 `621f116` 改协程（据提交说明 11-12 线程 / 70.3 MB），扩容前按新模型重测。
 - TLS 只加密 control/mux（server `TLS_PORTS=control`，client `TLS_SERVER=127.0.0.1:control`），public 入口保持明文；明文客户端直连 TLS 端口 0.001 s 被关闭（server 日志 `SSL routines::http request`），server/client 存活。
 - 完整数据与复跑命令见 `docs/reports/t3/tunnel-stress-final.md`。
 

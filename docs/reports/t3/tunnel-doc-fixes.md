@@ -19,6 +19,8 @@
 
 ## 待更新（★）
 
+> **2026-11-22 复核（`6573734`）**：第 1 项（HEAD/304 流泄漏）已由 `ee7117b` 修复并进 HEAD，`ResponseCompletionGuard` 已在 HEAD 的 `src/tunnel/server.cpp`；第 2 项（max-streams 1024）已由 `64c1cd5` 提交、`--help` 由 `aa10aa9` 同步；第 3 项仍属 src（只读），未改。原文保留作历史快照。
+
 1. **90 s / 无长度响应**：P0-1 已落地 HEAD/204/205/304 + `Content-Length: 0` 完成判定（工作树未提交，
    `ResponseCompletionGuard`），但 chunked / 无 Content-Length 仍未加连接级 idle 上限；修复提交后复核 tunnel.md §7.5。
 2. **max-streams 1024**：工作树未提交（T-02/P0-2）；提交后把 §4.2/§4.3/§7.3 的「工作树」状态注改为

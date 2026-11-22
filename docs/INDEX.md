@@ -396,6 +396,7 @@
 | [modules/app-framework.md](modules/app-framework.md) | app：HTTP/2 风格流表、9B 帧头、两级窗口、依赖树 + WFQ、资源分块/SHA-256/续传、KV 流、Bento/HTTP 适配与限制 | 现行 |
 | [modules/p2p-nat-traversal.md](modules/p2p-nat-traversal.md) | p2p：STUN（RFC 5389 子集）、四类 NAT 检测、ICE 候选/信令、UDP 打洞、简化 TURN、TCP 同时打开、`P2PChannel` 与实测数据 | 现行 |
 | [modules/cache.md](modules/cache.md) | cache：LRU/LRU-K/2Q/W-TinyLFU/GDSF/ARC/CLOCK 统一接口、7 策略差异、复杂度、测试与基准摘要 | 现行（2026-10-31 新增） |
+| [modules/tunnel.md](modules/tunnel.md) | tunnel：公网穿透（server/client 多路复用）；生产前置、21 参数、协议、限制、压测、排障、安全、一键回归。入口三件套：[快速上手](modules/tunnel-quickstart.md) / [生产部署](modules/tunnel-deploy.md) | 现行 |
 
 > 合并说明：`channel-hang.md`、`concurrency-5rounds.md`、`concurrency-baseline.md`、
 > `concurrency-park-points.md`、`correctness_audit.md` 已在顶部标注合并去向，正文保留为
