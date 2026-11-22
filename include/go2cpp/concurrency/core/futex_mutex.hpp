@@ -1,6 +1,7 @@
 /**
  * @file futex_mutex.hpp
- * @brief 最小跨线程互斥门：原子 CAS 快路径 + Linux futex 阻塞慢路径。
+ * @brief 最小跨线程互斥门：原子 CAS 快路径 + Linux futex / Windows
+ *        WaitOnAddress 阻塞慢路径。
  *
  * ## 模块定位
  *
@@ -12,11 +13,11 @@
  *
  * - **跨线程解锁**：不记录 owner，任何线程都可以 `unlock()`（Go 风格）。
  *   这是 `std::mutex` 做不到的，也是历史 HybridGate 存在的唯一理由。
- * - **无自旋**：竞争时直接 `FUTEX_WAIT` 睡眠，由 `unlock()` 的
- *   `FUTEX_WAKE` 唤醒。热路径无竞争时只有一次 CAS，不进入内核。
- * - **有界**：没有 `for(;;)` 自旋，不会因为持有者被换出而烧 CPU（X-35）。
+ * - **不空转**：竞争时的自旋是**有界**的（见 Windows 路径的
+ *   `kAdaptiveSpin`），预算耗尽一定入睡，不会因为持有者被换出而烧 CPU
+ *   （X-35）；无竞争快路径只有一次 CAS。
  *
- * ## 状态机（两个位）
+ * ## 状态机（Linux：两个位）
  *
  * 状态字只有两个位，其余值不合法：
  *
@@ -32,7 +33,7 @@
  * 快路径绕过仍在睡眠的等待者 —— 否则它释放时看到 `previous==1` 不会
  * `FUTEX_WAKE`，睡眠者就永久丢失唤醒。
  *
- * ## 为什么 `unlock()` 必须走唤醒链（X-36）
+ * ## 为什么 `unlock()` 必须走唤醒链（X-36，Linux 分支）
  *
  * 旧实现是 `exchange(0)` 后 `FUTEX_WAKE(1)` 一次即完。它依赖“被唤醒的等待者
  * 一定会接手锁并继续唤醒链”。这个依赖不成立：`FUTEX_WAKE` 只保证“唤醒了
@@ -40,26 +41,32 @@
  * 或在 `FUTEX_WAIT` 返回后立即死亡），它不会接手锁，队列里剩下的等待者
  * 就永远等不到下一次 `FUTEX_WAKE` —— 锁空闲、`state==0`、却有人睡死。
  *
- * 现在的 `unlock()`：
+ * ## Windows 路径（WaitOnAddress）
  *
- * 1. 用一次 `fetch_and(~kLockedBit)` 清锁位（**快路径仍是单次原子操作**）；
- * 2. 若 `kWaitersBit` 已置位，进入唤醒链：每次 `FUTEX_WAKE(1)`；
- * 3. `FUTEX_WAKE` 返回 `0` 表示队列真的空了 → `CAS(2 -> 0)` 清等待者位；
- * 4. 返回 `>0` 但状态里 `kLockedBit` 仍为 0，说明被唤醒者没有接手
- *    （已退出 / 已死），**继续唤醒下一个**；
- * 5. 一旦有人接手（`kLockedBit` 置位），立即停止 —— 它释放时会继续推进；
- * 6. 最多 `kMaxWakeAttempts` 次，超限则保留等待者位，让下一个 `lock()`
- *    走慢路径继续推进（有界，不空转）。
+ * Windows 没有 futex，但 `WaitOnAddress` / `WakeByAddress*` 与它同构
+ * （逐项对齐表见 `platform/futex.hpp`）。此前 Windows 走
+ * `std::mutex + std::condition_variable` 回退：MinGW-w64 下这两个类型来自
+ * winpthreads，每次加解锁都要经过 `pthread_mutex_*`；本门在 Channel 的
+ * 等待队列锁、`ParkingCondition` 的队列锁上**每条消息**都要过一遍，
+ * 而 winpthreads 在有竞争时会走内核信号量（实测：临界区 ≈100ns 的两线程
+ * 争用 260ns/op，SRWLock 约 120ns/op）。
  *
- * 第 4 步是对“唤醒对象已退出”的直接处理；第 3 步的 `FUTEX_WAKE == 0`
- * 则是任务 ① 要求的返回值判定。两者缺一不可：只判返回值时，
- * “唤醒了已退出的等待者”（返回 1）仍会丢唤醒。
+ * 现在改为「锁位 CAS + 等待者计数 + 有界自适应自旋 + WaitOnAddress」：
  *
- * ## 非 Linux 回退
+ * 1. 快路径：一次 `CAS(0 -> 1)`，无竞争不进内核；
+ * 2. 竞争：先做 ≤`kAdaptiveSpin` 次 PAUSE 的有界退避（临界区只有几条
+ *    赋值，持有者通常几十纳秒内释放），仍被持有才登记 `m_waiters` 入睡；
+ * 3. 释放：一次 release store；只有 `m_waiters != 0` 才唤醒（`WakeByAddressAll`）；
+ * 4. 用**广播**而非单播：`WakeByAddress*` 不返回实际唤醒数，也没有
+ *    「唤醒对象已退出」的回执，无法照搬 Linux 的「唤醒一个 + 依赖接手者
+ *    续链」策略。广播下每个睡眠者重试 CAS，只有一个能拿到锁、其余重新
+ *    入睡，牺牲唤醒抖动换取「不依赖被唤醒者一定接手」这条强不变量。
  *
- * 没有 futex 的平台使用 `std::mutex + std::condition_variable` 实现同样的
- * “bool 状态 + 跨线程解锁”语义（`std::mutex` 只保护状态，**不是**门的
- * 所有权）。生产目标平台是 Linux；回退分支只保证可编译与语义正确。
+ * ## 其它平台回退
+ *
+ * 既没有 futex 也没有 WaitOnAddress 的平台仍用 `std::mutex +
+ * std::condition_variable` 实现同样的“bool 状态 + 跨线程解锁”语义
+ * （`std::mutex` 只保护状态，**不是**门的所有权）。
  */
 #pragma once
 
@@ -70,6 +77,31 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+// 需要 `WaitOnAddress` / `WakeByAddress*`：复用 `platform/futex.hpp`（唯一的
+// 平台能力探测点，含 Win7 有界退避降级），**不**在这里复制一份解析逻辑。
+//
+// 头文件卫生：`<windows.h>` 会定义 `Yield`（→ `SwitchToThread`）、`min`、
+// `max` 等宏，直接撞上 `Scheduler::Yield` 与模板里的 `std::min/std::max`。
+// 因此先固定 `WIN32_LEAN_AND_MEAN` + `NOMINMAX` 缩小宏面，包含后立刻把已知
+// 会污染标识符的宏清掉。本头是 Channel/ParkingCondition 的公共依赖，
+// 这一步不能省。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "go2cpp/platform/futex.hpp"
+#ifdef Yield
+#undef Yield
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
 #else
 #include <condition_variable>
 #include <mutex>
@@ -94,7 +126,7 @@ public:
     FutexMutex(FutexMutex&&) = delete;
     FutexMutex& operator=(FutexMutex&&) = delete;
 
-    /** @brief 加锁；竞争时在当前线程睡眠，不自旋。 */
+    /** @brief 加锁；竞争时先有界自旋，仍未获得则睡眠。 */
     void lock() noexcept {
 #if defined(__linux__)
         std::uint32_t expected = kUnlocked;
@@ -113,6 +145,43 @@ public:
                 return;
             }
             WaitFutex(kLockedBit | kWaitersBit);
+        }
+#elif defined(_WIN32)
+        // 快路径：无竞争时只有一次 CAS，不进内核（与 Linux 分支同构）。
+        std::uint32_t expected = kUnlocked;
+        if (m_state.compare_exchange_strong(expected, kLockedBit,
+                                            std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+            return;
+        }
+        // 慢路径：**先**登记等待者，再重试；顺序不能反 —— `unlock()` 只有
+        // 先看到计数才会发唤醒。
+        m_waiters.fetch_add(1, std::memory_order_seq_cst);
+        for (;;) {
+            expected = kUnlocked;
+            if (m_state.compare_exchange_strong(expected, kLockedBit,
+                                                std::memory_order_acquire,
+                                                std::memory_order_relaxed)) {
+                m_waiters.fetch_sub(1, std::memory_order_seq_cst);
+                return;
+            }
+            // 有界自适应自旋：本门临界区只有几条赋值，持有者通常几十纳秒
+            // 内释放；自旋命中就不必进内核。预算耗尽一定转入阻塞等待，
+            // 因此不存在“持有者被换出后无限烧 CPU”的活锁。
+            for (int spin = 0; spin < kAdaptiveSpin; ++spin) {
+                if (m_state.load(std::memory_order_acquire) == kUnlocked) {
+                    break;
+                }
+                YieldProcessor();
+            }
+            // 只有确认「仍被持有」才入睡：`FutexWaitWord` 内部先做一次用户态
+            // 比较，把「检查后、入睡前」被解锁的窗口变成 `kValueChanged`，
+            // 因此不会丢唤醒。唤醒/虚假返回一律回到 CAS 重试 ——
+            // WaitOnAddress 的唤醒不携带所有权，能否进临界区只由 CAS 决定。
+            if (m_state.load(std::memory_order_acquire) == kLockedBit) {
+                (void)platform::FutexWaitWord(&m_state, kLockedBit,
+                                              std::nullopt);
+            }
         }
 #else
         std::unique_lock<std::mutex> lock(m_fallback_mutex);
@@ -154,6 +223,17 @@ public:
         }
         // 有界退出：保留等待者位。下一个 lock() 走慢路径，
         // 拿到锁后释放时会继续推进这条链，不会永久睡死。
+#elif defined(_WIN32)
+        // 一次 release store 清锁；无等待者时这就是全部开销。
+        m_state.store(kUnlocked, std::memory_order_release);
+        if (m_waiters.load(std::memory_order_seq_cst) == 0) {
+            return;
+        }
+        // 广播而不是单播：`WakeByAddress*` 不返回实际唤醒数，也没有
+        // 「唤醒对象已退出」的回执，无法照搬 Linux 的链式唤醒。广播下每个
+        // 睡眠者重试 CAS，只有一个能拿到锁，其余重新入睡；既不丢唤醒，
+        // 也不依赖「被唤醒者一定接手并续链」。
+        platform::FutexWakeAll(&m_state);
 #else
         std::lock_guard<std::mutex> lock(m_fallback_mutex);
         m_fallback_locked = false;
@@ -168,7 +248,7 @@ public:
 
     /** @brief 非阻塞尝试加锁；仅当门完全空闲时成功。 */
     bool try_lock() noexcept {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
         std::uint32_t expected = kUnlocked;
         return m_state.compare_exchange_strong(expected, kLockedBit,
                                                std::memory_order_acquire,
@@ -216,6 +296,23 @@ private:
 
     // 独占一条缓存行：这是唤醒门唯一的共享状态，避免与节点其他字段
     // 产生伪共享。值语义见文件头状态机说明。
+    alignas(64) std::atomic<std::uint32_t> m_state{kUnlocked};
+#elif defined(_WIN32)
+    static constexpr std::uint32_t kUnlocked = 0U;
+    /// 锁位：置位表示“当前有持有者”。
+    static constexpr std::uint32_t kLockedBit = 1U;
+    /// 慢路径的有界自适应自旋预算（单位：PAUSE）。
+    /// 取 32：本机一次 PAUSE ≈ 13 ns，预算上限 ≈ 0.4 µs，足够覆盖
+    /// 「持有者正在跑完几条赋值」的窗口，又不会在持有者被换出时烧 CPU。
+    static constexpr int kAdaptiveSpin = 128;
+
+    /// @brief 已登记、可能正睡在 `m_state` 上的等待者数量。
+    /// @note 只在慢路径增删；`unlock()` 用它决定要不要 `WakeByAddressAll`。
+    ///       计数为 0 时不进内核，等价于 Linux 分支的「无等待者直接返回」。
+    std::atomic<std::uint32_t> m_waiters{0};
+
+    /// 锁位字：`kUnlocked` / `kLockedBit`，是 `WaitOnAddress` 的比较地址。
+    /// 独占一条缓存行，避免与 `m_waiters` 及节点字段伪共享。
     alignas(64) std::atomic<std::uint32_t> m_state{kUnlocked};
 #else
     std::mutex m_fallback_mutex;

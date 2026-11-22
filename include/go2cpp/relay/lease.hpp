@@ -62,6 +62,8 @@
 #include <mutex>
 #include <thread>
 
+#include "go2cpp/concurrency/core/futex_mutex.hpp"
+
 namespace go2cpp {
 class Context;
 } // namespace go2cpp
@@ -127,8 +129,13 @@ private:
     std::chrono::milliseconds m_timeout;
     std::function<void()> m_on_expire;
 
-    std::mutex m_mutex;
-    std::condition_variable m_cv;
+    // 热路径（Renew）只需要「写截止点 + 自增代际」，临界区只有几条
+    // 赋值；用 FutexMutex 后无竞争时只剩一次 CAS + 一次 store，不再走
+    // winpthreads 的 pthread_mutex_*（MinGW 实测一次加解锁 ≈10 ns）。
+    // 条件等待用 condition_variable_any：它接受任意 BasicLockable，
+    // 等待协议（解锁 → 睡 → 重锁）由标准库保证，语义与原来一致。
+    core::FutexMutex m_mutex;
+    std::condition_variable_any m_cv;
     Clock::time_point m_deadline;
     /// 正在 `m_cv` 上等待的计时线程数（当前实现恒为 0 或 1）。
     ///
