@@ -5,6 +5,7 @@
 > Windows 走用户态中继回退）
 > 目标：**一条命令把本地端口发布成公网 HTTP URL**，不依赖 Tailscale / cloudflared /
 > ngrok 等外部程序；服务端与客户端都是本仓库构建的原生可执行文件。
+> 快速上手（一条命令跑通、常见错误排查）：[tunnel-quickstart.md](tunnel-quickstart.md)。
 
 ---
 
@@ -98,7 +99,7 @@ yamux/smux 会话）。`tunnel-client --data-conns N` 会额外建立 N 条**数
  0   4  magic    "TUNL"
  4   1  version  1
  5   1  type     见下表
- 6   2  flags    保留（HELLO：bit0=数据连接，bit1=per-stream raw）
+ 6   2  flags    保留（本版本恒 0；HELLO 的位语义不在此字段）
  8   4  length   载荷字节数
  12  N  payload
 ```
@@ -116,6 +117,13 @@ yamux/smux 会话）。`tunnel-client --data-conns N` 会额外建立 N 条**数
 | 10 | `GOAWAY` | 双向 | `reason(1) retry_after_ms(4)` |
 | 11 | `OPEN_RAW` | S→C | `stream_id(4) peer_ip(1+len) peer_port(2)`（不建 MuxStream） |
 | 12 | `RAW_BIND` | C→S | `stream_id(4)`；此后该 TCP 直接承载该流原始字节 |
+
+> **两处 `flags` 不要混**：12 B 帧头的 `flags` 是 **2 B 保留字段（恒 0）**；
+> `HELLO` 载荷里的 `flags` 是 **4 B（U32，小端）**，bit0=数据连接、bit1=per-stream raw
+> （`protocol.hpp` 的 `kHelloFlagDataConnection` / `kHelloFlagRawStream`；编解码
+> `protocol.cpp` 的 `EncodeHello` / `DecodeHello`）。
+> 注：`include/go2cpp/tunnel/protocol.hpp:36` 的文档注释仍写 `flags(2)`，与实现不符；
+> 以代码的 U32 为准，该注释待代码 owner 修正（本次只改文档）。
 
 **握手顺序**（客户端不需要猜服务端有没有开鉴权）：
 
@@ -142,6 +150,9 @@ cmake --build build --target tunnel-server tunnel-client -j
 # 产物：build/tunnel-server、build/tunnel-client
 ```
 
+> 编译后想先跑通，见 [tunnel-quickstart.md](tunnel-quickstart.md)：
+> `python3 tests/tunnel/run_pair.py` 自动发现构建目录、选端口、起两端并 curl 验证。
+
 ### 4.2 服务端（公网 VPS，一条命令）
 
 ```bash
@@ -165,7 +176,7 @@ tunnel-server 已启动
 | `--domain tunnel.example.com` | 启用子域名路由（需泛解析） |
 | `--display-host <ip>` | URL 里显示的公网 IP（默认自动探测） |
 | `--no-strip` | 路径模式不剥前缀（后端自己认 `/<子域名>/`） |
-| `--max-streams N` | 单隧道并发流上限（默认 256，mux 流 + raw 流合计） |
+| `--max-streams N` | 单隧道并发流上限（默认 1024，与客户端共用 `kDefaultMaxStreams`；mux 流 + raw 流合计） |
 | `--control-host <addr>` / `--public-host <addr>` | 监听地址（默认 `0.0.0.0`） |
 | `--crc` | 启用帧尾 CRC-32（两端必须一致） |
 
@@ -195,9 +206,18 @@ tunnel-server 已启动
 | `--subdomain <name>` | 期望子域名（默认服务端随机分配） |
 | `--token <s>` | 服务端开启鉴权时必填 |
 | `--data-conns N` | 额外数据连接数（0..64，默认 0） |
-| `--max-streams N` | 本地并发流上限（默认 128） |
+| `--max-streams N` | 本地并发流上限（默认 1024，与服务端共用 `kDefaultMaxStreams`；超出回 503） |
 | `--crc` | 启用帧尾 CRC-32（两端必须一致） |
 | `--quiet` | 不打印每次上线/下线事件 |
+
+> **两端 `--max-streams` 必须同值**：默认已统一为 **1024**（`kDefaultMaxStreams`，
+> `include/go2cpp/tunnel/protocol.hpp`），服务端 `max_streams_per_tunnel` 与客户端
+> `max_local_streams` 共用。超过客户端上限的流回 503 并计入
+> `go2cpp_tunnel_client_streams_rejected_total`（旧实现超过 `128+32` 直接断流，
+> 浏览器看到 TCP RST）。**状态**：统一默认值是工作树未提交修复（T-02/P0-2），
+> HEAD `ff54470` 仍是 server 256 / client 128；用旧二进制时须显式两端同值。
+> 注意：修复尚未同步 `--help` 文本（仍印 256/128），以配置结构体
+> `kDefaultMaxStreams` 为准。从 128 提到 1024 后，1000 并发按 §7.3 的量级评估。
 
 ### 4.4 VPS 上的 systemd 单元（可选）
 
@@ -229,7 +249,8 @@ sudo ufw allow 7443/tcp && sudo ufw allow 8443/tcp
   `go2cpp_tunnel_connections_total`、`go2cpp_tunnel_streams_total`、
   `go2cpp_tunnel_auth_failures_total`、`go2cpp_tunnel_bytes_in_total`、
   `go2cpp_tunnel_bytes_out_total`、`go2cpp_tunnel_online`，
-  客户端侧 `go2cpp_tunnel_client_reconnects_total` / `_streams_total` / `_online`。
+  客户端侧 `go2cpp_tunnel_client_reconnects_total` / `_streams_total` /
+  `_streams_rejected_total`（并发上限回 503 的流数）/ `_online`。
 
 ---
 
@@ -240,11 +261,11 @@ sudo ufw allow 7443/tcp && sudo ufw allow 8443/tcp
 | 控制连接 + 数据连接分离 | ✅ | `--data-conns N`：控制连接注册/心跳，数据连接只跑流；服务端轮询分配（frp work conn / rathole data channel 的等价物）。默认 0 = 单连接多路复用（同 rathole 默认） |
 | 多路复用 | ✅ | 一条 TCP 上按 `stream_id` 复用，12B 帧头；等价 yamux/smux 的会话层 |
 | 鉴权 | ✅ | token → SHA-256 → 32B PSK；CHALLENGE/AUTH 用 ChaCha20-Poly1305（复用 bento::net::crypto）。无 token 时全零挑战 |
-| 心跳 + 超时 | ✅ | 15 s PING / 90 s idle；心跳线程独立于数据线程 |
+| 心跳 + 超时 | ✅ | 15 s PING / 90 s idle（**会话级**：超过 90 s 收不到任何帧才断开；15 s 心跳保活下不会触发，**不是流级释放定时器**，见 §7.5）；心跳线程独立于数据线程 |
 | 指数退避重连 | ✅ | `bento::Backoff`（0.5 s → 15 s，±20% 抖动）；明确拒绝（token 错/版本错）不重试 |
 | 优雅关闭（drain） | ✅ | 服务端 `SIGTERM` → `GOAWAY` → 等在途流排空（默认 5 s）→ 断开；客户端收到 GOAWAY 后不再重连 |
 | 可观测 | ✅ | metrics + `/__tunnel__/status` |
-| 限流 / 背压 | ✅ | mux 流：RelayPipe 有界队列（256 KiB）+ 每流接收队列（8 MiB，溢出关流）；raw 流：不建用户态队列，背压由两端 socket 缓冲 + `splice` 直接承担；两者共用每隧道 `max-streams` |
+| 限流 / 背压 | ✅ | mux 流：RelayPipe 有界队列（`PipeConfig::queue_cap`=**512 KiB**，server/client 各自的 relay 配置；256 KiB 是合并读块 `copy_buf`）+ 每流接收队列（8 MiB，溢出关流）；raw 流：不建用户态队列，背压由两端 socket 缓冲 + `splice` 直接承担；两者共用每隧道 `max-streams` |
 | 复用 RelayPipe / FrameCodec / crypto / backoff / metrics | ✅ | 见 §2.2 |
 | TLS 传输加密 | ❌ | 不做：公网侧建议 nginx/caddy 反代终结 TLS。PSK 只做鉴权——隧道里是明文 HTTP，与 frp 默认（无 TLS 时）一致。理由：自签 TLS 在浏览器端仍要装证书，反而破坏「任何设备能开」 |
 | 配置热重载 | ❌ | 不做：命令行参数 + systemd 重启（重启时 GOAWAY 会等流排空，客户端自动重连）。rathole 的配置热重载需要文件监听 + 原子替换，收益低于复杂度 |
@@ -293,16 +314,27 @@ SIGTERM drain 全部通过。C++ 测试 `go2cpp_tunnel_test` **5,500,897 checks 
 2. **路径前缀不重写响应里的绝对路径**：后端返回 `/static/a.css` 这类绝对路径会
    404。请用相对路径或 `<base href="/shop/">`。正式部署推荐子域名模式。
 3. **每流线程数随通道类型变化**：mux 流约 5 条线程（RelayPipe 2 读 + 2 写 +
-   watchdog），32 并发约 160 线程；raw 流只有 1 条看门狗线程（`client.cpp:840-867`）
-   + 当前线程里的 `splice`，并发主要吃 fd。建议单隧道并发 ≤ 256；更高并发需要给
-   RelayPipe 加线程池（属于 relay 模块）。
+   watchdog），32 并发约 160 线程；raw 流在 Linux `splice` 分支只有 1 条看门狗线程
+   （`client.cpp` 的 raw idle 看门狗）+ 当前线程里的 `splice`，并发主要吃 fd。
+   建议按客户端 `--max-streams`（默认 1024，见 §4.3）评估单隧道并发；1024 是
+   **拒绝阈值**而非建议并发——每流 5~6 线程，1000 并发实测约 4700 线程 / 497 MB
+   （审查 T-04）。更高并发需给 RelayPipe 加线程池（属于 relay 模块），不能只调大上限。
 4. **单流接收队列 8 MiB（仅 mux 流）**：某条流的下游极慢且持续超过 8 MiB 时，
    该流被关闭（保护整条连接），日志会打印 `recv queue overflow`。raw 流没有用户态
    队列，慢端背压直接落在 socket 缓冲与 `splice` 上。
-5. **响应完成检测只认 `Content-Length`（仅 mux 路径）**：`Transfer-Encoding: chunked`
-   响应依赖客户端关闭连接来收尾（curl/浏览器都会关）。路径模式下无 Content-Length
-   的响应会走到 90 s 心跳超时才释放流。走 raw 路径（body > 1 MiB）时由对端关闭 /
-   半关收尾，不受此限制。
+5. **响应完成检测覆盖 HEAD/204/205/304，但 chunked/无 Content-Length 仍靠连接关闭**：
+   路径模式下 `ResponseCompletionGuard`（`server.cpp`）在响应头写完时判定完成——
+   HEAD 请求、204/205/304（RFC 7230 §3.3.3 无 body）、`Content-Length: 0` 都会立刻
+   关流；1xx 中间响应跳过并继续解析。`Transfer-Encoding: chunked` 与没有
+   Content-Length 的响应（HTTP/1.0 语义）不主动收尾，仍占用流到浏览器/客户端关闭
+   连接（路径模式强制 `Connection: close`）。**不存在「90 s 定时释放流」**：90 s 是
+   会话级 idle（§5），15 s 心跳保活使其永不触发，mux 流没有流级空闲超时；raw 流
+   （请求 `Content-Length > 1 MiB`）在 Linux `splice` 分支有按字节变化的 idle 看门狗，
+   Windows 的 `RelayBytes` 回退没有。
+   > **状态（待复核）**：HEAD/204/205/304 判定是工作树未提交的 P0-1 修复；
+   > HEAD `ff54470` 上仍是「只认 Content-Length、HEAD 流永不完成」。该修复**没有**
+   > 给 chunked/无 Content-Length 响应加连接级 idle 上限，所以「无长度响应长期占流」
+   > 仍存在；修复提交后请复核本节与 `ResponseCompletionGuard` 的实际行为。
 6. **无 TLS**：公网明文。敏感场景请在 VPS 前置 nginx/caddy 做 TLS 终结。
 7. **子域名抢占**：知道 token 的人可以用同一子域名顶掉现有隧道（设计如此，便于
    客户端重启后立刻恢复）。需要隔离时应为每人分配独立 token（未实现 per-token

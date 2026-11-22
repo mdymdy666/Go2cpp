@@ -5,6 +5,12 @@
 - 运行环境：PATH 含 `D:\mingw64-13\mingw64\bin`，全部为 exe 直跑（非 ctest）
 - 结论：**修 2 项 + 1 项附带修复**（p2p 崩溃、rpc 错误文本、p2p stats 竞态）；2 项定性 flaky（parking/future 丢唤醒）；1 项定性测试断言环境敏感（go2cpp_tests）；1 项验证通过（mixed_runtime_demo）
 
+> **C21 更正注记（2026-11-22）**：本文件 6 项均不涉及 tunnel / C21；全文（含 git 历史）
+> 没有「88.42 s 提前结束 / >40 min 挂起」。这两个数字属 **C1 `relay_lease_90s`**
+> （`ISSUES-LEDGER.md:12`、`module/relay.md:53/158`），**不是 tunnel**。C21 的实际记录
+> 只有「端到端示例运行挂起、原因未定位、无计时数字」（`ISSUES-LEDGER.md:42/135`、
+> `task4-phase3-report.md:182`）。引用 C21 时不要混入 C1 的数字。
+
 ## 汇总表
 
 | # | 项 | 现象 | 证据 | 定性 | 处理 | 验证 |
