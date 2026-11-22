@@ -42,7 +42,6 @@ std::unordered_map<std::string, IOBackendFactory>& backend_factories() {
 /// 本线程最近一次 CreateBackend 的失败原因（P2-12）。
 /// 用 thread_local 而不是全局串：CreateBackend 可能被多线程并发调用，
 /// 错误信息必须归属到调用线程，否则会串台；也不需要加锁。
-thread_local std::string t_last_backend_create_error;
 
 #ifdef __linux__
 /**
@@ -232,7 +231,7 @@ IOBackendPtr CreateBackend(const std::string& name) {
     if (requested.empty()) {
         // P2-12：非 Linux/Windows 平台没有内置后端。旧实现直接返回空指针，
         // IOManager 只能写 ENODEV，现场无法区分「平台不支持」与「名字打错」。
-        t_last_backend_create_error =
+        LastBackendCreateError() =
             "当前平台没有内置 IO 后端（仅 Linux/epoll 与 Windows/wsa_poll 已实现）；"
             "请用 RegisterBackend() 注册该平台的后端";
         return {};
@@ -242,7 +241,7 @@ IOBackendPtr CreateBackend(const std::string& name) {
         std::lock_guard<std::mutex> lock(backend_mutex());
         const auto found = backend_factories().find(requested);
         if (found == backend_factories().end()) {
-            t_last_backend_create_error = "未注册的 IO 后端名称: '" + requested + "'";
+            LastBackendCreateError() = "未注册的 IO 后端名称: '" + requested + "'";
             return {};
         }
         factory = found->second;
@@ -250,19 +249,19 @@ IOBackendPtr CreateBackend(const std::string& name) {
     try {
         IOBackendPtr backend = factory ? factory() : IOBackendPtr{};
         if (!backend) {
-            t_last_backend_create_error = "IO 后端工厂返回空实例: '" + requested + "'";
+            LastBackendCreateError() = "IO 后端工厂返回空实例: '" + requested + "'";
             return {};
         }
-        t_last_backend_create_error.clear();
+        LastBackendCreateError().clear();
         return backend;
     } catch (...) {
-        t_last_backend_create_error = "IO 后端工厂抛异常: '" + requested + "'";
+        LastBackendCreateError() = "IO 后端工厂抛异常: '" + requested + "'";
         return {};
     }
 }
 
 std::string LastBackendCreateError() {
-    return t_last_backend_create_error;
+    return LastBackendCreateError();
 }
 
 /// 函数功能：返回当前平台的默认 IO 后端名称。
