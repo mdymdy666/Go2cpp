@@ -93,5 +93,26 @@ E:\CodexWorkspace\Go2Cpp-sync\build-msvc\Release\go2cpp_config_directory_perf.ex
 
 - **P0 `6bbe25c`**：自递归/崩溃已消除（`network_cross`、io_backend 3 项、MSVC 无相关崩溃）；但 **P2-12 错误写入仍失效（`test_io.cpp:1221/1222` 红）**，属「修复不完整」而非新回归。
 - **安全 P2 `21987e2`**：Linux `build.ninja` 52 处 `-fstack-protector-strong`（18 个解析 TU，source 级属性），`GO2CPP_HARDENING_*` 全 ON；MSVC 158 vcxproj `/guard:cf`；CET 仅 MinGW 目标（Linux 0 处，符合设计）。
-- **A 类 `47039f2`/`0d4d89f`**：fast-cap0 712→272 ns（2.62× 改善，方向与 spin budget 64→0 一致）；但 **fast-cap64 双峰**（各轮 9.24/84.82/113.72/124.45/8.90 ns，median 落异常侧，CV 73.3%；历史 10.44/53.5%）、**relay lease P50 6.0→13.0 ms**（2.17×；0d4d89f 在 Linux 亦把 mutex/cv 换成 FutexMutex/condition_variable_any，为候选根因）——两项**不能判为收敛**，需干净环境 A/B（回退头文件）复测。
-- 总判定：**无 P0 崩溃回归、无 P2 安全回退**；遗留 1 条既有功能缺陷（P2-12 未完成）、1 条 flaky（rd_net 端口）、2 条性能待确认（fast-cap64 双峰、lease P50）；**config 目录测试 TIMEOUT 已修复**（MSVC 0.448s / 133 checks、perf 3.545s / 26 checks，见 §3.1），无遗留新测试超时。
+- **A 类 `47039f2`/`0d4d89f`**：fast-cap0 712→272 ns（2.62× 改善，方向与 spin budget 64→0 一致）；但 **fast-cap64 双峰**（各轮 9.24/84.82/113.72/124.45/8.90 ns，median 落异常侧，CV 73.3%；历史 10.44/53.5%）、**relay lease P50 6.0→13.0 ms**（2.17×；0d4d89f 在 Linux 亦把 mutex/cv 换成 FutexMutex/condition_variable_any，为候选根因）——两项**不能判为收敛**，需干净环境 A/B（回退头文件）复测。**→ fast-cap64 已复测（§6）：A/B 等价（剔除后 B/A=0.999），双峰两版随机出现，判定环境干扰，非 cap64 回退；lease P50 仍待复测。**
+- 总判定：**无 P0 崩溃回归、无 P2 安全回退**；遗留 1 条既有功能缺陷（P2-12 未完成）、1 条 flaky（rd_net 端口）、1 条性能待确认（lease P50；fast-cap64 双峰已按 §6 复测为环境干扰，非回退）；**config 目录测试 TIMEOUT 已修复**（MSVC 0.448s / 133 checks、perf 3.545s / 26 checks，见 §3.1），无遗留新测试超时。
+
+## 6. fast cap64 A/B 复测（干净环境，2026-11-22 17:0x–17:15）
+
+- **环境**：`ps aux` 无其它 `bench`/`relay`/`go2cpp`/`config_directory` 进程；loadavg 0.16–0.80（<1.5）；`taskset -c 10,11`（SMT 兄弟，nproc=12）。
+- **A/B 定义**：A = `0d4d89f^` 的 `fast_channel.hpp`（= `47039f2^`，cap0 预算 64）；B = 测试时 HEAD `b33c66d`（cap0 预算 0；测试结束后 HEAD 被其它子线推进到 `2eccd06`，该提交未改 `fast_channel.hpp`，`git diff b33c66d 2eccd06 -- include/go2cpp/concurrency/fast_channel.hpp` 为空）。两版头文件 diff **仅 3 行**（`kSpinBudget = Cap == 0 ? 64/0 : 2048`），其余源码/库（`.build-p204` 同一组 `.so`）/编译参数（`-O3 -DNDEBUG`）完全相同。
+- **测试**：`go2cpp_fast_channel_bench 200000 1`（reps=1，200k 条 × 1P1C），A/B 交替首序、每批 15 轮、共 3 批；每轮独立进程、间隔 0.5 s。
+
+| 批次 | A median / CV / p99 / 慢轮>30ns | B median / CV / p99 / 慢轮>30ns |
+|---|---|---|
+| 第 1 批 | 10.63 / 21.01% / 16.55 / 0/15 | 11.62 / 104.89% / 102.24 / 5/15 |
+| 第 2 批 | 9.53 / 109.57% / 101.72 / 5/15 | 11.81 / 29.58% / 17.93 / 0/15 |
+| 第 3 批 | 10.53 / 125.47% / 143.38 / 4/15 | 9.14 / 140.68% / 96.47 / 2/15 |
+| **合并 45** | **10.48 / 133.31% / 143.38 / 9/45** | **10.36 / 133.01% / 102.24 / 7/45** |
+| **合并剔离群** | **9.57 / 22.89% / 16.55（n=36）** | **9.56 / 27.90% / 17.93（n=38）** |
+
+  离群剔除规则：Tukey 1.5×IQR。**剔除后 B/A = 0.999**（raw 0.989），差异 <0.1%（远小于 10% 阈值）。
+- **隔离实验**（只跑 cap64，4 种前置状态 × 各 15 轮，A/B 交替）：慢轮数（>30 ns）A = none 4/15、busy 1/15、warm 3/15、cap0 1/15；B = none 6/15、busy 5/15、warm 0/15、cap0 5/15。**两版都会双峰，与版本无关**，证明慢轮不是 B 特有。
+- **对照段**（三轮合并、剔离群）：`fast-cap0` A 654.82 → B 149.05 ns（**B/A=0.228，4.4× 改善**，方向与预算 64→0 一致）；`fast-cap1024` A 15.76 / B 15.75（B/A=0.999，无变化）。A/B 差异确实只落在 cap0 分支。
+- **判定**：**双峰不是 `47039f2` 的 cap64 回退**。cap64 预算两版同为 2048（源码等价），慢轮约 90–143 ns 在两版随机出现（A 9/45、B 7/45），且同轮内 spsc/fiber 段正常——符合「环境/系统级周期性干扰（SMT 兄弟核被短暂抢占→FastChannel 等待方进 futex）」而非代码回退。原报告「B CV 73.3%」是单批 5 轮样本落入随机慢轮窗口的假象。
+- **修复**：**不需要**改 `include/go2cpp/concurrency/fast_channel.hpp`。现有 `Cap == 0 ? 0 : 2048` 已满足「cap0 用预算 0、cap>0 用原预算 2048」；cap0 的 4.4× 收益保留。要压低该测量噪声应在 bench 协议侧（每段前预热/独立进程/多批次取中位）处理，不在本次可改文件范围。
+- **复现命令**：`taskset -c 10,11 <benchA|benchB> 200000 1`，A/B 交替 15 轮取中位；A 头文件用 `git show '0d4d89f^:include/go2cpp/concurrency/fast_channel.hpp'` 替换后与 B 同参数编译。
