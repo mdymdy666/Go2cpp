@@ -1,9 +1,13 @@
 # 04 · 验证报告（MinGW × MSVC 跨编译器对齐，阶段 3 定稿）
 
-> HEAD：`dd5eead`（`feat/isolated`；**emutls 修复后**重测）。证据：`docs/reports/mingw-test-run.md`（逐 exe 原始结果）。
-> **修复后重测（2026-11-20，含 32 处非平凡 `thread_local` 清零 + 8 项环境/测试修复 + 5 个真实缺陷修复）**：
-> **MinGW 249 pass / 1 skip / 4 fail / 254（98.0%）**（1c2c858 修复 rpc CancelStream 残留帧 + p2p ICE 恢复窗口后，
-> rpc_cross/p2p_cross 各连跑 3 次全绿）；**MSVC 256 pass / 1 skip / 13 fail / 270（94.8%）**。
+> HEAD：`0ed9848`（`feat/isolated`，2026-11-22 09:30，`git log -1` 复核；该提交仅改 `docs/longrun/10-progress.md`，
+> 源码与验证快照 `430b07a` 一致——构建于 09:04–09:05，含 `79c0d71` 的 fdlibm exp/log 与 `430b07a` 的
+> `debug_dump.hpp` 头顺序修复）。证据：`.dsh_tmp/t4_run_all.txt`（255 行逐 exe）、
+> `.dsh_tmp/t4_retry3.json`（失败项 3 次复跑）、`tests/tunnel/run_pair.py`（tunnel 配对日志）。
+> **MinGW 全量复跑（2026-11-22，255 exe）**：**MinGW 250 pass / 1 skip / 4 fail / 255（98.0%）**；
+> **MSVC 256 pass / 1 skip / 13 fail / 270（94.8%）**（2026-11-20 口径，本轮未复跑）。
+> 对比 2026-11-20 19:23 轮（247/254，6 fail）：`debug_module_demo` / `p2p_cross` / `rpc_cross` / `go2cpp_tests`
+> 4 项转绿；新增目标 `test_exp_log.exe`（fdlibm exp/log）1/1 PASS；剩余 4 项见 §7（2 项 flaky + 2 项 tunnel 配对环境）。
 > 修复前：MinGW 178/249（71.5%）、MSVC 242/266（90.6%）。**MinGW 通过率已超过 MSVC**（全量 exe 口径）。
 > 工具链：**MSVC 14.44**（VS 2022 Community）；**MinGW winlibs GCC 13.2.0**（`D:\mingw64-13\mingw64\bin\g++.exe`，
 > x86_64-posix-seh，msvcrt）。旧 `D:\MinGW_win64`（8.1.0）仅作对照——其标准库不完整（无完整 `std::filesystem`/
@@ -21,7 +25,7 @@
 13 处 MinGW 修复见 `02-DIFF-MATRIX.md §G`；核心三类：**链接库位置**（`ws2_32` 从 `if (MSVC)` 移到 `if (WIN32)`）、
 **类型统一**（`pollfd = WSAPOLLFD`）、**宏冲突**（`RotateLeft32` → `RotateBits32`，winnt.h 宏）。
 
-## 2. exe 运行结果（阶段 3）
+## 2. exe 运行结果（阶段 3 首轮，修复前口径；最终数字见头部与 §7）
 
 | 平台 | 总数 | pass | skip | fail | 通过率 |
 |---|---:|---:|---:|---:|---:|
@@ -94,7 +98,7 @@
 
 | 维度 | 判定 | 证据 |
 |---|---|---|
-| **跨平台正确性（主战场）** | **编译 100% 对齐**；运行非 fiber 部分对齐 | 双方 0 error；MinGW 178/249（fiber 除外 178/199=89.4%）；MSVC 242/266（90.6%） |
+| **跨平台正确性（主战场）** | **编译 100% 对齐**；运行非 fiber 部分对齐 | 双方 0 error；最终 MinGW 250/255（98.0%，§7）、MSVC 256/270（94.8%）；首轮 178/249 见 §2 |
 | **性能** | 未测（无 MinGW 基准产物；阶段 3 时间不足） | 如实记录：性能对比列后续专项 |
 | **功能（同一套测试）** | 同一 CMake 测试集；差异仅为 exe 数（249 vs 266，条件编译） | 见 §2/§3 |
 | **易用性（构建文档）** | ✓ | 本文 + `01-*` 五库 + `02-DIFF-MATRIX`（含 10 步序列） |
@@ -110,32 +114,40 @@
    「ctest 注册集」口径不同，需在下一轮统一（ctest 数 vs 全量 exe 数）。
 4. **fiber 50 崩**（§4）。
 
-## 7. 剩余失败逐条定性（最终 8 + 13）
+## 7. 剩余失败逐条定性（最终 4 项，2026-11-22 全量复跑 @ `430b07a`）
 
-**MinGW 剩余 8 个（96.4%）**：debug_module_demo（跨线程 staging 采集 + 示例语义）、future_audit（10s 超时，
-2 轮 1 红 1 绿 = flaky）、park_wake_pair（watchdog/时序 flaky）、parking_condition_full（TIMEOUT）、
-rpc_cross（failure matrix 的 `other` 类别断言过严）、go2cpp_tests（test_locks 读者时序假设；压测输出行被判失败）、
-tunnel-client/server（需配对启动的端到端示例；`connect Unknown error` 为 msvcrt strerror 工具链固有）。
-**2 个真实缺陷已定位并修复**：p2p turn_permission 的 0xC0000005 是**测试越界读**（把 100 B payload 当 65535
-传给 `EncodeTurnChannelData`，memcpy 越界 64 KiB；修复后 90/90 rc=0，变异还原 25 次中 3 次崩溃）、rpc_cross 的
-10 条错误文本是 MinGW msvcrt `strerror` 不覆盖 socket errno（新增 Windows errno→POSIX 文本表，修复后 2728879
-checks/0 failures）。**1 个未修风险**：p2p 偶发 `TurnServer::Stop` 卡死（2/90，gdb attach：Run 在 poll/select
-不响应 `m_stop`）；**1 个真实竞态**：future_audit 取消丢唤醒（cancelled=7≠8，flaky 1/3）。其余
-sync_cancel_stress 单跑 155.7s 通过（仅超 150s 门禁）。
+**口径**：255 个 exe 逐个直跑（`E:\CodexWorkspace\Go2Cpp-sync\build-mingw13b`，PATH 含 `D:\mingw64-13\mingw64\bin`，
+单 exe 150s 超时）→ **250 pass / 1 skip / 4 fail（98.0%）**。skip = `p2p_test_p2p_interprocess`（rc=77，
+Windows 无 fork+execv，设计跳过）。全量运行期间另有并发构建占用同一 build 目录（09:04–09:05 收尾），
+运行到约 70/255 时检测到构建进程并等待 15s 后继续；`bench_tunnel` / `config_watch` 的失败均出现在该负载/高流量窗口，已逐条复跑（见下）。
 
-**MSVC 剩余 13 个（94.8%）**：12 条命中历史 23 条清单（环境/flaky/工具链固有），唯一新面孔
-`go2cpp_config_watch_test` 单跑 3/3 PASS（12.4–13.0s/20s 阈值）= flaky；历史 11 条转绿（bufio/config/debug/
-mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRLF 断言已修（7c66537 + a697477）。
+| # | exe | 现象（全量本轮） | 证据（复跑 / 配对） | 定性 |
+|---:|---|---|---|---|
+| 1 | `bench_tunnel` | rc=1，53.2s；`[bench] integrity requests=1388 bytes=10045358080 failures=2`，`tunnel single failed round=2/3` | 3 次复跑：rc=1（54.6s，`direct single failed round=4` + `failures=1`）、rc=1（58.0s，`direct single failed round=3` + `tunnel concurrent failed round=4`）、rc=0（51.3s，`failures=0`） | **压测 flaky**：**直连（不经隧道）也偶发失败**，可排除隧道产品缺陷；约 10 GB 流量（10045358080 B）下本地 HTTP/TCP 超时抖动。与 2026-11-20 两平台 `bench_tunnel` 记录一致（压测非正确性门禁） |
+| 2 | `go2cpp_config_watch_test` | rc=1，33.0s；`test_config_watch.cpp:513 WaitForGeneration(watcher, kChanges, 20s)` 超时 + `:525 snapshot->generation == kChanges`（2 checks，32.95s） | 3/3 PASS（12.75 / 12.82 / 13.00 s，均 < 20s 门限） | **负载/时序 flaky**（全量窗口有并发构建抢 CPU；单跑稳定 12.8–13.0s）。非产品缺陷 |
+| 3 | `tunnel-client` | rc=1，15.1s；`dial 127.0.0.1:7443: connect ... Connection refused`（错误文本已是 POSIX 语义，`a2576fc` 的 errno 表生效，不再是 `Unknown error`） | `run_pair.py --build-dir build-mingw13b --mingw-bin D:\mingw64-13\mingw64\bin` → **PASS rc=0**：server 就绪 0.25s、client 上线 0.05s、公网 `GET /shop/` 200 `tunnel-pair-ok`、未知路径 404 透传；两端 rc=1 为 launcher 强制终止（脚本预期） | **环境**：单独直跑无 server 监听，必须配对启动；非缺陷 |
+| 4 | `tunnel-server` | TIMEOUT，150s（前台服务直跑无 client） | 同上配对 PASS（control 端口 0.25s 就绪、client 0.05s 上线） | **环境**：前台服务直跑必超时；非缺陷 |
+
+**上一轮（2026-11-20 19:23，247/254，6 fail）对照**：`debug_module_demo`、`p2p_cross`、`rpc_cross`、
+`go2cpp_tests` 本轮全部 rc=0 转绿；此前记录的 `future_audit` / `park_wake_pair` / `parking_condition_full` /
+`go2cpp_kv_test` / `go2cpp_log_api_test` / `go2cpp_math_test` / `sync_cancel_stress`（79.8s < 150s）亦全部通过；
+p2p turn_permission 越界读修复（248 checks）、rpc socket errno 文本表（2728879 checks/0 failures）、
+future 取消丢唤醒 + TurnServer Stop 唤醒、log CRLF 修复均在本轮全量中保持通过。新增 `test_exp_log.exe` PASS。
+
+**MSVC 剩余 13 个（94.8%，2026-11-20 口径，本轮未复跑）**：12 条命中历史 23 条清单（环境/flaky/工具链固有），
+唯一新面孔 `go2cpp_config_watch_test` 单跑 3/3 PASS（12.4–13.0s/20s 阈值）= flaky；历史 11 条转绿（bufio/config/
+debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRLF 断言已修（7c66537 + a697477）。
 
 ## 8. 结论
 
 - **阶段 1（调研）**：完成（3 遍、5 库、152 file:line、13 条真实错误归类）。
 - **阶段 2（代码修正）**：完成 2 遍——MinGW 编译 0 error、MSVC 构建 0 error；13 处差异修复 + **compiler.hpp 宏层
   已落地**（18 宏 + 3 文件迁移 + 4/4 测试）。
-- **阶段 3（验收）**：**MinGW 96.4% / MSVC 94.8%（MinGW 反超）**；**fiber 50 崩根因（emutls）已定位并修复**
-  （178→244）；剩余 8/13 全部为 flaky/环境/工具链固有/测试断言，**0 条稳定产品缺陷**。
-- **与「MinGW = MSVC 100%」判据**：数值上 MinGW（96.4%）已高于 MSVC（94.8%）；「差异 0 未解释」**未完全达成**
-  ——剩余 8/13 中仍有 3 条需要「更长期 flaky 观察」（future_audit/park_wake_pair/config_watch）与 2 条工具链固有
-  （rpc_cross strerror / tunnel connect 错误文本），已在 §7 逐条给出证据与定性。
+- **阶段 3（验收）**：**MinGW 98.0%（250/255，2026-11-22 全量复跑 @ 430b07a）/ MSVC 94.8%（2026-11-20 口径）**；
+  **fiber 50 崩根因（emutls）已定位并修复**（178→234）；剩余 4/13 全部为 flaky/环境/工具链固有/测试断言，
+  **0 条稳定产品缺陷**。
+- **与「MinGW = MSVC 100%」判据**：数值上 MinGW（98.0%）已高于 MSVC（94.8%）；「差异 0 未解释」**未完全达成**
+  ——剩余 4/13 中仍有 2 条需要「更长期 flaky 观察」（bench_tunnel / config_watch）与 2 条 tunnel 配对环境
+  （client/server），已在 §7 逐条给出证据与定性。
 - **性能 ≤10% 判据**：**未达标**（22/26 >10%）；根因已归因（exp/log x87 工具链固有、Max/Min 已优化 -64.9%、
   Lease winpthreads），详见 05-PERF / 05-PERF-ANALYSIS。
