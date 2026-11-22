@@ -57,10 +57,17 @@ target_include_directories(go2cpp_tunnel
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_features(go2cpp_tunnel PUBLIC cxx_std_17)
 target_compile_options(go2cpp_tunnel PRIVATE ${GO2CPP_WARN_FLAGS})
-# TLS 透明层（src/tunnel/net.cpp 直接用 OpenSSL API）需要 libssl/libcrypto；
-# GO2CPP_WITH_TLS=OFF 时该文件走明文分支，不引入依赖。
-if (GO2CPP_WITH_TLS)
+# TLS 透明层（src/tunnel/net.cpp 的 POSIX 分支直接用 OpenSSL API）需要
+# libssl/libcrypto；GO2CPP_WITH_TLS=OFF 时该文件走明文分支，不引入依赖。
+# Windows：MinGW 13.2 与 MSVC 2022 均找不到 OpenSSL（`find_package(OpenSSL)`
+# = FALSE，见 docs/reports/t3/tunnel-tls.md §7），net.cpp 的 `_WIN32` 分支是
+# Schannel 骨架——只做能力探测 + fail-closed，不调用 SSPI，因此不链接 secur32。
+# 注意：Windows 配置仍需显式 `-DGO2CPP_WITH_TLS=OFF`，否则 Go2CppModules.cmake
+# 的 `find_package(OpenSSL REQUIRED)` 会在配置期失败（本文件不控制该选项）。
+if (GO2CPP_WITH_TLS AND NOT WIN32)
     target_link_libraries(go2cpp_tunnel PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+elseif (WIN32)
+    message(STATUS "tunnel: Windows 无 OpenSSL，net.cpp 走 Schannel 骨架（TLS 请求 fail-closed）")
 endif()
 
 target_link_libraries(go2cpp_tunnel

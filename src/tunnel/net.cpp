@@ -895,6 +895,171 @@ void LogTlsHandshakeFailure(const std::string& detail) {
 }
 #endif  // !defined(_WIN32)
 
+#if defined(_WIN32)
+// ============================================================================
+// TLS 传输层（Windows / Schannel 骨架）
+// ============================================================================
+//
+// 定位：与上方 POSIX 的 OpenSSL 透明层**同一接入点**——`TcpConn::Dial` 建连后、
+// `TcpListener::Accept` 返回连接前——但 Windows 暂不提供加密实现，只做
+// 「能力探测 + fail-closed」。
+//
+// 探测记录（2026-11-22，HEAD aa10aa9 之后，详见 docs/reports/t3/tunnel-tls.md §7）：
+//   * MinGW 13.2（`D:\mingw64-13\mingw64`）：无 `include/openssl`、`lib` 无
+//     ssl/crypto，`g++ -c` 直接报 `openssl/ssl.h: No such file`；
+//     CMake `find_package(OpenSSL)` = FALSE。
+//   * MSVC 2022 BuildTools + Windows SDK 10.0.26100：`find_package(OpenSSL)`
+//     同样 FALSE，`C:\vcpkg` / `C:\OpenSSL-Win64` 均不存在。
+//   * 两套工具链都自带 `schannel.h` / `sspi.h`（MSVC 的来自 SDK），因此
+//     Schannel 是 Windows 唯一的原生 TLS 路线，不能「直接复用 OpenSSL 层」。
+//
+// 当前实现边界（刻意保守，绝不假加密）：
+//   1. 不调用任何 SSPI 函数 → 不引入 `secur32` 链接依赖，也不会假装握手成功；
+//   2. `GO2CPP_TUNNEL_TLS*` 一旦要求 TLS，Dial/Accept 立即返回明确错误。
+//      CLI 层（client_main/server_main）已对 `--tls*` 返回 rc=2，这里补上
+//      **直接设环境变量**的路径——此前该路径在 Windows 上会静默明文；
+//   3. 下面的 `SchannelSession` 把后续实现需要的句柄/缓冲区/状态固定下来，
+//      填充时只改本块，不动 Dial/Accept/Read/Write 的调用点。
+//
+// 后续实现四步（工作量估计见报告 §8）：
+//   a. `AcquireCredentialsHandleA(SCHANNEL_CRED)`：服务端加载 PEM（或转证书
+//      存储 + `SCH_CRED_MANUAL_CRED_VALIDATION`）；客户端配 SNI 与根证书校验。
+//   b. `InitializeSecurityContextA` / `AcceptSecurityContext` 循环：
+//      `SEC_I_CONTINUE_NEEDED` / `SEC_E_INCOMPLETE_MESSAGE` 与现有 poll 循环
+//      对接；Schannel 没有 OpenSSL 的 WANT_READ，要按 `SECBUFFER_EXTRA` 重放
+//      剩余字节。
+//   c. 加解密走 `SECBUFFER_DATA`/`SECBUFFER_STREAM`；WriteV 同样逐段加密。
+//   d. 把 Read/Write/Shutdown 的 `#if !defined(_WIN32)` 改成统一宏
+//      （如 GO2CPP_TUNNEL_WITH_TLS），复用 `TlsRegistry` 的 fd→会话表。
+
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32  // sspi.h 要求：未定义会在编译期直接 #error
+#endif
+#include <schannel.h>
+#include <sspi.h>
+
+/// Windows 上 TLS 不可用的稳定错误文本（Dial/Accept/日志共用）。
+constexpr const char* kWindowsTlsUnavailable =
+    "Windows TLS 未实现（MinGW/MSVC 均无 OpenSSL，Schannel 骨架尚未接入；"
+    "方案与工作量见 docs/reports/t3/tunnel-tls.md §8）";
+
+/// 读取环境变量（空字符串表示未设置）。
+std::string WinTlsEnv(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+}
+
+/// 解析布尔环境变量（1/true/on/yes，忽略大小写；与 POSIX 版语义一致）。
+bool WinTlsEnvFlag(const char* name) {
+    std::string value = WinTlsEnv(name);
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value == "1" || value == "true" || value == "on" || value == "yes";
+}
+
+/// 服务端配置：开关 + 要求 TLS 的监听端口（空 = 全部要求）。
+struct WinTlsServerConfig {
+    bool enabled = false;
+    std::vector<std::uint16_t> ports;
+};
+
+/// 服务端 TLS 配置（进程级缓存；与 POSIX 的 ServerTlsConfig 同源环境变量）。
+const WinTlsServerConfig& WinServerTlsConfig() {
+    static const WinTlsServerConfig config = [] {
+        WinTlsServerConfig cfg;
+        cfg.enabled = WinTlsEnvFlag("GO2CPP_TUNNEL_TLS");
+        const std::string ports = WinTlsEnv("GO2CPP_TUNNEL_TLS_PORTS");
+        std::size_t start = 0;
+        while (!ports.empty() && start < ports.size()) {
+            const std::size_t comma = ports.find(',', start);
+            const std::string piece = ports.substr(
+                start, comma == std::string::npos ? std::string::npos
+                                                  : comma - start);
+            if (!piece.empty()) {
+                const long port = std::strtol(piece.c_str(), nullptr, 10);
+                if (port > 0 && port <= 65535) {
+                    cfg.ports.push_back(static_cast<std::uint16_t>(port));
+                }
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        return cfg;
+    }();
+    return config;
+}
+
+/// 该监听端口是否要求 TLS（与 POSIX 的 `ServerTlsForPort` 语义一致）。
+bool WinServerTlsForPort(std::uint16_t port) {
+    const WinTlsServerConfig& config = WinServerTlsConfig();
+    if (!config.enabled) {
+        return false;
+    }
+    if (config.ports.empty()) {
+        return true;  // 安全默认：开关打开且未指定端口 → 全部要求 TLS
+    }
+    return std::find(config.ports.begin(), config.ports.end(), port) !=
+           config.ports.end();
+}
+
+/// 客户端配置：开关 + 只对匹配目标启用 TLS 的 `host:port`。
+struct WinTlsClientConfig {
+    bool enabled = false;
+    std::string server;
+};
+
+/// 客户端 TLS 配置（进程级缓存；与 POSIX 的 ClientTlsConfig 同源环境变量）。
+const WinTlsClientConfig& WinClientTlsConfig() {
+    static const WinTlsClientConfig config = [] {
+        WinTlsClientConfig cfg;
+        cfg.enabled = WinTlsEnvFlag("GO2CPP_TUNNEL_TLS");
+        cfg.server = WinTlsEnv("GO2CPP_TUNNEL_TLS_SERVER");
+        return cfg;
+    }();
+    return config;
+}
+
+/// 本次 Dial 的目标是否要求 TLS。返回 true 表示必须中止（Windows 无实现）；
+/// 返回 false 表示该目标按设计走明文（与 POSIX 版「只对指定目标 TLS」一致）。
+bool WinClientTlsRequired(const std::string& host, std::uint16_t port) {
+    const WinTlsClientConfig& config = WinClientTlsConfig();
+    if (!config.enabled) {
+        return false;
+    }
+    if (config.server.empty()) {
+        return true;  // 配置缺失：fail-closed，拒绝一切 Dial
+    }
+    return config.server == host + ":" + std::to_string(port);
+}
+
+/// Schannel 会话骨架：字段即后续实现需要的 SSPI 句柄与缓冲区。
+/// 当前不实例化任何会话（只做类型就位），因此不产生 secur32 链接依赖。
+struct SchannelSession {
+    CredHandle credentials{};    ///< AcquireCredentialsHandleA 的产物
+    CtxtHandle context{};        ///< Initialize/AcceptSecurityContext 的上下文
+    SecBuffer input{};           ///< 输入：SECBUFFER_TOKEN / DATA / EXTRA
+    SecBuffer output{};          ///< 输出：待写回对端的握手令牌 / 密文
+    bool context_valid = false;  ///< context 是否已由 *SecurityContext 初始化
+    bool handshake_done = false;
+    std::mutex io;               ///< 串行化 SSPI 调用（与 POSIX TlsSession 对齐）
+    std::atomic<bool> eof{false};
+};
+
+/// 拒绝日志限流（端口扫描/健康检查会打大量半开连接；与 POSIX 版同策略）。
+void LogWinTlsRejected() {
+    static std::atomic<std::uint64_t> count{0};
+    const std::uint64_t value = count.fetch_add(1, std::memory_order_relaxed);
+    if (value < 16 || value % 100 == 0) {
+        std::fprintf(stderr,
+                     "tunnel TLS: %s；已拒绝 %llu 条要求 TLS 的连接\n",
+                     kWindowsTlsUnavailable,
+                     static_cast<unsigned long long>(value + 1));
+    }
+}
+#endif  // defined(_WIN32)
+
 }  // namespace
 
 
@@ -1142,6 +1307,18 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
                 return nullptr;
             }
         }
+    }
+#endif
+#if defined(_WIN32)
+    // Windows：无 OpenSSL，Schannel 骨架未接入。直接设环境变量（不经 CLI）
+    // 时此前会静默明文，这里在**与 POSIX 相同的判断点** fail-closed。
+    if (WinClientTlsRequired(host, port)) {
+        if (err != nullptr) {
+            *err = "TLS " + host + ":" + std::to_string(port) + ": " +
+                   kWindowsTlsUnavailable;
+        }
+        conn->Shutdown();
+        return nullptr;
     }
 #endif
     return conn;
@@ -1585,6 +1762,15 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
                     conn->Shutdown();
                     continue;
                 }
+            }
+#endif
+#if defined(_WIN32)
+            if (WinServerTlsForPort(m_port)) {
+                // 要求 TLS 的监听端口在 Windows 上无法提供服务：关闭并继续
+                // accept，绝不把明文连接交给上层（fail-closed）。
+                LogWinTlsRejected();
+                conn->Shutdown();
+                continue;
             }
 #endif
             return conn;
