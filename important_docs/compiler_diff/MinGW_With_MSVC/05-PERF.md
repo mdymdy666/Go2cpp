@@ -307,7 +307,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 | 项 | 优化前（a4，5 轮） | 最终 MinGW（median / CV / p99） | 最终 MSVC（median / CV / p99） | MinGW 改善 | 相对差（前→后） | 状态 |
 |---|---:|---:|---:|---:|---|---|
 | fast_channel cap0 1P1C | 1073.73 ns（7.76×） | **203.50 / 7.68% / 264.07** | 107.06 / 2.92% / 111.50 | **-81.0%（5.28×）** | 7.76× → **1.90×** | ✅ **≤2× 达标**；`47039f2` 自旋预算 64→0 + 锁内互查 + FastWaitNode 预自旋；Linux A/B 654.82→149.05（**4.4×**） |
-| hub 单线程 R+L+U | 166.2 ns（1.26×） | **144.00 / 1.14% / 148.30** | 188.60 / 1.79% / 197.10 | -13.4% | 1.26× → **1.31×（未收敛）** | 🔶 锁改 FutexMutex（`47039f2`）；MSVC 同窗口也 -9.8%，相对差反升；bench 侧 to_string+make_shared 占大头 |
+| hub 单线程 R+L+U | 166.2 ns（1.26×） | **70.4 / ~1.2%（剔 2 干扰轮）/ 123.9** | 87.4 / 4.6% / 98.6 | **-51.1%**（MSVC -53.7%） | 1.26× → **1.241×（目标 1.15 未达）** | 🔶 **`dc42a71`**：16 分片 FutexMutex + 桶链表 + 节点池 freelist + string_view/8 字节 KeyEquals + bench 键预构造；残差 = **MSVC C4714（Lookup `__forceinline` 未内联，返回 vector）**，纯标准库微基准 MSVC 反更快 |
 | hub 8t 独立 key（A\*，原 §8 达标项） | 126.8 ns（1.05×） | **104.00 / 1.16% / 106.50** | 126.70 / 15.18% / 205.40 | -18.0% | 1.05× → **1.22×（退出 ≤10%）** | 🔶 MinGW 变快、MSVC 同窗口 -5.2%，判据项由达标转为超差 |
 | hub 8t 共享 key | 121.5 ns（1.26×） | **103.50 / 1.68% / 110.30** | 144.10 / 1.65% / 150.10 | -14.8% | 1.26× → **1.39×（未收敛）** | 🔶 同上；MSVC `WakeByAddressAll` 惊群仍在 |
 | hub 只读 Lookup | 64.2 ns（1.19×） | **59.20 / 1.15% / 61.00** | 73.30 / 1.73% / 76.40 | -7.8% | 1.19× → **1.24×（未收敛）** | 🔶 同上 |
@@ -342,6 +342,17 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
    MSVC 侧等待原语为根因，本轮不改代码。
 5. **fiber cap0 3.11× / fiber cap64 2.15× 未做**：MinGW emutls + 调度器 park/wake，代码层无低成本解
    （需 MinGW 原生 TLS 或换 UCRT 版工具链）；fiber cap0 是最终唯一 >3× 项。
+
+
+### 9.2 `dc42a71`（hub 结构重写）后的增量说明
+
+- 上表 **hub 单线程** 已更新为 `dc42a71` 的 15 轮结果（MinGW 70.4 / MSVC 87.4，ratio **1.241**，旧 1.310）；
+- `dc42a71` 同时重写了 `hub.hpp`（16 分片 + 桶链表 + 节点池 + string_view/8 字节比较）与 `bench_relay.cpp`
+  （键/连接**循环外预构造**，去掉每轮 `to_string`+`make_shared`）——因此 **hub 8t 独立/共享/Lookup 的旧数字不再可比**，
+  需在干净环境按新 bench 重测（待办）；
+- **未达标根因（有证据）**：MSVC 构建日志 **C4714**「`Hub::Lookup` 标记 `__forceinline` 未内联」（返回 `vector` 的函数
+  MSVC 不内联，GCC 成功）；同一微基准下 MSVC 的 malloc/shared_ptr/string 均**更快** → 残差在 MSVC 对「返回 vector 的
+  Lookup」代码生成，不在算法/分配器。后续可尝试「Lookup 类内定义 / 拆非内联拷贝 helper」（预期 -3~5 ns，可能仍差 3~5 ns）。
 
 ## 10. P1 低成本项收尾（2026-11-22，子线 P1-low）
 > 口径：真树 `feat/isolated` @ `1b8cc08`（测量后 config 提交 345a97d/9b56a5e 前进到 9b56a5e，不触及 bench 路径）；绑核 CPU 30（fast 30/31 SMT 对），每平台 15 进程轮、B 类取前 5 轮，逐轮记录整机 util。
