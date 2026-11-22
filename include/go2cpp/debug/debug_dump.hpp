@@ -38,6 +38,11 @@
  *   `enabled=false`，不会假装有数据。
  */
 
+// MinGW 要求 winsock2.h 先于 windows.h 被包含（winsock2.h:15 #warning）；
+// debug_event_ring.hpp 等会间接引入 <windows.h>，而 io.hpp 经 net_types.hpp
+// 引入 winsock2.h —— 这里显式先解析平台网络头，保证顺序（Linux 上该头为空操作）。
+#include "go2cpp/platform/net_types.hpp"
+
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_scheduler.hpp"
 
