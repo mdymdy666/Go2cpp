@@ -2878,3 +2878,24 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **修复中**：72d89906（流泄漏）、ac1e87bc（并发/max-streams）、5799cb2f（独立压测）、c7a217ac（安全/鉴权审查）。
 - **教训**：并行派发必须严格文件所有权——本次 e8129c2c（线程模型）与 ac1e87bc（P0-2）同改 client 两文件冲突，
   已中断前者（P0 优先）。
+
+### tunnel P0 清零（2026-11-22 20:00）
+
+- **P0-1 流泄漏**（ee7117b）：HEAD/304 无 body 完成即释放；50×HEAD 120s → 流 0（基线 50 泄漏）、fd/线程 7/7
+  （基线 57/307）；变异红绿。
+- **P0-2 并发**（64c1cd5）：max-streams 统一 1024、超限 503+指标（172/172 送达）、CLOSE 超车修复；
+  **1000 并发 21.4% → 100%**。
+- **T-03 Spawn 静默**（219b3d4）：Spawn 返回 bool + spawn_failures_total + ERROR 日志 + 公网 503/控制关；
+  RLIMIT_NPROC=2 复现 503+errno=11。
+- **T-08 client RSS**（d2773a1）：根因分配器常驻（glibc mmap 阈值 128K→256K）；mallopt + 60s idle trim + Stop trim；
+  **66.5MB → 10.0MB**（1000 并发），变异红绿。
+- **安全 P0 批一**（ee7117b）：token 必填、禁子域顶替、session-id 绑定（sha256 前 16B）、max_connections/registrations。
+- **TLS**（0ad8c14 + aa10aa9 + 4530831 + 7ca1d09）：Linux OpenSSL 透明层（control+data 每连接 TLS、fail-closed）；
+  CLI `--tls/--tls-cert/--tls-key/--tls-ports/--tls-ca`；**Windows 无 OpenSSL → fail-closed（rc=2，env 路径堵死）**；
+  session-id 回传（服务端明文 token WARN 2→0）。
+- **易用性**（0891cb9）：`run_pair.py` 零参数一条命令（明文/TLS 双模式 PASS）+ quickstart 60 行。
+- **文档**（1ff4f5c/10c2cc8）：tunnel.md 128 行 7 节、6 条矛盾核实、3 处偏差修复。
+- **最终压测**（b63d121）：A 流 0、**B 100%/100%/100%（3000/3000）**、C 61605 请求 100%/RSS 12.8MB、
+  **D TLS 900/900（P50 −25.9ms）**。
+- **仍开放**：T-04 每流线程（4633 线程/518MB，改造中）、Windows TLS 真加密（Schannel 3-5 人日 / 静态 OpenSSL 1.5-2 人日）、
+  T-05 Windows 路径模式未覆盖。
