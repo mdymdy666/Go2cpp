@@ -33,13 +33,17 @@
  *
  * | type | 名称 | 方向 | 载荷 |
  * |---|---|---|---|
- * | 1 | `HELLO` | C→S | `ver(2) flags(2) sub_len(1) sub local_port(2) token_len(2) token` |
+ * | 1 | `HELLO` | C→S | `ver(2) flags(4) sub_len(1) sub local_port(2) token_len(2) token` |
  * | 2 | `HELLO_ACK` | S→C | `status(1) sub_len(1) sub url_len(2) url msg_len(2) msg` |
  * | 3 | `OPEN` | S→C | `stream_id(4) ip_len(1) ip port(2)` |
  * | 4 | `DATA` | 双向 | `stream_id(4) body` |
  * | 5 | `CLOSE` | 双向 | `stream_id(4) code(1)` |
  * | 6 | `PING` | 双向 | `nonce(8)` |
  * | 7 | `PONG` | 双向 | `nonce(8)` |
+ *
+ * **HELLO 载荷里的 `flags` 是 4 字节 U32**（见 `kHelloFlagDataConnection` /
+ * `kHelloFlagRawStream`），与上面 12 字节帧头里保留的 2 字节 `flags` 不是同一个
+ * 字段——帧头 flags 恒 0、没有位定义，别按 2 字节去解析 HELLO。
  *
  * `stream_id` 由发起 `OPEN` 的一侧分配：本版本只有服务端（收到浏览器连接时）
  * 发起，客户端从不主动开流；id 从 1 递增，回收后不复用。

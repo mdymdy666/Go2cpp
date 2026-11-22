@@ -81,7 +81,13 @@ void PrintUsage(const char* program) {
         "  --token <令牌>          服务端开启鉴权时必填\n"
         "  --data-conns <数量>     额外数据连接数（0..64，默认 0；\n"
         "                          控制面与数据面分离，高并发时用）\n"
-        "  --max-streams <数量>    本地并发流上限（默认 128）\n"
+        "  --max-streams <数量>    本地并发流上限（默认 " +
+        std::to_string(go2cpp::tunnel::kDefaultMaxStreams) +
+        "，与服务端一致）\n"
+        "  --tls                   到服务端的连接启用 TLS（仅 POSIX 构建；\n"
+        "                          等价 GO2CPP_TUNNEL_TLS=1）\n"
+        "  --tls-ca <PEM>          校验服务端证书的 CA（给出即启用 TLS；\n"
+        "                          等价 GO2CPP_TUNNEL_TLS_CA，缺省用系统信任库）\n"
         "  --crc                   启用帧尾 CRC-32（两端必须一致）\n"
         "  --quiet                 不打印每次上线/下线事件\n"
         "  -h, --help              显示本帮助\n"
@@ -157,12 +163,25 @@ bool SplitHostPort(const std::string& text, std::uint16_t default_port,
     return ParseU16(text.c_str() + colon + 1, port);
 }
 
+/// 把 CLI 的 TLS 选项映射成 net.cpp 读取的环境变量（overwrite = 1）。
+bool SetEnvVar(const char* name, const std::string& value) {
+#if defined(_WIN32)
+    return _putenv_s(name, value.c_str()) == 0;
+#else
+    return ::setenv(name, value.c_str(), 1) == 0;
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     InitLogging();
     go2cpp::tunnel::TunnelClientConfig config;
     bool quiet = false;
+    // TLS 参数先收集，解析完再统一映射成 net.cpp 读取的环境变量
+    // （net.cpp 的 TLS 层在首次 Dial 时才读 env，无需改 tunnel 库接口）。
+    bool tls_enabled = false;
+    std::string tls_ca;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if (argument == "-h" || argument == "--help") {
@@ -217,6 +236,17 @@ int main(int argc, char** argv) {
                     << "错误: 非法 --max-streams";
                 return 2;
             }
+        } else if (argument == "--tls") {
+            tls_enabled = true;
+        } else if (argument == "--tls-ca") {
+            const char* value = NextArg(argc, argv, &index, "--tls-ca");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --tls-ca（需要 CA 的 PEM 路径）";
+                return 2;
+            }
+            tls_ca = value;
+            tls_enabled = true;
         } else if (argument == "--crc") {
             config.with_checksum = true;
         } else if (argument == "--quiet") {
@@ -247,6 +277,36 @@ int main(int argc, char** argv) {
         }
     }
 
+    // TLS CLI → 环境变量：net.cpp 的 TLS 透明层只读 GO2CPP_TUNNEL_TLS_*
+    // （src/tunnel/net.cpp:379/439）。映射发生在 Start() 之前，早于首次
+    // Dial 的读取点；显式 CLI 优先于环境变量。
+#if defined(_WIN32)
+    if (tls_enabled || !tls_ca.empty()) {
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "错误: --tls/--tls-ca 仅在 POSIX 构建可用"
+               "（Windows TLS 未实现，拒绝静默降级为明文）";
+        return 2;
+    }
+#else
+    if (tls_enabled) {
+        std::string tls_target = config.server_host;
+        tls_target += ":";
+        tls_target += std::to_string(config.server_port);
+        if (!SetEnvVar("GO2CPP_TUNNEL_TLS", "1") ||
+            (!tls_ca.empty() && !SetEnvVar("GO2CPP_TUNNEL_TLS_CA", tls_ca)) ||
+            // 目标必须钉死为当前 --server：net.cpp 对「目标不匹配」是明文
+            // 放行（fail-open），不钉死会让用户以为加密、实际明文。
+            !SetEnvVar("GO2CPP_TUNNEL_TLS_SERVER", tls_target)) {
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: 写入 GO2CPP_TUNNEL_TLS_* 环境变量失败";
+            return 1;
+        }
+        GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+            << "TLS: 到 " << tls_target << " 的连接启用 TLS"
+            << (tls_ca.empty() ? "（系统信任库）" : "（CA=" + tls_ca + "）");
+    }
+#endif
+
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
     // SIGPIPE 的平台差异收敛在 platform/sigpipe.hpp：POSIX 忽略，
@@ -268,7 +328,8 @@ int main(int argc, char** argv) {
     }
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "tunnel-client 正在连接 " << config.server_host << ":"
-        << static_cast<unsigned>(config.server_port) << " …";
+        << static_cast<unsigned>(config.server_port)
+        << (tls_enabled ? "（TLS）" : "") << " …";
 
     // 15 秒上线等待必须可被 SIGINT/SIGTERM 打断：固定超时的单次
     // `WaitOnline(15000)` 会让 launcher 的 terminate→wait(5 s) 直接走

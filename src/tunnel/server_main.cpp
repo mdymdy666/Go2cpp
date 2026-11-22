@@ -94,6 +94,14 @@ void PrintUsage(const char* program) {
         "  --token <令牌>          必填：客户端必须携带同值 token；\n"
         "                          不提供或为空 → 直接退出（不允许无鉴权启动）\n"
         "  --no-strip              路径前缀模式下不剥掉 /<子域名> 前缀\n"
+        "  --tls                   启用 control 连接 TLS（需 --tls-cert/--tls-key；\n"
+        "                          仅 POSIX 构建；等价 GO2CPP_TUNNEL_TLS=1）\n"
+        "  --tls-cert <PEM>        服务端证书链（给出即启用 TLS；\n"
+        "                          等价 GO2CPP_TUNNEL_TLS_CERT）\n"
+        "  --tls-key <PEM>         服务端私钥（给出即启用 TLS；\n"
+        "                          等价 GO2CPP_TUNNEL_TLS_KEY）\n"
+        "  --tls-ports <端口,...>  要求 TLS 的监听端口（默认仅 --control-port；\n"
+        "                          等价 GO2CPP_TUNNEL_TLS_PORTS）\n"
         "  --crc                   启用帧尾 CRC-32（两端必须一致）\n"
         "  --max-streams <数量>    单隧道并发流上限（默认 1024）\n"
         "  --max-connections <数量> 同时存活连接上限（默认 1000，0=不限）\n"
@@ -136,6 +144,46 @@ bool ParseSize(const char* text, std::size_t* out) {
     return true;
 }
 
+/// 校验 `端口[,端口...]`：每段 1..65535；空段或越界返回 false。
+bool ValidPortList(const std::string& text) {
+    if (text.empty()) {
+        return false;
+    }
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = text.find(',', start);
+        const std::string piece = text.substr(
+            start, comma == std::string::npos ? std::string::npos : comma - start);
+        if (piece.empty()) {
+            return false;
+        }
+        char* end = nullptr;
+        const unsigned long value = std::strtoul(piece.c_str(), &end, 10);
+        if (end == nullptr || *end != '\0' || value == 0 || value > 65535UL) {
+            return false;
+        }
+        if (comma == std::string::npos) {
+            return true;
+        }
+        start = comma + 1;
+    }
+}
+
+/// 读环境变量；未设置返回空串（CLI 与 env 合并时用）。
+std::string EnvOrEmpty(const char* name) {
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string() : std::string(value);
+}
+
+/// 把 CLI 的 TLS 选项映射成 net.cpp 读取的环境变量（overwrite = 1）。
+bool SetEnvVar(const char* name, const std::string& value) {
+#if defined(_WIN32)
+    return _putenv_s(name, value.c_str()) == 0;
+#else
+    return ::setenv(name, value.c_str(), 1) == 0;
+#endif
+}
+
 /// 取下一个参数；缺失时记录错误并返回 nullptr。
 const char* NextArg(int argc, char** argv, int* index, const char* name) {
     if (*index + 1 >= argc) {
@@ -152,6 +200,12 @@ const char* NextArg(int argc, char** argv, int* index, const char* name) {
 int main(int argc, char** argv) {
     InitLogging();
     go2cpp::tunnel::TunnelServerConfig config;
+    // TLS 参数先收集，解析完再统一映射成 net.cpp 读取的环境变量
+    // （net.cpp 的 TLS 层在首次 Accept 时才读 env，无需改 tunnel 库接口）。
+    bool tls_enabled = false;
+    std::string tls_cert;
+    std::string tls_key;
+    std::string tls_ports;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if (argument == "-h" || argument == "--help") {
@@ -204,6 +258,35 @@ int main(int argc, char** argv) {
             config.token = value;
         } else if (argument == "--no-strip") {
             config.strip_prefix = false;
+        } else if (argument == "--tls") {
+            tls_enabled = true;
+        } else if (argument == "--tls-cert") {
+            const char* value = NextArg(argc, argv, &index, "--tls-cert");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --tls-cert（需要证书链 PEM 路径）";
+                return 2;
+            }
+            tls_cert = value;
+            tls_enabled = true;
+        } else if (argument == "--tls-key") {
+            const char* value = NextArg(argc, argv, &index, "--tls-key");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --tls-key（需要私钥 PEM 路径）";
+                return 2;
+            }
+            tls_key = value;
+            tls_enabled = true;
+        } else if (argument == "--tls-ports") {
+            const char* value = NextArg(argc, argv, &index, "--tls-ports");
+            if (value == nullptr || *value == '\0' || !ValidPortList(value)) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --tls-ports（示例 7443 或 7443,8443）";
+                return 2;
+            }
+            tls_ports = value;
+            tls_enabled = true;
         } else if (argument == "--crc") {
             config.with_checksum = true;
         } else if (argument == "--max-streams") {
@@ -244,6 +327,58 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // TLS CLI → 环境变量：net.cpp 的 TLS 透明层只读 GO2CPP_TUNNEL_TLS_*
+    // （src/tunnel/net.cpp:379/439）。映射发生在 Start() 之前，早于首次
+    // Accept 的读取点；显式 CLI 优先于环境变量。
+#if defined(_WIN32)
+    if (tls_enabled || !tls_cert.empty() || !tls_key.empty() ||
+        !tls_ports.empty()) {
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "错误: --tls* 仅在 POSIX 构建可用"
+               "（Windows TLS 未实现，拒绝静默降级为明文）";
+        return 2;
+    }
+#else
+    if (tls_enabled) {
+        // 只给 --tls 时可复用环境变量里的证书路径，避免同一份配置写两遍。
+        const std::string resolved_cert =
+            tls_cert.empty() ? EnvOrEmpty("GO2CPP_TUNNEL_TLS_CERT") : tls_cert;
+        const std::string resolved_key =
+            tls_key.empty() ? EnvOrEmpty("GO2CPP_TUNNEL_TLS_KEY") : tls_key;
+        if (resolved_cert.empty() || resolved_key.empty()) {
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: 启用 TLS 必须同时提供 --tls-cert 与 --tls-key"
+                   "（或对应环境变量）";
+            return 2;
+        }
+        if (!SetEnvVar("GO2CPP_TUNNEL_TLS", "1") ||
+            !SetEnvVar("GO2CPP_TUNNEL_TLS_CERT", resolved_cert) ||
+            !SetEnvVar("GO2CPP_TUNNEL_TLS_KEY", resolved_key)) {
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: 写入 GO2CPP_TUNNEL_TLS_* 环境变量失败";
+            return 1;
+        }
+        // 未显式指定端口时只保护 control 端口：public 端口是浏览器 HTTP
+        // 入口，把整站变成 HTTPS 会直接打不开（net.cpp 的 config.ports 缺省
+        // 为空 = 所有监听端口都要求 TLS）。
+        const std::string resolved_ports =
+            !tls_ports.empty()
+                ? tls_ports
+                : (std::getenv("GO2CPP_TUNNEL_TLS_PORTS") != nullptr
+                       ? std::string()
+                       : std::to_string(config.control_port));
+        if (!resolved_ports.empty() &&
+            !SetEnvVar("GO2CPP_TUNNEL_TLS_PORTS", resolved_ports)) {
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: 写入 GO2CPP_TUNNEL_TLS_PORTS 失败";
+            return 1;
+        }
+        GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+            << "TLS: 已启用（cert=" << resolved_cert << "，ports="
+            << (resolved_ports.empty() ? "来自环境变量" : resolved_ports) << "）";
+    }
+#endif
+
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
     // 同 client_main：平台差异由 platform/sigpipe.hpp 统一处理。
@@ -278,6 +413,10 @@ int main(int argc, char** argv) {
             << "  公网地址   : http://<子域名>." << config.domain << ":"
             << static_cast<unsigned>(server.public_port()) << "/";
     }
+    GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+        << "  TLS        : "
+        << (tls_enabled ? "已启用（TLS 端口见上方 TLS 行；public 默认明文）"
+                        : "关闭（明文；--tls 可启用）");
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  提示       : 客户端执行 tunnel-client --server <本机-ip>:"
         << static_cast<unsigned>(server.control_port())
