@@ -103,3 +103,8 @@ python3 scripts/go_api_coverage.py --markdown                    # 矩阵表（�
 
 - 本文数字对应 JSON 的 `summary` 与 `rows[].symbols[]`；A/B/C 由 `(pkg, kind, name, recv)` 逐符号归类后求和，A+B+C=2643。
 - 复跑基线：HEAD `28941c8`、Go `go1.27.1 linux/amd64`；脚本只读扫描 `include/go2cpp/**`，未编译、未跑测试、未 commit。
+
+## 更新（2026-11-22，170 别名后）
+
+基线 20.39% → **25.54%**（Top20 加权 38.2%）；现实目标 43.7% 需再补约 600 个 A/B 符号；80% 结论不变（计数可达 79.91%、
+工程 325–670 人日，不建议）。
