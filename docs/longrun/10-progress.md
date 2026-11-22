@@ -2922,3 +2922,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **tunnel 文档**：主文档 153 行/8 节（25611b6）、部署 120 行（6573734）、对外答复 53 行（6a6e6c2）、索引 12 份/0 断链（e2153d1）、
   集成示例（4eb7af2）、metrics 端点（4f0b6c6）。
 - **进行中**：Windows 协程落地（25693110）、TLS 协程接线（7eab7404）、sync/atomic 导出（45f4ff14）、Go API A 类别名（6a576561）。
+
+### tunnel 全平台收尾 + 大任务 4 收尾中（2026-11-22 21:30）
+
+- **Windows 协程**（97d9256）：WSAPoll 动态解析（绕开 MinGW select FD_SETSIZE=64）、`timeBeginPeriod(1)`、WsaToErrno、
+  ThreadCreationAvailable 短路、`m_fiber_mode` Windows=true、栈 64KiB——**MSVC/MinGW 1000 并发 100% @ 42 线程**
+  （此前 6032），变异 6038 线程红→42 绿；Windows/Linux ctest tunnel 2/2。
+- **TLS 协程传输层**（94d4eb8）：WaitFd 每 fd watcher（libuv uv__io_t）+ 每等待节点（Go sudog）；net.cpp PollFd
+  覆盖 TLS 握手/SSL_read/SSL_write/明文 IO；**TLS echo 1000/1000 6 线程、端到端 1000/1000 12 线程 0.64s**；变异红绿。
+- **架构债 A**（68b49b5）：FiberRuntime → `concurrency/coroutine.hpp`（580 行，零状态派生），ctest tunnel 2/2 +
+  concurrency 5/5，1000 并发受控 100%。
+- **线程模型三平台结论**：Linux 明文 11–12 线程、Linux TLS 12 线程、Windows 明文/TLS 42 线程（TLS Windows fail-closed）；
+  对照旧 4807–6032 线程（99%+ 降低）。
+- **工作树清理**（afd2495）：coroutine 告警修复、回滚中断 bench_tunnel、保留裁剪半成品 cmake（+47，待续）。
+- **大任务 4 收尾中**：全量复测（6d8d278e）、性能定稿（071023cb）、代码质量（24f3567c）、atomic 跨平台（48a408d5）。
+- **Go API**：28.37%（942/3320，atomic 94 后）；A 类第一批 170 别名已提交；第二批（4844fb70）已中断待续。
