@@ -1,7 +1,8 @@
 # 阶段 3 收尾回归验证（2026-11-22）
 
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
-> 快照起点 `a01a442`（15:28:52）已含 P0 `6bbe25c`、安全 `21987e2`、A 类 `47039f2`/`0d4d89f`；结束 HEAD `6d5cd7f`（16:32）。
+> 快照起点 `a01a442`（15:28:52）已含 P0 `6bbe25c`、安全 `21987e2`、A 类 `47039f2`/`0d4d89f`；全量回归 HEAD `6d5cd7f`（16:32）。
+> **补充复测 HEAD `b33c66d`（17:03，含 `090e39c` 的 config 测试修复）**：`090e39c` 加 bounded readers + 20s watchdog（WSL 侧 3×0.3s 133 checks、ctest 13/13）；§3.1 的 MSVC config 结果先在 `090e39c`、再在 `b33c66d` 全量构建上复测（config 源码相同，另含 `directory.hpp` 本地修复）。
 > 期间另一子线提交 config 目录功能（`345a97d`/`9b56a5e` 等），MSVC 树含其当时未提交代码（多出 2 个 exe），见 §3。
 
 ## 1. Linux 全量 ctest（@a01a442，`.build-p204`）
@@ -58,8 +59,31 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_msvc_run.py          # 逐 exe
 - 失败清单（逐条定性）：
   1. `tunnel-client` rc=1 / `tunnel-server` TIMEOUT —— 单跑必失败，需 `tests/tunnel/run_pair.py` 配对 → **既有跑法问题**；
   2. `go2cpp_p2p_demo` rc=2 —— 缺 `--role`，带参数即 0 → **既有跑法问题**；
-  3. `go2cpp_config_directory_test` TIMEOUT（150s）—— 新增 exe + 该子线 WSL 侧同测试正在长跑 → **他人子线/并发，非 P0/P2/A 回归**。
+  3. `go2cpp_config_directory_test` TIMEOUT（150s）—— 旧结构 readers 只等 writer `stop`，writer 卡住时 8 线程无界自旋（旧二进制 30+ min / 800% CPU），叠加 WSL 侧同测试长跑；**已在 `090e39c` 修复（bounded readers + 20s watchdog），MSVC 复测见 §3.1**。
 - 历史 4 fail 中的 `go2cpp_sync_cancel_stress` 本次 **PASS**（150s 脚本门限内跑完）；CFG：**158 个 `.vcxproj` 含 `/guard:cf`**（`21987e2`）→ 生效。
+
+### 3.1 config_directory 专项复测（@`090e39c` 首测；@`b33c66d` 全量复测）
+
+```
+cmake --build E:\CodexWorkspace\Go2Cpp-sync\build-msvc --config Release \
+  --target go2cpp_config_directory_test go2cpp_config_directory_perf -j 8
+E:\CodexWorkspace\Go2Cpp-sync\build-msvc\Release\go2cpp_config_directory_test.exe
+E:\CodexWorkspace\Go2Cpp-sync\build-msvc\Release\go2cpp_config_directory_perf.exe
+```
+- 构建：**0 error**（首轮增量 4.3s）；`b33c66d` 快照再全量重建
+  `cmake --build build-msvc --config Release -j 8` → **rc=0，无 error C/LNK**。
+- `go2cpp_config_directory_test`：**rc=0，0.448s（`090e39c`）/ 0.469s（`b33c66d`），checks=133 / failures=0**
+  （`atomic: readers=8 target_reads=800000 reads=824799 torn=0 invalid=0`）；前一轮为 TIMEOUT（150s）→ 已消除。
+- `go2cpp_config_directory_perf`：**rc=0，3.545s（`090e39c`）/ 3.593s（`b33c66d`），checks=26 / failures=0**；
+  `single ratio=0.997 / 0.996`、`8threads ratio=0.977 / 1.005`（limit 1.10，两次均通过）。
+- **MSVC 修复项（`include/go2cpp/config/directory.hpp`）**：`/O2 /Ob2` 下 MSVC 仍不内联读热路径
+  （obj 反汇编有 19 处真实 `call FlatTable::Find/Hash`），单线程 `Get` 44.0ns vs GCC 15.7ns（ratio 2.55，
+  超 1.10 预算，`failures=2`）；加 `GO2CPP_CONFIG_HOT_INLINE`（MSVC `__forceinline` / GCC `always_inline`）
+  覆盖 `FlatTable::Find`/`FlatTable::Hash`/`DirectoryTree::Find`/`DirectoryConfig::Get` 后 16.92ns（ratio 0.997）。
+- **Linux/GCC 对照**（`.build-p204` 增量 3.7s 编译）：test 0.28s / 133 checks / 0 failures；
+  perf ratio 0.889（single 16.62→14.77ns）、26 checks / 0 failures → **跨编译器无回归**。
+- 总体：本轮只定向复测 config 2 个 exe，未全量重跑 273 个；按前轮 268 pass 计，config test 由 TIMEOUT
+  转 PASS → 推定 **269 pass / 1 skip / 3 fail**（3 条均为既有跑法问题，见上）。
 
 ## 4. MinGW 复测：**未做（如实）**
 
@@ -70,4 +94,4 @@ python E:\CodexWorkspace\Go2Cpp\.dsh_tmp\t4_msvc_run.py          # 逐 exe
 - **P0 `6bbe25c`**：自递归/崩溃已消除（`network_cross`、io_backend 3 项、MSVC 无相关崩溃）；但 **P2-12 错误写入仍失效（`test_io.cpp:1221/1222` 红）**，属「修复不完整」而非新回归。
 - **安全 P2 `21987e2`**：Linux `build.ninja` 52 处 `-fstack-protector-strong`（18 个解析 TU，source 级属性），`GO2CPP_HARDENING_*` 全 ON；MSVC 158 vcxproj `/guard:cf`；CET 仅 MinGW 目标（Linux 0 处，符合设计）。
 - **A 类 `47039f2`/`0d4d89f`**：fast-cap0 712→272 ns（2.62× 改善，方向与 spin budget 64→0 一致）；但 **fast-cap64 双峰**（各轮 9.24/84.82/113.72/124.45/8.90 ns，median 落异常侧，CV 73.3%；历史 10.44/53.5%）、**relay lease P50 6.0→13.0 ms**（2.17×；0d4d89f 在 Linux 亦把 mutex/cv 换成 FutexMutex/condition_variable_any，为候选根因）——两项**不能判为收敛**，需干净环境 A/B（回退头文件）复测。
-- 总判定：**无 P0 崩溃回归、无 P2 安全回退**；遗留 1 条既有功能缺陷（P2-12 未完成）、1 条 flaky（rd_net 端口）、2 条性能待确认（fast-cap64 双峰、lease P50）、1 条他人子线新测试超时。
+- 总判定：**无 P0 崩溃回归、无 P2 安全回退**；遗留 1 条既有功能缺陷（P2-12 未完成）、1 条 flaky（rd_net 端口）、2 条性能待确认（fast-cap64 双峰、lease P50）；**config 目录测试 TIMEOUT 已修复**（MSVC 0.448s / 133 checks、perf 3.545s / 26 checks，见 §3.1），无遗留新测试超时。

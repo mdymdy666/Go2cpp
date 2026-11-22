@@ -135,6 +135,22 @@
 namespace go2cpp::config {
 
 /**
+ * @brief 读热路径强制内联（跨编译器）。
+ * @details 读路径是 `DirectoryConfig::Get -> DirectoryTree::Find -> 3x
+ *          FlatTable::Find -> 3x FlatTable::Hash`。GCC 会把这整条链内联掉，
+ *          MSVC 即使在 /O2 /Ob2 下也拒绝内联含探测循环/循环哈希的函数：实测
+ *          同一台机器单线程 Get 44ns（MSVC，全程真实 call）vs 16ns（GCC，全内联）。
+ *          配置表很小（< 1KB），强制内联的代码体量可控，换来整条链无调用开销。
+ */
+#if defined(_MSC_VER)
+#define GO2CPP_CONFIG_HOT_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define GO2CPP_CONFIG_HOT_INLINE inline __attribute__((always_inline))
+#else
+#define GO2CPP_CONFIG_HOT_INLINE inline
+#endif
+
+/**
  * @brief 配置来源模式；`Open()` 成功后**固定**，不可更改。
  */
 enum class ConfigMode : std::uint8_t {
@@ -249,7 +265,7 @@ public:
      * @param key 借用；调用期间必须有效。
      * @return 命中返回值的稳定指针；未命中返回 nullptr。
      */
-    const V* Find(std::string_view key) const noexcept {
+    GO2CPP_CONFIG_HOT_INLINE const V* Find(std::string_view key) const noexcept {
         if (m_buckets.empty()) {
             return nullptr;
         }
@@ -281,7 +297,7 @@ private:
      * @details 短键（< 16 字节）下每字节 2 个操作，比 `std::hash<std::string>`
      *          （MurmurHash64A）在短输入上更快，且不需要对齐假设。
      */
-    static std::uint32_t Hash(std::string_view key) noexcept {
+    static GO2CPP_CONFIG_HOT_INLINE std::uint32_t Hash(std::string_view key) noexcept {
         if (key.empty()) {
             return 0;
         }
@@ -366,8 +382,9 @@ public:
      * @details 三次 `FlatTable::Find`（module -> section -> key）。全部是
      *          `string_view` 异质查找，不分配、不取锁、不写任何共享内存。
      */
-    const std::string* Find(std::string_view module, std::string_view section,
-                            std::string_view key) const noexcept {
+    GO2CPP_CONFIG_HOT_INLINE const std::string* Find(std::string_view module,
+                                                    std::string_view section,
+                                                    std::string_view key) const noexcept {
         const std::uint32_t* module_index = m_module_lookup.Find(module);
         if (module_index == nullptr) {
             return nullptr;
@@ -677,8 +694,10 @@ public:
      * @note 文件模式下 `module` 必须是空串（文件没有 module 维度）；目录模式正常。
      *       需要跨键一致时用 `Acquire()`。
      */
-    std::string Get(std::string_view module, std::string_view section,
-                    std::string_view key, std::string fallback = {}) const {
+    GO2CPP_CONFIG_HOT_INLINE std::string Get(std::string_view module,
+                                            std::string_view section,
+                                            std::string_view key,
+                                            std::string fallback = {}) const {
         // 一次 acquire load + 三次哈希查找；没有原子写、不取互斥量、不分配。
         const detail::DirectoryTree* tree = m_store.current();
         if (tree == nullptr) {
@@ -846,3 +865,5 @@ private:
 };
 
 }  // namespace go2cpp::config
+
+#undef GO2CPP_CONFIG_HOT_INLINE
