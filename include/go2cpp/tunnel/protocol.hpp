@@ -169,6 +169,16 @@ inline constexpr std::size_t kPskBytes = 32;
 inline constexpr std::size_t kChallengeBytes = 16;
 /// 鉴权应答 tag 字节数（ChaCha20-Poly1305 tag）。
 inline constexpr std::size_t kAuthTagBytes = 16;
+/// 会话绑定 id 的 hex 长度（32 字符 = 16 字节摘要）。
+///
+/// @details 服务端注册控制连接时计算
+///          `sha256("go2cpp-tunnel-session-v1" \x1f token \x1f subdomain)`
+///          前 16 字节（小写 hex）。客户端在**数据连接**的 `HELLO.token`
+///          字段回传该值，服务端据此把数据连接绑定到同一条控制会话；只凭
+///          子域名不再能挂数据连接（P0「子域顶替」配套）。
+inline constexpr std::size_t kSessionIdHexLen = 32;
+/// 会话绑定 id 的摘要域前缀；客户端必须逐字节一致。
+inline constexpr char kSessionIdDomain[] = "go2cpp-tunnel-session-v1";
 
 /// 32 字节预共享密钥。
 using Psk = std::array<std::uint8_t, kPskBytes>;

@@ -749,7 +749,8 @@ void TestAuth() {
         client.Stop();
         server.Stop();
     }
-    // 不配 token：服务端发全零挑战，客户端不鉴权也能上线。
+    // 不配 token：服务端必须拒绝启动（P0：空 token 曾经 = 无鉴权，任何
+    // 子域都能注册；旧实现发全零挑战，客户端不鉴权也能上线）。
     {
         TunnelServerConfig config;
         config.control_port = 0;
@@ -757,24 +758,48 @@ void TestAuth() {
         config.display_host = "127.0.0.1";
         TunnelServer server(config);
         go2cpp::ErrorPtr error;
-        TUNNEL_CHECK(server.Start(&error));
-        MiniHttpServer local;
-        TUNNEL_CHECK(local.Start(LocalHandler));
-        TunnelClientConfig client_config;
-        client_config.server_host = "127.0.0.1";
-        client_config.server_port = server.control_port();
-        client_config.local_port = local.port();
-        client_config.subdomain = "open";
-        TunnelClient client(client_config);
-        TUNNEL_CHECK(client.Start(&error));
-        TUNNEL_CHECK(client.WaitOnline(5000));
-        const std::uint16_t port = server.public_port();
-        const std::string response =
-            HttpRequest(port, "127.0.0.1:" + std::to_string(port), "/open/");
-        TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
-        client.Stop();
-        server.Stop();
+        TUNNEL_CHECK(!server.Start(&error));
+        TUNNEL_CHECK(error != nullptr);
+        TUNNEL_CHECK(!server.auth_required());
     }
+}
+
+/**
+ * @brief P0 回归：同名子域二次注册必须被拒，且不得顶替已在线会话。
+ *
+ * @details 旧实现「同名以最新连接为准」：第二个持有正确 token 的客户端会
+ *          踢掉第一个并接管公网流量。修复后第二个必须收到 HELLO_ACK
+ *          (kRejected) 并进入 fatal，原会话继续在线、继续返回 200。
+ */
+void TestSubdomainTakeoverRejected() {
+    std::printf("[test] 5c. 同名子域二次注册 → 拒绝（不顶替）\n");
+    std::unique_ptr<EndToEnd> stack = StartStack("takeover-token");
+    TUNNEL_CHECK(stack != nullptr);
+    if (!stack) {
+        return;
+    }
+    const std::uint16_t port = stack->server->public_port();
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+    TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(port, host, "/shop/")), 200);
+
+    TunnelClientConfig client_config;
+    client_config.server_host = "127.0.0.1";
+    client_config.server_port = stack->server->control_port();
+    client_config.local_host = "127.0.0.1";
+    client_config.local_port = stack->local->port();
+    client_config.subdomain = "shop";
+    client_config.token = "takeover-token";
+    client_config.hello_timeout_ms = 3000;
+    TunnelClient intruder(client_config);
+    go2cpp::ErrorPtr error;
+    TUNNEL_CHECK(intruder.Start(&error));
+    TUNNEL_CHECK(!intruder.WaitOnline(3000));
+    TUNNEL_CHECK(intruder.fatal());
+    intruder.Stop();
+
+    // 原会话必须仍然在线且可服务（未被顶替）。
+    TUNNEL_CHECK(stack->client->online());
+    TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(port, host, "/shop/")), 200);
 }
 
 void TestAuthFatal() {
@@ -1726,6 +1751,7 @@ void TestRawBindTimeout504() {
     server_config.public_port = 0;
     server_config.display_host = "127.0.0.1";
     server_config.raw_bind_timeout_ms = 300;
+        server_config.token = "raw504-token";
     auto server = std::make_unique<TunnelServer>(server_config);
     go2cpp::ErrorPtr server_error;
     TUNNEL_CHECK(server->Start(&server_error));
@@ -1747,11 +1773,18 @@ void TestRawBindTimeout504() {
     std::string read_error;
     TUNNEL_CHECK(reader.Next(3000, &frame, &read_error));
     TUNNEL_CHECK(static_cast<FrameType>(frame.type) == FrameType::kChallenge);
-    // 无 token：服务端挑战全零，客户端 AUTH 全零 tag（与真实客户端一致）。
-    std::uint8_t zero_tag[go2cpp::tunnel::kAuthTagBytes] = {};
+    // token 必填（P0）：按真实客户端算法回 ChaCha20-Poly1305 tag。
+    std::uint8_t challenge[go2cpp::tunnel::kChallengeBytes] = {};
+    TUNNEL_CHECK(go2cpp::tunnel::DecodeChallenge(
+        frame.payload.data(), frame.payload.size(), challenge));
+    const go2cpp::tunnel::Psk raw504_psk =
+        go2cpp::tunnel::DerivePsk("raw504-token");
+    std::uint8_t raw504_tag[go2cpp::tunnel::kAuthTagBytes] = {};
+    TUNNEL_CHECK(go2cpp::tunnel::ComputeAuthTag(raw504_psk, challenge,
+                                                 raw504_tag));
     TUNNEL_CHECK(go2cpp::tunnel::WriteFrame(
         control, false, FrameType::kAuth,
-        go2cpp::tunnel::EncodeAuth(zero_tag)));
+        go2cpp::tunnel::EncodeAuth(raw504_tag)));
     go2cpp::tunnel::Hello hello;
     hello.version = go2cpp::tunnel::kProtocolVersion;
     hello.subdomain = "raw504";
@@ -2282,6 +2315,7 @@ void TestRawBindInterruptedByStop() {
     server_config.public_port = 0;
     server_config.display_host = "127.0.0.1";
     server_config.raw_bind_timeout_ms = 10000;
+    server_config.token = "rawstop-token";
     auto server = std::make_unique<TunnelServer>(server_config);
     go2cpp::ErrorPtr server_error;
     TUNNEL_CHECK(server->Start(&server_error));
@@ -2303,10 +2337,18 @@ void TestRawBindInterruptedByStop() {
     std::string read_error;
     TUNNEL_CHECK(reader.Next(3000, &frame, &read_error));
     TUNNEL_CHECK(static_cast<FrameType>(frame.type) == FrameType::kChallenge);
-    std::uint8_t zero_tag[go2cpp::tunnel::kAuthTagBytes] = {};
+    // token 必填（P0）：按真实客户端算法回 ChaCha20-Poly1305 tag。
+    std::uint8_t challenge[go2cpp::tunnel::kChallengeBytes] = {};
+    TUNNEL_CHECK(go2cpp::tunnel::DecodeChallenge(
+        frame.payload.data(), frame.payload.size(), challenge));
+    const go2cpp::tunnel::Psk rawstop_psk =
+        go2cpp::tunnel::DerivePsk("rawstop-token");
+    std::uint8_t rawstop_tag[go2cpp::tunnel::kAuthTagBytes] = {};
+    TUNNEL_CHECK(go2cpp::tunnel::ComputeAuthTag(rawstop_psk, challenge,
+                                                 rawstop_tag));
     TUNNEL_CHECK(go2cpp::tunnel::WriteFrame(
         control, false, FrameType::kAuth,
-        go2cpp::tunnel::EncodeAuth(zero_tag)));
+        go2cpp::tunnel::EncodeAuth(rawstop_tag)));
     go2cpp::tunnel::Hello hello;
     hello.version = go2cpp::tunnel::kProtocolVersion;
     hello.subdomain = "rawstop";
@@ -2352,6 +2394,7 @@ int main() {
     TestHostModeRouting();
     TestAuth();
     TestAuthFatal();
+    TestSubdomainTakeoverRejected();
     TestDataConnections();
     TestReconnect();
     TestConcurrency();

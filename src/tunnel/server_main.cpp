@@ -91,16 +91,19 @@ void PrintUsage(const char* program) {
         "  --display-host <主机>   公网 URL 里展示的主机（默认自动探测本机地址）\n"
         "  --domain <后缀>         泛域名后缀，如 tunnel.example.com；\n"
         "                          设置后优先用 <子域名>.<后缀> 路由\n"
-        "  --token <令牌>          要求客户端携带同值 token\n"
+        "  --token <令牌>          必填：客户端必须携带同值 token；\n"
+        "                          不提供或为空 → 直接退出（不允许无鉴权启动）\n"
         "  --no-strip              路径前缀模式下不剥掉 /<子域名> 前缀\n"
         "  --crc                   启用帧尾 CRC-32（两端必须一致）\n"
-        "  --max-streams <数量>    单隧道并发流上限（默认 256）\n"
+        "  --max-streams <数量>    单隧道并发流上限（默认 1024）\n"
+        "  --max-connections <数量> 同时存活连接上限（默认 1000，0=不限）\n"
+        "  --max-registrations <数量> 在线隧道注册上限（默认 1000，0=不限）\n"
         "  -h, --help              显示本帮助\n"
         "\n"
         "示例:\n"
         "  " +
         program +
-        " --public-port 8443 --control-port 7443\n"
+        " --public-port 8443 --control-port 7443 --token <token>\n"
         "\n"
         "启动后客户端执行:\n"
         "  tunnel-client --server <vps-ip>:7443 --local 8080 --subdomain shop";
@@ -210,11 +213,35 @@ int main(int argc, char** argv) {
                     << "错误: 非法 --max-streams";
                 return 2;
             }
+        } else if (argument == "--max-connections") {
+            const char* value = NextArg(argc, argv, &index, "--max-connections");
+            if (value == nullptr || !ParseSize(value, &config.max_connections)) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --max-connections";
+                return 2;
+            }
+        } else if (argument == "--max-registrations") {
+            const char* value =
+                NextArg(argc, argv, &index, "--max-registrations");
+            if (value == nullptr || !ParseSize(value, &config.max_registrations)) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --max-registrations";
+                return 2;
+            }
         } else {
             GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
                 << "错误: 未知参数 " << argument << "（--help 查看用法）";
             return 2;
         }
+    }
+
+    // token 必填：空 token 历史上等于「无鉴权模式」，任何子域可注册。
+    // 在这里拦截 + 打印完整用法，比让 Start() 返回一句错误更好运维。
+    if (config.token.empty()) {
+        PrintUsage(argv[0]);
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "错误: 必须提供 --token <令牌>（空 token 会让任何子域可注册）";
+        return 2;
     }
 
     std::signal(SIGINT, OnSignal);

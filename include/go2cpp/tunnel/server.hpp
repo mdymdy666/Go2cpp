@@ -73,8 +73,24 @@ struct TunnelServerConfig {
     std::string display_host;
     /// 泛域名后缀，如 `tunnel.example.com`；为空表示只用路径前缀路由。
     std::string domain;
-    /// 可选鉴权 token；非空时客户端 `HELLO` 必须携带同值。
+    /// 鉴权 token；**必填**——为空时 `Start()` 直接失败（`ErrorPtr` 说明原因）。
+    ///
+    /// @details 旧默认允许空 token：控制面发 16B 全零挑战、客户端回全零 tag，
+    ///          校验被整体跳过，任何能连到控制端口的进程都能注册任意子域
+    ///          （P0「默认 token 为空」）。没有 token 就没有「谁能注册哪个
+    ///          子域」的边界，因此这里改成硬性要求：空 token 不再降级为
+    ///          「无鉴权」，而是拒绝启动，把配置错误挡在监听之前。
     std::string token;
+    /// 同时存活的 TCP 连接上限（控制连接 + 数据连接 + 公网连接，含握手中）。
+    ///
+    /// @details 超限时：公网端口直接返回 `503 Service Unavailable`，控制端口
+    ///          直接关闭并记日志。准入在 accept 线程里完成（超限连接**不**再
+    ///          起 worker 线程），因此恶意建连不会造成 detached 线程爆炸。
+    ///          `0` 表示不限制。默认 1000。
+    std::size_t max_connections = 1000;
+    /// 在线隧道注册数上限；超限的新注册回 `HELLO_ACK(kRejected)`。
+    /// `0` 表示不限制。默认 1000。
+    std::size_t max_registrations = 1000;
     /// 单隧道并发流上限；默认与客户端共用 `kDefaultMaxStreams`，超出返回 503。
     /// 两端必须配成同值：旧默认（服务端 256 / 客户端 128）不一致，客户端
     /// 会先于服务端拒绝，且旧客户端在硬上限后直接断流（T-02）。
@@ -187,6 +203,14 @@ public:
         return m_connections_total.load(std::memory_order_relaxed);
     }
 
+    /// 当前占用的连接名额（控制 + 数据 + 公网，含握手中的连接）。
+    std::size_t active_connections() const noexcept {
+        return m_connection_count->load(std::memory_order_relaxed);
+    }
+
+    /// 当前在线隧道注册数（`/__tunnel__/status` 与上限判定同源）。
+    std::size_t registration_count() const;
+
     /// `--public-host` 为空时的自动探测（UDP connect 取源地址，不发包）。
     static std::string DetectLocalAddress();
 
@@ -206,6 +230,12 @@ private:
 
     struct Entry {
         std::string subdomain;
+        /// 注册时由 token + 子域派生的会话身份（32 个 hex 字符）。
+        ///
+        /// @details 数据连接必须在 `HELLO.token` 回传同值才能绑定到这条控制
+        ///          会话；只凭子域名不再足以挂数据连接（P0「子域顶替」的
+        ///          配套校验）。
+        std::string session_id;
         MuxSession::Ptr session;
         std::string peer;
         std::string local_target;
@@ -238,12 +268,37 @@ private:
                                const std::string& scheme) const;
     /// 查表；不存在返回空。
     std::shared_ptr<Entry> Lookup(const std::string& subdomain) const;
-    /// 注册（同名旧会话会被踢掉）；返回最终 entry。
+    /**
+     * @brief 注册一条控制会话（在线隧道）。
+     *
+     * @param subdomain     [in] 子域名（调用方已校验合法性）。
+     * @param session       [in] 已 `Start()` 的控制会话；仅借用。
+     * @param peer          [in] 对端地址文本（展示用）。
+     * @param local_target  [in] 客户端上报的本地目标（展示用）。
+     * @param scheme        [in] `path` / `host`。
+     * @param reject_reason [out] 拒绝原因；成功时清空。可为 `nullptr`。
+     * @return 成功返回 entry；失败返回 `nullptr`，调用方**必须**回
+     *         `HELLO_ACK(kRejected)`，不能把失败当成功 ACK。
+     *
+     * ## 定位
+     * 子域名的唯一占用判定点。旧实现「同名以最新连接为准」会让任意持有
+     * token 的客户端抢走别人的子域（顶替后公网流量被切到新连接，原客户端
+     * 仍在转发但已不可达）。现在**同名在线会话直接拒绝**；只有旧会话的
+     * `session->alive()` 已为 false（worker 尚未执行 `Unregister` 的短暂
+     * 窗口）才允许接管，避免正常重连被误拒。注册总数超过
+     * `max_registrations` 时同样拒绝。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：任意线程；同名判定与插入在同一把 `m_tunnels_mutex` 下。
+     * - 失败语义：不抛异常；失败不改变已有注册，不产生「半天在线」的条目。
+     * - 不变量：成功返回的 entry 已可达（`m_tunnels` 中可见）。
+     */
     std::shared_ptr<Entry> Register(const std::string& subdomain,
                                     const MuxSession::Ptr& session,
                                     const std::string& peer,
                                     const std::string& local_target,
-                                    const std::string& scheme);
+                                    const std::string& scheme,
+                                    std::string* reject_reason = nullptr);
     void Unregister(const std::string& subdomain, const MuxSession* session);
 
     /// 选一条会话开流：优先数据连接池，否则回落到控制连接。
@@ -297,6 +352,34 @@ private:
     /// 注销握手中的控制连接；`Stop()` 已清空表时为空操作（幂等）。
     void UntrackHandshake(TcpConn* conn);
 
+    /**
+     * @brief 会话绑定 id：`sha256(域前缀 \x1f token \x1f subdomain)` 前 16 字节。
+     *
+     * @param subdomain [in] 最终生效的子域名。
+     * @return 32 个 hex 字符；token 为空时返回空串（理论上不会走到，`Start()`
+     *         已拒绝空 token）。
+     *
+     * ## 定位
+     * 数据连接的**会话身份**来源。旧实现只看子域名，任何知道子域名的人都能
+     * 挂一条数据连接到别人的隧道上截获流量。id 绑定 `token + subdomain`：
+     * 没有 token 算不出来，token 相同但子域不同的连接也互不通用。
+     */
+    std::string MakeSessionId(const std::string& subdomain) const;
+
+    /// 并发连接名额租约：析构即归还名额。
+    ///
+    /// @details 用 `shared_ptr` 随 `Spawn()` 的 lambda 一起移动：即使
+    ///          `std::thread` 构造失败（`Spawn` 的 catch 分支丢弃 task），
+    ///          租约析构仍会归还名额，不会把 `max_connections` 永久吃掉。
+    struct ConnectionLease {
+        std::shared_ptr<std::atomic<std::size_t>> counter;
+        ~ConnectionLease();
+    };
+
+    /// 申请一个并发连接名额；`max_connections == 0` 时只计数不限制。
+    /// @return 非空表示名额已占用；`nullptr` 表示超限（调用方负责 503/关闭）。
+    std::shared_ptr<ConnectionLease> TryReserveConnection();
+
     TunnelServerConfig m_config;
     std::string m_display_host;
 
@@ -343,6 +426,9 @@ private:
     EventHandler m_event_handler;
 
     std::atomic<std::uint64_t> m_connections_total{0};
+    /// 并发连接计数（`shared_ptr`：`Stop()` 超时后 worker 仍要安全递减）。
+    std::shared_ptr<std::atomic<std::size_t>> m_connection_count =
+        std::make_shared<std::atomic<std::size_t>>(0);
     std::atomic<bool> m_draining{false};
 
     /// 鉴权：token -> 32B PSK（复用 Bento 的 PSK 派生）。

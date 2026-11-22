@@ -173,11 +173,13 @@ void TestServerSurface() {
     cfg.public_port = 0;
     cfg.display_host = "unit.example";
     cfg.drain_timeout_ms = 0;
+    // P0：token 必填；空 token 的 Start 必须失败（见下方断言）。
+    cfg.token = "unit-token";
     TunnelServer server(cfg);
 
     CHECK(server.tunnels().empty());
     CHECK(server.PublicUrlFor("missing").empty());
-    CHECK(!server.auth_required());
+    CHECK(server.auth_required());
     CHECK_EQ(server.connections_total(), 0U);
     CHECK(!server.draining());
     go2cpp::ErrorPtr start_err;
@@ -190,6 +192,17 @@ void TestServerSurface() {
     server.BeginDrain();  // idempotent
     CHECK(server.draining());
     server.Stop();
+
+    // 空 token：Start() 必须失败（P0 修复前是「无鉴权模式」）。
+    {
+        TunnelServerConfig empty_cfg = cfg;
+        empty_cfg.token.clear();
+        TunnelServer no_token(empty_cfg);
+        CHECK(!no_token.auth_required());
+        go2cpp::ErrorPtr empty_err;
+        CHECK(!no_token.Start(&empty_err));
+        CHECK(empty_err != nullptr);
+    }
 
     TunnelServerConfig auth_cfg = cfg;
     auth_cfg.token = "secret";

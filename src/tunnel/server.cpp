@@ -25,6 +25,7 @@
 
 #include "go2cpp/relay/splice_pipe.hpp"
 
+#include "go2cpp/hash/sha256.hpp"
 #include "go2cpp/platform/net_types.hpp"
 #include "go2cpp/platform/socket_compat.hpp"  // CreateSocket / CloseSocket
 #include <cerrno>
@@ -391,18 +392,47 @@ void SendResponse(TcpConn::Ptr conn, int code, const char* reason,
     conn->Shutdown();
 }
 
-/// 在「隧道 → 浏览器」的写路径上解析响应头，按 `Content-Length` 判定响应
-/// 结束；结束后主动 shutdown 公网连接并关闭隧道流。
+/// 在「隧道 → 浏览器」的写路径上解析响应头，判定响应结束；结束后主动
+/// shutdown 公网连接并关闭隧道流。
 ///
 /// @details 为什么需要它：HTTP/1.0 客户端（以及只按 EOF 判断响应结束的
 ///          客户端）会一直等 FIN。若只依赖浏览器主动关连接，隧道流会挂到
 ///          心跳超时。这里在**写路径**上判断"数据已经全部写进 socket"再关闭，
 ///          既不会截断响应，也不依赖客户端行为。
+///
+///          **无响应体的响应不能按 `Content-Length` 计数（P0-1/T-01）**：
+///          HEAD 响应的 `Content-Length` 描述的是等价 GET 的体积，body 永远
+///          不会到达；204/205/304 按 RFC 7230 §3.3.3 也一定没有 body。这三类
+///          必须在**响应头写完时**立即结束，否则流一直挂到客户端关连接——
+///          路径模式下每条流占 1 个 mux 流 + 6 条线程，一个每分钟一次的 HEAD
+///          探针约 4.3 h 耗尽默认 256 流，之后全站 503（无自愈）。
 class ResponseCompletionGuard final : public relay::Stream {
 public:
+    /**
+     * @brief 构造写路径守卫。
+     *
+     * @param inner [in] 下层公网写流（如 `PrefixedStream`）；不可为 nullptr，仅借用。
+     * @param peer [in] 对端隧道流；完成时由本类 `Close()`，可为 nullptr（跳过），仅借用。
+     * @param enabled [in] 是否启用完成检测——路径模式（`strip_prefix` 且非 Host 模式）
+     *        为 true；Host 模式一个流承载多个 keep-alive 响应，不能用单响应判定关闭。
+     * @param request_has_no_body [in] 请求方法是否为 HEAD——RFC 7231 §4.3.2 规定
+     *        其响应不得有 body，头写完即结束。
+     *
+     * ## 定位
+     * 流完成的**唯一主动触发点**（客户端断开 / 隧道 EOF 由 `EofClosingStream`
+     * 兜底）。漏判会永久占用一条流与 6 条线程，最终 256 流耗尽、全站 503。
+     *
+     * ## 并发/失败语义
+     * - 调用约束：只在 `Write` 的调用线程（RelayPipe 公网写方向）内触发。
+     * - 失败语义：`Finish()` 幂等；`Close()`/`Write()` 的错误全部丢弃，不抛异常。
+     * - 不变量：`m_complete == true` 后不再解析任何字节，两个端点都已关闭。
+     */
     ResponseCompletionGuard(relay::Stream* inner, relay::Stream* peer,
-                            bool enabled)
-        : m_inner(inner), m_peer(peer), m_enabled(enabled) {}
+                            bool enabled, bool request_has_no_body)
+        : m_inner(inner),
+          m_peer(peer),
+          m_enabled(enabled),
+          m_request_has_no_body(request_has_no_body) {}
 
     streams::ReadResult Read(char* data, std::size_t size) override {
         return m_inner->Read(data, size);
@@ -425,42 +455,101 @@ private:
         }
         if (!m_header_done) {
             m_head.append(reinterpret_cast<const char*>(data), length);
-            const std::size_t end = m_head.find("\r\n\r\n");
-            if (end == std::string::npos) {
-                if (m_head.size() > 65536) {
-                    m_disabled = true;
+            // 一次 Write 可能携带多个响应头（100-continue 之后紧跟最终响应），
+            // 因此循环解析，直到需要更多字节、判定完成或放弃检测。
+            for (;;) {
+                const std::size_t end = m_head.find("\r\n\r\n");
+                if (end == std::string::npos) {
+                    if (m_head.size() > 65536) {
+                        m_disabled = true;
+                    }
+                    return;
                 }
+                const std::string head = ToLower(m_head.substr(0, end));
+                const int status = ParseStatus(head);
+                // step1: 无 body 响应（HEAD 请求 / 204 / 205 / 304）——响应头
+                // 写完即代表响应结束。不能按 Content-Length 等 body：HEAD 的
+                // CL 描述的是等价 GET 的体积，body 永远不会来（P0-1 的根因）。
+                if (m_request_has_no_body || StatusHasNoBody(status)) {
+                    Finish();
+                    return;
+                }
+                // step2: 1xx 是中间响应（100 Continue / 103 Early Hints），后面
+                // 一定还有最终响应头；既不能当结束（会截断响应），也不能当最终
+                // 头（1xx 没有 Content-Length，会把流挂死）。丢掉它继续解析。
+                if (status >= 100 && status < 200) {
+                    m_head.erase(0, end + 4);
+                    continue;
+                }
+                // step3: chunked 需要完整的块解析，交给连接关闭兜底。
+                if (head.find("transfer-encoding: chunked") !=
+                    std::string::npos) {
+                    m_disabled = true;
+                    return;
+                }
+                // step4: 无 Content-Length 的响应只能靠 EOF 定界（HTTP/1.0
+                // 语义），同样交给连接关闭兜底。
+                const std::string key = "content-length:";
+                const std::size_t position = head.find(key);
+                if (position == std::string::npos) {
+                    m_disabled = true;
+                    return;
+                }
+                // step5: 按 Content-Length 计数；CL=0 时 Consume(0) 立即完成。
+                std::size_t begin = position + key.size();
+                while (begin < head.size() &&
+                       (head[begin] == ' ' || head[begin] == '\t')) {
+                    ++begin;
+                }
+                const char* digits = head.c_str() + begin;
+                char* stop = nullptr;
+                m_remaining = std::strtoull(digits, &stop, 10);
+                if (stop == digits) {
+                    m_disabled = true;
+                    return;
+                }
+                m_has_length = true;
+                m_header_done = true;
+                Consume(m_head.size() - (end + 4));
                 return;
             }
-            m_header_done = true;
-            const std::string head = ToLower(m_head.substr(0, end));
-            if (head.find("transfer-encoding: chunked") != std::string::npos) {
-                m_disabled = true;  // chunked 需要更完整的解析，交给客户端关闭
-                return;
-            }
-            const std::string key = "content-length:";
-            const std::size_t position = head.find(key);
-            if (position == std::string::npos) {
-                m_disabled = true;
-                return;
-            }
-            std::size_t begin = position + key.size();
-            while (begin < head.size() &&
-                   (head[begin] == ' ' || head[begin] == '\t')) {
-                ++begin;
-            }
-            const char* digits = head.c_str() + begin;
-            char* stop = nullptr;
-            m_remaining = std::strtoull(digits, &stop, 10);
-            if (stop == digits) {
-                m_disabled = true;
-                return;
-            }
-            m_has_length = true;
-            Consume(m_head.size() - (end + 4));
-            return;
         }
         Consume(length);
+    }
+
+    /// 从响应头首行解析状态码；非 HTTP 响应返回 0（按未知处理，退回
+    /// Content-Length 逻辑）。
+    static int ParseStatus(const std::string& head_lower) {
+        const std::size_t space = head_lower.find(' ');
+        if (space == std::string::npos) {
+            return 0;
+        }
+        const char* digits = head_lower.c_str() + space + 1;
+        char* stop = nullptr;
+        const long value = std::strtol(digits, &stop, 10);
+        if (stop == digits || value < 100 || value > 999) {
+            return 0;
+        }
+        return static_cast<int>(value);
+    }
+
+    /// 该状态码按 RFC 7230 §3.3.3 一定没有响应体（1xx 是中间响应，另行处理）。
+    static bool StatusHasNoBody(int status) {
+        return status == 204 || status == 205 || status == 304;
+    }
+
+    /// 结束本流：先关隧道流（让对端收尾），再 shutdown 公网连接。
+    void Finish() {
+        if (m_complete) {
+            return;
+        }
+        m_complete = true;
+        // 数据已经写进 socket 发送缓冲；先关隧道流（让对端收尾），
+        // 再 shutdown 公网连接（shutdown 会先发完缓冲再 FIN，不会截断）。
+        if (m_peer != nullptr) {
+            (void)m_peer->Close();
+        }
+        (void)m_inner->Close();
     }
 
     void Consume(std::size_t length) {
@@ -472,18 +561,13 @@ private:
         if (m_remaining != 0) {
             return;
         }
-        m_complete = true;
-        // 数据已经写进 socket 发送缓冲；先关隧道流（让对端收尾），
-        // 再 shutdown 公网连接（TCP 会先发完缓冲再 FIN，不会截断）。
-        if (m_peer != nullptr) {
-            (void)m_peer->Close();
-        }
-        (void)m_inner->Close();
+        Finish();
     }
 
     relay::Stream* m_inner;
     relay::Stream* m_peer;
     bool m_enabled;
+    bool m_request_has_no_body;
     bool m_header_done = false;
     bool m_has_length = false;
     bool m_disabled = false;
@@ -534,6 +618,55 @@ std::string JsonEscape(const std::string& text) {
     }
     return escaped;
 }
+
+/// 会话绑定 id 的域前缀；客户端实现必须逐字节一致（见 `MakeSessionId`）。
+constexpr char kSessionIdDomain[] = "go2cpp-tunnel-session-v1";
+
+/// 小写 hex 编码。
+std::string ToHex(const std::uint8_t* data, std::size_t length) {
+    static const char kDigits[] = "0123456789abcdef";
+    std::string out(length * 2, '\0');
+    for (std::size_t index = 0; index < length; ++index) {
+        out[index * 2] = kDigits[data[index] >> 4U];
+        out[index * 2 + 1] = kDigits[data[index] & 0x0FU];
+    }
+    return out;
+}
+
+/// 常量时间字符串比较（长度不同直接 false；token/session id 比较专用）。
+bool ConstantTimeEquals(const std::string& left, const std::string& right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    unsigned char difference = 0;
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        difference |= static_cast<unsigned char>(left[index] ^ right[index]);
+    }
+    return difference == 0;
+}
+
+/**
+ * @brief token + 子域 → 会话绑定 id（32 个小写 hex 字符）。
+ *
+ * @details 公式（客户端必须一致）：
+ *          `sha256("go2cpp-tunnel-session-v1" \x1f token \x1f subdomain)`
+ *          取前 16 字节。绑定 `token + subdomain`：不知道 token 算不出来，
+ *          token 相同但子域不同的数据连接也互不通用。token 为空返回空串。
+ */
+std::string DeriveSessionId(const std::string& token,
+                            const std::string& subdomain) {
+    if (token.empty()) {
+        return {};
+    }
+    std::string material(kSessionIdDomain);
+    material.push_back('\x1f');
+    material += token;
+    material.push_back('\x1f');
+    material += subdomain;
+    const auto digest = hash::Sha256::Digest(hash::ByteSpan(
+        reinterpret_cast<std::uint8_t*>(material.data()), material.size()));
+    return ToHex(digest.data(), 16U);
+}
 }  // namespace
 
 // ============================================================================
@@ -546,6 +679,8 @@ TunnelServer::TunnelServer(TunnelServerConfig config)
         m_psk = DerivePsk(m_config.token);
         m_auth_required = true;
     }
+    // token 为空时 Start() 直接失败；这里保持 auth_required() == false 的
+    // 可见性（表示「配置缺失」，而不是「运行在无鉴权模式」）。
     // 可取消的停止信号：HandlePublic 里每个 RelayPipe 都挂在它下面，
     // Stop() 一次 cancel 就能让阻塞在 done_cv 上的 Run 返回。
     auto stop_signal = Context::WithCancel(Context::Background());
@@ -649,6 +784,14 @@ std::string TunnelServer::BuildStatusJson() const {
     json += draining() ? "true" : "false";
     json += ",\"connections_total\":";
     json += std::to_string(m_connections_total.load(std::memory_order_relaxed));
+    json += ",\"connections_active\":";
+    json += std::to_string(active_connections());
+    json += ",\"max_connections\":";
+    json += std::to_string(m_config.max_connections);
+    json += ",\"registrations\":";
+    json += std::to_string(registration_count());
+    json += ",\"max_registrations\":";
+    json += std::to_string(m_config.max_registrations);
     json += ",\"tunnels\":[";
     const std::vector<TunnelSnapshot> list = tunnels();
     for (std::size_t index = 0; index < list.size(); ++index) {
@@ -707,6 +850,16 @@ std::string TunnelServer::DetectLocalAddress() {
 }
 
 bool TunnelServer::Start(ErrorPtr* err) {
+    // 空 token 一律拒绝启动：旧行为是「无鉴权模式」，等于任何子域可注册。
+    // 校验放在 listen 之前，配置错误不会先占端口再失败。
+    if (m_config.token.empty()) {
+        if (err != nullptr) {
+            *err = NewError(
+                "tunnel: --token is required (an empty token would let any "
+                "client register any subdomain)");
+        }
+        return false;
+    }
     if (m_running.exchange(true)) {
         if (err != nullptr) {
             *err = NewError("tunnel: server already started");
@@ -825,6 +978,22 @@ void TunnelServer::Stop() {
             conn->Shutdown();
         }
     }
+    // 握手中的控制连接同样要 shutdown：否则每条半开连接都会把 Stop() 拖到
+    // 10 s 帧读超时（20 条并发时 WaitWorkers 只剩 5 s 余量）。此时 accept
+    // 线程已 join，不会有新连接插入这张表。
+    {
+        std::vector<TcpConn::Ptr> handshakes;
+        {
+            std::lock_guard<std::mutex> lock(m_handshake_mutex);
+            handshakes.reserve(m_inflight_handshake.size());
+            for (const auto& item : m_inflight_handshake) {
+                handshakes.push_back(item.second);
+            }
+        }
+        for (const TcpConn::Ptr& conn : handshakes) {
+            conn->Shutdown();
+        }
+    }
     // 先置 stopping 再等待：与 Spawn() 的判定同锁，保证此后不会再有新的
     // detached 线程被创建（否则它会在 WaitWorkers 之后才登记，永远等不到）。
     {
@@ -849,6 +1018,19 @@ void TunnelServer::UntrackInflight(TcpConn* conn) {
     m_inflight_public.erase(conn);
 }
 
+void TunnelServer::TrackHandshake(const TcpConn::Ptr& conn) {
+    if (!conn) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_handshake_mutex);
+    m_inflight_handshake[conn.get()] = conn;
+}
+
+void TunnelServer::UntrackHandshake(TcpConn* conn) {
+    std::lock_guard<std::mutex> lock(m_handshake_mutex);
+    m_inflight_handshake.erase(conn);
+}
+
 void TunnelServer::ControlAcceptLoop() {
     while (m_running.load(std::memory_order_acquire)) {
         TcpConn::Ptr conn =
@@ -856,7 +1038,18 @@ void TunnelServer::ControlAcceptLoop() {
         if (!conn) {
             continue;
         }
-        Spawn([this, conn] { HandleControl(conn); });
+        // 准入在 accept 线程完成：超限连接不 Spawn，避免 detached 线程爆炸。
+        std::shared_ptr<ConnectionLease> lease = TryReserveConnection();
+        if (!lease) {
+            Emit("[tunnel] connection rejected: max_connections (" +
+                 std::to_string(m_config.max_connections) + ") reached");
+            conn->Shutdown();
+            continue;
+        }
+        Spawn([this, conn, lease] {
+            (void)lease;  // 租约只负责在 worker 结束时归还名额
+            HandleControl(conn);
+        });
     }
 }
 
@@ -867,32 +1060,57 @@ void TunnelServer::PublicAcceptLoop() {
         if (!conn) {
             continue;
         }
+        // 准入在 accept 线程完成：超限连接直接 503，不 Spawn 线程。
+        std::shared_ptr<ConnectionLease> lease = TryReserveConnection();
+        if (!lease) {
+            Emit("[tunnel] connection rejected: max_connections (" +
+                 std::to_string(m_config.max_connections) +
+                 ") reached (public 503)");
+            SendResponse(conn, 503, "Service Unavailable",
+                         "text/plain; charset=utf-8",
+                         "server connection limit reached\n");
+            continue;
+        }
         m_connections_total.fetch_add(1, std::memory_order_relaxed);
         if (m_metric_connections != nullptr) {
             m_metric_connections->Inc();
         }
-        Spawn([this, conn] { HandlePublic(conn); });
+        Spawn([this, conn, lease] {
+            (void)lease;  // 租约只负责在 worker 结束时归还名额
+            HandlePublic(conn);
+        });
     }
 }
 
 void TunnelServer::HandleControl(TcpConn::Ptr conn) {
+    // 握手中的连接必须登记：Stop() 靠它 shutdown，否则每个 worker 都要等
+    // FrameReader::Next(10000) 的 10 s 读超时（half-control 实测现场）。
+    struct HandshakeGuard {
+        TunnelServer* server;
+        TcpConn* conn;
+        ~HandshakeGuard() { server->UntrackHandshake(conn); }
+    } handshake_guard{this, conn.get()};
+    TrackHandshake(conn);
     FrameReader reader(conn, m_config.with_checksum);
     frame::Frame frame;
     std::string error;
 
-    // 0) 鉴权协商：服务端**总是**先发 16B 挑战。
-    //    - 配置了 token：随机挑战，客户端回 ChaCha20-Poly1305 tag
-    //      （PSK = sha256(token)，复用 bento::net::crypto 的 AEAD）；
-    //    - 没配置 token：全零挑战，客户端回全零 tag，不做校验。
-    //    这样客户端不必"先猜服务端有没有鉴权"，也没有额外往返。
-    std::vector<std::uint8_t> challenge(kChallengeBytes, 0);
-    if (m_auth_required) {
-        challenge = MakeChallenge();
-        if (challenge.size() != kChallengeBytes) {
-            Emit("control handshake failed: CSPRNG unavailable");
-            conn->Shutdown();
-            return;
+    // 0) 鉴权协商：token 必填（Start() 已拒绝空 token；这里防御性兜底）。
+    //    没有 token 就没有挑战密钥——直接拒绝，绝不发「全零挑战」把校验
+    //    降级成「人人可注册」（P0「默认 token 为空」）。
+    if (!m_auth_required) {
+        if (m_metric_auth_failures != nullptr) {
+            m_metric_auth_failures->Inc();
         }
+        Emit("control handshake failed: server token not configured");
+        conn->Shutdown();
+        return;
+    }
+    std::vector<std::uint8_t> challenge = MakeChallenge();
+    if (challenge.size() != kChallengeBytes) {
+        Emit("control handshake failed: CSPRNG unavailable");
+        conn->Shutdown();
+        return;
     }
     if (!WriteFrame(conn, m_config.with_checksum, FrameType::kChallenge,
                     challenge)) {
@@ -910,9 +1128,9 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         const bool well_formed =
             static_cast<FrameType>(frame.type) == FrameType::kAuth &&
             DecodeAuth(frame.payload.data(), frame.payload.size(), tag);
+        // 始终校验：没有「配置了 token 才校验」的旁路。
         const bool authenticated =
-            well_formed &&
-            (!m_auth_required || VerifyAuthTag(m_psk, challenge.data(), tag));
+            well_formed && VerifyAuthTag(m_psk, challenge.data(), tag);
         if (!authenticated) {
             if (m_metric_auth_failures != nullptr) {
                 m_metric_auth_failures->Inc();
@@ -1020,6 +1238,36 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
             session->Stop();
             return;
         }
+        // 会话身份校验：数据连接必须回传注册时派生的 session id
+        // （token + 子域）。只凭子域名时，任何知道子域的人都能挂数据连接
+        // 截获别人的流量（P0「子域顶替」的配套校验）。
+        const bool session_bound =
+            !entry->session_id.empty() &&
+            ConstantTimeEquals(hello.token, entry->session_id);
+        const bool legacy_token =
+            !session_bound && !hello.token.empty() &&
+            ConstantTimeEquals(hello.token, m_config.token);
+        if (!session_bound && !legacy_token) {
+            ack.status = Status::kUnauthorized;
+            ack.subdomain = subdomain;
+            ack.message = "invalid session binding";
+            std::vector<std::uint8_t> reject_payload;
+            if (EncodeHelloAck(ack, &reject_payload, nullptr)) {
+                (void)WriteFrame(conn, m_config.with_checksum,
+                                 FrameType::kHelloAck, reject_payload);
+            }
+            Emit("data connection rejected: session binding mismatch for " +
+                 subdomain);
+            session->Stop();
+            return;
+        }
+        if (legacy_token) {
+            // 兼容期：旧客户端只在 HELLO 回明文 token。仍要求 token 正确，
+            // 但无法证明「就是注册这条子域的那条控制连接」（P0-2 客户端
+            // 改为回传 session id 后即可删除这条旁路）。
+            Emit("[tunnel] " + subdomain +
+                 " 数据连接使用明文 token 兼容路径（建议客户端回传 session id）");
+        }
         ack.status = Status::kOk;
         ack.subdomain = subdomain;
         ack.public_url = BuildPublicUrl(subdomain, entry->scheme);
@@ -1111,7 +1359,23 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         return;
     }
     const std::string peer = conn->PeerText();
-    (void)Register(subdomain, session, peer, local_target, scheme);
+    std::string reject_reason;
+    if (!Register(subdomain, session, peer, local_target, scheme,
+                  &reject_reason)) {
+        // 同名在线 / 注册上限：必须回 kRejected，绝不能把失败当成功 ACK。
+        HelloAck rejected;
+        rejected.status = Status::kRejected;
+        rejected.subdomain = subdomain;
+        rejected.message = reject_reason;
+        std::vector<std::uint8_t> reject_payload;
+        if (EncodeHelloAck(rejected, &reject_payload, nullptr)) {
+            (void)session->SendPayload(FrameType::kHelloAck, reject_payload);
+        }
+        Emit("tunnel rejected (" + std::string(StatusName(Status::kRejected)) +
+             "): " + subdomain + " " + reject_reason);
+        session->Stop();
+        return;
+    }
     std::vector<std::uint8_t> payload;
     if (!EncodeHelloAck(ack, &payload, nullptr) ||
         !session->SendPayload(FrameType::kHelloAck, payload)) {
@@ -1366,9 +1630,11 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     PrefixedStream public_with_prefix(&public_stream, std::move(prefix));
     // 只有「路径前缀 + 强制 close」模式才按 Content-Length 主动收尾：
     // 子域名模式下一个隧道流可能承载多个 keep-alive 响应，不能提前关。
+    // HEAD 请求的响应没有 body（RFC 7231 §4.3.2），必须把方法传进去：否则
+    // CL 描述的是 GET 体积、body 永不到达，流永远不会完成（P0-1/T-01）。
     ResponseCompletionGuard public_guard(
         &public_with_prefix, stream.get(),
-        m_config.strip_prefix && !route.host_mode);
+        m_config.strip_prefix && !route.host_mode, head.method == "HEAD");
     EofClosingStream public_side(&public_guard, stream.get());
     EofClosingStream tunnel_side(stream.get(), &public_with_prefix);
     if (m_metric_streams != nullptr) {
@@ -1650,46 +1916,103 @@ std::shared_ptr<TunnelServer::Entry> TunnelServer::Lookup(
 std::shared_ptr<TunnelServer::Entry> TunnelServer::Register(
     const std::string& subdomain, const MuxSession::Ptr& session,
     const std::string& peer, const std::string& local_target,
-    const std::string& scheme) {
+    const std::string& scheme, std::string* reject_reason) {
+    if (reject_reason != nullptr) {
+        reject_reason->clear();
+    }
     auto entry = std::make_shared<Entry>();
     entry->subdomain = subdomain;
+    entry->session_id = MakeSessionId(subdomain);
     entry->session = session;
     entry->peer = peer;
     entry->local_target = local_target;
     entry->scheme = scheme;
     entry->started_ms = NowMs();
-    std::shared_ptr<Entry> previous;
+    std::string reason;
+    std::shared_ptr<Entry> stale;
     {
         std::lock_guard<std::mutex> lock(m_tunnels_mutex);
         const auto found = m_tunnels.find(subdomain);
         if (found != m_tunnels.end()) {
-            previous = found->second;
-        }
-        m_tunnels[subdomain] = entry;
-    }
-    if (previous && previous->session &&
-        previous->session.get() != session.get()) {
-        // 同名注册以最新连接为准：先给旧会话发 GOAWAY（让在途流收尾），
-        // 再断开；旧的数据连接一并回收。
-        std::vector<MuxSession::Ptr> old_data;
-        {
-            std::lock_guard<std::mutex> lock(previous->mutex);
-            old_data.swap(previous->data_sessions);
-        }
-        (void)previous->session->SendGoAway(2, 0);
-        for (const MuxSession::Ptr& data : old_data) {
-            if (data) {
-                (void)data->SendGoAway(2, 0);
+            const std::shared_ptr<Entry>& existing = found->second;
+            const bool online =
+                existing && existing->session && existing->session->alive();
+            if (online) {
+                // 禁止顶替：同名在线会话绝不被后来者替换。旧实现「以最新
+                // 连接为准」会让持 token 的任意客户端抢走别人的子域。
+                reason = "subdomain '" + subdomain + "' is already in use";
+            } else {
+                // 旧会话已死但 worker 还没 Unregister（200 ms 轮询窗口）：
+                // 允许接管，否则正常重连会被误拒。
+                stale = existing;
             }
         }
-        previous->session->Shutdown("replaced by newer registration");
+        if (reason.empty() && m_config.max_registrations != 0 &&
+            m_tunnels.size() >= m_config.max_registrations) {
+            reason = "server registration limit reached (" +
+                     std::to_string(m_config.max_registrations) + ")";
+        }
+        if (reason.empty()) {
+            m_tunnels[subdomain] = entry;
+        }
+    }
+    if (!reason.empty()) {
+        if (reject_reason != nullptr) {
+            *reject_reason = reason;
+        }
+        Emit("[tunnel] register rejected: " + reason);
+        return nullptr;
+    }
+    if (stale) {
+        // 只清理已死会话残留的数据连接；控制会话本身已 alive()==false。
+        std::vector<MuxSession::Ptr> old_data;
+        {
+            std::lock_guard<std::mutex> lock(stale->mutex);
+            old_data.swap(stale->data_sessions);
+        }
         for (const MuxSession::Ptr& data : old_data) {
             if (data) {
-                data->Shutdown("replaced by newer registration");
+                data->Shutdown("stale registration replaced");
             }
         }
     }
     return entry;
+}
+
+std::string TunnelServer::MakeSessionId(const std::string& subdomain) const {
+    return DeriveSessionId(m_config.token, subdomain);
+}
+
+TunnelServer::ConnectionLease::~ConnectionLease() {
+    if (counter) {
+        counter->fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
+
+std::shared_ptr<TunnelServer::ConnectionLease>
+TunnelServer::TryReserveConnection() {
+    const std::size_t limit = m_config.max_connections;
+    // 先构造空租约：只有 CAS 成功后才把 counter 挂上去。否则超限返回
+    // nullptr 时租约析构会把**没有成功占用**的名额减一，计数下沉后又能
+    // 多接受连接（实测 1100 连接时 1050 被接受、只有 50 个 503）。
+    auto lease = std::make_shared<ConnectionLease>();
+    std::size_t current = m_connection_count->load(std::memory_order_relaxed);
+    for (;;) {
+        if (limit != 0 && current >= limit) {
+            return nullptr;
+        }
+        if (m_connection_count->compare_exchange_weak(
+                current, current + 1, std::memory_order_acq_rel,
+                std::memory_order_relaxed)) {
+            lease->counter = m_connection_count;
+            return lease;
+        }
+    }
+}
+
+std::size_t TunnelServer::registration_count() const {
+    std::lock_guard<std::mutex> lock(m_tunnels_mutex);
+    return m_tunnels.size();
 }
 
 void TunnelServer::Unregister(const std::string& subdomain,
