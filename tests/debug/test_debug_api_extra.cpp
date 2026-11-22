@@ -248,7 +248,9 @@ void TestEventRingBindings() {
 
     CHECK(EventRing::ThreadCount() <= 128);
     CHECK(EventRing::DroppedThreads() == 0);
-    CHECK(EventRing::PublishedEvents() >= 0);
+    // PublishedEvents() 返回无符号量，`>= 0` 恒真（MinGW -Wtype-limits）；改为有界断言：
+    // 本用例发布的事件数不应超过线程数上限 × 每线程上限。
+    CHECK(EventRing::PublishedEvents() <= 128U * 1024U);
 }
 
 void TestResourceHelpers() {
