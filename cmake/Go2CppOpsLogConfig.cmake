@@ -81,4 +81,35 @@ if (TARGET go2cpp_config)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     add_test(NAME go2cpp_config_api_test COMMAND go2cpp_config_api_test)
     set_tests_properties(go2cpp_config_api_test PROPERTIES TIMEOUT 120)
+
+    # ---- 目录化配置：强原子 / 零锁读 / 模式固定 / 崩溃残留清理 ----
+    # 覆盖 tests/config/test_config_directory.cpp 的 6 组场景；强原子用例是
+    # 8 读线程 x 10 万次 Get + 100 次整树更新（断言每个快照内部键值一致）。
+    add_executable(go2cpp_config_directory_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_directory.cpp)
+    target_include_directories(go2cpp_config_directory_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_config_directory_test PRIVATE
+        go2cpp_config Threads::Threads)
+    target_compile_options(go2cpp_config_directory_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME go2cpp_config_directory_test COMMAND go2cpp_config_directory_test)
+    set_tests_properties(go2cpp_config_directory_test PROPERTIES TIMEOUT 900)
+
+    # ---- 读路径基准：before=IniFile::Get（两次 unordered_map）vs
+    #      after=DirectoryConfig::Get（三次 FlatTable）----
+    # 单线程 1000 万次 + 8 线程并发；9 轮交替（奇偶换序）取中位；
+    # --assert 要求
+    # after 不慢于 before 的 110%（设计约束：读性能劣化 <= 10%）。
+    add_executable(go2cpp_config_directory_perf
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_directory_perf.cpp)
+    target_include_directories(go2cpp_config_directory_perf PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_config_directory_perf PRIVATE
+        go2cpp_config Threads::Threads)
+    target_compile_options(go2cpp_config_directory_perf PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME go2cpp_config_directory_perf
+             COMMAND go2cpp_config_directory_perf --assert)
+    set_tests_properties(go2cpp_config_directory_perf PROPERTIES TIMEOUT 1800)
 endif()

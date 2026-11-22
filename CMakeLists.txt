@@ -119,6 +119,29 @@ include(cmake/Go2CppLto.cmake)
 # go2cpp_reflect（字段反射 + JSON + ReflectCodec）。测试目标放在
 # Go2CppReflectTests.cmake，于 Bento 之后 include。
 include(cmake/Go2CppReflect.cmake)
+
+# ---------------------------------------------------------------------------
+# 配置模块的「项目根」：**编译期**常量（子线 A 决策 1）
+#
+# `DirectoryConfig::Open("")` 的默认根是 `<GO2CPP_PROJECT_ROOT>/config`。它必须
+# 是编译期常量而不是运行期「向上找 CMakeLists.txt」：后者在安装/容器/只读
+# 文件系统里会猜错，且每次启动都要 stat 一串祖先目录。默认值取
+# `${CMAKE_SOURCE_DIR}`（源码树根），部署时用
+# `-DGO2CPP_PROJECT_ROOT=/etc/go2cpp` 覆盖。
+#
+# 转义：宏值要成为 C++ **字符串字面量**，所以 target_compile_definitions 里
+# 显式带 `\"`；Windows 路径先经 file(TO_CMAKE_PATH) 统一成正斜杠，残留的
+# 反斜杠再逐级加倍，避免 `\t`/`\n` 被编译器当成转义序列。
+# ---------------------------------------------------------------------------
+set(GO2CPP_PROJECT_ROOT "${CMAKE_SOURCE_DIR}" CACHE PATH
+    "Project root baked into go2cpp_config as GO2CPP_PROJECT_ROOT (default config/ lives here)")
+file(TO_CMAKE_PATH "${GO2CPP_PROJECT_ROOT}" GO2CPP_PROJECT_ROOT_NORMALIZED)
+if (GO2CPP_PROJECT_ROOT_NORMALIZED STREQUAL "")
+    message(FATAL_ERROR "GO2CPP_PROJECT_ROOT 不能为空：它是目录模式 config/ 的默认根")
+endif()
+string(REPLACE "\\" "/" GO2CPP_PROJECT_ROOT_NORMALIZED "${GO2CPP_PROJECT_ROOT_NORMALIZED}")
+message(STATUS "go2cpp config 默认根: ${GO2CPP_PROJECT_ROOT_NORMALIZED}/config")
+
 include(cmake/Go2CppModules.cmake)
 include(cmake/Go2CppRelay.cmake)
 include(cmake/Go2CppRelayPipe.cmake)

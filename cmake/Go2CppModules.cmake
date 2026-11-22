@@ -304,6 +304,8 @@ add_library(go2cpp_network
 add_library(go2cpp_config
     ${CMAKE_CURRENT_SOURCE_DIR}/src/config/config.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/config/config_codec.cpp
+    # 目录化配置（强原子目录替换 + 零锁读）：config/<module>/<section>.ini。
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/config/directory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/config/so_manifest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/config/so_reloader.cpp)
 
@@ -573,6 +575,11 @@ set(GO2CPP_MODULE_TARGETS
     go2cpp_debug
 )
 target_link_libraries(go2cpp_config PRIVATE go2cpp_platform)
+# 目录模式的默认根：编译期注入（见根 CMakeLists 的 GO2CPP_PROJECT_ROOT 段）。
+# PUBLIC 是因为它是「配置目录在哪」的公共契约：下游目标若要把默认根写进
+# 自己的日志/诊断，读同一个宏即可，不必再各自定义一份。
+target_compile_definitions(go2cpp_config
+    PUBLIC "GO2CPP_PROJECT_ROOT=\"${GO2CPP_PROJECT_ROOT_NORMALIZED}\"")
 if (TARGET go2cpp_hook)
     list(APPEND GO2CPP_MODULE_TARGETS go2cpp_hook)
 endif()

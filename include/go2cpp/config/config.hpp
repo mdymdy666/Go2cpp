@@ -99,10 +99,42 @@ public:
     /** @brief 判断指定 section/key 是否存在。 */
     bool Has(const std::string& section, const std::string& key) const;
 
+    /// 一条展开后的 `(section, key, value)` 三元组。
+    struct Entry final {
+        std::string section;
+        std::string key;
+        std::string value;
+    };
+    /**
+     * @brief 枚举全部条目，按 `(section, key)` 字典序排列。
+     * @details 目录模式（`config/directory.hpp`）用它把一份 INI 展开成
+     *          `(section, key, value)` 列表：顺序稳定，导出与比对可复现。
+     *          只读；不触发任何同步（调用方自行保证 `Parse` 已完成）。
+     */
+    std::vector<Entry> Entries() const;
+    /// 全部节名（字典序）；诊断与导出用。
+    std::vector<std::string> SectionNames() const;
+
 private:
     using Section = std::unordered_map<std::string, std::string>;
     std::unordered_map<std::string, Section> m_sections;  ///< 节/键/值表；Load/Parse 整体替换（swap），Get/Has 只读；无锁，调用方需自行同步
 };
+
+/**
+ * @brief 把值编码成可被 `IniFile::Parse` 逐字节读回的 INI 文本。
+ *
+ * @details 编码范围：反斜杠、`#`、`;`、换行/回车/制表/NUL，以及值首尾的空格
+ *          （内部空格不动，保持可读）。这是与 `ExtractIniValue` 成对的双向
+ *          约定 —— 编码与解码任何一侧改动都会破坏往返一致性。
+ *
+ *          目录模式（`config/directory.hpp`）为每个 section 写 `key = value`
+ *          时**必须**用这一份实现，不能另写一份：否则 `Set` 写出的值在
+ *          `IniFile::Parse` 读回时会被当成行内注释截断。
+ *
+ * @param value [in] 原始值（任意字节）。借用。
+ * @return 转义后的文本（不含行尾换行）。
+ */
+std::string EscapeIniValue(const std::string& value);
 
 // 配置值的文本编解码统一在 config_codec.hpp：`ConfigEncode`/`ConfigDecode`
 // 委托 Reflect（字段反射 + JSON 文本；结构体走 ReflectCodec 文本消息），

@@ -468,6 +468,47 @@ bool IniFile::Has(const std::string& section, const std::string& key) const {
 }
 
 /**
+ * @brief 枚举全部 `(section, key, value)`。
+ *
+ * ## 步骤
+ * step1. 预分配 `键总数` 个元素，避免导出路径多次扩容；
+ * step2. 逐个节、逐个键拷贝（值已是解码后的字节，不再做转义）；
+ * step3. 按 `(section, key)` 字典序排序后返回 —— 顺序稳定，调用方可以逐字节
+ *        比较两次快照而不受 `unordered_map` 桶顺序影响。
+ *
+ * ## 边界
+ * 只读；`m_sections` 在 `Parse` 之后不再变化，因此无需加锁（与 `Get`/`Has`
+ * 的既有约定相同：调用方保证 `Parse` 与读不并发）。
+ */
+std::vector<IniFile::Entry> IniFile::Entries() const {
+    // step1: 先数键，一次分配到位
+    std::size_t total = 0;
+    for (const auto& section : m_sections) total += section.second.size();
+    std::vector<Entry> entries;
+    entries.reserve(total);
+    // step2: 展开（拷贝是必要的：返回值拥有自己的字节）
+    for (const auto& section : m_sections) {
+        for (const auto& item : section.second) {
+            entries.push_back(Entry{section.first, item.first, item.second});
+        }
+    }
+    // step3: 稳定顺序
+    std::sort(entries.begin(), entries.end(), [](const Entry& left, const Entry& right) {
+        if (left.section != right.section) return left.section < right.section;
+        return left.key < right.key;
+    });
+    return entries;
+}
+
+std::vector<std::string> IniFile::SectionNames() const {
+    std::vector<std::string> names;
+    names.reserve(m_sections.size());
+    for (const auto& section : m_sections) names.push_back(section.first);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+/**
  * @brief 从 INI 构造一份校验通过的 RuntimeConfig 快照。
  *
  * ## 步骤
@@ -1180,8 +1221,9 @@ std::string JoinConfigName(const std::string& module, const std::string& key) {
     return module + "." + key;
 }
 
-namespace {
-
+// 公开实现（见 config.hpp 声明）：目录模式写 section 文件时需要与 DumpIni
+// **逐字节一致**的转义，因此这份实现不再是匿名 namespace 的私有函数。
+// 语义与边界见头文件注释；`RenderComment` 仍留在下面的匿名空间内。
 /// 把值里会破坏 INI 结构或首尾空白的字节编码成 `\xHH`。
 /// @details 编码范围：反斜杠、`#`、`;`、换行/回车/制表/NUL，以及值首尾的
 ///          空格（内部空格不动，保持可读）。这是与 `ExtractIniValue` 成对的
@@ -1214,6 +1256,8 @@ std::string EscapeIniValue(const std::string& input) {
     }
     return out;
 }
+
+namespace {
 
 /// 描述文本按行前缀 `# `，空描述返回空字符串。
 std::string RenderComment(const std::string& description) {
