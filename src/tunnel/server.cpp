@@ -36,6 +36,7 @@
 #include <chrono>
 #include <deque>
 #include <cstring>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -699,6 +700,9 @@ void TunnelServer::InitMetrics() {
         "go2cpp_tunnel_streams_total", "Tunnel streams opened");
     m_metric_auth_failures = &registry.GetCounter(
         "go2cpp_tunnel_auth_failures_total", "Rejected tunnel handshakes");
+    m_metric_spawn_failures = &registry.GetCounter(
+        "go2cpp_tunnel_spawn_failures_total",
+        "Worker thread creation failures (connection rejected)");
     m_metric_bytes_in = &registry.GetCounter(
         "go2cpp_tunnel_bytes_in_total", "Bytes public -> tunnel");
     m_metric_bytes_out = &registry.GetCounter(
@@ -908,8 +912,39 @@ bool TunnelServer::Start(ErrorPtr* err) {
     m_control_port = m_control_listener->BoundPort();
     m_public_port = m_public_listener->BoundPort();
 
-    m_control_thread = std::thread([this] { ControlAcceptLoop(); });
-    m_public_thread = std::thread([this] { PublicAcceptLoop(); });
+    // T-03 同类：启动期线程创建失败不能把 std::system_error 抛给调用方
+    // （server_main 未捕获 → std::terminate）。统一转成 Start 的 false + err，
+    // 并停掉已启动的部分（Stop() 会 join 已起的 accept 线程、关闭监听）。
+    try {
+        m_control_thread = std::thread([this] { ControlAcceptLoop(); });
+    } catch (const std::system_error& error) {
+        if (err != nullptr) {
+            *err = NewError("tunnel: control accept thread: " +
+                            std::string(error.what()) +
+                            " (errno=" +
+                            std::to_string(error.code().value()) + ")");
+        }
+        Stop();
+        return false;
+    }
+    try {
+        m_public_thread = std::thread([this] { PublicAcceptLoop(); });
+    } catch (const std::system_error& error) {
+        if (err != nullptr) {
+            *err = NewError("tunnel: public accept thread: " +
+                            std::string(error.what()) +
+                            " (errno=" +
+                            std::to_string(error.code().value()) + ")");
+        }
+        Stop();
+        return false;
+    } catch (...) {
+        if (err != nullptr) {
+            *err = NewError("tunnel: public accept thread: unknown error");
+        }
+        Stop();
+        return false;
+    }
     return true;
 }
 
@@ -1046,10 +1081,15 @@ void TunnelServer::ControlAcceptLoop() {
             conn->Shutdown();
             continue;
         }
-        Spawn([this, conn, lease] {
-            (void)lease;  // 租约只负责在 worker 结束时归还名额
-            HandleControl(conn);
-        });
+        if (!Spawn([this, conn, lease] {
+                (void)lease;  // 租约只负责在 worker 结束时归还名额
+                HandleControl(conn);
+            })) {
+            // T-03：线程创建失败不能静默丢连接。控制端口没有 HTTP 语义，
+            // 无法回 503，只能立即关闭；ERROR 日志与指标已在 Spawn 内记录。
+            Emit("[tunnel] control connection rejected: worker spawn failed");
+            conn->Shutdown();
+        }
     }
 }
 
@@ -1071,14 +1111,22 @@ void TunnelServer::PublicAcceptLoop() {
                          "server connection limit reached\n");
             continue;
         }
+        // T-03：先确认工作线程真的起来，再计「已接受连接」。Spawn 失败
+        // 时回 503 并关闭，不把失败连接算成成功（成功路径语义不变）。
+        if (!Spawn([this, conn, lease] {
+                (void)lease;  // 租约只负责在 worker 结束时归还名额
+                HandlePublic(conn);
+            })) {
+            Emit("[tunnel] public connection rejected: worker spawn failed (503)");
+            SendResponse(conn, 503, "Service Unavailable",
+                         "text/plain; charset=utf-8",
+                         "server worker unavailable (thread spawn failed)\n");
+            continue;
+        }
         m_connections_total.fetch_add(1, std::memory_order_relaxed);
         if (m_metric_connections != nullptr) {
             m_metric_connections->Inc();
         }
-        Spawn([this, conn, lease] {
-            (void)lease;  // 租约只负责在 worker 结束时归还名额
-            HandlePublic(conn);
-        });
     }
 }
 
@@ -2100,8 +2148,8 @@ std::string TunnelServer::PublicUrlFor(const std::string& subdomain) const {
  * @param task [in] 工作体；所有权移交给本函数（成功时由工作线程执行）。
  *        任务必须能在 `WaitWorkers` 的窗口内结束，否则 `Stop()` 超时返回。
  *
- * @return 无返回值；`std::thread` 构造失败时计数已回滚，调用方**不需要**
- *         做清理。
+ * @return true 表示工作线程已创建；false 表示线程创建失败，调用方**必须**
+ *         拒绝/关闭连接（计数回滚、ERROR 日志、指标已在本函数完成）。
  *
  * ## 定位
  * 服务端所有后台工作（控制连接、公网连接）的唯一入口。记账漏计或漏减会
@@ -2118,10 +2166,11 @@ std::string TunnelServer::PublicUrlFor(const std::string& subdomain) const {
  * ## 并发/失败语义
  * - 调用约束：任意线程；`task` 内部不得再调用 `Stop()`（会自等待）。
  * - 原子性：计数增减与 `stopping` 判定都在 `registry->mutex` 下。
- * - 失败语义：不抛异常；构造线程失败时计数回滚。
+ * - 失败语义：不抛异常；构造线程失败时计数回滚、递增
+ *   `go2cpp_tunnel_spawn_failures_total`、写 ERROR 日志并返回 false。
  * - 不变量：正常返回时 `active` 已包含本任务（stopping 分支除外）。
  */
-void TunnelServer::Spawn(std::function<void()> task) {
+bool TunnelServer::Spawn(std::function<void()> task) {
     // step1: 强引用记账块，worker 退出时即使本对象已析构也安全。
     const std::shared_ptr<WorkerRegistry> registry = m_workers;
     bool stopping = false;
@@ -2137,22 +2186,53 @@ void TunnelServer::Spawn(std::function<void()> task) {
     if (stopping) {
         // step3: 已进入 Stop()：同步执行，绝不新建线程。
         task();
-        return;
+        return true;
     }
+    // step4: 失败出口（T-03）：回滚计数、递增指标、写 ERROR 日志，
+    // 返回 false 让调用方拒绝连接——绝不静默丢掉 task。
+    const auto spawn_failed = [&](const char* kind, int code,
+                                  const char* detail) -> bool {
+        std::size_t active_now = 0;
+        {
+            std::lock_guard<std::mutex> lock(registry->mutex);
+            active_now = --registry->active;
+        }
+        registry->cv.notify_all();
+        if (m_metric_spawn_failures != nullptr) {
+            m_metric_spawn_failures->Inc();
+        }
+        std::string message = "[tunnel] ERROR spawn failed: cannot create ";
+        message += "worker thread (";
+        message += kind;
+        message += "; errno=";
+        message += std::to_string(code);
+        message += " (";
+        message += std::generic_category().message(code);
+        message += "); detail=";
+        message += detail;
+        message += "; active=";
+        message += std::to_string(active_now);
+        message += ")";
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error")) << message;
+        Emit(message);
+        return false;
+    };
     try {
-        // step4: 递减与 notify 同在锁内——这是等待方可以安全析构的前提。
+        // step5: 递减与 notify 同在锁内——这是等待方可以安全析构的前提。
         std::thread([registry, task = std::move(task)]() mutable {
             task();
             std::lock_guard<std::mutex> lock(registry->mutex);
             --registry->active;
             registry->cv.notify_all();
         }).detach();
+        return true;
+    } catch (const std::system_error& error) {
+        return spawn_failed("std::system_error", error.code().value(),
+                            error.what());
+    } catch (const std::exception& error) {
+        return spawn_failed("std::exception", errno, error.what());
     } catch (...) {
-        {
-            std::lock_guard<std::mutex> lock(registry->mutex);
-            --registry->active;
-        }
-        registry->cv.notify_all();
+        return spawn_failed("unknown exception", errno, "unknown");
     }
 }
 

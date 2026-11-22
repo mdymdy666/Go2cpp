@@ -334,7 +334,23 @@ private:
     void InitMetrics();
 
     /// 工作线程记账：`Stop()` 需要等它们全部退出后才能析构。
-    void Spawn(std::function<void()> task);
+    /**
+     * @brief 起一个 detached 工作线程，并在共享记账块里登记它的存活。
+     *
+     * @param task [in] 工作体；所有权移交给本函数（成功时由工作线程执行）。
+     * @return true：线程已创建（或已停止时被同步执行）；false：线程创建
+     *         失败，**调用方必须拒绝连接**（此时 task 已销毁，连接对象
+     *         仍由调用方持有，可回 503 / 直接关闭）。
+     *
+     * ## 并发/失败语义（T-03）
+     * - 不抛异常：`std::thread` 构造失败（EAGAIN / ENOMEM）时回滚
+     *   `active` 计数、递增 `go2cpp_tunnel_spawn_failures_total`、写
+     *   ERROR 日志（含 errno 与资源文案），并返回 false。
+     * - **绝不静默丢弃 task**：旧实现 catch(...) 吞掉异常，调用方
+     *   以为连接已交给 worker，实际既无日志也无拒绝，客户端只会看到
+     *   连接被挂起/关闭。
+     */
+    bool Spawn(std::function<void()> task);
     bool WaitWorkers(int timeout_ms);
 
     /// 登记一条在途公网连接；`HandlePublic` 的 RAII 守卫在入口调用。
@@ -369,8 +385,9 @@ private:
     /// 并发连接名额租约：析构即归还名额。
     ///
     /// @details 用 `shared_ptr` 随 `Spawn()` 的 lambda 一起移动：即使
-    ///          `std::thread` 构造失败（`Spawn` 的 catch 分支丢弃 task），
-    ///          租约析构仍会归还名额，不会把 `max_connections` 永久吃掉。
+    ///          `Spawn()` 返回 false（线程创建失败，lambda 副本随构造
+    ///          失败一同销毁），租约析构仍会归还名额，不会把
+    ///          `max_connections` 永久吃掉。
     struct ConnectionLease {
         std::shared_ptr<std::atomic<std::size_t>> counter;
         ~ConnectionLease();
@@ -439,6 +456,8 @@ private:
     go2cpp::metrics::Counter* m_metric_connections = nullptr;
     go2cpp::metrics::Counter* m_metric_streams = nullptr;
     go2cpp::metrics::Counter* m_metric_auth_failures = nullptr;
+    /// T-03：工作线程创建失败次数（每个失败连接 +1）。
+    go2cpp::metrics::Counter* m_metric_spawn_failures = nullptr;
     go2cpp::metrics::Counter* m_metric_bytes_in = nullptr;
     go2cpp::metrics::Counter* m_metric_bytes_out = nullptr;
     go2cpp::metrics::Gauge* m_metric_online = nullptr;
