@@ -150,4 +150,43 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 
 ## 8. 一键回归
 
-**待补**：`328f1434` 未交付（`git cat-file -t 328f1434` 失败）。工作树有未跟踪的 `scripts/tunnel_ci.py`（`--help` rc=0，支持 `--quick/--concurrency/--build-dir/--jobs/--keep-logs`），但未提交、未纳入验收，暂不作为交付项。提交后在此补「构建 → ctest → 明文/TLS 冒烟 → 1000 并发 → 安全门禁」的一键用法与通过条件。
+`scripts/tunnel_ci.py`（未提交，工作树新增）把 tunnel 的验证串成一条命令（Linux/WSL）：
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp      # 真树；不是 E:\CodexWorkspace\Go2Cpp 旧副本
+python3 scripts/tunnel_ci.py            # 全量：构建 → ctest → 明文/TLS 冒烟 → 1000 并发 → 安全门禁
+python3 scripts/tunnel_ci.py --quick    # 跳过 1000 并发
+python3 scripts/tunnel_ci.py --ctest-timeout 120   # 测试挂起时 2 分钟快速失败（默认沿用 CMake 的 900s）
+```
+
+| 步骤 | 命令 / 检查 | 通过条件 |
+|---|---|---|
+| 1 构建 | `cmake -S . -B .build-tunnel-ci -DGO2CPP_WITH_TLS=ON -DGO2CPP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release` + `ninja tunnel_server tunnel_client go2cpp_tunnel_test go2cpp_tunnel_api_test` | rc=0 且 0 个 error |
+| 2 ctest | `ctest --test-dir .build-tunnel-ci -R tunnel --output-on-failure` | 2/2（tunnel、tunnel_api） |
+| 3 冒烟 | `tests/tunnel/run_pair.py --build-dir .build-tunnel-ci`（明文）+ `--tls` | 两次 rc=0 |
+| 4 并发 | 1000 条并发短连接（每请求一条流，`Connection: close`） | 成功率 ≥ 99% |
+| 5 安全① | 无 `--token` 启动 server | 非 0 退出 + 输出「必须提供 --token」 |
+| 6 安全② | 同名子域二次注册 | 服务端日志 `already in use`，第二个 client 非 0 退出 |
+| 7 安全③ | `--data-conns 2` | 服务端日志「明文 token 兼容路径」计数 = 0，且数据连接确实建立（`数据连接 +1` ≥ 2） |
+
+- 端口全部由内核临时端口分配（`bind(0)`），不占用 7443/8443；子域、token 每次随机，
+  可与其它任务并行运行。
+- 所有子进程（本地 target / server / client）在 `finally` 中 terminate→kill；失败保留
+  `/tmp/tunnel-ci-*` 日志目录并打印 server/client 日志尾部，成功自动删除。
+- 退出码：0 = 全部 PASS（`--quick` 的 SKIP 不算失败）；1 = 任一项 FAIL；2 = 参数/环境错误。
+- 前置：Linux/WSL + cmake/ctest/python3 + OpenSSL 开发包（`-DGO2CPP_WITH_TLS=ON`）；
+  TLS 冒烟另需 `openssl` 命令。
+- 汇总表头打印当前 `git log -1` 短 hash；失败诊断包含 ctest/子进程退出码与日志尾部。
+- 实测（2026-11-22，HEAD `b63d121` 干净 worktree）：**8/8 PASS，59.6s**，1000 并发
+  **1000/1000（100%）**。若在含未提交改动的真树工作区运行，ctest/并发可能因半成品
+  失败——脚本如实报 FAIL，不掩盖。
+
+**Windows 侧**：`scripts/tunnel_ci.py` 检测到 Windows 会打印说明并退出 2；Windows 只做
+端到端冒烟：
+
+```powershell
+python tests\tunnel\run_pair.py --build-dir <Windows 构建目录>
+# 需先构建 tunnel-server/tunnel-client；--tls 仅 Linux（Windows TLS fail-closed，不静默降级）
+```
+
+完整回归（构建、ctest、1000 并发、安全门禁）请在 WSL/Linux 侧运行。
