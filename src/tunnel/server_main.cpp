@@ -93,6 +93,9 @@ void PrintUsage(const char* program) {
         "                          设置后优先用 <子域名>.<后缀> 路由\n"
         "  --token <令牌>          必填：客户端必须携带同值 token；\n"
         "                          不提供或为空 → 直接退出（不允许无鉴权启动）\n"
+        "  --metrics-token <令牌>  内部端点 /__tunnel__/metrics、\n"
+        "                          /__tunnel__/status 的访问令牌（默认空=不鉴权；\n"
+        "                          开启后需带 X-Tunnel-Metrics-Token，否则 401）\n"
         "  --no-strip              路径前缀模式下不剥掉 /<子域名> 前缀\n"
         "  --tls                   启用 control 连接 TLS（需 --tls-cert/--tls-key；\n"
         "                          仅 POSIX 构建；等价 GO2CPP_TUNNEL_TLS=1）\n"
@@ -256,6 +259,15 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.token = value;
+        } else if (argument == "--metrics-token") {
+            const char* value =
+                NextArg(argc, argv, &index, "--metrics-token");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --metrics-token（不能为空；不给该参数即关闭鉴权）";
+                return 2;
+            }
+            config.metrics_token = value;
         } else if (argument == "--no-strip") {
             config.strip_prefix = false;
         } else if (argument == "--tls") {
@@ -417,6 +429,11 @@ int main(int argc, char** argv) {
         << "  TLS        : "
         << (tls_enabled ? "已启用（TLS 端口见上方 TLS 行；public 默认明文）"
                         : "关闭（明文；--tls 可启用）");
+    GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+        << "  可观测     : /__tunnel__/metrics, /__tunnel__/status "
+        << (config.metrics_token.empty()
+                ? "（无鉴权）"
+                : "（需 X-Tunnel-Metrics-Token 请求头）");
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  提示       : 客户端执行 tunnel-client --server <本机-ip>:"
         << static_cast<unsigned>(server.control_port())

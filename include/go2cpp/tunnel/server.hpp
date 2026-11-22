@@ -126,6 +126,14 @@ struct TunnelServerConfig {
     int drain_timeout_ms = 5000;
     /// per-stream 裸 TCP 模式下等待客户端回拨数据连接的上限（毫秒）。
     int raw_bind_timeout_ms = 10000;
+    /// 内部运维端点（`/__tunnel__/metrics`、`/__tunnel__/status`）的访问令牌。
+    ///
+    /// @details 空（默认）= 不鉴权：任何能访问公网端口的人都能抓指标/看在线
+    ///          隧道清单，适合本机调试；非空则请求必须带
+    ///          `X-Tunnel-Metrics-Token: <值>`，缺失或不匹配返回 401。
+    ///          端点与租户流量共用公网端口，扫描器很容易命中，因此生产环境
+    ///          建议通过 `--metrics-token` 开启。
+    std::string metrics_token;
 };
 
 /// 一条在线隧道的快照（用于目录页 / 状态查询）。
@@ -1187,6 +1195,17 @@ public:
     /// 当前鉴权是否启用（配置了 token）。
     bool auth_required() const noexcept { return m_auth_required; }
 
+    /// 内部运维端点是否要求 `X-Tunnel-Metrics-Token`（配置了 metrics_token）。
+    bool metrics_auth_required() const noexcept {
+        return !m_config.metrics_token.empty();
+    }
+
+    /// 服务启动至今的毫秒数；未启动返回 0（`/__tunnel__/status` 的 uptime）。
+    std::int64_t uptime_ms() const noexcept;
+
+    /// 当前活跃流总数（所有隧道的 mux 流 + raw 流）。
+    std::size_t active_streams() const;
+
     /// 累计公网连接数。
     std::uint64_t connections_total() const noexcept {
         return m_connections_total.load(std::memory_order_relaxed);
@@ -1319,6 +1338,23 @@ private:
     bool WasRecentlyOffline(const std::string& subdomain) const;
     /// 生成 `/__tunnel__/status` 的 JSON。
     std::string BuildStatusJson() const;
+    /// 生成 `/__tunnel__/metrics` 的 Prometheus 文本（只含 tunnel 指标）。
+    std::string BuildMetricsText() const;
+    /**
+     * @brief 处理 `/__tunnel__` 保留前缀：鉴权 → metrics/status → 404。
+     *
+     * @param conn   [in] 公网连接；仅借用，响应写完后由本函数 `Shutdown()`。
+     * @param method [in] HTTP 方法；只接受 GET/HEAD。
+     * @param path   [in] 已去掉查询串的路径。
+     * @param token  [in] 请求头 `X-Tunnel-Metrics-Token` 的值（无则为空）。
+     *
+     * ## 定位
+     * 公网端口上唯一不经过租户路由的入口。必须在按路径前缀/子域名分发
+     * **之前**调用：否则名为 `__tunnel__` 的租户（若将来放宽字符集）会
+     * 劫持运维端点。
+     */
+    void HandleInternal(const TcpConn::Ptr& conn, const std::string& method,
+                        const std::string& path, const std::string& token);
     /// 注册 metrics（进程级 Registry，重复构造同进程不会重复注册）。
     void InitMetrics();
 
@@ -1442,6 +1478,8 @@ private:
     EventHandler m_event_handler;
 
     std::atomic<std::uint64_t> m_connections_total{0};
+    /// 启动时刻（steady 时钟毫秒；0 = 未启动）。`status` 的 uptime 来源。
+    std::atomic<std::int64_t> m_started_ms{0};
     /// 并发连接计数（`shared_ptr`：`Stop()` 超时后 worker 仍要安全递减）。
     std::shared_ptr<std::atomic<std::size_t>> m_connection_count =
         std::make_shared<std::atomic<std::size_t>>(0);
@@ -1455,6 +1493,8 @@ private:
     go2cpp::metrics::Counter* m_metric_connections = nullptr;
     go2cpp::metrics::Counter* m_metric_streams = nullptr;
     go2cpp::metrics::Counter* m_metric_auth_failures = nullptr;
+    /// 因单隧道并发流上限被拒的流（mux 预检 + raw 原子抢槽，合计）。
+    go2cpp::metrics::Counter* m_metric_streams_rejected = nullptr;
     /// T-03：工作线程创建失败次数（每个失败连接 +1）。
     go2cpp::metrics::Counter* m_metric_spawn_failures = nullptr;
     go2cpp::metrics::Counter* m_metric_bytes_in = nullptr;

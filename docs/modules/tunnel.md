@@ -10,7 +10,8 @@
 
 1. **必须开 TLS（仅 Linux/POSIX）**：两端 `--tls`（或 `GO2CPP_TUNNEL_TLS=1`），服务端另给 `--tls-cert/--tls-key`。默认只保护 control 端口，public 端口仍是明文 HTTP（§2.3）。Windows 无加密实现：`--tls*` 直接 rc=2，环境变量路径 fail-closed（§4），不要直连公网。
 2. **必须设 `--token`**：服务端空 token 拒绝启动（`server_main.cpp:323-328`），不再有「无鉴权模式」。
-3. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 已由 `621f116` 改为协程模型（据提交说明 1000 并发 11-12 线程 / 70.3 MB；旧每流线程模型历史峰值 4633 线程 / 518.2 MB，§4、§5）。
+3. **公网务必配 `--metrics-token`**：`/__tunnel__/metrics`、`/__tunnel__/status` 与租户共用公网端口，默认无鉴权会暴露在线隧道清单与计数器（§9）。
+4. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 已由 `621f116` 改为协程模型（据提交说明 1000 并发 11-12 线程 / 70.3 MB；旧每流线程模型历史峰值 4633 线程 / 518.2 MB，§4、§5）。
 
 ## 1. 一条命令上手
 
@@ -37,7 +38,7 @@ python  tests\tunnel\run_pair.py            # Windows/MinGW（自动加 DLL 路�
 
 ## 2. 参数表（逐行核对 `src/tunnel/*_main.cpp` @ `7ca1d09`）
 
-### 2.1 tunnel-server（16 个配置项 + `-h`）
+### 2.1 tunnel-server（17 个配置项 + `-h`）
 
 | 参数 | 默认 | 说明 | 代码 |
 |---|---|---|---|
@@ -48,6 +49,7 @@ python  tests\tunnel\run_pair.py            # Windows/MinGW（自动加 DLL 路�
 | `--display-host` | 自动探测 | 公网 URL 里展示的主机 | `server_main.cpp:241-246` |
 | `--domain` | 空 | 泛域名后缀；空则路径前缀模式 | `server_main.cpp:247-252` |
 | `--token` | **必填** | 空值拒绝启动（rc=2） | `server_main.cpp:253-258`、`:323-328` |
+| `--metrics-token <令牌>` | 空（不鉴权） | 内部端点 `/__tunnel__/*` 访问令牌；非空时需 `X-Tunnel-Metrics-Token`，否则 401（§9） | `server_main.cpp:262-274` |
 | `--no-strip` | 关 | 路径模式不剥 `/<子域>` 前缀 | `server_main.cpp:259-260` |
 | `--tls` | 关 | 启用 control 端口 TLS；需证书/私钥 | `server_main.cpp:261-262`、`:342-379` |
 | `--tls-cert <PEM>` | 空 | 证书链；给出即启用 TLS | `server_main.cpp:263-271` |
@@ -192,3 +194,73 @@ python tests\tunnel\run_pair.py --build-dir <Windows 构建目录>
 ```
 
 完整回归（构建、ctest、1000 并发、安全门禁）请在 WSL/Linux 侧运行。
+
+## 9. 指标与状态端点（`/__tunnel__/*`）
+
+公网端口同时提供两个**只读**运维端点（与租户流量共用端口，默认无鉴权）。它们是**保留前缀**，先于租户路由处理，不受 `--domain` 的 Host 约束（`src/tunnel/server.cpp` 的 `HandlePublic` / `HandleInternal`）。
+
+| 路径 | 内容 | Content-Type |
+|---|---|---|
+| `/__tunnel__/metrics` | Prometheus 文本格式 0.0.4（tunnel 指标） | `text/plain; version=0.0.4; charset=utf-8` |
+| `/__tunnel__/status` | JSON（uptime / version / active / limits / counters + 在线隧道列表） | `application/json; charset=utf-8` |
+
+只接受 `GET` / `HEAD`；其它方法 405。未知的 `/__tunnel__/*` 子路径 404，**绝不**落到租户转发。
+
+### 9.1 指标项
+
+| 指标 | 类型 | 含义 |
+|---|---|---|
+| `go2cpp_tunnel_spawn_failures_total` | counter | 工作线程创建失败、连接被拒（T-03） |
+| `go2cpp_tunnel_auth_failures_total` | counter | 控制握手鉴权失败（token / session-id 不匹配） |
+| `go2cpp_tunnel_streams_rejected_total` | counter | 因单隧道并发流上限被拒的流（mux 预检 + raw 原子抢槽） |
+| `go2cpp_tunnel_active_connections` | gauge | 当前占用的连接名额（控制 + 数据 + 公网，含握手中） |
+| `go2cpp_tunnel_active_streams` | gauge | 当前活跃流（所有隧道的 mux + raw 合计） |
+| `go2cpp_tunnel_connections_total` | counter | 累计接受的公网连接 |
+| `go2cpp_tunnel_streams_total` | counter | 累计建立的隧道流 |
+| `go2cpp_tunnel_bytes_in_total` | counter | 公网 → 隧道字节数 |
+| `go2cpp_tunnel_bytes_out_total` | counter | 隧道 → 公网字节数 |
+| `go2cpp_tunnel_online` | gauge | 当前在线隧道数 |
+
+> 实现：`BuildMetricsText()` 输出上述 10 项；指标名 / HELP 与 `InitMetrics()` 共用 `kMetric*` 常量，两处不会漂移。counter / gauge 直接读进程级 `metrics::Registry` 与连接计数，与 `/__tunnel__/status` 同源。
+
+### 9.2 鉴权（可选，默认关）
+
+`--metrics-token <t>`（配置项 `TunnelServerConfig::metrics_token`）非空时，两个端点都要求请求头 `X-Tunnel-Metrics-Token`：
+
+```bash
+curl -s -H 'X-Tunnel-Metrics-Token: <t>' http://<vps>:8443/__tunnel__/metrics
+curl -s -H 'X-Tunnel-Metrics-Token: <t>' http://<vps>:8443/__tunnel__/status
+```
+
+缺失或不匹配返回 **401**（响应体 `missing or invalid X-Tunnel-Metrics-Token`）；比较复用 `ConstantTimeEquals`。不传 `--metrics-token` 时保持旧行为（直接 200），适合本机调试。
+
+### 9.3 保留前缀与安全边界
+
+- `/__tunnel__/*` 在租户路由**之前**处理：路径前缀模式（`/<子域>/...`）与 Host 子域模式都无法遮蔽它。
+- 子域名 `__tunnel__`（及以它开头的名字）被显式拒绝（`IsReservedSubdomain`）：当前 `IsValidSubdomain` 已不允许下划线，此检查确保将来放宽字符集时租户不能抢占运维端点。
+- `/__tunnel__/status` 含在线子域名、peer 与本地目标，属于敏感信息；公网部署务必配 `--metrics-token`，或在前置反代上加 IP 白名单。`/metrics` 也会暴露在线隧道数（`go2cpp_tunnel_online`）。
+
+### 9.4 Prometheus 抓取
+
+```yaml
+scrape_configs:
+  - job_name: go2cpp-tunnel
+    metrics_path: /__tunnel__/metrics
+    static_configs:
+      - targets: ["<vps>:8443"]
+```
+
+Prometheus 2.x 的 `scrape_config` **不支持**自定义请求头；开启 `--metrics-token` 时，用 nginx / caddy 反代注入 `X-Tunnel-Metrics-Token` 后再抓取，或在抓取端内网映射一个无 token 的实例。
+
+### 9.5 本机验证
+
+```bash
+./build/tunnel-server --public-port 18443 --control-port 17443 \
+    --token t --metrics-token m &
+curl -s http://127.0.0.1:18443/__tunnel__/metrics | grep -E 'spawn_failures|auth_failures|streams_rejected|active_'
+curl -s http://127.0.0.1:18443/__tunnel__/status | head -c 400
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18443/__tunnel__/metrics                    # 401
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Tunnel-Metrics-Token: m' \
+     http://127.0.0.1:18443/__tunnel__/metrics                                                         # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18443/__tunnel__/nope                       # 404
+```

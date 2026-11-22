@@ -56,6 +56,64 @@ constexpr int kHeadTimeoutMs = 10000;
 /// 单次 `recv` 缓冲。
 constexpr std::size_t kReadBuffer = 16U * 1024U;
 
+/// 内部运维端点的保留前缀；租户子域名不得占用（见 IsReservedSubdomain）。
+constexpr const char kInternalPathPrefix[] = "/__tunnel__/";
+/// 内部保留路径段（不带斜杠）。
+constexpr const char kReservedSegment[] = "__tunnel__";
+/// 指标端点路径（Prometheus 文本格式 0.0.4）。
+constexpr const char kMetricsPath[] = "/__tunnel__/metrics";
+/// 状态端点路径（JSON）。
+constexpr const char kStatusPath[] = "/__tunnel__/status";
+
+/// tunnel 指标名与 HELP：InitMetrics 与 BuildMetricsText 共用，避免两处漂移。
+constexpr const char kMetricConnectionsName[] =
+    "go2cpp_tunnel_connections_total";
+constexpr const char kMetricConnectionsHelp[] =
+    "Public HTTP connections accepted";
+constexpr const char kMetricStreamsName[] = "go2cpp_tunnel_streams_total";
+constexpr const char kMetricStreamsHelp[] = "Tunnel streams opened";
+constexpr const char kMetricAuthFailuresName[] =
+    "go2cpp_tunnel_auth_failures_total";
+constexpr const char kMetricAuthFailuresHelp[] = "Rejected tunnel handshakes";
+constexpr const char kMetricSpawnFailuresName[] =
+    "go2cpp_tunnel_spawn_failures_total";
+constexpr const char kMetricSpawnFailuresHelp[] =
+    "Worker thread creation failures (connection rejected)";
+constexpr const char kMetricStreamsRejectedName[] =
+    "go2cpp_tunnel_streams_rejected_total";
+constexpr const char kMetricStreamsRejectedHelp[] =
+    "Streams rejected at the per-tunnel concurrency limit";
+constexpr const char kMetricActiveConnectionsName[] =
+    "go2cpp_tunnel_active_connections";
+constexpr const char kMetricActiveConnectionsHelp[] =
+    "Currently held connection slots (control + data + public)";
+constexpr const char kMetricActiveStreamsName[] =
+    "go2cpp_tunnel_active_streams";
+constexpr const char kMetricActiveStreamsHelp[] =
+    "Currently active tunnel streams (mux + raw)";
+constexpr const char kMetricBytesInName[] = "go2cpp_tunnel_bytes_in_total";
+constexpr const char kMetricBytesInHelp[] = "Bytes public -> tunnel";
+constexpr const char kMetricBytesOutName[] = "go2cpp_tunnel_bytes_out_total";
+constexpr const char kMetricBytesOutHelp[] = "Bytes tunnel -> public";
+constexpr const char kMetricOnlineName[] = "go2cpp_tunnel_online";
+constexpr const char kMetricOnlineHelp[] = "Currently online tunnels";
+
+/// 内部保留子域名：租户不得占用 `/__tunnel__` 这个路径段。
+///
+/// @details 当前 `IsValidSubdomain` 只允许 [a-z0-9-]，带下划线的名字本来
+///          就注册不进来；这里仍显式拒绝，作为保留前缀的**唯一权威**——
+///          将来若放宽字符集，不会出现「租户 `__tunnel__` 先被路由匹配、
+///          运维端点被遮蔽」的歧义。
+bool IsReservedSubdomain(const std::string& subdomain) {
+    return subdomain.compare(0, sizeof(kReservedSegment) - 1,
+                             kReservedSegment) == 0;
+}
+
+/// 读取 counter 快照；指针为空（InitMetrics 异常）时按 0 处理。
+std::uint64_t CounterValue(const go2cpp::metrics::Counter* counter) {
+    return counter != nullptr ? counter->Value() : std::uint64_t{0};
+}
+
 /// 发送拒绝 ACK 后的优雅关闭：先半关写方向（FIN 排在 ACK 之后），再把对端
 /// 已发出但服务端还没读的字节（通常是紧跟 AUTH 的 HELLO）读空，最后全关。
 ///
@@ -867,20 +925,21 @@ TunnelServer::~TunnelServer() { Stop(); }
 void TunnelServer::InitMetrics() {
     go2cpp::metrics::Registry& registry = go2cpp::metrics::Registry::Default();
     m_metric_connections = &registry.GetCounter(
-        "go2cpp_tunnel_connections_total", "Public HTTP connections accepted");
-    m_metric_streams = &registry.GetCounter(
-        "go2cpp_tunnel_streams_total", "Tunnel streams opened");
+        kMetricConnectionsName, kMetricConnectionsHelp);
+    m_metric_streams = &registry.GetCounter(kMetricStreamsName,
+                                            kMetricStreamsHelp);
     m_metric_auth_failures = &registry.GetCounter(
-        "go2cpp_tunnel_auth_failures_total", "Rejected tunnel handshakes");
+        kMetricAuthFailuresName, kMetricAuthFailuresHelp);
     m_metric_spawn_failures = &registry.GetCounter(
-        "go2cpp_tunnel_spawn_failures_total",
-        "Worker thread creation failures (connection rejected)");
-    m_metric_bytes_in = &registry.GetCounter(
-        "go2cpp_tunnel_bytes_in_total", "Bytes public -> tunnel");
-    m_metric_bytes_out = &registry.GetCounter(
-        "go2cpp_tunnel_bytes_out_total", "Bytes tunnel -> public");
-    m_metric_online = &registry.GetGauge("go2cpp_tunnel_online",
-                                         "Currently online tunnels");
+        kMetricSpawnFailuresName, kMetricSpawnFailuresHelp);
+    m_metric_streams_rejected = &registry.GetCounter(
+        kMetricStreamsRejectedName, kMetricStreamsRejectedHelp);
+    m_metric_bytes_in = &registry.GetCounter(kMetricBytesInName,
+                                             kMetricBytesInHelp);
+    m_metric_bytes_out = &registry.GetCounter(kMetricBytesOutName,
+                                              kMetricBytesOutHelp);
+    m_metric_online = &registry.GetGauge(kMetricOnlineName,
+                                         kMetricOnlineHelp);
 }
 
 void TunnelServer::BeginDrain() {
@@ -953,22 +1012,177 @@ MuxSession::Ptr TunnelServer::PickSession(
     return entry->data_sessions[index];
 }
 
+std::int64_t TunnelServer::uptime_ms() const noexcept {
+    const std::int64_t started = m_started_ms.load(std::memory_order_acquire);
+    if (started <= 0) {
+        return 0;
+    }
+    const std::int64_t now = NowMs();
+    return now > started ? now - started : 0;
+}
+
+std::size_t TunnelServer::active_streams() const {
+    // 与前缀路由同源：只统计已注册隧道。m_tunnels_mutex -> entry->mutex 的
+    // 加锁顺序与 BeginDrain / Stop 一致，不会与注册路径形成环。
+    std::size_t total = 0;
+    std::lock_guard<std::mutex> lock(m_tunnels_mutex);
+    for (const auto& item : m_tunnels) {
+        const std::shared_ptr<Entry>& entry = item.second;
+        if (!entry) {
+            continue;
+        }
+        if (entry->session) {
+            total += entry->session->streams_active();
+        }
+        {
+            std::lock_guard<std::mutex> entry_lock(entry->mutex);
+            for (const MuxSession::Ptr& data : entry->data_sessions) {
+                if (data) {
+                    total += data->streams_active();
+                }
+            }
+        }
+        total += entry->raw_active.load(std::memory_order_relaxed);
+    }
+    return total;
+}
+
+void TunnelServer::HandleInternal(const TcpConn::Ptr& conn,
+                                  const std::string& method,
+                                  const std::string& path,
+                                  const std::string& token) {
+    // 先鉴权再区分路径：未授权请求不应得知哪个内部端点存在。
+    if (metrics_auth_required() &&
+        !ConstantTimeEquals(token, m_config.metrics_token)) {
+        SendResponse(conn, 401, "Unauthorized", "text/plain; charset=utf-8",
+                     "missing or invalid X-Tunnel-Metrics-Token\n");
+        return;
+    }
+    // 只读端点：写方法一律拒绝，避免被误当成隧道转发入口。
+    if (method != "GET" && method != "HEAD") {
+        SendResponse(conn, 405, "Method Not Allowed",
+                     "text/plain; charset=utf-8",
+                     "internal endpoints only accept GET/HEAD\n");
+        return;
+    }
+    if (path == kMetricsPath) {
+        SendResponse(conn, 200, "OK",
+                     "text/plain; version=0.0.4; charset=utf-8",
+                     BuildMetricsText());
+        return;
+    }
+    if (path == kStatusPath) {
+        SendResponse(conn, 200, "OK", "application/json; charset=utf-8",
+                     BuildStatusJson());
+        return;
+    }
+    SendResponse(conn, 404, "Not Found", "text/plain; charset=utf-8",
+                 "unknown internal endpoint " + path + "\n");
+}
+
+std::string TunnelServer::BuildMetricsText() const {
+    std::string text;
+    text.reserve(2048);
+    const auto append = [&text](const char* name, const char* help,
+                                const char* type, const std::string& value) {
+        text += "# HELP ";
+        text += name;
+        text += ' ';
+        text += help;
+        text += "\n# TYPE ";
+        text += name;
+        text += ' ';
+        text += type;
+        text += '\n';
+        text += name;
+        text += ' ';
+        text += value;
+        text += '\n';
+    };
+    const auto number = [](std::uint64_t value) { return std::to_string(value); };
+
+    // 任务要求的 5 项放最前；其余既有 tunnel 指标一并暴露，便于同一抓取点
+    // 排障（都来自同一个 Registry / 同一把连接计数，不会出现两份口径）。
+    append(kMetricSpawnFailuresName, kMetricSpawnFailuresHelp, "counter",
+           number(CounterValue(m_metric_spawn_failures)));
+    append(kMetricAuthFailuresName, kMetricAuthFailuresHelp, "counter",
+           number(CounterValue(m_metric_auth_failures)));
+    append(kMetricStreamsRejectedName, kMetricStreamsRejectedHelp, "counter",
+           number(CounterValue(m_metric_streams_rejected)));
+    append(kMetricActiveConnectionsName, kMetricActiveConnectionsHelp, "gauge",
+           number(static_cast<std::uint64_t>(active_connections())));
+    append(kMetricActiveStreamsName, kMetricActiveStreamsHelp, "gauge",
+           number(static_cast<std::uint64_t>(active_streams())));
+    append(kMetricConnectionsName, kMetricConnectionsHelp, "counter",
+           number(m_connections_total.load(std::memory_order_relaxed)));
+    append(kMetricStreamsName, kMetricStreamsHelp, "counter",
+           number(CounterValue(m_metric_streams)));
+    append(kMetricBytesInName, kMetricBytesInHelp, "counter",
+           number(CounterValue(m_metric_bytes_in)));
+    append(kMetricBytesOutName, kMetricBytesOutHelp, "counter",
+           number(CounterValue(m_metric_bytes_out)));
+    const double online =
+        m_metric_online != nullptr ? m_metric_online->Value() : 0.0;
+    append(kMetricOnlineName, kMetricOnlineHelp, "gauge",
+           number(static_cast<std::uint64_t>(online)));
+    return text;
+}
+
 std::string TunnelServer::BuildStatusJson() const {
-    std::string json = "{\"server\":\"go2cpp-tunnel\",\"version\":1,\"public_port\":";
+    const std::int64_t uptime = uptime_ms();
+    const std::size_t online = registration_count();
+    const std::size_t connections_active = active_connections();
+    const std::size_t streams_active = active_streams();
+    const std::uint64_t connections_total =
+        m_connections_total.load(std::memory_order_relaxed);
+
+    std::string json = "{\"server\":\"go2cpp-tunnel\",\"version\":1,";
+    // server_version 与 CMakeLists 的 project(... VERSION 0.1.0) 保持同步。
+    json += "\"server_version\":\"0.1.0\",\"public_port\":";
     json += std::to_string(m_public_port);
     json += ",\"draining\":";
     json += draining() ? "true" : "false";
+    json += ",\"uptime_ms\":";
+    json += std::to_string(uptime);
+    json += ",\"uptime_seconds\":";
+    json += std::to_string(uptime / 1000);
     json += ",\"connections_total\":";
-    json += std::to_string(m_connections_total.load(std::memory_order_relaxed));
+    json += std::to_string(connections_total);
     json += ",\"connections_active\":";
-    json += std::to_string(active_connections());
+    json += std::to_string(connections_active);
     json += ",\"max_connections\":";
     json += std::to_string(m_config.max_connections);
     json += ",\"registrations\":";
-    json += std::to_string(registration_count());
+    json += std::to_string(online);
     json += ",\"max_registrations\":";
     json += std::to_string(m_config.max_registrations);
-    json += ",\"tunnels\":[";
+    json += ",\"active\":{\"connections\":";
+    json += std::to_string(connections_active);
+    json += ",\"streams\":";
+    json += std::to_string(streams_active);
+    json += ",\"tunnels\":";
+    json += std::to_string(online);
+    json += "},\"limits\":{\"max_connections\":";
+    json += std::to_string(m_config.max_connections);
+    json += ",\"max_registrations\":";
+    json += std::to_string(m_config.max_registrations);
+    json += ",\"max_streams_per_tunnel\":";
+    json += std::to_string(m_config.max_streams_per_tunnel);
+    json += "},\"counters\":{\"connections_total\":";
+    json += std::to_string(connections_total);
+    json += ",\"streams_total\":";
+    json += std::to_string(CounterValue(m_metric_streams));
+    json += ",\"streams_rejected\":";
+    json += std::to_string(CounterValue(m_metric_streams_rejected));
+    json += ",\"auth_failures\":";
+    json += std::to_string(CounterValue(m_metric_auth_failures));
+    json += ",\"spawn_failures\":";
+    json += std::to_string(CounterValue(m_metric_spawn_failures));
+    json += ",\"bytes_in\":";
+    json += std::to_string(CounterValue(m_metric_bytes_in));
+    json += ",\"bytes_out\":";
+    json += std::to_string(CounterValue(m_metric_bytes_out));
+    json += "},\"tunnels\":[";
     const std::vector<TunnelSnapshot> list = tunnels();
     for (std::size_t index = 0; index < list.size(); ++index) {
         if (index != 0) {
@@ -1132,6 +1346,8 @@ bool TunnelServer::Start(ErrorPtr* err) {
         Stop();
         return false;
     }
+    // 监听与 accept 线程都已就绪：uptime 从此处起算（重启会刷新）。
+    m_started_ms.store(NowMs(), std::memory_order_release);
     return true;
 }
 
@@ -1441,6 +1657,9 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         ack.status = Status::kBadVersion;
         ack.message = "protocol version " + std::to_string(hello.version) +
                       " != " + std::to_string(kProtocolVersion);
+    } else if (!subdomain.empty() && IsReservedSubdomain(subdomain)) {
+        ack.status = Status::kRejected;
+        ack.message = "reserved subdomain";
     } else if (!subdomain.empty() && !IsValidSubdomain(subdomain)) {
         ack.status = Status::kRejected;
         ack.message = "invalid subdomain";
@@ -1708,11 +1927,17 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         return;
     }
 
-    // 可观测端点：/__tunnel__/status 返回 JSON（与 Prometheus 指标同源）。
+    // 内部运维端点：/__tunnel__/{metrics,status}。保留前缀先于租户路由处理，
+    // 不受 Host 限制；未知的 /__tunnel__ 子路径一律 404，绝不落到租户转发。
     const std::string path = ExtractPath(head.target);
-    if (path == "/__tunnel__/status") {
-        SendResponse(conn, 200, "OK", "application/json; charset=utf-8",
-                     BuildStatusJson());
+    const std::size_t path_query = path.find('?');
+    const std::string path_only =
+        path_query == std::string::npos ? path : path.substr(0, path_query);
+    if (path_only == "/__tunnel__" ||
+        path_only.compare(0, sizeof(kInternalPathPrefix) - 1,
+                          kInternalPathPrefix) == 0) {
+        HandleInternal(conn, head.method, path_only,
+                       GetHeader(head, "x-tunnel-metrics-token"));
         return;
     }
 
@@ -1846,6 +2071,9 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         entry->session->streams_active() +
                 entry->raw_active.load(std::memory_order_relaxed) >=
             m_config.max_streams_per_tunnel) {
+        if (m_metric_streams_rejected != nullptr) {
+            m_metric_streams_rejected->Inc();
+        }
         SendResponse(conn, 503, "Service Unavailable",
                      "text/plain; charset=utf-8",
                      "tunnel '" + route.subdomain + "' is at stream limit\n");
@@ -1866,6 +2094,9 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         // 上面的检查只是快速失败；并发抢占必须靠原子预留，否则多个请求可以
         // 同时通过检查、一起超过上限。
         if (!TryAcquireRawSlot(entry)) {
+            if (m_metric_streams_rejected != nullptr) {
+                m_metric_streams_rejected->Inc();
+            }
             SendResponse(conn, 503, "Service Unavailable",
                          "text/plain; charset=utf-8",
                          "tunnel '" + route.subdomain +
