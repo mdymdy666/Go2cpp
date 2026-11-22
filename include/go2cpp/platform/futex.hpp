@@ -103,6 +103,11 @@
 
 #if defined(_WIN32)
 
+// MinGW 要求 winsock2.h 先于 windows.h（winsock2.h:15 #warning）：本头可能先于
+// net_types.hpp 被包含，故显式先解析平台网络头（Linux 分支不经过此处；
+// net_types.hpp 内部已固定 winsock2 → ws2tcpip → windows 的顺序）。
+#include "go2cpp/platform/net_types.hpp"
+
 #include <windows.h>
 
 #include <atomic>
