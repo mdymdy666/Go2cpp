@@ -150,7 +150,7 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 
 ## 8. 一键回归
 
-`scripts/tunnel_ci.py`（未提交，工作树新增）把 tunnel 的验证串成一条命令（Linux/WSL）：
+`scripts/tunnel_ci.py`（已提交 ca0407b）把 tunnel 的验证串成一条命令（Linux/WSL）：
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp      # 真树；不是 E:\CodexWorkspace\Go2Cpp 旧副本
