@@ -1,0 +1,165 @@
+{
+  "generated_at": "20261122T015138Z",
+  "environment": {
+    "host": "DESKTOP-S3JHU55",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpus": 32,
+    "physical_cores": 16,
+    "single_mask": [
+      30
+    ],
+    "pair_mask": [
+      30,
+      31
+    ],
+    "cpu_limit_pct": 25.0,
+    "rounds": 5,
+    "note": "affinity set via psutil after spawn, before timing loops; math_test rc=1 is a known correctness-gate failure, benchmark values still parsed"
+  },
+  "metrics": [
+    {
+      "platform": "mingw",
+      "metric": "bench_exp_mops",
+      "n": 5,
+      "median": 211.2,
+      "mean": 210.632,
+      "cv_pct": 0.8,
+      "p50": 211.2,
+      "p99": 212.02,
+      "min": 207.35,
+      "max": 212.02
+    },
+    {
+      "platform": "mingw",
+      "metric": "bench_log_mops",
+      "n": 5,
+      "median": 216.67,
+      "mean": 216.372,
+      "cv_pct": 0.31,
+      "p50": 216.67,
+      "p99": 217.02,
+      "min": 215.12,
+      "max": 217.02
+    },
+    {
+      "platform": "mingw",
+      "metric": "bench_sqrt_mops",
+      "n": 5,
+      "median": 400.18,
+      "mean": 399.05,
+      "cv_pct": 0.65,
+      "p50": 400.18,
+      "p99": 400.9,
+      "min": 393.87,
+      "max": 400.9
+    },
+    {
+      "platform": "mingw",
+      "metric": "exp_mops",
+      "n": 25,
+      "median": 213.547,
+      "mean": 210.8936,
+      "cv_pct": 3.69,
+      "p50": 213.547,
+      "p99": 215.404,
+      "min": 175.7,
+      "max": 215.404
+    },
+    {
+      "platform": "mingw",
+      "metric": "log_mops",
+      "n": 25,
+      "median": 220.46,
+      "mean": 219.1952,
+      "cv_pct": 0.96,
+      "p50": 220.46,
+      "p99": 221.854,
+      "min": 214.171,
+      "max": 221.854
+    },
+    {
+      "platform": "mingw",
+      "metric": "sqrt_mops",
+      "n": 25,
+      "median": 539.081,
+      "mean": 537.131,
+      "cv_pct": 0.82,
+      "p50": 539.081,
+      "p99": 541.169,
+      "min": 523.078,
+      "max": 541.169
+    },
+    {
+      "platform": "msvc",
+      "metric": "bench_exp_mops",
+      "n": 5,
+      "median": 303.26,
+      "mean": 300.816,
+      "cv_pct": 1.63,
+      "p50": 303.26,
+      "p99": 305.2,
+      "min": 291.45,
+      "max": 305.2
+    },
+    {
+      "platform": "msvc",
+      "metric": "bench_log_mops",
+      "n": 5,
+      "median": 274.92,
+      "mean": 276.32,
+      "cv_pct": 1.54,
+      "p50": 274.92,
+      "p99": 284.03,
+      "min": 271.18,
+      "max": 284.03
+    },
+    {
+      "platform": "msvc",
+      "metric": "bench_sqrt_mops",
+      "n": 5,
+      "median": 395.91,
+      "mean": 394.21,
+      "cv_pct": 1.7,
+      "p50": 395.91,
+      "p99": 401.05,
+      "min": 381.61,
+      "max": 401.05
+    },
+    {
+      "platform": "msvc",
+      "metric": "exp_mops",
+      "n": 25,
+      "median": 313.54,
+      "mean": 315.491,
+      "cv_pct": 4.65,
+      "p50": 313.54,
+      "p99": 357.696,
+      "min": 292.542,
+      "max": 357.696
+    },
+    {
+      "platform": "msvc",
+      "metric": "log_mops",
+      "n": 25,
+      "median": 276.693,
+      "mean": 280.1468,
+      "cv_pct": 4.66,
+      "p50": 276.693,
+      "p99": 302.064,
+      "min": 264.09,
+      "max": 302.064
+    },
+    {
+      "platform": "msvc",
+      "metric": "sqrt_mops",
+      "n": 25,
+      "median": 539.098,
+      "mean": 539.1715,
+      "cv_pct": 0.61,
+      "p50": 539.098,
+      "p99": 546.798,
+      "min": 533.726,
+      "max": 546.798
+    }
+  ]
+}

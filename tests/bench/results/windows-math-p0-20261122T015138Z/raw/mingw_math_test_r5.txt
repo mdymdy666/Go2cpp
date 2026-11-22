@@ -1,0 +1,186 @@
+=== go2cpp::math 模块测试 ===
+[math][env] CPU: unknown
+[math][env] hardware_concurrency=1, compiler=13.2.0
+[math][env] optimization: on (-O2/-O3)
+[math][constants] 逐位校验
+    Pi                                             bits=0x400921fb54442d18
+    E                                              bits=0x4005bf0a8b145769
+    Sqrt2                                          bits=0x3ff6a09e667f3bcd
+    SqrtE                                          bits=0x3ffa61298e1e069c
+    SqrtPi                                         bits=0x3ffc5bf891b4ef6b
+    Ln2                                            bits=0x3fe62e42fefa39ef
+    Log2E                                          bits=0x3ff71547652b82fe
+    Ln10                                           bits=0x40026bb1bbb55516
+    Log10E                                         bits=0x3fdbcb7b1526e50e
+    MaxFloat64                                     bits=0x7fefffffffffffff
+    SmallestNonzeroFloat64                         bits=0x0000000000000001
+[math][semantics] Go 特殊值语义
+    Min(+0,-0) bits                                bits=0x8000000000000000
+    Min(-0,+0) bits                                bits=0x8000000000000000
+    Min(+0,+0) bits                                bits=0x0000000000000000
+    Max(+0,-0) bits                                bits=0x0000000000000000
+    Max(-0,+0) bits                                bits=0x0000000000000000
+    Max(-0,-0) bits                                bits=0x8000000000000000
+    Min(+0,-0) volatile bits                       bits=0x8000000000000000
+    Max(-0,+0) volatile bits                       bits=0x0000000000000000
+    Max(-Inf,-Inf) bits                            bits=0xfff0000000000000
+    Max(+Inf,+Inf) bits                            bits=0x7ff0000000000000
+    Min(-Inf,+Inf) bits                            bits=0xfff0000000000000
+    Min(+Inf,+Inf) bits                            bits=0x7ff0000000000000
+    Max(-Inf,-2) bits                              bits=0xc000000000000000
+    Max(-Inf,+0) bits                              bits=0x0000000000000000
+    Max(-0,-Inf) bits                              bits=0x8000000000000000
+    Min(+Inf,-0) bits                              bits=0x8000000000000000
+    Min(-Inf,-0) bits                              bits=0xfff0000000000000
+    Min(-0,+Inf) bits                              bits=0x8000000000000000
+    Min(-0,-0) bits                                bits=0x8000000000000000
+    Max(+0,+0) bits                                bits=0x0000000000000000
+    Cbrt(-27)                                      got=-3 expected=-3
+    Modf(-0) integral bits                         bits=0x8000000000000000
+    Modf(-0) fractional bits                       bits=0x8000000000000000
+    Modf(volatile -0) integral bits                bits=0x8000000000000000
+    Modf(volatile -0) fractional bits              bits=0x8000000000000000
+    Ldexp(1, -1074)                                bits=0x0000000000000001
+[math][random] 与系统 libm 对拍（容差 1 ULP；零符号不同计为失败）
+[math][random] Abs     n=100032 max_ulp=0 mismatches=0
+[math][random] Floor   n=100032 max_ulp=0 mismatches=0
+[math][random] Ceil    n=100032 max_ulp=0 mismatches=0
+[math][random] Round   n=100032 max_ulp=0 mismatches=0
+[math][random] Trunc   n=100032 max_ulp=0 mismatches=0
+[math][random] Sqrt    n=100032 max_ulp=0 mismatches=0
+[math][random] Cbrt    n=100032 max_ulp=0 mismatches=0
+[math][random] Exp     n=100032 max_ulp=0 mismatches=0
+[math][random] Exp2    n=100032 max_ulp=0 mismatches=0
+[math][random] Log     n=100032 max_ulp=0 mismatches=0
+[math][random] Log2    n=100032 max_ulp=0 mismatches=0
+[math][random] Log10   n=100032 max_ulp=0 mismatches=0
+[math][random] Sin     n=100032 max_ulp=0 mismatches=0
+[math][random] Cos     n=100032 max_ulp=0 mismatches=0
+[math][random] Tan     n=100032 max_ulp=0 mismatches=0
+[math][random] Asin    n=100032 max_ulp=0 mismatches=0
+[math][random] Acos    n=100032 max_ulp=0 mismatches=0
+[math][random] Atan    n=100032 max_ulp=0 mismatches=0
+[math][random] Sinh    n=100032 max_ulp=0 mismatches=0
+[math][random] Cosh    n=100032 max_ulp=0 mismatches=0
+[math][random] Tanh    n=100032 max_ulp=0 mismatches=0
+[math][random] Max     n=101024 max_ulp=0 mismatches=0
+[math][random] Min     n=101024 max_ulp=0 mismatches=0
+[math][random] Mod     n=101024 max_ulp=0 mismatches=0
+[math][random] Pow     n=101024 max_ulp=0 mismatches=0
+[math][random] Hypot   n=101024 max_ulp=0 mismatches=0
+[math][random] Atan2   n=101024 max_ulp=0 mismatches=0
+[math][random] Copysign n=101024 max_ulp=0 mismatches=0
+[math][random] Modf    n=100032 max_ulp=0 mismatches=0 sum_failures=0
+[math][random] Frexp   n=100032 mismatches=0 roundtrip_failures=0 range_failures=0
+[math][random] Ldexp   n=100384 max_ulp=0 mismatches=0
+[math][scenarios] 真实场景
+[math][场景1] 几何计算：直角三角形 / 余弦定理 / 三维距离
+    Hypot(3, 4)                                    got=5 expected=5
+    Sqrt(3^2 + 4^2)                                got=5 expected=5
+    Acos(4/5)                                      got=0.643501108793284 expected=0.643501108793284
+    Asin(3/5)                                      got=0.643501108793284 expected=0.643501108793284
+    Sin(angle) * 5                                 got=3 expected=3
+    Cos(angle) * 5                                 got=4 expected=4
+    Tan(angle)                                     got=0.75 expected=0.75
+    Atan(3/4)                                      got=0.643501108793284 expected=0.643501108793284
+    law of cosines reconstructs c                  got=9 expected=9
+    Heron area (7,8,9)                             got=26.8328157299975 expected=26.8328157299975
+    3D distance Hypot(Hypot(3,4),12)               got=13 expected=13
+[math][场景2] 统计：几何平均 / 指数衰减 / 对数尺度 / 熵
+    geometric mean Exp(mean(Log))                  got=4 expected=4
+    100 * Exp(-0.5 * 2)                            got=36.7879441171442 expected=36.7879441171442
+    Log2(1024)                                     got=10 expected=10
+    Log10(1e6)                                     got=6 expected=6
+    Log(Exp(3))                                    got=3 expected=3
+    uniform 8-way entropy                          got=3 expected=3
+    Sqrt2 * Sqrt2                                  got=2 expected=2
+    SqrtE * SqrtE                                  got=2.71828182845905 expected=2.71828182845905
+    SqrtPi * SqrtPi                                got=3.14159265358979 expected=3.14159265358979
+    Exp(1) == E                                    got=2.71828182845905 expected=2.71828182845905
+    Log(2) == Ln2                                  got=0.693147180559945 expected=0.693147180559945
+    1/Ln2 == Log2E                                 got=1.44269504088896 expected=1.44269504088896
+    Log(10) == Ln10                                got=2.30258509299405 expected=2.30258509299405
+    1/Ln10 == Log10E                               got=0.434294481903252 expected=0.434294481903252
+[math][场景3] 物理/图形：抛体 / 旋转 / 球半径 / 正态密度
+    projectile x(1.5s)                             got=25.9807621135332 expected=25.9807621135332
+    projectile y(1.5s)                             got=3.96375 expected=3.96375
+    Cos(60deg)                                     got=0.5 expected=0.5
+    Sin(60deg)                                     got=0.866025403784439 expected=0.866025403784439
+    sphere volume from radius                      got=1000 expected=1000
+    normal pdf(0)                                  got=0.398942280401433 expected=0.398942280401433
+    angle 370 -> 10                                got=10 expected=10
+    Mod(-10, 360)                                  got=-10 expected=-10
+[math][场景4] 金融：复利 / 连续复利 / 分位取整 / 夹逼
+    monthly compound 10y                           got=16470.0949769028 expected=16470.0949769028
+    continuous compound 10y                        got=16487.2127070013 expected=16487.2127070013
+    effective annual rate                          got=0.051161897881733 expected=0.0511618978817327
+    round 12.375 to cents                          got=12.38 expected=12.38
+    round -12.375 to cents                         got=-12.38 expected=-12.38
+    Floor(12.7)                                    got=12 expected=12
+    Ceil(12.1)                                     got=13 expected=13
+    Trunc(-12.7)                                   got=-12 expected=-12
+    clamp -5 to [0,100]                            got=0 expected=0
+    clamp 150 to [0,100]                           got=100 expected=100
+    Abs(-7.5)                                      got=7.5 expected=7.5
+    cash split integral                            got=13 expected=13
+    cash split fraction                            got=0.75 expected=0.75
+    cash split sum                                 got=13.75 expected=13.75
+[math][场景5] 浮点分解：Frexp/Ldexp/Modf
+    Frexp frac in [0.5,1)                          got=1 expected=1
+    Frexp/Ldexp roundtrip                          bits=0x40934a456d5cfaad
+    Modf integral                                  got=1234 expected=1234
+    Modf fractional                                got=0.567800000000034 expected=0.5678
+    Modf sum                                       got=1234.5678 expected=1234.5678
+    Ldexp(0.1, 10)                                 got=102.4 expected=102.4
+    Frexp(102.4) frac                              got=0.8 expected=0.8
+    Modf(-3.75) integral                           got=-3 expected=-3
+    Modf(-3.75) fractional                         got=-0.75 expected=-0.75
+    Ldexp(0.5, -1073) == denorm_min                bits=0x0000000000000001
+[math][场景6] 信号/激活：Tanh / Cosh / Exp2 / softplus
+    Tanh(1)                                        got=0.761594155955765 expected=0.761594155955765
+    Tanh(-1)                                       got=-0.761594155955765 expected=-0.761594155955765
+    Tanh(+Inf)                                     got=1 expected=1
+    Tanh(-Inf)                                     got=-1 expected=-1
+    catenary 2*Cosh(0.5)                           got=2.25525193041276 expected=2.25525193041276
+    Cosh^2 - Sinh^2 == 1                           got=1 expected=1
+    Cosh^2 - Sinh^2 == 1                           got=1 expected=1
+    Cosh^2 - Sinh^2 == 1                           got=1.00000000000182 expected=1
+    Cosh^2 - Sinh^2 == 1                           got=0.999999999999972 expected=1
+    Exp2(10)                                       got=1024 expected=1024
+    half-life Exp2(-1)                             got=0.5 expected=0.5
+    half-life 10 periods                           got=0.0009765625 expected=0.0009765625
+    softplus(0) == Ln2                             got=0.693147180559945 expected=0.693147180559945
+    sigmoid == (tanh(x/2)+1)/2                     got=0.817574476193644 expected=0.817574476193644
+[math][场景7] 传感器校验：NaN/Inf 清洗 / Copysign / 极值
+    sanitize sensor reading                        got=25.5 expected=25.5
+    sanitize sensor reading                        got=0 expected=0
+    sanitize sensor reading                        got=0 expected=0
+    sanitize sensor reading                        got=0 expected=0
+    sanitize sensor reading                        got=-0 expected=-0
+    Copysign(Abs(-3), -0)                          got=-3 expected=-3
+    SmallestNonzero / 2                            got=0 expected=0
+    Inf function +0                                got=1 expected=1
+    Inf function -0                                got=1 expected=1
+[math][场景8] 整数边界常量
+    MaxInt8=127 MinInt8=-128 MaxUint8=255
+    MaxInt16=32767 MinInt16=-32768 MaxUint16=65535
+    MaxInt32=2147483647 MinInt32=-2147483648 MaxUint32=4294967295
+    MaxInt64=9223372036854775807 MinInt64=-9223372036854775808 MaxUint64=18446744073709551615
+    MaxInt=9223372036854775807 MinInt=-9223372036854775808 (intptr_t width=64)
+[math][bench] 压测：每项 1000 万次，输入预先随机生成（4096 个），累加结果防止优化器删除
+[math][bench] sqrt  10000000 次：0.025 s，400.45 Mops/s（sink=1.39959e+07）
+[math][bench] exp   10000000 次：0.047 s，211.20 Mops/s（sink=1.46328e+08）
+[math][bench] log   10000000 次：0.046 s，216.25 Mops/s（sink=5.90232e+07）
+[math][bench2] 直接调用微基准：4000000 次/轮，7 轮取中位，参照系统 libm（fmax/fmin/sqrt/exp/log）
+[math][bench2] Max  ours= 1.014 ns/op (CV 1.4%)  ref= 2.361 ns/op (CV 0.8%)  ratio=0.43x
+[math][bench2] Min  ours= 1.021 ns/op (CV 1.8%)  ref= 2.648 ns/op (CV 1.3%)  ratio=0.39x
+[math][bench2] Sqrt ours= 7.441 ns/op (CV 0.7%)  ref= 7.582 ns/op (CV 4.7%)  ratio=0.98x
+[math][bench2] Exp  ours= 4.446 ns/op (CV 0.6%)  ref=27.930 ns/op (CV 0.3%)  ratio=0.16x
+[math][bench2] Log  ours= 2.527 ns/op (CV 0.2%)  ref=21.880 ns/op (CV 0.7%)  ratio=0.12x
+[math][bench2] Max/ref ours= 1.027 ns/op (CV 0.3%)  ref= 1.017 ns/op (CV 0.5%)  ratio=1.01x
+[math][bench2] Min/ref ours= 1.004 ns/op (CV 0.2%)  ref= 1.009 ns/op (CV 0.2%)  ratio=0.99x
+[math][bench2] Max/old ours= 1.030 ns/op (CV 0.3%)  ref= 1.325 ns/op (CV 0.5%)  ratio=0.78x
+[math][bench2] Min/old ours= 0.962 ns/op (CV 0.5%)  ref= 1.368 ns/op (CV 0.4%)  ratio=0.70x
+[math][bench2] Sqrt/ref ours= 7.269 ns/op (CV 1.2%)  ref= 7.192 ns/op (CV 0.8%)  ratio=1.01x
+
+[math] failures=0

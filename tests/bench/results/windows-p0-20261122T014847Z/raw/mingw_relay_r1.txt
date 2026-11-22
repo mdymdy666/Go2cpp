@@ -1,0 +1,9 @@
+relay bench（1 硬件线程，Release 构建）
+[hub ] 单线程 Register+Lookup+Unregister: 1000000 次迭代, 177.3 ns/迭代, 5.64 Mops/s
+[hub ] 8 线程 每线程独立 key Register+Lookup+Unregister: 800000 次迭代, 133.9 ns/迭代, 7.47 Mops/s
+[hub ] 8 线程 共享 1 key Register+Lookup+Unregister: 800000 次迭代, 134.6 ns/迭代, 7.43 Mops/s
+[hub ] 8 线程只读 Lookup: 1600000 次, 67.8 ns/次, 14.76 Mops/s
+[hub ] CloseKey 批量: 100000 key / 400000 连接, 220.4 ns/连接, 全部关闭=是
+[lea ] Renew 热路径: 2000000 次, 32.8 ns/次, 30.49 Mops/s
+[lea ] 200 个 50 ms 租约触发迟到: P50=23.0 P95=24.0 P99=24.0 max=24.0 ms
+[hb  ] 10 ms 心跳 200 拍：间隔抖动 P50=6.0 P95=7.1 P99=19.0 max=22.0 ms

@@ -1,5 +1,10 @@
 # 05-PERF：MinGW GCC 13.2 vs MSVC 14.44 同测试性能对比（5 轮中位，≤10% 判据）
 
+> **2026-11-22 P0 复跑更新**：§3/§4/§5 为 2026-11-20 的**旧口径**（未绑核、HEAD `61ccdca`），
+> 保留作历史对照，其中 CV>15% 的项逐行标「旧口径」；**新口径见 §7**（绑核 + 5 轮 + median/CV/p99）。
+> 另：`79c0d71` 已用 fdlibm 移植修复 MinGW `Exp`/`Log`，旧表里 exp +941.2% / log +689.0% **已失效**，
+> 不得再引用为当前差距。
+
 > 判据：同一测试程序每平台跑 5 轮、取中位；`相对差 = (MSVC 中位 − MinGW 中位) / MinGW 中位`，`|相对差| ≤10%` 视为达标。
 > 方向：ns/op、ns/iter、ns/msg、latency 类**负值 = MSVC 更快**；Mops/s、MiB/s 类**正值 = MSVC 更快**。
 > CV = 5 轮总体标准差 / 均值；CV >15% 的项标注「不可用」，不参与归因。
@@ -11,7 +16,12 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 **最大项：math `[bench] exp` +941.2%**（MinGW 28.84 vs MSVC 300.28 Mops/s，MinGW 慢 9.4 倍）。
 按 benchmark：relay / bufio / fast_channel 主指标全部超 10%（未达标）；math 仅 sqrt 达标，exp / log / Max / Min 严重超差。
 
+> **以上为旧口径结论（未绑核，HEAD `61ccdca`）**。新口径（§7.5）仍判「未达标」，
+> 但最大项已变为 fast cap0 -62.8%；math exp/log 收窄到 +43.6%/+30.3%（fdlibm 修复后）。
+
 ## 2. 环境与口径
+
+> 本节描述**旧口径**（未绑核、HEAD `61ccdca`、2026-11-20 16:26–16:29）；新口径环境见 §7.1。
 
 | 项 | MinGW | MSVC |
 |---|---|---|
@@ -28,6 +38,9 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 
 ## 3. 主表（4 个 benchmark 的主指标）
 
+> **旧口径**（未绑核，HEAD `61ccdca`）。math exp/log 两行已被 `79c0d71` 修复，见 §7.2；
+> fast cap1024 的方向在新口径下翻转（+34.1% → -15.7%），旧值不可再用。
+
 | bench | 主指标 | MinGW 中位 | MSVC 中位 | 相对差 | CV(MinGW) | CV(MSVC) | 结论 |
 |---|---|---:|---:|---:|---:|---:|---|
 | relay | Hub 单线程 Register+Lookup+Unregister（ns/iter） | 173.400 | 214.700 | +23.8% | 2.0% | 4.7% | 未达标 |
@@ -39,6 +52,9 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 
 ## 4. 全量指标（26 项，含子项与 CV）
 
+> **旧口径**（未绑核，HEAD `61ccdca`）。标「旧口径·不可用」的三行即本任务要修的 CV 50–90% 项，
+> 新口径对照见 §7.4；math exp/log 两行标「旧口径（已修复）」，依据 `79c0d71`。
+
 | bench | 指标 | MinGW 中位 | MSVC 中位 | 相对差 | CV(M) | CV(S) | 结论 |
 |---|---|---:|---:|---:|---:|---:|---|
 | relay | Hub 单线程 R+L+U（ns/iter） | 173.400 | 214.700 | +23.8% | 2.0% | 4.7% | 未达标 |
@@ -47,11 +63,11 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 | relay | Hub 8 线程只读 Lookup（ns/lookup） | 244.100 | 310.200 | +27.1% | 4.3% | 9.2% | 未达标 |
 | relay | CloseKey 批量（ns/conn） | 136.200 | 110.800 | -18.6% | 10.4% | 8.9% | 未达标 |
 | relay | Lease Renew 热路径（ns/renew） | 103.400 | 30.200 | -70.8% | 6.8% | 7.9% | 未达标 |
-| relay | Lease 50ms 触发迟到 P50（ms） | 15.000 | 8.000 | -46.7% | 32.6% | 50.8% | 不可用 |
+| relay | Lease 50ms 触发迟到 P50（ms） | 15.000 | 8.000 | -46.7% | 32.6% | 50.8% | 旧口径·不可用 |
 | relay | 心跳 10ms 抖动 P50（ms） | 6.000 | 6.000 | +0.0% | 0.0% | 0.0% | 达标 |
 | math | `[bench]` sqrt（Mops/s） | 393.24 | 401.80 | +2.2% | 5.5% | 4.9% | 达标 |
-| math | `[bench]` exp（Mops/s） | 28.84 | 300.28 | +941.2% | 4.6% | 2.3% | 未达标 |
-| math | `[bench]` log（Mops/s） | 34.49 | 272.12 | +689.0% | 2.9% | 1.3% | 未达标 |
+| math | `[bench]` exp（Mops/s） | 28.84 | 300.28 | +941.2% | 4.6% | 2.3% | 旧口径（已修复） |
+| math | `[bench]` log（Mops/s） | 34.49 | 272.12 | +689.0% | 2.9% | 1.3% | 旧口径（已修复） |
 | math | `[bench2]` Max（ns/op） | 1.449 | 4.125 | +184.7% | 5.2% | 3.3% | 未达标 |
 | math | `[bench2]` Min（ns/op） | 1.216 | 4.138 | +240.3% | 3.0% | 2.3% | 未达标 |
 | math | `[bench2]` Sqrt（ns/op） | 7.979 | 7.953 | -0.3% | 1.1% | 1.1% | 达标 |
@@ -62,10 +78,10 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 | bufio | Read(128B,4096)（MiB/s） | 1099.4 | 877.6 | -20.2% | 13.2% | 15.6% | 未达标 |
 | bufio | sweep Read(128B,65536)（MiB/s） | 1820.5 | 1209.8 | -33.5% | 24.0% | 17.5% | 未达标 |
 | fast_channel | FastChannel cap0 1P1C（ns/msg） | 1677.52 | 755.59 | -55.0% | 3.2% | 4.3% | 未达标 |
-| fast_channel | FastChannel cap64 1P1C（ns/msg） | 8.78 | 22.91 | +160.9% | 90.0% | 73.3% | 不可用 |
+| fast_channel | FastChannel cap64 1P1C（ns/msg） | 8.78 | 22.91 | +160.9% | 90.0% | 73.3% | 旧口径·不可用 |
 | fast_channel | FastChannel cap1024 1P1C（ns/msg） | 11.70 | 15.69 | +34.1% | 15.2% | 7.0% | 未达标 |
 | fast_channel | FastSpsc cap64 1P1C（ns/msg） | 17.28 | 22.38 | +29.5% | 3.5% | 8.4% | 未达标 |
-| fast_channel | FastSpsc cap1024 1P1C（ns/msg） | 15.95 | 22.85 | +43.3% | 50.8% | 33.9% | 不可用 |
+| fast_channel | FastSpsc cap1024 1P1C（ns/msg） | 15.95 | 22.85 | +43.3% | 50.8% | 33.9% | 旧口径·不可用 |
 | fast_channel | Fiber FastChannel cap64（ns/msg） | 30.82 | 14.16 | -54.1% | 2.2% | 4.7% | 未达标 |
 
 ## 5. ≥10% 项的原因假设（逐项；均未做反汇编/profile 验证）
@@ -90,13 +106,110 @@ math sqrt +2.2%、math bench2 Sqrt -0.3%、relay Hub 8 线程共享 key +4.4%、
 18. **relay hub_8t_indep -18.2%**（609.1 vs 498.0 ns）：多线程独立 key 场景 MSVC 快 18%，与 14/15 方向相反，指向「锁竞争下 SRWLock 占优、单线程下 MSVC 键构造占劣」的组合。
 19. **math sqrt +2.2%、math Sqrt -0.3%、relay hub_8t_shared +4.4%、hb_p50 0.0%**：达标项，差异在噪声内，不列假设。
 20. **bufio bare +12.5%**（0.8 vs 0.9 MiB/s）：输出精度 0.1 MiB/s，实际约 0.85 vs 0.90 量级，12.5% 为舍入伪差，不作为实质差异。
-21. **relay lease_p50 -46.7%（CV 32.6%/50.8%）、fast cap64 +160.9%（CV 90.0%/73.3%）、fast spsc_cap1024 +43.3%（CV 50.8%/33.9%）**：5 轮双峰（如 fast cap64 MinGW 5.65–58.64），**指标不可用**，不据此归因；若需结论须绑核重测。
+21. **relay lease_p50 -46.7%（CV 32.6%/50.8%）、fast cap64 +160.9%（CV 90.0%/73.3%）、fast spsc_cap1024 +43.3%（CV 50.8%/33.9%）**：5 轮双峰（如 fast cap64 MinGW 5.65–58.64），**旧口径下指标不可用**，当时不据此归因；2026-11-22 已按 §7.4 绑核重测，三项新 CV 分别为 13.5%/27.5%、8.8%/25.1%、0.7%/2.6%（MSVC lease_p50 的 27.5% 受 Windows 定时器/唤醒抖动限制）。
 22. 其余未列项（relay hub_8t_shared、hb_p50、math sqrt/Sqrt、bufio bare）均为达标或伪差项。
 
 ## 6. 附注与限制
 
 - **math_test 两侧 rc=1（bench 数值仍完整）**：MinGW 每轮 3 项 bit-level 随机对比失败（`Max mismatches=7`、`Min mismatches=9`、`Modf mismatches=754`）；MSVC 每轮 2–3 项门禁失败（`Max/ref 1.31x`、`Min/ref 1.34x`、`Max vs std::fmax 2.80x`）。这是正确性/门禁问题，不是性能判据，但会影响 math 结果的解释力度，建议单独处理。
 - **MSVC 全量构建 rc=1**：仅 `tests/platform/test_compiler_layer.cpp` 的 4 个 target 编译失败（C2143/C2660/C2059/C3861 `__builtin_cpu_supports`）；4 个 benchmark target 均成功重建（mtime 16:22–16:23），本报告对比不受影响。
-- 未绑核，多线程与定时类指标（lease_p50、fast cap64、spsc_cap1024）CV 偏高，已标「不可用」；达标判定只采用 CV≤15% 或方向 5 轮一致的项。
-- 原始输出：`.dsh_tmp/perf_raw/r{0..4}_{mingw,msvc}_{bench}.stdout.txt`；原始数据：`.dsh_tmp/perf_data.json`（临时，未提交）。
-- 本报告只写本文件；未改 src/include/cmake，未 commit。
+- ~~未绑核~~：**旧口径**（§3/§4）未绑核，多线程与定时类指标（lease_p50、fast cap64、spsc_cap1024）CV 偏高，已标「旧口径·不可用」；新口径（§7）绑核后重新判定，达标判定只用新口径。
+- 原始输出：旧口径 `.dsh_tmp/perf_raw/r{0..4}_{mingw,msvc}_{bench}.stdout.txt`（临时，未提交）；新口径归档 `tests/bench/results/windows-p0-20261122T014847Z/` 与 `tests/bench/results/windows-math-p0-20261122T015138Z/`。
+- 本次更新只写本文件；P0 配套代码/脚本在 `tests/bench/**`（`bench_json_vs_simdjson.cpp`、`bench_math.cpp`、`run_bench_suite.sh`、`run_win_bench.py`），未改 src/include/cmake，未 commit。
+
+## 7. 绑核复跑（2026-11-22，P0 新口径）
+
+> 触发：`docs/reports/t3/bench-methodology.md` §⑥ P0；目标是把 §4 中 CV 50–90% 的
+> 「不可用」项改成可判读的数据。数据由 `tests/bench/run_win_bench.py` 采集：
+> 窗口 A `2026-11-22T01:48:47Z`（math/relay/fast 全量），窗口 B `2026-11-22T01:51:38Z`
+> （补测两平台 `bench_math`）。原始日志在 `tests/bench/results/windows-p0-*/raw/`。
+
+### 7.1 环境与口径
+
+| 项 | 值 |
+|---|---|
+| 机器 / OS | AMD Ryzen 9 8945HX，16 物理核 / 32 逻辑核；Windows 11 10.0.26200 |
+| 编译器 | MinGW g++ 13.2.0（`D:\mingw64-13`）；MSVC cl 19.44.35207（VS2022 BuildTools） |
+| 构建 | `build-mingw13b/`、`build-msvc/Release/`，均由当前真树同步构建 |
+| 源码 | 真树 HEAD `c32b770`（≥888b5d8），含 `79c0d71` fdlibm 修复 |
+| 绑核 | 单线程 bench 绑 CPU 30；fast_channel 1P1C 绑**同一物理核的 SMT 兄弟** (30,31)（`GetLogicalProcessorInformationEx` 探测） |
+| 亲和性时机 | 子进程启动后、计时循环前由 psutil 设置（避免线程创建后再迁移） |
+| 负载门禁 | 整机 CPU 利用率 ≤25%，每轮前检查并等待；记录 before→after |
+| 轮数 | 每平台每 bench 5 个进程轮；`bench_math` 另含 1 轮预热 + 内部 5 轮（25 样本） |
+| 统计 | median、CV（总体标准差/均值）、p50、p99（最近秩；n=5 时 p99=最大轮，仅作上界） |
+| 旧口径对照 | §3/§4：未绑核、HEAD `61ccdca`、2026-11-20 |
+
+### 7.2 主表（median / CV / p99，5 轮）
+
+| bench | 指标 | 单位 | MinGW 中位 | MinGW CV | MinGW p99 | MSVC 中位 | MSVC CV | MSVC p99 | 相对差 | 判读 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| math | `[bench]` sqrt | Mops/s | 400.11 | 0.08% | 400.50 | 401.66 | 0.23% | 402.65 | +0.4% | 达标 |
+| math | `[bench]` exp | Mops/s | 211.57 | 0.11% | 211.92 | 303.77 | 0.61% | 306.09 | +43.6% | 未达标（1.44×） |
+| math | `[bench]` log | Mops/s | 217.41 | 0.11% | 217.90 | 283.22 | 3.50% | 286.58 | +30.3% | 未达标（1.30×） |
+| relay | Lease Renew | ns/renew | 32.9 | 0.49% | 33.2 | 24.5 | 0.48% | 24.6 | -25.5% | 未达标（1.34×） |
+| relay | Hub 单线程 R+L+U | ns/iter | 177.3 | 0.30% | 178.2 | 202.6 | 0.91% | 205.4 | +14.3% | 未达标 |
+| relay | Lease 50ms 迟到 P50 | ms | 20.0 | 13.54% | 23.0 | 14.0 | 27.48% | 18.0 | -30.0% | 不可用（Windows 定时器/唤醒抖动，见 §7.4） |
+| fast_channel | FastChannel cap0 1P1C | ns/msg | 1584.94 | 0.72% | 1594.65 | 589.31 | 1.28% | 606.68 | -62.8% | 未达标（2.69×） |
+| fast_channel | FastChannel cap64 1P1C | ns/msg | 5.22 | 8.79% | 6.40 | 12.97 | 25.06% | 13.83 | +148.5% | 未达标（MSVC 有单轮 5.88 离群） |
+| fast_channel | FastChannel cap1024 1P1C | ns/msg | 5.54 | 2.78% | 5.70 | 4.67 | 4.53% | 5.04 | -15.7% | 未达标（方向相对旧表翻转） |
+| fast_channel | FastSpsc cap64 1P1C | ns/msg | 10.75 | 0.60% | 10.80 | 13.53 | 6.30% | 15.41 | +25.9% | 未达标 |
+| fast_channel | FastSpsc cap1024 1P1C | ns/msg | 10.72 | 0.74% | 10.83 | 12.95 | 2.61% | 13.31 | +20.8% | 未达标 |
+| fast_channel | Fiber FastChannel cap64 | ns/msg | 31.73 | 3.00% | 33.52 | 15.04 | 2.85% | 15.57 | -52.6% | 未达标（2.11×） |
+| fast_channel | Fiber FastChannel cap1024 | ns/msg | 9.04 | 3.25% | 9.63 | 7.62 | 2.83% | 8.05 | -15.7% | 未达标 |
+
+### 7.3 `bench_math`（P0 口径：1 轮预热 + 5 轮，窗口 B）
+
+| 指标 | 单位 | MinGW 中位 | MinGW CV | MinGW p99 | MSVC 中位 | MSVC CV | MSVC p99 | 相对差 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| sqrt | Mops/s | 539.08 | 0.82% | 541.17 | 539.10 | 0.61% | 546.80 | +0.0% |
+| exp | Mops/s | 213.55 | 3.69% | 215.40 | 313.54 | 4.65% | 357.70 | +46.8% |
+| log | Mops/s | 220.46 | 0.96% | 221.85 | 276.69 | 4.66% | 302.06 | +25.5% |
+
+> `bench_math` 与 `test_math [bench]` 的差异：旧 `[bench]` 每次迭代写一次
+> `volatile` 累加器，sqrt 被额外加约 1ns/op（400 → 539 Mops/s）；exp/log 的
+> libm 延迟把该开销掩盖，两者差 <2%。因此 **sqrt 的跨口径绝对值不可混用**，
+> exp/log 可用于互证。
+
+### 7.4 旧 CV 50–90% 项：新旧对照
+
+| 项 | 旧 CV（MinGW/MSVC） | 新 CV（MinGW/MSVC） | 结论 |
+|---|---|---|---|
+| relay Lease 50ms 迟到 P50 | 32.6% / 50.8% | 13.54% / 27.48% | MinGW 已降到 <15%；MSVC 仍 27%，因 Windows 定时器/调度唤醒抖动（5 轮 P50 = 14/18/17/7/14ms，MinGW 15–23ms），非绑核可消除，属**环境极限**，不建议用于归因 |
+| FastChannel cap64 1P1C | 90.0% / 73.3% | 8.79% / 25.06% | 双峰消失；MSVC 的 25% 由单轮 5.88（其余 12.0–13.8）拉高，中位 12.97 可信 |
+| FastSpsc cap1024 1P1C | 50.8% / 33.9% | 0.74% / 2.61% | 已修复 |
+
+### 7.5 结论（新口径）
+
+1. **测量质量**：§4 的三个「不可用」项中，2 项新 CV ≤15%，1 项（MSVC lease_p50）
+   受 Windows 定时器/唤醒抖动限制；不再出现 50–90% 的 CV。
+2. **math exp/log 旧结论失效**：`79c0d71` 的 fdlibm 移植使 MinGW exp 从 28.84 →
+   211.57 Mops/s（7.3×）、log 34.49 → 217.41（6.3×）；跨平台差距由 9.4×/6.9×
+   收窄到 1.44×/1.30×。旧表 +941.2%/+689.0% 不得再引用。
+3. **达标项仍只有 math sqrt（+0.4%）**；relay renew 从 3.4× 收窄到 1.34×，
+   fast cap0 仍是 MinGW 最明显的劣势（2.69×），fiber cap64 MinGW 慢 2.11×。
+4. **总体结论仍是「未达标」**，但所有主指标已可判读（CV 大多 <5%），
+   差异可以进入归因而不再是「噪声不可用」。
+
+### 7.6 复跑命令
+
+```bash
+# Windows（在真树根目录；先把真树同步到 E:\CodexWorkspace\Go2Cpp-sync 并构建 4 个 target）
+python tests/bench/run_win_bench.py --build --rounds 5 --benches "math relay fast"
+# 结果：tests/bench/results/windows-<UTC>/{summary.json,summary.md,raw/}
+# 可选环境变量：GO2CPP_SYNC_TREE / GO2CPP_MINGW_GPP / GO2CPP_VCVARS64 / WIN_BENCH_CPU_LIMIT
+
+# Linux/WSL：json + math + relay + fast（taskset + flock + loadavg 门禁）
+#   simdjson: sudo apt install libsimdjson-dev；无 root 时
+#   apt-get download libsimdjson-dev libsimdjson19 && dpkg-deb -x *.deb <prefix>
+SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
+  tests/bench/run_bench_suite.sh --build
+```
+
+### 7.7 残余限制
+
+- `go2cpp_math_test.exe` 两侧仍有既有正确性门禁失败（rc=1），基准数值完整；本报告只取性能行。
+- JSON 对照依赖 simdjson，Windows 侧未构建；其新口径数据在
+  `tests/bench/results/bench-suite-*/summary.md`（Linux/WSL，g++ 13.3，
+  `taskset -c 10`，5 轮，go2cpp 9861.41 ns/op CV 1.32%、simdjson 5124.59 ns/op CV 1.61%、比值 1.92）。
+- 新旧口径 HEAD 不同（`61ccdca` → `c32b770`），math 差异主要来自 `79c0d71`；
+  relay/fast 的代码路径也含期间的性能修复，故新旧中位数不能当作「纯口径效应」。

@@ -1,0 +1,20 @@
+[bench_math] env=gcc-linux rounds=5 warmup_rounds=1 iterations=10000000 inputs=4096
+[bench_math] round=1 case=sqrt ns=2.4088 mops=415.137
+[bench_math] round=2 case=sqrt ns=2.4005 mops=416.580
+[bench_math] round=3 case=sqrt ns=2.4242 mops=412.515
+[bench_math] round=4 case=sqrt ns=2.5611 mops=390.452
+[bench_math] round=5 case=sqrt ns=2.5318 mops=394.972
+[bench_math] case=sqrt iterations=10000000 warmup_rounds=1 rounds=5 median_ns=2.4242 cv_pct=2.73 p50_ns=2.4242 p99_ns=2.5611 mops_median=412.515 mops_mean=405.632
+[bench_math] round=1 case=exp ns=3.9035 mops=256.178
+[bench_math] round=2 case=exp ns=4.1139 mops=243.077
+[bench_math] round=3 case=exp ns=3.9328 mops=254.269
+[bench_math] round=4 case=exp ns=3.9137 mops=255.516
+[bench_math] round=5 case=exp ns=3.9172 mops=255.285
+[bench_math] case=exp iterations=10000000 warmup_rounds=1 rounds=5 median_ns=3.9172 cv_pct=2.01 p50_ns=3.9172 p99_ns=4.1139 mops_median=255.285 mops_mean=252.766
+[bench_math] round=1 case=log ns=3.5016 mops=285.580
+[bench_math] round=2 case=log ns=3.4839 mops=287.039
+[bench_math] round=3 case=log ns=3.4759 mops=287.692
+[bench_math] round=4 case=log ns=3.4909 mops=286.456
+[bench_math] round=5 case=log ns=3.5156 mops=284.450
+[bench_math] case=log iterations=10000000 warmup_rounds=1 rounds=5 median_ns=3.4909 cv_pct=0.40 p50_ns=3.4909 p99_ns=3.5156 mops_median=286.456 mops_mean=286.239
+[bench_math] failures=0

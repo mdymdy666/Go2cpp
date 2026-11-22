@@ -1,0 +1,15 @@
+doc_bytes=10491 n_per_round=93104 rounds=5 warmup_rounds=3 target_round_seconds=0.50 order=alternating
+go2cpp round=1 ns=9877.71 sink=75589703
+simdjson round=1 ns=5368.22 sink=75682807
+simdjson round=2 ns=5373.92 sink=75775911
+go2cpp round=2 ns=10115.86 sink=94396711
+go2cpp round=3 ns=9964.54 sink=113017511
+simdjson round=3 ns=5185.08 sink=113110615
+simdjson round=4 ns=5155.01 sink=113203719
+go2cpp round=4 ns=9892.48 sink=131824519
+go2cpp round=5 ns=9907.60 sink=150445319
+simdjson round=5 ns=5045.87 sink=150538423
+go2cpp median_ns=9907.60 cv_pct=0.88 p50_ns=9907.60 p99_ns=10115.86 min_ns=9877.71 max_ns=10115.86
+simdjson median_ns=5185.08 cv_pct=2.44 p50_ns=5185.08 p99_ns=5373.92 min_ns=5045.87 max_ns=5373.92
+ratio_median=1.911
+sink_total=150538423

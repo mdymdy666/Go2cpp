@@ -94,6 +94,10 @@
 
 ## ⑦ 复跑协议（可直接照做，JSON 基准为例）
 
+> **历史协议**：本段写于 2026-11-22 之前，仍按 `best_ns` 汇总、且第 4 步注明「尚需补 warmup」；
+> P0 落地后 `best_ns` 已替换为 `median_ns/cv_pct/p50_ns/p99_ns`，实际复跑命令与结果见 §⑧，
+> 本段保留仅作对照。
+
 ```bash
 # 0) 环境与版本固化
 cd /UserData/CodexWorkSpace/Go2cpp
@@ -120,3 +124,113 @@ print('n=%d median=%.2f cv=%.2f%% min=%.2f'%(len(v),statistics.median(v),100*sta
 PY
 # 6) 报告必写：轮数=5、warmup=1、绑核=3、loadavg、CV、判据（如 ≤10%）；未锁频/未绑核时降级为同窗口比值
 ```
+
+## ⑧ 已实施（2026-11-22，P0 1–5）
+
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `c32b770`
+> （`git merge-base --is-ancestor 888b5d8 HEAD` 返回 0）。未 commit。
+> 只改 `tests/bench/**`、本文件、`important_docs/compiler_diff/MinGW_With_MSVC/05-PERF.md`。
+
+### P0-1 JSON 基准口径（已落地）
+
+- 文件：`tests/bench/bench_json_vs_simdjson.cpp`（+210/−45 行）。
+- 改动：
+  1. 3 轮预热（不计入统计）；
+  2. 每轮 N 由倍增探测按 `min_time=0.5s` 反推（上限 4,000,000），不再固定 2000/50；
+  3. 统计从 `best=min` 改为 **5 轮 median + CV**，并输出 `p50_ns`/`p99_ns`；
+  4. 奇偶轮交换 ours/ref 先后顺序（轮级交替），消除「后跑者」顺序偏差。
+- 输出新增：`go2cpp median_ns=<x> cv_pct=<x> p50_ns=<x> p99_ns=<x>`（simdjson 同）。
+- 验证命令：
+  ```bash
+  cd /UserData/CodexWorkSpace/Go2cpp
+  g++ -std=c++17 -O2 -DNDEBUG -Iinclude -I/tmp/simdjson-pkg/root/usr/include \
+    tests/bench/bench_json_vs_simdjson.cpp -o .build-p0-bench/bench_json_vs_simdjson \
+    -L.build-t3-json -lgo2cpp_json -Wl,-rpath,$PWD/.build-t3-json \
+    -L/tmp/simdjson-pkg/root/usr/lib/x86_64-linux-gnu -lsimdjson \
+    -Wl,-rpath,/tmp/simdjson-pkg/root/usr/lib/x86_64-linux-gnu -pthread
+  taskset -c 10 .build-p0-bench/bench_json_vs_simdjson --medium
+  ```
+- 结果（`--medium`，doc_bytes=10491，n_per_round≈1.0e5，5 轮）：go2cpp **9861.41 ns/op，
+  CV 1.32%，p99 10115.86**；simdjson **5124.59 ns/op，CV 1.61%，p99 5373.92**；
+  `ratio_median=1.924`。旧口径为 best-of-5，CV 不可用；新口径 25 样本 CV <2%。
+
+### P0-2 统一套件（已落地）
+
+- 文件：`tests/bench/run_bench_suite.sh`（新增，约 390 行）。
+- 能力：
+  - `flock -n` 单实例（锁 `/tmp/go2cpp-bench-suite.lock`）；
+  - `taskset -c $CPU` 单核、`CPU_PAIR` 双核；绑核失败退出码 4；
+  - 1min loadavg > `nproc*20%` 先等待 60s，仍超限则退出 3（`LOAD_GATE=warn` 降级）；
+  - 每 bench 先跑 1 轮**预热**（不计入），再跑 5 个进程轮；
+  - 逐 bench 汇总 median/CV/p50/p99 到 `summary.json` + `summary.md`，并记录每轮 loadavg/valid/rc；
+  - `--build` 可编译 `bench_json_vs_simdjson` 与 `bench_math`。
+- 验证：`bash -n tests/bench/run_bench_suite.sh` 通过；完整运行退出码 0（见 P0-4）。
+- 结果目录：`tests/bench/results/bench-suite-20261122T014633Z/`。
+
+### P0-3 math 5 轮 + 预热（已落地）
+
+- `tests/bench/bench_math.cpp` 不存在，且 `tests/math/test_math.cpp` 属 math 模块所有权
+  （本任务只读），故按清单的「或」新增 `tests/bench/bench_math.cpp`（约 190 行）：
+  1 轮预热 + 5 轮、1000 万次/轮、固定种子 4096 输入、输出 median/CV/p50/p99。
+  MinGW 需链接 `src/math/exp_log.cpp`（fdlibm 定义）；Linux/MSVC 头文件即可。
+- 验证：Linux `g++ -std=c++17 -O3 -DNDEBUG -Iinclude tests/bench/bench_math.cpp`，
+  运行 `failures=0`；Windows 由 `run_win_bench.py --build` 编 MinGW/MSVC 两版，均 `failures=0`。
+- 结果（Linux，CPU10）：sqrt **412.01 Mops/s CV 3.42%**、exp **255.51 CV 2.49%**、
+  log **287.89 CV 1.61%**；MinGW/Windows：sqrt 539.08 CV0.82%、exp 213.55 CV3.69%、
+  log 220.46 CV0.96%；MSVC/Windows：539.10 CV0.61%、313.54 CV4.65%、276.69 CV4.66%。
+- 说明：旧 `[bench]` 每迭代写 `volatile` 累加器，sqrt 被加约 1ns/op（400 vs 539 Mops/s）；
+  exp/log 差 <2%，可互证。
+
+### P0-4 4 个关键基准新数据（已落地）
+
+Linux/WSL（g++ 13.3，`CPU=10`/`CPU_PAIR=10,11`，1 预热 + 5 进程轮，loadavg 1.46–1.91）：
+
+| bench | 指标 | n | median | CV% | p99 |
+|---|---|---:|---:|---:|---:|
+| json | go2cpp ns/op | 25 | 9861.41 | 1.32 | 10115.86 |
+| json | simdjson ns/op | 25 | 5124.59 | 1.61 | 5373.92 |
+| math | exp Mops/s | 25 | 255.51 | 2.49 | 267.87 |
+| math | log Mops/s | 25 | 287.89 | 1.61 | 299.72 |
+| relay | Lease Renew ns | 5 | 22.70 | 2.06 | 23.80 |
+| relay | Lease 迟到 P50 ms | 5 | 6.00 | 8.75 | 6.00 |
+| fast_channel | FastChannel cap1024 ns | 5 | 16.76 | 21.08 | 24.12 |
+| fast_channel | FastChannel cap64 ns | 5 | 10.44 | 53.51 | 26.87 |
+
+Windows（MinGW/MSVC，CPU 30 / SMT 对 30-31，5 轮，CPU util ≤25%）：
+
+| bench | 指标 | MinGW median/CV/p99 | MSVC median/CV/p99 |
+|---|---|---|---|
+| math | exp Mops/s | 211.57 / 0.11% / 211.92 | 303.77 / 0.61% / 306.09 |
+| math | log Mops/s | 217.41 / 0.11% / 217.90 | 283.22 / 3.50% / 286.58 |
+| relay | Lease Renew ns | 32.9 / 0.49% / 33.2 | 24.5 / 0.48% / 24.6 |
+| relay | Lease 迟到 P50 ms | 20.0 / 13.54% / 23.0 | 14.0 / 27.48% / 18.0 |
+| fast_channel | cap1024 ns | 5.54 / 2.78% / 5.70 | 4.67 / 4.53% / 5.04 |
+| fast_channel | cap64 ns | 5.22 / 8.79% / 6.40 | 12.97 / 25.06% / 13.83 |
+
+> Linux 侧 fast_channel 仍有离群轮（cap64 单轮 26.87、spsc1024 单轮 48.93），CV 21–54%；
+> 同代码在 Windows 绑 SMT 兄弟核后 CV 0.6–8.8%，说明残余噪声来自 WSL2 共享宿主调度，
+> 不是 benchmark 本身。MSVC lease_p50 的 27.48% 来自 Windows 定时器/调度唤醒抖动
+> （5 轮 P50 = 14/18/17/7/14ms；MinGW 15–23ms），非绑核可消除。
+
+### P0-5 05-PERF 更新（已落地）
+
+- `important_docs/compiler_diff/MinGW_With_MSVC/05-PERF.md`：
+  - §3/§4/§5 标「旧口径」；lease_p50、fast cap64、spsc_cap1024 三行改「旧口径·不可用」；
+  - math exp/log 标「旧口径（已修复）」，并说明 `79c0d71` fdlibm 修复使 +941.2%/+689.0% 失效；
+  - 新增 §7（环境/主表/bench_math/新旧 CV 对照/结论/复跑命令/残余限制），
+    新表含 median/CV/p99 与相对差；
+  - §7.4 给出三项 CV 50–90% 的新旧对照：32.6/50.8→13.54/27.48、90.0/73.3→8.79/25.06、
+    50.8/33.9→0.74/2.61。
+- 原始数据归档：`tests/bench/results/windows-p0-20261122T014847Z/`、
+  `tests/bench/results/windows-math-p0-20261122T015138Z/`。
+
+### 残余与未做
+
+1. Linux fast_channel 的 cap64/spsc1024 仍有单轮离群（CV 21–54%），已在 P0-4 表下注明；
+   彻底消除需要 benchmark 内部按线程绑核（`tests/concurrency/bench_fast_channel.cpp`
+   不在本任务所有权内）。
+2. Windows `lease_p50`（MSVC）仍 >15%，根因是 Windows 定时器/调度唤醒抖动
+   （P50 观测 7–23ms），非绑核可解；要改需在 benchmark 里 `timeBeginPeriod(1)`
+   或改用高精度等待，同样不在所有权内。
+3. math `[bench]` 原文件未改（所有权），P0-3 以新增 `bench_math.cpp` 交付；
+   若要统一 `test_math.cpp` 口径，需要 math 模块 owner 另行处理。

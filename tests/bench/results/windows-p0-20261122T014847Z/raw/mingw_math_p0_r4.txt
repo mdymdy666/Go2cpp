@@ -1,0 +1,20 @@
+[bench_math] env=mingw rounds=5 warmup_rounds=1 iterations=10000000 inputs=4096
+[bench_math] round=1 case=sqrt ns=1.8488 mops=540.891
+[bench_math] round=2 case=sqrt ns=1.8607 mops=537.447
+[bench_math] round=3 case=sqrt ns=1.8521 mops=539.925
+[bench_math] round=4 case=sqrt ns=1.8545 mops=539.229
+[bench_math] round=5 case=sqrt ns=1.8540 mops=539.377
+[bench_math] case=sqrt iterations=10000000 warmup_rounds=1 rounds=5 median_ns=1.8540 cv_pct=0.21 p50_ns=1.8540 p99_ns=1.8607 mops_median=539.377 mops_mean=539.371
+[bench_math] round=1 case=exp ns=4.6367 mops=215.670
+[bench_math] round=2 case=exp ns=4.6546 mops=214.842
+[bench_math] round=3 case=exp ns=4.6663 mops=214.304
+[bench_math] round=4 case=exp ns=4.6659 mops=214.322
+[bench_math] round=5 case=exp ns=4.6338 mops=215.803
+[bench_math] case=exp iterations=10000000 warmup_rounds=1 rounds=5 median_ns=4.6546 cv_pct=0.30 p50_ns=4.6546 p99_ns=4.6663 mops_median=214.842 mops_mean=214.986
+[bench_math] round=1 case=log ns=4.5114 mops=221.661
+[bench_math] round=2 case=log ns=4.5104 mops=221.708
+[bench_math] round=3 case=log ns=4.5153 mops=221.471
+[bench_math] round=4 case=log ns=4.5143 mops=221.516
+[bench_math] round=5 case=log ns=4.5103 mops=221.715
+[bench_math] case=log iterations=10000000 warmup_rounds=1 rounds=5 median_ns=4.5114 cv_pct=0.05 p50_ns=4.5114 p99_ns=4.5153 mops_median=221.661 mops_mean=221.614
+[bench_math] failures=0

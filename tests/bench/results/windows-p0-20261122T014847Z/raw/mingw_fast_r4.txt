@@ -1,0 +1,22 @@
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+=== FastChannel bench: total=200000 reps=1 ===
+[线程 1P1C，taskset 2,3]
+  fast-cap0                  median  1561.69  min  1561.69  ns/op  bad=0
+  fast-cap64                 median     5.34  min     5.34  ns/op  bad=0
+  fast-cap1024               median     5.23  min     5.23  ns/op  bad=0
+  spsc-cap64                 median    10.74  min    10.74  ns/op  bad=0
+  spsc-cap1024               median    10.60  min    10.60  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap256                median    10.88  min    10.88  ns/op  bad=0
+  spsc-cap16                 median    11.47  min    11.47  ns/op  bad=0
+[Fiber 1P1C，1P/1M]
+  fiber-fast-cap0            median   804.63  min   804.63  ns/op  bad=0
+  fiber-fast-cap64           median    31.73  min    31.73  ns/op  bad=0
+  fiber-fast-cap1024         median     9.20  min     9.20  ns/op  bad=0
+  fiber-spsc-cap64           median    29.93  min    29.93  ns/op  bad=0
+[单线程快路径]
+  spsc-try-1T                median     1.52  min     1.52  ns/op  bad=0
+  fast-try-1T                median     4.64  min     4.61  ns/op  bad=0
+[汇总] bad=0
+[go2cpp] warning: growable fiber stack unavailable (platform has no SIGSEGV-backed stack growth); using fixed stacks of default 128 KiB. Increase SchedulerConfig::fiber_stack_size or the Fiber stack_size argument if deep stacks are expected.
