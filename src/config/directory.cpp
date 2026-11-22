@@ -123,15 +123,12 @@ bool IsSafeName(std::string_view name) noexcept {
 
 /// 拼接路径（`std::filesystem` 的编码转换会引入平台差异，这里只用字符串）。
 std::string JoinPath(const std::string& base, std::string_view name) {
-    if (base.empty()) {
-        return std::string(name);
-    }
-    std::string path = base;
-    if (path.back() != '/' && path.back() != '\\') {
-        path.push_back('/');
-    }
-    path.append(name);
-    return path;
+  if (base.empty()) {
+    return std::string(name);
+  }
+  // 用 fs::path 拼接：Windows 下统一为 '\\'，与测试/fstream 的期望一致
+  // （手拼 '/' 会得到混合分隔符，导致 Root() 与 fs::path(base)/name 比较失败）。
+  return (std::filesystem::path(base) / std::string(name)).string();
 }
 
 /// 路径是否存在（不区分文件/目录；错误码吞掉）。
