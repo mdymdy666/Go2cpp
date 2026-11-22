@@ -133,4 +133,10 @@ foreach(go_api_test ${GO_API_TESTS})
     set_tests_properties(${go_api_test} PROPERTIES TIMEOUT 180)
 endforeach()
 
+# sync/atomic 的主路径是 C++20 的 std::atomic_ref（Go 语义：seq_cst）；项目其余
+# 目标保持 C++17。C++17 下 sync_atomic.hpp 自动回退到 __atomic_*/_Interlocked*。
+if (TARGET go_api_atomic)
+    target_compile_features(go_api_atomic PRIVATE cxx_std_20)
+endif()
+
 message(STATUS "Go API compatibility layer: ON (tests=${GO_API_TESTS})")
