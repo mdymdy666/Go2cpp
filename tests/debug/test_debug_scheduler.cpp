@@ -268,7 +268,27 @@ void run_debug_scheduler_tests() {
                 std::this_thread::yield();
             }
         }
-        const auto during = proxy.SnapshotWith(with_fibers);
+        // **已知 flaky 的修复（272/283）**：`Mutex::Lock` 的慢路径先把等待
+        // 节点发布到 `m_waiters`（`Waiters()>0` 立刻可见），随后才在 park
+        // 路径（`Scheduler::park_wait` → `ensure_registered`）把 G 挂进
+        // 注册表；P7 之后 run-to-completion 的 G 根本不进表。因此
+        // 「Waiters 已 >0」并不保证「`DebugSnapshotTasks()` 已能看到该 G」，
+        // 固定时序采样会偶发拿到空 tasks（本机实测 2/10、9/100）。
+        // 这里把「采样窗口内必然出现」改为「**等待事件最终出现**」：
+        // 有界 10s 轮询直到 blocking 出现在快照里；不放松断言语义——下面
+        // 仍逐项校验 started / state / failed。
+        SchedulerDebugSnapshot during;
+        GO2CPP_REQUIRE_EVENTUALLY(
+            ([&] {
+                during = proxy.SnapshotWith(with_fibers);
+                for (const auto& t : during.tasks) {
+                    if (t.id == blocking->id()) {
+                        return true;
+                    }
+                }
+                return false;
+            })(),
+            std::chrono::seconds(10));
         GO2CPP_CHECK(!during.tasks.empty());
         bool found_blocking = false;
         for (const auto& t : during.tasks) {
