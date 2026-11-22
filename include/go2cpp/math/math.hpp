@@ -15,6 +15,13 @@
  *   特殊值行为与 Go 文档一致（`Sqrt(-0) == -0`、`Log(±0) == -Inf`、`Atan2(±0, -0) == ±Pi` 等），
  *   逐项对照过 Go 1.23 `go/src/math/` 下各 `.go` 文件的文档与实现。
  *
+ *   > **MinGW 例外（大任务 4，2026-11-22）**：MinGW-w64 的 `std::exp`/`std::log`
+ *   > 落到 libmingwex 的 x87 实现（`__expl_internal`/`fyl2x`），实测比 MSVC UCRT
+ *   > 慢 9.4×/6.9×。因此 `Exp`/`Log` 在 `GO2CPP_CC_MINGW` 下改为调用
+ *   > `detail::FdlibmExp`/`detail::FdlibmLog`（`src/math/exp_log.cpp`，Sun fdlibm
+ *   > 的纯 double 移植，按 SSE2 编译）；**MSVC 与 Linux 仍直接用系统 libm**，
+ *   > MSVC 性能不受影响。精度对拍见 `tests/math/test_exp_log.cpp`（max_ulp ≤ 1）。
+ *
  *   **哪些自己写**：
  *     - `Max`/`Min`：**不能**直接用 `std::max`/`std::min`（它们对 NaN 的取舍依赖参数顺序），
  *       必须按 Go 的顺序实现：先判 `+Inf`/`-Inf`，再判 NaN，最后处理 ±0；
@@ -88,6 +95,10 @@
  */
 
 #pragma once
+
+// `GO2CPP_CC_MINGW`：Exp/Log 的 MinGW 分支（见文件头「MinGW 例外」）。只引入
+// 宏定义，不带任何运行期依赖，保持 math 模块「纯计算、零依赖」的定位。
+#include "go2cpp/platform/compiler.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -478,6 +489,30 @@ inline constexpr std::uint64_t kFloat64PosInfBits = 0x7FF0000000000000ULL;
 /// `-Inf` 的位模式。
 inline constexpr std::uint64_t kFloat64NegInfBits = 0xFFF0000000000000ULL;
 
+/**
+ * @brief fdlibm 移植版 e^x（纯 double / SSE2；定义在 `src/math/exp_log.cpp`）。
+ *
+ * @details 直接搬用 Sun fdlibm `e_exp.c`（经 FreeBSD msun 取用）的参数归约 +
+ *          5 次 Remez 多项式 + 2^k 缩放，误差 < 1 ULP。上游用 x87 的 MinGW
+ *          `std::exp` 慢 9.4×，本实现没有 x87 指令。仅 `GO2CPP_CC_MINGW` 下由
+ *          `Exp` 调用；测试（`tests/math/test_exp_log.cpp`）在所有平台都直接
+ *          调用它与系统 libm 对拍。
+ * @param x 任意 double（含 NaN/±Inf/±0/次正规数）。
+ * @return e^x；溢出 `+Inf`，下溢 `+0`，NaN 输入返回 NaN。
+ */
+double FdlibmExp(double x) noexcept;
+
+/**
+ * @brief fdlibm 移植版 ln(x)（纯 double / SSE2；定义在 `src/math/exp_log.cpp`）。
+ *
+ * @details 搬用 Sun fdlibm `e_log.c`（经 FreeBSD msun 取用）。`ln(±0) = -Inf`、
+ *          `ln(x<0) = NaN`、次正规数先放大 2^54；误差 < 1 ULP。仅
+ *          `GO2CPP_CC_MINGW` 下由 `Log` 调用。
+ * @param x 任意 double。
+ * @return ln(x)；±0 返回 `-Inf`，负数/-Inf 返回 NaN，+Inf 返回 +Inf。
+ */
+double FdlibmLog(double x) noexcept;
+
 }  // namespace detail
 
 /**
@@ -560,11 +595,24 @@ inline double Cbrt(double x) noexcept { return std::cbrt(x); }
 inline double Hypot(double x, double y) noexcept { return std::hypot(x, y); }
 
 /// @copydoc Exp(double)
+/// @details MinGW 走 fdlibm 移植（`detail::FdlibmExp`）：libmingwex 的 `std::exp`
+///          是 x87 80 位实现，实测比 MSVC UCRT 慢 9.4×；移植版是纯 double/SSE2。
+///          MSVC 与 Linux 保持 `std::exp`，不改变原有性能与逐位行为。
+#if GO2CPP_CC_MINGW
+inline double Exp(double x) noexcept { return detail::FdlibmExp(x); }
+#else
 inline double Exp(double x) noexcept { return std::exp(x); }
+#endif
 /// @copydoc Exp2(double)
 inline double Exp2(double x) noexcept { return std::exp2(x); }
 /// @copydoc Log(double)
+/// @details MinGW 走 fdlibm 移植（`detail::FdlibmLog`），理由同 `Exp`（实测
+///          libmingwex 的 `std::log` 比 MSVC UCRT 慢 6.9×）。MSVC/Linux 不变。
+#if GO2CPP_CC_MINGW
+inline double Log(double x) noexcept { return detail::FdlibmLog(x); }
+#else
 inline double Log(double x) noexcept { return std::log(x); }
+#endif
 /// @copydoc Log2(double)
 inline double Log2(double x) noexcept { return std::log2(x); }
 /// @copydoc Log10(double)

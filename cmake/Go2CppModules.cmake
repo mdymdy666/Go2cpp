@@ -309,7 +309,9 @@ add_library(go2cpp_config
 
 # math 模块：Go math 最小子集。绝大多数函数委托 libm；Max/Min 与 Modf 的
 # 特殊值语义按 Go 文档自实现（详见 include/go2cpp/math/math.hpp）。
-add_library(go2cpp_math ${CMAKE_CURRENT_SOURCE_DIR}/src/math/math.cpp)
+add_library(go2cpp_math
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math/math.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/math/exp_log.cpp)
 # math/rand 模块：xoshiro256** + splitmix64 播种；全局函数用 std::mutex 保护，
 # 本地 Rand 实例不加锁（对齐 Go 的顶层函数 / *rand.Rand 划分）。
 add_library(go2cpp_rand ${CMAKE_CURRENT_SOURCE_DIR}/src/math/rand.cpp)
