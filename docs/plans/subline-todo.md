@@ -98,3 +98,37 @@
 - 矩阵可复跑（脚本 + 命令）；
 - 每行有 file:line 或「缺失」标记；
 - 给出「是否达到 80%」的**可审计结论**（而不是拍脑袋）。
+
+
+## TODO：项目裁剪工作（2026-11-22 用户要求「加入 TODO」）
+
+> 目标：**可裁剪构建**——核心最小集可独立编译/运行，其余模块与第三方依赖按需启用；同时裁剪无用代码与产物体积。
+> 当前状况：37 个模块目录 + 40 个顶层头 + 5 个第三方库（boost/fmt/sqlite/libcurl/openssl，见
+> `important_docs/compiler_diff/MinGW_With_MSVC/01-*.md`）全部默认构建，无模块级开关矩阵。
+
+### 任务（待排期，预计 2–4 天）
+
+1. **模块级裁剪（CMake option 矩阵）**
+   - 分级：`core`（runtime/fiber/scheduler/channel/context/error/time/sync/io 基座，**必选**）→
+     `net`（socket/net/http/websocket）→ `rpc`/`p2p`/`tunnel`/`relay`/`distributed` → `storage`/`cache` →
+     `media`/`frame`/`metrics`/`debug`/`config`/`logging`/`reflect`/`json`/`encoding`/`hash`/`compress`/`math`/`tools`
+   - 每个模块 `GO2CPP_MODULE_<NAME>=ON/OFF`；关闭时：不编译源、不拉依赖、测试目标不注册
+   - **验证**：`core-only` 构建 0 error + 核心测试全过；逐模块追加构建；依赖拓扑文档（谁依赖谁）
+2. **依赖裁剪（第三方库归零）**
+   - 逐个核查 `boost/fmt/sqlite/libcurl/openssl` 是 **production 依赖** 还是 **仅测试/对照依赖**（01-*.md 的调研材料）；
+   - 仅对照用途的 → 移到 `-DGO2CPP_WITH_BENCH_REF=OFF`（默认 OFF）；production 依赖 → 评估可替换性
+     （如 fmt → C++23 std::format）
+3. **代码裁剪**
+   - `docs/modules/loose-api.md` 的宽松 API 收编或删除；
+   - 31 个 `TODO(...)` 标记逐条处置（收编/删除/保留说明）；
+   - dead code（`nm` 未引用的公开符号）、未用 include、未用的测试辅助
+4. **产物裁剪**
+   - 按模块拆静态库（`go2cpp_core` / `go2cpp_net` / ...），exe 只链所需；
+   - 体积/依赖审计：`objdump -p` + `size`，记录最小核心集 vs 全量的体积差与 DLL 依赖
+5. **输出**：`docs/plans/trimming.md`（模块矩阵 + 依赖矩阵 + 依赖拓扑 + 最小构建命令 + 体积数据）
+
+### 验收
+- `core-only` 构建（0 error）+ 核心 ctest 全过有证据；
+- 逐模块开关的组合至少验证 3 种（core / core+net / 全量）；
+- 第三方依赖矩阵明确「production / test-only / none」；
+- 体积数据（至少 3 组对比）。
