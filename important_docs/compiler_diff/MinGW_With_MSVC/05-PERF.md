@@ -213,3 +213,77 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
   `taskset -c 10`，5 轮，go2cpp 9861.41 ns/op CV 1.32%、simdjson 5124.59 ns/op CV 1.61%、比值 1.92）。
 - 新旧口径 HEAD 不同（`61ccdca` → `c32b770`），math 差异主要来自 `79c0d71`；
   relay/fast 的代码路径也含期间的性能修复，故新旧中位数不能当作「纯口径效应」。
+
+## 8. 最终判据复核（新口径：绑核 + warmup + median/CV/p99）
+
+> **口径**：真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，`git log -1` = `b295167`（满足 ≥b295167）。
+> 两平台各 5 进程轮 + 1 轮预热；`bench_math` 另含每进程 5 轮（n=25）。单线程绑 CPU 30，fast_channel 1P1C 绑同一物理核的 SMT 兄弟 (30,31)；每轮前 CPU 利用率门禁 ≤25%。
+> median / CV=总体σ/μ / p99=最近秩（n=5 时即最大轮，仅作上界）。relay 的 8 线程项同样绑**单核**（8 线程过订阅），与旧表 609/746 ns 不可比，但两平台同口径。
+> **数据源**：`tests/bench/results/windows-p0-20261122T014847Z`、`windows-math-p0-20261122T015138Z` 的 summary.json/md + raw/*.txt；37 项由 raw 逐轮重解析，median/CV/p99 与 summary.json 交叉一致。
+> **判定**：`相对差 =(MSVC−MinGW)/MinGW`，正 = MSVC 值更大（ns 类 = MinGW 更快，Mops 类 = MSVC 更快）；`|相对差| ≤10%` 达标；`≤2×` = max/min ≤2.0。
+> **历史口径**：§1/§3/§4/§5 的「26 项仅 4 项达标、exp +941.2%」等均为旧口径（未绑核，HEAD `61ccdca`），不再作为当前结论；§7 仅覆盖 13 项子集，本节为 37 项全量复核。
+
+| # | 指标 | 单位 | MinGW 中位 | MSVC 中位 | 相对差 | CV% M/S | p99 M/S | ≤10% | ≤2× | 类 |
+|---|---|---:|---:|---:|---:|---:|---:|:--:|:--:|:--:|
+| 1 | math [bench2] Log | ns/op | 2.507 | 10.272 | +309.7% | 0.4/0.6 | 2.531/10.410 | ✗ | ✗ | B |
+| 2 | fast Fast cap64 | ns/msg | 5.22 | 12.97 | +148.5% | 8.8/25.1 | 6.40/13.83 | ✗ | ✗ | A |
+| 3 | fast Spsc Try 1T | ns/msg | 1.53 | 2.84 | +85.6% | 0.8/5.1 | 1.55/2.85 | ✗ | ✓ | D |
+| 4 | fast Fiber fast cap0 | ns/msg | 802.82 | 283.78 | -64.7% | 1.2/0.7 | 823.99/286.93 | ✗ | ✗ | A |
+| 5 | fast Fast cap0 | ns/msg | 1584.94 | 589.31 | -62.8% | 0.7/1.3 | 1594.65/606.68 | ✗ | ✗ | A |
+| 6 | fast Fiber fast cap64 | ns/msg | 31.73 | 15.04 | -52.6% | 3.0/2.9 | 33.52/15.57 | ✗ | ✗ | A |
+| 7 | math [bench2] Min/old | ns/op | 0.959 | 1.434 | +49.5% | 0.2/7.4 | 0.964/1.444 | ✗ | ✓ | D |
+| 8 | fast Fiber spsc cap64 | ns/msg | 29.71 | 15.49 | -47.9% | 2.8/25.3 | 31.00/27.02 | ✗ | ✓ | C |
+| 9 | math bench_math exp | Mops/s | 213.55 | 313.54 | +46.8% | 3.7/4.6 | 215.40/357.70 | ✗ | ✓ | D |
+| 10 | math [bench] exp | Mops/s | 211.57 | 303.77 | +43.6% | 0.1/0.6 | 211.92/306.09 | ✗ | ✓ | D |
+| 11 | math [bench2] Exp | ns/op | 4.429 | 6.339 | +43.1% | 0.0/1.3 | 4.430/6.504 | ✗ | ✓ | B |
+| 12 | math [bench2] Min/ref | ns/op | 1.004 | 1.433 | +42.7% | 0.3/7.1 | 1.011/1.438 | ✗ | ✓ | D |
+| 13 | math [bench2] Min | ns/op | 1.024 | 1.441 | +40.7% | 0.3/0.3 | 1.028/1.445 | ✗ | ✓ | D |
+| 14 | math [bench] log | Mops/s | 217.41 | 283.22 | +30.3% | 0.1/3.5 | 217.90/286.58 | ✗ | ✓ | D |
+| 15 | relay Lease 迟到 P50 | ms | 20.0 | 14.0 | -30.0% | 13.5/27.5 | 23.0/18.0 | ✗ | ✓ | C |
+| 16 | fast Spsc cap16 | ns/msg | 11.63 | 14.67 | +26.1% | 1.5/11.6 | 11.69/18.52 | ✗ | ✓ | D |
+| 17 | fast Spsc cap64 | ns/msg | 10.75 | 13.53 | +25.9% | 0.6/6.3 | 10.80/15.41 | ✗ | ✓ | D |
+| 18 | relay Lease Renew | ns/renew | 32.9 | 24.5 | -25.5% | 0.5/0.5 | 33.2/24.6 | ✗ | ✓ | A |
+| 19 | math bench_math log | Mops/s | 220.46 | 276.69 | +25.5% | 1.0/4.7 | 221.85/302.06 | ✗ | ✓ | D |
+| 20 | fast Spsc cap256 | ns/msg | 10.88 | 13.55 | +24.5% | 1.4/1.9 | 11.21/13.88 | ✗ | ✓ | D |
+| 21 | relay Hub 8t 共享 key | ns/iter | 129.2 | 160.3 | +24.1% | 3.1/5.4 | 139.3/178.2 | ✗ | ✓ | A |
+| 22 | fast Spsc cap1024 | ns/msg | 10.72 | 12.95 | +20.8% | 0.7/2.6 | 10.83/13.31 | ✗ | ✓ | D |
+| 23 | relay CloseKey 批量 | ns/conn | 147.2 | 120.3 | -18.3% | 18.0/11.3 | 220.4/153.1 | ✗ | ✓ | C |
+| 24 | math [bench2] Max | ns/op | 1.020 | 1.187 | +16.4% | 0.9/6.7 | 1.036/1.341 | ✗ | ✓ | D |
+| 25 | fast Fiber fast cap1024 | ns/msg | 9.04 | 7.62 | -15.7% | 3.2/2.8 | 9.63/8.05 | ✗ | ✓ | D |
+| 26 | fast Fast cap1024 | ns/msg | 5.54 | 4.67 | -15.7% | 2.8/4.5 | 5.70/5.04 | ✗ | ✓ | D |
+| 27 | relay Hub 只读 Lookup | ns/lookup | 67.2 | 77.3 | +15.0% | 1.5/6.6 | 68.6/89.8 | ✗ | ✓ | A |
+| 28 | relay Hub 单线程 R+L+U | ns/iter | 177.3 | 202.6 | +14.3% | 0.3/0.9 | 178.2/205.4 | ✗ | ✓ | A |
+| 29 | math [bench2] Sqrt/ref | ns/op | 7.138 | 7.945 | +11.3% | 7.1/0.4 | 8.440/8.005 | ✗ | ✓ | C |
+| 30 | math [bench2] Max/ref | ns/op | 1.029 | 1.144 | +11.2% | 0.2/0.4 | 1.029/1.151 | ✗ | ✓ | D |
+| 31 | math [bench2] Max/old | ns/op | 1.032 | 1.146 | +11.0% | 0.3/0.2 | 1.034/1.150 | ✗ | ✓ | D |
+| 32 | math [bench2] Sqrt | ns/op | 7.501 | 7.923 | +5.6% | 4.3/0.5 | 8.239/8.016 | ✓ | ✓ | — |
+| 33 | relay Hub 8t 独立 key | ns/iter | 135.6 | 141.5 | +4.4% | 0.9/1.7 | 137.0/145.7 | ✓ | ✓ | — |
+| 34 | math [bench] sqrt | Mops/s | 400.11 | 401.66 | +0.4% | 0.1/0.2 | 400.50/402.65 | ✓ | ✓ | — |
+| 35 | math bench_math sqrt | Mops/s | 539.08 | 539.10 | +0.0% | 0.8/0.6 | 541.17/546.80 | ✓ | ✓ | — |
+| 36 | relay 心跳抖动 P50 | ms | 6.0 | 6.0 | +0.0% | 0.0/0.0 | 6.0/6.0 | ✓ | ✓ | — |
+| 37 | fast Fast Try 1T | ns/msg | 4.65 | 4.65 | +0.0% | 0.5/1.6 | 4.70/4.84 | ✓ | ✓ | — |
+
+**统计（37 项 = relay 8 + fast 13 + math 16）**：`≤10%` **6** 项（sqrt×2、[bench2]Sqrt、hub 8t 独立、心跳 P50、fast Try 1T）；`>10%` **31** 项；`≤2×` **32** 项（含上述 6 项，即 >10% 且 ≤2× 为 26 项）；`>2×` **5** 项。
+**分类（31 项 >10%）**：A 可优化 **8** / B 输入域或语义 **2** / C 环境 **4** / D 工具链固有 **17**。
+
+- **A 可优化 8**：4 项 >2× 全在等待/唤醒簇（MinGW 慢：fast cap0 2.69×、fiber cap0 2.83×、fiber cap64 2.11×；MSVC 慢：fast cap64 2.48×）+ lease renew 1.34× + hub 单线程 1.14×、Lookup 1.15×、8t 共享 1.24×（P2 键构造/锁）。
+- **B 输入域/语义 2**：[bench2] Exp/Log 的输入是 ±1000：exp 走溢出、log 负半轴走 NaN，与 [bench] 正向域方向相反（[bench] exp = MinGW 慢 1.44×，[bench2] Exp = MinGW 快 1.43×；log 同理 1.30× vs 4.10×），不能当真实吞吐。
+- **C 环境 4**：CloseKey（MinGW 后 2 轮 185/220 vs 144–147，CV 18.0%）、Lease 迟到 P50（CV 13.5/27.5%，MSVC 5 轮 7–18 ms）、Fiber spsc cap64（MSVC 单轮 27.02 vs 15.4–16.3，CV 25.3%）、[bench2] Sqrt/ref（MinGW 单轮 8.44 离群，主行 Sqrt +5.6% 达标）。
+- **D 工具链固有 17**：exp/log 4 项（fdlibm vs UCRT，`79c0d71` 已把 9.4×/6.9× 收到 1.26–1.47×）、Max/Min 6 项（MSVC 位运算 codegen，P0 `8eaadc4` 已把 3.4× 收到 1.11–1.50×；bench2 的 5 个 ref/old 行是同一 `ours` 重复打印，按主行归 D/C）、spsc 有缓冲 4 项 + spsc Try 1.86× + fast/fiber cap1024（MSVC 原子/自旋序列；内存序已是 acquire/release，项目侧无杠杆）。
+
+> **JSON 轴（Linux g++ 13.3，非 MinGW/MSVC，单列）**：go2cpp 9861.41 ns/op（CV 1.32%）vs simdjson 5124.59（CV 1.61%），ratio **1.92×**（>10% 但 ≤2×）；`rounds.tsv` 起始 loadavg 1.46、门禁上限 2.40 未触发等待，不计入 37 项。
+
+**差距项 + 正解 + 工作量**：
+
+| 差距簇 | 代表项（倍率） | 正解 | 工作量 |
+|---|---|---|---|
+| 等待/唤醒（双向） | MinGW 慢：fast cap0 2.69×、fiber cap0 2.83×、fiber cap64 2.11×、lease renew 1.34×；MSVC 慢：fast cap64 2.48× | MinGW 侧绕开 winpthreads：`fast_channel` 等待门直接 `WaitOnAddress`（`platform/futex.hpp` 已有动态解析，P1 只把锁换成 FutexMutex）、复用等待节点、减少每消息注册，lease 用平台事件替代 `std::condition_variable`（waiter 计数 P1 已落）；MSVC 侧 cap64 待 profile（疑 `std::atomic::wait` 退化） | 4–6 人日（含 relay 4/4、fast 400k checks、fiber 回归） |
+| Hub 键/锁（MSVC 慢） | hub 单线程 1.14×、Lookup 1.15×、8t 共享 1.24× | P2 异构查找（string_view/transparent hash，去掉每次 `"room:"+to_string`）+ reserve + 分片锁 | 2–3 人日 |
+| 超越函数（MinGW 慢） | exp 1.44–1.47×、log 1.26–1.30× | fdlibm 已移植；再收敛只能「MSVC 也切 fdlibm」（判据归零但 MSVC 绝对性能 −30%）或 SIMD 近似（违反 1 ULP 契约）→ 不建议 | ≥5 人日 + 精度评审，建议按 D 关闭 |
+| Max/Min 位运算 | Min 1.41×、Max 1.11–1.16× | MSVC codegen 差异；无分支 `maxsd` 会破坏 Go 的 NaN 传播语义 | 反汇编 1–2 人日，收益不确定 |
+| spsc 有缓冲 + Try | 1.21–1.26×、spsc Try 1.86× | MSVC 原子序列；已用 acquire/release，无项目侧改动点 | 关闭（D） |
+| C 四项 | CloseKey 1.22×、Lease P50 1.43×、fiber spsc 1.92×、Sqrt/ref 1.11× | n 从 5 提到 15、Lease 用更高分辨率定时器后重测 | 0.5 人日 |
+
+**结论：性能判据「≤10%」未达成。** 37 项仅 6 项达标、31 项超差、5 项 >2×；真实最大差距 2.83×（fiber cap0），较历史口径的 9.4× 收窄 3.3 倍，>2× 的 4 项真实差距全在 A 的等待/唤醒簇。
+若 A 的 8 项全部收敛（乐观；P1 在 Linux 只拿到 1.09–1.13×），超差项 31→23、达标 6→14；D 的 17 项（exp/log、Max/Min、spsc/cap1024）需工具链级改动或牺牲精度，按现判据不可消除。
+**建议判据分层**：P0 路径 / A 类 ≤10%，其余登记项 ≤2× 并附 D 类豁免依据；「全项 ≤10%」在保留 UCRT/libm 差异时不可达，继续按该口径宣称「未达成」会掩盖已完成的 3.3× 收敛。
