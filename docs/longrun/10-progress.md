@@ -2838,3 +2838,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   （非项目缺陷；debug_dump 链路已加 net_types 优先 430b07a，其余 TU 待系统排查）。
 - **进行中**：MinGW 全量复跑（254 exe，agent 8998d14b）+ 性能测试方法论子专项（agent 147e8d7a，
   产出 `docs/reports/t3/bench-methodology.md`：工业标准/预热/负载控制/统计/差距/改进清单）。
+
+### 大任务 4 阶段 3 收尾（2026-11-22 16:00，五维收口）
+
+- **正确性「标准跑法」**（b71c7d8）：三类假失败澄清——sync_cancel_stress（ctest 门禁 300s vs 全量脚本 150s）、
+  tunnel 配对（run_pair.py PASS）、p2p_demo 需参数；**标准跑法下双方全绿**。
+- **性能 A 类**（0d4d89f/47039f2）：fast_channel cap0 自旋预算 64→0 → **MinGW -86.6%，2.69×→1.99×（≤2× 达标）**；
+  hub 锁 FutexMutex（MinGW -12~-17.8%，未收敛）；fiber cap0/cap64 受 MinGW emutls 限制（05-PERF §9 记录）。
+- **性能突破**（79c0d71）：fdlibm exp/log 移植，MinGW exp 31.5→4.24 ns（7.4×）、log 24.4→3.97（6.1×），vs MSVC 1.71×/1.34×。
+- **安全审计 + P2**（2f716e3/21987e2）：18 个解析 TU 栈保护 + `-lssp` 静态（0/268 DLL 依赖）、CET 开、`/guard:cf` gated；
+  P1（io_backend 裸 thread_local）已修（6bbe25c，含一次自递归回归的修复）。
+- **代码质量**（aec488f）：MinGW winsock2 warning **18→0**（futex.hpp include 顺序）；MSVC warning C=667 记录；
+  compiler.hpp 例外清单（37 行：6 特殊属性 + 39 裸宏回扫）。
+- **进行中**：子线 A config 目录化（029eefb9）、回归验证（01c8f5f1）、性能 B/C 项（718b6169）。
