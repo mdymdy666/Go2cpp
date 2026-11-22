@@ -1,0 +1,76 @@
+# 100 · 上下文进度检查点（2026-11-22 22:40）
+
+## 一、当前状态
+
+- **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
+- **分支**：`feat/isolated`
+- **HEAD**：`89cd52c`（标准跑法复核提交；其后工作树仅保留 `cmake/Go2CppModules.cmake` 裁剪半成品，未提交）
+- **定时任务**：`schedule-c50d0450-d768-4cea-9871-3a5301dac633` —— **用户要求取消**（本检查点写入时已删除）
+- **进程**：Windows `tasklist` 无 `go2cpp_*`/`ninja`/`cmake`/`cl.exe` 残留；WSL 曾清理一次
+  `go2cpp_tunnel_test`（197% CPU × 19 分钟）+ `ctest` + 包裹 bash
+
+## 二、本次已完成的重大成果（全部已提交）
+
+### tunnel（从「别人不用」到「三平台可用」）
+- **P0-1 流泄漏**（ee7117b）：HEAD/304 无 body 完成即释放；50×HEAD 120s → 流 0（基线 50 泄漏）、fd/线程 7/7。
+- **P0-2 并发**（64c1cd5）：max-streams 统一 1024、超限 503+指标（172/172）、CLOSE 超车修复；**1000 并发 21.4% → 100%**。
+- **T-03 Spawn 静默**（219b3d4）：Spawn 返回 bool + `spawn_failures_total` + ERROR 日志（errno）+ 公网 503。
+- **T-08 client RSS**（d2773a1）：分配器常驻根因（glibc mmap 阈值 128K→256K）；mallopt + 60s idle trim；**66.5MB → 10.0MB**。
+- **安全批一**（ee7117b）：token 必填、禁子域顶替、session-id 绑定（sha256 前 16B）、max_connections/registrations。
+- **TLS**（0ad8c14/aa10aa9/4530831/7ca1d09）：Linux OpenSSL 透明层（control+data 每连接 TLS、fail-closed）+ CLI
+  `--tls/--tls-cert/--tls-key/--tls-ports/--tls-ca` + session-id 回传；**Windows 无 OpenSSL → fail-closed（rc=2，env 路径堵死）**。
+- **T-04 协程模型**（621f116）：accept 单线程 + 每连接协程（ucontext）——Linux 明文 1000 并发 **11–12 线程/91–119MB**
+  （旧 4807–5105/482–512MB）、1.13–1.23s（旧 3.5s）。
+- **架构债 A**（68b49b5）：`FiberRuntime` → `concurrency/coroutine.hpp`（580 行，零状态派生）。
+- **TLS 协程**（94d4eb8）：WaitFd 每 fd watcher（libuv uv__io_t）+ 每等待节点（Go sudog）；**TLS echo 1000/1000 6 线程、
+  端到端 1000/1000 12 线程 0.64s**（旧线程模式 4499–4687）。
+- **Windows 协程**（97d9256）：`detail::MakeContext/JumpContext`（fcontext）；**MSVC/MinGW 1000/1000 @ 42 线程**（旧 6032）。
+- **metrics 端点**（4f0b6c6）：`/__tunnel__/metrics`（Prometheus 10 项）+ `/__tunnel__/status` JSON + `--metrics-token`。
+- **易用性**（0891cb9）：`run_pair.py` 零参数一条命令（明文/TLS）+ quickstart 60 行；**CI 脚本**（ca0407b，8/8 PASS 62.6s）。
+- **测试覆盖**（a2819bd）：7 组 184 checks；`go2cpp_tunnel_test` 5,501,102 checks/0；4 变异红绿。
+- **文档 13 份**：audit/stress/stress-final/stress-v2/security/tls/tls-coroutine/tls-coroutine-impl/before-after/reply/deploy/
+  doc-index/windows-verify/windows-coroutine/tests（`docs/reports/t3/tunnel-*.md`）+ 主文档 153 行 + 部署 120 行 + 集成示例。
+
+### Go API（可审计）
+- **覆盖率矩阵**（28941c8/`scripts/go_api_coverage.py`）：Go 1.27.1 AST 3320 导出符号 → **API 28.37%**（942/3320）、
+  核心 32.34%、Top20 加权 38.2%；**80% 未达成且数学上限 65.3%**（15 零覆盖包），A+B 全做 79.91%（**325–670 人日**）。
+- **170 个 A 类别名**（f739b38）+ **sync/atomic 94 符号**（04bf488，100%，三平台 × C++20/C++17 全 195/0）。
+
+### 其他
+- **config 目录化强原子**（345a97d/9b56a5e/2eccd06/090e39c）：`config/<module>/<section>.ini`、torn=0（80 万读×100 更新）、
+  读性能 ratio ≤1.08、Linux 13/13 + MinGW 133+26 checks、MSVC forceinline 44→17ns。
+- **安全 P2**（21987e2）：18 解析 TU 栈保护 + `-lssp` 静态（0/268 DLL 依赖）+ CET + `/guard:cf`。
+- **代码质量**：Linux 0 warning、MinGW winsock **18→0**、MSVC C=667 记录；compiler.hpp 24 处迁移 + 例外清单。
+- **依赖审计**（2914a62）：boost/fmt/libcurl=**none**（可删）、sqlite 可选、OpenSSL production；**TLS 配置 2 风险已修**
+  （912bd70：net.cpp 条件编译 + 自适应 TLS 默认）。
+- **标准跑法**（89cd52c）：sync 5.53s（门禁 300s）、tunnel Linux 明文/TLS PASS、MinGW 0.66s、MSVC 0.41s、p2p 需参数。
+
+## 三、未完成 / 恢复入口
+
+### 2 个 agent 的检查点（用户要求保存后等待唤醒）
+| agent | 任务 | 检查点（应已写） |
+|---|---|---|
+| `63169d39-d027-43d1-b79d-3f3790106181` | 大任务 4 全量复测（→04-VERIFICATION + task4 §1/§2） | `docs/longrun/agent-63169d39-checkpoint.md` |
+| `b7641ab5-a2d2-4162-9bb1-c3d18962dbd8` | 大任务 4 性能定稿（→05-PERF §9/§11/§12 + task4 §3） | `docs/longrun/agent-b7641ab5-checkpoint.md` |
+
+**唤醒方式**：`send_message(<agent_id>, "继续")`（它们读自己的检查点恢复）。
+
+### 大任务 4 剩余（未定稿）
+1. **正确性**：全量复测（Linux/MinGW/MSVC 最新 HEAD）→ `04-VERIFICATION.md` 定稿；
+2. **性能**：`05-PERF.md` §9/§11/§12 定稿（A 类现状：fast cap0 1.90× 达标、lease 0.947× 达标、hub 1.241×、
+   fiber cap0 3.11× emutls 硬约束、D 类 19 项工具链）；
+3. **代码质量**：MSVC 667 warning 分类/清零（已记录，未清）；
+4. **`task4-phase3-report.md`** 最终定稿。
+
+### 新 TODO（用户已加入 `docs/plans/subline-todo.md`）
+1. **Go API 覆盖率矩阵**：已完成（28.37% 可审计）；**路线图**：现实 43.7% 需再补 ~500 符号（A 类第二批已中断）；
+2. **项目裁剪**：`cmake/Go2CppModules.cmake` 有 +47 行半成品（`GO2CPP_MODULE_NET` 开关）；需完成 core-only 构建验证；
+3. **T-05**（Windows 路径模式未覆盖）；**Windows TLS 真加密**（Schannel 3–5 人日 / 静态 OpenSSL 1.5–2 人日）；
+4. **子线 B**（net/分布式 Channel）：只留 TODO，等用户指示。
+
+### 关键注意
+- **`go2cpp_tunnel_test` 慢**：正常 82–98s，但在 63169d39 的 ctest 中出现 5.5min+、185–197% CPU——需查是否与
+  `GO2CPP_MODULE_NET` 裁剪半成品（构建不完整）有关；agent 检查点里应有判断；
+- **进程纪律**：跑测试必须 `timeout`；跑完 `ps aux | grep go2cpp_` 确认 0 残留（今晚两次因无超时导致卡顿）。
+- **文件所有权**：同文件多 agent 曾两次冲突（`coroutine.hpp` 被整体覆盖后合并、`m_fiber_mode` 交叉）——下次派发
+  必须写「区段所有权」（`#if` 分支/函数级）。
