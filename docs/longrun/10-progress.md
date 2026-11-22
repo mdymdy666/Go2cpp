@@ -2851,3 +2851,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **代码质量**（aec488f）：MinGW winsock2 warning **18→0**（futex.hpp include 顺序）；MSVC warning C=667 记录；
   compiler.hpp 例外清单（37 行：6 特殊属性 + 39 裸宏回扫）。
 - **进行中**：子线 A config 目录化（029eefb9）、回归验证（01c8f5f1）、性能 B/C 项（718b6169）。
+
+### 收尾冲刺（2026-11-22 18:00）
+
+- **P2-12 正确性修复**（02c4065）：`LastBackendCreateError` 返回**值**导致写入点赋值无效 → 拆
+  `MutableBackendCreateError()`（引用写）+ 公开 `const&`（读）；`test_io:1221/1222` 转绿。
+- **debug_scheduler flaky**（2f6d848）：根因 `Mutex::Lock` 慢路径 waiters 先于 G 注册 → 调试快照偶发空 tasks；
+  改 `GO2CPP_REQUIRE_EVENTUALLY(10s)` 有界等待；串行 ×3 + 4×yes 负载 ×3 全绿；变异（超时 0）6/100 红。
+- **正确性标准跑法**（b71c7d8）：sync（ctest 300s）/tunnel 配对/p2p_demo 参数三类假失败澄清。
+- **子线 A**（345a97d/9b56a5e/2eccd06/090e39c）：config 目录化强原子，torn=0（80 万读×100 更新），
+  Linux 13/13 + MinGW 133+26 checks；MSVC forceinline 修复（Get 44→17ns）。
+- **性能 A 类**（进行中）：hub（39941cfb：string_view/分片锁/bench 键构造）、lease（238dc387：平台事件替代 cv）；
+  fast cap0 已达标 1.90×；fiber cap0 3.11× 受 emutls 限制（登记）。
