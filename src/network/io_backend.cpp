@@ -21,6 +21,12 @@ IOBackendFactory WsaPollBackendFactory();
 #endif
 
 namespace {
+
+// 线程局部「最近一次失败原因」槽：**平凡指针**（非 std::string 对象）——
+// MinGW emutls 析构顺序会让非平凡 thread_local 的析构访问已释放块 →
+// 0xC0000374（大任务 4 根因）。懒分配、故意不释放（进程生命周期）。
+thread_local std::string* t_last_backend_create_error_slot = nullptr;
+
 constexpr std::uint64_t kWakeToken = 0;
 constexpr std::uint32_t kRead = 0x01U;
 constexpr std::uint32_t kWrite = 0x02U;
@@ -261,7 +267,12 @@ IOBackendPtr CreateBackend(const std::string& name) {
 }
 
 std::string LastBackendCreateError() {
-    return LastBackendCreateError();
+    if (t_last_backend_create_error_slot == nullptr) {
+        t_last_backend_create_error_slot = new (std::nothrow) std::string();
+    }
+    static std::string fallback;
+    return t_last_backend_create_error_slot != nullptr ? *t_last_backend_create_error_slot
+                                                       : fallback;
 }
 
 /// 函数功能：返回当前平台的默认 IO 后端名称。
