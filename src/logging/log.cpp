@@ -825,7 +825,10 @@ bool FileSink::TryReopenLocked(bool force) {
  * step1. 取实例锁 + 共享路径锁（同进程多实例串行化，D-02）；
  * step2. 流为空或状态坏时按限频自动重开；失败保留旧流并计数（D-03）；
  * step3. 一次 `stream->write()` 写出整条格式化文本（无用户态缓冲 = 一次 write）；
- * step4. `Warn` 及以上立即 `flush()`，保证错误日志可被外部收集器马上读到。
+ * step4. 立即 `flush()`：MSVC 的 `basic_filebuf::setbuf` 是空操作，
+ *        `pubsetbuf(nullptr, 0)` 不生效，超过内部缓冲区的记录会被拆成多次系统写；
+ *        同路径多实例下第二次写可能被别的实例插入而出现半行（D-02 在 MSVC 回归）。
+ *        写完即 flush 让本条记录在持有路径锁期间完整落盘，与 libstdc++ 的无缓冲语义对齐。
  */
 void FileSink::Write(const LogRecord& record, std::string_view formatted) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -838,7 +841,9 @@ void FileSink::Write(const LogRecord& record, std::string_view formatted) {
         SetLastErrorLocked("写入日志文件失败: " + m_path);
         return;
     }
-    if (record.level >= Level::Warn) m_file_stream->flush();
+    // MSVC 上 setbuf 不生效：每条记录写完立即 flush，保证整条记录一次落盘（D-02）。
+    (void)record;
+    m_file_stream->flush();
 }
 
 void FileSink::Flush() {

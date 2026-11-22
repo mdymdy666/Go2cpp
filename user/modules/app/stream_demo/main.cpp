@@ -66,7 +66,7 @@ using go2cpp::app::StreamKindName;
 /// @brief 演示参数。
 struct Options {
     std::string file;                              ///< 输入文件；空=自动生成。
-    std::string workdir = "/tmp/go2cpp_stream_demo";  ///< 工作目录。
+    std::string workdir;  ///< 工作目录；空=系统临时目录下的 go2cpp_stream_demo。
     std::size_t kv_bytes = 64 * 1024;              ///< 大 KV 值的字节数。
     std::uint32_t chunk_size = 128 * 1024;         ///< 资源块大小。
 };
@@ -150,7 +150,7 @@ void PrintUsage(const char* program) {
         "用法: %s [--file <输入文件>] [--workdir <目录>] [--kv-bytes N]\n"
         "         [--chunk-size N]\n"
         "  --file       要传的文件；不传则自动生成 1 MiB 确定性文件\n"
-        "  --workdir    输入/输出文件目录（默认 /tmp/go2cpp_stream_demo）\n"
+        "  --workdir    输入/输出文件目录（默认 <系统临时目录>/go2cpp_stream_demo）\n"
         "  --kv-bytes   大 KV 值的字节数（默认 65536，>4096 即触发流式模式）\n"
         "  --chunk-size 资源块大小（默认 131072，范围 64KiB..4MiB）\n",
         program);
@@ -432,6 +432,12 @@ int main(int argc, char** argv) {
             PrintUsage(argv[0]);
             return 2;
         }
+    }
+    if (options.workdir.empty()) {
+        std::error_code ec;
+        const auto temp = std::filesystem::temp_directory_path(ec);
+        options.workdir =
+            ((ec ? std::filesystem::path(".") : temp) / "go2cpp_stream_demo").string();
     }
     return Run(options);
 }
