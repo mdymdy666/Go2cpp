@@ -70,6 +70,11 @@ if (WIN32)
         # MinGW ld 顺序敏感：同一组库再追加到标准库变量（链接行末尾）。
         set(CMAKE_CXX_STANDARD_LIBRARIES
             "${CMAKE_CXX_STANDARD_LIBRARIES} -lws2_32 -liphlpapi -lwinmm")
+        # 静态链接 C++ 运行时：Windows 上双击 exe 时，PATH 里可能先命中旧
+        # MinGW（如 D:\MinGW_win64 8.1）的 libstdc++-6.dll，缺 GCC 13 的
+        # std::filesystem 符号 → 「无法定位程序输入点」。静态链接后 exe 不依赖
+        # libstdc++-6/libgcc_s_seh-1，可在任意 PATH 下直接运行（大任务 4 修复）。
+        add_link_options(-static-libstdc++ -static-libgcc)
     endif()
 endif()
 if (NOT MSVC)
