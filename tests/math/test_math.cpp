@@ -1198,6 +1198,19 @@ void RunBenchmarks() {
         first[i] = distribution(rng);
         second[i] = distribution(rng);
     }
+    // B 类口径修正（05-PERF §8）：exp/log 用真实输入域，与 [bench] 的
+    // exp∈[-5,5]、log∈[1e-3,1e3] 对齐。原先复用 ±1000：exp 几乎全部落进
+    // 溢出/下溢分支、log 一半落在负半轴（NaN），测的是异常路径而非正常
+    // 吞吐，曾据此得出「MinGW Exp/Log 快 43%/310%」的假差距。Max/Min/Sqrt
+    // 仍用 ±1000（其语义与域无关/由功能测试覆盖）；比值阈值不因改域放宽。
+    std::uniform_real_distribution<double> exp_distribution(-5.0, 5.0);
+    std::uniform_real_distribution<double> log_distribution(1.0e-3, 1.0e3);
+    std::vector<double> exp_inputs(kMicroInputs);
+    std::vector<double> log_inputs(kMicroInputs);
+    for (std::size_t i = 0; i < kMicroInputs; ++i) {
+        exp_inputs[i] = exp_distribution(rng);
+        log_inputs[i] = log_distribution(rng);
+    }
     std::printf("[math][bench2] 直接调用微基准：%zu 次/轮，%d 轮取中位，"
                 "参照系统 libm（fmax/fmin/sqrt/exp/log）\n",
                 kMicroIterations, kMicroRounds);
@@ -1222,15 +1235,15 @@ void RunBenchmarks() {
                                             [](double x, double) { return std::sqrt(x); }));
     const double exp_ratio =
         ReportBenchmarkPair("Exp",
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                            BenchmarkDirect(exp_inputs, second, kMicroIterations, kMicroRounds,
                                             [](double x, double) { return m::Exp(x); }),
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                            BenchmarkDirect(exp_inputs, second, kMicroIterations, kMicroRounds,
                                             [](double x, double) { return std::exp(x); }));
     const double log_ratio =
         ReportBenchmarkPair("Log",
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                            BenchmarkDirect(log_inputs, second, kMicroIterations, kMicroRounds,
                                             [](double x, double) { return m::Log(x); }),
-                            BenchmarkDirect(first, second, kMicroIterations, kMicroRounds,
+                            BenchmarkDirect(log_inputs, second, kMicroIterations, kMicroRounds,
                                             [](double x, double) { return std::log(x); }));
 
     // 同体 inline 参照对比：只反映调用边界（out-of-line/PLT vs 内联）。
