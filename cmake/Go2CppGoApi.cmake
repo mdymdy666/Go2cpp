@@ -61,7 +61,7 @@ target_include_directories(go2cpp_go_api INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(go2cpp_go_api INTERFACE cxx_std_17)
 
-# Go 标准库缺口的四个测试（os/signal、hash/crc32、crypto/rand、flag）。
+# Go 标准库缺口的测试（os/signal、hash/crc32、crypto/rand、flag、sync/atomic）。
 # signal 依赖 fork/sigaction，只在 UNIX 上构建；其余跨平台。
 set(GO_API_TESTS
     go_api_net
@@ -69,7 +69,9 @@ set(GO_API_TESTS
     go_api_stress
     go_api_crc32
     go_api_crypto_rand
-    go_api_flag)
+    go_api_flag
+    go_api_atomic
+    go_api_aliases)
 if (UNIX)
     list(APPEND GO_API_TESTS go_api_signal)
 endif()
@@ -105,6 +107,14 @@ foreach(go_api_test ${GO_API_TESTS})
             GO_API_RAND_ORACLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/go_api/testdata/rand_oracle.txt")
     elseif (go_api_test STREQUAL "go_api_flag")
         set(go_api_source ${CMAKE_CURRENT_SOURCE_DIR}/tests/go_api/test_go_flag.cpp)
+    elseif (go_api_test STREQUAL "go_api_atomic")
+        # sync/atomic 的 94 个符号是纯头文件实现，不依赖任何运行时库。
+        set(go_api_source
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/go_api/test_sync_atomic.cpp)
+    elseif (go_api_test STREQUAL "go_api_aliases")
+        # A 类别名第一批（fmt/strings/bytes/strconv/sort/errors/time/os/io，168 个符号）。
+        set(go_api_source
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/go_api/test_go_aliases.cpp)
     else()
         set(go_api_source ${CMAKE_CURRENT_SOURCE_DIR}/tests/go_api/test_go_signal.cpp)
     endif()
