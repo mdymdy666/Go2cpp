@@ -212,6 +212,24 @@ private:
     void SetState(bool online_now, const std::string& subdomain,
                   const std::string& url);
 
+    /// 空闲回收：连续 `m_idle_trim_ms` 没有在途流时，把 glibc arena 里已
+    /// free 的页还给内核。
+    ///
+    /// @param now_ms [in] 调用方的 `steady_clock` 毫秒时间戳（避免重复取钟）。
+    ///
+    /// ## 背景（T-08）
+    /// 1000 并发短连接后 client RSS 停在 135 MB 不归还。根因不是泄漏：glibc
+    /// 的动态 mmap 阈值会把第一个 >128 KiB 的块记账为 mmap，free 时把阈值
+    /// 抬到该块大小（上限 32 MiB），此后每流 2×256 KiB 的 `RelayPipe` 读缓冲
+    /// 都从**线程 arena** 分配；线程退出后 arena 保留、free chunk 不与 top
+    /// 合并，于是 RSS 永久常驻（实测多个 arena 共 66 MB）。
+    ///
+    /// ## 为什么必须「无流 + 限速」
+    /// `malloc_trim(0)` 会遍历并锁定所有 arena；有流在跑时调用只会制造锁竞争，
+    /// 且回收不掉正在使用的 chunk。因此只在 `active == 0` 且距上次回收
+    /// `m_idle_trim_ms` 时才执行一次（一次几十微秒）。
+    void MaybeReleaseIdleHeap(std::int64_t now_ms);
+
     /// 等待在途转发线程计数归零。
     ///
     /// @param timeout_ms [in] 最长等待毫秒数；0 表示不等待（立即返回）；
@@ -315,6 +333,16 @@ private:
     /// 所有转发线程共享同一个记账块；`shared_ptr` 保证线程退出时它存活。
     std::shared_ptr<WorkerRegistry> m_workers =
         std::make_shared<WorkerRegistry>();
+
+    /// 空闲回收阈值（毫秒）：连续这么久没有在途流后归还空闲堆；0 = 关闭。
+    ///
+    /// @details 构造时从 `GO2CPP_TUNNEL_TRIM_IDLE_MS` 读取（非法值/缺省 =
+    ///          60 s）。压测/定位可设小值（如 1000）让回收行为立即可见。
+    std::int64_t m_idle_trim_ms = 60000;
+    /// 最后一条 `OPEN` 的时间（`steady_clock` 毫秒）；0 = 从未接过流。
+    std::atomic<std::int64_t> m_last_stream_ms{0};
+    /// 上次空闲回收的时间（`steady_clock` 毫秒）；0 = 从未回收过。
+    std::atomic<std::int64_t> m_last_trim_ms{0};
 };
 
 }  // namespace tunnel

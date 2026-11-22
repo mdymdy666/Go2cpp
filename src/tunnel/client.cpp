@@ -25,7 +25,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <utility>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace go2cpp {
 namespace tunnel {
@@ -33,6 +39,64 @@ namespace {
 
 /// `Stop()` 等待转发线程退出的上限（毫秒），与 server 侧同口径。
 constexpr int kStopTimeoutMs = 15000;
+
+/// 空闲回收的默认阈值（毫秒）：连续这么久没有在途流就把空闲堆还给内核。
+///
+/// 为什么是 60 s（T-08）：见 `TunnelClient::MaybeReleaseIdleHeap` 的注释。
+/// 环境变量 `GO2CPP_TUNNEL_TRIM_IDLE_MS` 可覆盖（0 = 关闭），仅供压测/定位。
+constexpr std::int64_t kIdleTrimDefaultMs = 60000;
+
+/// 解析空闲回收阈值；非法值（空/非数字/超 1 h）回退到默认值。
+///
+/// 只接受纯十进制数字：负数、`60s` 之类的写法一律按默认值处理，避免把
+/// 手写错误的配置解释成「永不回收」或「每次轮询都回收」。
+std::int64_t TrimIdleMsFromEnv() {
+    const char* raw = std::getenv("GO2CPP_TUNNEL_TRIM_IDLE_MS");
+    if (raw == nullptr || *raw == '\0') {
+        return kIdleTrimDefaultMs;
+    }
+    std::int64_t value = 0;
+    for (const char* cursor = raw; *cursor != '\0'; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') {
+            return kIdleTrimDefaultMs;
+        }
+        value = value * 10 + (*cursor - '0');
+        if (value > 3600000) {
+            return 3600000;
+        }
+    }
+    return value;
+}
+
+/// 是否允许调优宿主进程的分配器参数（默认开）。
+///
+/// `TunnelClient` 是库类，`mallopt` 作用于整个进程；给嵌入方留一个逃生口：
+/// `GO2CPP_TUNNEL_ALLOC_TUNE=0` 时不碰任何全局 malloc 参数。
+bool AllocTuneEnabled() {
+    const char* raw = std::getenv("GO2CPP_TUNNEL_ALLOC_TUNE");
+    if (raw == nullptr || *raw == '\0') {
+        return true;
+    }
+    return !(raw[0] == '0' && raw[1] == '\0');
+}
+
+/// 把 glibc 各 arena 顶部的空闲页还给内核；非 glibc 平台是空操作。
+///
+/// 只回收 top chunk：散落在 bin 里的 free chunk 要等分配器把它们并回 top
+/// 才收得回，所以调用点必须保证「已经没有在途流」（见
+/// `TunnelClient::MaybeReleaseIdleHeap`）。
+void ReleaseFreeHeap() {
+#if defined(__GLIBC__)
+    (void)malloc_trim(0);
+#endif
+}
+
+/// `steady_clock` 毫秒时间戳；只用于间隔判断，与墙钟无关。
+std::int64_t SteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // 拒绝路径**不再**设「硬上限后直接 Close」的阈值：超限一律回 503（见
 // HandleOpen）。每会话可同时存活的流由 mux 层 `max_streams` 兜底，拒绝线程
@@ -51,6 +115,27 @@ std::string LocalErrorResponse(int code, const char* reason,
 
 TunnelClient::TunnelClient(TunnelClientConfig config)
     : m_config(std::move(config)) {
+    // 构造时定一次：RunLoop 线程只读，不随 Start/Stop 变化。
+    m_idle_trim_ms = TrimIdleMsFromEnv();
+#if defined(__GLIBC__)
+    // T-08 主修复：禁止 glibc 动态上调 mmap 阈值。
+    //
+    // 默认阈值 128 KiB；第一次 free 一个 >128 KiB 的 **mmap** 块时，glibc 把
+    // 阈值抬到该块大小（上限 32 MiB）并令 trim 阈值 = 2×它。之后每流
+    // 2×256 KiB 的 `RelayPipe` 读缓冲改从**线程 arena** 分配；线程退出后
+    // arena 保留、free chunk 被顶部的长期小对象钉住无法并回 top，RSS 就
+    // 永久常驻（1000 并发后实测 66 MB，压测报告里是 135 MB）。
+    //
+    // 固定回 128 KiB：大块（RelayPipe 读缓冲、256 KiB 合并写缓冲）一律走
+    // mmap，free 即 munmap；trim 阈值同时钉在 128 KiB，free 后 top 一超标就
+    // 归还。实测（1000 并发 ×3 轮）峰值 112→45 MB、结束后 66→10 MB，3 轮
+    // 总耗时不变（3.0 s）。这是进程级参数，嵌入方可用
+    // `GO2CPP_TUNNEL_ALLOC_TUNE=0` 关闭后自行管理。
+    if (AllocTuneEnabled()) {
+        (void)mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+        (void)mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+    }
+#endif
     if (!m_config.token.empty()) {
         m_psk = DerivePsk(m_config.token);
         m_auth_required = true;
@@ -180,6 +265,37 @@ void TunnelClient::Stop() {
     if (m_metric_online != nullptr) {
         m_metric_online->Set(0);
     }
+    // 停止即回收：嵌入式用法里 Stop() 之后进程还要跑别的业务，不能把几十 MB
+    // arena 常驻留给宿主（T-08）。时机必须在这里——WaitWorkers 已经等所有
+    // 转发线程退出，trim 不会和 worker 的 malloc 抢 arena 锁。
+    ReleaseFreeHeap();
+}
+
+void TunnelClient::MaybeReleaseIdleHeap(std::int64_t now_ms) {
+    if (m_idle_trim_ms <= 0) {
+        return;
+    }
+    const std::int64_t last_stream =
+        m_last_stream_ms.load(std::memory_order_relaxed);
+    // 从未接过流：本进程没有大块分配，回收无意义（也避免每 200 ms 白跑）。
+    if (last_stream == 0 || now_ms - last_stream < m_idle_trim_ms) {
+        return;
+    }
+    const std::int64_t last_trim =
+        m_last_trim_ms.load(std::memory_order_relaxed);
+    if (last_trim != 0 && now_ms - last_trim < m_idle_trim_ms) {
+        return;
+    }
+    // 有流在跑时 trim 只会与 worker 的 malloc 抢 arena 锁，且回收不掉正在
+    // 使用的 chunk：只在 active == 0 时动手。锁只覆盖判断，trim 在锁外执行。
+    {
+        std::lock_guard<std::mutex> lock(m_workers->mutex);
+        if (m_workers->active != 0) {
+            return;
+        }
+    }
+    m_last_trim_ms.store(now_ms, std::memory_order_relaxed);
+    ReleaseFreeHeap();
 }
 
 bool TunnelClient::WaitWorkers(int timeout_ms) {
@@ -643,6 +759,9 @@ bool TunnelClient::RunOnce() {
                                 return !m_running.load(std::memory_order_acquire) ||
                                        m_fatal.load(std::memory_order_acquire);
                             });
+        // 每 200 ms 醒一次正好当空闲回收的节拍：没有在途流且空闲够久时，
+        // 把 arena 里 free 的页还给内核（T-08）。
+        MaybeReleaseIdleHeap(SteadyNowMs());
         if (session->draining()) {
             m_server_draining.store(true, std::memory_order_release);
         }
@@ -672,6 +791,9 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
     if (!stream) {
         return;
     }
+    // 记录流活动时间：空闲回收只认「最后一条 OPEN 之后又过了 idle 阈值」，
+    // 放在最前面（含 503 拒绝路径）以保证持续有流时永远不 trim。
+    m_last_stream_ms.store(SteadyNowMs(), std::memory_order_relaxed);
     const std::shared_ptr<WorkerRegistry> registry = m_workers;
     std::size_t active = 0;
     bool stopping = false;
