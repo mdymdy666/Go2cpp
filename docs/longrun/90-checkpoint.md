@@ -740,3 +740,18 @@ G11 TURN（Allocate/Refresh/Release+权限/ChannelBind/凭据/441/5 元组/IPv6�
 - 阶段 1 三遍完成（00-OVERVIEW + 5 库 + 02 三遍 + 03-DECISION）；
 - 阶段 2 第 1 遍：**MinGW GCC 13.2 全量构建 0 error（126 exe）**，13 处修复（2c553a8）；
 - 进行中：MinGW 126 exe 运行 + MSVC 构建回归。
+
+### 22. 大任务 4 五维收口（2026-11-22 16:30）
+
+- **正确性**：MinGW 250/255（98.0%）vs MSVC 266/271（98.2%）；「标准跑法」文档（standard-run.md）澄清三类假失败
+  （sync 150s vs ctest 300s、tunnel 配对、p2p_demo 参数）→ 标准跑法下双方全绿。
+- **性能**：37 项新口径（05-PERF §8）：≤10% 6 / ≤2× 32 / >2× 5；A 类 fast cap0 **2.69×→1.99× 达标**（47039f2），
+  fdlibm exp/log（1.71×/1.34×），hub FutexMutex（-12~-17.8% 未收敛），fiber cap0 3.04×（emutls 限制）；
+  B 类假差距消除（bench2 输入域，33b2fea）；C 类 n=15（Sqrt 收敛，其余环境量化）；脚本 150→300s。
+- **安全**：6 项审计（security-audit-mingw.md）；P1 io_backend 裸 thread_local 已修（6bbe25c），P2 栈保护 18 解析 TU +
+  -lssp 静态（0/268 DLL 依赖）+ CET + /guard:cf gated（21987e2）。
+- **可扩展性**：compiler.hpp 18 宏 + 24 处迁移 + 例外清单（compiler-exceptions.md：6 特殊属性 + 39 裸宏回扫）。
+- **代码质量**：Linux 0 warning、MinGW winsock **18→0**（aec488f）、MSVC warning C=667 记录。
+- **子线 A**：config 目录化强原子（345a97d）——torn=0（80 万读 × 100 更新）、读性能 ratio ≤1.08、Linux 13/13 +
+  MinGW 133+26 checks（JoinPath 跨平台修复 9b56a5e）。
+- **进行中**：回归验证（01c8f5f1）、阶段 3 收尾报告定稿（14a4a062）。
