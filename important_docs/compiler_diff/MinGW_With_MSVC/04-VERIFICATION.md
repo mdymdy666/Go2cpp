@@ -5,7 +5,9 @@
 > `debug_dump.hpp` 头顺序修复）。证据：`.dsh_tmp/t4_run_all.txt`（255 行逐 exe）、
 > `.dsh_tmp/t4_retry3.json`（失败项 3 次复跑）、`tests/tunnel/run_pair.py`（tunnel 配对日志）。
 > **MinGW 全量复跑（2026-11-22，255 exe）**：**MinGW 250 pass / 1 skip / 4 fail / 255（98.0%）**；
-> **MSVC 256 pass / 1 skip / 13 fail / 270（94.8%）**（2026-11-20 口径，本轮未复跑）。
+> **MSVC 266 pass / 1 skip / 4 fail / 271（98.2%）**（2026-11-22 全量复测，含 fdlibm/c178e32/91371a5/
+> b295167 等最新修复；剩余 4 项：sync_cancel_stress 155s 超 150s 门禁、tunnel-client/server 需配对、
+> p2p_demo 需参数——均非产品缺陷）。
 > 对比 2026-11-20 19:23 轮（247/254，6 fail）：`debug_module_demo` / `p2p_cross` / `rpc_cross` / `go2cpp_tests`
 > 4 项转绿；新增目标 `test_exp_log.exe`（fdlibm exp/log）1/1 PASS；剩余 4 项见 §7（2 项 flaky + 2 项 tunnel 配对环境）。
 > 修复前：MinGW 178/249（71.5%）、MSVC 242/266（90.6%）。**MinGW 通过率已超过 MSVC**（全量 exe 口径）。
