@@ -72,6 +72,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -130,7 +131,14 @@ inline WsaPollFn WsaPollProc() noexcept {
         if (module == nullptr) {
             return nullptr;
         }
-        return reinterpret_cast<WsaPollFn>(::GetProcAddress(module, "WSAPoll"));
+        // 经 void* + memcpy 转换：MinGW 的 -Wcast-function-type 不接受
+        // FARPROC→WsaPollFn 的 direct reinterpret_cast（Win32 上两者 ABI
+        // 同宽，memcpy 是标准的「按位取函数指针」写法）。
+        void* raw = reinterpret_cast<void*>(::GetProcAddress(module, "WSAPoll"));
+        WsaPollFn fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(raw), "FARPROC size mismatch");
+        std::memcpy(&fn, &raw, sizeof(fn));
+        return fn;
     }();
     return proc;
 }
@@ -576,6 +584,10 @@ inline bool CoroutineRuntime::Spawn(std::function<void()> fn) {
 }
 
 inline void CoroutineRuntime::RecycleFiber(Worker* worker, Fiber* fiber) {
+#if defined(_WIN32)
+    // Windows 的栈由 CreateFiber/DeleteFiber 管理，没有 free_stacks 缓存。
+    (void)worker;
+#endif
     if (fiber != nullptr) {
 #if defined(_WIN32)
         // 只删除已挂起的 fiber（当前在调度器栈上）；DeleteFiber 会一并释放

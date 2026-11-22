@@ -47,4 +47,4 @@ python tests\tunnel\run_pair.py --build-dir <Windows 构建目录> --local <端�
 ```
 `run_example.py` 的示例服务现场编译仅支持 Linux/WSL；Windows 验证请用 `run_pair.py`。
 
-验证于 feat/isolated @ 621f116（含 34b58f8 之后的 T-04）；明文与 --tls 各 1 次 PASS（2.8s / 3.0s）。
+验证于 feat/isolated @ 621f116；其后 e2153d1 仅文档提交。明文与 --tls 各 1 次 PASS（2.8s / 3.0s）。
