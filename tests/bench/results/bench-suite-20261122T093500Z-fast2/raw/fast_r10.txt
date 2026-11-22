@@ -1,0 +1,27 @@
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+=== FastChannel bench: total=200000 reps=1 ===
+[线程 1P1C，taskset 2,3]
+  fast-cap0                  median   192.14  min   192.14  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  fast-cap64                 median    14.67  min    14.67  ns/op  bad=0
+  fast-cap1024               median    15.31  min    15.31  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap64                 median    18.58  min    18.58  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap1024               median    14.37  min    14.37  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap256                median    20.87  min    20.87  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap16                 median    20.80  min    20.80  ns/op  bad=0
+[Fiber 1P1C，1P/1M]
+  fiber-fast-cap0            median   142.12  min   142.12  ns/op  bad=0
+  fiber-fast-cap64           median    11.91  min    11.91  ns/op  bad=0
+  fiber-fast-cap1024         median     8.24  min     8.24  ns/op  bad=0
+  fiber-spsc-cap64           median     9.78  min     9.78  ns/op  bad=0
+[单线程快路径]
+  spsc-try-1T                median     1.34  min     1.27  ns/op  bad=0
+  fast-try-1T                median     4.36  min     4.36  ns/op  bad=0
+[汇总] bad=0

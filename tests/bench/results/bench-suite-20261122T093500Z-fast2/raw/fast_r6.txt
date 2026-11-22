@@ -1,0 +1,25 @@
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+=== FastChannel bench: total=200000 reps=1 ===
+[线程 1P1C，taskset 2,3]
+  fast-cap0                  median   233.43  min   233.43  ns/op  bad=0
+  fast-cap64                 median    12.17  min    12.17  ns/op  bad=0
+  fast-cap1024               median    16.85  min    16.85  ns/op  bad=0
+  spsc-cap64                 median    18.49  min    18.49  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap1024               median    45.70  min    45.70  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap256                median    18.09  min    18.09  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap16                 median    30.45  min    30.45  ns/op  bad=0
+[Fiber 1P1C，1P/1M]
+  fiber-fast-cap0            median   146.51  min   146.51  ns/op  bad=0
+  fiber-fast-cap64           median    10.02  min    10.02  ns/op  bad=0
+  fiber-fast-cap1024         median     6.81  min     6.81  ns/op  bad=0
+  fiber-spsc-cap64           median     9.85  min     9.85  ns/op  bad=0
+[单线程快路径]
+  spsc-try-1T                median     1.24  min     1.23  ns/op  bad=0
+  fast-try-1T                median     4.62  min     4.56  ns/op  bad=0
+[汇总] bad=0

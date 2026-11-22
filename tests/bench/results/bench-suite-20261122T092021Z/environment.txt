@@ -1,0 +1,14 @@
+timestamp_utc=20261122T092021Z
+host=DESKTOP-S3JHU55
+kernel=Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+nproc=12
+cpu_model=AMD Ryzen 9 8945HX with Radeon Graphics
+loadavg_start=2.79 1.19 1.49 1/476 1812
+cpu_pin=10
+cpu_pair=10,11
+rounds=15
+warmup_rounds=1
+load_limit=1.5
+load_gate=strict
+gcc=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+python=Python 3.12.3

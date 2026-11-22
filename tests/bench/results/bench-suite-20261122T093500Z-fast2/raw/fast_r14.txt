@@ -1,0 +1,26 @@
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+=== FastChannel bench: total=200000 reps=1 ===
+[线程 1P1C，taskset 2,3]
+  fast-cap0                  median   126.93  min   126.93  ns/op  bad=0
+  fast-cap64                 median     7.36  min     7.36  ns/op  bad=0
+  fast-cap1024               median    15.90  min    15.90  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap64                 median    23.76  min    23.76  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap1024               median    15.47  min    15.47  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap256                median    26.11  min    26.11  ns/op  bad=0
+[Channel] WARN: 在非 Scheduler 线程上阻塞等待（futex），会卡住当前线程；在 Fiber 中调用可让出执行权，或改用 TrySend/TryRecv/带超时的接口；若确属有意阻塞，请用 Scheduler::BlockingRegion 声明
+  spsc-cap16                 median    20.28  min    20.28  ns/op  bad=0
+[Fiber 1P1C，1P/1M]
+  fiber-fast-cap0            median   137.59  min   137.59  ns/op  bad=0
+  fiber-fast-cap64           median    13.04  min    13.04  ns/op  bad=0
+  fiber-fast-cap1024         median     6.51  min     6.51  ns/op  bad=0
+  fiber-spsc-cap64           median     8.29  min     8.29  ns/op  bad=0
+[单线程快路径]
+  spsc-try-1T                median     1.18  min     1.18  ns/op  bad=0
+  fast-try-1T                median     4.38  min     4.38  ns/op  bad=0
+[汇总] bad=0
