@@ -200,7 +200,13 @@ std::string SockErrText(int code) {
     }
     return text;
 #else
-    return std::string(std::strerror(code));
+    // POSIX 的 strerror 对未收录的 errno 返回 "Unknown error"（部分实现带码），
+    // 与 Windows 分支统一成可诊断的 "socket error <code>"，避免不可排查的文本。
+    std::string text = std::strerror(code);
+    if (text.empty() || text.rfind("Unknown error", 0) == 0) {
+        return "socket error " + std::to_string(code);
+    }
+    return text;
 #endif
 }
 
