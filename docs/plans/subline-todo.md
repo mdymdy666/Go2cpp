@@ -78,3 +78,23 @@
 ## 子线 B（Net Channel）：**等待用户后续指示**（用户明确「非常复杂，先加入 TODO，后续等我说」）
 
 > 本文件的 B 草案保留作为讨论起点；**不排期、不开发**，等用户指示后再细化。
+
+
+## TODO：Go API 覆盖率矩阵（可审计版，2026-11-22 用户要求「加入 TODO 即可」）
+
+> 现状：大任务 1 的「Go 80% 以上常用接口」**没有系统性证据**——`go-api-compat.md` 验证的是
+> 「JinShan relay 的 Go 依赖」（net/sync/channel/time/io 五类），不是 Go 标准库全集。
+> 包级粗估约 35/40（≈87%），但 5–6 个是部分实现，**API 级覆盖率未知**；明确缺口：`regexp`、
+> `log/slog`、`encoding/xml`、`text/template`、`unicode/utf8` 独立包、`database/sql`、`net/textproto`。
+
+### 任务（待排期，预计 1–2 天）
+1. **导出 Go 符号清单**：`go doc -all <pkg>` 或 `go list -f '{{.GoFiles}}'` + AST，覆盖 Go 常用 ~40 包；
+2. **导出项目公开符号**：`clang -Xclang -ast-dump` 或正则扫描 `include/go2cpp/**`；
+3. **生成三列矩阵**：`Go 符号 → 项目符号（file:line）→ 测试（file:line）`；
+4. **统计**：包级覆盖率、API 级覆盖率（按符号数）、Top 20 核心包加权覆盖率；
+5. **输出** `docs/modules/go-api-coverage.md`（含缺口清单 + 优先级 + 建议补齐顺序）。
+
+### 验收
+- 矩阵可复跑（脚本 + 命令）；
+- 每行有 file:line 或「缺失」标记；
+- 给出「是否达到 80%」的**可审计结论**（而不是拍脑袋）。
