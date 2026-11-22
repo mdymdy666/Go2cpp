@@ -20,6 +20,7 @@
 
 #include "go2cpp/tunnel/client.hpp"
 
+#include "go2cpp/hash/sha256.hpp"
 #include "go2cpp/logging/log.hpp"
 #include "go2cpp/relay/splice_pipe.hpp"
 
@@ -109,6 +110,50 @@ std::string LocalErrorResponse(int code, const char* reason,
     return "HTTP/1.1 " + std::to_string(code) + " " + reason +
            "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: " +
            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+}
+
+/// 数据连接回传的会话绑定 id（32 个小写 hex 字符）；token 为空返回空串。
+///
+/// @details 算法必须与服务端 `DeriveSessionId`（src/tunnel/server.cpp）逐字节
+///          一致：`sha256("go2cpp-tunnel-session-v1" \x1f token \x1f subdomain)`
+///          取前 16 字节转小写 hex（常量见 protocol.hpp 的 `kSessionIdDomain` /
+///          `kSessionIdHexLen`）。服务端把它与注册控制连接时算出的 session_id
+///          做常量时间比较，不一致的数据连接直接拒绝——只凭子域名不能再挂
+///          数据连接截获流量（安全审查 P0「子域顶替」的客户端配套）。
+std::string DeriveDataSessionId(const std::string& token,
+                                const std::string& subdomain) {
+    if (token.empty()) {
+        return {};
+    }
+    std::string material(kSessionIdDomain);
+    material.push_back('\x1f');
+    material += token;
+    material.push_back('\x1f');
+    material += subdomain;
+    const auto digest = hash::Sha256::Digest(hash::ByteSpan(
+        reinterpret_cast<std::uint8_t*>(material.data()), material.size()));
+    static const char kHexDigits[] = "0123456789abcdef";
+    std::string session_id(kSessionIdHexLen, '\0');
+    for (std::size_t index = 0; index < kSessionIdHexLen / 2; ++index) {
+        session_id[index * 2] = kHexDigits[digest[index] >> 4U];
+        session_id[index * 2 + 1] = kHexDigits[digest[index] & 0x0FU];
+    }
+    return session_id;
+}
+
+/// 数据连接是否回退明文 token（旧服务端兼容开关，默认关）。
+///
+/// @details 服务端 ee7117b 起强制 session id；只有更早的服务端才只认
+///          `HELLO.token == 配置 token`。升级顺序应为「先服务端、后客户端」；
+///          必须反序时设 `GO2CPP_TUNNEL_LEGACY_DATA_TOKEN=1` 过渡。退化后
+///          服务端会打「明文 token 兼容路径」提示，且子域顶替风险重新出现
+///          ——只作临时逃生口。
+bool LegacyDataTokenEnabled() {
+    const char* raw = std::getenv("GO2CPP_TUNNEL_LEGACY_DATA_TOKEN");
+    if (raw == nullptr) {
+        return false;
+    }
+    return !(raw[0] == '0' && raw[1] == '\0');
 }
 
 }  // namespace
@@ -486,7 +531,15 @@ bool TunnelClient::ConnectAndRegister(bool data_role,
     hello.subdomain = active_subdomain.empty() ? m_config.subdomain
                                               : active_subdomain;
     hello.local_port = m_config.local_port;
-    hello.token = m_config.token;
+    // 数据连接回传 token+subdomain 派生的 session id：服务端据此绑定到注册
+    // 同一条子域的控制连接，防止只凭子域名挂载数据连接（P0「子域顶替」）。
+    // 控制连接保持明文 token——注册流程需要原始 token，且握手已由 PSK
+    // 挑战鉴权保护。
+    if (data_role && !LegacyDataTokenEnabled()) {
+        hello.token = DeriveDataSessionId(m_config.token, hello.subdomain);
+    } else {
+        hello.token = m_config.token;
+    }
     std::vector<std::uint8_t> payload;
     ErrorPtr encode_error;
     if (!EncodeHello(hello, &payload, &encode_error) ||
