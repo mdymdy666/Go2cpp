@@ -35,7 +35,8 @@
  *
  * ## 线程模型
  *
- * 每个 `Lease` / `Heartbeat` 各占**一个后台线程**（用条件变量等待，不轮询）。
+ * 每个 `Lease` / `Heartbeat` 各占**一个后台线程**（等待原语：`Lease` 用
+ * 平台 futex/WaitOnAddress 按地址 park，`Heartbeat` 用条件变量，都不轮询）。
  * 这对「每连接一两个定时器」的量级足够；不要拿它做十万级定时器——
  * 那种场景应换成中心定时器。回调都在后台线程上执行：
  *
@@ -43,6 +44,14 @@
  * - 回调里可以安全调用本对象的 `Stop()` / `Renew()`（实现里处理了自连接）；
  * - 回调里可以删除本对象（析构会检测「当前就在计时线程上」并放弃 join），
  *   但这是最后手段，正常写法应在回调外管理生命周期。
+ *
+ * ## 续约热路径
+ *
+ * `Lease::Renew()` 的常态是「没有等待者」：此时它只做一次原子 load、
+ * 一次 `steady_clock::now()`、一次 deadline store 和一次状态字 CAS，
+ * **不发任何系统调用**（MinGW 上 `std::mutex` + 条件变量版本在这条路径上
+ * 要走 winpthreads 的内部锁，是 1.35× 差距的主因）。只有链表上有等待者
+ * 且新的截止点早于它的唤醒点时，才会发一次按地址唤醒。
  *
  * ## 已知边界
  *
@@ -121,35 +130,73 @@ public:
     void Stop();
 
 private:
+    /**
+     * @brief 侵入式等待节点：内嵌在 `Lease` 里，等待期间挂到链表上。
+     *
+     * 每个 `Lease` 只有一个计时线程，所以节点是**成员**而不是堆分配：
+     * 续约、停止、到期、等待都不产生任何内存分配。`Renew()` 只在链表
+     * 非空时才做唤醒判断；空链表就是「无等待者」的唯一判据。
+     */
+    struct WaiterNode {
+        /// 等待字类型：`Lease::m_state` 所在的 4 字节原子字。
+        using Word = std::atomic<std::uint32_t>;
+        /// 链表后继/前驱：只有计时线程会改，`Renew()` 只读遍历。
+        std::atomic<WaiterNode *> next{nullptr};
+        std::atomic<WaiterNode *> prev{nullptr};
+        /// 等待字地址（= `&Lease::m_state`）；唤醒按这个地址单播。
+        std::atomic<Word *> word{nullptr};
+        /// 本次 park 的唤醒时刻（`Clock::rep`）：`Renew()` 用它判断
+        /// 「等待者会不会睡过新的截止点」，不会就完全不发系统调用。
+        std::atomic<Clock::rep> wake_at{0};
+    };
+
+    /// 状态字低 2 位：`armed` / `stopped` / `expired`。
+    static constexpr std::uint32_t kStateMask = 0x3u;
+    static constexpr std::uint32_t kArmed = 0u;
+    static constexpr std::uint32_t kStopped = 1u;
+    static constexpr std::uint32_t kExpired = 2u;
+    /// 状态字高位：续约序号（每次 `Renew()` 自增）。30 位、手动回绕，
+    /// 保证进位永远不会踩到低位的状态位。
+    static constexpr std::uint32_t kSeqShift = 2u;
+    static constexpr std::uint32_t kSeqMask = 0x3FFFFFFFu;
+
     /** @brief 计时线程主体：等到截止时间或被续约/停止唤醒。 */
     void Run();
+
+    /** @brief 把等待节点挂到链表头（只由计时线程调用）。 */
+    void PushWaiter(WaiterNode &node) noexcept;
+
+    /** @brief 把等待节点从链表摘下（只由计时线程调用）。 */
+    void PopWaiter(WaiterNode &node) noexcept;
 
     std::chrono::milliseconds m_timeout;
     std::function<void()> m_on_expire;
 
-    std::mutex m_mutex;
-    std::condition_variable m_cv;
-    Clock::time_point m_deadline;
-    /// 正在 `m_cv` 上等待的计时线程数（当前实现恒为 0 或 1）。
+    /// 状态 + 续约序号：`(seq << 2) | state`。
     ///
-    /// `Renew()` 用它决定要不要 `notify_all()`：为 0 时唤醒是纯浪费——
-    /// winpthreads 的条件变量唤醒要走一次内核调用并拿内部锁，而热路径
-    /// 每次续约都付这笔钱。计数在锁外按 acquire 读，最坏只是多一次
-    /// 无害的唤醒，不会漏唤醒（漏掉的唯一后果是等待者按自己的分片醒来）。
-    std::atomic<std::uint32_t> m_waiters{0};
-    /// 等待者本次 `wait_until` 的唤醒时刻（`Clock::duration::rep`，0 表示未登记）。
-    ///
-    /// `Renew()` 只把截止点往后推，等待者按旧唤醒点醒来后会重读
-    /// `m_deadline`，因此通常不需要立刻叫醒它；只有当这个唤醒点**晚于**
-    /// 新截止点（意味着截止点被提前，当前实现不会发生）时才必须唤醒，
-    /// 否则等待者会睡过真正的到期时刻。这个不变量让「有等待者」也不再
-    /// 等于「必须 notify」。
-    std::atomic<Clock::rep> m_wait_wake{0};
-    /// 每次 Renew 自增；计时线程用它判断「醒来是因为续约」而不是超时，
-    /// 避免把一次续约误判为到期（条件变量没有「代际」概念，必须自己带）。
-    std::uint64_t m_generation{0};
-    bool m_stopped{false};
-    bool m_expired{false};
+    /// 三项职责合一：
+    /// - `Renew()` 用 CAS 自增 seq（保留状态位）：CAS 成功就是续约的
+    ///   线性化点，与「计时线程判到期」的 CAS 在同一字上竞争，因此
+    ///   「判到期之后又被续约」的窗口不存在；
+    /// - 计时线程判到期时用 CAS `armed -> expired`，seq 不匹配（中间
+    ///   有续约）就重读；
+    /// - 它同时是内核等待字：值变化让 futex / `WaitOnAddress` 的
+    ///   「比较值」兜底生效，唤醒早于入睡不会丢。
+    std::atomic<std::uint32_t> m_state{kArmed};
+
+    /// 当前截止点（`Clock::duration::rep`，纳秒）：`Renew()` 写、计时线程读。
+    std::atomic<Clock::rep> m_deadline{0};
+
+    /// 等待者链表头：为 nullptr 时 `Renew()` 只做原子 load 后返回，
+    /// **零系统调用**——这是热路径的第一道闸门。
+    std::atomic<WaiterNode *> m_waiter_head{nullptr};
+
+    /// 计时线程的等待节点（单线程复用，零分配）。
+    WaiterNode m_waiter{};
+
+    /// 只保护 `m_thread` 的交接（`Stop()` / 析构）；续约热路径不碰它。
+    std::mutex m_lifecycle_mutex;
+
     std::thread m_thread;
 };
 
