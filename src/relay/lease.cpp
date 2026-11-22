@@ -110,7 +110,7 @@ Lease::~Lease() { Stop(); }
 void Lease::Renew() {
     bool need_wake = false;
     {
-        std::lock_guard<core::FutexMutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_mutex);
         // 已到期/已停止的租约不复活：否则「到期后立刻 Renew」会把一次
         // 已经对外宣布的死亡又拉回存活，语义上自相矛盾。
         if (m_stopped || m_expired) {
@@ -140,7 +140,7 @@ void Lease::Renew() {
 void Lease::Stop() {
     std::thread worker;
     {
-        std::lock_guard<core::FutexMutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_mutex);
         m_stopped = true;
         if (m_thread.joinable()) {
             if (m_thread.get_id() == std::this_thread::get_id()) {
@@ -159,7 +159,7 @@ void Lease::Stop() {
 }
 
 void Lease::Run() {
-    std::unique_lock<core::FutexMutex> lock(m_mutex);
+    std::unique_lock<std::mutex> lock(m_mutex);
     Clock::time_point last_now = Clock::now();
     for (;;) {
         if (m_stopped || m_expired) {
