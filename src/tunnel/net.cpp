@@ -57,6 +57,8 @@
 #include <csignal>
 #endif
 
+#include "go2cpp/concurrency/coroutine.hpp"  // 协程上下文：PollFd 走 WaitFd
+
 #include "go2cpp/platform/socket_option.hpp"
 #include "go2cpp/platform/last_error.hpp"  // WsaToErrno / LastSocketErrorCode
 namespace go2cpp {
@@ -261,7 +263,9 @@ std::string SockErrText(int code) {
 //
 // 线程模型：OpenSSL 的 SSL 对象不是线程安全的，而 mux 的接收线程与发送线程
 // 会并发读写同一条 control 连接。每次 SSL_* 调用都在 `TlsSession::io` 内完成，
-// 遇到 WANT_READ/WANT_WRITE 时释放锁再 poll——因此读阻塞不会挡住写线程。
+// 遇到 WANT_READ/WANT_WRITE 时释放锁再等待——因此读阻塞不会挡住写线程。
+// 协程模式：等待经 `TcpConn::PollFd` 的 `WaitFd()` 分支让出 worker；SSL_*
+// 与 SSL_get_error 始终在同一把锁内成对出现，持锁不跨等待。
 
 /// 一条连接上的 TLS 会话；fd → 会话由 `TlsRegistry()` 维护。
 struct TlsSession {
@@ -1304,6 +1308,15 @@ bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
 // ============================================================================
 
 int TcpConn::PollFd(SocketHandle fd, short events, int timeout_ms) {
+#if !defined(_WIN32)
+    // 协程上下文：等待必须让出 worker，不能阻塞线程。TLS 的
+    // WANT_READ/WANT_WRITE（握手 / SSL_read / SSL_write）、明文的
+    // Read/WriteAll/WriteV 全部经本函数等待——协程化这一个点即覆盖
+    // 整条数据面（`tunnel-tls-coroutine.md` §4 方案 A 的落地）。
+    if (concurrency::CoroutineRuntime::InFiber()) {
+        return concurrency::CoroutineRuntime::WaitFd(fd, events, timeout_ms);
+    }
+#endif
     if (timeout_ms < 0) {
         for (;;) {
             const int rc = platform::WaitSocket(fd, events, -1);
