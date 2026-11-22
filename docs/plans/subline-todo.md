@@ -1,0 +1,68 @@
+# 子线 TODO（2026-11-22，待确认后开发）
+
+> 用户提出两条新子线：**A 配置模块目录化原子更新**、**B 网络流频道（Net Channel）**。
+> 本文件是**理解草案 + 待确认决策点**；确认后再排期开发（不抢占大任务 4 收尾）。
+
+## 子线 A：config 模块增强（目录化 · 模块化 · 原子更新）
+
+### A. 需求（用户原话要点）
+1. 启动时可**指定配置文件或目录**；
+2. 未指定时，在**项目根目录下的 `config/`** 创建；
+3. 以后按**目录方式、模块化**管理，而非单文件动态监听更新；
+4. **以目录为单位的原子化更新**；
+5. **不影响其他功能**（现有 config API/监听/热重载语义不能回退）。
+
+### A. 设计草案（待确认）
+| 项 | 草案 |
+|---|---|
+| 入口 | `Config::Open(path)`：`path` 是文件→单文件兼容模式；是目录→目录模式；未传或空→`<project_root>/config/`（自动创建） |
+| 项目根判定 | ① 编译期 `GO2CPP_PROJECT_ROOT`（CMake 注入）；② 运行期从 exe 所在目录向上找 `CMakeLists.txt`/`config/`；③ 环境变量 `GO2CPP_CONFIG_ROOT` 覆盖 |
+| 目录布局 | `config/<module>.ini`（每模块一文件）；可选 `config/<module>/<section>.ini` 二级 |
+| **原子更新** | 写「新目录」`config.new/` → 校验（全部文件解析成功）→ **原子替换**：Linux `renameat2(RENAME_EXCHANGE)`（不存在时回退 `rename`）；Windows `MoveFileEx`（目录）或「旧目录改名 + 新目录改名」两阶段；失败回滚；进程内**快照切换**（`shared_ptr<Snapshot>`）保证读者看到一致视图 |
+| 监听 | 目录级：Linux `inotify`（IN_CREATE/IN_MODIFY/IN_MOVED_TO）；Windows `ReadDirectoryChangesW`；**防抖合并**（如 50ms 窗口）后再做一次**全量一致性校验**（hash/版本号）→ 切换快照 |
+| 兼容 | 旧 `Open(file)`/`Watch()` 单文件语义保留（deprecated 标记 + 弃用期）；目录模式下 `Watch(callback)` 语义扩展为「任意模块变更回调（带模块名）」 |
+| 不影响其他功能 | 现有 config 测试全保留；新增目录模式测试与原子性测试（并发读写、崩溃残留清理） |
+
+### A. 待确认问题（影响设计）
+1. **项目根判定**：用编译期宏（CMake 注入绝对路径，跨机器不可移植）还是运行期向上查找？还是环境变量优先？
+2. **原子更新语义**：要求「读者永远看不到半更新目录」还是「最终一致（短暂半更新可接受）」？前者需要快照机制 + 目录替换，后者简单得多。
+3. **旧单文件监听**：是否保留（弃用期）还是直接删（breaking change）？
+4. **目录布局**：`config/<module>.ini` 平铺，还是 `config/<module>/**` 层级？
+5. **动态 IP 更新场景（子线 B 要复用）**：是否允许「只更新某个文件」也**整体原子**（即每次变更都重写整目录快照）？
+
+## 子线 B：网络流频道（Net Channel）
+
+### B. 需求（用户原话要点）
+1. net + 分布式层面，**结合并发层 Channel** 做**上层中间层**；
+2. 目标：**网络层能像本地并发程序一样开发**（Send/Recv/Select/Close 语义）；
+3. 提供**本机并发场景下的 net** 与**动态分布式设施**：
+   - 分布式通道：`2PCChannel`、`RaftChannel`；
+   - 动态配置：用子线 A 的 config 目录生成文件 → **动态 IP 更新**（方便维护）；
+   - **分布式锁**：RedLock 全部功能（**锁续期**、**动态监听**），可用 **ZooKeeper 式 `/locks/...`** 路径命名空间。
+
+### B. 设计草案（待确认）
+| 层 | 内容 |
+|---|---|
+| L1 传输抽象 | `net::Stream`/`net::Listener`（已有 Socket）→ `Channel<T>`：`Send(T)`/`Recv()->T`/`TrySend`/`Close`/`Select`（与并发 Channel 同形） |
+| L2 协议适配 | `ChannelCodec<T>`（序列化：reflect/json 或 frame）；背压（有界队列）；断线重连（指数退避） |
+| L3 本机并发 | loopback/TCP 下与 `go2cpp::Channel<T>` 同 API；`net.Channel` 可在 Fiber 中阻塞（走 Scheduler） |
+| L4 分布式通道 | `2PCChannel`（prepare/commit/abort 状态机 + 超时/回滚）、`RaftChannel`（**接口 + 可插拔共识**；完整 Raft 实现工作量大，建议先接口 + 内存/单机参考实现） |
+| L5 动态地址 | 与子线 A 联动：`config/net/<service>.ini` 热更新地址表 → 客户端池动态刷新（原子切换） |
+| L6 分布式锁 | RedLock：多实例 quorum、**续期**（watchdog）、**动态监听**（锁释放通知）、ZK 式 `/locks/<name>` 路径命名空间；依赖 Redis → **需要最小 RESP 客户端**（项目现无 redis 模块，需先实现或接口 + 内存 mock） |
+
+### B. 待确认问题（影响范围/工期）
+1. **范围**：RaftChannel 是「完整 Raft 实现」还是「接口 + 参考实现（可插拔）」？完整 Raft 是大工程（选主/日志复制/快照/成员变更）。
+2. **Redis 依赖**：RedLock 必须有 Redis；项目无 redis 客户端——是先实现「最小 RESP 客户端」还是「接口 + 内存后端 + 文档说明」？
+3. **ZooKeeper**：是「路径风格（`/locks/...`）自研」还是接入真实 ZK 客户端？后者需 ZK C 客户端依赖。
+4. **网络通道的阻塞语义**：`Recv()` 在 Fiber 中阻塞是否走 Scheduler（需要 net 与 concurrency 深度集成）——已确认要做，但优先级？
+5. **分阶段**：是否同意「L1–L2（本机 Channel）→ L5（动态地址）→ L4（2PC）→ L6（RedLock）→ L4（Raft 接口）」的优先级？
+
+## 开发排期（草案，待确认）
+| 阶段 | 内容 | 依赖 |
+|---|---|---|
+| S1 | 子线 A 全部（目录/原子/监听/兼容） | 无 |
+| S2 | 子线 B L1–L3（Channel + codec + 本机） | S1（配置入口） |
+| S3 | 子线 B L5（动态地址） | S1 + S2 |
+| S4 | 子线 B L4 2PCChannel | S2 |
+| S5 | 子线 B L6 RedLock（含续期/监听/RESP 或接口） | S1 + S3 |
+| S6 | 子线 B L4 RaftChannel（接口 + 参考实现） | S2 稳定后 |
