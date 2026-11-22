@@ -60,10 +60,10 @@
  * 头文件自包含，只依赖项目公共的 streams/error 与标准库。
  */
 
+#include "go2cpp/concurrency/core/futex_mutex.hpp"
 #include "go2cpp/streams.hpp"
 
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -150,7 +150,11 @@ public:
     std::vector<std::string> Keys() const;
 
 private:
-    mutable std::mutex m_mutex;
+    // 唤醒门用 core::FutexMutex 而不是 std::mutex：本临界区只有容器操作，
+    // 无竞争时是一次 CAS（MinGW 的 winpthreads mutex 和 MSVC 的 SRWLock
+    // 都要经过各自运行时的加解锁路径）；有竞争时先有界自旋再 WaitOnAddress，
+    // 与项目其它唤醒门（Channel/ParkingCondition）共用同一条平台路径。
+    mutable ::go2cpp::core::FutexMutex m_mutex;
     std::unordered_map<std::string, ConnList> m_conns;
 };
 

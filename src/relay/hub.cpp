@@ -10,6 +10,13 @@
  * 收益却只在极端热点下才出现——真到那个量级应当换中心化路由/无锁结构，
  * 而不是在注册表里加一层分片。
  *
+ * ## 为什么用 core::FutexMutex 而不是 std::mutex
+ *
+ * 同一条「等待/唤醒门」原则：无竞争时一次 CAS；有竞争时先有界自旋，仍拿不到
+ * 才进 `WaitOnAddress`。MinGW 的 std::mutex 来自 winpthreads（pthread_mutex
+ * 加解锁每次都要走运行时封装），MSVC 的 SRWLock 在竞争时进内核；Hub 的
+ * 单线程/多线程读热路径都直接暴露这两种成本。
+ *
  * ## 为什么 CloseKey 在锁外调用 Close()
  *
  * `Close()` 是用户代码：它可能（JinShan 就是这样）在关闭时回调
@@ -28,7 +35,7 @@ bool Hub::Register(std::string_view key, std::shared_ptr<Hub::Stream> conn) {
     if (!conn) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<::go2cpp::core::FutexMutex> lock(m_mutex);
     ConnList &conns = m_conns[std::string(key)];
     // 按对象地址判重：同一个 Stream 重复登记会让 CloseKey 对同一对象调用
     // 两次 Close（虽然要求幂等），也会让 Lookup 出现重复项，语义上更难用。
@@ -42,7 +49,7 @@ bool Hub::Register(std::string_view key, std::shared_ptr<Hub::Stream> conn) {
 }
 
 std::vector<std::shared_ptr<Hub::Stream>> Hub::Lookup(std::string_view key) const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<::go2cpp::core::FutexMutex> lock(m_mutex);
     const auto it = m_conns.find(std::string(key));
     if (it == m_conns.end()) {
         return {};
@@ -56,7 +63,7 @@ void Hub::Unregister(std::string_view key, const std::shared_ptr<Hub::Stream> &c
     if (!conn) {
         return;
     }
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<::go2cpp::core::FutexMutex> lock(m_mutex);
     const auto it = m_conns.find(std::string(key));
     if (it == m_conns.end()) {
         return;
@@ -77,7 +84,7 @@ void Hub::Unregister(std::string_view key, const std::shared_ptr<Hub::Stream> &c
 bool Hub::CloseKey(std::string_view key) {
     ConnList conns;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<::go2cpp::core::FutexMutex> lock(m_mutex);
         const auto it = m_conns.find(std::string(key));
         if (it == m_conns.end()) {
             return false;
@@ -97,7 +104,7 @@ bool Hub::CloseKey(std::string_view key) {
 }
 
 std::vector<std::string> Hub::Keys() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<::go2cpp::core::FutexMutex> lock(m_mutex);
     std::vector<std::string> keys;
     keys.reserve(m_conns.size());
     for (const auto &entry : m_conns) {

@@ -1204,9 +1204,13 @@ class FastChannel final {
     return false;
   }
 
-  /// @brief 阻塞前自旋预算：无缓冲时交接窗口极短，长自旋只会占用同核 SMT
-  ///        的执行资源；有缓冲时 ring 吸收抖动，值得多自旋一会儿再进 futex。
-  static constexpr int kSpinBudget = Cap == 0 ? 64 : 2048;
+  /// @brief 阻塞前自旋预算：有缓冲时 ring 吸收抖动，值得多自旋一会儿再进 futex。
+  /// @note **无缓冲（cap0）取 0**：rendezvous 的交接窗口由 ParkAsSender /
+  ///       ParkAsReceiver 的「锁内互查 + FastWaitNode 预自旋」闭合，入口处
+  ///       再自旋 64 次只是推迟入队。实测 1P1C 绑定同核 SMT 兄弟时，64 次
+  ///       PAUSE 把等待方拖到自旋末尾才入队（每消息约 0.8µs），而自旋 0 后
+  ///       交接方一到达就能在锁内重试或 2 次预自旋内命中（1.07µs → 0.21µs）。
+  static constexpr int kSpinBudget = Cap == 0 ? 0 : 2048;
 
   // 生产者独占写：入队位置（单独一条 cacheline）。
   alignas(64) std::atomic<std::size_t> m_enqueue{0};
