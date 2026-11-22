@@ -114,6 +114,72 @@ if (GO2CPP_DIAGNOSTIC_QUIC)
     add_compile_definitions(GO2CPP_DIAGNOSTIC_QUIC=1)
 endif()
 
+# ---------------------------------------------------------------------------
+# OpenSSL / TLS 传输开关：自适应默认（docs/reports/t3/dependency-audit.md R2）
+#
+# 旧行为：`option(GO2CPP_WITH_TLS ... ON)` + `find_package(OpenSSL REQUIRED)`，
+# Windows（MinGW/MSVC 都没有 OpenSSL）默认配置就在 configure 期失败。
+# 新行为：
+#   * 默认自适应：找到 OpenSSL → ON；找不到 → OFF + 一条 STATUS；
+#   * 用户显式 `-DGO2CPP_WITH_TLS=ON` 且找不到 → FATAL_ERROR（明确报错）；
+#   * 用户显式 `-DGO2CPP_WITH_TLS=OFF` → 始终尊重（即使装了 OpenSSL）。
+#
+# 「显式」靠内部标记区分：`GO2CPP_TLS_AUTO` 记录本文件上次自动写入的值，
+# `GO2CPP_TLS_EXPLICIT` 记录用户显式值。cache 里的值等于上次自动值时视为
+# 自适应，否则视为用户显式——这样反复 configure 不会把自动结果当用户意图。
+# ---------------------------------------------------------------------------
+set(_go2cpp_tls_prev_auto "")
+if (DEFINED GO2CPP_TLS_AUTO)
+    set(_go2cpp_tls_prev_auto "${GO2CPP_TLS_AUTO}")
+endif()
+
+set(_go2cpp_tls_explicit "")
+if (DEFINED GO2CPP_TLS_EXPLICIT)
+    set(_go2cpp_tls_explicit "${GO2CPP_TLS_EXPLICIT}")
+endif()
+if (DEFINED GO2CPP_WITH_TLS)
+    if (NOT DEFINED GO2CPP_TLS_AUTO)
+        # cache 里已有值但没有自动标记 = 首次配置由 -D 给出。
+        set(_go2cpp_tls_explicit "${GO2CPP_WITH_TLS}")
+    elseif (NOT "${GO2CPP_WITH_TLS}" STREQUAL "${_go2cpp_tls_prev_auto}")
+        # 与上次自动写入的值不同 = 用户这次显式改了。
+        set(_go2cpp_tls_explicit "${GO2CPP_WITH_TLS}")
+    endif()
+endif()
+
+find_package(OpenSSL QUIET)
+
+if (NOT "${_go2cpp_tls_explicit}" STREQUAL "")
+    if (_go2cpp_tls_explicit)
+        if (NOT OpenSSL_FOUND)
+            message(FATAL_ERROR
+                "GO2CPP_WITH_TLS=ON 但找不到 OpenSSL：请安装开发包"
+                "（Debian/Ubuntu: libssl-dev；RPM: openssl-devel），"
+                "或用 -DGO2CPP_WITH_TLS=OFF 构建明文 TLS 传输。")
+        endif()
+        set(GO2CPP_WITH_TLS ON CACHE BOOL
+            "Build the OpenSSL-backed TLS transport" FORCE)
+        message(STATUS "TLS transport: ON (explicit GO2CPP_WITH_TLS=ON)")
+    else()
+        set(GO2CPP_WITH_TLS OFF CACHE BOOL
+            "Build the OpenSSL-backed TLS transport" FORCE)
+        message(STATUS "TLS transport: OFF (explicit GO2CPP_WITH_TLS=OFF)")
+    endif()
+elseif (OpenSSL_FOUND)
+    set(GO2CPP_WITH_TLS ON CACHE BOOL
+        "Build the OpenSSL-backed TLS transport" FORCE)
+    message(STATUS "TLS transport: ON (OpenSSL found)")
+else()
+    set(GO2CPP_WITH_TLS OFF CACHE BOOL
+        "Build the OpenSSL-backed TLS transport" FORCE)
+    message(STATUS "OpenSSL not found -> TLS disabled")
+endif()
+
+set(GO2CPP_TLS_AUTO "${GO2CPP_WITH_TLS}" CACHE INTERNAL
+    "上次由自适应默认写入的 GO2CPP_WITH_TLS（内部标记，勿手工设置）" FORCE)
+set(GO2CPP_TLS_EXPLICIT "${_go2cpp_tls_explicit}" CACHE INTERNAL
+    "用户显式给出的 GO2CPP_WITH_TLS（内部标记，勿手工设置）" FORCE)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

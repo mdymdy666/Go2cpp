@@ -38,8 +38,16 @@
 #include <unordered_map>
 #include <vector>
 
-#if !defined(_WIN32)
+// TLS 编译开关：由 cmake/Go2CppTunnel.cmake 以 1/0 注入。
+// 未定义时按 0 处理，避免手工编译（如 MinGW -fsyntax-only 门禁）把 OpenSSL
+// 头文件拉进来——那会在无 OpenSSL 的工具链上直接编译失败。
+#ifndef GO2CPP_WITH_TLS
+#define GO2CPP_WITH_TLS 0
+#endif
+
+#if !defined(_WIN32) && GO2CPP_WITH_TLS
 // 隧道 control/data 连接的传输层加密：Linux/POSIX 用 OpenSSL 实现。
+// TLS=OFF 时整个 OpenSSL 层不参与编译（见下方 #elif 的明文桩）。
 // Windows 侧没有 OpenSSL 交叉工具链（见 docs/reports/t3/tunnel-tls.md），
 // 本文件在 Windows 上保持明文并给出 Schannel/静态 OpenSSL 的移植方案。
 #include <openssl/err.h>
@@ -230,7 +238,7 @@ std::string SockErrText(int code) {
 }
 
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && GO2CPP_WITH_TLS
 // ============================================================================
 // TLS 传输层（OpenSSL）
 // ============================================================================
@@ -893,7 +901,130 @@ void LogTlsHandshakeFailure(const std::string& detail) {
                      detail.c_str());
     }
 }
-#endif  // !defined(_WIN32)
+#elif !defined(_WIN32)
+// ============================================================================
+// TLS 传输层（POSIX，GO2CPP_WITH_TLS=OFF：明文）
+// ============================================================================
+//
+// 与 Windows 的 fail-closed 区别：Linux 发行版可以只装 OpenSSL 运行时而
+// 不装 libssl-dev（或用户显式 -DGO2CPP_WITH_TLS=OFF），此时隧道仍应可用——
+// 明文，而不是让 tunnel-server/client 直接链接失败。
+//
+// 但绝不假装加密：`GO2CPP_TUNNEL_TLS*` 一旦设置就被忽略，并在首次求值时
+// 打一条 warning（进程内只打一次），调用方不会误以为流量已加密。
+//
+// 下面的桩只为保持与 TLS=ON 相同的调用点（Dial/Accept/Read/Write/Shutdown），
+// `FindTlsSession` 恒返回 nullptr，因此 TLS 读写路径实际不可达。
+
+struct TlsSession {};  ///< 明文构建不登记任何 TLS 会话
+
+std::shared_ptr<TlsSession> FindTlsSession(SocketHandle) {
+    return nullptr;
+}
+
+void UnregisterTlsSession(SocketHandle) {}
+
+void TlsShutdownImpl(TlsSession&) {}
+
+IoResult TlsReadImpl(TlsSession&, const std::atomic<bool>&, SocketHandle,
+                     void*, std::size_t, int) {
+    IoResult result;
+    result.error = ENOTSUP;
+    return result;
+}
+
+bool TlsWriteImpl(TlsSession&, const std::atomic<bool>&,
+                  const std::atomic<bool>&, SocketHandle, const void*,
+                  std::size_t, int, std::string* err) {
+    if (err != nullptr) {
+        *err = "write: TLS 未编译（GO2CPP_WITH_TLS=OFF）";
+    }
+    return false;
+}
+
+/// `GO2CPP_TUNNEL_TLS*` 在明文构建里被忽略：首次求值时警告一次。
+void WarnTlsIgnoredOnce() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::fprintf(stderr,
+                     "tunnel TLS: 本构建 GO2CPP_WITH_TLS=OFF，"
+                     "GO2CPP_TUNNEL_TLS* 环境变量已忽略，连接走明文\n");
+    });
+}
+
+/// 是否设置了「要求 TLS」的环境变量（服务端/客户端两类都算）。
+bool TlsEnvRequested() {
+    const char* const names[] = {"GO2CPP_TUNNEL_TLS",
+                                 "GO2CPP_TUNNEL_TLS_SERVER",
+                                 "GO2CPP_TUNNEL_TLS_CERT",
+                                 "GO2CPP_TUNNEL_TLS_KEY"};
+    for (const char* name : names) {
+        const char* value = std::getenv(name);
+        if (value != nullptr && value[0] != '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct TlsServerConfig {
+    bool enabled = false;
+    std::vector<std::uint16_t> ports;  ///< 空 = 所有监听端口都要求 TLS
+    int handshake_timeout_ms = 5000;
+};
+
+const TlsServerConfig& ServerTlsConfig() {
+    static const TlsServerConfig config = [] {
+        if (TlsEnvRequested()) {
+            WarnTlsIgnoredOnce();
+        }
+        return TlsServerConfig{};
+    }();
+    return config;
+}
+
+bool ServerTlsForPort(std::uint16_t) {
+    (void)ServerTlsConfig();
+    return false;
+}
+
+struct TlsClientConfig {
+    bool enabled = false;
+    std::string server;  ///< host:port；只对匹配目标的 Dial 启用 TLS
+    std::string ca;
+    std::string server_name;
+    bool insecure = false;
+    int handshake_timeout_ms = 5000;
+};
+
+const TlsClientConfig& ClientTlsConfig() {
+    static const TlsClientConfig config = [] {
+        if (TlsEnvRequested()) {
+            WarnTlsIgnoredOnce();
+        }
+        return TlsClientConfig{};
+    }();
+    return config;
+}
+
+std::shared_ptr<TlsSession> TlsClientHandshake(SocketHandle,
+                                               const std::string&,
+                                               std::string* err) {
+    if (err != nullptr) {
+        *err = "TLS 未编译（GO2CPP_WITH_TLS=OFF）";
+    }
+    return nullptr;
+}
+
+std::shared_ptr<TlsSession> TlsServerHandshake(SocketHandle, std::string* err) {
+    if (err != nullptr) {
+        *err = "TLS 未编译（GO2CPP_WITH_TLS=OFF）";
+    }
+    return nullptr;
+}
+
+void LogTlsHandshakeFailure(const std::string&) {}
+#endif  // !defined(_WIN32) && GO2CPP_WITH_TLS
 
 #if defined(_WIN32)
 // ============================================================================

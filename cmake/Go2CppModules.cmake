@@ -267,13 +267,22 @@ add_library(go2cpp_io
     ${CMAKE_CURRENT_SOURCE_DIR}/src/network/io_backend.cpp
   $<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/src/network/io_backend_wsa_poll.cpp>)
 add_library(go2cpp_log ${CMAKE_CURRENT_SOURCE_DIR}/src/logging/log.cpp)
-# TLS（TlsTransport）可选：GO2CPP_WITH_TLS=ON 时才 find_package(OpenSSL)
-# 并链接；OFF 时 tls_transport.cpp 只编译 stub，不引入 libssl/libcrypto。
+# TLS（TlsTransport）开关由 cmake/Go2CppOptions.cmake 自适应决定：
+# 找到 OpenSSL → ON（这里只校验并链接）；找不到 → OFF（tls_transport.cpp
+# 只编译 stub，不引入 libssl/libcrypto）；显式 -DGO2CPP_WITH_TLS=ON 但
+# 找不到时 Options 已 FATAL_ERROR。
 # Bento 的 PSK 加密是自研 ChaCha20/X25519，不依赖 OpenSSL；只有 http2/tls
-# 模块需要它，因此默认值保持 ON 以兼容既有行为，但可以整体关掉。
-option(GO2CPP_WITH_TLS "Build the OpenSSL-backed TLS transport" ON)
-if (GO2CPP_WITH_TLS)
-    find_package(OpenSSL REQUIRED)
+# 模块需要它。
+if (NOT DEFINED GO2CPP_WITH_TLS)
+    # standalone include（不经 Go2CppOptions.cmake）：沿用旧的显式语义。
+    option(GO2CPP_WITH_TLS "Build the OpenSSL-backed TLS transport" ON)
+    if (GO2CPP_WITH_TLS)
+        find_package(OpenSSL REQUIRED)
+    endif()
+elseif (GO2CPP_WITH_TLS AND NOT OpenSSL_FOUND)
+    message(FATAL_ERROR
+        "内部不一致：GO2CPP_WITH_TLS=ON 但 OpenSSL 未找到；"
+        "该选项应仅由 cmake/Go2CppOptions.cmake 设置。")
 endif()
 # 地址层（Address 家族 + ByteArray）拆成独立 target：它只用 libc，而 network
 # 其余部分需要 io/context/scheduler/sync。DNS 解析（需要 BlockingRegion 与日志）
