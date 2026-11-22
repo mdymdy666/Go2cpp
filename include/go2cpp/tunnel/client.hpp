@@ -72,8 +72,12 @@ struct TunnelClientConfig {
     /// 空闲超时 / 心跳间隔（毫秒）。
     int idle_timeout_ms = 90000;
     int ping_interval_ms = 15000;
-    /// 本地并发流上限；超出直接回 503。
-    std::size_t max_local_streams = 128;
+    /// 本地并发流上限；默认与服务端共用 `kDefaultMaxStreams`。
+    ///
+    /// 超出时**回 HTTP 503 并记录原因**，不重置连接（旧实现超过
+    /// `128 + 32` 直接 `Close()`，浏览器看到的是 TCP RST）。服务端的
+    /// `max_streams_per_tunnel` 必须配成同值，否则小的一侧会先拒绝。
+    std::size_t max_local_streams = kDefaultMaxStreams;
     /// 是否启用帧尾 CRC（两端必须一致）。
     bool with_checksum = false;
     /// `HELLO` 等待 `HELLO_ACK` 的超时（毫秒）。
@@ -91,6 +95,8 @@ struct TunnelClientStats {
     bool online = false;
     std::uint64_t reconnects = 0;
     std::uint64_t streams_total = 0;
+    /// 因本地并发上限被拒绝（回 503）的流数；不计入 `streams_total`。
+    std::uint64_t streams_rejected = 0;
     std::uint64_t bytes_in = 0;
     std::uint64_t bytes_out = 0;
     std::string subdomain;
@@ -258,6 +264,8 @@ private:
 
     std::atomic<std::uint64_t> m_reconnects{0};
     std::atomic<std::uint64_t> m_streams_total{0};
+    /// 因本地并发上限被拒绝（回 503）的累计流数。
+    std::atomic<std::uint64_t> m_streams_rejected{0};
     std::atomic<std::uint64_t> m_bytes_in{0};
     std::atomic<std::uint64_t> m_bytes_out{0};
     /// 控制连接的代际：断开时 +1，数据连接据此主动重连。
@@ -288,6 +296,7 @@ private:
 
     go2cpp::metrics::Counter* m_metric_reconnects = nullptr;
     go2cpp::metrics::Counter* m_metric_streams = nullptr;
+    go2cpp::metrics::Counter* m_metric_rejected = nullptr;
     go2cpp::metrics::Gauge* m_metric_online = nullptr;
 
     /// 本地转发 / raw 流线程的共享记账块（detached 线程经 `shared_ptr` 持有）。

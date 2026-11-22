@@ -75,8 +75,10 @@ struct TunnelServerConfig {
     std::string domain;
     /// 可选鉴权 token；非空时客户端 `HELLO` 必须携带同值。
     std::string token;
-    /// 单隧道并发流上限；超出返回 503。
-    std::size_t max_streams_per_tunnel = 256;
+    /// 单隧道并发流上限；默认与客户端共用 `kDefaultMaxStreams`，超出返回 503。
+    /// 两端必须配成同值：旧默认（服务端 256 / 客户端 128）不一致，客户端
+    /// 会先于服务端拒绝，且旧客户端在硬上限后直接断流（T-02）。
+    std::size_t max_streams_per_tunnel = kDefaultMaxStreams;
     /// 单流接收队列上限（字节）。
     std::size_t recv_queue_cap = 8U * 1024U * 1024U;
     /// 无入站帧多久判定客户端死亡（毫秒）。
@@ -285,6 +287,16 @@ private:
     /// 注销在途公网连接；`Stop()` 已清空表时为空操作（幂等）。
     void UntrackInflight(TcpConn* conn);
 
+    /// 登记一条尚未完成控制握手的连接；`HandleControl` 入口的 RAII 守卫调用。
+    /// @details 这些 worker 阻塞在 `FrameReader::Next(10000)`：对端只建连、
+    ///          不发 HELLO 时，`Stop()` 若不主动 `Shutdown()` 就只能等 10 s
+    ///          帧读超时。实测 20 条半开控制连接把 `Stop()` 拖到 10 s+（gdb：
+    ///          worker 在 poll→Read→FrameReader::Next→HandleControl，主线程在
+    ///          WaitWorkers 的 futex 等待）。
+    void TrackHandshake(const TcpConn::Ptr& conn);
+    /// 注销握手中的控制连接；`Stop()` 已清空表时为空操作（幂等）。
+    void UntrackHandshake(TcpConn* conn);
+
     TunnelServerConfig m_config;
     std::string m_display_host;
 
@@ -312,6 +324,14 @@ private:
     /// 会一直阻塞在 `ReadHttpHead` / `Read`，`WaitWorkers` 必然超时。
     mutable std::mutex m_inflight_mutex;
     std::unordered_map<TcpConn*, TcpConn::Ptr> m_inflight_public;
+
+    /// 握手中的控制连接登记表（尚未注册隧道）。
+    ///
+    /// @details 与 `m_inflight_public` 分开记账：`HandleControl` 注册成功后
+    ///          连接由 `m_tunnels` 里的会话管理，重复 shutdown 无害，但把两类
+    ///          连接混在一张表会让 `Stop()` 的注释语义（公网连接）失真。
+    mutable std::mutex m_handshake_mutex;
+    std::unordered_map<TcpConn*, TcpConn::Ptr> m_inflight_handshake;
 
     mutable std::mutex m_tunnels_mutex;
     std::unordered_map<std::string, std::shared_ptr<Entry>> m_tunnels;

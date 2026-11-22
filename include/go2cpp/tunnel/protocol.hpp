@@ -74,6 +74,23 @@ namespace tunnel {
 inline constexpr std::uint16_t kProtocolVersion = 1;
 /// 4 字节魔数 `"TUNL"`。
 inline constexpr char kFrameMagic[] = "TUNL";
+
+/// 单隧道 / 单本地客户端的并发流默认上限（两端**必须**一致）。
+///
+/// 服务端 `TunnelServerConfig::max_streams_per_tunnel` 与客户端
+/// `TunnelClientConfig::max_local_streams` 共用本值。旧默认值两端不一致
+/// （客户端 128 / 服务端 256）：服务端放行到 256，客户端超过 `128 + 32`
+/// 后直接 `Close()` 流——浏览器看到的是 TCP RST（RemoteDisconnected），
+/// 不是可重试的 HTTP 503，300 并发实测 164/300 被重置（T-02）。
+///
+/// 取 1024 的理由：
+/// - 与 `MuxConfig::max_streams` 的默认值一致：隧道层放行的流不会超过
+///   mux 层硬上限，避免「隧道层已放行、mux 层静默 CLOSE」的二次错配；
+/// - 容量：1000 并发短连接实测服务端 ~4700 线程 / ~500 MB、客户端
+///   ~2500 线程 / ~260 MB；1024 流按同一量级估算 RSS < 1 GB；
+/// - `recv_queue_cap`（默认 8 MiB）是**单流上限而非预分配**，不能按
+///   8 GiB 估算；内存更紧的部署再按预算下调，且两端必须同时改。
+inline constexpr std::size_t kDefaultMaxStreams = 1024;
 /// 单帧载荷上限（字节），与 `FrameCodec` 的 `max_payload` 一致。
 /// 2026-11-04 合并写实测：256 KiB 帧在 4 并发下反而比 64 KiB 低 15%
 /// （单帧重组缓冲 + 队列元素跨核迁移压垮 L2），故保持 64 KiB，靠 writev

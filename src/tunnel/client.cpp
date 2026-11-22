@@ -34,9 +34,9 @@ namespace {
 /// `Stop()` 等待转发线程退出的上限（毫秒），与 server 侧同口径。
 constexpr int kStopTimeoutMs = 15000;
 
-/// 拒绝路径允许额外起的短线程上限。超过 `max_local_streams` 后每个 OPEN
-/// 都要写一个 503；给它们一个硬上限，避免伪造 OPEN 洪泛把线程数打爆。
-constexpr std::size_t kRejectWorkerCap = 32;
+// 拒绝路径**不再**设「硬上限后直接 Close」的阈值：超限一律回 503（见
+// HandleOpen）。每会话可同时存活的流由 mux 层 `max_streams` 兜底，拒绝线程
+// 只写一个小响应就退出，不会无限堆积。
 
 /// 生成给浏览器的错误响应（本地服务连不上时隧道里直接回一个 502）。
 std::string LocalErrorResponse(int code, const char* reason,
@@ -60,6 +60,9 @@ TunnelClient::TunnelClient(TunnelClientConfig config)
         "go2cpp_tunnel_client_reconnects_total", "Client reconnect attempts");
     m_metric_streams = &registry.GetCounter(
         "go2cpp_tunnel_client_streams_total", "Local streams relayed by client");
+    m_metric_rejected = &registry.GetCounter(
+        "go2cpp_tunnel_client_streams_rejected_total",
+        "Streams rejected by the client concurrency limit (HTTP 503)");
     m_metric_online = &registry.GetGauge("go2cpp_tunnel_client_online",
                                          "Whether this client is online");
 }
@@ -228,6 +231,8 @@ TunnelClientStats TunnelClient::Stats() const {
     stats.online = m_online.load(std::memory_order_acquire);
     stats.reconnects = m_reconnects.load(std::memory_order_relaxed);
     stats.streams_total = m_streams_total.load(std::memory_order_relaxed);
+    stats.streams_rejected =
+        m_streams_rejected.load(std::memory_order_relaxed);
     stats.bytes_in = m_bytes_in.load(std::memory_order_relaxed);
     stats.bytes_out = m_bytes_out.load(std::memory_order_relaxed);
     {
@@ -679,12 +684,28 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
         // 拒绝路径同样不能在接收线程里同步写：对端不读时 `Write` 会一直阻塞
         // 到 30 s 写超时，把同一条控制连接上其它流的数据面一起拖死。
         // - 停止中：直接关流（`Close` 现在只入队 CLOSE 帧，不碰网络）；
-        // - 超限：起一条受 registry 计数约束的短线程写 503，线程数上限
-        //   `max_local_streams + kRejectWorkerCap`，防止 OPEN 洪泛打爆线程。
-        if (stopping ||
-            active >= m_config.max_local_streams + kRejectWorkerCap) {
+        // - 超限：**一律**回 503 再关流，不再有「硬上限后直接 Close()」。
+        //   旧实现超过 `max_local_streams + 32` 就关流，浏览器收到 TCP RST
+        //   （RemoteDisconnected），既不是可重试的 503，也没有日志/指标
+        //   （T-02：默认配置 300 并发 164/300 被重置）。拒绝线程数由 mux 层
+        //   `max_streams` 兜底：每会话最多同时存在 max_streams 条 OPEN，
+        //   拒绝线程只写一个小响应就退出，不会无限堆积。
+        if (stopping) {
             (void)stream->Close();
             return;
+        }
+        const std::uint64_t rejected =
+            m_streams_rejected.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (m_metric_rejected != nullptr) {
+            m_metric_rejected->Inc();
+        }
+        // 日志限速：首个 + 每 256 个记一次。逐条打日志会把接收线程拖慢
+        // （log sink 同步写），但完全不记又会让运维没有线索。
+        if (rejected == 1 || rejected % 256 == 0) {
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "client stream limit reached, replying 503: limit="
+                << m_config.max_local_streams << " active=" << active
+                << " rejected_total=" << rejected;
         }
         {
             std::lock_guard<std::mutex> lock(registry->mutex);
@@ -697,12 +718,30 @@ void TunnelClient::HandleOpen(const MuxStream::Ptr& stream) {
                 const std::string response = LocalErrorResponse(
                     503, "Service Unavailable", "too many concurrent streams");
                 (void)stream->Write(response.data(), response.size());
+                // 不能立刻 Close：CLOSE 走独立的控制帧队列，服务端可能先
+                // 收到 CLOSE（把它从流表 erase）再收到 503，DATA 因找不到
+                // stream_id 被丢，浏览器只看到空响应——实测 300 并发超限
+                // 172 个里只有 19 个拿到 503。写完 503 后等对端读完并关闭
+                // （浏览器按 `Connection: close` 关闭 → 服务端发 CLOSE），
+                // 最多等 200 ms 后兜底 Close，避免对端不守约时流悬挂。
+                constexpr int kRejectDrainMs = 200;
+                for (int elapsed_ms = 0;
+                     elapsed_ms < kRejectDrainMs && !stream->peer_closed();
+                     elapsed_ms += 5) {
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(5));
+                }
                 (void)stream->Close();
                 std::lock_guard<std::mutex> lock(registry->mutex);
                 --registry->active;
                 registry->cv.notify_all();
             }).detach();
         } catch (...) {
+            // 线程创建失败是真正的资源耗尽：已无法异步写响应，只能关流，
+            // 但必须留下日志（旧实现静默丢弃，运维没有任何线索）。
+            GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+                << "cannot spawn 503 worker (thread creation failed), "
+                   "closing stream directly";
             {
                 std::lock_guard<std::mutex> lock(registry->mutex);
                 --registry->active;
