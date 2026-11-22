@@ -27,6 +27,19 @@ namespace {
 // 0xC0000374（大任务 4 根因）。懒分配、故意不释放（进程生命周期）。
 thread_local std::string* t_last_backend_create_error_slot = nullptr;
 
+namespace {
+/// @brief 可写槽（内部使用）：写入点必须拿到引用，否则对返回值赋值会丢失。
+std::string& MutableBackendCreateError() noexcept {
+    if (t_last_backend_create_error_slot == nullptr) {
+        t_last_backend_create_error_slot = new (std::nothrow) std::string();
+    }
+    static std::string fallback;
+    return t_last_backend_create_error_slot != nullptr ? *t_last_backend_create_error_slot
+                                                       : fallback;
+}
+}  // namespace
+
+
 constexpr std::uint64_t kWakeToken = 0;
 constexpr std::uint32_t kRead = 0x01U;
 constexpr std::uint32_t kWrite = 0x02U;
@@ -237,7 +250,7 @@ IOBackendPtr CreateBackend(const std::string& name) {
     if (requested.empty()) {
         // P2-12：非 Linux/Windows 平台没有内置后端。旧实现直接返回空指针，
         // IOManager 只能写 ENODEV，现场无法区分「平台不支持」与「名字打错」。
-        LastBackendCreateError() =
+        MutableBackendCreateError() =
             "当前平台没有内置 IO 后端（仅 Linux/epoll 与 Windows/wsa_poll 已实现）；"
             "请用 RegisterBackend() 注册该平台的后端";
         return {};
@@ -247,7 +260,7 @@ IOBackendPtr CreateBackend(const std::string& name) {
         std::lock_guard<std::mutex> lock(backend_mutex());
         const auto found = backend_factories().find(requested);
         if (found == backend_factories().end()) {
-            LastBackendCreateError() = "未注册的 IO 后端名称: '" + requested + "'";
+            MutableBackendCreateError() = "未注册的 IO 后端名称: '" + requested + "'";
             return {};
         }
         factory = found->second;
@@ -255,25 +268,18 @@ IOBackendPtr CreateBackend(const std::string& name) {
     try {
         IOBackendPtr backend = factory ? factory() : IOBackendPtr{};
         if (!backend) {
-            LastBackendCreateError() = "IO 后端工厂返回空实例: '" + requested + "'";
+            MutableBackendCreateError() = "IO 后端工厂返回空实例: '" + requested + "'";
             return {};
         }
-        LastBackendCreateError().clear();
+        MutableBackendCreateError().clear();
         return backend;
     } catch (...) {
-        LastBackendCreateError() = "IO 后端工厂抛异常: '" + requested + "'";
+        MutableBackendCreateError() = "IO 后端工厂抛异常: '" + requested + "'";
         return {};
     }
 }
 
-std::string LastBackendCreateError() {
-    if (t_last_backend_create_error_slot == nullptr) {
-        t_last_backend_create_error_slot = new (std::nothrow) std::string();
-    }
-    static std::string fallback;
-    return t_last_backend_create_error_slot != nullptr ? *t_last_backend_create_error_slot
-                                                       : fallback;
-}
+const std::string& LastBackendCreateError() { return MutableBackendCreateError(); }
 
 /// 函数功能：返回当前平台的默认 IO 后端名称。
 /// @return Linux 返回 epoll；Windows 返回 wsa_poll；**没有内置平台实现时

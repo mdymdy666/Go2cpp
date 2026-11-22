@@ -124,7 +124,9 @@ IOBackendPtr CreateBackend(const std::string& name = {});
  * @return 可读诊断；最近一次创建成功或从未失败时为空串。
  * @note 线程局部，不加锁、不分配全局状态；成功创建时清空旧错误。
  */
-std::string LastBackendCreateError();
+/// @brief 返回本线程最近一次 CreateBackend 失败原因（const 引用，无拷贝）。
+/// @note 写入由模块内部完成；调用方只读。
+const std::string& LastBackendCreateError();
 /** @brief 返回默认后端名称；Linux 默认为 epoll。
  * @return 平台默认后端名称（Linux 为 "epoll"）；调用方持有返回值。
  */
