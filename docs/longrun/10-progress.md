@@ -2899,3 +2899,26 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   **D TLS 900/900（P50 −25.9ms）**。
 - **仍开放**：T-04 每流线程（4633 线程/518MB，改造中）、Windows TLS 真加密（Schannel 3-5 人日 / 静态 OpenSSL 1.5-2 人日）、
   T-05 Windows 路径模式未覆盖。
+
+### 质量攻坚续（2026-11-22 21:00）
+
+- **T-04 压测 v2**（d9c613c）：明文 1000×3 3000/3000、**server 11–12 线程/91–119MB**（旧 4807–5105/482–512）、
+  1.13–1.23s（旧 3.5s）；TLS 回退线程 4499–4687/471–501MB（唯一短板）。
+- **Windows 验证**（048612d）：MinGW/MSVC 0 error、明文 PASS 0.55s、TLS fail-closed（rc=2、env 绕过堵死）、
+  1000 并发 100%（8×125）、**协程未启用（6032 线程）**。
+- **测试覆盖**（a2819bd）：7 组 184 checks（token/session-id/禁顶替/max-streams 503+指标/流泄漏/Spawn/TLS）；
+  ctest 2/2、`go2cpp_tunnel_test` 5,501,102 checks/0；4 变异红绿。
+- **架构债 A**（68b49b5）：`FiberRuntime` → `concurrency/coroutine.hpp`（580 行，零状态派生，server/client 零改动）；
+  ctest tunnel 2/2 + concurrency 5/5、1000 并发受控 100%。
+- **Windows 协程方案**（68b49b5）：ucontext 不可行；**Windows Fiber API 试点 1000/1000、42 线程**（对照 6032）、6.44s
+  （对照 24.12s）；项目已内置 fcontext（`detail::MakeContext`）→ 方案 3（1–2 人日，**落地中**）。
+- **TLS 协程方案**（85be6b6）：方案 A 试点 1000 TLS echo 1000/1000、**服务端 6 线程**（对照 4499–4687）；P0=WaitFd key；
+  **端到端接线中**。
+- **Go API 覆盖率（可审计）**（28941c8）：**20.39%**（核心 24.55%、Top20 加权 28.48%、包级 71.15%）——**80% 未达成**；
+  硬上限 65.3%（15 零覆盖包）；**路线图**（cd22027）：现实 43.7%（1–2 周）、中期 57.6%（1–2 月）、
+  80% 计数可达（79.91%）但工程不可行（**325–670 人日**）；**建议改用 Top20/实际使用包口径**。
+- **依赖审计**（2914a62）：boost/fmt/libcurl=**none**（可删）、sqlite 可选、OpenSSL=production；2 风险已修（912bd70）：
+  net.cpp 条件编译 + TLS 自适应默认（无 OpenSSL 自动 OFF、显式 ON 无则 FATAL）；
+- **tunnel 文档**：主文档 153 行/8 节（25611b6）、部署 120 行（6573734）、对外答复 53 行（6a6e6c2）、索引 12 份/0 断链（e2153d1）、
+  集成示例（4eb7af2）、metrics 端点（4f0b6c6）。
+- **进行中**：Windows 协程落地（25693110）、TLS 协程接线（7eab7404）、sync/atomic 导出（45f4ff14）、Go API A 类别名（6a576561）。
