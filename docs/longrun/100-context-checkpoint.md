@@ -74,3 +74,12 @@
 - **进程纪律**：跑测试必须 `timeout`；跑完 `ps aux | grep go2cpp_` 确认 0 残留（今晚两次因无超时导致卡顿）。
 - **文件所有权**：同文件多 agent 曾两次冲突（`coroutine.hpp` 被整体覆盖后合并、`m_fiber_mode` 交叉）——下次派发
   必须写「区段所有权」（`#if` 分支/函数级）。
+
+## 四、2026-11-23 补充（#347/#231 定性 + 教训）
+
+- **#347 tunnel_test「卡死」根因**：工作树裁剪半成品 `cmake/Go2CppModules.cmake` 破坏 CMake reconfigure →
+  `ninja` 无法重编 → 跑的是 2026-11-22 19:57 旧 exe（旧 exe 卡在端到端）。**回滚该 cmake + 重建后：84.13s、
+  checks=5,501,102 failures=0**。
+- **#231 bento_http_server**：3/3 rc=0 → **flaky**。
+- **裁剪 TODO 重做时必须**：独立分支/独立 build，**不得把半成品留在主工作树的 cmake**；测试前先 `ninja` 确认
+  reconfigure 成功 + exe 新鲜。

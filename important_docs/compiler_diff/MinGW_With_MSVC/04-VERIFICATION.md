@@ -153,3 +153,30 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
   （client/server），已在 §7 逐条给出证据与定性。
 - **性能 ≤10% 判据**：**未达标**（22/26 >10%）；根因已归因（exp/log x87 工具链固有、Max/Min 已优化 -64.9%、
   Lease winpthreads），详见 05-PERF / 05-PERF-ANALYSIS。
+
+## 9. 补充复核（2026-11-23 14:40，#347/#231 定性）
+
+> 前一版把 #347（tunnel_test 长尾）记为「未完成」；本轮已定位根因并解决。
+
+### 9.1 #347 tunnel_test「卡死」= 构建产物过期（非测试缺陷）
+
+- **现象**：`ctest` 中 #347 `go2cpp_tunnel_test` >4 分钟、CPU 186%（忙等非死锁）、端口无占用；直跑同样卡在
+  `[test] 4. 端到端`。
+- **根因**：工作树遗留的**裁剪半成品** `cmake/Go2CppModules.cmake`（+47 行，`GO2CPP_MODULE_NET` 开关）导致
+  **CMake reconfigure 失败**（`CMake Error at cmake/Go2CppModules.cmake:610/615/616`：`GO2CPP_MODULE_NET=OFF` 时
+  `target_include_directories(go2cpp_network ...)` 等引用不存在的 target）→ `ninja: error: rebuilding 'build.ninja':
+  subcommand failed` → **二进制停留在 2026-11-22 19:57 的旧版**，旧版在当前环境卡在端到端测试。
+- **修复**：回滚 `cmake/Go2CppModules.cmake`（裁剪工作留 TODO 重做，不带病留在主工作树）→ reconfigure 恢复 →
+  重建 → **`checks=5,501,102 failures=0`、ELAPSED=84.13s**（正常）。
+- **结论**：**不是产品缺陷、不是 flaky**，而是「构建配置被半成品破坏 + 旧产物未重建」。
+
+### 9.2 #231 bento_http_server = flaky
+
+- **现象**：`tests/bento/test_http_server.cpp:586 stats.responses==4U`、`:587 writev_calls==3U` 失败（2/109 checks）。
+- **复跑**：3 次独立运行 **均 rc=0、0 failures** → **flaky**（非稳定失败；与统计计数/时序有关，非产品缺陷）。
+
+### 9.3 教训（写入流程）
+
+- **模块裁剪/构建半成品不得留在主工作树**：必须放独立分支或 `git stash`，否则 `ninja` 无法 reconfigure，
+  会静默使用旧产物（本次导致「测试卡死」误判 2 小时）。
+- **测试前先确认产物新鲜**：`ninja -C <build> <target>` 返回 0 且 exe mtime 新于源，才能跑。
