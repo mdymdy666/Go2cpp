@@ -97,7 +97,10 @@ bool ParseTruthy(const char* raw) {
 }
 
 /// 失败文本；冷段，避免 `strerror` 相关代码进热循环。
-[[gnu::noinline]] std::string ErrnoText(int code) {
+#if defined(__GNUC__) && !defined(_MSC_VER)
+[[gnu::noinline]]
+#endif
+std::string ErrnoText(int code) {
     return std::strerror(code);
 }
 

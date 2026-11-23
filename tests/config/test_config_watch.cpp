@@ -510,7 +510,10 @@ void ScenarioConcurrentReaders() {
         // 原子替换：读者永远看到完整文件，不会因半截内容产生失败重载。
         CHECK(WriteSettingsAtomic(path, i));
     }
-    CHECK(WaitForGeneration(watcher, kChanges, std::chrono::seconds(20)));
+    // 这是等待预算，不是吞吐门禁：4 个读者线程 + 2000 次发布在负载下
+    // 实测过 33s（历史 flaky），20s 会误报。放宽到 60s；若 watcher 真丢
+    // 事件，下面的 generation / failed_reloads 断言仍会红。
+    CHECK(WaitForGeneration(watcher, kChanges, std::chrono::seconds(60)));
     const auto end = Clock::now();
     stop.store(true, std::memory_order_relaxed);
     for (auto& reader : readers) {

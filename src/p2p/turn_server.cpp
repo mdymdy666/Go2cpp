@@ -304,7 +304,9 @@ private:
                     } else if (owners[index] < 0) {
                         HandleControl();
                     } else {
-                        HandleRelay(descriptors[index].fd);
+                        // pollfd::fd 在 Windows 上是 SOCKET(UINT_PTR)；本模块内部统一用
+                        // int 存 fd，句柄值实际可放进 int。
+                        HandleRelay(static_cast<int>(descriptors[index].fd));
                     }
                 }
             }

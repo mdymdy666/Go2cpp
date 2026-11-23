@@ -235,7 +235,8 @@ bool SSTableBuilder::WriteRaw(const void* data, std::size_t n) {
 bool SSTableBuilder::FlushOut() {
   std::size_t off = 0;
   while (off < out_.size()) {
-    const ssize_t n = ::write(fd_, out_.data() + off, out_.size() - off);
+    const ssize_t n = ::write(fd_, out_.data() + off,
+                              static_cast<unsigned int>(out_.size() - off));
     if (n < 0) {
       if (errno == EINTR) {
         continue;

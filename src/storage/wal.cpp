@@ -275,7 +275,8 @@ bool WalWriter::FlushBuffer() {
   }
   std::size_t off = 0;
   while (off < buf_.size()) {
-    const ssize_t n = ::write(fd_, buf_.data() + off, buf_.size() - off);
+    const ssize_t n = ::write(fd_, buf_.data() + off,
+                              static_cast<unsigned int>(buf_.size() - off));
     if (n < 0) {
       if (errno == EINTR) {
         continue;
@@ -363,7 +364,8 @@ bool WalReader::Open(const std::string& path) {
 bool WalReader::NextBlock() {
   std::size_t filled = 0;
   while (filled < kBlockSize) {
-    const ssize_t n = ::read(fd_, buf_.data() + filled, kBlockSize - filled);
+    const ssize_t n = ::read(fd_, buf_.data() + filled,
+                             static_cast<unsigned int>(kBlockSize - filled));
     if (n < 0) {
       if (errno == EINTR) {
         continue;
