@@ -21,7 +21,6 @@
  * 本文件只调用 `context_backend` 的两个原语，具体寄存器操作在
  * `context_x64.S`。阅读时可以把"换栈"当成一个原子动作，不必跟进汇编。
  */
-#include "go2cpp/concurrency/detail/thread_ctx.hpp"
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/fiber.hpp"
 
@@ -227,82 +226,23 @@ extern "C" go2cpp::detail::Transfer go2cpp_context_jump(
 #endif
 
 namespace go2cpp {
-
-// 方案 C：全进程唯一的线程上下文访问点。定义必须放在某个 .cpp 里而不是
-// 头文件 inline —— inline 函数的函数局部 static 在每个 DSO 里各有一份，
-// 而 fiber 与 scheduler 是两个独立共享库，两份上下文会立刻分裂
-// （fiber_local.cpp 的 ThreadValues() 出于同样原因定义在 .cpp）。
-namespace concurrency {
-namespace detail {
-
-#if defined(_WIN32)
-// Windows：emutls 变量模块私有，跨 DLL 只能走导出函数。
-ThreadCtx& ThreadContext() noexcept {
-    static thread_local ThreadCtx* ctx GO2CPP_THREAD_CTX_TLS = nullptr;
-    if (ctx == nullptr) {
-        // nothrow：ThreadContext() 被 noexcept 热函数调用，构造失败不能抛。
-        ctx = new (std::nothrow) ThreadCtx();
-    }
-    // OOM 兜底：进程级静态对象。多线程共享它会让调度状态互相踩，但 new
-    // 失败本身已说明进程无法再分配 fiber 栈；这里只保证不崩溃、不返回悬空。
-    static ThreadCtx fallback;
-    return ctx != nullptr ? *ctx : fallback;
-}
-#else
-// POSIX：导出 TLS 变量，各 DSO 的 inline 访问共享同一份存储。
-GO2CPP_THREAD_CTX_TLS __thread ThreadCtx* t_thread_ctx = nullptr;
-
-// 首次访问的慢路径：与热路径 inline 版本分离，保证后者足够小、能内联。
-ThreadCtx& ThreadContextSlow() noexcept {
-    ThreadCtx* ctx = new (std::nothrow) ThreadCtx();
-    t_thread_ctx = ctx;
-    // OOM 兜底：进程级静态对象，每个 DSO 各一份也无所谓——只在 new 失败时
-    // 用到，那时进程已经无法再分配 fiber 栈；这里只保证不崩溃、不悬空。
-    static ThreadCtx fallback;
-    return ctx != nullptr ? *ctx : fallback;
-}
-#endif
-
-}  // namespace detail
-}  // namespace concurrency
-
 namespace {
 
 // 当前线程正在运行的 Fiber 栈。只有 growable 栈会写入非空值；SIGSEGV
 // handler 据此判断故障地址是否落在某个可变长栈的未提交区。
 struct FiberStack;
+GO2CPP_FIBER_TLS thread_local FiberStack* t_current_growable_stack = nullptr;
 
-// ---------------------------------------------------------------------------
-// 方案 C：单 TLS 指针（详见 include/go2cpp/concurrency/detail/thread_ctx.hpp）
-// ---------------------------------------------------------------------------
-//
-// 下面这些名字原来都是独立的平凡 thread_local，park/wake 一次往返要访问
-// 30+ 次；MinGW 上每次都是 __emutls_get_address（≈8ns），Linux 上每次都是
-// 一次 __tls_get_addr。现在它们全部并进每线程的 detail::ThreadCtx，TLS 里
-// 只剩一个指针。
-//
-// 这里用宏保留原变量名，使 40+ 个冷路径调用点无需改动、语义与原 TLS 变量
-// 完全一致（每一步仍读当前线程的值）。真正热、且同一函数内多次访问的位置
-// 在函数入口取一次 `ThreadCtx& tls = detail::ThreadContext();` 后直接用
-// 字段，把 N 次 TLS 查找摊成 1 次。
-#define s_current_fiber \
-    (::go2cpp::concurrency::detail::ThreadContext().current_fiber)
-// `FiberStack` 定义在本文件匿名命名空间里，头文件只能用 void* 存；宏在
-// 使用点还原成带类型的左值（可读可写）。
-#define t_current_growable_stack                                          \
-    (*reinterpret_cast<FiberStack**>(                                     \
-        &::go2cpp::concurrency::detail::ThreadContext().current_growable_stack))
+GO2CPP_FIBER_TLS thread_local Fiber* s_current_fiber = nullptr;
 // 当前 OS 线程的 std::thread::id 哈希缓存（initial-exec，每线程算一次）。
 // resume 热路径每次都要判断「是不是换了线程」；原实现每轮调用
 // pthread_self + std::hash（libstdc++ 走 _Hash_bytes），实测约 40 条指令
 // 加两次函数调用，是切换往返里第三大的固定开销。缓存后只剩一次 fs 段读。
 // 0 表示尚未计算（哈希为 0 的概率可忽略，命中时只是多算一次，不影响语义）。
-#define t_thread_hash \
-    (::go2cpp::concurrency::detail::ThreadContext().thread_hash)
+GO2CPP_FIBER_TLS thread_local std::size_t t_thread_hash = 0;
 // 没有运行真实 Fiber 时，每个 OS 线程仍有一个不可 resume 的根上下文。
 // 调度器在 worker 进入/离开 G 时更新这份元数据，Fiber 首次进入时继承它。
-#define s_main_execution \
-    (::go2cpp::concurrency::detail::ThreadContext().main_execution)
+GO2CPP_FIBER_TLS thread_local FiberExecutionBinding s_main_execution{};
 
 // resume_locked 可能沿父链循环多次，任意失败/取消返回都必须恢复进入
 // resume 前的直接调用者，避免 TLS 残留成已完成或错误的 Fiber。
@@ -511,29 +451,18 @@ FiberContextFrame main_context_frame(
 // 改为「每线程缓存一次地址」：TLS 指针在**当前线程**上永远指向当前线程的
 // errno 槽，Fiber 迁移后读到的自然是新线程的 TLS 缓存，语义与每次重新调用
 // __errno_location 完全一致；此后每次访问只需一次 TLS 指针读 + 解引用。
-// 方案 C：errno 槽地址也并进 detail::ThreadCtx（见上面的宏说明）。
-// 带 `ThreadCtx&` 参数的重载给热函数用：热函数已取过一次上下文引用，这里
-// 不再重复走 TLS，把一次切换往返里原本的 3 次 TLS 查找压到 0 次。
-inline int* errno_slot(
-    ::go2cpp::concurrency::detail::ThreadCtx& tls) noexcept {
-    int* slot = tls.errno_slot;
+GO2CPP_FIBER_TLS thread_local int* t_errno_slot = nullptr;
+
+inline int* errno_slot() noexcept {
+    int* slot = t_errno_slot;
     if (slot == nullptr) {
         slot = &errno;
-        tls.errno_slot = slot;
+        t_errno_slot = slot;
     }
     return slot;
 }
 
-inline int* errno_slot() noexcept {
-    return errno_slot(::go2cpp::concurrency::detail::ThreadContext());
-}
-
 inline int load_errno() noexcept { return *errno_slot(); }
-
-inline int load_errno(
-    ::go2cpp::concurrency::detail::ThreadCtx& tls) noexcept {
-    return *errno_slot(tls);
-}
 
 inline int swap_errno(int value) noexcept {
     int* const slot = errno_slot();
@@ -542,20 +471,7 @@ inline int swap_errno(int value) noexcept {
     return previous;
 }
 
-inline int swap_errno(::go2cpp::concurrency::detail::ThreadCtx& tls,
-                      int value) noexcept {
-    int* const slot = errno_slot(tls);
-    const int previous = *slot;
-    *slot = value;
-    return previous;
-}
-
 inline void store_errno(int value) noexcept { *errno_slot() = value; }
-
-inline void store_errno(::go2cpp::concurrency::detail::ThreadCtx& tls,
-                        int value) noexcept {
-    *errno_slot(tls) = value;
-}
 
 // 查询系统页大小。两个细节：
 // 1. `sysconf` 失败时可能**覆盖 errno**，所以进入前保存、返回前恢复，
@@ -2453,12 +2369,7 @@ struct Fiber::Impl {
     GO2CPP_FIBER_HOT GO2CPP_FIBER_ALWAYS_INLINE bool resume_fast(
         std::uint32_t word, Fiber* const original_caller,
         bool scheduler_fast) noexcept {
-        // 方案 C：本函数内 current_fiber 2 次 + growable_stack 1 次，取一次
-        // 上下文引用后全部走普通内存访问，省 2 次 TLS 查找。
-        ::go2cpp::concurrency::detail::ThreadCtx& tls =
-            ::go2cpp::concurrency::detail::ThreadContext();
-        FiberStack* const previous_growable =
-            static_cast<FiberStack*>(tls.current_growable_stack);
+        FiberStack* const previous_growable = t_current_growable_stack;
         for (;;) {
             const std::uint32_t after = switch_to_fiber(
                 word, original_caller, previous_growable, !scheduler_fast);
@@ -2476,7 +2387,7 @@ struct Fiber::Impl {
                 return false;
             }
             word = m_switch.load(std::memory_order_acquire);
-            tls.current_fiber = m_owner;
+            s_current_fiber = m_owner;
         }
     }
 
@@ -2484,16 +2395,11 @@ struct Fiber::Impl {
     /// @param release_claim 析构方（已持 claim）调用时传 false，收尾不释放。
     bool resume_slow(bool validate_caller, bool scheduler_fast,
                      bool release_claim = true) noexcept {
-        // 方案 C：本函数内 current_fiber 6 次 + growable_stack 5 次，取一次
-        // 上下文引用后全部走普通内存访问，省 10 次 TLS 查找。
-        ::go2cpp::concurrency::detail::ThreadCtx& tls =
-            ::go2cpp::concurrency::detail::ThreadContext();
-        if (validate_caller && !bind_caller(tls.current_fiber)) {
+        if (validate_caller && !bind_caller(s_current_fiber)) {
             return false;
         }
-        Fiber* const original_caller = tls.current_fiber;
-        FiberStack* const previous_growable =
-            static_cast<FiberStack*>(tls.current_growable_stack);
+        Fiber* const original_caller = s_current_fiber;
+        FiberStack* const previous_growable = t_current_growable_stack;
         // claim 位只在第一轮检查：进入后由本帧持有，父链传播的后续轮次
         // 会带着它重新切入，不能把它当成「另一个 resume 正在收尾」。
         bool first_round = true;
@@ -2506,20 +2412,20 @@ struct Fiber::Impl {
                 (release_claim && first_round &&
                  (word & kClaimBit) != 0)) {
                 // Running（并发 resume）/ 终态 / 另一个 resume 正在收尾。
-                tls.current_fiber = original_caller;
-                tls.current_growable_stack = previous_growable;
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             first_round = false;
             if (current == FiberState::Ready && m_context == nullptr &&
                 !initialize_context()) {
-                tls.current_fiber = original_caller;
-                tls.current_growable_stack = previous_growable;
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             if (m_context == nullptr) {
-                tls.current_fiber = original_caller;
-                tls.current_growable_stack = previous_growable;
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             if (m_stack_hot != nullptr && !ensure_growable_thread_support()) {
@@ -2527,8 +2433,8 @@ struct Fiber::Impl {
                                       std::memory_order_release);
                 m_switch.store(StateBits(FiberState::Failed),
                                std::memory_order_release);
-                tls.current_fiber = original_caller;
-                tls.current_growable_stack = previous_growable;
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             const std::uint32_t after = switch_to_fiber(
@@ -2552,7 +2458,7 @@ struct Fiber::Impl {
             if (!suspend_parent(parent, original_caller)) {
                 return false;
             }
-            tls.current_fiber = m_owner;
+            s_current_fiber = m_owner;
         }
     }
 
@@ -2594,11 +2500,6 @@ struct Fiber::Impl {
     GO2CPP_FIBER_HOT GO2CPP_FIBER_ALWAYS_INLINE std::uint32_t switch_to_fiber(
         std::uint32_t word, Fiber* const original_caller,
         FiberStack* const previous_growable, bool release_stack) noexcept {
-        // 方案 C：本函数是每次切换的唯一收口，原本约 10 次 TLS 查找
-        // （current_fiber 3、growable_stack 3、thread_hash 1、
-        // main_execution 1、errno 2）压成 1 次上下文读取 + 普通字段访问。
-        ::go2cpp::concurrency::detail::ThreadCtx& tls =
-            ::go2cpp::concurrency::detail::ThreadContext();
         m_switch.store((word & kClaimBit) | StateBits(FiberState::Running),
                        std::memory_order_relaxed);
         m_record->state.store(FiberState::Running,
@@ -2606,14 +2507,14 @@ struct Fiber::Impl {
 
         // M 亲和：只有调度器 worker（machine != 0）才记录；普通线程的
         // 直接 resume 不付这条 TLS 读以外的代价。
-        const std::uint64_t resume_machine = tls.main_execution.machine_id;
+        const std::uint64_t resume_machine = s_main_execution.machine_id;
         if (GO2CPP_FIBER_UNLIKELY(resume_machine != 0)) {
             record_affinity(resume_machine);
         }
-        const int caller_errno = swap_errno(tls, m_saved_errno);
-        tls.current_fiber = m_owner;
+        const int caller_errno = swap_errno(m_saved_errno);
+        s_current_fiber = m_owner;
         // 线程记录：TLS 缓存哈希，只有真的换了线程才加锁写记录。
-        std::size_t thread_hash = tls.thread_hash;
+        std::size_t thread_hash = t_thread_hash;
         if (GO2CPP_FIBER_UNLIKELY(thread_hash == 0)) {
             thread_hash = InitThreadHash();
         }
@@ -2629,15 +2530,15 @@ struct Fiber::Impl {
                 thread_hash != m_context_thread_hash) {
                 mark_context_switch_aborted(
                     "fiber context cannot be resumed on another thread");
-                tls.current_fiber = original_caller;
-                tls.current_growable_stack = previous_growable;
-                store_errno(tls, caller_errno);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
+                store_errno(caller_errno);
                 return StateBits(FiberState::Failed);
             }
 #endif
             update_last_thread(thread_hash);
         }
-        tls.current_growable_stack = m_stack_hot;
+        t_current_growable_stack = m_stack_hot;
 
         detail::Transfer transfer{};
 #if defined(GO2CPP_FIBER_ASAN)
@@ -2651,9 +2552,7 @@ struct Fiber::Impl {
 #endif
         transfer = JumpContextFast(m_context, this);
         // 切回调用者后立即恢复栈边界；随后 m_stack 可能被释放。
-        // 切换不改变 OS 线程（resume 由当前线程发起，Windows 后端还显式
-        // 拒绝跨线程切换），所以上面取的 `tls` 引用仍然指向本线程的上下文。
-        tls.current_growable_stack = previous_growable;
+        t_current_growable_stack = previous_growable;
 
         if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
                                   transfer.data == nullptr)) {
@@ -2661,8 +2560,8 @@ struct Fiber::Impl {
           // 恢复侧收不到任何信号，本线程会在错误的栈上继续执行。
           mark_context_switch_aborted(
               "fiber context switch did not happen");
-          tls.current_fiber = original_caller;
-          store_errno(tls, caller_errno);
+          s_current_fiber = original_caller;
+          store_errno(caller_errno);
           return StateBits(FiberState::Failed);
         }
 
@@ -2687,9 +2586,9 @@ struct Fiber::Impl {
         } else {
             m_context = transfer.context;
         }
-        tls.current_fiber = state == FiberState::Running ? m_owner
-                                                         : original_caller;
-        store_errno(tls, caller_errno);
+        s_current_fiber = state == FiberState::Running ? m_owner
+                                                       : original_caller;
+        store_errno(caller_errno);
         return after;
     }
 
@@ -2741,11 +2640,7 @@ struct Fiber::Impl {
         if (StateOf(word) != FiberState::Running) {
             return false;
         }
-        // 方案 C：本函数内 errno 与 growable_stack 各 1 次，取一次上下文
-        // 引用；切回调用者不改变 OS 线程，引用在 JumpContext 后仍有效。
-        ::go2cpp::concurrency::detail::ThreadCtx& tls =
-            ::go2cpp::concurrency::detail::ThreadContext();
-        m_saved_errno = load_errno(tls);
+        m_saved_errno = load_errno();
         // 一个 store 同时发布「挂起状态 + 保留 claim + 传播位」。恢复侧的
         // switch_to_fiber 会把它改回 Running 并清掉传播位，因此这里不需要
         // 再单独写 reason/propagate/state 三个原子。
@@ -2785,7 +2680,7 @@ struct Fiber::Impl {
 #endif
         // 挂起后执行流回到调用者的 resume 收尾；在跳转前清 TLS，避免
         // 调用者栈上的 fault 被误判为本 Fiber 的栈增长。
-        tls.current_growable_stack = nullptr;
+        t_current_growable_stack = nullptr;
         const detail::Transfer transfer = JumpContextFast(m_caller, this);
         if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
                                   transfer.data == nullptr)) {
