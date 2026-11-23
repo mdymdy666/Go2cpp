@@ -116,3 +116,18 @@
 - **预期**：P0 后 ~2.37×；P1 后 ~1.97×（边缘）；P2 后 ~1.3×（稳定 ≤2× 需 P2）。
 - **已否决**：方案 C（包装 TLS）——实测 MinGW **+10.6% 回归**（3.12×→3.47×），已回滚（f37fd2e/3ce9410 记录）。
 - **当前**：0a714c29 在做 cap0 归因（对账 458ns 差距），之后派批 2（P0-a/P0-b 剩余）。
+
+## 七、2026-11-23 18:15 收尾状态（定时任务已取消）
+
+- **HEAD**：`d95a0b2`（未来计划）+ 之前成果；分支 `feat/isolated`。
+- **大任务 4 状态**：
+  - 三份报告**已定稿**（04-VERIFICATION §9.1–§9.10、05-PERF §8–§12、task4-phase3-report 11-23 段）；
+  - **性能判据已变更**（04 §10）：MSVC 为基准、MinGW 仅参考；**MinGW 性能对齐关闭**（subline-todo「不做了」）；
+  - 正确性：Linux 371/371、MinGW 255/259、MSVC 271/275（fail 全为跑法/flaky，0 稳定产品缺陷）。
+- **本轮清零成果**：flaky 7/8（bento/config_perf/rd_net/future/park/config_watch/debug_scheduler）、OOM 12 处、
+  hub C4714（-8.1%）、status 默认鉴权、文档 22/22、fiber 方案 B 批 1（-4.3%，架构改进保留）。
+- **剩余问题与计划**：全部记录在 **`docs/plans/future-plan.md`**（五维判据 + 5 个决策项 + P0/P1/P2 清单 + 工作量）。
+- **已关闭**：MinGW 性能对齐、FORTIFY/CET（记录）、loose-api 22/22。
+- **定时任务**：`schedule-7bae456d` **已取消**（按用户要求）。
+- **恢复入口**：读本文件 + `future-plan.md` → `git log -1` → 按 future-plan §三 P0 开始（三平台复测/bench_tunnel 定性/文档同步）；
+  决策项需负责人确认。
