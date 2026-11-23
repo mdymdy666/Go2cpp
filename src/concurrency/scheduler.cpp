@@ -32,6 +32,7 @@
  *
  * 这些结论都来自 `build-bench`（Release）实测，改动这块之前请先看 codex.md。
  */
+#include "go2cpp/concurrency/detail/thread_ctx.hpp"
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/scheduler/scheduler.hpp"
 
@@ -226,17 +227,32 @@ std::atomic<MId> s_next_m_id{1};
 #define GO2CPP_SCHED_HOT_TLS
 #endif
 
-thread_local Scheduler* t_scheduler GO2CPP_SCHED_HOT_TLS = nullptr;
-// 线程当前任务槽：必须用「平凡 TLS 指针 + 惰性创建」，不能直接声明为
+// ---------------------------------------------------------------------------
+// 方案 C：单 TLS 指针（详见 include/go2cpp/concurrency/detail/thread_ctx.hpp）
+// ---------------------------------------------------------------------------
+//
+// 下面这些名字原来是独立的平凡 thread_local，park/wake 一次往返要访问
+// 20+ 次；MinGW 上每次都是 __emutls_get_address，Linux 上每次都是一次
+// __tls_get_addr。现在它们全部并进每线程的 detail::ThreadCtx，TLS 里只剩
+// 一个指针。
+//
+// 用宏保留原变量名，冷路径无需改动、语义与原 TLS 变量完全一致（每一步仍
+// 读当前线程的值）。真正热、且同一函数内多次访问的位置在入口取一次
+// `ThreadCtx& tls = detail::ThreadContext();` 后用字段。
+#define t_scheduler \
+    (::go2cpp::concurrency::detail::ThreadContext().scheduler)
+
+// 线程当前任务槽：必须用「平凡指针 + 惰性创建」，不能直接声明为
 // `thread_local std::shared_ptr<Task>`。MinGW-w64 的 emutls 块由 libgcc_s
 // 的 TLS 回调**先于** C++ `thread_local` 析构释放（gdb 实证：
 // __mingwthr_run_key_dtors → tls_callback/run_dtor_list）；shared_ptr 的
 // 析构函数访问自身 emutls 块时内容已是 0xFEEEFEEE（free 填充），把垃圾
 // 指针当控制块解引用，最终 0xC0000374 堆损坏。
-// 指针类型没有析构 → 线程退出不注册任何回调；槽对象故意不释放
-// （每线程一个空 shared_ptr，线程生命周期内本来也一直存在）。
+// 方案 C 下槽指针本身也是平凡指针，一并放进 ThreadCtx；槽对象仍然故意
+// 不释放（每线程一个空 shared_ptr，线程生命周期内本来也一直存在）。
 std::shared_ptr<Task>& t_task() noexcept {
-    static thread_local std::shared_ptr<Task>* slot = nullptr;
+    std::shared_ptr<Task>*& slot =
+        ::go2cpp::concurrency::detail::ThreadContext().task_slot;
     if (slot == nullptr) {
         try {
             slot = new std::shared_ptr<Task>();
@@ -261,9 +277,12 @@ std::shared_ptr<Task>& t_task() noexcept {
 //   3. worker_loop 线程退出：`t_task.reset()`。
 // 三处都紧跟一行 t_task_raw 赋值（见各自的注释），其它任何地方都不得直接
 // 改写 t_task，否则 current_task_ptr() 会与 current_task() 不一致。
-thread_local Task* t_task_raw GO2CPP_SCHED_HOT_TLS = nullptr;
-thread_local MId t_machine_id GO2CPP_SCHED_HOT_TLS = 0;
-thread_local PId t_processor_id GO2CPP_SCHED_HOT_TLS = 0;
+#define t_task_raw \
+    (::go2cpp::concurrency::detail::ThreadContext().task_raw)
+#define t_machine_id \
+    (::go2cpp::concurrency::detail::ThreadContext().machine_id)
+#define t_processor_id \
+    (::go2cpp::concurrency::detail::ThreadContext().processor_id)
 // ---------------------------------------------------------------------------
 // 阶段 1 提交侧去共享原子（2026-11-01-scheduler-opt-review.md P2/P3/P4）
 // ---------------------------------------------------------------------------
@@ -335,7 +354,9 @@ thread_local int t_blocking_region_depth GO2CPP_SCHED_HOT_TLS = 0;
 /// @details poll 内部会处理就绪事件并把 G 投回本 P；投递者随后立刻 `continue`
 ///          回主循环取任务，因此不需要再唤醒别的 worker。只在
 ///          `requeue_from_worker`（本 P 投递）里短路，跨 P 投递照常通知。
-thread_local bool t_in_idle_poll GO2CPP_SCHED_HOT_TLS = false;
+///          方案 C：实际存储在 detail::ThreadCtx（见上面的宏说明）。
+#define t_in_idle_poll \
+    (::go2cpp::concurrency::detail::ThreadContext().in_idle_poll)
 
 /// @brief 在作用域内置位 `t_in_idle_poll` 的 RAII 守卫。
 struct IdlePollScope final {
@@ -4605,8 +4626,12 @@ bool Scheduler::park(const std::shared_ptr<Task>& task) {
 bool Scheduler::park_wait(const std::shared_ptr<Task>& task) {
     GO2CPP_DEBUG_EVENT(kParkEnter, task ? task->id() : 0,
                        static_cast<std::uint64_t>(SuspendReason::Park));
-    if (!task || current_scheduler() != this ||
-        current_task_ptr() != task.get()) {
+    // 方案 C：原本 current_scheduler() / current_task_ptr() 各一次 TLS 查找
+    // （后者还是 noinline 函数调用），这里取一次上下文引用后直接读字段。
+    ::go2cpp::concurrency::detail::ThreadCtx& tls =
+        ::go2cpp::concurrency::detail::ThreadContext();
+    if (!task || tls.scheduler != this ||
+        tls.task_raw != task.get()) {
         GO2CPP_DEBUG_EVENT(kParkRejected, task ? task->id() : 0, 1);
         return false;
     }
@@ -6278,37 +6303,41 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
             // lock inc/dec 在热路径上约 10ns/往返），而移动是纯指针搬运。
             // 本轮结束时再移动回 task，TLS 槽恢复为空，语义与原先的
             // t_task = task / t_task.reset() 完全一致。
-            t_task() = std::move(task);
+            // 方案 C：本段内 `t_task()` 原本要被查 12 次（每次一次 TLS
+            // 读 + GOT 取偏移），取一次引用后全部走普通内存访问；槽的
+            // 惰性创建仍由 t_task() 负责，语义不变。
+            std::shared_ptr<Task>& task_slot = t_task();
+            task_slot = std::move(task);
             // 与 t_task 同点更新裸指针镜像（见 t_task_raw 的注释）。
-            t_task_raw = t_task().get();
-            GO2CPP_DEBUG_BIND_TASK(t_task()->id());
+            t_task_raw = task_slot.get();
+            GO2CPP_DEBUG_BIND_TASK(task_slot->id());
             Fiber::BindCurrentExecution(FiberExecutionBinding{
                 reinterpret_cast<std::uintptr_t>(this), 0, t_machine_id,
                 t_processor_id, true});
             m_impl->emit_event(SchedulerEvent{
-                SchedulerEventType::kTaskStarted, t_task()->id(), t_machine_id,
+                SchedulerEventType::kTaskStarted, task_slot->id(), t_machine_id,
                 t_processor_id, GState::kRunning});
             const bool collect_metrics = hot_stats;
             const auto run_started = collect_metrics ? steady_now_ns() : 0;
             // step5: 执行 G。返回值通过 task 的终态体现（Dead/Failed/
             // Cancelled/Yielded/Parked），这里只负责记账与后续回收。
-            t_task()->run();
-            const auto task_state_after_run = t_task()->state();
+            task_slot->run();
+            const auto task_state_after_run = task_slot->state();
             if (task_state_after_run == GState::kDead ||
                 task_state_after_run == GState::kCancelled ||
                 task_state_after_run == GState::kFailed) {
                 ++terminal_since_collect;
-                if (t_task()->held_mutex_count() != 0U) {
+                if (task_slot->held_mutex_count() != 0U) {
                     // Doctor 的 owner-gone 判定依赖「按 gid 查得到终态」。
                     // 持锁退出的 G 是唯一需要这条证据的类别（数量等于
                     // 泄漏的同步原语数，不随历史任务数增长），因此只对它们
                     // 补注册；普通 run-to-completion 的 G 永远不进表。
-                    ensure_registered(t_task());
+                    ensure_registered(task_slot);
                 }
                 // main G 返回：通知所有 M 退出循环（Go 的 main 返回即进程
                 // 退出；这里保留 shutdown 的 draining 收尾，而不是直接杀
                 // 线程），由 run_main 在主线程上完成 join。
-                if (m_impl->main_task && t_task() == m_impl->main_task) {
+                if (m_impl->main_task && task_slot == m_impl->main_task) {
                     m_impl->main_done.store(true, std::memory_order_release);
                     m_impl->notify_all_workers();
                 }
@@ -6322,7 +6351,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                     ? SchedulerEventType::kTaskCancelled
                     : SchedulerEventType::kTaskSuspended;
             m_impl->emit_event(SchedulerEvent{
-                task_event_type, t_task()->id(), t_machine_id, t_processor_id,
+                task_event_type, task_slot->id(), t_machine_id, t_processor_id,
                 task_state_after_run});
             if (collect_metrics) {
                 const auto resume_elapsed =
@@ -6332,7 +6361,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                     1, std::memory_order_relaxed);
                 m_impl->metric_fiber_resume_ns.fetch_add(
                     resume_elapsed, std::memory_order_relaxed);
-                if (t_task()->terminal()) {
+                if (task_slot->terminal()) {
                     m_impl->metric_task_completions.fetch_add(
                         1, std::memory_order_relaxed);
                 }
@@ -6341,7 +6370,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                         1, std::memory_order_relaxed);
                 }
             }
-            task = std::move(t_task());
+            task = std::move(task_slot);
             // 与 t_task 同点清空裸指针镜像。
             t_task_raw = nullptr;
             GO2CPP_DEBUG_UNBIND_TASK();
