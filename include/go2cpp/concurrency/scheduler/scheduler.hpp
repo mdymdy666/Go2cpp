@@ -59,7 +59,6 @@
 
 namespace go2cpp {
 class Fiber;
-struct WorkerContext;
 enum class SuspendReason : std::uint8_t;
 }
 
@@ -789,18 +788,10 @@ public:
     /// @brief 请求取消。
     bool Cancel() { return cancel(); }
     // 后端执行入口；run() 内部也会串行化直接调用。
-    /// @brief 运行主体逻辑（普通线程/测试入口）。
+    /// @brief 运行主体逻辑。
     void run();
-    /// @brief 调度器 worker 热路径入口（方案 B 批 1：显式 worker 上下文）。
-    /// @param worker [in] 当前 worker 的上下文；`current` 是正在恢复的
-    ///        Fiber 的显式槽，恢复完成后写回调用者。
-    void run(WorkerContext& worker);
 
 private:
-    friend class Scheduler;
-    /// @brief run()/run(WorkerContext&) 的公共实现。
-    /// @param worker [in] 为空表示普通线程路径（按 TLS 判断受管上下文）。
-    void run_impl(WorkerContext* worker);
     friend class Scheduler;
     // ---- 打包状态字（低 8 位 GState，bit 8 是 wake 令牌） -------------
     static constexpr std::uint32_t kStateMask = 0xFFU;

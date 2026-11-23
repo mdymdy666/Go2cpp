@@ -33,7 +33,6 @@
  * 这些结论都来自 `build-bench`（Release）实测，改动这块之前请先看 codex.md。
  */
 #include "go2cpp/config/env.hpp"
-#include "go2cpp/concurrency/detail/worker_context.hpp"
 #include "go2cpp/scheduler/scheduler.hpp"
 
 #include "go2cpp/debug/debug_event_ring.hpp"
@@ -1738,11 +1737,7 @@ bool Task::cancel_if_runnable_unqueued() noexcept {
  * 两者必须在**同一个临界区**翻转（见函数末尾注释）。晚一步释放 run_claim，
  * 新执行者就会先拿到 execution_claim、再在入口被 run_claim 拒绝并静默返回。
  */
-void Task::run() { run_impl(nullptr); }
-
-void Task::run(WorkerContext& worker) { run_impl(&worker); }
-
-void Task::run_impl(WorkerContext* worker) {
+void Task::run() {
     if (!m_execution_claim.load(std::memory_order_acquire)) {
         return;
     }
@@ -1855,12 +1850,9 @@ void Task::run_impl(WorkerContext* worker) {
         }
     }
     (void)created_fiber_now;
-    const bool resumed =
-        worker != nullptr
-            ? fiber->resume_from_scheduler(*worker)
-            : (Scheduler::current_scheduler() != nullptr
-                   ? fiber->resume_from_scheduler()
-                   : fiber->resume());
+    const bool resumed = Scheduler::current_scheduler() != nullptr
+                             ? fiber->resume_from_scheduler()
+                             : fiber->resume();
     // M 亲和：把 Fiber 记录的「最近运行 M / LockToCurrentM 绑定」同步回
     // Task。唤醒方（可能是外部线程）读的是 Task 的原子字段，因此这一步
     // 必须在处理 requeue 之前完成——run() 紧接着就会把 G 放回队列，而
@@ -4578,8 +4570,7 @@ bool Scheduler::yield(const std::shared_ptr<Task>& task) {
     GO2CPP_DEBUG_PARK_HINT(kYield);
     GO2CPP_DEBUG_EVENT(kParkEnter, task->id(),
                        static_cast<std::uint64_t>(SuspendReason::Yield));
-    Fiber* const fiber = task->m_fiber_ptr.load(std::memory_order_acquire);
-    if (!Fiber::SuspendForScheduler(fiber, SuspendReason::Yield)) {
+    if (!Fiber::SuspendForScheduler(SuspendReason::Yield)) {
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 4);
         // mark_yielded_fast() 已把状态改成 kRunnable，但这次 yield 并没有
         // 真正交回调度器。必须把它恢复成 kRunning，否则当前执行流会在
@@ -4641,8 +4632,7 @@ bool Scheduler::park_wait(const std::shared_ptr<Task>& task) {
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 2);
         return false;
     }
-    Fiber* const fiber = task->m_fiber_ptr.load(std::memory_order_acquire);
-    if (!Fiber::SuspendForScheduler(fiber, SuspendReason::Park)) {
+    if (!Fiber::SuspendForScheduler(SuspendReason::Park)) {
         (void)task->resume_after_failed_park();
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 5);
         return false;
@@ -4672,8 +4662,7 @@ bool Scheduler::park_wait_for_cleanup(const std::shared_ptr<Task>& task) {
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 3);
         return false;
     }
-    Fiber* const fiber = task->m_fiber_ptr.load(std::memory_order_acquire);
-    if (!Fiber::SuspendForScheduler(fiber, SuspendReason::Park)) {
+    if (!Fiber::SuspendForScheduler(SuspendReason::Park)) {
         (void)task->resume_after_failed_park();
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 5);
         return false;
@@ -4709,8 +4698,7 @@ bool Scheduler::park_io(const std::shared_ptr<Task>& task) {
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 2);
         return false;
     }
-    Fiber* const fiber = task->m_fiber_ptr.load(std::memory_order_acquire);
-    if (!Fiber::SuspendForScheduler(fiber, SuspendReason::Io)) {
+    if (!Fiber::SuspendForScheduler(SuspendReason::Io)) {
         (void)task->resume_after_failed_park();
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 5);
         return false;
@@ -4779,8 +4767,7 @@ bool Scheduler::park_with_reason(const std::shared_ptr<Task>& task,
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 3);
         return false;
     }
-    Fiber* const fiber = task->m_fiber_ptr.load(std::memory_order_acquire);
-    if (!Fiber::SuspendForScheduler(fiber, reason)) {
+    if (!Fiber::SuspendForScheduler(reason)) {
         (void)task->resume_after_failed_park();
         GO2CPP_DEBUG_EVENT(kParkRejected, task->id(), 5);
         return false;
@@ -5730,13 +5717,6 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
     thread_policy::detail::EnterRuntimeWorker(this);
     t_machine_id = machine->id;
     t_processor_id = machine->processor;
-    // 方案 B 批 1：每个 worker 线程在栈上持有一份显式执行上下文；热路径
-    //（park/resume/切换）通过它读写当前 Fiber，不再访问 `s_current_fiber`
-    // 的 emutls 存储。生命周期与 worker 栈帧一致。
-    WorkerContext worker_context{};
-    worker_context.scheduler = this;
-    worker_context.machine_id = machine->id;
-    worker_context.processor_id = machine->processor;
     // 把当前线程的 P 发布给事件环：之后所有事件都带 pid。
     GO2CPP_DEBUG_BIND_PROCESSOR(t_processor_id);
     m_impl->emit_event(SchedulerEvent{SchedulerEventType::kWorkerStarted,
@@ -6312,8 +6292,7 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
             const auto run_started = collect_metrics ? steady_now_ns() : 0;
             // step5: 执行 G。返回值通过 task 的终态体现（Dead/Failed/
             // Cancelled/Yielded/Parked），这里只负责记账与后续回收。
-            worker_context.task = t_task().get();
-            t_task()->run(worker_context);
+            t_task()->run();
             const auto task_state_after_run = t_task()->state();
             if (task_state_after_run == GState::kDead ||
                 task_state_after_run == GState::kCancelled ||
@@ -6363,7 +6342,6 @@ void Scheduler::worker_loop(std::shared_ptr<void> opaque_machine) {
                 }
             }
             task = std::move(t_task());
-            worker_context.task = nullptr;
             // 与 t_task 同点清空裸指针镜像。
             t_task_raw = nullptr;
             GO2CPP_DEBUG_UNBIND_TASK();

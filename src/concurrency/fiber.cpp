@@ -82,7 +82,6 @@ inline int munmap(void* addr, std::size_t /*length*/) noexcept {
 #include "go2cpp/error/error_scope.hpp"
 #include "go2cpp/hash/fnv.hpp"
 
-#include "go2cpp/concurrency/detail/worker_context.hpp"
 #include "go2cpp/detail/context_backend.hpp"
 #include "go2cpp/fiber_local.hpp"
 #include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
@@ -233,91 +232,9 @@ namespace {
 // 当前线程正在运行的 Fiber 栈。只有 growable 栈会写入非空值；SIGSEGV
 // handler 据此判断故障地址是否落在某个可变长栈的未提交区。
 struct FiberStack;
-#if defined(GO2CPP_FIBER_GROWABLE_STACK)
 GO2CPP_FIBER_TLS thread_local FiberStack* t_current_growable_stack = nullptr;
-/// @brief 读取当前线程正在使用的可增长栈。
-inline FiberStack* LoadGrowableStack() noexcept {
-    return t_current_growable_stack;
-}
-/// @brief 写入当前线程正在使用的可增长栈。
-inline void StoreGrowableStack(FiberStack* stack) noexcept {
-    t_current_growable_stack = stack;
-}
-#else
-// Windows/MinGW 固定栈：growable stack 只在 Linux/x86_64 启用。这里把
-// TLS 变量与访问一起编译剔除——否则 `t_current_growable_stack` 会以
-// emutls 形式留在 Windows 热路径里，每次切换多付一次
-// `__emutls_get_address`。调用点保持单一写法，no-op 会被优化掉。
-inline FiberStack* LoadGrowableStack() noexcept { return nullptr; }
-inline void StoreGrowableStack(FiberStack*) noexcept {}
-#endif
 
-// 当前线程正在运行的 Fiber。
-//
-// MinGW 的 `thread_local` 走 emutls（每次访问 = 一次
-// `__emutls_get_address` 调用），而 `Fiber::Current()` 与上下文切换点又
-// 必须让所有线程看到一致的「当前 Fiber」。方案 B 批 1 在 Windows 上把
-// 存储换成 Win32 TLS 槽：`TlsGetValue`/`TlsSetValue` 直接读 TEB 数组，
-// 不再生成 `__emutls_v.*` 引用，语义仍是每 OS 线程一份。Linux 保持
-// initial-exec `thread_local`（一条 fs 段访问，本就没有 emutls 开销）。
-#if defined(_WIN32)
-namespace {
-std::atomic<DWORD> g_current_fiber_tls{TLS_OUT_OF_INDEXES};
-
-/// @brief 返回当前 Fiber 的 Win32 TLS 槽索引（进程内一次分配）。
-/// @note 用 CAS 而不是函数局部 static：后者每次访问都有 guard 分支。
-DWORD CurrentFiberTlsIndex() noexcept {
-    DWORD index = g_current_fiber_tls.load(std::memory_order_acquire);
-    if (index == TLS_OUT_OF_INDEXES) {
-        const DWORD allocated = ::TlsAlloc();
-        DWORD expected = TLS_OUT_OF_INDEXES;
-        if (!g_current_fiber_tls.compare_exchange_strong(
-                expected, allocated, std::memory_order_acq_rel,
-                std::memory_order_acquire)) {
-            if (allocated != TLS_OUT_OF_INDEXES) {
-                ::TlsFree(allocated);
-            }
-            index = expected;
-        } else {
-            index = allocated;
-        }
-    }
-    return index;
-}
-}  // namespace
-
-/// @brief 读取本线程当前 Fiber（Win32 TLS，非 emutls）。
-inline Fiber* LoadCurrentFiber() noexcept {
-    const DWORD index = CurrentFiberTlsIndex();
-    if (index == TLS_OUT_OF_INDEXES) {
-        return nullptr;
-    }
-    return static_cast<Fiber*>(::TlsGetValue(index));
-}
-
-/// @brief 写入本线程当前 Fiber（Win32 TLS，非 emutls）。
-inline void StoreCurrentFiber(Fiber* fiber) noexcept {
-    const DWORD index = CurrentFiberTlsIndex();
-    if (index != TLS_OUT_OF_INDEXES) {
-        (void)::TlsSetValue(index, fiber);
-    }
-}
-#else
 GO2CPP_FIBER_TLS thread_local Fiber* s_current_fiber = nullptr;
-inline Fiber* LoadCurrentFiber() noexcept { return s_current_fiber; }
-inline void StoreCurrentFiber(Fiber* fiber) noexcept {
-    s_current_fiber = fiber;
-}
-#endif
-
-/// @brief 同时更新显式槽（worker 热路径）与线程可见的当前 Fiber。
-/// @details 显式槽让热路径的读不再触碰 TLS；Store 保证
-///          `Fiber::Current()`（公开 API、fiber_local、网络 hook 等）在
-///          协程内始终正确。
-inline void SetCurrentFiber(Fiber*& slot, Fiber* fiber) noexcept {
-    slot = fiber;
-    StoreCurrentFiber(fiber);
-}
 // 当前 OS 线程的 std::thread::id 哈希缓存（initial-exec，每线程算一次）。
 // resume 热路径每次都要判断「是不是换了线程」；原实现每轮调用
 // pthread_self + std::hash（libstdc++ 走 _Hash_bytes），实测约 40 条指令
@@ -332,7 +249,7 @@ GO2CPP_FIBER_TLS thread_local FiberExecutionBinding s_main_execution{};
 // resume 前的直接调用者，避免 TLS 残留成已完成或错误的 Fiber。
 struct FiberTlsRestore final {
     explicit FiberTlsRestore(Fiber* previous) noexcept : m_previous(previous) {}
-    ~FiberTlsRestore() noexcept { StoreCurrentFiber(m_previous); }
+    ~FiberTlsRestore() noexcept { s_current_fiber = m_previous; }
 
     FiberTlsRestore(const FiberTlsRestore&) = delete;
     FiberTlsRestore& operator=(const FiberTlsRestore&) = delete;
@@ -347,7 +264,7 @@ struct GrowableStackTlsRestore final {
     explicit GrowableStackTlsRestore(FiberStack* previous) noexcept
         : m_previous(previous) {}
     ~GrowableStackTlsRestore() noexcept {
-        StoreGrowableStack(m_previous);
+        t_current_growable_stack = m_previous;
     }
 
     GrowableStackTlsRestore(const GrowableStackTlsRestore&) = delete;
@@ -366,15 +283,7 @@ std::size_t InitThreadHash() noexcept {
 
 /// @brief 直连上下文后端的跳转原语（非 Linux/x86-64 回退到公共包装）。
 inline detail::Transfer JumpContextFast(detail::Context target,
-                                        const void* data, Fiber* from,
-                                        Fiber* to) noexcept {
-    // 方案 B 批 1：切换点显式携带 from/to。`to == nullptr` 表示「跳回
-    // 调用者、当前 Fiber 由调用者的切换收尾点恢复」（挂起/结束路径），
-    // 此时不在这里写 TLS，避免热路径多一次存储。
-    (void)from;
-    if (to != nullptr) {
-        StoreCurrentFiber(to);
-    }
+                                        const void* data) noexcept {
 #if defined(__linux__) && defined(__x86_64__)
     return go2cpp_context_jump(target, data);
 #else
@@ -2147,7 +2056,7 @@ struct Fiber::Impl {
 
         // 不能在 Fiber 自身栈上销毁自身；此约束保留为明确的 API 前置条件，
         // 否则没有任何安全位置可以释放当前正在使用的栈。
-        if (LoadCurrentFiber() == m_owner) {
+        if (s_current_fiber == m_owner) {
             std::terminate();
         }
 
@@ -2194,9 +2103,7 @@ struct Fiber::Impl {
             }
 
             // 析构方已经持有 claim，收尾时不能让 resume_locked 释放它。
-            Fiber* current_fiber = LoadCurrentFiber();
-            const bool resumed =
-                resume_locked(true, false, false, current_fiber);
+            const bool resumed = resume_locked(true, false, false);
             if (!resumed) {
                 // 当前析构调用方不是固定父 Fiber，无法安全跳转到挂起栈。
                 // 记录失败并释放上下文，而不是让进程被 terminate。
@@ -2271,8 +2178,8 @@ struct Fiber::Impl {
 #endif
         // 栈即将交还给调用者；在真正跳转前清掉，避免窗口期内 handler
         // 把调用者栈上的 fault 误判成这个已完成的 Fiber 栈。
-        StoreGrowableStack(nullptr);
-        JumpContextFast(self->m_caller, self, self->m_owner, nullptr);
+        t_current_growable_stack = nullptr;
+        JumpContextFast(self->m_caller, self);
         // 只有切换失败才会走到这里：m_caller 指向的上下文已失效（父
         // fiber 已完成/线程已退出），`SwitchToFiber` 什么都没做。此时
         // 本 fiber 的栈仍在脚下，不能 delete 自己；把控制权交还线程的
@@ -2321,7 +2228,6 @@ struct Fiber::Impl {
         // 发布本身：Running 一旦可见，第二个 resume 就会在状态检查处返回
         // false（契约要求同一 Fiber 的 resume 串行，见 Fiber 类注释）。
         // 销毁路径（FIBER-02）仍然使用 claim 位 + 有界等待。
-        Fiber* current_fiber = LoadCurrentFiber();
         const std::uint32_t word = m_switch.load(std::memory_order_acquire);
         // 可增长栈要求当前线程已装备用信号栈；状态缓存在 TLS，未命中时
         // 交给通用路径安装（每线程只发生一次）。
@@ -2335,26 +2241,24 @@ struct Fiber::Impl {
                 (word & (kStateMask | kClaimBit)) ==
                     StateBits(FiberState::Suspended) &&
                 growable_ready)) {
-            Fiber* const caller = current_fiber;
+            Fiber* const caller = s_current_fiber;
             // 不再单独读 m_parent_bound：任何非 Ready 的 Fiber 都已在首次
             // resume 时绑定过父级（m_parent 固定），这里比较父指针即可。
             if (GO2CPP_FIBER_LIKELY(
                     caller != m_owner &&
                     m_parent.load(std::memory_order_relaxed) == caller)) {
-                return resume_fast(word | kClaimBit, caller, false,
-                                  current_fiber);
+                return resume_fast(word | kClaimBit, caller, false);
             }
         }
-        return resume_slow(true, false, true, current_fiber);
+        return resume_slow(true, false);
     }
 
-    GO2CPP_FIBER_HOT bool resume_from_scheduler_impl(
-        Fiber*& current_fiber) noexcept {
+    GO2CPP_FIBER_HOT bool resume_from_scheduler() noexcept {
         // 调度器已经通过 Task 的 execution claim 串行化恢复，并在迁移到
         // 新 M 时显式发布执行绑定；热路径不再抢 claim，也不重复更新
         // FiberRecord 的 last_thread 元数据。首次进入仍校验父级。
         if (!m_scheduler_parent_bound) {
-            if (!bind_caller(current_fiber)) {
+            if (!bind_caller(s_current_fiber)) {
                 return false;
             }
             m_scheduler_parent_bound = true;
@@ -2389,24 +2293,9 @@ struct Fiber::Impl {
                 (word & (kStateMask | kClaimBit)) ==
                     StateBits(FiberState::Suspended) &&
                 growable_ready)) {
-            return resume_fast(word | kClaimBit, current_fiber, true,
-                              current_fiber);
+            return resume_fast(word | kClaimBit, s_current_fiber, true);
         }
-        return resume_locked(false, true, true, current_fiber);
-    }
-
-    /// @brief 普通线程/测试入口：调用者取自线程 TLS。
-    GO2CPP_FIBER_HOT bool resume_from_scheduler() noexcept {
-        Fiber* current_fiber = LoadCurrentFiber();
-        return resume_from_scheduler_impl(current_fiber);
-    }
-
-    /// @brief 调度器 worker 热路径入口：调用者取自
-    ///        WorkerContext.current，不再读 TLS。
-    GO2CPP_FIBER_HOT bool resume_from_scheduler(
-        WorkerContext& worker) noexcept {
-        Fiber*& current_fiber = worker.current;
-        return resume_from_scheduler_impl(current_fiber);
+        return resume_locked(false, true);
     }
 
     // 首次进入时固定直接父 Fiber；之后只能由同一个父级恢复。
@@ -2479,13 +2368,12 @@ struct Fiber::Impl {
     /// @details 只做一次栈切换与必要的 TLS/errno 收尾；调度器 park 的父链
     ///          传播在冷路径里处理（普通 Suspend 的传播位恒为 0）。
     GO2CPP_FIBER_HOT GO2CPP_FIBER_ALWAYS_INLINE bool resume_fast(
-        std::uint32_t word, Fiber* const original_caller, bool scheduler_fast,
-        Fiber*& current_fiber) noexcept {
-        FiberStack* const previous_growable = LoadGrowableStack();
+        std::uint32_t word, Fiber* const original_caller,
+        bool scheduler_fast) noexcept {
+        FiberStack* const previous_growable = t_current_growable_stack;
         for (;;) {
             const std::uint32_t after = switch_to_fiber(
-                word, original_caller, previous_growable, !scheduler_fast,
-                current_fiber);
+                word, original_caller, previous_growable, !scheduler_fast);
             if (GO2CPP_FIBER_LIKELY((after & kPropagateBit) == 0)) {
                 m_switch.store(after & ~kClaimBit, std::memory_order_release);
                 return true;
@@ -2496,23 +2384,23 @@ struct Fiber::Impl {
                 m_switch.store(after & ~kClaimBit, std::memory_order_release);
                 return true;
             }
-            if (!suspend_parent(parent, original_caller, current_fiber)) {
+            if (!suspend_parent(parent, original_caller)) {
                 return false;
             }
             word = m_switch.load(std::memory_order_acquire);
-            SetCurrentFiber(current_fiber, m_owner);
+            s_current_fiber = m_owner;
         }
     }
 
     /// @brief 通用恢复路径：首次进入、需要绑定父级，或状态不满足热路径。
     /// @param release_claim 析构方（已持 claim）调用时传 false，收尾不释放。
     bool resume_slow(bool validate_caller, bool scheduler_fast,
-                     bool release_claim, Fiber*& current_fiber) noexcept {
-        if (validate_caller && !bind_caller(current_fiber)) {
+                     bool release_claim = true) noexcept {
+        if (validate_caller && !bind_caller(s_current_fiber)) {
             return false;
         }
-        Fiber* const original_caller = current_fiber;
-        FiberStack* const previous_growable = LoadGrowableStack();
+        Fiber* const original_caller = s_current_fiber;
+        FiberStack* const previous_growable = t_current_growable_stack;
         // claim 位只在第一轮检查：进入后由本帧持有，父链传播的后续轮次
         // 会带着它重新切入，不能把它当成「另一个 resume 正在收尾」。
         bool first_round = true;
@@ -2525,20 +2413,20 @@ struct Fiber::Impl {
                 (release_claim && first_round &&
                  (word & kClaimBit) != 0)) {
                 // Running（并发 resume）/ 终态 / 另一个 resume 正在收尾。
-                SetCurrentFiber(current_fiber, original_caller);
-                StoreGrowableStack(previous_growable);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             first_round = false;
             if (current == FiberState::Ready && m_context == nullptr &&
                 !initialize_context()) {
-                SetCurrentFiber(current_fiber, original_caller);
-                StoreGrowableStack(previous_growable);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             if (m_context == nullptr) {
-                SetCurrentFiber(current_fiber, original_caller);
-                StoreGrowableStack(previous_growable);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             if (m_stack_hot != nullptr && !ensure_growable_thread_support()) {
@@ -2546,13 +2434,13 @@ struct Fiber::Impl {
                                       std::memory_order_release);
                 m_switch.store(StateBits(FiberState::Failed),
                                std::memory_order_release);
-                SetCurrentFiber(current_fiber, original_caller);
-                StoreGrowableStack(previous_growable);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 return false;
             }
             const std::uint32_t after = switch_to_fiber(
                 word | kClaimBit, original_caller, previous_growable,
-                !scheduler_fast, current_fiber);
+                !scheduler_fast);
             if ((after & kPropagateBit) == 0) {
                 if (release_claim) {
                     m_switch.store(after & ~kClaimBit,
@@ -2568,10 +2456,10 @@ struct Fiber::Impl {
                 }
                 return true;
             }
-            if (!suspend_parent(parent, original_caller, current_fiber)) {
+            if (!suspend_parent(parent, original_caller)) {
                 return false;
             }
-            SetCurrentFiber(current_fiber, m_owner);
+            s_current_fiber = m_owner;
         }
     }
 
@@ -2582,18 +2470,16 @@ struct Fiber::Impl {
      * @param scheduler_fast 调度器热路径：完成时不立即归还受保护栈。
      * @param release_claim 收尾是否释放 claim 位（析构方传 false）。
      */
-    bool resume_locked(bool validate_caller, bool scheduler_fast,
-                       bool release_claim, Fiber*& current_fiber) noexcept {
-        return resume_slow(validate_caller, scheduler_fast, release_claim,
-                           current_fiber);
+    bool resume_locked(bool validate_caller, bool scheduler_fast = false,
+                       bool release_claim = true) noexcept {
+        return resume_slow(validate_caller, scheduler_fast, release_claim);
     }
 
     /// @brief 调度器挂起沿直接父链传播：把父 Fiber 也挂起（跳到祖父）。
     /// @return true 表示父级已恢复，调用方应重新切入本 Fiber 继续执行；
     ///         false 表示父级不可恢复（本 Fiber 已被标记 Failed）。
     GO2CPP_FIBER_NOINLINE bool suspend_parent(
-        Fiber* parent, Fiber* const original_caller,
-        Fiber*& current_fiber) noexcept {
+        Fiber* parent, Fiber* const original_caller) noexcept {
         const SuspendReason reason =
             m_record->reason.load(std::memory_order_acquire);
         const auto parent_record = m_record->parent;
@@ -2603,7 +2489,7 @@ struct Fiber::Impl {
             return true;
         }
         abandon_suspended("nested Fiber parent is not resumable");
-        SetCurrentFiber(current_fiber, original_caller);
+        s_current_fiber = original_caller;
         return false;
     }
 
@@ -2614,8 +2500,7 @@ struct Fiber::Impl {
     ///          三次（next / returned_state / after_jump）。
     GO2CPP_FIBER_HOT GO2CPP_FIBER_ALWAYS_INLINE std::uint32_t switch_to_fiber(
         std::uint32_t word, Fiber* const original_caller,
-        FiberStack* const previous_growable, bool release_stack,
-        Fiber*& current_fiber) noexcept {
+        FiberStack* const previous_growable, bool release_stack) noexcept {
         m_switch.store((word & kClaimBit) | StateBits(FiberState::Running),
                        std::memory_order_relaxed);
         m_record->state.store(FiberState::Running,
@@ -2628,9 +2513,7 @@ struct Fiber::Impl {
             record_affinity(resume_machine);
         }
         const int caller_errno = swap_errno(m_saved_errno);
-        // 显式槽先指向目标 Fiber；线程可见的 Current() 由
-        // JumpContextFast 在真正跳转前发布（to != nullptr 时）。
-        current_fiber = m_owner;
+        s_current_fiber = m_owner;
         // 线程记录：TLS 缓存哈希，只有真的换了线程才加锁写记录。
         std::size_t thread_hash = t_thread_hash;
         if (GO2CPP_FIBER_UNLIKELY(thread_hash == 0)) {
@@ -2648,15 +2531,15 @@ struct Fiber::Impl {
                 thread_hash != m_context_thread_hash) {
                 mark_context_switch_aborted(
                     "fiber context cannot be resumed on another thread");
-                SetCurrentFiber(current_fiber, original_caller);
-                StoreGrowableStack(previous_growable);
+                s_current_fiber = original_caller;
+                t_current_growable_stack = previous_growable;
                 store_errno(caller_errno);
                 return StateBits(FiberState::Failed);
             }
 #endif
             update_last_thread(thread_hash);
         }
-        StoreGrowableStack(m_stack_hot);
+        t_current_growable_stack = m_stack_hot;
 
         detail::Transfer transfer{};
 #if defined(GO2CPP_FIBER_ASAN)
@@ -2668,10 +2551,9 @@ struct Fiber::Impl {
         m_tsan_caller = __tsan_get_current_fiber();
         __tsan_switch_to_fiber(m_tsan_fiber, 0);
 #endif
-        transfer = JumpContextFast(m_context, this, original_caller,
-                                   m_owner);
+        transfer = JumpContextFast(m_context, this);
         // 切回调用者后立即恢复栈边界；随后 m_stack 可能被释放。
-        StoreGrowableStack(previous_growable);
+        t_current_growable_stack = previous_growable;
 
         if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
                                   transfer.data == nullptr)) {
@@ -2679,7 +2561,7 @@ struct Fiber::Impl {
           // 恢复侧收不到任何信号，本线程会在错误的栈上继续执行。
           mark_context_switch_aborted(
               "fiber context switch did not happen");
-          SetCurrentFiber(current_fiber, original_caller);
+          s_current_fiber = original_caller;
           store_errno(caller_errno);
           return StateBits(FiberState::Failed);
         }
@@ -2705,9 +2587,8 @@ struct Fiber::Impl {
         } else {
             m_context = transfer.context;
         }
-        SetCurrentFiber(current_fiber, state == FiberState::Running
-                                            ? m_owner
-                                            : original_caller);
+        s_current_fiber = state == FiberState::Running ? m_owner
+                                                       : original_caller;
         store_errno(caller_errno);
         return after;
     }
@@ -2800,9 +2681,8 @@ struct Fiber::Impl {
 #endif
         // 挂起后执行流回到调用者的 resume 收尾；在跳转前清 TLS，避免
         // 调用者栈上的 fault 被误判为本 Fiber 的栈增长。
-        StoreGrowableStack(nullptr);
-        const detail::Transfer transfer =
-            JumpContextFast(m_caller, this, m_owner, nullptr);
+        t_current_growable_stack = nullptr;
+        const detail::Transfer transfer = JumpContextFast(m_caller, this);
         if (GO2CPP_FIBER_UNLIKELY(transfer.context == nullptr &&
                                   transfer.data == nullptr)) {
           // 没能切回调用者：把本次挂起撤回为 Failed，并把控制权交还
@@ -2823,7 +2703,7 @@ struct Fiber::Impl {
     GO2CPP_FIBER_HOT void finish_switch_to_fiber() noexcept {
         // 迁移到新 M 后，resume_locked 在跳转前已设置过；这里再设置一次，
         // 覆盖 entry() 首次进入和 suspend() 返回后的两条路径。
-        StoreGrowableStack(m_stack_hot);
+        t_current_growable_stack = m_stack_hot;
 #if defined(GO2CPP_FIBER_ASAN)
         // 迁移后这些输出描述的是当前恢复 Fiber 的新 OS 线程，而不是上次
         // 挂起该 Fiber 的线程。
@@ -3080,7 +2960,7 @@ void Fiber::RecycleForScheduler(std::unique_ptr<Fiber> fiber,
     const auto state = fiber->state();
     if (capacity == 0 ||
         (state != FiberState::Completed && state != FiberState::Failed) ||
-        LoadCurrentFiber() == fiber.get() ||
+        s_current_fiber == fiber.get() ||
         // 嵌套 Fiber 的子记录会持有 parent shared_ptr。只要仍有外部
         // 持有者，就不能把这个 Fiber 的父记录替换成下一项任务，避免
         // 子 Fiber 之后恢复时观察到被复用的父对象。
@@ -3104,7 +2984,7 @@ Fiber::~Fiber() {
         return;
     }
     // 不能在 Fiber 自身栈上销毁自身；此约束保留为明确的 API 前置条件。
-    if (LoadCurrentFiber() == m_impl->m_owner) {
+    if (s_current_fiber == m_impl->m_owner) {
         std::terminate();
     }
     if (m_impl->try_claim_for_destroy()) {
@@ -3133,11 +3013,6 @@ GO2CPP_FIBER_HOT bool Fiber::resume_from_scheduler() noexcept {
     return m_impl->resume_from_scheduler();
 }
 
-GO2CPP_FIBER_HOT bool Fiber::resume_from_scheduler(
-    WorkerContext& worker) noexcept {
-    return m_impl->resume_from_scheduler(worker);
-}
-
 FiberResumeResult Fiber::resume_result() noexcept {
     FiberResumeResult result;
     result.accepted = resume();
@@ -3154,29 +3029,19 @@ FiberResumeResult Fiber::resume_result() noexcept {
 }
 
 GO2CPP_FIBER_HOT bool Fiber::Suspend(SuspendReason reason) noexcept {
-    // 直接读当前 Fiber：Current() 是 noinline 的导出符号，调用要经 PLT；
-    // 挂起热路径上这次多出来的调用没有语义收益（Linux initial-exec 下
-    // 就是一条 fs 段读，Windows 下是一次 TlsGetValue）。
-    Fiber* const current = LoadCurrentFiber();
+    // 直接读 TLS：Current() 是 noinline 的导出符号，调用要经 PLT；挂起热
+    // 路径上这次多出来的调用没有语义收益（initial-exec 下就是一条 fs 段读）。
+    Fiber* const current = s_current_fiber;
     return current != nullptr && current->m_impl->suspend(reason, false);
 }
 
-GO2CPP_FIBER_HOT bool Fiber::SuspendForScheduler(
-    Fiber* current, SuspendReason reason) noexcept {
-    // 方案 B 批 1 新入口：调度器从 Task::m_fiber_ptr 取到正在挂起的 Fiber，
-    // 热路径不再读 TLS。
-    return current != nullptr && current->m_impl->suspend(reason, true);
-}
-
 GO2CPP_FIBER_HOT bool Fiber::SuspendForScheduler(SuspendReason reason) noexcept {
-    Fiber* const current = LoadCurrentFiber();
+    Fiber* const current = s_current_fiber;
     return current != nullptr && current->m_impl->suspend(reason, true);
 }
 
 
-GO2CPP_FIBER_NOINLINE Fiber* Fiber::Current() noexcept {
-    return LoadCurrentFiber();
-}
+GO2CPP_FIBER_NOINLINE Fiber* Fiber::Current() noexcept { return s_current_fiber; }
 
 bool Fiber::CancellationRequested() noexcept {
     Fiber* current = Current();
@@ -3269,7 +3134,7 @@ bool Fiber::lock_to_machine(std::uint64_t machine_id) noexcept {
 }
 
 std::uint64_t Fiber::LockToCurrentM() noexcept {
-    Fiber* const current = LoadCurrentFiber();
+    Fiber* const current = s_current_fiber;
     if (current == nullptr) {
         // main_fiber 没有可绑定的 G：它的执行流由调用方直接持有。
         return 0;
@@ -3285,7 +3150,7 @@ std::uint64_t Fiber::LockToCurrentM() noexcept {
 }
 
 bool Fiber::UnlockFromM() noexcept {
-    Fiber* const current = LoadCurrentFiber();
+    Fiber* const current = s_current_fiber;
     if (current == nullptr) {
         return false;
     }
@@ -3294,7 +3159,7 @@ bool Fiber::UnlockFromM() noexcept {
 }
 
 std::uint64_t Fiber::CurrentLockedMachine() noexcept {
-    Fiber* const current = LoadCurrentFiber();
+    Fiber* const current = s_current_fiber;
     if (current == nullptr) {
         return 0;
     }
@@ -3416,7 +3281,7 @@ FiberStackDebugSnapshot Fiber::debug_stack() const {
         snapshot.mapping_top =
             reinterpret_cast<std::uintptr_t>(stack->growth_top());
         snapshot.committed_begin = stack->growth_committed();
-        if (LoadCurrentFiber() == this) {
+        if (s_current_fiber == this) {
             // 当前线程正在执行的 Fiber 才能读到有意义的栈帧地址；
             // 其它 Fiber 返回 0，不伪造 sp。
             snapshot.current_sp =

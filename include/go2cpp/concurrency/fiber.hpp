@@ -44,11 +44,6 @@
 
 namespace go2cpp {
 
-// 方案 B 批 1：worker 线程的显式执行上下文（定义见
-// go2cpp/concurrency/detail/worker_context.hpp）。这里只前置声明，避免
-// 让 fiber.hpp 的每个调用方都拖入调度器类型。
-struct WorkerContext;
-
 // ---------------------------------------------------------------------------
 // 跨进程迁移 API（GO2CPP_MIGRATION_API=ON 时启用）
 // ---------------------------------------------------------------------------
@@ -389,10 +384,6 @@ public:
      * @return true 表示恢复请求被接受（已运行到挂起或完成）；false 表示状态非法或正被并发恢复。
      */
     bool resume_from_scheduler() noexcept;
-    // 方案 B 批 1：调度器 worker 的显式上下文入口。热路径用
-    // `worker.current` 作为调用者，不再读写 `s_current_fiber`。
-    /** @brief Scheduler 内部恢复入口（显式 worker 上下文）。 */
-    bool resume_from_scheduler(WorkerContext& worker) noexcept;
     // 与 resume 相同，但返回显式状态和失败时的调用链快照，适合父 Fiber
     // 按 try/catch 风格决定继续、转换错误或向上报告。
     /// @brief 返回最近一次 resume 的结果。
@@ -414,11 +405,6 @@ public:
      */
     static bool SuspendForScheduler(
         SuspendReason reason = SuspendReason::Park) noexcept;
-    // 方案 B 批 1：显式传入正在挂起的 Fiber。调度器从 `Task::m_fiber_ptr`
-    // 取得它，热路径不再读 `s_current_fiber`；为空时返回 false。
-    /** @brief Scheduler 专用挂起入口（显式当前 Fiber）。 */
-    static bool SuspendForScheduler(Fiber* current,
-                                    SuspendReason reason) noexcept;
     /** @brief 返回当前线程正在执行的 Fiber。 */
     static Fiber* Current() noexcept;
     /** @brief 返回当前 Fiber 是否收到取消请求。
