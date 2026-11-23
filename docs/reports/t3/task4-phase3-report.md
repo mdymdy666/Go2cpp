@@ -251,3 +251,44 @@ Windows 协程 1000/1000、42 线程（旧 6032）；TLS 路径回退线程模�
 > 基线（本范围之前）：`8eaadc4` Max/Min 位模式（-64.9%）；`61ccdca` 3 真实缺陷（kv/math/rpc）；`7662b40` go_api_net/mixed_runtime；
 > `c30b9b5` 7 环境假设；`b7cedf7` 16 共同失败归因；`ec41da4`…`dd5eead` 7 个 emutls TLS 修复；`87b292c` MSVC 前端守卫；
 > `96d4bbd` 性能归因；`2e2e943` 性能基准。
+
+## 7. 最终收尾（2026-11-23 23:00）
+
+> 本节为阶段 3 的**最终口径**，覆盖前文所有历史快照。
+
+### 7.1 三平台正确性（最终）
+
+| 平台 | 结果 | 说明 |
+|---|---|---|
+| **Linux** | **371/371 有效全绿** | 唯一失败 `p2p_test_relay_stop` **3/3 复跑绿**（flaky）；两处真实回归已修：`CloseKey` FORCE_INLINE ABI（重建依赖方）、方案 B 批 1 回滚（54b4c1f，破坏 `context_snapshot`/hook 测试） |
+| **MinGW** | **255/259（98.5%）** | 3 fail = token 强制/配对/bench_tunnel 0.07% flaky |
+| **MSVC** | **271/275（98.5%）** | 3 fail = 配对/token/p2p 参数 |
+
+**0 稳定产品缺陷**；失败集合均为跑法/flaky。
+
+### 7.2 本轮清零成果（全部已提交）
+
+| 项 | commit | 结果 |
+|---|---|---|
+| flaky 8/8 | 7165680 / df819ad | bento/config_perf/rd_net/future/park/config_watch/debug_scheduler/bench_tunnel 全部解决或定性 |
+| OOM 12 处 | ac37230 / ad97846 | base64 1 + rpc client 4 + rpc server 7；注入验证修前 SIGSEGV → 修后优雅错误 |
+| hub C4714 | d7d63ab | 出参 Lookup 重载；MSVC C4714 4→0、70.4→64.7ns（-8.1%） |
+| status 默认鉴权 | ac37230 | 无 token 仅 loopback，非回环 401 |
+| 公网入口 TLS | 0b5415d | `--tls-public-ports`；HTTPS 200/明文 52；变异红绿 |
+| 栈保护扩展 | ee8f573 | p2p/tunnel/relay/media 6 TU；tunnel 库 `__stack_chk_fail=9` |
+| MSVC warning | 37d641f | 项目侧 14→0；C4324/C4996 设计接受 |
+| 8 业务点宏迁移 | df10049 | → `GO2CPP_CC_MSVC_SYNTAX`/`GO2CPP_CC_GCC`/`GO2CPP_INTRIN_HEADER` |
+| fiber 方案 B 批 1 | 8e31de9 → **回滚 54b4c1f** | -4.3% 但破坏 hook 测试，**回滚** |
+| 工作树遗留归档 | be8a79e | 24 项 provenance + 处置建议 |
+
+### 7.3 判据（最终）
+
+- **正确性**：三平台如上；**0 稳定产品缺陷**；
+- **性能**：**MSVC 为基准**；Linux GCC 与 MSVC 相当；**MinGW 仅参考**（04 §10，用户决策：MinGW 性能对齐关闭）；
+- **功能/易用性**：标准跑法全绿（一条命令/quickstart/deploy/CI）；
+- **可扩展性**：`compiler.hpp` 24 处迁移 + 8 业务点（df10049）+ 例外清单。
+
+### 7.4 剩余项
+
+见 `docs/plans/future-plan.md`（P0：MinGW/MSVC 最新 HEAD 子集复跑、文档；P1：T-05、Go API 二批；决策项：Windows TLS 真加密、
+ACL、项目裁剪、工作树 24 项处置）。
