@@ -267,3 +267,16 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
      `context_snapshot()`（fiber.cpp:3147）语义 → `test_hook.cpp:683` 的 `child_is_io_suspended` 2s 有界等待超时 →
      `go2cpp_tests` watchdog abort。**回滚后 `go2cpp_tests` 全绿**（`[test] all checks passed`）。
 - **三平台最终口径**：Linux **371/371 有效全绿**（1 flaky 复跑绿）；MinGW 255/259（3 跑法）；MSVC 271/275（3 跑法）。
+
+### 9.10 两平台子集复跑（2026-11-23 23:40，最新 HEAD）
+
+- **构建**：MinGW **34/34 target，0 error**（181.9s；16 条 #warning/unused/sign-compare）；MSVC **34/34，0 error**
+  （130.6s；138 条：C4324×122、C4244×9 来自 MSVC xutility、C4456×1）；MinGW configure 确认 hardening **24 个解析 TU**
+  （栈保护扩展生效）。
+- **子集 ctest**（`-R 'tunnel|fiber|relay|rpc|distributed'`，34 项）：**MinGW 33/34（97%）**、**MSVC 33/34（97%）**。
+- **唯一失败 `go2cpp_fiber_growable_stack`**：`tests/test_main.cpp:130` 的 `#if !defined(_WIN32)` 排除 growable 模块，
+  但 `cmake/Go2CppTests.cmake:457` 无条件注册 filter → 「未匹配任何测试模块」rc=2；**既有 bug（17a43cc 起），非本轮回归**
+  → **已修（594787f：`if (NOT WIN32)` 守卫）**。
+- **CloseKey 重点验证**：`nm` 检查 relay_hub/distributed_transport/distributed_api/tunnel 四个 exe——**CloseKey 符号 0、
+  undefined 0** → FORCE_INLINE 已内联，依赖方无 undefined symbol；relay 7/7、distributed 11/11 全过。
+- **结论**：本轮全部改动在 Windows 侧无回归（33/34，唯一失败为既有注册 bug 且已修）。
