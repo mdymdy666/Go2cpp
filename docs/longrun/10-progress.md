@@ -2964,3 +2964,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   4. 代码质量：MSVC 项目侧 warning（C4244/C4100/C4189）单文件增量修；
   5. 其他：Go API A 类第二批、项目裁剪、T-05。
 - **资源约束**（用户）：子 agent 上限 1、禁 MSBuild 全量、bench n=5、每轮 kill 进程（残留 0）。
+
+### 方案 C 失败教训（2026-11-23 17:25）
+
+- **结论**：fiber TLS 方案 C（单 TLS 指针缓存）在 **MinGW 净回归**——cap0 **712.54→787.77ns（3.12×→3.47×，+10.6%）**；
+  已 `git revert 115bdb1`（f37fd2e）。
+- **根因**：MinGW emutls **模块私有**；Windows 分支退回**导出函数** `ThreadContext()` → 每次调用仍 1 次 emutls +
+  静态局部 guard + call；fiber/scheduler 目标文件清零，但 **exe 侧 128 个调用点**未清零。
+- **可复用结论**：
+  1. **任何「包装 TLS」的方案在 MinGW 都会失败**（emutls 是函数调用，包装只增加一层）；
+  2. 必须**零 TLS**（显式传参/每 worker 结构体字段）才能消除；
+  3. 跨 DSO 的 inline `static TLS` 会**每 DSO 一份**（Linux 也一样）——这是设计时必须避开的陷阱。
+- **下一步**：方案 B（per-worker 缓存 + 显式上下文，350 行/3–4 天），先由 f85e78a1 出详细设计再分批实现。
+- **剩余项状态**：flaky 6/8 已解决；hub C4714 已修（-8.1%）；OOM 12 处已修；status 默认鉴权已修；文档 22/22；
+  待：fiber 方案 B、Windows TLS、栈保护扩展、MSVC warning 项目侧、Go API 二批、裁剪、T-05。
