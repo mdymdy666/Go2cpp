@@ -241,3 +241,15 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 
 **结论**：原 flaky 清单 8 项中，**5 项已修复/确认为非 flaky**（bento/config_perf/rd_net/future/park），剩 config_watch（待定性）、
 debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
+
+## 10. 判据变更（2026-11-23，用户决策）
+
+> **「MinGW × MSVC 性能对齐」不再作为判据**（`docs/plans/subline-todo.md`「MinGW 性能对齐——不做了」）：
+> - MinGW 的 **emutls**（`thread_local` 5–10×）、**x87 math**（9.4×）、**winpthreads** 是 GCC 在 Windows 适配层的
+>   历史包袱，**代码无法根治**（方案 C 实测 +10.6% 回归、方案 B 批 1 仅 -4.3%）；
+> - 工业界 Windows 一律 MSVC（Chrome/Rust/Qt），MinGW 为兼容验证；Linux（GCC 13.3 + glibc 2.39）**无此类问题**；
+> - **新判据**：**MSVC 为性能基准**；**MinGW 只要求「能编译 + 功能一致（正确性）」**；性能项（05-PERF 的 MinGW vs MSVC
+>   37 项）**降级为参考数据**，不作为验收线。
+> - **保留成果**：fdlibm（79c0d71，9.4×→1.44×，两平台受益）、位运算 Max/Min、方案 B 批 1（无回归架构改进）、
+>   hub C4714（d7d63ab，MSVC -8.1%）、cap0 归因（6fee47c）。
+> - **本章之前的 §9.7 三平台数字仍有效**（正确性）；**§9.x 的性能相关结论仅作参考**。
