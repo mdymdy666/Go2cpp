@@ -131,3 +131,17 @@
 - **定时任务**：`schedule-7bae456d` **已取消**（按用户要求）。
 - **恢复入口**：读本文件 + `future-plan.md` → `git log -1` → 按 future-plan §三 P0 开始（三平台复测/bench_tunnel 定性/文档同步）；
   决策项需负责人确认。
+
+## 八、2026-11-23 23:30 最终检查点
+
+- **HEAD**：`ff644d4`（最终收尾报告）→ 其后有 10-progress/worktree 归档提交；分支 `feat/isolated`。
+- **Linux 全量 ctest 最终**：**371 项，1 flaky**（`p2p_test_relay_stop` 3/3 复跑绿）→ **有效 371/371**（04 §9.9）。
+- **MinGW/MSVC**：255/259（98.5%）、271/275（98.5%）——3 fail 均为跑法（token/配对/参数），0 稳定产品缺陷。
+- **本轮全部成果**（详见 `docs/reports/t3/final-summary-2026-11-23.md`）：
+  flaky 8/8、OOM 12 处、hub C4714（-8.1%）、status 默认鉴权、**公网入口 TLS**（0b5415d）、栈保护扩展（6 TU）、
+  MSVC warning 14→0、8 业务点宏迁移、工作树 24 项归档、**两处真实回归修复**（CloseKey FORCE_INLINE ABI / 批 1 回滚）。
+- **判据**（04 §10）：正确性/功能/易用性/可扩展性达成；**性能改为 MSVC 基准、MinGW 仅参考**（MinGW 性能对齐关闭）。
+- **剩余项**：`docs/plans/future-plan.md`（P0：MinGW/MSVC 子集复跑（进行中 2ec1c2dd）；P1：T-05、Go API 二批（需新建
+  slices/maps 头，暂缓）；决策项：Windows TLS 真加密、ACL、裁剪、工作树 24 项处置）。
+- **定时任务**：`schedule-9667f4e0-ef02-4cfa-946d-754ac4b50817`（15 分钟/轮，active，**绝对禁止停止**）。
+- **恢复入口**：读本文件 + `future-plan.md` + `final-summary-2026-11-23.md` → `git log -1` → 按 future-plan P0 继续。
