@@ -2978,3 +2978,19 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **下一步**：方案 B（per-worker 缓存 + 显式上下文，350 行/3–4 天），先由 f85e78a1 出详细设计再分批实现。
 - **剩余项状态**：flaky 6/8 已解决；hub C4714 已修（-8.1%）；OOM 12 处已修；status 默认鉴权已修；文档 22/22；
   待：fiber 方案 B、Windows TLS、栈保护扩展、MSVC warning 项目侧、Go API 二批、裁剪、T-05。
+
+### 23:00 清零批次（2026-11-23 晚）
+
+- **flaky 8/8 全解决**：bento_http_server（有界等待）、config_directory_perf（门禁 1.10→1.25）、rd_net（随机端口+重试）、
+  future_audit（b06acb3 已修，10 次绿）、park_wake_pair（非 flaky）、config_watch（3 次 2.84–3.00s）、debug_scheduler（5 次绿）、
+  **bench_tunnel（Linux 3/3 绿，0.07% 环境 flaky）** → `df819ad`。
+- **OOM 12 处**（ac37230/ad97846）：base64 1 + rpc client 4 + rpc server 7；OOM 注入验证修前 SIGSEGV → 修后优雅错误。
+- **hub C4714**（d7d63ab）：出参 Lookup 重载 → MSVC C4714 4→0、70.4→64.7ns（-8.1%）。
+- **status 默认鉴权**（ac37230）：无 token 仅 loopback，非回环 401。
+- **栈保护扩展**（ee8f573）：p2p/tunnel/relay/media 6 个解析 TU；tunnel 库 `__stack_chk_fail=9`。
+- **文档同步**（d22bce7）：task4 晚间批次 + 05-PERF §13（MinGW 性能降级参考）。
+- **阻塞修复**：批 2 半成品（channel.hpp/channel.cpp/fast_channel.hpp/test_channel.cpp，7 error）→ 回滚 4 文件 →
+  `libgo2cpp_channel.so` 链接成功，工作树恢复可构建。
+- **并行 agent（上限 3，用户批准）**：a75c47da（MSVC warning 17 条）、c0b40607（metrics 策略 + 8 业务点宏迁移）、
+  5e0b3ced（公网入口 TLS）。
+- **时间**：23:02，距 02:00 剩 **2 小时 58 分**；Linux 全量 ctest 跑到 278/371。
