@@ -1,7 +1,9 @@
 # 大任务 4 · 阶段 3 收尾报告（定稿）
 
 > **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
-> **HEAD**：数据快照 `33b2fea60d2fb411d2c343a2c9f430ee5eb119f7`（2026-11-22 16:19:02；255/271 全量跑基于此）；
+> **HEAD（2026-11-23 最终）**：`bb53c04`（`git log -1` 复核；11-23 三平台复测基于 `21b7951`，其后仅本报告/04 文档提交）。
+> 历史数据快照 `33b2fea`（11-22 16:19）保留为对照；本文 11-23 段为最新口径。
+> **HEAD（历史）**：数据快照 `33b2fea60d2fb411d2c343a2c9f430ee5eb119f7`（2026-11-22 16:19:02；255/271 全量跑基于此）；
 > 定稿复核 `git log -1` = `3692360a3b31864a4b4bd729767033b0b309535f`（16:30，仅新增 `docs/longrun/90-checkpoint.md`，
 > 未改 src/include/cmake/tests），满足 ≥`33b2fea`。
 > **性能终稿复核**：测量 HEAD `f031048`（17:15，仅改 `docs/reports/t3/regression-2026-11-22.md`）；

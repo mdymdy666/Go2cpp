@@ -83,3 +83,17 @@
 - **#231 bento_http_server**：3/3 rc=0 → **flaky**。
 - **裁剪 TODO 重做时必须**：独立分支/独立 build，**不得把半成品留在主工作树的 cmake**；测试前先 `ninja` 确认
   reconfigure 成功 + exe 新鲜。
+
+## 五、2026-11-23 16:25 最终状态（大任务 4 三份报告定稿）
+
+| 文档 | 状态 | 关键数字 |
+|---|---|---|
+| `04-VERIFICATION.md` | **定稿**（§9.1–§9.7） | Linux **371/371**；MinGW **255/259（98.5%）**；MSVC **271/275（98.5%）**；#347=构建产物过期（已修）；#231=flaky |
+| `05-PERF.md` | **定稿**（§8–§12） | 37 项 **6/31/33/4**；A 类 fast cap0 1.90×（≤2×）、lease renew 0.947×（≤10% 达标）、hub 1.24–1.39×、fiber 3.11×（emutls）；**≤10% 未达成（6/37）** |
+| `task4-phase3-report.md` | **定稿**（11-23 段 + 头部） | 三平台数字 + 五维对照 + 9 条未完成项 |
+
+- **三平台 fail 集合**：MinGW 3（token/配对/flaky）、MSVC 3（token/配对/参数）——**跑法类，无稳定产品缺陷**；
+- **bench n=15**：`relay/fast` 的 exe 未构建（需 `GO2CPP_BUILD_BENCHMARKS=ON`）；**05-PERF §12 已有 11-22 的 15 轮数据**
+  （@0a57af9，含 b9c30d8/dc42a71），其后仅 tunnel 协程改动（不影响 math/relay/fast bench）→ **数据有效，不重跑**。
+- **剩余（新 TODO，非大任务 4）**：项目裁剪（cmake 半成品已回滚，TODO 重做）、Go API A 类第二批/Top 缺口补齐、
+  T-05（Windows 路径模式）、Windows TLS 真加密、子线 B（等用户）。
