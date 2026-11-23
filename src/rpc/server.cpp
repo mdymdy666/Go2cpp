@@ -370,7 +370,17 @@ bool ServerConnection::SendPayload(FrameType type, std::uint16_t flags,
     frame.flags = flags;
     frame.payload = payload;
     static thread_local std::vector<std::uint8_t>* wire_slot = nullptr;
-    if (wire_slot == nullptr) wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (wire_slot == nullptr) {
+        wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+        if (wire_slot == nullptr) {
+            // OOM（P2）：帧编码缓冲都分配不出来时按发送失败返回（与写失败同路径），
+            // 绝不解引用空指针——否则读/写线程直接段错误。
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                << "server: out of memory, frame send failed type="
+                << static_cast<int>(type) << " bytes=" << payload.size();
+            return false;
+        }
+    }
     std::vector<std::uint8_t>& wire = *wire_slot;
     frame::Error error;
     if (!m_codec.Encode(frame, &wire, &error)) {
@@ -384,6 +394,13 @@ bool ServerConnection::SendResponse(std::uint64_t call_id, const Status& status,
                               const reflect::Buffer& result) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
     if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        // OOM（P2）：响应编码缓冲都分配不出来时按发送失败返回——调用方会走
+        // 最小 payload 的兜底路径（该路径同样失败），但绝不解引用空指针。
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "server: out of memory, response send failed call_id=" << call_id;
+        return false;
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     if (!EncodeResponse(payload, call_id, status, result)) {
         return false;
@@ -395,6 +412,14 @@ bool ServerConnection::SendStreamData(std::uint64_t call_id, std::uint64_t seque
                                 std::size_t size) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
     if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        // OOM（P2）：数据帧编码缓冲分配失败按发送失败返回；客户端由 StreamEnd /
+        // deadline 兜底，绝不解引用空指针。
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "server: out of memory, stream data send failed call_id=" << call_id
+            << " sequence=" << sequence << " bytes=" << size;
+        return false;
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodeStreamData(payload, call_id, sequence, data, size);
     return SendPayload(FrameType::kStreamData, 0, payload);
@@ -403,6 +428,13 @@ bool ServerConnection::SendStreamData(std::uint64_t call_id, std::uint64_t seque
 bool ServerConnection::SendStreamEnd(std::uint64_t call_id, const Status& status) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
     if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        // OOM（P2）：StreamEnd 都编码不出来时按发送失败返回（客户端流由连接层
+        // 关闭 / deadline 兜底），绝不解引用空指针。
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "server: out of memory, stream end send failed call_id=" << call_id;
+        return false;
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     if (!EncodeStreamEnd(payload, call_id, status)) {
         return false;
@@ -596,6 +628,13 @@ bool ServerConnection::HandlePing(const Frame& frame_value) {
     }
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
     if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        // OOM（P2）：Pong 编码缓冲分配失败属于连接级故障（保活已无法维持），
+        // 返回 false 让读循环断开连接，绝不解引用空指针。
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "server: out of memory, pong send failed call_id=" << call_id;
+        return false;
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodePing(payload, call_id, true);
     return SendPayload(FrameType::kPong, 0, payload);
@@ -690,10 +729,19 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
         if (request->streaming) {
             static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
             if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
-            std::vector<std::uint8_t>& payload = *payload_slot;
-            (void)EncodeStreamEnd(payload, request->call_id,
-                                  Status(StatusCode::kNotFound, "method not registered"));
-            (void)SendPayload(FrameType::kStreamEnd, 0, payload);
+            if (payload_slot == nullptr) {
+                // OOM（P2）：连 StreamEnd 都编码不出来时不能静默返回——客户端会
+                // 永久等待流结束；断开连接让对端以「连接断开」立即失败。
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                    << "server: out of memory, stream end dropped call_id="
+                    << request->call_id << " reason=method not registered";
+                Close();
+            } else {
+                std::vector<std::uint8_t>& payload = *payload_slot;
+                (void)EncodeStreamEnd(payload, request->call_id,
+                                      Status(StatusCode::kNotFound, "method not registered"));
+                (void)SendPayload(FrameType::kStreamEnd, 0, payload);
+            }
         } else {
             reflect::Buffer empty;
             (void)SendResponse(request->call_id,
@@ -709,9 +757,18 @@ void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
             // 客户端按流打开：必须用 StreamEnd 结束，否则它会一直等消息。
             static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
             if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
-            std::vector<std::uint8_t>& payload = *payload_slot;
-            (void)EncodeStreamEnd(payload, request->call_id, mismatch);
-            (void)SendPayload(FrameType::kStreamEnd, 0, payload);
+            if (payload_slot == nullptr) {
+                // OOM（P2）：同上——StreamEnd 发不出去就断开连接，避免客户端
+                // 永久等待流结束。
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                    << "server: out of memory, stream end dropped call_id="
+                    << request->call_id << " reason=streaming flag mismatch";
+                Close();
+            } else {
+                std::vector<std::uint8_t>& payload = *payload_slot;
+                (void)EncodeStreamEnd(payload, request->call_id, mismatch);
+                (void)SendPayload(FrameType::kStreamEnd, 0, payload);
+            }
         } else {
             reflect::Buffer empty;
             (void)SendResponse(request->call_id, mismatch, empty);
