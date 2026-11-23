@@ -97,3 +97,22 @@
   （@0a57af9，含 b9c30d8/dc42a71），其后仅 tunnel 协程改动（不影响 math/relay/fast bench）→ **数据有效，不重跑**。
 - **剩余（新 TODO，非大任务 4）**：项目裁剪（cmake 半成品已回滚，TODO 重做）、Go API A 类第二批/Top 缺口补齐、
   T-05（Windows 路径模式）、Windows TLS 真加密、子线 B（等用户）。
+
+## 六、fiber cap0 优化路线（2026-11-23 17:45，工业界依据）
+
+- **现象**：MinGW 687ns vs MSVC 228ns = **3.01×**（cap0，无缓冲 rendezvous；cap64 仅 28ns、cap1024 5.5ns → cap0 是最坏场景）。
+- **工业界标准做法**（都有源码）：
+  - **Boost.Context** `jump_fcontext(from, to, data)`——切换函数携带 from/to，**零 TLS**；
+  - **libco** `co_swap(from, to)`——同上；
+  - **Go runtime** `getg()` 是 1 条指令（编译器插入），C++ 无此机制 → 只能**显式传参**；
+  - **seastar** 每核 `engine` 成员（每 worker 结构体字段，非 TLS）；
+  - **C++20 coroutine** `coroutine_handle` 显式对象——标准方向。
+- **本项目路线**：
+  - **P0-a**：切换函数携带 from/to + park/wake 显式传 `Fiber*`（零 TLS）——预期 -300ns；
+  - **P0-b**：`WorkerContext` 每 worker 栈上结构体（批 1 已铺），把 `t_scheduler`/`t_task`/`t_machine_id` 全搬入——预期 -100ns；
+  - **P1-a**：`ChannelBindManaged` shared_ptr → `intrusive_ptr`（同线程非原子）——-20~40ns；
+  - **P1-b**：热路径同 DLL/inline（减少跨 DLL PLT）——-30~60ns；
+  - **P2**：换 native TLS 工具链（UCRT/LLVM-MinGW）——彻底消除 emutls（**工具链决策**）。
+- **预期**：P0 后 ~2.37×；P1 后 ~1.97×（边缘）；P2 后 ~1.3×（稳定 ≤2× 需 P2）。
+- **已否决**：方案 C（包装 TLS）——实测 MinGW **+10.6% 回归**（3.12×→3.47×），已回滚（f37fd2e/3ce9410 记录）。
+- **当前**：0a714c29 在做 cap0 归因（对账 458ns 差距），之后派批 2（P0-a/P0-b 剩余）。
