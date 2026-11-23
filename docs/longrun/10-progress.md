@@ -2947,3 +2947,20 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **流程改进**：每轮汇报附带「agent 存活状态」；发现 inactive 立即重派（不等到用户问）。
 - **保留待续**（新 TODO，非大任务 4）：项目裁剪（cmake 半成品 +47 行，模块开关）、Go API A 类第二批（中断）、
   T-05（Windows 路径模式）、Windows TLS 真加密（Schannel/静态 OpenSSL）。
+
+### 剩余项清零进度（2026-11-23 16:30）
+
+- **已清零**：
+  - flaky 3 项（7165680）：bento_http_server（有界等待，110 checks × 5+3 全绿）、config_directory_perf（门禁 1.10→1.25
+    + 负载注释，27 checks × 3+8）、rd_net（随机端口+重试 3，226 checks × 5+5）；
+  - hub C4714（d7d63ab）：出参 Lookup 重载（vector 复用）→ MSVC C4714 **4→0**、hub 单线程 **70.4→64.7 ns（-8.1%）**；
+  - 文档（81e7a45）：loose-api **22/22** 收编（§2.5 原因分类）、tunnel.md 行号基准 7165680、server 17 参数重核、
+    `--max-streams` 帮助用 `kDefaultMaxStreams`；
+- **进行中**（单 agent ca8a4388）：`/__tunnel__/status` 默认鉴权（loopback-only + token）、`new(nothrow)` OOM 2 处判空；
+- **待办**（按优先级）：
+  1. flaky 余项：future_audit、park_wake_pair、config_watch、debug_scheduler；
+  2. 性能：fiber cap0 3.11×（emutls 设计试点）、fast cap64 干净复测、lease P50 登记；
+  3. 安全：Windows TLS（OpenSSL 探测）、栈保护扩到 p2p/tunnel/relay/media（cmake 列表）；
+  4. 代码质量：MSVC 项目侧 warning（C4244/C4100/C4189）单文件增量修；
+  5. 其他：Go API A 类第二批、项目裁剪、T-05。
+- **资源约束**（用户）：子 agent 上限 1、禁 MSBuild 全量、bench n=5、每轮 kill 进程（残留 0）。
