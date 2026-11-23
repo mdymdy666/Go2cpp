@@ -660,3 +660,10 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 2. **其余登记项**：`≤2×` + D 类豁免依据（fdlibm/UCRT、MSVC codegen、原子序列）。
 3. **「全项 ≤10%」**：在保留 UCRT/libm 差异时不可达；继续按字面口径**如实报「未达成」**（6/37 = 16.2%），
    不得把 3.11× 写成达标。
+
+## 13. 口径说明（2026-11-23，判据变更）
+
+> **本文 §8–§12 的「MinGW vs MSVC 37 项」全部降级为参考数据**（用户决策：MinGW 性能对齐不做）。
+> 原因：MinGW 的 emutls/x87/winpthreads 是 GCC 在 Windows 适配层的历史包袱，代码无法根治；工业界 Windows 一律 MSVC。
+> **新基准**：**MSVC 为性能基准**；**Linux GCC 与 MSVC 相当**（Linux 侧 371/371 + 性能无 3× 类差距）；
+> MinGW 只要求「能编译 + 功能一致」。

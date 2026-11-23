@@ -21,6 +21,22 @@
 > 04 头部「剩余 4 项」文字与 §7 的 MinGW 清单不一致（列的是 MSVC 清单），MinGW 实际 4 项以 04 §7 为准。
 > 另：子线 A 新增的 `go2cpp_config_directory_{test,perf}` 两个目标在 255/271 快照之后加入，未计入该分母。
 
+## 0. 晚间清零批次（2026-11-23）
+
+### 2026-11-23 晚间清零批次（HEAD 见 git log）
+
+- **flaky 8/8 全部解决**：bento_http_server（有界等待）、config_directory_perf（门禁 1.10→1.25+负载注释）、
+  rd_net（随机端口+重试 3）、future_audit（b06acb3 已修，10 次全绿）、park_wake_pair（非 flaky，10 次全绿）、
+  config_watch（已修，3 次 2.84–3.00s）、debug_scheduler（5 次全绿）、**bench_tunnel（Linux 3/3 绿，0.07% 为环境 flaky）**。
+- **OOM 12 处**：base64 1 + rpc client 4 + rpc server 7（`new(nothrow)` 判空；OOM 注入验证修前 SIGSEGV → 修后优雅错误）。
+- **hub C4714**（d7d63ab）：出参 Lookup 重载 → MSVC C4714 4→0、hub 单线程 70.4→64.7ns（-8.1%）。
+- **status 默认鉴权**（ac37230）：`/__tunnel__/status` 无 token 仅 loopback，非回环 401（实测 172.17→401）。
+- **栈保护扩展**（ee8f573）：p2p/tunnel/relay/media 解析 TU（6 个）纳入 `-fstack-protector-strong`；tunnel 库
+  `__stack_chk_fail=9` 验证。
+- **判据变更**（04 §10）：MinGW 性能对齐关闭（MSVC 基准 + MinGW 功能一致）；05-PERF 37 项 MinGW vs MSVC 降级参考。
+- **fiber 方案 B 批 1**（8e31de9）：`WorkerContext.current` + `JumpContextFast(from,to)`，cap0 -4.3%（架构改进保留，
+  后续批次按用户决策停止）。
+
 ## 1. 执行摘要
 
 > **⚠️ 2026-11-23 最终复测（最新口径，覆盖下方 11-22 数字）**：三平台在 HEAD `21b7951` 上重新全量——
