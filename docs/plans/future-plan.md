@@ -1,0 +1,81 @@
+# 未来计划（2026-11-23 18:10，大任务 4 收尾后）
+
+> 本文件记录**剩余全部问题、待决策项、工作量与优先级**，供后续会话直接接手。
+> 相关：`docs/longrun/100-context-checkpoint.md`（当前进度）、`docs/plans/subline-todo.md`（子线 TODO）。
+
+## 一、当前五维判据（2026-11-23 版，含变更）
+
+| 维度 | 判据 | 状态 |
+|---|---|---|
+| **正确性** | Linux 371/371、MinGW 255/259、MSVC 271/275；标准跑法全绿；0 稳定产品缺陷 | 🔶 98.5%（fail 全为跑法/flaky） |
+| **性能** | **MSVC 为基准**；Linux GCC 与 MSVC 相当；**MinGW 仅参考**（≤2.2× 数据，不作验收） | 🔶 判据已改；**MSVC 基准与 Linux-vs-MSVC 对比未系统做** |
+| **功能** | 标准跑法全绿（sync 300s / tunnel 配对 / p2p 参数） | ✅ 达成 |
+| **易用性** | 一条命令 + quickstart + 部署 + CI 脚本 | ✅ 达成 |
+| **可扩展性** | compiler.hpp 24 处迁移 + 例外清单 | 🔶 **8 个业务点未迁** |
+
+**已关闭**：MinGW × MSVC 性能 ≤10% 判据（`subline-todo.md`「不做了」）。
+
+## 二、待决策项（需要项目负责人定）
+
+| # | 决策项 | 选项 | 工作量 |
+|---|---|---|---|
+| D1 | **性能判据** | ① 维持「MSVC 基准 + MinGW 参考」；② 补「MSVC 绝对值基准 + Linux GCC vs MSVC 37 项对比」 | ② 约 2–3 天 |
+| D2 | **Windows TLS 真加密** | ① 保持 fail-closed（现状）；② Schannel 实现；③ 静态 OpenSSL | ② 3–5 人日；③ 1.5–2 人日 |
+| D3 | **per-token ACL / 多租户** | ① 不做（单实例单 token）；② 实现 | 2–3 天 |
+| D4 | **42 项工作树遗留改动** | ① 查来源后清理；② 保留；③ 逐项验证后提交 | 0.5–1 天 |
+| D5 | **项目裁剪** | ① 不做（全量构建）；② core-only + 模块开关（独立分支） | 2–4 天 |
+
+## 三、剩余问题清单（按优先级）
+
+### P0（收尾必须做）
+
+| # | 项 | 说明 | 工作量 |
+|---|---|---|---|
+| 1 | **三平台全量复测（最新 HEAD）** | 含 OOM 12 处/status 鉴权/hub C4714/方案 B 批 1——确认无回归 | 1 小时 |
+| 2 | **`bench_tunnel` 0.07% flaky 定性** | 唯一剩余 flaky（测试/环境）——MSVC 与 MinGW 同现象 | 0.5 天 |
+| 3 | **文档同步** | `task4-phase3-report` 更新（flaky 7/8、OOM 12 处、status 鉴权、hub C4714、判据变更）；`05-PERF` 加「MinGW 仅参考」注记 | 0.5 天 |
+
+### P1（安全/代码质量）
+
+| # | 项 | 说明 | 工作量 |
+|---|---|---|---|
+| 4 | **MSVC 项目侧 warning ~17 条** | C4244/C4100/C4189，单文件增量修 | 0.5–1 天 |
+| 5 | **栈保护扩展** | p2p/tunnel/relay/media 纳入 `-fstack-protector-strong`（只改 cmake 列表） | 0.5 天 |
+| 6 | **公网入口 TLS 方案** | 内置 public 端口 TLS（当前只有 nginx 前置文档） | 1–2 天 |
+| 7 | **`/metrics` 默认策略复核** | status 已 loopback-only；metrics 端点同上 | 0.5 天 |
+| 8 | **8 个业务点 compiler 宏迁移** | `compiler-exceptions.md` 的 39 处裸宏回扫中剩 8 个业务点 | 0.5 天 |
+
+### P2（其他 TODO）
+
+| # | 项 | 说明 | 工作量 |
+|---|---|---|---|
+| 9 | **Go API A 类第二批** | 28.37% → 目标 ≥30%/Top20 ≥42%（+200 别名） | 1–2 天 |
+| 10 | **T-05**（Windows 路径模式） | 未覆盖 | 1 天 |
+| 11 | **子线 B**（net/分布式 Channel） | 等用户指示 | — |
+
+### 已关闭（不再做）
+
+- **MinGW 性能对齐**（fiber 方案 B 批 2/P1/P2、UCRT 工具链迁移、05-PERF 的 MinGW 37 项判据）——`subline-todo.md`；
+- **FORTIFY/CET**（MinGW 无效/PE 不启用）——已记录；
+- **loose-api 22/22**——已收编。
+
+## 四、已完成的关键成果（供接手参考）
+
+- **tunnel P0 全清零**：流泄漏（ee7117b）、1000 并发 21.4%→100%（64c1cd5）、T-03/T-08、安全批一、TLS（Linux）、
+  metrics 端点、T-04 协程（621f116：Linux 11–12 线程/Windows 42 线程）、TLS 协程（94d4eb8：12 线程）、CI 脚本（ca0407b）；
+- **config 目录化强原子**（345a97d 等）：torn=0、读性能不劣化、Linux+Windows 双验证；
+- **Go API 可审计**（28941c8/04bf488/f739b38）：**28.37%**（942/3320）、atomic 94 符号 100%；
+- **flaky 7/8 解决**（bento/config_perf/rd_net/future/park/config_watch/debug_scheduler）；
+- **OOM 12 处**（base64 1 + rpc client 4 + rpc server 7）；
+- **hub C4714**（d7d63ab，MSVC -8.1%）；
+- **status 默认鉴权**（ac37230，loopback-only）；
+- **fdlibm exp/log**（79c0d71，9.4×→1.44×）；
+- **安全 P2**（21987e2：18 解析 TU 栈保护 + CET + /guard:cf）；
+- **compiler.hpp 24 处迁移** + 例外清单。
+
+## 五、恢复入口
+
+1. 读 `docs/longrun/100-context-checkpoint.md`（进度）+ 本文件（计划）；
+2. `git log -1` 复核 HEAD（当前 `39b9a76` 之后有本文件提交）；
+3. 按本文件 §三 P0 开始（三平台复测 → bench_tunnel 定性 → 文档同步）；
+4. 决策项 §二 需项目负责人确认后再做。
