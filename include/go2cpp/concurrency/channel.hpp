@@ -4336,6 +4336,8 @@ SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
   result.arm_checked = [channel, shared_value](
       const std::shared_ptr<detail::SelectWaitState>& state,
       std::size_t index) {
+    (void)state;
+    (void)index;
     if constexpr (std::is_copy_constructible<T>::value) {
       return !channel || channel->ArmSelectSend(state, index, *shared_value);
     }
@@ -4352,6 +4354,9 @@ SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
   result.arm_locked = [channel, shared_value](
                           const std::shared_ptr<detail::SelectWaitState>& state,
                           std::size_t index, bool* notify) {
+    (void)state;
+    (void)index;
+    (void)notify;
     if constexpr (std::is_copy_constructible<T>::value) {
       if (!channel) {
         return false;
