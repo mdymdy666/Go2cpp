@@ -96,6 +96,13 @@ set(GO2CPP_HARDENING_PARSE_SOURCES
     src/network/http2/tls_transport.cpp
     # RPC：帧编解码、客户端响应解析、服务端请求解析、传输层读帧。
     src/rpc/protocol.cpp
+    # 2026-11-23 扩展：p2p/tunnel/relay/media 的解析边界（审计 P2 建议）
+    src/p2p/relay_protocol.cpp
+    src/p2p/signaling.cpp
+    src/tunnel/protocol.cpp
+    src/relay/relay_pipe.cpp
+    src/media/frame.cpp
+    src/media/signaling.cpp
     src/rpc/client.cpp
     src/rpc/server.cpp
     src/rpc/transport.cpp)
