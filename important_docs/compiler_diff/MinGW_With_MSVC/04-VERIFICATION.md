@@ -236,7 +236,7 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 | **`future_audit`** | **已修，非 flaky**（根因在 **b06acb3**：`parking_condition.cpp:1111-1136` `notify_all` 按调用深度分层 deque + `WakeDepthGuard`） | 10 次全绿、`cancelled==8` 恒成立、ctest 1/1 |
 | **`park_wake_pair`** | **稳定，非 flaky**（已有 `GO2CPP_REQUIRE_EVENTUALLY(5s)` 有界等待） | 10 次全绿、`woken=8 timed_out=0`、ctest 1/1 |
 | `config_watch` | **已修**（工作树 20s→60s 预算改动有效） | 3 次 **2.84/2.86/3.00s 全 PASS**（门禁 60s，远低于） |
-| `debug_scheduler` | 已修（bounded REQUIRE_EVENTUALLY，2f6d848），待 5 次复验 | — |
+| `debug_scheduler` | **已修并复验**（bounded REQUIRE_EVENTUALLY，2f6d848） | **5 次全绿**（`[test] all checks passed`） |
 | `bench_tunnel` | 测试/环境 flaky（integrity 0.07%） | 04 §9.5/§9.6 |
 
 **结论**：原 flaky 清单 8 项中，**5 项已修复/确认为非 flaky**（bento/config_perf/rd_net/future/park），剩 config_watch（待定性）、
