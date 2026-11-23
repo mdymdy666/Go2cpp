@@ -904,6 +904,36 @@ std::string DeriveSessionId(const std::string& token,
         reinterpret_cast<std::uint8_t*>(material.data()), material.size()));
     return ToHex(digest.data(), 16U);
 }
+
+/**
+ * @brief 从 `ip:port` 文本判断来源是否回环地址。
+ *
+ * @details `TcpConn::PeerText()` 返回 `inet_ntop` 结果 + `:port`：IPv4 是
+ *          `127.0.0.1:1234`，IPv6 是 `::1:1234`（无方括号）。这里只取
+ *          **最后一个冒号**之前的地址部分，因此 v4-mapped 文本
+ *          `::ffff:127.0.0.1:1234` 也能正确归类。
+ *
+ *          判定失败（空串、无冒号、非 127/8 也非 ::1）一律按**非回环**处理：
+ *          内部端点的默认策略必须失败关闭，不能因解析异常放开鉴权。
+ */
+bool IsLoopbackPeer(const std::string& peer_text) {
+    const std::size_t colon = peer_text.rfind(':');
+    if (colon == std::string::npos) {
+        return false;
+    }
+    std::string host = peer_text.substr(0, colon);
+    // IPv6 回环：inet_ntop 通常输出 `::1`，全写形式一并接受。
+    if (host == "::1" || host == "0:0:0:0:0:0:0:1") {
+        return true;
+    }
+    // IPv4-mapped IPv6：双栈监听时 IPv4 客户端会以 `::ffff:a.b.c.d` 出现。
+    constexpr const char kV4MappedPrefix[] = "::ffff:";
+    if (host.compare(0, sizeof(kV4MappedPrefix) - 1, kV4MappedPrefix) == 0) {
+        host.erase(0, sizeof(kV4MappedPrefix) - 1);
+    }
+    // RFC 1122：127.0.0.0/8 全部是回环地址。
+    return host.size() >= 4 && host.compare(0, 4, "127.") == 0;
+}
 }  // namespace
 
 // ============================================================================
@@ -1058,11 +1088,30 @@ void TunnelServer::HandleInternal(const TcpConn::Ptr& conn,
                                   const std::string& path,
                                   const std::string& token) {
     // 先鉴权再区分路径：未授权请求不应得知哪个内部端点存在。
-    if (metrics_auth_required() &&
-        !ConstantTimeEquals(token, m_config.metrics_token)) {
-        SendResponse(conn, 401, "Unauthorized", "text/plain; charset=utf-8",
-                     "missing or invalid X-Tunnel-Metrics-Token\n");
-        return;
+    //
+    // 默认安全（P2）：未配置 --metrics-token 时，内部端点只允许回环来源。
+    // 旧行为是「空 token = 不鉴权」，任何能访问公网端口的人都能从
+    // /__tunnel__/status 读到 local_target 与在线客户端的 peer IP。
+    // 配置 token 后仍以 token 为准（便于非本机采集器带 header 拉取）。
+    if (metrics_auth_required()) {
+        if (!ConstantTimeEquals(token, m_config.metrics_token)) {
+            SendResponse(conn, 401, "Unauthorized",
+                         "text/plain; charset=utf-8",
+                         "missing or invalid X-Tunnel-Metrics-Token\n");
+            return;
+        }
+    } else {
+        const std::string peer = conn ? conn->PeerText() : std::string();
+        if (!IsLoopbackPeer(peer)) {
+            Emit("[tunnel] internal endpoint denied: non-loopback peer '" +
+                 (peer.empty() ? std::string("<unknown>") : peer) +
+                 "' without --metrics-token");
+            SendResponse(conn, 401, "Unauthorized",
+                         "text/plain; charset=utf-8",
+                         "internal endpoints require a loopback source when "
+                         "--metrics-token is not set\n");
+            return;
+        }
     }
     // 只读端点：写方法一律拒绝，避免被误当成隧道转发入口。
     if (method != "GET" && method != "HEAD") {

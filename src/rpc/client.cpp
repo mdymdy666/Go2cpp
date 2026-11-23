@@ -307,7 +307,14 @@ void Connection::RemovePending(std::uint64_t call_id) {
 Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
                                const reflect::Buffer& args, bool streaming, bool sync_only) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
-    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+        if (payload_slot == nullptr) {
+            // OOM（P2）：不缓存失败，返回可重试的资源耗尽状态而不是解引用空指针。
+            return Status(StatusCode::kResourceExhausted,
+                          "out of memory: rpc request buffer");
+        }
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     // P0：把调用线程当前的 TraceContext 注入请求帧；未设置时保持旧格式。
     const distributed::TraceContext& trace = distributed::CurrentTraceContext();
@@ -324,7 +331,16 @@ Status Connection::SendRequest(std::uint64_t call_id, std::string_view method,
 
 void Connection::SendCancel(std::uint64_t call_id) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
-    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+        if (payload_slot == nullptr) {
+            // OOM（P2）：取消是尽力而为，没有缓冲就无法编码 CANCEL 帧；
+            // 记日志后放弃，绝不解引用空指针。
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                << "client: out of memory, cancel skipped id=" << call_id;
+            return;
+        }
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodeCancel(payload, call_id);
     (void)SendFrame(FrameType::kCancel, 0, payload);
@@ -332,7 +348,14 @@ void Connection::SendCancel(std::uint64_t call_id) {
 
 Status Connection::SendPing(std::uint64_t call_id) {
     static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
-    if (payload_slot == nullptr) payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (payload_slot == nullptr) {
+        payload_slot = new (std::nothrow) std::vector<std::uint8_t>();
+        if (payload_slot == nullptr) {
+            // OOM（P2）：返回资源耗尽状态，调用方按可重试失败处理。
+            return Status(StatusCode::kResourceExhausted,
+                          "out of memory: rpc ping buffer");
+        }
+    }
     std::vector<std::uint8_t>& payload = *payload_slot;
     (void)EncodePing(payload, call_id, false);
     return SendFrame(FrameType::kPing, 0, payload)
@@ -350,7 +373,17 @@ bool Connection::SendFrame(FrameType type, std::uint16_t flags,
     frame.flags = flags;
     frame.payload = payload;
     static thread_local std::vector<std::uint8_t>* wire_slot = nullptr;
-    if (wire_slot == nullptr) wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+    if (wire_slot == nullptr) {
+        wire_slot = new (std::nothrow) std::vector<std::uint8_t>();
+        if (wire_slot == nullptr) {
+            // OOM（P2）：帧编码缓冲都分配不出来时，按发送失败返回（与写失败
+            // 同路径），不把空指针解引用带进写侧。
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                << "client: out of memory, frame send failed type="
+                << static_cast<int>(type) << " bytes=" << payload.size();
+            return false;
+        }
+    }
     std::vector<std::uint8_t>& wire = *wire_slot;
     frame::Error error;
     if (!m_codec.Encode(frame, &wire, &error)) {

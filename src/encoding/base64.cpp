@@ -243,7 +243,15 @@ ErrorPtr Base64Encoding::Decode(std::string& dst, std::string_view src) const {
 
     // step2: 解码到线程本地 scratch（复用容量，避免每次分配）。
     static thread_local std::string* scratch_slot = nullptr;
-    if (scratch_slot == nullptr) scratch_slot = new (std::nothrow) std::string();
+    if (scratch_slot == nullptr) {
+        scratch_slot = new (std::nothrow) std::string();
+        if (scratch_slot == nullptr) {
+            // OOM（P2）：必须显式返回错误。返回 nullptr 会被调用方当成
+            // 「解码成功」，随后 `*scratch_slot` 直接空指针解引用崩溃；
+            // 失败结果不缓存，下次调用仍会重试分配。
+            return NewError("base64: out of memory (decode scratch)");
+        }
+    }
     std::string& scratch = *scratch_slot;
     const std::size_t decoded_len = DecodedLen(len);
     scratch.resize(decoded_len + 4);  // +4：允许最后一个 quantum 的 4 字节 store
