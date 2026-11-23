@@ -454,10 +454,14 @@ if (GO2CPP_BUILD_TESTS)
     # 不要加 PASS_REGULAR_EXPRESSION（P1-2）：CTest 在输出匹配时会忽略
     # 进程退出码，而模块第一行 announce 在任何断言之前输出，于是任何
     # GO2CPP_CHECK 失败都会被吞成 Passed。这里只依赖退出码判定。
-    add_test(NAME go2cpp_fiber_growable_stack COMMAND go2cpp_tests)
-    set_tests_properties(go2cpp_fiber_growable_stack PROPERTIES
-        ENVIRONMENT "GO2CPP_TEST_FILTER=fiber_growable"
-        TIMEOUT 120)
+    # Windows 没有 growable stack（test_main.cpp:130 的 #if !defined(_WIN32) 排除该模块），
+    # 无条件注册会让 filter 匹配不到任何测试模块 -> rc=2（既有 bug，17a43cc 起）。
+    if (NOT WIN32)
+        add_test(NAME go2cpp_fiber_growable_stack COMMAND go2cpp_tests)
+        set_tests_properties(go2cpp_fiber_growable_stack PROPERTIES
+            ENVIRONMENT "GO2CPP_TEST_FILTER=fiber_growable"
+            TIMEOUT 120)
+    endif()
 
     add_executable(go2cpp_scheduler_smoke
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/scheduler_smoke.cpp)
