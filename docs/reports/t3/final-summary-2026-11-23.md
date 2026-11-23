@@ -40,6 +40,18 @@
 
 ### 2.4 其他
 
+
+### 2.5 两平台子集复跑（最新 HEAD，Windows 侧）
+
+- **构建**：MinGW 34/34 target **0 error**（181.9s）、MSVC 34/34 **0 error**（130.6s）；MinGW hardening **24 个解析 TU**（栈保护扩展生效）。
+- **子集 ctest**（tunnel/fiber/relay/rpc/distributed，34 项）：**MinGW 33/34（97%）**、**MSVC 33/34（97%）**。
+- **唯一失败** `go2cpp_fiber_growable_stack`：`test_main.cpp:130` 的 `#if !defined(_WIN32)` 排除 growable 模块，而
+  `cmake/Go2CppTests.cmake:457` 无条件注册 filter → rc2；**既有 bug（17a43cc 起），非本轮回归**，**已修（594787f）**。
+- **CloseKey 验证**：`nm` 查 relay_hub/distributed_transport/distributed_api/tunnel 四个 exe——**符号 0、undefined 0**
+  → FORCE_INLINE 已内联；relay 7/7、distributed 11/11 全过。
+- **结论**：本轮全部改动在 Windows 侧**无回归**。
+
+
 - **hub C4714**（d7d63ab）：出参 Lookup 重载 → C4714 4→0、70.4→64.7ns（-8.1%）；
 - **工作树 24 项遗留归档**（be8a79e）：provenance + 处置建议，**不擅自提交/回滚**；
 - **文档**：04 §9.1–§9.9 + §10（判据变更）、05-PERF §13（MinGW 参考）、task4 §7（最终收尾）。
