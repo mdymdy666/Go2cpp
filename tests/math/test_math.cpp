@@ -608,7 +608,7 @@ void RunSemanticChecks() {
           "Float64frombits(NaN)");
     Check(m::Float32bits(1.0f) == 0x3f800000U, "Float32bits(1.0f)");
     Check(m::Float32bits(-0.0f) == 0x80000000U, "Float32bits(-0.0f)");
-    Check(m::Float32bits(m::Inf(1)) == 0x7f800000U, "Float32bits(+Inf)");
+    Check(m::Float32bits(static_cast<float>(m::Inf(1))) == 0x7f800000U, "Float32bits(+Inf)");
     Check(m::Float32frombits(0x3f800000U) == 1.0f, "Float32frombits(1.0f)");
     Check(std::signbit(m::Float32frombits(0x80000000U)),
           "Float32frombits(-0) keeps sign");

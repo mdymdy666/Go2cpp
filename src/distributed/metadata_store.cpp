@@ -106,7 +106,8 @@ std::string EncodeWalRecord(const MetadataEvent &event) {
 bool WriteAll(int fd, const char *data, std::size_t size) {
     std::size_t written = 0;
     while (written < size) {
-        const ssize_t result = ::write(fd, data + written, size - written);
+        const ssize_t result = ::write(fd, data + written,
+                                       static_cast<unsigned int>(size - written));
         if (result < 0) {
             if (errno == EINTR) {
                 continue;
@@ -231,7 +232,7 @@ bool MetadataStore::OpenWal() {
             if (got == 0) {
                 break;
             }
-            offset += got;
+            offset += static_cast<off_t>(got);
         }
     }
     // step3: 逐条解析。任何一步失败都记录「坏在哪」，便于运维定位。

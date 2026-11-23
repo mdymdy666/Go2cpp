@@ -147,7 +147,8 @@ ReadStatus ReadWholeFile(const std::string &path, std::string *content,
     content->assign(static_cast<std::size_t>(info.st_size), '\0');
     std::size_t offset = 0;
     while (offset < content->size()) {
-        const ssize_t got = ::read(fd, content->data() + offset, content->size() - offset);
+        const ssize_t got = ::read(fd, content->data() + offset,
+                                   static_cast<unsigned int>(content->size() - offset));
         if (got < 0) {
             if (errno == EINTR) {
                 continue;
@@ -200,7 +201,8 @@ bool WriteWholeFileAtomic(const std::string &path, const std::string &blob,
     }
     std::size_t written = 0;
     while (written < blob.size()) {
-        const ssize_t result = ::write(fd, blob.data() + written, blob.size() - written);
+        const ssize_t result = ::write(fd, blob.data() + written,
+                                       static_cast<unsigned int>(blob.size() - written));
         if (result < 0) {
             if (errno == EINTR) {
                 continue;
