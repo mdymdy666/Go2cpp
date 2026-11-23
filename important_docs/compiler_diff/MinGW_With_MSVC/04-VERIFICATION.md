@@ -191,3 +191,15 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 - **#231**：复跑（本次 + 之前 3 次）**全部 Passed** → **flaky**（统计计数/时序敏感，非产品缺陷）。
 - **复跑结论：3/3 Passed、100%**——**Linux 全量 371 项在构建完整的前提下全部通过**。
 - 备注：全量首跑耗时 ~12 分钟（后台 `timeout 900`，实际接近上限）；后续可用 `ctest -j4` 或分批。
+
+### 9.5 MinGW 全量复跑（2026-11-23 14:48，259 项）
+
+- **构建**：rsync + configure + build 全 rc=0、**0 error**（tunnel ON、硬化 18 TU、`-lssp` 静态）。
+- **全量**：**pass=255 / skip=1 / fail=3 / 259（98.5%）**——对比历史 254/257（+1，因新增 `go_api_atomic`/`go_api_aliases`
+  两个测试）。
+- **3 个 fail 全部是「跑法/flaky」，非产品缺陷**：
+  - `tunnel-server` **rc=2**：**强制 token 生效**（无 `--token` 拒绝启动并打印用法）——全量脚本未传 token，属跑法；
+  - `tunnel-client` rc=1：`Connection refused`（无配对 server）——跑法（`run_pair.py` 配对 PASS，89cd52c）；
+  - `bench_tunnel` rc=1：integrity failures=1 / 1416 请求（**0.07%**）、single failed round=3——与 MSVC 同现象，
+    属**测试/环境 flaky**（历史已定性）。
+- **结论：MinGW 在标准跑法下 0 稳定产品缺陷**；全量脚本口径的 3 个 fail 与 MSVC 侧同构（token/配对/flaky）。
