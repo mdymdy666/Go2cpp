@@ -129,11 +129,12 @@ struct TunnelServerConfig {
     int raw_bind_timeout_ms = 10000;
     /// 内部运维端点（`/__tunnel__/metrics`、`/__tunnel__/status`）的访问令牌。
     ///
-    /// @details 空（默认）= 不鉴权：任何能访问公网端口的人都能抓指标/看在线
-    ///          隧道清单，适合本机调试；非空则请求必须带
-    ///          `X-Tunnel-Metrics-Token: <值>`，缺失或不匹配返回 401。
-    ///          端点与租户流量共用公网端口，扫描器很容易命中，因此生产环境
-    ///          建议通过 `--metrics-token` 开启。
+    /// @details 空（默认）= **默认安全**：只允许回环来源（127.0.0.0/8、::1）
+    ///          访问，非回环来源一律 401 并记日志；本机调试无需带令牌，公网
+    ///          扫描器也读不到运维信息。非空则请求必须带
+    ///          `X-Tunnel-Metrics-Token: <值>`，缺失或不匹配返回 401（回环
+    ///          来源同样必须带）。端点与租户流量共用公网端口，生产环境建议
+    ///          显式设置 `--metrics-token`，以便非本机采集器拉取。
     std::string metrics_token;
 };
 
@@ -619,6 +620,15 @@ public:
     /// 公网端口实际端口。
     std::uint16_t public_port() const noexcept { return m_public_port; }
 
+    /// 公网端口是否走 TLS。
+    ///
+    /// @details `Start()` 按 `GO2CPP_TUNNEL_TLS*`（CLI `--tls` /
+    ///          `--tls-public-ports` 的映射）与**实际绑定端口**计算：
+    ///          TLS 总开关打开且端口集合覆盖 `public_port`（集合为空 = 全部）
+    ///          时为 true。此时公网 URL 用 `https://`、转发头
+    ///          `X-Forwarded-Proto: https`。默认 false（兼容明文部署）。
+    bool public_tls() const noexcept { return m_public_tls; }
+
     /// 展示用 host（`display_host` 为空时为自动探测结果）。
     const std::string& display_host() const noexcept { return m_display_host; }
 
@@ -646,6 +656,7 @@ public:
     bool auth_required() const noexcept { return m_auth_required; }
 
     /// 内部运维端点是否要求 `X-Tunnel-Metrics-Token`（配置了 metrics_token）。
+    /// @note 未配置时并非「无鉴权」：内部端点退化为仅允许回环来源访问。
     bool metrics_auth_required() const noexcept {
         return !m_config.metrics_token.empty();
     }
@@ -791,9 +802,10 @@ private:
     /// 生成 `/__tunnel__/metrics` 的 Prometheus 文本（只含 tunnel 指标）。
     std::string BuildMetricsText() const;
     /**
-     * @brief 处理 `/__tunnel__` 保留前缀：鉴权 → metrics/status → 404。
+     * @brief 处理 `/__tunnel__` 保留前缀：鉴权（token 或回环来源）→ metrics/status → 404。
      *
      * @param conn   [in] 公网连接；仅借用，响应写完后由本函数 `Shutdown()`。
+     *              未配置 metrics_token 时用 `PeerText()` 判定来源是否回环。
      * @param method [in] HTTP 方法；只接受 GET/HEAD。
      * @param path   [in] 已去掉查询串的路径。
      * @param token  [in] 请求头 `X-Tunnel-Metrics-Token` 的值（无则为空）。
@@ -879,6 +891,8 @@ private:
     TcpListener::Ptr m_public_listener;
     std::uint16_t m_control_port = 0;
     std::uint16_t m_public_port = 0;
+    /// 公网端口是否要求 TLS（`Start()` 在绑定端口后按环境变量计算）。
+    bool m_public_tls = false;
 
     std::atomic<bool> m_running{false};
     std::thread m_control_thread;

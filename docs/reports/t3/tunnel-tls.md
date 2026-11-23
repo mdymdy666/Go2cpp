@@ -232,4 +232,66 @@ tunnel-server.exe --tls ...                     rc=2  "错误: --tls* 仅在 POS
   并行 agent 对 `tests/tunnel/*`、`src/tunnel/client.cpp`、`src/tunnel/server.cpp`、
   `include/go2cpp/tunnel/*.hpp` 的未提交改动（这些改动仍在真树工作区）。
 
+## 10. 公网入口 TLS（2026-11-23，工作树；最终 HEAD `54b4c1f`，开工时 `d22bce7`）
+
+### 10.1 背景（安全审计缺口）
+
+此前 TLS 只覆盖 control/data 链路：`--tls` 默认把 `GO2CPP_TUNNEL_TLS_PORTS` 钉在
+`--control-port`（`server_main.cpp:457-467`），**公网 public 端口仍是明文 HTTP**。
+浏览器到 VPS 的 URL、Cookie、Authorization 头全程可被旁路读取；`HELLO.token` 也在
+control 连接里明文传（`client.cpp:534-542`），因此公网入口是链路上唯一未加密的一段。
+
+### 10.2 实现
+
+| 改动 | 说明 | 位置 |
+|---|---|---|
+| CLI `--tls-public-ports <端口,...>` | 把公网端口加入 TLS 端口集合；与 `--tls-ports` / `GO2CPP_TUNNEL_TLS_PORTS` 合并（去重、保序）；集合为空（=全部端口）时保持「全部」，不窄化 | `server_main.cpp:354-363`、`:436-485` |
+| 复用同一 TLS 层 | 不新增 `TlsListen`：`TcpListener::Accept()` 已按 `ServerTlsForPort(m_port)` 在 Accept 内调用 `TlsServerHandshake`（`net.cpp:1901-1909`）；把 public 端口放进 `_PORTS` 即复用 control 的同一证书/私钥/握手超时/SIGPIPE 处理 | `net.cpp:426-436`、`:696-726`、`:1873-1923`（只读，未改） |
+| 子域路由不变 | 握手在 Accept 内完成后 `ReadHttpHead` 读到的是解密后的 HTTP 头；路径前缀 / Host 子域选择零改动。SNI 不参与路由（两入口同一张证书） | `server.cpp:2000-2130`（工作树） |
+| 对外语义 | 新增 `TunnelServer::public_tls()`：`Start()` 绑定实际端口后按 env 计算；公网 URL 改 `https://`（443 省略）、后端 `X-Forwarded-Proto: https` | `server.hpp:623-630`、`server.cpp:480-511`、`:1394-1397`、`:445-447`、`:2523-2540` |
+| 默认不启用 | 不带 `--tls-public-ports` 时 `_PORTS` 仍只含 control（旧行为兼容）；启动日志与文档标注「生产必须启用」 | `server_main.cpp:478-484` |
+| fail-closed | `--tls-public-ports` 不含 `--public-port` → rc=2；`--public-port 0` 与它同用 → rc=2；Windows 上该参数与其它 `--tls*` 一样 rc=2 | `server_main.cpp:436-456`、`:405-412` |
+
+### 10.3 验证证据（`.build-pubtls`，2026-11-23，最终 HEAD `54b4c1f` + 工作树）
+
+> 开工时 HEAD `d22bce7`；验证期间其他 agent 提交了 `cf04bd4`/`37d641f`/`df10049`/`54b4c1f`，
+> 均**不涉及** `src/tunnel/*` 与 `include/go2cpp/tunnel/server.hpp`（`git log d22bce7..54b4c1f -- <5 个文件>` 为空）。
+> §10.3 的端到端/回归数字为最终 HEAD 上重建后复跑；变异红绿在 `d22bce7` 上完成，代码相同。
+
+构建：`cmake -S . -B .build-pubtls -G Ninja -DGO2CPP_WITH_TLS=ON -DGO2CPP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release`；`ninja -C .build-pubtls -j4 <单 target>` 依次构建 `tunnel_server` / `tunnel_client` / `go2cpp_tunnel_test` / `go2cpp_mux_session_test` / `go2cpp_tunnel_api_test`，全部 rc=0，新增代码 0 warning。
+
+端到端（临时脚本 `.dsh_tmp/pubtls/verify.sh`；openssl 自签证书 CN/SAN=127.0.0.1；
+server：`--tls --tls-cert cert.pem --tls-key key.pem --tls-public-ports 28443 --public-port 28443 --control-port 27443`；
+client：`--tls --tls-ca cert.pem`）：
+
+```text
+HTTPS_CODE=200
+HTTPS_BODY=pubtls-target-ok
+PLAINTEXT_CODE=000 PLAINTEXT_RC=52          # 明文 curl → TLS 公网端口：empty reply，非 200
+FORWARDED=X-Forwarded-Proto: https          # 本地目标实际收到的转发协议
+MISMATCH_RC=2                                # --tls-public-ports 不含 --public-port → rc=2
+DEFAULT_PUBLIC_CODE=200                      # 不带 --tls-public-ports：public 仍明文（兼容旧行为）
+PASS: 公网 TLS 验证全部通过
+```
+
+服务端日志同时确认 `TLS: 已启用（cert=…，ports=27443,28443）；公网 TLS 已启用`、
+`公网地址 : https://…:28443/<子域名>/`；client 上线输出的公网 URL 也是 `https://`。
+
+变异（改坏 → 红 → 还原 → 绿）：
+- 改坏：`if (public_tls_requested && !resolved_ports.empty())` → `if (false && …)`（public 端口不再写入 `_PORTS`），重建 `tunnel_server` → `HTTPS_CODE=000`、server 日志 `ports=27443`、公网 URL 回 `http://`，脚本 FAIL（`FAIL: HTTPS /shop/ 期望 200，实际 000`）。
+- 还原该行并重建 → 上表 5 项恢复，`PASS`。
+
+回归：
+- `python3 tests/tunnel/run_pair.py --build-dir .build-pubtls --tls` → `PASS rc=0`（0.18s；control/data TLS 不受影响）。
+- `ctest --test-dir .build-pubtls -R '^tunnel$' --output-on-failure` → 1/1 Passed 82.35s（最终 HEAD 复跑）。
+- `ctest --test-dir .build-pubtls -R '^tunnel_api$'` → 1/1 Passed 0.04s（最终 HEAD 复跑，重建测试目标）。
+- 最终状态复验（HEAD `54b4c1f`，重建 `tunnel_server`/`tunnel_client` 后）：`HTTPS_CODE=200`、`HTTPS_BODY=pubtls-final-ok`、`PLAINTEXT_CODE=000 PLAINTEXT_RC=52`、`MISMATCH_RC=2`、`DEFAULT_PUBLIC_CODE=200`、`PASS: final public-TLS verification`。
+
+### 10.4 限制 / 后续
+
+1. 公网 TLS 与 control 共用同一张证书，不支持按 SNI 多证书；子域仍按 `Host` 头路由。
+2. TLS 下 server 保持「每连接一线程」（`server.cpp:1361` 的 `m_fiber_mode=false`），公网 TLS 的高并发容量未压测；§5 的 1000 并发基线只覆盖明文，扩容前需按 TLS 配置重测。
+3. 仅 POSIX；Windows 仍 fail-closed（§8）。
+4. 默认关闭是兼容性决定，不是安全默认：生产必须显式加 `--tls-public-ports`；若前置 nginx/caddy 做 TLS 卸载，可不开该参数（此时 VPS 到反代段在可信网络内）。
+
 

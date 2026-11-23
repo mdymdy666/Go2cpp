@@ -20,11 +20,13 @@
 #include "go2cpp/platform/sigpipe.hpp"
 #include "go2cpp/tunnel/server.hpp"
 
+#include <algorithm>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <chrono>
 #include <thread>
@@ -94,8 +96,9 @@ void PrintUsage(const char* program) {
         "  --token <令牌>          必填：客户端必须携带同值 token；\n"
         "                          不提供或为空 → 直接退出（不允许无鉴权启动）\n"
         "  --metrics-token <令牌>  内部端点 /__tunnel__/metrics、\n"
-        "                          /__tunnel__/status 的访问令牌（默认空=不鉴权；\n"
-        "                          开启后需带 X-Tunnel-Metrics-Token，否则 401）\n"
+        "                          /__tunnel__/status 的访问令牌（默认空=仅允许\n"
+        "                          回环来源访问；设置后需带 X-Tunnel-Metrics-Token，\n"
+        "                          否则 401）\n"
         "  --no-strip              路径前缀模式下不剥掉 /<子域名> 前缀\n"
         "  --tls                   启用 control 连接 TLS（需 --tls-cert/--tls-key；\n"
         "                          仅 POSIX 构建；等价 GO2CPP_TUNNEL_TLS=1）\n"
@@ -105,6 +108,10 @@ void PrintUsage(const char* program) {
         "                          等价 GO2CPP_TUNNEL_TLS_KEY）\n"
         "  --tls-ports <端口,...>  要求 TLS 的监听端口（默认仅 --control-port；\n"
         "                          等价 GO2CPP_TUNNEL_TLS_PORTS）\n"
+        "  --tls-public-ports <端口,...> 让公网监听也走 TLS（默认不启用；与\n"
+        "                          control 复用同一证书/私钥）。生产必须启用，\n"
+        "                          否则 token 与 HTTP 流量在公网明文传输；\n"
+        "                          列表必须包含 --public-port 的值\n"
         "  --crc                   启用帧尾 CRC-32（两端必须一致）\n"
         "  --max-streams <数量>    单隧道并发流上限（默认 " +
         std::to_string(go2cpp::tunnel::kDefaultMaxStreams) +
@@ -149,11 +156,12 @@ bool ParseSize(const char* text, std::size_t* out) {
     return true;
 }
 
-/// 校验 `端口[,端口...]`：每段 1..65535；空段或越界返回 false。
-bool ValidPortList(const std::string& text) {
+/// 解析 `端口[,端口...]`：每段 1..65535；空段或越界返回 false。
+bool ParsePortList(const std::string& text, std::vector<std::uint16_t>* ports) {
     if (text.empty()) {
         return false;
     }
+    std::vector<std::uint16_t> parsed;
     std::size_t start = 0;
     for (;;) {
         const std::size_t comma = text.find(',', start);
@@ -167,11 +175,52 @@ bool ValidPortList(const std::string& text) {
         if (end == nullptr || *end != '\0' || value == 0 || value > 65535UL) {
             return false;
         }
+        parsed.push_back(static_cast<std::uint16_t>(value));
         if (comma == std::string::npos) {
-            return true;
+            break;
         }
         start = comma + 1;
     }
+    if (ports != nullptr) {
+        *ports = std::move(parsed);
+    }
+    return true;
+}
+
+/// 校验 `端口[,端口...]`（只判合法性，不保留结果）。
+bool ValidPortList(const std::string& text) {
+    return ParsePortList(text, nullptr);
+}
+
+/// 把 `extra` 合并进 `base`（逗号分隔），去重并保持首次出现顺序。
+///
+/// @details `base` 为空表示「全部监听端口都要求 TLS」，此时保持空——往空
+///          列表里追加端口会把语义从「全部」窄化成「仅列出的端口」。
+std::string MergePortList(const std::string& base, const std::string& extra) {
+    if (base.empty()) {
+        return std::string();
+    }
+    std::vector<std::uint16_t> merged;
+    if (!ParsePortList(base, &merged)) {
+        return base;
+    }
+    std::vector<std::uint16_t> additional;
+    if (!ParsePortList(extra, &additional)) {
+        return base;
+    }
+    for (const std::uint16_t port : additional) {
+        if (std::find(merged.begin(), merged.end(), port) == merged.end()) {
+            merged.push_back(port);
+        }
+    }
+    std::string text;
+    for (const std::uint16_t port : merged) {
+        if (!text.empty()) {
+            text += ',';
+        }
+        text += std::to_string(port);
+    }
+    return text;
 }
 
 /// 读环境变量；未设置返回空串（CLI 与 env 合并时用）。
@@ -211,6 +260,7 @@ int main(int argc, char** argv) {
     std::string tls_cert;
     std::string tls_key;
     std::string tls_ports;
+    std::string tls_public_ports;
     for (int index = 1; index < argc; ++index) {
         const std::string argument = argv[index];
         if (argument == "-h" || argument == "--help") {
@@ -266,7 +316,7 @@ int main(int argc, char** argv) {
                 NextArg(argc, argv, &index, "--metrics-token");
             if (value == nullptr || *value == '\0') {
                 GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
-                    << "错误: 非法 --metrics-token（不能为空；不给该参数即关闭鉴权）";
+                    << "错误: 非法 --metrics-token（不能为空；不给该参数即只允许回环来源）";
                 return 2;
             }
             config.metrics_token = value;
@@ -300,6 +350,16 @@ int main(int argc, char** argv) {
                 return 2;
             }
             tls_ports = value;
+            tls_enabled = true;
+        } else if (argument == "--tls-public-ports") {
+            const char* value =
+                NextArg(argc, argv, &index, "--tls-public-ports");
+            if (value == nullptr || *value == '\0' || !ValidPortList(value)) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --tls-public-ports（示例 8443 或 8443,9443）";
+                return 2;
+            }
+            tls_public_ports = value;
             tls_enabled = true;
         } else if (argument == "--crc") {
             config.with_checksum = true;
@@ -346,7 +406,7 @@ int main(int argc, char** argv) {
     // Accept 的读取点；显式 CLI 优先于环境变量。
 #if defined(_WIN32)
     if (tls_enabled || !tls_cert.empty() || !tls_key.empty() ||
-        !tls_ports.empty()) {
+        !tls_ports.empty() || !tls_public_ports.empty()) {
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
             << "错误: --tls* 仅在 POSIX 构建可用"
                "（Windows TLS 未实现，拒绝静默降级为明文）";
@@ -365,6 +425,7 @@ int main(int argc, char** argv) {
                    "（或对应环境变量）";
             return 2;
         }
+        // 先把总开关与证书写进 net.cpp 读取的环境变量；端口集合随后写。
         if (!SetEnvVar("GO2CPP_TUNNEL_TLS", "1") ||
             !SetEnvVar("GO2CPP_TUNNEL_TLS_CERT", resolved_cert) ||
             !SetEnvVar("GO2CPP_TUNNEL_TLS_KEY", resolved_key)) {
@@ -372,15 +433,43 @@ int main(int argc, char** argv) {
                 << "错误: 写入 GO2CPP_TUNNEL_TLS_* 环境变量失败";
             return 1;
         }
-        // 未显式指定端口时只保护 control 端口：public 端口是浏览器 HTTP
-        // 入口，把整站变成 HTTPS 会直接打不开（net.cpp 的 config.ports 缺省
-        // 为空 = 所有监听端口都要求 TLS）。
-        const std::string resolved_ports =
-            !tls_ports.empty()
-                ? tls_ports
-                : (std::getenv("GO2CPP_TUNNEL_TLS_PORTS") != nullptr
-                       ? std::string()
-                       : std::to_string(config.control_port));
+        // 公网 TLS 端口必须命中真实监听的 --public-port：写错端口不会报错，
+        // 只会「以为加密了、实际仍明文」，属于安全审计最危险的静默降级。
+        std::vector<std::uint16_t> public_tls_ports;
+        const bool public_tls_requested = !tls_public_ports.empty();
+        if (public_tls_requested) {
+            if (config.public_port == 0) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: --public-port 0（内核分配）无法与 "
+                       "--tls-public-ports 精确匹配，请给固定公网端口";
+                return 2;
+            }
+            if (!ParsePortList(tls_public_ports, &public_tls_ports) ||
+                std::find(public_tls_ports.begin(), public_tls_ports.end(),
+                          config.public_port) == public_tls_ports.end()) {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: --tls-public-ports 必须包含 --public-port "
+                    << config.public_port
+                    << "（否则公网仍明文，属于静默降级）";
+                return 2;
+            }
+        }
+        // 端口集合：显式 --tls-ports > 环境变量 > 默认仅 control。
+        // 环境变量「已设置但为空」表示全部监听端口都要求 TLS，保持空不复写。
+        std::string resolved_ports;
+        const char* env_ports = std::getenv("GO2CPP_TUNNEL_TLS_PORTS");
+        if (!tls_ports.empty()) {
+            resolved_ports = tls_ports;
+        } else if (env_ports != nullptr) {
+            resolved_ports = env_ports;
+        } else {
+            resolved_ports = std::to_string(config.control_port);
+        }
+        // --tls-public-ports 在「已确定的端口集合」上追加；集合为空（=全部）
+        // 时保持「全部」，不能被追加窄化成只保护公网端口。
+        if (public_tls_requested && !resolved_ports.empty()) {
+            resolved_ports = MergePortList(resolved_ports, tls_public_ports);
+        }
         if (!resolved_ports.empty() &&
             !SetEnvVar("GO2CPP_TUNNEL_TLS_PORTS", resolved_ports)) {
             GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
@@ -389,7 +478,10 @@ int main(int argc, char** argv) {
         }
         GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
             << "TLS: 已启用（cert=" << resolved_cert << "，ports="
-            << (resolved_ports.empty() ? "来自环境变量" : resolved_ports) << "）";
+            << (resolved_ports.empty() ? "全部监听端口" : resolved_ports) << "）"
+            << (public_tls_requested
+                    ? "；公网 TLS 已启用"
+                    : "；公网保持明文（生产必须加 --tls-public-ports）");
     }
 #endif
 
@@ -420,21 +512,28 @@ int main(int argc, char** argv) {
         << "（浏览器访问这里）\n";
     if (config.domain.empty()) {
         GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
-            << "  公网地址   : http://" << server.display_host() << ":"
+            << "  公网地址   : " << (server.public_tls() ? "https://" : "http://")
+            << server.display_host() << ":"
             << static_cast<unsigned>(server.public_port()) << "/<子域名>/";
     } else {
         GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
-            << "  公网地址   : http://<子域名>." << config.domain << ":"
+            << "  公网地址   : " << (server.public_tls() ? "https://" : "http://")
+            << "<子域名>." << config.domain << ":"
             << static_cast<unsigned>(server.public_port()) << "/";
     }
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  TLS        : "
-        << (tls_enabled ? "已启用（TLS 端口见上方 TLS 行；public 默认明文）"
-                        : "关闭（明文；--tls 可启用）");
+        << (server.public_tls()
+                ? "已启用（control + public，证书见上方 TLS 行）"
+                : (tls_enabled
+                       ? "已启用 control；public 仍明文（生产必须加 "
+                         "--tls-public-ports）"
+                       : "关闭（明文；生产必须 --tls --tls-cert --tls-key "
+                         "--tls-public-ports）"));
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  可观测     : /__tunnel__/metrics, /__tunnel__/status "
         << (config.metrics_token.empty()
-                ? "（无鉴权）"
+                ? "（默认：仅回环来源可访问；公网来源 401）"
                 : "（需 X-Tunnel-Metrics-Token 请求头）");
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  提示       : 客户端执行 tunnel-client --server <本机-ip>:"

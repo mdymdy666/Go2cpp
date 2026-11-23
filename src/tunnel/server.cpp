@@ -406,9 +406,11 @@ bool ReadHttpHead(TcpConn::Ptr conn, std::string* head, std::string* extra,
 }
 
 /// 生成重写后的请求头字节。
+/// @param tls [in] 公网连接是否 TLS：决定 `X-Forwarded-Proto` 的协议。
 std::string RewriteRequestHead(const HttpHead& head, const std::string& path,
                                const std::string& peer_ip,
-                               const std::string& prefix, bool force_close) {
+                               const std::string& prefix, bool force_close,
+                               bool tls) {
     std::string out;
     out.reserve(head.target.size() + 512);
     out += head.method;
@@ -440,7 +442,8 @@ std::string RewriteRequestHead(const HttpHead& head, const std::string& path,
         out += "X-Forwarded-For: " + peer_ip + "\r\n";
     }
     if (!HasHeader(head, "x-forwarded-proto")) {
-        out += "X-Forwarded-Proto: http\r\n";
+        out += tls ? "X-Forwarded-Proto: https\r\n"
+                   : "X-Forwarded-Proto: http\r\n";
     }
     if (!host.empty() && !HasHeader(head, "x-forwarded-host")) {
         out += "X-Forwarded-Host: " + host + "\r\n";
@@ -468,6 +471,42 @@ bool TlsEnabledFromEnv() {
     }
     const std::string text = ToLower(value);
     return text == "1" || text == "true" || text == "on" || text == "yes";
+}
+
+/// 该端口是否被 `GO2CPP_TUNNEL_TLS_PORTS` 选中（空/未设置 = 全部端口）。
+///
+/// @details 与 net.cpp 的 `ServerTlsForPort` 同一份环境变量与语义；这里
+///          重复解析是为了让 server 模块能对外报告「公网是否 TLS」，而不
+///          依赖 net.cpp 的匿名命名空间实现（net.cpp 属只读范围）。
+bool TlsPortListedFromEnv(std::uint16_t port) {
+    const char* value = std::getenv("GO2CPP_TUNNEL_TLS_PORTS");
+    if (value == nullptr || *value == '\0') {
+        // 缺省 = 所有监听端口都要求 TLS（net.cpp 的安全默认）。
+        return true;
+    }
+    const std::string list = value;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t comma = list.find(',', start);
+        const std::string piece = list.substr(
+            start, comma == std::string::npos ? std::string::npos
+                                              : comma - start);
+        if (!piece.empty()) {
+            const long parsed = std::strtol(piece.c_str(), nullptr, 10);
+            if (parsed == static_cast<long>(port)) {
+                return true;
+            }
+        }
+        if (comma == std::string::npos) {
+            return false;
+        }
+        start = comma + 1;
+    }
+}
+
+/// 公网端口是否走 TLS（TLS 总开关打开且端口集合覆盖它）。
+bool PublicPortTlsFromEnv(std::uint16_t port) {
+    return TlsEnabledFromEnv() && TlsPortListedFromEnv(port);
 }
 
 /// 线程资源健康检查（T-03 语义在协程模式下的保留）。
@@ -1352,6 +1391,10 @@ bool TunnelServer::Start(ErrorPtr* err) {
     }
     m_control_port = m_control_listener->BoundPort();
     m_public_port = m_public_listener->BoundPort();
+    // 公网 TLS 与 net.cpp 的 `ServerTlsForPort(m_port)` 同源：Accept 已在
+    // 端口匹配时完成握手，这里把同一判定同步给对外语义（https URL 与
+    // X-Forwarded-Proto），避免「链路已加密、后端仍以为在 http」。
+    m_public_tls = PublicPortTlsFromEnv(m_public_port);
 
     // T-04：数据面协程运行时。TLS 下保持线程模式（fd 上是密文，SSL_read 的
     // 等待不能绕开 TLS 解密）。Windows 与 POSIX 同构：CoroutineRuntime 的
@@ -2168,7 +2211,7 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         }
         std::string raw_prefix = RewriteRequestHead(
             head, route.path, peer_ip_only, route.prefix,
-            m_config.strip_prefix && !route.host_mode);
+            m_config.strip_prefix && !route.host_mode, m_public_tls);
         raw_prefix += extra;
         ServeRawStream(conn, entry, std::move(raw_prefix));
         return;
@@ -2183,7 +2226,7 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     // 把「重写后的头 + 已预读的 body」一起作为预置字节送进隧道。
     std::string prefix = RewriteRequestHead(
         head, route.path, peer_ip_only, route.prefix,
-        m_config.strip_prefix && !route.host_mode);
+        m_config.strip_prefix && !route.host_mode, m_public_tls);
     prefix += extra;
 
     // T-04：协程上下文里用 FiberSocketStream（等待时让出 worker）；线程模式
@@ -2480,10 +2523,12 @@ void TunnelServer::set_event_handler(EventHandler handler) {
 
 std::string TunnelServer::BuildPublicUrl(const std::string& subdomain,
                                          const std::string& scheme) const {
-    std::string url = "http://";
+    const std::string prefix = m_public_tls ? "https://" : "http://";
+    const std::uint16_t default_port = m_public_tls ? 443 : 80;
+    std::string url = prefix;
     if (!m_config.domain.empty() && scheme == "host") {
         url += subdomain + "." + m_config.domain;
-        if (m_public_port != 80) {
+        if (m_public_port != default_port) {
             url += ":" + std::to_string(m_public_port);
         }
         url += "/";
