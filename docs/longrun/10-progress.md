@@ -3019,3 +3019,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   1. agent 清理临时文件**必须限定自己创建的文件**（按前缀/时间戳/显式清单），**禁止 glob 整个目录**；
   2. 清理脚本应先 `ls` 列出候选，再逐个删除，并在汇报里列清单；
   3. 父 agent 派任务时应写明「只删你自己创建的文件」。
+
+### 01:50 最终收尾（2026-11-24）
+
+- **HEAD**：`ad692c6`；工作树干净（M=0）；残留进程 0；`tunnel_test` 5,501,102 checks / 0 failures。
+- **三平台**：Linux **371/371 有效**（1 flaky 复跑绿）；MinGW **255/259（98.5%）** + 子集 33/34；MSVC **271/275（98.5%）**
+  + 子集 33/34；**0 稳定产品缺陷**。
+- **本轮收尾（4543768 → e84bd37）**：
+  - T-05 `RelayBytes` 空闲超时（90s，默认路径）已修；
+  - 4543768 的 revert 脚本破坏 `server.cpp` 结构（splice 与 RelayPipe 重叠）→ **e84bd37 修复**；
+  - server raw splice watchdog **决定不做**（默认关闭路径，风险>收益，future-plan §七）。
+- **文档**：final-summary（§2.5/§2.6）、future-plan（§六/§七）、checkpoint（§八/§九）、worktree-leftovers、04 §9.10/§10。
+- **定时任务**：`schedule-9667f4e0` 保持 active（用户要求不停止）。
