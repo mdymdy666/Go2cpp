@@ -428,7 +428,7 @@ public:
     explicit Montgomery(const BigInt& modulus)
         : m_modulus(modulus), m_limbs(modulus.Limbs()) {
         m_size = m_limbs.size();
-        m_inverse = static_cast<std::uint32_t>(-InverseOdd(m_limbs[0]));
+        m_inverse = static_cast<std::uint32_t>(0U - InverseOdd(m_limbs[0]));
         m_one = Pow2Mod(32 * m_size, modulus);   // R mod m
         m_r2 = Pow2Mod(64 * m_size, modulus);    // R^2 mod m
     }

@@ -2027,6 +2027,7 @@ namespace {
 /// 采样相位是「第 1 次必命中」：低频调用（< every 次）全部保留原始栈。
 [[maybe_unused]] StackSampleId CaptureStackSampleImpl(std::uint64_t gid, std::uint32_t every,
                                      std::uint32_t& sample_counter) noexcept {
+    (void)sample_counter;  // 非 Linux 平台不采样；参数仅为跨平台签名统一。
 #if defined(__linux__)
     ++sample_counter;
     if (every > 1U && (sample_counter % every) != 1U) {

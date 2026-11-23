@@ -2106,6 +2106,7 @@ SocketResult Socket::send_file(SocketHandle in_fd, off_t* offset, std::size_t co
     if (!IsValidSocket(in_fd)) return {-1, EBADF};
     // 文件传输可能持续很久，整段调用都在屏蔽 SIGPIPE 的作用域内。
     ScopedSigpipeBlock sigpipe_block;
+    (void)sigpipe_block;  // 仅靠析构恢复 SIGPIPE 掩码，变量本身不参与计算。
     if (count == 0) return {0, 0};
     const auto cancel_generation = m_write_cancel_generation.load(std::memory_order_acquire);
     SocketHandle fd = kInvalidSocket;

@@ -146,11 +146,11 @@ void ByteArray::write_varint64(std::int64_t value) {
 }
 std::int32_t ByteArray::read_varint32() {
     const auto value = read_varuint32();
-    return static_cast<std::int32_t>((value >> 1) ^ (-(value & 1)));
+    return static_cast<std::int32_t>((value >> 1) ^ (0U - (value & 1U)));
 }
 std::int64_t ByteArray::read_varint64() {
     const auto value = read_varuint64();
-    return static_cast<std::int64_t>((value >> 1) ^ (-(value & 1)));
+    return static_cast<std::int64_t>((value >> 1) ^ (0ULL - (value & 1ULL)));
 }
 
 void ByteArray::write_string_f16(const std::string& value) {

@@ -1461,8 +1461,8 @@ std::string SessionDescription::ToSdp() const {
         }
         out << '\n';
     }
-    for (const MediaDescription& media : this->media) {
-        out << media.ToSdp();
+    for (const MediaDescription& desc : this->media) {
+        out << desc.ToSdp();
     }
     return out.str();
 }

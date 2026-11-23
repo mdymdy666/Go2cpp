@@ -191,7 +191,7 @@ public:
 
         std::uint64_t value = static_cast<std::uint64_t>(m_nanoseconds);
         const bool negative = m_nanoseconds < 0;
-        if (negative) value = static_cast<std::uint64_t>(-value);
+        if (negative) value = ~value + 1;  // 无符号模 2^64 取负，避免 C4146
 
         std::string digits;                     // 逆序累积，最后翻转
         std::string suffix;
