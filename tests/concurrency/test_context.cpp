@@ -349,9 +349,9 @@ void run_context_tests() {
     GO2CPP_CHECK(Is(child->Err(), CanceledError()));
     GO2CPP_CHECK(Is(child->Cause(), CanceledError()));
 
-    const auto parent_pair = WithCancel(root);
-    const auto grandchild_pair = WithCancel(parent_pair.first);
-    parent_pair.second();
+    const auto root_pair = WithCancel(root);
+    const auto grandchild_pair = WithCancel(root_pair.first);
+    root_pair.second();
     GO2CPP_REQUIRE(grandchild_pair.first->Done().WaitFor(100ms));
     GO2CPP_CHECK(Is(grandchild_pair.first->Err(), CanceledError()));
 
@@ -499,8 +499,8 @@ void run_context_tests() {
 
     // 未提交的 scope 析构会自动回滚；父取消也会触发同一条路径。
     {
-        auto parent_pair = WithCancel(root);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithCancel(root);
+        ContextRollback scope(inner_pair.first);
         const auto child_scope = scope.context();
         std::atomic<int> undo_count{0};
         std::atomic<bool> undo_observed_done{false};
@@ -510,7 +510,7 @@ void run_context_tests() {
                                          std::memory_order_release);
                 undo_count.fetch_add(1, std::memory_order_relaxed);
             }));
-        parent_pair.second();
+        inner_pair.second();
         GO2CPP_REQUIRE(child_scope->Done().WaitFor(1s));
         GO2CPP_REQUIRE(scope.rollback_done().WaitFor(1s));
         GO2CPP_CHECK(undo_observed_done.load(std::memory_order_acquire));
@@ -533,8 +533,8 @@ void run_context_tests() {
     // Done 观察者运行时，rollback action 日志已经冻结；观察者不能在取消
     // 窗口中追加一个会逃过回滚的新动作。
     {
-        auto parent_pair = WithCancel(root);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithCancel(root);
+        ContextRollback scope(inner_pair.first);
         std::atomic<int> undo_count{0};
         std::atomic<bool> late_record_accepted{true};
         std::atomic<bool> done_callback_waited{false};
@@ -555,7 +555,7 @@ void run_context_tests() {
             done_callback_waited.store(scope.rollback_done().WaitFor(1s),
                                        std::memory_order_release);
         });
-        parent_pair.second();
+        inner_pair.second();
         GO2CPP_REQUIRE(scope.rollback_done().WaitFor(1s));
         GO2CPP_CHECK(!late_record_accepted.load(std::memory_order_acquire));
         GO2CPP_CHECK(done_callback_waited.load(std::memory_order_acquire));
@@ -567,8 +567,8 @@ void run_context_tests() {
     // commit 丢弃 undo，但不取消已经发布给下游的 child；之后父取消仍会
     // 正常传播，但不会重新执行已提交的补偿动作。
     {
-        auto parent_pair = WithCancel(root);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithCancel(root);
+        ContextRollback scope(inner_pair.first);
         const auto child_scope = scope.context();
         std::atomic<int> undo_count{0};
         GO2CPP_CHECK(scope.record_undo(
@@ -576,7 +576,7 @@ void run_context_tests() {
         GO2CPP_CHECK(scope.commit());
         GO2CPP_CHECK(scope.rollback_done().IsDone());
         GO2CPP_CHECK(!child_scope->IsDone());
-        parent_pair.second();
+        inner_pair.second();
         GO2CPP_REQUIRE(child_scope->Done().WaitFor(1s));
         GO2CPP_CHECK(undo_count.load(std::memory_order_relaxed) == 0);
         GO2CPP_CHECK(!scope.rollback());
@@ -623,12 +623,12 @@ void run_context_tests() {
     // 父取消与显式 rollback 同时发生时，前置 claim/Done 回调不能丢失
     // pending undo，也不能让 RollbackDone 永久不完成。
     for (int i = 0; i < 32; ++i) {
-        auto parent_pair = WithCancel(root);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithCancel(root);
+        ContextRollback scope(inner_pair.first);
         std::atomic<int> undo_count{0};
         GO2CPP_CHECK(scope.record_undo(
             [&] { undo_count.fetch_add(1, std::memory_order_relaxed); }));
-        std::thread parent_canceller([cancel = parent_pair.second] { cancel(); });
+        std::thread parent_canceller([cancel = inner_pair.second] { cancel(); });
         std::thread explicit_rollback([&scope] { (void)scope.rollback(); });
         GO2CPP_JOIN_WITH_WATCHDOG(parent_canceller, 2s);
         GO2CPP_JOIN_WITH_WATCHDOG(explicit_rollback, 2s);
@@ -639,12 +639,12 @@ void run_context_tests() {
     // commit 与 parent cancel 的线性化顺序决定结果：先 commit 则 undo 被
     // 丢弃，先 claim 取消则 undo 必须完成；两条路径都要完成通知。
     for (int i = 0; i < 32; ++i) {
-        auto parent_pair = WithCancel(root);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithCancel(root);
+        ContextRollback scope(inner_pair.first);
         std::atomic<int> undo_count{0};
         GO2CPP_CHECK(scope.record_undo(
             [&] { undo_count.fetch_add(1, std::memory_order_relaxed); }));
-        std::thread parent_canceller([cancel = parent_pair.second] { cancel(); });
+        std::thread parent_canceller([cancel = inner_pair.second] { cancel(); });
         std::thread committer([&scope] { (void)scope.commit(); });
         GO2CPP_JOIN_WITH_WATCHDOG(parent_canceller, 2s);
         GO2CPP_JOIN_WITH_WATCHDOG(committer, 2s);
@@ -686,8 +686,8 @@ void run_context_tests() {
 
     // 关闭自动回滚后，Context 取消只结束 child；调用方仍可稍后显式回滚。
     {
-        auto parent_pair = WithTimeout(root, 30ms);
-        ContextRollback scope(parent_pair.first, false);
+        auto inner_pair = WithTimeout(root, 30ms);
+        ContextRollback scope(inner_pair.first, false);
         std::atomic<int> undo_count{0};
         GO2CPP_CHECK(scope.record_undo(
             [&] { undo_count.fetch_add(1, std::memory_order_relaxed); }));
@@ -701,13 +701,13 @@ void run_context_tests() {
         GO2CPP_CHECK(scope.rollback());
         GO2CPP_REQUIRE(scope.rollback_done().WaitFor(1s));
         GO2CPP_CHECK(undo_count.load(std::memory_order_relaxed) == 11);
-        parent_pair.second();
+        inner_pair.second();
     }
 
     // Deadline 取消会走自动回滚路径，且 deadline 错误仍保留在 child Context。
     {
-        auto parent_pair = WithTimeout(root, 30ms);
-        ContextRollback scope(parent_pair.first);
+        auto inner_pair = WithTimeout(root, 30ms);
+        ContextRollback scope(inner_pair.first);
         std::atomic<int> undo_count{0};
         GO2CPP_CHECK(scope.record_undo(
             [&] { undo_count.fetch_add(1, std::memory_order_relaxed); }));
@@ -716,7 +716,7 @@ void run_context_tests() {
         GO2CPP_CHECK(scope.rolled_back());
         GO2CPP_CHECK(Is(scope.context()->Err(), DeadlineExceededError()));
         GO2CPP_CHECK(undo_count.load(std::memory_order_relaxed) == 1);
-        parent_pair.second();
+        inner_pair.second();
     }
 
     // Savepoint 只属于创建它的事务，不能跨事务误用。
