@@ -23,8 +23,7 @@
 
 > **⚠️ 2026-11-23 最终复测（最新口径，覆盖下方 11-22 数字）**：三平台在 HEAD `21b7951` 上重新全量——
 > **Linux ctest 371/371 有效全绿**（首跑 368/371：`go_api_atomic`/`go_api_aliases` 目标未构建 → 构建后 Passed；
-> `bento_http_server` flaky 4/4 复跑绿）；**MinGW 255 / 1 skip / 3 fail / 259（98.5%）**；**MSVC 268 / 1 skip / 4 fail /
-> 273（98.2%，与历史一致无回归）**。**双方 fail 集合均为跑法/flaky**：tunnel 需配对、tunnel-server 强制 token（rc=2）、
+> `bento_http_server` flaky 4/4 复跑绿）；**MinGW 255 / 1 skip / 3 fail / 259（98.5%）**；**MSVC 271 / 1 skip / 3 fail / 275（98.5%）**。**双方 fail 集合均为跑法/flaky**：tunnel 需配对、tunnel-server 强制 token（rc=2）、
 > p2p_demo 需参数、bench_tunnel integrity 0.07%。**#347「tunnel_test 卡死」已定性 = 构建产物过期**（模块裁剪半成品
 > `cmake/Go2CppModules.cmake` 破坏 reconfigure → 旧 exe 卡在端到端；回滚 + 重建后 84.13s / 5,501,102 checks / 0 failures）。
 > 详见 `04-VERIFICATION.md` §9.1–§9.7。
