@@ -180,3 +180,14 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 - **模块裁剪/构建半成品不得留在主工作树**：必须放独立分支或 `git stash`，否则 `ninja` 无法 reconfigure，
   会静默使用旧产物（本次导致「测试卡死」误判 2 小时）。
 - **测试前先确认产物新鲜**：`ninja -C <build> <target>` 返回 0 且 exe mtime 新于源，才能跑。
+
+### 9.4 Linux 全量 ctest（2026-11-23 14:35，371 项）
+
+- 首跑：**99% passed（368/371）**，3 项失败——#231 `bento_http_server`（Failed）、#310 `go_api_atomic`（Not Run）、
+  #311 `go_api_aliases`（Not Run）。
+- **#310/#311 Not Run 根因**：两个新 Go API 测试目标**未被 ninja 构建**（`.build-p204/go_api_atomic|aliases` 不存在）；
+  `ninja -C .build-p204 go_api_atomic go_api_aliases`（0 error）后 → **两项 Passed**（atomic `[go_api] all scenarios passed`、
+  aliases `checks=185 failures=0`）。
+- **#231**：复跑（本次 + 之前 3 次）**全部 Passed** → **flaky**（统计计数/时序敏感，非产品缺陷）。
+- **复跑结论：3/3 Passed、100%**——**Linux 全量 371 项在构建完整的前提下全部通过**。
+- 备注：全量首跑耗时 ~12 分钟（后台 `timeout 900`，实际接近上限）；后续可用 `ctest -j4` 或分批。
