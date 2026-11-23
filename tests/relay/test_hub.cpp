@@ -210,6 +210,48 @@ void test_lookup_snapshot_lifetime() {
     GO2CPP_CHECK(weak.expired()); // 摘表 + 关闭后释放
 }
 
+/** @brief `Lookup` 出参重载：语义与返回版一致，且复用调用方 vector 的容量。 */
+void test_lookup_out_param() {
+    Hub hub;
+    auto first = std::make_shared<FakeStream>();
+    auto second = std::make_shared<FakeStream>();
+    GO2CPP_CHECK(hub.Register("room", first));
+    GO2CPP_CHECK(hub.Register("room", second));
+
+    // 调用方复用同一个 vector：先塞一条垃圾，确认出参版会先 clear。
+    std::vector<std::shared_ptr<Hub::Stream>> out;
+    out.reserve(8);
+    out.push_back(nullptr);
+    hub.Lookup("room", out);
+    GO2CPP_CHECK(out.size() == 2);
+    if (out.size() == 2) {
+        GO2CPP_CHECK(out[0].get() == first.get());
+        GO2CPP_CHECK(out[1].get() == second.get());
+    }
+    // 容量已足够时不再分配：CopyTo 只在 size + Size > capacity 时扩容。
+    GO2CPP_CHECK(out.capacity() >= 8);
+
+    // 不存在的 key：出参被清空，不残留上一次查询的结果。
+    hub.Lookup("missing", out);
+    GO2CPP_CHECK(out.empty());
+    GO2CPP_CHECK(out.capacity() >= 8);
+
+    // 与返回版逐项一致（插入顺序）。
+    hub.Lookup("room", out);
+    const auto expected = hub.Lookup("room");
+    GO2CPP_CHECK(out.size() == expected.size());
+    for (std::size_t index = 0; index < out.size() && index < expected.size(); ++index) {
+        GO2CPP_CHECK(out[index].get() == expected[index].get());
+    }
+
+    // 快照生命周期：出参里的 shared_ptr 在 key 被清空后仍指向同一对象。
+    GO2CPP_CHECK(hub.CloseKey("room"));
+    GO2CPP_CHECK(out.size() == 2);
+    if (!out.empty()) {
+        GO2CPP_CHECK(out[0].get() == first.get());
+    }
+}
+
 void test_keys_sorted() {
     Hub hub;
     std::vector<std::shared_ptr<FakeStream>> conns;
@@ -443,6 +485,7 @@ int main() {
     test_same_stream_under_two_keys();
     test_close_key_reentrancy();
     test_lookup_snapshot_lifetime();
+    test_lookup_out_param();
     test_keys_sorted();
     test_concurrent_churn_100k();
     test_close_key_concurrent();

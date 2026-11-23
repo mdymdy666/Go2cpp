@@ -359,6 +359,32 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
   与 §11 的 Linux 77.8 ns 相比更接近新 hub 代码（`dc42a71`）。
 - **fast 跨线程项不可判读**：复跑期间 ctest 子进程不绑核、随机落在 SMT 兄弟 (10,11) 上，cap0 出现 159–6768 ns 双峰；
   该批数据不用于任何跨平台比值，保留 §9.1 的 Windows 干净窗口（1.90×）。fiber 项在同一线程内切换，CV ≈10%，可判读。
+
+#### 9.2.1 C4714 处置（2026-11-23，`e2a352e` 工作树；仅改 hub.hpp + 测试，未 commit）
+
+- **根因确认**：MSVC 构建日志 4 条 C4714，分别落在 `bench_relay.cpp` 的单线程 / 8t 独立 / 8t 共享 3 个调用点，
+  全部指向 `GO2CPP_FORCE_INLINE std::vector<std::shared_ptr<Stream>> Hub::Lookup(...)`——MSVC 拒绝内联
+  返回 `std::vector`（非平凡返回）的函数，`__forceinline` 被拒即告警。
+- **改法**（`include/go2cpp/relay/hub.hpp`，+36/-6）：
+  1. 新增出参重载 `void Lookup(std::string_view, std::vector<std::shared_ptr<Stream>>& out) const`：
+     先 `out.clear()` 再 `ConnList::CopyTo(out)`，复用调用方容量（容量足够时零分配）；
+  2. 返回版 `Lookup(key)` 降为普通 `inline` 包装（转调出参版），**去掉 `GO2CPP_FORCE_INLINE`**；
+  3. 出参版保留 `GO2CPP_FORCE_INLINE`（返回 `void`，MSVC 本次**内联成功**）。
+- **MSVC 验证**（VS 17 2022，`build-msvc` 单 target 增量）：
+  - `go2cpp_relay_bench`：**C4714 4 → 0**，仅剩已知 C4324（FutexMutex 对齐填充，设计项）；
+  - `go2cpp_relay_hub_test`：C4714 0，`relay_hub_test: all checks passed`。
+- **bench（Windows，n=5，同机同窗口）**：hub 单线程 **70.4 → 64.7 ns（-8.1%，CV 2.2% → 1.2%）**；
+  只读 Lookup 40.3 → 38.6 ns（CV 26.2% → 17.7%，宿主噪声内）；8t 共享 892.6 → 900.4 ns（+0.9%，噪声内）；
+  CloseKey 64.6 → 71.3 ns（CV 11.6%，噪声内）。收益来自返回版 wrapper 内联后外层 vector 构造/析构的合并；
+  `bench_relay` **未**改用出参重载，故「复用容量」的额外收益未测出。
+- **Linux 复核**（`.build-hub4714`，g++ 13.3，`taskset -c 2`，n=5）：hub 单线程 **47.5 ns**（47.2–48.2）、
+  只读 Lookup **24.9 ns**；`ctest -R "^relay_"` **9/9 passed**（hub/lease/heartbeat/scenarios/lease_90s/
+  lease_clockjump/hub_tsan/pipe/review；`relay_lease_90s` 91 s）。
+- **变异验证**：删掉出参版 `out.clear()` → `relay_hub_test` **7 checks failed**；还原 → all checks passed。
+- **残留（如实）**：MSVC 对返回 `vector` 的 `Lookup` **仍不会内联**（改用普通 `inline` 后由编译器自选，实测仍是
+  独立调用）；消除的是「强制内联失败」这条无法消除的警告及其误导性，**不是** MSVC 的调用开销。需要零分配快照
+  的调用方应改用出参重载；跨平台比值（本轮 MSVC 64.7 vs Linux 47.5，属不同窗口）仍需三平台同窗口复测。
+
 ### 9.3 结论（A 类最终）
 
 1. **8 项中 2 项 ≤2×（fast cap0 1.90×、lease renew 1.026×），1 项 ≤10%（lease renew）**；
@@ -368,6 +394,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
    8t 独立 1.22×、共享 1.39×、Lookup 1.24×；MSVC 同窗口同步改善（-3.8%～-9.8%），且 **C4714**
    （`Hub::Lookup` 返回 `vector` 未被 MSVC 内联）仍是残差主因，本轮未改代码。
    本次复跑 MSVC 侧 hub 单线程 **81.8 ns（CV 12.3%）** 确认 `dc42a71` 的绝对改善；MinGW 侧 CV 32%（宿主构建干扰），不判读。
+   **2026-11-23 已消除 C4714**（§9.2.1）：同窗口 MSVC 单线程 70.4→64.7 ns（-8.1%，n=5），C4714 4→0；比值是否收敛仍需三平台同窗口复测。
 3. **lease renew 达标（新）**：`b9c30d8` 用 CAS 状态发布 + 侵入式 waiter + futex/`WaitOnAddress` + Windows QPC
    把 MinGW 从 32.5 降到 23.9 ns；本次 n=15 复跑 MinGW 23.9 / MSVC 23.3（MSVC CV 2.56%），**-2.5% / 1.026×**，
    `relay 6/6` 通过。P50 未回退：Linux 3.5 ms（CV 45%，定时器量化），Windows 18/12 ms（受 MSBuild 干扰，CV 171/63%，不作判据）。
@@ -385,7 +412,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
   本次复跑因 MinGW 侧受宿主干扰未能给出可比新值（见 §9.2）；
 - **未达标根因（有证据）**：MSVC 构建日志 **C4714**「`Hub::Lookup` 标记 `__forceinline` 未内联」（返回 `vector` 的函数
   MSVC 不内联，GCC 成功）；同一微基准下 MSVC 的 malloc/shared_ptr/string 均**更快** → 残差在 MSVC 对「返回 vector 的
-  Lookup」代码生成，不在算法/分配器。后续可尝试「Lookup 类内定义 / 拆非内联拷贝 helper」（预期 -3~5 ns，可能仍差 3~5 ns）。
+  Lookup」代码生成，不在算法/分配器。后续可尝试「Lookup 类内定义 / 拆非内联拷贝 helper」（预期 -3~5 ns，可能仍差 3~5 ns）。**2026-11-23 已按「出参重载 + 返回版普通 inline」处置，C4714 4→0，MSVC 单线程 -8.1%，见 §9.2.1。**
 - **`b9c30d8`（lease）**：`include/go2cpp/relay/lease.hpp` + `src/relay/lease.cpp`（+461/-91），
   renew 1.35×→0.947×（作者窗口）；本次复跑 1.026×（-2.5%，达标），P50 未回退，`relay 6/6`。
   该优化同时被 `dc42a71` 的 bench 键预构造间接放大（bench 侧每轮 `to_string` 已消除）。
@@ -511,7 +538,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
   + Windows QPC，MinGW 32.5→23.9 ns（-20.3%）；本次 n=15：MinGW 23.9（CV 32.7%，剔除离群 23.7/1.9%）、
   MSVC 23.3（CV 2.56%），P50 未回退。
 - **hub 4 项 1.24–1.39×（未收敛）**：`dc42a71` 后单线程 **1.241×**（70.4/87.4）、8t 独立 1.22×、共享 1.39×、
-  Lookup 1.24×；绝对改善 -7.8～-51.1%，但 MSVC 同窗口同步变快 + C4714（Lookup 返回 vector 未内联），比值未收敛。
+  Lookup 1.24×；绝对改善 -7.8～-51.1%；C4714（Lookup 返回 vector 未内联）已于 2026-11-23 消除（§9.2.1，MSVC 单线程再 -8.1%），比值仍待同窗口复测。
 - **fast cap64 2.30×**（A/B B/A=0.999，双峰环境干扰，非回退）；**fiber cap0 3.11× / fiber cap64 2.15×**（未做，emutls）。
 - 本次 Linux 复跑（n=15，taskset 2 / 10,11，窗口有并行 ctest+MSBuild）：math sqrt/exp/log **405.9/233.0/270.7 Mops/s
   （CV 1.8/3.0/3.2%）**、renew **22.8 ns（CV 11.0%）**、P50 **3.5 ms（CV 45%，量化）**、hub 单线程 **56.5 ns（CV 23.6%）**、
@@ -536,7 +563,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
    剩余 4 项 >2× 全部可归因：fiber 2 项（MinGW emutls/park-wake）、fast cap64（MSVC 等待原语 + 环境双峰）、
    Spsc Try（MSVC atomic Try 序列）——**没有一项是 A 类改动引入的回退**。
 3. A 类 8 项：**1 项 ≤10%（lease renew 1.026×）、2 项 ≤2×（fast cap0 1.90×）**；hub 4 项绝对值改善但比值未收敛
-   （MSVC 同窗口同步变快 + C4714），fast cap64 双峰为环境干扰（B/A=0.999），fiber 2 项受 MinGW TLS 限制未做。
+   （C4714 已于 2026-11-23 消除，见 §9.2.1），fast cap64 双峰为环境干扰（B/A=0.999），fiber 2 项受 MinGW TLS 限制未做。
    **A 类部分收敛：等待/唤醒簇的 fast cap0 与 lease 已达标，hub 键/锁与 fiber 未收敛。**
 4. 建议判据分层（同 §8）：P0 路径 / A 类 ≤10%，其余登记项 ≤2× 并附 D 类豁免依据；
    「全项 ≤10%」在保留 UCRT/libm 差异时不可达，继续按字面口径如实报「未达成」。
@@ -560,7 +587,7 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 |---|---|---:|---:|---|---|
 | 快路径等待/唤醒 | fast_channel cap0 1P1C | 1073.73 ns（7.76×） | **203.50 ns（1.90×）** | ≤2× ✅ / ≤10% ✗ | **达标（≤2×）**；`47039f2`（自旋预算→0 + 锁内互查 + 预自旋），MinGW -81.0% |
 | 租约热路径 | lease renew | 30.0 ns（1.38×） | **23.90 ns（1.026×）** | ≤10% ✅ | **达标**；`b9c30d8`（CAS 状态发布 + 侵入式 waiter + futex/`WaitOnAddress` + QPC），-20.3% |
-| Hub 键/锁 | hub 单线程 / 8t 独立 / 共享 / Lookup | 1.26× / 1.05× / 1.26× / 1.19× | **1.241× / 1.22× / 1.39× / 1.24×** | ≤10% ✗ | **未收敛**；`dc42a71`（16 分片 + 桶链表 + 节点池 + string_view），绝对 -7.8～-51.1%；残差 = MSVC C4714 |
+| Hub 键/锁 | hub 单线程 / 8t 独立 / 共享 / Lookup | 1.26× / 1.05× / 1.26× / 1.19× | **1.241× / 1.22× / 1.39× / 1.24×** | ≤10% ✗ | **未收敛**；`dc42a71`（16 分片 + 桶链表 + 节点池 + string_view），绝对 -7.8～-51.1%；残差 = MSVC C4714（2026-11-23 已消除，§9.2.1） |
 | Fiber 等待/唤醒 | fiber cap0 / cap64 | 3.13× / 2.21× | **3.11× / 2.15×** | ≤2× ✗ | **未做（硬约束）**；MinGW emutls（`__declspec(thread)` 被 GCC 13 忽略、无 `-fno-emulated-tls`）+ 调度器 park/wake |
 
 - **A 类合计**：8 项中 **1 项 ≤10%（lease）、2 项 ≤2×（+fast cap0）**；hub 4 项绝对改善但比值未收敛；fiber 2 项未做。

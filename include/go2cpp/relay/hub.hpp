@@ -347,8 +347,26 @@ public:
      * @param key 要查询的 key。
      * @return 空 vector 表示 key 不存在或已无连接；返回值是 `shared_ptr` 副本，
      *         调用方遍历期间连接不会被 Hub 的并发操作销毁。
+     * @note 每次调用都构造一个新 vector（一次堆分配）。反复查询同一个 key 的
+     *       热路径改用下面的出参重载，可复用调用方 vector 的容量。
+     * @note 这里**不用** `GO2CPP_FORCE_INLINE`：MSVC 拒绝内联返回
+     *       `std::vector` 的函数（C4714，2026-11-23 实测 bench_relay.cpp 3 个
+     *       调用点 4 条警告），强制标注只会制造一条无法消除的警告，代码生成
+     *       与普通 `inline` 相同。
      */
-    GO2CPP_FORCE_INLINE std::vector<std::shared_ptr<Stream>> Lookup(std::string_view key) const;
+    std::vector<std::shared_ptr<Stream>> Lookup(std::string_view key) const;
+
+    /**
+     * @brief 出参版本：把快照写入 `out`，复用其已有容量（重复查询零分配）。
+     * @param key [in] 要查询的 key。
+     * @param out [out] 快照写入目标；**调用前内容被清空**；key 不存在时为空。
+     *         `out` 的容量足够时 `CopyTo` 不再分配，热路径应把 `out` 放在
+     *         循环外复用。
+     * @note 语义与返回值版本完全一致（插入顺序、`shared_ptr` 副本、锁内复制），
+     *       两者可互换。
+     */
+    GO2CPP_FORCE_INLINE void Lookup(std::string_view key,
+                                    std::vector<std::shared_ptr<Stream>> &out) const;
 
     /**
      * @brief 按对象身份从 key 下移除一条连接（不关闭它）。
@@ -532,19 +550,25 @@ GO2CPP_FORCE_INLINE bool Hub::Register(std::string_view key,
     return true;
 }
 
-GO2CPP_FORCE_INLINE std::vector<std::shared_ptr<Hub::Stream>>
-Hub::Lookup(std::string_view key) const {
+GO2CPP_FORCE_INLINE void Hub::Lookup(
+    std::string_view key, std::vector<std::shared_ptr<Hub::Stream>> &out) const {
+    out.clear();
     const std::uint64_t hash = hub_detail::HashKey(key);
     Shard &shard = ShardFor(hash);
     const std::lock_guard<::go2cpp::core::FutexMutex> lock(shard.mutex);
     const std::uint32_t index = FindIndex(shard, key, hash);
     if (index == kNoIndex) {
-        return {};
+        return;
     }
     // 复制 shared_ptr：调用方拿到快照后，即使并发 Unregister/CloseKey 把表
-    // 清空，手里的连接对象仍然有效，不会出现悬空指针。
+    // 清空，手里的连接对象仍然有效，不会出现悬空指针。out 由调用方复用，
+    // 容量足够时这里只复制指针，不再分配。
+    shard.nodes[index].conns.CopyTo(out);
+}
+
+inline std::vector<std::shared_ptr<Hub::Stream>> Hub::Lookup(std::string_view key) const {
     std::vector<std::shared_ptr<Stream>> snapshot;
-    shard.nodes[index].conns.CopyTo(snapshot);
+    Lookup(key, snapshot);
     return snapshot;
 }
 
