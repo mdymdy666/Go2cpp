@@ -106,7 +106,9 @@ void PrintUsage(const char* program) {
         "  --tls-ports <端口,...>  要求 TLS 的监听端口（默认仅 --control-port；\n"
         "                          等价 GO2CPP_TUNNEL_TLS_PORTS）\n"
         "  --crc                   启用帧尾 CRC-32（两端必须一致）\n"
-        "  --max-streams <数量>    单隧道并发流上限（默认 1024）\n"
+        "  --max-streams <数量>    单隧道并发流上限（默认 " +
+        std::to_string(go2cpp::tunnel::kDefaultMaxStreams) +
+        "）\n"
         "  --max-connections <数量> 同时存活连接上限（默认 1000，0=不限）\n"
         "  --max-registrations <数量> 在线隧道注册上限（默认 1000，0=不限）\n"
         "  -h, --help              显示本帮助\n"

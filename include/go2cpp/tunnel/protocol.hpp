@@ -279,7 +279,7 @@ struct Close {
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeHello(const Hello& hello, std::vector<std::uint8_t>* out,
                  ErrorPtr* err = nullptr);
 /**
@@ -295,7 +295,7 @@ bool EncodeHello(const Hello& hello, std::vector<std::uint8_t>* out,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeHello(const std::uint8_t* data, std::size_t length, Hello* out,
                  ErrorPtr* err = nullptr);
 
@@ -311,7 +311,7 @@ bool DecodeHello(const std::uint8_t* data, std::size_t length, Hello* out,
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeHelloAck(const HelloAck& ack, std::vector<std::uint8_t>* out,
                     ErrorPtr* err = nullptr);
 /**
@@ -327,7 +327,7 @@ bool EncodeHelloAck(const HelloAck& ack, std::vector<std::uint8_t>* out,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeHelloAck(const std::uint8_t* data, std::size_t length, HelloAck* out,
                     ErrorPtr* err = nullptr);
 
@@ -343,7 +343,7 @@ bool DecodeHelloAck(const std::uint8_t* data, std::size_t length, HelloAck* out,
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**——编码失败是参数错误，吞掉原因无从定位。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeOpen(const Open& open, std::vector<std::uint8_t>* out,
                 ErrorPtr* err = nullptr);
 /**
@@ -359,7 +359,7 @@ bool EncodeOpen(const Open& open, std::vector<std::uint8_t>* out,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeOpen(const std::uint8_t* data, std::size_t length, Open* out,
                 ErrorPtr* err = nullptr);
 
@@ -377,7 +377,7 @@ bool DecodeOpen(const std::uint8_t* data, std::size_t length, Open* out,
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**——`length` 超限是调用方参数错误。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeData(std::uint32_t stream_id, const std::uint8_t* body,
                 std::size_t length, std::vector<std::uint8_t>* out,
                 ErrorPtr* err = nullptr);
@@ -394,7 +394,7 @@ bool EncodeData(std::uint32_t stream_id, const std::uint8_t* body,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeData(const std::uint8_t* data, std::size_t length, DataFrame* out,
                 ErrorPtr* err = nullptr);
 
@@ -410,7 +410,7 @@ bool DecodeData(const std::uint8_t* data, std::size_t length, DataFrame* out,
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeClose(const Close& close, std::vector<std::uint8_t>* out,
                  ErrorPtr* err = nullptr);
 /**
@@ -426,7 +426,7 @@ bool EncodeClose(const Close& close, std::vector<std::uint8_t>* out,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeClose(const std::uint8_t* data, std::size_t length, Close* out,
                  ErrorPtr* err = nullptr);
 
@@ -497,7 +497,7 @@ bool DecodeAuth(const std::uint8_t* data, std::size_t length,
  *          只在「编码结果无论如何都会丢弃」的探测/测试代码里用；**业务路径
  *          必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool EncodeGoAway(const GoAway& goaway, std::vector<std::uint8_t>* out,
                   ErrorPtr* err = nullptr);
 
@@ -514,7 +514,7 @@ bool EncodeGoAway(const GoAway& goaway, std::vector<std::uint8_t>* out,
  *          只在「已经决定断开连接、不需要区分畸形种类」时用；**排障与业务
  *          路径必须传有效 `ErrorPtr*`**。
  */
-// TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
+// TODO(loose-api): 已登记 docs/modules/loose-api.md §2（宽松 API 清单与调用纪律）。
 bool DecodeGoAway(const std::uint8_t* data, std::size_t length, GoAway* out,
                   ErrorPtr* err = nullptr);
 

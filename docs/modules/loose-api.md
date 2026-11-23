@@ -15,7 +15,7 @@
 | 示范模块 | `go2cpp::platform`（`D-2` 暂定，见 `WORKING-NOTES §9`） |
 | 状态 | ✅ `platform` 3 个已落地；`tunnel` 15 / `relay` 2 / `frame` 2 已补 `= nullptr` + 警告块 + `TODO(loose-api)`（**行为不变**）；`bento` **结构上不适用**（见 §3） |
 | 标记数 | `grep -rh 'TODO(loose-api):' include/go2cpp/ \| wc -l` → **22**（platform 3 + tunnel 15 + relay 2 + frame 2） |
-| 最后更新 | 2026-11-09 |
+| 最后更新 | 2026-11-23 |
 
 ---
 
@@ -167,6 +167,26 @@ C++ **不能**用默认参数制造重载：`bool f(..., ErrorPtr* err);` 与
 | `FrameCodec::Encode` | frame | `bool Encode(const Frame&, std::vector<std::uint8_t>*, Error* err) const` | `bool Encode(const Frame&, std::vector<std::uint8_t>*, Error* err = nullptr) const` | 无法区分 `kPayloadTooLarge` / `kInvalidSpec` / `kInvalidArgument`；编码 bug 难定位（帧发不出去但无原因） | **仅**测试里只关心「能不能编码」 | ✅ 已标记（**不推荐宽松调用**） |
 | `FrameCodec::Feed` | frame | `bool Feed(const std::uint8_t*, std::size_t, std::vector<Frame>*, std::size_t*, Error* err)` | `bool Feed(..., Error* err = nullptr)` | 无法区分 `kBadMagic` / `kBadVersion` / `kChecksumMismatch` / `kLengthExceeded`；断连原因丢失 | 接收循环已决定「畸形即断开整条连接」、且连接级日志另记原因 | ✅ 已标记 |
 
+### 2.5 宽松理由分类与计划（本次收编）
+
+> §2.1–2.4 的「允许的场景」列回答了每个接口**为什么**允许宽松；本节按类别
+> 汇总，并给出**计划**。源码里每个宽松入口上方的 `TODO(loose-api)` 都指向
+> 本文件 §2，不存在「TODO 无人认领」。
+
+| 类别 | 接口（模块） | 为什么宽松 | 计划 |
+|---|---|---|---|
+| 解码（tunnel 6 个 + frame 1 个） | `DecodeHello`/`DecodeHelloAck`/`DecodeOpen`/`DecodeData`/`DecodeClose`/`DecodeGoAway`、`FrameCodec::Feed` | 调用方已决定「畸形即断开整条连接」，不需要区分畸形种类 | 保持；排障/统计路径必须传 `err`；不新增业务路径的省略调用 |
+| 编码（tunnel 6 个 + frame 1 个） | `EncodeHello`/`EncodeHelloAck`/`EncodeOpen`/`EncodeData`/`EncodeClose`/`EncodeGoAway`、`FrameCodec::Encode` | 仅探测/测试代码；编码失败即参数错误，结果本就要丢弃 | 保持「技术上允许、文档标不推荐」；业务路径必须严格 |
+| 生命周期 `Start`（tunnel 3 个） | `MuxSession::Start`/`TunnelServer::Start`/`TunnelClient::Start` | 仅测试夹具在「只断言 false」时省略 | 不推荐；运维/启动路径必须严格（失败要有原因） |
+| 收尾（relay 2 个） | `SplicePipe::Run`/`RelayPipe::Run` | 连接拆除/进程退出时只关心跑完没 | 保持；需要重试或诊断时必须严格 |
+| 平台（platform 3 个） | `AtomicRename`/`DeleteFileIfExists`/`SetReuseAddr` | best-effort 清理/选项设置，失败可继续 | 保持；WAL/SST/配置提交路径禁止宽松 |
+
+**计划**：形态与登记已由 `2274cc9`（platform 3 个）、`570d4a8`（tunnel/relay/frame 19 个）
+和 `aa10aa9`（同批核对）完成，**本批无代码行为变更**；下一批按 §3.3 先做 `os` / `network` 的
+`ErrorPtr` 迁移，再评估 `tunnel::net` 的文本错误出口；`bento` 按 §3.2 不做。
+**验收口径**：`grep -rn 'TODO(loose-api)' src/ include/ | wc -l` = 22，且每条
+都能在本文件 §2 找到对应行。
+
 ---
 
 ## 3. 候选但未做（TODO）
@@ -213,6 +233,7 @@ C++ **不能**用默认参数制造重载：`bool f(..., ErrorPtr* err);` 与
 
 | 日期 | 变更 | 验证 |
 |---|---|---|
+| 2026-11-23 | **核对与收编**：`grep -rn 'TODO(loose-api)' src/ include/` → **22** 处，全部已带「§2」指针；新增 §2.5（宽松理由分类 + 计划）；`tunnel/protocol.hpp` 的 12 处 TODO 措辞统一为「已登记 docs/modules/loose-api.md §2」 | `grep` 22/22；本条 diff 仅 `docs/modules/loose-api.md` + `include/go2cpp/tunnel/protocol.hpp`（注释）；纯文本，未构建（同任务另有 tunnel.md 行号与 server_main.cpp 帮助文本修正） |
 | 2026-11-10 | 建立本清单；`platform` 3 个接口落地严格/宽松双形态 + `std::nullptr_t` 转发 + 警告块 + `TODO(loose-api)` 标记；新增 `src/platform/error_support.hpp` 错误码映射；`tests/platform` 补 Loose API 用例 | `grep` 条数 3/3；`tests/platform` 独立工程 532 checks / 0 failures；根 `.build-todo1` 构建与 ctest 见交付报告 |
 | 2026-11-09 | **本批**：`tunnel` 15 个、`relay` 2 个、`frame` 2 个补 `= nullptr` + `⚠️ Loose API` 警告块 + `TODO(loose-api)` 标记；**未改任何实现/`src/`**；`bento` 判定为结构上不适用并留在 §3；新增 §2.2–2.4 清单表与 §3.1/3.2 分类 | `grep -rh 'TODO(loose-api):' include/go2cpp/ \| wc -l` → **22**；`cmake -S . -B .build-loose` + `--build -j8` **exit 0**（HEAD `ccf920e`）；`ctest --test-dir .build-loose -j4`：**305 tests / 1 failed**（`go2cpp_debug_module_demo` 并行偶发——单跑复跑通过，且该 demo 不 include 本批任何头文件）；`g++ -std=c++17 -I include -fsyntax-only` 验证 17 个宽松调用可编译；`git diff --stat` 仅 `include/` + `docs/`（无 `src/`） |
 

@@ -4,12 +4,12 @@
 
 **相关文档**：[快速上手](tunnel-quickstart.md) · [生产部署](tunnel-deploy.md)（systemd / 容器 / nginx TLS 卸载 / 多租户） · 专项报告：[audit](../reports/t3/tunnel-audit.md) · [stress](../reports/t3/tunnel-stress.md) · [stress-final](../reports/t3/tunnel-stress-final.md) · [security](../reports/t3/tunnel-security.md) · [tls](../reports/t3/tunnel-tls.md) · [before-after](../reports/t3/tunnel-before-after.md) · [doc-fixes](../reports/t3/tunnel-doc-fixes.md) · [pair](../reports/t3/tunnel-pair.md) · [reply](../reports/t3/tunnel-reply.md)；索引见 [docs/INDEX.md](../INDEX.md)。
 
-> 行号基准：`7ca1d09`（feat/isolated，2026-11-22）；其后 T-04 协程改造 `621f116` 改了 `src/tunnel/{server,client}.cpp` 与 `include/go2cpp/tunnel/{server,client}.hpp`，行号偏移，引用以提交版为准。当前 HEAD `621f116`，`git status -- src include` 为空。
+> 行号基准：`7165680`（feat/isolated，2026-11-23）；其中 `src/tunnel/*_main.cpp` 的 CLI 行号已按本提交重核（`aa10aa9` 新增 TLS CLI 后整体下移）。T-04 协程改造 `621f116` 改了 `src/tunnel/{server,client}.cpp` 与 `include/go2cpp/tunnel/{server,client}.hpp`，这两个文件内部行号仍以提交版为准。当前 HEAD `7165680`；工作树含他人未提交改动（`git status -- src include` 非空），本页行号按基准提交计。
 
 ## 0. 生产使用前置条件（TL;DR）
 
 1. **必须开 TLS（仅 Linux/POSIX）**：两端 `--tls`（或 `GO2CPP_TUNNEL_TLS=1`），服务端另给 `--tls-cert/--tls-key`。默认只保护 control 端口，public 端口仍是明文 HTTP（§2.3）。Windows 无加密实现：`--tls*` 直接 rc=2，环境变量路径 fail-closed（§4），不要直连公网。
-2. **必须设 `--token`**：服务端空 token 拒绝启动（`server_main.cpp:323-328`），不再有「无鉴权模式」。
+2. **必须设 `--token`**：服务端空 token 拒绝启动（`server_main.cpp:337-342`），不再有「无鉴权模式」。
 3. **公网务必配 `--metrics-token`**：`/__tunnel__/metrics`、`/__tunnel__/status` 与租户共用公网端口，默认无鉴权会暴露在线隧道清单与计数器（§9）。
 4. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 已由 `621f116` 改为协程模型（据提交说明 1000 并发 11-12 线程 / 70.3 MB；旧每流线程模型历史峰值 4633 线程 / 518.2 MB，§4、§5）。
 
@@ -36,29 +36,29 @@ python  tests\tunnel\run_pair.py            # Windows/MinGW（自动加 DLL 路�
 # TLS：server 加 --tls --tls-cert cert.pem --tls-key key.pem；client 加 --tls --tls-ca ca.pem
 ```
 
-## 2. 参数表（逐行核对 `src/tunnel/*_main.cpp` @ `7ca1d09`）
+## 2. 参数表（逐行核对 `src/tunnel/*_main.cpp` @ `7165680`）
 
 ### 2.1 tunnel-server（17 个配置项 + `-h`）
 
 | 参数 | 默认 | 说明 | 代码 |
 |---|---|---|---|
-| `--control-port` | 7443 | 客户端控制端口 | `server_main.cpp:215-221` |
-| `--public-port` | 8443 | 浏览器访问端口 | `server_main.cpp:222-228` |
-| `--control-host` | `0.0.0.0` | 控制端口监听地址 | `server_main.cpp:229-234` |
-| `--public-host` | `0.0.0.0` | 公网端口监听地址 | `server_main.cpp:235-240` |
-| `--display-host` | 自动探测 | 公网 URL 里展示的主机 | `server_main.cpp:241-246` |
-| `--domain` | 空 | 泛域名后缀；空则路径前缀模式 | `server_main.cpp:247-252` |
-| `--token` | **必填** | 空值拒绝启动（rc=2） | `server_main.cpp:253-258`、`:323-328` |
-| `--metrics-token <令牌>` | 空（不鉴权） | 内部端点 `/__tunnel__/*` 访问令牌；非空时需 `X-Tunnel-Metrics-Token`，否则 401（§9） | `server_main.cpp:262-274` |
-| `--no-strip` | 关 | 路径模式不剥 `/<子域>` 前缀 | `server_main.cpp:259-260` |
-| `--tls` | 关 | 启用 control 端口 TLS；需证书/私钥 | `server_main.cpp:261-262`、`:342-379` |
-| `--tls-cert <PEM>` | 空 | 证书链；给出即启用 TLS | `server_main.cpp:263-271` |
-| `--tls-key <PEM>` | 空 | 私钥；给出即启用 TLS | `server_main.cpp:272-280` |
-| `--tls-ports <端口,...>` | 空（仅 control） | 要求 TLS 的监听端口；public 默认明文 | `server_main.cpp:281-289`、`:361-375` |
-| `--crc` | 关 | 帧尾 CRC-32；两端必须一致 | `server_main.cpp:290-291` |
-| `--max-streams` | 1024 | 单隧道并发流上限（mux+raw 合计） | `server_main.cpp:292-298` |
-| `--max-connections` | 1000；0=不限 | 同时存活 TCP 连接（含握手中） | `server_main.cpp:299-305` |
-| `--max-registrations` | 1000；0=不限 | 在线隧道注册数 | `server_main.cpp:306-313` |
+| `--control-port` | 7443 | 客户端控制端口 | `server_main.cpp:220-226` |
+| `--public-port` | 8443 | 浏览器访问端口 | `server_main.cpp:227-233` |
+| `--control-host` | `0.0.0.0` | 控制端口监听地址 | `server_main.cpp:234-239` |
+| `--public-host` | `0.0.0.0` | 公网端口监听地址 | `server_main.cpp:240-245` |
+| `--display-host` | 自动探测 | 公网 URL 里展示的主机 | `server_main.cpp:246-251` |
+| `--domain` | 空 | 泛域名后缀；空则路径前缀模式 | `server_main.cpp:252-257` |
+| `--token` | **必填** | 空值拒绝启动（rc=2） | `server_main.cpp:258-263`、`:337-342` |
+| `--metrics-token <令牌>` | 空（不鉴权） | 内部端点 `/__tunnel__/*` 访问令牌；非空时需 `X-Tunnel-Metrics-Token`，否则 401（§9） | `server_main.cpp:264-272` |
+| `--no-strip` | 关 | 路径模式不剥 `/<子域>` 前缀 | `server_main.cpp:273-274` |
+| `--tls` | 关 | 启用 control 端口 TLS；需证书/私钥 | `server_main.cpp:275-276`、`:356-393` |
+| `--tls-cert <PEM>` | 空 | 证书链；给出即启用 TLS | `server_main.cpp:277-285` |
+| `--tls-key <PEM>` | 空 | 私钥；给出即启用 TLS | `server_main.cpp:286-294` |
+| `--tls-ports <端口,...>` | 空（仅 control） | 要求 TLS 的监听端口；public 默认明文 | `server_main.cpp:295-303`、`:378-389` |
+| `--crc` | 关 | 帧尾 CRC-32；两端必须一致 | `server_main.cpp:304-305` |
+| `--max-streams` | 1024 | 单隧道并发流上限（mux+raw 合计） | `server_main.cpp:306-312` |
+| `--max-connections` | 1000；0=不限 | 同时存活 TCP 连接（含握手中） | `server_main.cpp:313-319` |
+| `--max-registrations` | 1000；0=不限 | 在线隧道注册数 | `server_main.cpp:320-327` |
 
 ### 2.2 tunnel-client（10 个配置项 + `-h`）
 
@@ -75,14 +75,14 @@ python  tests\tunnel\run_pair.py            # Windows/MinGW（自动加 DLL 路�
 | `--crc` | 关 | 帧尾 CRC-32；两端必须一致 | `client_main.cpp:250-251` |
 | `--quiet` | 关 | 不打印每次上线/下线事件 | `client_main.cpp:252-253` |
 
-### 2.3 TLS：CLI 与环境变量（`net.cpp:367-449`）
+### 2.3 TLS：CLI 与环境变量（`net.cpp:388-462`）
 
-CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env），`net.cpp` 的透明层只读 env（`net.cpp:379-449`）。
+CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env），`net.cpp` 的透明层只读 env（`net.cpp:388-462`）。
 
 | 变量 | 端 | 说明 |
 |---|---|---|
 | `GO2CPP_TUNNEL_TLS=1` | 两端 | 总开关；CLI `--tls` |
-| `GO2CPP_TUNNEL_TLS_CERT` / `_KEY` | server | PEM 证书链/私钥；缺一即 fail-closed（`net.cpp:402-406`） |
+| `GO2CPP_TUNNEL_TLS_CERT` / `_KEY` | server | PEM 证书链/私钥；缺一即 fail-closed（`net.cpp:416-418`） |
 | `GO2CPP_TUNNEL_TLS_PORTS` | server | 要求 TLS 的端口；未设 = 全部。CLI `--tls-ports`；CLI 未给且 env 未设时只钉 `--control-port`（public 保持明文）；纯 env 路径不设则 public 也要求 TLS |
 | `GO2CPP_TUNNEL_TLS_SERVER` | client | `host:port`；CLI 自动钉成当前 `--server`；缺省拒绝明文回退 |
 | `GO2CPP_TUNNEL_TLS_CA` | client | CA PEM；缺省系统信任库；CLI `--tls-ca` |
@@ -90,7 +90,7 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 | `GO2CPP_TUNNEL_TLS_INSECURE=1` | client | 跳过证书校验，**仅测试** |
 | `GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS` | 两端 | 握手超时，默认 5000 |
 
-> **核对结论**：server 16 项 + client 10 项均与代码一致；**TLS CLI 已存在**（`aa10aa9`，旧文档的「仅环境变量」作废）。client `--max-streams` 帮助已改用 1024，`protocol.hpp:36` 的 HELLO 布局已是 `flags(4)`。
+> **核对结论**（`7165680`）：server 17 项 + client 10 项均与代码一致；**TLS CLI 已存在**（`aa10aa9`，旧文档的「仅环境变量」作废）。两端 `--max-streams` 帮助均取 `kDefaultMaxStreams`=1024（server 也改为常量拼接，不再硬编码）；`protocol.hpp:36` 的 HELLO 布局已是 `flags(4)`。
 
 ## 3. 协议要点
 
@@ -99,13 +99,13 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 - **握手顺序**：`CHALLENGE(16B) → AUTH(16B tag) → HELLO → HELLO_ACK`；PSK = `SHA-256(token)`，AUTH 只传 16 B tag（挑战随机，不可重放）。控制连接 `HELLO.token` 仍带明文 token（`client.cpp:534-542`），所以 TLS 是硬要求。
 - **session-id 绑定**：数据连接回传 `sha256("go2cpp-tunnel-session-v1" \x1f token \x1f subdomain)` 前 16 B 的 32 位小写 hex（`protocol.hpp:176-185`、`server.cpp:649-670`、`client.cpp:115-142`）。服务端注册时算并存（`server.cpp:1973`），数据连接先比 session-id，兼容期再接受明文 token 并打 WARN（`server.cpp:1289-1318`）；客户端默认回传（`client.cpp:538-542`）。
 - **升级顺序：先 server 后 client**。新 server 同时认 session-id 与明文 token，旧 client 不受影响；新 client 只发 session-id，旧 server 会拒。必须反序时在 client 设 `GO2CPP_TUNNEL_LEGACY_DATA_TOKEN=1` 回退明文 token（`client.cpp:144-157`），代价是子域顶替旁路重开，只作过渡。
-- **并发流上限 1024**：两端共用 `kDefaultMaxStreams`（`protocol.hpp:97`；`server.hpp:97`、`client.hpp:80`），超出回 503。
+- **并发流上限 1024**：两端共用 `kDefaultMaxStreams`（`protocol.hpp:97`；`server.hpp:113`、`client.hpp:84`），超出回 503。
 
 ## 4. 已知限制与修复状态
 
 | 项 | 状态 | 证据 / 影响 |
 |---|---|---|
-| Windows TLS | **未实现（fail-closed）** | Windows 无 OpenSSL（MinGW/MSVC/vcpkg 全无，见 `tunnel-tls.md` §7）。CLI `--tls/--tls-cert/--tls-key/--tls-ports` → rc=2（`server_main.cpp:333-340`）；client `--tls/--tls-ca` → rc=2（`client_main.cpp:283-289`）。直接设 env `GO2CPP_TUNNEL_TLS=1`：server Accept **关闭连接**（客户端观测 0 字节）、client Dial **报错不发字节**（`net.cpp:1312-1323`、`:1767-1775`），不再静默明文。**没有加密能力**，公网需 Linux 或前置 nginx/caddy。 |
+| Windows TLS | **未实现（fail-closed）** | Windows 无 OpenSSL（MinGW/MSVC/vcpkg 全无，见 `tunnel-tls.md` §7）。CLI `--tls/--tls-cert/--tls-key/--tls-ports` → rc=2（`server_main.cpp:347-354`）；client `--tls/--tls-ca` → rc=2（`client_main.cpp:284-289`）。直接设 env `GO2CPP_TUNNEL_TLS=1`：server Accept **关闭连接**（客户端观测 0 字节）、client Dial **报错不发字节**（`net.cpp:1312-1323`、`:1767-1775`），不再静默明文。**没有加密能力**，公网需 Linux 或前置 nginx/caddy。 |
 | Windows 构建 | 限制 | `-DGO2CPP_WITH_TLS=ON` 会在配置期 `find_package(OpenSSL REQUIRED)` 失败；Windows 需显式 `-DGO2CPP_WITH_TLS=OFF`（`cmake/Go2CppTunnel.cmake:60-71`）。 |
 | T-03 Spawn 静默 | **已修**（`219b3d4`） | `Spawn()` 返回 bool；线程创建失败回滚 active、递增 `go2cpp_tunnel_spawn_failures_total`、写 ERROR 日志（含 errno）、public 回 503、control 关闭（`server.cpp:2173-2237`、`:1114-1125`）。1000 并发 ×3 仍 100%。 |
 | T-04 每流线程 | **已修**（`621f116`） | 改为 accept 单线程 + 每连接协程（ucontext，4 workers）；据提交说明 1000 并发 server **11-12 线程 / 70.3 MB**（旧 4807-5105 线程 / 482-512 MB）、client 9 线程 / 70.2 MB，3000/3000，ctest 3/3；本索引未复跑。旧数据（50 并发 307 线程、1000 并发 4633 线程）见 `tunnel-stress-final.md` §1、`tunnel-stress.md:39`。TLS/Windows 自动回退线程模型。 |
