@@ -145,3 +145,10 @@
   slices/maps 头，暂缓）；决策项：Windows TLS 真加密、ACL、裁剪、工作树 24 项处置）。
 - **定时任务**：`schedule-9667f4e0-ef02-4cfa-946d-754ac4b50817`（15 分钟/轮，active，**绝对禁止停止**）。
 - **恢复入口**：读本文件 + `future-plan.md` + `final-summary-2026-11-23.md` → `git log -1` → 按 future-plan P0 继续。
+
+## 九、2026-11-24 01:30 补充
+
+- **T-05 修复（4543768）**：`RelayBytes` 空闲超时（默认 90s）+ `PumpOne` 累计 1s 读超时 → Windows 半开连接不再永久泄漏；
+  `tunnel_test` 5,501,102 checks 0 failures。
+- **未完成**：server raw splice watchdog（`EofClosingStream` 类型问题，TODO ~0.5 人日）。
+- **工作树 24 项遗留已处置**（6 批 warning/小修复提交，测试验证 go2cpp_tests 全绿 + 67 项受影响测试 100%）。

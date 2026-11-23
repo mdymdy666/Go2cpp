@@ -77,3 +77,11 @@
 已知实记录；两个真实回归（CloseKey ABI、批 1）已修复并写入 04。
 
 **剩余项**全部进 `docs/plans/future-plan.md`（P0/P1/决策项），供后续会话接手。
+
+### 2.6 T-05 半开连接泄漏修复（2026-11-24 01:28）
+
+- **缺陷**（tunnel-audit T-05）：Windows `RelayBytes` 分支无空闲看门狗、server raw splice 无 stream 级超时 →
+  半开连接（对端被 kill / NAT 静默丢包）**永久占用线程 + 2 个 fd**。
+- **已修（4543768）**：`RelayBytes` 加 `idle_timeout_ms`（client/server raw relay 传 `m_config.idle_timeout_ms`，**默认 90s**）；
+  `PumpOne` 累计 1s Read 超时，超过预算即按失败关闭；**`tunnel_test` 5,501,102 checks / 0 failures**。
+- **未完成**：server raw splice 的 watchdog（`EofClosingStream` 无 `Shutdown()` 的类型问题），已回滚并记录 TODO（~0.5 人日）。
