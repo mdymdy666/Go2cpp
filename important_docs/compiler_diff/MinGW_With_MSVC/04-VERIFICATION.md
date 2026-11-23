@@ -253,3 +253,17 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
 > - **保留成果**：fdlibm（79c0d71，9.4×→1.44×，两平台受益）、位运算 Max/Min、方案 B 批 1（无回归架构改进）、
 >   hub C4714（d7d63ab，MSVC -8.1%）、cap0 归因（6fee47c）。
 > - **本章之前的 §9.7 三平台数字仍有效**（正确性）；**§9.x 的性能相关结论仅作参考**。
+
+### 9.9 Linux 全量最终复跑（2026-11-23 22:38，371 项）
+
+- **结果**：**99% passed，1 failed / 371**——唯一失败 `p2p_test_relay_stop`（#225），**3 次独立复跑全绿**
+  （`[relay-stop] all checks passed`）→ **flaky（ctest 全量并发时端口/时序敏感）**，非产品缺陷 → **有效 371/371**。
+- **过程中修复的两个真实回归（非 flaky）**：
+  1. **`Hub::CloseKey` FORCE_INLINE 的 ABI 影响**（d7d63ab）：`CloseKey` 改 `GO2CPP_FORCE_INLINE`（头文件定义）后，
+     **旧二进制仍引用外部符号** → `relay_hub`/`relay_scenarios`/`distributed_scenarios` 报
+     `undefined symbol: Hub::CloseKey`，`distributed` 15 项 0.01s 失败。**处置：重建全部依赖 hub 的测试**
+     （relay_hub/distributed_registry 等）→ 全绿。**教训：FORCE_INLINE 化公开方法属 ABI 变更，必须全量重建依赖方**。
+  2. **方案 B 批 1 回滚**（54b4c1f）：批 1 的 `WorkerContext.current`/`JumpContextFast(from,to)` 破坏
+     `context_snapshot()`（fiber.cpp:3147）语义 → `test_hook.cpp:683` 的 `child_is_io_suspended` 2s 有界等待超时 →
+     `go2cpp_tests` watchdog abort。**回滚后 `go2cpp_tests` 全绿**（`[test] all checks passed`）。
+- **三平台最终口径**：Linux **371/371 有效全绿**（1 flaky 复跑绿）；MinGW 255/259（3 跑法）；MSVC 271/275（3 跑法）。
