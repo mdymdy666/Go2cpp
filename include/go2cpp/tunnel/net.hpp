@@ -227,7 +227,10 @@ private:
  *       Windows 上「请求已发完、本地服务 30 秒后才响应」的连接被静默断开，
  *       而 Linux 零拷贝路径不受影响——属于跨平台语义缺陷，已按上文修掉。
  */
-bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err = nullptr);
+/// @param idle_timeout_ms 空闲超时（毫秒）：累计无数据超过该值即按失败关闭，
+///        防止半开连接永久占用线程与 fd；`<=0` 表示不启用（旧行为）。
+bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err = nullptr,
+                int idle_timeout_ms = 0);
 
 /**
  * @brief TCP 监听器。

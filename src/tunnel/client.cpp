@@ -1168,7 +1168,7 @@ void TunnelClient::RelayRawStream(std::uint32_t stream_id) {
         }
     } else {
         std::string relay_error;
-        if (!RelayBytes(*server_conn, *local, &relay_error)) {
+        if (!RelayBytes(*server_conn, *local, &relay_error, m_config.idle_timeout_ms)) {
             // 数据面失败不能被丢（同 RelayPipe 分支）：Windows 上 relay 是
             // 唯一路径，静默失败只剩「空响应」，没有任何排障线索。
             GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))

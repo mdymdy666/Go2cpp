@@ -1209,9 +1209,13 @@ struct PumpOutcome {
 /// @param from [in] 数据来源；不拥有。
 /// @param to [in] 数据目的端；不拥有。
 /// @return 见 `PumpOutcome`；不抛异常。
-static PumpOutcome PumpOne(TcpConn* from, TcpConn* to) {
+static PumpOutcome PumpOne(TcpConn* from, TcpConn* to, int idle_timeout_ms) {
     PumpOutcome outcome;
     std::vector<char> buffer(32 * 1024);
+    // T-05：半开连接（对端进程被 kill / NAT 静默丢包）会让 Read 永远 ETIMEDOUT
+    // -> continue 无限循环，线程与两个 fd 永久占用。累计空闲时间，超过
+    // idle_timeout_ms（<=0 表示不启用，保持旧行为）即按失败关闭。
+    int idle_ms = 0;
     for (;;) {
         // 1 s 分片：超时只是「这段时间没数据」，不是连接故障。不能用 30 s
         // 单次超时当判据——请求发完到响应开始之间可以任意长（转码、冷查询）。
@@ -1221,8 +1225,15 @@ static PumpOutcome PumpOne(TcpConn* from, TcpConn* to) {
             return outcome;
         }
         if (read.error == ETIMEDOUT) {
+            idle_ms += 1000;
+            if (idle_timeout_ms > 0 && idle_ms >= idle_timeout_ms) {
+                outcome.failed = true;
+                outcome.detail = "idle timeout (" + std::to_string(idle_timeout_ms) + " ms)";
+                return outcome;
+            }
             continue;
         }
+        idle_ms = 0;
         if (read.error == ECANCELED) {
             // 外部 Stop()/Shutdown() 收尾：按正常结束处理，不报失败。
             outcome.clean_eof = true;
@@ -1259,7 +1270,7 @@ static void FinishDirection(TcpConn* to, const PumpOutcome& outcome) {
     to->ShutdownWrite();
 }
 
-bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
+bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err, int idle_timeout_ms) {
     std::atomic<bool> failed{false};
     std::mutex error_mutex;
     std::string first_error;
@@ -1274,7 +1285,7 @@ bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
         }
     };
     std::thread other([&] {
-        const PumpOutcome outcome = PumpOne(&b, &a);
+        const PumpOutcome outcome = PumpOne(&b, &a, idle_timeout_ms);
         FinishDirection(&a, outcome);
         if (outcome.failed) {
             // 反方向的阻塞点也要立刻释放。
@@ -1283,7 +1294,7 @@ bool RelayBytes(TcpConn& a, TcpConn& b, std::string* err) {
         }
         record(outcome);
     });
-    const PumpOutcome outcome = PumpOne(&a, &b);
+    const PumpOutcome outcome = PumpOne(&a, &b, idle_timeout_ms);
     FinishDirection(&b, outcome);
     if (outcome.failed) {
         a.Shutdown();

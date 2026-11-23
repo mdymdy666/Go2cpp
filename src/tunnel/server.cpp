@@ -2287,9 +2287,7 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         public_base->NativeFd() >= 0 && stream->NativeFd() >= 0) {
         relay::SplicePipe splice_pipe(public_base->NativeFd(),
                                       stream->NativeFd());
-        ErrorPtr splice_error;
-        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
-    } else {
+
         relay::RelayPipe pipe(&public_side, &tunnel_side, pipe_config);
         ErrorPtr pipe_error;
         if (!pipe.Run(m_stop_ctx, &pipe_error)) {
@@ -2468,7 +2466,7 @@ void TunnelServer::ServeRawStream(const TcpConn::Ptr& conn,
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);
     } else {
         std::string relay_error;
-        if (!RelayBytes(*conn, *data_conn, &relay_error)) {
+        if (!RelayBytes(*conn, *data_conn, &relay_error, m_config.idle_timeout_ms)) {
             GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
                 << "raw relay ended: " << relay_error;
         }
