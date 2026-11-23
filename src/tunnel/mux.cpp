@@ -22,6 +22,7 @@
 
 #include "go2cpp/logging/log.hpp"
 // iovec 由平台适配头提供：Linux 直通 <sys/uio.h>，Windows 按 POSIX 布局补齐。
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
 #include "go2cpp/platform/net_types.hpp"
 // 模块内扩展状态（异步控制帧队列 + 发送线程）：见该头文件的设计说明。
 #include "mux_aux.hpp"
@@ -33,7 +34,7 @@
 #include <unordered_map>
 #include <utility>
 
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC_SYNTAX
 /// MSVC 不认识 `[[gnu::noinline]]`（C5030），用 `__declspec` 表达同一意图；
 /// 两个编译器都能保证这段冷代码不被内联进 `MuxStream::Write` 的热路径。
 #define GO2CPP_TUNNEL_NOINLINE __declspec(noinline)

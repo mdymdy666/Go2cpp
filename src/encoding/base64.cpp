@@ -46,13 +46,15 @@
 
 #include "go2cpp/encoding/errors.hpp"
 
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX / GO2CPP_INTRIN_HEADER
+
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
 
-#if defined(_MSC_VER)
-#include <intrin.h>  // _byteswap_ulong：MSVC 无 __builtin_bswap32
+#if GO2CPP_CC_MSVC_SYNTAX
+#include GO2CPP_INTRIN_HEADER  // _byteswap_ulong：MSVC 无 __builtin_bswap32
 #endif
 
 namespace go2cpp::encoding {
@@ -80,7 +82,7 @@ inline unsigned char ByteAt(std::string_view src, std::size_t index) noexcept {
 /// 把一个 24-bit chunk 按大端写成 4 字节（第 4 字节是垃圾，由调用方丢弃）。
 inline void Store3BigEndian(char* out, std::uint32_t chunk) noexcept {
     if constexpr (kLittleEndian) {
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC_SYNTAX
         const std::uint32_t big = _byteswap_ulong(chunk << 8U);
 #else
         const std::uint32_t big = __builtin_bswap32(chunk << 8U);

@@ -1155,7 +1155,9 @@ void StreamSocket::Close() noexcept {
 
 #include "go2cpp/bufio/batch.hpp"
 
-#if defined(_MSC_VER)
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
+
+#if GO2CPP_CC_MSVC_SYNTAX
 #pragma comment(lib, "ws2_32.lib")
 #endif
 

@@ -9,6 +9,7 @@
 #include "go2cpp/config/env.hpp"
 #include "go2cpp/bento/net/crypto.hpp"
 
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
 #include "go2cpp/platform/cpu_features.hpp"
 
 #include <algorithm>
@@ -619,7 +620,7 @@ SimdBackend ActiveSimdBackend() noexcept {
 
 #if BENTO_CRYPTO_X86_SIMD
 
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC_SYNTAX
 // MSVC 不支持 __attribute__((target))：intrinsics 直接生成对应指令，函数级
 // 指令集由编译器按 /arch 决定；运行期安全**只**由 DetectSimdBackend 的本机
 // 探测保证（只在本机支持时调用对应内核）。因此这里不附加编译期 target 属性。

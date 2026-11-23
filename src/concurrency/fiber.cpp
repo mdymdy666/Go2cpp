@@ -85,6 +85,7 @@ inline int munmap(void* addr, std::size_t /*length*/) noexcept {
 #include "go2cpp/concurrency/detail/worker_context.hpp"
 #include "go2cpp/detail/context_backend.hpp"
 #include "go2cpp/fiber_local.hpp"
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
 
 // 上下文切换与栈分配全部由项目自研实现（context_x64.S + FiberStack），
 // 只支持 Linux x86_64；CMake 在其它平台直接拒绝配置。
@@ -97,7 +98,7 @@ inline int munmap(void* addr, std::size_t /*length*/) noexcept {
 // 编译期显式告警，避免调用方误以为默认栈仍会按需增长。固定栈容量取
 // Fiber::DefaultStackSize()（128 KiB，与调度器任务同源），可被
 // SchedulerConfig::fiber_stack_size / Fiber 构造参数覆盖。
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC_SYNTAX
 #pragma message("go2cpp: growable fiber stack requires Linux/x86_64; falling back to fixed-size stacks (default 128 KiB)")
 #else
 #warning "go2cpp: growable fiber stack requires Linux/x86_64; falling back to fixed-size stacks (default 128 KiB)"

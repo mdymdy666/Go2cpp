@@ -14,6 +14,8 @@
 
 #include "go2cpp/json/core/conversion.hpp"
 
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_GCC / GO2CPP_CC_MSVC_SYNTAX
+
 #include <charconv>
 #include <climits>
 #include <cmath>
@@ -95,8 +97,8 @@ bool ParseDouble(std::string_view text, double& out) {
   if (text.empty()) {
     return false;
   }
-#if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || \
-    (defined(_MSC_VER) && _MSC_VER >= 1924)
+#if (GO2CPP_CC_GCC && __GNUC__ >= 11) || \
+    (GO2CPP_CC_MSVC_SYNTAX && _MSC_VER >= 1924)
   {
     // JSON 不允许 inf/nan；部分 from_chars 实现会接受，先按首字符拒掉。
     std::size_t probe = 0;

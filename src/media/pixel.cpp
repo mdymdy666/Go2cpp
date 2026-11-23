@@ -26,10 +26,12 @@
 
 #include "pixel_kernels.hpp"
 
+#include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC_SYNTAX
+
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #define GO2CPP_MEDIA_X86 1
 #include <immintrin.h>
-#if defined(_MSC_VER)
+#if GO2CPP_CC_MSVC_SYNTAX
 // MSVC 不支持 __attribute__((target))：SSE2/SSSE3 的 intrinsics 直接生成对应
 // 指令，运行期安全由 platform::CpuSupports 的分派保证（只在支持的 CPU 上调用）。
 #define GO2CPP_TARGET_SSE2
