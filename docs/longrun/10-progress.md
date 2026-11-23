@@ -2994,3 +2994,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **并行 agent（上限 3，用户批准）**：a75c47da（MSVC warning 17 条）、c0b40607（metrics 策略 + 8 业务点宏迁移）、
   5e0b3ced（公网入口 TLS）。
 - **时间**：23:02，距 02:00 剩 **2 小时 58 分**；Linux 全量 ctest 跑到 278/371。
+
+### 23:25 收尾冲刺（2026-11-23）
+
+- **Linux 全量 ctest 最终：371 项，1 flaky**（`p2p_test_relay_stop` 3/3 复跑绿）→ **有效 371/371**（04 §9.9）。
+- **两处真实回归修复**：
+  1. `Hub::CloseKey` FORCE_INLINE 的 ABI 影响（d7d63ab）→ 旧二进制 `undefined symbol` → **重建所有依赖方**
+     （relay_hub/distributed_*），教训：FORCE_INLINE 化公开方法必须全量重建；
+  2. 方案 B 批 1 回滚（54b4c1f）→ 破坏 `context_snapshot()`/hook 测试 → 回滚后 `go2cpp_tests` 全绿。
+- **公证入口 TLS**（0b5415d）：`--tls-public-ports`，HTTPS 200/明文 52/变异红绿/默认兼容。
+- **MSVC 项目侧 warning 14→0**（37d641f）；**8 业务点宏迁移**（df10049）；**栈保护扩展 6 TU**（ee8f573）。
+- **工作树 24 项归档**（be8a79e，provenance + 处置建议，不擅自提交/回滚）。
+- **最终收尾报告**（ff644d4，`final-summary-2026-11-23.md`）：五维结论 + 全部成果 + 诚实剩余项。
+- **进行中**：2ec1c2dd（MinGW/MSVC 最新 HEAD 子集复跑：tunnel/fiber/relay/rpc/distributed）。
+- **时间**：23:25，距 02:00 剩 2h35m。
