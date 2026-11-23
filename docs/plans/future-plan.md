@@ -88,3 +88,14 @@
 - **未完成（TODO）**：**server raw splice 的空闲看门狗**——`SplicePipe` 分支（`server.cpp:2286`）无 idle 超时；尝试加
   watchdog 时遇到 `EofClosingStream` 无 `Shutdown()` 的类型问题（需在 `SplicePipe` 层加 stop 或给 `EofClosingStream` 暴露
   cancel），**已回滚该部分**，保留 TODO。工作量 ~0.5 人日（与原文审计一致）。
+
+## 七、T-05 余项决策（2026-11-24 01:33）
+
+- **server raw splice 空闲看门狗 —— 决定不做**（至少本轮不做）：
+  1. 该路径需 `SPLICE_ENABLED=1` **显式开启**（默认关闭），**影响面小**；
+  2. 实现需在 `SplicePipe` 层加 stop 或给 `EofClosingStream` 暴露 cancel（改动核心类型，风险 > 收益）；
+  3. **T-05 的主要暴露面（Windows `RelayBytes`，即默认路径）已修**（4543768，90s idle）。
+- **若未来要做**：先给 `EofClosingStream` 增加 `Cancel()`（转发到 `MuxStream::Close`），再在 splice 分支加 watchdog；
+  工作量 ~0.5 人日。
+- **教训（本轮事故）**：revert/清理脚本**必须基于精确 diff（`git apply -R` / `patch -R`）**，**禁止用 start/end 字符串切割**——
+  本轮就因切割吃掉了 `server.cpp` 的 `} else {`，导致 splice 与 RelayPipe 分支重叠执行，且随 4543768 提交（已由 e84bd37 修复）。
