@@ -248,7 +248,8 @@ public:
 
     streams::ReadResult Read(char* buffer, std::size_t size) {
         ++calls;
-        const ssize_t received = ::read(m_descriptor, buffer, size);
+        const ssize_t received = ::read(m_descriptor, buffer,
+                                        static_cast<unsigned int>(size));
         if (received < 0) {
             return streams::ReadResult{0, NewError("file: read failed")};
         }
@@ -278,7 +279,8 @@ public:
 
     streams::WriteResult Write(const char* bytes, std::size_t size) {
         ++calls;
-        const ssize_t written = ::write(m_descriptor, bytes, size);
+        const ssize_t written = ::write(m_descriptor, bytes,
+                                        static_cast<unsigned int>(size));
         if (written < 0) {
             return streams::WriteResult{0, NewError("file: write failed")};
         }

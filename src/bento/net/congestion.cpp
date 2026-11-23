@@ -725,8 +725,10 @@ void CongestionController::RenoOnAck(const AckSample& sample) {
     }
     const std::uint32_t srtt = std::max<std::uint32_t>(m_rtt.srtt_ms(), 1);
     const std::uint64_t pacing = std::max<std::uint64_t>(
-        static_cast<std::uint64_t>(m_cwnd_packets) * m_config.mss_bytes * 1000ULL /
-            srtt * m_config.reno_pacing_gain,
+        static_cast<std::uint64_t>(
+            static_cast<double>(static_cast<std::uint64_t>(m_cwnd_packets) * m_config.mss_bytes *
+                                1000ULL / srtt) *
+            m_config.reno_pacing_gain),
         m_config.min_pacing_bytes_per_sec);
     if (pacing != m_pacing_bps) {
         m_pacing_bps = pacing;
@@ -757,8 +759,10 @@ void CongestionController::RenoOnLoss(const LossSample& sample, bool timeout) {
                                           ? std::max<std::uint32_t>(sample.srtt_ms * 2, 1)
                                           : srtt;
     const std::uint64_t pacing = std::max<std::uint64_t>(
-        static_cast<std::uint64_t>(m_cwnd_packets) * m_config.mss_bytes * 1000ULL /
-            denominator * m_config.reno_pacing_gain,
+        static_cast<std::uint64_t>(
+            static_cast<double>(static_cast<std::uint64_t>(m_cwnd_packets) * m_config.mss_bytes *
+                                1000ULL / denominator) *
+            m_config.reno_pacing_gain),
         m_config.min_pacing_bytes_per_sec);
     if (pacing != m_pacing_bps) {
         m_pacing_bps = pacing;

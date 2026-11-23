@@ -382,7 +382,7 @@ private:
                 if (kinds[index] < 0) {
                     HandleFromClient();
                 } else {
-                    HandleFromPeer(descriptors[index].fd);
+                    HandleFromPeer(static_cast<int>(descriptors[index].fd));
                 }
             }
         }

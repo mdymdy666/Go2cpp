@@ -486,10 +486,11 @@ bool BasicParser<InlinePolicy>::ParseRecoverImpl(std::string_view input, Documen
   return ParseInternalBody<true, true>(input, doc, error, config);
 }
 
-// 显式实例化四套 Policy：保证 parser.hpp 的模板代码对所有栈策略都被编译检查。
+// 显式实例化默认 Policy：保证 parser.hpp 的模板代码对默认栈策略被编译检查。
+// 其余三套 Policy 不在本 TU 显式实例化：它们的 ParseRecoverImpl 按设计只有声明
+// （恢复路径由使用方 TU 的 ParseRecoverLimits<true> 实例化），而类模板的显式
+// 实例化要求每个非模板成员都有定义（MSVC C4661）。三套 Policy 的模板体仍由
+// 各自使用方 TU 正常实例化，同样接受编译检查。
 template class BasicParser<InlinePolicy>;
-template class BasicParser<StdPolicy>;
-template class BasicParser<CompactPolicy>;
-template class BasicParser<AutoPolicy>;
 
 }  // namespace go2cpp::json

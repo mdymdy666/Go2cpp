@@ -104,7 +104,8 @@ public:
 
     streams::ReadResult Read(char* buffer, std::size_t size) {
         ++calls;
-        const ssize_t received = ::read(m_descriptor, buffer, size);
+        const ssize_t received = ::read(m_descriptor, buffer,
+                                        static_cast<unsigned int>(size));
         if (received < 0) {
             return streams::ReadResult{0, NewError("file: read failed")};
         }
@@ -156,7 +157,8 @@ bool WriteFixture(const std::string& path, std::size_t total) {
         std::size_t written = 0;
         while (written < take) {
             const ssize_t result =
-                ::write(descriptor, buffer.data() + written, take - written);
+                ::write(descriptor, buffer.data() + written,
+                        static_cast<unsigned int>(take - written));
             if (result <= 0) {
                 ok = false;
                 break;

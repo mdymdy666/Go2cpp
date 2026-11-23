@@ -600,8 +600,10 @@ void TestExceptionSafety() {
 }
 
 /// @brief 6b. 自引用 push：参数引用本容器元素时，迁移后不能读到 moved-from 对象。
+#if !defined(_MSC_VER)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 // GCC 13 在 -O1 下对 KInlineVector 迁移路径的误报：pending 先读内联元素、再迁移，
 // 逻辑上元素已初始化；ASan/UBSan 已验证无真实 UB。
 void TestSelfReferencePush() {
@@ -635,7 +637,9 @@ void TestSelfReferencePush() {
   CHECK(heap.using_heap());
   CHECK(heap[2] == "p");
 }
+#if !defined(_MSC_VER)
 #pragma GCC diagnostic pop
+#endif
 
 /// @brief 7. 随机对照：与 std::vector 模型逐元素比对。
 void TestRandomModel() {

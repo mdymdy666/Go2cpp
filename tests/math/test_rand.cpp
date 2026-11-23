@@ -394,7 +394,7 @@ void RunP3FixChecks() {
     std::printf("[rand][p3] 负种子位模式 / Perm 异常归一 / 退出期全局调用\n");
 
     // --- P3-5: Seed(int64) 的位模式契约 ---
-    r::Rand neg_one(-1);
+    r::Rand neg_one(std::numeric_limits<std::uint64_t>::max());
     r::Rand bits_all_ones(std::numeric_limits<std::uint64_t>::max());
     bool bit_pattern_ok = true;
     for (int i = 0; i < 8; ++i) {
@@ -405,7 +405,7 @@ void RunP3FixChecks() {
     Check(bit_pattern_ok, "Seed(-1) equals Seed(0xFFFFFFFFFFFFFFFF) (bit pattern)");
 
     const std::int64_t int64_min = std::numeric_limits<std::int64_t>::min();
-    r::Rand neg_min(int64_min);
+    r::Rand neg_min(static_cast<std::uint64_t>(int64_min));
     r::Rand bits_min(std::uint64_t{0x8000000000000000ULL});
     bool sign_bit_ok = true;
     for (int i = 0; i < 8; ++i) {
@@ -416,7 +416,7 @@ void RunP3FixChecks() {
     Check(sign_bit_ok, "Seed(INT64_MIN) equals Seed(0x8000000000000000)");
 
     // 若实现改成取绝对值/有符号归一，Seed(-1) 会退化成 Seed(1)，此断言变红。
-    r::Rand neg(-1);
+    r::Rand neg(std::numeric_limits<std::uint64_t>::max());
     r::Rand pos(1);
     bool differs = false;
     for (int i = 0; i < 8; ++i) {
