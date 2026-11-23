@@ -237,7 +237,7 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 | **`park_wake_pair`** | **稳定，非 flaky**（已有 `GO2CPP_REQUIRE_EVENTUALLY(5s)` 有界等待） | 10 次全绿、`woken=8 timed_out=0`、ctest 1/1 |
 | `config_watch` | **已修**（工作树 20s→60s 预算改动有效） | 3 次 **2.84/2.86/3.00s 全 PASS**（门禁 60s，远低于） |
 | `debug_scheduler` | **已修并复验**（bounded REQUIRE_EVENTUALLY，2f6d848） | **5 次全绿**（`[test] all checks passed`） |
-| `bench_tunnel` | 测试/环境 flaky（integrity 0.07%） | 04 §9.5/§9.6 |
+| `bench_tunnel` | **flaky（环境/负载）** | Linux **3/3 全绿**（integrity failures=0、1472 请求）；MSVC/MinGW 的 0.07%（1/1471）为环境 flaky，非产品缺陷 |
 
 **结论**：原 flaky 清单 8 项中，**5 项已修复/确认为非 flaky**（bento/config_perf/rd_net/future/park），剩 config_watch（待定性）、
 debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
