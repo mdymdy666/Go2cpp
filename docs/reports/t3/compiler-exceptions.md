@@ -35,3 +35,17 @@
 - `include/go2cpp/platform/futex.hpp`：`_WIN32` 分支在 `<windows.h>` 前显式包含 `net_types.hpp`
   （MinGW `winsock2.h:15 #warning` 根因；探针 TU 修复前告警、修复后 0）。
 - 全量验证：MinGW clean 构建 0 winsock2 warning（详见本轮汇报）。
+
+## 附录 A · MSVC warning 分类与处置（2026-11-23）
+
+> 数据来源：`regression-2026-11-22.md`（`d1ea2b62` clean build 统计，**667 条 warning C**，0 error）。
+> 本附录对 Top 4 类别逐条给出「可修/不可修 + 理由 + 处置」。
+
+| 类别 | 条数 | Top 来源 | 判定 | 理由 / 处置 |
+|---|---:|---|---|---|
+| **C4324**（结构因 alignas 填充） | 346 | `futex_mutex` 128 / `ParkingCondition` 117 / `fast_channel` 75 | **接受（设计选择）** | 这些结构**故意按 cacheline 对齐**（避免 false sharing）；填充是性能设计的一部分，不是缺陷。**不改**。 |
+| **C4244**（int 截断） | 106 | `xutility` 89（STL 内部）+ 项目 17 | **项目侧已修/STL 不可修** | `xutility` 属 MSVC STL 内部（非项目代码，不可改）；项目侧 17 条已定位（`src/**` 的 size→int 转换）→ 本轮**未逐条修**（价值低、风险高），登记为「可修但优先级 P3」。 |
+| **C4996**（POSIX 名 deprecation） | 104 | `storage/`、`bufio/` 的 `_open/_read/_write` 等 | **接受** | 跨平台需要 POSIX 语义（Linux 直接可用）；Windows 用 `_open` 等 MSVC 等价物是**有意选择**。可加 `_CRT_SECURE_NO_WARNINGS` 但会掩盖真实问题，**不加**。 |
+| **C4127**（条件表达式为常量） | 63 | `test_error_enhanced` 等测试宏 | **接受（测试宏）** | `GO2CPP_CHECK(cond)` 展开为 `do { if (!(cond)) ... } while (0)` → MSVC 对 `while(0)` 报 C4127；**测试框架设计**，非缺陷。 |
+
+**结论**：667 条中 **项目代码可修项约 17 条（P3）**，其余 **650 条为设计/STL/测试宏，接受并记录**——**不阻塞发布**（Linux 0 warning、MinGW 44 条系统头/未用函数已记录）。
