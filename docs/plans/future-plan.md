@@ -79,3 +79,12 @@
 2. `git log -1` 复核 HEAD（当前 `39b9a76` 之后有本文件提交）；
 3. 按本文件 §三 P0 开始（三平台复测 → bench_tunnel 定性 → 文档同步）；
 4. 决策项 §二 需项目负责人确认后再做。
+
+## 六、T-05 进展（2026-11-24 01:28）
+
+- **已修（4543768）**：`RelayBytes` 加 `idle_timeout_ms`（client/server raw relay 传 `m_config.idle_timeout_ms`，默认 90s）；
+  `PumpOne` 累计 1s Read 超时，超过空闲预算即按失败关闭——**Windows `RelayBytes` 分支的半开连接不再永久占用线程/fd**
+  （`tunnel_test` 5,501,102 checks 0 failures）。
+- **未完成（TODO）**：**server raw splice 的空闲看门狗**——`SplicePipe` 分支（`server.cpp:2286`）无 idle 超时；尝试加
+  watchdog 时遇到 `EofClosingStream` 无 `Shutdown()` 的类型问题（需在 `SplicePipe` 层加 stop 或给 `EofClosingStream` 暴露
+  cancel），**已回滚该部分**，保留 TODO。工作量 ~0.5 人日（与原文审计一致）。
