@@ -523,6 +523,38 @@ void TestHandlerExceptionIsolation() {
     server.Stop();
 }
 
+/// 等待服务端写路径计数追上刚刚完成的响应。
+///
+/// `HttpClient::ReadResponse` 返回只说明响应字节已到达客户端；服务端 worker
+/// 在 write 返回之后才 `fetch_add` 计数，两者之间没有同步点。因此立即读
+/// `GetWriteStats()` 可能拿到中间快照（历史 flaky：4 次 1 红，`responses==4`
+/// 或 `writev_calls==3` 偶发少 1）。这里改成有界等待最多 5s；下面的断言仍
+/// 逐项校验精确值，计数真缺失时依旧会红。
+bool WaitForWriteStats(const HttpServer& server, std::uint64_t responses,
+                       std::uint64_t writev_calls, std::uint64_t direct_writes,
+                       std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto stats = server.GetWriteStats();
+        if (stats.write_errors == 0 && stats.responses == responses &&
+            stats.writev_calls == writev_calls &&
+            stats.direct_writes == direct_writes) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::fprintf(stderr,
+                         "[diag] write stats not settled: responses=%llu "
+                         "writev=%llu direct=%llu errors=%llu\n",
+                         static_cast<unsigned long long>(stats.responses),
+                         static_cast<unsigned long long>(stats.writev_calls),
+                         static_cast<unsigned long long>(stats.direct_writes),
+                         static_cast<unsigned long long>(stats.write_errors));
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 /// B-06：`use_bufio` 下小响应把「头 + 体」拆两段、一次 writev 写出；
 /// 超过缓冲容量的响应走单次 send 旁路（B-04 的长度分流）。
 void TestBufferedWritePath() {
@@ -582,6 +614,7 @@ void TestBufferedWritePath() {
     BENTO_CHECK(empty.status == Status::OK);
     BENTO_CHECK(empty.body.empty());
 
+    BENTO_CHECK(WaitForWriteStats(server, 4U, 3U, 1U, std::chrono::seconds(5)));
     const auto stats = server.GetWriteStats();
     BENTO_CHECK_EQ(stats.responses, 4U);
     BENTO_CHECK_EQ(stats.writev_calls, 3U);   // small / binary / empty
