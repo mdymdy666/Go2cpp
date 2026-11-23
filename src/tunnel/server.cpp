@@ -2287,7 +2287,9 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         public_base->NativeFd() >= 0 && stream->NativeFd() >= 0) {
         relay::SplicePipe splice_pipe(public_base->NativeFd(),
                                       stream->NativeFd());
-
+        ErrorPtr splice_error;
+        (void)splice_pipe.Run(m_stop_ctx, &splice_error);
+    } else {
         relay::RelayPipe pipe(&public_side, &tunnel_side, pipe_config);
         ErrorPtr pipe_error;
         if (!pipe.Run(m_stop_ctx, &pipe_error)) {
