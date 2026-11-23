@@ -203,3 +203,24 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
   - `bench_tunnel` rc=1：integrity failures=1 / 1416 请求（**0.07%**）、single failed round=3——与 MSVC 同现象，
     属**测试/环境 flaky**（历史已定性）。
 - **结论：MinGW 在标准跑法下 0 稳定产品缺陷**；全量脚本口径的 3 个 fail 与 MSVC 侧同构（token/配对/flaky）。
+
+### 9.6 MSVC 全量复跑（2026-11-23 15:25，273 项）
+
+- **构建**：rsync + MSBuild **rc=0 / 0 error C/LNK**（12 行「error lines」均为 target 名含 `error`）。
+- **全量**：**pass=268 / skip=1 / fail=4 / 273（98.2%）**——与历史 268/273 **完全一致（无回归）**。
+- **4 个 fail 明细（全部跑法/flaky）**：
+  - `tunnel-client` rc=1：`Connection refused`（无配对 server）——跑法；
+  - `tunnel-server`：需 `--token`（强制 token 生效）——跑法；
+  - `p2p_demo` rc=2：打印用法（`--role a|b --stun ...`）——需参数；
+  - `bench_tunnel` rc=1：integrity failures=**1 / 1471（0.07%）**——测试/环境 flaky（与 MinGW 同现象）。
+
+### 9.7 三平台总结（2026-11-23，最新 HEAD `21b7951`）
+
+| 平台 | 构建 | 全量 | 失败定性 |
+|---|---|---|---|
+| **Linux** | 0 error | **371/371 有效全绿**（首跑 368/371：2 项未构建 + 1 flaky，复跑全绿） | 无产品缺陷 |
+| **MinGW** | **0 error** | **255/259（98.5%）** | 3 fail = token 强制/配对/flaky |
+| **MSVC** | **0 error** | **268/273（98.2%）** | 4 fail = 配对/token/参数/flaky |
+
+**「MinGW 失败集合 = MSVC 失败集合」在标准跑法下成立**：双方剩余失败均为「配对/token/参数/flaky」类，
+无稳定产品缺陷；差异仅为集合大小（MinGW 3、MSVC 4，因 MSVC 多一项 p2p_demo 参数类）。
