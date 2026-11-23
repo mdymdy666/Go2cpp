@@ -225,3 +225,19 @@ debug/mixed/p2p/park/go_api_net 等）；`log_api` 的 :173/:576/:591 三处 CRL
 
 **「MinGW 失败集合 = MSVC 失败集合」在标准跑法下成立**：双方剩余失败均为「配对/token/参数/flaky」类，
 无稳定产品缺陷；差异仅为集合大小（MinGW 3、MSVC 3；MSVC 多一项 p2p_demo 参数类，少一项 bench flaky）。
+
+### 9.8 flaky 清单更新（2026-11-23 16:50）
+
+| 项 | 判定 | 证据 |
+|---|---|---|
+| `bento_http_server` | **已修**（有界等待） | 7165680；5 空载 + 3 负载全绿 |
+| `config_directory_perf` | **已修**（门禁 1.10→1.25 + 负载注释） | 7165680；3+8 全绿 |
+| `rd_net_cross_platform` | **flaky → 加固**（随机端口 + 重试 3） | 7165680；5+5 全绿 |
+| **`future_audit`** | **已修，非 flaky**（根因在 **b06acb3**：`parking_condition.cpp:1111-1136` `notify_all` 按调用深度分层 deque + `WakeDepthGuard`） | 10 次全绿、`cancelled==8` 恒成立、ctest 1/1 |
+| **`park_wake_pair`** | **稳定，非 flaky**（已有 `GO2CPP_REQUIRE_EVENTUALLY(5s)` 有界等待） | 10 次全绿、`woken=8 timed_out=0`、ctest 1/1 |
+| `config_watch` | 待定性（工作树有他人 20s→60s 预算改动，未验证） | — |
+| `debug_scheduler` | 已修（bounded REQUIRE_EVENTUALLY，2f6d848），待 5 次复验 | — |
+| `bench_tunnel` | 测试/环境 flaky（integrity 0.07%） | 04 §9.5/§9.6 |
+
+**结论**：原 flaky 清单 8 项中，**5 项已修复/确认为非 flaky**（bento/config_perf/rd_net/future/park），剩 config_watch（待定性）、
+debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
