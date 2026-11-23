@@ -132,3 +132,32 @@
 - 逐模块开关的组合至少验证 3 种（core / core+net / 全量）；
 - 第三方依赖矩阵明确「production / test-only / none」；
 - 体积数据（至少 3 组对比）。
+
+
+## TODO：MinGW 性能对齐 —— **【不做了】（用户决策 2026-11-23）**
+
+> **状态：不做（明确关闭）**。保留此条目是为了记录决策与依据，避免以后有人重新捡起来。
+
+### 决策
+- **性能以 MSVC 为基准**（Windows 原生编译器）；
+- **MinGW 只要求「能编译 + 功能一致（正确性）」**；
+- 性能项（A 类 ≤2.2×、D 类登记）仅作**参考数据**，**不作为验收判据**。
+
+### 依据（为什么不做）
+1. MinGW 的 **emutls**（`thread_local` 慢 5–10×）、**libmingwex x87 exp/log**（慢 9.4×）、**winpthreads**（pthread 模拟层）
+   是「GCC 在 Windows 适配层」的**历史包袱**，**代码无法根治**（方案 C 实测 +10.6% 回归；方案 B 批 1 只 -4.3%）；
+2. **工业界**：Chrome/Electron 不用 MinGW、Rust 官方推荐 `windows-msvc`（`windows-gnu` 二等公民）、Qt 官方二进制用 MSVC；
+3. **Linux 侧（GCC 13.3 + glibc 2.39）没有这些问题**（native TLS/NPTL/现代 libm）——**跨平台 GCC 价值已被 Linux 覆盖**；
+4. **收益比**：继续投入（方案 B 批 2/P1/P2，2–3 天 + 1 周工具链迁移）**最多到 2.0–2.2×**，稳定 ≤2× 仍需换 MSVC——**不值得**。
+
+### 保留的成果（已提交，不撤销）
+- **fdlibm exp/log 移植**（79c0d71）：MinGW 9.4×→1.44×，**Linux/Windows 都受益**；
+- **位运算 Max/Min**（8eaadc4）：3.4×→1.2×；
+- **方案 B 批 1**（8e31de9）：`WorkerContext.current` + `JumpContextFast(from,to)`，**无回归**（cap0 -4.3%，作为架构改进保留）；
+- **hub C4714 修复**（d7d63ab）：MSVC `-8.1%`；
+- **cap0 归因报告**（6fee47c）：工业依据 + 458ns 拆解（供未来参考）。
+
+### 不再做（明确关闭）
+- fiber cap0 **方案 B 批 2/P1**（剩余 TLS 搬迁、intrusive_ptr、节点池）；
+- **P2 工具链迁移**（UCRT/LLVM-MinGW——且 emutls 是 GCC 的，换 CRT 不解决）；
+- MinGW **性能复测/对齐**（05-PERF 的 MinGW vs MSVC 37 项判据**失效**，改为参考）。
