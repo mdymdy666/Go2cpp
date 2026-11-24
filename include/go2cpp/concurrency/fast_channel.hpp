@@ -23,6 +23,7 @@
 #pragma once
 
 #include "go2cpp/concurrency/context_channel.hpp"
+#include "go2cpp/concurrency/select.hpp"
 
 #include <array>
 #include <atomic>
