@@ -3031,3 +3031,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   - server raw splice watchdog **决定不做**（默认关闭路径，风险>收益，future-plan §七）。
 - **文档**：final-summary（§2.5/§2.6）、future-plan（§六/§七）、checkpoint（§八/§九）、worktree-leftovers、04 §9.10/§10。
 - **定时任务**：`schedule-9667f4e0` 保持 active（用户要求不停止）。
+
+### 19:05 验收完成 + API v1.0.0 冻结（2026-11-24）
+
+- **验收结论：有条件通过**（`docs/reports/t3/acceptance-2026-11-24.md`，0ecc57e）：
+  - 达成：正确性（Linux 370/371、MinGW 255/259、MSVC 271/275；0 稳定产品缺陷）、功能、易用性、可扩展性、性能（MSVC 基准）；
+  - 豁免：通过率 100%（fail 全为跑法/flaky）、0 warning（C4324 106 条 alignas 设计；C4996 已清）、MinGW ≤10%（04 §10 决策关闭）；
+  - 未完成：Windows TLS（3–5 人日/1.5–2）、ACL（2–3 天）、relay_stop flaky（0.5 人日）、Go API 全量（常用集 100%）、
+    模块复用中间层（拆 runtime 2–3 周）。
+- **API v1.0.0 冻结**（dd41a7e）：`api-surface-freeze.md`（**421 公共头 / 3978 公开符号**：函数 1567/类 1167/常量 750/
+  枚举 244/别名 209/变量 41）+ `API-CHANGELOG.md`（规则：只增不改；删除需 major + deprecated 过渡）+ `scripts/api_surface_scan.py`
+  （可复现，期望 `symbols_dedup=3978`）。
+- **模块复用包**：7 个（error/hash/log/math/path/platform/encoding）在 `/UserData/CodexWorkSpace/Go2Cpp-modules/base/`，
+  独立构建 0 error。
+- **Linux 关键子集复测**：tunnel/fiber/relay/rpc/distributed **44 项 100% passed**。
+- **定时任务**已更新为「收尾维护」模式（剩余项均为硬骨头/决策项）。
