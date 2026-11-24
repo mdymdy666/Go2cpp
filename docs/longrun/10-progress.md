@@ -3073,3 +3073,25 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   bounded-queue + channel.md + 删 state-machines/Channel.md 等）。
 - **待做**：文档验收提交 → **排查验证**（`channel-rename-verification.md`，重点「Channel 前后意义不同」的静默换语义）→
   **`FiberChannel` 新增** → **`FastSelect`**（TODO）。
+
+### 2026-11-25 当日成果（Channel 族重构 / Select / CRTP / FiberChannel / KInline / 分布式调研）
+
+- **Channel 族重命名（三步 + 验证）**：3de03b7（`Channel`→`ContextChannel`，83 文件）+ 803731d（`FastChannel`→`Channel`，9 文件）+
+  6a17fac（文档 130 文件）+ 913a15c/74d17fb（文档 FAIL F1–F8）；**验证 10 PASS / 1 FAIL（已修）**，**0 静默换语义**（525 处逐类核对）、
+  **0 编译错**（df64686，`channel-rename-verification.md` 59 行）。
+- **`Select` 全局唯一**：3940ed5（抽取 `concurrency/select.hpp`，1301 行/24+ 符号；`context_channel.hpp` 4683→3479）→ 5a9b8f1
+  （`Channel<T,Cap>` 复用同一 Select；`select.hpp` 仅 +6 行注释，无第二套 API）。
+- **C++17 CRTP 契约**：b67fd76（`channel_base.hpp` 207 行：6 trait + `ChannelBase<Derived,T>` 不转发、`self()`+`static_assert`；
+  `Channel`/`Channel<T,1>`/`ContextChannel` 均继承，EBO 零虚函数；变异 red→green）。
+- **FiberChannel**（同线程零锁零原子）：86b7d75（1524 行）+ 7441cb6（侵入式 `Task::wait_node` 24B，`sizeof(Task)` 328→352）；
+  **bench cap0 119.2ns vs 基线 146.5（-18.6%）**、cap64 9.22 vs 10.50、try 4.17 vs 4.50；**诚实结论**：Channel 146ns 中仅 ~25ns 是原子/锁，
+  侵入式本身省 1.7–2.3%，两次 fiber 切换占 ~100ns；`test_fiber_channel` 337,427 checks / `fast_channel_test` 400,361 checks 全绿；
+  设计文档 `docs/modules/fiber-channel.md`（225 行，含 Go/Boost/seastar/libco/tokio 对比）。
+- **KInline 容器系列（9 个，全自研零 STL 容器依赖）**：a9a223a（第一批 5 容器）→ 9cbb8d6（Map/Set/Unordered* + 全自研化）→
+  **2089811（工业级打磨）**：**大档 deque 0.88→1.04、string 0.93→1.11（均 ≥0.95）**；中档全 ≥0.83；小档全 >1.0；
+  **ASan+UBSan 0 报告**；9 容器差异表 + `docs/modules/k-inline-containers.md`（138 行）；**checks=376,906 / 0 failures**；
+  编译 0 error/warning；STL 容器 grep=0；容器适配器（priority_queue/stack/queue）模板参数可直接替换。
+- **分布式调研**：6ba007d（`important_docs/distribution/` 12 场景 × 5 项 1295 行 + 12 张矩阵 252 行 + 2 轮修订；洞察：fencing token
+  统一原语/租约只管协调面/至少一次+幂等）。
+- **Redis 内联研究**：源码 clone 到 `E:\CodexWorkspace\redis`（listpack/sds/embstr/quicklist/dict/zset+hash 双编码）。
+- **验收报告 §9**（c37ac65）：当日成果全部入档。
