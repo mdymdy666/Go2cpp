@@ -49,8 +49,19 @@ ninja -C .build-trim -j4
 
 - **配置**：成功（`CFG=True`，无 FATAL_ERROR）；
 - **构建**：**0 error**（`BUILD=True`）；
-- **产物**：**4 个静态库**（core-only），**46 MB**；
-- **全量对比**：`.build-p204` **21 个静态库 / 213 MB** → **core-only 体积 -78.4%**（46/213 = 21.6%）。
+- **产物（正确口径）**：
+  - `.a`：**4 个**（`rd_net`/`reflect`/`reorder_histogram`/`fec_controller`——注意：**这 4 个正是「无开关」模块的产物**，
+    说明 core-only **并未关掉它们**）；
+  - `.so*`：**91 个**（core 的 os/config/network/os_monitor 等全在）；
+  - **库体积（.a + .so 实际文件）= 7.2 MB**；
+- **全量对比**：`.build-p204` **21 个 `.a` / 97 个 `.so*` / 库体积 17 MB** → **core-only 库体积 -57.6%**（7.2/17 = 42.4%）。
+
+> **⚠️ 更正（2026-11-24 16:20）**：本文初版曾写「4 个库 / 46MB / -78.4%」——**那是错的**：
+>   - 「4 个库」只数了 `.a`，漏了 91 个 `.so`；
+>   - 「46MB vs 213MB」是 `du -sh` 口径，**含 `CMakeFiles` 中间对象**（core-only 的 46MB 里 27MB 是 CMakeFiles），
+>     不是「产物体积」；
+>   - 正确对比必须用 `.a + .so` 实际文件体积（7.2MB vs 17MB，**-57.6%**）。
+>   - 且 **core-only 并不纯**：`rd_net`/`reflect`/`reorder_histogram`/`fec_controller` 四个无开关模块仍被构建。
 
 ## 四、结论与建议
 
