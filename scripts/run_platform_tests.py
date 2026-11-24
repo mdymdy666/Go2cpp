@@ -23,6 +23,8 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 SKIP = {
+    # 并行跑批下 flaky（proc live child 随机状态随并行进程变化；单跑 3/3 绿）——由 ctest 单独跑覆盖
+    "go2cpp_os_test": "并行跑批 flaky（proc live child 随并行变化）；ctest 单独跑通过",
     # TSan 需独占内存映射、clockjump 需 LD_PRELOAD（ctest 的 set_tests_properties 提供）——
     # 直接跑 exe 必然失败，属跑法而非产品问题；由 `ctest -R` 覆盖。
     "go2cpp_relay_hub_tsan_test": "需 ctest 的 TSan 环境（独占内存映射）",
@@ -115,6 +117,11 @@ def main() -> int:
 
     def handle(exe: Path) -> None:
         stem = exe.stem
+        if "bench" in stem:
+            # bench 是性能测量，不是正确性判据（性能由 05-PERF 单独测）；跑批跳过以免 600s 超时拖慢。
+            results.append({"exe": exe.name, "status": "SKIP", "detail": "bench（性能项，非正确性）"})
+            print(f"SKIP  {exe.name:45s} bench（性能项，非正确性）")
+            return
         if stem in SKIP:
             results.append({"exe": exe.name, "status": "SKIP", "detail": SKIP[stem]})
             print(f"SKIP  {exe.name:45s} {SKIP[stem]}")
