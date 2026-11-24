@@ -80,14 +80,34 @@ layer4  tunnel   : tunnel（+ frame/p2p）+ 依赖 layer0/1/2
 
 ### 叶子层待打包清单（按闭包从小到大）
 
-| 模块 | 闭包 | 状态 |
-|---|---:|---|
-| `error` | 1 | ✅ **已完成（试点）** |
-| `hash` | 1 | ⬜ |
-| `log` | 1 | ⬜ |
-| `math` | 1 | ⬜ |
-| `path` | 1 | ⬜ |
-| `platform` | 1 | ⬜（注：它是别人的依赖，单独打包需说明「被依赖」定位） |
-| `encoding` | 2 | ⬜ |
+> **第二批（2026-11-24）**：6 个包全部产出并通过**独立目录构建**（每包独立 `build/`，
+> `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release` + `ninja -j4`，均 **0 error**）。
+> 另做两项加强验证：① 包内全部公开头 `g++ -std=c++20 -Iinclude -fsyntax-only` 自包含编译通过；
+> ② `-Wl,--whole-archive` 整库链接通过（无未定义符号）。
 
-**下一步**：按上表逐个打包（每个 ~30 分钟）→ 再打 `sched`（拆 runtime，2–3 周）→ `net`/`dist`。
+| 模块 | 闭包 | 状态 | 源码包体积（不含 build） | 静态库 | 构建结果 |
+|---|---|---:|---|---|---|
+| `error` | 1 | ✅ 已完成（试点） | 335 KB | `libgo2cpp_error.a` 79 KB | 0 error |
+| `hash` | 1 | ✅ **已完成** | 162 KB | `libgo2cpp_hash.a` 101 KB | 0 error + link OK |
+| `log`（目录 `logging`，target `go2cpp_log`） | 1 | ✅ **已完成** | 475 KB | `libgo2cpp_log.a` 306 KB | 0 error + link OK |
+| `math`（含 `math/rand`） | 1 | ✅ **已完成** | 105 KB | `libgo2cpp_math.a` 40 KB | 0 error + link OK |
+| `path` | 1 | ✅ **已完成** | 95 KB | `libgo2cpp_path.a` 132 KB | 0 error + link OK |
+| `platform`（被依赖底座） | 1 | ✅ **已完成** | 303 KB | `libgo2cpp_platform.a` 270 KB | 0 error + link OK |
+| `encoding`（含 error 闭包） | 2 | ✅ **已完成** | 142 KB | `libgo2cpp_encoding.a` 277 KB | 0 error + link OK |
+
+**包位置**：`/UserData/CodexWorkSpace/Go2Cpp-modules/base/<module>/`；每包 = `include/` + `src/` +
+`CMakeLists.txt` + `README.md` + 独立 `build/`（构建产物）。
+
+**闭包头文件说明**（依赖地图的**库闭包**之外，实际编译还需少量 header-only 工具头，已随包携带）：
+
+- `hash`：`go2cpp/config/env.hpp`、`go2cpp/network/endian.hpp`、`go2cpp/platform/compiler.hpp`；
+- `log`：核心 `logging/log.hpp` 零依赖；可选扩展 `rotate.hpp`/`redact.hpp` 随包携带
+  compress/hash/encoding 声明头（对应 `.cpp` 不在包内，使用压缩归档/HMAC 时需另链对应实现）；
+- `platform`：`go2cpp/error/` 类型链头（`error.hpp`/`code.hpp`/`error_local.hpp`）+
+  `config/env.hpp`（`atomic_file`/`socket_option` 用 `ErrorPtr` 返回失败）；README 已写明其
+  「被依赖底座」定位（bento/config/io/network/p2p/rpc/tunnel 等直接或间接依赖）；
+- `encoding`：`error/legacy.hpp` + 主仓 `src/error/legacy.cpp`（复制为 `src/error_legacy.cpp`
+  一起编译，包自包含）；
+- `math`：`platform/compiler.hpp`；`path`：无外部头（零项目内依赖）。
+
+**下一步**：叶子层 7/7 已完成 → 再打 `sched`（拆 runtime，2–3 周）→ `net`/`dist`。
