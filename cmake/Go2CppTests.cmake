@@ -955,6 +955,27 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_container_test COMMAND go2cpp_container_test)
     set_tests_properties(go2cpp_container_test PROPERTIES TIMEOUT 300)
 
+    # ---- KInline 内联容器（独立 main）：STL 对拍 / 零分配 / 算法与适配器 ----
+    # 只新增目标与用例，不改动上面的 go2cpp_container_test。
+    add_executable(go2cpp_kinline_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/container/test_kinline.cpp)
+    target_include_directories(go2cpp_kinline_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_kinline_test PRIVATE go2cpp_container)
+    target_compile_options(go2cpp_kinline_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_kinline_test COMMAND go2cpp_kinline_test)
+    set_tests_properties(go2cpp_kinline_test PROPERTIES TIMEOUT 300)
+
+    # KInline bench：只构建、不注册 ctest（避免把基准时间计入测试集）。
+    add_executable(go2cpp_kinline_bench
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_kinline.cpp)
+    target_include_directories(go2cpp_kinline_bench PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_kinline_bench PRIVATE go2cpp_container)
+    target_compile_options(go2cpp_kinline_bench PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
     add_executable(go2cpp_config_registry_macro_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_registry_macro.cpp)
     target_link_libraries(go2cpp_config_registry_macro_test PRIVATE go2cpp_config)
