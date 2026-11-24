@@ -42,3 +42,6 @@ temp/
 # protobuf 生成物
 tests/bench/gen/*.pb.cc
 tests/bench/gen/*.pb.h
+
+# bench 输出目录（每次跑产生，不入库）
+tests/bench/results/
