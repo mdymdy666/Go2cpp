@@ -1,5 +1,7 @@
 # 进度台账（每轮结束必须更新末条）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 格式：轮次 | 日期 | 做了什么 | 验证命令与结果 | 提交 hash | 下一轮
 > **规矩**：数字必须是自己复跑的；agent 的数字只能作为「待验收」。
 
@@ -3056,3 +3058,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **剩余唯一未归零**：`go2cpp_json_test_stream`（1/184；单跑 3/3 绿、跑批红、重试红）——**跑批环境 flaky**（疑临时文件/
   端口残留），已 SKIP 并注明「由 ctest 单独跑覆盖」；
 - **下一步**：MinGW/MSVC 侧用同一脚本跑（`--suffix .exe`）→ A1 收口 → 更新验收报告（新通过率）。
+
+### 09:50 Channel 族重命名（2026-11-25）
+
+- **用户需求**：旧 `Channel`（通用/context 取消）→ **`ContextChannel`**；旧 `FastChannel`（快速路径）→ **`Channel`**；新增 `FiberChannel`。
+- **排查**（2 份清单）：`channel-rename-inventory-code.md`（旧 Channel 90 处/32 文件、FastChannel 60/7、include 89、注释/字符串 451）；
+  `channel-rename-inventory-docs.md`（1199 处/203 文件，305 网络同名物不改）。
+- **第一步**（3de03b7 + 6e5912c）：旧 `Channel` → `ContextChannel`——83 文件/760 行、`git mv` 头文件（rename 92%）、
+  主类型 110 处 + 派生名 691 处、**注释/字符串零改动**（token 312=312）、**全量 756/756 0 error**、`go2cpp_tests` 全绿。
+- **第二步**（803731d）：旧 `FastChannel` → `Channel`——9 文件、主模板与 `Cap=1` 偏特化改名、**转发头 `go2cpp/channel.hpp` 切到
+  `fast_channel.hpp`**、`using FastChannel = Channel<T,Cap>` 兼容、60 处类型使用、修 `check_channel_nodiscard.sh` 遗留；
+  `go2cpp_tests` 全绿、全量 200 步 0 error、`fast_channel_test` 400,361 checks 0 failures。
+- **第三步（文档）**：agent 8a953e58 在跑（已改 129 文件：README/AI_COLLAB/codex/API-CHANGELOG/CODE-REVIEW-MAP/INDEX + docs/modules/
+  bounded-queue + channel.md + 删 state-machines/Channel.md 等）。
+- **待做**：文档验收提交 → **排查验证**（`channel-rename-verification.md`，重点「Channel 前后意义不同」的静默换语义）→
+  **`FiberChannel` 新增** → **`FastSelect`**（TODO）。
