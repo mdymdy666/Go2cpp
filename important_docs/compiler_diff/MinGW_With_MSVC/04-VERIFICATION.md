@@ -280,3 +280,4 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
 - **CloseKey 重点验证**：`nm` 检查 relay_hub/distributed_transport/distributed_api/tunnel 四个 exe——**CloseKey 符号 0、
   undefined 0** → FORCE_INLINE 已内联，依赖方无 undefined symbol；relay 7/7、distributed 11/11 全过。
 - **结论**：本轮全部改动在 Windows 侧无回归（33/34，唯一失败为既有注册 bug 且已修）。
+- **growable 守卫验证（2026-11-24 14:42）**：Windows 侧 `cmake -S E:\CodexWorkspace\Go2Cpp-sync -B E:\CodexWorkspace\Go2Cpp-sync\build-msvc` 成功后，生成的 `CTestTestfile.cmake` 中 `growable` 出现 **0 次**——`if (NOT WIN32)` 守卫生效，Windows ctest 不再注册 `go2cpp_fiber_growable_stack`（此前该测试因 filter 无匹配而 rc=2）。
