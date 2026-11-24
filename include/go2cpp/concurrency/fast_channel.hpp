@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -115,6 +116,16 @@ struct FastSendNode final : WaitNodeBase {
   bool accepted{false};
   bool closed{false};
 
+  /// @brief 把本节点所属的 select case 提交为本次 Select 的赢家。
+  ///
+  /// 与 `ContextChannel` 的 select 等待节点使用同一套 `SelectWaitState`
+  /// 协议：交接方（持 channel 锁）在确认本 case 就绪后调用；返回 false
+  /// 表示该 Select 已被其他 case 选中或已取消，本节点随即失效。
+  bool TrySelect(std::size_t index, SelectProbe probe) {
+    return select_state != nullptr &&
+           select_state->TrySelect(index, std::move(probe));
+  }
+
   void Reset() noexcept {
     ResetBase();
     value.reset();
@@ -129,6 +140,13 @@ struct FastRecvNode final : WaitNodeBase {
   std::optional<T> value;
   bool ready{false};
   bool closed{false};
+
+  /// @brief 把本节点所属的 select case 提交为本次 Select 的赢家。
+  /// @see FastSendNode::TrySelect
+  bool TrySelect(std::size_t index, SelectProbe probe) {
+    return select_state != nullptr &&
+           select_state->TrySelect(index, std::move(probe));
+  }
 
   void Reset() noexcept {
     ResetBase();
@@ -625,6 +643,11 @@ class Channel final {
     }
     if constexpr (Cap > 0) {
       if (TryEnqueue(value)) {
+        // select 接收者没有自己的 park 线程：入环后必须在这里交付/唤醒。
+        if (m_waiting_receivers.load(std::memory_order_relaxed) != 0)
+            [[unlikely]] {
+          WakeOneReceiver();
+        }
         return FastStatus::kOk;
       }
       return FastStatus::kWouldBlock;
@@ -638,8 +661,18 @@ class Channel final {
 
   /** @brief 非阻塞接收；空时返回 `kWouldBlock`，关闭且排空后返回 `kClosed`。 */
   FastStatus TryRecv(T& out) {
+    // select 回退值优先于环值（它们原本更早被取出，维持 FIFO）。
+    if (m_has_rollback.load(std::memory_order_relaxed)) [[unlikely]] {
+      if (TryPopRollback(out)) {
+        return FastStatus::kOk;
+      }
+    }
     if constexpr (Cap > 0) {
       if (TryDequeue(out)) {
+        if (m_waiting_senders.load(std::memory_order_relaxed) != 0)
+            [[unlikely]] {
+          WakeOneSender();
+        }
         return FastStatus::kOk;
       }
     }
@@ -659,8 +692,23 @@ class Channel final {
       const FastStatus status = HandoffRecv(out, &hint);
       detail::FastWakeIfNeeded(hint);
       return status;
+    } else {
+      // 环空：等待中的 select 发送节点没有自己的 park 线程，必须由当前
+      // 接收者直接取走；先 TrySelect 成功再把副本交给 out。
+      if (m_waiting_senders.load(std::memory_order_relaxed) != 0)
+          [[unlikely]] {
+        bool got = false;
+        {
+          detail::FastWakeHint hint;
+          std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+          got = TryHandoffSelectSenderLocked(out, &hint);
+        }
+        if (got) {
+          return FastStatus::kOk;
+        }
+      }
+      return FastStatus::kWouldBlock;
     }
-    return FastStatus::kWouldBlock;
   }
 
   /**
@@ -707,6 +755,12 @@ class Channel final {
    */
   FastStatus Recv(T& out) {
     for (;;) {
+      // select 回退值优先（它们原本比环里的值更早被取出）。
+      if (m_has_rollback.load(std::memory_order_relaxed)) [[unlikely]] {
+        if (TryPopRollback(out)) {
+          return FastStatus::kOk;
+        }
+      }
       if constexpr (Cap > 0) {
         if (TryDequeue(out)) {
           // 有空位了：叫醒一个阻塞发送者，让它自己重新入环。
@@ -738,6 +792,20 @@ class Channel final {
             return status;
           }
         }
+      } else {
+        // 环空：等待中的 select 发送节点由当前接收者直接取走。
+        if (m_waiting_senders.load(std::memory_order_relaxed) != 0)
+            [[unlikely]] {
+          bool got = false;
+          {
+            detail::FastWakeHint hint;
+            std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+            got = TryHandoffSelectSenderLocked(out, &hint);
+          }
+          if (got) {
+            return FastStatus::kOk;
+          }
+        }
       }
       if (detail::CanSpinWait() && SpinForData()) {
         continue;
@@ -756,7 +824,15 @@ class Channel final {
     }
     detail::FastWakeHint hint;
     std::unique_lock<core::FutexMutex> lock(m_wait_lock);
-    while (SendNode* const sender = m_senders.pop_front()) {
+    while (SendNode* const sender = m_senders.front()) {
+      m_senders.pop_front();
+      if (sender->IsSelect()) {
+        // select 发送者没有自己的 park 线程：直接提交 kClosed。
+        SelectProbe probe = MakeClosedProbe();
+        (void)sender->TrySelect(sender->select_index, std::move(probe));
+        detail::WaitNodePool<SendNode>::Release(sender);
+        continue;
+      }
       sender->closed = true;
       detail::FastPublishNodeLocked(
           sender, static_cast<std::uint32_t>(detail::WaitSignal::kClosed),
@@ -766,7 +842,20 @@ class Channel final {
         detail::ChannelFutexWake(&sender->seq);
       }
     }
-    while (RecvNode* const receiver = m_receivers.pop_front()) {
+    while (RecvNode* const receiver = m_receivers.front()) {
+      m_receivers.pop_front();
+      if (receiver->IsSelect()) {
+        // 关闭语义是「排空缓冲后才看到 kClosed」：select 接收者无法醒来
+        // 自己排空，因此这里先从环/回退交付，确实无值才提交 kClosed。
+        if (TryCompleteSelectRecvLocked(receiver)) {
+          detail::WaitNodePool<RecvNode>::Release(receiver);
+          continue;
+        }
+        SelectProbe probe = MakeClosedProbe();
+        (void)receiver->TrySelect(receiver->select_index, std::move(probe));
+        detail::WaitNodePool<RecvNode>::Release(receiver);
+        continue;
+      }
       receiver->closed = true;
       detail::FastPublishNodeLocked(
           receiver, static_cast<std::uint32_t>(detail::WaitSignal::kClosed),
@@ -795,6 +884,69 @@ class Channel final {
       const std::size_t deq = m_dequeue.load(std::memory_order_acquire);
       return enq - deq;
     }
+  }
+
+  // ---- select 统一加锁（复用 select.hpp，对齐 Go selectgo 的 sellock） ----
+
+  /// @brief 返回 select 锁集的排序键。channel 对象地址在生命周期内不变，
+  ///        足以作为全序键；同一 channel 在一个 select 中出现多次时由
+  ///        `detail::SelectLockSet` 去重（FutexMutex 不可重入）。
+  const void* SelectLockKey() const noexcept { return this; }
+
+  /// @brief 按 lockorder 加锁。调用方必须已按 SelectLockKey 排序后调用。
+  void SelectLock() const noexcept { m_wait_lock.lock(); }
+
+  /// @brief 按 lockorder 逆序解锁。
+  void SelectUnlock() const noexcept { m_wait_lock.unlock(); }
+
+  /// @brief arm/disarm 在锁内推进代际后，由 Select 在锁外调用。
+  /// @note fast_channel 没有 `WaitForChange` 代际观察者，空实现即可；
+  ///       保留同名接口是为了让 `SelectCase` 的两类通道分支共用同一套
+  ///       `Select` 主循环（select.hpp 不区分通道实现）。
+  void NotifySelectChange() noexcept {}
+
+  /// @brief 为 select 接收 case 注册等待（单 case 加锁的兼容包装）。
+  /// @details 新代码由 `Select` 主循环持锁集直接调用
+  ///          `ArmSelectRecvLocked`，保证「重验就绪 + 登记等待节点」原子。
+  bool ArmSelectRecv(const std::shared_ptr<detail::SelectWaitState>& state,
+                     std::size_t index) {
+    if (!state || state->IsSelected()) {
+      return false;
+    }
+    bool armed = false;
+    bool notify = false;
+    {
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+      armed = ArmSelectRecvLocked(state, index, &notify);
+    }
+    (void)notify;
+    return armed;
+  }
+
+  /// @brief 为 select 发送 case 注册等待（单 case 加锁的兼容包装）。
+  bool ArmSelectSend(const std::shared_ptr<detail::SelectWaitState>& state,
+                     std::size_t index, const T& value) {
+    if (!state || state->IsSelected()) {
+      return false;
+    }
+    bool armed = false;
+    bool notify = false;
+    {
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+      armed = ArmSelectSendLocked(state, index, value, &notify);
+    }
+    (void)notify;
+    return armed;
+  }
+
+  /// @brief 撤销本 channel 上属于 `state` 的全部 select 等待节点。
+  void DisarmSelect(const std::shared_ptr<detail::SelectWaitState>& state) {
+    bool changed = false;
+    {
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+      changed = DisarmSelectLocked(state);
+    }
+    (void)changed;
   }
 
  private:
@@ -891,60 +1043,613 @@ class Channel final {
     }
   }
 
+  // ---- select 等待节点（复用 select.hpp 的 SelectWaitState 协议）--------
+  //
+  // fast_channel 的数据面（环/CAS）不持 `m_wait_lock`，因此 select 的
+  // 「重验就绪 + 登记等待节点」只能与冷路径互斥。窗口闭合靠三点：
+  //   1) arm 在锁内先探测（环/回退/发送者），就绪就 TrySelect；
+  //   2) 未就绪才登记 select 节点，登记完在锁内**再探测一次**；
+  //   3) 热路径入环/出环成功后按 `m_waiting_*` 计数唤醒等待者。
+  // select 节点不 park 在自己身上：交接方调用节点上的 `TrySelect`，
+  // 由 `SelectWaitState` 的通知唤醒 Select 调用者（普通线程/Fiber 均可）。
+
+  /// @brief 取回退队列头部的值（持 `m_wait_lock`）。
+  bool TryPopRollbackLocked(T& out) {
+    if (m_rollback.empty()) {
+      m_has_rollback.store(false, std::memory_order_relaxed);
+      return false;
+    }
+    out = std::move(m_rollback.front());
+    m_rollback.pop_front();
+    if (m_rollback.empty()) {
+      m_has_rollback.store(false, std::memory_order_release);
+    }
+    return true;
+  }
+
+  /// @brief 取回退值（锁外入口，内部加锁）。
+  bool TryPopRollback(T& out) {
+    if (!m_has_rollback.load(std::memory_order_acquire)) {
+      return false;
+    }
+    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+    return TryPopRollbackLocked(out);
+  }
+
+  /// @brief 把已从环取出、但 select 提交失败的值放回（持 `m_wait_lock`）。
+  /// @details 回退队列优先于环：被取出的值原本比环里所有值都旧，放回后
+  ///          由下一次接收先取走，维持 FIFO。
+  void PushRollbackLocked(T&& value) {
+    m_rollback.push_back(std::move(value));
+    m_has_rollback.store(true, std::memory_order_release);
+  }
+
+  /// @brief 构造「收到值」的 select 就绪结果；值复制失败时置 kInvalid。
+  bool SetReadyProbe(SelectProbe* probe, const T& value) {
+    probe->ready = true;
+    probe->ok = true;
+    probe->status = ContextChannelStatus::kReady;
+    if (!probe->SetValue(value)) {
+      probe->ok = false;
+      probe->status = ContextChannelStatus::kInvalid;
+      probe->error = detail::ValueOperationError();
+      return false;
+    }
+    return true;
+  }
+
+  /// @brief 构造「通道已关闭」的 select 就绪结果。
+  static SelectProbe MakeClosedProbe() {
+    SelectProbe probe;
+    probe.ready = true;
+    probe.ok = false;
+    probe.status = ContextChannelStatus::kClosed;
+    probe.error = ChannelClosedError();
+    return probe;
+  }
+
+  /// @brief 从回退队列/环取一个值并提交给 select 接收节点（持锁）。
+  /// @return true 表示节点所属的 Select 已被选中（值已写进 probe）；
+  ///         false 表示当前没有值，或该 Select 已被其他 case 选中。
+  bool TryCompleteSelectRecvLocked(RecvNode* node) {
+    T value{};
+    bool taken = TryPopRollbackLocked(value);
+    if (!taken) {
+      if constexpr (Cap > 0) {
+        taken = TryDequeue(value);
+      }
+    }
+    if (!taken) {
+      return false;
+    }
+    SelectProbe probe;
+    if (!SetReadyProbe(&probe, value)) {
+      PushRollbackLocked(std::move(value));
+      return false;
+    }
+    if (node->TrySelect(node->select_index, std::move(probe))) {
+      return true;
+    }
+    // 提交失败：值放回，节点由调用方清理（它所属的 Select 已由别的 case 赢）。
+    PushRollbackLocked(std::move(value));
+    return false;
+  }
+
+  /// @brief 从队首发送者取值并提交给当前 select 接收 case（持锁）。
+  /// @details 普通发送者：复制其值，TrySelect 成功后才 pop 并发布唤醒；
+  ///          select 发送者：用 `TrySelectPair` 原子提交双方，避免一边已赢、
+  ///          另一边丢值。队首是同一 Select 的发送 case 时直接返回 false
+  ///          （Go 语义：select 不能与自己通信）。
+  bool TryTakeFromSenderLocked(
+      const std::shared_ptr<detail::SelectWaitState>& state, std::size_t index,
+      T& out, detail::FastWakeHint* hint) {
+    (void)out;
+    for (;;) {
+      SendNode* const sender = m_senders.front();
+      if (sender == nullptr) {
+        return false;
+      }
+      if (sender->select_state.get() == state.get()) {
+        return false;
+      }
+      if (sender->IsSelect() && sender->select_state->IsSelected()) {
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+        continue;
+      }
+      if (!sender->IsSelect()) {
+        SelectProbe probe;
+        if (!SetReadyProbe(&probe, *sender->value)) {
+          return false;
+        }
+        if (!state->TrySelect(index, std::move(probe))) {
+          return false;
+        }
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        sender->accepted = true;
+        detail::FastPublishNodeLocked(
+            sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+            hint);
+        return true;
+      }
+      SelectProbe recv_probe;
+      if (!SetReadyProbe(&recv_probe, *sender->value)) {
+        return false;
+      }
+      SelectProbe send_probe;
+      send_probe.ready = true;
+      send_probe.ok = true;
+      send_probe.status = ContextChannelStatus::kReady;
+      if (detail::SelectWaitState::TrySelectPair(
+              state, index, std::move(recv_probe), sender->select_state,
+              sender->select_index, std::move(send_probe))) {
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+        return true;
+      }
+      if (state->IsSelected()) {
+        return false;
+      }
+      if (sender->select_state->IsSelected()) {
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+        continue;
+      }
+      return false;
+    }
+  }
+
+ public:
+  /// @brief 注册 select 接收 case（持 `m_wait_lock`）。
+  ///
+  /// @param notify [out] 是否登记/摘除了等待节点（Select 在锁外通知观察者）。
+  /// @return true 表示注册成功或已在锁内提交；false 表示该 Select 已由其他
+  ///         case 选中（调用方不应报错）。
+  bool ArmSelectRecvLocked(
+      const std::shared_ptr<detail::SelectWaitState>& state, std::size_t index,
+      bool* notify) {
+    if (notify == nullptr) {
+      return false;
+    }
+    *notify = false;
+    if (!state || state->IsSelected()) {
+      return false;
+    }
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      // 内建 select 分支要求可复制 T（见 select.hpp 的 SendCase/RecvCase）；
+      // 不可复制时 Select 入口已按 unsupported 拒绝，这里保持不注册。
+      return false;
+    } else {
+      // step1: 锁内先探测（回退值优先于环值）。
+      T value{};
+      bool taken = TryPopRollbackLocked(value);
+      if (!taken) {
+        if constexpr (Cap > 0) {
+          taken = TryDequeue(value);
+        }
+      }
+      if (taken) {
+        SelectProbe probe;
+        if (!SetReadyProbe(&probe, value)) {
+          PushRollbackLocked(std::move(value));
+          return false;
+        }
+        if (state->TrySelect(index, std::move(probe))) {
+          return true;
+        }
+        PushRollbackLocked(std::move(value));
+        return false;
+      }
+      // step2: 从等待中的发送者直接取值（含 select 发送者配对）。
+      {
+        detail::FastWakeHint hint;
+        const bool taken_from_sender =
+            TryTakeFromSenderLocked(state, index, value, &hint);
+        detail::FastWakeIfNeeded(hint);
+        if (taken_from_sender) {
+          return true;
+        }
+      }
+      // step3: 已关闭且无值 -> 立刻提交 kClosed。
+      if (m_closed.load(std::memory_order_relaxed)) {
+        SelectProbe probe = MakeClosedProbe();
+        return state->TrySelect(index, std::move(probe));
+      }
+      // step4: 登记 select 接收节点。
+      RecvNode* const node = detail::WaitNodePool<RecvNode>::Acquire();
+      node->select_state = state;
+      node->select_index = index;
+      node->ready = false;
+      node->closed = false;
+      m_receivers.push_back(node);
+      m_waiting_receivers.fetch_add(1, std::memory_order_acq_rel);
+      *notify = true;
+      // step5: 窗口闭合 —— 登记前可能有生产者刚入环且没看到计数。
+      if (TryCompleteSelectRecvLocked(node)) {
+        m_receivers.erase(node);
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(node);
+        return true;
+      }
+      if (state->IsSelected()) {
+        m_receivers.erase(node);
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(node);
+        return false;
+      }
+      // step6: 登记期间关闭 -> 提交 kClosed 并摘除节点。
+      if (m_closed.load(std::memory_order_relaxed)) {
+        SelectProbe probe = MakeClosedProbe();
+        const bool selected = state->TrySelect(index, std::move(probe));
+        m_receivers.erase(node);
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(node);
+        return selected;
+      }
+      return true;
+    }
+  }
+
+  /// @brief 注册 select 发送 case（持 `m_wait_lock`）。
+  ///
+  /// 不直接把值塞进 ring：ring 的入队是**不可撤销**的，而 TrySelect 可能
+  /// 因另一个 case 先赢而失败。这里先尝试与队首 select 接收者配对
+  /// （无环值可绕过的前提下），否则登记发送节点，由接收者在环空时直接
+  /// 取走（先 TrySelect 成功、再把值交给接收者）。
+  bool ArmSelectSendLocked(
+      const std::shared_ptr<detail::SelectWaitState>& state, std::size_t index,
+      const T& value, bool* notify) {
+    if (notify == nullptr) {
+      return false;
+    }
+    *notify = false;
+    if (!state || state->IsSelected()) {
+      return false;
+    }
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      return false;
+    } else {
+      if (m_closed.load(std::memory_order_relaxed)) {
+        SelectProbe probe = MakeClosedProbe();
+        return state->TrySelect(index, std::move(probe));
+      }
+      // step1: 环里没有更早的值时，可以与队首 select 接收者直接配对。
+      if (m_waiting_receivers.load(std::memory_order_acquire) != 0 &&
+          RingEmptyLocked()) {
+        for (;;) {
+          RecvNode* const receiver = m_receivers.front();
+          if (receiver == nullptr) {
+            break;
+          }
+          if (!receiver->IsSelect()) {
+            break;  // 普通接收者交给唤醒链（见 step3）
+          }
+          if (receiver->select_state.get() == state.get()) {
+            break;  // 同一 Select 的接收 case：不能配对
+          }
+          if (receiver->select_state->IsSelected()) {
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<RecvNode>::Release(receiver);
+            continue;
+          }
+          SelectProbe recv_probe;
+          if (!SetReadyProbe(&recv_probe, value)) {
+            break;
+          }
+          SelectProbe send_probe;
+          send_probe.ready = true;
+          send_probe.ok = true;
+          send_probe.status = ContextChannelStatus::kReady;
+          if (detail::SelectWaitState::TrySelectPair(
+                  state, index, std::move(send_probe), receiver->select_state,
+                  receiver->select_index, std::move(recv_probe))) {
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<RecvNode>::Release(receiver);
+            return true;
+          }
+          if (state->IsSelected()) {
+            return false;
+          }
+          if (receiver->select_state->IsSelected()) {
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<RecvNode>::Release(receiver);
+            continue;
+          }
+          break;
+        }
+      }
+      // step2: 登记 select 发送节点（值复制进节点，接收者读副本）。
+      SendNode* const node = detail::WaitNodePool<SendNode>::Acquire();
+      node->select_state = state;
+      node->select_index = index;
+      node->value.emplace(value);
+      node->accepted = false;
+      node->closed = false;
+      m_senders.push_back(node);
+      m_waiting_senders.fetch_add(1, std::memory_order_acq_rel);
+      *notify = true;
+      // step3: 有接收者在等就推一把：普通接收者被唤醒后会走 HandoffRecv
+      //        取本节点的值；select 接收者若因环非空未被配对，会由后续
+      //        `WakeOneReceiver` 从环取到更早的值。
+      if (m_waiting_receivers.load(std::memory_order_acquire) != 0) {
+        detail::FastWakeHint hint;
+        WakeOneReceiverLocked(&hint);
+        detail::FastWakeIfNeeded(hint);
+      }
+      return true;
+    }
+  }
+
+  /// @brief 撤销本 channel 上属于 `state` 的所有 select 节点（持锁）。
+  /// @return 是否真的摘除了节点（决定 Select 是否通知观察者）。
+  bool DisarmSelectLocked(
+      const std::shared_ptr<detail::SelectWaitState>& state) {
+    if (!state) {
+      return false;
+    }
+    bool changed = false;
+    for (detail::WaitNodeBase* base = m_senders.head(); base != nullptr;) {
+      detail::WaitNodeBase* const next = base->next;
+      if (base->select_state.get() == state.get()) {
+        auto* const node = static_cast<SendNode*>(base);
+        m_senders.erase(node);
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(node);
+        changed = true;
+      }
+      base = next;
+    }
+    for (detail::WaitNodeBase* base = m_receivers.head(); base != nullptr;) {
+      detail::WaitNodeBase* const next = base->next;
+      if (base->select_state.get() == state.get()) {
+        auto* const node = static_cast<RecvNode*>(base);
+        m_receivers.erase(node);
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(node);
+        changed = true;
+      }
+      base = next;
+    }
+    return changed;
+  }
+
+ private:
+  /// @brief 环是否为空（只看 ring 与回退队列；持锁）。
+  bool RingEmptyLocked() const {
+    if (!m_rollback.empty()) {
+      return false;
+    }
+    if constexpr (Cap > 0) {
+      const std::size_t enq = m_enqueue.load(std::memory_order_acquire);
+      const std::size_t deq = m_dequeue.load(std::memory_order_acquire);
+      return enq == deq;
+    }
+    return true;
+  }
+
+  /// @brief 接收者从队首 select 发送者取值（环空时；持锁）。
+  /// @details 先 TrySelect 成功、再把值交给 `out`；失败则摘除失效节点并
+  ///          继续看下一个。普通发送者不在这里处理（它自己会重试入环）。
+  bool TryHandoffSelectSenderLocked(T& out, detail::FastWakeHint* hint) {
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      (void)out;
+      (void)hint;
+      return false;
+    } else {
+      for (;;) {
+        SendNode* const sender = m_senders.front();
+        if (sender == nullptr) {
+          return false;
+        }
+        if (!sender->IsSelect()) {
+          return false;
+        }
+        if (sender->select_state->IsSelected()) {
+          m_senders.pop_front();
+          m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+          detail::WaitNodePool<SendNode>::Release(sender);
+          continue;
+        }
+        T value_copy{*sender->value};
+        SelectProbe probe;
+        probe.ready = true;
+        probe.ok = true;
+        probe.status = ContextChannelStatus::kReady;
+        if (sender->TrySelect(sender->select_index, std::move(probe))) {
+          m_senders.pop_front();
+          m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+          detail::WaitNodePool<SendNode>::Release(sender);
+          out = std::move(value_copy);
+          (void)hint;
+          return true;
+        }
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+      }
+    }
+  }
+
   // ---- 冷路径：直接交接 / park -------------------------------------------
 
   /// @brief 发送者把值直接交给一个等待中的接收者（锁内）。
+  ///
+  /// 队首可能是普通接收节点（原逻辑：写值 + 发布唤醒），也可能是 select
+  /// 接收节点（没有自己的 park 线程）：对后者先用副本提交 `TrySelect`，
+  /// 成功才摘除节点；失败说明该 Select 已被别的 case 选中，继续看下一个。
   FastStatus HandoffSend(T& value, detail::FastWakeHint* hint) {
     std::unique_lock<core::FutexMutex> lock(m_wait_lock);
     if (m_closed.load(std::memory_order_relaxed)) {
       return FastStatus::kClosed;
     }
-    RecvNode* const receiver = m_receivers.pop_front();
-    if (receiver == nullptr) {
-      return FastStatus::kWouldBlock;
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      // 不可复制 T 无法构造 select 就绪结果；若队首是 select 节点，
+      // 不能越过它交付（会打破 FIFO），直接返回让调用方 park。
+      RecvNode* const receiver = m_receivers.front();
+      if (receiver != nullptr && receiver->IsSelect()) {
+        return FastStatus::kWouldBlock;
+      }
+      if (receiver == nullptr) {
+        return FastStatus::kWouldBlock;
+      }
+      m_receivers.pop_front();
+      m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+      receiver->value.emplace(std::move(value));
+      receiver->ready = true;
+      detail::FastPublishNodeLocked(
+          receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+          hint);
+      lock.unlock();
+      return FastStatus::kOk;
+    } else {
+      for (;;) {
+        RecvNode* const receiver = m_receivers.front();
+        if (receiver == nullptr) {
+          return FastStatus::kWouldBlock;
+        }
+        if (!receiver->IsSelect()) {
+          m_receivers.pop_front();
+          m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+          receiver->value.emplace(std::move(value));
+          receiver->ready = true;
+          detail::FastPublishNodeLocked(
+              receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+              hint);
+          lock.unlock();
+          return FastStatus::kOk;
+        }
+        if (receiver->select_state->IsSelected()) {
+          m_receivers.pop_front();
+          m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+          detail::WaitNodePool<RecvNode>::Release(receiver);
+          continue;
+        }
+        SelectProbe probe;
+        if (!SetReadyProbe(&probe, value)) {
+          return FastStatus::kWouldBlock;
+        }
+        if (receiver->TrySelect(receiver->select_index, std::move(probe))) {
+          m_receivers.pop_front();
+          m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+          detail::WaitNodePool<RecvNode>::Release(receiver);
+          lock.unlock();
+          return FastStatus::kOk;
+        }
+        m_receivers.pop_front();
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(receiver);
+      }
     }
-    m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
-    receiver->value.emplace(std::move(value));
-    receiver->ready = true;
-    detail::FastPublishNodeLocked(
-        receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady), hint);
-    lock.unlock();
-    return FastStatus::kOk;
   }
 
   /// @brief 接收者从一个等待中的发送者直接取值（锁内）。
+  ///
+  /// 队首是 select 发送节点时，值只有在 `TrySelect` 成功后才交给 `out`；
+  /// 失败（该 Select 已被别的 case 选中）则摘除节点、继续看下一个。
   FastStatus HandoffRecv(T& out, detail::FastWakeHint* hint) {
     std::unique_lock<core::FutexMutex> lock(m_wait_lock);
-    SendNode* const sender = m_senders.pop_front();
-    if (sender == nullptr) {
-      return FastStatus::kWouldBlock;
+    for (;;) {
+      SendNode* const sender = m_senders.front();
+      if (sender == nullptr) {
+        return FastStatus::kWouldBlock;
+      }
+      if (!sender->IsSelect()) {
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        out = std::move(*sender->value);
+        sender->value.reset();
+        sender->accepted = true;
+        detail::FastPublishNodeLocked(
+            sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+            hint);
+        lock.unlock();
+        return FastStatus::kOk;
+      }
+      if (sender->select_state->IsSelected()) {
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+        continue;
+      }
+      if constexpr (!std::is_copy_constructible<T>::value) {
+        return FastStatus::kWouldBlock;
+      } else {
+        T value_copy{*sender->value};
+        SelectProbe probe;
+        probe.ready = true;
+        probe.ok = true;
+        probe.status = ContextChannelStatus::kReady;
+        const bool selected =
+            sender->TrySelect(sender->select_index, std::move(probe));
+        m_senders.pop_front();
+        m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<SendNode>::Release(sender);
+        if (selected) {
+          out = std::move(value_copy);
+          lock.unlock();
+          return FastStatus::kOk;
+        }
+      }
     }
-    m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
-    out = std::move(*sender->value);
-    sender->value.reset();
-    sender->accepted = true;
-    detail::FastPublishNodeLocked(
-        sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady), hint);
-    lock.unlock();
-    return FastStatus::kOk;
   }
 
   /// @brief 唤一个等待中的接收者（ring 里已有值）。
   ///
-  /// 只推进唤醒字，**不设置 `ready`**：接收者醒来走 spurious 分支回主循环，
-  /// 由 `TryDequeue` 从 ring 取。`ready` 只用于「直交已经把值写进节点」。
+  /// 对普通接收者只推进唤醒字（不设置 `ready`：它醒来自己从 ring 取）；
+  /// 对队首 select 接收者，环里的值已经可交付，直接把值写进 probe 并
+  /// `TrySelect`。无值可交付时保留节点，避免丢唤醒。
   void WakeOneReceiver() {
     detail::FastWakeHint hint;
-    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
-    RecvNode* const receiver = m_receivers.pop_front();
-    if (receiver == nullptr) {
+    {
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+      WakeOneReceiverLocked(&hint);
+    }
+    detail::FastWakeIfNeeded(hint);
+  }
+
+  /// @brief `WakeOneReceiver` 的持锁版本（arm/Park 的窗口闭合路径使用）。
+  void WakeOneReceiverLocked(detail::FastWakeHint* hint) {
+    for (;;) {
+      RecvNode* const receiver = m_receivers.front();
+      if (receiver == nullptr) {
+        return;
+      }
+      if (!receiver->IsSelect()) {
+        m_receivers.pop_front();
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::FastPublishNodeLocked(
+            receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+            hint);
+        return;
+      }
+      if (receiver->select_state->IsSelected()) {
+        m_receivers.pop_front();
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(receiver);
+        continue;
+      }
+      if (TryCompleteSelectRecvLocked(receiver)) {
+        m_receivers.pop_front();
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(receiver);
+        return;
+      }
+      if (receiver->select_state->IsSelected()) {
+        m_receivers.pop_front();
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        detail::WaitNodePool<RecvNode>::Release(receiver);
+        continue;
+      }
+      // 环空：没有可交付的值，保留队首节点（后续生产者会再次触发）。
       return;
     }
-    m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
-    detail::FastPublishNodeLocked(
-        receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady), &hint);
-    lock.unlock();
-    detail::FastWakeIfNeeded(hint);
   }
 
   /// @brief 出队空出一个位置后叫醒一个阻塞发送者（**不搬值**）。
@@ -952,17 +1657,36 @@ class Channel final {
   /// 数据只走 ring 这一条通道：搬值会把「生产者尚未发布 seq 的在途槽」
   /// 绕过去，消费者因此能提前拿到更新的值（实测表现为 delta == Cap 的
   /// FIFO 违规）。这里只推进唤醒字，发送者醒来自己重新 TryEnqueue。
+  ///
+  /// select 发送节点没有自己的 park 线程，不能用唤醒字；它由下一次接收
+  /// （环空时）直接取走值并 `TrySelect`。因此队首是 select 节点时保留它。
   void WakeOneSender() {
     detail::FastWakeHint hint;
-    std::unique_lock<core::FutexMutex> lock(m_wait_lock);
-    SendNode* const sender = m_senders.pop_front();
-    if (sender == nullptr) {
-      return;
+    {
+      std::unique_lock<core::FutexMutex> lock(m_wait_lock);
+      for (;;) {
+        SendNode* const sender = m_senders.front();
+        if (sender == nullptr) {
+          return;
+        }
+        if (!sender->IsSelect()) {
+          m_senders.pop_front();
+          m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+          detail::FastPublishNodeLocked(
+              sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+              &hint);
+          break;
+        }
+        if (sender->select_state->IsSelected()) {
+          m_senders.pop_front();
+          m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+          detail::WaitNodePool<SendNode>::Release(sender);
+          continue;
+        }
+        // 有效的 select 发送者：不搬值、也不越过它（FIFO）。
+        break;
+      }
     }
-    m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
-    detail::FastPublishNodeLocked(
-        sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady), &hint);
-    lock.unlock();
     detail::FastWakeIfNeeded(hint);
   }
 
@@ -992,19 +1716,59 @@ class Channel final {
           }
           return FastStatus::kOk;
         }
-      } else {
-        RecvNode* const receiver = m_receivers.pop_front();
-        if (receiver != nullptr) {
-          m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
-          receiver->value.emplace(std::move(value));
-          receiver->ready = true;
-          detail::FastPublishNodeLocked(
-              receiver, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
-              &hint);
-          lock.unlock();
+        // 环满但可能有 select 接收者在等：把环里的一个值交付给它，
+        // 既避免「有值却无人消费」，也为本次发送腾出位置。
+        if (m_waiting_receivers.load(std::memory_order_relaxed) != 0) {
+          WakeOneReceiverLocked(&hint);
           detail::FastWakeIfNeeded(hint);
-          detail::WaitNodePool<SendNode>::Release(node);
-          return FastStatus::kOk;
+        }
+      } else {
+        for (;;) {
+          RecvNode* const receiver = m_receivers.front();
+          if (receiver == nullptr) {
+            break;
+          }
+          if (!receiver->IsSelect()) {
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            receiver->value.emplace(std::move(value));
+            receiver->ready = true;
+            detail::FastPublishNodeLocked(
+                receiver,
+                static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+                &hint);
+            lock.unlock();
+            detail::FastWakeIfNeeded(hint);
+            detail::WaitNodePool<SendNode>::Release(node);
+            return FastStatus::kOk;
+          }
+          if (receiver->select_state->IsSelected()) {
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<RecvNode>::Release(receiver);
+            continue;
+          }
+          if constexpr (!std::is_copy_constructible<T>::value) {
+            break;
+          } else {
+            SelectProbe probe;
+            if (!SetReadyProbe(&probe, value)) {
+              break;
+            }
+            if (receiver->TrySelect(receiver->select_index,
+                                    std::move(probe))) {
+              m_receivers.pop_front();
+              m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+              detail::WaitNodePool<RecvNode>::Release(receiver);
+              lock.unlock();
+              detail::FastWakeIfNeeded(hint);
+              detail::WaitNodePool<SendNode>::Release(node);
+              return FastStatus::kOk;
+            }
+            m_receivers.pop_front();
+            m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<RecvNode>::Release(receiver);
+          }
         }
       }
       if (!detail::CanSpinWait() && !detail::ChannelBindManaged(node)) {
@@ -1074,7 +1838,12 @@ class Channel final {
       detail::FastWakeHint hint;
       std::unique_lock<core::FutexMutex> lock(m_wait_lock);
       // 锁内重试：有缓冲时**只出环**（数据只走 ring）。此时节点尚未入队，
-      // 成功路径不能动等待计数。
+      // 成功路径不能动等待计数。select 回退值优先，环空时才看 select 发送者。
+      if (TryPopRollbackLocked(out)) {
+        lock.unlock();
+        detail::WaitNodePool<RecvNode>::Release(node);
+        return FastStatus::kOk;
+      }
       if constexpr (Cap > 0) {
         if (TryDequeue(out)) {
           lock.unlock();
@@ -1084,20 +1853,63 @@ class Channel final {
           }
           return FastStatus::kOk;
         }
+        // 环空：select 发送者的值由当前接收者直接取走。
+        if (m_senders.front() != nullptr &&
+            m_senders.front()->IsSelect()) {
+          if (TryHandoffSelectSenderLocked(out, &hint)) {
+            lock.unlock();
+            detail::FastWakeIfNeeded(hint);
+            detail::WaitNodePool<RecvNode>::Release(node);
+            return FastStatus::kOk;
+          }
+        }
       } else {
-        SendNode* const sender = m_senders.pop_front();
-        if (sender != nullptr) {
-          m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
-          out = std::move(*sender->value);
-          sender->value.reset();
-          sender->accepted = true;
-          detail::FastPublishNodeLocked(
-              sender, static_cast<std::uint32_t>(detail::WaitSignal::kReady),
-              &hint);
-          lock.unlock();
-          detail::FastWakeIfNeeded(hint);
-          detail::WaitNodePool<RecvNode>::Release(node);
-          return FastStatus::kOk;
+        for (;;) {
+          SendNode* const sender = m_senders.front();
+          if (sender == nullptr) {
+            break;
+          }
+          if (!sender->IsSelect()) {
+            m_senders.pop_front();
+            m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+            out = std::move(*sender->value);
+            sender->value.reset();
+            sender->accepted = true;
+            detail::FastPublishNodeLocked(
+                sender,
+                static_cast<std::uint32_t>(detail::WaitSignal::kReady),
+                &hint);
+            lock.unlock();
+            detail::FastWakeIfNeeded(hint);
+            detail::WaitNodePool<RecvNode>::Release(node);
+            return FastStatus::kOk;
+          }
+          if (sender->select_state->IsSelected()) {
+            m_senders.pop_front();
+            m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<SendNode>::Release(sender);
+            continue;
+          }
+          if constexpr (!std::is_copy_constructible<T>::value) {
+            break;
+          } else {
+            T value_copy{*sender->value};
+            SelectProbe probe;
+            probe.ready = true;
+            probe.ok = true;
+            probe.status = ContextChannelStatus::kReady;
+            const bool selected =
+                sender->TrySelect(sender->select_index, std::move(probe));
+            m_senders.pop_front();
+            m_waiting_senders.fetch_sub(1, std::memory_order_relaxed);
+            detail::WaitNodePool<SendNode>::Release(sender);
+            if (selected) {
+              out = std::move(value_copy);
+              lock.unlock();
+              detail::WaitNodePool<RecvNode>::Release(node);
+              return FastStatus::kOk;
+            }
+          }
         }
       }
       if (m_closed.load(std::memory_order_relaxed)) {
@@ -1115,7 +1927,14 @@ class Channel final {
       node->closed = false;
       m_receivers.push_back(node);
       m_waiting_receivers.fetch_add(1, std::memory_order_relaxed);
-      // 窗口闭合：登记后必须再试一次出环（与 ParkAsSender 对称）。
+      // 窗口闭合：登记后必须再试一次（与 ParkAsSender 对称）。
+      if (TryPopRollbackLocked(out)) {
+        m_receivers.erase(node);
+        m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+        lock.unlock();
+        detail::WaitNodePool<RecvNode>::Release(node);
+        return FastStatus::kOk;
+      }
       if constexpr (Cap > 0) {
         if (TryDequeue(out)) {
           m_receivers.erase(node);
@@ -1125,6 +1944,16 @@ class Channel final {
           if (m_waiting_senders.load(std::memory_order_relaxed) != 0) {
             WakeOneSender();
           }
+          return FastStatus::kOk;
+        }
+      }
+      if (m_senders.front() != nullptr && m_senders.front()->IsSelect()) {
+        if (TryHandoffSelectSenderLocked(out, &hint)) {
+          m_receivers.erase(node);
+          m_waiting_receivers.fetch_sub(1, std::memory_order_relaxed);
+          lock.unlock();
+          detail::FastWakeIfNeeded(hint);
+          detail::WaitNodePool<RecvNode>::Release(node);
           return FastStatus::kOk;
         }
       }
@@ -1224,6 +2053,11 @@ class Channel final {
   // 阻塞中的发送者/接收者计数（锁内维护；热路径 relaxed 读）。
   std::atomic<std::uint32_t> m_waiting_senders{0};
   std::atomic<std::uint32_t> m_waiting_receivers{0};
+  // select 回退队列：从环里取出值后若 TrySelect 失败（另一个 case 先赢），
+  // 值必须放回，否则用户丢数据。回退值比环里所有值都旧，因此接收入口优先
+  // 取它；`m_has_rollback` 是热路径上的无锁提示（几乎总是 false）。
+  std::deque<T> m_rollback;
+  std::atomic<bool> m_has_rollback{false};
   // 等待队列（裸指针；节点由等待者线程持有）。
   detail::WaitQueue<SendNode> m_senders;
   detail::WaitQueue<RecvNode> m_receivers;
@@ -1712,4 +2546,217 @@ class Channel<T, 1> final : public FastChannelLock<T, 1> {
  */
 template <typename T, std::size_t Cap = 0>
 using FastChannel = Channel<T, Cap>;
+
+// ===========================================================================
+// Select 支持：`Channel<T, Cap>` 的 RecvCase / SendCase 重载
+// ===========================================================================
+//
+// 与 `select.hpp` 里 `ContextChannel` 的版本**同名同语义**，`SelectCase` 仍是
+// 同一个类型、同一套 `Select` 主循环；这里只是多一个通道实现的实例化。
+// 之所以放在本文件而不是 select.hpp：`FastStatus` 与 `Channel` 的完整定义
+// 都在这里，select.hpp 只前置声明 ContextChannel，不能反过来包含本文件
+// （否则形成头文件循环）。
+
+/**
+ * @brief 构造 `Channel<T, Cap>` 上的 select 接收分支。
+ *
+ * ## 与 ContextChannel 版本的一致性
+ * - `probe`：用 `TryRecv` 真正完成一次接收（有值优先），kWouldBlock 表示
+ *   本轮未就绪；kClosed 映射为 `kClosed`；
+ * - `arm_locked` / `disarm_locked`：在 `Select` 的锁集内登记/摘除 select
+ *   等待节点，cap0（rendezvous）与 capN（环形缓冲）都走同一条路径；
+ * - `unsupported`：不可复制 `T` 与 ContextChannel 一样显式拒绝。
+ *
+ * @param channel [in] 目标通道；可为空（对齐 Go 的 nil channel，立即 kNil）。
+ * @return 统一 `SelectCase`；可直接传给 `Select(...)`。
+ */
+template <typename T, std::size_t Cap>
+SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
+  SelectCase result;
+  result.probe = [channel] {
+    if (!channel) {
+      SelectProbe probe;
+      probe.ready = true;
+      probe.status = ContextChannelStatus::kNil;
+      probe.error = ChannelNilError();
+      return probe;
+    }
+    T value{};
+    const FastStatus status = channel->TryRecv(value);
+    if (status == FastStatus::kWouldBlock) {
+      return SelectProbe{};
+    }
+    SelectProbe probe;
+    probe.ready = true;
+    if (status == FastStatus::kOk) {
+      probe.ok = true;
+      probe.status = ContextChannelStatus::kReady;
+      if (!probe.SetValue(std::move(value))) {
+        probe.ok = false;
+        probe.status = ContextChannelStatus::kInvalid;
+        probe.error = detail::ValueOperationError();
+      }
+    } else if (status == FastStatus::kClosed) {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kClosed;
+      probe.error = ChannelClosedError();
+    } else {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kNoScheduler;
+      probe.error = ChannelNoSchedulerError();
+    }
+    return probe;
+  };
+  result.arm = [channel](const std::shared_ptr<detail::SelectWaitState>& state,
+                         std::size_t index) {
+    if (channel) {
+      channel->ArmSelectRecv(state, index);
+    }
+  };
+  result.disarm = [channel](
+      const std::shared_ptr<detail::SelectWaitState>& state) {
+    if (channel) {
+      channel->DisarmSelect(state);
+    }
+  };
+  result.arm_checked = [channel](
+      const std::shared_ptr<detail::SelectWaitState>& state,
+      std::size_t index) {
+    return !channel || channel->ArmSelectRecv(state, index);
+  };
+  result.unsupported = !std::is_copy_constructible<T>::value;
+  result.lock_entry = detail::SelectLockEntry{
+      channel ? channel->SelectLockKey() : nullptr,
+      [](const void* key) noexcept {
+        static_cast<const Channel<T, Cap>*>(key)->SelectLock();
+      },
+      [](const void* key) noexcept {
+        static_cast<const Channel<T, Cap>*>(key)->SelectUnlock();
+      }};
+  result.arm_locked =
+      [channel](const std::shared_ptr<detail::SelectWaitState>& state,
+                std::size_t index, bool* notify) {
+        if (!channel) {
+          return false;
+        }
+        return channel->ArmSelectRecvLocked(state, index, notify);
+      };
+  result.disarm_locked =
+      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return channel ? channel->DisarmSelectLocked(state) : false;
+      };
+  result.notify_change = [channel] {
+    if (channel) {
+      channel->NotifySelectChange();
+    }
+  };
+  return result;
+}
+
+/**
+ * @brief 构造 `Channel<T, Cap>` 上的 select 发送分支。
+ *
+ * @details 语义与 `RecvCase` 对称：probe 用 `TrySend` 真正完成一次发送；
+ *          arm_locked 在锁集内登记 select 发送节点（接收者在环空时直接
+ *          取走并 `TrySelect`）；kClosed 映射为 `kClosed`。
+ * @param channel [in] 目标通道；可为空（立即 kNil）。
+ * @param value [in] 待发送值；要求可复制（与 ContextChannel 的 SendCase 一致）。
+ * @return 统一 `SelectCase`；可直接传给 `Select(...)`。
+ */
+template <typename T, std::size_t Cap>
+SelectCase SendCase(const std::shared_ptr<Channel<T, Cap>>& channel, T value) {
+  auto shared_value = std::make_shared<T>(std::move(value));
+  SelectCase result;
+  result.probe = [channel, shared_value] {
+    if (!channel) {
+      SelectProbe probe;
+      probe.ready = true;
+      probe.status = ContextChannelStatus::kNil;
+      probe.error = ChannelNilError();
+      return probe;
+    }
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      SelectProbe probe;
+      probe.ready = true;
+      probe.status = ContextChannelStatus::kInvalid;
+      probe.error = detail::ValueOperationError();
+      return probe;
+    } else {
+      const FastStatus status = channel->TrySend(*shared_value);
+      if (status == FastStatus::kWouldBlock) {
+        return SelectProbe{};
+      }
+      SelectProbe probe;
+      probe.ready = true;
+      if (status == FastStatus::kOk) {
+        probe.ok = true;
+        probe.status = ContextChannelStatus::kReady;
+      } else if (status == FastStatus::kClosed) {
+        probe.ok = false;
+        probe.status = ContextChannelStatus::kClosed;
+        probe.error = ChannelClosedError();
+      } else {
+        probe.ok = false;
+        probe.status = ContextChannelStatus::kNoScheduler;
+        probe.error = ChannelNoSchedulerError();
+      }
+      return probe;
+    }
+  };
+  result.arm = [channel, shared_value](
+                   const std::shared_ptr<detail::SelectWaitState>& state,
+                   std::size_t index) {
+    if constexpr (std::is_copy_constructible<T>::value) {
+      if (channel) {
+        channel->ArmSelectSend(state, index, *shared_value);
+      }
+    }
+  };
+  result.disarm = [channel](
+      const std::shared_ptr<detail::SelectWaitState>& state) {
+    if (channel) {
+      channel->DisarmSelect(state);
+    }
+  };
+  result.arm_checked = [channel, shared_value](
+      const std::shared_ptr<detail::SelectWaitState>& state,
+      std::size_t index) {
+    if constexpr (std::is_copy_constructible<T>::value) {
+      return !channel || channel->ArmSelectSend(state, index, *shared_value);
+    }
+    return true;
+  };
+  result.unsupported = !std::is_copy_constructible<T>::value;
+  result.lock_entry = detail::SelectLockEntry{
+      channel ? channel->SelectLockKey() : nullptr,
+      [](const void* key) noexcept {
+        static_cast<const Channel<T, Cap>*>(key)->SelectLock();
+      },
+      [](const void* key) noexcept {
+        static_cast<const Channel<T, Cap>*>(key)->SelectUnlock();
+      }};
+  result.arm_locked =
+      [channel, shared_value](const std::shared_ptr<detail::SelectWaitState>& state,
+                              std::size_t index, bool* notify) {
+        if constexpr (std::is_copy_constructible<T>::value) {
+          if (!channel) {
+            return false;
+          }
+          return channel->ArmSelectSendLocked(state, index, *shared_value,
+                                              notify);
+        }
+        return true;
+      };
+  result.disarm_locked =
+      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return channel ? channel->DisarmSelectLocked(state) : false;
+      };
+  result.notify_change = [channel] {
+    if (channel) {
+      channel->NotifySelectChange();
+    }
+  };
+  return result;
+}
+
 }  // namespace go2cpp

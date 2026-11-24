@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -54,6 +55,9 @@ namespace {
 // 定义在本文件末尾（同一个匿名命名空间）。保持"测试只改一个文件"的约定：
 // DoneCase / AfterCase 的场景与既有 channel 用例共享同一个模块与同一个 ctest 项。
 void RunSelectHelperCaseTests();
+
+// 新 `Channel<T, Cap>`（cap0/cap64）复用同一套 Select 语义的专项用例。
+void RunFastChannelSelectTests();
 
 }  // namespace
 
@@ -608,6 +612,9 @@ void run_channel_tests() {
     // `case <-time.After(d)`）专项：场景、泄漏与大数据量。放在最后执行，
     // 避免统计 TimerService 待处理数时受到前面用例残留定时器的干扰。
     RunSelectHelperCaseTests();
+
+    // 新 `Channel<T, Cap>` 复用同一套 `Select` 语义（cap0 与 cap64）。
+    RunFastChannelSelectTests();
 
     // P2-07: a change published while no generation watcher was registered
     // must be replayed to the next WaitForChange registration; before the fix
@@ -1164,6 +1171,403 @@ void RunSelectHelperCaseTests() {
     SelectHelperB4ConcurrentSelect();
     SelectHelperR1RandomSources();
     std::cout << "[perf] select helper cases finished" << '\n';
+}
+
+// ---------------------------------------------------------------------------
+// 新 `Channel<T, Cap>` 的 Select 覆盖（cap0 / cap64）
+//
+// 目标：同一套 `Select` / `RecvCase` / `SendCase` 语义同时跑在
+// `ContextChannel<int>` 与 `Channel<int, 0>` / `Channel<int, 64>` 上。
+// 只新增用例，不改 ContextChannel 的既有断言。
+// ---------------------------------------------------------------------------
+
+namespace select_channel_test {
+
+using namespace go2cpp;
+
+/// @brief 当前模板参数是否是 ContextChannel<int>（两种通道的 API 不同）。
+template <typename C>
+constexpr bool IsContextChannel() {
+  return std::is_same<C, ContextChannel<int>>::value;
+}
+
+template <typename C>
+bool TrySend(const std::shared_ptr<C>& channel, int value) {
+  if constexpr (IsContextChannel<C>()) {
+    return channel->TrySend(value).Ok();
+  } else {
+    return channel->TrySend(value) == FastStatus::kOk;
+  }
+}
+
+template <typename C>
+bool TryRecv(const std::shared_ptr<C>& channel, int* value) {
+  if constexpr (IsContextChannel<C>()) {
+    const auto result = channel->TryRecv();
+    if (!result.Ok()) {
+      return false;
+    }
+    if (value != nullptr) {
+      *value = result.ValueOrDefault();
+    }
+    return true;
+  } else {
+    return channel->TryRecv(*value) == FastStatus::kOk;
+  }
+}
+
+template <typename C>
+bool BlockingSend(const std::shared_ptr<C>& channel, int value) {
+  if constexpr (IsContextChannel<C>()) {
+    return channel->Send(value).Ok();
+  } else {
+    return channel->Send(value) == FastStatus::kOk;
+  }
+}
+
+template <typename C>
+bool BlockingRecv(const std::shared_ptr<C>& channel, int* value) {
+  if constexpr (IsContextChannel<C>()) {
+    const auto result = channel->Recv();
+    if (!result.Ok()) {
+      return false;
+    }
+    if (value != nullptr) {
+      *value = result.ValueOrDefault();
+    }
+    return true;
+  } else {
+    return channel->Recv(*value) == FastStatus::kOk;
+  }
+}
+
+template <typename C>
+bool WaitRecv(const std::shared_ptr<C>& channel, int* value,
+              std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  do {
+    if (TryRecv(channel, value)) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return false;
+}
+
+template <typename C>
+void Drain(const std::shared_ptr<C>& channel) {
+  int sink = -1;
+  while (TryRecv(channel, &sink)) {
+  }
+}
+
+template <typename C>
+void RunSuite(const std::shared_ptr<C>& a, const std::shared_ptr<C>& b,
+              std::size_t capacity) {
+  using namespace std::chrono_literals;
+  const bool buffered = capacity > 0;
+
+  // 1) Recv 多路：哪一路就绪就选哪一路。
+  if (buffered) {
+    GO2CPP_CHECK(TrySend(b, 11));
+    SelectResult result = Select({RecvCase(a), RecvCase(b)});
+    GO2CPP_CHECK(result.selected);
+    GO2CPP_CHECK(result.index == 1);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
+    GO2CPP_CHECK(result.Value<int>().value_or(-1) == 11);
+    GO2CPP_CHECK(TrySend(a, 22));
+    result = Select({RecvCase(a), RecvCase(b)});
+    GO2CPP_CHECK(result.selected);
+    GO2CPP_CHECK(result.index == 0);
+    GO2CPP_CHECK(result.Value<int>().value_or(-1) == 22);
+  } else {
+    // cap0：select 先挂起，发送方在另一线程完成 rendezvous。
+    std::atomic<int> hits{0};
+    std::atomic<int> sent{0};
+    std::thread receiver([&] {
+      const SelectResult first = Select({RecvCase(a), RecvCase(b)}, {}, 2s);
+      if (first.selected && first.index == 1 &&
+          first.Value<int>().value_or(-1) == 31) {
+        hits.fetch_add(1, std::memory_order_relaxed);
+      }
+      const SelectResult second = Select({RecvCase(a), RecvCase(b)}, {}, 2s);
+      if (second.selected && second.index == 0 &&
+          second.Value<int>().value_or(-1) == 32) {
+        hits.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread sender([&] {
+      if (BlockingSend(b, 31)) {
+        sent.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (BlockingSend(a, 32)) {
+        sent.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    GO2CPP_JOIN_WITH_WATCHDOG(receiver, 3s);
+    GO2CPP_JOIN_WITH_WATCHDOG(sender, 3s);
+    GO2CPP_CHECK(hits.load(std::memory_order_relaxed) == 2);
+    GO2CPP_CHECK(sent.load(std::memory_order_relaxed) == 2);
+  }
+
+  // 2) Send 多路：哪一路可发送就选哪一路。
+  if (buffered) {
+    for (std::size_t i = 0; i < capacity; ++i) {
+      GO2CPP_CHECK(TrySend(b, static_cast<int>(100 + i)));
+    }
+    const auto send_result = Select({SendCase(a, 41), SendCase(b, 42)});
+    GO2CPP_CHECK(send_result.selected);
+    GO2CPP_CHECK(send_result.index == 0);
+    GO2CPP_CHECK(send_result.status == ContextChannelStatus::kReady);
+    int received = -1;
+    GO2CPP_CHECK(TryRecv(a, &received));
+    GO2CPP_CHECK(received == 41);
+    Drain(b);
+  } else {
+    std::atomic<int> send_hit{0};
+    std::thread sender([&] {
+      const auto result = Select({SendCase(a, 51), SendCase(b, 52)}, {}, 2s);
+      if (result.selected && result.index == 0 &&
+          result.status == ContextChannelStatus::kReady) {
+        send_hit.store(1, std::memory_order_relaxed);
+      }
+    });
+    std::this_thread::sleep_for(2ms);
+    int received = -1;
+    GO2CPP_CHECK(WaitRecv(a, &received, 2s));
+    GO2CPP_CHECK(received == 51);
+    GO2CPP_JOIN_WITH_WATCHDOG(sender, 3s);
+    GO2CPP_CHECK(send_hit.load(std::memory_order_relaxed) == 1);
+  }
+
+  // 3) default：没有就绪分支时立即命中。
+  const auto default_result = Select({RecvCase(a), RecvCase(b), DefaultCase()});
+  GO2CPP_CHECK(default_result.selected);
+  GO2CPP_CHECK(default_result.index == 2);
+  GO2CPP_CHECK(default_result.status == ContextChannelStatus::kReady);
+
+  // 4) timeout：没有就绪分支且无 default 时返回 kTimedOut。
+  const auto timeout_result = Select({RecvCase(a), RecvCase(b)}, {}, 10ms);
+  GO2CPP_CHECK(!timeout_result.selected);
+  GO2CPP_CHECK(timeout_result.status == ContextChannelStatus::kTimedOut);
+
+  // 5) 随机起点：两个都就绪时，两个通道都要有机会被选中。
+  if (buffered) {
+    int first_hits = 0;
+    int second_hits = 0;
+    for (int i = 0; i < 64; ++i) {
+      GO2CPP_CHECK(TrySend(a, i));
+      GO2CPP_CHECK(TrySend(b, i));
+      const auto result = Select({RecvCase(a), RecvCase(b)});
+      GO2CPP_CHECK(result.selected);
+      if (result.index == 0) {
+        ++first_hits;
+      } else if (result.index == 1) {
+        ++second_hits;
+      }
+      Drain(a);
+      Drain(b);
+    }
+    GO2CPP_CHECK(first_hits > 0);
+    GO2CPP_CHECK(second_hits > 0);
+  }
+
+  // 6) Select 先挂起，后到的发送要能唤醒它（cap0 直交，capN 入环）。
+  {
+    std::atomic<int> hit{0};
+    std::thread waiter([&] {
+      const SelectResult result = Select({RecvCase(a), RecvCase(b)}, {}, 2s);
+      if (result.selected && result.index == 1 &&
+          result.Value<int>().value_or(-1) == 61) {
+        hit.store(1, std::memory_order_relaxed);
+      }
+    });
+    std::this_thread::sleep_for(2ms);
+    if (buffered) {
+      GO2CPP_CHECK(TrySend(b, 61));
+      GO2CPP_JOIN_WITH_WATCHDOG(waiter, 3s);
+    } else {
+      std::atomic<int> sent{0};
+      std::thread sender([&] {
+        if (BlockingSend(b, 61)) {
+          sent.store(1, std::memory_order_relaxed);
+        }
+      });
+      GO2CPP_JOIN_WITH_WATCHDOG(waiter, 3s);
+      GO2CPP_JOIN_WITH_WATCHDOG(sender, 3s);
+      GO2CPP_CHECK(sent.load(std::memory_order_relaxed) == 1);
+    }
+    GO2CPP_CHECK(hit.load(std::memory_order_relaxed) == 1);
+  }
+
+  // 7) 有缓冲时的 FIFO：连续 Select 依次拿到 1/2/3。
+  if (buffered) {
+    for (int i = 1; i <= 3; ++i) {
+      GO2CPP_CHECK(TrySend(a, i));
+    }
+    for (int i = 1; i <= 3; ++i) {
+      const SelectResult result = Select({RecvCase(a)});
+      GO2CPP_CHECK(result.selected);
+      GO2CPP_CHECK(result.Value<int>().value_or(-1) == i);
+    }
+  }
+
+  // 8) Select 发送先挂起，后到的接收要能完成它。
+  if (buffered) {
+    for (std::size_t i = 0; i < capacity; ++i) {
+      GO2CPP_CHECK(TrySend(a, static_cast<int>(200 + i)));
+    }
+    std::atomic<int> send_hit{0};
+    std::thread sender([&] {
+      const auto result = Select({SendCase(a, 99)}, {}, 2s);
+      if (result.selected && result.index == 0 &&
+          result.status == ContextChannelStatus::kReady) {
+        send_hit.store(1, std::memory_order_relaxed);
+      }
+    });
+    std::this_thread::sleep_for(2ms);
+    std::atomic<int> got_99{0};
+    std::thread receiver([&] {
+      for (std::size_t i = 0; i <= capacity; ++i) {
+        int value = -1;
+        if (!BlockingRecv(a, &value)) {
+          break;
+        }
+        if (value == 99) {
+          got_99.store(1, std::memory_order_relaxed);
+          break;
+        }
+      }
+    });
+    GO2CPP_JOIN_WITH_WATCHDOG(receiver, 5s);
+    GO2CPP_JOIN_WITH_WATCHDOG(sender, 3s);
+    GO2CPP_CHECK(got_99.load(std::memory_order_relaxed) == 1);
+    GO2CPP_CHECK(send_hit.load(std::memory_order_relaxed) == 1);
+  } else {
+    std::atomic<int> send_hit{0};
+    std::thread sender([&] {
+      const auto result = Select({SendCase(a, 99)}, {}, 2s);
+      if (result.selected && result.index == 0 &&
+          result.status == ContextChannelStatus::kReady) {
+        send_hit.store(1, std::memory_order_relaxed);
+      }
+    });
+    std::this_thread::sleep_for(2ms);
+    int received = -1;
+    GO2CPP_CHECK(WaitRecv(a, &received, 2s));
+    GO2CPP_CHECK(received == 99);
+    GO2CPP_JOIN_WITH_WATCHDOG(sender, 3s);
+    GO2CPP_CHECK(send_hit.load(std::memory_order_relaxed) == 1);
+  }
+
+  // 9) 关闭唤醒 select 接收：返回 kClosed，而不是永久等待。
+  {
+    (void)a->Close();
+    const auto closed = Select({RecvCase(a), RecvCase(b)}, {}, 100ms);
+    GO2CPP_CHECK(closed.selected);
+    GO2CPP_CHECK(closed.index == 0);
+    GO2CPP_CHECK(closed.status == ContextChannelStatus::kClosed);
+  }
+}
+
+/// @brief 并发压力：多生产者 + 多 Select 消费者，验证不丢值、不重复。
+///
+/// @param channel [in] 目标通道（cap0 或 capN）。
+/// @param producers [in] 生产者线程数。
+/// @param consumers [in] 消费者线程数。
+/// @param per_producer [in] 每个生产者发送的值数（总数需被 consumers 整除）。
+/// @param buffered [in] true 用 TrySend 忙等（capN），false 用阻塞 Send（cap0）。
+template <typename C>
+void RunConcurrentStress(const std::shared_ptr<C>& channel, int producers,
+                         int consumers, int per_producer, bool buffered) {
+  using namespace std::chrono_literals;
+  const int total = producers * per_producer;
+  const int per_consumer = total / consumers;
+  std::atomic<int> consumed{0};
+  std::atomic<int> send_failures{0};
+  std::atomic<int> select_failures{0};
+  std::atomic<long long> sum{0};
+  std::vector<std::thread> threads;
+  threads.reserve(static_cast<std::size_t>(producers + consumers));
+  for (int p = 0; p < producers; ++p) {
+    threads.emplace_back([&, p] {
+      for (int i = 0; i < per_producer; ++i) {
+        const int value = p * per_producer + i;
+        if (buffered) {
+          while (!TrySend(channel, value)) {
+            std::this_thread::yield();
+          }
+        } else if (!BlockingSend(channel, value)) {
+          send_failures.fetch_add(1, std::memory_order_relaxed);
+          return;
+        }
+      }
+    });
+  }
+  for (int c = 0; c < consumers; ++c) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < per_consumer; ++i) {
+        const SelectResult result = Select({RecvCase(channel)}, {}, 5s);
+        if (!result.selected ||
+            result.status != ContextChannelStatus::kReady) {
+          select_failures.fetch_add(1, std::memory_order_relaxed);
+          return;
+        }
+        sum.fetch_add(result.Value<int>().value_or(-1),
+                      std::memory_order_relaxed);
+        consumed.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+  for (auto& thread : threads) {
+    GO2CPP_JOIN_WITH_WATCHDOG(thread, 10s);
+  }
+  const long long expected_sum =
+      static_cast<long long>(total) * (total - 1) / 2;
+  GO2CPP_CHECK(consumed.load() == total);
+  GO2CPP_CHECK(send_failures.load() == 0);
+  GO2CPP_CHECK(select_failures.load() == 0);
+  GO2CPP_CHECK(sum.load() == expected_sum);
+}
+
+}  // namespace select_channel_test
+
+void RunFastChannelSelectTests() {
+    using namespace go2cpp;
+    using select_channel_test::RunConcurrentStress;
+    using select_channel_test::RunSuite;
+    go2cpp_tests::announce(
+        "new Channel<T, Cap>: same Select semantics (cap0/cap64)");
+    {
+      auto a = MakeChannel<int>(0);
+      auto b = MakeChannel<int>(0);
+      RunSuite(a, b, 0);
+    }
+    {
+      auto a = MakeChannel<int>(64);
+      auto b = MakeChannel<int>(64);
+      RunSuite(a, b, 64);
+    }
+    {
+      auto a = std::make_shared<Channel<int, 0>>();
+      auto b = std::make_shared<Channel<int, 0>>();
+      RunSuite(a, b, 0);
+    }
+    {
+      auto a = std::make_shared<Channel<int, 64>>();
+      auto b = std::make_shared<Channel<int, 64>>();
+      RunSuite(a, b, 64);
+    }
+    // 并发压力：2 生产者 x 4 消费者 x 250 条；Select 与普通 Send/TrySend
+    // 混合，验证 cap0 的直交与 cap64 的「入环 + 唤醒」都不丢不重。
+    {
+      auto channel = std::make_shared<Channel<int, 64>>();
+      RunConcurrentStress(channel, 2, 4, 250, true);
+    }
+    {
+      auto channel = std::make_shared<Channel<int, 0>>();
+      RunConcurrentStress(channel, 2, 4, 250, false);
+    }
 }
 
 }  // namespace

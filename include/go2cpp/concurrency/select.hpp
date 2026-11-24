@@ -68,6 +68,12 @@ class SendOnlyChannel;
 template <typename T>
 class RecvOnlyChannel;
 
+// 新数据面 `Channel<T, Cap>`（concurrency/fast_channel.hpp）同样复用本文件的
+// `SelectCase` / `Select`：它与 `ContextChannel` 共用同一套
+// `SelectWaitState` / `SelectProbe` / `detail::SelectLockSet` 协议，只是同名
+// 的 `RecvCase`/`SendCase` 重载定义在 fast_channel.hpp（那里有 FastStatus 与
+// Channel 的完整定义，本文件不能反向包含它）。**不存在第二套 Select API。**
+
 
 /**
  * @brief Channel/Select 操作结果状态。
