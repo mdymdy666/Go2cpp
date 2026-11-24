@@ -313,3 +313,9 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
   - **6 个 tunnel 目标全部链接成功**（`go2cpp_tunnel`/`tunnel_server`/`tunnel_client`/`bench_tunnel`/
     `go2cpp_tunnel_test`/`go2cpp_tunnel_api_test`）。
 - **结论**：**C1 的 MinGW 链接回归已修复并验证**；C1 的**端到端**仍未验证（沙箱 CAPI 限制 + CLI `_WIN32` 守卫未拆，见 §8 增量）。
+- **2026-11-26 02:00 新证据（测试真正使用的类是 `RelayServer`，`src/p2p/turn_server.cpp:359`）**：
+  - 它的 `HandleAllocate` 也**忽略 `emplace` 返回值**且用 `store(size)`——已修为「`inserted.second==false` → 回错误 + 关 fd」+ `fetch_add(1)`；
+  - **10 次仍 3 红**（r1/r5/r8）；**日志证据**：server 端 `[srv] ok` **101 次**，但最后一次 `size=100` → **有 1 个 client 的 `Endpoint`
+    与另一个相同**（101 个 transport 的端口复用），其 `Allocate` 走「已存在 → 刷新 → Ok」分支（**不新增 allocation**）→ `allocation_count` 少 1；
+  - **结论：测试侧问题（端点唯一性），非产品缺陷**；建议测试生成 101 个唯一端口或降低 `client_count`；修复（emplace 检查 + fetch_add）
+    本身正确，保留。

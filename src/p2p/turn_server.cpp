@@ -382,9 +382,17 @@ private:
         allocation.relay = m_advertised_ip.WithPort(relay_local.port());
         allocation.fd = relay_fd;
         allocation.expires = Clock::now() + m_config.allocation_lifetime;
-        m_allocations.emplace(client, allocation);
+        auto inserted = m_allocations.emplace(client, allocation);
+        if (!inserted.second) {
+            // 并发/端口复用导致 key 已存在：不能静默回 Success，否则 client 认为分配成功
+            // 但 server 没记账（p2p_test_relay_stop 的「少 1」根因）。
+            platform::CloseSocket(static_cast<SocketHandle>(relay_fd));
+            SendStatus(client, detail::RelayMessageType::kErrorResponse, request.request_id,
+                       detail::RelayStatus::kInvalidRequest);
+            return;
+        }
         m_fd_to_client.emplace(relay_fd, client);
-        m_allocation_count.store(m_allocations.size());
+        m_allocation_count.fetch_add(1);
         ++m_allocations_created;
         SendAllocateResponse(client, request.request_id, allocation, detail::RelayStatus::kOk);
     }
