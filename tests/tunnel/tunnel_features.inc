@@ -35,6 +35,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1375,6 +1377,286 @@ void TestSpawnFailureObservable() {
 }
 #endif  // !defined(_WIN32)
 
+// ============================================================================
+// C2 per-token ACL / 多租户
+//
+// 覆盖：token A 允许 CIDR 并上线、token B 的 CIDR 不含测试来源被拒；
+//       domain 精确/通配（含多级后缀）；无规则默认拒绝 + 显式放行；
+//       未列出的 token 无法认证；ACL 文件解析；公网 403 与 IPv6 CIDR。
+// ============================================================================
+
+/// ACL 用例的公共 server 配置（端口内核分配、回环 display）。
+TunnelServerConfig AclBaseConfig() {
+    TunnelServerConfig config;
+    config.control_port = 0;
+    config.public_port = 0;
+    config.display_host = "127.0.0.1";
+    config.recv_queue_cap = 4U * 1024U * 1024U;
+    config.drain_timeout_ms = 1000;
+    return config;
+}
+
+/// 起一套 server + 本地目标 + client；`online_out` 回传是否上线。
+std::unique_ptr<EndToEnd> StartAclStack(const TunnelServerConfig& server_config,
+                                        const std::string& token,
+                                        const std::string& subdomain,
+                                        bool* online_out,
+                                        int wait_ms = 3000) {
+    auto stack = std::make_unique<EndToEnd>();
+    stack->local = std::make_unique<MiniHttpServer>();
+    if (!stack->local->Start(LocalHandler)) {
+        return nullptr;
+    }
+    stack->server = std::make_unique<TunnelServer>(server_config);
+    go2cpp::ErrorPtr error;
+    if (!stack->server->Start(&error)) {
+        std::fprintf(stderr, "ACL server start failed: %s\n",
+                     go2cpp::ErrorMessage(error).c_str());
+        return nullptr;
+    }
+    TunnelClientConfig client_config;
+    client_config.server_host = "127.0.0.1";
+    client_config.server_port = stack->server->control_port();
+    client_config.local_host = "127.0.0.1";
+    client_config.local_port = stack->local->port();
+    client_config.subdomain = subdomain;
+    client_config.token = token;
+    client_config.reconnect_min_ms = 100;
+    client_config.reconnect_max_ms = 300;
+    client_config.hello_timeout_ms = 3000;
+    stack->client = std::make_unique<TunnelClient>(client_config);
+    if (!stack->client->Start(&error)) {
+        return nullptr;
+    }
+    const bool online = stack->client->WaitOnline(wait_ms);
+    if (online_out != nullptr) {
+        *online_out = online;
+    }
+    return stack;
+}
+
+/// 指定拨号地址的 HTTP 请求（IPv6 公网 403 用例需要 ::1）。
+std::string HttpRequestTo(const std::string& dial_host, std::uint16_t port,
+                          const std::string& host_header,
+                          const std::string& path) {
+    std::string error;
+    TcpConn::Ptr conn = TcpConn::Dial(dial_host, port, 3000, &error);
+    if (!conn) {
+        return {};
+    }
+    const std::string request = "GET " + path + " HTTP/1.1\r\nHost: " +
+                                host_header + "\r\nConnection: close\r\n\r\n";
+    if (!conn->WriteAll(request.data(), request.size(), 5000, nullptr)) {
+        conn->Shutdown();
+        return {};
+    }
+    std::string response;
+    std::vector<char> chunk(16384);
+    for (;;) {
+        const go2cpp::tunnel::IoResult result =
+            conn->Read(chunk.data(), chunk.size(), 3000);
+        if (!result.ok()) {
+            break;
+        }
+        response.append(chunk.data(), result.count);
+    }
+    conn->Shutdown();
+    return response;
+}
+
+/// 单测 1：CIDR allow/deny、domain 通配/精确、默认拒绝、未列出 token。
+void TestTokenAclPolicy() {
+    std::printf("[test] 13. C2 per-token ACL（CIDR/domain/默认拒绝）\n");
+    // A：cidr 127/8 + domain *.example.com（多级后缀）→ 上线且公网 200。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.domain = "tunnel.example.com";
+        config.token_acl =
+            "tokenA=cidr:127.0.0.0/8,domain:*.example.com;"
+            "tokenB=cidr:10.99.0.0/16,domain:*.example.com;"
+            "tokenC=cidr:127.0.0.0/8,domain:shop.tunnel.example.com;"
+            "tokenD=";
+        bool online = false;
+        std::unique_ptr<EndToEnd> stack =
+            StartAclStack(config, "tokenA", "shop", &online);
+        TUNNEL_CHECK(stack != nullptr);
+        if (stack) {
+            TUNNEL_CHECK(online);
+            if (online) {
+                const std::string response = HttpRequest(
+                    stack->server->public_port(), "127.0.0.1", "/shop/");
+                TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
+            }
+        }
+    }
+    // B：token B 的 CIDR（10.99/16）不含测试来源 127.0.0.1 → 注册被拒。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.token_acl =
+            "tokenA=cidr:127.0.0.0/8;tokenB=cidr:10.99.0.0/16";
+        bool online = true;
+        std::unique_ptr<EndToEnd> stack =
+            StartAclStack(config, "tokenB", "shopb", &online, 1500);
+        TUNNEL_CHECK(stack != nullptr);
+        TUNNEL_CHECK(!online);
+    }
+    // C：domain 精确 shop.tunnel.example.com：other 被拒、shop 放行。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.domain = "tunnel.example.com";
+        config.token_acl =
+            "tokenC=cidr:127.0.0.0/8,domain:shop.tunnel.example.com";
+        bool online = true;
+        std::unique_ptr<EndToEnd> denied =
+            StartAclStack(config, "tokenC", "other", &online, 1500);
+        TUNNEL_CHECK(denied != nullptr);
+        TUNNEL_CHECK(!online);
+        bool allowed = false;
+        std::unique_ptr<EndToEnd> matched =
+            StartAclStack(config, "tokenC", "shop", &allowed);
+        TUNNEL_CHECK(matched != nullptr);
+        TUNNEL_CHECK(allowed);
+    }
+    // D：无规则 = 默认拒绝；--acl-default-allow 才放行（租户需在 ACL 中）。
+    {
+        TunnelServerConfig denied_config = AclBaseConfig();
+        denied_config.token_acl = "tokenD=";
+        bool online = true;
+        std::unique_ptr<EndToEnd> denied =
+            StartAclStack(denied_config, "tokenD", "shopd", &online, 1500);
+        TUNNEL_CHECK(denied != nullptr);
+        TUNNEL_CHECK(!online);
+
+        TunnelServerConfig allowed_config = denied_config;
+        allowed_config.acl_default_allow = true;
+        bool allowed = false;
+        std::unique_ptr<EndToEnd> granted =
+            StartAclStack(allowed_config, "tokenD", "shopd", &allowed);
+        TUNNEL_CHECK(granted != nullptr);
+        TUNNEL_CHECK(allowed);
+    }
+    // E：未列出的 token 没有 PSK，认证阶段即被拒（默认放行也救不了）。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.token_acl = "tokenA=cidr:127.0.0.0/8";
+        config.acl_default_allow = true;
+        bool online = true;
+        std::unique_ptr<EndToEnd> stack =
+            StartAclStack(config, "tokenX", "shopx", &online, 1500);
+        TUNNEL_CHECK(stack != nullptr);
+        TUNNEL_CHECK(!online);
+    }
+}
+
+/// 单测 2：公网访客来源 IP 的 cidr 规则 → 403；IPv6 规则匹配 → 200。
+void TestTokenAclPublicForbidden() {
+    std::printf("[test] 14. C2 ACL 公网 403 / IPv6 CIDR\n");
+    TunnelServerConfig config = AclBaseConfig();
+    config.public_host = "::";  // 公网走 IPv6，控制仍走 IPv4 回环
+    config.token_acl =
+        "tokenV4=cidr:127.0.0.0/8;tokenV6=cidr:127.0.0.0/8,cidr:[::1]/128";
+    bool online = false;
+    std::unique_ptr<EndToEnd> v4 =
+        StartAclStack(config, "tokenV4", "v4shop", &online);
+    if (!v4 || !online) {
+        // 环境无 IPv6 监听能力（CI 容器可能关闭）：明确 SKIP，不算通过。
+        std::printf("        IPv6 公网监听不可用，SKIP\n");
+        return;
+    }
+    const std::string denied = HttpRequestTo(
+        "::1", v4->server->public_port(), "127.0.0.1", "/v4shop/");
+    TUNNEL_CHECK(!denied.empty());
+    TUNNEL_CHECK_EQ(ResponseStatus(denied), 403);
+    TUNNEL_CHECK(ResponseBody(denied).find("ACL") != std::string::npos);
+
+    bool online6 = false;
+    std::unique_ptr<EndToEnd> v6 =
+        StartAclStack(config, "tokenV6", "v6shop", &online6);
+    TUNNEL_CHECK(v6 != nullptr);
+    if (v6) {
+        TUNNEL_CHECK(online6);
+        if (online6) {
+            const std::string allowed = HttpRequestTo(
+                "::1", v6->server->public_port(), "127.0.0.1", "/v6shop/");
+            TUNNEL_CHECK_EQ(ResponseStatus(allowed), 200);
+        }
+    }
+}
+
+/// 单测 3：--acl-file 路径（注释/空行/换行）与文件缺失的失败关闭。
+void TestTokenAclFile() {
+    std::printf("[test] 15. C2 ACL 文件解析\n");
+    namespace fs = std::filesystem;
+    const fs::path path =
+        fs::temp_directory_path() / "go2cpp_tunnel_acl_test.txt";
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << "# C2 ACL fixture\n"
+                  "\n"
+                  "fileToken=cidr:127.0.0.0/8,domain:*.example.com\n"
+                  "secondToken=cidr:10.0.0.0/8\n";
+    }
+    TunnelServerConfig config = AclBaseConfig();
+    config.domain = "tunnel.example.com";
+    config.acl_file = path.string();
+    bool online = false;
+    std::unique_ptr<EndToEnd> stack =
+        StartAclStack(config, "fileToken", "fileshop", &online);
+    TUNNEL_CHECK(stack != nullptr);
+    TUNNEL_CHECK(online);
+    stack.reset();
+
+    std::error_code ignored;
+    fs::remove(path, ignored);
+
+    TunnelServerConfig missing = AclBaseConfig();
+    missing.acl_file =
+        (fs::temp_directory_path() / "go2cpp_acl_missing_404.txt").string();
+    TunnelServer server(missing);
+    go2cpp::ErrorPtr error;
+    TUNNEL_CHECK(!server.Start(&error));
+    TUNNEL_CHECK(error != nullptr);
+}
+
+/// 单测 4：配置错误必须失败关闭（不静默降级为「无 ACL / 无鉴权」）。
+void TestTokenAclStartValidation() {
+    std::printf("[test] 16. C2 ACL 配置校验\n");
+    // 同时给内联与文件 → 拒绝。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.token_acl = "a=cidr:127.0.0.0/8";
+        config.acl_file = "/tmp/also-given.txt";
+        TunnelServer server(config);
+        go2cpp::ErrorPtr error;
+        TUNNEL_CHECK(!server.Start(&error));
+    }
+    // --token 未列入 ACL → 拒绝（不做隐式管理员旁路）。
+    {
+        TunnelServerConfig config = AclBaseConfig();
+        config.token = "legacy-token";
+        config.token_acl = "a=cidr:127.0.0.0/8";
+        TunnelServer server(config);
+        go2cpp::ErrorPtr error;
+        TUNNEL_CHECK(!server.Start(&error));
+    }
+    // 非法 CIDR / 未知规则类型 / 重复 token / 空 ACL → 全部拒绝。
+    const char* invalid_specs[] = {
+        "a=cidr:10.0.0.0/33",
+        "a=cidr:not-an-ip",
+        "a=domain:*.example.com,*",
+        "a=allow:10.0.0.0/8",
+        "a=cidr:10.0.0.0/8; a=domain:x",
+        "   ",
+    };
+    for (const char* spec : invalid_specs) {
+        TunnelServerConfig config = AclBaseConfig();
+        config.token_acl = spec;
+        TunnelServer server(config);
+        go2cpp::ErrorPtr error;
+        TUNNEL_CHECK(!server.Start(&error));
+    }
+}
+
 }  // namespace
 
 /// 入口：由 test_tunnel.cpp 的 main 调用（集中注册，便于失败定位）。
@@ -1384,6 +1666,10 @@ void RunTunnelFeatureTests() {
     TestSubdomainAlreadyInUse();
     TestMaxStreamsOverflow503();
     TestHeadKeepAliveNoLeak();
+    TestTokenAclPolicy();
+    TestTokenAclPublicForbidden();
+    TestTokenAclFile();
+    TestTokenAclStartValidation();
 #if !defined(_WIN32)
     TestCliTokenExitCodes();
     TestSpawnFailureObservable();

@@ -95,6 +95,14 @@ void PrintUsage(const char* program) {
         "                          设置后优先用 <子域名>.<后缀> 路由\n"
         "  --token <令牌>          必填：客户端必须携带同值 token；\n"
         "                          不提供或为空 → 直接退出（不允许无鉴权启动）\n"
+        "  --token-acl <规则>      per-token ACL（C2 多租户）：\n"
+        "                          \"token1=cidr:10.0.0.0/8,domain:*.example.com;token2=...\"\n"
+        "                          每个 token 规则独立；无规则 = 拒绝；\n"
+        "                          启用后可不给 --token（租户凭据由 ACL 定义）\n"
+        "  --acl-file <路径>       从文件读 ACL（格式同 --token-acl，换行或 ;\n"
+        "                          分隔，# 开头为注释）；与 --token-acl 互斥\n"
+        "  --acl-default-allow     无规则的租户默认放行（默认拒绝；\n"
+        "                          未列出的 token 仍然无法通过认证）\n"
         "  --metrics-token <令牌>  内部端点 /__tunnel__/metrics、\n"
         "                          /__tunnel__/status 的访问令牌（默认空=仅允许\n"
         "                          回环来源访问；设置后需带 X-Tunnel-Metrics-Token，\n"
@@ -124,6 +132,11 @@ void PrintUsage(const char* program) {
         "  " +
         program +
         " --public-port 8443 --control-port 7443 --token <token>\n"
+        "  " +
+        program +
+        " --public-port 8443 --control-port 7443 \\\n"
+        "      --token-acl \"teamA=cidr:10.0.0.0/8,domain:*.a.example.com;"
+        "teamB=cidr:192.0.2.0/24\"\n"
         "\n"
         "启动后客户端执行:\n"
         "  tunnel-client --server <vps-ip>:7443 --local 8080 --subdomain shop";
@@ -311,6 +324,25 @@ int main(int argc, char** argv) {
                 return 2;
             }
             config.token = value;
+        } else if (argument == "--token-acl") {
+            const char* value = NextArg(argc, argv, &index, "--token-acl");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --token-acl（不能为空；示例 "
+                       "\"token=cidr:10.0.0.0/8,domain:*.example.com\"）";
+                return 2;
+            }
+            config.token_acl = value;
+        } else if (argument == "--acl-file") {
+            const char* value = NextArg(argc, argv, &index, "--acl-file");
+            if (value == nullptr || *value == '\0') {
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                    << "错误: 非法 --acl-file（需要 ACL 文件路径）";
+                return 2;
+            }
+            config.acl_file = value;
+        } else if (argument == "--acl-default-allow") {
+            config.acl_default_allow = true;
         } else if (argument == "--metrics-token") {
             const char* value =
                 NextArg(argc, argv, &index, "--metrics-token");
@@ -392,12 +424,22 @@ int main(int argc, char** argv) {
         }
     }
 
-    // token 必填：空 token 历史上等于「无鉴权模式」，任何子域可注册。
-    // 在这里拦截 + 打印完整用法，比让 Start() 返回一句错误更好运维。
-    if (config.token.empty()) {
+    // 鉴权必填（两种模式）：
+    //   1) 旧单 token：--token 非空；
+    //   2) C2 per-token ACL：--token-acl 或 --acl-file 至少一个，租户凭据在
+    //      ACL 内定义，因此 --token 可省略；两者同给时拒绝（歧义配置）。
+    const bool acl_configured =
+        !config.token_acl.empty() || !config.acl_file.empty();
+    if (!config.token_acl.empty() && !config.acl_file.empty()) {
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "错误: --token-acl 与 --acl-file 互斥（只能给一个）";
+        return 2;
+    }
+    if (config.token.empty() && !acl_configured) {
         PrintUsage(argv[0]);
         GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
-            << "错误: 必须提供 --token <令牌>（空 token 会让任何子域可注册）";
+            << "错误: 必须提供 --token <令牌>，或 --token-acl/--acl-file "
+               "（空鉴权会让任何子域可注册）";
         return 2;
     }
 
@@ -521,6 +563,16 @@ int main(int argc, char** argv) {
             << "<子域名>." << config.domain << ":"
             << static_cast<unsigned>(server.public_port()) << "/";
     }
+    GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
+        << "  鉴权       : "
+        << (acl_configured
+                ? std::string("per-token ACL（") +
+                      (config.acl_file.empty() ? "--token-acl"
+                                               : "--acl-file " +
+                                                     config.acl_file) +
+                      "；无规则=" +
+                      (config.acl_default_allow ? "放行" : "拒绝") + "）"
+                : std::string("单 token（--token；C2 ACL 未启用）"));
     GO2CPP_LOG_INFO(GO2CPP_LOG_NAME("tunnel"))
         << "  TLS        : "
         << (server.public_tls()

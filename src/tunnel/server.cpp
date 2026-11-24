@@ -40,6 +40,7 @@
 #endif
 #include <deque>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <system_error>
 #include <thread>
@@ -97,6 +98,10 @@ constexpr const char kMetricBytesOutName[] = "go2cpp_tunnel_bytes_out_total";
 constexpr const char kMetricBytesOutHelp[] = "Bytes tunnel -> public";
 constexpr const char kMetricOnlineName[] = "go2cpp_tunnel_online";
 constexpr const char kMetricOnlineHelp[] = "Currently online tunnels";
+/// C2：per-token ACL 拒绝次数（注册侧 + 公网 403 合计）。
+constexpr const char kMetricAclDeniedName[] = "go2cpp_tunnel_acl_denied_total";
+constexpr const char kMetricAclDeniedHelp[] =
+    "Control registrations / public requests rejected by per-token ACL";
 
 /// 内部保留子域名：租户不得占用 `/__tunnel__` 这个路径段。
 ///
@@ -973,7 +978,440 @@ bool IsLoopbackPeer(const std::string& peer_text) {
     // RFC 1122：127.0.0.0/8 全部是回环地址。
     return host.size() >= 4 && host.compare(0, 4, "127.") == 0;
 }
+
+// ============================================================================
+// C2 per-token ACL：解析与匹配
+//
+// 参照工业界做法（详见 docs/reports/t3/tunnel-acl-plan.md）：
+//   - nginx http_access_module：cidr 规则是「按来源 IP 的 allow 列表」；
+//   - Kubernetes Ingress / Traefik ipWhiteList：CIDR 列表 + 默认拒绝；
+//   - libcurl CURLOPT_PROXYAUTH/HTTPAUTH：凭证与认证方式分离——本实现里
+//     token 是凭证（PSK 挑战应答），ACL 是授权策略，两者独立配置。
+// ============================================================================
+
+/// ACL 文件上限；超过直接拒绝启动（防止误配设备文件/超大文件）。
+constexpr std::size_t kMaxAclFileBytes = 1024U * 1024U;
+
+/// ACL 文本去空白：比 Trim 多处理 CR/LF（文件按行解析）。
+std::string TrimAclText(const std::string& text) {
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end) {
+        const char character = text[begin];
+        if (character != ' ' && character != '\t' && character != '\r' &&
+            character != '\n') {
+            break;
+        }
+        ++begin;
+    }
+    while (end > begin) {
+        const char character = text[end - 1];
+        if (character != ' ' && character != '\t' && character != '\r' &&
+            character != '\n') {
+            break;
+        }
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+/**
+ * @brief 从 `PeerText()` 的 `ip:port` 里取出纯 IP 文本（v4 / v6 通用）。
+ *
+ * @details 与 `HostOnly` 的区别：IPv6 的 `::1:1234` 有多个冒号，`HostOnly`
+ *          会原样返回「地址+端口」，拿去做 CIDR 匹配必然失败。这里固定按
+ *          **最后一个冒号**切分；末尾不是 1–5 位十进制端口时保守返回原串
+ *          （调用方按不匹配处理，失败关闭）。
+ */
+std::string PeerAddressOnly(const std::string& peer_text) {
+    if (peer_text.empty()) {
+        return peer_text;
+    }
+    std::string text = peer_text;
+    if (text.front() == '[') {
+        const std::size_t close = text.find(']');
+        if (close != std::string::npos) {
+            return text.substr(1, close - 1);
+        }
+    }
+    const std::size_t colon = text.rfind(':');
+    if (colon == std::string::npos) {
+        return text;
+    }
+    const std::string port = text.substr(colon + 1);
+    if (port.empty() || port.size() > 5U ||
+        port.find_first_not_of("0123456789") != std::string::npos) {
+        return text;
+    }
+    return text.substr(0, colon);
+}
+
+/// 解析 `10.0.0.0/8`、`127.0.0.1`、`2001:db8::/32` 形式的 CIDR 规则。
+bool ParseAclCidr(const std::string& text, detail::TunnelAclCidr* out) {
+    if (out == nullptr || text.empty()) {
+        return false;
+    }
+    const std::size_t slash = text.find('/');
+    const std::string raw_address =
+        TrimAclText(text.substr(0, slash == std::string::npos ? text.size()
+                                                              : slash));
+    // 允许 `cidr:[::1]/128` 的方括号写法：规则本身用 ':' 分隔类型，IPv6
+    // 地址里的 ':' 会让 `cidr:::1/128` 难以阅读（两种写法都支持）。
+    std::string address = raw_address;
+    if (address.size() >= 2U && address.front() == '[' &&
+        address.back() == ']') {
+        address = address.substr(1, address.size() - 2U);
+    }
+    if (address.empty()) {
+        return false;
+    }
+    detail::TunnelAclCidr rule;
+    int max_bits = 0;
+    struct in_addr v4 {};
+    struct in6_addr v6 {};
+    if (::inet_pton(AF_INET, address.c_str(), &v4) == 1) {
+        std::memcpy(rule.prefix, &v4, sizeof(v4));
+        rule.family = AF_INET;
+        max_bits = 32;
+    } else if (::inet_pton(AF_INET6, address.c_str(), &v6) == 1) {
+        std::memcpy(rule.prefix, &v6, sizeof(v6));
+        rule.family = AF_INET6;
+        max_bits = 128;
+    } else {
+        return false;
+    }
+    int bits = max_bits;
+    if (slash != std::string::npos) {
+        const std::string bits_text = TrimAclText(text.substr(slash + 1));
+        if (bits_text.empty()) {
+            return false;
+        }
+        char* end = nullptr;
+        const unsigned long value = std::strtoul(bits_text.c_str(), &end, 10);
+        if (end == nullptr || *end != '\0' ||
+            value > static_cast<unsigned long>(max_bits)) {
+            return false;
+        }
+        bits = static_cast<int>(value);
+    }
+    rule.bits = static_cast<std::uint8_t>(bits);
+    // 归零 host 位：CIDR 是「前 bits 位相等」，保留掩码外的位会让
+    // `10.0.0.5/8` 变成只匹配 10.0.0.5（与 nginx allow 语义不一致）。
+    const std::size_t full = static_cast<std::size_t>(bits) / 8U;
+    const unsigned remainder = static_cast<unsigned>(bits) % 8U;
+    if (remainder != 0U) {
+        rule.prefix[full] &= static_cast<std::uint8_t>(0xFFU << (8U - remainder));
+    }
+    for (std::size_t index = full + (remainder != 0U ? 1U : 0U); index < 16U;
+         ++index) {
+        rule.prefix[index] = 0;
+    }
+    *out = rule;
+    return true;
+}
+
+/// 域模式合法性：只允许 `*`（任意）、`*.suffix`（一个或多个左侧标签）
+/// 或精确主机名；`*` 出现在其它位置一律拒绝（避免「看似通配实则不生效」）。
+bool IsValidAclDomainPattern(const std::string& pattern) {
+    if (pattern.empty() || pattern.size() > 253U) {
+        return false;
+    }
+    for (char character : pattern) {
+        if (character == ' ' || character == '\t' || character == '/' ||
+            character == ':') {
+            return false;
+        }
+    }
+    if (pattern == "*") {
+        return true;
+    }
+    if (pattern.front() == '*') {
+        if (pattern.size() < 3U || pattern[1] != '.') {
+            return false;
+        }
+        const std::string suffix = pattern.substr(2);
+        return !suffix.empty() && suffix.find('*') == std::string::npos &&
+               suffix.front() != '.' && suffix.back() != '.';
+    }
+    return pattern.find('*') == std::string::npos;
+}
+
+/// `*.example.com` 按 nginx 语义匹配 `a.example.com` 与 `a.b.example.com`，
+/// 但不匹配裸 `example.com`（与 K8s Ingress 的单标签实现不同，见设计文档）。
+bool AclDomainPatternMatches(const std::string& pattern,
+                             const std::string& host) {
+    if (pattern == "*") {
+        return true;
+    }
+    if (pattern.size() > 2U && pattern[0] == '*' && pattern[1] == '.') {
+        const std::string suffix = pattern.substr(1);  // ".example.com"
+        return host.size() > suffix.size() &&
+               host.compare(host.size() - suffix.size(), suffix.size(),
+                            suffix) == 0;
+    }
+    return pattern == host;
+}
+
+/// 把 ACL 文本切成条目：换行或 `;` 分隔；`#` 开头的整行注释忽略。
+void CollectAclEntries(const std::string& text,
+                       std::vector<std::string>* entries) {
+    std::size_t begin = 0;
+    while (begin <= text.size()) {
+        const std::size_t newline = text.find('\n', begin);
+        const std::string line = TrimAclText(text.substr(
+            begin, newline == std::string::npos ? std::string::npos
+                                                : newline - begin));
+        if (!line.empty() && line.front() != '#') {
+            std::size_t start = 0;
+            for (;;) {
+                const std::size_t separator = line.find(';', start);
+                const std::string piece = TrimAclText(line.substr(
+                    start, separator == std::string::npos
+                               ? std::string::npos
+                               : separator - start));
+                if (!piece.empty()) {
+                    entries->push_back(piece);
+                }
+                if (separator == std::string::npos) {
+                    break;
+                }
+                start = separator + 1;
+            }
+        }
+        if (newline == std::string::npos) {
+            break;
+        }
+        begin = newline + 1;
+    }
+}
 }  // namespace
+
+// ============================================================================
+// C2 per-token ACL：规则匹配与配置解析
+// ============================================================================
+
+bool detail::TunnelAclCidr::Matches(const std::string& ip) const noexcept {
+    if (family != AF_INET && family != AF_INET6) {
+        return false;
+    }
+    // 双栈监听（public_host="::"）时 IPv4 对端会以 ::ffff:127.0.0.1 出现；
+    // v4 规则必须能把这种映射地址当作 v4 来匹配（否则 CIDR 规则静默失效）。
+    const std::string* target = &ip;
+    std::string mapped;
+    if (family == AF_INET && ip.size() > 7U &&
+        ip.compare(0, 7, "::ffff:") == 0) {
+        mapped = ip.substr(7);
+        target = &mapped;
+    }
+    std::uint8_t address[16] = {};
+    if (::inet_pton(family, target->c_str(), address) != 1) {
+        return false;
+    }
+    const std::size_t full = static_cast<std::size_t>(bits) / 8U;
+    const unsigned remainder = static_cast<unsigned>(bits) % 8U;
+    if (std::memcmp(address, prefix, full) != 0) {
+        return false;
+    }
+    if (remainder == 0U) {
+        return true;
+    }
+    const std::uint8_t mask = static_cast<std::uint8_t>(0xFFU << (8U - remainder));
+    return (address[full] & mask) == (prefix[full] & mask);
+}
+
+bool detail::TunnelAclTenant::AllowsIp(const std::string& ip) const noexcept {
+    if (!acl_governed) {
+        return true;  // 单 token 旧模式：ACL 关闭，保持原行为。
+    }
+    if (!HasRules()) {
+        return default_allow;  // 无规则 = 默认拒绝（可显式放开）。
+    }
+    if (cidrs.empty()) {
+        return true;  // 该维度未配置 = 不限制（K8s ipWhiteList 语义）。
+    }
+    for (const detail::TunnelAclCidr& rule : cidrs) {
+        if (rule.Matches(ip)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool detail::TunnelAclTenant::AllowsSubdomain(const std::string& subdomain,
+                                      const std::string& base_domain) const {
+    if (!acl_governed) {
+        return true;
+    }
+    if (!HasRules()) {
+        return default_allow;
+    }
+    if (domains.empty()) {
+        return true;
+    }
+    const std::string short_name = ToLower(subdomain);
+    std::string full_name = short_name;
+    if (!base_domain.empty()) {
+        full_name += ".";
+        full_name += ToLower(base_domain);
+    }
+    for (const std::string& pattern : domains) {
+        if (AclDomainPatternMatches(pattern, short_name) ||
+            AclDomainPatternMatches(pattern, full_name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TunnelServer::ParseAclText(
+    const std::string& text,
+    std::vector<std::shared_ptr<detail::TunnelAclTenant>>* tenants,
+    std::string* error) {
+    if (tenants == nullptr) {
+        return false;
+    }
+    tenants->clear();
+    std::vector<std::string> entries;
+    CollectAclEntries(text, &entries);
+    if (entries.empty()) {
+        if (error != nullptr) {
+            *error = "ACL is empty (no 'token=rule' entries)";
+        }
+        return false;
+    }
+    for (const std::string& entry : entries) {
+        // 用**最后一个** '=' 分隔：规则值里不含 '='，而 base64 token 的 '='
+        // 填充会被归到 token 一侧（token 仍不应包含 '='，见设计文档）。
+        const std::size_t separator = entry.rfind('=');
+        if (separator == std::string::npos) {
+            if (error != nullptr) {
+                *error = "ACL entry missing '=': '" + entry + "'";
+            }
+            return false;
+        }
+        const std::string token = TrimAclText(entry.substr(0, separator));
+        const std::string rules_text = TrimAclText(entry.substr(separator + 1));
+        if (token.empty()) {
+            if (error != nullptr) {
+                *error = "ACL entry has an empty token";
+            }
+            return false;
+        }
+        for (const std::shared_ptr<detail::TunnelAclTenant>& existing : *tenants) {
+            if (existing->token == token) {
+                if (error != nullptr) {
+                    *error = "duplicate token in ACL (tenant rules must be "
+                             "independent): '" +
+                             token + "'";
+                }
+                return false;
+            }
+        }
+        auto tenant = std::make_shared<detail::TunnelAclTenant>();
+        tenant->token = token;
+        tenant->psk = DerivePsk(token);
+        tenant->acl_governed = true;
+        tenant->default_allow = m_config.acl_default_allow;
+        std::size_t start = 0;
+        for (;;) {
+            const std::size_t comma = rules_text.find(',', start);
+            const std::string rule = TrimAclText(rules_text.substr(
+                start, comma == std::string::npos ? std::string::npos
+                                                  : comma - start));
+            if (!rule.empty()) {
+                const std::size_t colon = rule.find(':');
+                if (colon == std::string::npos) {
+                    if (error != nullptr) {
+                        *error = "ACL rule needs 'cidr:' or 'domain:' prefix: '" +
+                                 rule + "'";
+                    }
+                    return false;
+                }
+                const std::string kind =
+                    ToLower(TrimAclText(rule.substr(0, colon)));
+                const std::string value = TrimAclText(rule.substr(colon + 1));
+                if (kind == "cidr") {
+                    detail::TunnelAclCidr cidr;
+                    if (!ParseAclCidr(value, &cidr)) {
+                        if (error != nullptr) {
+                            *error = "invalid CIDR '" + value + "' for token '" +
+                                     token + "'";
+                        }
+                        return false;
+                    }
+                    tenant->cidrs.push_back(cidr);
+                } else if (kind == "domain") {
+                    const std::string pattern = ToLower(value);
+                    if (!IsValidAclDomainPattern(pattern)) {
+                        if (error != nullptr) {
+                            *error = "invalid domain pattern '" + value +
+                                     "' for token '" + token +
+                                     "' (allowed: '*', '*.suffix' or exact)";
+                        }
+                        return false;
+                    }
+                    tenant->domains.push_back(pattern);
+                } else {
+                    if (error != nullptr) {
+                        *error = "unknown ACL rule type '" + kind +
+                                 "' (expected cidr/domain)";
+                    }
+                    return false;
+                }
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        tenants->push_back(std::move(tenant));
+    }
+    return true;
+}
+
+bool TunnelServer::LoadAclFile(const std::string& path, std::string* text,
+                               std::string* error) {
+    if (text == nullptr) {
+        return false;
+    }
+    std::ifstream input(path.c_str(), std::ios::binary);
+    if (!input) {
+        if (error != nullptr) {
+            *error = "cannot open ACL file '" + path + "'";
+        }
+        return false;
+    }
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    if (size < 0 ||
+        static_cast<std::uint64_t>(size) > kMaxAclFileBytes) {
+        if (error != nullptr) {
+            *error = "ACL file '" + path + "' is too large (limit 1 MiB)";
+        }
+        return false;
+    }
+    input.seekg(0, std::ios::beg);
+    text->resize(static_cast<std::size_t>(size));
+    if (size > 0) {
+        input.read(&(*text)[0], size);
+    }
+    if (input.bad() ||
+        static_cast<std::size_t>(input.gcount()) !=
+            static_cast<std::size_t>(size)) {
+        if (error != nullptr) {
+            *error = "cannot read ACL file '" + path + "'";
+        }
+        return false;
+    }
+    // UTF-8 BOM（Windows 记事本常见）不参与解析。
+    if (text->size() >= 3U &&
+        static_cast<unsigned char>((*text)[0]) == 0xEFU &&
+        static_cast<unsigned char>((*text)[1]) == 0xBBU &&
+        static_cast<unsigned char>((*text)[2]) == 0xBFU) {
+        text->erase(0, 3);
+    }
+    return true;
+}
 
 // ============================================================================
 // TunnelServer
@@ -981,12 +1419,12 @@ bool IsLoopbackPeer(const std::string& peer_text) {
 
 TunnelServer::TunnelServer(TunnelServerConfig config)
     : m_config(std::move(config)) {
-    if (!m_config.token.empty()) {
-        m_psk = DerivePsk(m_config.token);
+    if (!m_config.token.empty() || !m_config.token_acl.empty() ||
+        !m_config.acl_file.empty()) {
         m_auth_required = true;
     }
-    // token 为空时 Start() 直接失败；这里保持 auth_required() == false 的
-    // 可见性（表示「配置缺失」，而不是「运行在无鉴权模式」）。
+    // token/ACL 都为空时 Start() 直接失败；这里保持 auth_required() ==
+    // false 的可见性（表示「配置缺失」，而不是「运行在无鉴权模式」）。
     // 可取消的停止信号：HandlePublic 里每个 RelayPipe 都挂在它下面，
     // Stop() 一次 cancel 就能让阻塞在 done_cv 上的 Run 返回。
     auto stop_signal = Context::WithCancel(Context::Background());
@@ -1007,6 +1445,8 @@ void TunnelServer::InitMetrics() {
         kMetricAuthFailuresName, kMetricAuthFailuresHelp);
     m_metric_spawn_failures = &registry.GetCounter(
         kMetricSpawnFailuresName, kMetricSpawnFailuresHelp);
+    m_metric_acl_denied = &registry.GetCounter(kMetricAclDeniedName,
+                                               kMetricAclDeniedHelp);
     m_metric_streams_rejected = &registry.GetCounter(
         kMetricStreamsRejectedName, kMetricStreamsRejectedHelp);
     m_metric_bytes_in = &registry.GetCounter(kMetricBytesInName,
@@ -1203,6 +1643,8 @@ std::string TunnelServer::BuildMetricsText() const {
            number(CounterValue(m_metric_auth_failures)));
     append(kMetricStreamsRejectedName, kMetricStreamsRejectedHelp, "counter",
            number(CounterValue(m_metric_streams_rejected)));
+    append(kMetricAclDeniedName, kMetricAclDeniedHelp, "counter",
+           number(CounterValue(m_metric_acl_denied)));
     append(kMetricActiveConnectionsName, kMetricActiveConnectionsHelp, "gauge",
            number(static_cast<std::uint64_t>(active_connections())));
     append(kMetricActiveStreamsName, kMetricActiveStreamsHelp, "gauge",
@@ -1334,15 +1776,79 @@ std::string TunnelServer::DetectLocalAddress() {
 }
 
 bool TunnelServer::Start(ErrorPtr* err) {
-    // 空 token 一律拒绝启动：旧行为是「无鉴权模式」，等于任何子域可注册。
-    // 校验放在 listen 之前，配置错误不会先占端口再失败。
-    if (m_config.token.empty()) {
+    // 鉴权配置在 listen 之前完成：配置错误不会先占端口再失败。
+    // 两种模式互斥且都必须「失败关闭」：
+    //   1) 旧单 token：--token 必填（空 token 曾等于无鉴权）；
+    //   2) C2 per-token ACL：租户与规则来自 --token-acl/--acl-file；若同时
+    //      给了 --token，它必须在 ACL 中列出（不做隐式管理员旁路）。
+    //
+    // 先解析到局部变量，**不碰**运行中的 m_tenants：对已启动实例再次
+    // Start() 时认证线程仍可能读 m_tenants，提前 clear 是数据竞争。
+    std::vector<std::shared_ptr<detail::TunnelAclTenant>> parsed_tenants;
+    const bool acl_enabled =
+        !m_config.token_acl.empty() || !m_config.acl_file.empty();
+    if (!m_config.token_acl.empty() && !m_config.acl_file.empty()) {
         if (err != nullptr) {
             *err = NewError(
-                "tunnel: --token is required (an empty token would let any "
-                "client register any subdomain)");
+                "tunnel: --token-acl and --acl-file are mutually exclusive");
         }
         return false;
+    }
+    if (acl_enabled) {
+        std::string acl_text;
+        if (!m_config.acl_file.empty()) {
+            std::string read_error;
+            if (!LoadAclFile(m_config.acl_file, &acl_text, &read_error)) {
+                if (err != nullptr) {
+                    *err = NewError("tunnel: " + read_error);
+                }
+                return false;
+            }
+        } else {
+            acl_text = m_config.token_acl;
+        }
+        std::string parse_error;
+        if (!ParseAclText(acl_text, &parsed_tenants, &parse_error)) {
+            if (err != nullptr) {
+                *err = NewError("tunnel: " + parse_error);
+            }
+            return false;
+        }
+        if (!m_config.token.empty()) {
+            bool listed = false;
+            for (const std::shared_ptr<detail::TunnelAclTenant>& tenant :
+                 parsed_tenants) {
+                if (ConstantTimeEquals(tenant->token, m_config.token)) {
+                    listed = true;
+                }
+            }
+            if (!listed) {
+                if (err != nullptr) {
+                    *err = NewError(
+                        "tunnel: --token is not listed in the ACL; add it to "
+                        "the ACL file (or remove --token) so every credential "
+                        "has explicit rules");
+                }
+                return false;
+            }
+        }
+    } else {
+        if (m_config.token.empty()) {
+            if (err != nullptr) {
+                *err = NewError(
+                    "tunnel: --token is required (an empty token would let any "
+                    "client register any subdomain)");
+            }
+            return false;
+        }
+        // 单 token 旧模式：构造一条不受 ACL 约束的 synthetic 租户，使认证
+        // 路径只有一条（不再保留 m_psk 旁路）。
+        auto tenant = std::make_shared<detail::TunnelAclTenant>();
+        tenant->token = m_config.token;
+        tenant->psk = DerivePsk(m_config.token);
+        tenant->acl_governed = false;
+        tenant->default_allow = true;
+        parsed_tenants.push_back(std::move(tenant));
     }
     if (m_running.exchange(true)) {
         if (err != nullptr) {
@@ -1350,6 +1856,10 @@ bool TunnelServer::Start(ErrorPtr* err) {
         }
         return false;
     }
+    // 竞态窗口已过（未启动前没有 worker），此时才发布租户表。
+    m_acl_enabled = acl_enabled;
+    m_auth_required = !parsed_tenants.empty();
+    m_tenants = std::move(parsed_tenants);
     // 重启复位（A4 P1）：Stop() 把 stopping/draining 置为终止态并 cancel
     // m_stop_ctx，且都不会被改回——直接复用实例会让 Spawn 退化为在 accept
     // 线程内同步执行（首个 worker 阻塞整个 accept 循环）、RelayPipe 立即取消、
@@ -1670,6 +2180,22 @@ void TunnelServer::PublicAcceptLoop() {
     }
 }
 
+std::shared_ptr<const detail::TunnelAclTenant> TunnelServer::AuthenticateTenant(
+    const std::uint8_t* challenge, const std::uint8_t* tag) const {
+    std::shared_ptr<const detail::TunnelAclTenant> matched;
+    // 遍历全部租户、不提前 break：提前返回会让「第几个 token」通过握手
+    // 耗时泄露给未认证对端。命中后仍继续算完其余 PSK（常数级开销）。
+    for (const std::shared_ptr<detail::TunnelAclTenant>& candidate : m_tenants) {
+        if (!candidate) {
+            continue;
+        }
+        if (VerifyAuthTag(candidate->psk, challenge, tag) && !matched) {
+            matched = candidate;
+        }
+    }
+    return matched;
+}
+
 void TunnelServer::HandleControl(TcpConn::Ptr conn) {
     // 握手中的连接必须登记：Stop() 靠它 shutdown，否则每个 worker 都要等
     // FrameReader::Next(10000) 的 10 s 读超时（half-control 实测现场）。
@@ -1711,15 +2237,18 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         conn->Shutdown();
         return;
     }
+    // 认证结果：命中的租户（C2 起一个服务端可持有多个 token，各自 ACL）。
+    std::shared_ptr<const detail::TunnelAclTenant> tenant;
     {
         std::uint8_t tag[kAuthTagBytes] = {};
         const bool well_formed =
             static_cast<FrameType>(frame.type) == FrameType::kAuth &&
             DecodeAuth(frame.payload.data(), frame.payload.size(), tag);
         // 始终校验：没有「配置了 token 才校验」的旁路。
-        const bool authenticated =
-            well_formed && VerifyAuthTag(m_psk, challenge.data(), tag);
-        if (!authenticated) {
+        if (well_formed) {
+            tenant = AuthenticateTenant(challenge.data(), tag);
+        }
+        if (!tenant) {
             if (m_metric_auth_failures != nullptr) {
                 m_metric_auth_failures->Inc();
             }
@@ -1782,19 +2311,76 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         GracefulRejectClose(conn);
         return;
     }
+    const bool is_data_connection =
+        (hello.flags & kHelloFlagDataConnection) != 0;
+    const std::string peer_ip = PeerAddressOnly(conn->PeerText());
+    // 2b) C2 per-token ACL：来源 IP 对控制连接与数据连接都生效；子域允许
+    //     列表只约束控制连接（数据连接绑定的是已注册子域）。默认拒绝：
+    //     无任何规则的租户在这里被挡下，除非显式 --acl-default-allow。
+    const bool acl_checks = m_acl_enabled && tenant->acl_governed;
+    if (acl_checks && !tenant->AllowsIp(peer_ip)) {
+        if (m_metric_acl_denied != nullptr) {
+            m_metric_acl_denied->Inc();
+        }
+        HelloAck rejected;
+        rejected.status = Status::kRejected;
+        rejected.subdomain = subdomain;
+        rejected.message = "ACL: source address " + peer_ip +
+                           " is not allowed for this token";
+        std::vector<std::uint8_t> payload;
+        if (EncodeHelloAck(rejected, &payload, nullptr)) {
+            (void)WriteFrame(conn, m_config.with_checksum,
+                             FrameType::kHelloAck, payload);
+        }
+        Emit("tunnel rejected (ACL): " + subdomain + " " + rejected.message);
+        GracefulRejectClose(conn);
+        return;
+    }
     if (subdomain.empty()) {
         for (int attempt = 0; attempt < 8 && subdomain.empty(); ++attempt) {
             const std::string candidate = MakeRandomSubdomain(6);
-            if (!Lookup(candidate)) {
-                subdomain = candidate;
+            if (Lookup(candidate)) {
+                continue;
             }
+            if (acl_checks &&
+                !tenant->AllowsSubdomain(candidate, m_config.domain)) {
+                continue;
+            }
+            subdomain = candidate;
         }
         if (subdomain.empty()) {
             ack.status = Status::kRejected;
-            ack.message = "cannot allocate subdomain";
-            conn->Shutdown();
+            ack.subdomain = subdomain;
+            ack.message = acl_checks ? "cannot allocate ACL-allowed subdomain"
+                                     : "cannot allocate subdomain";
+            std::vector<std::uint8_t> payload;
+            if (EncodeHelloAck(ack, &payload, nullptr)) {
+                (void)WriteFrame(conn, m_config.with_checksum,
+                                 FrameType::kHelloAck, payload);
+            }
+            Emit("tunnel rejected: " + ack.message);
+            GracefulRejectClose(conn);
             return;
         }
+    }
+    if (acl_checks && !is_data_connection &&
+        !tenant->AllowsSubdomain(subdomain, m_config.domain)) {
+        if (m_metric_acl_denied != nullptr) {
+            m_metric_acl_denied->Inc();
+        }
+        HelloAck rejected;
+        rejected.status = Status::kRejected;
+        rejected.subdomain = subdomain;
+        rejected.message =
+            "ACL: subdomain '" + subdomain + "' is not allowed for this token";
+        std::vector<std::uint8_t> payload;
+        if (EncodeHelloAck(rejected, &payload, nullptr)) {
+            (void)WriteFrame(conn, m_config.with_checksum,
+                             FrameType::kHelloAck, payload);
+        }
+        Emit("tunnel rejected (ACL): " + subdomain + " " + rejected.message);
+        GracefulRejectClose(conn);
+        return;
     }
 
     // 3) 建会话。数据连接（frp work conn / rathole data channel 的等价物）
@@ -1811,8 +2397,6 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
     }
     const std::string local_target =
         "127.0.0.1:" + std::to_string(hello.local_port);
-    const bool is_data_connection =
-        (hello.flags & kHelloFlagDataConnection) != 0;
 
     if (is_data_connection) {
         std::shared_ptr<Entry> entry = Lookup(subdomain);
@@ -1835,9 +2419,11 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
         const bool session_bound =
             !entry->session_id.empty() &&
             ConstantTimeEquals(hello.token, entry->session_id);
+        // 兼容期旁路只认**该隧道归属租户**的明文 token（C2 多租户下
+        // 不能拿任意合法 token 去挂别人的数据连接）。
         const bool legacy_token =
-            !session_bound && !hello.token.empty() &&
-            ConstantTimeEquals(hello.token, m_config.token);
+            !session_bound && !hello.token.empty() && entry->tenant &&
+            ConstantTimeEquals(hello.token, entry->tenant->token);
         if (!session_bound && !legacy_token) {
             ack.status = Status::kUnauthorized;
             ack.subdomain = subdomain;
@@ -1951,7 +2537,7 @@ void TunnelServer::HandleControl(TcpConn::Ptr conn) {
     }
     const std::string peer = conn->PeerText();
     std::string reject_reason;
-    if (!Register(subdomain, session, peer, local_target, scheme,
+    if (!Register(subdomain, session, peer, local_target, scheme, tenant,
                   &reject_reason)) {
         // 同名在线 / 注册上限：必须回 kRejected，绝不能把失败当成功 ACK。
         HelloAck rejected;
@@ -2171,6 +2757,25 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
                      "tunnel '" + route.subdomain + "' is offline\n");
         return;
     }
+    const std::string peer_ip_only = PeerAddressOnly(conn->PeerText());
+    // C2 per-token ACL：cidr 规则是「公网访客来源 IP 允许列表」（nginx 的
+    // per-location allow/deny 等价物）。判在开流之前，避免 ACL 拒绝也消耗
+    // 隧道并发额度；403 而不是 404，避免把「被策略拒绝」伪装成「不存在」。
+    // 失败关闭：ACL 模式下 entry 没有归属租户属于内部不变量破坏，直接 403。
+    if (m_acl_enabled &&
+        (!entry->tenant ||
+         (entry->tenant->acl_governed &&
+          !entry->tenant->AllowsIp(peer_ip_only)))) {
+        if (m_metric_acl_denied != nullptr) {
+            m_metric_acl_denied->Inc();
+        }
+        Emit("[tunnel] " + route.subdomain + " ACL denied public source " +
+             peer_ip_only);
+        SendResponse(conn, 403, "Forbidden", "text/plain; charset=utf-8",
+                     "ACL: source address " + peer_ip_only +
+                         " is not allowed for this tunnel\n");
+        return;
+    }
     // mux 流与 raw 流共用同一上限：raw 不建 MuxStream，streams_active() 不增长，
     // 必须把 entry->raw_active 一起算进来，否则 raw 流可无限并发。
     if (entry->session &&
@@ -2185,7 +2790,6 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
                      "tunnel '" + route.subdomain + "' is at stream limit\n");
         return;
     }
-    const std::string peer_ip_only = HostOnly(conn->PeerText());
     MuxSession::Ptr session = PickSession(entry);
     if (!session || !session->alive()) {
         SendResponse(conn, 502, "Bad Gateway", "text/plain; charset=utf-8",
@@ -2552,13 +3156,41 @@ std::shared_ptr<TunnelServer::Entry> TunnelServer::Lookup(
 std::shared_ptr<TunnelServer::Entry> TunnelServer::Register(
     const std::string& subdomain, const MuxSession::Ptr& session,
     const std::string& peer, const std::string& local_target,
-    const std::string& scheme, std::string* reject_reason) {
+    const std::string& scheme,
+    const std::shared_ptr<const detail::TunnelAclTenant>& tenant,
+    std::string* reject_reason) {
     if (reject_reason != nullptr) {
         reject_reason->clear();
     }
+    // C2 ACL 的第二道闸（Allocate 路径）：HandleControl 已判过一次，这里再判
+    // 保证「任何注册入口」都不能绕过；失败原因与握手拒绝文案保持一致。
+    if (m_acl_enabled) {
+        std::string acl_error;
+        if (!tenant) {
+            acl_error = "ACL: missing tenant identity";
+        } else if (tenant->acl_governed && !tenant->AllowsIp(PeerAddressOnly(peer))) {
+            acl_error = "ACL: source address not allowed for this token";
+        } else if (tenant->acl_governed &&
+                   !tenant->AllowsSubdomain(subdomain, m_config.domain)) {
+            acl_error = "ACL: subdomain not allowed for this token";
+        }
+        if (!acl_error.empty()) {
+            if (reject_reason != nullptr) {
+                *reject_reason = acl_error;
+            }
+            if (m_metric_acl_denied != nullptr) {
+                m_metric_acl_denied->Inc();
+            }
+            Emit("[tunnel] register rejected (" + acl_error + "): " +
+                 subdomain);
+            return nullptr;
+        }
+    }
     auto entry = std::make_shared<Entry>();
     entry->subdomain = subdomain;
-    entry->session_id = MakeSessionId(subdomain);
+    entry->tenant = tenant;
+    entry->session_id = MakeSessionId(tenant ? tenant->token : m_config.token,
+                                      subdomain);
     entry->session = session;
     entry->peer = peer;
     entry->local_target = local_target;
@@ -2615,8 +3247,9 @@ std::shared_ptr<TunnelServer::Entry> TunnelServer::Register(
     return entry;
 }
 
-std::string TunnelServer::MakeSessionId(const std::string& subdomain) const {
-    return DeriveSessionId(m_config.token, subdomain);
+std::string TunnelServer::MakeSessionId(const std::string& owner_token,
+                                        const std::string& subdomain) const {
+    return DeriveSessionId(owner_token, subdomain);
 }
 
 TunnelServer::ConnectionLease::~ConnectionLease() {

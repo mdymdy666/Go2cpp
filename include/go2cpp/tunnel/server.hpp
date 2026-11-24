@@ -96,7 +96,31 @@ struct TunnelServerConfig {
     ///          （P0「默认 token 为空」）。没有 token 就没有「谁能注册哪个
     ///          子域」的边界，因此这里改成硬性要求：空 token 不再降级为
     ///          「无鉴权」，而是拒绝启动，把配置错误挡在监听之前。
+    ///
+    /// @note C2 起，启用 `token_acl` / `acl_file` 后本字段可空（租户凭据
+    ///       由 ACL 定义）；若同时给出，它必须是 ACL 里已列出的 token，否则
+    ///       `Start()` 拒绝启动（不做隐式「管理员旁路」）。
     std::string token;
+    /// per-token ACL（C2 多租户）：`token=rule,rule;token2=rule...`。
+    ///
+    /// @details 规则类型：
+    ///          - `cidr:<CIDR>`：来源 IP 允许列表（nginx allow/deny 语义），
+    ///            对控制/数据连接与公网访问都生效；
+    ///          - `domain:<pattern>`：可注册子域允许列表（K8s Ingress host
+    ///            语义），`*.example.com` 匹配一个或多个左侧标签。
+    ///          租户规则**互不共享**；某维度没写规则 = 该维度不限制；
+    ///          **一条规则都没有 = 默认拒绝**（可被 `acl_default_allow`
+    ///          放开）。启用后未列出的 token 无法完成 PSK 认证。
+    ///          与 `acl_file` 同时给出时拒绝启动（歧义配置）。
+    std::string token_acl;
+    /// per-token ACL 文件路径（格式同 `token_acl`；换行或 `;` 分隔，
+    /// `#` 开头的整行注释；文件上限 1 MiB）。
+    std::string acl_file;
+    /// ACL 默认策略：false（默认）= 无规则的租户拒绝；true = 放行。
+    ///
+    /// @details 只影响「已列出但没有任何规则」的租户；**不**会让未列出的
+    ///          token 通过认证（没有 PSK 就无法校验 AUTH tag）。
+    bool acl_default_allow = false;
     /// 同时存活的 TCP 连接上限（控制连接 + 数据连接 + 公网连接，含握手中）。
     ///
     /// @details 超限时：公网端口直接返回 `503 Service Unavailable`，控制端口
@@ -577,6 +601,46 @@ inline bool FiberRelay(FiberRuntime& runtime, relay::Stream* a,
 
 }  // namespace detail
 
+namespace detail {
+
+/**
+ * @brief C2 per-token ACL：一条 CIDR 允许规则。
+ *
+ * @details 与 nginx `allow <addr>/<prefix>;` 同语义：解析时把地址与掩码
+ *          归一成「前 bits 位」比较；IPv4 / IPv6 都支持。不是公开 API，
+ *          仅 `TunnelServer` 与 server.cpp 使用。
+ */
+struct TunnelAclCidr {
+    int family = 0;                    ///< AF_INET / AF_INET6；0 = 无效。
+    std::uint8_t prefix[16] = {};      ///< 网络字节序地址前缀。
+    std::uint8_t bits = 0;             ///< 前缀长度（0–32 / 0–128）。
+    /// 来源 IP（文本，`127.0.0.1` / `::1`）是否落在本规则内。
+    bool Matches(const std::string& ip) const noexcept;
+};
+
+/**
+ * @brief C2 per-token ACL：一个租户（token + 独立规则集）。
+ *
+ * @details 规则集互不共享；`cidrs` 管来源 IP，`domains` 管可注册子域。
+ *          `acl_governed == false` 表示单 token 旧模式（不做 ACL 判定）。
+ */
+struct TunnelAclTenant {
+    std::string token;                 ///< 明文 token（仅用于派生/兼容比较）。
+    Psk psk{};                         ///< `DerivePsk(token)`。
+    std::vector<TunnelAclCidr> cidrs;  ///< 来源 IP 允许列表。
+    std::vector<std::string> domains;  ///< 子域模式（已小写）。
+    bool acl_governed = false;         ///< 是否受 ACL 默认策略约束。
+    bool default_allow = false;        ///< `--acl-default-allow` 快照。
+    bool HasRules() const noexcept { return !cidrs.empty() || !domains.empty(); }
+    /// 来源 IP 是否允许（无 cidr 规则 = 该维度不限制；无任何规则 = 默认策略）。
+    bool AllowsIp(const std::string& ip) const noexcept;
+    /// 子域是否允许（同时匹配短名与 `<sub>.<base_domain>`）。
+    bool AllowsSubdomain(const std::string& subdomain,
+                         const std::string& base_domain) const;
+};
+
+}  // namespace detail
+
 /**
  * @brief 公网隧道服务端。
  *
@@ -652,7 +716,7 @@ public:
         return m_draining.load(std::memory_order_acquire);
     }
 
-    /// 当前鉴权是否启用（配置了 token）。
+    /// 当前鉴权是否启用（配置了 token，或启用了 per-token ACL）。
     bool auth_required() const noexcept { return m_auth_required; }
 
     /// 内部运维端点是否要求 `X-Tunnel-Metrics-Token`（配置了 metrics_token）。
@@ -705,6 +769,9 @@ private:
         ///          会话；只凭子域名不再足以挂数据连接（P0「子域顶替」的
         ///          配套校验）。
         std::string session_id;
+        /// 归属租户（C2）；单 token 旧模式下也有一条 synthetic tenant，
+        /// 但 `acl_governed == false`，所有 ACL 判定直接放行。
+        std::shared_ptr<const detail::TunnelAclTenant> tenant;
         MuxSession::Ptr session;
         std::string peer;
         std::string local_target;
@@ -745,6 +812,7 @@ private:
      * @param peer          [in] 对端地址文本（展示用）。
      * @param local_target  [in] 客户端上报的本地目标（展示用）。
      * @param scheme        [in] `path` / `host`。
+     * @param tenant        [in] 注册者租户（C2 ACL 归属）；仅借用。
      * @param reject_reason [out] 拒绝原因；成功时清空。可为 `nullptr`。
      * @return 成功返回 entry；失败返回 `nullptr`，调用方**必须**回
      *         `HELLO_ACK(kRejected)`，不能把失败当成功 ACK。
@@ -767,6 +835,8 @@ private:
                                     const std::string& peer,
                                     const std::string& local_target,
                                     const std::string& scheme,
+                                    const std::shared_ptr<
+                                        const detail::TunnelAclTenant>& tenant,
                                     std::string* reject_reason = nullptr);
     void Unregister(const std::string& subdomain, const MuxSession* session);
 
@@ -858,16 +928,19 @@ private:
     /**
      * @brief 会话绑定 id：`sha256(域前缀 \x1f token \x1f subdomain)` 前 16 字节。
      *
-     * @param subdomain [in] 最终生效的子域名。
-     * @return 32 个 hex 字符；token 为空时返回空串（理论上不会走到，`Start()`
-     *         已拒绝空 token）。
+     * @param owner_token [in] 注册该子域的租户 token（C2 起可能是 ACL 里
+     *                       任意一个，不再固定为 `--token`）。
+     * @param subdomain   [in] 最终生效的子域名。
+     * @return 32 个 hex 字符；token 为空时返回空串（`Start()` 已保证所有
+     *         生效租户都有非空 token）。
      *
      * ## 定位
      * 数据连接的**会话身份**来源。旧实现只看子域名，任何知道子域名的人都能
      * 挂一条数据连接到别人的隧道上截获流量。id 绑定 `token + subdomain`：
      * 没有 token 算不出来，token 相同但子域不同的连接也互不通用。
      */
-    std::string MakeSessionId(const std::string& subdomain) const;
+    std::string MakeSessionId(const std::string& owner_token,
+                              const std::string& subdomain) const;
 
     /// 并发连接名额租约：析构即归还名额。
     ///
@@ -950,9 +1023,28 @@ private:
         std::make_shared<std::atomic<std::size_t>>(0);
     std::atomic<bool> m_draining{false};
 
-    /// 鉴权：token -> 32B PSK（复用 Bento 的 PSK 派生）。
-    Psk m_psk{};
+    /// 鉴权（C2）：多租户表。每个元素 = token + PSK + 该租户独立 ACL。
+    ///
+    /// @details `Start()` 在监听之前构建，运行期只读；`shared_ptr` 让
+    ///          `Entry` 能安全持有归属租户，不受 `Stop()`/重启影响。
+    ///          单 token 旧模式也有一条 `acl_governed == false` 的租户，
+    ///          使认证路径只有一条。
+    std::vector<std::shared_ptr<detail::TunnelAclTenant>> m_tenants;
+    /// 是否启用了 per-token ACL（决定注册/公网路径是否执行规则判定）。
+    bool m_acl_enabled = false;
+    /// 是否要求 AUTH 挑战应答（配置了 token 或 ACL 即 true）。
     bool m_auth_required = false;
+    /// `Start()` 解析 ACL 文本 / 文件；失败返回 false 并写 `error`。
+    bool ParseAclText(
+        const std::string& text,
+        std::vector<std::shared_ptr<detail::TunnelAclTenant>>* tenants,
+        std::string* error);
+    static bool LoadAclFile(const std::string& path, std::string* text,
+                            std::string* error);
+    /// 用 challenge/tag 逐个租户验签，返回命中的租户（无则空）。
+    /// @note 遍历全部租户、不做提前 break，避免通过响应时间推断 token 位置。
+    std::shared_ptr<const detail::TunnelAclTenant> AuthenticateTenant(
+        const std::uint8_t* challenge, const std::uint8_t* tag) const;
 
     // 可观测：进程级 metrics（go2cpp::metrics::Registry::Default()）。
     go2cpp::metrics::Counter* m_metric_connections = nullptr;
@@ -962,6 +1054,8 @@ private:
     go2cpp::metrics::Counter* m_metric_streams_rejected = nullptr;
     /// T-03：工作线程创建失败次数（每个失败连接 +1）。
     go2cpp::metrics::Counter* m_metric_spawn_failures = nullptr;
+    /// C2：ACL 拒绝次数（注册 + 公网 403 合计）。
+    go2cpp::metrics::Counter* m_metric_acl_denied = nullptr;
     go2cpp::metrics::Counter* m_metric_bytes_in = nullptr;
     go2cpp::metrics::Counter* m_metric_bytes_out = nullptr;
     go2cpp::metrics::Gauge* m_metric_online = nullptr;
