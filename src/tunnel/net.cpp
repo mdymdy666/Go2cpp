@@ -17,6 +17,10 @@
  * @copyright MIT License
  */
 
+#if defined(_WIN32)
+#include "tls_schannel.hpp"  // Schannel 后端；必须先于任何 Windows 头（_WIN32_WINNT）
+#endif
+
 #include "go2cpp/tunnel/net.hpp"
 
 #include "go2cpp/platform/net_types.hpp"  // TCP_NODELAY / pollfd / iovec
@@ -1032,51 +1036,29 @@ void LogTlsHandshakeFailure(const std::string&) {}
 
 #if defined(_WIN32)
 // ============================================================================
-// TLS 传输层（Windows / Schannel 骨架）
+// TLS 传输层（Windows / Schannel）
 // ============================================================================
 //
-// 定位：与上方 POSIX 的 OpenSSL 透明层**同一接入点**——`TcpConn::Dial` 建连后、
-// `TcpListener::Accept` 返回连接前——但 Windows 暂不提供加密实现，只做
-// 「能力探测 + fail-closed」。
+// 与 POSIX 的 OpenSSL 层同一接入点：Dial 建连后、Accept 返回前握手；
+// 握手成功后 Read/Write/Shutdown 自动走 Schannel，mux/relay 零改动。
+// 状态机与证书逻辑在 `tls_schannel.hpp`；本块只做 env 解析、fd→会话注册表
+// 与调用点转发。
 //
-// 探测记录（2026-11-22，HEAD aa10aa9 之后，详见 docs/reports/t3/tunnel-tls.md §7）：
-//   * MinGW 13.2（`D:\mingw64-13\mingw64`）：无 `include/openssl`、`lib` 无
-//     ssl/crypto，`g++ -c` 直接报 `openssl/ssl.h: No such file`；
-//     CMake `find_package(OpenSSL)` = FALSE。
-//   * MSVC 2022 BuildTools + Windows SDK 10.0.26100：`find_package(OpenSSL)`
-//     同样 FALSE，`C:\vcpkg` / `C:\OpenSSL-Win64` 均不存在。
-//   * 两套工具链都自带 `schannel.h` / `sspi.h`（MSVC 的来自 SDK），因此
-//     Schannel 是 Windows 唯一的原生 TLS 路线，不能「直接复用 OpenSSL 层」。
+// 配置（环境变量；CLI `--tls*` 在 Windows 上仍由 *_main.cpp 拒绝，见报告）：
+//   服务端：GO2CPP_TUNNEL_TLS=1
+//           GO2CPP_TUNNEL_TLS_CERT=<PEM 证书链>
+//           GO2CPP_TUNNEL_TLS_KEY=<PEM 私钥（RSA）>
+//           GO2CPP_TUNNEL_TLS_PORTS=<要求 TLS 的监听端口，逗号分隔；缺省全部>
+//           GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS=<默认 5000>
+//   客户端：GO2CPP_TUNNEL_TLS=1
+//           GO2CPP_TUNNEL_TLS_SERVER=<host:port；仅该目标 TLS，缺省 fail-closed>
+//           GO2CPP_TUNNEL_TLS_CA=<CA PEM；缺省系统信任库>
+//           GO2CPP_TUNNEL_TLS_INSECURE=1（跳过校验，仅测试）
+//           GO2CPP_TUNNEL_TLS_SERVER_NAME=<SNI/校验名；缺省 host>
 //
-// 当前实现边界（刻意保守，绝不假加密）：
-//   1. 不调用任何 SSPI 函数 → 不引入 `secur32` 链接依赖，也不会假装握手成功；
-//   2. `GO2CPP_TUNNEL_TLS*` 一旦要求 TLS，Dial/Accept 立即返回明确错误。
-//      CLI 层（client_main/server_main）已对 `--tls*` 返回 rc=2，这里补上
-//      **直接设环境变量**的路径——此前该路径在 Windows 上会静默明文；
-//   3. 下面的 `SchannelSession` 把后续实现需要的句柄/缓冲区/状态固定下来，
-//      填充时只改本块，不动 Dial/Accept/Read/Write 的调用点。
-//
-// 后续实现四步（工作量估计见报告 §8）：
-//   a. `AcquireCredentialsHandleA(SCHANNEL_CRED)`：服务端加载 PEM（或转证书
-//      存储 + `SCH_CRED_MANUAL_CRED_VALIDATION`）；客户端配 SNI 与根证书校验。
-//   b. `InitializeSecurityContextA` / `AcceptSecurityContext` 循环：
-//      `SEC_I_CONTINUE_NEEDED` / `SEC_E_INCOMPLETE_MESSAGE` 与现有 poll 循环
-//      对接；Schannel 没有 OpenSSL 的 WANT_READ，要按 `SECBUFFER_EXTRA` 重放
-//      剩余字节。
-//   c. 加解密走 `SECBUFFER_DATA`/`SECBUFFER_STREAM`；WriteV 同样逐段加密。
-//   d. 把 Read/Write/Shutdown 的 `#if !defined(_WIN32)` 改成统一宏
-//      （如 GO2CPP_TUNNEL_WITH_TLS），复用 `TlsRegistry` 的 fd→会话表。
-
-#ifndef SECURITY_WIN32
-#define SECURITY_WIN32  // sspi.h 要求：未定义会在编译期直接 #error
-#endif
-#include <schannel.h>
-#include <sspi.h>
-
-/// Windows 上 TLS 不可用的稳定错误文本（Dial/Accept/日志共用）。
-constexpr const char* kWindowsTlsUnavailable =
-    "Windows TLS 未实现（MinGW/MSVC 均无 OpenSSL，Schannel 骨架尚未接入；"
-    "方案与工作量见 docs/reports/t3/tunnel-tls.md §8）";
+// 线程模型与 POSIX 一致：Schannel context 不是线程安全的，Read/Write 的
+// SSPI 调用在 `Session::io` 内串行化；socket recv/send 与 poll 在锁外，
+// 因此读等待不会挡住写线程。
 
 /// 读取环境变量（空字符串表示未设置）。
 std::string WinTlsEnv(const char* name) {
@@ -1092,10 +1074,50 @@ bool WinTlsEnvFlag(const char* name) {
     return value == "1" || value == "true" || value == "on" || value == "yes";
 }
 
-/// 服务端配置：开关 + 要求 TLS 的监听端口（空 = 全部要求）。
+/// 解析正整数环境变量（毫秒等）；非法时回退 `fallback`。
+int WinTlsEnvInt(const char* name, int fallback) {
+    const std::string text = WinTlsEnv(name);
+    if (text.empty()) {
+        return fallback;
+    }
+    char* end = nullptr;
+    const long parsed = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str() || parsed <= 0 || parsed > 600000) {
+        return fallback;
+    }
+    return static_cast<int>(parsed);
+}
+
+/// 解析逗号分隔的端口列表。
+std::vector<std::uint16_t> WinTlsPorts(const std::string& ports) {
+    std::vector<std::uint16_t> result;
+    std::size_t start = 0;
+    while (!ports.empty() && start < ports.size()) {
+        const std::size_t comma = ports.find(',', start);
+        const std::string piece = ports.substr(
+            start, comma == std::string::npos ? std::string::npos
+                                              : comma - start);
+        if (!piece.empty()) {
+            const long port = std::strtol(piece.c_str(), nullptr, 10);
+            if (port > 0 && port <= 65535) {
+                result.push_back(static_cast<std::uint16_t>(port));
+            }
+        }
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return result;
+}
+
+/// 服务端配置：开关、端口集合、证书/私钥路径、握手超时。
 struct WinTlsServerConfig {
     bool enabled = false;
     std::vector<std::uint16_t> ports;
+    std::string cert;
+    std::string key;
+    int handshake_timeout_ms = 5000;
 };
 
 /// 服务端 TLS 配置（进程级缓存；与 POSIX 的 ServerTlsConfig 同源环境变量）。
@@ -1103,46 +1125,43 @@ const WinTlsServerConfig& WinServerTlsConfig() {
     static const WinTlsServerConfig config = [] {
         WinTlsServerConfig cfg;
         cfg.enabled = WinTlsEnvFlag("GO2CPP_TUNNEL_TLS");
-        const std::string ports = WinTlsEnv("GO2CPP_TUNNEL_TLS_PORTS");
-        std::size_t start = 0;
-        while (!ports.empty() && start < ports.size()) {
-            const std::size_t comma = ports.find(',', start);
-            const std::string piece = ports.substr(
-                start, comma == std::string::npos ? std::string::npos
-                                                  : comma - start);
-            if (!piece.empty()) {
-                const long port = std::strtol(piece.c_str(), nullptr, 10);
-                if (port > 0 && port <= 65535) {
-                    cfg.ports.push_back(static_cast<std::uint16_t>(port));
-                }
-            }
-            if (comma == std::string::npos) {
-                break;
-            }
-            start = comma + 1;
+        cfg.cert = WinTlsEnv("GO2CPP_TUNNEL_TLS_CERT");
+        cfg.key = WinTlsEnv("GO2CPP_TUNNEL_TLS_KEY");
+        cfg.ports = WinTlsPorts(WinTlsEnv("GO2CPP_TUNNEL_TLS_PORTS"));
+        cfg.handshake_timeout_ms =
+            WinTlsEnvInt("GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS", 5000);
+        if (cfg.enabled && (cfg.cert.empty() || cfg.key.empty())) {
+            std::fprintf(stderr,
+                         "tunnel TLS: GO2CPP_TUNNEL_TLS=1 但缺少 "
+                         "GO2CPP_TUNNEL_TLS_CERT/GO2CPP_TUNNEL_TLS_KEY，"
+                         "TLS 监听将拒绝连接（fail-closed）\n");
         }
         return cfg;
     }();
     return config;
 }
 
-/// 该监听端口是否要求 TLS（与 POSIX 的 `ServerTlsForPort` 语义一致）。
+/// 该监听端口是否要求 TLS（开关打开且未指定 PORTS 时全部要求）。
 bool WinServerTlsForPort(std::uint16_t port) {
     const WinTlsServerConfig& config = WinServerTlsConfig();
     if (!config.enabled) {
         return false;
     }
     if (config.ports.empty()) {
-        return true;  // 安全默认：开关打开且未指定端口 → 全部要求 TLS
+        return true;
     }
     return std::find(config.ports.begin(), config.ports.end(), port) !=
            config.ports.end();
 }
 
-/// 客户端配置：开关 + 只对匹配目标启用 TLS 的 `host:port`。
+/// 客户端配置：开关、目标 host:port、CA、SNI/校验名、insecure、超时。
 struct WinTlsClientConfig {
     bool enabled = false;
     std::string server;
+    std::string ca;
+    std::string server_name;
+    bool insecure = false;
+    int handshake_timeout_ms = 5000;
 };
 
 /// 客户端 TLS 配置（进程级缓存；与 POSIX 的 ClientTlsConfig 同源环境变量）。
@@ -1151,46 +1170,130 @@ const WinTlsClientConfig& WinClientTlsConfig() {
         WinTlsClientConfig cfg;
         cfg.enabled = WinTlsEnvFlag("GO2CPP_TUNNEL_TLS");
         cfg.server = WinTlsEnv("GO2CPP_TUNNEL_TLS_SERVER");
+        cfg.ca = WinTlsEnv("GO2CPP_TUNNEL_TLS_CA");
+        cfg.server_name = WinTlsEnv("GO2CPP_TUNNEL_TLS_SERVER_NAME");
+        cfg.insecure = WinTlsEnvFlag("GO2CPP_TUNNEL_TLS_INSECURE");
+        cfg.handshake_timeout_ms =
+            WinTlsEnvInt("GO2CPP_TUNNEL_TLS_HANDSHAKE_TIMEOUT_MS", 5000);
+        if (cfg.enabled && cfg.server.empty()) {
+            std::fprintf(stderr,
+                         "tunnel TLS: GO2CPP_TUNNEL_TLS=1 但缺少 "
+                         "GO2CPP_TUNNEL_TLS_SERVER，Dial 将拒绝明文回退\n");
+        }
         return cfg;
     }();
     return config;
 }
 
-/// 本次 Dial 的目标是否要求 TLS。返回 true 表示必须中止（Windows 无实现）；
-/// 返回 false 表示该目标按设计走明文（与 POSIX 版「只对指定目标 TLS」一致）。
+/// 本次 Dial 的目标是否要求 TLS。配置缺失时返回 true（fail-closed）。
 bool WinClientTlsRequired(const std::string& host, std::uint16_t port) {
     const WinTlsClientConfig& config = WinClientTlsConfig();
     if (!config.enabled) {
         return false;
     }
     if (config.server.empty()) {
-        return true;  // 配置缺失：fail-closed，拒绝一切 Dial
+        return true;
     }
     return config.server == host + ":" + std::to_string(port);
 }
 
-/// Schannel 会话骨架：字段即后续实现需要的 SSPI 句柄与缓冲区。
-/// 当前不实例化任何会话（只做类型就位），因此不产生 secur32 链接依赖。
-struct SchannelSession {
-    CredHandle credentials{};    ///< AcquireCredentialsHandleA 的产物
-    CtxtHandle context{};        ///< Initialize/AcceptSecurityContext 的上下文
-    SecBuffer input{};           ///< 输入：SECBUFFER_TOKEN / DATA / EXTRA
-    SecBuffer output{};          ///< 输出：待写回对端的握手令牌 / 密文
-    bool context_valid = false;  ///< context 是否已由 *SecurityContext 初始化
-    bool handshake_done = false;
-    std::mutex io;               ///< 串行化 SSPI 调用（与 POSIX TlsSession 对齐）
-    std::atomic<bool> eof{false};
-};
+/// fd → Schannel 会话注册表（与 POSIX 的 TlsRegistry 同职责）。
+using TlsSession = schannel::Session;
 
-/// 拒绝日志限流（端口扫描/健康检查会打大量半开连接；与 POSIX 版同策略）。
-void LogWinTlsRejected() {
+std::mutex& WinTlsRegistryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_map<SocketHandle, std::shared_ptr<TlsSession>>& WinTlsRegistry() {
+    static std::unordered_map<SocketHandle, std::shared_ptr<TlsSession>> registry;
+    return registry;
+}
+
+std::shared_ptr<TlsSession> FindTlsSession(SocketHandle fd) {
+    std::lock_guard<std::mutex> lock(WinTlsRegistryMutex());
+    auto& registry = WinTlsRegistry();
+    const auto it = registry.find(fd);
+    return it == registry.end() ? nullptr : it->second;
+}
+
+void RegisterTlsSession(SocketHandle fd, std::shared_ptr<TlsSession> session) {
+    std::lock_guard<std::mutex> lock(WinTlsRegistryMutex());
+    WinTlsRegistry()[fd] = std::move(session);
+}
+
+void UnregisterTlsSession(SocketHandle fd) {
+    std::shared_ptr<TlsSession> released;
+    {
+        std::lock_guard<std::mutex> lock(WinTlsRegistryMutex());
+        auto& registry = WinTlsRegistry();
+        const auto it = registry.find(fd);
+        if (it == registry.end()) {
+            return;
+        }
+        released = std::move(it->second);
+        registry.erase(it);
+    }
+    // 会话析构（DeleteSecurityContext/证书释放）在注册表锁外执行。
+}
+
+/// 客户端握手并登记会话；失败返回 nullptr。
+std::shared_ptr<TlsSession> TlsClientHandshake(SocketHandle fd,
+                                               const std::string& host,
+                                               std::string* err) {
+    const WinTlsClientConfig& config = WinClientTlsConfig();
+    schannel::ClientConfig schannel_config;
+    schannel_config.ca_path = config.ca;
+    schannel_config.server_name = config.server_name;
+    schannel_config.insecure = config.insecure;
+    schannel_config.handshake_timeout_ms = config.handshake_timeout_ms;
+    auto session = schannel::ClientHandshake(fd, host, schannel_config, err);
+    if (session) {
+        RegisterTlsSession(fd, session);
+    }
+    return session;
+}
+
+/// 服务端握手并登记会话；失败返回 nullptr。
+std::shared_ptr<TlsSession> TlsServerHandshake(SocketHandle fd,
+                                               std::string* err) {
+    const WinTlsServerConfig& config = WinServerTlsConfig();
+    schannel::ServerConfig schannel_config;
+    schannel_config.cert_path = config.cert;
+    schannel_config.key_path = config.key;
+    schannel_config.handshake_timeout_ms = config.handshake_timeout_ms;
+    auto session = schannel::ServerHandshake(fd, schannel_config, err);
+    if (session) {
+        RegisterTlsSession(fd, session);
+    }
+    return session;
+}
+
+IoResult TlsReadImpl(TlsSession& session, const std::atomic<bool>& closed,
+                     SocketHandle fd, void* data, std::size_t length,
+                     int timeout_ms) {
+    return schannel::Read(session, closed, fd, data, length, timeout_ms);
+}
+
+bool TlsWriteImpl(TlsSession& session, const std::atomic<bool>& closed,
+                  const std::atomic<bool>& write_closed, SocketHandle fd,
+                  const void* data, std::size_t length, int timeout_ms,
+                  std::string* err) {
+    return schannel::Write(session, closed, write_closed, fd, data, length,
+                           timeout_ms, err);
+}
+
+void TlsShutdownImpl(TlsSession& session) {
+    schannel::Shutdown(session);
+}
+
+/// 握手失败日志限流（端口扫描/健康检查会打大量半开连接；与 POSIX 版同策略）。
+void LogTlsHandshakeFailure(const std::string& detail) {
     static std::atomic<std::uint64_t> count{0};
     const std::uint64_t value = count.fetch_add(1, std::memory_order_relaxed);
     if (value < 16 || value % 100 == 0) {
-        std::fprintf(stderr,
-                     "tunnel TLS: %s；已拒绝 %llu 条要求 TLS 的连接\n",
-                     kWindowsTlsUnavailable,
-                     static_cast<unsigned long long>(value + 1));
+        std::fprintf(stderr, "tunnel TLS: 服务端握手失败: %s\n",
+                     detail.c_str());
     }
 }
 #endif  // defined(_WIN32)
@@ -1465,15 +1568,17 @@ TcpConn::Ptr TcpConn::Dial(const std::string& host, std::uint16_t port,
     }
 #endif
 #if defined(_WIN32)
-    // Windows：无 OpenSSL，Schannel 骨架未接入。直接设环境变量（不经 CLI）
-    // 时此前会静默明文，这里在**与 POSIX 相同的判断点** fail-closed。
+    // Windows：Schannel 握手；配置缺失/握手失败都 fail-closed。
     if (WinClientTlsRequired(host, port)) {
-        if (err != nullptr) {
-            *err = "TLS " + host + ":" + std::to_string(port) + ": " +
-                   kWindowsTlsUnavailable;
+        std::string tls_error;
+        if (!TlsClientHandshake(conn->handle(), host, &tls_error)) {
+            if (err != nullptr) {
+                *err = "TLS " + host + ":" + std::to_string(port) + ": " +
+                       tls_error;
+            }
+            conn->Shutdown();
+            return nullptr;
         }
-        conn->Shutdown();
-        return nullptr;
     }
 #endif
     return conn;
@@ -1492,9 +1597,7 @@ TcpConn::Ptr TcpConn::FromFd(SocketHandle fd) {
 
 TcpConn::~TcpConn() {
     Shutdown();
-#if !defined(_WIN32)
     UnregisterTlsSession(m_fd);
-#endif
     if (IsValidSocket(m_fd)) {
         platform::CloseSocket(m_fd);
         m_fd = kInvalidSocket;
@@ -1513,11 +1616,9 @@ IoResult TcpConn::Read(void* data, std::size_t length, int timeout_ms) {
         return result;
     }
     auto* bytes = static_cast<std::uint8_t*>(data);
-#if !defined(_WIN32)
     if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
         return TlsReadImpl(*tls, m_closed, m_fd, data, length, timeout_ms);
     }
-#endif
     std::size_t offset = 0;
     const auto deadline = timeout_ms < 0
                               ? std::chrono::steady_clock::time_point::max()
@@ -1591,12 +1692,10 @@ bool TcpConn::WriteAll(const void* data, std::size_t length, int timeout_ms,
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::size_t offset = 0;
     std::lock_guard<std::mutex> lock(m_write_mutex);
-#if !defined(_WIN32)
     if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
         return TlsWriteImpl(*tls, m_closed, m_write_closed, m_fd, data, length,
                             timeout_ms, err);
     }
-#endif
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
     while (offset < length) {
@@ -1670,9 +1769,8 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
     std::lock_guard<std::mutex> lock(m_write_mutex);
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(std::max(0, timeout_ms));
-#if !defined(_WIN32)
     if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
-        // TLS 不支持 writev：按原顺序逐段 SSL_write，字节序不变。
+        // TLS 不支持 writev：按原顺序逐段 TlsWriteImpl，字节序不变。
         for (int index = 0; index < count; ++index) {
             if (local[index].iov_len == 0) {
                 continue;
@@ -1696,7 +1794,6 @@ bool TcpConn::WriteV(const struct iovec* iov, int count, int timeout_ms,
         }
         return true;
     }
-#endif
     while (remaining > 0) {
         if (write_closed()) {
             if (err != nullptr) {
@@ -1779,6 +1876,10 @@ void TcpConn::Shutdown() noexcept {
     if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
         TlsShutdownImpl(*tls);
     }
+#else
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
+        TlsShutdownImpl(*tls);
+    }
 #endif
     if (IsValidSocket(m_fd)) {
         (void)platform::ShutdownSocket(m_fd, SHUT_RDWR);
@@ -1795,6 +1896,11 @@ void TcpConn::ShutdownWrite() noexcept {
 #if !defined(_WIN32)
     if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
         // TLS 没有半关闭：close_notify 即「写方向结束」，读方向继续可用。
+        TlsShutdownImpl(*tls);
+        return;
+    }
+#else
+    if (const std::shared_ptr<TlsSession> tls = FindTlsSession(m_fd)) {
         TlsShutdownImpl(*tls);
         return;
     }
@@ -1921,11 +2027,14 @@ TcpConn::Ptr TcpListener::Accept(int timeout_ms) {
 #endif
 #if defined(_WIN32)
             if (WinServerTlsForPort(m_port)) {
-                // 要求 TLS 的监听端口在 Windows 上无法提供服务：关闭并继续
-                // accept，绝不把明文连接交给上层（fail-closed）。
-                LogWinTlsRejected();
-                conn->Shutdown();
-                continue;
+                // Schannel 握手；失败关闭连接并继续 accept，绝不把明文
+                // 连接交给上层（fail-closed）。
+                std::string tls_error;
+                if (!TlsServerHandshake(conn->handle(), &tls_error)) {
+                    LogTlsHandshakeFailure(tls_error);
+                    conn->Shutdown();
+                    continue;
+                }
             }
 #endif
             return conn;
