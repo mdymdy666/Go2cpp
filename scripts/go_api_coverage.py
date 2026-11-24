@@ -60,6 +60,9 @@ GO_PKGS = [
     "container/heap", "container/ring", "compress/gzip", "compress/flate",
     "database/sql", "io/fs", "os/exec", "os/signal", "os/user", "text/template",
     "unicode", "unicode/utf8", "mime/multipart",
+    # 2026-11-24 扩展：Go 1.21+ 泛型标准包（slices/maps）。原 52 包为任务给定集合，
+    # 这两包是标准库真实存在的常用包，计入后口径为 54 包（文档同步更新）。
+    "slices", "maps",
 ]
 
 # Go 包 → 项目头文件（相对 include/go2cpp，支持 glob）。空列表 = 未找到对应实现。
