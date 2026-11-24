@@ -48,6 +48,13 @@ static_assert(!has_close<go2cpp::RecvOnlyChannel<int>>::value);
 static_assert(noexcept(std::declval<go2cpp::ContextChannel<int>&>().Close()));
 static_assert(std::is_nothrow_destructible<go2cpp::ContextChannel<int>>::value);
 
+// channel_base.hpp 的 C++17 CRTP 统一契约：两族通道都必须满足。
+static_assert(go2cpp::is_channel_like<go2cpp::Channel<int, 0>, int>::value,
+              "Channel must satisfy the unified channel contract");
+static_assert(
+    go2cpp::is_channel_like<go2cpp::ContextChannel<int>, int>::value,
+    "ContextChannel must satisfy the unified channel contract");
+
 }  // namespace
 
 namespace {

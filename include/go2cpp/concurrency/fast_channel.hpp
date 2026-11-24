@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "go2cpp/concurrency/channel_base.hpp"
 #include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/select.hpp"
 
@@ -603,7 +604,7 @@ class FastSpscChannel final {
  * 无缓冲 rendezvous：没有 ring，只有「锁内直接交接 + park」。
  */
 template <typename T, std::size_t Cap>
-class Channel final {
+class Channel final : public ChannelBase<Channel<T, Cap>, T> {
  public:
   static_assert(std::is_nothrow_move_constructible<T>::value,
                 "FastChannel<T, Cap> requires a nothrow move constructor");
@@ -2518,7 +2519,8 @@ class FastChannelLock {
  * - `Len()` / `Capacity()` / `IsClosed()` 与主模板同名同义。
  */
 template <typename T>
-class Channel<T, 1> final : public FastChannelLock<T, 1> {
+class Channel<T, 1> final : public FastChannelLock<T, 1>,
+                            public ChannelBase<Channel<T, 1>, T> {
  public:
   using Base = FastChannelLock<T, 1>;
 

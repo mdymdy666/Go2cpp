@@ -40,6 +40,61 @@ using go2cpp::Channel;
 using go2cpp::FastSpscChannel;
 using go2cpp::FastStatus;
 
+// ---- CRTP 契约（编译期）：两族通道都满足 channel_base.hpp 的能力约束 ----
+static_assert(go2cpp::has_send<go2cpp::Channel<int, 0>, int>::value,
+              "Channel must provide Send(T)");
+static_assert(go2cpp::has_try_send<go2cpp::Channel<int, 0>, int>::value,
+              "Channel must provide TrySend(T)");
+static_assert(go2cpp::has_recv<go2cpp::Channel<int, 0>, int>::value,
+              "Channel must provide Recv(T&)");
+static_assert(go2cpp::has_try_recv<go2cpp::Channel<int, 0>, int>::value,
+              "Channel must provide TryRecv(T&)");
+static_assert(go2cpp::has_close<go2cpp::Channel<int, 0>>::value,
+              "Channel must provide Close()");
+static_assert(go2cpp::is_channel_like<go2cpp::Channel<int, 0>, int>::value,
+              "Channel<int, 0> must satisfy the channel contract");
+static_assert(go2cpp::is_channel_like<go2cpp::Channel<int, 1>, int>::value,
+              "Channel<int, 1> must satisfy the channel contract");
+static_assert(go2cpp::is_channel_like<go2cpp::Channel<int, 4>, int>::value,
+              "Channel<int, 4> must satisfy the channel contract");
+
+static_assert(go2cpp::has_send<go2cpp::ContextChannel<int>, int>::value,
+              "ContextChannel must provide Send(T)");
+static_assert(go2cpp::has_try_send<go2cpp::ContextChannel<int>, int>::value,
+              "ContextChannel must provide TrySend(T)");
+static_assert(go2cpp::has_recv<go2cpp::ContextChannel<int>, int>::value,
+              "ContextChannel must provide Recv()");
+static_assert(go2cpp::has_try_recv<go2cpp::ContextChannel<int>, int>::value,
+              "ContextChannel must provide TryRecv()");
+static_assert(go2cpp::has_close<go2cpp::ContextChannel<int>>::value,
+              "ContextChannel must provide Close()");
+static_assert(
+    go2cpp::is_channel_like<go2cpp::ContextChannel<int>, int>::value,
+    "ContextChannel<int> must satisfy the channel contract");
+
+// 契约基类必须保持空类型（EBO）；两族通道保持零虚函数。
+static_assert(
+    std::is_empty<go2cpp::ChannelBase<go2cpp::Channel<int, 0>, int>>::value,
+    "ChannelBase must stay an empty base");
+static_assert(
+    std::is_empty<go2cpp::ChannelBase<go2cpp::ContextChannel<int>, int>>::value,
+    "ChannelBase must stay an empty base");
+static_assert(!std::is_polymorphic<go2cpp::Channel<int, 0>>::value,
+              "Channel must stay non-polymorphic");
+#if !defined(GO2CPP_MIGRATION_API) || !GO2CPP_MIGRATION_API
+static_assert(!std::is_polymorphic<go2cpp::ContextChannel<int>>::value,
+              "ContextChannel must stay non-polymorphic");
+#endif
+static_assert(
+    std::is_same<decltype(std::declval<go2cpp::Channel<int, 0>&>().self()),
+                 go2cpp::Channel<int, 0>&>::value,
+    "ChannelBase::self() must return the derived reference");
+static_assert(
+    std::is_same<
+        decltype(std::declval<const go2cpp::ContextChannel<int>&>().self()),
+        const go2cpp::ContextChannel<int>&>::value,
+    "ChannelBase::self() const must return the const derived reference");
+
 std::atomic<int> g_failures{0};
 std::atomic<int> g_checks{0};
 
@@ -1033,6 +1088,18 @@ void ScenarioBackpressure() {
 
 int main() {
     std::printf("=== Go2Cpp FastChannel 测试 ===\n");
+    // 实例化 self()，让 ChannelBase 内的 static_assert 参与本次编译（不增加
+    // 运行时 checks）：契约断言若失败，这里就是首个编译错误点。
+    {
+        go2cpp::Channel<int, 0> contract_channel;
+        (void)contract_channel.self();
+        (void)static_cast<const go2cpp::Channel<int, 0>&>(contract_channel)
+            .self();
+        go2cpp::ContextChannel<int> contract_context(0);
+        (void)contract_context.self();
+        (void)static_cast<const go2cpp::ContextChannel<int>&>(contract_context)
+            .self();
+    }
     TestFastChannelBasics();
     TestFastChannelCap0();
     TestFastChannelLargePayload();

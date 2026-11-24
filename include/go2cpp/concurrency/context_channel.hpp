@@ -70,6 +70,7 @@
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
 #include "go2cpp/error.hpp"
+#include "go2cpp/concurrency/channel_base.hpp"
 #include "go2cpp/concurrency/select.hpp"
 #if defined(GO2CPP_MIGRATION_API) && GO2CPP_MIGRATION_API
 // 迁移 API：等待状态类型与 ChannelMigrationBase 都定义在 fiber.hpp。
@@ -957,7 +958,8 @@ struct ChannelDebugSnapshot {
  *          关闭会唤醒所有发送者和接收者，Select 通过内部等待节点接入。
  */
 template <typename T>
-class ContextChannel final : public std::enable_shared_from_this<ContextChannel<T>>
+class ContextChannel final : public std::enable_shared_from_this<ContextChannel<T>>,
+                            public ChannelBase<ContextChannel<T>, T>
 #if defined(GO2CPP_MIGRATION_API) && GO2CPP_MIGRATION_API
     ,
     public ChannelMigrationBase
