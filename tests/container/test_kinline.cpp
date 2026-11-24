@@ -19,9 +19,13 @@
  */
 #include "go2cpp/container/k_inline_deque.hpp"
 #include "go2cpp/container/k_inline_list.hpp"
+#include "go2cpp/container/k_inline_map.hpp"
 #include "go2cpp/container/k_inline_queue.hpp"
+#include "go2cpp/container/k_inline_set.hpp"
 #include "go2cpp/container/k_inline_stack.hpp"
 #include "go2cpp/container/k_inline_string.hpp"
+#include "go2cpp/container/k_inline_unordered_map.hpp"
+#include "go2cpp/container/k_inline_unordered_set.hpp"
 #include "go2cpp/tools/k_inline_vector.hpp"
 
 #include <algorithm>
@@ -42,6 +46,8 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -795,10 +801,10 @@ void TestStringBasics() {
     for (int i = 0; i < 300; ++i) {
         long_text.push_back(static_cast<char>('a' + i % 26));
     }
-    go2cpp::container::KInlineString<15> long_string(long_text);
+    go2cpp::container::KInlineString<15> long_string(long_text.data(), long_text.size());
     KINLINE_CHECK(ToStd(long_string) == long_text);
     KINLINE_CHECK(long_string.capacity() >= long_text.size());
-    long_string.append(long_text);
+    long_string.append(long_text.data(), long_text.size());
     KINLINE_CHECK(ToStd(long_string) == long_text + long_text);
     long_string.assign("tiny");
     KINLINE_CHECK(ToStd(long_string) == "tiny");
@@ -806,7 +812,7 @@ void TestStringBasics() {
 
     // 4KB 字符串（64 位 header 分支）。
     std::string huge(5000, 'x');
-    go2cpp::container::KInlineString<15> huge_string(huge);
+    go2cpp::container::KInlineString<15> huge_string(huge.data(), huge.size());
     KINLINE_CHECK(ToStd(huge_string) == huge);
     huge_string.insert(0, "prefix:");
     KINLINE_CHECK(ToStd(huge_string) == "prefix:" + huge);
@@ -1054,6 +1060,394 @@ void DispatchPriorityQueueCheck() {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// KInlineUnorderedMap / KInlineMap
+// ---------------------------------------------------------------------------
+using IntIntMap = go2cpp::container::KInlineUnorderedMap<int, int, 8>;
+
+std::vector<std::pair<int, int>> DumpMap(const IntIntMap& map) {
+    std::vector<std::pair<int, int>> entries;
+    for (const auto& entry : map) {
+        entries.emplace_back(entry.first, entry.second);
+    }
+    std::sort(entries.begin(), entries.end());
+    return entries;
+}
+
+std::vector<std::pair<int, int>> DumpStdMap(const std::unordered_map<int, int>& map) {
+    std::vector<std::pair<int, int>> entries;
+    for (const auto& entry : map) {
+        entries.emplace_back(entry.first, entry.second);
+    }
+    std::sort(entries.begin(), entries.end());
+    return entries;
+}
+
+void TestMapBasics() {
+    Announce("unordered_map basics / overflow / STL algorithms");
+    static_assert(std::is_same<IntIntMap::value_type, std::pair<const int, int>>::value,
+                  "Map value_type 必须是 pair<const K, V>");
+    static_assert(std::is_same<IntIntMap::key_type, int>::value, "key_type");
+    static_assert(std::is_same<IntIntMap::mapped_type, int>::value, "mapped_type");
+
+    IntIntMap map;
+    std::unordered_map<int, int> reference;
+    for (int i = 0; i < 6; ++i) {
+        KINLINE_CHECK(map.emplace(i, i * 10).second);
+        reference.emplace(i, i * 10);
+    }
+    KINLINE_CHECK(map.size() == 6);
+    for (int i = 0; i < 6; ++i) {
+        KINLINE_CHECK(map.contains(i));
+        KINLINE_CHECK(map.count(i) == 1);
+        KINLINE_CHECK(map.at(i) == i * 10);
+        KINLINE_CHECK(map[i] == i * 10);
+        KINLINE_CHECK(map.find(i) != map.end());
+    }
+    KINLINE_CHECK(!map.contains(99));
+    KINLINE_CHECK(map.count(99) == 0);
+    KINLINE_CHECK(map.find(99) == map.end());
+
+    // 重复键：insert 不覆盖旧值。
+    const auto duplicate = map.insert(IntIntMap::value_type(0, 999));
+    KINLINE_CHECK(!duplicate.second);
+    KINLINE_CHECK(map.at(0) == 0);
+
+    map[100] = 1000;
+    reference[100] = 1000;
+    KINLINE_CHECK(map.size() == 7);
+    KINLINE_CHECK(map.erase(1) == 1);
+    KINLINE_CHECK(map.erase(1) == 0);
+    reference.erase(1);
+
+    for (int i = 0; i < 20; ++i) {
+        map.emplace(i, i);
+        reference.emplace(i, i);
+    }
+    KINLINE_CHECK(map.size() == reference.size());
+    KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+
+    auto erase_position = map.find(5);
+    KINLINE_CHECK(erase_position != map.end());
+    map.erase(erase_position);
+    reference.erase(5);
+    KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+
+    // 拷贝/移动/swap。
+    auto copied = map;
+    KINLINE_CHECK(DumpMap(copied) == DumpMap(map));
+    auto moved = std::move(copied);
+    KINLINE_CHECK(DumpMap(moved) == DumpMap(map));
+    KINLINE_CHECK(copied.empty());
+    IntIntMap swapped;
+    swapped[777] = 1;
+    swapped.swap(moved);
+    KINLINE_CHECK(swapped.size() == map.size());
+    KINLINE_CHECK(moved.size() == 1);
+    KINLINE_CHECK(moved.at(777) == 1);
+
+    // STL 算法直接作用于 iterator。
+    int sum = 0;
+    std::for_each(map.begin(), map.end(), [&sum](const auto& entry) { sum += entry.second; });
+    int reference_sum = 0;
+    for (const auto& entry : reference) {
+        reference_sum += entry.second;
+    }
+    KINLINE_CHECK(sum == reference_sum);
+    KINLINE_CHECK(std::count_if(map.begin(), map.end(), [](const auto& entry) {
+                      return entry.first % 2 == 0;
+                  }) ==
+                  std::count_if(reference.begin(), reference.end(), [](const auto& entry) {
+                      return entry.first % 2 == 0;
+                  }));
+    KINLINE_CHECK(std::any_of(map.begin(), map.end(), [](const auto& entry) {
+        return entry.first == 7;
+    }));
+    KINLINE_CHECK(std::find_if(map.begin(), map.end(), [](const auto& entry) {
+                      return entry.first == 7;
+                  }) != map.end());
+    KINLINE_CHECK(std::none_of(map.begin(), map.end(), [](const auto& entry) {
+        return entry.first < 0;
+    }));
+    KINLINE_CHECK(static_cast<std::size_t>(std::distance(map.begin(), map.end())) ==
+                  map.size());
+
+    std::vector<std::pair<int, int>> transformed;
+    std::transform(map.begin(), map.end(), std::back_inserter(transformed),
+                   [](const auto& entry) {
+                       return std::make_pair(entry.first, entry.second * 2);
+                   });
+    KINLINE_CHECK(transformed.size() == map.size());
+    const int accumulated = std::accumulate(
+        map.begin(), map.end(), 0,
+        [](int total, const auto& entry) { return total + entry.second; });
+    KINLINE_CHECK(accumulated == reference_sum);
+
+    // 带检查的 at：缺失键抛 out_of_range。
+    bool threw = false;
+    try {
+        (void)map.at(9999);
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    KINLINE_CHECK(threw);
+
+    map.clear();
+    KINLINE_CHECK(map.empty());
+    KINLINE_CHECK(map.begin() == map.end());
+}
+
+void TestMapRandom() {
+    Announce("unordered_map random vs std::unordered_map (20k ops)");
+    IntIntMap map;
+    std::unordered_map<int, int> reference;
+    std::mt19937 rng(20261128U);
+    for (int step = 0; step < 20000; ++step) {
+        const int key = static_cast<int>(rng() % 400);
+        const int value = static_cast<int>(rng() % 10000);
+        switch (rng() % 5) {
+            case 0: {
+                const bool inserted = map.emplace(key, value).second;
+                const bool reference_inserted = reference.emplace(key, value).second;
+                KINLINE_CHECK(inserted == reference_inserted);
+                break;
+            }
+            case 1:
+                map[key] = value;
+                reference[key] = value;
+                break;
+            case 2: {
+                const std::size_t erased = map.erase(key);
+                const std::size_t reference_erased = reference.erase(key);
+                KINLINE_CHECK(erased == reference_erased);
+                break;
+            }
+            case 3: {
+                const auto position = map.find(key);
+                const auto reference_position = reference.find(key);
+                KINLINE_CHECK((position == map.end()) ==
+                              (reference_position == reference.end()));
+                if (position != map.end()) {
+                    KINLINE_CHECK(position->second == reference_position->second);
+                }
+                break;
+            }
+            default: {
+                KINLINE_CHECK(map.count(key) == reference.count(key));
+                KINLINE_CHECK(map.contains(key) == (reference.count(key) != 0));
+                break;
+            }
+        }
+        KINLINE_CHECK(map.size() == reference.size());
+        if ((step % 997) == 0) {
+            KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        }
+    }
+    KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+}
+
+void TestMapAllocations() {
+    Announce("unordered_map zero-allocation <= N");
+    IntIntMap map;
+    const std::size_t before = Allocations();
+    for (int i = 0; i < 8; ++i) {
+        map.emplace(i, i);
+    }
+    KINLINE_CHECK(map.size() == 8);
+    KINLINE_CHECK(Allocations() == before);
+    map.emplace(8, 8);
+    KINLINE_CHECK(Allocations() > before);
+
+    map.clear();
+    const std::size_t after_clear = Allocations();
+    for (int i = 0; i < 8; ++i) {
+        map.emplace(i, i);
+    }
+    KINLINE_CHECK(map.size() == 8);
+    KINLINE_CHECK(Allocations() == after_clear);
+}
+
+// ---------------------------------------------------------------------------
+// KInlineUnorderedSet / KInlineSet
+// ---------------------------------------------------------------------------
+using IntSet = go2cpp::container::KInlineUnorderedSet<int, 8>;
+
+std::vector<int> DumpSet(const IntSet& set) {
+    std::vector<int> values(set.begin(), set.end());
+    std::sort(values.begin(), values.end());
+    return values;
+}
+
+std::vector<int> DumpStdSet(const std::unordered_set<int>& set) {
+    std::vector<int> values(set.begin(), set.end());
+    std::sort(values.begin(), values.end());
+    return values;
+}
+
+void TestSetBasics() {
+    Announce("unordered_set basics / overflow / STL algorithms");
+    static_assert(std::is_same<IntSet::value_type, int>::value, "Set value_type");
+    IntSet set;
+    std::unordered_set<int> reference;
+    for (int i = 0; i < 6; ++i) {
+        KINLINE_CHECK(set.insert(i).second);
+        reference.insert(i);
+    }
+    KINLINE_CHECK(set.size() == 6);
+    for (int i = 0; i < 6; ++i) {
+        KINLINE_CHECK(set.contains(i));
+        KINLINE_CHECK(set.count(i) == 1);
+        KINLINE_CHECK(set.find(i) != set.end());
+    }
+    KINLINE_CHECK(!set.contains(99));
+    KINLINE_CHECK(set.insert(0).second == false);
+    KINLINE_CHECK(set.erase(3) == 1);
+    KINLINE_CHECK(set.erase(3) == 0);
+    reference.erase(3);
+
+    for (int i = 0; i < 24; ++i) {
+        set.emplace(i);
+        reference.emplace(i);
+    }
+    KINLINE_CHECK(set.size() == reference.size());
+    KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+
+    auto erase_position = set.find(5);
+    KINLINE_CHECK(erase_position != set.end());
+    set.erase(erase_position);
+    reference.erase(5);
+    KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+
+    auto copied = set;
+    KINLINE_CHECK(DumpSet(copied) == DumpSet(set));
+    auto moved = std::move(copied);
+    KINLINE_CHECK(DumpSet(moved) == DumpSet(set));
+    KINLINE_CHECK(copied.empty());
+    IntSet swapped;
+    swapped.insert(777);
+    swapped.swap(moved);
+    KINLINE_CHECK(swapped.size() == set.size());
+    KINLINE_CHECK(moved.size() == 1 && moved.contains(777));
+
+    // STL 算法。
+    KINLINE_CHECK(std::find(set.begin(), set.end(), 7) != set.end());
+    KINLINE_CHECK(std::count(set.begin(), set.end(), 7) ==
+                  std::count(reference.begin(), reference.end(), 7));
+    KINLINE_CHECK(std::accumulate(set.begin(), set.end(), 0) ==
+                  std::accumulate(reference.begin(), reference.end(), 0));
+    KINLINE_CHECK(std::all_of(set.begin(), set.end(),
+                              [](int value) { return value >= 0; }));
+    KINLINE_CHECK(std::any_of(set.begin(), set.end(),
+                              [](int value) { return value == 11; }));
+    int sum = 0;
+    std::for_each(set.begin(), set.end(), [&sum](int value) { sum += value; });
+    KINLINE_CHECK(sum == std::accumulate(reference.begin(), reference.end(), 0));
+    KINLINE_CHECK(static_cast<std::size_t>(std::distance(set.begin(), set.end())) ==
+                  set.size());
+
+    std::vector<int> copied_values;
+    std::copy(set.begin(), set.end(), std::back_inserter(copied_values));
+    std::sort(copied_values.begin(), copied_values.end());
+    KINLINE_CHECK(copied_values == DumpStdSet(reference));
+
+    std::vector<int> transformed;
+    std::transform(set.begin(), set.end(), std::back_inserter(transformed),
+                   [](int value) { return value * 3; });
+    KINLINE_CHECK(transformed.size() == set.size());
+
+    set.clear();
+    KINLINE_CHECK(set.empty());
+    KINLINE_CHECK(set.begin() == set.end());
+}
+
+void TestSetRandom() {
+    Announce("unordered_set random vs std::unordered_set (20k ops)");
+    IntSet set;
+    std::unordered_set<int> reference;
+    std::mt19937 rng(20261129U);
+    for (int step = 0; step < 20000; ++step) {
+        const int value = static_cast<int>(rng() % 400);
+        switch (rng() % 4) {
+            case 0: {
+                const bool inserted = set.insert(value).second;
+                const bool reference_inserted = reference.insert(value).second;
+                KINLINE_CHECK(inserted == reference_inserted);
+                break;
+            }
+            case 1: {
+                const std::size_t erased = set.erase(value);
+                const std::size_t reference_erased = reference.erase(value);
+                KINLINE_CHECK(erased == reference_erased);
+                break;
+            }
+            case 2: {
+                const auto position = set.find(value);
+                const auto reference_position = reference.find(value);
+                KINLINE_CHECK((position == set.end()) ==
+                              (reference_position == reference.end()));
+                break;
+            }
+            default:
+                KINLINE_CHECK(set.count(value) == reference.count(value));
+                break;
+        }
+        KINLINE_CHECK(set.size() == reference.size());
+        if ((step % 997) == 0) {
+            KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+        }
+    }
+    KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+}
+
+void TestSetAllocations() {
+    Announce("unordered_set zero-allocation <= N");
+    IntSet set;
+    const std::size_t before = Allocations();
+    for (int i = 0; i < 8; ++i) {
+        set.emplace(i);
+    }
+    KINLINE_CHECK(set.size() == 8);
+    KINLINE_CHECK(Allocations() == before);
+    set.emplace(8);
+    KINLINE_CHECK(Allocations() > before);
+
+    set.clear();
+    const std::size_t after_clear = Allocations();
+    for (int i = 0; i < 8; ++i) {
+        set.emplace(i);
+    }
+    KINLINE_CHECK(set.size() == 8);
+    KINLINE_CHECK(Allocations() == after_clear);
+}
+
+void TestMapSetAliases() {
+    Announce("KInlineMap / KInlineSet aliases");
+    static_assert(
+        std::is_same<go2cpp::container::KInlineMap<int, int, 4>,
+                     go2cpp::container::KInlineUnorderedMap<int, int, 4>>::value,
+        "KInlineMap 必须是 KInlineUnorderedMap 的别名");
+    static_assert(
+        std::is_same<go2cpp::container::KInlineSet<int, 4>,
+                     go2cpp::container::KInlineUnorderedSet<int, 4>>::value,
+        "KInlineSet 必须是 KInlineUnorderedSet 的别名");
+
+    go2cpp::container::KInlineMap<int, int, 4> map;
+    go2cpp::container::KInlineSet<int, 4> set;
+    map[1] = 10;
+    map[2] = 20;
+    set.insert(1);
+    set.insert(2);
+    KINLINE_CHECK(map.size() == 2);
+    KINLINE_CHECK(map.at(1) == 10);
+    KINLINE_CHECK(set.contains(2));
+    KINLINE_CHECK(!set.contains(3));
+    go2cpp::container::KInlineUnorderedMap<int, int, 4> assignment_source;
+    assignment_source[1] = 10;
+    map = assignment_source;
+    KINLINE_CHECK(map.size() == 1);
+}
+
 void TestVectorAdapter() {
     Announce("KInlineVector as priority_queue container");
     using Vector = go2cpp::KInlineVector<int, 8>;
@@ -1138,6 +1532,13 @@ int main() {
     TestStringAllocations();
     TestStringAlgorithms();
     TestVectorAdapter();
+    TestMapBasics();
+    TestMapRandom();
+    TestMapAllocations();
+    TestSetBasics();
+    TestSetRandom();
+    TestSetAllocations();
+    TestMapSetAliases();
     TestSizeof();
     TestStress();
 

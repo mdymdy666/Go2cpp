@@ -1,57 +1,55 @@
 /**
- * @file kinline_deque.hpp
- * @brief `KInlineDeque<T, N>`：内联环形缓冲 + 堆块链的双端队列。
+ * @file k_inline_deque.hpp
+ * @brief `KInlineDeque<T, N>`：内联块 + 自研块地图的双端队列（不依赖 STL 容器）。
  *
- * @details 设计借鉴（**只借鉴思路，不复制 Redis 源码**）：
- *   - **listpack 的连续内存**：内联区就是对象内一段 `N` 个元素的连续存储，
- *     不引入逐元素指针；元素≤N 时整个容器只有对象本身，cache 友好；
- *   - **quicklist 的分块链表**：内联区满后，按「每块 N 个元素」分配堆块，块与
- *     块之间用 `std::deque<Block>` 目录串起来；扩容是**整块分配**，不是每次
- *     push 都 realloc，也不是逐元素 new；
- *   - **双编码**：≤N 走内联环，>N 走块目录。两种模式对调用方完全透明。
+ * @details 结构对照（**照结构自行实现，不 include、不复制 libstdc++ 代码**）：
+ *   - 对照 `stl_deque.h` 的 `_Deque_iterator`（`cur/first/last/node` 四指针）：
+ *     本实现用 `(m_map, m_map_start/finish, m_start_offset/m_finish_offset)`
+ *     描述首尾游标，`operator[]` 用 `distance / N` 定位块、`distance % N`
+ *     定位块内偏移（对应 libstdc++ 的 `__n / __deque_buf_size`）；
+ *   - 对照 `_M_push_back_aux` / `_M_push_front_aux`：块尾/块首越界时分配新块，
+ *     只改游标，不搬元素；
+ *   - 对照 `_M_reallocate_map`：块地图指针数组按 2x 扩容，旧指针**居中搬迁**，
+ *     元素地址不变；
+ *   - 内联容量 `N` 同时是块大小：≤N 时只用对象内的 `m_inline` 块，零堆分配；
+ *     第 N+1 个元素进入块地图（head==0 时把内联块直接挂进地图，**不搬元素**；
+ *     head!=0 的环形跨界才线性化一次）。
  *
- *   与 quicklist 的差异：quicklist 的节点本身也是 `listpack`（压缩编码）；本
- *   实现为了 C++ 的值语义与异常安全，块内直接存放已构造的 `T` 对象，不做
- *   序列化/压缩。
+ *   与 libstdc++ 的差异：块大小固定为 `N`（libstdc++ 按 512B 选块）；地图节点
+ *   用裸 `::operator new` + 手动析构；迭代器是「容器 + 逻辑下标」而非四指针，
+ *   因此 `operator[]` 每次做一次除/模（N 为编译期常量，可由编译器优化）。
  *
  * ## 模块定位
  *
- * `container` 模块中的**小规模双端队列**：典型场景是每连接/每协程一个待处理
- * 任务队列，长度通常远小于内联容量。上游是业务代码；下游只有标准库。不依赖
- * 运行时，可作为纯头文件使用。
+ * `container` 模块中的小规模双端队列：每连接/每协程的短任务队列。上游是业务
+ * 代码；下游只有裸内存分配与 `<cstring>`/`<algorithm>` 算法。不依赖 STL 容器。
  *
  * ## 本文件定义什么
  *
- * - `KInlineDeque<T, N>`：`push_front/push_back/pop_front/pop_back/front/back/
- *   operator[]/at/size/empty/clear`，随机访问迭代器（`begin/end/cbegin/cend`），
- *   拷贝/移动。
- * - `KInlineDefaultCapacity<T>()`：默认内联容量的计算函数（`512 / sizeof(T)`，
- *   至少 1），供本文件与 queue/stack 封装复用。
+ * - `KInlineDeque<T, N>`：与 `标准库 deque` 对齐的接口（`push/pop/emplace/
+ *   insert/erase/front/back/at/operator[]/size/empty/clear/swap`），随机访问
+ *   迭代器，拷贝/移动。
+ * - `KInlineDefaultCapacity<T>()`：默认内联容量（`512 / sizeof(T)`，至少 1）。
  *
  * ## 阅读建议
  *
- * 先看 `m_blocks` 何时为空（纯内联）与何时非空（块目录）；再看 `StorageAt`
- * 的索引映射（首块可能未满、中间块恒满、尾块可能未满）；最后看 `PopFront` 的
- * `CollapseIfPossible`——它负责在元素回落到 ≤N 时释放整条块链。
+ * 先看 `m_map` 为空（纯内联）与 `EnterMapMode` 的挂载/线性化分支；再看
+ * `operator[]` 的 `distance / N` 映射；最后看 `ReallocateMap` 的 2x 居中搬迁。
  *
  * ## 边界与陷阱
  *
- * - `pop_front`/`pop_back` 在空容器上抛 `std::out_of_range`（`std::deque` 是
- *   未定义行为；本实现选择显式失败，便于定位）。
- * - 迭代器是「容器指针 + 下标」的随机访问迭代器：**任何 push/pop 都可能让
- *   既有迭代器指向别的位置**；`clear` 后全部失效。
- * - 块容量恒为 `N`。`N` 很小时（如 2）溢出后每 2 个元素一次堆分配；默认
- *   `512 / sizeof(T)` 已按 cache line 量级选取。
- * - 拷贝/移动是 O(size) 逐元素操作，不共享存储。
+ * - `pop_front`/`pop_back` 空容器抛 `std::out_of_range`（std 为未定义行为）。
+ * - 迭代器是「容器指针 + 逻辑下标」：push/pop 后不要沿用旧下标假设；块分配/
+ *   地图扩容不会搬元素，但 `push_front` 的环形线性化会让既有引用失效。
+ * - `clear()` 释放全部块与地图，回到纯内联。
+ * - 拷贝/移动是 O(size) 逐元素操作。
  */
 #pragma once
 
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
-#include <vector>
 #include <iterator>
-#include <memory>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -63,7 +61,7 @@ namespace go2cpp::container {
  * @brief 计算默认内联容量：`512 / sizeof(T)`，结果至少为 1。
  *
  * @tparam T 元素类型。
- * @return 默认内联元素个数；`sizeof(T) > 512` 时为 1。
+ * @return 默认内联元素个数；`sizeof(T) >= 512` 时为 1。
  */
 template <typename T>
 constexpr std::size_t KInlineDefaultCapacity() noexcept {
@@ -71,12 +69,10 @@ constexpr std::size_t KInlineDefaultCapacity() noexcept {
 }
 
 /**
- * @brief 内联容量 `N`、满后按块溢出到堆的双端队列。
+ * @brief 内联块 + 2x 块地图的双端队列。
  *
  * @tparam T 元素类型；要求可移动构造、可析构。
- * @tparam N 内联元素个数，必须 ≥ 1；默认 `KInlineDefaultCapacity<T>()`。
- *
- * @note 元素≤N 时**零堆分配**；第 N+1 个元素触发第一次块分配。
+ * @tparam N 内联元素个数，也是块大小；必须 ≥ 1；默认 `KInlineDefaultCapacity<T>()`。
  */
 template <typename T, std::size_t N = KInlineDefaultCapacity<T>()>
 class KInlineDeque {
@@ -96,16 +92,7 @@ public:
 
 private:
     using Storage = typename std::aligned_storage<sizeof(T), alignof(T)>::type;
-
-    /// @brief 块元数据；数据本身可以是内联区或 `new Storage[N]`。
-    struct Block {
-        Storage* data = nullptr;  ///< 块数据起始地址
-        size_type head = 0;       ///< 块内环形头（逻辑第一个元素）
-        size_type count = 0;      ///< 块内元素个数（0..N）
-        bool owned = false;       ///< true：data 为堆分配，销毁时 delete[]
-    };
-
-    using BlockDirectory = std::vector<Block>;
+    using Block = Storage;
 
     template <bool IsConst>
     class BasicIterator;
@@ -114,19 +101,12 @@ public:
     using iterator = BasicIterator<false>;
     using const_iterator = BasicIterator<true>;
 
-    /// @brief 内联容量（编译期常量）。
+    /// @brief 内联容量（也是块大小）。
     static constexpr size_type inline_capacity() noexcept { return N; }
 
-    /// @brief 构造空队列（零分配）。
-    KInlineDeque() noexcept : m_inline_head(0), m_size(0) {}
-
+    KInlineDeque() noexcept = default;
     ~KInlineDeque() { clear(); }
 
-    /**
-     * @brief 拷贝构造：逐元素复制；≤N 时保持零分配。
-     *
-     * @param other [in] 源队列。
-     */
     KInlineDeque(const KInlineDeque& other) : KInlineDeque() {
         try {
             for (const T& value : other) {
@@ -138,12 +118,6 @@ public:
         }
     }
 
-    /**
-     * @brief 拷贝赋值；失败时本对象为空（基本异常保证）。
-     *
-     * @param other [in] 源队列。
-     * @return `*this`。
-     */
     KInlineDeque& operator=(const KInlineDeque& other) {
         if (this != &other) {
             clear();
@@ -159,19 +133,8 @@ public:
         return *this;
     }
 
-    /**
-     * @brief 移动构造：逐元素移动；源队列被清空。
-     *
-     * @param other [in,out] 源队列。
-     */
     KInlineDeque(KInlineDeque&& other) : KInlineDeque() { MoveFrom(other); }
 
-    /**
-     * @brief 移动赋值；源队列被清空。
-     *
-     * @param other [in,out] 源队列。
-     * @return `*this`。
-     */
     KInlineDeque& operator=(KInlineDeque&& other) {
         if (this != &other) {
             clear();
@@ -181,88 +144,151 @@ public:
     }
 
     /**
-     * @brief 在队尾追加一个元素。
+     * @brief 在队尾原地构造元素。
      *
-     * @param value [in] 待追加元素（左值复制或右值移动）。
-     * @return 无。
-     * @throw std::bad_alloc 需要新块时分配失败；`T` 的构造异常原样传播。
+     * @param args [in] 传给 `T` 构造函数的参数。
+     * @return 新元素的引用。
+     * @throw std::bad_alloc 分配块/地图失败；构造异常原样传播。
      *
      * ## 步骤
-     * step1. 纯内联且未满：在 `(head + size) % N` 处构造，零分配。
-     * step2. 纯内联已满：先建立块目录（内联块作为第一块），再走块路径。
-     * step3. 尾块未满：在尾块环形尾部构造；否则分配新块并追加到目录。
+     * step1. 纯内联未满：在 `m_inline` 尾部构造，零分配。
+     * step2. 首次溢出：`EnterMapMode` 把内联块挂进地图（head==0 不搬元素）。
+     * step3. 尾块未满：块内构造；块满则分配/复用下一块；地图尾越界则 2x 扩容。
      */
-    template <typename U>
-    void push_back(U&& value) {
-        if (!m_blocks) {
+    template <typename... Args>
+    reference emplace_back(Args&&... args) {
+        if (!m_map) {
             if (m_size < N) {
-                Storage& slot = m_inline[(m_inline_head + m_size) % N];
-                new (&slot) T(std::forward<U>(value));
+                const size_type index = (m_inline_head + m_size) % N;
+                new (&m_inline[index]) T(std::forward<Args>(args)...);
                 ++m_size;
-                return;
+                return *std::launder(reinterpret_cast<T*>(&m_inline[index]));
             }
-            EnterBlockMode();
+            EnterMapMode();
         }
-        Block& tail = m_blocks->back();
-        if (tail.count < N) {
-            Storage& slot = tail.data[(tail.head + tail.count) % N];
-            new (&slot) T(std::forward<U>(value));
-            ++tail.count;
+        if (m_finish_offset < N) {
+            new (&m_finish_block[m_finish_offset])
+                T(std::forward<Args>(args)...);
+            ++m_finish_offset;
             ++m_size;
-            return;
+            return *std::launder(reinterpret_cast<T*>(
+                &m_finish_block[m_finish_offset - 1]));
         }
-        AppendNewBlock(std::forward<U>(value));
+        PushBackNewBlock();
+        new (&m_finish_block[0]) T(std::forward<Args>(args)...);
+        m_finish_offset = 1;
+        ++m_size;
+        return *std::launder(reinterpret_cast<T*>(&m_finish_block[0]));
     }
 
     /**
-     * @brief 在队首插入一个元素。
+     * @brief 在队首原地构造元素。
      *
-     * @param value [in] 待插入元素（左值复制或右值移动）。
-     * @return 无。
-     * @throw std::bad_alloc 需要新块时分配失败；`T` 的构造异常原样传播。
+     * @param args [in] 传给 `T` 构造函数的参数。
+     * @return 新元素的引用。
+     * @throw 同 `emplace_back`。
      *
      * ## 步骤
-     * step1. 纯内联且未满：头指针回退一格后构造，零分配。
-     * step2. 纯内联已满：建立块目录后走块路径。
-     * step3. 首块未满：在首块环形头部构造；否则分配新块并插到目录最前。
+     * step1. 纯内联未满：头指针回退一格后构造，零分配。
+     * step2. 首次溢出：挂载地图；`push_front` 只可能在地图块内前移或加新块。
+     * step3. 首块偏移为 0 时分配/复用前一块；地图头越界则 2x 扩容。
      */
-    template <typename U>
-    void push_front(U&& value) {
-        if (!m_blocks) {
+    template <typename... Args>
+    reference emplace_front(Args&&... args) {
+        if (!m_map) {
             if (m_size < N) {
                 const size_type new_head = (m_inline_head + N - 1) % N;
-                new (&m_inline[new_head]) T(std::forward<U>(value));
+                new (&m_inline[new_head]) T(std::forward<Args>(args)...);
                 m_inline_head = new_head;
                 ++m_size;
-                return;
+                return *std::launder(reinterpret_cast<T*>(&m_inline[new_head]));
             }
-            EnterBlockMode();
+            EnterMapMode();
         }
-        Block& front = m_blocks->front();
-        if (front.count < N) {
-            const size_type new_head = (front.head + N - 1) % N;
-            new (&front.data[new_head]) T(std::forward<U>(value));
-            front.head = new_head;
-            ++front.count;
+        if (m_start_offset > 0) {
+            --m_start_offset;
+            new (&m_start_block[m_start_offset])
+                T(std::forward<Args>(args)...);
             ++m_size;
-            return;
+            return *std::launder(reinterpret_cast<T*>(
+                &m_start_block[m_start_offset]));
         }
-        PrependNewBlock(std::forward<U>(value));
+        PushFrontNewBlock();
+        --m_start_offset;
+        new (&m_start_block[m_start_offset])
+            T(std::forward<Args>(args)...);
+        ++m_size;
+        return *std::launder(reinterpret_cast<T*>(
+            &m_start_block[m_start_offset]));
     }
 
-    /**
-     * @brief 移除并返回队首元素。
-     *
-     * @return 被移除元素的副本/移动结果。
-     * @throw std::out_of_range 容器为空。
-     *
-     * ## 步骤
-     * step1. 先移动构造返回值（失败则容器不变）。
-     * step2. 销毁原元素并推进块内头指针；纯内联路径同步 `m_inline_head`。
-     * step3. 块空则释放；若目录收缩到只剩内联块，切回纯内联模式。
-     */
+    /// @brief 队尾追加（拷贝）；直接路径，避免返回引用计算。
+    void push_back(const T& value) { PushBackImpl(value); }
+    /// @brief 队尾追加（移动）。
+    void push_back(T&& value) { PushBackImpl(std::move(value)); }
+    /// @brief 队首插入（拷贝）。
+    void push_front(const T& value) { PushFrontImpl(value); }
+    /// @brief 队首插入（移动）。
+    void push_front(T&& value) { PushFrontImpl(std::move(value)); }
+
+    /// @brief 删除头部元素；空容器抛 `std::out_of_range`。
+    void pop_front() {
+        if (m_size == 0) {
+            throw std::out_of_range("KInlineDeque::pop_front: empty");
+        }
+        if (!m_map) {
+            DestroyStorage(m_inline[m_inline_head]);
+            m_inline_head = (m_inline_head + 1) % N;
+            --m_size;
+            if (m_size == 0) {
+                m_inline_head = 0;
+            }
+            return;
+        }
+        DestroyStorage(m_start_block[m_start_offset]);
+        ++m_start_offset;
+        --m_size;
+        if (m_size == 0) {
+            ReleaseMap();
+            return;
+        }
+        if (m_start_offset == N) {
+            ++m_map_start;
+            m_start_offset = 0;
+            m_start_block = m_map[m_map_start];
+        }
+    }
+
+    /// @brief 删除尾部元素；空容器抛 `std::out_of_range`。
+    void pop_back() {
+        if (m_size == 0) {
+            throw std::out_of_range("KInlineDeque::pop_back: empty");
+        }
+        if (!m_map) {
+            const size_type index = (m_inline_head + m_size - 1) % N;
+            DestroyStorage(m_inline[index]);
+            --m_size;
+            if (m_size == 0) {
+                m_inline_head = 0;
+            }
+            return;
+        }
+        if (m_finish_offset == 0) {
+            --m_map_finish;
+            m_finish_offset = N;
+            m_finish_block = m_map[m_map_finish];
+        }
+        --m_finish_offset;
+        DestroyStorage(m_finish_block[m_finish_offset]);
+        --m_size;
+        if (m_size == 0) {
+            ReleaseMap();
+        }
+    }
+
+    /// @brief 取出并删除队首（扩展接口）。
     T take_front() {
-        if (empty()) {
+        if (m_size == 0) {
             throw std::out_of_range("KInlineDeque::take_front: empty");
         }
         T value(std::move(front()));
@@ -270,16 +296,9 @@ public:
         return value;
     }
 
-    /**
-     * @brief 移除并返回队尾元素。
-     *
-     * @return 被移除元素的副本/移动结果。
-     * @throw std::out_of_range 容器为空。
-     *
-     * @note 步骤与 `pop_front` 对称；块内尾下标为 `(head + count - 1) % N`。
-     */
+    /// @brief 取出并删除队尾（扩展接口）。
     T take_back() {
-        if (empty()) {
+        if (m_size == 0) {
             throw std::out_of_range("KInlineDeque::take_back: empty");
         }
         T value(std::move(back()));
@@ -288,38 +307,53 @@ public:
     }
 
     /// @brief 队首元素引用；空容器上调用是未定义行为。
-    reference front() noexcept { return ElementAt(0); }
-    const_reference front() const noexcept { return ElementAt(0); }
-
+    reference front() noexcept {
+        return !m_map ? InlineElement(0)
+                      : *std::launder(reinterpret_cast<T*>(
+                            &m_start_block[m_start_offset]));
+    }
+    const_reference front() const noexcept {
+        return !m_map ? InlineElement(0)
+                      : *std::launder(reinterpret_cast<const T*>(
+                            &m_start_block[m_start_offset]));
+    }
     /// @brief 队尾元素引用；空容器上调用是未定义行为。
-    reference back() noexcept { return ElementAt(m_size - 1); }
-    const_reference back() const noexcept { return ElementAt(m_size - 1); }
+    reference back() noexcept {
+        if (!m_map) {
+            return InlineElement(m_size - 1);
+        }
+        if (m_finish_offset == 0) {
+            return *std::launder(reinterpret_cast<T*>(
+                &m_map[m_map_finish - 1][N - 1]));
+        }
+        return *std::launder(
+            reinterpret_cast<T*>(&m_finish_block[m_finish_offset - 1]));
+    }
+    const_reference back() const noexcept {
+        if (!m_map) {
+            return InlineElement(m_size - 1);
+        }
+        if (m_finish_offset == 0) {
+            return *std::launder(reinterpret_cast<const T*>(
+                &m_map[m_map_finish - 1][N - 1]));
+        }
+        return *std::launder(
+            reinterpret_cast<const T*>(&m_finish_block[m_finish_offset - 1]));
+    }
 
-    /**
-     * @brief 下标访问（无越界检查，与 `std::deque` 一致）。
-     *
-     * @param index [in] 逻辑下标，要求 `< size()`；0 是队首。
-     * @return 元素引用。
-     */
+    /// @brief 下标访问（无越界检查，与 `标准库 deque` 一致）。
     reference operator[](size_type index) noexcept { return ElementAt(index); }
     const_reference operator[](size_type index) const noexcept {
         return ElementAt(index);
     }
 
-    /**
-     * @brief 带越界检查的下标访问。
-     *
-     * @param index [in] 逻辑下标。
-     * @return 元素引用。
-     * @throw std::out_of_range 下标越界。
-     */
+    /// @brief 带越界检查的下标访问。
     reference at(size_type index) {
         if (index >= m_size) {
             throw std::out_of_range("KInlineDeque::at: index out of range");
         }
         return ElementAt(index);
     }
-
     /// @brief 带越界检查的下标访问（const 版本）。
     const_reference at(size_type index) const {
         if (index >= m_size) {
@@ -330,109 +364,44 @@ public:
 
     /// @brief 当前元素个数。
     size_type size() const noexcept { return m_size; }
-
     /// @brief 是否为空。
     bool empty() const noexcept { return m_size == 0; }
-
-    /// @brief 当前总容量（内联 N + 堆块数 × N）。
+    /// @brief 当前容量（内联块 N；地图模式为 地图节点数 × N）。
     size_type capacity() const noexcept {
-        return m_blocks ? m_blocks->size() * N : N;
+        return m_map ? m_map_size * N : N;
     }
 
-    /// @brief 删除头部元素；空容器抛 `std::out_of_range`（STL `pop_front` 语义）。
-    void pop_front() {
-        if (empty()) {
-            throw std::out_of_range("KInlineDeque::pop_front: empty");
-        }
-        if (!m_blocks) {
-            DestroyStorage(m_inline[m_inline_head]);
-            m_inline_head = (m_inline_head + 1) % N;
-            --m_size;
-            if (m_size == 0) {
-                m_inline_head = 0;
+    /// @brief 清空并释放全部块与地图，回到纯内联状态。
+    void clear() noexcept {
+        if constexpr (!std::is_trivially_destructible<T>::value) {
+            for (size_type i = 0; i < m_size; ++i) {
+                DestroyStorage(StorageAt(i));
             }
-            return;
         }
-        Block& front = m_blocks->front();
-        Storage* data = front.data;
-        const bool owned = front.owned;
-        DestroyStorage(data[front.head]);
-        front.head = (front.head + 1) % N;
-        --front.count;
-        --m_size;
-        if (front.count == 0) {
-            if (owned) {
-                delete[] data;
+        if (m_map) {
+            for (size_type i = 0; i < m_map_size; ++i) {
+                if (m_map[i] != nullptr && m_map[i] != m_inline) {
+                    delete[] m_map[i];
+                }
             }
-            m_blocks->erase(m_blocks->begin());
-            CollapseIfPossible();
+            delete[] m_map;
+            m_map = nullptr;
+            m_map_size = 0;
+            m_map_start = 0;
+            m_map_finish = 0;
+            m_start_offset = 0;
+            m_finish_offset = 0;
         }
-    }
-
-    /// @brief 删除尾部元素；空容器抛 `std::out_of_range`（STL `pop_back` 语义）。
-    void pop_back() {
-        if (empty()) {
-            throw std::out_of_range("KInlineDeque::pop_back: empty");
-        }
-        if (!m_blocks) {
-            const size_type index = (m_inline_head + m_size - 1) % N;
-            DestroyStorage(m_inline[index]);
-            --m_size;
-            if (m_size == 0) {
-                m_inline_head = 0;
-            }
-            return;
-        }
-        Block& tail = m_blocks->back();
-        const size_type index = (tail.head + tail.count - 1) % N;
-        Storage* data = tail.data;
-        const bool owned = tail.owned;
-        DestroyStorage(data[index]);
-        --tail.count;
-        --m_size;
-        if (tail.count == 0) {
-            if (owned) {
-                delete[] data;
-            }
-            m_blocks->pop_back();
-            CollapseIfPossible();
-        }
+        m_inline_head = 0;
+        m_size = 0;
     }
 
     /**
-     * @brief 在尾部原地构造元素。
-     *
-     * @param args [in] 传给 `T` 构造函数的参数。
-     * @return 新元素的引用。
-     * @throw 分配失败抛 `std::bad_alloc`；构造异常原样传播。
-     */
-    template <typename... Args>
-    reference emplace_back(Args&&... args) {
-        push_back(T(std::forward<Args>(args)...));
-        return back();
-    }
-
-    /**
-     * @brief 在头部原地构造元素。
-     *
-     * @param args [in] 传给 `T` 构造函数的参数。
-     * @return 新元素的引用。
-     * @throw 同 `emplace_back`。
-     */
-    template <typename... Args>
-    reference emplace_front(Args&&... args) {
-        push_front(T(std::forward<Args>(args)...));
-        return front();
-    }
-
-    /**
-     * @brief 在 `pos` 前插入一个元素（O(n)，与 `std::deque::insert` 同量级）。
+     * @brief 在 `pos` 前插入一个元素（O(n)，与 `标准库 deque::insert` 同量级）。
      *
      * @param pos [in] 插入位置；`end()` 合法。
      * @param value [in] 待插入值。
      * @return 指向新元素的迭代器。
-     *
-     * @note 实现为「追加到尾部 + `std::rotate` 到目标下标」，要求 `T` 可移动赋值。
      */
     iterator insert(const_iterator pos, const T& value) {
         const size_type index = static_cast<size_type>(pos - cbegin());
@@ -449,14 +418,7 @@ public:
         return begin() + static_cast<difference_type>(index);
     }
 
-    /**
-     * @brief 在 `pos` 前插入 `count` 个副本。
-     *
-     * @param pos [in] 插入位置。
-     * @param count [in] 副本数量；0 时不做任何事。
-     * @param value [in] 副本来源。
-     * @return 第一个新元素的迭代器。
-     */
+    /// @brief 在 `pos` 前插入 `count` 个副本。
     iterator insert(const_iterator pos, size_type count, const T& value) {
         const size_type index = static_cast<size_type>(pos - cbegin());
         for (size_type i = 0; i < count; ++i) {
@@ -469,14 +431,7 @@ public:
         return begin() + static_cast<difference_type>(index);
     }
 
-    /**
-     * @brief 在 `pos` 前插入 `[first, last)` 的副本。
-     *
-     * @param pos [in] 插入位置。
-     * @param first [in] 源范围起始。
-     * @param last [in] 源范围结束。
-     * @return 第一个新元素的迭代器；空范围时返回 `pos` 对应位置。
-     */
+    /// @brief 在 `pos` 前插入 `[first, last)` 的副本。
     template <typename InputIt,
               typename std::enable_if<!std::is_integral<InputIt>::value, int>::type = 0>
     iterator insert(const_iterator pos, InputIt first, InputIt last) {
@@ -498,23 +453,12 @@ public:
         return insert(pos, values.begin(), values.end());
     }
 
-    /**
-     * @brief 删除 `pos` 指向的元素。
-     *
-     * @param pos [in] 待删位置；必须可解引用。
-     * @return 被删元素的下一个位置。
-     */
+    /// @brief 删除 `pos` 指向的元素，返回下一个位置。
     iterator erase(const_iterator pos) {
         return erase(pos, pos + 1);
     }
 
-    /**
-     * @brief 删除 `[first, last)`。
-     *
-     * @param first [in] 起始位置。
-     * @param last [in] 结束位置（不含）。
-     * @return `last` 对应的位置（删除后）。
-     */
+    /// @brief 删除 `[first, last)`，返回 `last` 对应的位置。
     iterator erase(const_iterator first, const_iterator last) {
         const size_type index = static_cast<size_type>(first - cbegin());
         const size_type count = static_cast<size_type>(last - first);
@@ -526,14 +470,7 @@ public:
         return begin() + static_cast<difference_type>(index);
     }
 
-    /**
-     * @brief 与另一个队列交换内容。
-     *
-     * @param other [in,out] 另一队列。
-     *
-     * @note O(size) 逐元素移动；交换后既有迭代器/引用全部失效（std::deque 的
-     *       `swap` 保证引用/迭代器仍指向原元素，但本实现不满足，使用前请注意）。
-     */
+    /// @brief 与另一个队列交换内容（O(size) 逐元素移动）。
     void swap(KInlineDeque& other) {
         if (this == &other) {
             return;
@@ -541,32 +478,6 @@ public:
         KInlineDeque temporary(std::move(other));
         other = std::move(*this);
         *this = std::move(temporary);
-    }
-
-    /// @brief 清空所有元素并释放全部堆块；容器回到纯内联状态。
-    void clear() noexcept {
-        if (m_blocks) {
-            // trivial 析构类型没有可观察的析构副作用，跳过逐元素循环。
-            if constexpr (!std::is_trivially_destructible<T>::value) {
-                for (Block& block : *m_blocks) {
-                    for (size_type i = 0; i < block.count; ++i) {
-                        DestroyStorage(block.data[(block.head + i) % N]);
-                    }
-                }
-            }
-            for (Block& block : *m_blocks) {
-                if (block.owned) {
-                    delete[] block.data;
-                }
-            }
-            m_blocks.reset();
-        } else if constexpr (!std::is_trivially_destructible<T>::value) {
-            for (size_type i = 0; i < m_size; ++i) {
-                DestroyStorage(m_inline[(m_inline_head + i) % N]);
-            }
-        }
-        m_inline_head = 0;
-        m_size = 0;
     }
 
     iterator begin() noexcept { return iterator(this, 0); }
@@ -577,105 +488,84 @@ public:
     const_iterator cend() const noexcept { return const_iterator(this, m_size); }
 
 private:
-    /// @brief 建立块目录，把已满的内联环作为第一块（不复制元素）。
-    void EnterBlockMode() {
-        std::unique_ptr<BlockDirectory> directory(new BlockDirectory());
-        Block inline_block;
-        inline_block.data = m_inline;
-        inline_block.head = m_inline_head;
-        inline_block.count = N;
-        inline_block.owned = false;
-        directory->push_back(inline_block);
-        m_blocks = std::move(directory);
-    }
-
-    /// @brief 追加一个新的堆块，并在块内构造第一个元素。
+    /// @brief `push_back` 直接实现：堆模式一次分支 + 块内写。
     template <typename U>
-    void AppendNewBlock(U&& value) {
-        Block block;
-        block.data = new Storage[N];
-        block.head = 0;
-        block.count = 0;
-        block.owned = true;
-        bool constructed = false;
-        try {
-            new (&block.data[0]) T(std::forward<U>(value));
-            constructed = true;
-            block.count = 1;
-            m_blocks->push_back(block);
-        } catch (...) {
-            if (constructed) {
-                DestroyStorage(block.data[0]);
+    void PushBackImpl(U&& value) {
+        if (!m_map) {
+            if (m_size < N) {
+                const size_type index = (m_inline_head + m_size) % N;
+                new (&m_inline[index]) T(std::forward<U>(value));
+                ++m_size;
+                return;
             }
-            delete[] block.data;
-            throw;
+            EnterMapMode();
         }
+        if (m_finish_offset < N) {
+            new (&m_finish_block[m_finish_offset]) T(std::forward<U>(value));
+            ++m_finish_offset;
+            ++m_size;
+            return;
+        }
+        PushBackNewBlock();
+        new (&m_finish_block[0]) T(std::forward<U>(value));
+        m_finish_offset = 1;
         ++m_size;
     }
 
-    /// @brief 在目录最前插入一个新的堆块，并在块内构造第一个元素。
+    /// @brief `push_front` 直接实现；仅在首块偏移为 0 时加新块。
     template <typename U>
-    void PrependNewBlock(U&& value) {
-        Block block;
-        block.data = new Storage[N];
-        block.head = 0;
-        block.count = 0;
-        block.owned = true;
-        bool constructed = false;
-        try {
-            new (&block.data[0]) T(std::forward<U>(value));
-            constructed = true;
-            block.count = 1;
-            m_blocks->insert(m_blocks->begin(), block);
-        } catch (...) {
-            if (constructed) {
-                DestroyStorage(block.data[0]);
+    void PushFrontImpl(U&& value) {
+        if (!m_map) {
+            if (m_size < N) {
+                const size_type new_head = (m_inline_head + N - 1) % N;
+                new (&m_inline[new_head]) T(std::forward<U>(value));
+                m_inline_head = new_head;
+                ++m_size;
+                return;
             }
-            delete[] block.data;
-            throw;
+            EnterMapMode();
         }
+        if (m_start_offset > 0) {
+            --m_start_offset;
+            new (&m_start_block[m_start_offset]) T(std::forward<U>(value));
+            ++m_size;
+            return;
+        }
+        PushFrontNewBlock();
+        --m_start_offset;
+        new (&m_start_block[m_start_offset]) T(std::forward<U>(value));
         ++m_size;
     }
 
-    /// @brief 目录只剩内联块时切回纯内联模式（释放目录，不复制元素）。
-    void CollapseIfPossible() noexcept {
-        if (!m_blocks) {
-            return;
-        }
-        if (m_blocks->empty()) {
-            m_blocks.reset();
-            m_inline_head = 0;
-            m_size = 0;
-            return;
-        }
-        if (m_blocks->size() == 1 && !m_blocks->front().owned) {
-            m_inline_head = m_blocks->front().head;
-            m_blocks.reset();
-        }
+    T& InlineElement(size_type logical) noexcept {
+        return *std::launder(
+            reinterpret_cast<T*>(&m_inline[(m_inline_head + logical) % N]));
+    }
+    const T& InlineElement(size_type logical) const noexcept {
+        return *std::launder(
+            reinterpret_cast<const T*>(&m_inline[(m_inline_head + logical) % N]));
     }
 
-    /// @brief 首个块之后的逻辑下标映射：`j` 为扣掉首块 count 后的偏移。
-    const Storage& StorageAtImpl(size_type index) const noexcept {
-        if (!m_blocks) {
+    static void DestroyStorage(Storage& storage) noexcept {
+        std::launder(reinterpret_cast<T*>(&storage))->~T();
+    }
+
+    /// @brief 地图模式的逻辑下标 → 存储引用（对照 `operator[]` 的块定位）。
+    Storage& StorageAt(size_type index) noexcept {
+        if (!m_map) {
             return m_inline[(m_inline_head + index) % N];
         }
-        const Block& first = m_blocks->front();
-        if (index < first.count) {
-            return first.data[(first.head + index) % N];
-        }
-        const size_type offset = index - first.count;
-        const size_type block_index = 1 + offset / N;
-        const Block& block = (*m_blocks)[block_index];
-        return block.data[(block.head + (offset % N)) % N];
+        const size_type distance = m_start_offset + index;
+        const size_type block = m_map_start + distance / N;
+        return m_map[block][distance % N];
     }
-
-    Storage& StorageAt(size_type index) noexcept {
-        return const_cast<Storage&>(
-            static_cast<const KInlineDeque&>(*this).StorageAtImpl(index));
-    }
-
     const Storage& StorageAt(size_type index) const noexcept {
-        return StorageAtImpl(index);
+        if (!m_map) {
+            return m_inline[(m_inline_head + index) % N];
+        }
+        const size_type distance = m_start_offset + index;
+        const size_type block = m_map_start + distance / N;
+        return m_map[block][distance % N];
     }
 
     T& ElementAt(size_type index) noexcept {
@@ -685,12 +575,124 @@ private:
         return *std::launder(reinterpret_cast<const T*>(&StorageAt(index)));
     }
 
-    /// @brief 显式调用 `T` 的析构（storage 是原始字节，不自动析构）。
-    static void DestroyStorage(Storage& storage) noexcept {
-        std::launder(reinterpret_cast<T*>(&storage))->~T();
+    /**
+     * @brief 首次溢出：建立块地图，把内联块挂进去。
+     *
+     * - `m_inline_head == 0`：内联内容线性，直接把 `m_inline` 作为地图块，
+     *   **不搬元素**（对应 `_M_push_back_aux` 只分配 node 的思路）；
+     * - `m_inline_head != 0`：内联环形内容跨块边界，按逻辑顺序线性化到一个
+     *   新堆块（O(N)），再销毁内联对象。
+     */
+    void EnterMapMode() {
+        const size_type map_size = 8;
+        Block** map = new Block*[map_size]();
+        const size_type center = map_size / 2;
+        if (m_inline_head == 0) {
+            map[center] = m_inline;
+        } else {
+            Block* block = new Block[N];
+            size_type constructed = 0;
+            try {
+                for (; constructed < m_size; ++constructed) {
+                    new (&block[constructed])
+                        T(std::move(InlineElement(constructed)));
+                }
+            } catch (...) {
+                for (size_type i = 0; i < constructed; ++i) {
+                    DestroyStorage(block[i]);
+                }
+                delete[] block;
+                delete[] map;
+                throw;
+            }
+            if constexpr (!std::is_trivially_destructible<T>::value) {
+                for (size_type i = 0; i < m_size; ++i) {
+                    DestroyStorage(m_inline[(m_inline_head + i) % N]);
+                }
+            }
+            map[center] = block;
+        }
+        m_map = map;
+        m_map_size = map_size;
+        m_map_start = center;
+        m_map_finish = center;
+        m_start_block = map[center];
+        m_finish_block = map[center];
+        m_start_offset = 0;
+        m_finish_offset = m_size;
+        m_inline_head = 0;
     }
 
-    /// @brief 逐元素移动 `other` 的内容到空的本对象，然后清空 `other`。
+    /// @brief 尾块已满：分配/复用下一块，必要时 2x 扩容地图。
+    void PushBackNewBlock() {
+        if (m_map_finish + 1 >= m_map_size) {
+            ReallocateMap(true);
+        }
+        ++m_map_finish;
+        if (m_map[m_map_finish] == nullptr) {
+            m_map[m_map_finish] = new Block[N];
+        }
+        m_finish_block = m_map[m_map_finish];
+        m_finish_offset = 0;
+    }
+
+    /// @brief 首块偏移为 0：分配/复用前一块，必要时 2x 扩容地图。
+    void PushFrontNewBlock() {
+        if (m_map_start == 0) {
+            ReallocateMap(false);
+        }
+        --m_map_start;
+        if (m_map[m_map_start] == nullptr) {
+            m_map[m_map_start] = new Block[N];
+        }
+        m_start_block = m_map[m_map_start];
+        m_start_offset = N;
+    }
+
+    /**
+     * @brief 块地图 2x 扩容；旧指针居中搬迁，元素地址不变。
+     *
+     * @param at_back [in] true 表示尾端越界触发，false 表示首端越界触发。
+     *
+     * @note 对应 `_M_reallocate_map`：只搬 `Block*` 指针，不搬 `T` 对象。
+     */
+    void ReallocateMap(bool at_back) {
+        (void)at_back;
+        const size_type new_size = m_map_size * 2;
+        const size_type shift = (new_size - m_map_size) / 2;
+        Block** new_map = new Block*[new_size]();
+        for (size_type i = 0; i < m_map_size; ++i) {
+            new_map[shift + i] = m_map[i];
+        }
+        delete[] m_map;
+        m_map = new_map;
+        m_map_size = new_size;
+        m_map_start += shift;
+        m_map_finish += shift;
+        m_start_block = m_map[m_map_start];
+        m_finish_block = m_map[m_map_finish];
+    }
+
+    /// @brief 释放地图与全部堆块，回到纯内联（调用时 m_size 必须为 0）。
+    void ReleaseMap() noexcept {
+        for (size_type i = 0; i < m_map_size; ++i) {
+            if (m_map[i] != nullptr && m_map[i] != m_inline) {
+                delete[] m_map[i];
+            }
+        }
+        delete[] m_map;
+        m_map = nullptr;
+        m_map_size = 0;
+        m_map_start = 0;
+        m_map_finish = 0;
+        m_start_block = nullptr;
+        m_finish_block = nullptr;
+        m_start_offset = 0;
+        m_finish_offset = 0;
+        m_inline_head = 0;
+        m_size = 0;
+    }
+
     void MoveFrom(KInlineDeque& other) {
         try {
             for (T& value : other) {
@@ -703,17 +705,20 @@ private:
         other.clear();
     }
 
-    Storage m_inline[N];                  ///< 内联环形缓冲（原始字节）
-    size_type m_inline_head = 0;          ///< 纯内联模式的逻辑队首下标
-    size_type m_size = 0;                 ///< 元素总数
-    std::unique_ptr<BlockDirectory> m_blocks;  ///< 溢出后的块目录；空=纯内联
+    Storage m_inline[N];        ///< 内联块（纯内联模式的环形缓冲）
+    Block** m_map = nullptr;    ///< 块地图；nullptr 表示纯内联
+    Block* m_start_block = nullptr;  ///< 首元素所在块
+    Block* m_finish_block = nullptr; ///< 尾块
+    size_type m_map_size = 0;   ///< 地图节点数
+    size_type m_map_start = 0;  ///< 首元素所在块的地图下标
+    size_type m_map_finish = 0; ///< 尾块的地图下标
+    size_type m_start_offset = 0;  ///< 首元素在首块内的偏移
+    size_type m_finish_offset = 0; ///< 尾块下一个空位（0..N）
+    size_type m_inline_head = 0;   ///< 纯内联模式的逻辑队首
+    size_type m_size = 0;          ///< 元素总数
 
     /**
      * @brief 随机访问迭代器：持容器指针 + 逻辑下标，`operator*` 走 `operator[]`。
-     *
-     * @tparam IsConst true 为 const_iterator。
-     *
-     * @note 解引用不检查下标；`end()` 只可与其它迭代器比较，不可解引用。
      */
     template <bool IsConst>
     class BasicIterator {
@@ -726,7 +731,6 @@ private:
 
         BasicIterator() noexcept : m_owner(nullptr), m_index(0) {}
 
-        /// @brief 非 const 到 const 的隐式转换（erase/insert 接受 const_iterator）。
         template <bool OtherConst,
                   typename std::enable_if<IsConst && !OtherConst, int>::type = 0>
         BasicIterator(const BasicIterator<OtherConst>& other) noexcept

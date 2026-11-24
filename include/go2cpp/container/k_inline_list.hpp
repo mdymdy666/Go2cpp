@@ -11,7 +11,7 @@
  *     删除后池节点回到自由链，堆节点立即释放。
  *
  *   与 quicklist 的差异：quicklist 的节点是 listpack（压缩连续块），本实现是
- *   常规双向链表节点，以便提供 `std::list` 级别的引用/迭代器稳定性与 O(1)
+ *   常规双向链表节点，以便提供 `标准库 list` 级别的引用/迭代器稳定性与 O(1)
  *   中间插入删除。
  *
  * ## 模块定位
@@ -22,7 +22,7 @@
  *
  * ## 本文件定义什么
  *
- * - `KInlineList<T, N>`：与 `std::list` 对齐的 `push_front/push_back/
+ * - `KInlineList<T, N>`：与 `标准库 list` 对齐的 `push_front/push_back/
  *   emplace_front/emplace_back/emplace/insert/erase/pop_front/pop_back/front/
  *   back/size/empty/clear/swap`，双向迭代器；
  * - `KInlineList<T, N>::Node`：公开节点类型，含 `value()/next()/prev()`，
@@ -36,11 +36,11 @@
  *
  * ## 边界与陷阱
  *
- * - 与 `std::list` 一致：插入/删除**其他**节点不会使已有节点的引用、指针、
+ * - 与 `标准库 list` 一致：插入/删除**其他**节点不会使已有节点的引用、指针、
  *   迭代器失效；`erase` 只让被删节点的迭代器失效。
  * - `pop_front/pop_back` 空链表抛 `std::out_of_range`（std 为未定义行为）。
  * - `swap` 是 O(n) 的节点归属修正（不是 O(1)），但**节点地址不变**，交换后
- *   原迭代器仍指向原元素、只是归属容器互换（与 `std::list::swap` 的可用性
+ *   原迭代器仍指向原元素、只是归属容器互换（与 `标准库 list::swap` 的可用性
  *   一致）。堆节点不受归属修正影响。
  * - 不使用哨兵节点：`end()` 由「list 指针 + nullptr」表示，`--end()` 依赖
  *   list 的 `m_tail`。
@@ -418,7 +418,7 @@ public:
      * @param other [in,out] 另一条链表。
      *
      * @note O(n)：需要修正池节点的 `owner`，但**节点地址不变**；交换后原迭代器
-     *       仍指向原元素，只是归属容器互换（与 `std::list::swap` 的可用性一致）。
+     *       仍指向原元素，只是归属容器互换（与 `标准库 list::swap` 的可用性一致）。
      */
     void swap(KInlineList& other) noexcept {
         if (this == &other) {

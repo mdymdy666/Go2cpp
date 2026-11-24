@@ -22,9 +22,9 @@
  *
  * ## 本文件定义什么
  *
- * - `KInlineString<N>`：默认内联容量 15（`sizeof` 与 `std::string` 同量级），
+ * - `KInlineString<N>`：默认内联容量 15（`sizeof` 与 `标准库 string` 同量级），
  *   支持 `assign/append/clear/reserve/shrink_to_fit/c_str/data/size/operator[]`、
- *   拷贝/移动、比较、`std::string_view` 视图与随机访问迭代器。
+ *   拷贝/移动、比较、`字符串视图` 视图与随机访问迭代器。
  *
  * ## 阅读建议
  *
@@ -34,8 +34,8 @@
  *
  * ## 边界与陷阱
  *
- * - `operator[]` 与 `std::string` 一样**不做越界检查**；需要检查请用 `at()`。
- * - `c_str()` 返回的指针在**任何会改变长度/容量的操作后失效**（与 `std::string`
+ * - `operator[]` 与 `标准库 string` 一样**不做越界检查**；需要检查请用 `at()`。
+ * - `c_str()` 返回的指针在**任何会改变长度/容量的操作后失效**（与 `标准库 string`
  *   一致）。内联模式下它指向对象内部。
  * - `assign` 接受 `nullptr` 仅在 `n == 0` 时合法；`n > 0` 且 `s == nullptr`
  *   抛 `std::invalid_argument`。
@@ -51,8 +51,6 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -123,7 +121,7 @@ constexpr unsigned char KInlineChooseSdsType(std::size_t capacity) noexcept {
  *   当 `assign` 的长度回落到 `≤ N` 时，堆内存立即释放并切回内联（短字符串
  *   优化是双向的，避免「曾经很长」的字符串永久占堆）。
  *
- * @note 迭代器是裸 `char*`/`const char*`，与 `std::string` 一样在修改后失效。
+ * @note 迭代器是裸 `char*`/`const char*`，与 `标准库 string` 一样在修改后失效。
  */
 template <std::size_t N = 15>
 class KInlineString {
@@ -160,16 +158,6 @@ public:
 
     /// @brief 从 `[s, s + n)` 构造；`n == 0` 时 `s` 可为 nullptr。
     KInlineString(const char* s, size_type n) : KInlineString() { Assign(s, n); }
-
-    /// @brief 从 `std::string_view` 构造（C++17）。
-    KInlineString(std::string_view view_value) : KInlineString() {
-        Assign(view_value.data(), view_value.size());
-    }
-
-    /// @brief 从 `std::string` 构造。
-    explicit KInlineString(const std::string& value) : KInlineString() {
-        Assign(value.data(), value.size());
-    }
 
     /// @brief 拷贝构造；内容 ≤ N 时零分配。
     KInlineString(const KInlineString& other) : KInlineString() {
@@ -221,12 +209,6 @@ public:
             throw std::invalid_argument("KInlineString: null C string");
         }
         Assign(s, std::strlen(s));
-        return *this;
-    }
-
-    /// @brief 以 `std::string_view` 赋值。
-    KInlineString& operator=(std::string_view view_value) {
-        Assign(view_value.data(), view_value.size());
         return *this;
     }
 
@@ -298,7 +280,7 @@ public:
      * @throw std::bad_alloc / std::length_error 同 `Assign`。
      *
      * @note `s` 允许指向本对象内部（如 `append(self.data() + 1, 3)`）：检测到
-     *       自引用时先复制到临时 `std::string`，避免增长时源指针失效。
+     *       自引用时先复制到临时 `标准库 string`，避免增长时源指针失效。
      */
     void Append(const char* s, size_type n) {
         if (n == 0) {
@@ -312,7 +294,7 @@ public:
         }
         // 自引用：目标区域可能与源重叠，且增长会释放旧堆块，先落临时副本。
         if (IsSelfRange(s, n)) {
-            const std::string temp(s, n);
+            const KInlineString temp(s, n);
             Append(temp.data(), temp.size());
             return;
         }
@@ -337,12 +319,7 @@ public:
     /// @brief 追加另一个 `KInlineString`。
     void Append(const KInlineString& other) { Append(other.data(), other.size()); }
 
-    /// @brief 追加 `std::string_view`。
-    void Append(std::string_view view_value) {
-        Append(view_value.data(), view_value.size());
-    }
-
-    /// @brief `std::string::npos` 等价常量。
+    /// @brief `标准库 string::npos` 等价常量。
     static constexpr size_type npos = static_cast<size_type>(-1);
 
     /// @brief STL 风格 `clear()`（转发 `Clear()`）。
@@ -359,15 +336,39 @@ public:
     /// @brief STL 风格 `assign`：`[s, s + n)`。
     void assign(const char* s, size_type n) { Assign(s, n); }
 
-    /// @brief STL 风格 `assign`：`std::string_view`。
-    void assign(std::string_view view_value) {
-        Assign(view_value.data(), view_value.size());
-    }
-
-    /// @brief STL 风格 `assign`：`count` 个字符 `c`。
+    /// @brief STL 风格 `assign`：`count` 个字符 `c`（自研，不用标准库 string）。
     void assign(size_type count, char c) {
-        const std::string temporary(count, c);
-        Assign(temporary.data(), temporary.size());
+        if (count > MaxSize()) {
+            throw std::length_error("KInlineString::assign: length overflow");
+        }
+        if (count <= N) {
+            if (m_is_heap) {
+                ReleaseHeapOnly();
+                ResetToInline();
+            }
+            if (count != 0) {
+                std::memset(m_inline, c, count);
+            }
+            m_inline[count] = '\0';
+            m_size = count;
+            return;
+        }
+        if (m_is_heap && count <= m_capacity) {
+            std::memset(m_heap, c, count);
+            m_size = count;
+            m_heap[m_size] = '\0';
+            UpdateHeapLen();
+            return;
+        }
+        const size_type new_capacity = GrowthFor(count);
+        char* new_data = AllocHeap(new_capacity, count);
+        std::memset(new_data, c, count);
+        new_data[count] = '\0';
+        ReleaseHeapOnly();
+        m_heap = new_data;
+        m_capacity = new_capacity;
+        m_is_heap = true;
+        m_size = count;
     }
 
     /// @brief STL 风格 `append`：C 字符串。
@@ -376,12 +377,22 @@ public:
     void append(const char* s, size_type n) { Append(s, n); }
     /// @brief STL 风格 `append`：另一个 `KInlineString`。
     void append(const KInlineString& other) { Append(other); }
-    /// @brief STL 风格 `append`：`std::string_view`。
-    void append(std::string_view view_value) { Append(view_value); }
-    /// @brief STL 风格 `append`：`count` 个字符 `c`。
+    /// @brief STL 风格 `append`：`count` 个字符 `c`（自研）。
     void append(size_type count, char c) {
-        const std::string temporary(count, c);
-        Append(temporary.data(), temporary.size());
+        if (count == 0) {
+            return;
+        }
+        if (count > MaxSize() - m_size) {
+            throw std::length_error("KInlineString::append: length overflow");
+        }
+        const size_type needed = m_size + count;
+        if (needed > m_capacity) {
+            GrowTo(needed);
+        }
+        std::memset(data() + m_size, c, count);
+        m_size = needed;
+        data()[m_size] = '\0';
+        UpdateHeapLen();
     }
 
     /// @brief 追加另一个字符串。
@@ -406,7 +417,7 @@ public:
     /**
      * @brief STL `pop_back`：删除最后一个字符。
      *
-     * @throw std::out_of_range 空字符串（`std::string` 为未定义行为；这里显式失败）。
+     * @throw std::out_of_range 空字符串（`标准库 string` 为未定义行为；这里显式失败）。
      */
     void pop_back() {
         if (m_size == 0) {
@@ -445,7 +456,7 @@ public:
             throw std::length_error("KInlineString::insert: length overflow");
         }
         if (IsSelfRange(s, n)) {
-            const std::string temporary(s, n);
+            const KInlineString temporary(s, n);
             return insert(pos, temporary.data(), temporary.size());
         }
         const size_type needed = m_size + n;
@@ -552,7 +563,7 @@ public:
      * @brief 查找子串，返回首次出现的下标；未找到返回 `npos`。
      *
      * @param s [in] 子串；不可为 nullptr。
-     * @param pos [in] 起始搜索下标；空子串返回 `pos`（`std::string` 语义）。
+     * @param pos [in] 起始搜索下标；空子串返回 `pos`（`标准库 string` 语义）。
      * @return 下标或 `npos`。
      */
     size_type find(const char* s, size_type pos = 0) const {
@@ -621,7 +632,7 @@ public:
     /// @brief STL 风格 `swap`（转发 `Swap`，不分配）。
     void swap(KInlineString& other) noexcept { Swap(other); }
 
-    /// @brief 清空内容但**保留**堆容量（与 `std::string::clear` 一致）。
+    /// @brief 清空内容但**保留**堆容量（与 `标准库 string::clear` 一致）。
     void Clear() noexcept {
         m_size = 0;
         if (m_is_heap) {
@@ -688,7 +699,7 @@ public:
     /// @brief 当前字符数（不含结尾 `'\0'`）。
     size_type size() const noexcept { return m_size; }
 
-    /// @brief 同 `size()`，对齐 `std::string`。
+    /// @brief 同 `size()`，对齐 `标准库 string`。
     size_type length() const noexcept { return m_size; }
 
     /// @brief 是否为空。
@@ -700,7 +711,7 @@ public:
     /// @brief 理论最大长度；超出时抛 `std::length_error`。
     static constexpr size_type max_size() noexcept { return MaxSize(); }
 
-    /// @brief 无越界检查的字符访问（与 `std::string::operator[]` 一致）。
+    /// @brief 无越界检查的字符访问（与 `标准库 string::operator[]` 一致）。
     reference operator[](size_type index) noexcept {
         return m_is_heap ? m_heap[index] : m_inline[index];
     }
@@ -744,10 +755,7 @@ public:
     const_iterator cbegin() const noexcept { return data(); }
     const_iterator cend() const noexcept { return data() + m_size; }
 
-    /// @brief 非拥有视图（C++17 `std::string_view`）；修改后失效。
-    std::string_view view() const noexcept { return std::string_view(data(), m_size); }
-
-    /// @brief 与另一个对象比较，语义同 `std::string::compare`。
+    /// @brief 与另一个对象比较，语义同 `标准库 string::compare`。
     int Compare(const KInlineString& other) const noexcept {
         const size_type common = m_size < other.m_size ? m_size : other.m_size;
         const int cmp = common == 0 ? 0 : std::memcmp(data(), other.data(), common);
