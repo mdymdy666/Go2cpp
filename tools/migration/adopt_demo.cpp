@@ -27,7 +27,7 @@
 #error "adopt_demo 需要 -DGO2CPP_MIGRATION_API=1（cmake -DGO2CPP_MIGRATION_API=ON）"
 #endif
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/fiber.hpp"
 #include "go2cpp/tools/go.hpp"
 
@@ -52,7 +52,7 @@ const char* const kAdoptDemoAltMarker =
 #endif
 
 std::atomic<go2cpp::Fiber*> g_fiber{nullptr};
-go2cpp::Channel<int>* g_channel = nullptr;
+go2cpp::ContextChannel<int>* g_channel = nullptr;
 std::atomic<bool> g_body_started{false};
 
 const char* StateName(go2cpp::FiberState state) {
@@ -123,7 +123,7 @@ std::string SelfPath() {
 }
 
 int RunDump(const std::string& path) {
-    go2cpp::Channel<int> channel;
+    go2cpp::ContextChannel<int> channel;
     g_channel = &channel;
     std::printf("[A] 启动 Fiber：go2cpp::go(...) 提交到默认 Scheduler\n");
     const auto task = go2cpp::go(&FiberBody);
@@ -161,7 +161,7 @@ int RunDump(const std::string& path) {
 }
 
 int RunRestore(const std::string& path) {
-    go2cpp::Channel<int> channel;
+    go2cpp::ContextChannel<int> channel;
     go2cpp::FiberMigrationOptions options;
     options.channel = &channel;
     std::string error;
@@ -177,7 +177,7 @@ int RunRestore(const std::string& path) {
                 static_cast<void*>(&channel));
 
     const auto sent = channel.Send(42);
-    if (sent.status != go2cpp::ChannelStatus::kReady) {
+    if (sent.status != go2cpp::ContextChannelStatus::kReady) {
         std::printf("[B] 发送失败：status=%d\n", static_cast<int>(sent.status));
         return 1;
     }
@@ -250,7 +250,7 @@ int RunSelfTest(const std::string& directory) {
     {
         const int child = RunChild({"dump", dump_path});
         check(child == 0, "dump 子进程", "exit=" + std::to_string(child));
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         go2cpp::FiberMigrationOptions options;
         options.channel = &channel;
         std::string error;
@@ -258,7 +258,7 @@ int RunSelfTest(const std::string& directory) {
         bool ok = fiber != nullptr;
         if (ok) {
             const auto sent = channel.Send(7);
-            ok = sent.status == go2cpp::ChannelStatus::kReady &&
+            ok = sent.status == go2cpp::ContextChannelStatus::kReady &&
                  fiber->resume() &&
                  fiber->state() == go2cpp::FiberState::Completed;
         }
@@ -274,7 +274,7 @@ int RunSelfTest(const std::string& directory) {
         constexpr int kStressRounds = 100;
         const auto stress_start = std::chrono::steady_clock::now();
         for (int index = 0; index < kStressRounds && ok; ++index) {
-            go2cpp::Channel<int> channel;
+            go2cpp::ContextChannel<int> channel;
             go2cpp::FiberMigrationOptions options;
             options.channel = &channel;
             std::string error;
@@ -286,7 +286,7 @@ int RunSelfTest(const std::string& directory) {
             }
             const int value = distribution(generator);
             const auto sent = channel.Send(value);
-            ok = sent.status == go2cpp::ChannelStatus::kReady &&
+            ok = sent.status == go2cpp::ContextChannelStatus::kReady &&
                  fiber->resume() &&
                  fiber->state() == go2cpp::FiberState::Completed;
             if (!ok) {
@@ -327,7 +327,7 @@ int RunSelfTest(const std::string& directory) {
                 std::fclose(file);
             }
         }
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         go2cpp::FiberMigrationOptions options;
         options.channel = &channel;
         std::string error;
@@ -345,7 +345,7 @@ int RunSelfTest(const std::string& directory) {
         const std::string saved_file_value = saved_file != nullptr ? saved_file : "";
         ::unsetenv("MIGRATION_SIGNING_KEY");
         ::unsetenv("MIGRATION_SIGNING_KEY_FILE");
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         g_channel = &channel;
         g_fiber.store(nullptr);
         auto task = go2cpp::go(&FiberBody);
@@ -370,7 +370,7 @@ int RunSelfTest(const std::string& directory) {
 
     // 5) 复杂等待场景必须被明确拒绝：两个接收等待者。
     {
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         g_channel = &channel;
         g_fiber.store(nullptr);
         std::atomic<int> parked{0};
@@ -400,7 +400,7 @@ int RunSelfTest(const std::string& directory) {
 
     // 6) 栈上未登记堆指针必须被拒绝（std::string 的堆缓冲在栈帧上）。
     {
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         g_channel = &channel;
         g_fiber.store(nullptr);
         std::atomic<bool> ready{false};
@@ -434,7 +434,7 @@ int RunSelfTest(const std::string& directory) {
 
     // 7) 关闭通道的等待者导出必须被拒绝。
     {
-        go2cpp::Channel<int> channel;
+        go2cpp::ContextChannel<int> channel;
         g_channel = &channel;
         g_fiber.store(nullptr);
         auto task = go2cpp::go(&FiberBody);
@@ -459,7 +459,7 @@ int RunSelfTest(const std::string& directory) {
         bool rejected = false;
         std::string detail = "alt 可执行文件不存在或不匹配";
         if (child == 0) {
-            go2cpp::Channel<int> channel;
+            go2cpp::ContextChannel<int> channel;
             go2cpp::FiberMigrationOptions options;
             options.channel = &channel;
             std::string error;

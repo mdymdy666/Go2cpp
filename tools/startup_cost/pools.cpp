@@ -25,7 +25,7 @@
 
 #include "go2cpp/app/stream_table.hpp"
 #include "go2cpp/cache/lru_k.hpp"
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/fiber.hpp"
 #include "go2cpp/media/jitter_buffer.hpp"
 #include "go2cpp/media/sfu.hpp"
@@ -295,7 +295,7 @@ ProbeResult ProbeWaitNodePool() {
 ProbeResult ProbeChannelWaitNode() {
     ProbeResult result;
     Fixture fixture(2);
-    auto channel = go2cpp::Channel<int>::Create(0);
+    auto channel = go2cpp::ContextChannel<int>::Create(0);
 
     std::atomic<bool> recv_finished{false};
     const MemSnapshot before = Capture();
@@ -830,7 +830,7 @@ ProbeResult RunAllPools(bool include_scheduler) {
 
     // channel WaitNode 池。
     {
-        auto channel = go2cpp::Channel<int>::Create(0);
+        auto channel = go2cpp::ContextChannel<int>::Create(0);
         std::atomic<bool> recv_done{false};
         auto receiver = fixture.scheduler().spawn([&] {
             auto received = channel->Recv();

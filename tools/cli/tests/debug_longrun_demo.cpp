@@ -38,8 +38,8 @@ int main() {
     Scheduler scheduler(config);
     scheduler.start();
 
-    auto recv_channel = Channel<int>::Create(0);
-    auto send_channel = Channel<int>::Create(0);
+    auto recv_channel = ContextChannel<int>::Create(0);
+    auto send_channel = ContextChannel<int>::Create(0);
 
     debug::RegisterScheduler("scheduler", scheduler);
     debug::RegisterChannel("channel", recv_channel);
