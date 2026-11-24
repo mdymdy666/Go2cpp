@@ -125,3 +125,13 @@
 - **28.37%（956/3370）是「全量符号」口径**——分母包含项目从未用到的 2414 个符号（`unicode` 312、`text/template` 34 等），
   **不代表「常用」**。两个口径不可混用。
 - **行动**：**不补符号**（常用集已 100%）；Go API 维持 TODO 低优先级（future-plan §八）。
+
+## 九、`p2p_test_relay_stop` flaky —— 未修（2026-11-24 18:12）
+
+- **现象**：全量 ctest 下失败（`test_relay_stop.cpp:158` `server.allocation_count() == allocated`，101 个 client 并发
+  Allocate 后 server 计数偶发少 1；单独跑 11ms 正常，全量并发 210ms）；5 次复跑 **4 绿 1 红**。
+- **已做**：加**有界等待**（最长 2s 轮询 `allocation_count()`）——**降低但未消除**。
+- **已排查**：`m_allocation_count.store(m_allocations.size())` 在 `m_mutex` 内（控制面串行，不会丢更新）——
+  疑点在 **UDP 层**（Allocate 重试/丢包导致 client 成功但 server 记账与 client 认知不一致），需抓包/加日志。
+- **工作量**：~0.5 人日（UDP 层排查 + 可能改 RelayServer 记账时序）。
+- **状态：不做**（除非要求 Linux 371/371 零 fail）。
