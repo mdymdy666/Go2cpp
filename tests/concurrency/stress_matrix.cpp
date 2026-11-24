@@ -107,8 +107,8 @@ using Clock = std::chrono::steady_clock;
 
 using go2cpp::Background;
 using go2cpp::CancelFunc;
-using go2cpp::ChannelPtr;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelPtr;
+using go2cpp::ContextChannelStatus;
 using go2cpp::Context;
 using go2cpp::ContextDuration;
 using go2cpp::ContextPtr;
@@ -515,10 +515,10 @@ private:
 
 /** @brief 一个「四通道环」：f1→f2→t1→t2→f1，覆盖 f2f/f2t/t2t/t2f。 */
 struct ChannelRing {
-    ChannelPtr<long long> f1_to_f2;
-    ChannelPtr<long long> f2_to_t1;
-    ChannelPtr<long long> t1_to_t2;
-    ChannelPtr<long long> t2_to_f1;
+    ContextChannelPtr<long long> f1_to_f2;
+    ContextChannelPtr<long long> f2_to_t1;
+    ContextChannelPtr<long long> t1_to_t2;
+    ContextChannelPtr<long long> t2_to_f1;
     std::array<std::atomic<long long>, 4> counts{};
 
     explicit ChannelRing(std::size_t capacity) {
@@ -567,7 +567,7 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
                     waiter.join();
                     if (!state.Expect(
                             status.load(std::memory_order_acquire) ==
-                                static_cast<int>(ChannelStatus::kCancelled),
+                                static_cast<int>(ContextChannelStatus::kCancelled),
                             "S1 Recv(ctx) 被 cancel 后未返回 kCancelled")) {
                         state.Cancel();
                     } else {
@@ -633,8 +633,8 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
             ChannelRing ring(64);
             const long long per_worker = std::max<long long>(1, ops / 40);
             std::atomic<long long> done{0};
-            auto make_worker = [&](long long start, ChannelPtr<long long> in,
-                                   ChannelPtr<long long> out,
+            auto make_worker = [&](long long start, ContextChannelPtr<long long> in,
+                                   ContextChannelPtr<long long> out,
                                    std::atomic<long long>* counter) {
                 return [&, start, in, out, counter, per_worker] {
                     for (long long i = 0; i < per_worker; ++i) {
@@ -694,7 +694,7 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
                 std::this_thread::sleep_for(10ms);
                 (void)channel->Close();
                 const auto again = channel->Close();
-                state.Expect(again.status == ChannelStatus::kAlreadyClosed,
+                state.Expect(again.status == ContextChannelStatus::kAlreadyClosed,
                              "S4 重复 Close 未返回 kAlreadyClosed");
                 stop.store(true, std::memory_order_release);
             });
@@ -755,7 +755,7 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
         }
         case Scenario::S5: {
             // channel of channel + 两层 select 嵌套。
-            auto outer = MakeChannel<ChannelPtr<long long>>(2);
+            auto outer = MakeChannel<ContextChannelPtr<long long>>(2);
             for (long long i = 0; i < ops; ++i) {
                 auto inner = MakeChannel<long long>(1);
                 if (!outer->Send(inner).Ok()) {
@@ -767,7 +767,7 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
                     state.Fail("S5 channel-of-channel Recv 失败");
                     break;
                 }
-                ChannelPtr<long long> got = back.ValueOrDefault();
+                ContextChannelPtr<long long> got = back.ValueOrDefault();
                 if (!state.Expect(static_cast<bool>(got),
                                   "S5 channel-of-channel 取到空通道")) {
                     break;
@@ -808,8 +808,8 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
             for (long long i = 0; i < ops; ++i) {
                 if ((i & 1) == 0) {
                     const auto timed = channel->RecvFor(1ms);
-                    if (timed.status == ChannelStatus::kDeadlineExceeded ||
-                        timed.status == ChannelStatus::kTimedOut) {
+                    if (timed.status == ContextChannelStatus::kDeadlineExceeded ||
+                        timed.status == ContextChannelStatus::kTimedOut) {
                         state.Timeout();
                     } else if (timed.Ok()) {
                         state.Fail("S6 空通道 RecvFor 返回了值");
@@ -1609,8 +1609,8 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
             const long long per_worker = std::max<long long>(1, ops / 40);
             std::atomic<long long> done{0};
             auto worker = [&, per_worker](int index) {
-                ChannelPtr<long long> out;
-                ChannelPtr<long long> in;
+                ContextChannelPtr<long long> out;
+                ContextChannelPtr<long long> in;
                 long long start = 0;
                 switch (index) {
                     case 0:
@@ -1688,7 +1688,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
             std::thread selector([&] {
                 while (!stop.load(std::memory_order_acquire)) {
                     const auto result = Select({go2cpp::RecvCase(channel)}, {}, 50ms);
-                    if (result.status == ChannelStatus::kClosed) {
+                    if (result.status == ContextChannelStatus::kClosed) {
                         closed_seen.fetch_add(1, std::memory_order_relaxed);
                     } else if (result.selected) {
                         ready_seen.fetch_add(1, std::memory_order_relaxed);
@@ -1807,7 +1807,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                         go2cpp::DoneCase(pair.first)},
                        pair.first, 1s);
             state.Expect(cancelled.index == 1 &&
-                             cancelled.status == ChannelStatus::kCancelled,
+                             cancelled.status == ContextChannelStatus::kCancelled,
                          "S7 已取消 ctx 的 Select 状态不一致");
             state.Ok(2);
             break;
@@ -1856,7 +1856,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                     const auto result =
                         Select({go2cpp::RecvCase(a), go2cpp::RecvCase(b)}, {},
                                50ms);
-                    if (result.status == ChannelStatus::kClosed) {
+                    if (result.status == ContextChannelStatus::kClosed) {
                         // D1 语义修正：select 先返回某个已关闭 case 是合法
                         // 语义（Go 在多个 case 就绪时也可能选中 closed
                         // case），但关闭通道的缓冲值必须排空，且只有两个
@@ -1878,7 +1878,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                         continue;
                     }
                     if (result.selected &&
-                        result.status != ChannelStatus::kReady) {
+                        result.status != ContextChannelStatus::kReady) {
                         break;
                     }
                     if (result.selected) {
@@ -1947,11 +1947,11 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                             Select({go2cpp::RecvCase(channel)}, {}, 100ms);
                         // 关闭时 Select 可能返回 selected=true 但无值
                         // （status=kClosed）：先判状态再判 selected。
-                        if (result.status == ChannelStatus::kClosed) {
+                        if (result.status == ContextChannelStatus::kClosed) {
                             return;
                         }
                         if (result.selected) {
-                            if (result.status != ChannelStatus::kReady) {
+                            if (result.status != ContextChannelStatus::kReady) {
                                 return;
                             }
                             done.fetch_add(1, std::memory_order_relaxed);
@@ -2001,7 +2001,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                     const auto result =
                         Select({go2cpp::RecvCase(a), go2cpp::RecvCase(b)}, {}, 1ms);
                     if (result.selected &&
-                        result.status == ChannelStatus::kReady) {
+                        result.status == ContextChannelStatus::kReady) {
                         const auto value = result.Value<long long>();
                         if (!value) {
                             state.Fail("S10 Select 值类型错误");
@@ -2014,7 +2014,7 @@ void RunSelect(Scenario scenario, long long ops, UnitState& state,
                         }
                         model.pop_front();
                         state.Ok();
-                    } else if (result.status == ChannelStatus::kClosed) {
+                    } else if (result.status == ContextChannelStatus::kClosed) {
                         state.Closed();
                     } else {
                         state.Retry();

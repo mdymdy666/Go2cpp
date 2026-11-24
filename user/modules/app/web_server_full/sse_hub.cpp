@@ -119,7 +119,7 @@ void SseHub::Serve(const go2cpp::http::Request&, go2cpp::sse::Stream& stream) {
             }
             continue;
         }
-        if (received.status == go2cpp::ChannelStatus::kTimedOut) {
+        if (received.status == go2cpp::ContextChannelStatus::kTimedOut) {
             if (!stream.comment("heartbeat").ok()) {
                 break;
             }

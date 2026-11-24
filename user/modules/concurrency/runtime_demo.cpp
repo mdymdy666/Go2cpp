@@ -67,7 +67,7 @@ int main() {
     const auto timeout_select = Select({RecvCase(timeout_channel)},
                                        context_pair.first, 20ms);
     const bool timeout_ok = !timeout_select.selected &&
-                            timeout_select.status == ChannelStatus::kTimedOut;
+                            timeout_select.status == ContextChannelStatus::kTimedOut;
     std::clog << "[runtime][场景2] select status="
               << static_cast<int>(timeout_select.status)
               << "（预期 kTimedOut）\n";

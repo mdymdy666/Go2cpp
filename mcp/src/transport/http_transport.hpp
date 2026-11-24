@@ -36,7 +36,7 @@
 #include <mutex>
 #include <string>
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/fiber_local.hpp"
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/socket.hpp"
@@ -98,7 +98,7 @@ private:
     /// 一个 SSE 会话：推送队列 + 结束标记 + 最近活动时间。
     struct Session {
         std::string id;
-        std::shared_ptr<go2cpp::Channel<std::string>> queue;
+        std::shared_ptr<go2cpp::ContextChannel<std::string>> queue;
         std::atomic<bool> closed{false};
         std::atomic<long long> last_active_ms{0};
     };

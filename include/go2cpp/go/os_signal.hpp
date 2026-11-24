@@ -320,7 +320,7 @@ constexpr int kMaxSignal = 64;
  */
 struct SignalHub {
     std::mutex mutex;                                        ///< 保护 watchers 与注册流程
-    std::map<int, std::vector<ChannelPtr<Signal>>> watchers;  ///< 信号 → 目标 channel 列表
+    std::map<int, std::vector<ContextChannelPtr<Signal>>> watchers;  ///< 信号 → 目标 channel 列表
     std::atomic<std::uint64_t> watched_mask{0};               ///< 有 channel 监听的信号位图（handler 只读）
     std::atomic<std::uint64_t> ignored_mask{0};               ///< 被 Ignore 的信号位图（handler 只读）
     std::atomic<std::uint64_t> armed_mask{0};                 ///< 已安装本模块 handler 的信号位图
@@ -422,7 +422,7 @@ inline void DispatchLoop(SignalHub* hub) noexcept {
         if (count > 0) {
             for (ssize_t index = 0; index < count; ++index) {
                 const int number = static_cast<int>(buffer[index]);
-                std::vector<ChannelPtr<Signal>> targets;
+                std::vector<ContextChannelPtr<Signal>> targets;
                 {
                     std::lock_guard<std::mutex> lock(hub->mutex);
                     const auto found = hub->watchers.find(number);
@@ -457,7 +457,7 @@ inline void StartDispatcherLocked(SignalHub& hub) {
 }
 
 /// 把 channel 注册到某个信号（调用方必须已持有 hub.mutex）。
-inline void RegisterLocked(SignalHub& hub, const ChannelPtr<Signal>& channel,
+inline void RegisterLocked(SignalHub& hub, const ContextChannelPtr<Signal>& channel,
                            int number) {
     const std::uint64_t bit = Mask(number);
     if (bit == 0 || !channel) {
@@ -496,7 +496,7 @@ inline void NotifyList(Chan<Signal>& channel,
     if (!channel.Valid()) {
         return;  // Go 的 nil channel 永久阻塞；这里选择忽略而不是挂死
     }
-    const ChannelPtr<Signal> raw = channel.Raw();
+    const ContextChannelPtr<Signal> raw = channel.Raw();
     SignalHub& hub = Hub();
     std::lock_guard<std::mutex> lock(hub.mutex);
     if (signals.size() == 0) {
@@ -522,7 +522,7 @@ inline void NotifyList(Chan<Signal>& channel,
 
 /// 从注册表移除 channel；某信号无人监听时恢复默认处置。
 inline void StopChannel(Chan<Signal>& channel) {
-    const ChannelPtr<Signal> raw = channel.Raw();
+    const ContextChannelPtr<Signal> raw = channel.Raw();
     if (!raw) {
         return;
     }

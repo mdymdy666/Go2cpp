@@ -16,7 +16,7 @@
  *   - OFF 构建下这些接口是空操作，本测试改为断言「空语义 + schema 合法」，
  *     因此默认 build-work 与 build-enhanced 跑的是同一条 ctest。
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/debug/debug_dump.hpp"
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_resources.hpp"
@@ -28,8 +28,8 @@
 
 namespace {
 
-using go2cpp::Channel;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannel;
+using go2cpp::ContextChannelStatus;
 using go2cpp::sync::Mutex;
 using namespace go2cpp::debug;  // NOLINT(google-build-using-namespace)
 
@@ -194,11 +194,11 @@ void TestViewsAndChannels() {
     EventRing::Reset();
     EventRing::ResetTotals();
     {
-        Channel<int> channel(4);
+        ContextChannel<int> channel(4);
         const auto sent = channel.Send(7);
-        GO2CPP_CHECK(sent.status == ChannelStatus::kReady);
+        GO2CPP_CHECK(sent.status == ContextChannelStatus::kReady);
         const auto received = channel.Recv();
-        GO2CPP_CHECK(received.status == ChannelStatus::kReady);
+        GO2CPP_CHECK(received.status == ContextChannelStatus::kReady);
         GO2CPP_CHECK(received.value.has_value());
         GO2CPP_CHECK(received.value.value_or(0) == 7);
     }

@@ -40,16 +40,16 @@ int main() {
     auto timeout_channel = MakeChannel<int>(0);
     const auto timeout_result = Select({RecvCase(timeout_channel)}, {}, 20ms);
     const bool timeout_ok = !timeout_result.selected &&
-                            timeout_result.status == ChannelStatus::kTimedOut;
+                            timeout_result.status == ContextChannelStatus::kTimedOut;
     std::clog << "[beginner][场景2] selected=" << timeout_result.selected
               << " status=" << static_cast<int>(timeout_result.status)
               << "（预期 kTimedOut）\n";
 
     std::clog << "[beginner][场景3] 错误路径：nil Channel 不会永久等待\n";
-    ChannelPtr<int> nil_channel;
+    ContextChannelPtr<int> nil_channel;
     const auto nil_result = Select({RecvCase(nil_channel)}, {}, 20ms);
     const bool nil_ok = nil_result.selected &&
-                        nil_result.status == ChannelStatus::kNil;
+                        nil_result.status == ContextChannelStatus::kNil;
     std::clog << "[beginner][场景3] selected=" << nil_result.selected
               << " status=" << static_cast<int>(nil_result.status)
               << "（预期 kNil）\n";

@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
     go2cpp::core::ParkingCondition condition;
     std::mutex condition_guard;
     bool condition_flag = false;
-    auto channel = go2cpp::Channel<int>::Create(0);
+    auto channel = go2cpp::ContextChannel<int>::Create(0);
 
     const auto resource_of = [](const void* address) {
         return go2cpp::debug::FindResourceByAddress(address);
@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     auto receiver = scheduler.spawn([channel] {
         while (!g_stop.load(std::memory_order_relaxed)) {
             auto result = channel->Recv();
-            if (result.status != go2cpp::ChannelStatus::kReady) {
+            if (result.status != go2cpp::ContextChannelStatus::kReady) {
                 break;
             }
             SleepMicros(2000);
@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
         int value = 0;
         while (!g_stop.load(std::memory_order_relaxed)) {
             if (channel->Send(++value).status !=
-                go2cpp::ChannelStatus::kReady) {
+                go2cpp::ContextChannelStatus::kReady) {
                 break;
             }
             SleepMicros(2000);

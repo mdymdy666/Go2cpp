@@ -45,7 +45,7 @@
 
 namespace {
 
-using go2cpp::Channel;
+using go2cpp::ContextChannel;
 using go2cpp::Fiber;
 using go2cpp::Scheduler;
 using go2cpp::SchedulerConfig;
@@ -384,7 +384,7 @@ void run_debug_dump_tests() {
     // 场景 3：channel（缓冲 + 接收等待者 + select 注册数）
     // -------------------------------------------------------------------
     {
-        auto channel = Channel<int>::Create(2);
+        auto channel = ContextChannel<int>::Create(2);
         (void)channel->Send(7);
         const DumpPayload buffered = DumpChannel(channel->DebugSnapshot());
         GO2CPP_CHECK(Contains(buffered.text, "schema=go2cpp.dump.channel/1"));
@@ -395,7 +395,7 @@ void run_debug_dump_tests() {
         GO2CPP_CHECK(Contains(buffered.text, "select_receivers="));
         GO2CPP_CHECK(JsonParses(buffered.json, "go2cpp.dump.channel/1"));
 
-        auto rendezvous = Channel<int>::Create(0);
+        auto rendezvous = ContextChannel<int>::Create(0);
         std::thread waiter([rendezvous] {
             auto result = rendezvous->Recv();
             (void)result;
@@ -1139,11 +1139,11 @@ void run_debug_dump_tests() {
             const std::size_t capacity =
                 static_cast<std::size_t>(capacity_dist(random));
             const int send_count = count_dist(random);
-            auto channel = Channel<int>::Create(capacity);
+            auto channel = ContextChannel<int>::Create(capacity);
             int sent = 0;
             for (int i = 0; i < send_count; ++i) {
                 const auto result = channel->TrySend(i);
-                if (result.status == ChannelStatus::kReady) {
+                if (result.status == ContextChannelStatus::kReady) {
                     ++sent;
                 } else {
                     break;

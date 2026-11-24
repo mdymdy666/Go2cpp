@@ -42,7 +42,7 @@
 
 namespace {
 
-using go2cpp::Channel;
+using go2cpp::ContextChannel;
 using go2cpp::Scheduler;
 using go2cpp::SchedulerConfig;
 using go2cpp::Task;
@@ -548,7 +548,7 @@ void TestChannelSpuriousWake() {
     Scheduler scheduler(config);
     scheduler.start();
 
-    auto channel = Channel<int>::Create(0);
+    auto channel = ContextChannel<int>::Create(0);
     std::atomic<int> received{-1};
     auto receiver = scheduler.spawn([&] {
         const auto result = channel->Recv();
@@ -573,7 +573,7 @@ void TestChannelSpuriousWake() {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     GO2CPP_CHECK(received.load() == -1);
     GO2CPP_CHECK(channel->DebugSnapshot().recv_waiters == 1U);
-    GO2CPP_CHECK(channel->Send(9).status == go2cpp::ChannelStatus::kReady);
+    GO2CPP_CHECK(channel->Send(9).status == go2cpp::ContextChannelStatus::kReady);
     GO2CPP_CHECK(WaitUntil([&] { return received.load() == 9; },
                            std::chrono::milliseconds(2000)));
     GO2CPP_CHECK(WaitUntil([&] { return TaskDone(receiver); },

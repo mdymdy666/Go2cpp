@@ -35,7 +35,7 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 using go2cpp::Background;
-using go2cpp::ChannelPtr;
+using go2cpp::ContextChannelPtr;
 using go2cpp::MakeChannel;
 using go2cpp::SelectResult;
 using go2cpp::WithCancel;
@@ -147,9 +147,9 @@ void TestProducerConsumerCancel() {
                     sent.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                if (result.status == go2cpp::ChannelStatus::kCancelled ||
-                    result.status == go2cpp::ChannelStatus::kTimedOut ||
-                    result.status == go2cpp::ChannelStatus::kClosed) {
+                if (result.status == go2cpp::ContextChannelStatus::kCancelled ||
+                    result.status == go2cpp::ContextChannelStatus::kTimedOut ||
+                    result.status == go2cpp::ContextChannelStatus::kClosed) {
                     return;
                 }
                 unexpected_errors.fetch_add(1, std::memory_order_relaxed);
@@ -165,8 +165,8 @@ void TestProducerConsumerCancel() {
                     received.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                if (result.status == go2cpp::ChannelStatus::kCancelled ||
-                    result.status == go2cpp::ChannelStatus::kClosed) {
+                if (result.status == go2cpp::ContextChannelStatus::kCancelled ||
+                    result.status == go2cpp::ContextChannelStatus::kClosed) {
                     return;
                 }
                 unexpected_errors.fetch_add(1, std::memory_order_relaxed);
@@ -198,13 +198,13 @@ void TestProducerConsumerTimeoutAndClose() {
     GO2CPP_CHECK(full->Send(1).Ok());
     const auto full_result = full->SendFor(2, 30ms);
     GO2CPP_CHECK(!full_result.Ok());
-    GO2CPP_CHECK(full_result.status == go2cpp::ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(full_result.status == go2cpp::ContextChannelStatus::kTimedOut);
 
     // 2) 空缓冲接收超时。
     auto empty = MakeChannel<int>(1);
     const auto empty_result = empty->RecvFor(30ms);
     GO2CPP_CHECK(!empty_result.Ok());
-    GO2CPP_CHECK(empty_result.status == go2cpp::ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(empty_result.status == go2cpp::ContextChannelStatus::kTimedOut);
 
     // 3) 关闭唤醒阻塞消费者。
     auto blocked = MakeChannel<int>(0);
@@ -330,7 +330,7 @@ void TestReadWriteCacheCancel() {
             for (;;) {
                 // 先等失效通知（带取消）；取消/关闭都退出，超时继续读。
                 const auto notice = invalidation->RecvFor(20ms, ctx);
-                if (notice.status == go2cpp::ChannelStatus::kCancelled ||
+                if (notice.status == go2cpp::ContextChannelStatus::kCancelled ||
                     notice.Closed()) {
                     exits.fetch_add(1, std::memory_order_relaxed);
                     return;
@@ -676,7 +676,7 @@ void TestPipelineCancelAndClose() {
     std::atomic<int> timeouts{0};
     std::atomic<int> cancels{0};
 
-    auto stage = [&](ChannelPtr<int> in, ChannelPtr<int> out, int transform) {
+    auto stage = [&](ContextChannelPtr<int> in, ContextChannelPtr<int> out, int transform) {
         return std::thread([&, in, out, transform] {
             for (;;) {
                 const SelectResult selected = go2cpp::Select(
@@ -713,7 +713,7 @@ void TestPipelineCancelAndClose() {
                 received.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            if (result.status == go2cpp::ChannelStatus::kTimedOut) {
+            if (result.status == go2cpp::ContextChannelStatus::kTimedOut) {
                 if (ctx->IsDone() || output->IsClosed()) {
                     stage_exits.fetch_add(1, std::memory_order_relaxed);
                     return;
@@ -764,7 +764,7 @@ void TestPipelineSelectTimeout() {
         {go2cpp::RecvCase(input), go2cpp::DoneCase(ctx)}, ctx, std::nullopt);
     GO2CPP_CHECK(done.selected);
     GO2CPP_CHECK(done.index == 1);
-    GO2CPP_CHECK(done.status == go2cpp::ChannelStatus::kCancelled);
+    GO2CPP_CHECK(done.status == go2cpp::ContextChannelStatus::kCancelled);
 
     // default 分支立即返回。
     const auto immediate = go2cpp::Select(
@@ -772,7 +772,7 @@ void TestPipelineSelectTimeout() {
         std::nullopt);
     GO2CPP_CHECK(immediate.selected);
     GO2CPP_CHECK(immediate.index == 1);
-    GO2CPP_CHECK(immediate.status == go2cpp::ChannelStatus::kReady);
+    GO2CPP_CHECK(immediate.status == go2cpp::ContextChannelStatus::kReady);
 
     // 有数据时 Recv 分支获胜（probe 阶段就绪，不会登记定时器）。
     GO2CPP_CHECK(input->Send(42).Ok());

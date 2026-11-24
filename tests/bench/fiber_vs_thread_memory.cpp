@@ -40,7 +40,7 @@
  *   fiber_vs_thread_memory --mode=fiber-direct --n=1000 --stack-kb=64
  * 输出：TSV 到 stdout（表头 + base/created/touched 三行），便于脚本汇聚。
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/fiber.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
 

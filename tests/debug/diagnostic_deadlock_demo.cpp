@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     // 既有 DebugServer 组件（`dump` 复用它们的 schema）。
     (void)debug::RegisterScheduler("scheduler", scheduler);
 
-    auto channel = Channel<int>::Create(0);
+    auto channel = ContextChannel<int>::Create(0);
     debug::RegisterChannel("demo-channel", channel);
 
     // Doctor 注册：scheduler（可唤醒）、ParkingCondition（可唤醒）、

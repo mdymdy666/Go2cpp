@@ -34,7 +34,7 @@
  * 未覆盖：MState/PState 没有集中的 `Transition()` 函数，无法逐格注入；
  * 本文件改为在真实调度器上采样，断言"终态不被复活 + 枚举值合法"。
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
 #include "go2cpp/concurrency/fiber.hpp"
 #include "go2cpp/concurrency/future.hpp"
@@ -910,52 +910,52 @@ void ScenarioTimerMatrix() {
 // 4. Channel 关闭态矩阵
 // ===========================================================================
 
-const char* LocalChannelStatusName(go2cpp::ChannelStatus status) {
+const char* LocalChannelStatusName(go2cpp::ContextChannelStatus status) {
     switch (status) {
-        case go2cpp::ChannelStatus::kReady: return "kReady";
-        case go2cpp::ChannelStatus::kWouldBlock: return "kWouldBlock";
-        case go2cpp::ChannelStatus::kClosed: return "kClosed";
-        case go2cpp::ChannelStatus::kAlreadyClosed: return "kAlreadyClosed";
-        case go2cpp::ChannelStatus::kCancelled: return "kCancelled";
-        case go2cpp::ChannelStatus::kDeadlineExceeded: return "kDeadlineExceeded";
-        case go2cpp::ChannelStatus::kTimedOut: return "kTimedOut";
-        case go2cpp::ChannelStatus::kNil: return "kNil";
-        case go2cpp::ChannelStatus::kInvalid: return "kInvalid";
-        case go2cpp::ChannelStatus::kNoScheduler:
+        case go2cpp::ContextChannelStatus::kReady: return "kReady";
+        case go2cpp::ContextChannelStatus::kWouldBlock: return "kWouldBlock";
+        case go2cpp::ContextChannelStatus::kClosed: return "kClosed";
+        case go2cpp::ContextChannelStatus::kAlreadyClosed: return "kAlreadyClosed";
+        case go2cpp::ContextChannelStatus::kCancelled: return "kCancelled";
+        case go2cpp::ContextChannelStatus::kDeadlineExceeded: return "kDeadlineExceeded";
+        case go2cpp::ContextChannelStatus::kTimedOut: return "kTimedOut";
+        case go2cpp::ContextChannelStatus::kNil: return "kNil";
+        case go2cpp::ContextChannelStatus::kInvalid: return "kInvalid";
+        case go2cpp::ContextChannelStatus::kNoScheduler:
             return "kNoScheduler";
     }
     return "?";
 }
 
 void ScenarioChannelMatrix() {
-    using go2cpp::Channel;
-    using go2cpp::ChannelStatus;
+    using go2cpp::ContextChannel;
+    using go2cpp::ContextChannelStatus;
     std::printf("\n[Channel 关闭态] 2 状态 x 7 事件 = 14 格\n");
     struct EventCase {
         const char* name;
-        ChannelStatus open_expected;
-        ChannelStatus closed_expected;
+        ContextChannelStatus open_expected;
+        ContextChannelStatus closed_expected;
     };
     const EventCase cases[] = {
-        {"TrySend", ChannelStatus::kReady, ChannelStatus::kClosed},
-        {"TryRecv", ChannelStatus::kWouldBlock, ChannelStatus::kClosed},
-        {"SendFor(1ms)", ChannelStatus::kReady, ChannelStatus::kClosed},
-        {"RecvFor(1ms)", ChannelStatus::kTimedOut, ChannelStatus::kClosed},
-        {"Close", ChannelStatus::kReady, ChannelStatus::kAlreadyClosed},
-        {"Close#2", ChannelStatus::kAlreadyClosed,
-         ChannelStatus::kAlreadyClosed},
-        {"IsClosed", ChannelStatus::kReady, ChannelStatus::kReady},
+        {"TrySend", ContextChannelStatus::kReady, ContextChannelStatus::kClosed},
+        {"TryRecv", ContextChannelStatus::kWouldBlock, ContextChannelStatus::kClosed},
+        {"SendFor(1ms)", ContextChannelStatus::kReady, ContextChannelStatus::kClosed},
+        {"RecvFor(1ms)", ContextChannelStatus::kTimedOut, ContextChannelStatus::kClosed},
+        {"Close", ContextChannelStatus::kReady, ContextChannelStatus::kAlreadyClosed},
+        {"Close#2", ContextChannelStatus::kAlreadyClosed,
+         ContextChannelStatus::kAlreadyClosed},
+        {"IsClosed", ContextChannelStatus::kReady, ContextChannelStatus::kReady},
     };
     for (int closed_index = 0; closed_index < 2; ++closed_index) {
         const bool closed = closed_index == 1;
         for (const auto& item : cases) {
-            auto channel = Channel<int>::Create(1);
+            auto channel = ContextChannel<int>::Create(1);
             if (closed) {
-                Check(channel->Close().status == ChannelStatus::kReady,
+                Check(channel->Close().status == ContextChannelStatus::kReady,
                       "Channel: 初始 Close 应成功");
             }
             const bool expected_closed = closed;
-            ChannelStatus actual = ChannelStatus::kReady;
+            ContextChannelStatus actual = ContextChannelStatus::kReady;
             const std::string name = std::string(closed ? "Closed" : "Open") +
                                      " x " + item.name;
             if (std::string(item.name) == "TrySend") {
@@ -972,13 +972,13 @@ void ScenarioChannelMatrix() {
                 (void)channel->Close();
                 actual = channel->Close().status;
             } else {
-                actual = channel->IsClosed() ? ChannelStatus::kReady
-                                             : ChannelStatus::kReady;
+                actual = channel->IsClosed() ? ContextChannelStatus::kReady
+                                             : ContextChannelStatus::kReady;
                 Check(channel->IsClosed() == expected_closed,
                       name + ": IsClosed 不符");
                 continue;
             }
-            const ChannelStatus expected =
+            const ContextChannelStatus expected =
                 closed ? item.closed_expected : item.open_expected;
             Check(actual == expected, name + ": 实际=" +
                                           LocalChannelStatusName(actual) + " 期望=" +

@@ -85,8 +85,8 @@ bool Check(bool ok, const char* name) {
 bool TestClosedDoesNotShadowValue() {
     constexpr int kRounds = 2000;
     for (int round = 0; round < kRounds; ++round) {
-        auto closed_channel = Channel<int>::Create(1);
-        auto valued_channel = Channel<int>::Create(1);
+        auto closed_channel = ContextChannel<int>::Create(1);
+        auto valued_channel = ContextChannel<int>::Create(1);
         if (!valued_channel->TrySend(round).Ok()) {
             std::fprintf(stderr, "[FAIL] T1 无法预置值 round=%d\n", round);
             return false;
@@ -98,7 +98,7 @@ bool TestClosedDoesNotShadowValue() {
         const auto first = Select({RecvCase(closed_channel), RecvCase(valued_channel)},
                                   {}, std::optional<ContextDuration>(10ms));
         if (!(first.selected && first.index == 1 && first.ok &&
-              first.status == ChannelStatus::kReady)) {
+              first.status == ContextChannelStatus::kReady)) {
             std::fprintf(stderr,
                          "[FAIL] T1 round=%d 关闭 case 遮蔽了有值 case："
                          "index=%zu selected=%d status=%d\n",
@@ -116,7 +116,7 @@ bool TestClosedDoesNotShadowValue() {
         const auto second = Select({RecvCase(closed_channel), RecvCase(valued_channel)},
                                    {}, std::optional<ContextDuration>(10ms));
         if (!(second.selected && second.index == 0 &&
-              second.status == ChannelStatus::kClosed)) {
+              second.status == ContextChannelStatus::kClosed)) {
             std::fprintf(stderr,
                          "[FAIL] T1 round=%d 取走值后未返回 closed："
                          "index=%zu status=%d\n",
@@ -134,8 +134,8 @@ bool TestClosedDoesNotShadowValue() {
 bool TestBothClosedDeliverValuesFirst() {
     constexpr int kRounds = 2000;
     for (int round = 0; round < kRounds; ++round) {
-        auto a = Channel<int>::Create(1);
-        auto b = Channel<int>::Create(1);
+        auto a = ContextChannel<int>::Create(1);
+        auto b = ContextChannel<int>::Create(1);
         if (!a->TrySend(round * 2).Ok() || !b->TrySend(round * 2 + 1).Ok()) {
             std::fprintf(stderr, "[FAIL] T2 预置值失败 round=%d\n", round);
             return false;
@@ -157,11 +157,11 @@ bool TestBothClosedDeliverValuesFirst() {
                              round, attempt, static_cast<int>(result.status));
                 return false;
             }
-            if (result.status == ChannelStatus::kReady && result.ok) {
+            if (result.status == ContextChannelStatus::kReady && result.ok) {
                 ++values;
                 continue;
             }
-            if (result.status == ChannelStatus::kClosed) {
+            if (result.status == ContextChannelStatus::kClosed) {
                 // 关键顺序：closed 只能出现在两个值都交付之后。
                 if (values < 2) {
                     std::fprintf(stderr,
@@ -197,8 +197,8 @@ bool TestBothClosedDeliverValuesFirst() {
 bool TestConcurrentClosePrefersValue() {
     constexpr int kRounds = 1000;
     for (int round = 0; round < kRounds; ++round) {
-        auto a = Channel<int>::Create(1);
-        auto b = Channel<int>::Create(1);
+        auto a = ContextChannel<int>::Create(1);
+        auto b = ContextChannel<int>::Create(1);
         std::atomic<bool> produced{false};
 
         // producer：先让 b 有值，再关闭 a。consumer 只在观察到 a 关闭后才
@@ -232,7 +232,7 @@ bool TestConcurrentClosePrefersValue() {
                                   std::optional<ContextDuration>(50ms));
         producer.join();
         if (!(after.selected && after.index == 0 &&
-              after.status == ChannelStatus::kClosed)) {
+              after.status == ContextChannelStatus::kClosed)) {
             std::fprintf(stderr,
                          "[FAIL] T3 round=%d 取走值后未返回 a 的 closed："
                          "index=%zu status=%d\n",
@@ -252,9 +252,9 @@ bool TestConcurrentClosePrefersValue() {
 // ---------------------------------------------------------------------------
 
 bool TestSingleThreadStress(long long iters) {
-    auto channels = std::vector<ChannelPtr<long long>>{
-        Channel<long long>::Create(1), Channel<long long>::Create(1),
-        Channel<long long>::Create(4), Channel<long long>::Create(4)};
+    auto channels = std::vector<ContextChannelPtr<long long>>{
+        ContextChannel<long long>::Create(1), ContextChannel<long long>::Create(1),
+        ContextChannel<long long>::Create(4), ContextChannel<long long>::Create(4)};
     const std::vector<SelectCase> cases{
         RecvCase(channels[0]), RecvCase(channels[1]), RecvCase(channels[2]),
         RecvCase(channels[3])};
@@ -272,7 +272,7 @@ bool TestSingleThreadStress(long long iters) {
         }
         const auto result = Select(cases);
         if (!result.selected || result.index >= cases.size() ||
-            result.status != ChannelStatus::kReady || !result.ok) {
+            result.status != ContextChannelStatus::kReady || !result.ok) {
             std::fprintf(stderr,
                          "[FAIL] T4a iter=%lld 非法结果 index=%zu status=%d\n",
                          i, result.index, static_cast<int>(result.status));
@@ -295,9 +295,9 @@ bool TestSingleThreadStress(long long iters) {
 
 bool TestConcurrentStress(int workers, long long per_worker) {
     constexpr std::size_t kChannelCount = 3;
-    std::vector<ChannelPtr<long long>> channels;
+    std::vector<ContextChannelPtr<long long>> channels;
     for (std::size_t i = 0; i < kChannelCount; ++i) {
-        channels.push_back(Channel<long long>::Create(4));
+        channels.push_back(ContextChannel<long long>::Create(4));
     }
     std::atomic<long long> sent{0};
     std::atomic<long long> received{0};
@@ -325,7 +325,7 @@ bool TestConcurrentStress(int workers, long long per_worker) {
                 } else {
                     const auto result = Select(cases);
                     if (result.selected && result.ok &&
-                        result.status == ChannelStatus::kReady &&
+                        result.status == ContextChannelStatus::kReady &&
                         result.index < 3) {
                         received.fetch_add(1, std::memory_order_relaxed);
                     } else if (!result.selected) {
@@ -377,9 +377,9 @@ bool TestConcurrentStress(int workers, long long per_worker) {
 bool ScenarioGracefulClose() {
     constexpr int kProducers = 3;
     constexpr int kPerProducer = 3000;
-    std::vector<ChannelPtr<int>> channels;
+    std::vector<ContextChannelPtr<int>> channels;
     for (int i = 0; i < kProducers; ++i) {
-        channels.push_back(Channel<int>::Create(4));
+        channels.push_back(ContextChannel<int>::Create(4));
     }
     std::vector<std::thread> producers;
     for (int p = 0; p < kProducers; ++p) {
@@ -419,16 +419,16 @@ bool ScenarioGracefulClose() {
         }
         const auto result =
             Select(cases, {}, std::optional<ContextDuration>(50ms));
-        if (result.selected && result.status == ChannelStatus::kReady &&
+        if (result.selected && result.status == ContextChannelStatus::kReady &&
             result.ok) {
             ++received;
             continue;
         }
-        if (result.status == ChannelStatus::kClosed) {
+        if (result.status == ContextChannelStatus::kClosed) {
             continue;
         }
         // 超时：生产者还没发完/关闭，继续等。
-        if (result.status == ChannelStatus::kTimedOut) {
+        if (result.status == ContextChannelStatus::kTimedOut) {
             continue;
         }
         std::fprintf(stderr, "[FAIL] S1 意外结果 status=%d received=%lld\n",
@@ -468,7 +468,7 @@ bool ScenarioGracefulClose() {
 bool ScenarioCloseCancelRace() {
     constexpr int kRounds = 500;
     for (int round = 0; round < kRounds; ++round) {
-        auto channel = Channel<int>::Create(1);
+        auto channel = ContextChannel<int>::Create(1);
         auto pair = Context::WithCancel(Context::Background());
         std::atomic<int> done{0};
         std::thread first([&] {
@@ -511,7 +511,7 @@ bool ScenarioCloseCancelRace() {
 
 bool ScenarioDefaultPolling() {
     constexpr int kRounds = 5000;
-    auto channel = Channel<int>::Create(1);
+    auto channel = ContextChannel<int>::Create(1);
     int received = 0;
     int default_hits = 0;
     for (int i = 0; i < kRounds; ++i) {
@@ -541,7 +541,7 @@ bool ScenarioDefaultPolling() {
     (void)channel->Close();
     const auto closed = Select({RecvCase(channel), DefaultCase()});
     if (!(closed.selected && closed.index == 0 &&
-          closed.status == ChannelStatus::kClosed)) {
+          closed.status == ContextChannelStatus::kClosed)) {
         std::fprintf(stderr,
                      "[FAIL] S3 关闭后未返回 closed index=%zu status=%d\n",
                      closed.index, static_cast<int>(closed.status));
@@ -558,8 +558,8 @@ bool ScenarioDefaultPolling() {
 
 bool ScenarioPingPong() {
     constexpr int kMessages = 20000;
-    auto first = Channel<int>::Create(0);
-    auto second = Channel<int>::Create(0);
+    auto first = ContextChannel<int>::Create(0);
+    auto second = ContextChannel<int>::Create(0);
     std::atomic<int> completed{0};
     auto worker = [&](bool reversed) {
         for (int i = 0; i < kMessages; ++i) {
@@ -573,7 +573,7 @@ bool ScenarioPingPong() {
             }
             const auto result =
                 Select(cases, {}, std::optional<ContextDuration>(1s));
-            if (!result.selected || result.status != ChannelStatus::kReady) {
+            if (!result.selected || result.status != ContextChannelStatus::kReady) {
                 std::fprintf(stderr, "[FAIL] S4 ping-pong 状态=%d\n",
                              static_cast<int>(result.status));
                 return;
@@ -602,7 +602,7 @@ bool ScenarioPingPong() {
 bool ScenarioTimeoutVersusClose() {
     constexpr int kRounds = 1000;
     for (int round = 0; round < kRounds; ++round) {
-        auto channel = Channel<int>::Create(1);
+        auto channel = ContextChannel<int>::Create(1);
         std::thread producer([&] {
             std::this_thread::sleep_for(std::chrono::microseconds(round % 800));
             (void)channel->TrySend(round);
@@ -618,7 +618,7 @@ bool ScenarioTimeoutVersusClose() {
                          static_cast<int>(result.status));
             return false;
         }
-        if (result.index == 0 && result.status == ChannelStatus::kReady) {
+        if (result.index == 0 && result.status == ContextChannelStatus::kReady) {
             if (result.Value<int>().value_or(-1) != round) {
                 std::fprintf(stderr, "[FAIL] S5 round=%d 值不匹配\n", round);
                 return false;

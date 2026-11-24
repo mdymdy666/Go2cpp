@@ -66,7 +66,7 @@
  * - OFF 构建的 `EventRing` 接口仍可调用，但计数恒 0、`ThreadCount()` 为 0。
  */
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/locks.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
@@ -862,7 +862,7 @@ Measurement RunSelect(const Options& opt, std::uint64_t ways) {
     Measurement m = MakeMeasurement(opt, name, opt.n, opt.n, ways + 1);
     go2cpp::Scheduler scheduler(4);
     scheduler.start();
-    std::vector<go2cpp::ChannelPtr<int>> channels;
+    std::vector<go2cpp::ContextChannelPtr<int>> channels;
     channels.reserve(static_cast<std::size_t>(ways));
     for (std::uint64_t i = 0; i < ways; ++i) {
         channels.push_back(go2cpp::MakeChannel<int>(0));

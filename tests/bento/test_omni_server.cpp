@@ -43,7 +43,7 @@ using go2cpp::bento::net::Code;
 using go2cpp::bento::net::ITransport;
 using go2cpp::bento::net::MemoryTransport;
 using go2cpp::bento::net::Result;
-using go2cpp::bento::omni::ChannelPtr;
+using go2cpp::bento::omni::ContextChannelPtr;
 using go2cpp::bento::omni::CloseMode;
 using go2cpp::bento::omni::CloseReason;
 using go2cpp::bento::omni::ConcurrencyKind;
@@ -144,7 +144,7 @@ bool ReadBytes(ITransport& transport, std::size_t size, std::vector<std::uint8_t
 }
 
 /// 从通道取一帧；无数据/已关闭返回 false。
-bool TakeFrame(const ChannelPtr<RawFrame>& channel, std::vector<std::uint8_t>* out) {
+bool TakeFrame(const ContextChannelPtr<RawFrame>& channel, std::vector<std::uint8_t>* out) {
     auto result = channel->TryRecv();
     if (!result.ok) {
         return false;
@@ -153,7 +153,7 @@ bool TakeFrame(const ChannelPtr<RawFrame>& channel, std::vector<std::uint8_t>* o
     return true;
 }
 
-std::vector<std::vector<std::uint8_t>> DrainFrames(const ChannelPtr<RawFrame>& channel) {
+std::vector<std::vector<std::uint8_t>> DrainFrames(const ContextChannelPtr<RawFrame>& channel) {
     std::vector<std::vector<std::uint8_t>> frames;
     for (;;) {
         auto result = channel->TryRecv();
@@ -166,7 +166,7 @@ std::vector<std::vector<std::uint8_t>> DrainFrames(const ChannelPtr<RawFrame>& c
 }
 
 /// 反复 PollOnce 直到收到至少 `want` 帧或超时；返回收集到的帧。
-bool PollForFrames(NetServer& server, const ChannelPtr<RawFrame>& channel, std::size_t want,
+bool PollForFrames(NetServer& server, const ContextChannelPtr<RawFrame>& channel, std::size_t want,
                    std::vector<std::vector<std::uint8_t>>* frames, int timeout_ms = 1000) {
     const Clock::time_point deadline = Clock::now() + Milliseconds{timeout_ms};
     for (;;) {
@@ -612,7 +612,7 @@ void TestChannelContracts() {
     auto empty = inbound->TryRecv();
     CHECK(!empty.ok);
     CHECK(!empty.Closed());
-    CHECK(empty.status == go2cpp::ChannelStatus::kWouldBlock);
+    CHECK(empty.status == go2cpp::ContextChannelStatus::kWouldBlock);
 
     // 应用是 Outbound 的生产者：发送 → Poll → 客户端可读。
     RawFrame frame;
@@ -878,7 +878,7 @@ void TestBackpressure() {
     CHECK(loop.connection.Outbound()->TrySend(std::move(one)).Ok());
     const auto blocked = loop.connection.Outbound()->TrySend(std::move(two));
     CHECK(!blocked.Ok());
-    CHECK(blocked.status == go2cpp::ChannelStatus::kWouldBlock);
+    CHECK(blocked.status == go2cpp::ContextChannelStatus::kWouldBlock);
     CHECK(server->PollOnce(Milliseconds{0}).events > 0);
     std::vector<std::uint8_t> read_back;
     CHECK(ReadBytes(*loop.client, 1, &read_back));

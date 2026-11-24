@@ -352,7 +352,7 @@ struct OmniServerImpl final : std::enable_shared_from_this<OmniServerImpl> {
     std::unordered_map<std::uint64_t, std::shared_ptr<ConnectionState>> connections;
     std::uint64_t next_id{1};                       ///< 单调递增，永不复用。
     std::vector<std::uint8_t> read_scratch;         ///< PollOnce 专用读缓冲（单驱动者）。
-    ChannelPtr<RawConnection> accept_channel;        ///< RawServer::Accept() 的唯一通道。
+    ContextChannelPtr<RawConnection> accept_channel;        ///< RawServer::Accept() 的唯一通道。
     ServerCounters counters;
 
     /// UDP 后端；`transport == kUdp` 时非空。
@@ -1223,7 +1223,7 @@ std::unique_ptr<NetServer> NetServer::Create(const OmniNetConfig& config, std::s
     auto impl = std::make_shared<OmniServerImpl>(config);
     switch (config.transport) {
         case TransportKind::kMemory:
-            impl->accept_channel = Channel<RawConnection>::Create(config.limits.inbound_capacity);
+            impl->accept_channel = ContextChannel<RawConnection>::Create(config.limits.inbound_capacity);
             break;
         case TransportKind::kUdp:
             impl->link_config = BuildLinkConfig(config);
@@ -1342,12 +1342,12 @@ bool RawConnection::valid() const noexcept {
     return m_state != nullptr;
 }
 
-ChannelPtr<RawFrame> RawConnection::Inbound() const {
-    return m_state == nullptr ? ChannelPtr<RawFrame>{} : m_state->inbound;
+ContextChannelPtr<RawFrame> RawConnection::Inbound() const {
+    return m_state == nullptr ? ContextChannelPtr<RawFrame>{} : m_state->inbound;
 }
 
-ChannelPtr<RawFrame> RawConnection::Outbound() const {
-    return m_state == nullptr ? ChannelPtr<RawFrame>{} : m_state->outbound;
+ContextChannelPtr<RawFrame> RawConnection::Outbound() const {
+    return m_state == nullptr ? ContextChannelPtr<RawFrame>{} : m_state->outbound;
 }
 
 void RawConnection::Close(CloseMode mode) noexcept {
@@ -1385,7 +1385,7 @@ ProtocolKind RawServer::protocol() const noexcept {
     return ProtocolKind::kRaw;
 }
 
-ChannelPtr<RawConnection> RawServer::Accept() const {
+ContextChannelPtr<RawConnection> RawServer::Accept() const {
     return m_impl == nullptr ? nullptr : m_impl->accept_channel;
 }
 

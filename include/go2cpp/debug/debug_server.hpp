@@ -272,11 +272,11 @@ bool RegisterTimer(const std::string& name, core::TimerService& service);
  */
 template <typename T>
 bool RegisterChannel(const std::string& name,
-                     std::shared_ptr<Channel<T>> channel) {
+                     std::shared_ptr<ContextChannel<T>> channel) {
     if (!channel) {
         return false;
     }
-    std::weak_ptr<Channel<T>> weak = channel;
+    std::weak_ptr<ContextChannel<T>> weak = channel;
     return DebugServer::Instance().Register(
         name, "Channel<T> buffer/waiters/select registrations",
         [weak]() -> DumpPayload {

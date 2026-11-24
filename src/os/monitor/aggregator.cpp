@@ -401,7 +401,7 @@ struct Aggregator::Impl {
     std::int64_t last_published_ms{0};
 
     std::unique_ptr<Scheduler> scheduler;
-    std::shared_ptr<Channel<CollectorResult>> channel;
+    std::shared_ptr<ContextChannel<CollectorResult>> channel;
     std::shared_ptr<Task> aggregator_task;
     std::vector<core::Timer> timers;
 

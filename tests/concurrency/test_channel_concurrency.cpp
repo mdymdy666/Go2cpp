@@ -32,7 +32,7 @@
 namespace {
 
 using namespace std::chrono_literals;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 using go2cpp::MakeChannel;
 
 std::atomic<int> g_failures{0};
@@ -393,7 +393,7 @@ void TestCloseWakesAllBlockedWaiters() {
             select_started.fetch_add(1, std::memory_order_release);
             const auto result =
                 go2cpp::Select({go2cpp::RecvCase(select_channel)}, {}, 3s);
-            if (!result.selected || result.status != ChannelStatus::kClosed) {
+            if (!result.selected || result.status != ContextChannelStatus::kClosed) {
                 select_wrong.fetch_add(1, std::memory_order_relaxed);
             }
             select_finished.fetch_add(1, std::memory_order_release);
@@ -514,7 +514,7 @@ void TestCloseSemantics() {
     }
     CHECK(channel->Close().Ok());
     const auto again = channel->Close();
-    CHECK(again.status == ChannelStatus::kAlreadyClosed);
+    CHECK(again.status == ContextChannelStatus::kAlreadyClosed);
     CHECK(static_cast<bool>(again.error));
     CHECK(go2cpp::Is(again.error, go2cpp::ChannelAlreadyClosedError()));
 
@@ -537,7 +537,7 @@ void TestCloseSemantics() {
     const auto selected =
         go2cpp::Select({go2cpp::RecvCase(channel)}, {}, 20ms);
     CHECK(selected.selected);
-    CHECK(selected.status == ChannelStatus::kClosed);
+    CHECK(selected.status == ContextChannelStatus::kClosed);
 
     std::printf(
         "[channel-stress] close 语义: 重复 close→AlreadyClosed，"

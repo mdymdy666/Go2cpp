@@ -105,7 +105,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
-using go2cpp::ChannelPtr;
+using go2cpp::ContextChannelPtr;
 using go2cpp::Context;
 using go2cpp::ContextPtr;
 using go2cpp::MakeChannel;
@@ -447,12 +447,12 @@ void WatchdogMain();
  */
 struct Shared {
     // ---- Channel -------------------------------------------------------
-    ChannelPtr<std::uint64_t> chan64;      ///< cap 64，非阻塞收发
-    ChannelPtr<std::uint64_t> chan1024;    ///< cap 1024，非阻塞收发
-    ChannelPtr<std::uint64_t> rendezvous;  ///< cap 0，带超时收发
-    ChannelPtr<std::uint64_t> close_chan;  ///< 关闭竞态专用
-    ChannelPtr<std::uint64_t> select_chan;  ///< Select 专用（不与计数通道混用）
-    ChannelPtr<std::uint64_t> select_idle_chan;  ///< 永空通道：触发 after/取消
+    ContextChannelPtr<std::uint64_t> chan64;      ///< cap 64，非阻塞收发
+    ContextChannelPtr<std::uint64_t> chan1024;    ///< cap 1024，非阻塞收发
+    ContextChannelPtr<std::uint64_t> rendezvous;  ///< cap 0，带超时收发
+    ContextChannelPtr<std::uint64_t> close_chan;  ///< 关闭竞态专用
+    ContextChannelPtr<std::uint64_t> select_chan;  ///< Select 专用（不与计数通道混用）
+    ContextChannelPtr<std::uint64_t> select_idle_chan;  ///< 永空通道：触发 after/取消
 
     // ---- FastChannel ---------------------------------------------------
     go2cpp::FastChannel<std::uint64_t, 1024> fast_mpmc;
@@ -480,8 +480,8 @@ struct Shared {
     std::atomic<std::uint64_t> rw_version[kShards];
 
     // ---- channel of channel --------------------------------------------
-    ChannelPtr<ChannelPtr<std::uint64_t>> chan_of_chan;
-    ChannelPtr<std::uint64_t> sub_channels[4];
+    ContextChannelPtr<ContextChannelPtr<std::uint64_t>> chan_of_chan;
+    ContextChannelPtr<std::uint64_t> sub_channels[4];
 
     // ---- 计数：Channel（cap 64 / 1024）--------------------------------
     std::atomic<std::uint64_t> chan64_send_seq{0};
@@ -792,7 +792,7 @@ struct WorkerCtx {
     std::uint64_t kind_count[kKindCount] = {};
 
     // 私有 Channel：覆盖 cap 1 / 64 / 1024 的严格 FIFO
-    ChannelPtr<std::uint64_t> fifo[3];
+    ContextChannelPtr<std::uint64_t> fifo[3];
     static constexpr std::size_t kFifoCap[3] = {1, 64, 1024};
     FifoVerifier fifo_verifier[3];
     std::uint64_t fifo_seq[3] = {0, 0, 0};
@@ -873,7 +873,7 @@ private:
 void DoChanSend(WorkerCtx& c, std::uint64_t r) {
     Shared& s = *c.shared;
     const bool use_64 = (r & 1) != 0;
-    ChannelPtr<std::uint64_t>& channel = use_64 ? s.chan64 : s.chan1024;
+    ContextChannelPtr<std::uint64_t>& channel = use_64 ? s.chan64 : s.chan1024;
     std::atomic<std::uint64_t>& seq_atomic =
         use_64 ? s.chan64_send_seq : s.chan1024_send_seq;
     std::atomic<std::uint64_t>& sent_count =
@@ -910,7 +910,7 @@ void DoChanSend(WorkerCtx& c, std::uint64_t r) {
 void DoChanRecv(WorkerCtx& c, std::uint64_t r) {
     Shared& s = *c.shared;
     const bool use_64 = (r & 1) != 0;
-    ChannelPtr<std::uint64_t>& channel = use_64 ? s.chan64 : s.chan1024;
+    ContextChannelPtr<std::uint64_t>& channel = use_64 ? s.chan64 : s.chan1024;
     std::atomic<std::uint64_t>& seq_atomic =
         use_64 ? s.chan64_send_seq : s.chan1024_send_seq;
     std::atomic<std::uint64_t>& sent_count =
@@ -974,7 +974,7 @@ void DoRendezvous(WorkerCtx& c, std::uint64_t r) {
 /** @brief 私有 FIFO Channel：先收后发，严格验证 FIFO 与无丢失。 */
 void DoChanFifo(WorkerCtx& c, std::uint64_t r) {
     const std::size_t slot = static_cast<std::size_t>(r % 3);
-    ChannelPtr<std::uint64_t>& channel = c.fifo[slot];
+    ContextChannelPtr<std::uint64_t>& channel = c.fifo[slot];
     FifoVerifier& verifier = c.fifo_verifier[slot];
 
     const auto recv = channel->TryRecv();
@@ -1260,9 +1260,9 @@ void DoSelect(WorkerCtx& c, std::uint64_t r) {
     if (!result.selected && result.index == SelectResult::kNoSelection) {
         // 没有任何 case 就绪且外部 5ms 兜底超时到期：在宿主高负载下定时器
         // 可能晚到，这属于**合法超时**而不是非法 index，单独统计。
-        if (result.status == go2cpp::ChannelStatus::kTimedOut ||
-            result.status == go2cpp::ChannelStatus::kDeadlineExceeded ||
-            result.status == go2cpp::ChannelStatus::kCancelled) {
+        if (result.status == go2cpp::ContextChannelStatus::kTimedOut ||
+            result.status == go2cpp::ContextChannelStatus::kDeadlineExceeded ||
+            result.status == go2cpp::ContextChannelStatus::kCancelled) {
             ++c.select_timeouts;
             s.select_timeout_hits.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -1287,9 +1287,9 @@ void DoSelect(WorkerCtx& c, std::uint64_t r) {
         s.select_after_hits.fetch_add(1, std::memory_order_relaxed);
     } else if (static_cast<int>(result.index) == cancel_index) {
         s.select_cancel_hits.fetch_add(1, std::memory_order_relaxed);
-        if (result.status != go2cpp::ChannelStatus::kCancelled &&
-            result.status != go2cpp::ChannelStatus::kDeadlineExceeded &&
-            result.status != go2cpp::ChannelStatus::kTimedOut) {
+        if (result.status != go2cpp::ContextChannelStatus::kCancelled &&
+            result.status != go2cpp::ContextChannelStatus::kDeadlineExceeded &&
+            result.status != go2cpp::ContextChannelStatus::kTimedOut) {
             ++c.select_bad;
         }
     } else {
@@ -1460,7 +1460,7 @@ void DoNestedChan(WorkerCtx& c, std::uint64_t r) {
     if (!outer.Ok() || !outer.value || !*outer.value) {
         return;
     }
-    ChannelPtr<std::uint64_t> sub = *outer.value;
+    ContextChannelPtr<std::uint64_t> sub = *outer.value;
     // 子通道是全 worker 共享的：多消费者语义下不保证「自己发的值自己收到」，
     // 因此只断言嵌套通道可用（发/收都成功），值相等留给私有 FIFO 断言。
     const auto send = sub->TrySend(r);
@@ -1507,7 +1507,7 @@ void DoNestedSelect(WorkerCtx& c) {
 /** @brief 关闭竞态：Close / Send / Recv 并发，断言关闭后的语义收敛。 */
 void DoCloseRace(WorkerCtx& c, std::uint64_t r) {
     Shared& s = *c.shared;
-    ChannelPtr<std::uint64_t>& channel = s.close_chan;
+    ContextChannelPtr<std::uint64_t>& channel = s.close_chan;
     switch (r % 3) {
         case 0: {
             const std::uint64_t seq =
@@ -2074,7 +2074,7 @@ void BuildShared(Shared* s) {
     s->close_chan = MakeChannel<std::uint64_t>(64);
     s->select_chan = MakeChannel<std::uint64_t>(16);
     s->select_idle_chan = MakeChannel<std::uint64_t>(8);
-    s->chan_of_chan = MakeChannel<ChannelPtr<std::uint64_t>>(8);
+    s->chan_of_chan = MakeChannel<ContextChannelPtr<std::uint64_t>>(8);
     for (std::size_t i = 0; i < 4; ++i) {
         s->sub_channels[i] = MakeChannel<std::uint64_t>(8);
     }

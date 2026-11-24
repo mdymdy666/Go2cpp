@@ -70,7 +70,7 @@ class ChatServer final {
     SessionTable m_sessions;                           ///< 在线/离线会话。
     MessageStore m_store;                              ///< 消息持久化。
     go2cpp::Scheduler m_scheduler{2};                  ///< 承载心跳 Fiber。
-    go2cpp::ChannelPtr<int> m_wake;                    ///< Stop 唤醒 PingLoop。
+    go2cpp::ContextChannelPtr<int> m_wake;                    ///< Stop 唤醒 PingLoop。
     std::shared_ptr<go2cpp::Task> m_pinger;            ///< 心跳 Fiber 句柄。
     std::atomic<bool> m_running{false};                ///< 运行状态。
 };

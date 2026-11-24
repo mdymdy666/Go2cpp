@@ -56,8 +56,8 @@ int main() {
     std::clog << "[pipeline][场景2] 无发送者时由 Context 超时取消接收\n";
     auto cancel_context = go2cpp::WithTimeout(go2cpp::Background(), 30ms);
     auto cancel_channel = go2cpp::MakeChannel<int>(0);
-    std::atomic<go2cpp::ChannelStatus> cancel_status{
-        go2cpp::ChannelStatus::kInvalid};
+    std::atomic<go2cpp::ContextChannelStatus> cancel_status{
+        go2cpp::ContextChannelStatus::kInvalid};
     auto cancelled_consumer = scheduler.Go([&] {
         const auto result = cancel_channel->Recv(cancel_context.first);
         cancel_status.store(result.status, std::memory_order_release);
@@ -68,9 +68,9 @@ int main() {
     cancel_context.second();
     const auto observed_cancel = cancel_status.load(std::memory_order_acquire);
     const bool cancel_path = cancelled_joined &&
-                             (observed_cancel == go2cpp::ChannelStatus::kCancelled ||
-                              observed_cancel == go2cpp::ChannelStatus::kDeadlineExceeded ||
-                              observed_cancel == go2cpp::ChannelStatus::kTimedOut);
+                             (observed_cancel == go2cpp::ContextChannelStatus::kCancelled ||
+                              observed_cancel == go2cpp::ContextChannelStatus::kDeadlineExceeded ||
+                              observed_cancel == go2cpp::ContextChannelStatus::kTimedOut);
 
     std::clog << "[pipeline][场景3] 错误路径：关闭后发送必须失败而不是阻塞\n";
     auto closed_channel = go2cpp::MakeChannel<int>(1);

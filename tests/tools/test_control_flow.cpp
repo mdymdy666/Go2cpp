@@ -142,7 +142,7 @@ void run_control_flow_tests() {
         }
     } stack_caster;
     SelectResult legacy_result{0, true, true, std::move(legacy_probe.value),
-                               ChannelStatus::kReady, {},
+                               ContextChannelStatus::kReady, {},
                                std::move(legacy_probe.typed_value)};
     const auto stack_converted = legacy_result.Cast<int>(stack_caster);
     GO2CPP_CHECK(stack_converted.has_value() && *stack_converted == 8);
@@ -161,7 +161,7 @@ void run_control_flow_tests() {
     GO2CPP_CHECK(moved.has_value() && **moved == 9);
 
     SelectResult move_only_result{
-        0, true, true, {}, ChannelStatus::kReady, {},
+        0, true, true, {}, ContextChannelStatus::kReady, {},
         SelectValue::From(std::make_unique<int>(10))};
     GO2CPP_CHECK(!move_only_result.Value<std::unique_ptr<int>>().has_value());
     const auto moved_result = move_only_result.TakeValue<std::unique_ptr<int>>();
@@ -171,8 +171,8 @@ void run_control_flow_tests() {
     // 一个无法安全回滚的异步等待；普通 Send/Recv 仍支持该类型。
     auto move_channel = MakeChannel<std::unique_ptr<int>>(0);
     const auto move_recv_select = Select({RecvCase(move_channel)});
-    GO2CPP_CHECK(move_recv_select.status == ChannelStatus::kInvalid);
+    GO2CPP_CHECK(move_recv_select.status == ContextChannelStatus::kInvalid);
     const auto move_send_select =
         Select({SendCase(move_channel, std::make_unique<int>(11))});
-    GO2CPP_CHECK(move_send_select.status == ChannelStatus::kInvalid);
+    GO2CPP_CHECK(move_send_select.status == ContextChannelStatus::kInvalid);
 }

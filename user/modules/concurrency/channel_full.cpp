@@ -93,7 +93,7 @@ bool scenario_select_timeout() {
     auto lonely = MakeChannel<int>(0);
     const auto result = Select({RecvCase(lonely)}, {}, 30ms);
     const bool timed_out = !result.selected &&
-                           result.status == ChannelStatus::kTimedOut;
+                           result.status == ContextChannelStatus::kTimedOut;
     std::clog << "  selected=" << result.selected
               << " status=" << static_cast<int>(result.status)
               << "（预期 kTimedOut）\n";

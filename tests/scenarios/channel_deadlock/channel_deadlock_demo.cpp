@@ -106,18 +106,18 @@ long long SteadyUs(std::chrono::steady_clock::time_point point) {
       .count();
 }
 
-const char* StatusName(ChannelStatus status) {
+const char* StatusName(ContextChannelStatus status) {
   switch (status) {
-    case ChannelStatus::kReady: return "ready";
-    case ChannelStatus::kWouldBlock: return "would-block";
-    case ChannelStatus::kClosed: return "closed";
-    case ChannelStatus::kAlreadyClosed: return "already-closed";
-    case ChannelStatus::kCancelled: return "cancelled";
-    case ChannelStatus::kDeadlineExceeded: return "deadline-exceeded";
-    case ChannelStatus::kTimedOut: return "timed-out";
-    case ChannelStatus::kNil: return "nil";
-    case ChannelStatus::kInvalid: return "invalid";
-    case ChannelStatus::kNoScheduler:
+    case ContextChannelStatus::kReady: return "ready";
+    case ContextChannelStatus::kWouldBlock: return "would-block";
+    case ContextChannelStatus::kClosed: return "closed";
+    case ContextChannelStatus::kAlreadyClosed: return "already-closed";
+    case ContextChannelStatus::kCancelled: return "cancelled";
+    case ContextChannelStatus::kDeadlineExceeded: return "deadline-exceeded";
+    case ContextChannelStatus::kTimedOut: return "timed-out";
+    case ContextChannelStatus::kNil: return "nil";
+    case ContextChannelStatus::kInvalid: return "invalid";
+    case ContextChannelStatus::kNoScheduler:
       return "no-scheduler";
   }
   return "unknown";
@@ -166,7 +166,7 @@ struct FiberResult {
   std::atomic<bool> timed_out{false};   ///< timeout 模式：选中了定时器分支
   std::atomic<bool> fallback{false};    ///< default 模式：走了降级路径
   std::atomic<int> index{-1};           ///< select 选中的 case 下标
-  std::atomic<int> status{static_cast<int>(ChannelStatus::kInvalid)};
+  std::atomic<int> status{static_cast<int>(ContextChannelStatus::kInvalid)};
   /// 1=recv 2=timer 3=send 5=fallback；0=未分类。
   std::atomic<int> kind{0};
   std::atomic<int> no_ready{0};         ///< default 模式：DefaultCase 命中次数
@@ -175,8 +175,8 @@ struct FiberResult {
 };
 
 struct RoundState {
-  ChannelPtr<int> chx;
-  ChannelPtr<int> chy;
+  ContextChannelPtr<int> chx;
+  ContextChannelPtr<int> chy;
   FiberResult a;
   FiberResult b;
 };
@@ -207,7 +207,7 @@ void RunBlocking(const std::shared_ptr<RoundState>& state, bool is_a) {
   result.status.store(static_cast<int>(recv.status),
                       std::memory_order_release);
   result.kind.store(1, std::memory_order_release);
-  result.completed.store(recv.status == ChannelStatus::kReady,
+  result.completed.store(recv.status == ContextChannelStatus::kReady,
                          std::memory_order_release);
   result.finished.store(true, std::memory_order_release);
 }
@@ -229,7 +229,7 @@ void RunTimeout(const std::shared_ptr<RoundState>& state, bool is_a,
                       std::memory_order_release);
   if (selected.selected && selected.index == 0) {
     result.kind.store(1, std::memory_order_release);
-    result.completed.store(selected.status == ChannelStatus::kReady,
+    result.completed.store(selected.status == ContextChannelStatus::kReady,
                            std::memory_order_release);
     std::fprintf(stderr,
                  "[%s] RECV gid=%llu status=%s elapsed_ms=%lld\n",
@@ -276,11 +276,11 @@ void RunMulti(const std::shared_ptr<RoundState>& state, bool is_a, int token) {
                       std::memory_order_release);
   if (selected.selected && selected.index == 0) {
     result.kind.store(1, std::memory_order_release);
-    result.completed.store(selected.status == ChannelStatus::kReady,
+    result.completed.store(selected.status == ContextChannelStatus::kReady,
                            std::memory_order_release);
   } else if (selected.selected && selected.index == 1) {
     result.kind.store(3, std::memory_order_release);
-    result.completed.store(selected.status == ChannelStatus::kReady,
+    result.completed.store(selected.status == ContextChannelStatus::kReady,
                            std::memory_order_release);
   }
   const char* role = !selected.selected
@@ -308,8 +308,8 @@ void RunDefault(const std::shared_ptr<RoundState>& state, bool is_a,
   for (int attempt = 0; attempt < retries; ++attempt) {
     const auto selected = Select({RecvCase(channel), DefaultCase()});
     if (selected.selected && selected.index == 0 &&
-        (selected.status == ChannelStatus::kReady ||
-         selected.status == ChannelStatus::kClosed)) {
+        (selected.status == ContextChannelStatus::kReady ||
+         selected.status == ContextChannelStatus::kClosed)) {
       got_value = true;
       result.index.store(0, std::memory_order_release);
       result.status.store(static_cast<int>(selected.status),
@@ -480,14 +480,14 @@ RoundStats RunSelectRound(Scheduler& scheduler, const Config& config,
       state->a.completed.load() ? 1 : 0,
       state->a.timed_out.load() ? 1 : 0,
       state->a.fallback.load() ? 1 : 0, state->a.index.load(),
-      StatusName(static_cast<ChannelStatus>(state->a.status.load())),
+      StatusName(static_cast<ContextChannelStatus>(state->a.status.load())),
       state->a.kind.load(), state->a.no_ready.load(), stats.a_elapsed_ms,
       state->a.elapsed_us.load(),
       state->b.finished.load() ? 1 : 0,
       state->b.completed.load() ? 1 : 0,
       state->b.timed_out.load() ? 1 : 0,
       state->b.fallback.load() ? 1 : 0, state->b.index.load(),
-      StatusName(static_cast<ChannelStatus>(state->b.status.load())),
+      StatusName(static_cast<ContextChannelStatus>(state->b.status.load())),
       state->b.kind.load(), state->b.no_ready.load(), stats.b_elapsed_ms,
       state->b.elapsed_us.load(),
       sx.recv_waiters, sy.recv_waiters, sx.send_waiters, sy.send_waiters,

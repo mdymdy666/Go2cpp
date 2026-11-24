@@ -83,7 +83,7 @@
 
 #include "go2cpp/bento/net/link_server.hpp"
 #include "go2cpp/bento/net/transport.hpp"
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/sse.hpp"
 
@@ -335,8 +335,8 @@ struct PollResult {
 };
 
 /// 复用 concurrency 模块的通道类型与别名，避免在 omni 里再造一套通道。
-using go2cpp::ChannelPtr;
-using RawChannel = go2cpp::Channel<RawFrame>;
+using go2cpp::ContextChannelPtr;
+using RawChannel = go2cpp::ContextChannel<RawFrame>;
 using RawChannelPtr = std::shared_ptr<RawChannel>;
 
 /**
@@ -363,10 +363,10 @@ public:
     bool valid() const noexcept;
 
     /// 服务器 → 应用；无效句柄返回空指针。
-    ChannelPtr<RawFrame> Inbound() const;
+    ContextChannelPtr<RawFrame> Inbound() const;
 
     /// 应用 → 服务器；无效句柄返回空指针。
-    ChannelPtr<RawFrame> Outbound() const;
+    ContextChannelPtr<RawFrame> Outbound() const;
 
     /// 关闭连接（幂等）。`kAbort` 立即关闭传输，`kGraceful` 只半关闭写方向。
     void Close(CloseMode mode = CloseMode::kGraceful) noexcept;
@@ -409,7 +409,7 @@ public:
     /// @note 通道有界（容量 = `limits.inbound_capacity`）。应用必须持续消费，
     ///       否则接入会按 `rejected_limit` 被拒绝。服务器 `Stop()` 时关闭；
     ///       单个连接结束不会关闭它。
-    ChannelPtr<RawConnection> Accept() const;
+    ContextChannelPtr<RawConnection> Accept() const;
 
     /// 按 id 取连接句柄；id 不存在时返回无效句柄。
     RawConnection Connection(ConnectionId id) const;

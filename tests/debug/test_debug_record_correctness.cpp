@@ -250,7 +250,7 @@ void TestParkWakePairing() {
         Scheduler scheduler(config);
         scheduler.start();
 
-        std::vector<go2cpp::ChannelPtr<int>> channels;
+        std::vector<go2cpp::ContextChannelPtr<int>> channels;
         std::vector<std::shared_ptr<Task>> tasks;
         std::atomic<int> completed{0};
         for (int i = 0; i < kFibers; ++i) {

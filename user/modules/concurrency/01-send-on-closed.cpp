@@ -66,17 +66,17 @@ void ScenarioCheckReturnValue() {
   std::clog << "[场景1][默认] 关闭后 Send 返回 kClosed，不 panic、不抛异常\n";
   auto ch = MakeChannel<int>(1);
 
-  const ChannelSendResult before_close = ch->Send(1);
+  const ContextChannelSendResult before_close = ch->Send(1);
   Check(before_close.Ok(), "Close 之前的 Send 应成功");
 
-  const ChannelCloseResult closed = ch->Close();
+  const ContextChannelCloseResult closed = ch->Close();
   Check(closed.Ok(), "首次 Close 应成功");
 
   // [[nodiscard]]：必须把返回值接住并显式判断。
-  const ChannelSendResult after_close = ch->Send(2);
-  std::cout << "  Send(2).status = " << ChannelStatusName(after_close.status)
+  const ContextChannelSendResult after_close = ch->Send(2);
+  std::cout << "  Send(2).status = " << ContextChannelStatusName(after_close.status)
             << "（预期 kClosed）\n";
-  Check(after_close.status == ChannelStatus::kClosed,
+  Check(after_close.status == ContextChannelStatus::kClosed,
         "关闭后 Send 应返回 kClosed");
   Check(!after_close.Ok(), "kClosed 不能被当成发送成功");
   if (after_close.error) {
@@ -110,7 +110,7 @@ void ScenarioDrainBeforeExit() {
   std::clog << "[场景3][可选] 关闭后 drain：缓冲区里的旧值仍能读完\n";
   auto ch = MakeChannel<int>(3);
   for (int value = 10; value <= 30; value += 10) {
-    const ChannelSendResult sent = ch->Send(value);
+    const ContextChannelSendResult sent = ch->Send(value);
     Check(sent.Ok(), "缓冲未满时 Send 应成功");
   }
   ch->Close();
@@ -127,10 +127,10 @@ void ScenarioDrainBeforeExit() {
   Check(sum == 60, "Close 不应丢弃缓冲区里的值");
 
   // 排空之后再取：kClosed 作为「流结束」的稳定信号。
-  const ChannelRecvResult<int> end = ch->Recv();
-  Check(end.status == ChannelStatus::kClosed,
+  const ContextChannelRecvResult<int> end = ch->Recv();
+  Check(end.status == ContextChannelStatus::kClosed,
         "缓冲区空且已关闭时 Recv 应返回 kClosed");
-  std::cout << "  排空后再次 Recv: " << ChannelStatusName(end.status) << '\n';
+  std::cout << "  排空后再次 Recv: " << ContextChannelStatusName(end.status) << '\n';
 }
 
 }  // namespace

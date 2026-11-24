@@ -79,8 +79,8 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 using go2cpp::Background;
-using go2cpp::ChannelPtr;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelPtr;
+using go2cpp::ContextChannelStatus;
 using go2cpp::MakeChannel;
 using go2cpp::Select;
 using go2cpp::SelectResult;
@@ -675,7 +675,7 @@ ScenarioResult RunPipeline(std::uint64_t seed, int scale) {
                         bad.fetch_add(1, std::memory_order_relaxed);
                         break;
                     }
-                } else if (result.status == ChannelStatus::kTimedOut) {
+                } else if (result.status == ContextChannelStatus::kTimedOut) {
                     timeouts.fetch_add(1, std::memory_order_relaxed);
                 } else if (result.Closed()) {
                     break;
@@ -702,7 +702,7 @@ ScenarioResult RunPipeline(std::uint64_t seed, int scale) {
                         bad.fetch_add(1, std::memory_order_relaxed);
                         break;
                     }
-                } else if (result.status == ChannelStatus::kTimedOut) {
+                } else if (result.status == ContextChannelStatus::kTimedOut) {
                     timeouts.fetch_add(1, std::memory_order_relaxed);
                 } else if (result.Closed()) {
                     break;
@@ -724,7 +724,7 @@ ScenarioResult RunPipeline(std::uint64_t seed, int scale) {
                 if (result.Ok()) {
                     out.fetch_add(1, std::memory_order_relaxed);
                     sum.fetch_add(*result.value, std::memory_order_relaxed);
-                } else if (result.status == ChannelStatus::kTimedOut) {
+                } else if (result.status == ContextChannelStatus::kTimedOut) {
                     // sink 侧超时只计数，不参与结果断言（关闭时可能发生一次）。
                 } else if (result.Closed()) {
                     break;
@@ -1012,7 +1012,7 @@ ScenarioResult RunStorm(std::uint64_t seed, int scale) {
                                                   std::memory_order_relaxed);
                                 }
                             } else if (pulled.status ==
-                                       ChannelStatus::kTimedOut) {
+                                       ContextChannelStatus::kTimedOut) {
                                 timeouts.fetch_add(1,
                                                    std::memory_order_relaxed);
                             } else {

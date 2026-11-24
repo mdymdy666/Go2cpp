@@ -118,7 +118,7 @@ void RegisterChannelFn(const std::string& name,
 
 template <typename T>
 void RegisterChannel(const std::string& name,
-                     const std::shared_ptr<go2cpp::Channel<T>>& channel) {
+                     const std::shared_ptr<go2cpp::ContextChannel<T>>& channel) {
   RegisterChannelFn(name, [channel] { return channel->DebugSnapshot(); });
 }
 
@@ -366,7 +366,7 @@ bool RunMpmc(std::uint64_t msgs, std::size_t capacity, int producers,
             next.fetch_add(1, std::memory_order_relaxed);
         SetStage(slot, 1);
         const auto result = channel->Send(static_cast<int>(value));
-        if (result.status != go2cpp::ChannelStatus::kReady) {
+        if (result.status != go2cpp::ContextChannelStatus::kReady) {
           Fail("mpmc Send returned non-ready");
         }
         SetStage(slot, 2);
@@ -453,7 +453,7 @@ bool RunRtt(std::uint64_t rounds) {
     for (std::uint64_t i = 0; i < rounds; ++i) {
       SetStage(slot, 1);
       const auto send = channel_a->Send(static_cast<int>(i));
-      if (send.status != go2cpp::ChannelStatus::kReady) {
+      if (send.status != go2cpp::ContextChannelStatus::kReady) {
         Fail("rtt A Send non-ready");
       }
       SetStage(slot, 2);
@@ -479,7 +479,7 @@ bool RunRtt(std::uint64_t rounds) {
       }
       SetStage(slot, 2);
       const auto send = channel_b->Send(static_cast<int>(i));
-      if (send.status != go2cpp::ChannelStatus::kReady) {
+      if (send.status != go2cpp::ContextChannelStatus::kReady) {
         Fail("rtt B Send non-ready");
       }
       done_b.fetch_add(1, std::memory_order_relaxed);
@@ -538,7 +538,7 @@ bool RunMixed(std::uint64_t n) {
         mutex.Unlock();
         SetStage(slot, 3);
         const auto send = channel->Send(static_cast<int>(i));
-        if (send.status != go2cpp::ChannelStatus::kReady) {
+        if (send.status != go2cpp::ContextChannelStatus::kReady) {
           Fail("mixed Send non-ready");
         }
         SetStage(slot, 4);

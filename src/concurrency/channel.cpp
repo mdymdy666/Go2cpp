@@ -528,7 +528,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
                      static_cast<std::uint64_t>(cases.size()));
   if (cases.empty()) {
     return {SelectResult::kNoSelection, false, false, {},
-            ChannelStatus::kInvalid, NewError("select has no cases")};
+            ContextChannelStatus::kInvalid, NewError("select has no cases")};
   }
 
   bool has_default = false;
@@ -536,7 +536,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
   for (const auto& item : cases) {
     if (item.unsupported) {
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kInvalid,
+              ContextChannelStatus::kInvalid,
               NewError("channel select 不支持不可复制值；请直接使用 Send/Recv "
                        "或 SelectValue")};
     }
@@ -548,7 +548,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
   }
   if (!has_usable_case) {
     return {SelectResult::kNoSelection, false, false, {},
-            ChannelStatus::kInvalid, NewError("select has no usable cases")};
+            ContextChannelStatus::kInvalid, NewError("select has no usable cases")};
   }
   const auto deadline =
       timeout.has_value()
@@ -665,12 +665,12 @@ SelectResult Select(const std::vector<SelectCase>& cases,
         probe = cases[index].probe();
       } catch (...) {
         return {SelectResult::kNoSelection, false, false, {},
-                ChannelStatus::kInvalid, detail::ValueOperationError()};
+                ContextChannelStatus::kInvalid, detail::ValueOperationError()};
       }
       if (!probe.ready) {
         continue;
       }
-      if (probe.status == ChannelStatus::kReady) {
+      if (probe.status == ContextChannelStatus::kReady) {
         // 传输已经发生（有值 / 发送成功），必须立刻返回。
         GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                            static_cast<std::uint64_t>(index));
@@ -701,8 +701,8 @@ SelectResult Select(const std::vector<SelectCase>& cases,
       const auto err = context->Err();
       const bool deadline_error = err && Is(err, DeadlineExceededError());
       return {SelectResult::kNoSelection, false, false, {},
-              deadline_error ? ChannelStatus::kDeadlineExceeded
-                             : ChannelStatus::kCancelled,
+              deadline_error ? ContextChannelStatus::kDeadlineExceeded
+                             : ContextChannelStatus::kCancelled,
               err ? err : CanceledError()};
     }
 
@@ -711,7 +711,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
         if (cases[index].is_default) {
           GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                              static_cast<std::uint64_t>(index));
-          return {index, true, true, {}, ChannelStatus::kReady, {}};
+          return {index, true, true, {}, ContextChannelStatus::kReady, {}};
         }
       }
     }
@@ -719,11 +719,11 @@ SelectResult Select(const std::vector<SelectCase>& cases,
     if (deadline.has_value() &&
         std::chrono::steady_clock::now() >= *deadline) {
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kTimedOut, ChannelTimeoutError()};
+              ContextChannelStatus::kTimedOut, ChannelTimeoutError()};
     }
     if (core::ParkingCondition::FiberWaitUnsupported()) {
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
+              ContextChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
     }
 
     // step3 开始：注册阶段。为本次等待创建共享状态，然后把每个 case
@@ -804,7 +804,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
       } catch (...) {
       }
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kInvalid, detail::ValueOperationError()};
+              ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
 
     // step4：arm 期间可能已经有 channel 就绪并选中了我们，
@@ -836,7 +836,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
       wait_state->Cancel();
       disarm(cases, wait_state);
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kInvalid, detail::ValueOperationError()};
+              ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
 
     // step5：注册取消回调后挂起等待。回调里只做 Notify，
@@ -853,7 +853,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
         wait_state->Cancel();
         disarm(cases, wait_state);
         return {SelectResult::kNoSelection, false, false, {},
-                ChannelStatus::kInvalid, detail::ValueOperationError()};
+                ContextChannelStatus::kInvalid, detail::ValueOperationError()};
       }
     }
 
@@ -894,7 +894,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
           wait_state->Cancel();
           disarm(cases, wait_state);
           return {SelectResult::kNoSelection, false, false, {},
-                  ChannelStatus::kInvalid, detail::ValueOperationError()};
+                  ContextChannelStatus::kInvalid, detail::ValueOperationError()};
         }
         try {
           if (probe.ready && wait_state->TrySelect(index, std::move(probe))) {
@@ -906,7 +906,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
           wait_state->Cancel();
           disarm(cases, wait_state);
           return {SelectResult::kNoSelection, false, false, {},
-                  ChannelStatus::kInvalid, detail::ValueOperationError()};
+                  ContextChannelStatus::kInvalid, detail::ValueOperationError()};
         }
       }
       if (custom_selected) {
@@ -939,7 +939,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
         wait_state->Cancel();
         disarm(cases, wait_state);
         return {SelectResult::kNoSelection, false, false, {},
-                ChannelStatus::kInvalid, detail::ValueOperationError()};
+                ContextChannelStatus::kInvalid, detail::ValueOperationError()};
       }
     }
 
@@ -981,7 +981,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
 
     if (take_failed) {
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kInvalid, detail::ValueOperationError()};
+              ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
     if (channel_selected) {
       GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
@@ -1001,20 +1001,20 @@ SelectResult Select(const std::vector<SelectCase>& cases,
       const auto err = context->Err();
       const bool deadline_error = err && Is(err, DeadlineExceededError());
       return {SelectResult::kNoSelection, false, false, {},
-              deadline_error ? ChannelStatus::kDeadlineExceeded
-                             : ChannelStatus::kCancelled,
+              deadline_error ? ContextChannelStatus::kDeadlineExceeded
+                             : ContextChannelStatus::kCancelled,
               err ? err : CanceledError()};
     }
     if (core::ParkingCondition::CancellationRequested()) {
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kCancelled, CanceledError()};
+              ContextChannelStatus::kCancelled, CanceledError()};
     }
     if (deadline.has_value() &&
         std::chrono::steady_clock::now() >= *deadline) {
       GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                          ::go2cpp::debug::kNoSelectCase);
       return {SelectResult::kNoSelection, false, false, {},
-              ChannelStatus::kTimedOut, ChannelTimeoutError()};
+              ContextChannelStatus::kTimedOut, ChannelTimeoutError()};
     }
   }
 }

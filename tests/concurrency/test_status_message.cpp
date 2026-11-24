@@ -8,7 +8,7 @@
  * 3. `ParkingCondition` 的真实结局：正常通知、超时、过去 deadline、通知
  *    不缓冲、手动 Fiber 未武装时 `wait()` 不原地忙等。
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/fast_channel.hpp"
@@ -75,21 +75,21 @@ void check_wait_status_messages() {
 
 /** @brief ChannelStatus 十个值都有具体含义。 */
 void check_channel_status_messages() {
-    using go2cpp::ChannelStatus;
-    const std::array<ChannelStatus, 10> values{
-        ChannelStatus::kReady,       ChannelStatus::kWouldBlock,
-        ChannelStatus::kClosed,      ChannelStatus::kAlreadyClosed,
-        ChannelStatus::kCancelled,   ChannelStatus::kDeadlineExceeded,
-        ChannelStatus::kTimedOut,    ChannelStatus::kNil,
-        ChannelStatus::kInvalid,     ChannelStatus::kNoScheduler};
+    using go2cpp::ContextChannelStatus;
+    const std::array<ContextChannelStatus, 10> values{
+        ContextChannelStatus::kReady,       ContextChannelStatus::kWouldBlock,
+        ContextChannelStatus::kClosed,      ContextChannelStatus::kAlreadyClosed,
+        ContextChannelStatus::kCancelled,   ContextChannelStatus::kDeadlineExceeded,
+        ContextChannelStatus::kTimedOut,    ContextChannelStatus::kNil,
+        ContextChannelStatus::kInvalid,     ContextChannelStatus::kNoScheduler};
     CheckAllMessages("ChannelStatus", values,
-                     [](ChannelStatus status) {
-                         return go2cpp::ChannelStatusMessage(status);
+                     [](ContextChannelStatus status) {
+                         return go2cpp::ContextChannelStatusMessage(status);
                      });
     // Message 是语义，Name 是枚举名：两者对同一个值必须不同。
-    for (const ChannelStatus status : values) {
-        GO2CPP_CHECK(std::strcmp(go2cpp::ChannelStatusMessage(status),
-                                 go2cpp::ChannelStatusName(status)) != 0);
+    for (const ContextChannelStatus status : values) {
+        GO2CPP_CHECK(std::strcmp(go2cpp::ContextChannelStatusMessage(status),
+                                 go2cpp::ContextChannelStatusName(status)) != 0);
     }
 }
 

@@ -104,7 +104,7 @@ void ScenarioTrySendDrop(std::uint64_t items, std::size_t capacity) {
       const auto result = ch->TrySend(Job{i, i});
       if (result.Ok()) {
         sent.fetch_add(1, std::memory_order_relaxed);
-      } else if (result.status == go2cpp::ChannelStatus::kWouldBlock) {
+      } else if (result.status == go2cpp::ContextChannelStatus::kWouldBlock) {
         // 满：业务侧自行决定丢弃 / 降级 / 重试（这里选择丢弃并计数）。
         dropped.fetch_add(1, std::memory_order_relaxed);
       } else {

@@ -138,7 +138,7 @@ void TestChannelParkWakePairing() {
     Scheduler scheduler(MakeConfig());
     scheduler.start();
 
-    std::vector<std::shared_ptr<go2cpp::Channel<int>>> channels;
+    std::vector<std::shared_ptr<go2cpp::ContextChannel<int>>> channels;
     std::vector<std::shared_ptr<Task>> tasks;
     auto woken = MakeTable(kFiberCount);
     auto timed_out = MakeTable(kFiberCount);
@@ -154,7 +154,7 @@ void TestChannelParkWakePairing() {
                     1, std::memory_order_release);
                 values[static_cast<std::size_t>(index)].store(
                     result.ValueOrDefault(), std::memory_order_release);
-            } else if (result.status == go2cpp::ChannelStatus::kTimedOut) {
+            } else if (result.status == go2cpp::ContextChannelStatus::kTimedOut) {
                 timed_out[static_cast<std::size_t>(index)].store(
                     1, std::memory_order_release);
             }
@@ -254,7 +254,7 @@ void TestChannelDroppedWake() {
     Scheduler scheduler(MakeConfig());
     scheduler.start();
 
-    std::vector<std::shared_ptr<go2cpp::Channel<int>>> channels;
+    std::vector<std::shared_ptr<go2cpp::ContextChannel<int>>> channels;
     std::vector<std::shared_ptr<Task>> tasks;
     auto woken = MakeTable(kInjectedCount);
     auto timed_out = MakeTable(kInjectedCount);
@@ -267,7 +267,7 @@ void TestChannelDroppedWake() {
             if (result.Ok()) {
                 woken[static_cast<std::size_t>(index)].store(
                     1, std::memory_order_release);
-            } else if (result.status == go2cpp::ChannelStatus::kTimedOut) {
+            } else if (result.status == go2cpp::ContextChannelStatus::kTimedOut) {
                 timed_out[static_cast<std::size_t>(index)].store(
                     1, std::memory_order_release);
             }
@@ -372,7 +372,7 @@ void TestRepeatedPairing() {
 
     for (int round = 0; round < kRounds; ++round) {
         std::vector<std::shared_ptr<Task>> tasks;
-        std::vector<std::shared_ptr<go2cpp::Channel<int>>> channels;
+        std::vector<std::shared_ptr<go2cpp::ContextChannel<int>>> channels;
         auto woken = MakeTable(kPerRound);
         auto values = MakeTable(kPerRound);
         for (int index = 0; index < kPerRound; ++index) {

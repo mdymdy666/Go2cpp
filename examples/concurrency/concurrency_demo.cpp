@@ -183,7 +183,7 @@ void DemoFutureContext() {
   auto channel = go2cpp::MakeChannel<int>(0);
   auto waiter = scheduler.spawn([channel, ctx = cancel_pair.first] {
     const auto recv = channel->RecvFor(500ms, ctx);
-    Check(recv.status == go2cpp::ChannelStatus::kCancelled,
+    Check(recv.status == go2cpp::ContextChannelStatus::kCancelled,
           "Context 取消唤醒 RecvFor（kCancelled）");
   });
   std::this_thread::sleep_for(20ms);  // 主线程是边界线程：这里只用来错开取消时机

@@ -83,7 +83,7 @@ int main() {
     const auto invalid_select = go2cpp::Select(
         {go2cpp::RecvCase(move_channel)});
     const bool invalid_ok = check(
-        logger, invalid_select.status == go2cpp::ChannelStatus::kInvalid,
+        logger, invalid_select.status == go2cpp::ContextChannelStatus::kInvalid,
         "不可复制元素的内建 Select 被拒绝，避免注册失败后永久等待");
 
     std::cout << "active=" << std::boolalpha << failure.active()

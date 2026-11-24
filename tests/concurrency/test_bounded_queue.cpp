@@ -30,7 +30,7 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 
 constexpr std::uint64_t kDefaultNoLossItems = 100'000'000ULL;
 
@@ -90,14 +90,14 @@ void TestCapacitySemantics() {
   for (int i = 0; i < 4; ++i) {
     const auto result = ch->TrySend(i);
     GO2CPP_CHECK(result.Ok());
-    GO2CPP_CHECK(result.status == ChannelStatus::kReady);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
   }
   GO2CPP_CHECK(ch->Len() == 4);
 
   // 满：TrySend 不阻塞，返回 kWouldBlock —— 这就是「false」语义。
   const auto full = ch->TrySend(99);
   GO2CPP_CHECK(!full.Ok());
-  GO2CPP_CHECK(full.status == ChannelStatus::kWouldBlock);
+  GO2CPP_CHECK(full.status == ContextChannelStatus::kWouldBlock);
   GO2CPP_CHECK(!full.Closed());
   GO2CPP_CHECK(ch->Len() == 4);
 
@@ -124,7 +124,7 @@ void TestCapacitySemantics() {
   while (true) {
     const auto result = ch->TryRecv();
     if (!result.ok) {
-      GO2CPP_CHECK(result.status == ChannelStatus::kWouldBlock);
+      GO2CPP_CHECK(result.status == ContextChannelStatus::kWouldBlock);
       break;
     }
     drained.push_back(*result.value);
@@ -139,18 +139,18 @@ void TestCapacitySemantics() {
   // 关闭后 TrySend 返回 kClosed；缓冲已空时 Recv 返回 kClosed。
   ch->Close();
   const auto closed_send = ch->TrySend(7);
-  GO2CPP_CHECK(closed_send.status == ChannelStatus::kClosed);
+  GO2CPP_CHECK(closed_send.status == ContextChannelStatus::kClosed);
   GO2CPP_CHECK(closed_send.Closed());
   GO2CPP_CHECK(!closed_send.Ok());
   const auto closed_recv = ch->Recv();
-  GO2CPP_CHECK(closed_recv.status == ChannelStatus::kClosed);
+  GO2CPP_CHECK(closed_recv.status == ContextChannelStatus::kClosed);
   GO2CPP_CHECK(!closed_recv.ok);
 
   // cap==0：无接收者时 TrySend 必然 kWouldBlock；有接收者挂起时可交接。
   auto rendezvous = go2cpp::MakeChannel<int>(0);
   GO2CPP_CHECK(rendezvous->Capacity() == 0);
   const auto nobody = rendezvous->TrySend(1);
-  GO2CPP_CHECK(nobody.status == ChannelStatus::kWouldBlock);
+  GO2CPP_CHECK(nobody.status == ContextChannelStatus::kWouldBlock);
   std::atomic<bool> got{false};
   std::thread receiver([&] {
     const auto result = rendezvous->Recv();
@@ -208,7 +208,7 @@ void TestDropAccounting(std::uint64_t total) {
       const auto result = ch->TrySend(Job{i});
       if (result.Ok()) {
         sent.fetch_add(1, std::memory_order_relaxed);
-      } else if (result.status == ChannelStatus::kWouldBlock) {
+      } else if (result.status == ContextChannelStatus::kWouldBlock) {
         dropped.fetch_add(1, std::memory_order_relaxed);
       } else {
         GO2CPP_CHECK(false);
@@ -253,7 +253,7 @@ void TestNoLossBlocking(std::uint64_t total_items, std::size_t lanes,
   GO2CPP_REQUIRE(total_items % lanes == 0);
   const std::uint64_t per_lane = total_items / lanes;
 
-  std::vector<go2cpp::ChannelPtr<Item>> channels;
+  std::vector<go2cpp::ContextChannelPtr<Item>> channels;
   channels.reserve(lanes);
   for (std::size_t i = 0; i < lanes; ++i) {
     channels.push_back(go2cpp::MakeChannel<Item>(capacity));
@@ -267,7 +267,7 @@ void TestNoLossBlocking(std::uint64_t total_items, std::size_t lanes,
   consumers.reserve(lanes);
 
   for (std::size_t lane = 0; lane < lanes; ++lane) {
-    go2cpp::Channel<Item>* ch = channels[lane].get();
+    go2cpp::ContextChannel<Item>* ch = channels[lane].get();
     LaneResult* out = &results[lane];
     producers.emplace_back([ch, out, lane, per_lane] {
       for (std::uint64_t i = 0; i < per_lane; ++i) {

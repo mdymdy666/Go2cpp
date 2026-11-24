@@ -11,7 +11,7 @@
  * - 随机用例固定种子可复现，同时用多个种子轮换；
  * - 不 sleep 等结果，等待都带 watchdog 上限，卡住即失败而不是挂死。
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/scheduler.hpp"
 
@@ -503,14 +503,14 @@ void ScenarioPipelineTimeout() {
 void ScenarioWorkerPoolShutdown() {
     const auto root = Background();
     auto pool_pair = WithCancel(root);
-    Channel<int> jobs(16);
+    ContextChannel<int> jobs(16);
     std::atomic<int> processed{0};
     std::vector<std::thread> workers;
     for (int i = 0; i < 4; ++i) {
         workers.emplace_back([&] {
             for (;;) {
                 auto result = jobs.Recv(pool_pair.first);
-                if (result.status != ChannelStatus::kReady) {
+                if (result.status != ContextChannelStatus::kReady) {
                     break;
                 }
                 processed.fetch_add(1, std::memory_order_relaxed);
@@ -518,7 +518,7 @@ void ScenarioWorkerPoolShutdown() {
         });
     }
     for (int i = 0; i < 200; ++i) {
-        CHECK(jobs.Send(i).status == ChannelStatus::kReady);
+        CHECK(jobs.Send(i).status == ContextChannelStatus::kReady);
     }
     pool_pair.second();
     for (auto& worker : workers) {

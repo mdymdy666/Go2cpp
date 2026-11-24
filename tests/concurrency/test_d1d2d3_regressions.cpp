@@ -117,8 +117,8 @@ bool RunD3(int rounds, int count) {
 
 bool RunD1(int rounds, long long target) {
     for (int r = 0; r < rounds; ++r) {
-        auto a = Channel<long long>::Create(1);
-        auto b = Channel<long long>::Create(1);
+        auto a = ContextChannel<long long>::Create(1);
+        auto b = ContextChannel<long long>::Create(1);
         std::atomic<long long> produced{0};
         std::atomic<long long> consumed{0};
         std::thread producer([&] {
@@ -143,7 +143,7 @@ bool RunD1(int rounds, long long target) {
             for (;;) {
                 const auto result = Select({RecvCase(a), RecvCase(b)}, {},
                                            std::chrono::milliseconds(50));
-                if (result.status == ChannelStatus::kClosed) {
+                if (result.status == ContextChannelStatus::kClosed) {
                     // D1：select 返回某个已关闭 case 合法，但必须把两个
                     // 通道的缓冲排空，两个都关闭才退出。
                     for (const auto& channel : {a, b}) {
@@ -161,7 +161,7 @@ bool RunD1(int rounds, long long target) {
                     }
                     continue;
                 }
-                if (result.selected && result.status != ChannelStatus::kReady) {
+                if (result.selected && result.status != ContextChannelStatus::kReady) {
                     break;
                 }
                 if (result.selected) {

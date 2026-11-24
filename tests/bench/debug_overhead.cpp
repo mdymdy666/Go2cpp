@@ -52,7 +52,7 @@
  * `CMakeCache.txt` 读取这些值并传给编译器。
  */
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/rwmutex.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
 #include "go2cpp/debug/debug_event_ring.hpp"

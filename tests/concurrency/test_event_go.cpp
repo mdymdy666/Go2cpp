@@ -60,11 +60,11 @@ void check_timeout_stops_batch() {
     batch.make_loop_time(20ms, true);
 
     const auto result = batch.work();
-    GO2CPP_CHECK(result.status == go2cpp::ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(result.status == go2cpp::ContextChannelStatus::kTimedOut);
     GO2CPP_CHECK(!batch.runnable());
 
     const auto after_stop = batch.work();
-    GO2CPP_CHECK(after_stop.status == go2cpp::ChannelStatus::kCancelled);
+    GO2CPP_CHECK(after_stop.status == go2cpp::ContextChannelStatus::kCancelled);
 }
 
 /** @brief make_stop_config 的轮数上限生效，超限后转为停止结果。 */
@@ -78,7 +78,7 @@ void check_max_rounds() {
     (void)batch.work();
     (void)batch.work();
     const auto third = batch.work();
-    GO2CPP_CHECK(third.status == go2cpp::ChannelStatus::kCancelled);
+    GO2CPP_CHECK(third.status == go2cpp::ContextChannelStatus::kCancelled);
     GO2CPP_CHECK(!batch.runnable());
 }
 
@@ -94,7 +94,7 @@ void check_handler_exception_isolation() {
                });
 
     const auto result = batch.work({}, 2s);
-    GO2CPP_CHECK(result.status == go2cpp::ChannelStatus::kInvalid);
+    GO2CPP_CHECK(result.status == go2cpp::ContextChannelStatus::kInvalid);
     GO2CPP_CHECK(result.error != nullptr);
 }
 
@@ -107,7 +107,7 @@ void check_stop_and_reset() {
     batch.stop();
     GO2CPP_CHECK(!batch.runnable());
     const auto stopped = batch.work();
-    GO2CPP_CHECK(stopped.status == go2cpp::ChannelStatus::kCancelled);
+    GO2CPP_CHECK(stopped.status == go2cpp::ContextChannelStatus::kCancelled);
 
     batch.reset();
     GO2CPP_CHECK(batch.runnable());
@@ -124,7 +124,7 @@ void check_stop_and_reset() {
  */
 void check_manual_fiber_select_rejected() {
     auto channel = go2cpp::MakeChannel<int>(1);
-    go2cpp::ChannelStatus observed = go2cpp::ChannelStatus::kReady;
+    go2cpp::ContextChannelStatus observed = go2cpp::ContextChannelStatus::kReady;
     bool ran = false;
     go2cpp::Fiber fiber([&] {
         ran = true;
@@ -133,7 +133,7 @@ void check_manual_fiber_select_rejected() {
     });
     GO2CPP_REQUIRE(fiber.resume());
     GO2CPP_REQUIRE(ran);
-    GO2CPP_CHECK(observed == go2cpp::ChannelStatus::kNoScheduler);
+    GO2CPP_CHECK(observed == go2cpp::ContextChannelStatus::kNoScheduler);
 }
 
 /** @brief go(scheduler, fn) 与 go(fn) 两个入口都能提交并等待任务。 */

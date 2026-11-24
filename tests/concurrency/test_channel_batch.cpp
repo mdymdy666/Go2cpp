@@ -34,7 +34,7 @@
 namespace {
 
 using namespace std::chrono_literals;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 using go2cpp::MakeChannel;
 
 std::atomic<int> g_failures{0};
@@ -133,7 +133,7 @@ void TestClosedChannel() {
   CHECK(channel->TryRecvBatch(output.data(), output.size()) == 0U);
   // 已关闭的通道上单条发送返回关闭状态，批量不会把它误当成成功。
   const auto send = channel->Send(13, {});
-  CHECK(send.status == ChannelStatus::kClosed);
+  CHECK(send.status == ContextChannelStatus::kClosed);
 }
 
 // ---------------------------------------------------------------------------

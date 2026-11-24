@@ -84,8 +84,8 @@ SchedulerConfig BenchConfig(std::size_t processors, std::size_t workers) {
 void BenchHandoff(std::size_t rounds) {
     Scheduler scheduler(BenchConfig(1, 1));
     scheduler.start();
-    auto channel = Channel<int>::Create(0);
-    auto back = Channel<int>::Create(0);
+    auto channel = ContextChannel<int>::Create(0);
+    auto back = ContextChannel<int>::Create(0);
     auto producer = scheduler.spawn([&] {
         for (std::size_t i = 0; i < rounds; ++i) {
             (void)channel->Send(static_cast<int>(i));
@@ -261,7 +261,7 @@ void BenchPolicies(std::size_t rounds) {
 void BenchRunnextHitRate() {
     Scheduler scheduler(BenchConfig(2, 2));
     scheduler.start();
-    auto channel = Channel<int>::Create(0);
+    auto channel = ContextChannel<int>::Create(0);
     constexpr int kRounds = 20000;
     auto producer = scheduler.spawn([&] {
         for (int i = 0; i < kRounds; ++i) {

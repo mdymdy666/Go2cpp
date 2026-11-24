@@ -93,7 +93,7 @@
 
 #include "go2cpp/debug/diagnostic_protocol.hpp"
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/concurrency/scheduler/scheduler.hpp"
@@ -409,11 +409,11 @@ public:
      */
     template <typename T>
     bool RegisterChannel(const std::string& name,
-                         std::shared_ptr<Channel<T>> channel) {
+                         std::shared_ptr<ContextChannel<T>> channel) {
         if (name.empty() || !channel) {
             return false;
         }
-        std::weak_ptr<Channel<T>> weak = channel;
+        std::weak_ptr<ContextChannel<T>> weak = channel;
         auto wake = [weak]() -> std::size_t {
             const auto locked = weak.lock();
             return locked ? locked->ForceWakeWaiters() : 0U;

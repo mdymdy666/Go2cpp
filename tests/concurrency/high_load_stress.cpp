@@ -403,7 +403,7 @@ std::int64_t StressFiberChannel() {
             const int base = producer * kMessagesPerProducer;
             for (int offset = 0; offset < kMessagesPerProducer; ++offset) {
                 const auto result = channel->SendFor(base + offset, 30s);
-                if (result.status != go2cpp::ChannelStatus::kReady) {
+                if (result.status != go2cpp::ContextChannelStatus::kReady) {
                     failures.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
@@ -418,10 +418,10 @@ std::int64_t StressFiberChannel() {
         tasks.emplace_back(scheduler.spawn([&] {
             for (;;) {
                 const auto result = channel->RecvFor(30s);
-                if (result.status == go2cpp::ChannelStatus::kClosed) {
+                if (result.status == go2cpp::ContextChannelStatus::kClosed) {
                     return;
                 }
-                if (result.status != go2cpp::ChannelStatus::kReady ||
+                if (result.status != go2cpp::ContextChannelStatus::kReady ||
                     !result.value || *result.value < 0 ||
                     *result.value >= kMessageCount) {
                     failures.fetch_add(1, std::memory_order_relaxed);
@@ -569,7 +569,7 @@ std::int64_t StressThreadPoolChannel() {
             const int base = producer * kMessagesPerProducer;
             for (int offset = 0; offset < kMessagesPerProducer; ++offset) {
                 const auto result = channel->SendFor(base + offset, 30s);
-                if (result.status != go2cpp::ChannelStatus::kReady) {
+                if (result.status != go2cpp::ContextChannelStatus::kReady) {
                     failures.fetch_add(1, std::memory_order_relaxed);
                     return;
                 }
@@ -585,10 +585,10 @@ std::int64_t StressThreadPoolChannel() {
             TaskCompletionGuard completion(task_done);
             for (;;) {
                 const auto result = channel->RecvFor(30s);
-                if (result.status == go2cpp::ChannelStatus::kClosed) {
+                if (result.status == go2cpp::ContextChannelStatus::kClosed) {
                     return;
                 }
-                if (result.status != go2cpp::ChannelStatus::kReady ||
+                if (result.status != go2cpp::ContextChannelStatus::kReady ||
                     !result.value || *result.value < 0 ||
                     *result.value >= kMessageCount) {
                     failures.fetch_add(1, std::memory_order_relaxed);

@@ -39,7 +39,7 @@ namespace {
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 using go2cpp::Context;
 using go2cpp::ContextPtr;
 using go2cpp::MakeChannel;
@@ -122,7 +122,7 @@ bool ThreadPair(std::size_t cap, std::uint64_t total, const char* label) {
     }
     std::uint64_t local_bad = 0;
     for (std::uint64_t i = 0; i < total; ++i) {
-      if (channel->Send(i).status != ChannelStatus::kReady) {
+      if (channel->Send(i).status != ContextChannelStatus::kReady) {
         ++local_bad;
       }
       Bump(i);
@@ -137,7 +137,7 @@ bool ThreadPair(std::size_t cap, std::uint64_t total, const char* label) {
     std::uint64_t local_bad = 0;
     while (expect < total) {
       auto result = channel->Recv();
-      if (result.status != ChannelStatus::kReady || !result.value.has_value()) {
+      if (result.status != ContextChannelStatus::kReady || !result.value.has_value()) {
         ++local_bad;
         break;
       }
@@ -182,7 +182,7 @@ bool FiberPair(std::size_t cap, std::uint64_t total, const char* label) {
   auto producer = scheduler.spawn([&channel, total, &send_bad] {
     std::uint64_t local_bad = 0;
     for (std::uint64_t i = 0; i < total; ++i) {
-      if (channel->Send(i).status != ChannelStatus::kReady) {
+      if (channel->Send(i).status != ContextChannelStatus::kReady) {
         ++local_bad;
       }
       Bump(i);
@@ -194,7 +194,7 @@ bool FiberPair(std::size_t cap, std::uint64_t total, const char* label) {
     std::uint64_t local_bad = 0;
     while (expect < total) {
       auto result = channel->Recv();
-      if (result.status != ChannelStatus::kReady || !result.value.has_value() ||
+      if (result.status != ContextChannelStatus::kReady || !result.value.has_value() ||
           *result.value != expect) {
         ++local_bad;
         break;
@@ -232,7 +232,7 @@ bool SelectClose(std::uint64_t total_ops, std::uint64_t batch) {
   const auto start_time = Clock::now();
   for (std::uint64_t round = 0; round < rounds; ++round) {
     std::atomic<std::uint64_t> entered{0};
-    std::vector<std::shared_ptr<go2cpp::Channel<int>>> channels(batch);
+    std::vector<std::shared_ptr<go2cpp::ContextChannel<int>>> channels(batch);
     std::vector<std::shared_ptr<go2cpp::Task>> waiters;
     waiters.reserve(batch);
     for (auto& channel : channels) {
@@ -245,7 +245,7 @@ bool SelectClose(std::uint64_t total_ops, std::uint64_t batch) {
         entered.fetch_add(1, std::memory_order_relaxed);
         auto result =
             go2cpp::Select({go2cpp::RecvCase(channel)}, {}, std::nullopt);
-        if (result.status == ChannelStatus::kClosed) {
+        if (result.status == ContextChannelStatus::kClosed) {
           closed_seen.fetch_add(1, std::memory_order_relaxed);
         } else {
           bad.fetch_add(1, std::memory_order_relaxed);
@@ -301,7 +301,7 @@ bool CancelCallbacks(std::uint64_t total_ops, std::uint64_t batch) {
   const auto start_time = Clock::now();
   for (std::uint64_t round = 0; round < rounds; ++round) {
     std::atomic<std::uint64_t> entered{0};
-    std::vector<std::shared_ptr<go2cpp::Channel<int>>> channels(batch);
+    std::vector<std::shared_ptr<go2cpp::ContextChannel<int>>> channels(batch);
     std::vector<ContextPtr> contexts;
     std::vector<std::function<void()>> cancels;
     std::vector<std::shared_ptr<go2cpp::Task>> waiters;
@@ -321,7 +321,7 @@ bool CancelCallbacks(std::uint64_t total_ops, std::uint64_t batch) {
           scheduler.spawn([channel, context, &entered, &bad, &cancelled] {
             entered.fetch_add(1, std::memory_order_relaxed);
             auto result = channel->Recv(context);
-            if (result.status == ChannelStatus::kCancelled) {
+            if (result.status == ContextChannelStatus::kCancelled) {
               cancelled.fetch_add(1, std::memory_order_relaxed);
             } else {
               bad.fetch_add(1, std::memory_order_relaxed);
@@ -383,7 +383,7 @@ bool MixedFiberThread(std::uint64_t total) {
   auto fiber_producer = scheduler.spawn([&, per_producer] {
     started.fetch_add(1, std::memory_order_release);
     for (std::uint64_t i = 0; i < per_producer; ++i) {
-      if (channel->Send((0ULL << 56) | i).status != ChannelStatus::kReady) {
+      if (channel->Send((0ULL << 56) | i).status != ContextChannelStatus::kReady) {
         bad.fetch_add(1, std::memory_order_relaxed);
       }
       Bump(i);
@@ -392,7 +392,7 @@ bool MixedFiberThread(std::uint64_t total) {
   std::thread thread_producer([&] {
     started.fetch_add(1, std::memory_order_release);
     for (std::uint64_t i = 0; i < per_producer; ++i) {
-      if (channel->Send((1ULL << 56) | i).status != ChannelStatus::kReady) {
+      if (channel->Send((1ULL << 56) | i).status != ContextChannelStatus::kReady) {
         bad.fetch_add(1, std::memory_order_relaxed);
       }
       Bump(i);
@@ -403,7 +403,7 @@ bool MixedFiberThread(std::uint64_t total) {
     std::uint64_t received = 0;
     while (received < total) {
       auto result = channel->Recv();
-      if (result.status != ChannelStatus::kReady || !result.value.has_value()) {
+      if (result.status != ContextChannelStatus::kReady || !result.value.has_value()) {
         bad.fetch_add(1, std::memory_order_relaxed);
         break;
       }
@@ -452,7 +452,7 @@ bool ContextRoundTrip(std::uint64_t rounds) {
   const auto start_time = Clock::now();
   auto producer = scheduler.spawn([&channel, &context, rounds, &bad] {
     for (std::uint64_t i = 0; i < rounds; ++i) {
-      if (channel->Send(i, context).status != ChannelStatus::kReady) {
+      if (channel->Send(i, context).status != ContextChannelStatus::kReady) {
         bad.fetch_add(1, std::memory_order_relaxed);
       }
       Bump(i);
@@ -461,7 +461,7 @@ bool ContextRoundTrip(std::uint64_t rounds) {
   auto consumer = scheduler.spawn([&channel, &context, rounds, &bad] {
     for (std::uint64_t i = 0; i < rounds; ++i) {
       auto result = channel->Recv(context);
-      if (result.status != ChannelStatus::kReady || !result.value.has_value() ||
+      if (result.status != ContextChannelStatus::kReady || !result.value.has_value() ||
           *result.value != i) {
         bad.fetch_add(1, std::memory_order_relaxed);
       }

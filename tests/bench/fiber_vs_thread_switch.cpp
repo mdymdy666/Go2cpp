@@ -1,4 +1,4 @@
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
 #include "go2cpp/tools/go.hpp"
 

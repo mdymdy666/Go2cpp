@@ -86,13 +86,13 @@ int main(int argc, char** argv) {
 
     // 无缓冲 channel：Send/Recv 在对方未就绪时 park —— 产生 kChannelSend /
     // kChannelRecv / kChannelWake 与调度器的 wake 事件。
-    auto channel = go2cpp::Channel<int>::Create(0);
+    auto channel = go2cpp::ContextChannel<int>::Create(0);
     std::vector<std::shared_ptr<go2cpp::Task>> consumers;
     for (int i = 0; i < 2; ++i) {
         consumers.push_back(scheduler.spawn([channel] {
             while (!g_stop.load(std::memory_order_relaxed)) {
                 auto result = channel->Recv();
-                if (result.status != go2cpp::ChannelStatus::kReady) {
+                if (result.status != go2cpp::ContextChannelStatus::kReady) {
                     break;
                 }
             }
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         // 从一个 Fiber 里发送，使其在接收者未就绪时 park 而不是阻塞线程。
         auto sender = scheduler.spawn([channel, &sent] {
             if (channel->Send(static_cast<int>(sent)).status ==
-                go2cpp::ChannelStatus::kReady) {
+                go2cpp::ContextChannelStatus::kReady) {
                 ++sent;
             }
         });

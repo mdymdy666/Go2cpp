@@ -17,7 +17,7 @@
  *       -lgo2cpp_scheduler -lgo2cpp_fiber -lgo2cpp_error -lgo2cpp_control_flow \
  *       -lgo2cpp_log -lgo2cpp_debug_event -lgo2cpp_debug -lpthread -o /tmp/bench_context
  */
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/concurrency/future.hpp"
 
@@ -299,7 +299,7 @@ void BenchCrossThreadWakeup() {
 // 4. Channel 成本拆解
 // ---------------------------------------------------------------------------
 void BenchChannel() {
-    Channel<int> buffered(8);
+    ContextChannel<int> buffered(8);
     const auto root = Background();
     const auto live = WithCancel(root).first;
     const ContextPtr none;

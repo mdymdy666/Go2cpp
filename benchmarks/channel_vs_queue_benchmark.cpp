@@ -195,7 +195,7 @@ struct Samples {
 // ---------------------------------------------------------------------------
 
 /// A：Channel 的 SPSC 吞吐。
-double ChannelSpsc(go2cpp::ChannelPtr<int> channel, std::uint64_t total) {
+double ChannelSpsc(go2cpp::ContextChannelPtr<int> channel, std::uint64_t total) {
   StartGate gate;
   std::atomic<std::uint64_t> sum{0};
   std::thread producer([&] {
@@ -251,7 +251,7 @@ double QueueSpsc(Queue& queue, std::uint64_t total) {
 }
 
 /// A：Channel 的 MPMC 吞吐。
-double ChannelMpmc(go2cpp::ChannelPtr<int> channel, int producers, int consumers,
+double ChannelMpmc(go2cpp::ContextChannelPtr<int> channel, int producers, int consumers,
                    std::uint64_t per_producer) {
   StartGate gate;
   std::atomic<std::uint64_t> sum{0};
@@ -319,7 +319,7 @@ double QueueMpmc(Queue& queue, int producers, int consumers, std::uint64_t per_p
 }
 
 /// A：Channel 的 ping-pong 往返（无缓冲会合）。
-double ChannelPingPong(go2cpp::ChannelPtr<int> to_b, go2cpp::ChannelPtr<int> to_a,
+double ChannelPingPong(go2cpp::ContextChannelPtr<int> to_b, go2cpp::ContextChannelPtr<int> to_a,
                        std::uint64_t rounds) {
   std::thread responder([&] {
     for (std::uint64_t i = 0; i < rounds; ++i) {
@@ -357,7 +357,7 @@ double QueuePingPong(Queue& to_b, Queue& to_a, std::uint64_t rounds) {
 }
 
 /// A：空通道上的 TryRecv 成本。
-double ChannelEmptyTryRecv(go2cpp::ChannelPtr<int> channel, std::uint64_t iterations) {
+double ChannelEmptyTryRecv(go2cpp::ContextChannelPtr<int> channel, std::uint64_t iterations) {
   std::uint64_t hits = 0;
   const auto started = Clock::now();
   for (std::uint64_t i = 0; i < iterations; ++i) {

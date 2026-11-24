@@ -44,8 +44,8 @@ static_assert(!has_recv<go2cpp::SendOnlyChannel<int>>::value);
 static_assert(has_recv<go2cpp::RecvOnlyChannel<int>>::value);
 static_assert(!has_send<go2cpp::RecvOnlyChannel<int>>::value);
 static_assert(!has_close<go2cpp::RecvOnlyChannel<int>>::value);
-static_assert(noexcept(std::declval<go2cpp::Channel<int>&>().Close()));
-static_assert(std::is_nothrow_destructible<go2cpp::Channel<int>>::value);
+static_assert(noexcept(std::declval<go2cpp::ContextChannel<int>&>().Close()));
+static_assert(std::is_nothrow_destructible<go2cpp::ContextChannel<int>>::value);
 
 }  // namespace
 
@@ -71,7 +71,7 @@ void run_channel_tests() {
     GO2CPP_CHECK(buffered->TrySend(1).Ok());
     GO2CPP_CHECK(buffered->TrySend(2).Ok());
     GO2CPP_CHECK(buffered->TrySend(3).Ok());
-    GO2CPP_CHECK(buffered->TrySend(4).status == ChannelStatus::kWouldBlock);
+    GO2CPP_CHECK(buffered->TrySend(4).status == ContextChannelStatus::kWouldBlock);
     GO2CPP_CHECK(buffered->Len() == 3);
     GO2CPP_CHECK(buffered->TryRecv().ValueOrDefault() == 1);
     GO2CPP_CHECK(buffered->TryRecv().ValueOrDefault() == 2);
@@ -97,7 +97,7 @@ void run_channel_tests() {
     const auto closed = close_channel->RecvFor(20ms);
     GO2CPP_CHECK(closed.Closed());
     GO2CPP_CHECK(closed.ValueOrDefault() == 0);
-    GO2CPP_CHECK(close_channel->Close().status == ChannelStatus::kAlreadyClosed);
+    GO2CPP_CHECK(close_channel->Close().status == ContextChannelStatus::kAlreadyClosed);
     GO2CPP_CHECK(close_channel->Send(8).Closed());
 
     // 关闭后发送：现有 Send 保持返回 kClosed（可区分），新增 SendOrThrow
@@ -123,9 +123,9 @@ void run_channel_tests() {
     // 手动 Fiber（无 Scheduler）不能 park：状态必须是明确的
     // kNoScheduler，且状态名与错误文本都能读出原因，而不是笼统的 kInvalid。
     auto unbound = MakeChannel<int>(0);
-    ChannelSendResult manual_send;
-    ChannelRecvResult<int> manual_recv;
-    ChannelStatus manual_select = ChannelStatus::kReady;
+    ContextChannelSendResult manual_send;
+    ContextChannelRecvResult<int> manual_recv;
+    ContextChannelStatus manual_select = ContextChannelStatus::kReady;
     bool manual_send_threw = false;
     Fiber manual_fiber([&] {
       manual_send = unbound->Send(1);
@@ -141,10 +141,10 @@ void run_channel_tests() {
       }
     });
     GO2CPP_CHECK(manual_fiber.resume());
-    GO2CPP_CHECK(manual_send.status == ChannelStatus::kNoScheduler);
-    GO2CPP_CHECK(manual_recv.status == ChannelStatus::kNoScheduler);
-    GO2CPP_CHECK(manual_select == ChannelStatus::kNoScheduler);
-    GO2CPP_CHECK(std::string(ChannelStatusName(ChannelStatus::kNoScheduler)) ==
+    GO2CPP_CHECK(manual_send.status == ContextChannelStatus::kNoScheduler);
+    GO2CPP_CHECK(manual_recv.status == ContextChannelStatus::kNoScheduler);
+    GO2CPP_CHECK(manual_select == ContextChannelStatus::kNoScheduler);
+    GO2CPP_CHECK(std::string(ContextChannelStatusName(ContextChannelStatus::kNoScheduler)) ==
                  "kNoScheduler");
     GO2CPP_CHECK(manual_send.error != nullptr);
     GO2CPP_CHECK(manual_send.error->Message().find("scheduler") !=
@@ -152,18 +152,18 @@ void run_channel_tests() {
     GO2CPP_CHECK(manual_send_threw);
 
     const auto nil_send = SendChecked<int>({}, 1);
-    GO2CPP_CHECK(nil_send.status == ChannelStatus::kNil);
+    GO2CPP_CHECK(nil_send.status == ContextChannelStatus::kNil);
     const auto nil_recv = RecvChecked<int>({});
-    GO2CPP_CHECK(nil_recv.status == ChannelStatus::kNil);
-    const auto nil_select = Select({RecvCase(ChannelPtr<int>{})});
+    GO2CPP_CHECK(nil_recv.status == ContextChannelStatus::kNil);
+    const auto nil_select = Select({RecvCase(ContextChannelPtr<int>{})});
     GO2CPP_CHECK(nil_select.selected &&
-                 nil_select.status == ChannelStatus::kNil);
+                 nil_select.status == ContextChannelStatus::kNil);
     const auto empty_select = Select({});
     GO2CPP_CHECK(!empty_select.selected &&
-                 empty_select.status == ChannelStatus::kInvalid);
+                 empty_select.status == ContextChannelStatus::kInvalid);
     const auto inert_select = Select({SelectCase{}});
     GO2CPP_CHECK(!inert_select.selected &&
-                 inert_select.status == ChannelStatus::kInvalid);
+                 inert_select.status == ContextChannelStatus::kInvalid);
     // 注册等待节点失败时必须立即返回错误，不能在没有任何已注册事件的
     // 状态下永久等待。
     SelectCase failing_arm;
@@ -174,17 +174,17 @@ void run_channel_tests() {
         };
     const auto failed_select = Select({failing_arm});
     GO2CPP_CHECK(!failed_select.selected &&
-                 failed_select.status == ChannelStatus::kInvalid);
+                 failed_select.status == ContextChannelStatus::kInvalid);
 
     auto timeout_channel = MakeChannel<int>(0);
     const auto timeout_recv = timeout_channel->RecvFor(5ms);
-    GO2CPP_CHECK(timeout_recv.status == ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(timeout_recv.status == ContextChannelStatus::kTimedOut);
     const auto timeout_send = timeout_channel->SendFor(1, 5ms);
-    GO2CPP_CHECK(timeout_send.status == ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(timeout_send.status == ContextChannelStatus::kTimedOut);
 
     auto cancel_channel = MakeChannel<int>(0);
     auto context_pair = WithCancel(Background());
-    std::atomic<ChannelStatus> canceled_status{ChannelStatus::kInvalid};
+    std::atomic<ContextChannelStatus> canceled_status{ContextChannelStatus::kInvalid};
     std::thread blocked([&] {
         canceled_status.store(cancel_channel->Recv(context_pair.first).status,
                               std::memory_order_release);
@@ -193,7 +193,7 @@ void run_channel_tests() {
     context_pair.second();
     GO2CPP_JOIN_WITH_WATCHDOG(blocked, 3s);
     GO2CPP_CHECK(canceled_status.load(std::memory_order_acquire) ==
-                 ChannelStatus::kCancelled);
+                 ContextChannelStatus::kCancelled);
 
     auto selected = MakeChannel<int>(1);
     GO2CPP_CHECK(selected->Send(42).Ok());
@@ -219,7 +219,7 @@ void run_channel_tests() {
 
     auto select_timeout = MakeChannel<int>(0);
     const auto timed_select = Select({RecvCase(select_timeout)}, {}, 5ms);
-    GO2CPP_CHECK(timed_select.status == ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(timed_select.status == ContextChannelStatus::kTimedOut);
 
     // An armed receive must rendezvous with an ordinary sender, and the
     // symmetric send case must rendezvous with an ordinary receiver.
@@ -305,9 +305,9 @@ void run_channel_tests() {
     const auto self_select_result =
         Select({RecvCase(self_select_channel), SendCase(self_select_channel, 76)},
                {}, 10ms);
-    GO2CPP_CHECK(self_select_result.status == ChannelStatus::kTimedOut);
+    GO2CPP_CHECK(self_select_result.status == ContextChannelStatus::kTimedOut);
     GO2CPP_CHECK(self_select_channel->TrySend(77).status ==
-                 ChannelStatus::kWouldBlock);
+                 ContextChannelStatus::kWouldBlock);
 
     // Closing an armed case wakes it, and cancellation removes its waiter so
     // a later ordinary operation observes the channel normally.
@@ -320,7 +320,7 @@ void run_channel_tests() {
     GO2CPP_CHECK(close_select_channel->Close().Ok());
     GO2CPP_JOIN_WITH_WATCHDOG(close_select_thread, 3s);
     GO2CPP_CHECK(close_select_result.selected &&
-                 close_select_result.status == ChannelStatus::kClosed);
+                 close_select_result.status == ContextChannelStatus::kClosed);
 
     auto cancelled_select_channel = MakeChannel<int>(1);
     auto select_context_pair = WithCancel(Background());
@@ -333,7 +333,7 @@ void run_channel_tests() {
     std::this_thread::sleep_for(2ms);
     select_context_pair.second();
     GO2CPP_JOIN_WITH_WATCHDOG(cancelled_select_thread, 3s);
-    GO2CPP_CHECK(cancelled_select_result.status == ChannelStatus::kCancelled);
+    GO2CPP_CHECK(cancelled_select_result.status == ContextChannelStatus::kCancelled);
     GO2CPP_CHECK(cancelled_select_channel->TrySend(78).Ok());
 
     auto directional_channel = MakeChannel<int>(1);
@@ -460,18 +460,18 @@ void run_channel_tests() {
     GO2CPP_CHECK(managed_sum.load(std::memory_order_relaxed) == 10);
 
     auto managed_timeout_channel = MakeChannel<int>(0);
-    std::atomic<ChannelStatus> managed_timeout{ChannelStatus::kInvalid};
+    std::atomic<ContextChannelStatus> managed_timeout{ContextChannelStatus::kInvalid};
     auto timeout_task = managed.spawn([&] {
         managed_timeout.store(managed_timeout_channel->RecvFor(25ms).status,
                               std::memory_order_release);
     });
     GO2CPP_REQUIRE(timeout_task->wait_for(1s));
     GO2CPP_CHECK(managed_timeout.load(std::memory_order_acquire) ==
-                 ChannelStatus::kTimedOut);
+                 ContextChannelStatus::kTimedOut);
 
     auto managed_cancel_channel = MakeChannel<int>(0);
     auto managed_cancel_context = WithCancel(Background());
-    std::atomic<ChannelStatus> managed_cancel_status{ChannelStatus::kInvalid};
+    std::atomic<ContextChannelStatus> managed_cancel_status{ContextChannelStatus::kInvalid};
     auto cancel_task = managed.spawn([&] {
         managed_cancel_status.store(
             managed_cancel_channel->Recv(managed_cancel_context.first).status,
@@ -484,7 +484,7 @@ void run_channel_tests() {
     managed_cancel_context.second();
     GO2CPP_REQUIRE(cancel_task->wait_for(1s));
     GO2CPP_CHECK(managed_cancel_status.load(std::memory_order_acquire) ==
-                 ChannelStatus::kCancelled);
+                 ContextChannelStatus::kCancelled);
 
     auto managed_select_channel = MakeChannel<int>(0);
     std::atomic<bool> managed_select_ok{false};
@@ -543,10 +543,10 @@ void run_channel_tests() {
         for (int i = 0; i < 1000; ++i) {
             single_ok = single_ok && single->TrySend(i).Ok();
             single_ok = single_ok &&
-                        single->TrySend(-1).status == ChannelStatus::kWouldBlock;
+                        single->TrySend(-1).status == ContextChannelStatus::kWouldBlock;
             single_ok = single_ok && single->TryRecv().ValueOrDefault() == i;
             single_ok = single_ok &&
-                        single->TryRecv().status == ChannelStatus::kWouldBlock;
+                        single->TryRecv().status == ContextChannelStatus::kWouldBlock;
         }
         GO2CPP_CHECK(single_ok);
 
@@ -669,7 +669,7 @@ void SelectHelperT1DoneOnly() {
     const double elapsed = ElapsedMs(start);
     GO2CPP_CHECK(result.selected);
     GO2CPP_CHECK(result.index == 0);
-    GO2CPP_CHECK(result.status == ChannelStatus::kCancelled);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kCancelled);
     GO2CPP_CHECK(!result.ok);
     GO2CPP_CHECK(result.error != nullptr);
     GO2CPP_CHECK(elapsed < 50.0);
@@ -695,7 +695,7 @@ void SelectHelperT2DoneWinsOverRecv() {
     GO2CPP_JOIN_WITH_WATCHDOG(worker, 3s);
     GO2CPP_CHECK(result.selected);
     GO2CPP_CHECK(result.index == 1);
-    GO2CPP_CHECK(result.status == ChannelStatus::kCancelled);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kCancelled);
     GO2CPP_CHECK(channel->TrySend(11).Ok());
     GO2CPP_CHECK(channel->TryRecv().ValueOrDefault() == 11);
 }
@@ -734,7 +734,7 @@ void SelectHelperT4AfterCaseAlone() {
     GO2CPP_CHECK(result.selected);
     GO2CPP_CHECK(result.index == 0);
     GO2CPP_CHECK(result.ok);
-    GO2CPP_CHECK(result.status == ChannelStatus::kReady);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
     GO2CPP_CHECK(elapsed >= 20.0);
     GO2CPP_CHECK(elapsed < 2000.0);
     ReportPerf("T4 AfterCase(30ms) 实际等待", elapsed);
@@ -750,7 +750,7 @@ void SelectHelperT5TimerWinsOverRecv() {
     const double elapsed = ElapsedMs(start);
     GO2CPP_CHECK(result.selected);
     GO2CPP_CHECK(result.index == 0);
-    GO2CPP_CHECK(result.status == ChannelStatus::kReady);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
     GO2CPP_CHECK(elapsed >= 30.0);
     GO2CPP_CHECK(elapsed < 2000.0);
     ReportPerf("T5 AfterCase(40ms) vs RecvCase，timer 先到", elapsed);
@@ -811,7 +811,7 @@ void SelectHelperT7ThreeWay() {
             Select({RecvCase(channel), DoneCase(pair.first), AfterCase(10s)});
         GO2CPP_CHECK(result.selected);
         GO2CPP_CHECK(result.index == 1);
-        GO2CPP_CHECK(result.status == ChannelStatus::kCancelled);
+        GO2CPP_CHECK(result.status == ContextChannelStatus::kCancelled);
         GO2CPP_CHECK(!result.ok);
     }
     {
@@ -823,7 +823,7 @@ void SelectHelperT7ThreeWay() {
         const double elapsed = ElapsedMs(start);
         GO2CPP_CHECK(result.selected);
         GO2CPP_CHECK(result.index == 2);
-        GO2CPP_CHECK(result.status == ChannelStatus::kReady);
+        GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
         GO2CPP_CHECK(elapsed >= 15.0);
         GO2CPP_CHECK(elapsed < 2000.0);
         ReportPerf("T7(c) 三合一 timer 先到", elapsed);
@@ -868,7 +868,7 @@ void SelectHelperT9DoneCaseRepeated() {
     for (int i = 0; i < 10000; ++i) {
         const auto result = Select({done});
         if (result.selected && result.index == 0 &&
-            result.status == ChannelStatus::kCancelled) {
+            result.status == ContextChannelStatus::kCancelled) {
             ++cancelled;
         }
     }
@@ -936,7 +936,7 @@ void SelectHelperT11DoneWithDefault() {
     const auto result = Select({DoneCase(live.first), DefaultCase()});
     GO2CPP_CHECK(result.selected);
     GO2CPP_CHECK(result.index == 1);
-    GO2CPP_CHECK(result.status == ChannelStatus::kReady);
+    GO2CPP_CHECK(result.status == ContextChannelStatus::kReady);
     GO2CPP_CHECK(!live.first->IsDone());
 }
 
@@ -967,7 +967,7 @@ void SelectHelperB1MillionSelect() {
 void SelectHelperB2ThousandCases() {
     using namespace go2cpp;
     constexpr int kCases = 1000;
-    std::vector<ChannelPtr<int>> channels;
+    std::vector<ContextChannelPtr<int>> channels;
     channels.reserve(kCases);
     std::vector<SelectCase> cases;
     cases.reserve(kCases);
@@ -1033,7 +1033,7 @@ void SelectHelperB4ConcurrentSelect() {
                     const auto result =
                         Select({RecvCase(channel), cancelled_done});
                     if (result.selected && result.index == 1 &&
-                        result.status == ChannelStatus::kCancelled) {
+                        result.status == ContextChannelStatus::kCancelled) {
                         cancelled_hits.fetch_add(1, std::memory_order_relaxed);
                     } else {
                         failures.fetch_add(1, std::memory_order_relaxed);
@@ -1069,7 +1069,7 @@ void SelectHelperB4ConcurrentSelect() {
                     Select({RecvCase(channel), DoneCase(pair.first)}, {}, 2s);
                 canceller.join();
                 if (result.selected && result.index == 1 &&
-                    result.status == ChannelStatus::kCancelled) {
+                    result.status == ContextChannelStatus::kCancelled) {
                     blocked_cancelled.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     failures.fetch_add(1, std::memory_order_relaxed);
@@ -1122,7 +1122,7 @@ void SelectHelperR1RandomSources() {
             const auto result =
                 Select({RecvCase(channel), DoneCase(pair.first), AfterCase(far_deadline)});
             if (result.selected && result.index == 1 &&
-                result.status == ChannelStatus::kCancelled) {
+                result.status == ContextChannelStatus::kCancelled) {
                 ++done_hits;
             } else {
                 ++mismatches;
@@ -1131,7 +1131,7 @@ void SelectHelperR1RandomSources() {
             const auto result =
                 Select({RecvCase(channel), DoneCase(live.first), AfterCase(past)});
             if (result.selected && result.index == 2 &&
-                result.status == ChannelStatus::kReady) {
+                result.status == ContextChannelStatus::kReady) {
                 ++timer_hits;
             } else {
                 ++mismatches;

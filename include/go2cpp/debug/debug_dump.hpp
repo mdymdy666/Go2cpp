@@ -46,7 +46,7 @@
 #include "go2cpp/debug/debug_event_ring.hpp"
 #include "go2cpp/debug/debug_scheduler.hpp"
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
 #include "go2cpp/concurrency/fiber.hpp"

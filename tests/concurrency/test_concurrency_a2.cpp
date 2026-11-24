@@ -79,8 +79,8 @@ using namespace std::chrono_literals;
 
 using Clock = std::chrono::steady_clock;
 
-using go2cpp::ChannelPtr;
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelPtr;
+using go2cpp::ContextChannelStatus;
 using go2cpp::MakeChannel;
 using go2cpp::Scheduler;
 using go2cpp::SchedulerConfig;
@@ -312,7 +312,7 @@ void A2RunBigData() {
             const auto full = channel->TrySend(-1);
             ++operations;
             ++would_block;
-            A2_CHECK(full.status == ChannelStatus::kWouldBlock);
+            A2_CHECK(full.status == ContextChannelStatus::kWouldBlock);
             A2_CHECK(!full.Ok());
             A2_CHECK(channel->Len() == kCapacity);
             for (std::size_t i = 0; i < kCapacity; ++i) {
@@ -326,7 +326,7 @@ void A2RunBigData() {
             const auto empty = channel->TryRecv();
             ++operations;
             ++would_block;
-            A2_CHECK(empty.status == ChannelStatus::kWouldBlock);
+            A2_CHECK(empty.status == ContextChannelStatus::kWouldBlock);
             A2_CHECK(!empty.ready);
             A2_CHECK(channel->Len() == 0);
         }
@@ -502,11 +502,11 @@ void A2RunRandom() {
                     if (result.Ok()) {
                         sent_ok.fetch_add(1, std::memory_order_relaxed);
                     } else if (result.status ==
-                               ChannelStatus::kWouldBlock) {
+                               ContextChannelStatus::kWouldBlock) {
                         would_block.fetch_add(1, std::memory_order_relaxed);
-                    } else if (result.status == ChannelStatus::kClosed ||
+                    } else if (result.status == ContextChannelStatus::kClosed ||
                                result.status ==
-                                   ChannelStatus::kAlreadyClosed) {
+                                   ContextChannelStatus::kAlreadyClosed) {
                         closed_sends.fetch_add(1,
                                                std::memory_order_relaxed);
                     } else {
@@ -523,9 +523,9 @@ void A2RunRandom() {
                                               std::memory_order_relaxed);
                         }
                     } else if (result.status ==
-                               ChannelStatus::kWouldBlock) {
+                               ContextChannelStatus::kWouldBlock) {
                         would_block.fetch_add(1, std::memory_order_relaxed);
-                    } else if (result.status == ChannelStatus::kClosed) {
+                    } else if (result.status == ContextChannelStatus::kClosed) {
                         closed_recvs.fetch_add(1,
                                                std::memory_order_relaxed);
                     } else {
@@ -557,7 +557,7 @@ void A2RunRandom() {
                     if (result.Ok()) {
                         close_ok.fetch_add(1, std::memory_order_relaxed);
                     } else if (result.status ==
-                               ChannelStatus::kAlreadyClosed) {
+                               ContextChannelStatus::kAlreadyClosed) {
                         close_duplicate.fetch_add(1,
                                                   std::memory_order_relaxed);
                     } else {
@@ -574,11 +574,11 @@ void A2RunRandom() {
     // step3: 强制关闭并排空；关闭后写必须失败。
     const auto final_close = channel->Close();
     A2_SEED_CHECK(final_close.Ok() ||
-                  final_close.status == ChannelStatus::kAlreadyClosed);
+                  final_close.status == ContextChannelStatus::kAlreadyClosed);
     A2_SEED_CHECK(channel->IsClosed());
     const auto write_after_close = channel->TrySend(12345);
-    A2_SEED_CHECK(write_after_close.status == ChannelStatus::kClosed ||
-                  write_after_close.status == ChannelStatus::kAlreadyClosed);
+    A2_SEED_CHECK(write_after_close.status == ContextChannelStatus::kClosed ||
+                  write_after_close.status == ContextChannelStatus::kAlreadyClosed);
     A2_SEED_CHECK(!write_after_close.Ok());
 
     std::size_t drained = 0;
@@ -588,7 +588,7 @@ void A2RunRandom() {
             ++drained;
             continue;
         }
-        A2_SEED_CHECK(result.status == ChannelStatus::kClosed);
+        A2_SEED_CHECK(result.status == ContextChannelStatus::kClosed);
         A2_SEED_CHECK(result.ready);
         A2_SEED_CHECK(!result.value.has_value());
         break;
@@ -652,7 +652,7 @@ void A2ScenarioChannelBoundary() {
     {
         auto channel = MakeChannel<int>(4);
         const auto empty = channel->TryRecv();
-        A2_CHECK(empty.status == ChannelStatus::kWouldBlock);
+        A2_CHECK(empty.status == ContextChannelStatus::kWouldBlock);
         A2_CHECK(!empty.ready);
         A2_CHECK(!empty.ok);
         A2_CHECK(channel->Len() == 0);
@@ -663,7 +663,7 @@ void A2ScenarioChannelBoundary() {
                      static_cast<std::size_t>(i + 1));
         }
         const auto full = channel->TrySend(99);
-        A2_CHECK(full.status == ChannelStatus::kWouldBlock);
+        A2_CHECK(full.status == ContextChannelStatus::kWouldBlock);
         A2_CHECK(channel->Len() == 4);
         for (int i = 0; i < 4; ++i) {
             const auto recv = channel->TryRecv();
@@ -672,7 +672,7 @@ void A2ScenarioChannelBoundary() {
             A2_CHECK(*recv.value == i);
         }
         A2_CHECK(channel->TryRecv().status ==
-                 ChannelStatus::kWouldBlock);
+                 ContextChannelStatus::kWouldBlock);
     }
 
     // step2: close 后先排空缓冲，再 kClosed。
@@ -686,9 +686,9 @@ void A2ScenarioChannelBoundary() {
         A2_CHECK(channel->IsClosed());
         A2_CHECK(channel->Len() == 3);
         const auto duplicate = channel->Close();
-        A2_CHECK(duplicate.status == ChannelStatus::kAlreadyClosed);
+        A2_CHECK(duplicate.status == ContextChannelStatus::kAlreadyClosed);
         const auto write = channel->TrySend(13);
-        A2_CHECK(write.status == ChannelStatus::kClosed);
+        A2_CHECK(write.status == ContextChannelStatus::kClosed);
         A2_CHECK(!write.Ok());
         A2_CHECK(channel->Len() == 3);
         for (int i = 0; i < 3; ++i) {
@@ -698,7 +698,7 @@ void A2ScenarioChannelBoundary() {
             A2_CHECK(*recv.value == 10 + i);
         }
         const auto end = channel->Recv();
-        A2_CHECK(end.status == ChannelStatus::kClosed);
+        A2_CHECK(end.status == ContextChannelStatus::kClosed);
         A2_CHECK(end.ready);
         A2_CHECK(!end.ok);
         A2_CHECK(!end.value.has_value());
@@ -711,12 +711,12 @@ void A2ScenarioChannelBoundary() {
         A2_CHECK(channel->Capacity() == 0);
         A2_CHECK(channel->Len() == 0);
         A2_CHECK(channel->TrySend(1).status ==
-                 ChannelStatus::kWouldBlock);
+                 ContextChannelStatus::kWouldBlock);
         A2_CHECK(channel->TryRecv().status ==
-                 ChannelStatus::kWouldBlock);
+                 ContextChannelStatus::kWouldBlock);
         A2_CHECK(channel->Close().Ok());
-        A2_CHECK(channel->TrySend(2).status == ChannelStatus::kClosed);
-        A2_CHECK(channel->TryRecv().status == ChannelStatus::kClosed);
+        A2_CHECK(channel->TrySend(2).status == ContextChannelStatus::kClosed);
+        A2_CHECK(channel->TryRecv().status == ContextChannelStatus::kClosed);
     }
 
     // step4: close 唤醒阻塞中的接收者。
@@ -744,7 +744,7 @@ void A2ScenarioChannelBoundary() {
         A2_CHECK(channel->Close().Ok());
         GO2CPP_JOIN_WITH_WATCHDOG(receiver, 5s);
         A2_CHECK(observed_status.load() ==
-                 static_cast<int>(ChannelStatus::kClosed));
+                 static_cast<int>(ContextChannelStatus::kClosed));
         A2_CHECK(elapsed_ms.load() < 2000);
     }
 
@@ -766,7 +766,7 @@ void A2ScenarioChannelBoundary() {
         A2_CHECK(channel->Close().Ok());
         GO2CPP_JOIN_WITH_WATCHDOG(sender, 5s);
         A2_CHECK(observed_status.load() ==
-                 static_cast<int>(ChannelStatus::kClosed));
+                 static_cast<int>(ContextChannelStatus::kClosed));
     }
 }
 
@@ -816,7 +816,7 @@ void A2ScenarioFiberPark() {
     // 2a: 主线程 Send 唤醒 worker 上的 fiber（跨执行流唤醒）。
     {
         constexpr std::size_t kFibers = 8;
-        std::vector<ChannelPtr<int>> channels;
+        std::vector<ContextChannelPtr<int>> channels;
         channels.reserve(kFibers);
         std::atomic<std::size_t> received{0};
         std::atomic<std::size_t> slow_wakes{0};
@@ -1256,14 +1256,14 @@ void A2RunMixed() {
                         accepted.fetch_add(1, std::memory_order_relaxed);
                         break;
                     }
-                    if (result.status == ChannelStatus::kWouldBlock) {
+                    if (result.status == ContextChannelStatus::kWouldBlock) {
                         would_block.fetch_add(1,
                                               std::memory_order_relaxed);
                         std::this_thread::yield();
                         continue;
                     }
-                    if (result.status == ChannelStatus::kClosed ||
-                        result.status == ChannelStatus::kAlreadyClosed) {
+                    if (result.status == ContextChannelStatus::kClosed ||
+                        result.status == ContextChannelStatus::kAlreadyClosed) {
                         closed_failures.fetch_add(
                             1, std::memory_order_relaxed);
                         return;
@@ -1293,10 +1293,10 @@ void A2RunMixed() {
                     }
                     continue;
                 }
-                if (result.status == ChannelStatus::kClosed) {
+                if (result.status == ContextChannelStatus::kClosed) {
                     return;
                 }
-                if (result.status == ChannelStatus::kWouldBlock) {
+                if (result.status == ContextChannelStatus::kWouldBlock) {
                     std::this_thread::yield();
                     continue;
                 }
@@ -1317,8 +1317,8 @@ void A2RunMixed() {
     const auto closed = channel->Close();
     A2_CHECK(closed.Ok());
     const auto write_after_close = channel->TrySend(424242);
-    A2_CHECK(write_after_close.status == ChannelStatus::kClosed ||
-             write_after_close.status == ChannelStatus::kAlreadyClosed);
+    A2_CHECK(write_after_close.status == ContextChannelStatus::kClosed ||
+             write_after_close.status == ContextChannelStatus::kAlreadyClosed);
     A2_CHECK(!write_after_close.Ok());
 
     for (auto& producer : producers) {

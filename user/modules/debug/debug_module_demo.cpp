@@ -290,7 +290,7 @@ int main() {
         // 时必然阻塞。旧实现用 sync::Mutex + DebugMutex::Waiters() 轮询：
         // Waiters 只是瞬时观测，Windows 上任务可能还没进入等待队列，导致
         // 快照里枚举不到存活 G（MinGW 实测 0 个）。改为轮询快照条件（带超时）。
-        auto gate = Channel<int>::Create(0);
+        auto gate = ContextChannel<int>::Create(0);
         auto blocked = scheduler.spawn([gate] {
             (void)gate->Recv();  // 主线程 Close 前一直 park
         });

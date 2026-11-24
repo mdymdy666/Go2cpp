@@ -249,7 +249,7 @@ public:
     /** @brief 构造一个表示批次停止的结果对象。 */
     static SelectResult stopped_result(const char* message) {
         return SelectResult{SelectResult::kNoSelection, false, false, {},
-                            ChannelStatus::kCancelled, NewError(message)};
+                            ContextChannelStatus::kCancelled, NewError(message)};
     }
 
     /**
@@ -354,13 +354,13 @@ public:
         } catch (const std::exception& exception) {
             result.index = SelectResult::kNoSelection;
             result.selected = false;
-            result.status = ChannelStatus::kInvalid;
+            result.status = ContextChannelStatus::kInvalid;
             result.error = NewError(std::string("Select 执行异常: ") +
                                     exception.what());
         } catch (...) {
             result.index = SelectResult::kNoSelection;
             result.selected = false;
-            result.status = ChannelStatus::kInvalid;
+            result.status = ContextChannelStatus::kInvalid;
             result.error = NewError("Select 执行发生未知异常");
         }
         if (stop_context && stop_bridge_id != 0) {
@@ -379,7 +379,7 @@ public:
             m_last = result;
             m_has_result = true;
             ++m_rounds;
-            if (result.status == ChannelStatus::kTimedOut &&
+            if (result.status == ContextChannelStatus::kTimedOut &&
                 stop_on_timeout) {
                 m_stopped = true;
             }
@@ -396,7 +396,7 @@ public:
             try {
                 handler(result);
             } catch (const std::exception& exception) {
-                result.status = ChannelStatus::kInvalid;
+                result.status = ContextChannelStatus::kInvalid;
                 result.error = NewError(std::string("事件处理回调异常: ") +
                                         exception.what());
                 if (m_mutex.Lock()) {
@@ -404,7 +404,7 @@ public:
                     m_mutex.Unlock();
                 }
             } catch (...) {
-                result.status = ChannelStatus::kInvalid;
+                result.status = ContextChannelStatus::kInvalid;
                 result.error = NewError("事件处理回调发生未知异常");
                 if (m_mutex.Lock()) {
                     m_last = result;
@@ -481,7 +481,7 @@ private:
 
     SelectResult work_stopped() {
         m_last = SelectResult{SelectResult::kNoSelection, false, false, {},
-                              ChannelStatus::kCancelled,
+                              ContextChannelStatus::kCancelled,
                               NewError("事件批次已停止")};
         m_has_result = true;
         return m_last;

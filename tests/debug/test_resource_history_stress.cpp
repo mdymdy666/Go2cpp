@@ -76,7 +76,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
-using go2cpp::Channel;
+using go2cpp::ContextChannel;
 using go2cpp::core::FutexMutex;
 using go2cpp::core::ParkingCondition;
 using go2cpp::sync::ConditionVariable;
@@ -226,7 +226,7 @@ void TestEachKindRegisters() {
     GO2CPP_CHECK(ResourceAliveCount() == 0U);
 
     {
-        Channel<int> channel(2);
+        ContextChannel<int> channel(2);
         GO2CPP_CHECK(FindResourceByAddress(&channel) != kInvalidResourceId);
         GO2CPP_CHECK(CountAliveKind(ResourceKind::kChannel) == 1U);
     }
@@ -294,7 +294,7 @@ void TestTenKindsTogether() {
         TimedMutex timed_mutex;
         SpinMutex spin_mutex;
         FutexMutex futex_mutex;
-        Channel<int> channel(2);
+        ContextChannel<int> channel(2);
         ParkingCondition parking_condition;
 
         // SpinMutex 与内部 Mutex 同址：先注销内部条目再按 kSpinMutex 注册

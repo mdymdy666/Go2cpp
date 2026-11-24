@@ -41,7 +41,7 @@
 
 #pragma once
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/timer.hpp"
 #include "go2cpp/go/chan.go.hpp"
 #include "go2cpp/tools/time.hpp"

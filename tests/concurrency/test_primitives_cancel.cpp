@@ -59,7 +59,7 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 using go2cpp::Context;
 using go2cpp::ContextPtr;
 using go2cpp::MakeChannel;
@@ -340,7 +340,7 @@ void TestLocksReacquireAfterTimeout() {
         auto channel = MakeChannel<int>(0);
         const auto started = Clock::now();
         const auto timeout = channel->RecvFor(40ms);
-        GO2CPP_CHECK(timeout.status == ChannelStatus::kTimedOut);
+        GO2CPP_CHECK(timeout.status == ContextChannelStatus::kTimedOut);
         GO2CPP_CHECK(ElapsedMs(started) >= 30);
 
         // 写入一个值后通道仍完全可用。
@@ -358,9 +358,9 @@ void TestLocksReacquireAfterTimeout() {
         auto context = Context::WithCancel(Context::Background());
         context.second();
         GO2CPP_CHECK(channel->Recv(context.first).status ==
-                     ChannelStatus::kCancelled);
+                     ContextChannelStatus::kCancelled);
         GO2CPP_CHECK(channel->Send(8, context.first).status ==
-                     ChannelStatus::kCancelled);
+                     ContextChannelStatus::kCancelled);
 
         // 取消不影响通道本身：用并发接收者完成一次无缓冲交接。
         std::atomic<bool> late_ok{false};

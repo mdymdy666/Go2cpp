@@ -39,7 +39,7 @@
  *   可回到更接近原始版本的时序（此时只能看 iter 与主线程阶段）。
  */
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
 #include "go2cpp/sync.hpp"
@@ -91,7 +91,7 @@ std::atomic<bool> g_watchdog_stop{false};
 std::atomic<int> g_watchdog_seconds{10};
 std::atomic<bool> g_gdb_enabled{false};
 std::atomic<bool> g_hang_reported{false};
-std::atomic<go2cpp::Channel<int>*> g_channel{nullptr};
+std::atomic<go2cpp::ContextChannel<int>*> g_channel{nullptr};
 
 /// Gate 等待超时后打印现场并用 124 退出（脚本据 rc 判定挂起）。
 void PrintSceneAndExit(const char* reason) {
@@ -115,7 +115,7 @@ void PrintSceneAndExit(const char* reason) {
                          g_slots[i].iters.load(std::memory_order_relaxed)),
                      g_slots[i].stage.load(std::memory_order_relaxed));
     }
-    go2cpp::Channel<int>* channel =
+    go2cpp::ContextChannel<int>* channel =
         g_channel.load(std::memory_order_acquire);
     if (channel != nullptr) {
         const go2cpp::ChannelDebugSnapshot snapshot = channel->DebugSnapshot();
@@ -266,7 +266,7 @@ bool RunRound(const Options& opt, std::uint64_t round) {
                 mutex.Unlock();
                 SetStage(slot, 3);
                 const auto send = channel->Send(static_cast<int>(i));
-                if (send.status != go2cpp::ChannelStatus::kReady) {
+                if (send.status != go2cpp::ContextChannelStatus::kReady) {
                     std::fprintf(stderr, "[error] Send non-ready round=%llu\n",
                                  static_cast<unsigned long long>(round));
                     std::fflush(stderr);

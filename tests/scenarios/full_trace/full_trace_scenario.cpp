@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
         std::uint64_t sequence = 0;
         while (!g_stop.load(std::memory_order_relaxed)) {
             auto sent = buffer->Send(static_cast<int>(sequence & 0xFFFF));
-            if (sent.status == go2cpp::ChannelStatus::kClosed) {
+            if (sent.status == go2cpp::ContextChannelStatus::kClosed) {
                 break;
             }
             ++sequence;
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
         std::uint64_t sequence = 0;
         while (!g_stop.load(std::memory_order_relaxed)) {
             auto result = buffer->Recv();
-            if (result.status == go2cpp::ChannelStatus::kClosed) {
+            if (result.status == go2cpp::ContextChannelStatus::kClosed) {
                 break;
             }
             ++sequence;

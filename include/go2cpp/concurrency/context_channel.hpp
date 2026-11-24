@@ -122,7 +122,7 @@ using Task = scheduler::Task;
  * @details kReady 表示成功，kClosed 表示已关闭读取，其他状态描述取消、
  *          超时、空通道和参数错误。
  */
-enum class ChannelStatus {
+enum class ContextChannelStatus {
   kReady = 0,
   kWouldBlock,
   kClosed,
@@ -143,27 +143,27 @@ enum class ChannelStatus {
  * @return 形如 `"kNoScheduler"` 的静态字符串；未知值返回 `"kUnknown"`。
  *         调用方**不要**释放返回值（静态存储，进程生命周期有效）。
  */
-inline const char* ChannelStatusName(ChannelStatus status) noexcept {
+inline const char* ContextChannelStatusName(ContextChannelStatus status) noexcept {
   switch (status) {
-    case ChannelStatus::kReady:
+    case ContextChannelStatus::kReady:
       return "kReady";
-    case ChannelStatus::kWouldBlock:
+    case ContextChannelStatus::kWouldBlock:
       return "kWouldBlock";
-    case ChannelStatus::kClosed:
+    case ContextChannelStatus::kClosed:
       return "kClosed";
-    case ChannelStatus::kAlreadyClosed:
+    case ContextChannelStatus::kAlreadyClosed:
       return "kAlreadyClosed";
-    case ChannelStatus::kCancelled:
+    case ContextChannelStatus::kCancelled:
       return "kCancelled";
-    case ChannelStatus::kDeadlineExceeded:
+    case ContextChannelStatus::kDeadlineExceeded:
       return "kDeadlineExceeded";
-    case ChannelStatus::kTimedOut:
+    case ContextChannelStatus::kTimedOut:
       return "kTimedOut";
-    case ChannelStatus::kNil:
+    case ContextChannelStatus::kNil:
       return "kNil";
-    case ChannelStatus::kInvalid:
+    case ContextChannelStatus::kInvalid:
       return "kInvalid";
-    case ChannelStatus::kNoScheduler:
+    case ContextChannelStatus::kNoScheduler:
       return "kNoScheduler";
   }
   return "kUnknown";
@@ -180,34 +180,34 @@ inline const char* ChannelStatusName(ChannelStatus status) noexcept {
  * @note `noexcept` 且无分配，可在错误构造与日志热路径直接调用；
  *       它是诊断接口，不参与控制流。
  */
-inline const char* ChannelStatusMessage(ChannelStatus status) noexcept {
+inline const char* ContextChannelStatusMessage(ContextChannelStatus status) noexcept {
   switch (status) {
-    case ChannelStatus::kReady:
+    case ContextChannelStatus::kReady:
       return "操作成功且值已交付；调用方直接消费结果，不要重试";
-    case ChannelStatus::kWouldBlock:
+    case ContextChannelStatus::kWouldBlock:
       return "非阻塞模式下通道当前为空/满，本次没有传输；调用方应在业务"
              "允许时稍后重试，或改阻塞模式";
-    case ChannelStatus::kClosed:
+    case ContextChannelStatus::kClosed:
       return "通道已关闭且缓冲已排空；读取方应结束接收循环并收尾，"
              "不要继续等待新值";
-    case ChannelStatus::kAlreadyClosed:
+    case ContextChannelStatus::kAlreadyClosed:
       return "目标通道已经关闭，本次关闭/发送被拒绝；按幂等处理并忽略，"
              "不要重试";
-    case ChannelStatus::kCancelled:
+    case ContextChannelStatus::kCancelled:
       return "等待期间所属 Task 的取消请求生效，本次操作未完成；调用方应"
              "向上传播取消，不要重试";
-    case ChannelStatus::kDeadlineExceeded:
+    case ContextChannelStatus::kDeadlineExceeded:
       return "等待超过调用方传入的绝对 deadline；调用方应决定重试或把"
              "超时返回上层（与 kTimedOut 的区别：语义来自绝对时刻）";
-    case ChannelStatus::kTimedOut:
+    case ContextChannelStatus::kTimedOut:
       return "等待超过本次操作的超时时长；业务可重试，但不要把它当成取消";
-    case ChannelStatus::kNil:
+    case ContextChannelStatus::kNil:
       return "通道句柄为空（nil channel），Go 语义下会永久阻塞，本实现"
              "立即返回；调用方应检查初始化，不要重试";
-    case ChannelStatus::kInvalid:
+    case ContextChannelStatus::kInvalid:
       return "参数非法（容量/操作组合不合法）；调用方应修正调用参数，"
              "重试同样的调用不会成功";
-    case ChannelStatus::kNoScheduler:
+    case ContextChannelStatus::kNoScheduler:
       return "操作需要 park 但当前没有 Scheduler（典型是未绑定的手动"
              "Fiber）；调用方应改用非阻塞接口或先绑定 Scheduler，"
              "不要原地重试";
@@ -219,8 +219,8 @@ inline const char* ChannelStatusMessage(ChannelStatus status) noexcept {
  * @param status [in] 任意通道状态值。
  * @return true 表示该状态代表一次可交付的结果（kReady 或 kClosed）。
  */
-inline bool ChannelStatusIsReady(ChannelStatus status) noexcept {
-  return status == ChannelStatus::kReady || status == ChannelStatus::kClosed;
+inline bool ContextChannelStatusIsReady(ContextChannelStatus status) noexcept {
+  return status == ContextChannelStatus::kReady || status == ContextChannelStatus::kClosed;
 }
 
 /** @brief 创建通道已关闭错误。
@@ -477,23 +477,23 @@ namespace detail {
 
 /// ChannelStatus → 资源事件结果（稳定映射；只用于诊断字段）。
 inline go2cpp::debug::ResourceResult ChannelDebugResult(
-    ChannelStatus status) noexcept {
+    ContextChannelStatus status) noexcept {
   switch (status) {
-    case ChannelStatus::kReady:
+    case ContextChannelStatus::kReady:
       return go2cpp::debug::ResourceResult::kOk;
-    case ChannelStatus::kWouldBlock:
+    case ContextChannelStatus::kWouldBlock:
       return go2cpp::debug::ResourceResult::kWouldBlock;
-    case ChannelStatus::kClosed:
-    case ChannelStatus::kAlreadyClosed:
+    case ContextChannelStatus::kClosed:
+    case ContextChannelStatus::kAlreadyClosed:
       return go2cpp::debug::ResourceResult::kClosed;
-    case ChannelStatus::kCancelled:
+    case ContextChannelStatus::kCancelled:
       return go2cpp::debug::ResourceResult::kCancelled;
-    case ChannelStatus::kDeadlineExceeded:
-    case ChannelStatus::kTimedOut:
+    case ContextChannelStatus::kDeadlineExceeded:
+    case ContextChannelStatus::kTimedOut:
       return go2cpp::debug::ResourceResult::kTimeout;
-    case ChannelStatus::kNil:
-    case ChannelStatus::kInvalid:
-    case ChannelStatus::kNoScheduler:
+    case ContextChannelStatus::kNil:
+    case ContextChannelStatus::kInvalid:
+    case ContextChannelStatus::kNoScheduler:
       return go2cpp::debug::ResourceResult::kFailed;
   }
   return go2cpp::debug::ResourceResult::kFailed;
@@ -588,24 +588,24 @@ std::shared_ptr<const SelectCaster> SelectCaster::Create(Function&& function) {
  *       丢弃它等于把“消息没发出去”伪装成成功；需要关闭即异常的代码改用
  *       `Channel<T>::SendOrThrow`。
  */
-struct [[nodiscard]] ChannelSendResult {
-  ChannelStatus status{ChannelStatus::kInvalid};
+struct [[nodiscard]] ContextChannelSendResult {
+  ContextChannelStatus status{ContextChannelStatus::kInvalid};
   ErrorPtr error;
 
   /// @brief 返回发送是否成功。
-  bool Ok() const noexcept { return status == ChannelStatus::kReady; }
+  bool Ok() const noexcept { return status == ContextChannelStatus::kReady; }
   /// @brief 返回发送是否成功（Ok 的语义别名）。
   bool Succeeded() const noexcept { return Ok(); }
   /// @brief 返回失败是否因为通道已关闭。
   bool Closed() const noexcept {
-    return status == ChannelStatus::kClosed ||
-           status == ChannelStatus::kAlreadyClosed;
+    return status == ContextChannelStatus::kClosed ||
+           status == ContextChannelStatus::kAlreadyClosed;
   }
   /// @brief 返回失败是否因为取消、超时或截止时间。
   bool Cancelled() const noexcept {
-    return status == ChannelStatus::kCancelled ||
-           status == ChannelStatus::kDeadlineExceeded ||
-           status == ChannelStatus::kTimedOut;
+    return status == ContextChannelStatus::kCancelled ||
+           status == ContextChannelStatus::kDeadlineExceeded ||
+           status == ContextChannelStatus::kTimedOut;
   }
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
@@ -619,25 +619,25 @@ struct [[nodiscard]] ChannelSendResult {
  *   清理动作，忽略其结果不属于“静默丢消息”。真正需要强制检查的是
  *   `Send`/`Recv`，它们的返回类型仍是 `[[nodiscard]]`。
  */
-struct ChannelCloseResult {
-  ChannelStatus status{ChannelStatus::kInvalid};
+struct ContextChannelCloseResult {
+  ContextChannelStatus status{ContextChannelStatus::kInvalid};
   ErrorPtr error;
 
   /// @brief 返回接收是否成功。
-  bool Ok() const noexcept { return status == ChannelStatus::kReady; }
+  bool Ok() const noexcept { return status == ContextChannelStatus::kReady; }
   /// @brief 返回是否因通道此前已关闭而失败。
   bool AlreadyClosed() const noexcept {
-    return status == ChannelStatus::kAlreadyClosed;
+    return status == ContextChannelStatus::kAlreadyClosed;
   }
   /// @brief 返回接收是否因通道关闭而没有拿到值。
   bool Closed() const noexcept {
-    return status == ChannelStatus::kClosed ||
-           status == ChannelStatus::kAlreadyClosed;
+    return status == ContextChannelStatus::kClosed ||
+           status == ContextChannelStatus::kAlreadyClosed;
   }
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
   /// @brief 兼容旧代码：允许用 `ChannelSendResult` 接收 Close 的结果。
-  operator ChannelSendResult() const { return {status, error}; }
+  operator ContextChannelSendResult() const { return {status, error}; }
 };
 
 /** @brief Select case 试探结果，包含可选类型擦除值。 */
@@ -646,7 +646,7 @@ struct SelectProbe {
   bool ok{false};
   std::any value;
   SelectValue typed_value;
-  ChannelStatus status{ChannelStatus::kWouldBlock};
+  ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
   ErrorPtr error;
 
   /// @brief 把任意外部值写入 select 的发送槽；类型不可用时返回 false。
@@ -1331,24 +1331,24 @@ void ChannelWakeManaged(WaitNodeBase* node) noexcept;
 
 /** @brief Channel 接收操作的值、成功标记和状态。 */
 template <typename T>
-struct [[nodiscard]] ChannelRecvResult {
+struct [[nodiscard]] ContextChannelRecvResult {
   std::optional<T> value;
   bool ok{false};
   bool ready{false};
-  ChannelStatus status{ChannelStatus::kInvalid};
+  ContextChannelStatus status{ContextChannelStatus::kInvalid};
   ErrorPtr error;
 
   /// @brief 返回本次接收是否成功拿到值。
-  bool Ok() const noexcept { return ok && status == ChannelStatus::kReady; }
+  bool Ok() const noexcept { return ok && status == ContextChannelStatus::kReady; }
   /// @brief 返回本次接收是否因通道关闭而结束。
   bool Closed() const noexcept {
-    return ready && status == ChannelStatus::kClosed && !ok;
+    return ready && status == ContextChannelStatus::kClosed && !ok;
   }
   /// @brief 返回本次接收是否因取消、超时或截止时间而结束。
   bool Cancelled() const noexcept {
-    return status == ChannelStatus::kCancelled ||
-           status == ChannelStatus::kDeadlineExceeded ||
-           status == ChannelStatus::kTimedOut;
+    return status == ContextChannelStatus::kCancelled ||
+           status == ContextChannelStatus::kDeadlineExceeded ||
+           status == ContextChannelStatus::kTimedOut;
   }
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
@@ -1541,7 +1541,7 @@ struct ChannelDebugSnapshot {
  *          关闭会唤醒所有发送者和接收者，Select 通过内部等待节点接入。
  */
 template <typename T>
-class Channel final : public std::enable_shared_from_this<Channel<T>>
+class ContextChannel final : public std::enable_shared_from_this<ContextChannel<T>>
 #if defined(GO2CPP_MIGRATION_API) && GO2CPP_MIGRATION_API
     ,
     public ChannelMigrationBase
@@ -1553,7 +1553,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
                 "Channel<T> requires a nothrow destructor");
 
  public:
-  using Ptr = std::shared_ptr<Channel<T>>;
+  using Ptr = std::shared_ptr<ContextChannel<T>>;
   using Duration = ContextDuration;
   using TimePoint = ContextTimePoint;
 
@@ -1562,20 +1562,20 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * @return 新建的 Channel 共享指针；非空，容量按 capacity 归一化。
    */
   static Ptr Create(std::size_t capacity = 0) {
-    return std::make_shared<Channel<T>>(capacity);
+    return std::make_shared<ContextChannel<T>>(capacity);
   }
 
-  explicit Channel(std::size_t capacity = 0)
+  explicit ContextChannel(std::size_t capacity = 0)
       : m_capacity(capacity), m_buffer(capacity) {
     // 取消回调只持 weak_ptr<CancelHub>，因此 Channel 不是 shared_ptr 管理时
     // 也不会出现「回调访问已析构 Channel」的窗口。
-    m_cancel_hub = std::make_shared<detail::CancelHub<Channel<T>>>();
+    m_cancel_hub = std::make_shared<detail::CancelHub<ContextChannel<T>>>();
     m_cancel_hub->owner = this;
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     m_debug_resource = GO2CPP_DEBUG_RESOURCE_REGISTER(kChannel, this, nullptr);
 #endif
   }
-  ~Channel() noexcept {
+  ~ContextChannel() noexcept {
     // 先切断取消回调进入 Channel 的通道，再唤醒剩余等待者。
     if (m_cancel_hub) {
       std::lock_guard<std::mutex> gate(m_cancel_hub->mutex);
@@ -1587,8 +1587,8 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 #endif
   }
 
-  Channel(const Channel&) = delete;
-  Channel& operator=(const Channel&) = delete;
+  ContextChannel(const ContextChannel&) = delete;
+  ContextChannel& operator=(const ContextChannel&) = delete;
 
   // 返回固定容量（不含当前缓冲长度）。
   /** @brief 返回 Channel 容量。
@@ -1749,13 +1749,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   }
 
   // 发送 value；阻塞直到接收者/缓冲可用、关闭或 context 取消。
-  ChannelSendResult Send(T value, const ContextPtr& context = {}) {
+  ContextChannelSendResult Send(T value, const ContextPtr& context = {}) {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     const std::uint64_t debug_value = detail::ChannelDebugValue(value);
 #endif
     try {
       auto result = SendUntil(std::move(value), std::nullopt, context, false);
-      if (result.status == ChannelStatus::kReady) {
+      if (result.status == ContextChannelStatus::kReady) {
         GO2CPP_DEBUG_EVENT_SAMPLED(
             kChannelSendOk, GO2CPP_DEBUG_BOUND_TASK(), m_capacity, 32);
       }
@@ -1773,7 +1773,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           debug_value, go2cpp::debug::ResourceResult::kFailed, 0, false,
           detail::ChannelDebugValueFlags<T>());
 #endif
-      return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+      return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
   }
 
@@ -1803,18 +1803,18 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * - 只在 `Send` 返回后（锁外）抛异常，不会把异常带进等待队列。
    */
   void SendOrThrow(T value, const ContextPtr& context = {}) {
-    const ChannelSendResult result = Send(std::move(value), context);
+    const ContextChannelSendResult result = Send(std::move(value), context);
     if (result.Closed()) {
       throw std::logic_error("send on closed channel");
     }
     if (!result.Ok()) {
       throw std::runtime_error(std::string("send failed: ") +
-                               ChannelStatusName(result.status));
+                               ContextChannelStatusName(result.status));
     }
   }
 
   // 最多等待 timeout 发送；返回 ChannelSendResult 状态和错误。
-  ChannelSendResult SendFor(T value, Duration timeout,
+  ContextChannelSendResult SendFor(T value, Duration timeout,
                             const ContextPtr& context = {}) {
     try {
       if (timeout < Duration::zero()) {
@@ -1823,13 +1823,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       return SendUntil(std::move(value), detail::SaturatingDeadline(timeout),
                        context, false);
     } catch (...) {
-      return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+      return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
   }
 
   // 非阻塞发送；当前不能完成时返回 kWouldBlock。
   /// @brief 非阻塞发送；当前不能完成时返回 kWouldBlock。
-  ChannelSendResult TrySend(T value) {
+  ContextChannelSendResult TrySend(T value) {
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
     const std::uint64_t debug_value = detail::ChannelDebugValue(value);
 #endif
@@ -1837,7 +1837,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       // 非阻塞路径不取时间戳：clock_gettime 在空探测热路径上要 ~20ns，
       // 而 nonblocking 的语义只需要「无法立即完成就返回」，不需要 deadline。
       auto result = SendUntil(std::move(value), std::nullopt, {}, true);
-      if (result.status == ChannelStatus::kReady) {
+      if (result.status == ContextChannelStatus::kReady) {
         GO2CPP_DEBUG_EVENT_SAMPLED(
             kChannelSendOk, GO2CPP_DEBUG_BOUND_TASK(), m_capacity, 32);
       }
@@ -1851,15 +1851,15 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 #endif
       return result;
     } catch (...) {
-      return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+      return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
   }
 
   // 接收一个值；关闭后返回 kClosed 与零值/空 optional。
-  ChannelRecvResult<T> Recv(const ContextPtr& context = {}) {
+  ContextChannelRecvResult<T> Recv(const ContextPtr& context = {}) {
     try {
       auto result = RecvUntil(std::nullopt, context, false);
-      if (result.status == ChannelStatus::kReady) {
+      if (result.status == ContextChannelStatus::kReady) {
         GO2CPP_DEBUG_EVENT_SAMPLED(
             kChannelRecvOk, GO2CPP_DEBUG_BOUND_TASK(), m_capacity, 32);
       }
@@ -1875,31 +1875,31 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 #endif
       return result;
     } catch (...) {
-      return {std::nullopt, false, true, ChannelStatus::kInvalid,
+      return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
               detail::ValueOperationError()};
     }
   }
 
   // 最多等待 timeout 接收；超时不改变通道状态。
-  ChannelRecvResult<T> RecvFor(Duration timeout, const ContextPtr& context = {}) {
+  ContextChannelRecvResult<T> RecvFor(Duration timeout, const ContextPtr& context = {}) {
     try {
       if (timeout < Duration::zero()) {
         timeout = Duration::zero();
       }
       return RecvUntil(detail::SaturatingDeadline(timeout), context, false);
     } catch (...) {
-      return {std::nullopt, false, true, ChannelStatus::kInvalid,
+      return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
               detail::ValueOperationError()};
     }
   }
 
   // 非阻塞接收；当前没有值且未关闭时返回 kWouldBlock。
   /// @brief 非阻塞接收；当前没有值且未关闭时返回 kWouldBlock。
-  ChannelRecvResult<T> TryRecv() {
+  ContextChannelRecvResult<T> TryRecv() {
     try {
       // 同 TrySend：非阻塞接收不需要真实 deadline，省掉 clock_gettime。
       auto result = RecvUntil(std::nullopt, {}, true);
-      if (result.status == ChannelStatus::kReady) {
+      if (result.status == ContextChannelStatus::kReady) {
         GO2CPP_DEBUG_EVENT_SAMPLED(
             kChannelRecvOk, GO2CPP_DEBUG_BOUND_TASK(), m_capacity, 32);
       }
@@ -1917,7 +1917,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 #endif
       return result;
     } catch (...) {
-      return {std::nullopt, false, true, ChannelStatus::kInvalid,
+      return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
               detail::ValueOperationError()};
     }
   }
@@ -1946,7 +1946,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * - 失败语义：noexcept；任何节点唤醒失败都不会中断关闭流程。
    * - 不变量：返回后 `m_senders`/`m_receivers` 为空，不存在无人负责的等待节点。
    */
-  ChannelCloseResult Close() noexcept {
+  ContextChannelCloseResult Close() noexcept {
       // step1: 持自旋锁，已关闭直接返回 kAlreadyClosed（noexcept，不抛异常）。
       // step2: 置 m_closed 并让 generation 前进，使 WaitForChange/select 观察者能感知状态变化。
       // step3: 逐个摘链发送者：select 节点用 kClosed 探测尝试提交，失败就 Cancel 该 select；普通节点写 closed/status/signal 后 WakeNodeLocked。
@@ -1956,7 +1956,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     {
       std::lock_guard<detail::ChannelSpinLock> lock(m_lock);
       if (m_closed) {
-        return {ChannelStatus::kAlreadyClosed, ChannelAlreadyClosedError()};
+        return {ContextChannelStatus::kAlreadyClosed, ChannelAlreadyClosedError()};
       }
       m_closed = true;
       m_generation.fetch_add(1, std::memory_order_release);
@@ -1965,7 +1965,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (sender->IsSelect()) {
           SelectProbe probe;
           probe.ready = true;
-          probe.status = ChannelStatus::kClosed;
+          probe.status = ContextChannelStatus::kClosed;
           probe.error = ChannelClosedError();
           try {
             (void)sender->select_state->TrySelect(sender->select_index,
@@ -1982,7 +1982,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           continue;
         }
         sender->closed = true;
-        sender->status = ChannelStatus::kClosed;
+        sender->status = ContextChannelStatus::kClosed;
         sender->error = ChannelClosedError();
         sender->signal.store(
             static_cast<std::uint32_t>(detail::WaitSignal::kClosed),
@@ -2003,7 +2003,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
               SelectProbe probe;
               probe.ready = true;
               probe.ok = true;
-              probe.status = ChannelStatus::kReady;
+              probe.status = ContextChannelStatus::kReady;
               if (probe.SetValue(*buffered)) {
                 try {
                   delivered = receiver->select_state->TrySelect(
@@ -2020,7 +2020,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           if (!delivered) {
             SelectProbe probe;
             probe.ready = true;
-            probe.status = ChannelStatus::kClosed;
+            probe.status = ContextChannelStatus::kClosed;
             probe.error = ChannelClosedError();
             try {
               (void)receiver->select_state->TrySelect(receiver->select_index,
@@ -2041,14 +2041,14 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (m_buffer.TryPopInto(&receiver->value)) {
           receiver->ready = true;
           receiver->ok = true;
-          receiver->status = ChannelStatus::kReady;
+          receiver->status = ContextChannelStatus::kReady;
           receiver->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kReady),
               std::memory_order_release);
         } else {
           receiver->ready = true;
           receiver->ok = false;
-          receiver->status = ChannelStatus::kClosed;
+          receiver->status = ContextChannelStatus::kClosed;
           receiver->error = ChannelClosedError();
           receiver->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kClosed),
@@ -2060,7 +2060,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     if (published) {
       NotifyChange();
     }
-    return {ChannelStatus::kReady, {}};
+    return {ContextChannelStatus::kReady, {}};
   }
 
   /**
@@ -2230,7 +2230,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         SelectProbe probe;
         probe.ready = true;
         probe.ok = true;
-        probe.status = ChannelStatus::kReady;
+        probe.status = ContextChannelStatus::kReady;
         if (!probe.SetValue(*buffered)) {
           m_buffer.PushBackFront(std::move(buffered));
           return false;
@@ -2275,14 +2275,14 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           SelectProbe recv_probe;
           recv_probe.ready = true;
           recv_probe.ok = true;
-          recv_probe.status = ChannelStatus::kReady;
+          recv_probe.status = ContextChannelStatus::kReady;
           if (!recv_probe.SetValue(*sender->value)) {
             return false;
           }
           SelectProbe send_probe;
           send_probe.ready = true;
           send_probe.ok = true;
-          send_probe.status = ChannelStatus::kReady;
+          send_probe.status = ContextChannelStatus::kReady;
           if (!detail::SelectWaitState::TrySelectPair(
                   state, index, std::move(recv_probe), sender->select_state,
                   sender->select_index, std::move(send_probe))) {
@@ -2309,7 +2309,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         SelectProbe probe;
         probe.ready = true;
         probe.ok = true;
-        probe.status = ChannelStatus::kReady;
+        probe.status = ContextChannelStatus::kReady;
         if (!probe.SetValue(*sender->value)) {
           return false;
         }
@@ -2318,7 +2318,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         }
         m_senders.pop_front();
         sender->accepted = true;
-        sender->status = ChannelStatus::kReady;
+        sender->status = ContextChannelStatus::kReady;
         sender->signal.store(
             static_cast<std::uint32_t>(detail::WaitSignal::kReady),
             std::memory_order_release);
@@ -2332,7 +2332,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     if (m_closed) {
       SelectProbe probe;
       probe.ready = true;
-      probe.status = ChannelStatus::kClosed;
+      probe.status = ContextChannelStatus::kClosed;
       probe.error = ChannelClosedError();
       const bool selected = state->TrySelect(index, std::move(probe));
       *notify = selected;
@@ -2408,7 +2408,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       SelectProbe send_probe;
       send_probe.ready = true;
       send_probe.ok = true;
-      send_probe.status = ChannelStatus::kReady;
+      send_probe.status = ContextChannelStatus::kReady;
       if (receiver->IsSelect()) {
         if constexpr (!std::is_copy_constructible<T>::value) {
           m_receivers.pop_front();
@@ -2418,7 +2418,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           SelectProbe recv_probe;
           recv_probe.ready = true;
           recv_probe.ok = true;
-          recv_probe.status = ChannelStatus::kReady;
+          recv_probe.status = ContextChannelStatus::kReady;
           try {
             if (!recv_probe.SetValue(value)) {
               return false;
@@ -2460,7 +2460,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       }
       receiver->ok = true;
       receiver->ready = true;
-      receiver->status = ChannelStatus::kReady;
+      receiver->status = ContextChannelStatus::kReady;
       m_receivers.pop_front();
       receiver->signal.store(
           static_cast<std::uint32_t>(detail::WaitSignal::kReady),
@@ -2474,7 +2474,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     if (m_closed) {
       SelectProbe probe;
       probe.ready = true;
-      probe.status = ChannelStatus::kClosed;
+      probe.status = ContextChannelStatus::kClosed;
       probe.error = ChannelClosedError();
       const bool selected = state->TrySelect(index, std::move(probe));
       *notify = selected;
@@ -2485,7 +2485,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       SelectProbe probe;
       probe.ready = true;
       probe.ok = true;
-      probe.status = ChannelStatus::kReady;
+      probe.status = ContextChannelStatus::kReady;
       bool selected = false;
       try {
         selected = state->TrySelect(index, std::move(probe));
@@ -2598,7 +2598,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     bool accepted{false};
     /// @brief 是否因 channel 关闭而失败（对应 `kClosed`/`kAlreadyClosed`）。
     bool closed{false};
-    ChannelStatus status{ChannelStatus::kWouldBlock};
+    ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
     ErrorPtr error;
 
     /// @brief 归还池前恢复「新建」状态（同时释放残留值）。
@@ -2607,7 +2607,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       value.reset();
       accepted = false;
       closed = false;
-      status = ChannelStatus::kWouldBlock;
+      status = ContextChannelStatus::kWouldBlock;
       error.reset();
     }
   };
@@ -2625,7 +2625,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     /// @brief 是否已有值可取（与取消/超时互斥）。
     bool ready{false};
     bool ok{false};
-    ChannelStatus status{ChannelStatus::kWouldBlock};
+    ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
     ErrorPtr error;
 
     /// @brief 归还池前恢复「新建」状态（同时释放残留值）。
@@ -2634,7 +2634,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       value.reset();
       ready = false;
       ok = false;
-      status = ChannelStatus::kWouldBlock;
+      status = ContextChannelStatus::kWouldBlock;
       error.reset();
     }
   };
@@ -2752,7 +2752,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     //   `hub->owner` 置空，那里仍然加 hub 锁，因此不会读到半销毁的 owner。
     // - `packed`：48 位节点地址 + 16 位 generation（截断理由见
     //   CancelOneLocked 的比较处）。
-    detail::CancelHub<Channel<T>>* hub = m_cancel_hub.get();
+    detail::CancelHub<ContextChannel<T>>* hub = m_cancel_hub.get();
     const std::uint64_t address = reinterpret_cast<std::uint64_t>(node);
     const std::uint64_t packed =
         (address & detail::kCancelAddressMask) |
@@ -2779,7 +2779,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     // 受管 Fiber 的超时必须由 Timer 唤醒（park 期间不能依赖 futex 超时）。
     core::Timer timer;
     if (deadline.has_value()) {
-      std::weak_ptr<detail::CancelHub<Channel<T>>> weak_hub = m_cancel_hub;
+      std::weak_ptr<detail::CancelHub<ContextChannel<T>>> weak_hub = m_cancel_hub;
       const std::uint64_t address = reinterpret_cast<std::uint64_t>(node);
       const std::uint32_t generation = node->generation;
       try {
@@ -2859,7 +2859,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 
   /// @brief 通道对象的字节数（作为句柄重定位的内部偏移上界）。
   std::uint64_t MigrationObjectSize() const noexcept override {
-    return sizeof(Channel<T>);
+    return sizeof(ContextChannel<T>);
   }
 
   /// @brief 等待节点对象的字节数（作为句柄重定位的内部偏移上界）。
@@ -2912,30 +2912,30 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     }
   };
 
-  static ChannelSendResult ContextSendStatus(const ContextPtr& context) {
+  static ContextChannelSendResult ContextSendStatus(const ContextPtr& context) {
     if (!context || !context->IsDone()) {
-      return {ChannelStatus::kReady, {}};
+      return {ContextChannelStatus::kReady, {}};
     }
     const auto err = context->Err();
     if (err && Is(err, DeadlineExceededError())) {
-      return {ChannelStatus::kDeadlineExceeded, err};
+      return {ContextChannelStatus::kDeadlineExceeded, err};
     }
-    return {ChannelStatus::kCancelled, err ? err : CanceledError()};
+    return {ContextChannelStatus::kCancelled, err ? err : CanceledError()};
   }
 
-  static ChannelStatus ContextRecvStatus(const ContextPtr& context,
+  static ContextChannelStatus ContextRecvStatus(const ContextPtr& context,
                                          ErrorPtr* error) {
     if (!context || !context->IsDone()) {
-      return ChannelStatus::kReady;
+      return ContextChannelStatus::kReady;
     }
     *error = context->Err();
     if (*error && Is(*error, DeadlineExceededError())) {
-      return ChannelStatus::kDeadlineExceeded;
+      return ContextChannelStatus::kDeadlineExceeded;
     }
     if (!*error) {
       *error = CanceledError();
     }
-    return ChannelStatus::kCancelled;
+    return ContextChannelStatus::kCancelled;
   }
 
   static bool DeadlineReached(const std::optional<TimePoint>& deadline) {
@@ -3032,12 +3032,12 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
    * - **Fiber 不支持时返回 `kNoScheduler`**（手动 Fiber 无法 park），
    *   绝不阻塞 carrier 线程。
    */
-  ChannelSendResult SendUntil(T value, std::optional<TimePoint> deadline,
+  ContextChannelSendResult SendUntil(T value, std::optional<TimePoint> deadline,
                               const ContextPtr& context, bool nonblocking,
                               bool allow_spin = true) {
     // step1: 上下文已取消/已超时，直接返回，不进入锁。
     if (const auto context_status = ContextSendStatus(context);
-        context_status.status != ChannelStatus::kReady) {
+        context_status.status != ContextChannelStatus::kReady) {
       return context_status;
     }
 
@@ -3046,7 +3046,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     bool spin_attempted = false;
   retry_fast_path:
     if (m_closed) {
-      return {ChannelStatus::kClosed, ChannelClosedError()};
+      return {ContextChannelStatus::kClosed, ChannelClosedError()};
     }
 
     // step3: 优先交接给等待中的接收者。等待队列是侵入式链表，摘链 O(1)；
@@ -3069,20 +3069,20 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           probe.ok = true;
           try {
             if (!probe.SetValue(value)) {
-              return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+              return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
             }
           } catch (...) {
             // 值复制失败时保留接收节点，后续发送仍可重试。
-            return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+            return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
           }
-          probe.status = ChannelStatus::kReady;
+          probe.status = ContextChannelStatus::kReady;
           bool selected = false;
           try {
             selected = receiver->select_state->TrySelect(
                 receiver->select_index, std::move(probe));
           } catch (...) {
             // 选择状态未发布时节点仍然有效，不能先把它从队列移除。
-            return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+            return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
           }
           m_receivers.pop_front();
           ReleaseSelectNode(receiver);
@@ -3092,7 +3092,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           m_generation.fetch_add(1, std::memory_order_release);
           lock.unlock();
           NotifyChange();
-          return {ChannelStatus::kReady, {}};
+          return {ContextChannelStatus::kReady, {}};
         } else {
           m_receivers.pop_front();
           ReleaseSelectNode(receiver);
@@ -3104,12 +3104,12 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       } catch (...) {
         // 保留接收者在队列中。optional::emplace 提供抛异常时保持空值的
         // 强保证，后续发送者可以重试。
-        return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+        return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
       }
       m_receivers.pop_front();
       receiver->ready = true;
       receiver->ok = true;
-      receiver->status = ChannelStatus::kReady;
+      receiver->status = ContextChannelStatus::kReady;
       receiver->signal.store(
           static_cast<std::uint32_t>(detail::WaitSignal::kReady),
           std::memory_order_release);
@@ -3119,7 +3119,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       if (published) {
         NotifyChange();
       }
-      return {ChannelStatus::kReady, {}};
+      return {ContextChannelStatus::kReady, {}};
     }
 
     // step4: 没有接收者但有缓冲空位——入缓冲。
@@ -3130,7 +3130,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       if (published) {
         NotifyChange();
       }
-      return {ChannelStatus::kReady, {}};
+      return {ContextChannelStatus::kReady, {}};
     }
 
     // 走到这里已确定要进慢路径：线程归属只判定一次，下面「允许自旋」与
@@ -3162,13 +3162,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       // 单次约 20ns，其中大部分是这两三次原子 RMW（反汇编可见循环体内两次
       // _Sp_counted_base::_M_release 调用）。这里返回空 ErrorPtr，把非阻塞探测
       // 降回纯状态判断；`ChannelWouldBlockError()` 仍保留定义与导出（公共 API）。
-      return {ChannelStatus::kWouldBlock, {}};
+      return {ContextChannelStatus::kWouldBlock, {}};
     }
     if (DeadlineReached(deadline)) {
-      return {ChannelStatus::kTimedOut, ChannelTimeoutError()};
+      return {ContextChannelStatus::kTimedOut, ChannelTimeoutError()};
     }
     if (core::ParkingCondition::FiberWaitUnsupported()) {
-      return {ChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
+      return {ContextChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
     }
 
     // step5: 登记节点并挂 context 取消回调。节点从线程本地池取，稳态零分配。
@@ -3180,12 +3180,12 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       if (node != nullptr) {
         ReleaseSendNode(node);
       }
-      return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+      return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }
     node->generation = NextWaiterGeneration();
     if (!native_caller && !detail::ChannelBindManaged(node)) {
       ReleaseSendNode(node);
-      return {ChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
+      return {ContextChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
     }
     m_senders.push_back(node);
     // 窗口闭合：注册取消回调期间释放过 Channel 锁，可能已有接收者入队或
@@ -3211,19 +3211,19 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
             SelectProbe probe;
             probe.ready = true;
             probe.ok = true;
-            probe.status = ChannelStatus::kReady;
+            probe.status = ContextChannelStatus::kReady;
             bool value_ok = false;
             try {
               value_ok = probe.SetValue(*node->value);
             } catch (...) {
               m_senders.erase(node);
               ReleaseSendNode(node);
-              return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+              return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
             }
             if (!value_ok) {
               m_senders.erase(node);
               ReleaseSendNode(node);
-              return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+              return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
             }
             bool selected = false;
             try {
@@ -3232,7 +3232,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
             } catch (...) {
               m_senders.erase(node);
               ReleaseSendNode(node);
-              return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+              return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
             }
             m_receivers.pop_front();
             ReleaseSelectNode(receiver);
@@ -3244,7 +3244,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
             m_generation.fetch_add(1, std::memory_order_release);
             lock.unlock();
             NotifyChange();
-            return {ChannelStatus::kReady, {}};
+            return {ContextChannelStatus::kReady, {}};
           }
         }
         try {
@@ -3252,12 +3252,12 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         } catch (...) {
           m_senders.erase(node);
           ReleaseSendNode(node);
-          return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+          return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
         }
         m_receivers.pop_front();
         receiver->ready = true;
         receiver->ok = true;
-        receiver->status = ChannelStatus::kReady;
+        receiver->status = ContextChannelStatus::kReady;
         receiver->signal.store(
             static_cast<std::uint32_t>(detail::WaitSignal::kReady),
             std::memory_order_release);
@@ -3269,7 +3269,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (published) {
           NotifyChange();
         }
-        return {ChannelStatus::kReady, {}};
+        return {ContextChannelStatus::kReady, {}};
       }
     }
     if (m_buffer.size() < m_capacity) {
@@ -3281,7 +3281,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       if (published) {
         NotifyChange();
       }
-      return {ChannelStatus::kReady, {}};
+      return {ContextChannelStatus::kReady, {}};
     }
     // 发送方即将 park：只在阻塞路径记录（缓冲命中/立即交接无开销）。
     GO2CPP_DEBUG_PARK_HINT(kChannelSend);
@@ -3308,13 +3308,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (node->accepted) {
           lock.unlock();
           ReleaseSendNode(node);
-          return {ChannelStatus::kReady, {}};
+          return {ContextChannelStatus::kReady, {}};
         }
         if (node->closed) {
           ErrorPtr error = node->error;
           lock.unlock();
           ReleaseSendNode(node);
-          return {ChannelStatus::kClosed, error ? error : ChannelClosedError()};
+          return {ContextChannelStatus::kClosed, error ? error : ChannelClosedError()};
         }
         if (node->linked) {
           node->signal.store(
@@ -3324,33 +3324,33 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         }
         lock.unlock();
         ReleaseSendNode(node);
-        return {ChannelStatus::kInvalid, detail::ValueOperationError()};
+        return {ContextChannelStatus::kInvalid, detail::ValueOperationError()};
       }
       lock.lock();
     }
 
     // step6: 等待循环。每次醒来后在锁内重检 accepted/closed/context/deadline；
     // 都不成立就回到锁外睡眠（自旋 + futex / Scheduler park）。
-    ChannelSendResult result{ChannelStatus::kWouldBlock, {}};
+    ContextChannelSendResult result{ContextChannelStatus::kWouldBlock, {}};
     bool moved_change = false;
     for (;;) {
       if (node->accepted) {
-        result = {ChannelStatus::kReady, {}};
+        result = {ContextChannelStatus::kReady, {}};
         break;
       }
       if (node->closed) {
-        result = {ChannelStatus::kClosed,
+        result = {ContextChannelStatus::kClosed,
                   node->error ? node->error : ChannelClosedError()};
         break;
       }
 
       ErrorPtr context_error;
       const auto context_status = ContextRecvStatus(context, &context_error);
-      if (context_status != ChannelStatus::kReady ||
+      if (context_status != ContextChannelStatus::kReady ||
           core::ParkingCondition::CancellationRequested()) {
-        node->status = context_status != ChannelStatus::kReady
+        node->status = context_status != ContextChannelStatus::kReady
                            ? context_status
-                           : ChannelStatus::kCancelled;
+                           : ContextChannelStatus::kCancelled;
         node->error = context_error ? context_error : CanceledError();
         if (node->linked) {
           node->signal.store(
@@ -3363,7 +3363,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         break;
       }
       if (DeadlineReached(deadline)) {
-        node->status = ChannelStatus::kTimedOut;
+        node->status = ContextChannelStatus::kTimedOut;
         node->error = ChannelTimeoutError();
         if (node->linked) {
           node->signal.store(
@@ -3372,14 +3372,14 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           m_senders.erase(node);
         }
         moved_change = true;
-        result = {ChannelStatus::kTimedOut, node->error};
+        result = {ContextChannelStatus::kTimedOut, node->error};
         break;
       }
       if (node->signal.load(std::memory_order_acquire) !=
           static_cast<std::uint32_t>(detail::WaitSignal::kWaiting)) {
         // 取消回调已置位但 context/deadline 尚未可见（理论上不会发生）：
         // 按取消返回，绝不在已终止的节点上空转。
-        node->status = ChannelStatus::kCancelled;
+        node->status = ContextChannelStatus::kCancelled;
         node->error = CanceledError();
         if (node->linked) {
           m_senders.erase(node);
@@ -3413,11 +3413,11 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     return result;
   }
 
-  ChannelRecvResult<T> RecvUntil(std::optional<TimePoint> deadline,
+  ContextChannelRecvResult<T> RecvUntil(std::optional<TimePoint> deadline,
                                  const ContextPtr& context, bool nonblocking,
                                  bool allow_spin = true) {
     if (const auto context_status = ContextSendStatus(context);
-        context_status.status != ChannelStatus::kReady) {
+        context_status.status != ContextChannelStatus::kReady) {
       return {std::nullopt, false, true, context_status.status,
               context_status.error};
     }
@@ -3438,7 +3438,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         NotifyChange();
       }
       return {std::optional<T>(std::move(value)), true, true,
-              ChannelStatus::kReady, {}};
+              ContextChannelStatus::kReady, {}};
     }
 
     // 无缓冲发送者可以直接与该接收者会合交接。
@@ -3457,13 +3457,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         // 要求存在 noexcept 的复制/移动路径；否则保留发送者在队列中。
         if constexpr (!std::is_nothrow_move_constructible<T>::value &&
                       !std::is_nothrow_copy_constructible<T>::value) {
-          return {std::nullopt, false, true, ChannelStatus::kInvalid,
+          return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
                   detail::ValueOperationError()};
         } else {
           SelectProbe probe;
           probe.ready = true;
           probe.ok = true;
-          probe.status = ChannelStatus::kReady;
+          probe.status = ContextChannelStatus::kReady;
           if (!sender->select_state->TrySelect(sender->select_index,
                                                std::move(probe))) {
             m_senders.pop_front();
@@ -3479,7 +3479,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           ReleaseSelectNode(sender);
         } else {
           sender->accepted = true;
-          sender->status = ChannelStatus::kReady;
+          sender->status = ContextChannelStatus::kReady;
           sender->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kReady),
               std::memory_order_release);
@@ -3491,7 +3491,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           NotifyChange();
         }
         return {std::optional<T>(std::move(value)), true, true,
-                ChannelStatus::kReady, {}};
+                ContextChannelStatus::kReady, {}};
       } else {
         // 唯一剩余的可接受路径是 noexcept 复制。
         T value = *sender->value;
@@ -3500,7 +3500,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           ReleaseSelectNode(sender);
         } else {
           sender->accepted = true;
-          sender->status = ChannelStatus::kReady;
+          sender->status = ContextChannelStatus::kReady;
           sender->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kReady),
               std::memory_order_release);
@@ -3511,7 +3511,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (published) {
           NotifyChange();
         }
-        return {std::optional<T>(value), true, true, ChannelStatus::kReady, {}};
+        return {std::optional<T>(value), true, true, ContextChannelStatus::kReady, {}};
       }
     }
 
@@ -3533,26 +3533,26 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
 
     // 关闭通道先排空缓冲值，之后返回零值。
     if (m_closed) {
-      return {std::nullopt, false, true, ChannelStatus::kClosed,
+      return {std::nullopt, false, true, ContextChannelStatus::kClosed,
               ChannelClosedError()};
     }
 
     ErrorPtr context_error;
     const auto context_status = ContextRecvStatus(context, &context_error);
-    if (context_status != ChannelStatus::kReady) {
+    if (context_status != ContextChannelStatus::kReady) {
       return {std::nullopt, false, true, context_status, context_error};
     }
     if (nonblocking) {
       // 同 SendUntil：kWouldBlock 是控制流，不携带 ErrorPtr（省掉 shared_ptr
       // 拷贝/析构的原子引用计数 RMW）。
-      return {std::nullopt, false, false, ChannelStatus::kWouldBlock, {}};
+      return {std::nullopt, false, false, ContextChannelStatus::kWouldBlock, {}};
     }
     if (DeadlineReached(deadline)) {
-      return {std::nullopt, false, false, ChannelStatus::kTimedOut,
+      return {std::nullopt, false, false, ContextChannelStatus::kTimedOut,
               ChannelTimeoutError()};
     }
     if (core::ParkingCondition::FiberWaitUnsupported()) {
-      return {std::nullopt, false, true, ChannelStatus::kNoScheduler,
+      return {std::nullopt, false, true, ContextChannelStatus::kNoScheduler,
               ChannelNoSchedulerError()};
     }
 
@@ -3560,13 +3560,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
     try {
       node = AcquireRecvNode();
     } catch (...) {
-      return {std::nullopt, false, true, ChannelStatus::kInvalid,
+      return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
               detail::ValueOperationError()};
     }
     node->generation = NextWaiterGeneration();
     if (!native_caller && !detail::ChannelBindManaged(node)) {
       ReleaseRecvNode(node);
-      return {std::nullopt, false, true, ChannelStatus::kNoScheduler,
+      return {std::nullopt, false, true, ContextChannelStatus::kNoScheduler,
               ChannelNoSchedulerError()};
     }
     m_receivers.push_back(node);
@@ -3587,13 +3587,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
                       !std::is_nothrow_copy_constructible<T>::value) {
           m_receivers.erase(node);
           ReleaseRecvNode(node);
-          return {std::nullopt, false, true, ChannelStatus::kInvalid,
+          return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
                   detail::ValueOperationError()};
         } else {
           SelectProbe probe;
           probe.ready = true;
           probe.ok = true;
-          probe.status = ChannelStatus::kReady;
+          probe.status = ContextChannelStatus::kReady;
           if (!sender->select_state->TrySelect(sender->select_index,
                                                std::move(probe))) {
             m_senders.pop_front();
@@ -3611,7 +3611,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           ReleaseSelectNode(sender);
         } else {
           sender->accepted = true;
-          sender->status = ChannelStatus::kReady;
+          sender->status = ContextChannelStatus::kReady;
           sender->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kReady),
               std::memory_order_release);
@@ -3623,7 +3623,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           NotifyChange();
         }
         return {std::optional<T>(std::move(value)), true, true,
-                ChannelStatus::kReady, {}};
+                ContextChannelStatus::kReady, {}};
       } else {
         T value = *sender->value;
         m_senders.pop_front();
@@ -3633,7 +3633,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           ReleaseSelectNode(sender);
         } else {
           sender->accepted = true;
-          sender->status = ChannelStatus::kReady;
+          sender->status = ContextChannelStatus::kReady;
           sender->signal.store(
               static_cast<std::uint32_t>(detail::WaitSignal::kReady),
               std::memory_order_release);
@@ -3644,7 +3644,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         if (published) {
           NotifyChange();
         }
-        return {std::optional<T>(value), true, true, ChannelStatus::kReady, {}};
+        return {std::optional<T>(value), true, true, ContextChannelStatus::kReady, {}};
       }
     }
     // 接收方即将 park：只在阻塞路径记录（缓冲命中/立即交接无开销）。
@@ -3666,7 +3666,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       } catch (...) {
         lock.lock();
         if (node->ready) {
-          ChannelRecvResult<T> ready_result{std::move(node->value), node->ok,
+          ContextChannelRecvResult<T> ready_result{std::move(node->value), node->ok,
                                             true, node->status, node->error};
           lock.unlock();
           ReleaseRecvNode(node);
@@ -3680,14 +3680,14 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         }
         lock.unlock();
         ReleaseRecvNode(node);
-        return {std::nullopt, false, true, ChannelStatus::kInvalid,
+        return {std::nullopt, false, true, ContextChannelStatus::kInvalid,
                 detail::ValueOperationError()};
       }
       lock.lock();
     }
 
-    ChannelRecvResult<T> result{std::nullopt, false, true,
-                                ChannelStatus::kWouldBlock, {}};
+    ContextChannelRecvResult<T> result{std::nullopt, false, true,
+                                ContextChannelStatus::kWouldBlock, {}};
     bool moved_change = false;
     for (;;) {
       if (node->ready) {
@@ -3697,18 +3697,18 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       }
       if (node->signal.load(std::memory_order_acquire) ==
           static_cast<std::uint32_t>(detail::WaitSignal::kClosed)) {
-        result = {std::nullopt, false, true, ChannelStatus::kClosed,
+        result = {std::nullopt, false, true, ContextChannelStatus::kClosed,
                   ChannelClosedError()};
         break;
       }
 
       context_error.reset();
       const auto status = ContextRecvStatus(context, &context_error);
-      if (status != ChannelStatus::kReady ||
+      if (status != ContextChannelStatus::kReady ||
           core::ParkingCondition::CancellationRequested()) {
-        node->status = status != ChannelStatus::kReady
+        node->status = status != ContextChannelStatus::kReady
                            ? status
-                           : ChannelStatus::kCancelled;
+                           : ContextChannelStatus::kCancelled;
         node->error = context_error ? context_error : CanceledError();
         if (node->linked) {
           node->signal.store(
@@ -3721,7 +3721,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
         break;
       }
       if (DeadlineReached(deadline)) {
-        node->status = ChannelStatus::kTimedOut;
+        node->status = ContextChannelStatus::kTimedOut;
         node->error = ChannelTimeoutError();
         if (node->linked) {
           node->signal.store(
@@ -3730,13 +3730,13 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           m_receivers.erase(node);
         }
         moved_change = true;
-        result = {std::nullopt, false, false, ChannelStatus::kTimedOut,
+        result = {std::nullopt, false, false, ContextChannelStatus::kTimedOut,
                   node->error};
         break;
       }
       if (node->signal.load(std::memory_order_acquire) !=
           static_cast<std::uint32_t>(detail::WaitSignal::kWaiting)) {
-        node->status = ChannelStatus::kCancelled;
+        node->status = ContextChannelStatus::kCancelled;
         node->error = CanceledError();
         if (node->linked) {
           m_receivers.erase(node);
@@ -3798,7 +3798,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
           SelectProbe probe;
           probe.ready = true;
           probe.ok = true;
-          probe.status = ChannelStatus::kReady;
+          probe.status = ContextChannelStatus::kReady;
           bool selected = false;
           try {
             selected = sender->select_state->TrySelect(sender->select_index,
@@ -3825,7 +3825,7 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
       }
       m_senders.pop_front();
       sender->accepted = true;
-      sender->status = ChannelStatus::kReady;
+      sender->status = ContextChannelStatus::kReady;
       sender->signal.store(static_cast<std::uint32_t>(detail::WaitSignal::kReady),
                            std::memory_order_release);
       WakeNodeLocked(sender);
@@ -3866,24 +3866,24 @@ class Channel final : public std::enable_shared_from_this<Channel<T>>
   // mutable：WaitForChange 是 const 方法，注册时可能补推一次代际（P2-07）。
   mutable std::atomic<std::uint64_t> m_generation{0};
   /// @brief 取消回调与 Channel 生命周期的解耦点（弱引用捕获）。
-  std::shared_ptr<detail::CancelHub<Channel<T>>> m_cancel_hub;
+  std::shared_ptr<detail::CancelHub<ContextChannel<T>>> m_cancel_hub;
 };
 
 template <typename T>
-using ChannelPtr = std::shared_ptr<Channel<T>>;
+using ContextChannelPtr = std::shared_ptr<ContextChannel<T>>;
 
 /// @brief 创建指定容量的 Channel 智能指针。
 template <typename T>
-ChannelPtr<T> MakeChannel(std::size_t capacity = 0) {
-  return Channel<T>::Create(capacity);
+ContextChannelPtr<T> MakeChannel(std::size_t capacity = 0) {
+  return ContextChannel<T>::Create(capacity);
 }
 
 template <typename T>
-ChannelSendResult SendChecked(const ChannelPtr<T>& channel, T value,
+ContextChannelSendResult SendChecked(const ContextChannelPtr<T>& channel, T value,
                              const ContextPtr& context = {});
 
 template <typename T>
-ChannelRecvResult<T> RecvChecked(const ChannelPtr<T>& channel,
+ContextChannelRecvResult<T> RecvChecked(const ContextChannelPtr<T>& channel,
                                 const ContextPtr& context = {});
 
 // 方向通道视图在 C++ 类型层模拟 Go 的 chan<- 与 <-chan。它们刻意不暴露
@@ -3900,7 +3900,7 @@ class SendOnlyChannel final {
   SendOnlyChannel() = default;
 
   /// @brief 发送。
-  ChannelSendResult Send(T value, const ContextPtr& context = {}) const {
+  ContextChannelSendResult Send(T value, const ContextPtr& context = {}) const {
     return SendChecked(m_channel, std::move(value), context);
   }
 
@@ -3908,38 +3908,38 @@ class SendOnlyChannel final {
   /// @param value [in] 待发送值；移动进通道。
   /// @param context [in] 可为空的 ContextPtr；非空时取消/到期会提前失败。
   void SendOrThrow(T value, const ContextPtr& context = {}) const {
-    const ChannelSendResult result =
+    const ContextChannelSendResult result =
         SendChecked(m_channel, std::move(value), context);
     if (result.Closed()) {
       throw std::logic_error("send on closed channel");
     }
     if (!result.Ok()) {
       throw std::runtime_error(std::string("send failed: ") +
-                               ChannelStatusName(result.status));
+                               ContextChannelStatusName(result.status));
     }
   }
 
   /// @brief 在超时内发送。
-  ChannelSendResult SendFor(T value, ContextDuration timeout,
+  ContextChannelSendResult SendFor(T value, ContextDuration timeout,
                             const ContextPtr& context = {}) const {
     if (!m_channel) {
-      return {ChannelStatus::kNil, ChannelNilError()};
+      return {ContextChannelStatus::kNil, ChannelNilError()};
     }
     return m_channel->SendFor(std::move(value), timeout, context);
   }
 
   /// @brief 尝试 Send；失败返回 false。
-  ChannelSendResult TrySend(T value) const {
+  ContextChannelSendResult TrySend(T value) const {
     if (!m_channel) {
-      return {ChannelStatus::kNil, ChannelNilError()};
+      return {ContextChannelStatus::kNil, ChannelNilError()};
     }
     return m_channel->TrySend(std::move(value));
   }
 
   /// @brief 关闭连接/资源。
-  ChannelCloseResult Close() const noexcept {
+  ContextChannelCloseResult Close() const noexcept {
     if (!m_channel) {
-      return {ChannelStatus::kNil, ChannelNilError()};
+      return {ContextChannelStatus::kNil, ChannelNilError()};
     }
     return m_channel->Close();
   }
@@ -3955,12 +3955,12 @@ class SendOnlyChannel final {
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
  private:
-  explicit SendOnlyChannel(ChannelPtr<T> channel)
+  explicit SendOnlyChannel(ContextChannelPtr<T> channel)
       : m_channel(std::move(channel)) {}
 
-  ChannelPtr<T> m_channel;
+  ContextChannelPtr<T> m_channel;
   template <typename U>
-  friend SendOnlyChannel<U> AsSendOnly(const ChannelPtr<U>& channel);
+  friend SendOnlyChannel<U> AsSendOnly(const ContextChannelPtr<U>& channel);
   template <typename U>
   friend SelectCase SendCase(const SendOnlyChannel<U>& channel, U value);
 };
@@ -3977,24 +3977,24 @@ class RecvOnlyChannel final {
   RecvOnlyChannel() = default;
 
   /// @brief 接收。
-  ChannelRecvResult<T> Recv(const ContextPtr& context = {}) const {
+  ContextChannelRecvResult<T> Recv(const ContextPtr& context = {}) const {
     return RecvChecked(m_channel, context);
   }
 
   /// @brief 在超时内接收。
-  ChannelRecvResult<T> RecvFor(ContextDuration timeout,
+  ContextChannelRecvResult<T> RecvFor(ContextDuration timeout,
                                const ContextPtr& context = {}) const {
     if (!m_channel) {
-      return {std::nullopt, false, true, ChannelStatus::kNil,
+      return {std::nullopt, false, true, ContextChannelStatus::kNil,
               ChannelNilError()};
     }
     return m_channel->RecvFor(timeout, context);
   }
 
   /// @brief 尝试 Recv；失败返回 false。
-  ChannelRecvResult<T> TryRecv() const {
+  ContextChannelRecvResult<T> TryRecv() const {
     if (!m_channel) {
-      return {std::nullopt, false, true, ChannelStatus::kNil,
+      return {std::nullopt, false, true, ContextChannelStatus::kNil,
               ChannelNilError()};
     }
     return m_channel->TryRecv();
@@ -4013,25 +4013,25 @@ class RecvOnlyChannel final {
   explicit operator bool() const noexcept { return static_cast<bool>(m_channel); }
 
  private:
-  explicit RecvOnlyChannel(ChannelPtr<T> channel)
+  explicit RecvOnlyChannel(ContextChannelPtr<T> channel)
       : m_channel(std::move(channel)) {}
 
-  ChannelPtr<T> m_channel;
+  ContextChannelPtr<T> m_channel;
   template <typename U>
-  friend RecvOnlyChannel<U> AsRecvOnly(const ChannelPtr<U>& channel);
+  friend RecvOnlyChannel<U> AsRecvOnly(const ContextChannelPtr<U>& channel);
   template <typename U>
   friend SelectCase RecvCase(const RecvOnlyChannel<U>& channel);
 };
 
 /// @brief 把双向 Channel 适配为只发送视图。
 template <typename T>
-SendOnlyChannel<T> AsSendOnly(const ChannelPtr<T>& channel) {
+SendOnlyChannel<T> AsSendOnly(const ContextChannelPtr<T>& channel) {
   return SendOnlyChannel<T>(channel);
 }
 
 /// @brief 把双向 Channel 适配为只接收视图。
 template <typename T>
-RecvOnlyChannel<T> AsRecvOnly(const ChannelPtr<T>& channel) {
+RecvOnlyChannel<T> AsRecvOnly(const ContextChannelPtr<T>& channel) {
   return RecvOnlyChannel<T>(channel);
 }
 
@@ -4039,20 +4039,20 @@ RecvOnlyChannel<T> AsRecvOnly(const ChannelPtr<T>& channel) {
 // 像 Go 的 nil 通道一样永久等待。
 /// @brief 发送一个值并返回带状态的结果；nil 通道永久等待。
 template <typename T>
-ChannelSendResult SendChecked(const ChannelPtr<T>& channel, T value,
+ContextChannelSendResult SendChecked(const ContextChannelPtr<T>& channel, T value,
                              const ContextPtr& context) {
   if (!channel) {
-    return {ChannelStatus::kNil, ChannelNilError()};
+    return {ContextChannelStatus::kNil, ChannelNilError()};
   }
   return channel->Send(std::move(value), context);
 }
 
 /// @brief 接收一个值并返回带状态的结果；nil 通道永久等待。
 template <typename T>
-ChannelRecvResult<T> RecvChecked(const ChannelPtr<T>& channel,
+ContextChannelRecvResult<T> RecvChecked(const ContextChannelPtr<T>& channel,
                                 const ContextPtr& context) {
   if (!channel) {
-    return {std::nullopt, false, true, ChannelStatus::kNil, ChannelNilError()};
+    return {std::nullopt, false, true, ContextChannelStatus::kNil, ChannelNilError()};
   }
   return channel->Recv(context);
 }
@@ -4117,14 +4117,14 @@ struct SelectResult {
   bool selected{false};
   bool ok{false};
   std::any value;
-  ChannelStatus status{ChannelStatus::kWouldBlock};
+  ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
   ErrorPtr error;
   SelectValue typed_value;
 
   SelectResult() = default;
   SelectResult(std::size_t result_index, bool result_selected,
                bool result_ok, std::any result_value,
-               ChannelStatus result_status, ErrorPtr result_error,
+               ContextChannelStatus result_status, ErrorPtr result_error,
                SelectValue result_typed_value = {})
       : index(result_index),
         selected(result_selected),
@@ -4193,13 +4193,13 @@ struct SelectResult {
 
 /// @brief 构造 select 的接收分支。
 template <typename T>
-SelectCase RecvCase(const ChannelPtr<T>& channel) {
+SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
   SelectCase result{
       [channel] {
         if (!channel) {
           SelectProbe probe;
           probe.ready = true;
-          probe.status = ChannelStatus::kNil;
+          probe.status = ContextChannelStatus::kNil;
           probe.error = ChannelNilError();
           return probe;
         }
@@ -4215,7 +4215,7 @@ SelectCase RecvCase(const ChannelPtr<T>& channel) {
         if (value.value.has_value()) {
           if (!probe.SetValue(std::move(*value.value))) {
             probe.ready = true;
-            probe.status = ChannelStatus::kInvalid;
+            probe.status = ContextChannelStatus::kInvalid;
             probe.error = detail::ValueOperationError();
           }
         }
@@ -4249,10 +4249,10 @@ SelectCase RecvCase(const ChannelPtr<T>& channel) {
   result.lock_entry = detail::SelectLockEntry{
       channel ? channel->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
-        static_cast<const Channel<T>*>(key)->SelectLock();
+        static_cast<const ContextChannel<T>*>(key)->SelectLock();
       },
       [](const void* key) noexcept {
-        static_cast<const Channel<T>*>(key)->SelectUnlock();
+        static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
       }};
   result.arm_locked = [channel](
                           const std::shared_ptr<detail::SelectWaitState>& state,
@@ -4276,7 +4276,7 @@ SelectCase RecvCase(const ChannelPtr<T>& channel) {
 }
 /// @brief 构造 select 的发送分支。
 template <typename T>
-SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
+SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
   // 失败的 probe 还要保留发送值，因此内建 select 只接受可复制 T。
   auto shared_value = std::make_shared<T>(std::move(value));
   SelectCase result{
@@ -4284,19 +4284,19 @@ SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
         if constexpr (!std::is_copy_constructible<T>::value) {
           SelectProbe probe;
           probe.ready = true;
-          probe.status = ChannelStatus::kInvalid;
+          probe.status = ContextChannelStatus::kInvalid;
           probe.error = detail::ValueOperationError();
           return probe;
         } else {
           if (!channel) {
             SelectProbe probe;
             probe.ready = true;
-            probe.status = ChannelStatus::kNil;
+            probe.status = ContextChannelStatus::kNil;
             probe.error = ChannelNilError();
             return probe;
           }
           auto send_result = channel->TrySend(*shared_value);
-          if (send_result.status == ChannelStatus::kWouldBlock) {
+          if (send_result.status == ContextChannelStatus::kWouldBlock) {
             return SelectProbe{};
           }
           SelectProbe probe;
@@ -4346,10 +4346,10 @@ SelectCase SendCase(const ChannelPtr<T>& channel, T value) {
   result.lock_entry = detail::SelectLockEntry{
       channel ? channel->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
-        static_cast<const Channel<T>*>(key)->SelectLock();
+        static_cast<const ContextChannel<T>*>(key)->SelectLock();
       },
       [](const void* key) noexcept {
-        static_cast<const Channel<T>*>(key)->SelectUnlock();
+        static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
       }};
   result.arm_locked = [channel, shared_value](
                           const std::shared_ptr<detail::SelectWaitState>& state,
@@ -4395,7 +4395,7 @@ inline SelectCase DefaultCase() {
                       SelectProbe probe;
                       probe.ready = true;
                       probe.ok = true;
-                      probe.status = ChannelStatus::kReady;
+                      probe.status = ContextChannelStatus::kReady;
                       return probe;
                     },
                     true,
@@ -4499,7 +4499,7 @@ inline SelectProbe CancelledProbe(const ContextPtr& ctx) {
   SelectProbe probe;
   probe.ready = true;
   probe.ok = false;
-  probe.status = ChannelStatus::kCancelled;
+  probe.status = ContextChannelStatus::kCancelled;
   const auto err = ctx ? ctx->Err() : ErrorPtr{};
   probe.error = err ? err : CanceledError();
   return probe;
@@ -4510,7 +4510,7 @@ inline SelectProbe TimerFiredProbe() {
   SelectProbe probe;
   probe.ready = true;
   probe.ok = true;
-  probe.status = ChannelStatus::kReady;
+  probe.status = ContextChannelStatus::kReady;
   return probe;
 }
 

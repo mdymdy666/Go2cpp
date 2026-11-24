@@ -77,7 +77,7 @@ void run_beginner_api_tests() {
     std::atomic<bool> stop_returned{false};
     auto stopped_waiter = scheduler.spawn([&] {
         const auto result = stopped_events.work();
-        stop_returned.store(result.status == ChannelStatus::kCancelled,
+        stop_returned.store(result.status == ContextChannelStatus::kCancelled,
                             std::memory_order_release);
     });
     GO2CPP_REQUIRE_EVENTUALLY(
@@ -91,7 +91,7 @@ void run_beginner_api_tests() {
         throw std::runtime_error("handler failure");
     });
     const auto handler_result = throwing_handler.work();
-    GO2CPP_CHECK(handler_result.status == ChannelStatus::kInvalid);
+    GO2CPP_CHECK(handler_result.status == ContextChannelStatus::kInvalid);
     GO2CPP_CHECK(handler_result.error != nullptr);
 
     // 总时长配置必须限制没有事件时的 Select 等待，不能永久挂起。
@@ -101,8 +101,8 @@ void run_beginner_api_tests() {
     const auto bounded_start = std::chrono::steady_clock::now();
     const auto bounded_result = bounded_event.work();
     const auto bounded_elapsed = std::chrono::steady_clock::now() - bounded_start;
-    GO2CPP_CHECK(bounded_result.status == ChannelStatus::kTimedOut ||
-                 bounded_result.status == ChannelStatus::kCancelled);
+    GO2CPP_CHECK(bounded_result.status == ContextChannelStatus::kTimedOut ||
+                 bounded_result.status == ContextChannelStatus::kCancelled);
     GO2CPP_CHECK(bounded_elapsed < 1s);
     GO2CPP_CHECK(!bounded_event.runnable());
 

@@ -60,7 +60,7 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-using go2cpp::ChannelStatus;
+using go2cpp::ContextChannelStatus;
 using go2cpp::MakeChannel;
 using go2cpp::core::FutexMutex;
 using go2cpp::core::ParkingCondition;
@@ -675,7 +675,7 @@ void TestChannelMpmc(std::size_t capacity, int producers, int consumers,
                     consumed.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                if (result.status == ChannelStatus::kClosed) {
+                if (result.status == ContextChannelStatus::kClosed) {
                     return;
                 }
                 recv_failures.fetch_add(1, std::memory_order_relaxed);

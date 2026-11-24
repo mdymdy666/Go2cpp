@@ -163,7 +163,7 @@ void ScenarioChannelPingPong() {
     go2cpp::Scheduler scheduler(config);
     scheduler.start();
     constexpr int kRounds = 20000;
-    auto channel = go2cpp::Channel<int>();
+    auto channel = go2cpp::ContextChannel<int>();
     std::atomic<int> received{0};
     std::atomic<std::int64_t> sum{0};
     const std::uint64_t start = NowUs();

@@ -46,8 +46,8 @@ int main(int argc, char** argv) {
     go2cpp::Scheduler scheduler(config);
     scheduler.start();
 
-    auto parent_channel = go2cpp::Channel<int>::Create(0);
-    auto child_channel = go2cpp::Channel<int>::Create(0);
+    auto parent_channel = go2cpp::ContextChannel<int>::Create(0);
+    auto child_channel = go2cpp::ContextChannel<int>::Create(0);
     std::atomic<unsigned long long> child_gid{0};
 
     auto parent = scheduler.spawn([&] {

@@ -45,7 +45,7 @@
 
 #pragma once
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/go/error.go.hpp"
 
@@ -58,9 +58,9 @@
 
 namespace go2cpp::go {
 
-using ::go2cpp::ChannelRecvResult;
-using ::go2cpp::ChannelSendResult;
-using ::go2cpp::ChannelStatus;
+using ::go2cpp::ContextChannelRecvResult;
+using ::go2cpp::ContextChannelSendResult;
+using ::go2cpp::ContextChannelStatus;
 using ::go2cpp::SelectCase;
 using ::go2cpp::SelectResult;
 
@@ -80,7 +80,7 @@ public:
 
     /** @brief 创建指定容量的 channel；capacity 为 0 表示无缓冲。 */
     explicit Chan(std::size_t capacity)
-        : m_channel(::go2cpp::Channel<T>::Create(capacity)) {}
+        : m_channel(::go2cpp::ContextChannel<T>::Create(capacity)) {}
 
     /** @brief 对应 `make(chan T, capacity)`。 */
     static Chan Make(std::size_t capacity = 0) {
@@ -197,10 +197,10 @@ public:
     }
 
     /** @brief 暴露底层 Channel，便于与既有 API 互操作。 */
-    ::go2cpp::ChannelPtr<T> Raw() const noexcept { return m_channel; }
+    ::go2cpp::ContextChannelPtr<T> Raw() const noexcept { return m_channel; }
 
 private:
-    ::go2cpp::ChannelPtr<T> m_channel;
+    ::go2cpp::ContextChannelPtr<T> m_channel;
 };
 
 /** @brief 对应 `make(chan T, n)` 的自由函数形式。 */

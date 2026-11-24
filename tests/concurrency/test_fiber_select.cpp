@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/runtime.hpp"
 
@@ -38,7 +38,7 @@ int main() {
     auto ch = MakeChannel<int>(1);
 
     auto result = std::make_shared<int>(-1);
-    auto status = std::make_shared<ChannelStatus>(ChannelStatus::kInvalid);
+    auto status = std::make_shared<ContextChannelStatus>(ContextChannelStatus::kInvalid);
 
     auto waiter = go(scheduler, [ch, ctx, result, status] {
       std::vector<SelectCase> cases{RecvCase(ch), DoneCase(ctx)};
@@ -51,7 +51,7 @@ int main() {
       cancel();
     });
     waiter->wait();
-    Check(*result == 1 && *status == ChannelStatus::kCancelled,
+    Check(*result == 1 && *status == ContextChannelStatus::kCancelled,
           "F1 Fiber 内 DoneCase 被另一个 Fiber 取消唤醒");
   }
 

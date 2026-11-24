@@ -95,7 +95,7 @@ const char* PolicyName(scheduler::WakePolicy policy) {
 void TestRunnextChannelPingpong() {
     Scheduler scheduler(MakeConfig(1, 1));
     scheduler.start();
-    auto channel = Channel<int>::Create(0);
+    auto channel = ContextChannel<int>::Create(0);
     std::atomic<int> received{0};
     auto producer = scheduler.spawn([&] {
         for (int i = 0; i < 2000; ++i) {
@@ -390,7 +390,7 @@ void TestRandomMix() {
         std::atomic<int> done{0};
         std::vector<std::shared_ptr<Task>> tasks;
         tasks.reserve(static_cast<std::size_t>(task_count));
-        auto channel = Channel<int>::Create(8);
+        auto channel = ContextChannel<int>::Create(8);
         for (int i = 0; i < task_count; ++i) {
             const unsigned seed = 9000U + static_cast<unsigned>(i) * 131U +
                                   static_cast<unsigned>(round) * 17U;
@@ -453,7 +453,7 @@ void TestRandomMix() {
 void ScenarioProducerConsumer() {
     Scheduler scheduler(MakeConfig(2, 2));
     scheduler.start();
-    auto channel = Channel<int>::Create(16);
+    auto channel = ContextChannel<int>::Create(16);
     std::atomic<long long> sum{0};
     std::atomic<int> consumed{0};
     auto producer = scheduler.spawn([&] {

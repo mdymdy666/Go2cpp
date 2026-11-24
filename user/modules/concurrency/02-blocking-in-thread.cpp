@@ -73,7 +73,7 @@ void ScenarioNativeThreadBlocks() {
 
   std::thread worker([&] {
     const auto begin = std::chrono::steady_clock::now();
-    const ChannelRecvResult<int> got = ch->Recv();
+    const ContextChannelRecvResult<int> got = ch->Recv();
     waited_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - begin)
                         .count());
@@ -82,7 +82,7 @@ void ScenarioNativeThreadBlocks() {
 
   // 故意让接收者先等 120ms：这段时间 worker 线程被 futex 挂起，不做事。
   std::this_thread::sleep_for(120ms);
-  const ChannelSendResult sent = ch->Send(42);
+  const ContextChannelSendResult sent = ch->Send(42);
   worker.join();
 
   std::cout << "  接收线程阻塞了 " << waited_ms.load()
@@ -97,14 +97,14 @@ void ScenarioSingleThreadSelfDeadlock() {
   std::clog << "[场景2][默认] 单线程先 Send 后 Recv：无接收者，永远等不到\n";
   auto solo = MakeChannel<int>(0);
   const auto begin = std::chrono::steady_clock::now();
-  const ChannelSendResult result = solo->SendFor(1, 150ms);
+  const ContextChannelSendResult result = solo->SendFor(1, 150ms);
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - begin)
                            .count();
 
-  std::cout << "  SendFor(150ms).status = " << ChannelStatusName(result.status)
+  std::cout << "  SendFor(150ms).status = " << ContextChannelStatusName(result.status)
             << "，实际等待 " << elapsed << "ms（预期 kTimedOut / >= 150）\n";
-  Check(result.status == ChannelStatus::kTimedOut,
+  Check(result.status == ContextChannelStatus::kTimedOut,
         "无接收者时 SendFor 应超时返回");
   std::clog << "  若换成 Send：这里永远回不来，下一行 Recv 永远执行不到 —— 自死锁。\n";
 }
@@ -115,7 +115,7 @@ void ScenarioRunInFiber(Scheduler& scheduler) {
   auto ch = MakeChannel<int>(0);
   auto sender = scheduler.Go([ch] { (void)ch->Send(9); });
 
-  const ChannelRecvResult<int> got = ch->Recv();
+  const ContextChannelRecvResult<int> got = ch->Recv();
   Check(got.Ok() && got.value.has_value() && *got.value == 9,
         "Fiber 发送方与线程接收方应完成交接");
   Check(sender->wait_for(2s), "发送 Fiber 应正常结束");
@@ -127,15 +127,15 @@ void ScenarioRunInFiber(Scheduler& scheduler) {
 void ScenarioBufferedTrySend() {
   std::clog << "[场景4][可选] 带缓冲 + TrySend：发不进去就立刻返回\n";
   auto ch = MakeChannel<int>(2);
-  const ChannelSendResult first = ch->TrySend(1);
-  const ChannelSendResult second = ch->TrySend(2);
-  const ChannelSendResult overflow = ch->TrySend(3);
+  const ContextChannelSendResult first = ch->TrySend(1);
+  const ContextChannelSendResult second = ch->TrySend(2);
+  const ContextChannelSendResult overflow = ch->TrySend(3);
 
-  std::cout << "  第 1/2 次 TrySend: " << ChannelStatusName(first.status) << "/"
-            << ChannelStatusName(second.status) << "；第 3 次: "
-            << ChannelStatusName(overflow.status) << "（预期 kReady/kReady/kWouldBlock）\n";
+  std::cout << "  第 1/2 次 TrySend: " << ContextChannelStatusName(first.status) << "/"
+            << ContextChannelStatusName(second.status) << "；第 3 次: "
+            << ContextChannelStatusName(overflow.status) << "（预期 kReady/kReady/kWouldBlock）\n";
   Check(first.Ok() && second.Ok(), "缓冲未满时 TrySend 应成功");
-  Check(overflow.status == ChannelStatus::kWouldBlock,
+  Check(overflow.status == ContextChannelStatus::kWouldBlock,
         "缓冲满时 TrySend 应返回 kWouldBlock");
 }
 

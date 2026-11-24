@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/runtime.hpp"
 
@@ -234,7 +234,7 @@ void TestNativeReversedOrder() {
         cases.push_back(SendCase(first, i));
       }
       const auto result = Select(cases);
-      if (!result.selected || result.status != ChannelStatus::kReady) {
+      if (!result.selected || result.status != ContextChannelStatus::kReady) {
         failed.fetch_add(1, std::memory_order_relaxed);
       }
       completed.fetch_add(1, std::memory_order_relaxed);
@@ -285,7 +285,7 @@ void TestFiberReversedOrder(Scheduler& scheduler) {
           cases.push_back(SendCase(first, i));
         }
         const auto result = Select(cases);
-        if (!result.selected || result.status != ChannelStatus::kReady) {
+        if (!result.selected || result.status != ContextChannelStatus::kReady) {
           failed->fetch_add(1, std::memory_order_relaxed);
         }
         completed->fetch_add(1, std::memory_order_relaxed);
@@ -321,7 +321,7 @@ void TestSameChannelTwice(Scheduler& scheduler) {
           cases.push_back(RecvCase(channel));
         }
         const auto result = Select(cases);
-        if (result.selected && result.status == ChannelStatus::kReady) {
+        if (result.selected && result.status == ContextChannelStatus::kReady) {
           completed->fetch_add(1, std::memory_order_relaxed);
         }
       }
@@ -340,7 +340,7 @@ void TestSameChannelTwice(Scheduler& scheduler) {
 
 void TestRandomSelectStress(Scheduler& scheduler) {
   Watchdog watchdog(60s, "L5 随机 select 压力");
-  std::vector<ChannelPtr<int>> channels;
+  std::vector<ContextChannelPtr<int>> channels;
   for (std::size_t capacity : {0u, 1u, 4u, 16u}) {
     channels.push_back(MakeChannel<int>(capacity));
   }
@@ -381,8 +381,8 @@ void TestRandomSelectStress(Scheduler& scheduler) {
             Select(cases, {}, std::optional<ContextDuration>(200ms));
         if (result.selected) {
           selected->fetch_add(1, std::memory_order_relaxed);
-        } else if (result.status == ChannelStatus::kTimedOut ||
-                   result.status == ChannelStatus::kDeadlineExceeded) {
+        } else if (result.status == ContextChannelStatus::kTimedOut ||
+                   result.status == ContextChannelStatus::kDeadlineExceeded) {
           timed_out->fetch_add(1, std::memory_order_relaxed);
         } else {
           failed->fetch_add(1, std::memory_order_relaxed);
@@ -458,7 +458,7 @@ void TestNativeFiberMixed(Scheduler& scheduler) {
       for (;;) {
         std::vector<SelectCase> cases{RecvCase(channel), AfterCase(5ms)};
         const auto result = Select(cases);
-        if (result.selected && result.status == ChannelStatus::kReady &&
+        if (result.selected && result.status == ContextChannelStatus::kReady &&
             result.index == 0) {
           received->fetch_add(1, std::memory_order_relaxed);
         }
@@ -501,7 +501,7 @@ void TestThreeChannelReversed() {
       cases.push_back(RecvCase(orders));
       cases.push_back(SendCase(acks, i));
       const auto result = Select(cases);
-      if (result.selected && result.status == ChannelStatus::kReady) {
+      if (result.selected && result.status == ContextChannelStatus::kReady) {
         completed.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -514,7 +514,7 @@ void TestThreeChannelReversed() {
       cases.push_back(SendCase(orders, i));
       cases.push_back(SendCase(deps, i));
       const auto result = Select(cases);
-      if (result.selected && result.status == ChannelStatus::kReady) {
+      if (result.selected && result.status == ContextChannelStatus::kReady) {
         completed.fetch_add(1, std::memory_order_relaxed);
       }
     }

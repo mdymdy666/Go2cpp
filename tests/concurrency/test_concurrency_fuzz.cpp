@@ -45,7 +45,7 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 using go2cpp::Background;
-using go2cpp::ChannelPtr;
+using go2cpp::ContextChannelPtr;
 using go2cpp::MakeChannel;
 using go2cpp::core::FutexMutex;
 using go2cpp::core::ParkingCondition;
@@ -122,7 +122,7 @@ struct RoundState {
     ConditionVariable cv;
     ParkingCondition pc;
     std::mutex pc_mutex;
-    ChannelPtr<int> channel;
+    ContextChannelPtr<int> channel;
 
     // 守恒计数（全部操作成对）。
     std::atomic<long long> mutex_lock{0};

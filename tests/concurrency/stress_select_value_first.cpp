@@ -90,9 +90,9 @@ bool RunCloseRace(long long ops) {
     if (per_channel < 1000) {
         return Fail("close", "ops 太小");
     }
-    std::vector<ChannelPtr<long long>> channels;
+    std::vector<ContextChannelPtr<long long>> channels;
     for (int i = 0; i < kChannels; ++i) {
-        channels.push_back(Channel<long long>::Create(4));
+        channels.push_back(ContextChannel<long long>::Create(4));
     }
     const std::vector<SelectCase> cases{RecvCase(channels[0]),
                                         RecvCase(channels[1]),
@@ -146,7 +146,7 @@ bool RunCloseRace(long long ops) {
         }
         const auto result =
             Select(cases, {}, std::optional<ContextDuration>(200ms));
-        if (result.selected && result.status == ChannelStatus::kReady &&
+        if (result.selected && result.status == ContextChannelStatus::kReady &&
             result.ok) {
             if (result.index >= static_cast<std::size_t>(kChannels)) {
                 return Fail("close", "Select 返回越界下标");
@@ -163,7 +163,7 @@ bool RunCloseRace(long long ops) {
             ++received;
             continue;
         }
-        if (result.status == ChannelStatus::kClosed) {
+        if (result.status == ContextChannelStatus::kClosed) {
             ++closed_events;
             // 有值优先的直接证据：closed 返回时，所有**已关闭**通道的缓冲
             // 必须为空（关闭后不会有新值入队，Len 只减不增）。
@@ -174,7 +174,7 @@ bool RunCloseRace(long long ops) {
             }
             continue;
         }
-        if (result.status == ChannelStatus::kTimedOut) {
+        if (result.status == ContextChannelStatus::kTimedOut) {
             continue;
         }
         std::fprintf(stderr, "[FAIL] close: 非法结果 index=%zu status=%d\n",
@@ -216,9 +216,9 @@ bool RunRandomSelect(long long ops) {
     if (per_channel < 1000) {
         return Fail("random", "ops 太小");
     }
-    std::vector<ChannelPtr<long long>> channels;
+    std::vector<ContextChannelPtr<long long>> channels;
     for (int i = 0; i < kChannels; ++i) {
-        channels.push_back(Channel<long long>::Create(16));
+        channels.push_back(ContextChannel<long long>::Create(16));
     }
     // 每通道的值由原子计数生成：值唯一，消费者用 sum + count 校验完整性。
     std::vector<std::shared_ptr<std::atomic<long long>>> next_value;
@@ -285,7 +285,7 @@ bool RunRandomSelect(long long ops) {
                     continue;
                 }
                 if (result.index < channels.size() &&
-                    result.status == ChannelStatus::kReady && result.ok) {
+                    result.status == ContextChannelStatus::kReady && result.ok) {
                     const long long value = result.Value<long long>().value_or(-1);
                     recv_count[result.index]->fetch_add(1,
                                                         std::memory_order_relaxed);
@@ -348,9 +348,9 @@ bool RunFiberMixed(long long ops) {
     Scheduler scheduler(4);
     scheduler.start();
 
-    std::vector<ChannelPtr<long long>> channels;
+    std::vector<ContextChannelPtr<long long>> channels;
     for (int i = 0; i < kChannels; ++i) {
-        channels.push_back(Channel<long long>::Create(8));
+        channels.push_back(ContextChannel<long long>::Create(8));
     }
     std::vector<std::shared_ptr<std::atomic<long long>>> expected;
     std::vector<std::shared_ptr<std::atomic<long long>>> received;
@@ -372,10 +372,10 @@ bool RunFiberMixed(long long ops) {
                 const auto result =
                     Select({RecvCase(channels[c])}, {},
                            std::optional<ContextDuration>(5ms));
-                if (result.status == ChannelStatus::kClosed) {
+                if (result.status == ContextChannelStatus::kClosed) {
                     break;
                 }
-                if (result.selected && result.status == ChannelStatus::kReady &&
+                if (result.selected && result.status == ContextChannelStatus::kReady &&
                     result.ok) {
                     const long long value =
                         result.Value<long long>().value_or(-1);
@@ -386,7 +386,7 @@ bool RunFiberMixed(long long ops) {
                     received[c]->fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                if (result.status == ChannelStatus::kTimedOut) {
+                if (result.status == ContextChannelStatus::kTimedOut) {
                     continue;  // 超时兜底：继续等
                 }
                 failures->fetch_add(1, std::memory_order_relaxed);
@@ -447,7 +447,7 @@ bool RunFiberMixed(long long ops) {
 // ---------------------------------------------------------------------------
 
 bool RunCancelTimeout(long long ops) {
-    auto channel = Channel<long long>::Create(1);
+    auto channel = ContextChannel<long long>::Create(1);
     auto cancelled_pair = Context::WithCancel(Context::Background());
     cancelled_pair.second();
     const auto cancelled_ctx = cancelled_pair.first;
@@ -478,7 +478,7 @@ bool RunCancelTimeout(long long ops) {
                     {RecvCase(channel), DoneCase(cancelled_ctx)}, cancelled_ctx,
                     std::optional<ContextDuration>(10ms));
                 if (!(result.selected && result.index == 1 &&
-                      result.status == ChannelStatus::kCancelled)) {
+                      result.status == ContextChannelStatus::kCancelled)) {
                     std::fprintf(stderr,
                                  "[FAIL] cancel: 空+已取消 结果非法 index=%zu "
                                  "status=%d\n",
@@ -492,7 +492,7 @@ bool RunCancelTimeout(long long ops) {
                 const auto result =
                     Select({RecvCase(channel)}, {},
                            std::optional<ContextDuration>(0ms));
-                if (result.status != ChannelStatus::kTimedOut) {
+                if (result.status != ContextChannelStatus::kTimedOut) {
                     std::fprintf(stderr,
                                  "[FAIL] cancel: 0ms 超时 status=%d\n",
                                  static_cast<int>(result.status));
@@ -541,7 +541,7 @@ bool RunCancelTimeout(long long ops) {
 bool RunBench(long long ops) {
     // B1：Send + Select(Recv + Default) 单线程往返。
     {
-        auto channel = Channel<int>::Create(1);
+        auto channel = ContextChannel<int>::Create(1);
         const std::vector<SelectCase> cases{RecvCase(channel), DefaultCase()};
         long long hits = 0;
         const auto start = Clock::now();
@@ -562,8 +562,8 @@ bool RunBench(long long ops) {
     // 旧实现会有一半轮次先命中 closed（有值被遮蔽），因此这里统计命中率
     // 而不是断言 100%，用于改动前后对比。
     {
-        auto closed_channel = Channel<int>::Create(1);
-        auto valued_channel = Channel<int>::Create(1);
+        auto closed_channel = ContextChannel<int>::Create(1);
+        auto valued_channel = ContextChannel<int>::Create(1);
         (void)closed_channel->Close();
         const std::vector<SelectCase> cases{RecvCase(closed_channel),
                                             RecvCase(valued_channel)};

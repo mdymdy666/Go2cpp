@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/network/http.hpp"
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/scheduler/scheduler.hpp"

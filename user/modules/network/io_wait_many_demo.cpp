@@ -52,7 +52,7 @@ void LogInfo(const go2cpp::Logger::ptr& logger, const std::string& message) {
  */
 int main() {
     using namespace std::chrono_literals;
-    using go2cpp::ChannelStatus;
+    using go2cpp::ContextChannelStatus;
     using go2cpp::Context;
     using go2cpp::ContextPtr;
     using go2cpp::IOEvent;
@@ -202,7 +202,7 @@ int main() {
     const auto default_result = Select(
         {RecvCase(empty_channel), go2cpp::DefaultCase()}, context, 100ms);
     const bool default_ok = default_result.selected &&
-                            default_result.status == ChannelStatus::kReady &&
+                            default_result.status == ContextChannelStatus::kReady &&
                             default_result.index == 1;
     GO2CPP_LOG_INFO(logger) << "场景三 DefaultCase selected="
                             << default_result.index << " passed="
@@ -253,7 +253,7 @@ int main() {
         const auto result = Select({RecvCase(never_channel)}, cancel_pair.first,
                                    2s);
         const bool cancelled = !result.selected &&
-                               result.status == ChannelStatus::kCancelled;
+                               result.status == ContextChannelStatus::kCancelled;
         cancel_ok.store(cancelled, std::memory_order_release);
         GO2CPP_LOG_INFO(logger) << "场景四 Context 取消 Select status="
                                 << static_cast<int>(result.status)

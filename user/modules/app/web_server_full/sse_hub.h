@@ -53,7 +53,7 @@ class SseHub final {
     std::size_t subscriber_count() const;
 
    private:
-    using Queue = go2cpp::ChannelPtr<SseEvent>;
+    using Queue = go2cpp::ContextChannelPtr<SseEvent>;
 
     /// @brief AsSse 回调：订阅、推欢迎事件、循环消费直到停止/写失败。
     void Serve(const go2cpp::http::Request& request, go2cpp::sse::Stream& stream);
@@ -63,7 +63,7 @@ class SseHub final {
     go2cpp::bento::HttpServer& m_server;     ///< 非拥有；取 IsStopping 与注册 SSE 路由。
     go2cpp::Scheduler& m_scheduler;          ///< 非拥有；承载 TickLoop Fiber。
     std::chrono::milliseconds m_interval;    ///< tick 间隔。
-    go2cpp::ChannelPtr<int> m_wake;          ///< Stop 唤醒 TickLoop 的通道。
+    go2cpp::ContextChannelPtr<int> m_wake;          ///< Stop 唤醒 TickLoop 的通道。
     std::shared_ptr<go2cpp::Task> m_ticker;  ///< 定时 Fiber 句柄。
 
     mutable std::mutex m_mutex;                        ///< 保护 m_subscribers。
