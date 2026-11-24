@@ -299,3 +299,17 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
     或还有第二个根因**（如 `ReleaseAllocation` 的 `store(size)` 与并发 Release/过期回收竞争）；**根因未完全定位**，
     下一步需在「收到请求 / insert / 回包 / 计数」四处加 DEBUG 日志，在 ctest 负载下抓「少 1」的那次；
 - **新增环境类失败**：`go2cpp_os_kernel_monitor_root`（需 **root + eBPF**）——非 root 环境失败，**环境类**，非产品缺陷。
+
+### 9.12 MinGW Schannel 链接回归修复验证（2026-11-25 04:25）
+
+- **回归**：C1（Windows TLS Schannel）引入 `#pragma comment(lib,"secur32"/"crypt32")`——**只有 MSVC 认**，MinGW 下
+  **6 个 tunnel 目标链接失败**（c018330 前，windows-batch 报告记录）。
+- **修复**（c018330）：`cmake/Go2CppTunnel.cmake` 的 `elseif (WIN32)` 分支加
+  `target_link_libraries(go2cpp_tunnel PUBLIC secur32 crypt32)`。
+- **验证**（2026-11-25 04:25，**强制重建**）：
+  - `cmake -S E:\CodexWorkspace\Go2Cpp-sync -B ...\build-mingw13b`（reconfigure，**必须**——CMakeLists 改了）；
+  - **删除旧 exe** 后重建：`tunnel_server` → **`Linking CXX executable tunnel-server.exe` + `Built target`（rc=0）**；
+    `tunnel_client` 同样成功；
+  - **6 个 tunnel 目标全部链接成功**（`go2cpp_tunnel`/`tunnel_server`/`tunnel_client`/`bench_tunnel`/
+    `go2cpp_tunnel_test`/`go2cpp_tunnel_api_test`）。
+- **结论**：**C1 的 MinGW 链接回归已修复并验证**；C1 的**端到端**仍未验证（沙箱 CAPI 限制 + CLI `_WIN32` 守卫未拆，见 §8 增量）。
