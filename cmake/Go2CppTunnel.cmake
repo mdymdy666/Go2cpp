@@ -62,15 +62,18 @@ target_compile_options(go2cpp_tunnel PRIVATE ${GO2CPP_WARN_FLAGS})
 # 参与编译，走明文分支（Linux 明文可用，但首次用到 GO2CPP_TUNNEL_TLS*
 # 时 warning），不引入任何 OpenSSL 链接依赖。
 # GO2CPP_WITH_TLS 由 cmake/Go2CppOptions.cmake 自适应决定（无 OpenSSL →
-# OFF），这里把开关注入 net.cpp；Windows 的 `_WIN32` 分支是 Schannel 骨架
-# ——只做能力探测 + fail-closed，不调用 SSPI，因此不链接 secur32/OpenSSL。
+# OFF），这里把开关注入 net.cpp。Windows 分支用 **Schannel**（src/tunnel/tls_schannel.hpp，
+# SSPI：AcquireCredentialsHandle/InitializeSecurityContext/EncryptMessage），因此必须链接
+# secur32 + crypt32；tls_schannel.hpp 里的 `#pragma comment(lib, ...)` 只对 MSVC 生效，
+# MinGW 必须由这里显式链接（否则 6 个 tunnel 目标 undefined reference 到 SSPI 符号）。
 target_compile_definitions(go2cpp_tunnel PRIVATE
     GO2CPP_WITH_TLS=$<BOOL:${GO2CPP_WITH_TLS}>)
 if (GO2CPP_WITH_TLS AND NOT WIN32)
     target_link_libraries(go2cpp_tunnel PUBLIC OpenSSL::SSL OpenSSL::Crypto)
     message(STATUS "tunnel: TLS=ON (POSIX net.cpp links OpenSSL)")
 elseif (WIN32)
-    message(STATUS "tunnel: Windows 分支走 Schannel 骨架（TLS 请求 fail-closed，不链接 OpenSSL）")
+    target_link_libraries(go2cpp_tunnel PUBLIC secur32 crypt32)
+    message(STATUS "tunnel: Windows TLS via Schannel (links secur32/crypt32)")
 else()
     message(STATUS "tunnel: TLS=OFF (net.cpp 明文；GO2CPP_TUNNEL_TLS* 被忽略并 warning)")
 endif()
