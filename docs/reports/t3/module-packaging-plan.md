@@ -57,3 +57,37 @@ layer4  tunnel   : tunnel（+ frame/p2p）+ 依赖 layer0/1/2
 - ✅ **依赖地图**（`module-dependency-map.md`，67 库的依赖/闭包）——所有打包工作的基础；
 - ✅ **core-only 试配**（`project-trimming.md`，7.2MB vs 17MB，-57.6%）——**构建裁剪**，与「复用打包」是两件事；
 - ⬜ 拆分 runtime / 按层打包 / 独立目录 / 上传——**未开始**。
+
+## 六、试点结果（2026-11-24，go2cpp_error）
+
+**第一个复用包已产出并通过独立构建**：
+
+- **目录**：`/UserData/CodexWorkSpace/Go2Cpp-modules/base/error/`（项目外；Windows 侧对应 `E:\CodexWorkspace\Go2Cpp-modules\`）；
+- **内容**：`include/go2cpp/error/`（核心头）+ `include/go2cpp/platform/`（随包携带的平台头）+ `src/legacy.cpp` +
+  `CMakeLists.txt` + `README.md`；
+- **独立构建**：`cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release` + `ninja` → **0 error**，产出
+  `libgo2cpp_error.a`（**81 KB**）；
+- **闭包 = 1**（无项目内依赖，符合依赖地图）。
+
+### 打包流程（可复用，后续模块照此）
+
+1. 从 `module-dependency-map.md` 取模块闭包（只带**必要**依赖，不带全量）；
+2. 复制 `src/<mod>/` + `include/go2cpp/<mod>/` + 闭包内头（platform 等）；
+3. 写独立 `CMakeLists.txt`（`add_library(go2cpp_<mod> STATIC ...)` + install 规则）；
+4. 写 `README.md`（依赖/构建/用法/来源/版本）；
+5. **独立目录构建验证**（0 error + 产物存在）；
+6. 记录到本文件（包名/闭包/体积/构建结果）。
+
+### 叶子层待打包清单（按闭包从小到大）
+
+| 模块 | 闭包 | 状态 |
+|---|---:|---|
+| `error` | 1 | ✅ **已完成（试点）** |
+| `hash` | 1 | ⬜ |
+| `log` | 1 | ⬜ |
+| `math` | 1 | ⬜ |
+| `path` | 1 | ⬜ |
+| `platform` | 1 | ⬜（注：它是别人的依赖，单独打包需说明「被依赖」定位） |
+| `encoding` | 2 | ⬜ |
+
+**下一步**：按上表逐个打包（每个 ~30 分钟）→ 再打 `sched`（拆 runtime，2–3 周）→ `net`/`dist`。
