@@ -117,6 +117,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
 endif()
 
 include(cmake/Go2CppOptions.cmake)
+# 模块裁剪开关（GO2CPP_MODULE_<NAME> / GO2CPP_CORE_ONLY），必须在 Options 之后、
+# 各模块 include 之前生效（它会把被裁模块的 GO2CPP_WITH_* 强制 OFF）。
+include(cmake/Go2CppTrimming.cmake)
 # 链接时优化（LTO）：`-DGO2CPP_ENABLE_LTO=ON` 启用，默认 OFF。
 # 默认共享库构建下 LTO 无法跨 DSO 内联，没有性能收益；静态链接时可消
 # 除 math 的跨库调用开销（详见 cmake/Go2CppLto.cmake 与 /tmp/lto.md）。

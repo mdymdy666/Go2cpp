@@ -1,5 +1,11 @@
 if (GO2CPP_BUILD_TESTS)
     enable_testing()
+    # 裁剪构建（GO2CPP_CORE_ONLY 或非全量模块）：上层模块目标不存在，
+    # 全量测试集无法链接 —— 改用只依赖 core 的测试集并提前返回。
+    if (NOT GO2CPP_FULL_MODULES)
+        include(cmake/Go2CppCoreTests.cmake)
+        return()
+    endif()
 
     # ---- 可选模块（app / media / go_api）的测试接线 ----
     # 这三个模块在根 CMakeLists 里的开关默认 OFF（生产构建不需要它们），但各自
