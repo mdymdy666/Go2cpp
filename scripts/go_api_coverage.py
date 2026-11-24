@@ -74,6 +74,8 @@ PKG_MAP = {
     "strings": ["tools/strings.hpp", "go/aliases.hpp"],
     "strconv": ["tools/strconv.hpp", "tools/strconv_core.hpp", "go/aliases.hpp"],
     "sort": ["tools/sort.hpp", "sort.hpp", "go/aliases.hpp"],
+    "slices": ["slices.hpp"],
+    "maps": ["maps.hpp"],
     "math": ["math/math.hpp"],
     "math/rand": ["math/rand.hpp"],
     "time": ["tools/time.hpp", "go/time.go.hpp", "go/aliases.hpp"],
