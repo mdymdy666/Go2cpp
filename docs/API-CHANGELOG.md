@@ -26,5 +26,5 @@
   别名 209 / 变量 41；HEAD `0ecc57e`，include 子树 `3e8cc01`
 - **兼容性**：初始版本，无破坏性变更
 - **豁免**：内部头（`detail/`、`*.inc`、`*_internal.hpp`、`*_detail.hpp`）与 6 个 `.h` 转发头不受冻结约束
-- **验证**：`python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/api_surface_scan.py \
-  --root /UserData/CodexWorkSpace/Go2cpp --json /tmp/api_surface.json`（期望 `symbols_dedup=3978`）
+- **验证**：`python3 scripts/api_surface_scan.py --root . --json /tmp/api_surface.json`
+  （期望 `symbols_dedup=3978`；扫描器随提交 `dd41a7e` 入库）

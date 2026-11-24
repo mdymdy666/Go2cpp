@@ -1,8 +1,10 @@
 # T3 · 公开 API 表面清单与 v1.0.0 冻结声明
 
 > **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
-> **分支 / HEAD**：`feat/isolated` / `0ecc57e`（`git log -1`：2026-11-24 16:10:53 +0800）
+> **分支**：`feat/isolated` · **扫描基线 HEAD**：`0ecc57e`（`git log -1` 复核于 2026-11-24 16:10:53 +0800）
+> **产物提交**：`dd41a7e`（仅新增 `docs/` 两文件与 `scripts/api_surface_scan.py`，include 子树未变）
 > **include 子树**：`3e8cc01`（`git rev-parse HEAD:include/go2cpp`，扫描前后一致）
+> **HEAD 漂移**：撰写时 HEAD `79f68c4`（后续提交只改 `docs/`）；清单以 include 子树 `3e8cc01` 为准
 > **扫描日期**：2026-11-24 · **只读**（未编译全量、未改 `src/`/`include/`、未 commit）
 
 ## 1. 冻结范围
@@ -112,17 +114,17 @@
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
-python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/api_surface_scan.py \
-  --root /UserData/CodexWorkSpace/Go2cpp --json /tmp/api_surface.json
+python3 scripts/api_surface_scan.py --root . --json /tmp/api_surface.json
 # 期望：hpp_total=433 hpp_scanned=421 hpp_skipped_internal=12
 #       raw_decls=4236 qualified_skipped=163 symbols_dedup=3978
 
-# AST 独立对拍（7 个自包含头；需 clang++ ≥ 18）
+# AST 独立对拍（7 个自包含头；需 clang++ ≥ 18；辅助脚本未入库）
 python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/compare_ast_vs_scan.py
 ```
 
-扫描器 `sha256=6d08d1f684b913a4…bec52a5`（600 行，Python 3.12，仅标准库；项目外工具目录，
-不在仓库内，未提交）。同一输入重复运行两次，JSON `sha256` 均为 `75ef549c…`（确定性输出）。
+扫描器已入库 `scripts/api_surface_scan.py`（600 行，Python 3.12 标准库，
+`sha256=6d08d1f684b913a4…bec52a5`，提交 `dd41a7e`）；同一输入重复运行两次，JSON `sha256`
+均为 `75ef549c…`（确定性输出）。
 
 ## 8. 已知缺口与风险（不阻塞冻结）
 

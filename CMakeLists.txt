@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(go2cpp_runtime VERSION 0.1.0 LANGUAGES CXX)
+# 版本：v1.0.0 = 首次 API 冻结（见 docs/reports/t3/api-surface-freeze.md）。
+# 冻结后：公开符号只增不改；删除/改名需 major + deprecated 过渡（docs/API-CHANGELOG.md）。
+project(go2cpp_runtime VERSION 1.0.0 LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # 编译器选项兼容层（MSVC / GCC 分支）
