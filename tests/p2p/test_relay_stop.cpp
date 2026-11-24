@@ -135,7 +135,8 @@ void TestStopWithAllocations(std::size_t client_count) {
         client_config.server = server.listen_endpoint();
         client_config.request_timeout = 500ms;
         client_config.allocate_attempts = 3;
-        client_config.requested_lifetime_ms = 10000;
+        client_config.requested_lifetime_ms = 60000;  // 10s 太短：101 个 client 串行建立若超 10s，最早的
+                                                 // allocation 会被过期回收，count 少 1（2026-11-25 定位）
         auto client = std::make_unique<RelayClient>(transport.get(), client_config);
         if (!client->Allocate(&error)) {
             std::fprintf(stderr, "[relay-stop] client %zu Allocate 失败: %s\n", i,
@@ -155,6 +156,7 @@ void TestStopWithAllocations(std::size_t client_count) {
     for (int i = 0; i < 200 && server.allocation_count() != allocated; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    // 诊断打印已移除（2026-11-25，定位阶段完成）；保留 CHECK。
     CHECK(server.allocation_count() == allocated);
 
     const auto begin = Clock::now();

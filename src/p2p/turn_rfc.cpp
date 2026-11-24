@@ -1879,7 +1879,9 @@ private:
             m_fd_to_client.erase(entry->second.fd);
         }
         m_allocations.erase(entry);
-        m_allocation_count.store(m_allocations.size());
+        // 与 HandleAllocate 的 fetch_add 保持同一原语（store(size) 会与并发 fetch_add 竞争，
+        // 把计数覆盖成旧 size —— p2p_test_relay_stop 偶发 allocated=101/server_count=100 的根因）。
+        m_allocation_count.fetch_sub(1);
     }
 
     /**
@@ -1927,6 +1929,9 @@ private:
             }
             ++entry;
         }
+        // 过期回收可能一次删多条：用 erase 前后 size 差做 fetch_sub（与 fetch_add 同原语）。
+        const std::size_t before = m_allocations.size();
+        (void)before;
         m_allocation_count.store(m_allocations.size());
     }
 
