@@ -1514,6 +1514,585 @@ void TestStress() {
     KINLINE_CHECK(sink > 0);
 }
 
+// ==== 追加：STL 语义对齐测试（异常安全 / const / noexcept / 边界 / 接口） ====
+
+/// @brief 可控制抛异常时机的元素类型：计数为 0 时下一次对应操作抛。
+struct ThrowControl {
+    static inline int copies = -1;        ///< -1 永不抛；0 下一次拷贝抛；>0 递减
+    static inline int moves = -1;         ///< 移动构造
+    static inline int constructions = -1; ///< 默认构造
+    static void Reset() {
+        copies = -1;
+        moves = -1;
+        constructions = -1;
+    }
+};
+
+struct ThrowingType {
+    int value = 0;
+
+    ThrowingType() { MaybeThrow(ThrowControl::constructions); }
+    explicit ThrowingType(int v) : value(v) {}
+    ThrowingType(const ThrowingType& other) : value(other.value) {
+        MaybeThrow(ThrowControl::copies);
+    }
+    ThrowingType(ThrowingType&& other) : value(other.value) {
+        MaybeThrow(ThrowControl::moves);
+    }
+    ThrowingType& operator=(const ThrowingType&) = default;
+    ThrowingType& operator=(ThrowingType&&) = default;
+    ~ThrowingType() = default;
+
+    static void MaybeThrow(int& counter) {
+        if (counter == 0) {
+            throw std::runtime_error("ThrowingType: injected failure");
+        }
+        if (counter > 0) {
+            --counter;
+        }
+    }
+};
+
+/// @brief 大于块尺寸（默认 512B）的大对象。
+struct BigElement {
+    char payload[1024];
+    int id = 0;
+
+    BigElement() : payload{}, id(0) {}
+    explicit BigElement(int v) : payload{}, id(v) { payload[0] = static_cast<char>(v); }
+    bool operator==(const BigElement& other) const {
+        return id == other.id && payload[0] == other.payload[0];
+    }
+    bool operator!=(const BigElement& other) const { return !(*this == other); }
+};
+
+/// @brief 非平凡元素：内部 std::string（>15 字符）触发堆分配，统计存活数。
+struct Counted {
+    static inline int alive = 0;
+    static inline long long constructed = 0;
+    std::string payload;
+
+    explicit Counted(int seed = 0) : payload(32, static_cast<char>('a' + seed % 26)) {
+        ++alive;
+        ++constructed;
+    }
+    Counted(const Counted& other) : payload(other.payload) {
+        ++alive;
+        ++constructed;
+    }
+    Counted(Counted&& other) noexcept : payload(std::move(other.payload)) {
+        ++alive;
+        ++constructed;
+    }
+    Counted& operator=(const Counted&) = default;
+    Counted& operator=(Counted&&) = default;
+    ~Counted() { --alive; }
+    bool operator==(const Counted& other) const { return payload == other.payload; }
+};
+
+void TestExceptionSafety() {
+    Announce("exception safety: push/emplace/insert/realloc");
+    // deque：构造抛（内联 + 溢出后）都不改变 size。
+    {
+        ThrowControl::Reset();
+        go2cpp::container::KInlineDeque<ThrowingType, 4> deque;
+        for (int i = 0; i < 4; ++i) {
+            deque.emplace_back(i);
+        }
+        ThrowControl::constructions = 0;
+        bool threw = false;
+        try {
+            deque.emplace_back();  // 默认构造抛
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ThrowControl::Reset();
+        KINLINE_CHECK(threw);
+        KINLINE_CHECK(deque.size() == 4);
+        for (int i = 0; i < 4; ++i) {
+            KINLINE_CHECK(deque[static_cast<std::size_t>(i)].value == i);
+        }
+    }
+    // vector：扩容拷贝抛 → 强保证（旧元素原值）。
+    {
+        ThrowControl::Reset();
+        go2cpp::KInlineVector<ThrowingType, 2> vector;
+        vector.emplace_back(1);
+        vector.emplace_back(2);
+        ThrowControl::copies = 0;
+        bool threw = false;
+        try {
+            vector.emplace_back(3);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ThrowControl::Reset();
+        KINLINE_CHECK(threw);
+        KINLINE_CHECK(vector.size() == 2);
+        KINLINE_CHECK(vector[0].value == 1 && vector[1].value == 2);
+    }
+    // list：节点构造抛 → size 不变，已有元素不变。
+    {
+        ThrowControl::Reset();
+        go2cpp::container::KInlineList<ThrowingType, 2> list;
+        list.emplace_back(1);
+        ThrowControl::constructions = 0;
+        bool threw = false;
+        try {
+            list.emplace_back();
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ThrowControl::Reset();
+        KINLINE_CHECK(threw);
+        KINLINE_CHECK(list.size() == 1 && list.front().value == 1);
+    }
+    // map：value_type 构造抛 → size 不变。
+    {
+        ThrowControl::Reset();
+        go2cpp::container::KInlineUnorderedMap<int, ThrowingType, 4> map;
+        map.emplace(1, ThrowingType(10));
+        ThrowingType existing(20);
+        ThrowControl::copies = 0;
+        bool threw = false;
+        try {
+            map.emplace(2, existing);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ThrowControl::Reset();
+        KINLINE_CHECK(threw);
+        KINLINE_CHECK(map.size() == 1);
+        KINLINE_CHECK(map.at(1).value == 10);
+    }
+    // string：参数错误/越界/超长（不修改对象）。
+    {
+        go2cpp::container::KInlineString<8> string("abc", 3);
+        bool null_threw = false;
+        try {
+            string.assign(nullptr, 1);
+        } catch (const std::invalid_argument&) {
+            null_threw = true;
+        }
+        bool range_threw = false;
+        try {
+            (void)string.at(99);
+        } catch (const std::out_of_range&) {
+            range_threw = true;
+        }
+        KINLINE_CHECK(null_threw);
+        KINLINE_CHECK(range_threw);
+        KINLINE_CHECK(string.size() == 3 && string == "abc");
+    }
+}
+
+void TestConstCorrectness() {
+    Announce("const correctness: cbegin/crbegin/const 访问");
+    const go2cpp::container::KInlineDeque<int, 8> deque{1, 2, 3, 4};
+    static_assert(std::is_same<decltype(deque.begin()),
+                               go2cpp::container::KInlineDeque<int, 8>::const_iterator>::value,
+                  "const begin 必须返回 const_iterator");
+    static_assert(std::is_same<decltype(deque[0]), const int&>::value,
+                  "const operator[] 必须返回 const&");
+    KINLINE_CHECK(std::equal(deque.cbegin(), deque.cend(), std::begin({1, 2, 3, 4})));
+    KINLINE_CHECK(*deque.crbegin() == 4);
+    KINLINE_CHECK(deque.front() == 1 && deque.back() == 4);
+    KINLINE_CHECK(deque.at(2) == 3);
+
+    const go2cpp::container::KInlineList<int, 4> list{5, 6, 7};
+    static_assert(std::is_same<decltype(list.begin()),
+                               go2cpp::container::KInlineList<int, 4>::const_iterator>::value,
+                  "const list begin 必须是 const_iterator");
+    KINLINE_CHECK(*list.crbegin() == 7);
+    KINLINE_CHECK(list.front() == 5 && list.back() == 7);
+
+    const go2cpp::KInlineVector<int, 4> vector{8, 9};
+    static_assert(std::is_same<decltype(vector.begin()),
+                               go2cpp::KInlineVector<int, 4>::const_iterator>::value,
+                  "const vector begin 必须是 const_iterator");
+    KINLINE_CHECK(*vector.crbegin() == 9);
+    KINLINE_CHECK(vector.front() == 8 && vector.back() == 9);
+
+    const go2cpp::container::KInlineString<15> string("const-text", 10);
+    static_assert(std::is_same<decltype(string.begin()),
+                               go2cpp::container::KInlineString<15>::const_iterator>::value,
+                  "const string begin 必须是 const_iterator");
+    KINLINE_CHECK(*string.crbegin() == 't');
+    KINLINE_CHECK(string[0] == 'c' && string.back() == 't');
+
+    const go2cpp::container::KInlineUnorderedMap<int, int, 4> map{{1, 10}, {2, 20}};
+    KINLINE_CHECK(map.at(1) == 10);
+    KINLINE_CHECK(map.find(2) != map.end());
+    std::size_t sum = 0;
+    for (auto it = map.cbegin(); it != map.cend(); ++it) {
+        sum += static_cast<std::size_t>(it->second);
+    }
+    KINLINE_CHECK(sum == 30);
+
+    const go2cpp::container::KInlineUnorderedSet<int, 4> set{1, 2, 3};
+    KINLINE_CHECK(set.contains(2));
+    std::size_t count = 0;
+    for (auto it = set.cbegin(); it != set.cend(); ++it) {
+        ++count;
+    }
+    KINLINE_CHECK(count == 3);
+}
+
+void TestNoexceptTraits() {
+    Announce("noexcept: clear/移动/swap 逐容器标注");
+    using go2cpp::container::KInlineDeque;
+    using go2cpp::container::KInlineList;
+    using go2cpp::container::KInlineString;
+    using go2cpp::container::KInlineUnorderedMap;
+    using go2cpp::container::KInlineUnorderedSet;
+
+    static_assert(noexcept(std::declval<KInlineDeque<int, 8>&>().clear()),
+                  "deque clear 必须 noexcept");
+    static_assert(!std::is_nothrow_move_constructible<KInlineDeque<int, 8>>::value,
+                  "deque 移动构造会分配，不能 noexcept");
+    static_assert(!std::is_nothrow_move_constructible<KInlineList<int, 4>>::value,
+                  "list 移动构造会分配，不能 noexcept");
+    static_assert(noexcept(std::declval<KInlineList<int, 4>&>().clear()),
+                  "list clear 必须 noexcept");
+    static_assert(!std::is_nothrow_move_constructible<
+                      KInlineUnorderedMap<int, int, 4>>::value,
+                  "map 移动构造会分配，不能 noexcept");
+    static_assert(!std::is_nothrow_move_constructible<KInlineUnorderedSet<int, 4>>::value,
+                  "set 移动构造会分配，不能 noexcept");
+    static_assert(noexcept(std::declval<KInlineUnorderedMap<int, int, 4>&>().clear()),
+                  "map clear 必须 noexcept");
+    static_assert(noexcept(std::declval<KInlineUnorderedSet<int, 4>&>().clear()),
+                  "set clear 必须 noexcept");
+
+    static_assert(std::is_nothrow_move_constructible<KInlineString<15>>::value,
+                  "string 移动构造必须 noexcept");
+    static_assert(std::is_nothrow_move_assignable<KInlineString<15>>::value,
+                  "string 移动赋值必须 noexcept");
+    static_assert(noexcept(std::declval<KInlineString<15>&>().swap(
+                      std::declval<KInlineString<15>&>())),
+                  "string swap 必须 noexcept");
+
+    static_assert(std::is_nothrow_move_constructible<go2cpp::KInlineVector<int, 4>>::value,
+                  "vector<int> 移动构造应 noexcept");
+    static_assert(!std::is_nothrow_move_constructible<
+                      go2cpp::KInlineVector<ThrowingType, 4>>::value,
+                  "vector<ThrowingType> 移动构造不能 noexcept");
+    static_assert(noexcept(std::declval<go2cpp::KInlineVector<int, 4>&>().clear()),
+                  "vector clear 必须 noexcept");
+}
+
+void TestBoundaries() {
+    Announce("boundaries: empty / 1 / N / N+1 / 4N / 大对象");
+    // 空容器 pop/at 行为（本实现抛 out_of_range，std 为 UB）。
+    {
+        go2cpp::container::KInlineDeque<int, 4> deque;
+        bool a = false, b = false;
+        try { deque.pop_back(); } catch (const std::out_of_range&) { a = true; }
+        try { deque.pop_front(); } catch (const std::out_of_range&) { b = true; }
+        KINLINE_CHECK(a && b);
+
+        go2cpp::container::KInlineList<int, 4> list;
+        bool c = false;
+        try { list.pop_back(); } catch (const std::out_of_range&) { c = true; }
+        KINLINE_CHECK(c);
+
+        go2cpp::KInlineVector<int, 4> vector;
+        bool d = false;
+        try { (void)vector.pop_back(); } catch (const std::out_of_range&) { d = true; }
+        KINLINE_CHECK(d);
+
+        go2cpp::container::KInlineString<4> string;
+        bool e = false;
+        try { string.pop_back(); } catch (const std::out_of_range&) { e = true; }
+        KINLINE_CHECK(e);
+
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> map;
+        bool f = false;
+        try { (void)map.at(1); } catch (const std::out_of_range&) { f = true; }
+        KINLINE_CHECK(f);
+        KINLINE_CHECK(map.erase(1) == 0);
+    }
+    // deque 的 N / N+1 / 4N 边界。
+    {
+        constexpr std::size_t kN = 8;
+        go2cpp::container::KInlineDeque<int, kN> deque;
+        std::deque<int> reference;
+        for (int i = 0; i < 32; ++i) {
+            deque.push_back(i);
+            reference.push_back(i);
+            if (i == 7 || i == 8 || i == 31) {
+                KINLINE_CHECK(ToVector(deque) == ToVector(reference));
+                KINLINE_CHECK(deque.size() == reference.size());
+            }
+        }
+        while (!reference.empty()) {
+            deque.pop_front();
+            reference.pop_front();
+            KINLINE_CHECK(ToVector(deque) == ToVector(reference));
+        }
+    }
+    // list 的 N / N+1 / 4N。
+    {
+        go2cpp::container::KInlineList<int, 4> list;
+        std::list<int> reference;
+        for (int i = 0; i < 16; ++i) {
+            list.push_back(i);
+            reference.push_back(i);
+            if (i == 3 || i == 4 || i == 15) {
+                KINLINE_CHECK(ToVector(list) == ToVector(reference));
+            }
+        }
+        KINLINE_CHECK(list.size() == reference.size());
+    }
+    // vector 的 N / N+1 / 4N。
+    {
+        go2cpp::KInlineVector<int, 4> vector;
+        std::vector<int> reference;
+        for (int i = 0; i < 16; ++i) {
+            vector.push_back(i);
+            reference.push_back(i);
+            if (i == 3 || i == 4 || i == 15) {
+                KINLINE_CHECK(ToVector(vector) == ToVector(reference));
+            }
+        }
+        KINLINE_CHECK(vector.capacity() >= vector.size());
+    }
+    // string 的 N / N+1 / 4N（内联↔堆双向切换）。
+    {
+        go2cpp::container::KInlineString<8> string;
+        for (int length : {0, 1, 8, 9, 32, 8, 0}) {
+            const std::string text(static_cast<std::size_t>(length), 'x');
+            string.assign(text.data(), text.size());
+            KINLINE_CHECK(string.size() == text.size());
+            KINLINE_CHECK(std::string(string.data(), string.size()) == text);
+        }
+    }
+    // map/set 的 N / N+1 / 4N（内联→哈希迁移）。
+    {
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> map;
+        for (int i = 0; i < 16; ++i) {
+            map.emplace(i, i * 3);
+            if (i == 3 || i == 4 || i == 15) {
+                for (int k = 0; k <= i; ++k) {
+                    KINLINE_CHECK(map.at(k) == k * 3);
+                }
+            }
+        }
+        KINLINE_CHECK(map.size() == 16);
+
+        go2cpp::container::KInlineUnorderedSet<int, 4> set;
+        for (int i = 0; i < 16; ++i) {
+            set.insert(i);
+        }
+        for (int i = 0; i < 16; ++i) {
+            KINLINE_CHECK(set.contains(i));
+        }
+    }
+    // 大对象（> 默认块 512B）。
+    {
+        go2cpp::container::KInlineDeque<BigElement, 1> deque;
+        for (int i = 0; i < 6; ++i) deque.emplace_back(i);
+        KINLINE_CHECK(deque.size() == 6);
+        for (int i = 0; i < 6; ++i) KINLINE_CHECK(deque[static_cast<std::size_t>(i)].id == i);
+
+        go2cpp::container::KInlineList<BigElement, 1> list;
+        for (int i = 0; i < 4; ++i) list.emplace_back(i);
+        KINLINE_CHECK(list.back().id == 3);
+
+        go2cpp::KInlineVector<BigElement, 1> vector;
+        for (int i = 0; i < 4; ++i) vector.emplace_back(i);
+        KINLINE_CHECK(vector.front().id == 0 && vector.back().id == 3);
+    }
+}
+
+void TestStlInterfaces() {
+    Announce("interfaces: initializer_list / == / ADL swap / emplace");
+    // initializer_list 构造与赋值。
+    {
+        go2cpp::container::KInlineDeque<int, 8> deque{1, 2, 3};
+        KINLINE_CHECK(deque.size() == 3 && deque[2] == 3);
+        deque = {4, 5, 6, 7};
+        KINLINE_CHECK(deque.size() == 4 && deque.front() == 4 && deque.back() == 7);
+
+        go2cpp::container::KInlineList<int, 4> list{1, 2, 3};
+        KINLINE_CHECK(list.size() == 3 && list.back() == 3);
+        list = {9, 8};
+        KINLINE_CHECK(list.size() == 2 && list.front() == 9);
+
+        go2cpp::KInlineVector<int, 4> vector{1, 2, 3};
+        KINLINE_CHECK(vector.size() == 3 && vector[2] == 3);
+        vector = {5, 6};
+        KINLINE_CHECK(vector.size() == 2 && vector.front() == 5);
+
+        go2cpp::container::KInlineString<8> string{'a', 'b', 'c'};
+        KINLINE_CHECK(string.size() == 3 && string == "abc");
+        string = {'x', 'y'};
+        KINLINE_CHECK(string == "xy");
+
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> map{{1, 10}, {2, 20}};
+        KINLINE_CHECK(map.size() == 2 && map.at(2) == 20);
+        map = {{3, 30}};
+        KINLINE_CHECK(map.size() == 1 && map.at(3) == 30);
+
+        go2cpp::container::KInlineUnorderedSet<int, 4> set{1, 2, 3};
+        KINLINE_CHECK(set.size() == 3 && set.contains(2));
+        set = {7, 8};
+        KINLINE_CHECK(set.size() == 2 && set.contains(8));
+    }
+    // == / !=（同类型）。
+    {
+        go2cpp::container::KInlineDeque<int, 8> a{1, 2, 3}, b{1, 2, 3}, c{1, 2};
+        KINLINE_CHECK(a == b && a != c && !(a == c));
+        go2cpp::container::KInlineList<int, 4> la{1, 2}, lb{1, 2}, lc{2, 1};
+        KINLINE_CHECK(la == lb && la != lc);
+        go2cpp::KInlineVector<int, 4> va{1, 2}, vb{1, 2}, vc{1};
+        KINLINE_CHECK(va == vb && va != vc);
+        go2cpp::container::KInlineString<8> sa("abc"), sb("abc"), sc("abd");
+        KINLINE_CHECK(sa == sb && sa != sc);
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> ma{{1, 10}, {2, 20}};
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> mb{{2, 20}, {1, 10}};
+        KINLINE_CHECK(ma == mb);
+        mb.emplace(3, 30);
+        KINLINE_CHECK(ma != mb);
+        go2cpp::container::KInlineUnorderedSet<int, 4> ta{1, 2}, tb{2, 1}, tc{1, 3};
+        KINLINE_CHECK(ta == tb && ta != tc);
+    }
+    // ADL swap（`using std::swap; swap(a, b)`）。
+    {
+        using std::swap;
+        go2cpp::container::KInlineDeque<int, 8> a{1, 2}, b{3};
+        swap(a, b);
+        KINLINE_CHECK(a.size() == 1 && a.front() == 3 && b.size() == 2);
+
+        go2cpp::container::KInlineList<int, 4> l1{1}, l2{2, 3};
+        swap(l1, l2);
+        KINLINE_CHECK(l1.size() == 2 && l2.front() == 1);
+
+        go2cpp::KInlineVector<int, 4> v1{1}, v2{2, 3};
+        swap(v1, v2);
+        KINLINE_CHECK(v1.size() == 2 && v2.front() == 1);
+
+        go2cpp::container::KInlineString<8> s1("a"), s2("longer");
+        swap(s1, s2);
+        KINLINE_CHECK(s1 == "longer" && s2 == "a");
+
+        go2cpp::container::KInlineUnorderedMap<int, int, 4> m1{{1, 1}}, m2{{2, 2}, {3, 3}};
+        swap(m1, m2);
+        KINLINE_CHECK(m1.size() == 2 && m2.size() == 1 && m2.at(1) == 1);
+
+        go2cpp::container::KInlineUnorderedSet<int, 4> t1{1}, t2{2, 3};
+        swap(t1, t2);
+        KINLINE_CHECK(t1.size() == 2 && t2.size() == 1);
+    }
+    // emplace 完美转发（含非平凡参数）。
+    {
+        struct Multi {
+            int number;
+            std::string text;
+            Multi(int n, std::string t) : number(n), text(std::move(t)) {}
+            bool operator==(const Multi& other) const {
+                return number == other.number && text == other.text;
+            }
+        };
+        go2cpp::container::KInlineDeque<Multi, 2> deque;
+        deque.emplace_back(7, "seven");
+        KINLINE_CHECK(deque.front().number == 7 && deque.front().text == "seven");
+        go2cpp::container::KInlineList<Multi, 2> list;
+        list.emplace_back(8, "eight");
+        KINLINE_CHECK(list.front().text == "eight");
+        go2cpp::KInlineVector<Multi, 2> vector;
+        vector.emplace_back(9, "nine");
+        KINLINE_CHECK(vector.front().number == 9);
+        go2cpp::container::KInlineUnorderedMap<int, Multi, 2> map;
+        map.emplace(1, Multi(10, "ten"));
+        KINLINE_CHECK(map.at(1).text == "ten");
+    }
+}
+
+void TestNonTrivialElements() {
+    Announce("non-trivial: std::string 元素与构造/析构平衡");
+    {
+        const int alive_before = Counted::alive;
+        {
+            go2cpp::container::KInlineDeque<Counted, 3> deque;
+            for (int i = 0; i < 10; ++i) deque.emplace_back(i);
+            deque.pop_front();
+            deque.pop_back();
+            KINLINE_CHECK(deque.size() == 8);
+            KINLINE_CHECK(deque.front().payload.size() == 32);
+        }
+        KINLINE_CHECK(Counted::alive == alive_before);
+
+        {
+            go2cpp::container::KInlineList<Counted, 3> list;
+            for (int i = 0; i < 10; ++i) list.emplace_back(i);
+            list.erase(++list.begin());
+            KINLINE_CHECK(list.size() == 9);
+        }
+        KINLINE_CHECK(Counted::alive == alive_before);
+
+        {
+            go2cpp::KInlineVector<Counted, 3> vector;
+            for (int i = 0; i < 10; ++i) vector.emplace_back(i);
+            vector.pop_back();
+            KINLINE_CHECK(vector.size() == 9);
+            KINLINE_CHECK(vector.front().payload.size() == 32);
+        }
+        KINLINE_CHECK(Counted::alive == alive_before);
+
+        {
+            go2cpp::container::KInlineUnorderedMap<int, Counted, 3> map;
+            for (int i = 0; i < 10; ++i) map.emplace(i, Counted(i));
+            KINLINE_CHECK(map.size() == 10);
+            KINLINE_CHECK(map.at(3).payload.size() == 32);
+        }
+        KINLINE_CHECK(Counted::alive == alive_before);
+
+        go2cpp::container::KInlineString<15> string;
+        for (int i = 0; i < 100; ++i) {
+            string.append("0123456789abcdef", 16);
+            if (string.size() > 64) string.clear();
+        }
+        KINLINE_CHECK(string.size() <= 64);
+    }
+}
+
+void TestIteratorStabilityRules() {
+    Announce("iterator rules: deque/list 稳定引用、vector 扩容失效边界");
+    // deque 地图模式下 push_back/push_front 不使已有元素引用失效。
+    {
+        go2cpp::container::KInlineDeque<int, 4> deque;
+        for (int i = 0; i < 16; ++i) deque.push_back(i);
+        int* address = &deque[0];
+        const int value = deque[0];
+        deque.push_back(99);
+        deque.push_front(-1);
+        KINLINE_CHECK(&deque[1] == address);
+        KINLINE_CHECK(*address == value);
+    }
+    // list 插入/删除其他节点不使节点地址失效。
+    {
+        go2cpp::container::KInlineList<int, 4> list{1, 2, 3};
+        auto middle = ++list.begin();
+        int* address = &*middle;
+        list.push_back(4);
+        list.push_front(0);
+        list.erase(list.begin());
+        KINLINE_CHECK(&*middle == address);
+        KINLINE_CHECK(*middle == 2);
+    }
+    // vector 未扩容时地址稳定；扩容后旧地址不可依赖（只验证新容器正确）。
+    {
+        go2cpp::KInlineVector<int, 4> vector;
+        vector.push_back(1);
+        int* address = &vector[0];
+        vector.push_back(2);
+        KINLINE_CHECK(&vector[0] == address);
+        vector.reserve(64);
+        KINLINE_CHECK(vector[0] == 1 && vector[1] == 2);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1541,6 +2120,13 @@ int main() {
     TestMapSetAliases();
     TestSizeof();
     TestStress();
+    TestExceptionSafety();
+    TestConstCorrectness();
+    TestNoexceptTraits();
+    TestBoundaries();
+    TestStlInterfaces();
+    TestNonTrivialElements();
+    TestIteratorStabilityRules();
 
     std::printf("[kinline] checks=%zu failures=%zu\n", g_checks, g_failures);
     if (g_failures != 0) {

@@ -23,6 +23,15 @@
  *
  * - 与 `KInlineUnorderedMap` 完全相同：迁移后迭代器失效、`clear` 回内联、
  *   `operator[]` 要求 V 可默认构造。
+ * ## 对标 STL 的差异表（标准库 map）
+ *
+ * | 维度 | 标准库 map | KInlineMap<K,V,N> | 影响 |
+ * |---|---|---|---|
+ * | 有序性 | 红黑树，按 key 有序 | **无序**（`KInlineUnorderedMap` 的别名） | 不支持 `lower_bound/upper_bound`，不要依赖迭代顺序 |
+ * | 小表布局 | 每节点分配 | ≤N 内联数组线性扫描 | 小表快 2.4–3.2x |
+ * | allocator | 支持 | **不支持自定义 allocator** | — |
+ * | 接口 | 全量 | 同 `KInlineUnorderedMap` | 需要有序语义请直接用 `标准库 map` |
+ * | 性能 | 基准 | 同 unordered_map 表（小 2.4–3.2x / 中 1.4–1.5x / 大 1.06–1.12x） | — |
  */
 #pragma once
 

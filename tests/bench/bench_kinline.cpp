@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -41,6 +42,28 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 volatile std::size_t g_sink = 0;
+
+/**
+ * @brief 读取线程 CPU 时间（纳秒）。
+ *
+ * 基准用 `CLOCK_THREAD_CPUTIME_ID` 而不是 `steady_clock`：WSL 里 RabbitMQ/
+ * MySQL 等常驻服务会周期性抢核，wall-clock 会把被抢占的时间算进样本，导致
+ * 同一轮内 KInline 与 std 的 ratio 在 0.9~1.1 之间漂移。线程 CPU 时间只统计
+ * 本线程真正占用 CPU 的时长，是「同窗口对照」的近似；非 Linux 平台回退到
+ * `steady_clock`。
+ */
+double NowNs() {
+#if defined(__linux__)
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) * 1.0e9 +
+           static_cast<double>(ts.tv_nsec);
+#else
+    return std::chrono::duration<double, std::nano>(
+               Clock::now().time_since_epoch())
+        .count();
+#endif
+}
 
 struct Result {
     double median_ns_per_op = 0.0;
@@ -64,14 +87,13 @@ Result Measure(RunOnce run_once, std::size_t iterations, std::size_t ops_per_ite
     }
     for (int round = 0; round < rounds; ++round) {
         std::size_t sink = 0;
-        const auto start = Clock::now();
+        const double start = NowNs();
         for (std::size_t i = 0; i < iterations; ++i) {
             sink += run_once(i);
         }
-        const auto stop = Clock::now();
+        const double stop = NowNs();
         g_sink += sink;
-        const double total_ns =
-            std::chrono::duration<double, std::nano>(stop - start).count();
+        const double total_ns = stop - start;
         samples.push_back(total_ns /
                           static_cast<double>(iterations * ops_per_iteration));
     }

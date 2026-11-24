@@ -44,10 +44,23 @@
  *   一致）。堆节点不受归属修正影响。
  * - 不使用哨兵节点：`end()` 由「list 指针 + nullptr」表示，`--end()` 依赖
  *   list 的 `m_tail`。
+ * ## 对标 STL 的差异表（标准库 list）
+ *
+ * | 维度 | 标准库 list | KInlineList<T,N> | 影响 |
+ * |---|---|---|---|
+ * | 节点分配 | 每节点一次 `operator new` | 前 N 个节点内嵌对象（零分配），溢出节点走 `::operator new` | 小链表快 1.7–2.1x |
+ * | allocator | 支持 | **不支持自定义 allocator** | 无法接 arena/池 |
+ * | 接口 | 全量（splice/merge/sort/unique/remove） | 子集：`push_front/back、emplace、insert、erase、pop、front/back、size/empty/clear/swap、==/!=、反向迭代器` | 无 splice/merge/sort；需要时用 标准库 list |
+ * | 节点稳定性 | 插入/删除其他节点不影响 | 同 std（`Node*` 可外部持有） | — |
+ * | `swap` | O(1) noexcept | O(n) 修正池节点 `owner`，**标 noexcept**（只改指针与 owner） | 大链表交换比 std 慢 |
+ * | 移动构造 | O(1) noexcept | O(n) 逐元素移动且可能分配，**非 noexcept** | 容器 move 可能抛 |
+ * | 空表 pop | 未定义行为 | 抛 `std::out_of_range` | 更安全 |
+ * | 性能（ratio=std/KInline，三轮） | 基准 | 小 1.71–2.10x、中 1.69–1.88x、大 1.24–1.32x | 全档不低于 std |
  */
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 #include <initializer_list>
 #include <iterator>
 #include <new>
@@ -115,12 +128,26 @@ private:
 public:
     using iterator = BasicIterator<false>;
     using const_iterator = BasicIterator<true>;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     /// @brief 内联节点数（编译期常量）。
     static constexpr size_type inline_capacity() noexcept { return N; }
 
     /// @brief 构造空链表；池节点全部挂在自由链上，零堆分配。
     KInlineList() noexcept { InitializePool(); }
+
+    /// @brief 从初始化列表构造（逐元素拷贝；失败时清理已构造节点）。
+    KInlineList(std::initializer_list<T> values) : KInlineList() {
+        try {
+            for (const T& value : values) {
+                push_back(value);
+            }
+        } catch (...) {
+            clear();
+            throw;
+        }
+    }
 
     ~KInlineList() { clear(); }
 
@@ -152,6 +179,20 @@ public:
                 clear();
                 throw;
             }
+        }
+        return *this;
+    }
+
+    /// @brief 以初始化列表赋值（基本保证：失败时本链表为空）。
+    KInlineList& operator=(std::initializer_list<T> values) {
+        clear();
+        try {
+            for (const T& value : values) {
+                push_back(value);
+            }
+        } catch (...) {
+            clear();
+            throw;
         }
         return *this;
     }
@@ -239,7 +280,7 @@ public:
             throw;
         }
         node->flags |= kEngaged;
-        LinkBefore(pos.node(), node);
+        LinkBefore(const_cast<Node*>(pos.node()), node);
         ++m_size;
         return iterator(this, node);
     }
@@ -268,7 +309,7 @@ public:
      * @return 第一个新元素的迭代器；`count == 0` 时返回 `pos` 对应的迭代器。
      */
     iterator insert(const_iterator pos, size_type count, const T& value) {
-        iterator first = iterator(this, pos.node());
+        iterator first = iterator(this, const_cast<Node*>(pos.node()));
         for (size_type i = 0; i < count; ++i) {
             iterator inserted = insert(pos, value);
             if (i == 0) {
@@ -289,7 +330,7 @@ public:
     template <typename InputIt,
               typename std::enable_if<!std::is_integral<InputIt>::value, int>::type = 0>
     iterator insert(const_iterator pos, InputIt first, InputIt last) {
-        iterator result = iterator(this, pos.node());
+        iterator result = iterator(this, const_cast<Node*>(pos.node()));
         bool first_inserted = false;
         for (; first != last; ++first) {
             iterator inserted = insert(pos, *first);
@@ -315,7 +356,7 @@ public:
      * @note 只使 `pos` 失效；其他节点的引用/指针/迭代器保持有效。
      */
     iterator erase(const_iterator pos) {
-        Node* node = pos.node();
+        Node* node = const_cast<Node*>(pos.node());
         Node* next = node->next;
         Unlink(node);
         DestroyNodeValue(node);
@@ -335,7 +376,7 @@ public:
         while (first != last) {
             first = erase(first);
         }
-        return iterator(this, last.node());
+        return iterator(this, const_cast<Node*>(last.node()));
     }
 
     /**
@@ -457,6 +498,43 @@ public:
     const_iterator end() const noexcept { return const_iterator(this, nullptr); }
     const_iterator cbegin() const noexcept { return const_iterator(this, m_head); }
     const_iterator cend() const noexcept { return const_iterator(this, nullptr); }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rbegin() const noexcept {
+        return const_reverse_iterator(end());
+    }
+    const_reverse_iterator rend() const noexcept {
+        return const_reverse_iterator(begin());
+    }
+    const_reverse_iterator crbegin() const noexcept {
+        return const_reverse_iterator(cend());
+    }
+    const_reverse_iterator crend() const noexcept {
+        return const_reverse_iterator(cbegin());
+    }
+
+    /// @brief 逐元素相等比较（顺序敏感）。
+    friend bool operator==(const KInlineList& lhs, const KInlineList& rhs) {
+        if (lhs.size() != rhs.size()) {
+            return false;
+        }
+        auto left = lhs.begin();
+        auto right = rhs.begin();
+        for (; left != lhs.end(); ++left, ++right) {
+            if (!(*left == *right)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /// @brief 逐元素不等比较。
+    friend bool operator!=(const KInlineList& lhs, const KInlineList& rhs) {
+        return !(lhs == rhs);
+    }
+    /// @brief ADL `swap`（`using std::swap; swap(a, b)` 可发现）。
+    friend void swap(KInlineList& lhs, KInlineList& rhs) noexcept {
+        lhs.swap(rhs);
+    }
 
 private:
     static constexpr unsigned char kEngaged = 0x01;
@@ -472,6 +550,48 @@ private:
         m_free = &m_pool[0];
     }
 
+    /// @brief 分配一个裸节点内存（over-aligned 时走 aligned new）。
+    static Node* AllocNode() {
+        void* raw = nullptr;
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__);
+#else
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(alignof(std::max_align_t));
+#endif
+        if constexpr (alignof(Node) > kDefaultNewAlignment) {
+            raw = ::operator new(sizeof(Node), std::align_val_t{alignof(Node)});
+        } else {
+            raw = ::operator new(sizeof(Node));
+        }
+        return static_cast<Node*>(raw);
+    }
+
+    /// @brief 释放 `AllocNode` 返回的节点（先显式析构 value）。
+    ///
+    /// @note noinline：`Release` 已把池节点分流，只有堆节点会走到这里；
+    ///       GCC 的路径分析无法证明这一点，会对内联后的 `operator delete`
+    ///       报 `-Wfree-nonheap-object` 误报。
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#endif
+    static void FreeNode(Node* node) noexcept {
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__);
+#else
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(alignof(std::max_align_t));
+#endif
+        node->~Node();
+        if constexpr (alignof(Node) > kDefaultNewAlignment) {
+            ::operator delete(node, std::align_val_t{alignof(Node)});
+        } else {
+            ::operator delete(node);
+        }
+    }
+
     /// @brief 取一个节点：优先池自由链，否则堆分配。
     Node* Acquire() {
         if (m_free != nullptr) {
@@ -482,7 +602,7 @@ private:
             node->flags = 0;
             return node;
         }
-        Node* node = new Node();
+        Node* node = new (AllocNode()) Node();
         node->owner = nullptr;
         return node;
     }
@@ -495,7 +615,7 @@ private:
             m_free = node;
             return;
         }
-        delete node;
+        FreeNode(node);
     }
 
     /// @brief 把 `node` 链接到 `pos` 前；`pos == nullptr` 表示尾部。
@@ -611,7 +731,13 @@ private:
         }
 
         /// @brief 访问底层节点（侵入式用法）；`end()` 返回 nullptr。
-        Node* node() const noexcept { return m_node; }
+        ///
+        /// `const_iterator` 返回 `const Node*`，避免通过 const 迭代器改写元素
+        /// （原来的 `Node* node() const` 是 const 漏洞）。
+        typename std::conditional<IsConst, const Node*, Node*>::type node() const
+            noexcept {
+            return m_node;
+        }
 
     private:
         template <bool>

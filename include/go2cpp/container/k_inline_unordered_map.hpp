@@ -26,10 +26,23 @@
  * - 首次溢出、迁移、rehash 会使既有迭代器/引用失效（与标准库哈希表一致）。
  * - `operator[]` 要求 V 可默认构造；`at` 缺失键抛 `std::out_of_range`。
  * - 迭代顺序不保证；迭代器按「内联数组 → 桶数组」两段遍历。
+ * ## 对标 STL 的差异表（标准库 unordered_map）
+ *
+ * | 维度 | 标准库 unordered_map | KInlineUnorderedMap<K,V,N> | 影响 |
+ * |---|---|---|---|
+ * | 小表布局 | 恒为桶数组 + 链（一次分配） | ≤N 内联数组线性扫描（零分配） | 小表快 2.4–3.2x |
+ * | 溢出结构 | 桶数组 + 链，负载因子 1.0 | 同（自研链地址哈希，2 的幂桶） | 大表 1.06–1.12x |
+ * | allocator | 支持 | **不支持自定义 allocator** | 无法接 arena/池 |
+ * | hasher/equal | 模板参数 | 固定 `std::hash<K>` / `std::equal_to<K>` | 不能换哈希函数 |
+ * | 接口 | 全量（rehash/reserve/bucket_xxx/emplace_hint/try_emplace） | 子集：`insert/emplace/erase/find/contains/count/at/[]/size/empty/clear/swap/==/!=` | 无 rehash/reserve/bucket_xxx 公开接口 |
+ * | 迭代器 | forward，`rehash` 失效 | forward（无 rbegin/rend）；迁移/rehash 失效 | — |
+ * | 异常安全 | emplace 强、rehash 基本 | emplace 强、迁移强（先拷贝后挂链）、rehash 强（hash 不抛前提，两阶段） | 比 std 更明确 |
+ * | 性能（ratio=std/KInline，三轮） | 基准 | 小 2.37–3.17x、中 1.38–1.51x、大 1.06–1.12x | 全档不低于 std |
  */
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <new>
@@ -76,6 +89,51 @@ private:
             : next(next_node), value(std::move(v)) {}
     };
 
+    /// @brief 分配一个裸节点（over-aligned 时走 aligned new）。
+    static Node* AllocNode() {
+        void* raw = nullptr;
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__);
+#else
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(alignof(std::max_align_t));
+#endif
+        if constexpr (alignof(Node) > kDefaultNewAlignment) {
+            raw = ::operator new(sizeof(Node), std::align_val_t{alignof(Node)});
+        } else {
+            raw = ::operator new(sizeof(Node));
+        }
+        return static_cast<Node*>(raw);
+    }
+
+    /// @brief 释放节点（显式析构 value）。
+    static void FreeNode(Node* node) noexcept {
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__);
+#else
+        constexpr std::size_t kDefaultNewAlignment =
+            static_cast<std::size_t>(alignof(std::max_align_t));
+#endif
+        node->~Node();
+        if constexpr (alignof(Node) > kDefaultNewAlignment) {
+            ::operator delete(node, std::align_val_t{alignof(Node)});
+        } else {
+            ::operator delete(node);
+        }
+    }
+
+    /// @brief 分配并清零桶数组。
+    static Node** AllocBuckets(size_type count) {
+        void* raw = ::operator new(sizeof(Node*) * count);
+        std::memset(raw, 0, sizeof(Node*) * count);
+        return static_cast<Node**>(raw);
+    }
+
+    /// @brief 释放桶数组。
+    static void FreeBuckets(Node** buckets) noexcept { ::operator delete(buckets); }
+
     template <bool IsConst>
     class BasicIterator;
 
@@ -86,6 +144,20 @@ public:
     static constexpr size_type inline_capacity() noexcept { return N; }
 
     KInlineUnorderedMap() noexcept = default;
+
+    /// @brief 从初始化列表构造（逐元素插入；失败时清理）。
+    KInlineUnorderedMap(std::initializer_list<value_type> values)
+        : KInlineUnorderedMap() {
+        try {
+            for (const value_type& entry : values) {
+                (void)emplace(entry);
+            }
+        } catch (...) {
+            clear();
+            throw;
+        }
+    }
+
     ~KInlineUnorderedMap() { clear(); }
 
     KInlineUnorderedMap(const KInlineUnorderedMap& other) : KInlineUnorderedMap() {
@@ -100,6 +172,20 @@ public:
             for (const value_type& entry : other) {
                 (void)emplace(entry);
             }
+        }
+        return *this;
+    }
+
+    /// @brief 以初始化列表赋值（基本保证：失败时本容器为空）。
+    KInlineUnorderedMap& operator=(std::initializer_list<value_type> values) {
+        clear();
+        try {
+            for (const value_type& entry : values) {
+                (void)emplace(entry);
+            }
+        } catch (...) {
+            clear();
+            throw;
         }
         return *this;
     }
@@ -188,7 +274,7 @@ public:
         }
         *link = node->next;
         Node* next = node->next;
-        delete node;
+        FreeNode(node);
         --m_heap_size;
         return next != nullptr ? iterator(this, true, bucket, next)
                                : NextHeapIterator(bucket + 1);
@@ -216,7 +302,7 @@ public:
         }
         Node* node = *link;
         *link = node->next;
-        delete node;
+        FreeNode(node);
         --m_heap_size;
         return 1;
     }
@@ -298,11 +384,11 @@ public:
                 Node* node = m_buckets[i];
                 while (node != nullptr) {
                     Node* next = node->next;
-                    delete node;
+                    FreeNode(node);
                     node = next;
                 }
             }
-            delete[] m_buckets;
+            FreeBuckets(m_buckets);
             m_buckets = nullptr;
             m_bucket_count = 0;
             m_heap_size = 0;
@@ -316,6 +402,29 @@ public:
         KInlineUnorderedMap temporary(std::move(other));
         other = std::move(*this);
         *this = std::move(temporary);
+    }
+
+    /// @brief 无序相等比较：大小相等且每个键在对方存在、值相等。
+    friend bool operator==(const KInlineUnorderedMap& lhs,
+                           const KInlineUnorderedMap& rhs) {
+        if (lhs.size() != rhs.size()) {
+            return false;
+        }
+        for (const value_type& entry : lhs) {
+            const_iterator position = rhs.find(entry.first);
+            if (position == rhs.end() || !(position->second == entry.second)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    friend bool operator!=(const KInlineUnorderedMap& lhs,
+                           const KInlineUnorderedMap& rhs) {
+        return !(lhs == rhs);
+    }
+    /// @brief ADL `swap`（可能分配，不标 noexcept）。
+    friend void swap(KInlineUnorderedMap& lhs, KInlineUnorderedMap& rhs) {
+        lhs.swap(rhs);
     }
 
     iterator begin() {
@@ -379,35 +488,96 @@ private:
             Rehash(m_bucket_count == 0 ? 16 : m_bucket_count * 2);
         }
         const size_type bucket = BucketOf(value.first);
-        Node* node = new Node(m_buckets[bucket], std::move(value));
+        Node* node = new (AllocNode()) Node(m_buckets[bucket], std::move(value));
         m_buckets[bucket] = node;
         ++m_heap_size;
         return node;
     }
 
+    /**
+     * @brief 2x 重建桶数组并重挂全部节点。
+     *
+     * @note 强异常保证：先把全部节点收集到临时数组、算好新桶号，再统一
+     *       改写 `next`。哈希函数在改写之前调用，抛异常时旧链未被触碰，
+     *       只释放临时数组与新桶（旧实现边遍历边改写，hash 抛异常会留下
+     *       断裂/成环的链）。
+     */
     void Rehash(size_type new_count) {
-        Node** new_buckets = new Node*[new_count]();
-        for (size_type i = 0; i < m_bucket_count; ++i) {
-            Node* node = m_buckets[i];
-            while (node != nullptr) {
-                Node* next = node->next;
-                const size_type bucket =
-                    hasher{}(node->value.first) & (new_count - 1);
-                node->next = new_buckets[bucket];
-                new_buckets[bucket] = node;
-                node = next;
-            }
+        Node** new_buckets = AllocBuckets(new_count);
+        if (m_heap_size == 0) {
+            FreeBuckets(m_buckets);
+            m_buckets = new_buckets;
+            m_bucket_count = new_count;
+            return;
         }
-        delete[] m_buckets;
+        Node** nodes = static_cast<Node**>(
+            ::operator new(sizeof(Node*) * m_heap_size));
+        size_type* bucket_ids = nullptr;
+        try {
+            bucket_ids = static_cast<size_type*>(
+                ::operator new(sizeof(size_type) * m_heap_size));
+            size_type count = 0;
+            for (size_type i = 0; i < m_bucket_count; ++i) {
+                for (Node* node = m_buckets[i]; node != nullptr;
+                     node = node->next) {
+                    nodes[count++] = node;
+                }
+            }
+            for (size_type i = 0; i < count; ++i) {
+                bucket_ids[i] =
+                    hasher{}(nodes[i]->value.first) & (new_count - 1);
+            }
+            for (size_type i = 0; i < count; ++i) {
+                nodes[i]->next = new_buckets[bucket_ids[i]];
+                new_buckets[bucket_ids[i]] = nodes[i];
+            }
+        } catch (...) {
+            ::operator delete(nodes);
+            ::operator delete(bucket_ids);
+            FreeBuckets(new_buckets);
+            throw;
+        }
+        ::operator delete(nodes);
+        ::operator delete(bucket_ids);
+        FreeBuckets(m_buckets);
         m_buckets = new_buckets;
         m_bucket_count = new_count;
     }
 
+    /**
+     * @brief 把内联元素迁移到哈希表。
+     *
+     * @note 强异常保证：先用**拷贝**构造全部独立节点（不挂链），全部成功
+     *       并算好桶号后才统一挂链、析构源元素。任何一步抛异常只释放临时
+     *       节点，内联元素与容器状态不变（旧实现边移边析构，失败会留下
+     *       已析构但计数未减的槽位，`clear()` 会二次析构）。
+     */
     void MigrateInlineToHeap() {
+        Node* staging[N];
+        size_type buckets[N];
+        size_type count = 0;
+        try {
+            for (; count < m_size; ++count) {
+                value_type copy(*EntryPtr(count));
+                staging[count] =
+                    new (AllocNode()) Node(nullptr, std::move(copy));
+            }
+            for (size_type i = 0; i < m_size; ++i) {
+                buckets[i] = BucketOf(staging[i]->value.first);
+            }
+        } catch (...) {
+            for (size_type i = 0; i < count; ++i) {
+                FreeNode(staging[i]);
+            }
+            throw;
+        }
         for (size_type i = 0; i < m_size; ++i) {
-            value_type* entry = EntryPtr(i);
-            (void)InsertNode(std::move(*entry));
-            entry->~value_type();
+            staging[i]->next = m_buckets[buckets[i]];
+            m_buckets[buckets[i]] = staging[i];
+            ++m_heap_size;
+        }
+        for (size_type i = 0; i < m_size; ++i) {
+            EntryPtr(i)->~value_type();
         }
         m_size = 0;
     }

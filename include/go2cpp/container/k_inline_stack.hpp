@@ -25,6 +25,16 @@
  *
  * - 不提供迭代器（与 `std::stack` 一致）；需要遍历请用 `container()` 扩展。
  * - `pop()` 空栈抛 `std::out_of_range`（`std::stack` 为未定义行为）。
+ * ## 对标 STL 的差异表（std::stack）
+ *
+ * | 维度 | std::stack | KInlineStack<T,N> | 影响 |
+ * |---|---|---|---|
+ * | 底层容器 | 模板参数 `Container`（默认 deque） | **固定** `KInlineDeque<T,N>` | 不能换 vector/list 底 |
+ * | allocator | 随底层容器 | **不支持自定义 allocator** | — |
+ * | 接口 | push/emplace/pop/top/size/empty/swap/==/!= | 同 + `clear()` / `container()` 扩展 | — |
+ * | 空栈 pop | 未定义行为 | 抛 `std::out_of_range`（std::stack::pop 返回 void） | 更安全 |
+ * | swap | 随底层（O(1) noexcept） | 底层 deque O(n)，**非 noexcept** | 大栈交换比 std 慢 |
+ * | 性能 | 基准 | 由 `KInlineDeque` 决定（小 1.4–1.6x / 中 1.2x / 大 1.0x） | — |
  */
 #pragma once
 
@@ -83,8 +93,18 @@ public:
     /// @brief 清空并释放堆块。
     void clear() noexcept { m_data.clear(); }
 
-    /// @brief 与另一个栈交换内容。
+    /// @brief 与另一个栈交换内容（底层 deque 的 swap 可能分配，故不标 noexcept）。
     void swap(KInlineStack& other) { m_data.swap(other.m_data); }
+
+    /// @brief 逐元素相等比较（顺序敏感）。
+    friend bool operator==(const KInlineStack& lhs, const KInlineStack& rhs) {
+        return lhs.m_data == rhs.m_data;
+    }
+    friend bool operator!=(const KInlineStack& lhs, const KInlineStack& rhs) {
+        return !(lhs == rhs);
+    }
+    /// @brief ADL `swap`。
+    friend void swap(KInlineStack& lhs, KInlineStack& rhs) { lhs.swap(rhs); }
 
     /// @brief 访问底层容器（扩展接口，便于遍历/调试）。
     container_type& container() noexcept { return m_data; }

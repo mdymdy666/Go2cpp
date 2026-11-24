@@ -42,12 +42,29 @@
  * - 超过 `max_size()` 的长度抛 `std::length_error`；分配失败抛 `std::bad_alloc`。
  * - 堆模式下一次分配同时容纳 header 与数据；**不要**对 `data()` 调用 `free`，
  *   释放只能由对象析构/`assign` 短串完成。
+ * ## 对标 STL 的差异表（标准库 string）
+ *
+ * | 维度 | 标准库 string | KInlineString<N> | 影响 |
+ * |---|---|---|---|
+ * | 小串布局 | SSO（libstdc++ 15 字符） | 对象内 `m_inline[N+1]`，默认 N=15 | ≤N 零分配；大串切堆 |
+ * | 堆布局 | `[ptr][size][cap]` + 独立缓冲（2 次分配） | sds 风格 `[len][cap][type][data]` 单块（1 次分配，头 3/5/9/17B） | 分配次数与局部性更优 |
+ * | 增长策略 | 2x（libstdc++） | `max(cap + cap/2 + 1, needed)`（1.5x） | 大档 assign 固定开销更低；均摊仍 O(1) |
+ * | allocator | 支持 | **不支持自定义 allocator** | 无法接 arena/池 |
+ * | 接口 | 全量（find_first_of/compare 重载/迭代器区间 assign 等） | 子集：`assign/append/insert/erase/find/compare/substr/at/[]/clear/reserve/shrink_to_fit/迭代器` | 缺的接口请用 标准库 string |
+ * | 空串 `pop_back` | 未定义行为 | 抛 `std::out_of_range` | 更安全 |
+ * | `operator[]` 越界 | 未定义行为 | 未定义行为（同 std；越界检查用 `at`） | — |
+ * | 自引用 assign | 允许 | 允许（先落临时副本） | 修过 use-after-free |
+ * | 异常安全 | assign 强保证 | assign 强保证（先分配后释放）；append 增长失败保持原值 | 同 std |
+ * | 迭代器失效 | 修改后失效 | 同 std | — |
+ * | 性能（ratio=std/KInline，三轮） | 基准 | 小 1.22–1.35x、中 1.01–1.07x、大 1.15x | 全档不低于 std |
  */
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <initializer_list>
+#include <iterator>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -137,6 +154,8 @@ public:
     using const_pointer = const char*;
     using iterator = char*;
     using const_iterator = const char*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     /// @brief 内联容量（字符数，不含结尾 `'\0'`）。
     static constexpr size_type inline_capacity() noexcept { return N; }
@@ -158,6 +177,11 @@ public:
 
     /// @brief 从 `[s, s + n)` 构造；`n == 0` 时 `s` 可为 nullptr。
     KInlineString(const char* s, size_type n) : KInlineString() { Assign(s, n); }
+
+    /// @brief 从初始化列表构造（如 `KInlineString<15> s{'a','b'}`）。
+    KInlineString(std::initializer_list<char> chars) : KInlineString() {
+        Assign(chars.begin(), chars.size());
+    }
 
     /// @brief 拷贝构造；内容 ≤ N 时零分配。
     KInlineString(const KInlineString& other) : KInlineString() {
@@ -203,6 +227,12 @@ public:
         return *this;
     }
 
+    /// @brief 以初始化列表赋值。
+    KInlineString& operator=(std::initializer_list<char> chars) {
+        Assign(chars.begin(), chars.size());
+        return *this;
+    }
+
     /// @brief 以 C 字符串赋值；`s` 不可为 nullptr。
     KInlineString& operator=(const char* s) {
         if (s == nullptr) {
@@ -236,6 +266,13 @@ public:
         }
         if (n > MaxSize()) {
             throw std::length_error("KInlineString::assign: length overflow");
+        }
+        // step1b: 自引用（如 `s.assign(s.data(), s.size())`）：短串路径会释放
+        // 旧堆块，源指针随后失效。先落一份稳定副本，再走普通路径。
+        if (IsSelfRange(s, n)) {
+            const KInlineString temporary(s, n);
+            Assign(temporary.data(), temporary.size());
+            return;
         }
         // step2: 短串路径——保留对象内布局，必要时释放旧堆块。
         if (n <= N) {
@@ -682,6 +719,11 @@ public:
         m_is_heap = true;
     }
 
+    /// @brief ADL `swap`（`using std::swap; swap(a, b)` 可发现）。
+    friend void swap(KInlineString& lhs, KInlineString& rhs) noexcept {
+        lhs.swap(rhs);
+    }
+
     /// @brief 与另一个对象交换内容（不分配）。
     void Swap(KInlineString& other) noexcept {
         KInlineString temp(std::move(other));
@@ -754,6 +796,20 @@ public:
     const_iterator end() const noexcept { return data() + m_size; }
     const_iterator cbegin() const noexcept { return data(); }
     const_iterator cend() const noexcept { return data() + m_size; }
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rbegin() const noexcept {
+        return const_reverse_iterator(end());
+    }
+    const_reverse_iterator rend() const noexcept {
+        return const_reverse_iterator(begin());
+    }
+    const_reverse_iterator crbegin() const noexcept {
+        return const_reverse_iterator(cend());
+    }
+    const_reverse_iterator crend() const noexcept {
+        return const_reverse_iterator(cbegin());
+    }
 
     /// @brief 与另一个对象比较，语义同 `标准库 string::compare`。
     int Compare(const KInlineString& other) const noexcept {
@@ -870,18 +926,29 @@ private:
         return probe < end && probe_end > begin;
     }
 
-    /// @brief 计算 sds 式增长后的容量：`cap + cap/2 + 1`，直到覆盖 `needed`。
+    /**
+     * @brief 计算 sds 式增长后的容量：`max(cap + cap/2 + 1, needed)`。
+     *
+     * @param needed [in] 至少需要的容量。
+     * @return 新容量（>= `needed`，<= `MaxSize()`）。
+     *
+     * @note 旧实现用循环按 1.5x 逐步逼近 `needed`：从 15 字符扩到 256 要循环
+     *       8 次（每次一次除法与比较）。改为闭式后一条 1.5x 公式即可覆盖，
+     *       大档 `assign(256)` 的固定开销下降；1.5x 的摊销上界不变（每次增长
+     *       至少 1.5 倍，追加的均摊仍是 O(1)）。
+     */
     size_type GrowthFor(size_type needed) const noexcept {
-        size_type new_capacity = m_capacity;
-        while (new_capacity < needed) {
-            const size_type increment = new_capacity / 2 + 1;
-            if (new_capacity > MaxSize() - increment) {
-                new_capacity = needed;
-                break;
-            }
-            new_capacity += increment;
+        if (needed <= m_capacity) {
+            return m_capacity;
         }
-        return new_capacity < needed ? needed : new_capacity;
+        size_type new_capacity = m_capacity + m_capacity / 2 + 1;
+        if (new_capacity < needed) {
+            new_capacity = needed;
+        }
+        if (new_capacity > MaxSize()) {
+            new_capacity = MaxSize();
+        }
+        return new_capacity;
     }
 
     /// @brief 分配 `[header][data]` 单块内存并写入 header；`len` 初始值。

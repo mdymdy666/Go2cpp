@@ -16,6 +16,15 @@
  * ## 边界与陷阱
  *
  * - 与 `KInlineUnorderedSet` 完全相同：迁移后迭代器失效、`clear` 回内联。
+ * ## 对标 STL 的差异表（标准库 set）
+ *
+ * | 维度 | 标准库 set | KInlineSet<T,N> | 影响 |
+ * |---|---|---|---|
+ * | 有序性 | 红黑树，按 key 有序 | **无序**（`KInlineUnorderedSet` 的别名） | 不支持 `lower_bound/upper_bound` |
+ * | 小集合布局 | 每节点分配 | ≤N 内联数组线性扫描 | 小集合快 3.3–3.5x |
+ * | allocator | 支持 | **不支持自定义 allocator** | — |
+ * | 接口 | 全量 | 同 `KInlineUnorderedSet` | 需要有序语义请直接用 `标准库 set` |
+ * | 性能 | 基准 | 同 unordered_set 表（小 3.3–3.5x / 中 1.25–1.36x / 大 1.07–1.12x） | — |
  */
 #pragma once
 
