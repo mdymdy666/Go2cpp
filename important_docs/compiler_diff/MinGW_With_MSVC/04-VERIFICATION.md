@@ -291,3 +291,11 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
   **4 绿 1 红**（r5 仍失败在 158 行）。**判定：load-sensitive flaky（非产品缺陷）**，**未彻底修复**（需改 RelayServer 的
   记账时序或测试设计，约 0.5 人日，未做）。
 - **其余 370 项全绿**（含 tunnel/distributed/relay/fiber/rpc——本轮 slices/maps/C4996/CMake 改动无回归）。
+- **2026-11-25 02:30 更正（relay 根因修复后仍失败）**：
+  - 已定位并修复一个**真缺陷**（9bcf14a）：`HandleAllocate` 的 `m_allocations.emplace` 返回值被忽略——**重复 5 元组仍回 Success
+    但未记账**；修复为「`inserted.second==false` → 437 + 关 fd」+ `fetch_add(1)` 替代 `store(size)`；
+  - **验证**：单独跑 **5 次串行全绿 + 4 个并行全绿**；
+  - **但 ctest 全量下仍失败**（`test_relay_stop.cpp:158`，`allocation=101 Stop: elapsed=212ms`）——**说明 ctest 并发环境更极端，
+    或还有第二个根因**（如 `ReleaseAllocation` 的 `store(size)` 与并发 Release/过期回收竞争）；**根因未完全定位**，
+    下一步需在「收到请求 / insert / 回包 / 计数」四处加 DEBUG 日志，在 ctest 负载下抓「少 1」的那次；
+- **新增环境类失败**：`go2cpp_os_kernel_monitor_root`（需 **root + eBPF**）——非 root 环境失败，**环境类**，非产品缺陷。
