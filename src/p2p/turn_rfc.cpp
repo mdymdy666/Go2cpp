@@ -1148,9 +1148,19 @@ private:
         allocation.lifetime_seconds = granted;
         allocation.username = auth.username;
         auto inserted = m_allocations.emplace(allocation_key, std::move(allocation));
-        (void)inserted;
+        if (!inserted.second) {
+            // key 已存在（并发下同一 5 元组重复 Allocate）：**不能回 Success**——否则 client 认为分配成功
+            // 但 server 没记账，allocation_count 永远少 1（p2p_test_relay_stop 的 flaky 真因）。
+            // RFC 5766 §6.2：已有 allocation 时回 437 Allocation Mismatch（并释放刚落成的 relay fd）。
+            platform::CloseSocket(static_cast<SocketHandle>(relay_fd));
+            ++m_allocation_mismatches;
+            SendError(client, kTurnMethodAllocate, transaction_id,
+                      kTurnErrorAllocationMismatch, "Allocation Mismatch", auth.key);
+            return;
+        }
         m_fd_to_client[relay_fd] = allocation_key;
-        m_allocation_count.store(m_allocations.size());
+        // 用 fetch_add（仅插入成功时 +1），不用 store(size)——后者在并发下可被旧 size 覆盖。
+        m_allocation_count.fetch_add(1);
         ++m_allocations_created;
         StunMessage response;
         response.method = kTurnMethodAllocate;
