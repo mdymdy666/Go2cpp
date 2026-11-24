@@ -129,19 +129,20 @@ enum class FiberWaiterKind : std::uint8_t {
 };
 
 /**
- * @brief 单个等待者节点（同线程，因此不需要任何原子字段）。
+ * @brief 等待者上下文（同线程，因此不需要任何原子字段）。
  *
  * @tparam T 元素类型。
  *
- * 普通节点由 `Send`/`Recv` 的栈帧持有，生命周期覆盖一次 park；Select 节点
- * 由通道内部的 `std::deque` 池持有（地址稳定），`arm` 时取出、`disarm` 或
- * 交接成功后归还。两条链表都使用侵入式 `prev`/`next`，摘除 O(1)。
+ * 普通收发：**栈上对象**，链表节点直接复用 `Task::wait_node()`，因此
+ * 阻塞路径**零分配**；Select：池化对象，链表节点用本对象的
+ * `node_storage`（deque 地址稳定）。`node->user` 指回本对象，服务方由此
+ * 取得 out/值/select 状态；摘链时清空。
  */
 template <typename T>
 class FiberWaiter final {
  public:
-  FiberWaiter* prev{nullptr};       ///< 链表中前驱（普通/Select 节点共用）。
-  FiberWaiter* next{nullptr};       ///< 链表中后继。
+  TaskWaitNode* node{nullptr};      ///< 链表节点（Task 内嵌或 node_storage）。
+  TaskWaitNode node_storage;        ///< Select 节点专用（池内稳定地址）。
   FiberWaiter* free_next{nullptr};  ///< Select 节点池的空闲链。
   FiberWaiterKind kind{FiberWaiterKind::kSend};  ///< 节点种类。
   bool linked{false};  ///< 当前是否挂在 sender/receiver 链表上。
@@ -160,55 +161,73 @@ class FiberWaiter final {
 };
 
 /**
- * @brief 侵入式双向链表：同一线程操作，无锁、无原子。
+ * @brief 以 `TaskWaitNode` 为链接的侵入式双向链表（只持有 head/tail）。
  *
- * @tparam T 元素类型。
+ * 普通节点的 `TaskWaitNode` 内嵌在 `Task` 里（零分配）；Select 节点的
+ * `TaskWaitNode` 在池化 `FiberWaiter` 内。两种节点都通过 `user` 指回
+ * `FiberWaiter`，因此链表操作不需要额外的节点存储。
+ *
+ * @tparam T 元素类型（用于把 `user` 转回具体 `FiberWaiter<T>`）。
  */
 template <typename T>
 class FiberWaiterList final {
  public:
-  /// @brief 追加到尾部。
+  /// @brief 追加到尾部；设置 `node->user` 并标记链接。
   void PushBack(FiberWaiter<T>* waiter) noexcept {
-    waiter->prev = m_tail;
-    waiter->next = nullptr;
+    TaskWaitNode* const node = waiter->node;
+    node->prev = m_tail;
+    node->next = nullptr;
+    node->user = waiter;
     if (m_tail != nullptr) {
-      m_tail->next = waiter;
+      m_tail->next = node;
     } else {
-      m_head = waiter;
+      m_head = node;
     }
-    m_tail = waiter;
+    m_tail = node;
     waiter->linked = true;
   }
 
-  /// @brief 从链表摘除；幂等（未链接时无操作）。
+  /// @brief 从链表摘除；幂等（未链接时无操作），并清空 `node->user`。
   void Unlink(FiberWaiter<T>* waiter) noexcept {
     if (!waiter->linked) {
       return;
     }
-    if (waiter->prev != nullptr) {
-      waiter->prev->next = waiter->next;
+    TaskWaitNode* const node = waiter->node;
+    if (node->prev != nullptr) {
+      node->prev->next = node->next;
     } else {
-      m_head = waiter->next;
+      m_head = node->next;
     }
-    if (waiter->next != nullptr) {
-      waiter->next->prev = waiter->prev;
+    if (node->next != nullptr) {
+      node->next->prev = node->prev;
     } else {
-      m_tail = waiter->prev;
+      m_tail = node->prev;
     }
-    waiter->prev = nullptr;
-    waiter->next = nullptr;
+    node->prev = nullptr;
+    node->next = nullptr;
+    node->user = nullptr;
     waiter->linked = false;
   }
 
   /// @brief 返回队首；空链表返回 nullptr。
-  FiberWaiter<T>* Front() const noexcept { return m_head; }
+  FiberWaiter<T>* Front() const noexcept {
+    return m_head != nullptr ? static_cast<FiberWaiter<T>*>(m_head->user)
+                             : nullptr;
+  }
+
+  /// @brief 返回下一个等待者；用于遍历（需在 Unlink 当前节点前调用）。
+  FiberWaiter<T>* Next(FiberWaiter<T>* waiter) const noexcept {
+    TaskWaitNode* const next = waiter->node->next;
+    return next != nullptr ? static_cast<FiberWaiter<T>*>(next->user)
+                           : nullptr;
+  }
 
   /// @brief 链表是否为空。
   bool Empty() const noexcept { return m_head == nullptr; }
 
  private:
-  FiberWaiter<T>* m_head{nullptr};
-  FiberWaiter<T>* m_tail{nullptr};
+  TaskWaitNode* m_head{nullptr};
+  TaskWaitNode* m_tail{nullptr};
 };
 
 }  // namespace detail
@@ -674,7 +693,7 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
     }
     bool changed = false;
     for (detail::FiberWaiter<T>* waiter = m_senders.Front(); waiter != nullptr;) {
-      detail::FiberWaiter<T>* const next = waiter->next;
+      detail::FiberWaiter<T>* const next = m_senders.Next(waiter);
       if (waiter->kind == detail::FiberWaiterKind::kSelectSend &&
           waiter->select_state.get() == state.get()) {
         m_senders.Unlink(waiter);
@@ -685,7 +704,7 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
     }
     for (detail::FiberWaiter<T>* waiter = m_receivers.Front();
          waiter != nullptr;) {
-      detail::FiberWaiter<T>* const next = waiter->next;
+      detail::FiberWaiter<T>* const next = m_receivers.Next(waiter);
       if (waiter->kind == detail::FiberWaiterKind::kSelectRecv &&
           waiter->select_state.get() == state.get()) {
         m_receivers.Unlink(waiter);
@@ -729,14 +748,6 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
     ReportMisuse();
   }
 
-  /// @brief 当前上下文是否具备 park 能力（受管 G + 有 Scheduler）。
-  /// @note release 构建不读取 `m_owner_scheduler`：通道允许在调度器启动前
-  ///       由 `main` 构造，park 时以**当前** Scheduler 为准（同线程契约）。
-  bool CanPark() const noexcept {
-    return Scheduler::current_scheduler() != nullptr &&
-           Scheduler::current_task_ptr() != nullptr;
-  }
-
   /// @brief 唤醒普通等待者；Select 节点没有 task，不经过这里。
   void WakeWaiter(detail::FiberWaiter<T>* waiter) noexcept {
     if (waiter->scheduler == nullptr || !waiter->task) {
@@ -762,15 +773,11 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
    */
   bool ParkWaiter(detail::FiberWaiter<T>* waiter) {
     Scheduler* const scheduler = Scheduler::current_scheduler();
-    if (scheduler == nullptr) {
-      return false;
-    }
-    std::shared_ptr<Task> task = Scheduler::current_task();
-    if (!task) {
+    if (scheduler == nullptr || !waiter->task) {
       return false;
     }
     waiter->scheduler = scheduler;
-    waiter->task = task;
+    const std::shared_ptr<Task>& task = waiter->task;
     for (;;) {
       if (waiter->ready || waiter->closed) {
         return true;
@@ -1056,34 +1063,39 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
    *         `kWouldBlock` spurious 唤醒（值已写回 `value`，调用方重试）。
    */
   FastStatus ParkSender(T& value) {
-    if (!CanPark()) {
+    std::shared_ptr<Task> task = Scheduler::current_task();
+    if (!task || Scheduler::current_scheduler() == nullptr) {
       return FastStatus::kUnsupported;
     }
-    detail::FiberWaiter<T>* const node = AcquireWaiter();
-    node->kind = detail::FiberWaiterKind::kSend;
-    node->value.emplace(std::move(value));
+    // 栈上上下文 + Task 内嵌 WaitNode：普通收发路径零分配。
+    detail::FiberWaiter<T> waiter;
+    waiter.kind = detail::FiberWaiterKind::kSend;
+    waiter.task = std::move(task);
+    waiter.node = &waiter.task->wait_node();
+    waiter.node->prev = nullptr;
+    waiter.node->next = nullptr;
+    waiter.value.emplace(std::move(value));
     try {
       const FastStatus status = [&]() -> FastStatus {
-        m_senders.PushBack(node);
-        if (!ParkWaiter(node)) {
-          value = std::move(*node->value);
+        m_senders.PushBack(&waiter);
+        if (!ParkWaiter(&waiter)) {
+          value = std::move(*waiter.value);
           return FastStatus::kUnsupported;
         }
-        if (node->ready) {
+        if (waiter.ready) {
           return FastStatus::kOk;
         }
-        if (node->closed) {
+        if (waiter.closed) {
           return FastStatus::kClosed;
         }
-        value = std::move(*node->value);
-        return ParkInterrupted(*node) ? FastStatus::kUnsupported
-                                      : FastStatus::kWouldBlock;
+        value = std::move(*waiter.value);
+        return ParkInterrupted(waiter) ? FastStatus::kUnsupported
+                                       : FastStatus::kWouldBlock;
       }();
-      ReleaseWaiter(node);
+      m_senders.Unlink(&waiter);  // 幂等：服务方通常已摘除
       return status;
     } catch (...) {
-      // 异常路径也必须把节点从链表摘下：节点属于池，不得留下悬空链接。
-      ReleaseWaiter(node);
+      m_senders.Unlink(&waiter);
       throw;
     }
   }
@@ -1095,39 +1107,44 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
    * @return `kOk`；`kClosed`；`kUnsupported`；或 `kWouldBlock`（spurious）。
    */
   FastStatus ParkReceiver(T& out) {
-    if (!CanPark()) {
+    std::shared_ptr<Task> task = Scheduler::current_task();
+    if (!task || Scheduler::current_scheduler() == nullptr) {
       return FastStatus::kUnsupported;
     }
-    detail::FiberWaiter<T>* const node = AcquireWaiter();
-    node->kind = detail::FiberWaiterKind::kRecv;
-    node->out = &out;
+    detail::FiberWaiter<T> waiter;
+    waiter.kind = detail::FiberWaiterKind::kRecv;
+    waiter.task = std::move(task);
+    waiter.node = &waiter.task->wait_node();
+    waiter.node->prev = nullptr;
+    waiter.node->next = nullptr;
+    waiter.out = &out;
     try {
       const FastStatus status = [&]() -> FastStatus {
-        m_receivers.PushBack(node);
-        if (!ParkWaiter(node)) {
+        m_receivers.PushBack(&waiter);
+        if (!ParkWaiter(&waiter)) {
           return FastStatus::kUnsupported;
         }
-        if (node->ready) {
+        if (waiter.ready) {
           return FastStatus::kOk;
         }
-        if (node->closed) {
+        if (waiter.closed) {
           out = T{};
           return FastStatus::kClosed;
         }
-        return ParkInterrupted(*node) ? FastStatus::kUnsupported
-                                      : FastStatus::kWouldBlock;
+        return ParkInterrupted(waiter) ? FastStatus::kUnsupported
+                                       : FastStatus::kWouldBlock;
       }();
-      ReleaseWaiter(node);
+      m_receivers.Unlink(&waiter);
       return status;
     } catch (...) {
-      ReleaseWaiter(node);
+      m_receivers.Unlink(&waiter);
       throw;
     }
   }
 
-  // ---- Select 节点池 ----------------------------------------------------
+  // ---- Select 节点池（普通收发走 Task::wait_node，不经过这里）----------
 
-  /// @brief 取一个等待节点（deque 地址稳定 + 空闲链复用）。
+  /// @brief 取一个 Select 节点（deque 地址稳定 + 空闲链复用）。
   detail::FiberWaiter<T>* AcquireWaiter() {
     if (m_free_waiters != nullptr) {
       detail::FiberWaiter<T>* const waiter = m_free_waiters;
@@ -1136,10 +1153,16 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
       return waiter;
     }
     m_waiter_pool.emplace_back();
-    return &m_waiter_pool.back();
+    detail::FiberWaiter<T>* const waiter = &m_waiter_pool.back();
+    // Select 节点的链表节点放在池对象内（地址随 deque 稳定）。
+    waiter->node = &waiter->node_storage;
+    waiter->node->prev = nullptr;
+    waiter->node->next = nullptr;
+    waiter->node->user = nullptr;
+    return waiter;
   }
 
-  /// @brief 归还等待节点：先从所在链表摘除（幂等），再放回空闲链。
+  /// @brief 归还 Select 节点：先从所在链表摘除（幂等），再放回空闲链。
   void ReleaseWaiter(detail::FiberWaiter<T>* waiter) noexcept {
     if (waiter == nullptr) {
       return;
@@ -1157,8 +1180,6 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
     waiter->task.reset();
     waiter->scheduler = nullptr;
     waiter->out = nullptr;
-    waiter->prev = nullptr;
-    waiter->next = nullptr;
     waiter->ready = false;
     waiter->closed = false;
     waiter->select_index = 0;

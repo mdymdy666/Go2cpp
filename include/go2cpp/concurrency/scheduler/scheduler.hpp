@@ -526,6 +526,35 @@ private:
 
 }  // namespace detail
 
+/**
+ * @brief `Task` 内嵌的侵入式等待节点（同线程 `FiberChannel` 专用）。
+ *
+ * ## 定位
+ *
+ * `FiberChannel` 的阻塞发送/接收把**当前 G 的这个节点**挂到通道的等待
+ * 链表上，因此普通收发路径**零分配**：不需要 Go 的 `sudog` 池，也不需
+ * `std::deque` 之类的节点池。`Wake(task)` 已知 `Task*`，摘链 O(1)。
+ *
+ * ## 字段
+ *
+ * - `prev`/`next`：双向链表链接；`FiberChannel` 只持有 head/tail 两个指针；
+ * - `user`：指向本次等待的**栈上上下文**（`FiberChannel` 的 `FiberWaiter`），
+ *   保存 out/值/ready/closed 等操作状态。摘链后必须清空，避免悬空。
+ *
+ * ## 为什么只有两个指针 + 一个 void*
+ *
+ * 同一个 G 同一时刻只会在一条普通收发链表上等待（Fiber 顺序执行）；Select
+ * 的多个 case 需要每 case 一个节点，仍走 `FiberChannel` 的池化节点（select
+ * 是冷路径，不影响普通收发热路径的零分配）。
+ *
+ * 体积：3 × 8B = 24B（64 位），相对现有 `Task`（328B）增加约 7%。
+ */
+struct TaskWaitNode {
+    TaskWaitNode* prev{nullptr};
+    TaskWaitNode* next{nullptr};
+    void* user{nullptr};
+};
+
 class Task : public std::enable_shared_from_this<Task> {
 public:
     using Function = std::function<void()>;
@@ -546,6 +575,11 @@ public:
     bool started() const noexcept;
     /// @brief 返回是否已请求取消。
     bool cancellation_requested() const noexcept;
+    /// @brief 返回本 G 的侵入式等待节点（同线程 FiberChannel 普通收发使用）。
+    /// @note 同一时刻只能挂一条链表；调用方负责在摘链后清空 `user`。
+    TaskWaitNode& wait_node() noexcept { return m_wait_node; }
+    /// @brief const 版本。
+    const TaskWaitNode& wait_node() const noexcept { return m_wait_node; }
     // ---- 调度器热队列接口（仅内部使用）--------------------------------
     //
     // 热队列（P 的 256 槽本地环、runnext 单槽）里只放**裸指针**：每个已注册
@@ -828,6 +862,8 @@ private:
     GId m_id;
     Function m_function;
     TaskOptions m_options;
+    // 侵入式等待节点（同线程 FiberChannel 普通收发零分配；见 TaskWaitNode）。
+    TaskWaitNode m_wait_node;
     std::unique_ptr<go2cpp::Fiber> m_fiber;
     // run() 热路径免锁读取的 Fiber 指针。写侧始终在 m_transition_mutex
     // 内与 m_fiber 同步更新（release），读侧用 acquire；执行权由
@@ -1489,6 +1525,7 @@ namespace go2cpp {
 using Scheduler = scheduler::Scheduler;
 using SchedulerConfig = scheduler::SchedulerConfig;
 using Task = scheduler::Task;
+using TaskWaitNode = scheduler::TaskWaitNode;
 using GState = scheduler::GState;
 using TaskTerminalState = scheduler::TaskTerminalState;
 using MState = scheduler::MState;
