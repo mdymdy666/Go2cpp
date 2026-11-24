@@ -22,6 +22,7 @@
  */
 
 #include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/fiber_channel.hpp"
 #include "go2cpp/scheduler.hpp"
 
 #include <algorithm>
@@ -204,6 +205,60 @@ void BenchFiberPair(const char* label, std::uint64_t total, int reps,
   PrintRow(label, samples, bad->load());
 }
 
+/// @brief Fiber 1P1C，但每轮新建 channel + Scheduler。
+///
+/// `FiberChannel` 在构造/首次使用时绑定 Scheduler 线程，不能跨 Scheduler
+/// 复用同一个对象；因此每轮都新建通道，绑定当轮的 worker。
+template <typename ChannelT>
+double RunFiberPairFresh(std::uint64_t total,
+                         std::atomic<std::uint64_t>* bad) {
+  auto channel = std::make_shared<ChannelT>();
+  go2cpp::SchedulerConfig config;
+  config.processor_count = 1;
+  config.max_workers = 1;
+  config.min_workers = 1;
+  config.idle_wait = 1ms;
+  go2cpp::Scheduler scheduler(config);
+  scheduler.start();
+  std::atomic<std::uint64_t> errors{0};
+  const auto start = Clock::now();
+  auto producer = scheduler.spawn([channel, total] {
+    for (std::uint64_t i = 0; i < total; ++i) {
+      channel->Send(i);
+    }
+  });
+  auto consumer = scheduler.spawn([channel, total, &errors] {
+    for (std::uint64_t i = 0; i < total; ++i) {
+      std::uint64_t value = 0;
+      if (channel->Recv(value) != FastStatus::kOk || value != i) {
+        errors.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  });
+  const bool ok = producer->wait_for(120s) && consumer->wait_for(120s);
+  const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      Clock::now() - start);
+  scheduler.shutdown();
+  if (!ok) {
+    std::fprintf(stderr, "[bench] fiber-fresh pair timed out\n");
+    std::abort();
+  }
+  bad->fetch_add(errors.load(std::memory_order_relaxed),
+                 std::memory_order_relaxed);
+  return static_cast<double>(elapsed.count()) /
+         static_cast<double>(total);
+}
+
+template <typename ChannelT>
+void BenchFiberPairFresh(const char* label, std::uint64_t total, int reps,
+                         std::atomic<std::uint64_t>* bad) {
+  Samples samples;
+  for (int i = 0; i < reps; ++i) {
+    samples.Add(RunFiberPairFresh<ChannelT>(total, bad));
+  }
+  PrintRow(label, samples, bad->load());
+}
+
 template <typename ChannelT>
 void BenchTry(const char* label) {
   ChannelT channel;
@@ -250,9 +305,17 @@ int main(int argc, char** argv) {
   BenchFiberPair<go2cpp::FastSpscChannel<std::uint64_t, 64>>(
       "fiber-spsc-cap64", total, reps, &bad);
 
+  // FiberChannel：同 Scheduler 线程、零锁零原子。每轮新建通道（构造/首次
+  // 使用绑定当轮 worker），避免跨 Scheduler 复用。
+  BenchFiberPairFresh<go2cpp::FiberChannel<std::uint64_t, 0>>(
+      "fiber-fc-cap0", total, reps, &bad);
+  BenchFiberPairFresh<go2cpp::FiberChannel<std::uint64_t, 64>>(
+      "fiber-fc-cap64", total, reps, &bad);
+
   std::printf("[单线程快路径]\n");
   BenchTry<go2cpp::FastSpscChannel<std::uint64_t, 1024>>("spsc-try-1T");
   BenchTry<go2cpp::Channel<std::uint64_t, 1024>>("fast-try-1T");
+  BenchTry<go2cpp::FiberChannel<std::uint64_t, 1024>>("fc-try-1T");
 
   std::printf("[汇总] bad=%llu\n",
               static_cast<unsigned long long>(bad.load()));

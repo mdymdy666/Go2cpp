@@ -1634,6 +1634,20 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_fast_channel_test COMMAND go2cpp_fast_channel_test)
     set_tests_properties(go2cpp_fast_channel_test PROPERTIES TIMEOUT 300)
 
+    # ---- FiberChannel：同 Scheduler 线程零锁零原子通道（新增模块）----
+    # 独立 target + 独立 ctest 用例，不改 go2cpp_tests 源列表；
+    # 失败时可单独定位，不拖累既有测试集合。
+    add_executable(go2cpp_fiber_channel_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fiber_channel.cpp)
+    target_link_libraries(go2cpp_fiber_channel_test PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_fiber_channel_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(go2cpp_fiber_channel_test PRIVATE GO2CPP_FIBER_CHANNEL_CHECK=1)
+    target_compile_options(go2cpp_fiber_channel_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME go2cpp_fiber_channel_test COMMAND go2cpp_fiber_channel_test)
+    set_tests_properties(go2cpp_fiber_channel_test PROPERTIES TIMEOUT 300)
+
     add_executable(go2cpp_fast_channel_bench
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_fast_channel.cpp)
     target_link_libraries(go2cpp_fast_channel_bench PRIVATE go2cpp_runtime)
