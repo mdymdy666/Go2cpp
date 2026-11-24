@@ -172,12 +172,12 @@
 
 ### 阶段 2：并发状态机框架（预计 3–6 周）★ 主线
 
-**形态**：每个状态机一个 Fiber + 一个 `Channel<Event>` + 一个 `switch`，
+**形态**：每个状态机一个 Fiber + 一个 `ContextChannel<Event>` + 一个 `switch`，
 **状态转换用 `ContextRollback` 做事务**。
 
 | 组件 | 基于什么 | 需要新写什么 |
 |---|---|---|
-| 状态机执行体 | `go()` + `while` + `Channel::Recv` | **无**（现有能力够） |
+| 状态机执行体 | `go()` + `while` + `ContextChannel::Recv` | **无**（现有能力够） |
 | 事件通道 | `MakeChannel<Event>` | 无 |
 | **转换事务** | **`ContextRollback`** | **无 —— 这是它独有的能力** |
 | 超时/取消 | `Context::WithTimeout` | 无 |
@@ -194,7 +194,7 @@
 
 | 野心 | 内容 | 成本 |
 |---|---|---|
-| **薄封装** | 一组约定 + 约 50~200 行基类（`Run()` 循环 + `Channel<Event>` + `switch` + `Context`） | **1 周** |
+| **薄封装** | 一组约定 + 约 50~200 行基类（`Run()` 循环 + `ContextChannel<Event>` + `switch` + `Context`） | **1 周** |
 | 中等 | + 状态注册、转移日志、超时策略封装 | 2~4 周 |
 | 完整 DSL | + 转移表、可视化、热加载、持久化 | 数月（**不做**） |
 

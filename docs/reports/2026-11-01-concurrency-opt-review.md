@@ -1,5 +1,7 @@
 # 并发模块「还能再优化」审查（只读，2026-11-01）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 审查方式：**只读代码**，不修改任何实现/测试文件。构建目录 `.build-bento-wsl`（Release，12 核 WSL2 / Ubuntu 24.04）。
 > 环境限制：本机**没有 `perf`**（`which perf` 为空），因此定量结论来自：① 可直接运行的 `go2cpp_fast_channel_bench`；② 仓库既有基线（`docs/reports/2026-10-30-performance.md`、`docs/research/go-channel-opt.md`）；③ 对原子操作/系统调用数量与缓存行布局的静态计数。凡属估算一律标注「估算」。
 

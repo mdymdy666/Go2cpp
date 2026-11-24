@@ -33,7 +33,7 @@
 ## 子线 B：网络流频道（Net Channel）
 
 ### B. 需求（用户原话要点）
-1. net + 分布式层面，**结合并发层 Channel** 做**上层中间层**；
+1. net + 分布式层面，**结合并发层 ContextChannel** 做**上层中间层**；
 2. 目标：**网络层能像本地并发程序一样开发**（Send/Recv/Select/Close 语义）；
 3. 提供**本机并发场景下的 net** 与**动态分布式设施**：
    - 分布式通道：`2PCChannel`、`RaftChannel`；
@@ -43,9 +43,9 @@
 ### B. 设计草案（待确认）
 | 层 | 内容 |
 |---|---|
-| L1 传输抽象 | `net::Stream`/`net::Listener`（已有 Socket）→ `Channel<T>`：`Send(T)`/`Recv()->T`/`TrySend`/`Close`/`Select`（与并发 Channel 同形） |
+| L1 传输抽象 | `net::Stream`/`net::Listener`（已有 Socket）→ `Channel<T>`：`Send(T)`/`Recv()->T`/`TrySend`/`Close`/`Select`（与并发 ContextChannel 同形） |
 | L2 协议适配 | `ChannelCodec<T>`（序列化：reflect/json 或 frame）；背压（有界队列）；断线重连（指数退避） |
-| L3 本机并发 | loopback/TCP 下与 `go2cpp::Channel<T>` 同 API；`net.Channel` 可在 Fiber 中阻塞（走 Scheduler） |
+| L3 本机并发 | loopback/TCP 下与 `go2cpp::ContextChannel<T>` 同 API；`net.Channel` 可在 Fiber 中阻塞（走 Scheduler） |
 | L4 分布式通道 | `2PCChannel`（prepare/commit/abort 状态机 + 超时/回滚）、`RaftChannel`（**接口 + 可插拔共识**；完整 Raft 实现工作量大，建议先接口 + 内存/单机参考实现） |
 | L5 动态地址 | 与子线 A 联动：`config/net/<service>.ini` 热更新地址表 → 客户端池动态刷新（原子切换） |
 | L6 分布式锁 | RedLock：多实例 quorum、**续期**（watchdog）、**动态监听**（锁释放通知）、ZK 式 `/locks/<name>` 路径命名空间；依赖 Redis → **需要最小 RESP 客户端**（项目现无 redis 模块，需先实现或接口 + 内存 mock） |

@@ -67,7 +67,7 @@ third_party/go1.23.0-full/
 - C++ 使用自己的 TimerService 和 callback 表；它不是 Go context 的 `cancelCtx`、`timerCtx`、`afterFuncCtx` 和 `propagateCancel` 内部实现。
 - C++ callback 会在自己的取消传播流程中执行；不能据此声称与 Go Done channel 的关闭时序、调度和 goroutine 行为完全相同。
 
-### 3. Channel / select
+### 3. ContextChannel / select
 
 参考文件：
 
@@ -82,8 +82,8 @@ third_party/go1.23.0-full/
 
 不是原实现的地方：
 
-- Go channel 是编译器和 runtime 共同使用的 `hchan`，C++ 是模板 `Channel<T>` 和共享状态对象。
-- Go nil channel 的阻塞 send/receive 会永久阻塞；C++ 返回 `ChannelStatus::kNil`，不会复现永久阻塞语义。
+- Go channel 是编译器和 runtime 共同使用的 `hchan`，C++ 是模板 `ContextChannel<T>` 和共享状态对象。
+- Go nil channel 的阻塞 send/receive 会永久阻塞；C++ 返回 `ContextChannelStatus::kNil`，不会复现永久阻塞语义。
 - Go 向 closed channel 发送必然 panic；C++ 普通 `Send` 返回 closed status，运行时不提供 panic 控制流。
 - Go 重复 close 会 panic；C++ `Close` 返回 `kAlreadyClosed`。
 - Go 的 select 由编译器/runtime 生成并使用 sudog、selectgo、随机化顺序；C++ 使用 `SelectCase`、probe/arm/disarm 和自定义等待状态。
@@ -142,7 +142,7 @@ third_party/go1.23.0-full/
 
 - 调度模型的 G/M/P 概念、runnable/waiting/dead 等状态意图。
 - Context 的父子取消、deadline、timeout、value、cause 语义目标。
-- Channel 的容量、FIFO、阻塞收发、关闭和 select 目标。
+- ContextChannel 的容量、FIFO、阻塞收发、关闭和 select 目标。
 - defer/panic/recover 已进入显式控制流模块，但不提供 Go 的隐式栈展开。
 - error 的包装、解包、身份判断和 Join 目标。
 
@@ -150,7 +150,7 @@ third_party/go1.23.0-full/
 
 ## 审计建议
 
-如果要求达到更高可信度，下一步应做 Go/C++ 双实现的随机对拍、逐测试映射、调度状态机模型检查，以及对 Context/Channel/select 的差异用例补齐；在这些工作完成前，不应宣称 100% Go 兼容。
+如果要求达到更高可信度，下一步应做 Go/C++ 双实现的随机对拍、逐测试映射、调度状态机模型检查，以及对 Context/ContextChannel/select 的差异用例补齐；在这些工作完成前，不应宣称 100% Go 兼容。
 ## 自举前 C 源码的实际位置
 
 如果目标是查看“最初不是用 Go 写的 Go”，不要从 `go1.23.0-full` 开始。应查看：

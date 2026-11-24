@@ -1,3 +1,5 @@
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **已合并至 [docs/modules/channel.md](../modules/channel.md)) 与 [docs/modules/sync.md](../modules/sync.md))**（channel/sync 的调试开销数据，见两文 §5.2）。本文保留为历史快照。
 
 # 并发原语调试监控开销基线（2026-10-21）

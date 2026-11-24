@@ -115,7 +115,7 @@ replay(trace):
 
 **为什么这样设计**：
 
-- 调度层（`Scheduler` / `Fiber` / `Channel` / `Context`）**不需要知道状态机的存在**；
+- 调度层（`Scheduler` / `Fiber` / `ContextChannel` / `Context`）**不需要知道状态机的存在**；
 - FSM 层**只需要调用一个 `TraceNote(tag, kvs...)`**，不需要改调度层的任何代码；
 - 阶段 3 的作品、以及未来任何业务（协议握手、会话管理）**都能复用同一个通道**。
 

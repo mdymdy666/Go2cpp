@@ -1,5 +1,7 @@
 # 状态机正确性与并发风险审查（2026-10-18）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 范围：Fiber / Task(G) / HTTP/2 Stream / HTTP/2 Connection / Scheduler M-P /
 > Hook 开关 / Timer / Channel / Future / SSE / HTTP-1.1 ResponseWriter。
 > 约束：不改核心代码；只新增测试与 CMake 注册；全量 ctest 保持通过。

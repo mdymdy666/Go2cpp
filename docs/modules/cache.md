@@ -10,7 +10,7 @@
 
 `go2cpp::cache` 是**只有头文件**的通用缓存模块，把「淘汰策略」与「缓存容器语义」解耦：
 同一个 `Cache<K, V>` 纯虚接口后面挂 7 种策略实现，业务按工作负载切换策略即可，不必改调用点。
-它不依赖 `go2cpp::runtime`（不依赖 Scheduler/Channel），只要求 C++17 与 `Threads::Threads`；
+它不依赖 `go2cpp::runtime`（不依赖 Scheduler/ContextChannel），只要求 C++17 与 `Threads::Threads`；
 需要 Fiber 感知的互斥时，把 `go2cpp::sync::Mutex` 传给 `ThreadSafeCache` 的锁模板参数。
 
 模块**不做**的事：持久化、TTL/过期、分布式一致性、跨进程共享、一致性哈希。这些属于调用方的

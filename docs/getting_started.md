@@ -1,7 +1,7 @@
 # Go2Cpp 新手使用指南
 
 这份文档给第一次接触 Go2Cpp 的 C++ 开发者使用。Go2Cpp 是一个 C++17
-并发运行时库，提供受 Go 启发的 Fiber、G/M/P 调度、Context、Channel、
+并发运行时库，提供受 Go 启发的 Fiber、G/M/P 调度、Context、ContextChannel、
 同步原语和 Linux IO 等能力。它不是 Go 语法解析器，也不会把 C++ 源码自动
 翻译成 Go。
 
@@ -92,7 +92,7 @@ go2cpp::shutdown_default_scheduler();
 ## 3. 调度器和 Fiber 生命周期
 
 一个 Scheduler 包含受限数量的 P、运行它们的 M（OS 线程）以及可迁移的 G
-（Task/Fiber）。P 负责本地队列，M 负责执行，G 在显式 park、yield、Channel、
+（Task/Fiber）。P 负责本地队列，M 负责执行，G 在显式 park、yield、ContextChannel、
 Context 或 IO 等边界挂起。
 
 使用时遵守以下顺序：
@@ -105,7 +105,7 @@ Context 或 IO 等边界挂起。
 
 `shutdown()` 是终态操作。它会停止接收新任务、唤醒等待者并排空已接受任务。
 不要让 Scheduler 在仍有任务运行或 IO 等待时离开作用域，也不要并发调用多个
-关闭操作。Scheduler、IOManager、Context、Channel 和同步对象都必须长于所有
+关闭操作。Scheduler、IOManager、Context、ContextChannel 和同步对象都必须长于所有
 可能访问它们的任务和等待者。
 
 可以先构造轻量 `go2cpp::fiber`，再绑定到 Scheduler：
@@ -119,7 +119,7 @@ if (task) {
 ```
 
 Fiber 之间可以嵌套，但父 Fiber 必须在子 Fiber 完成或取消前保持存活。不要把
-栈上的 Fiber、Mutex、ConditionVariable 或 Channel 交给生命周期更长的任务。
+栈上的 Fiber、Mutex、ConditionVariable 或 ContextChannel 交给生命周期更长的任务。
 
 ## 4. 同步：Fiber 和普通线程共用一套接口
 
@@ -145,17 +145,17 @@ group.Wait();
 
 - 成功 `Lock()` 必须恰好对应一次 `Unlock()`；不支持递归加锁；
 - 不要把 `std::mutex`、`std::condition_variable` 或原生阻塞锁跨 Fiber park；
-- 不要持有外部锁调用可能 park 的 Channel、Context、IO 或 Scheduler API，避免
+- 不要持有外部锁调用可能 park 的 ContextChannel、Context、IO 或 Scheduler API，避免
   锁反转；
 - `BlockingRegion` 只能是短生命周期 RAII 对象，不能跨 yield、park、IO 或任务
   边界。它用于向 sysmon 声明一个无法 Hook 的原生阻塞调用；
 - `ConditionVariable::Wait()` 返回前会尝试重新取得传入的 Mutex。超时、取消或
   调度器关闭都应检查返回值。
 
-## 5. Channel、Select 和取消
+## 5. ContextChannel、Select 和取消
 
-`MakeChannel<T>(capacity)` 创建类型化 Channel。容量为 `0` 是无缓冲握手，容量
-大于 `0` 时使用 FIFO 缓冲。关闭 Channel 使用 `Close()`；关闭后接收返回零值
+`MakeChannel<T>(capacity)` 创建类型化 ContextChannel。容量为 `0` 是无缓冲握手，容量
+大于 `0` 时使用 FIFO 缓冲。关闭 ContextChannel 使用 `Close()`；关闭后接收返回零值
 和关闭状态，发送返回 `kClosed` 或对应错误状态。
 
 ```cpp
@@ -166,14 +166,14 @@ auto sender = go2cpp::go(scheduler, [values] {
 });
 
 auto result = values->Recv();
-if (result.status == go2cpp::ChannelStatus::kReady) {
+if (result.status == go2cpp::ContextChannelStatus::kReady) {
     std::cout << *result.value << '\n';
 }
 sender->wait();
 ```
 
-`SelectLoop`/`EventBatch` 用于等待多个 Channel 事件、超时或取消。内建
-Channel Select case 要求元素类型可复制；move-only 值请使用普通 `Send/Recv`
+`SelectLoop`/`EventBatch` 用于等待多个 ContextChannel 事件、超时或取消。内建
+ContextChannel Select case 要求元素类型可复制；move-only 值请使用普通 `Send/Recv`
 或 `SelectValue`/`SelectCaster`，否则 Select 会返回 `kInvalid`，不会静默
 永久等待。
 
@@ -206,7 +206,7 @@ cancel(); // 幂等；不再需要时主动调用
 IOManager。Hook 不会自动发现任意第三方库的阻塞调用；未覆盖的系统调用必须
 明确使用非阻塞接口或 `BlockingRegion`。
 
-所有 IO 等待对象、Channel 和回调的生命周期必须覆盖等待过程。关闭 FD 前应
+所有 IO 等待对象、ContextChannel 和回调的生命周期必须覆盖等待过程。关闭 FD 前应
 先取消对应等待或确保 IOManager 仍然存活；不要在回调中直接销毁仍被其他事件
 引用的对象。
 
@@ -248,7 +248,7 @@ if (!go2cpp::config::BindRuntimeConfig(config, &runtime, &error) ||
 
 1. 先运行 `ctest --test-dir build --output-on-failure`；
 2. 再单独运行对应示例，确认生命周期和 API 使用方式；
-3. 检查 Scheduler 是否提前销毁、Context/Channel 是否仍被引用；
+3. 检查 Scheduler 是否提前销毁、Context/ContextChannel 是否仍被引用；
 4. 检查 Fiber 是否调用了未 Hook 的原生阻塞函数；
 5. 最后使用 ASan/UBSan；并发问题再单独运行 TSan 或 Valgrind。
 
@@ -260,7 +260,7 @@ if (!go2cpp::config::BindRuntimeConfig(config, &runtime, &error) ||
 - `panic/recover` 是显式状态对象，不会模拟 C++ 栈跳转，也不应替代 RAII；
 - 任务函数中的普通 C++ 异常会被 Fiber 边界捕获并记录到 Task 状态，资源释放
   仍依赖正常的 C++ 析构规则；
-- 调度器、Context、Channel、IOManager 和同步对象的析构不是并发取消原语，必须
+- 调度器、Context、ContextChannel、IOManager 和同步对象的析构不是并发取消原语，必须
   在所有访问者结束后销毁。
 
 更完整的语义边界、状态机和压力测试结果见：

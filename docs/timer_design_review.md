@@ -65,11 +65,11 @@ armed/dispatching -> cancelled (取消只能阻止尚未开始的用户回调)
 定时器队列锁只保护 deadline 索引、句柄定位和状态转移。用户回调、执行器入队、弱引用 `lock()`、日志和异常处理必须在队列锁外进行。这样可以避免以下锁反转：
 
 ```text
-TimerQueue -> Context/Channel/Scheduler
+TimerQueue -> Context/ContextChannel/Scheduler
 Scheduler  -> TimerQueue
 ```
 
-回调不应在 TimerQueue 锁内调用 Scheduler、Channel 或 Context。若 callback 需要取消自身，先释放队列锁，再执行回调；句柄保留强状态引用直到 dispatch 完成。
+回调不应在 TimerQueue 锁内调用 Scheduler、ContextChannel 或 Context。若 callback 需要取消自身，先释放队列锁，再执行回调；句柄保留强状态引用直到 dispatch 完成。
 
 ## 三、推荐的解耦边界
 

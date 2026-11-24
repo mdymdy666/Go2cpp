@@ -1,5 +1,7 @@
 # Go2Cpp 功能重复 / 复用 只读审查报告
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 审查对象：`/UserData/CodexWorkSpace/Go2cpp`（WSL 树，HEAD `2238633`，工作树已有未提交改动）
 - 审查方式：只读。逐头文件/实现文件阅读 + 全仓 grep 统计（`include/` 与 `src/`，共 584 个文件）
 - 审查日期：2026-11-02

@@ -1,5 +1,8 @@
 # tools 使用限制
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
+
 > 依据：`user/tools/` 示例 + `user/README.md`；每条标题末尾给出 file:line。
 
 ## 1. panic 不展开栈、不跳转 —— `user/tools/control_flow_full.cpp:16-18,110-117`

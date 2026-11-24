@@ -1,5 +1,7 @@
 # channel 模块审计报告（只读）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 审计日期：2026-10-30
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 Ubuntu 24.04，x86_64）
 - 审计快照：`de203e4`；`channel.hpp` md5 `407492b…`，`channel.cpp` md5 `b286c72…`

@@ -1,5 +1,7 @@
 # TLS 内联（initial-exec）可行性调研报告
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 日期：2026-10-31
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL，只读）
 - 构建：`.build-bento-wsl`（Release，GCC 13.3.0，`BUILD_SHARED_LIBS=ON`，`GO2CPP_BUILD_HOOK=OFF`）

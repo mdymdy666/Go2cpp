@@ -1,5 +1,7 @@
 # concurrency 模块心智负担审查（只读）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 仓库：`/UserData/CodexWorkSpace/Go2cpp`（WSL，非 `E:\CodexWorkspace\Go2Cpp`）
 - 版本：`c2069ae`（2026-11-04）
 - 范围：`include/go2cpp/concurrency/` + `src/concurrency/`，并覆盖它们实际依赖的 `include/go2cpp/sync.hpp`、`src/concurrency/sync.cpp`、`include/go2cpp/tools/go.hpp`

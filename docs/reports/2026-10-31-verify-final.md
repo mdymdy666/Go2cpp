@@ -1,5 +1,7 @@
 # 最终验证报告（正确性）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4，干净，未 commit）
 - 构建：`.build-bento-wsl`（既有 Release 构建，本次只新增 `tests/concurrency/stress_final.cpp` 并独立编译）
 - 日期：2026-10-31

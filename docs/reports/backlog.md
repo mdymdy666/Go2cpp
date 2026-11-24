@@ -1,5 +1,7 @@
 # 可执行 backlog 汇总（P2/P3 与待核项）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 真树：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > 任务给定基线：HEAD `6337f71`；**实际核对时 HEAD `1c71ae1`**（仅 1 个 docs-only 提交：L86 记录
 > 第十六轮 120/121、清空 checkpoint §13 前 2 项）。本报告行号以 `1c71ae1` 为准；10-progress

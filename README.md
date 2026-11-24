@@ -30,7 +30,7 @@ Go 的运行时语义，并针对 C++ 场景做工程化取舍（无 GC、RAII�
 |---|---|---|
 | GMP 调度 | `Task=G` / `Scheduler` / `P` / `M` / worker / sysmon，P 本地队列 + 全局队列 + 工作窃取 | 对齐 Go `proc.go`，但**纯协作式**（无异步抢占），用 `BlockingRegion` 替代 M |
 | Fiber | 可迁移栈式协程 + `FiberLocal` + `FiberBin` 栈池 | 对齐 goroutine，但**固定栈**（默认 128 KiB，可调），无栈复制 |
-| Channel | 类型化 `Channel<T>`（阻塞/关闭/select/Context 注入）+ `FastChannel`（Vyukov ring） | 对标 Go `chan`；通用 Channel 默认带 Context 语义，FastChannel 对标无锁队列 |
+| Channel | 类型化 `ContextChannel<T>`（阻塞/关闭/select/Context 注入）+ `Channel<T, Cap>`（原 FastChannel，Vyukov ring） | 对标 Go `chan`；ContextChannel 默认带 Context 语义，Channel 对标无锁队列 |
 | 同步原语 | 调度器感知的 Mutex/RWMutex/Cond/WaitGroup，parking 机制 | 对齐 `sync` 包 |
 | Context | 取消树 + 截止时间 + 取消原因 | 对齐 `context` |
 | 错误链 | `Error/Wrap/Is/As/Unwrap/Join` | 对齐 `errors` |
@@ -45,7 +45,7 @@ Go 的运行时语义，并针对 C++ 场景做工程化取舍（无 GC、RAII�
 | 项 | 数据 |
 |---|---|
 | os readv 合并（M10） | 写 17.96× → **≈111×**、读 15.32× → **≈213×**（相邻 iovec 合并，内核逐段成本 32.2 µs → 1.0 µs） |
-| FastChannel（M01b-b） | 16.07 / 6.23 ns 每操作（对标无锁队列，达标） |
+| Channel（M01b-b，原 FastChannel） | 16.07 / 6.23 ns 每操作（对标无锁队列，达标） |
 | HTTP 吞吐（M05） | 120,755 rps |
 | lru 缓存（M07） | 647.5k ops/s、82.4 MiB（vs 工业库 1.0×） |
 | TLS 吞吐（M14） | 1.061× vs 工业库 |
@@ -123,7 +123,7 @@ int main() {
     scheduler.start();
 
     auto task = go2cpp::go(scheduler, [] {
-        // 这是一条 Fiber：内部 Sleep / read / Channel 会自动 park，不阻塞 worker
+        // 这是一条 Fiber：内部 Sleep / read / ContextChannel 会自动 park，不阻塞 worker
     });
     task->wait();                     // 阻塞当前线程，直到 Fiber 结束
 
@@ -141,10 +141,10 @@ task->wait();
 go2cpp::shutdown_default_scheduler();   // 程序结束前必须显式关闭
 ```
 
-Fiber 之间用 Channel / Context 协作：
+Fiber 之间用 ContextChannel / Context 协作：
 
 ```cpp
-// 有缓冲 Channel：MakeChannel<T>(capacity)
+// 有缓冲 ContextChannel：MakeChannel<T>(capacity)
 auto ch = go2cpp::MakeChannel<int>(8);
 go2cpp::go([ch] { ch->Send(42); });      // 发送
 int v = 0;
@@ -153,7 +153,7 @@ ch->Recv(&v);                            // 当前 Fiber 或主线程接收
 // 取消树：WithCancel 返回 {ctx, cancel}
 auto [ctx, cancel] = go2cpp::Context::WithCancel(go2cpp::Context::Background());
 go2cpp::go([ctx] {
-    // 用 ctx->Done()/Err() 检查取消；阻塞操作（Channel/IO）会被 ctx 唤醒
+    // 用 ctx->Done()/Err() 检查取消；阻塞操作（ContextChannel/IO）会被 ctx 唤醒
 });
 cancel();                                // 触发取消
 ```
@@ -164,8 +164,8 @@ cancel();                                // 触发取消
 |---|---|
 | `go(scheduler, fn)` | 提交一个 Fiber，返回 `Task`；`Task::wait()` 等待、`failure()` 取异常 |
 | `fiber` | 轻量描述器，`fiber::bind()` 可把已有任务挂到调度器 |
-| 自动 park | Fiber 内的 `Sleep`/`read`/`write`/Channel 操作会让出 worker，不阻塞线程 |
-| 线程 vs Fiber | 普通线程可直接用 Channel/Context；`BlockingRegion` 把「真阻塞」显式标出 |
+| 自动 park | Fiber 内的 `Sleep`/`read`/`write`/ContextChannel 操作会让出 worker，不阻塞线程 |
+| 线程 vs Fiber | 普通线程可直接用 ContextChannel/Context；`BlockingRegion` 把「真阻塞」显式标出 |
 | 禁止 | 持锁时 park（Go 不存在的死锁形态，本项目会检测并报错） |
 
 完整示例：`user/modules/concurrency/beginner_demo.cpp`、`runtime_demo.cpp`；规则见
@@ -358,7 +358,7 @@ MCP 服务对外提供 **39 个工具**（29 内置 + 2 检索 + 4 监控 + 4 So
 | 调度 | 抢占式 | **纯协作式**（只有显式 park/yield） | 长计算会饿死同 P 的 G；持锁 park 是 Go 不存在的死锁形态 |
 | 栈 | 可增长（复制搬迁） | **固定栈**（默认 128 KiB） | 深递归会失败；FiberBin 池化复用降低建栈成本 |
 | 内存 | GC | **无 GC**（RAII + 引用计数） | 无 GC 停顿；需显式管理生命周期 |
-| Channel | 无 Context | **默认注入 Context**（取消/超时/select 回滚） | 比 Go `chan` 多一次状态检查，语义更强 |
+| ContextChannel | 无 Context | **默认注入 Context**（取消/超时/select 回滚） | 比 Go `chan` 多一次状态检查，语义更强 |
 
 这些差异是**设计取舍**，不是缺陷；对应模块的「vs Go」差距已在台账中如实标注（如 M03 调度器收口为
 「架构代价，非实现缺陷」）。

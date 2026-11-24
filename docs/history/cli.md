@@ -1,3 +1,5 @@
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 已合并至 docs/modules/tools.md（模块文档体系整理，2026-10-26）；本文保留作历史细节。
 
 # go2cpp-cli：统一命令行入口

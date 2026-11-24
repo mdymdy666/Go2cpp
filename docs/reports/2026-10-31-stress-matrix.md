@@ -1,5 +1,7 @@
 # 并发结构 × 10 场景矩阵压测报告（2026-10-31）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 任务：`docs/reports/2026-10-31-stress-matrix-plan.md` 的「分结构矩阵」正确性压测。
 > 程序：`tests/concurrency/stress_matrix.cpp`（新增，可入库；与 `stress_final.cpp` 独立）。
 > 结论先行：**14 个结构 × 10 个场景 × 3 轮共 420 个单元全部执行完毕**（416 通过、

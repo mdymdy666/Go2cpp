@@ -1,5 +1,7 @@
 # SO 热重载：进度与审查记录
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 工作目录：`/UserData/CodexWorkSpace/Go2Cpp-work`（`feat/isolated` 分支 + `build-work/`）
 > 主目录 `/UserData/CodexWorkSpace/Go2Cpp` 属于用户，本项目所有改动**不触碰它**。
 

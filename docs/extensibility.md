@@ -35,7 +35,7 @@ Scheduler 直接访问栈布局。后端必须声明创建、恢复、挂起、�
 ### 多平台 IO
 
 IOManager 只依赖 Poller 的 readiness、取消、关闭和超时协议。Linux epoll、BSD
-kqueue、Windows IOCP 和 io_uring 只能作为后端实现；平台差异不得泄漏到 Channel、
+kqueue、Windows IOCP 和 io_uring 只能作为后端实现；平台差异不得泄漏到 ContextChannel、
 Context 或 Scheduler 的公共状态机。每个等待请求使用 FD generation/token 和一次性
 outcome claim，防止 close/reuse、超时和 readiness 并发时重复唤醒。
 

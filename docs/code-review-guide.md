@@ -35,7 +35,7 @@
 
 | 目录 | 职责 | CMake target | 真实定义位置 |
 |---|---|---|---|
-| `src/concurrency/` | Scheduler（G/M/P）、Fiber/栈、Context 取消树、Channel、Mutex/CV/WaitGroup、Future、Timer | `go2cpp_scheduler`、`go2cpp_fiber`、`go2cpp_context`、`go2cpp_channel`、`go2cpp_sync`、`go2cpp_future` | `include/go2cpp/concurrency/` |
+| `src/concurrency/` | Scheduler（G/M/P）、Fiber/栈、Context 取消树、ContextChannel、Mutex/CV/WaitGroup、Future、Timer | `go2cpp_scheduler`、`go2cpp_fiber`、`go2cpp_context`、`go2cpp_channel`、`go2cpp_sync`、`go2cpp_future` | `include/go2cpp/concurrency/` |
 | `src/network/` | IOManager/epoll、FD 管理、Socket、Address、ByteArray、HTTP/1.1、SSE、WebSocket、HTTP2、HTTP3/QUIC、TLS | `go2cpp_io`、`go2cpp_network`；Hook 单独 `go2cpp_hook`（仅 Linux 共享库） | `include/go2cpp/network/` |
 | `src/tools/` | 错误链、defer/panic/recover、SelectLoop/EventBatch、默认调度器入口 | `go2cpp_error`、`go2cpp_control_flow` | `include/go2cpp/{error,control_flow,event,go}.hpp` |
 | `src/config/` | INI、`ConfigVar<T>`、热加载事务、SO manifest/reloader | `go2cpp_config` | `include/go2cpp/config/` |
@@ -63,8 +63,8 @@
 | `src/network/http.cpp` | 717 | HTTP/1.1 客户端与服务端 keep-alive |
 | `src/network/socket.cpp` | 684 | 非阻塞 socket + 三种等待策略 |
 | `src/concurrency/parking_condition.cpp` | 678 | 同步原语的统一等待后端（futex/per-node/futex_waitv） |
-| `src/concurrency/channel.cpp` | 534 | Channel/Select 的运行时部分 |
-| `include/go2cpp/concurrency/channel.hpp` | 2744 | Channel/Select 模板主体（读这个比读 .cpp 更重要） |
+| `src/concurrency/channel.cpp` | 1022 | ContextChannel/Select 的运行时部分 |
+| `include/go2cpp/concurrency/context_channel.hpp` | 4683 | ContextChannel/Select 模板主体（读这个比读 .cpp 更重要） |
 | `include/go2cpp/concurrency/scheduler/scheduler.hpp` | 897 | Task/Scheduler 公开契约与状态位 |
 
 ---
@@ -239,11 +239,11 @@ Fiber::SuspendForScheduler()                Scheduler 入队 + notify_worker
     （`futex_waitv`，Linux 5.16+；否则逐节点 FUTEX_WAIT/WAKE）。
   - managed G：`WaitManaged()` → `Scheduler::park_wait`，由 `Wake()` 调 `wake_or_cancel`。
   - `Disarm` 门（`m_wake_mutex` + `m_active`）保证等待者栈回收后不会再有回调访问 Scheduler。
-- **Channel**（`channel.hpp:820`，`channel.cpp`）：
+- **ContextChannel**（`context_channel.hpp:1544`，`channel.cpp`）：
   - 缓冲：预分配数组 + `sendx/recvx/dataqsiz`，`cap==0` 不分配；等待队列独立。
-  - `Select`（`channel.cpp:156`）：随机起点探测 → 逐个 arm → `SelectWaitState::Take`
+  - `Select`（`channel.cpp:524`）：随机起点探测 → 逐个 arm → `SelectWaitState::Take`
     一次性提交 → 挂起 → `disarm` 全回滚。取消分支由 `DoneCase.cancel_probe`
-    在“探测后/回滚后”两个窗口补一次（审计 P1 #8 的修复，`:205-234/463-489`）。
+    在“探测后/回滚后”两个窗口补一次（审计 P1 #8 的修复，`:207-236/469-501`）。
 
 ### 4.4 IO / epoll（`io.cpp`、`io_backend.cpp`、`fd_manager.cpp`）
 
@@ -314,7 +314,7 @@ Fiber::SuspendForScheduler()                Scheduler 入队 + notify_worker
 2. `sync.cpp:1007-1101`（Mutex 状态字与 DropWakeToken）。
 3. `sync.cpp:1181-1662`（LockImpl / Unlock 两态）。
 4. `parking_condition.cpp:202-415`（native/managed 两条等待路径）+ `:478-676`。
-5. `channel.hpp:820-1500`（Channel 主体）+ `channel.cpp:156-532`（Select）。
+5. `context_channel.hpp:1544-3100`（ContextChannel 主体）+ `channel.cpp:524-1022`（Select）。
 6. `codex.md §2.1-§2.8`（锁契约与历史事故）。
 
 ### 路线 E：网络协议（按需）

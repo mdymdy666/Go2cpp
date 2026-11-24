@@ -1,5 +1,7 @@
 # T2.2 public 接口用法演示（2026-11-17）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 用户要求：「所有筛选后的 public 测试并且演示全部的使用方法，example 也要同步更新」。
 > 现实规模：2,969 个 public 方法（`scripts/scan_public_api.py`），不可能为每个方法写独立示例。
 > 本报告给出**可执行的演示策略**与**已落地的演示**，并明确「未演示」的自动化追踪方式。

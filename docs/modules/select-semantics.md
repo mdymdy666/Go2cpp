@@ -30,7 +30,7 @@ Go 运行时 `selectgo` 的规则（`runtime/chan.go`）：
   —— 这就是 D1「Close 与 Select 并发时丢 1 个缓冲值」的根因。
 
 关键事实：**`Close` 本身已经不丢值**（关闭时先交付缓冲值、普通接收者先排空，
-见 `Channel::Close()` 的 D1 注释），丢值发生在 `Select` 的选择顺序。
+见 `ContextChannel::Close()` 的 D1 注释），丢值发生在 `Select` 的选择顺序。
 
 ## 3. 本库的排序规则
 

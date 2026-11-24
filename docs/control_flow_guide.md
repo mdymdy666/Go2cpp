@@ -450,7 +450,7 @@ struct PanicState {
 ### 9.3 文件职责问题（T-12）
 
 `test_control_flow.cpp` 还 `#include "go2cpp/channel.hpp"`，
-其**后 60 行（`:118-177`）全部在测 `Channel`/`Select`/`SelectValue`/`SelectCaster`**
+其**后 60 行（`:118-177`）全部在测 `ContextChannel`/`Select`/`SelectValue`/`SelectCaster`**
 （`MakeChannel`、`RecvCase`/`SendCase`、`MakeCaster`、`SelectProbe::SetAny`、
 `SelectResult::Cast`、move-only 的 `Take`/`TakeValue`、内建 Select 拒绝 move-only）。
 
@@ -468,7 +468,7 @@ struct PanicState {
 |---|---|
 | 一 | `defer` 参数求值与 LIFO（注释点明"用值参数便于新手观察注册时求值"） |
 | 二 | defer 边界内 recover，边界外拒绝 |
-| 三 | move-only 值放入内建 Channel Select 被拒绝（`kInvalid`） |
+| 三 | move-only 值放入内建 ContextChannel Select 被拒绝（`kInvalid`） |
 
 **优点**：注释主动解释了设计意图，对新手友好——
 "panic 是显式状态发布；C++ 不会自动跳转，业务代码应在这里 return、分支"
@@ -485,7 +485,7 @@ struct PanicState {
 | 编号 | 严重度 | 摘要 |
 |---|---|---|
 | **X-30** | **中（契约违反）** | 恢复边界用 `thread_local`，同线程多 Fiber 下会跨 Fiber 泄漏；而头文件 `:199-200` **明确承诺"其他线程或 Fiber 不能越过"** |
-| T-12 | 低 | `test_control_flow.cpp` 后 60 行实际在测 `Channel`/`Select`，与文件归属和 announce 名不符 |
+| T-12 | 低 | `test_control_flow.cpp` 后 60 行实际在测 `ContextChannel`/`Select`，与文件归属和 announce 名不符 |
 | T-13 | 低 | `:97-103` 的 `ordinary_exception_seen` 断言恒为 true，无信息量 |
 | T-14 | 低 | `panic::clear()`、`recover::bind()`/`reset()`/`bound()`/`peek()` 零覆盖 |
 

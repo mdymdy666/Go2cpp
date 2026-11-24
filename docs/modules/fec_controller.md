@@ -61,7 +61,7 @@ bento::FecEncoder → 校验分片（每组头里带 parity_shards，在途组�
 | 每个周期**有足够包数**（建议 ≥20） | 20 个包时最小可分辨丢包率是 5%，统计噪声会直接变成冗余抖动 |
 | 同一实例**串行**调用 | 内部无锁、无原子 |
 | 丢包率口径 = 丢包数 / 期望到达数（含重传后仍丢的） | 用「收到数 / 发送数」会把重传算成新包，低估丢包率 |
-| 改 `parity_shards` 只影响**下一个** FEC 组 | `Channel::FlushFecGroup` 在组完成时才读配置并建编码器；组头带 `parity_shards`（`protocol.cpp` 校验 1..16），已发出的组按各自组头解码 |
+| 改 `parity_shards` 只影响**下一个** FEC 组 | `ReliableChannel::FlushFecGroup` 在组完成时才读配置并建编码器；组头带 `parity_shards`（`protocol.cpp` 校验 1..16），已发出的组按各自组头解码 |
 
 ### 1.3 API 速查
 

@@ -1,5 +1,7 @@
 # concurrency 模块三阶段审查（大任务 3 · 重做版）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **审查对象**：`src/concurrency/`（15 个实现文件）与 `include/go2cpp/concurrency/`（20 个头文件）。
 > **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > **分支 / HEAD**：`feat/isolated`；任务下发时为 `ee91307`，审查期间父 agent 提交了

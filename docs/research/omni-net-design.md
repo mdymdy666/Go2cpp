@@ -1,5 +1,7 @@
 # OmniNetServer 架构设计
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 文档性质：**设计稿**。只写架构，不含实现；本轮不改任何源码、不 commit。
 > 日期：2026-10-30 · 工作树：`/mnt/e/CodexWorkspace/Go2Cpp`（WSL）· 分支：`feature/gmp-debug-module`
 > 范围：`go2cpp::bento::omni`（新命名空间）如何把 Bento 与 `go2cpp::net` 组合成

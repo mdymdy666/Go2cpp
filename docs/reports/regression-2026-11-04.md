@@ -1,5 +1,7 @@
 # 基座全量回归报告（2026-11-04）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 触发：11-04 单日改动 10+ 处基座（Parser header 快路径/P2、Socket BlockingRegion/SendAll、
 > DNS BlockingRegion、Channel nodiscard/kNoScheduler、`go()` 生命周期、栈统一 128 KiB、
 > TLS 16 路、tunnel raw TCP、bufio 内联、leveldb/cache 审计），确认无回归。

@@ -1,5 +1,7 @@
 # 2026-11-04 工作总结
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 主线：**基座工业级化**（审查 → 修复 → 门禁）
 > 副线：抖音真实功能补齐
 > 用户当天的三个原始任务：① 各模块架构+汇编优化（比工业参考 1.1× 以下）② 基础设施（reflect/Error/config/log）覆盖 ③ 对接 JinShanProject

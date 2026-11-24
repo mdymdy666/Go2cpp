@@ -1,5 +1,7 @@
 # 并发结构重压测正确性验证（用户 10-31 要求）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 时间点：**全部网络（6 协议 + OmniNetServer + Socket→Bufio）和并发（Cond/RW/Context/Select/M 亲和/MainFiber）全部完成并提交后**才执行。
 
 

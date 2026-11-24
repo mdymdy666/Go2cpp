@@ -1,3 +1,5 @@
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **已合并至 [docs/modules/debug.md](../modules/debug.md))**：可靠性边界、10 类并发结构能力表、窗口截断/采样偏差与 dump 性能数据见该文 §7、§8；本文保留为历史快照。
 
 # Debug 可靠性说明：哪些结论可以信，哪些只能当参考

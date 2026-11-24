@@ -1,5 +1,7 @@
 # 基础模块审计记录（2026-10-20）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 方法：7 个并行审计 agent，只读源码 + `/tmp` 独立编译测试（不修改仓库源码/CMake、不 commit），
 > 链接 `build-work` 的 Release 库；每份报告含缺陷行号、复现命令、期望/实际与压测数据。
 > 原始报告：`/tmp/audit_{so_config,os,http2,http3,sse_tls_ws,channel_pc,locks}.md`。

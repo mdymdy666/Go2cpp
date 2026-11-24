@@ -1,5 +1,7 @@
 # T1.3 性能热点（1）：FastChannel / SPSC 数据面（2026-11-17）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 目标：给 channel 热路径建立「可复跑基线 + 与物理下限的距离」证据，供后续优化对照。
 > 基准：`tests/concurrency/bench_fast_channel.cpp`（CMake target `go2cpp_fast_channel_bench`）。
 > 命令：`ninja -C .build-p204 go2cpp_fast_channel_bench && taskset -c 2,3 ./.build-p204/go2cpp_fast_channel_bench 200000 5`。

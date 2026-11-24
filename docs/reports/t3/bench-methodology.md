@@ -1,5 +1,7 @@
 # 基准测试方法论子专项：工业标准 vs 本项目 bench 现状
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（非 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
 > 调研起点 HEAD `430b07a175cd1e2f6d9c465dcc730fd255bee13a`；调研期间 HEAD 前进（0ed9848 → 888b5d8，均为 docs 提交，源码未变），
 > 复核时 `git log -1` = `888b5d87175de2af1f743fb86b3ae64751c0ebd4`（`430b07a` 为祖先，满足 ≥430b07a）。

@@ -1,5 +1,7 @@
 # 项目认知基线（2026-11-08 晚）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 用途：主 agent / 接手 agent 的**唯一事实入口**。带「实测」的数字都能用 §4 的命令复跑。
 > 基线：HEAD `152b6c7`（分支 `feat/isolated`），真树 `/UserData/CodexWorkSpace/Go2cpp`。
 > 本文只回答「是什么 / 多大 / 能干什么 / 缺什么」；各模块契约细节在 `docs/modules/*.md`，不在这里重复。

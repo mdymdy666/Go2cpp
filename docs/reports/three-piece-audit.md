@@ -1,5 +1,7 @@
 # 三件套覆盖盘点：哪些模块/实现还没做到「架构 + 汇编 + 正确性」
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 日期：2026-11-04（Asia/Shanghai）
 - 工作树：WSL `/UserData/CodexWorkSpace/Go2cpp`（**真树**；E: 副本未读取、未参考）
 - 性质：**只读盘点**，未改代码、未跑基准、未 commit。所有结论来自仓库内文件/提交，不引用外部记忆。

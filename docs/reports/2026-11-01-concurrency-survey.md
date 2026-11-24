@@ -1,5 +1,7 @@
 # 2026-11-01 并发原语横向对比（Go2Cpp vs 工业库，实测）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 Ubuntu 24.04）
 - 构建目录：`.build-bento-wsl`（CMake `Release`，`-O3 -DNDEBUG`）
 - 被测快照：`6c08210`（`fix(concurrency): D1/D2/D3`）+ 未提交的 net 层改动；

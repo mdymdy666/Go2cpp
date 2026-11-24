@@ -1,5 +1,7 @@
 # Go2Cpp 测试审计报告（2026-10-21）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **【历史】以下 0–8 节为 2026-10-21 早间审计快照，数字已过时，保留原文。**
 >
 > 审计对象：`/UserData/CodexWorkSpace/Go2Cpp-work`（git HEAD `03af552`）

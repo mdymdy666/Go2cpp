@@ -1,5 +1,7 @@
 # 网络 vs 工业库对比矩阵（Go / muduo / libevent / asio / Seastar）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 ext4）
 - 对标规范：`docs/engineering-standards.md` §一「实现后必须对比」、§四「网络（TCP/UDP）：muduo、libevent、asio、Seastar」
 - 日期：2026-11-01

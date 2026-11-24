@@ -76,7 +76,7 @@ Channel<TcpFrame> / Channel<UdpDatagram> / Channel<HttpRequest> ...
 
 设计原则：
 - **组合而非继承**：`NetServer` 持有 `OmniNetConfig` + 具体 server 实现（pimpl/工厂），不做单一巨虚类；
-- **Channel<> 统一入口/出口**：应用从 `Channel` 收、往 `Channel` 发（与 base `concurrency::Channel<T>` 兼容）；
+- **Channel<> 统一入口/出口**：应用从 `Channel` 收、往 `Channel` 发（与 base `concurrency::ContextChannel<T>` 兼容）；
 - **阻塞/非阻塞可配**：Config 决定 fd 模式与并发模型（阻塞=线程/非阻塞=Fiber/epoll）；
 - **分阶段**：先 LinkServer（复用现有 channel/link），再 HTTP/SSE（复用 base），最后 WS/自定义。
 

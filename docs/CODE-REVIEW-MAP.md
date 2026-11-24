@@ -52,7 +52,7 @@
 | 文件:行 | 风险 | 看什么 |
 |---|---|---|
 | `src/concurrency/scheduler.cpp` | 调度状态机 | `runnext` 抢占、work stealing、P 本地队列边界、park/wake 状态字 |
-| `include/go2cpp/concurrency/channel.hpp` | 等待队列 | 关闭/select 回滚/Context 取消的竞态、单赢家语义 |
+| `include/go2cpp/concurrency/context_channel.hpp` | 等待队列 | 关闭/select 回滚/Context 取消的竞态、单赢家语义 |
 | `src/concurrency/fiber.cpp` | 栈与切换 | 栈边界检查、swapcontext 错误路径、FiberBin 复用 |
 | `src/concurrency/sync.cpp` | 锁与 park | 持锁 park 检测、超时唤醒 |
 
@@ -87,7 +87,7 @@
 | 文件 | 行数 | 建议 |
 |---|---:|---|
 | `src/concurrency/scheduler.cpp` | 6,528 | 按「队列/窃取/park/sysmon」拆 4 个文件 |
-| `include/go2cpp/concurrency/channel.hpp` | 4,313 | 拆「Channel / Select / 等待节点」 |
+| `include/go2cpp/concurrency/context_channel.hpp` | 4,683 | 拆「ContextChannel / Select / 等待节点」 |
 | `src/concurrency/fiber.cpp` | 4,074 | 拆「切换 / 栈 / 池」 |
 | `src/debug/diagnostic_agent.cpp` | 3,493 | 拆「命令平面 / 等待图」 |
 | `src/bento/net/link.cpp` | 3,377 | 拆「连接 / 帧 / 重传」 |

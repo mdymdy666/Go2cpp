@@ -319,7 +319,7 @@ SysV ABI 保证活跃值已落栈。`errno` 也不在保存区，由 `resume_loc
 设计要点（合并自 `fiber-migration.md`）：
 
 - 只支持**无缓冲、单生产者单消费者、无 select、无 deadline/context** 的通道接收等待；
-  `Channel<T>::ExportWaitState` 对复杂场景**明确拒绝**而不是给一个语义不同的快照
+  `ContextChannel<T>::ExportWaitState` 对复杂场景**明确拒绝**而不是给一个语义不同的快照
   （`fiber.hpp:52-72`）。
 - 快照 = 栈 + 上下文保存区 + 等待状态；格式 v3（magic `G2CMIG03`、header 224 B、
   段表 48 B/项、末尾 64 B HMAC-SHA256 签名），全小端定宽逐字段写字节，不 `memcpy(struct)`。

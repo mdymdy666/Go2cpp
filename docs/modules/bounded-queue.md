@@ -1,12 +1,15 @@
 # 模块文档：有界队列 / 背压（REQ-004）
 
-> **状态：现行**（2026-11-01）。基线工作树 `/UserData/CodexWorkSpace/Go2cpp`，
+> **状态：现行**（2026-11-24 重命名后复核）。基线工作树 `/UserData/CodexWorkSpace/Go2cpp`，
 > 构建 `.build-bento-wsl`（Release，`GO2CPP_WITH_BENTO=ON`）。
-> 源码：`include/go2cpp/concurrency/channel.hpp`（`Channel<T>`）、
-> `include/go2cpp/concurrency/fast_channel.hpp`（`FastChannel` / `FastSpscChannel`）。
-> 本文只回答三件事：**容量语义是什么、`TrySend` 怎么用、什么时候该换 `FastChannel`**；
-> 逐接口细节见 [`channel.md`](channel.md)，迁移风格见
+> 源码：`include/go2cpp/concurrency/fast_channel.hpp`（新 **`Channel<T, Cap>`**，原 `FastChannel`；
+> `FastSpscChannel<T, Cap>`）、`include/go2cpp/concurrency/context_channel.hpp`
+> （**`ContextChannel<T>`**，原 `Channel<T>`）。
+> 本文回答三件事：**容量语义是什么、`TrySend` 怎么用、什么时候该换编译期容量的 `Channel`**；
+> `ContextChannel` 的逐接口细节见 [`channel.md`](channel.md)，迁移风格见
 > [`concurrency-usage.md`](concurrency-usage.md)。
+> **命名（2026-11-24）**：旧 `Channel<T>` → `ContextChannel<T>`；旧 `FastChannel<T, Cap>` →
+> `Channel<T, Cap>`（保留 `using FastChannel = Channel<T, Cap>` 兼容别名）。
 
 ---
 
@@ -14,12 +17,12 @@
 
 | 问题 | 答案 |
 |---|---|
-| 队列有界吗？ | 有。`MakeChannel<T>(cap)` 的 `cap` 就是硬上限，缓冲最多 `cap` 条，**永不增长** |
-| 满了 `Send` 会怎样？ | **阻塞**（在受管 G 上 park，不占 worker；普通线程退化为 futex 等待） |
+| 队列有界吗？ | 有。`ContextChannel` 的 `MakeChannel<T>(cap)` 与 `Channel<T, Cap>` 的编译期 `Cap` 都是硬上限，**永不增长** |
+| 满了 `Send` 会怎样？ | **阻塞**（受管 G 上 park，不占 worker；普通线程退化为 futex 等待） |
 | 满了 `TrySend` 会怎样？ | **立即返回 `kWouldBlock`**，不阻塞、不排队、不扩容——这就是「满返回 false」 |
 | 怎么背压？ | 用 `Send` 阻塞，把压力反传给生产者；或观测 `TrySend` 的失败率自行丢/降级 |
 | 内存会随消息数涨吗？ | 不会。实测 1e7 条 RSS 增长 0.00–0.12 MiB（见 §5） |
-| 什么时候用 `FastChannel`？ | 固定容量 + 数据面 + 不需要 Select/超时/取消时；否则用 `Channel<T>` |
+| 什么时候用 `Channel<T, Cap>`？ | 固定容量 + 数据面 + 不需要 Context/超时/select 时；否则用 `ContextChannel<T>` |
 
 ---
 
@@ -35,7 +38,13 @@
 `Capacity()` 返回创建时的固定容量，不随后续操作变化；`Len()` 返回**当前**
 缓冲内元素数（不含正在交接的等待者），是瞬时值，不能当流控账本用。
 
+- `ContextChannel<T>` 的容量在**运行期**由 `MakeChannel<T>(cap)` 决定；
+- `Channel<T, Cap>`（原 FastChannel）的容量是**编译期**常量 `Cap`，无堆分配；
+- `FastSpscChannel<T, Cap>` 同样是编译期容量，但只允许 **1 生产者 + 1 消费者**。
+
 ### 1.2 各操作在「满 / 空 / 关闭」下的行为
+
+`ContextChannel`（返回 `ContextChannelSendResult` / `ContextChannelRecvResult<T>`）：
 
 | 操作 | 成功 | 满（发送侧） | 空（接收侧） | 已关闭 |
 |---|---|---|---|---|
@@ -48,6 +57,16 @@
 | `TryRecv()` | `kReady` + `value` | — | **`kWouldBlock`**（立即返回） | 排空后 `kClosed` |
 | `TryRecvBatch(vals, n)` | 返回实际取出条数 | — | 返回 0 | 返回缓冲中剩余条数 |
 | `Close()` | `kReady` | — | — | 幂等；重复 `kAlreadyClosed` |
+
+`Channel<T, Cap>`（原 FastChannel，返回 `FastStatus`，`Recv` 用输出参数）：
+
+| 操作 | 成功 | 满 / 空 | 已关闭 |
+|---|---|---|---|
+| `Send(v)` | `FastStatus::kOk` | 满时先自旋、再 park | `kClosed` |
+| `TrySend(v)` | `kOk` | `kWouldBlock` | `kClosed` |
+| `Recv(out)` | `kOk`，`out` 被填 | 空时先自旋、再 park | 排空后写零值并 `kClosed` |
+| `TryRecv(out)` | `kOk` | `kWouldBlock` | 排空后写零值并 `kClosed` |
+| `Close()` | — | — | 幂等；唤醒全部等待者 |
 
 **关键点**：`kWouldBlock` **不是错误**。它是「当前无法立即完成」的正常状态，
 与 `kClosed`（生命周期结束）、`kCancelled` / `kDeadlineExceeded`（上下文结束）
@@ -73,8 +92,10 @@ while (true) {
 
 ### 2.1 语义
 
+`ContextChannel`：
+
 ```cpp
-go2cpp::ChannelSendResult TrySend(T value);
+go2cpp::ContextChannelSendResult TrySend(T value);
 ```
 
 - **绝不阻塞**（不 park、不取时间戳）；
@@ -83,13 +104,19 @@ go2cpp::ChannelSendResult TrySend(T value);
 - 通道已关闭 → `status == kClosed`，`Closed() == true`；
 - 值移动构造失败 → `status == kInvalid`。
 
-用 `Ok()` 判断成功；用 `status` 区分「满」与「关闭」：
+`Channel<T, Cap>`（原 FastChannel）：
+
+```cpp
+go2cpp::FastStatus TrySend(T value);   // kOk / kWouldBlock / kClosed / kUnsupported
+```
+
+用 `Ok()`/`FastOk(status)` 判断成功；用 `status` 区分「满」与「关闭」：
 
 ```cpp
 const auto r = jobs->TrySend(job);
 if (r.Ok()) {
   ++sent;
-} else if (r.status == go2cpp::ChannelStatus::kWouldBlock) {
+} else if (r.status == go2cpp::ContextChannelStatus::kWouldBlock) {
   ++dropped;                 // 消费者跟不上：背压信号
 } else if (r.Closed()) {
   break;                     // 通道已关闭：停止生产
@@ -128,8 +155,8 @@ while (!ch->TrySend(v).Ok()) {
 }
 ```
 
-更好的写法是直接用带超时的 `SendFor(v, 50ms)`：语义一样，但通道内部完成等待，
-不会反复抢锁。
+更好的写法是直接用带超时的 `SendFor(v, 50ms)`（`ContextChannel` 独有）：语义一样，
+但通道内部完成等待，不会反复抢锁。
 
 #### 用法 C：阻塞背压（不能丢）
 
@@ -161,13 +188,13 @@ if (!r.Ok()) return HandleStop(r.status);
 
 ---
 
-## 3. `Channel<T>` vs `FastChannel`：什么时候用哪个
+## 3. `ContextChannel<T>` vs `Channel<T, Cap>`：什么时候用哪个
 
 ### 3.1 两者是什么
 
-| | `Channel<T>` | `FastChannel<T, Cap>` | `FastSpscChannel<T, Cap>` |
+| | `ContextChannel<T>`（原 `Channel`） | `Channel<T, Cap>`（原 `FastChannel`） | `FastSpscChannel<T, Cap>` |
 |---|---|---|---|
-| 头文件 | `go2cpp/channel.hpp` | `go2cpp/concurrency/fast_channel.hpp` | 同左 |
+| 头文件 | `go2cpp/concurrency/context_channel.hpp` | `go2cpp/concurrency/fast_channel.hpp`（`go2cpp/channel.hpp` 转发） | 同左 |
 | 容量 | **运行期** `MakeChannel<T>(cap)` | **编译期** `Cap` | 编译期 `Cap` |
 | 热路径 | 自旋锁 + 环形缓冲 | Vyukov 有界 MPMC ring（无锁） | SPSC ring（无锁） |
 | 满/空 | 阻塞或 `kWouldBlock` | 无锁快路径失败后落锁 park | 无锁重试 / park |
@@ -177,20 +204,20 @@ if (!r.Ok()) return HandleStop(r.status);
 | 关闭后 `Recv` | 返回 `kClosed`（`optional` 无值） | 写**零值**并返回 `kClosed` | 同左 |
 | 对 `T` 的要求 | nothrow move + nothrow 析构 | 另需**默认构造** | 另需默认构造 |
 | 定向视图 / `DebugSnapshot` | ✅ | ❌ | ❌ |
-| 成熟度 | **现行** | 实验性（头注释标注） | 实验性 |
+| 成熟度 | **现行** | 数据面组件（`using FastChannel` 兼容别名保留） | 数据面组件 |
 
 ### 3.2 选型判据
 
-1. **需要配置容量、超时、取消、Select、关闭排空语义** → `Channel<T>`。
+1. **需要配置容量、超时、取消、Select、关闭排空语义** → `ContextChannel<T>`。
    控制面、业务队列、跨模块接口默认选它。
 2. **容量固定、数据面、追求极限吞吐、1P1C** → `FastSpscChannel<T, Cap>`。
    例如网络收包线程 → 协议解析 Fiber 的单向流水线。
-3. **容量固定、数据面、MPMC** → `FastChannel<T, Cap>`。
+3. **容量固定、数据面、MPMC** → `Channel<T, Cap>`（原 FastChannel）。
    例如多个 worker 抢同一个任务环。
-4. **不确定** → 先用 `Channel<T>`。`cap` 在运行期可配，压测后再决定是否值得
+4. **不确定** → 先用 `ContextChannel<T>`。`cap` 在运行期可配，压测后再决定是否值得
    换成编译期容量的无锁版本。
 
-一句话：**`Channel<T>` 是语义完整的默认选择，`FastChannel` 是固定布局下的性能选项。**
+一句话：**`ContextChannel<T>` 是语义完整的默认选择，`Channel<T, Cap>` 是固定布局下的性能选项。**
 两者的「有界 + 满时拒绝/阻塞」语义一致，差的是可配置性与额外能力，不是正确性。
 
 ---
@@ -198,10 +225,11 @@ if (!r.Ok()) return HandleStop(r.status);
 ## 4. 最小可运行示例
 
 `examples/bounded_queue/bounded_queue_demo.cpp` 演示了快生产者 → 有界队列 →
-慢消费者的三种策略（`TrySend` 丢弃 / 阻塞背压 / RSS 对比）。核心 20 行：
+慢消费者的三种策略（`TrySend` 丢弃 / 阻塞背压 / RSS 对比）。核心 20 行（用
+`ContextChannel` 的运行期容量；编译期容量把声明换成 `go2cpp::Channel<Job, 1024>` 即可）：
 
 ```cpp
-#include "go2cpp/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 
 auto jobs = go2cpp::MakeChannel<Job>(1024);   // 有界：容量即硬上限
 
@@ -212,7 +240,7 @@ for (;;) {
   if (r.Ok()) {
     continue;
   }
-  if (r.status == go2cpp::ChannelStatus::kWouldBlock) {
+  if (r.status == go2cpp::ContextChannelStatus::kWouldBlock) {
     ++dropped;                 // 背压信号
     continue;
   }
@@ -226,6 +254,17 @@ while (true) {
   if (!r.ok) break;
   Handle(*r.value);
 }
+```
+
+编译期容量版本（原 FastChannel 的用法，注意 `Recv` 用输出参数、返回 `FastStatus`）：
+
+```cpp
+#include "go2cpp/channel.hpp"
+
+go2cpp::Channel<Job, 1024> jobs;      // 无堆分配，容量是编译期常量
+Job job;
+if (jobs.TrySend(job) == go2cpp::FastStatus::kOk) { /* ... */ }
+if (jobs.Recv(job) == go2cpp::FastStatus::kOk) { Handle(job); }
 ```
 
 运行：
@@ -307,7 +346,7 @@ const auto rss = resident * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE
 
 ### 5.5 为什么要 4 条流水线
 
-`Channel<T>` 的容量与语义与流水线数无关。测试把 1e8 平摊到 4 条独立通道，
+`ContextChannel<T>` 的容量与语义与流水线数无关。测试把 1e8 平摊到 4 条独立通道，
 每条只有 1 生产者 + 1 消费者，目的是：
 
 - 让总耗时落在秒级（单条 1e8 约 11 s，4 条约 2–3 s）；
@@ -323,12 +362,20 @@ const auto rss = resident * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE
 
 | 文件 | 作用 |
 |---|---|
-| `include/go2cpp/concurrency/channel.hpp` | `Channel<T>` / `TrySend` / `Select` 实现 |
-| `include/go2cpp/concurrency/fast_channel.hpp` | `FastChannel` / `FastSpscChannel`（实验性） |
-| `docs/modules/channel.md` | Channel/Select 的完整接口与实现细节 |
+| `include/go2cpp/concurrency/context_channel.hpp` | `ContextChannel<T>` / `MakeChannel` / `Select` 实现（原 `channel.hpp`） |
+| `include/go2cpp/concurrency/fast_channel.hpp` | `Channel<T, Cap>`（原 FastChannel）/ `FastSpscChannel`（数据面） |
+| `include/go2cpp/channel.hpp` | 转发头：现在指向 `fast_channel.hpp`（新 `Channel` 公共入口） |
+| `docs/modules/channel.md` | `ContextChannel`/Select 的完整接口与实现细节 |
 | `docs/modules/concurrency-usage.md` | Thread → Fiber 迁移手册（含通道选型） |
 | `docs/modules/bounded-queue.md` | 本文 |
 | `examples/bounded_queue/` | 可编译运行示例（丢弃 / 背压 / RSS 对比） |
 | `tests/concurrency/test_bounded_queue.cpp` | 本需求专项测试（1e8 无丢失 + RSS） |
 | `tests/concurrency/run_bounded_queue_test.sh` | 独立编译运行入口（不注册 ctest） |
 | `collab/acceptance.md` | REQ-004 验收记录 |
+
+### 变更记录
+
+| 日期 | 变更 |
+|---|---|
+| 2026-11-01 | 首版：容量语义、TrySend 三策略、1e8 验收 |
+| 2026-11-24 | 重写 §0/§2/§3/§4/§6：旧 `Channel` → `ContextChannel`、旧 `FastChannel` → `Channel<T, Cap>`；补两套 API 的 `TrySend/Recv` 差异与编译期容量示例；头文件路径更新 |

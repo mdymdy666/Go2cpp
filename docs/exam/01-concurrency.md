@@ -1,12 +1,14 @@
 # Go2Cpp 理解力考试 · 并发与调度卷（15 题）
 
+> 名称注（2026-11-24）：旧「Channel」类现名「ContextChannel」，旧「FastChannel」现名「Channel」；文中源码行号仍按重命名前的 `channel.hpp`（现 `context_channel.hpp`），查代码请按符号名定位。
+
 > **本卷数字均需自测，文档数字仅作历史对照。**
 > 项目迭代极快，一小时可能优化多轮；任何 `docs/**` 里的 ns/吞吐都不许直接当验收依据。
 > 本卷每题都给了「怎么自证」：源码/测试/工具入口，答题者必须现场跑一次并报出
 > 核数、`taskset`、轮数与 min/median；与历史文档不一致时，**以当场实测为准**。
 >
 > 覆盖：Fiber 栈与切换、Scheduler（runnext / 窃取 / findrunnable / netpoll / sysmon /
-> shutdown / 双 claim / per-P 分片 / 口径）、Channel（缓冲、等待队列、FastChannel）、
+> shutdown / 双 claim / per-P 分片 / 口径）、ContextChannel（缓冲、等待队列、Channel）、
 > Mutex、WaitNode、Select、Context 传播与回滚。
 > 全部为 L3 陷阱 / L4 推演，不考 API 名称与查文档就能得到的记忆题。
 > 出题依据：`include/go2cpp/concurrency/**`、`src/concurrency/**`、`tests/concurrency/**`、
@@ -90,21 +92,21 @@
 - **怎么自证**：`cd .build-bento-wsl && ctest -R 'go2cpp_fiber_growable_stack|go2cpp_fiber_stack_limit' --output-on-failure`；再用 `ulimit -v` / `sysctl vm.max_map_count` 各跑一次 10 万 Fiber 的创建脚本，观察在哪一步失败（OOM 还是 VMA 上限）。
 - **常见错误答案**：「2 KB 就是栈大小」「8 MiB 是内存，10 万连接不可能」「爆栈会抛异常」——零分。
 
-### Q04 【L3 陷阱】`Channel<T>` 为什么不全用 `FastChannel` 的 Vyukov 无锁 ring？既然 10.73 ns 更快，为什么它没进主线？
+### Q04 【L3 陷阱】`ContextChannel<T>` 为什么不全用 `Channel` 的 Vyukov 无锁 ring？既然 10.73 ns 更快，为什么它没进主线？
 
-- **痛点**：看到 10.73 ns 就以为通用 Channel 也是无锁；或者用「ABA 问题」解释——那不是原因。
+- **痛点**：看到 10.73 ns 就以为通用 ContextChannel 也是无锁；或者用「ABA 问题」解释——那不是原因。
 - **追查位置**：
-  - `include/go2cpp/concurrency/channel.hpp:1188-1196`（`RingBuffer`：所有操作由 `Channel::m_mutex` 串行化；曾评估无锁索引但放弃）
-  - `include/go2cpp/concurrency/channel.hpp:32-40`（为什么不用 `deque`；为什么否决「原子标志 + Try* 无锁快路径」）
+  - `include/go2cpp/concurrency/context_channel.hpp:1188-1196`（`RingBuffer`：所有操作由 `ContextChannel::m_mutex` 串行化；曾评估无锁索引但放弃）
+  - `include/go2cpp/concurrency/context_channel.hpp:32-40`（为什么不用 `deque`；为什么否决「原子标志 + Try* 无锁快路径」）
   - `include/go2cpp/concurrency/fast_channel.hpp:1-20`（文件头：实验版；Vyukov 的 `enqueue_pos`/`dequeue_pos`/每槽 `seq`；满/空才回冷路径）
   - `include/go2cpp/concurrency/fast_channel.hpp:1537-1574`（`Cap==1` 协议退化，必须特化回锁版；实测 2000 个未读值活锁）
 - **验收标准**：
   1. 说出无锁 ring 换来的：稳态 1P1C 没有同地址 RMW；以及失去/难做的：close 排空、select 多路、context 取消、等待者登记；
   2. 指出文件头的真实地位：**实验件**（注释写「实验版（/tmp 专用，不入库）」），不是被淘汰的失败品；
-  3. 说清通用 Channel 的单锁需求：select 的「探测-回滚」、等待者直接交接、Close 必须与缓冲共享同一线性化点，漏一处就是偶发丢值；
+  3. 说清通用 ContextChannel 的单锁需求：select 的「探测-回滚」、等待者直接交接、Close 必须与缓冲共享同一线性化点，漏一处就是偶发丢值；
   4. 说出 `Cap==1` 的退化：Vyukov 协议要求 `Cap>=2`，一槽时生产者绕回同一槽前消费者没有独立 seq 状态，会覆盖未读值并活锁；
   5. 不用「ABA」当理由（Vyukov 用 seq 解决 ABA）。
-- **怎么自证**：`cd .build-bento-wsl && ctest -R 'go2cpp_channel_concurrency|scenario-channel-deadlock|go2cpp_select_lockorder_test' --output-on-failure`；再读 `tests/concurrency/bench_fast_channel.cpp`，用同一份负载分别测 `FastChannel<1024>` 与 `Channel<int>(1024)`，报两者 ns/条与语义用例通过情况。
+- **怎么自证**：`cd .build-bento-wsl && ctest -R 'go2cpp_channel_concurrency|scenario-channel-deadlock|go2cpp_select_lockorder_test' --output-on-failure`；再读 `tests/concurrency/bench_fast_channel.cpp`，用同一份负载分别测 `Channel<1024>` 与 `ContextChannel<int>(1024)`，报两者 ns/条与语义用例通过情况。
 - **常见错误答案**：「因为无锁 ring 有 ABA 问题」——零分；「因为 10.73 ns 是假的」——零分（数字来自特定 1P1C 场景，但真实）。
 
 ### Q05 【L4 推演】park→wake 的 10 ms 长尾：为什么 Unlock 返回后要等一个 `idle_wait`？根因链是什么、修在哪？
@@ -222,20 +224,20 @@
 
 ---
 
-## 二、Channel / Mutex / WaitNode / Select / Context
+## 二、ContextChannel / Mutex / WaitNode / Select / Context
 
-### Q11 【L3 陷阱】Channel 的等待队列为什么用侵入式链表 + 每节点 futex？节点生命周期归谁？共享唤醒字会坏在哪？
+### Q11 【L3 陷阱】ContextChannel 的等待队列为什么用侵入式链表 + 每节点 futex？节点生命周期归谁？共享唤醒字会坏在哪？
 
 - **痛点**：以为等待队列是 `std::condition_variable`；不知道共享 32 位唤醒字会唤醒错节点（审计 D2）。
 - **追查位置**：
-  - `include/go2cpp/concurrency/channel.hpp:768-782`（设计要点：队列归 Channel、节点池化上限 128、per-node futex、取消不持节点、不能持锁 park）
-  - `include/go2cpp/concurrency/channel.hpp:2757-2769`（发送方摘 recvq：侵入式链表 O(1)、跳过已取消节点）
-  - `include/go2cpp/concurrency/channel.hpp:2303-2330`（等待节点协议：`signal` CAS 单一赢家；`accepted`/`closed` 互斥）
-  - `include/go2cpp/concurrency/channel.hpp:2727-2738`（`NotifyChange()` 必须锁外；值只在交接成功后移动）
+  - `include/go2cpp/concurrency/context_channel.hpp:768-782`（设计要点：队列归 ContextChannel、节点池化上限 128、per-node futex、取消不持节点、不能持锁 park）
+  - `include/go2cpp/concurrency/context_channel.hpp:2757-2769`（发送方摘 recvq：侵入式链表 O(1)、跳过已取消节点）
+  - `include/go2cpp/concurrency/context_channel.hpp:2303-2330`（等待节点协议：`signal` CAS 单一赢家；`accepted`/`closed` 互斥）
+  - `include/go2cpp/concurrency/context_channel.hpp:2727-2738`（`NotifyChange()` 必须锁外；值只在交接成功后移动）
 - **验收标准**：
-  1. 说出队列归属：节点由等待者栈帧持有，Channel 队列只持裸指针；入队/出队/摘链都在 Channel 锁内；
+  1. 说出队列归属：节点由等待者栈帧持有，ContextChannel 队列只持裸指针；入队/出队/摘链都在 ContextChannel 锁内；
   2. 说出 per-node futex 的理由：共享唤醒字会唤醒错节点（D2），每节点自己的 32 位字 + `FUTEX_WAKE(1)` 才能精确唤醒；
-  3. 说出「锁外 notify」的理由：唤醒可能跨线程，持 Channel 锁调用会形成锁序反转/惊群；
+  3. 说出「锁外 notify」的理由：唤醒可能跨线程，持 ContextChannel 锁调用会形成锁序反转/惊群；
   4. 说出单一赢家：交接方用 CAS 把 `signal` 从 0 推到 `kReady/kClosed/kCancelled`，只有一个能提交；取消回调不摘链，由交接方清理；
   5. 说出节点池化：稳态每次阻塞收发 0 次堆分配；池上限 128。
 - **怎么自证**：`cd .build-bento-wsl && ctest -R 'go2cpp_channel_concurrency|go2cpp_channel_thread_stress' --output-on-failure`；再跑 `scenario-channel-deadlock`，确认多生产者/多消费者 + 取消下不挂死。
@@ -285,7 +287,7 @@
 - **追查位置**：
   - `src/concurrency/channel.cpp:446-501`（探测主循环：随机起点、`kReady` 立即返回、closed/nil 延后到扫描结束）
   - `src/concurrency/channel.cpp:450-490`（注释：`kReady` 传输已发生不可回滚；closed 无副作用可暂存）
-  - `include/go2cpp/concurrency/channel.hpp:651`（`SelectWaitState`：等待路径的单赢家）
+  - `include/go2cpp/concurrency/context_channel.hpp:651`（`SelectWaitState`：等待路径的单赢家）
   - 历史对照（**只作对照**）：`docs/modules/select-semantics.md:21-33`（D1 根因）、`:94-104`（否决 peek 的 ABI 原因）
 - **验收标准**：
   1. 说出旧实现的丢值路径：`probe()` 命中「已关闭且缓冲为空」返回 `kClosed`，调用方按习惯 break，另一个通道的缓冲值再也无人取；

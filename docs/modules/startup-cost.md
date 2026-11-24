@@ -28,7 +28,7 @@ LSM 块、媒体抖动缓冲、流表、进程池。它们平时被当作「性�
 | `task_block_pool` | Task 共享块池 | 首次 spawn | per-thread 96 槽（768 B TLS）+ 进程 free-list 48 + 64 块/chunk（44 KiB） | `src/concurrency/scheduler.cpp:667` |
 | `fiber_bin` | FiberBin + 栈 arena | 首次 Fiber 创建/恢复 | TLS 128 槽（1 KiB）+ arena 首建 8 槽 × 8 MiB reserve（仅 VA） | `src/concurrency/fiber.cpp:276` |
 | `wait_node_pool` | sync WaitNode 池 | 首次竞争 | TLS vector，上限 32 个 `shared_ptr<WaitNode>` | `src/concurrency/sync.cpp:813` |
-| `channel_wait_node` | channel WaitNode 池 | 首次阻塞收发 | TLS vector，上限 128 个裸指针节点 | `include/go2cpp/concurrency/channel.hpp:949` |
+| `channel_wait_node` | channel WaitNode 池 | 首次阻塞收发 | TLS vector，上限 128 个裸指针节点 | `include/go2cpp/concurrency/context_channel.hpp` |
 | `cache_node_pool` | LRU-K 时间轮 + 节点池 | 构造即分配 | 256 桶时间轮 + 512 槽锦标赛树 + NodePool 64 节点/块 | `include/go2cpp/cache/lru_k.hpp` |
 | `lsm_arena` | LSM Arena | 首次 `Allocate` | 按需 64 KiB 块；构造零分配 | `src/storage/arena.cpp:23` |
 | `jitter_buffer` | JitterBuffer | 构造即分配 | 512 槽 × 1536 B 负载 + 512 × 24 B `SlotMeta` = 798,720 B | `src/media/jitter_buffer.cpp:50` |

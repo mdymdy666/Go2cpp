@@ -1,5 +1,7 @@
 # 100 · 上下文进度检查点（2026-11-22 22:40）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 ## 一、当前状态
 
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）

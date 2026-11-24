@@ -146,7 +146,7 @@
 
 | 需要 | Go2Cpp 组件 | 状态 |
 |---|---|---|
-| 协程/高并发 | `concurrency/`（Fiber/Scheduler/Channel） | ✅ |
+| 协程/高并发 | `concurrency/`（Fiber/Scheduler/ContextChannel） | ✅ |
 | HTTP/WS 网关 | `network/http`、`bento/net/ws_server` | ✅ |
 | RPC | `rpc/`（G2RP） | ✅ |
 | 服务发现 | `distributed/registry` | ✅ |

@@ -1,5 +1,7 @@
 # T2.3 examples 盘点（2026-11-17）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 现状：`examples/` 有 **6 个目录**（audio_e2e / bounded_queue / file_transfer / media_e2e /
 > minimal / sdl_render）+ README。用户要求「example 也要同步更新」——本报告盘点缺口与补齐计划。
 

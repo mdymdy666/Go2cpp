@@ -45,7 +45,7 @@
 | `- [x]` `src/concurrency/scheduler.cpp` | worker 唤醒、sysmon（**已审 2026-11-05：无丢唤醒**，见执行记录） |
 | `- [x]` `src/concurrency/timer.cpp` | 定时器队列唤醒（**已审 2026-11-05：无严重丢唤醒**，见执行记录） |
 | `- [x]` `src/concurrency/context.cpp` | cancel 传播（**已审 2026-11-05：无丢唤醒**，见执行记录） |
-| `- [x]` `include/go2cpp/concurrency/channel.hpp` + `channel.cpp` | `Channel::Send/Recv` 阻塞（**已审 2026-11-05：无丢唤醒**，见执行记录） |
+| `- [x]` `include/go2cpp/concurrency/context_channel.hpp` + `channel.cpp` | `ContextChannel::Send/Recv` 阻塞（**已审 2026-11-05：无丢唤醒**，见执行记录） |
 
 ### P1（请求路径，8 个）
 

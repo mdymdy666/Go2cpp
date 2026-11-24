@@ -42,7 +42,7 @@
 ### 01 concurrency
 - submit 单段口径（历史 326.7）怎么单独测：读 `src/concurrency/scheduler.cpp:6041` 附近的 rdtsc 埋点
 - `runnext` 单槽的饿死条件：让 A 持续 yield、B park→wake，看 B 是否被挤进 256 槽环
-- `FastChannel` 与 `Channel` 同负载差别（`fast_channel.hpp` 头注释写明「实验版，不入库」的原因）
+- `Channel` 与 `ContextChannel` 同负载差别（`fast_channel.hpp` 头注释写明「实验版，不入库」的原因）
 - 两条 O(n²)（shutdown、WaitNode）的曲线长什么样
 
 ### 02 network

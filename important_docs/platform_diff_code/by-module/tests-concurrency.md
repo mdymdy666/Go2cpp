@@ -1,5 +1,7 @@
 # tests-concurrency · 测试代码级迁移分析（29 文件 / 187 点）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **本文档层级**：`tests/concurrency/*.cpp` 的**测试代码点** → 开源库 `文件:函数` → 四档判定 → 迁移/替代测试方案。
 > **被测对象**的迁移分析在 [`concurrency.md`](concurrency.md)（`src/concurrency` 8 文件 / 135 点），本文**不重复**语义论证，只引用其小节。
 > **参考源码真树**：`/tmp/refsrc/`（Windows 侧 `\\wsl$\Ubuntu\tmp\refsrc\`）；本项目真树：`/UserData/CodexWorkSpace/Go2cpp`

@@ -28,7 +28,7 @@ operator() 消费已绑定 panic 的状态，回调外调用会返回空或 fals
 
 ## 所有权与生命周期
 
-Task、Channel、Context、等待节点和 Fiber 状态均使用 RAII、`shared_ptr` 与
+Task、ContextChannel、Context、等待节点和 Fiber 状态均使用 RAII、`shared_ptr` 与
 `weak_ptr`。Scheduler 注册表强持有尚未终态的 Task（包括 parked G），队列和
 等待节点也只保存共享句柄。已启动 Task 要等 Fiber trampoline 自然返回后才从
 注册表移除；未启动且已取消的 Task 可以在 admission/队列清理时回收。用户持有
@@ -39,7 +39,7 @@ Timer 回调只捕获弱等待节点或显式共享状态；每个等待节点�
 一次性 gate/disarm 步骤。Scheduler/IOManager 必须长于所有 worker、外部成员调用
 和未完成等待；析构、最终 `shutdown()`、`start()`、`enqueue()` 以及快照调用不能
 并发。若从自身 G 析构 Scheduler 会快速失败，避免 C++ 对象生命周期 UAF。
-Channel 析构也不是并发取消原语，必须先 `Close()` 并等待所有 member call 结束。
+ContextChannel 析构也不是并发取消原语，必须先 `Close()` 并等待所有 member call 结束。
 
 ## G/M/P 调度
 
@@ -106,7 +106,7 @@ panic/recover/defer 上下文。
 ## Context 与 Timer
 
 取消传播采用迭代工作队列：每个状态只标记一次，先标记子树，再从叶到根触发
-Done 回调。`DoneSignal::Wait/WaitFor/WaitUntil`、Channel 和同步等待在 managed G
+Done 回调。`DoneSignal::Wait/WaitFor/WaitUntil`、ContextChannel 和同步等待在 managed G
 中均走 `core::ParkingCondition`，Fiber 停靠后释放 M；native 线程才阻塞自己的
 等待节点。Context deadline 使用单调时钟；TimerService 的回调在专用 native
 定时器线程执行，只负责改变一次性状态或通知等待节点，绝不直接恢复 Fiber 栈。
@@ -151,14 +151,14 @@ LIFO undo 和 savepoint，显式 `rollback()` 会取消 child 并解除 parent �
 尚未发布的内部注册关系，不能恢复父 Context、已发布 value、网络/文件写入或其他
 外部副作用；当前不使用 `setjmp/longjmp`。
 
-## Channel、Select 与同步
+## ContextChannel、Select 与同步
 
-`Channel<T>` 使用互斥保护的 FIFO 缓冲、独立发送/接收等待队列和一次性
+`ContextChannel<T>` 使用互斥保护的 FIFO 缓冲、独立发送/接收等待队列和一次性
 `SelectWaitState`。容量 0/1/N、多生产者/消费者、close、取消、deadline、方向
 视图、select/default/timeout 都有状态结果。为保证接收和 select 的强异常安全，
 T 必须是不抛 move 构造且析构不抛的类型；内建 RecvCase/SendCase 还要求 T
 可复制。不可复制值可以通过普通 Send/Recv 或独立 SelectValue 传递，但放入
-Channel Select/EventBatch 会立即返回 kInvalid，不会登记一个无法回滚的等待者。
+ContextChannel Select/EventBatch 会立即返回 kInvalid，不会登记一个无法回滚的等待者。
 close 唤醒所有等待者；缓冲排空后接收返回零值与 ok=false；
 `sync::Mutex`、`ConditionVariable`、`WaitGroup` 使用 FIFO 等待节点和 disarm gate。
 managed G 在等待前释放外部锁并 park，native 线程阻塞自己的 condition variable，
@@ -243,7 +243,7 @@ IOManager 的 `WaitNode` 原子 claim 决定。默认 Linux 后端是 epoll，�
 
 后端必须保证 token 原样回传、`wait()` 失败返回负 errno、`wake()` 不跨越
 `shutdown()` 唤醒已销毁 State。kqueue、IOCP、io_uring 的适配只需实现该接口，
-不能在后端直接恢复 Fiber 或修改 Channel/Context 状态。当前发行版只提供 epoll
+不能在后端直接恢复 Fiber 或修改 ContextChannel/Context 状态。当前发行版只提供 epoll
 实现，其他平台适配属于后续插件，不伪造已完成的跨平台支持。
 
 ## 2026-10-01 FiberBin 与 M 私有队列评估

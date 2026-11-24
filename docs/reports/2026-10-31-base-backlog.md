@@ -1,5 +1,7 @@
 # 底层收尾：并发 / 网络遗留清单（2026-10-31）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **性质：只读汇总 + 文档收尾**。本文件只新增于 `docs/reports/`，未改任何源文件、未 commit。
 > 工作树 `/UserData/CodexWorkSpace/Go2cpp`（WSL2，收尾时 HEAD `5a3940c`），
 > 构建 `.build-bento-wsl`（Release，Ninja）。

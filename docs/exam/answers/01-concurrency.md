@@ -1,5 +1,7 @@
 # 01 concurrency 答卷（15 题）
 
+> 名称注（2026-11-24）：旧「Channel」类现名「ContextChannel」，旧「FastChannel」现名「Channel」；文中源码行号仍按重命名前的 `channel.hpp`（现 `context_channel.hpp`），查代码请按符号名定位。
+
 > 环境：WSL2 / AMD Ryzen 9 8945HX / 12 vCPU / GCC 13.3；除注明外均未绑核，loadavg 0.35。
 > 所有行号均用 `sed -n` 现场核对；题面第 Q15 处行号有误，已在 Q15 标注。
 
@@ -68,27 +70,27 @@ src/concurrency/fiber.cpp:1054-1056
 
 ## Q04
 
-**答**：`FastChannel` 的 Vyukov ring 只在「1P1C、有缓冲、无 close/select/cancel」的稳态里省掉同地址 RMW；一旦要支持 close 排空、select 多路、context 取消、等待者登记，就必须让缓冲与等待者共享同一线性化点。通用 `Channel<T>` 单锁的设计正是为此：select 的「探测-回滚」、等待者直接交接、Close 与缓冲必须同一临界区；任何一处拆开都会出现「不崩溃、只丢值」的偶发 bug。`fast_channel.hpp` 文件头写明它是**实验版（/tmp 专用，不入库）**；`Cap==1` 时 Vyukov 协议退化（生产者绕回同一槽前消费者没有独立 seq 状态），必须特化回锁版。ABA 不是理由——Vyukov 用每槽 seq 解决了 ABA。
+**答**：`Channel` 的 Vyukov ring 只在「1P1C、有缓冲、无 close/select/cancel」的稳态里省掉同地址 RMW；一旦要支持 close 排空、select 多路、context 取消、等待者登记，就必须让缓冲与等待者共享同一线性化点。通用 `ContextChannel<T>` 单锁的设计正是为此：select 的「探测-回滚」、等待者直接交接、Close 与缓冲必须同一临界区；任何一处拆开都会出现「不崩溃、只丢值」的偶发 bug。`fast_channel.hpp` 文件头写明它是**实验版（/tmp 专用，不入库）**；`Cap==1` 时 Vyukov 协议退化（生产者绕回同一槽前消费者没有独立 seq 状态），必须特化回锁版。ABA 不是理由——Vyukov 用每槽 seq 解决了 ABA。
 
 **代码证据**：
 ```text
-include/go2cpp/concurrency/channel.hpp:1192-1196
-  1192  // 注：所有操作由 Channel::m_mutex 串行化...
+include/go2cpp/concurrency/context_channel.hpp:1192-1196
+  1192  // 注：所有操作由 ContextChannel::m_mutex 串行化...
   1193  // 「分离的生产/消费锁」与「无锁索引」：单线程路径确实更快，但 select 的
   1194  // 探测-回滚、等待者直接交接都要与缓冲共享同一临界区...
 include/go2cpp/concurrency/fast_channel.hpp:2
   2  * @file concurrency/fast_channel.hpp  —— 实验版（/tmp 专用，不入库）
 include/go2cpp/concurrency/fast_channel.hpp:1537
-  1537  // FastChannel<T, 1>：单槽特化（Vyukov ring 在 Cap == 1 时协议退化）
+  1537  // Channel<T, 1>：单槽特化（Vyukov ring 在 Cap == 1 时协议退化）
 ```
 
 **自证**：`.build-bento-wsl/go2cpp_fast_channel_bench`（1P1C，taskset 2,3，5 轮，total=200000）：
 - 线程：fast-cap64 10.23 ns（min 8.95）、fast-cap1024 16.07（min 13.15）、spsc-cap1024 17.92、fast-cap0（阻塞路径）643.30
 - Fiber：fast-cap1024 6.23（min 5.82）、fast-cap64 9.51、fast-cap0 137.70
 - `ctest -R 'go2cpp_channel_concurrency|go2cpp_select_lockorder_test|go2cpp_fiber_select_test'` → 3/3 passed。
-- 通用 `Channel<int>` 的同口径 bench（`bench_channel_opt`）运行失败：`undefined symbol: _ZNK6go2cpp7Context6IsDoneEv`（旧二进制与新 `.so` ABI 不匹配），**没有拿到通用 Channel 的 ns/条**，不引用文档 10.73。
+- 通用 `ContextChannel<int>` 的同口径 bench（`bench_channel_opt`）运行失败：`undefined symbol: _ZNK6go2cpp7Context6IsDoneEv`（旧二进制与新 `.so` ABI 不匹配），**没有拿到通用 ContextChannel 的 ns/条**，不引用文档 10.73。
 
-**我没答出的**：通用 `Channel<int>(1024)` 与 `FastChannel<1024>` 的同负载直接对比（旧 bench 二进制 ABI 失效，未重编）。
+**我没答出的**：通用 `ContextChannel<int>(1024)` 与 `Channel<1024>` 的同负载直接对比（旧 bench 二进制 ABI 失效，未重编）。
 
 ## Q05
 
@@ -206,18 +208,18 @@ src/concurrency/scheduler.cpp:3508-3509  return m_impl->live_tasks_total() == 0;
 
 ## Q11
 
-**答**：等待队列用侵入式双链表 + 每等待者节点自带 32 位 futex 字：节点由等待者栈帧持有，Channel 队列只持裸指针，入队/出队/摘链都在 Channel 自旋锁内；`signal` 用 CAS 产生单一赢家（kReady/kClosed/kCancelled），交接方即使遇到已取消节点也只需 pop 跳过、不需要解引用已销毁对象。为什么 per-node futex：共享唤醒字会唤醒错节点（审计 D2），每节点自己的字 + `FUTEX_WAKE(1)` 才能精确唤醒。`NotifyChange()` 必须锁外，否则锁序反转；值只在交接成功后移动。节点池化上限 128，稳态每次阻塞收发 0 次堆分配。
+**答**：等待队列用侵入式双链表 + 每等待者节点自带 32 位 futex 字：节点由等待者栈帧持有，ContextChannel 队列只持裸指针，入队/出队/摘链都在 ContextChannel 自旋锁内；`signal` 用 CAS 产生单一赢家（kReady/kClosed/kCancelled），交接方即使遇到已取消节点也只需 pop 跳过、不需要解引用已销毁对象。为什么 per-node futex：共享唤醒字会唤醒错节点（审计 D2），每节点自己的字 + `FUTEX_WAKE(1)` 才能精确唤醒。`NotifyChange()` 必须锁外，否则锁序反转；值只在交接成功后移动。节点池化上限 128，稳态每次阻塞收发 0 次堆分配。
 
 **代码证据**：
 ```text
-include/go2cpp/concurrency/channel.hpp:772-775
-  772  // 1. **等待队列归 Channel 所有**：节点是侵入式双链表，队列只持裸指针；
-  773  //    入队/出队/摘链全部在 Channel 自旋锁内完成...
+include/go2cpp/concurrency/context_channel.hpp:772-775
+  772  // 1. **等待队列归 ContextChannel 所有**：节点是侵入式双链表，队列只持裸指针；
+  773  //    入队/出队/摘链全部在 ContextChannel 自旋锁内完成...
   775  // 2. **节点池化**：节点从线程本地空闲链取还（上限 128...）
-include/go2cpp/concurrency/channel.hpp:2757-2763
+include/go2cpp/concurrency/context_channel.hpp:2757-2763
   2757  // step3: 优先交接给等待中的接收者。等待队列是侵入式链表，摘链 O(1)；
   2763  // 已被取消/超时：取消回调不摘链，这里清理。
-include/go2cpp/concurrency/channel.hpp:2727-2728  // NotifyChange() 必须在锁外...
+include/go2cpp/concurrency/context_channel.hpp:2727-2728  // NotifyChange() 必须在锁外...
 ```
 
 **自证**：`ctest -R 'go2cpp_channel_concurrency|go2cpp_select_lockorder_test|go2cpp_fiber_select_test'` → 3/3 passed；`go2cpp_sync_cancel_stress` → `[sync-cancel-stress] OK iterations=5000`。
@@ -273,8 +275,8 @@ src/concurrency/channel.cpp:450-455
   452  // nil / 构造失败这三种就绪结果**没有发生任何传输**，可以暂存到本轮扫描
   453  // 结束再决定。这样同一个 select 里「已关闭且空」的 case 不会遮蔽另一个
   454  // 通道的缓冲值...
-src/concurrency/channel.cpp:479-480  if (probe.status == ChannelStatus::kReady) { // 传输已经发生...必须立刻返回
-include/go2cpp/concurrency/channel.hpp:651  class SelectWaitState final {
+src/concurrency/channel.cpp:479-480  if (probe.status == ContextChannelStatus::kReady) { // 传输已经发生...必须立刻返回
+include/go2cpp/concurrency/context_channel.hpp:651  class SelectWaitState final {
 ```
 
 **自证**：`ctest -R 'go2cpp_select_lockorder_test|go2cpp_fiber_select_test'` → 2/2 passed（0.25/0.17 s）。`stress_select_value_first.cpp` 未单独编译跑。

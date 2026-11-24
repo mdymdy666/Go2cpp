@@ -1,5 +1,7 @@
 # Go2cpp 公开 API 与测试覆盖对照表
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - **代码树**：`/UserData/CodexWorkSpace/Go2cpp`（真树；不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **HEAD**：`a70dd8b`；扫描时工作区另有 96 个未提交头文件修改（`git diff --stat`：96 files, +352 行），本报告基于**扫描时刻的工作区快照**，不是纯 HEAD 内容。
 - **生成日期**：2026-11-13

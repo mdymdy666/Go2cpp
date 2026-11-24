@@ -1,5 +1,7 @@
 # debug 模块三阶段审查（大任务 3 · 重做版）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **审查对象**：`include/go2cpp/debug/`（14 个头文件，5,835 行）、`src/debug/`（4 个实现，
 > 11,364 行）、`tests/debug/`（25 个 `.cpp` + 6 个 `.sh` + 2 个 `.py`，合计 11,907 行）、
 > `docs/modules/debug.md`（审查前 471 行，修正后 476 行）、`docs/replay-service.md`（修正后 591 行）。

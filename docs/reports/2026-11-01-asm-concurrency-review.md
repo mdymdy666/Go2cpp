@@ -1,5 +1,7 @@
 # 汇编级并发审查：Scheduler / Task / 并发结构热路径
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 审查对象：`/UserData/CodexWorkSpace/Go2cpp`，构建 `.build-bento-wsl`（Release, `-O3 -DNDEBUG`，GCC 13.3，x86-64）
 - 方法：`objdump -d --no-show-raw-insn -C` 反汇编 `libgo2cpp_scheduler.so` / `libgo2cpp_sync.so` / `libgo2cpp_channel.so` / `bento_channel_thread_stress`，逐函数数指令、定位原子/调用/分支；`go tool objdump` 反汇编 Go 1.x `runtime.newproc/newproc1` 做对照
 - 边界：全程只读，未修改任何仓库文件；本报告与中间反汇编产物仅落在 `/tmp`

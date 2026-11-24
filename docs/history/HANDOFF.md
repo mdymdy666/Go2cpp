@@ -1,5 +1,7 @@
 # 交接文档：Go2Cpp 项目认知 + 当前任务进度
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 用途：供新接手的 agent 在**零上下文**下快速建立项目认知并继续未完成任务。
 > 生成时间：2026-10-15
 

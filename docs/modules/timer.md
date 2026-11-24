@@ -35,7 +35,7 @@ Scheduler 尚未启动的初始化阶段可用。
 | `include/go2cpp/concurrency/core/timer.hpp` | 全部公开类型：状态/选项/决策/执行器/来源/快照/`Timer`/`TimerService` | 518 行 |
 | `src/concurrency/timer.cpp` | `Timer::State`、`TimerService::Impl`、后台线程 `Run()`、调试打点 | 1343 行 |
 | `include/go2cpp/core/timer.hpp` | 兼容转发头（只 `#include` 真身，4 行） | 4 行 |
-| `tests/concurrency/test_timer.cpp` | Fiber/Channel 交互、取消、`WaitForChange` | 363 行 |
+| `tests/concurrency/test_timer.cpp` | Fiber/ContextChannel 交互、取消、`WaitForChange` | 363 行 |
 | `tests/concurrency/test_timer_stress.cpp` | 六个压力场景（独立 ctest 目标 `go2cpp_timer_stress`） | 315 行 |
 | `tests/debug/test_timer_debug.cpp` | dump/snapshot/来源统计/事件环/并发 dump | 579 行 |
 | `tests/replay/test_timer_replay.cpp` | 录制-回放：同 deadline/周期/取消/随机 1000/select/10k 压测 | 858 行 |
@@ -285,7 +285,7 @@ Scheduler+Fiber 6.41ms / P50 943µs；coost `co::sleep` 对照 7.11ms / P50 238�
 - 没有"最小堆/时间轮"实现；也没有 `wait_finished()`（`Cancel` 不阻塞等待回调结束），
   旧 `timer_design_review.md` 第五节把它列为"建议接口"，**尚未实现**。
 - 没有热替换时钟接口；`TimerService` 不可 `join_for(timeout)`，析构只能无界等待。
-- 来源分类只在 timer 内部自动标注 `kScheduler`；Context/Channel/ParkingCondition/
+- 来源分类只在 timer 内部自动标注 `kScheduler`；Context/ContextChannel/ParkingCondition/
   timed_mutex/`time.Sleep` 的调用点都未打点（`time.Sleep` 走 Hook 的 `nanosleep`，
   与 Timer 无关）。
 - 本文不覆盖 `Scheduler::schedule_*` 的 G 生命周期细节，见 [scheduler.md](scheduler.md)。

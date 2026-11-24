@@ -1,5 +1,7 @@
 # 05-PERF：MinGW GCC 13.2 vs MSVC 14.44 同测试性能对比（5 轮中位，≤10% 判据）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **2026-11-22 P0 复跑更新**：§3/§4/§5 为 2026-11-20 的**旧口径**（未绑核、HEAD `61ccdca`），
 > 保留作历史对照，其中 CV>15% 的项逐行标「旧口径」；**新口径见 §7**（绑核 + 5 轮 + median/CV/p99）。
 > 另：`79c0d71` 已用 fdlibm 移植修复 MinGW `Exp`/`Log`，旧表里 exp +941.2% / log +689.0% **已失效**，

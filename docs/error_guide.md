@@ -92,7 +92,7 @@ Is(context->Err(), DeadlineExceededError())
 
 ### 2.3 三个真实调用现场（配合使用的代码）
 
-**① `channel` —— 把 Context 错误映射为 Channel 状态码**
+**① `channel` —— 把 Context 错误映射为 ContextChannel 状态码**
 （`src/concurrency/channel.cpp`，`Select()` 内）
 
 ```cpp
@@ -102,8 +102,8 @@ Is(context->Err(), DeadlineExceededError())
       const auto err = context->Err();
       const bool deadline_error = err && Is(err, DeadlineExceededError());
       return {SelectResult::kNoSelection, false, false, {},
-              deadline_error ? ChannelStatus::kDeadlineExceeded
-                             : ChannelStatus::kCancelled,
+              deadline_error ? ContextChannelStatus::kDeadlineExceeded
+                             : ContextChannelStatus::kCancelled,
               err ? err : CanceledError()};
     }
 ```

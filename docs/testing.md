@@ -222,7 +222,7 @@ preemption, segmented stack growth, exact Go fairness, an exact
 blocking-region M/P handoff (bounded replacement-M admission is covered
 separately), every Linux socket-adjacent API, or a native-Linux TSan result.
 A non-cooperative C++ callable can still keep shutdown waiting because safely
-discarding a live C++ stack would skip RAII destructors. Channel destruction
+discarding a live C++ stack would skip RAII destructors. ContextChannel destruction
 must not race raw member calls; throwing element moves/custom select callbacks
 have no rollback contract after a wait node is claimed. Managed
 `MSG_WAITALL`/`MSG_OOB` are explicit `ENOTSUP` boundaries, while ordinary
@@ -407,7 +407,7 @@ WSL + Boost.Context 偶发的 `unexpected memory mapping` 已在本轮绕过地�
 
 ## 2026-09-23 本次交付最终工作树复测
 
-以下结果对应本次提交前的最终源码（包含 panic_defer 删除、Channel<T> 不抛 move 约束、手动 Fiber 条件变量修复和 Fiber 快照 active 修复）：
+以下结果对应本次提交前的最终源码（包含 panic_defer 删除、ContextChannel<T> 不抛 move 约束、手动 Fiber 条件变量修复和 Fiber 快照 active 修复）：
 
 - Debug Hook-on：`cmake --build build-postpanic --parallel 4`；`ctest --test-dir build-postpanic --output-on-failure --timeout 120`，9/9 通过；sync、fiber、channel 过滤测试分别通过。
 - Release Hook-on：`cmake --build build-final-release --parallel 4`；CTest 9/9 通过。
@@ -452,7 +452,7 @@ poll/select。后续 sanitizer 和 Memcheck 结果以本节追加记录为准。
 本轮在 `NewGo2Cpp` 工作树新增 `tests/high_load_stress.cpp`，用于大数据量
 验证和线程池基线对比：50,000 个任务各执行 4 次 Fiber yield，2,000 个
 Fiber 与 32 个普通线程混合竞争同步锁，16/16 个生产者消费者传输 32,000
-条 Channel 消息，以及 4,096 个 FD 各进行 25 轮就绪等待（共 102,400 次 IO
+条 ContextChannel 消息，以及 4,096 个 FD 各进行 25 轮就绪等待（共 102,400 次 IO
 等待）。线程基线使用独立的固定大小 `ThreadPool`、`std::mutex` 和 native
 `poll`，不把线程结果冒充为 Fiber 结果。
 
@@ -465,7 +465,7 @@ eventfd tickle；描述符已经捕获 generation token 时跳过重复的 `F_GE
 Release 构建和完整压测连续 3 次通过，典型结果为：计算密集任务 Fiber
 1.60--1.72 秒、线程池 1.43--1.48 秒；Fiber 调度 2.2 秒左右、线程池
 约 0.04--0.19 秒；混合同步锁 10.9--11.5 秒、线程池约 0.04 秒；Fiber
-Channel 21--25 毫秒、线程池 56--71 毫秒；高并发 Fiber IO 2.17--2.30 秒、
+ContextChannel 21--25 毫秒、线程池 56--71 毫秒；高并发 Fiber IO 2.17--2.30 秒、
 native poll 1.85--2.05 秒。Fiber 调度和 IO 仍包含上下文
 切换、队列发布和事件唤醒成本，不能按永久 OS 线程模型的数字推断等价性能。
 当前高并发 IO 仍约比 native poll 慢 5%--20%，因此尚未满足“所有 IO 场景
@@ -484,7 +484,7 @@ ctest --test-dir build-review-new --output-on-failure --timeout 240
 ```
 
 Release 连续 3 次和 ASan 全量高负载均通过；Debug CTest 为 13/13 通过。曾
-由基准代码在后台消费者退出前销毁 Channel，ASan 报告
+由基准代码在后台消费者退出前销毁 ContextChannel，ASan 报告
 `ParkingCondition::notify_all` 的 use-after-free；现已增加任务完成栅栏，
 并重新通过 Release、ASan 和 Debug 全套。TSan 仍受当前 WSL 的
 `unexpected memory mapping`/资源放大限制，不能据此宣称高负载 TSan 通过，
@@ -517,7 +517,7 @@ Release 为准。WSL 的 TSan 映射限制仍未改变，需原生 Linux 作为 
 - ASan 和 UBSan 的全量 `go2cpp_tests` 均通过。
 - Valgrind Memcheck：`build-check/valgrind-final-7.log`，416 bytes/4 blocks still reachable；definite/indirect/possible lost 均为 0，`ERROR SUMMARY: 0 errors`。
 - TSan 在 `setarch x86_64 -R` 下的 `control_flow`、`io`、`channel`、`scheduler_smoke` 四个过滤用例通过；完整套件仍不宣称，WSL watchdog 限制需在原生 Linux 复核。
-- 内建 Channel Select 对 move-only 类型现在立即返回 `kInvalid`，避免异步 handoff 悬挂；普通 `Send/Recv` 和独立 `SelectValue` 仍支持 move-only。EventBatch 的 const Handler 只提供观察接口，不能转移所有权。
+- 内建 ContextChannel Select 对 move-only 类型现在立即返回 `kInvalid`，避免异步 handoff 悬挂；普通 `Send/Recv` 和独立 `SelectValue` 仍支持 move-only。EventBatch 的 const Handler 只提供观察接口，不能转移所有权。
 
 - 新增 example/io_wait_many_demo.cpp：Hook-on Debug/Werror CTest 各 11/11 通过，
   Hook-off Release CTest 10/10 通过；示例同时验证两个 FD 的 WaitMany 就绪索引和
@@ -578,7 +578,7 @@ close、WaitAny/WaitMany 和 hook 等场景；Debug/Werror 和 ASan 只作为正
 - `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 ./build-high-load-asan/go2cpp_high_load_stress --io-only`：通过，无 ASan 报告。
 - `ctest --test-dir build-review-new --output-on-failure -E go2cpp_high_load_stress`：
   12/12 通过；其中 `go2cpp_tests` 连续 4 次直接运行均通过，包含 10,000 轮
-  IO 竞态测试。高负载全套中的其余调度、锁和 Channel 项目此前已有 Release、
+  IO 竞态测试。高负载全套中的其余调度、锁和 ContextChannel 项目此前已有 Release、
   ASan 通过记录。
 
 当前仍不宣称所有任意阻塞系统调用都异步化：未进入 hook/IOManager 的普通系统
@@ -605,7 +605,7 @@ close、WaitAny/WaitMany 和 hook 等场景；Debug/Werror 和 ASan 只作为正
   在阻塞区结束后退休。
 
 Release 高负载结果（50,000 个任务各 4 次 yield、8,000 个计算任务、
-2,000 Fiber 与 32 线程混合锁、32,000 条 Channel 消息、4,096 FD×25 轮
+2,000 Fiber 与 32 线程混合锁、32,000 条 ContextChannel 消息、4,096 FD×25 轮
 IO）：
 
 | 场景 | 优化后 Fiber | 线程基线 | 相对上一轮 |
@@ -613,7 +613,7 @@ IO）：
 | 计算 | 1,419 ms | 1,415 ms | Fiber 从约 1,587 ms 降至约 1.4 s |
 | 调度 | 835 ms | 55 ms | Fiber 从约 2,643 ms 降至约 0.7～0.8 s |
 | 混合锁 | 5,960 ms | 41 ms | 受跨 Fiber/M 竞争影响，仍明显落后 |
-| Channel | 28 ms | 97 ms | Fiber 约快 71% |
+| ContextChannel | 28 ms | 97 ms | Fiber 约快 71% |
 | IO | 1,179 ms | 1,945 ms | Fiber 约快 39%，保持领先 |
 
 调度器指标示例：250,000 次 task run、50,000 次完成，Fiber resume 累计

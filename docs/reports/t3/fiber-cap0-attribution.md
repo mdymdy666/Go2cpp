@@ -1,5 +1,7 @@
 # fiber cap0 归因（MinGW 3.013×，批 1 后）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`；开工 HEAD `8e31de9`（批 1），落盘时 HEAD `708a7f5`（仅 `docs/longrun/100-context-checkpoint.md` 文档提交，未改源码）。工作树 42 项他人改动未触碰、未提交。
 - 输入：cap0 686ns（MinGW）vs 228ns（MSVC），差 **458ns**；门槛 2.0×（≤456ns）。
 

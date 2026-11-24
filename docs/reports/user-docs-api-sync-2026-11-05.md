@@ -1,5 +1,7 @@
 # user 文档 API 用法全量复查（2026-11-05）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 ## 范围与方法
 
 - 核对 **46 篇**：`user/deep/*.md` 18 篇、`user/modules/*/README.md` 11 篇、`user/docs/*.md` 17 篇。

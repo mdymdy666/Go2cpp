@@ -1,5 +1,7 @@
 # 阶段 3 收尾回归验证（2026-11-22）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）；分支 `feat/isolated`。
 > 快照起点 `a01a442`（15:28:52）已含 P0 `6bbe25c`、安全 `21987e2`、A 类 `47039f2`/`0d4d89f`；全量回归 HEAD `6d5cd7f`（16:32）。
 > **补充复测 HEAD `b33c66d`（17:03，含 `090e39c` 的 config 测试修复）**：`090e39c` 加 bounded readers + 20s watchdog（WSL 侧 3×0.3s 133 checks、ctest 13/13）；§3.1 的 MSVC config 结果先在 `090e39c`、再在 `b33c66d` 全量构建上复测（config 源码相同，另含 `directory.hpp` 本地修复）。

@@ -1,5 +1,7 @@
 # Go2Cpp 内部能力盘点与缺口报告
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **范围**：WSL 真树 `/UserData/CodexWorkSpace/Go2cpp`（小写 `pp`；不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）。
 > 分支 `feat/isolated`，HEAD `a885d8c`。
 >

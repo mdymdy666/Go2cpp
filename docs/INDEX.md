@@ -69,7 +69,7 @@
 | [correctness_audit.md](correctness_audit.md) | 可被代码与测试共同支持的正确性范围及适用前提 | 现行 |
 | [go_reference_audit.md](go_reference_audit.md) | 与 Go 1.23 参考源码的逐项偏差审计（非逐行移植声明） | 现行 |
 | [fiber-growable-stack-design.md](fiber-growable-stack-design.md) | Fiber 从固定 128KB 到可变长栈的 P0/P1 方案与风险 | 现行（P0 已落地，P1 未做） |
-| [fiber-migration.md](fiber-migration.md) | Fiber/Channel 跨进程迁移：safepoint id、句柄表、签名 v3 | 现行 |
+| [fiber-migration.md](fiber-migration.md) | Fiber/ContextChannel 跨进程迁移：safepoint id、句柄表、签名 v3 | 现行 |
 | [so-reload-design.md](so-reload-design.md) | SO 热重载配置层的分层、事务时序与失败回滚设计 | 现行（已实现） |
 | [so-reload-scenarios.md](so-reload-scenarios.md) | 17 个工业级热重载场景/边界及“复用哪个 config 原语” | 现行 |
 | [timer_design_review.md](timer_design_review.md) | TimerService/Scheduler/IOManager 审计结论与解耦约束（已并入 modules/timer.md） | 历史 |
@@ -108,7 +108,7 @@
 | [debug-overhead.md](debug-overhead.md) | `GO2CPP_DEBUG_DUMP` 全开 vs 关闭的 6 场景 × 3 配置压测 | 现行 |
 | [concurrency-baseline.md](concurrency-baseline.md) | 并发原语调试监控开销基线（抓栈是主要成本，v7 数据） | 现行 |
 | [concurrency-park-points.md](concurrency-park-points.md) | 并发 park 点清单与临界区禁用清单 | 现行 |
-| [channel-hang.md](channel-hang.md) | 线程版 Channel 挂起调查：装置 Gate bug 必现，原始挂起 13.4 亿条 0 复现 | 现行（已结案） |
+| [channel-hang.md](channel-hang.md) | 线程版 ContextChannel 挂起调查：装置 Gate bug 必现，原始挂起 13.4 亿条 0 复现 | 现行（已结案） |
 
 ## 五、测试与性能（20）
 
@@ -172,7 +172,7 @@
 | 文档 | 对象 |
 | --- | --- |
 | [BufferedSink.md](state-machines/BufferedSink.md) | 日志批量缓冲 |
-| [Channel.md](state-machines/Channel.md) | 类型化 Channel |
+| [ContextChannel.md](state-machines/ContextChannel.md) | 类型化 ContextChannel（原 Channel） |
 | [Config.md](state-machines/Config.md) | 配置热加载事务 |
 | [Context.md](state-machines/Context.md) | Context 取消树 |
 | [CsvReader.md](state-machines/CsvReader.md) | CSV 读取器 |
@@ -324,7 +324,7 @@
 | 文档 | 主题 | 行数 |
 | --- | --- | ---: |
 | [README.md](../user/deep/README.md) | 定位、与 `user/docs/` 的分工、写作铁律、17 篇状态表 | 113 |
-| [01-concurrency.md](../user/deep/01-concurrency.md) | 并发运行时：Fiber / Scheduler / Channel / 同步原语 | 636 |
+| [01-concurrency.md](../user/deep/01-concurrency.md) | 并发运行时：Fiber / Scheduler / ContextChannel / 同步原语 | 636 |
 | [02-network.md](../user/deep/02-network.md) | 网络：Socket / Hook / epoll / HTTP1 / HTTP2 / TLS / WS / SSE / QUIC | 558 |
 | [03-bento.md](../user/deep/03-bento.md) | Bento 传输：UDP 可靠层 / FEC / BBR / 0-RTT / PeerHub | 529 |
 | [04-storage.md](../user/deep/04-storage.md) | 存储模块 | 361 |
@@ -360,7 +360,7 @@
 
 | 文档 | 一句话说明 | 状态 |
 | --- | --- | --- |
-| [modules/channel.md](modules/channel.md) | Channel/Select：cap0 直接交接、select 单赢家与 cancel_probe、park/wake、关闭语义、13.4 亿条压测 | 现行 |
+| [modules/channel.md](modules/channel.md) | ContextChannel/Select：cap0 直接交接、select 单赢家与 cancel_probe、park/wake、关闭语义、13.4 亿条压测 | 现行 |
 | [modules/sync.md](modules/sync.md) | sync：Mutex 正常/饥饿两态与令牌交接、RWMutex/Recursive/Timed/Spin、CV/WaitGroup/PC、性能数据 | 现行 |
 | [modules/scheduler.md](modules/scheduler.md) | scheduler（GMP）：P/M/G 与状态机、四级取任务与 work stealing、park/wake 协议、sysmon/BlockingRegion、shutdown 与回收、已证伪清单 | 现行 |
 | [modules/fiber.md](modules/fiber.md) | fiber：growable 栈与 SIGSEGV 增长、上下文切换汇编、FiberBin/FiberRecord、两种迁移、切换/内存数据 | 现行 |

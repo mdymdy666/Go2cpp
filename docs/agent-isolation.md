@@ -1,5 +1,7 @@
 # 多 Agent 并行隔离规范
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 起因：2026-11-04 下午，主控同时起了 8 个 agent 改基座（Parser/Socket/Channel/栈/TLS/tunnel/bufio/HTTP），**没有做任何隔离**，直接后果：
 >
 > - 同一文件被 3 个 agent 并发写（`http.cpp`、`socket.cpp`、`douyin_home_page.hpp`）；

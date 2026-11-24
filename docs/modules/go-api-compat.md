@@ -16,15 +16,15 @@
    `sync`（RWMutex/Mutex/WaitGroup）、`channel`（有界 128）、`time`（30 s / 90 s / 10 s
    超时与单调时钟）、`io`（`io.CopyBuffer` 字节泵）。这五类占全部调用量的 90% 以上。
 2. **这五类已全部有 Go 风格封装**，可直接把 relay 的 Go 代码逐函数替换；
-   封装层是**薄包装**，底层仍是 Go2Cpp 已有的 Channel/Context/Socket/TimerService，
+   封装层是**薄包装**，底层仍是 Go2Cpp 已有的 ContextChannel/Context/Socket/TimerService，
    不引入第二套运行时。
 3. **需要补的只有外围能力**：`os/signal`（SIGINT/SIGTERM）、`hash/crc32`、
    `crypto/rand`、`subtle.ConstantTimeCompare`、`flag`。这些不影响主链路
    （RDRL/RDCH 帧编解码、配对、字节转发），但影响「可独立运行的 relay 进程」。
 4. **验证已落地**：3 个测试目标（网络/并发/压力），覆盖 TCP/UDP 回环、
-   deadline、EOF、`io.Copy`、Mutex/RWMutex/WaitGroup/Once/Cond、Channel 生产者消费者、
+   deadline、EOF、`io.Copy`、Mutex/RWMutex/WaitGroup/Once/Cond、ContextChannel 生产者消费者、
    select、Context、Timer/Ticker/After、errors 图遍历；压力测试含 8 客户端 × 30 轮
-   随机 TCP、4×20000 Channel、500 个 Context deadline、200 个 After + 10 个 Ticker。
+   随机 TCP、4×20000 ContextChannel、500 个 Context deadline、200 个 After + 10 个 Ticker。
 
 ---
 
@@ -138,11 +138,11 @@ Go 风格封装；**缺失** = 当前没有对应能力（需要后续补，或�
 
 | Go | Go2Cpp 封装（`go2cpp::go`） | 底层 | 状态 |
 |---|---|---|---|
-| `make(chan T, n)` | `Chan<T>::Make(n)` | `go2cpp::Channel<T>` | 新增 |
-| `ch <- v` / `<-ch` | `Chan::Send` / `Recv` / `SendCtx` / `RecvCtx` | `Channel::Send/Recv` | 新增 |
-| `close(ch)` | `Chan::Close` | `Channel::Close` | 新增 |
-| `len(ch)` / `cap(ch)` | `Len()` / `Cap()` | `Channel::Len/Capacity` | 新增 |
-| 非阻塞发送/接收 | `TrySend` / `TryRecv` | `Channel::TrySend/TryRecv` | 新增 |
+| `make(chan T, n)` | `Chan<T>::Make(n)` | `go2cpp::ContextChannel<T>` | 新增 |
+| `ch <- v` / `<-ch` | `Chan::Send` / `Recv` / `SendCtx` / `RecvCtx` | `ContextChannel::Send/Recv` | 新增 |
+| `close(ch)` | `Chan::Close` | `ContextChannel::Close` | 新增 |
+| `len(ch)` / `cap(ch)` | `Len()` / `Cap()` | `ContextChannel::Len/Capacity` | 新增 |
+| 非阻塞发送/接收 | `TrySend` / `TryRecv` | `ContextChannel::TrySend/TryRecv` | 新增 |
 | `select { ... }` | `Select({...})` | `go2cpp::Select` | 新增 |
 | `default:` | `DefaultCase()` | `go2cpp::DefaultCase` | 新增 |
 | `case <-ctx.Done()` | `DoneCase(ctx)` | `Context::Done` | 新增 |
@@ -467,7 +467,7 @@ ctest --test-dir .build-bento-wsl -R 'go_api_' --output-on-failure
 |---|---|
 | `go_api_net` | TCP 回显、deadline 超时、EOF、Close 幂等、UDP 回环、`io.Copy`/`ReadFull`/`WriteString` |
 | `go_api_concurrency` | Mutex/WaitGroup/Once/Cond/RWMutex、Chan 生产者消费者/close/select、Context 取消/超时/Value、Timer/Ticker/After、errors |
-| `go_api_stress` | 8 客户端 × 30 轮随机 TCP、4×20000 Channel、8×20000 Mutex、500 Context deadline、200 After + 10 Ticker、1000 层 errors |
+| `go_api_stress` | 8 客户端 × 30 轮随机 TCP、4×20000 ContextChannel、8×20000 Mutex、500 Context deadline、200 After + 10 Ticker、1000 层 errors |
 
 ---
 

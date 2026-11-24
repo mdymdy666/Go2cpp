@@ -1,5 +1,7 @@
 # fiber TLS 方案 C — MinGW 侧实测结果（T3）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `115bdb1b`（`git log -1` 复核，含方案 C 提交）；工作树 41 项他人改动未提交、未触碰。
 - 环境：Windows 11 26200 / MinGW g++ 13.2（`D:\mingw64-13`）Release；同步树 `E:\CodexWorkspace\Go2Cpp-sync`，构建目录 `build-mingw13b`。
 - 口径：`run_win_bench.py --rounds 5 --benches fast`；fast_channel 绑 SMT 对 [30,31]，每轮 200000 msg、reps=1，CPU 利用率门禁 25%，取 median/CV。

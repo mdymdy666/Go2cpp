@@ -1,5 +1,7 @@
 # P2-07 concurrency 两条 P2 关闭报告（2026-11-15）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 来源：L35（2026-11-12）concurrency A4 第 2 轮转 backlog 的 2 条 P2。
 > 基线 HEAD `2c9acd6`；修复后见提交哈希。
 

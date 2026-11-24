@@ -76,7 +76,7 @@ UBSan、TSan 仅作为独立验证配置，不能混用互相冲突的 sanitizer
 
 ## 可替换边界
 
-Scheduler、Fiber backend、TimerService、Channel 等待后端、IOManager 和 Hook
+Scheduler、Fiber backend、TimerService、ContextChannel 等待后端、IOManager 和 Hook
 均通过公共状态/结果契约隔离；0.x 没有稳定插件 ABI。替换实现必须保持 G/M/P
 状态转换、一次性 wake claim、对象所有权、取消和 shutdown 规则。项目不依赖 Go
 运行时、cgo、垃圾回收器、汇编或第三方 Sylar 代码。

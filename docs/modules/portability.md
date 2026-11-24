@@ -14,7 +14,7 @@
 |---|---|---|---|
 | **汇编上下文** | `src/concurrency/context_x64.S`（x86_64） | Fiber 切换（核心） | ARM64/RISC-V 需新汇编；Windows x64 可用同一调用约定（ABI 不同需改） |
 | **事件循环** | `epoll_create1/epoll_ctl/epoll_wait` | io/IOManager/hook | Windows：IOCP；macOS：kqueue |
-| **线程阻塞** | `futex`（FUTEX_WAIT/WAKE） | Mutex/CV/Channel/WaitNode/parking | Windows：`WaitOnAddress`/`WakeByAddress`；macOS：`__ulock_wait/__ulock_wake` |
+| **线程阻塞** | `futex`（FUTEX_WAIT/WAKE） | Mutex/CV/ContextChannel/WaitNode/parking | Windows：`WaitOnAddress`/`WakeByAddress`；macOS：`__ulock_wait/__ulock_wake` |
 | **内存映射** | `mmap/mprotect/munmap` | Fiber 栈（arena/guard page） | Windows：`VirtualAlloc`/`VirtualProtect`；macOS：`mmap`（同 POSIX） |
 | **批量 IO** | `sendmmsg/recvmmsg` | socket/bufio/peer_hub | Windows：`WSASendMsg`/`WSARecvMsg` 或循环；macOS：`sendmsg` 循环 |
 | **零拷贝** | `sendfile` | socket/bufio | Windows：`TransmitFile`；macOS：`sendfile`（不同签名） |
@@ -34,7 +34,7 @@
 | `src/concurrency/scheduler.cpp` | futex/mmap/线程 | 调度器 park/wake |
 | `src/concurrency/sync.cpp` | futex | Mutex/CV/WaitGroup |
 | `src/concurrency/parking_condition.cpp` | futex | WaitNode |
-| `src/concurrency/channel.cpp` | futex/mmap | Channel 等待 |
+| `src/concurrency/channel.cpp` | futex/mmap | ContextChannel 等待 |
 | `src/network/io.cpp` | epoll/eventfd | IOManager |
 | `src/network/socket.cpp` | sendmmsg/recvmmsg/sendfile/epoll | Socket |
 

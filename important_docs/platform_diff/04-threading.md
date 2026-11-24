@@ -1,5 +1,7 @@
 # 04 · 线程与同步原语
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **覆盖**：`futex` / `pthread_mutex` / `pthread_cond` / `sem_t` / `pthread_rwlock` / `pthread_key` / `sched_setaffinity`
 > **Windows 对应**：`WaitOnAddress`+`WakeByAddress*` / `SRWLOCK` / `CONDITION_VARIABLE` / `CreateSemaphore` / `SRWLOCK`（读写）/ `TlsAlloc` / `SetThreadAffinityMask`
 > **判定标准**：见 [`00-method.md`](00-method.md)

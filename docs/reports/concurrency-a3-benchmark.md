@@ -1,5 +1,7 @@
 # concurrency 模块 A3 性能基准报告（2026-11-12）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - **真树**：`/UserData/CodexWorkSpace/Go2cpp`（WSL2；**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
 - **基准构建时 HEAD**：`83b8fba`；采集结束仓库前进到 `93cb009`（platform A3 文档提交）。
   `git diff --stat 83b8fba -- src/concurrency include/go2cpp/concurrency include/go2cpp/channel.hpp include/go2cpp/fiber.hpp include/go2cpp/sync.hpp` 为空，并发实现未变。

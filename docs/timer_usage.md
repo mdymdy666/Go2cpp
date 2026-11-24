@@ -42,13 +42,13 @@ Scheduler::schedule_after、schedule_at、schedule_every 会把到期函数提�
     go2cpp::Scheduler scheduler(2);
     scheduler.start();
     auto timer = scheduler.schedule_after(20ms, [] {
-        // 这里运行在 Scheduler 的 G/M/P 链路中，可以使用 Channel、Context 等 Fiber 原语。
+        // 这里运行在 Scheduler 的 G/M/P 链路中，可以使用 ContextChannel、Context 等 Fiber 原语。
     });
     timer.Cancel();
     scheduler.shutdown();
 
 新手可以调用 go2cpp::after(delay, callback) 或 go2cpp::every(period, callback)，它们使用默认 Scheduler。需要明确生命周期的库代码应保留 Scheduler 对象并在退出前调用 shutdown。Scheduler 销毁前会使定时器执行适配器失效，后续提交会失败，不会访问悬空对象。
-TimerExecutor::Submit 返回 true 只表示执行器接收了回调，不表示 Fiber 已经完成；周期任务的 fixed-delay 间隔从提交返回后计算。需要等待业务完成时，应在 Fiber 内部用 Channel、Future 或 Context 显式同步。
+TimerExecutor::Submit 返回 true 只表示执行器接收了回调，不表示 Fiber 已经完成；周期任务的 fixed-delay 间隔从提交返回后计算。需要等待业务完成时，应在 Fiber 内部用 ContextChannel、Future 或 Context 显式同步。
 
 ## 资源生命周期与提前完成
 
@@ -66,7 +66,7 @@ TimerExecutor::Submit 返回 true 只表示执行器接收了回调，不表示 
 
 默认 kConditionVariable 在没有任务时休眠，不占用 CPU。kBusyWait 只在截止时间前的 spin_window 内自旋，适合极低延迟、且能接受占用一个 CPU 的场景。不要把忙等待作为所有周期任务的默认配置。
 
-定时器锁只保护队列和状态。回调、日志、Context 取消、Channel 操作和执行器提交都在锁外完成。回调不得持有 sync::Mutex、HybridMutex 或其他混合锁后再调用可能 park 的 Fiber 原语；需要等待时先释放锁。多个线程可以同时注册、取消和重排，但业务对象本身仍需由调用方提供线程安全保护。
+定时器锁只保护队列和状态。回调、日志、Context 取消、ContextChannel 操作和执行器提交都在锁外完成。回调不得持有 sync::Mutex、HybridMutex 或其他混合锁后再调用可能 park 的 Fiber 原语；需要等待时先释放锁。多个线程可以同时注册、取消和重排，但业务对象本身仍需由调用方提供线程安全保护。
 
 ## 阻塞、关闭和测试
 

@@ -1,5 +1,7 @@
 # 基座大改审查记录（2026-11-04）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 背景：今天对基座做了 10+ 处改动（Parser/Socket/Channel/go()/栈/TLS/tunnel/bufio/RWMutex/HttpServer/超时语义），
 > 用户要求「好好审查一遍，把问题都整出来」。
 > 方法：按**改动的交互**拆 6 路独立审查（不是按文件），每路：读 diff + 构造边界测试 + 前后对比。

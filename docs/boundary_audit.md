@@ -46,12 +46,12 @@
 - 自定义 WaitBackend/FutureWaitBackend 工厂在锁外执行；后端异常会回到调用方，Future 的 Context 回调由作用域守卫清理。
 - 条件变量通知不累积；WaitGroup 计数必须先 Add 后启动任务，计数归零后不能再次使用同一轮。
 
-## 5. Channel、Select 和 Timer 等待
+## 5. ContextChannel、Select 和 Timer 等待
 
-- Channel close 只允许一次；关闭会唤醒发送、接收和 select 等待者。关闭后接收返回零值和成功标志，关闭后发送返回明确错误/终止路径。
+- ContextChannel close 只允许一次；关闭会唤醒发送、接收和 select 等待者。关闭后接收返回零值和成功标志，关闭后发送返回明确错误/终止路径。
 - select 的 probe/arm 失败现在会取消已注册节点并立即返回 `kInvalid`，不能在未注册事件时进入无限等待；调用方仍应为每个 work 周期提供 Context 或 deadline。
-- Channel 元素需要满足实现要求的移动/复制异常约束；有副作用的复制构造函数不要放入无缓冲同步路径。
-- Timer 取消、Channel close 和 Context cancel 都是幂等竞争；用户回调不得保存临时 `string_view` 或等待节点地址。
+- ContextChannel 元素需要满足实现要求的移动/复制异常约束；有副作用的复制构造函数不要放入无缓冲同步路径。
+- Timer 取消、ContextChannel close 和 Context cancel 都是幂等竞争；用户回调不得保存临时 `string_view` 或等待节点地址。
 
 ## 6. IOBackend、Hook 和 socket
 

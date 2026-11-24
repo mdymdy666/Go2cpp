@@ -109,7 +109,7 @@ Linux/GCC 构建下，`error_local.hpp` 的后端指针与 `kThreadStorage` 都�
 | `src/bento/error/error.cpp` | `g_release_state` | 同步释放队列：入队后立即 `DrainReleaseQueue()`，不跨挂起点 |
 | `src/tools/error.cpp` | `t_error_release_work` | 同上：旧 `tools/error.hpp` 的析构工作表是同步迭代释放 |
 | `src/os/proc.cpp` | `unknown[32]` | 格式化未知状态的静态缓冲，纯优化 |
-| `include/go2cpp/concurrency/channel.hpp` | `budget`、`pool`、`generation` | 每 M 的 Select 轮询预算/节点池 |
+| `include/go2cpp/concurrency/context_channel.hpp` | `budget`、`pool`、`generation` | 每 M 的 Select 轮询预算/节点池 |
 | `include/go2cpp/concurrency/recursive_mutex.hpp` | `token` | 递归深度标记，同一调用栈内成对 |
 | `include/go2cpp/debug/debug_events.hpp` | `StagingSlot slot` | 事件暂存，写完即提交 |
 

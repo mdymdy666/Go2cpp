@@ -510,7 +510,7 @@ value, data_hex, decision, blocked, chosen`。
 ## 7. 限制（v2，如实声明）
 
 1. **录制需要插桩**：`SyncChannel` 是新的 channel 实现，不是对任意
-   `go2cpp::Channel<T>` 的自动插桩。要录制已有程序，需要把 channel 换成
+   `go2cpp::ContextChannel<T>` 的自动插桩。要录制已有程序，需要把 channel 换成
    `SyncChannel`（或后续做编译开关 `GO2CPP_REPLAY=ON` 的桥接层）。
 2. **select 的组锁串行化**：参与同一 select 的 channel 必须绑定同一个
    `SelectGroup`，组内操作串行执行。语义等价，但吞吐低于 Go 的 per-channel
@@ -578,8 +578,8 @@ Go2Cpp 的 G 会在 park 后被唤醒到**另一个 M 线程**上（work stealin
 1. **EventRing → G2CRPLY**：等 Debug agent 补 pid/事件码后，直接把
    `debug_event_ring` 的 `seq/ts/tid/code/gid/arg2` 导入为 `kSched/kNote`
    事件，与语义事件合并分析。
-2. **与 `Channel<T>` 的桥接**：编译开关 `GO2CPP_REPLAY=ON` 时让
-   `go2cpp::Channel<T>` 内部调用 recorder（需要改核心库，超出本轮边界）。
+2. **与 `ContextChannel<T>` 的桥接**：编译开关 `GO2CPP_REPLAY=ON` 时让
+   `go2cpp::ContextChannel<T>` 内部调用 recorder（需要改核心库，超出本轮边界）。
 3. **select 无组锁实现**：按 channel id 排序加锁 + sudog 风格 claim，去掉
    组内串行化；语义不变，只提升录制端吞吐。
 4. **fiber 友好的 timer**：用 `ParkingCondition::wait_until` 替换 live

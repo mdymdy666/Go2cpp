@@ -1,5 +1,7 @@
 # 第二轮推进记录（2026-10-18，18:00 截止）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 角色：总技术管理 —— 技术走向、项目规范、子 agent 成果复查
 > 定时任务：每 15 分钟一轮（`schedule-c7b639c2`）
 

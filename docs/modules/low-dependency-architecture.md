@@ -27,7 +27,7 @@ L1  只依赖 L0
 
 L2  依赖 L1
     go2cpp_io          IOManager / IOBackend（→ L0/L1）
-    go2cpp_channel     Channel（→ L1）
+    go2cpp_channel     ContextChannel（→ L1）
     go2cpp_scheduler   Scheduler（→ L1）
     go2cpp_fiber       Fiber（→ L1，**平台相关**）
 

@@ -1,5 +1,7 @@
 # Go2Cpp 注释工作进度
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 规范：`docs/annotation-style.md`。每轮 15 分钟，子 agent 并行，主 agent 负责 GMP 核心。
 > 状态：`未开始` / `进行中` / `已完成` / `已审查`。
 

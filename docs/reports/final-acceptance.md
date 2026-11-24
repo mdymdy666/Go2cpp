@@ -1,5 +1,7 @@
 # 大任务 1/2 彻底收尾——F7 最终验收（2026-11-15）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 执行者：接管 agent（父 agent 自循环交接后）。分支 `feat/isolated`，本报告 HEAD
 > `5f73920`。计划依据 `docs/longrun/97-final-plan.md`。
 > 停止条件（97 §开头）：**A3 15/15 + backlog P1/P2 清零（或全部有明确不修理由）

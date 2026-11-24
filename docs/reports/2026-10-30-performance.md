@@ -1,5 +1,7 @@
 # 2026-10-30 并发原语性能优化技术文档
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 - 工作树：`/UserData/CodexWorkSpace/Go2cpp`（WSL2 Ubuntu 24.04）
 - 基线 commit：`134c7a3`（今日最后一个 perf 提交）
 - 日期：2026-10-30

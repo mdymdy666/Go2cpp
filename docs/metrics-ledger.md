@@ -29,31 +29,31 @@
 
 ## 首批 10 条（A1：先建档，逐条待复跑）
 
-### M01 Channel 1P1C 有缓冲 ns/条
+### M01 ContextChannel 1P1C 有缓冲 ns/条
 
 - **历史值**：10.73 ns/条（cap=1024）
-- **测量命令**：`.build-bento-wsl/go2cpp_fast_channel_bench`（当前只覆盖 FastChannel/SPSC；通用 `Channel<int>` 的同口径 bench 旧二进制 ABI 失效，见 M01b）
+- **测量命令**：`.build-bento-wsl/go2cpp_fast_channel_bench`（当前只覆盖 `Channel`/SPSC（原 FastChannel）；`ContextChannel<int>` 的同口径 bench 旧二进制 ABI 失效，见 M01b）
 - **环境**：未记录（历史）；计划 12 vCPU、`taskset -c 2,3`、5 轮取中位
 - **日期**：未记录
-- **脚本路径**：`tests/concurrency/bench_fast_channel.cpp`（已存在）；通用 Channel 见 M01b-a
-- **状态**：`已拆条`（历史 10.73 实为 `FastChannel<1024>`，见 M01b-b；通用 Channel 见 M01b-a）
+- **脚本路径**：`tests/concurrency/bench_fast_channel.cpp`（已存在）；ContextChannel 见 M01b-a
+- **状态**：`已拆条`（历史 10.73 实为 `Channel<1024>`（原 FastChannel），见 M01b-b；ContextChannel 见 M01b-a）
 - **备注**：2026-11-03 本轮旁证（非同一口径）：`fast-cap1024` 线程 16.07 ns（min 13.15）、Fiber 6.23 ns（min 5.82），5 轮、taskset 2,3。**不能**用它替代 M01 的 10.73。
 
-### M01b-a 通用 `Channel<uint64_t>` 1P1C cap1024 ns/条（**不达标**）
+### M01b-a 通用 `ContextChannel<uint64_t>` 1P1C cap1024 ns/条（**不达标**）
 
-- **历史值**：无（历史 10.73 属 FastChannel，见 M01b-b；本条是 2026-11-03 首次入账）
+- **历史值**：无（历史 10.73 属 `Channel`（原 FastChannel），见 M01b-b；本条是 2026-11-03 首次入账）
 - **测量命令**：`tools/verify_metrics.sh`（编译 `tests/concurrency/bench_channel_opt.cpp` 后跑 `spsc` 段）
 - **环境**：12 vCPU / `taskset -c 2,3`（同一物理核的两个 SMT 兄弟）/ total=1e6、reps=3、3 轮取 min / Release 复用 `.build-bento-wsl`
 - **日期**：2026-11-03
 - **脚本路径**：`tests/concurrency/bench_channel_opt.cpp:88-126`（`MakeChannel<uint64_t>` + 2 个 `std::thread`，无 Scheduler/`go()`，ns/条）
-- **状态**：`实测（口径不可比，非达标判据）`（spsc cap1024 **112.6 ns/条**（median ~114），min **103.3**；Go `chan` 23.36。**2026-11-03 用户澄清**：历史 10.73 对应的 `FastChannel` 才是 Go `chan` 的同型默认实现（runtime hchan 的轻量路径）；本项目通用 `Channel<T>` 默认注入 Context 语义（取消/超时/select 回滚），每次操作多状态检查与唤醒协议——4.8× 主要来自**语义增强**，不能按「vs Go 1.1×」判不达标。若要严格对标，只有两条路：用无 Context 的 FastChannel 对 Go chan，或 Go 侧也用带 context 的 chan 同条件比。）
+- **状态**：`实测（口径不可比，非达标判据）`（spsc cap1024 **112.6 ns/条**（median ~114），min **103.3**；Go `chan` 23.36。**2026-11-03 用户澄清**：历史 10.73 对应的 `Channel`（原 FastChannel）才是 Go `chan` 的同型默认实现（runtime hchan 的轻量路径）；本项目 `ContextChannel<T>` 默认注入 Context 语义（取消/超时/select 回滚），每次操作多状态检查与唤醒协议——4.8× 主要来自**语义增强**，不能按「vs Go 1.1×」判不达标。若要严格对标，只有两条路：用无 Context 的 `Channel`（原 FastChannel）对 Go chan，或 Go 侧也用带 context 的 chan 同条件比。）
 - **诊断**：`tryspsc`（纯轮询、永不 park）101.8–118.3 ≈ `spsc`；`taskset -c 2,4`（跨物理核）93.3–98.9 ≈ `2,3` → 瓶颈是**锁的跨核 cacheline 传递**（每 op ≥3 条 RFO：`m_gate`、buffer 索引、数据槽），不是 park/futex，也不是 SMT 特有。单锁架构的物理下限约 60–90 ns/op；**是否值得无锁化取决于 Context 语义能否下沉**（用户 2026-11-03 澄清后，该项从「不达标」降级为「语义增强的代价」，不再作为优化立项依据）。
-- **已做优化（汇编级，2026-11-03，有反汇编依据）**：`kWouldBlock` 是控制流不是错误，原实现返回 `ChannelWouldBlockError()` 单例（`ErrorPtr`=shared_ptr），每次非阻塞探测 2 次原子引用计数 RMW（反汇编可见 `EmptyTryRecv` 循环体内两次 `_Sp_counted_base::_M_release`）；改为空 `ErrorPtr`（与 `channel.hpp:3039` 既有惯例一致，单例定义/导出保留）。
+- **已做优化（汇编级，2026-11-03，有反汇编依据）**：`kWouldBlock` 是控制流不是错误，原实现返回 `ChannelWouldBlockError()` 单例（`ErrorPtr`=shared_ptr），每次非阻塞探测 2 次原子引用计数 RMW（反汇编可见 `EmptyTryRecv` 循环体内两次 `_Sp_counted_base::_M_release`）；改为空 `ErrorPtr`（与 `context_channel.hpp` 既有惯例一致，单例定义/导出保留）。
   - TryRecv 空：19.6–25.4 → **16.1–17.1 ns（−18%）**；TrySend 满：16.3–18.7 → **13.6–14.8 ns（−17%）**；spsc cap1024 min 103.3 → **100.2**（无回归）。
   - 正确性：`channel_concurrency`、`channel_thread_stress`（89.3 s / 100 轮）、`select_lockorder`、`fiber_select` 全部 exit=0、failures=0。
-- **未做（诚实记录）**：架构级无锁化（需覆盖 Send/Recv/Select/Close 全路径；`channel.hpp:1192-1196` 记录前人评估后放弃）——超出单轮可验证范围，**未留半成品**；TSan 未跑。建议单独立项。
+- **未做（诚实记录）**：架构级无锁化（需覆盖 Send/Recv/Select/Close 全路径；`context_channel.hpp` 记录前人评估后放弃）——超出单轮可验证范围，**未留半成品**；TSan 未跑。建议单独立项。
 
-### M01b-b `FastChannel<1024>` ns/条（达标）
+### M01b-b `Channel<1024>`（原 FastChannel）ns/条（达标）
 
 - **历史值**：10.73 ns/条（min；median 12.83）
 - **测量命令**：`.build-bento-wsl/go2cpp_fast_channel_bench`（`fast-cap1024` 段）
@@ -61,7 +61,7 @@
 - **日期**：2026-11-03（本轮旁证：线程 **16.07 ns**（min 13.15）、Fiber **6.23 ns**（min 5.82））
 - **脚本路径**：`tests/concurrency/bench_fast_channel.cpp`
 - **状态**：`实测（达标）`（16.07 / 6.23 均优于 Go `chan` 23.36；历史 10.73 与现代码的 16.07 差异来自口径/机器状态，均达标）
-- **备注**：判据必须写明对标关系——**通用 Channel 对标 Go `chan`（不达标，见 M01b-a）；FastChannel 对标无锁队列（达标）**。
+- **备注**：判据必须写明对标关系——**ContextChannel 对标 Go `chan`（不达标，见 M01b-a）；Channel（原 FastChannel）对标无锁队列（达标）**。
 
 ### M02 Fiber 全量切换 ns/往返
 
@@ -97,7 +97,7 @@
   - borrow 建议①核实：现实现已经是「displaced 先进本 P 256 槽环、环满才 `clear_queued()+enqueue`」（`scheduler.cpp:4031-4034`），方向一致；且 `SchedulerMetrics` 只填前 6 字段，`runnext_pushes/displaced` 恒 0，无法测比例。
   - **结论：scheduler churn 无可验证的 >5% 优化空间**，按规则回滚（`scheduler.cpp` 零改动，回滚后 smoke 10/10）。剩余 1.7–2.2× 差距归因架构差异（Context 语义注入、单锁、跨 M 唤醒），不是单点可优化；M03 收口为「不达标但已尽力」，不再投入。
 - **2026-11-03 15:50 用户决定：放弃 Scheduler 优化**。理由：本项目 Scheduler 架构相对 Go 本就**更复杂**（见下），复杂度是为 C++ 语义（无 GC、RAII、Context）付出的必要代价，不是实现缺陷；继续优化收益 <5%（M03c 已验证）而回归风险高。
-  - 复杂度对比（Go runtime ↔ 本项目）：① 任务所有权：g 复用池 ↔ `shared_ptr<Task>` + FiberBin；② 状态机：6 态分散字段 ↔ `GState` 8 态 + `state_word`（低 8 位状态 + bit8 wake 令牌）+ `execution_claim`/`run_claim` 双位；③ 队列：runnext + 256 环 + 全局 runq ↔ runnext + 256 环 + **incoming 16 条带** + admission 慢路径（emergency/本地 FIFO/全局 FIFO/窃取）；④ Context：无内置（chan 不带 ctx）↔ **每个 Channel/Task 注入 Context**（取消/超时/select 回滚）；⑤ 栈：栈复制（grow/shrink）↔ 8 MiB VA 预留 + 按页增长 + SIGSEGV handler；⑥ 抢占：异步抢占（1.14+）↔ 无抢占（协作 + BlockingRegion + sysmon detach）；⑦ 内存：GC（mcache/mheap）↔ 无 GC（RAII/引用计数）；⑧ IO：netpoll 一种 ↔ 独立 poller / worker poll 两种可配。
+  - 复杂度对比（Go runtime ↔ 本项目）：① 任务所有权：g 复用池 ↔ `shared_ptr<Task>` + FiberBin；② 状态机：6 态分散字段 ↔ `GState` 8 态 + `state_word`（低 8 位状态 + bit8 wake 令牌）+ `execution_claim`/`run_claim` 双位；③ 队列：runnext + 256 环 + 全局 runq ↔ runnext + 256 环 + **incoming 16 条带** + admission 慢路径（emergency/本地 FIFO/全局 FIFO/窃取）；④ Context：无内置（chan 不带 ctx）↔ **每个 ContextChannel/Task 注入 Context**（取消/超时/select 回滚）；⑤ 栈：栈复制（grow/shrink）↔ 8 MiB VA 预留 + 按页增长 + SIGSEGV handler；⑥ 抢占：异步抢占（1.14+）↔ 无抢占（协作 + BlockingRegion + sysmon detach）；⑦ 内存：GC（mcache/mheap）↔ 无 GC（RAII/引用计数）；⑧ IO：netpoll 一种 ↔ 独立 poller / worker poll 两种可配。
   - 判定：在「状态机/所有权/Context/栈增长/IO 模型」5 个维度本项目更复杂；在「抢占/GC」2 个维度 Go 更复杂——两者不是同类系统（无 GC 的 C++ 运行时必须用引用计数 + 固定栈 + 显式状态机替代 GC 安全点与栈复制）。**因此 2.21× 不是「实现差」，而是「语义更重的代价」**；Scheduler 优化就此关闭。
 
 - **2026-11-03 14:53 三件套尝试（架构→汇编→正确性）**：
@@ -293,9 +293,9 @@ grep -nE '114\.4|7,350|212,701' docs/reports/rpc-bench-2026-11-05.md # 6,58,61,6
 
 | ID | 指标 | 历史值 | 状态 |
 |---|---|---|---|
-| M01 | Channel 1P1C ns/条 | 10.73（实为 FastChannel） | 已拆条，见 M01b-a/b |
-| M01b-a | 通用 Channel 1P1C ns/条 | 112.6（min 103.3）vs Go 23.36 | 实测·口径不可比（Context 语义） |
-| M01b-b | FastChannel<1024> ns/条 | 16.07（线程）/6.23（fiber）vs Go 23.36 | 实测·达标 |
+| M01 | ContextChannel 1P1C ns/条 | 10.73（实为 Channel，原 FastChannel） | 已拆条，见 M01b-a/b |
+| M01b-a | 通用 ContextChannel 1P1C ns/条 | 112.6（min 103.3）vs Go 23.36 | 实测·口径不可比（Context 语义） |
+| M01b-b | Channel<1024>（原 FastChannel）ns/条 | 16.07（线程）/6.23（fiber）vs Go 23.36 | 实测·达标 |
 | M02 | Fiber 全量切换 ns/往返 | 33.80 | 实测（推断口径 19.84） |
 | M03 | scheduler wall ns/task | 122.0（历史）/ 239（本轮中位） | 实测（本轮） |
 | M04 | scheduler submit ns/task | 119.0（batch1024）/ 355.7（batch65536） | 实测·双口径 |
@@ -336,7 +336,7 @@ grep -nE '114\.4|7,350|212,701' docs/reports/rpc-bench-2026-11-05.md # 6,58,61,6
 - ⏳ M10/M11 三件套排队。
 - ⏳ 固化 Go 基准到 `tools/`（当前在 /tmp，重启即失）。
 - ⏳ A6：把 docs 里 411k、160ns 等改为指向本文件或标 STALE。
-- ⏳ A7 架构级：M01b-a 通用 Channel 无锁化（覆盖 Send/Recv/Select/Close，需完整验证窗口，单独立项）。
+- ⏳ A7 架构级：M01b-a 通用 ContextChannel 无锁化（覆盖 Send/Recv/Select/Close，需完整验证窗口，单独立项）。
 
 | 2026-11-05 18:30 | bufio 热态 | median **10784.5 MiB/s**（best 18387.8） | 基线 17695（0.895× Go） | 本轮抽查，偏差 **−39%**（median）；⚠️ median 与 best 差 70%，判环境噪声，待下一轮复测 | 2026-11-05 | 单次（已被 2026-11-05 21:15 低负载行取代） |
 

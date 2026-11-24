@@ -101,8 +101,8 @@ bash tools/cli/tests/integration_e2e.sh
 
 - 启动 2 P / 2 worker 的 `Scheduler`；
 - 注册 `scheduler` 组件（`RegisterScheduler`，含 `include_fibers=true`）；
-- 3 个 Fiber：2 个阻塞在无缓冲 `Channel<int>::Recv()`，1 个阻塞在
-  `Channel<int>::Send()`；
+- 3 个 Fiber：2 个阻塞在无缓冲 `ContextChannel<int>::Recv()`，1 个阻塞在
+  `ContextChannel<int>::Send()`；
 - 分别注册为 `fiber`（第一个接收者）、`fiber-recv2`、`fiber-send`；
 - 两个 channel 注册为 `channel`、`channel-send`；
 - 最后调用 `DebugServer::Instance().Start()`，默认监听
@@ -551,7 +551,7 @@ debug       ──> scheduler/fiber/sync/io + debug_event
    CLI 会在 stderr 明确提示并通过 `MIGRATION_PID`/`MIGRATION_GID` 透传，
    不假装抓取成功。
 3. **`--sections fiber,channel` 只能按组件名各取一个**：DebugServer 的组件名
-   必须唯一，若进程注册了多个 Fiber/Channel，需要分别起名（如本 demo 的
+   必须唯一，若进程注册了多个 Fiber/ContextChannel，需要分别起名（如本 demo 的
    `fiber-recv2`/`fiber-send`）再用 `--sections` 列出，或 `all` 聚合。
 4. **`dump --sections all` 的输出是 DebugServer 的聚合 schema
    `go2cpp.dump.all/1`**，不是 CLI 选择性聚合的

@@ -1,5 +1,7 @@
 # 05-PERF-ANALYSIS：MinGW GCC 13.2 vs MSVC 14.44 未达标 22 项归因
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 依据：`05-PERF.md`（4 bench × 5 轮中位，基准 HEAD `61ccdca`）。
 > 本次复核：真树 `/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，
 > `git log -1` = `7662b40476f3c02f89081d7d9b04f7d97f82219d`。`61ccdca..HEAD` 的 3 个提交只改

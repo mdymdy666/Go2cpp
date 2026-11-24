@@ -1,5 +1,7 @@
 # Go runtime 底层 C/汇编源码挖掘报告
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > **源码位置（双平台持久保留）**：
 > - Windows：`E:\CodexWorkspace\GoSrc\{go10,go11,go13,go14}`
 > - Linux/WSL：`/UserData/CodexWorkSpace/GoSrc/{go10,go11,go13,go14}`

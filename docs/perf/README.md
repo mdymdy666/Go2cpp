@@ -129,7 +129,7 @@ docs/perf/
 
 | 可执行 | 源文件 | 备注 |
 |---|---|---|
-| `go2cpp_channel_vs_queue_benchmark` | `channel_vs_queue_benchmark.cpp` | Channel vs 有界队列 vs 惊群写法 |
+| `go2cpp_channel_vs_queue_benchmark` | `channel_vs_queue_benchmark.cpp` | ContextChannel vs 有界队列 vs 惊群写法 |
 | `go2cpp_debug_observer_benchmark` | `debug_observer_overhead_benchmark.cpp` | 调试观察者开销 |
 | `go2cpp_debug_lock_selector_benchmark` | `debug_lock_selector_overhead_benchmark.cpp` | 调试锁选择 |
 | `go2cpp_debug_event_collector_benchmark` | `debug_event_collector_benchmark.cpp` | 事件采集 |
@@ -152,7 +152,7 @@ docs/perf/
 |---|---|---|
 | `bench_net_batch` | `tests/network/bench_net_batch.cpp` | 批量 `recvmmsg/sendmmsg` + `sendfile`；不注册 ctest |
 | `go2cpp_bufio_batch_bench` | `tests/bufio/bench_bufio_batch.cpp` | bufio 批量 flush（TCP loopback）；不注册 ctest |
-| `go2cpp_fast_channel_bench` | `tests/concurrency/bench_fast_channel.cpp` | FastChannel 数据面；不注册 ctest |
+| `go2cpp_fast_channel_bench` | `tests/concurrency/bench_fast_channel.cpp` | Channel（原 FastChannel）数据面；不注册 ctest |
 
 ### 5.4 手工编译（不进 CMake 或需额外源文件）
 

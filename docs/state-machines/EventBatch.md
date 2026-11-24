@@ -2,7 +2,7 @@
 
 - 源文件：`include/go2cpp/tools/event.hpp`（header-only，无 .cpp）
 - 关键函数：`bind`、`add_event`、`clear`、`work`、`stop`、`reset`
-- 外部依赖：`Channel::Select`、`sync::Mutex`、`Context`
+- 外部依赖：`ContextChannel::Select`、`sync::Mutex`、`Context`
 
 ## 状态
 

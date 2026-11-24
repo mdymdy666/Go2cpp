@@ -11,8 +11,8 @@
 | Mutex 两态唤醒（正常/饥饿） | — | 正常态原子快速路径；饥饿态 FIFO 交接 | `src/concurrency/sync.cpp` |
 | ParkingCondition pc-rtt | 32.1 µs | **3.4 µs** | `docs/module-audit-2026-10-20.md` §6 |
 | ParkingCondition notify（futex_waitv 双字） | — | 单次唤醒两字 | `src/concurrency/parking_condition.cpp` |
-| Channel cap0 rendezvous | 30.3 µs | **1.19 µs**（25.5x） | 同上 |
-| Channel ping-pong | 59 µs | **2.65 µs** | 同上 |
+| ContextChannel cap0 rendezvous | 30.3 µs | **1.19 µs**（25.5x） | 同上 |
+| ContextChannel ping-pong | 59 µs | **2.65 µs** | 同上 |
 | RWMutex alloc/op | 3.00 | **0.02** | 同上 |
 | RWMutex RLock | 64–70 µs | **43–45 ns** | 同上 |
 | RecursiveMutex owner 快速路径 | — | `m_owner==0` 直接返回 | `recursive_mutex.hpp` |

@@ -1,5 +1,7 @@
 # Go2Cpp 交接文档（面向新 AI Agent）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 生成时间：2026-10-19 17:15（Asia/Shanghai）
 > 工作树：`/UserData/CodexWorkSpace/Go2Cpp-work` ｜ 分支 `feat/isolated` ｜ HEAD `ab03bea`
 > 主目录：`/UserData/CodexWorkSpace/Go2Cpp` ｜ 分支 `feature/gmp-debug-module` ｜ HEAD `77b405f`

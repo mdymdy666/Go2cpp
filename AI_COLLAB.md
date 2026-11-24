@@ -1,5 +1,7 @@
 # AI 协作记录（跨批次规范与第三方来源）
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 ## 2026-11-01 质量标准（性能/工程/正确性 三条合一，压缩版）
 
 > 三份细则：`~/.dsh/AGENTS.md`（性能，全局）、`docs/engineering-standards.md`（工程）、

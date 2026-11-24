@@ -9,7 +9,7 @@
 **价值**：让现代 C++ 代码用 `co_await`/`co_return` 直接跑在 Go2Cpp 的 GMP 调度器上——C++ 生态的 async 语法 + Go 式调度器（线程级 work stealing + Fiber 切换 ~500ns）。解决「C++20 协程库（cppcoro/asio）没有 Go 式调度器」的空白。
 
 **复用现有能力**：
-- Scheduler（P/M/G、work stealing）、Fiber（growable 栈）、Timer、IOManager（epoll）、Channel（协程间通信）。
+- Scheduler（P/M/G、work stealing）、Fiber（growable 栈）、Timer、IOManager（epoll）、ContextChannel（协程间通信）。
 
 **技术难点**：
 - awaiter 与 Fiber park 的集成：`await_suspend` 里把当前 Fiber 挂起（`Scheduler::park`），`await_resume` 恢复；
@@ -62,7 +62,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 **价值**：C++ gRPC 的线程池模型在**阻塞型 RPC**（DB/下游调用）下线程膨胀；Go2Cpp 的 GMP + HTTP/2 可以做到「协程级 gRPC 服务端」——阻塞场景吞吐 1.9x–6.1x 优势（已有数据）。
 
 **复用现有能力**：
-- HTTP/2（HPACK、流状态机、MAX_CONCURRENT_STREAMS、GOAWAY）、Fiber（每 RPC 一个协程）、Channel（流控）、Context（deadline/cancel）。
+- HTTP/2（HPACK、流状态机、MAX_CONCURRENT_STREAMS、GOAWAY）、Fiber（每 RPC 一个协程）、ContextChannel（流控）、Context（deadline/cancel）。
 
 **技术难点**：
 - gRPC 协议帧（HTTP/2 DATA + 5 字节压缩/长度前缀 + trailers）；
@@ -114,10 +114,10 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：AI agent 的瓶颈是 **IO 等待**（调 API/查库）；用 GMP 协程并发调度工具调用（切换 ~500ns、百万级），替代线程池/async 框架。C++ 生态没有「Go 式 agent 调度器」。
 
-**复用**：Scheduler/Fiber、Channel/select（agent 间通信）、Timer（超时）、HTTP/2/3 客户端（工具调用）、Context（取消）。
+**复用**：Scheduler/Fiber、ContextChannel/select（agent 间通信）、Timer（超时）、HTTP/2/3 客户端（工具调用）、Context（取消）。
 
 **落地**：
-- `AgentRuntime`：一次 agent 任务 = 协程；工具调用 = 协程 + Channel 结果；
+- `AgentRuntime`：一次 agent 任务 = 协程；工具调用 = 协程 + ContextChannel 结果；
 - 支持 fan-out/fan-in（多工具并行）、超时/取消、结果聚合；
 - 压测：1000 个并发工具调用 vs 线程池（线程数/延迟/内存）。
 
@@ -163,7 +163,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：把 Go2Cpp 运行时编译到 WebAssembly（Emscripten/wasi-sdk），在浏览器里跑协程 + 可视化诊断——「C++ 并发运行时 + 浏览器时间线」的演示/教学/前端仿真场景。
 
-**复用**：Scheduler/Fiber（需替换上下文切换为 wasm 的 asyncify/异常）、Channel、诊断视图（JSON → 前端渲染）。
+**复用**：Scheduler/Fiber（需替换上下文切换为 wasm 的 asyncify/异常）、ContextChannel、诊断视图（JSON → 前端渲染）。
 
 **难点**：
 - 上下文切换：wasm 没有 `ucontext`/汇编跳转 → 需 asyncify（Emscripten）或 wasm 异常/协程提案（JSPI）；
@@ -178,7 +178,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：把 Go2Cpp 的协程调度能力暴露给 Python（AI 生态）/Rust——Python 的 asyncio 是单线程，Go2Cpp 提供真并行协程；Rust 的 async 需要运行时，Go2Cpp 提供现成的。
 
-**复用**：Scheduler/Fiber/Channel、C ABI（导出 `go2cpp_spawn/go2cpp_channel_*`）、诊断（跨语言 dump）。
+**复用**：Scheduler/Fiber/ContextChannel、C ABI（导出 `go2cpp_spawn/go2cpp_channel_*`）、诊断（跨语言 dump）。
 
 **难点**：
 - C ABI 稳定（句柄/生命周期/异常映射）；
@@ -264,7 +264,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：微服务生产必备的治理能力——限流（令牌桶/滑动窗口）、熔断（失败率触发）、舱壁（按下游隔离并发）、超时（Context deadline）。C++ 生态没有「与协程调度一体的治理原语」；现有实现多为线程池 + 第三方库。
 
-**复用**：`Context`（deadline/取消）、`Channel`（令牌桶/信号量）、`Timer`（窗口/超时）、`select`（超时与业务竞争）、诊断（限流/熔断状态可 dump）。
+**复用**：`Context`（deadline/取消）、`ContextChannel`（令牌桶/信号量）、`Timer`（窗口/超时）、`select`（超时与业务竞争）、诊断（限流/熔断状态可 dump）。
 
 **难点**：
 - 限流器的高并发精度（滑动窗口 vs 令牌桶）；
@@ -292,15 +292,15 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 ### 本轮推荐
 
-**方向 14（服务治理原语）**：成本最低（2–3 周）、生产刚需（限流/熔断/舱壁/超时）、完全复用现有 Context/Channel/Timer；方向 15（混沌工程）差异化强但依赖注入框架。
+**方向 14（服务治理原语）**：成本最低（2–3 周）、生产刚需（限流/熔断/舱壁/超时）、完全复用现有 Context/ContextChannel/Timer；方向 15（混沌工程）差异化强但依赖注入框架。
 
 ## 第 6 轮（2026-10-23）：分布式追踪 / 极限规模
 
 ### 方向 16：协程级分布式追踪（OpenTelemetry 原生）
 
-**价值**：让 trace 的传播**穿过协程边界**——`Context` 携带 trace_id/span_id，`Channel` 传递时自动注入，`Scheduler` 切换时不丢 span。C++ 的 OTel SDK 是线程局部 context，跨协程（Fiber 栈切换）会丢；本项目的 Context/Channel 是自研的，可以做到「协程感知的追踪」。
+**价值**：让 trace 的传播**穿过协程边界**——`Context` 携带 trace_id/span_id，`ContextChannel` 传递时自动注入，`Scheduler` 切换时不丢 span。C++ 的 OTel SDK 是线程局部 context，跨协程（Fiber 栈切换）会丢；本项目的 Context/ContextChannel 是自研的，可以做到「协程感知的追踪」。
 
-**复用**：`Context`（值传播）、`Channel`（消息携带 trace）、`Scheduler`（fiber 切换时恢复 TLS span）、事件环（span 事件）。
+**复用**：`Context`（值传播）、`ContextChannel`（消息携带 trace）、`Scheduler`（fiber 切换时恢复 TLS span）、事件环（span 事件）。
 
 **难点**：
 - Fiber 切换时 OTel context 的保存/恢复（TLS 跟随当前 Fiber）；
@@ -315,7 +315,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：用现有 GMP + Fiber + growable 栈冲「单进程百万并发连接」——Go 的招牌能力在 C++ 生态里几乎没有；同时倒逼 s3 内存优化（当前 8000 连接 190MB vs epoll 54MB）。
 
-**复用**：GMP/Fiber（百万协程）、epoll IO、growable 栈（4KB 初始）、Channel（连接管理）、诊断（百万协程的 dump/视图——正好检验可观测性极限）。
+**复用**：GMP/Fiber（百万协程）、epoll IO、growable 栈（4KB 初始）、ContextChannel（连接管理）、诊断（百万协程的 dump/视图——正好检验可观测性极限）。
 
 **难点**：
 - 内存：每连接 4KB 栈 + 缓冲 → 百万 × ~2KB 目标（需共享栈/极小栈/缓冲池化）；
@@ -336,7 +336,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：C++ 的 MySQL/Redis 客户端多是同步阻塞（如 libmysqlclient），在线程池里等连接/等结果会线程膨胀；用 Go2Cpp 的协程 + epoll 把「连接等待 → 查询 → 结果解析」全协程化，一个线程跑数千连接。对标 Go 的 `database/sql` 生态在 C++ 的空白。
 
-**复用**：epoll IOManager（socket 等待）、Fiber（每连接一协程）、Channel（连接池）、Context（超时/取消）、Timer（连接保活）。
+**复用**：epoll IOManager（socket 等待）、Fiber（每连接一协程）、ContextChannel（连接池）、Context（超时/取消）、Timer（连接保活）。
 
 **难点**：
 - 协议编解码（MySQL 协议/Redis RESP）——可先做 Redis（RESP 简单）；
@@ -372,7 +372,7 @@ Task<int> f() { co_await Sleep(1s); co_return 42; }
 
 **价值**：把现有全部网络栈（HTTP/1、HTTP/2、HTTP/3、TLS、WebSocket）做成一个**生产级 API 网关**：路由、限流/熔断（方向 14）、可观测（Doctor/事件环/图）、SO 热重载（不停机升级）、协程级连接管理（每连接一协程，阻塞上游用协程等）。C++ 生态的网关（Envoy 是 C++ 但线程+事件驱动模型、扩展用 WASM）没有「Go 式协程 + 热重载」的组合。
 
-**复用**：HTTP/1/2/3 栈、TLS、Fiber、Channel、Timer、服务治理原语（方向 14）、Doctor/事件环/graph、SO 热重载、迁移（方向 10）。
+**复用**：HTTP/1/2/3 栈、TLS、Fiber、ContextChannel、Timer、服务治理原语（方向 14）、Doctor/事件环/graph、SO 热重载、迁移（方向 10）。
 
 **难点**：
 - 路由/上游负载均衡/健康检查；

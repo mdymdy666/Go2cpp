@@ -1,5 +1,7 @@
 # 交接文档：未完成项与后续计划
 
+> 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+
 > 更新时间：2026-10-18 01:00
 > 当前远端 HEAD：`37a2196`
 > 全量测试：**113/113 通过**（`ctest --test-dir build-quality` 串行 66.96s；`-j4` 下 `go2cpp_tests` 偶发 hook FIFO 时序失败，串行全绿）

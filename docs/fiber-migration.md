@@ -1,10 +1,12 @@
 # Fiber 可迁移性研究：safepoint id、句柄表与签名（v3）
 
+> 名称注（2026-11-24）：旧「Channel」类现名「ContextChannel」，旧「FastChannel」现名「Channel」；文中源码行号仍按重命名前的 `channel.hpp`（现 `context_channel.hpp`），查代码请按符号名定位。
+
 > **已合并至 [docs/modules/fiber.md](modules/fiber.md)（2026-10-26）。**
 > 本文保留作历史追溯；现行接口、设计、边界与数据以模块文档为准，
 > 本文中的行号与性能结论不再代表当前实现。
 
-> 研究范围：Go2Cpp 的 Fiber / Channel，最小子集为「无外部资源、只等 channel
+> 研究范围：Go2Cpp 的 Fiber / ContextChannel，最小子集为「无外部资源、只等 channel
 > 的挂起 Fiber」。配套可运行 demo 在 `tools/migration/`。
 >
 > v3 在 v2「地址符号化」之上解决三件 v2 明确留下的问题：
@@ -85,16 +87,16 @@ park 上，单线程调度、无抢占。
 `suspend()` 返回的第一件事就是刷新它。所以恢复方不需要预置旧 caller ——
 demo 的 `FiberCtl::caller` 恢复时置 0 也安全。
 
-### 2.4 等待状态：Channel + ParkingCondition
+### 2.4 等待状态：ContextChannel + ParkingCondition
 
-`Channel<T>` 用两个堆上队列（`channel.hpp:2188-2190`）：
+`ContextChannel<T>` 用两个堆上队列（`context_channel.hpp:2188-2190`）：
 
 ```cpp
 std::deque<std::shared_ptr<PendingSend>> m_senders;
 std::deque<std::shared_ptr<PendingRecv>> m_receivers;
 ```
 
-`PendingRecv`（`channel.hpp:1521`）含 `optional<T>`、`shared_ptr<SelectWaitState>`、
+`PendingRecv`（`context_channel.hpp:1521`）含 `optional<T>`、`shared_ptr<SelectWaitState>`、
 `core::ParkingCondition cv` 与两个原子位。**不能 memcpy**，且节点不在 Fiber
 栈上。demo 的取舍：等待节点（`Waiter`）放 Fiber 栈上，通道只存队列头尾的
 **栈内偏移**；恢复时用偏移重算指针。
@@ -315,7 +317,7 @@ MIGRATION_MIGRATE_OBJECT(pod, "DemoPayload");
 |------|------|------|------|
 | 1 | Stack | `[context_va, stack_va)` 原始字节 | 是 |
 | 2 | Registers | 7×u64：r12 r13 r14 r15 rbx rbp rip（冗余校验） | 是 |
-| 3 | Channel | capacity/count/closed + head/tail **偏移** + buffer | 有等待时 |
+| 3 | ContextChannel | capacity/count/closed + head/tail **偏移** + buffer | 有等待时 |
 | 4 | PointerAudit | stack/symbol/code/heap/handle/other/slots 计数 | 否 |
 | 5 | Summary | UTF-8 摘要 | 否 |
 | 6 | FiberState | ctx/caller/stack/state/result/arg + 符号引用 + safepoint_id | 是 |
@@ -373,14 +375,14 @@ symbol_epoch / 整文件 CRC / 每段 CRC / **签名（key_id + MAC）** / build
 - **同函数内指令偏移变化**：safepoint id；
 - **快照来源不可信**：强制 HMAC 签名。
 
-### 6.2 仍存在（真实 `Fiber`/`Channel` 不可直接迁移的原因）
+### 6.2 仍存在（真实 `Fiber`/`ContextChannel` 不可直接迁移的原因）
 
 1. **无 dump/adopt API**：`m_context`/`m_caller`/`m_stack` 私有
    （`fiber.cpp:1527-1529`），只读 API 能 dump，restore 必须写；
 2. **控制块堆分配**：`Impl` 由 `make_unique`、`FiberRecord`/`PendingRecv` 由
-   `make_shared`（`channel.hpp:1521`），栈上的 `self`/`pending` 指针需要句柄化；
-3. **等待节点不在栈上**：`PendingRecv` 在 `deque<shared_ptr>`（`channel.hpp:2188-2190`）
-   且含锁/原子，需要 Channel 提供「按语义重挂」的内部 API；
+   `make_shared`（`context_channel.hpp:1521`），栈上的 `self`/`pending` 指针需要句柄化；
+3. **等待节点不在栈上**：`PendingRecv` 在 `deque<shared_ptr>`（`context_channel.hpp:2188-2190`）
+   且含锁/原子，需要 ContextChannel 提供「按语义重挂」的内部 API；
 4. **同进程 restore 也不容易**：新栈来自池化分配，地址不可控；旧 Fiber
    析构只能 `abandon_suspended`（`fiber.cpp:1008`），无法展开 RAII；
 5. **canary/TLS/锁/外部资源**：见 §5；
@@ -542,12 +544,12 @@ CMake 工程，不进入主构建）。
 ### P0：核心最小 API（不改默认行为）
 
 见 §11：`Fiber::ExportMigrationImage` / `ImportMigrationImage`、
-`Channel::ExportWaitState` / `AdoptWaitState`。
+`ContextChannel::ExportWaitState` / `AdoptWaitState`。
 
 ### P1：符号化基础设施进核心
 
 把 `MIGRATION_SYMBOL` / `MIGRATION_SYMBOL_FN`、符号表、relocation 表、
-safepoint 段下沉到 `include/go2cpp/debug/`，让 Fiber/Channel 的 dump 直接产出
+safepoint 段下沉到 `include/go2cpp/debug/`，让 Fiber/ContextChannel 的 dump 直接产出
 v3 格式；可迁移 TU 统一加 `noinline`、关 IPA 克隆。
 
 ### P2：safepoint id（已完成 demo）
@@ -581,11 +583,11 @@ migrate selftest            # SHA-256/HMAC 向量
 `VerifySnapshotFile`；格式层用 `ReadSnapshotFile` + `DescribeSnapshot`，
 符号层用 `SymbolTable::Instance()`，挂起点用 `SafepointTable::Instance()`。
 
-## 11. 生产版 `Fiber`/`Channel` 的 adopt API（已实现最小子集）
+## 11. 生产版 `Fiber`/`ContextChannel` 的 adopt API（已实现最小子集）
 
 > 本节原为设计稿，2026-10-20 已按此落地最小可用实现（见 §11.6–§11.8）。
 > 实现只在 `-DGO2CPP_MIGRATION_API=ON` 时参与编译与链接；默认构建不包含
-> 任何迁移代码、`Channel<T>` 没有额外基类、Fiber 布局与热路径不变。
+> 任何迁移代码、`ContextChannel<T>` 没有额外基类、Fiber 布局与热路径不变。
 > §11.1–§11.5 保留原始设计，供后续扩展（发送等待、select、调度器接入）参考。
 
 ### 11.1 目标 API
@@ -617,7 +619,7 @@ public:
         std::string* error);
 };
 
-class Channel<T> {
+class ContextChannel<T> {
 public:
     // dump：把当前等待者导出成与栈位置解耦的 token
     bool ExportWaitState(ChannelWaitState* out) const;
@@ -654,22 +656,22 @@ public:
    `JumpContext(m_context, this)` → `ParkSelf` 逐帧返回 → safepoint 锚点；
 5. **完成**：`ReleaseHandles()`；旧 Fiber 对象 `abandon_suspended()`。
 
-### 11.3 `Channel` 需要的访问器 / 改动点
+### 11.3 `ContextChannel` 需要的访问器 / 改动点
 
-等待节点是最大障碍：`PendingRecv`（`channel.hpp:1521`）在堆上、含
+等待节点是最大障碍：`PendingRecv`（`context_channel.hpp:1521`）在堆上、含
 `ParkingCondition`/原子/`shared_ptr`，不能 memcpy，也不能跨进程搬运。
 
 | 方案 | 做法 | 代价 |
 |------|------|------|
-| A（推荐，demo 已用） | 等待节点放 **Fiber 栈**；Channel 只存头尾 **token + 栈内偏移** | 需要 Channel 支持「栈上等待节点」的新 API，改动大但迁移语义干净 |
+| A（推荐，demo 已用） | 等待节点放 **Fiber 栈**；ContextChannel 只存头尾 **token + 栈内偏移** | 需要 ContextChannel 支持「栈上等待节点」的新 API，改动大但迁移语义干净 |
 | B | 节点仍在堆，但 dump 时把逻辑字段（值、方向、select 状态）导出，restore 时新建节点重新入队 | 需要 `PendingSend/PendingRecv` 的构造/入队内部 API；锁/原子代际要重置 |
-| C | 只支持「无等待者」的 Channel 快照 | 适用范围最小，无法迁移挂起中的收发 |
+| C | 只支持「无等待者」的 ContextChannel 快照 | 适用范围最小，无法迁移挂起中的收发 |
 
 需要的内部访问器（按方案 B）：
 
-- `Channel::m_mutex`、`m_change_cv`（`channel.hpp:2182`）：dump 时必须已释放，
+- `ContextChannel::m_mutex`、`m_change_cv`（`context_channel.hpp:2182`）：dump 时必须已释放，
   恢复侧重建（不是序列化）；
-- `m_senders` / `m_receivers`（`channel.hpp:2188-2190`）：导出队列长度与每个
+- `m_senders` / `m_receivers`（`context_channel.hpp:2188-2190`）：导出队列长度与每个
   节点的逻辑状态；恢复时按顺序重建；
 - `PendingSend` / `PendingRecv` 的 `optional<T>`、`select` 关联、
   `signaled/parked` 原子位：提供只读/重建内部 API；
@@ -682,8 +684,8 @@ public:
 
 1. dump：`Send/Recv` 在把节点入队后、`park` 前记录 safepoint；
    `park` 返回后清除；
-2. 导出：节点方向、值、队列位置；Channel 的 `closed`、缓冲内容；
-3. 恢复：重建 Channel（或复用全局句柄）→ 按 token 重新入队 → 把 Fiber 的
+2. 导出：节点方向、值、队列位置；ContextChannel 的 `closed`、缓冲内容；
+3. 恢复：重建 ContextChannel（或复用全局句柄）→ 按 token 重新入队 → 把 Fiber 的
    `waiter` 指针指向新节点 → 继续 `ChannelSend`/`ResumeFiber`；
 4. 清理：旧进程的节点在 dump 后由旧进程自行回收（或进程退出）。
 
@@ -706,8 +708,8 @@ public:
    出可校验快照」；
 2. **同进程 adopt**：新栈 + 新 Fiber 对象，验证 `adopt → resume → complete`
    闭环（不跨进程）；
-3. **跨进程**：加签名、build-id、符号表、safepoint id；先支持「只等 Channel」；
-4. **Channel 集成**：按方案 A 改造等待节点，或按方案 B 提供内部重挂 API；
+3. **跨进程**：加签名、build-id、符号表、safepoint id；先支持「只等 ContextChannel」；
+4. **ContextChannel 集成**：按方案 A 改造等待节点，或按方案 B 提供内部重挂 API；
 5. **调度器集成**：run queue、M 绑定、取消/timer 拒绝策略；
 6. **安全加固**：密钥管理、权限、审计（key_id/build-id/epoch）。
 
@@ -716,7 +718,7 @@ public:
 #### 构建面
 
 - `cmake -DGO2CPP_MIGRATION_API=ON` 打开；默认 OFF。
-- OFF：不编译迁移实现、不链接格式层，`Channel<T>` 无额外基类/虚表，Fiber 布局不变；
+- OFF：不编译迁移实现、不链接格式层，`ContextChannel<T>` 无额外基类/虚表，Fiber 布局不变；
   默认构建的 ctest 116 项与热路径零变化。
 - ON：`go2cpp_fiber` 私有链接 `go2cpp_migration_format`（复用 `tools/migration` 的
   format/sha256/signature/symbol_table，不编译它的 runtime/CLI）；所有 go2cpp 模块
@@ -725,7 +727,7 @@ public:
 
 #### 迁移等待路径（关键设计）
 
-`Channel<T>::RecvUntil` 在以下条件同时满足时走迁移路径，否则保持原行为：
+`ContextChannel<T>::RecvUntil` 在以下条件同时满足时走迁移路径，否则保持原行为：
 
 - 当前 Fiber 显式调用 `EnableMigration()`；
 - 无缓冲（capacity==0）、接收队列为空、未关闭、无 context/deadline、非 nonblocking。
@@ -740,10 +742,10 @@ resume）。`make_shared` 与 deque 入队放在 noinline 辅助函数里，把�
 #### 导出 `Fiber::ExportMigrationImage(path, options, error)`
 
 1. 校验：`EnableMigration` + 迁移槽活跃 + 状态 Suspended + `kind==recv` +
-   `Channel::ExportWaitState` 成功（无缓冲、恰好一个等待者、无 select、未关闭）；
+   `ContextChannel::ExportWaitState` 成功（无缓冲、恰好一个等待者、无 select、未关闭）；
 2. 记录上下文保存区 `m_context`、栈 `[bottom, top)`、栈使用量、等待通道/节点/
    shared_ptr 槽；
-3. 以 `{Fiber, Impl, FiberRecord, Channel, WaitNode, WaitControl, StaleCaller,
+3. 以 `{Fiber, Impl, FiberRecord, ContextChannel, WaitNode, WaitControl, StaleCaller,
    WaitSlot}` 为「可重定位对象」，扫描 `[ctx, top)` 每个 8 字节槽：
    - 栈内 → `kRelocStack`（相对 ctx 的偏移）；
    - 已登记对象区间 → `kRelocHandle`（type + 区间内 addend）；
@@ -761,7 +763,7 @@ resume）。`make_shared` 与 deque 入队放在 noinline 辅助函数里，把�
 3. 新建独立 Fiber（固定栈，容量至少覆盖快照栈字节），把栈拷贝到
    `new_ctx = new_top - stack_bytes`，逐槽重定位：
    `kRelocStack` 相对 ctx、`kRelocSymbol` 模块基址+偏移、`kRelocHandle` 新地址+addend；
-4. `Channel::AdoptWaitState` 新建 `PendingRecv` 挂回 `m_receivers`，并在新栈的
+4. `ContextChannel::AdoptWaitState` 新建 `PendingRecv` 挂回 `m_receivers`，并在新栈的
    shared_ptr 槽上 placement-new 接管一份真实引用（旧槽字节直接覆盖，不调用旧进程
    控制块的析构）；随后 `ReleaseMigrationHold()`；
 5. 设置 `m_context=new_ctx`、`m_stack`、状态 Suspended、`m_migration_enabled=true`；
@@ -854,7 +856,7 @@ export MIGRATION_SIGNING_KEY_FILE=/etc/go2cpp/migration.key
   未登记堆指针仍明确拒绝；
 - **签名可用**：HMAC-SHA256 强制校验，错误/缺失/未签名/篡改全部拒绝；
 - **真实对象已可迁移（最小子集）**：`GO2CPP_MIGRATION_API=ON` 下
-  `Fiber::ExportMigrationImage/ImportMigrationImage` 与 `Channel<T>` 的
+  `Fiber::ExportMigrationImage/ImportMigrationImage` 与 `ContextChannel<T>` 的
   等待状态导出/接纳已落地，跨进程 demo 与 8 场景 selftest 通过；
 - **剩余边界**：只支持无缓冲单生产者单消费者的接收等待；唤醒由宿主 resume，
   尚未接入调度器自动唤醒；栈帧布局必须稳定、IPA 克隆必须关闭；

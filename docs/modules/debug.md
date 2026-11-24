@@ -119,7 +119,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 
 ## 3. 资源历史：10 类并发结构
 
-资源维度回答「这把锁/这个 Channel 在什么时刻被谁加锁/等待/通知/收发」。三类数据
+资源维度回答「这把锁/这个 ContextChannel 在什么时刻被谁加锁/等待/通知/收发」。三类数据
 （`debug_resources.hpp:15-27`）：
 
 1. **资源注册表**：`RegisterResource`/`FindResourceByAddress`，`ResourceId` 进程内
@@ -139,7 +139,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 | 2 | `sync::RWMutex` | 是 | read/write 四种事件 |
 | 3 | `sync::RecursiveMutex` | 是 | 记录递归深度 |
 | 4 | `core::ParkingCondition` | 是 | wait/notify/notify_all，节点带 gid |
-| 5 | `Channel<T>` | 是 | send/recv/select/wake + 值摘要 |
+| 5 | `ContextChannel<T>` | 是 | send/recv/select/wake + 值摘要 |
 | 6 | `sync::ConditionVariable` | 是 | wait/notify（notify_all 另记） |
 | 7 | `sync::WaitGroup` | 是 | wait/done/add |
 | 8 | `sync::TimedMutex` | 是 | 复用 Mutex 事件 |
@@ -207,7 +207,7 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 | `primitives` | 事件环 | mutex/rwlock/CV/PC/channel/select/waitgroup | `debug_dump.cpp:2980-2982` |
 | `history` | ResourceId（复用 gid 参数） | 单资源事件时间线 + 栈/父链 + 统计 | `debug_dump.cpp:2983-2987` |
 | `locks` | 资源注册表 + 事件 | 锁资源事件/持有/等待/唤醒聚合 | `debug_dump.cpp:2988-2990` |
-| `channels` | 资源注册表 + 事件 | Channel 收发/等待/唤醒聚合 | `debug_dump.cpp:2991-2993` |
+| `channels` | 资源注册表 + 事件 | ContextChannel 收发/等待/唤醒聚合 | `debug_dump.cpp:2991-2993` |
 | `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2994-2997`、`2826-2885` |
 
 `history`/`locks`/`channels`/`resources` 不在 `VIEWS`/HELP 的 6 行清单里
@@ -399,7 +399,7 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
    是一致性的最低成本实现；接收线程只做 I/O，保证长命令执行期间请求仍能入队
    （`diagnostic_agent.hpp:18-36`）。
 5. **为什么 force-wake 是白名单而不是「任意唤醒」**：Mutex 的等待者醒来不会重试
-   同一把锁（FIFO 交接），盲目唤醒会破坏锁状态；Channel/ParkingCondition 的等待方
+   同一把锁（FIFO 交接），盲目唤醒会破坏锁状态；ContextChannel/ParkingCondition 的等待方
    本来就会重检谓词，spurious wake 是安全语义。未注册对象一律不碰，避免诊断工具
    成为「把目标进程打崩」的捷径（`diagnostic_agent.hpp:54-71`、`86-91`）。
 6. **为什么 dump 用稳定的 text/JSON 契约**：CLI、DebugServer、重放服务只依赖

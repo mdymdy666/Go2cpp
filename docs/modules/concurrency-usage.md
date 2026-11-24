@@ -35,7 +35,7 @@
 | 读写锁 | `go2cpp::sync::RWMutex` | `std::shared_mutex` |
 | 条件等待 | `go2cpp::sync::ConditionVariable` | `std::condition_variable` |
 | 计数等待 | `go2cpp::sync::WaitGroup` | 手写 `atomic + cv` |
-| 消息传递 | `go2cpp::Channel<T>` / `FastChannel` / `FastSpscChannel` | `std::queue + mutex + cv` |
+| 消息传递 | `go2cpp::ContextChannel<T>` / `Channel<T,Cap>` / `FastSpscChannel` | `std::queue + mutex + cv` |
 | 一次性结果 | `go2cpp::Future<T>` / `Promise<T>` | `std::future` / `std::promise` |
 | 超时与取消 | `go2cpp::Context`（`WithCancel/WithTimeout`） | 自造 `atomic<bool>` 标志 |
 | 睡眠 | `go2cpp::time::Sleep(d)` | `std::this_thread::sleep_for` |
@@ -121,13 +121,13 @@ void EchoOnce(go2cpp::net::Socket& sock) {
 | `std::condition_variable` | `sync::ConditionVariable` | `go2cpp/sync.hpp` | `Wait(Mutex&)` 返回时**必重新持有**锁；`NotifyOne/NotifyAll` |
 | `std::this_thread::sleep_for` | `go2cpp::time::Sleep(d)` | `go2cpp/tools/time.hpp` | 口语称 **fiber::Sleep**；Hook 开启时协作式，否则退化为真睡 |
 | `thread_local T` | `FiberLocal<T>`（别名 `FiberLocalCache<T>`） | `go2cpp/fiber_local.hpp` | 随 G 迁移；Fiber 结束时统一析构；线程上有 TLS fallback |
-| `std::queue + mutex + cv` | `Channel<T>` / `FastChannel<T,Cap>` / `FastSpscChannel<T,Cap>` | `Channel` 见 `go2cpp/channel.hpp`；`FastChannel`/`FastSpscChannel` 真身在 `go2cpp/concurrency/fast_channel.hpp`（无兼容转发头） | 有界、FIFO；`Channel` 可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
+| `std::queue + mutex + cv` | `ContextChannel<T>` / `Channel<T,Cap>` / `FastSpscChannel<T,Cap>` | `ContextChannel` 在 `go2cpp/concurrency/context_channel.hpp`；`Channel`/`FastSpscChannel` 在 `go2cpp/concurrency/fast_channel.hpp`（公共入口 `go2cpp/channel.hpp` 转发到后者） | 有界、FIFO；`ContextChannel` 可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
 | 自建线程池 | `Scheduler`（P/M）+ `go()` | `go2cpp/scheduler.hpp` | 任务由运行时调度；不要自己管理 worker 数 |
 | `std::future/promise` | `Future<T>` / `Promise<T>` | `go2cpp/future.hpp` | 只完成一次；Promise 析构发 broken-promise；等待走 park |
 | `std::atomic<T>` | **保持不变** | `<atomic>` | 原子量没有执行体语义，不需要迁移 |
-| 信号量 / 令牌桶 | 有缓冲 `Channel<T>`（cap=N） | `go2cpp/channel.hpp` | 本库没有独立 `Semaphore`，用通道表达 |
+| 信号量 / 令牌桶 | 有缓冲 `ContextChannel<T>`（cap=N） | `go2cpp/concurrency/context_channel.hpp` | 本库没有独立 `Semaphore`，用通道表达 |
 
-`Channel` 的容量就是背压：cap=0 是 rendezvous，cap=N 是 N 个在途许可。
+`ContextChannel` 的容量就是背压：cap=0 是 rendezvous，cap=N 是 N 个在途许可。
 **不要**用无界 `std::queue` 模拟通道——内存会先于逻辑爆炸。
 
 ---
@@ -174,7 +174,7 @@ bug**，也无法在保持「两个真实执行体」语义的前提下消除。
 
 1. **拓扑对齐**：生产者、消费者放同一执行体。f2f 比 f2t 快约 **3 个数量级**
    （50 ns vs 50–100 µs）；同一份逻辑能用 Fiber 表达就不要落线程。
-2. **批量搬运**：一次跨执行体搬 N 条，把 50–100 µs 摊薄。`Channel` cap≥64、
+2. **批量搬运**：一次跨执行体搬 N 条，把 50–100 µs 摊薄。`ContextChannel` cap≥64、
    批量提交、`send_batch`/`writev` 都是这个思路。
 3. **一次性结果用 Future**：一个请求一个 `Future`，不要让每个元素都跨一次执行体。
 4. **分片去共享**：16 个参与者共享一把锁实测 294 µs/op；按 8 分片后回到 ~40 ns/op。
@@ -233,7 +233,7 @@ go2cpp::time::Sleep(10ms);       // 语义同 Go time.Sleep；d<=0 立即返回
 - 在**边界线程**上调用 `time::Sleep` 就是真睡——这正是边界线程该有的语义，
   不要指望它协作。
 - 持锁时不要 `Sleep`（同上，`GO2CPP_DETECT_HELD_PARK` 会抓）。
-- 需要「可取消的等待」用 `Channel::RecvFor` / `Context`，不要用 `Sleep` 轮询。
+- 需要「可取消的等待」用 `ContextChannel::RecvFor` / `Context`，不要用 `Sleep` 轮询。
 
 ### 4.3 `thread_local` → `FiberLocal`
 
@@ -348,7 +348,7 @@ void Handle(go2cpp::ContextPtr ctx, LegacyPool& pool) {
 6. **池线程不是 Fiber 上下文**：不要在池线程里用 `time::Sleep` 期待协作，也不要
    在池线程里依赖 `FiberLocal` 的迁移语义（它只会落到 TLS fallback）。
 
-何时不用 Future：一对一 fire-and-forget 用 `Channel` 或直接 `go()` 更轻；
+何时不用 Future：一对一 fire-and-forget 用 `ContextChannel` 或直接 `go()` 更轻；
 只有「一个结果 + 错误 + 可能取消」才值得 `Future`。
 
 ---
@@ -369,7 +369,7 @@ void Handle(go2cpp::ContextPtr ctx, LegacyPool& pool) {
 - [ ] 线程池有界、可 join、不会反向等待调度器
 - [ ] 跨执行体路径已用 §3 的 50–100 µs 预算估算，且尽量批量化
 - [ ] FiberLocal 跨 M 迁移有测试（参考 `tests/concurrency/test_fiber_local.cpp`）
-- [ ] 取消路径：`Context` 取消后 `Future/Channel` 等待方被唤醒且不泄漏
+- [ ] 取消路径：`Context` 取消后 `Future/ContextChannel` 等待方被唤醒且不泄漏
 - [ ] 收尾顺序：调度器 → 池 → Future 状态，无静态析构顺序问题
 - [ ] `ctest --test-dir .build-t3-concurrency --output-on-failure` 全绿（当前 309 项；
       2026-11-17 实测并发专项 14/14、`go2cpp_tests` 1/1）
@@ -380,14 +380,14 @@ void Handle(go2cpp::ContextPtr ctx, LegacyPool& pool) {
 
 | 写法 | 后果 | 改法 |
 |---|---|---|
-| `std::mutex` 保护热路径队列 | G 阻塞占住 M，P 停摆 | `sync::Mutex` 或 `Channel` |
-| `sleep_for(1ms)` 轮询标志 | 睡死 M，延迟抖动 | `time::Sleep` + `Channel`/`ConditionVariable` |
+| `std::mutex` 保护热路径队列 | G 阻塞占住 M，P 停摆 | `sync::Mutex` 或 `ContextChannel` |
+| `sleep_for(1ms)` 轮询标志 | 睡死 M，延迟抖动 | `time::Sleep` + `ContextChannel`/`ConditionVariable` |
 | `thread_local` 存请求上下文 | G 迁移后丢失/串味 | `FiberLocal<T>` |
 | 每请求 `std::thread` | 线程爆炸 + 50–100 µs/次 | 固定池 + `Future` |
 | 在 G 上 `getaddrinfo` | Hook 不接管，真阻塞 M | 边界池 + `Future` |
 | 持锁做 `recv`/`Sleep` | 等待者一起挂，易死锁 | 锁内只做内存操作 |
 | 池线程里 `future.get()` | 池饥饿/互等死锁 | 回调里 `go()` 转回 Fiber |
-| 无界 `std::queue` 当通道 | 内存无上限 | 有界 `Channel`（cap=N） |
+| 无界 `std::queue` 当通道 | 内存无上限 | 有界 `ContextChannel`（cap=N） |
 | 用容量 1 的 channel 代替 Future | 丢 broken-promise 语义 | `Promise/Future` |
 | `Select` 里用 `std::mutex` 保护多通道 | 锁序不确定，可死锁 | `Select` 自带 lockorder（地址排序） |
 
