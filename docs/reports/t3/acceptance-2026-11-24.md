@@ -97,3 +97,61 @@
 Windows TLS 落地）、B4 模块复用中间层（2–3 周）、D 全部（TODO）。
 
 **口径提醒**：A1 的「fail=0」= 「可自动化测试全绿 + 特殊环境测试由 ctest 覆盖」，**不等于产品 0 缺陷**。
+
+## 9. 增量二（2026-11-25 23:35）：Channel 族重构 / Select 统一 / FiberChannel / KInline
+
+> 本节记录 2026-11-25 当日完成的重构与新增；**结论仍为「有条件通过」，未获用户确认前不宣称通过/冻结**。
+
+### 9.1 Channel 族重命名（三步，已完成）
+
+| 步 | 内容 | 证据 |
+|---|---|---|
+| 1 | 旧 `Channel`（通用/context 取消）→ **`ContextChannel`**（`concurrency/context_channel.hpp`）；83 文件/760 行、**注释/字符串零改动** | 3de03b7 + 6e5912c；全量 756/756 0 error |
+| 2 | 旧 `FastChannel` → **`Channel`**（`concurrency/fast_channel.hpp`）；转发头切到 `fast_channel.hpp`；`using FastChannel = Channel<T,Cap>` 兼容 | 803731d；400,361 checks |
+| 3 | 文档：`channel.md` → `context-channel.md` + **新建 `channel.md`**（新 Channel）；历史报告加注；`API-CHANGELOG` breaking 条目 | 6a17fac + 913a15c |
+
+**验证**（`channel-rename-verification.md`）：**10 PASS / 1 FAIL**（FAIL 全为文档，已修 913a15c）——**0 处静默换语义**
+（525 处匹配逐类核对、102 处代码级全为新语义或排除项、59 个转发头使用文件无一期望旧语义）、**0 编译错**。
+
+### 9.2 `Select` 全局唯一（用户硬约束）
+
+- **3940ed5**：`Select` 语义从 `context_channel.hpp` 抽取到 **`concurrency/select.hpp`**（1301 行、24+ 符号原样搬移；
+  `context_channel.hpp` 4683→3479）；
+- **5a9b8f1**：**`Channel<T,Cap>` 复用同一 `Select`**（`TrySelect`/`SelectLock/Arm/Disarm`、`RecvCase`/`SendCase` 重载；
+  `select.hpp` 仅 +6 行注释）——**无 `FastSelect`/`ContextSelect` 等第二套 API**。
+
+### 9.3 C++17 CRTP 接口契约（b67fd76）
+
+- `channel_base.hpp`（207 行）：6 个 `void_t` trait + `ChannelBase<Derived,T>`（**不转发**——两族 `Recv` 形参/返回类型不同，
+  只 `self()` + `static_assert`）；`Channel`/`Channel<T,1>`/`ContextChannel` 均继承（**EBO、零虚函数**）；变异 `red→green` 验证。
+
+### 9.4 `FiberChannel`（同线程零锁零原子，86b7d75 + 7441cb6）
+
+- 继承 `ChannelBase`、**同一 Select**、`Task` 内嵌 `TaskWaitNode`（24B，`sizeof(Task)` 328→352，+7.3%）→ **普通收发零堆分配**；
+- **bench**（Release、taskset 10,11、20w、n=5）：**cap0 119.2ns vs 基线 146.5（-18.6%）**、cap64 9.22 vs 10.50、try 4.17 vs 4.50；
+- **诚实结论**：`Channel` 的 146ns 中仅 ~25ns 是原子/锁，**侵入式本身只省 1.7–2.3%**；**两次 fiber 切换占 ~100ns**（硬成本）；
+- 测试 337,427 checks / 0 failures；设计文档 `docs/modules/fiber-channel.md`（225 行，含 Go/Boost/seastar/libco/tokio 对比）。
+
+### 9.5 KInline 容器系列（9 个，全自研零 STL 容器依赖）
+
+| 批 | 内容 | 证据 |
+|---|---|---|
+| 1 | `KInlineDeque/List/String/Queue/Stack`（`k_inline_` 前缀）；零分配（≤N）、15 个 STL 算法、stack/queue 适配器 | a9a223a；294,081 checks |
+| 2 | `KInlineMap/Set/UnorderedMap/UnorderedSet`；**全自研**（deque 块地图/list 节点池/string SSO/map 桶数组+单链+rehash）；`KInlineVector` 改裸内存 2x | 9cbb8d6；376,710 checks |
+| 3 | **工业级打磨**：**大档 deque 0.88→1.04、string 0.93→1.11（均 ≥0.95）**；异常安全/失效规则/allocator/const/noexcept/边界全达成；**ASan+UBSan 0 报告**；9 容器差异表 + `k-inline-containers.md`（138 行） | 2089811；376,906 checks |
+
+**三档性能（ratio = std/KInline，n=5 中位）**：小档**全部 >1.0**（deque 2.25x、map 3.67x 等）；中档**全部 ≥0.83**；
+大档 **deque 1.04、string 1.11**、list 1.21、map 1.09、set 1.16、pq 0.99。
+**零 STL 容器依赖**（`grep std::deque/list/vector/string/unordered_*` = 0）；**容器适配器模板参数可直接替换**（priority_queue/stack/queue）。
+
+### 9.6 分布式调研（6ba007d）
+
+- `important_docs/distribution/01-scenarios-and-solutions.md`（1295 行，**12 场景 × 5 项**：锁/事务/共识/服务发现/MQ/存储/限流/追踪/调度/ID/
+  缓存一致性/对象存储，**点名真实系统**、**2 轮修订纠偏 10 处**）；
+- `02-industrial-comparison.md`（252 行，12 张取舍矩阵 + 决策树 + 反模式）；
+- 核心洞察：**fencing token 统一原语**、**租约只用于协调面**、**「至少一次+幂等」优于端到端 exactly-once**。
+
+### 9.7 仍未完成（不变）
+
+A2 MSVC 106 warning（C4324 设计）、A3 MinGW 性能（已关闭）、C1 Windows E2E（需实机）、C3 明文 token（依赖 C1）、
+B4 模块复用中间层（2–3 周）、D 全部（TODO）；另有 6 个文件的 F5 注释（未授权，已记录在 verification 报告）。
