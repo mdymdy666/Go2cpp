@@ -1,9 +1,9 @@
 /**
  * @file channel_vs_queue_benchmark.cpp
- * @brief Go2Cpp `Channel<T>` 与传统「线程 + 阻塞队列」的吞吐/延迟对比基准。
+ * @brief Go2Cpp `ContextChannel<T>` 与传统「线程 + 阻塞队列」的吞吐/延迟对比基准。
  *
  * 对比对象（三种实现，都是 FIFO）：
- *   A. `go2cpp::Channel<T>` —— 本项目的 Go 风格通道（无缓冲 / 有缓冲）
+ *   A. `go2cpp::ContextChannel<T>` —— 本项目的 Go 风格通道（无缓冲 / 有缓冲）
  *   B. `BoundedQueue<T>`    —— 教科书式双条件变量有界队列（`not_empty` + `not_full`，`notify_one`）
  *   C. `NaiveQueue<T>`      —— 常见但粗糙的写法（**单条件变量 + notify_all**，用来量化"惊群"代价）
  *

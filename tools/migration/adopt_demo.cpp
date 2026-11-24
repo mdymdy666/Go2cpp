@@ -1,6 +1,6 @@
 /**
  * @file adopt_demo.cpp
- * @brief 真实 `go2cpp::Fiber` / `Channel<T>` 的跨进程迁移 demo。
+ * @brief 真实 `go2cpp::Fiber` / `ContextChannel<T>` 的跨进程迁移 demo。
  *
  * ## 为什么单独一个程序
  *
@@ -21,7 +21,7 @@
  * ## 子集限制
  *
  * 只支持无缓冲 channel、单生产者单消费者、无 select、无 deadline/context
- * 的接收等待。复杂场景由 `Channel<T>::ExportWaitState` 明确拒绝。
+ * 的接收等待。复杂场景由 `ContextChannel<T>::ExportWaitState` 明确拒绝。
  */
 #if !defined(GO2CPP_MIGRATION_API) || !GO2CPP_MIGRATION_API
 #error "adopt_demo 需要 -DGO2CPP_MIGRATION_API=1（cmake -DGO2CPP_MIGRATION_API=ON）"

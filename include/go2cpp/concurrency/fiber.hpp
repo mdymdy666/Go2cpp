@@ -28,7 +28,7 @@
  * ## 跨进程迁移
  *
  * `GO2CPP_MIGRATION_API=ON` 时额外提供 `ExportMigrationImage` /
- * `ImportMigrationImage` 与 `Channel<T>` 的等待状态导出/接纳接口；
+ * `ImportMigrationImage` 与 `ContextChannel<T>` 的等待状态导出/接纳接口；
  * 默认关闭，关闭时类型布局、热路径与行为均不变。
  */
 #pragma once
@@ -56,14 +56,14 @@ namespace go2cpp {
  *
  * 只表达「无缓冲、单生产者单消费者、无 select、无 deadline/context」的
  * 阻塞等待：通道队列里恰好有一个 `PendingRecv`/`PendingSend` 节点。
- * 复杂场景（有缓冲、select、多个等待者）在 `Channel<T>::ExportWaitState`
+ * 复杂场景（有缓冲、select、多个等待者）在 `ContextChannel<T>::ExportWaitState`
  * 里明确拒绝，而不是退化成一个语义不同的快照。
  *
  * ## 地址字段的含义
  *
  * `node_address`/`control_block` 是 **std::shared_ptr 的两个机器字**：
  * 前者指向等待节点对象，后者指向引用计数控制块。跨进程恢复时两者都
- * 必须被重建（节点由 `Channel<T>::AdoptWaitState` 新建），因此这里
+ * 必须被重建（节点由 `ContextChannel<T>::AdoptWaitState` 新建），因此这里
  * 同时导出，导入侧据旧值生成重定位映射。
  *
  * `pending_slot` 是**等待方栈上 `std::shared_ptr` 变量的地址**：恢复后
@@ -89,10 +89,10 @@ struct ChannelWaitState {
 };
 
 /**
- * @brief 与模板无关的通道迁移接口，由 `Channel<T>` 实现。
+ * @brief 与模板无关的通道迁移接口，由 `ContextChannel<T>` 实现。
  *
  * Fiber 的导出/导入代码不认识 `T`，只通过本接口读写等待状态。默认构建
- * 不定义该类型，`Channel<T>` 也不会多出虚表。
+ * 不定义该类型，`ContextChannel<T>` 也不会多出虚表。
  */
 class ChannelMigrationBase {
 public:
@@ -117,9 +117,9 @@ public:
                                 ChannelWaitState* adopted,
                                 std::string* error) = 0;
 
-    /// @brief 通道对象（`Channel<T>` 本体）的起始地址。
-    /// @details `Channel<T>` 可能以非 0 偏移继承本接口；栈上保存的是
-    ///          `Channel<T>*`，句柄重定位必须用它而不是基类子对象地址。
+    /// @brief 通道对象（`ContextChannel<T>` 本体）的起始地址。
+    /// @details `ContextChannel<T>` 可能以非 0 偏移继承本接口；栈上保存的是
+    ///          `ContextChannel<T>*`，句柄重定位必须用它而不是基类子对象地址。
     virtual std::uint64_t MigrationObjectAddress() const noexcept = 0;
 
     /// @brief 通道对象的字节数（作为句柄重定位的内部偏移上界）。
@@ -564,7 +564,7 @@ public:
     /**
      * @brief 开启本 Fiber 的迁移等待路径。
      *
-     * @details 只有显式开启后，`Channel<T>` 的阻塞收发才会走「等待节点
+     * @details 只有显式开启后，`ContextChannel<T>` 的阻塞收发才会走「等待节点
      * 状态外置 + 直接 park」的迁移友好路径。默认关闭，普通 Fiber 的行为
      * 与不编译迁移 API 时完全一致。必须在 Fiber 首次进入通道等待前调用。
      * @return 当前 Fiber 有效返回 true。
@@ -610,7 +610,7 @@ public:
 
     /**
      * @brief 内部接口：通道迁移等待路径登记等待节点。
-     * @note 仅供 `Channel<T>` 的迁移等待子集调用，不是稳定用户 API。
+     * @note 仅供 `ContextChannel<T>` 的迁移等待子集调用，不是稳定用户 API。
      */
     bool BeginMigrationWait(ChannelMigrationBase* channel, void* node,
                             const void* pending_slot,

@@ -59,7 +59,7 @@
  * |---|---|---|
  * | `scheduler-idle` | Scheduler 的空闲 worker | 只唤醒 worker 重新检查 runqueue，不改状态字 |
  * | `parking-condition` | 已注册的 `ParkingCondition` | `notify_all` 是标准条件变量语义，等待方**重检谓词**后继续等或返回 |
- * | `channel` | 已注册的 `Channel<T>` | 只发 spurious wake，不伪造数据、不关闭 channel；阻塞方重检条件 |
+ * | `channel` | 已注册的 `ContextChannel<T>` | 只发 spurious wake，不伪造数据、不关闭 channel；阻塞方重检条件 |
  * | `all` | 以上三者 | 组合 |
  *
  * 以下情况一律 `refused`，不「硬来」：

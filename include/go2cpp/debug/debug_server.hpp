@@ -266,7 +266,7 @@ bool RegisterEventRing(const std::string& name = kComponentEvents);
 bool RegisterTimer(const std::string& name, core::TimerService& service);
 
 /**
- * @brief 注册一个 Channel<T> 的 dump provider。
+ * @brief 注册一个 ContextChannel<T> 的 dump provider。
  * @note 保存 weak_ptr：Channel 销毁后该组件返回 `unavailable reason=destroyed`，
  *       不会访问已释放内存。
  */
