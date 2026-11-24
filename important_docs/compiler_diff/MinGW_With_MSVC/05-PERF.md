@@ -667,3 +667,29 @@ SIMDJSON_PREFIX=/usr CPU=10 CPU_PAIR=10,11 ROUNDS=5 \
 > 原因：MinGW 的 emutls/x87/winpthreads 是 GCC 在 Windows 适配层的历史包袱，代码无法根治；工业界 Windows 一律 MSVC。
 > **新基准**：**MSVC 为性能基准**；**Linux GCC 与 MSVC 相当**（Linux 侧 371/371 + 性能无 3× 类差距）；
 > MinGW 只要求「能编译 + 功能一致」。
+## 14. Linux GCC vs MSVC 对照（2026-11-24，同 bench 同窗口近似）
+
+> 数据源：Linux `bench-suite-20261122T092021Z`（g++ 13.3，CPU=10，15 轮）、Windows `windows-final-20261122T092447Z`（MSVC 19.44，cpu 30/30,31，15 轮）；两窗口相差 ~4 分钟。
+> 比值 = Linux / MSVC；<1 表示 Linux 更快。
+
+| metric | Linux median | Linux CV% | MSVC median | MSVC CV% | Linux/MSVC |
+|---|---:|---:|---:|---:|---:|
+| fast-cap0_ns_per_msg | 167.69 | 20.37 | 107.06 | 2.92 | **1.57×** |
+| fast-cap1024_ns_per_msg | 17.27 | 10.57 | 4.5 | 4.5 | **3.84×** |
+| fast-cap64_ns_per_msg | 10.3 | 134.78 | 12.11 | 28.41 | **0.85×** |
+| fast-try-1T_ns_per_msg | 4.61 | 1.95 | 4.62 | 0.51 | **1.00×** |
+| fiber-fast-cap0_ns_per_msg | 144.92 | 3.11 | 223.36 | 1.04 | **0.65×** |
+| fiber-fast-cap1024_ns_per_msg | 7.05 | 35.83 | 7.22 | 3.9 | **0.98×** |
+| fiber-fast-cap64_ns_per_msg | 10.82 | 10.12 | 12.86 | 4.74 | **0.84×** |
+| fiber-spsc-cap64_ns_per_msg | 9 | 10.12 | 13.49 | 16.23 | **0.67×** |
+| hub_single_ns_per_iter | 77.8 | 4.09 | 188.6 | 1.79 | **0.41×** |
+| lease_lateness_p50_ms | 5 | 8.15 | 14 | 45.12 | **0.36×** |
+| lease_renew_ns_per_op | 22.8 | 3.6 | 24.1 | 0.5 | **0.95×** |
+| spsc-cap1024_ns_per_msg | 18.39 | 26.33 | 13.09 | 2.03 | **1.40×** |
+| spsc-cap16_ns_per_msg | 23.23 | 39.27 | 13.49 | 2.21 | **1.72×** |
+| spsc-cap256_ns_per_msg | 18.83 | 26.59 | 13.33 | 3.56 | **1.41×** |
+| spsc-cap64_ns_per_msg | 19.37 | 31.76 | 13.05 | 4.25 | **1.48×** |
+| spsc-try-1T_ns_per_msg | 1.25 | 3.46 | 2.76 | 6.93 | **0.45×** |
+
+**统计**：16 项可比——Linux 更快 8 项、持平 2 项、更慢 6 项。
+
