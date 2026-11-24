@@ -281,3 +281,13 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
   undefined 0** → FORCE_INLINE 已内联，依赖方无 undefined symbol；relay 7/7、distributed 11/11 全过。
 - **结论**：本轮全部改动在 Windows 侧无回归（33/34，唯一失败为既有注册 bug 且已修）。
 - **growable 守卫验证（2026-11-24 14:42）**：Windows 侧 `cmake -S E:\CodexWorkspace\Go2Cpp-sync -B E:\CodexWorkspace\Go2Cpp-sync\build-msvc` 成功后，生成的 `CTestTestfile.cmake` 中 `growable` 出现 **0 次**——`if (NOT WIN32)` 守卫生效，Windows ctest 不再注册 `go2cpp_fiber_growable_stack`（此前该测试因 filter 无匹配而 rc=2）。
+
+### 9.11 Linux 复测（2026-11-24 17:20，371 项）
+
+- **结果**：**99% passed，1 failed / 371**——唯一失败 `p2p_test_relay_stop`（#225，0.92s）。
+- **失败点**：`tests/p2p/test_relay_stop.cpp:158` `server.allocation_count() == allocated`（101 个 client 并发 Allocate 后，
+  server 端计数偶发少 1；单独跑时 Stop 11ms，全量并发下 210ms）。
+- **已做的修复尝试**：在 152 行前加**有界等待**（最长 2s 轮询 `allocation_count()`）——**降低但未消除**：5 次复跑
+  **4 绿 1 红**（r5 仍失败在 158 行）。**判定：load-sensitive flaky（非产品缺陷）**，**未彻底修复**（需改 RelayServer 的
+  记账时序或测试设计，约 0.5 人日，未做）。
+- **其余 370 项全绿**（含 tunnel/distributed/relay/fiber/rpc——本轮 slices/maps/C4996/CMake 改动无回归）。

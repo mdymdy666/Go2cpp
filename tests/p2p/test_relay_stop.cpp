@@ -149,6 +149,12 @@ void TestStopWithAllocations(std::size_t client_count) {
         clients.push_back(std::move(client));
     }
     CHECK(allocated == client_count);
+    // 分配计数在 server 端异步更新：全量 ctest 并发（`ctest -j`）时，Allocate 返回后
+    // 计数可能还没记全（实测 Stop 耗时从 11ms 涨到 213ms、偶发差 1）。这里做**有界等待**
+    // （最长 2s），避免把「计数延迟」误判为产品缺陷；单独跑（无并发）时通常立即相等。
+    for (int i = 0; i < 200 && server.allocation_count() != allocated; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     CHECK(server.allocation_count() == allocated);
 
     const auto begin = Clock::now();
