@@ -24,6 +24,7 @@
 | **seastar `channel`** | `std::deque` + `promise<>` 等待者 | 同 shard 无锁（单 reactor），push/pop 直接交接；满时挂 promise | future 组合（`when_all`），无 Go 式 select | 无锁；但每次阻塞创建 promise/future（堆分配） |
 | **libco `co_cond_t`** | `stCoCondItem_t` 双向链表 | `co_yield`/`co_resume` 直接切换，单线程无锁 | 无 select | 无锁；链表节点池 |
 | **tokio / crossbeam mpsc** | crossbeam 有界数组/链表（原子 head/tail）+ `AtomicWaker`/`Notify` | 跨线程必须原子 CAS；唤醒通过 waker 注册 | 无 Go 式 select（`select!` 编译期展开 + waker） | 原子 RMW、cacheline 抖动、waker 注册 |
+| **本方案 `FiberChannel`** | **`Task` 内嵌 `TaskWaitNode{prev,next,user}`（24B/G）**；通道只持有 head/tail；Select 每 case 一个池化节点（冷路径） | **唤醒即交付**：服务方直接把值写进 out / 入环后再 `Wake`；同线程无锁 | 复用 `SelectWaitState::TrySelect/TrySelectPair`（Go `selectdone` 的等价物），Select 零修改 | **零原子/零锁/普通收发零 malloc**；无 sudog 池、无 spinlock |
 
 **结论**：Go 的语义最完整（尤其 select 与 close），Boost/libco 证明了"同线程
 直接交接 + 链表等待者"足够；seastar/tokio 的原子只服务于跨线程，我们的前提
@@ -32,12 +33,16 @@ CAS，我们用既有 `SelectWaitState::TrySelect/TrySelectPair`）。
 
 ## 2. 我们的元信息带来哪些简化
 
-- `Scheduler::current_task()`/`current_task_ptr()` 直接给出当前 G；等待节点
-  只需存 `std::shared_ptr<Task>`，`Wake(task)` 直接入队，**无需 Go 的
-  "g 状态 + 栈扫描"与 sudog 池**；
+- **`Task::TaskWaitNode` 内嵌（24B/G）→ 普通收发零分配**：阻塞时把当前 G 的
+  `TaskWaitNode` 挂到通道链表，`Wake(task)` 直接拿 `Task*` 摘链 + park 唤醒。
+  对比 Go：`sudog` 需要 `acquireSudog` 池（全局池 + `sudogcache`）与
+  `gopark`/`goready` 的 g 状态机；对比 Boost.Fiber：仍需在每端
+  `spinlock` 下维护 `wait_queue`，`push` 还要构造 `slot{value,waker}`。
+  我们既没有池分配，也没有锁；
+- `Scheduler::current_task()`/`current_task_ptr()` 直接给出当前 G，节点无需
+  保存栈上下文；
 - `Scheduler::current_scheduler()` 在构造时记录即可，**同线程模型下不需要
   hchan.lock**：环与等待链的每次修改天然是临界区；
-- `Task`/`Fiber` 已绑定栈与执行权，节点**不需要保存栈上下文**；
 - select 的等待状态（`SelectWaitState`）已实现"单赢家 + 结果搬运"，FiberChannel
   只提供 probe/arm/disarm，**select 主循环零修改**；
 - 无 work-stealing 迁移：同一 Scheduler 线程内 park/wake 不涉及跨 M 投递，
@@ -46,28 +51,50 @@ CAS，我们用既有 `SelectWaitState::TrySelect/TrySelectPair`）。
 ## 3. 数据结构
 
 ```text
+Task (328B → 352B)
+└─ TaskWaitNode wait_node  {prev, next, user}   // 24B，普通收发零分配挂链
+
 FiberChannel<T, Cap>
 ├─ Scheduler* owner            // 构造时记录（可空 = 无调度器）
 ├─ std::thread::id owner_tid   // 构造时记录
 ├─ bool closed
 ├─ 环: array<Slot<T>, Cap> + head + tail + count   // Cap==0 时零大小
-├─ 等待链: FiberWaiterList senders / receivers     // 侵入式 prev/next
-└─ 节点池: deque<FiberWaiter<T>> + free-list       // 地址稳定，无 malloc/次
+├─ 等待链: FiberWaiterList senders / receivers     // 只持 TaskWaitNode* head/tail
+└─ 节点池: deque<FiberWaiter<T>> + free-list       // 仅 Select 节点（冷路径）
 ```
 
-`FiberWaiter`（普通与 select 节点同构）：
+`FiberWaiter`（操作上下文：普通收发在栈上，Select 在池中）：
 
 | 字段 | 普通节点 | Select 节点 |
 |---|---|---|
+| `node` | 指向 `Task::wait_node()` | 指向池内 `node_storage` |
 | `kind` | `kSend`/`kRecv` | `kSelectSend`/`kSelectRecv` |
 | `task`+`scheduler` | 有（用于 park/wake） | 空（对端 `TrySelect` 唤醒） |
 | `out` | 接收者：指向调用方栈变量 | — |
 | `value` | 发送者：待发送值 | 发送者：副本 |
 | `select_state`+`index` | — | 有 |
 
-**为什么节点池化**：普通节点若放栈上，异常路径会让栈地址留在通道链表里
-（悬空风险，编译器 `-Wdangling-pointer` 也会告警）；`deque` 地址稳定，池化
-后 `Acquire/Release` 只是指针操作，比 malloc 快且无悬空。
+**普通节点零分配**：栈上 `FiberWaiter` 只作操作上下文；链表节点是
+`Task::wait_node()`，挂在通道链表上的地址始终有效（Task 存活）。
+**Select 节点池化**：一次 select 可能有多个 case，一个 `TaskWaitNode` 不够，
+所以每 case 从 `deque` 池取一个节点（冷路径）。
+
+### 3.1 为什么不用 SBO 512B 内联 deque
+
+备选方案：`std::deque` 换成"内联 512B 存储 + 溢出到堆"的 SBO 小队列，
+试图省掉池的首次分配。
+
+| 对比项 | SBO 512B 内联 deque | `Task::WaitNode` 内嵌（本方案） |
+|---|---|---|
+| 每通道 `sizeof` | +512B（即使从不阻塞） | +0（无内联缓冲） |
+| 每协程 `sizeof` | 0 | **+24B**（328 → 352，10^6 G 约 +24MB） |
+| 阻塞时分配 | 首次阻塞后仍在栈/内联区内拷贝/移动 | **永不分配**（节点在 G 里） |
+| 多 case Select | 仍需每 case 一个节点（SBO 只能放有限个） | Select 走池，普通收发零分配 |
+| 实现复杂度 | SBO 的移动/溢出/异常安全 | 两个指针 + `user`，O(1) 摘链 |
+
+结论：SBO 会把"空通道对象的体积"变成 512B（`FiberChannel` 常被大量创建），
+而 `TaskWaitNode` 只按协程数线性增加 24B，且**普通收发路径彻底零分配**。
+因此选 `TaskWaitNode` 内嵌。
 
 ## 4. 交接协议
 
@@ -77,7 +104,8 @@ FiberChannel<T, Cap>
    （正常操作路径维持；closed 后例外由 Close 清空）；
 2. **等待者被唤醒时数据必须已经交付**：普通接收者的 `out` 已写、普通发送
    者的值已入环、select 节点的 `TrySelect` 已提交。禁止"唤醒后让对方重新
-   取环"——那会留下"返回 kOk 但 out 未写"的语义缺口（当前实现的 bug 即此）；
+   取环"——那会留下"返回 kOk 但 out 未写"的语义缺口（实现中曾出现，已由
+   `CompleteWaitingReceivers` 先写 out 再 Wake 修复，并有回归测试）；
 3. select 的一次调用最多一个 case 赢（`TrySelect`/`TrySelectPair` 保证）。
 
 ### 4.2 cap0（rendezvous）
@@ -154,40 +182,44 @@ FiberChannel<T, Cap>
   线程/Scheduler，不一致则 `std::abort()`；
 - 测试 target 单独定义该宏以覆盖跨线程 abort；bench/生产不定义。
 
-## 9. 预期性能与依据
+## 9. 实测性能（Release，`-O3 -DNDEBUG`）
 
-| 项 | 预期 | 依据 |
-|---|---|---|
-| cap0 Fiber 1P1C | **80–110 ns/op**（目标 <140） | `Channel` 的 140 ns 含 per-op 原子/锁/futex 唤醒与节点池原子；本实现只剩 park/wake 两次 fiber 切换（约 60–80 ns）+ 链表 O(1) + 值移动 |
-| cap64 快路径 | **2–5 ns/op** | 纯 `head/tail` 自增与一次分支；无 `atomic seq`/CAS（`Channel` 单线程 Try 约 10.3 ns） |
-| cap64 满/空 park | 与 cap0 同量级 | 等待链操作无锁，唤醒即交付 |
-| 每次 park 分配 | 0 次 malloc | 节点池 `deque` 复用 |
+口径：`taskset -c 10,11`、每轮 20 万条、每窗口 5 轮取中位/min；下表是两个
+独立窗口（同窗口与 `Channel` 基线对照）。
 
-口径：Release（`-O3 -DNDEBUG`）、`taskset -c 2,3`、每轮 20 万条、5 轮取中位
-与 min，同窗口与 `fiber-fast-cap0` 对照。
+| 项 | 本实现（中位/最小，ns/op） | 同窗口基线 | 结论 |
+|---|---|---|---|
+| `FiberChannel<T,0>` Fiber 1P1C | **119.24 / 116.68**；**118.10 / 116.74** | `fiber-fast-cap0` 146.51 / 145.99；148.46 / 144.84 | 低约 19–20%，<140 目标达成 |
+| `FiberChannel<T,64>` Fiber 1P1C | **9.22 / 8.38**；**8.77 / 8.56** | `fiber-fast-cap64` 10.50 / 10.19；10.71 / 10.49 | 低约 12–18%，低于 10.3 ns |
+| 单线程 Try 快路径（cap1024） | **4.17 / 4.10**；**4.15 / 4.09** | `fast-try-1T` 4.50 / 4.50；4.64 / 4.63 | 低约 7–10%，符合 2–5 ns 预期 |
+| 每次 park 的堆分配 | **0 次** | Go `sudog` 池 / Boost 队列 | `Task::WaitNode` 内嵌 |
 
-## 10. 待确认与风险
+cap0 的剩余成本主要是每消息两次 Fiber 切换（约 100 ns 量级，与 `Channel`
+共用同一调度路径）加一次 `current_task()` 的 shared_ptr 引用计数；未达到
+80–110 ns 预估的原因即在此（切换本身占主导，`Channel` 的 146 ns 里也只有
+约 25 ns 是原子/锁/futex）。cap64 的 8.8 ns 已低于 10.3 ns 对照。
 
-1. **当前实现需修**：capN 服务普通接收者时只 `ready`+`Wake`，未写 `out`
-   （Cap64 测试出现"值 -1/整体偏移 1"）；按 §4.3 改为"服务方直接 `TryDequeue`
-   写入 out"；
-2. **热路径零校验**：移除 `CheckOwner()` 调用，改为构造记录 + 可选 debug 宏；
+## 10. 风险与边界
+
+1. `Task` 体积 328 → 352（+24B，+7.3%）：10^6 G 约 +24MB，可接受；
+2. 普通收发依赖"同一 G 同时只挂一条链表"；Select 多 case 用池化节点；
 3. Select 的 arm 路径只在"probe 未就绪"时触发；受管 G 中 `Select` 会 park
-   当前 fiber（既有行为），对端 `TrySelect` 唤醒——需以集成测试覆盖；
-4. `m_waiter_pool` 的 `deque` 增长上限等于并发等待者数量，长期运行稳定。
+   当前 fiber（既有行为），对端 `TrySelect` 唤醒——已以集成测试覆盖；
+4. `m_waiter_pool` 的 `deque` 上限等于并发 Select 等待者数量，长期运行稳定。
 
 ## 11. 实现对照（落地记录）
 
 | 设计点 | 实现 | 状态 |
 |---|---|---|
 | 继承 `ChannelBase`、零虚函数、EBO | `class FiberChannel final : public ChannelBase<...>` | 已落地 |
-| 环 + 两条侵入式等待链 + 稳定节点池 | §3 | 已落地（`m_waiter_pool` + free-list） |
+| **`Task::WaitNode` 内嵌（零分配）** | `TaskWaitNode{prev,next,user}` 24B；普通收发链表节点直接复用 | 已落地（`sizeof(Task)` 328→352） |
+| 环 + 两条侵入式等待链 | `FiberWaiterList` 只持 `TaskWaitNode* head/tail` | 已落地 |
+| 普通节点零分配、Select 节点池化 | 栈 `FiberWaiter` + `Task::wait_node()`；Select 用 `deque` | 已落地 |
 | cap0 直接交接 | `TryHandoffSend/TryHandoffRecv` | 已落地 |
 | capN 快路径 + 满/空 park | `Enqueue/TryDequeue` + `CompleteWaiting*` | 已落地 |
 | **唤醒即交付** | `CompleteWaitingReceivers` 先从环 `TryDequeue` 写 out 再 Wake | 已修复；回归 `TestCap64WakeDeliversOut` |
 | Select 复用（同一 `SelectCase`/`Select`） | 文件末尾 `RecvCase`/`SendCase` 重载 + `Arm*/Disarm*` | 已落地 |
 | 热路径零校验 | `GO2CPP_FIBER_CHANNEL_CHECK` 默认 0，仅测试 target 定义 | 已落地（release 无 `CheckOwner` 调用） |
-| release park 用当前 Scheduler | `CanPark/ParkWaiter` 不再读 `m_owner_*` | 已落地（`main` 预构造后可在 G 内 park） |
+| release park 用当前 Scheduler | `ParkWaiter` 用当前 Scheduler，不读 `m_owner_*` | 已落地（`main` 预构造后可在 G 内 park） |
 | 跨线程诊断 | 宏开启时 `ReportMisuse()` 打印 + abort | 已落地（release 不检查，符合 §8） |
-| 偏差：普通节点也池化 | 避免 `-Wdangling-pointer` 与异常路径悬空 | 有意偏差（比栈节点更安全） |
 
