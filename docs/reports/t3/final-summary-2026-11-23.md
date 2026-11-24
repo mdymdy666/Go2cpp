@@ -78,6 +78,20 @@
 
 **剩余项**全部进 `docs/plans/future-plan.md`（P0/P1/决策项），供后续会话接手。
 
+
+
+### 2.7 模块化复用打包（2026-11-24，新方向）
+
+- **目标**（用户）：把「可复用模块 + 依赖闭包」打包成独立单元（如 `net`+`scheduler`），项目外保管、分批上 GitHub；
+- **依赖地图**（`module-dependency-map.md`）：67 个库 target 的依赖/闭包——`go2cpp_runtime` 闭包 **32**（含 scheduler）、
+  `go2cpp_network` **16**、`go2cpp_distributed` **18**；
+- **结论**：**「net+scheduler」现状无法直接打包**（scheduler 在 runtime 内）→ 需先拆 runtime（**2–3 周**）+ 逐层打包（3–5 天）
+  = **约 3–4 周**（`module-packaging-plan.md`）；
+- **试点成功**：`go2cpp_error` 已打成独立包（`/UserData/CodexWorkSpace/Go2Cpp-modules/base/error/`，**独立构建 0 error，
+  `libgo2cpp_error.a` 81KB**）；叶子层（hash/log/math/path/platform/encoding）进行中；
+- **注意**：**「core-only 构建」(`project-trimming.md`) 与「模块复用打包」是两件事**——前者是构建裁剪（7.2MB vs 17MB，
+  -57.6%），后者是源码单元复用。
+
 ### 2.6 T-05 半开连接泄漏修复（2026-11-24 01:28）
 
 - **缺陷**（tunnel-audit T-05）：Windows `RelayBytes` 分支无空闲看门狗、server raw splice 无 stream 级超时 →
