@@ -295,7 +295,7 @@ void BenchChannelSpsc(std::uint64_t total, std::size_t capacity) {
 }
 
 void BenchFastChannelSpsc(std::uint64_t total) {
-  go2cpp::FastChannel<std::uint64_t, 64> channel;
+  go2cpp::Channel<std::uint64_t, 64> channel;
   std::atomic<bool> go{false};
   std::uint64_t violations = 0;
   std::thread producer([&] {
@@ -330,7 +330,7 @@ void BenchFastChannelSpsc(std::uint64_t total) {
 
 /// 同一线程 TrySend/TryRecv 交替，隔离「CanSpinWait + 锁 + 环」的固定成本。
 void BenchFastChannelSingleThread(std::uint64_t iters) {
-  go2cpp::FastChannel<std::uint64_t, 64> channel;
+  go2cpp::Channel<std::uint64_t, 64> channel;
   std::uint64_t sink = 0;
   double best = 1e30;
   for (int rep = 0; rep < 3; ++rep) {

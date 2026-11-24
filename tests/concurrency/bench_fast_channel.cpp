@@ -225,11 +225,11 @@ int main(int argc, char** argv) {
 
   std::atomic<std::uint64_t> bad{0};
   std::printf("[线程 1P1C，taskset 2,3]\n");
-  BenchPair<go2cpp::FastChannel<std::uint64_t, 0>>("fast-cap0", total, reps,
+  BenchPair<go2cpp::Channel<std::uint64_t, 0>>("fast-cap0", total, reps,
                                                    &bad);
-  BenchPair<go2cpp::FastChannel<std::uint64_t, 64>>("fast-cap64", total, reps,
+  BenchPair<go2cpp::Channel<std::uint64_t, 64>>("fast-cap64", total, reps,
                                                     &bad);
-  BenchPair<go2cpp::FastChannel<std::uint64_t, 1024>>("fast-cap1024", total,
+  BenchPair<go2cpp::Channel<std::uint64_t, 1024>>("fast-cap1024", total,
                                                       reps, &bad);
   BenchPair<go2cpp::FastSpscChannel<std::uint64_t, 64>>("spsc-cap64", total,
                                                         reps, &bad);
@@ -241,18 +241,18 @@ int main(int argc, char** argv) {
                                                         reps, &bad);
 
   std::printf("[Fiber 1P1C，1P/1M]\n");
-  BenchFiberPair<go2cpp::FastChannel<std::uint64_t, 0>>(
+  BenchFiberPair<go2cpp::Channel<std::uint64_t, 0>>(
       "fiber-fast-cap0", total, reps, &bad);
-  BenchFiberPair<go2cpp::FastChannel<std::uint64_t, 64>>(
+  BenchFiberPair<go2cpp::Channel<std::uint64_t, 64>>(
       "fiber-fast-cap64", total, reps, &bad);
-  BenchFiberPair<go2cpp::FastChannel<std::uint64_t, 1024>>(
+  BenchFiberPair<go2cpp::Channel<std::uint64_t, 1024>>(
       "fiber-fast-cap1024", total, reps, &bad);
   BenchFiberPair<go2cpp::FastSpscChannel<std::uint64_t, 64>>(
       "fiber-spsc-cap64", total, reps, &bad);
 
   std::printf("[单线程快路径]\n");
   BenchTry<go2cpp::FastSpscChannel<std::uint64_t, 1024>>("spsc-try-1T");
-  BenchTry<go2cpp::FastChannel<std::uint64_t, 1024>>("fast-try-1T");
+  BenchTry<go2cpp::Channel<std::uint64_t, 1024>>("fast-try-1T");
 
   std::printf("[汇总] bad=%llu\n",
               static_cast<unsigned long long>(bad.load()));

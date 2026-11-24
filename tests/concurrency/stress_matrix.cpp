@@ -113,7 +113,7 @@ using go2cpp::Context;
 using go2cpp::ContextDuration;
 using go2cpp::ContextPtr;
 using go2cpp::ErrorPtr;
-using go2cpp::FastChannel;
+using go2cpp::Channel;
 using go2cpp::FastStatus;
 using go2cpp::Future;
 using go2cpp::FutureStatus;
@@ -1073,7 +1073,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
     switch (scenario) {
         case Scenario::S1: {
             // 关闭打断阻塞接收：先 park 在 Recv 上，再 Close，必须返回 kClosed。
-            auto channel = std::make_shared<FastChannel<long long, 8>>();
+            auto channel = std::make_shared<Channel<long long, 8>>();
             for (long long i = 0; i < ops; ++i) {
                 if ((i & 255) == 0) {
                     std::atomic<int> status{-1};
@@ -1095,7 +1095,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                                  "S1 关闭后 TrySend 不是 kClosed");
                     state.Expect(channel->TryRecv(ignored) == FastStatus::kClosed,
                                  "S1 关闭后 TryRecv 不是 kClosed");
-                    channel = std::make_shared<FastChannel<long long, 8>>();
+                    channel = std::make_shared<Channel<long long, 8>>();
                     continue;
                 }
                 if (channel->Send(i) != FastStatus::kOk) {
@@ -1116,7 +1116,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             if (!state.Expect(socket.Ok(), "S2 socketpair 创建失败")) {
                 return;
             }
-            FastChannel<long long, 16> channel;
+            Channel<long long, 16> channel;
             std::uint64_t net_seq = 0;
             for (long long i = 0; i < ops; ++i) {
                 if ((i & 15) == 0 && !socket.RoundTrip(net_seq++)) {
@@ -1141,7 +1141,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             Scheduler scheduler(4);
             scheduler.start();
             auto ring =
-                std::make_shared<std::array<FastChannel<long long, 64>, 4>>();
+                std::make_shared<std::array<Channel<long long, 64>, 4>>();
             const long long per_worker = std::max<long long>(1, ops / 40);
             std::atomic<long long> done{0};
             auto worker = [&, per_worker](int index) {
@@ -1197,7 +1197,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
         }
         case Scenario::S4: {
             // Close 与 Send/Recv 并发（栈对象由 shared_ptr 保活）。
-            auto channel = std::make_shared<FastChannel<long long, 32>>();
+            auto channel = std::make_shared<Channel<long long, 32>>();
             std::atomic<long long> produced{0};
             std::atomic<long long> consumed{0};
             std::atomic<bool> stop{false};
@@ -1248,8 +1248,8 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
         }
         case Scenario::S5: {
             // 两层 FastChannel 嵌套：外层传索引，内层传值；每 3 层交替。
-            FastChannel<long long, 4> outer;
-            FastChannel<long long, 4> inner;
+            Channel<long long, 4> outer;
+            Channel<long long, 4> inner;
             for (long long i = 0; i < ops; ++i) {
                 if (outer.Send(i) != FastStatus::kOk) {
                     state.Fail("S5 FastChannel 外层 Send 失败");
@@ -1292,7 +1292,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             // WouldBlock + 短自旋」近似饥饿模式。不触发 ring 满路径
             // （该路径在压测中出现过停摆，见报告失败项，S8 用单线程
             // 背压单独覆盖）。
-            FastChannel<long long, 8> channel;
+            Channel<long long, 8> channel;
             for (long long i = 0; i < ops; ++i) {
                 long long value = 0;
                 if (channel.TryRecv(value) != FastStatus::kWouldBlock) {
@@ -1319,7 +1319,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             go2cpp::FiberLocal<ErrorPtr> slot;
             Scheduler scheduler(4);
             scheduler.start();
-            FastChannel<long long, 1> channel;
+            Channel<long long, 1> channel;
             std::atomic<bool> matched{false};
             auto waiter = scheduler.spawn([&] {
                 slot.GetOrCreate(nullptr) = go2cpp::DeadlineExceededError();
@@ -1353,7 +1353,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             // 在 2026-10-31 压测中被观察到停摆（见报告失败项）；这里用
             // 单线程「快生产 4 个、慢消费 1 个、满即背压」验证不丢/不重/
             // FIFO，并发 Close 由 S4 覆盖。
-            FastChannel<long long, 8> channel;
+            Channel<long long, 8> channel;
             std::deque<long long> model;
             long long produced = 0;
             long long backpressure = 0;
@@ -1412,7 +1412,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
         }
         case Scenario::S9: {
             // 高负载：多个生产者 + 单消费者，背压下计数守恒。
-            auto channel = std::make_shared<FastChannel<long long, 64>>();
+            auto channel = std::make_shared<Channel<long long, 64>>();
             const long long per_producer = std::max<long long>(1, ops / 40);
             std::atomic<long long> produced{0};
             std::atomic<long long> consumed{0};
@@ -1459,7 +1459,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             break;
         }
         case Scenario::S10: {
-            auto channel = std::make_shared<FastChannel<long long, 8>>();
+            auto channel = std::make_shared<Channel<long long, 8>>();
             std::deque<long long> model;
             bool closed = false;
             for (long long i = 0; i < ops; ++i) {

@@ -584,7 +584,7 @@ class FastSpscChannel final {
  * 无缓冲 rendezvous：没有 ring，只有「锁内直接交接 + park」。
  */
 template <typename T, std::size_t Cap>
-class FastChannel final {
+class Channel final {
  public:
   static_assert(std::is_nothrow_move_constructible<T>::value,
                 "FastChannel<T, Cap> requires a nothrow move constructor");
@@ -598,7 +598,7 @@ class FastChannel final {
 
   static constexpr std::size_t kCapacity = Cap;
 
-  FastChannel() {
+  Channel() {
     if constexpr (Cap > 0) {
       for (std::size_t i = 0; i < Cap; ++i) {
         m_buf[i].seq.store(i, std::memory_order_relaxed);
@@ -606,13 +606,13 @@ class FastChannel final {
     }
   }
   // 析构 = Close() + 回收环内元素（Close 保持「不清缓冲」的排空语义）。
-  ~FastChannel() noexcept {
+  ~Channel() noexcept {
     Close();
     DestroyBuffered();
   }
 
-  FastChannel(const FastChannel&) = delete;
-  FastChannel& operator=(const FastChannel&) = delete;
+  Channel(const Channel&) = delete;
+  Channel& operator=(const Channel&) = delete;
 
   /// @brief 返回环形缓冲容量（编译期常量）。
   static constexpr std::size_t Capacity() noexcept { return Cap; }
@@ -1683,17 +1683,17 @@ class FastChannelLock {
  * - `Len()` / `Capacity()` / `IsClosed()` 与主模板同名同义。
  */
 template <typename T>
-class FastChannel<T, 1> final : public FastChannelLock<T, 1> {
+class Channel<T, 1> final : public FastChannelLock<T, 1> {
  public:
   using Base = FastChannelLock<T, 1>;
 
   static constexpr std::size_t kCapacity = 1;
 
-  FastChannel() = default;
-  ~FastChannel() noexcept { this->Close(); }
+  Channel() = default;
+  ~Channel() noexcept { this->Close(); }
 
-  FastChannel(const FastChannel&) = delete;
-  FastChannel& operator=(const FastChannel&) = delete;
+  Channel(const Channel&) = delete;
+  Channel& operator=(const Channel&) = delete;
 
   /// @brief 返回固定容量 1。
   static constexpr std::size_t Capacity() noexcept { return 1; }
@@ -1704,4 +1704,11 @@ class FastChannel<T, 1> final : public FastChannelLock<T, 1> {
   }
 };
 
+/**
+ * @brief 兼容旧名：`FastChannel<T, Cap>` 等价于 `Channel<T, Cap>`。
+ *
+ * 保留旧名供既有调用点平滑迁移；新代码应直接使用 `Channel`。
+ */
+template <typename T, std::size_t Cap = 0>
+using FastChannel = Channel<T, Cap>;
 }  // namespace go2cpp

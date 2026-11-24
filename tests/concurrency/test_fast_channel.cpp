@@ -36,7 +36,7 @@
 namespace {
 
 using namespace std::chrono_literals;
-using go2cpp::FastChannel;
+using go2cpp::Channel;
 using go2cpp::FastSpscChannel;
 using go2cpp::FastStatus;
 
@@ -82,7 +82,7 @@ void JoinWithDeadline(std::vector<std::thread>& threads,
 void TestFastChannelBasics() {
     std::printf("[test] TestFastChannelBasics\n");
     std::fflush(stdout);
-    FastChannel<int, 64> channel;
+    Channel<int, 64> channel;
     CHECK(channel.Capacity() == 64);
     CHECK(channel.Len() == 0);
     CHECK(!channel.IsClosed());
@@ -115,7 +115,7 @@ void TestFastChannelBasics() {
 void TestFastChannelCap0() {
     std::printf("[test] TestFastChannelCap0\n");
     std::fflush(stdout);
-    FastChannel<std::uint64_t, 0> channel;
+    Channel<std::uint64_t, 0> channel;
     std::uint64_t value = 0;
     CHECK(channel.TrySend(1) == FastStatus::kWouldBlock);
     CHECK(channel.TryRecv(value) == FastStatus::kWouldBlock);
@@ -142,7 +142,7 @@ void TestFastChannelCap0() {
 void TestFastChannelLargePayload() {
     std::printf("[test] TestFastChannelLargePayload\n");
     std::fflush(stdout);
-    FastChannel<std::string, 8> channel;
+    Channel<std::string, 8> channel;
     CHECK(channel.TrySend(std::string(200, 'x')) == FastStatus::kOk);
     std::string value;
     CHECK(channel.TryRecv(value) == FastStatus::kOk);
@@ -205,7 +205,7 @@ void TestFastChannelSpscThreads() {
     std::printf("[test] TestFastChannelSpscThreads\n");
     std::fflush(stdout);
     constexpr int kTotal = 200000;
-    FastChannel<int, 64> channel;
+    Channel<int, 64> channel;
     std::atomic<int> bad{0};
     std::thread producer([&] {
         for (int i = 0; i < kTotal; ++i) {
@@ -235,7 +235,7 @@ void TestFastChannelMpmc() {
     constexpr int kConsumers = 3;
     constexpr int kPerProducer = 20000;
     constexpr int kTotal = kProducers * kPerProducer;
-    FastChannel<int, 64> channel;
+    Channel<int, 64> channel;
     std::vector<std::atomic<int>> seen(static_cast<std::size_t>(kTotal));
     for (auto& slot : seen) {
         slot.store(0, std::memory_order_relaxed);
@@ -285,7 +285,7 @@ void TestFastChannelMpmc() {
 void TestFastChannelCloseWakesAll() {
     std::printf("[test] TestFastChannelCloseWakesAll\n");
     std::fflush(stdout);
-    FastChannel<int, 0> channel;
+    Channel<int, 0> channel;
     constexpr int kWaiters = 8;
     std::atomic<int> closed_count{0};
     std::vector<std::thread> receivers;
@@ -306,7 +306,7 @@ void TestFastChannelCloseWakesAll() {
     CHECK(closed_count.load() == kWaiters);
 
     // 发送者侧：cap0 无接收者，8 个发送者阻塞后 Close 全部返回 kClosed。
-    FastChannel<int, 0> send_channel;
+    Channel<int, 0> send_channel;
     std::atomic<int> senders_closed{0};
     std::vector<std::thread> senders;
     for (int i = 0; i < kWaiters; ++i) {
@@ -358,7 +358,7 @@ void TestRandomSingleThread() {
     std::printf("[test] TestRandomSingleThread\n");
     std::fflush(stdout);
     // 对拍模型：TrySend 成功则入 deque；TryRecv 成功则必须与 deque 队首一致。
-    FastChannel<int, 32> channel;
+    Channel<int, 32> channel;
     std::deque<int> model;
     std::mt19937 rng(20261030);
     std::uniform_int_distribution<int> op(0, 3);
@@ -416,7 +416,7 @@ void TestRandomMultiThreadTry() {
     constexpr int kProducers = 3;
     constexpr int kConsumers = 3;
     constexpr int kPerProducer = 30000;
-    FastChannel<int, 16> channel;
+    Channel<int, 16> channel;
     std::atomic<int> sent{0};
     std::atomic<int> received{0};
     std::atomic<int> duplicates{0};
@@ -505,7 +505,7 @@ void TestFiberThreadCombinations() {
 
     // 组合 1：Fiber 生产 → 线程消费（FastChannel cap64）。
     {
-        auto channel = std::make_shared<FastChannel<int, 64>>();
+        auto channel = std::make_shared<Channel<int, 64>>();
         std::atomic<int> bad{0};
         std::thread consumer([&] {
             for (int i = 0; i < kTotal; ++i) {
@@ -527,7 +527,7 @@ void TestFiberThreadCombinations() {
 
     // 组合 2：线程生产 → Fiber 消费。
     {
-        auto channel = std::make_shared<FastChannel<int, 64>>();
+        auto channel = std::make_shared<Channel<int, 64>>();
         std::atomic<int> bad{0};
         auto task = scheduler.spawn([channel, &bad] {
             for (int i = 0; i < kTotal; ++i) {
@@ -549,7 +549,7 @@ void TestFiberThreadCombinations() {
 
     // 组合 3：Fiber ↔ Fiber（cap0 rendezvous）。
     {
-        auto channel = std::make_shared<FastChannel<int, 0>>();
+        auto channel = std::make_shared<Channel<int, 0>>();
         std::atomic<int> bad{0};
         auto producer = scheduler.spawn([channel] {
             for (int i = 0; i < kTotal; ++i) {
@@ -681,7 +681,7 @@ void TestChannelDestructorReclaimsElements() {
     {
         Tracked::Reset();
         {
-            FastChannel<Tracked, 8> channel;
+            Channel<Tracked, 8> channel;
             for (int i = 0; i < 8; ++i) {
                 CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
             }
@@ -695,7 +695,7 @@ void TestChannelDestructorReclaimsElements() {
     {
         Tracked::Reset();
         {
-            FastChannel<Tracked, 8> channel;
+            Channel<Tracked, 8> channel;
             CHECK(channel.Len() == 0);
         }
         ExpectAllTrackedReclaimed("FastChannel 空环 cap8");
@@ -705,7 +705,7 @@ void TestChannelDestructorReclaimsElements() {
     {
         Tracked::Reset();
         {
-            FastChannel<Tracked, 8> channel;
+            Channel<Tracked, 8> channel;
             for (int i = 0; i < 5; ++i) {
                 CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
             }
@@ -723,7 +723,7 @@ void TestChannelDestructorReclaimsElements() {
     {
         Tracked::Reset();
         {
-            FastChannel<Tracked, 8> channel;
+            Channel<Tracked, 8> channel;
             for (int i = 0; i < 6; ++i) {
                 CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
             }
@@ -742,7 +742,7 @@ void TestChannelDestructorReclaimsElements() {
     {
         Tracked::Reset();
         {
-            FastChannel<Tracked, 1> channel;
+            Channel<Tracked, 1> channel;
             CHECK(channel.TrySend(Tracked{7}) == FastStatus::kOk);
             CHECK(channel.Len() == 1);
         }
@@ -810,7 +810,7 @@ void TestFiberDestructorReclaimsElements() {
     {
         Tracked::Reset();
         auto task = scheduler.spawn([] {
-            FastChannel<Tracked, 4> channel;
+            Channel<Tracked, 4> channel;
             for (int i = 0; i < 4; ++i) {
                 CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
             }
@@ -884,8 +884,8 @@ void ScenarioRequestResponse() {
     std::printf("[test] ScenarioRequestResponse\n");
     std::fflush(stdout);
     constexpr int kRequests = 2000;
-    auto requests = std::make_shared<FastChannel<int, 0>>();
-    auto responses = std::make_shared<FastChannel<int, 0>>();
+    auto requests = std::make_shared<Channel<int, 0>>();
+    auto responses = std::make_shared<Channel<int, 0>>();
     go2cpp::SchedulerConfig config;
     config.processor_count = 1;
     config.max_workers = 1;
@@ -924,7 +924,7 @@ void ScenarioLogAggregation() {
     constexpr int kProducers = 4;
     constexpr int kPerProducer = 20000;
     constexpr int kTotal = kProducers * kPerProducer;
-    FastChannel<int, 64> channel;
+    Channel<int, 64> channel;
     std::vector<std::atomic<int>> seen(static_cast<std::size_t>(kTotal));
     for (auto& slot : seen) {
         slot.store(0, std::memory_order_relaxed);
@@ -972,7 +972,7 @@ void ScenarioCloseDrain() {
     std::printf("[test] ScenarioCloseDrain\n");
     std::fflush(stdout);
     constexpr int kTotal = 1000;
-    FastChannel<int, 32> channel;
+    Channel<int, 32> channel;
     std::thread producer([&] {
         for (int i = 0; i < kTotal; ++i) {
             channel.Send(i);

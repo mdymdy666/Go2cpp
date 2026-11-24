@@ -102,10 +102,10 @@ bool RunD3One(const char* name, int rounds, int count) {
 
 bool RunD3(int rounds, int count) {
     bool ok = true;
-    ok = RunD3One<FastChannel<int, 0>>("FastChannel<cap=0>", rounds, count) && ok;
-    ok = RunD3One<FastChannel<int, 1>>("FastChannel<cap=1>", rounds, count) && ok;
-    ok = RunD3One<FastChannel<int, 2>>("FastChannel<cap=2>", rounds, count) && ok;
-    ok = RunD3One<FastChannel<int, 64>>("FastChannel<cap=64>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 0>>("FastChannel<cap=0>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 1>>("FastChannel<cap=1>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 2>>("FastChannel<cap=2>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 64>>("FastChannel<cap=64>", rounds, count) && ok;
     ok = RunD3One<FastSpscChannel<int, 1>>("FastSpsc<cap=1>", rounds, count) && ok;
     ok = RunD3One<FastSpscChannel<int, 64>>("FastSpsc<cap=64>", rounds, count) && ok;
     return ok;

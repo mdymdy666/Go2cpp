@@ -455,7 +455,7 @@ struct Shared {
     ContextChannelPtr<std::uint64_t> select_idle_chan;  ///< 永空通道：触发 after/取消
 
     // ---- FastChannel ---------------------------------------------------
-    go2cpp::FastChannel<std::uint64_t, 1024> fast_mpmc;
+    go2cpp::Channel<std::uint64_t, 1024> fast_mpmc;
 
     // ---- 同步原语 -------------------------------------------------------
     // **按分片（shard）组织**：16 个参与者在 4 个核上共享同一把锁时，几乎每次

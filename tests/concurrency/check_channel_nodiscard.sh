@@ -15,7 +15,7 @@ fail() {
 }
 
 cat > "$TMP/discard_send.cpp" <<'EOF'
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 int main() {
   auto ch = go2cpp::MakeChannel<int>(1);
   ch->Send(1);  // 关闭/失败结果被静默丢弃：必须触发 -Wunused-result
@@ -24,7 +24,7 @@ int main() {
 EOF
 
 cat > "$TMP/discard_recv.cpp" <<'EOF'
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 int main() {
   auto ch = go2cpp::MakeChannel<int>(1);
   ch->TryRecv();  // 同上
@@ -33,7 +33,7 @@ int main() {
 EOF
 
 cat > "$TMP/used.cpp" <<'EOF'
-#include "go2cpp/concurrency/channel.hpp"
+#include "go2cpp/concurrency/context_channel.hpp"
 int main() {
   auto ch = go2cpp::MakeChannel<int>(1);
   const auto sent = ch->Send(1);

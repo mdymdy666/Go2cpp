@@ -1,4 +1,5 @@
 #pragma once
 
-// 兼容旧版公共头文件路径；实际实现位于模块目录。
-#include "go2cpp/concurrency/context_channel.hpp"
+// 公共入口：新 `Channel` 位于 concurrency/fast_channel.hpp；
+// 该头同时包含 context_channel.hpp，旧 `ContextChannel` 亦可见。
+#include "go2cpp/concurrency/fast_channel.hpp"
