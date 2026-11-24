@@ -47,8 +47,9 @@
 | **C4244**（int 截断） | 106 | `xutility` 89（STL 内部）+ 项目 17 | **项目侧 17 条已修 / 剩余 0**；STL 不可修 | `xutility` 属 MSVC STL 内部（非项目代码，不可改）；项目侧 17 条已逐条 `static_cast` 修正（明细见 A.1）。 |
 | **C4100**（未引用参数） | 6 | `concurrency/channel.hpp` select lambda 5 + `debug/debug_event_ring.cpp` 1 | **已修 / 剩余 0** | 参数仅在 `if constexpr` 真分支使用、丢弃分支未引用 → 补 `(void)param`（保留具名，真分支仍需引用）。 |
 | **C4189**（局部变量已初始化未引用） | 0 | — | **无此告警** | 全量/增量日志中均未出现。 |
-| **C4996**（POSIX 名 deprecation） | 104 | `storage/`、`bufio/` 的 `_open/_read/_write` 等 | **接受** | 跨平台需要 POSIX 语义（Linux 直接可用）；Windows 用 `_open` 等 MSVC 等价物是**有意选择**。可加 `_CRT_SECURE_NO_WARNINGS` 但会掩盖真实问题，**不加**。 |
-| **C4127**（条件表达式为常量） | 63 | `test_error_enhanced` 等测试宏 | **接受（测试宏）** | `GO2CPP_CHECK(cond)` 展开为 `do { if (!(cond)) ... } while (0)` → MSVC 对 `while(0)` 报 C4127；**测试框架设计**，非缺陷。 |
+| **C4996**（POSIX 名 deprecation） | 104→**0** | `storage/`、`bufio/` 的 `_open/_read/_write` 等 | **已清（2026-11-24）** | 项目有意用 POSIX 名跨平台；CMake 加 **`/D_CRT_NONSTDC_NO_WARNINGS`**（**只**抑制 POSIX 名弃用，不掩盖 `strcpy` 等安全警告——`_CRT_SECURE_NO_WARNINGS` 仍单独保留）。单 target 增量验证：`go2cpp_runtime` **0 warning**。 |
+| **C4127**（条件表达式为常量） | 63 | `test_error_enhanced` 等测试宏 | **接受（测试宏）** |
+| **C4456**（局部变量 shadow） | 1 | `tests/concurrency/test_channel.cpp:634` | **已修（2026-11-24）** | `native` → `native_ch`（与外层同名变量 shadow）；Linux `go2cpp_tests` 全绿。 | `GO2CPP_CHECK(cond)` 展开为 `do { if (!(cond)) ... } while (0)` → MSVC 对 `while(0)` 报 C4127；**测试框架设计**，非缺陷。 |
 
 **结论**：667 条中 **项目代码可修项 C4244/C4100/C4189 共 17 条（P3）→ 已全部修复，剩余 0**；其余 **650 条**为设计/STL/测试宏，接受并记录——不阻塞发布（Linux 0 warning、MinGW 44 条系统头/未用函数已记录）。
 

@@ -29,7 +29,10 @@ if (MSVC)
         /utf-8
         /DNOMINMAX
         /DWIN32_LEAN_AND_MEAN
-        /D_CRT_SECURE_NO_WARNINGS)
+        /D_CRT_SECURE_NO_WARNINGS
+        # C4996：项目有意使用 POSIX 名（_open/_read/_write 等）做跨平台实现；
+        # 关闭「POSIX 名已弃用」警告，保留其余 C4996（如 strcpy）不受影响。
+        /D_CRT_NONSTDC_NO_WARNINGS)
     set(GO2CPP_WARN_FLAGS /W4 /permissive-)
     set(GO2CPP_OPT_FLAGS /O2)
     # MSVC 下 DLL 只导出带 __declspec(dllexport) 的符号；本仓库没有导出宏，

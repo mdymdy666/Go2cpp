@@ -631,14 +631,14 @@ void run_channel_tests() {
     // 工作），但首次阻塞会打一条 WARN，便于发现「这里会卡住整条线程」。
     // 本用例验证告警不改变语义：另一个线程 Send 后 1s 内必须收到。
     {
-        auto native = MakeChannel<int>(0);
+        auto native_ch = MakeChannel<int>(0);
         std::atomic<int> received{0};
         std::thread consumer([&] {
-            received.store(native->Recv().ValueOrDefault(),
+            received.store(native_ch->Recv().ValueOrDefault(),
                            std::memory_order_release);
         });
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        GO2CPP_CHECK(native->Send(42).Ok());
+        GO2CPP_CHECK(native_ch->Send(42).Ok());
         GO2CPP_JOIN_WITH_WATCHDOG(consumer, std::chrono::seconds(2));
         GO2CPP_CHECK(received.load(std::memory_order_acquire) == 42);
     }
