@@ -155,3 +155,11 @@ Windows TLS 落地）、B4 模块复用中间层（2–3 周）、D 全部（TOD
 
 A2 MSVC 106 warning（C4324 设计）、A3 MinGW 性能（已关闭）、C1 Windows E2E（需实机）、C3 明文 token（依赖 C1）、
 B4 模块复用中间层（2–3 周）、D 全部（TODO）；另有 6 个文件的 F5 注释（未授权，已记录在 verification 报告）。
+
+### 9.8 全量 ctest 回归验证（2026-11-26 00:25）
+
+- **范围**：`ctest --test-dir .build-p204`（**373 项**，含新增 `go2cpp_kinline_test` 与 `go2cpp_fiber_channel_test`）；
+- **结果**：**370 通过 + 3 Skipped（`tools-migration`/`tools-cli`/`tools-replay`，已知环境类跳过）+ 0 Failed**；
+- **过程**：首跑 `go2cpp_kinline_test` 报 **Not Run**——根因是 `.build-p204` 未 reconfigure（`cmake/Go2CppTests.cmake` 新增 target
+  未生成）；`cmake -S . -B .build-p204` 后 `ninja go2cpp_kinline_test` 构建，单测 **100% passed（1/1）**；
+- **结论**：**Channel 族重命名（83+9 文件）+ `Select` 抽取 + KInline 9 容器 + FiberChannel + 文档改动后，全量回归零失败**。
