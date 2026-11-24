@@ -1,6 +1,6 @@
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
-> **已合并至 [docs/modules/sync.md](../modules/sync.md))**（Mutex/CV/WaitGroup 的锁部分）；Channel/Select 的线性化点见 [docs/modules/channel.md](../modules/channel.md))。本文保留为历史快照。
+> **已合并至 [docs/modules/sync.md](../modules/sync.md))**（Mutex/CV/WaitGroup 的锁部分）；Channel/Select 的线性化点见 [docs/modules/context-channel.md](../modules/context-channel.md))。本文保留为历史快照。
 
 # 运行时逻辑链路审计
 

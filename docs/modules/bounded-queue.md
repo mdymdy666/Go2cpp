@@ -6,7 +6,7 @@
 > `FastSpscChannel<T, Cap>`）、`include/go2cpp/concurrency/context_channel.hpp`
 > （**`ContextChannel<T>`**，原 `Channel<T>`）。
 > 本文回答三件事：**容量语义是什么、`TrySend` 怎么用、什么时候该换编译期容量的 `Channel`**；
-> `ContextChannel` 的逐接口细节见 [`channel.md`](channel.md)，迁移风格见
+> `ContextChannel` 的逐接口细节见 [`context-channel.md`](context-channel.md)，迁移风格见
 > [`concurrency-usage.md`](concurrency-usage.md)。
 > **命名（2026-11-24）**：旧 `Channel<T>` → `ContextChannel<T>`；旧 `FastChannel<T, Cap>` →
 > `Channel<T, Cap>`（保留 `using FastChannel = Channel<T, Cap>` 兼容别名）。
@@ -365,7 +365,7 @@ const auto rss = resident * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE
 | `include/go2cpp/concurrency/context_channel.hpp` | `ContextChannel<T>` / `MakeChannel` / `Select` 实现（原 `channel.hpp`） |
 | `include/go2cpp/concurrency/fast_channel.hpp` | `Channel<T, Cap>`（原 FastChannel）/ `FastSpscChannel`（数据面） |
 | `include/go2cpp/channel.hpp` | 转发头：现在指向 `fast_channel.hpp`（新 `Channel` 公共入口） |
-| `docs/modules/channel.md` | `ContextChannel`/Select 的完整接口与实现细节 |
+| `docs/modules/context-channel.md` | `ContextChannel`/Select 的完整接口与实现细节 |
 | `docs/modules/concurrency-usage.md` | Thread → Fiber 迁移手册（含通道选型） |
 | `docs/modules/bounded-queue.md` | 本文 |
 | `examples/bounded_queue/` | 可编译运行示例（丢弃 / 背压 / RSS 对比） |

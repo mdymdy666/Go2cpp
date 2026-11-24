@@ -1,10 +1,10 @@
 /**
  * @file bench_channel_opt.cpp
- * @brief Channel 单生产者/单消费者吞吐、单线程快路径与 ping-pong 延迟基准。
+ * @brief ContextChannel 单生产者/单消费者吞吐、单线程快路径与 ping-pong 延迟基准。
  *
  * ## 为什么独立于 benchmarks/
  * 本文件由 channel 性能优化任务引入，约束只允许改动
- * `include/go2cpp/concurrency/channel.hpp`、`src/concurrency/channel*` 与
+ * `include/go2cpp/concurrency/context_channel.hpp`、`src/concurrency/channel*` 与
  * `tests/concurrency/**`，因此不能把基准注册进 `benchmarks/` 与 CMake。
  * 采用手动编译（命令见下），保证同一份代码可用于「优化前 / 优化后」对比。
  *

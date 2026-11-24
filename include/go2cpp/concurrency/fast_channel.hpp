@@ -1,12 +1,12 @@
 /**
- * @file concurrency/fast_channel.hpp  —— 实验版（/tmp 专用，不入库）
+ * @file go2cpp/concurrency/fast_channel.hpp —— 数据面通道实现（新 Channel，原 FastChannel）
  * @brief 数据面极简通道 v2：SPSC 无锁 ring / MPMC Vyukov 无锁 ring / 对照单锁版。
  *
- * 与工作树 v1 的差别（只改热路径，等待协议沿用 channel.hpp 的 detail 设施）：
+ * 与工作树 v1 的差别（只改热路径，等待协议沿用 context_channel.hpp 的 detail 设施）：
  *
  * 1. `FastSpscChannel`：保持「head/tail 各一条 cacheline + acquire/release」，
  *    取模改编译期掩码，热路径不再读 closed（只在失败路径读）。
- * 2. `FastChannel`：有缓冲时改用 **Vyukov 有界 MPMC ring**：
+ * 2. `Channel`：有缓冲时改用 **Vyukov 有界 MPMC ring**：
  *    - `enqueue_pos`（生产者 CAS）/ `dequeue_pos`（消费者 CAS）分处两条
  *      cacheline，每槽一个 `seq` 序号；
  *    - 稳态 1P1C 下生产者只碰 enqueue_pos + 自己写的槽，消费者只碰
@@ -40,7 +40,7 @@
 
 namespace go2cpp {
 
-/** @brief FastChannel/FastSpscChannel 的操作结果。 */
+/** @brief Channel/FastSpscChannel 的操作结果。 */
 enum class FastStatus : std::uint8_t {
   /// @brief 成功。
   kOk = 0,
@@ -575,7 +575,7 @@ class FastSpscChannel final {
 };
 
 // ===========================================================================
-// FastChannel：Vyukov 有界 MPMC ring + 锁回退（Cap > 0）
+// Channel：Vyukov 有界 MPMC ring + 锁回退（Cap > 0）
 // ===========================================================================
 
 /**
@@ -607,14 +607,14 @@ template <typename T, std::size_t Cap>
 class Channel final : public ChannelBase<Channel<T, Cap>, T> {
  public:
   static_assert(std::is_nothrow_move_constructible<T>::value,
-                "FastChannel<T, Cap> requires a nothrow move constructor");
+                "Channel<T, Cap> requires a nothrow move constructor");
   static_assert(std::is_nothrow_move_assignable<T>::value,
-                "FastChannel<T, Cap> requires a nothrow move assignment");
+                "Channel<T, Cap> requires a nothrow move assignment");
   static_assert(std::is_nothrow_default_constructible<T>::value,
-                "FastChannel<T, Cap> requires a nothrow default constructor "
+                "Channel<T, Cap> requires a nothrow default constructor "
                 "(closed Receive writes a zero value like Go)");
   static_assert(std::is_nothrow_destructible<T>::value,
-                "FastChannel<T, Cap> requires a nothrow destructor");
+                "Channel<T, Cap> requires a nothrow destructor");
 
   static constexpr std::size_t kCapacity = Cap;
 
@@ -2075,10 +2075,10 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
  * @brief 精简单锁 MPMC（Go `chansend`/`chanrecv` 快路径的最小化版本）。
  *
  * 只保留「lock → 判满/判空 → 入缓冲/出缓冲 → unlock」四步，用于和
- * `FastChannel`（Vyukov ring）做同场对照，量化「去掉同一地址 RMW 争用」
- * 带来的收益。语义与 `FastChannel` 完全一致。
+ * `Channel`（Vyukov ring）做同场对照，量化「去掉同一地址 RMW 争用」
+ * 带来的收益。语义与 `Channel` 完全一致。
  *
- * 刻意**不声明为 final**：`FastChannel<T, 1>` 的单槽特化直接继承本类
+ * 刻意**不声明为 final**：`Channel<T, 1>` 的单槽特化直接继承本类
  * （1 槽容量下 Vyukov ring 的 seq 协议退化，见文件末尾特化注释）。
  */
 template <typename T, std::size_t Cap>
@@ -2092,7 +2092,7 @@ class FastChannelLock {
   static constexpr std::size_t kCapacity = Cap;
 
   FastChannelLock() = default;
-  // 析构 = Close() + 回收环内元素；`FastChannel<T, 1>` 特化也走这条路径。
+  // 析构 = Close() + 回收环内元素；`Channel<T, 1>` 特化也走这条路径。
   ~FastChannelLock() noexcept {
     Close();
     DestroyBuffered();
@@ -2482,11 +2482,11 @@ class FastChannelLock {
 };
 
 // ===========================================================================
-// FastChannel<T, 1>：单槽特化（Vyukov ring 在 Cap == 1 时协议退化）
+// Channel<T, 1>：单槽特化（Vyukov ring 在 Cap == 1 时协议退化）
 // ===========================================================================
 
 /**
- * @brief `FastChannel<T, 1>` 特化：单槽容量退化为单锁实现。
+ * @brief `Channel<T, 1>` 特化：单槽容量退化为单锁实现。
  *
  * ## 为什么必须特化（而不是继续用 Vyukov ring）
  *

@@ -1,30 +1,30 @@
 /**
  * @file 01-send-on-closed.cpp
- * @brief 异常场景 01：向已关闭的 Channel 发送消息。
+ * @brief 异常场景 01：向已关闭的 ContextChannel 发送消息。
  *
  * ## 场景
  * 关闭方（通常是上游生产者或超时清理逻辑）已经 `Close()`，另一个生产者
- * 仍持有同一个 `Channel<T>` 并继续 `Send`。Go 里这是
+ * 仍持有同一个 `ContextChannel<T>` 并继续 `Send`。Go 里这是
  * `panic: send on closed channel`，也是服务端最常见的崩溃来源之一：
  * 关闭与发送发生在两个执行流，编译器无法替你把关。
  *
  * ## 默认行为（不写任何额外代码时）
- * - `Channel<T>::Send` 在加锁后发现 `m_closed` 立即返回
- *   `ChannelSendResult{ChannelStatus::kClosed}`，**不 panic、不抛异常**
- *   （关闭判定：include/go2cpp/concurrency/channel.hpp:2894；
- *   入口：同文件 :1626）。
- * - `ChannelSendResult` 标了 `[[nodiscard]]`（channel.hpp:521）：
+ * - `ContextChannel<T>::Send` 在加锁后发现 `m_closed` 立即返回
+ *   `ContextChannelSendResult{ContextChannelStatus::kClosed}`，**不 panic、不抛异常**
+ *   （关闭判定：include/go2cpp/concurrency/context_channel.hpp 的 SendUntil；
+ *   入口：同文件 Send）。
+ * - `ContextChannelSendResult` 标了 `[[nodiscard]]`（context_channel.hpp:285）：
  *   `Send`/`SendFor`/`TrySend` 的返回值不能静默丢弃。若写成
  *   `ch->Send(v);`，`-Wall` 会给出 `-Wunused-result` 告警——关闭后的
  *   `kClosed` 不会被伪装成发送成功。
- * - `Close()` 是幂等的：重复关闭返回 `kAlreadyClosed`（channel.hpp:1830），
+ * - `Close()` 是幂等的：重复关闭返回 `kAlreadyClosed`（context_channel.hpp:1367），
  *   不会抛异常。
  * - 关闭只阻止后续 `Send`；缓冲区里已有的值仍能被 `Recv` 读完
- *   （channel.hpp:3381 附近的关闭分支）。
+ *   （context_channel.hpp 的 RecvUntil 关闭分支）。
  *
  * ## 可选策略
  * A. 检查返回值并记录（默认推荐）：`if (!r.Ok()) log(...)`；
- * B. `SendOrThrow`（channel.hpp:1679）：关闭时抛 `std::logic_error`
+ * B. `SendOrThrow`（context_channel.hpp 的 SendOrThrow）：关闭时抛 `std::logic_error`
  *    （消息固定为 "send on closed channel"），对齐 Go 的 panic，
  *    适合「关闭后再发就是 bug」的新代码；
  * C. 关闭前排空（drain）：`Close()` 后循环 `Recv()` 读完剩余值，
@@ -135,7 +135,7 @@ void ScenarioDrainBeforeExit() {
 
 }  // namespace
 
-/// @brief 演示向已关闭 Channel 发送的默认处理与三种可选策略。
+/// @brief 演示向已关闭 ContextChannel 发送的默认处理与三种可选策略。
 /// @return 全部断言通过返回 0，否则返回 1。
 int main() {
   ScenarioCheckReturnValue();

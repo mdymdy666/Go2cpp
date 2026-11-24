@@ -495,7 +495,7 @@ shutdown、析构重入、带 watchdog 的压力循环。
 | `docs/gmp-perf-analysis.md` | 方法论：注入延迟、utime/stime 拆分、客户端瓶颈 | 旧模型对照数字（作废） |
 | `docs/gmp-scenario-analysis.md` | 「批量就绪」是 GMP 唯一显著优势的机制解释 | 未完成的逐轮追加 |
 | `docs/gmp-use-cases.md`（2026-10-19 修正版） | 选型结论、6.5× 扇出、s1/s3/s2 代价 | 旧版「3.6×/1/385」结论（已作废） |
-| `docs/concurrency-park-points.md` | 调度器侧的持锁 park 检测/降级矩阵（§5.2） | park 点全量清单已归入 `docs/modules/sync.md`/`channel.md`，不在此重复 |
+| `docs/concurrency-park-points.md` | 调度器侧的持锁 park 检测/降级矩阵（§5.2） | park 点全量清单已归入 `docs/modules/sync.md`/`context-channel.md`，不在此重复 |
 | `docs/concurrency_audit_2026-10-18.md` | channel/future/io 的 park 与唤醒审计结论（已合入 §4.4/§5.2 的交接语义） | 113/113 时期的计数与具体缺陷单 |
 
 ---

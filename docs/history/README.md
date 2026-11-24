@@ -33,9 +33,9 @@
 | logging.md | modules/logging.md |
 | network.md | modules/network.md |
 | cli.md | modules/tools.md |
-| channel-hang.md | modules/channel.md |
-| concurrency-5rounds.md | modules/channel.md |
-| concurrency-baseline.md | modules/channel.md |
+| channel-hang.md | modules/context-channel.md |
+| concurrency-5rounds.md | modules/context-channel.md |
+| concurrency-baseline.md | modules/context-channel.md |
 | concurrency-park-points.md | modules/sync.md |
 | configuration.md | modules/config.md |
 | correctness_audit.md | modules/sync.md |

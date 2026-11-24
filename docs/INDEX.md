@@ -360,7 +360,8 @@
 
 | 文档 | 一句话说明 | 状态 |
 | --- | --- | --- |
-| [modules/channel.md](modules/channel.md) | ContextChannel/Select：cap0 直接交接、select 单赢家与 cancel_probe、park/wake、关闭语义、13.4 亿条压测 | 现行 |
+| [modules/context-channel.md](modules/context-channel.md) | ContextChannel/Select：cap0 直接交接、select 单赢家与 cancel_probe、park/wake、关闭语义、13.4 亿条压测 | 现行 |
+| [modules/channel.md](modules/channel.md) | 新 `Channel<T, Cap>`（原 FastChannel）：编译期容量、Vyukov MPMC/SPSC、`FastStatus`、Fiber/线程数据面；容量语义见 bounded-queue.md | 现行 |
 | [modules/sync.md](modules/sync.md) | sync：Mutex 正常/饥饿两态与令牌交接、RWMutex/Recursive/Timed/Spin、CV/WaitGroup/PC、性能数据 | 现行 |
 | [modules/scheduler.md](modules/scheduler.md) | scheduler（GMP）：P/M/G 与状态机、四级取任务与 work stealing、park/wake 协议、sysmon/BlockingRegion、shutdown 与回收、已证伪清单 | 现行 |
 | [modules/fiber.md](modules/fiber.md) | fiber：growable 栈与 SIGSEGV 增长、上下文切换汇编、FiberBin/FiberRecord、两种迁移、切换/内存数据 | 现行 |

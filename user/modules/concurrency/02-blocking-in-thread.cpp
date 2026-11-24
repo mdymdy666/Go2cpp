@@ -1,6 +1,6 @@
 /**
  * @file 02-blocking-in-thread.cpp
- * @brief 异常场景 02：在普通线程（非 Fiber）里使用 Channel / Mutex。
+ * @brief 异常场景 02：在普通线程（非 Fiber）里使用 ContextChannel / Mutex。
  *
  * ## 场景
  * 把 Go 风格的阻塞代码直接搬进 `std::thread`，或在单线程里写
@@ -12,8 +12,8 @@
  *   自旋一小会儿后进入 futex 等待，阻塞整个 OS 线程
  *   （src/concurrency/parking_condition.cpp:407 `WaitNative`；
  *   底层 futex 系统调用在同文件 :83）。
- * - 因此单线程「先 `Send` 后 `Recv`」**必然自死锁**：无缓冲 Channel 的
- *   `Send`（include/go2cpp/concurrency/channel.hpp:1626）要等到有接收者，
+ * - 因此单线程「先 `Send` 后 `Recv`」**必然自死锁**：无缓冲 ContextChannel 的
+ *   `Send`（include/go2cpp/concurrency/context_channel.hpp）要等到有接收者，
  *   而唯一的线程正卡在 `Send` 里，永远走不到下一行 `Recv`。
  *   本文件不执行真正的死锁，改用 `SendFor` 超时证明「它会一直等」。
  * - 有缓冲但已满时同理：`Send` 一样会 park 到有消费者为止。
@@ -23,7 +23,7 @@
  * ## 可选策略
  * A. 改在 `go()` / `Scheduler::Go()` 里跑：阻塞只 park Fiber、让出 M，
  *    同一 P 上的其他 G 继续执行；
- * B. 带缓冲 Channel + `TrySend`：发送不阻塞，队列满时由调用方决定
+ * B. 带缓冲 ContextChannel + `TrySend`：发送不阻塞，队列满时由调用方决定
  *    （丢弃 / 退避 / 扩大缓冲）；
  * C. 显式 `BlockingRegion`：声明「接下来会阻塞 OS 线程」，让 sysmon
  *    补一个 M 接管当前 P（适合必须调用未 Hook 的第三方阻塞函数）；
@@ -155,7 +155,7 @@ void ScenarioBlockingRegion(Scheduler& scheduler) {
 
 }  // namespace
 
-/// @brief 演示普通线程使用 Channel 的默认阻塞行为与四种可选策略。
+/// @brief 演示普通线程使用 ContextChannel 的默认阻塞行为与四种可选策略。
 /// @return 全部断言通过返回 0，否则返回 1。
 int main() {
   ScenarioNativeThreadBlocks();

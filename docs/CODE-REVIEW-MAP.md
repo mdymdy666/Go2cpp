@@ -20,7 +20,7 @@
 
 | 模块 | 实现行数 | 入口头文件 | 关键实现 | 测试 | 审查命令 |
 |---|---:|---|---|---|---|
-| **concurrency**（P0） | 33,258 | `concurrency/scheduler.hpp`、`channel.hpp`、`fiber.hpp`、`sync.hpp` | `src/concurrency/scheduler.cpp`（6528）、`fiber.cpp`（4074）、`sync.cpp`（3068） | `tests/concurrency/`（含 stress_matrix 5636 行） | `ctest -R 'scheduler|channel|fiber|sync'` |
+| **concurrency**（P0） | 33,258 | `concurrency/scheduler.hpp`、`context_channel.hpp`、`fiber.hpp`、`sync.hpp` | `src/concurrency/scheduler.cpp`（6528）、`fiber.cpp`（4074）、`sync.cpp`（3068） | `tests/concurrency/`（含 stress_matrix 5636 行） | `ctest -R 'scheduler|channel|fiber|sync'` |
 | **network**（P0） | 24,610 | `network/socket.hpp`、`http.hpp`、`websocket.hpp`、`io.hpp`、`hook.hpp` | `src/network/io.cpp`（2949）、`hook.cpp`（2979） | `tests/network/` | `ctest -R 'net_|http|ws|io'` |
 | **bento**（P0，最大块） | 50,035 | `bento/net/*.hpp`、`bento/app/*.hpp` | `src/bento/net/link.cpp`（3377） | `tests/bento/`（含 bench_protocols 4710） | `ctest -R 'bento'` |
 | **os**（P1） | 19,112 | `os/file.hpp`、`proc.hpp`、`monitor` | `src/os/` | `tests/os/` | `ctest -R 'os_'` |
@@ -87,7 +87,7 @@
 | 文件 | 行数 | 建议 |
 |---|---:|---|
 | `src/concurrency/scheduler.cpp` | 6,528 | 按「队列/窃取/park/sysmon」拆 4 个文件 |
-| `include/go2cpp/concurrency/context_channel.hpp` | 4,683 | 拆「ContextChannel / Select / 等待节点」 |
+| `include/go2cpp/concurrency/context_channel.hpp` | 3,481 | 拆「ContextChannel / Select / 等待节点」 |
 | `src/concurrency/fiber.cpp` | 4,074 | 拆「切换 / 栈 / 池」 |
 | `src/debug/diagnostic_agent.cpp` | 3,493 | 拆「命令平面 / 等待图」 |
 | `src/bento/net/link.cpp` | 3,377 | 拆「连接 / 帧 / 重传」 |
@@ -99,7 +99,7 @@
 
 | 模块 | 审查状态 | 审查人 | 日期 | 备注 |
 |---|---|---|---|---|
-| concurrency | 未审 | — | — | 建议先审 channel.hpp（4.3k） |
+| concurrency | 未审 | — | — | 建议先审 context_channel.hpp（3.5k） |
 | network | 未审 | — | — | 先审 io.cpp + rd_net/socket.cpp |
 | bento | 未审 | — | — | 最大块，可按子模块分 |
 | os | 未审 | — | — | — |

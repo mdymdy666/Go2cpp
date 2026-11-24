@@ -1,6 +1,6 @@
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
-> **已合并至 [docs/modules/channel.md](../modules/channel.md)) 与 [docs/modules/sync.md](../modules/sync.md))**（5.4 场景与压测结论）。本文保留为历史快照。
+> **已合并至 [docs/modules/context-channel.md](../modules/context-channel.md)) 与 [docs/modules/sync.md](../modules/sync.md))**（5.4 场景与压测结论）。本文保留为历史快照。
 
 # 并发原语：随机 + 大数据量 + 多场景 5 轮测试
 

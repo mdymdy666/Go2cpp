@@ -629,7 +629,7 @@ const std::vector<PoolInfo>& PoolCatalog() {
          "TLS vector 上限 32 个 shared_ptr<WaitNode>", false},
 
         {"channel_wait_node", "channel WaitNode 池", PoolKind::kLazy,
-         "include/go2cpp/concurrency/channel.hpp:949", 128, 0, 0,
+         "include/go2cpp/concurrency/context_channel.hpp", 128, 0, 0,
          "TLS vector 上限 128 个裸指针节点", false},
 
         {"cache_node_pool", "LRU-K 时间轮 + 节点池", PoolKind::kEager,

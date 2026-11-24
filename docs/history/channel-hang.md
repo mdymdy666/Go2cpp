@@ -1,6 +1,6 @@
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
 
-> **已合并至 [docs/modules/channel.md](../modules/channel.md))**（§5.3「线程版挂起调查」）。本文保留为历史快照。
+> **已合并至 [docs/modules/context-channel.md](../modules/context-channel.md))**（§5.3「线程版挂起调查」）。本文保留为历史快照。
 
 # 线程版 Channel 挂起调查（2026-10-21）
 

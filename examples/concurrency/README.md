@@ -1,7 +1,7 @@
 # concurrency 可运行示例
 
 对应文档：[`docs/modules/concurrency-usage.md`](../../docs/modules/concurrency-usage.md)、
-[`docs/modules/channel.md`](../../docs/modules/channel.md)、
+[`docs/modules/context-channel.md`](../../docs/modules/context-channel.md)、
 [`docs/modules/scheduler.md`](../../docs/modules/scheduler.md)、
 [`docs/modules/sync.md`](../../docs/modules/sync.md)、
 [`docs/modules/fiber.md`](../../docs/modules/fiber.md)、

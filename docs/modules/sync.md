@@ -472,14 +472,14 @@ bash tests/bench/run_concurrency_baseline.sh
 |---|---|---|
 | `docs/concurrency-park-points.md` | park 点清单、临界区禁用、`SpinMutex` 契约、持锁 park 检测 | 顶部标注「已合并至 docs/modules/sync.md」 |
 | `docs/correctness_audit.md` | Mutex 线性化点、shared_ptr 队列修复、ContextChannel/Select 论证 | 顶部标注「已合并至 docs/modules/sync.md」 |
-| `docs/concurrency-baseline.md` | Mutex/RWMutex/WaitGroup/PC 调试开销与 v7 数据 | 顶部标注「已合并至 docs/modules/channel.md 与 sync.md」 |
-| `docs/concurrency-5rounds.md` | mixedlocks/workpool/pipeline/storm 场景与断言 | 顶部标注「已合并至 docs/modules/channel.md 与 sync.md」 |
+| `docs/concurrency-baseline.md` | Mutex/RWMutex/WaitGroup/PC 调试开销与 v7 数据 | 顶部标注「已合并至 docs/modules/context-channel.md 与 sync.md」 |
+| `docs/concurrency-5rounds.md` | mixedlocks/workpool/pipeline/storm 场景与断言 | 顶部标注「已合并至 docs/modules/context-channel.md 与 sync.md」 |
 
 相关文档：
 
 - `docs/scheduler.md` —— park/wake 的 Scheduler 侧契约；
 - `docs/state-machines/` —— 对象生命周期图（ContextChannel 等）；
-- `docs/modules/channel.md` —— 同目录的 ContextChannel/Select 文档；
+- `docs/modules/context-channel.md` —— 同目录的 ContextChannel/Select 文档；
 - `docs/correctness_audit.md`（历史）—— 完整线性化论证；
 - `docs/performance.md` —— 性能汇总（本文数据来源）。
 

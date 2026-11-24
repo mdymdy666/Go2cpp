@@ -73,7 +73,7 @@ void check_wait_status_messages() {
                      });
 }
 
-/** @brief ChannelStatus 十个值都有具体含义。 */
+/** @brief ContextChannelStatus 十个值都有具体含义。 */
 void check_channel_status_messages() {
     using go2cpp::ContextChannelStatus;
     const std::array<ContextChannelStatus, 10> values{
@@ -82,7 +82,7 @@ void check_channel_status_messages() {
         ContextChannelStatus::kCancelled,   ContextChannelStatus::kDeadlineExceeded,
         ContextChannelStatus::kTimedOut,    ContextChannelStatus::kNil,
         ContextChannelStatus::kInvalid,     ContextChannelStatus::kNoScheduler};
-    CheckAllMessages("ChannelStatus", values,
+    CheckAllMessages("ContextChannelStatus", values,
                      [](ContextChannelStatus status) {
                          return go2cpp::ContextChannelStatusMessage(status);
                      });

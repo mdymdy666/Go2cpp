@@ -3,7 +3,7 @@
  * @brief Go `chan` 与 `select` 的 C++ 对应物。
  *
  * ## 定位
- * `go2cpp::Channel<T>` 已经实现了 Go channel 的核心语义（容量 0 的 rendezvous、
+ * `go2cpp::ContextChannel<T>` 已经实现了 Go channel 的核心语义（容量 0 的 rendezvous、
  * 有界缓冲、关闭唤醒、Fiber/线程混合等待、select 注册），本文件只做**书写层**
  * 的封装：
  *
@@ -66,7 +66,7 @@ using ::go2cpp::SelectResult;
 
 /**
  * @brief 对应 Go 的 `chan T`。
- * @tparam T 元素类型；必须可 nothrow move（底层 Channel 的约束）。
+ * @tparam T 元素类型；必须可 nothrow move（底层 ContextChannel 的约束）。
  * @note 默认构造等价于 nil channel；用 `Make(capacity)` 创建。
  */
 template <typename T>
@@ -196,7 +196,7 @@ public:
         return ::go2cpp::SendCase(m_channel, std::move(value));
     }
 
-    /** @brief 暴露底层 Channel，便于与既有 API 互操作。 */
+    /** @brief 暴露底层 ContextChannel，便于与既有 API 互操作。 */
     ::go2cpp::ContextChannelPtr<T> Raw() const noexcept { return m_channel; }
 
 private:

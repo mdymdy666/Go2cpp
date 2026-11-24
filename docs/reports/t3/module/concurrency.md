@@ -461,7 +461,7 @@ concurrency demo: ALL PASS
 
 | 改动 | 文件 | 验证 |
 |---|---|---|
-| 修正 7 篇文档的基线/默认值/API 名称/示例/测试命令/性能口径 | `docs/modules/channel.md`、`fiber.md`、`scheduler.md`、`sync.md`、`timer.md`、`select-semantics.md`、`concurrency-usage.md` | `git diff -- docs/modules`（仅这 7 篇；同目录 network 系文档改动属于并行任务，未触碰） |
+| 修正 7 篇文档的基线/默认值/API 名称/示例/测试命令/性能口径 | `docs/modules/context-channel.md`、`fiber.md`、`scheduler.md`、`sync.md`、`timer.md`、`select-semantics.md`、`concurrency-usage.md` | `git diff -- docs/modules`（仅这 7 篇；同目录 network 系文档改动属于并行任务，未触碰） |
 | 新增可运行示例（3 文件） | `examples/concurrency/concurrency_demo.cpp`、`build_and_run.sh`、`README.md` | `examples/concurrency/build_and_run.sh` → `concurrency demo: ALL PASS`（21 PASS，退出码 0） |
 | 本报告 | `docs/reports/t3/module/concurrency.md` | 本文件 |
 
@@ -531,7 +531,7 @@ t3_defaults_probe.cpp、t3_stats.py），任务结束前删除。
 | C-02 | `fast_channel.hpp:641-679`、`:930-947` | `Send` 在阻塞路径把 value `move` 进等待节点后，若 `Close()` 先发生，`ParkAsSender` 返回 `kClosed`，**值被静默丢弃**；调用方只看到 `kClosed`，无法区分「已被接收」与「被丢弃」。 | shutdown 期间批量发送会静默丢数据；与 Go「close 后 send panic」语义不一致，且无计数/日志。 | 返回 `kClosed` 前记录丢弃计数（或提供 `ClosedError` 携带未发送值数量）；文档明确「未发送值被丢弃」。 | **P2** |
 | C-03 | `fast_channel.hpp:422-436` | `FastSpscChannel::Push` 对 `m_tail` 只做 `load/store`，无 CAS；单生产者契约只靠类名/注释。 | 误用为多生产者时两个线程读到同一 tail，互相覆盖槽，数据丢失/破坏且无诊断。 | 无法用类型系统强制时，至少在 debug 构建加生产者 token 断言；文档与命名明确「仅单生产者」。 | **P2** |
 | C-04 | `scheduler.cpp:4286`、`:4402`、`:4494`、`:4879`、`:4983`、`:5194`；`:5402-5407` | `WakePolicy` 分派内联在 6+ 处唤醒路径，每处独立 `relaxed` 读取；`set_wake_policy()` 与在途唤醒之间无同步点。 | 切换策略的瞬间，不同唤醒路径可能读到不同策略，A/B 对比与回归定位失真；新增策略需改 18 个点（§2.2 已计）。 | 抽 `ApplyWakePolicy(ctx, target)` 单一入口；或 `set_wake_policy` 递增 epoch，唤醒路径按 epoch 快照执行。 | **P2** |
-| C-05 | `channel.hpp:3028`、`:3409`（private 段 `:2569-2814`） | `SendUntil`/`RecvUntil` 实为 **private**，但 `docs/modules/channel.md` 与旧报告把它们返回 `kNoScheduler` 当作公开行为描述。 | 用户照文档直接调用会编译失败；`kNoScheduler` 的可观测路径实际只有 `SendFor`/`RecvFor`。 | 文档改为「内部实现，经 SendFor/RecvFor 间接可见」；或提升为 public（需行为评审）。 | **P3** |
+| C-05 | `channel.hpp:3028`、`:3409`（private 段 `:2569-2814`） | `SendUntil`/`RecvUntil` 实为 **private**，但 `docs/modules/context-channel.md` 与旧报告把它们返回 `kNoScheduler` 当作公开行为描述。 | 用户照文档直接调用会编译失败；`kNoScheduler` 的可观测路径实际只有 `SendFor`/`RecvFor`。 | 文档改为「内部实现，经 SendFor/RecvFor 间接可见」；或提升为 public（需行为评审）。 | **P3** |
 | C-06 | `fast_channel.hpp:637-640`、`:683-686`、`:947-951` | `Send`/`Recv` 注释只写「满/空时 park」，未声明手动 Fiber/无 Scheduler 时会返回 `kUnsupported`。 | 调用方按「一定阻塞到成功」写代码，拿到 `kUnsupported` 后可能忙等或死循环。 | 注释补 `kUnsupported` 及处置建议（与 `FastStatusMessage` 对齐）。 | **P3** |
 | C-07 | `scheduler.cpp:1280-1282`、`:1321-1324`、`:1331-1333`、`:1493`、`:1529`、`:1542` | GState 迁移由 `StoreStateValue` 与 CAS 混合完成，14 处各自做前置检查，无集中转移表。 | 新增迁移易漏前置条件；`test_state_machine.cpp` 只能覆盖公开可触发路径，内部非法迁移无断言。 | 抽 `Transition(expected, next)` 并按状态机表断言；debug 构建对非法迁移 abort。 | **P3** |
 

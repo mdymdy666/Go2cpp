@@ -1,13 +1,13 @@
 # ContextChannel 状态机
 
-- 源文件：`include/go2cpp/concurrency/context_channel.hpp`（`ContextChannel<T>` 在 1544 行起，
-  成员在 3806 行起；原文件名 `channel.hpp`，原类名 `Channel`）
-- 关键函数：`Send/SendUntil`（`:1752`/`:3035`）、`Recv/RecvUntil`（`:1859`/`:3416`）、
-  `TrySend/TryRecv`（`:1832`/`:1898`）、`Close`（`:1949`）、`RefillBufferLocked`（`:3772`，
+- 源文件：`include/go2cpp/concurrency/context_channel.hpp`（`ContextChannel<T>` 在 961 行起，
+  数据成员在 3255 行起；原文件名 `channel.hpp`，原类名 `Channel`）
+- 关键函数：`Send/SendUntil`（`:1170`/`:2453`）、`Recv/RecvUntil`（`:1277`/`:2834`）、
+  `TrySend/TryRecv`（`:1250`/`:1316`）、`Close`（`:1367`）、`RefillBufferLocked`（`:3190`，
   把缓冲空位分给等待发送者）、`Select`（实现 `src/concurrency/channel.cpp:524`）
 - 底层：等待节点（`PendingSend`/`PendingRecv`）用每节点 32 位 `signal` 原子字 +
   futex/park 协议；`WaitForChange` 另用 `core::ParkingCondition m_change_cv`
-  （见 `docs/modules/channel.md` §3.4/§3.5）
+  （见 `docs/modules/context-channel.md` §3.4/§3.5）
 - 命名：旧名 `Channel` 已于 2026-11-24 改为 `ContextChannel`；新 `Channel<T, Cap>`
   （原 `FastChannel`）的状态机见 `fast_channel.hpp`，不在本文范围。
 

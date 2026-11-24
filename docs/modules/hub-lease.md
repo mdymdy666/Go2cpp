@@ -323,4 +323,4 @@ lease.Renew();
 - `collab/jinshan-requests.md` §REQ-003 / §REQ-005；
 - `include/go2cpp/tools/streams.hpp`（`streams::Closer`）；
 - `include/go2cpp/concurrency/context.hpp`（`DoneSignal::AddCallback/RemoveCallback`）；
-- 同目录 `docs/modules/channel.md`（本仓库模块文档格式参考）。
+- 同目录 `docs/modules/context-channel.md`（本仓库模块文档格式参考）。

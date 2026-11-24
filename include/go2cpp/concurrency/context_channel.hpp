@@ -1,10 +1,10 @@
 /**
- * @file concurrency/channel.hpp
+ * @file go2cpp/concurrency/context_channel.hpp
  * @brief Go 风格 channel 与 select 的完整实现（模板，header-only）。
  *
  * ## 模块定位
  *
- * `Channel<T>` 是 Go `chan T` 的对应物：带缓冲/无缓冲、`Send/Recv/TrySend/
+ * `ContextChannel<T>` 是 Go `chan T` 的对应物：带缓冲/无缓冲、`Send/Recv/TrySend/
  * TryRecv/Close`（没有 Go 的 `range` 语法糖，排空请循环 `Recv`），语义与
  * Go 的 `hchan` 对齐（预分配环形缓冲 +
  * `sendx/recvx/dataqsiz`，**刻意不用 `std::deque`**，见 §缓冲策略）。
@@ -12,7 +12,7 @@
  * 它建在同步原语之上、业务代码之下：
  *
  * - 业务层（`example/concurrency/channel_full.cpp`、`http2` 的流控实验、
- *   压测的 ping-pong）直接使用 `Channel<T>`；
+ *   压测的 ping-pong）直接使用 `ContextChannel<T>`；
  * - `Select` 系列（`SelectValue`/`SelectCase`/`SelectWaitState`）把「多个
  *   channel 同时等待」编译成一次轮询 + 一个等待节点，供 `select { case <-ch: }`
  *   形态的代码使用；
@@ -21,13 +21,13 @@
  *
  * ## 本文件定义什么
  *
- * - `ChannelStatus`：操作结果（Ready/WouldBlock/Closed/AlreadyClosed/Cancelled/
+ * - `ContextChannelStatus`：操作结果（Ready/WouldBlock/Closed/AlreadyClosed/Cancelled/
  *   DeadlineExceeded/Empty/Invalid）；
- * - `ChannelSendResult<T>` / `ChannelRecvResult<T>`：带状态与值的返回结构；
+ * - `ContextChannelSendResult<T>` / `ContextChannelRecvResult<T>`：带状态与值的返回结构；
  * - `SelectValue` / `SelectCaster` / `SelectCase` / `SelectProbe` /
  *   `SelectWaitState`：select 的编译期分发与运行期等待节点；
- * - `RingBuffer<T>`：`Channel<T>` 的环形缓冲（就地构造，`cap==0` 不分配）；
- * - `Channel<T>` 及其只读/只写视图（`SendOnlyChannel`/`RecvOnlyChannel`）。
+ * - `RingBuffer<T>`：`ContextChannel<T>` 的环形缓冲（就地构造，`cap==0` 不分配）；
+ * - `ContextChannel<T>` 及其只读/只写视图（`SendOnlyChannel`/`RecvOnlyChannel`）。
  *
  * ## 缓冲策略（为什么不用 std::deque）
  *
@@ -41,8 +41,8 @@
  *
  * ## 阅读建议
  *
- * 先看 `ChannelStatus` 与两个 Result 结构建立「操作可能返回什么」的心智模型；
- * 再看 `Channel<T>` 的 Send/Recv/Close；最后看 `Select*` —— 它把 N 个 channel
+ * 先看 `ContextChannelStatus` 与两个 Result 结构建立「操作可能返回什么」的心智模型；
+ * 再看 `ContextChannel<T>` 的 Send/Recv/Close；最后看 `Select*` —— 它把 N 个 channel
  * 的等待折叠成一个 `SelectWaitState`，理解关键是「先轮询、再登记、最后 park」。
  *
  * ## 边界与陷阱
@@ -50,14 +50,14 @@
  * - 无缓冲 channel 的 `Send` 会等到有接收者（会 park），`cap==0` 不分配缓冲；
  * - `Close` 后 `Recv` 返回 `kClosed`；对已关闭的 channel `Send` 返回
  *   `kClosed`（可区分、不抛异常）；`kAlreadyClosed` 只用于重复 `Close()`；
- * - `ChannelSendResult`/`ChannelRecvResult` 标了 `[[nodiscard]]`：忽略
+ * - `ContextChannelSendResult`/`ContextChannelRecvResult` 标了 `[[nodiscard]]`：忽略
  *   Send/Recv 返回值会在编译期告警——关闭后的 `kClosed` 绝不能被当成
  *   发送成功；需要“关闭即异常”的调用方用 `SendOrThrow`（抛
  *   `std::logic_error("send on closed channel")`，对齐 Go 的 panic）；
  * - 排空语义：关闭后仍能把缓冲区里的剩余值读完，再收 `kClosed` 退出
  *   （没有 `Range` 成员，需要调用方循环 `Recv`）；
  * - 手动 Fiber（未归属 Scheduler）里 `Send`/`Recv`/`Select` 返回明确的
- *   `kNoScheduler`（不再是笼统的 `kInvalid`），`ChannelStatusName()` 与
+ *   `kNoScheduler`（不再是笼统的 `kInvalid`），`ContextChannelStatusName()` 与
  *   `error->Message()` 都能读出原因；该场景下 `ParkingCondition` 返回
  *   `kCancelled` —— 两者语义不同，别当成等价。
  */
@@ -107,8 +107,8 @@
 namespace go2cpp {
 
 // 等待节点用 `shared_ptr<Task>` 保活受管等待的 Task（见 WaitNodeBase::task）。
-// 这里只做前置声明：channel.hpp 不能包含 scheduler.hpp（那个头很重，而且会把
-// 调度器内部结构暴露给每个 Channel 使用者）；Task 的完整定义只在
+// 这里只做前置声明：context_channel.hpp 不能包含 scheduler.hpp（那个头很重，而且会把
+// 调度器内部结构暴露给每个 ContextChannel 使用者）；Task 的完整定义只在
 // src/concurrency/channel.cpp 里使用。
 //
 // `go2cpp::Task` 是 `scheduler::Task` 的别名（scheduler.hpp 里
@@ -121,9 +121,9 @@ using Task = scheduler::Task;
 
 
 /**
- * @brief 把 `ChannelStatus` 转成稳定的可读名（日志、测试断言、异常文本用）。
+ * @brief 把 `ContextChannelStatus` 转成稳定的可读名（日志、测试断言、异常文本用）。
  *
- * @param status [in] 任意 `ChannelStatus` 值。
+ * @param status [in] 任意 `ContextChannelStatus` 值。
  * @return 形如 `"kNoScheduler"` 的静态字符串；未知值返回 `"kUnknown"`。
  *         调用方**不要**释放返回值（静态存储，进程生命周期有效）。
  */
@@ -154,12 +154,12 @@ inline const char* ContextChannelStatusName(ContextChannelStatus status) noexcep
 }
 
 /**
- * @brief 把 `ChannelStatus` 翻译成具体含义与调用方处置建议。
+ * @brief 把 `ContextChannelStatus` 翻译成具体含义与调用方处置建议。
  *
- * @param status [in] 任意 `ChannelStatus` 值。
+ * @param status [in] 任意 `ContextChannelStatus` 值。
  * @return 静态字符串（进程生命周期有效，不需释放）；描述「为什么得到这个
  *         状态、接下来该怎么做」，而不是重复枚举名。未知值返回
- *         `"unknown ChannelStatus"`。
+ *         `"unknown ContextChannelStatus"`。
  *
  * @note `noexcept` 且无分配，可在错误构造与日志热路径直接调用；
  *       它是诊断接口，不参与控制流。
@@ -196,7 +196,7 @@ inline const char* ContextChannelStatusMessage(ContextChannelStatus status) noex
              "Fiber）；调用方应改用非阻塞接口或先绑定 Scheduler，"
              "不要原地重试";
   }
-  return "unknown ChannelStatus";
+  return "unknown ContextChannelStatus";
 }
 
 /** @brief 判断状态是否代表一次可交付的结果。
@@ -231,7 +231,7 @@ ErrorPtr ChannelNoSchedulerError() noexcept;
 
 namespace detail {
 
-/// ChannelStatus → 资源事件结果（稳定映射；只用于诊断字段）。
+/// ContextChannelStatus → 资源事件结果（稳定映射；只用于诊断字段）。
 inline go2cpp::debug::ResourceResult ChannelDebugResult(
     ContextChannelStatus status) noexcept {
   switch (status) {
@@ -275,12 +275,12 @@ inline constexpr std::uint32_t ChannelDebugValueFlags() noexcept {
 
 
 /**
- * @brief Channel 发送操作的状态和错误结果。
+ * @brief ContextChannel 发送操作的状态和错误结果。
  *
  * @note 本类型标了 `[[nodiscard]]`：`Send`/`SendFor`/`TrySend` 的返回值
  *       不允许静默丢弃。关闭后 `Send` 返回 `kClosed`（可区分、不抛异常），
  *       丢弃它等于把“消息没发出去”伪装成成功；需要关闭即异常的代码改用
- *       `Channel<T>::SendOrThrow`。
+ *       `ContextChannel<T>::SendOrThrow`。
  */
 struct [[nodiscard]] ContextChannelSendResult {
   ContextChannelStatus status{ContextChannelStatus::kInvalid};
@@ -306,9 +306,9 @@ struct [[nodiscard]] ContextChannelSendResult {
 };
 
 /**
- * @brief `Channel::Close()` 的结果。
+ * @brief `ContextChannel::Close()` 的结果。
  *
- * @details 字段与 `ChannelSendResult` 一致，便于继续按状态判断；但本类型
+ * @details 字段与 `ContextChannelSendResult` 一致，便于继续按状态判断；但本类型
  *   **不标** `[[nodiscard]]`——Go 的 `close(ch)` 没有返回值，关闭是幂等
  *   清理动作，忽略其结果不属于“静默丢消息”。真正需要强制检查的是
  *   `Send`/`Recv`，它们的返回类型仍是 `[[nodiscard]]`。
@@ -330,7 +330,7 @@ struct ContextChannelCloseResult {
   }
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return Ok(); }
-  /// @brief 兼容旧代码：允许用 `ChannelSendResult` 接收 Close 的结果。
+  /// @brief 兼容旧代码：允许用 `ContextChannelSendResult` 接收 Close 的结果。
   operator ContextChannelSendResult() const { return {status, error}; }
 };
 
@@ -373,7 +373,7 @@ inline void ObserveParkDurationNs(long long parked_ns) noexcept {
   }
 }
 
-// 在不持有 Channel::m_mutex 的情况下等待 `signaled` 被 release 置位。
+// 在不持有 ContextChannel::m_mutex 的情况下等待 `signaled` 被 release 置位。
 // 返回 true 表示等到；false 表示预算耗尽，调用方应重新加锁并转入 park。
 //
 // 每 512 次 PAUSE（约 4.5µs）让出一次 CPU：如果对端恰好被调度到同一个核
@@ -400,7 +400,7 @@ inline bool SpinForSignal(const std::atomic<bool>& signaled) noexcept {
   return signaled.load(std::memory_order_acquire);
 }
 
-// 在不持有 Channel::m_mutex 的情况下等待**通道代际**变化（有缓冲通道的
+// 在不持有 ContextChannel::m_mutex 的情况下等待**通道代际**变化（有缓冲通道的
 // 「等空位 / 等数据」）。返回 true 表示代际已推进，调用方应重新加锁重试；
 // false 表示预算耗尽，调用方应转入 park。
 //
@@ -435,15 +435,15 @@ inline bool SpinForChange(const std::atomic<std::uint64_t>& generation,
 //
 // 设计要点（对应 docs/research/go-channel-opt.md §7 P0 #1/#2/#3/#4/#5）：
 //
-// 1. **等待队列归 Channel 所有**：节点是侵入式双链表，队列只持裸指针；
-//    入队/出队/摘链全部在 Channel 自旋锁内完成，notify 不再经过
+// 1. **等待队列归 ContextChannel 所有**：节点是侵入式双链表，队列只持裸指针；
+//    入队/出队/摘链全部在 ContextChannel 自旋锁内完成，notify 不再经过
 //    ParkingCondition 的内部 deque 与内部锁。
 // 2. **节点池化**：节点从线程本地空闲链取还（上限 128，对应 Go 的
 //    `p.sudogbuf[128]`），稳态每次阻塞收发 0 次堆分配。
 // 3. **per-node futex**：每个节点有自己的 32 位唤醒字，唤醒方只推进目标
 //    节点的字并 FUTEX_WAKE(1)（审计 D2：共享字会唤醒错节点）。
 // 4. **取消不持节点**：Context 回调只持 `weak_ptr<CancelHub>` + token，
-//    在 hub 锁与 Channel 锁内按 token 定位节点，CAS signal 后唤醒。
+//    在 hub 锁与 ContextChannel 锁内按 token 定位节点，CAS signal 后唤醒。
 //    回调从不直接解引用队列外的节点，节点生命周期完全由等待者栈帧持有。
 // 5. **不能持锁 park**：自旋锁只在极短的临界区内持有；等待者入队后立刻
 //    解锁，futex/调度器 park 都发生在锁外。
@@ -452,7 +452,7 @@ inline bool SpinForChange(const std::atomic<std::uint64_t>& generation,
 /// @brief 等待节点的唤醒协议状态（锁外原子字，只负责「可以醒了」）。
 enum class WaitSignal : std::uint32_t {
   kWaiting = 0,
-  /// @brief 已被交接/已放入值（结果细节仍在 Channel 锁内）。
+  /// @brief 已被交接/已放入值（结果细节仍在 ContextChannel 锁内）。
   kReady = 1,
   /// @brief 通道已关闭。
   kClosed = 2,
@@ -470,7 +470,7 @@ inline constexpr std::uint64_t kCancelAddressMask = 0x0000FFFFFFFFFFFFULL;
 /// @brief 等待节点公共头：池化、侵入式链表、per-node futex、Fiber 绑定。
 ///
 /// 生命周期契约：节点地址由等待者线程独占（池也是线程本地的），
-/// Channel 队列与取消回调只允许在持有 Channel 锁时访问节点；等待者退出
+/// ContextChannel 队列与取消回调只允许在持有 ContextChannel 锁时访问节点；等待者退出
 /// 等待并归还池之后，任何路径都不再持有该地址。
 struct WaitNodeBase {
   /// @brief 唤醒协议字；交接方用 CAS 0→kReady/kClosed/kCancelled 决定唯一赢家。
@@ -481,10 +481,10 @@ struct WaitNodeBase {
   std::atomic<std::uint32_t> parked{0};
   /// @brief 取消回调定位节点用的身份（每次从池取出时递增，复用地址后必变）。
   std::uint32_t generation{0};
-  /// @brief 侵入式双向链表指针（仅 Channel 锁内读写）。
+  /// @brief 侵入式双向链表指针（仅 ContextChannel 锁内读写）。
   WaitNodeBase* next{nullptr};
   WaitNodeBase* prev{nullptr};
-  /// @brief 是否仍在 Channel 队列中（锁内维护）。
+  /// @brief 是否仍在 ContextChannel 队列中（锁内维护）。
   bool linked{false};
   /// @brief 是否由受管 Fiber 等待（true 时走 Scheduler park/wake）。
   bool managed{false};
@@ -529,11 +529,11 @@ struct WaitNodeBase {
   bool IsSelect() const noexcept { return select_state != nullptr; }
 };
 
-/// @brief 取消回调与 Channel 生命周期的解耦点。
+/// @brief 取消回调与 ContextChannel 生命周期的解耦点。
 ///
-/// Context 可能比 Channel 活得久；回调只持 `weak_ptr<CancelHub>`，Channel
+/// Context 可能比 ContextChannel 活得久；回调只持 `weak_ptr<CancelHub>`，ContextChannel
 /// 析构时在 hub 锁内把 owner 置空，之后到达的回调看到空指针直接返回。
-/// 锁序固定为 hub.mutex → Channel 锁，析构路径先置空再 Close，不构成环。
+/// 锁序固定为 hub.mutex → ContextChannel 锁，析构路径先置空再 Close，不构成环。
 template <typename ChannelT>
 struct CancelHub {
   std::mutex mutex;
@@ -675,7 +675,7 @@ class WaitNodePool {
 
 // ---- 自旋锁：无竞争一次 CAS，有竞争先 PAUSE 自旋，最后 futex 兜底 ----
 
-/// @brief 仅供 Channel 队列使用的互斥门（自旋 + futex）。
+/// @brief 仅供 ContextChannel 队列使用的互斥门（自旋 + futex）。
 ///
 /// 为什么不是自研的两态 spinlock：那版 `exchange(0) + FUTEX_WAKE(1)` 依赖
 /// 「被唤醒者一定会接手锁并继续唤醒链」。实测 MPMC 绑定 2 核时该依赖不成立
@@ -684,7 +684,7 @@ class WaitNodePool {
 ///
 /// 这里复用审计过的 `core::FutexMutex`（locked+waiters 双位状态、唤醒链确认
 /// 有人接手、对「被唤醒者已退出」继续唤醒下一个），并在外层加 64 次 PAUSE
-/// 自旋：Channel 临界区只有几十条指令，短竞争完全在用户态解决；只有真正
+/// 自旋：ContextChannel 临界区只有几十条指令，短竞争完全在用户态解决；只有真正
 /// 久的竞争才进入 FUTEX_WAIT。**任何时候都不允许持本锁 park。**
 class ChannelSpinLock {
  public:
@@ -746,7 +746,7 @@ void ChannelWakeManaged(WaitNodeBase* node) noexcept;
 }  // namespace detail
 
 
-/** @brief Channel 接收操作的值、成功标记和状态。 */
+/** @brief ContextChannel 接收操作的值、成功标记和状态。 */
 template <typename T>
 struct [[nodiscard]] ContextChannelRecvResult {
   std::optional<T> value;
@@ -783,7 +783,7 @@ struct [[nodiscard]] ContextChannelRecvResult {
  * 依赖：Context 负责取消/截止时间，ParkingCondition 负责等待唤醒，
  * SelectWaitState 负责多路 select 的单赢家。对上层提供容量为 0 的无缓冲
  * 通道、容量大于 0 的 FIFO 缓冲通道、Send/Recv/Try/超时/关闭以及方向性
- * 视图。Channel 拥有等待节点和缓冲值，不拥有生产者/消费者任务；对象必须
+ * 视图。ContextChannel 拥有等待节点和缓冲值，不拥有生产者/消费者任务；对象必须
  * 长于仍在使用它的等待者。T 必须可无异常移动构造和析构，内建 select 对
  * T 还要求可复制；不可复制值可通过 SelectValue 自定义路径承载。
  */
@@ -797,7 +797,7 @@ namespace detail {
 // 不变量：m_count == 0 表示空；m_count == m_capacity 表示满；
 //         有效元素位于 [m_head, m_head + m_count) 按 m_capacity 取模的区间内。
 //
-// 注：所有操作由 Channel::m_mutex 串行化（见 Channel 的锁序说明）。曾评估
+// 注：所有操作由 ContextChannel::m_mutex 串行化（见 ContextChannel 的锁序说明）。曾评估
 // 「分离的生产/消费锁」与「无锁索引」：单线程路径确实更快，但 select 的
 // 探测-回滚、等待者直接交接都要与缓冲共享同一临界区，改造面覆盖
 // Send/Recv/Select/Close 全部路径；本次只保留经压测验证的版本（见
@@ -932,14 +932,14 @@ class RingBuffer final {
 }  // namespace detail
 
 /**
- * @brief Channel 的只读调试快照（与元素类型 T 无关，便于 debug 层统一序列化）。
+ * @brief ContextChannel 的只读调试快照（与元素类型 T 无关，便于 debug 层统一序列化）。
  *
  * ## 语义
  * - `length` 是缓冲区当前元素数（不含正在交接的等待者）；
  * - `send_waiters/recv_waiters` 是已登记等待队列长度；
  * - `select_senders/select_receivers` 是上述队列中由 select 注册的节点数；
  * - `change_waiters` 是当前 park 在状态变化条件变量上的线程/G 数。
- * 全部字段在同一次持锁读取中采集；不改变 Channel 状态。
+ * 全部字段在同一次持锁读取中采集；不改变 ContextChannel 状态。
  */
 struct ChannelDebugSnapshot {
     std::size_t capacity{0};
@@ -953,7 +953,7 @@ struct ChannelDebugSnapshot {
     std::uint64_t generation{0};
 };
 
-/** * @brief 支持 Fiber 与线程并发的 FIFO Channel。
+/** * @brief 支持 Fiber 与线程并发的 FIFO ContextChannel。
  * @details capacity=0 时为无缓冲 rendezvous，正值时使用有界 FIFO 缓冲；
  *          关闭会唤醒所有发送者和接收者，Select 通过内部等待节点接入。
  */
@@ -966,9 +966,9 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 #endif
 {
   static_assert(std::is_nothrow_move_constructible<T>::value,
-                "Channel<T> requires a nothrow move constructor");
+                "ContextChannel<T> requires a nothrow move constructor");
   static_assert(std::is_nothrow_destructible<T>::value,
-                "Channel<T> requires a nothrow destructor");
+                "ContextChannel<T> requires a nothrow destructor");
 
  public:
   using Ptr = std::shared_ptr<ContextChannel<T>>;
@@ -976,8 +976,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   using TimePoint = ContextTimePoint;
 
   // 创建容量为 capacity 的通道；capacity==0 表示无缓冲。
-  /** @brief 创建指定容量的 Channel。@param capacity 0 表示无缓冲。
-   * @return 新建的 Channel 共享指针；非空，容量按 capacity 归一化。
+  /** @brief 创建指定容量的 ContextChannel。@param capacity 0 表示无缓冲。
+   * @return 新建的 ContextChannel 共享指针；非空，容量按 capacity 归一化。
    */
   static Ptr Create(std::size_t capacity = 0) {
     return std::make_shared<ContextChannel<T>>(capacity);
@@ -985,8 +985,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 
   explicit ContextChannel(std::size_t capacity = 0)
       : m_capacity(capacity), m_buffer(capacity) {
-    // 取消回调只持 weak_ptr<CancelHub>，因此 Channel 不是 shared_ptr 管理时
-    // 也不会出现「回调访问已析构 Channel」的窗口。
+    // 取消回调只持 weak_ptr<CancelHub>，因此 ContextChannel 不是 shared_ptr 管理时
+    // 也不会出现「回调访问已析构 ContextChannel」的窗口。
     m_cancel_hub = std::make_shared<detail::CancelHub<ContextChannel<T>>>();
     m_cancel_hub->owner = this;
 #if defined(GO2CPP_DEBUG_DUMP) && GO2CPP_DEBUG_DUMP
@@ -994,7 +994,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 #endif
   }
   ~ContextChannel() noexcept {
-    // 先切断取消回调进入 Channel 的通道，再唤醒剩余等待者。
+    // 先切断取消回调进入 ContextChannel 的通道，再唤醒剩余等待者。
     if (m_cancel_hub) {
       std::lock_guard<std::mutex> gate(m_cancel_hub->mutex);
       m_cancel_hub->owner = nullptr;
@@ -1009,7 +1009,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   ContextChannel& operator=(const ContextChannel&) = delete;
 
   // 返回固定容量（不含当前缓冲长度）。
-  /** @brief 返回 Channel 容量。
+  /** @brief 返回 ContextChannel 容量。
    * @return 创建时指定的缓冲容量；0 表示无缓冲通道。
    */
   std::size_t Capacity() const noexcept { return m_capacity; }
@@ -1022,7 +1022,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     return m_buffer.size();
   }
   // 查询通道是否已关闭。
-  /** @brief 返回 Channel 是否已关闭。
+  /** @brief 返回 ContextChannel 是否已关闭。
    * @return true 表示通道已关闭；关闭后 Len 可能仍非 0（剩余元素可继续接收）。
    */
   bool IsClosed() const {
@@ -1207,7 +1207,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
    *        `panic("send on closed channel")`；调用方**不要**吞掉，
    *        这是编程错误（向已关闭 channel 发送）。
    * @throw std::runtime_error 其它非成功状态（取消/超时/手动 Fiber 无法
-   *        park 等），`what()` 包含 `ChannelStatusName(status)`；调用方
+   *        park 等），`what()` 包含 `ContextChannelStatusName(status)`；调用方
    *        **应该**按可恢复失败处理。
    *
    * ## 定位
@@ -1217,7 +1217,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
    *
    * ## 并发/失败语义
    * - 等价于 `Send` + 结果判定，不改变 channel 状态机；
-   * - 关闭判定复用 `ChannelSendResult::Closed()`，与 `Send` 的关闭路径同源；
+   * - 关闭判定复用 `ContextChannelSendResult::Closed()`，与 `Send` 的关闭路径同源；
    * - 只在 `Send` 返回后（锁外）抛异常，不会把异常带进等待队列。
    */
   void SendOrThrow(T value, const ContextPtr& context = {}) {
@@ -1231,7 +1231,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     }
   }
 
-  // 最多等待 timeout 发送；返回 ChannelSendResult 状态和错误。
+  // 最多等待 timeout 发送；返回 ContextChannelSendResult 状态和错误。
   ContextChannelSendResult SendFor(T value, Duration timeout,
                             const ContextPtr& context = {}) {
     try {
@@ -1482,7 +1482,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   }
 
   /**
-   * @brief Doctor 专用：对阻塞在 Channel 上的等待者发一次 **spurious wake**。
+   * @brief Doctor 专用：对阻塞在 ContextChannel 上的等待者发一次 **spurious wake**。
    *
    * ## 语义（为什么安全）
    *
@@ -1495,7 +1495,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
    *   ParkingCondition 等待者），避免伪造 select 就绪；
    * - `WaitForChange` 观察者只重检 generation，不递增就不会被误判为变化。
    *
-   * 因此它是「唤醒后重新检查条件」的可安全重试操作，不会改变 Channel
+   * 因此它是「唤醒后重新检查条件」的可安全重试操作，不会改变 ContextChannel
    * 的可见行为；用于诊断线程在全局卡死时踢一下等待者（例如确认它们确实
    * 只是等待，而不是唤醒令牌丢失）。
    *
@@ -1545,7 +1545,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   // 也不会把 generation 变化漏给已经在等待的调用者。
   /// @brief 等待通道代际变化，直到超时或被唤醒。
   bool WaitForChange(std::uint64_t generation, Duration timeout) const {
-    // 注册（Channel 自旋锁内）与等待（m_change_mutex + ParkingCondition）分开：
+    // 注册（ContextChannel 自旋锁内）与等待（m_change_mutex + ParkingCondition）分开：
     // 自旋锁绝不能在持有时 park。注册时先检查代际，闭合「通知先于注册」的
     // 窗口；通知方在自旋锁内推进代际、解锁后再拿 m_change_mutex 广播，因此
     // 谓词检查与 notify 之间不会丢唤醒。
@@ -1998,9 +1998,9 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
    * ## 与 P0 前的区别
    *
    * - 不再有 `core::ParkingCondition cv`：唤醒直接推进节点自己的 futex 字；
-   * - 不再是 `shared_ptr`：节点由等待者线程从 `WaitNodePool` 取还，Channel
+   * - 不再是 `shared_ptr`：节点由等待者线程从 `WaitNodePool` 取还，ContextChannel
    *   队列只持裸指针；取消回调按（地址, generation）定位，不持有节点；
-   * - 结果标志（`accepted`/`closed`/`status`/`error`）仍由 Channel 自旋锁
+   * - 结果标志（`accepted`/`closed`/`status`/`error`）仍由 ContextChannel 自旋锁
    *   保护，`signal` 原子字只负责「可以醒了」的唤醒协议，两者都按
    *   「先写锁内标志、再发布 signal、最后唤醒」的固定顺序写入。
    *
@@ -2033,7 +2033,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   /**
    * @brief 一个被登记的接收者（无缓冲、或缓冲已空时挂在 `m_receivers`）。
    *
-   * 与 `PendingSend` 对称：`ready` ↔ `accepted`；两者都由 Channel 自旋锁
+   * 与 `PendingSend` 对称：`ready` ↔ `accepted`；两者都由 ContextChannel 自旋锁
    * 保护，唤醒协议走同一个 `signal`/`seq` 原子字。`ready && ok` 时
    * `value` 必有值；`ok == false` 时 `value` 为空（关闭）。
    */
@@ -2087,7 +2087,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     return ++generation;
   }
 
-  /// @brief 持 Channel 锁调用：推进目标节点自己的 futex 字并定向唤醒。
+  /// @brief 持 ContextChannel 锁调用：推进目标节点自己的 futex 字并定向唤醒。
   /// @note 调用前必须已经在锁内写完结果标志并发布 `signal`。
   static void WakeNodeLocked(detail::WaitNodeBase* node) noexcept {
     if (node->managed) {
@@ -2110,7 +2110,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   /**
    * @brief 取消回调入口：按（地址, generation）定位节点并唤醒。
    *
-   * 回调只持 `weak_ptr<CancelHub>`；这里在 Channel 锁内定位，节点若已
+   * 回调只持 `weak_ptr<CancelHub>`；这里在 ContextChannel 锁内定位，节点若已
    * 不在队列（交接完成/等待者已退出）就直接返回，绝不访问队列外节点。
    */
   void CancelWaiter(std::uint64_t address, std::uint32_t generation) noexcept {
@@ -2149,8 +2149,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 
   /// @brief 注册「到期/取消时唤醒该节点」的 Context 回调。
   ///
-  /// @warning 必须在**不持有 Channel 锁**时调用：Context 已取消时
-  ///          `AddCallback` 会同步执行回调，而回调会走 hub.mutex → Channel
+  /// @warning 必须在**不持有 ContextChannel 锁**时调用：Context 已取消时
+  ///          `AddCallback` 会同步执行回调，而回调会走 hub.mutex → ContextChannel
   ///          锁；自旋锁不可重入，持锁注册会立刻自锁。
   /// @return 回调 id；无 context 时为 0。分配失败向上抛，由调用方清理。
   DoneSignal::CallbackId AddCancelCallback(const ContextPtr& context,
@@ -2165,8 +2165,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     // 现在拆成两个 8 字节：
     // - `hub`：裸指针。生命周期契约与 `this` 相同 —— 本回调由
     //   `CallbackGuard` 在等待返回前 `RemoveCallback`，所以回调最多活到
-    //   「等待结束」；等待期间调用者正阻塞在 Channel 成员函数里，Channel
-    //   （连同它持有的 CancelHub）必然存活。Channel 析构会先把
+    //   「等待结束」；等待期间调用者正阻塞在 ContextChannel 成员函数里，ContextChannel
+    //   （连同它持有的 CancelHub）必然存活。ContextChannel 析构会先把
     //   `hub->owner` 置空，那里仍然加 hub 锁，因此不会读到半销毁的 owner。
     // - `packed`：48 位节点地址 + 16 位 generation（截断理由见
     //   CancelOneLocked 的比较处）。
@@ -2187,7 +2187,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     });
   }
 
-  /// @brief 等待节点被唤醒/取消/超时。返回时 Channel 锁未持有。
+  /// @brief 等待节点被唤醒/取消/超时。返回时 ContextChannel 锁未持有。
   void WaitOnNode(detail::WaitNodeBase* node,
                   const std::optional<TimePoint>& deadline) {
     if (!node->managed) {
@@ -2270,7 +2270,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     return false;
   }
 
-  /// @brief 通道对象（`Channel<T>` 本体）的起始地址。
+  /// @brief 通道对象（`ContextChannel<T>` 本体）的起始地址。
   std::uint64_t MigrationObjectAddress() const noexcept override {
     return reinterpret_cast<std::uint64_t>(this);
   }
@@ -2371,7 +2371,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   }
 
   /**
-   * @brief 快路径的状态变化发布（必须在持 Channel 自旋锁时调用）。
+   * @brief 快路径的状态变化发布（必须在持 ContextChannel 自旋锁时调用）。
    *
    * ## 为什么需要门控
    *
@@ -2411,7 +2411,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
    * @param deadline 绝对超时点；`nullopt` 表示无限等待。
    * @param context 可选的取消上下文；`Done()` 被触发时唤醒并返回 `kCancelled`。
    * @param nonblocking 非阻塞模式：无法立即完成时返回 `kWouldBlock` 而不是 park。
-   * @return `ChannelSendResult`，`status` 说明结局，`error` 在失败时非空。
+   * @return `ContextChannelSendResult`，`status` 说明结局，`error` 在失败时非空。
    *
    * ## 定位
    *
@@ -2459,7 +2459,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
       return context_status;
     }
 
-    // step2: 全程只持 Channel 自旋锁；park 前一定解锁。
+    // step2: 全程只持 ContextChannel 自旋锁；park 前一定解锁。
     std::unique_lock<detail::ChannelSpinLock> lock(m_lock);
     bool spin_attempted = false;
   retry_fast_path:
@@ -2606,7 +2606,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
       return {ContextChannelStatus::kNoScheduler, ChannelNoSchedulerError()};
     }
     m_senders.push_back(node);
-    // 窗口闭合：注册取消回调期间释放过 Channel 锁，可能已有接收者入队或
+    // 窗口闭合：注册取消回调期间释放过 ContextChannel 锁，可能已有接收者入队或
     // 缓冲出现空位。如果此刻直接去睡，两个方向会各自在队列里互等（P0
     // 第一版的挂起根因）。这里在同一临界区内撤销入队并完成发送。
     if (!m_receivers.empty()) {
@@ -2713,8 +2713,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 #else
     GO2CPP_DEBUG_EVENT(kChannelSend, 0, m_capacity);
 #endif
-    // 注册取消回调必须在不持 Channel 锁时进行：若 context 已取消，
-    // AddCallback 会同步执行回调，而回调需要 Channel 锁（自旋锁不可重入）。
+    // 注册取消回调必须在不持 ContextChannel 锁时进行：若 context 已取消，
+    // AddCallback 会同步执行回调，而回调需要 ContextChannel 锁（自旋锁不可重入）。
     CallbackGuard callback_guard{context};
     if (context) {
       lock.unlock();
@@ -2844,7 +2844,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
     bool spin_attempted = false;
   retry_fast_path:
     if (!m_buffer.empty()) {
-      // Channel<T> 要求值类型移动构造不抛异常，因此提取队首值不会因异常
+      // ContextChannel<T> 要求值类型移动构造不抛异常，因此提取队首值不会因异常
       // 留下损坏的缓冲元素。
       T value = std::move(m_buffer.front());
       m_buffer.pop_front();
@@ -3075,7 +3075,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 #else
     GO2CPP_DEBUG_EVENT(kChannelRecv, 0, m_capacity);
 #endif
-    // 注册取消回调必须在不持 Channel 锁时进行（原因见 SendUntil）。
+    // 注册取消回调必须在不持 ContextChannel 锁时进行（原因见 SendUntil）。
     CallbackGuard callback_guard{context};
     if (context) {
       lock.unlock();
@@ -3283,12 +3283,12 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   /// @brief 关闭/状态代际（原子：Generation() 需要无锁读；热路径已门控不写）。
   // mutable：WaitForChange 是 const 方法，注册时可能补推一次代际（P2-07）。
   mutable std::atomic<std::uint64_t> m_generation{0};
-  /// @brief 取消回调与 Channel 生命周期的解耦点（弱引用捕获）。
+  /// @brief 取消回调与 ContextChannel 生命周期的解耦点（弱引用捕获）。
   std::shared_ptr<detail::CancelHub<ContextChannel<T>>> m_cancel_hub;
 };
 
 
-/// @brief 创建指定容量的 Channel 智能指针。
+/// @brief 创建指定容量的 ContextChannel 智能指针。
 template <typename T>
 ContextChannelPtr<T> MakeChannel(std::size_t capacity = 0) {
   return ContextChannel<T>::Create(capacity);
@@ -3307,8 +3307,8 @@ ContextChannelRecvResult<T> RecvChecked(const ContextChannelPtr<T>& channel,
 /**
  * 只发送通道视图。
  *
- * 依赖：共享 Channel<T>；对上层仅暴露 Send/TrySend/Close 等发送侧能力，
- * 不允许接收。视图不拥有独立缓冲区，底层 Channel 必须在使用期间存活。
+ * 依赖：共享 ContextChannel<T>；对上层仅暴露 Send/TrySend/Close 等发送侧能力，
+ * 不允许接收。视图不拥有独立缓冲区，底层 ContextChannel 必须在使用期间存活。
  */
 template <typename T>
 class SendOnlyChannel final {
@@ -3320,7 +3320,7 @@ class SendOnlyChannel final {
     return SendChecked(m_channel, std::move(value), context);
   }
 
-  /// @brief 同 `Channel<T>::SendOrThrow`；nil 视图抛 `std::runtime_error`。
+  /// @brief 同 `ContextChannel<T>::SendOrThrow`；nil 视图抛 `std::runtime_error`。
   /// @param value [in] 待发送值；移动进通道。
   /// @param context [in] 可为空的 ContextPtr；非空时取消/到期会提前失败。
   void SendOrThrow(T value, const ContextPtr& context = {}) const {
@@ -3384,8 +3384,8 @@ class SendOnlyChannel final {
 /**
  * 只接收通道视图。
  *
- * 依赖：共享 Channel<T>；对上层仅暴露 Recv/TryRecv 等接收侧能力，不允许
- * 发送或关闭。视图不拥有独立缓冲区，底层 Channel 必须在使用期间存活。
+ * 依赖：共享 ContextChannel<T>；对上层仅暴露 Recv/TryRecv 等接收侧能力，不允许
+ * 发送或关闭。视图不拥有独立缓冲区，底层 ContextChannel 必须在使用期间存活。
  */
 template <typename T>
 class RecvOnlyChannel final {
@@ -3439,19 +3439,19 @@ class RecvOnlyChannel final {
   friend SelectCase RecvCase(const RecvOnlyChannel<U>& channel);
 };
 
-/// @brief 把双向 Channel 适配为只发送视图。
+/// @brief 把双向 ContextChannel 适配为只发送视图。
 template <typename T>
 SendOnlyChannel<T> AsSendOnly(const ContextChannelPtr<T>& channel) {
   return SendOnlyChannel<T>(channel);
 }
 
-/// @brief 把双向 Channel 适配为只接收视图。
+/// @brief 把双向 ContextChannel 适配为只接收视图。
 template <typename T>
 RecvOnlyChannel<T> AsRecvOnly(const ContextChannelPtr<T>& channel) {
   return RecvOnlyChannel<T>(channel);
 }
 
-// 检查型自由函数把 nil 通道行为显式化：可空 ChannelPtr 返回 kNil，避免
+// 检查型自由函数把 nil 通道行为显式化：可空 ContextChannelPtr 返回 kNil，避免
 // 像 Go 的 nil 通道一样永久等待。
 /// @brief 发送一个值并返回带状态的结果；nil 通道永久等待。
 template <typename T>

@@ -4,7 +4,7 @@
 > 构建 `.build-t3-concurrency`（Release，`GO2CPP_WITH_TLS=OFF`、`GO2CPP_WITH_BENTO=OFF`）。
 > 本文是**迁移手册**，只回答「怎么写、怎么不踩坑」；内部设计与逐接口说明见
 > [`fiber.md`](fiber.md)、[`scheduler.md`](scheduler.md)、[`sync.md`](sync.md)、
-> [`channel.md`](channel.md)。与本文冲突时以模块文档为准，并回来修本文。
+> [`context-channel.md`](context-channel.md)。与本文冲突时以模块文档为准，并回来修本文。
 
 ---
 
@@ -398,7 +398,7 @@ void Handle(go2cpp::ContextPtr ctx, LegacyPool& pool) {
 - 执行体与栈：[`fiber.md`](fiber.md)、[`../fiber_guide.md`](../fiber_guide.md)
 - 调度器与 `BlockingRegion`：[`scheduler.md`](scheduler.md)
 - 锁与等待底座：[`sync.md`](sync.md)、[`../hook-blocking-policy.md`](../hook-blocking-policy.md)
-- 通道与 `Select`：[`channel.md`](channel.md)
+- 通道与 `Select`：[`context-channel.md`](context-channel.md)
 - 性能数据与口径：[`../reports/2026-10-30-performance.md`](../reports/2026-10-30-performance.md)、
   [`../reports/2026-10-31-verify-final.md`](../reports/2026-10-31-verify-final.md)
 - 遗留项：[`../reports/2026-10-31-base-backlog.md`](../reports/2026-10-31-base-backlog.md)
