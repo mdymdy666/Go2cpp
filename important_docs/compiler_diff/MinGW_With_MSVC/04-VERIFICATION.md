@@ -317,5 +317,8 @@ debug_scheduler（待复验）、bench_tunnel（0.07% 环境 flaky）。
   - 它的 `HandleAllocate` 也**忽略 `emplace` 返回值**且用 `store(size)`——已修为「`inserted.second==false` → 回错误 + 关 fd」+ `fetch_add(1)`；
   - **10 次仍 3 红**（r1/r5/r8）；**日志证据**：server 端 `[srv] ok` **101 次**，但最后一次 `size=100` → **有 1 个 client 的 `Endpoint`
     与另一个相同**（101 个 transport 的端口复用），其 `Allocate` 走「已存在 → 刷新 → Ok」分支（**不新增 allocation**）→ `allocation_count` 少 1；
-  - **结论：测试侧问题（端点唯一性），非产品缺陷**；建议测试生成 101 个唯一端口或降低 `client_count`；修复（emplace 检查 + fetch_add）
-    本身正确，保留。
+  - **2026-11-26 11:27 修正**：加打印验证后发现 **`UdpTransport::LocalEndpoint().port()` 在 Start 后仍为 0**（102 个 transport 中 12 个
+    打印 0，其余非 0 端口**无重复**）——**「端点复用」推测不成立**（server 端 key 来自 `recvfrom` 源地址，是真实端口）；
+    **`[srv] ok` 101 次但末次 `size=100` 的矛盾仍未解释**（`emplace` 全成功时 size 应为 101）——**根因待进一步**（疑点：
+    `m_allocations` 的 `EndpointHash` 碰撞、或 `size()` 读取时序）；
+  - 修复（emplace 检查 + fetch_add）本身正确，保留；**本条仍记为未根除**。
