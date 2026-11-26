@@ -130,7 +130,7 @@
 | 16 | **明文 token**（C3） | `tunnel/client.cpp:575-583`；**依赖 C1** |
 | 17 | **relay_stop flaky**（10 次 3 红） | 修了 5 轮未根除；`[srv] ok` 101 vs `size=100` 矛盾未解；**已按 B 接受**（04 §9.11） |
 | 18 | **tunnel 吞吐/延迟疑回归**（p50 6.80 vs 1.47 ms） | **已归因**（延迟由 T-04 `621f116` 引入 +209%；吞吐 1951 不可复现、T-04 −17%、HEAD −4.5%；见 `module-audit-network.md` §4.1）；**修复未做** |
-| 19 | **`TSAN_DEBUG_DUMP=ON` 的 9 个既有 race** | `sync.cpp:2704` 锁外读 `m_waiters.size()`；非本次范围 |
+| 19 | **`TSAN_DEBUG_DUMP=ON` 的 sync 调试读 race** | **已修（core-v2）**：CV `:2704` + WaitGroup `:3240` 改原子镜像；ON 配置 TSan `CLEAN`（0 warnings） |
 | 20 | **全项目无熔断器** | 仅拒绝式保护（503/ResourceExhausted/TURN Insufficient Capacity） |
 
 ### 5.7 强项（巡检确认）

@@ -13,7 +13,7 @@
 | C2 | metrics | `TextWriter::Histogram` 无长度校验 → 越界读（`bounds[0..count-1]`/`cumulative[0..count]`） | `prometheus.hpp:242-256` + `prometheus.cpp:500-516` | ❌ 需修 |
 | C3 | metrics | `BucketQuantile` 信任调用方长度 → 越界读 | `prometheus.hpp:160-180` + `prometheus.cpp:594-613` | ❌ 需修 |
 | C4 | metrics | `Attach` 捕获裸 `this`，endpoint 先于 server 销毁 → UAF | `endpoint.hpp:120-140` | ❌ 需修 |
-| C5 | relay | 时间点加法溢出（`m_stall_start + m_stall_timeout`、`Clock::now() + m_timeout`）= UB | `relay_pipe.cpp:318`、`lease.cpp:53` | ❌ 需修（clamp ≤1 天） |
+| C5 | relay | ~~时间点加法溢出~~ **已修（2026-11-26 复核）**：`SaturatingAdd` 定义于 `relay_pipe.cpp:141`，已用于 `:352`（stall）与 `:742`（write_timeout）；`lease.hpp:98-101` 声明 timeout ≤1 天封顶 | `relay_pipe.cpp:141` | ✅ 已修 |
 | C6 | media | `examples/media_e2e`/`audio_e2e` 链接失败（缺 `fec_controller`/`reorder_histogram` 库） | 报告 §5 | ❌ 示例构建缺陷 |
 
 ### P1

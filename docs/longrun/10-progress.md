@@ -3149,3 +3149,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   空载复测待做。
 - **结论**：四维「稳定 强 / 性能 强（保留）/ 扩展 强 / 可用 中偏强」；Top：`sync.md` 66 处 + `scheduler.md` 55 处行号仍待批量符号化（P2）。
 - **提交**：`0c55625`（报告 151 行 + 4 文件修复）。
+
+### 2026-11-26 15:40 网络/数据/工具组 v2 巡检 + sync TSan race 修复
+
+- **网络组 v2**（`module-audit-network-v2.md` 138 行）：tunnel 5,501,130 checks/0、rpc 166+206+184/0（Stop 5002 ms）、
+  p2p 26/0、relay_pipe 725.2 MiB/s；新增 P0/P1=0；发现 `docs/modules/relay.md` 不存在、台账 C5 滞后；改 `tunnel.md:11` 1 行。
+- **数据组 v2**（112 行）：ctest 33/33（33.46 s）、kv 2,438,133/0、json 27,634、compress 1,540、metrics 2,293/0；
+  KInline 大档 deque 1.02/string 1.14/map 1.09/set 1.12、pq 0.96；P0/P1=0；P2 6 项（ASan 未重跑、区间 insert 未测等）。
+- **工具组 v2**（112 行）：**旧 P2-7「debug 无单测」被证伪**（tests/debug 20 个 test_*.cpp、19 注册）；debug 4 独立 ctest 通过；
+  P2：`test_replay_sink_lifetime.cpp` 未注册、overhead 仅 v5 数据、`streams` 过滤 >180 s 未定性。
+- **sync TSan race 修复**（核心组 P2）：`sync.cpp:2704`（CV Wait）与 `:3240`（WaitGroup Wait）DEBUG 事件锁外读非原子
+  `m_waiters.size()` → 改原子镜像；TSan ON 红（3 warnings / RACES_OR_ERRORS）→ **绿（race warnings total: 0 / CLEAN）**；
+  `run_tsan.sh` 注释同步更正（原写「9 个全部 2704」不准确）。
+- **台账**：C5 核实已修（`SaturatingAdd` + lease ≤1 天封顶），状态改 ✅。
