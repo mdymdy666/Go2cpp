@@ -243,6 +243,27 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_resource_history_stress COMMAND go2cpp_resource_history_stress)
     set_tests_properties(go2cpp_resource_history_stress PROPERTIES TIMEOUT 120)
 
+    # ---- 回放 sink 生命周期回归（P2-09 #2）----
+    # tests/debug/run_replay_sink_lifetime.sh 的同源 CMake 注册：只依赖
+    # debug_event_ring.cpp 与头文件，不链接 go2cpp_runtime；因此 target 级打开
+    # GO2CPP_DEBUG_DUMP=1，默认（DEBUG_DUMP=OFF）构建也能编译并跑该用例。
+    add_executable(go2cpp_debug_replay_lifetime_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/test_replay_sink_lifetime.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/debug/debug_event_ring.cpp)
+    target_compile_definitions(go2cpp_debug_replay_lifetime_test PRIVATE
+        GO2CPP_DEBUG_DUMP=1)
+    target_include_directories(go2cpp_debug_replay_lifetime_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(go2cpp_debug_replay_lifetime_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    target_link_libraries(go2cpp_debug_replay_lifetime_test PRIVATE
+        Threads::Threads ${CMAKE_DL_LIBS})
+    add_test(NAME go2cpp_debug_replay_lifetime_test
+             COMMAND go2cpp_debug_replay_lifetime_test)
+    set_tests_properties(go2cpp_debug_replay_lifetime_test
+                         PROPERTIES TIMEOUT 120)
+
     # ---- SUBSCRIBE 实时推送 demo（仅 GO2CPP_DEBUG_DUMP=ON）----
     # 不注册 ctest（保持用例总数不变）：由 tests/debug/run_subscribe_demo.sh
     # 在测试脚本里做端到端演示与验收。
