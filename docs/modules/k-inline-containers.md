@@ -1,7 +1,7 @@
 # KInline 容器系列总览
 
 > 本文是 `include/go2cpp/container/k_inline_*.hpp` 与 `include/go2cpp/tools/k_inline_vector.hpp`
-> 的模块级说明：设计定位、9 个容器的对标关系、三档性能、与 std 的取舍、使用建议。
+> 的模块级说明：设计定位、10 个容器的对标关系、三档性能、与 std 的取舍、使用建议。
 > 所有数字来自本仓库 `tests/bench/bench_kinline.cpp` 的三轮复测（方法见文末）。
 
 ## 1. 定位
@@ -20,7 +20,7 @@ KInline 系列是**不依赖 STL 容器**（`std::deque/list/vector/string/unord
 **不追求**：与 std 的 100% 接口覆盖（见各头文件的「对标 STL 的差异表」）、自定义 allocator、
 有序 map/set。
 
-## 2. 9 个容器总览
+## 2. 容器总览（10 个类型）
 
 | 容器 | 头文件 | 对标 | 内联容量 | 溢出结构 | 零分配阈值 | 迭代器 |
 |---|---|---|---|---|---|---|
@@ -35,7 +35,10 @@ KInline 系列是**不依赖 STL 容器**（`std::deque/list/vector/string/unord
 | `KInlineStack<T,N>` | `container/k_inline_stack.hpp` | `std::stack` | 由 deque 决定 | 固定 `KInlineDeque` 底 | ≤N | 无（适配器） |
 | `KInlineQueue<T,N>` | `container/k_inline_queue.hpp` | `std::queue` | 由 deque 决定 | 固定 `KInlineDeque` 底 | ≤N | 无（适配器） |
 
-> 9 个「实体容器」= deque/list/string/vector/unordered_map/unordered_set/map/set + stack/queue 适配器。
+> 10 个类型 = 8 个「实体容器」（deque/list/string/vector/unordered_map/unordered_set/map/set）
+> + 2 个适配器（stack/queue）；`container/` 目录有 9 个 `k_inline_*.hpp`，`KInlineVector` 在 `tools/k_inline_vector.hpp`。
+> 默认 N（与代码默认模板参数一致）：list/map/set/unordered_map/unordered_set = 8；string = 15；
+> deque/stack/queue = `KInlineDefaultCapacity<T>()` = `512 / sizeof(T)`（至少 1）；vector 无默认 N。
 > map/set 是 unordered 版本的**类型别名**（`using KInlineMap = KInlineUnorderedMap`），不另写一套实现。
 
 ## 3. 三档性能（ratio = std_ns / KInline_ns，>1 表示 KInline 更快）

@@ -11,7 +11,7 @@
 1. **Go 标准库 `container/*` 适配**：`heap`、`list`、`ring`，语义逐条对齐 Go（`Ring.Link/Unlink`
    的指针级返回值、`List.Remove` 后 `Element*` 的失效规则等）。
 2. **KInline 系列**：不依赖任何 STL 容器的「小容器」实现，元素数 ≤ N 时零堆分配，
-   超过 N 后进入自研堆结构。共 9 个实体容器 + `KInlineStack/KInlineQueue` 两个适配器。
+   超过 N 后进入自研堆结构。共 8 个实体容器 + `KInlineStack/KInlineQueue` 两个适配器（10 个类型）。
 
 模块内所有实现都是 header-only 模板；`src/container/container.cpp` 只做头文件自包含检查。
 
@@ -23,7 +23,7 @@
 | `container/heap.hpp` | Go `container/heap` | 单独 include 可缩短编译 |
 | `container/list.hpp` | Go `container/list` | 同上 |
 | `container/ring.hpp` | Go `container/ring` | 同上 |
-| `container/k_inline_*.hpp` | 8 个 KInline 容器 | 同上 |
+| `container/k_inline_*.hpp` | 9 个 KInline 容器头 | 同上 |
 | `tools/k_inline_vector.hpp` | `KInlineVector`（位于 tools 模块目录） | 同上 |
 
 ## 3 API 概览
@@ -35,7 +35,7 @@
   节点为 `Element*`（`Next/Prev/Value`）。
 - `ring`：`Next/Prev/Move/Link/Unlink/Do/Len`；`Link` 返回链接前的 `r.Next()`，`Unlink` 返回被摘下的子环。
 
-### KInline 9 容器
+### KInline 容器（8 实体 + 2 适配器；Stack/Queue 合并一行）
 
 | 容器 | 对标 | 溢出结构 |
 |---|---|---|
