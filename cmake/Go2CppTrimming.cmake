@@ -181,8 +181,12 @@ foreach(_mod IN LISTS GO2CPP_TRIM_ALL_MODULES)
     endif()
 endforeach()
 
+# 全量测试集（Go2CppTests.cmake 的 go2cpp_tests）链接全部 core 模块库：
+# 只要**任一**模块（含 core 模块）被 GO2CPP_MODULE_<X>=OFF 裁掉，全量
+# 测试集就无法链接成立。因此 FULL_MODULES 必须覆盖 core + upper 全清单，
+# 让裁剪构建统一退化到 Go2CppCoreTests.cmake 的按模块守卫测试集。
 set(GO2CPP_FULL_MODULES TRUE)
-foreach(_mod IN LISTS GO2CPP_TRIM_UPPER_MODULES)
+foreach(_mod IN LISTS GO2CPP_TRIM_ALL_MODULES)
     string(TOUPPER "${_mod}" _MOD)
     if (NOT GO2CPP_MODULE_${_MOD})
         set(GO2CPP_FULL_MODULES FALSE)

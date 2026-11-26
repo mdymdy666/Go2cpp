@@ -93,11 +93,17 @@ if (NOT WIN32)
 endif()
 
 # ---- 基础模块：math / rand / path / container ------------------------------
+if (TARGET go2cpp_math)
 go2cpp_core_add_unit_test(go2cpp_math_test tests/math/test_math.cpp
     go2cpp_math 300)
+endif()
+if (TARGET go2cpp_rand)
 go2cpp_core_add_unit_test(go2cpp_rand_test tests/math/test_rand.cpp
     go2cpp_rand 300)
+endif()
 
+# 裁剪守卫：path 模块 OFF 时不生成其测试（否则链接 -lgo2cpp_path 失败）
+if (TARGET go2cpp_path)
 go2cpp_core_add_unit_test(go2cpp_path_test tests/path/test_path.cpp
     go2cpp_path 300)
 target_compile_definitions(go2cpp_path_test PRIVATE
@@ -106,7 +112,11 @@ go2cpp_core_add_unit_test(go2cpp_path_filepath_test
     tests/path/test_path_filepath.cpp go2cpp_path 300)
 go2cpp_core_add_unit_test(go2cpp_path_cross_test
     tests/path/test_path_cross.cpp go2cpp_path 300)
+endif()
 
+
+# 裁剪守卫：container 模块 OFF 时不生成其测试（实测改动前链接失败）
+if (TARGET go2cpp_container)
 add_executable(go2cpp_container_test
     ${PROJECT_SOURCE_DIR}/tests/container/container_test_main.cpp
     ${PROJECT_SOURCE_DIR}/tests/container/test_heap.cpp
@@ -122,14 +132,20 @@ target_compile_options(go2cpp_container_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 add_test(NAME go2cpp_container_test COMMAND go2cpp_container_test)
 set_tests_properties(go2cpp_container_test PROPERTIES TIMEOUT 300)
+endif()
+
 
 # ---- config（含 reflect 文本编解码与 SO manifest）--------------------------
+# 裁剪守卫：config 模块 OFF 时不生成其测试
+if (TARGET go2cpp_config)
 go2cpp_core_add_unit_test(go2cpp_config_registry_macro_test
     tests/config/test_config_registry_macro.cpp go2cpp_config 120)
 go2cpp_core_add_unit_test(go2cpp_config_reflect_test
     tests/config/test_config_reflect.cpp go2cpp_config 180)
 go2cpp_core_add_unit_test(go2cpp_so_manifest_test
     tests/config/test_so_manifest.cpp go2cpp_config 180)
+endif()
+
 
 # ---- log 缓冲区（自带 src/logging/log.cpp，不链 runtime，避免符号重复）----
 add_executable(go2cpp_log_buffer_test
@@ -142,6 +158,8 @@ target_compile_options(go2cpp_log_buffer_test PRIVATE
 add_test(NAME go2cpp_log_buffer_test COMMAND go2cpp_log_buffer_test)
 set_tests_properties(go2cpp_log_buffer_test PROPERTIES TIMEOUT 120)
 
+# 裁剪守卫：compress 模块 OFF 时不生成其测试（内部 NOT WIN32 边界保留）
+if (TARGET go2cpp_compress)
 # ---- compress（POSIX-only 的两个目标保持原平台边界）-----------------------
 if (NOT WIN32)
     add_executable(go2cpp_compress_sentinel_test
@@ -185,8 +203,12 @@ target_compile_options(go2cpp_compress_cross_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 add_test(NAME go2cpp_compress_cross_test COMMAND go2cpp_compress_cross_test)
 set_tests_properties(go2cpp_compress_cross_test PROPERTIES TIMEOUT 180)
+endif()
+
 
 # ---- encoding / hash --------------------------------------------------------
+# 裁剪守卫：encoding 模块 OFF 时不生成其测试
+if (TARGET go2cpp_encoding)
 add_executable(go2cpp_encoding_test
     ${PROJECT_SOURCE_DIR}/tests/encoding/encoding_test_main.cpp
     ${PROJECT_SOURCE_DIR}/tests/encoding/test_base64.cpp
@@ -205,7 +227,11 @@ target_compile_options(go2cpp_encoding_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 add_test(NAME go2cpp_encoding_test COMMAND go2cpp_encoding_test)
 set_tests_properties(go2cpp_encoding_test PROPERTIES TIMEOUT 300)
+endif()
 
+
+# 裁剪守卫：hash 模块 OFF 时不生成其测试
+if (TARGET go2cpp_hash)
 add_executable(go2cpp_hash_test
     ${PROJECT_SOURCE_DIR}/tests/hash/hash_test_main.cpp
     ${PROJECT_SOURCE_DIR}/tests/hash/test_hash_vectors.cpp
@@ -222,3 +248,5 @@ target_compile_options(go2cpp_hash_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 add_test(NAME go2cpp_hash_test COMMAND go2cpp_hash_test)
 set_tests_properties(go2cpp_hash_test PROPERTIES TIMEOUT 300)
+endif()
+
