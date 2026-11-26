@@ -3257,3 +3257,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - 验证：`bash scripts/quick_regression.sh` → 3/3 OK、`[RESULT] PASS`；
   `--with-ctest` → 10/10 passed、6.61 s。
 - 实现注意：checks 取**最后一行**（fast_channel 输出含中间检查点，取 head 会误报 63）。
+
+### 2026-11-26 17:40 并行批次：OOM 注入 / Rehash 修复 / Host 约束 / tools 注册 / 文档 9 篇
+
+- **KInline OOM 注入**（`3891bde`）：测试专用宏 `GO2CPP_KINLINE_TEST_ALLOC_INJECTION`（生产 no-op）+ 6 个分配点钩子
+  + 6 组失败用例；**377,214 checks/0**（带宏）/ 377,026（不带）；ASan 0 报告；变异红→绿。
+- **Rehash 泄漏修复**（`b4f1b90`）：OOM 变异暴露的真实缺陷——`nodes` 分配在 try 外、`bucket_ids` 失败时泄漏；
+  改为 try 内保护（map/set 各 +4/−3）+ 4 个新用例；**377,434 checks/0**；修复前 failures=2
+  （`test_kinline.cpp:2794/2845`）红 → 绿；ASan 0 报告。
+- **tunnel `/__tunnel__/*` Host 约束**（`614832b`）：`--domain` 模式下 Host 必须属于 display_host/domain/子域，
+  空/外域 → 403；**tunnel_test 5,501,146 checks/0**；变异关校验 → 4 failures 红 → 绿。
+- **tools KInline 注册**（`1d4e35f`）：`tests/tools/test_k_inline.cpp` 此前**未注册**；新增
+  `go2cpp_tools_k_inline_test`（**130 checks/0**）；红（0 tests）→ 绿（1 passed）。
+- **文档 9 篇**（`507b0ac`）：config/os/logging/fiber/mcp/context-channel/io/metrics/timer 行号引用 **882→171**（删 711 处）。
+- 并行：storage 持久化 bench（进行中）、API 冻结基线复核（进行中）。
