@@ -3271,3 +3271,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `go2cpp_tools_k_inline_test`（**130 checks/0**）；红（0 tests）→ 绿（1 passed）。
 - **文档 9 篇**（`507b0ac`）：config/os/logging/fiber/mcp/context-channel/io/metrics/timer 行号引用 **882→171**（删 711 处）。
 - 并行：storage 持久化 bench（进行中）、API 冻结基线复核（进行中）。
+
+### 2026-11-26 18:40 收尾批次汇总（API 基线 / rpc TLS / tls_alpn / KInline / storage / Go API）
+
+- **API 冻结基线**（`c025f6d`/`383eb0c`）：复扫 3978→4011→**修正 4007**（排除 `kinline_detail`/`kinline_test_hook`）；
+  `API-CHANGELOG` 补 4 条（`sse/net::kNoTimeout`、KInline 12 公开符号、`debug::RegisterChannel` 签名、http3 `verify_peer` 默认值语义变更）。
+- **rpc TLS 示例**（`bcddccb`）：660 行可编译示例，TLS1.3 握手 + 1 次 RPC 调用跑通（rc=0）。
+- **tls_alpn 入 ctest**（`0e58acd`）：UNIX+openssl 条件注册，1/1 passed（0.33 s）；修 `-days 1` 旧证书复用 bug。
+- **KInline**（`962bd98`）：`inline_capacity()` 用例 +56 行，checks 377,434→**377,444**；容器文档口径修正
+  （`9d2efb6`：8 实体 + 2 适配器 = 10 类型，默认 N 表注）。
+- **storage**（`8c77c87`/`683afc4`/`0412d52`）：kv bench 5 轮（Put 494.13 ns/op、CV 8.35%，与旧事件流基线不可比）；
+  崩溃恢复测试核实（22 checks、ctest 1/1）；`sync_writes` 耐久性档位文档。
+- **Go API 覆盖**（`a0fe15b`）：**956/3370 = 28.37%**（54 包）；52 包子集 942/3320/818 不变；明示「818/818」为弱口径。
+- **module-status 增量**（`5fb93f0`）：17 项关闭、3 个 P1 仍开放。
+- **并行中**：json 性能时效复核、tools 测试地图。
