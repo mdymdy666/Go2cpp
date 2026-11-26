@@ -8,6 +8,10 @@
 # 不新增库目标：新增的两个 .cpp 直接挂到已存在的 go2cpp_metrics 上，
 # install(EXPORT) 的模块清单保持不变。
 
+# GO2CPP_MODULE_METRICS=OFF 时 go2cpp_metrics 目标不存在（见
+# Go2CppModules.cmake 的模块包裹）：整个文件跳过，避免 target_sources/
+# target_link_libraries 对不存在的目标报配置错误。
+if (TARGET go2cpp_metrics)
 target_sources(go2cpp_metrics PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/metrics/prometheus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/metrics/endpoint.cpp)
@@ -48,4 +52,7 @@ if (GO2CPP_BUILD_TESTS)
         message(STATUS
             "go2cpp_metrics_endpoint_test skipped: GO2CPP_WITH_BENTO=OFF")
     endif()
+endif()
+else()
+    message(STATUS "Prometheus metrics: OFF (GO2CPP_MODULE_METRICS=OFF)")
 endif()

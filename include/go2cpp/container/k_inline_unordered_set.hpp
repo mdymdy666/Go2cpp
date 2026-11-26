@@ -281,14 +281,42 @@ public:
         return 1;
     }
 
+    /**
+     * @brief 删除区间 [first, last)，返回 last 之后的位置。
+     *
+     * @details 与 map 版本同构：内联元素删除会前移后续元素，`last` 的
+     *          `m_index` 因此失效；拆成「内联段按固定下标反复删 + 哈希段
+     *          按稳定节点指针逐个删」两段，避免删空后继续 `erase(end())`。
+     */
     iterator erase(const_iterator first, const_iterator last) {
-        while (first != last) {
-            first = erase(first);
+        if (first == last) {
+            return last.m_heap_mode
+                       ? iterator(this, true, last.m_bucket, last.m_node)
+                       : iterator(this, last.m_index);
         }
-        if (last.m_heap_mode) {
-            return iterator(this, true, last.m_bucket, last.m_node);
+        if (!first.m_heap_mode) {
+            const size_type begin_index = first.m_index;
+            size_type inline_end = last.m_heap_mode ? m_size : last.m_index;
+            if (inline_end > m_size) {
+                inline_end = m_size;
+            }
+            const size_type count =
+                inline_end > begin_index ? inline_end - begin_index : 0;
+            for (size_type i = 0; i < count; ++i) {
+                (void)erase(const_iterator(this, begin_index));
+            }
+            if (!last.m_heap_mode) {
+                const size_type remaining = last.m_index - count;
+                return remaining < m_size ? iterator(this, remaining)
+                                          : NextHeapIterator(0);
+            }
         }
-        return iterator(this, last.m_index);
+        const_iterator cursor =
+            first.m_heap_mode ? first : const_iterator(NextHeapIterator(0));
+        while (cursor != last) {
+            cursor = erase(cursor);
+        }
+        return iterator(this, true, cursor.m_bucket, cursor.m_node);
     }
 
     iterator find(const T& value) {
@@ -483,12 +511,20 @@ private:
         m_bucket_count = new_count;
     }
 
-    /// @brief 内联元素迁移到哈希表（强异常保证，见 map 版本说明）。
+    /**
+     * @brief 内联元素迁移到哈希表（强异常保证，见 map 版本说明）。
+     *
+     * @note 临时数组用 `::operator new` 裸内存块而非栈数组：N 取大值时
+     *       `Node* staging[N]` 会爆栈；本容器也不允许引入 STL 容器。
+     */
     void MigrateInlineToHeap() {
-        Node* staging[N];
-        size_type buckets[N];
+        Node** staging =
+            static_cast<Node**>(::operator new(sizeof(Node*) * N));
+        size_type* buckets = nullptr;
         size_type count = 0;
         try {
+            buckets =
+                static_cast<size_type*>(::operator new(sizeof(size_type) * N));
             for (; count < m_size; ++count) {
                 T copy(*EntryPtr(count));
                 staging[count] =
@@ -501,6 +537,8 @@ private:
             for (size_type i = 0; i < count; ++i) {
                 FreeNode(staging[i]);
             }
+            ::operator delete(buckets);
+            ::operator delete(staging);
             throw;
         }
         for (size_type i = 0; i < m_size; ++i) {
@@ -512,6 +550,8 @@ private:
             EntryPtr(i)->~T();
         }
         m_size = 0;
+        ::operator delete(buckets);
+        ::operator delete(staging);
     }
 
     iterator NextHeapIterator(size_type bucket) {

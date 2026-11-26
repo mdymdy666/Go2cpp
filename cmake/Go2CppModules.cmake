@@ -50,6 +50,7 @@ add_library(go2cpp_error ${CMAKE_CURRENT_SOURCE_DIR}/src/error/legacy.cpp)
 
 # 自研 JSON 引擎（include/go2cpp/json + src/json）：monitor 的 Snapshot
 # 序列化与 tools/json.hpp 的解析入口都基于它，不依赖任何第三方 JSON 单头。
+if (GO2CPP_MODULE_JSON)
 add_library(go2cpp_json
     ${CMAKE_CURRENT_SOURCE_DIR}/src/json/core/conversion.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/json/core/decimal.cpp
@@ -60,6 +61,7 @@ add_library(go2cpp_json
     ${CMAKE_CURRENT_SOURCE_DIR}/src/json/scan.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/json/writer.cpp)
 target_link_libraries(go2cpp_json PUBLIC go2cpp_error)
+endif()
 
 # 跨平台基础件（platform/ 三件：WakeEvent / LastError / SteadyClock）
 # 差异见 docs/plans/cross-platform-plan.md §1.3；Windows 需链接 ws2_32（WSAGetLastError）。
@@ -320,9 +322,11 @@ add_library(go2cpp_config
 
 # math 模块：Go math 最小子集。绝大多数函数委托 libm；Max/Min 与 Modf 的
 # 特殊值语义按 Go 文档自实现（详见 include/go2cpp/math/math.hpp）。
+if (GO2CPP_MODULE_MATH)
 add_library(go2cpp_math
     ${CMAKE_CURRENT_SOURCE_DIR}/src/math/math.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/math/exp_log.cpp)
+endif()
 # math/rand 模块：xoshiro256** + splitmix64 播种；全局函数用 std::mutex 保护，
 # 本地 Rand 实例不加锁（对齐 Go 的顶层函数 / *rand.Rand 划分）。
 add_library(go2cpp_rand ${CMAKE_CURRENT_SOURCE_DIR}/src/math/rand.cpp)
@@ -362,8 +366,10 @@ add_library(go2cpp_path
 # container 模块：Go `container/heap`、`container/list`、`container/ring`。
 # 三个容器都是 header-only 模板；container.cpp 只做头文件自包含检查，
 # 同时提供真实 library target，以复用项目按模块安装/导出的机制。
+if (GO2CPP_MODULE_CONTAINER)
 add_library(go2cpp_container
     ${CMAKE_CURRENT_SOURCE_DIR}/src/container/container.cpp)
+endif()
 
 # compress 模块：Go `compress/flate`、`compress/zlib`、`compress/gzip` 的薄封装。
 # **自研 DEFLATE**：LZ77 滑动窗口 + 固定 Huffman 编码在 src/compress/
@@ -371,6 +377,7 @@ add_library(go2cpp_container
 # deflate_reader.hpp。RFC 1950/1952 的头尾与 adler32 由本模块实现；
 # CRC-32（gzip）复用 hash 模块的 PCLMULQDQ 实现（见下面的链接说明），
 # 因此不再需要 find_package(ZLIB)，也不链接 libz。
+if (GO2CPP_MODULE_COMPRESS)
 add_library(go2cpp_compress
     ${CMAKE_CURRENT_SOURCE_DIR}/src/compress/compress.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/compress/deflater.cpp
@@ -381,9 +388,11 @@ add_library(go2cpp_compress
 # go2cpp_hash：gzip 解压的 CRC-32 直接复用 hash 模块的 PCLMULQDQ 实现
 # （go2cpp::hash::Crc32），compress 不再自建一份 CRC 表/折叠代码。
 target_link_libraries(go2cpp_compress PUBLIC go2cpp_error go2cpp_hash)
+endif()
 
 # encoding 模块：Go `encoding/{base64,hex,binary,csv}` 的 C++ 对应实现。
 # 纯 CPU、无 IO / 调度依赖，只链接 error（错误身份锚点）。
+if (GO2CPP_MODULE_ENCODING)
 add_library(go2cpp_encoding
     ${CMAKE_CURRENT_SOURCE_DIR}/src/encoding/base64.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/encoding/hex.cpp
@@ -392,11 +401,13 @@ add_library(go2cpp_encoding
 target_link_libraries(go2cpp_encoding PUBLIC go2cpp_error)
 set_target_properties(go2cpp_encoding PROPERTIES EXPORT_NAME encoding)
 add_library(go2cpp::encoding ALIAS go2cpp_encoding)
+endif()
 
 # hash 模块：Go hash/crc32、hash/adler32 与 crypto/md5|sha1|sha256 的零依赖实现。
 # CRC32 = 基础 256 表 + slicing-by-8；Adler32 = 5552 分块；MD5/SHA-1/SHA-256 按
 # RFC 1321 / FIPS 180-4 自实现。统一 Hash 接口对齐 Go hash.Hash 的 Sum/Write 语义。
 # 无 error 依赖：本模块不返回 go2cpp::Error，只返回摘要字节。
+if (GO2CPP_MODULE_HASH)
 add_library(go2cpp_hash
     ${CMAKE_CURRENT_SOURCE_DIR}/src/hash/adler32.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/hash/crc32.cpp
@@ -406,6 +417,7 @@ add_library(go2cpp_hash
     ${CMAKE_CURRENT_SOURCE_DIR}/src/hash/sha256.cpp)
 set_target_properties(go2cpp_hash PROPERTIES EXPORT_NAME hash)
 add_library(go2cpp::hash ALIAS go2cpp_hash)
+endif()
 
 # hook 目标按平台分派（P0-1）：原先外层是 `Linux AND GO2CPP_BUILD_HOOK`，
 # 内层再判 `if(WIN32)`——内层永远为假，于是 hook_win32_stub.cpp 从未被编译。
@@ -451,7 +463,9 @@ add_library(go2cpp_runtime INTERFACE)
 add_library(go2cpp::runtime ALIAS go2cpp_runtime)
 
 set_target_properties(go2cpp_error PROPERTIES EXPORT_NAME error)
-set_target_properties(go2cpp_json PROPERTIES EXPORT_NAME json)
+if (TARGET go2cpp_json)
+        set_target_properties(go2cpp_json PROPERTIES EXPORT_NAME json)
+endif()
 set_target_properties(go2cpp_control_flow PROPERTIES EXPORT_NAME control_flow)
 set_target_properties(go2cpp_context PROPERTIES EXPORT_NAME context)
 set_target_properties(go2cpp_channel PROPERTIES EXPORT_NAME channel)
@@ -468,11 +482,17 @@ set_target_properties(go2cpp_io PROPERTIES EXPORT_NAME io)
 set_target_properties(go2cpp_network PROPERTIES EXPORT_NAME network)
 set_target_properties(go2cpp_log PROPERTIES EXPORT_NAME log)
 set_target_properties(go2cpp_config PROPERTIES EXPORT_NAME config)
-set_target_properties(go2cpp_math PROPERTIES EXPORT_NAME math)
+if (TARGET go2cpp_math)
+        set_target_properties(go2cpp_math PROPERTIES EXPORT_NAME math)
+endif()
 set_target_properties(go2cpp_rand PROPERTIES EXPORT_NAME rand)
 set_target_properties(go2cpp_path PROPERTIES EXPORT_NAME path)
-set_target_properties(go2cpp_container PROPERTIES EXPORT_NAME container)
-set_target_properties(go2cpp_compress PROPERTIES EXPORT_NAME compress)
+if (TARGET go2cpp_container)
+        set_target_properties(go2cpp_container PROPERTIES EXPORT_NAME container)
+endif()
+if (TARGET go2cpp_compress)
+        set_target_properties(go2cpp_compress PROPERTIES EXPORT_NAME compress)
+endif()
 if (TARGET go2cpp_hook)
     set_target_properties(go2cpp_hook PROPERTIES EXPORT_NAME hook)
 endif()
@@ -482,7 +502,9 @@ set_target_properties(go2cpp_runtime PROPERTIES EXPORT_NAME runtime)
 # are not a second library or ABI; they only make add_subdirectory consumers
 # use the same names as find_package consumers.
 add_library(go2cpp::error ALIAS go2cpp_error)
-add_library(go2cpp::json ALIAS go2cpp_json)
+if (TARGET go2cpp_json)
+        add_library(go2cpp::json ALIAS go2cpp_json)
+endif()
 add_library(go2cpp::control_flow ALIAS go2cpp_control_flow)
 add_library(go2cpp::context ALIAS go2cpp_context)
 add_library(go2cpp::channel ALIAS go2cpp_channel)
@@ -495,11 +517,17 @@ add_library(go2cpp::network ALIAS go2cpp_network)
 add_library(go2cpp::log ALIAS go2cpp_log)
 add_library(go2cpp::config ALIAS go2cpp_config)
 add_library(go2cpp::os ALIAS go2cpp_os)
-add_library(go2cpp::math ALIAS go2cpp_math)
+if (TARGET go2cpp_math)
+        add_library(go2cpp::math ALIAS go2cpp_math)
+endif()
 add_library(go2cpp::rand ALIAS go2cpp_rand)
 add_library(go2cpp::path ALIAS go2cpp_path)
-add_library(go2cpp::container ALIAS go2cpp_container)
-add_library(go2cpp::compress ALIAS go2cpp_compress)
+if (TARGET go2cpp_container)
+        add_library(go2cpp::container ALIAS go2cpp_container)
+endif()
+if (TARGET go2cpp_compress)
+        add_library(go2cpp::compress ALIAS go2cpp_compress)
+endif()
 if (TARGET go2cpp_hook)
     add_library(go2cpp::hook ALIAS go2cpp_hook)
 endif()
@@ -507,19 +535,23 @@ endif()
 # metrics 模块：Counter / Gauge / Histogram + Prometheus 文本导出。
 # 并发安全：Counter/Gauge 用 atomic，Histogram 每桶一个 atomic。
 # 无外部依赖；Render() 输出符合 Prometheus 文本格式（已用 prometheus_client 验证）。
+if (GO2CPP_MODULE_METRICS)
 add_library(go2cpp_metrics src/metrics/metrics.cpp)
 set_target_properties(go2cpp_metrics PROPERTIES EXPORT_NAME metrics)
 add_library(go2cpp::metrics ALIAS go2cpp_metrics)
+endif()
 
 # 事件环（EventRing）：scheduler/io 在 GO2CPP_DEBUG_DUMP=ON 时**直接调用**
 # EventRing::Record，所以它的实现不能放在 go2cpp_debug 里 —— 否则
 # scheduler/io 必须反向链接 go2cpp_debug，与 go2cpp_debug -> scheduler 构成
 # 目标依赖环，只链接 scheduler 的测试目标会得到 undefined reference。
 # 拆成零依赖小库后：scheduler/io -> debug_event -> libc，debug -> debug_event。
+if (GO2CPP_MODULE_DEBUG)
 add_library(go2cpp_debug_event
     ${CMAKE_CURRENT_SOURCE_DIR}/src/debug/debug_event_ring.cpp)
 set_target_properties(go2cpp_debug_event PROPERTIES EXPORT_NAME debug_event)
 add_library(go2cpp::debug_event ALIAS go2cpp_debug_event)
+endif()
 
 # debug 模块：统一只读内省接口（scheduler/fiber/channel/parking_condition/
 # sync/io）+ Unix socket DebugServer。
@@ -532,6 +564,7 @@ add_library(go2cpp::debug_event ALIAS go2cpp_debug_event)
 # platform-unsupported，且 ProcessStats 是真实的 Win32 计数器采集。
 # 这样 Windows 侧不会出现「DebugServer 零符号 -> 调用方 LNK2019」。
 # 见 important_docs/platform_diff/WindowsCantDo/ 与 docs/reports/cross-platform-syscall-audit.md。
+if (GO2CPP_MODULE_DEBUG)
 add_library(go2cpp_debug
     ${CMAKE_CURRENT_SOURCE_DIR}/src/debug/debug_dump.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/debug/debug_server.cpp)
@@ -550,10 +583,10 @@ target_link_libraries(go2cpp_debug PUBLIC
     go2cpp_json)
 set_target_properties(go2cpp_debug PROPERTIES EXPORT_NAME debug)
 add_library(go2cpp::debug ALIAS go2cpp_debug)
+endif()
 
 set(GO2CPP_MODULE_TARGETS
     go2cpp_error
-    go2cpp_json
     go2cpp_platform
     go2cpp_control_flow
     go2cpp_context
@@ -572,18 +605,20 @@ set(GO2CPP_MODULE_TARGETS
     # 「go2cpp_config 依赖不在导出集的 go2cpp_reflect」而失败。
     go2cpp_reflect
     go2cpp_os
-    go2cpp_math
     go2cpp_rand
     go2cpp_path
-    go2cpp_container
-    go2cpp_compress
-    go2cpp_encoding
-    go2cpp_hash
-    go2cpp_metrics
-    go2cpp_debug_event
-    go2cpp_debug
 )
 target_link_libraries(go2cpp_config PRIVATE go2cpp_platform)
+
+# 数据组 8 模块可被 GO2CPP_MODULE_<NAME>=OFF 整体裁掉；这里只把实际存在的
+# target 纳入安装/导出/告警集合，避免 install(TARGETS ...) 引用不存在的目标。
+foreach(_optional_module IN ITEMS go2cpp_json go2cpp_math go2cpp_container
+        go2cpp_compress go2cpp_encoding go2cpp_hash go2cpp_metrics
+        go2cpp_debug_event go2cpp_debug)
+    if (TARGET ${_optional_module})
+        list(APPEND GO2CPP_MODULE_TARGETS ${_optional_module})
+    endif()
+endforeach()
 # 目录模式的默认根：编译期注入（见根 CMakeLists 的 GO2CPP_PROJECT_ROOT 段）。
 # PUBLIC 是因为它是「配置目录在哪」的公共契约：下游目标若要把默认根写进
 # 自己的日志/诊断，读同一个宏即可，不必再各自定义一份。
@@ -613,7 +648,7 @@ endforeach()
 
 # 显式链接 libm：std::sqrt/exp/log 等符号在部分工具链/链接方式下不会由
 # libstdc++ 传递；Go math 模块依赖它们，不能靠隐式依赖碰运气。
-if (UNIX)
+if (UNIX AND TARGET go2cpp_math)
     target_link_libraries(go2cpp_math PUBLIC m)
 endif()
 
@@ -696,10 +731,17 @@ endif()
 target_link_libraries(go2cpp_runtime INTERFACE
     go2cpp_error go2cpp_control_flow go2cpp_context go2cpp_channel go2cpp_scheduler
     go2cpp_fiber go2cpp_sync go2cpp_future go2cpp_io go2cpp_network go2cpp_log go2cpp_config go2cpp_os
-    go2cpp_math go2cpp_rand go2cpp_path go2cpp_container go2cpp_compress go2cpp_encoding go2cpp_hash
+    go2cpp_rand go2cpp_path
     Threads::Threads
-    go2cpp_metrics go2cpp_debug
 )
+# 数据组 8 模块可能被 GO2CPP_MODULE_<NAME>=OFF 裁掉（见 Go2CppTrimming.cmake）；
+# runtime 只链接实际存在的目标，core-only 配置才不会因 metrics/debug 缺失失败。
+foreach(_optional_module IN ITEMS go2cpp_json go2cpp_math go2cpp_container
+        go2cpp_compress go2cpp_encoding go2cpp_hash go2cpp_metrics go2cpp_debug)
+    if (TARGET ${_optional_module})
+        target_link_libraries(go2cpp_runtime INTERFACE ${_optional_module})
+    endif()
+endforeach()
 if (TARGET go2cpp_hook)
     target_link_libraries(go2cpp_runtime INTERFACE go2cpp_hook)
     # An interposer provides symbols through libc calls, not explicit API

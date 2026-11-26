@@ -56,14 +56,19 @@ namespace go2cpp::container {
  * @brief 内联容量 `N` 的无序映射，溢出后用自研链地址哈希表。
  *
  * @tparam K 键类型；要求可拷贝构造、可哈希。
- * @tparam V 值类型；要求可移动构造、可析构。
+ * @tparam V 值类型；要求可拷贝构造、可析构（迁移按拷贝实现，不支持 move-only）。
  * @tparam N 内联键值对个数，必须 ≥ 1；默认 8。
  */
 template <typename K, typename V, std::size_t N = 8>
 class KInlineUnorderedMap {
     static_assert(N >= 1, "KInlineUnorderedMap 的内联容量 N 必须 >= 1");
     static_assert(std::is_copy_constructible<K>::value, "K 必须可拷贝构造");
-    static_assert(std::is_move_constructible<V>::value, "V 必须可移动构造");
+    // 迁移路径按拷贝构造实现（见 MigrateInlineToHeap）：拷贝是强异常保证的
+    // 前提；代价是 V 必须可拷贝。move-only 类型（unique_ptr 等）在这一行
+    // 直接失败，而不是在堆增长的 Migrate 深处报难定位的模板错误。
+    static_assert(std::is_copy_constructible<V>::value,
+                  "V 必须可拷贝构造：KInlineUnorderedMap 的迁移按拷贝实现，"
+                  "不支持 move-only 值类型");
 
 public:
     using key_type = K;
@@ -307,14 +312,48 @@ public:
         return 1;
     }
 
+    /**
+     * @brief 删除区间 [first, last)，返回 last 之后的位置。
+     *
+     * @details 内联元素删除会把后续元素前移，`last` 携带的 `m_index` 因此
+     *          不再指向原位置：删空内联后 `first` 会变成 `end()`（heap 模式），
+     *          与仍处内联模式的 `last` 永不相等，继续 `erase(end())` 会解
+     *          引用空桶数组（ASan/UBSan 实测 SEGV）。因此不能简单
+     *          `while (first != last) first = erase(first)`，改为拆两段：
+     *          - 内联段：按固定下标反复删，每删一个后移元素前移一格，
+     *            删 count 次即删完 [begin_index, inline_end)；
+     *          - 哈希段：节点地址稳定，从 first（或内联清空后的堆首）逐个
+     *            `erase(pos)`，返回的 next 始终有效，直到命中 last。
+     */
     iterator erase(const_iterator first, const_iterator last) {
-        while (first != last) {
-            first = erase(first);
+        if (first == last) {
+            return last.m_heap_mode
+                       ? iterator(this, true, last.m_bucket, last.m_node)
+                       : iterator(this, last.m_index);
         }
-        if (last.m_heap_mode) {
-            return iterator(this, true, last.m_bucket, last.m_node);
+        if (!first.m_heap_mode) {
+            const size_type begin_index = first.m_index;
+            size_type inline_end = last.m_heap_mode ? m_size : last.m_index;
+            if (inline_end > m_size) {
+                inline_end = m_size;
+            }
+            const size_type count =
+                inline_end > begin_index ? inline_end - begin_index : 0;
+            for (size_type i = 0; i < count; ++i) {
+                (void)erase(const_iterator(this, begin_index));
+            }
+            if (!last.m_heap_mode) {
+                const size_type remaining = last.m_index - count;
+                return remaining < m_size ? iterator(this, remaining)
+                                          : NextHeapIterator(0);
+            }
         }
-        return iterator(this, last.m_index);
+        const_iterator cursor =
+            first.m_heap_mode ? first : const_iterator(NextHeapIterator(0));
+        while (cursor != last) {
+            cursor = erase(cursor);
+        }
+        return iterator(this, true, cursor.m_bucket, cursor.m_node);
     }
 
     /// @brief 查找键；缺失返回 `end()`。
@@ -551,12 +590,18 @@ private:
      *       并算好桶号后才统一挂链、析构源元素。任何一步抛异常只释放临时
      *       节点，内联元素与容器状态不变（旧实现边移边析构，失败会留下
      *       已析构但计数未减的槽位，`clear()` 会二次析构）。
+     * @note 临时数组放堆上（`::operator new` 裸内存块），不用
+     *       `Node* staging[N]` 栈数组：N 是模板参数，取大值会爆栈；也不用
+     *       `std::vector`，本容器禁止 STL 容器依赖。
      */
     void MigrateInlineToHeap() {
-        Node* staging[N];
-        size_type buckets[N];
+        Node** staging =
+            static_cast<Node**>(::operator new(sizeof(Node*) * N));
+        size_type* buckets = nullptr;
         size_type count = 0;
         try {
+            buckets =
+                static_cast<size_type*>(::operator new(sizeof(size_type) * N));
             for (; count < m_size; ++count) {
                 value_type copy(*EntryPtr(count));
                 staging[count] =
@@ -569,6 +614,8 @@ private:
             for (size_type i = 0; i < count; ++i) {
                 FreeNode(staging[i]);
             }
+            ::operator delete(buckets);
+            ::operator delete(staging);
             throw;
         }
         for (size_type i = 0; i < m_size; ++i) {
@@ -580,6 +627,8 @@ private:
             EntryPtr(i)->~value_type();
         }
         m_size = 0;
+        ::operator delete(buckets);
+        ::operator delete(staging);
     }
 
     iterator NextHeapIterator(size_type bucket) {

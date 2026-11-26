@@ -68,6 +68,13 @@ endif()
 # ---- 模块开关 -> 既有能力开关 -------------------------------------------
 # 只做「关闭」方向的映射：模块 OFF 必须让对应 WITH_* 失效；模块 ON 不改变
 # 该能力原有的默认值（避免默认构建被模块开关悄悄放大）。
+#
+# 数据组 8 模块（json / math / container / compress / encoding / hash /
+# metrics / debug）**没有独立的 GO2CPP_WITH_* 能力开关**，因此不在此映射表内：
+# 它们的生效方式是 Go2CppModules.cmake 里的 `if (GO2CPP_MODULE_<NAME>)` 直接
+# 包裹 add_library 与安装/别名/运行时聚合；OFF 时既不建 target，也不进
+# install(EXPORT)。storage 一行映射的是 SQLite 存储层（go2cpp_storage），
+# 与本仓库的 KV 引擎（GO2CPP_WITH_KV）是两套独立开关，不要混用。
 set(_go2cpp_trim_with_map
     "rpc=GO2CPP_WITH_RPC"
     "frame=GO2CPP_WITH_FRAME"
@@ -146,6 +153,9 @@ go2cpp_trim_require(go_api net)
 go2cpp_trim_require(p2p platform hash)
 go2cpp_trim_require(media hash)
 go2cpp_trim_require(storage log)
+# metrics 的 Prometheus endpoint 链接 go2cpp_network（PUBLIC），没有 net 时
+# go2cpp_metrics 无法成立；提前在配置期给出可执行提示，而不是链接期报错。
+go2cpp_trim_require(metrics net)
 
 # 能力开关与模块开关的交叉约束（避免「目标没建、能力却开着」的半截配置）
 if (GO2CPP_DEBUG_DUMP AND NOT GO2CPP_MODULE_DEBUG)

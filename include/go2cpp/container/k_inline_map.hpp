@@ -6,7 +6,7 @@
  *   - Redis 的 hash 双编码本身**不保证 field 顺序**（listpack 的插入序在转
  *     dict 后也会丢失），因此本项目把 `KInlineMap` 定义为
  *     `KInlineUnorderedMap` 的**别名**：两者共享「≤N 内联数组 + 线性查找，
- *     >N 迁移 `标准库 unordered_map`」实现；
+ *     >N 迁移自研链地址哈希表（桶数组 + 单链，不依赖标准库容器）」实现；
  *   - **不提供**有序 `KInlineMap`（基于 `标准库 map` 的版本）——若业务需要
  *     `lower_bound/upper_bound` 等有序语义，请直接用 `标准库 map`，或后续新增
  *     `KInlineOrderedMap`；
