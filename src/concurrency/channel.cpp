@@ -563,33 +563,55 @@ SelectResult Select(const std::vector<SelectCase>& cases,
   // 持有整组 channel 锁，在一个锁集内摘除全部等待节点（对齐 Go selectgo
   // 结尾的 sellock），再在锁外通知代际观察者；非 channel 的外部注册
   // （DoneCase/AfterCase）不参与 channel 锁序，放在锁外处理。
-  const auto disarm = [](const std::vector<SelectCase>& select_cases,
-                         const std::shared_ptr<detail::SelectWaitState>& state) {
-    std::vector<std::function<void()>> pending_notifies;
-    {
-      detail::SelectLockSet locks;
-      for (const auto& item : select_cases) {
-        locks.Add(item.lock_entry);
+  // P1-②：disarm 必须 noexcept 且不得分配。锁集与通知列表在 arm 之前
+  // 一次性构造/预留（此时还没有登记任何等待节点，分配失败直接返回是安全
+  // 的）；之后 arm 与 disarm 复用同一对象：disarm 只做 Acquire/Release 和
+  // 指针入栈，不再有 push_back/reserve 等可抛点。否则 disarm 抛异常会留下
+  // 指向已返回 Select 的等待节点，后续 Wake 即 UAF。
+  detail::SelectLockSet select_locks;
+  std::vector<const std::function<void()>*> disarm_notifies;
+  try {
+    for (const auto& item : cases) {
+      select_locks.Add(item.lock_entry);
+    }
+    disarm_notifies.reserve(cases.size());
+  } catch (...) {
+    return {SelectResult::kNoSelection, false, false, {},
+            ContextChannelStatus::kInvalid, detail::ValueOperationError()};
+  }
+
+  const auto disarm = [&select_locks, &disarm_notifies](
+                          const std::vector<SelectCase>& select_cases,
+                          const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
+    disarm_notifies.clear();
+    try {
+      select_locks.Acquire();
+    } catch (...) {
+      // 理论不可达（entries 为 POD 且容量已预留）；即使抛出也不能阻止
+      // 后续节点清理，否则会留下悬空等待节点。
+    }
+    for (const auto& item : select_cases) {
+      if (!item.disarm_locked) {
+        continue;
       }
-      locks.Acquire();
-      for (const auto& item : select_cases) {
-        if (!item.disarm_locked) {
-          continue;
-        }
-        bool changed = false;
-        try {
-          changed = item.disarm_locked(state);
-        } catch (...) {
-          // 与单 case 版本一致：一个 case 的清理失败不能阻止其余清理。
-          changed = false;
-        }
-        if (changed && item.notify_change) {
-          pending_notifies.push_back(item.notify_change);
-        }
+      bool changed = false;
+      try {
+        changed = item.disarm_locked(state);
+      } catch (...) {
+        // 与单 case 版本一致：一个 case 的清理失败不能阻止其余清理。
+        changed = false;
+      }
+      if (changed && item.notify_change) {
+        disarm_notifies.push_back(&item.notify_change);
       }
     }
-    for (const auto& notify : pending_notifies) {
-      notify();
+    select_locks.Release();
+    for (const auto* notify : disarm_notifies) {
+      try {
+        (*notify)();
+      } catch (...) {
+        // Disarm 只负责清理；通知观察者失败不能阻止其余清理。
+      }
     }
     for (const auto& item : select_cases) {
       if (item.disarm_locked) {
@@ -737,16 +759,12 @@ SelectResult Select(const std::vector<SelectCase>& cases,
     //   登记」的窗口被第三方 select 抢先交接。
     bool has_poll_case = false;
     auto wait_state = std::make_shared<detail::SelectWaitState>();
-    // arm 在锁内推进 generation，通知必须等解锁后统一发出；声明在 try 外
-    // 是为了在 arm 中途抛异常时也能补发，避免观察者漏掉一次代际变化。
-    std::vector<std::function<void()>> pending_notifies;
+    // arm 在锁内推进 generation，通知必须等解锁后统一发出。通知列表复用
+    // 函数级 `disarm_notifies`（已预留 cases.size() 个槽位，disarm 也用它），
+    // 避免 arm/disarm 阶段再次分配。
     try {
       {
-        detail::SelectLockSet locks;
-        for (const auto& item : cases) {
-          locks.Add(item.lock_entry);
-        }
-        locks.Acquire();
+        select_locks.Acquire();
         for (std::size_t index = 0; index < cases.size(); ++index) {
           if (!cases[index].arm_locked) {
             continue;
@@ -755,19 +773,24 @@ SelectResult Select(const std::vector<SelectCase>& cases,
           const bool armed =
               cases[index].arm_locked(wait_state, index, &notify);
           if (notify && cases[index].notify_change) {
-            pending_notifies.push_back(cases[index].notify_change);
+            disarm_notifies.push_back(&cases[index].notify_change);
           }
           if (!armed && !wait_state->IsSelected()) {
             throw std::runtime_error(
                 "channel select case registration failed");
           }
         }
+        select_locks.Release();
       }
       // 锁外通知：arm 在锁内推进了 generation，唤醒 WaitForChange 观察者。
-      for (const auto& notify : pending_notifies) {
-        notify();
+      for (const auto* notify : disarm_notifies) {
+        try {
+          (*notify)();
+        } catch (...) {
+          // 观察者通知失败不能阻止后续 arm/清理。
+        }
       }
-      pending_notifies.clear();
+      disarm_notifies.clear();
       // 非 channel case（DoneCase/AfterCase/用户自定义）按原顺序 arm，
       // 它们各自管理外部事件源，不参与 channel 锁序。
       for (std::size_t index = 0; index < cases.size(); ++index) {
@@ -795,14 +818,17 @@ SelectResult Select(const std::vector<SelectCase>& cases,
         }
       }
     } catch (...) {
-      for (const auto& notify : pending_notifies) {
-        notify();
+      select_locks.Release();
+      for (const auto* notify : disarm_notifies) {
+        try {
+          (*notify)();
+        } catch (...) {
+          // 通知失败不能阻止回滚。
+        }
       }
+      disarm_notifies.clear();
       wait_state->Cancel();
-      try {
-        disarm(cases, wait_state);
-      } catch (...) {
-      }
+      disarm(cases, wait_state);
       return {SelectResult::kNoSelection, false, false, {},
               ContextChannelStatus::kInvalid, detail::ValueOperationError()};
     }

@@ -72,9 +72,12 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 | `ContextChannelSendResult` | `context_channel.hpp:591` | `status + error`；`Ok()` 仅 `kReady`；`Closed()` 含 `kClosed/kAlreadyClosed`；`Cancelled()` 含三种取消/超时 |
 | `ContextChannelCloseResult` | `context_channel.hpp:622` | 关闭结果（`kReady` 或 `kAlreadyClosed`） |
 | `ContextChannelRecvResult<T>` | `context_channel.hpp:1334` | `optional<T> value + ok + ready + status + error`；`Closed()` 要求 `ready && kClosed && !ok`；`ValueOrDefault()` 返回零值 |
-| `SelectProbe` | `context_channel.hpp:644` | 单 case 探测结果（`ready/ok/status/error` + 类型擦除值） |
-| `SelectResult` | `context_channel.hpp:4113` | `index/selected/ok/status/error/value/typed_value`；`kNoSelection = size_t(-1)`；`Value<T>()/TakeValue<T>()/Cast<T>()` |
-| `SelectValue` | `context_channel.hpp:260` | move-only 值的类型擦除载体（`Get/Take/As/ToAny`） |
+| `SelectProbe` | `select.hpp`（符号 `SelectProbe`，已从 context_channel.hpp 抽取） | 单 case 探测结果（`ready/ok/status/error` + 类型擦除值） |
+| `SelectResult` | `select.hpp`（符号 `SelectResult`） | `index/selected/ok/status/error/value/typed_value`；`kNoSelection = size_t(-1)`；`Value<T>()/TakeValue<T>()/Cast<T>()` |
+| `SelectValue` | `select.hpp`（符号 `SelectValue`） | move-only 值的类型擦除载体（`Get/Take/As/ToAny`） |
+
+> 注：`Select*` 相关类型已抽取到 `select.hpp`，本表按符号名标注位置，
+> 不再写死行号（旧行号 4113/4620/4672 等曾一度超出 `context_channel.hpp` 行数而失效）。
 
 ### 2.2 ContextChannel 成员
 
@@ -103,10 +106,10 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `SendOnlyChannel<T>` / `AsSendOnly` | `context_channel.hpp:3898`、`:4028` | 只暴露 Send/TrySend/SendFor/Close；不能接收 |
-| `RecvOnlyChannel<T>` / `AsRecvOnly` | `context_channel.hpp:3975`、`:4034` | 只暴露 Recv/TryRecv/RecvFor；不能发送/关闭 |
-| `SendChecked(ch, value, ctx)` | `context_channel.hpp:3882`、`:4042` | nil 通道返回 `kNil`（而不是像 Go 一样永久阻塞） |
-| `RecvChecked(ch, ctx)` | `context_channel.hpp:3886`、`:4052` | 同上 |
+| `SendOnlyChannel<T>` / `AsSendOnly` | `context_channel.hpp`（符号 `SendOnlyChannel`/`AsSendOnly`） | 只暴露 Send/TrySend/SendFor/Close；不能接收 |
+| `RecvOnlyChannel<T>` / `AsRecvOnly` | `context_channel.hpp`（符号 `RecvOnlyChannel`/`AsRecvOnly`） | 只暴露 Recv/TryRecv/RecvFor；不能发送/关闭 |
+| `SendChecked(ch, value, ctx)` | `context_channel.hpp`（符号 `SendChecked`） | nil 通道返回 `kNil`（而不是像 Go 一样永久阻塞） |
+| `RecvChecked(ch, ctx)` | `context_channel.hpp`（符号 `RecvChecked`） | 同上 |
 
 > 方向视图的类名（`SendOnlyChannel`/`RecvOnlyChannel`）在本次重命名中**未改**，与
 > `MakeChannel`、`ChannelClosedError`、`ChannelMigrationBase`、`kChannel*` 事件名一样按原名保留。
@@ -115,15 +118,15 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `RecvCase(ContextChannelPtr<T>)` / `RecvCase(RecvOnlyChannel<T>)` | `context_channel.hpp:4196`、`:4382` | 接收分支；不可复制 `T` 标记 `unsupported` |
-| `SendCase(ContextChannelPtr<T>, T)` / `SendCase(SendOnlyChannel<T>, T)` | `context_channel.hpp:4279`、`:4388` | 发送分支；值用 `shared_ptr` 保存，失败可保留 |
-| `DefaultCase()` | `context_channel.hpp:4393` | 默认分支，永远就绪 |
-| `DoneCase(ctx)` | `context_channel.hpp:4543` | `case <-ctx.Done()`；arm 时注册回调，disarm 时注销 |
-| `AfterCase(deadline)` / `AfterCase(duration)` | `context_channel.hpp:4620`、`:4666` | `case <-time.After(d)`；Timer 句柄登记在 `SelectCaseRegistry`，避免 arm 返回即析构取消 |
-| `Select(cases, ctx={}, timeout=nullopt)` | `context_channel.hpp:4672` 声明；实现 `channel.cpp:524-1022` | 多路复用；返回 `SelectResult` |
+| `RecvCase(ContextChannelPtr<T>)` / `RecvCase(RecvOnlyChannel<T>)` | `select.hpp`（符号 `RecvCase`） | 接收分支；不可复制 `T` 标记 `unsupported` |
+| `SendCase(ContextChannelPtr<T>, T)` / `SendCase(SendOnlyChannel<T>, T)` | `select.hpp`（符号 `SendCase`） | 发送分支；值用 `shared_ptr` 保存，失败可保留 |
+| `DefaultCase()` | `select.hpp`（符号 `DefaultCase`） | 默认分支，永远就绪 |
+| `DoneCase(ctx)` | `select.hpp`（符号 `DoneCase`） | `case <-ctx.Done()`；arm 时注册回调，disarm 时注销 |
+| `AfterCase(deadline)` / `AfterCase(duration)` | `select.hpp`（符号 `AfterCase`） | `case <-time.After(d)`；Timer 句柄登记在 `SelectCaseRegistry`，避免 arm 返回即析构取消 |
+| `Select(cases, ctx={}, timeout=nullopt)` | `select.hpp`（声明 `Select`）、`channel.cpp`（实现 `Select`） | 多路复用；返回 `SelectResult` |
 
 `Select` 的实现是**类型无关**的，所以放在 `.cpp`；`RecvCase/SendCase` 是模板，必须留在头里
-（`channel.cpp:12-29`）。
+（定义见 `select.hpp` 的 `RecvCase`/`SendCase`）。
 
 ## 3. 设计
 

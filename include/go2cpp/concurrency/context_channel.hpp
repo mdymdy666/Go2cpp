@@ -1938,7 +1938,8 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
 
   // 撤销 select 注册的节点（单 case 加锁的兼容包装）。
   /// @brief 撤销 select 注册的等待。
-  void DisarmSelect(const std::shared_ptr<detail::SelectWaitState>& state) {
+  void DisarmSelect(
+      const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
     if (!state) {
       return;
     }
@@ -1958,7 +1959,7 @@ class ContextChannel final : public std::enable_shared_from_this<ContextChannel<
   // @return true 表示移除过等待节点（调用方需在解锁后 NotifyChange）。
   /// @brief 已持锁时撤销 select 注册的等待。
   bool DisarmSelectLocked(
-      const std::shared_ptr<detail::SelectWaitState>& state) {
+      const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
     if (!state) {
       return false;
     }

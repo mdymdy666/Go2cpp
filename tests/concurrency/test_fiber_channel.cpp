@@ -31,6 +31,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -529,6 +530,100 @@ void TestSelectNilChannel() {
   CHECK(result.status == ContextChannelStatus::kNil);
 }
 
+// ---- 3b. P1-① 异常安全回归 ----------------------------------------------
+
+/// @brief 拷贝可抛、移动全 noexcept 的值类型。
+///
+/// FiberChannel 的契约只要求 nothrow move/default/dtor；copy 构造与 copy
+/// 赋值仍允许抛异常，因此 arm 阶段必须把可抛的复制放到「提交」之前。
+struct ThrowOnCopyValue {
+  int value{0};
+  static inline bool throw_on_copy = false;
+  static inline int copy_ctors = 0;
+  static inline int copy_assigns = 0;
+
+  ThrowOnCopyValue() noexcept = default;
+  explicit ThrowOnCopyValue(int v) noexcept : value(v) {}
+  ThrowOnCopyValue(const ThrowOnCopyValue& other) : value(other.value) {
+    ++copy_ctors;
+    if (throw_on_copy) {
+      throw std::runtime_error("ThrowOnCopyValue copy ctor");
+    }
+  }
+  ThrowOnCopyValue(ThrowOnCopyValue&& other) noexcept : value(other.value) {}
+  ThrowOnCopyValue& operator=(const ThrowOnCopyValue& other) {
+    ++copy_assigns;
+    if (throw_on_copy) {
+      throw std::runtime_error("ThrowOnCopyValue copy assignment");
+    }
+    value = other.value;
+    return *this;
+  }
+  ThrowOnCopyValue& operator=(ThrowOnCopyValue&& other) noexcept {
+    value = other.value;
+    return *this;
+  }
+  ~ThrowOnCopyValue() noexcept = default;
+};
+
+/// @brief P1-①：arm 阶段复制值抛异常时，已 park 的普通接收者必须被唤醒
+///        （closed），不得永久 park；异常必须回传给调用方。
+///
+/// 回归点：旧实现先 `state->TrySelect()` 提交、再 `*receiver->out = value`
+/// 拷贝赋值；拷贝抛异常后接收者节点仍挂在接收队列且永远不会被唤醒。
+/// 现在复制先发生在局部对象上（copy_ctors >= 1），提交后只做 nothrow
+/// 移动赋值（copy_assigns == 0），失败路径摘除节点并以 closed 唤醒接收者。
+void TestSelectSendCopyFailureWakesReceiver() {
+  using Channel = FiberChannel<ThrowOnCopyValue, 0>;
+  auto channel = std::make_shared<Channel>();
+  auto receiver_status = std::make_shared<std::atomic<int>>(-1);
+  auto select_threw = std::make_shared<std::atomic<bool>>(false);
+  auto select_notify = std::make_shared<std::atomic<bool>>(false);
+
+  ThrowOnCopyValue::throw_on_copy = false;
+  ThrowOnCopyValue::copy_ctors = 0;
+  ThrowOnCopyValue::copy_assigns = 0;
+
+  Scheduler scheduler(SingleWorkerConfig());
+  scheduler.start();
+  auto receiver = scheduler.spawn([channel, receiver_status] {
+    ThrowOnCopyValue out;
+    receiver_status->store(static_cast<int>(channel->Recv(out)));
+  });
+  auto sender = scheduler.spawn([channel, select_threw, select_notify] {
+    std::this_thread::sleep_for(20ms);  // 让接收者先挂到等待队列并 park
+    auto state = std::make_shared<go2cpp::detail::SelectWaitState>();
+    bool notify = false;
+    ThrowOnCopyValue::throw_on_copy = true;
+    try {
+      (void)channel->ArmSelectSendLocked(state, 0, ThrowOnCopyValue(42),
+                                         &notify);
+    } catch (const std::runtime_error&) {
+      select_threw->store(true);
+    }
+    ThrowOnCopyValue::throw_on_copy = false;
+    select_notify->store(notify);
+  });
+
+  const bool receiver_woke = receiver->wait_for(2s);
+  CHECK(receiver_woke);
+  CHECK(sender->wait_for(2s));
+  if (!receiver_woke) {
+    // 变异/旧实现兜底：接收者永久 park 时在 worker 线程 Close，避免
+    // shutdown 卡住；上面 CHECK(receiver_woke) 已经记录了失败。
+    auto closer = scheduler.spawn([channel] { channel->Close(); });
+    CHECK(closer->wait_for(2s));
+    CHECK(receiver->wait_for(2s));
+  }
+  scheduler.shutdown();
+
+  CHECK(select_threw->load());
+  CHECK(!select_notify->load());
+  CHECK(receiver_status->load() == static_cast<int>(FastStatus::kClosed));
+  CHECK(ThrowOnCopyValue::copy_ctors >= 1);  // 复制发生在提交前
+  CHECK(ThrowOnCopyValue::copy_assigns == 0);
+}
+
 // ---- 4. 跨线程误用（abort） ----------------------------------------------
 
 #ifndef _WIN32
@@ -770,7 +865,17 @@ void ScenarioBackpressure() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // `--try-only`：只跑不启动 Scheduler 的 Try 快路径/随机对拍用例。
+  // FiberChannel 的并发面（Fiber park/wake）依赖自定义栈，TSan 下会产生
+  // shadow stack 假阳性；run_tsan.sh 只把它作为无 Scheduler 路径的烟测，
+  // 真正的并发 race 检测由 test_select_thread_stress/test_fast_channel 覆盖。
+  bool try_only = false;
+  for (int i = 1; i < argc; ++i) {
+    if (std::string_view(argv[i]) == "--try-only") {
+      try_only = true;
+    }
+  }
   std::printf("=== Go2Cpp FiberChannel 测试 ===\n");
   // 实例化 self()，让 ChannelBase 内的 static_assert 参与本次编译。
   {
@@ -785,35 +890,42 @@ int main() {
   TestStringPayload();
   TestDestructorReclaimsElements();
 
-  TestFiberPairCap0();
-  TestFiberPairCap64();
-  TestCap64WakeDeliversOut();
-  TestCloseWakesBlockedReceiver();
-  TestCloseWakesBlockedSender();
+  if (!try_only) {
+    TestFiberPairCap0();
+    TestFiberPairCap64();
+    TestCap64WakeDeliversOut();
+    TestCloseWakesBlockedReceiver();
+    TestCloseWakesBlockedSender();
 
-  TestSelectMultipleReady();
-  TestSelectDefaultOnEmpty();
-  TestSelectWaitsForFiberSend();
-  TestSelectSendWaits();
-  TestSelectTimeout();
-  TestSelectMixedWithChannel();
-  TestSelectClosed();
-  TestSelectArmRecvDirect();
-  TestSelectDisarmDirect();
-  TestSelectArmSendDirect();
-  TestSelectNilChannel();
+    TestSelectMultipleReady();
+    TestSelectDefaultOnEmpty();
+    TestSelectWaitsForFiberSend();
+    TestSelectSendWaits();
+    TestSelectTimeout();
+    TestSelectMixedWithChannel();
+    TestSelectClosed();
+    TestSelectArmRecvDirect();
+    TestSelectDisarmDirect();
+    TestSelectArmSendDirect();
+    TestSelectNilChannel();
+    TestSelectSendCopyFailureWakesReceiver();
+  }
 
 #ifndef _WIN32
-  TestCrossThreadAbort();
+  if (!try_only) {
+    TestCrossThreadAbort();
+  }
 #endif
 
   TestRandomTryModel();
 
-  ScenarioPipeline();
-  ScenarioRequestResponse();
-  ScenarioLogAggregation();
-  ScenarioCloseDrain();
-  ScenarioBackpressure();
+  if (!try_only) {
+    ScenarioPipeline();
+    ScenarioRequestResponse();
+    ScenarioLogAggregation();
+    ScenarioCloseDrain();
+    ScenarioBackpressure();
+  }
 
   std::printf("[fiber-channel] checks=%d failures=%d\n", g_checks.load(),
               g_failures.load());

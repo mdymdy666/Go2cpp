@@ -524,7 +524,8 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
   }
 
   /// @brief 撤销本 channel 上属于 `state` 的全部 select 等待节点。
-  void DisarmSelect(const std::shared_ptr<detail::SelectWaitState>& state) {
+  void DisarmSelect(
+      const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
     (void)DisarmSelectLocked(state);
   }
 
@@ -646,12 +647,24 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
           ReleaseWaiter(receiver);
           continue;
         }
-        // 普通接收者：先提交发送 probe（本 case 赢），再写 out + 唤醒。
-        SelectProbe send_probe = MakeReadyProbe();
-        if (!state->TrySelect(index, std::move(send_probe))) {
-          return false;
+        // 普通接收者：可抛的值复制必须发生在「提交」之前，提交后只做
+        // nothrow 的移动赋值 + 唤醒（P1-①：原实现先 TrySelect 再 copy
+        // assign，拷贝抛异常时接收者已 park 却永远不会被唤醒）。
+        // 若复制/提交抛异常，接收者已经 park，必须摘除节点并以 closed
+        // 唤醒它，否则该节点会永久留在接收队列里，接收者永久 park。
+        try {
+          T local(value);  // 唯一可抛点：拷贝构造
+          SelectProbe send_probe = MakeReadyProbe();
+          if (!state->TrySelect(index, std::move(send_probe))) {
+            return false;
+          }
+          *receiver->out = std::move(local);  // static_assert 保证 nothrow
+        } catch (...) {
+          m_receivers.Unlink(receiver);
+          receiver->closed = true;
+          WakeWaiter(receiver);
+          throw;
         }
-        *receiver->out = value;
         receiver->ready = true;
         m_receivers.Unlink(receiver);
         WakeWaiter(receiver);
@@ -687,7 +700,7 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
    * @return 是否真的摘除了节点（决定 Select 是否通知观察者）。
    */
   bool DisarmSelectLocked(
-      const std::shared_ptr<detail::SelectWaitState>& state) {
+      const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
     if (!state) {
       return false;
     }

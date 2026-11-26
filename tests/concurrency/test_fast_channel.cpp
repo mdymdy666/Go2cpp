@@ -30,6 +30,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -1086,7 +1087,16 @@ void ScenarioBackpressure() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // `--thread-only`：跳过启动 Scheduler/Fiber 的用例，供 run_tsan.sh 使用。
+    // Fiber 的自定义栈切换在 TSan 下没有 shadow stack 维护，只会产生假阳性；
+    // 纯 std::thread 用例才是可靠的 race 检测面。
+    bool thread_only = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--thread-only") {
+            thread_only = true;
+        }
+    }
     std::printf("=== Go2Cpp FastChannel 测试 ===\n");
     // 实例化 self()，让 ChannelBase 内的 static_assert 参与本次编译（不增加
     // 运行时 checks）：契约断言若失败，这里就是首个编译错误点。
@@ -1110,11 +1120,16 @@ int main() {
     TestSpscThreads();
     TestRandomSingleThread();
     TestRandomMultiThreadTry();
-    TestFiberThreadCombinations();
-    TestChannelDestructorReclaimsElements();
-    TestFiberDestructorReclaimsElements();
+    if (!thread_only) {
+        TestFiberThreadCombinations();
+        // 纯线程级析构回收用例，TSan 下也保留。
+        TestChannelDestructorReclaimsElements();
+        TestFiberDestructorReclaimsElements();
+        ScenarioRequestResponse();
+    } else {
+        TestChannelDestructorReclaimsElements();
+    }
     ScenarioNetworkPipeline();
-    ScenarioRequestResponse();
     ScenarioLogAggregation();
     ScenarioCloseDrain();
     ScenarioBackpressure();
