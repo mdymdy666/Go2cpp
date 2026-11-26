@@ -53,7 +53,9 @@
 | priority_queue（KInlineVector 底） | **1.39** | **1.09** | **0.96** | 1.64–18.82% |
 
 - **判定**：大档 deque 1.02 / string 1.14 / map 1.09 / set 1.12 均 ≥1.0，**无功能性回归信号**；pq 大档 0.96 与旧审计 0.99 同量级（噪声内）。小/中档显著优于 std，与 `docs/modules/k-inline-containers.md:49-54` 的历史表方向一致。
-- **未做**：json 对 Go/nlohmann、storage 持久化 bench 本轮未复跑（时间预算）；旧数字（`docs/perf/bench-json-vs-industry.md`、`tests/bench/results/persistence_20261021-*`）**不作为 HEAD 结论**。
+- **storage 持久化 bench（2026-11-26 复跑，HEAD 507b0ac）**：命令 `taskset -c 2 ./.build-storagev2/go2cpp_kv_bench --n=1000000`，**5/5 轮**（独立 `.build-storagev2`，Ninja/Release；5 轮采样窗口 loadavg **0.81–1.61**，本机有 containerd/consul/dockerd/beam.smp 常驻，**非空载**）。5 轮中位 / CV：KV(tmpfs) Put **494.13 ns/op** / 8.35%、Get **583.22** / 8.23%；KV(ext4) Put **540.87** / 4.58%、Get **586.47** / 4.92%；MemTable Put 198.99 / 3.12%、Get 313.69 / 6.09%；unordered_map 对照 insert 342.63 / 5.30%、find 415.57 / 4.45%；sync=true Put 单线程 1.405 ms/op（CV 3.96%）、8 线程 group commit 0.374 ms/op（CV 6.78%）；fdatasync(4KiB) 中位 525 µs；8 线程 Get 331.22 ns/op。补充 1 轮默认档（n=1e7）：KV Put tmpfs 1021.63 / ext4 1249.31 ns/op，`/usr/bin/time -v` 峰值 RSS **1,114,692 KB ≈ 1.09 GB**（1e7 条 × 约 49 B WAL 数据，RSS/数据量≈1.09），墙钟 73.2 s。原始输出 `tests/bench/results/kv_bench_20261126-1718.log`（该目录被 `.gitignore` 忽略）。
+- **对比判定：与 2026-10-21 基线「不可比」**。`tests/bench/results/persistence_20261021-*` 是 recorder/proto **事件流**压测（ev/s、p50/p99/p99.9、RSS、磁盘字节、fsync 次数），本节是 KV 引擎 **ns/op**；bench 程序、负载、指标三不同，不折算倍数。同 bench 的 2026-11-12 A3 报告（`docs/reports/kv-a3-benchmark.md`，默认 1e7 档，Put tmpfs 1043.61 ns/op）可作**量级参照**：本轮 1e7 档 Put tmpfs 1021.63 ns/op 与之相差约 2%，未见数量级回归；因其时编译选项/负载未完全对齐，仍不作严格回归判定。
+- **未做**：json 对 Go/nlohmann 本轮未复跑（时间预算）；旧事件流数字（`persistence_20261021-*`）**不作为 HEAD 结论**。
 
 ## 5 API 覆盖矩阵（抽样；未做全符号扫描）
 
@@ -99,10 +101,10 @@
 | # | 优先级 | 问题（file:line） | 影响 | 建议 |
 |---|---|---|---|---|
 | 1 | ~~P2~~ **已修** | `insert(first,last)`/`insert(initializer_list)` 无测试 | **已补 4 组用例**（`test_kinline.cpp:1323/1399/1706/1773`，+195 行）；checks 376,940→**377,026**；变异（漏插最后一个）→ 断言失败红 → 还原绿 |
-| 2 | P2 | 无分配失败注入（`test_kinline.cpp` 仅计数） | OOM 异常路径不可测 | 加 `g_fail_after` 开关覆盖 Rehash/Migrate/InsertNode |
+| 2 | ~~P2~~ **已修** | 无分配失败注入 | `3891bde` 宏守卫钩子 + 6 失败用例；`b4f1b90` 修 Rehash `nodes` 泄漏（红→绿，ASan 0 报告） | 已关闭 |
 | 3 | ~~P2~~ **已关闭** | HEAD 未重跑 ASan/UBSan | **4/4 已复核**：KInline 376,940/0 + json 27,634/0 + encoding 全过 + storage 2,438,133/0（`.build-asan`，0 sanitizer） | 已关闭 |
 | 4 | P2 | `sync_writes=false`（`kv.hpp:48`） | 崩溃可能丢最后一段已确认写 | 部署文档提示或 durability 档位 |
-| 5 | P2 | storage bench 基线为 2026-10-21，未在 HEAD 复跑 | 持久化性能回归未知 | 本轮后补 `go2cpp_kv_bench` n=5 |
+| 5 | P2 | storage bench 基线为 2026-10-21，未在 HEAD 复跑 | **2026-11-26 复跑（5/5 轮，HEAD 507b0ac，`.build-storagev2`，n=1e6，taskset -c 2，loadavg 0.81–1.61 非空载）**：KV Put tmpfs **494.13 ns/op**、Get **583.22**；ext4 Put **540.87**、Get **586.47**（CV 4.6–8.4%）；1e7 补充轮 Put tmpfs 1021.63、峰值 RSS 1.09 GB；与 2026-10-21 事件流口径**不可比**（详见 §4） | 证据已补；因无可比基线保留 P2 |
 | 6 | P2 | 文档行号未逐条复核（`k-inline-containers.md`、`storage-kv.md`） | 文档时效不可断言 | 下一轮符号化行号 |
 | 7 | P3 | KInlineVector 无 insert/erase/assign（`k_inline_vector.hpp:33`） | 已声明设计子集 | 文档保持；按需补 |
 | 8 | P3 | 未做 5 次独立进程性能矩阵 | 性能数字非任务口径 | 补 n=5 中位 + CV |
