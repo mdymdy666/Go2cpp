@@ -3113,7 +3113,7 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `A delegated subagent cannot use scheduled tasks.`），旧任务
   `schedule-9b4f5361-5fdf-4f70-8910-08abdc8f193c` 未能停止，需父/用户处理。
 
-### 2026-11-26 15:45 tunnel 吞吐/延迟归因（§5.6 #18 闭环）
+### 2026-11-26 15:00 tunnel 吞吐/延迟归因（§5.6 #18 闭环）
 
 - **方法**：`bench_tunnel.cpp` 自 `5086302` 未变；4 个 commit 独立 worktree/build（Release/-O3、Ninja、TESTS=ON），
   `taskset -c 2`、n=5 中位、integrity 0 failures。
@@ -3124,7 +3124,7 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **产物**：`docs/reports/t3/module-audit-network.md` §4.1（归因表 + 机制 + 建议）。
 - **未做**：延迟修复（改 poll 粒度属性能路径，待用户决策）；perf stat（WSL2 无 perf 事件）。
 
-### 2026-11-26 16:05 模块裁剪守卫扩展（COMPRESS=OFF 修复）
+### 2026-11-26 15:04 模块裁剪守卫扩展（COMPRESS=OFF 修复）
 
 - **发现**：单模块 OFF 矩阵（8 组 configure）中 `-DGO2CPP_MODULE_COMPRESS=OFF` **配置失败**
   （`cmake/Go2CppOpsLogConfig.cmake:27` FATAL）；CONTAINER/MATH/ENCODING/RAND/PATH 均 rc=0、`full=FALSE`；

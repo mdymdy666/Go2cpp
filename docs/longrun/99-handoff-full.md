@@ -121,7 +121,7 @@
 | 11 | Migrate 栈数组 N | `::operator new` 裸块（异常安全） | N=65536 × 131,073 元素 ASan 通过 |
 | 12 | `GO2CPP_MODULE_*` 对 8 数据模块不生效 | 全部 `if (...)` 包裹 + `if (TARGET go2cpp_metrics)` 守卫（2 文件，用户授权） | `-DGO2CPP_MODULE_METRICS=OFF` 配置成功、目标消失；CORE_ONLY 配置+构建 |
 | 13 | 缺 `json/container/storage.md` | 新建 3 份 + `container.md` 聚合 KInline + `container.hpp` 入口 | 文档链接检查通过 |
-| 14 | 单模块 OFF 的 Tests 守卫 | `FULL_MODULES` 改扫全清单 + `Go2CppCoreTests` 加 `if (TARGET ...)`；16:05 补 `Go2CppOpsLogConfig` 守卫（COMPRESS=OFF 曾 FATAL） | **红**：CONTAINER=OFF 报 `cannot find -lgo2cpp_container`；**绿**：目标数 0、hash_test 通过；COMPRESS=OFF 修复后 rc=0、log 测试跳过 |
+| 14 | 单模块 OFF 的 Tests 守卫 | `FULL_MODULES` 改扫全清单 + `Go2CppCoreTests` 加 `if (TARGET ...)`；15:04 补 `Go2CppOpsLogConfig` 守卫（COMPRESS=OFF 曾 FATAL） | **红**：CONTAINER=OFF 报 `cannot find -lgo2cpp_container`；**绿**：目标数 0、hash_test 通过；COMPRESS=OFF 修复后 rc=0、log 测试跳过 |
 
 ### 5.6 仍记录在案的 P1/P2（未修/等决策）
 | # | 问题 | 状态 |
