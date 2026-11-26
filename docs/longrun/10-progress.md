@@ -3240,3 +3240,11 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **环境诚实标注**：采集机 loadavg 4.3–5.5（常驻 containerd/consul/dockerd/beam.smp，非本任务进程），非空载；
   比值相对可比，绝对值不作严格基线；原始 TSV 被 .gitignore、仅本机留存。
 - **产物**：`docs/modules/debug.md` §8 新增复测表；`module-audit-tools-v2.md` Top#3 已修。
+
+### 2026-11-26 17:10 文档行号符号化（sync.md 84 处 / scheduler.md 110 处）
+
+- `docs/modules/sync.md` 与 `docs/modules/scheduler.md` 的全部 `文件:行号` 引用改为**只留文件名**并加文首说明
+  （两处公共头已是转发头：`concurrency/sync.hpp` 21 行 → `go2cpp/sync.hpp` 560 行；`concurrency/scheduler.hpp` 728B →
+  `scheduler/scheduler.hpp`），行号随实现漂移不可维护（core-v2 Top#1）。
+- 校验：`grep -E '(sync|scheduler)\.(cpp|hpp)[:0-9/]'` 残留 **0**；修正一处 `sync.cpp/1603` 拆行残留。
+- 纯文档改动；`debug.md:441-447` 的 CMake 行号（tools-v2 P3）与其它模块文档留待后续。
