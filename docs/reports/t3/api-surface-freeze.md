@@ -136,3 +136,30 @@ python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/compare_ast_vs_scan.py
   `#include` 而无法与「按文件归属」口径直接对比。
 - `bento`（692，17.4%）是独立网络栈命名空间，本次按任务口径全量冻结；若要标 experimental，
   应在 v1.0.0 后新增而非本次改口径。
+
+## 9. 2026-11-26 复核（HEAD `1d4e35f`，`feat/isolated`）
+
+**结论：候选基线未保持 —— 公开符号净增 33（3978 → 4011），另有 16 个旧符号名被删除/改名。**
+
+- 复跑：`python3 scripts/api_surface_scan.py --root /UserData/CodexWorkSpace/Go2cpp --json /tmp/api_scan.json`
+- 计数：`hpp_total=445`（基线 433）、`hpp_scanned=433`（421）、`hpp_skipped_internal=12`（12）、
+  `raw_decls=4274`（4236）、`qualified_skipped=163`（163）、`symbols_dedup=4011`（3978，**+33**）。
+- 分项：函数 1575（+8）/ 类 1183（+16）/ 常量 753（+3）/ 枚举 245（+1）/ 别名 214（+5）/ 变量 41（±0）。
+- 与基线提交 `0ecc57e` 的 include 子树逐一 diff（忽略行号与所在文件，签名相同即视为同一符号）：
+  - **真实新增 49、真实删除 16、仅换文件 26**（26 个迁移不改变总数，净额 49−16=+33）。
+  - 新增归属：`container` KInline 系列 16（新增 9 个头，`9cbb8d6`/`a9a223a`，11-24 21:46–21:57）；
+    `concurrency` 30（`Channel→ContextChannel` 改名后的新名 + `ChannelBase`/`FiberChannel` 等，
+    11-24 19:57–21:30）；`debug::RegisterChannel` 签名随改名变化 1；**本日（11-26）新增仅 2**：
+    `sse::kNoTimeout`、`net::kNoTimeout`（`0a88070`，11-26 14:26，均为显式无限超时常量）。
+  - 删除归属：`concurrency` 15 个旧名（`ChannelStatus*`/`ChannelSendResult` 等，`docs/API-CHANGELOG.md:37-46`
+    已记为 BREAKING 改名并给出迁移）；`debug::RegisterChannel` 旧签名 1。
+- **本日改动判定**：`3891bde` 在 `k_inline_unordered_{map,set}.hpp` 新增的
+  `go2cpp::container::kinline_test_hook::OnAllocationBeforeAlloc`（位于
+  `#if GO2CPP_KINLINE_TEST_ALLOC_INJECTION` 内，生产构建钩子为空）被扫描器计入 1 个函数——
+  扫描器只删除 `#` 行、不求解宏条件，属**误计**，不应计入公开面；`9558449` 的 http3
+  `verify_peer` 仅默认值 `false→true`（无符号变化，但按 §2 规则 1「默认值生效结果不得改变」
+  属语义变更，需变更记录）；`relay/lease.hpp` 仅注释；tunnel Host 校验与 Rehash 修复只动
+  `src/` 或类内实现，无公开符号变化。
+- **风险/建议**：`sse::kNoTimeout`、`net::kNoTimeout` 与 KInline 16 个符号在
+  `docs/API-CHANGELOG.md` 未检索到条目；`kinline_detail`/`kinline_test_hook` 未被扫描器
+  `INTERNAL_NS` 排除，建议先给扫描器加宏求值或命名空间后缀过滤，再把 4011 快照用于 CI 防回退。
