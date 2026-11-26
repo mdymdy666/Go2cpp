@@ -83,7 +83,7 @@ CRC 覆盖 `type + payload`，落盘前做 LevelDB 同款掩码（`mask(crc)`）
 [data block 0] ... [data block N-1] [bloom] [index] [footer 48B]
 ```
 
-数据块（默认 4KB 目标；`Options::block_size = 4096`，kv.hpp:31-33）：
+数据块（默认 4KB 目标；`Options::block_size = 4096`，kv.hpp:34）：
 
 ```
 [count:u32][offsets_start:u32] + entries + offsets[count]（u32，相对块首）
@@ -147,6 +147,49 @@ footer：`magic(8) index_off(8) index_size(8) bloom_off(8) bloom_size(8) num_ent
 - 刷盘期间旧 MemTable 变成 immutable，读者仍能查到（`Snapshot` 里保留引用）；
   新 MemTable 立即接管写入。顺序是「先挂 immutable，再换 mutable」，
   反过来会丢数据。
+
+### 4.5 耐久性档位（部署建议）
+
+默认 `Options::sync_writes = false`（`include/go2cpp/storage/kv.hpp:48`）：`Write()`
+返回 `true` 只表示数据已经 `write()` 进内核 page cache，**没有** `fdatasync`。
+因此进程崩溃（段错误、被 `SIGKILL`）通常不丢——数据还在内核里；但**掉电或内核
+panic 会丢最后一段已确认写**：窗口至少包含用户态 WAL 缓冲（上限
+`write_buffer_size` = 1 MiB），还可能包含内核尚未回写的部分。这与「高可用」的
+对外承诺存在张力，审计记录见 `docs/reports/t3/module-audit-data-v2.md` 的 Top#4
+（第 106 行）。
+
+`sync_writes = true` 时，每次 `Write` 返回前 `fdatasync`；并发写者走 group commit
+（一次 fsync 覆盖一批，见 §4.3），崩溃后由 WAL 重放恢复全部已确认写
+（`tests/storage/kv_recovery_test.cpp` 的 `fork + SIGKILL` 用例覆盖）。
+
+**何时必须开 `true`**：数据不可重建且丢失需要人工修复——元数据、账本/计费、
+审计日志、任务状态、幂等键、用户提交的权威记录；或部署环境掉电/强杀是常态，
+且对外承诺「已确认即不丢」。反过来说，能按源数据重建的索引、缓存、会话快照，
+关掉是合理取舍。
+
+**性能代价（定性）**：每条写至少要等一次存储设备的 fsync，写延迟由设备
+`fdatasync` 延迟支配，单线程吞吐通常掉一个数量级；并发写可靠 group commit 摊薄，
+但单条写仍要等一轮 fsync。已有实测（同一台 WSL2/ext4 机器，仅作数量级参考）：
+`tests/bench/results/kv_bench_20261126-1718.log` 中 `KV(sync=true): Put 单线程`
+695 ops/s、`8 线程(group commit)` 2,505 ops/s，同次 `fdatasync(4KiB)` 中位
+543.0 µs；5 轮中位另见本文 §7.5（673 / 2,470 ops/s）。这些数据依赖环境，
+不是容量承诺。
+
+**按数据重要性分级**：
+
+| 数据类别 | 例子 | 建议 |
+|---|---|---|
+| 元数据 / 账本 | 集群成员与配置版本、计费与审计、任务/事务状态、幂等键 | **必开 `true`** |
+| 用户权威数据 | 用户提交且无法从别处重建的记录 | **必开 `true`** |
+| 可重建派生态 | 检索索引、缓存、物化视图 | 可关；崩溃后从源数据重建 |
+| 会话 / 临时态 | 会话表、心跳、采样指标 | 可关；丢失可接受 |
+| 批量导入 / 重建 | 离线灌数据、重建索引 | 可临时关；失败整批重跑 |
+
+注意：`sync_writes` 是**实例级**配置（`Options` 在打开时固定，没有 per-write 的
+`WriteOptions`），同一实例内不能按 key 分级。需要混用时，拆成两个 KV 实例/目录：
+一个 `sync_writes=true` 存元数据，一个 `false` 存缓存。正常 `Close()` 会
+Flush + WAL fsync（`kv.hpp` 的 `Close()` 注释），所以「优雅关闭」场景两种档位
+都不丢，风险只在崩溃路径。
 
 ---
 

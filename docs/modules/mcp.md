@@ -309,12 +309,16 @@ GET /sse
   PluginNotificationTrampoline（宿主注入，plugin_loader.cpp）
        ▼
   NotificationHub::Deliver（:168）
-       │ 解析 JSON、只放行 notifications/*、1 MiB 上限（:22/:25）
+       │ 解析 JSON、只放行 notifications/*（kNotificationPrefix）、1 MiB 上限（kMaxNotificationBytes）
        ├─ 非法/越权/超限 → rejected()++ 并丢弃
        └─ 合法 → Server::SendBroadcastNotification
                   ├─ HTTP/SSE：BroadcastNotification → 所有活跃会话
                   └─ stdio：无广播 sink → 退回写传输（唯一客户端）
 ```
+
+> 注：`kMaxNotificationBytes`（1 MiB）与 `kNotificationPrefix`（`notifications/`）
+> 定义在 `mcp/src/plugin/plugin_loader.cpp:22,25`；上图原裸行号 `:22/:25` 即指此处，
+> 已改为符号名，避免被误读为相对图内上一处 `Deliver`（同文件 `:168`）的偏移。
 
 宿主在 `Initialize()` **之前**注入 `NotificationSystem`（`plugin_loader.cpp`）；
 投递表以插件自报名字为键，同名插件后加载者覆盖前者。卸载顺序：
