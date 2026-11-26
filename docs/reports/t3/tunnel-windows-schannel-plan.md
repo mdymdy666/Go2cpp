@@ -58,3 +58,4 @@
 - 新增 `src/tunnel/tls_schannel.hpp`（header-only；不改 CMake）；`net.cpp` 只改 Windows 分支。
 - 构建：Windows 侧 Python 调 `cmake --build E:\CodexWorkspace\Go2Cpp-sync\build-msvc --target go2cpp_tunnel`（WSL 路径 `/mnt/e` 会失败）。
 - E2E：env 模式 + `run_pair.py --tls` 的临时副本（原脚本按 `.exe` 拦截 Windows）；跑不通则记录「需 Windows 实机验证」。
+- **回填（2026-11-26）**：MSVC/MinGW 侧验证到「编译链接 0 error」（commit `f446047`）；**E2E 未跑通**——沙箱无法创建 CAPI 密钥容器（`CryptAcquireContextW` error 5），`run_pair.py --tls` 的临时副本在 Windows 被 `.exe` 判定拦截。结论：代码路径已就绪，**实机 E2E 待 Windows 机器**（C1）。

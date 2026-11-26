@@ -9,7 +9,7 @@
 
 | # | 模块 | 问题 | 位置 | 状态 |
 |---|---|---|---|---|
-| C1 | relay | `relay_lease_90s` 定时器异常：一次 88.42 s 提前结束（断言 ≥89 s），二次挂起 >40 min 被终止 | 报告 §10-1 | ❌ 需专项定位 |
+| C1 | relay | **已澄清（2026-11-26）**：根因是测试自身发布顺序 + 把 `/usr/bin/time` 墙钟当 steady 时钟（`tests/relay/test_lease_90s.cpp:1-30` 注释）；现测 `steady=90000 ms / wall=91925 ms` 通过 | 报告 §10-1 | ✅ 已澄清（测试缺陷，非产品缺陷） |
 | C2 | metrics | `TextWriter::Histogram` 无长度校验 → 越界读（`bounds[0..count-1]`/`cumulative[0..count]`） | `prometheus.hpp:242-256` + `prometheus.cpp:500-516` | ❌ 需修 |
 | C3 | metrics | `BucketQuantile` 信任调用方长度 → 越界读 | `prometheus.hpp:160-180` + `prometheus.cpp:594-613` | ❌ 需修 |
 | C4 | metrics | `Attach` 捕获裸 `this`，endpoint 先于 server 销毁 → UAF | `endpoint.hpp:120-140` | ❌ 需修 |

@@ -226,9 +226,9 @@ server.Register("User", &service, std::array<rpc::MethodBinding, 2>{
 - `OpenStream(method, args...)`：返回 `ClientStream`，
   `Next(&msg, &status)` 逐条取，`Finish()` 等结束，`Cancel()` 取消；
 - `Ping()`：一次心跳往返，用于健康检查；
-- `set_timeout(ms)`：修改后续调用的默认超时。实现是直接写
-  `m_options.timeout`（`client.hpp:391`），**不是原子操作**；多线程同时
-  `set_timeout`/发起调用时需由调用方加锁。
+- `set_timeout(ms)`：修改后续调用的默认超时。实现写
+  `std::atomic<int64_t> m_timeout_ms`（`client.hpp:543-545`），`DefaultTimeout()`
+  读取原子快照（D7）——多线程 `set_timeout`/发起调用不再构成 data race。
 
 ### 超时与取消
 
@@ -397,7 +397,7 @@ ctest --test-dir .build -R go2cpp_rpc --output-on-failure
 - **单进程内测试**：跨机延迟取决于真实网络 RTT，本报告的数值是回环下限；
 - **`PendingCall` 只能 `Wait` 一次**（结果 Buffer 被消费）；
 - **`ClientOptions::tcp_no_delay` 未接线**（TcpTransport 始终开 TCP_NODELAY）；
-- **`Client::set_timeout` 非原子**：并发写与调用需外部同步；
+- **`Client::set_timeout` 原子性**：D7 已修（`std::atomic<int64_t> m_timeout_ms`，`client.hpp:543-545`）；
 - **Windows 上客户端自读路径关闭**（`caller_read` 强制 false），延迟高于 Linux。
 
 ## 12. 参考

@@ -109,7 +109,7 @@ CLI 在 `Start()` 前把选项映射成环境变量（显式 CLI 覆盖 env）�
 
 | 项 | 状态 | 证据 / 影响 |
 |---|---|---|
-| Windows TLS | **未实现（fail-closed）** | Windows 无 OpenSSL（MinGW/MSVC/vcpkg 全无，见 `tunnel-tls.md` §7）。CLI `--tls/--tls-cert/--tls-key/--tls-ports/--tls-public-ports` → rc=2（`server_main.cpp:405-412`）；client `--tls/--tls-ca` → rc=2（`client_main.cpp:284-289`）。直接设 env `GO2CPP_TUNNEL_TLS=1`：server Accept **关闭连接**（客户端观测 0 字节）、client Dial **报错不发字节**（`net.cpp:1312-1323`、`:1767-1775`），不再静默明文。**没有加密能力**，公网需 Linux 或前置 nginx/caddy。 |
+| Windows TLS | **Schannel 已实现，CLI 仍 fail-closed** | `tls_schannel.hpp`（1,322 行，`f446047`）+ `net.cpp` Windows 分支已实现（MSVC 构建 0 error）；**E2E 未验证**（沙箱无法创建 CAPI 密钥容器，需 Windows 实机）。CLI `--tls/--tls-cert/--tls-key/--tls-ports/--tls-public-ports` → rc=2（`server_main.cpp:449-456`）；client `--tls/--tls-ca` → rc=2（`client_main.cpp:284-289`）。直接设 env `GO2CPP_TUNNEL_TLS=1`：server Accept **关闭连接**（客户端观测 0 字节）、client Dial **报错不发字节**（`net.cpp:1312-1323`、`:1767-1775`），不再静默明文。公网需 Linux 或前置 nginx/caddy。 |
 | Windows 构建 | 限制 | `-DGO2CPP_WITH_TLS=ON` 会在配置期 `find_package(OpenSSL REQUIRED)` 失败；Windows 需显式 `-DGO2CPP_WITH_TLS=OFF`（`cmake/Go2CppTunnel.cmake:60-71`）。 |
 | T-03 Spawn 静默 | **已修**（`219b3d4`） | `Spawn()` 返回 bool；线程创建失败回滚 active、递增 `go2cpp_tunnel_spawn_failures_total`、写 ERROR 日志（含 errno）、public 回 503、control 关闭（`server.cpp:2173-2237`、`:1114-1125`）。1000 并发 ×3 仍 100%。 |
 | T-04 每流线程 | **已修**（`621f116`） | 改为 accept 单线程 + 每连接协程（ucontext，4 workers）；据提交说明 1000 并发 server **11-12 线程 / 70.3 MB**（旧 4807-5105 线程 / 482-512 MB）、client 9 线程 / 70.2 MB，3000/3000，ctest 3/3；本索引未复跑。旧数据（50 并发 307 线程、1000 并发 4633 线程）见 `tunnel-stress-final.md` §1、`tunnel-stress.md:39`。TLS/Windows 自动回退线程模型。 |
@@ -236,7 +236,7 @@ curl -s -H 'X-Tunnel-Metrics-Token: <t>' http://<vps>:8443/__tunnel__/metrics
 curl -s -H 'X-Tunnel-Metrics-Token: <t>' http://<vps>:8443/__tunnel__/status
 ```
 
-缺失或不匹配返回 **401**（响应体 `missing or invalid X-Tunnel-Metrics-Token`）；比较复用 `ConstantTimeEquals`。不传 `--metrics-token` 时保持旧行为（直接 200），适合本机调试。启用 `--tls-public-ports` 后这两个端点同样走 HTTPS：把 URL 换成 `https://`，自签证书加 `-k`（或 `--cacert`）。
+缺失或不匹配返回 **401**（响应体 `missing or invalid X-Tunnel-Metrics-Token`）；比较复用 `ConstantTimeEquals`。不传 `--metrics-token` 时**只允许回环来源**（`src/tunnel/server.cpp:1613-1620` 的 `IsLoopbackPeer`），非回环返回 401——本机调试仍可直接 200，但反代部署必须配 token（否则 nginx 回环转发即可读在线隧道列表）。启用 `--tls-public-ports` 后这两个端点同样走 HTTPS：把 URL 换成 `https://`，自签证书加 `-k`（或 `--cacert`）。
 
 ### 9.3 保留前缀与安全边界
 
