@@ -2239,6 +2239,60 @@ void TestConstCorrectness() {
     KINLINE_CHECK(count == 3);
 }
 
+// ---------------------------------------------------------------------------
+// KInlineUnorderedMap / KInlineUnorderedSet：inline_capacity()
+// ---------------------------------------------------------------------------
+void TestMapInlineCapacity() {
+    Announce("unordered_map inline_capacity: 默认 8 / 显式 16 / N=1 边界 / const");
+    using MapDefault = go2cpp::container::KInlineUnorderedMap<int, int>;
+    using Map16 = go2cpp::container::KInlineUnorderedMap<int, int, 16>;
+    using Map1 = go2cpp::container::KInlineUnorderedMap<int, int, 1>;
+    static_assert(std::is_same<decltype(MapDefault::inline_capacity()),
+                               MapDefault::size_type>::value,
+                  "inline_capacity 必须返回 size_type");
+    static_assert(std::is_same<MapDefault::size_type, std::size_t>::value,
+                  "size_type 必须是 std::size_t");
+    static_assert(noexcept(MapDefault::inline_capacity()),
+                  "inline_capacity 必须是 noexcept");
+    // 编译期即可求值：默认 N=8 来自模板默认实参，显式 N 原样返回。
+    static_assert(MapDefault::inline_capacity() == 8, "默认内联容量必须是 8");
+    static_assert(Map16::inline_capacity() == 16, "显式 N=16 必须原样返回");
+    static_assert(Map1::inline_capacity() == 1, "下边界 N=1 必须原样返回");
+    KINLINE_CHECK(MapDefault::inline_capacity() == 8);
+    KINLINE_CHECK(Map16::inline_capacity() == 16);
+    KINLINE_CHECK(Map1::inline_capacity() == 1);
+    // const 对象与 const 引用均可调用；结果只依赖类型参数、不依赖实例状态。
+    const MapDefault map{{1, 10}};
+    const auto& map_ref = map;
+    KINLINE_CHECK(map.inline_capacity() == 8);
+    KINLINE_CHECK(map_ref.inline_capacity() == MapDefault::inline_capacity());
+}
+
+void TestSetInlineCapacity() {
+    Announce("unordered_set inline_capacity: 默认 8 / 显式 16 / N=1 边界 / const");
+    using SetDefault = go2cpp::container::KInlineUnorderedSet<int>;
+    using Set16 = go2cpp::container::KInlineUnorderedSet<int, 16>;
+    using Set1 = go2cpp::container::KInlineUnorderedSet<int, 1>;
+    static_assert(std::is_same<decltype(SetDefault::inline_capacity()),
+                               SetDefault::size_type>::value,
+                  "inline_capacity 必须返回 size_type");
+    static_assert(std::is_same<SetDefault::size_type, std::size_t>::value,
+                  "size_type 必须是 std::size_t");
+    static_assert(noexcept(SetDefault::inline_capacity()),
+                  "inline_capacity 必须是 noexcept");
+    static_assert(SetDefault::inline_capacity() == 8, "默认内联容量必须是 8");
+    static_assert(Set16::inline_capacity() == 16, "显式 N=16 必须原样返回");
+    static_assert(Set1::inline_capacity() == 1, "下边界 N=1 必须原样返回");
+    KINLINE_CHECK(SetDefault::inline_capacity() == 8);
+    KINLINE_CHECK(Set16::inline_capacity() == 16);
+    KINLINE_CHECK(Set1::inline_capacity() == 1);
+    // const 对象与 const 引用均可调用。
+    const SetDefault set{1, 2};
+    const auto& set_ref = set;
+    KINLINE_CHECK(set.inline_capacity() == 8);
+    KINLINE_CHECK(set_ref.inline_capacity() == SetDefault::inline_capacity());
+}
+
 void TestNoexceptTraits() {
     Announce("noexcept: clear/移动/swap 逐容器标注");
     using go2cpp::container::KInlineDeque;
@@ -2910,6 +2964,8 @@ int main() {
     TestAllocationFailureInjection();
 #endif
     TestConstCorrectness();
+    TestMapInlineCapacity();
+    TestSetInlineCapacity();
     TestNoexceptTraits();
     TestBoundaries();
     TestStlInterfaces();
