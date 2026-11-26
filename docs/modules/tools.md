@@ -69,6 +69,28 @@
 | `tools/replay/scripts/run_all.sh` | 回放 6 场景 |
 | `tests/tools/run_replay.sh`（ctest `tools-replay`） | 单测 + 6 场景（依赖 build-replay） |
 
+`go2cpp_tests` 内置模块也可按名字过滤（名字取自 `tests/test_main.cpp` 的
+`selected(...)` 表；未知名字返回 2，不会空跑成“通过”）：
+
+| tools 测试文件 | 过滤名 | 运行方式 |
+|---|---|---|
+| `tests/tools/test_fmt.cpp` | `fmt` | `GO2CPP_TEST_FILTER=fmt ./go2cpp_tests` |
+| `tests/tools/test_strconv.cpp` | `strconv` | `GO2CPP_TEST_FILTER=strconv ./go2cpp_tests` |
+| `tests/tools/test_strings.cpp` | `strings` | `GO2CPP_TEST_FILTER=strings ./go2cpp_tests` |
+| `tests/tools/test_streams.cpp` | `streams` | `GO2CPP_TEST_FILTER=streams ./go2cpp_tests` |
+| `tests/tools/test_time.cpp` | `time` | `GO2CPP_TEST_FILTER=time ./go2cpp_tests` |
+| `tests/tools/test_control_flow.cpp` | `control_flow`（别名 `defer`） | `GO2CPP_TEST_FILTER=control_flow ./go2cpp_tests` |
+| `tests/tools/test_tools_a2.cpp` | `tools_a2`（含 bytes/sort 与 public API 补测）；`tools_a2_known` 只跑 fmt 已知差异子集 | `GO2CPP_TEST_FILTER=tools_a2 ./go2cpp_tests` |
+| `tests/tools/test_error.cpp` | `error` | `GO2CPP_TEST_FILTER=error ./go2cpp_tests` |
+| `tests/tools/test_errors_ns.cpp` | `errors_ns` | `GO2CPP_TEST_FILTER=errors_ns ./go2cpp_tests` |
+
+- `tests/tools/test_k_inline.cpp` 自带 `main`，不能并入 `go2cpp_tests`；已注册为独立
+  ctest `go2cpp_tools_k_inline_test`（`cmake/Go2CppTests.cmake` tools 段，130 checks）：
+  `ctest -R go2cpp_tools_k_inline_test`（需重新 configure 的构建目录才可见）。
+- `tools-migration` / `tools-cli` / `tools-replay` 三个脚本测试需先构建各自独立工程
+  （`build-migration` / `build-cli` / `build-replay`）；构建目录缺失时脚本以 77 退出，
+  ctest 记 SKIP——默认构建目录通常没有这三个工程，故默认跳过。
+
 ## 8. 头文件库（`include/go2cpp/tools/`，本次 T3 验收对象）
 
 | 头文件 | 职责 | 测试 |
