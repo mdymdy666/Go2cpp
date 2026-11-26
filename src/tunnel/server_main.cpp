@@ -527,6 +527,24 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // ---- T3 v2 P1 安全：公网域名模式禁止静默明文 ----
+    // `--domain` 是 Host 子域路由的公网形态；未开 TLS 或未把公网端口纳入
+    // `--tls-public-ports` 时，HELLO 里的 token 与全部 HTTP 流量会明文进公网
+    // （availability/network 审计 P1）。回环地址视为本地联调，不强制。
+    {
+        const bool loopback_host = config.public_host == "127.0.0.1" ||
+                                   config.public_host == "::1" ||
+                                   config.public_host == "localhost";
+        if (!config.domain.empty() && !loopback_host &&
+            (!tls_enabled || tls_public_ports.empty())) {
+            GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+                << "错误: --domain 公网部署必须同时提供 --tls --tls-cert "
+                   "--tls-key --tls-public-ports（否则 token/HTTP 明文进公网）；"
+                   "本地联调请把 --public-host 设为 127.0.0.1";
+            return 2;
+        }
+    }
+
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
     // 同 client_main：平台差异由 platform/sigpipe.hpp 统一处理。

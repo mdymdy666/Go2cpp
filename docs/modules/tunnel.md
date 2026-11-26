@@ -8,7 +8,7 @@
 
 ## 0. 生产使用前置条件（TL;DR）
 
-1. **必须开 TLS（仅 Linux/POSIX），公网入口也必须 TLS**：两端 `--tls`（或 `GO2CPP_TUNNEL_TLS=1`），服务端另给 `--tls-cert/--tls-key`。TLS 默认只保护 control 端口（兼容旧部署）；**生产必须再加 `--tls-public-ports <公网端口>`**，否则 `HELLO` 里的明文 token 与全部 HTTP 流量在公网明文传输（§2.3）。不带该参数时行为与旧版完全一致。Windows 的 Schannel 后端已实现（tls_schannel.hpp），但 CLI 仍 fail-closed：`--tls*` 直接 rc=2，环境变量路径 fail-closed（§4），不要直连公网。
+1. **必须开 TLS（仅 Linux/POSIX），公网入口也必须 TLS**：两端 `--tls`（或 `GO2CPP_TUNNEL_TLS=1`），服务端另给 `--tls-cert/--tls-key`。TLS 默认只保护 control 端口（兼容旧部署）；**生产必须再加 `--tls-public-ports <公网端口>`**，否则 `HELLO` 里的明文 token 与全部 HTTP 流量在公网明文传输（§2.3）。**2026-11-26 收紧**：`--domain` 公网部署（`--public-host` 非回环）若未同时提供 `--tls*` 全套与 `--tls-public-ports`，server 直接拒绝启动（rc=2）；本地联调请用 `--public-host 127.0.0.1`。Windows 的 Schannel 后端已实现（tls_schannel.hpp），但 CLI 仍 fail-closed：`--tls*` 直接 rc=2，环境变量路径 fail-closed（§4），不要直连公网。
 2. **必须设 `--token`**：服务端空 token 拒绝启动（`server_main.cpp:337-342`），不再有「无鉴权模式」。
 3. **公网务必配 `--metrics-token`**：`/__tunnel__/metrics`、`/__tunnel__/status` 与租户共用公网端口，默认无鉴权会暴露在线隧道清单与计数器（§9）。
 4. **按机器规格下调 `--max-connections` / `--max-registrations`**：默认 1000 是**拒绝阈值**而非容量承诺。T-04 已由 `621f116` 改为协程模型（据提交说明 1000 并发 11-12 线程 / 70.3 MB；旧每流线程模型历史峰值 4633 线程 / 518.2 MB，§4、§5）。

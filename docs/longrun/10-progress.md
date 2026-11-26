@@ -3208,3 +3208,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `rc=0`、**`[encoding] all checks passed`**、247 行日志内 **0** 条 AddressSanitizer/runtime error。
 - 同源性：encoding 源码最后改动 `df10049`（11-23），ASan 构建/运行于 16:20 之后 ⇒ 对 HEAD 有效。
 - 覆盖进展：数据组 sanitizer **3/4**（KInline / json / encoding）；**storage 仍未覆盖**（kv 2.4M checks，ASan 预计 10+ 分钟，留待后台）。
+
+### 2026-11-26 16:35 tunnel 公网 fail-closed + storage ASan（P1 安全 + 数据组 4/4）
+
+- **tunnel 公网 fail-closed**（network-v2 P1#1 部分关闭）：`--domain` 非空且 `--public-host` 非回环时，
+  若未提供 `--tls` 全套或 `--tls-public-ports` 为空 → server **拒绝启动（rc=2）**
+  （`src/tunnel/server_main.cpp` +18 行）。红→绿：domain+0.0.0.0 无 TLS → **rc=2**；
+  domain+127.0.0.1 → rc=124（允许，本地联调）；**变异**（禁用 guard）→ rc=124（旧行为允许明文，红）→
+  还原 → rc=2；`go2cpp_tunnel_api_test` 92 checks/0。
+- **storage ASan**（data-v2 sanitizer 4/4）：`.build-asan` 构建并运行 `go2cpp_kv_test` →
+  **2,438,133 checks / 0 failures**，`detect_leaks=1` 下 **0** 条 AddressSanitizer/runtime error。
+  数据组四模块（KInline/json/encoding/storage）sanitizer 全覆盖。
+- **文档**：`docs/modules/tunnel.md` §0 第 1 条标注「2026-11-26 收紧：domain 公网未配 TLS 全套拒绝启动」。

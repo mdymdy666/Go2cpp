@@ -111,7 +111,7 @@
 
 | # | 优先级 | 问题 | 位置 | 处置 |
 |---|---|---|---|---|
-| 1 | **P1** | 控制连接 HELLO 明文 token；公网 TLS 默认只护 control，忘加 `--tls-public-ports` 即明文 | `src/tunnel/client.cpp:577-583`、`docs/modules/tunnel.md:11` | 待协议 v2/部署默认收紧决策 |
+| 1 | **P1（部分关闭）** | 控制连接 HELLO 明文 token；公网 TLS 默认只护 control | `src/tunnel/client.cpp:577-583` | **2026-11-26 已加 fail-closed**：`--domain` 公网（非回环）未配 `--tls*` 全套/`--tls-public-ports` → 拒绝启动（`server_main.cpp` +18 行，rc=2）；**协议 v2 去 HELLO token 仍未做** |
 | 2 | **P1** | Windows Schannel 已实现但 E2E 未验证，CLI 硬拒且错误文案仍写“未实现” | `src/tunnel/tls_schannel.hpp`、`server_main.cpp:451-456`、`client_main.cpp:285-289` | 需 Windows 实机；文案随 E2E 一并改 |
 | 3 | **P1** | `p2p_test_relay_stop` flaky（历史 10 次 3 红，allocation 差 1） | `tests/p2p/test_relay_stop.cpp:160` | 按 B 接受，不再深挖 |
 | 4 | **P2** | tunnel 延迟 p50 6.80 vs 1.44 ms（T-04 +209%），机制 2 ms poll 上限 | `include/go2cpp/tunnel/server.hpp:570-573`、§4.1 | 性能路径改动，待用户决策 |
