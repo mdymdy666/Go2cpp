@@ -100,6 +100,28 @@ void run_channel_tests() {
     GO2CPP_JOIN_WITH_WATCHDOG(receiver, 3s);
     GO2CPP_CHECK(received.load(std::memory_order_acquire));
 
+    // ForceWakeWaiters（Doctor 专用 spurious wake）：唤醒不改变可见行为，
+    // 等待者重检后继续等待；随后真正的 Send 仍能正常交付（P2 覆盖缺口）。
+    {
+      auto doctor_channel = MakeChannel<int>(0);
+      std::atomic<bool> doctor_done{false};
+      std::atomic<int> doctor_value{0};
+      std::thread doctor_waiter([&] {
+        const auto result = doctor_channel->RecvFor(2s);
+        doctor_value.store(result.ValueOrDefault(), std::memory_order_release);
+        doctor_done.store(true, std::memory_order_release);
+      });
+      std::this_thread::sleep_for(20ms);
+      const std::size_t woken = doctor_channel->ForceWakeWaiters();
+      GO2CPP_CHECK(woken >= 1);
+      std::this_thread::sleep_for(50ms);
+      GO2CPP_CHECK(!doctor_done.load(std::memory_order_acquire));
+      GO2CPP_CHECK(doctor_channel->SendFor(11, 500ms).Ok());
+      GO2CPP_JOIN_WITH_WATCHDOG(doctor_waiter, 3s);
+      GO2CPP_CHECK(doctor_done.load(std::memory_order_acquire));
+      GO2CPP_CHECK(doctor_value.load(std::memory_order_acquire) == 11);
+    }
+
     auto close_channel = MakeChannel<int>(1);
     GO2CPP_CHECK(close_channel->Send(7).Ok());
     GO2CPP_CHECK(close_channel->Close().Ok());

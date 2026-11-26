@@ -644,7 +644,9 @@ class SelectLockSet {
     }
     std::sort(m_entries.begin(), m_entries.end(),
               [](const SelectLockEntry& lhs, const SelectLockEntry& rhs) {
-                return lhs.key < rhs.key;
+                // P2（core v2）：`const void*` 的 `<` 只是实现定义的全序，
+                // 标准不承诺跨对象比较；std::less 对指针给出严格全序。
+                return std::less<const void*>{}(lhs.key, rhs.key);
               });
     m_entries.erase(std::unique(m_entries.begin(), m_entries.end(),
                                 [](const SelectLockEntry& lhs,

@@ -51,11 +51,11 @@ cv.WaitFor(mu, std::chrono::milliseconds(100));   // 返回时 mu 必被重新�
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `Mutex()` / `~Mutex()` | `sync.cpp:1143-1179` | 析构要求无人持有、无等待者 |
-| `Lock(ctx={})` | `sync.hpp:219`；`sync.cpp:1181-1183` | 阻塞直到持锁；`ctx` 取消/调度器关闭返回 false |
-| `LockFor(timeout, parent={})` | `sync.hpp:222`；`sync.cpp:1577-1590` | `timeout<=0` 等价 `TryLock`；否则 `TimeoutContext` + `Lock` |
-| `TryLock()` | `sync.hpp:226`；`sync.cpp:1592-1608` | 非阻塞；饥饿模式下也失败（禁止插队） |
-| `Unlock()` | `sync.hpp:229`；`sync.cpp:1651-1775` | 正常模式释放+唤醒一个；饥饿模式直接交接；未持有时抛 `logic_error` |
+| `Mutex()` / `~Mutex()` | `sync.hpp:297/299`（声明）、`sync.cpp:1569/1603`（实现） | 析构要求无人持有、无等待者 |
+| `Lock(ctx={})` | `sync.hpp:314/336`；`sync.cpp:1696`（`LockImpl`） | 阻塞直到持锁；`ctx` 取消/调度器关闭返回 false |
+| `LockFor(timeout, parent={})` | `sync.hpp:362`；`sync.cpp:2037` | `timeout<=0` 等价 `TryLock`；否则 `TimeoutContext` + `Lock` |
+| `TryLock()` | `sync.hpp:366`；`sync.cpp:2052` | 非阻塞；饥饿模式下也失败（禁止插队） |
+| `Unlock()` | `sync.hpp:369`；`sync.cpp:2118`（`UnlockSlow`） | 正常模式释放+唤醒一个；饥饿模式直接交接；未持有时抛 `logic_error` |
 | `lock()/try_lock()/unlock()` | `sync.hpp:233-235` | BasicLockable 兼容；`lock()` 失败抛 `logic_error`（`sync.cpp:1778-1783`） |
 | `DebugSnapshotInternal()` | `sync.hpp:241`；`sync.cpp:1150-1173` | 只读快照：held/waiter/starving/woken/owner_gid 等 |
 

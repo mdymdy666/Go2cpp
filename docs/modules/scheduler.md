@@ -59,13 +59,13 @@
 
 | API | 位置 | 语义 |
 |---|---|---|
-| `Scheduler(SchedulerConfig config = {})` | `scheduler.hpp:988` | 构造；`Impl` 在构造期归一化配置并创建 P |
-| `Scheduler(std::size_t processor_count)` | `scheduler.hpp:989` | 便捷构造，等价于只设 P 数 |
-| `void start()` | `scheduler.hpp:946`（`Scheduler::start`，实现 `scheduler.cpp:3327`） | 拉起 `min_workers` 个基础 M 与 sysmon |
-| `bool shutdown_for(duration)` | `scheduler.hpp:978`（`Scheduler::shutdown_for`，实现 `scheduler.cpp:3471`） | 有界收尾；超时/worker 自身调用返回 false，可稍后再试 |
-| `void shutdown()` | `scheduler.hpp:973`（`Scheduler::shutdown`，实现 `scheduler.cpp:3690`） | 无界收尾 |
-| `bool is_running()` | `scheduler.hpp:979` | 观测 |
-| `BlockingRegion`（RAII，不可移动） | `scheduler.hpp:898`（`Scheduler::BlockingRegion`，实现 `scheduler.cpp:5239`、`:5253`） | 声明「本 M 将进入原生阻塞调用」 |
+| `Scheduler(SchedulerConfig config = {})` | `scheduler/scheduler.hpp:1024` | 构造；`Impl` 在构造期归一化配置并创建 P |
+| `Scheduler(std::size_t processor_count)` | `scheduler/scheduler.hpp:1025` | 便捷构造，等价于只设 P 数 |
+| `void start()` | `scheduler/scheduler.hpp:1051`（`Scheduler::start`，实现 `scheduler.cpp:3362`） | 拉起 `min_workers` 个基础 M 与 sysmon |
+| `bool shutdown_for(duration)` | `scheduler/scheduler.hpp:1085`（`Scheduler::shutdown_for`，实现 `scheduler.cpp:3506`） | 有界收尾；超时/worker 自身调用返回 false，可稍后再试 |
+| `void shutdown()` | `scheduler/scheduler.hpp:1079`（`Scheduler::shutdown`，实现 `scheduler.cpp:3725`） | 无界收尾 |
+| `bool is_running()` | `scheduler/scheduler.hpp:1087` | 观测 |
+| `BlockingRegion`（RAII，不可移动） | `scheduler/scheduler.hpp:1001`（`Scheduler::BlockingRegion`，实现 `scheduler.cpp:5287`、`:5301`） | 声明「本 M 将进入原生阻塞调用」 |
 
 `SchedulerConfig` 关键字段与默认值（`scheduler.hpp:250-322`，归一化在
 `Scheduler::Impl` 构造期，`scheduler.cpp:2219` 起）：
