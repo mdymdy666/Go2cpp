@@ -292,6 +292,40 @@ std::string NormalizeHost(const std::string& host) {
     return value;
 }
 
+/// --domain 模式下，内部运维端点的 Host 是否属于本服务。
+///
+/// @details 反代（nginx/caddy）转发到本机时来源恒为回环，仅凭
+///          IsLoopbackPeer 无法区分「本机运维」与「任意 Host 的探针」，
+///          因此 --domain 模式必须再校验 Host 归属。按 NormalizeHost
+///          去端口/小写后，接受：
+///            1) display_host（索引页与 public_url 使用的主机名）；
+///            2) --domain 本身（运维常用 apex 访问）；
+///            3) 其任意子域（本域所有名字归同一管理员，反代常用
+///               tunnel.example.com 这类子域转发）。
+///          空 Host 或外部域返回 false，调用方回 403。
+bool InternalHostAllowed(const std::string& raw_host,
+                         const std::string& domain,
+                         const std::string& display_host) {
+    const std::string host = NormalizeHost(raw_host);
+    if (host.empty()) {
+        return false;  // 无 Host 无法确认归属，失败关闭
+    }
+    if (host == NormalizeHost(display_host)) {
+        return true;
+    }
+    const std::string base = ToLower(Trim(domain));
+    if (base.empty()) {
+        return true;  // 路径模式不受 Host 约束（调用点已短路，兜底放行）
+    }
+    if (host == base) {
+        return true;
+    }
+    const std::string suffix = "." + base;
+    return host.size() > suffix.size() &&
+           host.compare(host.size() - suffix.size(), suffix.size(), suffix) ==
+               0;
+}
+
 /// 从 target 里抽出 path+query（去掉 absolute-form 的 scheme/host）。
 std::string ExtractPath(const std::string& target) {
     std::string path = target;
@@ -2783,7 +2817,10 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     }
 
     // 内部运维端点：/__tunnel__/{metrics,status}。保留前缀先于租户路由处理，
-    // 不受 Host 限制；未知的 /__tunnel__ 子路径一律 404，绝不落到租户转发。
+    // 未知的 /__tunnel__ 子路径一律 404，绝不落到租户转发。--domain 模式下
+    // 额外要求 Host 属于本服务（display_host / domain / 其子域）：反代回环
+    // 场景仅靠来源无法识别调用者，否则任意 Host 都能读到在线隧道清单。
+    // 路径模式（未配 --domain）保持历史行为：回环来源或 --metrics-token。
     const std::string path = ExtractPath(head.target);
     const std::size_t path_query = path.find('?');
     const std::string path_only =
@@ -2791,6 +2828,19 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     if (path_only == "/__tunnel__" ||
         path_only.compare(0, sizeof(kInternalPathPrefix) - 1,
                           kInternalPathPrefix) == 0) {
+        if (!m_config.domain.empty() &&
+            !InternalHostAllowed(GetHeader(head, "host"), m_config.domain,
+                                 m_display_host)) {
+            const std::string denied_host =
+                NormalizeHost(GetHeader(head, "host"));
+            Emit("[tunnel] internal endpoint denied: host '" +
+                 (denied_host.empty() ? std::string("<missing>") : denied_host) +
+                 "' is outside domain " + m_config.domain);
+            SendResponse(conn, 403, "Forbidden", "text/plain; charset=utf-8",
+                         "host: internal endpoints are restricted to domain " +
+                             ToLower(m_config.domain) + "\n");
+            return;
+        }
         HandleInternal(conn, head.method, path_only,
                        GetHeader(head, "x-tunnel-metrics-token"));
         return;
@@ -2837,7 +2887,8 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
             //    在线隧道清单泄露给任何扫描器。
             // 2) 与「本域子域名无隧道」的 502 区分：404 表示「不是我」，502
             //    表示「是我的隧道但当前不可用」，运维据此能分清故障域。
-            // 3) 运维端点 /__tunnel__/status 在路由之前返回，不受 Host 限制；
+            // 3) 运维端点 /__tunnel__/status 在路由之前返回，其 Host 归属
+            //    校验在分派处单独完成（--domain 模式下外部 Host → 403）；
             //    path 模式（未配 --domain）仍按原语义给索引页。
             SendResponse(conn, 404, "Not Found", "text/plain; charset=utf-8",
                          "unknown host '" + host + "': this server serves " +

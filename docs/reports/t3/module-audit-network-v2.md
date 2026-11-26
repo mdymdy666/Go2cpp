@@ -116,7 +116,7 @@
 | 3 | **P1** | `p2p_test_relay_stop` flaky（历史 10 次 3 红，allocation 差 1） | `tests/p2p/test_relay_stop.cpp:160` | 按 B 接受，不再深挖 |
 | 4 | **P2** | tunnel 延迟 p50 6.80 vs 1.44 ms（T-04 +209%），机制 2 ms poll 上限 | `include/go2cpp/tunnel/server.hpp:570-573`、§4.1 | 性能路径改动，待用户决策 |
 | 5 | ~~P2~~ **已修** | http3 `verify_peer` 默认 false（危险默认） | `include/go2cpp/network/http3/client.hpp:295` | **已改 true（2026-11-26）**；本地自签名测试需显式 `Options{verify_peer=false}` |
-| 6 | **P2** | `/__tunnel__/*` 无 Host 约束，反代回环场景可暴露在线隧道列表 | `src/tunnel/server.cpp:1612-1620` | 默认要求 token 或校验 Host |
+| 6 | ~~P2~~ **已修** | `/__tunnel__/*` 无 Host 约束，反代回环场景可暴露在线隧道列表 | `src/tunnel/server.cpp` `InternalHostAllowed` | **2026-11-26**：`--domain` 模式下 Host 必须属于 display_host/domain/子域，空 Host 或外部域 → 403（路径模式不变）；新增反代模拟用例 |
 | 7 | **P2** | rpc 无 TLS/无认证，任何可达端口可调全部方法 | `include/go2cpp/rpc/server.hpp:130-150`、`docs/modules/rpc.md:27` | 文档强约束 + TLS Transport 示例 |
 | 8 | ~~P2~~ **已修** | `Heartbeat(interval<=0)` 夹到 1 ms | `include/go2cpp/relay/lease.hpp:215,231` | **已改夹到 100 ms（2026-11-26）**：非法值（<=0）→100 ms，正数保持原值；新增断言用例（变异红→绿） |
 | 9 | **P2** | 文档缺口/滞后：`docs/modules/relay.md` 不存在；台账 C5 标 ❌ 但代码已 SaturatingAdd；p2p §6.4 TURN 表述未限定 RelayServer | `docs/modules/`、`ISSUES-LEDGER.md` C5、`p2p-nat-traversal.md:542-553` | 台账/文档归维护者；本组只改 tunnel.md:11 |

@@ -2284,10 +2284,13 @@ void TestMuxStreamIdUniqueness() {
 /// - in-domain subdomain without a tunnel -> 502 (existing P2-06 rule);
 /// - foreign Host (IP:port, external domain, domain apex, nested host)
 ///   -> 404 instead of the 200 index page;
-/// - a registered subdomain and the ops endpoint are unaffected, and the
-///   path-prefix route (explicit URL) still works.
+/// - the ops endpoint follows the same Host ownership rule: a foreign Host is
+///   403 even from loopback (reverse proxy), while display_host / domain /
+///   in-domain subdomain still return 200;
+/// - a registered subdomain and the path-prefix route (explicit URL) still work.
 void TestHostModeRouting() {
-    std::printf("[test] 18. host routing (in-domain 502 / foreign host 404)\n");
+    std::printf(
+        "[test] 18. host routing (in-domain 502 / foreign host 404 / ops 403)\n");
     std::unique_ptr<EndToEnd> stack =
         StartStack("host-token", 0, "example.com");
     TUNNEL_CHECK(stack != nullptr);
@@ -2343,15 +2346,49 @@ void TestHostModeRouting() {
         TUNNEL_CHECK(ResponseBody(response).find("<h1>shop</h1>") !=
                      std::string::npos);
     }
-    // 4) Ops endpoint and path-prefix route ignore the Host header.
+    // 4) Ops endpoints are Host-constrained in --domain mode: the TCP source
+    //    is loopback in every case (exactly like an nginx/caddy reverse proxy),
+    //    so the Host header is what separates local ops from a foreign probe.
     {
         const std::string status = HttpRequest(
             public_port, "other.example.org", "/__tunnel__/status");
-        TUNNEL_CHECK_EQ(ResponseStatus(status), 200);
-        TUNNEL_CHECK(ResponseBody(status).find("\"subdomain\":\"shop\"") !=
+        TUNNEL_CHECK_EQ(ResponseStatus(status), 403);
+        TUNNEL_CHECK(ResponseBody(status).find("restricted to domain") !=
                      std::string::npos);
     }
     {
+        // Reverse-proxy simulation: loopback peer + wrong Host -> 403. Before
+        // the fix this returned 200 and leaked the online tunnel list.
+        TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(
+                            public_port, "evil.example.net",
+                            "/__tunnel__/metrics")),
+                        403);
+        TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(
+                            public_port, "127.0.0.2:" +
+                                             std::to_string(public_port),
+                            "/__tunnel__/status")),
+                        403);
+    }
+    {
+        // Matching hosts stay 200: display_host (port tolerated), the domain
+        // apex, and an in-domain subdomain.
+        const std::string display_host =
+            "127.0.0.1:" + std::to_string(public_port);
+        const std::string by_display =
+            HttpRequest(public_port, display_host, "/__tunnel__/status");
+        TUNNEL_CHECK_EQ(ResponseStatus(by_display), 200);
+        TUNNEL_CHECK(ResponseBody(by_display).find("\"subdomain\":\"shop\"") !=
+                     std::string::npos);
+        TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(
+                            public_port, "example.com", "/__tunnel__/metrics")),
+                        200);
+        TUNNEL_CHECK_EQ(ResponseStatus(HttpRequest(
+                            public_port, "shop.example.com",
+                            "/__tunnel__/status")),
+                        200);
+    }
+    {
+        // Path-prefix route (explicit URL) still ignores the Host header.
         const std::string response =
             HttpRequest(public_port, "other.example.org", "/shop/");
         TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
