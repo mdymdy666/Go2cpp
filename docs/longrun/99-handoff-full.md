@@ -5,6 +5,8 @@
 > 前一份 `99-handoff-full-2026-11-15.md`（340 行，HEAD `20479f1`）已过时，保留作历史。
 > 本文档是**唯一权威交接说明**：项目全览、目录作用、模块清单、验收状态、**四份巡检的 P0/P1/P2 逐项**、当前工作、进度、卡点、历史陷阱、验证命令、恢复入口。
 
+> **⚠️ 2026-11-26 18:55 增补**：本文生成于 HEAD `1843e5f`；当日 v2 巡检与修复后状态见文末 **§13**（HEAD `863352f`、全量 ctest 376 全绿、API 基线 4007、剩余 3 个 P1）。以 §13 为准。
+
 ---
 
 ## §0 三分钟速览（给赶时间的接手者）
@@ -274,3 +276,61 @@ python3 /UserData/CodexWorkSpace/Go2cpp/scripts/run_platform_tests.py --build-di
 - [ ] 知道 **定时任务 `schedule-9b4f5361` 已 paused**（需要时 `schedule_edit(active=true)` 恢复或重建）
 - [ ] 知道 **三条铁律**（真树路径/指名提交/不把失败写成通过）
 - [ ] 知道 **历史陷阱 §9**（尤其 `write` 路径、FORCE_INLINE ABI、全局 sed）
+
+---
+
+## §13 2026-11-26 v2 巡检增补（本文件生成后）
+
+> 生成：2026-11-26 18:55｜HEAD `863352f`｜分支 `feat/isolated`｜工作树仅未跟踪 `scripts/run_tunnel_pair.py`。
+
+### 13.1 当前基线
+
+- **全量 ctest**：**376 = 373 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**（`.build-p204` 重配后；`p2p_test_relay_stop` 本轮通过）。
+- **API 冻结候选**：`symbols_dedup=4007`（v0.9.0-rc1 候选；扫描器已排除 `kinline_detail`/`kinline_test_hook`；**非 v1.0.0 冻结**，见 `api-surface-freeze.md` §9/§9.1）。
+- **验收**：仍 **有条件通过**；用户未点头前不宣称通过/冻结。
+- **快速回归**：`bash scripts/quick_regression.sh [--with-ctest]`（fast 400,361 / fiber 337,434 / kinline 377,444 三个 checks floor）。
+
+### 13.2 四份 v2 巡检结论（详见 `module-audit-*-v2.md`）
+
+| 组 | 评级 | 新增 P0/P1 | 关键证据 |
+|---|---|---|---|
+| 核心 | 稳定强 / 性能强（保留）/ 扩展强 / 可用中偏强 | 0 | 43/43；fast 400,361、fiber 337,434；**TSan ON CLEAN**；ASan 干净 |
+| 网络 | 稳定 B+ / 性能 B / 扩展 A− / 可用 B | 0（既有 P1 3 项） | tunnel 5.5M checks；rpc 166+206+184；relay_pipe 725 MiB/s |
+| 数据 | 正确性 A− / 性能 A− / 扩展 B+ / 安全 B / 文档 B | 0 | ctest 33/33；kv 2.44M；KInline 377,444；sanitizer 4/4 |
+| 工具 | 正确性 B+ / 性能 B- / 扩展 B+ / 安全 B / 文档 B | 0 | debug 4 ctest；tools 过滤全绿；overhead 已复测 |
+
+### 13.3 当日关闭项（17 项，附 commit）
+
+| 项 | commit | 验证 |
+|---|---|---|
+| sync CV/WaitGroup DEBUG 读竞态（TSan ON 6 处） | `df366b4` | TSan ON **0 warnings / CLEAN** |
+| tunnel 公网 TLS fail-closed（`--domain` 非回环） | `c58d1e2` | rc=2；变异红（rc=124）→ 绿 |
+| `/__tunnel__/*` Host 白名单 | `614832b` | tunnel_test 5,501,146/0；变异 4 failures 红→绿 |
+| http3 `verify_peer` 默认 true | `9558449` | 头探针 rc=0 |
+| `Heartbeat(interval<=0)` 1 ms→100 ms | `9558449` | 变异 `1 checks failed` 红→绿 |
+| KInline OOM 注入（测试专用宏） | `3891bde` | 377,214/0；ASan 0 |
+| Rehash `nodes` 泄漏 | `b4f1b90` | 377,434/0；修复前 failures=2 红 |
+| KInline `insert(first,last)`/`initializer_list` | `c5d561b` | +195 行；变异红→绿 |
+| KInline `inline_capacity()` | `962bd98` | 377,444/0；变异编译期红 |
+| `select.hpp` 锁集 `std::less` | `0c55625` | 20/20 重编、4/4 测试 |
+| `ForceWakeWaiters` 用例 | `0c55625` | 变异删 `++woken` 红→绿 |
+| 文档行号符号化（sync/scheduler + 17 篇 + 31 篇时效注） | `f375141`/`764dbd0`/`507b0ac`/`36d8b46` | 残留 0 |
+| storage bench 5 轮 + 恢复测试核实 + 耐久性文档 | `8c77c87`/`683afc4`/`0412d52` | Put 494 ns/op；22 checks/ctest 1/1 |
+| API 基线复核与修正（3978→4011→4007）+ 4 条 CHANGELOG | `c025f6d`/`383eb0c` | 重扫 4007 |
+| `tls_alpn` 入 ctest | `0e58acd` | 1/1 passed；修 `-days 1` 证书 bug |
+| `tools_k_inline` 注册 | `1d4e35f` | 130 checks |
+| rpc TLS Transport 示例 | `bcddccb` | TLS1.3 + RPC 跑通（rc=0） |
+| debug overhead 复测（全开 1.30–6.78×） | `a4d32aa` | 18/18 组合 3 轮有效 |
+
+### 13.4 仍开放（以本节为准）
+
+- **P1（3）**：① tunnel 控制连接明文 token（`client.cpp:577-583`，需协议 v2）；② Windows TLS E2E（需实机）；③ `p2p relay_stop` flaky（已按 B 接受）。
+- **P2**：tunnel 延迟（2 ms poll，待决策）；rpc 无内置 TLS/认证（示例/文档已补，产品面未改）；rpc `WebSocketTransport` 无 wss；storage `sync_writes=false`（文档已给档位建议）；storage bench 无可比基线（旧为事件流口径）；tools 三个脚本测试默认 SKIP；`debug.md` 少量保留行号（已抽查准确）。
+- **未覆盖组**（未在 HEAD 复测，不得宣称达标）：media / app / bento / frame / go_api（28.37%）/ monitor / rd_net / leveldb / cache / bufio / distributed（暂停）/ Windows 整机。
+- **等决策**：C1 Windows TLS 实机 E2E、API v1.0.0 冻结、B4 拆 runtime、tunnel 延迟修复。
+
+### 13.5 恢复入口（更新）
+
+1. 先读：本节 → `module-status-2026-11-26.md` §8 → 四份 v2 报告 → `10-progress.md` 尾部；
+2. 快速验证：`bash scripts/quick_regression.sh`（3 个 checks floor）→ `ctest --test-dir .build-p204`（约 13 分钟，376 口径）；
+3. 定时任务：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea`（15 分钟/轮，本会话）。
