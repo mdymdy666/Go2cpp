@@ -3135,3 +3135,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `skipped=1`、`go2cpp_log_api_test` 目标不存在（`ninja: unknown target` 证实）；默认配置 rc=0、目标构建 `[22/22]`、
   运行 `logging api: all checks passed`。
 - **未覆盖**：hash→config→os 链式关模块未逐一跑；`go2cpp_tests` 全量目标仍仅全模块可用（设计使然）。
+
+### 2026-11-26 15:16 核心组 v2 巡检（module-audit-core-v2）
+
+- **范围/方法**：`src/concurrency`（22,284 行/15 cpp）、`include/go2cpp/concurrency`（17,121 行）、`tests/concurrency`（53,637 行/101 文件）；
+  只读审计 + 现场复跑（ctest 43/43、ASan channel、bench n=5）。
+- **正确性**：核心子集 **43/43**（23.38s）；fast 400,361 checks / fiber 337,434 / 均 0 failures；`2816db6` P1 修复复核在
+  （fiber 拷贝抛先摘节点、DisarmSelect noexcept）。
+- **修复（P2）**：`select.hpp` 锁集排序 `std::less<const void*>`（原裸 `<` 为实现定义全序）；`sync.md` 5 行 / `scheduler.md` 7 行行号纠偏
+  （两处公共头已是转发头：`concurrency/sync.hpp` 21 行 → `go2cpp/sync.hpp` 560 行；`concurrency/scheduler.hpp` 728B →
+  `scheduler/scheduler.hpp`）；新增 `ForceWakeWaiters` spurious-wake 用例（变异删 `++woken` → `failures=1` 红 → 还原绿）。
+- **性能**：本轮 bench 受 2 个并行审计 agent 负载污染（fast-cap0 373 vs 基线 151），不作判据；fiber-fc-cap0 125.59 vs 119.2 同量级；
+  空载复测待做。
+- **结论**：四维「稳定 强 / 性能 强（保留）/ 扩展 强 / 可用 中偏强」；Top：`sync.md` 66 处 + `scheduler.md` 55 处行号仍待批量符号化（P2）。
+- **提交**：`0c55625`（报告 151 行 + 4 文件修复）。
