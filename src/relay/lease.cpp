@@ -270,8 +270,12 @@ void PlatformWakeAll(WaitWord *) noexcept {}
 
 #endif
 
-/// 心跳最小间隔：`interval <= 0` 会被夹到这里，防止后台线程忙等把 CPU 打满。
-constexpr std::chrono::milliseconds kMinHeartbeatInterval{1};
+/// 非法心跳间隔（`<= 0`）的下限：夹到 100ms，防止漏传参数时后台线程高频唤醒。
+///
+/// 注意：这只约束**非法值**（<= 0）；调用方显式给的正数（如 20ms）保持原值。
+/// 旧实现下限是 1ms，`Heartbeat(0ms)` 会以约 1000 次/秒发送，属于公共 API 脚枪
+/// （T3 v2 network 审计 P2）。
+constexpr std::chrono::milliseconds kMinHeartbeatInterval{100};
 
 /// 租约超时上限（1 天）。
 ///
@@ -289,9 +293,11 @@ constexpr std::chrono::milliseconds kMaxLeaseTimeout = std::chrono::hours(24);
 /// `wait_until` 的返回值作为唯一真相。
 constexpr std::chrono::milliseconds kMaxWaitSlice = std::chrono::seconds(1);
 
-/** @brief 把非法（<=0）的心跳间隔夹到 1ms。 */
+/** @brief 把非法（<=0）的心跳间隔夹到 100ms（正数保持原值）。 */
 std::chrono::milliseconds NormalizeInterval(std::chrono::milliseconds interval) {
-    return interval < kMinHeartbeatInterval ? kMinHeartbeatInterval : interval;
+    return interval <= std::chrono::milliseconds::zero()
+               ? kMinHeartbeatInterval
+               : interval;
 }
 
 /**

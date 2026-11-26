@@ -239,6 +239,19 @@ void test_interval_has_no_burst() {
     GO2CPP_CHECK(send_times.back() - send_times.front() >= 100);
 }
 
+// P2（network v2）：`interval <= 0` 是非法输入。旧实现夹到 1ms（约 1000 次/秒），
+// 新实现夹到 100ms；这里断言 60ms 内不发送，随后仍能按 100ms 周期工作。
+void test_non_positive_interval_clamped() {
+    std::atomic<int> sends{0};
+    Heartbeat heartbeat(0ms);
+    heartbeat.Start(nullptr, [&sends] { sends.fetch_add(1); return true; },
+                    nullptr);
+    SleepMs(60);
+    GO2CPP_CHECK(sends.load() == 0);  // 旧 1ms 实现此时已有数十次
+    GO2CPP_REQUIRE_EVENTUALLY(sends.load() >= 1, 5s);
+    heartbeat.Stop();
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +268,7 @@ int main() {
     test_restart_after_stop();
     test_concurrent_stop_is_idempotent();
     test_interval_has_no_burst();
+    test_non_positive_interval_clamped();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

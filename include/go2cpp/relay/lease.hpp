@@ -212,8 +212,8 @@ private:
  *   主动关停，不是对端死亡；
  * - `Stop()` 幂等，返回后不再调用 `send()`/`on_dead`（正在执行的那一次
  *   `send()` 会执行完，但结果不再触发回调）；
- * - `interval <= 0` 会被夹到 1ms，防止忙等；实际发送间隔不会小于该值，
- *   系统调度抖动会让间隔略长。
+ * - `interval <= 0` 会被夹到 100ms（正数保持原值），防止漏传参数时高频唤醒；
+ *   系统调度抖动会让实际间隔略长。
  *
  * ## 与 Lease 的关系
  * 两者互补但不耦合：常见写法是 `send()` 成功时 `lease.Renew()`，
@@ -228,7 +228,7 @@ private:
  */
 class Heartbeat final {
 public:
-    /** @brief 创建心跳；`interval <= 0` 会被夹到 1ms。 */
+    /** @brief 创建心跳；`interval <= 0` 会被夹到 100ms（正数保持原值）。 */
     explicit Heartbeat(std::chrono::milliseconds interval);
 
     /** @brief 停止并等待后台线程退出。 */

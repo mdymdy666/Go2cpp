@@ -3220,3 +3220,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   **2,438,133 checks / 0 failures**，`detect_leaks=1` 下 **0** 条 AddressSanitizer/runtime error。
   数据组四模块（KInline/json/encoding/storage）sanitizer 全覆盖。
 - **文档**：`docs/modules/tunnel.md` §0 第 1 条标注「2026-11-26 收紧：domain 公网未配 TLS 全套拒绝启动」。
+
+### 2026-11-26 16:45 两个安全默认收紧（http3 verify_peer / Heartbeat 下限）
+
+- **http3 `verify_peer`**：`include/go2cpp/network/http3/client.hpp:295` 默认 `false` → **`true`**；本地自签名测试
+  需显式 `Options{verify_peer=false}`。头文件语法探针 `g++ -fsyntax-only` rc=0；QUIC 默认 OFF 构建，
+  改动只影响显式启用 QUIC 的调用方。
+- **`Heartbeat(interval<=0)`**：`src/relay/lease.cpp` 的 `kMinHeartbeatInterval` **1 ms → 100 ms**，且
+  `NormalizeInterval` 只夹**非法值**（<=0），正数（如 20 ms）保持原值；`lease.hpp` 注释同步。
+  新增 `test_non_positive_interval_clamped`（0 ms → 60 ms 内 0 次发送）；**变异**（100→1）→
+  `relay_heartbeat_test: 1 checks failed` 红 → 还原 → `all checks passed` 绿；12 用例全过。

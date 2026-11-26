@@ -117,8 +117,8 @@
  *   建立动态表，也不会解析插入指令；
  * - 超时可通过 `Options::timeout_ms` 配置；`Send`/`Receive` 用剩余预算驱动
  *   `PollFor`，不再被一次阻塞读击穿；
- * - `Connect` 的默认 `verify_peer = false`（本地自签场景），生产应使用
- *   `Options{verify_peer=true}`；开启后自签名证书会握手失败；
+ * - `Connect` 的默认 `verify_peer = true`（安全默认）；本地自签名测试需显式
+ *   `Options{verify_peer=false}`——默认校验下自签名证书会握手失败；
  * - 没有 0-RTT、没有服务端推送（收到服务端 push 流视为协议错误，连接被关闭）、
  *   没有连接迁移/多路径。
  *
@@ -289,10 +289,10 @@ public:
         /**
          * @brief 是否校验对端证书（D04）。
          *
-         * 默认 `false` 兼容本地自签名测试；生产必须设为 `true`，此时
+         * 默认 `true`（安全）；本地自签名测试需显式 `false`。开启校验时
          * `cert_root_file_name` 为空会自动使用系统信任库，自签名证书会握手失败。
          */
-        bool verify_peer{false};
+        bool verify_peer{true};
 
         /// 根证书（CA bundle）PEM 路径；`verify_peer == false` 时忽略。
         std::string cert_root_file_name;
