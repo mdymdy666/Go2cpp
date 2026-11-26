@@ -83,3 +83,40 @@ T3 四份巡检的 4 个 P0（tunnel Stop UAF、rpc Stop 永久挂、accept 忙�
 - **未达标（严格意义）的只有 3 个 P1**：tunnel 明文 token、Windows TLS E2E、relay_stop flaky；其中 2 个依赖 Windows 实机/协议 v2 决策，1 个已按 B 接受。
 - **未覆盖 ≠ 未达标**：media/app/bento/frame/go_api/monitor/rd_net 等未纳入本轮巡检，只能沿用旧矩阵（11-13 时点），**不能宣称达标**；需补测或在验收材料中标注"范围外"。
 - **验收结论不变**：**有条件通过**（用户未点头前不宣称通过/冻结）；API 仍 v0.9.0-rc1 候选。
+
+## 8 增量更新（2026-11-26 17:45，HEAD `95bb3a9`）
+
+> §2/§3 的行级状态写于 15:30；本节列出之后关闭/收紧的项，**以本节为准**。
+
+### 8.1 已关闭（原 P1/P2/P3）
+
+| 项 | 原状态 | 现证据 |
+|---|---|---|
+| KInline 区间 erase | P1 已修（`ff1cf42`） | **377,434 checks/0**（insert 区间 + OOM 4 用例）；ASan/UBSan 0 报告 |
+| KInline OOM 注入缺失 | P2 | `3891bde`：测试专用宏 + 6 失败用例；`b4f1b90` 修 Rehash `nodes` 泄漏（红→绿，ASan 0） |
+| `insert(first,last)` 未测 | P2 | `c5d561b`：4 组用例（+195 行）；checks 376,940 → 377,026 → 377,434 |
+| `select.hpp` 锁集排序 | P2 | `0c55625`：`std::less<const void*>` |
+| `ForceWakeWaiters` 0 测试 | P2 | `0c55625`：spurious-wake 用例（变异删 `++woken` 红→绿） |
+| sync/scheduler 文档行号 | P2 | `f375141` 符号化；`764dbd0`/`507b0ac` 再处理 17 篇（−831 处） |
+| sync.cpp DEBUG 数据竞争 | P2（TSan ON 6 处） | `df366b4`：CV/WaitGroup 原子镜像；TSan ON **CLEAN（0 warnings）** |
+| tunnel 公网 TLS fail-open | P1 部分 | `c58d1e2`：`--domain` 公网未配 TLS 全套 → **拒绝启动 rc=2** |
+| `/__tunnel__/*` 无 Host 约束 | P2 | `614832b`：domain 模式 Host 白名单，外域/空 Host → 403；反代模拟用例 |
+| http3 `verify_peer=false` | P2 | `9558449`：默认 **true** |
+| `Heartbeat(interval<=0)` 1 ms | P2 | `9558449`：非法值夹到 **100 ms**（正数不变）+ 新用例/变异 |
+| `tools/streams` >180 s | P2 | **不可复现**（3 次 0.05–0.06 s；旧二进制被并行重链） |
+| `test_replay_sink_lifetime` 未注册 | P2 | `a3b954e`：独立 ctest（1/1 passed，callbacks=3480） |
+| `test_k_inline.cpp` 未注册 | P2 | `1d4e35f`：`go2cpp_tools_k_inline_test`（130 checks/0） |
+| debug overhead 仅 v5 数据 | P2 | `a4d32aa`：复测全开慢倍数 1.30–6.78×、采样 1.11–2.83×（v5 为 3.60–40.3×） |
+| debug 注释「默认 4」vs 实现 8 | P2 | `18a98ab`：注释改为 8 |
+| `docs/modules/relay.md` 缺失 | P2 | `347bda5`：34 行索引（relay vs p2p 边界） |
+| ISSUES-LEDGER C5 | 台账滞后 | 已核实关闭（`SaturatingAdd` + lease ≤1 天封顶） |
+
+### 8.2 仍开放（以本节为准）
+
+- **P1**：① tunnel 控制连接明文 token（`client.cpp:577-583`，需协议 v2）；② Windows TLS E2E（Schannel 已实现，需实机）；
+  ③ `p2p relay_stop` flaky（10 次 3 红，按 B 接受）。
+- **P2**：tunnel 延迟（T-04 2 ms poll，性能路径待决策）；rpc 无 TLS/认证（内网假设）；`WebSocketTransport` 无 wss；
+  storage `sync_writes=false`（耐久性取舍）；storage bench 复跑（进行中）；KInline `inline_capacity()` 无专项；
+  `debug.md` 行号（已核 50+，余为准确项）；tools 3 个脚本测试默认 SKIP。
+- **未覆盖组**（范围外，未在 HEAD 复测）：media/app/bento/frame/go_api/monitor/rd_net/leveldb/cache/bufio/distributed。
+- **验收**：仍 **有条件通过**；API **v0.9.0-rc1**（冻结待用户点头）。
