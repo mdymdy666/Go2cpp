@@ -1,5 +1,31 @@
 # `json` 性能对标详表（5 轮 + CV，2026-11-10）
 
+> ## ⏱ 时效说明（2026-11-26 复核，HEAD `962bd98`）
+>
+> **本文件全部数字来自 2026-11-10 / HEAD `255f34b`，属历史数据，不作 HEAD 结论。**
+>
+> - **不可复现原表**，三条独立原因：
+>   1. **实现已重构**：`255f34b..HEAD` 共 **1106 个 commit**；`deb5061`（2026-11-10）「删除旧 `Json` DOM 树（1193 行），全项目迁到 `json/` 新实现」后 `tools/json.hpp` 已不存在，json 目录在 11-20/11-23/11-24 仍有改动——原表测的不是 HEAD 的代码。
+>   2. **脚手架/输入已丢失**：原表依赖 `/tmp/ref`（五个实现的独立对照程序）与 `gen_input.py` 生成的 `input.json`（1,004,890 B）；§11 自述该目录采集后被外部进程删除，本机已无 `input.json`，Go/nlohmann/RapidJSON 三列无从重跑。
+>   3. **仓库内只有一格对照**：`tests/bench/bench_json_vs_simdjson.cpp` 仅 go2cpp vs simdjson，且 `--large` 生成 `MakeArray(20000)`（1,088,891 B 扁平数组），与文档 `{meta, records:4000}` 嵌套结构不同；simdjson 侧只 `parse` 不遍历（文档 §3 第 2 条要求遍历全部节点），口径亦不同。
+> - **2026-11-26 实测（量级参照，不替换 §4/§5）**：独立 `.build-jsonperf`（Release；`go2cpp_json` 于 17:36 从 HEAD `962bd98` 构建），`taskset -c 2`，3 个独立进程 × 每进程 5 轮（预热 3 轮、0.5 s/轮），loadavg 1.56–1.71（**非空载**）。go2cpp 中位 **1.049 / 1.054 / 1.071 ms**（轮间 CV **2.81% / 1.09% / 3.19%**），simdjson **0.589 / 0.570 / 0.555 ms**（CV **1.94% / 1.52% / 2.89%**）；`ratio_median = ours/ref` **1.82 / 1.85 / 1.89**，即本项目慢约 **1.85×**（折合文档口径 ≈ **0.54×**）。与文档 1 MB `0.09×`（慢 11.1×）**差约一个数量级**；差异来自输入结构、遍历口径与代码版本，**不能据此判定回归或改进**。
+> - **依赖状态（本机实测，无需新增安装）**：`nlohmann/json 3.11.3-1`（`/usr/include/nlohmann`，apt 已装）、`RapidJSON 1.1.0`（`/usr/include/rapidjson`，apt 已装）、`simdjson 3.6.4` 头/库在 `.build-p0-bench/simdjson-prefix/usr/{include,lib/x86_64-linux-gnu}`（Ubuntu deb 解包，非系统安装）；`third_party/` **无** vendored JSON 库。
+> - **复核命令（可复跑）**：
+>   ```bash
+>   cmake -B .build-jsonperf -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+>     -DGO2CPP_BUILD_TESTS=OFF -DGO2CPP_BUILD_HOOK=OFF -DGO2CPP_MODULE_JSON=ON
+>   cmake --build .build-jsonperf --target go2cpp_json go2cpp_error -j8
+>   g++ -std=c++17 -O2 -DNDEBUG -I include -I .build-p0-bench/simdjson-prefix/usr/include \
+>     tests/bench/bench_json_vs_simdjson.cpp -o .build-jsonperf/bench_json_vs_simdjson \
+>     -L.build-jsonperf -lgo2cpp_json -Wl,-rpath,$PWD/.build-jsonperf \
+>     -L.build-p0-bench/simdjson-prefix/usr/lib/x86_64-linux-gnu -lsimdjson -pthread
+>   taskset -c 2 ./.build-jsonperf/bench_json_vs_simdjson --large   # x3 独立进程
+>   ```
+>   **完整复现原表**还需按 §11 重建 `/tmp/ref`（Go 1.27.1 + nlohmann 3.11.3 + RapidJSON 1.1.0 + simdjson 3.6.4 + `gen_input.py` seed 20261110 生成 `input.json`），再跑四列对照；在此之前 §4/§5 仅作历史标注。
+
+---
+
+
 > **一句话结论**：**本项目没有「退化」**；对 **Go 标准库**两个方向都更快（1 MB：解析 2.69×、
 > 序列化 1.10×），对 **nlohmann** 解析更快（1.39×）、序列化慢（1 MB 0.52×），
 > 对 **RapidJSON / simdjson** 解析与序列化都落后（0.34× / 0.09× / 0.34×）。
