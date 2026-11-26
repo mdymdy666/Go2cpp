@@ -201,7 +201,7 @@ python tests\tunnel\run_pair.py --build-dir <Windows 构建目录>
 
 ## 9. 指标与状态端点（`/__tunnel__/*`）
 
-公网端口同时提供两个**只读**运维端点（与租户流量共用端口，默认无鉴权）。它们是**保留前缀**，先于租户路由处理，不受 `--domain` 的 Host 约束（`src/tunnel/server.cpp` 的 `HandlePublic` / `HandleInternal`）。
+公网端口同时提供两个**只读**运维端点（与租户流量共用端口，默认无鉴权）。它们是**保留前缀**，先于租户路由处理；`--domain` 模式下另受 Host 白名单约束（§9.2）。
 
 | 路径 | 内容 | Content-Type |
 |---|---|---|
@@ -227,7 +227,7 @@ python tests\tunnel\run_pair.py --build-dir <Windows 构建目录>
 
 > 实现：`BuildMetricsText()` 输出上述 10 项；指标名 / HELP 与 `InitMetrics()` 共用 `kMetric*` 常量，两处不会漂移。counter / gauge 直接读进程级 `metrics::Registry` 与连接计数，与 `/__tunnel__/status` 同源。
 
-### 9.2 鉴权（可选，默认关）
+### 9.2 鉴权与 Host 白名单
 
 `--metrics-token <t>`（配置项 `TunnelServerConfig::metrics_token`）非空时，两个端点都要求请求头 `X-Tunnel-Metrics-Token`：
 
@@ -237,6 +237,10 @@ curl -s -H 'X-Tunnel-Metrics-Token: <t>' http://<vps>:8443/__tunnel__/status
 ```
 
 缺失或不匹配返回 **401**（响应体 `missing or invalid X-Tunnel-Metrics-Token`）；比较复用 `ConstantTimeEquals`。不传 `--metrics-token` 时**只允许回环来源**（`src/tunnel/server.cpp` 的 `IsLoopbackPeer`），非回环返回 401——本机调试仍可直接 200，但反代部署必须配 token（否则 nginx 回环转发即可读在线隧道列表）。启用 `--tls-public-ports` 后这两个端点同样走 HTTPS：把 URL 换成 `https://`，自签证书加 `-k`（或 `--cacert`）。
+
+**Host 白名单（仅 `--domain` 模式，`614832b` 起）**：反代把请求送到本机时来源恒为回环，`IsLoopbackPeer` 分不清调用者，因此 `--domain` 非空时先校验 Host（`InternalHostAllowed`）：只接受 `--display-host`（未设时为自动探测地址）、`--domain` 本身、及其任意子域；空 Host 或外部域返回 **403**（响应体 `host: internal endpoints are restricted to domain <domain>`）。
+它先于 token：Host 不合法时**即使 token 正确也是 403**；`--domain` 为空（路径模式）则不做 Host 校验，保持「回环来源或 `--metrics-token`」；未配 token 时仍只允许回环来源——两项串联，不互相替代。
+反代需透传域内 Host（nginx 默认 `Host $proxy_host` 会把 `127.0.0.1:8443` 发给上游而被 403），显式写 `proxy_set_header Host $host;` 或 `--domain` 内的名字。
 
 ### 9.3 保留前缀与安全边界
 
