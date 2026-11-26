@@ -57,7 +57,7 @@
 | tools/sort | Strings/SearchStrings | `tests/tools/test_tools_a2.cpp`；`cmake:108` | — |
 | tools/control_flow | defer/panic 动作 | `tests/tools/test_control_flow.cpp`；`cmake:89` | — |
 | tools/event+go | EventBatch/SelectLoop/go() | `tests/concurrency/test_event_go.cpp` | 非 tools 目录测试 |
-| tools/k_inline_* | Stack/Vector | `tests/tools/test_k_inline.cpp`；**注册位置本轮未在 `cmake:88-108` 中看到，需核实** | 注册链疑似缺口 |
+| tools/k_inline_* | Stack/Vector | `tests/tools/test_k_inline.cpp`；**2026-11-26 已注册**为独立 `go2cpp_tools_k_inline_test`（`cmake/Go2CppTests.cmake` tools 段，130 checks） | 已补门禁 |
 | debug/EventRing | Record/RecordSampled/Snapshot/ReadSince/Dump* | `test_debug_events.cpp`（`cmake:119`）、`test_debug_record_correctness.cpp`（`cmake:398`） | — |
 | debug/Dump | DumpScheduler/Fiber/Channel/.../BuildViewJson | `test_debug_dump.cpp`（`cmake:142`） | 六视图未逐一断言 |
 | debug/Server | Start/Stop/Register/Dump/HandleCommand | `test_debug_a2.cpp`（`cmake:141`） | 帧协议边界未单独覆盖 |
@@ -66,7 +66,7 @@
 | debug/Resource | Register/Lookup/CaptureStack/FiberChain | `cmake:237,1277` | — |
 | debug/Replay lifetime | SetResourceReplaySink 生命周期 | `tests/debug/test_replay_sink_lifetime.cpp` **未注册**（仅 shell） | **P2 缺口** |
 
-**说明**：矩阵为按层抽样，不是 100% public 符号扫描；`tests/tools/test_k_inline.cpp` 的 CMake 注册位置未核实，列入 P2 待查。
+**说明**：矩阵为按层抽样，不是 100% public 符号扫描；`tests/tools/test_k_inline.cpp` 已于 2026-11-26 注册为 `go2cpp_tools_k_inline_test`（130 checks / 0 failures）。
 
 ## 6 安全审计（6 项）
 
@@ -105,7 +105,7 @@
 | 5 | P2 | HEAD 无 debug/tools ASan/UBSan 证据 | 11k 行 debug 实现无内存安全门禁 | 加 sanitizer 构建跑 debug ctest |
 | 6 | P2 | `run_diagnostic_e2e.sh` 14 项断言不在 ctest（`docs/modules/debug.md:457-460`） | 真实进程/socket 路径无 CI 门禁 | 注册为可选 ctest（超时保护） |
 | 7 | ~~P2~~ **已澄清** | `streams` 过滤 >180 s 未返回 | 复核不可复现（3 次 58–63 ms / rc=0；旧二进制被重链覆盖，无阻塞 IO 路径） | 已澄清；ctest TIMEOUT 300 足够 |
-| 8 | P2 | `tests/tools/test_k_inline.cpp` 注册位置未核实（`cmake:88-108` 未见） | KInlineVector/Stack 测试可能未进门禁 | 核实并补注册 |
+| 8 | ~~P2~~ **已核实（本轮）** | `tests/tools/test_k_inline.cpp` 此前**未注册**（`cmake:88-108` 确无）；本轮新增独立目标 + `add_test`：`cmake/Go2CppTests.cmake:1003-1018`（`go2cpp_tools_k_inline_test`） | 测试已进门禁：130 checks / 0 failures；ctest 1/1 passed | 已注册（本轮） |
 | 9 | P3 | debug.md 的 CMake 行号可能漂移（`:441-447`） | 文档时效 | 符号化行号 |
 | 10 | P3 | 3 个 tools 脚本测试依赖外部构建目录，默认 SKIP（`tools.md:59-60`） | CLI/migration/replay 无默认门禁 | 提供预构建或 CI 专用 job |
 

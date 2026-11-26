@@ -1000,6 +1000,22 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_kinline_bench PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
+    # ---- go2cpp::KInlineVector / KInlineStack（tests/tools 迁移版，独立 main）----
+    # tests/tools/test_k_inline.cpp 自带 main，不能并入 go2cpp_tests（会重复
+    # main）；此前未注册任何 target/ctest（tests/json 下的
+    # test_k_inline_{stack,vector} 是另外两份文件）。头文件只依赖标准库，
+    # 故只需 include 目录，无需链接 go2cpp 库。
+    add_executable(go2cpp_tools_k_inline_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_k_inline.cpp)
+    target_include_directories(go2cpp_tools_k_inline_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(go2cpp_tools_k_inline_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    # 用例名带 tools_ 前缀：避免 ctest -R test_k_inline 误匹配 json 的两个用例。
+    add_test(NAME go2cpp_tools_k_inline_test
+             COMMAND go2cpp_tools_k_inline_test)
+    set_tests_properties(go2cpp_tools_k_inline_test PROPERTIES TIMEOUT 120)
+
     add_executable(go2cpp_config_registry_macro_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/config/test_config_registry_macro.cpp)
     target_link_libraries(go2cpp_config_registry_macro_test PRIVATE go2cpp_config)
