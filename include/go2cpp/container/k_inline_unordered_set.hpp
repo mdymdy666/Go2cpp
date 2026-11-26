@@ -38,6 +38,20 @@
 #include <type_traits>
 #include <utility>
 
+// 测试专用分配失败注入（P2）：仅当测试目标定义
+// GO2CPP_KINLINE_TEST_ALLOC_INJECTION=1 时声明钩子；生产构建中钩子为空，
+// 不引入任何全局状态或额外分支（不改公开签名 / ABI）。
+#if defined(GO2CPP_KINLINE_TEST_ALLOC_INJECTION) && GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+namespace go2cpp::container::kinline_test_hook {
+/// @brief 每次容器裸分配前调用；测试实现可抛 std::bad_alloc 模拟 OOM。
+void OnAllocationBeforeAlloc();
+}  // namespace go2cpp::container::kinline_test_hook
+#define GO2CPP_KINLINE_TEST_ALLOC_HOOK() \
+    ::go2cpp::container::kinline_test_hook::OnAllocationBeforeAlloc()
+#else
+#define GO2CPP_KINLINE_TEST_ALLOC_HOOK() ((void)0)
+#endif
+
 namespace go2cpp::container {
 
 /**
@@ -74,6 +88,7 @@ private:
 
     /// @brief 分配一个裸节点（over-aligned 时走 aligned new）。
     static Node* AllocNode() {
+        GO2CPP_KINLINE_TEST_ALLOC_HOOK();
         void* raw = nullptr;
 #if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
         constexpr std::size_t kDefaultNewAlignment =
@@ -109,6 +124,7 @@ private:
 
     /// @brief 分配并清零桶数组。
     static Node** AllocBuckets(size_type count) {
+        GO2CPP_KINLINE_TEST_ALLOC_HOOK();
         void* raw = ::operator new(sizeof(Node*) * count);
         std::memset(raw, 0, sizeof(Node*) * count);
         return static_cast<Node**>(raw);
@@ -478,10 +494,12 @@ private:
             m_bucket_count = new_count;
             return;
         }
+        GO2CPP_KINLINE_TEST_ALLOC_HOOK();
         Node** nodes = static_cast<Node**>(
             ::operator new(sizeof(Node*) * m_heap_size));
         size_type* bucket_ids = nullptr;
         try {
+            GO2CPP_KINLINE_TEST_ALLOC_HOOK();
             bucket_ids = static_cast<size_type*>(
                 ::operator new(sizeof(size_type) * m_heap_size));
             size_type count = 0;
@@ -518,11 +536,13 @@ private:
      *       `Node* staging[N]` 会爆栈；本容器也不允许引入 STL 容器。
      */
     void MigrateInlineToHeap() {
+        GO2CPP_KINLINE_TEST_ALLOC_HOOK();
         Node** staging =
             static_cast<Node**>(::operator new(sizeof(Node*) * N));
         size_type* buckets = nullptr;
         size_type count = 0;
         try {
+            GO2CPP_KINLINE_TEST_ALLOC_HOOK();
             buckets =
                 static_cast<size_type*>(::operator new(sizeof(size_type) * N));
             for (; count < m_size; ++count) {

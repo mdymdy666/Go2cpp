@@ -58,11 +58,19 @@ namespace {
 // 测试只在「无其它分配源」的区间内取快照，因此计数差就是容器自身的分配数。
 // ---------------------------------------------------------------------------
 std::size_t g_allocations = 0;
+std::size_t g_live_allocations = 0;
+#if defined(GO2CPP_KINLINE_TEST_ALLOC_INJECTION) && GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+// 分配失败注入状态：g_fail_after=0 表示关闭；生产目标不编译钩子。
+std::size_t g_fail_after = 0;
+std::size_t g_injected_allocations = 0;
+#endif
 
 void* AllocateRaw(std::size_t size) {
     ++g_allocations;
+    ++g_live_allocations;
     void* pointer = std::malloc(size == 0 ? 1 : size);
     if (pointer == nullptr) {
+        --g_live_allocations;
         throw std::bad_alloc();
     }
     return pointer;
@@ -72,10 +80,30 @@ void* AllocateRaw(std::size_t size) {
 
 void* operator new(std::size_t size) { return AllocateRaw(size); }
 void* operator new[](std::size_t size) { return AllocateRaw(size); }
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-void operator delete[](void* pointer) noexcept { std::free(pointer); }
-void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
-void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete(void* pointer) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
+void operator delete[](void* pointer) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
+void operator delete(void* pointer, std::size_t) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
+void operator delete[](void* pointer, std::size_t) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
 void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
     try {
         return AllocateRaw(size);
@@ -90,8 +118,50 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
         return nullptr;
     }
 }
-void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-void operator delete[](void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
+void operator delete(void* pointer, const std::nothrow_t&) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
+void operator delete[](void* pointer, const std::nothrow_t&) noexcept {
+    if (pointer != nullptr) {
+        --g_live_allocations;
+    }
+    std::free(pointer);
+}
+
+#if defined(GO2CPP_KINLINE_TEST_ALLOC_INJECTION) && GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+namespace {
+
+/// @brief 从下一次容器分配起计数，第 fail_after 次抛 std::bad_alloc。
+void ArmAllocationFailure(std::size_t fail_after) {
+    g_injected_allocations = 0;
+    g_fail_after = fail_after;
+}
+
+void DisarmAllocationFailure() {
+    g_fail_after = 0;
+    g_injected_allocations = 0;
+}
+
+}  // namespace
+
+namespace go2cpp::container::kinline_test_hook {
+
+void OnAllocationBeforeAlloc() {
+    if (g_fail_after == 0) {
+        return;
+    }
+    ++g_injected_allocations;
+    if (g_injected_allocations >= g_fail_after) {
+        DisarmAllocationFailure();
+        throw std::bad_alloc();
+    }
+}
+
+}  // namespace go2cpp::container::kinline_test_hook
+#endif  // GO2CPP_KINLINE_TEST_ALLOC_INJECTION
 
 namespace {
 
@@ -2524,6 +2594,182 @@ void TestIteratorStabilityRules() {
     }
 }
 
+#if defined(GO2CPP_KINLINE_TEST_ALLOC_INJECTION) && GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+// ---------------------------------------------------------------------------
+// 分配失败注入（P2）：钩子在第 N 次裸分配前抛 std::bad_alloc，验证
+// insert/emplace 的强异常保证（size/内容不变、可继续插入）与析构无泄漏。
+// ---------------------------------------------------------------------------
+void TestAllocationFailureInjection() {
+    Announce("allocation failure injection: bad_alloc / strong guarantee");
+    using Map = go2cpp::container::KInlineUnorderedMap<int, int, 4>;
+    using Set = go2cpp::container::KInlineUnorderedSet<int, 4>;
+
+    auto fill_map = [](Map& map) {
+        for (int i = 0; i < 8; ++i) {
+            map.emplace(i, i * 10);
+        }
+    };
+    auto check_map = [](const Map& map, std::size_t expected_size) {
+        KINLINE_CHECK(map.size() == expected_size);
+        for (int i = 0; i < static_cast<int>(expected_size); ++i) {
+            const auto it = map.find(i);
+            KINLINE_CHECK(it != map.end() && it->second == i * 10);
+        }
+    };
+    auto fill_set = [](Set& set) {
+        for (int i = 0; i < 8; ++i) {
+            set.emplace(i);
+        }
+    };
+    auto check_set = [](const Set& set, std::size_t expected_size) {
+        KINLINE_CHECK(set.size() == expected_size);
+        for (int i = 0; i < static_cast<int>(expected_size); ++i) {
+            KINLINE_CHECK(set.find(i) != set.end());
+        }
+    };
+
+    // 1) map：第 9 个元素触发 MigrateInlineToHeap，staging（第 1 次）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            fill_map(map);
+            check_map(map, 8);
+            ArmAllocationFailure(1);
+            bool threw = false;
+            try {
+                map.emplace(8, 80);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 8);
+            KINLINE_CHECK(map.emplace(8, 80).second);
+            KINLINE_CHECK(map.emplace(9, 90).second);
+            check_map(map, 10);
+            KINLINE_CHECK(map.at(8) == 80 && map.at(9) == 90);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 2) map：Migrate 的 buckets（第 2 次）失败；已分配的 staging 须回收。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            fill_map(map);
+            ArmAllocationFailure(2);
+            bool threw = false;
+            try {
+                map.emplace(8, 80);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 8);
+            KINLINE_CHECK(map.emplace(8, 80).second);
+            check_map(map, 9);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 3) map：Migrate 的首个节点分配（第 3 次）失败；临时数组须回收。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            fill_map(map);
+            ArmAllocationFailure(3);
+            bool threw = false;
+            try {
+                map.emplace(8, 80);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 8);
+            KINLINE_CHECK(map.emplace(8, 80).second);
+            check_map(map, 9);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 4) map：16 个元素后第 17 个触发 Rehash(32)，桶数组（第 1 次）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            for (int i = 0; i < 16; ++i) {
+                map.emplace(i, i * 10);
+            }
+            check_map(map, 16);
+            ArmAllocationFailure(1);
+            bool threw = false;
+            try {
+                map.emplace(16, 160);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 16);
+            KINLINE_CHECK(map.emplace(16, 160).second);
+            check_map(map, 17);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 5) set：第 9 个元素触发 Migrate，staging（第 1 次）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Set set;
+            fill_set(set);
+            check_set(set, 8);
+            ArmAllocationFailure(1);
+            bool threw = false;
+            try {
+                set.emplace(8);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_set(set, 8);
+            KINLINE_CHECK(set.emplace(8).second);
+            KINLINE_CHECK(set.emplace(9).second);
+            check_set(set, 10);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 6) set：Migrate 的 buckets（第 2 次）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Set set;
+            fill_set(set);
+            ArmAllocationFailure(2);
+            bool threw = false;
+            try {
+                set.emplace(8);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_set(set, 8);
+            KINLINE_CHECK(set.emplace(8).second);
+            check_set(set, 9);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+}
+#endif  // GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+
 }  // namespace
 
 int main() {
@@ -2558,6 +2804,9 @@ int main() {
     TestSizeof();
     TestStress();
     TestExceptionSafety();
+#if defined(GO2CPP_KINLINE_TEST_ALLOC_INJECTION) && GO2CPP_KINLINE_TEST_ALLOC_INJECTION
+    TestAllocationFailureInjection();
+#endif
     TestConstCorrectness();
     TestNoexceptTraits();
     TestBoundaries();

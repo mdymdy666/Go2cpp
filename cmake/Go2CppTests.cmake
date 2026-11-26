@@ -985,6 +985,9 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_kinline_test PRIVATE go2cpp_container)
     target_compile_options(go2cpp_kinline_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    # P2：测试专用分配失败注入，仅本目标；生产目标不定义该宏。
+    target_compile_definitions(go2cpp_kinline_test PRIVATE
+        GO2CPP_KINLINE_TEST_ALLOC_INJECTION=1)
     add_test(NAME go2cpp_kinline_test COMMAND go2cpp_kinline_test)
     set_tests_properties(go2cpp_kinline_test PROPERTIES TIMEOUT 300)
 
