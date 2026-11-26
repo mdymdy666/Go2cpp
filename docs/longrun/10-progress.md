@@ -3248,3 +3248,12 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `scheduler/scheduler.hpp`），行号随实现漂移不可维护（core-v2 Top#1）。
 - 校验：`grep -E '(sync|scheduler)\.(cpp|hpp)[:0-9/]'` 残留 **0**；修正一处 `sync.cpp/1603` 拆行残留。
 - 纯文档改动；`debug.md:441-447` 的 CMake 行号（tools-v2 P3）与其它模块文档留待后续。
+
+### 2026-11-26 17:20 新增核心回归护栏脚本（scripts/quick_regression.sh）
+
+- 目的：把「核心测试规模不下降」固化成脚本——3 个独立二进制的 checks 低于 floor 即 exit 1：
+  fast_channel 400,361 / fiber_channel 337,434 / kinline 377,026；`--with-ctest` 追加核心 ctest 子集
+  （`select|fast_channel|fiber_channel|kinline|sync`）。
+- 验证：`bash scripts/quick_regression.sh` → 3/3 OK、`[RESULT] PASS`；
+  `--with-ctest` → 10/10 passed、6.61 s。
+- 实现注意：checks 取**最后一行**（fast_channel 输出含中间检查点，取 head 会误报 63）。
