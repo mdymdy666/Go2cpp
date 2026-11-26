@@ -129,7 +129,7 @@
 | 15 | **Windows TLS E2E 未验证**（C1） | `tls_schannel.hpp` 1,322 行零自动化测试；**需 Windows 实机** |
 | 16 | **明文 token**（C3） | `tunnel/client.cpp:575-583`；**依赖 C1** |
 | 17 | **relay_stop flaky**（10 次 3 红） | 修了 5 轮未根除；`[srv] ok` 101 vs `size=100` 矛盾未解；**已按 B 接受**（04 §9.11） |
-| 18 | **tunnel 吞吐疑回归**（1401 vs 1951 MiB/s） | **未归因** |
+| 18 | **tunnel 吞吐/延迟疑回归**（p50 6.80 vs 1.47 ms） | **已归因**（延迟由 T-04 `621f116` 引入 +209%；吞吐 1951 不可复现、T-04 −17%、HEAD −4.5%；见 `module-audit-network.md` §4.1）；**修复未做** |
 | 19 | **`TSAN_DEBUG_DUMP=ON` 的 9 个既有 race** | `sync.cpp:2704` 锁外读 `m_waiters.size()`；非本次范围 |
 | 20 | **全项目无熔断器** | 仅拒绝式保护（503/ResourceExhausted/TURN Insufficient Capacity） |
 
@@ -190,7 +190,7 @@
 
 ### 8.2 残余风险（记录在案）
 - relay_stop flaky（10 次 3 红，根因未完全定位）；
-- tunnel 吞吐疑回归（1401 vs 1951 MiB/s，未归因）；
+- tunnel 延迟/吞吐疑回归（p50 6.80 vs 1.47 ms）：**已归因**——延迟由 T-04 `621f116` 引入 +209%，吞吐 1951 不可复现、T-04 −17%（见 `module-audit-network.md` §4.1）；修复未做；
 - `TSAN_DEBUG_DUMP=ON` 的 9 个既有 race（`sync.cpp:2704`）；
 - `P0-3` 无 EMFILE 注入单测（仅代码审查 + 回归）；
 - `P0-1` 病态永卡回调会让析构阻塞（已注释，优于 UAF）；

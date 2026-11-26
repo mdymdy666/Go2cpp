@@ -3112,3 +3112,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **定时任务**：接棒子 agent 无 `schedule_*` 权限（`schedule_list` 返回
   `A delegated subagent cannot use scheduled tasks.`），旧任务
   `schedule-9b4f5361-5fdf-4f70-8910-08abdc8f193c` 未能停止，需父/用户处理。
+
+### 2026-11-26 15:45 tunnel 吞吐/延迟归因（§5.6 #18 闭环）
+
+- **方法**：`bench_tunnel.cpp` 自 `5086302` 未变；4 个 commit 独立 worktree/build（Release/-O3、Ninja、TESTS=ON），
+  `taskset -c 2`、n=5 中位、integrity 0 failures。
+- **延迟**：p50 1.441（5086302）→ 2.189（T-04 前 6573734）→ **6.758（T-04 621f116）** → 6.798（HEAD）——
+  **T-04 精确引入 +209%**；机制为 `server.hpp:570-573` worker poll 2ms 上限 × 每请求 2–3 次 park（注释自述同机制曾致 20ms 固定延迟）。
+- **吞吐**：1951.28 不可复现（同 commit 今 1609.54，p50 1.441 vs 历史 1.470 一致）；T-04 真实代价 1617.64→1338.47（−17.3%），
+  HEAD 1544.78（−4.5% vs T-04 前，CV 内）；4 并发 1382.58→1245.63。
+- **产物**：`docs/reports/t3/module-audit-network.md` §4.1（归因表 + 机制 + 建议）。
+- **未做**：延迟修复（改 poll 粒度属性能路径，待用户决策）；perf stat（WSL2 无 perf 事件）。
