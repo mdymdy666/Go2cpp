@@ -3291,3 +3291,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - `.build-p204` 重配 + 增量构建（276 目标 0 error）后全量 ctest：**376 项 = 373 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**，`ctest_rc=0`。
 - 相对上一基线 374：新增 `go2cpp_tls_alpn`（0e58acd）与 `go2cpp_tools_k_inline_test`（1d4e35f）；本轮 `p2p_test_relay_stop` **通过**（flaky 未复现）。
 - 同期提交：`6b25a48`（json 基准不可复现时效说明）、`36d8b46`（31 篇历史模块报告加时效注，措辞「最新巡检见 v2，未逐条复核」）。
+
+### 2026-11-26 19:10 本批收尾（验收 §10 / debug e2e / p2p 文档 / 护栏自检）
+
+- **验收报告 §10**（`04198c9`）：四组 v2 评级、25 行修复表（逐项 commit+数字）、376 基线、3 个 P1、未覆盖组；
+  结论仍「有条件通过」，不改 §4–§7。
+- **debug e2e 入 ctest**（`11a3494`）：`go2cpp_debug_e2e`（仅 `GO2CPP_DIAGNOSTIC=ON` 构建），1/1 passed、
+  PASS=14 FAIL=0；默认 OFF 构建用例数不变。
+- **p2p 文档主语限定**（`a9ae02d`）：§6.4/§2.5/§3.7 三处区分「简化 `RelayServer`（无鉴权）」与
+  「RFC `TurnServer`（credential/NONCE/permission/配额）」。
+- **护栏自检**：`bash scripts/quick_regression.sh` → fast 400,361 / fiber 337,434 / kinline **377,444**，
+  `[RESULT] PASS`（kinline floor 377,026 仍满足）。
+- **并行中**：rpc `WebSocketTransport` wss 支持（`websocket_transport.hpp` 在改）、`tunnel.md` Host 约束文档。
