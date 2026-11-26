@@ -23,12 +23,16 @@ if (NOT GO2CPP_BUILD_TESTS)
     return()
 endif()
 
-if (NOT TARGET go2cpp_log OR NOT TARGET go2cpp_compress)
-    message(FATAL_ERROR
-        "go2cpp_log_rotate_test 需要 go2cpp_log 与 go2cpp_compress 目标"
-        "（由 cmake/Go2CppModules.cmake 定义）；请在全量构建中使用。")
+# 模块裁剪（-DGO2CPP_MODULE_COMPRESS=OFF 等）时目标不存在：跳过错失测试目标，
+# 而不是让整棵配置 FATAL（与 cmake/Go2CppCoreTests.cmake 的 if (TARGET ...) 守卫一致）。
+if (TARGET go2cpp_log AND TARGET go2cpp_compress AND TARGET go2cpp_hash)
+    set(_go2cpp_ops_log_tests ON)
+else()
+    set(_go2cpp_ops_log_tests OFF)
+    message(STATUS "ops log tests: skipped (go2cpp_log/compress/hash trimmed)")
 endif()
 
+if (_go2cpp_ops_log_tests)
 # ---- 日志轮转：1e6 条 / 轮转 10 次 / 无丢失无乱序 ----
 # 链接真实 log 与 compress 目标，确保 LogSink 适配器与自研 gzip 是生产路径，
 # 而不是测试里另写的桩实现。
@@ -52,6 +56,7 @@ target_compile_options(go2cpp_log_api_test PRIVATE
     ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 add_test(NAME go2cpp_log_api_test COMMAND go2cpp_log_api_test)
 set_tests_properties(go2cpp_log_api_test PROPERTIES TIMEOUT 120)
+endif()
 
 # ---- 配置热更新：1e4 次变更 / 无锁读 / 原子替换 / 轮询回退 ----
 # header-only：不链接 runtime，避免把测试与调度器初始化绑定。

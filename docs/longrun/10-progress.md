@@ -3123,3 +3123,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   HEAD 1544.78（−4.5% vs T-04 前，CV 内）；4 并发 1382.58→1245.63。
 - **产物**：`docs/reports/t3/module-audit-network.md` §4.1（归因表 + 机制 + 建议）。
 - **未做**：延迟修复（改 poll 粒度属性能路径，待用户决策）；perf stat（WSL2 无 perf 事件）。
+
+### 2026-11-26 16:05 模块裁剪守卫扩展（COMPRESS=OFF 修复）
+
+- **发现**：单模块 OFF 矩阵（8 组 configure）中 `-DGO2CPP_MODULE_COMPRESS=OFF` **配置失败**
+  （`cmake/Go2CppOpsLogConfig.cmake:27` FATAL）；CONTAINER/MATH/ENCODING/RAND/PATH 均 rc=0、`full=FALSE`；
+  HASH/JSON OFF 按依赖校验给出 FATAL（预期，指向 `Go2CppTrimming.cmake:121`）。
+- **修复**：OpsLogConfig 的硬 FATAL 改为 `if (TARGET go2cpp_log AND go2cpp_compress AND go2cpp_hash)` 守卫，
+  缺失时 STATUS 跳过 log rotate/api 两个测试（config_watch 等不受影响）。
+- **红→绿**：变异（HEAD 版本 + COMPRESS=OFF）rc=1 报 `Go2CppOpsLogConfig.cmake:27`；修复版 COMPRESS=OFF rc=0、
+  `skipped=1`、`go2cpp_log_api_test` 目标不存在（`ninja: unknown target` 证实）；默认配置 rc=0、目标构建 `[22/22]`、
+  运行 `logging api: all checks passed`。
+- **未覆盖**：hash→config→os 链式关模块未逐一跑；`go2cpp_tests` 全量目标仍仅全模块可用（设计使然）。
