@@ -10,6 +10,8 @@
 - **写入范围**：本报告、`docs/modules/rpc.md`、`examples/rpc/`（`rpc_demo.cpp` /
   `README.md` / `build_and_run.sh`）
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `5086302` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

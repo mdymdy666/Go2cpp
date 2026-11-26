@@ -6,6 +6,8 @@
 > 构建命令：`cmake --build .build-p204 --target go2cpp_math_test go2cpp_rand_test -j8`
 > 测试结果：`go2cpp_math_test` exit=0（failures=0）；`go2cpp_rand_test` exit=0（failures=0）
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `f558473` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 维度 | 结论 | 关键证据 |

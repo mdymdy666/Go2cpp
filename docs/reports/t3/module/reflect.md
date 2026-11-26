@@ -5,6 +5,8 @@
 - 代码规模：`src/reflect` 4 个 .cpp 共 1464 行；`include/go2cpp/reflect` 12 个头共 3584 行
 - 审查时间：2026-11-18
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `ef43dfc` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 1. 默认配置
 
 **有 CMake 开关，但实际恒 ON**：`option(GO2CPP_WITH_REFLECT ... ON)`（`cmake/Go2CppReflect.cmake:22`）；`=OFF` 不是静默降级而是直接 `FATAL_ERROR`，理由是 `go2cpp_config` 的文本编解码依赖 Reflect（`cmake/Go2CppReflect.cmake:50-56`，另见 `cmake/Go2CppModules.cmake:534-537,591`）。

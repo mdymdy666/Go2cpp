@@ -9,6 +9,8 @@
 > **代码所有权**：`src/tunnel/` 与 `include/go2cpp/tunnel/` **只读**；本次未改代码、未 commit。
 > 可改范围仅本报告、`docs/modules/tunnel.md`、`examples/tunnel/`（未新建，见 §5.2）。
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `5086302` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论摘要
 
 | # | 项 | 结论 | 关键数字 / 证据 |

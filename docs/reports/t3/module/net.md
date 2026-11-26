@@ -5,6 +5,8 @@
 > 范围：`include/go2cpp/net/*.hpp`、`src/net/*.cpp`、`tests/net/*.cpp`；`src/net` 与 `include/go2cpp/net` **只读未改**。
 > 验证环境：Linux（WSL2，uid=1000，无 root），单文件直编 + 复用 `.build-t3-debug` / `.build-p204` 产物，未跑全量 CMake。
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `32f795f`→`a2d033a` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览表
 
 | # | 维度 | 结论 | 关键证据 |

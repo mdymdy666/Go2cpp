@@ -7,6 +7,8 @@
 - **只读范围**：`src/json/**`（8 个 .cpp / 2397 行）、`include/go2cpp/json/**`（6702 行）未改动
 - **写入范围**：本报告（新建）、`docs/json-number-contract.md`（修正）；**未 commit**
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `f1a677b` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-data-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

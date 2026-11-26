@@ -5,6 +5,8 @@
 > `cmake/Go2CppMetricsPrometheus.cmake`、`docs/modules/metrics*.md`。
 > 约束：`src/metrics` / `include/go2cpp/metrics` **只读未改**；未 commit；未跑全量 CMake 构建。
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `2e28b3e` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 1. 默认配置
 
 - **无 metrics 专属 CMake 开关**：`go2cpp_metrics` 无条件 `add_library`（`cmake/Go2CppModules.cmake:474`），

@@ -4,6 +4,8 @@
 > 所有权：`src/config`、`include/go2cpp/config` 只读；本报告与 `docs/modules/config.md` 可写。
 > 未跑全量 CMake；构建产物用 `.build-p204`，性能用单文件直编实测。
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `8d89d50` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 1. 默认配置：默认可用能力
 
 - `GO2CPP_WITH_OPS_LOG_CONFIG` 默认 **ON**（`cmake/Go2CppOpsLogConfig.cmake:15-16`）。ON 时额外提供 `rotate.hpp`/`watch.hpp` 两个 header-only 能力并注册 `go2cpp_config_watch_test`（同文件 44-57）；OFF 只回退这两块与测试，`go2cpp_config` 库与 `Config`/`ConfigVar` 不受影响（16-21 行直接 return，不定义目标）。

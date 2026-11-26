@@ -8,6 +8,8 @@
 - **只读范围**：`src/network/**`、`include/go2cpp/network/**` 未改动（`git status` 可证）
 - **写入范围**：本报告、`docs/modules/{network,http1,http2,tls,ws,sse}.md`、`examples/network/`（新建）
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `ee91307`→`15e933a` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

@@ -15,6 +15,8 @@
 > **代码所有权**：`src/logging` 与 `include/go2cpp/logging` **只读**；本次只改报告、
 > 两份模块文档与 `examples/logging/`，**未 commit**。
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `71b8286`→`329f3e9` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论摘要
 
 | # | 项 | 结论 | 关键数字 |

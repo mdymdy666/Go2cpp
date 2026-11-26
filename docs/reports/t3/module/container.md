@@ -7,6 +7,8 @@
 > - `g++ -std=c++17 -O2 -g -Wall -Wextra -Wpedantic -Werror -Iinclude -Itests/container src/hash/crc32.cpp tests/container/container_test_main.cpp tests/container/test_{heap,list,ring,random,scenarios,stress}.cpp -pthread -o /tmp/ct/container_test3`
 > - 运行：`taskset -c 2 /tmp/ct/container_test3` → `[container] all checks passed`（42 个测试段，0 失败）
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `f558473` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-data-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 维度 | 结论 | 关键证据 |

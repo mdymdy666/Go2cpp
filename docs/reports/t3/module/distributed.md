@@ -9,6 +9,8 @@
 > **所有权**：`src/distributed/**`、`include/go2cpp/distributed/**` 只读；本次只改
 > `docs/reports/t3/module/distributed.md`、`docs/modules/distributed.md`，未建 examples、未 commit。
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `d23a921` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论摘要
 
 | # | 项 | 结论 | 关键数字 / 证据 |

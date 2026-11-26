@@ -6,6 +6,8 @@
 > 说明：本次验收对象是**头文件库** `go2cpp::tools`（fmt/strconv/bytes/time/strings/
 > streams/sort/event/go/control_flow/k_inline_*），**不是** `tools/` 独立 CLI 工程。
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `43ec5fd` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-tools-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 维度 | 结论 | 关键证据 |

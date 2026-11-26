@@ -10,6 +10,8 @@
 - **写入范围**：本报告、`docs/modules/bento-{foundation,transport,session,servers,modules,security,scenarios,roadmap,app}.md`、`examples/bento/`（新建）
 - **引用约定**：`file:line` 指当前 HEAD；性能数字全部标注测量条件（负载、绑核、轮数）
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `a59b17f`→`0a26f8f` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

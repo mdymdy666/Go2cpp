@@ -8,6 +8,8 @@
 - **写入范围**：本报告、`docs/modules/{webrtc-media,media-audio,jitter-degradation,sfu-signaling}.md`；未 commit（`git status` 里 `app-framework.md` 的改动来自并行 agent，不属于本任务）
 - **环境校正（重要）**：任务预设「WSL 无 X11/音频」**与本机实测不符**——`DISPLAY=:0`、WSLg X11 可用（`media_test_capture` 的 `x11-shm` 采集成功），PulseAudio 可用（`parec` 5 包 / `pacat` 20 帧 smoke 通过），ALSA CLI 缺失。因此采集/渲染/音频路径按「可跑/部分可跑」如实记录，见 §3.3。
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `77ba83b` 的巡检记录，已被 `docs/reports/t3/module-audit-*-v2.md`（四份 v2 组报告）取代；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

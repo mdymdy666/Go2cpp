@@ -9,6 +9,8 @@
 - **写入范围**：本报告、`docs/modules/{storage-kv,storage-leveldb,storage-sqlite,storage-orm,storage-features,persistence}.md`、`examples/storage/`（新建 2 文件）
 - **未 commit**（按要求）
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `71b8286` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-data-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 项 | 结论 | 关键证据 |

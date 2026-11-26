@@ -4,6 +4,8 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `f1a677b`。
 > 方法：源码通读 + 直编基准（`g++ -std=c++17 -O2`，`.build-t3-frame` 产物）+ `scripts/scan_public_api.py` + 文档逐条比对。
 
+> **时效（2026-11-26）**：本文为 2026-11-17 / `f1a677b` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 1. 默认配置
 
 - `GO2CPP_WITH_FRAME` 默认 ON：`cmake/Go2CppFrame.cmake:12` 的 `option(... ON)`；顶层 `CMakeLists.txt:177` 注释确认。关闭时整个文件 `return()`（`cmake/Go2CppFrame.cmake:14-15`）；开启时要求 `go2cpp_hash` 目标存在（`:19-23`），否则 `FATAL_ERROR`。

@@ -5,6 +5,8 @@
 - 实现：DEFLATE **自研**（`src/compress/deflate_writer.hpp` LZ77+固定 Huffman，`deflate_reader.hpp` stored/fixed/dynamic 解码），零 zlib 依赖
 - 规模：公开头 8 个 / 实现 4 cpp + 2 内部 hpp（4289 行）；测试 11 文件 3801 行
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `f558473` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-data-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览
 
 | # | 维度 | 结论 | 关键证据 |

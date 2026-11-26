@@ -6,6 +6,8 @@
 - 证据基线：源码 + `.build-p204` 既有产物；未跑全量 CMake 构建，测试用 `-O2` 单文件直编（g++ 13.3.0）
 - 写入范围：本报告、`docs/modules/hub-lease.md`、`docs/modules/relay-pipe.md`、新增 `tests/relay/test_relay_api_matrix.cpp`（补 public API 缺口测试）
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `2e28b3e` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-network-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 1. 默认配置
 
 **结论：三个开关默认全 ON，默认构建即可用；但「`RelayOptions`」这个类型在 relay 模块不存在，真实参数类型是 `PipeConfig`。**

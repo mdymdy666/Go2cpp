@@ -5,6 +5,8 @@
 - 审查范围：`src/os/**`（含 `monitor/`，17 个实现文件 ≈13.7k 行）、`include/go2cpp/os/**`（≈4.3k 行）、`tests/os/**`
 - 执行约束：`src/os`、`include/go2cpp/os` 只读；未跑全量 CMake；不 commit；单目标 `ninja -C .build-p204 go2cpp_os_test`
 
+> **时效（2026-11-26）**：本文为 2026-11-18 / `3da0a94` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+
 ## 0. 结论速览表
 
 | # | 维度 | 结论 | 关键证据 |
