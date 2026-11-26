@@ -3201,3 +3201,10 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   **0** 条 ASan/UBSan 报告。
 - 同源性：json 源码最后改动 `87d8422`（11-24），ASan 构建/运行于 16:08 之后 ⇒ 对 HEAD 有效。
 - 覆盖进展：KInline（376,940/0）+ json（27,634/0）已有 HEAD 同源 sanitizer 证据；**storage/encoding 仍未覆盖**（记录）。
+
+### 2026-11-26 16:22 encoding ASan/UBSan 复核（数据组 sanitizer 缺口 3/4）
+
+- `.build-asan`（Debug + `-fsanitize=address,undefined`）构建并运行 `go2cpp_encoding_test`：
+  `rc=0`、**`[encoding] all checks passed`**、247 行日志内 **0** 条 AddressSanitizer/runtime error。
+- 同源性：encoding 源码最后改动 `df10049`（11-23），ASan 构建/运行于 16:20 之后 ⇒ 对 HEAD 有效。
+- 覆盖进展：数据组 sanitizer **3/4**（KInline / json / encoding）；**storage 仍未覆盖**（kv 2.4M checks，ASan 预计 10+ 分钟，留待后台）。
