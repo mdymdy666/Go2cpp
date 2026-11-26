@@ -406,7 +406,7 @@ bool SchedEventCodeIsCritical(SchedEventCode code) noexcept;
 // critical 捕获完全无效——于是「采样配置」几乎不省资源事件。
 //
 // v7 把采样语义拆开：
-// - `ResourceEventSampleEvery()`：资源事件**记录**周期（默认 4）。只作用于
+// - `ResourceEventSampleEvery()`：资源事件**记录**周期（默认 8）。只作用于
 //   非关键结果（ok/would_block/failed）；blocked/wake/timeout/cancelled/closed
 //   与 `kParkCaptured` 始终全量，保证 park/wake/lock/unlock 的配对语义。
 // - `SchedEventSampleEvery()`：调度器高频事件（enqueue/requeue/runqueue
@@ -416,7 +416,7 @@ bool SchedEventCodeIsCritical(SchedEventCode code) noexcept;
 //   稀释，因此短测试/单次操作的可观测性不变。
 
 /**
- * @brief 资源事件记录采样周期（1=每条都记；默认 4）。
+ * @brief 资源事件记录采样周期（1=每条都记；默认 8）。
  * @note 环境变量 `GO2CPP_DEBUG_RESOURCE_SAMPLE`（1~1000000）。
  *       只对非关键结果生效：blocked/wake/timeout/cancelled/closed 全量。
  */

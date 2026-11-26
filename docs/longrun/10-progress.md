@@ -3183,3 +3183,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   还原 → 绿；`git diff --stat -- include/go2cpp/container/` 为空（无残留）。
 - **`docs/modules/relay.md`**：补齐缺失索引（34 行），提交 `347bda5`。
 - **replay-sink 注册**：`go2cpp_debug_replay_lifetime_test` 独立 ctest（+21 行 cmake），1/1 passed，提交 `a3b954e`。
+
+### 2026-11-26 16:05 全量 ctest 新基线（374）+ debug 注释默认值修复
+
+- **全量 ctest**（`.build-p204` 重新 configure + 全量构建 284 目标）：**374 项 = 373 非失败（370 passed +
+  3 Skipped: tools-*）+ 1 failed（`p2p_test_relay_stop`）**，Total Test time **791.52 s**。
+  - 失败项复跑 3 次：**2 绿 1 红** → 确认已知 flaky（历史 10 次 3 红，按 B 接受），非新增产品缺陷。
+  - 相对旧基线 373（370+3+0）：+1 为 `go2cpp_debug_replay_lifetime_test`（P2#2 注册）；有效口径 373/374 非失败。
+- **debug 注释默认值**（tools-v2 P2#4）：`debug_event_ring.hpp:409/419`「默认 4」→「默认 8」
+  （实现 `kDefaultResourceEventSampleEvery=8`，`debug_event_ring.cpp:1491`）；`docs/modules/debug.md` 的
+  「留待源码轮次修」同步更新。重编 74/74、`go2cpp_tests` all checks passed、replay-sink `failures=0 callbacks=4821`。

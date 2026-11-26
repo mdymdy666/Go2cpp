@@ -472,5 +472,5 @@ deadlock 判定、等待图边、mutex scope refused、force-wake 恢复、恢�
 - 2026-11-17：按 `HEAD a59b17f` 重新核对（大任务 3 重做版）：修正基线/行数、
   `ResourceEventSampleEvery` 默认值 4→8、§3.1 资源记录周期 1/4→1/8、§4.3 视图表、
   §5.2 Doctor 命令表、§6 字段表、§10 API 表与 §11 ctest 表；`debug_a2` 使 filter
-  模块数 15→16。源码注释里 `debug_event_ring.hpp:409/419` 仍写「默认 4」，与实现 8 不一致，
-  留待源码轮次修。
+  模块数 15→16。源码注释 `debug_event_ring.hpp:409/419` 已于 2026-11-26 同步为「默认 8」
+  （实现 `kDefaultResourceEventSampleEvery=8`）。
