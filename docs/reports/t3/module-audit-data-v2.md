@@ -59,8 +59,8 @@
 
 | 模块 | public API（代表） | 测试证据 | 未覆盖 |
 |---|---|---|---|
-| KInlineUnorderedMap/Map | insert/emplace/erase(pos/key/**range**)/find/at/[]/clear/swap/iter/== | `tests/container/test_kinline.cpp:1201`（range）、旧审计 `:1120-1133`（单键/单迭代器） | `insert(first,last)`、`insert(initializer_list)`、`inline_capacity()` |
-| KInlineUnorderedSet/Set | 同上（无 `[]`/`at`） | `test_kinline.cpp:1484`（range）、旧审计 `:1294-1329` | 同上 |
+| KInlineUnorderedMap/Map | insert/emplace/erase(pos/key/**range**)/find/at/[]/clear/swap/iter/== | `tests/container/test_kinline.cpp:1201`（range erase）、`:1323/:1399`（**insert 区间/initializer_list**，2026-11-26 补）、旧审计 `:1120-1133`（单键/单迭代器） | `inline_capacity()`（仍无专项） |
+| KInlineUnorderedSet/Set | 同上（无 `[]`/`at`） | `test_kinline.cpp:1484`（range erase）、`:1706/:1773`（**insert 区间/initializer_list**，2026-11-26 补）、旧审计 `:1294-1329` | `inline_capacity()`（仍无专项） |
 | KInlineDeque/List/String | 构造/容量/访问/迭代器/修改/比较/swap | `test_kinline.cpp` 全面用例（旧审计 `:1817-1910` 边界、`:1520-1665` 异常、`:1690-1782` const/noexcept） | 本轮未逐符号重扫 |
 | KInlineVector | push/emplace/pop/reserve/clear/at/[]/迭代器/==/swap | `tests/tools/test_k_inline.cpp` + pq bench | `insert/erase/assign/shrink_to_fit`（设计子集，文档已声明） |
 | json | Parse/Serialize/Reader/Writer/Pointer/Scan/Decimal/Escape | 20 个 json 测试目标（本轮 ctest 全过） | 无统一矩阵；按文件散落 |
@@ -98,7 +98,7 @@
 
 | # | 优先级 | 问题（file:line） | 影响 | 建议 |
 |---|---|---|---|---|
-| 1 | P2 | `insert(first,last)`/`insert(initializer_list)` 无测试（`k_inline_unordered_map.hpp:249-257`） | 公开 API 无回归门禁 | 补 3 组区间插入用例 |
+| 1 | ~~P2~~ **已修** | `insert(first,last)`/`insert(initializer_list)` 无测试 | **已补 4 组用例**（`test_kinline.cpp:1323/1399/1706/1773`，+195 行）；checks 376,940→**377,026**；变异（漏插最后一个）→ 断言失败红 → 还原绿 |
 | 2 | P2 | 无分配失败注入（`test_kinline.cpp` 仅计数） | OOM 异常路径不可测 | 加 `g_fail_after` 开关覆盖 Rehash/Migrate/InsertNode |
 | 3 | P2 | HEAD 未重跑 ASan/UBSan（`.build-datav2` Release） | 本轮安全结论靠历史证据 | 建 `.build-datav2-asan` 跑 kinline |
 | 4 | P2 | `sync_writes=false`（`kv.hpp:48`） | 崩溃可能丢最后一段已确认写 | 部署文档提示或 durability 档位 |
@@ -109,4 +109,4 @@
 | 9 | P3 | json/storage 性能未复跑 | 只引用旧基线 | 纳入下轮 |
 | 10 | P3 | 工作树未跟踪 `scripts/run_tunnel_pair.py`（非本组） | 审计基线不干净 | 父 agent 决定入库/删除 |
 
-**P0：0；P1：0；P2：6；P3：4。**
+**P0：0；P1：0；P2：5（#1 已修）；P3：4。**

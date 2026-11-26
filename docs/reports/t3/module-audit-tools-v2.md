@@ -11,12 +11,12 @@
 |---|---|---|
 | debug 独立 ctest | `ctest --test-dir .build-datav2 -R 'go2cpp_debug\|go2cpp_ctx_cancel\|park_wake'` | **4 Passed + 1 Not Run**（`go2cpp_park_wake_pair` 目标本轮未构建；Passed 为 `record_correctness`/`platform_test`/`api_extra`/`module_demo`） |
 | debug 聚合测试 | `GO2CPP_TEST_FILTER=<模块> .build-p204/go2cpp_tests`（源码零 diff） | `debug_dump`/`debug_events`/`debug_config` 均 `all checks passed`；`diagnostic`/`resource_replay`/`resources_v5` 首次运行出现 `failures=1`/超时，二次单跑 `diagnostic` 报 **「未匹配任何测试模块」**——**无法稳定复现，按过滤名不匹配处理，不列为产品缺陷** |
-| tools 单元测试 | `tests/tools/` 9 个 cpp 编入 `go2cpp_tests`（`cmake/Go2CppTests.cmake:88-108`） | `fmt`/`strconv`/`strings` 过滤 `all checks passed`；`streams` 过滤 **>180s 未返回**（已 kill），未定性（可能是长测试/阻塞读） |
+| tools 单元测试 | `tests/tools/` 9 个 cpp 编入 `go2cpp_tests`（`cmake/Go2CppTests.cmake:88-108`） | `fmt`/`strconv`/`strings` 过滤 `all checks passed`；`streams` 过滤 **2026-11-26 复核不可复现**：3 次 `rc=0`、wall **0.05–0.06 s**、末行 `all checks passed`（旧 14:28 二进制已被多 agent 重链覆盖，代码无阻塞 IO 路径；疑当时半新半旧产物） |
 | tools 脚本测试 | `tools-migration`/`tools-cli`/`tools-replay` | 已知 **SKIP（77）**，需独立工程 `build-migration`/`build-cli`/`build-replay`（`docs/modules/tools.md:59-60`） |
 | KInlineVector（tools 头） | `go2cpp_kinline_bench` 的 pq 场景 | 小 1.39x / 中 1.09x / 大 0.96x，运行通过 |
 
 - **旧 P2-7 纠正（本报告的关键差异）**：旧报告称「`tests/debug` 只有 demo/bench/e2e、debug 无单测、diagnostic_agent 3,718 行无门禁」——与树不符。实际 `tests/debug` 含 **20 个 `test_*.cpp`**：9 个编入 `go2cpp_tests`（`cmake/Go2CppTests.cmake:115-133`），6 个条件编入（`:141-143,180,187,237,1277`），4 个独立目标（`:398,415,1288` + `ctx_cancel`）；仅 `test_replay_sink_lifetime.cpp` 未进 CMake（由 `run_replay_sink_lifetime.sh` 驱动）。**结论：不补「EventRing/Dump 最小单测」；应改旧基线与台账，并补注册 replay-lifetime。**
-- **未做**：`go2cpp_tests` 全量构建（仅复用 14:28 旧二进制做过滤）；`streams` 过滤挂起未定性；`tools` 9 个 cpp 未逐一给出 checks 数（测试框架按模块打印，不按文件）。
+- **未做**：`go2cpp_tests` 全量构建（仅复用旧二进制做过滤）；`tools` 9 个 cpp 未逐一给出 checks 数（测试框架按模块打印，不按文件）。`streams` 已于 2026-11-26 复核不可复现（见 §1 / Top#7）。
 
 ## 2 默认配置
 
@@ -52,7 +52,7 @@
 | tools/strconv | Atoi/ParseInt/ParseFloat/Format* | `tests/tools/test_strconv.cpp`；`cmake:104` | 溢出/NaN 边界本轮未复跑 |
 | tools/bytes | Buffer/Reader/UTF-8 rune | `tests/tools/test_tools_a2.cpp`；`cmake:108` | 无独立文件级计数 |
 | tools/strings | Split/Join/Trim/StringBuilder | `tests/tools/test_strings.cpp`；`cmake:103` | — |
-| tools/streams | Reader/Writer/Copy/LimitReader/SectionReader | `tests/tools/test_streams.cpp`；`cmake:106` | 过滤运行挂起，未定性 |
+| tools/streams | Reader/Writer/Copy/LimitReader/SectionReader | `tests/tools/test_streams.cpp`；`cmake:106` | 过滤运行 **0.05–0.06 s / rc=0**（2026-11-26 复核，旧「挂起」不可复现） |
 | tools/time | Duration/Time/Sleep | `tests/tools/test_time.cpp`；`cmake:107` | — |
 | tools/sort | Strings/SearchStrings | `tests/tools/test_tools_a2.cpp`；`cmake:108` | — |
 | tools/control_flow | defer/panic 动作 | `tests/tools/test_control_flow.cpp`；`cmake:89` | — |
@@ -90,7 +90,7 @@
 
 ## 8 结论
 
-**评级**：正确性 **B+**（debug 4 独立 ctest 通过、19/20 测试注册；tools 3 个过滤通过但 streams 未定性）｜性能 **B-**（pq 无回归；debug overhead 只有过期 v5 数据）｜扩展性 **B+**（分层/裁剪清晰；测试注册易漏）｜安全 **B**（回环绑定强项；无 sanitizer/认证核实）｜文档 **B**（两篇齐全；注释与实现 4/8 不一致、行号待核）。
+**评级**：正确性 **B+**（debug 4 独立 ctest 通过、19/20 测试注册；tools 4 个过滤通过；streams 旧「挂起」已复核不可复现）｜性能 **B-**（pq 无回归；debug overhead 只有过期 v5 数据）｜扩展性 **B+**（分层/裁剪清晰；测试注册易漏）｜安全 **B**（回环绑定强项；无 sanitizer/认证核实）｜文档 **B**（两篇齐全；注释与实现 4/8 不一致、行号待核）。
 
 **判定：达标（有条件）**——无 P0/P1，无需修复/变异；旧 P2-7 前提被证伪，v2 的正确动作是**纠正台账 + 补 1 个未注册测试**，而非新增最小单测。因无 P0/P1，本轮**没有红→绿变异**；替代证据为：源码零 diff + 4 个独立 ctest 通过 + 3 个 tools 过滤通过 + 代码/文档交叉核对。
 
@@ -104,7 +104,7 @@
 | 4 | P2 | 源码注释「默认 4」vs 实现 8（`docs/modules/debug.md:475`；`debug_event_ring.hpp:409/419`） | 读者误解采样率 | 改注释为 8 并加注释说明历史 |
 | 5 | P2 | HEAD 无 debug/tools ASan/UBSan 证据 | 11k 行 debug 实现无内存安全门禁 | 加 sanitizer 构建跑 debug ctest |
 | 6 | P2 | `run_diagnostic_e2e.sh` 14 项断言不在 ctest（`docs/modules/debug.md:457-460`） | 真实进程/socket 路径无 CI 门禁 | 注册为可选 ctest（超时保护） |
-| 7 | P2 | `streams` 过滤 >180s 未返回 | 测试可运行性/可能阻塞读 | 定位是长测试还是挂起，加超时 |
+| 7 | ~~P2~~ **已澄清** | `streams` 过滤 >180 s 未返回 | 复核不可复现（3 次 58–63 ms / rc=0；旧二进制被重链覆盖，无阻塞 IO 路径） | 已澄清；ctest TIMEOUT 300 足够 |
 | 8 | P2 | `tests/tools/test_k_inline.cpp` 注册位置未核实（`cmake:88-108` 未见） | KInlineVector/Stack 测试可能未进门禁 | 核实并补注册 |
 | 9 | P3 | debug.md 的 CMake 行号可能漂移（`:441-447`） | 文档时效 | 符号化行号 |
 | 10 | P3 | 3 个 tools 脚本测试依赖外部构建目录，默认 SKIP（`tools.md:59-60`） | CLI/migration/replay 无默认门禁 | 提供预构建或 CI 专用 job |

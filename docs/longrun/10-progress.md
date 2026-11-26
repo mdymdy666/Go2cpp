@@ -3171,3 +3171,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   ⇒ 该结果对当前 HEAD 有效。
 - 结论：`module-audit-data-v2.md` Top-3 的「HEAD 未重跑 ASan」证据缺口在 **KInline 范围关闭**；
   `json/storage/encoding` 的 sanitizer 仍未覆盖（记录，非产品缺陷）。
+
+### 2026-11-26 15:55 streams 定性 + insert 区间测试补齐（P2 批）
+
+- **streams 过滤 >180 s（tools-v2 P2#7）**：**不可复现**——`GO2CPP_TEST_FILTER=streams` 3 次 `rc=0`、
+  wall 0.05–0.06 s、末行 `all checks passed`；代码 333 行/7 场景，无阻塞 IO 路径；旧 14:28 二进制已被多 agent
+  反复重链覆盖（半新半旧产物）。已改判「已澄清」。
+- **KInline `insert(first,last)` / `insert(initializer_list)`（data-v2 P2#1）**：补 4 组用例
+  （`test_kinline.cpp:1323/1399/1706/1773`，+195 行），覆盖 0/1/8/20（跨 inline→heap）与重复键语义；
+  checks **376,940 → 377,026（+86）/ failures=0**；**变异**（map 区间插入漏最后一个）→ 断言失败红 →
+  还原 → 绿；`git diff --stat -- include/go2cpp/container/` 为空（无残留）。
+- **`docs/modules/relay.md`**：补齐缺失索引（34 行），提交 `347bda5`。
+- **replay-sink 注册**：`go2cpp_debug_replay_lifetime_test` 独立 ctest（+21 行 cmake），1/1 passed，提交 `a3b954e`。

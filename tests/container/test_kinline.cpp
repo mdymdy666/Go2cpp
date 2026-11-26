@@ -35,6 +35,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <list>
 #include <new>
@@ -1318,6 +1319,107 @@ void TestMapEraseRange() {
     }
 }
 
+
+void TestMapInsertRange() {
+    Announce("unordered_map insert(first,last): empty/1/8/20/duplicate");
+    using Value = IntIntMap::value_type;
+
+    // 空区间：容器保持不变。
+    {
+        IntIntMap map;
+        const std::vector<Value> entries;
+        map.insert(entries.begin(), entries.end());
+        KINLINE_CHECK(map.empty());
+        KINLINE_CHECK(map.size() == 0);
+        KINLINE_CHECK(map.begin() == map.end());
+    }
+
+    // 单元素区间。
+    {
+        IntIntMap map;
+        const std::vector<Value> entries{Value(7, 70)};
+        map.insert(entries.begin(), entries.end());
+        KINLINE_CHECK(map.size() == 1);
+        KINLINE_CHECK(map.contains(7));
+        KINLINE_CHECK(map.at(7) == 70);
+    }
+
+    // 8 个元素：恰好填满内联容量（N=8），不触发内联→堆迁移。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        std::vector<Value> entries;
+        for (int i = 0; i < 8; ++i) {
+            entries.emplace_back(i, i * 10);
+            reference.emplace(i, i * 10);
+        }
+        map.insert(entries.begin(), entries.end());
+        KINLINE_CHECK(map.size() == 8);
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        for (int i = 0; i < 8; ++i) {
+            KINLINE_CHECK(map.at(i) == i * 10);
+        }
+    }
+
+    // 20 个元素：跨内联→堆迁移边界，逐键校验。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        std::vector<Value> entries;
+        for (int i = 0; i < 20; ++i) {
+            entries.emplace_back(i, i * 100);
+            reference.emplace(i, i * 100);
+        }
+        map.insert(entries.begin(), entries.end());
+        KINLINE_CHECK(map.size() == 20);
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        for (int i = 0; i < 20; ++i) {
+            KINLINE_CHECK(map.at(i) == i * 100);
+        }
+    }
+
+    // 重复键：区间插入与 std 一致——保留已有值，区间内首见值也不覆盖。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        map.emplace(5, 500);
+        reference.emplace(5, 500);
+        const std::vector<Value> entries{Value(1, 10), Value(5, 999),
+                                         Value(2, 20), Value(5, 555)};
+        map.insert(entries.begin(), entries.end());
+        reference.insert(entries.begin(), entries.end());
+        KINLINE_CHECK(map.size() == 3);
+        KINLINE_CHECK(map.at(5) == 500);
+        KINLINE_CHECK(map.at(1) == 10);
+        KINLINE_CHECK(map.at(2) == 20);
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+    }
+}
+
+void TestMapInsertInitializerList() {
+    Announce("unordered_map insert(initializer_list): duplicate/empty");
+    // 重复键：初始化列表插入不覆盖已有值，与 std 一致。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        map.insert({{1, 10}, {2, 20}, {1, 999}, {3, 30}});
+        reference.insert({{1, 10}, {2, 20}, {1, 999}, {3, 30}});
+        KINLINE_CHECK(map.size() == 3);
+        KINLINE_CHECK(map.at(1) == 10);
+        KINLINE_CHECK(map.at(2) == 20);
+        KINLINE_CHECK(map.at(3) == 30);
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+    }
+    // 空初始化列表：不改变容器。
+    {
+        IntIntMap map;
+        map.emplace(1, 10);
+        map.insert(std::initializer_list<IntIntMap::value_type>{});
+        KINLINE_CHECK(map.size() == 1);
+        KINLINE_CHECK(map.at(1) == 10);
+    }
+}
+
 void TestMapRandom() {
     Announce("unordered_map random vs std::unordered_map (20k ops)");
     IntIntMap map;
@@ -1598,6 +1700,95 @@ void TestSetEraseRange() {
         KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
         (void)set.erase(set.begin(), set.end());
         KINLINE_CHECK(set.empty());
+    }
+}
+
+void TestSetInsertRange() {
+    Announce("unordered_set insert(first,last): empty/1/8/20/duplicate");
+
+    // 空区间：容器保持不变。
+    {
+        IntSet set;
+        const std::vector<int> values;
+        set.insert(values.begin(), values.end());
+        KINLINE_CHECK(set.empty());
+        KINLINE_CHECK(set.size() == 0);
+        KINLINE_CHECK(set.begin() == set.end());
+    }
+
+    // 单元素区间。
+    {
+        IntSet set;
+        const std::vector<int> values{42};
+        set.insert(values.begin(), values.end());
+        KINLINE_CHECK(set.size() == 1);
+        KINLINE_CHECK(set.contains(42));
+    }
+
+    // 8 个元素：恰好填满内联容量（N=8）。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        std::vector<int> values;
+        for (int i = 0; i < 8; ++i) {
+            values.push_back(i);
+            reference.insert(i);
+        }
+        set.insert(values.begin(), values.end());
+        KINLINE_CHECK(set.size() == 8);
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+    }
+
+    // 20 个元素：跨内联→堆迁移边界，逐值校验。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        std::vector<int> values;
+        for (int i = 0; i < 20; ++i) {
+            values.push_back(i);
+            reference.insert(i);
+        }
+        set.insert(values.begin(), values.end());
+        KINLINE_CHECK(set.size() == 20);
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+        for (int i = 0; i < 20; ++i) {
+            KINLINE_CHECK(set.contains(i));
+        }
+    }
+
+    // 重复元素：区间插入跳过已有值，与 std 一致。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        set.insert(2);
+        reference.insert(2);
+        const std::vector<int> values{3, 1, 3, 2, 1};
+        set.insert(values.begin(), values.end());
+        reference.insert(values.begin(), values.end());
+        KINLINE_CHECK(set.size() == 3);
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+    }
+}
+
+void TestSetInsertInitializerList() {
+    Announce("unordered_set insert(initializer_list): duplicate/empty");
+    // 重复元素：初始化列表插入去重，与 std 一致。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        set.insert({1, 2, 1, 3});
+        reference.insert({1, 2, 1, 3});
+        KINLINE_CHECK(set.size() == 3);
+        KINLINE_CHECK(set.contains(1) && set.contains(2) && set.contains(3));
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+    }
+    // 空初始化列表：不改变容器。
+    {
+        IntSet set;
+        set.insert(9);
+        set.insert(std::initializer_list<int>{});
+        KINLINE_CHECK(set.size() == 1);
+        KINLINE_CHECK(set.contains(9));
     }
 }
 
@@ -2353,10 +2544,14 @@ int main() {
     TestVectorAdapter();
     TestMapBasics();
     TestMapEraseRange();
+    TestMapInsertRange();
+    TestMapInsertInitializerList();
     TestMapRandom();
     TestMapAllocations();
     TestSetBasics();
     TestSetEraseRange();
+    TestSetInsertRange();
+    TestSetInsertInitializerList();
     TestSetRandom();
     TestSetAllocations();
     TestMapSetAliases();
