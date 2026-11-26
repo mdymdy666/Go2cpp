@@ -59,7 +59,7 @@ cmake/Go2CppRpc.cmake
 
 | 目标 | 类型 | 说明 |
 |---|---|---|
-| `go2cpp_rpc`（别名 `go2cpp::rpc`） | STATIC | 链 `go2cpp_frame` + `go2cpp_reflect` + `go2cpp_log` + `go2cpp_platform` + Threads（`cmake/Go2CppRpc.cmake:66-67`） |
+| `go2cpp_rpc`（别名 `go2cpp::rpc`） | STATIC | 链 `go2cpp_frame` + `go2cpp_reflect` + `go2cpp_log` + `go2cpp_platform` + Threads（`cmake/Go2CppRpc.cmake`） |
 | `go2cpp_rpc_protocol_test` | EXECUTABLE | 无网络，ctest 名同名 |
 | `go2cpp_rpc_test` | EXECUTABLE | 端到端（1e6 + 1e5，默认满规模） |
 | `go2cpp_rpc_stream_test` | EXECUTABLE | 流式 |
@@ -76,7 +76,7 @@ ctest --test-dir .build -R go2cpp_rpc --output-on-failure
 ./.build/go2cpp_rpc_bench
 ```
 
-开关：`-DGO2CPP_WITH_RPC=OFF` 关闭模块（默认 ON，`cmake/Go2CppRpc.cmake:21`）；
+开关：`-DGO2CPP_WITH_RPC=OFF` 关闭模块（默认 ON，`cmake/Go2CppRpc.cmake`）；
 `-DGO2CPP_RPC_TESTS=OFF` 只关测试（默认 ON，`:75`），且总开关
 `GO2CPP_BUILD_TESTS` 必须为 ON（`:77`）。
 

@@ -44,7 +44,7 @@ libsqlite3
 
 `orm.hpp` 只多引入一个可选依赖：仓库里存在 `go2cpp/reflect/field.hpp` 时启用
 `GO2CPP_ORM_TABLE_REFLECT`；测试目标在 `go2cpp_reflect` 存在时链接它
-（`cmake/Go2CppStorage.cmake:130-132`），仅反射桥接用例需要。
+（`cmake/Go2CppStorage.cmake`），仅反射桥接用例需要。
 
 ---
 

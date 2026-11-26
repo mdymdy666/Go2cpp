@@ -34,7 +34,7 @@
 ## 3. 迁移工具（`tools/migration`）
 
 - `export` / `import` / `adopt`：符号化快照（G2CMIG03）、safepoint、签名；
-- **只接受 version=3**（`src/format.cpp:943-944`）：CLI 能探测 v2，但**不可恢复**；
+- **只接受 version=3**（`tools/migration/src/format.cpp:943-944`）：CLI 能探测 v2，但**不可恢复**；
 - 测试：`tools/migration/tests/run_tests.sh`（53 场景）。
 
 ## 4. 回放工具（`tools/replay`）

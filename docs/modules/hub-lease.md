@@ -288,7 +288,7 @@ REQ-005 明确要求两者分离。
 2. **Hub 单锁**：读多写少场景（广播）仍要串行复制快照；若将来成为热点，
    先考虑分片/RCU 快照，而不是把锁换细；
 3. **安装集合不对称**：`go2cpp_relay` 仍未加入 `GO2CPP_MODULE_TARGETS`；
-   而 `go2cpp_relay_pipe` 已加入（`cmake/Go2CppRelayPipe.cmake:55-58`，并链入
+   而 `go2cpp_relay_pipe` 已加入（`cmake/Go2CppRelayPipe.cmake`，并链入
    `go2cpp_runtime`），因此 `install(EXPORT)` 含 RelayPipe/SplicePipe 但不含 Hub/Lease/Heartbeat。
    需要发布时把 `go2cpp_relay` 加进该列表并补 `Go2CppInstall.cmake` 的导出；
 4. **Hub 不感知连接状态**：已关闭的连接仍可登记/查询；调用方负责不这么用；

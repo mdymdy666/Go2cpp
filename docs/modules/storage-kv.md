@@ -162,7 +162,7 @@ footer：`magic(8) index_off(8) index_size(8) bloom_off(8) bloom_size(8) num_ent
 | SSTable 块内查找 | restart 点 + 线性扫描（16 条一组） | offset 数组 + 二分 | 块内 ~5 次比较，读放大更小 |
 | 压缩 | Snappy 可选 | 无 | 省掉解压分支；代价是磁盘占用更大 |
 | Bloom | 每段一个 | 每段一个（同款双哈希） | 一致 |
-| Compaction | 多级（0~6 级）+ 后台线程 + MANIFEST | 段数超过 `max_sstables`（默认 4）时合并「大小最接近的相邻两段」，写锁内完成（kv.cpp:1330-1355） | 省掉 MANIFEST/版本编辑；`sstables_per_compaction` 是预留字段，当前实现不读 |
+| Compaction | 多级（0~6 级）+ 后台线程 + MANIFEST | 段数超过 `max_sstables`（默认 4）时合并「大小最接近的相邻两段」，写锁内完成（kv.cpp） | 省掉 MANIFEST/版本编辑；`sstables_per_compaction` 是预留字段，当前实现不读 |
 | 删除 | tombstone + 多级合并 | tombstone，合并全部段时才丢弃 | 一致 |
 | 快照/MVCC | 支持 | 不支持（单版本） | 砍掉版本链与引用计数 |
 | 读并发 | 每读 `Version::Ref/Unref`（原子） | 快路径零原子；慢路径 epoch 槽 | 热读更便宜 |
@@ -253,7 +253,7 @@ KV Get 13.6x（2104.7 / 155.1，其中 2.5 次是段级 Bloom）、sync 写 2.9x
 - **Compaction 在写锁内**：段数超限时会在写路径上阻塞做归并，写延迟出现
   周期性尖峰（毫秒级）。LevelDB 放后台线程。
 - **Bloom 只在段级**：段数多时每次 Get 要对每段查一次 Bloom；默认 `max_sstables=4`
-  （kv.hpp:40），超过才合并，代价是写放大与 flush 抖动。
+  （kv.hpp），超过才合并，代价是写放大与 flush 抖动。
 - **无压缩**：磁盘占用约为原始数据的 1.3~1.5 倍（索引 + 块内冗余 + 每段
   固定开销）。
 

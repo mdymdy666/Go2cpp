@@ -1,6 +1,6 @@
 # 模块文档：同步原语（sync）
 
-> **行号说明（2026-11-26）**：本文行号引用已移除——公共头 `concurrency/sync.hpp` 已是转发头（真身 `include/go2cpp/sync.hpp`），行号随实现漂移不可维护；请按符号名在 `include/go2cpp/sync.hpp` / `src/concurrency/sync.cpp` 中搜索。
+> **行号说明（2026-11-26）**：本文行号引用已移除——公共头 `concurrency/sync.hpp` 已是转发头（真身 `include/go2cpp/sync.hpp`），行号随实现漂移不可维护；请按符号名在 `include/go2cpp/sync.hpp` / `src/concurrency/sync.cpp` 中搜索。（2026-11-26 补删表格与实现说明中残留的行号引用）
 
 > 适用基线：`HEAD 15e933a`（2026-11-17 复核），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
 > 源码：`include/go2cpp/sync.hpp`（560 行）、`src/concurrency/sync.cpp`（3,294 行）；
@@ -23,7 +23,7 @@
 
 - **同一份代码在两种上下文都能等待**：受管 G 走 Scheduler park（让出 M），普通 OS
   线程走原生 futex/条件变量（真阻塞）；两者共享同一条 FIFO 队列并可互相唤醒
-  （`include/go2cpp/concurrency/locks.hpp:20-24`）；
+  （`include/go2cpp/concurrency/locks.hpp`）；
 - **Mutex 是混合锁**：无竞争一次 CAS；受管 G 竞争时直接 park；普通线程先做很短的有界
   自旋（8 次 PAUSE，`sync.cpp`），再入 FIFO 队列；
 - **两态状态机**：正常模式允许新来者插队，等待超过 1 ms 切饥饿模式，由 `Unlock` 把
@@ -88,20 +88,20 @@ cv.WaitFor(mu, std::chrono::milliseconds(100));   // 返回时 mu 必被重新�
 
 | 锁 | 关键 API | 位置 | 语义 |
 |---|---|---|---|
-| `RWMutex` | `RLock/RUnlock/Lock/Unlock/TryRLock/TryLock/RLockFor/LockFor` | `rwmutex.hpp:139-452` | 写者优先；写者票据 FIFO；按角色唤醒 |
-| `RecursiveMutex` | `Lock/Unlock/TryLock/RecursionCount/IsLockedByCurrent` | `recursive_mutex.hpp:123-230` | 同一 G/线程可重入；深度上限 1000 |
-| `TimedMutex` | `Lock/Unlock/TryLock/TryLockFor/TryLockUntil` | `timed_mutex.hpp:88-171` | 完全复用 `Mutex::LockFor`；超时返回 false |
-| `SpinMutex` | `Lock/TryLock/LockFor/TryLockFor/Unlock/Guard` | `spin_mutex.hpp:140-274` | 临界区禁止 park；debug abort / release 降级 |
+| `RWMutex` | `RLock/RUnlock/Lock/Unlock/TryRLock/TryLock/RLockFor/LockFor` | `rwmutex.hpp` | 写者优先；写者票据 FIFO；按角色唤醒 |
+| `RecursiveMutex` | `Lock/Unlock/TryLock/RecursionCount/IsLockedByCurrent` | `recursive_mutex.hpp` | 同一 G/线程可重入；深度上限 1000 |
+| `TimedMutex` | `Lock/Unlock/TryLock/TryLockFor/TryLockUntil` | `timed_mutex.hpp` | 完全复用 `Mutex::LockFor`；超时返回 false |
+| `SpinMutex` | `Lock/TryLock/LockFor/TryLockFor/Unlock/Guard` | `spin_mutex.hpp` | 临界区禁止 park；debug abort / release 降级 |
 
 ### 2.5 等待底座与扩展点
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `ParkingCondition::wait/wait_for/wait_until` | `parking_condition.hpp:113-152` | 带谓词；要求持外部锁；返回时仍持有 |
-| `notify_one/notify_all` | `parking_condition.hpp:108-111` | Fiber 逐节点唤醒；native per-node futex / futex_waitv 广播 |
-| `FiberWaitUnsupported()` | `parking_condition.hpp:160-161`；`.cpp:502-504` | 手动 Fiber 无 Scheduler 时为 true |
-| `CancellationRequested()` | `parking_condition.hpp:154-155`；`.cpp:497-500` | 当前受管 G 是否已请求取消 |
-| `DebugSnapshot()` | `parking_condition.hpp:163-167`；`.cpp:453-485` | 队列长度、节点状态、广播代际 |
+| `ParkingCondition::wait/wait_for/wait_until` | `parking_condition.hpp` | 带谓词；要求持外部锁；返回时仍持有 |
+| `notify_one/notify_all` | `parking_condition.hpp` | Fiber 逐节点唤醒；native per-node futex / futex_waitv 广播 |
+| `FiberWaitUnsupported()` | `parking_condition.hpp`；`parking_condition.cpp` | 手动 Fiber 无 Scheduler 时为 true |
+| `CancellationRequested()` | `parking_condition.hpp`；`parking_condition.cpp` | 当前受管 G 是否已请求取消 |
+| `DebugSnapshot()` | `parking_condition.hpp`；`parking_condition.cpp` | 队列长度、节点状态、广播代际 |
 | `WaitBackend` | `sync.hpp` | 可替换的 park/wake 协议（`Park/ParkForCleanup/Wake`） |
 | `WaitSelector` | `sync.hpp` | 只改等待队列顺序，不改裁决；异常隔离 |
 | `SetWaitBackendFactory` / `SetWaitSelectorFactory` | `sync.hpp`；`sync.cpp` | 只影响之后创建的等待节点/之后的争用 |
@@ -109,10 +109,10 @@ cv.WaitFor(mu, std::chrono::milliseconds(100));   // 返回时 mu 必被重新�
 
 ### 2.6 内部唤醒门 FutexMutex（不属稳定公共 API）
 
-`core::FutexMutex`（`core/futex_mutex.hpp:85-225`）只保护极短的唤醒门
+`core::FutexMutex`（`core/futex_mutex.hpp`）只保护极短的唤醒门
 （`WaitNode::{Arm,Disarm,Wake,Reset}`、IO 唤醒节点、`ParkingCondition` 节点门）：
 
-- 状态字两位：`kLockedBit=1`、`kWaitersBit=2`（`futex_mutex.hpp:186-192`）；
+- 状态字两位：`kLockedBit=1`、`kWaitersBit=2`（`futex_mutex.hpp`）；
 - 无竞争一次 CAS，竞争时 `FUTEX_WAIT_PRIVATE` 睡眠，不自旋（`:98-122`）；
 - `unlock()` 清锁位后推进唤醒链：`FUTEX_WAKE(1)` 返回 0 清等待者位；唤醒到已退出
   节点则继续唤醒下一个；最多 64 次（`:125-162`、`200`）；
@@ -215,11 +215,11 @@ futex 唤醒的唤醒风暴（`sync.cpp`）。
 
 ### 3.6 RWMutex：写者优先 + 票据 FIFO
 
-状态机三形态：无锁 / N 读者 / 1 写者（`rwmutex.hpp:72-107`）：
+状态机三形态：无锁 / N 读者 / 1 写者（`rwmutex.hpp`）：
 
 | 请求 | 放行条件 | 实现 |
 |---|---|---|
-| `RLock` | `!m_writing && m_waiting_writers.empty()` | `rwmutex.hpp:139-180` |
+| `RLock` | `!m_writing && m_waiting_writers.empty()` | `rwmutex.hpp` |
 | `Lock` | `!m_writing && m_readers == 0 && 自己是票据最小者` | `:216-258`、`:603-606` |
 | `TryRLock` | 同 RLock，不等待 | `:299-314` |
 | `TryLock` | 同 Lock（含「无等待写者」），不等待 | `:321-336` |
@@ -238,7 +238,7 @@ futex 唤醒的唤醒风暴（`sync.cpp`）。
 
 ### 3.7 RecursiveMutex：owner token + 深度
 
-- owner token 编码两套身份（`recursive_mutex.hpp:29-47`、`:243-268`）：
+- owner token 编码两套身份（`recursive_mutex.hpp`、`:243-268`）：
   受管 G 为 `(Task::id() << 1) | 1`（奇数），普通线程为进程内自增偶数（从 2 开始）；
   不用 `Task*` 地址——地址会复用，旧 G 未解锁退出后新 G 可能继承 owner（审计 D4）；
 - `Lock`：owner 是自己则深度 +1 立即返回；否则 `m_impl.Lock()` 后写深度=1、发布 owner
@@ -252,14 +252,14 @@ futex 唤醒的唤醒风暴（`sync.cpp`）。
 
 ### 3.8 TimedMutex
 
-完全复用 `Mutex::LockFor`（`timed_mutex.hpp:16-20`）。`TryLockFor/TryLockUntil` 先做一次
+完全复用 `Mutex::LockFor`（`timed_mutex.hpp`）。`TryLockFor/TryLockUntil` 先做一次
 `TryLock`，避免无竞争时也创建 `TimeoutContext` 并注册定时器（约 10 µs，`:145-171`）。
 非递归；`Lock()` 在调度器关闭/G 被取消时抛 `logic_error`（`:84-104`）。
 
 ### 3.9 SpinMutex：契约检查而非真自旋
 
 协作式调度下自旋 = 烧 CPU 且不让出，比 park 更糟；`SpinMutex` 内部**完全复用**
-`sync::Mutex`，只在持锁期间给当前 G 打 `no_park_depth` 标记（`spin_mutex.hpp:29-34`）。
+`sync::Mutex`，只在持锁期间给当前 G 打 `no_park_depth` 标记（`spin_mutex.hpp`）。
 两种模式（`:36-45`）：
 
 - **debug**（定义 `GO2CPP_DEBUG_LOCKS` 或未定义 `NDEBUG`）：`no_park_depth > 0` 期间
@@ -273,7 +273,7 @@ futex 唤醒的唤醒风暴（`sync.cpp`）。
 ### 3.10 ParkingCondition：唯一的等待原语
 
 `ParkingCondition` 是运行时里唯一的「等待原语」：Scheduler idle、`sync::Mutex`、
-ContextChannel、Future 最终都落到它上面（`parking_condition.hpp:5-19`）。
+ContextChannel、Future 最终都落到它上面（`parking_condition.hpp`）。
 
 两条路径：
 
@@ -283,12 +283,12 @@ ContextChannel、Future 最终都落到它上面（`parking_condition.hpp:5-19`�
   节点**的字并只唤醒它（D2：共享代际字会唤醒错节点，被选中者留在内核睡眠队列里丢
   唤醒）；`notify_all` 用 `futex_waitv` 让等待者同时监听「节点字 + 共享广播字」，
   一次 `FUTEX_WAKE(INT_MAX)` 唤醒全部 native waiter，N 次系统调用降为 1 次；内核不
-  支持时逐节点回退（`parking_condition.hpp:14-22`、`182-193`；
-  `parking_condition.cpp:90-160`、`:575-619`）。
+  支持时逐节点回退（`parking_condition.hpp`、`182-193`；
+  `parking_condition.cpp`、`:575-619`）。
 
-park 前自旋 `kSpinBudget = 2048`（`parking_condition.cpp:168-172`）：覆盖「唤醒已在
+park 前自旋 `kSpinBudget = 2048`（`parking_condition.cpp`）：覆盖「唤醒已在
 路上」的窗口；实测无自旋时 2 个等待者场景比 `std::condition_variable` 慢 3.3 倍
-（`parking_condition.hpp:24-30`）。`WaitOnce` 的步骤与锁契约见 `.cpp:621-776`：
+（`parking_condition.hpp`）。`WaitOnce` 的步骤与锁契约见 `parking_condition.cpp`：
 谓词在入队前重检、超时 Timer 用 `weak_ptr`、返回时外部锁一定被持有。
 
 ### 3.11 持锁 park 检测
@@ -323,7 +323,7 @@ Go2Cpp 把 `read/write/connect/accept/sleep` 全 hook 成 park 点，用户很�
 `sync::Mutex` **不可重入**：同一执行流重复 `Lock()` 会自死锁。`ConditionVariable::Wait`
 要求调用方已持锁，内部会 `Unlock` 再重锁，因此「持锁状态下再次 Lock 同一 Mutex（含
 经由 Wait 重入）」同样是错误（`docs/concurrency-5rounds.md` §5.1 的真实自死锁案例）。
-需要重入请用 `RecursiveMutex`，并先读它的移植警告（`recursive_mutex.hpp:9-27`）。
+需要重入请用 `RecursiveMutex`，并先读它的移植警告（`recursive_mutex.hpp`）。
 
 ### 4.2 owner-gone / 持锁退出
 
@@ -332,23 +332,23 @@ Go2Cpp 把 `read/write/connect/accept/sleep` 全 hook 成 park 点，用户很�
   （`sync.hpp`、`196-204`、`sync.cpp`）；
 - `RecursiveMutex` 记录 owner token；若 G 未解锁就退出，token 残留，后续 `Unlock`
   会抛 `logic_error`，锁无法再被获取。必须在 G 退出前解锁（推荐 RAII，
-  `recursive_mutex.hpp:60-67`）；
+  `recursive_mutex.hpp`）；
 - `SpinMutex` 的 `no_park_depth` 也绑在 G 上：跨 G 解锁时按加锁时的 G 递减，依赖所有权
   移交本身的 happens-before；无同步的跨线程解锁本身就不安全
-  （`spin_mutex.hpp:70-72`）。
+  （`spin_mutex.hpp`）。
 
 ### 4.3 临界区内不要 park
 
 临界区内 IO / `time.Sleep` / 阻塞 channel 操作 / 竞争中的 `Mutex::Lock` 都会 park，
 把「协作式等待」变成「持锁消失」，是 Go2Cpp 特有的死锁来源
-（`docs/concurrency-park-points.md` §1、`spin_mutex.hpp:14-27`）。`*_f` 版本不 park，
+（`docs/concurrency-park-points.md` §1、`spin_mutex.hpp`）。`*_f` 版本不 park，
 但会真实阻塞整个 M，同样不适合放进临界区（`docs/concurrency-park-points.md` §3.1）。
-需要 IO 的临界区请拆分：锁内只拷贝数据，锁外做 IO（`locks.hpp:36-46`）。
+需要 IO 的临界区请拆分：锁内只拷贝数据，锁外做 IO（`locks.hpp`）。
 
 ### 4.4 RWMutex 的使用边界
 
 - 读锁持有者**不得再申请写锁**（升级必然自死锁；不提供 `Upgrade`）
-  （`rwmutex.hpp:38-40`）；
+  （`rwmutex.hpp`）；
 - 写锁不可重入；同一 G 重复 `Lock()` 自死锁（`:44-45`）；
 - 读锁可重入，但**仅在没有任何写者等待时安全**：已有写者排队时再 `RLock` 会等写者，
   而写者又在等调用者释放读锁 → 自死锁。持读锁期间如需再取读锁，用 `TryRLock`
@@ -370,7 +370,7 @@ Go2Cpp 把 `read/write/connect/accept/sleep` 全 hook 成 park 点，用户很�
 ### 4.6 销毁与生命周期
 
 锁对象必须长于所有使用者和等待者；销毁一把仍被持有/有等待者的锁是未定义行为
-（`sync.hpp`、`rwmutex.hpp:51-52`、`recursive_mutex.hpp:66-67`）。
+（`sync.hpp`、`rwmutex.hpp`、`recursive_mutex.hpp`）。
 `WaitGroup` 的 `Add/Done` 与对象析构并发同样是错误。
 
 ### 4.7 性能边界
@@ -381,7 +381,7 @@ Go2Cpp 把 `read/write/connect/accept/sleep` 全 hook 成 park 点，用户很�
 - `RWMutex` 写者优先会让读者排队，`rwmix` 的 p99（14.9 µs）是原语层尾延迟的主要
   来源（`docs/concurrency-baseline.md` §4）；
 - `ConditionVariable` 的 `NotifyAll` 在 0 等待者时也付出一次队列 swap；RWMutex 已在
-  上层做了 0 等待者短路（`rwmutex.hpp:568-573`）。
+  上层做了 0 等待者短路（`rwmutex.hpp`）。
 
 ## 5. 测试
 
@@ -404,7 +404,7 @@ Go2Cpp 把 `read/write/connect/accept/sleep` 全 hook 成 park 点，用户很�
 注册位置：`cmake/Go2CppTests.cmake`（`go2cpp_tests` 源列表 `:29-38`、`:53-54`；
 `go2cpp_primitives_stress` `:125-133`；`go2cpp_park_wake_pair` `:145-153`；
 `go2cpp_sync_cancel_stress` `:806-815`；`go2cpp_parking_condition_stress` `:831-840`）。
-过滤器名称来自 `tests/test_main.cpp:86-94`（`channel`/`sync`/`locks`/…）。
+过滤器名称来自 `tests/test_main.cpp`（`channel`/`sync`/`locks`/…）。
 
 ### 5.2 性能数据（同机相对值）
 
@@ -438,9 +438,9 @@ v7 优化后（`docs/concurrency-baseline.md` §8）：FULL `mutex4` 从 192.1×
 
 - `test_primitives_stress.cpp`：Mutex 8 线程 × 100k、RecursiveMutex 4×50k×深度 5、
   TimedMutex 4×50k（含超时路径）、SpinMutex 4×100k、FutexMutex 4×100k、
-  WaitGroup 20 波 × 16 worker × 100 Done（`tests/concurrency/test_primitives_stress.cpp:107-555`）；
+  WaitGroup 20 波 × 16 worker × 100 Done（`tests/concurrency/test_primitives_stress.cpp`）；
 - `test_locks.cpp`：RWMutex 语义/写者 FIFO、Recursive/Timed 语义、Fiber/线程混合
-  A–D、三类压测（`tests/concurrency/test_locks.cpp:2070-2110`）；
+  A–D、三类压测（`tests/concurrency/test_locks.cpp`）；
 - 5 轮随机：mixedlocks 场景 5 轮各约 63.9 万次操作、0 失败，断言
   `counter_mu == mu_locks`、`counter_rec == recursive_locks`、`version == rw_writes`、
   `torn == 0`、无写锁残留（`docs/concurrency-5rounds.md` §3.1、§4）；

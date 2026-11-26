@@ -1,6 +1,7 @@
 # 模块文档：调试与在线诊断（debug）
 
 > 适用基线：`HEAD a59b17f`（2026-11-17），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。行号以该提交为准，优先按符号名检索。
+> **行号说明（2026-11-26，HEAD f375141）**：CMake 引用（`cmake/Go2CppTests.cmake` 的 debug 测试段、`cmake/Go2CppOptions.cmake` 的 debug 选项）与 `debug_server.cpp` 的行号已移除——前者随测试段增删漂移，后者在 2026-11-23 后的 server 重构中整体下移（VIEW 入口现位于 `DebugServer::HandleCommand` 的 VIEW 分支，HELP 文本见同函数 GET_VIEW_HELP 分支）；其余 `debug_*.hpp` / `diagnostic_*.cpp` / `scheduler.hpp` 行号已抽查对照代码，请优先按同句符号名 grep。
 > 源码：`include/go2cpp/debug/`（14 个头文件，5,835 行）、`src/debug/`（4 个实现，11,364 行）。
 > 引用约定：`debug_event_ring.hpp` / `debug_resources.hpp` / `debug_dump.hpp` /
 > `debug_server.hpp` / `diagnostic_agent.hpp` / `diagnostic_protocol.hpp` 均指
@@ -49,8 +50,8 @@ VIEW history 3          # 3 是 ResourceId，不是 gid
 SUBSCRIBE events 20 128
 ```
 
-`VIEW`/`VIEWS` 的协议入口在 `debug_server.cpp:1028-1064`；六个基础视图在 HELP 里
-列出（`debug_server.cpp:979-981`），实现另外接受四个资源视图（§4.3）。
+`VIEW`/`VIEWS` 的协议入口在 `debug_server.cpp`；六个基础视图在 HELP 里
+列出（`debug_server.cpp`），实现另外接受四个资源视图（§4.3）。
 
 ## 2. 事件环：per-thread id + ts 排序
 
@@ -211,7 +212,7 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 | `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2994-2997`、`2826-2885` |
 
 `history`/`locks`/`channels`/`resources` 不在 `VIEWS`/HELP 的 6 行清单里
-（`debug_server.cpp:1232-1240`、`1285-1312`），但服务端会接受并渲染；这是「帮助文本
+（`debug_server.cpp`、`1285-1312`），但服务端会接受并渲染；这是「帮助文本
 比实现保守」，不是能力不存在。所有视图共享同一层 window 元数据：
 `event_count`/`first_ts_ns`/`last_ts_ns`/`gaps`/`truncated`/`total_published`/
 `capacity_per_thread`/`critical_capacity_per_thread`/`threads`/`dropped_threads`
@@ -225,7 +226,7 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 
 ### 5.1 DebugServer（只读）
 
-- socket：`/tmp/go2cpp-<pid>.sock`，权限 0600，一连接一命令（`debug_server.cpp:637-648`、
+- socket：`/tmp/go2cpp-<pid>.sock`，权限 0600，一连接一命令（`debug_server.cpp`、
   `Run`）；
 - 命令：`PING` / `LIST` / `STATUS` / `DUMP <component>|ALL` / `TEXT` / `JSON` /
   `EVENTS [limit]` / `VIEW <name> [n]` / `VIEWS` / `SUBSCRIBE events [interval_ms]
@@ -237,7 +238,7 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
   `ReadSince(EventCursor, max_events)`，慢客户端用 `MSG_DONTWAIT` 丢弃最旧整批并
   在 `dropped_total`/`dropped_backpressure` 如实上报（`debug_server.hpp:29-61`）；
 - OFF 构建 `Start()` 返回 false、`last_error()=="debug-dump-disabled"`，但进程内
-  注册表与 `Dump()` 仍可用（`debug_server.cpp:637-648`、`debug_server.hpp:74-78`）；
+  注册表与 `Dump()` 仍可用（`debug_server.cpp`、`debug_server.hpp:74-78`）；
 - 组件 provider 只保存指针/weak_ptr，不延长被观测对象生命周期
   （`debug_server.hpp:80-85`、`197-218`）。
 
@@ -302,7 +303,7 @@ checksum，任何不一致直接报错不猜（`diagnostic_protocol.hpp:50-55`�
 
 编译开关：`GO2CPP_DIAGNOSTIC`（默认 OFF）才编译 `diagnostic_agent.cpp` 并加入
 `go2cpp_debug`；OFF 构建没有 Doctor 代码、线程、socket，ctest 用例数也不变
-（`diagnostic_agent.hpp:72-76`、`cmake/Go2CppOptions.cmake:91-101`）。
+（`diagnostic_agent.hpp:72-76`、`cmake/Go2CppOptions.cmake`）。
 
 ## 6. BlockingRegion / sysmon 的集成点
 
@@ -456,12 +457,12 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
 | ctest | 覆盖 | 源码 |
 |---|---|---|
 | `go2cpp_tests` | 16 个 debug/诊断子模块（filter：`debug_fiber`/`debug_scheduler`/`debug_cli`/`debug_sync`/`debug_lock_selector`/`debug_events`/`debug_breakpoints`/`debug_signal_dump`/`debug_dump`/`debug_a2`/`debug_config`/`resource_replay`/`resources_v5`/`timer_debug`/`timer_replay`/`diagnostic`） | `tests/test_main.cpp:166-184` |
-| `go2cpp_ctx_cancel_test` | Doctor Context 取消 | `cmake/Go2CppTests.cmake:153` |
-| `go2cpp_park_wake_pair` | park↔wake 配对与解释率 | `cmake/Go2CppTests.cmake:193` |
-| `go2cpp_resource_history_stress` | 资源历史高并发压测 | `cmake/Go2CppTests.cmake:203` |
-| `go2cpp_resource_history_test` | history/locks/channels/resources 视图 | `cmake/Go2CppTests.cmake:1192` |
-| `go2cpp_deadlock_detection` | 死锁判定闭环 | `cmake/Go2CppTests.cmake:360` |
-| `go2cpp_debug_record_correctness` | 事件记录正确性（撕裂/并发） | `cmake/Go2CppTests.cmake:372` |
+| `go2cpp_ctx_cancel_test` | Doctor Context 取消 | `cmake/Go2CppTests.cmake` |
+| `go2cpp_park_wake_pair` | park↔wake 配对与解释率 | `cmake/Go2CppTests.cmake` |
+| `go2cpp_resource_history_stress` | 资源历史高并发压测 | `cmake/Go2CppTests.cmake` |
+| `go2cpp_resource_history_test` | history/locks/channels/resources 视图 | `cmake/Go2CppTests.cmake` |
+| `go2cpp_deadlock_detection` | 死锁判定闭环 | `cmake/Go2CppTests.cmake` |
+| `go2cpp_debug_record_correctness` | 事件记录正确性（撕裂/并发） | `cmake/Go2CppTests.cmake` |
 
 单模块快速回归：
 
