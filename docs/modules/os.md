@@ -1,5 +1,7 @@
 # 模块文档：os（多进程 / IPC）
 
+> **行号说明（2026-11-26，HEAD 764dbd0）**：本文 `file:line` 引用已按当前树核对——保留的 26 处与目标行/区间内容及同句符号名一致；漂移、越界或文件不唯一的 91 处已删行号、只留文件名（CMake 引用一律只留 `*.cmake`）。定位请按同句符号名 `git grep -n '<符号>' -- <文件>`；原基线见文首「适用基线」。
+
 > **适用 HEAD**：`1b46de8`（2026-10-26，「MCP 框架 + os 多进程/IPC + eBPF 监控内置」）。
 > **构建**：`/UserData/build/go2cpp-mcp-integrated`（`-DGO2CPP_WITH_MCP=ON`，Linux/WSL2 x86_64）。
 > **状态**：现行。本文只描述**当前树内**的 `include/go2cpp/os/**` 与 `src/os/**`；
@@ -35,7 +37,7 @@ park/wake。因此本模块**全部 fd 级读写走裸 `syscall(SYS_*)`，不经
 - 需要协程友好的等待，必须显式调用 `EnableAsync(IOManager*)`（仅对 pollable fd 有效），
   或把调用放到独立线程；
 - `File` **只接受普通文件**：`Adopt` socket/FIFO/eventfd 会返回 `kIsSocket`/
-  `kNotRegularFile`，因为绕过 Hook 的 `read` 会把 M 卡死（`file.cpp:254-270`、`:323-337`）。
+  `kNotRegularFile`，因为绕过 Hook 的 `read` 会把 M 卡死（`file.cpp`）。
 
 ### 1.2 最小示例
 
@@ -86,39 +88,39 @@ int write_fd = pipe.value().ReleaseWrite();
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `struct ProcessOptions` | `proc.hpp:411` | argv 数组（不经 shell）、env 白名单/覆盖、cwd、nice/亲和性/sched、umask、uid/gid、rlimits、OOM、stdio 模式、`use_pty`、`max_output_bytes` |
-| `enum class StdioMode` | `proc.hpp:376` | `kPipe`/`kInherit`/`kNull`/`kFile`/`kPty` |
-| `struct ExitStatus` | `proc.hpp:312` | `reaped/exited/signaled/core_dumped/timed_out` + `exit_code/signal/wall_ms` |
-| `struct ProcessInfo` | `proc.hpp:285` | `/proc/<pid>/stat` 快照：state/RSS/vsize/CPU/线程/启动时间 |
-| `enum class LifecycleState` | `proc.hpp:253` | `kCreated→kRunning→kTerminating→kKilled→kReaped`（失败 `kFailed`） |
-| `class Process` | `proc.hpp:573` | RAII 子进程句柄；`Spawn`/`Wait`/`TryWait`/`Kill`/`Terminate`/`KillTree`/`Info`/`Alive`/`SetNice`/`SetAffinity`/`SetScheduling`/`SetRlimit`/`SetOomScore`/`stdin_channel`/`stdout_channel`/`stderr_channel`/`native_fd`/`CloseChannels`/`Usage` |
-| `Result<Process> Spawn(...)` | `proc.hpp:684` | 便捷形式 |
-| `struct RunResult` | `proc.hpp:692` | `status` + stdout/stderr + 截断计数 |
-| `Result<RunResult> Run(...)` | `proc.hpp:719` | 写 stdin、并行排空两路输出、超时 TERM→KILL、回收 |
-| `ProcStatsSnapshot StatsSnapshot()` | `proc.hpp:782` | 累计 spawned/exited/timed_out/killed/reaped/live/open_fds |
-| `void IgnoreSigPipe()` | `proc.hpp:807` | 显式忽略 SIGPIPE（本模块不擅自改全局信号处理） |
-| `struct ProcessDefaults` / `LoadProcessDefaults` | `proc.hpp:822`、`:836` | 读 `os.proc.*`（`src/os/config.cpp:61-80`） |
+| `struct ProcessOptions` | `proc.hpp` | argv 数组（不经 shell）、env 白名单/覆盖、cwd、nice/亲和性/sched、umask、uid/gid、rlimits、OOM、stdio 模式、`use_pty`、`max_output_bytes` |
+| `enum class StdioMode` | `proc.hpp` | `kPipe`/`kInherit`/`kNull`/`kFile`/`kPty` |
+| `struct ExitStatus` | `proc.hpp` | `reaped/exited/signaled/core_dumped/timed_out` + `exit_code/signal/wall_ms` |
+| `struct ProcessInfo` | `proc.hpp` | `/proc/<pid>/stat` 快照：state/RSS/vsize/CPU/线程/启动时间 |
+| `enum class LifecycleState` | `proc.hpp` | `kCreated→kRunning→kTerminating→kKilled→kReaped`（失败 `kFailed`） |
+| `class Process` | `proc.hpp` | RAII 子进程句柄；`Spawn`/`Wait`/`TryWait`/`Kill`/`Terminate`/`KillTree`/`Info`/`Alive`/`SetNice`/`SetAffinity`/`SetScheduling`/`SetRlimit`/`SetOomScore`/`stdin_channel`/`stdout_channel`/`stderr_channel`/`native_fd`/`CloseChannels`/`Usage` |
+| `Result<Process> Spawn(...)` | `proc.hpp` | 便捷形式 |
+| `struct RunResult` | `proc.hpp` | `status` + stdout/stderr + 截断计数 |
+| `Result<RunResult> Run(...)` | `proc.hpp` | 写 stdin、并行排空两路输出、超时 TERM→KILL、回收 |
+| `ProcStatsSnapshot StatsSnapshot()` | `proc.hpp` | 累计 spawned/exited/timed_out/killed/reaped/live/open_fds |
+| `void IgnoreSigPipe()` | `proc.hpp` | 显式忽略 SIGPIPE（本模块不擅自改全局信号处理） |
+| `struct ProcessDefaults` / `LoadProcessDefaults` | `proc.hpp` | 读 `os.proc.*`（`src/os/config.cpp:61-80`） |
 
-超时语义全文统一（`proc.hpp:29-35`）：`0` 立即返回、`<0`（`kWaitForever`）永久、
+超时语义全文统一（`proc.hpp`）：`0` 立即返回、`<0`（`kWaitForever`）永久、
 `>0` 最多等待并返回 `kTimeout`。
 
 ### 3.2 字节通道：`MessageChannel` / `Pipe` / `SocketPair`
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `struct Frame` / `enum Framing` | `channel.hpp:126`、`:133` | `kRaw`/`kLine`/`kLengthPrefixed`（G2CF） |
-| `struct ChannelOptions` | `channel.hpp:140` | `max_frame_bytes`（默认 8 MiB，上限 64 MiB）、`read_chunk_bytes` |
-| `class MessageChannel` | `channel.hpp:179` | `Read`/`Write`/`WriteAll`/`ReadLine`/`WriteLine`/`ReadFrame`/`WriteFrame`/`ReadToEnd`/`Close`/`native_fd`/`stats`/`Capability`/`SetNonBlocking`/`EnableAsync`/`DisableAsync` |
-| `class FdChannel` | `channel.hpp:298` | pipe/socketpair 后端；继承 `MessageChannel` |
-| `class Pipe` | `channel.hpp:344` | `Create`/`ReleaseRead`/`ReleaseWrite`/`CloseRead`/`CloseWrite`/`Capability`/`SetNonBlocking` |
-| `class SocketPair` | `channel.hpp:381` | `Create(type=SOCK_STREAM)`、`ReleaseFirst`/`ReleaseSecond` |
-| `class FlowBuffer` | `channel.hpp:444` | 高/低水位 + `kBlock`/`kTimeout`/`kDrop` 背压 |
-| `class ChannelRegistry` | `channel.hpp:518` | 内置 `pipe`/`socketpair`/`shm`/`mq`，可运行时 `Register` 新后端 |
+| `struct Frame` / `enum Framing` | `channel.hpp` | `kRaw`/`kLine`/`kLengthPrefixed`（G2CF） |
+| `struct ChannelOptions` | `channel.hpp` | `max_frame_bytes`（默认 8 MiB，上限 64 MiB）、`read_chunk_bytes` |
+| `class MessageChannel` | `channel.hpp` | `Read`/`Write`/`WriteAll`/`ReadLine`/`WriteLine`/`ReadFrame`/`WriteFrame`/`ReadToEnd`/`Close`/`native_fd`/`stats`/`Capability`/`SetNonBlocking`/`EnableAsync`/`DisableAsync` |
+| `class FdChannel` | `channel.hpp` | pipe/socketpair 后端；继承 `MessageChannel` |
+| `class Pipe` | `channel.hpp` | `Create`/`ReleaseRead`/`ReleaseWrite`/`CloseRead`/`CloseWrite`/`Capability`/`SetNonBlocking` |
+| `class SocketPair` | `channel.hpp` | `Create(type=SOCK_STREAM)`、`ReleaseFirst`/`ReleaseSecond` |
+| `class FlowBuffer` | `channel.hpp` | 高/低水位 + `kBlock`/`kTimeout`/`kDrop` 背压 |
+| `class ChannelRegistry` | `channel.hpp` | 内置 `pipe`/`socketpair`/`shm`/`mq`，可运行时 `Register` 新后端 |
 
 G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `flags` +
-`payload_size` + payload + CRC32（覆盖 version..payload）；实现见 `channel.cpp:44`
+`payload_size` + payload + CRC32（覆盖 version..payload）；实现见 `channel.cpp`
 （CRC32）、`:196`（`WriteFrame`）、`:221`（`ReadFrame`）；单帧上限
-`kMaxFramePayloadLimit = 64 MiB`（`channel.hpp:123`）。
+`kMaxFramePayloadLimit = 64 MiB`（`channel.hpp`）。
 
 ### 3.3 共享内存与 SPSC 环
 
@@ -126,13 +128,13 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 | --- | --- | --- |
 | `enum class ShmAccess` | `shm.hpp:75` | `kReadOnly`/`kReadWrite` |
 | `class SharedMemory` | `shm.hpp:89` | `Create`/`Open`/`Unlink`/`Resize`/`data`/`size`/`fd`；析构只 munmap+close，不 unlink |
-| `class RingBuffer` | `shm.hpp:161` | 在外部内存上 `Init`/`Attach`，`Write`/`Read` 无锁，`Readable`/`Writable`/`dropped_bytes` |
-| `class SharedRingBuffer` | `shm.hpp:206` | 命名共享内存 + 已初始化环 |
-| `class ShmChannel` | `shm.hpp:256` | 把环适配成 `MessageChannel`；无内核事件，读方短轮询（空读后退避 50µs，`shm.cpp:531`） |
+| `class RingBuffer` | `shm.hpp` | 在外部内存上 `Init`/`Attach`，`Write`/`Read` 无锁，`Readable`/`Writable`/`dropped_bytes` |
+| `class SharedRingBuffer` | `shm.hpp` | 命名共享内存 + 已初始化环 |
+| `class ShmChannel` | `shm.hpp` | 把环适配成 `MessageChannel`；无内核事件，读方短轮询（空读后退避 50µs，`shm.cpp`） |
 
-`RingBuffer` 的 header 固定 64 字节、64 字节对齐（`shm.cpp:222-230`），字段为
+`RingBuffer` 的 header 固定 64 字节、64 字节对齐（`shm.cpp`），字段为
 `magic/capacity/flags/write_pos/read_pos/dropped`；`Init`/`Attach`/`Write`/`Read`
-分别在 `shm.cpp:245`/`:270`/`:292`/`:348`。
+分别在 `shm.cpp`/`:270`/`:292`/`:348`。
 
 ### 3.4 消息队列
 
@@ -141,20 +143,20 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 | `enum class QueueOverflowPolicy` | `mq.hpp:77` | `kBlock`/`kTimeout`/`kDropNewest` |
 | `struct QueueMessage` | `mq.hpp:84` | payload + priority |
 | `class MessageQueue` | `mq.hpp:95` | `Create`/`Open`/`Unlink`/`Send`/`Receive`/`SendBatch`/`ReceiveBatch`/`Capability`/`SetNonBlocking`/`EnableAsync`/`DisableAsync` |
-| `class MqChannel` | `mq.hpp:211` | `MessageChannel` 的 mq 后端；`Write` 一条消息 = 一条 mq 消息 |
+| `class MqChannel` | `mq.hpp` | `MessageChannel` 的 mq 后端；`Write` 一条消息 = 一条 mq 消息 |
 
-实现：`mq.cpp:145`（`Create`，`O_CREAT|O_EXCL`）、`:237`（`Send`，`mq_timedsend` +
+实现：`mq.cpp`（`Create`，`O_CREAT|O_EXCL`）（`Send`，`mq_timedsend` +
 相对→绝对时间换算）、`:325`（`Receive`，`mq_timedreceive`）、`:475`（`EnableAsync`，
 `AsyncIoBinding::Enable` 走 epoll，不用 `mq_notify`）。`MqChannel` 的默认队列参数是
-10 条 × 8192 字节（`mq.cpp:512-516`），受 `/proc/sys/fs/mqueue/*` 限制。
+10 条 × 8192 字节（`mq.cpp`），受 `/proc/sys/fs/mqueue/*` 限制。
 
 ### 3.5 PTY
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `class Pty` | `pty.hpp:60` | `Open(columns, rows, echo)`/`master_fd`/`slave_fd`/`slave_name`/`Resize`/`SetEcho`/`ReleaseMaster`/`ReleaseSlave`/`Read`/`Write`/`Capability`/`SetNonBlocking`/`EnableAsync`/`DisableAsync` |
+| `class Pty` | `pty.hpp` | `Open(columns, rows, echo)`/`master_fd`/`slave_fd`/`slave_name`/`Resize`/`SetEcho`/`ReleaseMaster`/`ReleaseSlave`/`Read`/`Write`/`Capability`/`SetNonBlocking`/`EnableAsync`/`DisableAsync` |
 
-`Open` 在 `pty.cpp:104`（`posix_openpt`+`grantpt`+`unlockpt`+`ptsname_r`），
+`Open` 在 `pty.cpp`（`posix_openpt`+`grantpt`+`unlockpt`+`ptsname_r`），
 `Resize` 在 `:150`（`TIOCSWINSZ`，内核发 `SIGWINCH`），`Read` 在 `:297`
 （从端全关时 `EIO` 映射成 `kClosed`，`:327`/`:335`）。默认关闭回显，避免
 「父进程写进去的命令被自己读回」。
@@ -181,26 +183,26 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `enum class IoKind` | `io_capability.hpp:34` | Regular/Directory/FIFO/Socket/Char/Block/AnonInode/Unknown |
+| `enum class IoKind` | `io_capability.hpp` | Regular/Directory/FIFO/Socket/Char/Block/AnonInode/Unknown |
 | `struct IoCapability` | `io_capability.hpp:90` | `pollable/can_nonblocking/native_blocking/async_supported` + 人话 `reason` |
-| `IoCapability DetectIoCapability(int fd)` | `io_capability.cpp:46` | `fstat` 分类 + `isatty`；普通文件恒不可 poll/异步 |
+| `IoCapability DetectIoCapability(int fd)` | `io_capability.cpp` | `fstat` 分类 + `isatty`；普通文件恒不可 poll/异步 |
 | `class AsyncIoBinding` | `io_capability.hpp:131` | `Enable`（记录原阻塞状态、设 `O_NONBLOCK`、保存 manager）、`WaitReadable`/`WaitWritable`、`Disable` |
 
 ### 3.9 文件与目录
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `enum class OsError` / `struct FileStatus` / `enum class OpenFlag` | `file.hpp:146`/`:197`/`:207` | 稳定错误码（含 `kIsSocket`/`kNotRegularFile`）、errno 结果、语义化 open 标志 |
-| `class File` | `file.hpp:253` | `Open`/`Create`/`Adopt`/`Read`/`ReadAt`/`Write`/`WriteAt`/`WriteAll`/`Seek`/`Tell`/`Stat`/`Size`/`Sync`/`Truncate`/`Close`/`Capability`/`SetNonBlocking`/`EnableAsync` |
-| `ReadFile` / `WriteFile` | `file.hpp:434`、`:440` | 整文件读写（`WriteAll` 保证写全） |
-| `Getenv`/`Setenv`/`Unsetenv`/`Environ` | `file.hpp:460-490` | 一律返回值拷贝，避免 `getenv` 指针失效 |
+| `enum class OsError` / `struct FileStatus` / `enum class OpenFlag` | `file.hpp`/`:197`/`:207` | 稳定错误码（含 `kIsSocket`/`kNotRegularFile`）、errno 结果、语义化 open 标志 |
+| `class File` | `file.hpp` | `Open`/`Create`/`Adopt`/`Read`/`ReadAt`/`Write`/`WriteAt`/`WriteAll`/`Seek`/`Tell`/`Stat`/`Size`/`Sync`/`Truncate`/`Close`/`Capability`/`SetNonBlocking`/`EnableAsync` |
+| `ReadFile` / `WriteFile` | `file.hpp` | 整文件读写（`WriteAll` 保证写全） |
+| `Getenv`/`Setenv`/`Unsetenv`/`Environ` | `file.hpp` | 一律返回值拷贝，避免 `getenv` 指针失效 |
 | `struct DirEntry` | `dir.hpp:99` | name + `is_dir`/`is_regular`/`is_symlink`/`type_unknown` |
-| `ReadDir`/`MkdirAll`/`RemoveAll` | `dir.hpp:120`/`:131`/`:150` | 不递归的目录列举、`mkdir -p`、两阶段删除（`lstat`，不跟随链接） |
-| `Readlink`/`Symlink`/`SetTimes`/`StatPath` | `dir.hpp:160`/`:170`/`:192`/`:202` | 链接与元数据 |
+| `ReadDir`/`MkdirAll`/`RemoveAll` | `dir.hpp`/`:131`/`:150` | 不递归的目录列举、`mkdir -p`、两阶段删除（`lstat`，不跟随链接） |
+| `Readlink`/`Symlink`/`SetTimes`/`StatPath` | `dir.hpp`/`:170`/`:192`/`:202` | 链接与元数据 |
 
-`File` 的 socket 白名单校验在 `file.cpp:254-270`（`Open`）与 `:323-337`（`Adopt`）；
-所有按路径入口对内嵌 NUL 返回 `kInvalidArgument`（`dir.hpp:94-95` 的约定，
-实现见 `dir.cpp:118` 等）。
+`File` 的 socket 白名单校验在 `file.cpp`（`Open`）与 `:323-337`（`Adopt`）；
+所有按路径入口对内嵌 NUL 返回 `kInvalidArgument`（`dir.hpp` 的约定，
+实现见 `dir.cpp` 等）。
 
 ---
 
@@ -208,28 +210,28 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 
 ### 4.1 fork / exec：错误管道 + 裸 syscall
 
-`RealBackend::Spawn`（`proc.cpp:809`）的步骤：
+`RealBackend::Spawn`（`proc.cpp`）的步骤：
 
 1. 父进程先把 stdio 模式、cwd、uid/gid、rlimits、亲和性等整理成 `ChildPlan`
-   （`proc.cpp:900-1010`）；
-2. 创建一条 `O_CLOEXEC` 的**错误管道**（`proc.cpp:964-969`）；
-3. `fork`（`proc.cpp:1019`）；子进程只调用 `ChildRun`（`proc.cpp:604`），其中
+   （`proc.cpp`）；
+2. 创建一条 `O_CLOEXEC` 的**错误管道**（`proc.cpp`）；
+3. `fork`（`proc.cpp`）；子进程只调用 `ChildRun`（`proc.cpp`），其中
    `dup2/dup3`、`setsid`、`setuid/setgid`、`setrlimit`、`execve` 全部用
    `::syscall(SYS_*)`——`fork` 之后不得分配内存/拿锁（`proc.cpp:6-20`）；
 4. `execve` 成功后内核自动关闭错误管道写端，父进程读到 EOF 即成功；若读到
-   4 字节 errno，父进程 `waitpid` 回收并返回 `kExecFailed`（`proc.cpp:1080-1100`），
-   `ProcessOptions` 里任何一项设置失败都**不会静默忽略**（`proc.hpp:404-410`）；
-5. 父侧 fd 设为非阻塞后交给 `FdChannel`（`proc.cpp:1102-1112`）。
+   4 字节 errno，父进程 `waitpid` 回收并返回 `kExecFailed`（`proc.cpp`），
+   `ProcessOptions` 里任何一项设置失败都**不会静默忽略**（`proc.hpp`）；
+5. 父侧 fd 设为非阻塞后交给 `FdChannel`（`proc.cpp`）。
 
 线程注意：`Process` 非线程安全；`Wait` 与 `Kill` 可从不同线程并发（POSIX 语义）
-但本对象不保证状态记录一致（`proc.hpp:563-574`）。
+但本对象不保证状态记录一致（`proc.hpp`）。
 
 ### 4.2 Run：两个死锁的消除
 
-`Run`（`proc.cpp:1903`）把 stdin 写端、stdout/stderr 读端一起放进 `poll` 状态机：
+`Run`（`proc.cpp`）把 stdin 写端、stdout/stderr 读端一起放进 `poll` 状态机：
 
 - 「父进程写满 stdin、子进程不读」与「子进程写满 stdout、父进程等 wait」都不会死锁：
-  每轮先排空两路输出，再用 `WNOHANG` 探测退出，退出后继续读到 EOF（`proc.hpp:700-718`）；
+  每轮先排空两路输出，再用 `WNOHANG` 探测退出，退出后继续读到 EOF（`proc.hpp`）；
 - 超时：`SIGTERM` → 等 `options.grace` → `SIGKILL`，回收后 `status.timed_out=true`，
   已收集输出照常返回；
 - `max_output_bytes` 控制保留上限，超出部分丢弃并计数（`RunResult.dropped_output_bytes`）。
@@ -237,10 +239,10 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 ### 4.3 字节通道与 G2CF 帧
 
 `MessageChannel` 把 framing 收进基类：子类只实现 `Pull`/`Write`，`Read`/`ReadFrame`/
-`ReadLine` 共用接收缓冲（`channel.hpp:1-12`、`:179`）。`FdChannel::Pull`
-（`channel.cpp:511`）用 `poll`+裸 `read`，`Write`（`:586`）处理 EINTR/部分写；
+`ReadLine` 共用接收缓冲（`channel.hpp`）。`FdChannel::Pull`
+（`channel.cpp`）用 `poll`+裸 `read`，`Write`（`:586`）处理 EINTR/部分写；
 `Pipe::Create`（`:725`）与 `SocketPair::Create`（`:803`）默认 `O_CLOEXEC`。
-帧写入/解析见 `channel.cpp:196-270`：CRC 覆盖 `version..payload`，magic 只用于
+帧写入/解析见 `channel.cpp`：CRC 覆盖 `version..payload`，magic 只用于
 快速定位；坏 CRC 丢弃该帧而不是崩溃。
 
 ### 4.4 SPSC 环：两个原子与覆盖模式
@@ -253,34 +255,34 @@ G2CF 帧（`channel.hpp:19-34`）：`magic "G2CF"` + `version=1` + `type` + `fla
 
 计数器单调递增、下标取模，`2^64` 回绕仍成立。默认满时「能写多少写多少」；
 `overwrite=true` 时写方推进 `read_pos` 丢最旧数据，读方每次检查
-`write_pos-read_pos > capacity` 并跳到有效窗口（`shm.cpp:292-347`、`:348-386`）。
+`write_pos-read_pos > capacity` 并跳到有效窗口（`shm.cpp`）。
 覆盖模式是 **best-effort**：读方 memcpy 可能被覆盖，完整性靠上层 G2CF 的 CRC
-（`shm.hpp:37-46`）。
+（`shm.hpp`）。
 
 ### 4.5 消息队列：优先级与 epoll
 
 - `Send` 用 `mq_timedsend`（相对毫秒转 `CLOCK_REALTIME` 绝对时间；`timeout==0`
-  传当前时间，`kWaitForever` 传 `nullptr`，`mq.cpp:255-320`）；
+  传当前时间，`kWaitForever` 传 `nullptr`，`mq.cpp`）；
 - 队列满按策略：`kBlock` 等、`kTimeout` 立刻 `kQueueFull`、`kDropNewest` 丢新消息
-  并计数（`mq.hpp:27-40`）；
+  并计数（`mq.hpp`）；
 - 异步：`mqd_t` 是 fd，可 `epoll_ctl`；`EnableAsync` 后空队列 `WaitReadable`、
-  满队列 `WaitWritable`（`mq.cpp:475-495`、`io_capability.cpp:223`）。**不用
+  满队列 `WaitWritable`（`mq.cpp`、`io_capability.cpp`）。**不用
   `mq_notify`**：SIGEV_THREAD 建内核线程、每队列单次通知，不适合多 Fiber 等待。
 
 ### 4.6 PTY：EIO 与窗口变化
 
 PTY 的 master 是双向流，`Process` 在 `use_pty=true` 时把 0/1/2 都接到从端
-（`proc.hpp:469-472`）。从端全部关闭后 master `read` 返回 `EIO`，`Pty::Read`
-把它映射成 `kClosed`（`pty.cpp:327`/`:335`），因此上层不会把正常退出当错误。
-`Resize` 改 `TIOCSWINSZ`，内核向从端前台进程组发 `SIGWINCH`（`pty.cpp:150-160`）。
+（`proc.hpp`）。从端全部关闭后 master `read` 返回 `EIO`，`Pty::Read`
+把它映射成 `kClosed`（`pty.cpp`/`:335`），因此上层不会把正常退出当错误。
+`Resize` 改 `TIOCSWINSZ`，内核向从端前台进程组发 `SIGWINCH`（`pty.cpp`）。
 
 ### 4.7 Supervisor：单线程 ppoll 事件循环
 
-`Supervisor::Impl::PollOnce`（`supervisor.cpp:792`）每轮固定顺序：
+`Supervisor::Impl::PollOnce`（`supervisor.cpp`）每轮固定顺序：
 **DrainEventFd → ApplyHeartbeats → DrainOutput → 查退出（TryWait）→ 判定
 deadline/条件/配额 → 发 TERM/KILL → WaitForEvents（ppoll）**。
 唤醒源是 `ppoll` 的 fd 集合：`timerfd`（最近 deadline/条件 tick）、`eventfd`
-（`Stop()` 跨线程请求）、子进程 stdout/stderr（`supervisor.cpp:283`、`:780-790`）。
+（`Stop()` 跨线程请求）、子进程 stdout/stderr（`supervisor.cpp`）。
 `Run()` 循环 `PollOnce(100ms)` 直到无活跃进程（`:859`）。
 
 条件与配额在 `kRunning` 阶段求值（`:833-846`）；`Terminate` 幂等，重复 Stop
@@ -288,24 +290,24 @@ deadline/条件/配额 → 发 TERM/KILL → WaitForEvents（ppoll）**。
 
 ### 4.8 ProcessPool：缩扩容与异常补位
 
-`WorkerLoop`（`pool.cpp:250`）的唤醒条件三选一：`stopping`、队列非空、**队列空且
+`WorkerLoop`（`pool.cpp`）的唤醒条件三选一：`stopping`、队列非空、**队列空且
 本 worker 的 index 已超出目标**。缩容只更新 `target_workers`，多余 worker 在队列空
 时自行退出并登记到 `retired`，由下一次 `Resize`/`Shutdown` 在锁外 join
-（`pool.cpp:250-300`、`:479-500`）。扩容逐槽补线程，不按 `alive_workers` 补
-（避免刚退出线程留下的空槽被漏掉，`pool.cpp:330-360`）。任务执行走 `Run`
-（`pool.cpp:210`），spawn 失败/子进程被信号杀死只影响该任务，worker 继续接单
+（`pool.cpp`）。扩容逐槽补线程，不按 `alive_workers` 补
+（避免刚退出线程留下的空槽被漏掉，`pool.cpp`）。任务执行走 `Run`
+（`pool.cpp`），spawn 失败/子进程被信号杀死只影响该任务，worker 继续接单
 （R22 的「异常补位」）。
 
 `Shutdown`：停止接单 → 唤醒全部 worker → 最多等 `grace` → 对未结束进程 `SIGKILL`
 → join（含 retired）→ 未开始任务计入 `cancelled`，`Stats().workers` 归零
-（`pool.hpp:31-44`）。
+（`pool.hpp`）。
 
 ### 4.9 IO 能力与 futex 的位置
 
 `IoCapability` 回答三个问题：能否 `epoll_ctl`、`O_NONBLOCK` 是否有语义、默认是否
 阻塞 M（`io_capability.hpp:1-60`）。默认策略是**原生阻塞**，`EnableAsync` 必须由
 调用方显式发起；不支持时返回 `kUnsupported` + `reason`，**不静默降级**。
-普通文件的能力在 `io_capability.cpp:58-68` 固定为不可 poll/不可异步。
+普通文件的能力在 `io_capability.cpp` 固定为不可 poll/不可异步。
 
 `AsyncIoBinding::WaitReadable/WaitWritable` 只是把等待交给
 `IOManager::wait_for(fd, ...)`（`io_capability.cpp:195-230`）；**Fiber 的 park/wake
@@ -316,12 +318,12 @@ deadline/条件/配额 → 发 TERM/KILL → WaitForEvents（ppoll）**。
 
 ### 4.10 热插拔：通道注册表与后端工厂
 
-`ChannelRegistry`（`channel.hpp:518`、`channel.cpp:992`）在启动时注册四个内置后端
+`ChannelRegistry`（`channel.hpp`、`channel.cpp`）在启动时注册四个内置后端
 `pipe`/`socketpair`/`shm`/`mq`，对外只暴露 `Register`/`Unregister`/`Has`/`Backends`/
 `Create`。上层持有 `ChannelSpec` + `MessageChannel`，**运行时可替换后端而不改调用方**
 （R23）；注册/查询加锁，工厂在调用线程执行。这是本模块的「热插拔」；进程池的
 `Resize` 是另一处运行时调整（§4.8）。监控子系统在 `Stop()` 后重建 eBPF 采集器
-（`src/os/monitor/aggregator.cpp:414`）属于监控热恢复，不在本文范围。
+（`src/os/monitor/aggregator.cpp`）属于监控热恢复，不在本文范围。
 
 ---
 
@@ -339,35 +341,35 @@ deadline/条件/配额 → 发 TERM/KILL → WaitForEvents（ppoll）**。
 
 `Pipe`/`SocketPair`/`FdChannel` 写已关闭对端时底层是 `EPIPE`；若进程未忽略 SIGPIPE，
 默认动作是**终止进程**。本模块不修改全局信号处理，因此**每个会写管道的程序都应在
-`main` 开头调用 `IgnoreSigPipe()`**（`proc.hpp:800-807`）。
+`main` 开头调用 `IgnoreSigPipe()`**（`proc.hpp`）。
 
 ### 5.3 Fiber 里调用会阻塞 M
 
 - `Process::Wait`/`Run`/`Supervisor::Run`/`ProcessPool::SubmitAndWait` 都是阻塞调用，
-  **不要放进 Fiber**；放进去了整个 worker 线程停住（`proc.hpp:12-28`）。
+  **不要放进 Fiber**；放进去了整个 worker 线程停住（`proc.hpp`）。
 - `File` 的 `read/write` 走裸 syscall，慢文件系统（NFS/FUSE）会卡 M；热路径应包
-  `Scheduler::BlockingRegion`（`file.hpp:53-60` 的论证）。
+  `Scheduler::BlockingRegion`（`file.hpp` 的论证）。
 - 要协程化：`FdChannel`/`Pty`/`MessageQueue` 支持 `EnableAsync(manager)`，但只能在
   该 manager 管理的 Fiber 中等待；普通线程调用返回 `kUnsupported`，**不会退回阻塞
-  poll**（`io_capability.hpp:104-118`）。
+  poll**（`io_capability.hpp`）。
 
 ### 5.4 普通文件不能异步
 
 普通文件没有 `EAGAIN`，`epoll_ctl` 注册会 `EPERM`；`File::EnableAsync` 恒返回
-`kUnsupported`（`file.hpp:390-405`、`io_capability.cpp:58-68`）。这不是缺陷，是
+`kUnsupported`（`file.hpp`、`io_capability.cpp`）。这不是缺陷，是
 POSIX 语义。需要「读文件不阻塞 M」时用独立线程，不要给普通文件设 `O_NONBLOCK`
 冒充异步。
 
 ### 5.5 共享内存没有事件通知
 
-`ShmChannel` 读方是「短轮询 + 50µs 退避」（`shm.cpp:531-560`），不要放在低延迟
-控制路径；控制信令用 pipe/mq，数据面用 shm（`shm.hpp:14-20`）。一端的 `unlink`
+`ShmChannel` 读方是「短轮询 + 50µs 退避」（`shm.cpp`），不要放在低延迟
+控制路径；控制信令用 pipe/mq，数据面用 shm（`shm.hpp`）。一端的 `unlink`
 不会释放另一端已映射的内存；名字残留需显式 `Unlink`。
 
 ### 5.6 消息队列的内核上限
 
 `max_messages` 受 `/proc/sys/fs/mqueue/msg_max` 限制、单条大小受 `msgsize_max`
-限制；WSL 默认 10 条 / 8192 字节（`mq.hpp:42-46`）。进程退出后名字会留在
+限制；WSL 默认 10 条 / 8192 字节（`mq.hpp`）。进程退出后名字会留在
 `/dev/mqueue`，测试/示例必须显式 `Unlink`。`kDropNewest` 只丢新消息，不会删除
 队列里旧消息（多消费者场景不能替别人消费）。
 
@@ -468,7 +470,7 @@ ctest --test-dir /UserData/build/go2cpp-mcp-integrated --output-on-failure
 
 **本次构建阻塞（如实记录）**：在当前 HEAD 上重新配置后 `cmake --build` 失败，
 `src/os/dir.cpp` 的 7 处 `detail::ContainsNul(...)` 未声明
-（`dir.cpp:118`、`:196`、`:267`、`:376`、`:412`、`:432`、`:463`），
+（`dir.cpp`），
 另有 `libgo2cpp_network` 未定义 `go2cpp::hook::mark_system_nonblocking` 的链接错误。
 这是 HEAD 的既有缺陷，**不是本文改动引入**；按「不改代码」约束，文档按源码现状
 描述，测试数据引用迁移前基线。
@@ -500,7 +502,7 @@ ctest --test-dir /UserData/build/go2cpp-mcp-integrated -R go2cpp_os_monitor_e2e 
 - [docs/modules.md](../modules.md)：模块目录 → CMake target → 依赖边界（os 的接入状态）；
 - [docs/module-audit-2026-10-20.md](../module-audit-2026-10-20.md)：OS 模块的实测与 D9/D3 审计项；
 - [docs/boundary_audit.md](../boundary_audit.md)：并发/生命周期边界；
-- `src/os/config.cpp:60-80`：`os.proc.*` 配置项（grace/timeout/pool 等）。
+- `src/os/config.cpp`：`os.proc.*` 配置项（grace/timeout/pool 等）。
 
 ---
 

@@ -1,5 +1,7 @@
 # 模块文档：MCP 框架（mcp/）
 
+> **行号说明（2026-11-26，HEAD 764dbd0）**：本文 `file:line` 引用已按当前树核对——保留的 46 处与目标行/区间内容及同句符号名一致；漂移、越界或文件不唯一的 40 处已删行号、只留文件名（CMake 引用一律只留 `*.cmake`）。定位请按同句符号名 `git grep -n '<符号>' -- <文件>`；原基线见文首「适用基线」。
+
 > **适用 HEAD**：`1b46de8`（2026-10-26，「MCP 框架 + os 多进程/IPC + eBPF 监控内置」）。
 > **构建**：`/UserData/build/go2cpp-mcp-integrated`（`-DGO2CPP_WITH_MCP=ON`，C++17，Linux/WSL2 x86_64）。
 > **状态**：现行。本文是 `mcp/` 的集中文档：分层、API、设计、边界、测试。
@@ -79,8 +81,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 | `struct Request` | `json_rpc.hpp:56` | `id`/`method`/`params`/`notification`（原始帧无 id） |
 | `struct ParseOutcome` | `json_rpc.hpp:70` | 解析成功/失败（失败带 error 帧） |
 | `ParseRequest` / `MakeResult` / `MakeError` / `MakeNotification` | `json_rpc.hpp:88-102` | 帧构造 |
-| `Content` / `ToolResult` / `ToolContext` | `types.hpp:29`/`:42`/`:76` | 内容块、`isError` 结果、工具上下文（参数/meta/notify/progress） |
-| `Tool` / `Prompt` / `Resource` | `types.hpp:89`/`:120`/`:139` | 注册表领域对象；`ToJson()` 对齐 MCP 字段 |
+| `Content` / `ToolResult` / `ToolContext` | `types.hpp`/`:42`/`:76` | 内容块、`isError` 结果、工具上下文（参数/meta/notify/progress） |
+| `Tool` / `Prompt` / `Resource` | `types.hpp`/`:120`/`:139` | 注册表领域对象；`ToJson()` 对齐 MCP 字段 |
 
 ### 3.2 传输层（`transport/`、`net/`）
 
@@ -89,10 +91,10 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 | `class ITransport` | `transport.hpp:30` | `Start`/`Stop`/`ReadMessage`/`WriteMessage`/`Name`；只负责消息边界 |
 | `StdioTransport` | `src/transport/stdio_transport.hpp` | stdin 按行读、stdout 写一行；写加锁 |
 | `HttpTransport` | `src/transport/http_transport.hpp` | `Start(port&, error)`/`Run`/`Stop`/`BroadcastNotification`；连接级 Fiber |
-| `HttpTransport::Options` | `src/transport/http_transport.hpp:58-70` | host/port（0=内核分配）/workers/心跳/轮询/空闲超时/会话队列容量 |
+| `HttpTransport::Options` | `src/transport/http_transport.hpp` | host/port（0=内核分配）/workers/心跳/轮询/空闲超时/会话队列容量 |
 | `HttpPostJson` | `mcp/include/mcp/net/http_post.hpp` | 一次性 POST；`http://` 走 Go2Cpp，`https://` 走 curl 子进程 |
 
-HTTP 路由：`POST /mcp`（无会话请求-响应，`http_transport.cpp:355`）、`GET /sse`
+HTTP 路由：`POST /mcp`（无会话请求-响应，`http_transport.cpp`）、`GET /sse`
 （分配 sessionId 并推 `endpoint`，`:350`）、`POST /message?sessionId=...`
 （`/messages` 兼容别名，`:360`、`:393`）。
 
@@ -100,7 +102,7 @@ HTTP 路由：`POST /mcp`（无会话请求-响应，`http_transport.cpp:355`）
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `struct Issue` / `struct Result` | `schema.hpp:39`/`:45` | 问题路径 + 消息、`Summary()` |
+| `struct Issue` / `struct Result` | `schema.hpp`/`:45` | 问题路径 + 消息、`Summary()` |
 | `Validate(schema, value, root_path)` | `schema.hpp:59` | 子集校验器 |
 | `ValidateToolArguments` | `validators.hpp:22` | `tools/call` 前按 `inputSchema` 校验 |
 | `ValidateToolDefinition` | `validators.hpp:29` | 注册时校验工具 schema 本身 |
@@ -115,13 +117,13 @@ minimum/maximum/minLength/maxLength/pattern/minItems/maxItems/anyOf/oneOf`
 | API | 位置 | 说明 |
 | --- | --- | --- |
 | `class ToolBuilder` | `tool_builder.hpp:32` | 链式 `AddTool`/`AddPrompt`/`AddResource`，样板收进门面 |
-| `class Registry` | `registry.hpp:52` | 工具/提示/资源容器；同名覆盖；全部公开方法加锁 |
-| `ToolChangeKind` / `ToolChangeListener` | `registry.hpp:34`/`:45` | `kAdded`/`kUpdated`/`kRemoved`，锁外回调 |
-| `Registry::RegisterTool` / `UnregisterTool` | `registry.cpp:71`/`:99` | 注册/覆盖/注销并通知监听器 |
-| `Registry::AddToolListener` / `RemoveToolListener` | `registry.cpp:120`/`:127` | 监听器 id；回调可再次注册（快照后锁外执行，`:137`） |
-| `Registry::InvokeTool` | `registry.cpp:186` | 调用工具；不存在返回 nullopt |
+| `class Registry` | `registry.hpp` | 工具/提示/资源容器；同名覆盖；全部公开方法加锁 |
+| `ToolChangeKind` / `ToolChangeListener` | `registry.hpp`/`:45` | `kAdded`/`kUpdated`/`kRemoved`，锁外回调 |
+| `Registry::RegisterTool` / `UnregisterTool` | `registry.cpp`/`:99` | 注册/覆盖/注销并通知监听器 |
+| `Registry::AddToolListener` / `RemoveToolListener` | `registry.cpp`/`:127` | 监听器 id；回调可再次注册（快照后锁外执行，`:137`） |
+| `Registry::InvokeTool` | `registry.cpp` | 调用工具；不存在返回 nullopt |
 | `Registry::ToolList` | `registry.cpp:146` | `tools/list` 的 result |
-| `RegisterBuiltinTools` | `src/tools/builtin_tools.cpp:10` | 注册 22 个内置工具 + 提示 + 资源 |
+| `RegisterBuiltinTools` | `src/tools/builtin_tools.cpp` | 注册 22 个内置工具 + 提示 + 资源 |
 | `RegisterRetrievalTools` | `src/tools/retrieval_tools.cpp:68` | 注册 `search_tools`/`knowledge_search`/`server_stats`（3 个） |
 | `RegisterMonitorTools` | `src/tools/monitor_tools.cpp:264`、`:320` | 注册 4 个 `os_monitor_*` 工具（客户端注入/配置重载） |
 
@@ -134,17 +136,17 @@ minimum/maximum/minLength/maxLength/pattern/minItems/maxItems/anyOf/oneOf`
 | `HttpEmbeddingProvider` | `embedding.hpp:92` | OpenAI 兼容 `/embeddings` |
 | `class EmbeddingCache` | `embedding.hpp:128` | 线程安全 LRU（默认 256），命中/未命中统计 |
 | `class VectorIndex` | `vector_index.hpp:42` | `Add/Remove/Contains/Get/Search/Save/Load`；`shared_mutex` |
-| `VectorIndex::Search` | `vector_index.hpp:65` | 暴力余弦 top-k，跳过维度不一致条目 |
+| `VectorIndex::Search` | `vector_index.hpp` | 暴力余弦 top-k，跳过维度不一致条目 |
 
 ### 3.6 检索层（`retrieval/`）
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
 | `class ToolRetriever` | `tool_retriever.hpp:69` | 构造时订阅注册表（`subscribe=true`），析构退订 |
-| `ToolRetriever::ContextFor` | `tool_retriever.hpp:98`、`tool_retriever.cpp:226` | 返回 OpenAI tools 形态的 top-k 工具 |
+| `ToolRetriever::ContextFor` | `tool_retriever.hpp`、`tool_retriever.cpp:226` | 返回 OpenAI tools 形态的 top-k 工具 |
 | `ToolRetriever::OnToolChanged` | `tool_retriever.cpp:171` | 增量 upsert/erase；文本未变复用向量 |
 | `class DocumentStore` | `document_store.hpp:50` | 文档按 uri 整体替换、块级向量复用、`AddDirectory` |
-| `DocumentStore::Search` | `document_store.hpp:77` | 文档块 top-k |
+| `DocumentStore::Search` | `document_store.hpp` | 文档块 top-k |
 
 锁顺序固定：`Registry::m_mutex → ToolRetriever::m_mutex → VectorIndex::m_mutex`
 （`mcp/docs/architecture.md:182-183`）。embedding 在锁外计算，注册与检索可并发。
@@ -156,14 +158,14 @@ minimum/maximum/minLength/maxLength/pattern/minItems/maxItems/anyOf/oneOf`
 | `struct ServerOptions` | `server.hpp:54` | name/version/protocol_version/verbose/workers |
 | `class Server` | `server.hpp:72` | 持有 `Registry&`（不拥有）；`Serve`/`Stop`/`HandleMessage`/`SendNotification`/`SendBroadcastNotification`/`Set*Sink` |
 | `Server::Serve` | `server.cpp:36` | 读-处理-写循环；`workers>1` 时每请求一个 Fiber |
-| `Server::HandleMessage` | `server.cpp:114` | 纯函数：解析+分发+编码，不碰 IO（单测入口） |
-| `Server::Dispatch` | `server.cpp:202` | 方法路由（`initialize`/`tools/*`/`prompts/*`/`resources/*`/`logging/*`/`completion/*`/`roots/*`） |
-| `Server::HandleToolsCall` | `server.cpp:266` | 校验 → `InvokeTool` → `ToolResult`；异常转 `isError=true` |
-| `Server::HandleResourcesRead` | `server.cpp:341` | URI 校验 → 读取；未知资源 `-32000` |
+| `Server::HandleMessage` | `server.cpp` | 纯函数：解析+分发+编码，不碰 IO（单测入口） |
+| `Server::Dispatch` | `server.cpp` | 方法路由（`initialize`/`tools/*`/`prompts/*`/`resources/*`/`logging/*`/`completion/*`/`roots/*`） |
+| `Server::HandleToolsCall` | `server.cpp` | 校验 → `InvokeTool` → `ToolResult`；异常转 `isError=true` |
+| `Server::HandleResourcesRead` | `server.cpp` | URI 校验 → 读取；未知资源 `-32000` |
 | `struct AppOptions` | `application.hpp:40` | server/llm/monitor 设置、config/plugins/resources、http_port、检索参数 |
 | `class Application` | `application.hpp:62` | `Create`/`RunServer`/`RunAgent`/`RegisterTool`/`UnregisterTool` |
-| `Application::Create` | `application.cpp:48` | 构造向量/检索/文档/工具的顺序见 §4.7 |
-| `Application::RunServer` | `application.cpp:124` | 插件加载、HTTP/SSE 或 stdio 选择、sink 注册 |
+| `Application::Create` | `application.cpp` | 构造向量/检索/文档/工具的顺序见 §4.7 |
+| `Application::RunServer` | `application.cpp` | 插件加载、HTTP/SSE 或 stdio 选择、sink 注册 |
 | `class Builder` | `application.hpp:114` | 链式配置 + `Build()`；命令行覆盖 ini |
 
 ### 3.8 插件 ABI（`plugin/`）
@@ -196,7 +198,7 @@ ABI 与 `mcp-extened` 逐字段一致，参考项目已编译的 `.so` 可直接
 
 | API | 位置 | 说明 |
 | --- | --- | --- |
-| `MonitorErrorKind` / `MonitorError` | `monitor_client.hpp:31`/`:42` | InvalidEndpoint/Connect/Timeout/Parse/HttpStatus/ResponseFormat |
+| `MonitorErrorKind` / `MonitorError` | `monitor_client.hpp`/`:42` | InvalidEndpoint/Connect/Timeout/Parse/HttpStatus/ResponseFormat |
 | `Result<T>` | `monitor_client.hpp:52` | `Ok`/`Fail`，不抛异常 |
 | `MonitorQuery` | `monitor_client.hpp:78` | limit（1–256，默认 10）、timeout_ms（100–60000）、base_url |
 | `class MonitorClient` | `monitor_client.hpp:92` | `Latest`/`Stats`/`Kernel`/`Health` |
@@ -229,7 +231,7 @@ ABI 与 `mcp-extened` 逐字段一致，参考项目已编译的 `.so` 可直接
 | 请求处理期间会话断开 | 404（响应无处投递） |
 
 `tools/call` 的顺序是：取 `name`/`arguments` → 按 `inputSchema` 校验
-（`server.cpp:292-300`）→ `InvokeTool` → `ToolResult::ToJson`。校验失败不会进入
+（`server.cpp`）→ `InvokeTool` → `ToolResult::ToJson`。校验失败不会进入
 工具内部，这是与「旧实现不校验」的关键行为差异。
 
 ### 4.2 工具注册与事件驱动的增量索引
@@ -246,9 +248,9 @@ AddTool（只编码 1 条向量）｜UpdateTool（文本未变复用向量）｜
 VectorIndex::Add/Remove → Retrieve(query, top_k) 返回 id + 余弦分
 ```
 
-`Application::Create` **先构造检索器再注册内置工具**（`application.cpp:56-68`），因此
+`Application::Create` **先构造检索器再注册内置工具**（`application.cpp`），因此
 29 个工具逐个增量入索引；启动末尾只做一次「索引条目数 == 注册表工具数」自检，
-不一致才回退 `Refresh()`（`application.cpp:106`）。注册表事件在锁外投递，监听器内
+不一致才回退 `Refresh()`（`application.cpp`）。注册表事件在锁外投递，监听器内
 可以安全地再次注册工具。
 
 ### 4.3 校验层
@@ -257,7 +259,7 @@ VectorIndex::Add/Remove → Retrieve(query, top_k) 返回 id + 余弦分
 `ValidateToolArguments`（`tools/call` 前）、`ValidateToolDefinition`（注册时）、
 `ValidateResourceUri`（`resources/read` 前）。`additionalProperties:false` 让
 多余字段直接得到 `-32602`（监控工具 schema 就依赖这一点）。`$ref/allOf/format`
-被忽略，避免工具 schema 因未知关键字整体失败（`schema.hpp:20-22`）。
+被忽略，避免工具 schema 因未知关键字整体失败（`schema.hpp`）。
 
 ### 4.4 向量检索与文档索引
 
@@ -274,12 +276,12 @@ VectorIndex::Add/Remove → Retrieve(query, top_k) 返回 id + 余弦分
 ```
 GET /sse
   ├─ 写 text/event-stream 头
-  ├─ 分配 sessionId（进程内递增 + 单调时钟，http_transport.cpp:588）
+  ├─ 分配 sessionId（进程内递增 + 单调时钟，http_transport.cpp）
   ├─ 注册 Session{queue, closed, last_active}
   └─ 推 event: endpoint / data: /message?sessionId=<id>
         │
         ├─ POST /message?sessionId=<id>（/messages 别名）
-        │    ├─ 缺 id → 400；未知/过期 → 404（http_transport.cpp:393-406）
+        │    ├─ 缺 id → 400；未知/过期 → 404（http_transport.cpp）
         │    ├─ 当前 Fiber 绑定 sessionId（FiberLocal，:412 ScopedSessionBinding）
         │    ├─ HandleMessage：响应 + 工具通知
         │    ├─ 响应 → 本会话 queue（SendFor，5s 背压）
@@ -292,7 +294,7 @@ GET /sse
              └─ 空闲超时 → 清理
 ```
 
-两个出口互不混用：`RouteNotification`（`http_transport.cpp:563`）按 FiberLocal 定向；
+两个出口互不混用：`RouteNotification`（`http_transport.cpp`）按 FiberLocal 定向；
 `BroadcastNotification`（`:574`）发给全部活跃会话。`POST /mcp` 没有会话绑定，其通知
 走广播。会话表由 `m_sessions_mutex` 保护，投递时只在锁内取 `shared_ptr`，发送/等待
 在锁外完成，避免持锁 park。调参环境变量：`MCP_SSE_HEARTBEAT_MS`、
@@ -304,7 +306,7 @@ GET /sse
 插件（任意线程）
   └─ PluginAPI::notifications->SendToClient(pluginName, json)   [C ABI]
        ▼
-  PluginNotificationTrampoline（宿主注入，plugin_loader.cpp:69）
+  PluginNotificationTrampoline（宿主注入，plugin_loader.cpp）
        ▼
   NotificationHub::Deliver（:168）
        │ 解析 JSON、只放行 notifications/*、1 MiB 上限（:22/:25）
@@ -314,21 +316,21 @@ GET /sse
                   └─ stdio：无广播 sink → 退回写传输（唯一客户端）
 ```
 
-宿主在 `Initialize()` **之前**注入 `NotificationSystem`（`plugin_loader.cpp:302-305`）；
+宿主在 `Initialize()` **之前**注入 `NotificationSystem`（`plugin_loader.cpp`）；
 投递表以插件自报名字为键，同名插件后加载者覆盖前者。卸载顺序：
 `Hub::Detach()` → `Shutdown()`（此间通知计入 `dropped()`）→ 删投递表 →
-`DestroyPlugin()` → `dlclose()`（`plugin_loader.cpp:386`）。插件只能发通知，不能伪造
+`DestroyPlugin()` → `dlclose()`（`plugin_loader.cpp`）。插件只能发通知，不能伪造
 请求/响应；无客户端时通知**丢弃不缓存**（`Server::notifications_dropped()`）。
 
 ### 4.7 应用装配与配置
 
 ```
 Builder（链式 + ini + 命令行覆盖）
-  └─ Application::Create（application.cpp:48）
-       ├─ 向量层：HashEmbeddingProvider（application.cpp:54）
+  └─ Application::Create（application.cpp）
+       ├─ 向量层：HashEmbeddingProvider（application.cpp）
        ├─ 检索层：ToolRetriever（先订阅）+ DocumentStore（resources 索引）
        ├─ 工具层：RegisterBuiltinTools → RegisterRetrievalTools → RegisterMonitorTools
-       ├─ 插件：RunServer 内 LoadDirectory（application.cpp:149）
+       ├─ 插件：RunServer 内 LoadDirectory（application.cpp）
        └─ 校验：Server 在 tools/call 前调用
   ├─ RunServer（:124）：--http >0 → HttpTransport，否则 StdioTransport
   └─ RunAgent（:183）：LLM + 检索子集工具
@@ -336,7 +338,7 @@ Builder（链式 + ini + 命令行覆盖）
 
 配置项完整名 `mcp.*`（`[mcp]` 段 + 点后键）：`mcp.llm.{model,base_url,api_key,
 timeout_ms}`、`mcp.server.{name,version,workers}`、`mcp.monitor.{base_url,timeout_ms}`；
-INI 的 section 是完整名第一个点之前的部分（`mcp/config/config.hpp:35-81`、
+INI 的 section 是完整名第一个点之前的部分（`mcp/config/config.hpp`、
 `mcp/docs/architecture.md:292-320`）。优先级：命令行 > INI > 环境变量 > 代码默认值。
 
 ### 4.8 监控工具（`os_monitor_*`）
@@ -356,7 +358,7 @@ INI 的 section 是完整名第一个点之前的部分（`mcp/config/config.hpp
 
 HTTP/SSE 是明文 HTTP；`HttpTransport` 不做 TLS 终止。部署在不可信网络时必须前置
 反向代理/隧道。LLM 的 `https://` 端点由系统 `curl` 子进程完成 TLS，**不是纯 C++
-链路**（`llm_client.hpp:10-18`、`llm_client.cpp:41-47`），这也是 `http_post` 的已知取舍。
+链路**（`llm_client.hpp`、`llm_client.cpp`），这也是 `http_post` 的已知取舍。
 
 ### 5.2 没有持久化
 
@@ -368,7 +370,7 @@ HTTP/SSE 是明文 HTTP；`HttpTransport` 不做 TLS 终止。部署在不可信
 
 ### 5.3 协议版本固定
 
-`initialize` 只回 `2025-06-18`（`server.cpp:247-264`），没有版本协商矩阵；不支持
+`initialize` 只回 `2025-06-18`（`server.cpp`），没有版本协商矩阵；不支持
 流式响应（`LlmClient` 也是非流式）。旧客户端调用 `resources/subscribe`/
 `resources/unsubscribe` 得到空对象（`server.cpp:229-233`），不会真正订阅。
 
@@ -445,7 +447,7 @@ mcp 18 个 + os monitor 12 个 + bufio 2 个。`docs_consistency` 读的是**仓
 | `test_stdio_e2e.py`（带 `mcp/resources`） | **32 项断言，0 失败**；启动日志「已索引 1 个文档文件（201 个片段）」 |
 | `test_layers_e2e.py` | **20 项断言，0 失败**；`search_tools` 1000 次 **5829 req/s**，P50 0.156ms、P95 0.274ms、P99 0.317ms |
 | `test_http_e2e.py` | 94 项断言，**4 失败**：10×100 压测中 5/10 客户端 `Broken pipe`，只收到 500/1000 响应（约 1722 req/s）；3 客户端隔离、通知定向、插件广播、404/400 均通过；第二次复跑在通知隔离阶段断连中止 |
-| 检索压测（历史记录） | 400 条 × 512 维、8 线程约 3.7–5.3 万 qps；单线程 P50 约 0.15ms；增量注册 P50 约 6µs（`mcp/docs/architecture.md:182-183`，`test_retrieval.cpp:576-636` 只打印不设阈值） |
+| 检索压测（历史记录） | 400 条 × 512 维、8 线程约 3.7–5.3 万 qps；单线程 P50 约 0.15ms；增量注册 P50 约 6µs（`mcp/docs/architecture.md:182-183`，`test_retrieval.cpp` 只打印不设阈值） |
 | 工具数自检 | 22+3+4=29 与 `tools/list` 实测一致 |
 
 > HTTP/SSE 压测的失败是**本机旧二进制复跑**的结果（连接被重置），不能据此声称
@@ -472,7 +474,7 @@ python3 tests/test_http_e2e.py  /UserData/build/go2cpp-mcp-integrated/mcp/mcp_se
 ```
 
 **当前构建阻塞（如实记录）**：开启 `MCP_BUILD_TESTS=ON` 后 `cmake --build` 在
-`src/os/dir.cpp` 的 7 处 `detail::ContainsNul` 未声明处失败（`dir.cpp:118`/`:196`/
+`src/os/dir.cpp` 的 7 处 `detail::ContainsNul` 未声明处失败（`dir.cpp`/`:196`/
 `:267`/`:376`/`:412`/`:432`/`:463`），并有 `libgo2cpp_network` 未定义
 `go2cpp::hook::mark_system_nonblocking` 的链接错误；因此 §6.1 的 18 个测试二进制
 本次未能生成。`mcp_server` 本身是既有产物，§6.3 的 e2e 数据用它复跑得到。

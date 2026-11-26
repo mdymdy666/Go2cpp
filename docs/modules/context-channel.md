@@ -1,5 +1,7 @@
 # 模块文档：ContextChannel / Select
 
+> **行号说明（2026-11-26，HEAD 764dbd0）**：本文 `file:line` 引用已按当前树核对——保留的 5 处与目标行/区间内容及同句符号名一致；漂移、越界或文件不唯一的 86 处已删行号、只留文件名（CMake 引用一律只留 `*.cmake`）。定位请按同句符号名 `git grep -n '<符号>' -- <文件>`；原基线见文首「适用基线」。
+
 > 适用基线：`HEAD 803731d`（2026-11-24 重命名第二步之后），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。
 > 源码：`include/go2cpp/concurrency/context_channel.hpp`（3,481 行）、`src/concurrency/channel.cpp`（1,022 行）。
 > 行号会随提交漂移：下表 `file:line` 以重命名后的树为基线；若与当前树不符，按同行的符号名
@@ -24,7 +26,7 @@
 （没有 `Range` 成员，调用方循环 `Recv` 直到 `kClosed`），以及把 N 个通道操作折叠成一次等待的
 `Select` 系列。
 
-它建在同步原语之上、业务代码之下（`context_channel.hpp:5-19`）：
+它建在同步原语之上、业务代码之下（`context_channel.hpp`）：
 
 - 业务层直接使用 `ContextChannel<T>`（生产者-消费者、ping-pong、流控实验）；
 - `SelectValue` / `SelectCase` / `SelectWaitState` 把 `select { case <-ch: }` 编译成
@@ -34,9 +36,9 @@
 
 设计上与 Go `hchan` 对齐：预分配环形缓冲 + `sendx/recvx/dataqsiz`，**刻意不用
 `std::deque`**（`context_channel.hpp:31-39`）；等待队列是**侵入式 `WaitQueue`**
-（`context_channel.hpp:1038`），只持裸 `PendingSend*`/`PendingRecv*`，节点由等待者栈帧或
+（`context_channel.hpp`），只持裸 `PendingSend*`/`PendingRecv*`，节点由等待者栈帧或
 `WaitNodePool` 持有；`ChannelSpinLock m_lock` 同时保护 buffer、队列与 `closed`
-（`context_channel.hpp:3255-3290`）。这是 2026-10「P0 池化等待节点」之后的形态，
+（`context_channel.hpp`）。这是 2026-10「P0 池化等待节点」之后的形态，
 与 2026-10 之前的「`std::deque<std::shared_ptr<Node>>` + `std::mutex`」不同。
 
 ### 1.1 最小示例
@@ -56,7 +58,7 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 ```
 
 > `MakeChannel<T>(cap)` 函数名在本次重命名中**保持不变**（工厂返回
-> `ContextChannelPtr<T>`，即 `std::shared_ptr<ContextChannel<T>>`，`context_channel.hpp:3292-3294`）。
+> `ContextChannelPtr<T>`，即 `std::shared_ptr<ContextChannel<T>>`，`context_channel.hpp`）。
 > 若代码里要显式写类型，应写 `go2cpp::ContextChannel<int>`，不要再写 `go2cpp::Channel<int>`。
 
 ## 2. API 一览
@@ -66,12 +68,12 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 | 名称 | 位置 | 语义 |
 |---|---|---|
 | `ContextChannelStatus` | `select.hpp:83-104` | `kReady/kWouldBlock/kClosed/kAlreadyClosed/kCancelled/kDeadlineExceeded/kTimedOut/kNil/kInvalid/kNoScheduler` |
-| `ContextChannelStatusName` | `context_channel.hpp:146` | 状态 → 稳定可读名（日志/断言用） |
-| `ContextChannelStatusMessage` | `context_channel.hpp:183` | 状态 → 含义与调用方处置建议 |
-| `ContextChannelStatusIsReady` | `context_channel.hpp:222` | `kReady` 或 `kClosed` 都算「有可交付结果」 |
-| `ContextChannelSendResult` | `context_channel.hpp:591` | `status + error`；`Ok()` 仅 `kReady`；`Closed()` 含 `kClosed/kAlreadyClosed`；`Cancelled()` 含三种取消/超时 |
-| `ContextChannelCloseResult` | `context_channel.hpp:622` | 关闭结果（`kReady` 或 `kAlreadyClosed`） |
-| `ContextChannelRecvResult<T>` | `context_channel.hpp:1334` | `optional<T> value + ok + ready + status + error`；`Closed()` 要求 `ready && kClosed && !ok`；`ValueOrDefault()` 返回零值 |
+| `ContextChannelStatusName` | `context_channel.hpp` | 状态 → 稳定可读名（日志/断言用） |
+| `ContextChannelStatusMessage` | `context_channel.hpp` | 状态 → 含义与调用方处置建议 |
+| `ContextChannelStatusIsReady` | `context_channel.hpp` | `kReady` 或 `kClosed` 都算「有可交付结果」 |
+| `ContextChannelSendResult` | `context_channel.hpp` | `status + error`；`Ok()` 仅 `kReady`；`Closed()` 含 `kClosed/kAlreadyClosed`；`Cancelled()` 含三种取消/超时 |
+| `ContextChannelCloseResult` | `context_channel.hpp` | 关闭结果（`kReady` 或 `kAlreadyClosed`） |
+| `ContextChannelRecvResult<T>` | `context_channel.hpp` | `optional<T> value + ok + ready + status + error`；`Closed()` 要求 `ready && kClosed && !ok`；`ValueOrDefault()` 返回零值 |
 | `SelectProbe` | `select.hpp`（符号 `SelectProbe`，已从 context_channel.hpp 抽取） | 单 case 探测结果（`ready/ok/status/error` + 类型擦除值） |
 | `SelectResult` | `select.hpp`（符号 `SelectResult`） | `index/selected/ok/status/error/value/typed_value`；`kNoSelection = size_t(-1)`；`Value<T>()/TakeValue<T>()/Cast<T>()` |
 | `SelectValue` | `select.hpp`（符号 `SelectValue`） | move-only 值的类型擦除载体（`Get/Take/As/ToAny`） |
@@ -83,24 +85,24 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `ContextChannel<T>::Create(cap=0)` / `MakeChannel<T>(cap=0)` | `context_channel.hpp:982`、`:3292` | 返回 `ContextChannelPtr<T>`；cap 0 表示无缓冲 |
-| `Capacity()` | `context_channel.hpp:1597` | 固定容量，不含当前长度 |
-| `Len()` | `context_channel.hpp:1602` | 缓冲内元素数（不含正在交接的等待者） |
-| `IsClosed()` | `context_channel.hpp:1610` | 持锁读 `m_closed` |
-| `DebugSnapshot()` | `context_channel.hpp:1621` | 一次持锁采集 capacity/length/closed/send_waiters/recv_waiters/select_senders/select_receivers/change_waiters/generation |
-| `TrySendBatch(values, n)` | `context_channel.hpp:1668` | 批量非阻塞发送，返回实际写入条数 |
-| `TryRecvBatch(values, n)` | `context_channel.hpp:1712` | 批量非阻塞接收，返回实际取出条数 |
-| `Send(T, ctx={})` | `context_channel.hpp:1752` | 无限阻塞；成功 `kReady`，关闭 `kClosed`，取消 `kCancelled/kDeadlineExceeded`，值操作失败 `kInvalid` |
-| `SendFor(T, timeout, ctx={})` | `context_channel.hpp:1817` | 相对超时；超时 `kTimedOut`；负超时按 0 处理 |
-| `TrySend(T)` | `context_channel.hpp:1832` | 非阻塞；无法立即完成返回 `kWouldBlock` |
-| `Recv(ctx={})` | `context_channel.hpp:1859` | 无限阻塞；关闭排空后 `kClosed` |
-| `RecvFor(timeout, ctx={})` | `context_channel.hpp:1884` | 超时 `kTimedOut`（不改变通道状态） |
-| `TryRecv()` | `context_channel.hpp:1898` | 非阻塞；空且未关闭返回 `kWouldBlock` |
-| `Close()` | `context_channel.hpp:1949` | `noexcept`、幂等；重复关闭 `kAlreadyClosed`；摘下全部等待者并锁外唤醒 |
-| `ForceWakeWaiters()` | `context_channel.hpp:2086` | **Doctor 专用** spurious wake：不改结果、不入队、不递增 generation |
-| `Generation()` | `context_channel.hpp:2119` | 单调递增；send/recv/close 改变可用性时 +1 |
-| `WaitForChange(gen, timeout)` | `context_channel.hpp:2129` | 等待代际变化；无观察者时通知方零成本 |
-| `ArmSelectRecv/ArmSelectSend/DisarmSelect` | `context_channel.hpp:2185`、`:2355`、`:2523` | select 内部注册/撤销（公共但属实现细节） |
+| `ContextChannel<T>::Create(cap=0)` / `MakeChannel<T>(cap=0)` | `context_channel.hpp` | 返回 `ContextChannelPtr<T>`；cap 0 表示无缓冲 |
+| `Capacity()` | `context_channel.hpp` | 固定容量，不含当前长度 |
+| `Len()` | `context_channel.hpp` | 缓冲内元素数（不含正在交接的等待者） |
+| `IsClosed()` | `context_channel.hpp` | 持锁读 `m_closed` |
+| `DebugSnapshot()` | `context_channel.hpp` | 一次持锁采集 capacity/length/closed/send_waiters/recv_waiters/select_senders/select_receivers/change_waiters/generation |
+| `TrySendBatch(values, n)` | `context_channel.hpp` | 批量非阻塞发送，返回实际写入条数 |
+| `TryRecvBatch(values, n)` | `context_channel.hpp` | 批量非阻塞接收，返回实际取出条数 |
+| `Send(T, ctx={})` | `context_channel.hpp` | 无限阻塞；成功 `kReady`，关闭 `kClosed`，取消 `kCancelled/kDeadlineExceeded`，值操作失败 `kInvalid` |
+| `SendFor(T, timeout, ctx={})` | `context_channel.hpp` | 相对超时；超时 `kTimedOut`；负超时按 0 处理 |
+| `TrySend(T)` | `context_channel.hpp` | 非阻塞；无法立即完成返回 `kWouldBlock` |
+| `Recv(ctx={})` | `context_channel.hpp` | 无限阻塞；关闭排空后 `kClosed` |
+| `RecvFor(timeout, ctx={})` | `context_channel.hpp` | 超时 `kTimedOut`（不改变通道状态） |
+| `TryRecv()` | `context_channel.hpp` | 非阻塞；空且未关闭返回 `kWouldBlock` |
+| `Close()` | `context_channel.hpp` | `noexcept`、幂等；重复关闭 `kAlreadyClosed`；摘下全部等待者并锁外唤醒 |
+| `ForceWakeWaiters()` | `context_channel.hpp` | **Doctor 专用** spurious wake：不改结果、不入队、不递增 generation |
+| `Generation()` | `context_channel.hpp` | 单调递增；send/recv/close 改变可用性时 +1 |
+| `WaitForChange(gen, timeout)` | `context_channel.hpp` | 等待代际变化；无观察者时通知方零成本 |
+| `ArmSelectRecv/ArmSelectSend/DisarmSelect` | `context_channel.hpp` | select 内部注册/撤销（公共但属实现细节） |
 
 ### 2.3 方向视图与检查型自由函数
 
@@ -132,9 +134,9 @@ auto after = ch->Recv();                        // status == kClosed，value 为
 
 ### 3.1 环形缓冲：与 hchan 同构
 
-`detail::RingBuffer<T>`（`context_channel.hpp:1389`）用未初始化存储 + 就地构造，`cap==0`
+`detail::RingBuffer<T>`（`context_channel.hpp`）用未初始化存储 + 就地构造，`cap==0`
 不分配任何内存；`TryPush/pop_front/TryPopBack` 只移动 `m_head/m_tail/m_count`，
-回绕在缓冲内部完成，锁内不做取模（`context_channel.hpp:31-39`、`1380-1388`）。
+回绕在缓冲内部完成，锁内不做取模（`context_channel.hpp`）。
 
 ```cpp
 detail::RingBuffer<int> buffer(3);   // 只分配原始存储，不构造元素
@@ -143,13 +145,13 @@ buffer.pop_front();                  // 析构队首
 ```
 
 `ContextChannel<T>` 的静态约束：`T` 必须 **nothrow move constructible + nothrow destructible**
-（`context_channel.hpp:1548-1553`）。失败路径因此可以用「先构造、后提交」的强保证；例如
-`RecvUntil` 直接 `std::move(front)` 不会留下半损坏元素（`context_channel.hpp:3390-3405`）。
+（`context_channel.hpp`）。失败路径因此可以用「先构造、后提交」的强保证；例如
+`RecvUntil` 直接 `std::move(front)` 不会留下半损坏元素（`context_channel.hpp`）。
 
 ### 3.2 cap0：发送者与接收者的直接交接
 
 无缓冲通道没有缓冲槽位，`SendUntil` 在 `m_receivers` 为空、缓冲不可入队时不会入缓冲，
-而是创建一个 `PendingSend` 挂到 `m_senders`（`context_channel.hpp:3035` 起），然后 park。
+而是创建一个 `PendingSend` 挂到 `m_senders`（`context_channel.hpp` 起），然后 park。
 `RecvUntil` 看到 `m_senders` 非空时直接取队首：
 
 ```cpp
@@ -160,8 +162,8 @@ sender->signal.store(kReady, std::memory_order_release);
 WakeNodeLocked(sender);
 ```
 
-（`context_channel.hpp:3416` 起）——**绕过缓冲**完成 rendezvous。反过来，`SendUntil` 也会
-优先从 `m_receivers` 队首取接收者并直接 `emplace` 值（`context_channel.hpp:3100-3170`），
+（`context_channel.hpp` 起）——**绕过缓冲**完成 rendezvous。反过来，`SendUntil` 也会
+优先从 `m_receivers` 队首取接收者并直接 `emplace` 值（`context_channel.hpp`），
 同样绕过缓冲。
 
 因此 cap0 的语义是「发送与接收在 `m_lock` 内线性化，值只 move 一次，双方各醒一次」；
@@ -171,9 +173,9 @@ WakeNodeLocked(sender);
 
 有缓冲时：
 
-- `SendUntil` 在无接收者且缓冲未满时 `TryPush` 并返回 `kReady`（`context_channel.hpp:3070-3090`）；
+- `SendUntil` 在无接收者且缓冲未满时 `TryPush` 并返回 `kReady`（`context_channel.hpp`）；
 - `RecvUntil` 先从缓冲取队首，再调用 `RefillBufferLocked()` 把一个被阻塞的发送者
-  补进刚空出的槽位（`context_channel.hpp:3416` 起、`:3772`）。
+  补进刚空出的槽位（`context_channel.hpp` 起）。
 
 `RefillBufferLocked` 只补一个槽位（`break`），因为一次 `Recv` 只释放一个槽位；它同时
 处理 select 发送节点（`TrySelect` 失败则 `TryPopBack` 回滚），并在锁外唤醒被接纳的发送者。
@@ -181,14 +183,14 @@ WakeNodeLocked(sender);
 
 ### 3.4 阻塞与唤醒：PendingSend / PendingRecv
 
-两个等待节点结构对称（`context_channel.hpp:2594`、`:2622`）：
+两个等待节点结构对称（`context_channel.hpp`）：
 
 | 方向 | 结果字段 | select 字段 | 唤醒载体 |
 |---|---|---|---|
 | `PendingSend` | `accepted/closed/status/error` | `select_state/select_index` | 节点自己的 32 位 `signal` 原子字 + 可选 `ParkingCondition` |
 | `PendingRecv` | `ready/ok/status/error` | 同上 | 同上 |
 
-不变量（`context_channel.hpp:2580-2620`、`2655-2685`）：
+不变量（`context_channel.hpp`）：
 
 - `PendingSend` 的 `accepted/closed` **至多一个为真**，由 `Close`/取消回调在 `m_lock` 内竞争写入；
   两者都为假时 `status` 说明取消/超时；
@@ -196,23 +198,23 @@ WakeNodeLocked(sender);
 - `PendingRecv` 的 `ready && ok` 必有值，`!ok` 时值为空。
 
 等待循环每次醒来都重检 `accepted/closed/cancelled`、`context->IsDone()`、
-`ParkingCondition::CancellationRequested()` 与 deadline（`context_channel.hpp:3280-3400`、
+`ParkingCondition::CancellationRequested()` 与 deadline（`context_channel.hpp`、
 `3416-3560`）。这就是「谓词式等待」，虚假唤醒不会导致错误返回。
 
 ### 3.5 自旋预算与 `signal/park` 协议
 
 只有 **纯原生线程**（无 Scheduler Task、无 Fiber）且 `capacity <= 1` 时才在 park 前
-自旋（`context_channel.hpp:3280`、`3520`；`channel.cpp:94-101`）：
+自旋（`context_channel.hpp`；`channel.cpp`）：
 
 - 受管 Fiber 自旋会占住 carrier M；
 - cap>1 的吞吐依赖「等待者睡眠期间生产者批量填缓冲」，自旋会把批量交接退化成逐条
-  rendezvous（实测 cap1024 从 ~40 ns/msg 退化到 ~100 ns/msg，`context_channel.hpp:3275-3278`）。
+  rendezvous（实测 cap1024 从 ~40 ns/msg 退化到 ~100 ns/msg，`context_channel.hpp`）。
 
 自旋预算初始 512 次 PAUSE，按实际 park 时长反馈：park ≤ 30 µs 翻倍、否则减半，
-上下限 128/2048（`context_channel.hpp:737-755`）。每 512 次 PAUSE 让出一次 CPU，避免
-单核/超订场景把对端饿死（`context_channel.hpp:761-800`）。
+上下限 128/2048（`context_channel.hpp`）。每 512 次 PAUSE 让出一次 CPU，避免
+单核/超订场景把对端饿死（`context_channel.hpp`）。
 
-`signal` 是等待节点上的原子协议（`context_channel.hpp:2560-2600`）：
+`signal` 是等待节点上的原子协议（`context_channel.hpp`）：
 
 - 完成方在 `m_lock` 内写结果后调用 `WakeNodeLocked()` 发布 `signal`（kReady/kClosed/…）；
 - 仍在自旋的等待者会自己看到 `signal`，从而省掉一次 `ParkingCondition` 内部锁；
@@ -223,26 +225,26 @@ WakeNodeLocked(sender);
 `Select` 的主循环在 `src/concurrency/channel.cpp:524-1022`，六步注释写在
 `:504-523`。关键点：
 
-1. **校验与预处理**（`channel.cpp:558-640`）：拒绝空 case 表、拒绝「不可复制值」的内建
+1. **校验与预处理**（`channel.cpp`）：拒绝空 case 表、拒绝「不可复制值」的内建
    `RecvCase/SendCase`；统一拆除器保证异常路径也能 disarm；
-2. **探测阶段**（`channel.cpp:640-729`）：每次重试从线程本地 xorshift32 取随机起点
-   （`NextSelectOffset`，`channel.cpp:54-88`），逐个调用 `probe()`；这样多个同时就绪的
+2. **探测阶段**（`channel.cpp`）：每次重试从线程本地 xorshift32 取随机起点
+   （`NextSelectOffset`，`channel.cpp`），逐个调用 `probe()`；这样多个同时就绪的
    case 不会被固定优先级饿死，也没有全局游标 cacheline 争用。旧实现的全局
-   `atomic cursor` 已删除（`channel.cpp:54-61`）。
+   `atomic cursor` 已删除（`channel.cpp`）。
 3. **default**：本轮无 case 就绪时走 default，不注册、不 park。
-4. **注册阶段**（`channel.cpp:729-810`）：创建共享 `SelectWaitState`，把每个 case
+4. **注册阶段**（`channel.cpp`）：创建共享 `SelectWaitState`，把每个 case
    `arm` 到自己的等待队列（`ContextChannel::ArmSelectRecv/ArmSelectSend`）。任一 arm 失败/抛异常
    必须 `Cancel()` + `disarm()` 完整回滚，否则会留下指向已返回 Select 的悬空节点。
-5. **抢占结果**（`channel.cpp:810-842`）：arm 之后立刻 `Take()`；在 arm 期间可能有
+5. **抢占结果**（`channel.cpp`）：arm 之后立刻 `Take()`；在 arm 期间可能有
    channel 已就绪并选中了本次 Select。
-6. **挂起等待**（`channel.cpp:842-900`）：回调里只 `Notify`，状态判断留给唤醒之后；
+6. **挂起等待**（`channel.cpp`）：回调里只 `Notify`，状态判断留给唤醒之后；
    含 `probe` 的 case（非 channel，如 `AfterCase`）每 2 ms 轮询一次
-   （`channel.cpp:900-1000`），纯 channel case 则无限 `Wait`。
-7. **拆除**（`channel.cpp:1000-1022`）：无论哪条路径返回都 `remove_callback` + `Cancel` +
+   （`channel.cpp`），纯 channel case 则无限 `Wait`。
+7. **拆除**（`channel.cpp`）：无论哪条路径返回都 `remove_callback` + `Cancel` +
    `disarm`；`take_selected` 再把迟到的交接结果拿回来，避免「取消与交接同时发生」时
    丢值。
 
-**单赢家**由 `detail::SelectWaitState` 保证（`context_channel.hpp:606-720`）：
+**单赢家**由 `detail::SelectWaitState` 保证（`context_channel.hpp`）：
 
 ```cpp
 bool TrySelect(std::size_t index, SelectProbe probe);   // 只有一个 case 能成功
@@ -253,18 +255,18 @@ bool Take(std::size_t* index, SelectProbe* probe);      // 只允许取一次
 ```
 
 `TrySelectPair` 用 `std::scoped_lock` 同时锁两个 wait_state，保证「select 发送者 ↔
-select 接收者」的配对要么双方都提交、要么都不提交（`context_channel.hpp:623-648`）。这就是
+select 接收者」的配对要么双方都提交、要么都不提交（`context_channel.hpp`）。这就是
 两个 select 互相匹配时不会出现「一方拿到值、另一方还在等」的原因。
 
 **取消竞态**（审计 D1）：`context` 已取消但本轮没有 channel case 就绪时，`DoneCase`
 的 `cancel_probe` 是唯一就绪分支；`take_cancelled_case` 在返回 `kNoSelection` 之前
-补一次无副作用探测（`channel.cpp:207-236`、`469-501`），否则会出现
+补一次无副作用探测（`channel.cpp`），否则会出现
 `selected=false` 的 `kCancelled`（历史复现率 0.03%/次 → 8%~19%，见
 `docs/history/module-audit-2026-10-20.md` §2 P1-8）。
 
 ### 3.7 关闭：先摘队列，再锁外唤醒
 
-`Close()`（`context_channel.hpp:1949-2065`）：
+`Close()`（`context_channel.hpp`）：
 
 ```cpp
 {
@@ -282,26 +284,26 @@ NotifyChange();
 ```
 
 因此 close 后**不会再接受发送**，已缓冲的值仍可被接收读完，接收者随后得到 `kClosed`
-（`context_channel.hpp:1980-2000`）。`Close` 是 `noexcept`：即使 `SelectProbe` 构造抛异常，
-也只会 `select_state->Cancel()` 后继续唤醒（`context_channel.hpp:1955-1965`）。
+（`context_channel.hpp`）。`Close` 是 `noexcept`：即使 `SelectProbe` 构造抛异常，
+也只会 `select_state->Cancel()` 后继续唤醒（`context_channel.hpp`）。
 
 ### 3.8 generation 与外部 select
 
 `ContextChannel::Generation()` 在每次 send/recv/close 改变可用性时递增；`WaitForChange`
-观察代际并 park 在 `m_change_cv` 上（`context_channel.hpp:2119-2160`）。观察者计数
-`m_change_waiters` 让热路径在没有观察者时跳过 `notify_all`（`context_channel.hpp:2960-3000`）；
+观察代际并 park 在 `m_change_cv` 上（`context_channel.hpp`）。观察者计数
+`m_change_waiters` 让热路径在没有观察者时跳过 `notify_all`（`context_channel.hpp`）；
 P2-07 的 `m_change_pending` 补推保证「无观察者期间的变化」不会被下一个观察者漏看
-（`context_channel.hpp:2140-2160`）。这为外部的 `SelectLoop` / 自定义多路复用器提供了
+（`context_channel.hpp`）。这为外部的 `SelectLoop` / 自定义多路复用器提供了
 「不注册节点也能等变化」的能力。
 
 ### 3.9 调试与 Doctor
 
-- `DebugSnapshot()`（`context_channel.hpp:1621`）一次持锁读取 9 个字段，给 CLI/Doctor 的
+- `DebugSnapshot()`（`context_channel.hpp`）一次持锁读取 9 个字段，给 CLI/Doctor 的
   等待图与挂起诊断用；
-- `ForceWakeWaiters()`（`context_channel.hpp:2086-2120`）只对普通等待节点发 spurious wake，
+- `ForceWakeWaiters()`（`context_channel.hpp`）只对普通等待节点发 spurious wake，
   不写结果、不递增 generation；用于确认「等待者确实只是等待，而不是唤醒令牌丢失」；
 - 资源事件（`kChannelSend/kChannelRecv/kChannelWake`）只在 `GO2CPP_DEBUG_DUMP=ON`
-  时记录；`channel.cpp:159-160`、`context_channel.hpp:1760-1775`。
+  时记录；`channel.cpp`、`context_channel.hpp`。
 
 ## 4. 边界与陷阱
 
@@ -309,11 +311,11 @@ P2-07 的 `m_change_pending` 补推保证「无观察者期间的变化」不会
 
 | 操作 | 结果 | 位置 |
 |---|---|---|
-| `Send`（关闭后新调用） | `kClosed` + `ChannelClosedError()` | `context_channel.hpp:3050-3070` |
-| `Send`（关闭前已排队） | 醒来 `kClosed` | `context_channel.hpp:1980-1990`、`:3300-3320` |
-| `Close()`（重复） | `kAlreadyClosed` | `context_channel.hpp:1952-1956` |
-| `Recv`（有缓冲） | 先读完缓冲，再 `kClosed` | `context_channel.hpp:1980-2000` |
-| `TrySend`（关闭后） | `kClosed`（不是 `kWouldBlock`） | `context_channel.hpp:3050-3070` |
+| `Send`（关闭后新调用） | `kClosed` + `ChannelClosedError()` | `context_channel.hpp` |
+| `Send`（关闭前已排队） | 醒来 `kClosed` | `context_channel.hpp` |
+| `Close()`（重复） | `kAlreadyClosed` | `context_channel.hpp` |
+| `Recv`（有缓冲） | 先读完缓冲，再 `kClosed` | `context_channel.hpp` |
+| `TrySend`（关闭后） | `kClosed`（不是 `kWouldBlock`） | `context_channel.hpp` |
 
 > 说明：`Send` 在关闭后统一返回 `kClosed`（`SendUntil` 的 `m_closed` 检查），
 > `kAlreadyClosed` 只用于重复 `Close()`。头文件 `context_channel.hpp` 顶部注释已与实现同步。
@@ -323,9 +325,9 @@ P2-07 的 `m_change_pending` 补推保证「无观察者期间的变化」不会
 - `Send/Recv` 无超时：只能靠对端、`Close` 或 `Context` 取消退出；
 - `SendFor/RecvFor` 的相对超时在**进入等待前**先检查一次（`DeadlineReached`），
   已经过期就立刻返回 `kTimedOut`；`TrySend/TryRecv` 用 `deadline=now` + `nonblocking`
-  返回 `kWouldBlock`（`context_channel.hpp:3075-3085`、`:3430-3440`）；
+  返回 `kWouldBlock`（`context_channel.hpp`）；
 - `Context` 的 `DeadlineExceeded` 映射为 `kDeadlineExceeded`，普通取消映射为
-  `kCancelled`（`context_channel.hpp:3210-3260`）；
+  `kCancelled`（`context_channel.hpp`）；
 - 超时**不改变通道状态**：不会把值从缓冲/队列里拿走。
 
 ### 4.3 类型约束
@@ -333,41 +335,41 @@ P2-07 的 `m_change_pending` 补推保证「无观察者期间的变化」不会
 - `ContextChannel<T>`：`T` nothrow move + nothrow destruct（`context_channel.hpp:1548-1553`）；
 - 内建 `SelectCase`（`RecvCase/SendCase`）：还要求 `T` 可复制；不可复制类型
   `unsupported=true`，`Select` 直接返回 `kInvalid`（`context_channel.hpp:2860-2880`、
-  `3000`、`3050`；`channel.cpp:166-174`）。move-only 值应使用 `SelectValue` 自定义路径；
+  `3000`；`channel.cpp`）。move-only 值应使用 `SelectValue` 自定义路径；
 - `SelectResult::Value<T>()` 对 move-only 类型返回 `nullopt`，必须用
-  `TakeValue<T>()`（`context_channel.hpp:2900-2930`）。
+  `TakeValue<T>()`（`context_channel.hpp`）。
 
 ### 4.4 手动 Fiber / nil 通道
 
 - 手动 Fiber（未归属 Scheduler）不能 park：`SendUntil/RecvUntil` 返回 `kNoScheduler`
-  （`context_channel.hpp:3300`、`3320`），`Select` 同样返回 `kNoScheduler`；
+  （`context_channel.hpp`），`Select` 同样返回 `kNoScheduler`；
   调用方可用 `ContextChannelStatusName()` 读到 `"kNoScheduler"`；
 - 空 `ContextChannelPtr` 通过 `SendChecked/RecvChecked` 返回 `kNil`，**不会**像 Go 的 nil
-  channel 一样永久阻塞（`context_channel.hpp:2810-2830`）；`RecvCase(nil)` 的 probe 也返回
-  `kNil`（`context_channel.hpp:2960-2970`）。
+  channel 一样永久阻塞（`context_channel.hpp`）；`RecvCase(nil)` 的 probe 也返回
+  `kNil`（`context_channel.hpp`）。
 
 ### 4.5 Select 的性能边界
 
 - 纯 channel case：注册后无限等待，无轮询开销；
 - 含 `probe`-only case（如 `AfterCase`/`DoneCase` 的 probe 部分）：每 2 ms 醒一次
-  重新探测（`channel.cpp:900-1000`），大量短超时会放大 syscall/定时器开销
+  重新探测（`channel.cpp`），大量短超时会放大 syscall/定时器开销
   （`docs/history/concurrency-5rounds.md` §5.6 观察）；
 - `Select` 的 case 表按值传入，`SelectCase` 内部是 `std::function`，可被多线程共享；
   但 `arm/disarm` 用 `SelectCaseRegistry` 以 `wait_state` 为键登记回调/Timer，避免
-  重试时互相覆盖（`context_channel.hpp:2980-3060`）。
+  重试时互相覆盖（`context_channel.hpp`）。
 
 ### 4.6 生命周期
 
 `ContextChannel` 拥有等待节点与缓冲值，不拥有生产者/消费者任务；对象必须长于仍在使用它的
-等待者（`context_channel.hpp:1380-1390`）。析构会 `Close()`（`context_channel.hpp:1570-1585`），
+等待者（`context_channel.hpp`）。析构会 `Close()`（`context_channel.hpp`），
 但如果在析构时仍有线程在 `Send/Recv`，那是未定义行为——必须先用 `Close` + 等待/协调收尾。
 
 ### 4.7 迁移子集（`GO2CPP_MIGRATION_API`）
 
 仅当宏开启时类声明 `ChannelMigrationBase` 基类与 `ExportWaitState/AdoptWaitState`
-（`context_channel.hpp:1545`、`:2820-2882`）。**当前实现明确拒绝导出/接纳**：P0 池化
+（`context_channel.hpp`）。**当前实现明确拒绝导出/接纳**：P0 池化
 等待节点后，跨进程迁移无法保证节点地址稳定，两个方法都返回 `false` 并写入
-`"P0 池化等待节点后不再支持跨进程导出（GO2CPP_MIGRATION_API）"`（`context_channel.hpp:2832`、`:2843`）。
+`"P0 池化等待节点后不再支持跨进程导出（GO2CPP_MIGRATION_API）"`（`context_channel.hpp`）。
 保留接口只为 ABI/编译开关兼容，不再是可用的迁移路径；迁移研究见 `docs/fiber-migration.md`。
 
 ## 5. 测试

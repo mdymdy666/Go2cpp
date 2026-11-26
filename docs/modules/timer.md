@@ -1,5 +1,7 @@
 # 模块文档：timer（Timer / TimerService）
 
+> **行号说明（2026-11-26，HEAD 764dbd0）**：本文 `file:line` 引用已按当前树核对——保留的 30 处与目标行/区间内容及同句符号名一致；漂移、越界或文件不唯一的 40 处已删行号、只留文件名（CMake 引用一律只留 `*.cmake`）。定位请按同句符号名 `git grep -n '<符号>' -- <文件>`；原基线见文首「适用基线」。
+
 > **状态：现行**。基线 `HEAD 15e933a`（2026-11-17 复核：`timer.hpp` 518 行、
 > `timer.cpp` 1,343 行）。
 > 本文是 `timer` 模块的**唯一现行文档**：接口、设计、边界、测试都在这里。
@@ -12,7 +14,7 @@
 ## 1. 概述与职责
 
 Timer 是运行时里**唯一自带后台线程**的并发设施，且**刻意不依赖 Scheduler**
-（`include/go2cpp/concurrency/core/timer.hpp:1-25`，`src/concurrency/timer.cpp:1-30`）。
+（`include/go2cpp/concurrency/core/timer.hpp`，`src/concurrency/timer.cpp`）。
 原因有两条：调度器自己需要超时能力（`wait_for`），反向依赖会成环；Timer 又必须在
 Scheduler 尚未启动的初始化阶段可用。
 
@@ -49,7 +51,7 @@ Scheduler 尚未启动的初始化阶段可用。
 
 ## 3. API 表
 
-### 3.1 句柄 `core::Timer`（`timer.hpp:324-372`）
+### 3.1 句柄 `core::Timer`（`timer.hpp`）
 
 | API | 语义 | 关键约束 |
 |---|---|---|
@@ -63,23 +65,23 @@ Scheduler 尚未启动的初始化阶段可用。
 
 句柄不可复制、可移动；移动赋值先 `Cancel()` 旧状态（`timer.cpp:1010-1018`）。
 
-### 3.2 服务 `core::TimerService`（`timer.hpp:375-517`）
+### 3.2 服务 `core::TimerService`（`timer.hpp`）
 
 | API | 说明 | 实现位置 |
 |---|---|---|
 | `Default()` | 进程级单例 | `timer.cpp:1099` |
 | `Schedule(deadline, cb)` | 绝对时间一次性任务；空回调返回无效句柄；过去时间尽快执行 | `timer.cpp:1104` |
-| `ScheduleAfter(delay, cb)` | 相对延时；负值按 0 处理（`nonnegative`，`timer.cpp:59-65`） | `timer.cpp:1124` |
+| `ScheduleAfter(delay, cb)` | 相对延时；负值按 0 处理（`nonnegative`，`timer.cpp:59-65`） | `timer.cpp` |
 | `ScheduleEvery(period, cb, opts)` | 固定延迟/固定速率周期；`period<=0` 或空回调返回无效句柄 | `timer.cpp:1130` |
-| `ScheduleRepeat(initial_delay, cb, opts)` | 回调返回 `TimerDecision` 动态决定下一次 | `timer.cpp:1148` |
-| `ScheduleOn(deadline, cb, executor)` | 到期后提交给 `TimerExecutor`；**来源自动标 `kScheduler`** | `timer.cpp:1177` |
+| `ScheduleRepeat(initial_delay, cb, opts)` | 回调返回 `TimerDecision` 动态决定下一次 | `timer.cpp` |
+| `ScheduleOn(deadline, cb, executor)` | 到期后提交给 `TimerExecutor`；**来源自动标 `kScheduler`** | `timer.cpp` |
 | `ScheduleEveryOn(period, cb, executor, opts)` | 每次到期都提交给执行器 | `timer.cpp:1200` |
 | `ScheduleWeakAfter(delay, weak_ptr<void>, cb)` | owner 已消失则到期后自动完成、不回调 | `timer.cpp:1226` |
-| `ScheduleWeakEvery(period, owner, cb, opts)` | owner 消失后回调返回 `Stop` | `timer.cpp:1240` |
+| `ScheduleWeakEvery(period, owner, cb, opts)` | owner 消失后回调返回 `Stop` | `timer.cpp` |
 | `SetExceptionHandler(h)` | 替换异常观察器（锁外执行） | `timer.cpp:1261` |
-| `SetDurationLimits(limits)` | 动态替换 WARN/ERROR 阈值；负值或 `warn>error` 返回 false | `timer.cpp:1267` |
+| `SetDurationLimits(limits)` | 动态替换 WARN/ERROR 阈值；负值或 `warn>error` 返回 false | `timer.cpp` |
 | `IsRunning()` / `PendingCount()` / `NextDeadline()` | 只读观测；Running 不计入 Pending | `timer.cpp:1275-1286` |
-| `DebugSnapshot()` | 无分配只读快照（`timer.hpp:252-271`） | `timer.cpp:1288` |
+| `DebugSnapshot()` | 无分配只读快照（`timer.hpp`） | `timer.cpp:1288` |
 
 ### 3.3 决策、执行器与来源
 
@@ -88,7 +90,7 @@ Scheduler 尚未启动的初始化阶段可用。
 | `TimerDecision`（`timer.hpp:123-164`） | `Stop/Continue/ContinueAfter/ContinueAt`；只影响当前任务 |
 | `TimerOptions`（`timer.hpp:83-97`） | `repeat`、`period`、`wait_mode`、`spin_window`（默认 50µs）、`max_runs`（0=不限）、`skip_missed`（默认 true） |
 | `TimerExecutor`（`timer.hpp:172-181`） | 单方法 `Submit(std::function<void()>)`；必须快速返回，返回 false 表示拒收 |
-| `TimerSource`（`timer.hpp:192-202`） | 8 个调试分类；`kTimerSourceCount=8`（`timer.hpp:204`） |
+| `TimerSource`（`timer.hpp:192-202`） | 8 个调试分类；`kTimerSourceCount=8`（`timer.hpp`） |
 | `SetThreadTimerSource` / `TimerSourceScope` | 线程本地标签；RAII 析构恢复旧值（`timer.cpp:1319-1342`） |
 | `TimerDurationLimits`（`timer.hpp:99-109`） | 默认 WARN=30 天、ERROR=365 天；只告警不拒绝；0 关闭该级别 |
 
@@ -101,10 +103,10 @@ Scheduler 尚未启动的初始化阶段可用。
 这是本次核对中最需要纠正的一条（旧文档与任务描述均提到"最小堆/定时轮"）：
 
 - `Entries = std::multimap<time_point, shared_ptr<State>>`，`begin()` 即最早截止时间
-  （`src/concurrency/timer.cpp:288-289`、`266-270`）；
+  （`src/concurrency/timer.cpp`）；
 - `m_index` 是 `unordered_map<State*, Entries::iterator>`，让 `Remove`/`Reset`/
-  `Cancel` 直接定位，删除为 O(log n) 而非线性扫描（`timer.cpp:270-274`、`428-448`）；
-- 每实例**一个**后台线程，无时间轮分层、无哈希桶（`timer.cpp:286-290`、`906-990`）。
+  `Cancel` 直接定位，删除为 O(log n) 而非线性扫描（`timer.cpp`）；
+- 每实例**一个**后台线程，无时间轮分层、无哈希桶（`timer.cpp`）。
 
 复杂度：插入 O(log n)（multimap 红黑树），删除/重排 O(log n) + O(1) 查索引；
 取堆顶 O(1)。**没有**"百万定时器 O(1)"的时间轮能力，这一点在容量规划时必须按
@@ -112,7 +114,7 @@ Scheduler 尚未启动的初始化阶段可用。
 
 ### 4.2 后台线程主循环 `Run()`
 
-四步（`src/concurrency/timer.cpp:893-990`）：
+四步（`src/concurrency/timer.cpp`）：
 
 1. 锁内取 `m_generation` 与 `m_entries.begin()->first`；空表时在 `m_cv` 上无限等待；
 2. 未到期时 `wait_until(deadline)`，谓词为 `m_stopping || m_generation != generation`
@@ -139,7 +141,7 @@ Scheduler 尚未启动的初始化阶段可用。
 - `kStop`、非周期、或 `run_count >= max_runs` ⇒ `kCompleted`；
 - `kAfter/kAt/kContinue` ⇒ 算下次时间重新入队；
   `kFixedRate + skip_missed` 时会跳过已错过的周期并把下次推到 `now + period`，
-  避免"追帧"忙循环（`timer.cpp:706-712`）；
+  避免"追帧"忙循环（`timer.cpp`）；
 - 服务正在停止（`m_stopping`）⇒ 一律收敛为 `kCancelled`，**不再插回队列**。
 
 ### 4.4 与 Scheduler 的集成（park/wake 的真实边界）
@@ -147,30 +149,30 @@ Scheduler 尚未启动的初始化阶段可用。
 Timer **不认识 Fiber**，只认 `TimerExecutor`。桥接在调度器一侧：
 
 - `Scheduler::TimerExecutorAdapter::Submit` 在 `Lifetime` 锁内校验调度器仍存活，
-  然后 `spawn(std::move(callback))` 建新 G（`src/concurrency/scheduler.cpp:1964-1990`）；
+  然后 `spawn(std::move(callback))` 建新 G（`src/concurrency/scheduler.cpp`）；
 - `Scheduler::schedule_at/schedule_after/schedule_every` 创建适配器并调用
-  `TimerService::Default().ScheduleOn / ScheduleEveryOn`（`scheduler.cpp:2296-2340`）；
+  `TimerService::Default().ScheduleOn / ScheduleEveryOn`（`scheduler.cpp`）；
 - 因此到期回调**只会把 G 发布到调度器队列**，Fiber 栈由某个 M 正常恢复，
   绝不会在计时线程上恢复别的线程的 Fiber 栈（`docs/timer_design_review.md` 的同名约束仍成立）；
 - 调度器销毁前把 `Lifetime::owner` 置空，之后 `Submit` 返回 false，避免访问悬空对象
-  （`scheduler.cpp:2028-2042`、`1968-1978`）。
+  （`scheduler.cpp`）。
 
 **与 IOManager deadline 队列的分工**：`io::IOManager` 自己维护
-`m_deadline_order`（`src/network/io.cpp:648-664`），超时与 `epoll_wait` 同一次返回，
+`m_deadline_order`（`src/network/io.cpp`），超时与 `epoll_wait` 同一次返回，
 延迟更低；Timer 适合业务定时器。**不要把每请求 IO 超时塞进 TimerService**，
-否则计时线程会成为瓶颈（`timer.cpp:283-286` 明确写了这条）。
+否则计时线程会成为瓶颈（`timer.cpp` 明确写了这条）。
 
 ### 4.5 调试与观测
 
 - `TimerDebugSnapshot` 在服务锁内采集 `active/next_deadline/sources[*].active`，
-  统计计数为原子量，**可与容器状态差一拍**（`timer.hpp:236-245`）；
+  统计计数为原子量，**可与容器状态差一拍**（`timer.hpp`）；
 - 每个来源有 7 个计数：`active/armed/fired/cancelled/rescheduled/completed/failed`
-  （`timer.hpp:226-234`）；
+  （`timer.hpp`）；
 - 线程状态 `kStarting/kWaiting/kExecuting/kStopping/kStopped`（`timer.hpp:213-223`）；
-- 事件环打点 `kTimerArm/kTimerFire/kTimerCancel/kTimerReschedule`（`timer.cpp:151-180`），
+- 事件环打点 `kTimerArm/kTimerFire/kTimerCancel/kTimerReschedule`（`timer.cpp`），
   OFF 构建由宏完全消除；
 - `TimerSource` 目前**只有 `kScheduler` 会被自动打点**：`ScheduleOn/ScheduleEveryOn`
-  硬编码（`timer.cpp:1189-1191`、`1222`）。其余来源（`kContext/kParkingCondition/kChannel/
+  硬编码（`timer.cpp`）。其余来源（`kContext/kParkingCondition/kChannel/
   kTimedMutex/kSleep/kUser`）需要调用方自己用 `TimerSourceScope` 标注；**运行时其它模块
   并未内置打点**（全仓 `grep TimerSource::` 只命中 timer 自身）。未标注一律 `kUnknown`。
 
@@ -180,26 +182,26 @@ Timer **不认识 Fiber**，只认 `TimerExecutor`。桥接在调度器一侧：
 
 ### 5.1 时钟与数值
 
-- 只用 `std::chrono::steady_clock`（`timer.hpp:363`），**不受墙上时钟回拨/校时影响**；
+- 只用 `std::chrono::steady_clock`（`timer.hpp`），**不受墙上时钟回拨/校时影响**；
   但 `steady_clock` 在系统挂起（suspend）期间是否计时由平台决定，Linux 上通常**不包含**
   休眠时间——需要"墙钟语义"的超时必须由业务自己换算，Timer 不提供。
 - `saturating_add` 显式处理加法溢出，把"很久以后"饱和到 `time_point::max()`，
-  避免回绕成"已经过期"（`timer.cpp:74-90`）。
+  避免回绕成"已经过期"（`timer.cpp`）。
 - 所有对外剩余时长统一钳到 0，`nonnegative` 保证调用方看不到负值（`timer.cpp:59-65`）。
 - 超长任务仍可注册，只是按 `TimerDurationLimits` 打 WARN/ERROR 日志，不拒绝
-  （`timer.cpp:98-119`）。
+  （`timer.cpp`）。
 
 ### 5.2 精度
 
 - 默认 `kConditionVariable`：精度受内核唤醒与调度延迟影响，典型为几十 µs 量级；
 - `kBusyWait` 仅在截止前 `spin_window`（默认 50µs）内自旋，会**占满一个核**，
-  只适合极低延迟场景，不能作为全局默认（`timer.hpp:60-66`、`timer.cpp:940-959`）；
+  只适合极低延迟场景，不能作为全局默认（`timer.hpp`、`timer.cpp`）；
 - 周期任务的实际间隔 = 回调耗时 + 周期（`kFixedDelay`）或计划时间线（`kFixedRate`），
   不是硬实时保证。
 
 ### 5.3 大量定时器与阻塞
 
-- 单服务单线程：**一个长期阻塞的回调会推迟该服务所有后续任务**（`timer.cpp:283-286`、
+- 单服务单线程：**一个长期阻塞的回调会推迟该服务所有后续任务**（`timer.cpp`、
   `timer_usage.md` 同名段落）。重活应交给 `TimerExecutor` 或独立服务实例。
 - `n` 个定时器的注册成本是 `O(n log n)`；`multimap` 每个节点一次分配，
   `m_index` 再一次哈希节点分配，内存约为 `2n` 个节点。
@@ -210,13 +212,13 @@ Timer **不认识 Fiber**，只认 `TimerExecutor`。桥接在调度器一侧：
 - **不能在本服务的回调里销毁该服务**：析构检测到 `m_thread.get_id() == this_thread`
   直接 `std::terminate()`（`timer.cpp:352-356`），因为线程 join 自身是未定义行为。
 - 服务析构会：置 `m_stopping`、唤醒、join，然后把遗留条目逐个 `CancelState` 并计数
-  （`timer.cpp:357-389`）——调用方不会看到永远 pending 的句柄。
+  （`timer.cpp`）——调用方不会看到永远 pending 的句柄。
 - 回调异常被捕获后交给观察器；观察器自身抛出的异常被吞掉，不影响计时线程
-  （`timer.cpp:776-792`）。
+  （`timer.cpp`）。
 - `Timer::Cancel` 在服务已销毁后仍安全：走 `m_owner.lock()` 失败分支，直接改状态
-  （`timer.cpp:1020-1037`）。
+  （`timer.cpp`）。
 - 析构即取消是**最容易踩的坑**：`service.ScheduleAfter(1ms, cb);` 作为语句丢弃返回值，
-  句柄当场析构，回调永不执行（`timer.hpp:26-33`）。
+  句柄当场析构，回调永不执行（`timer.hpp`）。
 
 ---
 
@@ -226,10 +228,10 @@ Timer **不认识 Fiber**，只认 `TimerExecutor`。桥接在调度器一侧：
 
 | 用例 | 内容 | 注册位置 |
 |---|---|---|
-| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer` | `run_timer_tests()`：Timer 唤醒 Fiber、`WaitForChange` 代际等待、取消 | `cmake/Go2CppTests.cmake:269`、`tests/test_main.cpp:97` |
-| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_debug` | snapshot/来源统计/dump 格式/事件环/并发 dump | `tests/test_main.cpp:126` |
-| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_replay` | 录制-回放六个场景 | `tests/test_main.cpp:127` |
-| `go2cpp_timer_stress` | 六场景压测，`TIMEOUT 300` | `cmake/Go2CppTests.cmake:464-470` |
+| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer` | `run_timer_tests()`：Timer 唤醒 Fiber、`WaitForChange` 代际等待、取消 | `cmake/Go2CppTests.cmake`、`tests/test_main.cpp` |
+| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_debug` | snapshot/来源统计/dump 格式/事件环/并发 dump | `tests/test_main.cpp` |
+| `go2cpp_tests` + `GO2CPP_TEST_FILTER=timer_replay` | 录制-回放六个场景 | `tests/test_main.cpp` |
+| `go2cpp_timer_stress` | 六场景压测，`TIMEOUT 300` | `cmake/Go2CppTests.cmake` |
 
 ### 6.2 压测规模（源码常量，非估算）
 
