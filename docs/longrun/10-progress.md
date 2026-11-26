@@ -3162,3 +3162,12 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `m_waiters.size()` → 改原子镜像；TSan ON 红（3 warnings / RACES_OR_ERRORS）→ **绿（race warnings total: 0 / CLEAN）**；
   `run_tsan.sh` 注释同步更正（原写「9 个全部 2704」不准确）。
 - **台账**：C5 核实已修（`SaturatingAdd` + lease ≤1 天封顶），状态改 ✅。
+
+### 2026-11-26 15:36 KInline ASan/UBSan 在 HEAD 同源复跑（数据组 P2 证据缺口）
+
+- `.build-asan`（Debug + `-fsanitize=address,undefined -fno-omit-frame-pointer`）`go2cpp_kinline_test`：
+  **checks=376,940 / failures=0 / all checks passed**，无 ASan/UBSan 报告（`detect_leaks=1`）。
+- 同源性：`git diff --stat ff1cf42..HEAD -- include/go2cpp/container/` **为空**；二进制 14:11 构建、源码自 `ff1cf42` 未变
+  ⇒ 该结果对当前 HEAD 有效。
+- 结论：`module-audit-data-v2.md` Top-3 的「HEAD 未重跑 ASan」证据缺口在 **KInline 范围关闭**；
+  `json/storage/encoding` 的 sanitizer 仍未覆盖（记录，非产品缺陷）。
