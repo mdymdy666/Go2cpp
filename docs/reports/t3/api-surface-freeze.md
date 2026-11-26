@@ -6,10 +6,13 @@
 > **include 子树**：`3e8cc01`（`git rev-parse HEAD:include/go2cpp`，扫描前后一致）
 > **HEAD 漂移**：撰写时 HEAD `79f68c4`（后续提交只改 `docs/`）；清单以 include 子树 `3e8cc01` 为准
 > **扫描日期**：2026-11-24 · **只读**（未编译全量、未改 `src/`/`include/`、未 commit）
+> **修正重扫**：2026-11-26（HEAD `c025f6d`）——扫描器 `INTERNAL_NS` 排除 `kinline_detail`/
+> `kinline_test_hook`，基线 3978 → **4007**；这是 **v0.9.0-rc1 候选基线**更新，**不是 v1.0.0 冻结**（§9.1）
 
 ## 1. 冻结范围
 
-- **公共头**：`include/go2cpp/**/*.hpp` —— 433 个 `.hpp`，扫描 421 个，排除 12 个内部头（§3）。
+- **公共头**：`include/go2cpp/**/*.hpp` —— 445 个 `.hpp`，扫描 433 个，排除 12 个内部头
+  （§3；2026-11-26 修正口径：实际扫描 433 个）。
 - **已打包复用模块**：`/UserData/CodexWorkSpace/Go2Cpp-modules/base/*` 的 7 个包：
   `encoding` / `error` / `hash` / `log` / `math` / `path` / `platform`（`log` 即项目 `logging` 模块）。
 - **不在范围**：6 个纯转发 `.h`（`address/bytearray/http/socket/sse/websocket.h`）、`src/`、`tests/`、
@@ -24,7 +27,7 @@
 3. **内部头不在冻结范围**：`detail/`、`*.inc`、`*_internal.hpp`、`*_detail.hpp` 可自由重构；
    但其类型不得出现在公共签名中，避免内部实现变成事实 API。
 
-**声明（候选，非正式冻结）**：**待验收完全通过（用户确认）后**，本清单内的 3978 个公开符号才构成源码兼容契约；在此之前为 `v0.9.0-rc1` 候选基线，公开 API 仍可调整（须记 `docs/API-CHANGELOG.md`）。规则 ①②③ 对
+**声明（候选，非正式冻结）**：**待验收完全通过（用户确认）后**，本清单内的 **4007** 个公开符号（2026-11-26 修正口径，见 §9.1）才构成源码兼容契约；在此之前为 `v0.9.0-rc1` 候选基线，公开 API 仍可调整（须记 `docs/API-CHANGELOG.md`）。规则 ①②③ 对
 `include/go2cpp/**` 与 `Go2Cpp-modules/base/*` 同时生效。
 
 ## 3. 统计口径（可审计）
@@ -37,7 +40,8 @@
 - **排除**：12 个内部头 —— `bento/app/detail/retry.hpp`、`cache/detail/{bucket_map,hash,intrusive,
   sketch,time_wheel}.hpp`、`compress/detail/{constants,reader_engine,writer_engine}.hpp`、
   `concurrency/detail/context_backend.hpp`、`detail/context_backend.hpp`、`p2p/detail/socket_compat.hpp`；
-  另排除嵌套 `detail/internal/impl/private/testing` 命名空间与匿名命名空间。
+  另排除嵌套 `detail/internal/impl/private/testing`（以及公开头内的实现细节
+  `kinline_detail`、测试钩子 `kinline_test_hook`，2026-11-26 起）命名空间与匿名命名空间。
 - **对拍**：7 个自包含公共头与 `clang++ 18 -Xclang -ast-dump=json` 逐项比对，function/class/enum/alias
   计数全等（math、rand、legacy、code、log、path、hash；constant↔variable 仅分类标签差异）；
   同一输入重复运行输出 `sha256` 相同（`75ef549c…`）。
@@ -49,11 +53,11 @@
 | `bento` | 50 | 195 | 201 | 70 | 17 | 208 | 1 | **692** |
 | `go` | 16 | 241 | 54 | 1 | 24 | 88 | 3 | **411** |
 | `media` | 25 | 118 | 124 | 36 | 11 | 82 | 12 | **383** |
-| `network` | 24 | 94 | 87 | 27 | 37 | 18 | 2 | **265** |
+| `network` | 24 | 94 | 87 | 27 | 37 | 20 | 2 | **267** |
 | `os` | 27 | 93 | 104 | 17 | 5 | 17 | 4 | **240** |
+| `concurrency` | 23 | 66 | 76 | 20 | 42 | 4 | 0 | **208** |
 | `debug` | 15 | 97 | 42 | 11 | 10 | 48 | 0 | **208** |
 | `tools` | 13 | 133 | 43 | 0 | 7 | 9 | 2 | **194** |
-| `concurrency` | 20 | 62 | 67 | 20 | 40 | 4 | 0 | **193** |
 | `app` | 14 | 43 | 48 | 11 | 15 | 36 | 3 | **156** |
 | `p2p` | 13 | 29 | 42 | 10 | 1 | 58 | 2 | **142** |
 | `error` | 9 | 63 | 29 | 5 | 5 | 18 | 1 | **121** |
@@ -73,16 +77,16 @@
 | `encoding` | 7 | 16 | 11 | 0 | 2 | 5 | 1 | **35** |
 | `cache` | 10 | 2 | 15 | 2 | 0 | 4 | 0 | **23** |
 | `metrics` | 3 | 8 | 13 | 1 | 0 | 1 | 0 | **23** |
+| `container` | 14 | 6 | 12 | 0 | 3 | 1 | 0 | **22** |
 | `sync` | 1 | 8 | 9 | 0 | 2 | 0 | 0 | **19** |
 | `compress` | 7 | 9 | 3 | 0 | 1 | 5 | 0 | **18** |
 | `relay` | 4 | 4 | 11 | 0 | 1 | 0 | 0 | **16** |
 | `frame` | 2 | 4 | 3 | 1 | 0 | 6 | 1 | **15** |
 | `resilience` | 5 | 1 | 7 | 2 | 2 | 0 | 0 | **12** |
 | `net` | 3 | 0 | 9 | 2 | 0 | 0 | 0 | **11** |
-| `container` | 5 | 5 | 5 | 0 | 0 | 0 | 0 | **10** |
 | `slices` | 1 | 9 | 0 | 0 | 0 | 0 | 0 | **9** |
 | `maps` | 1 | 6 | 0 | 0 | 0 | 0 | 0 | **6** |
-| **合计** | **421** | **1567** | **1167** | **244** | **209** | **750** | **41** | **3978** |
+| **合计** | **433** | **1572** | **1183** | **244** | **214** | **753** | **41** | **4007** |
 
 ## 5. 冻结子集：Go2Cpp-modules/base 的 7 个复用模块
 
@@ -115,8 +119,8 @@
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
 python3 scripts/api_surface_scan.py --root . --json /tmp/api_surface.json
-# 期望：hpp_total=433 hpp_scanned=421 hpp_skipped_internal=12
-#       raw_decls=4236 qualified_skipped=163 symbols_dedup=3978
+# 期望（2026-11-26 修正后）：hpp_total=445 hpp_scanned=433 hpp_skipped_internal=12
+#       raw_decls=4269 qualified_skipped=163 symbols_dedup=4007
 
 # AST 独立对拍（7 个自包含头；需 clang++ ≥ 18；辅助脚本未入库）
 python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/compare_ast_vs_scan.py
@@ -129,7 +133,7 @@ python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/compare_ast_vs_scan.py
 ## 8. 已知缺口与风险（不阻塞冻结）
 
 - 6 个 `.h` 转发头与 `network/hook.hpp` 的 3 个 `extern "C"` C ABI 函数不在 `namespace go2cpp`
-  口径内，未计入 3978；若未来承诺 C ABI，需单列冻结清单。
+  口径内，未计入 4007；若未来承诺 C ABI，需单列冻结清单。
 - `json/kstd/k_inline_{stack,vector}.hpp` 与 `tools/` 同名类（`go2cpp::KInlineStack`/`KInlineVector`）
   两份定义、分属两个模块计数；冻结不改，建议后续合并（ODR 风险）。
 - AST 对拍仅覆盖 7 个自包含头（其余头依赖 asio/平台宏，编译成本高）；聚合头因 AST 会展开
@@ -163,3 +167,26 @@ python3 /UserData/CodexWorkSpace/Go2Cpp-modules/tools/compare_ast_vs_scan.py
 - **风险/建议**：`sse::kNoTimeout`、`net::kNoTimeout` 与 KInline 16 个符号在
   `docs/API-CHANGELOG.md` 未检索到条目；`kinline_detail`/`kinline_test_hook` 未被扫描器
   `INTERNAL_NS` 排除，建议先给扫描器加宏求值或命名空间后缀过滤，再把 4011 快照用于 CI 防回退。
+
+## 9.1 2026-11-26 修正（扫描器口径 + 新基线，HEAD `c025f6d`）
+
+- **扫描器修正**：`scripts/api_surface_scan.py` 的 `INTERNAL_NS` 增加 `kinline_detail` 与
+  `kinline_test_hook`。两者都在公开头里，但前者是 `KInlineString` 的 sds 头实现细节
+  （`KInlineSdsType`/`KInlineSdsHeaderSize`/`KInlineChooseSdsType`，仅内部调用），后者是
+  仅在 `GO2CPP_KINLINE_TEST_ALLOC_INJECTION` 下声明的测试钩子（生产构建为空）。
+- **宏处理**：扫描器**仍不求解宏条件**（只删 `#` 行）；测试钩子改为按命名空间排除，
+  故宏求值成本问题不阻塞本基线。若未来其他宏块新增公开声明，需补宏求值或白名单。
+- **新基线（实测）**：`hpp_total=445`、`hpp_scanned=433`、`hpp_skipped_internal=12`、
+  `raw_decls=4269`、`qualified_skipped=163`、`symbols_dedup=4007`。
+  - 4007 = 4011（§9 未修正值）− 4：`kinline_test_hook::OnAllocationBeforeAlloc` 1 个 +
+    `kinline_detail` 的枚举 1 个、函数 2 个；`raw_decls` 同步 4274 → 4269（−5 条声明，
+    钩子在 map/set 两个头各声明一次）。
+  - 分类：函数 1572 / 类与结构体 1183 / 常量 753 / 枚举 244 / 别名 214 / 变量 41。
+  - 与旧基线 3978 的差额 +29 为净值：§9 记录新增 49、删除/改名 16（+33），再减去本次排除的
+    4 个 KInline 内部符号；归属见 §9（KInline 公开 12、concurrency 改名新增 30、
+    `sse::kNoTimeout`/`net::kNoTimeout` 2 等）。
+- **性质**：这是 **v0.9.0-rc1 候选基线**的更新（3978 → 4007，含 §9 已记录的 +33 净增），
+  **不是 v1.0.0 正式冻结**；v1.0.0 仍以用户验收后另行声明为准（§2、§6）。CI 防回退可直接用
+  4007 作为阈值，但需注意：`kinline_detail` 等内部命名空间若再次出现在公开头中，扫描器仍会排除。
+- **验证**：`python3 scripts/api_surface_scan.py --root /UserData/CodexWorkSpace/Go2cpp --json /tmp/api_scan2.json`
+  → `symbols_dedup=4007`（本文件表格与 §4 已按该实测值更新）。

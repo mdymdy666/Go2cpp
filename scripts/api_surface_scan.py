@@ -7,7 +7,8 @@
 并按 (命名空间, 名字, 参数类型) 去重（同一函数的「声明 + 内联定义」只算 1 个 API）。
 
 统计口径：
-- 只统计 namespace go2cpp 及其嵌套命名空间（排除 detail/internal/impl/private/testing）；
+- 只统计 namespace go2cpp 及其嵌套命名空间（排除 detail/internal/impl/private/testing/
+  kinline_detail/kinline_test_hook——后两者是公开头内的实现细节/测试钩子，见 INTERNAL_NS）；
 - 类/结构体/枚举整体算 1 个符号，其成员随类型冻结，不单列；
 - 函数按重载分别计数，声明与定义合并；
 - 排除目录 detail/、internal/、impl/、private/ 与 *_internal.hpp / *_detail.hpp。
@@ -28,7 +29,11 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-INTERNAL_NS = {"detail", "internal", "impl", "private", "_detail", "testing"}
+INTERNAL_NS = {"detail", "internal", "impl", "private", "_detail", "testing",
+               # KInline 系列的 sds 实现细节（KInlineSdsType 等只在内部使用）与
+               # 仅宏 GO2CPP_KINLINE_TEST_ALLOC_INJECTION 下声明的测试钩子；
+               # 扫描器不求解宏条件（只删 # 行），故按命名空间排除。
+               "kinline_detail", "kinline_test_hook"}
 EXPORT_MACRO_RE = re.compile(r"^[A-Z][A-Z0-9_]*_(API|EXPORT|VISIBILITY)$")
 IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 BUILTIN = {"void", "bool", "char", "short", "int", "long", "float", "double",
