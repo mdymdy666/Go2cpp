@@ -167,7 +167,7 @@ Binding Error    = 0x0111
 - `Refresh` 续租，`Release` 释放；超过生命周期自动回收；
 - 统计：allocation 数、双向包数/字节数、丢弃数。
 
-> 权限：本实现**不校验** peer 权限，任何知道 relay 地址的人都能发包。
+> 权限：本实现（简化版 `RelayServer`，`turn.hpp`）**不校验** peer 权限，任何知道 relay 地址的人都能发包。
 > 部署时必须把中继放在可信内网或用防火墙限制来源（见 §7）。
 
 ### 2.6 ICE 简化
@@ -385,7 +385,7 @@ A                      IM 服务器                      B
 - IM 消息可能乱序/重复/丢失：信令层要保证**至少一次**投递，收到候选后去重
   （`AddRemoteCandidate` 内部按 `(type, endpoint)` 去重）；
 - 双方 `Connect()` 必须在几秒内先后发生；间隔太久时对端可能已经超时；
-- 不要在信令里传鉴权凭据（本模块的 STUN/TURN 不接受凭据）。
+- 不要在信令里传鉴权凭据（本模块的 STUN 与简化 TURN 不接受凭据；RFC 版 `TurnServer` 的凭据由 TURN 协议自身携带，见 §1/§3.1）。
 
 ---
 
@@ -549,9 +549,11 @@ ctest -R p2p --output-on-failure
    （不在本模块范围）。
 3. **STUN 无鉴权**：任何能访问服务器的人都能查询映射地址。生产环境应限制
    来源网段；不要把它当作可信身份来源。
-4. **TURN 无鉴权、无权限表**：知道 relay 地址的人都能发包，也能消耗服务器
-   带宽。只能部署在可信内网，或用防火墙 + 配额限制。需要公网多租户时，
-   应换成完整 TURN（RFC 5766）或自建鉴权层。
+4. **简化版 `RelayServer`（`turn.hpp`，见 §2.5）无鉴权、无权限表**：知道
+   relay 地址的人都能发包，也能消耗服务器带宽。只能部署在可信内网，或用
+   防火墙 + 配额限制。RFC 版 `TurnServer`（`turn_rfc.hpp`）有 long-term
+   credential / NONCE / permission 表（IP 粒度）/ `max_allocations` 配额，
+   见 §1 能力总览与 §3.1 文件结构；需要公网多租户时用它或自建鉴权层。
 5. **ICE 简化**：已实现 controlling/controlled 角色与 nomination（RFC 8445
    §7.3.1.1 / §8.1.1），但**没有** MESSAGE-INTEGRITY / 凭据校验；第三方仍需
    知道已交换的候选地址与合法事务 ID 才能插入。对安全敏感的场景应在数据面
