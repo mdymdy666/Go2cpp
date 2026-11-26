@@ -302,6 +302,69 @@ server.Register("User", &service, std::array<rpc::MethodBinding, 2>{
   `Client(std::unique_ptr<Transport>)`；
 - 自定义传输：实现 `Transport` 即可（共享内存、Unix socket、TLS 流等）。
 
+### TLS 传输（示例）
+
+RPC 本身**不内置 TLS**（`Server` 只认 `Transport`；审计 Top#7 指出无 TLS、
+无认证），但传输层留了扩展点：实现一个 `Transport` 包装即可，不需要改 RPC
+核心。可编译示例见 `examples/rpc_tls_transport.cpp`（`g++` 直接构建，见下方
+命令）。
+
+套法（示例的 4 步）：
+
+1. 服务端：`TcpListener::Bind` 接到明文 TCP 后先做 `SSL_accept`，再把握手
+   后的 `TlsTransport` 交给 `Server::AddConnection(...)`（要求 Server 已
+   `Listen`、处于运行态）；
+2. 客户端：`TcpTransport::Connect` 后做 `SSL_connect`（`SSL_set1_host` 校验
+   证书主机名），再把 `TlsTransport` 交给 `Client(std::unique_ptr<Transport>)`；
+3. `Read`/`WriteAll` 映射到 `SSL_read`/`SSL_write`：`SSL_ERROR_ZERO_RETURN`
+   返回 0（对端关闭），`SSL_ERROR_SYSCALL`（对端直接断 TCP、没发
+   close_notify）也按关闭处理，其余返回 -1 / `kUnavailable`；
+4. **`pollable()` 必须返回 false**：TLS 解密后的字节可能已在 SSL 内部缓冲，
+   `poll(fd)` 看不到、会漏数据；RPC 因此退回「独立读线程」模型
+   （`ClientOptions::caller_read` 只在 `pollable()` 为真时生效）。
+
+证书来源（示例）：运行时用 OpenSSL 生成自签证书（`EVP_EC_gen("P-256")` +
+`X509`，CN=localhost，SAN `DNS:localhost,IP:127.0.0.1`），证书 PEM 写入
+`mkdtemp` 的临时文件供客户端 `SSL_CTX_load_verify_locations` 做信任根；
+私钥只在内存里、不落盘。生产环境应改为 CA 签发 + 客户端配置 CA 包并做轮换；
+示例的服务端**不要求客户端证书**。
+
+运行（与 `examples/rpc/README.md` 相同：先构建 `go2cpp_rpc` 静态库）：
+
+```bash
+cmake -B .build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=OFF
+cmake --build .build --target go2cpp_rpc -j
+g++ -std=c++17 -O2 -Iinclude examples/rpc_tls_transport.cpp -o /tmp/rpc_tls_demo \
+  -L.build -Wl,-rpath,$PWD/.build \
+  -lgo2cpp_rpc -lgo2cpp_frame -lgo2cpp_reflect -lgo2cpp_log \
+  -lgo2cpp_platform -lgo2cpp_hash -lssl -lcrypto -lz -ldl -lm -pthread
+/tmp/rpc_tls_demo
+```
+
+2026-11-26 在 WSL2（OpenSSL 3.0.13）实测输出（端口随机）：
+
+```text
+[1] RPC service Echo registered (server control port = 37243, 明文, 不对外)
+[2] TLS listener on 127.0.0.1:44645, cert = /tmp/go2cpp_rpc_tls_BM6poZ/cert.pem
+[3] client TLS handshake ok: TLSv1.3 / TLS_AES_256_GCM_SHA384, peer verified (CN=localhost)
+[4] RPC Echo.Echo -> "tls-echo: hello over tls"
+[ok] 1 RPC call over TLS succeeded, service calls = 1
+```
+
+局限：
+
+- **无认证**：只有服务端证书；没有客户端证书（mTLS）、没有 token/principal，
+  RPC 层仍然不知道「谁在调用」。需要时在 mTLS 的 `SSL_get_peer_certificate`
+  之上再做身份映射；
+- **线程安全**：RPC 的读线程与 handler 写线程会并发使用同一个 `SSL*`，
+  OpenSSL 不承诺单个 SSL 对象跨线程并发安全。生产应把 TLS 收发收敛到单线程
+  事件循环，或换用专门的 TLS 栈；
+- **无 session 复用 / 0-RTT / 证书轮换**；示例也没有做 ALPN（RPC 不需要）；
+- **仅 POSIX**：`mkdtemp`、`timeval` 超时是 Linux 写法；
+- `go2cpp/network/http2/tls_transport.hpp` 的 `TlsTransport` 是 **HTTP/2
+  客户端专用**（带 ALPN、只有客户端），不能直接当 RPC 服务端复用；可借鉴的
+  是它的 `SSL_CTX` 配置与「默认校验证书」的安全默认值。
+
 ## 9. 性能
 
 环境：WSL2（Linux 6.x，12 vCPU），`.build-t3-rpc` Release（库 `-O3`、测试
