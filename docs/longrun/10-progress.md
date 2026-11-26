@@ -3313,3 +3313,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   TLS 握手分支无 E2E（仅编译 + URL 解析 + `ws://` 回归），已在 rpc.md 如实标注。
 - **tunnel.md Host 白名单**（`f3a0dbc`）：§9/§9.2 写明 `--domain` 模式 403 规则（display_host/domain/子域）、
   先于 `--metrics-token` 校验、路径模式保持旧行为、反代需 `proxy_set_header Host $host`。
+
+### 2026-11-26 19:40 本轮收尾（滚动复查通过 + 定时任务暂停 + 恢复入口）
+
+- **最终 HEAD** `8420e19`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 **0**。
+- **滚动复查**：`.build-p204` 重配 + 增量构建 **0 error**；`ctest -R 'rpc|tunnel_api|websocket'` **9/9 passed**；
+  `scripts/quick_regression.sh` **3/3 PASS**（fast 400,361 / fiber 337,434 / kinline 377,444）。
+- **本轮新增关闭**：rpc wss 支持（`73aff18`，URL 解析 +19 checks）+ **TLS 握手 E2E**（`8420e19`，自签 EC +
+  `SSL_accept`，`go2cpp_rpc_websocket_test` 93→**105 checks**，变异红→绿）；tunnel.md Host 白名单文档（`f3a0dbc`）；
+  docs 链接全量检查 **580 链接 / 0 断链**（无需修复）。
+- **定时任务**：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea` 已 **paused**（用户要求）。
+- **恢复入口**：读 `99-handoff-full.md` §13 → 本批记录 → 跑 `scripts/quick_regression.sh` +
+  `ctest --test-dir .build-p204`（376 口径，约 13 分钟）；剩余 3 个 P1（tunnel 明文 token / Windows TLS E2E /
+  relay_stop flaky 已接受）等决策；未覆盖组见 `module-status` §8.2。

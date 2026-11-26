@@ -333,4 +333,7 @@ python3 /UserData/CodexWorkSpace/Go2cpp/scripts/run_platform_tests.py --build-di
 
 1. 先读：本节 → `module-status-2026-11-26.md` §8 → 四份 v2 报告 → `10-progress.md` 尾部；
 2. 快速验证：`bash scripts/quick_regression.sh`（3 个 checks floor）→ `ctest --test-dir .build-p204`（约 13 分钟，376 口径）；
-3. 定时任务：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea`（15 分钟/轮，本会话）。
+3. 定时任务：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea` —— **2026-11-26 19:40 已暂停**（恢复：
+   `schedule_edit(active=true)` 或 `schedule_create` 重建；重建时把「当前状态」更新为 HEAD `8420e19`、ctest 376）。
+4. **19:40 最新**：HEAD `8420e19`；rpc wss 支持与 TLS E2E 已提交（`73aff18`/`8420e19`，105 checks）；
+   滚动复查 9/9 + 护栏 3/3 通过；定时任务已暂停。
