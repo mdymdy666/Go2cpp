@@ -3230,3 +3230,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `NormalizeInterval` 只夹**非法值**（<=0），正数（如 20 ms）保持原值；`lease.hpp` 注释同步。
   新增 `test_non_positive_interval_clamped`（0 ms → 60 ms 内 0 次发送）；**变异**（100→1）→
   `relay_heartbeat_test: 1 checks failed` 红 → 还原 → `all checks passed` 绿；12 用例全过。
+
+### 2026-11-26 17:00 debug overhead ON/OFF 复测（tools-v2 Top#3 闭环）
+
+- **双构建**：`.build-debug-on`（GO2CPP_DEBUG_DUMP=ON，518 目标 0 error、34 个库）vs `.build-p204`（OFF）；
+  用 `tests/bench/run_debug_overhead.sh`（N=200,000、3 轮中位）采集，**18/18 组合 3 轮有效**。
+- **结果（全开慢倍数）**：channel **3.62×**、mutex **6.78×**、spawn **1.53×**、timer **1.30×**、
+  resources **6.34×**、select **3.39×**（v5 基线 20.0/18.9/4.09/3.60/40.3/9.34×）；采样配置 **1.11–2.83×**。
+- **环境诚实标注**：采集机 loadavg 4.3–5.5（常驻 containerd/consul/dockerd/beam.smp，非本任务进程），非空载；
+  比值相对可比，绝对值不作严格基线；原始 TSV 被 .gitignore、仅本机留存。
+- **产物**：`docs/modules/debug.md` §8 新增复测表；`module-audit-tools-v2.md` Top#3 已修。

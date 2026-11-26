@@ -90,7 +90,7 @@
 
 ## 8 结论
 
-**评级**：正确性 **B+**（debug 4 独立 ctest 通过、19/20 测试注册；tools 4 个过滤通过；streams 旧「挂起」已复核不可复现）｜性能 **B-**（pq 无回归；debug overhead 只有过期 v5 数据）｜扩展性 **B+**（分层/裁剪清晰；测试注册易漏）｜安全 **B**（回环绑定强项；无 sanitizer/认证核实）｜文档 **B**（两篇齐全；注释与实现 4/8 不一致、行号待核）。
+**评级**：正确性 **B+**（debug 4 独立 ctest 通过、19/20 测试注册；tools 4 个过滤通过；streams 旧「挂起」已复核不可复现）｜性能 **B-**（pq 无回归；debug overhead 已按 v6/v7 复测（§8））｜扩展性 **B+**（分层/裁剪清晰；测试注册易漏）｜安全 **B**（回环绑定强项；无 sanitizer/认证核实）｜文档 **B**（两篇齐全；注释与实现 4/8 不一致、行号待核）。
 
 **判定：达标（有条件）**——无 P0/P1，无需修复/变异；旧 P2-7 前提被证伪，v2 的正确动作是**纠正台账 + 补 1 个未注册测试**，而非新增最小单测。因无 P0/P1，本轮**没有红→绿变异**；替代证据为：源码零 diff + 4 个独立 ctest 通过 + 3 个 tools 过滤通过 + 代码/文档交叉核对。
 
@@ -100,7 +100,7 @@
 |---|---|---|---|---|
 | 1 | P2 | 旧台账「debug 无单测」与树不符（`tests/debug` 20 个 test_*.cpp，19 注册） | 误导后续排期与验收 | 修订旧报告/台账，标注已证伪 |
 | 2 | P2 | `test_replay_sink_lifetime.cpp` 未进 CMake（`cmake/Go2CppTests.cmake` 无该源） | 回放 sink 生命周期无 ctest 门禁 | 注册独立 ctest 或并入 go2cpp_tests |
-| 3 | P2 | debug overhead 仅 v5 历史数据（`docs/modules/debug.md:355-379`） | 当前开销未知，可能误导容量规划 | 重建 ON/OFF 双构建，按 v7 复测 |
+| 3 | ~~P2~~ **已修** | debug overhead 仅 v5 历史数据 | **2026-11-26 复测**（`.build-debug-on` vs `.build-p204`，18/18 组合 3 轮有效）：全开慢倍数 channel 3.62× / mutex 6.78× / spawn 1.53× / timer 1.30× / resources 6.34× / select 3.39×（v5 为 20.0/18.9/4.09/3.60/40.3/9.34×）；采样 1.11–2.83× | 已写入 debug.md §8 |
 | 4 | P2 | 源码注释「默认 4」vs 实现 8（`docs/modules/debug.md:475`；`debug_event_ring.hpp:409/419`） | 读者误解采样率 | 改注释为 8 并加注释说明历史 |
 | 5 | P2 | HEAD 无 debug/tools ASan/UBSan 证据 | 11k 行 debug 实现无内存安全门禁 | 加 sanitizer 构建跑 debug ctest |
 | 6 | P2 | `run_diagnostic_e2e.sh` 14 项断言不在 ctest（`docs/modules/debug.md:457-460`） | 真实进程/socket 路径无 CI 门禁 | 注册为可选 ctest（超时保护） |
