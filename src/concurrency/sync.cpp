@@ -2701,11 +2701,15 @@ bool ConditionVariable::Wait(Mutex& mutex, const ContextPtr& context) {
         return abort_wait(false);
     }
 #if GO2CPP_DEBUG_RESOURCES
+    // P2/core-v2：m_waiters 是非原子 deque，此处已在注册表锁外；直接读
+    // size() 会与持锁 push_back/pop_front 构成 data race（TSan ON 配置实测
+    // 3 处）。改用原子计数（覆盖 m_single + m_waiters，语义即「等待者总数」）。
     GO2CPP_DEBUG_RESOURCE_EVENT_V5(
         kCvWait, m_impl->m_debug_resource, GO2CPP_DEBUG_BOUND_TASK(), 0, 0,
         ::go2cpp::debug::ResourceResult::kBlocked,
-        static_cast<std::uint32_t>(m_impl->m_waiters.size()), true, 0, -1, 0,
-        0);
+        static_cast<std::uint32_t>(m_impl->m_waiter_count.load(
+            std::memory_order_acquire)),
+        true, 0, -1, 0, 0);
 #endif
 
     try {
@@ -3233,8 +3237,11 @@ bool WaitGroup::Wait(const ContextPtr& context) {
         static_cast<std::uint64_t>(
             m_impl->m_ctr.count.load(std::memory_order_acquire)),
         ::go2cpp::debug::ResourceResult::kBlocked,
-        static_cast<std::uint32_t>(m_impl->m_waiters.size()), true, 0, -1, 0,
-        0);
+        // P2/core-v2：m_waiters 非原子，此处锁外；用原子镜像 waiter_count
+        // （与 CompleteWave 的 swap 竞争，TSan ON 配置实测）。
+        static_cast<std::uint32_t>(m_impl->m_ctr.waiter_count.load(
+            std::memory_order_acquire)),
+        true, 0, -1, 0, 0);
 #endif
 
     const WaitResult result = Await(waiter.get());

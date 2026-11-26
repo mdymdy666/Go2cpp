@@ -50,11 +50,12 @@
 #
 # 两种插桩配置（库与测试必须一致，否则 GO2CPP_DEBUG_RESOURCES 的 ABI 不同）：
 #   TSAN_DEBUG_DUMP=OFF：接近生产配置，不编译资源事件调试读（**默认**）；
-#   TSAN_DEBUG_DUMP=ON ：含 dump/回放插桩，会额外暴露 sync 调试读竞态。
-#     2026-11-26 实测：ON 配置下 tsan_primitives 报 9 个 data race，全部是
-#     sync.cpp:2704 的 `m_waiters.size()` 在 GO2CPP_DEBUG_RESOURCES 统计字段
-#     里锁外读取、与持锁 push_back/pop_front 竞争；属既有 sync 模块问题，
-#     不属于本次 P1-③ 范围，因此门禁默认用 OFF（实测 0 race）。
+#   TSAN_DEBUG_DUMP=ON ：含 dump/回放插桩，会暴露 sync 调试读竞态。
+#     2026-11-26 实测共 6 处：ConditionVariable::Wait（sync.cpp:2704）与
+#     WaitGroup::Wait（:3240）的 DEBUG 事件锁外读非原子 `m_waiters.size()`。
+#     **已修（core-v2）**：两处改用原子镜像（m_waiter_count / m_ctr.waiter_count），
+#     ON 配置复测 `race warnings total: 0` / `status: CLEAN`（/tmp/tsan_on_after2.txt），
+#     门禁默认仍用 OFF（更快；ON 用于 dump 插桩专项）。
 #     需要 ON 配置时请显式指定并换构建目录：
 #   TSAN_BUILD_DIR=/tmp/go2cpp-tsan-build-on TSAN_DEBUG_DUMP=ON \
 #   TSAN_OUT_DIR=/tmp/go2cpp_tsan_on tests/concurrency/run_tsan.sh

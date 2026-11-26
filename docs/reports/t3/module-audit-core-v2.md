@@ -17,6 +17,7 @@
 | `go2cpp_fiber_channel_test` | **337,434 checks / 0 failures** |
 | 改动后回归（select.hpp 排序） | 4 个目标重编 **20/20、0 error**；`fast_channel/fiber_channel/fiber_select/select_lockorder` **4/4 通过** |
 | **新增 `ForceWakeWaiters` 用例**（`test_channel.cpp`） | `go2cpp_tests` → `[test] all checks passed`；**变异**（删两处 `++woken;`）→ `[test] failures=1` 红 → 还原 → 绿 |
+| **TSan ON 配置**（`TSAN_DEBUG_DUMP=ON`） | 修复前 `race warnings: 3` / `status: RACES_OR_ERRORS`（CV `:2602/2704/2837`、WaitGroup `:2975/3147`）；修复后 **`race warnings total: 0` / `status: CLEAN`** |
 | 边界覆盖 | 空/满/关闭排空（`test_fast_channel`/`test_channel`/`test_fiber_channel`）、超时/取消（`test_primitives_cancel`/`test_sync_cancel_stress`）、单赢家与锁序（`test_select_lockorder`）、批量（`test_channel_batch`） |
 | 并发门禁 | `run_tsan.sh` 已扩为 7 个用例（`2816db6`：`tsan_select_stress` + fast/fiber 变体），默认 `TSAN_DEBUG_DUMP=OFF`、失败非零退出 |
 | 已知 flaky | `future_audit`/`park_wake_pair`（MinGW 时序，Linux 绿，旧记录）；本次 Linux 43/43 未见 |
@@ -128,6 +129,7 @@
 | 2 | P2 | `sync.md` 表格 5 行行号/文件纠偏 | 行号逐个 `grep -n` 核对 |
 | 3 | P2 | `scheduler.md` 表格 7 行行号/文件纠偏（含 `scheduler/scheduler.hpp` 真身） | 同上 |
 | 4 | P2 | `ForceWakeWaiters`（Doctor spurious wake）补回归用例 | `test_channel.cpp` +22 行；`go2cpp_tests` all passed；变异删 `++woken` → `failures=1` 红 → 还原绿 |
+| 5 | P2 | `sync.cpp` DEBUG 事件锁外读非原子 `m_waiters`（CV `:2704`、WaitGroup `:3240`） | 改用原子镜像 `m_waiter_count` / `m_ctr.waiter_count`；TSan ON **3 warnings → 0 / CLEAN** |
 
 ### 8.3 Top 问题表
 
@@ -138,6 +140,7 @@
 | 3 | **P2** | `GO2CPP_CONCURRENCY_HOT_FLAGS` 默认 `-fno-stack-protector`、`GO2CPP_TLS_INITIAL_EXEC` 默认 ON（`cmake/Go2CppModules.cmake:154-156,238-239`） | 未修；在安全基线/部署文档显式声明（改动会动性能默认，需决策） |
 | 4 | P3 | 无独立 `bench_fiber_channel` 目标（只有 `fiber-fc-*` 指标） | 记录；`go2cpp_fast_channel_bench` 已含 fc 场景，可接受 |
 | 5 | P3 | `fast-cap0` 历史 CV 24%，不适合 ≤5% 判据；cap0 阻塞路径测量需独占机器 | 记录；本轮负载下不可用已注明 |
+| 6 | **P2（已修）** | TSan ON 的 sync 调试读竞态（CV/WaitGroup） | 已修：原子镜像；ON 配置 `CLEAN`；`run_tsan.sh` 注释同步 |
 
 ## 附：可复跑命令
 
