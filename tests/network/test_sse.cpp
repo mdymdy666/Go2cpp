@@ -307,6 +307,42 @@ void test_cross_thread_socket_cancel() {
  * @brief 运行 SSE 协议、流生命周期和取消边界测试。
  * @return 无；测试失败计数由 test_support.h 统一维护。
  */
+/**
+ * @brief P1-5：SSE 默认写超时必须有限（10 s），慢消费者返回 Backpressure。
+ *
+ * @details 旧默认 `write_timeout = Duration::max()` 让慢消费者把写线程永久
+ *          阻塞（心跳/事件循环停摆）。默认改为 10 s；显式 `kNoTimeout`
+ *          保留旧行为。这里用 50 ms 短超时 + 对端不读来秒级验证超时路径，
+ *          同时断言默认值是 10 s（防止回归成无限）。
+ */
+void test_write_timeout_backpressure() {
+    GO2CPP_CHECK(go2cpp::sse::StreamOptions{}.write_timeout ==
+                 std::chrono::seconds(10));
+    GO2CPP_CHECK(go2cpp::sse::kNoTimeout ==
+                 go2cpp::net::Socket::Duration::max());
+
+    int pair[2]{};
+    GO2CPP_REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    auto server = go2cpp::net::Socket::FromFd(pair[0], AF_UNIX, SOCK_STREAM);
+    auto peer = go2cpp::net::Socket::FromFd(pair[1], AF_UNIX, SOCK_STREAM);
+    go2cpp::sse::StreamOptions options;
+    options.heartbeat_interval = std::chrono::milliseconds::zero();
+    options.max_event_bytes = 8U * 1024U * 1024U;
+    options.write_timeout = std::chrono::milliseconds(50);
+    go2cpp::sse::Stream stream(server, go2cpp::Context::Background(), options);
+    GO2CPP_REQUIRE(stream.start().ok());
+    // 对端故意不读：socket 发送缓冲填满后，写路径必须按 write_timeout 失败。
+    go2cpp::sse::Event event;
+    event.data = std::string(4U * 1024U * 1024U, 'x');
+    const auto result = stream.send(event);
+    GO2CPP_CHECK(!result.ok());
+    GO2CPP_CHECK(result.error == go2cpp::sse::Error::Backpressure);
+    // 失败后流进入 Failed：后续写入快速失败，不会继续阻塞。
+    GO2CPP_CHECK(!stream.send(event).ok());
+    server->close();
+    peer->close();
+}
+
 void run_sse_tests() {
     go2cpp_tests::announce("network sse");
     test_event_encoding();
@@ -315,4 +351,5 @@ void run_sse_tests() {
     test_context_cancellation();
     test_concurrent_producers();
     test_cross_thread_socket_cancel();
+    test_write_timeout_backpressure();
 }

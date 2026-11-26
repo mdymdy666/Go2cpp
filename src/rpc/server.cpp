@@ -96,7 +96,8 @@ class ServerImpl;
  */
 class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
    public:
-    ServerConnection(ServerImpl* server, std::unique_ptr<Transport> transport, FrameSpec spec,
+    ServerConnection(std::shared_ptr<ServiceRegistry> registry,
+                     std::unique_ptr<Transport> transport, FrameSpec spec,
                      std::size_t worker_threads, std::size_t max_pending,
                      bool inline_fast_sync, int inline_threshold_us);
     ~ServerConnection();
@@ -109,6 +110,12 @@ class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
 
     /// @brief 等待两个线程退出。
     void Join();
+
+    /// @brief 解除线程句柄但不等待（`Stop()` 超时后使用）。
+    ///
+    /// @details detach 后线程继续运行；连接对象由进程级保活列表持有，
+    ///          因此线程退出时访问 `this` 仍然安全（不会 UAF）。
+    void DetachThreads();
 
     /// @brief 两个线程是否都已退出（可回收）。
     bool Finished() const noexcept;
@@ -135,7 +142,13 @@ class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
     bool SendPayload(FrameType type, std::uint16_t flags, const std::vector<std::uint8_t>& payload);
     void EraseCancel(std::uint64_t call_id);
 
-    ServerImpl* m_server;                    ///< 所属服务端。
+    /// 服务注册表（而不是裸 `ServerImpl*`）。
+    ///
+    /// @details `Stop()` 超时会把连接交给进程级保活列表，此时 `ServerImpl`
+    ///          可能已经析构；handler 仍要通过注册表取 `BoundMethod`/服务
+    ///          对象，因此这里用 shared_ptr 延长注册表的生命周期，避免
+    ///          handler 恢复后访问已析构的服务实现（UAF）。
+    std::shared_ptr<ServiceRegistry> m_registry;
     std::unique_ptr<Transport> m_transport;  ///< 传输。
     FrameCodec m_codec;                      ///< 帧编解码（Encode/Feed 无共享状态，多线程可用）。
     std::mutex m_write_mutex;                ///< 串行化写（读线程与多个 worker 共用）。
@@ -179,10 +192,10 @@ class ServerImpl {
     ServerImpl& operator=(const ServerImpl&) = delete;
 
     /// @brief 注册表（可写，`Listen` 前）。
-    ServiceRegistry& Registry() noexcept { return m_registry; }
+    ServiceRegistry& Registry() noexcept { return *m_registry; }
 
     /// @brief 注册表（只读）。
-    const ServiceRegistry& Registry() const noexcept { return m_registry; }
+    const ServiceRegistry& Registry() const noexcept { return *m_registry; }
 
     /// @brief 开始监听。
     bool Listen(const Endpoint& endpoint);
@@ -213,7 +226,10 @@ class ServerImpl {
     void Reap();
 
     ServerOptions m_options;                 ///< 选项。
-    ServiceRegistry m_registry;              ///< 注册表。
+    /// 注册表：用 shared_ptr 持有，使连接/超时保活的 handler 在 ServerImpl
+    /// 析构后仍能安全访问服务实现（P0-2）。
+    std::shared_ptr<ServiceRegistry> m_registry =
+        std::make_shared<ServiceRegistry>();
     std::unique_ptr<TcpListener> m_listener; ///< 监听器。
     std::thread m_accept_thread;             ///< accept 线程。
     std::atomic<bool> m_running{false};      ///< 运行标志。
@@ -301,11 +317,11 @@ class StreamSenderImpl final : public StreamSender {
 // ServerConnection
 // ---------------------------------------------------------------------------
 
-ServerConnection::ServerConnection(ServerImpl* server, std::unique_ptr<Transport> transport,
-                                 FrameSpec spec, std::size_t worker_threads,
-                                 std::size_t max_pending, bool inline_fast_sync,
-                                 int inline_threshold_us)
-    : m_server(server),
+ServerConnection::ServerConnection(std::shared_ptr<ServiceRegistry> registry,
+                                 std::unique_ptr<Transport> transport, FrameSpec spec,
+                                 std::size_t worker_threads, std::size_t max_pending,
+                                 bool inline_fast_sync, int inline_threshold_us)
+    : m_registry(std::move(registry)),
       m_transport(std::move(transport)),
       m_codec(spec),
       m_worker_count(worker_threads == 0 ? 1 : worker_threads),
@@ -351,6 +367,17 @@ void ServerConnection::Join() {
     for (std::thread& worker : m_workers) {
         if (worker.joinable()) {
             worker.join();
+        }
+    }
+}
+
+void ServerConnection::DetachThreads() {
+    if (m_reader.joinable()) {
+        m_reader.detach();
+    }
+    for (std::thread& worker : m_workers) {
+        if (worker.joinable()) {
+            worker.detach();
         }
     }
 }
@@ -724,7 +751,7 @@ void ServerConnection::EraseCancel(std::uint64_t call_id) {
  * - 不变量：返回前该 call_id 的取消位已从 m_cancels 移除。
  */
 void ServerConnection::Process(const std::shared_ptr<PendingRequest>& request) {
-    const BoundMethod* bound = m_server->Registry().Find(request->method);
+    const BoundMethod* bound = m_registry->Find(request->method);
     if (bound == nullptr) {
         if (request->streaming) {
             static thread_local std::vector<std::uint8_t>* payload_slot = nullptr;
@@ -849,7 +876,7 @@ bool ServerImpl::Listen(const Endpoint& endpoint) {
     if (!listener) {
         return false;
     }
-    m_registry.Freeze();
+    m_registry->Freeze();
     m_listener = std::move(listener);
     m_port = m_listener->port();
     Endpoint actual = endpoint;
@@ -869,7 +896,7 @@ bool ServerImpl::AddConnection(std::unique_ptr<Transport> transport) {
         return false;
     }
     auto connection = std::make_shared<ServerConnection>(
-        this, std::move(transport), MakeFrameSpecFromOptions(m_options),
+        m_registry, std::move(transport), MakeFrameSpecFromOptions(m_options),
         m_options.worker_threads, m_options.max_pending_requests,
         m_options.inline_fast_sync_calls, m_options.inline_cost_threshold_us);
     {
@@ -885,7 +912,39 @@ bool ServerImpl::AddConnection(std::unique_ptr<Transport> transport) {
     return true;
 }
 
+namespace {
+
+/// 连续 accept 失败时的指数退避：1 → 2 → 4 → … → 100 ms（封顶）。
+int AcceptBackoffMs(int consecutive) {
+    int shift = consecutive - 1;
+    if (shift < 0) {
+        shift = 0;
+    }
+    if (shift > 7) {
+        shift = 7;
+    }
+    const int delay = 1 << shift;
+    return delay > 100 ? 100 : delay;
+}
+
+/// 进程级 accept 错误累计（日志里输出，作为轻量指标；rpc 模块不依赖 metrics）。
+std::atomic<std::uint64_t>& AcceptErrorCount() {
+    static std::atomic<std::uint64_t>* count =
+        new std::atomic<std::uint64_t>(0);
+    return *count;
+}
+
+}  // namespace
+
 void ServerImpl::AcceptLoop() {
+    // P0-3（高可用巡检）：accept 失败不能裸 continue——EMFILE/ENFILE/
+    // ENOBUFS 下监听 fd 仍可读，poll 立即就绪、accept 立即失败，空转会把
+    // accept 线程烧成 100% CPU 且无任何日志。
+    // `TcpListener::Accept` 已把 EAGAIN/EWOULDBLOCK/EINTR 归一成 `kOk`
+    // （那是正常轮询超时，不进入下面的错误分支）；真正的错误按指数退避
+    // 1–100 ms，并 1 s 限频记 ERROR（带累计次数）。
+    int consecutive_errors = 0;
+    std::chrono::steady_clock::time_point last_error_log{};
     while (m_running.load(std::memory_order_acquire)) {
         Status status;
         auto transport = m_listener->Accept(m_options.accept_poll_ms, &status);
@@ -893,7 +952,25 @@ void ServerImpl::AcceptLoop() {
             break;
         }
         if (transport) {
+            consecutive_errors = 0;
             AddConnection(std::move(transport));
+        } else if (!status.ok()) {
+            ++consecutive_errors;
+            const int backoff_ms = AcceptBackoffMs(consecutive_errors);
+            const std::uint64_t total =
+                AcceptErrorCount().fetch_add(1, std::memory_order_relaxed) + 1;
+            const auto now = std::chrono::steady_clock::now();
+            if (last_error_log == std::chrono::steady_clock::time_point{} ||
+                now - last_error_log >= std::chrono::seconds(1)) {
+                last_error_log = now;
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+                    << "server: accept failed: " << status.message
+                    << " (code=" << static_cast<int>(status.code)
+                    << "); backing off " << backoff_ms
+                    << " ms, consecutive=" << consecutive_errors
+                    << ", accept_errors_total=" << total;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
         }
         Reap();
     }
@@ -919,6 +996,35 @@ void ServerImpl::Reap() {
     }
 }
 
+namespace {
+
+/// 超时后仍未退出的连接：**故意泄漏**的进程级保活列表。
+///
+/// @details 永久阻塞的 handler 无法被 `Close()` 打断（Close 只关 transport）。
+///          若此时析构连接对象，handler 返回后的 `Process()`/`SendResponse()`
+///          会访问已释放内存（UAF）。把它们挂在这里既不 join 也不析构，
+///          线程可以安全跑完剩余代码；连接持有 `shared_ptr<ServiceRegistry>`，
+///          服务实现同样不会被 Server 析构带走。
+/// @note 用函数内 `new` 的静态对象避免静态析构顺序问题（这些对象本就不释放）。
+std::mutex& AbandonedConnectionsMutex() {
+    static std::mutex* mutex = new std::mutex();
+    return *mutex;
+}
+
+std::vector<std::shared_ptr<ServerConnection>>& AbandonedConnections() {
+    static std::vector<std::shared_ptr<ServerConnection>>* connections =
+        new std::vector<std::shared_ptr<ServerConnection>>();
+    return *connections;
+}
+
+void KeepAliveAbandonedConnection(
+    const std::shared_ptr<ServerConnection>& connection) {
+    std::lock_guard<std::mutex> lock(AbandonedConnectionsMutex());
+    AbandonedConnections().push_back(connection);
+}
+
+}  // namespace
+
 void ServerImpl::Stop() {
     std::lock_guard<std::mutex> lock(m_lifecycle_mutex);
     m_running.store(false, std::memory_order_release);
@@ -936,8 +1042,40 @@ void ServerImpl::Stop() {
     for (auto& connection : connections) {
         connection->Close();
     }
+    // P0-2（高可用巡检）：join 必须有总预算。用户 handler 没有服务端
+    // deadline 时可能永久阻塞，旧实现逐个 `Join()` 会让 Stop()/析构永久
+    // 挂起（systemd 只能 SIGKILL，丢在途响应）。
+    // 预算内先等 `Finished()`（reader + 全部 worker 已退出）再 Join（此时
+    // join 立即返回）；超时则 detach 线程 + 把连接移入进程级保活列表，
+    // 记 ERROR 后返回。这样 Stop 有界，且 handler 恢复后不会 UAF。
+    constexpr auto kJoinBudget = std::chrono::seconds(5);
+    const auto join_deadline = std::chrono::steady_clock::now() + kJoinBudget;
+    std::vector<std::shared_ptr<ServerConnection>> finished;
+    std::vector<std::shared_ptr<ServerConnection>> abandoned;
     for (auto& connection : connections) {
+        while (!connection->Finished() &&
+               std::chrono::steady_clock::now() < join_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (connection->Finished()) {
+            finished.push_back(connection);
+        } else {
+            abandoned.push_back(connection);
+        }
+    }
+    for (auto& connection : finished) {
         connection->Join();
+    }
+    if (!abandoned.empty()) {
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("rpc"))
+            << "server: stop timeout: " << abandoned.size()
+            << " connection(s) still running after 5000 ms (a handler is "
+               "blocked without a deadline); detaching threads and keeping "
+               "the connections alive to avoid use-after-free";
+        for (auto& connection : abandoned) {
+            connection->DetachThreads();
+            KeepAliveAbandonedConnection(connection);
+        }
     }
     m_connection_count.store(0, std::memory_order_release);
     m_listener.reset();

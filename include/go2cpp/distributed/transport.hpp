@@ -52,6 +52,12 @@ struct CoordinatorServerOptions {
     Duration accept_poll{100};           ///< accept 超时轮询周期（用于响应 Stop）。
     Duration io_timeout{2000};           ///< 单次连接读/写超时。
     std::size_t max_frame_bytes{1U << 20};  ///< 单帧上限（防御超大请求）。
+    /// 同时存活的连接上限；达到后 accept 到的新连接立即关闭（0 = 不限制）。
+    ///
+    /// @details 每连接一个 detached 线程：没有上限时慢客户端批量建连会把
+    ///          线程数与内存线性放大（巡检 P0-4）。默认 1024 与进程常见的
+    ///          `RLIMIT_NOFILE` 量级接近；超限只拒绝新连接，已有连接不受影响。
+    std::size_t max_connections{1024};
 };
 
 /**

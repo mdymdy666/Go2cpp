@@ -86,11 +86,22 @@ struct WebSocketMessage {
     bool text() const noexcept { return opcode == WebSocketOpcode::Text; }
 };
 
+/// 显式「无限超时」：传给 `WebSocketConfig::io_timeout` 可恢复旧行为
+/// （永久阻塞，仅建议在上层有 Context deadline / 外部 watchdog 时使用）。
+inline constexpr Socket::Duration kNoTimeout = Socket::Duration::max();
+
 /** @brief WebSocket 解析和背压限制。 */
 struct WebSocketConfig {
     std::size_t max_frame_payload{16 * 1024 * 1024};
     std::size_t max_message_payload{64 * 1024 * 1024};
-    Socket::Duration io_timeout{Socket::Duration::max()};
+    /// 单次读/写的绝对超时（默认 30 s）。
+    ///
+    /// @details 旧默认 `Duration::max()` 是无限阻塞：服务端按默认配置部署时，
+    ///          死连接（对端拔网线且无 FIN）会永久占住处理线程，直到进程
+    ///          重启（高可用巡检 P1-5）。默认改为 30 s；仍需旧语义的长连接
+    ///          （例如上层用 Context deadline 管理生命周期）显式传
+    ///          `net::kNoTimeout`。
+    Socket::Duration io_timeout{std::chrono::seconds(30)};
     bool auto_pong{true};
     bool validate_utf8{true};
     /// 发送超过 max_frame_payload 的消息时是否自动拆成 continuation 帧。

@@ -717,6 +717,66 @@ void TestEndToEnd() {
     }
 }
 
+/**
+ * @brief P0-1 回归：Stop() 的 WaitWorkers 超时后，析构必须等 worker 退出。
+ *
+ * @details 复现审计场景：worker 卡在用户事件回调（Emit）里超过 Stop 的
+ *          15 s 预算。修复前 `(void)WaitWorkers(...)` 丢弃超时，Stop 返回
+ *          后对象析构，worker 醒来在 HandshakeGuard::UntrackHandshake 中
+ *          访问已释放的 TunnelServer → ASan heap-use-after-free。
+ *          修复后 Stop 记录 ERROR 并返回（有界），析构阻塞到 worker 退出，
+ *          ASan 下无 UAF。本用例耗时 ~18 s，提供环境变量单独运行入口
+ *          （GO2CPP_TUNNEL_ONLY_STOP_TIMEOUT=1）。
+ */
+void TestStopTimeoutObjectLifetime() {
+    std::printf("[test] P0-1. Stop 超时 → 析构等待 worker（无 UAF）\n");
+    TunnelServerConfig config;
+    config.control_port = 0;
+    config.public_port = 0;
+    config.display_host = "127.0.0.1";
+    config.token = "stop-timeout-token";
+    config.accept_timeout_ms = 50;
+
+    auto server = std::make_unique<TunnelServer>(config);
+    std::atomic<bool> handler_entered{false};
+    server->set_event_handler([&](const std::string& message) {
+        if (message.find("control handshake failed") == std::string::npos) {
+            return;
+        }
+        handler_entered.store(true, std::memory_order_release);
+        // 18 s > Stop 的 15 s worker 预算：worker 必然跨过 Stop 的等待窗口；
+        // 修复前对象在 Stop 返回后立刻析构 → worker 收尾访问 this 即 UAF。
+        const auto deadline = Now() + std::chrono::seconds(18);
+        while (Now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+    go2cpp::ErrorPtr start_error;
+    TUNNEL_CHECK(server->Start(&start_error));
+    std::string dial_error;
+    TcpConn::Ptr control =
+        TcpConn::Dial("127.0.0.1", server->control_port(), 3000, &dial_error);
+    TUNNEL_CHECK(control != nullptr);
+    // 让 accept 线程把连接交给 worker，并让 worker 进入握手读等待。
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    const auto stop_begin = Now();
+    server->Stop();
+    const double stop_ms = MsBetween(stop_begin, Now());
+    TUNNEL_CHECK(stop_ms >= 14000.0);  // 必须命中超时分支
+    TUNNEL_CHECK(stop_ms < 25000.0);   // 且 Stop 有界返回，不是永久挂起
+    TUNNEL_CHECK(handler_entered.load(std::memory_order_acquire));
+
+    // 关键断言由 ASan 完成：析构会等 worker（~18 s）退出，期间对象有效，
+    // worker 醒来后的 UntrackHandshake / 连接关闭都不再触碰已释放内存。
+    server.reset();
+    // 给「没有生命周期保护」的实现（变异体）一个检测窗口：worker 会在
+    // ~18 s 时醒来并访问 this，若对象已析构，ASan 必须在这里报
+    // heap-use-after-free。修复后 worker 已在 reset() 内退出，本 sleep
+    // 只是让变异可复现（不影响结论）。
+    std::this_thread::sleep_for(std::chrono::seconds(5));
+}
+
 void TestAuth() {
     std::printf("[test] 5. 鉴权（token -> PSK 挑战应答）\n");
     // 错误 token：必须拿不到在线状态。
@@ -2395,6 +2455,12 @@ int main() {
                     g_failures);
         return g_failures == 0 ? 0 : 1;
     }
+    if (std::getenv("GO2CPP_TUNNEL_ONLY_STOP_TIMEOUT") != nullptr) {
+        TestStopTimeoutObjectLifetime();
+        std::printf("\n[summary] checks=%d failures=%d\n", g_checks,
+                    g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     TestProtocol();
     TestSubdomain();
     TestTcp();
@@ -2421,6 +2487,8 @@ int main() {
     TestMuxReceiveNotBlockedBySend();
     TestMuxStreamIdUniqueness();
     RunTunnelFeatureTests();
+    // P0-1：Stop 超时后延长对象生命周期（耗时 ~18 s，放最后）。
+    TestStopTimeoutObjectLifetime();
 
     std::printf("\n[summary] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

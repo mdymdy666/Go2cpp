@@ -1433,7 +1433,36 @@ TunnelServer::TunnelServer(TunnelServerConfig config)
     InitMetrics();
 }
 
-TunnelServer::~TunnelServer() { Stop(); }
+TunnelServer::~TunnelServer() {
+    Stop();
+    // P0-1（高可用巡检）：Stop() 的 WaitWorkers 有 15 s 预算；超时返回时
+    // detached worker 可能仍在 HandlePublic / HandleControl 的收尾路径上，
+    // 或阻塞在用户事件回调（Emit）里，并且持有 `this`。此时若按常规析构
+    // 释放成员/对象内存，worker 恢复后访问 m_* 即 use-after-free。
+    //
+    // 修复策略：把对象生命周期延长到 worker 真正退出——析构在这里阻塞等
+    // `active == 0`，等待期间对象、全部成员与 m_workers 记账块都保持有效。
+    // - 常规路径：Stop() 已 shutdown 所有连接并 cancel RelayPipe，worker 读
+    //   到 EOF/ECANCELED 后退出，等待是有限的（与 Stop 的超时无关）；
+    // - 病态路径：第三方回调永久阻塞时析构会一直等（进程退出由运维
+    //   SIGKILL），但绝不会出现悬空指针/崩溃。这是有意的取舍：宁可退出
+    //   变慢，也不释放仍被 worker 引用的对象。
+    // 注意：这里只用日志（不 Emit），避免析构本身再次进入用户回调。
+    const std::shared_ptr<WorkerRegistry> registry = m_workers;
+    std::size_t active_workers = 0;
+    {
+        std::lock_guard<std::mutex> lock(registry->mutex);
+        active_workers = registry->active;
+    }
+    if (active_workers > 0) {
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
+            << "[tunnel] WARN destructor: " << active_workers
+            << " worker(s) still running after Stop(); delaying object "
+               "destruction until they exit (prevents use-after-free)";
+        std::unique_lock<std::mutex> lock(registry->mutex);
+        registry->cv.wait(lock, [&registry] { return registry->active == 0; });
+    }
+}
 
 void TunnelServer::InitMetrics() {
     go2cpp::metrics::Registry& registry = go2cpp::metrics::Registry::Default();
@@ -2055,7 +2084,25 @@ void TunnelServer::Stop() {
         m_workers->stopping = true;
     }
     m_workers->cv.notify_all();
-    (void)WaitWorkers(kHeadTimeoutMs + 5000);
+    // P0-1（高可用巡检）：超时绝不能静默丢弃——detached worker 仍持有
+    // `this`（HandlePublic/HandleControl 的收尾与事件回调），Stop 返回后
+    // 调用方一旦析构对象，worker 醒来访问 m_* 就是 use-after-free。
+    // 这里记录「还有多少个 worker 没退出」；真正的生命周期保护在
+    // `~TunnelServer()`：析构会等到 active 归零才销毁对象（见该函数注释）。
+    constexpr int kStopWorkersBudgetMs = kHeadTimeoutMs + 5000;
+    if (!WaitWorkers(kStopWorkersBudgetMs)) {
+        std::size_t active_workers = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_workers->mutex);
+            active_workers = m_workers->active;
+        }
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "[tunnel] ERROR stop timeout: " << active_workers
+            << " worker(s) still running after " << kStopWorkersBudgetMs
+            << " ms; connections were force-closed. Object destruction will "
+               "block until every worker exits, so no worker can observe a "
+               "destroyed TunnelServer (use-after-free eliminated).";
+    }
     // T-04：协程运行时最后停：上面已 shutdown 所有在途连接，协程读到 EOF /
     // ECANCELED 后自行退出；Stop() 再等协程收尾并 join worker 线程。
     if (m_fiber_runtime) {
@@ -2092,13 +2139,113 @@ void TunnelServer::UntrackHandshake(TcpConn* conn) {
     m_inflight_handshake.erase(conn);
 }
 
+namespace {
+
+/// accept 失败日志的限频状态（EMFILE 下每毫秒都可能失败，不能每次都打日志）。
+struct AcceptErrorLogState {
+    std::chrono::steady_clock::time_point last_log{};
+};
+
+/// 是否是「监听 fd 仍可读、accept 却立刻失败」的资源耗尽错误。
+///
+/// @details 用平台原始错误码判断：Windows 的 `WSAEMFILE(10024)` /
+///          `WSAENOBUFS(10055)` 不在 `WsaToErrno` 的关键映射里，先归一
+///          反而识别不出来。
+bool IsAcceptResourceExhausted(int platform_error) {
+#if defined(_WIN32)
+    return platform_error == WSAEMFILE || platform_error == WSAENOBUFS;
+#else
+    return platform_error == EMFILE || platform_error == ENFILE ||
+           platform_error == ENOBUFS;
+#endif
+}
+
+/// 连续失败时的指数退避：1 → 2 → 4 → … → 100 ms（封顶）。
+int AcceptBackoffMs(int consecutive) {
+    int shift = consecutive - 1;
+    if (shift < 0) {
+        shift = 0;
+    }
+    if (shift > 7) {
+        shift = 7;
+    }
+    const int delay = 1 << shift;
+    return delay > 100 ? 100 : delay;
+}
+
+/**
+ * @brief 处理一次 accept 空返回：正常超时返回 0；资源耗尽退避并记 ERROR。
+ *
+ * @param listener_name [in] "control" / "public"（日志区分监听端口）。
+ * @param consecutive   [in,out] 连续资源错误数（成功 accept 后由调用方清零）。
+ * @param state         [in,out] ERROR 日志限频状态。
+ * @return 需要睡眠的毫秒数；0 表示这是正常轮询超时，不睡眠。
+ *
+ * ## 定位
+ * 巡检 P0-3：`accept()` 返回空即 `continue` 在 EMFILE/ENFILE/ENOBUFS 下是
+ * **忙等**——监听 fd 仍处于可读状态，poll 立即返回就绪、accept 立即失败，
+ * 循环把 CPU 烧到 100% 且没有任何日志。这里按平台错误码分类：
+ * - 非资源错误（poll 超时 / EINTR / 监听已关闭）：返回 0，正常回循环；
+ * - 资源耗尽：Prometheus 计数 `go2cpp_tunnel_accept_errors_total` 每次 +1，
+ *   ERROR 日志 1 s 限频（含连续次数与退避），并返回 1–100 ms 指数退避。
+ *
+ * ## 并发/失败语义
+ * 只在 accept 线程调用；不抛异常；退避期间 Stop() 最多多等 100 ms。
+ */
+int HandleAcceptFailure(const char* listener_name, int* consecutive,
+                        AcceptErrorLogState* state) {
+    const int platform_error = platform::LastSocketErrorCode();
+    if (!IsAcceptResourceExhausted(platform_error)) {
+        *consecutive = 0;
+        return 0;
+    }
+    ++(*consecutive);
+    const int delay = AcceptBackoffMs(*consecutive);
+    auto& counter = go2cpp::metrics::Registry::Default().GetCounter(
+        "go2cpp_tunnel_accept_errors_total",
+        "accept() resource-exhaustion failures on tunnel listeners "
+        "(EMFILE/ENFILE/ENOBUFS)");
+    counter.Inc();
+    const auto now = std::chrono::steady_clock::now();
+    if (state->last_log == std::chrono::steady_clock::time_point{} ||
+        now - state->last_log >= std::chrono::seconds(1)) {
+        state->last_log = now;
+        GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("tunnel.error"))
+            << "[tunnel] ERROR accept failed on " << listener_name
+            << " listener: platform_error=" << platform_error
+            << " (EMFILE/ENFILE/ENOBUFS: descriptor or buffer exhausted); "
+               "backing off "
+            << delay << " ms, consecutive=" << *consecutive
+            << ". New connections are refused until resources free up.";
+    }
+    return delay;
+}
+
+}  // namespace
+
 void TunnelServer::ControlAcceptLoop() {
+    int consecutive_accept_errors = 0;
+    AcceptErrorLogState accept_log_state;
     while (m_running.load(std::memory_order_acquire)) {
+        // 清掉上一次的错误码：poll 超时不会写 errno，不清零会把上次的
+        // EMFILE 残留误判成本次失败。
+#if defined(_WIN32)
+        ::WSASetLastError(0);
+#else
+        errno = 0;
+#endif
         TcpConn::Ptr conn =
             m_control_listener->Accept(std::max(50, m_config.accept_timeout_ms));
         if (!conn) {
+            const int backoff_ms = HandleAcceptFailure(
+                "control", &consecutive_accept_errors, &accept_log_state);
+            if (backoff_ms > 0) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(backoff_ms));
+            }
             continue;
         }
+        consecutive_accept_errors = 0;
         // 准入在 accept 线程完成：超限连接不 Spawn，避免 detached 线程爆炸。
         std::shared_ptr<ConnectionLease> lease = TryReserveConnection();
         if (!lease) {
@@ -2120,12 +2267,28 @@ void TunnelServer::ControlAcceptLoop() {
 }
 
 void TunnelServer::PublicAcceptLoop() {
+    int consecutive_accept_errors = 0;
+    AcceptErrorLogState accept_log_state;
     while (m_running.load(std::memory_order_acquire)) {
+        // 与 ControlAcceptLoop 同源：清错误码后再 accept，避免旧 EMFILE
+        // 残留被误判成本次失败（poll 超时不会写 errno）。
+#if defined(_WIN32)
+        ::WSASetLastError(0);
+#else
+        errno = 0;
+#endif
         TcpConn::Ptr conn =
             m_public_listener->Accept(std::max(50, m_config.accept_timeout_ms));
         if (!conn) {
+            const int backoff_ms = HandleAcceptFailure(
+                "public", &consecutive_accept_errors, &accept_log_state);
+            if (backoff_ms > 0) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(backoff_ms));
+            }
             continue;
         }
+        consecutive_accept_errors = 0;
         // 准入在 accept 线程完成：超限连接直接 503，不 Spawn 线程。
         std::shared_ptr<ConnectionLease> lease = TryReserveConnection();
         if (!lease) {

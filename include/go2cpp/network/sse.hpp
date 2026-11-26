@@ -115,6 +115,10 @@ struct Event {
     Result encode(std::string& output, std::size_t max_bytes = 0) const;
 };
 
+/// 显式「无限超时」：传给 `StreamOptions::write_timeout` 可恢复旧行为
+/// （慢消费者会永久阻塞写线程，仅在上层有取消/超时兜底时使用）。
+inline constexpr net::Socket::Duration kNoTimeout = net::Socket::Duration::max();
+
 /** @brief SSE 注释/心跳的默认限制。 */
 struct StreamOptions {
     /// 单条事件上限（**编码后**字节数）；send()/comment() 用它拒绝过大的写入。
@@ -123,8 +127,13 @@ struct StreamOptions {
     std::size_t max_event_bytes{1024 * 1024};
     /// 心跳间隔；tick() 与 refresh_heartbeat_locked() 使用，<=0 表示关闭心跳。
     std::chrono::milliseconds heartbeat_interval{std::chrono::seconds(15)};
-    /// 单次写超时；构造 ResponseWriter 时传入。
-    net::Socket::Duration write_timeout{net::Socket::Duration::max()};
+    /// 单次写超时（默认 10 s）；构造 ResponseWriter 时传入。
+    ///
+    /// @details 旧默认 `max()` = 无限阻塞：慢消费者（TCP 窗口 0）会让写线程
+    ///          永久阻塞，SSE 心跳停摆且同一线程上的广播一起被拖死（巡检
+    ///          P1-5）。默认 10 s，超时映射为 `Error::Backpressure`；需要旧
+    ///          语义时显式传 `sse::kNoTimeout`。
+    net::Socket::Duration write_timeout{std::chrono::seconds(10)};
     /// 是否加 X-Accel-Buffering: no；PrepareResponse() 读取，避免 nginx 缓冲。
     bool add_accel_buffering_header{true};
 };

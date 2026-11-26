@@ -23,6 +23,7 @@
 
 #include "go2cpp/distributed/transport.hpp"
 
+#include "go2cpp/logging/log.hpp"
 #include "go2cpp/network/socket.hpp"
 #include "go2cpp/relay/hub.hpp"
 #include "go2cpp/streams.hpp"
@@ -454,6 +455,8 @@ struct CoordinatorServer::Impl {
 };
 
 void CoordinatorServer::Impl::AcceptLoop() {
+    std::chrono::steady_clock::time_point last_reject_log{};
+    std::chrono::steady_clock::time_point last_spawn_error_log{};
     while (!stopping.load(std::memory_order_acquire)) {
         net::Socket::Ptr socket = listener->accept(options.accept_poll);
         if (!socket) {
@@ -462,6 +465,24 @@ void CoordinatorServer::Impl::AcceptLoop() {
             // 退避 1ms：EMFILE/ENFILE 这类**持续性**错误下裸 continue 会
             // 把 accept 线程烧成 100% CPU，且日志/指标都看不出异常。
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        // P0-4（高可用巡检）：连接上限。每连接一个 detached 线程，慢客户端
+        // 批量建连且无上限时线程/内存会被线性放大；超限连接 accept 后立即
+        // 关闭（TCP 已完成握手，只能 close 让对端看到 EOF），并限频记 ERROR。
+        if (options.max_connections != 0 &&
+            connections.load(std::memory_order_relaxed) >= options.max_connections) {
+            socket->close();
+            const auto now = std::chrono::steady_clock::now();
+            if (last_reject_log == std::chrono::steady_clock::time_point{} ||
+                now - last_reject_log >= std::chrono::seconds(1)) {
+                last_reject_log = now;
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("distributed"))
+                    << "[transport] ERROR connection rejected: max_connections ("
+                    << options.max_connections << ") reached, active="
+                    << connections.load(std::memory_order_relaxed)
+                    << "; existing connections are unaffected";
+            }
             continue;
         }
         // set_*_timeout 拒绝 0/负数；丢弃返回值会静默保持 max（无限阻塞），必须显式处理。
@@ -482,7 +503,30 @@ void CoordinatorServer::Impl::AcceptLoop() {
         }
         // detach + 计数：Stop() 关闭连接后等待 workers 归零，因此无需保存
         // 每个 std::thread 的句柄（保存反而要处理线程自移除的竞态）。
-        std::thread([this, connection] { Serve(connection); }).detach();
+        // P0-4：线程创建失败（EAGAIN/ENOMEM）时 std::thread 构造会抛
+        // std::system_error；旧实现无人捕获 → std::terminate（整个进程退出）。
+        // 这里回滚计数/注册并关闭连接，只记 ERROR，绝不让单条连接把进程带走。
+        try {
+            std::thread([this, connection] { Serve(connection); }).detach();
+        } catch (const std::exception &error) {
+            hub.Unregister(connection->key(), connection);
+            connection->Close();
+            connections.fetch_sub(1, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> lock(workers_mutex);
+                --workers;
+            }
+            workers_cv.notify_all();
+            const auto now = std::chrono::steady_clock::now();
+            if (last_spawn_error_log == std::chrono::steady_clock::time_point{} ||
+                now - last_spawn_error_log >= std::chrono::seconds(1)) {
+                last_spawn_error_log = now;
+                GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("distributed"))
+                    << "[transport] ERROR cannot spawn connection worker: "
+                    << error.what()
+                    << "; connection closed (process stays alive)";
+            }
+        }
     }
 }
 

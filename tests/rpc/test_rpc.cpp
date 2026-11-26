@@ -428,6 +428,63 @@ void TestQueueFull() {
     server.Stop();
 }
 
+/**
+ * @brief P0-2 回归：永久阻塞的 handler 不能让 Stop() 永久挂起。
+ *
+ * @details 修复前 `ServerImpl::Stop()` 对每个连接 `Join()`，handler 没有
+ *          服务端 deadline 且永久阻塞时 join 永不返回，Stop/析构永久挂起。
+ *          修复后 join 有 5 s 总预算：超时记 ERROR、detach 线程并把连接
+ *          移入进程级保活列表（handler 恢复后不会 UAF）；Stop 必须在预算
+ *          + 容差内返回。用例耗时约 5–10 s，可用
+ *          GO2CPP_RPC_ONLY_STOP_BUDGET=1 单独运行。
+ */
+void TestStopJoinBudgetWithBlockedHandler() {
+    Announce("stop: join budget with permanently blocked handler");
+    rpc::ServerOptions options;
+    options.inline_fast_sync_calls = false;  // 确保 handler 跑在 worker 线程
+    rpc::Server server(options);
+    ProbeService service;
+    RPC_CHECK(server.Register("Probe", &service));
+    rpc::Endpoint endpoint;
+    endpoint.host = "127.0.0.1";
+    endpoint.port = 0;
+    RPC_CHECK(server.Listen(endpoint));
+    if (!server.running()) {
+        return;
+    }
+    rpc::Client caller_client(server.address());
+    RPC_CHECK(caller_client.connected());
+
+    std::atomic<bool> call_done{false};
+    std::thread caller([&] {
+        UserId echoed;
+        (void)caller_client.TryCall("Probe.Block", &echoed, UserId{7});
+        call_done.store(true, std::memory_order_release);
+    });
+    const auto enter_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (service.entered() == 0 &&
+           std::chrono::steady_clock::now() < enter_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    RPC_CHECK(service.entered() > 0);
+
+    const auto stop_begin = std::chrono::steady_clock::now();
+    server.Stop();
+    const double stop_ms = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - stop_begin)
+                               .count();
+    std::printf("  stop elapsed=%.0f ms (budget=5000 ms)\n", stop_ms);
+    RPC_CHECK(stop_ms < 6000.0);   // 总预算 5 s + 容差：必须有界返回
+    RPC_CHECK(stop_ms >= 4000.0);  // handler 未放行，确实命中超时分支
+
+    // 放行 handler：worker 在 detach 后继续收尾；连接被进程级保活列表持有，
+    // 因此 handler 恢复后访问连接/注册表不会 UAF。
+    service.Release();
+    caller.join();
+    RPC_CHECK(call_done.load(std::memory_order_acquire));
+}
+
 void TestHandlerException(const std::string& address) {
     Announce("call: handler exception isolation");
     rpc::Client client(address);
@@ -811,6 +868,10 @@ void TestDisconnect(rpc::Server& server, const std::string& address) {
 }  // namespace
 
 int main() {
+    if (std::getenv("GO2CPP_RPC_ONLY_STOP_BUDGET") != nullptr) {
+        TestStopJoinBudgetWithBlockedHandler();
+        return Summary("rpc");
+    }
     rpc::Server server;
     UserService service;
     std::string address;
@@ -832,5 +893,7 @@ int main() {
     TestConcurrency(address);
     TestLatency(address);
     TestDisconnect(server, address);
+    // P0-2：Stop() 的 join 总预算（用独立 server，耗时约 5–10 s）。
+    TestStopJoinBudgetWithBlockedHandler();
     return Summary("rpc");
 }

@@ -1426,6 +1426,45 @@ void run_network_tests() {
     GO2CPP_JOIN_WITH_WATCHDOG(websocket_server, std::chrono::seconds(3));
     GO2CPP_CHECK(websocket_server_ok.load(std::memory_order_acquire));
 
+    // P1-5：WebSocketConfig 默认读/写超时必须是有限值（30 s）；显式
+    // kNoTimeout 才恢复旧的无限制语义。短超时 + 对端不读时，send 必须在
+    // 超时预算内返回 Timeout，而不是永久阻塞。
+    {
+        go2cpp::net::WebSocketConfig timeout_config;
+        GO2CPP_CHECK(timeout_config.io_timeout == std::chrono::seconds(30));
+        GO2CPP_CHECK(go2cpp::net::kNoTimeout ==
+                     go2cpp::net::Socket::Duration::max());
+        int timeout_pair[2]{};
+        GO2CPP_REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, timeout_pair) == 0);
+        auto timeout_server =
+            go2cpp::net::Socket::FromFd(timeout_pair[0], AF_UNIX, SOCK_STREAM);
+        auto timeout_peer =
+            go2cpp::net::Socket::FromFd(timeout_pair[1], AF_UNIX, SOCK_STREAM);
+        go2cpp::http::Request timeout_request;
+        timeout_request.method = go2cpp::http::Method::Get;
+        timeout_request.version = "HTTP/1.1";
+        timeout_request.target = "/timeout";
+        timeout_request.header.set("Host", "localhost");
+        timeout_request.header.set("Upgrade", "WebSocket");
+        timeout_request.header.set("Connection", "Upgrade");
+        timeout_request.header.set("Sec-WebSocket-Version", "13");
+        timeout_request.header.set("Sec-WebSocket-Key",
+                                   "dGhlIHNhbXBsZSBub25jZQ==");
+        timeout_config.io_timeout = std::chrono::milliseconds(50);
+        go2cpp::WebSocketResult timeout_handshake;
+        auto slow_ws = go2cpp::WebSocket::AcceptWithPending(
+            timeout_server, timeout_request, "", timeout_config,
+            &timeout_handshake);
+        GO2CPP_REQUIRE(slow_ws && timeout_handshake.ok());
+        // 对端不读：4 MiB 写满 socket 缓冲后必须按 50 ms 超时失败。
+        const auto slow_send =
+            slow_ws->send_binary(std::string(4U * 1024U * 1024U, 'x'));
+        GO2CPP_CHECK(!slow_send.ok());
+        GO2CPP_CHECK(slow_send.error == go2cpp::WebSocketError::Timeout);
+        timeout_peer->close();
+        timeout_server->close();
+    }
+
     // 原始帧边界：HTTP 请求和首个 masked 分片帧可以在同一次 recv 到达，
     // AcceptWithPending 必须保留 Parser 的剩余字节；服务端还必须拒绝未掩码帧。
     int pending_pair[2]{};

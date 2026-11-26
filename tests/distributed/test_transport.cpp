@@ -272,6 +272,37 @@ void TestMalformedFrameDoesNotKillServer() {
  *        会让客户端卡在 `ReadFrame`，旧实现持客户端锁做 IO，Close 只能干等
  *        io_timeout。
  */
+void TestMaxConnectionsRejectsExcess() {
+    go2cpp_tests::announce("transport.max_connections");
+    Coordinator coordinator(MakeOptions());
+    CoordinatorServerOptions options;
+    options.port = 0;
+    options.io_timeout = 500ms;
+    options.max_connections = 1;
+    CoordinatorServer server(coordinator, options);
+    GO2CPP_REQUIRE(server.Start().ok());
+
+    CoordinatorClient first("127.0.0.1", server.port());
+    GO2CPP_CHECK(first.Connect().ok());
+    GO2CPP_CHECK(first.connected());
+    // 给 accept 线程一点时间把第一条连接计入 active_connections。
+    std::this_thread::sleep_for(50ms);
+    GO2CPP_CHECK(server.active_connections() == 1);
+
+    // 第二条连接：服务端 accept 后立即关闭（不再起 worker 线程）。
+    // 客户端请求必须以失败结束，绝不能挂住或伪造成功。
+    CoordinatorClient second("127.0.0.1", server.port());
+    const auto rejected = second.RegisterService(ServiceRegistration{
+        "reject", "inst-1", "10.99.0.1:9000", "inst-1", 300ms});
+    GO2CPP_CHECK(!rejected.ok());
+    GO2CPP_CHECK(server.active_connections() == 1);
+
+    // 已有连接不受影响：上限只拒绝新连接。
+    GO2CPP_CHECK(first.Stats().active_leases == 0);
+    first.Close();
+    server.Stop();
+}
+
 void TestCloseInterruptsHangingCall() {
     go2cpp_tests::announce("transport.close_interrupts_call");
     auto listener = go2cpp::net::ListenTCP("127.0.0.1", 0, 16);
@@ -333,6 +364,7 @@ int main() {
     TestConcurrentClients();
     TestMalformedFrameDoesNotKillServer();
     TestCloseInterruptsHangingCall();
+    TestMaxConnectionsRejectsExcess();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {
