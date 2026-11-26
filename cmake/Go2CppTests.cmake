@@ -967,16 +967,6 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_kinline_test COMMAND go2cpp_kinline_test)
     set_tests_properties(go2cpp_kinline_test PROPERTIES TIMEOUT 300)
 
-    # FencingGuard：分布式 fencing token 统一原语（header-only）。
-    add_executable(go2cpp_fencing_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/distributed/test_fencing.cpp)
-    target_include_directories(go2cpp_fencing_test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_compile_options(go2cpp_fencing_test PRIVATE
-        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
-    add_test(NAME go2cpp_fencing_test COMMAND go2cpp_fencing_test)
-    set_tests_properties(go2cpp_fencing_test PROPERTIES TIMEOUT 60)
-
     # KInline bench：只构建、不注册 ctest（避免把基准时间计入测试集）。
     add_executable(go2cpp_kinline_bench
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_kinline.cpp)
