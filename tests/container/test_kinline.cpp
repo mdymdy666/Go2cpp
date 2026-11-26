@@ -2767,6 +2767,108 @@ void TestAllocationFailureInjection() {
         }
         KINLINE_CHECK(g_live_allocations == live_before);
     }
+
+    // 7) map：Rehash(32) 的 nodes 数组（第 2 次分配）失败；已分配的新桶
+    //    数组须回收，旧桶与 16 个元素保持不变。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            for (int i = 0; i < 16; ++i) {
+                map.emplace(i, i * 10);
+            }
+            check_map(map, 16);
+            ArmAllocationFailure(2);
+            bool threw = false;
+            try {
+                map.emplace(16, 160);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 16);
+            KINLINE_CHECK(map.emplace(16, 160).second);
+            check_map(map, 17);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 8) map：Rehash(32) 的 bucket_ids 数组（第 3 次分配）失败；nodes 与
+    //    新桶数组均须回收。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Map map;
+            for (int i = 0; i < 16; ++i) {
+                map.emplace(i, i * 10);
+            }
+            check_map(map, 16);
+            ArmAllocationFailure(3);
+            bool threw = false;
+            try {
+                map.emplace(16, 160);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_map(map, 16);
+            KINLINE_CHECK(map.emplace(16, 160).second);
+            check_map(map, 17);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 9) set：Rehash(32) 的 nodes 数组（第 2 次分配）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Set set;
+            for (int i = 0; i < 16; ++i) {
+                set.emplace(i);
+            }
+            check_set(set, 16);
+            ArmAllocationFailure(2);
+            bool threw = false;
+            try {
+                set.emplace(16);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_set(set, 16);
+            KINLINE_CHECK(set.emplace(16).second);
+            check_set(set, 17);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
+
+    // 10) set：Rehash(32) 的 bucket_ids 数组（第 3 次分配）失败。
+    {
+        const std::size_t live_before = g_live_allocations;
+        {
+            Set set;
+            for (int i = 0; i < 16; ++i) {
+                set.emplace(i);
+            }
+            check_set(set, 16);
+            ArmAllocationFailure(3);
+            bool threw = false;
+            try {
+                set.emplace(16);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            DisarmAllocationFailure();
+            KINLINE_CHECK(threw);
+            check_set(set, 16);
+            KINLINE_CHECK(set.emplace(16).second);
+            check_set(set, 17);
+        }
+        KINLINE_CHECK(g_live_allocations == live_before);
+    }
 }
 #endif  // GO2CPP_KINLINE_TEST_ALLOC_INJECTION
 

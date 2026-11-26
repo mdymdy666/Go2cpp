@@ -565,11 +565,12 @@ private:
             m_bucket_count = new_count;
             return;
         }
-        GO2CPP_KINLINE_TEST_ALLOC_HOOK();
-        Node** nodes = static_cast<Node**>(
-            ::operator new(sizeof(Node*) * m_heap_size));
+        Node** nodes = nullptr;
         size_type* bucket_ids = nullptr;
         try {
+            GO2CPP_KINLINE_TEST_ALLOC_HOOK();
+            nodes = static_cast<Node**>(
+                ::operator new(sizeof(Node*) * m_heap_size));
             GO2CPP_KINLINE_TEST_ALLOC_HOOK();
             bucket_ids = static_cast<size_type*>(
                 ::operator new(sizeof(size_type) * m_heap_size));
