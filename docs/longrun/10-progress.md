@@ -3095,3 +3095,20 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   统一原语/租约只管协调面/至少一次+幂等）。
 - **Redis 内联研究**：源码 clone 到 `E:\CodexWorkspace\redis`（listpack/sds/embstr/quicklist/dict/zset+hash 双编码）。
 - **验收报告 §9**（c37ac65）：当日成果全部入档。
+
+### 2026-11-26 Tests.cmake 单模块 OFF 守卫（残余风险清理）
+
+- **d450429**：`cmake/Go2CppTrimming.cmake` 的 `GO2CPP_FULL_MODULES` 改为扫描 core+upper 全清单
+  （任一模块 OFF → 退化到 `Go2CppCoreTests.cmake`）；`cmake/Go2CppCoreTests.cmake` 给
+  math/rand/path/container/config/compress/encoding/hash 测试加 `if (TARGET go2cpp_<mod>)` 守卫。
+- **红**：`-DGO2CPP_MODULE_CONTAINER=OFF` + `cmake --build .build-guard-trim1 --target go2cpp_container_test`
+  → `/usr/bin/ld: cannot find -lgo2cpp_container`（配置期成功、链接期失败）。
+- **绿**：同配置重配 `full=FALSE`、container_test 目标数 0、`go2cpp_hash_test` 构建通过；
+  `-DGO2CPP_CORE_ONLY=ON` 下 container_test 运行 `[container] all checks passed`；
+  默认全量 `full=TRUE`、container_test 目标数 9；`-DGO2CPP_MODULE_MATH=OFF` → `full=FALSE`、
+  math_test 目标数 0、`go2cpp_rand_test` 构建通过。
+- **未覆盖**：hash/path/config 的组合受模块依赖校验约束（hash OFF 需 config/os 链 OFF），
+  未逐一验证；`go2cpp_tests` 全量目标设计上仅全模块可用。
+- **定时任务**：接棒子 agent 无 `schedule_*` 权限（`schedule_list` 返回
+  `A delegated subagent cannot use scheduled tasks.`），旧任务
+  `schedule-9b4f5361-5fdf-4f70-8910-08abdc8f193c` 未能停止，需父/用户处理。
