@@ -3,7 +3,7 @@
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `d39f6600c52e01d06b6adca4b49333e5f1be9807`（`git log -1`，2026-11-26，revert distributed fencing）
 > **范围** `src/{network,tunnel,rpc,p2p,relay,distributed}/`、`include/go2cpp/{network,tunnel,rpc,p2p,relay,distributed}/`、`tests/{network,tunnel,rpc,p2p,relay}/`。注：任务清单里的 `src/relay_pipe/` 在真树**不存在**，等价实现为 `src/relay/relay_pipe.cpp` + `splice_pipe.cpp`（`cmake/Go2CppRelayPipe.cmake:20`）。`src/distributed/` 只读盘点，不出结论（用户已决定回滚分布式新代码）。
 > **方法** 只读审查（grep/read）+ 独立构建 `.build-t3-netaudit`（Release/Ninja/TLS=ON，55 步 0 error）+ 单目标运行既有测试/bench（`taskset -c 2`）。**未 commit、未改 src/include/cmake、未跑全量 ctest**（tunnel 全量 550 万 checks 太重）。
-> **工作区并发改动（非本报告产生）** 2026-11-26 14:00 有并行 agent 修改 `src/tunnel/server.cpp`（+49/−2，析构等待 worker 退出以防 UAF，`git diff` 可见）。本报告全部 `file:line` 以 **HEAD `d39f660` 的提交内容**为准；在该文件 1433 行之后，工作区行号需 +49 才是当前工作树位置。本次实测/构建（`.build-t3-netaudit`，13:57 完成）均基于 HEAD 代码。
+> **工作区并发改动（非本报告产生）** 2026-11-26 14:00–14:01 有并行 agent 修改 `src/tunnel/server.cpp`（+49/−2，析构等待 worker 退出以防 UAF）与 `tests/tunnel/test_tunnel.cpp`（+63，`TestStopTimeoutObjectLifetime` 回归）。本报告全部 `file:line` 以 **HEAD `d39f660` 的提交内容**为准；server.cpp 1433 行之后工作区行号需 +49。本次实测/构建（`.build-t3-netaudit`，13:57 完成）均基于 HEAD 代码。
 > **证据时效** `src/tunnel/` 最后一次改动为 `a1fdbfe`（11-24，C2 ACL），其提交信息自带 `tunnel_test 5,501,135 checks 0 failures`；此后至 HEAD 无 tunnel 源码改动 ⇒ 该数字对当前 HEAD 有效。p2p 最新改动 `cd8ba0a`/`d4e6019`（11-25），rpc 最新 `ad97846`（11-23，nothrow OOM 7 处）。
 
 ## 1 正确性
