@@ -125,6 +125,17 @@ if (GO2CPP_BUILD_TESTS AND GO2CPP_RPC_TESTS)
         target_include_directories(go2cpp_rpc_websocket_test PRIVATE ${GO2CPP_RPC_TEST_DIR})
         target_link_libraries(go2cpp_rpc_websocket_test PRIVATE
             go2cpp_rpc go2cpp_network)
+        # wss E2E 测试在进程内起 TLS 服务端（自签证书 + SSL_accept），
+        # 需要直接调用 OpenSSL；GO2CPP_WITH_TLS=OFF 时只编译占位用例。
+        if (GO2CPP_WITH_TLS)
+            target_link_libraries(go2cpp_rpc_websocket_test PRIVATE
+                OpenSSL::SSL OpenSSL::Crypto)
+            target_compile_definitions(go2cpp_rpc_websocket_test PRIVATE
+                GO2CPP_WITH_TLS=1)
+        else()
+            target_compile_definitions(go2cpp_rpc_websocket_test PRIVATE
+                GO2CPP_WITH_TLS=0)
+        endif()
         target_compile_options(go2cpp_rpc_websocket_test PRIVATE
             ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
         add_test(NAME go2cpp_rpc_websocket_test COMMAND go2cpp_rpc_websocket_test)
