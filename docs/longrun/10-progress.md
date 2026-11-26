@@ -3285,3 +3285,9 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **Go API 覆盖**（`a0fe15b`）：**956/3370 = 28.37%**（54 包）；52 包子集 942/3320/818 不变；明示「818/818」为弱口径。
 - **module-status 增量**（`5fb93f0`）：17 项关闭、3 个 P1 仍开放。
 - **并行中**：json 性能时效复核、tools 测试地图。
+
+### 2026-11-26 18:55 全量 ctest 新基线 376（全绿）
+
+- `.build-p204` 重配 + 增量构建（276 目标 0 error）后全量 ctest：**376 项 = 373 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**，`ctest_rc=0`。
+- 相对上一基线 374：新增 `go2cpp_tls_alpn`（0e58acd）与 `go2cpp_tools_k_inline_test`（1d4e35f）；本轮 `p2p_test_relay_stop` **通过**（flaky 未复现）。
+- 同期提交：`6b25a48`（json 基准不可复现时效说明）、`36d8b46`（31 篇历史模块报告加时效注，措辞「最新巡检见 v2，未逐条复核」）。
