@@ -3,7 +3,7 @@
 > **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，非 `E:\CodexWorkspace\Go2Cpp` 旧副本）｜**分支** `feat/isolated`｜**HEAD** `5270313`（2026-11-26）｜**工作树** 仅未跟踪 `scripts/run_tunnel_pair.py`。
 > **范围**：`include/go2cpp/tools/**`（13 个头，header-only）、`src/tools/**`（`control_flow.cpp` 354 行）、`include/go2cpp/debug/**`（13 个头）、`src/debug/**`（4 个 cpp，11,455 行）、`tests/{tools,debug}/**`、`tests/bench/bench_kinline.cpp`、`docs/modules/{tools,debug}.md`。
 > **构建/方法**：独立 `.build-datav2`（Ninja/Release）；只构建 debug 4 个独立目标 + `go2cpp_kinline_bench`；工具组源码自基线 `d39f660` **零 diff**（`git diff --stat d39f660..HEAD -- include/go2cpp/tools src/tools tests/tools include/go2cpp/debug src/debug tests/debug docs/modules/{tools,debug}.md` 为空），因此复用 14:28 构建的 `.build-p204/go2cpp_tests` 做过滤运行是有效的（但仅部分成功，见 §1）。
-> **结论先行**：**未发现 P0/P1**；**旧 P2-7「debug 模块无单元测试」不成立**——`tests/debug` 有 **20 个 `test_*.cpp`，19 个已注册**（go2cpp_tests 过滤子模块 + 4 个独立 ctest + 多个 demo/e2e）。遗留为 P2：e2e 未入 ctest、overhead 基线过期、源码注释与实现不一致、HEAD 无 sanitizer 证据。
+> **结论先行**：**未发现 P0/P1**；**旧 P2-7「debug 模块无单元测试」不成立**——`tests/debug` 有 **20 个 `test_*.cpp`，19 个已注册**（go2cpp_tests 过滤子模块 + 4 个独立 ctest + 多个 demo/e2e）。遗留 P2 中 **e2e 已注册为可选 ctest**（Top#6）、overhead 已复测（Top#3）、源码注释已修正；剩余为 HEAD 无 debug ASan 证据。
 
 ## 1 正确性
 
@@ -42,7 +42,7 @@
 
 - **KInlineVector/pq（tools 头）**：`taskset -c 2 ./.build-datav2/go2cpp_kinline_bench`（Release，单次进程，bench 内置多轮并打印 CV）：小 **1.39x**、中 **1.09x**、大 **0.96x**（CV 1.64–18.82%）。大档略低于 std（0.96），与数据组旧测 0.99 同量级，**无回归信号**；本轮未做 5 进程中位矩阵。
 - **debug 开销**：`docs/modules/debug.md:355-379` 明确声明表中 20.0×/18.9×/… 是 **v5（2026-10-21）历史基线，不能引用为当前开销**，且要求重建 ON/OFF 两套二进制复测。**本轮未复测**——这是工具组最大的性能证据缺口（P2），不是已知回归。
-- **debug e2e/CLI**：`tests/debug/run_diagnostic_e2e.sh` 14 项断言、`tools/cli` 213+91 断言均为脚本级，未在 ctest 默认集合；本轮未跑（P2）。
+- **debug e2e/CLI**：`run_diagnostic_e2e.sh` 已注册为可选 ctest `go2cpp_debug_e2e`（仅 `GO2CPP_DIAGNOSTIC=ON` 构建出现，TIMEOUT 180 / SKIP_RETURN_CODE 77；`.build-dbge2e` 实测 1/1 passed、PASS=14 FAIL=0）；`tools/cli` 213+91 断言仍为脚本级未入 ctest。
 
 ## 5 API 覆盖矩阵（抽样；未做全符号扫描）
 
@@ -61,7 +61,7 @@
 | debug/EventRing | Record/RecordSampled/Snapshot/ReadSince/Dump* | `test_debug_events.cpp`（`cmake:119`）、`test_debug_record_correctness.cpp`（`cmake:398`） | — |
 | debug/Dump | DumpScheduler/Fiber/Channel/.../BuildViewJson | `test_debug_dump.cpp`（`cmake:142`） | 六视图未逐一断言 |
 | debug/Server | Start/Stop/Register/Dump/HandleCommand | `test_debug_a2.cpp`（`cmake:141`） | 帧协议边界未单独覆盖 |
-| debug/Doctor | Start/Stop/Execute/deadlock_verdict | `test_diagnostic.cpp`（`cmake:180`）+ e2e 脚本 | e2e **不在 ctest** |
+| debug/Doctor | Start/Stop/Execute/deadlock_verdict | `test_diagnostic.cpp`（`cmake:180`）+ e2e 脚本 | e2e 已注册可选 ctest（`go2cpp_debug_e2e`，P2#6） |
 | debug/Breakpoints/Signal/Config/CLI | Add/Checkpoint、Install/PollOnce、Enabled/Parse、CLI | `cmake:120,121,122,133` | — |
 | debug/Resource | Register/Lookup/CaptureStack/FiberChain | `cmake:237,1277` | — |
 | debug/Replay lifetime | SetResourceReplaySink 生命周期 | `tests/debug/test_replay_sink_lifetime.cpp` **未注册**（仅 shell） | **P2 缺口** |
@@ -103,7 +103,7 @@
 | 3 | ~~P2~~ **已修** | debug overhead 仅 v5 历史数据 | **2026-11-26 复测**（`.build-debug-on` vs `.build-p204`，18/18 组合 3 轮有效）：全开慢倍数 channel 3.62× / mutex 6.78× / spawn 1.53× / timer 1.30× / resources 6.34× / select 3.39×（v5 为 20.0/18.9/4.09/3.60/40.3/9.34×）；采样 1.11–2.83× | 已写入 debug.md §8 |
 | 4 | P2 | 源码注释「默认 4」vs 实现 8（`docs/modules/debug.md:475`；`debug_event_ring.hpp:409/419`） | 读者误解采样率 | 改注释为 8 并加注释说明历史 |
 | 5 | P2 | HEAD 无 debug/tools ASan/UBSan 证据 | 11k 行 debug 实现无内存安全门禁 | 加 sanitizer 构建跑 debug ctest |
-| 6 | P2 | `run_diagnostic_e2e.sh` 14 项断言不在 ctest（`docs/modules/debug.md:457-460`） | 真实进程/socket 路径无 CI 门禁 | 注册为可选 ctest（超时保护） |
+| 6 | ~~P2~~ **已修** | `run_diagnostic_e2e.sh` 14 项断言不在 ctest（`docs/modules/debug.md:457-460`） | 真实进程/socket 路径无 CI 门禁 | **2026-11-26 已注册**为可选 ctest `go2cpp_debug_e2e`（`cmake/Go2CppTests.cmake:196-215`，仅 `GO2CPP_DIAGNOSTIC=ON` 构建；TIMEOUT 180 / SKIP_RETURN_CODE 77；手动：`ctest --test-dir <build> -R debug_e2e --output-on-failure`）；`.build-dbge2e` 实测 1/1 passed（1.41 s，PASS=14 FAIL=0） |
 | 7 | ~~P2~~ **已澄清** | `streams` 过滤 >180 s 未返回 | 复核不可复现（3 次 58–63 ms / rc=0；旧二进制被重链覆盖，无阻塞 IO 路径） | 已澄清；ctest TIMEOUT 300 足够 |
 | 8 | ~~P2~~ **已核实（本轮）** | `tests/tools/test_k_inline.cpp` 此前**未注册**（`cmake:88-108` 确无）；本轮新增独立目标 + `add_test`：`cmake/Go2CppTests.cmake:1003-1018`（`go2cpp_tools_k_inline_test`） | 测试已进门禁：130 checks / 0 failures；ctest 1/1 passed | 已注册（本轮） |
 | 9 | P3 | debug.md 的 CMake 行号可能漂移（`:441-447`） | 文档时效 | 符号化行号 |

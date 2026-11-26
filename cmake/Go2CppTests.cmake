@@ -194,12 +194,25 @@ if (GO2CPP_BUILD_TESTS)
         set_tests_properties(go2cpp_ctx_cancel_test PROPERTIES TIMEOUT 120)
 
         # 独立 demo 进程：供 tests/debug/run_diagnostic_e2e.sh 从外部诊断。
-        # **不注册 ctest**：ctest 用例总数保持不变；端到端验收由脚本执行。
+        # P2#6：14 项真实进程/Unix socket 断言注册为可选 ctest——只在
+        # GO2CPP_DIAGNOSTIC=ON 的构建里出现（默认 OFF 构建用例数不变）。
+        # 脚本自起 demo 与 /tmp socket，无外部网络/证书依赖，末尾以 FAIL=0
+        # 决定退出码；缺 python3/demo 时 exit 77，配合 SKIP_RETURN_CODE 记
+        # SKIP 而非 FAIL。Windows 无 bash/Unix socket，显式排除。
         add_executable(go2cpp_diagnostic_demo
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/diagnostic_deadlock_demo.cpp)
         target_link_libraries(go2cpp_diagnostic_demo PRIVATE go2cpp_runtime)
         target_compile_options(go2cpp_diagnostic_demo PRIVATE
             ${GO2CPP_WARN_FLAGS})
+        if (NOT WIN32)
+            add_test(NAME go2cpp_debug_e2e
+                COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/run_diagnostic_e2e.sh
+                    ${CMAKE_CURRENT_BINARY_DIR})
+            set_tests_properties(go2cpp_debug_e2e PROPERTIES
+                TIMEOUT 180
+                SKIP_RETURN_CODE 77
+                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        endif()
     endif()
 
     # 并发原语补强：10 类结构压测 / 取消超时 / park-wake 配对 / 资源历史压力。
