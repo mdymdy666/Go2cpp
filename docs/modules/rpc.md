@@ -300,6 +300,14 @@ server.Register("User", &service, std::array<rpc::MethodBinding, 2>{
   当前消息剩余字节；服务端用 `WebSocket::Accept` 完成握手后
   `server.AddConnection(...)`，客户端 `WebSocket::Connect` 后构造
   `Client(std::unique_ptr<Transport>)`；
+  **wss 支持（2026-11-26）**：另提供
+  `WebSocketTransport::Connect(socket, "wss://host:port/path", WssOptions{})`——
+  `ws://` 与旧路径完全一致；`wss://` 先用 `net::http2::TlsTransport` 做 TLS
+  握手（默认校验证书链/主机名，`WssOptions::verify_peer=true`，可给 `ca_file`/
+  `ca_path`/`server_name`），再用本地 `socketpair` 把 TLS 字节流桥接给
+  `net::WebSocket`（`Socket` 是 final 具体类，无法直接注入 TLS 流）。限制：
+  仅 POSIX（Windows 返回 `kUnimplemented`）、只校验服务端证书（无 mTLS）、
+  URL 解析有单测（`ParseUrl`），TLS 握手分支尚未 E2E；
 - 自定义传输：实现 `Transport` 即可（共享内存、Unix socket、TLS 流等）。
 
 ### TLS 传输（示例）

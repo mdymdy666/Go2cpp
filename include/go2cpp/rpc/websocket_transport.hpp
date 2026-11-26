@@ -44,6 +44,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -51,13 +52,79 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
+#include "go2cpp/network/http2/tls_transport.hpp"
+#include "go2cpp/network/socket.hpp"
 #include "go2cpp/network/websocket.hpp"
 #include "go2cpp/rpc/status.hpp"
 #include "go2cpp/rpc/transport.hpp"
 
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 namespace go2cpp::rpc {
+
+namespace detail {
+
+/**
+ * @brief wss 的 TLS ↔ 本地 socketpair 桥接状态。
+ *
+ * @details `net::WebSocket` 只能跑在 `net::Socket` 上，而 `Socket` 是 final
+ *          的具体类、无法注入 TLS 字节流。wss 因此采用「TLS 终止到本地
+ *          socketpair」的桥接：后台线程把 `net::http2::TlsTransport` 解密出的
+ *          字节写进 socketpair 一端，WebSocket 使用另一端。
+ *
+ *          仅 POSIX 会实例化（`socketpair`）；Windows 分支保留结构以便头文件
+ *          跨平台编译，`Connect()` 在 Windows 上返回 kUnimplemented。
+ */
+struct WssState {
+    std::shared_ptr<net::http2::TlsTransport> tls;  ///< 已握手的 TLS 客户端。
+    int bridge_fd{-1};                              ///< socketpair 的桥接端。
+    std::thread to_socket;                          ///< TLS -> socketpair 线程。
+    std::thread to_tls;                             ///< socketpair -> TLS 线程。
+    std::atomic<bool> stop{false};                  ///< 停止标志。
+};
+
+#if !defined(_WIN32)
+/**
+ * @brief 停掉桥接线程并关闭桥接 fd（幂等；仅供 Close 路径调用）。
+ * @param state 桥接状态；空则直接返回。
+ * @note 先 `shutdown` 唤醒阻塞的 send/recv，再 `Cancel()` TLS 读，最后 join。
+ */
+inline void ShutdownWss(const std::shared_ptr<WssState>& state) noexcept {
+    if (state == nullptr) {
+        return;
+    }
+    state->stop.store(true, std::memory_order_release);
+    if (state->bridge_fd >= 0) {
+        (void)::shutdown(state->bridge_fd, SHUT_RDWR);
+    }
+    if (state->tls != nullptr) {
+        state->tls->Cancel();
+    }
+    if (state->to_socket.joinable()) {
+        state->to_socket.join();
+    }
+    if (state->to_tls.joinable()) {
+        state->to_tls.join();
+    }
+    if (state->bridge_fd >= 0) {
+        (void)::close(state->bridge_fd);
+        state->bridge_fd = -1;
+    }
+    if (state->tls != nullptr) {
+        state->tls->Close();
+    }
+}
+#else
+inline void ShutdownWss(const std::shared_ptr<WssState>&) noexcept {}
+#endif
+
+}  // namespace detail
 
 /**
  * @brief 基于 `net::WebSocket` 的 RPC 传输。
@@ -69,6 +136,68 @@ class WebSocketTransport final : public Transport {
      * @param socket WebSocket 对象（所有权共享）。
      */
     explicit WebSocketTransport(net::WebSocket::Ptr socket) : m_socket(std::move(socket)) {}
+
+    /**
+     * @brief wss 的 TLS 参数与 WebSocket 帧参数（`Connect(url)` 使用）。
+     *
+     * @details 默认值即安全默认：校验证书链 + 主机名。自签名证书仅测试时
+     *          显式 `verify_peer = false`。`ws://` 路径忽略这些 TLS 字段。
+     */
+    struct WssOptions {
+        bool verify_peer{true};                         ///< 校验证书链与主机名。
+        std::string ca_file;                            ///< 显式 CA（PEM）；空则系统信任库。
+        std::string ca_path;                            ///< CA 目录。
+        std::string server_name;                        ///< SNI/校验名；空则用 URL host。
+        std::chrono::milliseconds tls_timeout{10000};   ///< TLS 握手/单次 IO 超时。
+        net::WebSocketConfig websocket{};               ///< WebSocket 帧参数。
+    };
+
+    /// @brief 解析后的 WebSocket URL（`ParseUrl` 输出）。
+    struct WebSocketUrl {
+        std::string scheme;       ///< `"ws"` 或 `"wss"`。
+        std::string host;         ///< 主机（IPv6 不含方括号）。
+        std::uint16_t port{0};    ///< 端口（缺省 80/443）。
+        std::string target{"/"};  ///< 请求路径（含 query）。
+        std::string host_header;  ///< Host 头值（非默认端口带端口）。
+        /// @brief 是否 wss。
+        bool secure() const noexcept { return scheme == "wss"; }
+    };
+
+    /**
+     * @brief 解析 `ws://` / `wss://` URL。
+     * @param url 完整 URL，如 `wss://example.com:8443/rpc?x=1`。
+     * @param out 解析结果（非空）。
+     * @param status 失败时写入 kInvalidArgument；可为 nullptr。
+     * @return 成功 true。
+     */
+    static bool ParseUrl(std::string_view url, WebSocketUrl* out, Status* status);
+
+    /**
+     * @brief 在已连接的 TCP socket 上建立 RPC WebSocket 传输（ws 或 wss）。
+     *
+     * @details
+     * - `ws://`：直接做 WebSocket 握手（与旧路径完全一致，默认行为不变）；
+     * - `wss://`：先用 `net::http2::TlsTransport` 做 TLS 握手（证书/主机名
+     *   校验默认开启），再用本地 socketpair 把 TLS 字节流桥接给
+     *   `net::WebSocket`（见 `detail::WssState`）。
+     *
+     * @param connected_socket 已完成 TCP 连接、且尚未发送任何字节的 socket。
+     * @param url `ws://` 或 `wss://` URL；host 用于 Host 头，wss 时也用于 SNI。
+     * @param options TLS 与 WebSocket 参数。
+     * @param status 失败状态。
+     * @return 成功返回传输；失败返回 nullptr。
+     * @note wss 桥接仅 POSIX（依赖 socketpair）；Windows 返回 kUnimplemented。
+     */
+    static std::unique_ptr<WebSocketTransport> Connect(
+        net::Socket::Ptr connected_socket, std::string_view url,
+        const WssOptions& options, Status* status = nullptr);
+
+    /// @brief 便捷重载：使用默认 `WssOptions`（安全默认）。
+    /// @note 不写成 `const WssOptions& = WssOptions()`：`WssOptions` 是嵌套类，
+    ///       C++ 不允许在封装类完成前使用其默认成员初始化器（编译错误）。
+    static std::unique_ptr<WebSocketTransport> Connect(
+        net::Socket::Ptr connected_socket, std::string_view url,
+        Status* status = nullptr);
 
     ~WebSocketTransport() override { Close(); }
 
@@ -164,11 +293,13 @@ class WebSocketTransport final : public Transport {
         return static_cast<std::ptrdiff_t>(copied);
     }
 
-    /// @brief 关闭（发 Close 帧并唤醒读）。
+    /// @brief 关闭（发 Close 帧、停 TLS 桥接并唤醒读）。
     void Close() noexcept override {
         if (m_closed.exchange(true, std::memory_order_acq_rel)) {
             return;
         }
+        detail::ShutdownWss(m_wss);
+        m_wss.reset();
         if (m_socket != nullptr) {
             (void)m_socket->close(1000, "rpc shutdown");
         }
@@ -189,10 +320,269 @@ class WebSocketTransport final : public Transport {
     bool closed() const noexcept { return m_closed.load(std::memory_order_acquire); }
 
    private:
-    net::WebSocket::Ptr m_socket;      ///< WebSocket 对象。
+    net::WebSocket::Ptr m_socket;             ///< WebSocket 对象。
+    std::shared_ptr<detail::WssState> m_wss;  ///< wss 桥接状态（ws 时为空）。
     std::string m_pending;             ///< 当前消息未消费的字节。
     std::size_t m_offset = 0;          ///< `m_pending` 的读游标。
     std::atomic<bool> m_closed{false}; ///< 关闭标志。
 };
+
+// ---------------------------------------------------------------------------
+// wss 支持：URL 解析 + TLS 桥接客户端
+// ---------------------------------------------------------------------------
+
+inline bool WebSocketTransport::ParseUrl(std::string_view url, WebSocketUrl* out,
+                                         Status* status) {
+    const auto fail = [status](const char* message) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kInvalidArgument,
+                             std::string("websocket url: ") + message);
+        }
+        return false;
+    };
+    if (out == nullptr) {
+        return fail("null output");
+    }
+    const std::size_t scheme_end = url.find("://");
+    if (scheme_end == std::string_view::npos || scheme_end == 0) {
+        return fail("missing scheme");
+    }
+    std::string scheme(url.substr(0, scheme_end));
+    for (char& c : scheme) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    if (scheme != "ws" && scheme != "wss") {
+        return fail("scheme must be ws or wss");
+    }
+    const std::string_view rest = url.substr(scheme_end + 3);
+    const std::size_t authority_end = rest.find_first_of("/?");
+    const std::string_view authority = rest.substr(0, authority_end);
+    const std::string_view tail = authority_end == std::string_view::npos
+                                      ? std::string_view{}
+                                      : rest.substr(authority_end);
+    if (authority.empty()) {
+        return fail("empty host");
+    }
+    std::string host;
+    std::string_view port_text;
+    if (authority.front() == '[') {
+        const std::size_t close = authority.find(']');
+        if (close == std::string_view::npos) {
+            return fail("unterminated ipv6 host");
+        }
+        host.assign(authority.substr(1, close - 1));
+        const std::string_view after = authority.substr(close + 1);
+        if (!after.empty()) {
+            if (after.front() != ':') {
+                return fail("bad port");
+            }
+            port_text = after.substr(1);
+        }
+    } else {
+        const std::size_t colon = authority.rfind(':');
+        if (colon != std::string_view::npos) {
+            if (authority.find(':') != colon) {
+                return fail("ipv6 host must use brackets");
+            }
+            host.assign(authority.substr(0, colon));
+            port_text = authority.substr(colon + 1);
+        } else {
+            host.assign(authority);
+        }
+    }
+    if (host.empty()) {
+        return fail("empty host");
+    }
+    const std::uint16_t default_port = scheme == "wss" ? 443 : 80;
+    std::uint16_t port = default_port;
+    if (!port_text.empty()) {
+        if (port_text.size() > 5) {
+            return fail("bad port");
+        }
+        unsigned value = 0;
+        for (const char c : port_text) {
+            if (c < '0' || c > '9') {
+                return fail("bad port");
+            }
+            value = value * 10U + static_cast<unsigned>(c - '0');
+        }
+        if (value == 0 || value > 65535U) {
+            return fail("bad port");
+        }
+        port = static_cast<std::uint16_t>(value);
+    }
+    std::string target;
+    if (tail.empty()) {
+        target = "/";
+    } else if (tail.front() == '/') {
+        target.assign(tail);
+    } else {
+        target = "/" + std::string(tail);
+    }
+    std::string host_header = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+    if (port != default_port) {
+        host_header += ":" + std::to_string(port);
+    }
+    out->scheme = std::move(scheme);
+    out->host = std::move(host);
+    out->port = port;
+    out->target = std::move(target);
+    out->host_header = std::move(host_header);
+    if (status != nullptr) {
+        *status = Status::Ok();
+    }
+    return true;
+}
+
+inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
+    net::Socket::Ptr connected_socket, std::string_view url, Status* status) {
+    return Connect(std::move(connected_socket), url, WssOptions{}, status);
+}
+
+inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
+    net::Socket::Ptr connected_socket, std::string_view url,
+    const WssOptions& options, Status* status) {
+    WebSocketUrl parsed;
+    if (!ParseUrl(url, &parsed, status)) {
+        return nullptr;
+    }
+    if (connected_socket == nullptr) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kInvalidArgument,
+                             "websocket connect: null socket");
+        }
+        return nullptr;
+    }
+    if (!parsed.secure()) {
+        net::WebSocketResult result;
+        net::WebSocket::Ptr ws = net::WebSocket::Connect(
+            std::move(connected_socket), parsed.host_header, parsed.target,
+            options.websocket, &result);
+        if (ws == nullptr) {
+            if (status != nullptr) {
+                *status = Status(StatusCode::kUnavailable,
+                                 "websocket handshake: " + result.message);
+            }
+            return nullptr;
+        }
+        if (status != nullptr) {
+            *status = Status::Ok();
+        }
+        return std::unique_ptr<WebSocketTransport>(new WebSocketTransport(std::move(ws)));
+    }
+#if defined(_WIN32)
+    (void)options;
+    if (status != nullptr) {
+        *status = Status(StatusCode::kUnimplemented,
+                         "wss: TLS bridge requires POSIX socketpair");
+    }
+    return nullptr;
+#else
+    const std::string server_name =
+        options.server_name.empty() ? parsed.host : options.server_name;
+    std::unique_ptr<net::http2::TlsTransport> tls = net::http2::TlsTransport::CreateClient(
+        std::move(connected_socket), server_name, options.verify_peer,
+        options.tls_timeout, options.ca_file, options.ca_path);
+    if (tls == nullptr) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kFailedPrecondition,
+                             "wss: TLS client create failed (OpenSSL/CA config?)");
+        }
+        return nullptr;
+    }
+    std::string tls_error;
+    if (!tls->Handshake(&tls_error)) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kUnavailable,
+                             "wss tls handshake: " + tls_error);
+        }
+        return nullptr;
+    }
+    int pair[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kInternal, "wss: socketpair failed");
+        }
+        return nullptr;
+    }
+    net::Socket::Ptr ws_socket = net::Socket::FromFd(pair[1], AF_UNIX, SOCK_STREAM);
+    if (ws_socket == nullptr) {
+        (void)::close(pair[0]);
+        (void)::close(pair[1]);
+        if (status != nullptr) {
+            *status = Status(StatusCode::kInternal, "wss: wrap socketpair failed");
+        }
+        return nullptr;
+    }
+    auto state = std::make_shared<detail::WssState>();
+    state->tls = std::shared_ptr<net::http2::TlsTransport>(std::move(tls));
+    state->bridge_fd = pair[0];
+    std::unique_ptr<WebSocketTransport> transport(new WebSocketTransport(nullptr));
+    transport->m_wss = state;
+    state->to_socket = std::thread([state]() {
+        std::uint8_t buffer[16384];
+        for (;;) {
+            const std::size_t size = state->tls->Read(buffer, sizeof(buffer));
+            if (size == 0) {
+                if (state->stop.load(std::memory_order_acquire) || state->tls->Closed()) {
+                    break;
+                }
+                continue;  // 单次 IO 超时：继续等下一片。
+            }
+            std::size_t offset = 0;
+            while (offset < size) {
+                const ssize_t written = ::send(
+                    state->bridge_fd,
+                    reinterpret_cast<const char*>(buffer) + offset, size - offset, 0);
+                if (written <= 0) {
+                    state->stop.store(true, std::memory_order_release);
+                    break;
+                }
+                offset += static_cast<std::size_t>(written);
+            }
+            if (state->stop.load(std::memory_order_acquire)) {
+                break;
+            }
+        }
+        (void)::shutdown(state->bridge_fd, SHUT_RDWR);
+    });
+    state->to_tls = std::thread([state]() {
+        char buffer[16384];
+        for (;;) {
+            const ssize_t size = ::recv(state->bridge_fd, buffer, sizeof(buffer), 0);
+            if (size <= 0) {
+                break;
+            }
+            const std::size_t written = state->tls->Write(
+                reinterpret_cast<const std::uint8_t*>(buffer),
+                static_cast<std::size_t>(size));
+            if (written != static_cast<std::size_t>(size)) {
+                break;
+            }
+        }
+        state->stop.store(true, std::memory_order_release);
+        (void)::shutdown(state->bridge_fd, SHUT_RDWR);
+    });
+    net::WebSocketResult result;
+    net::WebSocket::Ptr ws = net::WebSocket::Connect(
+        std::move(ws_socket), parsed.host_header, parsed.target,
+        options.websocket, &result);
+    if (ws == nullptr) {
+        transport->Close();
+        if (status != nullptr) {
+            *status = Status(StatusCode::kUnavailable,
+                             "websocket handshake over tls: " + result.message);
+        }
+        return nullptr;
+    }
+    transport->m_socket = std::move(ws);
+    if (status != nullptr) {
+        *status = Status::Ok();
+    }
+    return transport;
+#endif
+}
 
 }  // namespace go2cpp::rpc

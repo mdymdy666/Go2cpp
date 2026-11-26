@@ -38,6 +38,39 @@ using namespace rpctest;
 }  // namespace
 
 int main() {
+
+    // wss：URL 解析最小单测（TLS 握手路径未 E2E；见 Connect 文档）。
+    {
+        go2cpp::rpc::WebSocketTransport::WebSocketUrl url;
+        go2cpp::rpc::Status st;
+        RPC_CHECK(go2cpp::rpc::WebSocketTransport::ParseUrl(
+            "ws://example.com/rpc", &url, &st));
+        RPC_CHECK_EQ(url.scheme, std::string("ws"));
+        RPC_CHECK_EQ(url.host, std::string("example.com"));
+        RPC_CHECK_EQ(url.port, static_cast<std::uint16_t>(80));
+        RPC_CHECK_EQ(url.target, std::string("/rpc"));
+        RPC_CHECK_EQ(url.host_header, std::string("example.com"));
+        RPC_CHECK(!url.secure());
+
+        RPC_CHECK(go2cpp::rpc::WebSocketTransport::ParseUrl(
+            "WSS://example.com:8443/rpc?x=1", &url, &st));
+        RPC_CHECK_EQ(url.scheme, std::string("wss"));
+        RPC_CHECK_EQ(url.port, static_cast<std::uint16_t>(8443));
+        RPC_CHECK_EQ(url.target, std::string("/rpc?x=1"));
+        RPC_CHECK_EQ(url.host_header, std::string("example.com:8443"));
+        RPC_CHECK(url.secure());
+
+        RPC_CHECK(go2cpp::rpc::WebSocketTransport::ParseUrl(
+            "wss://[::1]:443/x", &url, &st));
+        RPC_CHECK_EQ(url.host, std::string("::1"));
+        RPC_CHECK_EQ(url.host_header, std::string("[::1]"));
+
+        RPC_CHECK(!go2cpp::rpc::WebSocketTransport::ParseUrl(
+            "http://example.com/", &url, &st));
+        RPC_CHECK(st.code == go2cpp::rpc::StatusCode::kInvalidArgument);
+        RPC_CHECK(!go2cpp::rpc::WebSocketTransport::ParseUrl(
+            "ws:///path", &url, &st));
+    }
     Announce("websocket: handshake + rpc call + stream");
     rpc::Server server;
     UserService service;
