@@ -1198,6 +1198,126 @@ void TestMapBasics() {
     KINLINE_CHECK(map.begin() == map.end());
 }
 
+void TestMapEraseRange() {
+    Announce("unordered_map erase(first,last): empty/full/middle/cross-bucket");
+    // 全内联中间区间：last 为内联迭代器，旧实现删空内联后会继续 erase(end())。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        for (int i = 0; i < 6; ++i) {
+            map.emplace(i, i * 10);
+            reference.emplace(i, i * 10);
+        }
+        auto first = map.begin();
+        ++first;
+        auto last = first;
+        ++last;
+        ++last;
+        std::vector<int> removed;
+        for (auto it = first; it != last; ++it) {
+            removed.push_back(it->first);
+        }
+        auto returned = map.erase(first, last);
+        for (int key : removed) {
+            reference.erase(key);
+        }
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        KINLINE_CHECK(map.size() == reference.size());
+        if (returned != map.end()) {
+            KINLINE_CHECK(std::find(removed.begin(), removed.end(),
+                                    returned->first) == removed.end());
+        }
+    }
+    // 空区间：内联位置与堆位置都返回原迭代器，size/内容不变。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        for (int i = 0; i < 12; ++i) {
+            map.emplace(i, i);
+            reference.emplace(i, i);
+        }
+        auto inline_first = map.begin();
+        auto inline_same = map.erase(inline_first, inline_first);
+        KINLINE_CHECK(inline_same == inline_first);
+        KINLINE_CHECK(map.size() == 12);
+        auto heap_first = map.begin();
+        for (int i = 0; i < 10; ++i) {
+            ++heap_first;
+        }
+        auto heap_same = map.erase(heap_first, heap_first);
+        KINLINE_CHECK(heap_same == heap_first);
+        KINLINE_CHECK(map.size() == 12);
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+    }
+    // 全区间：内联 + 堆一次删空，返回 end()。
+    {
+        IntIntMap map;
+        for (int i = 0; i < 12; ++i) {
+            map.emplace(i, i);
+        }
+        auto returned = map.erase(map.begin(), map.end());
+        KINLINE_CHECK(returned == map.end());
+        KINLINE_CHECK(map.empty());
+        KINLINE_CHECK(map.begin() == map.end());
+    }
+    // 内联 -> 堆跨界区间。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        for (int i = 0; i < 12; ++i) {
+            map.emplace(i, i);
+            reference.emplace(i, i);
+        }
+        auto first = map.begin();
+        for (int i = 0; i < 5; ++i) {
+            ++first;
+        }
+        auto last = first;
+        for (int i = 0; i < 5; ++i) {
+            ++last;
+        }
+        std::vector<int> removed;
+        for (auto it = first; it != last; ++it) {
+            removed.push_back(it->first);
+        }
+        auto returned = map.erase(first, last);
+        for (int key : removed) {
+            reference.erase(key);
+        }
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        KINLINE_CHECK(map.size() == reference.size());
+        if (returned != map.end()) {
+            KINLINE_CHECK(std::find(removed.begin(), removed.end(),
+                                    returned->first) == removed.end());
+        }
+    }
+    // 跨桶区间：40 个元素（多桶）删前 20 个，再整体删空。
+    {
+        IntIntMap map;
+        std::unordered_map<int, int> reference;
+        for (int i = 0; i < 40; ++i) {
+            map.emplace(i, i * 3);
+            reference.emplace(i, i * 3);
+        }
+        auto last = map.begin();
+        for (int i = 0; i < 20; ++i) {
+            ++last;
+        }
+        std::vector<int> removed;
+        for (auto it = map.begin(); it != last; ++it) {
+            removed.push_back(it->first);
+        }
+        (void)map.erase(map.begin(), last);
+        for (int key : removed) {
+            reference.erase(key);
+        }
+        KINLINE_CHECK(map.size() == reference.size());
+        KINLINE_CHECK(DumpMap(map) == DumpStdMap(reference));
+        (void)map.erase(map.begin(), map.end());
+        KINLINE_CHECK(map.empty());
+    }
+}
+
 void TestMapRandom() {
     Announce("unordered_map random vs std::unordered_map (20k ops)");
     IntIntMap map;
@@ -1359,6 +1479,126 @@ void TestSetBasics() {
     set.clear();
     KINLINE_CHECK(set.empty());
     KINLINE_CHECK(set.begin() == set.end());
+}
+
+void TestSetEraseRange() {
+    Announce("unordered_set erase(first,last): empty/full/middle/cross-bucket");
+    // 全内联中间区间（旧实现崩溃路径）。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        for (int i = 0; i < 6; ++i) {
+            set.insert(i);
+            reference.insert(i);
+        }
+        auto first = set.begin();
+        ++first;
+        auto last = first;
+        ++last;
+        ++last;
+        std::vector<int> removed;
+        for (auto it = first; it != last; ++it) {
+            removed.push_back(*it);
+        }
+        auto returned = set.erase(first, last);
+        for (int value : removed) {
+            reference.erase(value);
+        }
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+        KINLINE_CHECK(set.size() == reference.size());
+        if (returned != set.end()) {
+            KINLINE_CHECK(std::find(removed.begin(), removed.end(), *returned) ==
+                          removed.end());
+        }
+    }
+    // 空区间：内联位置与堆位置。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        for (int i = 0; i < 12; ++i) {
+            set.insert(i);
+            reference.insert(i);
+        }
+        auto inline_first = set.begin();
+        auto inline_same = set.erase(inline_first, inline_first);
+        KINLINE_CHECK(inline_same == inline_first);
+        KINLINE_CHECK(set.size() == 12);
+        auto heap_first = set.begin();
+        for (int i = 0; i < 10; ++i) {
+            ++heap_first;
+        }
+        auto heap_same = set.erase(heap_first, heap_first);
+        KINLINE_CHECK(heap_same == heap_first);
+        KINLINE_CHECK(set.size() == 12);
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+    }
+    // 全区间：内联 + 堆一次删空。
+    {
+        IntSet set;
+        for (int i = 0; i < 12; ++i) {
+            set.insert(i);
+        }
+        auto returned = set.erase(set.begin(), set.end());
+        KINLINE_CHECK(returned == set.end());
+        KINLINE_CHECK(set.empty());
+        KINLINE_CHECK(set.begin() == set.end());
+    }
+    // 内联 -> 堆跨界区间。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        for (int i = 0; i < 12; ++i) {
+            set.insert(i);
+            reference.insert(i);
+        }
+        auto first = set.begin();
+        for (int i = 0; i < 5; ++i) {
+            ++first;
+        }
+        auto last = first;
+        for (int i = 0; i < 5; ++i) {
+            ++last;
+        }
+        std::vector<int> removed;
+        for (auto it = first; it != last; ++it) {
+            removed.push_back(*it);
+        }
+        auto returned = set.erase(first, last);
+        for (int value : removed) {
+            reference.erase(value);
+        }
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+        KINLINE_CHECK(set.size() == reference.size());
+        if (returned != set.end()) {
+            KINLINE_CHECK(std::find(removed.begin(), removed.end(), *returned) ==
+                          removed.end());
+        }
+    }
+    // 跨桶区间：40 个元素删前 20 个，再整体删空。
+    {
+        IntSet set;
+        std::unordered_set<int> reference;
+        for (int i = 0; i < 40; ++i) {
+            set.insert(i);
+            reference.insert(i);
+        }
+        auto last = set.begin();
+        for (int i = 0; i < 20; ++i) {
+            ++last;
+        }
+        std::vector<int> removed;
+        for (auto it = set.begin(); it != last; ++it) {
+            removed.push_back(*it);
+        }
+        (void)set.erase(set.begin(), last);
+        for (int value : removed) {
+            reference.erase(value);
+        }
+        KINLINE_CHECK(set.size() == reference.size());
+        KINLINE_CHECK(DumpSet(set) == DumpStdSet(reference));
+        (void)set.erase(set.begin(), set.end());
+        KINLINE_CHECK(set.empty());
+    }
 }
 
 void TestSetRandom() {
@@ -2112,9 +2352,11 @@ int main() {
     TestStringAlgorithms();
     TestVectorAdapter();
     TestMapBasics();
+    TestMapEraseRange();
     TestMapRandom();
     TestMapAllocations();
     TestSetBasics();
+    TestSetEraseRange();
     TestSetRandom();
     TestSetAllocations();
     TestMapSetAliases();
