@@ -76,7 +76,7 @@
 2. **未初始化读**：`KInlineString` 默认构造写 `m_inline[0]='\0'`、桶数组 `memset` 清零；**无 MSan/Valgrind 证据**，ASan/UBSan 不检测未初始化读（沿旧结论）。
 3. **异常安全**：`Rehash` 已把节点/桶号收集进 try/catch，失败释放临时数组与新桶（`k_inline_unordered_map.hpp:532-585`）；`MigrateInlineToHeap` 同样 RAII（`:590-640`）；旧 P2-4 的 `operator new` 泄漏已修。**分配失败注入仍缺失**（P2）。
 4. **零 STL 容器依赖**：旧审计 grep=0；本轮未重跑 grep，标注为历史证据。
-5. **ASan/UBSan**：**本轮未重跑**（`.build-datav2` 为 Release）；不能把 `ff1cf42`/`2089811` 的 0 报告当作 HEAD 结论。这是本轮最大的证据缺口（P2）。
+5. **ASan/UBSan**：**部分已复核（2026-11-26）**——`.build-asan`（Debug + `-fsanitize=address,undefined`）下 KInline **376,940/0**、json parser **27,634/0**（`detect_leaks=1`，无任何 sanitizer 报告）；storage/encoding 仍未覆盖（P2 剩余）。不能把 `ff1cf42`/`2089811` 的旧 0 报告直接当 HEAD 结论。
 6. **其他**：区间 erase 的空指针解引用已消除；`erase(pos)` 对失效迭代器仍是 UB（与 std 一致）；未发现越界写。
 
 **结论**：无新增安全 P0/P1；第 5 项属验证缺口，不是产品缺陷。
@@ -100,7 +100,7 @@
 |---|---|---|---|---|
 | 1 | ~~P2~~ **已修** | `insert(first,last)`/`insert(initializer_list)` 无测试 | **已补 4 组用例**（`test_kinline.cpp:1323/1399/1706/1773`，+195 行）；checks 376,940→**377,026**；变异（漏插最后一个）→ 断言失败红 → 还原绿 |
 | 2 | P2 | 无分配失败注入（`test_kinline.cpp` 仅计数） | OOM 异常路径不可测 | 加 `g_fail_after` 开关覆盖 Rehash/Migrate/InsertNode |
-| 3 | P2 | HEAD 未重跑 ASan/UBSan（`.build-datav2` Release） | 本轮安全结论靠历史证据 | 建 `.build-datav2-asan` 跑 kinline |
+| 3 | **部分关闭** | HEAD 未重跑 ASan/UBSan | **KInline 376,940/0 + json 27,634/0 已复核**（`.build-asan`，0 sanitizer）；storage/encoding 未覆盖 | 补 storage/encoding ASan |
 | 4 | P2 | `sync_writes=false`（`kv.hpp:48`） | 崩溃可能丢最后一段已确认写 | 部署文档提示或 durability 档位 |
 | 5 | P2 | storage bench 基线为 2026-10-21，未在 HEAD 复跑 | 持久化性能回归未知 | 本轮后补 `go2cpp_kv_bench` n=5 |
 | 6 | P2 | 文档行号未逐条复核（`k-inline-containers.md`、`storage-kv.md`） | 文档时效不可断言 | 下一轮符号化行号 |

@@ -3193,3 +3193,11 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **debug 注释默认值**（tools-v2 P2#4）：`debug_event_ring.hpp:409/419`「默认 4」→「默认 8」
   （实现 `kDefaultResourceEventSampleEvery=8`，`debug_event_ring.cpp:1491`）；`docs/modules/debug.md` 的
   「留待源码轮次修」同步更新。重编 74/74、`go2cpp_tests` all checks passed、replay-sink `failures=0 callbacks=4821`。
+
+### 2026-11-26 16:10 json parser ASan/UBSan 复核（数据组 sanitizer 缺口 2/4）
+
+- `.build-asan`（Debug + `-fsanitize=address,undefined -fno-omit-frame-pointer`）构建并运行
+  `go2cpp_json_test_json_parser`：**ALL TESTS PASSED (27,634 checks, 287 ms)**，`detect_leaks=1` 下
+  **0** 条 ASan/UBSan 报告。
+- 同源性：json 源码最后改动 `87d8422`（11-24），ASan 构建/运行于 16:08 之后 ⇒ 对 HEAD 有效。
+- 覆盖进展：KInline（376,940/0）+ json（27,634/0）已有 HEAD 同源 sanitizer 证据；**storage/encoding 仍未覆盖**（记录）。
