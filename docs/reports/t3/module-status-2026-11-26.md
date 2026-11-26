@@ -116,7 +116,7 @@ T3 四份巡检的 4 个 P0（tunnel Stop UAF、rpc Stop 永久挂、accept 忙�
 - **P1**：① tunnel 控制连接明文 token（`client.cpp:577-583`，需协议 v2）；② Windows TLS E2E（Schannel 已实现，需实机）；
   ③ `p2p relay_stop` flaky（10 次 3 红，按 B 接受）。
 - **P2**：tunnel 延迟（T-04 2 ms poll，性能路径待决策）；rpc 无 TLS/认证（内网假设）；`WebSocketTransport` 无 wss；
-  storage `sync_writes=false`（耐久性取舍）；storage bench 复跑（进行中）；KInline `inline_capacity()` 无专项；
+  storage `sync_writes=false`（耐久性取舍，已补 §4.5 档位文档）；storage bench 5 轮已复跑（无可比基线，见 data-v2 Top#5）；KInline `inline_capacity()` 已补（`962bd98`，377,444 checks）；
   `debug.md` 行号（已核 50+，余为准确项）；tools 3 个脚本测试默认 SKIP。
 - **未覆盖组**（范围外，未在 HEAD 复测）：media/app/bento/frame/go_api/monitor/rd_net/leveldb/cache/bufio/distributed。
 - **验收**：仍 **有条件通过**；API **v0.9.0-rc1**（冻结待用户点头）。
