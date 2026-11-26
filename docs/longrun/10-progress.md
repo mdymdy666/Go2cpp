@@ -3303,3 +3303,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **护栏自检**：`bash scripts/quick_regression.sh` → fast 400,361 / fiber 337,434 / kinline **377,444**，
   `[RESULT] PASS`（kinline floor 377,026 仍满足）。
 - **并行中**：rpc `WebSocketTransport` wss 支持（`websocket_transport.hpp` 在改）、`tunnel.md` Host 约束文档。
+
+### 2026-11-26 19:25 rpc wss 支持 + tunnel 文档（含编译错误修复）
+
+- **rpc wss**（`73aff18`）：`WebSocketTransport` 新增 `wss://`——`WssOptions`（`verify_peer` 默认 true、CA/SNI/超时）、
+  `ParseUrl`（小写化 scheme、IPv6 方括号、默认 80/443、非默认端口 host_header）、TLS→本地 socketpair 桥接
+  （`Socket` 是 final，无法注入 TLS 流）。修复 agent 遗留的 C++ 编译错误（嵌套类默认参数 `WssOptions()` 非法 →
+  改为显式重载）。测试 `test_rpc_websocket` **74 → 93 checks / 0 failures**（+19 URL 用例）。**未验证**：
+  TLS 握手分支无 E2E（仅编译 + URL 解析 + `ws://` 回归），已在 rpc.md 如实标注。
+- **tunnel.md Host 白名单**（`f3a0dbc`）：§9/§9.2 写明 `--domain` 模式 403 规则（display_host/domain/子域）、
+  先于 `--metrics-token` 校验、路径模式保持旧行为、反代需 `proxy_set_header Host $host`。
