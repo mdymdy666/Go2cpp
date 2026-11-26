@@ -160,7 +160,7 @@ panic 会丢最后一段已确认写**：窗口至少包含用户态 WAL 缓冲�
 
 `sync_writes = true` 时，每次 `Write` 返回前 `fdatasync`；并发写者走 group commit
 （一次 fsync 覆盖一批，见 §4.3），崩溃后由 WAL 重放恢复全部已确认写
-（`tests/storage/kv_recovery_test.cpp` 的 `fork + SIGKILL` 用例覆盖）。
+（已核实：`tests/storage/kv_recovery_test.cpp`，ctest 名 `go2cpp_kv_recovery_test`，22 checks / 0 failures，`fork + SIGKILL` 用例覆盖）。
 
 **何时必须开 `true`**：数据不可重建且丢失需要人工修复——元数据、账本/计费、
 审计日志、任务状态、幂等键、用户提交的权威记录；或部署环境掉电/强杀是常态，
