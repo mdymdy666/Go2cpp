@@ -11,10 +11,11 @@ if ! command -v openssl >/dev/null 2>&1; then
   echo "SKIP: 未安装 openssl"
   exit 0
 fi
-if [ ! -f "$CERT" ]; then
-  openssl req -x509 -newkey rsa:2048 -keyout "$KEY" -out "$CERT" \
-    -days 1 -nodes -subj "/CN=localhost" >/dev/null 2>&1
-fi
+# 证书只有 1 天有效期；复用 /tmp 中的旧证书会在次日过期导致握手失败，
+# 因此每次重新生成（ctest 反复运行时尤其重要）。
+rm -f "$CERT" "$KEY"
+openssl req -x509 -newkey rsa:2048 -keyout "$KEY" -out "$CERT" \
+  -days 1 -nodes -subj "/CN=localhost" >/dev/null 2>&1
 
 openssl s_server -alpn h2 -accept "$PORT" -cert "$CERT" -key "$KEY" -www \
   >/tmp/s_server.log 2>&1 &

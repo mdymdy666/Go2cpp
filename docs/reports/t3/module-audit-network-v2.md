@@ -72,7 +72,7 @@
 | rpc | Client/Server/Stream/Registry/Transport | `test_rpc_api_surface.cpp` 184 checks + protocol 206 + rpc 166 | `WebSocketTransport` 无 wss/TLS；自定义 Transport 的 Close 唤醒契约无测试 |
 | p2p | stun/turn/ice/channel/transport/signaling | `test_public_api_surface.cpp` 26 checks + 9 套 E2E（本轮未全跑） | `SignalingClient` 仅头文件内联，无网络 E2E；`RelayServer` 无鉴权按设计不测 |
 | relay | hub/lease/relay_pipe/splice_pipe | `relay_pipe_test`、`relay_lease_test` 通过 | `splice_pipe` 无独立用例（经 relay_pipe 间接覆盖） |
-| network | socket/http1/http2/TLS/ws/sse/hook | `network_api_coverage_t3_test` 通过；20,808 行测试 | **`tls_schannel.hpp`（1,322 行）零自动化测试**；`tls_alpn` 仅构建不入 ctest；http3 无 ctest（`docs/modules/network.md:56` 已披露） |
+| network | socket/http1/http2/TLS/ws/sse/hook | `network_api_coverage_t3_test` 通过；20,808 行测试 | **`tls_schannel.hpp`（1,322 行）零自动化测试**；`tls_alpn` 已接入 ctest（2026-11-26，UNIX+OpenSSL 条件注册）；http3 无 ctest（`docs/modules/network.md:56` 已披露） |
 
 ## 6 安全（6 项）
 
@@ -120,7 +120,7 @@
 | 7 | **P2** | rpc 无 TLS/无认证，任何可达端口可调全部方法 | `include/go2cpp/rpc/server.hpp:130-150`、`docs/modules/rpc.md:27` | 文档强约束 + TLS Transport 示例 |
 | 8 | ~~P2~~ **已修** | `Heartbeat(interval<=0)` 夹到 1 ms | `include/go2cpp/relay/lease.hpp:215,231` | **已改夹到 100 ms（2026-11-26）**：非法值（<=0）→100 ms，正数保持原值；新增断言用例（变异红→绿） |
 | 9 | **P2** | 文档缺口/滞后：`docs/modules/relay.md` 不存在；台账 C5 标 ❌ 但代码已 SaturatingAdd；p2p §6.4 TURN 表述未限定 RelayServer | `docs/modules/`、`ISSUES-LEDGER.md` C5、`p2p-nat-traversal.md:542-553` | 台账/文档归维护者；本组只改 tunnel.md:11 |
-| 10 | **P3** | STUN 头未校验 type 最高 2 位；`tls_alpn` 不入 ctest；`tls_schannel` 零测试 | `src/p2p/stun_message.cpp:322-350`、`cmake/Go2CppTests.cmake:554-558` | 低风险，列入后续 |
+| 10 | **P3** | STUN 头未校验 type 最高 2 位；~~`tls_alpn` 不入 ctest~~ **已修（2026-11-26）**；`tls_schannel` 零测试 | `src/p2p/stun_message.cpp:322-350`、`cmake/Go2CppTests.cmake:573-590` | 低风险，列入后续 |
 
 **不修（有理由）**：`RelayServer` 无来源鉴权（`turn.hpp:76-78` 明示简化，RFC 版 `TurnServer` 已覆盖）；`RPCServer` 服务对象裸指针契约（文档已声明，改 `shared_ptr` 破坏 API）；`distributed/` 架构问题（用户已暂停，不在本组结论内）。
 

@@ -570,14 +570,26 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_stream_state_test COMMAND go2cpp_stream_state_test)
     set_tests_properties(go2cpp_stream_state_test PROPERTIES TIMEOUT 180)
 
-    # TLS/ALPN 测试由 `openssl s_server` 提供对端，属非 hermetic 测试，
-    # 因此**不注册为 ctest**（避免无 openssl 的 CI 误报），只构建独立
-    # 二进制，由 scripts/verify_tls_alpn.sh 启动服务端后执行。
+    # TLS/ALPN 测试由 `openssl s_server` 提供对端，属非 hermetic 测试。
+    # scripts/verify_tls_alpn.sh 自包含（自签证书、起停 s_server），故注册
+    # 为 ctest；脚本缺 openssl 时 exit 0，为避免把「跳过」误报为通过，
+    # 仅在 UNIX 且 configure 期找到 openssl 时注册。
+    # 参数约定：位置参数 1 = 端口；BUILD_DIR 环境变量 = 构建目录。
     add_executable(go2cpp_tls_alpn_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_tls_alpn.cpp)
     target_link_libraries(go2cpp_tls_alpn_test PRIVATE go2cpp_runtime)
     target_compile_options(go2cpp_tls_alpn_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    find_program(GO2CPP_OPENSSL_EXECUTABLE openssl)
+    if(UNIX AND GO2CPP_OPENSSL_EXECUTABLE)
+        add_test(NAME go2cpp_tls_alpn
+            COMMAND ${CMAKE_COMMAND} -E env
+                BUILD_DIR=${CMAKE_BINARY_DIR}
+                bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify_tls_alpn.sh 18443)
+        set_tests_properties(go2cpp_tls_alpn PROPERTIES
+            TIMEOUT 120
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
 
     add_executable(go2cpp_connection_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/network/test_connection.cpp
