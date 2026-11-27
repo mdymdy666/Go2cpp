@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -332,6 +333,88 @@ void TestErrorValueSemantics() {
     }
 }
 
+// 8. length_error boundary: explicit kMaxFrameSize pre-check + defensive catch.
+//    Every path must return an error code instead of throwing, even when the
+//    declared length is 4 GiB / 2 GiB or a custom checksum throws length_error.
+void TestLengthErrorBoundary() {
+    std::printf("[extra] length-error boundary\n");
+
+    // (1) 4 GiB declared length (0xFFFFFFFF) is rejected before any allocation.
+    {
+        FrameCodec codec{RdrlSpec()};
+        const std::uint8_t header[12] = {'R', 'D', 'R', 'L', 1, 7, 0, 0,
+                                         0xFF, 0xFF, 0xFF, 0xFF};
+        std::vector<Frame> frames;
+        std::size_t consumed = 9;
+        Error err;
+        const bool ok = codec.Feed(header, sizeof(header), &frames, &consumed, &err);
+        CHECK(!ok);
+        CHECK(err.code == ErrorCode::kLengthExceeded);
+        CHECK(frames.empty());
+        CHECK(consumed == 0u);
+        CHECK(codec.BufferedBytes() == 0u);
+    }
+
+    // (2) max_payload=INT_MAX does not disable the implementation hard limit:
+    //     a 0x7FFFFFFF declared length (2 GiB-1) must be rejected, not buffered.
+    {
+        FrameSpec huge = RdrlSpec();
+        huge.max_payload = 2147483647;
+        FrameCodec codec(huge);
+        const std::uint8_t header[12] = {'R', 'D', 'R', 'L', 1, 7, 0, 0,
+                                         0xFF, 0xFF, 0xFF, 0x7F};
+        std::vector<Frame> frames;
+        std::size_t consumed = 9;
+        Error err;
+        const bool ok = codec.Feed(header, sizeof(header), &frames, &consumed, &err);
+        CHECK(!ok);
+        CHECK(err.code == ErrorCode::kLengthExceeded);
+        CHECK(err.message.find("kMaxFrameSize") != std::string::npos);
+        CHECK(frames.empty());
+        CHECK(consumed == 0u);
+        CHECK(codec.BufferedBytes() == 0u);
+    }
+
+    // (3) Encode mirror: a payload that makes total > kMaxFrameSize is rejected
+    //     with kPayloadTooLarge instead of attempting the allocation.
+    {
+        FrameSpec huge = RdrlSpec();
+        huge.max_payload = 2147483647;
+        FrameCodec codec(huge);
+        Frame frame;
+        frame.type = 9;
+        frame.payload.assign(go2cpp::frame::kMaxFrameSize - 12u - 4u + 1u, 0x5A);
+        std::vector<std::uint8_t> wire;
+        Error err;
+        const bool ok = codec.Encode(frame, &wire, &err);
+        CHECK(!ok);
+        CHECK(err.code == ErrorCode::kPayloadTooLarge);
+        CHECK(err.message.find("kMaxFrameSize") != std::string::npos);
+        CHECK(wire.empty());
+    }
+
+    // (4) Defensive catch: a custom checksum throwing std::length_error must be
+    //     converted to kLengthExceeded (and the partial buffer cleared), never
+    //     escape Feed(). The frame is hand-written so Encode is not involved.
+    {
+        FrameSpec spec = RdrlSpec();
+        spec.checksum = [](const std::uint8_t*, std::size_t) -> std::uint32_t {
+            throw std::length_error("simulated length_error");
+        };
+        FrameCodec codec(spec);
+        const std::uint8_t wire[19] = {'R', 'D', 'R', 'L', 1, 1, 0, 0, 3, 0,
+                                       0,   0,   0xAA, 0xBB, 0xCC, 0, 0, 0, 0};
+        std::vector<Frame> frames;
+        std::size_t consumed = 0;
+        Error err;
+        const bool ok = codec.Feed(wire, sizeof(wire), &frames, &consumed, &err);
+        CHECK(!ok);
+        CHECK(err.code == ErrorCode::kLengthExceeded);
+        CHECK(frames.empty());
+        CHECK(codec.BufferedBytes() == 0u);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -343,6 +426,7 @@ int main() {
     TestFeedSplitBoundaries();
     TestResetKeepsSpec();
     TestErrorValueSemantics();
+    TestLengthErrorBoundary();
     std::printf("[frame-extra] checks=%d failures=%d\n", g_checks, g_failures);
     if (g_failures != 0) {
         std::fprintf(stderr, "[frame-extra] FAILED: %d failures\n", g_failures);

@@ -41,6 +41,9 @@
  * - **越界**：帧头里的 `length > FrameSpec::max_payload` 在**帧头刚凑齐时**
  *   立即报 `kLengthExceeded`，不会按声明长度预分配、也不会把攻击者声明的
  *   超大载荷攒进内存（缓冲上限 = 一帧最大字节数，见 `FrameSpec::MaxFrameBytes`）。
+ *   即使 `max_payload` 被配成 `INT_MAX`，整帧字节数还受实现级硬上限
+ *   `kMaxFrameSize`（64 MiB）约束：超过时编码返回 `kPayloadTooLarge`、
+ *   解码返回 `kLengthExceeded`，同样**不会先分配内存再靠异常兜底**。
  * - **校验失败**：报 `kChecksumMismatch`。`FrameSpec::checksum` 为空表示不校验，
  *   此时帧尾少 4 字节，载荷被篡改也照样解出（由调用方自己承担）。
  *
@@ -100,6 +103,16 @@ inline constexpr int kMaxHeaderLen = 4096;
 inline constexpr std::size_t kMagicBytes = 4;
 /// 校验和字段字节数（放在帧尾，仅当启用校验时存在）。
 inline constexpr std::size_t kChecksumBytes = 4;
+/// 单帧总字节数（`header_len + payload + checksum`）的实现级硬上限：64 MiB。
+///
+/// @details 这是**与具体 `FrameSpec` 无关**的最后一道防线：`max_payload` 是
+///          `int`，可以被配到 2 GiB，但编解码器不会为超过本上限的帧做任何
+///          分配——`Encode` 对超限帧返回 `kPayloadTooLarge`，`Feed` 对超限
+///          的声明长度返回 `kLengthExceeded`。默认协议（RDRL 64 KiB、RDCH
+///          4 MiB）远低于此值，64 MiB 留出了足够余量；同时也让
+///          `std::vector::resize` 不可能因为超过 `max_size()` 而抛
+///          `std::length_error`（后者仍作为防御性 catch 保留）。
+inline constexpr std::size_t kMaxFrameSize = 64u * 1024u * 1024u;
 
 /**
  * @brief 默认校验和：CRC-32/IEEE。
@@ -126,8 +139,8 @@ enum class ErrorCode : std::uint8_t {
     kNone = 0,             ///< 成功。
     kInvalidArgument = 1,  ///< 出参为空，或 `data == nullptr` 但 `len != 0`。
     kInvalidSpec = 2,      ///< `FrameSpec` 非法（header_len / max_payload 越界）。
-    kPayloadTooLarge = 3,  ///< `Encode()` 的载荷超过 `max_payload`（不截断）。
-    kLengthExceeded = 4,   ///< 解码时帧头声明的 `length` 超过 `max_payload`。
+    kPayloadTooLarge = 3,  ///< `Encode()` 载荷超过 `max_payload` 或整帧超过 `kMaxFrameSize`。
+    kLengthExceeded = 4,   ///< 解码时帧头 `length` 超过 `max_payload` 或整帧超过 `kMaxFrameSize`。
     kBadMagic = 5,         ///< 前 4 字节不是 `FrameSpec::magic`。
     kBadVersion = 6,       ///< 版本字节与 `FrameSpec::version` 不相等。
     kChecksumMismatch = 7, ///< 校验和不匹配（帧头或载荷被破坏）。
@@ -207,6 +220,8 @@ struct FrameSpec {
     }
 
     /// @brief 单帧最大字节数（帧头 + 载荷 + 校验和）；spec 非法时返回 0。
+    /// @note 这是 `FrameSpec` 声明的上限；实际收发还受实现级硬上限
+    ///       `kMaxFrameSize`（64 MiB）约束，超过时 Encode/Feed 直接返回错误。
     std::size_t MaxFrameBytes() const noexcept {
         if (!Valid()) {
             return 0;

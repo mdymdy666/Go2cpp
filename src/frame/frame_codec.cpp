@@ -12,8 +12,10 @@
  *    `length > max_payload` 就立刻报错，不会按声明值预分配内存。
  * 3. **错误即清空**：解码路径上任何畸形都意味着帧边界不可信，此时内部缓冲
  *    直接丢弃，调用方应断开连接（与 `bento::net::FrameDecoder` 的策略一致）。
- * 4. **异常边界**：`Encode`/`Feed` 只把 `std::bad_alloc` 转成 `kOutOfMemory`，
- *    其它异常（例如自定义 checksum 抛异常）按 C++ 惯例向调用方传播。
+ * 4. **异常边界**：`Encode`/`Feed` 只把 `std::bad_alloc` / `std::length_error`
+ *    转成错误码（`kOutOfMemory` / 长度类错误），其它异常（例如自定义 checksum
+ *    抛 `std::runtime_error`）按 C++ 惯例向调用方传播。长度在预检阶段先按
+ *    `kMaxFrameSize` 拦下，正常路径不依赖异常兜底。
  *
  * @author go2cpp contributors
  * @date 2026-11-01
@@ -28,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 #include <utility>
 
 namespace go2cpp::frame {
@@ -153,12 +156,31 @@ bool FrameCodec::Encode(const Frame& frame, std::vector<std::uint8_t>* out,
     const std::size_t header_len = static_cast<std::size_t>(m_spec.header_len);
     const std::size_t total =
         header_len + payload_bytes + (m_spec.HasChecksum() ? kChecksumBytes : 0);
+    // 显式上限：total > kMaxFrameSize 时直接报长度类错误，不进入 resize。
+    // 这样既不会依赖 vector 的 max_size()（受限分配器/32 位进程会抛
+    // std::length_error），也避免为超大声明长度做真实分配。
+    if (total > kMaxFrameSize) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "frame %zu bytes exceeds kMaxFrameSize %zu", total,
+                      kMaxFrameSize);
+        out->clear();
+        SetError(err, ErrorCode::kPayloadTooLarge, buffer);
+        return false;
+    }
     try {
         out->resize(total);
     } catch (const std::bad_alloc&) {
         out->clear();
         SetError(err, ErrorCode::kOutOfMemory,
                  "out of memory while encoding frame");
+        return false;
+    } catch (const std::length_error&) {
+        // 预检已挡住 > kMaxFrameSize 的请求；这里兜住分配器实现自定义
+        // max_size() 的极端情况，语义仍是「长度非法/超限」且不向调用方抛。
+        out->clear();
+        SetError(err, ErrorCode::kPayloadTooLarge,
+                 "frame length rejected by allocator (length_error)");
         return false;
     }
 
@@ -212,6 +234,13 @@ bool FrameCodec::Feed(const std::uint8_t* data, std::size_t len,
         m_buffer.clear();
         SetError(err, ErrorCode::kOutOfMemory,
                  "out of memory while decoding frame");
+        return false;
+    } catch (const std::length_error&) {
+        // 半包缓冲的 resize / 载荷副本的 assign 在受限分配器上可能抛
+        // length_error；与 bad_alloc 一样就地转成错误码，绝不让异常逃逸。
+        m_buffer.clear();
+        SetError(err, ErrorCode::kLengthExceeded,
+                 "frame length rejected while decoding (length_error)");
         return false;
     }
 }
@@ -328,9 +357,22 @@ bool FrameCodec::ValidateHeader(const std::uint8_t* header,
         SetError(err, ErrorCode::kLengthExceeded, buffer);
         return false;
     }
-    *frame_bytes = static_cast<std::size_t>(m_spec.header_len) +
-                   static_cast<std::size_t>(length) +
-                   (m_spec.HasChecksum() ? kChecksumBytes : 0);
+    // 用 64 位算整帧字节数：header_len ∈ [12,4096]、length <= max_payload
+    //（int 上限 2^31-1），64 位不会溢出；同时显式拦下超过实现硬上限的帧，
+    // 保证后续 resize/append 永远到不了 vector::max_size()（std::length_error）。
+    const std::uint64_t frame_bytes64 =
+        static_cast<std::uint64_t>(m_spec.header_len) +
+        static_cast<std::uint64_t>(length) +
+        (m_spec.HasChecksum() ? kChecksumBytes : 0);
+    if (frame_bytes64 > static_cast<std::uint64_t>(kMaxFrameSize)) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "frame %llu bytes exceeds kMaxFrameSize %zu",
+                      static_cast<unsigned long long>(frame_bytes64), kMaxFrameSize);
+        SetError(err, ErrorCode::kLengthExceeded, buffer);
+        return false;
+    }
+    *frame_bytes = static_cast<std::size_t>(frame_bytes64);
     return true;
 }
 
