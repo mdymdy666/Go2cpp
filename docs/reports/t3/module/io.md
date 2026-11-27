@@ -1,0 +1,117 @@
+# T3 模块审查：io（IOManager / epoll）
+
+- **真树**：`/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）
+- **分支 / HEAD**：`feat/isolated` / `f16e4dd`；落盘时 HEAD 前进到 9d308b6（git diff f16e4dd..HEAD 对 src/network 与 include/go2cpp/network 为空）；审查时间 2026-11-28
+- **构建**：`.build-d56`（`-G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`），本轮新建
+- **只读范围**：`src/network/**`、`include/go2cpp/network/**` 未改动（`git status` 无它们）
+- **路径澄清**：任务书的 `src/io/**`、`include/go2cpp/io/**`、`tests/io/**` **不存在**；实现在 `src/network/io.cpp`（3713 行）、`src/network/io_backend.cpp`（299 行），经 `cmake/Go2CppModules.cmake:267-270` 编入 `go2cpp_io`；根路径 `include/go2cpp/io.hpp`（4 行）只是转发头
+
+## 0. 结论速览
+
+| # | 维度 | 结论 | 关键证据 |
+|---|---|---|---|
+| 1 | 缺陷 | **达标（P0/P1/P2=0，P3=4）** | §1，R1 复核 |
+| 2 | 默认配置 | **达标** | 无独立 CMake 开关，零配置可用 |
+| 3 | 扩展性 | **好** | 新增后端仅 2 处改动（§3） |
+| 4 | 性能 | **达标（功能压测）** | io_a2 5,134,258 checks / 0 failed / 4,053.30 ms |
+| 5 | API 覆盖 | **部分达标 15/16 组（93.8%）** | §5，缺 `is_running()` 直接用例 |
+| 6 | 安全 6 项 | **通过（4 无问题 + 2 有界 P3）** | §6 |
+| 7 | 用法/文档 | **部分达标** | 用法可跑；`docs/modules/io.md` 规模数字过期 |
+| 8 | 总评 | **达标（P3 不修）** | §8 |
+
+## 1. 代码正确性缺陷清单（P0–P3）
+
+承接 `docs/reports/t3/audit-io-r1.md`，本轮按 `f16e4dd` 复核行号；P0=0、P1=0、P2=0、P3=4。
+
+| ID | P | file:line | 缺陷 | 影响 |
+|---|---|---|---|---|
+| I1 | P3 | `src/network/io.cpp:263-270` | `DescriptorToken` 析构刻意不回写注册表（规避 registry→IO 条带 ABBA） | 过期弱引用条目上限=历史不同 fd 数，有界 |
+| I2 | P3 | `src/network/io.cpp:283-297` | `Capture` 对仍 `valid()` 的旧令牌直接复用，只有 `Invalidate` 清 valid | 绕过 `NotifyCloseAll` 的裸 close 下旧代际仍有效，校验被弱化（无越界） |
+| I3 | P3 | `src/network/io.cpp:3630-3634` | `notify_close` 返回 `m_state && ...`，空管理器返回 false，而 `NotifyCloseAll` noexcept 无返回 | 分不清「无等待者」与「未初始化」 |
+| I4 | P3 | `src/network/io_backend.cpp:27-48` | 最近错误槽懒分配且故意不释放 | 每线程一个 `std::string` 常驻，规避 MinGW emutls 析构次序 |
+
+- 未覆盖（如实）：`process_event` 全路径、`expire_timers` 锁序未逐行复核；见 §8 未做项。
+
+## 2. 默认配置
+
+| 项 | 默认值 | 证据 |
+|---|---|---|
+| CMake 开关 | **无** `GO2CPP_WITH_IO`；`go2cpp_io` 恒编译 | `cmake/Go2CppModules.cmake:267-270` |
+| 默认后端 | Linux `"epoll"`；Windows `"wsa_poll"` | `src/network/io_backend.cpp:199-207, 288-290` |
+| 锁分片 | 64 条带，`fd & 63`，每条带递归锁 | `src/network/io.cpp:223, 235-242` |
+| 事件批 | `kEventBatch=256`；后端 clamp `kMaxEvents=256` | `src/network/io.cpp:2172-2173, 2515-2518`；`io_backend.cpp:148-150` |
+| 调度默认 | `processor_count=0`（取硬件）、`idle_wait=10ms`、`allow_idle_shrink=false` | `include/go2cpp/concurrency/scheduler/scheduler.hpp:250-300` |
+
+默认可用：Linux 开箱即得 epoll ET + worker 自 poll；不可用：kqueue/IOCP/io_uring（仅接口预留，无实现验证）。
+
+## 3. 扩展性
+
+| 扩展点 | 位置 | 新增一种需改几处 |
+|---|---|---|
+| `IOBackend` 抽象（initialize/add_or_modify/remove/wait/wake/drain_wake/shutdown） | `include/go2cpp/network/io_backend.hpp:28-95` | 1 个新 cpp + 1 处 `RegisterBackend`（`io_backend.cpp:222`）= **2 处** |
+| 能力位 `supports_zero_interest/one_shot` | `io_backend.hpp:59-66` | 可选覆盖，0 处 |
+| 命名工厂 `CreateBackend/DefaultBackendName` | `io_backend.hpp:104-133` | 0 处；默认后端不可注销（`io_backend.cpp:238`） |
+
+结论：**好**（0–2 处），符合「后端可替换」设计目标。
+
+## 4. 性能分析与安全优化
+
+- **基线（本轮实测，单轮）**：`GO2CPP_TEST_FILTER=io ./go2cpp_tests` → A2 四类 `checks=5134258 failed=0 elapsed_ms=4053.30`（stress/random/scenario/mixed 四子进程全部 PASS）；`./go2cpp_io_audit` → `all checks passed`（16 等待者关闭唤醒、200×8 对 close 竞态 `lost_wakeups=0`）。
+- **限制**：无 io 专属 bench 目标，未做 5 轮中位/CV；WSL2 无 `perf_event`，缺指令级热点证据（如实标注）。
+- **代码注释中的历史实测**（非本轮复测）：保留空 FdSlot 使 QPS 6,270→9,823（+56%）、P50 445ms→3.4ms；64 条带前并行度≈1.7 核；`epoll_ctl` `try_lock` 自适应（`src/network/io.cpp` 注释，汇总见 `docs/modules/io.md` §5.4）。
+- **已做的安全优化**：`fd+代际` token 防误唤醒（`io.cpp:433-441`）、`claim` CAS 单赢家、ET 下 MOD 重 arm 与 pending 缓存。
+
+## 5. public API 100% 测试覆盖矩阵
+
+| API | 声明 | 测试 | 状态 |
+|---|---|---|---|
+| `DescriptorToken::fd/generation/valid` | `io.hpp:36-40` | `tests/network/test_io.cpp:638-645` | ✅ |
+| `DescriptorGuard` 构造/`Capture`/`Invalidate` | `io.hpp:77-84` | `test_io.cpp:90-91, 635-645`；`test_io_a2.cpp:237` | ✅ |
+| `IOManager` 构造/`start`/`shutdown`/`is_running` | `io.hpp:244-259` | `test_io.cpp:116-118, 301` | ⚠️ `is_running()` 无直接用例 |
+| `go`/`Go` | `io.hpp:269-273` | `test_io.cpp:128` | ✅ |
+| `wait`/`wait_for`/`Wait`/`WaitFor` | `io.hpp:278-285, 307-316` | `test_io.cpp:115-300` | ✅ |
+| `wait_any*`/`WaitAny*` | `io.hpp:290-295, 318-327` | `test_io.cpp:695-890`；`test_io_audit.cpp:307` | ✅ |
+| `wait_many*`/`WaitMany*` | `io.hpp:298-304, 329-339` | `test_io.cpp:615, 739, 809, 877` | ✅（`WaitMany` 别名随主函数） |
+| `cancel`/`cancel_all`/`Cancel*` | `io.hpp:343-349` | `test_io.cpp:1081`；`test_io_audit.cpp:194` | ✅ |
+| `notify_close`/`NotifyClose` | `io.hpp:354-356` | `test_io_a2.cpp:238`；`test_io_audit.cpp:234` | ✅ |
+| `NotifyCloseAll` | `io.hpp:360` | `test_io.cpp:658-682` | ✅ |
+| `scheduler`/`GetScheduler` | `io.hpp:363-369` | `test_io.cpp:482` | ✅ |
+| `current`/`Current` | `io.hpp:373-375` | `test_io.cpp:121` | ✅ |
+| `DebugSnapshot` | `io.hpp:382` | `test_io.cpp:1022-1124`；`test_io_a2.cpp:1640` | ✅ |
+| `RegistrationSlotExhaustedError` | `io.hpp:217` | `test_io.cpp:1240` | ✅ |
+| `WaitResult`/`WaitAnyResult`/`WaitManyResult` 谓词 | `io.hpp:121-170` | `test_io.cpp:115-300, 695, 835` | ✅ |
+| `IOEvent`/`WaitStatus` 枚举 | `io.hpp:92-113` | 全部用例 | ✅ |
+
+汇总：16 组公开条目 / 15 组全绿 / 1 组部分（`is_running`）= **93.8%**；缺失原因见 §8。
+
+## 6. 安全审计（S1–S6）
+
+| 项 | 检查点 | 结论 | 证据 |
+|---|---|---|---|
+| S1 整数溢出/回绕 | token 高 32 位编码 fd；代际自增跳过 0；越界 fd 入口 EBADF | 无问题 | `src/network/io.cpp:433-441, 291-293` |
+| S2 数组/缓冲区越界 | 事件数组固定 256 且 clamp；requests 按 size reserve | 无问题 | `io_backend.cpp:148-150`；`io.cpp:2172-2173, 3226` |
+| S3 生命周期 | 注册表 `shared_ptr` + token `weak_ptr`；NotifyCloseAll 只持 State 弱引用 | 有界 P3（I1/I2） | `io.cpp:246-248, 258-270, 3636` |
+| S4 未定义行为 | 仅 Debug 契约断言，无 abort；bad_alloc 捕获转 ENOMEM | 无问题 | `io.cpp:1591, 3003-3009` |
+| S5 输入验证 | 空集合/重复 fd+方向/非法 event → EINVAL；非 managed 线程 → EPERM | 无问题 | `io.cpp:2988, 3176-3204` |
+| S6 错误处理 | errno 返回不吞错；槽耗尽统一 ENOSPC 诊断；shutdown 后 ESHUTDOWN | 无问题 | `io.cpp:206-217, 3009-3012` |
+
+## 7. 用法演示 + 文档时效
+
+- **可运行用法**：`IOManager manager(one_worker_config()); manager.Start();` → `manager.Go([&]{ manager.WaitFor(fd, IOEvent::kRead, 1s); });` → `manager.Shutdown();`（`tests/network/test_io.cpp:115-118` 即完整示例；Hook 侧绑定见 `src/network/hook.cpp`）。
+- **文档时效**：`docs/modules/io.md`（基线 e2a5dec）设计/边界仍准确，但规模数字过期：`io.cpp` 3299→**3713**、`io.hpp` 360→**407**、`test_io.cpp` 973→**1381**、`io_backend.cpp` 232→**299**；该文档非本轮可改，仅登记。
+- **文档缺口**：`docs/state-machines/FdSlot.md` 仍「待建」（`docs/annotation-progress.md:26`）。
+
+## 8. 结论
+
+- **达标**：P0/P1/P2=0；4 个 P3 均为有界资源/契约取舍，`src` 只读本轮不修（理由见 §1）。
+- **测试证据**：io_a2 5,134,258 checks / 0 failed / 4,053.30 ms；io_audit `all checks passed`。
+- **明确不修**：I1/I2（改 `src/**` 风险 > P3 收益）、I3/I4（已知契约/工具链规避）。
+- **未做项**：① `is_running()` 补测——`tests/io/**` 不存在，且本轮写权限仅限报告与 distributed；② `docs/modules/io.md` 数字修正——非本轮可改；③ 5 轮性能中位——无 io bench 目标且 WSL2 无 perf。
+
+## 附：复跑命令
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp/.build-d56
+./go2cpp_io_audit                      # 期望 all checks passed
+GO2CPP_TEST_FILTER=io ./go2cpp_tests   # 期望 A2 汇总 checks=5134258 failed=0
+```
