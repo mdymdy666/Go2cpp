@@ -11,9 +11,12 @@
 | `src/tools`、`include/go2cpp/tools` | 错误链、显式控制流（defer/panic/recover）、`SelectLoop`/`EventBatch`、默认调度器入口 | `go2cpp::error`、`go2cpp::control_flow` |
 | `src/concurrency`、`include/go2cpp/concurrency` | Scheduler（G/M/P）、Fiber 与栈、FiberLocal、Context、ContextChannel、同步原语、Future、Timer | `go2cpp::scheduler`、`go2cpp::fiber`、`go2cpp::context`、`go2cpp::channel`、`go2cpp::sync`、`go2cpp::future` |
 | `src/network`、`include/go2cpp/network` | IOManager 与 epoll 后端、FD 管理、Socket、Address、ByteArray、Framer、HTTP、SSE、WebSocket、Hook | `go2cpp::io`、`go2cpp::network`、`go2cpp::hook`（仅 Linux 共享库构建） |
+| `src/rd_net`、`include/go2cpp/rd_net` | JinShan `rd::net` 网络基础层：非阻塞 UDP/TCP 四态 Socket、单线程事件循环、协议挂载骨架、可靠传输原语（序号回绕、RTT、重传队列、拥塞控制接口） | `go2cpp::rd_net`（静态库，`GO2CPP_WITH_RD_NET` 默认 ON，见 `cmake/Go2CppRdNet.cmake`） |
 | `src/os`、`include/go2cpp/os` | 文件句柄（`os::File`：Open/Create/Read/Write/Seek/Stat/Sync/Truncate）、目录遍历（`ReadDir`/`MkdirAll`/`RemoveAll`）、符号链接、环境变量、`Args` | `go2cpp::os` |
+| `src/os/monitor`、`include/go2cpp/os/monitor` | 主机指标采集：4 个 `/proc` 采集器（CPU/内存/磁盘/网络）+ 6 个 eBPF 采集器（net/syscall/sched/futex/tcp/fileio），`Aggregator` 周期聚合后经 `Pusher`/`HttpSnapshotSink` 送到 `Manager` 或文件/内存 sink | `go2cpp::os_monitor`（独立库，不并入 `go2cpp::os`；Windows 为空 INTERFACE 库，见 `cmake/Go2CppMonitor.cmake`） |
 | `src/logging`、`include/go2cpp/logging` | 日志等级、Formatter/Item、Sink、Logger 父级传播 | `go2cpp::log` |
 | `src/config`、`include/go2cpp/config` | `ConfigVar<T>`、INI 快照、变更监听与热加载事务 | `go2cpp::config` |
+| `src/bufio`、`include/go2cpp/bufio` | 带缓冲 IO：`Reader`/`Writer`/`Scanner` 三个装饰器，合并小块读写、按 `SplitFunc` 切 token（语义对齐 Go 的 `bufio` 包） | `go2cpp::bufio`（见 `cmake/Go2CppModules.cmake`，无独立 cmake 文件） |
 | `src/p2p`、`include/go2cpp/p2p` | STUN（RFC 5389 子集）、四类 NAT 检测、ICE 候选/信令、UDP 打洞、简化 TURN、TCP 同时打开、`P2PChannel` | `go2cpp::p2p`（默认 ON，见 `cmake/Go2CppP2P.cmake`） |
 | `src/app`、`include/go2cpp/app` | 应用层流表框架：9B 帧头、流状态机、两级窗口、依赖树 + WFQ、资源分块/校验/续传、KV 流、Bento/HTTP 传输适配 | `go2cpp::app`（默认 OFF，见 `cmake/Go2CppApp.cmake`） |
 | `include/go2cpp/cache` | header-only 缓存策略：LRU/LRU-K/2Q/W-TinyLFU/GDSF/ARC/CLOCK + 工厂/分片/线程安全装饰器 | `go2cpp::cache`（INTERFACE，见 `cmake/Go2CppCache.cmake`） |
