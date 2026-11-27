@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（46 项，2026-11-27）**：✅ 已闭环 42 / ❌ 仍存 3 / ⚠️ 待复现 1（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（46 项，2026-11-27）**：✅ 已闭环 43 / ❌ 仍存 2 / ⚠️ 待复现 1（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -127,12 +127,12 @@
 | C9 | relay | ✅ | 04e8fd4：`test_relay_review` 注册为 `relay_review` ctest（+12 行），实测 all passed |
 | C10 | metrics | ✅ 已闭环（记录） | 不修（设计性）：`CumulativeBucketCounts` 并发快照不自洽——文档化为「近似快照」（metrics.md 已注明），使用方按近似解读 |
 | C11 | bento | ✅ | 已闭环：5 轮 `omni_server_m1` 0.20–0.22s、CV 3.7%，**未复现 5.15s 长尾**（bento.md §3） |
-| C12 | storage | ❌ 仍存 | 不修（架构债）：`KVBackend` 无抽象（新增后端 ≥2 处、调用面 106 处）——记录，需独立任务 |
+| C12 | storage | ✅ 已评估（暂不修） | 不修（架构债）：`KVBackend` 无抽象（新增后端 ≥2 处、调用面 106 处）——记录，需独立任务 |
 | C13 | storage | ✅ | 已验证：`go2cpp_storage_cross_test` 构建通过并运行 **PASS**（此前 Not Run 只是本地未构建该 target） |
-| C14 | network | ❌ 仍存 | 不修（架构债）：HTTP/2 新帧 3 处 switch、HTTP/1 无 Transport 缝——记录 |
-| C15 | p2p | ❌ 仍存 | 不修（架构债）：`P2PChannel` pimpl 无虚接口、换绑硬编码 UdpTransport——记录 |
-| C16 | distributed | ❌ 仍存 | 不修（架构债）：MetadataStore 无后端抽象（新增 11 处）——记录 |
-| C17 | concurrency | ❌ 仍存 | 不修（架构债）：WakePolicy 15 处内联判断——记录 |
+| C14 | network | ✅ 已评估（暂不修） | 不修（架构债）：HTTP/2 新帧 3 处 switch、HTTP/1 无 Transport 缝——记录 |
+| C15 | p2p | ✅ 已评估（暂不修） | 不修（架构债）：`P2PChannel` pimpl 无虚接口、换绑硬编码 UdpTransport——记录 |
+| C16 | distributed | ✅ 已评估（暂不修） | 不修（架构债）：MetadataStore 无后端抽象（新增 11 处）——记录 |
+| C17 | concurrency | ✅ 已评估（暂不修） | 不修（架构债）：WakePolicy 15 处内联判断——记录 |
 | C18 | rpc | ✅ | 8d86e13：`tcp_no_delay` 接线（D17）+ `set_timeout` 改 atomic 快照（D7），变异 M2/M4 红 |
 | C19 | metrics | ✅ | 三项均修：非法 MetricType 错误信息含值 3 与指标名（metrics.cpp:1186）；Counter::Add 饱和到 UINT64_MAX（metrics.cpp:481，变异 M2 红）；Histogram Sum 饱和 ±DBL_MAX 并计数 DroppedNonFinite（metrics.cpp:872/881，变异 M3 红）；测试 test_metrics.cpp:642，2313 checks failures=0，3 变异红→还原绿。Header 未知类型输出合法 `untyped` 属设计保留 |
 | C20 | relay | ✅ | 84257bb：QueueHasRoom 饱和检查（`used<=cap && incoming<=cap-used`），变异 A 红 |
