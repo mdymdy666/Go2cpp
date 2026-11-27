@@ -42,7 +42,7 @@
 | C18 | rpc | `tcp_no_delay` 死字段；`set_timeout` 非原子 | ✅ 已修（8d86e13；set_timeout atomic + tcp_no_delay） |
 | C19 | metrics | 非法 `MetricType` 错误信息弱；`Counter::Add` 回绕；`Histogram` Sum `+Inf` 污染 | ✅ 已修（metrics.cpp:1186 带值/名；metrics.cpp:481 饱和 CAS；metrics.cpp:872 Sum 饱和 + metrics.cpp:881 DroppedNonFinite） |
 | C20 | relay | 队列容量加法溢出（低危不可达） | ✅ 已修（84257bb QueueHasRoom 饱和检查） |
-| C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 待复现（挂起原因未定位；tunnel 报告 §8.5.5） |
+| C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 未复现（2026-11-27 @5ad0657：3 次一键 + 1 次手工，回环/无 TLS，60s 硬超时均正常；原示例已删除无法原样复跑，保留记录；tunnel 报告 §8.5.5） |
 | C22 | json | 数组快路径优化因尾逗号语义回归已回滚 | ✅ 已修（5f7e549 数组快路径重做，236 checks） |
 
 ## 二、性能问题
@@ -135,7 +135,7 @@
 | C18 | rpc | ✅ | 8d86e13：`tcp_no_delay` 接线（D17）+ `set_timeout` 改 atomic 快照（D7），变异 M2/M4 红 |
 | C19 | metrics | ✅ | 三项均修：非法 MetricType 错误信息含值 3 与指标名（metrics.cpp:1186）；Counter::Add 饱和到 UINT64_MAX（metrics.cpp:481，变异 M2 红）；Histogram Sum 饱和 ±DBL_MAX 并计数 DroppedNonFinite（metrics.cpp:872/881，变异 M3 红）；测试 test_metrics.cpp:642，2313 checks failures=0，3 变异红→还原绿。Header 未知类型输出合法 `untyped` 属设计保留 |
 | C20 | relay | ✅ | 84257bb：QueueHasRoom 饱和检查（`used<=cap && incoming<=cap-used`），变异 A 红 |
-| C21 | tunnel | ⚠️ 待复现 | **未解决**：端到端示例挂起原因未定位（已试 3 法：历史记录/代码审查+定点修复/双进程最小复现）；报告 §8.5.5 给 strace+gdb 方案 |
+| C21 | tunnel | ⚠️ 未复现 | **2026-11-27 @5ad0657 未复现**：独立 `.build-c21` 构建；`tests/tunnel/run_pair.py` 3 次均 0.62–0.63s rc=0；手工 server+client 单请求 13ms HTTP 200、Stop 207/208ms；原示例走库 API 已删除无法原样复跑，保留记录待历史环境证据 |
 | C22 | json | ✅ | 5f7e549：**数组快路径重做成功**（236 checks，215 闸门四类全保留；4 变异红，含「删 ++element_count → 7 failures」证明真走快路径） |
 | C23 | encoding | ✅ | 4ae32b3：csv 自定义分隔符 3 处硬编码修复（21 断言，变异红） |
 | C24 | error | ✅ | 319335d：errno 边界检查（消除 INT_MAX 加法 UB），UBSan 变异红 |
