@@ -41,6 +41,9 @@
  * | 6 | `PING` | 双向 | `nonce(8)` |
  * | 7 | `PONG` | 双向 | `nonce(8)` |
  *
+ * `CLOSE.code` 的取值见 `CloseCode`（0 正常 / 1 资源限额 / 2 协议错误 /
+ * 3 写方向半关闭）；协议 v1 **没有 reason 字符串**，对端只能拿到 code。
+ *
  * **HELLO 载荷里的 `flags` 是 4 字节 U32**（见 `kHelloFlagDataConnection` /
  * `kHelloFlagRawStream`），与上面 12 字节帧头里保留的 2 字节 `flags` 不是同一个
  * 字段——帧头 flags 恒 0、没有位定义，别按 2 字节去解析 HELLO。
@@ -127,6 +130,42 @@ enum class FrameType : std::uint8_t {
     kOpenRaw = 11,  ///< 服务端 → 客户端：per-stream 裸 TCP 数据通道（载荷同 OPEN）。
     kRawBind = 12,  ///< 客户端 → 服务端：数据连接绑定到某个 stream_id（载荷 4B id）。
 };
+
+/// `CLOSE` 帧 `code` 字段的取值。
+///
+/// @details 协议 v1 的 CLOSE 载荷是 `stream_id(4) code(1)`，**没有 reason
+///          字符串**；排障只能依赖 code 的稳定语义。`kWriteShutdown` 是
+///          code 字段的**语义扩展**（帧布局不变）：发送方只关自己的写方向，
+///          流仍存活、仍可接收对端 DATA。旧对端不认识该 code，会按完全关闭
+///          处理（降级，不会断整条会话）；wire 级半关闭要求两端均为新版本，
+///          与旧服务端混部时响应可能被截断，因此只有上层显式调用
+///          `MuxStream::ShutdownWrite()` 时才会发送。
+enum class CloseCode : std::uint8_t {
+    kNormal = 0,          ///< 双向完全关闭（`MuxStream::Close()`）。
+    kResourceLimit = 1,   ///< 本端资源/限额关闭（队列溢出、流数超限）。
+    kProtocolError = 2,   ///< 流级协议错误（保留；当前实现不主动发送）。
+    kWriteShutdown = 3,   ///< 写方向半关闭（`MuxStream::ShutdownWrite()`）。
+};
+
+/// 尚未收到 CLOSE 时的 `close_code()` 取值。
+inline constexpr std::uint8_t kNoCloseCode = 0xFF;
+
+/// `CLOSE.code` 的稳定短名（日志 / metrics 用）；未知值返回 `"unknown"`。
+inline const char* CloseCodeName(std::uint8_t code) noexcept {
+    switch (static_cast<CloseCode>(code)) {
+        case CloseCode::kNormal:
+            return "normal";
+        case CloseCode::kResourceLimit:
+            return "resource-limit";
+        case CloseCode::kProtocolError:
+            return "protocol-error";
+        case CloseCode::kWriteShutdown:
+            return "write-shutdown";
+        default:
+            break;
+    }
+    return code == kNoCloseCode ? "none" : "unknown";
+}
 
 /// `HELLO.flags` 的 bit0：本连接是「数据连接」（对应 frp 的 work conn /
 /// rathole 的 data channel）。控制连接负责注册与心跳，数据连接只承载流。
@@ -259,7 +298,7 @@ struct DataFrame {
 /// `CLOSE` 载荷。
 struct Close {
     std::uint32_t stream_id = 0;
-    std::uint8_t code = 0;
+    std::uint8_t code = 0;  ///< 见 `CloseCode`；协议 v1 无 reason 字符串。
 };
 
 // ============================================================================

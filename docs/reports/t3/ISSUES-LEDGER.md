@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（49 项，2026-11-27 收官）**：✅ 已闭环 48 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C39 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复；C38 = rpc_websocket wss 偶发（已修）；C39 = storage 坏 WAL batch 整库不可打开（已修，`a7dea83`）；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（50 项，2026-11-27 收官）**：✅ 已闭环 49 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C40 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复；C38 = rpc_websocket wss 偶发（已修）；C39 = storage 坏 WAL batch 整库不可打开（已修，`a7dea83`）；C40 = tunnel mux P1×2（half-close + CLOSE code）已修，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -32,6 +32,7 @@
 | C37 | p2p | `p2p_test_relay_stop` 的 101 allocation 偶发少 1（全量 ctest 并发下历史 10 次 3 红，2s 有界等待无效） | ✅ 已修（2026-11-27 @0399b2c + 工作区）：**根因 = UDP 层端口复用**——`UdpTransport` 对 ephemeral 端口（bind 0）也设 `SO_REUSEADDR`，Linux 上两个都设该选项的 UDP socket 可绑同一 `127.0.0.1:<ephemeral>` 端口，两个独立 client 共用源端点，`RelayServer` 按 TURN 5-tuple 把第二个 Allocate 当 existing 刷新（实测失败轮 requests=101/responses=101/created=100/unique_relays=100，trace 见同一 client 端点出现 created+existing 两次）。修：`src/p2p/transport.cpp:96-107` 仅固定端口设 REUSEADDR。验证：30 轮 0 失败、`ctest -R relay_stop --repeat until-fail:10` 10/10 绿；变异撤该判断 4/20 红（同 :160 断言）→ 还原 10/10 绿 |
 | C38 | **rpc** | `go2cpp_rpc_websocket_test` 偶发 wss 失败：TLS E2E 双侧超时（`:447`/`:468` 断言，`102 checks/2 failures`，~5.1 s），另 2 次 SIGPIPE rc=141；复现 **7/620** 次串行运行 | ✅ **已修（2026-11-27）**：方案 = **WSS 桥接单线程化**（`websocket_transport.hpp`：`to_socket`/`to_tls` 双线程 → 单个 `bridge` 线程 `poll` 双端，TLS 读写**串行**；`TlsTransport` 全程只被一个线程驱动，结构性消除竞态，非加锁串行化）；测试服务端同型缺陷同步修（`test_rpc_websocket.cpp` 单线程 poll 桥接）。**验证**：修复后 **200 次串行运行 0 失败**（修复前 7/620 ≈1.1%，200 次期望 ~2 次）；Linux ctest 后续随全量复核。详见 `rpc-websocket-flaky-note-2026-11-27.md` |
 | C39 | **storage** | 恢复期坏 WAL batch 使整库不可打开（`src/storage/kv.cpp`；报告 R1） | ✅ **已修（2026-11-27，`a7dea83`）**：新增 `KvOptions` 容错选项（默认严格保持旧行为），容错时跳过损坏批、保留有效前缀并报告 recovered 数；回放路径重写（+133/−42），`kv_test` 新增 105 行失败注入（截断/位翻转、严格模式仍失败、容错模式成功）；**`go2cpp_kv_test` 2,438,143 checks / 0 failures** |
+| C40 | **tunnel** | D 阶段 r1 审查 P1×2：T-1 无 half-close（对端 CLOSE 即全关，HTTP 半关闭语义无法表达）；T-2 CLOSE `code` 被丢弃（上层无法区分正常/溢出/reset） | ✅ **已修（2026-11-27）**：P1-b 新增 `protocol.hpp CloseCode/kNoCloseCode/CloseCodeName` + `MuxStream::close_code()/close_reason()/CloseWithCode(code)`，收到 CLOSE 保存 code；P1-a 复用 CLOSE 的 1 字节 code 定义 `kWriteShutdown=3`（**帧布局不变**），`ShutdownWrite()` 发 CLOSE(3)：本端停写仍可读，对端读 EOF、保留流表项且仍可回写；旧对端按全关降级 → wire 级半关闭要求两端同版本，协议 v2 再加显式能力位。**证据**：`test_mux_session.cpp` 新增 `TestCloseCodePropagates`/`TestWriteHalfCloseStillReads`，`go2cpp_mux_session_test` 127 checks / 0 failures；变异 code→0 → 3 条红、kWriteShutdown→全关 → 4 条红；`.build-tunfix` ctest `tunnel|mux` 4/4、`p2p|relay` 21/21 全绿 |
 
 ### P2（架构债 / 记录）
 

@@ -452,7 +452,8 @@ streams::ReadResult MuxStream::Read(char* data, std::size_t size) {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_cv.wait(lock, [this] {
         return !m_queue.empty() || m_closed.load(std::memory_order_acquire) ||
-               m_eof.load(std::memory_order_acquire);
+               m_eof.load(std::memory_order_acquire) ||
+               m_peer_write_closed.load(std::memory_order_acquire);
     });
     // 先排空队列，再判 EOF：本地 `Close()` 置位时队列里可能还有已接收
     // 的数据，此前先判 `m_closed` 会把最后一段响应直接丢掉（§8.2 #3）。
@@ -486,7 +487,11 @@ streams::WriteResult MuxStream::Write(const char* data, std::size_t size) {
         return {0, nullptr};
     }
     if (m_closed.load(std::memory_order_acquire) ||
-        m_eof.load(std::memory_order_acquire)) {
+        m_write_closed.load(std::memory_order_acquire)) {
+        return {0, NewError("tunnel: stream write closed")};
+    }
+    // 对端写半关闭（CLOSE(kWriteShutdown)）不影响本端继续回写。
+    if (m_eof.load(std::memory_order_acquire)) {
         return {0, NewError("tunnel: stream closed")};
     }
     const MuxSession::Ptr session = m_session.lock();
@@ -505,6 +510,10 @@ streams::WriteResult MuxStream::Write(const char* data, std::size_t size) {
 }
 
 ErrorPtr MuxStream::Close() {
+    return CloseWithCode(static_cast<std::uint8_t>(CloseCode::kNormal));
+}
+
+ErrorPtr MuxStream::CloseWithCode(std::uint8_t code) {
     {
         // 必须持 `m_mutex` 置位并唤醒：`Read` 在锁内检查谓词后进入等待，
         // 若在锁外 notify，会撞上「谓词已判 false、线程尚未挂上 futex」的
@@ -525,8 +534,32 @@ ErrorPtr MuxStream::Close() {
     if (session) {
         (void)QueueControlFrame(session.get(),
                                 static_cast<int>(FrameType::kClose),
-                                MakeClosePayload(m_id, 0));
+                                MakeClosePayload(m_id, code));
         session->RemoveStream(m_id);
+    }
+    return nullptr;
+}
+
+ErrorPtr MuxStream::ShutdownWrite() {
+    if (m_closed.load(std::memory_order_acquire)) {
+        return nullptr;  // 已完全关闭，半关闭无意义。
+    }
+    bool expected = false;
+    if (!m_write_closed.compare_exchange_strong(expected, true,
+                                                 std::memory_order_acq_rel)) {
+        return nullptr;  // 幂等。
+    }
+    const MuxSession::Ptr session = m_session.lock();
+    if (!session) {
+        return NewError("tunnel: session gone");
+    }
+    // 不置 m_closed、不 RemoveStream、不唤醒读线程：写方向关闭后读方向
+    // 仍要工作；对端收到 CLOSE(kWriteShutdown) 后仍可回写数据。
+    if (!QueueControlFrame(
+            session.get(), static_cast<int>(FrameType::kClose),
+            MakeClosePayload(
+                m_id, static_cast<std::uint8_t>(CloseCode::kWriteShutdown)))) {
+        return NewError("tunnel: write-shutdown CLOSE enqueue failed");
     }
     return nullptr;
 }
@@ -538,8 +571,9 @@ bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
     }
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_closed.load(std::memory_order_acquire) ||
-        m_eof.load(std::memory_order_acquire)) {
-        return true;
+        m_eof.load(std::memory_order_acquire) ||
+        m_peer_write_closed.load(std::memory_order_acquire)) {
+        return true;  // 已停止接收（含对端写半关闭后的越界 DATA）。
     }
     if (m_queued_bytes + length > m_queue_cap) {
         return false;
@@ -557,10 +591,23 @@ bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
     return true;
 }
 
-void MuxStream::MarkPeerClosed(const char* /*reason*/) {
+void MuxStream::MarkPeerClosed(std::uint8_t code, const char* /*reason*/) {
     // 同 `Close()`：持锁置位 + 唤醒，避免与 `Read` 的谓词检查交错时丢唤醒。
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_peer_close_code.store(code, std::memory_order_relaxed);
     m_eof.store(true, std::memory_order_release);
+    m_cv.notify_all();
+}
+
+void MuxStream::MarkPeerClosed(const char* reason) {
+    MarkPeerClosed(kNoCloseCode, reason);
+}
+
+void MuxStream::MarkPeerWriteClosed(const char* /*reason*/) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_peer_close_code.store(static_cast<std::uint8_t>(CloseCode::kWriteShutdown),
+                            std::memory_order_relaxed);
+    m_peer_write_closed.store(true, std::memory_order_release);
     m_cv.notify_all();
 }
 
@@ -1113,17 +1160,25 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
                 Shutdown("malformed CLOSE");
                 return;
             }
+            const bool write_shutdown =
+                close.code == static_cast<std::uint8_t>(CloseCode::kWriteShutdown);
             MuxStream::Ptr stream;
             {
                 std::lock_guard<std::mutex> lock(m_streams_mutex);
                 const auto found = m_streams.find(close.stream_id);
-                if (found != m_streams.end()) {
-                    stream = found->second;
+                if (found == m_streams.end()) {
+                    return;  // 本端已关闭：晚到的 CLOSE 忽略。
+                }
+                stream = found->second;
+                if (!write_shutdown) {
                     m_streams.erase(found);
                 }
+                // 半关闭**保留**流表项：本端仍要回写，不能删。
             }
-            if (stream) {
-                stream->MarkPeerClosed("peer close");
+            if (write_shutdown) {
+                stream->MarkPeerWriteClosed("peer write shutdown");
+            } else {
+                stream->MarkPeerClosed(close.code, "peer close");
             }
             return;
         }

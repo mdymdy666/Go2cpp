@@ -601,6 +601,9 @@ void TestStreamLimitRejectsOpen() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     MUX_CHECK(third_closed);
+    // P1-b：资源限额关闭的 code 也要能读到（此前只有布尔状态）。
+    MUX_CHECK_EQ(static_cast<int>(third->close_code()),
+                 static_cast<int>(go2cpp::tunnel::CloseCode::kResourceLimit));
     client->Stop();
     server->Stop();
 }
@@ -668,6 +671,117 @@ void TestSendDataRejectsClosedStream() {
     pair.Stop();
 }
 
+
+/// P1-b：对端 `CloseWithCode` 的 code 必须透传；此前 `DecodeClose` 只取
+/// stream_id，`MuxStream` 也没有任何可读的关闭原因。
+void TestCloseCodePropagates() {
+    std::string error;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr remote = pair.server->OpenStream("127.0.0.1", 1);
+    MuxStream::Ptr local = pair.WaitOpened(1, 3000);
+    MUX_CHECK(remote != nullptr);
+    MUX_CHECK(local != nullptr);
+    if (!remote || !local) {
+        pair.Stop();
+        return;
+    }
+    MUX_CHECK_EQ(static_cast<int>(local->close_code()),
+                 static_cast<int>(go2cpp::tunnel::kNoCloseCode));
+    MUX_CHECK(std::strcmp(local->close_reason(), "none") == 0);
+    MUX_CHECK(remote->CloseWithCode(static_cast<std::uint8_t>(
+                  go2cpp::tunnel::CloseCode::kProtocolError)) == nullptr);
+    bool closed = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (local->peer_closed()) {
+            closed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(closed);
+    MUX_CHECK_EQ(static_cast<int>(local->close_code()),
+                 static_cast<int>(go2cpp::tunnel::CloseCode::kProtocolError));
+    MUX_CHECK(std::strcmp(local->close_reason(), "protocol-error") == 0);
+    pair.Stop();
+}
+
+/// P1-a：wire 级写半关闭。客户端 `ShutdownWrite()` 后不能写、仍能读；
+/// 服务端读到 EOF（写方向关）但写侧仍可用，回数据后客户端能收到。
+void TestWriteHalfCloseStillReads() {
+    std::string error;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(&error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr remote = pair.server->OpenStream("127.0.0.1", 1);
+    MuxStream::Ptr local = pair.WaitOpened(1, 3000);
+    MUX_CHECK(remote != nullptr);
+    MUX_CHECK(local != nullptr);
+    if (!remote || !local) {
+        pair.Stop();
+        return;
+    }
+    // 客户端（local）半关闭写方向：发 CLOSE(code=3)，流不释放。
+    MUX_CHECK(local->ShutdownWrite() == nullptr);
+    MUX_CHECK(local->write_closed());
+    MUX_CHECK(!local->peer_closed());
+    MUX_CHECK_EQ(pair.client->streams_active(), static_cast<std::size_t>(1));
+    const auto rejected = local->Write("x", 1);
+    MUX_CHECK_EQ(rejected.count, static_cast<std::size_t>(0));
+    MUX_CHECK(rejected.error != nullptr);
+    MUX_CHECK(local->ShutdownWrite() == nullptr);  // 幂等
+
+    // 服务端：读到 EOF（写方向已关），但流仍存活、仍可回写。
+    bool half = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (remote->peer_write_closed()) {
+            half = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(half);
+    if (!half) {
+        // 回归时不要继续阻塞在 Read 上：让用例快速失败而不是挂死 ctest。
+        pair.Stop();
+        return;
+    }
+    MUX_CHECK(!remote->peer_closed());
+    MUX_CHECK_EQ(pair.server->streams_active(), static_cast<std::size_t>(1));
+    char probe = 0;
+    const auto eof = remote->Read(&probe, 1);
+    MUX_CHECK_EQ(eof.count, static_cast<std::size_t>(0));
+    const std::string reply = "response-after-half-close";
+    const auto reply_result = remote->Write(reply.data(), reply.size());
+    MUX_CHECK_EQ(reply_result.count, reply.size());
+    MUX_CHECK(reply_result.error == nullptr);
+
+    // 客户端仍能读回数据。
+    std::string received;
+    MUX_CHECK(ReadExact(local, &received, reply.size()));
+    MUX_CHECK(received == reply);
+
+    // 完整关闭后两侧收尾：服务端 Close() -> 客户端 peer_closed + code=0。
+    remote->Close();
+    bool fully_closed = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (local->peer_closed()) {
+            fully_closed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(fully_closed);
+    MUX_CHECK_EQ(static_cast<int>(local->close_code()),
+                 static_cast<int>(go2cpp::tunnel::CloseCode::kNormal));
+    pair.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +795,8 @@ int main() {
     TestStreamLimitRejectsOpen();
     TestCloseDrainsReceivedQueue();
     TestSendDataRejectsClosedStream();
+    TestCloseCodePropagates();
+    TestWriteHalfCloseStillReads();
     std::printf("\n[mux-session] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

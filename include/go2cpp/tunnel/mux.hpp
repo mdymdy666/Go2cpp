@@ -153,14 +153,56 @@ public:
     streams::ReadResult Read(char* data, std::size_t size) override;
     /// @brief 写入。
     streams::WriteResult Write(const char* data, std::size_t size) override;
-    /// @brief 关闭连接/资源。
+    /// @brief 关闭连接/资源（发送 `CLOSE(code=0)`，双向关闭）。
     ErrorPtr Close() override;
+
+    /**
+     * @brief 以指定原因码关闭流（发送 `CLOSE(code)`）。
+     * @param code [in] 见 `CloseCode`；透传给对端，对端可用
+     *        `close_code()` / `close_reason()` 读取。
+     * @return 成功 `nullptr`；幂等（已关闭时直接返回 `nullptr`）。
+     * @note 协议 v1 的 CLOSE 载荷只有 1 字节 code，**没有 reason 字符串**；
+     *       自由文本原因无法上 wire，`close_reason()` 是 code 的稳定短名。
+     */
+    ErrorPtr CloseWithCode(std::uint8_t code);
+
+    /**
+     * @brief 半关闭**本端写方向**：发 `CLOSE(kWriteShutdown)`，此后 `Write`
+     *        失败，`Read` 仍可继续接收对端数据。
+     * @return 成功 `nullptr`；幂等；控制帧入队失败时返回错误。
+     *
+     * ## 语义与限制
+     * - 对端（新版本）收到后 `peer_write_closed()` 为 true、`Read` 排空后
+     *   返回 EOF，但流仍在流表中、**仍可 Write 回数据**——HTTP/1.1
+     *   「客户端关请求、服务端回响应」由此可表达。
+     * - 旧对端把 `code=3` 当完全关闭（降级，不会断整条会话）；因此与旧
+     *   服务端混部时响应可能被截断。wire 级半关闭需两端同时升级。
+     * - 本方法**不释放流**：收尾仍需调用 `Close()`（或等对端 CLOSE）。
+     */
+    ErrorPtr ShutdownWrite();
 
     /// 流 id（服务端分配）。
     std::uint32_t id() const noexcept { return m_id; }
-    /// 对端是否已关闭 / 会话是否已断开。
+    /// 对端是否已**完全**关闭 / 会话是否已断开（不含写半关闭）。
     bool peer_closed() const noexcept {
         return m_eof.load(std::memory_order_acquire);
+    }
+    /// 本端写方向是否已关（`ShutdownWrite()` 或 `Close()`）。
+    bool write_closed() const noexcept {
+        return m_write_closed.load(std::memory_order_acquire);
+    }
+    /// 对端写方向是否已关（收到 `CLOSE(kWriteShutdown)`）；此后 `Read`
+    /// 排空队列即返回 EOF，但本端仍可 `Write`。
+    bool peer_write_closed() const noexcept {
+        return m_peer_write_closed.load(std::memory_order_acquire);
+    }
+    /// 对端 `CLOSE` 携带的原因码；未收到 CLOSE 时为 `kNoCloseCode`(0xFF)。
+    std::uint8_t close_code() const noexcept {
+        return m_peer_close_code.load(std::memory_order_acquire);
+    }
+    /// `close_code()` 的稳定短名（协议 v1 无 reason 字符串）。
+    const char* close_reason() const noexcept {
+        return CloseCodeName(close_code());
     }
     /// 收到的字节数。
     std::uint64_t bytes_in() const noexcept {
@@ -183,8 +225,12 @@ public:
      */
     bool PushData(const std::uint8_t* data, std::size_t length,
                   bool notify = true);
-    /// 对端关闭（收到 CLOSE 帧或会话断开）。
+    /// 对端关闭（收到 CLOSE 帧或会话断开），保存对端原因码。
+    void MarkPeerClosed(std::uint8_t code, const char* reason);
+    /// 兼容旧调用：无原因码的关闭（会话断开 / 本端资源回收）。
     void MarkPeerClosed(const char* reason);
+    /// 对端写方向半关闭（收到 `CLOSE(kWriteShutdown)`）：流仍可写。
+    void MarkPeerWriteClosed(const char* reason);
 
 private:
     friend class MuxSession;
@@ -201,7 +247,10 @@ private:
     std::deque<std::vector<std::uint8_t>> m_queue;
     std::size_t m_queued_bytes = 0;
     std::atomic<bool> m_closed{false};  ///< 本地已调用 Close（或会话关闭）。
-    std::atomic<bool> m_eof{false};     ///< 对端关闭 / 会话断开。
+    std::atomic<bool> m_eof{false};     ///< 对端**完全**关闭 / 会话断开。
+    std::atomic<bool> m_write_closed{false};       ///< 本端写方向已半关闭。
+    std::atomic<bool> m_peer_write_closed{false};  ///< 对端写方向已半关闭。
+    std::atomic<std::uint8_t> m_peer_close_code{kNoCloseCode};  ///< 对端 CLOSE code。
 
     std::atomic<std::uint64_t> m_bytes_in{0};
     std::atomic<std::uint64_t> m_bytes_out{0};
