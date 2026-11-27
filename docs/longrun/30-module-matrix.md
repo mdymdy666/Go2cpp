@@ -4,7 +4,7 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `28694f7`（Windows 证据时点 `8889c9b`，相差 2 个仅 docs 提交）。
 > 四维：**A 跨平台**（Windows 真实工作或显式能力位）· **B 测试增强**（①≥1e6 压测 ②≥10 万固定种子随机 ③≥3 场景 ④混合+变异）· **C 性能**（5 轮中位 CV<5% + 工业对比）· **D 正确性**（≥3 轮独立审查、无未闭 P1）。
 > 状态：✅ 达标 ｜ 🟡 部分 ｜ ⏳ 未开始/无证据 ｜ ❌ 有缺口。**旧矩阵的 ✅ 未被搬运**，每格均对应下方 file:line 或数字。
-> **判据防虚报**：A ✅ 需该模块库进 Windows 43 个 `.a` 或报告明确 Win 行为；C ✅ 仅表示「5 轮 CV<5% 有数字」，**工业 1.1× 对照全项目仅 3 项胜出**（bento HTTP 1.0158×、network N2 0.968×、p2p STUN 构造 0.0589×），故 C 列 ✅ ≠ 打赢工业库；L1（`perf stat`）WSL2 物理不可得（无 `perf_event`），本表性能证据最高 **L2**（objdump 指令数/IPC 折算）或 **L3**（仅耗时数字）。
+> **判据防虚报**：A ✅ 需该模块库进 Windows 43 个 `.a` 或报告明确 Win 行为；C ✅ 仅表示「5 轮 CV<5% 有数字」，**工业 1.1× 对照全项目仅 3 项胜出**（bento HTTP 1.0158×、network N2 0.968×、p2p STUN 构造 0.0589×），故 C 列 ✅ ≠ 打赢工业库；L1（`perf stat`）WSL2 物理不可得（无 `perf_event`）；按 **D8** 改用 **Valgrind cachegrind 模拟**（`l1-evidence-2026-11-28.md`：json/network/concurrency 的 Ir/D1/LL miss），等级记 **L1-sim**；其余模块为 **L2**（objdump 指令数/IPC 折算）或 **L3**（仅耗时数字）。
 
 ## 1. 矩阵
 
