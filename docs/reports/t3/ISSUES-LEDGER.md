@@ -16,13 +16,13 @@
 | C3 | metrics | `BucketQuantile` 信任调用方长度 → 越界读 | `prometheus.hpp:160-180` + `prometheus.cpp:594-613` | ✅ 已修（prometheus.cpp:606/:619 valid 校验；prometheus.hpp:252-269） |
 | C4 | metrics | `Attach` 捕获裸 `this`，endpoint 先于 server 销毁 → UAF | `endpoint.hpp:120-140` | ✅ 已修（endpoint.hpp:125-138 weak_ptr+lock；:190 DetachedResponse 503） |
 | C5 | relay | ~~时间点加法溢出~~ **已修（2026-11-26 复核）**：`SaturatingAdd` 定义于 `relay_pipe.cpp:141`，已用于 `:352`（stall）与 `:742`（write_timeout）；`lease.hpp:98-101` 声明 timeout ≤1 天封顶 | `relay_pipe.cpp:141` | ✅ 已修（relay_pipe.cpp:141 SaturatingAdd；:352/:742 使用） |
-| C6 | media | `examples/media_e2e`/`audio_e2e` 链接失败（缺 `fec_controller`/`reorder_histogram` 库） | 报告 §5 | ✅ 已修（0daa82c；media_e2e/CMakeLists.txt:35-42,58-59；audio_e2e:37,51-52；静态核实未构建） |
+| C6 | media | `examples/media_e2e`/`audio_e2e` 链接失败（缺 `fec_controller`/`reorder_histogram` 库） | 报告 §5 | ✅ 已实构建（2026-11-27，HEAD 4bdc088，成功）：两示例 configure/build 均 exit=0；media_e2e_demo rc=0、media_test_e2e_jitter 320 checks rc=0、audio_e2e_demo 4 场景 rc=0。缺二库变异重链 rc=1（undefined reference FecController/ReorderHistogram），证实原缺陷真实。命令：`cmake -S examples/media_e2e -B .build-c6-media -G Ninja -DGO2CPP_BUILD_DIR=$PWD/.build-media && cmake --build .build-c6-media -j`（audio 换目录同法）。 |
 
 ### P1
 
 | # | 模块 | 问题 | 状态 |
 |---|---|---|---|
-| C7 | relay | `CloseKey` 的 `Lookup` 空保证不成立 | ❌ 仍存（hub.hpp:387 仍称 Lookup 保证为空；:598-620 锁外 Close 可回调 Register，保证不成立） |
+| C7 | relay | `CloseKey` 的 `Lookup` 空保证不成立 | ✅ 已闭环（2026-11-27 复核判定为**文档不一致**，非代码缺陷：hub.hpp:388-394 改为「仅无并发 Register 时 Lookup 才为空；Close 回调内 Register 会复活」；test_hub.cpp:202-240 新用例固化语义；commit 待填） |
 | C8 | relay | `Run(ctx, nullptr)` 吞错误原因（无法区分取消/超时/重复调用） | ✅ 已修（relay_pipe.cpp:900-1014 区分 null/重复/取消/线程失败；err=nullptr 仍 TODO relay_pipe.hpp:290） |
 | C9 | relay | `test_relay_review.cpp` 未注册 ctest（回归零保护） | ✅ 已修（cmake/Go2CppRelayPipe.cmake:73-82，add_test:81） |
 | C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ❌ 仍存（设计性近似快照，已文档化 metrics.md:129-130/232） |
@@ -120,7 +120,7 @@
 | C4 | metrics | ✅ | ebf20bd：endpoint 改 shared_ptr 不可变状态 + weak_ptr，M3 ASan UAF 变异红 |
 | C5 | relay | ✅ | 9cd8cab：timeout clamp ≤1 天 + SaturatingAdd，UBSan 变异红 |
 | C6 | media | ✅ | 0daa82c：补链 fec_controller/reorder_histogram，e2e 8 场景 PASS、jitter 320 checks |
-| C7 | relay | ❌ 仍存 | hub.hpp:387 仍称 Lookup 保证为空；:598-620 锁外 Close 可回调 Register，保证不成立（2026-11-27 复核） |
+| C7 | relay | ✅ | 文档不一致已澄清：hub.hpp:388-394 明确「空保证仅限无并发 Register，回调内 Register 会复活」；test_hub.cpp:202-240 新用例（变异：断言反转 → 1 checks failed 红；还原绿）；2026-11-27 复核 |
 | C8 | relay | ✅ 已修 | relay_pipe.cpp:900-1014 区分 null/重复/取消/线程失败；err=nullptr 宽松形态仍 TODO relay_pipe.hpp:290（2026-11-27 复核） |
 | C9 | relay | ✅ | 04e8fd4：`test_relay_review` 注册为 `relay_review` ctest（+12 行），实测 all passed |
 | C10 | metrics | ❌ 仍存 | 不修：`CumulativeBucketCounts` 并发快照不自洽——文档化为「近似快照」（metrics.md 已注明） |
