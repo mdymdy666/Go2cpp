@@ -6,6 +6,15 @@
  * 计时噪声不应进入回归门禁）。用：
  *   ./go2cpp_distributed_bench
  * 输出每项 ns/op 与 p50/p95/p99，机器/负载条件写在报告里。
+ *
+ * D10-R3（2026-11-28）低负载采集入口（不传参数时行为与 round2 一致）：
+ *   --only=<case>   只跑一个用例，每个用例自建对象，便于独立进程做冷/热对照；
+ *   --warmup=<n>    每个用例测量前固定预热 n 次（本轮 20000）。
+ * 用例名：register_release_service / renew_lease / acquire_release_lock /
+ *   lookup_10_instances / lookup_100_instances / lookup_1000_instances /
+ *   query_election_2_nodes / tcp_register_release / tcp_renew /
+ *   tcp_lookup_2001_instances / tcp_acquire_release / sweep_20000_expired /
+ *   contended_lock（后四个与 contended 仅支持整跑或单跑，不做预热）。
  */
 
 #include "go2cpp/distributed/coordinator.hpp"
@@ -21,6 +30,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -94,74 +104,171 @@ void Print(const char *name, const Summary &summary) {
     std::fflush(stdout);
 }
 
-void BenchSingleThread() {
+// 预热与测量共用同一批对象；预热次数由命令行给定（本轮固定 20000）。
+template <typename Fn>
+void MeasureCase(const char *name, int iterations, int warmup, Fn &&fn) {
+    for (int index = 0; index < warmup; ++index) {
+        fn(index);
+    }
+    Print(name, Measure(iterations, fn));
+}
+
+CoordinatorOptions FastOptions() {
     CoordinatorOptions options;
     options.sweep_interval = std::chrono::milliseconds(10);
-    Coordinator coordinator(options);
-    DistributedLock locks(coordinator);
-    ServiceRegistry registry(coordinator);
-    LeaderElection election(coordinator);
+    return options;
+}
 
-    // 注册压测：每次注册后立即释放，避免 2 万条记录把后续 Lookup 打爆。
+void RunRegister(int warmup) {
+    Coordinator coordinator(FastOptions());
     ServiceRegistration registration;
     registration.service = "bench-register";
     registration.owner = "bench-node";
     registration.ttl = std::chrono::seconds(10);
-    const Summary register_summary = Measure(20000, [&](int index) {
-        registration.instance = "inst-" + std::to_string(index);
+    // 同 owner 重复注册相同 instance 会走「幂等续约」捷径，测不到新建租约路径；
+    // 预热与测量共用一个自增序号，保证每次都是全新 instance 名。
+    int sequence = 0;
+    MeasureCase("register_release_service", 20000, warmup, [&](int) {
+        registration.instance = "inst-" + std::to_string(sequence++);
         const auto result = coordinator.RegisterService(registration);
         if (result.ok()) {
             (void)coordinator.ReleaseLease(result.value.id, registration.owner);
         }
     });
-    Print("register_release_service", register_summary);
+}
 
+void RunRenew(int warmup) {
+    Coordinator coordinator(FastOptions());
+    ServiceRegistration registration;
     registration.service = "bench-renew";
     registration.instance = "renew";
+    registration.owner = "bench-node";
+    registration.ttl = std::chrono::seconds(10);
     const auto seeded = coordinator.RegisterService(registration);
     GO2CPP_REQUIRE(seeded.ok());
     const LeaseId lease = seeded.value.id;
-    const Summary renew_summary =
-        Measure(20000, [&](int) { (void)coordinator.RenewLease(lease, registration.owner); });
-    Print("renew_lease", renew_summary);
+    MeasureCase("renew_lease", 20000, warmup,
+                [&](int) { (void)coordinator.RenewLease(lease, registration.owner); });
+}
 
+void RunAcquire(int warmup) {
+    Coordinator coordinator(FastOptions());
+    DistributedLock locks(coordinator);
     LockOptions manual;
     manual.auto_renew = false;
-    const Summary lock_summary = Measure(10000, [&](int) {
+    MeasureCase("acquire_release_lock", 10000, warmup, [&](int) {
         auto acquired = locks.Acquire("bench-lock", "bench", std::chrono::seconds(10), manual);
         GO2CPP_CHECK(acquired.ok());
         if (acquired.ok()) {
             acquired.value.Release();
         }
     });
-    Print("acquire_release_lock", lock_summary);
+}
 
+void RunLookup(int instances, int warmup) {
     // 独立的查找规模用例：10/100/1000 个实例，互不污染。
-    for (const int instances : {10, 100, 1000}) {
-        Coordinator lookup_coordinator(options);
-        ServiceRegistry lookup_registry(lookup_coordinator);
-        std::vector<Registration> handles;
-        handles.reserve(static_cast<std::size_t>(instances));
-        for (int index = 0; index < instances; ++index) {
-            auto result = lookup_registry.Register("scale", "inst-" + std::to_string(index),
-                                                   "10.0.0.1:9000",
-                                                   std::chrono::seconds(30));
-            GO2CPP_REQUIRE(result.ok());
-            handles.push_back(std::move(result.value));
-        }
-        const Summary summary =
-            Measure(2000, [&](int) { (void)lookup_registry.Lookup("scale"); });
-        char name[64];
-        std::snprintf(name, sizeof(name), "lookup_%d_instances", instances);
-        Print(name, summary);
+    Coordinator lookup_coordinator(FastOptions());
+    ServiceRegistry lookup_registry(lookup_coordinator);
+    std::vector<Registration> handles;
+    handles.reserve(static_cast<std::size_t>(instances));
+    for (int index = 0; index < instances; ++index) {
+        auto result = lookup_registry.Register("scale", "inst-" + std::to_string(index),
+                                               "10.0.0.1:9000",
+                                               std::chrono::seconds(30));
+        GO2CPP_REQUIRE(result.ok());
+        handles.push_back(std::move(result.value));
     }
+    char name[64];
+    std::snprintf(name, sizeof(name), "lookup_%d_instances", instances);
+    MeasureCase(name, 2000, warmup,
+                [&](int) { (void)lookup_registry.Lookup("scale"); });
+}
 
+void RunElection(int warmup) {
+    Coordinator coordinator(FastOptions());
+    LeaderElection election(coordinator);
     auto first_candidate = election.Join("bench-election", "node-a", std::chrono::seconds(10));
     auto second_candidate = election.Join("bench-election", "node-b", std::chrono::seconds(10));
     GO2CPP_REQUIRE(first_candidate.ok() && second_candidate.ok());
-    const Summary election_summary =
-        Measure(10000, [&](int) { (void)election.State("bench-election"); });
-    Print("query_election_2_nodes", election_summary);
+    MeasureCase("query_election_2_nodes", 10000, warmup,
+                [&](int) { (void)election.State("bench-election"); });
+}
+
+struct TcpFixture {
+    TcpFixture() : coordinator(FastOptions()), server(coordinator) {
+        GO2CPP_REQUIRE(server.Start().ok());
+        client = std::make_unique<CoordinatorClient>("127.0.0.1", server.port());
+        GO2CPP_REQUIRE(client->Connect().ok());
+    }
+    ~TcpFixture() {
+        if (client) {
+            client->Close();
+        }
+        server.Stop();
+    }
+    TcpFixture(const TcpFixture &) = delete;
+    TcpFixture &operator=(const TcpFixture &) = delete;
+
+    Coordinator coordinator;
+    CoordinatorServer server;
+    std::unique_ptr<CoordinatorClient> client;
+};
+
+void RunTcpRegister(int warmup) {
+    TcpFixture fixture;
+    int sequence = 0;
+    MeasureCase("tcp_register_release", 2000, warmup, [&](int) {
+        ServiceRegistration registration;
+        registration.service = "remote-reg";
+        registration.instance = "remote-" + std::to_string(sequence++);
+        registration.endpoint = "10.0.0.1:9000";
+        registration.owner = "bench";
+        registration.ttl = std::chrono::seconds(30);
+        const auto registered = fixture.client->RegisterService(registration);
+        if (registered.ok()) {
+            (void)fixture.client->ReleaseLease(registered.value.id, registration.owner);
+        }
+    });
+}
+
+void RunTcpRenew(int warmup) {
+    TcpFixture fixture;
+    ServiceRegistry registry(*fixture.client);
+    auto registration = registry.Register("remote", "renew-me", "10.0.0.1:9000",
+                                          std::chrono::seconds(30));
+    GO2CPP_REQUIRE(registration.ok());
+    MeasureCase("tcp_renew", 2000, warmup,
+                [&](int) { (void)registration.value.Renew(); });
+}
+
+void RunTcpLookup(int warmup) {
+    TcpFixture fixture;
+    ServiceRegistry registry(*fixture.client);
+    // 查找规模：服务端 2000 个实例，客户端每次取全量快照。
+    for (int index = 0; index < 2000; ++index) {
+        ServiceRegistration extra;
+        extra.service = "remote";
+        extra.instance = "bulk-" + std::to_string(index);
+        extra.endpoint = "10.0.0.1:9000";
+        extra.owner = "bench";
+        extra.ttl = std::chrono::seconds(60);
+        GO2CPP_REQUIRE(fixture.client->RegisterService(extra).ok());
+    }
+    MeasureCase("tcp_lookup_2001_instances", 2000, warmup,
+                [&](int) { (void)registry.Lookup("remote"); });
+}
+
+void RunTcpAcquire(int warmup) {
+    TcpFixture fixture;
+    DistributedLock locks(*fixture.client);
+    LockOptions manual;
+    manual.auto_renew = false;
+    MeasureCase("tcp_acquire_release", 2000, warmup, [&](int) {
+        auto acquired = locks.Acquire("remote-lock", "bench", std::chrono::seconds(30), manual);
+        if (acquired.ok()) {
+            acquired.value.Release();
+        }
+    });
 }
 
 void BenchSweep() {
@@ -257,77 +364,42 @@ void BenchContendedLock() {
     }
 }
 
-void BenchTransport() {
-    CoordinatorOptions options;
-    options.sweep_interval = std::chrono::milliseconds(20);
-    Coordinator coordinator(options);
-    CoordinatorServer server(coordinator);
-    GO2CPP_REQUIRE(server.Start().ok());
-    CoordinatorClient client("127.0.0.1", server.port());
-    GO2CPP_REQUIRE(client.Connect().ok());
-    ServiceRegistry registry(client);
-    DistributedLock locks(client);
-
-    // TCP 注册用裸客户端：`ServiceRegistry::Register` 会为每个实例启动
-    // 一个心跳 + 本地租约线程，测出来的是线程创建开销而不是 RPC 往返。
-    std::string instance = "remote-0";
-    const Summary register_summary = Measure(2000, [&](int index) {
-        instance = "remote-" + std::to_string(index);
-        ServiceRegistration registration;
-        registration.service = "remote-reg";
-        registration.instance = instance;
-        registration.endpoint = "10.0.0.1:9000";
-        registration.owner = "bench";
-        registration.ttl = std::chrono::seconds(30);
-        const auto registered = client.RegisterService(registration);
-        if (registered.ok()) {
-            (void)client.ReleaseLease(registered.value.id, registration.owner);
-        }
-    });
-    Print("tcp_register_release", register_summary);
-
-    auto registration = registry.Register("remote", "renew-me", "10.0.0.1:9000",
-                                          std::chrono::seconds(30));
-    GO2CPP_REQUIRE(registration.ok());
-    const Summary renew_summary = Measure(2000, [&](int) { (void)registration.value.Renew(); });
-    Print("tcp_renew", renew_summary);
-
-    // 查找规模：服务端 2000 个实例，客户端每次取全量快照。
-    for (int index = 0; index < 2000; ++index) {
-        ServiceRegistration extra;
-        extra.service = "remote";
-        extra.instance = "bulk-" + std::to_string(index);
-        extra.endpoint = "10.0.0.1:9000";
-        extra.owner = "bench";
-        extra.ttl = std::chrono::seconds(60);
-        GO2CPP_REQUIRE(client.RegisterService(extra).ok());
-    }
-    const Summary lookup_summary = Measure(2000, [&](int) { (void)registry.Lookup("remote"); });
-    Print("tcp_lookup_2001_instances", lookup_summary);
-
-    LockOptions manual;
-    manual.auto_renew = false;
-    const Summary lock_summary = Measure(2000, [&](int) {
-        auto acquired = locks.Acquire("remote-lock", "bench", std::chrono::seconds(30), manual);
-        if (acquired.ok()) {
-            acquired.value.Release();
-        }
-    });
-    Print("tcp_acquire_release", lock_summary);
-
-    registration.value.Stop();
-    client.Close();
-    server.Stop();
-}
-
 } // namespace
 
-int main() {
-    std::printf("== go2cpp distributed benchmark ==\n");
-    BenchSingleThread();
-    BenchSweep();
-    BenchContendedLock();
-    BenchTransport();
+int main(int argc, char **argv) {
+    std::string only = "all";
+    int warmup = 0;
+    for (int index = 1; index < argc; ++index) {
+        const std::string argument = argv[index];
+        if (argument.rfind("--only=", 0) == 0) {
+            only = argument.substr(7);
+        } else if (argument.rfind("--warmup=", 0) == 0) {
+            warmup = std::stoi(argument.substr(9));
+        } else {
+            std::fprintf(stderr, "unknown argument: %s\n", argument.c_str());
+            return 2;
+        }
+    }
+    std::printf("== go2cpp distributed benchmark (only=%s warmup=%d) ==\n", only.c_str(),
+                warmup);
+    const auto run = [&](const char *name, auto &&fn) {
+        if (only == "all" || only == name) {
+            fn();
+        }
+    };
+    run("register_release_service", [&] { RunRegister(warmup); });
+    run("renew_lease", [&] { RunRenew(warmup); });
+    run("acquire_release_lock", [&] { RunAcquire(warmup); });
+    run("lookup_10_instances", [&] { RunLookup(10, warmup); });
+    run("lookup_100_instances", [&] { RunLookup(100, warmup); });
+    run("lookup_1000_instances", [&] { RunLookup(1000, warmup); });
+    run("query_election_2_nodes", [&] { RunElection(warmup); });
+    run("sweep_20000_expired", [&] { BenchSweep(); });
+    run("contended_lock", [&] { BenchContendedLock(); });
+    run("tcp_register_release", [&] { RunTcpRegister(warmup); });
+    run("tcp_renew", [&] { RunTcpRenew(warmup); });
+    run("tcp_lookup_2001_instances", [&] { RunTcpLookup(warmup); });
+    run("tcp_acquire_release", [&] { RunTcpAcquire(warmup); });
     std::printf("== done ==\n");
     return go2cpp_tests::g_failures.load() == 0 ? 0 : 1;
 }
