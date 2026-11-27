@@ -66,7 +66,7 @@
 | B2 | config | ✅ 已补 `go2cpp_config_bench`（GetValue 9.90 ns/read、INI+Load 4.296 µs；config.md §4.1） | 2026-11-27 实测 |
 | B3 | storage | ✅ 已补 `persistence_bench` 5 轮（recorder 1e6/t1 1,196,834 ev/s；storage-kv.md §7.6） | 2026-11-27 实测 |
 | B4 | p2p | 中继 5000 包吞吐/RTT 未复测 | 口径不重复 |
-| B5 | debug | 端到端 6 场景未跑 | 无 `go2cpp_bench_debug_overhead` 目标 |
+| B5 | debug | ✅ 已补 `go2cpp_bench_debug_overhead` 6 场景（事件写入/events dump/runtime dump/资源注册/快照/一致性；debug.md §4.4） | 2026-11-27 实测 |
 
 ### 设计性开销（可接受，记录）
 
@@ -166,4 +166,4 @@
 | B2 | config | ✅ | `go2cpp_config_bench`：GetValue 9.90 ns/read（CV 2.12%）、20 行 INI Parse+LoadFromIni 4.296 µs（CV 3.53%）；5 轮、taskset -c 2、loadavg 0.81；config.md §4.1（HEAD eb0be48 + 工作区，未提交） |
 | B3 | storage | ✅ | `.build-persbench/persistence_bench` 5 轮：recorder 1e6/t1 1,196,834 ev/s（p50 631 ns、p99 4.66 µs、RSS 7.84 MB）、raw-buffered 1,159,122 ev/s；loadavg 0.91→2.07，第 5 轮 2 条按 LOAD_MAX 剔除；storage-kv.md §7.6 |
 | B4 | p2p | ❌ 仍存 | 中继 5000 包吞吐/RTT 未复测——口径与历史不同，需同窗口重搭（p2p.md §4） |
-| B5 | debug | ❌ 仍存 | 端到端 6 场景未跑——无 `go2cpp_bench_debug_overhead` 目标（debug.md §4） |
+| B5 | debug | ✅ | `go2cpp_bench_debug_overhead` 6 场景：event-record 29.28 ns/ev（CV 0.10%）、events-dump 0.194 ms/596.6 MB/s（CV 5.25%）、runtime-dump 0.003 ms（CV 13.4%）、resource-register 1.063 µs（CV 7.29%）、resource-snapshot 0.006 ms/1000 条（CV 38.7%）、consistency-probe 1.975 µs（CV 0.33%）；3 轮、taskset -c 2、loadavg 4.39→8.82；`go2cpp_debug_e2e` 1/1 passed（14 断言） |

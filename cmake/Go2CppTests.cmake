@@ -439,6 +439,19 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_debug_record_correctness COMMAND go2cpp_debug_record_correctness)
     set_tests_properties(go2cpp_debug_record_correctness PROPERTIES TIMEOUT 120)
 
+    # debug 端到端 6 场景基准（bench 惯例：只注册可执行目标，不注册 ctest）：
+    # 事件写入 / events dump / runtime dump / 资源注册 / 资源快照 / 一致性探针。
+    # 仅 GO2CPP_DEBUG_DUMP=ON 的构建有意义（OFF 构建事件环为空操作）；
+    # Windows 无 POSIX 计时/脚本口径，显式排除。运行：
+    #   taskset -c 2 <build>/go2cpp_bench_debug_overhead [N] [ROUNDS]
+    if (GO2CPP_DEBUG_DUMP AND NOT WIN32)
+        add_executable(go2cpp_bench_debug_overhead
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug/bench_debug_overhead.cpp)
+        target_link_libraries(go2cpp_bench_debug_overhead PRIVATE go2cpp_runtime)
+        target_compile_options(go2cpp_bench_debug_overhead PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    endif()
+
     # Cross-platform debug contract tests (uses no POSIX headers, so it is
     # built on Windows as well):
     # - Windows: RegisterTimer must fail explicitly (DebugServer has no

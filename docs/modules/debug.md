@@ -223,6 +223,26 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 「累计发布数 > 本次窗口条数」（`debug_dump.cpp:1139-1155`）。看到 `truncated=true`
 时只能看趋势，不能据此断言「没有发生过某事件」。
 
+### 4.4 端到端 6 场景实测（bench）
+
+`tests/debug/bench_debug_overhead.cpp`（200 行，独立 main）覆盖 debug 设施的 6 条端到端
+路径；按 bench 惯例只注册可执行目标 `go2cpp_bench_debug_overhead`，**不注册 ctest**：
+
+| 场景 | 指标 | median | CV |
+|---|---|---:|---:|
+| event-record | 事件环写入 | 29.28 ns/事件 | 0.10% |
+| events-dump | `DumpEvents()` text+json | 0.194 ms（596.6 MB/s） | 5.25% |
+| runtime-dump | `DumpRuntimeInfo()` | 0.003 ms | 13.44% |
+| resource-register | `RegisterResource`（1000 次） | 1.063 µs/次 | 7.29% |
+| resource-snapshot | `SnapshotResources()`（1000 条） | 0.006 ms | 38.66% |
+| consistency-probe | `BeginConsistency`+`EndConsistency` | 1.975 µs/次 | 0.33% |
+
+- 构建：`cmake -S . -B .build-debugbench -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_DIAGNOSTIC=ON -DGO2CPP_DEBUG_DUMP=ON`（`GO2CPP_DEBUG_DUMP=ON` 是 bench 有意义的前提，OFF 构建事件环为空操作）。
+- 运行：`taskset -c 2 .build-debugbench/go2cpp_bench_debug_overhead 200000 3`。
+- 环境：WSL2 12 核、loadavg 4.39→8.82（常驻服务，非空载机）；n=3，数字为轮次中位数，绝对值不作严格基线。
+- `resource-snapshot` 的 CV 38.66% 来自共享 vCPU 负载波动；`snapshot_rows=1000` 由 bench 自校验，不是空快照。
+- 与 §8 的六场景 ops/s 开销比互补：§8 测**原语吞吐受 debug 影响**，本表测 **debug 设施自身路径成本**，两者共同构成 B5 的「端到端 6 场景」证据。另 `go2cpp_debug_e2e`（14 断言，真实进程 + Unix socket）在本构建 `ctest -R go2cpp_debug_e2e` 为 **1/1 passed（1.30 s）**。
+
 ## 5. DebugServer 与 Doctor
 
 ### 5.1 DebugServer（只读）
