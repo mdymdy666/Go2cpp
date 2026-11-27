@@ -1845,6 +1845,7 @@ if (GO2CPP_BUILD_TESTS)
     set(GO2CPP_JSON_TEST_CASES
         test_core_conversion
         test_core_decimal
+        test_cross_check
         test_deep_nesting
         test_error_reflect_slim
         test_escape
@@ -1865,6 +1866,13 @@ if (GO2CPP_BUILD_TESTS)
         test_stream
         test_plugins
         test_writer)
+    # test_cross_check 需要系统头 nlohmann/json.hpp 与 rapidjson/document.h（Linux
+    # 开发镜像已装）；缺失平台（如 Windows 默认环境）跳过，避免拖垮 json 测试集。
+    find_path(GO2CPP_NLOHMANN_INCLUDE_DIR nlohmann/json.hpp)
+    find_path(GO2CPP_RAPIDJSON_INCLUDE_DIR rapidjson/document.h)
+    if (NOT GO2CPP_NLOHMANN_INCLUDE_DIR OR NOT GO2CPP_RAPIDJSON_INCLUDE_DIR)
+        list(REMOVE_ITEM GO2CPP_JSON_TEST_CASES test_cross_check)
+    endif()
     foreach(json_case IN LISTS GO2CPP_JSON_TEST_CASES)
         add_executable(go2cpp_json_${json_case}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/json/${json_case}.cpp)
