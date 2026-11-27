@@ -18,6 +18,14 @@ set_target_properties(go2cpp_migration_format PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(go2cpp_migration_format PUBLIC ${CMAKE_DL_LIBS})
 
+# install(EXPORT) 约束：go2cpp_fiber 是静态库，PRIVATE 链接本目标时导出接口会
+# 记为 $<LINK_ONLY:go2cpp_migration_format>；被依赖目标必须同集导出，否则
+# install(EXPORT go2cpp_runtime_targets) 报「requires ... not in any export set」。
+# 安装它只是补全静态链接面，不进入 GO2CPP_MODULE_TARGETS，不改变模块/测试计数。
+install(TARGETS go2cpp_migration_format
+    EXPORT go2cpp_runtime_targets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
 target_include_directories(go2cpp_fiber PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/migration/include)
 target_link_libraries(go2cpp_fiber PRIVATE go2cpp_migration_format)

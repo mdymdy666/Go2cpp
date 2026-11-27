@@ -40,4 +40,4 @@
 - 结论：**部分完成**。MinGW GCC 13.2.0 下配置/构建全绿（937/937），全量 ctest 266/269（1 跳过），剩余 2 个失败已定位到环境与测试适配，不阻塞 Windows 主机侧可构建/可测试结论。
 - 遗留：①GCC 8.1.0 不可作为本仓库 Windows 工具链（浮点 `<charconv>` 缺失）；②`go2cpp_rpc_websocket_test`/wss 无 Windows 的运行入口，仅静态确认 `kUnimplemented`；③MSVC 本轮未跑。
 - 证据：`E:\CodexWorkspace\Go2Cpp\.build-win-verify`（保留）；WSL 真树仅新增本报告，`git status` 除 `?? scripts/run_tunnel_pair.py` 外无变化。
-- 补充（批次 2a，2026-11-27）：Windows 全库目标覆盖（67 口径）详见 [windows-coverage-2026-11-27.md](windows-coverage-2026-11-27.md)（基线 52/67；本批修复 5 处 `-Werror` / 3 个 TU 后 **60/67**，56 个库目标 **55 成功**，仅 `storage` 缺 sqlite3.h；**61/67 仍需 `migration_format` 的 install 导出修复**，尚未达到）。
+- 补充（批次 2a，2026-11-27）：Windows 全库目标覆盖（67 口径）详见 [windows-coverage-2026-11-27.md](windows-coverage-2026-11-27.md)（基线 52/67；本批修复 5 处 `-Werror` / 3 个 TU 后 **60/67**，56 个库目标 **55 成功**，仅 `storage` 缺 sqlite3.h；`migration_format` 的 install 导出缺陷已修（Windows 重配不再失败），但该目标为 **POSIX-only**（`elf.h`/`dlfcn.h`），MinGW 不可编，**61/67 不成立**，仍为 60/67）。

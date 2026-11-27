@@ -115,3 +115,67 @@
 
 - Windows：执行 ninja -C .build-win-all -k 0 -j8（目标集合为 56 个 libgo2cpp_*.a；本批实测 55 个 .a 产出、1 个失败）。
 - Linux：`ninja -C .build-p204 -j8 go2cpp_bento go2cpp_bento_transport go2cpp_bento_http && ctest --test-dir .build-p204 -R 'bento|rpc|tunnel' -j8 --output-on-failure`。
+
+## 7. migration_format install(EXPORT) 修复（批次 2a 最后 +1 项，2026-11-27 晚）
+
+### 7.1 修复内容
+
+- 根因：`go2cpp_fiber` 在 Windows（静态库）下以 PRIVATE 链接 `go2cpp_migration_format`，
+  CMake 导出静态库接口时会写成 `$<LINK_ONLY:go2cpp_migration_format>`，因此该依赖必须与
+  `go2cpp_fiber` 在同一个导出集；原实现只把它当「不安装的内部库」，导致
+  `install(EXPORT go2cpp_runtime_targets)` 在生成阶段报
+  `includes target "go2cpp_fiber" which requires target "go2cpp_migration_format" that is not in any export set`。
+- 修法（`cmake/Go2CppMigration.cmake:21-28`，+8 行）：补
+  `install(TARGETS go2cpp_migration_format EXPORT go2cpp_runtime_targets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})`。
+  不把它加入 `GO2CPP_MODULE_TARGETS`，模块/测试计数不变；安装面只是多一个 `libgo2cpp_migration_format.a`
+  （静态链接 `go2cpp_fiber.a` 时本就需要它，语义正确）。
+- 未采用「条件化 fiber 导出依赖」：`GO2CPP_MIGRATION_API=ON` 时条件恒真，消除不了导出要求；
+  改成 `$<BUILD_INTERFACE:...>` 则安装后的 `fiber.a` 缺符号、下游链接必失败 —— 属破坏安装语义。
+
+### 7.2 Linux 验证（WSL 真树，独立 `.build-migfix`）
+
+- 配置/生成成功（修复前该阶段即报上面的 requires 错误）：
+  `cmake -S . -B .build-migfix -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_MIGRATION_API=ON`
+  → `Configuring done` / `Generating done`，rc=0。
+- 导出文件已含被依赖目标：`.build-migfix/CMakeFiles/Export/*/go2cpp_runtime-targets.cmake`
+  的 `foreach(_cmake_expected_target IN ITEMS go2cpp::go2cpp_migration_format ...)` 与
+  `add_library(go2cpp::go2cpp_migration_format STATIC IMPORTED)`。
+- `libgo2cpp_migration_format.a` 构建成功（5 步 0 error），`cmake --install .build-migfix --prefix /tmp/inst-mig`
+  已安装该库（`/tmp/inst-mig/lib/libgo2cpp_migration_format.a`，305004 B）。
+- 遗留（与本修复无关，`GO2CPP_MIGRATION_API=ON` 的既有源码缺陷）：`src/concurrency/fiber.cpp:4211`
+  在 `Fiber::ImportMigrationImage` 内直接调用 `StateBits(...)`（应为 `Impl::StateBits`）→ Linux 编译红；
+  另有测试目标（`error_fiber_test` 等）未继承 `tools/migration/include` → `fiber.cpp:146 fatal error: migration/format.hpp`。
+  因此 `.build-migfix` 全量构建不完整，install 在 `libgo2cpp_context.so` 处因产物缺失中断；
+  导出集本身已在生成阶段验证通过。
+
+### 7.3 Windows 验证（E: 快照，`.build-win-all` 重配）
+
+- 重配（§2 原参数 + `-DGO2CPP_MIGRATION_API=ON`）成功：`Configuring done` / `Generating done`，rc=0
+  （原 cache 里该开关为 OFF，故 §2 命令需显式加 `-DGO2CPP_MIGRATION_API=ON`）。
+- `go2cpp_migration_format` **编译失败**（2 条，均非警告）：
+  `tools/migration/src/format.cpp:17: fatal error: elf.h: No such file or directory`；
+  `tools/migration/src/symbol_table.cpp:13: fatal error: dlfcn.h: No such file or directory`。
+  `go2cpp_fiber` 同因 `fiber.cpp:148 elf.h` 失败。
+- 结论：`migration_format` 是 **POSIX-only 目标**（ELF 解析 + `dlfcn`），MinGW 无对应头，
+  不是「配置开关未开」可解。**Windows 覆盖率仍为 60/67（89.6%）**，§1/§5 的 61/67 不成立；
+  56 个 `libgo2cpp_*.a`（含 `libgo2cpp_hook.dll.a`）文件仍在，无新增失败目标。
+- 复跑：`ninja -C .build-win-all -k 0 -j8`（57 个 .a 目标）→ 5 条 `FAILED`：
+  `fiber`、`migration_format`（2 TU）、`storage`（2 TU，sqlite3.h 旧账）。
+
+### 7.4 变异验证（红 → 绿）
+
+- 红：删掉 7.1 的 `install(TARGETS ... EXPORT ...)` 块 → Windows 重配 `.build-win-all` 报
+  `CMake Error in CMakeLists.txt: install(EXPORT "go2cpp_runtime_targets" ...) includes target
+  "go2cpp_fiber" which requires target "go2cpp_migration_format" that is not in any export set.`
+  → `CMake Generate step failed`，rc=1。
+- 绿：还原该块 → 重配 rc=0、`Build files have been written`。
+- 注：Linux 默认 `BUILD_SHARED_LIBS=ON`，fiber 为共享库，PRIVATE 静态依赖不进导出接口，
+  故同一变异在 Linux 配置期不报错 —— 该缺陷只在静态库导出（Windows 口径）暴露。
+
+### 7.5 修正后的缺口分类
+
+- `migration_format`：**平台不可用（POSIX-only：elf.h/dlfcn.h）**，不再是「配置开关未开 / install 缺陷」。
+- `fiber` 在 `GO2CPP_MIGRATION_API=ON` 下另有源码缺陷（`fiber.cpp:4211 StateBits`、测试目标缺 include），
+  属迁移功能整体未 Windows 化的遗留，建议单独立 P1。
+- 剩余缺口仍为 7 个：`migration_format`、`go_api_channel`、`leveldb`、`relay_fake_clock`、
+  `storage`、`quic_picoquic`、`http3_picoquic` → **60/67**。
