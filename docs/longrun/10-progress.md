@@ -3485,3 +3485,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   **10/10 绿**；变异撤修复 → 4/20 红 → 还原绿；**p2p|relay 全量回归 21/21 passed（150 s）**。
 - **P1 总账 3 → 2**：剩余仅 tunnel 明文 token（协议 v2，设计已出 `b54f533`）与 Windows TLS E2E（需实机）；
   relay_stop 由「B 接受」转为**已真修**。
+
+### 2026-11-27 15:45 **台账 13 项全部闭环 + 全量 ctest 378 全绿（收官）**
+
+- **13 项「仍存」全部完成**：C10（设计性记录）、C12/C14/C15/C16/C17（架构债评估：量化 + 决策暂不修 + 触发条件 + 最小切口）、
+  C26（深 Join 迭代化，100 万层不崩，变异 segfault 红→绿）、P3/P4/P5（WSL2 环境归因）、
+  B1（ws/sse/http2 回环 bench：ws 137k msg/s、sse 2210 MB/s、h2 722/50 ns）、B2（config 9.90 ns）、
+  B3（persistence 1.2M ev/s）、B4（p2p 中继 256B 9,996 / 1KB 5,000 msg/s）、B5（debug 6 场景 bench）；**p2p relay_stop 根因真修**。
+- **台账最终统计：47 项 = ✅ 已闭环 46 / ❌ 仍存 0 / ⚠️ 未复现 1**（仅 C21 tunnel 示例挂起，保留待历史环境证据）。
+- **全量 ctest：378 = 375 passed + 3 Skipped（tools-*）+ 0 failed**（p2p 修复 + C26 新增用例后复核，`ctest_rc=0`）。
+- **P1 总账：2 项**（tunnel 明文 token——协议 v2 设计已出、5.5 人日，待决策；Windows TLS E2E——需实机）。
+- HEAD `03e54a2`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0。

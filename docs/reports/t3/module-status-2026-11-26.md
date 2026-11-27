@@ -9,7 +9,7 @@
 
 - T3 v2 实际**逐模块审计**覆盖四组约 30 个模块：核心（concurrency/channel/select/fiber/sync/future/scheduler/context/error/log/config/reflect/os/math/rand/path/io/platform）、网络（network/tunnel/rpc/p2p/relay）、数据（container/json/storage/encoding/hash/compress/metrics）、工具（tools/debug）。
 - **未纳入本轮四组巡检**：media、app、bento、frame、go_api、monitor、rd_net、leveldb、cache、bufio、distributed（暂停）。其状态只能引用旧矩阵/验收材料，**不代表 HEAD 实测**。
-- 全量 ctest 基线（2026-11-26 18:55，`.build-p204` 重配）：**376 项 = 373 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**（`p2p_test_relay_stop` 本轮通过，flaky 未复现）。较 16:05 的 374 新增 `go2cpp_tls_alpn` 与 `go2cpp_tools_k_inline_test`。
+- 全量 ctest 基线（2026-11-27 15:30，`.build-p204`）：**378 项 = 375 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**（新增 `error_deep_join`；p2p relay_stop 修复后复核）（`p2p_test_relay_stop` 本轮通过，flaky 未复现）。较 16:05 的 374 新增 `go2cpp_tls_alpn` 与 `go2cpp_tools_k_inline_test`。
 
 ## 2 已达标模块（✅）
 

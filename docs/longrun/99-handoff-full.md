@@ -285,7 +285,7 @@ python3 /UserData/CodexWorkSpace/Go2cpp/scripts/run_platform_tests.py --build-di
 
 ### 13.1 当前基线
 
-- **全量 ctest**：**376 = 373 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**（`.build-p204` 重配后；`p2p_test_relay_stop` 本轮通过）。
+- **全量 ctest**：**378 = 375 passed + 3 Skipped（tools-migration/cli/replay）+ 0 failed**（2026-11-27 15:30 复核，`.build-p204`；`p2p_test_relay_stop` 本轮通过）。
 - **API 冻结候选**：`symbols_dedup=4007`（v0.9.0-rc1 候选；扫描器已排除 `kinline_detail`/`kinline_test_hook`；**非 v1.0.0 冻结**，见 `api-surface-freeze.md` §9/§9.1）。
 - **验收**：仍 **有条件通过**；用户未点头前不宣称通过/冻结。
 - **快速回归**：`bash scripts/quick_regression.sh [--with-ctest]`（fast 400,361 / fiber 337,434 / kinline 377,444 三个 checks floor）。
