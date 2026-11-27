@@ -201,6 +201,7 @@ class Counters {
     kBytesWritten,
     kRecoverRecords,
     kRecoverBytes,
+    kRecoverCorruptBatches,
     kNumFields,
   };
 
@@ -237,6 +238,7 @@ class Counters {
     s.bytes_written = sum[kBytesWritten];
     s.recover_records = sum[kRecoverRecords];
     s.recover_bytes = sum[kRecoverBytes];
+    s.recover_corrupt_batches = sum[kRecoverCorruptBatches];
     return s;
   }
 
@@ -809,6 +811,55 @@ inline MergingIterator::~MergingIterator() {
   }
 }
 
+namespace {
+
+// 逐条遍历 WAL batch 的序列化内容，**不触碰 MemTable**。
+//
+// 为什么单独抽出来（P1：坏批 = 整库不可开）：恢复期必须在「应用前」判定
+// 整批结构是否合法。直接调用 ApplyBatch 的话，坏批可能先应用了前几条才在
+// 后面的变长字段上失败；容错恢复随后跳过该批时，这些前缀记录已经留在
+// MemTable 里，变成「半批可见」——比丢整批更难解释、也会写进 SST。
+//
+// 返回 false：结构非法，或 on_record 返回 false（应用阶段装不下）。
+// 兼容性：与旧 ApplyBatch 的判定保持一致（不校验 type、不要求恰好消费完）。
+template <typename OnRecord>
+bool WalkBatch(std::string_view data, OnRecord on_record) {
+  if (data.size() < sizeof(std::uint32_t)) {
+    return false;
+  }
+  const char* p = data.data() + sizeof(std::uint32_t);
+  const char* limit = data.data() + data.size();
+  const std::uint32_t count = internal::DecodeFixed32(data.data());
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if (p >= limit) {
+      return false;
+    }
+    const auto type =
+        static_cast<internal::ValueType>(static_cast<std::uint8_t>(*p));
+    ++p;
+    std::uint32_t klen = 0;
+    p = internal::GetVarint32(p, limit, &klen);
+    if (p == nullptr || static_cast<std::size_t>(limit - p) < klen) {
+      return false;
+    }
+    const std::string_view key(p, klen);
+    p += klen;
+    std::uint32_t vlen = 0;
+    p = internal::GetVarint32(p, limit, &vlen);
+    if (p == nullptr || static_cast<std::size_t>(limit - p) < vlen) {
+      return false;
+    }
+    const std::string_view value(p, vlen);
+    p += vlen;
+    if (!on_record(key, value, type)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // WriteBatch
 // ---------------------------------------------------------------------------
@@ -899,6 +950,8 @@ class KV::Impl {
 
   bool Recover();
   bool ApplyBatch(std::string_view data);
+  // 只校验 batch 结构、不写 MemTable：容错恢复据此整批丢弃坏批。
+  bool ValidateBatch(std::string_view data) const;
   bool WriteLocked(std::string_view data);
   bool WriteSingle(std::string_view key, std::string_view value,
                    internal::ValueType type);
@@ -1038,6 +1091,7 @@ bool KV::Impl::Recover() {
   mutable_ = std::make_unique<MemTable>(recover_opt);
   std::uint64_t recovered_records = 0;
   std::uint64_t recovered_bytes = 0;
+  std::uint64_t corrupt_batches = 0;
   for (const auto& f : log_files) {
     WalReader reader(opt_);
     // 打开失败（权限/IO）不能静默跳过：跳过等于把这段已确认写丢弃，
@@ -1048,8 +1102,28 @@ bool KV::Impl::Recover() {
     }
     std::string record;
     while (reader.ReadRecord(&record)) {
+      // 先整批校验结构、再应用：坏批必须在**任何**一条记录进 MemTable 之前
+      // 被识别，否则容错恢复跳过该批时前几条已经生效（半批可见）。
+      if (!ValidateBatch(record)) {
+        if (!opt_.tolerate_corrupt_wal) {
+          // 默认严格：坏批意味着已确认写可能丢失，Open 必须失败，由调用方
+          // 显式选择容错（避免在不知情时静默丢数据）。
+          SetError("corrupt wal batch: " + f.second);
+          return false;
+        }
+        ++corrupt_batches;
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("storage"))
+            << "WAL " << f.second << " has a corrupt batch after "
+            << recovered_records << " recovered record(s) ("
+            << record.size() << " bytes); tolerant recovery drops this batch "
+            << "and the remaining records of this file";
+        break;  // 前缀语义：损坏批之后不再重放本文件（WAL 帧边界仍可信，
+                // 但调用方已无法据此判断后续批是否完整语义）。
+      }
       if (!ApplyBatch(record)) {
-        SetError("corrupt wal batch: " + f.second);
+        // 结构已校验通过，失败只可能来自 MemTable 容量（恢复期预算已翻倍）。
+        // 不能当「坏批」跳过——那会把已确认写静默丢掉。
+        SetError("cannot apply wal batch: " + f.second);
         return false;
       }
       ++recovered_records;
@@ -1066,6 +1140,9 @@ bool KV::Impl::Recover() {
   if (recovered_records > 0) {
     counters_.Add(Counters::kRecoverRecords, recovered_records);
     counters_.Add(Counters::kRecoverBytes, recovered_bytes);
+  }
+  if (corrupt_batches > 0) {
+    counters_.Add(Counters::kRecoverCorruptBatches, corrupt_batches);
   }
 
   std::uint64_t max_no = 0;
@@ -1118,45 +1195,16 @@ bool KV::Impl::Recover() {
 }
 
 bool KV::Impl::ApplyBatch(std::string_view data) {
-  if (data.size() < 4) {
-    return false;
-  }
-  const char* p = data.data();
-  const char* limit = p + data.size();
-  const std::uint32_t count = internal::DecodeFixed32(p);
-  p += 4;
-  for (std::uint32_t i = 0; i < count; ++i) {
-    if (p >= limit) {
-      return false;
-    }
-    const auto type =
-        static_cast<internal::ValueType>(static_cast<std::uint8_t>(*p));
-    ++p;
-    std::uint32_t klen = 0;
-    p = internal::GetVarint32(p, limit, &klen);
-    if (p == nullptr || static_cast<std::size_t>(limit - p) < klen) {
-      return false;
-    }
-    const std::string_view key(p, klen);
-    p += klen;
-    std::uint32_t vlen = 0;
-    p = internal::GetVarint32(p, limit, &vlen);
-    if (p == nullptr || static_cast<std::size_t>(limit - p) < vlen) {
-      return false;
-    }
-    const std::string_view value(p, vlen);
-    p += vlen;
-    if (type == internal::ValueType::kValue) {
-      if (!mutable_->Put(key, value)) {
-        return false;
-      }
-    } else {
-      if (!mutable_->Delete(key)) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return WalkBatch(data, [this](std::string_view key, std::string_view value,
+                                internal::ValueType type) {
+    return type == internal::ValueType::kValue ? mutable_->Put(key, value)
+                                               : mutable_->Delete(key);
+  });
+}
+
+bool KV::Impl::ValidateBatch(std::string_view data) const {
+  return WalkBatch(data, [](std::string_view, std::string_view,
+                            internal::ValueType) { return true; });
 }
 
 bool KV::Impl::WriteLocked(std::string_view data) {
@@ -1933,7 +1981,7 @@ std::string KV::Impl::StatsString() const {
       "wal_bytes=%llu wal_syncs=%llu flushes=%llu compactions=%llu "
       "mem_hits=%llu imm_hits=%llu sst_hits=%llu bloom_neg=%llu "
       "memtable_bytes=%llu sstables=%llu immutables=%llu "
-      "recover_records=%llu",
+      "recover_records=%llu recover_corrupt_batches=%llu",
       static_cast<unsigned long long>(s.puts),
       static_cast<unsigned long long>(s.gets),
       static_cast<unsigned long long>(s.hits),
@@ -1950,7 +1998,8 @@ std::string KV::Impl::StatsString() const {
       static_cast<unsigned long long>(s.memtable_bytes),
       static_cast<unsigned long long>(s.sstable_count),
       static_cast<unsigned long long>(s.immutable_count),
-      static_cast<unsigned long long>(s.recover_records));
+      static_cast<unsigned long long>(s.recover_records),
+      static_cast<unsigned long long>(s.recover_corrupt_batches));
   return std::string(buf);
 }
 

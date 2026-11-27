@@ -52,6 +52,15 @@ struct Options {
   bool create_if_missing = true;
   // 目录已存在且非空时报错。
   bool error_if_exists = false;
+  // WAL 中某个 batch 自身格式损坏（count/变长字段越界）时的恢复策略。
+  //
+  // false（默认，严格）：Open 返回 nullptr——坏批意味着「已确认写」可能
+  //   丢失，必须由调用方显式选择容错，避免在不知情时静默丢数据。
+  // true（容错）：跳过损坏批**及其所在 WAL 文件的剩余记录**（损坏点之后
+  //   无法再保证前缀语义），Open 仍成功；已应用的记录数见
+  //   Stats::recover_records，被丢弃的批数见 Stats::recover_corrupt_batches。
+  //   注意：损坏批本身不会半应用（恢复期先整批校验结构，再写 MemTable）。
+  bool tolerate_corrupt_wal = false;
 };
 
 // 原子批。序列化格式与 LevelDB WriteBatch 同构（count + 变长记录），
@@ -150,6 +159,8 @@ struct Stats {
   std::uint64_t bytes_written = 0;
   std::uint64_t recover_records = 0;
   std::uint64_t recover_bytes = 0;
+  // 恢复期因结构损坏被丢弃的 WAL batch 数（仅 tolerate_corrupt_wal=true 时非 0）。
+  std::uint64_t recover_corrupt_batches = 0;
   std::uint64_t memtable_bytes = 0;
   std::uint64_t sstable_count = 0;
   std::uint64_t immutable_count = 0;

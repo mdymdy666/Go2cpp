@@ -6,12 +6,15 @@
 // 内部头（不在公开 include 路径里）：验证延迟删除（#13）需要直接构造 SSTable。
 // 用相对路径是因为 go2cpp_kv 只把 include/ 暴露给测试 target，src/storage 是私有目录。
 #include "../../src/storage/sstable.hpp"
+// 内部头：手工构造 WAL 记录需要与实现完全一致的 CRC32C / 记录头格式。
+#include "../../src/storage/format.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if defined(__linux__)
@@ -57,6 +60,68 @@ std::string Value(int i) {
   char buf[32];
   std::snprintf(buf, sizeof(buf), "val-%08d", i);
   return std::string(buf);
+}
+
+// ---------------------------------------------------------------------------
+// WAL 坏 batch 容错（S-1，P1）的测试材料
+//
+// 不经过 KV 写路径，直接按 WalWriter 的格式拼一条 full-type 记录：
+//   7 字节头 = CRC32C(覆盖 type+payload) + 长度(2, LE) + 类型(1) + payload。
+// 这样能把「WAL 帧完好、batch 自身损坏」单独构造出来——若直接翻文件字节，
+// WalReader 会先判帧 CRC 坏并按「半写尾部」丢掉整个后缀，走不到 batch 校验。
+// ---------------------------------------------------------------------------
+std::string MakeWalRecord(std::string_view payload) {
+  constexpr std::size_t kHeaderSize = 7;
+  constexpr char kFullType = 1;
+  char header[kHeaderSize];
+  const std::uint32_t crc = go2cpp::storage::internal::Crc32cMask(
+      go2cpp::storage::internal::Crc32cExtend(
+          go2cpp::storage::internal::Crc32cValue(&kFullType, 1),
+          payload.data(), payload.size()));
+  go2cpp::storage::internal::EncodeFixed32(header, crc);
+  header[4] = static_cast<char>(payload.size() & 0xff);
+  header[5] = static_cast<char>((payload.size() >> 8) & 0xff);
+  header[6] = kFullType;
+  std::string out(header, kHeaderSize);
+  out.append(payload.data(), payload.size());
+  return out;
+}
+
+bool WriteFileBytes(const std::string& path, const std::string& bytes) {
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (f == nullptr) {
+    return false;
+  }
+  const bool wrote =
+      std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+  const bool closed = std::fclose(f) == 0;
+  return wrote && closed;
+}
+
+// 3 个单条 batch，第 2 个的 count 由 1 改成 2（第二条记录会越过 payload 末尾）。
+bool WriteCorruptBatchWal(const std::string& dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    return false;
+  }
+  WriteBatch b1;
+  WriteBatch b2;
+  WriteBatch b3;
+  b1.Put("batch1", "v1");
+  b2.Put("batch2", "v2");
+  b3.Put("batch3", "v3");
+  std::string bad = b2.Data();
+  if (bad.size() < 5) {
+    return false;
+  }
+  bad[0] = 2;  // count 1 -> 2（小端首字节）：batch 结构损坏
+  std::string wal;
+  wal += MakeWalRecord(b1.Data());
+  wal += MakeWalRecord(bad);
+  wal += MakeWalRecord(b3.Data());
+  return WriteFileBytes((std::filesystem::path(dir) / "000001.log").string(),
+                        wal);
 }
 
 void TestBasic() {
@@ -666,6 +731,44 @@ void TestLazyIterator() {
   std::filesystem::remove_all(dir);
 }
 
+// S-1（P1）：WAL 中单个 batch 结构损坏时不能「一个坏批 = 整库报废」。
+// 默认严格模式保持旧行为（Open 失败，调用方须显式选择容错）；显式开启
+// tolerate_corrupt_wal 后跳过坏批及其后记录，前缀数据完整可读。
+void TestCorruptWalBatchTolerance() {
+  {
+    const std::string dir = go2cpp_test::MakeTempDir("wal_corrupt_strict");
+    CHECK(WriteCorruptBatchWal(dir));
+    auto db = KV::Open(dir);
+    CHECK(db == nullptr);  // 默认严格：坏批 = 整库不可开（旧行为保持）
+    db.reset();
+    std::filesystem::remove_all(dir);
+  }
+  {
+    const std::string dir = go2cpp_test::MakeTempDir("wal_corrupt_tolerant");
+    CHECK(WriteCorruptBatchWal(dir));
+    Options opt;
+    opt.tolerate_corrupt_wal = true;
+    auto db = KV::Open(dir, opt);
+    CHECK(db != nullptr);
+    if (db != nullptr) {
+      std::string v;
+      // 坏批之前：完整保留。
+      CHECK(db->Get("batch1", &v) && v == "v1");
+      // 坏批：整批丢弃，不能只应用前一条（先校验后应用）。
+      CHECK(!db->Get("batch2", &v));
+      // 坏批之后：前缀语义，不保证、按丢弃处理。
+      CHECK(!db->Get("batch3", &v));
+      const auto st = db->GetStats();
+      CHECK(st.recover_records == 1);
+      CHECK(st.recover_corrupt_batches == 1);
+      CHECK(db->StatsString().find("recover_corrupt_batches=1") !=
+            std::string::npos);
+    }
+    db.reset();
+    std::filesystem::remove_all(dir);
+  }
+}
+
 int main() {
   TestBasic();
   TestBoundary();
@@ -680,6 +783,8 @@ int main() {
   TestCloseReleasesSSTableHandles();
   TestOptionsVariants();
   TestLazyIterator();
+  // S-1（P1）：坏 WAL batch 的严格 / 容错恢复。
+  TestCorruptWalBatchTolerance();
   // A2：大数据量 / 随机 / 三场景；各用例自行打印 [A2] 结果行。
   for (const auto& a2 : go2cpp_test::kv_a2::RunSerialScenarios()) {
     g_checks += a2.checks;
