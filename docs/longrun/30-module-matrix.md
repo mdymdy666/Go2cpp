@@ -26,7 +26,7 @@
 | json | ✅ | ✅ | 🟡 | 🟡 | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: 1 轮，27,634 checks |
 | logging | ✅ | ✅ | ✅ | ❌ | Win: `libgo2cpp_log.a`，POSIX/Windows 双实现（logging.md:510）；B: 4/4（a2-gaps:35）；C: 无 5 轮 CV（1e6 轮转 8.23 s 属功能）；D: 3 轮但 P1 D-01 跨进程轮转 rename 竞态未修（logging.md:472）；C: **CV 3.08%**（23.24 ns，C4.2）|
 | math | ✅ | ✅ | ✅ | 🟡 | Win: `libgo2cpp_math.a`；B: 6 随机/1 场景，缺压测+混合（math.md）；C: 无 5 轮 CV；D: 1 轮，90/90 API；C: **CV 1.78–2.07%**（sqrt/exp/log，C4.2）|
-| media | 🟡 | ✅ | ❌ | 🟡 | Win: media/media_bento_core 库，X11/SDL2/ALSA 能力位 0、3 个非 Win 测试（media.md:34）；B: 3/4 缺④（a2-gaps:36）；C: SRTP protect **10.964×** 远超 1.1×/2×（a3-media-bench:20，L2）；D: 2 轮（90-checkpoint:186） |
+| media | 🟡 | ✅ | ✅ | 🟡 | Win: media/media_bento_core 库，X11/SDL2/ALSA 能力位 0、3 个非 Win 测试（media.md:34）；B: 3/4 缺④（a2-gaps:36）；C: SRTP protect **10.964×** 远超 1.1×/2×（a3-media-bench:20，L2）；D: 2 轮（90-checkpoint:186）；C: **SRTP 0.735×** vs OpenSSL（复测，AES-NI 28bd237）|
 | metrics | ✅ | ✅ | ✅ | 🟡 | Win: `libgo2cpp_metrics.a`；B: 20 万系列压测、无随机/场景/混合（metrics.md:240）；C: CV 4.23%/4.46%/4.03%（perf/linux:188-190，L3）；D: 1 轮，45/1 API |
 | net | 🟡 | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_net_addr.a`，报告 0 处 Windows 断言（无跨平台证据）；B: 1e6 FecController 压测 + 10 万 trace + seed（net.md:56,90），缺场景/混合；C: 3.46 ns CV 0.95%、5.74 ns CV 1.9%（net.md:90-91，L3）；D: 1 轮，43/43 API；C: **CV 1.05%**（143,697 msg/s，C4.1）|
 | network | 🟡 | ✅ | 🟡 | ✅ | Win: wsa_poll 后端存在（network.md:62），3 个运行期 P0 历史记录未在 Win 复验（81:21-27）；B: 4/4（95-task1-plan:25）；C: CV 0.974–1.434%，但 N1 静态 1.114× 未达 1.1×（a3-network-bench:20，L2）；D: 3 轮收敛（90-checkpoint:176） |
@@ -55,7 +55,7 @@
   A 🟡（14）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage、tunnel；A ❌（1）：bento（Windows 未构建/0 用例）。
 - **B ✅（21）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（10）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
-- **C ✅（19）**：app、bufio、compress、concurrency、config、container、debug、error、frame、hash、logging、math、metrics、net、path、rd_net、relay、rpc、tunnel（5 轮中位 CV<5%，C4.1/C4.2 实测 + 既有 A3）；C 🟡（7）：distributed（10.01% 采集不可用）、storage（13.86%）、encoding/os/platform/reflect/tools（无 bench，4.3 在写）；C ❌（1）：media（SRTP 10.964×）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
+- **C ✅（20）**：app、bufio、compress、concurrency、config、container、debug、error、frame、hash、logging、math、metrics、media、net、path、rd_net、relay、rpc、tunnel（5 轮中位 CV<5%，C4.1/C4.2 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地，旧 10.964× 为历史）；C 🟡（7）：distributed（10.01% 采集不可用）、storage（13.86%）、encoding/os/platform/reflect/tools（无 bench，4.3 在写）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
 - **D ✅（6）**：concurrency、network、p2p、rpc、storage、tools（3 轮收敛、无未闭 P1）；D ❌（6）：config、container、logging、platform、rd_net、tunnel（各有未闭 P1）。
 - **四维全 ✅ 模块名单：无（0/31）**。最接近 3/4 的：concurrency（A/B/D）、rpc（B/C/D）、storage（B/D）、frame（A/C）、tools（A/D）、relay（A/C）、network（B/D）、platform（B）。
 - **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；6 个模块 P1 未闭（D 列）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
