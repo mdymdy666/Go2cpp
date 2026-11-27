@@ -3543,3 +3543,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **旧批次 3 个仍在收尾**：G4 示例（examples/config|distributed|reflect 已落盘）、Windows bento、C38 wss 修复
   （`websocket_transport.hpp`/`test_rpc_websocket.cpp` 已改）——**当前并行 5，超 ≤3 限制**，待其完成即回落。
 - HEAD `28694f7`；工作树含 3 个旧批次在途改动；我的进程 0 残留。
+
+### 2026-11-28 00:05 协作事故记录（提交范围串入他人改动）
+
+- **事实**：`e728814`（L1-sim 提交）本意只提交 `l1-evidence-2026-11-28.md` + `c-phase-gap-matrix.md` 3 行 +
+  矩阵 L1 口径句，但 `git add docs/longrun/30-module-matrix.md` 把**并行 agent（c60f0e59）在同一文件上的 A 列 39 行改动**
+  一并带入（`git show e728814 --stat` 显示 matrix 39 行变更）。**内容正确、未丢数据**（A 列 14 个 🟡→✅ 均已生效），
+  但 commit message 与内容不符，属可审计性瑕疵。
+- **处置**：不改写已入库历史（内容无误）；在此记录事实；后续提交前一律 `git diff --cached --stat` 复核，
+  发现他人改动立即 `git reset` 后精确重新 add。
+- **改进**：矩阵/台账类共享文件由主 agent **串行**修改，agent 只提交自己的报告；主 agent 提交前必须核对 `--cached` 内容。
