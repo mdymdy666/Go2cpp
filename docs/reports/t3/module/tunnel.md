@@ -456,6 +456,29 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 | 9 | P2 | `mux.cpp:987-999` | `Dispatch` 的 `kOpen` 分支只查 stream_id 唯一，**不查会话内流数上限**；限流完全在服务端 `HandlePublic`（`server.cpp:1315`）与 `TryAcquireRawSlot`（`server.cpp:1429-1452`）。 | 直接嵌入 `MuxSession` 的调用方（客户端侧、测试夹具、后续复用者）可被对端无限开流，每流 8 MiB 队列 → 内存耗尽。 | `MuxConfig` 增加 `max_streams`，`kOpen` 超限回 CLOSE(code=1)。 |
 | 10 | P2 | `mux_aux.hpp:69`（`kMaxControlFrames=1024`）、`mux.cpp:238-241`、调用点 `:504`、`:938`、`:1082` | 控制帧队列满时**静默丢帧**；PONG 丢失可接受，但 **CLOSE 丢失**后对端流只能等 `idle_timeout_ms=90 s` 兜底。 | 队列积压（对端不读）时关闭语义延迟 90 s，流与 fd 悬挂。 | CLOSE 单独高优先级队列，或队列满时同步降级发送；至少记日志/metrics。 |
 
+#### 8.3.1 relay 路径的半关闭接线（C40，2026-11-27）
+
+`MuxStream::ShutdownWrite()` / `peer_write_closed()` 只在 mux 层可用；数据面
+`RelayPipe`/`FiberRelay` 原先用 `EofClosingStream` 把「读到 EOF」翻译成全关
+对端，HTTP/1.1「客户端发完请求就 `shutdown(SHUT_WR)`、服务端继续回响应」在
+隧道里被砍断。现在 `TunnelClient::RelayLocal` 与 `TunnelServer::HandlePublic`
+各用两个 `HalfCloseLink` + `HalfCloseTap` 接线：
+
+- 本地/公网源端读到 EOF → 等「该方向已读字节全部写入隧道流」后调
+  `MuxStream::ShutdownWrite()`（发 `CLOSE(kWriteShutdown=3)`），对端
+  `peer_write_closed()` 为 true 但流表项保留、仍可回写；
+- 隧道侧读到 EOF（对端写半关闭）→ 同样等字节追平后对本地/公网 socket 做
+  `TcpConn::ShutdownWrite()`（`SHUT_WR`），反方向继续接收；
+- 双方都 EOF 后由 `RelayLocal`/`HandlePublic` 的收尾统一 `Close()`；
+- 读/写失败、超时、`ctx` 取消仍走全关（`HalfCloseTap::Close()` 在非干净
+  EOF 时转发 `inner->Close()`），不改变故障语义。
+
+等待「已读字节全部写出」是必须的：`HalfCloseTap::Read` 在 EOF 时若立刻发
+`CLOSE(3)`，控制帧可能超过 `RelayPipe` 队列里尚未写出的 DATA，对端
+`PushData` 在 `peer_write_closed` 后丢弃晚到帧，响应体被截断。`FiberRelay`
+在方向结束时对目的端调用 `Close()`，协程模式下由 `HalfCloseTap` 把该调用
+降级为写半关闭（`half_close_on_eof`）。
+
 ### 8.4 splice / raw 生命周期
 
 | # | P | 位置 | 缺陷 | 影响 | 建议 |

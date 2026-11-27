@@ -29,6 +29,7 @@
 |---|---|---|---|
 | T-1 | ✅ 已修（兼容式 wire 级半关闭） | `MuxStream::ShutdownWrite()` 发 `CLOSE(kWriteShutdown=3)`；本端停写仍可读，对端读 EOF 但保留流表项、仍可回写。**帧布局不变**（复用 CLOSE code 字段），旧对端按全关降级；两端同版本才有 wire 级半关闭，协议 v2 再加显式能力位。 | `tests/tunnel/test_mux_session.cpp` `TestWriteHalfCloseStillReads`；变异（kWriteShutdown 当全关）→ `half` / `!peer_closed` / `streams_active` / `reply_result` 4 条红 |
 | T-2 | ✅ 已修 | `protocol.hpp` 新增 `CloseCode`/`kNoCloseCode`/`CloseCodeName`；`MuxStream` 新增 `close_code()`/`close_reason()`/`CloseWithCode(code)`，收到 CLOSE 保存 code。 | `TestCloseCodePropagates`（code=2）+ `TestStreamLimitRejectsOpen` 补 code=1；变异（code→0）→ 3 条红 |
+| T-1b（relay 接线） | ✅ 已接线（2026-11-27） | `TunnelClient::RelayLocal` / `TunnelServer::HandlePublic` 的 `EofClosingStream` 替换为 `HalfCloseLink`/`HalfCloseTap`：源端 EOF 只在「已读字节全部写出」后传播为对端 `ShutdownWrite()`（mux `CLOSE(kWriteShutdown)` / socket `SHUT_WR`），反方向继续回写；错误/取消仍全关。 | `tests/tunnel/test_tunnel.cpp` `TestEndToEndHalfClose`（5 checks / 0 failures）；变异（server 公网 EOF → `Close()`）→ `ResponseStatus != 200` + `ResponseBody != expected` 2 条红 → 还原绿；`.build-tunhalf` `ctest -R 'tunnel|mux'` 4/4 |
 
 > 验证：`.build-tunfix`（Release）`go2cpp_mux_session_test` = **127 checks / 0 failures**；
 > `ctest -R 'tunnel|mux'` = **4/4**；`ctest -R 'p2p|relay'` = **21/21**。

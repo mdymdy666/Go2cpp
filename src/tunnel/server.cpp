@@ -33,8 +33,10 @@
 #include <cstdio>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #if !defined(_WIN32)
 #include <sys/resource.h>  // getrlimit(RLIMIT_NPROC)：线程资源健康检查
 #endif
@@ -890,6 +892,128 @@ private:
     std::uint64_t m_remaining = 0;
     std::string m_head;
 };
+
+
+/**
+ * @brief 单向数据流的半关闭协调状态（relay 路径接线，C40）。
+ *
+ * @details 一条双向中继的两个方向各自持有一份：源端读到 EOF 时，必须等
+ *          **该方向已读出的字节全部写入目的端**之后，才能把 EOF 传播为
+ *          目的端的写半关闭（`ShutdownWrite`）。否则控制帧会超过排队中的
+ *          DATA（`MuxStream::ShutdownWrite` 走独立控制帧队列），对端先看到
+ *          EOF、再丢弃晚到的 DATA，响应被截断（§8.2 #3 的同类问题）。
+ */
+struct HalfCloseLink {
+    /// 本方向从源端读出的字节数。
+    std::atomic<std::uint64_t> read_bytes{0};
+    /// 本方向已成功写入目的端的字节数。
+    std::atomic<std::uint64_t> written_bytes{0};
+    /// 源端是否已干净 EOF。
+    std::atomic<bool> read_eof{false};
+    /// `shutdown_write` 是否已执行（CAS 保证只执行一次）。
+    std::atomic<bool> shutdown_started{false};
+    /// 把 EOF 传播为目的端写方向关闭的动作（幂等）。
+    std::function<void()> shutdown_write;
+
+    /// 若「已 EOF 且已读字节全部写完」，执行一次写半关闭。
+    void TryShutdown() {
+        if (!read_eof.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (written_bytes.load(std::memory_order_acquire) <
+            read_bytes.load(std::memory_order_acquire)) {
+            return;
+        }
+        bool expected = false;
+        if (!shutdown_started.compare_exchange_strong(expected, true,
+                                                      std::memory_order_acq_rel)) {
+            return;
+        }
+        if (shutdown_write) {
+            shutdown_write();
+        }
+    }
+};
+
+/**
+ * @brief 在 relay 读写路径上统计字节并传播写半关闭的适配器（C40）。
+ *
+ * @details `RelayPipe`/`FiberRelay` 只做字节搬运；旧实现用
+ *          `EofClosingStream` 把「读到 EOF」翻译成「全关对端」，HTTP/1.1
+ *          的「客户端关请求、服务端回响应」因此被砍断。本类把 EOF 翻译成
+ *          目的端的**写半关闭**：读方向继续可用，反方向仍能回写，直到双方
+ *          都 EOF 才由调用方全关。
+ *
+ * ## 与 `FiberRelay` 的 `dst->Close()` 兼容
+ * `FiberRelay` 在每方向读到 EOF 后会对目的端调用 `Close()`（见
+ * `server.hpp`）。`half_close_on_eof=true` 时，本类在该方向已干净 EOF 的
+ * 情况下把它降级为写半关闭（幂等）；失败/取消路径（未 EOF）仍然全关。
+ * 线程模式走 `RelayPipe`（正常 EOF 不调用 Close），该开关为 false，
+ * `Close()` 保持全关，取消路径能可靠打断阻塞读。
+ */
+class HalfCloseTap final : public relay::Stream {
+public:
+    /**
+     * @param inner [in] 底层流；仅借用，调用方保证生命周期覆盖 RelayPipe。
+     * @param read_link [in] 本方向（本流作为源端）的半关闭状态；可空。
+     * @param write_link [in] 本方向（本流作为目的端）的半关闭状态；可空。
+     * @param half_close_on_eof [in] 是否把 `Close()` 在干净 EOF 时降级为
+     *        写半关闭（协程 `FiberRelay` 的收尾语义）。
+     */
+    HalfCloseTap(relay::Stream* inner, HalfCloseLink* read_link,
+                 HalfCloseLink* write_link, bool half_close_on_eof)
+        : m_inner(inner),
+          m_read_link(read_link),
+          m_write_link(write_link),
+          m_half_close_on_eof(half_close_on_eof) {}
+
+    /// @brief 读取；EOF 时在字节追平后传播写半关闭。
+    streams::ReadResult Read(char* data, std::size_t size) override {
+        const streams::ReadResult result = m_inner->Read(data, size);
+        if (m_read_link != nullptr) {
+            if (result.count > 0) {
+                m_read_link->read_bytes.fetch_add(result.count,
+                                                  std::memory_order_release);
+            }
+            if (result.count == 0 && result.error &&
+                Is(result.error, streams::IoEof())) {
+                m_read_link->read_eof.store(true, std::memory_order_release);
+                m_read_link->TryShutdown();
+            }
+        }
+        return result;
+    }
+
+    /// @brief 写入；累计目的端已写字节并尝试传播本方向的 EOF。
+    streams::WriteResult Write(const char* data, std::size_t size) override {
+        const streams::WriteResult result = m_inner->Write(data, size);
+        if (m_write_link != nullptr && result.ok() && result.count > 0) {
+            m_write_link->written_bytes.fetch_add(result.count,
+                                                   std::memory_order_release);
+            m_write_link->TryShutdown();
+        }
+        return result;
+    }
+
+    /// @brief 关闭；协程模式干净 EOF 的后处理降级为写半关闭，其余全关。
+    ErrorPtr Close() override {
+        if (m_half_close_on_eof && m_write_link != nullptr &&
+            m_write_link->read_eof.load(std::memory_order_acquire)) {
+            m_write_link->TryShutdown();
+            return nullptr;
+        }
+        return m_inner->Close();
+    }
+
+    int NativeFd() const noexcept override { return m_inner->NativeFd(); }
+
+private:
+    relay::Stream* m_inner;
+    HalfCloseLink* m_read_link;
+    HalfCloseLink* m_write_link;
+    bool m_half_close_on_eof;
+};
+
 
 /// 路由结果。
 struct RouteResult {
@@ -3075,8 +3199,21 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
     ResponseCompletionGuard public_guard(
         &public_with_prefix, tunnel_stream,
         m_config.strip_prefix && !route.host_mode, head.method == "HEAD");
-    EofClosingStream public_side(&public_guard, tunnel_stream);
-    EofClosingStream tunnel_side(tunnel_stream, &public_with_prefix);
+    // 半关闭接线（C40）：与客户端侧对称。公网侧读到 EOF 只把 EOF 传播为
+    // 隧道流的写半关闭（请求结束），隧道侧读到 EOF 只半关闭公网写方向
+    // （响应结束），两方向各自等到「已读字节全部写出」后再传播。
+    HalfCloseLink public_to_tunnel;
+    public_to_tunnel.shutdown_write = [stream] {
+        (void)stream->ShutdownWrite();
+    };
+    HalfCloseLink tunnel_to_public;
+    tunnel_to_public.shutdown_write = [conn] { conn->ShutdownWrite(); };
+    const bool half_close_on_eof =
+        m_fiber_mode && detail::FiberRuntime::InFiber();
+    HalfCloseTap public_tap(&public_guard, &public_to_tunnel, &tunnel_to_public,
+                            half_close_on_eof);
+    HalfCloseTap tunnel_tap(tunnel_stream, &tunnel_to_public, &public_to_tunnel,
+                            half_close_on_eof);
     if (m_metric_streams != nullptr) {
         m_metric_streams->Inc();
     }
@@ -3095,7 +3232,7 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         // 1000 并发 = 512 MB，会吃掉线程栈省下的全部内存收益）。
         const std::size_t fiber_buf =
             std::min<std::size_t>(pipe_config.copy_buf, 32U * 1024U);
-        if (!detail::FiberRelay(*m_fiber_runtime, &public_side, &tunnel_side,
+        if (!detail::FiberRelay(*m_fiber_runtime, &public_tap, &tunnel_tap,
                                 fiber_buf, 30000)) {
             GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel"))
                 << "server fiber relay ended with error: stream="
@@ -3108,7 +3245,7 @@ void TunnelServer::HandlePublic(TcpConn::Ptr conn) {
         ErrorPtr splice_error;
         (void)splice_pipe.Run(m_stop_ctx, &splice_error);
     } else {
-        relay::RelayPipe pipe(&public_side, &tunnel_side, pipe_config);
+        relay::RelayPipe pipe(&public_tap, &tunnel_tap, pipe_config);
         ErrorPtr pipe_error;
         if (!pipe.Run(m_stop_ctx, &pipe_error)) {
             // 数据面失败此前被 `(void)Run(...)` 静默吞掉：Windows 上整条隧道

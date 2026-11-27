@@ -606,12 +606,13 @@ std::string LocalHandler(const std::string& path, const std::string& body) {
 }
 
 /// 启动整套栈；失败返回空。
-std::unique_ptr<EndToEnd> StartStack(const std::string& token,
-                                    int data_conns = 0,
-                                    const std::string& domain = {}) {
+std::unique_ptr<EndToEnd> StartStack(
+    const std::string& token, int data_conns = 0,
+    const std::string& domain = {},
+    MiniHttpServer::Handler handler = LocalHandler) {
     auto stack = std::make_unique<EndToEnd>();
     stack->local = std::make_unique<MiniHttpServer>();
-    if (!stack->local->Start(LocalHandler)) {
+    if (!stack->local->Start(std::move(handler))) {
         return nullptr;
     }
     TunnelServerConfig server_config;
@@ -715,6 +716,59 @@ void TestEndToEnd() {
         TUNNEL_CHECK(stats.streams_total >= 4);
         TUNNEL_CHECK_EQ(stats.subdomain, std::string("shop"));
     }
+}
+
+/**
+ * @brief HTTP/1.1 半关闭端到端：客户端发完请求就 `shutdown(SHUT_WR)`，
+ *        公网侧 EOF 只能把「请求结束」传到本地（隧道流写半关闭），本地
+ *        服务延迟响应后，客户端仍必须收到完整 body。
+ *
+ * @details 修复前 `EofClosingStream` 把公网 EOF 翻译成「全关隧道流」，
+ *          本地服务 300 ms 后才开始的响应必然写不出去：客户端收到 0 字节
+ *          （或只有空响应）。本用例是 C40 的端到端回归。
+ */
+void TestEndToEndHalfClose() {
+    std::printf("[test] 半关闭端到端（请求 EOF 后仍回完整响应）\n");
+    const std::string expected = "half-close-response-ok";
+    std::unique_ptr<EndToEnd> stack = StartStack(
+        "half-token", 0, {},
+        [expected](const std::string& path, const std::string& /*body*/) {
+            if (path == "/slow") {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            return BuildHttpResponse(200, "text/plain", expected);
+        });
+    TUNNEL_CHECK(stack != nullptr);
+    if (!stack) {
+        return;
+    }
+    const std::uint16_t public_port = stack->server->public_port();
+    std::string error;
+    TcpConn::Ptr conn = TcpConn::Dial("127.0.0.1", public_port, 3000, &error);
+    TUNNEL_CHECK(conn != nullptr);
+    if (!conn) {
+        return;
+    }
+    const std::string request =
+        "GET /shop/slow HTTP/1.1\r\nHost: 127.0.0.1:" +
+        std::to_string(public_port) + "\r\nConnection: close\r\n\r\n";
+    TUNNEL_CHECK(conn->WriteAll(request.data(), request.size(), 3000, nullptr));
+    // 关键动作：请求字节发完就半关闭写方向，读方向继续等响应。
+    conn->ShutdownWrite();
+    std::string response;
+    std::vector<char> chunk(8192);
+    for (;;) {
+        const go2cpp::tunnel::IoResult result =
+            conn->Read(chunk.data(), chunk.size(), 5000);
+        if (result.ok()) {
+            response.append(chunk.data(), result.count);
+            continue;
+        }
+        break;
+    }
+    conn->Shutdown();
+    TUNNEL_CHECK_EQ(ResponseStatus(response), 200);
+    TUNNEL_CHECK_EQ(ResponseBody(response), expected);
 }
 
 /**
@@ -2503,6 +2557,12 @@ void TestRawBindInterruptedByStop() {
 
 int main() {
     std::printf("=== go2cpp tunnel test ===\n");
+    if (std::getenv("TUNNEL_TEST_ONLY_HALF") != nullptr) {
+        TestEndToEndHalfClose();
+        std::printf("\n[summary] checks=%d failures=%d\n", g_checks,
+                    g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (std::getenv("TUNNEL_TEST_ONLY_FEATURES") != nullptr) {
         RunTunnelFeatureTests();
         std::printf("\n[summary] checks=%d failures=%d\n", g_checks,
@@ -2519,6 +2579,7 @@ int main() {
     TestSubdomain();
     TestTcp();
     TestEndToEnd();
+    TestEndToEndHalfClose();
     TestHostModeRouting();
     TestAuth();
     TestAuthFatal();
