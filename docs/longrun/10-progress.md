@@ -3370,3 +3370,11 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **结论**：无 P0；P1 总账 3 项（tunnel 明文 token、Windows TLS E2E、relay_stop flaky 已接受）+ 补审新增 4 条 P1 记录
   （leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖、bento netem SKIP、bento Windows 未复验）。
 - 全量 ctest 377 复核进行中（本批最后一步）；定时任务 `active`。
+
+### 2026-11-27 13:45 全量 ctest 377 全绿（五维验收收口）
+
+- `.build-p204` 重配 + 增量构建（11 目标 0 error）后全量 ctest：**377 项 = 374 passed + 3 Skipped（tools-migration/cli/replay）
+  + 0 failed**，`ctest_rc=0`。
+- 相对上次 376：新增 `go2cpp_tunnel_public_tls_test`（`df2af77`）；`go2cpp_fiber_channel_bench`（`eccc9e3`）按 bench 惯例不注册 ctest。
+- 五维验收收口提交：`41490de`（media/leveldb/distributed）、`4319186`（bento/frame）、`8b069d9`（go_api/monitor/rd_net/cache/bufio + 总表定稿）、
+  `3d1d0ba`（交接/进度更新）。
