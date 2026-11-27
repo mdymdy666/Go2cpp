@@ -139,9 +139,10 @@
 #else
 #include <sys/stat.h>
 #if defined(_WIN32)
-// Windows 轮询路径需要内容指纹兜底：CRT 的 `stat` 只有秒级 `st_mtime`，
-// 且 MinGW-w64 的 `st_ino` 恒为 0，同一秒内「写 tmp 再 rename」的快速
-// 替换在 inode/mtime/size 上完全不可见（详见 ReadContentHash 注释）。
+// Windows 轮询路径需要 100ns 精度时间戳：CRT 的 `stat` 只有秒级
+// `st_mtime`，且 MinGW-w64 的 `st_ino` 恒为 0，同一秒内「写 tmp 再 rename」
+// 的快速替换在 inode/mtime/size 上完全不可见（详见 ReadStamp 的 Windows
+// 分支注释）。
 // WIN32_LEAN_AND_MEAN / NOMINMAX 避免把多余 API 与 min/max 宏带进本
 // 头文件的所有使用方。
 #ifndef WIN32_LEAN_AND_MEAN
@@ -284,28 +285,7 @@ private:
         std::uint64_t inode{0};   ///< inode 号；rename 替换会变化。
         std::int64_t mtime_ns{0}; ///< 修改时间（纳秒）。
         std::uint64_t size{0};    ///< 文件字节数。
-#if defined(_WIN32)
-        std::uint64_t content_hash{0}; ///< 文件内容 FNV-1a 指纹。
-        bool hash_known{false};        ///< content_hash 是否有效。
-#endif
     };
-
-    /**
-     * @brief 读取文件内容指纹（FNV-1a 64）；失败返回 false。
-     *
-     * ## 为什么需要（Windows 快速 rename 漏检的真根因）
-     * Windows CRT 的 `stat` 只有**秒级** `st_mtime`，而 MinGW-w64 的
-     * `st_ino` 恒为 0。`write(tmp) -> rename(tmp, path)` 在 1 秒内连续
-     * 发生时，inode / mtime / size 三个字段全部不变，纯 `stat` 轮询必然
-     * 漏检（Linux 走 inotify 的 `IN_MOVED_TO`，不受影响）。这里用内容
-     * 指纹兜底，保证「文件已经变了」一定能被观察到。
-     *
-     * 句柄以 `FILE_SHARE_DELETE` 打开：监听线程的读不能阻塞业务侧
-     * rename（否则会把「漏检」变成「rename 失败」）。
-     */
-#if defined(_WIN32)
-    bool ReadContentHash(std::uint64_t* hash) const;
-#endif
 
     /// inotify 初始化；失败返回 false（由 Start 回退轮询）。
     bool StartInotify();
@@ -1674,10 +1654,6 @@ inline bool FileWatcher::ReadStamp(Stamp* stamp) const {
         stamp->inode = 0;
         stamp->mtime_ns = 0;
         stamp->size = 0;
-#if defined(_WIN32)
-        stamp->content_hash = 0;
-        stamp->hash_known = false;
-#endif
         return false;
     }
     stamp->exists = true;
@@ -1695,64 +1671,37 @@ inline bool FileWatcher::ReadStamp(Stamp* stamp) const {
     stamp->mtime_ns = static_cast<std::int64_t>(info.st_mtime) * 1000000000LL;
 #endif
 #if defined(_WIN32)
-    // 见 ReadContentHash：秒级 mtime + 恒 0 inode 无法区分同一秒内的
-    // 快速原子替换，补内容指纹。
-    stamp->hash_known = ReadContentHash(&stamp->content_hash);
-#endif
-    return true;
-}
-
-#if defined(_WIN32)
-inline bool FileWatcher::ReadContentHash(std::uint64_t* hash) const {
-    if (hash == nullptr) {
-        return false;
-    }
+    // 真根因：Windows CRT 的 stat 只有**秒级** st_mtime、MinGW 的 st_ino
+    // 恒 0，同一秒内 write(tmp)->rename(path) 的原子替换在 inode/mtime/size
+    // 上完全不可见。GetFileAttributesExW 给出 **100ns FILETIME**，且它只
+    // 查询属性、不打开文件句柄——不会让业务侧 rename 撞 ERROR_ACCESS_DENIED
+    // （实测共享读（含 FILE_SHARE_DELETE）会让 MoveFileEx 失败约 5%）。
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    bool attributes_ok = false;
     const int wide_length = ::MultiByteToWideChar(
         CP_UTF8, 0, m_path.c_str(), -1, nullptr, 0);
-    if (wide_length <= 0) {
-        return false;
-    }
-    std::wstring wide_path(static_cast<std::size_t>(wide_length), L'\0');
-    if (::MultiByteToWideChar(CP_UTF8, 0, m_path.c_str(), -1,
-                              wide_path.data(), wide_length) <= 0) {
-        return false;
-    }
-    // FILE_SHARE_DELETE 是关键：不带它时，监听线程打开文件的瞬间会让
-    // 业务侧 rename 失败（Windows 不允许删除/改名被打开的文件）。
-    HANDLE handle = ::CreateFileW(
-        wide_path.c_str(), GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    // FNV-1a 64：无依赖、逐字节，配置内容不是攻击面，碰撞可忽略。
-    std::uint64_t value = 1469598103934665603ULL;
-    char buffer[4096];
-    DWORD read = 0;
-    bool ok = true;
-    while (true) {
-        if (::ReadFile(handle, buffer, static_cast<DWORD>(sizeof(buffer)),
-                       &read, nullptr) == FALSE) {
-            ok = false;
-            break;
-        }
-        if (read == 0) {
-            break;
-        }
-        for (DWORD i = 0; i < read; ++i) {
-            value ^= static_cast<unsigned char>(buffer[i]);
-            value *= 1099511628211ULL;
+    if (wide_length > 0) {
+        std::wstring wide_path(static_cast<std::size_t>(wide_length), L'\0');
+        if (::MultiByteToWideChar(CP_UTF8, 0, m_path.c_str(), -1,
+                                  wide_path.data(), wide_length) > 0) {
+            attributes_ok = ::GetFileAttributesExW(
+                                wide_path.c_str(), GetFileExInfoStandard,
+                                &attributes) != 0;
         }
     }
-    ::CloseHandle(handle);
-    if (!ok) {
-        return false;
+    if (attributes_ok) {
+        ULARGE_INTEGER write_time;
+        write_time.HighPart = attributes.ftLastWriteTime.dwHighDateTime;
+        write_time.LowPart = attributes.ftLastWriteTime.dwLowDateTime;
+        stamp->mtime_ns = static_cast<std::int64_t>(write_time.QuadPart) * 100LL;
+        ULARGE_INTEGER file_size;
+        file_size.HighPart = attributes.nFileSizeHigh;
+        file_size.LowPart = attributes.nFileSizeLow;
+        stamp->size = static_cast<std::uint64_t>(file_size.QuadPart);
     }
-    *hash = value;
+#endif
     return true;
 }
-#endif
 
 inline void FileWatcher::PollLoop(Stamp previous, bool present) {
     while (m_running.load(std::memory_order_acquire)) {
@@ -1775,36 +1724,13 @@ inline void FileWatcher::PollLoop(Stamp previous, bool present) {
         } else if (present && !exists) {
             change = FileChange::kRemoved;
             changed = true;
-        } else if (present && exists) {
-            bool modified = current.inode != previous.inode ||
-                            current.mtime_ns != previous.mtime_ns ||
-                            current.size != previous.size;
-#if defined(_WIN32)
-            // 真缺陷兜底：Windows 的 stat 只到秒、st_ino 恒 0，同一秒内
-            // 同大小的 rename 替换在 inode/mtime/size 上没有任何差异。
-            // 内容指纹才是可靠判据。`previous.hash_known == false` 时说明
-            // 上一轮没读到内容（例如 rename 争用导致 CreateFileW 失败），
-            // 无法证明没变，按「已变」处理，宁可多重载一次也不漏检。
-            if (!modified && current.hash_known &&
-                (!previous.hash_known ||
-                 current.content_hash != previous.content_hash)) {
-                modified = true;
-            }
-#endif
-            if (modified) {
-                change = FileChange::kModified;
-                changed = true;
-            }
+        } else if (present && exists &&
+                   (current.inode != previous.inode ||
+                    current.mtime_ns != previous.mtime_ns ||
+                    current.size != previous.size)) {
+            change = FileChange::kModified;
+            changed = true;
         }
-#if defined(_WIN32)
-        // 本轮读内容失败时不要丢掉「已知指纹」：沿用上一轮的值，下一轮
-        // 成功读到新内容时仍能与旧指纹比较。否则 previous.hash_known 会
-        // 永久为 false，后续同秒同大小的 rename 全部漏检。
-        if (!current.hash_known && previous.hash_known) {
-            current.content_hash = previous.content_hash;
-            current.hash_known = true;
-        }
-#endif
         previous = current;
         present = exists;
         if (changed) {

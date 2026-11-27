@@ -359,8 +359,22 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 
 ## C55 · Windows 快速 rename 漏检修复（2026-11-28，S2）
 
-- **现象**：Windows `go2cpp_config_watch_test` 红 @ `tests/config/test_config_watch.cpp:1007/1009-1011`（random hot-reload 200 changes），`FAIL (121 checks, 173.13s)`；Linux PASS 3.22s。
-- **根因**（实测探针）：MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**；同一秒内 `write(tmp) -> rename(tmp,path)` 的原子替换在 inode/mtime/size 三字段上完全不变 → `FileWatcher::PollLoop` 必然漏检；与轮询间隔无关（2ms/1ms 同样漏，Linux inotify 的 `IN_MOVED_TO` 不受影响）。
-- **修法**：`include/go2cpp/config/watch.hpp` 的 Windows `ReadStamp` 增加 FNV-1a 64 内容指纹（`ReadContentHash`：`CreateFileW` + `FILE_SHARE_DELETE`，读文件不阻塞业务侧 rename），`PollLoop` 在 inode/mtime/size 未变时用指纹兜底；Linux/Apple 路径与 inotify 完全不变。
-- **验证**：Windows MinGW 13 `.build-win-verify` `go2cpp_config_watch_test` **PASS (19.59s)**、0 failures（random 场景 `changes=200 applied=180 rejected=20`）；Linux `.build-t4-config` `ctest -R config` **13/13 passed**（watch 3.96s）。
-- **变异**：`hash_known=false`（退回纯 stat）→ mini 复现 10 次同秒同 size rename 仅 1 次事件（红）；还原 → 10/10（绿）。
+- **现象**：Windows `go2cpp_config_watch_test` 红 @ `tests/config/test_config_watch.cpp:1007/1009-1011`
+  （random hot-reload 200 changes），`FAIL (121 checks, 173.13s)`；Linux PASS 3.22s。
+- **根因**（实测探针）：MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**；同一秒内
+  `write(tmp) -> rename(tmp,path)` 的原子替换在 inode/mtime/size 三字段上完全不变 →
+  `FileWatcher::PollLoop` 必然漏检；与轮询间隔无关（2ms/1ms 同样漏，Linux inotify 的
+  `IN_MOVED_TO` 不受影响）。
+- **修法**：`include/go2cpp/config/watch.hpp` 的 Windows `ReadStamp` 改用
+  `GetFileAttributesExW` 读取 **100ns FILETIME**（`ftLastWriteTime`，不打开文件句柄）+ size；
+  探针实测 200 次 rename 的 100ns 时间戳 0 次重复。**未采用内容哈希**：先实现的
+  FNV-1a 内容指纹（`CreateFileW` + `FILE_SHARE_DELETE`）实测会让业务侧 `MoveFileEx` 以
+  ERROR_ACCESS_DENIED 失败（200 次中 10 次，5%），把「漏检」变成「测试 1006 rename 失败」。
+  Linux/Apple 路径与 inotify 完全不变。
+- **测试适配**：场景 9 的 `WaitForVersion(wa/wb,20)` 在 Windows 轮询合并多代时 version
+  达不到 20（假超时），改用既有 `WaitForGeneration`（按快照 generation 等待）。
+- **验证**：Windows MinGW 13 `.build-win-verify` `go2cpp_config_watch_test` **连跑 5/5 PASS**
+  （19.1–19.5s/次，0 failures；原 FAIL 173.13s）；Linux `.build-t4-config`
+  `ctest -R config` **13/13 passed**（watch 3.96s）。
+- **变异**：`if (false && attributes_ok)`（退回秒级 stat）→ mini 复现 10 次同秒同 size rename
+  仅 1 次事件（红）；还原 → 10/10（绿）。

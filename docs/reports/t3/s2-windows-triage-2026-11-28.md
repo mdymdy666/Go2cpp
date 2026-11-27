@@ -73,7 +73,7 @@
 - Windows 特性：无 inotify → 1ms 轮询（实际 ~15ms）；200 次快速 rename 替换中 watcher 漏检，每次耗满 5s 超时才失败，累计 173s。
 - 定性：**Windows 轮询路径真缺陷候选（漏检快速原子替换）**，非 Linux 回归；需查 `ConfigWatcher` 轮询门控（是否按 mtime 早退）。
 - 建议修复：Windows 每轮强制比对内容指纹（不以 mtime 早退）；该场景独立成 ctest 并按平台放大 wait 超时。
-- **✅ 已修（2026-11-28，C55）**：根因（实测探针）是 MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**——同一秒内 4 次 rename 后 `ino=0 mtime=1795803535 size=24` 全不变；`write(tmp) -> rename(tmp,path)` 的快速替换在 inode/mtime/size 上完全不可见，与轮询间隔无关（降到 1ms 同样漏）。修法：`FileWatcher::ReadStamp` 在 Windows 上补 FNV-1a 64 内容指纹（`ReadContentHash`，`CreateFileW` + `FILE_SHARE_DELETE` 打开，监听线程不阻塞业务 rename），`PollLoop` 在三个 stat 字段未变时用指纹兜底；Linux/Apple 路径与 inotify 完全不变。实测 Windows `go2cpp_config_watch_test` **PASS (19.59s)**（原 **FAIL 173.13s**），random 场景 `changes=200 applied=180 rejected=20`；Linux `ctest -R config` **13/13 passed**（watch 3.96s）。
+- **✅ 已修（2026-11-28，C55）**：根因（实测探针）是 MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**——同一秒内 4 次 rename 后 `ino=0 mtime=1795803535 size=24` 全不变；`write(tmp) -> rename(tmp,path)` 的快速替换在 inode/mtime/size 上完全不可见，与轮询间隔无关（降到 1ms 同样漏）。修法：Windows 的 `FileWatcher::ReadStamp` 改用 `GetFileAttributesExW` 读取 **100ns FILETIME**（`ftLastWriteTime`，不打开文件句柄）+ size；探针实测 200 次 rename 的 100ns 时间戳 0 次重复。**未采用内容哈希**：先实现的 FNV-1a 内容指纹（`CreateFileW` + `FILE_SHARE_DELETE`）实测会让业务侧 `MoveFileEx` 以 ERROR_ACCESS_DENIED 失败（200 次中 10 次，5%），把「漏检」变成「测试 1006 rename 失败」。Linux/Apple 路径与 inotify 完全不变。另做测试适配：场景 9 的 `WaitForVersion(wa/wb,20)` 在 Windows 轮询合并多代时 version 达不到 20（假超时），改用既有 `WaitForGeneration`（按快照 generation 等待）。实测 Windows `go2cpp_config_watch_test` **连跑 5/5 PASS**（19.1–19.5s/次，0 failures；原 **FAIL 173.13s**），random 场景 `changes=200 applied=180 rejected=20`；Linux `ctest -R config` **13/13 passed**（watch 3.96s）。变异：`if (false && attributes_ok)`（退回秒级 stat）→ mini 复现 10 次同秒同 size rename 仅 1 次事件（红）→ 还原 10/10（绿）。
 
 ## 5. container（300s）
 - 现象：`Test time = 300.01 sec`（`TIMEOUT 300` 生效被杀），输出停在 `scenario 3: producer/consumer FIFO queue` 之后，无失败打印。
@@ -97,4 +97,4 @@
   （container 2.93s / hash 3.21s / net 6.06s），Linux `.build-s2fix2` **3/3 passed**
   （hash 2.20s / container 单跑 2.70s / net 6.76s）。
 - 口径纠正：127s / 173s 不是超时；仅 container 撞 300s 属性。
-- 变更：无（未改代码 / cmake；按所有权仅新增本报告）。**2026-11-28 补（C55）**：`include/go2cpp/config/watch.hpp` 增加 Windows 内容指纹兜底（见 §4）；Windows `go2cpp_config_watch_test` PASS 19.59s，Linux `ctest -R config` 13/13。复现：`.build-triage` 下 `./go2cpp_hash_test` 连跑 5 次、`./go2cpp_simulated_network_test`、`/usr/bin/time ./go2cpp_{container,config_watch,tunnel}_test`。
+- 变更：无（未改代码 / cmake；按所有权仅新增本报告）。**2026-11-28 补（C55）**：`include/go2cpp/config/watch.hpp` 的 Windows 轮询改用 100ns FILETIME（见 §4）、`tests/config/test_config_watch.cpp` 场景 9 改按 generation 等待；Windows `go2cpp_config_watch_test` 连跑 5/5 PASS（19.1–19.5s），Linux `ctest -R config` 13/13。复现：`.build-triage` 下 `./go2cpp_hash_test` 连跑 5 次、`./go2cpp_simulated_network_test`、`/usr/bin/time ./go2cpp_{container,config_watch,tunnel}_test`。

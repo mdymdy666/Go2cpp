@@ -777,8 +777,8 @@ void ScenarioMixedWatchers() {
     CHECK(writes_ok.load() == 2 * (kGenerations - 1));
 
     // 其余两个 watcher 不被断连影响，正常追到最新版本。
-    CHECK(WaitForVersion(wa, kGenerations, std::chrono::seconds(10)));
-    CHECK(WaitForVersion(wb, kGenerations, std::chrono::seconds(10)));
+    CHECK(WaitForGeneration(wa, kGenerations, std::chrono::seconds(10)));
+    CHECK(WaitForGeneration(wb, kGenerations, std::chrono::seconds(10)));
     CHECK(wa.failed_reloads() == 0);
     CHECK(wb.failed_reloads() == 0);
 
