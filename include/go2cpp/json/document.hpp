@@ -88,6 +88,7 @@
 
 #include "go2cpp/json/core/decimal.hpp"
 #include "go2cpp/json/core/text.hpp"
+#include "go2cpp/json/type_id.hpp"
 #include "go2cpp/json/error.hpp"
 #include "go2cpp/json/value.hpp"
 
@@ -830,7 +831,7 @@ bool ExtractCustom(const core::ItemValue& item, T& out) {
 template <typename T>
 bool ConvertCustom(std::string_view text, T& out) {
   core::ItemValue item;
-  if (!core::Convert(go2cpp::reflect::TypeIdOf<T>(), text, item)) {
+  if (!core::Convert(TypeIdOf<T>(), text, item)) {
     return false;
   }
   return ExtractCustom(item, out);

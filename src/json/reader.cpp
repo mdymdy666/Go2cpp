@@ -91,7 +91,7 @@ bool Reader::ReadImpl(const RowView<>& row, std::vector<core::ItemValue>* values
     }
 
     // 字符串列零拷贝：直接借用原始字段缓冲。
-    if (plan.type_id == reflect::kStringType) {
+    if (plan.type_id == kStringType) {
       if (values != nullptr) {
         values->emplace_back(core::Text::Borrow(raw));
       }

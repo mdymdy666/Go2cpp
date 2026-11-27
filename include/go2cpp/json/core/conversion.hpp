@@ -4,7 +4,7 @@
  * @file conversion.hpp
  * @brief 字符串 → 强类型值：按 `TypeId` 注册的转换表（迁移自 week1 `csvp/conversion.hpp`）。
  *
- * 与反射解耦：反射层只描述「这是什么类型」（`reflect::TypeId`），转换层负责
+ * 与反射解耦：反射层只描述「这是什么类型」（`json::TypeId` 适配层），转换层负责
  * 「怎么从字节解析成这个类型」。转换表是 `bgo2cpp::json::core::conversion` 的内部状态，
  * 调用方只通过 `RegisterConverter` / `FindConverter` / `Convert` 三个入口访问。
  *
@@ -13,11 +13,11 @@
  *
  * | TypeId | 转换器 | `ItemValue` 分支 |
  * |---|---|---|
- * | `reflect::kBoolType` | `StringToBool` | `bool` |
- * | `reflect::kInt32Type` | `StringToInt` | `std::int64_t`（统一提升） |
- * | `reflect::kDoubleType` | `StringToDouble` | `double` |
- * | `reflect::kStringType` | `StringToString` | `Text`（借用，零拷贝） |
- * | `reflect::kDecimalType` | `StringToDecimal` | `Decimal` |
+ * | `kBoolType` | `StringToBool` | `bool` |
+ * | `kInt32Type` | `StringToInt` | `std::int64_t`（统一提升） |
+ * | `kDoubleType` | `StringToDouble` | `double` |
+ * | `kStringType` | `StringToString` | `Text`（借用，零拷贝） |
+ * | `kDecimalType` | `StringToDecimal` | `Decimal` |
  *
  * week1 的 `kIntType` 在 week2 的反射体系里对应 `kInt32Type`（两者 id 都是 2），
  * `ItemValue` 只有 `std::int64_t` 一个整型分支，所以 int 与 int64 共用存储。
@@ -37,7 +37,7 @@
 #include "go2cpp/json/core/decimal.hpp"
 #include "go2cpp/json/core/text.hpp"
 #include "go2cpp/error/legacy.hpp"
-#include "go2cpp/reflect/type.hpp"
+#include "go2cpp/json/type_id.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -49,7 +49,7 @@ namespace go2cpp::json::core {
 // Go2Cpp 的 `go2cpp/reflect/type.hpp` 把 1..15 预留给未来内置类型，
 // 但没有 `kDecimalType`（JSON 库的 Decimal 是库内类型）。这里定义 9，
 // 与 JSON 库原实现保持一致；若上游将来占用 9，需要改这里并做迁移。
-inline constexpr go2cpp::reflect::TypeId kDecimalType = 9;
+inline constexpr TypeId kDecimalType = 9;
 
 /**
  * @brief 一个字段 / 一个 JSON 值的解析结果。
@@ -77,7 +77,7 @@ using Converter = bool (*)(std::string_view, ItemValue&);
  * @return 成功 true；id 非法、converter 为空、或 id 是内置类型返回 false。
  * @note 同名幂等：同一 id 重复注册保留首次注册的函数并返回 true（不覆盖）。
  */
-bool RegisterConverter(reflect::TypeId id, Converter converter);
+bool RegisterConverter(TypeId id, Converter converter);
 
 /**
  * @brief 带结构化错误的注册。
@@ -88,7 +88,7 @@ bool RegisterConverter(reflect::TypeId id, Converter converter);
  * @note 失败分两类：id 非法 / converter 为空（invalid argument）；
  *       id 是内置类型（不允许覆盖）。`StringError` 只带文本，不区分错误码。
  */
-bool RegisterConverter(reflect::TypeId id, Converter converter, ErrorPtr& error);
+bool RegisterConverter(TypeId id, Converter converter, ErrorPtr& error);
 
 /**
  * @brief 查转换器。
@@ -96,7 +96,7 @@ bool RegisterConverter(reflect::TypeId id, Converter converter, ErrorPtr& error)
  * @return 已注册的转换函数；未注册（含内置 id 未覆盖到的类型）返回 nullptr。
  * @note 返回的函数指针在进程生命周期内有效；转换表只增不改，无失效问题。
  */
-Converter FindConverter(reflect::TypeId id);
+Converter FindConverter(TypeId id);
 
 /**
  * @brief 按类型 id 解析字符串。
@@ -110,7 +110,7 @@ Converter FindConverter(reflect::TypeId id);
  *          因此 `from` 指向的缓冲必须比 `to` 活得久。需要结果独立存活时，
  *          自己 `Text::Own(std::string(view))`。
  */
-bool Convert(reflect::TypeId id, std::string_view from, ItemValue& to);
+bool Convert(TypeId id, std::string_view from, ItemValue& to);
 
 /**
  * @brief 解析 32 位有符号整数。

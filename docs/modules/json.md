@@ -65,6 +65,9 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
 
 - **error**：解析失败返回 `go2cpp::ErrorPtr`，复用错误身份与上下文，不另建异常类型。
 - **config / reflect**：配置编码/字段反射基于本模块的 `Document` 与 `Value`。
+- **reflect（反向）**：本模块**不依赖** reflect 实现；类型 id 经 `json/type_id.hpp` 弱适配
+  （有 reflect 时 `TypeId` 是 `reflect::TypeId` 的同类型别名、`TypeIdOf<T>()` 转发；独立切割后退回
+  `std::uint32_t` + 固定常量），因此 json 核心可脱离 `reflect/type.hpp` 单独编译。
 - **tools**：`tools/json.hpp` 的解析入口基于本模块；CLI/MCP 的 JSON 输出也走 `Write`。
 - **monitor**：`Snapshot` 的序列化使用本模块。
 - 本模块内部允许使用 `std::vector/std::string`（它是 JSON 引擎，不属于「零 STL 容器」约束的

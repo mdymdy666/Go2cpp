@@ -256,8 +256,8 @@ bool ConvertString(std::string_view from, ItemValue& to) {
 }
 
 /// @brief 转换表：自定义类型也写进这张表，读取时只需要查一次哈希。
-std::unordered_map<reflect::TypeId, Converter>& ConverterTable() {
-  static std::unordered_map<reflect::TypeId, Converter> table;
+std::unordered_map<TypeId, Converter>& ConverterTable() {
+  static std::unordered_map<TypeId, Converter> table;
   return table;
 }
 
@@ -268,8 +268,8 @@ std::mutex& ConverterMutex() {
 
 /// @brief 无递归插入：内置注册与业务注册都走这里，避免 `RegisterConverter`
 ///        在内部初始化时递归调用自己。
-bool InsertConverter(reflect::TypeId id, Converter converter) {
-  if (id == reflect::kUnknownType || converter == nullptr) {
+bool InsertConverter(TypeId id, Converter converter) {
+  if (id == kUnknownType || converter == nullptr) {
     return false;
   }
   std::lock_guard<std::mutex> lock(ConverterMutex());
@@ -278,11 +278,11 @@ bool InsertConverter(reflect::TypeId id, Converter converter) {
 }
 
 void RegisterBuiltinConverters() {
-  InsertConverter(reflect::kStringType, &ConvertString);
-  InsertConverter(reflect::kInt32Type, &ConvertInt);
-  InsertConverter(reflect::kDoubleType, &ConvertDouble);
+  InsertConverter(kStringType, &ConvertString);
+  InsertConverter(kInt32Type, &ConvertInt);
+  InsertConverter(kDoubleType, &ConvertDouble);
   InsertConverter(kDecimalType, &ConvertDecimal);
-  InsertConverter(reflect::kBoolType, &ConvertBool);
+  InsertConverter(kBoolType, &ConvertBool);
 }
 
 /// @brief 首次使用时注册内置转换器；函数内静态的初始化由 C++11 保证线程安全。
@@ -319,19 +319,19 @@ bool StringToString(std::string_view from, Text& to) {
   return true;
 }
 
-bool RegisterConverter(reflect::TypeId id, Converter converter) {
+bool RegisterConverter(TypeId id, Converter converter) {
   ErrorPtr ignored;
   return RegisterConverter(id, converter, ignored);
 }
 
-bool RegisterConverter(reflect::TypeId id, Converter converter, ErrorPtr& error) {
+bool RegisterConverter(TypeId id, Converter converter, ErrorPtr& error) {
   EnsureBuiltinConverters();
   error.reset();
-  if (id == reflect::kUnknownType || converter == nullptr) {
+  if (id == kUnknownType || converter == nullptr) {
     error = NewError("RegisterConverter: invalid type id or null converter");
     return false;
   }
-  if (id < reflect::kFirstDynamicType) {
+  if (id < kFirstDynamicType) {
     // 内置转换器是类型系统的基准，禁止覆盖，否则同一 TypeId 的行为会静默改变。
     error = NewError("RegisterConverter: builtin type id " + std::to_string(id) +
                      " cannot be overridden");
@@ -340,14 +340,14 @@ bool RegisterConverter(reflect::TypeId id, Converter converter, ErrorPtr& error)
   return InsertConverter(id, converter);
 }
 
-Converter FindConverter(reflect::TypeId id) {
+Converter FindConverter(TypeId id) {
   EnsureBuiltinConverters();
   std::lock_guard<std::mutex> lock(ConverterMutex());
   const auto found = ConverterTable().find(id);
   return found == ConverterTable().end() ? nullptr : found->second;
 }
 
-bool Convert(reflect::TypeId id, std::string_view from, ItemValue& to) {
+bool Convert(TypeId id, std::string_view from, ItemValue& to) {
   const Converter converter = FindConverter(id);
   if (converter == nullptr) {
     return false;

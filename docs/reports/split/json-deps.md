@@ -6,6 +6,21 @@
 - 规模：json 合计 **9,009 行**；外部头 **3 个**、外部命名空间 **1 个**（`reflect`），另有根命名空间兼容层 `Error`/`ErrorPtr`
 - 结论：依赖极轻，**json + error 最小集**即可独立编译；reflect 可降为适配层。
 
+## 0. S3a 落地状态（2026-11-28）
+
+> **TypeId 适配已在主项目落地**（P2：切割前先在主项目改）。
+>
+> - 新增 `include/go2cpp/json/type_id.hpp`：**弱适配**——`__has_include(<go2cpp/reflect/type.hpp>)` 成立时
+>   `using TypeId = go2cpp::reflect::TypeId` 并转发 10 个常量与 `TypeIdOf<T>()`；不成立时退回
+>   `std::uint32_t` + 固定常量（`TypeIdOf<T>()` 退化为 `kUnknownType`）。`static_assert` 钉死 0..8/16 的数值，
+>   内置 id 若被重排会编译期失败。
+> - json 的 3 处 `#include "go2cpp/reflect/type.hpp"`（conversion.hpp / value.hpp / reader.hpp）已全部收敛到
+>   `json/type_id.hpp`；`grep -rn 'reflect::' include/go2cpp/json src/json` 只剩适配层内部。
+> - 公开 API：`core::RegisterConverter`×2 / `core::FindConverter` / `core::Convert` 与 `FieldRule::type_id`、
+>   `Reader::ColumnPlan::type_id` 全部改用 `json::TypeId`。**类型别名等价（`std::uint32_t`），签名与 ABI 不变**；
+>   `document.hpp` 的 `TypeIdOf<T>()` 改为经适配层转发，模板语义不变。
+> - 验证记录见 §9。
+
 ## 1. 头文件依赖
 
 > 任务原命令 `grep -v '/json/'` 会把 `src/json/...` 整行一起过滤，实测输出 **0 行**（假阴性）；下表按「include 目标不以 `go2cpp/json/` 开头」重算。
@@ -13,7 +28,8 @@
 | 外部头 | 次数 | 引用文件（file:line） |
 |---|---|---|
 | `go2cpp/error/legacy.hpp` | 8 | json/error.hpp:22、view.hpp:39、core/decimal.hpp:35、core/conversion.hpp:39、stream.hpp:52、value.hpp:56、reader.hpp:21、parser.hpp:60 |
-| `go2cpp/reflect/type.hpp` | 3 | core/conversion.hpp:40、value.hpp:57、reader.hpp:22 |
+| `go2cpp/reflect/type.hpp` | **0**（S3a 后） | 直接 include 已清零；仅 `json/type_id.hpp` 适配层内部按 `__has_include` 间接引入 |
+| `go2cpp/json/type_id.hpp`（模块内适配层） | 3 | core/conversion.hpp:40、value.hpp:57、reader.hpp:22 |
 | `go2cpp/platform/compiler.hpp` | 1 | core/conversion.cpp:17（只用 `GO2CPP_CC_GCC`/`GO2CPP_CC_MSVC_SYNTAX`） |
 
 - 无 container/logging/net/simd 模块依赖；SIMD 由 `src/json/scan.cpp`、`json/parser.hpp` 直接 `#include <immintrin.h>|<emmintrin.h>` 内联，不依赖 `go2cpp/simd`。
@@ -36,9 +52,9 @@
 |---|---|---|
 | `go2cpp::Error`（抽象基类） | `json/error.hpp:92`、`core/decimal.hpp:64`（2 个派生类） | override `Message()` |
 | `go2cpp::ErrorPtr` | 81 行次：parser.hpp 45、view.hpp 6、document.hpp 6、error.hpp 4、stream.hpp 3、reader.hpp 1、parser.cpp 7、reader.cpp 2 | API 出参 |
-| `go2cpp::reflect::TypeId` | core/conversion.hpp:80/91/99/113、reader.hpp:30/88、conversion.cpp 转换表 | 转换表键 / Reader 计划 |
+| `go2cpp::reflect::TypeId` | core/conversion.hpp:80/91/99/113、reader.hpp:30/88、conversion.cpp 转换表 | 转换表键 / Reader 计划；**S3a 已改为 `json::TypeId`（同类型别名，ABI 不变）** |
 | `kUnknownType`/`kBoolType`/`kInt32Type`/`kDoubleType`/`kStringType`/`kFirstDynamicType` | conversion.cpp:272/281-285/330/334、reader.cpp:94 | 内建类型 id |
-| `go2cpp::reflect::TypeIdOf<T>()` | document.hpp:833 | 模板读取入口 |
+| `go2cpp::reflect::TypeIdOf<T>()` | document.hpp:833 | 模板读取入口；**S3a 经 `json::TypeIdOf<T>()` 转发，不直接出现 `reflect::`** |
 | `GO2CPP_CC_GCC`/`GO2CPP_CC_MSVC_SYNTAX` | conversion.cpp:100-101 | `from_chars` 浮点分支选择 |
 
 - `kDecimalType`（=9）是 json 自定义常量（conversion.hpp:52），不属于 reflect。
@@ -82,9 +98,9 @@
 |---|---|---|
 | H1 | `go2cpp::Error` | `JsonError`/`DecimalError` 基类；去掉则错误无法构造/捕获 |
 | H2 | `go2cpp::ErrorPtr` | 81 行次签名（parser.hpp 45、view/document 各 6、stream 3…），删则整条错误链 API 崩 |
-| H3 | `reflect::TypeId` | conversion.hpp 4 个公开函数 + `Reader::Plan` 字段 |
+| H3 | `reflect::TypeId` | conversion.hpp 4 个公开函数 + `Reader::Plan` 字段；**S3a 已保留为 `json::TypeId` 等价别名** |
 | H4 | `reflect` 6 个常量 | 转换表初始化（conversion.cpp:281-285）、Reader 默认值（reader.hpp:30） |
-| H5 | `reflect::TypeIdOf<T>` | document.hpp:833 模板读取 API |
+| H5 | `reflect::TypeIdOf<T>` | document.hpp:833 模板读取 API；**S3a 经 `json/type_id.hpp` 转发** |
 | H6 | `GO2CPP_CC_GCC`/`_MSVC_SYNTAX` | conversion.cpp:100 预处理分支 |
 
 ## 6. 风险
@@ -98,7 +114,7 @@
 ## 7. 切割顺序（建议）
 
 1. **先 error**：复制 `Error`/`ErrorPtr` 最小集 → 独立编译最小用例（构造 `JsonError` + `Message()`）。
-2. **再 reflect 适配层**：在**主项目**内新增 `json/type_id.hpp`，把 `reflect::` 收敛为 `json::TypeId`（遵守 P2「先主项目改」），跑 json 测试。
+2. ✅ **reflect 适配层（已完成，2026-11-28）**：在**主项目**内新增 `json/type_id.hpp`，把 `reflect::` 收敛为 `json::TypeId`（遵守 P2「先主项目改」），json 测试全绿（§9）。
 3. **后 json**：复制 `src/json` + `include/go2cpp/json` + `json.hpp`，改 include 前缀，独立 CMake 编 8 个 .cpp。
 4. **最后去 compiler.hpp**：用 `__GNUC__`/`_MSC_VER` 判断替代。
 5. **验收**：独立项目内 `grep -rn '#include "go2cpp/'` = 0、`grep -rn 'reflect::'` = 0（或仅适配层内部）；主项目 json 测试全绿。
@@ -114,7 +130,30 @@ grep -rn '^[[:space:]]*#include "go2cpp/' src/json/ include/go2cpp/json/ \
 grep -rhoE 'go2cpp::[A-Za-z_][A-Za-z0-9_:]*' src/json/ include/go2cpp/json/ | sort | uniq -c | sort -rn
 # 硬依赖点数
 grep -rn 'ErrorPtr\|reflect::TypeId\|GO2CPP_CC_' src/json/ include/go2cpp/json/ | wc -l
+# S3a 后：适配层之外不得出现 reflect::（extened::reflect 历史注释除外）
+grep -rn 'reflect::' include/go2cpp/json src/json | grep -v 'json/type_id.hpp' | grep -v 'extened::reflect'
+# 期望 0 行；直接 include reflect/type.hpp 也应为 0：
+grep -rn '#include .go2cpp/reflect/type.hpp' include/go2cpp/json src/json | wc -l
 ```
 
 ---
-*只读分析，未构建、未跑测试；标注「需编译验证」的项留待 S3b 编译确认。*
+*只读分析注记（S3a 初始）：第 2 步 TypeId 适配已于 2026-11-28 在主项目落地并验证，见 §0 / §9。*
+
+## 9. S3a 验证记录（2026-11-28）
+
+- HEAD：`b6fde7d`（`feat/isolated`）；本轮改动仅 json 适配相关 + 未跟踪的 `scripts/run_tunnel_pair.py`（他人）。
+- 构建目录：`.build-s3a`（独立；**未触碰** `.build-p204`）：
+  - `cmake -S . -B .build-s3a -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`
+  - `ninja -C .build-s3a go2cpp_tests` → **251 目标，0 error**，全量测试二进制链接成功（证明其它模块使用 json 头无回归）。
+  - `ninja -C .build-s3a <20 个 go2cpp_json_test_*>` → **40 目标，0 error**。
+- 测试：`ctest -R json --output-on-failure` → **20/20 Passed，0 failed，1.05 s**。
+- `GO2CPP_TEST_FILTER=json ./go2cpp_tests` → 「未匹配任何测试模块」；json 用例是独立可执行文件，不在
+  `go2cpp_tests` 巨型二进制内，该入口对本模块不适用。
+- 编译期守卫：包含全部 json 头的冒烟 TU（`-Iinclude -std=c++17 -fsyntax-only`）通过；
+  `static_assert(std::is_same<json::TypeId, reflect::TypeId>)` 与 `static_assert(json::TypeId == uint32_t)` 均成立。
+- 变异：在 `/tmp` 副本上把 `using TypeId = go2cpp::reflect::TypeId;` 改为 `std::uint64_t` →
+  编译期红（`error: static assertion failed: json::TypeId 必须与 reflect::TypeId 同底层类型（std::uint32_t），ABI 不变`）；
+  恢复后编译绿（exit 0）。变异未触碰真树。
+- 残留检查：`grep -rn 'reflect::' include/go2cpp/json src/json` 仅命中 `json/type_id.hpp`（适配层内部）；
+  json 内直接 `#include "go2cpp/reflect/type.hpp"` 为 **0**。
+- 未跑：全量 336 用例 ctest（按分工由父 agent 在 `.build-p204` 执行）；本轮只验证 json 套件 + 全量编译。

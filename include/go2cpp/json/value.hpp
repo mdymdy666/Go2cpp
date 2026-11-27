@@ -54,7 +54,7 @@
 #include "go2cpp/json/core/decimal.hpp"
 #include "go2cpp/json/core/text.hpp"
 #include "go2cpp/error/legacy.hpp"
-#include "go2cpp/reflect/type.hpp"
+#include "go2cpp/json/type_id.hpp"
 
 namespace go2cpp::json {
 

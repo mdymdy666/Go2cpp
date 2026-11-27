@@ -19,7 +19,7 @@
 
 #include "go2cpp/json/core/conversion.hpp"
 #include "go2cpp/error/legacy.hpp"
-#include "go2cpp/reflect/type.hpp"
+#include "go2cpp/json/type_id.hpp"
 #include "go2cpp/json/row_view.hpp"
 
 namespace go2cpp::json {
@@ -27,7 +27,7 @@ namespace go2cpp::json {
 /// @brief 一列的规则。
 struct FieldRule {
   std::string name;                                    ///< 列名（用于错误信息）。
-  reflect::TypeId type_id = reflect::kStringType;      ///< 目标类型。
+  TypeId type_id = kStringType;      ///< 目标类型。
   bool required = false;                               ///< 是否必填。
   std::string default_value;                           ///< 非空时：空字段用它补位。
 };
@@ -85,7 +85,7 @@ class Reader {
     bool required = false;
     bool fill_default = false;
     std::string_view default_view;
-    reflect::TypeId type_id = reflect::kStringType;
+    TypeId type_id = kStringType;
   };
 
   /// @brief `values` 为 nullptr 时只校验。

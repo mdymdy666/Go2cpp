@@ -382,3 +382,10 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude \
 | 变异 | `parser.cpp` 的 `Scanner::Fail` 返回值改为 `true`（接受非法输入）→ 10 条 FAIL → 还原后全绿 | `src/json/parser.cpp:94` | 红 10 / 绿 |
 
 复跑：`./.build-b3/go2cpp_json_test_scenarios` → `ALL TESTS PASSED`。
+
+
+## S3a 后续变更（2026-11-28）
+
+> 本文档 §3-2 提到的 `go2cpp::reflect::kDecimalType` 残留表述已不适用：S3a 后 json 侧常量统一为
+> `go2cpp::json::core::kDecimalType`（=9）与 `go2cpp::json::k*Type`；`reflect::` 只保留在
+> `include/go2cpp/json/type_id.hpp` 适配层内部。验证见 `docs/reports/split/json-deps.md` §9（json 20/20 通过）。
