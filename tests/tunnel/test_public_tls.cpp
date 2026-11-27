@@ -18,10 +18,7 @@
 #include "go2cpp/tunnel/server.hpp"
 
 #include <cstdio>
-
-#if !defined(_WIN32)
 #include <cstdlib>
-#endif
 
 namespace {
 
@@ -37,11 +34,27 @@ int g_failures = 0;
         }                                                                      \
     } while (0)
 
-void UnsetTlsEnv() {
-#if !defined(_WIN32)
-    ::unsetenv("GO2CPP_TUNNEL_TLS");
-    ::unsetenv("GO2CPP_TUNNEL_TLS_PORTS");
+/// @brief 跨平台设置环境变量（Windows 用 `_putenv_s`，POSIX 用 `setenv`）。
+void SetEnv(const char* key, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(key, value);
+#else
+    ::setenv(key, value, 1);
 #endif
+}
+
+/// @brief 跨平台清除环境变量（Windows 用空串，`GetEnv` 侧按空/未设置同样处理）。
+void UnsetEnv(const char* key) {
+#if defined(_WIN32)
+    _putenv_s(key, "");
+#else
+    ::unsetenv(key);
+#endif
+}
+
+void UnsetTlsEnv() {
+    UnsetEnv("GO2CPP_TUNNEL_TLS");
+    UnsetEnv("GO2CPP_TUNNEL_TLS_PORTS");
 }
 
 /// @brief 起一个最小 Server，返回 `public_tls()`；`started` 输出是否启动成功。
@@ -70,10 +83,8 @@ void TestDefaultOff() {
 }
 
 void TestEnabledAllPorts() {
-#if !defined(_WIN32)
-    ::setenv("GO2CPP_TUNNEL_TLS", "1", 1);
-    ::unsetenv("GO2CPP_TUNNEL_TLS_PORTS");  // 空 = 全部监听端口
-#endif
+    SetEnv("GO2CPP_TUNNEL_TLS", "1");
+    UnsetEnv("GO2CPP_TUNNEL_TLS_PORTS");  // 空 = 全部监听端口
     bool started = false;
     const bool tls = PublicTlsAfterStart(&started);
     CHECK(started);
@@ -83,10 +94,8 @@ void TestEnabledAllPorts() {
 }
 
 void TestPortMismatch() {
-#if !defined(_WIN32)
-    ::setenv("GO2CPP_TUNNEL_TLS", "1", 1);
-    ::setenv("GO2CPP_TUNNEL_TLS_PORTS", "1", 1);  // 不含内核分配的公网端口
-#endif
+    SetEnv("GO2CPP_TUNNEL_TLS", "1");
+    SetEnv("GO2CPP_TUNNEL_TLS_PORTS", "1");  // 不含内核分配的公网端口
     bool started = false;
     const bool tls = PublicTlsAfterStart(&started);
     CHECK(started);
