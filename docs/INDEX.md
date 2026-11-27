@@ -373,6 +373,7 @@
 | [modules/ws.md](modules/ws.md) | ws：RFC 6455 握手、帧格式/掩码/分片、Ping/Pong、Close code、读写并发与超时、状态机与测试 | 现行 |
 | [modules/sse.md](modules/sse.md) | sse：独立模块；Event 编码、增量 Parser（BOM/CRLF/CR/finish）、chunked Stream、心跳/取消/背压、重连边界与测试 | 现行 |
 | [modules/network.md](modules/network.md) | network 总览：分层/构建目标/Hook 22 个操作/HTTP-2 核心边界/QUIC-默认 OFF | 现行 |
+| [modules/relay.md](modules/relay.md) | relay：Hub/Lease/Heartbeat 控制面（16 分片注册表、单调时钟租约、心跳 100 ms 下限）与 RelayPipe 数据面（256 KiB 有界队列、30 s 写 deadline、5 ms 看门狗、725.2 MiB/s 单次旁证）的正文入口；细节见 hub-lease.md / relay-pipe.md | 现行（2026-11-27） |
 | [modules/tools.md](modules/tools.md) | tools 总览：CLI 7 子命令、迁移（仅 v3）、回放（G2CRPLY v5）、持久化原型 | 现行 |
 | [modules/persistence.md](modules/persistence.md) | 持久化原型：MPSC+批量+fdatasync、段/manifest、2.96x/13.83x | 现行 |
 | [modules/bento-scenarios.md](modules/bento-scenarios.md) | Bento 场景矩阵（JinShan 66 条）+ P0/P1 落地记录 + §21 app 层（fetch/zip/backup/file_browser/capability/session）与 udp_transport/x25519 | 现行 |
