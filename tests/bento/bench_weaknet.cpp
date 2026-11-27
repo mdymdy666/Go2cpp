@@ -39,6 +39,20 @@ using go2cpp::bento::net::UdpBatchSocket;
 // 1) 批量回环吞吐
 // ---------------------------------------------------------------------------
 
+/// @brief 本平台是否提供 UdpBatchSocket 的批量收发原语。
+/// @details 非 Linux 上 `UdpBatchSocket::Open` 会经 `SetPlatformUnsupported`
+///          以 ENOTSUP 显式拒绝（缺 recvmmsg/sendmmsg 与 SO_REUSEPORT），
+///          见 src/bento/net/udp_batch.cpp。bulk 子项只是吞吐压测，不是协议
+///          正确性断言，因此平台不具备该能力时按 SKIP 处理，不能变成一条
+///          「缺平台能力」的假失败（Windows ctest 曾因此 1/49 failed）。
+bool UdpBatchAvailable() {
+#if defined(__linux__)
+    return true;
+#else
+    return false;
+#endif
+}
+
 void RunBulkThroughput(std::uint64_t frames) {
     UdpBatchSocket socket;
     std::string error;
@@ -354,7 +368,11 @@ int main(int argc, char** argv) {
             skip_bulk = true;
         }
     }
-    if (!skip_bulk) {
+    if (!skip_bulk && !UdpBatchAvailable()) {
+        // 平台能力位缺失：显式 SKIP，而不是让 Open 返回 ENOTSUP 后计一次失败。
+        std::printf("[SKIP] bulk: UdpBatchSocket unsupported on this platform "
+                    "(bulk needs Linux recvmmsg/sendmmsg + SO_REUSEPORT)\n");
+    } else if (!skip_bulk) {
         RunBulkThroughput(bulk_frames);
     }
     RunWeakMatrix(weak_frames);

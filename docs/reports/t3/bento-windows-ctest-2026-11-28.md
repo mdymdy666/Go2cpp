@@ -17,29 +17,38 @@
   **50 checks / 0 failures**、`ctest -R bento_udp_batch` **1/1**。
 
 ## 2. ctest 结果
-命令：`ctest -R '^bento_' --output-on-failure`（cwd=`E:\...\.build-win-bento`），修复后总耗时 **61.75 s**。
+命令：`ctest -R '^bento_' --output-on-failure`（cwd=`E:\...\.build-win-bento`），修复后总耗时 **53.53 s**（C49 复测）。
 
-- 测试总数 **47**：**44 passed / 1 failed / 2 skipped**（98% tests passed）。
+- 测试总数 **47**：**45 passed / 0 failed / 2 skipped**（100% tests passed，2026-11-28 C49 复测；C48 首测 44/1/2、61.75 s）。
 - skipped（2）：
   1. `bento_pmtud` — 设计内 SKIP（Windows 无 PMTUD / 相关 setsockopt）；
   2. `bento_udp_batch` — 设计内 SKIP（`main()` 返回 77；C48 修复后由「Not Run」恢复为正常 SKIP）。
-- failed（1）：`bento_bench_weaknet` — **Failed 28.53 s**，`1/49 checks failed`：
+- failed（0）：✅ **已修（C49）**。原 `bento_bench_weaknet` — **Failed 28.53 s**，`1/49 checks failed`：
   `[FAIL] bulk open: ENOTSUP: platform ability 'udp_batch' unsupported: UdpBatchSocket::Open 需要 Linux recvmmsg/sendmmsg 与 SO_REUSEPORT`。
   定性：**环境性/能力位未对齐**——bench 的 bulk 子项调用 Win 明确不支持的 `UdpBatchSocket`；
   其余 9 个 weaknet 场景 90,000/90,000 帧全部送达（loss 0–20%），核心链路正常。与 C48 修复无关。
+  **修复（2026-11-28，`tests/bento/bench_weaknet.cpp:41-58`）**：新增 `UdpBatchAvailable()`
+  （`#if defined(__linux__)` 平台能力位），`main()` 在调用前检测；不可用则打印
+  `[SKIP] bulk: UdpBatchSocket unsupported on this platform (bulk needs Linux recvmmsg/sendmmsg + SO_REUSEPORT)`
+  并跳过该子项（不计 check/failure，weak matrix 照常跑）。
+  **证据**：MinGW `ctest -R weaknet` **1/1 Passed（26.23 s）**；`--weak-frames=500` 下 49 checks / 0 failures
+  且输出 `[SKIP] bulk: ...`；变异（能力位 `return false`→`return true`）→ `[FAIL] bulk open: ENOTSUP` +
+  `1/49 checks failed`、ctest Failed（24.92 s）→ 还原 `1/1 Passed`（27.31 s）；
+  Windows 全量 `ctest -R '^bento_'` **47/47（45 passed / 0 failed / 2 skipped，53.53 s）**；
+  Linux `.build-wnfix` **51 checks / 0 failures**（bulk 1e7 帧 10,000,000/10,000,000、274,093 fps、tx 625,000 批）。
 
 ## 3. 结论
 - 构建侧 **47/47 exe 全部生成（0 error）**，`bento_udp_batch` 由构建失败转为设计内 SKIP。
-- ctest 侧 **44/45 可执行测试 passed（97.8% of runnable）**；唯一 failed 为平台能力位未对齐
-  （weaknet bench bulk 子项），不涉及核心协议，也不是 C48 缺陷。
+- ctest 侧 **45/45 可执行测试 passed（100% of runnable）**；weaknet bench bulk 子项已按平台能力位
+  显式 SKIP（C49），不再产生假失败。
 - 与 `.build-win-verify`（269 = 266 passed + 2 failed + 1 skipped）合并口径：bento 从「Windows 0 用例」
-  变为「44 passed / 47 注册」。
-- 剩余建议（不在本任务范围、未改代码）：`bench_weaknet.cpp` 在 `_WIN32` 下跳过 bulk 子项或把
-  `PlatformAbilityError` 计为 SKIP。
+  变为「45 passed / 47 注册」（2 skipped：pmtud 设计内、udp_batch 设计内）。
+- 剩余建议：无（`bench_weaknet.cpp` bulk 子项的平台能力位检测已落地，见 C49）。
 
 ## 4. 复现
 ```
 cd E:\CodexWorkspace\Go2Cpp\.build-win-bento
 ninja -j8 bento_test_*.exe bento_bench_weaknet.exe   # 47/47 成功（C48 修复后）
-ctest -R "^bento_" --output-on-failure                # 44 passed, 1 failed, 2 skipped
+ctest -R "^bento_" --output-on-failure                # 45 passed, 0 failed, 2 skipped
+bento_bench_weaknet.exe --weak-frames=500            # [SKIP] bulk: ... / [PASS] bench_weaknet (49 checks)
 ```
