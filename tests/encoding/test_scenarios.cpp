@@ -489,6 +489,345 @@ void ScenarioLeb128Stream() {
                 samples.size(), wire.size());
 }
 
+// ---------------------------------------------------------------------------
+// 场景 7：CSV 大表流式导出 + 回读（真实数据管道形态）
+// ---------------------------------------------------------------------------
+/// @brief 按行/列/随机数确定性地挑一种「难字段」，覆盖引号、逗号、换行、
+///        前后空格、空串、UTF-8 与反斜杠。
+std::string CsvHardField(std::mt19937_64& rng, std::size_t row, std::size_t col) {
+    switch ((row * 7 + col * 3 + rng() % 5) % 8) {
+        case 0:
+            return "v" + std::to_string(row) + "_" + std::to_string(col);
+        case 1:
+            return "a,b";
+        case 2:
+            return "say \"hi\"";
+        case 3:
+            return "line1\nline2";
+        case 4:
+            return " padded ";
+        case 5:
+            return "";
+        case 6:
+            return "中文-值";
+        default:
+            return "semi;colon\\path";
+    }
+}
+
+void ScenarioCsvStreamingTable() {
+    go2cpp_encoding_test::Announce("scenario 7: CSV streaming table (20k rows)");
+
+    constexpr std::size_t kRows = 20000;
+    constexpr std::size_t kCols = 6;
+    std::mt19937_64 rng(0xc5f2026ULL);
+
+    std::vector<std::vector<std::string>> expected;
+    expected.reserve(kRows);
+    e::CsvWriter writer;
+    for (std::size_t row = 0; row < kRows; ++row) {
+        std::vector<std::string> record;
+        record.reserve(kCols);
+        for (std::size_t col = 0; col < kCols; ++col) {
+            record.push_back(CsvHardField(rng, row, col));
+        }
+        ENCODING_REQUIRE(writer.Write(record) == nullptr);
+        expected.push_back(std::move(record));
+    }
+    const std::string csv = writer.Str();
+    ENCODING_CHECK(csv.size() > kRows * kCols);  // 引号/转义只会更长
+    ENCODING_CHECK(writer.Str().find("\"a,b\"") != std::string::npos);
+
+    // 落盘再整读：模拟「服务端导出 -> 审计系统回读」。
+    go2cpp_test::TempDir dir("encoding-csv-table");
+    if (!dir.empty()) {
+        const std::string path = dir.file("table.csv");
+        ENCODING_REQUIRE(WriteFile(path, csv));
+        const std::string on_disk = ReadFile(path);
+        ENCODING_CHECK_BYTES(on_disk, csv);
+        ENCODING_CHECK(std::remove(path.c_str()) == 0);
+    }
+
+    e::CsvReader reader(csv);
+    for (std::size_t row = 0; row < kRows; ++row) {
+        const auto result = reader.Read();
+        ENCODING_REQUIRE(!result.eof);
+        ENCODING_REQUIRE(result.error == nullptr);
+        ENCODING_CHECK(result.record == expected[row]);
+    }
+    const auto end = reader.Read();
+    ENCODING_CHECK(end.eof);
+    ENCODING_CHECK(end.error == nullptr);
+    ENCODING_CHECK(reader.FieldsPerRecord() == static_cast<int>(kCols));
+
+    // 坏管道：裸引号必须报错（不是静默吞掉半行）。
+    {
+        e::CsvReader bad("a,b\n\"unterminated\n");
+        ENCODING_REQUIRE(bad.Read());
+        const auto broken = bad.Read();
+        ENCODING_CHECK(broken.error != nullptr);
+    }
+    std::printf("    rows=%zu cols=%zu csv=%zu bytes\n", kRows, kCols,
+                csv.size());
+}
+
+// ---------------------------------------------------------------------------
+// 场景 8：hex 分块流（大缓冲按随机块编解码 + 非法输入边界）
+// ---------------------------------------------------------------------------
+void ScenarioHexChunkedStream() {
+    go2cpp_encoding_test::Announce("scenario 8: chunked hex stream (1 MiB)");
+
+    std::mt19937_64 rng(0x48e1c0deULL);
+    const std::string raw = go2cpp_encoding_test::RandomBytes(rng, 1U << 20U);
+
+    // 编码：随机块 1..64 KiB，结果必须与一次性编码逐字节一致。
+    std::string encoded;
+    std::size_t offset = 0;
+    while (offset < raw.size()) {
+        const std::size_t bytes = 1 + static_cast<std::size_t>(rng() % 65536);
+        const std::size_t n = std::min(bytes, raw.size() - offset);
+        encoded += e::Hex::EncodeToString(std::string_view(raw).substr(offset, n));
+        offset += n;
+    }
+    ENCODING_CHECK(encoded.size() == raw.size() * 2);
+    ENCODING_CHECK(encoded == e::Hex::EncodeToString(raw));
+
+    // 解码：按随机字节数分块（每块 2n 字符，天然偶数长度）。
+    std::string decoded;
+    offset = 0;
+    while (offset < encoded.size()) {
+        const std::size_t bytes = 1 + static_cast<std::size_t>(rng() % 8192);
+        const std::size_t chars = std::min(bytes * 2, encoded.size() - offset);
+        const auto part =
+            e::Hex::DecodeString(std::string_view(encoded).substr(offset, chars));
+        ENCODING_REQUIRE(part);
+        decoded += part.data;
+        offset += chars;
+    }
+    ENCODING_CHECK_BYTES(decoded, raw);
+
+    // 大小写混合：Decode 同时接受（Go fromHexChar 语义），Encode 恒小写。
+    std::string mixed = encoded.substr(0, 65536);
+    for (std::size_t i = 0; i < mixed.size(); ++i) {
+        if (mixed[i] >= 'a' && mixed[i] <= 'f') {
+            mixed[i] = static_cast<char>(mixed[i] - 'a' + 'A');
+        }
+    }
+    const auto mixed_decoded = e::Hex::DecodeString(mixed);
+    ENCODING_REQUIRE(mixed_decoded);
+    ENCODING_CHECK_BYTES(mixed_decoded.data,
+                         std::string(raw.data(), 32768));
+
+    // 边界：空输入、奇数长度、非法字符。
+    const auto empty = e::Hex::DecodeString("");
+    ENCODING_REQUIRE(empty);
+    ENCODING_CHECK(empty.data.empty());
+    const auto odd = e::Hex::DecodeString("abc");
+    ENCODING_CHECK(!odd);
+    ENCODING_CHECK(Is(odd.error, e::HexOddLength()));
+    const auto invalid = e::Hex::DecodeString("7a7g");
+    ENCODING_CHECK(!invalid);
+    ENCODING_CHECK(Is(invalid.error, e::HexInvalidByte()));
+
+    std::printf("    raw=%zu encoded=%zu chunks(mixed case+odd+invalid) ok\n",
+                raw.size(), encoded.size());
+}
+
+// ---------------------------------------------------------------------------
+// 场景 9：NDJSON 审计日志（JSON 转义 + hex 二进制指纹字段）
+// ---------------------------------------------------------------------------
+/// @brief 生成审计日志里的「难文本」：引号、反斜杠、控制字符与 UTF-8 混合。
+std::string AuditNote(std::mt19937_64& rng, int seq) {
+    std::string note = "event-" + std::to_string(seq);
+    switch (seq % 6) {
+        case 0:
+            note += " said \"ok\"";
+            break;
+        case 1:
+            note += " path=C:\\tmp\\log";
+            break;
+        case 2:
+            note += " line1\nline2\tend";
+            break;
+        case 3:
+            note += " 中文审计";
+            break;
+        case 4:
+            note += " ctrl\x01\x1f";
+            break;
+        default:
+            note += " plain";
+            break;
+    }
+    const std::size_t extra = static_cast<std::size_t>(rng() % 8);
+    note.append(extra, 'x');
+    return note;
+}
+
+std::string JsonEscape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (const char raw : text) {
+        const auto byte = static_cast<unsigned char>(raw);
+        switch (raw) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (byte < 0x20) {
+                    char buffer[8];
+                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", byte);
+                    out += buffer;
+                } else {
+                    out += raw;
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+/// @brief 解析 `"key":"<json string>"`，返回解析到的未转义文本；失败返回 false。
+bool ExtractJsonString(std::string_view line, std::string_view key,
+                       std::string* out) {
+    const std::string prefix = "\"" + std::string(key) + "\":\"";
+    const std::size_t begin = line.find(prefix);
+    if (begin == std::string_view::npos) {
+        return false;
+    }
+    std::size_t pos = begin + prefix.size();
+    std::string value;
+    while (pos < line.size()) {
+        const char ch = line[pos++];
+        if (ch == '"') {
+            *out = std::move(value);
+            return true;
+        }
+        if (ch != '\\') {
+            value += ch;
+            continue;
+        }
+        if (pos >= line.size()) {
+            return false;
+        }
+        const char esc = line[pos++];
+        switch (esc) {
+            case '"':
+                value += '"';
+                break;
+            case '\\':
+                value += '\\';
+                break;
+            case 'n':
+                value += '\n';
+                break;
+            case 'r':
+                value += '\r';
+                break;
+            case 't':
+                value += '\t';
+                break;
+            case 'u': {
+                if (pos + 4 > line.size()) {
+                    return false;
+                }
+                unsigned code = 0;
+                for (int i = 0; i < 4; ++i) {
+                    const char hex = line[pos++];
+                    code <<= 4;
+                    if (hex >= '0' && hex <= '9') {
+                        code |= static_cast<unsigned>(hex - '0');
+                    } else if (hex >= 'a' && hex <= 'f') {
+                        code |= static_cast<unsigned>(hex - 'a' + 10);
+                    } else {
+                        return false;
+                    }
+                }
+                value += static_cast<char>(code & 0xff);
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
+void ScenarioJsonAuditHexField() {
+    go2cpp_encoding_test::Announce("scenario 9: NDJSON audit log with hex digest");
+
+    std::mt19937_64 rng(0xa0d17beefULL);
+    constexpr int kRecords = 1000;
+    std::vector<std::string> notes;
+    std::vector<std::string> digests;
+    std::string ndjson;
+    notes.reserve(kRecords);
+    digests.reserve(kRecords);
+    for (int seq = 0; seq < kRecords; ++seq) {
+        const std::string digest =
+            e::Hex::EncodeToString(go2cpp_encoding_test::RandomBytes(rng, 64));
+        const std::string note = AuditNote(rng, seq);
+        digests.push_back(digest);
+        notes.push_back(note);
+        ndjson += "{\"seq\":" + std::to_string(seq) + ",\"digest\":\"" + digest +
+                  "\",\"note\":\"" + JsonEscape(note) + "\"}\n";
+    }
+    ENCODING_CHECK(digests[0].size() == 128);
+
+    // 逐行审计：重新解析出 seq / digest / note，hex 还原后与生成对拍。
+    std::size_t line_no = 0;
+    std::size_t begin = 0;
+    while (begin < ndjson.size()) {
+        const std::size_t end = ndjson.find('\n', begin);
+        ENCODING_REQUIRE(end != std::string::npos);
+        const std::string_view line(ndjson.data() + begin, end - begin);
+        begin = end + 1;
+
+        std::string note;
+        std::string digest;
+        ENCODING_REQUIRE(ExtractJsonString(line, "digest", &digest));
+        ENCODING_REQUIRE(ExtractJsonString(line, "note", &note));
+        const std::string seq_prefix = "\"seq\":";
+        const std::size_t seq_pos = line.find(seq_prefix);
+        ENCODING_REQUIRE(seq_pos != std::string_view::npos);
+        const std::size_t seq_end = line.find(',', seq_pos);
+        ENCODING_REQUIRE(seq_end != std::string_view::npos);
+        const std::string seq_text(line.substr(
+            seq_pos + seq_prefix.size(), seq_end - seq_pos - seq_prefix.size()));
+        ENCODING_CHECK(std::stoi(seq_text) == static_cast<int>(line_no));
+        ENCODING_CHECK(digest == digests[line_no]);
+        ENCODING_CHECK(note == notes[line_no]);
+
+        const auto decoded = e::Hex::DecodeString(digest);
+        ENCODING_REQUIRE(decoded);
+        ENCODING_CHECK(decoded.data.size() == 64);
+        ENCODING_CHECK(e::Hex::EncodeToString(decoded.data) == digest);
+        ++line_no;
+    }
+    ENCODING_CHECK(line_no == kRecords);
+
+    // 审计系统必须拒绝坏 hex 字段（奇长度 / 非 hex），且不污染正常记录。
+    const auto odd = e::Hex::DecodeString(digests[0].substr(1));
+    ENCODING_CHECK(!odd && Is(odd.error, e::HexOddLength()));
+    const auto bad = e::Hex::DecodeString("zz");
+    ENCODING_CHECK(!bad && Is(bad.error, e::HexInvalidByte()));
+
+    std::printf("    records=%zu ndjson=%zu bytes (escaped note + 64B digest)\n",
+                line_no, ndjson.size());
+}
+
 }  // namespace
 
 void RunScenarioTests() {
@@ -498,4 +837,7 @@ void RunScenarioTests() {
     ScenarioCsvExport();
     ScenarioBase64Image();
     ScenarioLeb128Stream();
+    ScenarioCsvStreamingTable();
+    ScenarioHexChunkedStream();
+    ScenarioJsonAuditHexField();
 }

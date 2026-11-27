@@ -342,3 +342,17 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 - 用例：`tests/config/test_config_watch.cpp` `ScenarioMixedWatchers`（场景 9）：3 个 `ConfigWatcher` 并发（a/b 各写 19 代、c 写 5 代后 `rename` 走 = 中途断连），b 用 2ms/次慢 loader，c 产生 `failed_reloads>=1` 且 `last_error` 非空、旧快照仍可读，写回后恢复 generation=99。
 - 复跑：`.build-b2/go2cpp_config_watch_test` → `[config-watch] PASS (2.89s)`。
 - 变异（本轮执行）：`include/go2cpp/config/watch.hpp` 去掉 `m_failed_reloads.fetch_add(1)` → `WaitForFailedReloads` 超时 → 红；还原后 PASS。
+
+
+## B 阶段补充（2026-11-28）
+
+- **② 10 万随机配置键/值**：`tests/config/test_config_watch.cpp` 新增 `ParseSettingsText`
+  （与 `LoadSettings` 共用同一解析路径）与场景 11；固定种子 `0x20261128c0ffee`，
+  10 万轮随机键名/值/注释/重复键/CRLF/非法值，结果
+  `parsed=88888 rejected=11112 unexpected=0 roundtrip_bad=0 (0.062s)`。
+- **随机热更新**：场景 12 固定种子 `0x20261128b32`，200 次随机变更（每 10 次注入
+  一次 `generation=0` 坏配置），`applied=180 rejected=20`，`failed_reloads` 精确匹配，
+  旧快照未撕裂；整体 `[config-watch] PASS (3.61s)`。
+- **变异**：`ParseSettingsText` 的 `settings.a = stoll(...)` → `settings.a = 0`，
+  测试红 `204 checks`；还原后 PASS。
+- **未做**：未改 `watch.hpp` 实现（模块只读），变异落在测试内共用解析路径。

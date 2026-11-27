@@ -228,3 +228,21 @@ g++ -std=c++17 -O1 -Iinclude tests/encoding/*.cpp src/encoding/*.cpp src/error/l
 | 变异 | `hex.cpp` 把 `hexcore::Decode` 失败判定改为 `if (false)` → 13 条 check 失败并 abort → 还原后全绿 | `src/encoding/hex.cpp:97` | 红 13 / 绿 |
 
 复跑：`./.build-b3/go2cpp_encoding_test` → `[encoding] all checks passed`。
+
+
+## B 阶段补充（2026-11-28）
+
+- **③ 场景 7（CSV 流式大表）**：`tests/encoding/test_scenarios.cpp`
+  `ScenarioCsvStreamingTable`，2 万行 × 6 列难字段（逗号/引号/换行/前后空格/
+  空串/UTF-8/反斜杠），`CsvWriter` 导出 → 落盘回读 → `CsvReader` 逐行对拍，
+  裸引号坏管道必须报错。
+- **③ 场景 8（hex 分块流）**：`ScenarioHexChunkedStream`，1 MiB 随机数据按随机块
+  编码/解码往返，分块结果与一次性编码逐字节一致；空输入、奇数长度
+  （`HexOddLength`）、非法字符（`HexInvalidByte`）、大小写混合边界。
+- **③ 场景 9（NDJSON 审计）**：`ScenarioJsonAuditHexField`，1000 条记录，
+  JSON 转义 note（引号/反斜杠/控制字符/UTF-8）+ 64 字节 hex 指纹，
+  逐行解析、hex 还原并拒绝坏 hex。
+- 结果：`[encoding] all checks passed`（新场景 7/8/9 全部执行）。
+- **变异**：hex 分块解码 `chars = bytes * 2` → `bytes * 2 - 1`（奇数长度），
+  `encoding REQUIRE failed: part` 中止红；还原后绿。
+- **未做**：未引入独立 JSON 库（模块无 JSON codec，JSON 仅作审计日志载体）。

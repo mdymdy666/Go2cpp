@@ -147,3 +147,17 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
 - 用例：`tests/os/test_os_file.cpp` `ScenarioMixedFilePipeline`（场景 23）：3 个写者并发 `WriteAt` 900 槽，慢读者每槽 sleep 30µs 读 450 槽，随后 `Close()` 并验证后续 `ReadAt == -1`（明确 EBADF），缺失文件 `Open/ReadFile` 明确失败。
 - 复跑：`.build-b2/go2cpp_os_test` → `[mixed-os] slots=900 bytes=57600 slow_reads=450 write_errors=0 read_errors=0 closed_read_errors=1`，`[os] failures=0`。
 - 变异（本轮执行）：`src/os/file.cpp` `File::ReadAt` 的关闭检查 `return -1` → `return 0` → 红；还原后绿。
+
+
+## B 阶段补充（2026-11-28）
+
+- **② 10 万随机文件操作/路径**：`tests/os/test_os_file.cpp` 新增场景 24
+  `ScenarioRandomFileOps100k`，固定种子 `0x20261128b0`，8 类操作随机化：
+  WriteFile/ReadFile 往返、Create+WriteAll+ReadAt 随机偏移、ENOENT、
+  空路径、`PATH_MAX` 超长路径（ENAMETOOLONG）、目录当文件读、Stat、
+  写标志打开缺失文件；每类包含关闭后读必须 -1 的守卫。
+  结果 `ops=100000 ok=37086 expected_fail=62914 mismatch=0
+  closed_read_guard=12509`，`[os] failures=0`。
+- **变异**：超长路径长度 `5000` → `10`（越界边界参数被改坏），
+  测试红 `failures=12559`；还原后 `failures=0`。
+- **未做**：未改 `os/file.hpp`（模块只读），变异落在测试的边界参数上。

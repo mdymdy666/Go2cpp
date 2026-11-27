@@ -228,3 +228,21 @@ g++ -std=c++17 -O2 -Wall -Wextra -I include tests/net/test_net_api_gaps.cpp \
 - 用例：`tests/net/test_simulated_network.cpp` `TestMixedConcurrentDisconnect`（Test 12）：3 个并发生产者发 4500 个 48B 包，慢接收端每轮最多 2 包 + 250µs，300ms 后内层 `FlakyTransport` 断连拒绝在途包；断言 `dropped_transport == rejected=2568`、`delivered == forwarded`、pending 收敛为 0。
 - 复跑：`.build-b2/go2cpp_simulated_network_test` → `[mixed] produced=4500/4500 ... transport_reject=2568`，**checks=107200 failures=0**。
 - 变异（本轮执行）：`include/go2cpp/net/simulated_network.hpp` 去掉 `++m_stats.dropped_transport` → 断言红；还原后绿。
+
+
+## B 阶段补充（2026-11-28）
+
+- **③ 真实场景 1（弱网直播）**：`tests/net/test_simulated_network.cpp`
+  `TestLiveStreamingWeakNetwork`，24 帧 × 30 分片 @1 KiB，3% 丢包 + 20ms 单向
+  延迟 + 5ms 抖动 + 2% 乱序 + 1 MiB/s 限速；结果 `delivered=695 dropped=25
+  reordered=12 out_of_order=304 complete=3 broken=14 p50=123.2ms wall=0.70s`。
+- **③ 真实场景 2（突发丢包恢复）**：`TestBurstLossRecovery`，30% 丢包链路发送
+  300 包，`lost=90`，恢复链路只补发 90 包后 `missing=0`，健康链路 `dropped=0`。
+- **③ 真实场景 3（协议/队列/带宽边界）**：`TestProtocolQueueBoundaries`，
+  队列容量 2 时发 5 包 `dropped_queue_full=3`、保留 seq 0/1；1400B 大包完整交付；
+  4B/s 限速下 4 个 1 字节包墙钟 `slow_delay=0.75s`，纯轮询 0.000ms。
+  总计 `checks=108352 failures=0`。
+- **变异**：场景 1 `loss_rate 0.03` → `0.0`，`stats.dropped > 0` 红
+  （`failures=1`）；还原后全绿。
+- **未做**：未新增网络协议编解码（`net` 模块只有模拟器/FEC/直方图），
+  三场景复用 `SimulatedNetwork` 现有 API。

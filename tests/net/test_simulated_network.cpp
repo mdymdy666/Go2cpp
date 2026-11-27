@@ -616,9 +616,324 @@ void TestMixedConcurrentDisconnect() {
     CHECK(receiver_stop.load());
 }
 
+// ---------------------------------------------------------------------------
+// ③ 真实场景 1：弱网直播 —— 限速 + 丢包 + 抖动 + 乱序下的分片流
+// ---------------------------------------------------------------------------
+void TestLiveStreamingWeakNetwork() {
+    std::printf("[scenario] 3-1 live streaming over weak network\n");
+    SimulatedNetworkConfig cfg;
+    cfg.loss_rate = 0.03;
+    cfg.one_way_delay_ms = 20.0;
+    cfg.jitter_ms = 5.0;
+    cfg.reorder_rate = 0.02;
+    cfg.bandwidth_bytes_per_sec = 1024U * 1024U;
+    cfg.seed = 0x11FEEDU;
+    cfg.trace_enabled = true;
+    cfg.max_trace_packets = 8192;
+    SimulatedNetwork sim(cfg);
+
+    constexpr int kFrames = 24;
+    constexpr int kFragments = 30;
+    constexpr std::size_t kFragment = 1024;
+    const std::uint32_t kFullMask = (1U << kFragments) - 1U;
+    const auto expected =
+        static_cast<std::uint64_t>(kFrames) * static_cast<std::uint64_t>(kFragments);
+
+    std::vector<std::uint8_t> payload(kFragment, 0x5a);
+    std::vector<std::uint32_t> masks(kFrames, 0);
+    Endpoint source;
+    std::vector<std::uint8_t> buffer(2048);
+    std::uint64_t delivered = 0;
+    std::uint64_t out_of_order = 0;
+    std::uint64_t max_seq = 0;
+    bool has_seq = false;
+
+    const auto start = Clock::now();
+    std::uint64_t global_seq = 0;
+    for (int frame = 0; frame < kFrames; ++frame) {
+        for (int fragment = 0; fragment < kFragments; ++fragment) {
+            // 12 字节分片头：4B frame + 4B fragment + 4B seq（大端）。
+            const auto f = static_cast<std::uint32_t>(frame);
+            const auto g = static_cast<std::uint32_t>(fragment);
+            const auto s = static_cast<std::uint32_t>(global_seq++);
+            payload[0] = static_cast<std::uint8_t>(f >> 24);
+            payload[1] = static_cast<std::uint8_t>(f >> 16);
+            payload[2] = static_cast<std::uint8_t>(f >> 8);
+            payload[3] = static_cast<std::uint8_t>(f);
+            payload[4] = static_cast<std::uint8_t>(g >> 24);
+            payload[5] = static_cast<std::uint8_t>(g >> 16);
+            payload[6] = static_cast<std::uint8_t>(g >> 8);
+            payload[7] = static_cast<std::uint8_t>(g);
+            payload[8] = static_cast<std::uint8_t>(s >> 24);
+            payload[9] = static_cast<std::uint8_t>(s >> 16);
+            payload[10] = static_cast<std::uint8_t>(s >> 8);
+            payload[11] = static_cast<std::uint8_t>(s);
+            CHECK(sim.SendTo(kPeer, payload.data(), payload.size()));
+        }
+        // 接收线程窗口：每帧抽干已到期包，模拟直播播放循环。
+        const auto deadline = Clock::now() + std::chrono::milliseconds(20);
+        while (Clock::now() < deadline) {
+            const int bytes = sim.RecvFrom(&source, buffer.data(), buffer.size(),
+                                           std::chrono::milliseconds(1));
+            if (bytes <= 0) {
+                continue;
+            }
+            ++delivered;
+            if (bytes >= 12) {
+                const std::uint32_t f = (static_cast<std::uint32_t>(buffer[0]) << 24) |
+                                        (static_cast<std::uint32_t>(buffer[1]) << 16) |
+                                        (static_cast<std::uint32_t>(buffer[2]) << 8) |
+                                        static_cast<std::uint32_t>(buffer[3]);
+                const std::uint32_t g = (static_cast<std::uint32_t>(buffer[4]) << 24) |
+                                        (static_cast<std::uint32_t>(buffer[5]) << 16) |
+                                        (static_cast<std::uint32_t>(buffer[6]) << 8) |
+                                        static_cast<std::uint32_t>(buffer[7]);
+                const std::uint32_t s = (static_cast<std::uint32_t>(buffer[8]) << 24) |
+                                        (static_cast<std::uint32_t>(buffer[9]) << 16) |
+                                        (static_cast<std::uint32_t>(buffer[10]) << 8) |
+                                        static_cast<std::uint32_t>(buffer[11]);
+                if (has_seq && s < max_seq) {
+                    ++out_of_order;
+                }
+                if (!has_seq || s > max_seq) {
+                    max_seq = s;
+                    has_seq = true;
+                }
+                if (f < static_cast<std::uint32_t>(kFrames) && g < 30U) {
+                    masks[f] |= (1U << g);
+                }
+            }
+        }
+    }
+    // 排空在途包（限速队列里还有剩余）。
+    const auto drain_deadline = Clock::now() + std::chrono::seconds(5);
+    while (Clock::now() < drain_deadline && sim.Stats().pending_packets > 0) {
+        const int bytes = sim.RecvFrom(&source, buffer.data(), buffer.size(),
+                                       std::chrono::milliseconds(1));
+        if (bytes > 0) {
+            ++delivered;
+        }
+    }
+    const double seconds =
+        std::chrono::duration<double>(Clock::now() - start).count();
+    const SimulatedNetworkStats stats = sim.Stats();
+
+    int complete_frames = 0;
+    int broken_frames = 0;
+    for (const std::uint32_t mask : masks) {
+        if (mask == kFullMask) {
+            ++complete_frames;
+        } else if (mask != 0U) {
+            ++broken_frames;
+        }
+    }
+
+    CHECK(stats.sent == expected);
+    CHECK(stats.delivered == delivered);
+    CHECK(stats.sent == stats.delivered + stats.dropped + stats.pending_packets);
+    CHECK(stats.dropped > 0);        // 3% 丢包确实生效
+    CHECK(stats.reordered > 0);      // 2% 乱序确实生效
+    CHECK(out_of_order > 0);         // 接收侧确实观察到逆序
+    CHECK(complete_frames > 0);      // 一部分帧完整交付
+    CHECK(broken_frames > 0);        // 一部分帧丢片 -> 上层必须丢弃整帧
+    // 限速证据：614400 字节 @1MiB/s 不可能快于 0.5s。
+    CHECK(seconds >= 0.5 * static_cast<double>(expected * kFragment) /
+                         cfg.bandwidth_bytes_per_sec);
+    // 延迟证据：单向 20ms ± 5ms + 排队，p50 至少 15ms。
+    CHECK(stats.latency_p50_ns >= 15000000LL);
+    CHECK(stats.latency_p50_ns <= 250000000LL);
+    std::printf(
+        "[scenario-1] frames=%d complete=%d broken=%d delivered=%llu "
+        "dropped=%llu reordered=%llu out_of_order=%llu p50=%.1fms wall=%.2fs\n",
+        kFrames, complete_frames, broken_frames,
+        static_cast<unsigned long long>(stats.delivered),
+        static_cast<unsigned long long>(stats.dropped),
+        static_cast<unsigned long long>(stats.reordered),
+        static_cast<unsigned long long>(out_of_order),
+        static_cast<double>(stats.latency_p50_ns) / 1e6, seconds);
+}
+
+// ---------------------------------------------------------------------------
+// ③ 真实场景 2：突发丢包 + 恢复 —— 30% 丢包链路上丢的包由健康链路补齐
+// ---------------------------------------------------------------------------
+void TestBurstLossRecovery() {
+    std::printf("[scenario] 3-2 burst loss and recovery\n");
+    constexpr int kPackets = 300;
+    std::vector<std::uint8_t> payload(512, 0x33);
+    std::vector<bool> received(kPackets, false);
+    Endpoint source;
+    std::vector<std::uint8_t> buffer(1024);
+
+    auto encode_seq = [&payload](int seq) {
+        payload[0] = static_cast<std::uint8_t>(seq >> 24);
+        payload[1] = static_cast<std::uint8_t>(seq >> 16);
+        payload[2] = static_cast<std::uint8_t>(seq >> 8);
+        payload[3] = static_cast<std::uint8_t>(seq);
+    };
+    auto decode_seq = [](const std::uint8_t* data) {
+        return static_cast<int>((static_cast<std::uint32_t>(data[0]) << 24) |
+                                (static_cast<std::uint32_t>(data[1]) << 16) |
+                                (static_cast<std::uint32_t>(data[2]) << 8) |
+                                static_cast<std::uint32_t>(data[3]));
+    };
+
+    // 阶段 A：突发 30% 丢包链路。
+    SimulatedNetworkConfig lossy;
+    lossy.loss_rate = 0.30;
+    lossy.one_way_delay_ms = 2.0;
+    lossy.seed = 0xB0057U;
+    SimulatedNetwork bad(lossy);
+    for (int seq = 0; seq < kPackets; ++seq) {
+        encode_seq(seq);
+        CHECK(bad.SendTo(kPeer, payload.data(), payload.size()));
+    }
+    const auto bad_deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < bad_deadline && bad.Stats().pending_packets > 0) {
+        const int bytes =
+            bad.RecvFrom(&source, buffer.data(), buffer.size(),
+                         std::chrono::milliseconds(5));
+        if (bytes <= 0) {
+            continue;
+        }
+        received[decode_seq(buffer.data())] = true;
+    }
+    const SimulatedNetworkStats bad_stats = bad.Stats();
+    int lost = 0;
+    for (const bool ok : received) {
+        if (!ok) {
+            ++lost;
+        }
+    }
+    CHECK(lost > 0);
+    CHECK(bad_stats.dropped == static_cast<std::uint64_t>(lost));
+    CHECK(bad_stats.delivered == static_cast<std::uint64_t>(kPackets - lost));
+
+    // 阶段 B：恢复后的健康链路，只补发阶段 A 丢失的序号。
+    SimulatedNetworkConfig healthy;
+    healthy.one_way_delay_ms = 2.0;
+    healthy.seed = 0xB0058U;
+    SimulatedNetwork good(healthy);
+    int resent = 0;
+    for (int seq = 0; seq < kPackets; ++seq) {
+        if (received[seq]) {
+            continue;
+        }
+        encode_seq(seq);
+        CHECK(good.SendTo(kPeer, payload.data(), payload.size()));
+        ++resent;
+    }
+    const auto good_deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < good_deadline && good.Stats().pending_packets > 0) {
+        const int bytes =
+            good.RecvFrom(&source, buffer.data(), buffer.size(),
+                          std::chrono::milliseconds(5));
+        if (bytes <= 0) {
+            continue;
+        }
+        received[decode_seq(buffer.data())] = true;
+    }
+    int missing = 0;
+    for (const bool ok : received) {
+        if (!ok) {
+            ++missing;
+        }
+    }
+    CHECK(resent == lost);
+    CHECK(missing == 0);
+    CHECK(good.Stats().delivered == static_cast<std::uint64_t>(resent));
+    CHECK(good.Stats().dropped == 0);
+    std::printf("[scenario-2] sent=%d lost=%d resent=%d missing=%d\n",
+                kPackets, lost, resent, missing);
+}
+
+// ---------------------------------------------------------------------------
+// ③ 真实场景 3：协议解析 / 队列 / 带宽边界
+// ---------------------------------------------------------------------------
+void TestProtocolQueueBoundaries() {
+    std::printf("[scenario] 3-3 protocol queue and bandwidth boundaries\n");
+    Endpoint source;
+    std::uint8_t buffer[2048];
+
+    // 3a. 队列容量 2 + DropNewest：前 2 个保留，后 3 个在网络层丢弃。
+    SimulatedNetworkConfig capped_cfg;
+    capped_cfg.max_queued_packets = 2;
+    capped_cfg.max_queued_bytes = 1024U * 1024U;
+    capped_cfg.one_way_delay_ms = 0.0;
+    capped_cfg.seed = 0x99U;
+    SimulatedNetwork capped(capped_cfg);
+    std::uint8_t packet[16] = {};
+    for (int seq = 0; seq < 5; ++seq) {
+        packet[0] = static_cast<std::uint8_t>(seq);
+        CHECK(capped.SendTo(kPeer, packet, sizeof(packet)));
+    }
+    const SimulatedNetworkStats capped_stats = capped.Stats();
+    CHECK(capped_stats.sent == 5);
+    CHECK(capped_stats.dropped_queue_full == 3);
+    CHECK(capped_stats.pending_packets == 2);
+    int drained = 0;
+    while (capped.RecvFrom(&source, buffer, sizeof(buffer),
+                           std::chrono::milliseconds(0)) > 0) {
+        CHECK(buffer[0] == static_cast<std::uint8_t>(drained));
+        ++drained;
+    }
+    CHECK(drained == 2);
+
+    // 3b. 大包（1400B）完整交付并且字节记账准确。
+    SimulatedNetworkConfig large_cfg;
+    large_cfg.seed = 0x8U;
+    SimulatedNetwork large_net(large_cfg);
+    std::vector<std::uint8_t> frame(1400, 0x7f);
+    CHECK(large_net.SendTo(kPeer, frame.data(), frame.size()));
+    const int large_bytes = large_net.RecvFrom(
+        &source, buffer, sizeof(buffer), std::chrono::milliseconds(100));
+    CHECK(large_bytes == static_cast<int>(frame.size()));
+    CHECK(large_net.Stats().delivered == 1);
+    CHECK(large_net.Stats().bytes_delivered == frame.size());
+
+    // 3c. 限速 4B/s：4 个 1 字节包必须排队，墙钟 >= 0.5s 才全部到期。
+    SimulatedNetworkConfig slow_cfg;
+    slow_cfg.bandwidth_bytes_per_sec = 4;
+    slow_cfg.seed = 0x7U;
+    SimulatedNetwork throttled(slow_cfg);
+    std::uint8_t one = 0x01;
+    const auto throttle_start = Clock::now();
+    for (int i = 0; i < 4; ++i) {
+        CHECK(throttled.SendTo(kPeer, &one, 1));
+    }
+    int throttled_received = 0;
+    const auto throttle_deadline = throttle_start + std::chrono::seconds(5);
+    while (Clock::now() < throttle_deadline && throttled_received < 4) {
+        const int bytes = throttled.RecvFrom(
+            &source, buffer, sizeof(buffer), std::chrono::milliseconds(50));
+        if (bytes > 0) {
+            ++throttled_received;
+        }
+    }
+    const double throttle_seconds =
+        std::chrono::duration<double>(Clock::now() - throttle_start).count();
+    CHECK(throttled_received == 4);
+    CHECK(throttle_seconds >= 0.5);
+    CHECK(throttle_seconds <= 4.0);
+    // 队列已空：纯轮询必须立即返回。
+    const auto poll_start = Clock::now();
+    CHECK(throttled.RecvFrom(&source, buffer, sizeof(buffer),
+                             std::chrono::milliseconds(0)) == 0);
+    const double poll_ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - poll_start)
+            .count();
+    CHECK(poll_ms < 50.0);
+    std::printf(
+        "[scenario-3] queue_full=%llu drained=%d large=%dB slow_delay=%.2fs "
+        "poll=%.3fms\n",
+        static_cast<unsigned long long>(capped_stats.dropped_queue_full),
+        drained, large_bytes,
+        throttle_seconds, poll_ms);
+}
+
 }  // namespace
 
 int main() {
+
     std::printf("[simulated_network] === 用户态网络模拟器验收 ===\n");
     TestLossRate();
     TestLatencyPercentile();
@@ -630,6 +945,9 @@ int main() {
     TestSendNeverBlocks();
     TestConfigClamp();
     TestMixedConcurrentDisconnect();
+    TestLiveStreamingWeakNetwork();
+    TestBurstLossRecovery();
+    TestProtocolQueueBoundaries();
 
     std::printf("\n[simulated_network] checks=%d failures=%d\n", g_checks, g_failures);
     if (g_failures != 0) {

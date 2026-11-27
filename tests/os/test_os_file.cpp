@@ -1144,6 +1144,159 @@ void ScenarioMixedFilePipeline() {
         read_errors.load(), closed_read_errors.load());
 }
 
+// ---------------------------------------------------------------------------
+// 场景 24：② 10 万随机文件操作 / 随机路径（固定种子）
+// ---------------------------------------------------------------------------
+#define CHECK(condition) Check((condition), #condition)
+
+void ScenarioRandomFileOps100k() {
+    std::printf("[random-os] 100k random file ops / paths (fixed seed)\n");
+    std::mt19937_64 rng(0x20261128b0ULL);
+    constexpr int kOps = 100000;
+    const std::string dir = kTmpDir + "/random_ops";
+    ::mkdir(dir.c_str(), 0755);
+
+    int ok_ops = 0;
+    int failed_ops = 0;
+    int mismatch = 0;
+    int close_guard = 0;
+    for (int i = 0; i < kOps; ++i) {
+        const unsigned kind = static_cast<unsigned>(rng() % 8u);
+        const std::string name =
+            dir + "/f" + std::to_string(rng() % 64u) + ".bin";
+        switch (kind) {
+            case 0: {  // WriteFile + ReadFile 随机内容往返
+                const std::size_t len = static_cast<std::size_t>(rng() % 96u);
+                std::string data(len, '\0');
+                for (auto& byte : data) {
+                    byte = static_cast<char>(rng() & 0xffu);
+                }
+                std::string error;
+                CHECK(WriteFile(name, data, &error).ok());
+                std::string back;
+                CHECK(ReadFile(name, &back, &error).ok());
+                if (back != data) {
+                    ++mismatch;
+                }
+                ++ok_ops;
+                break;
+            }
+            case 1: {  // Create + WriteAll + ReadAt 随机偏移 + 关闭后读
+                File file;
+                const auto created = File::Create(name, 0644, &file);
+                CHECK(created.ok());
+                if (!created.ok()) {
+                    ++failed_ops;
+                    break;
+                }
+                const std::size_t len = static_cast<std::size_t>(rng() % 128u);
+                std::string data(len, static_cast<char>('A' + rng() % 26u));
+                CHECK(file.WriteAll(data.data(), data.size()) == data.size());
+                const off_t offset = static_cast<off_t>(rng() % 160u);
+                char buffer[128] = {};
+                const ssize_t got = file.ReadAt(buffer, sizeof(buffer), offset);
+                CHECK(got >= 0);
+                const std::size_t expect =
+                    offset >= static_cast<off_t>(len)
+                        ? 0
+                        : std::min<std::size_t>(
+                              sizeof(buffer),
+                              len - static_cast<std::size_t>(offset));
+                if (static_cast<std::size_t>(got) != expect) {
+                    ++mismatch;
+                }
+                file.Close();
+                if (file.ReadAt(buffer, 1, 0) < 0) {
+                    ++close_guard;
+                }
+                ++ok_ops;
+                break;
+            }
+            case 2: {  // 不存在的文件：ENOENT，不是空句柄成功
+                std::string out;
+                std::string error;
+                const std::string missing =
+                    dir + "/missing_" + std::to_string(rng() % 1000u);
+                const auto status = ReadFile(missing, &out, &error);
+                CHECK(!status.ok());
+                CHECK(status.system_error == ENOENT);
+                ++failed_ops;
+                break;
+            }
+            case 3: {  // 空路径：必须拒绝
+                std::string out;
+                std::string error;
+                const auto status = ReadFile("", &out, &error);
+                CHECK(!status.ok());
+                CHECK(status.system_error != 0);
+                ++failed_ops;
+                break;
+            }
+            case 4: {  // 超长路径（> PATH_MAX）：ENAMETOOLONG
+                std::string long_path = dir + "/";
+                long_path.append(5000, 'x');
+                std::string out;
+                std::string error;
+                const auto status = ReadFile(long_path, &out, &error);
+                CHECK(!status.ok());
+                CHECK(status.system_error == ENAMETOOLONG);
+                ++failed_ops;
+                break;
+            }
+            case 5: {  // 目录当文件读：必须失败（EISDIR/EOF 均不算成功语义）
+                std::string out;
+                std::string error;
+                const auto status = ReadFile(dir, &out, &error);
+                CHECK(!status.ok());
+                ++failed_ops;
+                break;
+            }
+            case 6: {  // Stat：存在文件为普通文件，缺失文件必须失败
+                const std::string exists =
+                    dir + "/stat_" + std::to_string(rng() % 16u) + ".bin";
+                std::string error;
+                CHECK(WriteFile(exists, "stat", &error).ok());
+                File file;
+                const auto opened =
+                    File::Open(exists, OpenFlag::kReadOnly, 0644, &file);
+                CHECK(opened.ok());
+                if (opened.ok()) {
+                    struct stat st {};
+                    CHECK(file.Stat(&st));
+                    CHECK(S_ISREG(st.st_mode));
+                    CHECK(st.st_size == 4);
+                    file.Close();
+                    ++ok_ops;
+                } else {
+                    ++failed_ops;
+                }
+                break;
+            }
+            default: {  // 写标志打开不存在的文件：失败
+                File file;
+                const auto opened = File::Open(
+                    dir + "/nope_" + std::to_string(rng() % 256u) + ".bin",
+                    OpenFlag::kWriteOnly, 0644, &file);
+                CHECK(!opened.ok());
+                CHECK(opened.system_error == ENOENT);
+                ++failed_ops;
+                break;
+            }
+        }
+    }
+    std::error_code cleanup;
+    std::filesystem::remove_all(dir, cleanup);
+    CHECK(!cleanup);
+    CHECK(!std::filesystem::exists(dir));
+    CHECK(ok_ops + failed_ops == kOps);
+    CHECK(mismatch == 0);
+    CHECK(close_guard > 0);  // 至少有一次关闭后读被拒绝
+    std::printf(
+        "[random-os] ops=%d ok=%d expected_fail=%d mismatch=%d "
+        "closed_read_guard=%d\n",
+        kOps, ok_ops, failed_ops, mismatch, close_guard);
+}
+
 }  // namespace
 
 int main() {
@@ -1165,6 +1318,7 @@ int main() {
     std::printf("[os][场景7] 并发 pread/pwrite\n");
     ScenarioConcurrentPread();
     ScenarioMixedFilePipeline();
+    ScenarioRandomFileOps100k();
     std::printf("[os][场景8] 环境变量\n");
     ScenarioEnv();
     std::printf("[os][场景9] Args\n");

@@ -41,6 +41,9 @@
 #include <stdlib.h>  // _mktemp_s
 #endif
 #include <fstream>
+#include <iterator>
+#include <random>
+#include <string_view>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -88,6 +91,57 @@ struct Settings {
 };
 
 /// 解析 INI 风格的简单配置；非法内容返回 nullptr。
+std::shared_ptr<const Settings> ParseSettingsText(std::string_view text,
+                                                  std::string* error) {
+    Settings settings;
+    std::size_t begin = 0;
+    while (begin <= text.size()) {
+        const std::size_t end = text.find('\n', begin);
+        std::string_view line = text.substr(
+            begin, end == std::string_view::npos ? text.size() - begin
+                                                 : end - begin);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        const std::size_t first = line.find_first_not_of(" \t");
+        if (first != std::string_view::npos && line[first] != '#' &&
+            line[first] != ';') {
+            const std::string_view trimmed = line.substr(first);
+            try {
+                if (trimmed.rfind("generation=", 0) == 0) {
+                    settings.generation =
+                        std::stoull(std::string(trimmed.substr(11)));
+                } else if (trimmed.rfind("name=", 0) == 0) {
+                    settings.name = std::string(trimmed.substr(5));
+                } else if (trimmed.rfind("a=", 0) == 0) {
+                    settings.a = std::stoll(std::string(trimmed.substr(2)));
+                } else if (trimmed.rfind("b=", 0) == 0) {
+                    settings.b = std::stoll(std::string(trimmed.substr(2)));
+                } else if (trimmed.rfind("sum=", 0) == 0) {
+                    settings.sum = std::stoll(std::string(trimmed.substr(4)));
+                }
+            } catch (const std::exception&) {
+                if (error != nullptr) {
+                    *error = "配置字段不是合法整数";
+                }
+                return nullptr;
+            }
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    if (settings.generation == 0) {
+        if (error != nullptr) {
+            *error = "缺少合法 generation";
+        }
+        return nullptr;
+    }
+    return std::make_shared<Settings>(settings);
+}
+
+/// 从文件读取并复用 `ParseSettingsText`（10 万随机键/值走同一条解析路径）。
 std::shared_ptr<const Settings> LoadSettings(const std::string& path,
                                              std::string* error) {
     // 与 `WriteSettingsAtomic` 的 rename 覆盖存在竞态：轮询线程刚看到变更，
@@ -100,35 +154,9 @@ std::shared_ptr<const Settings> LoadSettings(const std::string& path,
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
-        Settings settings;
-        std::string line;
-        try {
-            while (std::getline(input, line)) {
-                if (line.rfind("generation=", 0) == 0) {
-                    settings.generation = std::stoull(line.substr(11));
-                } else if (line.rfind("name=", 0) == 0) {
-                    settings.name = line.substr(5);
-                } else if (line.rfind("a=", 0) == 0) {
-                    settings.a = std::stoll(line.substr(2));
-                } else if (line.rfind("b=", 0) == 0) {
-                    settings.b = std::stoll(line.substr(2));
-                } else if (line.rfind("sum=", 0) == 0) {
-                    settings.sum = std::stoll(line.substr(4));
-                }
-            }
-        } catch (const std::exception&) {
-            if (error != nullptr) {
-                *error = "配置字段不是合法整数";
-            }
-            return nullptr;
-        }
-        if (settings.generation == 0) {
-            if (error != nullptr) {
-                *error = "缺少合法 generation";
-            }
-            return nullptr;
-        }
-        return std::make_shared<Settings>(settings);
+        const std::string text((std::istreambuf_iterator<char>(input)),
+                               std::istreambuf_iterator<char>());
+        return ParseSettingsText(text, error);
     }
     if (error != nullptr) {
         *error = "无法打开配置文件: " + path;
@@ -800,6 +828,197 @@ void ScenarioMixedWatchers() {
     CHECK(!wc.running());
 }
 
+// ---------------------------------------------------------------------------
+// 场景 11：② 10 万随机配置键/值（固定种子，覆盖解析 + 热更新）
+// ---------------------------------------------------------------------------
+void ScenarioRandomKeysValues100k() {
+    Announce("random 100k config keys/values (fixed seed)");
+    std::mt19937_64 rng(0x20261128c0ffeeULL);
+    constexpr int kIterations = 100000;
+    int parsed_ok = 0;
+    int rejected = 0;
+    int unexpected = 0;
+    int roundtrip_bad = 0;
+    const auto start = Clock::now();
+    for (int i = 0; i < kIterations; ++i) {
+        const std::uint64_t generation = 1 + rng() % 4000000000ULL;
+        const std::int64_t a =
+            static_cast<std::int64_t>(rng() % 2000000001ULL) - 1000000000;
+        const std::int64_t b =
+            static_cast<std::int64_t>(rng() % 2000000001ULL) - 1000000000;
+        const std::string name =
+            "cfg-" + std::to_string(rng() % 1000) +
+            ((i % 11 == 0) ? " with space" : "");
+        std::int64_t expected_a = a;
+        std::string expected_name = name;
+        std::string text;
+        text += "generation=" + std::to_string(generation) + "\n";
+        if (i % 3 == 0) {
+            text += "# 注释行 generation=9 a=1\n";
+        }
+        if (i % 5 == 0) {
+            text += "; 另一个注释 sum=0\n";
+        }
+        text += "name=" + name + "\n";
+        text += "a=" + std::to_string(a) + "\n";
+        text += "b=" + std::to_string(b) + "\n";
+        text += "sum=" + std::to_string(a + b) + "\n";
+        // 随机未知键：解析器必须静默忽略（真实配置里存在他人追加的键）。
+        text += "unknown.key_" + std::to_string(rng() % 64) + "=" +
+                std::to_string(rng()) + "\n";
+        if (i % 7 == 0) {
+            // 重复键：后者覆盖前者。
+            expected_a = a + 1;
+            text += "a=" + std::to_string(expected_a) + "\n";
+            text += "sum=" + std::to_string(expected_a + b) + "\n";
+        }
+        if (i % 4 == 0) {
+            // CRLF 行尾。
+            std::string crlf;
+            for (const char ch : text) {
+                if (ch == '\n') {
+                    crlf += "\r\n";
+                } else {
+                    crlf += ch;
+                }
+            }
+            text = std::move(crlf);
+        }
+        const bool expect_invalid = (i % 9 == 0);
+        if (expect_invalid) {
+            if (i % 2 == 0) {
+                text += "b=not-a-number\n";
+            } else {
+                text += "generation=0\n";
+            }
+        }
+        std::string error;
+        const auto settings = ParseSettingsText(text, &error);
+        if (expect_invalid) {
+            if (settings) {
+                ++unexpected;
+            } else if (error.empty()) {
+                ++unexpected;
+            } else {
+                ++rejected;
+            }
+            continue;
+        }
+        if (!settings) {
+            ++unexpected;
+            continue;
+        }
+        ++parsed_ok;
+        if (settings->generation != generation || settings->a != expected_a ||
+            settings->b != b || settings->sum != expected_a + b ||
+            settings->name != expected_name) {
+            ++roundtrip_bad;
+        }
+    }
+    const double seconds =
+        std::chrono::duration<double>(Clock::now() - start).count();
+    CHECK(parsed_ok + rejected == kIterations);
+    CHECK(unexpected == 0);
+    CHECK(roundtrip_bad == 0);
+    std::printf(
+        "[config-random] iterations=%d parsed=%d rejected=%d unexpected=%d "
+        "roundtrip_bad=%d (%.3fs)\n",
+        kIterations, parsed_ok, rejected, unexpected, roundtrip_bad, seconds);
+}
+
+// ---------------------------------------------------------------------------
+// 场景 12：随机热更新序列（固定种子；合法/非法交替 + 慢轮询）
+// ---------------------------------------------------------------------------
+void ScenarioRandomHotReloadSequence() {
+    Announce("random hot-reload sequence (200 changes, fixed seed)");
+    go2cpp_test::TempDir temp("random-reload");
+    const std::string path = temp.file("app.ini");
+    CHECK(WriteSettings(path, 1));
+
+    ConfigWatcher<Settings>::Options options;
+    options.debounce = std::chrono::milliseconds(0);
+    options.watch.poll_interval = std::chrono::milliseconds(2);
+    ConfigWatcher<Settings> watcher(path, &LoadSettings, options);
+    CHECK(watcher.Start());
+    CHECK(watcher.version() == 1);
+
+    auto write_values = [](const std::string& file, std::uint64_t generation,
+                           std::int64_t a, std::int64_t b,
+                           const std::string& name) {
+        const std::string tmp = file + ".tmp";
+        {
+            std::ofstream out(tmp, std::ios::trunc);
+            if (!out.good()) {
+                return false;
+            }
+            out << "generation=" << generation << "\nname=" << name << "\na=" << a
+                << "\nb=" << b << "\nsum=" << (a + b) << "\n";
+        }
+        std::error_code ec;
+        std::filesystem::rename(tmp, file, ec);
+        return !ec;
+    };
+    auto wait_generation = [](ConfigWatcher<Settings>& w, std::uint64_t gen,
+                              std::chrono::milliseconds timeout) {
+        const auto deadline = Clock::now() + timeout;
+        while (Clock::now() < deadline) {
+            const auto snapshot = w.Load();
+            if (snapshot && snapshot->generation == gen) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+
+    std::mt19937_64 rng(0x20261128b32ULL);
+    constexpr int kChanges = 200;
+    int applied = 0;
+    int rejected = 0;
+    std::uint64_t generation = 1;
+    for (int i = 0; i < kChanges; ++i) {
+        if (i % 10 == 9) {
+            // 传输中被截断/写坏的配置：watcher 必须报失败并保留旧快照。
+            const int failures = watcher.failed_reloads();
+            const std::string bad = path + ".bad";
+            {
+                std::ofstream out(bad, std::ios::trunc);
+                CHECK(out.good());
+                out << "generation=0\nname=broken\na=1\nsum=2\n";
+            }
+            std::error_code ec;
+            std::filesystem::rename(bad, path, ec);
+            CHECK(!ec);
+            CHECK(WaitForFailedReloads(watcher, failures + 1,
+                                       std::chrono::seconds(5)));
+            const auto stale = watcher.Load();
+            CHECK(stale && stale->generation == generation);
+            CHECK(stale && stale->a + stale->b == stale->sum);
+            ++rejected;
+            continue;
+        }
+        generation += 1 + rng() % 5;
+        const std::int64_t a =
+            static_cast<std::int64_t>(rng() % 2001) - 1000;
+        const std::int64_t b =
+            static_cast<std::int64_t>(rng() % 2001) - 1000;
+        const std::string name = "gen-" + std::to_string(generation);
+        CHECK(write_values(path, generation, a, b, name));
+        CHECK(wait_generation(watcher, generation, std::chrono::seconds(5)));
+        const auto snapshot = watcher.Load();
+        CHECK(snapshot && snapshot->a == a && snapshot->b == b);
+        CHECK(snapshot && snapshot->sum == a + b);
+        CHECK(snapshot && snapshot->name == name);
+        ++applied;
+    }
+    watcher.Stop();
+    CHECK(!watcher.running());
+    CHECK(watcher.failed_reloads() == static_cast<std::uint64_t>(rejected));
+    std::printf("[config-reload] changes=%d applied=%d rejected=%d final=%llu\n",
+                kChanges, applied, rejected,
+                static_cast<unsigned long long>(generation));
+}
+
 }  // namespace
 
 int main() {
@@ -814,6 +1033,8 @@ int main() {
     ScenarioReadBenchmark();
     ScenarioStop();
     ScenarioMixedWatchers();
+    ScenarioRandomKeysValues100k();
+    ScenarioRandomHotReloadSequence();
     const double seconds =
         std::chrono::duration<double>(Clock::now() - start).count();
     if (g_failures == 0) {
