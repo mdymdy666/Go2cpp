@@ -636,6 +636,18 @@ if (GO2CPP_WITH_BENTO)
         target_link_libraries(bento_test_x25519 PRIVATE go2cpp_bento)
         target_link_libraries(bento_test_x25519_handshake PRIVATE go2cpp_bento)
 
+        # P2：bento 端到端 UDP 回环吞吐 bench（LinkServer + PeerHub 单进程
+        # 双端，200k x 256B，输出 msg/s + MiB/s）。**不注册 ctest**：吞吐数
+        # 依赖机器负载且单轮数秒；正确性由 bento_test_link_server 覆盖。
+        # 手工运行：taskset -c 2 ./go2cpp_bento_link_bench 200000 5
+        add_executable(go2cpp_bento_link_bench
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/bench_bento_link.cpp)
+        target_include_directories(go2cpp_bento_link_bench PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
+        target_link_libraries(go2cpp_bento_link_bench PRIVATE go2cpp_bento)
+        target_compile_options(go2cpp_bento_link_bench PRIVATE
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
+
         # OmniNetServer M0：配置矩阵 + Memory 回环 + Channel 契约 + 统计。
         if (TARGET go2cpp_bento_omni)
             add_executable(bento_test_omni_server

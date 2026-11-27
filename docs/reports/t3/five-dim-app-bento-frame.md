@@ -14,7 +14,7 @@
 | 维度 | 评级 | 证据 | 问题 |
 |---|---|---|---|
 | ① 正确性 | **强** | `ctest -R '^bento_' --timeout 180` → **59 条：58 passed / 0 failed / 1 skipped，97.38 s**；跳过项 `bento_netem`（需 root/CAP_NET_ADMIN，`cmake/Go2CppBento.cmake:858-859,882`）。单跑：`bento_test_transport` **1010 checks**、`bento_test_omni_server_m1` **checks=273 failures=0 skips=0**、`bento_test_frame` **13482 checks**。60 条口径 = 59 + 交叉 `app_bento`（#304 Passed，见附录）。 | 仅单轮，未见 flaky；`bento_netem` 常态 SKIP 使 tc 弱网路径无自动门禁（P1）。 |
-| ② 性能 | **中** | 存在 bench：`a3_bento_bench`（`tests/bench/a3_bento_bench.cpp`，未注册 ctest）、`bento_bench_protocols`（#241，随 ctest Passed）、`bento_bench_weaknet`（#284，ctest 跑 54.84 s Passed，只验正确性）。本轮跑 `taskset -c 2 ./.build-p204/a3_bento_bench --frame --rounds 3 --iters 200000`：**bento encode 64.42 ns / decode 60.59 ns（CV 0.710% / 0.467%）**，protobuf 对照 23.93 / 24.39 ns，**ratio 2.69× / 2.48×**，rss 9872 KB。 | 微基准（1 KB 帧编解码），**无端到端吞吐 bench 入库**；网络类 bench 需外部服务端，未跑（P2）。 |
+| ② 性能 | **中上** | ①微基准：`a3_bento_bench`（`tests/bench/a3_bento_bench.cpp`，未注册 ctest）、`bento_bench_protocols`（#241 Passed）、`bento_bench_weaknet`（#284，只验正确性）；`taskset -c 2 ./.build-p204/a3_bento_bench --frame --rounds 3 --iters 200000`：**encode 64.42 ns / decode 60.59 ns（CV 0.710% / 0.467%）**，protobuf 对照 23.93 / 24.39 ns，**ratio 2.69× / 2.48×**。②**端到端已补（P2 关闭）**：新增 `tests/bento/bench_bento_link.cpp` + `go2cpp_bento_link_bench`（`cmake/Go2CppBento.cmake:639-650`，不注册 ctest），LinkServer + PeerHub 单进程 UDP 回环（`127.0.0.1:0`，200k × 256B 可靠 STREAM，逐条校验 seq/长度/魔数/填充）；`taskset -c 2 ./.build-bentobench/go2cpp_bento_link_bench 200000 5`：**median 131401 msg/s、32.08 MiB/s，bad=0，CV 4.78%（n=5，min 126635 / max 140362）**，测量窗口 loadavg 1.12/0.67/0.49 → 1.47/0.77/0.53（12 核非空载）。 | 端到端仅单进程回环、单连接，无丢包/弱网/真实网卡场景；`bento_bench_protocols --perf` 仍依赖外部端口（P2）。 |
 | ③ 功能/易用性 | **中上** | 文档 10 篇 `docs/modules/bento-*.md` 共 **2597 行**；抽查 3 处签名一致：`Endpoint`（`transport.hpp:84-87` ↔ `bento-transport.md:55`）、`RelayOptions` 超时默认（`relay.hpp:124-145`，write 2000/idle 30000/connect 3000 ↔ 文档 :145）、`BindEndpoint` 默认 `127.0.0.1:0`（`omni_server.hpp:204-206` ↔ `examples/bento/README.md` 路径 1）。`examples/bento/` 仅 README，提供 3 条最短路径 + 一条构建命令。 | 无独立可执行 demo（README 自述理由：默认 OFF）；首次上手需自建构建目录（P2）。 |
 | ④ 易扩展性 | **强** | `GO2CPP_WITH_BENTO`（`Go2CppBento.cmake:17`，默认 OFF）、测试开关 `GO2CPP_BENTO_TESTS`（:363，默认 ON）独立；裁剪映射 `bento=GO2CPP_WITH_BENTO`（`Go2CppTrimming.cmake:90`）并做 `GO2CPP_MODULE_BENTO` 配置期校验；线上协议自带 `kFrameMagic/kFrameVersion`（`bento/net/frame.hpp:66-69`）。 | 无显式 ABI/API 版本宏（协议层有 version 字段）；依赖 `go2cpp_bento` 的上层需显式开 ON（app 即如此）。 |
 | ⑤ 可用性 | **中上** | 默认值安全：Omni 默认绑 `127.0.0.1:0`；`LinkConfig::require_encryption=true` 且 PSK 必须 32B（`examples/bento/README.md`）；超时齐全（`grep -rn timeout include/go2cpp/bento` = 175 处，Relay 2 s/30 s/3 s、PeerHub 5 s/5 s）；返回值式错误码（`Result`/`FrameStatus`），不抛异常。 | Windows 覆盖有限：netem/weaknet 目标在 `if (NOT WIN32)` 内（`Go2CppBento.cmake:566-569,854-862`）；旧矩阵记录 link_server 偶发卡死、`omni_server_m1` Windows `failures=2`（`docs/30-module-matrix.md:31`），**本次未复验**（仅 Linux）。 |
@@ -36,13 +36,13 @@
 | P1 | `bento_netem` 需 root/CAP_NET_ADMIN，无权限即 exit 77 → 常态 SKIP；tc 弱网路径无自动门禁（本轮 1/59 跳过） | `cmake/Go2CppBento.cmake:858-859,882`；`tests/bento/test_netem.sh` |
 | P1 | bento Windows 旧缺陷未复验：link_server 偶发卡死（1/2）、`omni_server_m1` Windows `failures=2` | `docs/30-module-matrix.md:31` |
 | P2 | bento 默认 OFF + `examples/bento/` 无独立 demo，首次上手需自建构建目录 | `cmake/Go2CppBento.cmake:17`；`examples/bento/README.md:3-5` |
-| P2 | bento 无端到端吞吐 bench 入库；`a3_bento_bench` 仅帧编解码微基准（bento 2.7× protobuf） | `tests/bench/a3_bento_bench.cpp:1-20` |
+| ~~P2~~ **已关闭** | bento 端到端吞吐 bench——**已补** `tests/bento/bench_bento_link.cpp` + `go2cpp_bento_link_bench`（200k × 256B UDP 回环，median 131401 msg/s / 32.08 MiB/s，bad=0，CV 4.78%） | `cmake/Go2CppBento.cmake:639-650`；`tests/bento/bench_bento_link.cpp` |
 | ~~P2~~ **已关闭** | frame 性能此前无独立 bench（仅测试自报 5.26 Mframes/s）——**已补** `tests/frame/bench_frame.cpp` + `go2cpp_frame_bench`（64 B 约 63–67 / 4 KiB 约 573–639 ns/帧，bad=0，CV 0.5–2.3%） | `cmake/Go2CppFrame.cmake`；`tests/frame/bench_frame.cpp` |
 | P3 | frame 文档示例目录 `.build-t3-frame` 陈旧 | `docs/modules/frame-codec.md:47-48` |
 
 ## 4 结论
 
-- **bento：有条件达标**。Linux 功能正确性强（58/59 + 1 有理由 SKIP，273/1010/13482 checks 全过），扩展性与默认安全配置到位；扣分在「无端到端性能基准」与「Windows 旧缺陷未复验」。
+- **bento：有条件达标**。Linux 功能正确性强（58/59 + 1 有理由 SKIP，273/1010/13482 checks 全过），扩展性与默认安全配置到位；端到端吞吐基准已补（200k × 256B UDP 回环 median 131401 msg/s / 32.08 MiB/s，bad=0，CV 4.78%），剩余扣分为「Windows 旧缺陷未复验」与弱网/多连接场景未覆盖。
 - **frame：达标**（Linux 口径）。6/6 全过、117792 checks、文档/示例/开关齐全；原唯一缺口（无独立 bench）已补齐并入库数字（64 B 约 63–67 / 4 KiB 约 573–639 ns/帧，bad=0）。
 - **app：未验证（不在本次范围，大任务 5）**。
 
@@ -56,6 +56,7 @@ ctest --test-dir .build-p204 -R 'bento_frame|go2cpp_frame|app_frame' --timeout 3
 ./.build-p204/bento_test_omni_server_m1       # checks=273 failures=0
 ./.build-p204/go2cpp_frame_codec_test         # checks=117792 failures=0
 taskset -c 2 ./.build-p204/a3_bento_bench --frame --rounds 3 --iters 200000
+taskset -c 2 ./.build-bentobench/go2cpp_bento_link_bench 200000 5        # 端到端：median 131401 msg/s / 32.08 MiB/s，bad=0
 ```
 
 ## 附录：app 已跑证据（不评级）
