@@ -21,8 +21,8 @@
 | distributed | 🟡 | ✅ | 🟡 | 🟡 | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: bench 无门禁/CV（five-dim:58）；D: 2 轮（90-checkpoint:185） |
 | encoding | ✅ | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_encoding.a`；B: 1 随机/1 场景，缺压测+混合（encoding.md）；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，61/61 API |
 | error | ✅ | ⏳ | ⏳ | 🟡 | Win: `libgo2cpp_error.a`；B: 四类 0 命中，仅 1 处变异（error.md）；C: 无 bench（无证据）；D: 1 轮 T3，76/76 API |
-| frame | ✅ | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_frame.a`；B: 1e6 帧/117,792 checks + 混合 2，缺随机/3 场景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103） |
-| hash | ✅ | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_hash.a`；B: 2 压测/1 随机/2 场景，缺混合（hash.md）；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，54/54 API |
+| frame | ✅ | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_frame.a`；B: **3/4（B1，2026-11-27）**：随机 5k→**10 万帧**、2,046,242 checks、混合 2；缺④组合用例景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103） |
+| hash | ✅ | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_hash.a`；B: **3/4（B1，2026-11-27）**：SHA-256 流式 20k→**10 万轮**、2 压测/2 场景；缺④组合用例；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，54/54 API |
 | json | ✅ | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: 1 轮，27,634 checks |
 | logging | ✅ | ✅ | 🟡 | ❌ | Win: `libgo2cpp_log.a`，POSIX/Windows 双实现（logging.md:510）；B: 4/4（a2-gaps:35）；C: 无 5 轮 CV（1e6 轮转 8.23 s 属功能）；D: 3 轮但 P1 D-01 跨进程轮转 rename 竞态未修（logging.md:472） |
 | math | ✅ | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_math.a`；B: 6 随机/1 场景，缺压测+混合（math.md）；C: 无 5 轮 CV；D: 1 轮，90/90 API |
@@ -33,14 +33,14 @@
 | os | 🟡 | 🟡 | ⏳ | 🟡 | Win: `libgo2cpp_os.a`，shm Windows 桩契约与 POSIX 不一致（os.md:30）；B: 5 场景/1 压测，缺随机+混合；C: 5 轮 taskset 未做（os.md:65，无证据）；D: 1 轮，86.9% API |
 | p2p | 🟡 | ✅ | 🟡 | ✅ | Win: `libgo2cpp_p2p.a`，`p2p_test_p2p_interprocess` Win SKIP（windows-host-verify:16）；B: 4/4（95-task1-plan:30）；C: CV<4%，但 STUN 解析 1.229× 未达 1.1×（a3-p2p-bench:24，L2）；D: 3 轮，relay_stop flaky 已修 `881a73b`（five-dim:72） |
 | path | 🟡 | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_path.a`，但 Windows 分支从未真机编译（path.md:32）；B: 100 万次基准/2 随机，缺场景+混合；C: 内置 100 万次计时、无 5 轮 CV（path.md:99,129，L3）；D: 1 轮，42/42 API |
-| platform | 🟡 | 🟡 | 🟡 | ❌ | Win: 库在 43 `.a`，但 Win 侧仅代码审查未实机（platform.md:21）、缺 WriteV/WaitFd/eventfd（81:29-33）；B: ①**90 万 < 1e6（差 10%）**、②③④ 有（1,026,916 checks；2026-11-27 盘点降级，原按「有该类」记 ✅ 过宽））；C: 无独立 bench（five-dim:19）；D: 3 轮但 2 P1 Windows 整数截断未修（platform.md:14,48-49） |
+| platform | 🟡 | ✅ | 🟡 | ❌ | Win: 库在 43 `.a`，但 Win 侧仅代码审查未实机（platform.md:21）、缺 WriteV/WaitFd/eventfd（81:29-33）；B: **4/4（B1 补，2026-11-27）**：bulk iterations 125,000 → **1,100,000** primitive_calls / 0.98 s，1,176,923 checks（`tests/platform/test_platform_a2_stress.hpp`）；B: ①**90 万 < 1e6（差 10%）**、②③④ 有（1,026,916 checks；2026-11-27 盘点降级，原按「有该类」记 ✅ 过宽））；C: 无独立 bench（five-dim:19）；D: 3 轮但 2 P1 Windows 整数截断未修（platform.md:14,48-49） |
 | rd_net | 🟡 | 🟡 | 🟡 | ❌ | Win: `libgo2cpp_rd_net.a`，Win 分支 SO_REUSEADDR 语义差异（rd_net.md:54）；B: 1e6 压测/2 随机，缺场景+混合；C: Post 38–42 ns、唤醒 p99 20–30 µs，CV 4.4–8.8%（audit:70，L3）；D: 1 轮 + 2 P1 未修（rd_net.md:15） |
 | reflect | ✅ | 🟡 | ⏳ | 🟡 | Win: `libgo2cpp_reflect.a`；B: 5,000 次固定种子 fuzz（<10 万）+ 5,139 checks（reflect.md:189）；C: 无 bench（无证据）；D: 1 轮 T3 |
-| relay | ✅ | 🟡 | ✅ | 🟡 | Win: relay + relay_pipe 库；B: 1 压测/1 随机/2 场景/0 变异（relay 报告变异 0）；C: 725.2 MiB/s + 5 轮 CV 4.59%（five-dim:32；perf/linux:170-172，L3）；D: 1 轮，Heartbeat<=0 夹 1 ms 脚枪（module-status:34） |
+| relay | ✅ | 🟡 | ✅ | 🟡 | Win: relay + relay_pipe 库；B: **3/4（B1，2026-11-27）**：+**10 万随机 PipeConfig**（50,134 归一化）、1e8 双向 218 ms；缺④组合用例+变异告变异 0）；C: 725.2 MiB/s + 5 轮 CV 4.59%（five-dim:32；perf/linux:170-172，L3）；D: 1 轮，Heartbeat<=0 夹 1 ms 脚枪（module-status:34） |
 | rpc | 🟡 | ✅ | ✅ | ✅ | Win: `libgo2cpp_rpc.a`，wss/websocket 测试 `NOT WIN32`（Go2CppRpc.cmake:122）、caller_read 强制 false；B: 4/4，1e6 压测+10 万随机帧+7 场景+变异 6（rpc.md:292-293）；C: 协议 83.6 ns、序列化 33.3 ns，5 轮 taskset（rpc.md:21，L3）；D: 3 轮（90-checkpoint:181） |
 | storage | 🟡 | ✅ | 🟡 | ✅ | Win: `libgo2cpp_kv.a`，`SyncDirectoryPath` 在 Win 被排除（storage.md:522 R4）；B: 4/4（95-task1-plan:28）；C: KV Put 530.4 ns/Get 547.8 ns，CV 8.35%>5%（five-dim:38，L3）；D: 3 轮收敛（90-checkpoint:178） |
-| tools | ✅ | 🟡 | 🟡 | ✅ | Win: `libgo2cpp_control_flow.a`（tools 库）；B: 20 万次基线、0 随机/场景/变异（tools.md:135）；C: 20 万次/项基线无 CV（L3）；D: 4 轮收敛（90-checkpoint:187） |
-| tunnel | 🟡 | 🟡 | 🟡 | ❌ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试、`tunnel_public_tls` Win failures=1（windows-host-verify:21）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72） |
+| tools | ✅ | ✅ | 🟡 | ✅ | Win: `libgo2cpp_control_flow.a`（tools 库）；B: **4/4（B1 补，2026-11-27）**：`tools_a2` 过滤 **1,188,001** 次 / 94 ms（断言下限 1e6）+ 随机/场景齐；场景/变异（tools.md:135）；C: 20 万次/项基线无 CV（L3）；D: 4 轮收敛（90-checkpoint:187） |
+| tunnel | 🟡 | ✅ | 🟡 | ❌ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试、`tunnel_public_tls` Win failures=1（windows-host-verify:21）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72） |
 
 ## 2. 汇总（31 模块，逐维计数）
 
@@ -53,7 +53,7 @@
 
 - **A ✅（16）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools；
   A 🟡（14）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage、tunnel；A ❌（1）：bento（Windows 未构建/0 用例）。
-- **B ✅（9）**：app、concurrency、debug、distributed、logging、network、p2p、rpc、storage（platform 因 90 万 < 1e6 降 🟡、app 因 `app_test_a2.cpp` 升 ✅，净仍 9）；B ⏳（1）：error（四类 0 命中）；其余 🟡。
+- **B ✅（12）**：app、concurrency、debug、distributed、logging、network、p2p、platform、rpc、storage、tools、tunnel（B1 补测后 platform/tools/tunnel 升 ✅；frame/hash/relay 3/4 保持 🟡）；B ⏳（1）：error（四类 0 命中）；其余 🟡余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
 - **C ✅（6）**：app、config、frame、metrics、relay、rpc（5 轮中位、CV 见各行（L2/L3））；C ❌（1）：media（SRTP 10.964×，远超 D2 的 2× 线）；C ⏳（4）：compress、error、os、reflect。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
 - **D ✅（6）**：concurrency、network、p2p、rpc、storage、tools（3 轮收敛、无未闭 P1）；D ❌（6）：config、container、logging、platform、rd_net、tunnel（各有未闭 P1）。
