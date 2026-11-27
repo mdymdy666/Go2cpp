@@ -479,6 +479,18 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 在方向结束时对目的端调用 `Close()`，协程模式下由 `HalfCloseTap` 把该调用
 降级为写半关闭（`half_close_on_eof`）。
 
+> **C54 补记（2026-11-28，Windows 验证）**：C40 的接线在 fiber 数据面有缺口——
+> `detail::MuxFiberStream::Read`（`server.hpp:361`）只把 `peer_closed()`（完全关闭）
+> 当 EOF，对 `peer_write_closed()`（`CLOSE(kWriteShutdown=3)`）继续轮询
+> `bytes_in()`。于是「对端写半关闭」永远不产生读端 EOF：`FiberRelay` 的方向协程
+> 不结束，`TunnelClient::Stop()` 等 relay 时卡死（Windows `go2cpp_tunnel_test` 的
+> host routing 用例挂栈析构；半关闭用例 `test_tunnel.cpp:770/771` 红）。修复：
+> `MuxFiberStream::Read` 增加 `peer_write_closed()` 分支，队列排空后返回
+> `streams::IoEof()`（与 `MuxStream::Read` 同语义，本端仍可写）。验证：Windows
+> `.build-win-verify` `TUNNEL_TEST_ONLY_HALF` 5 checks / 0 failures、host routing
+> 修复前卡死 >10 min → 修复后通过；Linux `.build-tunwin` `go2cpp_mux_session_test`
+> 127 checks / 0 failures、`TUNNEL_TEST_ONLY_HALF` 5 checks / 0 failures。
+
 ### 8.4 splice / raw 生命周期
 
 | # | P | 位置 | 缺陷 | 影响 | 建议 |

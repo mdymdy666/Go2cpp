@@ -379,6 +379,19 @@ public:
                 }
                 return result;
             }
+            if (m_stream->peer_write_closed()) {
+                // 对端写半关闭（C40 的 CLOSE(kWriteShutdown)）：与
+                // `MuxStream::Read` 同语义——队列排空后返回 EOF，但本端
+                // 仍可 `Write` 回数据。修复前这里只认 peer_closed()（完全
+                // 关闭），写半关闭的流永远轮询 bytes_in() 不返回 EOF：
+                // fiber relay 的方向协程永不结束，`Stop()` 等 relay 时卡死
+                // （Windows 实测 host routing 用例挂在栈析构）。
+                streams::ReadResult result = m_stream->Read(data, size);
+                if (result.count != 0) {
+                    m_consumed += result.count;
+                }
+                return result;
+            }
             // 本地已 Close（对端还没回 CLOSE 帧）：必须直接返回 EOF。否则
             // 读协程会一直轮询到对端回 CLOSE——对端不会回（它只置位 m_eof
             // 不发帧），fiber 与整条连接一起永久泄漏（实测每轮压测 +73 MB

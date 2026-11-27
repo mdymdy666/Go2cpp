@@ -356,3 +356,11 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 - **变异**：`ParseSettingsText` 的 `settings.a = stoll(...)` → `settings.a = 0`，
   测试红 `204 checks`；还原后 PASS。
 - **未做**：未改 `watch.hpp` 实现（模块只读），变异落在测试内共用解析路径。
+
+## C55 · Windows 快速 rename 漏检修复（2026-11-28，S2）
+
+- **现象**：Windows `go2cpp_config_watch_test` 红 @ `tests/config/test_config_watch.cpp:1007/1009-1011`（random hot-reload 200 changes），`FAIL (121 checks, 173.13s)`；Linux PASS 3.22s。
+- **根因**（实测探针）：MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**；同一秒内 `write(tmp) -> rename(tmp,path)` 的原子替换在 inode/mtime/size 三字段上完全不变 → `FileWatcher::PollLoop` 必然漏检；与轮询间隔无关（2ms/1ms 同样漏，Linux inotify 的 `IN_MOVED_TO` 不受影响）。
+- **修法**：`include/go2cpp/config/watch.hpp` 的 Windows `ReadStamp` 增加 FNV-1a 64 内容指纹（`ReadContentHash`：`CreateFileW` + `FILE_SHARE_DELETE`，读文件不阻塞业务侧 rename），`PollLoop` 在 inode/mtime/size 未变时用指纹兜底；Linux/Apple 路径与 inotify 完全不变。
+- **验证**：Windows MinGW 13 `.build-win-verify` `go2cpp_config_watch_test` **PASS (19.59s)**、0 failures（random 场景 `changes=200 applied=180 rejected=20`）；Linux `.build-t4-config` `ctest -R config` **13/13 passed**（watch 3.96s）。
+- **变异**：`hash_known=false`（退回纯 stat）→ mini 复现 10 次同秒同 size rename 仅 1 次事件（红）；还原 → 10/10（绿）。

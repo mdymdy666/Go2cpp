@@ -30,12 +30,28 @@
 - 定性：**Windows 平台真缺陷（写半关闭传播）**，非测试或环境问题。
 - 建议修复：relay 在 Windows 上把本地写半关闭映射为 MuxStream FIN 并保持读方向；不建议 `#if _WIN32` 跳过断言。
 
+- **✅ 已修（2026-11-28，C54）**：根因不是 `shutdown(SD_SEND)` 映射，而是 fiber 数据面
+  `detail::MuxFiberStream::Read`（`include/go2cpp/tunnel/server.hpp`）只把
+  `peer_closed()`（完全关闭）当 EOF，对 `peer_write_closed()`（C40 的
+  `CLOSE(kWriteShutdown)`）继续轮询 `bytes_in()` → 对端写半关闭后读端永远不产生
+  EOF：`FiberRelay` 的方向协程不结束、`TunnelClient::Stop()` 等 relay 卡死
+  （Windows 上 `host routing` 用例挂栈析构，半关闭用例 770/771 红）。修复：加
+  `peer_write_closed()` 分支，队列排空后返回 `IoEof()`（与 `MuxStream::Read`
+  同语义，本端仍可回写）。验证：Windows `.build-win-verify`
+  `TUNNEL_TEST_ONLY_HALF` **5 checks / 0 failures**；修复前全量卡死在
+  `host routing`（>10 min 无输出），修复后该用例通过、全量继续跑到 test 24
+  （test 24 的 30 s 采样后受并行负载影响未跑完）。Linux `.build-tunwin`
+  `go2cpp_mux_session_test` **127 checks / 0 failures**、
+  `TUNNEL_TEST_ONLY_HALF` **5 checks / 0 failures**；`ctest -R 'tunnel|mux'`
+  因环境过载未跑完。
+
 ## 4. config_watch（173s）
 - 现象：`FAIL (121 checks, 173.13s)`，红点集中 `tests/config/test_config_watch.cpp:995/1007/1009-1011`（random hot-reload 200 changes：`wait_generation` 5s 超时、旧快照 generation 不符）；**非超时**（属性 300s）。
 - Linux 复现：PASS 3.22s；1e4 次变更 1.886s（inotify，events=10000）。
 - Windows 特性：无 inotify → 1ms 轮询（实际 ~15ms）；200 次快速 rename 替换中 watcher 漏检，每次耗满 5s 超时才失败，累计 173s。
 - 定性：**Windows 轮询路径真缺陷候选（漏检快速原子替换）**，非 Linux 回归；需查 `ConfigWatcher` 轮询门控（是否按 mtime 早退）。
 - 建议修复：Windows 每轮强制比对内容指纹（不以 mtime 早退）；该场景独立成 ctest 并按平台放大 wait 超时。
+- **✅ 已修（2026-11-28，C55）**：根因（实测探针）是 MinGW-w64 `stat` 的 `st_ino` 恒 0、`st_mtime` 只有**秒级**——同一秒内 4 次 rename 后 `ino=0 mtime=1795803535 size=24` 全不变；`write(tmp) -> rename(tmp,path)` 的快速替换在 inode/mtime/size 上完全不可见，与轮询间隔无关（降到 1ms 同样漏）。修法：`FileWatcher::ReadStamp` 在 Windows 上补 FNV-1a 64 内容指纹（`ReadContentHash`，`CreateFileW` + `FILE_SHARE_DELETE` 打开，监听线程不阻塞业务 rename），`PollLoop` 在三个 stat 字段未变时用指纹兜底；Linux/Apple 路径与 inotify 完全不变。实测 Windows `go2cpp_config_watch_test` **PASS (19.59s)**（原 **FAIL 173.13s**），random 场景 `changes=200 applied=180 rejected=20`；Linux `ctest -R config` **13/13 passed**（watch 3.96s）。
 
 ## 5. container（300s）
 - 现象：`Test time = 300.01 sec`（`TIMEOUT 300` 生效被杀），输出停在 `scenario 3: producer/consumer FIFO queue` 之后，无失败打印。
@@ -45,7 +61,7 @@
 - 建议修复：`wait` 改 `wait_for(5s, pred)` + deadline 断言；scenario 3 拆成独立 ctest（含进度打印）以便定位；**不调大 TIMEOUT**。
 
 ## 结论
-- 真回归（生产代码 Windows 路径）：tunnel 写半关闭（P1）、config_watch 轮询漏检（P1 候选）。
+- 真回归（生产代码 Windows 路径）：tunnel 写半关闭（P1）、config_watch 轮询漏检（P1）——**已修（C55）**。
 - 平台适配（测试假设）：hash、simulated_network、container。
 - 口径纠正：127s / 173s 不是超时；仅 container 撞 300s 属性。
-- 变更：无（未改代码 / cmake；按所有权仅新增本报告）。复现：`.build-triage` 下 `./go2cpp_hash_test` 连跑 5 次、`./go2cpp_simulated_network_test`、`/usr/bin/time ./go2cpp_{container,config_watch,tunnel}_test`。
+- 变更：无（未改代码 / cmake；按所有权仅新增本报告）。**2026-11-28 补（C55）**：`include/go2cpp/config/watch.hpp` 增加 Windows 内容指纹兜底（见 §4）；Windows `go2cpp_config_watch_test` PASS 19.59s，Linux `ctest -R config` 13/13。复现：`.build-triage` 下 `./go2cpp_hash_test` 连跑 5 次、`./go2cpp_simulated_network_test`、`/usr/bin/time ./go2cpp_{container,config_watch,tunnel}_test`。
