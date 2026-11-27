@@ -491,7 +491,7 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 > 本节按用户新增要求补做：重点 **KV 并发（Watcher/快照）**、**LSM 崩溃恢复**、
 > **LevelDB 适配**、**ORM 反射边界** 四个方向。
 > **2026-11-18 收尾轮已处置 15 条 P2/P3（修 10、不修 5），逐条结论见 §9.7**；
-> P1×4 已由 `060d90d` 修复，不在本轮范围。
+> **R1 错误路径已于 2026-11-27 修复**（`a7dea83`：`KvOptions` 坏 WAL batch 容错，默认严格行为不变；容错时截断到坏记录前并保留有效前缀）；其余 3 条 P1 见 §10 表。
 >
 > 方法：开工基线 `git rev-parse HEAD` = `cca9cea`（`feat/isolated`；收尾时并行
 > 提交把 HEAD 推到 `112f523`，本报告改动仍未 commit）；读
@@ -516,7 +516,7 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 
 | # | file:line | 缺陷 | 影响 | 建议修法 | P |
 |---|---|---|---|---|---|
-| R1 | `src/storage/kv.cpp:723-726` | 恢复期 `ApplyBatch(record)` 返回 false 直接 `SetError("corrupt wal batch")` 并 `Open` 失败，**没有**「截断到该记录之前」的降级 | 一条坏 batch（位翻转/历史遗留超容量 batch）→ **整库永久打不开**，同目录其它 SST/WAL 数据全部不可用；这是 A4 记过的同类问题在恢复路径的残留 | 记录坏记录的文件偏移，截断该 WAL 到偏移前并 WARN；只有「首条即坏」才判全库损坏 | **P1** |
+| R1 | `src/storage/kv.cpp:723-726` | 恢复期 `ApplyBatch(record)` 返回 false 直接 `SetError("corrupt wal batch")` 并 `Open` 失败，**没有**「截断到该记录之前」的降级 | 一条坏 batch（位翻转/历史遗留超容量 batch）→ **整库永久打不开**，同目录其它 SST/WAL 数据全部不可用；这是 A4 记过的同类问题在恢复路径的残留 | 记录坏记录的文件偏移，截断该 WAL 到偏移前并 WARN；只有「首条即坏」才判全库损坏 | **P1 → ✅ 已修（`a7dea83`，2026-11-27）** |
 | R2 | `src/storage/kv.cpp:731-737` | `reader.corrupted()` 一律当「半写尾部」只打 WARN 并继续，无法区分**中部损坏**与尾部 | 中部位翻转后，损坏点之后的已确认写被静默丢弃，`Open` 仍成功；用户只能用 `recover_records` 间接发现少数据 | WalReader 暴露「损坏偏移是否等于文件有效尾」，中部损坏走 R1 的截断/报错路径；Stats 增加 `corrupt_wal_tail` 计数 | P2 |
 | R3 | `src/storage/kv.cpp:681-686` | 任一 `.sst` `SSTable::Open` 失败 → `SetError("corrupt sstable")` 整库 `Open` 失败 | 单段损坏 = 全库不可用，没有隔离/跳过/重建手段；与 R1 同类 | 损坏段重命名 `.sst.corrupt` 隔离 + 告警，其余段继续打开（数据可能缺失但库可用） | P2 |
 | R4 | `src/storage/kv.cpp:786-791` | 删除已重放 WAL 后 `SyncDirectoryPath(dir_)` 被 `#if !defined(_WIN32)` 排除 | Windows 上「旧 log 目录项已落盘 + 新 SST 目录项未落盘」的崩溃窗口 → 旧 WAL 复活并覆盖新值（回滚）；POSIX 已修，Windows 未修 | Windows 用 `FlushFileBuffers` 打开目录句柄，或改用 `MoveFileEx` 标记写穿；至少在文档标注该平台限制 | P2 |
