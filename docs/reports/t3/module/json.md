@@ -368,3 +368,17 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude \
 # 变异（改错 2 处尾逗号 offset 期望 8→9）：2 checks 失败、退出码非 0；还原后 140 全过
 # 既有 19 个 ctest 不受影响：ctest --test-dir .build-t3-json -R 'go2cpp_json_' → 19/19 Passed
 ```
+
+## B 阶段补测（B3，2026-11-27）
+
+> 环境：`.build-b3`（Release），HEAD `5162afa`。代码位置：`tests/json/test_scenarios.cpp:152`（B3-1）、`:178`（B3-4）。
+
+| 项 | 内容 | 证据（file:line） | 实测 |
+|---|---|---|---|
+| ① ≥1e6 | 1e6 次小对象解析（`{"a":1,"b":[1,2,3],"c":"x"}`），每 1000 次断言成功且 Root 为 object | `tests/json/test_scenarios.cpp:152` | **0.037 s / 26,961,892 ops/s**，failures=0 |
+| ② 已有 | 100 万随机位模式（`test_number_dense` / 历史报告）保持 | `M/json.md:170` | ✅ |
+| ③ 场景 | 新增 1 MB 数字数组解析 + 1000B 分块慢流（未完整必失败、完整必成功）；叠加既有 BOM/NDJSON/深度等场景 | `tests/json/test_scenarios.cpp:178` | 全部通过 |
+| ④ 混合+变异 | 4 线程独立 Parser/Document 各 2000 次并发 + 7 组截断/非法输入必拒绝 + 1 MB 大对象 + 慢流 | `tests/json/test_scenarios.cpp:178` | bad=0、坏输入全部拒绝 |
+| 变异 | `parser.cpp` 的 `Scanner::Fail` 返回值改为 `true`（接受非法输入）→ 10 条 FAIL → 还原后全绿 | `src/json/parser.cpp:94` | 红 10 / 绿 |
+
+复跑：`./.build-b3/go2cpp_json_test_scenarios` → `ALL TESTS PASSED`。

@@ -33,6 +33,7 @@
 #include <filesystem>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -42,6 +43,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #if defined(_WIN32)
 #include "go2cpp/platform/net_types.hpp"  // ssize_t；<io.h> 提供 read/write/close 旧名
 #include <process.h>                      // getpid
@@ -2302,6 +2304,223 @@ void TestScannerErrSemanticsAndOverreport() {
 
 }  // namespace
 
+// ===========================================================================
+// B3 补测（2026-11-27）：①1e6 行读写 ②10 万随机切分 ④混合
+// 变异靶：Writer::Flush 的部分写循环 / Reader::ReadLine 行边界。
+// ===========================================================================
+
+void TestB3MillionLines() {
+    std::printf("[bufio] B3-1: 1e6 line write + read\n");
+    constexpr int kLines = 1000000;
+    std::string text;
+    text.reserve(static_cast<std::size_t>(kLines) * 16);
+    for (int i = 0; i < kLines; ++i) {
+        char buffer[24];
+        const int n = std::snprintf(buffer, sizeof(buffer), "%07d payload\n", i);
+        text.append(buffer, static_cast<std::size_t>(n));
+    }
+
+    MemorySink sink;
+    int written = 0;
+    {
+        go2cpp::bufio::Writer<MemorySink> writer(sink);
+        std::size_t offset = 0;
+        while (offset < text.size()) {
+            const std::size_t newline = text.find('\n', offset);
+            const std::size_t line_end =
+                newline == std::string::npos ? text.size() : newline + 1;
+            writer.WriteString(
+                std::string_view(text.data() + offset, line_end - offset));
+            offset = line_end;
+            ++written;
+        }
+        const auto flush = writer.Flush();
+        CHECK(flush.ok());
+    }
+    CHECK(written == kLines);
+    CHECK(sink.data.size() == text.size());
+    CHECK(sink.data == text);
+
+    MemorySource source(text, 4096);
+    go2cpp::bufio::Reader<MemorySource> reader(source, 8192);
+    int lines = 0;
+    std::uint64_t checksum = 0;
+    while (true) {
+        const auto line = reader.ReadLine();
+        if (!line.ok()) {
+            break;
+        }
+        ++lines;
+        for (const char ch : line.Value()) {
+            checksum = checksum * 131U + static_cast<unsigned char>(ch);
+        }
+        if (lines % 100000 == 0) {
+            CHECK(!line.Value().empty());
+        }
+    }
+    CHECK(lines == kLines);
+    std::printf("[bufio] B3-1 done: lines=%d checksum=%llu\n", lines,
+                static_cast<unsigned long long>(checksum));
+}
+
+void TestB3Random100k() {
+    std::printf("[bufio] B3-2: 100000 fixed-seed random chunk splits\n");
+    std::mt19937_64 rng(20261127);
+    constexpr int kRounds = 100000;
+    int mismatches = 0;
+    for (int i = 0; i < kRounds; ++i) {
+        const std::size_t size = 1 + static_cast<std::size_t>(rng() % 4096);
+        std::string text(size, 'a');
+        for (char& ch : text) {
+            ch = static_cast<char>('a' + rng() % 26);
+        }
+        const std::size_t chunk = 1 + static_cast<std::size_t>(rng() % 97);
+        MemorySource source(text, chunk);
+        go2cpp::bufio::Reader<MemorySource> reader(
+            source, 1 + static_cast<std::size_t>(rng() % 64));
+        std::string output(size, '\0');
+        std::size_t got = 0;
+        while (got < size) {
+            const std::size_t want =
+                1 + static_cast<std::size_t>(rng() % 128);
+            const streams::ReadResult result = reader.Read(
+                output.data() + got, std::min(want, size - got));
+            got += result.count;
+            if (result.error) {
+                break;
+            }
+        }
+        if (got != size || output != text) {
+            ++mismatches;
+        }
+    }
+    CHECK(mismatches == 0);
+    std::printf("[bufio] B3-2 done: %d splits, mismatches=%d\n", kRounds,
+                mismatches);
+}
+
+void TestB3Mixed() {
+    std::printf("[bufio] B3-4: mixed (slow + disconnect + partial write + 4 threads)\n");
+
+    // (a) 慢消费者：源每次 1 字节、Reader 缓冲 8 字节。
+    {
+        std::string text;
+        for (int i = 0; i < 200; ++i) {
+            text.append("line-");
+            text.append(std::to_string(i));
+            text.push_back('\n');
+        }
+        MemorySource source(text, 1);
+        go2cpp::bufio::Reader<MemorySource> reader(source, 8);
+        int lines = 0;
+        while (true) {
+            const auto line = reader.ReadLine();
+            if (!line.ok()) {
+                break;
+            }
+            ++lines;
+        }
+        CHECK(lines == 200);
+    }
+
+    // (b) 中途断连：底层读 500 字节后注入错误。
+    {
+        std::string text(1000, 'z');
+        for (std::size_t i = 9; i < text.size(); i += 10) {
+            text[i] = '\n';
+        }
+        FailingSource source;
+        source.data = text;
+        source.fail_at = 500;
+        go2cpp::bufio::Reader<FailingSource> reader(source);
+        int lines = 0;
+        bool saw_error = false;
+        while (true) {
+            const auto line = reader.ReadLine();
+            if (!line.ok()) {
+                saw_error = !IsEof(line.Err());
+                break;
+            }
+            ++lines;
+        }
+        CHECK(saw_error);
+        CHECK(lines > 0);
+    }
+
+    // (c) 部分写失败：底层只收 1000 字节后报错。
+    {
+        FailingSink sink;
+        sink.fail_after = 1000;
+        go2cpp::bufio::Writer<FailingSink> writer(sink, 256);
+        const std::string payload(4096, 'p');
+        writer.Write(go2cpp::bufio::ByteSpan(
+            reinterpret_cast<std::uint8_t*>(
+                const_cast<char*>(payload.data())),
+            payload.size()));
+        const auto flush = writer.Flush();
+        CHECK(!flush.ok());
+        CHECK(sink.data.size() <= 1000);
+        CHECK(sink.data.size() > 0);
+    }
+
+    // (d) 并发：4 线程各自独立的 Reader/Writer 往返。
+    {
+        std::atomic<int> bad{0};
+        const auto worker = [&bad](int id) {
+            for (int round = 0; round < 200; ++round) {
+                std::string text(1024, 'x');
+                for (std::size_t i = 0; i < text.size(); ++i) {
+                    text[i] = static_cast<char>(
+                        'a' + (i + static_cast<std::size_t>(id) +
+                               static_cast<std::size_t>(round)) %
+                                  26);
+                }
+                MemorySink sink;
+                {
+                    go2cpp::bufio::Writer<MemorySink> writer(sink, 128);
+                    writer.WriteString(text);
+                    if (!writer.Flush().ok()) {
+                        bad.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                if (sink.data != text) {
+                    bad.fetch_add(1, std::memory_order_relaxed);
+                }
+                MemorySource source(sink.data, 7);
+                go2cpp::bufio::Reader<MemorySource> reader(source, 64);
+                std::string output(text.size(), '\0');
+                std::size_t got = 0;
+                while (got < output.size()) {
+                    const streams::ReadResult result = reader.Read(
+                        output.data() + got, output.size() - got);
+                    got += result.count;
+                    if (result.error) {
+                        break;
+                    }
+                }
+                if (got != text.size() || output != text) {
+                    bad.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        };
+        std::thread threads[4];
+        for (int i = 0; i < 4; ++i) {
+            threads[i] = std::thread(worker, i);
+        }
+        for (std::thread& thread : threads) {
+            thread.join();
+        }
+        CHECK(bad.load(std::memory_order_relaxed) == 0);
+    }
+    std::printf("[bufio] B3-4 done: slow+disconnect+partial-write+threads ok\n");
+}
+
+void TestB3GapTests() {
+    TestB3MillionLines();
+    TestB3Random100k();
+    TestB3Mixed();
+}
+
 int main() {
     std::printf("[bufio] ===== go2cpp::bufio 测试开始 =====\n");
 
@@ -2335,6 +2554,8 @@ int main() {
     ScenarioScannerLargeFile();
     ScenarioChunkedTransfer();
     ScenarioSlowSink();
+
+    TestB3GapTests();
 
     std::printf("[bufio] ===== checks=%d failures=%d =====\n", g_checks,
                 g_failures);

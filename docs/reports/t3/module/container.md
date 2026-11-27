@@ -232,3 +232,16 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
   2. `perf stat`/callgrind 热点指令级证据：WSL2 无 `perf_event_open` 权限（环境限制），已用 std 比值 + 对象尺寸替代；
   3. `examples/container/` 可运行示例：可选路径，时间盒内未创建；§7.1 的代码块均来自已跑通测试；
   4. P1/P2 缺陷修复：`src`/`include` 只读，按验收规则只记录。
+
+## B 阶段补测（B3，2026-11-27）
+
+> 环境：`.build-b3`（Release），HEAD `5162afa`。代码位置：`tests/container/test_random.cpp:458`（B3-2）、`:511`（B3-3）、`:567`（B3-4）。
+
+| 项 | 内容 | 证据（file:line） | 实测 |
+|---|---|---|---|
+| ② ≥10 万 | 10 万次固定种子 `20261127` List 随机插入/删除（与 values 模型对拍，每万步校验 Len）+ 5 万次 Heap push/pop vs `priority_queue` | `tests/container/test_random.cpp:458` | failures=0 |
+| ③ ≥3 场景 | 任务调度（Heap 1000 优先级有序出队）、消息队列（List FIFO 1000 条）、环形缓冲（64 节点环 1000 次摘/接） | `tests/container/test_random.cpp:511` | 3 场景全过 |
+| ④ 混合+变异 | 4 线程独立 List 各 200 轮增删 + 10 万节点慢遍历（sum=4,999,950,000）+ 中途 Clear + 边界失败（空环 Unlink(0)==nullptr） | `tests/container/test_random.cpp:567` | 全部断言通过 |
+| 变异 | `ring.hpp` 的 `Unlink` 前置判断 `n <= 0` 改为 `n < 0` → 1319 条 check 失败 → 还原后全绿 | `include/go2cpp/container/ring.hpp:238` | 红 1319 / 绿 |
+
+复跑：`./.build-b3/go2cpp_container_test` → `[container] all checks passed`，3.44 s。

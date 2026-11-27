@@ -3,9 +3,12 @@
  * @brief 现实场景收尾：BOM、输入上限、NDJSON、深度超限、数字溢出边界。
  */
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "go2cpp/json/parser.hpp"
@@ -141,6 +144,119 @@ void TestInvalidUtf8() {
   CHECK(static_cast<unsigned char>(text[0]) == 0xFFu);
 }
 
+// ===========================================================================
+// B3 补测（2026-11-27）：①1e6 小对象解析 ④混合（并发+部分失败+大对象+慢流）
+// 变异靶：Parser 对非法输入的接受/拒绝判定。
+// ===========================================================================
+
+void TestB3MillionParses() {
+  std::printf("\n[B3-1] 1e6 small-object parses...\n");
+  constexpr std::string_view kJson = R"({"a":1,"b":[1,2,3],"c":"x"})";
+  constexpr int kIterations = 1000000;
+  Parser parser;
+  Document doc;
+  ErrorPtr error;
+  int failures = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < kIterations; ++i) {
+    if (!parser.Parse(kJson, doc, error, ParserConfig{})) {
+      ++failures;
+    }
+    if (i % 1000 == 0) {
+      CHECK(parser.Parse(kJson, doc, error, ParserConfig{}));
+      CHECK(doc.Root().IsObject());
+    }
+  }
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  CHECK(failures == 0);
+  std::printf("[B3-1] 1e6 parses in %.3f s (%.0f ops/s), failures=%d\n",
+              seconds, kIterations / seconds, failures);
+}
+
+void TestB3Mixed() {
+  std::printf("\n[B3-4] mixed (4 threads + partial failures + 1MB + slow "
+              "stream)...\n");
+  // (a) 大对象：~1 MB 数字数组。
+  std::string big = "[";
+  for (int i = 0; i < 150000; ++i) {
+    if (i != 0) {
+      big.push_back(',');
+    }
+    big.append(std::to_string(i % 1000));
+  }
+  big.push_back(']');
+  {
+    Parser parser;
+    Document doc;
+    ErrorPtr error;
+    CHECK(parser.Parse(big, doc, error, ParserConfig{}));
+    CHECK(doc.Root().IsArray());
+    CHECK(doc.Root().Size() == 150000U);
+  }
+
+  // (b) 部分失败：截断/非法输入必须被拒绝。
+  {
+    Parser parser;
+    Document doc;
+    ErrorPtr error;
+    const std::string_view bad_inputs[] = {
+        "{", "[1,", "{\"a\":}", "tru", "\"\\uZZZZ\"", "{\"a\":1,}", "01"};
+    for (const std::string_view input : bad_inputs) {
+      CHECK(!parser.Parse(input, doc, error, ParserConfig{}));
+      CHECK(error != nullptr);
+    }
+  }
+
+  // (c) 慢流：按 1000 字节累积，未完整时必须失败，完整后必须成功。
+  {
+    Parser parser;
+    Document doc;
+    ErrorPtr error;
+    std::string accumulated;
+    bool last_incomplete_failed = true;
+    for (std::size_t offset = 0; offset < big.size(); offset += 1000) {
+      accumulated.append(big.data() + offset,
+                         std::min<std::size_t>(1000, big.size() - offset));
+      const bool ok = parser.Parse(accumulated, doc, error, ParserConfig{});
+      if (accumulated.size() < big.size()) {
+        last_incomplete_failed = last_incomplete_failed && !ok;
+      } else {
+        CHECK(ok);
+        CHECK(doc.Root().Size() == 150000U);
+      }
+    }
+    CHECK(last_incomplete_failed);
+  }
+
+  // (d) 4 线程并发解析：每线程独立的 Parser/Document。
+  {
+    std::atomic<int> bad{0};
+    const auto worker = [&bad](int id) {
+      Parser parser;
+      Document doc;
+      ErrorPtr error;
+      const std::string text =
+          "{\"id\":" + std::to_string(id) + ",\"values\":[1,2,3,4,5]}";
+      for (int round = 0; round < 2000; ++round) {
+        if (!parser.Parse(text, doc, error, ParserConfig{})) {
+          bad.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    };
+    std::thread threads[4];
+    for (int i = 0; i < 4; ++i) {
+      threads[i] = std::thread(worker, i);
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    CHECK(bad.load(std::memory_order_relaxed) == 0);
+  }
+  std::printf("[B3-4] done: 4 threads + partial failures + 1MB + slow stream ok\n");
+}
+
 }  // namespace
 
 int main() {
@@ -151,6 +267,8 @@ int main() {
   TestDepthLimit();
   TestNumberOverflow();
   TestInvalidUtf8();
+  TestB3MillionParses();
+  TestB3Mixed();
 
   if (g_failures == 0) {
     std::printf("\nALL TESTS PASSED\n");

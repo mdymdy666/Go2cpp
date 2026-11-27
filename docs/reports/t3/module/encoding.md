@@ -214,3 +214,17 @@ g++ -std=c++17 -O1 -Iinclude tests/encoding/*.cpp src/encoding/*.cpp src/error/l
 - 性能：base64/hex 均达数百 MiB/s，hex 稳定（CV<2%）；base64 首轮冷启动需在后续基准中预热。
 - 未做项：① `src` 修复（所有权只读）；② `examples/encoding/` 示例工程（时间预算）；
   ③ 5 轮完整基准（仅 3 轮，首轮冷启动使 CV 超 5%）；④ 变异测试/ASan（本任务未跑，建议 CI 增补）。
+
+## B 阶段补测（B3，2026-11-27）
+
+> 环境：`.build-b3`（Release），HEAD `5162afa`。代码位置：`tests/encoding/test_stress.cpp:55`（B3-1）、`:88`（B3-2）、`:121`（B3-4）。
+
+| 项 | 内容 | 证据（file:line） | 实测 |
+|---|---|---|---|
+| ① ≥1e6 | 1e6 次 base64/hex 编码+解码（18B 载荷交替），每 1000 次断言 | `tests/encoding/test_stress.cpp:55` | **0.059 s / 16,893,998 ops/s**，mismatches=0 |
+| ② ≥10 万 | 10 万组固定种子 `20261127` 随机字节串（1–256B）base64/hex roundtrip，逐轮断言 | `tests/encoding/test_stress.cpp:88` | 10 万 checks 全过，mismatches=0 |
+| ③ 场景 | 未新增（沿用 `tests/encoding/test_scenarios.cpp` 既有场景）；B3-4 的 4 MiB 资源、1 KiB 分块 hex 流、非法输入拒绝为补充用法 | `tests/encoding/test_stress.cpp:121` | 保守降级 🟡 |
+| ④ 混合+变异 | 4 MiB 大对象 base64 + 1 KiB/2 KiB 分块慢流 hex + 非法/截断输入必失败 + 4 线程并发 | `tests/encoding/test_stress.cpp:121` | 全部断言通过 |
+| 变异 | `hex.cpp` 把 `hexcore::Decode` 失败判定改为 `if (false)` → 13 条 check 失败并 abort → 还原后全绿 | `src/encoding/hex.cpp:97` | 红 13 / 绿 |
+
+复跑：`./.build-b3/go2cpp_encoding_test` → `[encoding] all checks passed`。

@@ -16,7 +16,9 @@
 #include "compress_test_support.hpp"
 #include "go2cpp/hash/crc32.hpp"
 
+#include <atomic>
 #include <cstdio>
+#include <thread>
 
 namespace {
 
@@ -250,6 +252,228 @@ void TestCrc32AgainstReference() {
       lengths.size());
 }
 
+// ============================================================================
+// B3 补测（2026-11-27）：①1e6 迭代 ②10 万固定种子随机 ③第 3 场景 ④混合
+// 变异靶：gzip/zlib 尾校验和比较（见 B3-④ 的位翻转断言）。
+// ============================================================================
+
+/// 用低熵字母表生成可压缩的随机文本（B3 专用，避免每轮重建 rng）。
+std::string MakeB3Text(std::mt19937_64& rng, std::size_t len) {
+  static constexpr char kAlphabet[] =
+      "abcdefghijklmnopqrstuvwxyz0123456789 {}[]\",:\n";
+  const std::size_t alphabet_size = sizeof(kAlphabet) - 1;
+  std::string data(len, '\0');
+  for (char& ch : data) {
+    ch = kAlphabet[rng() % alphabet_size];
+  }
+  return data;
+}
+
+/// ① 1e6 次「压缩 + 解压」：3 格式 × 3 级别轮换，FNV 全量摘要校验。
+void TestB3MillionRoundTrips() {
+  Announce("B3-1: 1e6 compress/decompress iterations (16B payload)");
+  const std::string payload = MakeRandomText(16, 20261127);
+  const Format formats[3] = {Format::kFlate, Format::kZlib, Format::kGzip};
+  const int levels[3] = {1, 6, 9};
+  constexpr int kIterations = 1000000;
+
+  std::uint64_t want = 1469598103934665603ULL;
+  for (int i = 0; i < kIterations; ++i) {
+    for (const char ch : payload) {
+      want = (want ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
+    }
+  }
+
+  std::uint64_t got = 1469598103934665603ULL;
+  const auto start = Clock::now();
+  for (int i = 0; i < kIterations; ++i) {
+    const Format format = formats[i % 3];
+    const int level = levels[(i / 3) % 3];
+    ErrorPtr error;
+    const std::string compressed =
+        CompressBytes(format, payload, level, &error);
+    ErrorPtr decode_error;
+    const std::string output =
+        DecompressBytes(format, compressed, &decode_error, 0, 64);
+    if (i % 1000 == 0) {
+      COMPRESS_CHECK_NO_ERROR(error, "B3-1 compress");
+      COMPRESS_CHECK_NO_ERROR(decode_error, "B3-1 decompress");
+      COMPRESS_CHECK(output == payload);
+    }
+    for (const char ch : output) {
+      got = (got ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
+    }
+  }
+  const double elapsed = MsSince(start);
+  COMPRESS_CHECK(got == want);
+  std::printf(
+      "[compress] B3-1 done: 1e6 iterations in %.1f ms (%.0f ops/s, checks=%d)\n",
+      elapsed, kIterations / (elapsed / 1000.0),
+      go2cpp_compress_test::g_checks.load(std::memory_order_relaxed));
+}
+
+/// ② 10 万组固定种子随机：随机长度/格式/级别/源分块，逐轮 roundtrip。
+void TestB3Random100k() {
+  Announce("B3-2: 100000 fixed-seed random roundtrips");
+  const Format formats[3] = {Format::kFlate, Format::kZlib, Format::kGzip};
+  std::mt19937_64 rng(20261127);
+  constexpr int kRounds = 100000;
+  int mismatches = 0;
+  const auto start = Clock::now();
+  for (int i = 0; i < kRounds; ++i) {
+    const std::size_t len = 1 + static_cast<std::size_t>(rng() % 512);
+    const Format format = formats[rng() % 3];
+    const int level = static_cast<int>(rng() % 9) + 1;
+    const std::size_t source_chunk = static_cast<std::size_t>(rng() % 4);
+    std::string data = MakeB3Text(rng, len);
+    if (rng() % 8 == 0) {
+      data.assign(len, '\0');
+    }
+    ErrorPtr error;
+    const std::string compressed =
+        CompressBytes(format, data, level, &error);
+    ErrorPtr decode_error;
+    const std::string output =
+        DecompressBytes(format, compressed, &decode_error, source_chunk, 4096);
+    COMPRESS_CHECK_NO_ERROR(error, "B3-2 compress");
+    COMPRESS_CHECK_NO_ERROR(decode_error, "B3-2 decompress");
+    COMPRESS_CHECK(output == data);
+    if (error || decode_error || output != data) {
+      ++mismatches;
+      if (mismatches <= 3) {
+        std::fprintf(stderr,
+                     "[compress] B3-2 round %d failed: format=%s level=%d "
+                     "len=%zu chunk=%zu\n",
+                     i, FormatName(format), level, len, source_chunk);
+      }
+    }
+  }
+  const double elapsed = MsSince(start);
+  COMPRESS_CHECK(mismatches == 0);
+  std::printf("[compress] B3-2 done: 100000 random roundtrips in %.1f ms "
+              "(%.0f ops/s)\n",
+              elapsed, kRounds / (elapsed / 1000.0));
+}
+
+/// ④ 混合：4 线程并发 + 慢消费（逐字节）+ 截断/位翻转部分失败 + 4 MiB 大对象。
+void TestB3Mixed() {
+  Announce("B3-4: mixed concurrent + slow + partial-failure + large object");
+  const Format formats[3] = {Format::kFlate, Format::kZlib, Format::kGzip};
+
+  // (a) 4 MiB 大对象：三种格式压缩率与 roundtrip。
+  const std::string big = MakeLogText(4U * 1024U * 1024U, 424242);
+  for (const Format format : formats) {
+    ErrorPtr error;
+    const std::string compressed = CompressBytes(format, big, 6, &error);
+    COMPRESS_CHECK_NO_ERROR(error, "B3-4 large compress");
+    COMPRESS_CHECK(compressed.size() < big.size() / 2);
+    ErrorPtr decode_error;
+    const std::string output =
+        DecompressBytes(format, compressed, &decode_error, 0, 64 * 1024);
+    COMPRESS_CHECK_NO_ERROR(decode_error, "B3-4 large decompress");
+    COMPRESS_CHECK(output == big);
+  }
+
+  // (b) 慢消费者：源每次 1 字节、目标缓冲 1 字节（逐字节解压 256 KiB）。
+  {
+    const std::string slow = MakeLogText(256U * 1024U, 777);
+    ErrorPtr error;
+    const std::string compressed =
+        CompressBytes(Format::kGzip, slow, 6, &error);
+    COMPRESS_CHECK_NO_ERROR(error, "B3-4 slow compress");
+    ErrorPtr decode_error;
+    const std::string output =
+        DecompressBytes(Format::kGzip, compressed, &decode_error, 1, 1);
+    COMPRESS_CHECK_NO_ERROR(decode_error, "B3-4 slow decompress");
+    COMPRESS_CHECK(output == slow);
+  }
+
+  // (c) 并发 4 线程 + 部分失败（截断必须部分失败；gzip/zlib 位翻转必须报错）。
+  std::atomic<int> bad_roundtrip{0};
+  std::atomic<int> bad_cut{0};
+  std::atomic<int> bad_flip{0};
+  auto worker = [&](int id) {
+    std::mt19937_64 rng(5000 + static_cast<std::uint64_t>(id));
+    const std::string data = MakeB3Text(rng, 128U * 1024U);
+    for (int round = 0; round < 20; ++round) {
+      const Format format = formats[(id + round) % 3];
+      ErrorPtr error;
+      const std::string compressed =
+          CompressBytes(format, data, 1 + (round % 9), &error);
+      if (error) {
+        bad_roundtrip.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      ErrorPtr decode_error;
+      const std::string output =
+          DecompressBytes(format, compressed, &decode_error, 0, 4096);
+      if (decode_error || output != data) {
+        bad_roundtrip.fetch_add(1, std::memory_order_relaxed);
+      }
+      const std::string cut = compressed.substr(0, compressed.size() / 2);
+      ErrorPtr cut_error;
+      const std::string cut_output =
+          DecompressBytes(format, cut, &cut_error, 0, 4096);
+      if (!cut_error && cut_output.size() >= data.size()) {
+        bad_cut.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (format != Format::kFlate) {
+        std::string flipped = compressed;
+        flipped.back() ^= 0x5A;
+        ErrorPtr flip_error;
+        (void)DecompressBytes(format, flipped, &flip_error, 0, 4096);
+        if (!flip_error) {
+          bad_flip.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    }
+  };
+  std::vector<std::thread> threads;
+  threads.reserve(4);
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back(worker, i);
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  std::printf("[compress] B3-4 counters: roundtrip=%d cut=%d flip=%d\n",
+              bad_roundtrip.load(std::memory_order_relaxed),
+              bad_cut.load(std::memory_order_relaxed),
+              bad_flip.load(std::memory_order_relaxed));
+  COMPRESS_CHECK(bad_roundtrip.load(std::memory_order_relaxed) == 0);
+  COMPRESS_CHECK(bad_cut.load(std::memory_order_relaxed) == 0);
+  COMPRESS_CHECK(bad_flip.load(std::memory_order_relaxed) == 0);
+
+  // (d) 场景③：日志归档——三段独立 gzip 压缩后逐段解压还原。
+  {
+    std::vector<std::string> segments;
+    for (int i = 0; i < 3; ++i) {
+      segments.push_back(MakeLogText(64U * 1024U, 7000 + i));
+    }
+    std::vector<std::string> archive;
+    for (const std::string& segment : segments) {
+      ErrorPtr error;
+      archive.push_back(CompressBytes(Format::kGzip, segment, 6, &error));
+      COMPRESS_CHECK_NO_ERROR(error, "B3-4 archive compress");
+      COMPRESS_CHECK(archive.back().size() < segment.size());
+    }
+    for (std::size_t i = 0; i < archive.size(); ++i) {
+      ErrorPtr decode_error;
+      const std::string output =
+          DecompressBytes(Format::kGzip, archive[i], &decode_error);
+      COMPRESS_CHECK_NO_ERROR(decode_error, "B3-4 archive decompress");
+      COMPRESS_CHECK(output == segments[i]);
+    }
+  }
+  std::printf("[compress] B3-4 done: large+slow+4 threads+partial failures ok\n");
+}
+
+void RunB3GapTests() {
+  TestB3MillionRoundTrips();
+  TestB3Random100k();
+  TestB3Mixed();
+}
+
 }  // namespace
 
 /// 随机测试入口。
@@ -259,4 +483,5 @@ void RunRandomTests() {
   TestExplicitBoundaries();
   TestRandomFlushPatterns();
   TestCrc32AgainstReference();
+  RunB3GapTests();
 }

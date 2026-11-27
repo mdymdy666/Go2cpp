@@ -141,3 +141,18 @@
   3. `examples/compress/`：同上；
   4. 头文件注释 zlib 残留（D4）与 `cmake/Go2CppTests.cmake:964` 注释：`include/`、`cmake/` 不在授权范围（只读），仅记录。
 - **不做（有理由）**：不引入动态 Huffman 编码/字典支持——无调用场景，且扩大攻击面。
+
+## B 阶段补测（B3，2026-11-27）
+
+> 环境：`.build-b3`（Release，`-DGO2CPP_BUILD_TESTS=ON`），HEAD `5162afa`，分支 `feat/isolated`。
+> 代码位置：`tests/compress/test_random.cpp:273`（B3-1）、`:316`（B3-2）、`:359`（B3-4）。
+
+| 项 | 内容 | 证据（file:line） | 实测 |
+|---|---|---|---|
+| ① ≥1e6 | 1e6 次压缩+解压，3 格式 × 3 级别轮换（16B 载荷），FNV 全量摘要校验 | `tests/compress/test_random.cpp:273` | **6.72 s / 148,816 ops/s**，mismatches=0 |
+| ② ≥10 万 | 10 万组固定种子 `20261127` 随机长度/格式/级别/源分块 roundtrip，逐轮断言 | `tests/compress/test_random.cpp:316` | **1.23 s / 81,337 ops/s**，100,000 checks 全过 |
+| ③ ≥3 场景 | 原 2 场景 + 新增「日志归档：三段独立 gzip 压缩→逐段解压还原」 | `tests/compress/test_random.cpp:520`（B3-4 (d)） | 3 段 64 KiB 日志压缩比 <1 且逐段还原 |
+| ④ 混合+变异 | 4 线程并发压缩/解压 + 逐字节慢消费者（256 KiB，source/dest=1）+ 截断与位翻转部分失败 + 4 MiB 大对象 | `tests/compress/test_random.cpp:359` | counters roundtrip=0 cut=0 flip=0 |
+| 变异 | `deflate_reader.hpp` 的 gzip CRC/ISIZE 校验改为 `if (false)` → 1 条 check 失败（flip）→ 还原后全绿 | `src/compress/deflate_reader.hpp:987` | 红 1 / 绿 |
+
+复跑：`./.build-b3/go2cpp_compress_test` → `[compress] all checks passed (checks=304572)`，10.21 s。

@@ -181,3 +181,17 @@ median=17747.7 MiB/s  best=17844.9  对照 1MiB 单次=18584.3 MiB/s
 2. 未做 `taskset` 绑核与 `perf stat`（WSL2 无 perf；用模块内 6 轮 bench 替代，CV 已给出）；
 3. 未做 L6 变异测试（时间预算；建议后续对 C-1/C-2 修复补变异验证）；
 4. 未修任何 `src`/`include` 代码（文件所有权只读），3 项 P1 留给有写权限的轮次。
+
+## B 阶段补测（B3，2026-11-27）
+
+> 环境：`.build-b3`（Release），HEAD `5162afa`。代码位置：`tests/bufio/test_bufio.cpp:2312`（B3-1）、`:2366`（B3-2）、`:2402`（B3-4）。
+
+| 项 | 内容 | 证据（file:line） | 实测 |
+|---|---|---|---|
+| ① ≥1e6 | 1e6 行写入（`Writer::WriteString`+Flush）+ 1e6 行读出（`Reader::ReadLine`），逐行校验和 | `tests/bufio/test_bufio.cpp:2312` | lines=1,000,000，checksum 一致 |
+| ② ≥10 万 | 10 万组固定种子 `20261127` 随机数据长度/源分块（1–97B）/Reader 缓冲（1–64B）随机切分 | `tests/bufio/test_bufio.cpp:2366` | mismatches=0（10 万轮） |
+| ③ 场景 | 沿用既有 6 场景（配置/HTTP/日志/10 万行/分块传输/慢 sink），本轮未新增 | `tests/bufio/test_bufio.cpp`（Scenario*） | ✅ |
+| ④ 混合+变异 | 慢消费者（1B 源+8B 缓冲）+ 中途断连（500B 后注入错误）+ 部分写失败（FailingSink 1000B）+ 4 线程独立 Reader/Writer | `tests/bufio/test_bufio.cpp:2402` | 全部断言通过 |
+| 变异 | `writer.hpp` 的 Flush 短写循环忽略 `result.count` → 4 条 check 失败 → 还原后全绿 | `include/go2cpp/bufio/writer.hpp:232` | 红 4 / 绿 |
+
+复跑：`./.build-b3/go2cpp_bufio_test` → `checks=252801 failures=0`，1.34 s。

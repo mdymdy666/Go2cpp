@@ -16,6 +16,7 @@
 #include "go2cpp/container/container.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -24,6 +25,7 @@
 #include <queue>
 #include <random>
 #include <set>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -448,6 +450,195 @@ void TestRingNextPrevRandomWalk() {
     IntRing::DeleteRing(ring);
 }
 
+// ===========================================================================
+// B3 补测（2026-11-27）：②10 万随机插入/删除 ③3 场景 ④混合
+// 变异靶：List::Remove / Ring::Unlink 的计数与重连逻辑。
+// ===========================================================================
+
+void TestB3Random100k() {
+    go2cpp_container_test::Announce(
+        "B3-2: 100000 fixed-seed random insert/remove (List) + 50000 Heap ops");
+    std::mt19937 rng(20261127U);
+    container::List<int> list;
+    std::vector<container::Element<int>*> nodes;
+    std::vector<int> values;
+    int failures = 0;
+    for (int step = 0; step < 100000; ++step) {
+        if (nodes.empty() || (rng() % 2U) == 0U) {
+            const int value = static_cast<int>(rng() % 1000000U);
+            nodes.push_back(list.PushBack(value));
+            values.push_back(value);
+        } else {
+            const std::size_t index =
+                static_cast<std::size_t>(rng() % nodes.size());
+            if (list.Remove(nodes[index]) != values[index]) {
+                ++failures;
+            }
+            nodes[index] = nodes.back();
+            nodes.pop_back();
+            values[index] = values.back();
+            values.pop_back();
+        }
+        if (step % 10000 == 0 && list.Len() != nodes.size()) {
+            ++failures;
+        }
+    }
+    CONTAINER_CHECK(failures == 0);
+    CONTAINER_CHECK(list.Len() == nodes.size());
+
+    IntVectorHeap heap;
+    container::Init(heap);
+    std::priority_queue<int, std::vector<int>, std::greater<int>> model;
+    for (int step = 0; step < 50000; ++step) {
+        if (model.empty() || (rng() % 3U) != 0U) {
+            const int value = static_cast<int>(rng() % 1000000U);
+            container::Push(heap, value);
+            model.push(value);
+        } else {
+            if (container::Pop(heap) != model.top()) {
+                ++failures;
+            }
+            model.pop();
+        }
+    }
+    CONTAINER_CHECK(failures == 0);
+    std::printf(
+        "[container] B3-2 done: seed=20261127 list_ops=100000 heap_ops=50000 "
+        "failures=%d\n",
+        failures);
+}
+
+void TestB3Scenarios() {
+    go2cpp_container_test::Announce("B3-3: three container usage scenarios");
+
+    // 场景 1：任务调度——Heap 按优先级严格有序出队。
+    {
+        IntVectorHeap heap;
+        container::Init(heap);
+        std::mt19937 rng(11U);
+        std::vector<int> expected;
+        for (int i = 0; i < 1000; ++i) {
+            const int priority = static_cast<int>(rng() % 10000U);
+            container::Push(heap, priority);
+            expected.push_back(priority);
+        }
+        std::sort(expected.begin(), expected.end());
+        int mismatches = 0;
+        for (int i = 0; i < 1000; ++i) {
+            if (container::Pop(heap) != expected[static_cast<std::size_t>(i)]) {
+                ++mismatches;
+            }
+        }
+        CONTAINER_CHECK(mismatches == 0);
+    }
+
+    // 场景 2：消息队列——List 作为 FIFO，逐条 Front + Remove。
+    {
+        container::List<int> queue;
+        for (int i = 0; i < 1000; ++i) {
+            queue.PushBack(i);
+        }
+        int mismatches = 0;
+        for (int i = 0; i < 1000; ++i) {
+            container::Element<int>* front = queue.Front();
+            CONTAINER_REQUIRE(front != nullptr);
+            if (front->Value != i) {
+                ++mismatches;
+            }
+            queue.Remove(front);
+        }
+        CONTAINER_CHECK(mismatches == 0);
+        CONTAINER_CHECK(queue.Len() == 0);
+    }
+
+    // 场景 3：环形缓冲——64 节点环反复摘下/接回。
+    {
+        IntRing* ring = IntRing::New(64);
+        for (int i = 0; i < 1000; ++i) {
+            IntRing* removed = ring->Unlink(1);
+            CONTAINER_REQUIRE(removed != nullptr);
+            ring->Link(removed);
+        }
+        CONTAINER_CHECK(ring->Len() == 64);
+        IntRing::DeleteRing(ring);
+    }
+}
+
+void TestB3Mixed() {
+    go2cpp_container_test::Announce(
+        "B3-4: mixed (4 threads + slow traversal + clear + boundary failure)");
+
+    // (a) 4 线程：每线程独立 List（容器本身非线程安全）。
+    {
+        std::atomic<int> bad{0};
+        const auto worker = [&bad](int id) {
+            std::mt19937 rng(7000U + static_cast<unsigned>(id));
+            container::List<int> list;
+            std::vector<container::Element<int>*> nodes;
+            for (int round = 0; round < 200; ++round) {
+                for (int i = 0; i < 100; ++i) {
+                    nodes.push_back(
+                        list.PushBack(static_cast<int>(rng() % 1000U)));
+                }
+                for (int i = 0; i < 50; ++i) {
+                    const std::size_t index =
+                        static_cast<std::size_t>(rng() % nodes.size());
+                    list.Remove(nodes[index]);
+                    nodes[index] = nodes.back();
+                    nodes.pop_back();
+                }
+                if (list.Len() != nodes.size()) {
+                    bad.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        };
+        std::thread threads[4];
+        for (int i = 0; i < 4; ++i) {
+            threads[i] = std::thread(worker, i);
+        }
+        for (std::thread& thread : threads) {
+            thread.join();
+        }
+        CONTAINER_CHECK(bad.load(std::memory_order_relaxed) == 0);
+    }
+
+    // (b) 10 万节点慢遍历，求和后中途 Clear。
+    {
+        container::List<int> list;
+        for (int i = 0; i < 100000; ++i) {
+            list.PushBack(i);
+        }
+        std::int64_t sum = 0;
+        std::int64_t count = 0;
+        for (container::Element<int>* node = list.Front(); node != nullptr;
+             node = node->Next()) {
+            sum += node->Value;
+            ++count;
+        }
+        CONTAINER_CHECK(count == 100000);
+        CONTAINER_CHECK(sum == 4999950000LL);
+        list.Clear();
+        CONTAINER_CHECK(list.Len() == 0);
+        CONTAINER_CHECK(list.Front() == nullptr);
+        CONTAINER_CHECK(list.Back() == nullptr);
+    }
+
+    // (c) 边界失败：空环 Unlink(0) 必须返回 nullptr。
+    {
+        IntRing* ring = IntRing::New(4);
+        CONTAINER_CHECK(ring->Unlink(0) == nullptr);
+        IntRing::DeleteRing(ring);
+    }
+    std::printf(
+        "[container] B3-4 done: threads+traversal+clear+boundary ok\n");
+}
+
+void TestB3GapTests() {
+    TestB3Random100k();
+    TestB3Scenarios();
+    TestB3Mixed();
+}
+
 }  // namespace
 
 void RunRandomTests() {
@@ -457,4 +648,5 @@ void RunRandomTests() {
     TestRingRandomUnlinkOracle();
     TestRingRandomLinkUnlink();
     TestRingNextPrevRandomWalk();
+    TestB3GapTests();
 }
