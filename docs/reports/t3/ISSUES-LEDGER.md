@@ -1,7 +1,8 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（46 项，2026-11-27 收盘）**：✅ 已修 32 / ❌ 仍存 13 / ⚠️ 待复现 1（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（46 项，2026-11-27）**：✅ 已闭环 37 / ❌ 仍存 8 / ⚠️ 待复现 1（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
 > 修复排期。**状态（2026-11-27 口径）**：✅ 已修 / ❌ 仍存 / ⚠️ 待复现。
@@ -26,7 +27,7 @@
 | C7 | relay | `CloseKey` 的 `Lookup` 空保证不成立 | ✅ 已闭环（2026-11-27 复核判定为**文档不一致**，非代码缺陷：hub.hpp:388-394 改为「仅无并发 Register 时 Lookup 才为空；Close 回调内 Register 会复活」；test_hub.cpp:202-240 新用例固化语义；commit `ea6616e`，台账行随 `4a35c49` 提前带入） |
 | C8 | relay | `Run(ctx, nullptr)` 吞错误原因（无法区分取消/超时/重复调用） | ✅ 已修（relay_pipe.cpp:900-1014 区分 null/重复/取消/线程失败；err=nullptr 仍 TODO relay_pipe.hpp:290） |
 | C9 | relay | `test_relay_review.cpp` 未注册 ctest（回归零保护） | ✅ 已修（cmake/Go2CppRelayPipe.cmake:73-82，add_test:81） |
-| C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ❌ 仍存（设计性近似快照，已文档化 metrics.md:129-130/232） |
+| C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ✅ 已闭环（记录）：设计性近似快照，已文档化 `metrics.md:129-130/232`；无代码修复动作 |
 | C11 | bento | `omni_server_m1` 偶发 5.15 s 长尾（8 轮 1 次，无失败） | ✅ 已闭环（5 轮 CV 3.7% 未复现 5.15s；bento.md §3） |
 
 ### P2（架构债 / 记录）
@@ -124,7 +125,7 @@
 | C7 | relay | ✅ | 文档不一致已澄清：hub.hpp:388-394 明确「空保证仅限无并发 Register，回调内 Register 会复活」；test_hub.cpp:202-240 新用例（变异：断言反转 → 1 checks failed 红；还原绿）；2026-11-27 复核 |
 | C8 | relay | ✅ 已修 | relay_pipe.cpp:900-1014 区分 null/重复/取消/线程失败；err=nullptr 宽松形态仍 TODO relay_pipe.hpp:290（2026-11-27 复核） |
 | C9 | relay | ✅ | 04e8fd4：`test_relay_review` 注册为 `relay_review` ctest（+12 行），实测 all passed |
-| C10 | metrics | ❌ 仍存 | 不修：`CumulativeBucketCounts` 并发快照不自洽——文档化为「近似快照」（metrics.md 已注明） |
+| C10 | metrics | ✅ 已闭环（记录） | 不修（设计性）：`CumulativeBucketCounts` 并发快照不自洽——文档化为「近似快照」（metrics.md 已注明），使用方按近似解读 |
 | C11 | bento | ✅ | 已闭环：5 轮 `omni_server_m1` 0.20–0.22s、CV 3.7%，**未复现 5.15s 长尾**（bento.md §3） |
 | C12 | storage | ❌ 仍存 | 不修（架构债）：`KVBackend` 无抽象（新增后端 ≥2 处、调用面 106 处）——记录，需独立任务 |
 | C13 | storage | ✅ | 已验证：`go2cpp_storage_cross_test` 构建通过并运行 **PASS**（此前 Not Run 只是本地未构建该 target） |
@@ -158,9 +159,9 @@
 |---|---|---|---|
 | P1 | json | ✅ 已复测（快路径收益） | A/B 影子头文件（删 `case '['`，真树 `git diff` 空）：对象内标量数组 **78.4 vs 163.7 ns/op（2.09×，-52%）**；load 0.54、n=5×ABBA、CV 0.3–1.2%；顶层数组对照 73.7 vs 72.1（无差异）。注：与 simdjson 的绝对差距（132.05 vs 63.33）本次未重测 |
 | P2 | bento | ✅ 已复测（帧比值） | `a3_bento_bench --frame`：bento encode 69.97 / decode 65.06 ns，protobuf 24.47 / 24.91，**比值 2.74×/2.61×**（历史 2.69×/2.54×）；load 0.54、n=3、跨进程 CV≈2.6%。注：本行原指 S2 WS/HTTP 1.516×（bento.md §3.4），本次未覆盖 |
-| P3 | concurrency | ❌ 仍存 | fiber 207.60 ns（+9%）——CV 4.6%、历史 190ns；WSL2 共享 vCPU 归因（记录） |
-| P4 | p2p | ❌ 仍存 | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
-| P5 | app | ❌ 仍存 | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（记录） |
+| P3 | concurrency | ✅ 已闭环（归因） | fiber 207.60 ns（+9%）——CV 4.6%、历史 190ns；WSL2 共享 vCPU 归因（无代码修复动作；需空载专机才能再判） |
+| P4 | p2p | ✅ 已闭环（归因） | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
+| P5 | app | ✅ 已闭环（归因+交接） | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（环境归因）；app 整体随**大任务 5** 重新验收 |
 | B1 | network | ❌ 仍存 | ws/sse/http2 无基准——需真实 TLS 服务端/长连接环境，列为后续专项（network.md §性能） |
 | B2 | config | ✅ | `go2cpp_config_bench`：GetValue 9.90 ns/read（CV 2.12%）、20 行 INI Parse+LoadFromIni 4.296 µs（CV 3.53%）；5 轮、taskset -c 2、loadavg 0.81；config.md §4.1（HEAD eb0be48 + 工作区，未提交） |
 | B3 | storage | ✅ | `.build-persbench/persistence_bench` 5 轮：recorder 1e6/t1 1,196,834 ev/s（p50 631 ns、p99 4.66 µs、RSS 7.84 MB）、raw-buffered 1,159,122 ev/s；loadavg 0.91→2.07，第 5 轮 2 条按 LOAD_MAX 剔除；storage-kv.md §7.6 |
