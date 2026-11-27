@@ -135,3 +135,22 @@
   疑点在 **UDP 层**（Allocate 重试/丢包导致 client 成功但 server 记账与 client 认知不一致），需抓包/加日志。
 - **工作量**：~0.5 人日（UDP 层排查 + 可能改 RelayServer 记账时序）。
 - **状态：不做**（除非要求 Linux 371/371 零 fail）。
+
+## 十、大任务 5：app 模块五维验收与审查（2026-11-27 登记）
+
+> 用户 2026-11-27 指令：**app 不做本次五维验收/审查**，单列为「大任务 5」，另行排期。
+
+- **背景**：T3 v2 四组巡检（core/network/data/tools）与 2026-11-27 的未覆盖组五维补审**均不含 app**；
+  `docs/30-module-matrix.md`（旧矩阵，11-13）记 app「依赖 bento、默认 OFF」。
+- **范围**：`src/app/**`、`include/go2cpp/app/**`（如有）、`tests/app/**`、`docs/modules/app.md`（如存在）、
+  `user/modules/app/` 示例（web_server_full/chat_server_full 等）。
+- **要求（沿用 T3 8 节 / 五维）**：
+  1. **正确性**：app 的 14 条 ctest 全跑（含 Windows 条件用例），边界/失败路径/flaky 定性；
+  2. **性能**：`tests/bench` 中 app 相关场景 n=5 + CV（无则写明）；
+  3. **功能/易用性**：示例可编译可跑（`user/modules/app` 三个示例）、文档一致性；
+  4. **易扩展性**：`GO2CPP_WITH_APP` 开关、与 bento 的依赖/裁剪关系；
+  5. **高可用性**：默认配置、超时、优雅关闭、错误处理。
+- **现状材料**：`docs/reports/t3/untested-modules-panorama-2026-11-27.md`（app 14 条 ctest 可跑）、
+  `docs/30-module-matrix.md`（旧矩阵，仅参照）。
+- **产出**：`docs/reports/t3/five-dim-app.md`（五维表 + Top 问题 + 结论）；P0/P1 必须红→绿或写明不修理由。
+- **依赖/风险**：bento 的 Windows 偶发问题会直接影响 app 跨平台结论；`GO2CPP_WITH_APP` 默认 OFF 需显式打开。

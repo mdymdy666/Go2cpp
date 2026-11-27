@@ -1,0 +1,81 @@
+# Go2Cpp 全模块五维验收审查（2026-11-27）
+
+> **真树** `/UserData/CodexWorkSpace/Go2cpp`（WSL2，唯一真树）｜**分支** `feat/isolated`｜**HEAD** `a5ae206`（审查起点）。
+> **五维**：①正确性（测试/边界/flaky）②性能（bench/回归）③功能与易用性（文档/示例/一条命令）④易扩展性（接口稳定/裁剪开关/依赖）⑤高可用性（默认配置安全/超时/错误处理/优雅关闭）。
+> **评级**：**A**（强，有数字/全绿）｜**A-**（强，有已知缺口）｜**B+**（中偏强）｜**B**（中，有条件）｜**C**（弱）｜**U**（未验证，不能宣称达标）。
+> **依据**：`module-audit-{core,network,data,tools}-v2.md`（四组巡检）、`five-dim-{app-bento-frame,goapi-monitor-rdnet-cache-bufio,media-leveldb-distributed}.md`（未覆盖组补审，2026-11-27）、`module-status-2026-11-26.md` §8、`untested-modules-panorama-2026-11-27.md`、`acceptance-2026-11-24.md` §10。
+> **边界**：每格必须有证据（命令/数字/file:line）；无证据只写 **U**，不写「应该没问题」。
+
+## 1 汇总表（模块 × 五维）
+
+> 说明：组级评级的证据在 §2；「未覆盖组」依赖 2026-11-27 的三份补审报告（若某格仍为 U，说明该维度确实没有证据）。
+
+### 1.1 核心运行时组
+
+| 模块 | 正确性 | 性能 | 功能/易用 | 易扩展 | 高可用 | 结论 |
+|---|---|---|---|---|---|---|
+| concurrency / channel / select / fiber / sync / future / scheduler | **A** | **A-** | **B+** | **A** | **B+** | 达标（P2 记录） |
+| container（KInline 9 容器） | **A** | **A** | **B+** | **B+** | **B+** | 达标 |
+| error / log / config / reflect / os / math / rand / path / platform / io / runtime | **B+** | **U**（无独立 bench） | **B** | **B+** | **B** | 底座，随组验证 |
+
+证据要点：43/43 子集；fast 400,361 / fiber 337,434 / kinline 377,444 checks；TSan ON CLEAN；ASan 4/4（KInline/json/encoding/storage）；
+KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 独立 bench）；文档行号已符号化（sync/scheduler + 17 篇）。
+
+### 1.2 网络与传输组
+
+| 模块 | 正确性 | 性能 | 功能/易用 | 易扩展 | 高可用 | 结论 |
+|---|---|---|---|---|---|---|
+| network | **B+** | **B**（http 预算；无独立回归 bench） | **B** | **A-** | **B+** | 有条件（P3） |
+| tunnel | **B+** | **B**（延迟 p50 6.80 vs 1.44 ms 待决策） | **B+** | **A-** | **B**（明文 token P1） | 有条件达标 |
+| rpc | **B+** | **B** | **B+**（wss + TLS 示例已补） | **B** | **B**（无内置 TLS/认证 P2） | 有条件达标 |
+| p2p | **B** | **B** | **B** | **B+** | **B**（relay_stop flaky 已接受） | 有条件达标 |
+| relay / relay_pipe | **B** | **B+**（725.2 MiB/s） | **B+**（relay.md 已补索引） | **B** | **B+** | 达标（P2 记录） |
+
+### 1.3 数据与工具组
+
+| 模块 | 正确性 | 性能 | 功能/易用 | 易扩展 | 高可用 | 结论 |
+|---|---|---|---|---|---|---|
+| storage / kv | **A-** | **A-**（Put 494 ns/op，CV 8.35%） | **B+**（耐久性档位已补） | **B+** | **B+** | 达标（P2 记录） |
+| json | **A-** | **B**（行业倍率不可复现，已标历史） | **B** | **B** | **B+** | 达标 |
+| encoding / hash / compress / metrics | **B+** | **B** | **B** | **B** | **B+** | 达标 |
+| tools | **B+** | **B-** | **B+**（测试地图已补） | **B+** | **B** | 达标 |
+| debug | **B+** | **B**（全开 1.30–6.78×） | **B+** | **B+** | **B** | 达标 |
+
+### 1.4 未覆盖组（2026-11-27 补审）
+
+| 模块 | 正确性 | 性能 | 功能/易用 | 易扩展 | 高可用 | 结论 |
+|---|---|---|---|---|---|---|
+| app | — | — | — | — | — | **不在本次范围（用户 2026-11-27 指令）：单列大任务 5** |
+| bento | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| frame | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| go_api | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 待 `five-dim-goapi-…` |
+| monitor | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| rd_net | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| cache | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| bufio | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| media | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 待 `five-dim-media-…` |
+| leveldb | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| distributed | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上（新代码暂停，仅存量） |
+
+## 2 五维证据索引（已审计组）
+
+| 维度 | 核心组 | 网络组 | 数据组 | 工具组 |
+|---|---|---|---|---|
+| 正确性 | 43/43；400,361+337,434+377,444 checks | tunnel 5,501,146；rpc 166+206+184；p2p 26 | ctest 33/33；kv 2,438,133 | debug 4 ctest；tools 过滤全绿 |
+| 性能 | FiberChannel 107.97 ns；fast-cap0 151（历史） | relay_pipe 725.2 MiB/s；rpc 36 ns/op | KInline 大档 1.02–1.14；kv Put 494 ns | pq 0.96–1.39；debug 全开 1.30–6.78× |
+| 功能/易用 | 文档符号化；quickstart 存在 | rpc TLS 示例/wss；tunnel 部署指南 | storage 耐久性档位；KInline 文档 | tools 测试地图；debug 文档 |
+| 易扩展 | CRTP + Select 唯一 + 裁剪 | 协议版本 + 29 裁剪开关 | 8 数据模块 OFF 生效 | debug 宏 OFF 零开销 |
+| 高可用 | P0 清零；TSan/ASan 门禁 | Stop 有界/析构防 UAF/fail-closed | 恢复测试（fork+SIGKILL） | DebugServer 仅回环 |
+
+## 3 未达标/未验证原因（汇总）
+
+- **P1（3）**：tunnel 明文 token（协议 v2）、Windows TLS E2E（需实机）、relay_stop flaky（B 接受）。
+- **P2**：见 `module-status-2026-11-26.md` §8.2（tunnel 延迟、rpc 内置 TLS、storage sync_writes 默认等）。
+- **未验证**：media/leveldb（依赖缺失时条件关闭）、Windows 整机（MSVC/MinGW 最新 HEAD 未复跑）。
+- **不可宣称**：`symbols_dedup=4007` 是 v0.9.0-rc1 候选基线，**不是 v1.0.0 冻结**。
+
+## 4 结论（待三份补审报告合并后定稿）
+
+- 已审计四组：核心/数据/工具「达标（P2 记录）」；网络组「有条件达标」。
+- 未覆盖组：以三份补审报告的评级与证据为准；若某模块仅「可跑但未全跑」，正确性记 B 或 U，不记 A。
+- 验收口径不变：**有条件通过**；用户未点头前不宣称通过/冻结。
