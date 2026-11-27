@@ -3504,3 +3504,7 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **定时任务 prompt 已同步**（`schedule-da71965f…`，`active`）：状态改为「收官后」——HEAD `e9718bc`、ctest **378**、
   台账 **46/0/1**、P1 仅 2 项；每轮动作改为 C21 深化 / codec 实现（待批）/ Windows TLS E2E 预研 / 基线维持 / 文档一致性。
 - HEAD `e9718bc`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留 0。
+
+### 2026-11-27 15:53 回归护栏扩展：7 项 floor（新增 4 项）
+
+- `scripts/quick_regression.sh` 新增 4 个 floor（取当前实测 checks）：`go2cpp_error_deep_join` 16（二进制 `tests-error/error_deep_join_test`）、`go2cpp_tunnel_public_tls_test` 6、`go2cpp_rpc_websocket_test` 105（floor 100）、`go2cpp_metrics_test` 2313（floor 2300）；checks 解析兼容 `checks=N` / `N checks, 0 failures` / `all N checks passed`。验证：7 项全 `[OK]` + `[RESULT] PASS`（2.8 s）；变异 metrics floor→99999 得 `[DOWN]`/FAIL，还原后 PASS。
