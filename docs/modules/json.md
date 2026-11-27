@@ -94,9 +94,11 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
 
 ## 5 已知限制
 
-1. **DOM 架构**：解析需建树，相对 simdjson/RapidJSON 的 on-demand/SAX 路径有架构性差距
-   （1 MB 解析：对 Go 2.69x、对 nlohmann 1.39x、对 RapidJSON 0.34x、对 simdjson 0.09x；
-   见 `docs/perf/bench-json-vs-industry.md`）。
+1. **DOM 架构**：解析需建树，相对 simdjson 的 on-demand/SAX 路径有架构性差距
+   （1 MB 解析：对 Go 2.69x、对 nlohmann 1.39x、对 simdjson 0.09x，历史数字见
+   `docs/perf/bench-json-vs-industry.md`）。**2026-11-28 S3a-3 同窗口复测（HEAD `b69f436`）**：
+   对 RapidJSON 1.1.0 解析 **0.330x（77 B）/ 0.671x（1 MB）**、序列化 **1.460x / 1.287x**
+   （口径=本项目÷对标），四项均 ≤2x；见 `docs/reports/split/json-perf-2026-11-28.md`。
 2. **数字契约**：超出 `int64`/`double` 的字面量进 `Decimal`；精度/范围规则见
    `docs/json-number-contract.md`，不要假设所有数字都能无损转 `double`。
 3. **默认深度上限 1024**（`ParserConfig::max_depth`），超限按解析错误返回，避免恶意深嵌套爆栈。

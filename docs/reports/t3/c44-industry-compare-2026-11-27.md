@@ -11,7 +11,8 @@
 - 覆盖 **10/10 模块、20 个库位**；库侧有同窗口实测数字 **8 个库位 / 6 个模块**（json、bento、frame、network、p2p、media）。
 - **胜出（≤1.1×）5 类**：bento HTTP 1.0158×、network N2 0.9685×、p2p 构造 0.0589×、json 解析对 nlohmann 0.72–0.86×、media SRTP 0.735×（复测 `bcbe171`）。
 - **可接受（1.1–2×）**：network N1 1.1136×、p2p 解析 1.229×、json 序列化对 nlohmann 1.28–1.91×。
-- **>2× 差距 2 类**：json 对 RapidJSON（2.13–3.65×）、frame/bento 帧对 protobuf（2.543–2.688×）→ §3 书面计划；按 D2 两者**未达「≤2× + 计划」线**，落地复测前不得判达标。
+- **>2× 差距 1 类**：frame/bento 帧对 protobuf（2.543–2.688×）→ §3 书面计划；json 已由 S3a-3 复测
+  降至 ≤2×（2026-11-28，`docs/reports/split/json-perf-2026-11-28.md`）。按 D2 剩余 1 类**未达「≤2× + 计划」线**，落地复测前不得判达标。
 - **media SRTP 已达标**：AES-NI + SHA-NI 落地（`28bd237`）后，2026-11-27 在 `bcbe171` 复测 **0.735×**（protect）/ **0.700×**（protect+unprotect）——历史 10.964×/11.992× 已消除（§3.3）。
 - **未测 12 个库位**（Beast、yaml-cpp、nlohmann(JSON)、spdlog、glog、FlatBuffers、libnice/coturn、libsrtp2、nginx stream、HAProxy、TBB、Taskflow；其中 TBB/yaml-cpp/nlohmann 已装但无同任务 bench）→ §4 逐条原因。
 
@@ -20,7 +21,7 @@
 | 模块 | 对照库（版本） | 性能比 go2cpp/库（越小越好） | 功能覆盖（API 数/语义） | 正确性（对拍一致率） | 扩展性（配置/插件） | 易用性（API 行数/文档） |
 |---|---|---|---|---|---|---|
 | json | **nlohmann 3.11.3** | 解析 **0.859×(78B)/0.718×(1MB)** ✅；序列化 **1.282×/1.910×** 🟡 | 本项目 13 public API（DOM+view，`module/json.md:19`）；库 DOM+Pointer/Patch/CBOR/MsgPack（未逐条映射） | 未跨库对拍（NaN/Inf 语义不同：本项目拒绝，库输出 null，`json.md:198`）；自测 1,008,438 checks/0 fail、19/19 ctest | 无条件编入（核心库）；无格式插件 | 示例 35 行（`examples/minimal/json/main.cpp`）；`docs/modules/json.md` |
-| json | **RapidJSON 1.1.0** | 解析 **3.653×(78B)/2.926×(1MB)** ❌；序列化 **2.131×/2.910×** ❌ | 本项目 DOM；库 DOM+SAX+原位解析（in-situ） | 未对拍（口径不同）；自测同上 | header-only；无插件 | 约 5 行 parse；官方文档 |
+| json | **RapidJSON 1.1.0** | 解析 **0.330×(77B)/0.671×(1MB)** ✅；序列化 **1.460×(77B)/1.287×(1MB)** ✅（S3a-3 复测 2026-11-28，口径=本项目÷对标） | 本项目 DOM；库 DOM+SAX+原位解析（in-situ） | 未对拍（口径不同）；自测同上 | header-only；无插件 | 约 5 行 parse；官方文档 |
 | bento | **nginx 1.24.0** | HTTP 1 KB 每请求 **1.0158×** ✅ | 434 public 方法/50 头（`module/bento.md:22`）；库为完整 HTTP 服务端 | 未做响应体逐字节对拍（A3 只比吞吐/线上字节 0.936×） | `GO2CPP_WITH_BENTO` 开关；HTTP/WS 独立库 | `examples/bento`；A3 bench 三场景 |
 | bento | **protobuf 3.21.12** | 帧 encode **2.688×**/decode **2.543×** ❌ | 434 public；库 IDL/反射/跨语言 | 线格式不同（帧 vs field1=bytes），无逐字节对拍；数据量 1.017× | 无 schema/IDL；帧自带 magic+version | 库需 `.proto`+protoc；bento 直接 C++ API |
 | frame | **protobuf 3.21.12** | 复用 bento 帧：**2.688×/2.543×** ❌（`a3-bento-bench.md:20`） | 本项目 17 public API、100% 测试覆盖（`module/frame.md:165`）；库 IDL | 未对拍（无 schema 语义）；帧往返自测 17/17 | 协议 magic/version；无插件 | `examples/frame` 128 行；17 API |
@@ -46,7 +47,7 @@
 
 | 模块 | 库 A（性能/功能/正确/扩展/易用） | 库 B（性能/功能/正确/扩展/易用） |
 |---|---|---|
-| json | nlohmann ✅/🟡/🟡/🟡/✅ | RapidJSON ❌/🟡/🟡/🟡/🟡 |
+| json | nlohmann ✅/🟡/🟡/🟡/✅ | RapidJSON ✅/🟡/🟡/🟡/🟡 |
 | bento | nginx ✅/🟡/🟡/✅/🟡 | protobuf ❌/🟡/🟡/✅/🟡 |
 | frame | protobuf ❌/🟡/🟡/✅/🟡 | FlatBuffers ⬜/⬜/⬜/🟡/⬜ |
 | network | nginx 🟡/🟡/🟡/✅/🟡 | Beast ⬜/🟡/⬜/✅/✅ |
@@ -61,7 +62,8 @@
 
 ## 3. >2× 差距的书面优化计划（D2：核心路径 ≤1.1× 或差距 ≤2× + 计划）
 
-1. **json vs RapidJSON（解析 2.926×/3.653×，序列化 2.910×/2.131×）**
+1. **json vs RapidJSON（已复测达标：解析 0.671×(1MB)/0.330×(77B)，序列化 1.287×(1MB)/1.460×(77B)；
+   原 2.926×/3.653×/2.910×/2.131× 属旧 HEAD `962bd98`，见 `docs/reports/split/json-perf-2026-11-28.md`）**
    - 根因：DOM 树每节点 `map`/`vector` 分配（`bench-json-vs-industry.md §7`），RapidJSON 用原位解析+紧凑值；架构差异非 bug。
    - 已做实验：`ParseJsonView`（不转树）78B 646→254 ns（**2.54×**），使 78B 解析比 3.653→**1.42×（进入 ≤2×）**；1MB 同批对照当时失效（`§5.1`）。
    - 计划：① 提交 `ParseJsonView` 并补 1MB 5 轮；② 解析 arena 化（Document 已有 arena+扁平池）；③ dump 复用缓冲，消除随输入增长的额外开销（1MB 序列化对 nlohmann 已 1.910×，目标 ≤1.5×）。
@@ -103,6 +105,8 @@
 
 ## 6. 判定
 
-- C-4 **部分达标**：8/20 库位有同窗口数字，5 类 ≤1.1× 胜出（含 media SRTP 0.735×），2 类 >2× 有书面计划但**均未落进 ≤2×**（json、frame/bento）。
+- C-4 **部分达标**：8/20 库位有同窗口数字，5 类 ≤1.1× 胜出（含 media SRTP 0.735×），json 已由 S3a-3
+  落进 ≤2×（0.330–0.671× 解析、1.287–1.460× 序列化）；剩余 frame/bento 1 类 >2× 有书面计划、尚未落地。
 - C-5（收益<5% 且增复杂度→拒绝）本批无新优化实施，未触发。
-- 下一步：补 Beast/yaml-cpp/spdlog 三个已装库的 bench，复跑 json RapidJSON 1MB 对照；frame/bento 按 §3.2 落地校验策略化。media 已达标（0.735×），剩余为 160 B 音频小包场景补测（§11 未覆盖）。
+- 下一步：补 Beast/yaml-cpp/spdlog 三个已装库的 bench；json RapidJSON 1MB 对照已复跑达标（S3a-3，
+  2026-11-28）；frame/bento 按 §3.2 落地校验策略化。media 已达标（0.735×），剩余为 160 B 音频小包场景补测（§11 未覆盖）。
