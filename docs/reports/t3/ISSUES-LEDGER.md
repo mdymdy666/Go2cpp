@@ -44,7 +44,7 @@
 | C18 | rpc | `tcp_no_delay` 死字段；`set_timeout` 非原子 | ✅ 已修（8d86e13；set_timeout atomic + tcp_no_delay） |
 | C19 | metrics | 非法 `MetricType` 错误信息弱；`Counter::Add` 回绕；`Histogram` Sum `+Inf` 污染 | ✅ 已修（metrics.cpp:1186 带值/名；metrics.cpp:481 饱和 CAS；metrics.cpp:872 Sum 饱和 + metrics.cpp:881 DroppedNonFinite） |
 | C20 | relay | 队列容量加法溢出（低危不可达） | ✅ 已修（84257bb QueueHasRoom 饱和检查） |
-| C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 未复现（2026-11-27 @5ad0657：3 次一键 + 1 次手工，回环/无 TLS，60s 硬超时均正常；原示例已删除无法原样复跑，保留记录；tunnel 报告 §8.5.5） |
+| C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 未复现（2026-11-27 @5ad0657：3 次一键 + 1 次手工，回环/无 TLS，60s 硬超时均正常；tunnel 全量 ctest **3/3 passed**（107.11 s，含 5.5M checks、tunnel_api、tunnel_public_tls）；原示例已删除无法原样复跑，保留记录；tunnel 报告 §8.5.5） |
 | C22 | json | 数组快路径优化因尾逗号语义回归已回滚 | ✅ 已修（5f7e549 数组快路径重做，236 checks） |
 
 ## 二、性能问题

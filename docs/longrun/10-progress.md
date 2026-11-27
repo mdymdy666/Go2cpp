@@ -3496,3 +3496,11 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **全量 ctest：378 = 375 passed + 3 Skipped（tools-*）+ 0 failed**（p2p 修复 + C26 新增用例后复核，`ctest_rc=0`）。
 - **P1 总账：2 项**（tunnel 明文 token——协议 v2 设计已出、5.5 人日，待决策；Windows TLS E2E——需实机）。
 - HEAD `03e54a2`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0。
+
+### 2026-11-27 15:50 C21 深化（tunnel 全量 3/3）+ 定时任务状态同步
+
+- **tunnel 全量 ctest 3/3 passed**：`tunnel` 107.11 s（5.5M checks）+ `tunnel_api` 0.04 s + `tunnel_public_tls` 0.01 s——
+  无挂起、无回归，为 **C21（示例挂起，未复现）** 再补一条证据；C21 仍保留 ⚠️（原示例库 API 已删，无法原样复跑）。
+- **定时任务 prompt 已同步**（`schedule-da71965f…`，`active`）：状态改为「收官后」——HEAD `e9718bc`、ctest **378**、
+  台账 **46/0/1**、P1 仅 2 项；每轮动作改为 C21 深化 / codec 实现（待批）/ Windows TLS E2E 预研 / 基线维持 / 文档一致性。
+- HEAD `e9718bc`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留 0。
