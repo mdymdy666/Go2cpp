@@ -4208,7 +4208,7 @@ std::unique_ptr<Fiber> Fiber::ImportMigrationImage(
     impl->m_migration_pending_slot = nullptr;
     impl->m_migration_kind = 0;
     impl->m_record->state.store(FiberState::Suspended, std::memory_order_release);
-    impl->m_switch.store(StateBits(FiberState::Suspended),
+    impl->m_switch.store(Fiber::Impl::StateBits(FiberState::Suspended),
                          std::memory_order_release);
     impl->m_record->reason.store(SuspendReason::Park, std::memory_order_release);
     impl->m_record->alive.store(true, std::memory_order_release);
