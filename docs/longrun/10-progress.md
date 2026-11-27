@@ -3419,3 +3419,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **全量 ctest 复核**：**377 = 374 passed + 3 Skipped（tools-*）+ 0 failed**（14:15，重配后首次全跑；
   bench 目标按惯例不注册 ctest，基线不变）。
 - HEAD `b70035e`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0。
+
+### 2026-11-27 14:45 台账 C6/C7 关闭（实构建 + 契约澄清）
+
+- **C6 已实构建关闭**（`4a35c49`）：`examples/media_e2e`/`audio_e2e` 均 configure+build exit=0；
+  `media_e2e_demo` rc=0、`media_test_e2e_jitter` 320 checks、`audio_e2e_demo` 4 场景 rc=0；
+  链接含 `fec_controller`/`reorder_histogram`；**变异**删两库 → rc=1（6 类 undefined reference）→ 恢复绿。
+- **C7 判定为文档不一致并关闭**（`ea6616e`）：`hub.hpp:386` 早已允许 Close 回调内 Register，
+  `test_hub.cpp:181-193` 也早已断言「复活」，`:387` 旧措辞自相矛盾；现注释改为「仅无并发 Register 时
+  Lookup 才为空；回调内/并发 Register 会复活」；`test_hub.cpp` +49 新用例（确定复活 + 100 轮竞争收敛），
+  `relay_hub_test` all checks passed、ctest 1/1、变异（size 1→0）红→绿。
+- 台账复核统计维持：**✅ 26 / ❌ 17 / ⚠️ 3**（C6/C7 由 ❌/⚠️ 转 ✅ 已含在内）。
+- HEAD `ea6616e`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留 0。

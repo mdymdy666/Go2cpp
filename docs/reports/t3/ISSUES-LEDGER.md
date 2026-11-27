@@ -22,7 +22,7 @@
 
 | # | 模块 | 问题 | 状态 |
 |---|---|---|---|
-| C7 | relay | `CloseKey` 的 `Lookup` 空保证不成立 | ✅ 已闭环（2026-11-27 复核判定为**文档不一致**，非代码缺陷：hub.hpp:388-394 改为「仅无并发 Register 时 Lookup 才为空；Close 回调内 Register 会复活」；test_hub.cpp:202-240 新用例固化语义；commit 待填） |
+| C7 | relay | `CloseKey` 的 `Lookup` 空保证不成立 | ✅ 已闭环（2026-11-27 复核判定为**文档不一致**，非代码缺陷：hub.hpp:388-394 改为「仅无并发 Register 时 Lookup 才为空；Close 回调内 Register 会复活」；test_hub.cpp:202-240 新用例固化语义；commit `ea6616e`，台账行随 `4a35c49` 提前带入） |
 | C8 | relay | `Run(ctx, nullptr)` 吞错误原因（无法区分取消/超时/重复调用） | ✅ 已修（relay_pipe.cpp:900-1014 区分 null/重复/取消/线程失败；err=nullptr 仍 TODO relay_pipe.hpp:290） |
 | C9 | relay | `test_relay_review.cpp` 未注册 ctest（回归零保护） | ✅ 已修（cmake/Go2CppRelayPipe.cmake:73-82，add_test:81） |
 | C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ❌ 仍存（设计性近似快照，已文档化 metrics.md:129-130/232） |
