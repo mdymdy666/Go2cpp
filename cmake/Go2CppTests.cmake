@@ -1751,6 +1751,17 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_fiber_channel_bench PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
+    # Config 独立 bench（B2）：ConfigVar::GetValue 热路径（ns/read）+ 20 行
+    # INI 的 Parse + LoadFromIni 端到端（us/load）。与上面的 bench 一致，不
+    # 注册 ctest（bench 需要独占机器，手工运行）。
+    add_executable(go2cpp_config_bench
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_config.cpp)
+    target_include_directories(go2cpp_config_bench PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(go2cpp_config_bench PRIVATE go2cpp_config)
+    target_compile_options(go2cpp_config_bench PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
     # ---- 韧性三件套（resilience：Retry / CircuitBreaker / RateLimiter）----
     # header-only，不链接 go2cpp_runtime。此前只由
     # tests/resilience/build_and_run.sh 独立编译，ctest / CI 门禁看不到。

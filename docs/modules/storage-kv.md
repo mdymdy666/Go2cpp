@@ -331,6 +331,38 @@ KV Get 13.6x（2104.7 / 155.1，其中 2.5 次是段级 Bloom）、sync 写 2.9x
 1e6 只触发少量刷盘与合并，未进入 1e7 那种持续 compaction 的写放大区间。
 两套数据口径不同（规模、机器负载、绑核范围），不能直接互相替代。
 
+### 7.6 事件持久化基线（B3，2026-11-27）
+
+对象是 `tests/bench/persistence_bench.cpp`：`recorder` 走真实
+`replay::Recorder::Write`（逐条 seq + CRC + `fwrite` 到 FILE*，默认 4 KiB libc
+缓冲，无 fsync 接口）；`raw-buffered` 为用户态 1 MiB 攒批后 `write(2)`，可叠加
+fsync 策略。根 CMake 未注册该目标（脚本按需独立编译），本次按
+`tests/bench/run_persistence_bench.sh` 的口径手工构建：
+
+```bash
+cmake -S tools/replay -B .build-persbench/replay -DGO2CPP_REPLAY=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build .build-persbench/replay --target go2cpp_replay -j
+g++ -std=c++17 -O3 -DNDEBUG -pthread -I tools/replay/include \
+    tests/bench/persistence_bench.cpp .build-persbench/replay/libgo2cpp_replay.a \
+    -o .build-persbench/persistence_bench
+```
+
+每轮 4 个 recorder 场景（与脚本一致），共 5 轮，`taskset -c 2`，独立进程；
+第 5 轮后两条的 `loadavg=2.07` 超过脚本 `LOAD_MAX=2.0`，`valid=0` 已剔除：
+
+| 场景 | 有效轮 | ev/s 中位 | ev/s min | CV | p50 ns | p99 ns | RSS KB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| recorder 1e5 / 1 线程 | 5 | 1,263,839 | 1,209,039 | 2.52% | 611 | 4,559 | 4,328 |
+| recorder 1e6 / 1 线程 | 5 | 1,196,834 | 1,134,243 | 4.19% | 631 | 4,658 | 7,840 |
+| recorder 1e6 / 4 线程 | 4 | 1,194,510 | 1,114,857 | 3.57% | 622 | 4,614 | 7,880 |
+| raw-buffered 1e6 / 1 线程 / fsync=interval 100ms | 4 | 1,159,122 | 1,127,707 | 1.22% | 631 | 696 | 7,842 |
+
+`raw-buffered` 的 `fdatasync` 中位 9.04 ms（p99 11.62 ms，9 次/轮）发生在
+1 MiB 批边界，不在单事件写延迟里，所以 p99 比 recorder 低一个数量级；
+recorder 无 fsync，`max_sync_gap_ns` 按整轮计（约 0.8 s），数据只到页缓存。
+5 轮全部 `decode_ok=1`、`seq_monotonic=1`、records 与 n 一致。原始 TSV 未入库
+（`tests/bench/results/` 已在 `.gitignore`）。
+
 ---
 
 ## 8. 测试

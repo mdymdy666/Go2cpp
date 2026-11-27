@@ -151,6 +151,31 @@ log.format = {time} [{level}] {message}\n
 （`config.cpp`）；`IniFile::Parse` 对称还原，因此「导出再读回」逐字节一致
 （`config.hpp`）。
 
+### 4.1 基准（B2，2026-11-27）
+
+`go2cpp_config_bench`（`tests/bench/bench_config.cpp`，链接 `go2cpp_config`；
+与 fiber/frame bench 一致**不注册 ctest**，bench 需独占机器手工运行）：
+
+```bash
+cmake -S . -B .build-cfgbench -DGO2CPP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build .build-cfgbench --target go2cpp_config_bench -j
+taskset -c 2 ./.build-cfgbench/go2cpp_config_bench 100000 5
+```
+
+本次 5 轮（HEAD `eb0be48` + 工作区，WSL2，gcc 13.3 Release；测量窗口
+`loadavg` 0.81/0.62/0.67，**非空载**）：
+
+| 场景 | 中位 | min | CV |
+|---|---:|---:|---:|
+| `ConfigVar<int>::GetValue()`（ns/read，原子 shared_ptr 读 + 值副本） | 9.90 | 9.56 | 2.12% |
+| 20 行 INI 的 `IniFile::Parse` + `Config::LoadFromIni`（µs/次） | 4.296 | 4.153 | 3.53% |
+
+历史记录「Load 3.66 ns/read、watch 208.2 µs」在真树当前文档与源码中找不到
+对应口径：`ConfigVar` 的读取接口是 `GetValue()`，走
+`atomic_load(shared_ptr)` + 引用计数，本次 9.9 ns/read 与之相符；3.66 ns
+更接近裸标量读，两者不可直接比较。watch 延迟本次未测（需要文件监听线程与
+编辑锁场景），仍引用历史值。
+
 ## 5. 事务式热加载
 
 `Config::LoadFromIni` 的八步（`config.cpp:583-691`）：

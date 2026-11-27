@@ -61,8 +61,8 @@
 | # | 模块 | 盲区 | 原因 |
 |---|---|---|---|
 | B1 | network | WS / SSE / HTTP2 无基准 | 无 bench target；H2 需 TLS 服务端 |
-| B2 | config | 无 bench 目标（仅内联耗时打印） | 未建基准 |
-| B3 | storage | persistence_bench 可跑未执行 | 脚本写 `tests/bench/results/` 超所有权 |
+| B2 | config | ✅ 已补 `go2cpp_config_bench`（GetValue 9.90 ns/read、INI+Load 4.296 µs；config.md §4.1） | 2026-11-27 实测 |
+| B3 | storage | ✅ 已补 `persistence_bench` 5 轮（recorder 1e6/t1 1,196,834 ev/s；storage-kv.md §7.6） | 2026-11-27 实测 |
 | B4 | p2p | 中继 5000 包吞吐/RTT 未复测 | 口径不重复 |
 | B5 | debug | 端到端 6 场景未跑 | 无 `go2cpp_bench_debug_overhead` 目标 |
 
@@ -161,7 +161,7 @@
 | P4 | p2p | ❌ 仍存 | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
 | P5 | app | ❌ 仍存 | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（记录） |
 | B1 | network | ❌ 仍存 | ws/sse/http2 无基准——需真实 TLS 服务端/长连接环境，列为后续专项（network.md §性能） |
-| B2 | config | ❌ 仍存 | 无 bench target——已有 Load 3.66 ns/read、watch 208.2 µs 实测（config.md §4） |
-| B3 | storage | ❌ 仍存 | persistence_bench 可跑未执行——脚本写 `tests/bench/results/` 超所有权（storage.md §4） |
+| B2 | config | ✅ | `go2cpp_config_bench`：GetValue 9.90 ns/read（CV 2.12%）、20 行 INI Parse+LoadFromIni 4.296 µs（CV 3.53%）；5 轮、taskset -c 2、loadavg 0.81；config.md §4.1（HEAD eb0be48 + 工作区，未提交） |
+| B3 | storage | ✅ | `.build-persbench/persistence_bench` 5 轮：recorder 1e6/t1 1,196,834 ev/s（p50 631 ns、p99 4.66 µs、RSS 7.84 MB）、raw-buffered 1,159,122 ev/s；loadavg 0.91→2.07，第 5 轮 2 条按 LOAD_MAX 剔除；storage-kv.md §7.6 |
 | B4 | p2p | ❌ 仍存 | 中继 5000 包吞吐/RTT 未复测——口径与历史不同，需同窗口重搭（p2p.md §4） |
 | B5 | debug | ❌ 仍存 | 端到端 6 场景未跑——无 `go2cpp_bench_debug_overhead` 目标（debug.md §4） |
