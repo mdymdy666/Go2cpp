@@ -9,6 +9,10 @@
   **libwebrtc 不可用、aiortc 未安装成功** → SRTP 采用「组件级工业对照」并显式标注（§5）
 - **范围**：只跑基准与测量；本报告与 `tests/bench/a3_media_bench.cpp`、`cmake/Go2CppA3Bench.cmake` 是唯一写入
 
+> **2026-11-27 更新（§11）**：SRTP 已由 `28bd237` 落地 AES-NI + SHA-NI，并在 `bcbe171` 独立复测
+> **protect 0.735×**、**protect+unprotect 0.700×**（对 OpenSSL，5 轮 CV 3.45%/3.11%）——§0–§10
+> 的 10.964×/11.992× 是 2026-11-14（`22601a1`）的历史数据，保留不改，最新结论以 §11 为准。
+
 ## 0. 结论（A3 判定）
 
 | A3 项 | 标准 | 实测 | 判定 |
@@ -219,3 +223,38 @@ RTP 解析 2.69 ns/包、指令数已记录。
 2. OpenSSL 对照是**同算法手写循环**，不是 libsrtp 的完整 SRTP 实现（libsrtp 还做 replay window 等，
    生产路径同样有；本对照刻意只对齐密码学工作量，避免把「协议封装差异」算进倍数）。
 3. 只测 1 KB 包（视频典型 RTP 载荷）；音频小包（~160 B）的固定开销占比会更高，未纳入本次。
+
+## 11. 优化后复测（2026-11-27，`bcbe171`；AES-NI + SHA-NI 已落地）
+
+- **背景**：§0/§9 的 10.964×/11.992× 是 `22601a1` 的逐字节 AES 数据。`28bd237`（2026-11-14）已落地
+  AES-NI（`_mm_aesenc_si128`，4 块流水）+ SHA-NI HMAC，函数级 `target("aes"/"sha,ssse3,sse4.1")`、
+  运行时 `__builtin_cpu_supports` 分发；逐字节 AES 与标量 SHA-1 全保留作回退；未加 `-maes/-msha`；
+  **API/ABI、线格式、NIST/RFC 向量均不变**。本节只做独立复测，不改上文历史数字。
+- **环境**：真树 `/UserData/CodexWorkSpace/Go2cpp`（WSL2），HEAD `bcbe171`，分支 `feat/isolated`；
+  独立 `.build-srtp`（`Release`，`-DGO2CPP_BUILD_TESTS=ON -DGO2CPP_BUILD_BENCHMARKS=ON -DGO2CPP_WITH_MEDIA=ON`）；
+  `taskset -c 2`，5 轮 × 40,000 包，每轮 4 块 go2cpp/OpenSSL 交替（同窗口 A/B），1,012 B 报文（12 B RTP 头 + 1,000 B 负载）。
+- **命令**：`taskset -c 2 ./.build-srtp/a3_media_bench --bench srtp --rounds 5 --packets 40000`
+- **结果**：
+
+| 指标 | go2cpp 中位 | OpenSSL 中位 | 比值（go2cpp/OpenSSL） | CV（go2cpp / OpenSSL） |
+|---|---|---|---|---|
+| protect | **1,019.7 ns/包** | 1,386.7 ns/包 | **0.735×** | 3.450% / 2.665% |
+| protect+unprotect | **1,689.0 ns/包** | 2,414.0 ns/包 | **0.700×** | 3.489% / 3.106% |
+| protect 吞吐（1,012 B） | 992.4 MB/s | 729.8 MB/s | 1.36× | — |
+
+- **每轮原始**（protect，ns/包）：go2cpp 1011.3 / 1008.1 / 1081.0 / 1019.7 / 1090.5（中位 1,019.7，CV 3.450%）；
+  OpenSSL 1364.0 / 1377.5 / 1426.1 / 1386.7 / 1466.5（中位 1,386.7，CV 2.665%）。
+  与 `28bd237` 记录的 0.742× 同量级（该次 920.7 ns vs 1,240.8 ns，CV 0.626%；差异来自机器窗口与包数）。
+- **正确性**：同构建 `.build-srtp/media_test_srtp` → **`[test_srtp] OK (250 checks)`**；含 5/5 packet vectors
+  与 OpenSSL+Python 独立输出逐字节一致、tamper（header/payload/tag/wrong-key/truncation）全拒绝、
+  10,000 次随机 1-bit 翻转 0 接受、100,000 次 protect/unprotect 往返。
+- **变异（撤优化 → 回退 → 恢复）**：把 `src/media/srtp.cpp` 三处 `if (SrtpHasAesNi())` 临时改为 `false`
+  （强制逐字节 AES）后重编 bench，`--rounds 2 --packets 20000`：protect **9,868.5 ns** vs OpenSSL 1,273.0 ns
+  → **7.752×**（比优化后 0.735× 回退 **10.5 倍**），往返 8.876×；恢复源码（`git diff src/media/srtp.cpp` 为空）
+  重编后 protect **0.744×**、测试仍 250 checks。
+- **二次复跑**（同构建、同参数，系统有并行 bench 负载）：protect **0.754×**（1,160.7 ns vs 1,538.9 ns，CV 4.239%/3.570%），
+  往返 **0.703×**（1,850.7 ns vs 2,633.0 ns，CV 3.674%/4.994%）——两次复跑 protect 区间 **0.735–0.754×**，结论不变。
+- **判定**：SRTP protect 10.964× → **0.735×**（二次 0.754×；往返 11.992× → 0.700×/0.703×），满足 A3「≤1.1×」门槛；
+  也满足 C-4.4 D2「≤2×」线。bench 输出 `note=software-AES` 是源码固定标签
+  （`tests/bench/a3_media_bench.cpp:341`），自 `28bd237` 起已过时，不影响数字。
+- **未覆盖**：160 B 音频小包（固定开销占比更高）、多线程并发、libsrtp2 包级对照。

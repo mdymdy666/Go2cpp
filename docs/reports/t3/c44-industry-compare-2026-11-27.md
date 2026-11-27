@@ -3,14 +3,16 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（WSL2，**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`，写作时 HEAD `4530cf5`。
 > 口径：C-4「≥2 工业库 × 5 维」；**性能比 = go2cpp 中位 ÷ 库中位**（<1 更快；≤1.1 胜出 / 1.1–2 可接受 / >2 差距）。
 > **本批未构建、未装库、未改代码**：只复用 A3 报告与历史 bench，各数字的源 HEAD 见 §5，均未在 `4530cf5` 复跑。
+> **例外（2026-11-27 补测）**：media SRTP 已在 `bcbe171` 用独立 `.build-srtp` 复测（AES-NI/SHA-NI 优化已由 `28bd237` 落地），见 §3.3；其余数字未复跑。
 > 5 维：性能｜功能覆盖（API 数 + 语义）｜正确性（对拍一致率）｜扩展性（配置/插件）｜易用性（API 行数/文档）。
 
 ## 0. 结论
 
 - 覆盖 **10/10 模块、20 个库位**；库侧有同窗口实测数字 **8 个库位 / 6 个模块**（json、bento、frame、network、p2p、media）。
-- **胜出（≤1.1×）4 类**：bento HTTP 1.0158×、network N2 0.9685×、p2p 构造 0.0589×、json 解析对 nlohmann 0.72–0.86×。
+- **胜出（≤1.1×）5 类**：bento HTTP 1.0158×、network N2 0.9685×、p2p 构造 0.0589×、json 解析对 nlohmann 0.72–0.86×、media SRTP 0.735×（复测 `bcbe171`）。
 - **可接受（1.1–2×）**：network N1 1.1136×、p2p 解析 1.229×、json 序列化对 nlohmann 1.28–1.91×。
-- **>2× 差距 3 类**：json 对 RapidJSON（2.13–3.65×）、frame/bento 帧对 protobuf（2.543–2.688×）、media SRTP 对 OpenSSL（10.964/11.992×）→ §3 书面计划；按 D2 三者均**未达「≤2× + 计划」线**，落地复测前不得判达标。
+- **>2× 差距 2 类**：json 对 RapidJSON（2.13–3.65×）、frame/bento 帧对 protobuf（2.543–2.688×）→ §3 书面计划；按 D2 两者**未达「≤2× + 计划」线**，落地复测前不得判达标。
+- **media SRTP 已达标**：AES-NI + SHA-NI 落地（`28bd237`）后，2026-11-27 在 `bcbe171` 复测 **0.735×**（protect）/ **0.700×**（protect+unprotect）——历史 10.964×/11.992× 已消除（§3.3）。
 - **未测 12 个库位**（Beast、yaml-cpp、nlohmann(JSON)、spdlog、glog、FlatBuffers、libnice/coturn、libsrtp2、nginx stream、HAProxy、TBB、Taskflow；其中 TBB/yaml-cpp/nlohmann 已装但无同任务 bench）→ §4 逐条原因。
 
 ## 1. 逐模块五维表（每模块 2 库，每格数字或「未测+原因」）
@@ -27,7 +29,7 @@
 | network | **Boost.Beast 1.83** | 未测：已装（`/usr/include/boost/beast.hpp`）但无同协议 bench，本批禁构建 | 库 HTTP/WS 解析+序列化；本项目 HTTP/1.1+WS | 未测（无同输入 harness） | Beast 可换 Asio executor；本项目自有 event loop | header-only；Boost 文档 |
 | p2p | **Pion STUN 3.1.7** | 解析 **1.229×** 🟡；构造 **0.0589×** ✅（`a3-p2p-bench.md:24`） | 本项目 14 头/189 声明（139 唯一，`module/p2p.md:20`）；库 RFC5389 全属性 | 解析/构造 5e7/5e7 成功（自成功计数，非跨实现逐字节）；TURN 1.2e5/1.2e5、ICE 1e6/1e6、punch 100/100 | ICE/TURN 无第二实现；无插件 | Go 模块 + 本项目 C++ API；`docs/modules/p2p.md` |
 | p2p | **libnice / coturn** | 未测：未安装（`a3-p2p-bench.md:209-211`） | 未测·未装 | 未测·未装 | 未测·未装 | 未测·未装 |
-| media | **OpenSSL 3.0.13** | SRTP protect **10.964×** ❌；protect+unprotect **11.992×** ❌ | 本项目 25 头/729 public（358 唯一，`module/media.md:20`）；库 EVP 原语（无 SRTP 协议） | 组件级同算法（AES-128-CTR+HMAC-SHA1），未做包级对拍 | 无插件；SRTP 策略有限 | `examples/audio_e2e`；EVP API 冗长 |
+| media | **OpenSSL 3.0.13** | SRTP protect **0.735×** ✅；protect+unprotect **0.700×** ✅（复测 `bcbe171`；历史 10.964×/11.992×） | 本项目 25 头/729 public（358 唯一，`module/media.md:20`）；库 EVP 原语（无 SRTP 协议） | 组件级同算法（AES-128-CTR+HMAC-SHA1），未做包级对拍 | 无插件；SRTP 策略有限 | `examples/audio_e2e`；EVP API 冗长 |
 | media | **libsrtp2** | 未测：未安装（缺口矩阵 §3） | 未测·未装 | 未测·未装 | 未测·未装 | 未测·未装 |
 | metrics | **spdlog** | 未测：语义不可比（原子计数 vs 日志格式化/IO）；本项目 Inc **3.382 ns**（`docs/perf/linux.md §4.4`） | 本项目 45 public（`module/metrics.md:88`）；库日志 API | 未测（不同对象） | 本项目无 sink 插件；spdlog 有 sink/formatter | `docs/modules/metrics.md`；spdlog 1 行 log |
 | metrics | **glog** | 未测：同上（语义不可比） | 本项目 45 public；库日志 API | 未测 | 无 | glog 需初始化 |
@@ -49,7 +51,7 @@
 | frame | protobuf ❌/🟡/🟡/✅/🟡 | FlatBuffers ⬜/⬜/⬜/🟡/⬜ |
 | network | nginx 🟡/🟡/🟡/✅/🟡 | Beast ⬜/🟡/⬜/✅/✅ |
 | p2p | Pion ✅/🟡/🟡/🟡/🟡 | libnice ⬜/⬜/⬜/⬜/⬜ |
-| media | OpenSSL ❌/🟡/🟡/✅/🟡 | libsrtp2 ⬜/⬜/⬜/⬜/⬜ |
+| media | OpenSSL ✅/🟡/🟡/✅/🟡 | libsrtp2 ⬜/⬜/⬜/⬜/⬜ |
 | metrics | spdlog ⬜/🟡/⬜/✅/✅ | glog ⬜/🟡/⬜/🟡/🟡 |
 | config | yaml-cpp ⬜/🟡/⬜/🟡/✅ | nlohmann ⬜/🟡/⬜/🟡/✅ |
 | relay | nginx stream ⬜/🟡/⬜/✅/🟡 | HAProxy ⬜/⬜/⬜/🟡/🟡 |
@@ -68,10 +70,11 @@
    - 根因：强制 CRC-32 占 encode 77.6%/decode 90.6% 指令；扣除校验后 202/72 Ir 已低于 protobuf 的 501/411 Ir（`a3-bento-bench.md §8`）。
    - 计划：校验策略化——可信链路关闭校验、或 CRC-32C 硬件指令/折叠查表；线格式加 flag 位，默认保持开启（安全不回退）。
    - 验收：默认（开校验）encode/decode ≤2×；关校验 ≤1.0×；开关两侧对拍一致率 100%。
-3. **media SRTP vs OpenSSL（protect 10.964×，protect+unprotect 11.992×）**
+3. **media SRTP vs OpenSSL（已落地：10.964× → 0.735×，判 ✅）**
    - 根因：逐字节 AES 块 2,725 Ir/16 B、占 SRTP 总指令 67.7%，未用 AES-NI（`a3-media-bench.md §0/§8`）。
-   - 计划：AES-NI intrinsics（备选 T-table），HMAC 已仅 0.05%；保持 NIST 向量与线格式不变。
-   - 验收：protect ≤2×（目标 ≤1.1×）、protect+unprotect ≤2×，5 轮 CV<5%；未达 ≤2× 前本项判 ❌。
+   - 已实施（`28bd237`，2026-11-14）：函数级 `target("aes")` 的 AES-NI（4 块流水）+ SHA-NI HMAC，运行时 `__builtin_cpu_supports` 分发，逐字节 AES/标量 SHA-1 全保留作回退；未加 `-maes/-msha`；线格式与 API/ABI 不变。
+   - 复测（2026-11-27，`bcbe171`，`.build-srtp` Release，`taskset -c 2`，5 轮 × 40,000 包）：go2cpp protect **1,019.7 ns/包**（CV 3.450%）vs OpenSSL **1,386.7 ns**（CV 2.665%）→ **0.735×**；protect+unprotect **1,689.0 ns** vs **2,414.0 ns** → **0.700×**；MB/s 992 vs 730（1012 B 报文）。二次复跑（同构建、系统有并行负载）protect **0.754×**、往返 **0.703×**（CV 4.239%/4.994%）→ 区间 **0.735–0.754×**。
+   - 验收：protect **0.735×** ≤2×（且 ≤1.1×）、往返 **0.700×** ≤2×，CV<5% → **达标**；变异（强制软件 AES）复现 **7.752×** 回退，见 `a3-media-bench.md §11`。
 4. **次级（1.1–2×，非 >2，登记计划）**：network N1 1.1136× → 响应头+文件体合并 `writev`、头缓冲复用、`StaticFiles` open 缓存（`a3-network-bench.md §9`，预期 ≤1.1×）；p2p 解析 1.229× → 减属性二次扫描（`a3-p2p-bench.md §9`）；json 序列化对 nlohmann 1.910× → 见计划 1-③。
 
 ## 4. 未测库位与原因（不编数字）
@@ -90,15 +93,16 @@
 | 数字 | 出处 | 源 HEAD |
 |---|---|---|
 | json 78B/1MB 全表 | `docs/perf/bench-json-vs-industry.md §4/§5`（2026-11-10） | `255f34b`（文件头自述**不可复现原表**） |
-| bento HTTP/帧、p2p STUN、media SRTP、network N1/N2、app 47.48 ns | `docs/reports/a3-{bento,p2p,media,network,app}-bench.md §0/§5`（2026-11-14） | `b207fc5` / `22601a1` |
+| bento HTTP/帧、p2p STUN、network N1/N2、app 47.48 ns | `docs/reports/a3-{bento,p2p,media,network,app}-bench.md §0/§5`（2026-11-14） | `b207fc5` / `22601a1` |
+| media SRTP 0.735×/0.700×（原 10.964×/11.992×） | `docs/reports/a3-media-bench.md §11`（2026-11-27 复测） | 优化 `28bd237`；复测 `bcbe171` |
 | config/metrics/relay 绝对值 | `docs/perf/linux.md §4.3–4.5` | 历史 perf 树 |
 | frame 64B 63–67 ns | `docs/reports/t3/five-dim-app-bento-frame.md:27` | 2026-11-27 前 |
 
-- 复跑命令见各报告 §2/§10；本批**未执行**，0 残留进程、未新增构建目录。
+- 复跑命令见各报告 §2/§10；本批除 media（§3.3，2026-11-27 复测）外**未执行**，0 残留进程；media 复测新增 `.build-srtp`（独立、Release）。
 - 风险：跨 HEAD 引用只证明「当时量级」；RapidJSON/nlohmann 的 1MB 比值须在 `4530cf5` 重跑后才能作为 C-4 结论。
 
 ## 6. 判定
 
-- C-4 **部分达标**：8/20 库位有同窗口数字，4 类 ≤1.1× 胜出，3 类 >2× 有书面计划但**均未落进 ≤2×**（media 10.96× 差距最大）。
+- C-4 **部分达标**：8/20 库位有同窗口数字，5 类 ≤1.1× 胜出（含 media SRTP 0.735×），2 类 >2× 有书面计划但**均未落进 ≤2×**（json、frame/bento）。
 - C-5（收益<5% 且增复杂度→拒绝）本批无新优化实施，未触发。
-- 下一步：先落 media AES-NI（唯一 >10× 且根因单一），再补 Beast/yaml-cpp/spdlog 三个已装库的 bench，最后复跑 json RapidJSON 1MB 对照。
+- 下一步：补 Beast/yaml-cpp/spdlog 三个已装库的 bench，复跑 json RapidJSON 1MB 对照；frame/bento 按 §3.2 落地校验策略化。media 已达标（0.735×），剩余为 160 B 音频小包场景补测（§11 未覆盖）。
