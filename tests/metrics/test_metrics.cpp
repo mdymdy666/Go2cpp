@@ -36,6 +36,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -638,6 +639,59 @@ void TestQuantileAccuracy() {
     CHECK(cumulative.back() == 1000);
 }
 
+void TestC19LowRiskFixes() {
+    Announce("C19: invalid type message / counter saturation / non-finite sum");
+
+    // (1) 非法 MetricType：错误信息必须同时带具体值与指标名。
+    Registry registry;
+    bool type_threw = false;
+    try {
+        registry.Register("c19_bad_type_total", "bad type",
+                          static_cast<MetricType>(3));
+    } catch (const std::invalid_argument& error) {
+        type_threw = true;
+        const std::string message = error.what();
+        CHECK(message.find("c19_bad_type_total") != std::string::npos);
+        CHECK(message.find("3") != std::string::npos);
+        std::printf("[metrics][C19] invalid type message: %s\n",
+                    message.c_str());
+    }
+    CHECK(type_threw);
+
+    // (2) Counter::Add 饱和：max + 1 仍为 max，不回绕到 0。
+    const std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    Counter saturated;
+    saturated.Add(kMax - 5);
+    saturated.Add(5);
+    CHECK(saturated.Value() == kMax);
+    saturated.Add(1);
+    CHECK(saturated.Value() == kMax);
+    saturated.Inc();
+    CHECK(saturated.Value() == kMax);
+
+    // (3) Observe(+Inf)：Sum 保持有限，DroppedNonFinite 为 1；Count/桶不变。
+    Histogram histogram({1.0, 2.0});
+    histogram.Observe(kInf);
+    CHECK(std::isfinite(histogram.Sum()));
+    CHECK(histogram.Sum() > 0.0);
+    CHECK(histogram.Count() == 1);
+    CHECK(histogram.DroppedNonFinite() == 1);
+    CHECK(histogram.CumulativeBucketCounts().back() == 1);
+    histogram.Observe(1.0);
+    CHECK(std::isfinite(histogram.Sum()));
+    CHECK(histogram.Count() == 2);
+    CHECK(histogram.DroppedNonFinite() == 1);
+
+    // -Inf 同样饱和；既有「计入 Count 与桶」的语义保持不变。
+    Histogram negative({0.0, 10.0});
+    negative.Observe(-kInf);
+    CHECK(std::isfinite(negative.Sum()));
+    CHECK(negative.Sum() < 0.0);
+    CHECK(negative.Count() == 1);
+    CHECK(negative.DroppedNonFinite() == 1);
+    CHECK(negative.CumulativeBucketCounts()[0] == 1);
+}
+
 void TestRegistryBasics() {
     Announce("registry metadata, conflicts, escaping and Register()");
     Registry registry;
@@ -1017,6 +1071,7 @@ void TestRandomHistogram() {
     bool has_pos_inf = false;
     bool has_neg_inf = false;
     std::uint64_t expected_count = 0;
+    std::uint64_t non_finite_count = 0;
 
     for (int i = 0; i < 200'000; ++i) {
         double value = finite(rng);
@@ -1042,6 +1097,7 @@ void TestRandomHistogram() {
             buckets.begin());
         ++expected_buckets[index];
         if (std::isinf(value)) {
+            ++non_finite_count;
             if (value > 0.0) {
                 has_pos_inf = true;
             } else {
@@ -1062,12 +1118,15 @@ void TestRandomHistogram() {
     CHECK(histogram.Count() == expected_count);
     CHECK(cumulative.back() == expected_count);
 
+    // C19：Sum 不再被 ±Inf 污染——非有限观测饱和到 ±DBL_MAX，且单独计数。
+    CHECK(histogram.DroppedNonFinite() == non_finite_count);
     if (has_pos_inf && has_neg_inf) {
-        CHECK(std::isnan(histogram.Sum()));
+        // 两种饱和方向都可能（取决于观察顺序），但 Sum 必须保持有限。
+        CHECK(std::isfinite(histogram.Sum()));
     } else if (has_pos_inf) {
-        CHECK(std::isinf(histogram.Sum()) && histogram.Sum() > 0.0);
+        CHECK(std::isfinite(histogram.Sum()) && histogram.Sum() > 0.0);
     } else if (has_neg_inf) {
-        CHECK(std::isinf(histogram.Sum()) && histogram.Sum() < 0.0);
+        CHECK(std::isfinite(histogram.Sum()) && histogram.Sum() < 0.0);
     } else {
         const double expected = static_cast<double>(expected_sum);
         const double tolerance = std::max(1.0, std::fabs(expected)) * 1e-12;
@@ -1352,6 +1411,7 @@ int main(int argc, char** argv) {
     TestHistogramBasics();
     TestQuantileAccuracy();
     TestRegistryBasics();
+    TestC19LowRiskFixes();
     TestCounterStress();
     TestGaugeHistogramStress();
     TestConcurrentLabels();

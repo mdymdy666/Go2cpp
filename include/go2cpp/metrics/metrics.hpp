@@ -37,6 +37,11 @@
  *   避免一个坏样本污染整条分布；`Gauge` 可以保存 NaN，`Set(NaN)` 后
  *   `Inc()`/`Dec()` 仍可安全返回。
  *
+ *   **非有限观测语义**：`Histogram::Observe(±Inf)` 仍计入 Count 与对应桶
+ *   （保持 Prometheus 桶语义），但 Sum 以 `±DBL_MAX` 饱和并递增
+ *   `DroppedNonFinite()`，因此 `Sum()` 始终有限——一个 `+Inf` 样本不会让后续
+ *   均值整体失效。
+ *
  *   **直方图分位数**：桶是固定上界（`le`），另有一个隐式 `+Inf` 桶。分位数
  *   采用 Prometheus 的桶内线性插值；当目标落在 `+Inf` 桶时返回最后一个有限
  *   上界（Prometheus 的经典语义）。桶越细，误差越小；误差上界是一个桶宽。
@@ -59,6 +64,8 @@
  * - 带标签的**根对象**不能直接 `Inc()`/`Set()`/`Observe()`，会抛 `std::logic_error`；
  *   必须先 `With({...})` 拿到子序列；
  * - `Observe(NaN)` 被忽略（不污染 Sum/分位数）；`Gauge` 允许 NaN；
+ * - `Observe(±Inf)` 计入 Count/桶但 Sum 饱和到 `±DBL_MAX`（计入
+ *   `DroppedNonFinite()`），避免 Sum 永久变成 Inf；
  * - 文本导出只做最小转义（`\\`、`\"`、`\n`），标签值里的其它控制字符按原样输出；
  * - 注册按名字唯一：同名但类型/help/标签/bucket 不同会抛 `std::invalid_argument`。
  */
@@ -217,7 +224,12 @@ public:
     /** @brief 加 1。 */
     void Inc();
 
-    /** @brief 加 n（n 为无符号，语义与 `fetch_add` 一致）。 */
+    /**
+     * @brief 加 n（饱和到 `UINT64_MAX`，不回绕）。
+     *
+     * Prometheus counter 要求单调递增；`value + n` 溢出时保持上限而非回绕，
+     * 避免 alert 因回绕失效。CAS 循环保证并发下不丢更新。
+     */
     void Add(std::uint64_t n);
 
     /** @brief 读取当前值。 */
@@ -384,14 +396,23 @@ public:
     /**
      * @brief 观察一个值。
      *
-     * NaN 被忽略；其余值（含负数与 +/-Inf）计入 Count、Sum 和对应桶。
+     * NaN 被忽略；±Inf 仍计入 Count 与对应桶，但 Sum 以 `±DBL_MAX` 饱和并
+     * 递增 `DroppedNonFinite()`，使后续 `Sum()` 保持有限。
      */
     void Observe(double value);
 
-    /** @brief 已观察的样本数（NaN 不计入）。 */
+    /** @brief 已观察的样本数（NaN 不计入；±Inf 计入）。 */
     std::uint64_t Count() const;
 
-    /** @brief 所有已观察值的总和；出现 +Inf/-Inf 后可能为非有限值。 */
+    /**
+     * @brief 未按原值参与求和的非有限观测数（±Inf）。
+     *
+     * 这些观测仍计入 `Count()` 与桶计数；本计数只统计 Sum 被饱和的次数，
+     * 用于区分「正常有限样本」与「被饱和的异常样本」。
+     */
+    std::uint64_t DroppedNonFinite() const;
+
+    /** @brief 已观察值的总和；始终有限（±Inf 观测按 `±DBL_MAX` 饱和）。 */
     double Sum() const;
 
     /**
@@ -449,8 +470,10 @@ private:
     bool m_is_root{false};
     /// 样本数（NaN 不计）；Observe 递增，Count/Quantile 读。
     std::atomic<std::uint64_t> m_count{0};
-    /// 样本和的位模式；Observe 用 AddDouble(CAS) 累加，Sum 读。
+    /// 样本和的位模式；Observe 用 AddDoubleSaturating(CAS) 累加，Sum 读。
     std::atomic<std::uint64_t> m_sum_bits{0};
+    /// 非有限观测数（±Inf）；Sum 饱和时递增，DroppedNonFinite 读取。
+    std::atomic<std::uint64_t> m_dropped_non_finite{0};
     /// 各桶计数（含 +Inf 桶）；InitBuckets 分配，Observe 递增。
     std::unique_ptr<std::atomic<std::uint64_t>[]> m_bucket_counts;
     /// 桶数量 = 有限边界数 + 1（隐式 +Inf）；InitBuckets 设置。

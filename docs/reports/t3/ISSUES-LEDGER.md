@@ -1,7 +1,8 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（46 项）**：✅ 已修 26 / ❌ 仍存 17 / ⚠️ 待复现 3（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（46 项，2026-11-27 收盘）**：✅ 已修 30 / ❌ 仍存 13 / ⚠️ 待复现 3（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
 > 修复排期。**状态（2026-11-27 口径）**：✅ 已修 / ❌ 仍存 / ⚠️ 待复现。
 
@@ -39,7 +40,7 @@
 | C16 | distributed | `MetadataStore` 无存储后端抽象（新增 11 处） | ❌ 仍存（架构债不修） |
 | C17 | concurrency | `WakePolicy` 15 处内联判断未重构 | ❌ 仍存（架构债不修） |
 | C18 | rpc | `tcp_no_delay` 死字段；`set_timeout` 非原子 | ✅ 已修（8d86e13；set_timeout atomic + tcp_no_delay） |
-| C19 | metrics | 非法 `MetricType` 错误信息弱；`Counter::Add` 回绕；`Histogram` Sum `+Inf` 污染 | ❌ 仍存（已记录低危，不修） |
+| C19 | metrics | 非法 `MetricType` 错误信息弱；`Counter::Add` 回绕；`Histogram` Sum `+Inf` 污染 | ✅ 已修（metrics.cpp:1186 带值/名；metrics.cpp:481 饱和 CAS；metrics.cpp:872 Sum 饱和 + metrics.cpp:881 DroppedNonFinite） |
 | C20 | relay | 队列容量加法溢出（低危不可达） | ✅ 已修（84257bb QueueHasRoom 饱和检查） |
 | C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 待复现（挂起原因未定位；tunnel 报告 §8.5.5） |
 | C22 | json | 数组快路径优化因尾逗号语义回归已回滚 | ✅ 已修（5f7e549 数组快路径重做，236 checks） |
@@ -132,7 +133,7 @@
 | C16 | distributed | ❌ 仍存 | 不修（架构债）：MetadataStore 无后端抽象（新增 11 处）——记录 |
 | C17 | concurrency | ❌ 仍存 | 不修（架构债）：WakePolicy 15 处内联判断——记录 |
 | C18 | rpc | ✅ | 8d86e13：`tcp_no_delay` 接线（D17）+ `set_timeout` 改 atomic 快照（D7），变异 M2/M4 红 |
-| C19 | metrics | ❌ 仍存 | 不修：非法 MetricType 错误信息弱、Counter::Add 回绕、Histogram Sum +Inf——已记录（影响低） |
+| C19 | metrics | ✅ | 三项均修：非法 MetricType 错误信息含值 3 与指标名（metrics.cpp:1186）；Counter::Add 饱和到 UINT64_MAX（metrics.cpp:481，变异 M2 红）；Histogram Sum 饱和 ±DBL_MAX 并计数 DroppedNonFinite（metrics.cpp:872/881，变异 M3 红）；测试 test_metrics.cpp:642，2313 checks failures=0，3 变异红→还原绿。Header 未知类型输出合法 `untyped` 属设计保留 |
 | C20 | relay | ✅ | 84257bb：QueueHasRoom 饱和检查（`used<=cap && incoming<=cap-used`），变异 A 红 |
 | C21 | tunnel | ⚠️ 待复现 | **未解决**：端到端示例挂起原因未定位（已试 3 法：历史记录/代码审查+定点修复/双进程最小复现）；报告 §8.5.5 给 strace+gdb 方案 |
 | C22 | json | ✅ | 5f7e549：**数组快路径重做成功**（236 checks，215 闸门四类全保留；4 变异红，含「删 ++element_count → 7 failures」证明真走快路径） |

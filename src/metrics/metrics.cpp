@@ -15,7 +15,8 @@
  * ## 本文件定义什么
  * - 匿名命名空间的校验/转义/格式化工具（`IsValidMetricName`、`AppendEscapedLabelValue`、
  *   `FormatDouble`、`AppendSample`）；
- * - double 原子读写与 CAS 加法（`LoadDouble`/`StoreDouble`/`AddDouble`）；
+ * - double 原子读写与 CAS 加法（`LoadDouble`/`StoreDouble`/`AddDouble`/
+ *   `AddDoubleSaturating`）；
  * - 三种指标的 Family、`With()`、`Observe()`、`Quantile()` 与 `AppendPrometheus()`；
  * - `Registry::RegisterImpl()` 与 `Render()`。
  *
@@ -365,6 +366,33 @@ void AddDouble(std::atomic<std::uint64_t>& bits, double delta) noexcept {
 }
 
 /**
+ * @brief 对以位模式存储的 double 做无锁饱和加法（CAS 循环）。
+ *
+ * 与 `AddDouble` 的唯一区别：加法结果非有限（`+Inf` / `-Inf`）时饱和到
+ * `±std::numeric_limits<double>::max()`，不回绕/不传播 Inf。用于 Histogram
+ * 的 Sum：Prometheus 要求 sum 可用于均值，一个 `+Inf` 样本不应让后续均值
+ * 永久失效；饱和的样本数由 `DroppedNonFinite()` 单独统计。
+ */
+void AddDoubleSaturating(std::atomic<std::uint64_t>& bits,
+                         double delta) noexcept {
+    std::uint64_t expected = bits.load(std::memory_order_relaxed);
+    for (;;) {
+        double next = BitsToDouble(expected) + delta;
+        if (!std::isfinite(next)) {
+            next = std::signbit(next)
+                       ? -std::numeric_limits<double>::max()
+                       : std::numeric_limits<double>::max();
+        }
+        const std::uint64_t desired = DoubleToBits(next);
+        if (bits.compare_exchange_weak(expected, desired,
+                                       std::memory_order_relaxed,
+                                       std::memory_order_relaxed)) {
+            return;
+        }
+    }
+}
+
+/**
  * @brief 二分查找 value 应落入的桶下标（le 语义）。
  *
  * ## 说明
@@ -452,9 +480,20 @@ void Counter::Inc() {
 
 void Counter::Add(std::uint64_t n) {
     EnsureSeries("Add");
-    // 计数场景不需要与其他内存操作同步；relaxed 的 RMW 仍然保证
-    // 每次 fetch_add 都是原子的，终值精确等于所有增量之和。
-    m_value.fetch_add(n, std::memory_order_relaxed);
+    // 计数场景不需要与其他内存操作同步；relaxed 的 CAS 循环仍然保证
+    // 每次加法原子且不丢更新。溢出时饱和到 UINT64_MAX 而非回绕：
+    // Prometheus counter 必须单调，回绕会让 rate/alert 出现负值。
+    std::uint64_t current = m_value.load(std::memory_order_relaxed);
+    for (;;) {
+        const std::uint64_t next =
+            n > std::numeric_limits<std::uint64_t>::max() - current
+                ? std::numeric_limits<std::uint64_t>::max()
+                : current + n;
+        if (m_value.compare_exchange_weak(current, next,
+                                          std::memory_order_relaxed)) {
+            return;
+        }
+    }
 }
 
 std::uint64_t Counter::Value() const {
@@ -807,13 +846,14 @@ void Histogram::EnsureSeries(const char* operation) const {
 }
 
 /**
- * @brief 观察一个样本（NaN 被忽略）。
+ * @brief 观察一个样本（NaN 被忽略，±Inf 计入 Count/桶但 Sum 饱和）。
  *
  * ## 步骤
  * step1. `EnsureSeries()`：带标签的根对象直接拒绝；
  * step2. `NaN` 直接返回（会污染 Sum 与分位数）；
  * step3. 二分找桶并递增桶计数；
- * step4. CAS 累加 Sum、递增 Count（三者都是 relaxed 原子操作）。
+ * step4. 非有限值递增 `m_dropped_non_finite`（Sum 将被饱和）；
+ * step5. CAS 饱和累加 Sum、递增 Count（三者都是 relaxed 原子操作）。
  */
 void Histogram::Observe(double value) {
     EnsureSeries("Observe");
@@ -823,15 +863,24 @@ void Histogram::Observe(double value) {
     }
     /// step3: 落桶是 `le` 语义（第一个 >= value 的边界）。
     const std::size_t index = BucketIndex(m_family->boundaries, value);
-    /// step4: 桶计数/Sum/Count 均为 relaxed —— 监控允许近似，但不能丢更新。
+    /// step4: ±Inf 仍落桶/计数，但 Sum 用饱和加法并单独计数。
+    if (!std::isfinite(value)) {
+        m_dropped_non_finite.fetch_add(1, std::memory_order_relaxed);
+    }
+    /// step5: 桶计数/Sum/Count 均为 relaxed —— 监控允许近似，但不能丢更新。
     m_bucket_counts[index].fetch_add(1, std::memory_order_relaxed);
-    AddDouble(m_sum_bits, value);
+    AddDoubleSaturating(m_sum_bits, value);
     m_count.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::uint64_t Histogram::Count() const {
     EnsureSeries("Count");
     return m_count.load(std::memory_order_relaxed);
+}
+
+std::uint64_t Histogram::DroppedNonFinite() const {
+    EnsureSeries("DroppedNonFinite");
+    return m_dropped_non_finite.load(std::memory_order_relaxed);
 }
 
 double Histogram::Sum() const {
@@ -1134,7 +1183,9 @@ Metric& Registry::RegisterImpl(const std::string& name,
             break;
         default:
             throw std::invalid_argument(
-                "go2cpp::metrics: invalid metric type");
+                "go2cpp::metrics: invalid MetricType (" +
+                std::to_string(static_cast<unsigned>(type)) +
+                ") for metric \"" + name + "\"");
     }
     Metric* raw = metric.get();
     // step5: 入表后指针稳定；返回引用在注册表生命周期内有效
