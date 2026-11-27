@@ -44,7 +44,7 @@
 | **frame / go_api** | go_api 覆盖 **28.37%**（常用集 818/818 = 100%）；frame 无独立巡检 | 未纳入本轮；Go API 全量 80% 不可行（325–670 人日） |
 | **monitor / rd_net / leveldb / cache / bufio** | 随核心/数据底座测试；无 8 节审计 | 未纳入本轮 |
 | **distributed** | 新代码**暂停**（FencingGuard revert `d39f660`）；旧巡检记 P0-4 已修、架构问题未闭 | 用户指令暂停新代码，仅存量维护 |
-| **Windows 整机** | MSVC 271/275、MinGW 255/259（98.5%，均为跑法/flaky）；**最近未在 HEAD 复跑** | 需 Windows 实机；C1 TLS E2E 被沙箱阻断 |
+| **Windows 整机** | **2026-11-27 MinGW GCC 13.2.0 复跑：269 = 266 passed + 2 failed + 1 skipped（98.9%，170 s）**；失败 1 环境性（bash 解析到 WSL bash.exe + demo 缺失）、失败 2 测试适配已修（`2a95d78`）；MSVC 未复跑；GCC 8.1.0 不可用（缺浮点 charconv） | 仍缺：Windows TLS/ Schannel E2E（需证书与实机配置）；wss 无 Windows 运行入口（`NOT WIN32`，socketpair 依赖） |
 
 ## 5 全项目横向缺口（不属于单模块）
 

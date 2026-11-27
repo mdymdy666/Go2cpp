@@ -3458,3 +3458,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   CMake、Ninja），E: 副本**非 git 仓库**需 rsync 同步后构建 + ctest + TLS/wss 专项。
 - **C21 复现尝试**（agent `80de8f8d`）：3 次 60 s 超时跑 tunnel 回环示例，复现则抓栈、未复现则如实记录。
 - 全量 ctest（C19 后）**377 = 374 passed + 3 Skipped + 0 failed**。
+
+### 2026-11-27 15:20 Windows 主机验证（MinGW GCC 13.2 + 测试适配修复）
+
+- **Windows 主机验证完成**（`2a95d78` + `windows-host-verify-2026-11-27.md`）：rsync 同步 WSL HEAD 快照到
+  `E:\CodexWorkspace\Go2Cpp` 后，**MinGW GCC 13.2.0 configure + build 937/937 exit 0**；全量 ctest
+  **269 = 266 passed + 2 failed + 1 skipped（98.9%）**，耗时 170 s。
+- **两个失败的定性**：① `scenario-channel-deadlock`——**环境性**（PATH 中 bash 解析到
+  `C:\Windows\System32\bash.exe`（WSL）无法访问 E: 路径，且 demo 目标未构建）；② `tunnel_public_tls`——
+  **我引入的测试 Windows 适配缺陷**（`_WIN32` 下跳过 `setenv` 仍断言 true），已修：`SetEnv/UnsetEnv`
+  跨平台 helper（Windows `_putenv_s`）；**Windows 侧重编跑 6 checks/0 通过**。
+- **工具链结论**：GCC 8.1.0（`D:\MinGW_win64`）不可用（libstdc++ 缺浮点 `<charconv>`，`reflect/json.cpp` 编译失败）；
+  必须 GCC ≥ 11，本轮用 **13.2.0**（`D:\mingw64-13`）。
+- **遗留**：MSVC 本轮未跑；`go2cpp_rpc_websocket_test` 被 `NOT WIN32` 排除（依赖 AF_UNIX socketpair），
+  wss 在 Windows 仅有静态证据（`websocket_transport.hpp` 返回 `kUnimplemented`）；`tls_alpn_test.exe` 构建成功但
+  ctest 仅 UNIX 注册。
