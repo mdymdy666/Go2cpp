@@ -441,7 +441,7 @@ RTT 只占约 0.1%，说明瓶颈在 syscall 与线程唤醒，不在协议。
 | `go2cpp_rpc_test` | 基本类型/大载荷/错误码、超时与恢复、异步取消、非流式取消传播、有界队列、handler 异常隔离、8 客户端 × 4 线程 1e5 次并发、1e6 次延迟 p50/p99、伪造 call_id、断连 |
 | `go2cpp_rpc_stream_test` | 1000 条推流顺序、接收超时后续读、取消传播到服务端、64 帧背压上限、同连接 4 条流、断连唤醒 |
 | `go2cpp_rpc_cross_test` | 载荷 golden 字节、帧头布局、半包重组、关闭端口错误域、socket 错误映射、AF_UNIX 读写/EOF、`SocketHandle` 位宽；并运行 A2 压力场景 |
-| `go2cpp_rpc_websocket_test` | 真实 WebSocket 握手（socketpair）+ 调用 + 流 + 心跳 + 关闭（74 checks） |
+| `go2cpp_rpc_websocket_test` | 真实 WebSocket 握手（socketpair）+ 调用 + 流 + 心跳 + 关闭；另有 ws/wss URL 解析 19 断言与 **wss TLS 握手 E2E**（自签 EC + RPC 调用）——共 **105 checks**（2026-11-27 核对；wss 仅 POSIX） |
 | `go2cpp_rpc_bench` | 序列化 1e7、协议层 1e7、TCP echo 下限、RPC 20 万/1e6、前/后对比 |
 
 复现（2026-11-17 实测：4 个 ctest + websocket 全绿）：

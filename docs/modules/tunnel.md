@@ -177,6 +177,17 @@ python3 scripts/tunnel_ci.py --ctest-timeout 120   # 测试挂起时 2 分钟快
 | 6 安全② | 同名子域二次注册 | 服务端日志 `already in use`，第二个 client 非 0 退出 |
 | 7 安全③ | `--data-conns 2` | 服务端日志「明文 token 兼容路径」计数 = 0，且数据连接确实建立（`数据连接 +1` ≥ 2） |
 
+2026-11-27 新增 ctest `tunnel_public_tls`（`go2cpp_tunnel_public_tls_test`，
+`tests/tunnel/test_public_tls.cpp`，注册见 `cmake/Go2CppTunnel.cmake:146-151`，LABELS `tunnel`、
+TIMEOUT 60）：断言 `public_tls()` 与 `GO2CPP_TUNNEL_TLS` / `PORTS` 三种组合的映射。定向运行：
+
+```bash
+ctest --test-dir .build-tunnel-ci -R '^tunnel_public_tls$' --output-on-failure
+```
+
+同目录共注册 `tunnel` / `mux_session` / `tunnel_api` / `tunnel_public_tls` 四项
+（`cmake/Go2CppTunnel.cmake:121/132/143/151`）。
+
 - 端口全部由内核临时端口分配（`bind(0)`），不占用 7443/8443；子域、token 每次随机，
   可与其它任务并行运行。
 - 所有子进程（本地 target / server / client）在 `finally` 中 terminate→kill；失败保留

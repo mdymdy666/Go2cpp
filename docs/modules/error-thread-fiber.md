@@ -234,6 +234,15 @@ ctest --test-dir /tmp/error-align-build --output-on-failure
   通过；全量失败数与改动前基线一致（仅 `test_spin_mutex` 的直方图计数断言
   5 处，属既有失败，与本次改动无关）。
 
+**2026-11-27 新增 `error_deep_join`**：`tests/error/test_error_deep_join.cpp` → 可执行
+`error_deep_join_test`，ctest 名 `error_deep_join`（`tests/error/CMakeLists.txt:261-270`，
+TIMEOUT 300）。回归 `JoinError::Message()` 深链展平：小规模嵌套的展平顺序 / 空文本跳过 /
+与 `WrappedError` 混排语义不变；10 万层与 100 万层 Join 链不崩溃；`UnwrapAll(0)` 仍为迭代实现。定向运行：
+
+```bash
+ctest --test-dir /tmp/error-align-build -R '^error_deep_join$' --output-on-failure
+```
+
 ### 6.3 DSO 场景
 
 主构建是 `BUILD_SHARED_LIBS=ON`，`defer` 的实现位于

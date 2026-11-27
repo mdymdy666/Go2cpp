@@ -67,6 +67,20 @@ HTTP/1（`go2cpp_tests` 内含）、HTTP/2（hpack/frame/stream_state/connection
 TLS（`tls_alpn`）、WS/SSE（独立用例）。HTTP/2 纯协议测试可脱离 runtime 单独编译
 运行（见 [http2.md](http2.md) 的实测数据）。
 
+### 5.1 协议微基准：`go2cpp_bench_net_protocols`（2026-11-27 新增）
+
+`tests/bench/bench_net_protocols.cpp` → `go2cpp_bench_net_protocols`（`cmake/Go2CppTests.cmake:749`，
+**不注册 ctest**）：
+
+```bash
+ninja -C .build-netbench go2cpp_bench_net_protocols -j4
+taskset -c 2 ./.build-netbench/go2cpp_bench_net_protocols 200000 3
+```
+
+实测（2026-11-27，WSL2 Release，N=200000、n=3、`taskset -c 2`、loadavg 1.57/0.87/1.02）：
+ws-send **137174.78 msg/s**（CV 1.46%）、sse-parse **2210.35 MB/s**（CV 2.27%）、
+h2-headers **722.24 ns/op**（CV 2.09%）、h2-data **50.07 ns/op**（CV 1.83%）。
+
 ## 6. 相关文档
 
 - 旧 [network.md](../network.md) 已部分合并至本文与子模块文档；

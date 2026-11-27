@@ -199,6 +199,20 @@ cap0 的剩余成本主要是每消息两次 Fiber 切换（约 100 ns 量级，
 80–110 ns 预估的原因即在此（切换本身占主导，`Channel` 的 146 ns 里也只有
 约 25 ns 是原子/锁/futex）。cap64 的 8.8 ns 已低于 10.3 ns 对照。
 
+### 9.1 独立 bench：`go2cpp_fiber_channel_bench`（2026-11-27 新增）
+
+`tests/concurrency/bench_fiber_channel.cpp` → `go2cpp_fiber_channel_bench`
+（`cmake/Go2CppTests.cmake:1771`，**不注册 ctest**）：
+
+```bash
+ninja -C .build-fcbench go2cpp_fiber_channel_bench -j4
+taskset -c 2 ./.build-fcbench/go2cpp_fiber_channel_bench 200000 5
+```
+
+空载 5 轮（2026-11-27）：`fiber-fc-cap0` **107.97 ns**（CV 1.2%）、`fiber-fc-cap64` **8.89 ns**
+（CV 10.6%）、`fc-try-1T` **3.66 ns**，`bad=0`；与同窗口 `go2cpp_fast_channel_bench` 的
+`fiber-fc-*` 行一致（108.73 / 8.82）。
+
 ## 10. 风险与边界
 
 1. `Task` 体积 328 → 352（+24B，+7.3%）：10^6 G 约 +24MB，可接受；

@@ -193,6 +193,20 @@ ctest -R '^bento_(transport|frame|heartbeat|backoff|relay|stream_fragment|ipv6|c
 
 > 本文编写期间未重新执行 ctest。「已验证」的结论只来自仓库文档 `bento-modules.md` 的既有记录：`ctest -R bento` 48 项（47 通过 + `bento_netem` SKIP，2026-10-28 实测，见 `codex.md` §28；app 层构建另有 59/59 记录，§27）。表中「实测」数字是本次用 `grep -c 'CHECK('` 统计的**源码断言行数**，与运行期断言计数不同（循环与 fuzz 会把一行断言执行多次）。
 
+### 6.1 bench：`go2cpp_bento_link_bench`（2026-11-27 新增）
+
+`tests/bento/bench_bento_link.cpp` → `go2cpp_bento_link_bench`（`cmake/Go2CppBento.cmake:639-650`，
+**不注册 ctest**）。LinkServer + PeerHub 单进程 UDP 回环（`127.0.0.1:0`，200k × 256B 可靠 STREAM，
+逐条校验 seq/长度/魔数/填充）：
+
+```bash
+ninja -C .build-bentobench go2cpp_bento_link_bench -j4
+taskset -c 2 ./.build-bentobench/go2cpp_bento_link_bench 200000 5
+```
+
+实测（2026-11-27，WSL2 12 核非空载，loadavg 1.12/0.67/0.49 → 1.47/0.77/0.53）：median
+**131401 msg/s / 32.08 MiB/s**，`bad=0`，CV **4.78%**（n=5，min 126635 / max 140362）。
+
 ## 7. 示例
 
 ### 示例 1：TCP 传输 + 帧编解码 + 心跳（单线程，已实测编译运行）

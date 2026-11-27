@@ -287,7 +287,7 @@
 ## 十二、报告 / 计划 / 审计（入口）
 
 `docs/reports/`（50 篇）、`docs/audit/`（37 篇）、`docs/plans/`（3 篇）位于 `docs/` 子目录，各目录有 `README.md`
-或本表入口；逐篇摘要以目录自索引为准，本索引只登记入口与 2026-11-03 新增的关键文档。
+或本表入口；逐篇摘要以目录自索引为准，本索引只登记入口、2026-11-03 新增的关键文档与 2026-11-27 T3 关键报告。
 
 | 文档 | 一句话说明 | 状态 |
 | --- | --- | --- |
@@ -302,6 +302,14 @@
 | [plans/autopilot-progress.md](plans/autopilot-progress.md) | Autopilot 自动推进进度板（15 分钟一轮、总目标三阶段） | 现行（滚动更新） |
 | [plans/project-cognition-2026-11-08.md](plans/project-cognition-2026-11-08.md) | **项目认知基线**：规模/模块地图/依赖分层/构建与门禁/主线状态/文档债/任务池（2026-11-08 实测） | 现行（2026-11-08） |
 | [plans/g1-feedback-design.md](plans/g1-feedback-design.md) | G1 延迟梯度 BWE 的反馈通道方案对比（ACK 单点 / 新帧 transport-cc / 复用 ACK 加到达时间表），含 5 步落地与未决问题 | 现行（2026-11-08） |
+| [reports/t3/arch-debt-evaluation-2026-11-27.md](reports/t3/arch-debt-evaluation-2026-11-27.md) | 架构债评估（C12/C14/C15/C16/C17）：5 项原「不修」改为评估 + 决策（暂不修，给触发条件与最小切口），数字为 2026-11-27 对当前 HEAD 的 grep 实测 | 现行（2026-11-27） |
+| [reports/t3/windows-host-verify-2026-11-27.md](reports/t3/windows-host-verify-2026-11-27.md) | Windows 主机侧构建与测试验证（MinGW-w64 GCC 13.2.0 + Ninja）：OpenSSL 缺失 → TLS transport OFF、tunnel 走 Windows Schannel 的取舍 | 现行（2026-11-27） |
+| [reports/t3/untested-modules-panorama-2026-11-27.md](reports/t3/untested-modules-panorama-2026-11-27.md) | 未覆盖组可测试性/门禁盘点（只读）：`ctest -N` 注册数、条件开关出处、最轻用例抽跑 | 现行（2026-11-27） |
+| [reports/t3/tunnel-codec-v2-design.md](reports/t3/tunnel-codec-v2-design.md) | tunnel 协议 v2 多态 Codec（AEAD）设计与迁移：token 不上明文线、codec_id 可演进、未知/解密失败 fail-closed | 现行（2026-11-27） |
+| [reports/t3/five-dim-acceptance-2026-11-27.md](reports/t3/five-dim-acceptance-2026-11-27.md) | 全模块五维验收审查：五维评级 A/A-/B+/B/C/U，依据四组巡检 + 三份未覆盖组补审 | 现行（2026-11-27） |
+| [reports/t3/five-dim-app-bento-frame.md](reports/t3/five-dim-app-bento-frame.md) | 未覆盖组 1 五维验收：bento / frame（app 不在本次范围） | 现行（2026-11-27） |
+| [reports/t3/five-dim-goapi-monitor-rdnet-cache-bufio.md](reports/t3/five-dim-goapi-monitor-rdnet-cache-bufio.md) | 未覆盖组 2 五维验收：go_api / monitor / rd_net / cache / bufio | 现行（2026-11-27） |
+| [reports/t3/five-dim-media-leveldb-distributed.md](reports/t3/five-dim-media-leveldb-distributed.md) | 条件关闭组五维验收：media / leveldb / distributed | 现行（2026-11-27） |
 
 > `docs/reports/` 内 2026-10-30 五篇为历史快照，定性见第十节「过时」；`asm-*.md`/`vs-*.md` 逐篇摘要见
 > `reports/README.md`，本索引不重复。

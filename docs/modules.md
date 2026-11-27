@@ -75,6 +75,20 @@
 运行时会话的测试还须在 `tests/test_main.cpp` 注册以支持 `GO2CPP_TEST_FILTER`，
 示例须登记进 `example/README.md` 的速查表。
 
+### 4.1 bench 目标（2026-11-27 新增 8 个）
+
+2026-11-27 新增 8 个 bench 目标，**均不注册 ctest**，按 bench 惯例只构建可执行文件，
+手工 `taskset` 绑核运行；目标名、源文件与运行命令见各模块文档的「测试/性能」节：
+
+`go2cpp_fiber_channel_bench`（`tests/concurrency/bench_fiber_channel.cpp`）、
+`go2cpp_frame_bench`（`tests/frame/bench_frame.cpp`）、
+`go2cpp_bento_link_bench`（`tests/bento/bench_bento_link.cpp`）、
+`go2cpp_rd_net_bench`（`tests/rd_net/bench_rd_net.cpp`）、
+`go2cpp_config_bench`（`tests/bench/bench_config.cpp`）、
+`go2cpp_bench_net_protocols`（`tests/bench/bench_net_protocols.cpp`）、
+`go2cpp_bench_p2p_relay`（`tests/bench/bench_p2p_relay.cpp`）、
+`go2cpp_bench_debug_overhead`（`tests/debug/bench_debug_overhead.cpp`）。
+
 ## 附：`os` 模块的接入状态
 
 **现状（`HEAD e2a5dec` 实测）**：`os` 已是正式模块，早期待办的五个步骤全部落地：
