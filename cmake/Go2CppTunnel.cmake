@@ -141,6 +141,15 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_tunnel_api_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME tunnel_api COMMAND go2cpp_tunnel_api_test)
+
+    # P2：public_tls() 与 TLS env 的映射（此前无任何断言）。
+    add_executable(go2cpp_tunnel_public_tls_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/tunnel/test_public_tls.cpp)
+    target_link_libraries(go2cpp_tunnel_public_tls_test PRIVATE go2cpp_tunnel)
+    target_compile_options(go2cpp_tunnel_public_tls_test PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    add_test(NAME tunnel_public_tls COMMAND go2cpp_tunnel_public_tls_test)
+    set_tests_properties(tunnel_public_tls PROPERTIES LABELS tunnel TIMEOUT 60)
     set_tests_properties(tunnel_api PROPERTIES LABELS tunnel TIMEOUT 120)
 
     # 数据面吞吐/延迟基准：不注册 ctest（8 MiB 往返、耗时且随机器负载变化），

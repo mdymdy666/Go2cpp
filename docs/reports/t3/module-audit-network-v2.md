@@ -68,7 +68,7 @@
 
 | 模块 | API 面 | 覆盖 | 未覆盖清单（本轮复核） |
 |---|---|---|---|
-| tunnel | Server/Client/Protocol/ACL | `test_api_coverage.cpp` 92 checks + 52 功能用例（5,501,130 checks） | `TunnelServer::public_tls()` 无断言（`grep -rn public_tls tests/` 0 命中）；`/__tunnel__/*` 无 Host 约束用例（测试固化旧行为） |
+| tunnel | Server/Client/Protocol/ACL | `test_api_coverage.cpp` 92 checks + 52 功能用例（5,501,130 checks）+ `test_public_tls.cpp`（6 checks） | `public_tls()` 已补断言（2026-11-27：默认 false / TLS 全端口 true / 端口不匹配 false，变异红→绿）；`/__tunnel__/*` Host 约束已补用例（`614832b`） |
 | rpc | Client/Server/Stream/Registry/Transport | `test_rpc_api_surface.cpp` 184 checks + protocol 206 + rpc 166 | `WebSocketTransport` 无 wss/TLS；自定义 Transport 的 Close 唤醒契约无测试 |
 | p2p | stun/turn/ice/channel/transport/signaling | `test_public_api_surface.cpp` 26 checks + 9 套 E2E（本轮未全跑） | `SignalingClient` 仅头文件内联，无网络 E2E；`RelayServer` 无鉴权按设计不测 |
 | relay | hub/lease/relay_pipe/splice_pipe | `relay_pipe_test`、`relay_lease_test` 通过 | `splice_pipe` 无独立用例（经 relay_pipe 间接覆盖） |
