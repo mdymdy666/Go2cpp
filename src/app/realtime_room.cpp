@@ -21,6 +21,7 @@
 #include "go2cpp/logging/log.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -50,7 +51,14 @@ class Conn {
           m_send(std::move(send)),
           m_cap(cap == 0 ? 1 : cap) {}
 
-    ~Conn() { Stop(); }
+    ~Conn() {
+        Stop();
+        // 兜底：任何未覆盖的路径（启动失败、异常）都不能让 joinable 的
+        // std::thread 在析构时触发 std::terminate。
+        if (m_thread.joinable()) {
+            m_thread.detach();
+        }
+    }
 
     Conn(const Conn&) = delete;
     Conn& operator=(const Conn&) = delete;
@@ -62,6 +70,7 @@ class Conn {
             return;
         }
         m_thread = std::thread([this] { SendLoop(); });
+        m_thread_id.store(m_thread.get_id(), std::memory_order_release);
     }
 
     /// @brief 入队一条消息；队列满则标记踢出并返回 false。
@@ -91,6 +100,9 @@ class Conn {
     }
 
     /// @brief 请求停止并 join 发送线程（幂等），返回时 `SendFn` 不会再被调用。
+    ///
+    /// 在发送线程内（`SendFn` 回调里 `Leave`/`CloseAll`）调用时不能 join 自己：
+    /// 此时 detach，并由 `RoomHub` 的 retired 列表等线程真正退出后再析构。
     void Stop() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -98,8 +110,28 @@ class Conn {
             m_queue.clear();
         }
         m_cv.notify_all();
-        if (m_thread.joinable() && m_thread.get_id() != std::this_thread::get_id()) {
+        if (!m_thread.joinable()) {
+            return;
+        }
+        if (m_thread.get_id() == std::this_thread::get_id()) {
+            m_thread.detach();
+        } else {
             m_thread.join();
+        }
+    }
+
+    /// @brief 当前线程是否就是该连接的发送线程。
+    bool OnSendThread() const noexcept {
+        return m_thread_id.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+
+    /// @brief 发送线程是否已真正退出（最后一次访问成员之后才置位）。
+    bool exited() const noexcept { return m_exited.load(std::memory_order_acquire); }
+
+    /// @brief 等待 detach 的发送线程退出；仅用于回收前，避免 UAF。
+    void WaitExited() const {
+        while (!m_exited.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
 
@@ -119,6 +151,15 @@ class Conn {
 
    private:
     void SendLoop() {
+        struct ExitFlag {
+            Conn* self;
+            ~ExitFlag() {
+                // 先置 finished（房间表据此摘除），最后置 exited（延迟回收
+                // 据此判定线程已不再访问 this）；exited 之后不再碰任何成员。
+                self->m_finished.store(true, std::memory_order_release);
+                self->m_exited.store(true, std::memory_order_release);
+            }
+        } exit_flag{this};
         for (;;) {
             std::string message;
             {
@@ -127,7 +168,6 @@ class Conn {
                     return m_stopping.load(std::memory_order_acquire) || !m_queue.empty();
                 });
                 if (m_stopping.load(std::memory_order_acquire)) {
-                    m_finished.store(true, std::memory_order_release);
                     return;
                 }
                 message = std::move(m_queue.front());
@@ -149,7 +189,6 @@ class Conn {
                     m_queue.clear();
                 }
                 m_cv.notify_all();
-                m_finished.store(true, std::memory_order_release);
                 return;
             }
             m_sent.fetch_add(1, std::memory_order_relaxed);
@@ -168,6 +207,8 @@ class Conn {
     std::atomic<bool> m_overflow{false};
     std::atomic<bool> m_finished{false};
     std::atomic<std::uint64_t> m_sent{0};
+    std::atomic<std::thread::id> m_thread_id{};
+    std::atomic<bool> m_exited{false};
     std::thread m_thread;
 };
 
@@ -205,11 +246,41 @@ struct RoomHub::Impl {
     std::map<ConnId, std::string> room_of;
     ConnId next_id{1};
     std::size_t send_queue_cap{256};
+    // 在发送线程内移除的连接：线程仍持有 this，必须等 exited 后才能释放。
+    std::vector<std::shared_ptr<Conn>> retired;
+
+    std::vector<std::shared_ptr<Conn>> TakeRetiredReadyLocked() {
+        std::vector<std::shared_ptr<Conn>> ready;
+        for (auto it = retired.begin(); it != retired.end();) {
+            if ((*it)->exited()) {
+                ready.push_back(std::move(*it));
+                it = retired.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return ready;
+    }
 };
 
 RoomHub::RoomHub(RoomConfig cfg) : m_impl(std::make_unique<Impl>(cfg)) {}
 
-RoomHub::~RoomHub() { CloseAll(); }
+RoomHub::~RoomHub() {
+    CloseAll();
+    // 自线程移除的连接是 detach 的：等它们真正退出后再销毁 hub，避免 UAF。
+    for (;;) {
+        std::vector<std::shared_ptr<Conn>> ready;
+        {
+            std::lock_guard<std::mutex> lock(m_impl->mutex);
+            ready = m_impl->TakeRetiredReadyLocked();
+            if (m_impl->retired.empty()) {
+                break;
+            }
+        }
+        ready.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
 
 /**
  * @brief 新建一个连接对象加入房间，并在锁外启动其发送线程，返回连接 id。
@@ -290,9 +361,18 @@ void RoomHub::Leave(ConnId id) {
         }
         m_impl->room_of.erase(index);
     }
-    if (removed) {
-        removed->Stop();  // 锁外 join：不拖住其它房间的广播/加入。
+    if (!removed) {
+        return;
     }
+    // 发送线程内调用（SendFn 里 Leave）：不能 join 自己，detach 后交给 hub
+    // 延迟回收；否则局部 shared_ptr 析构会在该线程上触发 std::terminate。
+    if (removed->OnSendThread()) {
+        removed->Stop();
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        m_impl->retired.push_back(std::move(removed));
+        return;
+    }
+    removed->Stop();  // 锁外 join：不拖住其它房间的广播/加入。
 }
 
 /**
@@ -332,6 +412,13 @@ std::size_t RoomHub::Broadcast(std::string_view room, std::string_view message) 
         finished = m_impl->TakeFinishedLocked();
     }
     finished.clear();  // 锁外释放：析构会 join 已退出的发送线程。
+    // 延迟回收已退出的自线程连接（exited 之后线程不再访问 Conn）。
+    std::vector<std::shared_ptr<Conn>> retired_ready;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        retired_ready = m_impl->TakeRetiredReadyLocked();
+    }
+    retired_ready.clear();
     return queued;
 }
 
@@ -376,12 +463,27 @@ void RoomHub::CloseAll() {
         m_impl->rooms.clear();
         m_impl->room_of.clear();
     }
+    std::vector<std::shared_ptr<Conn>> retired;
     for (const auto& conn : all) {
-        if (conn) {
-            conn->Stop();
+        if (!conn) {
+            continue;
+        }
+        const bool self_thread = conn->OnSendThread();
+        conn->Stop();
+        if (self_thread) {
+            retired.push_back(conn);  // Stop 已 detach，不能在本线程等待自己。
         }
     }
     all.clear();
+    std::vector<std::shared_ptr<Conn>> ready;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        for (auto& conn : retired) {
+            m_impl->retired.push_back(std::move(conn));
+        }
+        ready = m_impl->TakeRetiredReadyLocked();
+    }
+    ready.clear();
 }
 
 }  // namespace go2cpp::app::realtime

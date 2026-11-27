@@ -48,11 +48,60 @@
 #include <sstream>
 #include <iostream>
 #include <string_view>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <thread>
+#include <unordered_map>
 
 #include "go2cpp/platform/atomic_file.hpp"
 namespace go2cpp::config {
 namespace {
+
+// ---------------------------------------------------------------------------
+// 监听线程生命周期状态（按 Config 实例隔离，避免改动公开头文件布局）
+// ---------------------------------------------------------------------------
+// generation：每次启动/停止都递增；线程持有自己的代际快照，发现变化即退出。
+// 这是「停止后立刻重启」不会被旧线程复活的唯一保证（只靠 m_watching 会被
+// 新 StartWatcher 重新置 true，旧线程于是继续轮询旧 path）。
+// active：仍在运行（且可能访问 Config 成员）的线程数；线程退出时最后递减，
+// 析构方以 active==0 判定「不会再有线程访问 this」，然后才销毁成员。
+struct WatcherRuntime {
+    std::atomic<std::uint64_t> generation{0};
+    std::atomic<int> active{0};
+    std::atomic<std::thread::id> thread_id{};
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+};
+
+std::mutex& WatcherRegistryMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+// 故意用 new 泄漏容器：静态析构顺序不可控，监听线程可能比 registry 活得久。
+// 容器不持有 Config 资源，规模与 Config 实例数同级。
+std::unordered_map<const Config*, std::shared_ptr<WatcherRuntime>>& WatcherRegistry() {
+    static auto* registry =
+        new std::unordered_map<const Config*, std::shared_ptr<WatcherRuntime>>();
+    return *registry;
+}
+
+std::shared_ptr<WatcherRuntime> WatcherStateFor(const Config* config) {
+    std::lock_guard<std::mutex> lock(WatcherRegistryMutex());
+    auto& slot = WatcherRegistry()[config];
+    if (!slot) {
+        slot = std::make_shared<WatcherRuntime>();
+    }
+    return slot;
+}
+
+void EraseWatcherState(const Config* config) {
+    std::lock_guard<std::mutex> lock(WatcherRegistryMutex());
+    WatcherRegistry().erase(config);
+}
 
 /// 去掉首尾 `" \t\r\n"`（委托 `AsciiTrim`，字节集合显式给出）。
 std::string Trim(std::string value) { return AsciiTrim(value, " \t\r\n"); }
@@ -612,7 +661,19 @@ Config& Config::Instance() {
     return instance;
 }
 
-Config::~Config() { StopWatcher(); }
+Config::~Config() {
+    StopWatcher();
+    // 兜底等待此前因「监听线程内重启」而 detach 的旧线程：StopWatcher 在
+    // 非监听线程上已 join/等待，这里再以 active==0 确认无人还能访问 this。
+    const auto state = WatcherStateFor(this);
+    if (state->thread_id.load(std::memory_order_acquire) != std::this_thread::get_id()) {
+        std::unique_lock<std::mutex> done_lock(state->done_mutex);
+        state->done_cv.wait(done_lock, [&state] {
+            return state->active.load(std::memory_order_acquire) == 0;
+        });
+    }
+    EraseWatcherState(this);
+}
 
 ConfigVarBase::ptr Config::LookupBase(const std::string& name) const {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -812,9 +873,28 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
         if (error) *error = "配置监听路径或周期无效";
         return false;
     }
-    // step1: 生命周期锁保护 std::thread 对象；先确保旧线程已退出
-    std::lock_guard<std::mutex> lifecycle_lock(m_watcher_lifecycle_mutex);
-    stop_watcher_locked();
+    // step1: 生命周期锁保护 std::thread 对象；先确保旧线程已退出。
+    // 监听线程内重启（用户监听器里调用 StartWatcher）不能 join 自己，也不能
+    // 阻塞在生命周期锁上——另一线程可能正持锁 join 自己。
+    const auto state = WatcherStateFor(this);
+    const bool self_thread =
+        state->thread_id.load(std::memory_order_acquire) == std::this_thread::get_id();
+    std::unique_lock<std::mutex> lifecycle_lock(m_watcher_lifecycle_mutex, std::defer_lock);
+    if (self_thread) {
+        if (!lifecycle_lock.try_lock()) {
+            if (error) *error = "监听线程内重启失败：另一个线程正在停止监听";
+            return false;
+        }
+        // 旧线程就是自己：递增 generation 让自己在回调返回后退出，detach
+        // 避免 std::thread 仍 joinable；active 计数保证析构方等到真正退出。
+        state->generation.fetch_add(1, std::memory_order_acq_rel);
+        m_watching.store(false, std::memory_order_release);
+        m_watcher_cv.notify_all();
+        if (m_watcher.joinable()) m_watcher.detach();
+    } else {
+        lifecycle_lock.lock();
+        stop_watcher_locked();
+    }
     // step2: 启动前就有编辑锁时直接失败，避免把半文件当作初始配置
     bool edit_locked = false;
     if (!IsEditLocked(path, &edit_locked, error)) return false;
@@ -830,22 +910,39 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
     }
     // step3: 初始加载失败不启动线程；调用方会看到具体错误
     if (!LoadFromFile(path, error)) return false;
+    // step4: 新线程使用独立代际；旧线程（含已 detach 的）看到代际变化后退出。
+    const std::uint64_t generation =
+        state->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_watching.store(true, std::memory_order_release);
-    // step4: m_watching 先置位，线程启动后即可看到运行状态
-    m_watcher = std::thread([this, path, interval, initial_stamp]() mutable {
+    m_watcher = std::thread([this, path, interval, initial_stamp, state, generation]() mutable {
+        struct ActiveGuard {
+            std::shared_ptr<WatcherRuntime> runtime;
+            explicit ActiveGuard(std::shared_ptr<WatcherRuntime> value) : runtime(std::move(value)) {
+                runtime->active.fetch_add(1, std::memory_order_acq_rel);
+            }
+            ~ActiveGuard() {
+                // 最后一次访问 Config 之后才递减；此后只碰 runtime。
+                runtime->active.fetch_sub(1, std::memory_order_acq_rel);
+                runtime->done_cv.notify_all();
+            }
+        } guard(state);
         auto stamp = initial_stamp;
         // 锁从非空变为空时必须强制尝试一次，即使文件系统的时间戳和大小
         // 没有变化；这样同尺寸原子替换也不会被旧基准短路。
         bool retry_pending = false;
-        while (m_watching.load(std::memory_order_acquire)) {
+        const auto stop_requested = [this, &state, generation] {
+            return !m_watching.load(std::memory_order_acquire) ||
+                   state->generation.load(std::memory_order_acquire) != generation;
+        };
+        while (!stop_requested()) {
             // 条件变量让停止监听操作立即唤醒，不必等待一个完整刷新周期。
             std::unique_lock<std::mutex> wait_lock(m_watcher_mutex);
             // step5: 条件变量让 StopWatcher 立即唤醒，不必等满一个周期
-            m_watcher_cv.wait_for(wait_lock, interval, [this] {
-                return !m_watching.load(std::memory_order_acquire);
+            m_watcher_cv.wait_for(wait_lock, interval, [&stop_requested] {
+                return stop_requested();
             });
             wait_lock.unlock();
-            if (!m_watching.load(std::memory_order_acquire)) break;
+            if (stop_requested()) break;
             // step6: 锁非空时不能读文件；置 retry_pending 保证锁释放后会重试
             bool edit_locked = false;
             std::string lock_error;
@@ -877,8 +974,7 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
             } catch (const std::exception& exception) {
                 // 监听器属于用户扩展点，异常不能逃出配置监听线程；
                 // 记录本次失败后继续监视后续文件变化。
-                std::cerr << "Go2Cpp 配置监听器异常: " << exception.what()
-                          << '\n';
+                std::cerr << "Go2Cpp 配置监听器异常: " << exception.what() << '\n';
                 retry_pending = true;
             } catch (...) {
                 std::cerr << "Go2Cpp 配置监听器抛出未知异常\n";
@@ -886,19 +982,43 @@ bool Config::StartWatcher(const std::string& path, std::chrono::milliseconds int
             }
         }
     });
+    state->thread_id.store(m_watcher.get_id(), std::memory_order_release);
     return true;
 }
 
 void Config::stop_watcher_locked() noexcept {
+    const auto state = WatcherStateFor(this);
+    // 代际递增是「让旧线程（包括已 detach 的）退出」的唯一信号：只置
+    // m_watching 会被紧随其后的 StartWatcher 重新置 true，旧线程因此复活。
+    state->generation.fetch_add(1, std::memory_order_acq_rel);
     m_watching.store(false, std::memory_order_release);
     m_watcher_cv.notify_all();
     if (m_watcher.joinable()) {
-        if (m_watcher.get_id() == std::this_thread::get_id()) m_watcher.detach();
-        else m_watcher.join();
+        if (state->thread_id.load(std::memory_order_acquire) == std::this_thread::get_id()) {
+            // 防御：StopWatcher 已把自线程分流，这里只做兜底，避免 join 自己。
+            m_watcher.detach();
+        } else {
+            m_watcher.join();
+        }
     }
+    state->thread_id.store(std::thread::id{}, std::memory_order_release);
+    // 等待此前自线程重启时 detach 的旧线程全部退出（active 归零）。
+    std::unique_lock<std::mutex> done_lock(state->done_mutex);
+    state->done_cv.wait(done_lock, [&state] {
+        return state->active.load(std::memory_order_acquire) == 0;
+    });
 }
 
 void Config::StopWatcher() {
+    const auto state = WatcherStateFor(this);
+    if (state->thread_id.load(std::memory_order_acquire) == std::this_thread::get_id()) {
+        // 监听线程（用户监听器）内停止：join 自己会死锁，也不能拿生命周期锁
+        // （另一线程可能正持锁 join 自己）。只发停止信号，线程在回调返回后退出。
+        state->generation.fetch_add(1, std::memory_order_acq_rel);
+        m_watching.store(false, std::memory_order_release);
+        m_watcher_cv.notify_all();
+        return;
+    }
     std::lock_guard<std::mutex> lifecycle_lock(m_watcher_lifecycle_mutex);
     stop_watcher_locked();
 }

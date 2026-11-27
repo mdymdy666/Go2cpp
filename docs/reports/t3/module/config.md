@@ -84,7 +84,7 @@
 
 | # | P | 位置 | 缺陷 | 影响 | 建议修法 |
 |---|---|---|---|---|---|
-| D-01 | **P1** | `src/config/config.cpp:851-858`（`stop_watcher_locked` 自线程 `detach`）、`config.cpp:769-849`（`StartWatcher`） | **监听线程内停止后重启会产生双监听线程 / 析构期 UAF**：`ConfigVar` 的监听器在监听线程内执行（`LoadFromFile → LoadFromIni → NotifyPending`）；回调里调用 `StopWatcher()` 时 `m_watcher.get_id() == this_thread::get_id()` 走 `detach` 而不是 `join`。随后调用方再 `StartWatcher` 会把 `m_watching` 重新置 true，已 detach 的旧线程在循环顶（`config.cpp:799`）重新读到 true，继续用旧的 `path/stamp` 轮询，与新线程并存；`m_watcher` 只能 join 新线程，旧线程在 `Config` 析构后仍访问 `m_watching/m_watcher_cv` | 回调内切换监听路径（运维脚本停止再启动）会导致两个线程竞争加载同一/不同文件、`stamp` 基准各自独立；进程退出时旧线程成为 use-after-free，且无任何日志 | 自线程停止时不要 detach：置 per-thread 退出标志并让线程自己退出，`StartWatcher` 等待旧线程真正结束（generation + joinable 检测）；或运行时检测「回调内 StopWatcher」直接拒绝并写 error，文档禁止该用法 |
+| D-01 | **P1** | `src/config/config.cpp:851-858`（`stop_watcher_locked` 自线程 `detach`）、`config.cpp:769-849`（`StartWatcher`） | **监听线程内停止后重启会产生双监听线程 / 析构期 UAF**：`ConfigVar` 的监听器在监听线程内执行（`LoadFromFile → LoadFromIni → NotifyPending`）；回调里调用 `StopWatcher()` 时 `m_watcher.get_id() == this_thread::get_id()` 走 `detach` 而不是 `join`。随后调用方再 `StartWatcher` 会把 `m_watching` 重新置 true，已 detach 的旧线程在循环顶（`config.cpp:799`）重新读到 true，继续用旧的 `path/stamp` 轮询，与新线程并存；`m_watcher` 只能 join 新线程，旧线程在 `Config` 析构后仍访问 `m_watching/m_watcher_cv` | 回调内切换监听路径（运维脚本停止再启动）会导致两个线程竞争加载同一/不同文件、`stamp` 基准各自独立；进程退出时旧线程成为 use-after-free，且无任何日志 | 自线程停止时不要 detach：置 per-thread 退出标志并让线程自己退出，`StartWatcher` 等待旧线程真正结束（generation + joinable 检测）；或运行时检测「回调内 StopWatcher」直接拒绝并写 error，文档禁止该用法。**✅ 已修（C44，2026-11-27）**：`config.cpp` 实现层新增 per-Config `WatcherRuntime`（generation/active/thread_id，不改公开头文件）；线程持代际快照，Start/Stop 递增代际使旧线程退出；自线程 Stop 只发信号，非自线程 Stop/析构 join + 等 active 归零；自线程 Start detach 旧线程并由 active 兜底。验证：`test_config_api.cpp::ScenarioWatcherRestartFromListener` 79 checks / 0 failures；变异删 generation 校验 → 旧线程复活 2 条红 |
 | D-02 | **P2** | `config.cpp:600-696`（`LoadFromIni` 只持 `m_transaction_mutex`）、`config.hpp:223-257`（`SetValue` 不取事务锁）、`config.hpp:538`（`FromEnv`） | **跨字段校验不受事务锁保护**：`LoadFromIni` 基于 `candidates` 快照跑 `TransactionValidator`，但 `SetValue`/`FromString`/`FromEnv` 不获取 `m_transaction_mutex`；校验通过后、`ApplyString` 写入前，另一线程可改同一批变量，实际写入组合可能违反跨字段约束 | 热加载与运行时改参并发时出现非法组合（如 A<B 约束被破坏），而校验器「通过」不再等价于合法；单变量直接更新依赖调用方为每个变量装 `DirectValidator`，文档未强制 | 文档要求所有参与跨字段约束的变量必须同时装 `DirectValidator`；或让 `SetValue` 也取事务锁（注意递归锁与回调重入）；或 candidates 带版本号并在发布前复核 |
 | D-03 | **P2** | `config.cpp:860-863`（`StopWatcher` 持生命周期锁 join）、`config.cpp:664`（监听器在监听线程内执行）、`config.cpp:829-835` | **监听线程内回调与 StopWatcher 的 join 死锁**：监听线程正在执行用户监听器时，另一个线程调用 `StopWatcher` 会阻塞在 `join`；若该监听器同步等待「StopWatcher 完成」（例如 join 一个负责停止的线程），双方互等；`stop_watcher_locked` 对自线程 detach 也不能解除另一线程的 join 等待 | 退出/重载路径卡死，且无超时；只能靠外部 kill | 文档禁止监听器内同步等待 `StopWatcher`；提供 `StopWatcherFor(timeout)` 或异步停止（置标志后返回，析构时再 join）；至少加调试断言/日志 |
 | D-04 | **P2** | `config.cpp:792-794`（先置 `m_watching=true` 再建线程）、`config.cpp:847-849` | **`m_watching` 与实际线程状态可能不一致**：`m_watching.store(true)` 成功后 `m_watcher = std::thread(...)` 若抛 `std::system_error`（EAGAIN/资源耗尽），`Watching()` 返回 true 但无线程；异常未捕获，`StartWatcher` 以异常而不是 `false` 返回 | 调用方看到 `Watching()==true` 认为热更新已生效；异常路径还可能跳过清理 | 线程创建放 try/catch：失败时回滚 `m_watching=false`、写 error 返回 false；或先创建线程再置位（线程首行等 `m_watching` 置位后再进入循环） |
@@ -101,12 +101,12 @@
 | D-15 | **P3** | `include/go2cpp/config/config_codec.hpp`（vector/JSON 解码循环）、`config.cpp:423-456`（`IniFile::Parse`） | **向量元素数与行长度无上限**：`std::vector<T>` 配置的 JSON 文本元素数不受限，解码内存放大；INI 单行长度也无上限 | 本地可信配置风险低，但配合 `D-08` 可放大内存；错误配置可造成长时间解析 | 给 vector 解码加可配置上限（默认如 1e6）；`Parse` 对单行长度设上限并报行号 |
 | D-16 | **P3** | `config.hpp:223-257`（`SetValue` 先写值再通知）、`config.hpp:313-343`（`ApplyString` 写值、通知延后） | **同一变量两个写入口的监听时序不同**：`SetValue` 在返回前同步通知；`ApplyString` 只写值，通知要等 `NotifyPending`。事务进行中 `SetValue` 会被 `m_pending` 拒绝（`config.hpp:236-239`），但错误文案对调用方不够显式 | 混用两个入口时监听器看到的时序难推理；事务中 `FromEnv` 部分项失败只留下首个错误 | 文档明确「事务进行中直接写会失败」；补一个并发用例钉住该行为（本轮未加，见 §9 残余风险） |
 
-**小结**：P1 × 1（D-01 热更新线程生命周期）、P2 × 8（D-02/D-03/D-05/D-06/D-07/D-08/D-09/D-12）、
+**小结**：P1 × 1（D-01 热更新线程生命周期，**已修 C44**）、P2 × 8（D-02/D-03/D-05/D-06/D-07/D-08/D-09/D-12）、
 P3 × 7。三类重点命中情况：热更新并发 = D-01/D-02/D-03/D-04/D-05；watch 回调异常 =
 D-03/D-12（`watch.hpp` 的 `DispatchPublished`/`Fail` 已把用户回调包在 try/catch 内：
 `watch.hpp:1353-1362`、`watch.hpp:1394-1406`，loader/validator 异常也分别捕获：
 `watch.hpp:1293-1315`，这两处**结论为无问题**）；解析边界 = D-06/D-07/D-08/D-10/D-14/D-15。
-`src` 只读，本轮**未修**；建议排期 D-01 → D-03 → D-05 → D-02 → D-08。
+D-01 已修（C44，2026-11-27，见行内修复记录）；其余 `src` 只读，本轮**未修**；建议排期 D-03 → D-05 → D-02 → D-08。
 
 ## 9. public API 100% 覆盖矩阵
 
@@ -308,7 +308,7 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
    9.4 的 ConfigWatcher 证据以 `ScenarioConfigWatcherSurface` 为主，`Start`（本轮补测
    不启动线程）回指 `test_config_watch.cpp:240` 的实际场景行。后续仍建议给矩阵加
    「类限定」正则，从工具层消除同名歧义。
-3. **未覆盖的运行时形态**：D-01 的「回调内 StopWatcher 后重启」需要专门的并发编排，
+3. **未覆盖的运行时形态**：D-01 的「回调内 StopWatcher 后重启」已由 `ScenarioWatcherRestartFromListener` 覆盖（C44）；其余并发编排（
    本轮未写（会触发源实现缺陷、只能在报告里记录）；D-08 的超大文件需要构造 GB 级输入，
    会拖慢 ctest。
 4. **补测不做性能/并发**：`test_config_watch.cpp` 已覆盖 1e4 次变更与无锁读压测，
@@ -322,7 +322,7 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 |---|---|---|---|---|---|
 | 1 | **整数溢出/无符号回绕** | `config.cpp:136-143`（`ParseSize` 用 `uint64` 解析后与 `SIZE_MAX` 比较）、`config.cpp:154-164`（`kMaxWorkers/kMaxLocalQueue/kMaxFiberStack` 常量）、`config.cpp:197-207`（`ValidateDuration` 上限） | 尺寸/时长解析是否可能回绕或截断 | **无问题** | 解析走 `strconv_core::ParseU64DecimalTrimmed`，先 64 位解析再比较 `SIZE_MAX`（32 位平台会正确拒绝 >4GiB）；范围常量在 `config.cpp:152-164` 集中定义，未发现无符号减法/累加。`IniFile`/`ConfigVar` 无长度算术 |
 | 2 | **数组/缓冲区越界** | `config.cpp:79-85`（`IsHexEscapeAt` 要求 `position + 3 < size` 且 4 个十六进制字符）、`config.cpp:91-95`（`text[position+2/3]`）、`config.cpp:430`（`clean.back()` 前已判 `!clean.empty()`）、`config.cpp:434`（`substr(1, size-2)`） | 解析器下标是否可能越界 | **无问题** | `IsHexEscapeAt` 的下标在函数内先行检查（`config.cpp:79-85`）；`clean.back()` 有 `clean.empty()` 短路；`substr(1, clean.size()-2)` 仅在 `clean.size()>=2` 且 `back()==']'` 时执行。未发现 `memcpy`/裸数组 |
-| 3 | **生命周期（悬垂引用/use-after-free/双重释放）** | `config.cpp:851-858`（自线程 `detach`）、`config.hpp:433`（`m_value` 原子 `shared_ptr`）、`config.hpp:392-403`（`RollbackPending` 恢复旧快照）、`config.hpp:555-557`（`Remove` 软注销） | 监听线程、配置快照与软注销的生命周期 | **需修（D-01）** | 监听线程在回调内被 detach 后可在 `Config` 析构后继续访问 `this`（D-01）；其余：`GetValue` 返回 `shared_ptr` 副本、`RollbackPending` 恢复 `old_value` 快照而非重新构造，未发现悬垂；`Remove` 软注销保证外部指针不悬空（`config.hpp:550-558`） |
+| 3 | **生命周期（悬垂引用/use-after-free/双重释放）** | `config.cpp:851-858`（自线程 `detach`）、`config.hpp:433`（`m_value` 原子 `shared_ptr`）、`config.hpp:392-403`（`RollbackPending` 恢复旧快照）、`config.hpp:555-557`（`Remove` 软注销） | 监听线程、配置快照与软注销的生命周期 | **已修（D-01 / C44）** | D-01 已用 generation + active 计数消除「detach 后复活/析构后访问 this」；其余：`GetValue` 返回 `shared_ptr` 副本、`RollbackPending` 恢复 `old_value` 快照而非重新构造，未发现悬垂；`Remove` 软注销保证外部指针不悬空（`config.hpp:550-558`） |
 | 4 | **未定义行为（未初始化读/有符号溢出/严格别名/memcpy 重叠）** | `config.cpp:94`（`static_cast<char>((high<<4)|low)`）、`config.hpp:216-219`（`GetValue` 空值回退 `T{}`）、`config.hpp:340-341`（原子 store） | 未初始化读、有符号溢出、类型双关 | **无问题** | `std::string` 始终初始化；`T{}` 提供空值；`static_cast<char>` 是实现定义（char 符号性）而非 UB，且值来自 0-255 字节；未使用 `memcpy`/`reinterpret_cast` 做类型双关；原子操作使用 `memory_order_acquire/release` 配对 |
 | 5 | **输入验证（长度/深度/嵌套上限）** | `config.cpp:291-307`（整文件读入）、`config.cpp:423-456`（逐行 Parse 无行长度上限）、`config.cpp:87-101`（`\x00` 可入值）、`config.cpp:615-626`（未知键静默）、`config_codec.hpp`（vector 元素数无上限）、`so_manifest.cpp:339+`（`SoManifest::Validate` 校验 ABI/hash/路径） | 外部配置输入是否有长度/语义上限 | **需修（D-08/D-14/D-15/D-06）** | 配置文件大小、单行长度、vector 元素数均无上限（D-08/D-15）；`\x00` 可进入字符串配置（D-14）；未知键静默（D-06）。SO manifest 侧相反：ABI/文件存在/SHA-256/依赖环/符号前缀默认全查（`so_manifest.hpp:142-146`、`so_manifest.cpp:339`） |
 | 6 | **错误处理（吞错/断言式终止/资源泄漏）** | `config.cpp:775-791`（启动失败停旧监听，D-05）、`config.cpp:646-695`（发布阶段异常，D-12）、`config.cpp:1347-1383`（SaveToFile 无 fsync，D-07）、`watch.hpp:1342-1362`（回调异常隔离）、`watch.hpp:1380-1408`（错误回调异常隔离）、`watch.hpp:1293-1315`（loader/validator 异常捕获） | 失败路径是否可观测、是否泄漏 fd/内存 | **部分需修（D-05/D-07/D-12）** | `watch.hpp` 的用户回调/loader/validator 异常**已正确隔离**（不会终止热更新循环）；`Config::LoadFromIni` 的写入失败会逆序回滚（`config.cpp:648-655`）；但 D-05 让旧监听静默停止、D-07 无 fsync、D-12 发布阶段异常后监听器与值不一致。未发现 fd 泄漏（`ofstream`/`ifstream` 均 RAII） |

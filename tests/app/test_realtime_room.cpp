@@ -324,6 +324,54 @@ void TestConcurrentBroadcast() {
     Check(received.load() == after, "CloseAll 后接收数冻结");
 }
 
+
+/// @brief 6. 发送线程内 Leave（自线程 Stop）：不 terminate、可重复调用。
+void TestStopFromSendThread() {
+    std::printf("\n[6] 发送线程内 Leave（自线程 Stop）\n");
+    RoomHub hub;
+    std::atomic<int> callbacks{0};
+    std::atomic<bool> left_done{false};
+    RoomHub::ConnId id = 0;
+    id = hub.Join("self", [&hub, &callbacks, &left_done, &id](std::string_view) {
+        callbacks.fetch_add(1, std::memory_order_relaxed);
+        hub.Leave(id);  // 发送线程内移除自己：不能 join 自己
+        hub.Leave(id);  // 幂等：重复 Leave/Stop 不应崩溃
+        left_done.store(true, std::memory_order_release);
+        return true;
+    });
+    Check(id != 0, "自线程用例连接加入");
+    Check(hub.Broadcast("self", "m1") == 1, "首条广播入队");
+    Check(WaitFor([&left_done] { return left_done.load(std::memory_order_acquire); },
+                  std::chrono::seconds(2)),
+          "回调内 Leave 返回且进程未 terminate");
+    Check(hub.Broadcast("self", "m2") == 0, "离开后广播入队 0");
+    hub.CloseAll();  // 等 detach 的发送线程退出并回收连接
+    hub.CloseAll();
+    Check(hub.TotalOnline() == 0, "关闭后在线数归零");
+    Check(callbacks.load() == 1, "自线程离开后不再收到广播");
+}
+
+/// @brief 7. 发送线程内 CloseAll：拆除其它连接且不 join 自己。
+void TestCloseAllFromSendThread() {
+    std::printf("\n[7] 发送线程内 CloseAll\n");
+    RoomHub hub;
+    std::atomic<bool> closed{false};
+    RoomHub::ConnId closer = hub.Join("stage", [&hub, &closed](std::string_view) {
+        hub.CloseAll();
+        hub.CloseAll();  // 自线程上重复拆除也不能等待自己
+        closed.store(true, std::memory_order_release);
+        return true;
+    });
+    Check(closer != 0, "CloseAll 用例连接加入");
+    hub.Join("stage", [](std::string_view) { return true; });
+    Check(hub.Broadcast("stage", "go") == 2, "广播入队两个连接");
+    Check(WaitFor([&closed] { return closed.load(std::memory_order_acquire); },
+                  std::chrono::seconds(2)),
+          "回调内 CloseAll 返回且进程未 terminate");
+    hub.CloseAll();
+    Check(hub.TotalOnline() == 0, "CloseAll 后在线数归零");
+}
+
 }  // namespace
 
 int main() {
@@ -333,6 +381,8 @@ int main() {
     TestSlowConsumerEvicted();
     TestLeaveAndCloseAll();
     TestConcurrentBroadcast();
+    TestStopFromSendThread();
+    TestCloseAllFromSendThread();
     std::printf("\n[realtime_room] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

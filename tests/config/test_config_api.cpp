@@ -23,6 +23,7 @@
 #define GO2CPP_TEST_GETPID getpid
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -145,6 +146,73 @@ void ScenarioConfigRegistryAndWatcher() {
     config.StopWatcher();
     CHECK(!config.Watching());
     (void)std::remove(path.c_str());
+}
+
+/// Watcher stopped and restarted from inside its own listener: the old thread
+/// must observe the generation change and exit (no double watcher / UAF).
+void ScenarioWatcherRestartFromListener() {
+    auto& config = Config::Instance();
+    AutoConfigRegistrar<int> registrar("api", "selfstop", 0,
+                                       "self-stop watcher regression");
+    auto variable = config.Lookup<int>("api.selfstop", 0, "self-stop watcher regression");
+    CHECK(variable != nullptr);
+    if (variable == nullptr) {
+        return;
+    }
+    go2cpp_test::TempDir temp_dir("config-api-selfstop");
+    if (temp_dir.empty()) {
+        CHECK(false);
+        return;
+    }
+    const std::string old_path = temp_dir.file("old.ini");
+    const std::string new_path = temp_dir.file("new.ini");
+    const auto write = [](const std::string& path, int value) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "[api]\nselfstop=" << value << "\n";
+    };
+    write(old_path, 0);
+    write(new_path, 2001);
+
+    std::atomic<int> listener_calls{0};
+    std::atomic<bool> restarted{false};
+    variable->AddListener([&](const int&, const int&) {
+        listener_calls.fetch_add(1, std::memory_order_relaxed);
+        bool expected = false;
+        if (restarted.compare_exchange_strong(expected, true)) {
+            config.StopWatcher();  // called on the watcher thread itself
+            CHECK(config.StartWatcher(new_path, 20ms));  // restart on same thread
+        }
+    });
+
+    CHECK(config.StartWatcher(old_path, 20ms));
+    std::this_thread::sleep_for(30ms);
+    write(old_path, 1001);  // first reload runs the listener on the watcher thread
+    for (int attempt = 0; attempt < 200 && !restarted.load(); ++attempt) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(restarted.load());
+    std::this_thread::sleep_for(100ms);  // let the outer reload return
+
+    const int calls_before = listener_calls.load(std::memory_order_relaxed);
+    write(old_path, 9900);  // old thread must NOT poll this path any more
+    std::this_thread::sleep_for(400ms);
+    CHECK(listener_calls.load(std::memory_order_relaxed) == calls_before);
+    CHECK(variable->GetValue() != 9900);
+
+    write(new_path, 7001);  // the restarted watcher must still work
+    bool reloaded = false;
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        if (variable->GetValue() == 7001) {
+            reloaded = true;
+            break;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(reloaded);
+    config.StopWatcher();
+    CHECK(!config.Watching());
+    std::remove(old_path.c_str());
+    std::remove(new_path.c_str());
 }
 
 /// Static registrar / canceller ctor + observation methods.
@@ -296,6 +364,7 @@ void ScenarioEnvHelpers() {
 int main() {
     ScenarioConfigVarTransactionSurface();
     ScenarioConfigRegistryAndWatcher();
+    ScenarioWatcherRestartFromListener();
     ScenarioStaticRegistration();
     ScenarioManifestQueries();
     ScenarioReloaderQueries();
