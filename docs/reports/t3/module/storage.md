@@ -492,6 +492,18 @@ python3 scripts/scan_public_api.py --max 400 | head -1   # public_methods=2969 t
 > **LevelDB 适配**、**ORM 反射边界** 四个方向。
 > **2026-11-18 收尾轮已处置 15 条 P2/P3（修 10、不修 5），逐条结论见 §9.7**；
 > **R1 错误路径已于 2026-11-27 修复**（`a7dea83`：`KvOptions` 坏 WAL batch 容错，默认严格行为不变；容错时截断到坏记录前并保留有效前缀）；其余 3 条 P1 见 §10 表。
+
+### WAL 坏批容错开关（2026-11-27 新增）
+
+`KvOptions` 新增 `bool tolerate_corrupt_wal{false}`：
+
+- **默认 false（严格）**：坏 WAL batch → `Open` 失败（与旧行为一致，避免静默丢数据）；
+- **true（容错）**：回放遇到坏批时**截断到该记录之前**，保留有效前缀，`Open` 成功并通过
+  `recovered_prefix_bytes`（或等价字段）报告已恢复长度；**只适用于「可接受丢失坏批之后数据」的恢复场景**；
+- 使用建议：生产默认严格；**恢复工具/灾难恢复**才开 true，且必须记录告警与丢失范围。
+
+证据：`include/go2cpp/storage/kv.hpp`（选项）、`src/storage/kv.cpp`（回放重写）、
+`tests/storage/kv_test.cpp`（截断/位翻转注入，`go2cpp_kv_test` 2,438,143 checks / 0 failures）。
 >
 > 方法：开工基线 `git rev-parse HEAD` = `cca9cea`（`feat/isolated`；收尾时并行
 > 提交把 HEAD 推到 `112f523`，本报告改动仍未 commit）；读
