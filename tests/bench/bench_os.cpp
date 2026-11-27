@@ -19,7 +19,11 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>  // getpid：MinGW/MSVC 的 CRT 都导出 POSIX 别名
+#else
 #include <unistd.h>
+#endif
 
 #include "go2cpp/os/dir.hpp"
 #include "go2cpp/os/file.hpp"

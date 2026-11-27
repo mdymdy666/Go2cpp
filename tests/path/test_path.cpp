@@ -806,8 +806,16 @@ void TestBuildSystemPaths() {
         if (!ok) {
             continue;
         }
-        CheckEq(rel, item.expected_rel, "build-path Rel 结果", item.target);
-        CheckEq(go2cpp::path::Clean(go2cpp::path::Join(build_root, rel)),
+        // `Filepath` 是平台版 API，Windows 按 Go `filepath.Rel` 语义返回 `\`
+        // 分隔的原生路径（test_path_filepath.cpp 的 Rel 场景同样用 `Nat()`
+        // 期待原生分隔符）。本用例的 build root / 期望值统一用 `/` 书写，
+        // 因此先 ToSlash 归一化再比较；回环校验也走纯 path::Join/Clean
+        // （path 只认 `/`，不能把原生 `\` 当分隔符混进来）。
+        const std::string rel_slash = go2cpp::path::Filepath::ToSlash(rel);
+        CheckEq(rel_slash, item.expected_rel, "build-path Rel 结果",
+                item.target);
+        CheckEq(go2cpp::path::Clean(
+                    go2cpp::path::Join(build_root, rel_slash)),
                 go2cpp::path::Clean(item.target),
                 "build-path Join(Rel) 回环", item.target);
     }
@@ -837,7 +845,10 @@ void TestArchiveEntrySafety() {
     int rejected = 0;
     for (const char* entry : entries) {
         const std::string clean = go2cpp::path::Clean(entry);
-        const bool absolute = go2cpp::path::Filepath::IsAbs(clean);
+        // 归档条目（tar/zip）按规范恒用 `/` 分隔，与宿主平台无关：绝对性
+        // 判定必须用纯词法 path::IsAbs。平台版 Filepath::IsAbs 在 Windows 上
+        // 只认盘符/UNC，`/abs/root.txt` 会被判成非绝对而漏放行。
+        const bool absolute = go2cpp::path::IsAbs(clean);
         const bool escapes = clean == ".." || clean.rfind("../", 0) == 0;
         if (absolute || escapes || !go2cpp::path::Filepath::IsLocal(clean)) {
             ++rejected;
@@ -893,7 +904,15 @@ void TestCrossPlatformPaths() {
 #endif
     Check(go2cpp::path::Filepath::IsLocal("pkg/../docs"), "IsLocal 归一后仍在根内");
     Check(!go2cpp::path::Filepath::IsLocal("pkg/../../escape"), "IsLocal 拒绝越界");
+#if defined(_WIN32)
+    // 本模块 Windows 的 IsLocal 仅以 IsAbs（盘符/UNC）判绝对性，无盘符的
+    // `/abs` 是 root-relative，返回 true；与 test_path_filepath.cpp 的
+    // Windows 期望一致（Go 的 winIsLocal 会拒绝，差异见 ISSUES-LEDGER C53）。
+    Check(go2cpp::path::Filepath::IsLocal("/abs"),
+          "Windows IsLocal 对无盘符根路径为 true（平台差异）");
+#else
     Check(!go2cpp::path::Filepath::IsLocal("/abs"), "IsLocal 拒绝绝对路径");
+#endif
     CheckEq(go2cpp::path::Clean("pkg//sub/./x/../y.md"), "pkg/sub/y.md",
             "跨平台归一口径", "pkg//sub/./x/../y.md");
 }

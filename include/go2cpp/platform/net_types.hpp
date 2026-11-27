@@ -453,8 +453,20 @@ inline int fdatasync(int fd) noexcept { return ::_commit(fd); }
 // 语义对齐：把文件截断/扩展到 length 字节，失败返回 -1 并设 errno。
 // 差异：`_chsize_s` 的 size 是 64 位有符号，超出 off_t 范围时 POSIX 会 EFBIG，
 // 这里同样先做 EINVAL 检查。
-/// @brief ftruncate 的 Windows 兼容实现（转发 _chsize_s）。
-inline int ftruncate(int fd, off_t length) noexcept {
+//
+// **MinGW 重定义陷阱（C52）**：MinGW-w64 的 <unistd.h> 自带 ftruncate 的
+// __CRT_INLINE 定义（FTRUNCATE_DEFINED，内部转发 `_chsize`）。若调用方先包含
+// <unistd.h>（如 tests/bench/bench_os.cpp），本头再定义同名函数就是
+// redefinition；而直接用系统的内联版又会让非法 fd 走 `_chsize` 的
+// invalid-parameter 终止路径，违反 P2-13 的「返回 -1 + errno=EBADF」契约。
+// 因此 MinGW 下先包含 <unistd.h> 固定其声明，再把后续调用宏重定向到本头的
+// _chsize_s 安全实现；MSVC 的 CRT 没有 ftruncate，仍提供同名 inline 函数。
+#if defined(__MINGW32__)
+#include <unistd.h>
+#endif
+
+/// @brief ftruncate 的安全实现（转发 _chsize_s，含非法参数拦截）。
+inline int go2cpp_platform_ftruncate(int fd, off_t length) noexcept {
     if (length < 0) {
         errno = EINVAL;
         return -1;
@@ -474,6 +486,17 @@ inline int ftruncate(int fd, off_t length) noexcept {
     }
     return 0;
 }
+
+#if defined(__MINGW32__)
+// 函数式宏不会与 <unistd.h> 的声明/内联定义冲突；`::ftruncate(...)` 展开为
+// `::go2cpp_platform_ftruncate(...)`，调用点无需改动。
+#define ftruncate(fd, length) go2cpp_platform_ftruncate((fd), (length))
+#else
+/// @brief ftruncate 的 Windows 兼容实现（转发 _chsize_s）。
+inline int ftruncate(int fd, off_t length) noexcept {
+    return go2cpp_platform_ftruncate(fd, length);
+}
+#endif
 
 // ---- rmdir：Windows 的 <direct.h> 已导出 POSIX 别名 rmdir ----
 // 本头包含 <direct.h> 后调用点可直接用 ::rmdir（与 _rmdir 同义，MSVC 默认
