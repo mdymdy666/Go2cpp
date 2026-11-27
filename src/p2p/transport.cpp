@@ -93,7 +93,13 @@ bool UdpTransport::Start(std::string* error) {
         }
         return false;
     }
-    if (m_config.reuse_address) {
+    // 只对「固定端口」启用 SO_REUSEADDR。bind 端口 0 时由内核分配 ephemeral
+    // 端口，复用没有任何收益；而 Linux 上两个都设了 SO_REUSEADDR 的 UDP
+    // socket 可以绑到同一个 127.0.0.1:<ephemeral> 端口，于是两个独立客户端
+    // 共用一个源端点——中继服务器按 TURN 5-tuple 记账时会把第二个 Allocate
+    // 当成 existing 刷新，只保留一个 allocation（p2p_test_relay_stop 的
+    // 「101 个 client 只记 100」真因）。
+    if (m_config.reuse_address && bind_endpoint.port() != 0) {
         (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
                                            SOL_SOCKET, SO_REUSEADDR, 1);
     }

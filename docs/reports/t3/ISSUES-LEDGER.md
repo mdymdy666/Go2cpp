@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（46 项，2026-11-27）**：✅ 已闭环 43 / ❌ 仍存 2 / ⚠️ 待复现 1（C1–C36 + P1–P5 + B1–B5；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（47 项，2026-11-27）**：✅ 已闭环 44 / ❌ 仍存 2 / ⚠️ 待复现 1（C1–C37 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -29,6 +29,7 @@
 | C9 | relay | `test_relay_review.cpp` 未注册 ctest（回归零保护） | ✅ 已修（cmake/Go2CppRelayPipe.cmake:73-82，add_test:81） |
 | C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ✅ 已闭环（记录）：设计性近似快照，已文档化 `metrics.md:129-130/232`；无代码修复动作 |
 | C11 | bento | `omni_server_m1` 偶发 5.15 s 长尾（8 轮 1 次，无失败） | ✅ 已闭环（5 轮 CV 3.7% 未复现 5.15s；bento.md §3） |
+| C37 | p2p | `p2p_test_relay_stop` 的 101 allocation 偶发少 1（全量 ctest 并发下历史 10 次 3 红，2s 有界等待无效） | ✅ 已修（2026-11-27 @0399b2c + 工作区）：**根因 = UDP 层端口复用**——`UdpTransport` 对 ephemeral 端口（bind 0）也设 `SO_REUSEADDR`，Linux 上两个都设该选项的 UDP socket 可绑同一 `127.0.0.1:<ephemeral>` 端口，两个独立 client 共用源端点，`RelayServer` 按 TURN 5-tuple 把第二个 Allocate 当 existing 刷新（实测失败轮 requests=101/responses=101/created=100/unique_relays=100，trace 见同一 client 端点出现 created+existing 两次）。修：`src/p2p/transport.cpp:96-107` 仅固定端口设 REUSEADDR。验证：30 轮 0 失败、`ctest -R relay_stop --repeat until-fail:10` 10/10 绿；变异撤该判断 4/20 红（同 :160 断言）→ 还原 10/10 绿 |
 
 ### P2（架构债 / 记录）
 
