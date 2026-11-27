@@ -22,7 +22,49 @@
 - **多场景**：DOM/SAX/流式解析、大文件、错误恢复、NDJSON——现实场景丰富；
 - **已有 4/4 测试 + 变异证据**：迁移成本低。
 
-## 2. S3 详细步骤（json 切割）
+
+## 2.0 切割原则（用户 2026-11-28 10:05 补充，强约束）
+
+| # | 原则 | 说明 |
+|---|---|---|
+| **P1** | **切割可附带依赖闭包** | 不追求「纯单模块」。例：`net` 可带上**调度器**（go2cpp::concurrency 的 scheduler/fiber），`json` 带 `error` + `reflect` 最小集，`hash` 带 `error`，`frame` 带 `error` + `container`，`storage` 带 `error` + `container`。闭包内的模块**一并剪出**（可裁剪到最小子集），保证独立项目可编译运行 |
+| **P2** | **所有改动先在主项目完成** | 可扩展性接口、性能优化、多场景增强、插件化改造、正确性验证、文档——**全部先在 `/UserData/CodexWorkSpace/Go2cpp` 内落地、提交、跑绿**，然后才执行切割（复制/裁剪）。**禁止边切边改**（会失去主项目回归保障） |
+| **P3** | **切割前的主项目门槛** | ①全量 ctest 378 全绿；②`quick_regression.sh` 7 项全过；③所有改动已 commit、工作树干净（除未跟踪 `scripts/run_tunnel_pair.py`）；④矩阵四维 32/32。不满足不切 |
+
+## 2.0.1 候选模块的依赖闭包（初版，按实际 import 修正）
+
+| 主模块 | 推荐附带 | 理由 |
+|---|---|---|
+| **json** | error（必需）、reflect（可选，做类型注册时需） | 解析错误用 error；类型注册可走 reflect 适配层 |
+| **hash** | error（小） | 校验失败返回错误 |
+| **frame** | error、container（小） | 帧编解码错误码、容器 |
+| **net** | **concurrency（调度器/fiber）**、error、platform（socket 抽象） | 网络 I/O 依赖调度器与平台抽象 |
+| **container** | error（小） | 分配失败错误 |
+| **error** | 无 | 最底层 |
+| **storage** | error、container、platform（文件） | KV 依赖 |
+| **media** | error、frame（RTP）、concurrency（jitter 定时） | 媒体链路 |
+
+## 2.1 修订后的 S3 流程
+
+### S3a · 主项目内准备（不切割，先改）
+1. **可扩展性/插件化接口**：在 `include/go2cpp/json/plugins.hpp` 落地 `IJsonCodec` / `ICompressor` / `IAllocator` / `TypeRegistry`（主项目内可实现 + 单测）；
+2. **性能优化**：数字解析快路径 / 字符串扫描优化 → 与 RapidJSON 比值从 2.13–3.65× 降到 **≤2×**（5 轮 CV<5%，cachegrind Ir 记录）；
+3. **多场景增强**：SAX/回调 API + 流式大文件（内存有界）+ 错误恢复（kCollect 已有，补文档与示例）；
+4. **正确性**：与 nlohmann/RapidJSON 随机 10 万对拍 + 3–5 条变异；
+5. **文档**：主仓 `docs/modules/json.md` 同步；`module-split-plan.md` 记录「已具备切割条件」；
+6. **提交**：每项独立 commit + 全量 ctest 全绿 + guardrail 全过（P3 门槛）。
+
+### S3b · 切割（复制/裁剪，不改逻辑）
+1. 在 `/UserData/CodexWorkSpace/json-standalone` 新建干净目录；
+2. **复制依赖闭包**：json 源码/头 + error（+ reflect 最小集，若用）——裁剪掉闭包外引用（`grep` 验证零外部依赖）；
+3. 独立 CMake（C++17，header-only + 可选静态库）、tests（移植 4/4 + 对拍）、examples（3 个）、bench（对比三库）、docs（README/API/GUIDE/BENCH）；
+4. 干净目录 `cmake -S . -B build && cmake --build build && ctest` 全绿 + examples rc=0；
+5. 主仓记录切割结果（指针 + 版本/commit）与主线关系（后续同步策略）。
+
+### S4 · 其他模块
+按 §2.0.1 闭包表逐个剪（hash → error → frame → net+调度器 …），每个独立项目重复 S3b 步骤；主仓保留原模块（切割是「导出副本」，不是删除）。
+
+## 2.2 原始 S3 步骤（保留参考）：S3 详细步骤（json 切割）
 
 ### 2.1 依赖分析（先做）
 ```bash
