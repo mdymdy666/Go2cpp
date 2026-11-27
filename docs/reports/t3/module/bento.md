@@ -679,7 +679,7 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 | ① 1e6 压测 | ✅ | `bench_frame_stress` 全量（quick=0）：Encode/Decode/EncodeInto/DecodeView 各 payload（0/64/512/1400/8192/64KiB/1MiB）**1e6 帧**；100 万帧长稳（RSS 6,276 KiB 不变，allocs_delta=5）。 |
 | ② 10 万随机 | ✅ | `ScenarioRandom(100000)`：**100,000** 随机用例 → 626,576 好帧 / 35,051 截断流 / 23,970 错误流，7.39s，与独立参考模型逐帧对拍。 |
 | ③ ≥3 场景 | ✅ | 5 个真实场景：粘包+半包、1 MiB 边界、非法帧族（6 类错误+恢复）、并发编解码（4×10 万 + 12×5 万）、100 万帧长稳；既有 58 个 bento ctest 本轮未全量重跑。 |
-| ④ 混合+变异 | 🟡 降级 | 帧层已有并发压测（4/12 线程）与错误流部分失败，但**未新增 link 级**「并发 link + 慢 peer + 断连」端到端装置；无法在本轮 55 分钟预算内可靠搭建。剩余预估 **3–4h**。 |
+| ④ 混合+变异 | ✅（B6 补齐） | B4 时降级：帧层已有并发压测（4/12 线程）与错误流部分失败，但**未新增 link 级**「并发 link + 慢 peer + 断连」端到端装置。**B6 已补齐**（见下节）：`bento_link_server` **2446 checks / 0 failures**，变异 `PeerKnown` 红（6/2446）→ 还原绿。 |
 
 - 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude -Itests/bento tests/bento/bench_frame_stress.cpp src/bento/net/frame.cpp src/hash/crc32.cpp -o .build-b4/frame_bench && ./.build-b4/frame_bench` → **checks=2,807,120 failures=0**（exit 0）。
 - 未做：bento 自身变异；link 级混合+变异（降级原因见上）。
@@ -698,4 +698,24 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 - 验证命令：`cmake -S . -B .build-bp2 -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_BENTO_TESTS=ON -DGO2CPP_WITH_BENTO=ON` → `cmake --build .build-bp2 --target bento_test_transport bento_test_session_control bento_test_omni_server -j$(nproc)` → `ctest --test-dir .build-bp2 -R '^bento_(transport|session_control|omni_server)$' --output-on-failure`。
 - 结果：`bento_transport` **1045 checks / 0 failures**、`bento_test_session_control` **53559 checks / 0 failures**、`bento_omni_server` 由 ctest 汇总（见下）。
 - API/ABI：`Code` 枚举只在尾部追加值（4）；`CreatePair` 以**重载**扩展（原无参符号与签名保留）；`SessionControl` 公开签名不变（仅内部防护与文档）。
+
+
+## B6 阶段补测（2026-11-28，④ link 级混合+变异，HEAD `b5878ba`）
+
+> 本轮只改 `tests/bento/test_link_server.cpp`（用例 13 新增 + flaky 修复）、本报告与 B 阶段缺口矩阵的 bento 行；
+> `src/bento/**` 仅在变异时临时改坏，已还原（`git diff -- src/bento` 为空）。
+
+| 项 | 证据（命令 + 数字） |
+|---|---|
+| 场景 | `TestLinkMixedSlowPeerAndMidwayDisconnect`：**3 个并发 PeerHub 客户端**（各一线程驱动 `RunOnce`）+ **慢 peer**（暖机 300ms 后停读 2.5s，再按「每 100ms 读 40ms」消费 800×1000B）+ **中途断连**（3 个 peer 映射齐全后 300ms `hub.Close()`）+ 正常 peer。 |
+| flaky 修复 | 原失败点 `BENTO_CHECK(would_block > 0)`：它假设停读窗口内 256 帧发送窗口必被 `Send` 撞满；实测 800 条 `Send` 共约 6s（pacing/PTO 重传），停读 2.5s 只覆盖约 2xx 条，`kWouldBlock` 是否出现取决于调度（观测 0~4 次）→ 1/2446 flaky。修复：① 该断言降级为 stderr 观测（`[c13] slow send would_block=… send_ms=…`），核心语义改由「停读丢包 → 恢复后 800 条全量按序」验证；② 慢 peer 恢复节律 700ms/30ms → 100ms/40ms；③ 800 条到达与 fd 回收从固定 sleep 改为条件轮询（`WaitFor` 1ms / fd 50ms，最长 10s/3s）；④ `peer_timeout` 显式保留 4000ms（停读 2.5s + 1.5s 边际；压到 1000ms 会误踢停读中的慢 peer）。 |
+| 部分恢复 | 慢 peer 停读期间接收缓冲溢出丢包，恢复后 800 条单播**全量按序到达**（逐条 `VerifyPayload` seq 0..799，0 丢失 / 0 重复）；`kWouldBlock` 实测 0~4 次（仅观测，不再断言）。 |
+| 断连错误 | UDP 无 bye 帧，服务端按 `peer_timeout_ms=4000` 发现断连：`OnPeerDisconnected` 收到该 peer，随后 `Send(dead_peer)` 返回 **kNotConnected**，`active_peers` 3→2（`link_server.cpp:480` 先更新状态再回调）。 |
+| 其余完成 | 正常 peer 50 条单播全部按序；断连后向剩余 2 peer 广播 30 条，`Broadcast` 每次返回 2，两个客户端各收到 30 条且 seq 0..29 连续。 |
+| 无泄漏 | `Stop()` 后 `active_peers=0`、`peer_count()=0`、`peers_disconnected=3`；`/proc/self/fd` 轮询到 **base=6/7 → after=同值**（≤base+2）。 |
+| 稳定性 | 修复版连跑 **10 次：10/10 通过**（`[PASS] bento_link_server (2446 checks)` ×10；混合用例每轮 5,607–14,154ms，整轮 16.2–29.2s）；`ctest --test-dir .build-c13 -R '^bento_link_server$'` **1/1 Passed**（15.87s）。 |
+| 变异 | `src/bento/net/link_server.cpp` 两处 `!PeerKnown(peer)` → `false && !PeerKnown(peer)`：混合用例 `dead_result == kNotConnected` 红（整体 **6/2446 checks failed**，另 5 条为用例 5/10 同类断言）；还原（`touch` 强制重编）后 **2446/0 绿**、ctest 1/1。 |
+
+- 复跑命令：`cmake -S . -B .build-c13 -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_BENTO=ON && cmake --build .build-c13 --target bento_test_link_server -j8 && ./.build-c13/bento_test_link_server`。
+- 未做：未在 Windows 侧跑（UDP 时序用例，Linux 验证）；未跑全量 ctest（按任务约束）。
 
