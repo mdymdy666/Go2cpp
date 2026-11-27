@@ -125,6 +125,14 @@ if (GO2CPP_WITH_P2P)
         target_link_libraries(p2p_bench PRIVATE go2cpp_p2p)
         target_compile_options(p2p_bench PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
+        # B4：中继 5000 包吞吐/RTT 基准（Loopback，256B/1KB 两档，n=3）。
+        # 只构建、不注册 ctest：数字随机器负载变化，且中继需限速发送。
+        add_executable(go2cpp_bench_p2p_relay
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_p2p_relay.cpp)
+        target_link_libraries(go2cpp_bench_p2p_relay PRIVATE go2cpp_p2p)
+        target_compile_options(go2cpp_bench_p2p_relay PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
         # 每包固定税压测（1e7 包，真实 UDP 回环）：仅构建，不进 ctest。
         add_executable(p2p_bench_fixed_tax
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/bench_p2p_fixed_tax.cpp)

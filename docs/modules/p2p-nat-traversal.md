@@ -434,6 +434,38 @@ relay.Start();
   `net.core.rmem_max` 限制，默认 208KB，建议 `sysctl -w net.core.rmem_max=4194304`）；
 - 生产建议：多个中继进程 + 四层负载均衡，或用 `SO_REUSEPORT` 横向扩展。
 
+
+#### 4.2.1 B4：中继 5000 包吞吐/RTT 实测（2026-11-27，HEAD d7f117f）
+
+新口径（可复跑）：每轮新建 `RelayServer` + 2 个 `RelayClient`，各自 Allocate
+后由 sender 向 receiver 的 relay 端点发 5000 个包，receiver 原样回显；RTT 是
+**持续发包期间**的逐包往返（client→relay→peer→relay→client），不是空闲
+ping-pong。256B 按 100µs（10k pps）、1KB 按 200µs（5k pps）发送——本机
+`net.core.rmem_max=212992`（208KB），1KB 往返双倍带宽在 10k pps 会瞬时丢包，
+降速后 3/3 轮 100% 到达。n=3，输出中位/最小与样本 CV。
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+cmake -S . -B .build-p2pbench -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+ninja -C .build-p2pbench go2cpp_bench_p2p_relay -j4
+taskset -c 2 ./.build-p2pbench/go2cpp_bench_p2p_relay 5000 3
+```
+
+| 载荷 | 到达/坏包 | msg/s 中位（最小） | MiB/s | p50 RTT | p99 RTT | CV（msg/s / p99） |
+|------|-----------|--------------------|-------|---------|---------|-------------------|
+| 256B | 15000/15000，bad=0 | 9995.7（9994.1） | 2.44 | 65µs | 352µs | 0.02% / 5.69% |
+| 1KB | 15000/15000，bad=0 | 4999.3（4999.2） | 4.88 | 63µs | 269µs | 0.01% / 65.51% |
+
+环境：WSL2 Ubuntu、Release、loopback、`taskset -c 2`；loadavg 0.88→1.51。
+第二次同命令复跑同样 PASS、bad=0（256B 9998.7 msg/s、p50 69µs/p99 333µs；
+1KB 4999.8 msg/s、p50 60µs/p99 203µs），说明吞吐可复现；p99 轮间 CV 偏大
+（5.7%–65.5%）是 WSL 调度尾部抖动，不是丢包（到达率 100%）。
+
+与历史口径的差异：§5.3 的「512B×5000 @10k pps ≈2.24MB/s、P50 0.12ms」是
+单向吞吐 + 独立 200 轮空闲 RTT；本节是**同窗口持续负载 + 回显 RTT**，p50 更低
+（65µs）但尾部更高，两者不可直接比较。历史「本次未复测」由本节新口径替代；
+1KB 的 4.88MiB/s 是 5k pps 限速值，**不是**中继容量上限。
+
 ### 4.3 客户端
 
 ```cpp
