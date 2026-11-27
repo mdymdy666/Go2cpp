@@ -3354,3 +3354,19 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   6 条 Top（2 P1：netem 弱网无门禁、bento Windows 旧缺陷未复验）。
 - **待收**：go_api / monitor / rd_net / cache / bufio（agent 运行中）。
 - HEAD `4319186`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；定时任务 `active`。
+
+### 2026-11-27 13:40 全模块五维验收完成（app 除外，单列大任务 5）
+
+- **总表定稿**：`docs/reports/t3/five-dim-acceptance-2026-11-27.md`——覆盖四组已审计模块 + 11 个未覆盖组模块；
+  app 标注「不在本次范围（大任务 5）」。
+- **三份补审**（提交 `41490de` / `4319186` / `8b069d9`）：
+  - media/leveldb/distributed：media 配置成功（X11/SDL2、18 目标、抽样 2/2）、leveldb build 17/17 + ctest 1/1、
+    distributed 14/14；6 条 Top（2 P1）。
+  - bento/frame：bento **58/59 + 1 SKIP**（netem 需 root，97.38 s）、frame **6/6 + 117,792 checks**；
+    bench encode 64.42 ns / decode 60.59 ns（2.69×/2.48× protobuf）；6 条 Top（2 P1）。
+  - go_api/monitor/rd_net/cache/bufio：ctest **32/32 两次**（+monitor root 4 条 sudo 实跑）、rd_net 59 checks、
+    bufio **252,778 checks**/API 76、cache mixed CLOCK **77.75 Mops/s**、bufio batch-256 **5.93 Mmsg/s**、
+    monitor 1 Hz overhead **0.02% CPU**、go_api 覆盖 **956/3370 = 28.37%**；5 模块评级（2 C：文档/bench 缺口）。
+- **结论**：无 P0；P1 总账 3 项（tunnel 明文 token、Windows TLS E2E、relay_stop flaky 已接受）+ 补审新增 4 条 P1 记录
+  （leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖、bento netem SKIP、bento Windows 未复验）。
+- 全量 ctest 377 复核进行中（本批最后一步）；定时任务 `active`。

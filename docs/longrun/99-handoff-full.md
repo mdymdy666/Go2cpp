@@ -333,7 +333,10 @@ python3 /UserData/CodexWorkSpace/Go2cpp/scripts/run_platform_tests.py --build-di
 
 1. 先读：本节 → `module-status-2026-11-26.md` §8 → 四份 v2 报告 → `10-progress.md` 尾部；
 2. 快速验证：`bash scripts/quick_regression.sh`（3 个 checks floor）→ `ctest --test-dir .build-p204`（约 13 分钟，376 口径）；
-3. 定时任务：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea` —— **2026-11-26 19:40 已暂停**（恢复：
-   `schedule_edit(active=true)` 或 `schedule_create` 重建；重建时把「当前状态」更新为 HEAD `8420e19`、ctest 376）。
-4. **19:40 最新**：HEAD `8420e19`；rpc wss 支持与 TLS E2E 已提交（`73aff18`/`8420e19`，105 checks）；
-   滚动复查 9/9 + 护栏 3/3 通过；定时任务已暂停。
+3. 定时任务：`schedule-da71965f-1678-4b86-a94c-fab40cdff3ea` —— **2026-11-27 13:10 已恢复 `active`**（15 分钟/轮；
+   暂停用 `schedule_edit(active=false)`）。
+4. **2026-11-27 最新**：HEAD `8b069d9`；**全模块五维验收完成**（`five-dim-acceptance-2026-11-27.md`）——
+   除 app（用户指定单列**大任务 5**，`future-plan.md` §十）外，四组已审计模块 + 11 个未覆盖组模块全部有五维评级与证据；
+   三份补审：`five-dim-app-bento-frame.md`、`five-dim-goapi-monitor-rdnet-cache-bufio.md`、`five-dim-media-leveldb-distributed.md`。
+   结论：**无 P0**；跨模块短板是「文档入口（monitor/rd_net/bufio 无 `docs/modules/*.md`，go_api 无示例）」与
+   「性能基线（go_api/rd_net/frame/bento 无独立 bench）」。
