@@ -2,6 +2,7 @@
 
 > 适用基线：`HEAD a59b17f`（2026-11-17），WSL 工作树 `/UserData/CodexWorkSpace/Go2cpp`。行号以该提交为准，优先按符号名检索。
 > **行号说明（2026-11-26，HEAD f375141）**：CMake 引用（`cmake/Go2CppTests.cmake` 的 debug 测试段、`cmake/Go2CppOptions.cmake` 的 debug 选项）与 `debug_server.cpp` 的行号已移除——前者随测试段增删漂移，后者在 2026-11-23 后的 server 重构中整体下移（VIEW 入口现位于 `DebugServer::HandleCommand` 的 VIEW 分支，HELP 文本见同函数 GET_VIEW_HELP 分支）；其余 `debug_*.hpp` / `diagnostic_*.cpp` / `scheduler.hpp` 行号已抽查对照代码，请优先按同句符号名 grep。
+> **行号说明**：本文引用已按 2026-11-27 HEAD（`9577786`）全量核对；符号引用不绑定行号，优先按符号名 grep。
 > 源码：`include/go2cpp/debug/`（14 个头文件，5,835 行）、`src/debug/`（4 个实现，11,364 行）。
 > 引用约定：`debug_event_ring.hpp` / `debug_resources.hpp` / `debug_dump.hpp` /
 > `debug_server.hpp` / `diagnostic_agent.hpp` / `diagnostic_protocol.hpp` 均指
@@ -64,11 +65,11 @@ seq ts_ns code gid arg2 pid thread_id arg3 arg4
 
 - `seq` 是**每线程单调**序号（1 起、普通自增、无原子），不是进程级序号；
 - `thread_id` 是稳定每线程 id（1 起，线程首次记录时从全局原子分配一次，之后只读
-  thread_local），用作排序次键（`debug_event_ring.hpp:24-26`、`debug_event_ring.cpp:183-200`）；
+  thread_local），用作排序次键（`debug_event_ring.hpp:24-26`、`debug_event_ring.cpp:196-201`）；
 - `ts_ns` 是 `steady_clock` 纳秒，是排序主键；`tid` 只是线程 id 的 32 位哈希，
   供人读与旧 dump 对照（`debug_event_ring.hpp:27`）；
 - 全局全序是 `(ts_ns, thread_id, seq)`（`debug_event_ring.hpp:90-93`、
-  `debug_event_ring.cpp:1114-1135` 的排序）；跨线程不能直接比较 `seq`。
+  `debug_event_ring.cpp:1208` 的排序）；跨线程不能直接比较 `seq`。
 
 ### 2.1 两段环形缓冲
 
@@ -81,18 +82,18 @@ claim 失败/park 拒绝/G 终态/诊断事件仍然保留（`debug_event_ring.h
 
 关键区本身仍是环：关键事件超过 64 条时更旧的关键事件会被覆盖，这是「不丢失全部」
 而不是「绝对不丢」；dump 里的 `critical_event_count` / `published_total` 供消费方
-判断是否发生截断（`debug_event_ring.cpp:1196-1231`）。
+判断是否发生截断（`debug_event_ring.cpp:1310-1326`）。
 
 ### 2.2 写入与读取协议
 
 写线程「先清 seq、写槽位字段、最后写 seq、release 写 head」；读线程先 acquire 读
 head 再复制槽位，用每线程唯一的 seq 二次校验，撕裂记录被丢弃而不是返回
 （`debug_event_ring.cpp:5-11`、`202-260`）。`Snapshot()` 汇总所有线程环后排序，
-按 `max` 截取**最新**的若干条（`debug_event_ring.cpp:1114-1135`）；`ReadSince()`
-反过来保留**最旧**的 `max` 条，保证订阅端游标连续推进（`debug_event_ring.cpp:1153-1167`）。
+按 `max` 截取**最新**的若干条（`debug_event_ring.cpp:1187-1215`）；`ReadSince()`
+反过来保留**最旧**的 `max` 条，保证订阅端游标连续推进（`debug_event_ring.cpp:1240-1254`）。
 
 游标是三字段结构（`debug_event_ring.hpp:462-478`）：`{ts_ns, thread_id, local_seq}`，
-`{0,0,0}` 表示空环起点；`CurrentCursor()` 建立订阅起点（`debug_event_ring.cpp:1137-1151`）。
+`{0,0,0}` 表示空环起点；`CurrentCursor()` 建立订阅起点（`debug_event_ring.cpp:1218-1238`）。
 
 ### 2.3 累计计数与采样
 
@@ -109,7 +110,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 | `GO2CPP_DEBUG_SAMPLE_SHIFT` | 0 | 同名 | 再乘 `2^n`；关键事件不受影响 |
 
 采样相位是「第 1 次必记」，低频操作不会被稀释（`debug_event_ring.hpp:414-416`）。
-`RecordSampled` 对 2 的幂周期用位与代替除法（`debug_event_ring.cpp:975-1008`）。
+`RecordSampled` 对 2 的幂周期用位与代替除法（`debug_event_ring.cpp:1048-1081`）。
 
 ### 2.4 关闭时零开销
 
@@ -132,7 +133,7 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
    （`debug_resources.hpp:231-290`）。
 
 `resources` 视图的 `coverage` 段如实列出项目内 10 类并发结构的插桩状态
-（`debug_dump.cpp:2677-2701`）：
+（`debug_dump.cpp:2859-2884`）：
 
 | # | 结构 | 资源事件 | 说明 |
 |---:|---|---|---|
@@ -182,9 +183,9 @@ v7 把「事件条数」与「栈捕获」拆成三个独立旋钮（`debug_even
 `debug_dump.hpp` 是输出层契约：所有组件返回纯数据快照，再序列化为 text
 （`schema=`/`version=` 打头、一行一个 `key=value`、数组用 `<name>.<index>.<field>`）
 或 JSON（`debug_dump.hpp:14-27`、`92-145`）。组件名是稳定常量
-（`debug_dump.hpp:60-68`）：scheduler / fiber / channel / parking_condition /
+（`debug_dump.hpp:64-73`）：scheduler / fiber / channel / parking_condition /
 mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表示组件
-当前不可用，消费方不得把它当成空数据（`debug_dump.hpp:77-84`）。
+当前不可用，消费方不得把它当成空数据（`debug_dump.hpp:81-90`）。
 
 ### 4.2 一致性标记
 
@@ -192,24 +193,24 @@ mutex / io / events / runtime / timer。`DumpPayload::Unavailable(reason)` 表�
 累计发布数（`debug_dump.hpp:147-176`）：`seq_start == seq_end` 表示采集期间没有
 新事件发布；不相等则 dump 是多时刻拼接。该标记是**提示**不是事务：未插桩的状态
 变化不会递增计数（`debug_dump.hpp:157-160`）。事件 dump 自身也带
-`seq_at_start`/`seq_at_end`/`changed_during_dump`（`debug_event_ring.cpp:1214-1229`）。
+`seq_at_start`/`seq_at_end`/`changed_during_dump`（`debug_event_ring.cpp:1318-1321`）。
 
 ### 4.3 六个基础视图 + 四个资源视图
 
-`IsKnownViewName()` 实际接受 10 个名字（`debug_dump.cpp:2888-2893`）：
+`IsKnownViewName()` 实际接受 10 个名字（`debug_dump.cpp:2889-2894`）：
 
 | 视图 | 关键输入 | 输出 | 实现 |
 |---|---|---|---|
-| `gmp` | scheduler JSON + timer/io JSON | M/P/G 汇总 + park 配对 + 资源摘要 | `debug_dump.cpp:2942-2960` |
-| `timeline` | gid（必填） | 单 G 的事件时间线 + 自己的 park 配对 | `debug_dump.cpp:2961-2970` |
-| `sched` | 事件环 | enqueue/claim/steal/worker/sysmon 统计 | `debug_dump.cpp:2971-2973` |
-| `park` | 事件环 | park↔wake↔return 配对、解释率 | `debug_dump.cpp:2974-2976` |
-| `timer` | timer JSON + 事件 | arm/fire/cancel/reschedule/callback 链路 | `debug_dump.cpp:2977-2979` |
-| `primitives` | 事件环 | mutex/rwlock/CV/PC/channel/select/waitgroup | `debug_dump.cpp:2980-2982` |
-| `history` | ResourceId（复用 gid 参数） | 单资源事件时间线 + 栈/父链 + 统计 | `debug_dump.cpp:2983-2987` |
-| `locks` | 资源注册表 + 事件 | 锁资源事件/持有/等待/唤醒聚合 | `debug_dump.cpp:2988-2990` |
-| `channels` | 资源注册表 + 事件 | ContextChannel 收发/等待/唤醒聚合 | `debug_dump.cpp:2991-2993` |
-| `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2994-2997`、`2826-2885` |
+| `gmp` | scheduler JSON + timer/io JSON | M/P/G 汇总 + park 配对 + 资源摘要 | `debug_dump.cpp:2943-2961` |
+| `timeline` | gid（必填） | 单 G 的事件时间线 + 自己的 park 配对 | `debug_dump.cpp:2962-2971` |
+| `sched` | 事件环 | enqueue/claim/steal/worker/sysmon 统计 | `debug_dump.cpp:2972-2974` |
+| `park` | 事件环 | park↔wake↔return 配对、解释率 | `debug_dump.cpp:2975-2977` |
+| `timer` | timer JSON + 事件 | arm/fire/cancel/reschedule/callback 链路 | `debug_dump.cpp:2978-2980` |
+| `primitives` | 事件环 | mutex/rwlock/CV/PC/channel/select/waitgroup | `debug_dump.cpp:2981-2983` |
+| `history` | ResourceId（复用 gid 参数） | 单资源事件时间线 + 栈/父链 + 统计 | `debug_dump.cpp:2984-2988` |
+| `locks` | 资源注册表 + 事件 | 锁资源事件/持有/等待/唤醒聚合 | `debug_dump.cpp:2989-2991` |
+| `channels` | 资源注册表 + 事件 | ContextChannel 收发/等待/唤醒聚合 | `debug_dump.cpp:2992-2994` |
+| `resources` | 资源注册表 | 全部资源 + 10 类覆盖矩阵 | `debug_dump.cpp:2995-2997`、`2821-2885` |
 
 `history`/`locks`/`channels`/`resources` 不在 `VIEWS`/HELP 的 6 行清单里
 （`debug_server.cpp`、`1285-1312`），但服务端会接受并渲染；这是「帮助文本
@@ -256,18 +257,18 @@ transport ──Recv──▶ [接收线程] ──enqueue──▶ [命令队�
 执行线程严格串行，因此一条 `status` 内的多个字段是相邻读取、不会与另一条命令交叉；
 接收线程只做 I/O，长命令执行期间新命令仍能入队；两条线程都不经过 Scheduler，
 即使所有 M 都 park 也能响应（`diagnostic_agent.hpp:18-36`）。队列满立即回
-`queue-full`，默认上限 1024（`diagnostic_agent.hpp:251-270`）。
+`queue-full`，默认上限 1024（`diagnostic_agent.hpp:267-275`）。
 
 | 命令 | 语义 | 实现 |
 |---|---|---|
 | `status` | pid/uptime/队列/协程计数/M-P-runqueue/锁等待/模块与 build-id | `diagnostic_agent.cpp:1782-2236` |
 | `dump [sections=a,b]` | 复用 DebugServer 组件注册表，不另造 schema | `diagnostic_agent.cpp:2238-2291` |
-| `force-wake scope=...` | 只唤醒白名单对象 | `diagnostic_agent.cpp:2293-2443` |
-| `deadlock-report` | 等待图 + verdict + M 状态 | `diagnostic_agent.cpp:2445-2743` |
+| `force-wake scope=...` | 只唤醒白名单对象 | `DiagnosticAgent::CmdForceWake`（`diagnostic_agent.cpp`） |
+| `deadlock-report` | 等待图 + verdict + M 状态 | `DiagnosticAgent::CmdDeadlockReport`（`diagnostic_agent.cpp`） |
 | `mutex-unlock name=<n>` | 仅 owner 已证明不会再访问临界区时释放一次 | `diagnostic_agent.cpp:2745-3025` |
 | `ctx.cancel` | 只取消已注册 Context | `diagnostic_agent.cpp:3027-3279` |
 | `inject-fiber fn=<n>` | 在诊断 Fiber（受管 G）内执行注册函数 | `diagnostic_agent.cpp:3281-3346` |
-| `stats` | Doctor 自身队列/执行/拒绝/死锁统计 | `diagnostic_agent.cpp:3660-3684` |
+| `stats` | Doctor 自身队列/执行/拒绝/死锁统计 | `DiagnosticAgent::CmdStats`（`diagnostic_agent.cpp`） |
 
 **白名单**（`diagnostic_agent.hpp:60-72`）：`scheduler-idle`（只唤醒 worker 重查
 runqueue）、`parking-condition`（标准 notify_all，等待方重检谓词）、`channel`
@@ -321,7 +322,7 @@ debug 侧看到的是它的**观测量**，不是另一套状态：
 
 因此「BlockingRegion 集成」的正确说法是：sysmon 在 M 层维护阻塞事实，debug 只读
 这些事实并在 dump/等待图中呈现；它无法替 sysmon 决定「是否补 M」，也不改变
-BlockingRegion 的嵌套规则（`scheduler.cpp:214`、`4239`）。
+BlockingRegion 的嵌套规则（`scheduler.cpp:324-331`、`4239`）。
 
 ## 7. 可靠性边界（合并旧文档结论）
 
@@ -402,7 +403,7 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
    park/wake 事件都争同一条 cacheline，在 park 密集场景是主要固定成本；稳定
    `thread_id` 只需线程首次记录时分配一次，之后全序仍可由
    `(ts_ns, thread_id, seq)` 恢复（`debug_event_ring.hpp:18-26`、
-   `debug_event_ring.cpp:151-200`）。
+   `debug_event_ring.cpp:299`）。
 2. **为什么环形缓冲要拆两段**：普通事件（park 进入、runqueue push/pop）频率高，
    会把 256 条窗口迅速写满；关键事件（wake、enqueue 拒绝、claim 失败、G 终态、
    Doctor 干预）必须活到被消费方看到。两段互不覆盖是最小成本的隔离；关键区仍
@@ -439,14 +440,14 @@ v7 又把资源记录、资源栈/链、调度高频事件拆成三个采样周�
 | 资源 | `RecordResourceEvent/ResourceEventWanted/SetResourceReplaySink` | `debug_resources.hpp:374-421` | 宏优先，避免构造被稀释的 112 B |
 | dump | `DumpScheduler/DumpFiber/DumpChannel/DumpMutex/DumpTimer/DumpEvents/DumpRuntimeInfo` | `debug_dump.hpp:208-237` | 统一 `DumpPayload` |
 | dump | `BeginConsistency/EndConsistency/AppendConsistency` | `debug_dump.hpp:182-186` | 一致性提示，不是事务 |
-| dump | `BuildViewJson/IsKnownViewName/WriteDumpFile` | `debug_dump.hpp:247-270` | 视图 / 原子写文件 |
+| dump | `BuildViewJson/IsKnownViewName/WriteDumpFile` | `debug_dump.hpp:248-276` | 视图 / 原子写文件 |
 | 服务 | `DebugServer::Start/Stop/Register/Unregister/Dump/HandleCommand` | `debug_server.hpp:121-148` | 只读；SUBSCRIBE 走 socket |
 | Doctor | `DiagnosticAgent::Start/Stop/Execute/stats/deadlock_verdict` | `diagnostic_agent.hpp:371-383` | 单线程命令平面 |
 | Doctor | `RegisterScheduler/RegisterParkingCondition/RegisterChannel/RegisterMutex/RegisterContext` | `diagnostic_agent.hpp`（按符号名检索） | 未注册对象不会被触碰 |
 | Doctor | `InstallDiagnosticFiber` / `RunOnDiagnosticFiber` | `diagnostic_agent.hpp:497-610` | 在受管 G 内执行注册函数 |
 | 宏 | `GO2CPP_DEBUG_EVENT/SAMPLED/TIMER_EVENT` | `debug_event_ring.hpp:661-737` | OFF 时零求值 |
-| 宏 | `GO2CPP_DEBUG_RESOURCE_EVENT*` / `GO2CPP_DEBUG_RESOURCE_REGISTER` | `debug_resources.hpp:466-604` | OFF 时零求值 |
-| 断点 | `DebugBreakpoints::Add/Remove/Clear/Checkpoint/WaitForResume` | `debug_breakpoints.hpp:123-288` | 协作式，只能停在调用点 |
+| 宏 | `GO2CPP_DEBUG_RESOURCE_EVENT*` / `GO2CPP_DEBUG_RESOURCE_REGISTER` | `debug_resources.hpp:470-604` | OFF 时零求值 |
+| 断点 | `DebugBreakpoints::Add/Remove/Clear/Checkpoint/WaitForResume` | `DebugBreakpoints`（`debug_breakpoints.hpp`） | 协作式，只能停在调用点 |
 | 信号 | `DebugSignalDumper::Install/Uninstall/PollOnce/StartWatcher` | `debug_signal_dump.hpp:93-...` | 处理器只做一次原子置位 |
 
 ## 11. 测试（对应 ctest）
