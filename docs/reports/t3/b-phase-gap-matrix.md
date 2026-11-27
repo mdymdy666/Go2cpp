@@ -9,35 +9,35 @@
 
 | # | 模块 | ①压测 | ②随机 | ③场景 | ④混合+变异 | 证据（file:line / 报告节） | 缺什么 |
 |---:|---|---|---|---|---|---|---|
-| 1 | app | ✅ | ✅ | ✅ | ✅ | `tests/app/app_test_a2.cpp:97`(1e6 KV)、`:56`(seed `0xA2C0FFEE2026`)、`:364`(并发+慢 100µs+中途 Close)、`:495`(变异靶)；`M/app.md:341` 实测 214,597 checks | — |
+| 1 | app | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^app_'` **13/13 passed 7.01s**；`app_test_a2` **checks=214597 failures=0**（① 1e6 KV messages=1000000 / 757056 ops/s）；② seed `0xA2C0FFEE2026` ops=100000；④ 4 发送+慢消费+断连 failed_sends=4；变异 §11 L6 | — |
 | 2 | bento | 🟡 | ❌ | 🟡 | ❌ | `M/bento.md:301-330` 58 个 ctest 但无四类矩阵；① 仅 20 万×256B UDP bench | ①1e6、②随机、③真实场景、④混合+变异 |
 | 3 | bufio | 🟡 | ❌ | ✅ | ❌ | `M/bufio.md:159`(10 万行扫描 635 MiB/s)、`:156-161`(6 组场景)、`:182`(变异未做)；252,778 checks | ①1e6、②10 万随机、④混合+变异 |
 | 4 | compress | 🟡 | 🟡 | 🟡 | ❌ | `M/compress.md:123`(1,506 checks/2 场景)、`:143`；`tests/compress/test_random.cpp:211`(1e6 字节池 seed 505) | ①1e6 迭代、②用例数、③第 3 场景、④混合+变异 |
-| 5 | concurrency | ✅ | ✅ | ✅ | ✅ | `tests/concurrency/test_channel.cpp:982`(kTotal=1e6)、`stress_matrix.cpp:195`(1e6/场景)；`TA:77`(12 万 seed/3 场景/4,332 收发+变异 2) | — |
+| 5 | concurrency | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：14 项并发 ctest **14/14 12.60s**（fast_channel/fiber_select/select_lockorder/channel_concurrency/channel_thread_stress/future_audit/sync_cancel_stress/fiber_cross_platform/scheduler_smoke/timer_stress/scheduler_queue_latency/park_wake_pair/concurrency_combinations/concurrency_fuzz）；`go2cpp_fast_channel_test` **checks=400361/0**；A2 filter all checks passed（mixed 4402 收发/4 关闭失败/10 慢读）；① `test_channel.cpp:982` 1e6；变异 TA:77（2 个，历史记录，本轮未重放） | — |
 | 6 | config | ✅ | ❌ | ✅ | ❌ | `M/config.md:70`(1e6 watch 微基准)、`:137`(5 场景)、`:336`(变异)；无 10 万随机 | ②10 万随机、④混合 |
 | 7 | container | ✅ | ❌ | ❌ | ❌ | `M/container.md:79`(1M 场景)、`:165`(L6 变异未做)；376,940 checks | ②随机、③真实场景、④混合+变异 |
-| 8 | debug | ✅ | ✅ | ✅ | ✅ | `tests/debug/test_debug_events.cpp:268`(kOps=1e6)；`A2:38`(10 万 seed `0xDB6A2026A2`/3 场景/4 线程慢消费+部分失败+变异) | — |
-| 9 | distributed | ✅ | ✅ | ✅ | ✅ | `tests/distributed/stress_dist.cpp:53`(默认 1e6)；`M/distributed.md:334`(7 场景/A2 四组/10 万步/混合)；`TA:87`(变异 2) | — |
+| 8 | debug | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '(park_wake_pair\|resource_history\|debug_record_correctness\|debug_module_demo)'` **5/5 0.78s**；`GO2CPP_TEST_FILTER=debug_a2 ./go2cpp_tests` all checks passed（无汇总数字）；① `test_debug_events.cpp:268` kOps=1e6；② `test_diagnostic.cpp:227` mt19937_64(20261020)；④ 变异见报告 §8 表 | — |
+| 9 | distributed | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^distributed_'` **14/14 13.47s**；`go2cpp_distributed_scenarios_test` A2 **700000 ops / 0 失败**；① `stress_dist.cpp:53` 默认 1e6；③ 7 场景+2 多进程场景；④ 变异 p1_join_rollback（§8.1） | — |
 | 10 | encoding | ❌ | 🟡 | 🟡 | ❌ | `M/encoding.md:73`(64 MiB 伪随机 3 轮)、`:216`(缺 5 轮基准/变异) | ①1e6、③第 2-3 场景、④混合+变异 |
 | 11 | error | ❌ | ❌ | ❌ | ❌ | `M/error.md:200`(变异未做)；全文无压测/随机/场景/混合记录（`30-module-matrix` B=⏳） | 4 类全缺 |
 | 12 | frame | ✅ | ✅ | ✅ | ❌ | `M/frame.md:234`(1e6 帧/117,792 checks)、`:65`(5 真实场景)；**B1 2026-11-27**：`tests/frame/test_frame_codec.cpp:711` 随机 5,000→**100,000 帧**固定种子 20261101，checks **2,046,242**；④ 混合+变异未做（降级） | ④混合+变异 |
 | 13 | hash | ✅ | ✅ | ✅ | ❌ | `M/hash.md:144`(1 GiB 压测)、`:125`(6 场景)；**B1 2026-11-27**：`tests/hash/test_hash_random.cpp` SHA-256 流式随机 20,000→**100,000 轮**（固定种子 `0x5eed5eed5eed5eed`），全绿；④ 混合+变异未做（降级） | ④混合+变异 |
 | 14 | json | 🟡 | ✅ | 🟡 | ❌ | `M/json.md:170`(100 万随机位模式)、`:275`(变异 3)；无 1e6 迭代压测、19 测试非场景（30-matrix 记缺①） | ①1e6、③真实场景、④混合 |
-| 15 | logging | ✅ | ✅ | ✅ | ✅ | `tests/logging/test_log_rotate.cpp:584`(kLines=1e6)；`A2:39`(10 万 seed `0xa2c0ffee`/3 场景/慢 Sink+reopen 16+变异 2) | — |
+| 15 | logging | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^go2cpp_log_'` **6/6 6.67s**；`go2cpp_log_rotate_test` **1e6 行 / 190.84 MB/s PASS**；② `test_logging_a2.cpp:99` kDefaultSeed 10 万；④ 慢 Sink+reopen 16 次；变异 D-05/D-06 | — |
 | 16 | math | ✅ | ✅ | 🟡 | ❌ | `tests/math/test_math.cpp:1183-1185`(1e7 迭代)、`M/math.md:280`(32 处随机各 10 万)、`:298`(变异未做) | ③第 2-3 场景、④混合+变异 |
 | 17 | media | ✅ | ✅ | ✅ | ❌ | `A2:35`(1e6 帧/1e7 采样/10 万包 seed/8 场景)；④ 无混合，`media_test_a2_mixed` 仅 60 checks 未含四要素 | ④混合+变异 |
 | 18 | metrics | 🟡 | ❌ | ❌ | ❌ | `M/metrics.md:240`(20 万系列)、`tests/metrics/bench_prometheus.cpp:6`(`--series=1000000` 默认未跑) | ①1e6 实测、②随机、③场景、④混合+变异 |
 | 19 | net | ✅ | ✅ | 🟡 | ❌ | `tests/net/test_fec_controller.cpp:655`(1e6)、`M/net.md:90`(10 万 trace+seed)、`:195`(4 项用法非真实场景) | ③真实场景、④混合+变异 |
 | 20 | network | ✅ | ✅ | ✅ | ✅ | `tests/network/test_io_a2.cpp:90-91`(1e6×2)；`TA:76`(12 万 seed `0x5EED2026A2`/3 场景/160 轮慢读+close+变异 2) | — |
 | 21 | os | ✅ | ❌ | ✅ | ❌ | `M/os.md:74`(1,189,900 ops/134 checks)、`:95`(5 场景)；无随机类 | ②10 万随机、④混合+变异 |
-| 22 | p2p | ✅ | ✅ | ✅ | ✅ | `tests/p2p/bench_p2p_fixed_tax.cpp:3`(1e7 包)；`TA:81`(10 万 seed/4 场景/黑洞 601ms/变异) | — |
+| 22 | p2p | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^(p2p_test_\|go2cpp_p2p_)'` **12/12 43.65s**；`go2cpp_p2p_cross_test` **checks=1034190 failures=0**；① `bench_p2p_fixed_tax.cpp:88` 默认 1e7 包；② `a2_p2p_stress.hpp:1588` 10 万；④ 黑洞 601ms；变异见报告 §420 表 | — |
 | 23 | path | ✅ | ✅ | ❌ | ❌ | `M/path.md:58`(20 万随机属性+1 万 Go 对拍)、`:95-130`(100 万次基准) | ③真实场景、④混合+变异 |
 | 24 | platform | ✅ | ✅ | ✅ | ✅ | `tests/platform/test_platform_a2_stress.hpp:206` B1：iterations 100,000→**125,000** → **1,100,000 原语**/0.98 s，A2 checks **1,176,384**/0 fails；`TA:75`(10 万 seed/3 场景/8 线程+变异 3) | — |
 | 25 | rd_net | ✅ | ✅ | ❌ | ❌ | `M/rd_net.md:40`(1e6 次随机压测)、`:14-15`(2 P1 未修) | ③真实场景、④混合+变异 |
 | 26 | reflect | ❌ | ❌ | 🟡 | ❌ | `M/reflect.md:189`(5,000 fuzz<10 万/5,139 checks)、`:191`(变异替代) | ①1e6、②10 万、④混合+变异 |
 | 27 | relay | ✅ | ✅ | ✅ | ❌ | `M/relay.md:113`(1e8 压测/40 轮随机)、`:83`(7 场景)；**B1 2026-11-27**：`tests/relay/test_relay_pipe.cpp:403` TestRandomized 增 **100,000 随机 PipeConfig**（50,134 归一化，全绿）；④ 混合+变异未做（降级） | ④混合+变异 |
-| 28 | rpc | ✅ | ✅ | ✅ | ✅ | `M/rpc.md:288`(1e6 协议压测)、`:292-293`(10 万随机帧/7 场景/变异 6)；`TA:82` | — |
-| 29 | storage | ✅ | ✅ | ✅ | ✅ | `TA:79`(100 万混合/10 万 seed/3 场景/6 写+2 慢读+磁盘满/变异 601 红) | — |
+| 28 | rpc | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^go2cpp_rpc_'` **6/6 79.55s**；`go2cpp_rpc_test` **166 checks/0**、`go2cpp_rpc_protocol_test` **206 checks/0**；① `test_rpc.cpp:569` 1e6 延迟样本；② `rpc_a2_stress.hpp:126` Rng 10 万；④ 变异 D1 | — |
+| 29 | storage | ✅ | ✅ | ✅ | ✅ | 复验 HEAD `46fa9f2`：`ctest -R '^go2cpp_(kv\|storage\|queue\|watch\|memcache)_'` **10/10 57.15s**；`go2cpp_kv_test` **2438133 checks, 0 failures**；① `test_db.cpp:10` 1e6 CRUD；② `kv_stress_a2.hpp` 10 万 seed；④ 6 写+2 慢读+磁盘满；变异 M1 | — |
 | 30 | tools | ✅ | ✅ | ✅ | ✅ | `tests/tools/test_tools_a2.cpp:428` B1：六类基数 1.65× → **total=1,188,001 次**/94 ms；`TA:88`(10 万 mismatch=0/3 场景/变异 2) | — |
 | 31 | tunnel | ✅ | ✅ | ✅ | ✅ | `M/tunnel.md:172,210`(100 万 DATA 帧/10 万 seed)；**B1 2026-11-27**：`tests/tunnel/test_tunnel.cpp:1961` `TestA2Mixed` 接入 main（6 并发+慢客户端+中途断连+404 部分失败），`go2cpp_tunnel_test` checks **5,501,141**/0 fails（+244） | — |
 
