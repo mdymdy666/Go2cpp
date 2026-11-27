@@ -3408,3 +3408,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **文档评级刷新**（随 `6dc7251`）：monitor/rd_net/bufio 三篇 `docs/modules/*.md` 已补（`451edcf`），
   总表文档维度 **C/C/B → B+/B+/B+**；five-dim 报告 §0/§3/§5 同步（「文档待补」→达标）。
 - **go_api 无 bench 属设计**：别名层 header-only 内联转发，运行时零开销；底层模块 bench 已覆盖，重复测量无意义（已写入 five-dim 报告与总表）。
+
+### 2026-11-27 14:35 文档收尾 + 377 复核（debug 行号 / relay 正文 / ctest 377）
+
+- **debug.md 行号全量核对**（`f95c693`）：136 处引用 → **修正 31（27 行号 + 4 符号化）、保留 105、无法判定 0**；
+  脚本校验 `OUT_OF_RANGE=0 / START_BLANK=0 / START_BRACE=0`；4 个新符号 `grep` 命中。
+- **relay.md 正文入口**（`b70035e`）：**34 → 147 行**（hub-lease vs relay-pipe 对照/选择指引/26 处 `file:line`/
+  9 条 relay ctest/性能旁证口径），`INDEX.md` 补登记（此前漏登记）；更正两处旧错：
+  Heartbeat 下限 **1 ms → 100 ms**（`lease.cpp:273-278`）、队列 **8 MiB → 256 KiB/方向**（`relay_pipe.hpp:170`）。
+- **全量 ctest 复核**：**377 = 374 passed + 3 Skipped（tools-*）+ 0 failed**（14:15，重配后首次全跑；
+  bench 目标按惯例不注册 ctest，基线不变）。
+- HEAD `b70035e`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0。
