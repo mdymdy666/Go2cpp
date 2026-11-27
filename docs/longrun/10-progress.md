@@ -3339,3 +3339,18 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `go2cpp_fiber_channel_bench`（不注册 ctest，bench 惯例）；空载 cap0 **107.97 ns（CV 1.2%）**、
   cap64 8.89（10.6%）、try 3.66，`bad=0`；与同窗口 `bench_fast_channel` 的 `fiber-fc-*`（108.73/8.82/3.74）一致。
 - 当前 **HEAD `eccc9e3`**；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0；定时任务仍 `paused`。
+
+### 2026-11-27 13:30 全模块五维验收（进行中）
+
+- **用户目标**：今天内完成所有模块五维（正确性/性能/功能易用/易扩展/高可用）验收与审查；
+  **app 除外**——按 2026-11-27 指令单列 **大任务 5**（`docs/plans/future-plan.md` §十）。
+- **总表**：`docs/reports/t3/five-dim-acceptance-2026-11-27.md`（`66951a1` 骨架：四组已审计评级 + 五维证据索引；
+  §1.4 未覆盖组逐行回填）。
+- **条件关闭组**（`41490de`）：media 配置成功（X11/SDL2 实测、18 目标、抽样 2/2）、leveldb build 17/17 +
+  ctest 1/1（1.17 s）、distributed 存量 14/14（13.53 s）；6 条 Top（2 P1：leveldb 默认 OFF 零覆盖、
+  依赖 `~/.local` 不可复现）。
+- **bento / frame**（`4319186`）：bento 59 条 → 58 pass / 0 fail / 1 skip（`bento_netem` 需 root，97.38 s）、
+  transport 1010 / omni_m1 273 / frame 13,482 checks；frame 6/6 + codec **117,792 checks**；
+  6 条 Top（2 P1：netem 弱网无门禁、bento Windows 旧缺陷未复验）。
+- **待收**：go_api / monitor / rd_net / cache / bufio（agent 运行中）。
+- HEAD `4319186`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；定时任务 `active`。
