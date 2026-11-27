@@ -50,7 +50,7 @@
 |---|---|---|
 | **Windows TLS 真加密** | 未做（保持 fail-closed） | Schannel 3–5 人日 / 静态 OpenSSL 1.5–2 人日（决策项） |
 | **per-token ACL/多租户** | 未做 | 2–3 天（决策项） |
-| **p2p_test_relay_stop flaky** | 未修（有界等待降低未消除） | ~0.5 人日（UDP 层排查） |
+| ~~**p2p_test_relay_stop flaky**~~ | **已修（2026-11-27，`881a73b`）**：根因 UDP ephemeral 端口复用（`SO_REUSEADDR`），仅固定端口设置；30 轮 0 红、repeat 10/10 绿 | — |
 | **Go API 覆盖** | 28.37%（**常用集 100%**：818/818 tested 符号已实现） | TODO 低优先级（future-plan §八） |
 | **模块化复用打包** | 叶子层 **7 个包完成**（error/hash/log/math/path/platform/encoding）；sched/net/dist **未拆** | 拆 runtime 2–3 周 + 打包 3–5 天 |
 | **server raw splice watchdog** | 决定不做（默认关闭路径） | 0.5 人日（future-plan §七） |
@@ -237,7 +237,7 @@ B4 模块复用中间层（2–3 周）、D 全部（TODO）；另有 6 个文�
 |---|---|---|
 | 1 | tunnel 控制连接**明文 token**（公网 TLS fail-open 已收紧，token 本身仍明文） | `src/tunnel/client.cpp:577-583`；需协议 v2 去 HELLO token |
 | 2 | **Windows TLS E2E 未验证** | `tls_schannel.hpp` 1,322 行 + `net.cpp` 已接入，CLI 仍 fail-closed（rc=2）；沙箱无法创建 CAPI key container（`CryptAcquireContextW` error 5），需 Windows 实机 |
-| 3 | `p2p relay_stop` **flaky** | `tests/p2p/test_relay_stop.cpp:160`，历史 10 次 3 红（`allocation_count` 差 1），按验收 04 §9.11 **B 接受** |
+| ~~3~~ | ~~`p2p relay_stop` **flaky**~~ | **已修（2026-11-27）**：根因 = UDP ephemeral 端口 `SO_REUSEADDR` 复用（`transport.cpp:96-107`），历史 10 次 3 红 → 30 轮 0 红；详见 `ISSUES-LEDGER` C37 |
 
 **P2（记录项，按组）**：
 

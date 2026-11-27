@@ -69,7 +69,7 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 
 ## 3 未达标/未验证原因（汇总）
 
-- **P1（3）**：tunnel 明文 token（协议 v2）、Windows TLS E2E（需实机）、relay_stop flaky（B 接受）。
+- **P1（2）**：tunnel 明文 token（协议 v2，设计已出）、Windows TLS E2E（需实机）；~~relay_stop flaky~~ **已真修（`881a73b`）**。
 - **P2**：见 `module-status-2026-11-26.md` §8.2（tunnel 延迟、rpc 内置 TLS、storage sync_writes 默认等）。
 - **未验证**：media/leveldb（依赖缺失时条件关闭）、Windows 整机（MSVC/MinGW 最新 HEAD 未复跑）。
 - **不可宣称**：`symbols_dedup=4007` 是 v0.9.0-rc1 候选基线，**不是 v1.0.0 冻结**。
@@ -82,6 +82,6 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
   go_api / rd_net 中偏强（无独立 bench/文档）；monitor 强（无独立文档）；cache / bufio 强（文档缺口）。
 - **无 P0**；跨模块短板集中在两类：**文档入口**（2026-11-27 已补 bufio/monitor/rd_net 三篇 `docs/modules/*.md`；
   go_api 仍无独立 bench；rd_net/frame/bento 已补）。
-- **P1 总账（3）**：tunnel 明文 token（需协议 v2）、Windows TLS E2E（需实机）、p2p relay_stop flaky（已 B 接受）；
+- **P1 总账（2）**：tunnel 明文 token（需协议 v2）、Windows TLS E2E（需实机）；~~p2p relay_stop flaky~~ **已真修（`881a73b`）**；
   补审新增 P1 记录：leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖不可复现、bento netem 常态 SKIP、bento Windows 旧缺陷未复验。
 - **验收口径不变**：**有条件通过**；用户未点头前不宣称通过/冻结；API `symbols_dedup=4007` 为 v0.9.0-rc1 候选，非 v1.0.0 冻结。

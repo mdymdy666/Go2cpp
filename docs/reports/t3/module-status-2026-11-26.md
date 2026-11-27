@@ -30,7 +30,7 @@
 |---|---|---|---|
 | **tunnel** | **5,501,130 checks / 0**；P0-1 UAF 用例绿；ACL fail-closed；metrics 仅回环（已修） | 明文 token 上公网（`client.cpp:577-583`）；Windows Schannel **E2E 未验证**（1,322 行零测试，需实机）；公网 TLS 默认 fail-open（`tunnel.md:11`） | 延迟 p50 **6.80 vs 1.44 ms**（T-04，2 ms poll，归因已闭环）；`public_tls()` 无断言 |
 | **rpc** | 166 + 206 + 184 checks/0；Stop join **5002 ms** 有界；handler try/catch | — | 无 TLS/无认证（`server.hpp:130-150`，内网假设）；`WebSocketTransport` 无 wss；自定义 Transport Close 契约无测试 |
-| **p2p** | public_api 26 checks/0；E2E 9 套（本轮未全跑） | `relay_stop` flaky（历史 10 次 3 红，按 B 接受） | 文档 §6.4 TURN 表述未限定 RelayServer；`SignalingClient` 无网络 E2E |
+| **p2p** | public_api 26 checks/0；E2E 21/21 passed（2026-11-27 回归） | ~~`relay_stop` flaky~~ **已修（`881a73b`：ephemeral UDP 端口 `SO_REUSEADDR` 复用，30 轮 0 红）** | 文档 §6.4 已限定 RelayServer；`SignalingClient` 无网络 E2E |
 | **relay** | `relay_pipe` **725.2 MiB/s**、lease 绿 | — | `docs/modules/relay.md` **不存在**（实际 hub-lease.md + relay-pipe.md）；`Heartbeat(interval<=0)` 夹到 1 ms 脚枪 |
 | **network** | API 覆盖测试绿；http 读写预算；ws/sse 默认超时已修（30 s / 10 s） | — | `http3 verify_peer` 默认 **false**（`client.hpp:295`）；`tls_alpn` 仅构建不入 ctest；`/__tunnel__/*` 无 Host 约束 |
 
@@ -65,7 +65,7 @@ T3 四份巡检的 4 个 P0（tunnel Stop UAF、rpc Stop 永久挂、accept 忙�
 ### P1（3 项，均未闭）
 1. **tunnel 明文 token + 公网 TLS 默认 fail-open**：控制连接 HELLO 发原始 token（`src/tunnel/client.cpp:577-583`），数据连接已改 session-id；公网端口需显式 `--tls-public-ports`，忘加即明文（`docs/modules/tunnel.md:11`）。**原因**：协议 v2（去 HELLO token）未落地；部署默认收紧需产品决策。
 2. **Windows TLS E2E 未验证**：`tls_schannel.hpp`（1,322 行）+ `net.cpp` Windows 分支已实现（MSVC 构建 0 error），但 CLI 仍 fail-closed（rc=2），沙箱无法创建 CAPI 密钥容器。**原因**：需 Windows 实机跑 cert-store→握手→HTTP 200。
-3. **p2p `relay_stop` flaky**：`tests/p2p/test_relay_stop.cpp:160` 的 `allocation_count` 差 1（历史 10 次 3 红，本轮 1/1 绿）。**原因**：服务端分配计数与响应未同序化；按验收 04 §9.11 **B 接受**，不深挖。
+3. ~~**p2p `relay_stop` flaky**~~：**已修（2026-11-27，`881a73b`）**。根因是 `UdpTransport` 对 ephemeral 端口也设 `SO_REUSEADDR`，两个 client 共用源端点导致 TURN 记账合并；修复后 30 轮 0 红、`--repeat until-fail:10` 10/10 绿。
 
 ### P2（按组，共约 20 项）
 - **核心**：`sync.md`/`scheduler.md` 行号系统性过期（公共头已拆转发头）；`-fno-stack-protector` 与 initial-exec TLS 默认 ON（性能优先）；无独立 `bench_fiber_channel`；分配失败注入缺失。
@@ -80,7 +80,7 @@ T3 四份巡检的 4 个 P0（tunnel Stop UAF、rpc Stop 永久挂、accept 忙�
 ## 7 结论
 
 - **按 T3 8 节标准**：四组已审计的约 30 个模块中，**核心/数据/工具三组「达标（P2 记录）」**，**网络组「有条件达标」**（2 个 P1 外部条件 + 1 个已接受 flaky）；**无未闭 P0**。
-- **未达标（严格意义）的只有 3 个 P1**：tunnel 明文 token、Windows TLS E2E、relay_stop flaky；其中 2 个依赖 Windows 实机/协议 v2 决策，1 个已按 B 接受。
+- **未达标（严格意义）的只有 2 个 P1**：tunnel 明文 token（协议 v2 设计已出）、Windows TLS E2E（需实机）；relay_stop flaky 已于 2026-11-27 真修（`881a73b`）。
 - **未覆盖 ≠ 未达标**：media/app/bento/frame/go_api/monitor/rd_net 等未纳入本轮巡检，只能沿用旧矩阵（11-13 时点），**不能宣称达标**；需补测或在验收材料中标注"范围外"。
 - **验收结论不变**：**有条件通过**（用户未点头前不宣称通过/冻结）；API 仍 v0.9.0-rc1 候选。
 
@@ -114,7 +114,7 @@ T3 四份巡检的 4 个 P0（tunnel Stop UAF、rpc Stop 永久挂、accept 忙�
 ### 8.2 仍开放（以本节为准）
 
 - **P1**：① tunnel 控制连接明文 token（`client.cpp:577-583`，需协议 v2）；② Windows TLS E2E（Schannel 已实现，需实机）；
-  ③ `p2p relay_stop` flaky（10 次 3 红，按 B 接受）。
+  ③ ~~`p2p relay_stop` flaky~~ **已修（`881a73b`）**。
 - **P2**：tunnel 延迟（T-04 2 ms poll，性能路径待决策）；rpc 无 TLS/认证（内网假设）；`WebSocketTransport` 无 wss；
   storage `sync_writes=false`（耐久性取舍，已补 §4.5 档位文档）；storage bench 5 轮已复跑（无可比基线，见 data-v2 Top#5）；KInline `inline_capacity()` 已补（`962bd98`，377,444 checks）；
   `debug.md` 行号（已核 50+，余为准确项）；tools 3 个脚本测试默认 SKIP。

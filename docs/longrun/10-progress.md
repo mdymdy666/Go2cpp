@@ -3473,3 +3473,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **遗留**：MSVC 本轮未跑；`go2cpp_rpc_websocket_test` 被 `NOT WIN32` 排除（依赖 AF_UNIX socketpair），
   wss 在 Windows 仅有静态证据（`websocket_transport.hpp` 返回 `kUnimplemented`）；`tls_alpn_test.exe` 构建成功但
   ctest 仅 UNIX 注册。
+
+### 2026-11-27 15:40 **p2p relay_stop flaky 根因修复**（P1 关闭，方案 B 成功）
+
+- **根因（非时序/丢包/测试）**：`UdpTransport::Start` 对 **ephemeral 端口（bind 0）也设 `SO_REUSEADDR`**；
+  Linux 上两个都设该选项的 UDP socket 可绑同一 `127.0.0.1:<ephemeral>`，两个独立 RelayClient 共用源端点，
+  `RelayServer` 按 TURN 5-tuple 把第二个 Allocate 当 existing 刷新 → 只留 100 个 allocation
+  （失败轮实测 `requests=101 responses=101 created=100 unique_relays=100`）。
+- **修复**（`881a73b`）：`src/p2p/transport.cpp:96-107` 仅**固定端口**设 `SO_REUSEADDR`（+7/-1，API/ABI 不变）。
+- **验证**：修复前 30 轮 **5 红**（另 9/30、8/30）→ 修复后 30 轮 **0 失败**；`ctest -R relay_stop --repeat until-fail:10`
+  **10/10 绿**；变异撤修复 → 4/20 红 → 还原绿；**p2p|relay 全量回归 21/21 passed（150 s）**。
+- **P1 总账 3 → 2**：剩余仅 tunnel 明文 token（协议 v2，设计已出 `b54f533`）与 Windows TLS E2E（需实机）；
+  relay_stop 由「B 接受」转为**已真修**。

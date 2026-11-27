@@ -324,7 +324,7 @@ python3 /UserData/CodexWorkSpace/Go2cpp/scripts/run_platform_tests.py --build-di
 
 ### 13.4 仍开放（以本节为准）
 
-- **P1（3）**：① tunnel 控制连接明文 token（`client.cpp:577-583`，需协议 v2）；② Windows TLS E2E（需实机）；③ `p2p relay_stop` flaky（已按 B 接受）。
+- **P1（2）**：① tunnel 控制连接明文 token（`client.cpp:577-583`，协议 v2 设计见 `tunnel-codec-v2-design.md`，5.5 人日，待决策）；② Windows TLS E2E（需实机）。**③ 原 `p2p relay_stop` flaky 已于 2026-11-27 真修**（`881a73b`：ephemeral UDP 端口 `SO_REUSEADDR` 复用，30 轮 0 红）。
 - **P2**：tunnel 延迟（2 ms poll，待决策）；rpc 无内置 TLS/认证（示例/文档已补，产品面未改）；rpc `WebSocketTransport` 无 wss；storage `sync_writes=false`（文档已给档位建议）；storage bench 无可比基线（旧为事件流口径）；tools 三个脚本测试默认 SKIP；`debug.md` 少量保留行号（已抽查准确）。
 - **未覆盖组**（未在 HEAD 复测，不得宣称达标）：media / app / bento / frame / go_api（28.37%）/ monitor / rd_net / leveldb / cache / bufio / distributed（暂停）。**Windows 整机**已于 2026-11-27 用 MinGW GCC 13.2 复跑：269 = 266 passed + 2 failed + 1 skipped（98.9%）；两失败均非源码回归（环境性 + 测试适配，后者已修）。
 - **等决策**：C1 Windows TLS 实机 E2E、API v1.0.0 冻结、B4 拆 runtime、tunnel 延迟修复。
