@@ -67,3 +67,21 @@ else()
     find_package(Threads REQUIRED)
     target_link_libraries(go2cpp_rd_net PUBLIC Threads::Threads)
 endif()
+
+# ---- P2 性能基线：rd_net 独立 bench（不注册 ctest）----
+# 背景：`docs/reports/t3/five-dim-goapi-monitor-rdnet-cache-bufio.md` §2 判 rd_net
+# 「弱：无独立 bench」。bench 需独占机器，由人工 `taskset -c 2
+# ./.build-rdbench/go2cpp_rd_net_bench 200000 5` 重复 n 轮取中位，故不 add_test。
+# 注意：tests/rd_net 在根 CMake 中先于本文件 add_subdirectory，那里看不到
+# go2cpp_rd_net 目标，因此 bench 注册放在本文件、库目标定义之后。
+if (GO2CPP_BUILD_TESTS)
+    add_executable(go2cpp_rd_net_bench
+        ${GO2CPP_RD_NET_ROOT}/tests/rd_net/bench_rd_net.cpp)
+    target_link_libraries(go2cpp_rd_net_bench PRIVATE go2cpp_rd_net)
+    if (MSVC)
+        target_compile_options(go2cpp_rd_net_bench PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(go2cpp_rd_net_bench PRIVATE
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    endif()
+endif()

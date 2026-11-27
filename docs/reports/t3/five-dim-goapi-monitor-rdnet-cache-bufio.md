@@ -13,10 +13,10 @@
 | 模块 | 正确性 | 性能 | 功能/易用性 | 易扩展性 | 可用性 | 五维总评 |
 |---|---|---|---|---|---|---|
 | **go_api** | 强：9/9 ctest 两次全过（含 stress） | 中：无独立 bench，仅 `go_api_stress` | 中：2 篇文档；无 examples；覆盖率 28.37% | 强：`GO2CPP_MODULE_GO_API`+`WITH_GO_API` 映射 | 中：timeout 可选/毫秒精度/nil channel 不死锁 | **中偏强** |
-| **monitor** | 强：12/12（root 3 条 sudo 实跑；非 root 降级断言 82/0） | 强：overhead 独立测试（1Hz 0.02%） | 弱：无独立文档，`os.md:8` 仅边界提及 | 强：MODULE_MONITOR+ENABLE_EBPF+require 链 | 强：euid 预检 + 可读降级 reason | **强（文档弱）** |
-| **rd_net** | 强：7/7；API 覆盖 59 checks/0 fail | 弱：无独立 bench | 弱：`docs/modules/` 无 rd_net.md | 强：`WITH_RD_NET`+module 映射 | 强：poll 60 s 上限 + 溢出钳制 | **中偏强** |
+| **monitor** | 强：12/12（root 3 条 sudo 实跑；非 root 降级断言 82/0） | 强：overhead 独立测试（1Hz 0.02%） | 中上：`docs/modules/monitor.md` 112 行（2026-11-27 补） | 强：MODULE_MONITOR+ENABLE_EBPF+require 链 | 强：euid 预检 + 可读降级 reason | **强** |
+| **rd_net** | 强：7/7；API 覆盖 59 checks/0 fail | 中：独立 bench 已补（Post 38–42 ns/event；唤醒 p50≈7 µs） | 弱：`docs/modules/` 无 rd_net.md | 强：`WITH_RD_NET`+module 映射 | 强：poll 60 s 上限 + 溢出钳制 | **中偏强** |
 | **cache** | 强：2/2；stress/TinyLFU 内嵌指标 | 强：`cache_bench --quick` n=3 | 中：`cache.md`+factory/workload；无示例 | 强：INTERFACE 库 + 7 策略工厂 | 强：默认 1024、非法容量抛异常 | **强** |
-| **bufio** | 强：4/4；252778 checks/0 fail | 强：`bufio_batch_bench` n=3；20.5 GiB/s | 中：仅历史 t3 报告（含过时结论） | 强：`GO2CPP_MODULE_BUFIO` | 强：4096/16/100/64 KiB 四重上限 | **强（文档缺口）** |
+| **bufio** | 强：4/4；252778 checks/0 fail | 强：`bufio_batch_bench` n=3；20.5 GiB/s | 中上：`docs/modules/bufio.md` 120 行（2026-11-27 补） | 强：`GO2CPP_MODULE_BUFIO` | 强：4096/16/100/64 KiB 四重上限 | **强** |
 
 ## 1 正确性（ctest 与抽跑）
 
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | go_api | 中 | `tests/bench/` 无 go_api 目标；唯一性能线索是 `go_api_stress`（功能压力） | **无独立 bench**，无法做回归判据 |
 | monitor | 强 | `go2cpp_os_monitor_overhead`：1 Hz 单次 wall **180.6 µs**、CPU 占比 **0.02%**；5 Hz 0.10%；20 Hz 0.35%；20 Hz 真实节拍增量 **4.7 个百分点**；20 项断言 0 失败 | 1 Hz 真实节拍 3 s 推送 2/3（节拍偏差，未定性） |
-| rd_net | 弱 | `tests/bench/` 无匹配；仅 7 条功能/加固测试 | **无独立 bench** |
+| rd_net | 中 | `go2cpp_rd_net_bench`（2026-11-27 补）：Post 吞吐 median **38.21–41.67 ns/event**（3 次运行，n=5，CV 4.4%–8.8%）；跨线程唤醒 p50 **6.95–7.31 µs**、p99 **20.5–29.7 µs**（n=1000，bad=0）；`taskset -c 2`，loadavg 0.76–1.47（12 核、非空载） | 已补独立 bench；唤醒尾延迟 CV 55–61%，非空载基线 |
 | cache | 强 | `go2cpp_cache_bench --quick`（ops=30000, capacity=500）3 轮 mixed：CLOCK **77.75/72.46/76.59** Mops/s、LRU-K **51.01/48.32/50.90**、GDSF **17.52/16.31/17.28**；命中率逐轮一致 | bench 在并行负载下跑，非空载基线 |
 | bufio | 强 | `go2cpp_bufio_batch_bench` size=256：batch-256 **5.88/6.13/5.93** Mmsg/s（中位 5.93）、batch-64 4.73/4.98/4.79、batch-16 3.34/3.55/3.24；`go2cpp_bufio_test` 内嵌 5 轮 median **20492.6 MiB/s** | bench 未注册 ctest（`Go2CppTests.cmake:1513` 仅构建目标） |
 
@@ -48,10 +48,10 @@
 | 模块 | 评级 | 证据 | 问题 |
 |---|---|---|---|
 | go_api | 中 | `docs/modules/go-api-compat.md`（开关 `:5`、测试表 `:468-470`）、`go-api-coverage.md`（`956/3370` `:11`）；`scripts/go_api_coverage.py` 复跑 **956/3370=28.37%**、核心 32.26%、测试命中 85.56%、40/54 包 | `examples/` 无 go_api 示例；覆盖率低（文档自认上限 65.3%，`:19`） |
-| monitor | 弱 | `docs/modules/os.md:8` 明写「监控（os/monitor）只在边界处提及」；全文仅 12 处 monitor；eBPF root 说明在 `:334-336` | **无独立用户文档**；无 examples；新用户无入口 |
-| rd_net | 弱 | `docs/modules/` 无 `rd_net.md`；仅 `docs/reports/t3/module/rd_net.md`（2026-11-18，头部带时效警告） | 缺正式模块文档；无 examples |
+| monitor | 中上 | `docs/modules/monitor.md`（112 行，2026-11-27 补：eBPF/root 降级/overhead/12 条 ctest）；`os.md:8` 仍只有边界提及 | 已补独立文档；仍无 examples |
+| rd_net | 中上 | `docs/modules/rd_net.md`（101 行，2026-11-27 补：poll 60 s 上限、7 条 ctest、bench 命令）；历史报告带时效警告 | 已补独立文档；仍无 examples |
 | cache | 中 | `docs/modules/cache.md`；`factory.hpp` / `workload.hpp` 自带用法与可复现负载 | 无 examples；策略选型建议分散在头文件 |
-| bufio | 中 | 仅 `docs/reports/t3/module/bufio.md`（2026-11-18，带时效警告） | 无 `docs/modules/bufio.md`；该报告 §0 称「未进入 CMake 构建图」已**过时**（当前 4 条 ctest + bench 目标） |
+| bufio | 中上 | `docs/modules/bufio.md`（120 行，2026-11-27 补：Reader/Writer/Scanner、四重上限、4 条 ctest、bench）；历史报告 §0「未进入 CMake 构建图」已过时 | 已补独立文档；仍无 examples |
 
 ## 4 易扩展性（开关/裁剪）
 
@@ -81,11 +81,11 @@
 ## 6 结论
 
 - **正确性**：两次 32 条（模块专属 30 + 交叉 2）+ monitor 补跑 4 条全部通过，五模块专属累计 34 条无一失败，无 P0；monitor 权限降级设计最完善。
-- **性能**：cache/bufio/monitor 有可复跑性能证据（独立 bench 或 overhead 测试）；go_api/rd_net 无独立 bench。
+- **性能**：cache/bufio/monitor/rd_net 有可复跑性能证据（独立 bench 或 overhead 测试；rd_net 于 2026-11-27 补 `go2cpp_rd_net_bench`）；go_api 无独立 bench。
 - **易用性**：go_api 文档最全；monitor/rd_net/bufio 无 `docs/modules` 正式文档，是五维最大短板。
 - **扩展性**：五模块均纳入模块裁剪体系，依赖闭包明确；go_api 默认 OFF 是产品取舍。
 - **可用性**：默认配置与错误处理整体安全；go_api 默认无限等待属 Go 语义，需部署侧配超时。
-- **总评**：cache / bufio / monitor **达标（文档待补）**；go_api / rd_net **基本达标（文档 + 性能基线待补）**。
+- **总评**：cache / bufio / monitor / rd_net **达标**（三篇模块文档与 rd_net bench 已补，见 §2/§3）；go_api **基本达标**（示例已补 `examples/go_api_demo.cpp`，性能基线仍无独立 bench）。
 
 ## 7 Top 问题
 
@@ -93,7 +93,7 @@
 |---|---|---|---|
 | 1 | **P1** | monitor 巡检 regex 漏 4 条：任务命令 `-R 'os_monitor'` 命中 8，实际 `-R 'monitor'` 为 12（#15/#16/#20/#21，含 2 条 root） | 巡检统一 `-R 'monitor'` 或按 id 列表；本轮已补跑 4/4 |
 | 2 | **P1** | 文档入口缺失：`docs/modules/` 无 rd_net.md / bufio.md；`docs/modules/os.md:8` 声明 monitor 仅边界提及 | 补 3 篇模块文档（或 os.md 增 monitor 专章） |
-| 3 | **P2** | go_api / rd_net / monitor 无独立 bench 目标（`tests/bench/` grep 无匹配） | 至少给 go_api/rd_net 各 1 个轻量 bench，纳入 ctest |
+| 3 | **P2** | go_api / monitor 无独立 bench 目标（`tests/bench/` grep 无匹配；rd_net 已于 2026-11-27 补 `go2cpp_rd_net_bench`，不注册 ctest） | 至少给 go_api/monitor 各 1 个轻量 bench |
 | 4 | **P2** | go_api 覆盖率 28.37%（956/3370，`go-api-coverage.md:11`），15 包 0 实现，文档自认上限 65.3%（`:19`） | 产品决策：补实现或收窄「支持清单」 |
 | 5 | **P2** | `docs/reports/t3/module/bufio.md` §0 称「未进入 CMake 构建图」已过时（当前 4 条 ctest + bench） | 更新该报告或标注「已失效」 |
 | 6 | **P3** | monitor root 3 条依赖 `echo root \| sudo -S`（ctest #19/#20/#21，`os.md:463` 附近） | CI 改用无密码 sudo 规则或显式 skip 标记 |

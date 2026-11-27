@@ -46,13 +46,13 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 | 模块 | 正确性 | 性能 | 功能/易用 | 易扩展 | 高可用 | 结论 |
 |---|---|---|---|---|---|---|
 | app | — | — | — | — | — | **不在本次范围（用户 2026-11-27 指令）：单列大任务 5** |
-| bento | **A**（58/59，1 有理由 SKIP） | **B**（仅帧编解码微基准；无端到端） | **B+** | **A** | **B+**（Windows 旧缺陷未复验） | 有条件达标 |
+| bento | **A**（58/59，1 有理由 SKIP） | **B+**（端到端已补：200k × 256B UDP 回环 median 131.4k msg/s / 32.08 MiB/s，bad=0，CV 4.78%；另有帧编解码微基准） | **B+** | **A** | **B+**（Windows 旧缺陷未复验） | 有条件达标 |
 | frame | **A**（6/6；117,792 checks） | **B+**（独立 bench 已补：64 B 63–67 / 4 KiB 573–639 ns/帧，bad=0） | **A** | **A** | **A** | 达标（Linux） |
 | go_api | **A**（9/9，两次） | **B**（无独立 bench） | **B**（2 篇文档、28.37%、无示例） | **A** | **B** | 中偏强 |
-| monitor | **A**（12/12；root 3 条 sudo 实跑、非 root 降级 82/0） | **A**（overhead 1 Hz CPU 0.02%） | **C**（无独立文档） | **A** | **A** | 强（文档弱） |
-| rd_net | **A**（7/7；API 59 checks/0） | **C**（无 bench） | **C**（无 `docs/modules/rd_net.md`） | **A** | **A** | 中偏强 |
+| monitor | **A**（12/12；root 3 条 sudo 实跑、非 root 降级 82/0） | **A**（overhead 1 Hz CPU 0.02%） | **B+**（`docs/modules/monitor.md` 112 行，2026-11-27 补） | **A** | **A** | 强 |
+| rd_net | **A**（7/7；API 59 checks/0） | **B**（独立 bench 已补：Post 38–42 ns/event；唤醒 p50≈7 µs、p99 20–30 µs，bad=0） | **B+**（`docs/modules/rd_net.md` 101 行，2026-11-27 补） | **A** | **A** | 中偏强→达标 |
 | cache | **A**（2/2） | **A**（cache_bench mixed CLOCK 77.75 Mops/s） | **B**（无示例） | **A** | **A** | 强 |
-| bufio | **A**（4/4；252,778 checks） | **A**（batch-256 5.93 Mmsg/s；内嵌 20,492 MiB/s） | **B**（仅历史报告） | **A** | **A** | 强（文档缺口） |
+| bufio | **A**（4/4；252,778 checks） | **A**（batch-256 5.93 Mmsg/s；内嵌 20,492 MiB/s） | **B+**（`docs/modules/bufio.md` 120 行，2026-11-27 补） | **A** | **A** | 强 |
 | media | **B**（抽样 2/18） | **B**（bench 未跑） | **A** | **A** | **B**（无 X11 时 capture 硬失败 P2） | 可验收（抽样级） |
 | leveldb | **A**（1/1） | **B**（无压测门禁） | **A** | **A** | **B**（依赖 `~/.local`，P1） | 可验收 |
 | distributed | **A**（14/14） | **B**（bench 无门禁） | **A** | **A** | **B**（超时仅结构体默认） | 暂停，仅存量审查 |
@@ -81,7 +81,7 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 - **未覆盖组补审**：bento 有条件达标；frame 达标（Linux）；media 可验收（抽样 2/18）；leveldb 可验收；distributed 暂停（存量 14/14）；
   go_api / rd_net 中偏强（无独立 bench/文档）；monitor 强（无独立文档）；cache / bufio 强（文档缺口）。
 - **无 P0**；跨模块短板集中在两类：**文档入口**（2026-11-27 已补 bufio/monitor/rd_net 三篇 `docs/modules/*.md`；
-  go_api 仍无示例）与**性能基线**（go_api/rd_net/frame/bento 端到端无独立 bench）。
+  go_api 仍无独立 bench；rd_net/frame/bento 已补）。
 - **P1 总账（3）**：tunnel 明文 token（需协议 v2）、Windows TLS E2E（需实机）、p2p relay_stop flaky（已 B 接受）；
   补审新增 P1 记录：leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖不可复现、bento netem 常态 SKIP、bento Windows 旧缺陷未复验。
 - **验收口径不变**：**有条件通过**；用户未点头前不宣称通过/冻结；API `symbols_dedup=4007` 为 v0.9.0-rc1 候选，非 v1.0.0 冻结。

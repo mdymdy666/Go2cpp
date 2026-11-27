@@ -77,7 +77,7 @@ int main() {
 ## 5. 限制与已知问题
 
 - **poll 单次最长 60 s**：`kMaxPollTimeoutMs=60000`（`event_loop.cpp:31`）；有定时器时按最近 deadline 截断，无定时器返回 `-1` 依赖 eventfd 唤醒，语义正确（五维报告 §5）。
-- **无独立 bench**：`tests/bench/` 无 rd_net 目标，五维报告 §2 判「弱」；历史报告 §4 只有补测套件 5 轮耗时（中位 5.0 ms、CV 16.6%），**不代表数据面吞吐**。
+- **独立 bench（2026-11-27 补）**：`go2cpp_rd_net_bench`（`tests/rd_net/bench_rd_net.cpp`，注册见 `cmake/Go2CppRdNet.cmake`，不注册 ctest）——场景 1 Post 吞吐 median **38–42 ns/event**（3 次运行，n=5，CV 4.4%–8.8%）；场景 2 跨线程唤醒 p50 **6.95–7.31 µs**、p99 **20.5–29.7 µs**（n=1000，bad=0）；`taskset -c 2`，loadavg 0.76–1.47（12 核、非空载）。复现：`cmake -S . -B .build-rdbench -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON && ninja -C .build-rdbench go2cpp_rd_net_bench -j4 && taskset -c 2 ./.build-rdbench/go2cpp_rd_net_bench 200000 5`。历史报告 §4 的补测套件 5 轮耗时（中位 5.0 ms、CV 16.6%）**不代表数据面吞吐**。
 - **历史 P1 已修（2026-11-18 报告 → 当前树复核）**：P1-1「预挂载后换 handler 不回调 `OnAttached`」已由补发逻辑修复（`src/rd_net/event_loop.cpp:158-166`）；P1-2「drain 持 `Slot&` 跨用户回调导致 UAF」已改为每轮重取槽位（`:608-614`），注释明确「引用绝不跨用户回调」。
 - **P2-2 已修**：poll 超时改为先除后加 + 钳制（`event_loop.cpp:537-556`），`tests/rd_net/test_p2_hardening.cpp` 覆盖 `-1/0/999/1000/1001` 与饱和值。
 - **测试注册注释过时**：`cmake/Go2CppTests.cmake:2053` 仍写「4 用例」，实际注册 7 条（见 §6）。
