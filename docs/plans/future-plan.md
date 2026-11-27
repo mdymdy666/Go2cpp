@@ -183,3 +183,41 @@
 ### 恢复条件
 
 - 用户指示恢复；建议先做 **T2-5/T2-6/T2-7（无依赖，1–2 天）** 再评估 T2-1/T2-4，T2-3 需 VPS 授权，T2-2 需实现排期。
+
+## 十二、大任务 1（四阶段纵深）—— **转入 TODO（2026-11-27 用户指示）**
+
+> 用户 2026-11-27 指令：**大任务 1 加入 TODO，准备转向其他阶段**。
+> 完成度审查：`docs/reports/t3/task1-completion-audit-2026-11-27.md`
+> （判定：A≈60% / B≈40% / C≈30% / D≈45%，**终局未达成**）。
+
+### 已完成（可复用）
+
+- **阶段 A**：MinGW GCC 13.2 配置/构建 **937/937 目标 0 error**、全量 ctest **269 = 266 passed + 2 failed + 1 skipped（98.9%）**（`windows-host-verify-2026-11-27.md`）；platform 抽象层承担 socket/file/error/wake（业务层无 `#if`）。
+- **阶段 B**：15 个目标模块中 **12/15 四类测试齐全**（platform 1,026,916 checks、io 5,134,258 checks、storage 100 万混合、media 1e6 帧/1e7 采样）；31 篇模块报告中变异提及 85 处。
+- **阶段 C**：5 份 A3 报告方法学达标（network/media/app CV 0.46–2.46%、`taskset` + 同窗口 A/B + objdump 指令数）；今日新增 8 个 bench（fiber/frame/bento-link/rd_net/config/net-protocols/p2p-relay/debug-overhead）。
+- **阶段 D**：15 个目标模块中 **11 个 ≥3 轮审查**；台账 47 项 46 闭环。
+
+### 未完成（恢复时按此清单）
+
+| # | 阶段 | 缺口 | 量级 | 依赖 |
+|---|---|---|---|---|
+| T1-A1 | A | **Windows 覆盖仅 43/67 库目标**；bento 未进 Windows 构建/ctest（验证中）；leveldb 在 Windows 从未编译（`Go2CppLevelDb.cmake:19,26`） | 2–3 天 | MinGW/VS 环境（已有） |
+| T1-A2 | A | 「先查 Go 1.4 源码 → 再查 ≥2 工业库 → 记差异」的**逐项对照记录缺失**（platform 67 处 `_WIN32` 差异未留档） | 3–5 天 | 无 |
+| T1-A3 | A | platform 能力缺口（WriteV/WaitFd/eventfd）、p2p `int m_fd` 截断 SOCKET（P0 历史）、wss `kUnimplemented` | 1–2 周 | 需实现 |
+| T1-B1 | B | 四类测试仅 **12/31** 模块；network 未达 1e6、app 缺①、bento 无四类数字 | 1–2 周 | 无 |
+| T1-B2 | B | 随机压力：底座 7 模块（app/bufio/compress/concurrency/config/…）报告无「随机」记录 | 3–5 天 | 无 |
+| T1-B3 | B | 变异：31 篇中 **8 篇为 0**（app/config 已补，余 6：compress/metrics/net/path/relay/tools） | 2–3 天 | 无 |
+| T1-C1 | C | **无「≥2 工业库 × 5 维」完整对照表**（多数模块只有 1 个对照或无对照） | 1–2 周 | 需搭对照环境（nginx/libwebrtc/rapidjson 等） |
+| T1-C2 | C | **多数性能比值未达 1.1×**：network **1.114×**、bento 帧 **2.688×**、media SRTP **10.964×**、p2p STUN **1.229×**、json **1.85×** | 数周–数月 | 需优化实现（与大任务 2 的 T2-2 相关） |
+| T1-C3 | C | **无 cache-miss / perf stat**（WSL2 无 `perf_event`）；IPC 为频率折算非实测 | 2–3 天 | 需裸机/特权容器 |
+| T1-D1 | D | 4 模块审查不足 3 轮（debug/distributed/media/app 仅 2 轮） | 3–5 天 | 需多 agent |
+| T1-D2 | D | 「不同 agent、不共享上下文」**几乎无证据**（全库仅 5 处提及、1 处具体记录） | 流程改造 | 无 |
+| T1-D3 | D | 「收敛=连续无 P1」与现存 2 个 P1 矛盾（tunnel token、Windows TLS E2E） | 随 P1 关闭 | 见 C 类决策 |
+| T1-E1 | 终局 | **「打败大部分工业标准库」未达成**（C2 的差距即证据） | 长期 | 需产品级优化投入 |
+
+### 恢复条件与建议顺序
+
+1. 先做**无依赖、低成本**项：T1-D1（补 4 模块审查）、T1-B3（补 6 模块变异）、T1-A1（Windows 覆盖，bento 验证进行中）；
+2. 再做 T1-B1/T1-B2/T1-A2（测试面与差异记录，1–2 周）；
+3. T1-C1/C3（工业对照与 perf）需环境；T1-C2/E1（性能追平）需长期投入；
+4. **建议同时调整「终局标准」口径**（如把「打败大部分工业库」改为「核心路径 ≤1.1× 且差距有记录」），否则该目标永久不可达——**需用户拍板**。
