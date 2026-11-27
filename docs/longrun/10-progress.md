@@ -3431,3 +3431,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `relay_hub_test` all checks passed、ctest 1/1、变异（size 1→0）红→绿。
 - 台账复核统计维持：**✅ 26 / ❌ 17 / ⚠️ 3**（C6/C7 由 ❌/⚠️ 转 ✅ 已含在内）。
 - HEAD `ea6616e`；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留 0。
+
+### 2026-11-27 14:55 台账收敛（B2/B3 bench + C19 三项修复）
+
+- **B2/B3 完成**（`8124070`）：`go2cpp_config_bench`（GetValue **9.90 ns/read** CV 2.12%、20 行 INI
+  Parse+LoadFromIni **4.296 µs** CV 3.53%）；`persistence_bench` 5 轮（recorder 1e6/t1 **1,196,834 ev/s**、
+  p50 631 ns、p99 4.66 µs、raw-buffered 1,159,122 ev/s、fsync p50 9.04 ms）；`config.md` §4.1 / `storage-kv.md` §7.6 补数字。
+  发现旧文档「3.66 ns/read」不存在（漂移），按当前 atomic shared_ptr 口径记录 9.9 ns。
+- **C19 三项修复**（`f00b281`）：①非法 `MetricType` 错误信息带值+指标名（`metrics.cpp:1186`）；
+  ②`Counter::Add` 饱和 CAS 到 `UINT64_MAX`（`:481`）；③`Histogram` Sum 饱和 ±`DBL_MAX` + `DroppedNonFinite`
+  （`:872/:881`）。测试 **2313 checks/0**、ctest 3/3；变异 M1/M2/M3 分别 2/2/8 failures 红 → 还原绿。
+- **台账统计**：**✅ 30 / ❌ 13 / ⚠️ 3**（46 项；当日新增关闭 C7/C19/B2/B3）。剩余 13 项均为架构债
+  （C12/C14/C15/C16/C17 等）与性能记录（P3–P5）及 B1/B4/B5 环境依赖项。
+- HEAD `f00b281`；全量 ctest 复核已启动；工作树仅未跟踪脚本；残留 0。
