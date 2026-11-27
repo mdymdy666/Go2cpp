@@ -3326,3 +3326,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **恢复入口**：读 `99-handoff-full.md` §13 → 本批记录 → 跑 `scripts/quick_regression.sh` +
   `ctest --test-dir .build-p204`（376 口径，约 13 分钟）；剩余 3 个 P1（tunnel 明文 token / Windows TLS E2E /
   relay_stop flaky 已接受）等决策；未覆盖组见 `module-status` §8.2。
+
+### 2026-11-27 13:05 次日批次（public_tls 断言 / 未覆盖组盘点 / fiber bench）
+
+- **`public_tls()` 断言**（`df2af77`）：新增 `tests/tunnel/test_public_tls.cpp`（6 checks）——默认 false、
+  `GO2CPP_TUNNEL_TLS=1`+PORTS 未设（全端口）true、PORTS 不匹配 false；变异 `m_public_tls=false` → 红 → 还原绿；
+  ctest `tunnel_public_tls` **1/1 passed**。
+- **未覆盖组盘点**（`aa2ad07`）：`untested-modules-panorama-2026-11-27.md`——11 个模块中 **9 可跑 / 2 条件关闭**
+  （media、leveldb 因 `GO2CPP_WITH_*=OFF`），含低成本打开命令；**抽跑** `bufio|cache|go_api|rd_net`
+  **21/21 passed（9.50 s）**。
+- **FiberChannel 独立 bench**（`eccc9e3`）：`tests/concurrency/bench_fiber_channel.cpp`（205 行）+
+  `go2cpp_fiber_channel_bench`（不注册 ctest，bench 惯例）；空载 cap0 **107.97 ns（CV 1.2%）**、
+  cap64 8.89（10.6%）、try 3.66，`bad=0`；与同窗口 `bench_fast_channel` 的 `fiber-fc-*`（108.73/8.82/3.74）一致。
+- 当前 **HEAD `eccc9e3`**；工作树仅未跟踪 `scripts/run_tunnel_pair.py`；残留进程 0；定时任务仍 `paused`。
