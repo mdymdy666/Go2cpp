@@ -20,6 +20,10 @@ namespace {
 using go2cpp::bento::net::Endpoint;
 using go2cpp::bento::net::UdpBatchSocket;
 
+// Windows 没有 recvmmsg/sendmmsg 与 SO_REUSEPORT，UdpBatchSocket 退化为单包
+// 路径；下面 5 个用例验证的正是批量/多队列语义，故只在其被调用的 POSIX
+// 分支编译（与文件末尾 main() 的 #if 保持一致），避免 -Wunused-function。
+#if !defined(_WIN32)
 std::vector<std::uint8_t> MakePacket(std::size_t bytes, std::uint8_t tag) {
     std::vector<std::uint8_t> data(bytes, 0);
     for (std::size_t i = 0; i < bytes; ++i) {
@@ -165,6 +169,8 @@ void TestInvalidUsage() {
     BENTO_CHECK(socket.IsOpen());
     socket.Close();
 }
+
+#endif  // !defined(_WIN32)
 
 }  // namespace
 
