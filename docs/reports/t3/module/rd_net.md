@@ -168,3 +168,9 @@ loop->Run();
 - **建议修（P2/P3）**：fd 快照校验、poll 超时整数溢出、`uint32→int` 选项转换、`Close()` 端点/token 语义、`RttEstimator` 负样本校验。
 - **未做项及原因**：① 全量 CMake/ctest 未跑（任务硬约束，改用单文件直编 `.build-t3-rpc` 依赖）；② 无 perf/callgrind 微基准（模块无 bench 目标，35 分钟窗口内新增会与并行 build 目录冲突）；③ Windows 分支未在 Linux 验证（需 Windows CI）；④ `src` 只读 → 缺陷只记录未修。
 - **改动清单**：新增 `tests/rd_net/test_api_coverage.cpp`（298 行）；新增本报告。**未 commit**。
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/rd_net/test_event_loop.cpp` `TestMixedClientsAndDisconnect`（Test 7）：3 个 UDP client 并发各发 600 包到 loop 内 server，慢 handler 每包 sleep 50µs，第 3 个 client 发到一半 `Close()`，后续发送全部明确失败（`closed_errors=300`），健康 client 的包继续被消费；结束后 fd 6→6（无泄漏）。
+- 复跑：`.build-b2/tests-rd-net/rd_net_test_event_loop` → `[mixed-rdnet] received=1199 ok_sends=1500 closed_errors=300 fds=6->6`，**checks=51 failures=0**。
+- 变异（本轮执行）：`src/rd_net/event_loop.cpp` drain 的 `OnDatagram` 调用条件化 → 红；还原后绿。

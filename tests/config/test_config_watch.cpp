@@ -672,6 +672,134 @@ void ScenarioStop() {
     CHECK(snapshot && snapshot->generation == 2);
 }
 
+// ---------------------------------------------------------------------------
+// 场景 9：④ 混合 —— 3 个 watcher 并发 + 慢 loader + 中途删除 + 恢复
+// ---------------------------------------------------------------------------
+std::atomic<int> g_mixed_slow_loads{0};
+std::atomic<std::int64_t> g_mixed_slow_ns{0};
+
+/// @brief 慢加载器：每次读取 2ms（模拟慢磁盘/NFS），并累计真实耗时。
+std::shared_ptr<const Settings> SlowLoadSettings(const std::string& path,
+                                                 std::string* error) {
+    const auto begin = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto value = LoadSettings(path, error);
+    g_mixed_slow_ns.fetch_add(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - begin)
+            .count(),
+        std::memory_order_relaxed);
+    g_mixed_slow_loads.fetch_add(1, std::memory_order_relaxed);
+    return value;
+}
+
+void ScenarioMixedWatchers() {
+    Announce("mixed: 3 concurrent watchers + slow loader + delete + recovery");
+    go2cpp_test::TempDir ta("mixed-a");
+    go2cpp_test::TempDir tb("mixed-b");
+    go2cpp_test::TempDir tc("mixed-c");
+    const std::string pa = ta.file("app.ini");
+    const std::string pb = tb.file("app.ini");
+    const std::string pc = tc.file("app.ini");
+    CHECK(WriteSettings(pa, 1));
+    CHECK(WriteSettings(pb, 1));
+    CHECK(WriteSettings(pc, 1));
+
+    ConfigWatcher<Settings>::Options options;
+    options.debounce = std::chrono::milliseconds(0);
+    options.watch.poll_interval = std::chrono::milliseconds(10);
+    ConfigWatcher<Settings> wa(pa, &LoadSettings, options);
+    ConfigWatcher<Settings> wb(pb, &SlowLoadSettings, options);
+    ConfigWatcher<Settings> wc(pc, &LoadSettings, options);
+    CHECK(wa.Start());
+    CHECK(wb.Start());
+    CHECK(wc.Start());
+    CHECK(wa.version() == 1);
+    CHECK(wb.version() == 1);
+    CHECK(wc.version() == 1);
+
+    // 3 个写者并发：a/b 各写 19 代；c 写到第 6 代后把文件 rename 走（断连）。
+    constexpr int kGenerations = 20;
+    std::atomic<int> writes_ok{0};
+    std::atomic<bool> deleted{false};
+    auto writer = [&writes_ok](const std::string& path) {
+        for (int generation = 2; generation <= kGenerations; ++generation) {
+            if (WriteSettingsAtomic(path,
+                                    static_cast<std::uint64_t>(generation))) {
+                writes_ok.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    std::thread writer_a(writer, pa);
+    std::thread writer_b(writer, pb);
+    std::thread breaker([&deleted, &pc] {
+        for (int generation = 2; generation <= 6; ++generation) {
+            (void)WriteSettingsAtomic(pc, static_cast<std::uint64_t>(generation));
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        std::error_code error;
+        std::filesystem::rename(pc, pc + ".gone", error);
+        deleted.store(!error, std::memory_order_release);
+    });
+    writer_a.join();
+    writer_b.join();
+    breaker.join();
+    CHECK(deleted.load());
+    CHECK(writes_ok.load() == 2 * (kGenerations - 1));
+
+    // 其余两个 watcher 不被断连影响，正常追到最新版本。
+    CHECK(WaitForVersion(wa, kGenerations, std::chrono::seconds(10)));
+    CHECK(WaitForVersion(wb, kGenerations, std::chrono::seconds(10)));
+    CHECK(wa.failed_reloads() == 0);
+    CHECK(wb.failed_reloads() == 0);
+
+    // 慢消费者证据：至少 10 次加载，累计耗时下界 >= 1.5ms/次（sleep 2ms）。
+    const int slow_loads = g_mixed_slow_loads.load();
+    const std::int64_t slow_ns = g_mixed_slow_ns.load();
+    CHECK(slow_loads >= 10);
+    CHECK(slow_ns >= static_cast<std::int64_t>(slow_loads) * 1500000LL);
+    CHECK(wb.reloads() >= 10);
+
+    // 失败者（c）：文件消失必须产生明确失败，旧快照仍可读且未撕裂。
+    CHECK(WaitForFailedReloads(wc, 1, std::chrono::seconds(10)));
+    CHECK(!wc.last_error().empty());
+    const auto stale = wc.Load();
+    CHECK(static_cast<bool>(stale));
+    CHECK(stale && stale->a + stale->b == stale->sum);
+
+    // 恢复：写回新文件；目录级监听应自动捕获，否则走运维 ReloadNow。
+    // 注意 version() 是成功 reload 的次数（不是 generation）。
+    const std::uint64_t version_before_recovery = wc.version();
+    CHECK(WriteSettingsAtomic(pc, 99));
+    bool recovered_auto = false;
+    const auto recovery_deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < recovery_deadline) {
+        const auto snapshot = wc.Load();
+        if (snapshot && snapshot->generation == 99) {
+            recovered_auto = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (!recovered_auto) {
+        CHECK(wc.ReloadNow());
+    }
+    const auto recovered = wc.Load();
+    CHECK(recovered && recovered->generation == 99);
+    CHECK(recovered && recovered->name == "cfg-99");
+    CHECK(wc.version() > version_before_recovery);
+
+    // 3 个 watcher 都必须能干净停止（无残留线程/无泄漏）。
+    wa.Stop();
+    wb.Stop();
+    wc.Stop();
+    CHECK(!wa.running());
+    CHECK(!wb.running());
+    CHECK(!wc.running());
+}
+
 }  // namespace
 
 int main() {
@@ -685,6 +813,7 @@ int main() {
     ScenarioPollingFallback();
     ScenarioReadBenchmark();
     ScenarioStop();
+    ScenarioMixedWatchers();
     const double seconds =
         std::chrono::duration<double>(Clock::now() - start).count();
     if (g_failures == 0) {

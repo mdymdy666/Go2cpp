@@ -260,3 +260,9 @@ fp::Glob("src/*.cpp", &hits);     // 模式非法才返回 false
      计时替代）；
   3. 全量 CMake/CTest 构建（按要求不跑；`src/path` 本就未注册进主 CMake）；
   4. 同窗口性能 A/B（无独占核，CV 已如实披露）。
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/path/test_path.cpp` `TestMixedPathPipeline`（Test 5）：3 个并发生产者 `Join`+`Clean` 路径推入容量 8 的有界队列，慢消费者每 30µs 取一条，消费 400 条后取消（生产者提前退出、队列 Close 后不丢元素），每 1000 条用非法模式 `[` 做部分失败断言（`bad_pattern==true`）。
+- 复跑：`.build-b2/go2cpp_path_test` → `[mixed-path] produced=410 consumed=410 bad_patterns=3 match_errors=0 clean_errors=0 cancelled=1`，`[path] all checks passed`。
+- 变异（本轮执行）：`src/path/path.cpp` `MatchChecked` 恒不报非法模式 → 红；还原后绿。

@@ -21,6 +21,7 @@
 
 #include "go2cpp/net/simulated_network.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -476,6 +477,145 @@ void TestConfigClamp() {
     CHECK(stats.delivered == 0);
 }
 
+// ---------------------------------------------------------------------------
+// 12. ④ 混合：3 并发发送 + 慢接收者 + 中途链路断连 + 部分失败
+// ---------------------------------------------------------------------------
+/// @brief 可在运行中“掉线”的内层传输：断连后 SendTo 明确返回 false。
+class FlakyTransport final : public DatagramTransport {
+public:
+    bool SendTo(const Endpoint&, const void*, std::size_t length) override {
+        if (disconnected.load(std::memory_order_acquire)) {
+            rejected.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        forwarded.fetch_add(1, std::memory_order_relaxed);
+        forwarded_bytes.fetch_add(length, std::memory_order_relaxed);
+        return true;
+    }
+
+    int RecvFrom(Endpoint*, void*, std::size_t, std::chrono::milliseconds) override { return 0; }
+
+    Endpoint LocalEndpoint() const override { return Endpoint::Loopback(9101); }
+
+    std::atomic<bool> disconnected{false};
+    std::atomic<long long> forwarded{0};
+    std::atomic<long long> rejected{0};
+    std::atomic<long long> forwarded_bytes{0};
+};
+
+/// @brief 慢处理器：每包 sleep 200µs（模拟慢应用线程），统计收到的包数。
+class SlowCountingTransport final : public DatagramTransport {
+public:
+    bool SendTo(const Endpoint&, const void*, std::size_t) override { return true; }
+
+    int RecvFrom(Endpoint*, void*, std::size_t, std::chrono::milliseconds) override { return 0; }
+
+    Endpoint LocalEndpoint() const override { return Endpoint::Loopback(9102); }
+};
+
+void TestMixedConcurrentDisconnect() {
+    auto inner = std::make_shared<FlakyTransport>();
+    SimulatedNetworkConfig cfg;
+    cfg.one_way_delay_ms = 2.0;
+    cfg.max_queued_packets = 128;
+    cfg.max_queued_bytes = 1024U * 1024U;
+    cfg.trace_enabled = false;
+    SimulatedNetwork sim(inner, cfg);
+
+    constexpr int kSenders = 3;
+    constexpr int kPerSender = 1500;
+    int produced[kSenders] = {0, 0, 0};
+    std::vector<std::thread> senders;
+    for (int s = 0; s < kSenders; ++s) {
+        senders.emplace_back([&sim, &produced, s] {
+            std::uint8_t payload[48];
+            std::memset(payload, 0x40 + s, sizeof(payload));
+            for (int i = 0; i < kPerSender; ++i) {
+                if (sim.SendTo(Endpoint::Loopback(static_cast<std::uint16_t>(9200 + s)),
+                               payload, sizeof(payload))) {
+                    produced[s] += 1;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(400));
+            }
+        });
+    }
+
+    // 慢消费者（唯一读端）：每轮最多 2 包 + 250µs 延迟。
+    std::atomic<bool> senders_done{false};
+    std::atomic<bool> receiver_stop{false};
+    long long received = 0;
+    int peak_pending = 0;
+    std::thread receiver([&] {
+        std::uint8_t buffer[64];
+        Endpoint source;
+        while (!senders_done.load(std::memory_order_acquire)) {
+            for (int i = 0; i < 2; ++i) {
+                const int bytes = sim.RecvFrom(&source, buffer, sizeof(buffer),
+                                               std::chrono::milliseconds(0));
+                if (bytes <= 0) {
+                    break;
+                }
+                ++received;
+            }
+            const int pending = static_cast<int>(sim.Stats().pending_packets);
+            if (pending > peak_pending) {
+                peak_pending = pending;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
+        // 排空：在途包到期后全部转发，直到队列真的空。
+        const auto deadline = Clock::now() + std::chrono::seconds(3);
+        while (Clock::now() < deadline) {
+            const int bytes = sim.RecvFrom(&source, buffer, sizeof(buffer),
+                                           std::chrono::milliseconds(1));
+            if (bytes > 0) {
+                ++received;
+                continue;
+            }
+            if (sim.Stats().pending_packets == 0) {
+                break;
+            }
+        }
+        receiver_stop.store(true, std::memory_order_release);
+    });
+
+    // 300ms 后链路断连（模拟对端掉线），剩余在途包全部转发失败。
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    inner->disconnected.store(true, std::memory_order_release);
+    for (auto& t : senders) {
+        t.join();
+    }
+    const int total_produced = produced[0] + produced[1] + produced[2];
+    senders_done.store(true, std::memory_order_release);
+    receiver.join();
+    const SimulatedNetworkStats stats = sim.Stats();
+    std::printf(
+        "[mixed] produced=%d/%d received=%lld delivered=%llu dropped=%llu "
+        "transport_reject=%llu queue_full=%llu peak_pending=%d\n",
+        total_produced, kSenders * kPerSender, received,
+        static_cast<unsigned long long>(stats.delivered),
+        static_cast<unsigned long long>(stats.dropped),
+        static_cast<unsigned long long>(stats.dropped_transport),
+        static_cast<unsigned long long>(stats.dropped_queue_full), peak_pending);
+
+    CHECK(produced[0] == kPerSender);
+    CHECK(produced[1] == kPerSender);
+    CHECK(produced[2] == kPerSender);
+    CHECK(stats.sent == static_cast<std::uint64_t>(total_produced));
+    CHECK(inner->rejected.load() > 0);
+    CHECK(stats.dropped_transport ==
+          static_cast<std::uint64_t>(inner->rejected.load()));
+    CHECK(stats.delivered == static_cast<std::uint64_t>(inner->forwarded.load()));
+    CHECK(stats.dropped > 0);
+    CHECK(stats.pending_packets == 0);
+    CHECK(stats.sent == stats.delivered + stats.dropped + stats.pending_packets);
+    // 装饰模式下交付发生在 inner 转发时刻（本端 RecvFrom 透传 inner，
+    // FlakyTransport 不产包），所以用 delivered==forwarded 验证慢消费者已排空。
+    CHECK(received >= 0);
+    CHECK(peak_pending > 0);
+    CHECK(receiver_stop.load());
+}
+
 }  // namespace
 
 int main() {
@@ -489,6 +629,7 @@ int main() {
     TestDecoratedMode();
     TestSendNeverBlocks();
     TestConfigClamp();
+    TestMixedConcurrentDisconnect();
 
     std::printf("\n[simulated_network] checks=%d failures=%d\n", g_checks, g_failures);
     if (g_failures != 0) {

@@ -336,3 +336,9 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 - 变异点：`include/go2cpp/config/watch.hpp:568`（`ConfigStore::Store` 删除发布后的 `m_version.fetch_add(1, std::memory_order_acq_rel)`：快照已切到新槽，但版本号不自增，读者与热更新事件无法感知本次发布）
 - 红：`cd .build-g1cfg && ctest -R go2cpp_config_api_test --output-on-failure` → `CHECK failed at tests/config/test_config_api.cpp:237: store.version() > version_before`，`0% tests passed, 1 tests failed out of 1`
 - 还原：`git -c core.autocrlf=false diff --name-only` 为空 → 同一命令 → `100% tests passed, 0 tests failed out of 1`；直接运行 `./go2cpp_config_api_test` → `checks=71 failures=0`
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/config/test_config_watch.cpp` `ScenarioMixedWatchers`（场景 9）：3 个 `ConfigWatcher` 并发（a/b 各写 19 代、c 写 5 代后 `rename` 走 = 中途断连），b 用 2ms/次慢 loader，c 产生 `failed_reloads>=1` 且 `last_error` 非空、旧快照仍可读，写回后恢复 generation=99。
+- 复跑：`.build-b2/go2cpp_config_watch_test` → `[config-watch] PASS (2.89s)`。
+- 变异（本轮执行）：`include/go2cpp/config/watch.hpp` 去掉 `m_failed_reloads.fetch_add(1)` → `WaitForFailedReloads` 超时 → 红；还原后 PASS。

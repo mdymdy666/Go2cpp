@@ -222,3 +222,9 @@ g++ -std=c++17 -O2 -Wall -Wextra -I include tests/net/test_net_api_gaps.cpp \
   - `.build-t3-debug/go2cpp_reorder_histogram_test` → 117 checks / 0 failures
   - `/tmp/net_api_gaps_test` → 110 checks / 0 failures
   - `taskset -c 0 /tmp/net_perf` ×5 → 3.46 / 5.74 / 73.53 ns（中位）
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/net/test_simulated_network.cpp` `TestMixedConcurrentDisconnect`（Test 12）：3 个并发生产者发 4500 个 48B 包，慢接收端每轮最多 2 包 + 250µs，300ms 后内层 `FlakyTransport` 断连拒绝在途包；断言 `dropped_transport == rejected=2568`、`delivered == forwarded`、pending 收敛为 0。
+- 复跑：`.build-b2/go2cpp_simulated_network_test` → `[mixed] produced=4500/4500 ... transport_reject=2568`，**checks=107200 failures=0**。
+- 变异（本轮执行）：`include/go2cpp/net/simulated_network.hpp` 去掉 `++m_stats.dropped_transport` → 断言红；还原后绿。

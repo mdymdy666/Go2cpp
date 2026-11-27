@@ -698,3 +698,9 @@ Total Test time (real) =  10.38 sec
 **变异说明（任务允许省略）**：本节为「补节 + 补测」，未修改 `src/`/`include/`，无「改坏→红→还原→绿」
 的修复点；替代证据为：新增 69 checks 的缺陷特征化测试（6 类边界，红/绿可控——把任一
 `T4-Dn` 断言改成期望值即红）+ `ctest` 20/20 数字。
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/media/test_media_a2_mixed.cpp`（4 peer × 20,000 帧，四要素同场：4×2 线程并发、peer0 每帧 sleep 20µs 慢消费 + 有界队列背压 `blocked=19639`、peer3 半程 `Close()` 真实 UDP socket、每 20 帧畸形包/每 1499 帧重复包/每 997 帧缺包）。
+- 复跑：`.build-b2/media_test_a2_mixed` → `total datagrams=143487 delivered=69852 expected=69852`，**60 checks / 0 fail / 2.2s**。
+- 变异（本轮执行）：`src/media/jitter_buffer.cpp` 重复包判定 `ref.seq == packet.seq` → `packet.seq + 1`，测试红；还原后 60 checks 绿。

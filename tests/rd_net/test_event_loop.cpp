@@ -670,6 +670,97 @@ void TestCancelStopAndLeak() {
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// Test 7: ④ 混合 —— 3 个并发 client + 慢 handler + 中途关闭 socket + 部分失败
+// ---------------------------------------------------------------------------
+/// @brief 慢 handler：每包 sleep 50µs，模拟业务线程积压。
+struct SlowProtocol : rd::net::Protocol {
+    std::size_t received{0};
+
+    void OnDatagram(rd::net::ByteView, const rd::net::Endpoint&) override {
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+        ++received;
+    }
+};
+
+void TestMixedClientsAndDisconnect() {
+    std::unique_ptr<rd::net::EventLoop> loop = MakeLoop();
+    if (!loop) {
+        return;
+    }
+    const int fds_before = CountOpenFds();
+    rd::net::SocketOptions options;
+    options.recv_buffer_bytes = 8u * 1024u * 1024u;
+    auto server_open =
+        rd::net::DatagramSocket::Open(rd::net::Endpoint{"127.0.0.1", 0}, options);
+    CHECK_TRUE(server_open.ok());
+    if (!server_open.ok()) {
+        return;
+    }
+    rd::net::DatagramSocket server = std::move(server_open.value());
+    SlowProtocol handler;
+    CHECK_TRUE(loop->AttachDatagram(server, &handler));
+    const rd::net::Endpoint target = server.local_endpoint();
+
+    std::thread runner([&] { loop->Run(); });
+
+    constexpr int kClients = 3;
+    constexpr int kPerClient = 600;
+    std::atomic<int> ok_sends{0};
+    std::atomic<int> closed_send_errors{0};
+    std::vector<std::thread> clients;
+    for (int c = 0; c < kClients; ++c) {
+        clients.emplace_back([&, c] {
+            auto opened =
+                rd::net::DatagramSocket::Open(rd::net::Endpoint{"127.0.0.1", 0});
+            if (!opened.ok()) {
+                return;
+            }
+            rd::net::DatagramSocket socket = std::move(opened.value());
+            std::uint8_t payload[32];
+            std::memset(payload, 0x40 + c, sizeof(payload));
+            for (int i = 0; i < kPerClient; ++i) {
+                // 最后一个 client 发送到一半主动关闭 fd（对端断连）。
+                if (c == kClients - 1 && i == kPerClient / 2) {
+                    socket.Close();
+                }
+                const auto status =
+                    socket.SendTo(rd::net::ByteView{payload, sizeof(payload)},
+                                  target, nullptr);
+                if (status == rd::net::IoStatus::kOk) {
+                    ok_sends.fetch_add(1, std::memory_order_relaxed);
+                } else if (c == kClients - 1) {
+                    closed_send_errors.fetch_add(1, std::memory_order_relaxed);
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+        });
+    }
+    for (auto& t : clients) {
+        t.join();
+    }
+    // 慢 handler 消费：等两个健康 client 的全部包落地（最多 5s）。
+    const std::size_t expect_healthy = static_cast<std::size_t>(2 * kPerClient);
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (Clock::now() < deadline && handler.received < expect_healthy) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    loop->Stop();
+    runner.join();
+    server.Close();
+    const int fds_after = CountOpenFds();
+    std::printf(
+        "[mixed-rdnet] received=%zu ok_sends=%d closed_errors=%d fds=%d->%d\n",
+        handler.received, ok_sends.load(), closed_send_errors.load(), fds_before,
+        fds_after);
+
+    CHECK_TRUE(closed_send_errors.load() >= 1);
+    CHECK_TRUE(ok_sends.load() >= 2 * kPerClient + kPerClient / 2);
+    CHECK_TRUE(handler.received >= expect_healthy * 95 / 100);
+    CHECK_TRUE(handler.received <= static_cast<std::size_t>(kClients * kPerClient));
+    CHECK_TRUE(fds_after >= 0 && fds_after <= fds_before + 1);
+}
+
 }  // namespace
 
 int main() {
@@ -680,6 +771,7 @@ int main() {
     TestPostOrdering();
     TestPerSocketFairness();
     TestCancelStopAndLeak();
+    TestMixedClientsAndDisconnect();
     std::printf("== checks=%d failures=%d ==\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -141,3 +141,9 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
 - **性能：未做（有理由）**。35 分钟硬上限内优先保证「补测+报告」；已给单轮 A2 基线与可复跑命令，5 轮 `taskset` + CV 留待下一轮。
 - **未做项清单**：① 5 轮 `taskset` 性能与 CV；② `AsyncIoBinding` 6 项覆盖（需 `IOManager`/Fiber 装置）；③ monitor 20 项窄接口矩阵；④ 全量 ctest（约束禁止）。
 - **验收判定：有条件达标**——测试与文档两项达标，覆盖率未到 100%（86.9%），shm 2 个 P2 未修（只读约束）。无 commit（按约束）。
+
+## B2 ④ 混合场景（2026-11-27，HEAD 5162afa）
+
+- 用例：`tests/os/test_os_file.cpp` `ScenarioMixedFilePipeline`（场景 23）：3 个写者并发 `WriteAt` 900 槽，慢读者每槽 sleep 30µs 读 450 槽，随后 `Close()` 并验证后续 `ReadAt == -1`（明确 EBADF），缺失文件 `Open/ReadFile` 明确失败。
+- 复跑：`.build-b2/go2cpp_os_test` → `[mixed-os] slots=900 bytes=57600 slow_reads=450 write_errors=0 read_errors=0 closed_read_errors=1`，`[os] failures=0`。
+- 变异（本轮执行）：`src/os/file.cpp` `File::ReadAt` 的关闭检查 `return -1` → `return 0` → 红；还原后绿。

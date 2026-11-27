@@ -1049,6 +1049,101 @@ void ScenarioSizeBoundaries() {
     ::unlink(big.c_str());
 }
 
+// ---------------------------------------------------------------------------
+// 场景 23：④ 混合 —— 3 并发写者 + 慢读者 + 中途关闭句柄 + 部分失败
+// ---------------------------------------------------------------------------
+void ScenarioMixedFilePipeline() {
+    const std::string path = Path("mixed_pipeline.bin");
+    constexpr int kWriters = 3;
+    constexpr int kSlots = 300;
+    constexpr std::size_t kSlot = 64;
+    const std::size_t total = static_cast<std::size_t>(kWriters) * kSlots * kSlot;
+
+    File file;
+    Check(File::Create(path, 0644, &file).ok(), "mixed create failed");
+    if (!file.valid()) {
+        return;
+    }
+    // 预分配：慢读者不会因 EOF 产生短读噪声。
+    std::vector<char> zeros(total, 0);
+    Check(file.WriteAll(zeros.data(), zeros.size()) == zeros.size(),
+          "mixed preallocate failed");
+
+    std::atomic<int> write_errors{0};
+    std::vector<std::thread> writers;
+    writers.reserve(kWriters);
+    for (int t = 0; t < kWriters; ++t) {
+        writers.emplace_back([&file, &write_errors, t] {
+            std::vector<char> block(kSlot, static_cast<char>('A' + t));
+            for (int i = 0; i < kSlots; ++i) {
+                const off_t offset = static_cast<off_t>(
+                    (static_cast<std::size_t>(t) * kSlots + i) * kSlot);
+                if (file.WriteAt(block.data(), block.size(), offset) !=
+                    static_cast<ssize_t>(block.size())) {
+                    write_errors.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+
+    File reader;
+    Check(File::Open(path, OpenFlag::kReadOnly, 0644, &reader).ok(),
+          "mixed open reader failed");
+    std::atomic<int> slow_reads{0};
+    std::atomic<int> read_errors{0};
+    std::atomic<int> closed_read_errors{0};
+    std::thread slow_reader([&reader, &slow_reads, &read_errors,
+                             &closed_read_errors] {
+        char buffer[kSlot];
+        constexpr int kReadSlots = kWriters * kSlots / 2;
+        for (int i = 0; i < kReadSlots; ++i) {
+            const ssize_t got = reader.ReadAt(
+                buffer, sizeof(buffer), static_cast<off_t>(i) * kSlot);
+            if (got == static_cast<ssize_t>(sizeof(buffer))) {
+                slow_reads.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                read_errors.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(30));
+        }
+        // 中途关闭：之后的读必须明确失败（-1），而不是静默返回 0。
+        reader.Close();
+        if (reader.ReadAt(buffer, sizeof(buffer), 0) < 0) {
+            closed_read_errors.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    for (auto& writer : writers) {
+        writer.join();
+    }
+    slow_reader.join();
+    file.Close();
+
+    // 部分失败：不存在的文件必须明确返回失败（不是空句柄 + 成功）。
+    std::string error;
+    File missing;
+    Check(!File::Open(Path("mixed_missing.bin"), OpenFlag::kReadOnly, 0644,
+                      &missing)
+               .ok(),
+          "mixed missing open should fail");
+    Check(!missing.valid(), "mixed missing file must not be valid");
+    Check(!ReadFile(Path("mixed_missing.bin"), &error).ok(),
+          "mixed missing read should fail");
+
+    std::string verify;
+    Check(ReadFile(path, &verify, &error).ok(), "mixed readback failed");
+    Check(verify.size() == total, "mixed readback size mismatch");
+    Check(write_errors.load() == 0, "mixed writer errors");
+    Check(read_errors.load() == 0, "mixed reader errors");
+    Check(slow_reads.load() == kWriters * kSlots / 2, "mixed slow read count");
+    Check(closed_read_errors.load() == 1, "mixed closed read must fail");
+    std::printf(
+        "[mixed-os] slots=%d bytes=%zu slow_reads=%d write_errors=%d "
+        "read_errors=%d closed_read_errors=%d\n",
+        kWriters * kSlots, total, slow_reads.load(), write_errors.load(),
+        read_errors.load(), closed_read_errors.load());
+}
+
 }  // namespace
 
 int main() {
@@ -1069,6 +1164,7 @@ int main() {
     ScenarioRejectSocket();
     std::printf("[os][场景7] 并发 pread/pwrite\n");
     ScenarioConcurrentPread();
+    ScenarioMixedFilePipeline();
     std::printf("[os][场景8] 环境变量\n");
     ScenarioEnv();
     std::printf("[os][场景9] Args\n");

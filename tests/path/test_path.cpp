@@ -29,7 +29,12 @@
 
 #include "go2cpp/path/path.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -638,6 +643,133 @@ int CleanFileMode(const char* path) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// 5. ④ 混合：3 并发路径构造 + 慢消费者 + 中途取消 + 非法模式部分失败
+// ---------------------------------------------------------------------------
+struct PathBoundedQueue {
+    std::deque<std::string> items;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t capacity{8};
+    bool closed{false};
+
+    bool Push(const std::string& item) {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [this] { return items.size() < capacity || closed; });
+        if (closed) {
+            return false;
+        }
+        items.push_back(item);
+        cv.notify_all();
+        return true;
+    }
+
+    bool Pop(std::string* out) {
+        std::unique_lock<std::mutex> lock(mutex);
+        cv.wait(lock, [this] { return !items.empty() || closed; });
+        if (items.empty()) {
+            return false;
+        }
+        *out = std::move(items.front());
+        items.pop_front();
+        cv.notify_all();
+        return true;
+    }
+
+    void Close() {
+        std::lock_guard<std::mutex> lock(mutex);
+        closed = true;
+        cv.notify_all();
+    }
+};
+
+void TestMixedPathPipeline() {
+    PathBoundedQueue queue;
+    std::atomic<bool> cancelled{false};
+    std::atomic<int> produced{0};
+    std::atomic<int> consumed{0};
+    std::atomic<int> bad_patterns{0};
+    std::atomic<int> match_errors{0};
+    std::atomic<int> clean_errors{0};
+    constexpr int kProducers = 3;
+    constexpr int kPerProducer = 5000;
+    constexpr int kCancelAfter = 400;
+
+    std::vector<std::thread> producers;
+    for (int p = 0; p < kProducers; ++p) {
+        producers.emplace_back([&, p] {
+            for (int i = 0; i < kPerProducer; ++i) {
+                if (cancelled.load(std::memory_order_acquire)) {
+                    break;
+                }
+                const std::string joined =
+                    go2cpp::path::Join("/srv", "tenant-" + std::to_string(p),
+                                       "blob", std::to_string(i) + ".bin");
+                const std::string cleaned =
+                    go2cpp::path::Clean(joined + "/../" + std::to_string(i) + ".bin");
+                if (go2cpp::path::Clean(cleaned) != cleaned) {
+                    clean_errors.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (!queue.Push(cleaned)) {
+                    break;
+                }
+                produced.fetch_add(1, std::memory_order_relaxed);
+                // 部分失败：每 1000 条用一次非法模式，必须被识别为 bad_pattern。
+                if (i % 1000 == 0) {
+                    const auto result =
+                        go2cpp::path::MatchChecked("[", "x");
+                    if (result.bad_pattern && !result.matched) {
+                        bad_patterns.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        match_errors.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+        });
+    }
+
+    // 慢消费者：每条 30µs；消费到 400 条后取消剩余生产（模拟前端断连）。
+    std::thread consumer([&] {
+        std::string item;
+        while (queue.Pop(&item)) {
+            if (go2cpp::path::Clean(item) != item) {
+                clean_errors.fetch_add(1, std::memory_order_relaxed);
+            }
+            const auto result =
+                go2cpp::path::MatchChecked("/srv/*/blob/*.bin", item);
+            if (!result.matched || result.bad_pattern) {
+                match_errors.fetch_add(1, std::memory_order_relaxed);
+            }
+            consumed.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::microseconds(30));
+            if (consumed.load(std::memory_order_relaxed) >= kCancelAfter) {
+                cancelled.store(true, std::memory_order_release);
+            }
+        }
+    });
+
+    for (auto& t : producers) {
+        t.join();
+    }
+    queue.Close();
+    consumer.join();
+
+    std::printf(
+        "[mixed-path] produced=%d consumed=%d bad_patterns=%d match_errors=%d "
+        "clean_errors=%d cancelled=%d\n",
+        produced.load(), consumed.load(), bad_patterns.load(),
+        match_errors.load(), clean_errors.load(),
+        static_cast<int>(cancelled.load()));
+    Check((cancelled.load()), "mixed path assertion");
+    Check((produced.load() < kProducers * kPerProducer), "mixed path assertion");
+    Check((produced.load() == consumed.load()), "mixed path assertion");
+    Check((consumed.load() >= kCancelAfter), "mixed path assertion");
+    Check((bad_patterns.load() == kProducers), "mixed path assertion");
+    Check((match_errors.load() == 0), "mixed path assertion");
+    Check((clean_errors.load() == 0), "mixed path assertion");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -659,6 +791,7 @@ int main(int argc, char** argv) {
     TestRandomProperties();
     RunConformance();
     RunBenchmarks();
+    TestMixedPathPipeline();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "[path] failures=%d\n", g_failures);
