@@ -3444,3 +3444,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **台账统计**：**✅ 30 / ❌ 13 / ⚠️ 3**（46 项；当日新增关闭 C7/C19/B2/B3）。剩余 13 项均为架构债
   （C12/C14/C15/C16/C17 等）与性能记录（P3–P5）及 B1/B4/B5 环境依赖项。
 - HEAD `f00b281`；全量 ctest 复核已启动；工作树仅未跟踪脚本；残留 0。
+
+### 2026-11-27 15:05 复测 + Codec 设计 + Windows 验证启动
+
+- **低负载复测**（`5ad0657`）：json 数组快路径 A/B **2.09×**（78.4 vs 163.7 ns/op，loadavg 0.54、n=5 ABBA、
+  CV 0.3–1.2%；顶层数组对照 73.7 vs 72.1 无差异，机制自证）；bento 帧比值 **2.74×/2.61×**
+  （历史 2.69×/2.54×，无退化）。
+- **tunnel 协议 v2 Codec 设计**（`b54f533`）：143 行、47 处 `file:line`；推荐**方案 a**（PSK 先认证再加密 HELLO，
+  零新增 RTT/信任材料），工作量 **5.5 人日**，含 9 项验收 checklist（抓包无明文 token / 未知 codec_id 拒绝 /
+  篡改断开 / v1 客户端策略 / ctest 仍 377 等）；**等用户拍板是否实现**。
+- **台账统计**：**✅ 32 / ❌ 13 / ⚠️ 1**（唯一待复现 = C21 tunnel 示例挂起）。
+- **Windows 主机验证启动**（agent `c05bb692`）：环境已确认（MinGW g++ `D:\MinGW_win64`、VS2022 BuildTools、
+  CMake、Ninja），E: 副本**非 git 仓库**需 rsync 同步后构建 + ctest + TLS/wss 专项。
+- **C21 复现尝试**（agent `80de8f8d`）：3 次 60 s 超时跑 tunnel 回环示例，复现则抓栈、未复现则如实记录。
+- 全量 ctest（C19 后）**377 = 374 passed + 3 Skipped + 0 failed**。
