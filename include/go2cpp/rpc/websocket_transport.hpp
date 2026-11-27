@@ -62,6 +62,8 @@
 #include "go2cpp/rpc/transport.hpp"
 
 #if !defined(_WIN32)
+#include <cerrno>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -84,8 +86,8 @@ namespace detail {
 struct WssState {
     std::shared_ptr<net::http2::TlsTransport> tls;  ///< 已握手的 TLS 客户端。
     int bridge_fd{-1};                              ///< socketpair 的桥接端。
-    std::thread to_socket;                          ///< TLS -> socketpair 线程。
-    std::thread to_tls;                             ///< socketpair -> TLS 线程。
+    int tls_poll_fd{-1};  ///< TLS 底层 fd 的 dup，仅供 poll 可读通知。
+    std::thread bridge;   ///< 唯一驱动 TLS 的桥接线程（读写串行）。
     std::atomic<bool> stop{false};                  ///< 停止标志。
 };
 
@@ -93,7 +95,8 @@ struct WssState {
 /**
  * @brief 停掉桥接线程并关闭桥接 fd（幂等；仅供 Close 路径调用）。
  * @param state 桥接状态；空则直接返回。
- * @note 先 `shutdown` 唤醒阻塞的 send/recv，再 `Cancel()` TLS 读，最后 join。
+ * @note 先 `shutdown` 唤醒阻塞的 poll/send/recv，再 `Cancel()` TLS 读，最后
+ *       join 唯一的桥接线程；`TlsTransport` 自始至终只被这一个线程驱动。
  */
 inline void ShutdownWss(const std::shared_ptr<WssState>& state) noexcept {
     if (state == nullptr) {
@@ -106,15 +109,16 @@ inline void ShutdownWss(const std::shared_ptr<WssState>& state) noexcept {
     if (state->tls != nullptr) {
         state->tls->Cancel();
     }
-    if (state->to_socket.joinable()) {
-        state->to_socket.join();
-    }
-    if (state->to_tls.joinable()) {
-        state->to_tls.join();
+    if (state->bridge.joinable()) {
+        state->bridge.join();
     }
     if (state->bridge_fd >= 0) {
         (void)::close(state->bridge_fd);
         state->bridge_fd = -1;
+    }
+    if (state->tls_poll_fd >= 0) {
+        (void)::close(state->tls_poll_fd);
+        state->tls_poll_fd = -1;
     }
     if (state->tls != nullptr) {
         state->tls->Close();
@@ -482,10 +486,20 @@ inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
 #else
     const std::string server_name =
         options.server_name.empty() ? parsed.host : options.server_name;
+    // TlsTransport 拥有原 socket；dup 一个 fd 只用于 poll「TLS 有新字节」，
+    // 不参与 SSL 读写，因此不破坏 TlsTransport 的单驱动约定。
+    const int tls_poll_fd = ::dup(connected_socket->fd());
+    if (tls_poll_fd < 0) {
+        if (status != nullptr) {
+            *status = Status(StatusCode::kInternal, "wss: dup tls fd failed");
+        }
+        return nullptr;
+    }
     std::unique_ptr<net::http2::TlsTransport> tls = net::http2::TlsTransport::CreateClient(
         std::move(connected_socket), server_name, options.verify_peer,
         options.tls_timeout, options.ca_file, options.ca_path);
     if (tls == nullptr) {
+        (void)::close(tls_poll_fd);
         if (status != nullptr) {
             *status = Status(StatusCode::kFailedPrecondition,
                              "wss: TLS client create failed (OpenSSL/CA config?)");
@@ -494,6 +508,7 @@ inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
     }
     std::string tls_error;
     if (!tls->Handshake(&tls_error)) {
+        (void)::close(tls_poll_fd);
         if (status != nullptr) {
             *status = Status(StatusCode::kUnavailable,
                              "wss tls handshake: " + tls_error);
@@ -502,6 +517,7 @@ inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
     }
     int pair[2] = {-1, -1};
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        (void)::close(tls_poll_fd);
         if (status != nullptr) {
             *status = Status(StatusCode::kInternal, "wss: socketpair failed");
         }
@@ -511,6 +527,7 @@ inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
     if (ws_socket == nullptr) {
         (void)::close(pair[0]);
         (void)::close(pair[1]);
+        (void)::close(tls_poll_fd);
         if (status != nullptr) {
             *status = Status(StatusCode::kInternal, "wss: wrap socketpair failed");
         }
@@ -519,47 +536,71 @@ inline std::unique_ptr<WebSocketTransport> WebSocketTransport::Connect(
     auto state = std::make_shared<detail::WssState>();
     state->tls = std::shared_ptr<net::http2::TlsTransport>(std::move(tls));
     state->bridge_fd = pair[0];
+    state->tls_poll_fd = tls_poll_fd;
     std::unique_ptr<WebSocketTransport> transport(new WebSocketTransport(nullptr));
     transport->m_wss = state;
-    state->to_socket = std::thread([state]() {
+    // 单线程桥接：TlsTransport 明示「非线程安全，只由一个 Fiber 驱动」。
+    // 旧实现用两个线程并发 Read/Write，会偶发握手中断/数据不达（台账 C38）；
+    // 这里用 poll 同时等 TLS fd 与 socketpair，读到哪边就串行处理哪边。
+    state->bridge = std::thread([state]() {
         std::uint8_t buffer[16384];
-        for (;;) {
-            const std::size_t size = state->tls->Read(buffer, sizeof(buffer));
-            if (size == 0) {
-                if (state->stop.load(std::memory_order_acquire) || state->tls->Closed()) {
+        while (!state->stop.load(std::memory_order_acquire)) {
+            ::pollfd fds[2] = {};
+            fds[0].fd = state->tls_poll_fd;
+            fds[0].events = POLLIN;
+            fds[1].fd = state->bridge_fd;
+            fds[1].events = POLLIN;
+            const int ready = ::poll(fds, 2, 100);
+            if (ready < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (ready == 0) {
+                continue;
+            }
+            // 下行：TLS -> socketpair。
+            if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                const std::size_t size = state->tls->Read(buffer, sizeof(buffer));
+                if (size > 0) {
+                    std::size_t offset = 0;
+                    while (offset < size) {
+                        // 对端已关闭时不能写：MSG_NOSIGNAL 避免进程 SIGPIPE。
+                        const ssize_t written = ::send(
+                            state->bridge_fd,
+                            reinterpret_cast<const char*>(buffer) + offset,
+                            size - offset, MSG_NOSIGNAL);
+                        if (written <= 0) {
+                            if (written < 0 && errno == EINTR) {
+                                continue;
+                            }
+                            state->stop.store(true, std::memory_order_release);
+                            break;
+                        }
+                        offset += static_cast<std::size_t>(written);
+                    }
+                    if (state->stop.load(std::memory_order_acquire)) {
+                        break;
+                    }
+                } else if (state->tls->Closed()) {
                     break;
                 }
-                continue;  // 单次 IO 超时：继续等下一片。
             }
-            std::size_t offset = 0;
-            while (offset < size) {
-                const ssize_t written = ::send(
-                    state->bridge_fd,
-                    reinterpret_cast<const char*>(buffer) + offset, size - offset, 0);
-                if (written <= 0) {
-                    state->stop.store(true, std::memory_order_release);
+            // 上行：socketpair -> TLS。
+            if ((fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                const ssize_t size = ::recv(state->bridge_fd, buffer, sizeof(buffer), 0);
+                if (size <= 0) {
+                    if (size < 0 && errno == EINTR) {
+                        continue;
+                    }
                     break;
                 }
-                offset += static_cast<std::size_t>(written);
-            }
-            if (state->stop.load(std::memory_order_acquire)) {
-                break;
-            }
-        }
-        (void)::shutdown(state->bridge_fd, SHUT_RDWR);
-    });
-    state->to_tls = std::thread([state]() {
-        char buffer[16384];
-        for (;;) {
-            const ssize_t size = ::recv(state->bridge_fd, buffer, sizeof(buffer), 0);
-            if (size <= 0) {
-                break;
-            }
-            const std::size_t written = state->tls->Write(
-                reinterpret_cast<const std::uint8_t*>(buffer),
-                static_cast<std::size_t>(size));
-            if (written != static_cast<std::size_t>(size)) {
-                break;
+                const std::size_t written = state->tls->Write(
+                    buffer, static_cast<std::size_t>(size));
+                if (written != static_cast<std::size_t>(size)) {
+                    break;
+                }
             }
         }
         state->stop.store(true, std::memory_order_release);

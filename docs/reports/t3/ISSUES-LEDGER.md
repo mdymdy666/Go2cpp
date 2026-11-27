@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（48 项，2026-11-27 收官）**：✅ 已闭环 46 / ❌ 仍存 0 / ⚠️ 待复现 1 + 已定位待修 1（C1–C38 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复，2026-11-27 新增；C38 = rpc_websocket wss 偶发失败，已定位待修，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（48 项，2026-11-27 收官）**：✅ 已闭环 47 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C38 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复，2026-11-27 新增；C38 = rpc_websocket wss 偶发失败，已定位待修，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -30,7 +30,7 @@
 | C10 | metrics | `CumulativeBucketCounts` 并发快照不自洽（Quantile 可能略偏） | ✅ 已闭环（记录）：设计性近似快照，已文档化 `metrics.md:129-130/232`；无代码修复动作 |
 | C11 | bento | `omni_server_m1` 偶发 5.15 s 长尾（8 轮 1 次，无失败） | ✅ 已闭环（5 轮 CV 3.7% 未复现 5.15s；bento.md §3） |
 | C37 | p2p | `p2p_test_relay_stop` 的 101 allocation 偶发少 1（全量 ctest 并发下历史 10 次 3 红，2s 有界等待无效） | ✅ 已修（2026-11-27 @0399b2c + 工作区）：**根因 = UDP 层端口复用**——`UdpTransport` 对 ephemeral 端口（bind 0）也设 `SO_REUSEADDR`，Linux 上两个都设该选项的 UDP socket 可绑同一 `127.0.0.1:<ephemeral>` 端口，两个独立 client 共用源端点，`RelayServer` 按 TURN 5-tuple 把第二个 Allocate 当 existing 刷新（实测失败轮 requests=101/responses=101/created=100/unique_relays=100，trace 见同一 client 端点出现 created+existing 两次）。修：`src/p2p/transport.cpp:96-107` 仅固定端口设 REUSEADDR。验证：30 轮 0 失败、`ctest -R relay_stop --repeat until-fail:10` 10/10 绿；变异撤该判断 4/20 红（同 :160 断言）→ 还原 10/10 绿 |
-| C38 | **rpc** | `go2cpp_rpc_websocket_test` 偶发 wss 失败：TLS E2E 双侧超时（`:447`/`:468` 断言，`102 checks/2 failures`，~5.1 s），另 2 次 SIGPIPE rc=141；复现 **7/620** 次串行运行 | ⚠️ 已定位待修（2026-11-27）：根因 = WSS 桥接双线程并发调用**非线程安全**的 `TlsTransport::Read/Write`（`include/go2cpp/network/http2/tls_transport.hpp:81` 明确「非线程安全」；桥接 `include/go2cpp/rpc/websocket_transport.hpp:519-567`；测试服务端 `tests/rpc/test_rpc_websocket.cpp:347-394` 同型）；失败现场 7 线程全静止（4×poll / 2×unix recv / 1×woken）；SIGPIPE 为清理期写已关 fd（未 `MSG_NOSIGNAL`）。TSan 构建成功但 WSL2 ASLR 无法启动（10/10 unexpected memory mapping）。详见 `docs/reports/t3/rpc-websocket-flaky-note-2026-11-27.md`；建议桥接单线程化 + `MSG_NOSIGNAL`，未改代码 |
+| C38 | **rpc** | `go2cpp_rpc_websocket_test` 偶发 wss 失败：TLS E2E 双侧超时（`:447`/`:468` 断言，`102 checks/2 failures`，~5.1 s），另 2 次 SIGPIPE rc=141；复现 **7/620** 次串行运行 | ✅ **已修（2026-11-27）**：方案 = **WSS 桥接单线程化**（`websocket_transport.hpp`：`to_socket`/`to_tls` 双线程 → 单个 `bridge` 线程 `poll` 双端，TLS 读写**串行**；`TlsTransport` 全程只被一个线程驱动，结构性消除竞态，非加锁串行化）；测试服务端同型缺陷同步修（`test_rpc_websocket.cpp` 单线程 poll 桥接）。**验证**：修复后 **200 次串行运行 0 失败**（修复前 7/620 ≈1.1%，200 次期望 ~2 次）；Linux ctest 后续随全量复核。详见 `rpc-websocket-flaky-note-2026-11-27.md` |
 
 ### P2（架构债 / 记录）
 

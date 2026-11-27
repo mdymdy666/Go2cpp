@@ -24,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -38,7 +39,9 @@
 
 #if defined(GO2CPP_WITH_TLS) && GO2CPP_WITH_TLS
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -237,8 +240,7 @@ struct ServerBridge {
     std::unique_ptr<rpc::TcpTransport> raw;  ///< TLS 底下的 TCP（必须活到桥接结束）。
     SSL* ssl{nullptr};             ///< 已 SSL_accept 的服务端会话。
     int bridge_fd{-1};             ///< socketpair 桥接端（WebSocket 用另一端）。
-    std::thread to_pipe;           ///< SSL -> socketpair。
-    std::thread to_ssl;            ///< socketpair -> SSL。
+    std::thread bridge;           ///< 单线程桥接：SSL_read/SSL_write 串行（同 C38 缺陷模式）。
 };
 
 /// @brief 在阻塞 fd 上完成 TLS 服务端握手（超时兜底）。
@@ -344,50 +346,68 @@ void RunWssTlsE2e() {
         bridge->ssl = ssl;
         bridge->bridge_fd = pair[0];
         const int bridge_fd = pair[0];
-        bridge->to_pipe = std::thread([bridge, ssl, bridge_fd]() {
+        bridge->bridge = std::thread([bridge, ssl, bridge_fd]() {
+            // 服务端与客户端 WssState 同型：SSL_read/SSL_write 必须由同一个
+            // 线程串行驱动（OpenSSL 会话非线程安全），用 poll 双端复用单线程。
+            const int tls_fd = bridge->raw->fd();
             std::array<char, 16384> buffer{};
             for (;;) {
-                const int size = SSL_read(ssl, buffer.data(), static_cast<int>(buffer.size()));
-                if (size <= 0) {
+                ::pollfd fds[2] = {};
+                fds[0].fd = tls_fd;
+                fds[0].events = POLLIN;
+                fds[1].fd = bridge_fd;
+                fds[1].events = POLLIN;
+                const int ready = ::poll(fds, 2, 100);
+                if (ready < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
                     break;
                 }
-                std::size_t offset = 0;
-                while (offset < static_cast<std::size_t>(size)) {
-                    const ssize_t written =
-                        ::write(bridge_fd, buffer.data() + offset,
-                                static_cast<std::size_t>(size) - offset);
-                    if (written <= 0) {
-                        offset = static_cast<std::size_t>(size);
+                if (ready == 0) {
+                    continue;
+                }
+                if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    const int size =
+                        SSL_read(ssl, buffer.data(), static_cast<int>(buffer.size()));
+                    if (size <= 0) {
                         break;
                     }
-                    offset += static_cast<std::size_t>(written);
-                }
-                if (offset < static_cast<std::size_t>(size)) {
-                    break;
-                }
-            }
-            (void)::shutdown(bridge_fd, SHUT_RDWR);
-        });
-        bridge->to_ssl = std::thread([bridge_fd, ssl]() {
-            std::array<char, 16384> buffer{};
-            for (;;) {
-                const ssize_t size = ::read(bridge_fd, buffer.data(), buffer.size());
-                if (size <= 0) {
-                    break;
-                }
-                std::size_t offset = 0;
-                while (offset < static_cast<std::size_t>(size)) {
-                    const int written =
-                        SSL_write(ssl, buffer.data() + offset,
-                                  static_cast<int>(static_cast<std::size_t>(size) - offset));
-                    if (written <= 0) {
-                        offset = static_cast<std::size_t>(size);
+                    std::size_t offset = 0;
+                    while (offset < static_cast<std::size_t>(size)) {
+                        // 对端已关闭时避免 SIGPIPE 终止测试进程。
+                        const ssize_t written =
+                            ::send(bridge_fd, buffer.data() + offset,
+                                   static_cast<std::size_t>(size) - offset, MSG_NOSIGNAL);
+                        if (written <= 0) {
+                            offset = static_cast<std::size_t>(size);
+                            break;
+                        }
+                        offset += static_cast<std::size_t>(written);
+                    }
+                    if (offset < static_cast<std::size_t>(size)) {
                         break;
                     }
-                    offset += static_cast<std::size_t>(written);
                 }
-                if (offset < static_cast<std::size_t>(size)) {
-                    break;
+                if ((fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    const ssize_t size = ::recv(bridge_fd, buffer.data(), buffer.size(), 0);
+                    if (size <= 0) {
+                        break;
+                    }
+                    std::size_t offset = 0;
+                    while (offset < static_cast<std::size_t>(size)) {
+                        const int written =
+                            SSL_write(ssl, buffer.data() + offset,
+                                      static_cast<int>(static_cast<std::size_t>(size) - offset));
+                        if (written <= 0) {
+                            offset = static_cast<std::size_t>(size);
+                            break;
+                        }
+                        offset += static_cast<std::size_t>(written);
+                    }
+                    if (offset < static_cast<std::size_t>(size)) {
+                        break;
+                    }
                 }
             }
             (void)::shutdown(bridge_fd, SHUT_RDWR);
@@ -469,11 +489,8 @@ void RunWssTlsE2e() {
     if (!server_error.empty()) {
         std::printf("[rpc-wss] server error: %s\n", server_error.c_str());
     }
-    if (bridge->to_pipe.joinable()) {
-        bridge->to_pipe.join();
-    }
-    if (bridge->to_ssl.joinable()) {
-        bridge->to_ssl.join();
+    if (bridge->bridge.joinable()) {
+        bridge->bridge.join();
     }
     if (bridge->ssl != nullptr) {
         (void)SSL_shutdown(bridge->ssl);
@@ -498,7 +515,20 @@ void RunWssTlsE2e() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // 压力回归：`--repeat-wss=N` 连续做 N 次 wss 连接 + RPC 调用（默认 1，
+    // 不改变原有 checks 数）。C38 的并发缺陷只有多轮才偶发，见台账。
+    int wss_repeats = 1;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        constexpr std::string_view kPrefix = "--repeat-wss=";
+        if (arg.substr(0, kPrefix.size()) == kPrefix) {
+            wss_repeats = std::atoi(std::string(arg.substr(kPrefix.size())).c_str());
+            if (wss_repeats < 1) {
+                wss_repeats = 1;
+            }
+        }
+    }
 
     // wss：URL 解析最小单测。
     {
@@ -533,7 +563,9 @@ int main() {
             "ws:///path", &url, &st));
     }
 
-    RunWssTlsE2e();
+    for (int repeat = 0; repeat < wss_repeats; ++repeat) {
+        RunWssTlsE2e();
+    }
 
     Announce("websocket: handshake + rpc call + stream");
     rpc::Server server;

@@ -307,7 +307,8 @@ server.Register("User", &service, std::array<rpc::MethodBinding, 2>{
   `ca_path`/`server_name`），再用本地 `socketpair` 把 TLS 字节流桥接给
   `net::WebSocket`（`Socket` 是 final 具体类，无法直接注入 TLS 流）。限制：
   仅 POSIX（Windows 返回 `kUnimplemented`）、只校验服务端证书（无 mTLS）、
-  URL 解析有单测（`ParseUrl`），TLS 握手分支尚未 E2E；
+  URL 解析有单测（`ParseUrl`）、wss TLS 握手有 E2E（自签 EC）；
+  **桥接已单线程化（2026-11-27）**：原 `to_socket`/`to_tls` 双线程并发驱动 `TlsTransport` 属竞态（C38，7/620 偶发），现改为单 `bridge` 线程 `poll` 双端、TLS 读写串行——修复后 200 次串行运行 0 失败；
 - 自定义传输：实现 `Transport` 即可（共享内存、Unix socket、TLS 流等）。
 
 ### TLS 传输（示例）
