@@ -3388,3 +3388,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `event_loop.cpp:31`（poll 60 s 上限）、`limits.hpp:45/48/51/54`（四重上限）、`Go2CppModules.cmake:832-838`（bufio 构建）均 grep 核实。
 - 修正：`cmake/Go2CppBufio.cmake` **不存在**（构建定义在 `Go2CppModules.cmake`），文档按实况写。
 - 提交 `451edcf`；五维总表 §4 短板描述同步（文档入口已补、性能基线仍缺）。
+
+### 2026-11-27 14:05 性能基线补齐（frame bench + go_api 示例）
+
+- **frame 独立 bench**（`709d31d`）：`tests/frame/bench_frame.cpp`（198 行）+ `go2cpp_frame_bench`（不注册 ctest）；
+  64 B 约 **63–67 ns/帧**（CV 0.5–0.9%）、4 KiB 约 **573–639 ns/帧**（CV 1.2–2.8%）、`bad=0`（6 次运行、loadavg 0.11–0.25）；
+  五维 frame 性能 **B→B+**、P2 行关闭；`frame-codec.md` §6 补 bench 命令与数字；数字统一为跨运行区间（先前单轮中位不一致）。
+- **go_api 示例**（`6670bce`）：`examples/go_api_demo.cpp`（124 行，fmt/strings/atomic/sort，**20 checks/0**）+
+  `go-api-compat.md` 指向；编译需 `src/error/legacy.cpp`（`NewError/Is` 非内联）；变异（`AddInt64` 期望 2→3）红→绿。
+- **frame-codec.md 陈旧目录**（`dce1645`）：`.build-t3-frame` / `.build-bento-wsl` → `.build-p204`。
+- 剩余性能基线缺口：go_api（无 bench）、rd_net（无 bench）、bento（仅微基准，无端到端吞吐）。
