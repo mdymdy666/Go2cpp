@@ -669,3 +669,17 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 - **验证基线**：审查 HEAD `489e7e4`（`feat/isolated`；跑测试时 HEAD 已前进到 `ec603b4`，但 `git diff 489e7e4..ec603b4 -- src/bento include/go2cpp/bento` 为空，代码行号不变），2026-11-18；`git status --porcelain` 本批只新增/修改
   `tests/bento/test_bento_hardening.cpp`、`cmake/Go2CppBento.cmake`、本报告；未 commit。
 - **未改**：`src/bento/**`、`include/go2cpp/bento/**`（只读，缺陷全部只记录）。
+
+## B4 阶段补测（2026-11-27，HEAD `5162afa`）
+
+> 本轮只改 `tests/bento/bench_frame_stress.cpp`（随机档位 1,500 → 100,000）与本报告；`src/bento`、`cmake/` 未改。
+
+| 类别 | 状态 | 证据（命令 + 数字） |
+|---|---|---|
+| ① 1e6 压测 | ✅ | `bench_frame_stress` 全量（quick=0）：Encode/Decode/EncodeInto/DecodeView 各 payload（0/64/512/1400/8192/64KiB/1MiB）**1e6 帧**；100 万帧长稳（RSS 6,276 KiB 不变，allocs_delta=5）。 |
+| ② 10 万随机 | ✅ | `ScenarioRandom(100000)`：**100,000** 随机用例 → 626,576 好帧 / 35,051 截断流 / 23,970 错误流，7.39s，与独立参考模型逐帧对拍。 |
+| ③ ≥3 场景 | ✅ | 5 个真实场景：粘包+半包、1 MiB 边界、非法帧族（6 类错误+恢复）、并发编解码（4×10 万 + 12×5 万）、100 万帧长稳；既有 58 个 bento ctest 本轮未全量重跑。 |
+| ④ 混合+变异 | 🟡 降级 | 帧层已有并发压测（4/12 线程）与错误流部分失败，但**未新增 link 级**「并发 link + 慢 peer + 断连」端到端装置；无法在本轮 55 分钟预算内可靠搭建。剩余预估 **3–4h**。 |
+
+- 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude -Itests/bento tests/bento/bench_frame_stress.cpp src/bento/net/frame.cpp src/hash/crc32.cpp -o .build-b4/frame_bench && ./.build-b4/frame_bench` → **checks=2,807,120 failures=0**（exit 0）。
+- 未做：bento 自身变异；link 级混合+变异（降级原因见上）。

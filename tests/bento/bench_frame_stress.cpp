@@ -1175,7 +1175,7 @@ int main(int argc, char** argv) {
     ScenarioConcurrent(quick ? 4 : 12, quick ? 10000ull : 50000ull);
     ScenarioLongRun(quick ? 100000ull : 1000000ull);
 
-    ScenarioRandom(quick ? 200ull : 1500ull);
+    ScenarioRandom(quick ? 200ull : 100000ull);
 
     WriteTsv(tsv_path);
     std::printf("\n=== summary: checks=%d failures=%d ===\n", g_checks, g_failures);

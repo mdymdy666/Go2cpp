@@ -487,3 +487,30 @@ python3 .dsh_tmp/t3n_api_scan.py   # 临时脚本，任务结束删除
 | 6 | 错误处理 | `src/network/http.cpp:1867-1871` | **无问题** | handler 异常统一转 500 + `response.close = true`，注释明确「异常不得穿过网络栈」 |
 
 **安全结论**：未发现 P0/P1 级内存安全漏洞；整数溢出、越界、UB 三类关键点均有显式校验或已加固注释。需修的是 **D5（WS 分片首片上限）** 与 **D8（SSE 析构不关闭）** 两个 P2 行为缺陷，以及 D10 的 HPACK 顺序校验（P3）。以上均在 `src/` 只读范围内，本轮只记录、未改代码、未做变异验证。
+
+## 11. B4 阶段复验（2026-11-27，HEAD `5162afa`）
+
+> 本轮 network 仅复验、不改测试与源码。旧二进制（2026-11-18）已过期（`src/network` 最新提交 2026-11-26），
+> 因此在独立 `.build-b4` 中从 HEAD 重新配置并构建全部库（`cmake --build .build-b4 -j12`，**520/520，exit 0**），
+> 再把 `tests/network/test_io_a2.cpp` 与 `tests/network/test_network_a2.cpp` 直编到该新库上运行。
+
+| 类别 | 状态 | 本轮实测证据 |
+|---|---|---|
+| ① 1e6 压测 | ✅ | `test_io_a2`：wait_storm **1,000,000** 次（ready 500k/timeout 500k，541ms，1.847M ops/s）+ registration_cycle **1,000,000** 次（add/modify/remove 各 1e6，2,234ms，1.343M ops/s），stress 子进程 **checks=5,000,012 failed=0**。 |
+| ② 10 万随机 | ✅ | `test_io_a2` ②：**100,000** steps，固定 seed `0x10A20FFEE`，checks=133,637 failed=0（250ms）。`test_network_a2` ②：seed `0x5EED2026A2`，**120,000** 决策（地址族/端口/消息长度/交错各 30k），底层操作 178,778 次，0 失败。 |
+| ③ ≥3 场景 | ✅ | `test_network_a2`：IPv4 loopback 400 连接/400 回显（QPS 1729）、IPv6 loopback 8 连接/32 帧、大包 TCP 2MiB+1MiB 校验、UDP 65507/65508 边界、错误地址族/族不匹配/截断 sockaddr/端口越界；`test_io_a2` ③ 另有 4 场景（TCP 回显/UDP/pipe+HUP/timer），checks=574。 |
+| ④ 混合+变异 | ✅（沿用历史变异） | `test_network_a2` ④：160 轮，慢读超时 160、echo 成功 160/失败 0、中途 close 160，fd 5→5（无泄漏），累计失败 0，11.4s。`test_io_a2` ④：8 连接/3 慢端/20 轮，rst 3/3、partial close 1/1，checks=35。变异证据沿用 `TA:76`（历史 2 条，本轮未重放）。 |
+
+- 汇总：`[io-a2] A2 汇总: 四类 checks=5,134,258 failed=0 failed_children=0 elapsed_ms=3690.14`（进程 exit 0）；
+  `network_a2 完成: 累计失败=0 总耗时=11406.2ms`（进程 exit 0）。
+- 复跑命令：
+  ```bash
+  cd /UserData/CodexWorkSpace/Go2cpp
+  # 独立构建（仅库，不建 monolith 测试）：
+  cmake -S . -B .build-b4 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=OFF
+  cmake --build .build-b4 -j12
+  # 复验入口（把两个 A2 测试直编到新库；main 见 .dsh_tmp，已删除）：
+  g++ -O2 -std=c++17 -pthread -Iinclude -Itests tests/network/test_network_a2.cpp <net_main>.cpp       .build-b4/libgo2cpp_*.so -o .build-b4/network_only
+  LD_LIBRARY_PATH=$PWD/.build-b4 ./.build-b4/network_only
+  ```
+- 未做：本轮未重放 network 的 2 条历史变异（`TA:76`，属 A2 验收已有记录）；`test_io_a2` 子进程编排需要一个只调用 `run_io_a2_tests()` 的 main，否则子进程会继续跑 `network_a2` 导致父进程等待 pipe EOF 挂起（本轮遇到并已在临时 main 中隔离）。

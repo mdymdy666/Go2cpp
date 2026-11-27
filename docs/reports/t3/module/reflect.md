@@ -189,3 +189,18 @@
 - 实测：`./.build-t4-reflect/go2cpp_reflect_audit_test` → `checks=5139 failures=0`（含 5000 次固定种子 fuzz，失败路径均校验目标对象不变）。
 - 验收：`ctest --test-dir .build-t4-reflect -R reflect --output-on-failure` → `100% tests passed, 0 tests failed out of 6`（`reflect_codec`、`reflect_crossplatform`、`reflect_audit` + 3 个依赖 reflect 的 config/json 测试）。
 - 变异说明：本节只追加文档与测试、`src/` 只读，无可变异的生产代码改动；补测的「红/绿」替代证据为 D1–D5 的现状断言（若修缺陷，对应断言必须翻转）。构建在 HEAD `8d89d50` + 本批工作区改动（未 commit）上完成。
+
+## 11. B4 阶段补测（2026-11-27，HEAD `5162afa`）
+
+> 标准：`docs/longrun/00-master-plan.md:30-36`。本轮只改 `tests/reflect/**` 与本报告；`src/`、`include/`、`cmake/` 未改。
+
+| 类别 | 状态 | 证据（命令 + 数字） |
+|---|---|---|
+| ① 1e6 压测 | ✅ | 复用 `tests/reflect/test_reflect_crossplatform.cpp:1296` 的 1e6 固定种子随机往返；本轮 `.build-b4/reflect_cross` 实跑 **checks=29654 failures=0**（0.04s）。 |
+| ② 10 万随机 | ✅ | 同上 1e6 随机 > 10 万门槛，固定种子可复现。 |
+| ③ ≥3 场景 | ✅ | `tests/reflect/test_reflect_codec.cpp` 6 个真实场景（注册/往返/压缩/文本/帧对接/错误族）；crossplatform 另有 5 组场景断言。 |
+| ④ 混合+变异 | ✅ | 新增 `tests/reflect/test_reflect_b4.cpp`：4 编码线程 × 25,000 = **100,000** 条消息，容量 256 有界队列背压；慢解码每 100 条 sleep 50µs；每 1000 条注入 2 条坏消息（截断/magic），**200/200 全部拒绝且失败时目标对象保持不变**；另 8 线程 80,000 条两条消息串接、`consumed` 精确对拍。实测 **checks=6 failures=0，wall=530ms**。 |
+
+- 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/reflect/test_reflect_b4.cpp src/reflect/*.cpp src/bento/net/frame.cpp src/hash/crc32.cpp src/hash/hash.cpp -o .build-b4/reflect_b4 && ./.build-b4/reflect_b4`
+- 变异：本模块未改 `src/`；B4 的 2 条变异由 metrics（Counter::Inc no-op）与 math（Modf ±Inf）承担，见对应报告。
+- 未做：link/帧层混合压测（reflect 无网络层，混合以编解码并发 + 坏消息部分失败表达）。

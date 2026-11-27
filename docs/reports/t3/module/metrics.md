@@ -239,3 +239,16 @@ From    include/go2cpp/metrics/prometheus.hpp    test=3
   endpoint 的 200/404/405 行为取自源码与既有测试，本次未重新执行；`bench_prometheus`
   为 20 万系列而非文档历史的 1e6 系列，绝对值不可直接与旧表逐项对比；`tests/metrics`
   的 9 个补测未落地（需同时改 CMake/构建，超时）。
+
+## 11. B4 阶段补测（2026-11-27，HEAD `5162afa`）
+
+> 本轮只改 `tests/metrics/**` 与本报告；`src/metrics/metrics.cpp` 仅在变异时临时改并已还原。
+
+| 类别 | 状态 | 证据（命令 + 数字） |
+|---|---|---|
+| ① 1e6 压测 | ✅ | 新增 `tests/metrics/test_metrics_b4.cpp`：8 线程 × 125,000 次 `Counter::Inc()` 终值精确 **1,000,000**（**35.81–57.07 Mops/s（两次实测）**）；1e6 次 `Histogram::Observe`（**199.76 Mops/s**），Count=1e6、Sum 与桶累计一致。 |
+| ② 10 万随机 | ✅ | 固定种子 `0xB4C0FFEE2026` 的 **100,000** 次随机标签操作：1,000 个 `(worker,shard)` 序列、**199,666** 个样本，逐序列求和与总数一致。 |
+| ③ ≥3 场景 | ✅ | HTTP 暴露文本（HELP/TYPE/带标签样本/直方图 bucket+count 可解析）、8 写 + 4 读并发多线程采集、Registry 重启后从 0 开始（旧值不泄漏）。 |
+| ④ 混合+变异 | ✅ | 3 写线程 60,000 次计数+直方图 + 1 慢 scrape（每 50 次 Render sleep 100µs）+ 1 线程 **1,000** 次非法标签元数（部分失败）；render 错误 0。实测 **checks=29 failures=0，0.06s**。变异：`Counter::Inc()` 改 no-op → **5 条断言红、进程非 0 退出**；还原后绿（checks=29/failures=0）。 |
+
+- 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/metrics/test_metrics_b4.cpp src/metrics/metrics.cpp -o .build-b4/metrics_b4 && ./.build-b4/metrics_b4`

@@ -198,3 +198,17 @@ std::printf("%s\n%s\n", both->ErrorString().c_str(), ErrorTreeString(both).c_str
   - `perf stat` 指令数/分支 miss 未取（WSL2 限制），性能结论基于 5 轮墙钟；
   - 未新增 `examples/error/` 示例（测试已覆盖用法，预算内优先补测）；
   - 未做 L6 变异测试（改坏→红→还原），时间预算 35 分钟未覆盖。
+
+## 9. B4 阶段补测（2026-11-27，HEAD `5162afa`）
+
+> 本轮只改 `tests/error/**` 与本报告；`include/go2cpp/error/**` 只读（header-only），未做 include 层变异。
+
+| 类别 | 状态 | 证据（命令 + 数字） |
+|---|---|---|
+| ① 1e6 压测 | ✅ | 新增 `tests/error/test_error_b4.cpp`：1,000,000 次 `Wrap(NewError(...))` **13.04 Mops/s**；1,000 条 × 1,000 层链 `UnwrapAll(0)` 展平 **1,000,000 节点，15.77 Mnodes/s**。 |
+| ② 10 万随机 | ✅ | 固定种子 `0xB4E7702026` 的 **100,000** 个随机链形状（深度 1-8、Join 分支 1-4、叶子类型 4 种），构造计数与展平节点数逐项对拍：**628,112 节点，0 失配，max=214**。 |
+| ③ ≥3 场景 | ✅ | 新增 I/O（FileNotFound + 路径包装）、网络（Timeout + kUnavailable 聚合）、配置（FormatError + ArgumentError）3 场景；`test_error_enhanced` 既有 6 场景未回退。 |
+| ④ 混合+变异 | ✅ | 4 线程并发构建/展平 + 1 慢格式化（每 100 次 sleep 20µs）+ 1 部分失败线程：**99,876** 节点、**1,000** 次空 cause/空 Wrap/空 Join 全部按约定降级；实测 **checks=23 failures=0，wall=0.20s**。变异由 metrics/math 承担。 |
+
+- 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/error/test_error_b4.cpp -o .build-b4/error_b4 && ./.build-b4/error_b4`
+- 未做：error 自身的红/绿变异（新增 API 均为 header-only，改 `include/` 违反本轮只读约束）；替代证据为 metrics/math 两条变异 + 本文件 23 条断言。

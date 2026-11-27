@@ -298,3 +298,16 @@ std::int64_t v = rng.Intn(100);                     // [0,100)
   3. 变异测试（L6，改坏→红→还原）—— 需要改 `src/math`，本轮只读；
   4. `perf stat`/`callgrind` —— WSL2 `perf_event_paranoid=2` 无权限，热点引用既有 LTO 实测与代码注释。
 - **建议下一轮**：建 `docs/modules/math.md`；把 `Max`/`Min` inline 进 hpp；`go2cpp_math` 开 LTO 并复测 1.4× 差距。
+
+## 9. B4 阶段补测（2026-11-27，HEAD `5162afa`）
+
+> 本轮只改 `tests/math/**` 与本报告；`src/math/math.cpp` 仅在变异时临时改并已还原（`git diff` 为空）。
+
+| 类别 | 状态 | 证据（命令 + 数字） |
+|---|---|---|
+| ① 1e6 压测 | ✅ | `tests/math/test_math.cpp:1183-1185` 的 1e7 次 sqrt/exp/log 基准本轮复跑：`.build-b4/math_test` **failures=0，wall=1.12s**（含 3 组 1e7 迭代）。 |
+| ② 10 万随机 | ✅ | 既有 32 处随机各 10 万次对拍（max_ulp=0）；新增固定种子边界随机 **100,000** 个位模式（含 NaN/±Inf/±0/次正规数，31,392 个特殊值），`Modf/Frexp/Ldexp/Sqrt/Abs` 不变量 **0 失配**。 |
+| ③ ≥3 场景 | ✅ | 既有 `test_math.cpp` 8 个场景；本轮新增蒙特卡洛 π（200,000 采样，π=3.1452）与固定种子序列复现（seed=42，first=359）。 |
+| ④ 混合+变异 | ✅ | 新增 `tests/math/test_math_b4.cpp`：8 线程并发全局 `rand::Intn/Float64`，2 线程提前退出；**350,000** 次调用、越界 0；慢观察线程每 100 次 sleep 20µs；`Intn(0)`/`Intn(-1)` **2,000** 次非法参数全部抛异常（部分失败）。实测 **checks=9 failures=0**。变异：`src/math/math.cpp` 的 `Modf(±Inf)` 小数部分改为 `0.0` → 边界断言红（**mismatches=12,737**，进程非 0 退出）；还原后绿（checks=9/failures=0）。 |
+
+- 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/math/test_math_b4.cpp src/math/*.cpp -o .build-b4/math_b4 && ./.build-b4/math_b4`
