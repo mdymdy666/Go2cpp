@@ -1742,6 +1742,15 @@ if (GO2CPP_BUILD_TESTS)
     target_compile_options(go2cpp_fast_channel_bench PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
+    # FiberChannel 独立 bench（P3）：单独复测 1P1C Fiber cap0/cap64 与
+    # fc-try-1T，不必跑 fast_channel 的全套场景。与上面的 bench 一致，不注册
+    # ctest（bench 需要独占机器，手工运行）。
+    add_executable(go2cpp_fiber_channel_bench
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_fiber_channel.cpp)
+    target_link_libraries(go2cpp_fiber_channel_bench PRIVATE go2cpp_runtime)
+    target_compile_options(go2cpp_fiber_channel_bench PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
     # ---- 韧性三件套（resilience：Retry / CircuitBreaker / RateLimiter）----
     # header-only，不链接 go2cpp_runtime。此前只由
     # tests/resilience/build_and_run.sh 独立编译，ctest / CI 门禁看不到。

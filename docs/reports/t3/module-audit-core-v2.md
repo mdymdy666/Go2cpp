@@ -66,7 +66,7 @@
 
 - **结论**：单线程快路径（try）与 cap64 路径与基线一致；**cap0 阻塞路径在本轮负载下不可用**，`fast-cap0` 的 CV 历史已达 24%，
   本就不适合 ≤5% 判据。无「无争议的性能回归」证据；**空载 5 轮复测列为待办**（P2，需独占机器）。
-- **缺口**：无独立 `bench_fiber_channel` 目标，FiberChannel 只能借 `fiber-fc-*` 指标（旧 P2 保留）。
+- **已补（2026-11-27）**：新增独立 `go2cpp_fiber_channel_bench`（`tests/concurrency/bench_fiber_channel.cpp`），空载 5 轮 `fiber-fc-cap0` 107.97 ns（CV 1.2%）、`fiber-fc-cap64` 8.89 ns（CV 10.6%）、`fc-try-1T` 3.66 ns，`bad=0`；与同窗口 `go2cpp_fast_channel_bench` 的 `fiber-fc-*` 行一致（108.73 / 8.82）。
 
 ## 5 API 覆盖（public 符号 → 测试）
 
@@ -138,7 +138,7 @@
 | 1 | **P2** | `sync.md` 66 处 + `scheduler.md` 55 处行号引用系统性过期（转发头拆分后） | **部分修复**；建议批量符号化（照 `context-channel.md` 做法） |
 | 2 | **P2** | `ForceWakeWaiters`（`context_channel.hpp:1504`）0 测试 | **已修（本轮）**：spurious-wake 不改变可见行为 + 后续 Send 正常交付；变异红→绿 |
 | 3 | **P2** | `GO2CPP_CONCURRENCY_HOT_FLAGS` 默认 `-fno-stack-protector`、`GO2CPP_TLS_INITIAL_EXEC` 默认 ON（`cmake/Go2CppModules.cmake:154-156,238-239`） | 未修；在安全基线/部署文档显式声明（改动会动性能默认，需决策） |
-| 4 | P3 | 无独立 `bench_fiber_channel` 目标（只有 `fiber-fc-*` 指标） | 记录；`go2cpp_fast_channel_bench` 已含 fc 场景，可接受 |
+| 4 | P3 | 无独立 `bench_fiber_channel` 目标（只有 `fiber-fc-*` 指标） | **已补（2026-11-27）**：新增 `go2cpp_fiber_channel_bench`（`tests/concurrency/bench_fiber_channel.cpp`）；空载 5 轮 cap0 107.97 ns（CV 1.2%）、cap64 8.89 ns（CV 10.6%）、try 3.66 ns，bad=0，与同窗口 fast_channel `fiber-fc-*` 一致 |
 | 5 | P3 | `fast-cap0` 历史 CV 24%，不适合 ≤5% 判据；cap0 阻塞路径测量需独占机器 | 记录；本轮负载下不可用已注明 |
 | 6 | **P2（已修）** | TSan ON 的 sync 调试读竞态（CV/WaitGroup） | 已修：原子镜像；ON 配置 `CLEAN`；`run_tsan.sh` 注释同步 |
 
@@ -151,4 +151,5 @@ ctest --test-dir .build-p204 -R 'select|channel|fiber|sync|future|scheduler|park
 ./.build-p204/go2cpp_fiber_channel_test           # 期望 checks=337434 failures=0
 GO2CPP_TEST_FILTER=channel ./.build-p1core-asan/go2cpp_tests   # 期望 exit 0（LSan TLS pool 已知）
 taskset -c 2,3 ./.build-p204/go2cpp_fast_channel_bench 200000 5  # 必须空载
+taskset -c 2,3 ./.build-fcbench/go2cpp_fiber_channel_bench 200000 5  # FiberChannel 独立 bench（空载）
 ```
