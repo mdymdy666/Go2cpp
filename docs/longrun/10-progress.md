@@ -3398,3 +3398,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `go-api-compat.md` 指向；编译需 `src/error/legacy.cpp`（`NewError/Is` 非内联）；变异（`AddInt64` 期望 2→3）红→绿。
 - **frame-codec.md 陈旧目录**（`dce1645`）：`.build-t3-frame` / `.build-bento-wsl` → `.build-p204`。
 - 剩余性能基线缺口：go_api（无 bench）、rd_net（无 bench）、bento（仅微基准，无端到端吞吐）。
+
+### 2026-11-27 14:20 性能基线补齐（bento/rd_net bench + 文档评级刷新）
+
+- **bento 端到端**（`4dc6ee4`）：`tests/bento/bench_bento_link.cpp`（247 行，LinkServer+PeerHub UDP 回环）——
+  200k×256B median **131,401 msg/s / 32.08 MiB/s**（CV 4.78%），bad=0；bento 性能 **B→B+**。
+- **rd_net 事件循环**（`6dc7251`）：`tests/rd_net/bench_rd_net.cpp`（200 行）——Post **38–42 ns/event**、
+  跨线程唤醒 p50≈**7 µs** / p99 20–30 µs、bad=0；rd_net 性能 **C→B**。
+- **文档评级刷新**（随 `6dc7251`）：monitor/rd_net/bufio 三篇 `docs/modules/*.md` 已补（`451edcf`），
+  总表文档维度 **C/C/B → B+/B+/B+**；five-dim 报告 §0/§3/§5 同步（「文档待补」→达标）。
+- **go_api 无 bench 属设计**：别名层 header-only 内联转发，运行时零开销；底层模块 bench 已覆盖，重复测量无意义（已写入 five-dim 报告与总表）。

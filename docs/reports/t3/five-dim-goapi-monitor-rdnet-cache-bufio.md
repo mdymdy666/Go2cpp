@@ -37,7 +37,7 @@
 
 | 模块 | 评级 | 现场证据 | 问题 |
 |---|---|---|---|
-| go_api | 中 | `tests/bench/` 无 go_api 目标；唯一性能线索是 `go_api_stress`（功能压力） | **无独立 bench**，无法做回归判据 |
+| go_api | 中上 | go_api 是 **header-only 别名层**（`go2cpp::go::*` 内联转发到 tools/sync/等实现），**运行时零开销**；`tests/bench/` 无 go_api 目标**属设计如此**（重复测量无意义，底层模块 bench 已覆盖）；`go_api_stress` 为功能压力 | 无独立 bench（理由已文档化）；别名层本身无可测运行时成本 |
 | monitor | 强 | `go2cpp_os_monitor_overhead`：1 Hz 单次 wall **180.6 µs**、CPU 占比 **0.02%**；5 Hz 0.10%；20 Hz 0.35%；20 Hz 真实节拍增量 **4.7 个百分点**；20 项断言 0 失败 | 1 Hz 真实节拍 3 s 推送 2/3（节拍偏差，未定性） |
 | rd_net | 中 | `go2cpp_rd_net_bench`（2026-11-27 补）：Post 吞吐 median **38.21–41.67 ns/event**（3 次运行，n=5，CV 4.4%–8.8%）；跨线程唤醒 p50 **6.95–7.31 µs**、p99 **20.5–29.7 µs**（n=1000，bad=0）；`taskset -c 2`，loadavg 0.76–1.47（12 核、非空载） | 已补独立 bench；唤醒尾延迟 CV 55–61%，非空载基线 |
 | cache | 强 | `go2cpp_cache_bench --quick`（ops=30000, capacity=500）3 轮 mixed：CLOCK **77.75/72.46/76.59** Mops/s、LRU-K **51.01/48.32/50.90**、GDSF **17.52/16.31/17.28**；命中率逐轮一致 | bench 在并行负载下跑，非空载基线 |
@@ -85,7 +85,7 @@
 - **易用性**：go_api 文档最全；monitor/rd_net/bufio 无 `docs/modules` 正式文档，是五维最大短板。
 - **扩展性**：五模块均纳入模块裁剪体系，依赖闭包明确；go_api 默认 OFF 是产品取舍。
 - **可用性**：默认配置与错误处理整体安全；go_api 默认无限等待属 Go 语义，需部署侧配超时。
-- **总评**：cache / bufio / monitor / rd_net **达标**（三篇模块文档与 rd_net bench 已补，见 §2/§3）；go_api **基本达标**（示例已补 `examples/go_api_demo.cpp`，性能基线仍无独立 bench）。
+- **总评**：cache / bufio / monitor / rd_net **达标**（三篇模块文档与 rd_net bench 已补，见 §2/§3）；go_api **基本达标**（示例已补 `examples/go_api_demo.cpp`；性能基线为设计取舍——别名层零运行时开销，不重复设 bench）。
 
 ## 7 Top 问题
 

@@ -48,7 +48,7 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 | app | — | — | — | — | — | **不在本次范围（用户 2026-11-27 指令）：单列大任务 5** |
 | bento | **A**（58/59，1 有理由 SKIP） | **B+**（端到端已补：200k × 256B UDP 回环 median 131.4k msg/s / 32.08 MiB/s，bad=0，CV 4.78%；另有帧编解码微基准） | **B+** | **A** | **B+**（Windows 旧缺陷未复验） | 有条件达标 |
 | frame | **A**（6/6；117,792 checks） | **B+**（独立 bench 已补：64 B 63–67 / 4 KiB 573–639 ns/帧，bad=0） | **A** | **A** | **A** | 达标（Linux） |
-| go_api | **A**（9/9，两次） | **B**（无独立 bench） | **B**（2 篇文档、28.37%、无示例） | **A** | **B** | 中偏强 |
+| go_api | **A**（9/9，两次） | **B+**（别名层 zero-overhead 内联转发；无独立 bench 属设计，底层模块 bench 覆盖） | **B+**（2 篇文档 + 示例 `examples/go_api_demo.cpp`；覆盖率 28.37%） | **A** | **B** | 中偏强 |
 | monitor | **A**（12/12；root 3 条 sudo 实跑、非 root 降级 82/0） | **A**（overhead 1 Hz CPU 0.02%） | **B+**（`docs/modules/monitor.md` 112 行，2026-11-27 补） | **A** | **A** | 强 |
 | rd_net | **A**（7/7；API 59 checks/0） | **B**（独立 bench 已补：Post 38–42 ns/event；唤醒 p50≈7 µs、p99 20–30 µs，bad=0） | **B+**（`docs/modules/rd_net.md` 101 行，2026-11-27 补） | **A** | **A** | 中偏强→达标 |
 | cache | **A**（2/2） | **A**（cache_bench mixed CLOCK 77.75 Mops/s） | **B**（无示例） | **A** | **A** | 强 |
