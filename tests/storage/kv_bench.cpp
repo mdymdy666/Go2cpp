@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -349,6 +350,129 @@ void BenchKv(const std::string& dir, const char* label, std::uint64_t n,
   (void)disk;
 }
 
+// 分层采集（D10）：fill / Get-only / mixed 三层分离，并用「写层预填充 +
+// 只读重开 + 预热读」作为等效预分配。Options 本身没有 reserve/预分配字段
+// （include/go2cpp/storage/kv.hpp:28-64），因此不改产品代码语义。
+void ReportLatency(const std::string& name, std::vector<double> samples) {
+  if (samples.empty()) {
+    return;
+  }
+  std::sort(samples.begin(), samples.end());
+  const std::size_t n = samples.size();
+  double total = 0;
+  for (const double v : samples) total += v;
+  const double mean = total / static_cast<double>(n);
+  const double p50 = samples[static_cast<std::size_t>(0.50 * (n - 1))];
+  const double p99 = samples[static_cast<std::size_t>(0.99 * (n - 1))];
+  BenchResult r;
+  r.name = name + " [p50]";
+  r.n = n;
+  r.ns_per_op = p50;
+  r.ops_per_sec = p50 > 0 ? 1e9 / p50 : 0;
+  g_results.push_back(r);
+  std::printf(
+      "RESULT storage %-42s n=%-10zu mean_ns=%10.3f p50_ns=%10.3f p99_ns=%10.3f\n",
+      name.c_str(), n, mean, p50, p99);
+  std::fflush(stdout);
+}
+
+void BenchKvLayered(const std::string& dir, const char* label, std::uint64_t n) {
+  std::filesystem::remove_all(dir);
+  Options opt;
+  opt.memtable_size = 32ull << 20;
+  opt.max_sstables = 4;
+  opt.sstables_per_compaction = 2;
+  opt.sync_writes = false;
+  auto db = KV::Open(dir, opt);
+  if (!db) {
+    std::printf("BENCH %s: open failed\n", label);
+    return;
+  }
+  char kbuf[32];
+  char vbuf[32];
+  std::uint64_t put_errors = 0;
+  std::vector<double> fill_samples;
+  fill_samples.reserve(static_cast<std::size_t>(n));
+  const double t0 = NowNs();
+  for (std::uint64_t i = 0; i < n; ++i) {
+    const int kl = MakeKey(kbuf, i);
+    const int vl = MakeValue(vbuf, i);
+    const double a = NowNs();
+    if (!db->Put(std::string_view(kbuf, kl), std::string_view(vbuf, vl))) {
+      ++put_errors;
+    }
+    fill_samples.push_back(NowNs() - a);
+  }
+  const double t1 = NowNs();
+  if (put_errors != 0) {
+    std::printf("  [warn] fill put_errors=%llu last_error=%s\n",
+                static_cast<unsigned long long>(put_errors),
+                db->LastError().c_str());
+  }
+  Report(std::string(label) + ": fill(Put 顺序)", n, t1 - t0);
+  ReportLatency(std::string(label) + ": fill(Put 顺序)", std::move(fill_samples));
+  db->Close();
+  // 写层落定后再只读重开：Get-only 层不含 WAL/compaction 写路径抖动。
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  db = KV::Open(dir, opt);
+  if (!db) {
+    std::printf("BENCH %s: reopen failed\n", label);
+    return;
+  }
+  std::string value;
+  value.reserve(64);
+  for (std::uint64_t i = 0; i < n; ++i) {
+    (void)db->Get(std::string_view(kbuf, MakeKey(kbuf, i)), &value);
+  }
+  std::vector<std::uint32_t> order(static_cast<std::size_t>(n));
+  for (std::uint64_t i = 0; i < n; ++i) {
+    order[i] = static_cast<std::uint32_t>(i);
+  }
+  XorShift rng(999);
+  for (std::size_t i = order.size(); i > 1; --i) {
+    const std::size_t j = rng.Next() % i;
+    std::swap(order[i - 1], order[j]);
+  }
+  // 进程内预热：按同一随机序列完整跑一遍 Get 并丢弃，消除首轮缺页与
+  // CPU 频率爬升造成的轮间漂移（固定迭代，正式采样前完成）。
+  for (std::uint64_t i = 0; i < n; ++i) {
+    (void)db->Get(std::string_view(kbuf, MakeKey(kbuf, order[i])), &value);
+  }
+  std::vector<double> get_samples;
+  get_samples.reserve(static_cast<std::size_t>(n));
+  std::uint64_t hits = 0;
+  for (std::uint64_t i = 0; i < n; ++i) {
+    const int kl = MakeKey(kbuf, order[i]);
+    const double a = NowNs();
+    const bool ok = db->Get(std::string_view(kbuf, kl), &value);
+    get_samples.push_back(NowNs() - a);
+    if (ok) {
+      ++hits;
+    }
+  }
+  std::printf("  %s hits=%llu/%llu\n", label,
+              static_cast<unsigned long long>(hits),
+              static_cast<unsigned long long>(n));
+  ReportLatency(std::string(label) + ": Get-only(随机,命中)", std::move(get_samples));
+  // mixed：50% Get 已有 key + 50% Put 覆盖已有 key，读写路径叠加。
+  std::vector<double> mixed;
+  mixed.reserve(static_cast<std::size_t>(n));
+  for (std::uint64_t i = 0; i < n; ++i) {
+    const int kl = MakeKey(kbuf, order[i]);
+    const double a = NowNs();
+    if ((i & 1u) == 0) {
+      (void)db->Get(std::string_view(kbuf, kl), &value);
+    } else {
+      (void)db->Put(std::string_view(kbuf, kl),
+                    std::string_view(vbuf, MakeValue(vbuf, order[i])));
+    }
+    mixed.push_back(NowNs() - a);
+  }
+  ReportLatency(std::string(label) + ": mixed(50Get+50Put)", std::move(mixed));
+  db->Close();
+  std::filesystem::remove_all(dir);
+}
+
 void BenchSyncWrites(const std::string& dir, std::uint64_t n) {
   std::filesystem::remove_all(dir);
   Options opt;
@@ -462,12 +586,15 @@ void BenchMultiThreadGet(const std::string& dir, std::uint64_t n, int threads,
 int main(int argc, char** argv) {
   std::uint64_t n = 10000000;
   bool skip_disk = false;
+  bool layered = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg(argv[i]);
     if (arg.rfind("--n=", 0) == 0) {
       n = std::strtoull(arg.c_str() + 4, nullptr, 10);
     } else if (arg == "--skip-disk") {
       skip_disk = true;
+    } else if (arg == "--layered") {
+      layered = true;
     }
   }
   std::printf("KV benchmark: n=%llu\n",
@@ -478,6 +605,21 @@ int main(int argc, char** argv) {
     std::printf("(unknown)\n");
   }
 
+  if (layered) {
+    const std::string layer_root = go2cpp_test::MakeTempDir("kv_layered");
+    BenchKvLayered("/dev/shm/go2cpp_kv_bench_layered", "KV(tmpfs)", n);
+    if (!skip_disk) {
+      BenchKvLayered((layer_root.empty() ? std::string("go2cpp_kv_layered")
+                                         : layer_root) + "/disk",
+                     "KV(ext4)", n);
+    }
+    std::printf("\n===== 汇总 =====\n");
+    for (const auto& r : g_results) {
+      std::printf("%-44s %10.2f ns/op %12.0f ops/s\n", r.name.c_str(),
+                  r.ns_per_op, r.ops_per_sec);
+    }
+    return 0;
+  }
   BenchRandomAccess(n);
   BenchFsync(200);
   BenchUnorderedMap(n < 1000000 ? n : 1000000);

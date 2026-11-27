@@ -32,6 +32,7 @@ using namespace go2cpp::distributed;
 using Clock = std::chrono::steady_clock;
 
 struct Summary {
+    std::size_t samples{0};
     double mean_ns{0};
     double p50_ns{0};
     double p95_ns{0};
@@ -44,6 +45,7 @@ Summary Summarize(std::vector<double> samples, double wall_seconds) {
     if (samples.empty()) {
         return summary;
     }
+    summary.samples = samples.size();
     std::sort(samples.begin(), samples.end());
     double total = 0;
     for (const double sample : samples) {
@@ -84,6 +86,12 @@ void Print(const char *name, const Summary &summary) {
     std::printf("%-34s mean %9.1f ns  p50 %9.1f  p95 %9.1f  p99 %9.1f  %10.0f ops/s\n",
                 name, summary.mean_ns, summary.p50_ns, summary.p95_ns, summary.p99_ns,
                 summary.ops_per_second);
+    // D10 采集口径：p50 跨轮 CV + p99 分布；固定迭代数一并落盘便于审计。
+    std::printf("RESULT distributed %s n=%zu mean_ns=%.3f p50_ns=%.3f p95_ns=%.3f "
+                "p99_ns=%.3f\n",
+                name, summary.samples, summary.mean_ns, summary.p50_ns, summary.p95_ns,
+                summary.p99_ns);
+    std::fflush(stdout);
 }
 
 void BenchSingleThread() {
