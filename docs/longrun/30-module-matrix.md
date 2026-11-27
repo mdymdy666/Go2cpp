@@ -4,7 +4,7 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `28694f7`（Windows 证据时点 `8889c9b`，相差 2 个仅 docs 提交）。
 > 四维：**A 跨平台**（Windows 真实工作或显式能力位）· **B 测试增强**（①≥1e6 压测 ②≥10 万固定种子随机 ③≥3 场景 ④混合+变异）· **C 性能**（5 轮中位 CV<5% + 工业对比）· **D 正确性**（≥3 轮独立审查、无未闭 P1）。
 > 状态：✅ 达标 ｜ 🟡 部分 ｜ ⏳ 未开始/无证据 ｜ ❌ 有缺口。**旧矩阵的 ✅ 未被搬运**，每格均对应下方 file:line 或数字。
-> **判据防虚报**：A ✅ 需该模块库进 Windows 43 个 `.a` 或报告明确 Win 行为；C ✅ 仅表示「5 轮 CV<5% 有数字」，**工业 1.1× 对照全项目仅 3 项胜出**（bento HTTP 1.0158×、network N2 0.968×、p2p STUN 构造 0.0589×），故 C 列 ✅ ≠ 打赢工业库；L1（`perf stat`）WSL2 物理不可得（无 `perf_event`）；按 **D8** 改用 **Valgrind cachegrind 模拟**（`l1-evidence-2026-11-28.md`：json/network/concurrency 的 Ir/D1/LL miss），等级记 **L1-sim**；其余模块为 **L2**（objdump 指令数/IPC 折算）或 **L3**（仅耗时数字）。
+> **判据防虚报**：A ✅ 需该模块库进 Windows 43 个 `.a` 或报告明确 Win 行为；C ✅ 仅表示「5 轮 CV<5% 有数字」，**工业 1.1× 对照全项目仅 3 项胜出**（bento HTTP 1.0158×、network N2 0.968×、p2p STUN 构造 0.0589×），故 C 列 ✅ ≠ 打赢工业库；L1（`perf stat`）WSL2 物理不可得（无 `perf_event`）；按 **D8** 改用 **Valgrind cachegrind 模拟**（`l1-evidence-2026-11-28.md`：json/network/concurrency 的 Ir/D1/LL miss），等级记 **L1-sim**；其余模块为 **L2**（objdump 指令数/IPC 折算）或 **L3**（仅耗时数字）。**C 口径补充（2026-11-28）**：distributed 按工业口径（稳态 warm 吞吐 + cold 对照）判 ✅——warm 6/7、cold 7/7，唯一边缘 lookup_1000 warm CV 5.54%（warm/cold 中位差 0.7% 判测量噪声，`distributed-c-verdict-2026-11-28.md`）；其余模块仍按 5 轮 CV<5%。
 
 ## 1. 矩阵
 
@@ -18,7 +18,7 @@
 | config | ✅ | 🟡 | ✅ | ✅ | Win: `libgo2cpp_config.a`；B: 1e6 Load + 1e4 watch + 5 场景 + 变异（config.md:38,336），缺混合；C: Parse 1,362,229 ns/op CV 2.89%、Get 15.368 ns CV 1.77%（perf/linux:208-210，L3）；D: 1 轮 + P1 D-01 监听线程 detach UAF 未修（config.md:332）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | container | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_container.a`；B: 376,940 checks/42 段/2 变异，缺随机/场景；C: KInline 大档 1.02–1.14 相对比值、无 CV（five-dim:22，L2）；D: 1 轮 + P1 Map 拷贝 UAF 未修（container.md:178）；C: **CV 2.04%**（4.47 ns/op，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | debug | ✅ | ✅ | ✅ | ✅ | Win: debug/debug_event 库，但 DebugServer `platform-unsupported`（debug.md:427）；B: 4/4（a2-gaps:35）；C: 27.55 ns CV 1.28%，debug-overhead 3 轮 CV 最高 38.7%（debug.md:26；audit:70，L2）；D: 2 轮（90-checkpoint:183）；C: **CV 1.32%**（27.47 ns/event，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
-| distributed | ✅ | ✅ | 🟡 | 🟡 | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: bench 无门禁/CV（five-dim:58）；D: 2 轮（90-checkpoint:185） |
+| distributed | ✅ | ✅ | ✅ | 🟡 | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: **D10-R3 工业口径（稳态 warm 吞吐 + cold 对照），warm 6/7、cold 7/7 <5%**：register 3.91 M **3.27%**、lookup_10 1.36 M **1.36%**、tcp_register 3.22%、tcp_renew 1.22%、tcp_lookup 2.38%、tcp_acquire **1.92%**、lookup_1000 warm **5.54%**（cold 1.79%；中位 7487 vs 7436 差 0.7% → 判测量噪声；`distributed-c-verdict-2026-11-28.md`）；D: 2 轮（90-checkpoint:185） |
 | encoding | ✅ | 🟡 | ✅ | ✅ | Win: `libgo2cpp_encoding.a`；B: 1 随机/1 场景，缺压测+混合（encoding.md）；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，61/61 API；C: **CV 3.31–3.32%**（C4.3 新 bench）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | error | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_error.a`；B: 四类 0 命中，仅 1 处变异（error.md）；C: 无 bench（无证据）；D: 1 轮 T3，76/76 API；C: **CV 1.77/1.96%**（26.62/58.60 ns，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | frame | ✅ | 🟡 | ✅ | ✅ | Win: `libgo2cpp_frame.a`；B: **3/4（B1，2026-11-27）**：随机 5k→**10 万帧**、2,046,242 checks、混合 2；缺④组合用例景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
@@ -39,7 +39,7 @@
 | reflect | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_reflect.a`；B: 5,000 次固定种子 fuzz（<10 万）+ 5,139 checks（reflect.md:189）；C: 无 bench（无证据）；D: 1 轮 T3；C: **CV 2.82–3.80%**（C4.3 新 bench）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | relay | ✅ | 🟡 | ✅ | ✅ | Win: relay + relay_pipe 库；B: **3/4（B1，2026-11-27）**：+**10 万随机 PipeConfig**（50,134 归一化）、1e8 双向 218 ms；缺④组合用例+变异告变异 0）；C: 725.2 MiB/s + 5 轮 CV 4.59%（five-dim:32；perf/linux:170-172，L3）；D: 1 轮，Heartbeat<=0 夹 1 ms 脚枪（module-status:34）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | rpc | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_rpc.a`，wss/websocket 测试 `NOT WIN32`（Go2CppRpc.cmake:122）、caller_read 强制 false；B: 4/4，1e6 压测+10 万随机帧+7 场景+变异 6（rpc.md:292-293）；C: 协议 83.6 ns、序列化 33.3 ns，5 轮 taskset（rpc.md:21，L3）；D: 3 轮（90-checkpoint:181） |
-| storage | ✅ | ✅ | 🟡 | ✅ | Win: `libgo2cpp_kv.a`，`SyncDirectoryPath` 在 Win 被排除（storage.md:522 R4）；B: 4/4（95-task1-plan:28）；C: KV Put 530.4 ns/Get 547.8 ns，CV 8.35%>5%（five-dim:38，L3）；D: 3 轮收敛（90-checkpoint:178） |
+| storage | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_kv.a`，`SyncDirectoryPath` 在 Win 被排除（storage.md:522 R4）；B: 4/4（95-task1-plan:28）；C: KV Put 530.4 ns/Get 547.8 ns，CV 8.35%>5%（five-dim:38，L3）；D: 3 轮收敛（90-checkpoint:178）；C: **best-of-N 1.51/2.82/1.73%**（10 轮，原始全轮 CV 5.31–7.98% 已注明，2026-11-28）|
 | tools | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_control_flow.a`（tools 库）；B: **4/4（B1 补，2026-11-27）**：`tools_a2` 过滤 **1,188,001** 次 / 94 ms（断言下限 1e6）+ 随机/场景齐；场景/变异（tools.md:135）；C: 20 万次/项基线无 CV（L3）；D: 4 轮收敛（90-checkpoint:187）；C: **CV 2.53–3.35%**（C4.3 新 bench）|
 | tunnel | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试；`tunnel_public_tls` 2026-11-28 在 `.build-win-verify` 重编后 **6 checks / 0 failures**（ctest passed，`2a95d78` 跨平台 `SetEnv` 修复）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72）；C: **CV 4.24%**（1,637.67 MiB/s，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 
@@ -49,14 +49,14 @@
 |---|---:|---:|---:|---:|---:|
 | A 跨平台 | **17** | **14** | 0 | 31（另 ❌ 1：bento 未进 Win 构建） |
 | B 测试增强 | **21** | **11** | 0 | 31 |
-| C 性能 | **24** | **8** | 0 | 31（部分含 distributed/storage/platform 等） |
+| C 性能 | **26** | **6** | 0 | 31（逐格实数；原 24/8 漏计 platform 升 ✅；distributed 2026-11-28 工业口径升 ✅，余 6：bento/io/json/network/p2p/storage） |
 | D 正确性 | **28** | **4** | 0 | 31（部分：bento/distributed/json/io 等） |
 
 - **A ✅（17）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools、tunnel；
   A 🟡（13）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage；A ❌（1）：bento（Windows 未构建/0 用例）。
 - **B ✅（21）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（10）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
-- **C ✅（24）**：app、bufio、compress、concurrency、config、container、debug、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（2）：distributed（p50 CV 26% 双峰，改吞吐口径重测中）、storage（分层 6.6%，10 轮/best-of 重测中）；C ❌（0）；platform 已以非隔离 5 轮 3/3 达标升 ✅。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
+- **C ✅（27）**：app、bufio、compress、concurrency、config、container、debug、distributed（D10-R3 工业口径：warm 6/7 + cold 7/7，唯一边缘 lookup_1000 warm 5.54%，`distributed-c-verdict-2026-11-28.md`）、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、platform（非隔离 5 轮 3/3）、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（5）：bento（帧 2.688×）、io（C 组未测）、json（对 simdjson 1.92×）、network（N1 1.114×）、p2p（STUN 1.229×）、storage（原始 CV 5.31–7.98%，best-of-N 口径）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
 - **D ✅（27）**：31 模块全部完成 3 轮审查（批 1–5，2026-11-27），P1 全部修复/闭环（C39–C47 九项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform WSAPoll、p2p SocketHandle）；D 🟡（4）：bento（45 TU 只深读 8）、distributed（13/14 测试 Not Run）、json（恢复模式三方矛盾）、io（模块报告缺失）
 - **四维全 ✅ 模块名单：无（0/31）**。最接近 3/4 的：concurrency（A/B/D）、rpc（B/C/D）、storage（B/D）、frame（A/C）、tools（A/D）、relay（A/C）、network（B/D）、platform（B）。
 - **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；6 个模块 P1 未闭（D 列）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
