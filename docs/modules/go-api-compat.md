@@ -10,6 +10,9 @@
 > 与 `include/go2cpp/tools/go.hpp` 的 `go2cpp::go()`（header-only 新手入口，
 > 见 `docs/reports/t3/module/tools.md`）**不是同一层**，不要混用。
 
+> 入门示例：先跑 `examples/go_api_demo.cpp`（fmt / strings / sync-atomic / sort 四个最小用例，
+> 单条 g++ 命令即可编译运行，命令与预期输出见该文件头注释），再读下文。
+
 ## 0. 结论先行
 
 1. **JinShan relay 的 Go 依赖是「小而集中」的**：`net`（TCP 监听/拨号/Conn）、
@@ -270,6 +273,8 @@ Go 风格封装；**缺失** = 当前没有对应能力（需要后续补，或�
 ---
 
 ## 4. 使用示例
+
+> 最小可编译版本见 `examples/go_api_demo.cpp`；以下为 Go → C++ 对照片段，不是独立 `main`。
 
 ### 4.1 监听 + accept + 每连接读写（Go → C++）
 
