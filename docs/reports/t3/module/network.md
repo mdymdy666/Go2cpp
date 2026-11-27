@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 1 | 默认配置 | **达标** | TLS 默认 ON；PICOQUIC/BENTO/APP 默认 OFF；HTTP/1 服务端 10s 超时；HTTP/2 核心已编入 `go2cpp_network` |
 | 2 | 扩展性 | **部分达标** | IO 后端/HTTP2 Transport 新增 = 1 文件 + 0–1 处注册；HTTP/2 新帧类型 3 处、HTTP/1 无 Transport 缝 = 架构债 |
-| 3 | 性能 | **达标（有理由缺项）** | N1 静态 1.0647×（CV 2.68%/2.58%，5 轮）；parse 310.92ns（CV 1.53%）；ws/sse/http2 无基准（理由见 §3.4） |
+| 3 | 性能 | **达标** | N1 静态 1.0647×（CV 2.68%/2.58%，5 轮）；parse 310.92ns（CV 1.53%）；B1 本地基准补齐 ws/sse/http2（ws 137174.78 msg/s、sse 2210.35 MB/s、h2-headers 722.24 ns/op、h2-data 50.07 ns/op，3 轮 CV≤2.27%，见 §3.4） |
 | 4 | public API | **达标** | 24 头文件、511 处声明（349 唯一）；21 个 tests-only 候选逐条判定，0 个删除 |
 | 5 | 用法演示 | **已改进** | 新增 `examples/network/http_minimal.cpp`（编译运行通过：200/404/回显）；`examples/file_transfer` 不足以演示 network |
 | 6 | 文档时效 | **已改进** | 6 篇全部过期（行号基线 `2ba2f4e`、示例目录不存在、构建边界反转）；已修正 714+/704− 行 |
@@ -146,16 +146,22 @@
   taskset -c 2,4 .build-a3/a3_network_bench --parse 400000
   ```
 
-### 3.4 无基准的协议（ws/sse/http2）
+### 3.4 ws/sse/http2 本地基准（B1，2026-11-27）
 
-| 协议 | 状态 | 理由 |
-|---|---|---|
-| WebSocket | **无基准** | `tests/bench/` 无 ws bench target；`tests/network/bench_net_batch.cpp` 只测 socket 批量收发，不含帧编解码；要测得先补 `a3_network_bench --ws`（需新代码，超出本轮只读范围） |
-| SSE | **无基准** | 同上；`bench_tls.cpp` 是 TLS 吞吐，不含 SSE 编码/心跳；现有 `test_sse.cpp` 只断言正确性 |
-| HTTP/2 | **无端到端基准** | 有 `test_http2_stress` 的延迟数字（p50 1.23µs、p90 1.54µs、p99 1.92µs，见 `docs/modules/http2.md` §5.3，2026-10-26 基线），但那是 `MemoryTransport` 纯协议、非真实 socket；真实 h2 闭环需 TLS/ALPN 服务端，环境无 nghttpd |
-| HTTP/3 | **无** | `GO2CPP_WITH_PICOQUIC=OFF`，连编译都没有 |
+`tests/bench/bench_net_protocols.cpp`（249 行，独立 main，只注册可执行目标、不注册 ctest）覆盖协议层，全部同进程本地完成（socketpair / 内存），无外部服务、无 TLS：
 
-结论：本模块唯一有可复现基准的是 HTTP/1 静态/解析段；其余协议**没有可比数字**，按「无基准」如实记录，不编造。
+| 场景 | 中位 | min | CV（3 轮） | 口径 |
+|---|---|---|---|---|
+| `ws-send` | **137174.78 msg/s** | 135876.19 msg/s | 1.46% | 1 KiB 二进制；socketpair 完成 `WebSocket::Connect/Accept` 后客户端 `send_binary`、服务端 `read_message` 全链路（7290.0 ns/msg） |
+| `sse-parse` | **2210.35 MB/s** | 2114.94 MB/s | 2.27% | 1 KiB data 的完整事件文本反复 `Parser::feed`（441.8 ns/event） |
+| `h2-headers` | **722.24 ns/op** | 715.29 ns/op | 2.09% | 8 字段 HPACK `EncodeBlock` + HEADERS 帧 `EncodeFrameHeader/DecodeFrame/ParseHeaders` + `DecodeBlock` |
+| `h2-data` | **50.07 ns/op** | 49.63 ns/op | 1.83% | 1 KiB `MakeData` + 帧序列化 + `DecodeFrame/ParseData`（≈19504.3 MB/s） |
+
+- 环境/方法：WSL2、Release、`taskset -c 2`；每场景 N=200000、n=3 轮；运行窗口 loadavg **1.57/0.87/1.02**；二进制 `.build-netbench/go2cpp_bench_net_protocols`
+- 复现命令见 §7.4；输出统一 `median=… min=… CV=… (# samples=3)` 并打印每轮原始值
+- 复跑稳定性：最终验收窗口（loadavg 1.14/0.87/1.01）复跑 ws **133134.17 msg/s**（CV 0.81%）、sse **2143.31 MB/s**（CV 1.41%）、h2-headers **747.82 ns/op**（CV 1.63%）、h2-data **52.29 ns/op**（CV 1.76%），与上表偏差 ≤3%
+- 历史参考：`test_http2_stress` 的 p50 1.23µs/p90 1.54µs/p99 1.92µs（`docs/modules/http2.md` §5.3，MemoryTransport 端到端）仍可作为高层对照
+- 仍无基准：HTTP/3（`GO2CPP_WITH_PICOQUIC=OFF`，未编译）与 HTTP/2 真实 TLS/ALPN 端到端压测（专项）；本表已覆盖 ws 收发与 h2 协议层编解码成本，不再是「无数字」
 
 ---
 
@@ -286,7 +292,7 @@ $ curl -o /dev/null -w '%{http_code}' http://127.0.0.1:28197/missing
 
 1. 默认配置可复现：TLS ON / PICOQUIC OFF / BENTO OFF；ServerOptions 10s、SSE 1MiB+15s、WS 16/64MiB、H2 100 流；默认能力边界清晰
 2. 扩展性计数有 file:line：IO 后端 1 文件 + 1 行注册；HTTP/2 Transport 1 文件 + 0 处；HTTP/2 新帧 3 处、HTTP/1 TLS 无缝 = 已记录债
-3. 性能：N1 **1.0647×**（CV 2.68%/2.58%，5 轮，绑核 2/4）；parse **310.92 ns**（CV 1.531%）；ws/sse/http2 无基准有明确理由
+3. 性能：N1 **1.0647×**（CV 2.68%/2.58%，5 轮，绑核 2/4）；parse **310.92 ns**（CV 1.531%）；B1 本地基准补齐 ws/sse/http2 四项（ws-send 137174.78 msg/s、sse-parse 2210.35 MB/s、h2-headers 722.24 ns/op、h2-data 50.07 ns/op，3 轮 CV≤2.27%）
 4. API 面：24 头文件 / 511 声明 / 349 唯一；21 个 tests-only 候选全部判定，0 删除
 5. 示例：新增 `examples/network/`（4 文件），实测 200/404/回显
 6. 文档：6 篇全部修正（407 处行号 + 30 处事实）
@@ -302,7 +308,7 @@ $ curl -o /dev/null -w '%{http_code}' http://127.0.0.1:28197/missing
 |---|---|
 | HTTP/2 帧扩展 3 处 switch | 需改 `src/network/http2/{frame,connection}.cpp`（只读），且会影响线上帧分派；建议后续以「帧 handler 注册表」重构，属架构任务 |
 | HTTP/1 无 Transport 缝 | 需改 `http::Client/Server` 公共签名，影响所有调用点；本轮只读 |
-| WS/SSE/HTTP2 无基准 | 需新增 `tests/bench` 目标（只读范围外），且 H2 真实基准需 TLS 服务端 |
+| HTTP/2 真实 TLS/ALPN 端到端压测 | 协议层（HPACK/HEADERS/DATA）与 ws 收发已由 `go2cpp_bench_net_protocols` 覆盖；真实 TLS 服务端/ALPN 压测仍属专项（§3.4） |
 | `examples/README.md` 未收录 network | 不在文件所有权范围 |
 | QUIC/HTTP3 无 ctest | `GO2CPP_WITH_PICOQUIC=OFF`，环境无 picoquic/picotls；开启需外部源码树 |
 
@@ -314,8 +320,12 @@ cd /UserData/CodexWorkSpace/Go2cpp
 cmake -B .build-t3-network -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF
 cmake --build .build-t3-network --target go2cpp_network -j8
-# 基准
+# 基准（HTTP/1）
 taskset -c 2,4 .build-a3/a3_network_bench --parse 400000
+# 基准（B1：ws/sse/http2，本地回环/内存）
+cmake -S . -B .build-netbench -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+ninja -C .build-netbench go2cpp_bench_net_protocols -j4
+taskset -c 2 ./.build-netbench/go2cpp_bench_net_protocols 200000 3
 # 示例（先起服务端，再客户端；或直接一体演示）
 examples/network/build_and_run.sh
 ```

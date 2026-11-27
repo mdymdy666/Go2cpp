@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（47 项，2026-11-27）**：✅ 已闭环 44 / ❌ 仍存 2 / ⚠️ 待复现 1（C1–C37 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（47 项，2026-11-27 收官）**：✅ 已闭环 46 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C37 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -63,10 +63,10 @@
 
 | # | 模块 | 盲区 | 原因 |
 |---|---|---|---|
-| B1 | network | WS / SSE / HTTP2 无基准 | 无 bench target；H2 需 TLS 服务端 |
+| B1 | network | ✅ 已补 `go2cpp_bench_net_protocols`（ws-send 137174.78 msg/s、sse-parse 2210.35 MB/s、h2-headers 722.24 ns/op、h2-data 50.07 ns/op；3 轮 CV≤2.27%；network.md §3.4） | 2026-11-27 实测 |
 | B2 | config | ✅ 已补 `go2cpp_config_bench`（GetValue 9.90 ns/read、INI+Load 4.296 µs；config.md §4.1） | 2026-11-27 实测 |
 | B3 | storage | ✅ 已补 `persistence_bench` 5 轮（recorder 1e6/t1 1,196,834 ev/s；storage-kv.md §7.6） | 2026-11-27 实测 |
-| B4 | p2p | 中继 5000 包吞吐/RTT 未复测 | 口径不重复 |
+| B4 | p2p | ✅ 已补 `go2cpp_bench_p2p_relay` 5000 包×3 轮（256B 9995.7 msg/s/2.44 MiB/s、p50 65µs/p99 352µs；1KB 4999.3 msg/s/4.88 MiB/s、p50 63µs/p99 269µs；bad=0；p2p.md §4.2.1） | 2026-11-27 实测 |
 | B5 | debug | ✅ 已补 `go2cpp_bench_debug_overhead` 6 场景（事件写入/events dump/runtime dump/资源注册/快照/一致性；debug.md §4.4） | 2026-11-27 实测 |
 
 ### 设计性开销（可接受，记录）
@@ -163,8 +163,8 @@
 | P3 | concurrency | ✅ 已闭环（归因） | fiber 207.60 ns（+9%）——CV 4.6%、历史 190ns；WSL2 共享 vCPU 归因（无代码修复动作；需空载专机才能再判） |
 | P4 | p2p | ✅ 已闭环（归因） | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
 | P5 | app | ✅ 已闭环（归因+交接） | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（环境归因）；app 整体随**大任务 5** 重新验收 |
-| B1 | network | ❌ 仍存 | ws/sse/http2 无基准——需真实 TLS 服务端/长连接环境，列为后续专项（network.md §性能） |
+| B1 | network | ✅ | `go2cpp_bench_net_protocols`：ws-send 137174.78 msg/s（CV 1.46%）、sse-parse 2210.35 MB/s（CV 2.27%）、h2-headers 722.24 ns/op（CV 2.09%）、h2-data 50.07 ns/op（CV 1.83%）；N=200000、n=3、taskset -c 2、loadavg 1.57/0.87/1.02；network.md §3.4 |
 | B2 | config | ✅ | `go2cpp_config_bench`：GetValue 9.90 ns/read（CV 2.12%）、20 行 INI Parse+LoadFromIni 4.296 µs（CV 3.53%）；5 轮、taskset -c 2、loadavg 0.81；config.md §4.1（HEAD eb0be48 + 工作区，未提交） |
 | B3 | storage | ✅ | `.build-persbench/persistence_bench` 5 轮：recorder 1e6/t1 1,196,834 ev/s（p50 631 ns、p99 4.66 µs、RSS 7.84 MB）、raw-buffered 1,159,122 ev/s；loadavg 0.91→2.07，第 5 轮 2 条按 LOAD_MAX 剔除；storage-kv.md §7.6 |
-| B4 | p2p | ❌ 仍存 | 中继 5000 包吞吐/RTT 未复测——口径与历史不同，需同窗口重搭（p2p.md §4） |
+| B4 | p2p | ✅ | `go2cpp_bench_p2p_relay` 5000 包×3 轮同窗口重搭：256B 9995.7 msg/s/2.44 MiB/s/p50 65µs/p99 352µs（CV 0.02%/5.69%）、1KB 4999.3 msg/s/4.88 MiB/s/p50 63µs/p99 269µs（CV 0.01%/65.51%），bad=0、15000/15000 到达；loadavg 0.88→1.51；p2p.md §4.2.1 |
 | B5 | debug | ✅ | `go2cpp_bench_debug_overhead` 6 场景：event-record 29.28 ns/ev（CV 0.10%）、events-dump 0.194 ms/596.6 MB/s（CV 5.25%）、runtime-dump 0.003 ms（CV 13.4%）、resource-register 1.063 µs（CV 7.29%）、resource-snapshot 0.006 ms/1000 条（CV 38.7%）、consistency-probe 1.975 µs（CV 0.33%）；3 轮、taskset -c 2、loadavg 4.39→8.82；`go2cpp_debug_e2e` 1/1 passed（14 断言） |

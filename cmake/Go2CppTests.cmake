@@ -741,6 +741,16 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(bench_net_batch PRIVATE go2cpp_runtime)
     target_compile_options(bench_net_batch PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
+    # B1：ws/sse/http2 本地最小基准（socketpair + 内存编解码，无 TLS/外部服务）。
+    # 不注册 ctest（耗时、随机器负载变化）；手动运行：
+    #   ninja -C .build-netbench go2cpp_bench_net_protocols
+    #   taskset -c 2 ./.build-netbench/go2cpp_bench_net_protocols 200000 3
+    add_executable(go2cpp_bench_net_protocols
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_net_protocols.cpp)
+    target_link_libraries(go2cpp_bench_net_protocols PRIVATE go2cpp_network)
+    target_compile_options(go2cpp_bench_net_protocols PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     endif()
 
     if (TARGET go2cpp_hook AND NOT WIN32)  # 测试源码用 POSIX 头，Windows 跳过
