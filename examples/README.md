@@ -3,7 +3,8 @@
 `examples/` 不移动目录分层（移动会破坏各示例 `add_subdirectory` / `build_and_run.sh` 的相对路径），分类由本索引与各示例 README 承担：
 
 - **简单入口 `minimal/`**：只验证「一个裁剪后的 target 能单独使用」，独立 CMake（自带 `add_subdirectory`），不需要预构建目录；
-- **深入示例**：真实链路（音频/视频/文件/SDL 窗口）或完整机制（背压/RSS），默认复用主构建。
+- **深入示例**：真实链路（音频/视频/文件/SDL 窗口）或完整机制（背压/RSS），默认复用主构建；
+- **单文件直编**：补齐原先无独立示例的模块（config/reflect/distributed），一条 `g++` 命令编译，**不加入根 CMake 构建图**。
 
 ## 简单入口（minimal/）
 
@@ -23,9 +24,53 @@
 | `sdl_render` | 真实 SDL 窗口 + vsync 渲染延迟 | 独立 CMake + 主构建 | [README](sdl_render/README.md) |
 | `bounded_queue` | 有界队列背压与 RSS 稳定性 | `build_and_run.sh` 直编（链接主构建库） | [README](bounded_queue/README.md) |
 
+## 单文件直编（config / reflect / distributed）
+
+| 示例 | 验证什么 | 源文件（含模块实现） | README |
+| --- | --- | --- | --- |
+| `config/config_hot_reload.cpp` | `ConfigVar<T>` + 校验器 + INI 加载 + `StartWatcher` 热更新 | 示例 + `src/config/config.cpp` + 4 个 reflect 源文件 | [README](config/README.md) |
+| `reflect/reflect_json_demo.cpp` | `GO2CPP_REFLECT_FIELD` 字段枚举 + JSON 文本编解码往返 | 示例 + `src/reflect/{type,json,compress,codec}.cpp` | [README](reflect/README.md) |
+| `distributed/metadata_store_demo.cpp` | 内存 `MetadataStore` 的 Put/Get/List/Watch/Delete | 示例 + `src/distributed/metadata_store.cpp` | [README](distributed/README.md) |
+
+三条命令均从仓库根目录执行，**不需要 CMake**；输出目录 `.build-example-*` 已被 `.gitignore` 忽略：
+
+```bash
+# config：config.cpp 是整模块 TU，--gc-sections 丢弃未引用的 scheduler/log 绑定
+mkdir -p .build-example-config && g++ -std=c++17 -O2 -Iinclude \
+  examples/config/config_hot_reload.cpp \
+  src/config/config.cpp src/reflect/type.cpp src/reflect/json.cpp \
+  src/reflect/compress.cpp src/reflect/codec.cpp \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread \
+  -o .build-example-config/config_hot_reload
+./.build-example-config/config_hot_reload
+
+# reflect：字段反射 + JSON 编解码
+mkdir -p .build-example-reflect && g++ -std=c++17 -O2 -Iinclude \
+  examples/reflect/reflect_json_demo.cpp \
+  src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp \
+  src/reflect/codec.cpp -pthread \
+  -o .build-example-reflect/reflect_json_demo
+./.build-example-reflect/reflect_json_demo
+
+# distributed：MetadataStore KV + Watch（内存模式，无协调者进程）
+mkdir -p .build-example-distributed && g++ -std=c++17 -O2 -Iinclude \
+  examples/distributed/metadata_store_demo.cpp \
+  src/distributed/metadata_store.cpp -pthread \
+  -o .build-example-distributed/metadata_store_demo
+./.build-example-distributed/metadata_store_demo
+```
+
+### 不补示例：debug（书面理由）
+
+`debug` 不新增 `examples/debug/`，理由与 `docs/reports/t3/module/debug.md` §5.3 一致：
+
+1. **演示已充分**：`tests/debug/` 有 4 个可执行 demo（category filter、实时 subscribe、resource history、Doctor 死锁）与 6 个驱动脚本，其中 `run_diagnostic_e2e.sh` 含 14 项 e2e 断言；再加一个「打印 dump」的示例信息量更低。
+2. **主用法有平台门槛**：socket 订阅、SIGUSR1、跨进程 Doctor 依赖 Unix domain socket / POSIX 信号，Windows 上为 `platform-unsupported`，放入 `examples/` 会变成「能编译、跑失败」的陷阱。
+3. **跨平台替代已存在**：进程内 `DumpEvents`/`DumpScheduler` 的完整用例是 `tests/debug/test_debug_dump.cpp`，示例只会重复。
+
 ## 共同前置
 
-除 `minimal/*` 外，示例默认从主构建目录 `.build-bento-wsl` 取库（audio/media/sdl 用
+除 `minimal/*` 与「单文件直编」外，示例默认从主构建目录 `.build-bento-wsl` 取库（audio/media/sdl 用
 `libgo2cpp_media*`，`file_transfer` 用 `libgo2cpp_app.a`，`bounded_queue` 直接链接
 `libgo2cpp_*`）。先构建主工程：
 
