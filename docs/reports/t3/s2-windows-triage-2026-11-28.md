@@ -15,6 +15,15 @@
 - Windows 特性：主线程 `sleep_for(1ms)` 轮询 `started>=16`；Windows timer 粒度 ~15.6ms，而取消组每块 `sleep_for(100µs)` 被 round 到 <1ms，4 线程 × 96 块在主线程醒来前跑完 → `cancel.store(true)` 已晚。
 - 定性：**测试同步假设缺陷（平台适配）**，非 hash 实现缺陷；`started>=16` 只保证取消组总量 16 块，不保证 cancel 时仍有线程在循环内。
 - 建议修复：改每取消线程独立计数（`started[t]>=4` 再 cancel），或去掉 100µs 睡眠 / 增大 kBytes；断言保留 `completed+canceled==4`。不动生产代码。
+- **✅ 已修（2026-11-28，S2FIX2，测试侧适配）**：`tests/hash/test_hash_stress.cpp`
+  改为**条件同步**——取消组每线程喂入 4 块后不再继续跑完，而是阻塞等待主线程置
+  `cancel`；主线程等 `started >= 4×4` 后置位，两侧各带 10s 上限（新增
+  `sync_timeouts` 断言；超时打印 `cancel not observed` / `wait started>=16`
+  诊断并失败）。不再依赖「cancel 必须在 K 轮内到达」。**证据**：Windows
+  `.build-win-verify`（MinGW 13.2 / Release）`go2cpp_hash_test` **PASS 3.21s /
+  0 failures**，`[hash] mixed: completed=4 canceled=4 mismatches=0 checks=40`
+  （原 `completed=8 canceled=0`、failures=2）；Linux `.build-s2fix2`
+  `ctest -R hash` **1/1 passed（2.20s）**，mixed 同为 4/4/0/40。
 
 ## 2. go2cpp_simulated_network_test（mixed）
 - 现象：`produced=4500/4500 delivered=128 dropped=4372 queue_full=4372 transport_reject=0`，`test_simulated_network.cpp:605 inner->rejected>0` 红；6.36s。
@@ -22,6 +31,19 @@
 - Windows 特性：发送端 4500×400µs 依赖真实睡眠撑过 300ms；Windows sub-ms 睡眠≈0，300ms 前已发完全部包，断连后再无 SendTo → `rejected=0`；2ms 延迟 + 128 包队列 + 慢消费者 → 队列满丢 4372。
 - 定性：**测试依赖墙钟的时序假设失效（平台适配）**；不变式 `sent=delivered+dropped` 仍成立，非模拟器缺陷。
 - 建议修复：断连改为确定性同步（等 `inner->forwarded` 达阈值 / 已发 N 包）；断言 `rejected>0 || queue_full>0` 或按平台分支。
+- **✅ 已修（2026-11-28，S2FIX2，测试侧适配）**：`tests/net/test_simulated_network.cpp`
+  的 mixed 用例去掉「主线程 sleep 300ms 后断连」的墙钟假设——断连改由发送进度
+  **确定性触发**（第 2250 个包发出时置 `disconnected`，后半个窗口全走
+  `FlakyTransport` 拒绝路径）；队列上限 128 → 8192（4500×48B≈216KB < 1MiB），
+  避免 Windows 上「断连丢包」退化成「入队即丢」；接收端排空改**交付完成等待**
+  （`pending==0 && delivered>=forwarded`，上限 10s，原 3s）。断言保留
+  `rejected>0`、`delivered==forwarded`、`sent=delivered+dropped`，新增
+  `delivered+dropped==sent`；**允许 queue_full>0**（本次两平台均 0）。
+  **证据**：Windows `go2cpp_simulated_network_test` **PASS 6.06s / 0 failures**，
+  `[mixed] produced=4500/4500 delivered=259 dropped=4241 transport_reject=4241
+  queue_full=0 peak_pending=1935`（原 `delivered=128/queue_full=4372/rejected=0`、
+  failures=1）；Linux **PASS（6.76s，108,353 checks）**，
+  `delivered=2236 transport_reject=2264 queue_full=0 peak_pending=15`（历史 1829/2671/0）。
 
 ## 3. tunnel（127s）
 - 现象：`checks=5501135 failures=2`，`tests/tunnel/test_tunnel.cpp:770/771`（`GET /shop/slow` + `ShutdownWrite()` 后 `ResponseStatus!=200`、body 不符）；`time elapsed 00:02:07`，**非超时**（属性 900s）。
@@ -59,9 +81,20 @@
 - Windows 特性：3a/3b 用 `condition_variable` 无界 `wait`；MinGW winpthreads 的 CV 唤醒丢失 / 时序差异使消费者永久等待 → join 不返回。
 - 定性：**测试同步缺陷（Windows 工具链 CV 行为暴露）**，容器库本身无失败。
 - 建议修复：`wait` 改 `wait_for(5s, pred)` + deadline 断言；scenario 3 拆成独立 ctest（含进度打印）以便定位；**不调大 TIMEOUT**。
+- **✅ 已修（2026-11-28，S2FIX2，测试侧适配）**：`tests/container/test_scenarios.cpp`
+  场景 3a/3b 的消费者 CV 等待由**无界 `wait`** 改为**有界轮询**：
+  `condition.wait_for(20ms)` 每轮重查谓词，总预算 30s；超时打印
+  `3a/3b cv wait timeout ... queue_len/finished/consumed` 并
+  `CONTAINER_CHECK(false)` 后退出（join 必返回）。轮询兜底同时覆盖 winpthreads
+  偶发丢唤醒；超时不再撞 ctest 300s TIMEOUT 且无输出。**证据**：Windows
+  `go2cpp_container_test` **PASS 2.93s**（原 **TIMEOUT 300.01s**，卡在
+  scenario 3 之后）；Linux 单跑 **2.70s / 0 failures**（历史 2.58s，无回归）。
 
 ## 结论
 - 真回归（生产代码 Windows 路径）：tunnel 写半关闭（P1）、config_watch 轮询漏检（P1）——**已修（C55）**。
-- 平台适配（测试假设）：hash、simulated_network、container。
+- 平台适配（测试假设）：hash、simulated_network、container。 **✅ 三项已修（2026-11-28，S2FIX2）**：
+  Windows `ctest -R 'hash|simulated_network|container'` **3/3 passed**
+  （container 2.93s / hash 3.21s / net 6.06s），Linux `.build-s2fix2` **3/3 passed**
+  （hash 2.20s / container 单跑 2.70s / net 6.76s）。
 - 口径纠正：127s / 173s 不是超时；仅 container 撞 300s 属性。
 - 变更：无（未改代码 / cmake；按所有权仅新增本报告）。**2026-11-28 补（C55）**：`include/go2cpp/config/watch.hpp` 增加 Windows 内容指纹兜底（见 §4）；Windows `go2cpp_config_watch_test` PASS 19.59s，Linux `ctest -R config` 13/13。复现：`.build-triage` 下 `./go2cpp_hash_test` 连跑 5 次、`./go2cpp_simulated_network_test`、`/usr/bin/time ./go2cpp_{container,config_watch,tunnel}_test`。

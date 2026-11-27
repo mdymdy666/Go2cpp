@@ -333,6 +333,12 @@ void ScenarioLruCache() {
 void ScenarioProducerConsumer() {
     go2cpp_container_test::Announce("scenario 3: producer/consumer FIFO queue");
 
+    // CV 等待预算：winpthreads 可能丢失一次 notify，无界 wait 会让消费者永久
+    // 阻塞（Windows ctest 撞 300s TIMEOUT 且无任何诊断输出）。每轮最多等
+    // 20ms 重新检查谓词，总预算 30s；超时打印队列状态、记失败后退出。
+    constexpr auto kCvPoll = std::chrono::milliseconds(20);
+    constexpr auto kCvBudget = std::chrono::seconds(30);
+
     // ---- 3a. 多生产者 / 多消费者 ----
     {
         constexpr int kProducers = 2;
@@ -358,9 +364,28 @@ void ScenarioProducerConsumer() {
         };
 
         auto consumer = [&]() {
+            const auto deadline = std::chrono::steady_clock::now() + kCvBudget;
             while (true) {
                 std::unique_lock<std::mutex> lock(mutex);
-                condition.wait(lock, [&]() { return queue.Len() != 0 || finished; });
+                while (!(queue.Len() != 0 || finished)) {
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        std::fprintf(
+                            stderr,
+                            "[container] 3a cv wait timeout after %lld ms: "
+                            "queue_len=%zu finished=%d consumed=[%d,%d] "
+                            "last_seen=[%d,%d]\n",
+                            static_cast<long long>(
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    kCvBudget)
+                                    .count()),
+                            queue.Len(), static_cast<int>(finished),
+                            consumed[0], consumed[1], last_seen[0],
+                            last_seen[1]);
+                        CONTAINER_CHECK(false);
+                        return;
+                    }
+                    condition.wait_for(lock, kCvPoll);
+                }
                 if (queue.Len() == 0) {
                     if (finished) {
                         return;
@@ -435,9 +460,26 @@ void ScenarioProducerConsumer() {
         });
 
         std::thread consumer([&]() {
+            const auto deadline = std::chrono::steady_clock::now() + kCvBudget;
             while (true) {
                 std::unique_lock<std::mutex> lock(mutex);
-                condition.wait(lock, [&]() { return queue.Len() != 0 || finished; });
+                while (!(queue.Len() != 0 || finished)) {
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        std::fprintf(
+                            stderr,
+                            "[container] 3b cv wait timeout after %lld ms: "
+                            "queue_len=%zu finished=%d received=%zu/%d\n",
+                            static_cast<long long>(
+                                std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    kCvBudget)
+                                    .count()),
+                            queue.Len(), static_cast<int>(finished),
+                            received.size(), kItems);
+                        CONTAINER_CHECK(false);
+                        return;
+                    }
+                    condition.wait_for(lock, kCvPoll);
+                }
                 if (queue.Len() == 0) {
                     if (finished) {
                         return;

@@ -517,20 +517,34 @@ void TestMixedConcurrentDisconnect() {
     auto inner = std::make_shared<FlakyTransport>();
     SimulatedNetworkConfig cfg;
     cfg.one_way_delay_ms = 2.0;
-    cfg.max_queued_packets = 128;
+    // 队列必须装得下全部 4500 包（48B × 4500 ≈ 216KB < 1MiB）：128 包的
+    // 小队列在 Windows 上会把「断连丢包」变成「入队即丢」，transport_reject
+    // 恒为 0，混合场景的失败路径根本没被覆盖。允许 queue_full > 0（平台预算
+    // 差异），但下面的不变量断言保证每个包都有归属。
+    cfg.max_queued_packets = 8192;
     cfg.max_queued_bytes = 1024U * 1024U;
     cfg.trace_enabled = false;
     SimulatedNetwork sim(inner, cfg);
 
     constexpr int kSenders = 3;
     constexpr int kPerSender = 1500;
+    // 断连点：第 kDisconnectAtTotal 个包发出时置 disconnected，之后发出的包
+    // 必然走 FlakyTransport 的拒绝路径。原实现是「主线程 sleep 300ms 后断连」，
+    // Windows 上 400µs 睡眠≈0、主线程最多晚 ~15.6ms 才被调度，等它醒来 4500
+    // 包已发完 → rejected=0。改为发送者在发送中途确定性触发，不依赖墙钟。
+    constexpr int kDisconnectAtTotal = kSenders * kPerSender / 2;
+    std::atomic<int> sent_total{0};
     int produced[kSenders] = {0, 0, 0};
     std::vector<std::thread> senders;
     for (int s = 0; s < kSenders; ++s) {
-        senders.emplace_back([&sim, &produced, s] {
+        senders.emplace_back([&sim, &produced, &sent_total, inner, s] {
             std::uint8_t payload[48];
             std::memset(payload, 0x40 + s, sizeof(payload));
             for (int i = 0; i < kPerSender; ++i) {
+                if (sent_total.fetch_add(1, std::memory_order_relaxed) + 1 ==
+                    kDisconnectAtTotal) {
+                    inner->disconnected.store(true, std::memory_order_release);
+                }
                 if (sim.SendTo(Endpoint::Loopback(static_cast<std::uint16_t>(9200 + s)),
                                payload, sizeof(payload))) {
                     produced[s] += 1;
@@ -563,25 +577,29 @@ void TestMixedConcurrentDisconnect() {
             }
             std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
-        // 排空：在途包到期后全部转发，直到队列真的空。
-        const auto deadline = Clock::now() + std::chrono::seconds(3);
+        // 排空（交付完成等待）：在途包到期后全部落地，直到 pending 归零且
+        // delivered 追平已入队数（forwarded），或 10s 超时。原实现用 3s 固定
+        // 墙钟，Windows 慢调度下可能截断在途包。
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
         while (Clock::now() < deadline) {
+            const std::uint64_t target =
+                static_cast<std::uint64_t>(inner->forwarded.load());
             const int bytes = sim.RecvFrom(&source, buffer, sizeof(buffer),
                                            std::chrono::milliseconds(1));
             if (bytes > 0) {
                 ++received;
                 continue;
             }
-            if (sim.Stats().pending_packets == 0) {
+            const SimulatedNetworkStats now = sim.Stats();
+            if (now.pending_packets == 0 && now.delivered >= target) {
                 break;
             }
         }
         receiver_stop.store(true, std::memory_order_release);
     });
 
-    // 300ms 后链路断连（模拟对端掉线），剩余在途包全部转发失败。
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    inner->disconnected.store(true, std::memory_order_release);
+    // 链路在发送中途断连（见 kDisconnectAtTotal）；发送者跑完即 join，
+    // 不再按固定墙钟等待 —— 断连时刻由发送进度决定，两个平台一致。
     for (auto& t : senders) {
         t.join();
     }
@@ -606,6 +624,9 @@ void TestMixedConcurrentDisconnect() {
     CHECK(stats.dropped_transport ==
           static_cast<std::uint64_t>(inner->rejected.load()));
     CHECK(stats.delivered == static_cast<std::uint64_t>(inner->forwarded.load()));
+    // 交付完成断言：pending 归零后每个包都已有归属（交付或丢弃），慢消费者
+    // 不得把在途包截留在队列里；Windows 允许 queue_full > 0，但仍须守恒。
+    CHECK(stats.delivered + stats.dropped == stats.sent);
     CHECK(stats.dropped > 0);
     CHECK(stats.pending_packets == 0);
     CHECK(stats.sent == stats.delivered + stats.dropped + stats.pending_packets);

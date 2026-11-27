@@ -114,12 +114,20 @@ void RunConcurrentMixedTests() {
 
     constexpr int kThreads = 8;
     constexpr std::size_t kBytes = 192u * 1024u;
+    // 取消同步参数：取消组每线程喂入 kCancelFeedBlocks 块后阻塞等待 cancel，
+    // 主线程等 `started` 达标的最大预算为 kCancelWaitMs；超时即失败并打印诊断。
+    constexpr int kCancelFeedBlocks = 4;
+    constexpr int kCancelWaitMs = 10000;
+    constexpr auto kCancelWait = std::chrono::milliseconds(kCancelWaitMs);
     std::atomic<bool> cancel{false};
     std::atomic<int> started{0};
     std::atomic<int> completed{0};
     std::atomic<int> canceled{0};
     std::atomic<int> mismatches{0};
     std::atomic<int> checks{0};
+    // 同步超时计数：任何一侧等不到对方（10s）都记一次并让断言失败，
+    // 不允许「悄悄跑完成路径」把平台时序问题伪装成通过。
+    std::atomic<int> sync_timeouts{0};
 
     auto run_job = [&](int id, bool cancellable) {
         const std::uint64_t seed =
@@ -130,6 +138,7 @@ void RunConcurrentMixedTests() {
         Sha256 hash;
         std::size_t offset = 0;
         bool aborted = false;
+        int fed_blocks = 0;
         while (offset < data.size()) {
             if (cancellable && cancel.load(std::memory_order_relaxed)) {
                 aborted = true;
@@ -141,6 +150,33 @@ void RunConcurrentMixedTests() {
             offset += take;
             if (cancellable) {
                 started.fetch_add(1, std::memory_order_relaxed);
+                ++fed_blocks;
+                if (fed_blocks >= kCancelFeedBlocks) {
+                    // 条件等待，而不是靠墙钟猜时序：取消组喂入 4 块后停在这里
+                    // 等主线程置位。原实现会继续喂完 96 块 —— Windows 上
+                    // sub-ms 睡眠被 round 到 ~0，主线程 1ms 轮询醒来前 4 线程
+                    // 早已跑完，cancel 到达时已无工作可取消
+                    // （completed=8 / canceled=0）。超时记录诊断并让断言失败。
+                    const auto deadline = Clock::now() + kCancelWait;
+                    while (!cancel.load(std::memory_order_acquire)) {
+                        if (Clock::now() >= deadline) {
+                            sync_timeouts.fetch_add(1,
+                                                    std::memory_order_relaxed);
+                            std::fprintf(
+                                stderr,
+                                "[hash] mixed: cancel not observed within %d ms"
+                                " (thread %d, offset=%zu/%zu)\n",
+                                kCancelWaitMs, id, offset, data.size());
+                            break;
+                        }
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(1));
+                    }
+                    if (cancel.load(std::memory_order_acquire)) {
+                        aborted = true;
+                        break;
+                    }
+                }
             }
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
@@ -210,11 +246,24 @@ void RunConcurrentMixedTests() {
         const bool cancellable = t >= kThreads / 2;
         threads.emplace_back([&, t, cancellable] { run_job(t, cancellable); });
     }
-    // 等取消组各喂入至少 4 块再取消：完成路径与取消路径都会被执行。
-    while (started.load(std::memory_order_relaxed) < 16) {
+    // 等取消组各喂入 kCancelFeedBlocks 块再取消（上限 kCancelWaitMs）。
+    // 取消组喂满后自身阻塞等待，两边构成确定性同步点：既不依赖 Windows
+    // 定时器粒度，也不会让「取消路径」退化成「全部完成」。
+    const auto sync_deadline = Clock::now() + kCancelWait;
+    while (started.load(std::memory_order_relaxed) <
+           kCancelFeedBlocks * (kThreads / 2)) {
+        if (Clock::now() >= sync_deadline) {
+            sync_timeouts.fetch_add(1, std::memory_order_relaxed);
+            std::fprintf(stderr,
+                         "[hash] mixed: wait started>=%d timed out after %d ms"
+                         " (started=%d)\n",
+                         kCancelFeedBlocks * (kThreads / 2), kCancelWaitMs,
+                         started.load(std::memory_order_relaxed));
+            break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    cancel.store(true, std::memory_order_relaxed);
+    cancel.store(true, std::memory_order_release);
     for (auto& thread : threads) {
         thread.join();
     }
@@ -229,6 +278,7 @@ void RunConcurrentMixedTests() {
     HASH_CHECK(completed.load(std::memory_order_relaxed) == kThreads / 2);
     HASH_CHECK(canceled.load(std::memory_order_relaxed) == kThreads / 2);
     HASH_CHECK(mismatches.load(std::memory_order_relaxed) == 0);
+    HASH_CHECK(sync_timeouts.load(std::memory_order_relaxed) == 0);
 }
 
 void RunStressTests() {
