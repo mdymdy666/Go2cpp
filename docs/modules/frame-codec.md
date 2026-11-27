@@ -37,7 +37,7 @@ docs/modules/frame-codec.md            # 本文
 测试随 `GO2CPP_BUILD_TESTS` 构建。
 
 ```bash
-# 目录名任意，这里用 .build-frame；仓库当前也在用 .build-p204 / .build-t3-frame
+# 目录名任意，这里用 .build-frame；仓库当前在用 .build-p204（2026-11-27 核对）
 cmake -S . -B .build-frame
 cmake --build .build-frame --target go2cpp_frame_codec_test -j8
 cd .build-frame && ctest -R go2cpp_frame_codec_test --output-on-failure
@@ -249,7 +249,7 @@ Bento 传输层继续用 `bento::net::Frame`；**JinShan 的 RDRL/RDCH 用本模
 运行：
 
 ```bash
-cd .build-bento-wsl && ctest -R go2cpp_frame_codec_test --output-on-failure
+cd .build-p204 && ctest -R go2cpp_frame_codec_test --output-on-failure
 # ASan/UBSan/LSan 复核（同一份源码，独立编译）：
 g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
     -Iinclude tests/frame/test_frame_codec.cpp src/frame/frame_codec.cpp \
