@@ -673,3 +673,9 @@ ctest --test-dir /tmp/build-def-app -N -R '^app_' | tail -1     # Total Tests: 1
 **FC-1（max_frame_payload=0 时解码器上限 64B）**。所有结论基于 HEAD `489e7e4` 的只读审查；
 未做 fuzz/ASan（`src` 只读 + 时间盒），建议后续以 ASan+libFuzzer 对 `DecodeImpl` 与
 `ResourceReceiver::OnData` 做 24h 模糊测试。
+
+## 11. L6 变异（2026-11-27 补）
+
+- 变异点：`src/app/stream_table.cpp:547`（`StreamTable::SendData` 在 `end_stream=true` 时把 `stream.local_closed = true` 改为 `false`：END_STREAM 不再关闭本端发送方向，流停在 `kOpen`）
+- 红：`cd .build-g1app && ctest -R '^app_stream_table$' --output-on-failure` → `tests/app/app_test_stream_table.cpp:115: check failed: stream->state == StreamState::kHalfClosedLocal`（连带 115/116/118/120/121/134/164 共 16 处失败，`[app_test_stream_table] checks=335 failures=16`），`0% tests passed, 1 tests failed out of 1`
+- 还原：`git -c core.autocrlf=false diff --name-only` 为空 → 同一命令 → `100% tests passed, 0 tests failed out of 1`；直接运行 `./app_test_stream_table` → `checks=335 failures=0`

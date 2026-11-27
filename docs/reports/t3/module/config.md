@@ -330,3 +330,9 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
 **安全审计小结**：6 项中 3 项「无问题」（整数/越界/UB）、1 项需修（生命周期 D-01）、
 2 项部分需修（输入验证 D-06/D-08/D-14/D-15、错误处理 D-05/D-07/D-12）。
 最高优先级仍是 D-01（P1）：它同时命中「生命周期」和「热更新并发」两个检查点。
+
+## 11. L6 变异（2026-11-27 补）
+
+- 变异点：`include/go2cpp/config/watch.hpp:568`（`ConfigStore::Store` 删除发布后的 `m_version.fetch_add(1, std::memory_order_acq_rel)`：快照已切到新槽，但版本号不自增，读者与热更新事件无法感知本次发布）
+- 红：`cd .build-g1cfg && ctest -R go2cpp_config_api_test --output-on-failure` → `CHECK failed at tests/config/test_config_api.cpp:237: store.version() > version_before`，`0% tests passed, 1 tests failed out of 1`
+- 还原：`git -c core.autocrlf=false diff --name-only` 为空 → 同一命令 → `100% tests passed, 0 tests failed out of 1`；直接运行 `./go2cpp_config_api_test` → `checks=71 failures=0`

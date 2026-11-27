@@ -41,7 +41,7 @@
 
 | # | 项 | 说明 | 量级 |
 |---|---|---|---|
-| G1 | **L6 变异测试** | 目前仅 json 数组快路径做过（已回滚）、debug 4 条、rpc 3 条做过；其余模块基本没有。每个模块至少 1 个「改坏→红→还原→绿」 | L（按模块分摊） |
+| G1 | **L6 变异测试** | 目前仅 json 数组快路径做过（已回滚）、debug 4 条、rpc 3 条做过；其余模块基本没有。每个模块至少 1 个「改坏→红→还原→绿」（app/config 已补，2026-11-27） | L（按模块分摊） |
 | G2 | **Windows 实机验证** | platform 明确未做 Windows 编译/运行；media 的 X11/音频在 Windows 无等价 | M |
 | G3 | **性能 5 轮基线** | 部分模块引用历史数字（bento S1、network ws/sse/h2、config、storage persistence、p2p 中继、debug 端到端） | L |
 | G4 | **示例覆盖** | examples/ 现有 15 个目录；p2p/distributed/debug/bento/config/reflect 无独立示例（部分有理由） | M |
