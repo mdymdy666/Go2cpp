@@ -51,4 +51,13 @@ if (GO2CPP_BUILD_TESTS)
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
     add_test(NAME go2cpp_frame_extra_test COMMAND go2cpp_frame_extra_test)
     set_tests_properties(go2cpp_frame_extra_test PROPERTIES TIMEOUT 300)
+    # 独立 bench（P2 性能基线）：64 B / 4 KiB 载荷的 Encode→Feed 往返，
+    # 补 `docs/reports/t3/five-dim-app-bento-frame.md` §2「无独立 bench」。
+    # 与 fiber/fast_channel 的 bench 一致，不注册 ctest（bench 需独占机器，
+    # 手工 taskset 绑核重复 n 轮取中位）；go2cpp_hash 经 go2cpp_frame 传递链接。
+    add_executable(go2cpp_frame_bench
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/frame/bench_frame.cpp)
+    target_link_libraries(go2cpp_frame_bench PRIVATE go2cpp_frame)
+    target_compile_options(go2cpp_frame_bench PRIVATE
+        ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
 endif()

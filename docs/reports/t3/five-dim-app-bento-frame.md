@@ -24,7 +24,7 @@
 | 维度 | 评级 | 证据 | 问题 |
 |---|---|---|---|
 | ① 正确性 | **强** | `ctest -R 'bento_frame|go2cpp_frame|app_frame' --timeout 300` → **6/6 passed，1.05 s**（专属 `go2cpp_frame_test`/`go2cpp_frame_codec_test`/`go2cpp_frame_extra_test` + 交叉 `bento_frame`/`app_frame`/`app_frame_bits`）。单跑 `go2cpp_frame_codec_test`：**checks=117792 failures=0**，覆盖随机切分 5000 帧、fuzz 500 轮、恶意 length、Reset 重连、error-bridge。 | 本次单轮全绿；无 flaky 观测。 |
-| ② 性能 | **中** | `tests/bench/` 无 frame 项，`cmake/Go2CppFrame.cmake` 无 bench 目标 → **无独立 bench（不编数字）**。唯一数据来自测试自带压测（`test_frame_codec.cpp`）：**1e6 帧 / 0.190 s = 5.26 Mframes/s**，VmHWM 8708 KB（自报，非基准）。 | 性能无独立基准，换机不可比（P2/P3）。 |
+| ② 性能 | **中上** | 独立 bench 已入库：`tests/frame/bench_frame.cpp` + `go2cpp_frame_bench`（`cmake/Go2CppFrame.cmake`，不注册 ctest）。`taskset -c 2 ./.build-frbench/go2cpp_frame_bench 200000 5`（每轮 200k 帧、n=5、CRC-32、64 B/4 KiB 两种载荷）：**64 B 约 63–67 ns/帧、4 KiB 约 573–639 ns/帧（多轮中位，跨运行波动 ≤11%，CV 0.5–2.3%），bad=0**；运行窗口 loadavg 0.11–0.25（12 核、非独占，跨运行波动 ≤8.5%）。原测试自报 1e6 帧 / 0.190 s = 5.26 Mframes/s 含随机切分与逐字节校验，口径不同不可直接比。 | 已有单线程微基准；仍无多连接/端到端吞吐场景（P2）。 |
 | ③ 功能/易用性 | **强** | `docs/modules/frame-codec.md` **269 行**；API 段与 `frame_codec.hpp:187-205`（FrameSpec 默认 header 12 / max_payload 65536 / CRC-32）及 `:287-335`（`Encode`/`Feed` 签名）一致；`examples/frame/{README.md,bench_frame.cpp}` 存在；文档 §2 给一条命令（`cmake -S . -B .build-frame` → build → `ctest -R go2cpp_frame_codec_test`）。 | 文档示例目录 `.build-t3-frame` 引用陈旧（`frame-codec.md:47-48`），实际仓库用 `.build-p204`（P3）。 |
 | ④ 易扩展性 | **强** | `GO2CPP_WITH_FRAME` 默认 **ON**（`Go2CppFrame.cmake:12`），关闭时仅不建目标、不影响既有目标；单依赖 `go2cpp_hash`（:21，CRC-32）；`FrameSpec` 全参数化（magic/version/header_len∈[12,4096]/max_payload/checksum 可插拔），线上 version 不做协商降级；被 rpc/tunnel 依赖（`Go2CppTrimming.cmake:147-148`）但可裁剪。 | 无版本宏，只有线上 `version` 字段；接口稳定，扩展成本低。 |
 | ⑤ 可用性 | **强** | 默认 `max_payload=65536`、`header_len=12`、默认 CRC-32；`Encode` 超限返回 `kPayloadTooLarge` **不截断**，失败时 `out` 保持为空；`Feed` 出错立即清空内部缓冲（帧边界不可信）；`err=nullptr` 宽松但不吞状态；线程模型（一实例一字节流）文档明示。 | 明确不做半帧超时/加密/重传（文档 §1），属分层设计而非缺陷。 |
@@ -37,13 +37,13 @@
 | P1 | bento Windows 旧缺陷未复验：link_server 偶发卡死（1/2）、`omni_server_m1` Windows `failures=2` | `docs/30-module-matrix.md:31` |
 | P2 | bento 默认 OFF + `examples/bento/` 无独立 demo，首次上手需自建构建目录 | `cmake/Go2CppBento.cmake:17`；`examples/bento/README.md:3-5` |
 | P2 | bento 无端到端吞吐 bench 入库；`a3_bento_bench` 仅帧编解码微基准（bento 2.7× protobuf） | `tests/bench/a3_bento_bench.cpp:1-20` |
-| P2 | frame 无独立 bench，性能仅靠测试自带 1e6 帧压测（5.26 Mframes/s，自报） | `cmake/Go2CppFrame.cmake`（全文件无 bench）；`tests/frame/test_frame_codec.cpp` |
+| ~~P2~~ **已关闭** | frame 性能此前无独立 bench（仅测试自报 5.26 Mframes/s）——**已补** `tests/frame/bench_frame.cpp` + `go2cpp_frame_bench`（64 B 约 63–67 / 4 KiB 约 573–639 ns/帧，bad=0，CV 0.5–2.3%） | `cmake/Go2CppFrame.cmake`；`tests/frame/bench_frame.cpp` |
 | P3 | frame 文档示例目录 `.build-t3-frame` 陈旧 | `docs/modules/frame-codec.md:47-48` |
 
 ## 4 结论
 
 - **bento：有条件达标**。Linux 功能正确性强（58/59 + 1 有理由 SKIP，273/1010/13482 checks 全过），扩展性与默认安全配置到位；扣分在「无端到端性能基准」与「Windows 旧缺陷未复验」。
-- **frame：达标**（Linux 口径）。6/6 全过、117792 checks、文档/示例/开关齐全；唯一缺口是无独立 bench，性能数字仅为测试自报。
+- **frame：达标**（Linux 口径）。6/6 全过、117792 checks、文档/示例/开关齐全；原唯一缺口（无独立 bench）已补齐并入库数字（64 B 约 63–67 / 4 KiB 约 573–639 ns/帧，bad=0）。
 - **app：未验证（不在本次范围，大任务 5）**。
 
 ## 5 复跑命令

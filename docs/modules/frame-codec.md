@@ -224,6 +224,16 @@ Bento 传输层继续用 `bento::net::Frame`；**JinShan 的 RDRL/RDCH 用本模
 - **实测（1024 B 定长载荷，`examples/frame/bench_frame.cpp`，`-O2` 直编、绑核）**：
   encode **84.09 ns/帧**、decode **90.91 ns/帧**（3 轮中位，CRC 开），约 11.9 / 11.0 Mframes/s；
   复现命令见 `examples/frame/README.md`（大载荷下固定开销被摊薄，帧率高于小载荷压测）；
+- **独立 bench**（`tests/frame/bench_frame.cpp` → `go2cpp_frame_bench`；Release `-O3` /
+  `taskset -c 2` / 每轮 200000 帧 / n=5 / CRC-32 开）：64 B 载荷 **约 63–67 ns/帧**
+  （CV 0.5–0.9%，多轮中位），4 KiB 载荷 **约 573–639 ns/帧**（CV 1.2–2.8%），两场景 `bad=0`；运行窗口 loadavg 0.11–0.25（12 核、非独占，
+  跨运行波动 ≤8.5%，数字仅供同机对比）。与上面的 1e6 帧压测口径不同（后者随机 1–97 B
+  切分 + 逐字节校验，Feed 调用次数远多），数值不可直接比较。复现：
+  ```bash
+  cmake -S . -B .build-frbench -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+  ninja -C .build-frbench go2cpp_frame_bench -j4
+  taskset -c 2 ./.build-frbench/go2cpp_frame_bench 200000 5
+  ```
 - 压测代码在 `tests/frame/test_frame_codec.cpp`（`TestStressMillionFrames`），
   ASan/UBSan/LSan 下同一用例通过（无泄漏、无越界，见 §7）。
 
