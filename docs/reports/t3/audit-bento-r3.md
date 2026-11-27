@@ -33,3 +33,5 @@
 ## 结论
 
 **P1=0 仅在「已审 8 文件」范围内成立**；B-6 经反例检验降为「已核验安全」。**收敛判定：有条件收敛**——按 D-2 三轮均无 P1，但 bento 的 37 个未审 cpp 不能据此判安全，父 agent 若要求全模块结论，需追加一轮针对性审查（优先 `omni_server`、`crypto/keystore`、`socks5/coap/mqtt` 解析器）。
+
+> r4 覆盖其余 38 个 cpp（P2=2/P3=6，P0/P1=0）：docs/reports/t3/audit-bento-r4.md
