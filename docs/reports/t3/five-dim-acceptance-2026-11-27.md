@@ -48,11 +48,11 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 | app | — | — | — | — | — | **不在本次范围（用户 2026-11-27 指令）：单列大任务 5** |
 | bento | **A**（58/59，1 有理由 SKIP） | **B**（仅帧编解码微基准；无端到端） | **B+** | **A** | **B+**（Windows 旧缺陷未复验） | 有条件达标 |
 | frame | **A**（6/6；117,792 checks） | **B**（无独立 bench，仅测试自报） | **A** | **A** | **A** | 达标（Linux） |
-| go_api | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 待 `five-dim-goapi-…` |
-| monitor | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
-| rd_net | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
-| cache | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
-| bufio | 待补审 | 待补审 | 待补审 | 待补审 | 待补审 | 同上 |
+| go_api | **A**（9/9，两次） | **B**（无独立 bench） | **B**（2 篇文档、28.37%、无示例） | **A** | **B** | 中偏强 |
+| monitor | **A**（12/12；root 3 条 sudo 实跑、非 root 降级 82/0） | **A**（overhead 1 Hz CPU 0.02%） | **C**（无独立文档） | **A** | **A** | 强（文档弱） |
+| rd_net | **A**（7/7；API 59 checks/0） | **C**（无 bench） | **C**（无 `docs/modules/rd_net.md`） | **A** | **A** | 中偏强 |
+| cache | **A**（2/2） | **A**（cache_bench mixed CLOCK 77.75 Mops/s） | **B**（无示例） | **A** | **A** | 强 |
+| bufio | **A**（4/4；252,778 checks） | **A**（batch-256 5.93 Mmsg/s；内嵌 20,492 MiB/s） | **B**（仅历史报告） | **A** | **A** | 强（文档缺口） |
 | media | **B**（抽样 2/18） | **B**（bench 未跑） | **A** | **A** | **B**（无 X11 时 capture 硬失败 P2） | 可验收（抽样级） |
 | leveldb | **A**（1/1） | **B**（无压测门禁） | **A** | **A** | **B**（依赖 `~/.local`，P1） | 可验收 |
 | distributed | **A**（14/14） | **B**（bench 无门禁） | **A** | **A** | **B**（超时仅结构体默认） | 暂停，仅存量审查 |
@@ -74,8 +74,14 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 - **未验证**：media/leveldb（依赖缺失时条件关闭）、Windows 整机（MSVC/MinGW 最新 HEAD 未复跑）。
 - **不可宣称**：`symbols_dedup=4007` 是 v0.9.0-rc1 候选基线，**不是 v1.0.0 冻结**。
 
-## 4 结论（待三份补审报告合并后定稿）
+## 4 结论（定稿）
 
-- 已审计四组：核心/数据/工具「达标（P2 记录）」；网络组「有条件达标」。
-- 未覆盖组：以三份补审报告的评级与证据为准；若某模块仅「可跑但未全跑」，正确性记 B 或 U，不记 A。
-- 验收口径不变：**有条件通过**；用户未点头前不宣称通过/冻结。
+- **覆盖**：除 app（用户指定单列大任务 5）外，**全部模块均完成五维审查**——四组已审计模块 + 11 个未覆盖组模块。
+- **四组**：核心/数据/工具「达标（P2 记录）」；网络组「有条件达标」（tunnel 明文 token、Windows E2E、relay_stop flaky）。
+- **未覆盖组补审**：bento 有条件达标；frame 达标（Linux）；media 可验收（抽样 2/18）；leveldb 可验收；distributed 暂停（存量 14/14）；
+  go_api / rd_net 中偏强（无独立 bench/文档）；monitor 强（无独立文档）；cache / bufio 强（文档缺口）。
+- **无 P0**；跨模块短板集中在两类：**文档入口**（monitor/rd_net/bufio 无 `docs/modules/*.md`，go_api 无示例）与
+  **性能基线**（go_api/rd_net/frame/bento 端到端 无独立 bench）。
+- **P1 总账（3）**：tunnel 明文 token（需协议 v2）、Windows TLS E2E（需实机）、p2p relay_stop flaky（已 B 接受）；
+  补审新增 P1 记录：leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖不可复现、bento netem 常态 SKIP、bento Windows 旧缺陷未复验。
+- **验收口径不变**：**有条件通过**；用户未点头前不宣称通过/冻结；API `symbols_dedup=4007` 为 v0.9.0-rc1 候选，非 v1.0.0 冻结。
