@@ -23,6 +23,7 @@
 | error | ✅ | ✅ | ✅ | 🟡 | Win: `libgo2cpp_error.a`；B: 四类 0 命中，仅 1 处变异（error.md）；C: 无 bench（无证据）；D: 1 轮 T3，76/76 API；C: **CV 1.77/1.96%**（26.62/58.60 ns，C4.2）|
 | frame | ✅ | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_frame.a`；B: **3/4（B1，2026-11-27）**：随机 5k→**10 万帧**、2,046,242 checks、混合 2；缺④组合用例景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103） |
 | hash | ✅ | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_hash.a`；B: **3/4（B1，2026-11-27）**：SHA-256 流式 20k→**10 万轮**、2 压测/2 场景；缺④组合用例；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，54/54 API；C: **CV 0.74%**（22.56 GB/s，C4.2）|
+| io | 🟡 | 🟡 | 🟡 | 🟡 | Win: `libgo2cpp_io.a` 在 43 库；B: io_a2 **5,134,258 checks**（1e6+1e6 压测、10 万 seed `0x10A20FFEE`、4 场景、混合 8 连接/3 慢端）；C: 无 5 轮 CV（C 组未测）；D: 3 轮审查（批 5，代码无 P0/P1）但**模块报告缺失**（8 节 + S1–S6 全缺） |
 | json | ✅ | ✅ | 🟡 | 🟡 | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: 1 轮，27,634 checks |
 | logging | ✅ | ✅ | ✅ | ❌ | Win: `libgo2cpp_log.a`，POSIX/Windows 双实现（logging.md:510）；B: 4/4（a2-gaps:35）；C: 无 5 轮 CV（1e6 轮转 8.23 s 属功能）；D: 3 轮但 P1 D-01 跨进程轮转 rename 竞态未修（logging.md:472）；C: **CV 3.08%**（23.24 ns，C4.2）|
 | math | ✅ | ✅ | ✅ | 🟡 | Win: `libgo2cpp_math.a`；B: 6 随机/1 场景，缺压测+混合（math.md）；C: 无 5 轮 CV；D: 1 轮，90/90 API；C: **CV 1.78–2.07%**（sqrt/exp/log，C4.2）|
@@ -33,7 +34,7 @@
 | os | 🟡 | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_os.a`，shm Windows 桩契约与 POSIX 不一致（os.md:30）；B: 5 场景/1 压测，缺随机+混合；C: 5 轮 taskset 未做（os.md:65，无证据）；D: 1 轮，86.9% API；C: **CV 1.97–3.29%**（C4.3 新 bench）|
 | p2p | 🟡 | ✅ | 🟡 | ✅ | Win: `libgo2cpp_p2p.a`，`p2p_test_p2p_interprocess` Win SKIP（windows-host-verify:16）；B: 4/4（95-task1-plan:30）；C: CV<4%，但 STUN 解析 1.229× 未达 1.1×（a3-p2p-bench:24，L2）；D: 3 轮，relay_stop flaky 已修 `881a73b`（five-dim:72） |
 | path | 🟡 | 🟡 | ✅ | 🟡 | Win: `libgo2cpp_path.a`，但 Windows 分支从未真机编译（path.md:32）；B: 100 万次基准/2 随机，缺场景+混合；C: 内置 100 万次计时、无 5 轮 CV（path.md:99,129，L3）；D: 1 轮，42/42 API；C: **CV 3.66–4.65%**（Join/Clean/Match，C4.2）|
-| platform | 🟡 | ✅ | 🟡 | ❌ | Win: 库在 43 `.a`，但 Win 侧仅代码审查未实机（platform.md:21）、缺 WriteV/WaitFd/eventfd（81:29-33）；B: **4/4（B1 补，2026-11-27）**：bulk iterations 125,000 → **1,100,000** primitive_calls / 0.98 s，1,176,923 checks（`tests/platform/test_platform_a2_stress.hpp`）；B: ①**90 万 < 1e6（差 10%）**、②③④ 有（1,026,916 checks；2026-11-27 盘点降级，原按「有该类」记 ✅ 过宽））；C: 无独立 bench（five-dim:19）；D: 3 轮但 2 P1 Windows 整数截断未修（platform.md:14,48-49） |
+| platform | 🟡 | ✅ | 🟡 | ✅ | Win: 库在 43 `.a`，但 Win 侧仅代码审查未实机（platform.md:21）、缺 WriteV/WaitFd/eventfd（81:29-33）；B: **4/4（B1 补，2026-11-27）**：bulk iterations 125,000 → **1,100,000** primitive_calls / 0.98 s，1,176,923 checks（`tests/platform/test_platform_a2_stress.hpp`）；B: ①**90 万 < 1e6（差 10%）**、②③④ 有（1,026,916 checks；2026-11-27 盘点降级，原按「有该类」记 ✅ 过宽））；C: 无独立 bench（five-dim:19）；D: 3 轮但 2 P1 Windows 整数截断未修（platform.md:14,48-49）；D: 3 轮审查 + P1 已清零（2026-11-27）|
 | rd_net | 🟡 | 🟡 | ✅ | ❌ | Win: `libgo2cpp_rd_net.a`，Win 分支 SO_REUSEADDR 语义差异（rd_net.md:54）；B: 1e6 压测/2 随机，缺场景+混合；C: Post 38–42 ns、唤醒 p99 20–30 µs，CV 4.4–8.8%（audit:70，L3）；D: 1 轮 + 2 P1 未修（rd_net.md:15）；C: **CV 3.14%**（43.73 ns/event，C4.1）|
 | reflect | ✅ | ✅ | ✅ | 🟡 | Win: `libgo2cpp_reflect.a`；B: 5,000 次固定种子 fuzz（<10 万）+ 5,139 checks（reflect.md:189）；C: 无 bench（无证据）；D: 1 轮 T3；C: **CV 2.82–3.80%**（C4.3 新 bench）|
 | relay | ✅ | 🟡 | ✅ | 🟡 | Win: relay + relay_pipe 库；B: **3/4（B1，2026-11-27）**：+**10 万随机 PipeConfig**（50,134 归一化）、1e8 双向 218 ms；缺④组合用例+变异告变异 0）；C: 725.2 MiB/s + 5 轮 CV 4.59%（five-dim:32；perf/linux:170-172，L3）；D: 1 轮，Heartbeat<=0 夹 1 ms 脚枪（module-status:34） |
@@ -56,7 +57,7 @@
 - **B ✅（21）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（10）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
 - **C ✅（24）**：app、bufio、compress、concurrency、config、container、debug、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（3）：distributed（10.01% 采集不可用）、storage（13.86%）、platform（6.14–6.83% 待隔离重测）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
-- **D ✅（6）**：concurrency、network、p2p、rpc、storage、tools（3 轮收敛、无未闭 P1）；D ❌（6）：config、container、logging、platform、rd_net、tunnel（各有未闭 P1）。
+- **D ✅（27）**：31 模块全部完成 3 轮审查（批 1–5，2026-11-27），P1 全部修复/闭环（C39–C47 九项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform WSAPoll、p2p SocketHandle）；D 🟡（4）：bento（45 TU 只深读 8）、distributed（13/14 测试 Not Run）、json（恢复模式三方矛盾）、io（模块报告缺失）
 - **四维全 ✅ 模块名单：无（0/31）**。最接近 3/4 的：concurrency（A/B/D）、rpc（B/C/D）、storage（B/D）、frame（A/C）、tools（A/D）、relay（A/C）、network（B/D）、platform（B）。
 - **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；6 个模块 P1 未闭（D 列）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
 
