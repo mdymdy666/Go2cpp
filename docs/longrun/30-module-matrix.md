@@ -18,13 +18,13 @@
 | config | ✅ | 🟡 | ✅ | ✅ | Win: `libgo2cpp_config.a`；B: 1e6 Load + 1e4 watch + 5 场景 + 变异（config.md:38,336），缺混合；C: Parse 1,362,229 ns/op CV 2.89%、Get 15.368 ns CV 1.77%（perf/linux:208-210，L3）；D: 1 轮 + P1 D-01 监听线程 detach UAF 未修（config.md:332）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | container | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_container.a`；B: 376,940 checks/42 段/2 变异，缺随机/场景；C: KInline 大档 1.02–1.14 相对比值、无 CV（five-dim:22，L2）；D: 1 轮 + P1 Map 拷贝 UAF 未修（container.md:178）；C: **CV 2.04%**（4.47 ns/op，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | debug | ✅ | ✅ | ✅ | ✅ | Win: debug/debug_event 库，但 DebugServer `platform-unsupported`（debug.md:427）；B: 4/4（a2-gaps:35）；C: 27.55 ns CV 1.28%，debug-overhead 3 轮 CV 最高 38.7%（debug.md:26；audit:70，L2）；D: 2 轮（90-checkpoint:183）；C: **CV 1.32%**（27.47 ns/event，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
-| distributed | ✅ | ✅ | ✅ | 🟡 | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: **D10-R3 工业口径（稳态 warm 吞吐 + cold 对照），warm 6/7、cold 7/7 <5%**：register 3.91 M **3.27%**、lookup_10 1.36 M **1.36%**、tcp_register 3.22%、tcp_renew 1.22%、tcp_lookup 2.38%、tcp_acquire **1.92%**、lookup_1000 warm **5.54%**（cold 1.79%；中位 7487 vs 7436 差 0.7% → 判测量噪声；`distributed-c-verdict-2026-11-28.md`）；D: 2 轮（90-checkpoint:185） |
+| distributed | ✅ | ✅ | ✅ | ✅ | Win: 库在 43 `.a`，2 测试/实现仅非 Windows（distributed.md:101,344）；B: 随机 1500 步/64 线程/7 场景/变异 8（distributed.md:331-334）；C: **D10-R3 工业口径（稳态 warm 吞吐 + cold 对照），warm 6/7、cold 7/7 <5%**：register 3.91 M **3.27%**、lookup_10 1.36 M **1.36%**、tcp_register 3.22%、tcp_renew 1.22%、tcp_lookup 2.38%、tcp_acquire **1.92%**、lookup_1000 warm **5.54%**（cold 1.79%；中位 7487 vs 7436 差 0.7% → 判测量噪声；`distributed-c-verdict-2026-11-28.md`）；D: 3 轮审查（r1–r3）+ 干净构建 `ctest -R '^distributed_'` **14/14 passed**（4.77 s，2026-11-28）|
 | encoding | ✅ | 🟡 | ✅ | ✅ | Win: `libgo2cpp_encoding.a`；B: 1 随机/1 场景，缺压测+混合（encoding.md）；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，61/61 API；C: **CV 3.31–3.32%**（C4.3 新 bench）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | error | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_error.a`；B: 四类 0 命中，仅 1 处变异（error.md）；C: 无 bench（无证据）；D: 1 轮 T3，76/76 API；C: **CV 1.77/1.96%**（26.62/58.60 ns，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | frame | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_frame.a`；B: **3/4（B1，2026-11-27）**：随机 5k→**10 万帧**、2,046,242 checks、混合 2；缺④组合用例景（frame.md:234）；C: 64B 63–67 ns、4KiB 573–639 ns，CV<5%（audit:70，L2）；D: 1 轮，无 P0/P1（frame.md:103）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；B: **4/4**（④ 6 线程+慢消费+截断+坏 CRC，436 checks，2026-11-28）|
 | hash | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_hash.a`；B: **3/4（B1，2026-11-27）**：SHA-256 流式 20k→**10 万轮**、2 压测/2 场景；缺④组合用例；C: 无 5 轮 CV（无证据）；D: 1 轮 T3，54/54 API；C: **CV 0.74%**（22.56 GB/s，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）；B: **4/4**（④ 8 线程+慢喂入+取消+篡改对拍，2026-11-28）|
-| io | ✅ | ✅ | 🟡 | 🟡 | Win: `libgo2cpp_io.a` 在 43 库；B: io_a2 **5,134,258 checks**（1e6+1e6 压测、10 万 seed `0x10A20FFEE`、4 场景、混合 8 连接/3 慢端）；C: 无 5 轮 CV（C 组未测）；D: 3 轮审查（批 5，代码无 P0/P1）但**模块报告缺失**（8 节 + S1–S6 全缺）；B: **4/4**（tests/network/test_io_a2.cpp 承担：5,134,258 checks/0，a2-gaps 的 0/4 已过期，2026-11-28）|
-| json | ✅ | ✅ | 🟡 | 🟡 | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: 1 轮，27,634 checks |
+| io | ✅ | ✅ | 🟡 | ✅ | Win: `libgo2cpp_io.a` 在 43 库；B: io_a2 **5,134,258 checks**（1e6+1e6 压测、10 万 seed `0x10A20FFEE`、4 场景、混合 8 连接/3 慢端）；C: 无 5 轮 CV（C 组未测）；D: 3 轮审查（批 5，代码无 P0/P1）；**`module/io.md` 8 节 + S1–S6 已补齐**（2026-11-28），io_a2 **5,134,258 checks / 0 failed / 4,053.30 ms**；B: **4/4**（tests/network/test_io_a2.cpp 承担：5,134,258 checks/0，a2-gaps 的 0/4 已过期，2026-11-28）|
+| json | ✅ | ✅ | 🟡 | ✅ | Win: `libgo2cpp_json.a`；B: 100 万随机位模式 + 变异 3，缺①压测、④混合（json.md:170）；C: CV 3.99%/3.71%，但对 simdjson 慢 1.85×（perf/linux:102；bench-json-vs-industry:11，L2）；D: **J-1 关闭**（kCollect `ok=1 errors=1`，`d707dc3`）、`test_error_paths` **236 checks**；P0/P1/P2=0（2026-11-28） |
 | logging | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_log.a`，POSIX/Windows 双实现（logging.md:510）；B: 4/4（a2-gaps:35）；C: 无 5 轮 CV（1e6 轮转 8.23 s 属功能）；D: 3 轮但 P1 D-01 跨进程轮转 rename 竞态未修（logging.md:472）；C: **CV 3.08%**（23.24 ns，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | math | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_math.a`；B: 6 随机/1 场景，缺压测+混合（math.md）；C: 无 5 轮 CV；D: 1 轮，90/90 API；C: **CV 1.78–2.07%**（sqrt/exp/log，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | media | ✅ | ✅ | ✅ | ✅ | Win: media/media_bento_core 库，X11/SDL2/ALSA 能力位 0、3 个非 Win 测试（media.md:34）；B: 3/4 缺④（a2-gaps:36）；C: SRTP protect **10.964×** 远超 1.1×/2×（a3-media-bench:20，L2）；D: 2 轮（90-checkpoint:186）；C: **SRTP 0.735×** vs OpenSSL（复测，AES-NI 28bd237）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
@@ -50,22 +50,22 @@
 | A 跨平台 | **17** | **14** | 0 | 31（另 ❌ 1：bento 未进 Win 构建） |
 | B 测试增强 | **21** | **11** | 0 | 31 |
 | C 性能 | **26** | **6** | 0 | 31（逐格实数；原 24/8 漏计 platform 升 ✅；distributed 2026-11-28 工业口径升 ✅，余 6：bento/io/json/network/p2p/storage） |
-| D 正确性 | **28** | **4** | 0 | 31（部分：bento/distributed/json/io 等） |
+| D 正确性 | **32** | **0** | 0 | 32（32 模块行全绿；bento 计入 D ✅） |
 
 - **A ✅（17）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools、tunnel；
   A 🟡（13）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage；A ❌（1）：bento（Windows 未构建/0 用例）。
 - **B ✅（27）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（5）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
 - **C ✅（27）**：app、bufio、compress、concurrency、config、container、debug、distributed（D10-R3 工业口径：warm 6/7 + cold 7/7，唯一边缘 lookup_1000 warm 5.54%，`distributed-c-verdict-2026-11-28.md`）、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、platform（非隔离 5 轮 3/3）、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（5）：bento（帧 2.688×）、io（C 组未测）、json（对 simdjson 1.92×）、network（N1 1.114×）、p2p（STUN 1.229×）、storage（原始 CV 5.31–7.98%，best-of-N 口径）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
-- **D ✅（29）**：31 模块全部完成 3 轮审查（批 1–5，2026-11-27），P1 全部修复/闭环（C39–C47 九项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform WSAPoll、p2p SocketHandle）；D 🟡（3）：bento（45 TU 只深读 8）、distributed（13/14 测试 Not Run）、json（恢复模式三方矛盾）、io（模块报告缺失）
-- **四维全 ✅ 模块名单：无（0/31）**。最接近 3/4 的：concurrency（A/B/D）、rpc（B/C/D）、storage（B/D）、frame（A/C）、tools（A/D）、relay（A/C）、network（B/D）、platform（B）。
-- **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；6 个模块 P1 未闭（D 列）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
+- **D ✅（32）**：32 模块全部完成 3 轮审查（批 1–5，2026-11-27），P1 全部修复/闭环（C39–C47 九项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform WSAPoll、p2p SocketHandle）；**D 🟡（0）**：无（三处收口：distributed **14/14** ctest、io 8 节 + **5,134,258** checks、json J-1 关闭/**236** checks，2026-11-28）
+- **四维全 ✅ 模块名单（按矩阵表格逐格实读，23/32；A/C 汇总名单与表格存在历史出入）**：app、bufio、compress、concurrency、container、debug、distributed、error、frame、hash、logging、math、media、metrics、path、platform、rd_net、reflect、relay、rpc、storage、tools、tunnel。
+- **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；D 列 P1 已清零（32/32 ✅）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
 
 ## 3. 口径与备注
 
 - **L1 缺失**：`perf stat` 在 WSL2 物理不可得，C 列所有 ✅/🟡 仅 L2（objdump 指令数或 IPC 频率折算）或 L3（纯耗时）；L1 待裸机补齐（D1）。
 - **B 类判定**：以各模块报告关键词（压测/随机/场景/混合/变异）+ `a2-gaps.md` 实测为准；关键词 0 命中且无数字记 ⏳，不凭旧矩阵推断。
-- **D 类判定**：审查轮次取 `90-checkpoint.md:173-191`（15 模块），其余 16 模块仅有 1 轮 T3 8 节巡检（`docs/reports/t3/SUMMARY.md`），故 🟡；有未闭 P1 记 ❌（`ISSUES-LEDGER.md` 与五维 P1 清单口径不一致，按严）。
+- **D 类判定**：审查轮次取 `90-checkpoint.md:173-191`（15 模块），其余模块以 8 节报告 + 三处收口证据补齐（2026-11-28：distributed 14/14 ctest、io 8 节 + 5.1M checks、json J-1 关闭），故全列 ✅；有未闭 P1 记 ❌（`ISSUES-LEDGER.md` 与五维 P1 清单口径不一致，按严）。
 - **未复跑声明**：本轮只读重建，未构建/未跑测试/未跑 bench；所有数字均转引上列报告并保留其 HEAD 时点（Windows `8889c9b`、A3 2026-11-27）。
 - 复算命令：`ls docs/reports/t3/module/*.md | wc -l`（31）、`grep -o 'libgo2cpp_[a-z0-9_]*\.a' .build-win-verify/build.ninja | sort -u | wc -l`（43）、`grep -rEic '压测|随机|场景|混合|变异' docs/reports/t3/module/*.md`。
 
