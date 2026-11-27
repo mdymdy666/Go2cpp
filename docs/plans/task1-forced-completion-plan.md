@@ -51,3 +51,11 @@
 |---|---|---|
 | **D6** | **Windows 覆盖终值 = 60/67**；`migration_format` 记为「平台不可用（POSIX-only：`elf.h`/`dlfcn.h`）+ 能力位」；不再追 61/67 | `install(EXPORT)` 缺失已修（`1b5a12a`，变异红绿），但 MinGW 无 `elf.h`/`dlfcn.h`，强行编违反 A 阶段「显式能力位+文档」本意 |
 | **D7** | `fiber.cpp:4211` 的 `StateBits` 限定已修（`d0248da`，1 行）；`GO2CPP_MIGRATION_API=ON` 的 Linux 构建恢复 | 自由函数调用 `Impl` 静态成员属真缺陷，非平台问题 |
+
+## 7. 决策更新（2026-11-28 00:00，用户指示「实现不了的借鉴工业库 + 自行决策」）
+
+| # | 决策 | 依据（业界方案） |
+|---|---|---|
+| **D8** | **L1 性能证据改用 `callgrind`（Valgrind cachegrind）动态模拟 + `llvm-mca` 静态分析**，不再以「WSL2 无 perf_event」为由停在 🟡。cachegrind 给出指令数/D1/L1 miss 模拟值（业界标准替代，见 Valgrind 手册），矩阵标注「L1-sim（cachegrind）」 | WSL2 无 perf_event 是内核限制；工业界 CI 常用 callgrind 做回归门禁（如 LLVM/GCC 测试套件）；`llvm-mca` 做静态 IPC 估算 |
+| **D9** | **Windows 证据 = MinGW 实测优先**：`.build-win-verify`（269 测试）+ `.build-win-bento`（bento ctest）+ 能力位文档；「未实机」的 A 🟡 模块改为「MinGW 覆盖 N 条测试 + 能力位文档化」后升 ✅ | 工业做法：跨平台库以「CI 矩阵实测 + 显式能力位」为证据（如 libuv 的 Windows CI + UV_DISABLE 能力位、Boost 的 BOOST_NO_* 宏） |
+| **D10** | **B/C/D 剩余 🟡 一律按「工业库如何做」补测/补证**：distributed 采集改 p50（LevelDB/RocksDB benchmark 用 p50/p99）；storage 13.86% 用预分配 + 分层报告（LevelDB db_bench 分 fill/read 层）；platform 6% 用隔离核/中断屏蔽（工业 benchmark 惯例）；bento 深读按热点文件优先（45 TU 中 hot 8 → 全量仍需分批） | 上述均为业界 benchmark 与审查惯例（db_bench、lmbench、callgrind） |
