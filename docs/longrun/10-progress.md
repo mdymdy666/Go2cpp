@@ -3508,3 +3508,11 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 ### 2026-11-27 15:53 回归护栏扩展：7 项 floor（新增 4 项）
 
 - `scripts/quick_regression.sh` 新增 4 个 floor（取当前实测 checks）：`go2cpp_error_deep_join` 16（二进制 `tests-error/error_deep_join_test`）、`go2cpp_tunnel_public_tls_test` 6、`go2cpp_rpc_websocket_test` 105（floor 100）、`go2cpp_metrics_test` 2313（floor 2300）；checks 解析兼容 `checks=N` / `N checks, 0 failures` / `all N checks passed`。验证：7 项全 `[OK]` + `[RESULT] PASS`（2.8 s）；变异 metrics floor→99999 得 `[DOWN]`/FAIL，还原后 PASS。
+
+### 2026-11-27 16:40 大任务 2（WebRTC）搁置并登记 TODO
+
+- 按用户指示：**大任务 2 先搁置一段时间**，已完成部分（文档 4,531 行/6 领域、7 项组件、SRTP 性能第二遍、测试数字）保留可复用；
+  未完成 7 项（T2-1 DTLS 接 libssl、T2-2 VP8/H.264、T2-3 公网 ICE/TURN、T2-4 性能第二遍、T2-5 正确性全量二轮、
+  T2-6 netem/a3 门禁、T2-7 文档收尾）登记到 `docs/plans/future-plan.md` §十一，恢复条件与建议顺序一并写入。
+- 依据：`docs/reports/t3/task2-completion-audit-2026-11-27.md`（步骤 1 完成 / 2–4 部分）。
+- 其余两项审查（大任务 1/4）仍按各自报告的 A 类小项推进（G1/G4/F7/Windows bento 等）。

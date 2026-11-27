@@ -154,3 +154,32 @@
   `docs/30-module-matrix.md`（旧矩阵，仅参照）。
 - **产出**：`docs/reports/t3/five-dim-app.md`（五维表 + Top 问题 + 结论）；P0/P1 必须红→绿或写明不修理由。
 - **依赖/风险**：bento 的 Windows 偶发问题会直接影响 app 跨平台结论；`GO2CPP_WITH_APP` 默认 OFF 需显式打开。
+
+## 十一、大任务 2（WebRTC 专项）—— **搁置（2026-11-27 用户指示）**
+
+> 用户 2026-11-27 指令：**大任务 2 先搁置一段时间**，未完成项登记于此，恢复时按本清单继续。
+> 完成度审查：`docs/reports/t3/task2-completion-audit-2026-11-27.md`（步骤 1 完成 / 2–4 部分）。
+
+### 已完成（可复用）
+
+- **步骤 1 源码分析**：`important_docs/webRTC/` **10 文件 / 4,531 行**，6 领域全覆盖（ICE/STUN/TURN、DTLS/SRTP、GCC/BWE、NACK/FEC/jitter、编解码、pacer）；
+  7/9 篇有第二遍复核记录（2026-11-12）；README §3.2 已改 v2 并纠 3 处断链。
+- **步骤 2 组件级（7/11）**：STUN/ICE/TURN/打洞、SRTP、GCC/BWE（517 行）、NACK/RTX/FEC（466 行）、jitter buffer、Opus dlopen。
+- **步骤 3 模块化 + 基准**：5 份 A3 报告（`docs/reports/a3-*.md`）；SRTP 性能第二遍（10.964× → 0.739×，`28bd237`）。
+- **步骤 4 测试**：media 19/19（542,359 checks）、p2p 1,041,108 checks、bento 58P/1S。
+
+### 未完成（恢复时逐项做）
+
+| # | 项 | 量级 | 依赖 |
+|---|---|---|---|
+| T2-1 | **DTLS 握手**：`dtls_transport.hpp` 接 libssl 或自研，替换 null 后端；`media_test_dtls` 加握手用例 | 1–2 周 | 无（libssl 可装） |
+| T2-2 | **VP8 编解码 + H.264 逐帧封装**（当前仅 ffmpeg 探测，`webrtc-media.md` §10.6） | 数周 | 编解码库/实现投入 |
+| T2-3 | **公网 ICE/TURN 实测**（`09:386-399` 自认未证明；p2p 默认仅 host 候选） | 1 周 | **VPS/凭据** |
+| T2-4 | **性能第二遍**：jitter（1.873×）/STUN parse（1.229×）/bento frame（2.688×）各优化 + 复测（模板 `28bd237`） | 3–5 天 | 无 |
+| T2-5 | **正确性全量第二轮**：media 19 ctest、p2p 10 ctest 在最新 HEAD 复跑（当前 media 抽样 2/18） | 1–2 天 | 无 |
+| T2-6 | **门禁**：`bento_netem` 改可降级；a3 bench 纳入 ctest 标签 | 1 天 | 无 |
+| T2-7 | **文档收尾**：`webRTC/README.md:1` v1→v2；`09-turn-relay-impl.md` 补一轮复核 | 0.5 天 | 无 |
+
+### 恢复条件
+
+- 用户指示恢复；建议先做 **T2-5/T2-6/T2-7（无依赖，1–2 天）** 再评估 T2-1/T2-4，T2-3 需 VPS 授权，T2-2 需实现排期。
