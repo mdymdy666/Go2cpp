@@ -683,3 +683,19 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 
 - 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude -Itests/bento tests/bento/bench_frame_stress.cpp src/bento/net/frame.cpp src/hash/crc32.cpp -o .build-b4/frame_bench && ./.build-b4/frame_bench` → **checks=2,807,120 failures=0**（exit 0）。
 - 未做：bento 自身变异；link 级混合+变异（降级原因见上）。
+
+## B5 阶段补测（2026-11-28，P2 修复，基线 `7009f01`）
+
+> 本轮只改 `src/bento/net/memory_transport.cpp`、`src/bento/net/session_control.cpp`、上述两个 public 头、
+> `tests/bento/test_transport.cpp`、`tests/bento/test_session_control.cpp` 与
+> `tests/bento/audit_transport_stress.cpp`（压测显式保留旧的无上限语义）；未提交。
+
+| # | 处置 | 修复与证据 | 变异（改坏 → 红 → 还原 → 绿） |
+|---|---|---|---|
+| C50（P2-1 写队列无字节上限） | **已修** | `MemoryTransport::SharedState` 新增每方向未读字节计数 `to_a_bytes`/`to_b_bytes` 与 `max_queued_bytes`；`CreatePair()` 默认 4 MiB（`kDefaultQueueCapacity`），新增 `CreatePair(max_queued_bytes)` 重载（`0`=不限制）；`Write` 在 `AppendBytes` 前判 `size > limit - queued` → `Result{Code::kQueueFull, ENOBUFS, 0}`，**整次拒绝、不阻塞、不部分写、不丢已入队字节**；`Code` 尾部新增 `kQueueFull`（`CodeName`="QueueFull"），旧枚举值不变。 | 上限判断改 `if (false && ...)`：`bento_test_transport` 至少 8 条断言红（`kQueueFull`/`ENOBUFS`/`bytes==0`/原子拒绝期望 `kTimeout`）；还原后 **1045 checks / 0 failures**。 |
+| C51（P2-2 持锁 Decide 无重入防护） | **已修（轻量检测）** | `session_control.cpp` 新增匿名命名空间 `thread_local` 标记（`t_deciding_owner`/`t_decide_reentered`）+ `PolicyDecideScope`；`RequestControl` 仍在锁内调 `Decide`（保证 context 与状态一致），但所有公开方法入口先查 `RejectPolicyReentrancy(this)`：重入调用返回安全默认值（false/kNone/空快照，不取锁、不改状态）；`Decide` 返回后若检测到重入，本次请求按拒绝处理。 | 删外层 `if (policy_reentered) approved = false`（保留安全返回以避免死锁）：`bento_test_session_control` **7/53559 checks failed**（`!granted`、controller/mode/participants）；还原后 **53559 checks / 0 failures**。 |
+
+- 验证命令：`cmake -S . -B .build-bp2 -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_BENTO_TESTS=ON -DGO2CPP_WITH_BENTO=ON` → `cmake --build .build-bp2 --target bento_test_transport bento_test_session_control bento_test_omni_server -j$(nproc)` → `ctest --test-dir .build-bp2 -R '^bento_(transport|session_control|omni_server)$' --output-on-failure`。
+- 结果：`bento_transport` **1045 checks / 0 failures**、`bento_test_session_control` **53559 checks / 0 failures**、`bento_omni_server` 由 ctest 汇总（见下）。
+- API/ABI：`Code` 枚举只在尾部追加值（4）；`CreatePair` 以**重载**扩展（原无参符号与签名保留）；`SessionControl` 公开签名不变（仅内部防护与文档）。
+

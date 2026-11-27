@@ -28,12 +28,12 @@
 | net/keystore.cpp | 648 | 文件大小/权限/短读校验，内容清零 | — | :455 |
 | net/link.cpp | 3695 | 抽读 HandleFrame 安全边界、事件锁外派发；其余分支未逐行 | P3 | :2246 |
 | net/link_server.cpp | 594 | 回调锁外；Teardown CAS 幂等 | — | :440 |
-| net/memory_transport.cpp | 286 | 分块队列正确，但**写无字节上限** | **P2** | :218 |
+| net/memory_transport.cpp | 286 | 分块队列正确；**写无字节上限（P2-1，已修 2026-11-28：默认 4 MiB + `kQueueFull`）** | **P2（已修）** | :218 |
 | net/mqtt.cpp | 1380 | VLQ/长度/token 边界；P3 非安全问题见右 | P3 | :827 erase O(n) |
 | net/omni_server.cpp | 1568 | 反压/每连接锁/统计；抽读 | — | :885 |
 | net/pairing.cpp | 723 | 哈希非密码学用途已声明；Dispatch 无锁 | — | :264 |
 | net/relation.cpp | 53 | pending 上限 + 先摘出再回调 | — | :349 |
-| net/session_control.cpp | 592 | 状态机/审计正确，但**持锁调用策略回调** | **P2** | :437 |
+| net/session_control.cpp | 592 | 状态机/审计正确；**持锁调策略回调（P2-2，已修 2026-11-28：thread_local 重入检测）** | **P2（已修）** | :437 |
 | net/socks5.cpp | 1315 | 各 ATYP 边界检查；失败回复不泄漏地址 | — | :400 |
 | net/tcp_proxy.cpp | 626 | 仅结构扫描（sockaddr 转换），未逐行 | P3 | — |
 | net/tcp_transport.cpp | 648 | 仅结构扫描，未逐行 | P3 | — |
@@ -44,9 +44,9 @@
 | net/x25519.cpp | 307 | 常数时间 ladder、clamp、清零、全零拒绝 | — | :293 |
 
 ## 汇总
-- **P0=0；P1=0**（38 个未深读 cpp，抽读范围内）；**P2=2；P3=6**。
-- P2-1 `memory_transport.cpp:218-243`：`Write` 直接 `AppendBytes`，无队列字节上限；慢消费者可让内存无界增长（背压只靠 TCP 语义，Memory 传输无）。修复方向：Config 加 `max_buffered_bytes`，超限返回 `kWouldBlock`（~10 行）。
-- P2-2 `session_control.cpp:437`：`RequestControl` 持 `m_mutex` 调 `m_policy->Decide`；`session_control.hpp:48` 已声明「策略不得回调本类」，但无运行时防护，回调重入即死锁。修复方向：锁内只取 context，解锁后 Decide，再重入校验 generation（~25 行），或 thread_local 重入标记 + 拒绝。
+- **P0=0；P1=0**（38 个未深读 cpp，抽读范围内）；**P2=2（均已修，2026-11-28）；P3=6**。
+- P2-1 `memory_transport.cpp:218-243`：`Write` 直接 `AppendBytes`，无队列字节上限；慢消费者可让内存无界增长（背压只靠 TCP 语义，Memory 传输无）。**【已修 2026-11-28（C50）】** 实际实现：`SharedState` 每方向未读字节计数 + `max_queued_bytes`（默认 4 MiB、`CreatePair(n)` 可配置、0=不限制），超限返回 `Result{Code::kQueueFull, ENOBUFS, 0}`（整次拒绝、不阻塞、不丢数据）；`bento_transport` 1045 checks / 0 failures，变异（去上限）≥8 条断言红。
+- P2-2 `session_control.cpp:437`：`RequestControl` 持 `m_mutex` 调 `m_policy->Decide`；`session_control.hpp:48` 已声明「策略不得回调本类」，但无运行时防护，回调重入即死锁。**【已修 2026-11-28（C51）】** 采用轻量方案：`thread_local` 记录 `Decide` 所属实例 + `PolicyDecideScope`；所有公开入口先查重入，命中返回安全默认值（false/kNone/空快照），`Decide` 返回后检测到重入则本次请求拒绝；`bento_test_session_control` 53559 checks / 0 failures，变异（去重入拒绝）7 条断言红。
 - P3：error.cpp:84 OOM fallback 静态队列多线程竞争；error.cpp:264 cause 链无环检测；token_pairing.cpp:152 bearer 比较非常量时间；frame.cpp:348 解码缓冲无显式上限（受 payload/协议约束）；mqtt.cpp:827 `erase` O(n)；link/channel/crypto/bwe_gcc/tcp_* 仅抽读/扫描（非缺陷，是覆盖边界）。
 
 ## 验证（抽查 3 条，可复跑）

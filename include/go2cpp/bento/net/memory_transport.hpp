@@ -12,14 +12,16 @@
  *           - 双向字节流：A 写入的字节由 B 读出，反之亦然；
  *           - 半关闭：A `ShutdownWrite()` 后 B 读到 EOF，但 B 仍可写回 A；
  *           - `Close()` 幂等；关闭后对端读到 EOF，对端写入得到 `kClosed`；
- *           - `Read`/`Write` 支持 deadline 超时（基于 `condition_variable`）。
+ *           - `Read`/`Write` 支持 deadline 超时（基于 `condition_variable`）；
+ *           - 每个方向的待读队列有字节上限（默认 4 MiB，可配置），超限的
+ *             `Write` 返回 `kQueueFull` 且**不写入任何字节**（背压）。
  *
  * ## 仅测试用
  *
  * 本实现不涉及网络、不做进程间通信，也不提供生产级的容量/流控策略。它的
  * 价值是让上层协议（帧、会话、转发）能在**无 socket、无端口、无权限**的
- * 环境里做确定性测试。**不要**在生产路径里用它替代真实传输：队列无上限，
- * 写入方比读取方快时会一直占用内存。
+ * 环境里做确定性测试。**不要**在生产路径里用它替代真实传输：它是无流控的
+ * 内存队列，慢消费者会让队列积压到上限后持续返回 `kQueueFull`。
  *
  * ## 并发模型
  *
@@ -31,7 +33,7 @@
  *
  * | 行为 | TCP | MemoryTransport |
  * |---|---|---|
- * | 写入缓冲 | 内核有限缓冲，满则 EAGAIN | 无上限 deque，总是全写 |
+ * | 写入缓冲 | 内核有限缓冲，满则 EAGAIN | 每方向默认 4 MiB 上限，满则 `kQueueFull` |
  * | RST / 连接重置 | 可能发生 | 不存在 |
  * | 地址解析 | 需要 | 忽略 `Endpoint` |
  * | `Connect` | 建立连接 | 已连接，返回 `kOk` |
@@ -41,6 +43,7 @@
  */
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -61,11 +64,22 @@ public:
     /// 一对互相连接的端点（first 为 A 侧，second 为 B 侧）。
     using Pair = std::pair<std::unique_ptr<MemoryTransport>, std::unique_ptr<MemoryTransport>>;
 
+    /// 每个方向待读队列的默认字节上限（4 MiB）。
+    static constexpr std::size_t kDefaultQueueCapacity = 4U * 1024U * 1024U;
+
     /**
-     * @brief 创建一对已连接的端点。
+     * @brief 创建一对已连接的端点（每方向队列上限 `kDefaultQueueCapacity`）。
      * @return `{a, b}`；两端的读写方向互为镜像。
      */
     static Pair CreatePair();
+
+    /**
+     * @brief 创建一对端点并指定每方向待读队列的字节上限。
+     * @param max_queued_bytes 每个方向允许积压的未读字节数；`0` = 不限制
+     *        （仅压测等明确需要旧行为的场景）。
+     * @return `{a, b}`；两端共享同一上限。
+     */
+    static Pair CreatePair(std::size_t max_queued_bytes);
 
     ~MemoryTransport() override;
 
@@ -88,11 +102,13 @@ public:
     /**
      * @brief 把字节追加到对端可读队列。
      * @return 成功时 `kOk` 且 `bytes == size`；本端已关闭/已半关闭，或对端
-     *         已完全关闭时返回 `kClosed`（errno `EPIPE`/`ENOTCONN`）。
+     *         已完全关闭时返回 `kClosed`（errno `EPIPE`/`ENOTCONN`）；
+     *         对端队列加上本次 `size` 会超过上限时返回 `kQueueFull`
+     *         （errno `ENOBUFS`，`bytes == 0`，队列不变，整次写入被拒绝）。
      *
-     * @note 队列无上限，正常情况下不会部分写；保留部分写语义只是为了与
-     *       `ITransport` 契约一致。`timeout` 被忽略：写入不会阻塞，也不提供
-     *       背压；生产者快于消费者时内存会持续增长（仅测试用途）。
+     * @note 队列有字节上限（默认 `kDefaultQueueCapacity`，可在 `CreatePair`
+     *       时配置；`0` = 不限制）。超限**不阻塞、不部分写、不丢已入队数据**：
+     *       调用方按背压语义稍后重试即可。`timeout` 仍被忽略，写入永不等待。
      */
     Result Write(const std::uint8_t* data, std::size_t size,
                  std::chrono::milliseconds timeout) override;

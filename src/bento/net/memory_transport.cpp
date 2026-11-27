@@ -51,7 +51,10 @@ struct Chunk {
  *          消息一次堆分配；尾块写满后新开一块。尾块前缀已读超过一半时先做一次
  *          压缩，避免「读得慢、写得快」时已读字节长期占用内存。
  */
-void AppendBytes(std::deque<Chunk>& queue, const std::uint8_t* data, std::size_t size) {
+void AppendBytes(std::deque<Chunk>& queue, std::size_t& queued_bytes, const std::uint8_t* data,
+                 std::size_t size) {
+    // 调用方已完成上限检查；这里只维护「未读字节」计数（压缩不改变该值）。
+    queued_bytes += size;
     while (size > 0) {
         if (!queue.empty()) {
             Chunk& tail = queue.back();
@@ -77,7 +80,8 @@ void AppendBytes(std::deque<Chunk>& queue, const std::uint8_t* data, std::size_t
 }
 
 /// 从队列头部取至多 `capacity` 字节；返回实际拷贝量。
-std::size_t ReadBytes(std::deque<Chunk>& queue, std::uint8_t* out, std::size_t capacity) {
+std::size_t ReadBytes(std::deque<Chunk>& queue, std::size_t& queued_bytes, std::uint8_t* out,
+                      std::size_t capacity) {
     std::size_t copied = 0;
     while (copied < capacity && !queue.empty()) {
         Chunk& front = queue.front();
@@ -90,6 +94,7 @@ std::size_t ReadBytes(std::deque<Chunk>& queue, std::uint8_t* out, std::size_t c
             queue.pop_front();
         }
     }
+    queued_bytes -= copied;
     return copied;
 }
 
@@ -108,6 +113,10 @@ struct MemoryTransport::SharedState {
 
     std::deque<Chunk> to_a;              ///< B → A 的待读字节。
     std::deque<Chunk> to_b;              ///< A → B 的待读字节。
+    std::size_t to_a_bytes = 0;          ///< `to_a` 中尚未被读走的字节数。
+    std::size_t to_b_bytes = 0;          ///< `to_b` 中尚未被读走的字节数。
+    /// 每个方向允许积压的最大未读字节数；0 = 不限制。
+    std::size_t max_queued_bytes = MemoryTransport::kDefaultQueueCapacity;
 
     bool a_write_closed = false;         ///< A 已半关闭写方向。
     bool b_write_closed = false;         ///< B 已半关闭写方向。
@@ -122,6 +131,16 @@ struct MemoryTransport::SharedState {
     /// 对端的收件箱（本端写出去的字节）。
     std::deque<Chunk>& PeerInbox(bool side_a) noexcept {
         return side_a ? to_b : to_a;
+    }
+
+    /// 本端收件箱中尚未读走的字节数（与 `Inbox` 对应）。
+    std::size_t& InboxBytes(bool side_a) noexcept {
+        return side_a ? to_a_bytes : to_b_bytes;
+    }
+
+    /// 对端收件箱中尚未读走的字节数（与 `PeerInbox` 对应）。
+    std::size_t& PeerInboxBytes(bool side_a) noexcept {
+        return side_a ? to_b_bytes : to_a_bytes;
     }
 
     bool& SelfWriteClosed(bool side_a) noexcept {
@@ -145,7 +164,12 @@ MemoryTransport::MemoryTransport(std::shared_ptr<SharedState> state, bool side_a
     : m_state(std::move(state)), m_side_a(side_a) {}
 
 MemoryTransport::Pair MemoryTransport::CreatePair() {
+    return CreatePair(kDefaultQueueCapacity);
+}
+
+MemoryTransport::Pair MemoryTransport::CreatePair(std::size_t max_queued_bytes) {
     auto state = std::make_shared<SharedState>();
+    state->max_queued_bytes = max_queued_bytes;
     // 构造函数私有，make_unique 无法在 std 的上下文里访问；用 unique_ptr
     // 直接接管 new 的结果，所有权在表达式结束时就已明确，不泄露。
     Pair pair;
@@ -193,7 +217,8 @@ Result MemoryTransport::Read(std::uint8_t* buffer, std::size_t capacity,
     for (;;) {
         std::deque<Chunk>& inbox = state->Inbox(side_a);
         if (!inbox.empty()) {
-            const std::size_t count = ReadBytes(inbox, buffer, capacity);
+            const std::size_t count =
+                ReadBytes(inbox, state->InboxBytes(side_a), buffer, capacity);
             if (count > 0) {
                 return Result{Code::kOk, 0, count};
             }
@@ -237,7 +262,13 @@ Result MemoryTransport::Write(const std::uint8_t* data, std::size_t size,
         return Result{Code::kError, EINVAL, 0};
     }
 
-    AppendBytes(state->PeerInbox(side_a), data, size);
+    const std::size_t limit = state->max_queued_bytes;
+    std::size_t& queued = state->PeerInboxBytes(side_a);
+    if (limit != 0 && (queued > limit || size > limit - queued)) {
+        // 背压：整次拒绝（不部分写、不丢已入队字节），调用方稍后重试。
+        return Result{Code::kQueueFull, ENOBUFS, 0};
+    }
+    AppendBytes(state->PeerInbox(side_a), queued, data, size);
     state->readable.notify_all();
     return Result{Code::kOk, 0, size};
 }
@@ -279,6 +310,7 @@ Result MemoryTransport::Close() {
     // 本端不再读，丢弃对端已写但未读的字节，避免 shared_ptr 释放前占用内存。
     // 本端已写给对端的数据不清空：对端仍应能读到 close 之前的完整字节流。
     std::deque<Chunk>().swap(state->Inbox(side_a));
+    state->InboxBytes(side_a) = 0;
     state->readable.notify_all();
     return Result{Code::kOk, 0, 0};
 }

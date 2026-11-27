@@ -1177,6 +1177,75 @@ void TestRandomSequences1000() {
                 kSteps, total_steps);
 }
 
+// ---------------------------------------------------------------------------
+// 场景 19：策略在 Decide 内重入本类接口 → 运行时检测（P2-2）
+// ---------------------------------------------------------------------------
+
+/// 故意违反契约的策略：在 `Decide` 内调用本类的读/写接口。
+class ReentrantPolicy final : public IControlPolicy {
+   public:
+    const char* name() const noexcept override { return "test_reentrant"; }
+
+    void set_target(SessionControl* target) { target_ = target; }
+
+    ControlDecision Decide(const ControlRequestContext&) const override {
+        ++calls_;
+        if (target_ != nullptr) {
+            observed_mode_ = target_->mode(1);
+            observed_participants_ = target_->Snapshot().participants.size();
+            // 写接口同样必须被拒绝，且不得改动状态。
+            leave_rejected_ = !target_->Leave(1);
+        }
+        return ControlDecision::kGrant;
+    }
+
+    int calls() const { return calls_; }
+    ControlMode observed_mode() const { return observed_mode_; }
+    std::size_t observed_participants() const { return observed_participants_; }
+    bool leave_rejected() const { return leave_rejected_; }
+
+   private:
+    SessionControl* target_ = nullptr;
+    mutable int calls_ = 0;
+    mutable ControlMode observed_mode_ = ControlMode::kInteract;
+    mutable std::size_t observed_participants_ = 99;
+    mutable bool leave_rejected_ = false;
+};
+
+void TestPolicyReentrancyDetected() {
+    std::printf("\n=== [19] policy reentrancy is detected ===\n");
+    auto policy = std::make_shared<ReentrantPolicy>();
+    SessionControlConfig config;
+    config.policy = ControlPolicy::kPreempt;  // 真实决策走到 Decide
+    SessionControl control(config, policy);
+    policy->set_target(&control);
+
+    BENTO_CHECK(control.Join(1));
+    BENTO_CHECK(control.Join(2));
+    BENTO_CHECK(control.Grant(1, ControlMode::kInteract));
+    BENTO_CHECK_EQ(control.controller(), 1U);
+
+    // peer 2 请求 → 进入 Decide → 策略重入 mode()/Snapshot()/Leave()。
+    const bool granted = control.RequestControl(2);
+    BENTO_CHECK(!granted);  // 重入被检测：本次请求拒绝
+    BENTO_CHECK_EQ(policy->calls(), 1);
+    // 重入的读调用返回安全默认值（不读真实状态、不自锁）。
+    BENTO_CHECK_EQ(policy->observed_mode(), ControlMode::kNone);
+    BENTO_CHECK_EQ(policy->observed_participants(), std::size_t{0});
+    // 重入的写调用被拒绝，状态未变。
+    BENTO_CHECK(policy->leave_rejected());
+    BENTO_CHECK_EQ(control.controller(), 1U);
+    BENTO_CHECK_EQ(control.mode(1), ControlMode::kInteract);
+    BENTO_CHECK_EQ(control.mode(2), ControlMode::kView);
+    BENTO_CHECK_EQ(control.participants().size(), std::size_t{2});
+    CheckInvariants(control, "policy-reentrancy");
+
+    // 再次请求仍走同一策略，仍应拒绝（策略未被移除）。
+    BENTO_CHECK(!control.RequestControl(2));
+    BENTO_CHECK_EQ(policy->calls(), 2);
+    BENTO_CHECK_EQ(control.controller(), 1U);
+}
+
 }  // namespace
 
 int main() {
@@ -1198,5 +1267,6 @@ int main() {
     TestConcurrentGrantAndRequest();
     TestMixedStress100k();
     TestRandomSequences1000();
+    TestPolicyReentrancyDetected();
     return bento_test::Finish("test_session_control");
 }

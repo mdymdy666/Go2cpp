@@ -856,6 +856,105 @@ void TestMemoryChunkBoundary() {
     BENTO_CHECK(all == payload);
 }
 
+// ---------------------------------------------------------------------------
+// 写队列字节上限（P2-1）：超限返回 kQueueFull，不阻塞、不部分写、不丢数据
+// ---------------------------------------------------------------------------
+
+void TestMemoryQueueCapacityDefault() {
+    PrintCase("memory: default queue cap returns kQueueFull without data loss");
+    MemoryTransport::Pair pair = MemoryTransport::CreatePair();
+    MemoryTransport& first = *pair.first;
+    MemoryTransport& second = *pair.second;
+
+    const std::size_t cap = MemoryTransport::kDefaultQueueCapacity;
+    BENTO_CHECK(cap == 4U * 1024U * 1024U);
+    const std::vector<std::uint8_t> block = MakePattern(1024U * 1024U, 0x13572468U);
+    std::size_t accepted = 0;
+    while (accepted < cap) {
+        const std::size_t want = std::min(block.size(), cap - accepted);
+        const Result result = first.Write(block.data(), want, milliseconds(1000));
+        BENTO_CHECK(result.ok());
+        BENTO_CHECK_EQ(result.bytes, want);
+        if (!result.ok()) {
+            return;
+        }
+        accepted += result.bytes;
+    }
+
+    // 队列已满：明确错误、零字节、不阻塞。
+    const Clock::time_point start = Clock::now();
+    const std::uint8_t extra = 0x7FU;
+    const Result overflow = first.Write(&extra, 1, milliseconds(10000));
+    const long long elapsed = ElapsedMs(start);
+    BENTO_CHECK(overflow.code == Code::kQueueFull);
+    BENTO_CHECK_EQ(overflow.system_error, ENOBUFS);
+    BENTO_CHECK_EQ(overflow.bytes, std::size_t{0});
+    BENTO_CHECK(elapsed < 1000);  // 不等待 timeout
+
+    // 已入队数据一字节不丢；消费后又能继续写。
+    std::vector<std::uint8_t> got(cap);
+    const Result read_back = second.ReadFull(got.data(), got.size(), milliseconds(5000));
+    BENTO_CHECK(read_back.ok());
+    BENTO_CHECK_EQ(read_back.bytes, cap);
+    BENTO_CHECK_EQ(got.front(), block.front());
+    BENTO_CHECK_EQ(got.back(), block[(cap - 1) % block.size()]);
+    BENTO_CHECK(first.Write(block.data(), block.size(), milliseconds(1000)).ok());
+}
+
+void TestMemoryQueueCapacityConfigurable() {
+    PrintCase("memory: configurable queue cap rejects oversized write atomically");
+    // 一次超过上限的写必须整次拒绝：不部分写，队列保持为空。
+    {
+        MemoryTransport::Pair pair = MemoryTransport::CreatePair(1024);
+        MemoryTransport& first = *pair.first;
+        MemoryTransport& second = *pair.second;
+        const std::vector<std::uint8_t> oversized = MakePattern(1025, 0x0BADF00DU);
+        const Result result = first.Write(oversized.data(), oversized.size(), milliseconds(1000));
+        BENTO_CHECK(result.code == Code::kQueueFull);
+        BENTO_CHECK_EQ(result.system_error, ENOBUFS);
+        BENTO_CHECK_EQ(result.bytes, std::size_t{0});
+        std::uint8_t one = 0;
+        const Result empty = second.Read(&one, 1, milliseconds(50));
+        BENTO_CHECK(empty.code == Code::kTimeout);  // 一个字节都没被接受
+    }
+
+    // 配置上限生效；消费后可继续写；方向独立。
+    MemoryTransport::Pair pair = MemoryTransport::CreatePair(1024);
+    MemoryTransport& first = *pair.first;
+    MemoryTransport& second = *pair.second;
+    const std::vector<std::uint8_t> payload = MakePattern(1024, 0x2468ACE0U);
+    BENTO_CHECK(first.Write(payload.data(), payload.size(), milliseconds(1000)).ok());
+    const std::uint8_t probe = 0x5AU;
+    const Result full = first.Write(&probe, 1, milliseconds(1000));
+    BENTO_CHECK(full.code == Code::kQueueFull);
+    BENTO_CHECK_EQ(full.bytes, std::size_t{0});
+    // A→B 已满不影响 B→A。
+    const std::vector<std::uint8_t> reverse = MakePattern(1024, 0x11112222U);
+    BENTO_CHECK(second.Write(reverse.data(), reverse.size(), milliseconds(1000)).ok());
+
+    // 只消费 512 字节，释放一半容量。
+    std::vector<std::uint8_t> head(512);
+    BENTO_CHECK(second.ReadFull(head.data(), head.size(), milliseconds(1000)).ok());
+    BENTO_CHECK(std::equal(head.begin(), head.end(), payload.begin()));
+
+    // 释放 512 字节后可以再写 512，但不能再多 1 字节。
+    const std::vector<std::uint8_t> half = MakePattern(512, 0x33334444U);
+    BENTO_CHECK(first.Write(half.data(), half.size(), milliseconds(1000)).ok());
+    const Result full_again = first.Write(&probe, 1, milliseconds(1000));
+    BENTO_CHECK(full_again.code == Code::kQueueFull);
+
+    // 读回剩余 512 + 新写 512，验证顺序与内容。
+    std::vector<std::uint8_t> rest(1024);
+    BENTO_CHECK(second.ReadFull(rest.data(), rest.size(), milliseconds(1000)).ok());
+    BENTO_CHECK(std::equal(rest.begin(), rest.begin() + 512, payload.begin() + 512));
+    BENTO_CHECK(std::equal(rest.begin() + 512, rest.end(), half.begin()));
+
+    // 反方向数据仍在：读完 A→B 的数据不影响 B→A。
+    std::vector<std::uint8_t> reverse_got(reverse.size());
+    BENTO_CHECK(first.ReadFull(reverse_got.data(), reverse_got.size(), milliseconds(1000)).ok());
+    BENTO_CHECK(reverse_got == reverse);
+}
+
 void TestFullHelpersEdgeCases() {
     PrintCase("transport: ReadFull/WriteFull edge cases");
     MemoryTransport::Pair pair = MemoryTransport::CreatePair();
@@ -1101,6 +1200,8 @@ int main() {
 #endif
     TestTcpManyConnections();
     TestMemoryChunkBoundary();
+    TestMemoryQueueCapacityDefault();
+    TestMemoryQueueCapacityConfigurable();
     TestFullHelpersEdgeCases();
 
     TestFrameRoundTrip();

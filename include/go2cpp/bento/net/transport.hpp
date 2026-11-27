@@ -34,6 +34,7 @@
  * | `kTimeout` | 在 deadline 前未完成 | 可能已搬运一部分（仅 `Write`） |
  * | `kClosed` | 对端关闭 / 本端已关闭 | 关闭前已搬运的字节数 |
  * | `kError` | 其它系统错误 | 已搬运的字节数；`system_error` 为 errno |
+| `kQueueFull` | 接收方缓冲已满（仅 `MemoryTransport`） | `0`（整次未接受，可重试） |
  *
  * `Read` 返回 `kOk` 时至少搬运 1 字节；读到 EOF 返回 `kClosed`（`bytes == 0`）。
  * `Write` 允许**部分写**：`kOk` 不保证写完全部输入，调用方必须循环，或使用
@@ -97,6 +98,10 @@ enum class Code : std::uint8_t {
     kTimeout = 1,  ///< deadline 到期仍未完成。
     kClosed = 2,   ///< 连接已关闭（EOF、RST、本端已 Close 等）。
     kError = 3,    ///< 其它错误（参数非法、系统调用失败等）。
+    /// 接收方缓冲已满（背压）：本次调用**未接受任何字节**（`bytes == 0`），
+    /// 调用方应稍后重试。仅内存等带容量上限的传输会返回；TCP 由内核缓冲
+    /// 与 EAGAIN 处理，不产生该码。
+    kQueueFull = 4,
 };
 
 /// 返回 `Code` 的可读名称，用于日志与测试失败信息；未知值返回 "Unknown"。

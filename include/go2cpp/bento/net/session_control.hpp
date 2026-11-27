@@ -46,7 +46,10 @@
  *          （例如收到变更后查询 Snapshot），不会自锁。`on_change` 本身
  *          建议在初始化阶段设置；运行期换回调需外部保证不与回调并发。
  *          **策略的 `Decide` 在仲裁器内部锁下调用**，因此策略实现不得
- *          回调本类接口（否则死锁），也不得阻塞。
+ *          回调本类接口，也不得阻塞。为防误用，本类带**运行时重入检测**
+ *          （`thread_local` 标记）：`Decide` 期间回调本类接口会立即返回
+ *          安全默认值（布尔 false / 枚举 kNone / 空快照，不获取锁、不改
+ *          状态），并让本次 `RequestControl` 按拒绝处理（不产生状态迁移）。
  *
  * @author go2cpp contributors
  * @date 2026-10-27
@@ -108,7 +111,8 @@ struct ControlRequestContext {
 ///          实例以 `std::shared_ptr<const IControlPolicy>` 共享，可能在多个
 ///          仲裁器/线程上并发调用；`Decide` 必须是线程安全且无副作用的
 ///          （需要统计时可使用 `mutable` 并自行同步）。`Decide` 在仲裁器
-///          内部锁下调用：不得调用本类接口、不得阻塞。
+///          内部锁下调用：不得调用本类接口、不得阻塞；重入调用会被检测
+///          （该调用返回安全默认值），并导致本次请求被拒绝。
 class IControlPolicy {
    public:
     virtual ~IControlPolicy() = default;

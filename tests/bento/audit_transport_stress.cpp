@@ -234,7 +234,8 @@ bool MakeTcpPair(TcpTransport* listener, TcpTransport* client, TcpTransport* ser
 }
 
 bool MakeMemoryPair(MemoryTransport::Pair* pair) {
-    *pair = MemoryTransport::CreatePair();
+    // 压测要测 100 MiB 持续吞吐，显式保留旧的无上限语义；常规路径用默认 4 MiB 上限。
+    *pair = MemoryTransport::CreatePair(0);
     return pair->first != nullptr && pair->second != nullptr;
 }
 

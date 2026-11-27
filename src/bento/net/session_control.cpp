@@ -18,6 +18,58 @@
 #include "go2cpp/bento/net/protocol.hpp"
 
 namespace go2cpp::bento {
+namespace {
+
+/// 当前线程正在其中执行 `IControlPolicy::Decide` 的仲裁器实例。
+/// 用 `const void*` 保存，避免在匿名命名空间里提前依赖 `SessionControl`。
+thread_local const void* t_deciding_owner = nullptr;
+
+/// 该次 `Decide` 期间是否发生过对本类的重入调用。
+thread_local bool t_decide_reentered = false;
+
+/// @brief 重入检测：当前线程是否正在 `self` 的 `Decide` 调用栈内。
+/// @return 命中返回 true，并记录本次重入；调用方必须返回安全默认值。
+bool RejectPolicyReentrancy(const void* self) noexcept {
+    if (t_deciding_owner != self) {
+        return false;
+    }
+    t_decide_reentered = true;
+    return true;
+}
+
+/**
+ * @brief `Decide` 调用作用域：设置并恢复线程局部标记。
+ *
+ * @details 保存外层值以支持「策略内调用另一个仲裁器」的嵌套；析构恢复后
+ *          外层可以继续准确判断自己是否被重入。
+ */
+class PolicyDecideScope final {
+   public:
+    explicit PolicyDecideScope(const void* owner) noexcept
+        : previous_owner_(t_deciding_owner), previous_reentered_(t_decide_reentered) {
+        t_deciding_owner = owner;
+        t_decide_reentered = false;
+    }
+
+    ~PolicyDecideScope() {
+        t_deciding_owner = previous_owner_;
+        t_decide_reentered = previous_reentered_;
+    }
+
+    PolicyDecideScope(const PolicyDecideScope&) = delete;
+    PolicyDecideScope& operator=(const PolicyDecideScope&) = delete;
+    PolicyDecideScope(PolicyDecideScope&&) = delete;
+    PolicyDecideScope& operator=(PolicyDecideScope&&) = delete;
+
+    /// @return `Decide` 执行期间是否发生过对本类的重入调用。
+    bool reentered() const noexcept { return t_decide_reentered; }
+
+   private:
+    const void* previous_owner_;
+    bool previous_reentered_;
+};
+
+}  // namespace
 
 const char* ControlModeName(ControlMode mode) noexcept {
     switch (mode) {
@@ -143,6 +195,9 @@ void SessionControl::Dispatch(const ControlChange* changes, std::size_t count) {
 }
 
 bool SessionControl::Join(std::uint32_t peer_id) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     if (peer_id == 0) {
         return false;
     }
@@ -182,6 +237,9 @@ bool SessionControl::Join(std::uint32_t peer_id) {
 
 bool SessionControl::RemoveParticipant(std::uint32_t peer_id, ControlChangeReason reason,
                                        std::uint32_t actor) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::array<ControlChange, 2> changes;
     std::size_t count = 0;
     bool removed = false;
@@ -227,6 +285,9 @@ bool SessionControl::Grant(std::uint32_t peer_id, ControlMode mode) {
 }
 
 bool SessionControl::Grant(std::uint32_t peer_id, ControlMode mode, std::uint32_t actor) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     if (peer_id == 0) {
         return false;
     }
@@ -302,6 +363,9 @@ bool SessionControl::Grant(std::uint32_t peer_id, ControlMode mode, std::uint32_
 }
 
 bool SessionControl::Revoke() {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::array<ControlChange, 2> changes;
     std::size_t count = 0;
     bool revoked = false;
@@ -336,6 +400,9 @@ bool SessionControl::Revoke(std::uint32_t peer_id) {
 }
 
 bool SessionControl::Revoke(std::uint32_t peer_id, std::uint32_t actor) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     if (peer_id == 0) {
         return false;
     }
@@ -367,6 +434,9 @@ bool SessionControl::Revoke(std::uint32_t peer_id, std::uint32_t actor) {
 }
 
 bool SessionControl::RequestControl(std::uint32_t peer_id) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     if (peer_id == 0) {
         return false;
     }
@@ -431,8 +501,19 @@ bool SessionControl::RequestControl(std::uint32_t peer_id) {
             context.generation = m_generation;
             context.requests = m_stats.requests;
             context.participants = m_participants.size();
-            const bool approved =
-                m_policy != nullptr && m_policy->Decide(context) == ControlDecision::kGrant;
+            bool approved = false;
+            bool policy_reentered = false;
+            if (m_policy != nullptr) {
+                // 轻量重入防护：Decide 仍持锁调用（保证 context 与状态一致），
+                // 但策略若回调本类接口，重入调用会返回安全默认值并置位标记；
+                // 本次请求按拒绝处理，绝不在被污染的状态上授权。
+                PolicyDecideScope decide_scope(this);
+                approved = m_policy->Decide(context) == ControlDecision::kGrant;
+                policy_reentered = decide_scope.reentered();
+            }
+            if (policy_reentered) {
+                approved = false;
+            }
             if (approved) {
                 std::uint32_t previous_id = 0;
                 ControlMode previous_mode = ControlMode::kView;
@@ -468,6 +549,9 @@ bool SessionControl::RequestControl(std::uint32_t peer_id) {
 }
 
 bool SessionControl::Renew(std::uint32_t peer_id) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_controller == 0 || m_controller != peer_id || m_config.lease_ms == 0) {
         return false;
@@ -477,33 +561,51 @@ bool SessionControl::Renew(std::uint32_t peer_id) {
 }
 
 ControlMode SessionControl::mode(std::uint32_t peer_id) const {
+    if (RejectPolicyReentrancy(this)) {
+        return ControlMode::kNone;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_participants.find(peer_id);
     return found == m_participants.end() ? ControlMode::kNone : found->second.mode;
 }
 
 bool SessionControl::is_controller(std::uint32_t peer_id) const {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     return peer_id != 0 && m_controller == peer_id;
 }
 
 bool SessionControl::revoked(std::uint32_t peer_id) const {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     // 身份级撤销：参与者已 Leave/断开时仍返回 true（重连不得绕过）。
     return m_revoked_peers.count(peer_id) != 0;
 }
 
 std::uint32_t SessionControl::controller() const {
+    if (RejectPolicyReentrancy(this)) {
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_controller;
 }
 
 bool SessionControl::has_controller() const {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_controller != 0;
 }
 
 std::vector<std::uint32_t> SessionControl::participants() const {
+    if (RejectPolicyReentrancy(this)) {
+        return {};
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<std::uint32_t> ids;
     ids.reserve(m_participants.size());
@@ -514,6 +616,9 @@ std::vector<std::uint32_t> SessionControl::participants() const {
 }
 
 ControlSnapshot SessionControl::Snapshot() const {
+    if (RejectPolicyReentrancy(this)) {
+        return ControlSnapshot{};
+    }
     // 锁外取时钟（m_config 构造后只读），临界区里只剩纯内存拷贝。
     const std::uint64_t now_ms = m_config.lease_ms == 0 ? 0 : NowMs();
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -541,11 +646,17 @@ ControlSnapshot SessionControl::Snapshot() const {
 }
 
 std::uint64_t SessionControl::generation() const {
+    if (RejectPolicyReentrancy(this)) {
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_generation;
 }
 
 SessionControlStats SessionControl::stats() const {
+    if (RejectPolicyReentrancy(this)) {
+        return SessionControlStats{};
+    }
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_stats;
 }
@@ -556,6 +667,9 @@ const char* SessionControl::policy_name() const noexcept {
 }
 
 bool SessionControl::Tick(std::uint64_t now_ms) {
+    if (RejectPolicyReentrancy(this)) {
+        return false;
+    }
     std::array<ControlChange, 2> changes;
     std::size_t count = 0;
     bool reclaimed = false;

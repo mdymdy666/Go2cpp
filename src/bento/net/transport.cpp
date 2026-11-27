@@ -47,6 +47,8 @@ const char* CodeName(Code code) noexcept {
             return "Closed";
         case Code::kError:
             return "Error";
+        case Code::kQueueFull:
+            return "QueueFull";
     }
     return "Unknown";
 }
