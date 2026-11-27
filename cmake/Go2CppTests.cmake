@@ -1862,6 +1862,7 @@ if (GO2CPP_BUILD_TESTS)
         test_reflect_cache
         test_scenarios
         test_stream
+        test_plugins
         test_writer)
     foreach(json_case IN LISTS GO2CPP_JSON_TEST_CASES)
         add_executable(go2cpp_json_${json_case}

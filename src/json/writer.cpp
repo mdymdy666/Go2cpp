@@ -20,6 +20,7 @@
 
 #include "go2cpp/json/core/decimal.hpp"
 #include "go2cpp/json/escape.hpp"
+#include "go2cpp/json/plugins.hpp"
 #include "go2cpp/json/value.hpp"
 
 namespace go2cpp::json {
@@ -109,7 +110,13 @@ std::size_t DecodeUtf8(const unsigned char* data, std::size_t size, std::uint32_
 }
 
 /// @brief 按选项写 JSON 字符串（含引号）；非 ASCII 默认原样 UTF-8。
-void WriteString(std::string_view text, bool escape_non_ascii, std::string* out) {
+/// @param codec [in] 非空时完全接管字符串字面量输出（插件点，见 plugins.hpp）。
+void WriteString(std::string_view text, bool escape_non_ascii, const IJsonCodec* codec,
+                 std::string* out) {
+  if (codec != nullptr) {
+    out->append(codec->EncodeString(text));
+    return;
+  }
   out->push_back('"');
   const auto* data = reinterpret_cast<const unsigned char*>(text.data());
   const std::size_t size = text.size();
@@ -209,8 +216,8 @@ void AppendNewlineIndent(int indent, std::size_t depth, std::string* out) {
 }
 
 /// @brief 写一个值；容器只写开括号并压帧，元素由主循环展开。
-bool WriteValue(const Value& value, const WriterOptions& options, std::string* out,
-                std::vector<Frame>* stack) {
+bool WriteValue(const Value& value, const WriterOptions& options, const IJsonCodec* codec,
+                std::string* out, std::vector<Frame>* stack) {
   if (value.IsNull()) {
     out->append("null");
     return true;
@@ -223,7 +230,7 @@ bool WriteValue(const Value& value, const WriterOptions& options, std::string* o
     return WriteNumber(value, out);
   }
   if (value.IsString()) {
-    WriteString(value.AsText(), options.escape_non_ascii, out);
+    WriteString(value.AsText(), options.escape_non_ascii, codec, out);
     return true;
   }
   if (value.IsArray()) {
@@ -253,10 +260,13 @@ bool WriteValue(const Value& value, const WriterOptions& options, std::string* o
 bool Write(const Value& value, std::string* out, const WriterOptions& options) {
   out->clear();
   const int indent = options.indent > 0 ? options.indent : 0;
+  // 插件点：显式传入优先；否则退回 PluginRegistry 默认值（nullptr = 内建行为）。
+  const IJsonCodec* codec =
+      options.codec != nullptr ? options.codec : PluginRegistry::Instance().DefaultCodec();
   bool ok = true;
   std::vector<Frame> stack;
   stack.reserve(16);
-  ok = WriteValue(value, options, out, &stack) && ok;
+  ok = WriteValue(value, options, codec, out, &stack) && ok;
 
   while (!stack.empty()) {
     Frame& frame = stack.back();
@@ -275,7 +285,7 @@ bool Write(const Value& value, std::string* out, const WriterOptions& options) {
       AppendNewlineIndent(indent, stack.size(), out);
     }
     if (frame.is_object) {
-      WriteString(frame.value.MemberName(frame.index), options.escape_non_ascii, out);
+      WriteString(frame.value.MemberName(frame.index), options.escape_non_ascii, codec, out);
       out->push_back(':');
       if (indent > 0) {
         out->push_back(' ');
@@ -284,7 +294,7 @@ bool Write(const Value& value, std::string* out, const WriterOptions& options) {
     const Value child = frame.value.At(frame.index);
     ++frame.index;
     // 注意：`WriteValue` 可能让 `stack` 扩容，`frame` 从这里开始不再使用。
-    ok = WriteValue(child, options, out, &stack) && ok;
+    ok = WriteValue(child, options, codec, out, &stack) && ok;
   }
   return ok;
 }

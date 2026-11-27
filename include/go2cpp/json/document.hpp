@@ -90,6 +90,7 @@
 #include "go2cpp/json/core/text.hpp"
 #include "go2cpp/json/type_id.hpp"
 #include "go2cpp/json/error.hpp"
+#include "go2cpp/json/plugins.hpp"
 #include "go2cpp/json/value.hpp"
 
 namespace go2cpp::json {
@@ -195,7 +196,7 @@ class Document {
   /// @brief 构造空文档（`Root().IsNull() == true`）。
   Document() noexcept = default;
   /// @brief 析构：一次释放整块池，不递归遍历节点。
-  ~Document() = default;
+  ~Document() { ReleaseArena(); }
 
   Document(const Document&) = delete;
   Document& operator=(const Document&) = delete;
@@ -246,6 +247,22 @@ class Document {
 
   /// @brief 是否为「无结果」状态（根为 null）。
   bool Empty() const noexcept { return m_root.IsNull(); }
+
+  /**
+   * @brief 注入池 arena 分配器（插件点，见 plugins.hpp）；nullptr = 恢复内建分配。
+   * @param allocator [in] 分配器指针，**必须比 Document 活得久**；借用不持有。
+   * @return 成功 true；文档已持有堆 arena（如已解析过较大输入）时返回 false 且不改变。
+   * @note 已解析数据仍由旧分配器持有；切换后新分配和析构都由新 allocator 负责，
+   *       因此只应在解析前调用。内联 arena（≤4 KiB 输入）不经过 allocator。
+   */
+  bool SetAllocator(IAllocator* allocator) noexcept {
+    if (m_arena != nullptr) return false;
+    m_allocator = allocator;
+    return true;
+  }
+
+  /// @brief 当前注入的分配器；nullptr 表示内建 `new[]/delete[]`。
+  IAllocator* Allocator() const noexcept { return m_allocator; }
 
   /**
    * @brief 清空所有池并令根为 null；**保留容量**，便于同一文档反复解析。
@@ -581,14 +598,17 @@ class Document {
     const std::size_t element_scratch_bytes = element_scratch_capacity * sizeof(std::uint32_t);
     const std::size_t total = node_bytes + member_bytes + scratch_bytes + element_bytes +
                               element_scratch_bytes;
+    ReleaseArena();
     char* base = nullptr;
     if (allow_inline && total <= kInlineArenaBytes) {
       // 小输入零堆分配：直接用对象内的对齐缓冲。
-      m_arena.reset();
       base = reinterpret_cast<char*>(m_inline_arena);
     } else {
-      m_arena.reset(new char[total]);
-      base = m_arena.get();
+      // 插件点：注入了 IAllocator 就用它，否则保持内建 new[]/delete[] 行为。
+      base = m_allocator != nullptr ? static_cast<char*>(m_allocator->Allocate(total))
+                                    : new char[total];
+      if (base == nullptr) throw std::bad_alloc();
+      m_arena = base;
     }
     m_nodes = reinterpret_cast<detail::Node*>(base);
     m_members = reinterpret_cast<Member*>(base + node_bytes);
@@ -624,7 +644,9 @@ class Document {
     const std::size_t old_element_count = m_element_count;
     const std::size_t old_element_scratch_count = m_element_scratch_count;
 
-    std::unique_ptr<char[]> old_arena = std::move(m_arena);
+    // 旧块必须用创建它的分配器释放；RAII 保证 AllocatePools 抛异常时也不泄漏。
+    std::unique_ptr<char, ArenaReleaser> old_arena(m_arena, ArenaReleaser{this});
+    m_arena = nullptr;
     AllocatePools(node_capacity, member_capacity, scratch_capacity, element_capacity,
                   element_scratch_capacity, false);
     if (old_node_count != 0) {
@@ -648,8 +670,29 @@ class Document {
     m_member_scratch_count = old_scratch_count;
     m_element_count = old_element_count;
     m_element_scratch_count = old_element_scratch_count;
-    (void)old_arena;
   }
+
+  /// @brief 用创建时的分配器释放一块 arena。
+  void ReleaseArenaBlock(char* block) noexcept {
+    if (block == nullptr) return;
+    if (m_allocator != nullptr) m_allocator->Deallocate(block);
+    else delete[] block;
+  }
+
+  /// @brief 释放当前堆 arena（内联区不释放）。
+  void ReleaseArena() noexcept {
+    char* const block = m_arena;
+    m_arena = nullptr;
+    ReleaseArenaBlock(block);
+  }
+
+  /// @brief GrowPools 用的 RAII 删除器：确保异常路径也不泄漏旧 arena。
+  struct ArenaReleaser {
+    Document* document = nullptr;
+    void operator()(char* block) const noexcept {
+      if (document != nullptr) document->ReleaseArenaBlock(block);
+    }
+  };
 
   /// @brief 每个节点槽的「输入字节预算」：节点池扩容系数。
   static constexpr std::size_t kBytesPerNode = 16;
@@ -664,7 +707,8 @@ class Document {
   static constexpr std::size_t kInlineArenaBytes = 4096;
 
   alignas(64) unsigned char m_inline_arena[kInlineArenaBytes];  ///< 内联池存储（不预初始化）。
-  std::unique_ptr<char[]> m_arena;                 ///< 池存储（nullptr = 用内联区）。
+  char* m_arena = nullptr;                         ///< 池存储（nullptr = 用内联区）。
+  IAllocator* m_allocator = nullptr;               ///< 可注入分配器；nullptr = 内建 new[]。
   detail::Node* m_nodes = nullptr;                 ///< 节点池。
   std::size_t m_node_count = 0;                    ///< 已用节点数。
   std::size_t m_node_capacity = 0;                 ///< 节点容量。

@@ -73,6 +73,25 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
 - 本模块内部允许使用 `std::vector/std::string`（它是 JSON 引擎，不属于「零 STL 容器」约束的
   KInline 系列；该约束只适用于 `k_inline_*.hpp`）。
 
+## 4.1 插件点（S3a-2，可选）
+
+`json/plugins.hpp` 把四个可替换策略收敛成 header-only 接口，**默认实现保持既有行为**，
+不改变任何公开 API 语义；只依赖标准库与 `escape.hpp`，**不引入新依赖**（无 zlib/zstd 链接）。
+
+| 接口 | 默认实现 | 接入点 |
+|---|---|---|
+| `IJsonCodec` | `StandardJsonCodec`（与 `writer.cpp` 转义逐字节一致） | `WriterOptions::codec` 或 `PluginRegistry::SetDefaultCodec()` |
+| `ICompressor` | `NoCompression`（直通）；zlib/zstd 由使用方适配注入 | `PluginRegistry::SetDefaultCompressor()` |
+| `IAllocator` | `MallocAllocator`；`ArenaAllocator` 示例 | `Document::SetAllocator()`（池 arena） |
+| `TypeRegistry` | 空表 | `PluginRegistry::Types()` 或独立实例 |
+
+- **线程安全**：`PluginRegistry` 的默认指针用 `std::atomic`；`TypeRegistry` 用 `shared_mutex`
+  支持多读并发，`Find()` 返回 `shared_ptr<const TypeCodec>`，注册/注销不会让句柄悬垂。
+- **显式优先**：`WriterOptions::codec` / `Document::SetAllocator()` 优先于进程级默认值，便于测试隔离。
+- **兼容性**：`WriterOptions` 末尾新增 `const IJsonCodec* codec = nullptr;`、`Document` 新增
+  `m_allocator` 成员（各 +8 B，源兼容、二进制需重编）；现有调用与输出不变。
+- 单测：`go2cpp_json_test_plugins`（`tests/json/test_plugins.cpp`，6 组用例）。
+
 ## 5 已知限制
 
 1. **DOM 架构**：解析需建树，相对 simdjson/RapidJSON 的 on-demand/SAX 路径有架构性差距
@@ -90,7 +109,8 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
 
 - `go2cpp_json_test_json_parser`：**27,634 checks / 98 ms / PASS**；
 - `json_test_stream`：**184 checks PASS**（单跑稳定；跑批环境有已知 flaky 记录）；
-- 边界覆盖：深嵌套、错误路径、数字契约、扫描器专项（`tests/json/`，20 个文件）。
+- `go2cpp_json_test_plugins`：6 组插件用例 PASS（默认/自定义 codec、压缩、分配器、Document 接入、类型注册）；
+- 边界覆盖：深嵌套、错误路径、数字契约、扫描器专项（`tests/json/`，21 个文件）。
 
 ## 7 相关文档
 

@@ -21,6 +21,12 @@
 >   `document.hpp` 的 `TypeIdOf<T>()` 改为经适配层转发，模板语义不变。
 > - 验证记录见 §9。
 
+> **S3a-2 插件点已落地（2026-11-28）**：新增 `include/go2cpp/json/plugins.hpp`（header-only，
+> `IJsonCodec` / `ICompressor` / `IAllocator` / `TypeRegistry` + `PluginRegistry`），只依赖标准库与
+> `escape.hpp`；zlib/zstd 只作为使用方适配器，**不新增任何链接依赖**。接入点：
+> `WriterOptions::codec`（writer 字符串转义）、`Document::SetAllocator()`（池 arena）。
+> 单测 `go2cpp_json_test_plugins` 6 组 PASS；验证记录见 §9。
+
 ## 1. 头文件依赖
 
 > 任务原命令 `grep -v '/json/'` 会把 `src/json/...` 整行一起过滤，实测输出 **0 行**（假阴性）；下表按「include 目标不以 `go2cpp/json/` 开头」重算。
@@ -140,6 +146,16 @@ grep -rn '#include .go2cpp/reflect/type.hpp' include/go2cpp/json src/json | wc -
 *只读分析注记（S3a 初始）：第 2 步 TypeId 适配已于 2026-11-28 在主项目落地并验证，见 §0 / §9。*
 
 ## 9. S3a 验证记录（2026-11-28）
+### S3a-2 插件点验证（2026-11-28）
+
+- 新增 `include/go2cpp/json/plugins.hpp`（header-only，约 300 行）与 `tests/json/test_plugins.cpp`
+  （6 组用例：标准/自定义 codec、压缩、分配器、`Document` 接入、`TypeRegistry`）；
+- `cmake/Go2CppTests.cmake` 的 `GO2CPP_JSON_TEST_CASES` 加入 `test_plugins`（仅注册，未改其它模块）；
+- 接入点：`src/json/writer.cpp`（显式 `WriterOptions::codec` 优先，其次 `PluginRegistry` 默认）、
+  `include/go2cpp/json/document.hpp`（`SetAllocator` + `GrowPools` RAII 释放，内联 arena 旁路）；
+- 依赖：`plugins.hpp` 只 include 标准库 + `escape.hpp`，外部头 / 链接依赖**零新增**；
+- 验证：独立 `.build-s3a2`（`-DGO2CPP_BUILD_TESTS=ON`）构建 + `ctest -R json` 全绿（见交付记录）。
+
 
 - HEAD：`b6fde7d`（`feat/isolated`）；本轮改动仅 json 适配相关 + 未跟踪的 `scripts/run_tunnel_pair.py`（他人）。
 - 构建目录：`.build-s3a`（独立；**未触碰** `.build-p204`）：

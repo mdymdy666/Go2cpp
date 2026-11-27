@@ -44,6 +44,8 @@
 
 namespace go2cpp::json {
 
+class IJsonCodec;
+
 /// @brief 序列化选项；默认紧凑单行 + 原样 UTF-8 + 插入序。
 struct WriterOptions {
   /// @brief 每层缩进字节数；`0` = 紧凑单行，`>0` = pretty（常用 2 或 4）。
@@ -51,6 +53,12 @@ struct WriterOptions {
 
   /// @brief true 时把非 ASCII 码点写成 `\uXXXX`；false（默认）原样输出 UTF-8。
   bool escape_non_ascii = false;
+
+  /**
+   * @brief 字符串编码策略；nullptr = 使用 `PluginRegistry` 默认值（内建行为）。
+   * @note 非空时完全接管字符串字面量输出（含引号与转义），见 plugins.hpp。
+   */
+  const IJsonCodec* codec = nullptr;
 };
 
 /**
