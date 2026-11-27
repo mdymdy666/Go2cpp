@@ -174,3 +174,15 @@ loop->Run();
 - 用例：`tests/rd_net/test_event_loop.cpp` `TestMixedClientsAndDisconnect`（Test 7）：3 个 UDP client 并发各发 600 包到 loop 内 server，慢 handler 每包 sleep 50µs，第 3 个 client 发到一半 `Close()`，后续发送全部明确失败（`closed_errors=300`），健康 client 的包继续被消费；结束后 fd 6→6（无泄漏）。
 - 复跑：`.build-b2/tests-rd-net/rd_net_test_event_loop` → `[mixed-rdnet] received=1199 ok_sends=1500 closed_errors=300 fds=6->6`，**checks=51 failures=0**。
 - 变异（本轮执行）：`src/rd_net/event_loop.cpp` drain 的 `OnDatagram` 调用条件化 → 红；还原后绿。
+
+## B 阶段补缺口（2026-11-28，`.build-b56c` @ `f16e4dd`）
+
+- **补 ③ 真实场景（原缺项）**：`tests/rd_net/test_event_loop.cpp:762-1010` 新增 3 个真实场景 ——
+  ①真实 UDP 回环 200 报（序号 + `seq^0xA5` 载荷校验，逐包只到一次）；
+  ②断连重连（首 socket 发 50 包后 `Close()`，换新 socket 再发 50，事件循环不重建仍收满 100）；
+  ③多 socket 扇入（3 个 UDP socket 同挂 1 个 loop，各收 30 包，无串流）。
+- **验证**：`.build-b56c/tests-rd-net/rd_net_test_event_loop` → `== checks=69 failures=0 ==`，
+  新场景输出 `udp loopback: send_ok=200 received=200 invalid=0` / `reconnect: first=50 second=50 received=100` /
+  `multi-socket: send_ok=90 s0=30 s1=30 s2=30 invalid=0`；既有 ④ mixed 仍 `received=1222 closed_errors=300`。
+- **变异**：`src/rd_net/event_loop.cpp:629,1405` 在两处 `OnDatagram` 派发前加「首字节为奇数则丢弃」
+  → 7 个既有断言 + 新场景变红；还原后 `checks=69 failures=0`。

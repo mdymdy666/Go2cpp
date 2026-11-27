@@ -704,3 +704,13 @@ Total Test time (real) =  10.38 sec
 - 用例：`tests/media/test_media_a2_mixed.cpp`（4 peer × 20,000 帧，四要素同场：4×2 线程并发、peer0 每帧 sleep 20µs 慢消费 + 有界队列背压 `blocked=19639`、peer3 半程 `Close()` 真实 UDP socket、每 20 帧畸形包/每 1499 帧重复包/每 997 帧缺包）。
 - 复跑：`.build-b2/media_test_a2_mixed` → `total datagrams=143487 delivered=69852 expected=69852`，**60 checks / 0 fail / 2.2s**。
 - 变异（本轮执行）：`src/media/jitter_buffer.cpp` 重复包判定 `ref.seq == packet.seq` → `packet.seq + 1`，测试红；还原后 60 checks 绿。
+
+## B 阶段复验（2026-11-28，`.build-b56c` @ `f16e4dd`）
+
+- **④ 混合**：`tests/media/test_media_a2_mixed.cpp` 已在树内注册（`media_test_a2_mixed`），
+  本轮实跑：4 peer × 20,000 帧、慢渲染 20µs/帧（慢 peer `blocked=19663`）、peer3 半程
+  `transport.Close()`（`closed=1`，停在 9,978 帧）、每 20 帧畸形包 1,000 个 / 每 1499 帧重复包 14 个 /
+  每 997 帧缺包 21 个 —— `total datagrams=143487 delivered=69852 expected=69852`，**60 checks / 0 fail**。
+- **变异**：`src/media/jitter_buffer.cpp:720` 重复包判定 `ref.seq == packet.seq` 改为 `packet.seq + 1`
+  → 5 条断言（delivered / frames_delivered / packets_duplicate / frames_dropped_incomplete / latencies）红；
+  还原后 `OK (60 checks)`。

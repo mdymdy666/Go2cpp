@@ -266,3 +266,15 @@ fp::Glob("src/*.cpp", &hits);     // 模式非法才返回 false
 - 用例：`tests/path/test_path.cpp` `TestMixedPathPipeline`（Test 5）：3 个并发生产者 `Join`+`Clean` 路径推入容量 8 的有界队列，慢消费者每 30µs 取一条，消费 400 条后取消（生产者提前退出、队列 Close 后不丢元素），每 1000 条用非法模式 `[` 做部分失败断言（`bad_pattern==true`）。
 - 复跑：`.build-b2/go2cpp_path_test` → `[mixed-path] produced=410 consumed=410 bad_patterns=3 match_errors=0 clean_errors=0 cancelled=1`，`[path] all checks passed`。
 - 变异（本轮执行）：`src/path/path.cpp` `MatchChecked` 恒不报非法模式 → 红；还原后绿。
+
+## B 阶段补缺口（2026-11-28，`.build-b56c` @ `f16e4dd`）
+
+- **补 ③ 真实场景（原缺项）**：`tests/path/test_path.cpp:772-905` 新增 3 个场景 ——
+  ①构建产物路径（`Filepath::Rel` 与 `Join` 互逆、跨 build root 的 `../src/`）；
+  ②归档解压 zip-slip 防护（6 个真实条目，3 条 `../`/绝对路径被拒，3 条经 `Clean` 落根内）；
+  ③跨平台路径口径（`ToSlash`/`FromSlash`/`VolumeName`/`IsLocal`/`SplitList`，按平台分支）。
+- **验证**：`.build-b56c/go2cpp_path_test` → `[path] all checks passed`；同跑 ① 1e6×3
+  （Join 19.37 / Clean 27.97 / Match 43.32 Mops/s）、② 200,000 随机 + 10,000 Go 对拍（不一致 0）、
+  ④ `[mixed-path] produced=411 consumed=411 bad_patterns=3 cancelled=1`。
+- **变异**：`src/path/filepath.cpp:936` 把 `part == "." || part == ".."` 收窄为 `part == "."`
+  → 场景 3 `IsLocal 拒绝越界` 变红（`[path] failures=1`）；还原后 `all checks passed`。

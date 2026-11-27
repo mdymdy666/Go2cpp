@@ -30,6 +30,8 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -761,6 +763,258 @@ void TestMixedClientsAndDisconnect() {
     CHECK_TRUE(fds_after >= 0 && fds_after <= fds_before + 1);
 }
 
+// ---------------------------------------------------------------------------
+// Test 8: ③ 真实场景 —— UDP 回环完整性 / 断线重连 / 多 socket 扇入
+// ---------------------------------------------------------------------------
+
+/// @brief 记录每个序号到达次数、载荷校验失败的收包协议。
+/// @details 序号放在首字节、校验字节放在次字节（`seq ^ 0xA5`），这样不仅
+///          验证「收到了」，还能验证「字节没被改写」——回环场景最容易被漏掉
+///          的正是载荷完整性。
+struct IntegrityProtocol : rd::net::Protocol {
+    std::mutex mutex;
+    std::vector<int> seen;
+    std::vector<std::uint16_t> source_ports;
+    int invalid_payload{0};
+    std::size_t total{0};
+
+    explicit IntegrityProtocol(std::size_t capacity) : seen(capacity, 0) {}
+
+    void OnDatagram(rd::net::ByteView data,
+                    const rd::net::Endpoint& from) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++total;
+        source_ports.push_back(from.port);
+        if (data.size < 2 || data.data[0] >= seen.size() ||
+            data.data[1] != static_cast<std::uint8_t>(data.data[0] ^ 0xA5)) {
+            ++invalid_payload;
+            return;
+        }
+        ++seen[data.data[0]];
+    }
+
+    bool AllSeenOnce() {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (int count : seen) {
+            if (count != 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::size_t Count() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return total;
+    }
+};
+
+/// @brief 打开绑定 127.0.0.1:0 的 UDP socket；失败返回空指针。
+std::unique_ptr<rd::net::DatagramSocket> OpenLoopback() {
+    auto opened =
+        rd::net::DatagramSocket::Open(rd::net::Endpoint{"127.0.0.1", 0});
+    if (!opened.ok()) {
+        ++g_checks;
+        ++g_failures;
+        std::printf("[FAIL] DatagramSocket::Open status=%s errno=%d\n",
+                    rd::net::IoStatusName(opened.status()),
+                    opened.system_error());
+        return nullptr;
+    }
+    return std::make_unique<rd::net::DatagramSocket>(std::move(opened.value()));
+}
+
+/// @brief 场景 1：真实 UDP 回环收 200 个数据报，逐包校验序号与载荷。
+void TestScenarioUdpLoopback() {
+    std::unique_ptr<rd::net::EventLoop> loop = MakeLoop();
+    if (!loop) {
+        return;
+    }
+    constexpr std::size_t kPackets = 200;
+    std::unique_ptr<rd::net::DatagramSocket> server = OpenLoopback();
+    if (!server) {
+        return;
+    }
+    IntegrityProtocol handler{kPackets};
+    CHECK_TRUE(loop->AttachDatagram(*server, &handler));
+    std::thread runner([&] { loop->Run(); });
+
+    std::unique_ptr<rd::net::DatagramSocket> client = OpenLoopback();
+    if (!client) {
+        loop->Stop();
+        runner.join();
+        return;
+    }
+    const rd::net::Endpoint target = server->local_endpoint();
+    int send_ok = 0;
+    for (std::size_t i = 0; i < kPackets; ++i) {
+        std::uint8_t payload[64];
+        std::memset(payload, 0x5A, sizeof(payload));
+        payload[0] = static_cast<std::uint8_t>(i);
+        payload[1] = static_cast<std::uint8_t>(i ^ 0xA5);
+        if (client->SendTo(rd::net::ByteView{payload, sizeof(payload)}, target,
+                           nullptr) == rd::net::IoStatus::kOk) {
+            ++send_ok;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < deadline && handler.Count() < kPackets) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    loop->Stop();
+    runner.join();
+    client->Close();
+    server->Close();
+
+    std::printf(
+        "[scenario-1] udp loopback: send_ok=%d received=%zu invalid=%d\n",
+        send_ok, handler.Count(), handler.invalid_payload);
+    CHECK_TRUE(send_ok == static_cast<int>(kPackets));
+    CHECK_TRUE(handler.Count() == kPackets);
+    CHECK_TRUE(handler.invalid_payload == 0);
+    CHECK_TRUE(handler.AllSeenOnce());
+}
+
+/// @brief 场景 2：客户端断开后换新 socket 重连，服务端循环不重建仍持续收包。
+void TestScenarioReconnect() {
+    std::unique_ptr<rd::net::EventLoop> loop = MakeLoop();
+    if (!loop) {
+        return;
+    }
+    constexpr std::size_t kPerRound = 50;
+    std::unique_ptr<rd::net::DatagramSocket> server = OpenLoopback();
+    if (!server) {
+        return;
+    }
+    IntegrityProtocol handler{kPerRound * 2};
+    CHECK_TRUE(loop->AttachDatagram(*server, &handler));
+    std::thread runner([&] { loop->Run(); });
+    const rd::net::Endpoint target = server->local_endpoint();
+
+    const auto send_round = [&target](std::size_t base) {
+        std::unique_ptr<rd::net::DatagramSocket> client = OpenLoopback();
+        if (!client) {
+            return 0;
+        }
+        int ok = 0;
+        for (std::size_t i = 0; i < kPerRound; ++i) {
+            const std::size_t seq = base + i;
+            std::uint8_t payload[16];
+            std::memset(payload, 0, sizeof(payload));
+            payload[0] = static_cast<std::uint8_t>(seq);
+            payload[1] = static_cast<std::uint8_t>(seq ^ 0xA5);
+            if (client->SendTo(rd::net::ByteView{payload, sizeof(payload)},
+                               target,
+                               nullptr) == rd::net::IoStatus::kOk) {
+                ++ok;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+        client->Close();
+        return ok;
+    };
+
+    const int first = send_round(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const int second = send_round(kPerRound);
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < deadline && handler.Count() < kPerRound * 2) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    loop->Stop();
+    runner.join();
+    server->Close();
+
+    std::printf("[scenario-2] reconnect: first=%d second=%d received=%zu\n",
+                first, second, handler.Count());
+    CHECK_TRUE(first == static_cast<int>(kPerRound));
+    CHECK_TRUE(second == static_cast<int>(kPerRound));
+    CHECK_TRUE(handler.Count() == kPerRound * 2);
+    CHECK_TRUE(handler.invalid_payload == 0);
+}
+
+/// @brief 场景 3：3 个服务端 socket 同时挂在同一事件循环，各自只收自己的包。
+void TestScenarioMultiSocketFanIn() {
+    std::unique_ptr<rd::net::EventLoop> loop = MakeLoop();
+    if (!loop) {
+        return;
+    }
+    constexpr std::size_t kSockets = 3;
+    constexpr std::size_t kPerSocket = 30;
+    std::vector<std::unique_ptr<rd::net::DatagramSocket>> servers;
+    std::vector<std::unique_ptr<IntegrityProtocol>> handlers;
+    servers.reserve(kSockets);
+    handlers.reserve(kSockets);
+    for (std::size_t s = 0; s < kSockets; ++s) {
+        servers.push_back(OpenLoopback());
+        handlers.push_back(std::make_unique<IntegrityProtocol>(kPerSocket));
+        if (!servers.back()) {
+            return;
+        }
+        CHECK_TRUE(loop->AttachDatagram(*servers.back(), handlers.back().get()));
+    }
+    std::thread runner([&] { loop->Run(); });
+
+    int send_ok = 0;
+    for (std::size_t s = 0; s < kSockets; ++s) {
+        const rd::net::Endpoint target = servers[s]->local_endpoint();
+        std::unique_ptr<rd::net::DatagramSocket> client = OpenLoopback();
+        if (!client) {
+            continue;
+        }
+        for (std::size_t i = 0; i < kPerSocket; ++i) {
+            std::uint8_t payload[8];
+            std::memset(payload, static_cast<int>(0x10 + s), sizeof(payload));
+            payload[0] = static_cast<std::uint8_t>(i);
+            payload[1] = static_cast<std::uint8_t>(i ^ 0xA5);
+            if (client->SendTo(rd::net::ByteView{payload, sizeof(payload)},
+                               target,
+                               nullptr) == rd::net::IoStatus::kOk) {
+                ++send_ok;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        client->Close();
+    }
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < deadline) {
+        std::size_t total = 0;
+        for (auto& handler : handlers) {
+            total += handler->Count();
+        }
+        if (total >= kSockets * kPerSocket) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    loop->Stop();
+    runner.join();
+
+    std::size_t per_socket[kSockets] = {0, 0, 0};
+    int invalid = 0;
+    for (std::size_t s = 0; s < kSockets; ++s) {
+        per_socket[s] = handlers[s]->Count();
+        invalid += handlers[s]->invalid_payload;
+        servers[s]->Close();
+    }
+    std::printf(
+        "[scenario-3] multi-socket: send_ok=%d s0=%zu s1=%zu s2=%zu invalid=%d\n",
+        send_ok, per_socket[0], per_socket[1], per_socket[2], invalid);
+    CHECK_TRUE(send_ok == static_cast<int>(kSockets * kPerSocket));
+    for (std::size_t s = 0; s < kSockets; ++s) {
+        // 每个 socket 只应收到发往自己的 kPerSocket 个包，扇入不能串流。
+        CHECK_TRUE(per_socket[s] == kPerSocket);
+    }
+    CHECK_TRUE(invalid == 0);
+}
+
+void TestRealWorldScenarios() {
+    TestScenarioUdpLoopback();
+    TestScenarioReconnect();
+    TestScenarioMultiSocketFanIn();
+}
+
 }  // namespace
 
 int main() {
@@ -772,6 +1026,7 @@ int main() {
     TestPerSocketFairness();
     TestCancelStopAndLeak();
     TestMixedClientsAndDisconnect();
+    TestRealWorldScenarios();
     std::printf("== checks=%d failures=%d ==\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

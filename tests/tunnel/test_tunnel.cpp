@@ -2575,6 +2575,12 @@ int main() {
                     g_failures);
         return g_failures == 0 ? 0 : 1;
     }
+    if (std::getenv("TUNNEL_TEST_ONLY_A2_MIXED") != nullptr) {
+        TestA2Mixed();
+        std::printf("\n[summary] checks=%d failures=%d\n", g_checks,
+                    g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     TestProtocol();
     TestSubdomain();
     TestTcp();

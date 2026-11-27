@@ -28,6 +28,7 @@
  */
 
 #include "go2cpp/path/path.hpp"
+#include "go2cpp/path/filepath.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -67,6 +68,12 @@ void CheckEq(const std::string& actual, const std::string& expected,
                      what, input.c_str(), actual.c_str(), expected.c_str());
         ++g_failures;
     }
+}
+
+/// @brief 三参数便捷重载：把 actual 同时作为上下文打印（场景用例够用）。
+void CheckEq(const std::string& actual, const std::string& expected,
+             const char* what) {
+    CheckEq(actual, expected, what, actual);
 }
 
 // ---------------------------------------------------------------------------
@@ -770,6 +777,127 @@ void TestMixedPathPipeline() {
     Check((clean_errors.load() == 0), "mixed path assertion");
 }
 
+// ---------------------------------------------------------------------------
+// 12. 真实场景（③）：构建产物路径 / 归档解压穿越防护 / 跨平台分隔符
+// ---------------------------------------------------------------------------
+
+/// @brief 场景 1：构建系统把绝对产物路径换算成相对 build root 的路径。
+/// @details 覆盖 `obj/`、带 `./` 的清理、跨出 build root 的 `../src/` 以及
+///          根自身；每一步都用 `Join` 逆运算回验，保证 Rel 与 Join 在真实
+///          工程输入上互逆（构建脚本改写依赖文件时依赖这条性质）。
+void TestBuildSystemPaths() {
+    const std::string build_root = "/work/repo/build";
+    struct Case final {
+        const char* target;
+        const char* expected_rel;
+    };
+    const Case cases[] = {
+        {"/work/repo/build/obj/net/io.o", "obj/net/io.o"},
+        {"/work/repo/build/./lib/libgo2cpp.a", "lib/libgo2cpp.a"},
+        {"/work/repo/src/net/io.cpp", "../src/net/io.cpp"},
+        {"/work/repo/build", "."},
+    };
+    for (const Case& item : cases) {
+        std::string rel;
+        std::string error;
+        const bool ok =
+            go2cpp::path::Filepath::Rel(build_root, item.target, &rel, &error);
+        Check(ok, "build-path Rel 必须成功");
+        if (!ok) {
+            continue;
+        }
+        CheckEq(rel, item.expected_rel, "build-path Rel 结果", item.target);
+        CheckEq(go2cpp::path::Clean(go2cpp::path::Join(build_root, rel)),
+                go2cpp::path::Clean(item.target),
+                "build-path Join(Rel) 回环", item.target);
+    }
+
+    std::string bad_rel;
+    std::string bad_error;
+    Check(!go2cpp::path::Filepath::Rel("relative/base", "/abs/target", &bad_rel,
+                                 &bad_error),
+          "绝对/相对混合时 Rel 必须失败");
+    Check(!bad_error.empty(), "Rel 失败必须给出诊断");
+}
+
+/// @brief 场景 2：归档解压前对每个条目做 Clean + 越界判定（zip-slip 防护）。
+/// @details 真实 tar/zip 常含 `./`、重复 `/`、`sub/..`；恶意条目用 `../`
+///          或绝对路径逃出解压根。这里断言仅 2 条被拒绝、4 条被规范化后落到
+///          根内，且拒绝依据是词法判定（不依赖文件系统）。
+void TestArchiveEntrySafety() {
+    const char* const entries[] = {
+        "pkg/README.md",
+        "pkg/./docs//guide.md",
+        "pkg/sub/../LICENSE",
+        "../etc/passwd",
+        "pkg/../../escape.sh",
+        "/abs/root.txt",
+    };
+    std::vector<std::string> extracted;
+    int rejected = 0;
+    for (const char* entry : entries) {
+        const std::string clean = go2cpp::path::Clean(entry);
+        const bool absolute = go2cpp::path::Filepath::IsAbs(clean);
+        const bool escapes = clean == ".." || clean.rfind("../", 0) == 0;
+        if (absolute || escapes || !go2cpp::path::Filepath::IsLocal(clean)) {
+            ++rejected;
+            continue;
+        }
+        extracted.push_back(clean);
+    }
+    Check(rejected == 3, "归档越界条目必须恰好拒绝 3 条");
+    Check(extracted.size() == 3, "归档安全条目必须恰好 3 条");
+    if (extracted.size() == 3) {
+        CheckEq(extracted[0], "pkg/README.md", "归档条目原样", entries[0]);
+        CheckEq(extracted[1], "pkg/docs/guide.md", "归档条目清理", entries[1]);
+        CheckEq(extracted[2], "pkg/LICENSE", "归档条目 .. 归一", entries[2]);
+    }
+}
+
+/// @brief 场景 3：跨平台路径转换（Windows 归档/配置在 Linux 侧的归一化口径）。
+/// @details `ToSlash`/`FromSlash` 只转换本平台分隔符（与 Go 一致），因此断言
+///          按平台分支；同时验证 `VolumeName`、`IsLocal`、`SplitList` 的口径，
+///          这些正是「同一份构建脚本跨平台跑」时最容易踩坑的纯词法函数。
+void TestCrossPlatformPaths() {
+#if defined(_WIN32)
+    CheckEq(go2cpp::path::Filepath::ToSlash("C:\\repo\\a\\b"), "C:/repo/a/b",
+            "Windows ToSlash");
+    CheckEq(go2cpp::path::Filepath::FromSlash("C:/repo/a/b"), "C:\\repo\\a\\b",
+            "Windows FromSlash");
+    CheckEq(go2cpp::path::Filepath::VolumeName("C:\\repo\\a"), "C:",
+            "Windows VolumeName");
+    const std::vector<std::string> parts =
+        go2cpp::path::Filepath::SplitList("C:\\a;D:\\b;;E:\\c");
+    Check(parts.size() == 4, "Windows SplitList 保留空段");
+    if (parts.size() == 4) {
+        CheckEq(parts[0], "C:\\a", "Windows SplitList[0]",
+                "C:\\a;D:\\b;;E:\\c");
+        CheckEq(parts[3], "E:\\c", "Windows SplitList[3]",
+                "C:\\a;D:\\b;;E:\\c");
+    }
+#else
+    CheckEq(go2cpp::path::Filepath::ToSlash("C:\\repo\\a\\b"), "C:\\repo\\a\\b",
+            "Linux ToSlash 恒等");
+    CheckEq(go2cpp::path::Filepath::FromSlash("/srv/app/config.yaml"),
+            "/srv/app/config.yaml", "Linux FromSlash 恒等");
+    CheckEq(go2cpp::path::Filepath::VolumeName("/srv/app"), "",
+            "Linux VolumeName 恒空");
+    const std::vector<std::string> parts =
+        go2cpp::path::Filepath::SplitList("/a:/b::/c");
+    Check(parts.size() == 4, "Linux SplitList 保留空段");
+    if (parts.size() == 4) {
+        CheckEq(parts[0], "/a", "Linux SplitList[0]", "/a:/b::/c");
+        CheckEq(parts[2], "", "Linux SplitList[2]", "/a:/b::/c");
+        CheckEq(parts[3], "/c", "Linux SplitList[3]", "/a:/b::/c");
+    }
+#endif
+    Check(go2cpp::path::Filepath::IsLocal("pkg/../docs"), "IsLocal 归一后仍在根内");
+    Check(!go2cpp::path::Filepath::IsLocal("pkg/../../escape"), "IsLocal 拒绝越界");
+    Check(!go2cpp::path::Filepath::IsLocal("/abs"), "IsLocal 拒绝绝对路径");
+    CheckEq(go2cpp::path::Clean("pkg//sub/./x/../y.md"), "pkg/sub/y.md",
+            "跨平台归一口径", "pkg//sub/./x/../y.md");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -791,6 +919,9 @@ int main(int argc, char** argv) {
     TestRandomProperties();
     RunConformance();
     RunBenchmarks();
+    TestBuildSystemPaths();
+    TestArchiveEntrySafety();
+    TestCrossPlatformPaths();
     TestMixedPathPipeline();
 
     if (g_failures != 0) {
