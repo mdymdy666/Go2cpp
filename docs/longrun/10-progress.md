@@ -3531,3 +3531,15 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - 已完成部分保留可复用：MinGW 937/937 + 269 测试、15 模块 12/15 四类测试、5 份 A3 + 今日 8 个 bench、11/15 模块 3 轮审查、台账 46 闭环。
 - 关键提示已写入：**终局「打败大部分工业库」与 C2 的 5 项比值差距绑定**，建议调整口径（需用户拍板），否则永久不可达。
 - 当前仅剩 3 个 agent 在跑（G4 示例、Windows bento、wss 修复）；待其收口后即可转向新阶段。
+
+### 2026-11-27 20:35 大任务 1 恢复：强制达标启动
+
+- **用户指令**（20:30）：大任务 1 从 TODO **恢复执行，必须强制达标**；期间所有决策自行。
+- **计划已提交**（`28694f7`，`docs/plans/task1-forced-completion-plan.md`）：6 批次（矩阵重建 → Windows 覆盖+差异记录 →
+  31×4 测试 → bench+工业对比 → 31×3 审查 → 终局）+ **D1–D5 显式决策**（证据分级 L1/L2/L3、终局口径调整、独立审查形式、
+  差异抽样、B 分母 31 模块）。
+- **批 1/2 已派**：`45af74cc`（重建 `30-module-matrix.md`，31×4 证据）、`5c64bbcc`（Windows 67 库目标全覆盖，
+  MinGW 全开关配置 + 未编目标三类分类）。
+- **旧批次 3 个仍在收尾**：G4 示例（examples/config|distributed|reflect 已落盘）、Windows bento、C38 wss 修复
+  （`websocket_transport.hpp`/`test_rpc_websocket.cpp` 已改）——**当前并行 5，超 ≤3 限制**，待其完成即回落。
+- HEAD `28694f7`；工作树含 3 个旧批次在途改动；我的进程 0 残留。
