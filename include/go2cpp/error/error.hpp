@@ -996,13 +996,36 @@ class JoinError final : public Error {
     JoinError& operator=(const JoinError&) = delete;
 
     /// @brief 面向用户的错误文本。
+    /// @details 用显式工作表（先序栈）展开嵌套 `JoinError`，避免深链在
+    ///          `Message()` 里递归爆栈（C26：10 万层即 8 MiB 栈溢出）；
+    ///          非 `JoinError` 子节点仍按其虚 `Message()` 取文本。展平顺序、
+    ///          空文本跳过、`'\n'` 连接规则与原递归实现逐字节一致。
     std::string Message() const override {
         std::string result;
-        for (const auto& cause : m_causes) {
-            if (!cause) {
+        std::vector<const Error*> pending;
+        pending.reserve(m_causes.size());
+        for (auto it = m_causes.rbegin(); it != m_causes.rend(); ++it) {
+            if (*it) {
+                pending.push_back(it->get());
+            }
+        }
+        while (!pending.empty()) {
+            const Error* node = pending.back();
+            pending.pop_back();
+            if (node == nullptr) {
                 continue;
             }
-            const std::string text = cause->Message();
+            const auto* join = dynamic_cast<const JoinError*>(node);
+            if (join != nullptr) {
+                // 同类型节点直接展开到工作表，不进入虚函数递归。
+                for (auto it = join->m_causes.rbegin(); it != join->m_causes.rend(); ++it) {
+                    if (*it) {
+                        pending.push_back(it->get());
+                    }
+                }
+                continue;
+            }
+            const std::string text = node->Message();
             if (text.empty()) {
                 continue;
             }

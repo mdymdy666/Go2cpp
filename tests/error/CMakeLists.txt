@@ -251,3 +251,20 @@ target_include_directories(legacy_add_error_test PRIVATE ${GO2CPP_ERROR_INCLUDE_
 target_compile_options(legacy_add_error_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
 add_test(NAME legacy_add_error COMMAND legacy_add_error_test)
 set_tests_properties(legacy_add_error PROPERTIES TIMEOUT 60)
+
+# ---------------------------------------------------------------------------
+# C26 回归（2026-11-27）：深 Join 链展平不得递归爆栈。
+#   - 10 万层：修复前 Message() 在 8 MiB 栈上段错误；修复后迭代展平不崩。
+#   - 100 万层：进一步验证工作表实现与内存/时间预算。
+# 纯 header-only，不链接旧 error 实现单元。
+# ---------------------------------------------------------------------------
+add_executable(error_deep_join_test test_error_deep_join.cpp)
+target_include_directories(error_deep_join_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_deep_join_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(error_deep_join_test PRIVATE -O2)
+endif()
+target_link_libraries(error_deep_join_test PRIVATE Threads::Threads)
+
+add_test(NAME error_deep_join COMMAND error_deep_join_test)
+set_tests_properties(error_deep_join PROPERTIES TIMEOUT 300)

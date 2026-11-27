@@ -91,7 +91,7 @@
 | C23 | **encoding** | **P1：CsvReader 自定义分隔符完全失效**（硬编码 ','；实测 `CsvReader("a;b\n", ';')` 返回 1 字段） | `src/encoding/csv.cpp:283/251/303` | ✅ 已修（4ae32b3；csv.cpp:97/251/283/303 改用 m_comma） |
 | C24 | **error** | P0/需修：`code.hpp:216` 有符号溢出 UB | `code.hpp:216` | ✅ 已修（319335d；code.hpp:206-211 errno 范围检查） |
 | C25 | error | P1：`error.hpp:771` 静态析构顺序 UAF | `error.hpp:771` | ✅ 已修（319335d；error.hpp:784-791 故意泄漏哨兵 + :762-780 析构排空） |
-| C26 | error | P1：`error.hpp:952` 深 Join 递归爆栈（10 万层展平 7.88ms 不崩，但更深会爆） | `error.hpp:952` | ❌ 仍存（记录：深 Join 递归需专项） |
+| C26 | error | P1：`error.hpp:952` 深 Join 递归爆栈（10 万层展平 7.88ms 不崩，但更深会爆） | `error.hpp:999-1032` | ✅ 已修（JoinError::Message 改显式工作表迭代；10 万层 0.43ms、100 万层 6.66ms 不崩；递归变异 10 万层段错误） |
 | C27 | **container** | P1：Map 默认拷贝后 Get 悬垂（ASan 实证） | `consistent_hash.hpp:140` | ✅ 已修（41fc04d；consistent_hash.hpp:99-106/135） |
 | C28 | **rd_net** | P1×2（已在 §一 C7/C8 之外新增）：AttachProtocol 顺序静默失效、回调内 Attach 的 Slot& UAF | `protocol.hpp:263`、`event_loop.cpp:550/581` | ✅ 已修（a9e9e80；protocol.hpp:86/106；event_loop.cpp:608） |
 | C29 | **path** | P2：EvalSymlinks 相对输入经绝对符号链接跳转后 vol_len 未重置 → **路径逃出根**（实测返回 ".."） | `src/path/filepath.cpp:372-377/468-471` | ✅ 已修（9bb18d7；filepath.cpp:372-380 vol_len/vol 重置） |
@@ -141,7 +141,7 @@
 | C23 | encoding | ✅ | 4ae32b3：csv 自定义分隔符 3 处硬编码修复（21 断言，变异红） |
 | C24 | error | ✅ | 319335d：errno 边界检查（消除 INT_MAX 加法 UB），UBSan 变异红 |
 | C25 | error | ✅ | 319335d：哨兵改 `new` 故意泄漏（消除静态析构 UAF），atexit 探针变异红 |
-| C26 | error | ❌ 仍存 | 不修：深 Join 递归（error.hpp:952）——10 万层展平 7.88ms 不崩；更深需改 Message 显式工作表，列专项 |
+| C26 | error | ✅ | 迭代展平（error.hpp:999-1032：JoinError::Message 显式工作表，同类型子节点入栈不递归）；10 万层 0.43ms / 100 万层 6.66ms 不崩；递归变异 10 万层段错误；测试 tests/error/test_error_deep_join.cpp（16 checks） |
 | C27 | container | ✅ | 41fc04d：Map 删拷贝 + Move/Clone（根除浅拷贝悬垂），static_assert + ASan 变异红 |
 | C28 | rd_net | ✅ | a9e9e80：P1-1 补发 OnAttached + P1-2 不跨回调持 Slot&（api 59/0、protocol 51/0，ASan 变异红） |
 | C29 | path | ✅ | 9bb18d7：EvalSymlinks 根边界重置（7 断言，变异红） |
