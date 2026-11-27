@@ -1,0 +1,95 @@
+# C 阶段性能前置盘点（31 模块 · 批次 4）
+
+> 只读盘点：未构建、未跑 bench、未改代码。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `cca6d38`（2026-11-27）。
+> 标准（`docs/longrun/00-master-plan.md:38-46`）：C-2 单样本 100 ms–1 s、**5 轮中位 + CV<5%**、`taskset` 绑核、低负载、同窗口 A/B；C-3 指令数/IPC/cache-miss；C-4 **≥2 工业库 × 5 维**；C-5 收益<5% 且增复杂度→拒绝。
+> 证据等级：**L1 全项目 0 项**（WSL2 无 `perf_event`，计划 D1）→ 本表最高 **L2**（objdump/callgrind 指令数、IPC 折算）或 **L3**（纯耗时）。
+> 判定：✅ 有 5 轮 CV<5% 数字｜🟡 有单轮/3 轮/无 CV｜⏳ 无 bench｜❌ 有对照但未达标。状态列沿用 `docs/longrun/30-module-matrix.md` C 列（✅6/🟡20/⏳4/❌1）。
+
+## 1. 逐模块矩阵（31 行）
+
+| 模块（C 状态） | bench 目标（源文件/cmake） | 5 轮 CV<5% 数字（file:line） | 指令/IPC（等级） | 工业对照（库数） | 缺什么（最小补法/量级） |
+|---|---|---|---|---|---|
+| app ✅ | `a3_app_bench`（tests/bench/a3_app_bench.cpp；Go2CppA3Bench.cmake:45） | **0.458%**（47.48 ns/帧，n=5；1.154/2.456/2.153% 为对照）`a3-app-bench.md:17,88` | L2：873 Ir/帧（callgrind）+ 96,126 条 objdump（`:22,152`） | **无**（0；无等价工业库，代码级下限 1.947×）`:20` | 补 TBB flow graph/Taskflow 近似，或写「无工业对照」豁免（S/M） |
+| bento 🟡 | `a3_bento_bench`（cmake:74）+ `go2cpp_bento_link_bench`（cmake:643） | 1.108/0.559/1.785/1.820/0.819/1.147/1.156/1.217%（`a3-bento-bench.md:21`） | L2：帧 900/770 Ir、144,546 条 objdump（`:26`） | **有 2**：nginx 1.24.0 + protobuf 3.21.12；HTTP 1.0158× ✅、帧 2.688/2.543× ❌（`:24`） | 帧 CRC-32 占 77.6/90.6% Ir → 可选校验/快 CRC（M） |
+| bufio 🟡 | `go2cpp_bufio_batch_bench`（tests/bufio/bench_bufio_batch.cpp；Go2CppTests.cmake:1536） | **无 CV**；5.88/6.13/5.93 Mmsg/s（3 轮）`five-dim-goapi-monitor-rdnet-cache-bufio.md:44`；内嵌 20,492.6 MiB/s（5 轮中位） | L3（仅吞吐） | 无（0；libuv/Boost.Asio 已装） | A：固定工作量 5 轮 + CV（S）；2 库对照（M） |
+| compress ⏳ | `go2cpp_bench_gzip_crc`（tests/bench/bench_gzip_crc.cpp；Go2CppTests.cmake:2138，需 `-DGO2CPP_BUILD_BENCHMARKS=ON`） | 无（目标存在但未跑 5 轮） | L3 | 无实测（0；zlib/zstd/lz4/brotli 已装） | A：扩到 100 ms–1 s ×5 轮 + CV（M）；zlib/zstd 对照（M） |
+| concurrency 🟡 | `go2cpp_fiber_channel_bench`（cmake:1771）、`go2cpp_fast_channel_bench`（cmake:1762） | cap0 107.97 ns **CV 1.2%** ✅、cap64 8.89 ns **CV 10.6%** ❌（`module-audit-core-v2.md:69`）；fast-cap0 8.42–24.03%、cap64 41–53.51%（`bench-suite-…fast2/summary.md:14,16`） | L2（矩阵口径） | 无（0；Boost.Fiber/TBB 已装） | A：cap64 固定工作量/离群轮归因（M）；Boost.Fiber/TBB 对照（M） |
+| config ✅ | `go2cpp_config_bench`（tests/bench/bench_config.cpp；cmake:1780）+ `go2cpp_bench_perf_config` | Parse 1,362,229 ns **2.89%**、Get 15.368 ns **1.77%**（`docs/perf/linux.md:208-210`） | L3 | 无（0；yaml-cpp/nlohmann 已装） | C：yaml-cpp/nlohmann 2 库 × 5 维（M） |
+| container 🟡 | `go2cpp_kinline_bench`（tests/bench/bench_kinline.cpp；cmake:1043） | **无 CV**；KInline 大档 1.02–1.14 相对比值（`five-dim-acceptance-2026-11-27.md:22`） | L2（相对比值） | 无（0；Boost.Container/TBB 已装） | A：5 轮 CV（S）；Boost.Container/TBB 对照（M） |
+| debug 🟡 | `go2cpp_bench_debug_overhead`（tests/debug/bench_debug_overhead.cpp；cmake:448）+ `debug_*_benchmark` | 单线程 27.553 ns **CV 1.28%**（`module/debug.md:26,262`，5 轮）；debug-overhead **3 轮 CV 最高 38.7%**（`task1-completion-audit-2026-11-27.md:31`） | L2（矩阵口径） | 无（0；spdlog/glog 已装） | A：overhead 固定工作量 5 轮（S）；spdlog/glog 对照（M） |
+| distributed 🟡 | `go2cpp_distributed_bench`（tests/distributed/bench_distributed.cpp；Go2CppDistributed.cmake:211） | **无 CV**、无负载门禁（`five-dim-acceptance-2026-11-27.md:58`） | 无 | 无（0；etcd/raft 需装） | A：5 轮门禁 + CV（M）；etcd raft 对照（L） |
+| encoding 🟡 | 无 | 无 | 无 | 无（0；OpenSSL/Boost.Beast 已装） | B：新写 base64/hex bench（M）；OpenSSL/Beast 对照（M） |
+| error ⏳ | `go2cpp_bench_perf_error`（tests/bench/perf_uncovered/bench_error.cpp；cmake:2143，可选） | 无（未跑） | 无 | 无（0；Boost.LEAF 已装、tl::expected 需装） | A：跑 5 轮 CV（S/M）；Boost.LEAF 对照（M） |
+| frame ✅ | `go2cpp_frame_bench`（tests/frame/bench_frame.cpp；Go2CppFrame.cmake:58） | 64 B 63–67 ns、4 KiB 573–639 ns，**CV 0.5–2.3%**（`five-dim-app-bento-frame.md:27`，n=5） | L2（独立 bench，矩阵口径） | 无（0；protobuf 已装） | C：protobuf+FlatBuffers 2 库（M）；端到端场景（M） |
+| hash 🟡 | 源 `tests/hash/bench_crc32_hw.cpp` **未注册**（cmake 无目标） | 无 | 无 | 无（0；OpenSSL/zlib crc32 已装） | B：注册/直编 5 轮 CV（S）；OpenSSL/zlib 对照（M） |
+| json 🟡 | `go2cpp_bench_perf_json`（cmake:2141）+ `tests/bench/bench_json_vs_simdjson.cpp` / `run_bench_suite.sh` | **3.99/3.71%**（`docs/perf/linux.md:102`）；套件 **1.32%**、对 simdjson **1.9243×**（`bench-suite-20261122T014633Z/summary.md:14,16`） | L2（`docs/perf/linux.md` 有指令数） | **有 3**：simdjson（历史）/RapidJSON/nlohmann；对 simdjson 1.92×，对 RapidJSON 慢 2.93×（`VS-INDUSTRY.md §1.1`） | 未达 1.1×（结构性，L）；simdjson 头文件现缺，需装（S） |
+| logging 🟡 | `go2cpp_bench_perf_log`（perf_uncovered/bench_log.cpp；cmake:2148，可选） | 无（1e6 轮转 8.23 s 属功能，非 bench） | 无 | 无（0；spdlog/glog 已装） | A：5 轮吞吐/延迟 CV（M）；spdlog/glog 对照（M） |
+| math 🟡 | `tests/bench/bench_math.cpp`（`run_bench_suite.sh` 直编；Windows `run_win_bench.py`） | Linux sqrt 2.4271 ns **CV 3.5%**（`bench-suite…summary.md:17`）；Windows 5 轮 **CV 0.31–1.7%**（`windows-math-p0…/summary.md:11-13,17-19`） | L3 | 无（0；glibc libm/Boost.Math 已装） | 矩阵记 🟡 系无工业对照；补 libm/Boost.Math（M），并复核升 ✅（S） |
+| media ❌ | `a3_media_bench`（cmake:57，需 libcrypto） | 1.000/1.236/1.539/1.941%（`a3-media-bench.md:17`） | L2：AES 2,725 Ir/16 B、SRTP ≈174.2k Ir/protect（`:22,193`） | **有 1**：OpenSSL；SRTP protect **10.964×**、protect+unprotect 11.992× ❌（`:20`） | 修逐字节 AES 块（AES-NI/查表）→≤2×（L）；libsrtp2 第 2 库（M） |
+| metrics ✅ | `go2cpp_metrics_prometheus_bench`（cmake:34）+ `go2cpp_bench_perf_metrics` | 4.23/4.46/4.03%（`docs/perf/linux.md:188-190`） | L3 | 无（0；prometheus-cpp/OTel 需装） | C：prometheus-cpp + OpenTelemetry（L） |
+| net 🟡 | `go2cpp_bench_net_protocols`（tests/bench/bench_net_protocols.cpp；cmake:749）+ `bench_net_batch` | 3.46 ns **0.95%**、5.74 ns **1.9%**、73.53 ns **6.5%**（`module/net.md:90-91`，5 轮） | L3 | 无（0；libuv/Boost.Asio 已装可参照） | A：第三场景 6.5%>5% 固定工作量重跑（S）；2 库对照（M） |
+| network 🟡 | `a3_network_bench`（cmake:35） | 0.974/1.237/1.204/1.434/0.961%（`a3-network-bench.md:17`） | L2：解析 5,872 Ir/请求、序列化 2,071 Ir（`:22`） | **有 1**：nginx；N1 **1.1136×** ❌、N2 0.9685× ✅（`:20`） | N1 静态路径优化 11.4%（M）；libuv 第 2 库（M） |
+| os ⏳ | 源 `tests/os/bench_vectored.cpp` **未注册**；5 轮 taskset 未做（`module/os.md:65`） | 无 | 无 | 无（0；libuv/Boost.Asio 已装） | B：注册 + 5 轮 CV（M）；libuv 对照（M） |
+| p2p 🟡 | `a3_p2p_bench`（cmake:93）+ `go2cpp_bench_p2p_relay`（cmake:130） | STUN 2.347/3.036%、TURN 1.828/3.785%、Allocate 0.996%、ICE 0.759%（`a3-p2p-bench.md:21`） | L2：116/134.7 Ir、ICE 19,616 Ir（`:26`） | **有 1**：Pion STUN；解析 **1.229×** ❌、构造 0.0589× ✅（`:24`） | STUN 解析优化（M）；libnice/coturn 第 2 库（L） |
+| path 🟡 | 无独立目标；内置 100 万次计时（`module/path.md:99,129`） | **无 CV**（单次计时） | L3 | 无（0；std::filesystem/Boost.Filesystem 已装） | A/B：包一层 5 轮 CV（S）；Boost 对照（M） |
+| platform 🟡 | 无（`five-dim-acceptance-2026-11-27.md:19`） | 无 | 无 | 无（0；libuv/Boost.Asio 已装） | B：新写 syscall/event bench（M）；libuv 对照（M） |
+| rd_net 🟡 | `go2cpp_rd_net_bench`（tests/rd_net/bench_rd_net.cpp；Go2CppRdNet.cmake:78） | Post 38–42 ns、唤醒 p99 20–30 µs，**CV 4.4–8.8%**（`task1-completion-audit-2026-11-27.md:31,70`） | L3 | 无（0；libuv 已装，liburing 头需装） | A：CV 上限 8.8%>5%，固定工作量重跑（S/M）；libuv 对照（M） |
+| reflect ⏳ | 源 `tests/bench/bench_reflect_stage.cpp` **未注册**（cmake:2126 注释） | 无 | 无 | 无（0；Boost.Describe 已装） | B：注册 + 5 轮（M）；Boost.Describe 对照（M） |
+| relay ✅ | `go2cpp_relay_bench`（cmake/Go2CppRelayHubLease.cmake:104）+ `go2cpp_bench_perf_relay` | 71.41 ns **CV 4.59%**（`docs/perf/linux.md:170-172`）；15 轮 hub 4.09%、lease 3.6%、latency p50 8.15%（`bench-suite…:14-16`） | L3 | 无（0；nginx stream/HAProxy 需装） | C：nginx stream+HAProxy 2 库（M/L）；p50 8.15% 可选降（S） |
+| rpc ✅ | `go2cpp_rpc_bench`（tests/rpc/bench_rpc.cpp；Go2CppRpc.cmake:114） | **无 CV 数值**：5 轮 taskset 中位 83.6/33.3 ns、p50 101.1 µs（`module/rpc.md:21,178-192`；`:223` 自述「没有 CV/多轮统计」） | L3 | 无（0；Boost.Asio 已装，gRPC 需装） | A：用已有 5 轮数据算 CV（S）；gRPC 对照（L） |
+| storage 🟡 | `go2cpp_storage_bench`（Go2CppStorage.cmake:114）+ `go2cpp_kv_bench`（Go2CppKv.cmake:104） | Put 530.4/Get 547.8 ns（matrix:41），**CV 8.35%>5%**（`five-dim-acceptance-2026-11-27.md:38`，该处 Put 494） | L3 | 无（0；sqlite3 已装、leveldb 在 ~/.local 但未跑压测） | A：固定工作量降 CV（M）；sqlite3+leveldb 对照（M/L） |
+| tools 🟡 | `bench_tools_industry.cpp` / `ops_bench.cpp` **均未注册**（cmake:2126/2129：依赖第三方/编译不过） | 无（20 万次/项基线，L3） | L3 | 无（0；protobuf/nlohmann 已装） | B：修 `ops_bench` 改名 + 注册 5 轮（M）；protobuf 对照（M） |
+| tunnel 🟡 | `bench_tunnel`（tests/tunnel/bench_tunnel.cpp；Go2CppTunnel.cmake:157） | **无 CV**；延迟 p50 6.80 vs 1.44 ms（`five-dim-acceptance-2026-11-27.md:29`） | L3 | 无（0；OpenSSL 已装，wireguard 需装） | A：5 轮 CV + p50 决策（M）；wireguard 对照（L） |
+
+> 口径注：rpc 是 6 个 ✅ 中唯一**报告未给 CV** 的（数据齐但未算）；严格按本任务判据应记 🟡。
+
+## 2. 汇总与补法分组
+
+- **状态**：✅ 6（app/config/frame/metrics/relay/rpc）｜🟡 20｜⏳ 4（compress/error/os/reflect）｜❌ 1（media）；与 `30-module-matrix.md` C 列一致。
+- **A 组（14，有 bench/数字，只需跑 5 轮落 CV）**：bufio、compress、concurrency、container、debug、distributed、error、logging、net、path、rd_net、rpc、storage、tunnel。
+- **B 组（6，需新写/注册 bench）**：encoding、hash、os、platform、reflect、tools。
+- **C 组（11，已有 5 轮 CV，但工业对照 <2 库或未达标）**：app、bento、config、frame、json、math、media、metrics、network、p2p、relay。
+- A/B 组补齐 CV 后同样要进 C；最终 **29/31 需补 2 库对照**，bento/json/tools 可直接复用已装库并补「5 维」记录。
+- 量级定义：S ≤1 天、M 2–5 天、L >1 周（单 agent）。
+- **判据矛盾（须复核）**：rpc 无 CV（应 🟡）、math 已有 5 轮 CV<5%（应 ✅），一降一升仍为 6；不能把两处混算成 7 或 5。
+
+## 3. 工业对照可行性（本机实测，2026-11-27）
+
+**已装（可直接写 bench）**：
+- 头文件/库：`nlohmann/json`、`RapidJSON`、Boost 1.83（asio/fiber/container/leaf/filesystem/math/describe）、`spdlog`、`glog`、protobuf、yaml-cpp、libuv（`uv.h`）、oneAPI TBB、SQLite3、OpenSSL、zlib、zstd、lz4、brotli、libdeflate、libcurl、libevent_openssl；leveldb 在 `~/.local`（非系统包）。
+- CLI/服务：`nginx 1.24.0`、`protoc`、`openssl`、`g++ 13.3`；Pion STUN 经 Go module 可用。
+- 验证命令：`ls /usr/include/{nlohmann,rapidjson,boost,spdlog,glog}`；`pkg-config --list-all | grep -iE 'ssl|zlib|zstd|sqlite|protobuf|uv'`；`nginx -v`（均已执行通过）。
+
+**需安装（apt 或源码；无 sudo 时用 `~/.local` 前缀）**：simdjson（当前无头文件，历史数字不可复跑）、leveldb/rocksdb（系统级）、libsrtp2、libnice/coturn、gRPC、prometheus-cpp、OpenTelemetry-cpp、FlatBuffers、HAProxy、wireguard-tools、liburing-dev、wrk/ab、jq。
+
+**每模块建议 2 库（★=已装）**：
+- json：RapidJSON★ + nlohmann★（simdjson 需装）；config：yaml-cpp★ + nlohmann★
+- compress：zlib★ + zstd★（备选 lz4★/brotli★）；hash：OpenSSL★ + zlib crc32★
+- bento：nginx★ + protobuf★；network：nginx★ + libuv★
+- bufio/os/platform：libuv★ + Boost.Asio★；rd_net：libuv★ + liburing（需装）
+- concurrency：Boost.Fiber★ + TBB★；container：Boost.Container★ + TBB concurrent_hash_map★
+- logging/debug：spdlog★ + glog★；math：glibc libm★ + Boost.Math★
+- path：std::filesystem★ + Boost.Filesystem★；encoding：OpenSSL★ + Boost.Beast base64★
+- error：Boost.LEAF★ + tl::expected（需装）；frame：protobuf★ + FlatBuffers（需装）
+- rpc：gRPC（需装）+ Boost.Asio★；storage：SQLite3★ + LevelDB（~/.local，需压测）
+- media：OpenSSL★ + libsrtp2（需装）；p2p：Pion STUN★ + libnice/coturn（需装）
+- relay：nginx stream★ + HAProxy（需装）；tunnel：OpenSSL★ + wireguard-tools（需装）
+- metrics：prometheus-cpp + OpenTelemetry-cpp（均需装）；tools：protobuf★ + nlohmann★
+- distributed：etcd raft + hashicorp/raft（均需装，Go）；reflect：Boost.Describe★ + magic_enum（需装）
+- net：libuv★ + Boost.Asio★ 作 I/O 参照；FEC 对 libwebrtc（需装）
+- app：无同名工业库 → TBB flow graph★/Taskflow（需装）作近似，或按 A3 口径写「不适用」豁免。
+
+## 4. 批次划分（4 批，A→B→C；每批 2–3 agent，独立 `.build-c4-<module>`）
+
+| 子批 | 模块 | 重点/补法 | 并行 |
+|---|---|---|---|
+| **4.1 A 组·即跑（8）** | bufio、container、debug、net、rd_net、rpc、storage、tunnel | 统一 `taskset`+loadavg 门禁，固定工作量跑 5 轮算 CV；rpc 用已有 5 轮数据补 CV | 2 agent（4+4） |
+| **4.2 A 组·续（8）** | compress、concurrency、distributed、error、logging、math、hash、path | 前 6 个跑/补 5 轮；hash 注册 `bench_crc32_hw`、path 包 5 轮；math 复核 Windows 数字并补工业对照 | 2 agent（4+4） |
+| **4.3 B 组·新写（5）** | encoding、os、platform、reflect、tools | 每个 M：新写/注册 bench（100 ms–1 s、5 轮 CV）；tools 先修 `ops_bench` 改名 | 2 agent（3+2） |
+| **4.4 C 组·工业对照（10）** | app、bento、config、frame、json、media、metrics、network、p2p、relay | 每模块 2 库 × 5 维；先做 media（10.964×）、network N1（1.114×）、p2p STUN（1.229×）、bento 帧（2.688×） | 3 agent（4+3+3） |
+
+## 5. 口径、复跑与风险
+
+- **只读声明**：`git status --short` 仅 `?? scripts/run_tunnel_pair.py`（非本任务）；未构建、未跑 bench、未 commit。
+- **复跑命令**：`ls tests/bench/`；`grep -rn 'add_executable' cmake/ | grep -i bench`；`bash tests/bench/run_bench_suite.sh`（现有唯一统一 5 轮+CV 入口，仅覆盖 json/math/relay/fast）；`wc -l docs/reports/t3/c-phase-gap-matrix.md`。
+- **风险**：① rpc/math 的状态与数字不一致，须在 4.1/4.2 首轮复核；② A3 五份报告的工业对照仅 1–3 库且多为单场景，C-4「5 维」尚无一份完整；③ WSL2 无 L1，cache-miss/IPC 只能 callgrind 估算；④ simdjson/leveldb 环境已漂移，历史 1.85–1.92× 复跑前须重装并记录版本；⑤ 所有旧数字均属历史 HEAD，跨 HEAD 引用前须按 `docs/perf/linux.md §3` 复测。
