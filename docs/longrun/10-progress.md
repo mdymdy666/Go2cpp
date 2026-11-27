@@ -3378,3 +3378,13 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - 相对上次 376：新增 `go2cpp_tunnel_public_tls_test`（`df2af77`）；`go2cpp_fiber_channel_bench`（`eccc9e3`）按 bench 惯例不注册 ctest。
 - 五维验收收口提交：`41490de`（media/leveldb/distributed）、`4319186`（bento/frame）、`8b069d9`（go_api/monitor/rd_net/cache/bufio + 总表定稿）、
   `3d1d0ba`（交接/进度更新）。
+
+### 2026-11-27 13:55 文档入口缺口关闭（bufio / monitor / rd_net）
+
+- 新增 `docs/modules/bufio.md`（120 行）、`monitor.md`（112 行）、`rd_net.md`（101 行）——五维补审发现的
+  跨模块短板「三模块无正式文档（只有历史巡检报告）」已关闭。
+- `docs/INDEX.md` 模块文档表登记三篇（含一句话说明），基础库说明更新（bufio 已有独立文档）。
+- 证据：`Go2CppMonitor.cmake:14`（`GO2CPP_ENABLE_EBPF`）、`kernel_ebpf.cpp:20`（geteuid）、
+  `event_loop.cpp:31`（poll 60 s 上限）、`limits.hpp:45/48/51/54`（四重上限）、`Go2CppModules.cmake:832-838`（bufio 构建）均 grep 核实。
+- 修正：`cmake/Go2CppBufio.cmake` **不存在**（构建定义在 `Go2CppModules.cmake`），文档按实况写。
+- 提交 `451edcf`；五维总表 §4 短板描述同步（文档入口已补、性能基线仍缺）。

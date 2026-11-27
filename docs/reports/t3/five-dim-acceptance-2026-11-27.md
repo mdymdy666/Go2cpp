@@ -80,8 +80,8 @@ KInline 大档 1.02–1.14；FiberChannel cap0 107.97 ns（CV 1.2%，2026-11-27 
 - **四组**：核心/数据/工具「达标（P2 记录）」；网络组「有条件达标」（tunnel 明文 token、Windows E2E、relay_stop flaky）。
 - **未覆盖组补审**：bento 有条件达标；frame 达标（Linux）；media 可验收（抽样 2/18）；leveldb 可验收；distributed 暂停（存量 14/14）；
   go_api / rd_net 中偏强（无独立 bench/文档）；monitor 强（无独立文档）；cache / bufio 强（文档缺口）。
-- **无 P0**；跨模块短板集中在两类：**文档入口**（monitor/rd_net/bufio 无 `docs/modules/*.md`，go_api 无示例）与
-  **性能基线**（go_api/rd_net/frame/bento 端到端 无独立 bench）。
+- **无 P0**；跨模块短板集中在两类：**文档入口**（2026-11-27 已补 bufio/monitor/rd_net 三篇 `docs/modules/*.md`；
+  go_api 仍无示例）与**性能基线**（go_api/rd_net/frame/bento 端到端无独立 bench）。
 - **P1 总账（3）**：tunnel 明文 token（需协议 v2）、Windows TLS E2E（需实机）、p2p relay_stop flaky（已 B 接受）；
   补审新增 P1 记录：leveldb 默认 OFF 零覆盖、leveldb `~/.local` 依赖不可复现、bento netem 常态 SKIP、bento Windows 旧缺陷未复验。
 - **验收口径不变**：**有条件通过**；用户未点头前不宣称通过/冻结；API `symbols_dedup=4007` 为 v0.9.0-rc1 候选，非 v1.0.0 冻结。
