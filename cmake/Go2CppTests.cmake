@@ -2187,6 +2187,31 @@ if (GO2CPP_BUILD_TESTS)
         endforeach()
     endif()
 
+    # ---- C-4.3 B 组：encoding/os/platform/reflect/tools 固定工作量 bench ----
+    # 只注册可执行目标，**不注册 ctest**（基准需独占机器，手工运行）。
+    # 运行：taskset -c 2 .build-c43/go2cpp_bench_<module>
+    # 口径：固定迭代 + 进程内 5 sample 的 median/CV；外层 5 进程取跨进程 CV。
+    # tools 的三个热路径是 header-only（fmt/strconv/strings），只需 error 库。
+    set(GO2CPP_C43_BENCH_CASES
+        encoding=go2cpp_encoding
+        os=go2cpp_os
+        platform=go2cpp_platform
+        reflect=go2cpp_reflect
+        tools=go2cpp_error)
+    foreach(bench_case IN LISTS GO2CPP_C43_BENCH_CASES)
+        string(REPLACE "=" ";" bench_pair "${bench_case}")
+        list(GET bench_pair 0 bench_name)
+        list(GET bench_pair 1 bench_lib)
+        add_executable(go2cpp_bench_${bench_name}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_${bench_name}.cpp)
+        target_include_directories(go2cpp_bench_${bench_name} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_features(go2cpp_bench_${bench_name} PRIVATE cxx_std_17)
+        target_link_libraries(go2cpp_bench_${bench_name} PRIVATE ${bench_lib})
+        target_compile_options(go2cpp_bench_${bench_name} PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+    endforeach()
+
 endif()
 
 # ---- 乱序直方图（P0-2）：纯计算模块，库与测试目标见该文件 ----
