@@ -4,7 +4,7 @@
 - **抽样**：platform 15 + p2p 3 + bento 3 + tunnel 3 = 24 处（按 D4 影响面抽样，非全量 67 条）
 - **方法**：`grep -rn '_WIN32' src/ include/ cmake/` 定位，逐处 `sed` 读实现；按“Go 1.4 → ≥2 工业库 → 结论”顺序判定
 - **参照版本**：Go 1.4（`github.com/golang/go/tree/go1.4/src`）；libuv 1.48（docs.libuv.org/en/v1.x）；Boost.Asio 1.83；libcurl 8.x；.NET 8（仅作第二工业参照）
-- **结论统计**：①已对齐 **16** / ②有意差异 **5** / ③待修 **3**
+- **结论统计**：①已对齐 **18** / ②有意差异 **5** / ③待修 **1**（#15/#16 于 2026-11-27 修复，见台账 C46/C47）
 - **标注约定**：“据 Go 1.4 源码/文档”= 依据标准库该版本源码或公开文档；无法逐行核对的写“未核实”
 
 ## 1. platform（15 处）
@@ -25,13 +25,13 @@
 | 12 | `include/go2cpp/platform/socket_compat.hpp:147` `CreateSocket`：WSAStartup + 失败写 errno | Go 1.4 runtime 启动时自动 WSAStartup（syscall 初始化） | libuv `uv_loop_init` 内 WSAStartup | Asio `detail/winsock_init` | ①已对齐：`EnsureWinsockOnce` 进程级一次 |
 | 13 | `socket_compat.hpp:191` `ioctlsocket(FIONBIO)` vs `fcntl(O_NONBLOCK)` | Go 1.4 `syscall.SetNonblock`→`ioctlsocket(FIONBIO)`（据 `syscall_windows.go`） | libuv `uv__nonblock`→`ioctlsocket` | Asio `socket_option::non_blocking` | ①已对齐 |
 | 14 | `socket_compat.hpp:258` `SetHandleInformation` vs `FD_CLOEXEC` | Go 1.4 `syscall.CloseOnExec` 在 Windows 为空操作（句柄默认不可继承） | libuv `uv__cloexec`→`SetHandleInformation` | Asio native handle 默认不可继承（文档） | ①已对齐；对无效句柄返回 false，文档已按实现更正 |
-| 15 | `net_types.hpp:360-452` MinGW（`GO2CPP_HAS_POLL=0`）无 poll.h → **select 回退**；`socket_compat.hpp:483` `WaitSocket` 走 `::poll` | Go 1.4 用 IOCP，无 FD_SETSIZE 64 限制（据 `runtime/netpoll_windows.c`） | libuv 用 IOCP，无 64 限制 | Asio select 后端同样受 FD_SETSIZE 限制 | ③待修：多 fd 场景 fd_count≥64 时 FD_SET 静默丢弃；p2p 已在 turn_server 局部改 WSAPoll，platform 层未统一（单 fd 调用点暂不受影响） |
+| 15 | `net_types.hpp:360-452` MinGW（`GO2CPP_HAS_POLL=0`）无 poll.h → **select 回退**；`socket_compat.hpp:483` `WaitSocket` 走 `::poll` | Go 1.4 用 IOCP，无 FD_SETSIZE 64 限制（据 `runtime/netpoll_windows.c`） | libuv 用 IOCP，无 64 限制 | Asio select 后端同样受 FD_SETSIZE 限制 | ①**已修（2026-11-27，C46）**：删除 select 回退，MinGW/MSVC 统一 `WSAPoll`（MinGW-w64 13 `winsock2.h:1245` 无条件声明，实测）；`PollSocketOnce`/`PollSocketsOnce` 同步；`WaitSocket` 改非限定 `poll()`。回归 `test_platform_cross.cpp::TestPollBeyondFdSetSize`（80 socket）。 |
 
 ## 2. p2p（3 处）
 
 | # | 差异点（file:line） | Go 1.4 做法 | 工业库 1 | 工业库 2 | 结论 |
 |---|---|---|---|---|---|
-| 16 | `src/p2p/transport.cpp:89` `CreateSocket`→`static_cast<int>`；`m_fd` 仍是 int；`turn_server.cpp:212` 同样 | Go 1.4 用 `uintptr`/`syscall.Handle` 保存 SOCKET，不用 int（据 syscall 类型） | libuv `uv_os_fd_t`（Windows 是 HANDLE） | Asio `native_handle_type`=SOCKET | ③待修：SOCKET 是 64 位，收窄到 int 可能截断高位；注释自认“迁移不在本次范围”。实测句柄值通常 <2^31，但非保证 |
+| 16 | `src/p2p/transport.cpp:89` `CreateSocket`→`static_cast<int>`；`m_fd` 仍是 int；`turn_server.cpp:212` 同样 | Go 1.4 用 `uintptr`/`syscall.Handle` 保存 SOCKET，不用 int（据 syscall 类型） | libuv `uv_os_fd_t`（Windows 是 HANDLE） | Asio `native_handle_type`=SOCKET | ①**已修（2026-11-27，C47）**：p2p 全部 fd 存储改 `SocketHandle`（Win `uintptr_t`/POSIX `int`），`UdpTransport::handle()` 返回完整句柄（旧 `fd()` 保留 int 兼容），有效性改 `IsValidSocket()`，系统调用经 `ToNative()`。回归 `test_public_api_surface.cpp::TestUdpTransportHandleWidth` + `static_assert`。 |
 | 17 | `src/p2p/turn_server.cpp:44` 局部 `PollSockets` 在 Windows 直接用 `WSAPoll` | Go 1.4 IOCP 无 64 fd 上限 | libuv IOCP | Asio IOCP | ①已对齐（局部规避 #15 的 select 64 上限）；代价是 platform 抽象不统一 |
 | 18 | `turn_server.cpp:522` Windows 无 sendmsg → 把 header/peer/payload 拼成一个 buffer 再单次 `SendTo` | Go 1.4 UDP 用 WSASendTo 单缓冲；多段需用户态拼（据 net 包） | libuv `uv_udp_send` 只接受单个 uv_buf_t | Asio `send_to` 单缓冲 | ①已对齐：单次 sendto 保持一个数据报边界，代价一次拷贝（约 header+payload 字节数） |
 
@@ -55,8 +55,8 @@
 
 | 优先级 | 项 | 差距与影响 | 建议 |
 |---|---|---|---|
-| P2 | #15 platform::poll 的 MinGW select 回退 | 多 fd poll 超过 64 个时 FD_SET 静默丢弃，数据面静默断流；p2p 已局部规避，其它多 fd 调用点未核实 | platform 层统一 WSAPoll（MinGW 也声明），或加 fd_count 断言+文档；grep 所有 `platform::poll` 调用点 |
-| P2 | #16 p2p 的 int fd 截断 | SOCKET 高 32 位可能丢失，Windows 上 p2p 全部 UDP 句柄受影响；实测句柄值通常较小 | `m_fd`/内部接口改 `SocketHandle`（预估 2-3 人日，波及 p2p 内部签名） |
+| P2 ✅ 已修（2026-11-27） | #15 platform::poll 的 MinGW select 回退 | 多 fd poll 超过 64 个时 FD_SET 静默丢弃，数据面静默断流；p2p 已局部规避，其它多 fd 调用点未核实 | platform 层统一 WSAPoll（MinGW 也声明），或加 fd_count 断言+文档；grep 所有 `platform::poll` 调用点 |
+| P2 ✅ 已修（2026-11-27） | #16 p2p 的 int fd 截断 | SOCKET 高 32 位可能丢失，Windows 上 p2p 全部 UDP 句柄受影响；实测句柄值通常较小 | `m_fd`/内部接口改 `SocketHandle`（预估 2-3 人日，波及 p2p 内部签名） |
 | P2 | #23 Schannel 私钥仅 RSA | ECDSA 证书部署直接失败；错误信息可能只报 SEC_E_NO_CREDENTIALS | CNG key 导入（1-2 人日）或启动时检测证书类型并明确报错+文档 |
 | P2 | #24 tunnel WriteV 逐段 send | 正确性可接受，但每批多 frames*2 次 syscall；高吞吐场景 CPU/延迟上升（未测） | platform 暴露 `SendV(WSASend)`，tunnel 按批提交；先做基准再决定 |
 | P2 | #7 O_DIRECTORY/O_NOFOLLOW 静默降级 | 未加 `#if` 的调用点会以为目录/符号链接语义已生效 | 审计 `storage`/`path`/`os` 调用点，逐个显式判断或返回 ENOTSUP |

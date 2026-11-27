@@ -4,8 +4,11 @@
  *        only indirectly (or not at all). ASCII only; independent main().
  */
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include "go2cpp/p2p/ice_pair.hpp"
 #include "go2cpp/p2p/p2p_channel.hpp"
@@ -17,6 +20,14 @@
 #include "go2cpp/p2p/turn_rfc.hpp"
 
 namespace {
+
+// Difference record #16: UdpTransport must keep the full socket handle
+// width. On Windows SOCKET is 64-bit; returning/storing int would
+// truncate it. The static_assert fails to compile if handle() narrows.
+static_assert(
+    std::is_same<decltype(std::declval<const go2cpp::p2p::UdpTransport&>().handle()),
+                 ::SocketHandle>::value,
+    "UdpTransport::handle() must expose the full SocketHandle width");
 
 int g_checks = 0;
 int g_failures = 0;
@@ -71,6 +82,34 @@ struct LoopbackTransport {
 
 }  // namespace
 
+
+// Difference record #16: the handle survives Start/Stop and round-trips
+// through ToNative() without narrowing (Windows: 64-bit SOCKET).
+void TestUdpTransportHandleWidth() {
+    go2cpp::p2p::UdpTransportConfig config;
+    config.bind_endpoint = Endpoint::Loopback(0);
+    go2cpp::p2p::UdpTransport transport(config);
+    Check(transport.handle() == ::kInvalidSocket,
+          "UdpTransport::handle() invalid before Start");
+    std::string error;
+    const bool started = transport.Start(&error);
+    Check(started, "UdpTransport::Start succeeds for handle-width check");
+    if (started) {
+        Check(::IsValidSocket(transport.handle()),
+              "UdpTransport::handle() valid after Start");
+        Check(transport.started(), "UdpTransport::started() true after Start");
+        const auto native = ::ToNative(transport.handle());
+        Check(static_cast<::SocketHandle>(native) ==
+                  transport.handle(),
+              "UdpTransport::handle() round-trips through ToNative");
+        transport.Stop();
+        Check(!transport.started(), "UdpTransport::started() false after Stop");
+        Check(transport.handle() == ::kInvalidSocket,
+              "UdpTransport::handle() invalid after Stop");
+    } else {
+        std::printf("UdpTransport::Start error: %s\n", error.c_str());
+    }
+}
 int main() {
     // 1) StunMessageView default state: invalid, no attributes.
     {
@@ -145,6 +184,8 @@ int main() {
             std::printf("TcpPuncher::Bind error: %s\n", error.c_str());
         }
     }
+
+    TestUdpTransportHandleWidth();
 
     std::printf("checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

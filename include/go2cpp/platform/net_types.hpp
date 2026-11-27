@@ -87,7 +87,10 @@
  * ## 编译器差异（大任务 4 阶段 2 起）
  * 本头的 `poll` 段、`pid_t` / `ssize_t` 守卫不再写裸 `__MINGW32__` / `_MSC_VER`，
  * 统一读 `go2cpp/platform/compiler.hpp` 的归一宏：
- * - `GO2CPP_HAS_POLL`：1 = Windows 走 `WSAPoll`；0 = MinGW 走 `select` 回退；
+ * - `GO2CPP_HAS_POLL`：1 = Windows 工具链支持 `WSAPoll` 后端；0 = MinGW
+ *   （该宏现在只用于 `io_backend_wsa_poll.cpp` 的后端路由；本头的
+ *   `poll()` 自差异记录 #15 起**两个 Windows 工具链统一走 `WSAPoll`**，
+ *   不再有 `select` 回退）；
  * - `GO2CPP_PID_T_DEFINED`：0 = 本头补 `using pid_t = int;`；1 = 系统头已提供；
  * - `GO2CPP_CC_MSVC_SYNTAX`：MSVC 方言/CRT（含 clang-cl）下补 `ssize_t` / `mode_t`。
  * 判定依据与红线见 `important_docs/compiler_diff/MinGW_With_MSVC/03-DECISION.md`。
@@ -357,76 +360,15 @@ inline ssize_t writev(int /*fd*/, const struct iovec* /*iov*/, int /*iovcnt*/) n
     return -1;
 }
 
-#if defined(_WIN32) && !GO2CPP_HAS_POLL
-// MinGW-w64 无 <poll.h>，但 winsock2.h **已有** `WSAPOLLFD`（= struct pollfd）：
-// 直接复用系统类型（与 socket_compat/stun 使用的 pollfd 完全一致），poll() 用
-// select 实现。早先自定义 `go2cpp_pollfd` 会导致跨模块类型不匹配（大任务 4 修复）。
-// 大任务 4 阶段 2：条件从裸 `__MINGW32__` 改为编译器层的 `GO2CPP_HAS_POLL`
-// （MinGW = 0，MSVC/clang-cl = 1），判定依据见 03-DECISION §3.2。
-using pollfd = WSAPOLLFD;
-using nfds_t = ULONG;
-
-inline int poll(pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
-    if (descriptors == nullptr || count == 0) {
-        if (timeout_ms > 0) {
-            ::Sleep(static_cast<DWORD>(timeout_ms));
-        }
-        return 0;
-    }
-    fd_set readfds;
-    fd_set writefds;
-    fd_set exceptfds;
-    FD_ZERO(&readfds);
-    FD_ZERO(&writefds);
-    FD_ZERO(&exceptfds);
-    for (nfds_t i = 0; i < count; ++i) {
-        descriptors[i].revents = 0;
-        if (descriptors[i].fd == INVALID_SOCKET) {
-            continue;
-        }
-        if ((descriptors[i].events & POLLIN) != 0) {
-            FD_SET(descriptors[i].fd, &readfds);
-        }
-        if ((descriptors[i].events & POLLOUT) != 0) {
-            FD_SET(descriptors[i].fd, &writefds);
-        }
-        FD_SET(descriptors[i].fd, &exceptfds);
-    }
-    struct timeval tv;
-    struct timeval* ptv = nullptr;
-    if (timeout_ms >= 0) {
-        tv.tv_sec = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
-        ptv = &tv;
-    }
-    const int ready = ::select(0, &readfds, &writefds, &exceptfds, ptv);
-    if (ready == SOCKET_ERROR) {
-        return -1;
-    }
-    int count_ready = 0;
-    for (nfds_t i = 0; i < count; ++i) {
-        if (descriptors[i].fd == INVALID_SOCKET) {
-            continue;
-        }
-        SHORT revents = 0;
-        if (FD_ISSET(descriptors[i].fd, &readfds)) {
-            revents |= POLLIN;
-        }
-        if (FD_ISSET(descriptors[i].fd, &writefds)) {
-            revents |= POLLOUT;
-        }
-        if (FD_ISSET(descriptors[i].fd, &exceptfds)) {
-            revents |= POLLERR;
-        }
-        descriptors[i].revents = revents;
-        if (revents != 0) {
-            ++count_ready;
-        }
-    }
-    return count_ready;
-}
-#else
+#if defined(_WIN32)
 // ---- poll：类型映射到 WSAPOLLFD，函数包装 WSAPoll -------------------------
+// **不再有 select 回退**（跨平台差异记录 #15）。MinGW-w64 13 的 winsock2.h
+// 无条件声明 `WSAPoll`（实测 winsock2.h:1245，`WSAPOLLFD` 也在同处定义），
+// 因此两个 Windows 工具链可以共用一个实现。旧实现走 `select()`：Windows 的
+// `FD_SETSIZE` 恒为 64，`FD_SET` 对第 65 个及之后的 fd **静默丢弃**（不报错、
+// 也不监听），高并发连接会静默漏事件。`WSAPoll` 的数组长度是 `ULONG`，没有
+// 这个上限。Linux 仍走系统 `poll()`（本头 POSIX 分支）。
+//
 // `WSAPOLLFD` 的字段是 `SOCKET fd; SHORT events; SHORT revents;`，与 POSIX
 // `pollfd`（`int fd; short events; short revents;`）布局兼容（fd 更宽）。
 // `POLLIN/POLLOUT/POLLERR/POLLHUP/POLLNVAL/POLLPRI` 由 `winsock2.h` 提供，
@@ -434,22 +376,27 @@ inline int poll(pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
 using pollfd = WSAPOLLFD;
 using nfds_t = ULONG;
 
-/// @brief POSIX `poll()` 的 Windows 替身：直接转发 `WSAPoll`。
+/// @brief POSIX `poll()` 的 Windows 替身：转发 `WSAPoll` 并补齐空集合语义。
 /// @param descriptors [in,out] 待等待的 socket 数组；`revents` 由内核写回。
 /// @param count [in] 数组元素个数（`ULONG`）。
 /// @param timeout_ms [in] 超时毫秒；0 立即返回，负数表示无限等待。
 /// @return >0 就绪个数；0 超时；-1 出错（Windows 错误码在 `WSAGetLastError()`，
 ///         不在 `errno`——调用方若按 POSIX 方式读 `errno` 会拿到旧值）。
 /// @note 只支持 socket；传普通文件/管道句柄会返回 `WSAENOTSOCK`。
-/// @note **空集合边界两平台不同**：POSIX `poll(NULL, 0, timeout)` 会睡满
-///       `timeout` 后返回 0；`WSAPoll(NULL, 0, timeout)` 返回 `SOCKET_ERROR`
-///       + `WSAEINVAL`。需要「零超时、空集合一定返回 0」请用
-///       `PollSocketsOnce`（已在该函数里短路 count==0）。本包装保持对
-///       `WSAPoll` 的逐字转发，不额外伪造语义。
+/// @note **空集合边界**：POSIX `poll(NULL, 0, timeout)` 会睡满 `timeout` 后
+///       返回 0；`WSAPoll(NULL, 0, timeout)` 返回 `SOCKET_ERROR` + `WSAEINVAL`。
+///       本包装显式对齐 POSIX（睡满后返回 0）；`PollSocketsOnce` 仍先短路
+///       `count == 0`，两条路径互不冲突。
 inline int poll(struct pollfd* descriptors, nfds_t count, int timeout_ms) noexcept {
+    if (descriptors == nullptr || count == 0) {
+        if (timeout_ms > 0) {
+            ::Sleep(static_cast<DWORD>(timeout_ms));
+        }
+        return 0;
+    }
     return ::WSAPoll(descriptors, count, timeout_ms);
 }
-#endif  // _WIN32 && !GO2CPP_HAS_POLL（MinGW 走上方 select 回退，其余走 WSAPoll）
+#endif  // _WIN32
 
 // ===========================================================================
 // POSIX 文件 / 进程基础类型与打开标志的 Windows 等价（uid_t / fsync / O_*）
@@ -746,16 +693,8 @@ inline bool IsValidSocket(SocketHandle fd) noexcept { return fd != kInvalidSocke
 inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
                           short* revents) noexcept {
 #if defined(_WIN32)
-#if !GO2CPP_HAS_POLL
-    // MinGW：无可靠的 WSAPoll 函数声明，走本头的 select 回退（同一 pollfd 类型）。
-    pollfd descriptor{};
-    descriptor.fd = ToNative(fd);
-    descriptor.events = events;
-    descriptor.revents = 0;
-    const int result = poll(&descriptor, 1, timeout_ms);
-    if (revents != nullptr) *revents = descriptor.revents;
-    return result;
-#else
+    // MinGW 与 MSVC 都走 WSAPoll（MinGW-w64 13 的 winsock2.h 无条件声明；
+    // 旧的 select 回退受 FD_SETSIZE=64 限制，见差异记录 #15）。
     WSAPOLLFD descriptor{};
     descriptor.fd = ToNative(fd);
     descriptor.events = events;
@@ -763,7 +702,6 @@ inline int PollSocketOnce(SocketHandle fd, short events, int timeout_ms,
     const int result = ::WSAPoll(&descriptor, 1, timeout_ms);
     if (revents != nullptr) *revents = descriptor.revents;
     return result;
-#endif
 #else
     pollfd descriptor{ToNative(fd), events, 0};
     const int result = ::poll(&descriptor, 1, timeout_ms);
@@ -799,12 +737,8 @@ inline int PollSocketsOnce(pollfd* descriptors, std::size_t count) noexcept {
     return static_cast<int>(
         ::syscall(SYS_poll, descriptors, static_cast<nfds_t>(count), 0));
 #elif defined(_WIN32)
-#if !GO2CPP_HAS_POLL
-    // MinGW：winsock2.h 的函数声明在目标工具链矩阵中不可靠，走 select 回退。
-    return poll(descriptors, static_cast<nfds_t>(count), 0);
-#else
+    // 与 PollSocketOnce 同一条实现路径：两个 Windows 工具链都走 WSAPoll。
     return ::WSAPoll(descriptors, static_cast<ULONG>(count), 0);
-#endif
 #else
     return ::poll(descriptors, static_cast<nfds_t>(count), 0);
 #endif

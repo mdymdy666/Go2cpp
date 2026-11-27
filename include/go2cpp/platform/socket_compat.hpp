@@ -485,7 +485,10 @@ inline int WaitSocket(SocketHandle fd, short events, int timeout_ms) noexcept {
     entry.fd = ToNative(fd);
     entry.events = events;
     entry.revents = 0;
-    return ::poll(&entry, static_cast<nfds_t>(1), timeout_ms);
+    // 非限定调用：Windows 解析到 net_types.hpp 在全局命名空间定义的 poll() 包装；
+    // POSIX 解析到全局 `poll(2)`。MinGW 的 winsock2.h 没有全局 poll，
+    // 两条路径都不依赖 winsock2.h 是否声明全局 poll。
+    return poll(&entry, static_cast<nfds_t>(1), timeout_ms);
 }
 
 }  // namespace go2cpp::platform

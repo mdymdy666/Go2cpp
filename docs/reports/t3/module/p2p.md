@@ -330,6 +330,12 @@ LD_LIBRARY_PATH=.build-t3-p2p /tmp/p2p_local_handshake
 2. `docs/modules/p2p-nat-traversal.md`（+65/−24，11 处）；
 3. `docs/modules/ice-switchover.md`（+16/−3，5 处）；
 4. 本报告（7 项证据、复现命令、原始日志路径）。
+5. #16 句柄宽度（C47，2026-11-27）：`UdpTransport::m_fd` 与 `turn_server` 内部全部 fd 改 `SocketHandle`
+   （Windows 64 位 `SOCKET` 不截断；`IsValidSocket` 取代 `>= 0`）；新增 `UdpTransport::handle()`，
+   旧 `fd()` 保留 int 兼容并标注截断。回归：`tests/p2p/test_public_api_surface.cpp` 的
+   `TestUdpTransportHandleWidth` + 编译期 `static_assert`（`handle()` 必须返回 `SocketHandle`）；
+   Linux `.build-affix` ctest `platform|p2p` 15/15；Windows MinGW 13 `p2p_test_public_api_surface` 33/0、
+   `p2p_test_relay_stop`（101 allocations）all checks passed；变异 `handle()`→int 编译期 `static_assert` 红。
 
 ### 7.3 明确不修（附理由）
 

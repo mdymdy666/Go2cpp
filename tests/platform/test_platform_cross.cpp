@@ -1399,6 +1399,83 @@ void TestSocketCompatPollAndLimits() {
   p::CloseSocket(receiver);
 }
 
+
+// ---------------------------------------------------------------------------
+// 12b. poll() with more than FD_SETSIZE descriptors (difference record #15).
+//
+// The removed MinGW select() fallback put every fd into fd_set; Windows
+// FD_SET() silently drops entries from index FD_SETSIZE (64) onward, so a
+// poll over 80 sockets returned 0 even when the last socket was readable.
+// WSAPoll() has no such limit. This test arms the *last* of 80 loopback UDP
+// sockets and requires poll() to return exactly that one.
+// ---------------------------------------------------------------------------
+void TestPollBeyondFdSetSize() {
+  namespace p = go2cpp::platform;
+  constexpr int kSocketCount = 80;  // > FD_SETSIZE (64)
+  std::vector<SocketHandle> sockets;
+  sockets.reserve(static_cast<std::size_t>(kSocketCount));
+  for (int index = 0; index < kSocketCount; ++index) {
+    const SocketHandle fd = p::CreateSocket(AF_INET, SOCK_DGRAM, 0);
+    if (!IsValidSocket(fd)) {
+      CHECK(false && "CreateSocket failed in TestPollBeyondFdSetSize");
+      break;
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    if (::bind(ToNative(fd), reinterpret_cast<sockaddr*>(&address),
+               static_cast<socklen_t>(sizeof(address))) != 0) {
+      CHECK(false && "bind failed in TestPollBeyondFdSetSize");
+      p::CloseSocket(fd);
+      break;
+    }
+    sockets.push_back(fd);
+  }
+  CHECK(sockets.size() == static_cast<std::size_t>(kSocketCount));
+  if (sockets.size() != static_cast<std::size_t>(kSocketCount)) {
+    for (SocketHandle fd : sockets) {
+      p::CloseSocket(fd);
+    }
+    return;
+  }
+
+  // Arm the last socket with one datagram; all earlier sockets stay idle.
+  sockaddr_in target{};
+  target.sin_family = AF_INET;
+  target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  target.sin_port = 0;
+  socklen_t target_length = static_cast<socklen_t>(sizeof(target));
+  CHECK(::getsockname(ToNative(sockets.back()),
+                      reinterpret_cast<sockaddr*>(&target),
+                      &target_length) == 0);
+  CHECK(p::SendTo(sockets.front(), "z", 1, 0,
+                  reinterpret_cast<sockaddr*>(&target), target_length) == 1);
+
+  std::vector<pollfd> descriptors(sockets.size());
+  for (std::size_t index = 0; index < sockets.size(); ++index) {
+    descriptors[index].fd = ToNative(sockets[index]);
+    descriptors[index].events = POLLIN;
+    descriptors[index].revents = 0;
+  }
+  int ready = 0;
+  do {
+    // ::poll resolves to the go2cpp platform wrapper on Windows (net_types.hpp
+    // defines it in the global namespace) and to libc poll() on POSIX.
+    ready = ::poll(descriptors.data(),
+                   static_cast<nfds_t>(descriptors.size()), 2000);
+  } while (ready < 0 && errno == EINTR);
+  CHECK(ready == 1);
+  if (ready == 1) {
+    CHECK((descriptors.back().revents & POLLIN) != 0);
+    for (std::size_t index = 0; index + 1 < descriptors.size(); ++index) {
+      CHECK(descriptors[index].revents == 0);
+    }
+  }
+  for (SocketHandle fd : sockets) {
+    p::CloseSocket(fd);
+  }
+}
 // ---------------------------------------------------------------------------
 // 12. WakeEvent: Close() racing Notify()/Drain() (handle lifetime state machine)
 // ---------------------------------------------------------------------------
@@ -1518,6 +1595,9 @@ int main() {
   std::printf("[stage] TestSocketCompatPollAndLimits\n");
   std::fflush(stdout);
   TestSocketCompatPollAndLimits();
+  std::printf("[stage] TestPollBeyondFdSetSize\n");
+  std::fflush(stdout);
+  TestPollBeyondFdSetSize();
   std::printf("[stage] TestWakeEventCloseConcurrent\n");
   std::fflush(stdout);
   TestWakeEventCloseConcurrent();

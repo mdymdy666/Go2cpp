@@ -54,6 +54,13 @@
 
 > 说明：D9–D11 的注释已自认「同一功能两份实现，新代码用 `platform::Send`」（`net_types.hpp:726-731`），属已知技术债；因 Windows 目标当前不在 CI，定 P1 而非 P0。
 
+> **D15（差异记录 #15，C46，已修 2026-11-27）**：本表漏列的一处 P2——Windows 的 `poll()` 曾对 MinGW
+> 走 `select()` 回退；`FD_SETSIZE` 恒为 64，`FD_SET` 对第 65 个及之后的 fd **静默丢弃**，多 fd 等待会漏事件。
+> 现 MinGW/MSVC 统一 `WSAPoll`（`net_types.hpp` 的 Windows `poll()` 段），Linux 仍走系统 `poll()`。
+> 回归用例：`tests/platform/test_platform_cross.cpp::TestPollBeyondFdSetSize`（80 个 socket，最后一个置数据）；
+> 数据：Linux `.build-affix-plat` ctest 3/3；Windows MinGW 13 `.build-win-all` 359 checks / 0 failures；
+> 变异（改回 select）→ `FAIL ready == 1`（279 checks / 1 failure）→ 还原绿。
+
 ## 2. 默认配置
 
 | 项 | 默认值 | 证据 |
@@ -189,3 +196,14 @@ _Z1fiPKvm:
 - **① 补齐**：`tests/platform/test_platform_a2_stress.hpp:206` `TestBulkPrimitives` iterations 100,000→125,000；实测 **primitive_calls=1,100,000**（每轮 8 原语 + 10 万映射），0.98 s，ns/op=890，fd 5→5 无泄漏。
 - 命令：`cd .build-b1 && ./go2cpp_platform_test`；结果 **checks=1,176,384 failures=0**（A2 段），whole `platform: 1,176,923 checks, 0 failures`。
 - 变异：本模块未做（报告 §A2 已记录 3 条历史变异：ECONNRESET 映射 / O_NONBLOCK / 幂等 close）。
+
+---
+
+## 10. C46 / 差异记录 #15 补测（2026-11-27，分支 feat/isolated，工作区）
+
+**D15（差异记录 #15，C46，已修 2026-11-27）**：本表漏列的一处 P2——Windows 的 `poll()` 曾对 MinGW
+走 `select()` 回退；`FD_SETSIZE` 恒为 64，`FD_SET` 对第 65 个及之后的 fd **静默丢弃**，多 fd 等待会漏事件。
+现 MinGW/MSVC 统一 `WSAPoll`（`net_types.hpp` 的 Windows `poll()` 段），Linux 仍走系统 `poll()`。
+回归用例：`tests/platform/test_platform_cross.cpp::TestPollBeyondFdSetSize`（80 个 socket，最后一个置数据）；
+数据：Linux `.build-affix-plat` ctest 3/3；Windows MinGW 13 `.build-win-all` 359 checks / 0 failures；
+变异（改回 select）→ `FAIL ready == 1`（279 checks / 1 failure）→ 还原绿。

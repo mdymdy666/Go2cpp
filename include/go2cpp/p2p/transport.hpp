@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "go2cpp/platform/net_types.hpp"  // SocketHandle / IsValidSocket / kInvalidSocket
 #include "go2cpp/p2p/endpoint.hpp"
 
 namespace go2cpp::p2p {
@@ -124,14 +125,20 @@ public:
      */
     void Stop() noexcept;
 
-    /// @brief 返回持有的 fd。
-    int fd() const noexcept { return m_fd; }
+    /// @brief 返回持有的完整 socket 句柄（Windows 64 位 SOCKET / POSIX int fd）。
+    SocketHandle handle() const noexcept { return m_fd; }
+
+    /// @brief 兼容旧接口：返回 int 形式的句柄。
+    /// @warning Windows 上句柄值 > `INT_MAX` 时会被截断，**只用于诊断/日志**；
+    ///          传给 socket API 请用 `handle()`（差异记录 #16）。
+    /// @note 保留 int 返回类型是为了不破坏既有公开 API（ABI 不变）。
+    int fd() const noexcept { return static_cast<int>(m_fd); }
     /// @brief 返回是否已启动。
-    bool started() const noexcept { return m_fd >= 0; }
+    bool started() const noexcept { return IsValidSocket(m_fd); }
 
 private:
     UdpTransportConfig m_config;
-    int m_fd = -1;
+    SocketHandle m_fd = kInvalidSocket;
     Endpoint m_local;
     mutable std::mutex m_local_mutex;
 };

@@ -61,15 +61,15 @@ UdpTransport::~UdpTransport() { Stop(); }
 
 void UdpTransport::Stop() noexcept {
     std::lock_guard<std::mutex> lock(m_local_mutex);
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         // socket 在 Windows 上必须 closesocket；::close 对 SOCKET 无效。
-        platform::CloseSocket(static_cast<SocketHandle>(m_fd));
-        m_fd = -1;
+        platform::CloseSocket(m_fd);
+        m_fd = kInvalidSocket;
     }
 }
 
 bool UdpTransport::Start(std::string* error) {
-    if (m_fd >= 0) {
+    if (IsValidSocket(m_fd)) {
         return true;
     }
     Endpoint bind_endpoint = m_config.bind_endpoint;
@@ -84,10 +84,10 @@ bool UdpTransport::Start(std::string* error) {
         return false;
     }
     // platform::CreateSocket 内部处理 SOCK_CLOEXEC（POSIX）与「句柄不可继承」
-    // （Windows）。本模块的 m_fd 仍是历史接口的 int；Windows 的 SOCKET 是 64 位，
-    // 这里显式收窄与既有代码一致——Windows 下句柄模型迁移不在本次范围。
-    const int fd = static_cast<int>(platform::CreateSocket(family, SOCK_DGRAM, 0));
-    if (fd < 0) {
+    // （Windows）。句柄用 SocketHandle 承载：Windows 的 SOCKET 是 64 位，
+    // 收窄成 int 会截断高位（差异记录 #16）。
+    const SocketHandle fd = platform::CreateSocket(family, SOCK_DGRAM, 0);
+    if (!IsValidSocket(fd)) {
         if (error != nullptr) {
             *error = SocketErrorText("socket", errno);
         }
@@ -100,29 +100,30 @@ bool UdpTransport::Start(std::string* error) {
     // 当成 existing 刷新，只保留一个 allocation（p2p_test_relay_stop 的
     // 「101 个 client 只记 100」真因）。
     if (m_config.reuse_address && bind_endpoint.port() != 0) {
-        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+        (void)platform::SetSocketOptionInt(fd,
                                            SOL_SOCKET, SO_REUSEADDR, 1);
     }
     if (family == AF_INET6) {
         // 显式绑定 IPv6 端点时只收 v6，避免 v4-mapped 地址混进候选。
-        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+        (void)platform::SetSocketOptionInt(fd,
                                            IPPROTO_IPV6, IPV6_V6ONLY, 1);
     }
     if (m_config.receive_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             m_config.receive_buffer_bytes, static_cast<std::size_t>(INT_MAX)));
-        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+        (void)platform::SetSocketOptionInt(fd,
                                            SOL_SOCKET, SO_RCVBUF, bytes);
     }
     if (m_config.send_buffer_bytes > 0) {
         const int bytes = static_cast<int>(std::min<std::size_t>(
             m_config.send_buffer_bytes, static_cast<std::size_t>(INT_MAX)));
-        (void)platform::SetSocketOptionInt(static_cast<SocketHandle>(fd),
+        (void)platform::SetSocketOptionInt(fd,
                                            SOL_SOCKET, SO_SNDBUF, bytes);
     }
-    if (::bind(fd, bind_endpoint.sockaddr_ptr(), bind_endpoint.sockaddr_length()) != 0) {
+    if (::bind(ToNative(fd), bind_endpoint.sockaddr_ptr(),
+              bind_endpoint.sockaddr_length()) != 0) {
         const int saved = platform::LastSocketErrorCode();
-        platform::CloseSocket(static_cast<SocketHandle>(fd));
+        platform::CloseSocket(fd);
         if (error != nullptr) {
             *error = SocketErrorText("bind " + bind_endpoint.ToString(), saved);
         }
@@ -130,9 +131,10 @@ bool UdpTransport::Start(std::string* error) {
     }
     sockaddr_storage local{};
     socklen_t local_length = sizeof(local);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &local_length) != 0) {
+    if (::getsockname(ToNative(fd), reinterpret_cast<sockaddr*>(&local),
+                  &local_length) != 0) {
         const int saved = platform::LastSocketErrorCode();
-        platform::CloseSocket(static_cast<SocketHandle>(fd));
+        platform::CloseSocket(fd);
         if (error != nullptr) {
             *error = SocketErrorText("getsockname", saved);
         }
@@ -144,7 +146,7 @@ bool UdpTransport::Start(std::string* error) {
 }
 
 bool UdpTransport::SendTo(const Endpoint& destination, const void* data, std::size_t length) {
-    if (m_fd < 0 || !destination.valid()) {
+    if (!IsValidSocket(m_fd) || !destination.valid()) {
         return false;
     }
     const auto* bytes = static_cast<const std::uint8_t*>(data);
@@ -152,7 +154,7 @@ bool UdpTransport::SendTo(const Endpoint& destination, const void* data, std::si
     // UDP 一次 sendto 就是一条数据报，不能拆包；这里只在 EINTR 上重试。
     for (;;) {
         const ssize_t sent = platform::SendTo(
-            static_cast<SocketHandle>(m_fd), bytes, remaining, 0,
+            m_fd, bytes, remaining, 0,
             destination.sockaddr_ptr(), destination.sockaddr_length());
         if (sent < 0) {
             // 跨平台错误域：Windows 的 socket 错误在 WSAGetLastError，`errno`
@@ -200,12 +202,12 @@ bool UdpTransport::SendTo(const Endpoint& destination, const void* data, std::si
  */
 int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
                            std::chrono::milliseconds timeout) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return -1;
     }
     // socket 等待统一走 platform::WaitSocket：Windows 侧是 WSAPoll。
     // 注意 POLLIN 在 Windows 上数值不同（0x0300），只能按宏名比较。
-    const int rc = platform::WaitSocket(static_cast<SocketHandle>(m_fd), POLLIN,
+    const int rc = platform::WaitSocket(m_fd, POLLIN,
                                         ToPollTimeout(timeout));
     if (rc == 0) {
         return 0;
@@ -226,7 +228,7 @@ int UdpTransport::RecvFrom(Endpoint* source, void* buffer, std::size_t capacity,
     sockaddr_storage address{};
     socklen_t address_length = sizeof(address);
     const ssize_t received = platform::RecvFrom(
-        static_cast<SocketHandle>(m_fd), buffer, capacity, 0,
+        m_fd, buffer, capacity, 0,
         reinterpret_cast<sockaddr*>(&address), &address_length);
     if (received < 0) {
         const int error_code = platform::LastSocketErrorCode();
@@ -261,12 +263,12 @@ Endpoint UdpTransport::LocalEndpoint() const {
 }
 
 bool UdpTransport::SetReceiveBufferSize(std::size_t bytes) {
-    if (m_fd < 0) {
+    if (!IsValidSocket(m_fd)) {
         return false;
     }
     const int size = static_cast<int>(
         std::min<std::size_t>(bytes, static_cast<std::size_t>(INT_MAX)));
-    return platform::SetSocketOptionInt(static_cast<SocketHandle>(m_fd),
+    return platform::SetSocketOptionInt(m_fd,
                                         SOL_SOCKET, SO_RCVBUF, size);
 }
 
