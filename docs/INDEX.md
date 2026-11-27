@@ -384,8 +384,9 @@
 | [modules/bento-servers.md](modules/bento-servers.md) | Bento 网络服务器一览：HTTP/SSE、WS、LinkServer（UDP 可靠+不可靠）、MQTT 3.1.1、CoAP、SOCKS5 的用法/并发模型/限制与 6/6 实测数据 | 现行 |
 | [modules/bento-roadmap.md](modules/bento-roadmap.md) | Bento 任务 1/2/3 进度板：网络与并发基础审计、Debug 与 MCP、22 场景调研、OmniNetServer 设计、任务 3 多模块状态 | 现行 |
 
-> **基础库**（bufio/compress/container/encoding/hash/math/path）：实现简单、API 稳定，
+> **基础库**（compress/container/encoding/hash/math/path）：实现简单、API 稳定，
 > 直接看 `include/go2cpp/<module>/` 头文件注释；无独立模块文档。
+> `bufio` 已于 2026-11-27 补独立文档 [modules/bufio.md](modules/bufio.md)。
 | [modules/http1.md](modules/http1.md) | http1：HTTP/1.x 消息与增量解析、严格 chunked/trailer、全局 deadline 客户端、keep-alive 服务端、chunked Writer、边界与测试 | 现行 |
 | [modules/http2.md](modules/http2.md) | http2：HPACK/Huffman、10 种帧、7 状态流机、CONTINUATION/双闸/GOAWAY/MAX_CONCURRENT、流控、Transport 与 ctest 数据 | 现行 |
 | [modules/debug.md](modules/debug.md) | debug：事件环 per-thread id + ts 排序、双段关键区、资源历史 10 类结构（8 插桩/2 边界）、6 基础视图 + 4 资源视图、DebugServer 只读协议、Doctor 白名单/等待图/死锁判定；合并 3 篇旧文档 | 现行 |
@@ -398,6 +399,9 @@
 | [modules/p2p-nat-traversal.md](modules/p2p-nat-traversal.md) | p2p：STUN（RFC 5389 子集）、四类 NAT 检测、ICE 候选/信令、UDP 打洞、简化 TURN、TCP 同时打开、`P2PChannel` 与实测数据 | 现行 |
 | [modules/cache.md](modules/cache.md) | cache：LRU/LRU-K/2Q/W-TinyLFU/GDSF/ARC/CLOCK 统一接口、7 策略差异、复杂度、测试与基准摘要 | 现行（2026-10-31 新增） |
 | [modules/tunnel.md](modules/tunnel.md) | tunnel：公网穿透（server/client 多路复用）；生产前置、21 参数、协议、限制、压测、排障、安全、一键回归。入口三件套：[快速上手](modules/tunnel-quickstart.md) / [生产部署](modules/tunnel-deploy.md) | 现行 |
+| [modules/bufio.md](modules/bufio.md) | bufio：Reader/Writer/Scanner 装饰器、批量 Flush（writev/sendmmsg）、四重上限（4 KiB/16/100/64 KiB）、4 条 ctest 与 bench（5.93 Mmsg/s） | 现行（2026-11-27 新增） |
+| [modules/monitor.md](modules/monitor.md) | monitor：eBPF 内核/网络监控、`GO2CPP_ENABLE_EBPF`、root 依赖与降级、1 Hz overhead 0.02% CPU、12 条 ctest | 现行（2026-11-27 新增） |
+| [modules/rd_net.md](modules/rd_net.md) | rd_net：Reactor 事件循环（poll 60 s 上限）、TCP/协议、7 条 ctest、无独立 bench | 现行（2026-11-27 新增） |
 
 > 合并说明：`channel-hang.md`、`concurrency-5rounds.md`、`concurrency-baseline.md`、
 > `concurrency-park-points.md`、`correctness_audit.md` 已在顶部标注合并去向，正文保留为
