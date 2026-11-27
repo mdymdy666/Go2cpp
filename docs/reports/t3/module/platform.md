@@ -179,3 +179,13 @@ _Z1fiPKvm:
   3. L6 变异测试（改坏→红→还原）——35 分钟预算不足；
   4. 性能 5 轮中位 + CV + 绑核基线（header-only 模块无独立 benchmark，用汇编证据替代）；
   5. `tests/platform/CMakeLists.txt` 注册新补测 target（直编命令已验证，CMake 追加 3 行待做）。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **① 补齐**：`tests/platform/test_platform_a2_stress.hpp:206` `TestBulkPrimitives` iterations 100,000→125,000；实测 **primitive_calls=1,100,000**（每轮 8 原语 + 10 万映射），0.98 s，ns/op=890，fd 5→5 无泄漏。
+- 命令：`cd .build-b1 && ./go2cpp_platform_test`；结果 **checks=1,176,384 failures=0**（A2 段），whole `platform: 1,176,923 checks, 0 failures`。
+- 变异：本模块未做（报告 §A2 已记录 3 条历史变异：ECONNRESET 映射 / O_NONBLOCK / 幂等 close）。

@@ -254,3 +254,13 @@ bytes::Buffer b("a,b");                     // ReadBytes(',') 取字段
   3. `perf stat`/callgrind 热点（WSL2 无 perf 权限；已用 5 轮端到端计时替代）；
   4. `event`/`go` 的独立压力测试（依赖 scheduler，已有 `test_event_go.cpp` 直接调用，
      本次未新增）。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **① 补齐**：`tests/tools/test_tools_a2.cpp:428-539` RunBigData 六类基数 ×1.65（40k→66k、30k→49.5k、20k→33k），断言下限 610,000→**1,000,000**；实测 **total=1,188,001 次 / 94 ms**（strconv 396,000、strings 396,000、fmt 99,000、streams 99,000、time 132,000、container 66,001）。
+- 命令：`cd .build-b1 && GO2CPP_TEST_FILTER=tools_a2 ./go2cpp_tests`；0 failures。
+- 变异：本模块未做（`TA:88` 已有 2 条）。

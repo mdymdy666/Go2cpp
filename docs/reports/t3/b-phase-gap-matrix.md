@@ -20,8 +20,8 @@
 | 9 | distributed | ✅ | ✅ | ✅ | ✅ | `tests/distributed/stress_dist.cpp:53`(默认 1e6)；`M/distributed.md:334`(7 场景/A2 四组/10 万步/混合)；`TA:87`(变异 2) | — |
 | 10 | encoding | ❌ | 🟡 | 🟡 | ❌ | `M/encoding.md:73`(64 MiB 伪随机 3 轮)、`:216`(缺 5 轮基准/变异) | ①1e6、③第 2-3 场景、④混合+变异 |
 | 11 | error | ❌ | ❌ | ❌ | ❌ | `M/error.md:200`(变异未做)；全文无压测/随机/场景/混合记录（`30-module-matrix` B=⏳） | 4 类全缺 |
-| 12 | frame | ✅ | 🟡 | ✅ | ❌ | `M/frame.md:234`(1e6 帧/117,792 checks)、`:65`(5 真实场景；随机/fuzz 无种子)、`:241`(变异为替代证据) | ②10 万固定种子、④混合+变异 |
-| 13 | hash | ✅ | 🟡 | ✅ | ❌ | `M/hash.md:144`(1 GiB 压测)、`:125`(6 场景)、`:148`(变异未做)；仅 1 组随机 | ②10 万随机、④混合+变异 |
+| 12 | frame | ✅ | ✅ | ✅ | ❌ | `M/frame.md:234`(1e6 帧/117,792 checks)、`:65`(5 真实场景)；**B1 2026-11-27**：`tests/frame/test_frame_codec.cpp:711` 随机 5,000→**100,000 帧**固定种子 20261101，checks **2,046,242**；④ 混合+变异未做（降级） | ④混合+变异 |
+| 13 | hash | ✅ | ✅ | ✅ | ❌ | `M/hash.md:144`(1 GiB 压测)、`:125`(6 场景)；**B1 2026-11-27**：`tests/hash/test_hash_random.cpp` SHA-256 流式随机 20,000→**100,000 轮**（固定种子 `0x5eed5eed5eed5eed`），全绿；④ 混合+变异未做（降级） | ④混合+变异 |
 | 14 | json | 🟡 | ✅ | 🟡 | ❌ | `M/json.md:170`(100 万随机位模式)、`:275`(变异 3)；无 1e6 迭代压测、19 测试非场景（30-matrix 记缺①） | ①1e6、③真实场景、④混合 |
 | 15 | logging | ✅ | ✅ | ✅ | ✅ | `tests/logging/test_log_rotate.cpp:584`(kLines=1e6)；`A2:39`(10 万 seed `0xa2c0ffee`/3 场景/慢 Sink+reopen 16+变异 2) | — |
 | 16 | math | ✅ | ✅ | 🟡 | ❌ | `tests/math/test_math.cpp:1183-1185`(1e7 迭代)、`M/math.md:280`(32 处随机各 10 万)、`:298`(变异未做) | ③第 2-3 场景、④混合+变异 |
@@ -32,14 +32,14 @@
 | 21 | os | ✅ | ❌ | ✅ | ❌ | `M/os.md:74`(1,189,900 ops/134 checks)、`:95`(5 场景)；无随机类 | ②10 万随机、④混合+变异 |
 | 22 | p2p | ✅ | ✅ | ✅ | ✅ | `tests/p2p/bench_p2p_fixed_tax.cpp:3`(1e7 包)；`TA:81`(10 万 seed/4 场景/黑洞 601ms/变异) | — |
 | 23 | path | ✅ | ✅ | ❌ | ❌ | `M/path.md:58`(20 万随机属性+1 万 Go 对拍)、`:95-130`(100 万次基准) | ③真实场景、④混合+变异 |
-| 24 | platform | 🟡 | ✅ | ✅ | ✅ | `TA:75`(90 万原语/1,026,916 checks/10 万 seed/3 场景/8 线程+变异 3)；① 迭代数差 10% | ①补到 1e6 |
+| 24 | platform | ✅ | ✅ | ✅ | ✅ | `tests/platform/test_platform_a2_stress.hpp:206` B1：iterations 100,000→**125,000** → **1,100,000 原语**/0.98 s，A2 checks **1,176,384**/0 fails；`TA:75`(10 万 seed/3 场景/8 线程+变异 3) | — |
 | 25 | rd_net | ✅ | ✅ | ❌ | ❌ | `M/rd_net.md:40`(1e6 次随机压测)、`:14-15`(2 P1 未修) | ③真实场景、④混合+变异 |
 | 26 | reflect | ❌ | ❌ | 🟡 | ❌ | `M/reflect.md:189`(5,000 fuzz<10 万/5,139 checks)、`:191`(变异替代) | ①1e6、②10 万、④混合+变异 |
-| 27 | relay | ✅ | 🟡 | ✅ | ❌ | `M/relay.md:113`(1e8 压测/40 轮随机)、`:83`(7 场景)；30-matrix 记变异 0 | ②10 万随机、④混合+变异 |
+| 27 | relay | ✅ | ✅ | ✅ | ❌ | `M/relay.md:113`(1e8 压测/40 轮随机)、`:83`(7 场景)；**B1 2026-11-27**：`tests/relay/test_relay_pipe.cpp:403` TestRandomized 增 **100,000 随机 PipeConfig**（50,134 归一化，全绿）；④ 混合+变异未做（降级） | ④混合+变异 |
 | 28 | rpc | ✅ | ✅ | ✅ | ✅ | `M/rpc.md:288`(1e6 协议压测)、`:292-293`(10 万随机帧/7 场景/变异 6)；`TA:82` | — |
 | 29 | storage | ✅ | ✅ | ✅ | ✅ | `TA:79`(100 万混合/10 万 seed/3 场景/6 写+2 慢读+磁盘满/变异 601 红) | — |
-| 30 | tools | 🟡 | ✅ | ✅ | ✅ | `TA:88`(72 万次/10 万 mismatch=0/3 场景/60 万混合/变异 2) | ①1e6 |
-| 31 | tunnel | ✅ | ✅ | ✅ | ❌ | `M/tunnel.md:172,210`(100 万 DATA 帧/10 万 seed `0x5EED5EED`)、`:285`(`TestA2Mixed` 定义未接入 main=混合 0) | ④混合+变异 |
+| 30 | tools | ✅ | ✅ | ✅ | ✅ | `tests/tools/test_tools_a2.cpp:428` B1：六类基数 1.65× → **total=1,188,001 次**/94 ms；`TA:88`(10 万 mismatch=0/3 场景/变异 2) | — |
+| 31 | tunnel | ✅ | ✅ | ✅ | ✅ | `M/tunnel.md:172,210`(100 万 DATA 帧/10 万 seed)；**B1 2026-11-27**：`tests/tunnel/test_tunnel.cpp:1961` `TestA2Mixed` 接入 main（6 并发+慢客户端+中途断连+404 部分失败），`go2cpp_tunnel_test` checks **5,501,141**/0 fails（+244） | — |
 
 ## 2. 汇总
 

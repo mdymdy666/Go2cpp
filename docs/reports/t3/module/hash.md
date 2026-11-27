@@ -146,3 +146,13 @@ auto d2 = Sha256::Digest(AsBytes(std::string_view("abc")));  // 一次性
 - 已改进：`tests/hash/test_hash_scenarios.cpp` 新增 `RunApiCoverageTests`（8 项缺失 API + Sha512 尺寸 + Table::operator[]）；`hash_test_main.cpp` 接入；`docs/modules/infra-usage.md` 增补 hash 入口。未 commit（按要求）。
 - 明确不修：P2-1（`Sum` assert-only，`src` 只读，已记录修法）、P2-2（`Crc32` 表指针，属 API 设计，需评审）、P3 三项。
 - 未做项：① 性能 5 轮中位 + CV + `taskset`（时间预算，仅单轮基线，已写明复跑命令）；② `docs/modules/hash.md` 新建（文档体系决策，需索引同步）；③ 全量 CMake/ctest（按要求只用单文件直编）；④ 变异测试 L6（未做，理由：时间预算）。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **② 补齐（4/4 未达，降级 🟡）**：`tests/hash/test_hash_random.cpp` `CheckSha256DigestPaths` 20,000→**100,000 轮**（固定种子 `0x5eed5eed5eed5eed`，一次性 Digest vs 随机分块流式）。
+- 命令：`cd .build-b1 && ./go2cpp_hash_test`；`all checks passed`（0 failures）。
+- **④ 未做**：流式哈希并发+慢读+中途关断+部分失败组合用例未写；预估 0.3 人日。变异本轮未做。

@@ -1969,6 +1969,23 @@ void TestA2Mixed() {
     const std::uint16_t port = stack->server->public_port();
     const std::string host = "127.0.0.1:" + std::to_string(port);
     constexpr int kWorkers = 6;
+
+    // B1 补要素：中途断连。声明 64 KiB body 但只发 12 字节就 Shutdown，
+    // 服务端不得崩溃；随后的 5 个健康请求仍须 200（断连不得污染公共路径）。
+    {
+        std::string dial_error;
+        TcpConn::Ptr half =
+            TcpConn::Dial("127.0.0.1", port, 3000, &dial_error);
+        TUNNEL_CHECK(half != nullptr);
+        if (half) {
+            const std::string head =
+                "POST /shop/echo HTTP/1.1\r\nHost: " + host +
+                "\r\nContent-Length: 65536\r\n\r\npartial-body";
+            TUNNEL_CHECK(
+                half->WriteAll(head.data(), head.size(), 3000, nullptr));
+            half->Shutdown();  // 中途断连：body 远未发完
+        }
+    }
     std::atomic<int> ok_count{0};
     std::atomic<int> rejected_count{0};
     std::vector<std::thread> workers;
@@ -2521,6 +2538,7 @@ int main() {
     TestRawBindInterruptedByStop();
     TestA2BulkCodec();
     TestA2RandomCodec();
+    TestA2Mixed();
     TestMuxReceiveNotBlockedBySend();
     TestMuxStreamIdUniqueness();
     RunTunnelFeatureTests();

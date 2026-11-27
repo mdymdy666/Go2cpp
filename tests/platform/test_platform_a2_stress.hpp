@@ -203,7 +203,7 @@ inline SocketHandle MakeBoundUdp(sockaddr_in* address) {
  */
 inline void TestBulkPrimitives(Counter& c) {
   namespace p = go2cpp::platform;
-  const std::size_t iterations = ScaledCount(100000);
+  const std::size_t iterations = ScaledCount(125000);
   const long long fds_before = CountOpenFds();
   long long primitive_calls = 0;
   const long long start = NowMicros();

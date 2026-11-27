@@ -404,6 +404,36 @@ void TestRandomized() {
     std::printf("[test] 6. 40 轮随机规模/队列/短写/慢写\n");
     std::fflush(stdout);
 
+    // B1 ②：10 万次固定种子随机 PipeConfig 归一化（纯配置路径，不跑数据面）。
+    {
+        std::mt19937_64 cfg_rng(0xB1C0FFEE2026ULL);
+        std::size_t normalized = 0;
+        for (int i = 0; i < 100000; ++i) {
+            PipeConfig cfg;
+            cfg.copy_buf = 1 + cfg_rng() % 4096;
+            cfg.queue_cap = cfg_rng() % 4096;
+            cfg.write_timeout = std::chrono::milliseconds(
+                static_cast<std::int64_t>(cfg_rng() % 200000));
+            TestStream a{StreamOptions{}};
+            TestStream b{StreamOptions{}};
+            RelayPipe pipe(&a, &b, cfg);
+            const PipeConfig got = pipe.Config();
+            const bool ok = got.copy_buf >= 1 && got.queue_cap >= got.copy_buf &&
+                            got.write_timeout > std::chrono::milliseconds::zero() &&
+                            got.write_timeout <= std::chrono::hours(24);
+            if (!ok) {
+                RELAY_CHECK(ok);
+                break;
+            }
+            if (got.copy_buf != cfg.copy_buf || got.queue_cap != cfg.queue_cap ||
+                got.write_timeout != cfg.write_timeout) {
+                ++normalized;
+            }
+        }
+        std::printf("  100000 random config draws, %zu normalized\n", normalized);
+        std::fflush(stdout);
+    }
+
     std::mt19937_64 rng(0x20261101ULL);
     const std::array<std::size_t, 3> copy_bufs{512, 4096, 32768};
     int rounds_with_data = 0;

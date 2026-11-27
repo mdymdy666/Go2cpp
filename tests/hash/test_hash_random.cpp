@@ -294,7 +294,7 @@ void CheckCrcUpdateComposition() {
 void CheckSha256DigestPaths() {
     go2cpp_hash_test::Announce("random: sha256 Digest vs streaming");
     std::mt19937_64 rng(0x5eed5eed5eed5eedULL);
-    for (int iteration = 0; iteration < 20000; ++iteration) {
+    for (int iteration = 0; iteration < 100000; ++iteration) {
         const std::size_t length =
             (iteration % 3 == 0) ? (rng() % 4096) : (rng() % 200);
         std::vector<std::uint8_t> data(length);

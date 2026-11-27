@@ -425,7 +425,7 @@ void RunBigData() {
 
     // step1: strconv —— 有符号/无符号、随机进制往返。
     {
-        const std::size_t iterations = ToolsScaled(40000);
+        const std::size_t iterations = ToolsScaled(66000);
         std::mt19937_64 rng(kToolsA2Seed);
         for (std::size_t i = 0; i < iterations; ++i) {
             const std::int64_t value = static_cast<std::int64_t>(rng());
@@ -442,7 +442,7 @@ void RunBigData() {
             ++strconv_calls;
             if (!base_back.ok() || base_back.value != value) ++mismatches;
         }
-        const std::size_t unsigned_iterations = ToolsScaled(40000);
+        const std::size_t unsigned_iterations = ToolsScaled(66000);
         for (std::size_t i = 0; i < unsigned_iterations; ++i) {
             const std::uint64_t value = rng();
             const int base = 2 + static_cast<int>((rng() >> 16) % 35U);
@@ -456,7 +456,7 @@ void RunBigData() {
 
     // step2: strings —— 16 字段 Split/Join/Count + 修剪/折叠。
     {
-        const std::size_t iterations = ToolsScaled(40000);
+        const std::size_t iterations = ToolsScaled(66000);
         for (std::size_t i = 0; i < iterations; ++i) {
             StringSlice fields;
             fields.reserve(16);
@@ -486,7 +486,7 @@ void RunBigData() {
 
     // step3: fmt —— 固定模板逐轮精确比对。
     {
-        const std::size_t iterations = ToolsScaled(30000);
+        const std::size_t iterations = ToolsScaled(49500);
         for (std::size_t i = 0; i < iterations; ++i) {
             const int value = static_cast<int>(i % 1000);
             const std::string text = Sprintf("[%05d] %-6s %.2f", value, "ok",
@@ -504,7 +504,7 @@ void RunBigData() {
 
     // step4: streams —— 写缓冲后整体读回。
     {
-        const std::size_t iterations = ToolsScaled(30000);
+        const std::size_t iterations = ToolsScaled(49500);
         go2cpp::bytes::Buffer buffer;
         for (std::size_t i = 0; i < iterations; ++i) {
             buffer.Reset();
@@ -519,7 +519,7 @@ void RunBigData() {
 
     // step5: time —— Duration 格式化与独立参考实现对拍。
     {
-        const std::size_t iterations = ToolsScaled(40000);
+        const std::size_t iterations = ToolsScaled(66000);
         std::mt19937_64 rng(kToolsA2Seed ^ 0x51F5U);
         for (std::size_t i = 0; i < iterations; ++i) {
             const std::int64_t nanos =
@@ -536,7 +536,7 @@ void RunBigData() {
 
     // step6: 容器 —— bytes 判定 + 排序/二分查找。
     {
-        const std::size_t iterations = ToolsScaled(20000);
+        const std::size_t iterations = ToolsScaled(33000);
         std::vector<std::string> sorted;
         sorted.reserve(64);
         for (int i = 0; i < 64; ++i) sorted.push_back("key-" + std::to_string(i * 3));
@@ -569,7 +569,7 @@ void RunBigData() {
              " total=" + std::to_string(total_calls) + " 次，耗时=" +
              std::to_string(static_cast<int>(watch.ms())) + "ms");
     // 默认满额 61 万；缩放后允许每类各向下取整 1 次的误差。
-    TOOLS_A2_CHECK(total_calls + 8U >= ToolsScaled(610000));
+    TOOLS_A2_CHECK(total_calls + 8U >= ToolsScaled(1000000));
 }
 
 // ---------------------------------------------------------------------------

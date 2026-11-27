@@ -758,3 +758,13 @@ raw 开关/阈值）。
   `.build-t3-tunnel-api` 加 `-fsanitize=address,thread` 跑 `tunnel_api` 与
   `go2cpp_mux_session_test`。
 - **未修任何缺陷**：`src/`、`include/` 只读（文件所有权），15 条缺陷只记录不修。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **④ 补齐**：`tests/tunnel/test_tunnel.cpp:1961` 已有 `TestA2Mixed`（6 并发 + 慢客户端 50–150 ms + 404 部分失败）此前未接入 main；本次在 `main` 增加调用，并在用例内补「中途断连」：向 public 端口声明 64 KiB body、只发 12 B 后 `Shutdown()`，服务端不崩，随后 5 个健康请求仍 200。
+- 命令：`cd .build-b1 && ./go2cpp_tunnel_test`；结果 **checks=5,501,141 failures=0**（较原 5,500,897 +244，来自 A2-4）。
+- 变异：本模块未做（下一轮补：改坏 `src/tunnel/server.cpp` 404 判定应使 `rejected_count==1` 红）。

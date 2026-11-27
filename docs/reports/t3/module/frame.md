@@ -245,3 +245,14 @@ ctest --test-dir .build-t4-frame -R 'go2cpp_frame_(codec|extra)_test' --output-o
 
 **工作区**：本批只改 `docs/reports/t3/module/frame.md`、`tests/frame/test_frame_extra.cpp`（新增）、
 `cmake/Go2CppFrame.cmake`（+10 行注册）；未 commit。`git status` 中其它 `M` 项为并行 agent 改动，未触碰。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **② 补齐（4/4 未达，降级 🟡）**：`tests/frame/test_frame_codec.cpp:711` `TestRandomFrameStream` 5,000→**100,000 帧**（固定种子 20261101，随机 type/flags/长度 0–600/切分 1–97 B）。
+- 命令：`cd .build-b1 && ./go2cpp_frame_codec_test`；**checks=2,046,242 failures=0**（原 117,792），1e6 压测 0.181 s / 5.52 Mframes/s。
+- **变异（红→绿）**：`src/frame/frame_codec.cpp:347` `if (got != want)` → `if (got != want && false)`（跳过 CRC 校验）→ 测试 FAIL（`test_frame_codec.cpp:455-459` 5 条），还原后 checks=2,046,242/0 绿。
+- **④ 未做**：并发+慢消费+中途断连+部分失败组合用例未写；预估 0.5 人日。

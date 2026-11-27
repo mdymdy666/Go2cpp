@@ -709,7 +709,7 @@ void TestArgumentHandling() {
 // ---------------------------------------------------------------------------
 
 void TestRandomFrameStream() {
-    Announce("随机测试：5000 帧随机切分喂入");
+    Announce("随机测试：100000 帧固定种子随机切分喂入（B1 ②）");
 
     std::mt19937 rng(20261101U);
     std::uniform_int_distribution<int> type_dist(0, 255);
@@ -720,7 +720,7 @@ void TestRandomFrameStream() {
     FrameCodec encoder{RdrlSpec()};
     std::vector<Frame> expected;
     std::vector<std::uint8_t> wire;
-    for (int i = 0; i < 5000; ++i) {
+    for (int i = 0; i < 100000; ++i) {
         Frame frame = MakeFrame(static_cast<std::uint8_t>(type_dist(rng)),
                                 static_cast<std::uint16_t>(flag_dist(rng)),
                                 static_cast<std::size_t>(payload_dist(rng)),

@@ -183,3 +183,13 @@
 
 - `docs/modules/relay-pipe.md`：行数 244→287、850→988、73→74；`Stream` 行号 136→149；`.build-bento-wsl`→`.build-p204`；「未提交」→ 已提交；补 `direct` 字段行与 `SplicePipe`/`relay_review` 说明。
 - `docs/modules/hub-lease.md`：状态行、`.build-bento-wsl`→`.build-p204`、安装集合区分 `go2cpp_relay`/`go2cpp_relay_pipe`、测试清单补 `test_relay_review.cpp`。
+
+## 9. B1 补测记录（2026-11-27，HEAD 46fa9f2，分支 feat/isolated）
+
+> 构建：`.build-b1`（`cmake -S . -B .build-b1 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON`）。
+> 本机 WSL2，Release；只改测试文件，未改产品代码。
+
+
+- **② 补齐（4/4 未达，降级 🟡）**：`tests/relay/test_relay_pipe.cpp:403` `TestRandomized` 增加 **100,000 次固定种子随机 PipeConfig**（种子 `0xB1C0FFEE2026`，copy_buf/queue_cap/write_timeout 随机，验证归一化不变量：queue_cap≥copy_buf、0<timeout≤24h），50,134 次被归一化。
+- 命令：`cd .build-b1 && ./go2cpp_relay_pipe_test`；`all checks passed`（含 1e8 双向 218 ms / 874.9 MiB/s）。
+- **④ 未做**：4 管道混合（慢 peer+取消+部分失败）组合用例未写；预估 0.4 人日。变异本轮未做。
