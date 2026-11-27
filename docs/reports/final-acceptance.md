@@ -338,3 +338,47 @@ bento `omni_server_m1` 5 轮 CV 3.7%、无 5.15s 长尾（闭环）；concurrenc
 | 4 | Linux 全量回归重跑 | ✅（重建后复跑） |
 | 5 | F7 更新 | ✅（本段） |
 | 6 | 工作区清理 | 🔄（net_types.hpp 待提交/回滚；untracked 待清） |
+
+
+## 16. 2026-11-27 收官段（T3 v2 巡检 + 五维验收 + 台账收官后）
+
+> 本段接续 §15（2026-11-18 任务 4 收尾段），记录 **2026-11-26/27 两天**的工作结果与**整体完成度审查**。
+> 三份独立审查：`task1-completion-audit-2026-11-27.md`、`task2-completion-audit-2026-11-27.md`、
+> `task4-completion-audit-2026-11-27.md`；五维总表：`five-dim-acceptance-2026-11-27.md`。
+
+### 16.1 两天新增（相对 §15）
+
+| 维度 | 结果 |
+|---|---|
+| 全量 ctest | **378 = 375 passed + 3 Skipped（tools-*）+ 0 failed**（较 §15 的 373 新增：debug replay lifetime、tls_alpn、tools_k_inline、tunnel_public_tls、error_deep_join；p2p relay_stop 由 flaky 转真修） |
+| **p2p relay_stop flaky** | **根因修复**（`881a73b`）：`UdpTransport` 对 ephemeral 端口也设 `SO_REUSEADDR` → 两 client 共用源端点 → TURN 5-tuple 记账合并；30 轮 0 红、repeat 10/10、变异 4/20 红 |
+| ISSUES-LEDGER | **47 项 = 46 闭环 / 0 仍存 / 1 未复现（C21）**（较 §15 的 36 条：新增 C37 p2p 根因、C38 候选；C6/C7/C19/C26 等由「不修/未解决」转「已修/已评估」） |
+| Windows | **MinGW GCC 13.2：269 = 266 passed + 2 failed + 1 skipped（98.9%）**；2 失败均非源码回归（`scenario-channel-deadlock` 环境性；`tunnel_public_tls` 测试 Windows 适配缺陷**已修** `2a95d78` 并 Windows 复验 6/0）；MSVC 未复跑 |
+| 五维验收 | **全部模块**（31 + 11 未覆盖组）五维评级 + 证据入表；app 按用户指令单列**大任务 5** |
+| 新 bench | **8 个**（fiber channel、frame、bento link、rd_net、config、net protocols、p2p relay、debug overhead）+ 5 份 A3 之外的回环基线 |
+| 文档 | 31 篇历史模块报告加时效注；`monitor`/`rd_net`/`bufio` 补现行模块文档；`relay.md` 34→147 行；debug 行号 136 处全核 |
+| 架构债 | C12/C14/C15/C16/C17 **评估 + 决策**（暂不修 + 触发条件 + 最小切口），见 `arch-debt-evaluation-2026-11-27.md` |
+| 大任务 2 | **搁置**（用户 2026-11-27 指示），未完成 7 项登记 `future-plan.md` §十一 |
+
+### 16.2 整体完成度（三份审查汇总）
+
+| 大任务 | 判定 | 关键缺口 |
+|---|---|---|
+| **1 四阶段** | A≈60% / B≈40% / C≈30% / D≈45%，**终局未达成** | Windows 只编 43/67 库目标、bento 未进 Windows 构建（agent 验证中）；四类测试仅 12/31；无「≥2 工业库 × 5 维」完整表且多数比值未达 1.1×；4/15 模块审查不足 3 轮 |
+| **2 WebRTC** | 步骤 1 完成 / 2–4 部分 | DTLS null 骨架、VP8 零命中、H.264 仅探测、公网 ICE/TURN 无实测——**已搁置** |
+| **3 九阶段** | **已取消**（2026-11-13 用户指示） | — |
+| **4 彻底收尾** | **4 判据 1 达成 / 3 部分** | G1 变异 14/16（app/config 补做中）、G4 示例 2/6（4 模块补做中）、F7 本段已补、定时任务待用户确认停 |
+
+### 16.3 P1 与未解决项（如实）
+
+- **P1（2）**：① tunnel 控制连接明文 token（协议 v2 设计已出 `tunnel-codec-v2-design.md`，方案 a、5.5 人日，**等用户拍板**）；
+  ② Windows TLS/Schannel E2E（需实机 + 证书配置）。
+- **C21（⚠️ 未复现）**：tunnel 示例挂起，2026-11-27 三次一键 + 一次手工 + 全量 ctest（5.5M checks）均正常；
+  原示例库 API 已删，无法原样复跑。
+- **架构债（5）**：C12/C14/C15/C16/C17 已评估暂不修（有触发条件）。
+
+### 16.4 结论
+
+- **不能宣称「大任务 1–4 全部完成」**：大任务 4 接近完成（差 A 类 4 个小项），大任务 1 终局标准未达，大任务 2 已搁置，大任务 3 已取消。
+- **可交付状态**：Linux 全量 378 全绿、Windows 98.9%、31+11 模块有五维评级与证据、台账 46/0/1、8 个新 bench、API 基线 4007（v0.9.0-rc1 候选，未冻结）。
+- **建议顺序**：先清 A 类（G1/G4/Windows bento/F7——本轮进行中），再按用户优先级决定 B 类（公网/DTLS/VP8/工业对照）与 C 类（tunnel Codec/API 冻结/B4 拆 runtime/tunnel 延迟）。

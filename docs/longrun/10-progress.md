@@ -3516,3 +3516,10 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   T2-6 netem/a3 门禁、T2-7 文档收尾）登记到 `docs/plans/future-plan.md` §十一，恢复条件与建议顺序一并写入。
 - 依据：`docs/reports/t3/task2-completion-audit-2026-11-27.md`（步骤 1 完成 / 2–4 部分）。
 - 其余两项审查（大任务 1/4）仍按各自报告的 A 类小项推进（G1/G4/F7/Windows bento 等）。
+
+### 2026-11-27 16:10 F7 追加 2026-11-27 收官段（任务 4 判据④）
+
+- `docs/reports/final-acceptance.md` 追加 **§16**：两天新增（ctest 378、p2p 根因、台账 46/0/1、Windows 98.9%、五维总表、
+  8 个新 bench、文档收尾、架构债评估、大任务 2 搁置）+ 三份审查汇总（大任务 1/2/4 判定）+ P1 2 项与 C21 + 结论
+  （**不能宣称大任务 1–4 全部完成**，但可交付状态成立）。
+- 任务 4 判据④ 的「F7 更新」完成；剩余「定时任务停」待用户确认。
