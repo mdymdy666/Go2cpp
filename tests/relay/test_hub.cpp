@@ -190,6 +190,54 @@ void test_close_key_reentrancy() {
     }
 }
 
+/**
+ * @brief C7：`CloseKey` 的「Lookup 为空」只在无并发 Register 时成立。
+ *
+ * 台账 C7（2026-11-27 复核）指出 `hub.hpp:387` 的旧措辞「返回时该 key 已
+ * 不可见，Lookup 保证为空」与实现矛盾：`CloseKey` 在锁外执行用户
+ * `Close()`，而 `Close()` 回调里允许重新 `Register` 同一 key（hub.hpp:386）。
+ * 现契约改为「无并发 Register 才为空；回调内 Register 会复活」，本用例固化
+ * 该语义：复活是合法行为，且再次 `CloseKey` 才收敛为空。
+ */
+void test_close_key_lookup_empty_requires_no_concurrent_register() {
+    Hub hub;
+    auto revived = std::make_shared<FakeStream>();
+    auto conn = std::make_shared<ReentrantStream>(&hub, "room:revive");
+    conn->SetExtra(revived); // Close() 回调里 Register("room:revive", revived)
+    GO2CPP_CHECK(hub.Register("room:revive", conn));
+
+    GO2CPP_CHECK(hub.CloseKey("room:revive"));
+    // 回调内重新登记 -> key 复活，CloseKey 返回后 Lookup 非空（C7 新语义）。
+    const auto after_callback = hub.Lookup("room:revive");
+    GO2CPP_CHECK(after_callback.size() == 1);
+    if (after_callback.size() == 1) {
+        GO2CPP_CHECK(after_callback[0].get() == revived.get());
+    }
+    GO2CPP_CHECK(!revived->closed());
+
+    // 第二次 CloseKey 才真正清空；此后无并发 Register，Lookup 必为空。
+    GO2CPP_CHECK(hub.CloseKey("room:revive"));
+    GO2CPP_CHECK(revived->closed());
+    GO2CPP_CHECK(hub.Lookup("room:revive").empty());
+
+    // 并发变体：CloseKey 与另一线程的 Register(同一 key) 竞争不崩溃，
+    // 且最后一次 CloseKey 必定收敛为空（之后不再有 Register）。
+    for (int round = 0; round < 100; ++round) {
+        auto owner = std::make_shared<FakeStream>();
+        GO2CPP_CHECK(hub.Register("room:race", owner));
+        std::thread racer([&hub] {
+            auto late = std::make_shared<FakeStream>();
+            (void)hub.Register("room:race", late);
+        });
+        GO2CPP_CHECK(hub.CloseKey("room:race"));
+        racer.join();
+        const bool still_present = !hub.Lookup("room:race").empty();
+        // 返回值与「关闭前是否存在」一致（此处单线程查询，无竞态）。
+        GO2CPP_CHECK(!still_present || hub.CloseKey("room:race"));
+        GO2CPP_CHECK(hub.Lookup("room:race").empty());
+    }
+}
+
 void test_lookup_snapshot_lifetime() {
     Hub hub;
     std::weak_ptr<FakeStream> weak;
@@ -484,6 +532,7 @@ int main() {
     test_close_key_closes_all_once();
     test_same_stream_under_two_keys();
     test_close_key_reentrancy();
+    test_close_key_lookup_empty_requires_no_concurrent_register();
     test_lookup_snapshot_lifetime();
     test_lookup_out_param();
     test_keys_sorted();
