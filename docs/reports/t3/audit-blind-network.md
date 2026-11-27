@@ -6,12 +6,14 @@
 
 | ID | file:line | 缺陷 | P |
 |---|---|---|---|
-| NB-1 | `src/network/http2/connection.cpp:838-841` | 收到 SETTINGS `INITIAL_WINDOW_SIZE` 时对所有流 `window += delta`，不校验结果 ≤ 2^31-1（RFC 9113 §6.9.2 要求超限即 `FLOW_CONTROL_ERROR`） | P2 |
-| NB-2 | `src/network/http2/connection.cpp:1396-1408` | `WINDOW_UPDATE` 的连接级窗口与流级窗口均直接 `+= increment`，同样不校验 2^31-1 上限——**批 1 只报了 SETTINGS，漏了这条更常走的路径** | P2 |
+| NB-1 | `src/network/http2/connection.cpp:838-841` | 收到 SETTINGS `INITIAL_WINDOW_SIZE` 时对所有流 `window += delta`，不校验结果 ≤ 2^31-1（RFC 9113 §6.9.2 要求超限即 `FLOW_CONTROL_ERROR`） | P2 ✅ 已修（C42，2026-11-27） |
+| NB-2 | `src/network/http2/connection.cpp:1396-1408` | `WINDOW_UPDATE` 的连接级窗口与流级窗口均直接 `+= increment`，同样不校验 2^31-1 上限——**批 1 只报了 SETTINGS，漏了这条更常走的路径** | P2 ✅ 已修（C42，2026-11-27） |
 | NB-3 | `src/network/http2/connection.cpp:996-1008` | HEADERS 无 END_HEADERS 时同步循环等 CONTINUATION，无组装超时；对端不发且无读超时则接收线程无限阻塞（单连接 DoS 面） | P2 |
 | NB-4 | `src/network/websocket.cpp:938` | Close 帧把含 2 字节 code 的原始 payload 赋给 `message.payload`，与 `close(code,reason)` 不对称；调用方按 reason 解析会多 2 字节 | P3 |
 
 P0=0，P1=0。
+
+> **修复状态（C42，2026-11-27）**：NB-1 / NB-2 已修。`src/network/http2/connection.cpp` 新增 `kMaxFlowControlWindow`（2^31-1）与累加前预检：SETTINGS 变更（§6.9.2）与连接级 `WINDOW_UPDATE`（§6.9.1）超限 → `GOAWAY(FLOW_CONTROL_ERROR)` + 关闭连接；流级 `WINDOW_UPDATE` 超限 → `RST_STREAM(FLOW_CONTROL_ERROR)` + 关闭该流（连接存活）。测试 `tests/network/test_connection.cpp` 场景 12（正常增量 + 三处溢出），变异（上限常量提到 int64 max）13 条断言红 → 还原绿；`.build-h2fix`（Release）`go2cpp_connection_test` failures=0。
 
 ## 二、与批 1 对比
 
@@ -22,3 +24,5 @@ P0=0，P1=0。
 ## 三、结论
 
 独立复核未发现 P1，批 1 的 network P1=0 可采纳；补 1 条 P2（WINDOW_UPDATE 上限）并纠正 1 条误报（N-3）。
+
+- **补充（C42，2026-11-27）**：NB-1/NB-2 已修并加入回归，详见上节「修复状态」。

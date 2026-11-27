@@ -162,6 +162,7 @@
 - 复跑稳定性：最终验收窗口（loadavg 1.14/0.87/1.01）复跑 ws **133134.17 msg/s**（CV 0.81%）、sse **2143.31 MB/s**（CV 1.41%）、h2-headers **747.82 ns/op**（CV 1.63%）、h2-data **52.29 ns/op**（CV 1.76%），与上表偏差 ≤3%
 - 历史参考：`test_http2_stress` 的 p50 1.23µs/p90 1.54µs/p99 1.92µs（`docs/modules/http2.md` §5.3，MemoryTransport 端到端）仍可作为高层对照
 - 仍无基准：HTTP/3（`GO2CPP_WITH_PICOQUIC=OFF`，未编译）与 HTTP/2 真实 TLS/ALPN 端到端压测（专项）；本表已覆盖 ws 收发与 h2 协议层编解码成本，不再是「无数字」
+- C42（2026-11-27）：窗口 2^31-1 上限预检只位于 `WINDOW_UPDATE`/`SETTINGS` 处理分支（每次一次整型比较），不在 DATA 收发热路径；上表 h2-headers/h2-data 数字不受影响（§8.2）
 
 ---
 
@@ -384,6 +385,19 @@ examples/network/build_and_run.sh
 `hpack-order: rejection carries reason`、`bad-request: 400 status line`、
 `bad-request: explicit Connection: close header` 共 **5 failures**；还原后
 `[api-t3] all checks passed`，ctest 10/10。D6/D11 为文档/死代码清理，无行为可变异，已在表中注明。
+
+---
+
+## 8.2 补充修复：HTTP/2 窗口 2^31-1 上限（C42，2026-11-27）
+
+盲复核 NB-1/NB-2（P2）指出 `SETTINGS_INITIAL_WINDOW_SIZE` 与 `WINDOW_UPDATE` 的三个窗口累加点缺少 RFC 9113 §6.9.1/§6.9.2 的上限校验。已在 `src/network/http2/connection.cpp` 修复：
+
+- 新增 `kMaxFlowControlWindow = 0x7FFFFFFF`，所有累加前判 `window > 2^31-1 - increment`（先判后加，失败事件不改状态）；
+- 连接级 `WINDOW_UPDATE` 超限 → `GOAWAY(FLOW_CONTROL_ERROR)` + `kClosed`；
+- 流级 `WINDOW_UPDATE` 超限 → `RST_STREAM(FLOW_CONTROL_ERROR)` + 关闭该流（连接继续可用）；
+- SETTINGS 变更使任一发送窗口超限 → `GOAWAY(FLOW_CONTROL_ERROR)` + `kClosed`（§6.9.2 连接错误）。
+
+**验证**：`tests/network/test_connection.cpp` 场景 12（`wo1/wo2/wo3`：正常增量、流级溢出、连接级溢出、SETTINGS 溢出）；`.build-h2fix`（Release）`go2cpp_connection_test` failures=0，`ctest -R 'http2|network'` 8/8、`ctest -R 'rpc|websocket'` 8/8；HTTP/2 核心单测 `connection|frame|hpack|stream_state` 4/4。**变异**：上限常量改 `0x7FFFFFFFFFFFFFFF` → 13 条断言红 → 还原绿。
 
 ---
 

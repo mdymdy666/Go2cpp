@@ -39,6 +39,9 @@ namespace {
 constexpr char kClientPreface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 constexpr std::size_t kClientPrefaceLength = sizeof(kClientPreface) - 1;
 
+/// RFC 9113 §6.9.1：流控窗口（连接级与流级）的绝对上限是 2^31-1 字节。
+constexpr std::int64_t kMaxFlowControlWindow = 0x7FFFFFFF;
+
 /// RFC 3986 §3.1：scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )。
 bool IsValidSchemeValue(const std::string& value) {
     if (value.empty()) return false;
@@ -835,6 +838,27 @@ ConnStatus Connection::ApplyPeerSettings(const SettingsFrame& settings,
                 // 连接级窗口 m_remote_window **不**受影响。
                 const auto delta = static_cast<std::int64_t>(entry.value) -
                                    static_cast<std::int64_t>(m_peer_initial_window_size);
+                // RFC 9113 §6.9.2：如果本次变更让任何流窗口超过 2^31-1，
+                // 接收方必须报**连接级** FLOW_CONTROL_ERROR。旧实现直接累加，
+                // 窗口会越过协议上限，后续所有流控算术失去意义。
+                // 预检必须放在修改 m_peer_initial_window_size / 窗口之前：
+                // 失败时保持内部状态不变（失败事件不改状态的不变量）。
+                if (delta > 0) {
+                    for (const auto& [stream_id, window] : m_stream_remote_window) {
+                        if (window > kMaxFlowControlWindow - delta) {
+                            if (error != nullptr) {
+                                *error =
+                                    "SETTINGS_INITIAL_WINDOW_SIZE 使流窗口超过 "
+                                    "2^31-1（FLOW_CONTROL_ERROR）: stream " +
+                                    std::to_string(stream_id);
+                            }
+                            // 连接错误：发 GOAWAY 并关闭连接，不再处理后续帧。
+                            (void)SendGoAway(ErrorCode::kFlowControlError, nullptr);
+                            m_state = ConnState::kClosed;
+                            return ConnStatus::kProtocolError;
+                        }
+                    }
+                }
                 m_peer_initial_window_size = static_cast<std::int64_t>(entry.value);
                 for (auto& [stream_id, window] : m_stream_remote_window) {
                     (void)stream_id;
@@ -1391,8 +1415,25 @@ ConnStatus Connection::ReadEvent(IncomingEvent* out, std::string* error) {
             if (ParseWindowUpdate(frame, &update, error) != FrameStatus::kOk) {
                 return ConnStatus::kProtocolError;
             }
-            // 流控：对端给了额度
+            // 流控：对端给了额度。RFC 9113 §6.9.1：任何方向的窗口都**不得**
+            // 超过 2^31-1；一旦超出，必须报 FLOW_CONTROL_ERROR，且**不能**
+            // 先把增量加上去（否则窗口永久越界，后续算术全部失真）：
+            // - 连接级（stream 0）→ GOAWAY(FLOW_CONTROL_ERROR) + 关闭连接；
+            // - 流级 → RST_STREAM(FLOW_CONTROL_ERROR) + 关闭该流，连接继续可用。
             if (update.stream_id == 0) {
+                if (m_remote_window >
+                    kMaxFlowControlWindow - static_cast<std::int64_t>(update.increment)) {
+                    if (error != nullptr) {
+                        *error =
+                            "WINDOW_UPDATE 使连接窗口超过 2^31-1"
+                            "（FLOW_CONTROL_ERROR）: " +
+                            std::to_string(m_remote_window) + " + " +
+                            std::to_string(update.increment);
+                    }
+                    (void)SendGoAway(ErrorCode::kFlowControlError, nullptr);
+                    m_state = ConnState::kClosed;
+                    return ConnStatus::kProtocolError;
+                }
                 m_remote_window += static_cast<std::int64_t>(update.increment);
             } else {
                 auto it = m_stream_remote_window.find(update.stream_id);
@@ -1410,6 +1451,30 @@ ConnStatus Connection::ReadEvent(IncomingEvent* out, std::string* error) {
                                  std::to_string(update.stream_id);
                     }
                     return ConnStatus::kProtocolError;
+                }
+                if (it->second >
+                    kMaxFlowControlWindow - static_cast<std::int64_t>(update.increment)) {
+                    if (error != nullptr) {
+                        *error =
+                            "WINDOW_UPDATE 使流窗口超过 2^31-1"
+                            "（FLOW_CONTROL_ERROR）: stream " +
+                            std::to_string(update.stream_id);
+                    }
+                    // 流错误：同步关闭状态机 + 写 RST_STREAM；连接本身不受影响。
+                    auto* machine = StreamFor(update.stream_id);
+                    if (machine != nullptr) {
+                        (void)machine->SendRstStream();
+                    }
+                    const auto rst_status = WriteFrame(
+                        MakeRstStream(update.stream_id, ErrorCode::kFlowControlError),
+                        error);
+                    if (rst_status != ConnStatus::kOk) {
+                        return rst_status;
+                    }
+                    out->kind = IncomingEvent::Kind::kRstStream;
+                    out->stream_id = update.stream_id;
+                    out->error_code = ErrorCode::kFlowControlError;
+                    return ConnStatus::kOk;
                 }
                 it->second += static_cast<std::int64_t>(update.increment);
             }

@@ -1,7 +1,7 @@
 # 模块问题台账：正确性 / 安全 / 性能（2026-11-18，18/31 模块已验收）
 
 > **状态核对（2026-11-27，HEAD 123c26f）**：逐条按代码/测试/cmake 复核；已修项标 ✅ 并给 file:line 证据；无法判定标 ⚠️ 待复现。
-> **复核统计（51 项，2026-11-27 收官）**：✅ 已闭环 50 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C41 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复；C38 = rpc_websocket wss 偶发（已修）；C39 = storage 坏 WAL batch 整库不可打开（已修，`a7dea83`）；C40 = tunnel mux P1×2（half-close + CLOSE code）已修，2026-11-27 新增；C41 = debug 事件暂存槽 owner 裸指针跨实例 UAF 已修（ASan 红→绿），2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
+> **复核统计（52 项，2026-11-27 收官）**：✅ 已闭环 51 / ❌ 仍存 0 / ⚠️ 待复现 1（C1–C42 + P1–P5 + B1–B5；C37 = p2p relay_stop 根因修复；C38 = rpc_websocket wss 偶发（已修）；C39 = storage 坏 WAL batch 整库不可打开（已修，`a7dea83`）；C40 = tunnel mux P1×2（half-close + CLOSE code）已修，2026-11-27 新增；C41 = debug 事件暂存槽 owner 裸指针跨实例 UAF 已修（ASan 红→绿），2026-11-27 新增；C42 = HTTP/2 WINDOW_UPDATE/SETTINGS 窗口 2^31-1 上限校验已修，2026-11-27 新增；D1–D4 设计性开销维持已记录，不计入三态）。
 > **「仍存」的完成口径**：①可修缺陷 → 修（红→绿）；②架构债（C12/C14/C15/C16/C17）→ 评估报告 + 决策（暂不修/最小切口）；③设计性/环境归因（C10/P3/P4/P5）→ 文档化闭环；④bench 缺口（B1/B4/B5）→ 补目标或实测；⑤app 随大任务 5。✅ 已闭环含「已修」「已记录（设计性/归因）」。
 > 相较当日首次复核（26/17/3），新增关闭：C7（文档不一致澄清）、C19（三项低危修复）、B2（config bench）、B3（persistence_bench 实跑）、P1（json 快路径 A/B 2.09×）、P2（bento 帧比值 2.74×/2.61× 无退化）；仅剩 C21（tunnel 示例挂起原因未定位）待复现。
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
@@ -49,6 +49,7 @@
 | C20 | relay | 队列容量加法溢出（低危不可达） | ✅ 已修（84257bb QueueHasRoom 饱和检查） |
 | C21 | tunnel | 端到端示例运行挂起已回退（原因未定位） | ⚠️ 未复现（2026-11-27 @5ad0657：3 次一键 + 1 次手工，回环/无 TLS，60s 硬超时均正常；tunnel 全量 ctest **3/3 passed**（107.11 s，含 5.5M checks、tunnel_api、tunnel_public_tls）；原示例已删除无法原样复跑，保留记录；tunnel 报告 §8.5.5） |
 | C22 | json | 数组快路径优化因尾逗号语义回归已回滚 | ✅ 已修（5f7e549 数组快路径重做，236 checks） |
+| C42 | **network** | D 阶段盲复核 NB-1/NB-2（P2）：HTTP/2 `SETTINGS_INITIAL_WINDOW_SIZE` 与 `WINDOW_UPDATE` 的连接级/流级窗口直接累加，未校验 RFC 9113 §6.9.1/§6.9.2 的 2^31-1 上限（超限应报 `FLOW_CONTROL_ERROR`） | ✅ **已修（2026-11-27）**：`src/network/http2/connection.cpp` 新增 `kMaxFlowControlWindow`（2^31-1）预检（累加前判 `window > 2^31-1 - increment`）：连接级 WINDOW_UPDATE 发 GOAWAY + 置 `kClosed`；流级发 RST_STREAM(FLOW_CONTROL_ERROR) 并关闭该流（连接存活）；SETTINGS 变更发 GOAWAY（连接错误）。**证据**：`tests/network/test_connection.cpp` 场景 12 覆盖正常增量 + 三处溢出（`wo1/wo2/wo3`），`.build-h2fix`（Release）`go2cpp_connection_test` failures=0；变异（上限常量提到 int64 max）→ 13 条断言红 → 还原绿；`ctest -R 'http2|network'` 8/8、`ctest -R 'rpc|websocket'` 8/8（http2 被 rpc 使用，无回归） |
 
 ## 二、性能问题
 

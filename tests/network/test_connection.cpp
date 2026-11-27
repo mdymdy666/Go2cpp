@@ -649,6 +649,213 @@ void ScenarioFlowControl() {
 
 
 // ---------------------------------------------------------------------------
+// 场景 12：流控窗口上限（RFC 9113 §6.9.1 / §6.9.2）
+// ---------------------------------------------------------------------------
+void ScenarioWindowOverflow() {
+    constexpr std::uint32_t kMaxWindow = 0x7FFFFFFFU;
+    std::string error;
+    ConnectionConfig config;
+
+    // 起一对已握手的连接（server 先收 preface + SETTINGS）。
+    const auto make_pair = [&error, &config](MemoryTransport* ct, MemoryTransport* st,
+                                             Connection** client_out,
+                                             Connection** server_out) {
+        std::vector<std::uint8_t> in(kPreface, kPreface + kPrefaceLen);
+        const auto settings = PeerSettings();
+        in.insert(in.end(), settings.begin(), settings.end());
+        st->PushInbound(in);
+        auto* server = new Connection(st, Role::kServer, config);
+        if (server->Handshake(&error) != ConnStatus::kOk) return false;
+        ct->PushInbound(st->TakeOutbound());
+        auto* client = new Connection(ct, Role::kClient, config);
+        if (client->Handshake(&error) != ConnStatus::kOk) return false;
+        *client_out = client;
+        *server_out = server;
+        return true;
+    };
+
+    // 取字节流里最后一帧指定类型的帧头与 payload。
+    const auto last_frame = [](const std::vector<std::uint8_t>& bytes, FrameType type,
+                               FrameHeader* header_out,
+                               std::vector<std::uint8_t>* payload_out) {
+        std::size_t offset = 0;
+        bool found = false;
+        while (offset + kFrameHeaderSize <= bytes.size()) {
+            FrameHeader header{};
+            if (DecodeFrameHeader(bytes.data() + offset, bytes.size() - offset,
+                                  &header) != FrameStatus::kOk) {
+                break;
+            }
+            const std::size_t total = kFrameHeaderSize + header.length;
+            if (offset + total > bytes.size()) break;
+            if (header.type == type) {
+                *header_out = header;
+                payload_out->assign(
+                    bytes.begin() + static_cast<std::ptrdiff_t>(offset + kFrameHeaderSize),
+                    bytes.begin() + static_cast<std::ptrdiff_t>(offset + total));
+                found = true;
+            }
+            offset += total;
+        }
+        return found;
+    };
+
+    const auto payload_u32_at = [](const std::vector<std::uint8_t>& payload,
+                                   std::size_t at) {
+        return (static_cast<std::uint32_t>(payload[at]) << 24) |
+               (static_cast<std::uint32_t>(payload[at + 1]) << 16) |
+               (static_cast<std::uint32_t>(payload[at + 2]) << 8) |
+               static_cast<std::uint32_t>(payload[at + 3]);
+    };
+
+    // ---------- 情况 1：流级溢出 -> RST_STREAM，连接存活 ----------
+    {
+        MemoryTransport ct;
+        MemoryTransport st;
+        Connection* client = nullptr;
+        Connection* server = nullptr;
+        Check(make_pair(&ct, &st, &client, &server), "wo1 handshake failed");
+        if (client != nullptr) {
+            std::uint32_t sid = 0;
+            Check(client->StartRequest({{":method", "POST"}, {":path", "/wo1"},
+                                        {":authority", "h"}},
+                                       false, &sid, &error) == ConnStatus::kOk,
+                  "wo1 StartRequest failed");
+            // 正常增量仍工作：连接级 +1000、流级 +1000。
+            ct.PushInbound(Bytes(MakeWindowUpdate(0, 1000)));
+            ct.PushInbound(Bytes(MakeWindowUpdate(sid, 1000)));
+            IncomingEvent ev;
+            int normal_updates = 0;
+            for (int i = 0; i < 8 && normal_updates < 2; ++i) {
+                if (client->ReadEvent(&ev, &error) != ConnStatus::kOk) break;
+                if (ev.kind == IncomingEvent::Kind::kWindowUpdate) ++normal_updates;
+            }
+            Check(normal_updates == 2, "wo1 normal WINDOW_UPDATE must still work");
+            ct.TakeOutbound();
+            // 流窗口 66535 + 2^31-1 越界。
+            ct.PushInbound(Bytes(MakeWindowUpdate(sid, kMaxWindow)));
+            bool got_rst = false;
+            ConnStatus status = ConnStatus::kOk;
+            for (int i = 0; i < 4; ++i) {
+                status = client->ReadEvent(&ev, &error);
+                if (status != ConnStatus::kOk) break;
+                if (ev.kind == IncomingEvent::Kind::kRstStream) {
+                    got_rst = true;
+                    Check(ev.stream_id == sid, "wo1 RST targets the stream");
+                    Check(ev.error_code == ErrorCode::kFlowControlError,
+                          "wo1 RST carries FLOW_CONTROL_ERROR");
+                    break;
+                }
+            }
+            Check(status == ConnStatus::kOk,
+                  "wo1 stream overflow must not kill the connection");
+            Check(got_rst, "wo1 stream overflow must emit RST_STREAM");
+            Check(client->state() == ConnState::kOpen, "wo1 connection stays open");
+            FrameHeader header{};
+            std::vector<std::uint8_t> payload;
+            Check(last_frame(ct.TakeOutbound(), FrameType::kRstStream, &header, &payload),
+                  "wo1 must write RST_STREAM");
+            Check(header.stream_id == sid, "wo1 RST frame stream id");
+            Check(payload.size() == 4 &&
+                      payload_u32_at(payload, 0) ==
+                          static_cast<std::uint32_t>(ErrorCode::kFlowControlError),
+                  "wo1 RST frame error code");
+            // 连接仍可用：新流可以正常创建。
+            std::uint32_t sid2 = 0;
+            Check(client->StartRequest({{":method", "GET"}, {":path", "/ok"},
+                                        {":authority", "h"}},
+                                       true, &sid2, &error) == ConnStatus::kOk,
+                  "wo1 connection must accept a new stream");
+            delete client;
+            delete server;
+        }
+    }
+
+    // ---------- 情况 2：连接级溢出 -> GOAWAY + 断连 ----------
+    {
+        MemoryTransport ct;
+        MemoryTransport st;
+        Connection* client = nullptr;
+        Connection* server = nullptr;
+        Check(make_pair(&ct, &st, &client, &server), "wo2 handshake failed");
+        if (client != nullptr) {
+            std::uint32_t sid = 0;
+            Check(client->StartRequest({{":method", "POST"}, {":path", "/wo2"},
+                                        {":authority", "h"}},
+                                       false, &sid, &error) == ConnStatus::kOk,
+                  "wo2 StartRequest failed");
+            ct.TakeOutbound();
+            ct.PushInbound(Bytes(MakeWindowUpdate(0, kMaxWindow)));
+            IncomingEvent ev;
+            // 握手后缓冲区里可能还有 SETTINGS/ACK 事件帧，读到错误为止。
+            ConnStatus status = ConnStatus::kOk;
+            for (int i = 0; i < 8; ++i) {
+                status = client->ReadEvent(&ev, &error);
+                if (status != ConnStatus::kOk) break;
+            }
+            Check(status == ConnStatus::kProtocolError,
+                  "wo2 connection overflow must fail the connection");
+            Check(!error.empty(), "wo2 must explain itself");
+            Check(client->state() == ConnState::kClosed,
+                  "wo2 connection must be closed");
+            FrameHeader header{};
+            std::vector<std::uint8_t> payload;
+            Check(last_frame(ct.TakeOutbound(), FrameType::kGoAway, &header, &payload),
+                  "wo2 must write GOAWAY");
+            Check(payload.size() >= 8 &&
+                      payload_u32_at(payload, 4) ==
+                          static_cast<std::uint32_t>(ErrorCode::kFlowControlError),
+                  "wo2 GOAWAY carries FLOW_CONTROL_ERROR");
+            delete client;
+            delete server;
+        }
+    }
+
+    // ---------- 情况 3：SETTINGS 变更导致流窗口溢出 -> GOAWAY ----------
+    {
+        MemoryTransport ct;
+        MemoryTransport st;
+        Connection* client = nullptr;
+        Connection* server = nullptr;
+        Check(make_pair(&ct, &st, &client, &server), "wo3 handshake failed");
+        if (client != nullptr) {
+            std::uint32_t sid = 0;
+            Check(client->StartRequest({{":method", "POST"}, {":path", "/wo3"},
+                                        {":authority", "h"}},
+                                       false, &sid, &error) == ConnStatus::kOk,
+                  "wo3 StartRequest failed");
+            // 先 +1000 把流窗口抬到 66535，再让 SETTINGS 初始窗口变成 2^31-1。
+            ct.PushInbound(Bytes(MakeWindowUpdate(sid, 1000)));
+            IncomingEvent ev;
+            for (int i = 0; i < 4; ++i) {
+                if (client->ReadEvent(&ev, &error) != ConnStatus::kOk) break;
+                if (ev.kind == IncomingEvent::Kind::kWindowUpdate) break;
+            }
+            ct.TakeOutbound();
+            ct.PushInbound(Bytes(MakeSettings(
+                {{static_cast<std::uint16_t>(SettingsId::kInitialWindowSize), kMaxWindow}})));
+            const auto status = client->ReadEvent(&ev, &error);
+            Check(status == ConnStatus::kProtocolError,
+                  "wo3 SETTINGS overflow must fail the connection");
+            Check(!error.empty(), "wo3 must explain itself");
+            Check(client->state() == ConnState::kClosed,
+                  "wo3 connection must be closed");
+            FrameHeader header{};
+            std::vector<std::uint8_t> payload;
+            Check(last_frame(ct.TakeOutbound(), FrameType::kGoAway, &header, &payload),
+                  "wo3 must write GOAWAY");
+            Check(payload.size() >= 8 &&
+                      payload_u32_at(payload, 4) ==
+                          static_cast<std::uint32_t>(ErrorCode::kFlowControlError),
+                  "wo3 GOAWAY carries FLOW_CONTROL_ERROR");
+            delete client;
+            delete server;
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
 // 场景 11：header 大小上限（防 CONTINUATION 泛滥与 HPACK 解压炸弹）
 // ---------------------------------------------------------------------------
 void ScenarioHeaderLimits() {
@@ -806,6 +1013,8 @@ int main() {
     ScenarioFlowControl();
     std::printf("[conn][场景11] header 大小上限\n");
     ScenarioHeaderLimits();
+    std::printf("[conn][场景12] 流控窗口上限（RFC 9113 6.9.1/6.9.2）\n");
+    ScenarioWindowOverflow();
 
     if (g_failures == 0) {
         std::printf("\n[conn] failures=0\n");
