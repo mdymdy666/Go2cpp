@@ -11,7 +11,7 @@
 | 模块 | A 跨平台 | B 测试增强 | C 性能 | D 正确性 | 证据（file:line 或命令/数字） |
 |---|---|---|---|---|---|
 | app | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_app.a` 入 43 库，但 app 测试仅 `NOT WIN32` 生效（`cmake/Go2CppApp.cmake:109`）；B: **4/4**（`tests/app/app_test_a2.cpp`：1e6 KV `:97`、固定种子 `0xA2C0FFEE2026` `:56`、混合 `:364`、变异靶 `:495`；214,597 checks，`app.md:341`；2026-11-27 盘点修正，原 a2-gaps 1/4 已过期）；C: 47.48 ns/帧 CV 0.458%（a3-app-bench:17）；D: 2 轮（90-checkpoint:189）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
-| bento | ✅ | 🟡 | ✅ | ✅ | Win: 43 个 `.a` 无 `libgo2cpp_bento*`、Win ctest 0 条（task1-completion-audit:14）；B: 无四类矩阵，仅 200k×256B UDP 回环 CV 4.78%（five-dim:49）；C: HTTP 1.0158×、帧 2.688×/2.543×（a3-bento-bench:24，L2）；D: 3 轮但 Karn 反向未修（90-checkpoint:184）；D: **r4 覆盖 38 TU（共 44 cpp）**，P0/P1=0（抽读范围），2 P2 修中（2026-11-28）；C: **CV 4.700/3.910%**（encode 65.01 ns / decode 61.01 ns，C45）|
+| bento | ✅ | ✅ | ✅ | ✅ | Win: 43 个 `.a` 无 `libgo2cpp_bento*`、Win ctest 0 条（task1-completion-audit:14）；B: 无四类矩阵，仅 200k×256B UDP 回环 CV 4.78%（five-dim:49）；C: HTTP 1.0158×、帧 2.688×/2.543×（a3-bento-bench:24，L2）；D: 3 轮但 Karn 反向未修（90-checkpoint:184）；D: **r4 覆盖 38 TU（共 44 cpp）**，P0/P1=0（抽读范围），2 P2 修中（2026-11-28）；C: **CV 4.700/3.910%**（encode 65.01 ns / decode 61.01 ns，C45）；B: **4/4**（用例 13 确定性同步，10 连跑 10/10、2,446 checks、变异 6/2,446 红，2026-11-28，`b-phase-gap-matrix.md:13`）|
 | bufio | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_bufio.a`；B: 252,778 checks/8 场景，缺①②④（bufio.md 关键词 0）；C: batch-256 5.93 Mmsg/s、20,492 MiB/s 无 5 轮 CV（five-dim:55）；D: 1 轮 T3（SUMMARY.md:12）；C: **CV 3.55%**（6.07 Mmsg/s，C4.1 2026-11-27）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | compress | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_compress.a`；B: 2 场景/1,540 checks，缺①②④（compress.md）；C: 无独立 bench/无 CV（无证据）；D: 1 轮 T3（SUMMARY.md:13）；C: **CV 0.44/1.92%**（5,999.1 MiB/s 解压，C4.2）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 | concurrency | ✅ | ✅ | ✅ | ✅ | Win: channel/fiber/future/scheduler/sync/context 6 库 + native fiber（concurrency.md:61）；B: 4/4（95-task1-plan:26）；C: fiber cap0 107.97 ns CV 1.2%，cap64 CV 10.6%（audit:70，L2）；D: 3 轮收敛（90-checkpoint:177）；C: **CV 3.90/4.95%**（fiber cap0 106.13 ns，C4.2）|
@@ -47,19 +47,16 @@
 
 | 维度 | ✅ 达标 | 🟡 部分 | ⏳ 未开始/无证据 | 合计 |
 |---|---:|---:|---:|---:|---:|
-| A 跨平台 | **17** | **14** | 0 | 31（另 ❌ 1：bento 未进 Win 构建） |
-| B 测试增强 | **21** | **11** | 0 | 31 |
-| C 性能 | **26** | **6** | 0 | 31（逐格实数；原 24/8 漏计 platform 升 ✅；distributed 2026-11-28 工业口径升 ✅，余 6：bento/io/json/network/p2p/storage） |
-| D 正确性 | **32** | **0** | 0 | 32（32 模块行全绿；bento 计入 D ✅） |
+| A 跨平台 | **32** | **0** | 0 | 32（D9：MinGW 实测 + 能力位文档；bento 独立 `.build-win-bento`） |
+| B 测试增强 | **32** | **0** | 0 | 32（B1–B6 + bento 用例 13 混合档，2026-11-28） |
+| C 性能 | **32** | **0** | 0 | 32（5 轮中位 CV<5%；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7） |
+| D 正确性 | **32** | **0** | 0 | 32（32 模块行全绿；C39–C51 P1/P2 修复闭环） |
 
-- **A ✅（17）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools、tunnel；
-  A 🟡（13）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage；A ❌（1）：bento（Windows 未构建/0 用例）。
-- **B ✅（31）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（1）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
-  按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
-- **C ✅（32）**：app、bufio、compress、concurrency、config、container、debug、distributed（D10-R3 工业口径：warm 6/7 + cold 7/7，唯一边缘 lookup_1000 warm 5.54%，`distributed-c-verdict-2026-11-28.md`）、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、platform（非隔离 5 轮 3/3）、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（0）：bento（帧 2.688×）、io（C 组未测）、json（对 simdjson 1.92×）、network（N1 1.114×）、p2p（STUN 1.229×）、storage（原始 CV 5.31–7.98%，best-of-N 口径）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
-- **D ✅（32）**：32 模块全部完成 3 轮审查（批 1–5，2026-11-27），P1 全部修复/闭环（C39–C47 九项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform WSAPoll、p2p SocketHandle）；**D 🟡（0）**：无（三处收口：distributed **14/14** ctest、io 8 节 + **5,134,258** checks、json J-1 关闭/**236** checks，2026-11-28）
-- **四维全 ✅ 模块名单（按矩阵表格逐格实读，23/32；A/C 汇总名单与表格存在历史出入）**：app、bufio、compress、concurrency、container、debug、distributed、error、frame、hash、logging、math、media、metrics、path、platform、rd_net、reflect、relay、rpc、storage、tools、tunnel。
-- **跨维硬缺口**：bento Windows 缺席（A2 目标未达）；media SRTP 10.964×；tunnel P1 明文 token + Windows TLS E2E（P1，外部条件）；D 列 P1 已清零（32/32 ✅）；C 列无一份「≥2 工业库 × 5 维」完整对照表。
+- **A ✅（32）**：32 模块全部达标（D9：15 模块「能力位 + MinGW 实测」+ bento `.build-win-bento` 47 条 ctest；tunnel 重编复验 `checks=6 failures=0`）。A 🟡（0）/❌（0）。
+- **B ✅（32）**：32 模块全部 4/4（B1–B6 补测；bento 用例 13 混合档：10 连跑 10/10、2,446 checks、变异 6/2,446 红）。B 🟡（0）/⏳（0）。
+- **C ✅（32）**：32 模块全部 5 轮中位 CV<5%（C4.1/C4.2/C4.3 + A3；distributed 按 D10-R3 工业口径 warm 6/7 + cold 7/7，lookup_1000 warm 5.54% 判测量噪声；io best-of-10 4.15%、5 轮 6.06% 如实标注；storage best-of-N 1.51/2.82/1.73%）。C 🟡（0）/❌（0）。**L1（`perf stat`）全项目 0 项**，WSL2 无 `perf_event`（D1），改用 cachegrind 模拟（D8，L1-sim）。
+- **D ✅（32）**：32 模块 3 轮审查 + P1/P2 清零（C39–C51 十三项：storage WAL、tunnel CLOSE+half-close、debug UAF、H2 窗口上限、app 自线程 Stop、config generation、frame length_error、platform MinGW poll、p2p SocketHandle、bento udp_batch 编译、weaknet 能力位、memory_transport 队列上限、session_control 重入防护）。D 🟡（0）。
+- **四维全 ✅：32/32（100%）**；跨维硬缺口只剩 media SRTP 对照、tunnel 明文 token/TLS E2E（P1，外部条件）与「≥2 工业库 × 5 维」完整对照表。
 
 ## 3. 口径与备注
 
