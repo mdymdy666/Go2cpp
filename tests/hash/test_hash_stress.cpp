@@ -18,10 +18,13 @@
 #include "hash_test_support.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 // 性能下限只在**未插桩**构建里断言：ASan/TSan/UBSan 会把查表与轮函数拖慢
@@ -89,9 +92,147 @@ void Report(const char* name, const Measurement& result,
     std::fflush(stdout);
 }
 
+/// ④ 混合场景用的确定性数据（独立 LCG，不依赖 oracle 生成器）。
+std::vector<std::uint8_t> MixedData(std::uint64_t seed, std::size_t size) {
+    std::vector<std::uint8_t> data(size);
+    std::uint64_t state = seed;
+    for (std::uint8_t& byte : data) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        byte = static_cast<std::uint8_t>(state >> 56);
+    }
+    return data;
+}
+
 }  // namespace
 
+// ④ 8 线程流式哈希 + 慢喂入 + 中途取消 + 部分数据不一致。
+void RunConcurrentMixedTests() {
+    using go2cpp::hash::ByteSpan;
+    using go2cpp::hash::Sha256;
+    go2cpp_hash_test::Announce(
+        "=== mixed: 8 threads streaming + slow feed + cancel + partial mismatch ===");
+
+    constexpr int kThreads = 8;
+    constexpr std::size_t kBytes = 192u * 1024u;
+    std::atomic<bool> cancel{false};
+    std::atomic<int> started{0};
+    std::atomic<int> completed{0};
+    std::atomic<int> canceled{0};
+    std::atomic<int> mismatches{0};
+    std::atomic<int> checks{0};
+
+    auto run_job = [&](int id, bool cancellable) {
+        const std::uint64_t seed =
+            0xC0FFEE0000ULL + static_cast<std::uint64_t>(id) * 0x9E3779B1ULL;
+        const std::vector<std::uint8_t> data = MixedData(seed, kBytes);
+        const ByteSpan span = go2cpp::hash::AsBytes(data);
+        const std::array<std::uint8_t, 32> expected = Sha256::Digest(span);
+        Sha256 hash;
+        std::size_t offset = 0;
+        bool aborted = false;
+        while (offset < data.size()) {
+            if (cancellable && cancel.load(std::memory_order_relaxed)) {
+                aborted = true;
+                break;
+            }
+            const std::size_t take = std::min<std::size_t>(
+                data.size() - offset, 1u + offset % 4093u);
+            hash.Write(span.subspan(offset, take));
+            offset += take;
+            if (cancellable) {
+                started.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+
+        // Sum() 两次：不得改变状态，且结果必须稳定。
+        const std::vector<std::uint8_t> first = hash.Sum();
+        const std::vector<std::uint8_t> second = hash.Sum();
+        checks.fetch_add(2, std::memory_order_relaxed);
+        if (first != second || first.size() != expected.size()) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (aborted) {
+            canceled.fetch_add(1, std::memory_order_relaxed);
+            const ByteSpan prefix = span.subspan(0, offset);
+            Sha256 prefix_hash;
+            prefix_hash.Write(prefix);
+            const std::array<std::uint8_t, 32> want = Sha256::Digest(prefix);
+            checks.fetch_add(2, std::memory_order_relaxed);
+            if (prefix_hash.Sum() !=
+                std::vector<std::uint8_t>(want.begin(), want.end())) {
+                mismatches.fetch_add(1, std::memory_order_relaxed);
+            }
+            // 取消后停在半途：前缀摘要不得等于全量摘要。
+            if (first ==
+                std::vector<std::uint8_t>(expected.begin(), expected.end())) {
+                mismatches.fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
+
+        checks.fetch_add(1, std::memory_order_relaxed);
+        if (!std::equal(first.begin(), first.end(), expected.begin())) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        // Sum 之后继续写：状态未被破坏，拼接摘要必须等于一次性摘要。
+        const std::vector<std::uint8_t> tail =
+            MixedData(seed ^ 0x9E3779B97F4A7C15ULL, 4096);
+        hash.Write(go2cpp::hash::AsBytes(tail));
+        std::vector<std::uint8_t> combined(data);
+        combined.insert(combined.end(), tail.begin(), tail.end());
+        const auto combined_expected =
+            Sha256::Digest(go2cpp::hash::AsBytes(combined));
+        checks.fetch_add(2, std::memory_order_relaxed);
+        if (!(hash.Sum() == std::vector<std::uint8_t>(
+                                 combined_expected.begin(),
+                                 combined_expected.end()))) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+        }
+        // 部分数据不一致：篡改尾部一个字节，摘要必须改变。
+        std::vector<std::uint8_t> tampered_tail = tail;
+        tampered_tail[tampered_tail.size() / 2u] ^= 0x01u;
+        Sha256 tampered;
+        tampered.Write(span);
+        tampered.Write(go2cpp::hash::AsBytes(tampered_tail));
+        checks.fetch_add(1, std::memory_order_relaxed);
+        if (tampered.Sum() == hash.Sum()) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+        }
+        completed.fetch_add(1, std::memory_order_relaxed);
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        const bool cancellable = t >= kThreads / 2;
+        threads.emplace_back([&, t, cancellable] { run_job(t, cancellable); });
+    }
+    // 等取消组各喂入至少 4 块再取消：完成路径与取消路径都会被执行。
+    while (started.load(std::memory_order_relaxed) < 16) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    cancel.store(true, std::memory_order_relaxed);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    std::printf(
+        "[hash] mixed: completed=%d canceled=%d mismatches=%d checks=%d\n",
+        completed.load(std::memory_order_relaxed),
+        canceled.load(std::memory_order_relaxed),
+        mismatches.load(std::memory_order_relaxed),
+        checks.load(std::memory_order_relaxed));
+    std::fflush(stdout);
+    HASH_CHECK(completed.load(std::memory_order_relaxed) == kThreads / 2);
+    HASH_CHECK(canceled.load(std::memory_order_relaxed) == kThreads / 2);
+    HASH_CHECK(mismatches.load(std::memory_order_relaxed) == 0);
+}
+
 void RunStressTests() {
+    RunConcurrentMixedTests();
     go2cpp_hash_test::Announce(
         "=== stress: 1 GiB streaming throughput (single thread, Release) ===");
     const std::vector<std::uint8_t> buffer =

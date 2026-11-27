@@ -255,7 +255,8 @@ ctest --test-dir .build-t4-frame -R 'go2cpp_frame_(codec|extra)_test' --output-o
 - **② 补齐（4/4 未达，降级 🟡）**：`tests/frame/test_frame_codec.cpp:711` `TestRandomFrameStream` 5,000→**100,000 帧**（固定种子 20261101，随机 type/flags/长度 0–600/切分 1–97 B）。
 - 命令：`cd .build-b1 && ./go2cpp_frame_codec_test`；**checks=2,046,242 failures=0**（原 117,792），1e6 压测 0.181 s / 5.52 Mframes/s。
 - **变异（红→绿）**：`src/frame/frame_codec.cpp:347` `if (got != want)` → `if (got != want && false)`（跳过 CRC 校验）→ 测试 FAIL（`test_frame_codec.cpp:455-459` 5 条），还原后 checks=2,046,242/0 绿。
-- **④ 未做**：并发+慢消费+中途断连+部分失败组合用例未写；预估 0.5 人日。
+- **④ 完成（B 阶段，2026-11-28 @`f16e4dd`，构建 `.build-b56a`）**：`tests/frame/test_frame_extra.cpp::TestConcurrentMixedScenario`（+234 行）覆盖 6 线程编码/解码（120 帧/线程，随机 1–37 B 切分）、慢消费者（8 槽有界队列，400 帧中丢弃 >0 且已消费帧逐字节一致）、截断流（半包保留 + Reset 清零）、中段坏 CRC（只解出首帧、`BufferedBytes()==0`、Reset 后恢复）。命令 `cd .build-b56a && ./go2cpp_frame_extra_test`；**checks=436 failures=0**。
+  变异：`src/frame/frame_codec.cpp:389` `if (got != want)` → `if (false && got != want)`，新用例 `test_frame_extra.cpp:638/640/641` 红（测试退出码 1）；还原后 436 checks/0 绿。
 
 
 ### F-2 修复验证（2026-11-27，HEAD `cf63f9b`，分支 `feat/isolated`）

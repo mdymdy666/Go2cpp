@@ -192,4 +192,5 @@
 
 - **② 补齐（4/4 未达，降级 🟡）**：`tests/relay/test_relay_pipe.cpp:403` `TestRandomized` 增加 **100,000 次固定种子随机 PipeConfig**（种子 `0xB1C0FFEE2026`，copy_buf/queue_cap/write_timeout 随机，验证归一化不变量：queue_cap≥copy_buf、0<timeout≤24h），50,134 次被归一化。
 - 命令：`cd .build-b1 && ./go2cpp_relay_pipe_test`；`all checks passed`（含 1e8 双向 218 ms / 874.9 MiB/s）。
-- **④ 未做**：4 管道混合（慢 peer+取消+部分失败）组合用例未写；预估 0.4 人日。变异本轮未做。
+- **④ 完成（B 阶段，2026-11-28 @`f16e4dd`，构建 `.build-b56a`）**：`tests/relay/test_relay_pipe.cpp::TestConcurrentMixedFaults`（+176 行）4 条 pipe 同时跑：正常双向 256 KiB、慢 peer（2 KiB/写 + 300 µs 延迟，timeout 充足仍完整）、中途断连（A 转发满 64 KiB 后 Close，Run 失败且已转发字节摘要一致）、部分写失败（sink 只收 100 KiB 后注入错误，`written()==100 KiB` 且前缀摘要一致）；断言 `PipeStats` 与错误传播。`go2cpp_relay_pipe_test` **12 用例全绿，0 failures**（该目标无全局 check 计数器）。
+  变异：`src/relay/relay_pipe.cpp:770` 删除 `AddDelivered` 计数，正常/慢 peer 的 `stats.a_to_b` 与新用例 `test_relay_pipe.cpp:900` 红；还原后全绿。

@@ -9,10 +9,18 @@
 
 #include "go2cpp/frame/frame_codec.hpp"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -415,6 +423,231 @@ void TestLengthErrorBoundary() {
     }
 }
 
+// 9. ④ Mixed scenario: concurrent encode/decode, a slow consumer, a truncated
+//    stream and a frame with a corrupt checksum in the middle.
+void TestConcurrentMixedScenario() {
+    std::printf("[extra] mixed: threads + slow consumer + truncation + bad frame\n");
+
+    constexpr int kThreads = 6;
+    constexpr std::size_t kFramesPerThread = 120;
+    struct WorkerJob {
+        std::uint64_t seed = 0;
+        int mismatches = 0;
+    };
+    std::array<WorkerJob, kThreads> jobs{};
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        jobs[static_cast<std::size_t>(t)].seed =
+            0x5EED0000ULL + static_cast<std::uint64_t>(t);
+        workers.emplace_back([&jobs, t] {
+            WorkerJob& job = jobs[static_cast<std::size_t>(t)];
+            const FrameSpec spec = RdrlSpec();
+            FrameCodec encoder(spec);
+            FrameCodec decoder(spec);
+            std::uint64_t state = job.seed;
+            for (std::size_t i = 0; i < kFramesPerThread; ++i) {
+                state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+                const std::size_t len =
+                    1u + static_cast<std::size_t>(state % 97u) +
+                    ((i % 5u) == 0u ? 300u : 0u);
+                Frame frame;
+                frame.type =
+                    static_cast<std::uint8_t>(t * 17 + static_cast<int>(i));
+                frame.flags = static_cast<std::uint16_t>(i & 0x7FFFu);
+                frame.payload.resize(len);
+                for (std::size_t k = 0; k < len; ++k) {
+                    state = state * 6364136223846793005ULL +
+                            1442695040888963407ULL;
+                    frame.payload[k] = static_cast<std::uint8_t>(state >> 56);
+                }
+                std::vector<std::uint8_t> wire;
+                Error err;
+                if (!encoder.Encode(frame, &wire, &err)) {
+                    ++job.mismatches;
+                    continue;
+                }
+                // Feed in pseudo-random 1..37 byte chunks: header, payload and
+                // checksum are all split at boundaries that are not aligned.
+                std::vector<Frame> got;
+                std::size_t offset = 0;
+                bool feed_ok = true;
+                while (offset < wire.size()) {
+                    state = state * 6364136223846793005ULL +
+                            1442695040888963407ULL;
+                    const std::size_t take = std::min<std::size_t>(
+                        wire.size() - offset,
+                        1u + static_cast<std::size_t>(state % 37u));
+                    std::size_t consumed = 0;
+                    if (!decoder.Feed(wire.data() + offset, take, &got, &consumed,
+                                      &err) ||
+                        consumed != take) {
+                        feed_ok = false;
+                        break;
+                    }
+                    offset += take;
+                }
+                if (!feed_ok || got.size() != 1u || got[0].type != frame.type ||
+                    got[0].flags != frame.flags ||
+                    got[0].payload != frame.payload) {
+                    ++job.mismatches;
+                }
+                if (decoder.BufferedBytes() != 0u) {
+                    ++job.mismatches;
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    for (int t = 0; t < kThreads; ++t) {
+        CHECK(jobs[static_cast<std::size_t>(t)].mismatches == 0);
+    }
+
+    // Slow consumer: bounded queue + 200 us per-frame decode delay. The producer
+    // must drop instead of blocking; every accepted frame stays byte-exact.
+    constexpr std::size_t kTotal = 400;
+    constexpr std::size_t kQueueCap = 8;
+    std::deque<std::vector<std::uint8_t>> queue;
+    std::mutex queue_mutex;
+    std::condition_variable queue_cv;
+    bool producer_done = false;
+    std::size_t dropped = 0;
+    std::size_t consumed = 0;
+    int consumer_mismatch = 0;
+    const FrameSpec spec = RdrlSpec();
+
+    std::thread producer([&] {
+        FrameCodec encoder(spec);
+        for (std::size_t i = 0; i < kTotal; ++i) {
+            Frame frame;
+            frame.type = static_cast<std::uint8_t>(i % 251u);
+            frame.flags = static_cast<std::uint16_t>(i & 0x7FFFu);
+            frame.payload.assign(1u + i % 64u, static_cast<std::uint8_t>(i));
+            std::vector<std::uint8_t> wire;
+            Error err;
+            if (!encoder.Encode(frame, &wire, &err)) {
+                std::lock_guard<std::mutex> lock(queue_mutex);
+                ++dropped;
+                continue;
+            }
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            if (queue.size() >= kQueueCap) {
+                ++dropped;
+                continue;
+            }
+            queue.push_back(std::move(wire));
+            queue_cv.notify_one();
+        }
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            producer_done = true;
+        }
+        queue_cv.notify_all();
+    });
+
+    std::thread consumer([&] {
+        FrameCodec decoder(spec);
+        for (;;) {
+            std::vector<std::uint8_t> wire;
+            {
+                std::unique_lock<std::mutex> lock(queue_mutex);
+                queue_cv.wait(lock,
+                              [&] { return !queue.empty() || producer_done; });
+                if (queue.empty()) {
+                    break;
+                }
+                wire = std::move(queue.front());
+                queue.pop_front();
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            std::vector<Frame> frames;
+            std::size_t consumed_bytes = 0;
+            Error err;
+            bool good = decoder.Feed(wire.data(), wire.size(), &frames,
+                                     &consumed_bytes, &err) &&
+                        frames.size() == 1u && !frames[0].payload.empty();
+            if (good) {
+                const std::uint8_t first = frames[0].payload[0];
+                for (const std::uint8_t byte : frames[0].payload) {
+                    if (byte != first) {
+                        good = false;
+                        break;
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(queue_mutex);
+                if (!good) {
+                    ++consumer_mismatch;
+                }
+                ++consumed;
+            }
+        }
+    });
+
+    producer.join();
+    consumer.join();
+    CHECK(consumer_mismatch == 0);
+    CHECK(consumed + dropped == kTotal);
+    CHECK(dropped > 0u);
+
+    // Truncated stream, then a corrupt middle frame: after a checksum failure the
+    // decoder must drop the rest of the stream (BufferedBytes == 0); only Reset
+    // makes the following good frame decodable again.
+    FrameCodec codec(spec);
+    Frame first_frame;
+    first_frame.type = 1;
+    first_frame.flags = 0x1234;
+    first_frame.payload = {0x11, 0x22, 0x33};
+    Frame bad_frame;
+    bad_frame.type = 2;
+    bad_frame.payload = {0xAA, 0xBB, 0xCC, 0xDD};
+    Frame last_frame;
+    last_frame.type = 3;
+    last_frame.payload = {0x33, 0x44, 0x55};
+    const std::vector<std::uint8_t> w1 = EncodeOk(codec, first_frame);
+    std::vector<std::uint8_t> w2 = EncodeOk(codec, bad_frame);
+    const std::vector<std::uint8_t> w3 = EncodeOk(codec, last_frame);
+    CHECK(!w1.empty() && !w2.empty() && !w3.empty());
+    if (w1.empty() || w2.empty() || w3.empty()) {
+        return;
+    }
+    w2.back() ^= 0xFFu;
+
+    std::vector<std::uint8_t> truncated(w1);
+    truncated.insert(truncated.end(), w2.begin(),
+                     w2.begin() + static_cast<std::ptrdiff_t>(w2.size() / 2u));
+    std::vector<Frame> frames;
+    std::size_t consumed_bytes = 0;
+    Error err;
+    CHECK(codec.Feed(truncated.data(), truncated.size(), &frames,
+                     &consumed_bytes, &err));
+    CHECK(frames.size() == 1u);
+    CHECK(consumed_bytes == truncated.size());
+    CHECK(codec.BufferedBytes() == w2.size() / 2u);
+    codec.Reset();
+    CHECK(codec.BufferedBytes() == 0u);
+
+    std::vector<std::uint8_t> stream(w1);
+    stream.insert(stream.end(), w2.begin(), w2.end());
+    stream.insert(stream.end(), w3.begin(), w3.end());
+    frames.clear();
+    consumed_bytes = 0;
+    CHECK(!codec.Feed(stream.data(), stream.size(), &frames, &consumed_bytes,
+                      &err));
+    CHECK(err.code == ErrorCode::kChecksumMismatch);
+    CHECK(frames.size() == 1u);
+    CHECK(frames[0].payload == first_frame.payload);
+    CHECK(codec.BufferedBytes() == 0u);
+    codec.Reset();
+    frames.clear();
+    consumed_bytes = 0;
+    CHECK(codec.Feed(w3.data(), w3.size(), &frames, &consumed_bytes, &err));
+    CHECK(frames.size() == 1u && frames[0].type == last_frame.type);
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +660,7 @@ int main() {
     TestResetKeepsSpec();
     TestErrorValueSemantics();
     TestLengthErrorBoundary();
+    TestConcurrentMixedScenario();
     std::printf("[frame-extra] checks=%d failures=%d\n", g_checks, g_failures);
     if (g_failures != 0) {
         std::fprintf(stderr, "[frame-extra] FAILED: %d failures\n", g_failures);

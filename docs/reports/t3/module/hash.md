@@ -155,4 +155,5 @@ auto d2 = Sha256::Digest(AsBytes(std::string_view("abc")));  // 一次性
 
 - **② 补齐（4/4 未达，降级 🟡）**：`tests/hash/test_hash_random.cpp` `CheckSha256DigestPaths` 20,000→**100,000 轮**（固定种子 `0x5eed5eed5eed5eed`，一次性 Digest vs 随机分块流式）。
 - 命令：`cd .build-b1 && ./go2cpp_hash_test`；`all checks passed`（0 failures）。
-- **④ 未做**：流式哈希并发+慢读+中途关断+部分失败组合用例未写；预估 0.3 人日。变异本轮未做。
+- **④ 完成（B 阶段，2026-11-28 @`f16e4dd`，构建 `.build-b56a`）**：`tests/hash/test_hash_stress.cpp::RunConcurrentMixedTests`（+141 行）8 线程：4 线程完整流式 + 慢喂入（每块 100 µs），4 线程中途取消（取消前缀摘要与一次性前缀摘要对拍）；另验证 `Sum()` 两次结果不变、`Sum()` 后续写拼接摘要对拍、篡改 1 字节摘要必变。输出 `mixed: completed=4 canceled=4 mismatches=0 checks=40`，`all checks passed`（0 failures）。
+  变异：`src/hash/sha256.cpp:547` `m_buffer_len = remaining` → `= 0`（丢非对齐尾块），`test_hash_stress.cpp:229` 等红；还原后全绿。

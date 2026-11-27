@@ -37,6 +37,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -755,6 +756,180 @@ void TestApiEdges() {
     std::fflush(stdout);
 }
 
+/// 前 `budget` 字节正常接受，之后返回注入的写错误：模拟「部分写失败」的对端。
+class PartialFailSink final : public go2cpp::relay::Stream {
+public:
+    explicit PartialFailSink(std::uint64_t budget) : m_budget(budget) {}
+
+    go2cpp::streams::ReadResult Read(char*, std::size_t) override {
+        return {0, go2cpp::streams::IoEof()};
+    }
+
+    go2cpp::streams::WriteResult Write(const char* data,
+                                       std::size_t size) override {
+        if (m_written >= m_budget) {
+            return {0, go2cpp::NewError("injected partial write failure")};
+        }
+        const std::size_t take = static_cast<std::size_t>(
+            std::min<std::uint64_t>(size, m_budget - m_written));
+        m_hasher.Write(std::string_view(data, take));
+        m_written += take;
+        return {take, {}};
+    }
+
+    go2cpp::ErrorPtr Close() override { return {}; }
+
+    std::uint64_t written() const { return m_written; }
+
+    std::array<std::uint8_t, 32> Digest() const {
+        const std::vector<std::uint8_t> sum = m_hasher.Sum();
+        std::array<std::uint8_t, 32> digest{};
+        std::copy(sum.begin(), sum.end(), digest.begin());
+        return digest;
+    }
+
+private:
+    std::uint64_t m_budget;
+    std::uint64_t m_written{0};
+    go2cpp::hash::Sha256 m_hasher;
+};
+
+// 12. ④ 4 客户端并发 relay：正常 / 慢 peer / 中途断连 / 部分写失败，互不影响。
+void TestConcurrentMixedFaults() {
+    std::printf(
+        "[test] 12. mixed: normal + slow peer + disconnect + partial write "
+        "failure\n");
+    std::fflush(stdout);
+
+    constexpr std::uint64_t kBytes = 256u * 1024u;
+    constexpr std::uint64_t kHalfBytes = kBytes / 2u;
+    constexpr std::uint64_t kPartialBytes = 100u * 1024u;
+    constexpr std::uint64_t kDisconnectBytes = 64u * 1024u;
+
+    struct Case {
+        std::unique_ptr<TestStream> a;
+        std::unique_ptr<TestStream> b;
+        std::unique_ptr<PartialFailSink> sink;
+        std::unique_ptr<RelayPipe> pipe;
+        bool ok = false;
+        ErrorPtr error;
+    };
+    std::array<Case, 4> cases;
+
+    // 0: 正常双向 256 KiB。
+    {
+        StreamOptions a_opts;
+        a_opts.seed = 0xA0;
+        a_opts.inbound_bytes = kBytes;
+        StreamOptions b_opts;
+        b_opts.seed = 0xB0;
+        b_opts.inbound_bytes = kBytes;
+        cases[0].a = std::make_unique<TestStream>(a_opts);
+        cases[0].b = std::make_unique<TestStream>(b_opts);
+        cases[0].pipe = std::make_unique<RelayPipe>(
+            cases[0].a.get(), cases[0].b.get(), PipeConfig{});
+    }
+
+    // 1: 慢 peer（每次写 2 KiB + 300 us 延迟），write_timeout 充足 → 仍完整。
+    {
+        StreamOptions a_opts;
+        a_opts.seed = 0xA1;
+        a_opts.inbound_bytes = kHalfBytes;
+        StreamOptions b_opts;
+        b_opts.seed = 0xB1;
+        b_opts.inbound_bytes = kHalfBytes;
+        b_opts.write_delay = std::chrono::microseconds(300);
+        b_opts.max_write_chunk = 2048;
+        cases[1].a = std::make_unique<TestStream>(a_opts);
+        cases[1].b = std::make_unique<TestStream>(b_opts);
+        PipeConfig cfg;
+        cfg.write_timeout = std::chrono::milliseconds(10000);
+        cases[1].pipe = std::make_unique<RelayPipe>(
+            cases[1].a.get(), cases[1].b.get(), cfg);
+    }
+
+    // 2: 中途断连：A 读完 64 KiB 后阻塞，主线程关闭 A。
+    {
+        StreamOptions a_opts;
+        a_opts.seed = 0xA2;
+        a_opts.inbound_bytes = kDisconnectBytes;
+        a_opts.inbound_eof = false;
+        a_opts.wait_for_input = true;
+        StreamOptions b_opts;
+        b_opts.seed = 0xB2;
+        b_opts.inbound_bytes = 0;
+        cases[2].a = std::make_unique<TestStream>(a_opts);
+        cases[2].b = std::make_unique<TestStream>(b_opts);
+        cases[2].pipe = std::make_unique<RelayPipe>(
+            cases[2].a.get(), cases[2].b.get(), PipeConfig{});
+    }
+
+    // 3: 部分写失败：sink 只接受 100 KiB，之后注入写错误。
+    {
+        StreamOptions a_opts;
+        a_opts.seed = 0xA3;
+        a_opts.inbound_bytes = kBytes;
+        cases[3].a = std::make_unique<TestStream>(a_opts);
+        cases[3].sink = std::make_unique<PartialFailSink>(kPartialBytes);
+        cases[3].pipe = std::make_unique<RelayPipe>(
+            cases[3].a.get(), cases[3].sink.get(), PipeConfig{});
+    }
+
+    std::vector<std::thread> threads;
+    threads.reserve(cases.size());
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        threads.emplace_back([&cases, i] {
+            cases[i].ok = cases[i].pipe->Run(&cases[i].error);
+        });
+    }
+
+    const bool disconnected = WaitUntil(
+        [&cases] { return cases[2].b->written() >= kDisconnectBytes; },
+        std::chrono::seconds(5));
+    cases[2].a->Close();
+
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    // 0: 正常完成且逐字节一致。
+    RELAY_CHECK(cases[0].ok);
+    RELAY_CHECK(cases[0].error == nullptr);
+    const PipeStats stats0 = cases[0].pipe->Stats();
+    RELAY_CHECK_U64(stats0.a_to_b, kBytes);
+    RELAY_CHECK_U64(stats0.b_to_a, kBytes);
+    RELAY_CHECK(cases[0].a->Digest() == PatternDigest(0xB0, kBytes));
+    RELAY_CHECK(cases[0].b->Digest() == PatternDigest(0xA0, kBytes));
+
+    // 1: 慢 peer 只影响速度，不影响完整性。
+    RELAY_CHECK(cases[1].ok);
+    RELAY_CHECK(cases[1].error == nullptr);
+    const PipeStats stats1 = cases[1].pipe->Stats();
+    RELAY_CHECK_U64(stats1.a_to_b, kHalfBytes);
+    RELAY_CHECK_U64(stats1.b_to_a, kHalfBytes);
+    RELAY_CHECK_U64(stats1.timeouts, 0);
+    RELAY_CHECK(cases[1].b->Digest() == PatternDigest(0xA1, kHalfBytes));
+
+    // 2: 断连被报告为失败，已转发的 64 KiB 仍完整。
+    RELAY_CHECK(disconnected);
+    RELAY_CHECK(!cases[2].ok);
+    RELAY_CHECK(cases[2].error != nullptr);
+    RELAY_CHECK_U64(cases[2].b->written(), kDisconnectBytes);
+    RELAY_CHECK(cases[2].b->Digest() == PatternDigest(0xA2, kDisconnectBytes));
+
+    // 3: 部分写失败被报告为失败，恰好在 budget 处截断且前缀摘要一致。
+    RELAY_CHECK(!cases[3].ok);
+    RELAY_CHECK(cases[3].error != nullptr);
+    RELAY_CHECK_U64(cases[3].sink->written(), kPartialBytes);
+    RELAY_CHECK(cases[3].sink->Digest() == PatternDigest(0xA3, kPartialBytes));
+
+    std::printf(
+        "  normal=%d slow=%d disconnect=%d partial=%llu bytes\n",
+        cases[0].ok ? 1 : 0, cases[1].ok ? 1 : 0, cases[2].ok ? 1 : 0,
+        static_cast<unsigned long long>(cases[3].sink->written()));
+    std::fflush(stdout);
+}
+
 }  // namespace
 
 int main() {
@@ -762,6 +937,7 @@ int main() {
     std::fflush(stdout);
 
     TestBidirectional10MB();
+    TestConcurrentMixedFaults();
     TestSlowPeerQueueStall();
     TestWriteDeadline();
     TestFourPipesIsolation();
