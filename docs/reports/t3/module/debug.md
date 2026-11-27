@@ -675,6 +675,27 @@ socket/订阅路径不参与编译，因此 #2（Stop 等订阅线程）与 #6�
 `-DGO2CPP_DEBUG_DUMP=ON` 的独立构建（配合 `tests/debug/run_subscribe_demo.sh` 与新的
 「Stop 时仍有订阅连接」用例）补齐，再补 #2/#6 的变异。
 
+### 8.6 D 阶段 r1 新增 P1（C41）处置：暂存槽 owner 悬垂（2026-11-27）
+
+> 来源：`docs/reports/t3/audit-debug-r1.md` D-1（审查为代码级论证，未跑 ASan）。本节记录修复 + ASan 复现证据。
+
+- **缺陷**：`DebugEventCollector` 的线程局部暂存槽 `StagingSlot::owner` 是**裸指针**；实例 A 销毁后，
+  同线程用 B 触发 `OnEvent` 时走 `staging.owner != this` 分支，执行 `staging.owner->m_buffer.PushBatch(...)`，
+  解引用已析构的 A → heap-use-after-free（`debug_events.hpp:293-299` 原实现）。
+- **修复（方案 A，保 API/ABI 语义）**：`StagingSlot` 改存 64 位实例 ID（`m_instance_id`，构造时由全局原子
+  计数器分配）；新增存活注册表（构造注册、析构注销）；切换 owner 时先 `FindLiveInstance(owner_id)`：
+  仍存活则按原语义排空旧暂存，已销毁则**丢弃**并重绑。`OnEvent` 热路径只多一次 uint64 比较（无锁、零分配）；
+  注册表仅在实例切换分支加锁。公开 API 签名不变。
+- **测试**：`test_debug_events.cpp` 场景 9（A 写入暂存 → `delete A` → 同线程 B.OnEvent，断言
+  `StagedOnThisThread()==1`、`Pending()==1`、事件 `task_id==2002` 且不串入 A）；独立复现
+  `tests/debug/asan_c41_stale_owner_repro.cpp`（手工 ASan 编译，不加入 ctest 显式源列表）。
+- **ASan 红→绿**：修复前 `heap-use-after-free`（栈 `EventBuffer::PushBatch` ← `OnEvent`，freed by
+  `~DebugEventCollector`）→ 修复后 `OK`；变异（删析构注销）再次 UAF → 还原绿。
+- **回归与开销**：`.build-p204` `ctest -R debug` **6/6 passed**（`GO2CPP_TEST_FILTER=debug_events`
+  all checks passed）；`OnEvent` 热路径 5 轮中位 6.208→5.858 ns/event（−5.6%，在测量噪声内，满足 <5% 预算）。
+- **遗留**：注册表只防「同线程顺序销毁后复用」；并发析构与 `OnEvent` 重叠仍属调用方生命周期契约
+  （对象必须比注册它的 Scheduler 活得久），未扩大修复范围。
+
 ## 9. public API 100% 覆盖矩阵（大任务 4 追加）
 
 ### 9.1 口径

@@ -457,4 +457,31 @@ void run_debug_events_tests() {
         GO2CPP_CHECK(huge.Push(MakeEvent(2, SchedulerEventType::kStarted)));
     }
 
+    // 场景 9（C41，P1）：实例销毁后，同线程暂存槽不得解引用已析构的 owner。
+    // 复现路径：A 上 OnEvent 一次（事件留在未满批的线程局部暂存槽）→ 销毁 A →
+    // 创建 B → 同线程 B.OnEvent。旧实现会把旧槽刷进 A->m_buffer（UAF，ASan 必红）；
+    // 修复后 A 的实例 ID 已从存活表注销，旧暂存直接丢弃，事件只进 B。
+    {
+        SchedulerEvent a_event = MakeEvent(1001, SchedulerEventType::kTaskStarted);
+        SchedulerEvent b_event = MakeEvent(2002, SchedulerEventType::kTaskCompleted);
+
+        DebugEventCollector* a = new DebugEventCollector(64);
+        a->SetFlushBatch(64);   // 保证事件留在暂存槽里，不随批提交
+        a->OnEvent(a_event);
+        GO2CPP_CHECK(a->StagedOnThisThread() == 1);
+        delete a;               // 槽里仍记着 A：修复前是悬垂裸指针
+
+        DebugEventCollector b(64);   // 栈上分配，地址必然与堆上的 A 不同
+        b.SetFlushBatch(64);
+        b.OnEvent(b_event);          // 旧实现：刷旧槽 → A->m_buffer.PushBatch → ASan UAF
+        GO2CPP_CHECK(b.StagedOnThisThread() == 1);
+        GO2CPP_CHECK(b.Pending() == 1);   // 事件必须进 B，且旧暂存不得串入
+        const auto events = b.Peek();
+        GO2CPP_CHECK(events.size() == 1);
+        if (events.size() == 1) {
+            GO2CPP_CHECK(events[0].task_id == 2002);
+        }
+        GO2CPP_CHECK(b.Captured() == 1);
+    }
+
 }

@@ -51,7 +51,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace go2cpp::debug {
@@ -271,17 +273,36 @@ private:
  * - `m_buffer` 的容量构造后固定；
  * - `OnEvent` 不分配内存（除线程局部 vector 增长）、不加锁、不做 I/O；
  * - `Dropped()` 只增不减，`Clear()` 也不清零（历史统计）；
- * - 线程局部暂存槽的 `owner` 指向当前采集器，切换实例前会先排空旧槽。
+ * - 线程局部暂存槽只记实例 ID（不记裸指针）；切换实例前先查存活表，旧实例存活则
+ *   排空、已析构则丢弃 —— 保证实例销毁后同线程换实例不会 UAF（C41，P1）。
  */
 class DebugEventCollector final : public SchedulerObserver {
 public:
-    explicit DebugEventCollector(std::size_t capacity = 8192) : m_buffer(capacity) {}
+    explicit DebugEventCollector(std::size_t capacity = 8192)
+        : m_instance_id(AllocateInstanceId()), m_buffer(capacity) {
+        RegisterInstance();
+    }
+
+    /// @brief 析构时从存活表注销实例 ID。
+    /// @note 注销后，同一线程残留在暂存槽里的旧事件会在下次 `OnEvent` 时被
+    ///       识别为「owner 已销毁」并丢弃，**不会**再解引用已释放对象（C41，P1）。
+    ~DebugEventCollector() override {
+        std::lock_guard<std::mutex> lock(RegistryMutex());
+        Registry().erase(m_instance_id);
+    }
+
+    // 实例 ID 与注册表项必须和对象地址一一对应；拷贝/移动会制造两张表项指向
+    // 同一地址，故显式禁止（原本 EventBuffer 的 atomic/mutex 已让类不可拷贝）。
+    DebugEventCollector(const DebugEventCollector&) = delete;
+    DebugEventCollector& operator=(const DebugEventCollector&) = delete;
+    DebugEventCollector(DebugEventCollector&&) = delete;
+    DebugEventCollector& operator=(DebugEventCollector&&) = delete;
 
     /**
      * @brief 观察者回调：把事件写入线程局部暂存，满一批再提交。
      *
      * ## 步骤
-     * step1. 取本线程暂存槽；若属于其它采集器，先排空旧槽再重绑；
+     * step1. 取本线程暂存槽；若属于其它采集器，查存活表后「排空（存活）或丢弃（已析构）」再重绑；
      * step2. 把事件追加到暂存；
      * step3. 暂存达到 batch 阈值时调用 `FlushStaging()` 批量提交。
      *
@@ -290,13 +311,18 @@ public:
     void OnEvent(const SchedulerEvent& event) override {
         // step1: 线程局部暂存：先攒批，满一批再一次性提交
         auto& staging = Staging();
-        if (staging.owner != this) {
-            // 一个线程服务了另一个采集器：先把旧暂存排空，避免串到别的实例里。
-            if (staging.owner != nullptr && !staging.events.empty()) {
-                staging.owner->m_buffer.PushBatch(staging.events.data(), staging.events.size());
+        if (staging.owner_id != m_instance_id) {
+            // 一个线程服务过另一个采集器：旧槽的 owner 可能已析构，绝不能凭裸指针
+            // 直接解引用（C41，P1）。先查存活表：仍存活才排空旧暂存，已销毁则丢弃，
+            // 保证「切换实例」路径永远不会触碰已释放对象。
+            if (staging.owner_id != 0 && !staging.events.empty()) {
+                if (DebugEventCollector* previous = FindLiveInstance(staging.owner_id);
+                    previous != nullptr) {
+                    previous->m_buffer.PushBatch(staging.events.data(), staging.events.size());
+                }
             }
             staging.events.clear();
-            staging.owner = this;
+            staging.owner_id = m_instance_id;
         }
         // step2: 追加到本线程暂存
         staging.events.push_back(event);
@@ -329,9 +355,7 @@ public:
     /// 当前线程暂存区里还没提交的条数（用于测试与观测）。
     std::size_t StagedOnThisThread() const {
         const auto& staging = StagingConst();
-        return staging.owner == const_cast<DebugEventCollector*>(this)
-                   ? staging.events.size()
-                   : 0;
+        return staging.owner_id == m_instance_id ? staging.events.size() : 0;
     }
 
     /// 取走最多 `max` 个事件（`max == 0` 表示全取）。
@@ -473,10 +497,11 @@ public:
     }
 
 private:
-    /// 线程局部暂存槽：owner 表示它属于哪个采集器。
+    /// 线程局部暂存槽：只保存实例 **ID**，不保存 owner 裸指针。
+    /// 旧实现保存裸指针，实例析构后同线程换实例会解引用悬垂指针（C41，P1）。
     struct StagingSlot {
-        // 用非 const 指针：排空旧暂存时需要调用 owner 的 m_buffer.PushBatch。
-        DebugEventCollector* owner{nullptr}; ///< 该暂存槽属于哪个采集器；OnEvent 切换实例时重绑
+        /// 该暂存槽属于哪个采集器实例（0 = 空槽）；OnEvent 切换实例时重绑。
+        std::uint64_t owner_id{0};
         std::vector<SchedulerEvent> events;  ///< 本线程尚未提交的事件；OnEvent 追加，FlushStaging 清空
         std::size_t batch{kDefaultFlushBatch}; ///< 每批提交条数；SetFlushBatch 设置
     };
@@ -491,7 +516,7 @@ private:
     }
     std::size_t FlushStaging() {
         auto& staging = Staging();
-        if (staging.owner != this || staging.events.empty()) {
+        if (staging.owner_id != m_instance_id || staging.events.empty()) {
             return 0;
         }
         const std::size_t accepted = m_buffer.PushBatch(staging.events.data(), staging.events.size());
@@ -499,6 +524,37 @@ private:
         return accepted;
     }
 
+    /// 分配进程内唯一实例 ID（64 位单调递增，不复用）。
+    static std::uint64_t AllocateInstanceId() noexcept {
+        static std::atomic<std::uint64_t> next{1};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
+    /// 存活采集器注册表：仅在「暂存槽切换 owner」时查询，不在 OnEvent 逐条热路径上。
+    /// @note 故意用 new 泄漏，避免静态采集器在静态析构期访问已销毁的注册表。
+    static std::mutex& RegistryMutex() {
+        static std::mutex* mutex = new std::mutex();
+        return *mutex;
+    }
+    static std::unordered_map<std::uint64_t, DebugEventCollector*>& Registry() {
+        static auto* registry = new std::unordered_map<std::uint64_t, DebugEventCollector*>();
+        return *registry;
+    }
+    void RegisterInstance() {
+        std::lock_guard<std::mutex> lock(RegistryMutex());
+        Registry()[m_instance_id] = this;
+    }
+    /// @brief 按实例 ID 查仍存活的采集器；已析构（ID 不在表）返回 nullptr。
+    /// @note 调用方在「旧暂存槽 owner 切换」这一低频分支上调用；加锁不进入热路径。
+    static DebugEventCollector* FindLiveInstance(std::uint64_t id) {
+        if (id == 0) {
+            return nullptr;
+        }
+        std::lock_guard<std::mutex> lock(RegistryMutex());
+        const auto it = Registry().find(id);
+        return it == Registry().end() ? nullptr : it->second;
+    }
+
+    std::uint64_t m_instance_id{0}; ///< 实例唯一 ID（构造时分配）；暂存槽用它判断归属
     EventBuffer m_buffer; ///< 共享有界环形缓冲；FlushStaging 写入，Drain/Peek 读取
 };
 
