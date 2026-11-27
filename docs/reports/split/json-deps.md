@@ -27,6 +27,12 @@
 > `WriterOptions::codec`（writer 字符串转义）、`Document::SetAllocator()`（池 arena）。
 > 单测 `go2cpp_json_test_plugins` 6 组 PASS；验证记录见 §9。
 
+> **S3a-4 SAX/NDJSON 已落地（2026-11-28）**：新增 `include/go2cpp/json/sax.hpp`（header-only，250 行；
+> `SaxHandler` / `NullSaxHandler` / `ParseSax` / `ParseNdjson`）与 `tests/json/test_sax.cpp`、
+> `examples/json_sax_stream.cpp`。只 include 标准库（`<charconv>/<cmath>/<cstddef>/<cstdint>/
+> <cstdlib>/<cstring>/<istream>/<string>/<string_view>`），**外部头 0、链接依赖 0 新增**；
+> 不触碰 DOM API，`go2cpp_json` 源文件列表不变。
+
 ## 1. 头文件依赖
 
 > 任务原命令 `grep -v '/json/'` 会把 `src/json/...` 整行一起过滤，实测输出 **0 行**（假阴性）；下表按「include 目标不以 `go2cpp/json/` 开头」重算。
@@ -40,6 +46,7 @@
 
 - 无 container/logging/net/simd 模块依赖；SIMD 由 `src/json/scan.cpp`、`json/parser.hpp` 直接 `#include <immintrin.h>|<emmintrin.h>` 内联，不依赖 `go2cpp/simd`。
 - `include/go2cpp/json.hpp` 仅转发 6 个 json 头（document/json_build/parser/value/view/writer），零外部依赖。
+- S3a-4 的 `json/sax.hpp` 只含标准库头，未增加上表任何外部依赖。
 - 其余 include 全是标准库 + 模块内相对头；`go2cpp::KInlineStack` 定义在 `json/kstd/k_inline_stack.hpp:43`（模块内，非外部）。
 
 ## 2. 符号依赖

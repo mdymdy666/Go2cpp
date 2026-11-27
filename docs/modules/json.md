@@ -27,6 +27,7 @@
 | `Pointer` | `pointer.hpp` | RFC 6901 解析/求值 |
 | `Scan` | `scan.hpp` | 跳过值、定位边界（不建 DOM） |
 | `Escape` | `escape.hpp` | 字符串转义/反转义 |
+| `ParseSax` / `ParseNdjson` | `sax.hpp` | SAX 回调解析（不建 DOM）+ NDJSON 流式（单行上限，默认 1 MiB） |
 
 错误策略由 `ParserConfig::error_policy` 控制：严格失败、跳过坏值（`kSkipValue`）或收集
 （`kCollect`）。坏值错误以 `ErrorPtr`（`go2cpp::Error` 身份）返回，可跨模块透传。
@@ -92,6 +93,34 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
   `m_allocator` 成员（各 +8 B，源兼容、二进制需重编）；现有调用与输出不变。
 - 单测：`go2cpp_json_test_plugins`（`tests/json/test_plugins.cpp`，6 组用例）。
 
+## 4.2 SAX / 流式 NDJSON（S3a-4）
+
+`json/sax.hpp`（header-only，250 行）提供不建 DOM 的回调式解析，用于日志/导出等大文件场景：
+常驻内存只与「嵌套深度 + 单个字符串长度」有关，与输入总量无关。
+
+```cpp
+#include "go2cpp/json/sax.hpp"
+
+struct Count : go2cpp::json::SaxHandler {
+  void on_key(std::string_view) override { ++keys; }
+  std::size_t keys = 0;
+};
+
+Count count;
+std::string error;
+go2cpp::json::ParseNdjson(std::cin, count, go2cpp::json::kDefaultNdjsonLineBytes, &error);
+```
+
+- `SaxHandler`：`on_start_object/on_end_object/on_start_array/on_end_array/on_key/on_string/
+  on_integer/on_number/on_bool/on_null` 全虚函数；`NullSaxHandler` 为全空实现；
+- `ParseSax(input, handler, error)`：单遍扫描、不建 DOM；失败返回 false + `line L column C: reason`。
+  回调 view 只在本次回调内有效（转义串指向内部复用缓冲，无转义串指向输入）；
+- `ParseNdjson(in, handler, max_line_bytes, error)`：逐行读取（空行跳过、CRLF 兼容），
+  单行上限默认 `kDefaultNdjsonLineBytes` = 1 MiB，超限报错；缓冲区只保留单行，内存有界；
+- 深度上限固定 `kSaxMaxDepth` = 1024（与 `ParserConfig::max_depth` 默认值一致）；
+- 单测 `go2cpp_json_test_sax`（6 组：回调序列/嵌套/错误路径/NDJSON/单行超限/10 万行内存）；
+  示例 `examples/json_sax_stream.cpp`（统计记录数/key 数/最大深度）。
+
 ## 5 已知限制
 
 1. **DOM 架构**：解析需建树，相对 simdjson 的 on-demand/SAX 路径有架构性差距
@@ -112,6 +141,7 @@ const std::string formatted = go2cpp::json::Write(document, pretty);
 - `go2cpp_json_test_json_parser`：**27,634 checks / 98 ms / PASS**；
 - `json_test_stream`：**184 checks PASS**（单跑稳定；跑批环境有已知 flaky 记录）；
 - `go2cpp_json_test_plugins`：6 组插件用例 PASS（默认/自定义 codec、压缩、分配器、Document 接入、类型注册）；
+- `go2cpp_json_test_sax`：6 组用例 PASS（含 10 万行 NDJSON 的 VmRSS 增长 0 KiB，内存有界）；
 - 边界覆盖：深嵌套、错误路径、数字契约、扫描器专项（`tests/json/`，21 个文件）。
 
 ## 7 相关文档

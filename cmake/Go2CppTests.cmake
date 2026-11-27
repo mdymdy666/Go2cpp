@@ -1860,6 +1860,7 @@ if (GO2CPP_BUILD_TESTS)
         test_parse_view
         test_pointer
         test_reflect_cache
+        test_sax
         test_scenarios
         test_stream
         test_plugins
