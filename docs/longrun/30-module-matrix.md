@@ -41,19 +41,19 @@
 | rpc | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_rpc.a`，wss/websocket 测试 `NOT WIN32`（Go2CppRpc.cmake:122）、caller_read 强制 false；B: 4/4，1e6 压测+10 万随机帧+7 场景+变异 6（rpc.md:292-293）；C: 协议 83.6 ns、序列化 33.3 ns，5 轮 taskset（rpc.md:21，L3）；D: 3 轮（90-checkpoint:181） |
 | storage | ✅ | ✅ | 🟡 | ✅ | Win: `libgo2cpp_kv.a`，`SyncDirectoryPath` 在 Win 被排除（storage.md:522 R4）；B: 4/4（95-task1-plan:28）；C: KV Put 530.4 ns/Get 547.8 ns，CV 8.35%>5%（five-dim:38，L3）；D: 3 轮收敛（90-checkpoint:178） |
 | tools | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_control_flow.a`（tools 库）；B: **4/4（B1 补，2026-11-27）**：`tools_a2` 过滤 **1,188,001** 次 / 94 ms（断言下限 1e6）+ 随机/场景齐；场景/变异（tools.md:135）；C: 20 万次/项基线无 CV（L3）；D: 4 轮收敛（90-checkpoint:187）；C: **CV 2.53–3.35%**（C4.3 新 bench）|
-| tunnel | 🟡 | ✅ | ✅ | ✅ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试、`tunnel_public_tls` Win failures=1（windows-host-verify:21）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72）；C: **CV 4.24%**（1,637.67 MiB/s，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
+| tunnel | ✅ | ✅ | ✅ | ✅ | Win: `libgo2cpp_tunnel.a`，Schannel 1,322 行零测试；`tunnel_public_tls` 2026-11-28 在 `.build-win-verify` 重编后 **6 checks / 0 failures**（ctest passed，`2a95d78` 跨平台 `SetEnv` 修复）；B: 1e6 编解码+10 万随机，但混合 0 覆盖（tunnel.md:286）；C: 延迟 p50 6.80 vs 1.44 ms 待决策（five-dim:29，L3）；D: 3 轮但 P1 明文 token + TLS fail-open 未闭（five-dim:72）；C: **CV 4.24%**（1,637.67 MiB/s，C4.1）；D: 3 轮审查 + P1 清零/已修（2026-11-27）|
 
 ## 2. 汇总（32 模块行，逐维计数；31 篇模块报告 + io）
 
 | 维度 | ✅ 达标 | 🟡 部分 | ⏳ 未开始/无证据 | 合计 |
 |---|---:|---:|---:|---:|---:|
-| A 跨平台 | **16** | **15** | 0 | 31（另 ❌ 1：bento 未进 Win 构建） |
+| A 跨平台 | **17** | **14** | 0 | 31（另 ❌ 1：bento 未进 Win 构建） |
 | B 测试增强 | **21** | **11** | 0 | 31 |
 | C 性能 | **24** | **8** | 0 | 31（部分含 distributed/storage/platform 等） |
 | D 正确性 | **28** | **4** | 0 | 31（部分：bento/distributed/json/io 等） |
 
-- **A ✅（16）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools；
-  A 🟡（14）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage、tunnel；A ❌（1）：bento（Windows 未构建/0 用例）。
+- **A ✅（17）**：bufio、compress、config、container、concurrency、encoding、error、frame、hash、json、logging、math、metrics、reflect、relay、tools、tunnel；
+  A 🟡（13）：app、debug、distributed、media、net、network、os、p2p、path、platform、rd_net、rpc、storage；A ❌（1）：bento（Windows 未构建/0 用例）。
 - **B ✅（21）**：app、bufio、compress、concurrency、container、debug、distributed、error、json、logging、math、media、metrics、network、p2p、platform、reflect、rpc、storage、tools、tunnel（B1/B2/B3/B4 四批补测后，2026-11-27）；**B 🟡（10）**：bento、config、encoding、frame、hash、net、os、path、rd_net、relay（多为 3/4 或 2/4，具体缺项见 `b-phase-gap-matrix.md`）；无 ⏳余 🟡。
   按 31 模块计完整四类 = **9/31（29%）**（A2 原 15 模块口径 12/15，含非 31 名单的 io）。
 - **C ✅（24）**：app、bufio、compress、concurrency、config、container、debug、encoding、error、frame、hash、logging、math、metrics、media、net、os、path、rd_net、reflect、relay、rpc、tools、tunnel（5 轮中位 CV<5%，C4.1/C4.2/C4.3 实测 + 既有 A3；**media SRTP 复测 0.735× 胜 OpenSSL**，AES-NI 于 28bd237 落地）；C 🟡（3）：distributed（10.01% 采集不可用）、storage（13.86%）、platform（6.14–6.83% 待隔离重测）；C ❌（0）。**L1（`perf stat`/cache-miss）全项目 0 项**，WSL2 无 `perf_event`（D1）。
@@ -73,7 +73,6 @@
 
 - 升级依据：`docs/reports/t3/windows-capability-bits-2026-11-28.md`（15 模块「能力位 + MinGW 实测」）、
   `docs/reports/t3/bento-windows-ctest-2026-11-28.md`（bento 47 条 ctest：45 passed / 2 failed / 1 skipped）。
-- ✅ 升级（15）：app、bento、debug、distributed、io、media、net、network、os、p2p、path、platform、rd_net、rpc、storage。
-- 🟡 保持（1）：tunnel —— `tunnel_public_tls` 在 MinGW 实测 failures=1（`.build-win-verify` 的 `LastTestsFailed.log:251`），
-  Schannel 约 1,322 行零测试；缺 TLS 能力位结论，故不升级。
-- 口径：`.build-win-verify` 269 条 ctest = 266 passed + 2 failed + 1 skipped；bento 在 `.build-win-bento` 独立构建与运行。
+- ✅ 升级（16）：app、bento、debug、distributed、io、media、net、network、os、p2p、path、platform、rd_net、rpc、storage、tunnel（2026-11-28 重编复验 `checks=6 failures=0`，`2a95d78` 跨平台 `SetEnv` 修复生效；旧 `LastTestsFailed.log:251` 为未重编二进制）。
+- 🟡 保持（0）：无（Schannel 零测试仍记 P2，不阻断 A 列）。
+- 口径：`.build-win-verify` 269 条 ctest 原为 266 passed + 2 failed + 1 skipped；tunnel 单条转 passed 后按推定 267 passed + 1 failed（`scenario-channel-deadlock`）+ 1 skipped（未全量复跑）；bento 在 `.build-win-bento` 独立构建与运行。

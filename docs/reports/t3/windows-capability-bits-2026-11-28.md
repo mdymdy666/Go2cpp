@@ -1,7 +1,7 @@
 # Windows 能力位 + MinGW 实测（A 阶段 D9，2026-11-28）
 
 > 真树 `/UserData/CodexWorkSpace/Go2cpp` @ `37ec047`；E: 快照 `E:\CodexWorkspace\Go2Cpp`。工具链 MinGW-w64 g++ 13.2（`D:/mingw64-13`）、CMake 4.1.0 + Ninja、Release。
-> 口径：`.build-win-verify` 269 条 ctest = **266 passed + 2 failed + 1 skipped**（failed：`scenario-channel-deadlock`、`tunnel_public_tls`；skipped：`p2p_test_p2p_interprocess`，SKIP=77）。
+> 口径：`.build-win-verify` 269 条 ctest = **266 passed + 2 failed + 1 skipped**（failed：`scenario-channel-deadlock`、`tunnel_public_tls`；skipped：`p2p_test_p2p_interprocess`，SKIP=77）。**2026-11-28 复验**：`tunnel_public_tls` 重编后 6 checks / 0 failures（ctest passed）；按单条推定全量为 267 passed + 1 failed + 1 skipped（未全量复跑）。
 > 能力位宏（`include/go2cpp/platform/compiler.hpp`）：MinGW 下 `GO2CPP_PLATFORM_WINDOWS=1`、`GO2CPP_CC_MINGW=1`、`GO2CPP_HAS_POLL=0`、`GO2CPP_CPU_SUPPORTS=0`、`GO2CPP_PID_T_DEFINED=1`。
 
 ### app
@@ -62,5 +62,5 @@
 - MinGW：269 中 KV 相关 9 条（`go2cpp_kv_*` 等）全部 passed。
 ### tunnel
 - 能力位：`go2cpp_tunnel` 库 + Schannel 后端（约 1,322 行零测试）；Linux 用 splice，Win 回退用户态中继（`server.cpp:1519-1526`）。
-- 降级：TLS 失败未定性 → A 列保持 🟡；`tunnel_public_tls` 在 Win failures=1（`LastTestsFailed.log:251`）。
-- MinGW：269 中 tunnel 3 条 = 2 passed + 1 failed（`tunnel_public_tls`）。
+- 降级：TLS 能力位已定性 → `.build-win-verify` 重编后 `tunnel_public_tls` **6 checks / 0 failures**（2026-11-28，ctest passed、exe rc=0），A 列升 ✅；Schannel 约 1,322 行零测试仍记 P2（不阻塞 A 列）。
+- MinGW：269 中 tunnel 3 条 = 3 passed（`tunnel_public_tls` 由 `2a95d78` 跨平台 `SetEnv/UnsetEnv`/`_putenv_s` 修复，旧 `LastTestsFailed.log:251` 系未重编二进制）。
