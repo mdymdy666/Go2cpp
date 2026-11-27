@@ -80,7 +80,7 @@ bool ResolveStream(const std::string& host, std::uint16_t port, sockaddr_storage
 
 /// 关闭 fd；-1 安全。
 void CloseFd(SocketHandle* fd) noexcept {
-    if (*fd >= 0) {
+    if (IsValidSocket(*fd)) {
         ::close(*fd);
         *fd = -1;
     }

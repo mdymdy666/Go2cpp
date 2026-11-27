@@ -94,8 +94,8 @@ bool SendFileBody(const net::Socket::Ptr& connection, const http::FileBody& file
     if (fd < 0) {
         return false;
     }
-    bool corked = false;
 #if defined(TCP_CORK)
+    bool corked = false;
     // TCP_CORK 与 TCP_NODELAY 互斥：打开 CORK 后内核会等积累到 MSS 或
     // uncork 才发包，这正是「头 + 文件」合包需要的语义。
     int enable = 1;

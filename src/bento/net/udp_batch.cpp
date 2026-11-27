@@ -22,6 +22,7 @@
 namespace go2cpp::bento::net {
 namespace {
 
+#if defined(__linux__)
 /// @brief 设置 sockaddr_storage 的端口（保持地址族不变）。
 void SetPort(sockaddr_storage* addr, std::uint16_t port) noexcept {
     if (addr->ss_family == AF_INET) {
@@ -43,6 +44,7 @@ std::uint16_t GetPort(const sockaddr_storage& addr) noexcept {
     }
     return 0;
 }
+#endif
 
 #if !defined(__linux__)
 /// @brief 非 Linux 的批量 UDP：显式报「平台没有这个机制」。
@@ -129,6 +131,7 @@ Endpoint UdpBatchSocket::ToEndpoint(const sockaddr_storage& addr, socklen_t len)
     }
 #else
     (void)addr;
+    (void)host;
 #endif
     return endpoint;
 }
@@ -180,6 +183,7 @@ bool UdpBatchSocket::Open(const Endpoint& bind, Config config, std::string* erro
     m_config = config;
 
 #if !defined(__linux__)
+    (void)bind;
     // 非 Linux 没有 recvmmsg/sendmmsg，也没有 SO_REUSEPORT：先把配置纠正成
     // 真实能力（reuse_port 强制 false、单队列），再以 ENOTSUP 显式拒绝，
     // 而不是返回一个没有原因的 false 让调用方误判为可重试的运行时错误。
@@ -362,6 +366,7 @@ std::size_t UdpBatchSocket::RecvBatch(std::vector<Datagram>* out, int timeout_ms
         return 0;
     }
 #if !defined(__linux__)
+    (void)timeout_ms;
     SetPlatformUnsupported(error, "UdpBatchSocket::RecvBatch");
     return 0;
 #else

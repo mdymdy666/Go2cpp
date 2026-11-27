@@ -77,3 +77,41 @@
 
 - **Windows 覆盖率：52/67 = 77.6%**（现状）；修复 ④+① 后 **61/67 = 91.0%**；剩余 6 个（含 go_api_channel）均有显式能力位/文档依据。
 - 下一步（按 ROI）：①修 5 个 Windows 分支警告（tcp_proxy/udp_batch/http_server）解 8 目标；②修 `migration_format` install 导出；③storage 的 pkg-config 跨平台探测加 `CMAKE_SYSTEM_NAME` 守卫；④在 `docs/longrun/30-module-matrix.md`（另 agent 负责）登记 leveldb/relay_fake_clock/quic 的能力位。
+
+## 6. 修复结果（批次 2a 收尾，2026-11-27 晚）
+
+### 6.1 `-Werror` 修复清单（WSL 真树改 → rsync → E: 重编）
+
+| # | 位置 | 首条错误 | 修法 | 重编 |
+|---|---|---|---|---|
+| 1 | `src/bento/net/tcp_proxy.cpp:83` | `comparison of unsigned expression in '>= 0' is always true [-Werror=type-limits]` | `if (*fd >= 0)` → `if (IsValidSocket(*fd))`：Windows `SocketHandle` 为 `uintptr_t`，必须与 `kInvalidSocket` 比较；POSIX 下 `IsValidSocket` 即 `fd != -1`，与 `>= 0` 等价 | `go2cpp_bento` 0 error |
+| 2 | `src/bento/net/udp_batch.cpp:115` | `unused variable 'host' [-Werror=unused-variable]` | `ToEndpoint` 的非 Linux `#else` 分支补 `(void)host;`（`host` 仅 Linux `inet_ntop` 路径使用） | `go2cpp_bento_transport` 0 error |
+| 3 | `src/bento/net/udp_batch.cpp:159` | `unused parameter 'bind' [-Werror=unused-parameter]` | `Open` 的 `#if !defined(__linux__)` 分支补 `(void)bind;` | 同上 |
+| 4 | `src/bento/net/udp_batch.cpp:356` | `unused parameter 'timeout_ms' [-Werror=unused-parameter]` | `RecvBatch` 的非 Linux 分支补 `(void)timeout_ms;` | 同上 |
+| 5 | `src/bento/net/udp_batch.cpp:26/37` | `SetPort`/`GetPort` defined but not used [-Werror=unused-function] | 两个 helper 仅被 Linux 路径调用（`Open`/`Recv`），用 `#if defined(__linux__)` 包住 | 同上 |
+| 6 | `src/bento/net/http_server.cpp:97` | `unused variable 'corked' [-Werror=unused-variable]` | `bool corked` 声明移入 `#if defined(TCP_CORK)` 内（Windows 无 `TCP_CORK`） | `go2cpp_bento_http` 0 error |
+
+> 口径说明：§3 把 `udp_batch` 的多条 error 归为 1 个失败目标；实际是 **3 个 TU、7 条 `-Werror`**（另 2 条为 `storage/{db,orm}.cpp: sqlite3.h` 依赖缺失，非警告）。修复 diff：3 文件 +7/−2 行。
+
+### 6.2 Windows 全量重编（`ninja -C .build-win-all -k 0`，56 个库目标）
+
+- 结果：**55/56 成功**；唯一失败 `go2cpp_storage`（`src/storage/db.cpp:42` / `src/storage/orm.cpp:23` `fatal error: sqlite3.h: No such file or directory`，系统 sqlite3 依赖缺失，与本批无关）。
+- 恢复的 8 个目标：`bento`、`bento_transport`、`bento_http` + 依赖链 `app`、`bento_app`、`bento_session`、`bento_ws`、`bento_omni`（`libgo2cpp_{app,bento_app,bento_session,bento_ws,bento_omni}.a` 全部产出）。
+- 覆盖率口径：55 `.a` + `go2cpp_hook.dll` + 4 个 INTERFACE（`cache`/`go_api`/`runtime`/`os_monitor`）= **60/67（89.6%）**，52→60（+8）。
+- **61/67 未达到**：§1/§5 的 61 还需要修 `migration_format` 的 `install(EXPORT)` 缺陷（根 `CMakeLists.txt` install 段 + `cmake/Go2CppMigration.cmake`），不在本次文件所有权内，未做。剩余 7 个缺口：storage（sqlite3）、leveldb（POSIX only）、relay_fake_clock（POSIX only）、quic_picoquic、http3_picoquic（外部依赖）、go_api_channel（条件目标）、migration_format（install 导出）。
+
+### 6.3 Linux 回归（WSL 真树，`.build-p204`）
+
+- 重编受影响目标：`ninja -C .build-p204 -j8 go2cpp_bento go2cpp_bento_transport go2cpp_bento_http` → 13 步全部成功，0 error。
+- 子集测试：`ctest --test-dir .build-p204 -R 'bento|rpc|tunnel' -j8` → **69/69 通过，0 失败**（`bento_netem` 按设计跳过），总耗时 107.0s（含 `go2cpp_rpc_test` 89.2s、`tunnel` 107.0s）。
+- 平台语义核对：`IsValidSocket(fd)` 在 POSIX 为 `fd != -1`（`int` 下与 `>= 0` 等价）；`udp_batch` 的 `(void)` 与非 Linux 分支、`#if defined(__linux__)` 包裹均不进入 Linux 编译；`http_server` 的 `corked` 仅 `TCP_CORK` 存在时声明，Linux 行为逐字不变。
+
+### 6.4 变异验证（红 → 绿）
+
+- 变异：删除 `udp_batch.cpp` 的 `(void)host;` → `go2cpp_bento_transport` 重编红：`src/bento/net/udp_batch.cpp:117:10: error: unused variable 'host' [-Werror=unused-variable]`，`FAILED=1`。
+- 还原：同目标重编绿：`exit=0`、`FAILED=0`、`error_lines=0`；随后 `ninja -k 0` 全量仍为 55 个 `.a`。
+
+### 6.5 复跑命令
+
+- Windows：执行 ninja -C .build-win-all -k 0 -j8（目标集合为 56 个 libgo2cpp_*.a；本批实测 55 个 .a 产出、1 个失败）。
+- Linux：`ninja -C .build-p204 -j8 go2cpp_bento go2cpp_bento_transport go2cpp_bento_http && ctest --test-dir .build-p204 -R 'bento|rpc|tunnel' -j8 --output-on-failure`。
