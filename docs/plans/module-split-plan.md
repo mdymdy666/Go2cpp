@@ -139,3 +139,21 @@ ctest --test-dir build            # 全绿
 - 共享文件（矩阵/台账）主 agent 串行；提交前 `git diff --cached --stat` 复核；
 - 失败如实记录（不写成通过）；bench 必给 loadavg/CV；
 - 连续 3 轮零进展 → 换方法/降级子项继续，不停止。
+
+## 5. 执行结果（2026-11-28）
+
+| 阶段 | 状态 | 产出 |
+|---|---|---|
+| **S1 大任务 1 收尾** | ✅ 完成 | 四维 32/32（`s1-completion-2026-11-28.md`） |
+| **S2 滚动验证** | ✅ PASS | Linux 378/378 + guardrail 7/7；Windows 269/1（仅环境性，`s2-windows-final-2026-11-28.md`） |
+| **S3a 主项目内 json 增强** | ✅ 完成 | type_id/plugins/性能/SAX/对拍（`s3a-completion-2026-11-28.md`） |
+| **S3b json 切割** | ✅ 完成 | `json-standalone`（ctest 4/4、零闭包外引用，`s3b-standalone-2026-11-28.md`） |
+| **S4 其他模块** | ✅ 完成 | `hash-standalone`、`error-standalone`、`frame-standalone`、`net-standalone`（`s4-completion-2026-11-28.md`） |
+
+**5 个独立项目**（`/UserData/CodexWorkSpace/*-standalone`）均通过干净目录 `cmake + build + ctest + examples` 验证，`#include "go2cpp/` = 0。
+
+**遗留（不阻塞）**：
+1. `net-standalone` 命名空间收敛（15 → 4，namespace alias；`net-deps-2026-11-28.md` 已记录）；
+2. 各独立项目 `git init` + `v1.0.0` tag（用户决定）；
+3. hash/error/frame/net 的 Windows 独立构建（仅 json 验证过）；
+4. `scripts/run_tunnel_pair.py` 未跟踪（保留/删除待定）。
