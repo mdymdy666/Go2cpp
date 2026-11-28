@@ -2279,6 +2279,37 @@ function(go2cpp_add_media_cross_test source_root)
 endfunction()
 cmake_language(DEFER CALL go2cpp_add_media_cross_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
+# ---- WebRTC 最小端到端 demo（大任务 2 / P0，2026-11-28）----
+# 与 media_test_cross 同样的原因用 DEFER 推迟：本文件在根 CMakeLists 第 110 行
+# include，而 go2cpp_media 在 131 行才创建。demo 与 e2e 测试共享
+# examples/webrtc_min/webrtc_min.hpp；POSIX only（Windows 上 media 直接 return）。
+# 依赖 go2cpp_p2p 的 Candidate 文本格式，p2p 未构建时跳过而不是编译失败。
+function(go2cpp_add_webrtc_min_targets source_root)
+    if (NOT TARGET go2cpp_media OR NOT TARGET go2cpp_p2p)
+        message(STATUS "webrtc_min: skipped (go2cpp_media / go2cpp_p2p not built)")
+        return()
+    endif()
+    add_executable(webrtc_min_demo
+        ${source_root}/examples/webrtc_min/main.cpp)
+    target_include_directories(webrtc_min_demo PRIVATE
+        ${source_root}/examples/webrtc_min)
+    target_link_libraries(webrtc_min_demo PRIVATE go2cpp_media go2cpp_p2p)
+    target_compile_options(webrtc_min_demo PRIVATE
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+
+    add_executable(webrtc_e2e_test
+        ${source_root}/tests/webrtc_e2e/test_min_e2e.cpp)
+    target_include_directories(webrtc_e2e_test PRIVATE
+        ${source_root}/examples/webrtc_min)
+    target_link_libraries(webrtc_e2e_test PRIVATE go2cpp_media go2cpp_p2p)
+    target_compile_options(webrtc_e2e_test PRIVATE
+        ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS})
+    add_test(NAME webrtc_e2e COMMAND webrtc_e2e_test)
+    set_tests_properties(webrtc_e2e PROPERTIES TIMEOUT 120 LABELS webrtc)
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_webrtc_min_targets "${CMAKE_CURRENT_SOURCE_DIR}")
+
+
 # ---- A2 补测（2026-11-13）：media ④ 混合 + app ①②④ ----
 # 本文件在根 CMakeLists 第 109 行 include，此刻 go2cpp_media / go2cpp_app 还未
 # 创建（分别在 130 / 166 行）。与上面的 media_test_cross 相同，用 DEFER 推迟到
@@ -2351,3 +2382,46 @@ cmake_language(DEFER CALL go2cpp_add_rpc_api_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # ---- A3 基准（network/app/media）：只构建、不注册 ctest ----
 include(cmake/Go2CppA3Bench.cmake)
+
+# ---- T2-6：A3 bench 入 ctest 标签（ctest -L bench），默认测试集不跑 ----
+# 背景与判据见 docs/reports/t3/task2-completion-audit-2026-11-27.md 未完成清单 6。
+# A3 bench 是 0.1–1 s 样本 × 5 轮、需要 taskset 绑核的计时负载；混进默认 ctest
+# 会被并行/机器负载放大成不稳定用例，因此：
+#   * 统一注册 LABELS bench（-L bench 显式选择）；
+#   * CMake >= 3.28 用 test property EXCLUDE_FROM_ALL 把它们排除出「无选择参数」
+#     的默认 ctest（裸 ctest 不跑），显式 ctest -L bench / -R a3_ 仍会跑；
+#   * 旧 CMake 退化为纯标签，裸 ctest 时需加 -LE bench。
+# 验收入口：ctest -L bench -N 应列出 5 个（bento 随 WITH_BENTO 开关）。
+function(go2cpp_add_a3_bench_tests)
+    # 记录「目标名 + 固定参数」对；参数为空表示无参（各 bench 自带默认场景）。
+    set(_a3_bench_pairs
+        a3_network_bench "--parse 200000"
+        a3_app_bench ""
+        a3_media_bench ""
+        a3_p2p_bench ""
+        a3_bento_bench "--frame --rounds 3")
+    set(_a3_bench_registered "")
+    while(_a3_bench_pairs)
+        list(POP_FRONT _a3_bench_pairs _a3_bench_name)
+        list(POP_FRONT _a3_bench_pairs _a3_bench_args)
+        if (TARGET ${_a3_bench_name})
+            if (_a3_bench_args STREQUAL "")
+                add_test(NAME ${_a3_bench_name} COMMAND ${_a3_bench_name})
+            else()
+                separate_arguments(_a3_bench_argv NATIVE_COMMAND "${_a3_bench_args}")
+                add_test(NAME ${_a3_bench_name}
+                         COMMAND ${_a3_bench_name} ${_a3_bench_argv})
+            endif()
+            list(APPEND _a3_bench_registered ${_a3_bench_name})
+        endif()
+    endwhile()
+    if (_a3_bench_registered)
+        set_tests_properties(${_a3_bench_registered}
+            PROPERTIES LABELS bench TIMEOUT 900)
+        if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+            set_tests_properties(${_a3_bench_registered}
+                PROPERTIES EXCLUDE_FROM_ALL TRUE)
+        endif()
+    endif()
+endfunction()
+cmake_language(DEFER CALL go2cpp_add_a3_bench_tests)
