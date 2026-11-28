@@ -766,10 +766,23 @@ RSS 4736 KiB/0%；公网 coturn 4.6.1：Allocate 94.815 ms（CV 49.36%，含 2×
 **口径**：非同机、吞吐两端均走 TURN 中继、coturn 服务端 CPU/RSS 不可归因；本机 coturn
 不可装（`sudo -n` 需密码，apt 被拒）。严格「≥2 库 × 5 维」仍缺第 2 个 TURN 实现。
 
-### D：三文件交叉独立审查
+### D：三文件交叉审查 + 独立上下文复核（第 4 轮）
 
-见 `docs/reports/t3/p2p-review-independent-2026-11-28.md`：R1 `turn_rfc.cpp`（协议/鉴权）、
-R2 `turn_server.cpp`（并发/生命周期）、R3 `stun_message.cpp`（解析安全）；3 轮 ×
-不同文件/检查项，**P0=0 P1=0 P2=0 P3=4**（nonce 不绑定主体、permission 上限无专项断言、
-Start/Stop 未声明线程安全、FINGERPRINT 不校验），均为文档/测试缺口，无新增运行期缺陷。
-局限：仍为同一 agent 换视角，非独立上下文。
+**前置（同一 agent 换文件，非独立上下文）**：见 `docs/reports/t3/p2p-review-independent-2026-11-28.md`：
+R1 `turn_rfc.cpp`（协议/鉴权）、R2 `turn_server.cpp`（并发/生命周期）、R3 `stun_message.cpp`（解析安全）；
+**P0=0 P1=0 P2=0 P3=4**（nonce 不绑定主体、permission 上限无专项断言、Start/Stop 未声明线程安全、FINGERPRINT 不校验）。
+
+**第 4 轮独立 reviewer（全新上下文，HEAD `42acff5`）**：见
+`docs/reports/t3/p2p-review-independent2-2026-11-28.md`。21 项逐 file:line 复核，结果
+**P0=0 / P1=2 / P2=1 / P3=4**，**未达「零 P1」**，不能以既有两份报告结项：
+
+- **P1-1** M-I 之后的属性未忽略（RFC 5389 §15.4 要求忽略）：`stun_message.cpp:708-760` 只验 HMAC，
+  `turn_rfc.cpp:1500-1516` 遍历全部属性 → on-path 攻击者可在合法 CreatePermission 的 M-I 后追加
+  XOR-PEER-ADDRESS（同步改 length，校验时回填），越权安装任意 IP permission。
+- **P1-2** 客户端控制面/数据面共用接收缓冲与读端（`turn_rfc.cpp:2105-2106`、`:2676-2677`、`hpp:647`）：
+  Refresh 与 RecvFrom 并发时互相抢包 + 数据竞争（UB）。
+- **P2-1** `GrantedLifetime`（`turn_rfc.cpp:1054-1060`）未把授予值抬到 default 600 s；RFC 5766
+  §6.2/§7.2 要求 `max(default, min(req,max))`。
+- P3：Allocate 437 检查晚于 400/442、客户端缺 LIFETIME 仍置 allocated、空 ChannelData 丢弃、
+  Data indication 未校验 peer permission。
+- 处置：本轮只读审查，P0/P1 **不修**；修法建议见报告 §6。D 维验收结论改为「未达标（P1×2 待修）」。
