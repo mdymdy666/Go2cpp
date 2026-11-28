@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <string>
 
@@ -407,7 +408,11 @@ class AvVideoCodec final : public VideoCodec {
             return false;
         }
         FillAvFrame(frame);
-        frame_->pts = static_cast<std::int64_t>(frame.frame_id);
+        // D-2：编码器的 pts 必须**单调递增**，不能直接复用调用方的 frame_id。
+        // 实测 ffmpeg 6.1 的 mjpeg/mpeg4 编码器在第 2 帧收到非单调 pts 时，
+        // `avcodec_send_frame` 返回 EPERM(-1)；H.264/VP8 不校验 pts，故不受影响
+        // （这解释了缺陷只在 MJPEG/MPEG-4 出现）。用内部计数器与调用方解耦。
+        frame_->pts = next_pts_++;
         frame_->pict_type = AV_PICTURE_TYPE_NONE;
         if (jpeg_range_) {
             frame_->quality = ctx_->qmin * FF_QP2LAMBDA;
@@ -417,26 +422,35 @@ class AvVideoCodec final : public VideoCodec {
             SetAvError("avcodec_send_frame", ret);
             return false;
         }
-        ret = avcodec_receive_packet(ctx_, packet_);
-        if (ret == AVERROR(EAGAIN)) {
-            // 低延迟配置下不应发生；若编码器仍要攒帧，明确报错而不是静默丢帧。
-            error_ = "Encode: encoder buffered frame (EAGAIN), lower latency config required";
-            return false;
-        }
-        if (ret < 0) {
-            SetAvError("avcodec_receive_packet", ret);
-            return false;
-        }
-        if (packet_->size <= 0) {
-            error_ = "Encode: empty packet";
+        // D-2：send 之后必须把包**全部**取出（循环到 EAGAIN/EOF）。编码器可能
+        // 一帧输出多包（slice）或延迟输出，只收一个会让内部缓冲残留，下一次
+        // send 直接失败；多出的包缓存到 pending_，保证不丢帧。
+        for (;;) {
+            ret = avcodec_receive_packet(ctx_, packet_);
+            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+                break;
+            }
+            if (ret < 0) {
+                SetAvError("avcodec_receive_packet", ret);
+                return false;
+            }
+            if (packet_->size > 0) {
+                VideoPacket encoded;
+                encoded.data.assign(packet_->data, packet_->data + packet_->size);
+                encoded.frame_id = frame.frame_id;
+                encoded.pts = static_cast<std::int64_t>(frame.frame_id);
+                encoded.keyframe = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
+                pending_.push_back(std::move(encoded));
+            }
             av_packet_unref(packet_);
+        }
+        if (pending_.empty()) {
+            // 低延迟配置下不应发生；若编码器仍要攒帧，明确报错而不是静默丢帧。
+            error_ = "Encode: encoder buffered frame (no packet), lower latency config required";
             return false;
         }
-        out->data.assign(packet_->data, packet_->data + packet_->size);
-        out->frame_id = frame.frame_id;
-        out->pts = packet_->pts >= 0 ? packet_->pts : static_cast<std::int64_t>(frame.frame_id);
-        out->keyframe = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
-        av_packet_unref(packet_);
+        *out = std::move(pending_.front());
+        pending_.pop_front();
         ++frames_;
         bytes_ += out->data.size();
         if (out->keyframe) {
@@ -619,6 +633,10 @@ class AvVideoCodec final : public VideoCodec {
     bool encoder_ = false;
     bool jpeg_range_ = false;
     std::string error_;
+    /// @brief 编码器内部单调递增的 pts（D-2：与调用方 frame_id 解耦）。
+    std::int64_t next_pts_ = 0;
+    /// @brief 已收但尚未返回给调用方的包（一帧多包时按序缓存，不丢帧）。
+    std::deque<VideoPacket> pending_;
     std::uint64_t frames_ = 0;
     std::uint64_t bytes_ = 0;
     std::uint64_t keyframes_ = 0;

@@ -7,6 +7,7 @@
 > 来源：`docs/reports/t3/module/*.md`（每个结论可回溯到模块报告）。按严重度分类，用于后续
 > 修复排期。**状态（2026-11-27 口径）**：✅ 已修 / ❌ 仍存 / ⚠️ 待复现。
 > **2026-11-28 追加**：C60 = media UDP 回环测试「序号严格递增」断言过强（测试侧 flaky），已修。
+> **2026-11-28 追加（D-2）**：C61 = media MJPEG/MPEG-4 同一实例连续编码第 2 帧 `avcodec_send_frame` 返回 EPERM；根因是非单调 `pts`（非 drain），已修并补回归。
 
 ## 一、正确性 / 安全
 
@@ -127,6 +128,7 @@
 | C58 | **media** | P1：DTLS 只有状态机 + null 后端骨架，`Start()` 恒返回 `kPlatformUnsupported`，无法产生真实握手与 RFC 5764 密钥材料；`a=fingerprint` 无对端证书可比 | `src/media/dtls_transport.cpp`、`include/go2cpp/media/dtls_transport.hpp` | ✅ 已修（2026-11-28 T2-1）：新增 `src/media/dtls_openssl.cpp`（libssl DTLS 1.2，PSK/证书两种认证；`use_srtp` 协商；握手后按 RFC 8122 校验对端证书 SHA-256 指纹；`SSL_export_keying_material("EXTRACTOR-dtls_srtp", 60)` 双端一致）。公开接口不变（`DtlsConfig` 仅追加可选 `psk`/`certificate`，`DtlsTransport` 追加带默认实现的 `DrainOutgoing`）。**证据**：`tests/media/test_dtls_handshake.cpp` **91 checks / 0 failures**（PSK、证书、profile 协商、错误 PSK identity/key、篡改记录、指纹不符、状态错误）；`.build-dtls` `ctest -R 'dtls|media'` **22/22 passed**；变异（仅 client 侧 exporter label 改错）→ 4 failures 红 → 还原绿。无 OpenSSL 构建回退 null 后端（`DtlsBackendAvailable()` 为 false）。 |
 | C59 | **p2p** | P1：`TurnClient::Allocate` 在「配置了 realm、尚未拿到 NONCE」时首包带 M-I → coturn 4.6.1 回 400 Bad Request（标准 TURN 应先 401 学习 REALM/NONCE 再签名） | `src/p2p/turn_rfc.cpp:2196` | ✅ 已修（`can_sign = !m_realm.empty() && !m_nonce.empty()`；公网 probe ALLOCATE_OK/REFRESH_OK、p2p 12/12、变异红→绿；报告 `t2-3-public-turn-2026-11-28.md`） |
 | C60 | **media** | 测试 flaky（非产品缺陷）：`TestUdpLoopback` 断言 UDP 回环收到的 RTP 序号严格递增，UDP 不保证顺序，高负载下偶发 1 failure（`ordered`，`tests/media/test_audio.cpp:1243`），其余 409,354 checks 全过 | `tests/media/test_audio.cpp:1243` | ✅ 已修（2026-11-28，仅测试侧）：改为序号集合校验（排序后须恰为 `0..kFrames-1`，允许乱序、不允许丢失/重复），负载校验和改按 `seq=0` 定位；`media_test_audio` 连跑 10/10 `OK (409355 checks)`，`ctest -R media` 23/23（连续 6 轮），变异（`OnUdpPacket` 丢 `seq=500`）→ 2 failures 红 → 还原绿。 |
+| C61 | **media** | P1（D-2）：同一 `VideoCodec` 实例连续编码时，MJPEG/MPEG-4 从第 2 帧起 `avcodec_send_frame` 返回 EPERM(-1)；根因是 `Encode` 把调用方 `frame_id` 直接当 `AVFrame.pts`，随机帧的 `(i+1)*2654435761` 经 uint32 回绕后非单调，ffmpeg 6.1 的 mjpeg/mpeg4 编码器拒绝非单调 pts（H.264/VP8 不校验）；`TestRandomFrames` 每帧重建实例掩盖了缺陷 | `src/media/video_codec.cpp:415` | ✅ 已修（2026-11-28）：`frame_->pts = next_pts_++`（内部单调计数）+ send 后 drain 到 EAGAIN/EOF、多包缓存 `pending_`；新增 `TestContinuousRandomFrames`（同实例 10 帧随机，MJPEG/MPEG-4 各 1 条），`.build-d2` **4737 checks / 0 failures**，PSNR 33.97/39.42 dB；变异（pts 改回 frame_id）→ 4719 checks/2 failures 红 → 还原绿。drain-only 变异实测不红（帧内编码器一帧一包），故根因以 pts 为准 |
 
 **统计更新**：31 模块共发现正确性/安全问题 **36 条**（P0/需修 6 + P1 11 + P2 12 + P3 7）；
 性能问题 10 项（明确差距 5 + 无基准 5）。
@@ -180,6 +182,7 @@
 | C58 | media | ✅ | T2-1：新增 libssl DTLS 1.2 后端（PSK/证书握手 + RFC 5764 60B 导出 + RFC 8122 指纹校验）；`media_test_dtls_handshake` 91 checks/0 failures、`ctest -R 'dtls|media'` 22/22、exporter label 单侧变异 4 红→绿；公开接口不变，无 OpenSSL 回退 null 后端 |
 | C59 | p2p | ✅ | T2-3 公网 coturn 互操作：首包带 M-I 缺 NONCE 被 coturn 判 400；改为 REALM+NONCE 齐备才签名（turn_rfc.cpp:2196），probe ALLOCATE_OK/REFRESH_OK；变异 key 少冒号→401 红、旧 can_sign→400 红，均还原绿 |
 | C60 | media | ✅ | 测试侧 flaky：UDP 回环不保证顺序，`test_audio.cpp:1243` 的「序号严格递增」断言改为「序号集合恰为 0..999（不丢不重）」；`media_test_audio` 10/10（409355 checks）、`ctest -R media` 23/23 连续 6 轮；变异（丢 `seq=500`）2 红 → 还原绿 |
+| C61 | media | ✅ | D-2：MJPEG/MPEG-4 同实例连续编码第 2 帧 EPERM；根因 = `frame_id` 当 pts 非单调（uint32 回绕），改为内部单调 `next_pts_++` + send 后 drain 到 EAGAIN；`TestContinuousRandomFrames` 10 帧随机全过（PSNR 33.97/39.42 dB），4737 checks 全绿；pts 变异 2 failures 红→绿；drain-only 变异不红（一帧一包） |
 
 ### 性能（10 项）
 

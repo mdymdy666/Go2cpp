@@ -41,11 +41,11 @@
 | 16 | `video_codec.cpp:308`、`:323` | `low_latency` 时 `max_b_frames=0`；GOP/bitrate 来自配置 | ✅ 一帧进一帧出，无 B 帧重排延迟；与 `video_codec.hpp:22-27` 声明一致 |
 | 17 | `video_codec.cpp:387-427` | 只接受 `kI420`；`avcodec_send_frame` 失败写 `avcodec_send_frame: <strerror>` 并返回 false | ✅ 方向/格式/错误路径显式失败；但错误文本把 errno 语义当原因（`Operation not permitted` 无上下文），P3 |
 | 18 | 实测 B-2 ③ | 4 后端 × {64×48,128×96,320×240} × 20 帧：全部 `ok=20`，最差 PSNR 42.15 dB（MJPEG 64×48）～64.62 dB（H.264 128×96） | ✅ 边界分辨率无崩溃、无尺寸漂移；小分辨率 PSNR 更高符合预期 |
-| 19 | 实测 B-2 ② | 4 后端 × 1e3 随机 I420 帧：H.264/VP8 全过（PSNR 16.8–51.5 dB 分布）；**MJPEG/MPEG-4 同一实例从第 2 帧起 `avcodec_send_frame` 返回 EPERM（errno 1）**，每帧重建实例后 1e3/1e3 全过 | ❌ **P1 缺陷 D-2**：`video_codec.cpp` 在 MJPEG/MPEG-4 + 随机内容下编码器状态不可复用（疑似 `buffer_frame` 未 drain 或 `pts` 回绕），修复前这两个后端不能连续编码 >1 帧随机内容 |
+| 19 | 实测 B-2 ② | 4 后端 × 1e3 随机 I420 帧：H.264/VP8 全过（PSNR 16.8–51.5 dB 分布）；**MJPEG/MPEG-4 同一实例从第 2 帧起 `avcodec_send_frame` 返回 EPERM（errno 1）**，每帧重建实例后 1e3/1e3 全过 | ✅ **P1 缺陷 D-2 已修（2026-11-28）**：根因是 `Encode` 把调用方 `frame_id` 直接当 `AVFrame.pts`——B-2 随机帧的 `(i+1)*2654435761` 经 uint32 回绕后非单调，ffmpeg 6.1 的 mjpeg/mpeg4 编码器对非单调 pts 在第 2 帧返回 EPERM；H.264/VP8 不校验 pts 故不受影响。修法：`frame_->pts = next_pts_++`（编码器内部单调计数器）+ send 后循环 `avcodec_receive_packet` 到 EAGAIN/EOF（多包缓存 `pending_`）。回归：`TestContinuousRandomFrames` 同实例连续 10 帧随机内容，MJPEG/MPEG-4 各 1 条全成功，PSNR 33.97/39.42 dB（≥30） |
 | 20 | 实测 B-2 ④ | MJPEG `quality=1` PSNR 47.18 dB vs `quality=31` 29.66 dB，δ=17.52 dB（>5 dB） | ✅ 质量参数与 PSNR 度量联动，阈值变异靶有效；色彩空间只支持 I420，`kBGRA` 输入被拒绝（文档已声明） |
 
 ## 结论
 
 - **DTLS 安全**：3 轮（R1–R3）P0=0、P1=0（SRTP 重放 P1 属既有账，非 T2 新增 DTLS 引入）、P2=7、P3=1。主要残余风险：无 cookie 的握手 DoS、PSK 无最小长度、信任仅靠 SDP 指纹。
-- **编解码**：1 轮（R4）P0=0、**P1=1（D-2）**、P2=2。D-2 为 T2-2 引入的真实缺陷，必须修复后才可把 video 后端标为「连续编码稳定」；本轮测试用「每帧重建」隔离并留证，未改 `src/`。
-- **与 A/B/C 的联动**：D-2 不影响 B-2 的 4 后端 × 1e3 随机帧覆盖（每帧重建），但会让「长时间连续编码」场景（真实视频通话）不可用 → 建议下一轮优先修 `video_codec.cpp:415-427` 的 drain 逻辑并补 1 条回归。
+- **编解码**：1 轮（R4）P0=0、**P1=1（D-2，已修）**、P2=2。D-2 为 T2-2 引入的真实缺陷，已在 `video_codec.cpp:415` 修复（单调 pts + drain 全部包）并由 `TestContinuousRandomFrames` 回归覆盖；`TestRandomFrames` 的「每帧重建」保留为历史对照。
+- **与 A/B/C 的联动**：D-2 修复后 MJPEG/MPEG-4 可同一实例连续编码（同实例 10 帧随机全过），「长时间连续视频通话」场景恢复可用；`TestRandomFrames` 仍每帧重建以维持 4 后端 × 1e3 帧覆盖，下一轮可评估改为同一实例放大覆盖。

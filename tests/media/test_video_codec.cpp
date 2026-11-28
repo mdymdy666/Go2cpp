@@ -339,6 +339,68 @@ void TestRandomFrames() {
     }
 }
 
+/// @brief ⑤D-2 回归：**同一实例**连续编码 10 帧随机内容（MJPEG / MPEG-4 各一条）。
+/// @details 既有 `TestRandomFrames` 为隔离 D-2 对这两个后端每帧重建实例，掩盖了
+///          「连续编码」场景。本用例不重建：同一编码器/解码器连发 10 帧随机 I420，
+///          断言每帧编码成功、解码尺寸/格式正确、最差 PSNR ≥ 30 dB。
+///          变异点：`Encode` 的 receive-drain 循环改回「只收 1 个包」后本用例变红。
+void TestContinuousRandomFrames(VideoCodecId id) {
+    constexpr int kWidthLocal = 64;
+    constexpr int kHeightLocal = 48;
+    constexpr int kFramesLocal = 10;
+    VideoCodecConfig config;
+    config.id = id;
+    config.width = kWidthLocal;
+    config.height = kHeightLocal;
+    config.fps = 30;
+    config.bitrate = 300'000;
+    config.gop = 30;
+    std::unique_ptr<VideoCodec> encoder = VideoCodec::CreateEncoder(config);
+    std::unique_ptr<VideoCodec> decoder =
+        VideoCodec::CreateDecoder(id, kWidthLocal, kHeightLocal);
+    MEDIA_CHECK(encoder != nullptr);
+    MEDIA_CHECK(decoder != nullptr);
+    if (encoder == nullptr || decoder == nullptr) {
+        return;
+    }
+    int ok = 0;
+    double worst_psnr = 1.0e9;
+    for (int i = 0; i < kFramesLocal; ++i) {
+        const VideoFrame frame = MakeRandomFrame(
+            kWidthLocal, kHeightLocal, static_cast<std::uint32_t>(i + 1) * 2654435761U);
+        VideoPacket packet;
+        VideoFrame decoded;
+        if (!encoder->Encode(frame, &packet)) {
+            std::printf("[d2] %s i=%d encode failed: %s\n", VideoCodecIdName(id), i,
+                        encoder->LastError());
+            break;
+        }
+        MEDIA_CHECK(!packet.data.empty());
+        if (!decoder->Decode(packet, &decoded)) {
+            std::printf("[d2] %s i=%d decode failed: %s\n", VideoCodecIdName(id), i,
+                        decoder->LastError());
+            break;
+        }
+        if (decoded.width != kWidthLocal || decoded.height != kHeightLocal ||
+            decoded.format != PixelFormat::kI420) {
+            std::printf("[d2] %s i=%d decoded geometry mismatch\n", VideoCodecIdName(id), i);
+            break;
+        }
+        const double psnr = MeasureI420(frame, decoded).psnr;
+        if (psnr < worst_psnr) {
+            worst_psnr = psnr;
+        }
+        ++ok;
+    }
+    std::printf("[d2] continuous %s: frames=%d/%d worst_psnr=%.2f dB\n", VideoCodecIdName(id), ok,
+                kFramesLocal, ok > 0 ? worst_psnr : 0.0);
+    MEDIA_CHECK_EQ(ok, kFramesLocal);
+    MEDIA_CHECK_EQ(encoder->Frames(), static_cast<std::uint64_t>(ok));
+    if (ok > 0) {
+        MEDIA_CHECK_GE(worst_psnr, 30.0);
+    }
+}
+
 /// @brief ③4 后端 × 3 分辨率（64x48 / 128x96 / 320x240），每组 20 帧渐变帧，
 /// 断言每帧都能解回正确尺寸且最差 PSNR ≥ 25 dB。
 void TestResolutionMatrix() {
@@ -502,6 +564,13 @@ int main() {
     TestRejects();
     TestHundredThousandFrameOps();
     TestRandomFrames();
+    // D-2：同一实例连续随机编码（MJPEG/MPEG-4 是缺陷报告的两个后端）。
+    if (availability.mjpeg) {
+        TestContinuousRandomFrames(VideoCodecId::kMjpeg);
+    }
+    if (availability.mpeg4) {
+        TestContinuousRandomFrames(VideoCodecId::kMpeg4);
+    }
     TestResolutionMatrix();
     TestMixedBackendsAndQualityMutation();
 #else
