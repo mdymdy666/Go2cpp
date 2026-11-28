@@ -40,10 +40,28 @@ offerer 监听 `127.0.0.1:PORT`；answerer 主动连接。消息只含扁平字�
 
 ## 4. 媒体格式
 
+### 4.1 默认：合成 PCM（`--video=none`，向后兼容）
+
 - 8 kHz / 16-bit LE / 单声道 PCM，440 Hz 正弦，幅度 12000；20 ms/帧 = 160 样本 = 320 字节。
 - RTP 头手写 12 字节（V=2、PT=96、seq 递增、timestamp += 160、SSRC 固定 0x5EED1234）。
 - demo 1 秒 = 50 帧；e2e 测试 10 帧 = 200 ms。
 - 接收端逐字节比对 `payload == GenerateSineFrame(index)`，并计算 MSE（期望 0）。
+
+### 4.2 真实视频（`--video=mjpeg|h264|mpeg4|vp8`，2026-11-28）
+
+- 帧源：`media::MakeGradientTestFrame(64x48, frame_id)`（limited-range I420：水平渐变 +
+  16x16 棋盘 + 32x32 移动亮块），保证帧间有真实运动而非静止画面。
+- 编解码：`media::VideoCodec`（libavcodec 后端，T2-2 `3031631`）——offerer 建编码器、
+  answerer 建解码器；`low_latency=true`（无 B 帧/lookahead，一帧进一帧出），
+  `bitrate=1 Mbps`、`gop=30`、MJPEG `qscale=2`。
+- 封装：一帧一个 RTP 包（64x48 无需分片），PT=97、90 kHz 时钟
+  （timestamp = frame_index × 3000）、seq/SSRC 与 PCM 相同；SRTP 保护沿用同一套密钥。
+- 一致性：offer 的 `video` 字段是 demo 级协商；answerer 发现与本地配置不符直接失败
+  （`video codec mismatch: ...`），避免一端 H.264、一端按 PCM 解析却只表现为 0 帧超时。
+- 比对：接收端逐帧解码后与**同源**测试帧算 `MeasureI420`（三平面 MSE/PSNR），
+  取 50 帧的**最差** PSNR（单帧损坏不被平均稀释）；阈值 `kMinVideoPsnr = 30 dB`，
+  低于阈值或任一帧解码失败 → `result.ok=false`。
+- 帧数/体积：50 帧、30 fps（33 ms/帧），单帧码流 <2 KB（`max_video_packet_bytes` 仅诊断）。
 
 ## 5. SRTP 密钥来源（真实 DTLS 1.2 + RFC 5764，2026-11-28）
 
@@ -88,12 +106,25 @@ offerer 监听 `127.0.0.1:PORT`；answerer 主动连接。消息只含扁平字�
 
 `[signal]` → `[ice]` → `[dtls]`（握手开始/完成/密钥 hex/对端 memcmp）→ `[srtp]`（profile 与收发方向）→ `[media]`（sent/received/decoded/MSE）→ `[rtcp]`（PLI/NACK/重传）→ `[cc]`（码率/丢包率）。
 
+视频模式额外打印 `[media] video encoder/decoder ready codec=...`、
+`[media] video codec=... encoded=... max-packet=...B`（发送端）与
+`[media] video codec=... decoded=... decode-failures=... psnr=...dB mse=...`（接收端）；
+`=== summary ===` 仅在 `--video=` 时新增 `video=<codec> frames=N decoded=N psnr=..dB mse=..`。
+
 ## 10. 测试与变异
 
 - `tests/webrtc_e2e/test_min_e2e.cpp`：同进程双线程，各自 TCP 信令 + UDP DTLS/SRTP；
   10 帧全收、逐字节一致、MSE=0，并断言两端 `dtls_connected` / 导出的 key-first8 相同。
 - 附加用例：`drop=2` 模拟丢包 → NACK → 重传后仍 10/10（验证反馈环）。
+- 视频用例：`CaseVideo(MJPEG)`、`CaseVideo(H.264)` 各 10 帧（33 ms/帧），断言编/解码各
+  10 帧、`decode-failures=0`、最差 PSNR ≥30 dB、两端 key-first8 相同；后端不可用时打印
+  `SKIP` 且不计失败（`ProbeVideoCodecAvailability`）。
 - 变异（红）：answerer `--psk=wrong-psk` → 双方 `dtls handshake timeout after 3000ms`、
   `dtls: connected=0`、0 帧、exit=1。还原（绿）：默认 PSK → demo 50/50、e2e 10/10。
-- 当前数字：`ctest -R webrtc` 1/1 passed（3.5 s）；`webrtc_e2e` **38 checks / 0 failures**
-  （占位版为 17 checks，新增 DTLS 连接与密钥一致性断言）。
+- 变异（红，本次新增）：`kMinVideoPsnr` 30.0 → 999.0 → `--video=mjpeg` answerer
+  `result: FAIL`（`answerer_exit=1`），`ctest -R webrtc` **0% passed / 4 failures**
+  （`pair.answerer.ok`、`psnr >= kMinVideoPsnr` 各 2 条）。还原 30.0 → 绿。
+- 当前数字（`.build-ve`，Release）：`ctest -R webrtc` 1/1 passed（4.10 s）；
+  `webrtc_e2e` **68 checks / 0 failures**（PCM 38 + 视频 30）；
+  `--video=` 50 帧 demo：MJPEG 45.40 dB、H.264 62.07 dB、MPEG-4 46.05 dB、VP8 51.17 dB，
+  均 50/50、0 decode-failure；默认 `none` 仍 50/50、MSE=0。

@@ -4,7 +4,9 @@
  * @details 用例：
  *          1. 变异：answerer 用错误 PSK → DTLS 握手失败，双方都没有可用 SRTP 密钥（红）；
  *          2. 还原：默认 PSK → 10/10 帧、逐字节一致、MSE = 0、两端导出密钥一致（绿）；
- *          3. 丢包：offerer 跳过第 2 帧 → answerer 发 NACK → 重传后仍 10/10。
+ *          3. 丢包：offerer 跳过第 2 帧 → answerer 发 NACK → 重传后仍 10/10；
+ *          4. 视频：`--video=mjpeg|h264` 真实编码 10 帧 → SRTP → 解码，最差 PSNR ≥30 dB
+ *             （后端不可用时打印 SKIP，不计失败）。
  *          退出码 0/1；输出 `checks=N failures=M`。
  * @author go2cpp contributors
  * @date 2026-11-28
@@ -38,7 +40,8 @@ struct Pair {
 };
 
 /// 起一对真实会话：offerer 先 Prepare 拿到端口，再让 answerer 连接。
-Pair RunPair(int frames, int drop_frame, const std::string& answerer_psk, bool verbose) {
+Pair RunPair(int frames, int drop_frame, const std::string& answerer_psk, bool verbose,
+             std::optional<go2cpp::media::VideoCodecId> video = std::nullopt) {
     using go2cpp::webrtc_min::Role;
     using go2cpp::webrtc_min::Session;
     using go2cpp::webrtc_min::SessionConfig;
@@ -49,6 +52,7 @@ Pair RunPair(int frames, int drop_frame, const std::string& answerer_psk, bool v
     offer_config.frames = frames;
     offer_config.drop_frame = drop_frame;
     offer_config.verbose = verbose;
+    offer_config.video_codec = video;
 
     Session offerer(offer_config);
     Pair pair;
@@ -64,6 +68,7 @@ Pair RunPair(int frames, int drop_frame, const std::string& answerer_psk, bool v
     answer_config.frames = frames;
     answer_config.psk = answerer_psk;
     answer_config.verbose = verbose;
+    answer_config.video_codec = video;
     Session answerer(answer_config);
 
     std::thread offerer_thread([&offerer, &pair] { pair.offerer = offerer.Run(); });
@@ -141,6 +146,53 @@ void CaseNackRetransmit() {
     CHECK(pair.offerer.retransmits >= 1);
 }
 
+/// 视频后端是否可用（不可用则用例 SKIP，不计失败）。
+bool VideoBackendAvailable(go2cpp::media::VideoCodecId id) {
+    const auto availability = go2cpp::media::ProbeVideoCodecAvailability();
+    switch (id) {
+        case go2cpp::media::VideoCodecId::kH264:
+            return availability.h264;
+        case go2cpp::media::VideoCodecId::kMjpeg:
+            return availability.mjpeg;
+        case go2cpp::media::VideoCodecId::kMpeg4:
+            return availability.mpeg4;
+        case go2cpp::media::VideoCodecId::kVp8:
+            return availability.vp8;
+    }
+    return false;
+}
+
+/// 视频用例（绿）：真实编码 10 帧 → SRTP → 解码，10/10 且最差 PSNR ≥30 dB。
+void CaseVideo(go2cpp::media::VideoCodecId id) {
+    const char* name = go2cpp::media::VideoCodecIdName(id);
+    if (!VideoBackendAvailable(id)) {
+        std::printf("[case] video-%s: SKIP (backend unavailable)\n", name);
+        return;
+    }
+    const auto pair = RunPair(10, -1, go2cpp::webrtc_min::kDefaultPsk, false, id);
+    std::printf(
+        "[case] video-%s: encoded=%d decoded=%d decode-failures=%d psnr=%.2f dB mse=%.4f "
+        "ok=%d/%d err=%s\n",
+        name, pair.offerer.video_frames_encoded, pair.answerer.video_frames_decoded,
+        pair.answerer.video_decode_failures, pair.answerer.psnr, pair.answerer.mse,
+        pair.offerer.ok ? 1 : 0, pair.answerer.ok ? 1 : 0, pair.answerer.error.c_str());
+    CHECK(pair.offerer.ok);
+    CHECK(pair.answerer.ok);
+    CHECK(pair.offerer.dtls_connected);
+    CHECK(pair.answerer.dtls_connected);
+    CHECK(pair.offerer.video_frames_encoded == 10);
+    CHECK(pair.offerer.max_video_packet_bytes > 0);
+    CHECK(pair.answerer.frames_received == 10);
+    CHECK(pair.answerer.frames_decoded == 10);
+    CHECK(pair.answerer.video_frames_decoded == 10);
+    CHECK(pair.answerer.video_decode_failures == 0);
+    CHECK(pair.answerer.payload_mismatches == 0);
+    CHECK(pair.answerer.psnr >= go2cpp::webrtc_min::kMinVideoPsnr);
+    CHECK(pair.offerer.video_codec == std::string(name));
+    CHECK(pair.answerer.video_codec == std::string(name));
+    CHECK(pair.offerer.dtls_srtp_key_hex == pair.answerer.dtls_srtp_key_hex);
+}
+
 }  // namespace
 
 int main() {
@@ -148,6 +200,9 @@ int main() {
     CaseMutationWrongPsk();  // 红
     CaseBaseline();          // 绿
     CaseNackRetransmit();    // 反馈环
+    // 真实视频编解码：MJPEG（每帧独立）+ H.264（libx264，帧间预测）。
+    CaseVideo(go2cpp::media::VideoCodecId::kMjpeg);
+    CaseVideo(go2cpp::media::VideoCodecId::kH264);
     std::printf("checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

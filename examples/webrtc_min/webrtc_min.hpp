@@ -2,12 +2,13 @@
 
 /**
  * @file webrtc_min.hpp
- * @brief WebRTC 等价最小端到端管线：信令 → ICE(host) → DTLS 1.2 → SRTP → PCM → RTCP/CC。
+ * @brief WebRTC 等价最小端到端管线：信令 → ICE(host) → DTLS 1.2 → SRTP → PCM/视频 → RTCP/CC。
  * @details 仅供 demo 与 e2e 测试使用，POSIX only。
  *
  *          数据流（单向媒体）：
  *          - offerer（DTLS client，`a=setup:active`）：TCP 发 offer/candidate → 收 answer/candidate
- *            → DTLS 握手 → RFC 5764 导出 SRTP 密钥 → 发 50 帧 PCM；
+ *            → DTLS 握手 → RFC 5764 导出 SRTP 密钥 → 发 config.frames 帧 PCM
+ *            （`--video=` 时发真实视频码流）；
  *          - answerer（DTLS server，`a=setup:passive`）：TCP 收 offer → 回 answer/candidate
  *            → DTLS 握手 → 导出密钥 → 收帧、比对、发 PLI/NACK。
  *
@@ -15,6 +16,10 @@
  *          memory BIO）、`SSL_export_keying_material("EXTRACTOR-dtls_srtp")`、media::SrtpSession
  *          （AES128_CM_HMAC_SHA1_80）、media::SrtpRocState/SrtpReplayWindow、
  *          media::ParseCompound/EncodeNackRtcp。
+ *          **媒体模式**：默认（`video_codec` 为空）走上面的合成 PCM——50 帧逐字节
+ *          一致、MSE=0；`SessionConfig::video_codec` 有值时改用 `media::VideoCodec`
+ *          编码 `MakeGradientTestFrame(64x48)` → SRTP → 解码，比对最差 PSNR（≥30 dB）。
+ *
  *          **占位**：SRTCP（TODO T2-3）、GCC（TODO T2-4）。DTLS 已从占位换成真实握手，
  *          见 `Session::RunDtlsHandshake()`。
  *
@@ -49,6 +54,7 @@
 #include "go2cpp/media/dtls_transport.hpp"
 #include "go2cpp/media/rtcp_packet.hpp"
 #include "go2cpp/media/srtp.hpp"
+#include "go2cpp/media/video_codec.hpp"
 #include "go2cpp/p2p/candidate.hpp"
 #include "go2cpp/p2p/endpoint.hpp"
 
@@ -63,6 +69,16 @@ inline constexpr std::uint32_t kAudioClockRate = 8000;  ///< PCM 采样率。
 inline constexpr int kFrameMs = 20;                     ///< 帧时长。
 inline constexpr int kSamplesPerFrame = 160;            ///< 8 kHz × 20 ms。
 inline constexpr std::size_t kPcmBytesPerFrame = kSamplesPerFrame * 2;
+/// 视频动态负载类型（与音频 PT=96 区分；demo 不解析 SDP m-line，按两端配置分派）。
+inline constexpr std::uint16_t kVideoPayloadType = 97;
+inline constexpr std::uint32_t kVideoClockRate = 90000;  ///< 视频 RTP 时钟（90 kHz）。
+inline constexpr int kVideoFps = 30;                     ///< 视频帧率（时间戳步长 3000）。
+inline constexpr int kVideoWidth = 64;                   ///< 测试帧宽（偶数，4:2:0）。
+inline constexpr int kVideoHeight = 48;                  ///< 测试帧高（偶数）。
+/// 视频 PSNR 门限：低于此值说明「编码 → SRTP → 解码」链路已损坏，接收端判失败。
+inline constexpr double kMinVideoPsnr = 30.0;
+/// 单帧视频码流上限（UDP 单包 vs SRTP）：64x48 实测 < 2 KB，留足余量。
+inline constexpr std::size_t kMaxVideoPacketBytes = 60000;
 inline constexpr std::uint32_t kFixedSsrc = 0x5EED1234;      ///< 媒体 SSRC。
 inline constexpr std::uint32_t kFeedbackSsrc = 0x0BADBEEF;   ///< 反馈 SSRC。
 inline constexpr std::uint16_t kInitialSeq = 1000;           ///< 首帧 RTP 序号。
@@ -98,6 +114,8 @@ struct SessionConfig {
     int receive_timeout_ms = 10000;  ///< 接收端总超时。
     int dtls_handshake_timeout_ms = kDtlsHandshakeTimeoutMs;  ///< DTLS 握手总超时。
     bool verbose = true;
+    /// 媒体模式：nullopt = 合成 PCM（默认，保持旧行为）；有值 = 真实视频编解码。
+    std::optional<media::VideoCodecId> video_codec;
 };
 
 struct SessionResult {
@@ -124,6 +142,13 @@ struct SessionResult {
     int remote_media_port = 0;
     double mse = 0.0;
     double loss_ratio = 0.0;
+    /// 媒体模式名："none"（PCM）或 "mjpeg"/"h264"/"mpeg4"/"vp8"。
+    std::string video_codec = "none";
+    int video_frames_encoded = 0;   ///< 发送端编码成功帧数。
+    int video_frames_decoded = 0;   ///< 接收端解码成功帧数。
+    int video_decode_failures = 0;  ///< 接收端解码失败帧数。
+    double psnr = 999.0;            ///< 视频最差 PSNR（MSE=0 记 999）；PCM 模式恒 999。
+    std::size_t max_video_packet_bytes = 0;  ///< 最大单帧码流字节数（诊断/体积核对）。
 };
 
 // ---------------------------------------------------------------------------
@@ -198,12 +223,13 @@ inline std::uint32_t ReadBe32(const std::uint8_t* data) {
            (static_cast<std::uint32_t>(data[2]) << 8) | static_cast<std::uint32_t>(data[3]);
 }
 
-/// 构造 12 字节 RTP 头 + PCM payload。
+/// 构造 12 字节 RTP 头 + payload；`payload_type` 默认音频 96，视频传 97。
 inline std::vector<std::uint8_t> BuildRtp(std::uint16_t seq, std::uint32_t timestamp,
-                                          const std::vector<std::uint8_t>& payload) {
+                                          const std::vector<std::uint8_t>& payload,
+                                          std::uint16_t payload_type = kRtpPayloadType) {
     std::vector<std::uint8_t> packet(12 + payload.size());
     packet[0] = 0x80;  // V=2, P=0, X=0, CC=0
-    packet[1] = static_cast<std::uint8_t>(kRtpPayloadType);
+    packet[1] = static_cast<std::uint8_t>(payload_type);
     WriteBe16(&packet, 2, seq);
     WriteBe32(&packet, 4, timestamp);
     WriteBe32(&packet, 8, kFixedSsrc);
@@ -459,7 +485,9 @@ inline int RecvDatagram(int fd, std::vector<std::uint8_t>* out, p2p::Endpoint* f
     if (ready <= 0) {
         return ready;
     }
-    std::uint8_t buffer[2048];
+    // 视频单帧（64x48 MJPEG/H.264 关键帧）可达数 KB，缓冲必须大于单包，
+    // 否则 recvfrom 截断后 SRTP 认证失败会被误判成密钥错误。
+    std::uint8_t buffer[65536];
     sockaddr_storage addr{};
     socklen_t length = sizeof(addr);
     const ssize_t n =
@@ -563,16 +591,26 @@ class Session {
             return result;
         }
 
+        if (!PrepareMediaCodec(&result)) {
+            return result;
+        }
         if (config_.role == Role::kOfferer) {
             RunSender(&result);
         } else {
             RunReceiver(&result);
         }
         Close();
-        result.ok = result.error.empty() && (config_.role == Role::kOfferer
-                                                 ? result.frames_sent == config_.frames
-                                                 : result.frames_decoded == config_.frames &&
-                                                       result.payload_mismatches == 0);
+        const bool sender_ok =
+            result.frames_sent == config_.frames &&
+            (!config_.video_codec.has_value() || result.video_frames_encoded == config_.frames);
+        // 视频门限在 RunReceiver 收尾处写入 psnr/video_decode_failures；PCM 保持
+        // 「逐字节一致 + 无 mismatch」的旧判定（默认路径行为不变）。
+        const bool receiver_ok =
+            result.frames_decoded == config_.frames && result.payload_mismatches == 0 &&
+            (!config_.video_codec.has_value() ||
+             (result.video_decode_failures == 0 && result.psnr >= kMinVideoPsnr));
+        result.ok = result.error.empty() &&
+                    (config_.role == Role::kOfferer ? sender_ok : receiver_ok);
         return result;
     }
 
@@ -602,7 +640,10 @@ class Session {
     }
 
     std::string MakeOfferOrAnswer(const char* type) const {
-        return std::string("{\"type\":\"") + type + "\",\"ufrag\":\"mini1\",\"pwd\":\"minipwd-" +
+        // `video` 字段是 demo 的「媒体协商」：两端必须一致，否则 answerer 直接拒绝，
+        // 避免一端发 H.264、另一端按 PCM 解析却只表现为「0 帧超时」。
+        return std::string("{\"type\":\"") + type + "\",\"video\":\"" + MediaModeName() +
+               "\",\"ufrag\":\"mini1\",\"pwd\":\"minipwd-" +
                std::to_string(media_endpoint_.port()) + "\",\"fingerprint\":\"sha-256 " +
                "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF" +
                "\"}";
@@ -654,6 +695,12 @@ class Session {
         }
         if (JsonString(offer, "type").value_or("") != "offer") {
             result->error = "unexpected signaling message: " + offer;
+            return false;
+        }
+        const std::string peer_video = JsonString(offer, "video").value_or("none");
+        if (peer_video != MediaModeName()) {
+            result->error =
+                "video codec mismatch: offer=" + peer_video + " local=" + MediaModeName();
             return false;
         }
         Log("signal", "offer received (ufrag=" + JsonString(offer, "ufrag").value_or("?") + ")");
@@ -713,6 +760,96 @@ class Session {
         Log("srtp", std::string("keys installed from DTLS exporter, send=") +
                         (is_client ? "client_write" : "server_write") + " recv=" +
                         (is_client ? "server_write" : "client_write"));
+        return true;
+    }
+
+    /// 当前媒体模式名（"none" 或视频 codec 名），用于日志与信令一致性检查。
+    const char* MediaModeName() const noexcept {
+        return config_.video_codec.has_value() ? media::VideoCodecIdName(*config_.video_codec)
+                                               : "none";
+    }
+
+    /// 是否已启用真实视频编解码（false = 合成 PCM 旧路径）。
+    bool IsVideo() const noexcept { return config_.video_codec.has_value(); }
+
+    /// 视频 RTP 时间戳：90 kHz / 30 fps = 3000/帧；PCM 保持 160 样本/帧。
+    std::uint32_t MediaTimestamp(int index) const noexcept {
+        return IsVideo() ? static_cast<std::uint32_t>(index) * (kVideoClockRate / kVideoFps)
+                         : static_cast<std::uint32_t>(index) * kSamplesPerFrame;
+    }
+
+    /// 媒体发送节奏：视频 30 fps（33 ms），PCM 20 ms。
+    int FrameIntervalMs() const noexcept { return IsVideo() ? 1000 / kVideoFps : kFrameMs; }
+
+    /// 视频 PT=97；PCM 沿用 96。
+    std::uint16_t MediaPayloadType() const noexcept {
+        return IsVideo() ? kVideoPayloadType : kRtpPayloadType;
+    }
+
+    /**
+     * @brief 按 `config_.video_codec` 创建编码器（offerer）或解码器（answerer）。
+     *
+     * @details 先用 `ProbeVideoCodecAvailability()` 探后端：不可用返回 false 并写
+     *          `result->error`（demo/e2e 据此 SKIP 或报错，而不是把空码流当成功）。
+     *          创建失败（配置非法 / avcodec_open2 失败）同样判失败，**绝不静默回退
+     *          到 PCM**——否则 `--video=h264` 实际跑旧路径，测试会假绿。
+     */
+    bool PrepareMediaCodec(SessionResult* result) {
+        if (!config_.video_codec.has_value()) {
+            return true;
+        }
+        const media::VideoCodecId id = *config_.video_codec;
+        result->video_codec = media::VideoCodecIdName(id);
+        const auto availability = media::ProbeVideoCodecAvailability();
+        bool available = false;
+        switch (id) {
+            case media::VideoCodecId::kH264:
+                available = availability.h264;
+                break;
+            case media::VideoCodecId::kMjpeg:
+                available = availability.mjpeg;
+                break;
+            case media::VideoCodecId::kMpeg4:
+                available = availability.mpeg4;
+                break;
+            case media::VideoCodecId::kVp8:
+                available = availability.vp8;
+                break;
+        }
+        if (!available) {
+            result->error = std::string("video codec backend unavailable: ") +
+                            media::VideoCodecIdName(id);
+            return false;
+        }
+        if (config_.role == Role::kOfferer) {
+            media::VideoCodecConfig codec_config;
+            codec_config.id = id;
+            codec_config.width = kVideoWidth;
+            codec_config.height = kVideoHeight;
+            codec_config.fps = kVideoFps;
+            codec_config.bitrate = 1'000'000;  // 64x48@30fps 足够；只为演示真实码流
+            codec_config.gop = 30;
+            codec_config.quality = 2;  // MJPEG qscale：64x48 小图需要更高质量才能稳过 30 dB
+            codec_config.low_latency = true;
+            encoder_ = media::VideoCodec::CreateEncoder(codec_config);
+            if (encoder_ == nullptr) {
+                result->error = std::string("create video encoder failed: ") +
+                                media::VideoCodecIdName(id);
+                return false;
+            }
+            Log("media", std::string("video encoder ready codec=") + encoder_->Name() +
+                             " size=" + std::to_string(kVideoWidth) + "x" +
+                             std::to_string(kVideoHeight) + " fps=" + std::to_string(kVideoFps));
+        } else {
+            decoder_ = media::VideoCodec::CreateDecoder(id, kVideoWidth, kVideoHeight);
+            if (decoder_ == nullptr) {
+                result->error = std::string("create video decoder failed: ") +
+                                media::VideoCodecIdName(id);
+                return false;
+            }
+            Log("media", std::string("video decoder ready codec=") + decoder_->Name());
+        }
+        Log("media", std::string("video media mode enabled codec=") + MediaModeName());
         return true;
     }
 
@@ -950,8 +1087,8 @@ class Session {
             if (index < 0 || index >= static_cast<int>(cache.size()) || cache[index].empty()) {
                 continue;
             }
-            const auto plain = BuildRtp(seq, static_cast<std::uint32_t>(index) * kSamplesPerFrame,
-                                        cache[index]);
+            const auto plain =
+                BuildRtp(seq, MediaTimestamp(index), cache[index], MediaPayloadType());
             const auto protected_packet = send_srtp_.Protect(plain, 0, seq);
             if (!protected_packet.empty() && SendToRemote(protected_packet)) {
                 result->retransmits += 1;
@@ -963,14 +1100,37 @@ class Session {
         }
     }
 
+    /// 生成第 index 帧的媒体负载：PCM 正弦，或视频编码后的裸码流。
+    /// 视频编码失败返回空（调用方据此写 error 并中止发送，不静默跳过）。
+    std::vector<std::uint8_t> MakeMediaPayload(int index, SessionResult* result) {
+        if (!IsVideo()) {
+            return GenerateSineFrame(index);
+        }
+        const media::VideoFrame source = media::MakeGradientTestFrame(
+            kVideoWidth, kVideoHeight, static_cast<std::uint32_t>(index + 1));
+        media::VideoPacket packet;
+        if (!encoder_->Encode(source, &packet) || packet.data.empty()) {
+            result->error = std::string("video encode failed at frame ") + std::to_string(index) +
+                            ": " + encoder_->LastError();
+            return {};
+        }
+        ++result->video_frames_encoded;
+        result->max_video_packet_bytes =
+            std::max(result->max_video_packet_bytes, packet.data.size());
+        return std::move(packet.data);
+    }
+
     void RunSender(SessionResult* result) {
         std::vector<std::vector<std::uint8_t>> cache(static_cast<std::size_t>(config_.frames));
         const auto start = Clock::now();
         for (int i = 0; i < config_.frames; ++i) {
-            cache[static_cast<std::size_t>(i)] = GenerateSineFrame(i);
+            cache[static_cast<std::size_t>(i)] = MakeMediaPayload(i, result);
+            if (cache[static_cast<std::size_t>(i)].empty()) {
+                return;  // 编码失败，error 已填
+            }
             const auto seq = static_cast<std::uint16_t>(kInitialSeq + i);
-            const auto plain =
-                BuildRtp(seq, static_cast<std::uint32_t>(i) * kSamplesPerFrame, cache[static_cast<std::size_t>(i)]);
+            const auto plain = BuildRtp(seq, MediaTimestamp(i), cache[static_cast<std::size_t>(i)],
+                                        MediaPayloadType());
             const auto protected_packet = send_srtp_.Protect(plain, 0, seq);
             if (protected_packet.empty()) {
                 result->error = "srtp protect failed at frame " + std::to_string(i);
@@ -988,10 +1148,17 @@ class Session {
             if (HandleRtcp(cache, result)) {
                 Log("media", "sender got PLI, keep sending remaining frames");
             }
-            std::this_thread::sleep_until(start + std::chrono::milliseconds((i + 1) * kFrameMs));
+            std::this_thread::sleep_until(start +
+                                          std::chrono::milliseconds((i + 1) * FrameIntervalMs()));
         }
         Log("media", "sent " + std::to_string(result->frames_sent) + " frames (" +
-                         std::to_string(config_.frames * kFrameMs) + " ms), waiting feedback");
+                         std::to_string(config_.frames * FrameIntervalMs()) +
+                         " ms), waiting feedback");
+        if (IsVideo()) {
+            Log("media", std::string("video codec=") + MediaModeName() + " encoded=" +
+                             std::to_string(result->video_frames_encoded) +
+                             " max-packet=" + std::to_string(result->max_video_packet_bytes) + "B");
+        }
 
         const auto deadline = Clock::now() + std::chrono::milliseconds(1200);
         while (Clock::now() < deadline) {
@@ -1003,6 +1170,70 @@ class Session {
         Log("cc", "target bitrate 128000 bps, loss ratio=" +
                       std::to_string(result->loss_ratio) + ", nack=" +
                       std::to_string(result->nack_received));
+    }
+
+    /// PCM 模式收尾：逐字节比对（mismatch 计数）+ 采样点 MSE（期望 0）。
+    void ComparePcm(const std::vector<std::vector<std::uint8_t>>& payloads,
+                    const std::vector<bool>& received, SessionResult* result) {
+        double squared_error = 0.0;
+        std::size_t compared = 0;
+        for (int i = 0; i < config_.frames; ++i) {
+            if (!received[static_cast<std::size_t>(i)]) {
+                continue;
+            }
+            const auto expected = GenerateSineFrame(i);
+            const auto& actual = payloads[static_cast<std::size_t>(i)];
+            if (actual != expected) {
+                ++result->payload_mismatches;
+                continue;
+            }
+            for (std::size_t j = 0; j + 1 < actual.size(); j += 2) {
+                const auto a = static_cast<std::int16_t>(actual[j] | (actual[j + 1] << 8));
+                const auto e = static_cast<std::int16_t>(expected[j] | (expected[j + 1] << 8));
+                const double diff = static_cast<double>(a) - static_cast<double>(e);
+                squared_error += diff * diff;
+                compared += 1;
+            }
+        }
+        result->mse = compared == 0 ? 0.0 : squared_error / static_cast<double>(compared);
+    }
+
+    /**
+     * @brief 视频模式收尾：逐帧解码并与发送端同源测试帧比较，取**最差** PSNR。
+     *
+     * @details 用最差而不是平均：任一帧解码损坏/花屏都必须让 PSNR 掉破门限，
+     *          平均会被大量完好帧稀释。`frames_decoded` 在这里改写为「成功解码帧数」，
+     *          与 PCM 模式「收到即可用」的语义对齐；解码失败单独计入
+     *          `video_decode_failures`，不混进 RTP 层 `payload_mismatches`。
+     */
+    void CompareVideo(const std::vector<std::vector<std::uint8_t>>& payloads,
+                      const std::vector<bool>& received, SessionResult* result) {
+        double worst_psnr = 999.0;
+        double worst_mse = 0.0;
+        int decoded = 0;
+        for (int i = 0; i < config_.frames; ++i) {
+            if (!received[static_cast<std::size_t>(i)]) {
+                continue;
+            }
+            const auto& payload = payloads[static_cast<std::size_t>(i)];
+            media::VideoFrame frame;
+            if (!decoder_->Decode(payload.data(), payload.size(), &frame)) {
+                ++result->video_decode_failures;
+                continue;
+            }
+            ++decoded;
+            const media::VideoFrame reference = media::MakeGradientTestFrame(
+                kVideoWidth, kVideoHeight, static_cast<std::uint32_t>(i + 1));
+            const media::VideoQuality quality = media::MeasureI420(reference, frame);
+            if (quality.psnr < worst_psnr) {
+                worst_psnr = quality.psnr;
+                worst_mse = quality.mse;
+            }
+        }
+        result->video_frames_decoded = decoded;
+        result->frames_decoded = decoded;
+        result->psnr = worst_psnr;
+        result->mse = worst_mse;
     }
 
     void RunReceiver(SessionResult* result) {
@@ -1047,7 +1278,13 @@ class Session {
                 continue;
             }
             const auto rtp = ParseRtp(*plain);
-            if (!rtp.has_value() || rtp->payload.size() != kPcmBytesPerFrame) {
+            // 视频单帧长度可变（MJPEG 每帧独立、H.264/VP8 帧间差异大），只做上限
+            // 校验；PCM 仍要求精确 320 字节，保持旧行为。
+            const bool payload_size_ok =
+                rtp.has_value() && !rtp->payload.empty() &&
+                (IsVideo() ? rtp->payload.size() <= kMaxVideoPacketBytes
+                           : rtp->payload.size() == kPcmBytesPerFrame);
+            if (!payload_size_ok) {
                 result->payload_mismatches += 1;
                 continue;
             }
@@ -1075,27 +1312,11 @@ class Session {
         }
 
         result->frames_decoded = decoded;
-        double squared_error = 0.0;
-        std::size_t compared = 0;
-        for (int i = 0; i < config_.frames; ++i) {
-            if (!received[static_cast<std::size_t>(i)]) {
-                continue;
-            }
-            const auto expected = GenerateSineFrame(i);
-            const auto& actual = payloads[static_cast<std::size_t>(i)];
-            if (actual != expected) {
-                ++result->payload_mismatches;
-                continue;
-            }
-            for (std::size_t j = 0; j + 1 < actual.size(); j += 2) {
-                const auto a = static_cast<std::int16_t>(actual[j] | (actual[j + 1] << 8));
-                const auto e = static_cast<std::int16_t>(expected[j] | (expected[j + 1] << 8));
-                const double diff = static_cast<double>(a) - static_cast<double>(e);
-                squared_error += diff * diff;
-                compared += 1;
-            }
+        if (IsVideo()) {
+            CompareVideo(payloads, received, result);
+        } else {
+            ComparePcm(payloads, received, result);
         }
-        result->mse = compared == 0 ? 0.0 : squared_error / static_cast<double>(compared);
         result->loss_ratio =
             config_.frames == 0 ? 0.0
                                 : static_cast<double>(config_.frames - decoded) / config_.frames;
@@ -1104,6 +1325,13 @@ class Session {
                          ", mismatches=" + std::to_string(result->payload_mismatches) +
                          ", srtp-failures=" + std::to_string(result->srtp_failures) +
                          ", mse=" + std::to_string(result->mse));
+        if (IsVideo()) {
+            Log("media", std::string("video codec=") + MediaModeName() + " decoded=" +
+                             std::to_string(result->video_frames_decoded) +
+                             " decode-failures=" + std::to_string(result->video_decode_failures) +
+                             " psnr=" + std::to_string(result->psnr) + "dB mse=" +
+                             std::to_string(result->mse));
+        }
         Log("cc", "loss ratio=" + std::to_string(result->loss_ratio) +
                       (result->loss_ratio > 0.1 ? ", target 128000 -> 64000 bps (degrade)"
                                                 : ", target 128000 bps"));
@@ -1129,6 +1357,9 @@ class Session {
     media::SrtpSession recv_srtp_{media::kAesCm128HmacSha1_80};
     media::SrtpRocState roc_state_;
     media::SrtpReplayWindow replay_window_;
+    /// 视频方向实例：offerer 只建编码器、answerer 只建解码器（未启用视频时为空）。
+    std::unique_ptr<media::VideoCodec> encoder_;
+    std::unique_ptr<media::VideoCodec> decoder_;
 };
 
 }  // namespace go2cpp::webrtc_min
