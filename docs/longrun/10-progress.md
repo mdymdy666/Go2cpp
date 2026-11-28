@@ -3562,3 +3562,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **判定 S1 完成**：`docs/longrun/30-module-matrix.md` 四维 ✅ 均为 32（A/B/C/D 各 32 ✅ / 0 🟡 / 0 ⏳ / 0 ❌）。
 - **当前进度（09:20）**：A 32/32 ✅、B 31/32（bento ④ 在修）、C 27/32（5 模块 CV 在补）、D 32/32 ✅；
   2 个 agent 在跑（`9ba66515` bento ④、`ce912e95` C 5 CV）。
+
+### 2026-11-28 11:22 工作流恢复：S4 模块复制启动（新 goal）
+
+- **定时任务恢复**：`schedule-da71965f` 改 `active`，`DTSTART 2026-11-28T11:22+08` + 60 分钟/轮
+  （修正此前的 12:00 空窗问题——`DTSTART` 现在用「当前时间+1 分钟」）。
+- **新 goal**：`goal-22697aec-87a0-40ef-aa60-59542bb1e3bb`（150 轮）——S4 复制 hash/error/frame/net+concurrency
+  为独立项目 + json-standalone 完善（install/bench/Windows）+ 主仓 378 不回归。
+- **并行 2 agent**：`54836d87`（hash-standalone：闭包 hash+error、独立 CMake/tests/examples/docs、干净目录验证）、
+  `6099e5f7`（json-standalone 完善：install/export + find_package 验证、bench 重跑、Windows MinGW 构建、JoinError 可选）。
+- **现状**：HEAD `61dd8c1`；工作树干净（仅未跟踪 `scripts/run_tunnel_pair.py`）；loadavg **0.08**（极低，适合 bench）。
+- **S4 顺序**：hash → error → frame → net+concurrency（闭包表见 `docs/plans/module-split-plan.md` §2.0.1）。
