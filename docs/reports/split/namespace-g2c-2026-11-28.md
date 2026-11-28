@@ -58,3 +58,16 @@ whole-archive `rc=0` + `nm` 无 `go2cpp::` 符号 + 5 库组合运行 `rc=0`。
 - **未做**：`concurrency-standalone` 未触碰（另一 agent 创建中，命名空间暂为 `go2cpp::concurrency`），待其完成后由父 agent 统一改 `g2cconcurrency` 并复验 6 库链接。
 - **风险**：各库顶层前缀唯一，`detail`/`core` 等通用子命名空间不跨库冲突；但若后续再从主仓复制模块，需同步改前缀，否则会把 `go2cpp::` 符号带回来。
 - **下一步**：`g2cconcurrency` 完成后重跑「6 库 whole-archive + 6 库组合测试」。
+
+## 追加：concurrency-standalone（`g2cconcurrency`）与 6 库验收（2026-11-28 12:15）
+
+- **concurrency-standalone**：53 头 + 16 源 + 14 tests + 3 examples；命名空间 **`g2cconcurrency`**（子层 debug/sync/core/context/error/platform/detail）；
+  `ctest 14/14`（84.61 s）；`nm libconcurrency.a | grep -c 'go2cpp::'` = **0**。
+- **6 库 whole-archive 链接**：
+  ```bash
+  g++ -std=c++17 combo6.cpp -o combo6 -Wl,--whole-archive \
+    json/libjson.a hash/libhash.a error/liberror.a frame/libframe.a net/libnet.a concurrency/libconcurrency.a \
+    -Wl,--no-whole-archive -pthread
+  ```
+  → **rc=0**（combo6 2.0 MB，无 multiple definition）。
+- **结论**：6 个 standalone 项目（json/hash/error/frame/net/concurrency）命名空间全部唯一化，**可同时链接**；此前的 `go2cpp::error/legacy` 多定义问题彻底消失。
