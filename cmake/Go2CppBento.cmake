@@ -372,6 +372,14 @@ if (GO2CPP_WITH_BENTO)
             ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
         add_test(NAME bento_bwe_gcc COMMAND bento_test_bwe_gcc)
         set_tests_properties(bento_bwe_gcc PROPERTIES TIMEOUT 120)
+        # BWE/帧四类覆盖（1e6/随机/场景/混合 + 变异），同时作为 bento_core 独立包验收。
+        add_executable(bento_test_bwe_frame_bc
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_bwe_frame_bc.cpp)
+        target_link_libraries(bento_test_bwe_frame_bc PRIVATE go2cpp_bento go2cpp_bwe_gcc)
+        target_compile_options(bento_test_bwe_frame_bc PRIVATE
+            ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
+        add_test(NAME bento_bwe_frame_bc COMMAND bento_test_bwe_frame_bc)
+        set_tests_properties(bento_bwe_frame_bc PROPERTIES TIMEOUT 240)
         # SOCKS5 骨架：纯协议编解码 + 真实回环（握手/无认证/CONNECT/域名/
         # 失败码/中继/非法请求/超时/并发/优雅关闭）；无外部网络依赖。
         # Windows：下面的测试源码直接 include POSIX 头（arpa/inet.h、
