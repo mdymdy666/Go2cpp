@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <string>
@@ -23,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/bento/net/channel.hpp"
 #include "go2cpp/bento/net/protocol.hpp"
 #include "go2cpp/media/sfu.hpp"
 #include "media_test_util.hpp"
@@ -869,6 +871,219 @@ void TestRandomizedTopology() {
                 live_peers, live_streams, active_subs.size());
 }
 
+/// @brief B-1 专属混合段：每轮 2–4 个订阅者 × 3 种转发策略（全转发/选择性/丢包重传）。
+namespace b1_sfu {
+
+/// @brief 确定性 xorshift64*（不依赖系统随机数，轮次可复现）。
+struct Rng {
+    std::uint64_t state = 0xB1B1C0DE2026ULL;
+
+    std::uint32_t Next() {
+        state ^= state >> 12U;
+        state ^= state << 25U;
+        state ^= state >> 27U;
+        return static_cast<std::uint32_t>((state * 0x2545F4914F6CDD1DULL) >> 32U);
+    }
+
+    std::uint32_t Below(std::uint32_t bound) { return bound == 0 ? 0 : Next() % bound; }
+};
+
+std::size_t B1FrameBytes(std::uint32_t frame_id) {
+    return 320U + static_cast<std::size_t>(frame_id % 7U) * 131U;  // 320..1106，单分片。
+}
+
+/// @brief 交付序列与内容是否与期望完全一致。
+bool B1Matches(const std::vector<std::uint32_t>& got_ids,
+               const std::vector<std::vector<std::uint8_t>>& got_payloads,
+               const std::vector<std::uint32_t>& want_ids,
+               const std::vector<std::vector<std::uint8_t>>& want_payloads) {
+    if (got_ids != want_ids || got_payloads.size() != want_payloads.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < want_payloads.size(); ++index) {
+        if (got_payloads[index] != want_payloads[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace b1_sfu
+
+void TestB1MixedPolicies() {
+    using b1_sfu::B1FrameBytes;
+    using b1_sfu::B1Matches;
+    using b1_sfu::Rng;
+    std::printf("[B1] sfu mixed: 2-4 subscribers x 3 policies (full/selective/retransmit), 1e3 rounds\n");
+    constexpr std::size_t kRounds = 1000;
+    Rng rng;
+    std::size_t total_deliveries = 0;
+    for (std::size_t round = 0; round < kRounds; ++round) {
+        const std::size_t subscriber_count = 2U + rng.Below(3U);  // 2..4。
+        const std::string room = "b1-" + std::to_string(round);
+        SfuRouter router;
+        MEDIA_CHECK_EQ(router.CreateRoom(room), SfuStatus::kOk);
+        MEDIA_CHECK_EQ(router.Join(room, 1), SfuStatus::kOk);
+        for (std::size_t index = 0; index < subscriber_count; ++index) {
+            MEDIA_CHECK_EQ(router.Join(room, static_cast<SfuPeerId>(2U + index)), SfuStatus::kOk);
+        }
+
+        // ---- 策略 1：全转发（8 帧全部投递给每个订阅者）----------------------
+        {
+            SfuPublisher publisher(router, room, 1, 100);
+            MEDIA_CHECK_EQ(publisher.Start(), SfuStatus::kOk);
+            std::vector<std::unique_ptr<SfuSubscriber>> subscribers;
+            std::vector<Delivered> delivered(subscriber_count);
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                subscribers.push_back(std::make_unique<SfuSubscriber>(
+                    router, room, static_cast<SfuPeerId>(2U + index), 1, 100,
+                    MakeSink(&delivered[index])));
+                MEDIA_CHECK_EQ(subscribers.back()->Start(), SfuStatus::kOk);
+            }
+            std::vector<std::uint32_t> want_ids;
+            std::vector<std::vector<std::uint8_t>> want_payloads;
+            for (std::uint32_t frame = 1; frame <= 8; ++frame) {
+                const std::vector<std::uint8_t> payload =
+                    MakePayload(B1FrameBytes(frame), 0xA1, frame);
+                MEDIA_CHECK(publisher.SendFrame(frame, frame == 1, payload.data(), payload.size()));
+                want_ids.push_back(frame);
+                want_payloads.push_back(payload);
+            }
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                MEDIA_CHECK(B1Matches(delivered[index].frame_ids, delivered[index].payloads,
+                                      want_ids, want_payloads));
+                MEDIA_CHECK_EQ(delivered[index].payloads.size(), want_payloads.size());
+                MEDIA_CHECK_EQ(subscribers[index]->frames_delivered(), std::uint64_t{8});
+                total_deliveries += delivered[index].payloads.size();
+            }
+        }
+
+        // ---- 策略 2：选择性转发（按订阅关系只投递各自订阅的流）-------------
+        {
+            SfuPublisher publisher_a(router, room, 1, 200);
+            SfuPublisher publisher_b(router, room, 1, 201);
+            MEDIA_CHECK_EQ(publisher_a.Start(), SfuStatus::kOk);
+            MEDIA_CHECK_EQ(publisher_b.Start(), SfuStatus::kOk);
+            std::vector<std::unique_ptr<SfuSubscriber>> subscribers;
+            std::vector<Delivered> delivered(subscriber_count);
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                const SfuPeerId peer = static_cast<SfuPeerId>(2U + index);
+                const SfuStreamId stream = (peer % 2U == 0U) ? 200U : 201U;
+                subscribers.push_back(std::make_unique<SfuSubscriber>(
+                    router, room, peer, 1, stream, MakeSink(&delivered[index])));
+                MEDIA_CHECK_EQ(subscribers.back()->Start(), SfuStatus::kOk);
+            }
+            std::vector<std::uint32_t> want_a;
+            std::vector<std::uint32_t> want_b;
+            std::vector<std::vector<std::uint8_t>> payload_a;
+            std::vector<std::vector<std::uint8_t>> payload_b;
+            for (std::uint32_t frame = 101; frame <= 104; ++frame) {
+                const std::vector<std::uint8_t> payload =
+                    MakePayload(B1FrameBytes(frame), 0xA2, frame);
+                MEDIA_CHECK(publisher_a.SendFrame(frame, frame == 101, payload.data(),
+                                                  payload.size()));
+                want_a.push_back(frame);
+                payload_a.push_back(payload);
+            }
+            for (std::uint32_t frame = 201; frame <= 204; ++frame) {
+                const std::vector<std::uint8_t> payload =
+                    MakePayload(B1FrameBytes(frame), 0xA3, frame);
+                MEDIA_CHECK(publisher_b.SendFrame(frame, frame == 201, payload.data(),
+                                                  payload.size()));
+                want_b.push_back(frame);
+                payload_b.push_back(payload);
+            }
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                const SfuPeerId peer = static_cast<SfuPeerId>(2U + index);
+                const bool on_a = peer % 2U == 0U;
+                const std::vector<std::uint32_t>& want_ids = on_a ? want_a : want_b;
+                const std::vector<std::vector<std::uint8_t>>& want_payloads =
+                    on_a ? payload_a : payload_b;
+                MEDIA_CHECK(B1Matches(delivered[index].frame_ids, delivered[index].payloads,
+                                      want_ids, want_payloads));
+                // 未订阅流的帧不得出现（选择性转发不得串流）。
+                const std::size_t wrong = delivered[index].payloads.size() > want_payloads.size()
+                                              ? delivered[index].payloads.size() -
+                                                    want_payloads.size()
+                                              : 0;
+                MEDIA_CHECK_EQ(wrong, std::size_t{0});
+                MEDIA_CHECK_EQ(subscribers[index]->frames_delivered(), std::uint64_t{4});
+                total_deliveries += delivered[index].payloads.size();
+            }
+        }
+
+        // ---- 策略 3：丢包 + 重传（丢 3 帧的首片，再补发整帧）----------------
+        // 注：不能「先漏发整帧、事后再补」——`VideoChannel` 按 frame_id 单调
+        // 交付，已被后续帧超越的旧 frame_id 会被当作 stale 丢弃（真实重组
+        // 语义）。因此丢包重传按 NACK 的真实时序模拟：同一 frame_id 尚未
+        // 交付时，其首片丢失、发布端立即补发整帧，订阅端补齐后交付。
+        {
+            SfuPublisher publisher(router, room, 1, 300);
+            MEDIA_CHECK_EQ(publisher.Start(), SfuStatus::kOk);
+            struct Receiver {
+                std::unique_ptr<go2cpp::bento::VideoChannel> channel;
+                std::vector<std::uint32_t> frame_ids;
+                std::vector<std::vector<std::uint8_t>> payloads;
+                std::set<std::uint32_t> dropped_once;
+                std::size_t dropped = 0;
+            };
+            std::vector<Receiver> receivers(subscriber_count);
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                Receiver& receiver = receivers[index];
+                receiver.channel = std::make_unique<go2cpp::bento::VideoChannel>(
+                    go2cpp::bento::VideoChannel::FrameSink{},
+                    [&receiver](std::uint32_t frame_id, bool, const std::uint8_t* data,
+                                std::size_t bytes) {
+                        receiver.frame_ids.push_back(frame_id);
+                        receiver.payloads.emplace_back(data, data + bytes);
+                    });
+                const SfuStatus status = router.Subscribe(
+                    room, static_cast<SfuPeerId>(2U + index), 1, 300,
+                    [&receiver](const SfuFragment& fragment) {
+                        const bool target = fragment.frame_id == 301U ||
+                                            fragment.frame_id == 304U ||
+                                            fragment.frame_id == 307U;
+                        if (target && fragment.frag_index == 0 &&
+                            receiver.dropped_once.insert(fragment.frame_id).second) {
+                            ++receiver.dropped;  // 模拟这一片在网络上丢失。
+                            return;
+                        }
+                        receiver.channel->OnFrame(fragment.header, fragment.payload,
+                                                  fragment.payload_bytes);
+                    });
+                MEDIA_CHECK_EQ(status, SfuStatus::kOk);
+            }
+            std::vector<std::uint32_t> want_ids;
+            std::vector<std::vector<std::uint8_t>> want_payloads;
+            for (std::uint32_t frame = 301; frame <= 308; ++frame) {
+                const std::vector<std::uint8_t> payload =
+                    MakePayload(B1FrameBytes(frame), 0xA4, frame);
+                MEDIA_CHECK(publisher.SendFrame(frame, frame == 301, payload.data(),
+                                                payload.size()));
+                want_ids.push_back(frame);
+                want_payloads.push_back(payload);
+                // 丢片帧立即重传整帧（NACK → 发布端补发同一 frame_id）。
+                if (frame == 301U || frame == 304U || frame == 307U) {
+                    MEDIA_CHECK(publisher.SendFrame(frame, false, payload.data(), payload.size()));
+                }
+            }
+            for (std::size_t index = 0; index < subscriber_count; ++index) {
+                MEDIA_CHECK(B1Matches(receivers[index].frame_ids, receivers[index].payloads,
+                                      want_ids, want_payloads));
+                MEDIA_CHECK_EQ(receivers[index].dropped, std::size_t{3});
+                MEDIA_CHECK_EQ(receivers[index].channel->stats().frames_delivered,
+                               std::uint64_t{8});
+                total_deliveries += receivers[index].payloads.size();
+            }
+        }
+    }
+    // 每轮最少投递：策略 A 2×8 + 策略 B 2×4 + 策略 C 2×8 = 40 条。
+    MEDIA_CHECK_GE(total_deliveries, kRounds * 40U);
+    std::printf("[B1] sfu mixed: %zu rounds, %zu deliveries, 2-4 subscribers x 3 policies\n",
+                kRounds, total_deliveries);
+}
+
+
 }  // namespace
 
 int main() {
@@ -880,5 +1095,6 @@ int main() {
     TestMalformedAndStats();
     TestRandomizedTopology();
     TestForwardThroughput();
+    TestB1MixedPolicies();
     return media_test::Finish("test_sfu");
 }

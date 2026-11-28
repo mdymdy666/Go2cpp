@@ -1489,6 +1489,167 @@ void TestB2FourClass() {
                 static_cast<unsigned long long>(parsed_blocks), tamper_rejected);
 }
 
+// ---------------------------------------------------------------------------
+// B-2：RTCP **编码**压测（此前只压解析，编码仅 1e4 随机）
+//
+// 每类（SR/RR/SDES/BYE/NACK/PLI/REMB）编码 1e6 次，其中每 100 次抽一次
+// 「编码 → 单块解析 → 逐字段/逐字节相等」回环（每类 1e4 次回环，共 7e4）。
+// PLI/REMB 走 `RtcpRawPacket`（PT=206 PSFB，FMT=1/15），验证未知 PT 块的
+// 编码-解析透传不丢字节。
+//
+// 变异靶：`src/media/rtcp_packet.cpp` 的 `AppendHeader` 把
+// `total_bytes / 4U - 1U` 改成 `total_bytes / 4U`（length 多声明 1 个字）。
+// 改坏后本段 7 类的回环全部失败（解析要求 (length+1)*4 == 块长）→ 红；
+// 还原后绿。
+// ---------------------------------------------------------------------------
+RtcpPacket MakePliRtcp() {
+    RtcpRawPacket raw;
+    raw.count = 1;           // FMT=1：PLI（RFC 4585 §6.3.1）。
+    raw.payload_type = 206;  // PSFB。
+    raw.bytes = {0x81U, 206U, 0x00U, 0x02U, 0x11U, 0x22U, 0x33U, 0x44U,
+                 0x55U, 0x66U, 0x77U, 0x88U};
+    return RtcpPacket{raw};
+}
+
+RtcpPacket MakeRembRtcp() {
+    RtcpRawPacket raw;
+    raw.count = 15;          // FMT=15：REMB。
+    raw.payload_type = 206;  // PSFB。
+    // 4B 头 + sender SSRC + media SSRC + "REMB" + exp/bitrate + 3 个 SSRC = 28B。
+    raw.bytes = {0x8FU, 206U, 0x00U, 0x06U,
+                 0xAAU, 0xBBU, 0xCCU, 0xDDU,
+                 0x11U, 0x22U, 0x33U, 0x44U,
+                 'R',   'E',   'M',   'B',
+                 0x40U, 0x09U, 0x27U, 0xC0U,
+                 0x01U, 0x02U, 0x03U, 0x04U,
+                 0x05U, 0x06U, 0x07U, 0x08U};
+    return RtcpPacket{raw};
+}
+
+void TestB2EncodeStress() {
+    struct Case {
+        const char* name;
+        std::vector<RtcpPacket> variants;
+    };
+    std::vector<Case> cases;
+    {
+        Case item{"SR", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpSenderReport sr = MakeSenderReport();
+            sr.sender_ssrc += index;
+            sr.rtp_timestamp += index * 960U;
+            item.variants.push_back(RtcpPacket{sr});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"RR", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpReceiverReport rr = MakeReceiverReport();
+            rr.reporter_ssrc += index * 7U;
+            item.variants.push_back(RtcpPacket{rr});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"SDES", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpSdes sdes = MakeSdes();
+            for (RtcpSdesChunk& chunk : sdes.chunks) {
+                chunk.ssrc += index;
+            }
+            item.variants.push_back(RtcpPacket{sdes});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"BYE", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpBye bye = MakeBye();
+            for (std::uint32_t& ssrc : bye.ssrcs) {
+                ssrc += index;
+            }
+            item.variants.push_back(RtcpPacket{bye});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"NACK", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            NackPacket nack = MakeNack();
+            nack.sender_ssrc += index;
+            item.variants.push_back(RtcpPacket{nack});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"PLI", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpRawPacket raw = std::get<RtcpRawPacket>(MakePliRtcp().body);
+            const std::uint32_t ssrc = 0x11223344U + index;
+            raw.bytes[4] = static_cast<std::uint8_t>(ssrc >> 24U);
+            raw.bytes[5] = static_cast<std::uint8_t>(ssrc >> 16U);
+            raw.bytes[6] = static_cast<std::uint8_t>(ssrc >> 8U);
+            raw.bytes[7] = static_cast<std::uint8_t>(ssrc);
+            item.variants.push_back(RtcpPacket{raw});
+        }
+        cases.push_back(std::move(item));
+    }
+    {
+        Case item{"REMB", {}};
+        for (std::uint32_t index = 0; index < 4; ++index) {
+            RtcpRawPacket raw = std::get<RtcpRawPacket>(MakeRembRtcp().body);
+            raw.bytes[23] = static_cast<std::uint8_t>(raw.bytes[23] + index);  // 位率低字节。
+            item.variants.push_back(RtcpPacket{raw});
+        }
+        cases.push_back(std::move(item));
+    }
+
+    constexpr std::size_t kEncodes = 1000000;                        // 每类 1e6 次编码。
+    constexpr std::size_t kRoundTripEvery = 100;                     // 每 100 次抽 1 次回环。
+    constexpr std::size_t kRoundTrips = kEncodes / kRoundTripEvery;  // 1e4/类。
+
+    std::size_t total_encodes = 0;
+    std::size_t total_round_trips = 0;
+    for (const Case& item : cases) {
+        std::size_t encoded_ok = 0;
+        std::size_t round_trip_ok = 0;
+        std::uint64_t bytes_total = 0;
+        for (std::size_t index = 0; index < kEncodes; ++index) {
+            const RtcpPacket& packet = item.variants[index & 3U];
+            const std::vector<std::uint8_t> bytes = EncodeRtcpPacket(packet);
+            // 编码不变量：非空、4 字节对齐、length 恰为 size/4-1。
+            if (!bytes.empty() && bytes.size() % 4U == 0U &&
+                (bytes.size() / 4U - 1U) == ReadBe16(bytes.data() + 2U)) {
+                ++encoded_ok;
+            }
+            bytes_total += bytes.size();
+            if (index % kRoundTripEvery == 0) {
+                RtcpPacket parsed;
+                std::size_t consumed = 0;
+                if (!bytes.empty() &&
+                    ParseRtcpPacket(bytes.data(), bytes.size(), &parsed, &consumed) &&
+                    consumed == bytes.size() && parsed == packet) {
+                    ++round_trip_ok;
+                }
+            }
+        }
+        MEDIA_CHECK_EQ(encoded_ok, kEncodes);
+        MEDIA_CHECK_EQ(round_trip_ok, kRoundTrips);
+        MEDIA_CHECK_GE(bytes_total, static_cast<std::uint64_t>(kEncodes) * 12U);
+        total_encodes += kEncodes;
+        total_round_trips += round_trip_ok;
+        std::printf("[b2-encode] %-4s encodes=%zu round_trips=%zu/%zu avg_bytes=%.1f\n",
+                    item.name, encoded_ok, round_trip_ok, kRoundTrips,
+                    static_cast<double>(bytes_total) / static_cast<double>(kEncodes));
+    }
+    MEDIA_CHECK_EQ(total_encodes, kEncodes * cases.size());
+    MEDIA_CHECK_EQ(total_round_trips, kRoundTrips * cases.size());
+    std::printf("[b2-encode] total: %zu encodes (7 classes), %zu round-trips, all equal\n",
+                total_encodes, total_round_trips);
+}
+
+
 }  // namespace
 
 int main() {
@@ -1509,5 +1670,6 @@ int main() {
     TestNackSchedulerRetryLimit();
     TestStress();
     TestB2FourClass();
+    TestB2EncodeStress();
     return media_test::Finish("test_rtcp");
 }

@@ -1831,6 +1831,211 @@ void TestBench() {
         resample_scalar_ms / std::max(resample_simd_ms, 1e-9));
 }
 
+/// @brief B-1 专属混合段采样：10ms 帧，扫频 + 确定性低幅噪声（避免周期对齐）。
+std::vector<std::int16_t> MakeB1Pcm(int rate, int channels, std::size_t frame_index) {
+    const int frames = rate * AudioFormat::kDefaultPacketMs / 1000;  // 10ms 帧。
+    std::vector<std::int16_t> pcm(static_cast<std::size_t>(frames) * channels, 0);
+    std::uint32_t state = static_cast<std::uint32_t>(frame_index * 2654435761U + 0x9E3779B9U);
+    const double frequency = 180.0 + 43.0 * static_cast<double>(frame_index % 13U);
+    for (int frame = 0; frame < frames; ++frame) {
+        const std::uint64_t t = static_cast<std::uint64_t>(frame_index) * frames + frame;
+        for (int channel = 0; channel < channels; ++channel) {
+            state = state * 1664525U + 1013904223U;
+            const double noise = (static_cast<double>(state >> 16U & 0x7FFFU) / 32767.0 - 0.5) *
+                                 0.03;
+            const double phase = (channel == 0) ? 0.0 : 0.7;
+            const double value =
+                0.42 * std::sin(6.283185307179586 * frequency * static_cast<double>(t) /
+                                static_cast<double>(rate) + phase) +
+                0.18 * std::sin(6.283185307179586 * frequency * 2.7 *
+                                static_cast<double>(t) / static_cast<double>(rate)) +
+                noise;
+            const double clamped = std::max(-1.0, std::min(1.0, value));
+            pcm[static_cast<std::size_t>(frame) * channels + channel] =
+                static_cast<std::int16_t>(std::lround(clamped * 30000.0));
+        }
+    }
+    return pcm;
+}
+
+/// @brief 整段 SNR（dB）与 16bit PSNR（dB）；lag 为输出相对输入的样本延迟。
+void B1Measure(const std::vector<std::int16_t>& input, const std::vector<std::int16_t>& output,
+               int lag, double* snr_db, double* psnr_db) {
+    const int count = static_cast<int>(std::min(input.size(), output.size()));
+    double signal = 0.0;
+    double noise = 0.0;
+    for (int i = std::max(0, -lag); i + lag < count; ++i) {
+        const double original = static_cast<double>(input[static_cast<std::size_t>(i)]);
+        const double restored = static_cast<double>(output[static_cast<std::size_t>(i + lag)]);
+        signal += original * original;
+        noise += (original - restored) * (original - restored);
+    }
+    const double mse = noise / std::max(1, count - std::max(0, -lag) - std::max(0, lag));
+    *snr_db = 10.0 * std::log10(signal / std::max(noise, 1e-9));
+    *psnr_db = 10.0 * std::log10(32767.0 * 32767.0 / std::max(mse, 1e-9));
+}
+
+/// @brief B-1：audio 专属混合段 —— 16k/48k × 单声道/立体声 × PCM/Opus，共 1e4 帧。
+/// @details 与复用 `TestSession` 的同场 Pulse/UDP/重组不同，本段**只**走
+///          `AudioEncoder`/`AudioDecoder` 编解码矩阵：PCM 要求逐字节无损，
+///          Opus 要求整段 SNR 与 PSNR 双阈值，并逐帧断言输出长度/格式/非静音。
+void TestB1MixedMatrix() {
+    std::printf("[B1] audio mixed matrix: 16k/48k x mono/stereo x PCM/Opus\n");
+    const AudioCodecAvailability availability = ProbeAudioCodecs();
+    struct Case {
+        int rate;
+        int channels;
+        AudioCodec codec;
+        const char* name;
+        double min_snr;
+    };
+    Case cases[] = {
+        {16000, 1, AudioCodec::kPcmS16LE, "16k/mono/pcm", 0.0},
+        {16000, 2, AudioCodec::kPcmS16LE, "16k/stereo/pcm", 0.0},
+        {48000, 1, AudioCodec::kPcmS16LE, "48k/mono/pcm", 0.0},
+        {48000, 2, AudioCodec::kPcmS16LE, "48k/stereo/pcm", 0.0},
+        {16000, 1, AudioCodec::kOpus, "16k/mono/opus", 10.0},
+        {16000, 2, AudioCodec::kOpus, "16k/stereo/opus", 8.0},
+        {48000, 1, AudioCodec::kOpus, "48k/mono/opus", 14.0},
+        {48000, 2, AudioCodec::kOpus, "48k/stereo/opus", 10.0},
+    };
+    const std::size_t active_cases = availability.opus ? 8U : 4U;
+    const std::size_t frames_per_case = 10000U / active_cases;  // 8 类各 1250；无 Opus 时 4 类各 2500。
+    if (!availability.opus) {
+        media_test::Skip("libopus.so.0 unavailable: Opus cases skipped, PCM cases cover 1e4 frames");
+    }
+    std::size_t total_frames = 0;
+    std::size_t total_payload_bytes = 0;
+    for (const Case& item : cases) {
+        if (item.codec == AudioCodec::kOpus && !availability.opus) {
+            continue;
+        }
+        const AudioFormat format = MakeFormat(item.rate, item.channels);
+        AudioEncoderConfig config;
+        config.codec = item.codec;
+        config.format = format;
+        config.bitrate = 32000;
+        config.complexity = 5;
+        std::string error;
+        std::unique_ptr<AudioEncoder> encoder = CreateAudioEncoder(config, &error);
+        std::unique_ptr<AudioDecoder> decoder = CreateAudioDecoder(item.codec, format, &error);
+        MEDIA_CHECK(encoder != nullptr);
+        MEDIA_CHECK(decoder != nullptr);
+        if (encoder == nullptr || decoder == nullptr) {
+            std::printf("       %s: encoder/decoder unavailable: %s\n", item.name, error.c_str());
+            continue;
+        }
+        const int frames_per_packet = format.EffectiveFramesPerPacket();
+        std::vector<std::int16_t> all_input;
+        std::vector<std::int16_t> all_output;
+        all_input.reserve(frames_per_case * static_cast<std::size_t>(frames_per_packet) *
+                          static_cast<std::size_t>(item.channels));
+        all_output.reserve(all_input.capacity());
+        std::size_t decode_ok = 0;
+        std::size_t pcm_exact = 0;
+        std::size_t non_silent = 0;
+        std::uint64_t payload_bytes = 0;
+        for (std::size_t index = 0; index < frames_per_case; ++index) {
+            const std::vector<std::int16_t> pcm = MakeB1Pcm(item.rate, item.channels, index);
+            AudioFrame frame;
+            frame.format = format;
+            frame.sequence = static_cast<std::uint32_t>(index);
+            frame.timestamp = static_cast<std::uint32_t>(index * frames_per_packet);
+            frame.ssrc = 0xB1B1B1B1U;
+            frame.data.resize(pcm.size() * sizeof(std::int16_t));
+            std::memcpy(frame.data.data(), pcm.data(), frame.data.size());
+            std::vector<std::uint8_t> payload;
+            if (!encoder->Encode(frame, &payload)) {
+                MEDIA_CHECK(false);
+                break;
+            }
+            MEDIA_CHECK_GE(payload.size(), std::size_t{1});
+            if (item.codec == AudioCodec::kPcmS16LE) {
+                MEDIA_CHECK_EQ(payload.size(), frame.data.size());
+            } else {
+                MEDIA_CHECK(payload.size() <= 1275U);
+            }
+            AudioFrame decoded;
+            if (!decoder->Decode(payload.data(), payload.size(), &decoded)) {
+                MEDIA_CHECK(false);
+                break;
+            }
+            MEDIA_CHECK_EQ(decoded.data.size(), frame.data.size());
+            MEDIA_CHECK(decoded.format == format);
+            if (item.codec == AudioCodec::kPcmS16LE) {
+                if (std::memcmp(decoded.data.data(), frame.data.data(), frame.data.size()) == 0) {
+                    ++pcm_exact;
+                }
+                MEDIA_CHECK_EQ(std::memcmp(decoded.data.data(), frame.data.data(), frame.data.size()),
+                               0);
+            } else {
+                const auto* output_ptr = reinterpret_cast<const std::int16_t*>(decoded.data.data());
+                bool any_signal = false;
+                for (std::size_t sample = 0; sample < decoded.samples(); ++sample) {
+                    any_signal = any_signal || output_ptr[sample] != 0;
+                }
+                if (any_signal) {
+                    ++non_silent;
+                }
+                MEDIA_CHECK(any_signal);
+            }
+            ++decode_ok;
+            payload_bytes += payload.size();
+            all_input.insert(all_input.end(), pcm.begin(), pcm.end());
+            const auto* output_ptr =
+                reinterpret_cast<const std::int16_t*>(decoded.data.data());
+            all_output.insert(all_output.end(), output_ptr, output_ptr + decoded.samples());
+        }
+        MEDIA_CHECK_EQ(decode_ok, frames_per_case);
+        // Opus 编解码延迟：6.5ms lookahead（312 样本 @48k）按采样率/声道换算后 ±4 微调；
+        // PCM 直通无延迟（lag=0），不做延迟搜索。
+        const int expected_lag =
+            item.codec == AudioCodec::kOpus
+                ? static_cast<int>(std::lround(312.0 * static_cast<double>(item.rate) /
+                                               48000.0)) *
+                      item.channels
+                : 0;
+        int best_lag = 0;
+        double best_snr = -1e9;
+        for (int lag = expected_lag - 4; lag <= expected_lag + 4; ++lag) {
+            double snr = 0.0;
+            double psnr = 0.0;
+            B1Measure(all_input, all_output, lag, &snr, &psnr);
+            (void)psnr;
+            if (snr > best_snr) {
+                best_snr = snr;
+                best_lag = lag;
+            }
+        }
+        double snr = 0.0;
+        double psnr = 0.0;
+        B1Measure(all_input, all_output, best_lag, &snr, &psnr);
+        std::printf("       %-16s frames=%zu payload=%llu min_snr=%.2f dB psnr=%.2f dB "
+                    "lag=%d expected=%d\n",
+                    item.name, decode_ok, static_cast<unsigned long long>(payload_bytes),
+                    best_snr, psnr, best_lag, expected_lag);
+        if (item.codec == AudioCodec::kPcmS16LE) {
+            MEDIA_CHECK_EQ(pcm_exact, frames_per_case);
+            MEDIA_CHECK_EQ(std::memcmp(all_input.data(), all_output.data(),
+                                       all_input.size() * sizeof(std::int16_t)),
+                           0);
+        } else {
+            MEDIA_CHECK_GE(snr, item.min_snr);
+            MEDIA_CHECK_GE(psnr, item.min_snr + 6.0);  // 16bit 满幅 → PSNR 比 SNR 高约 6-20dB。
+            MEDIA_CHECK_EQ(non_silent, frames_per_case);
+        }
+        total_frames += decode_ok;
+        total_payload_bytes += payload_bytes;
+    }
+    // 1e4 帧总量：无 Opus 时 PCM 4 类各 2500 帧仍然凑满 1e4。
+    MEDIA_CHECK_EQ(total_frames, std::size_t{10000});
+    MEDIA_CHECK_GE(total_payload_bytes, static_cast<std::size_t>(10000) * 320U);
+    std::printf("[B1] audio mixed matrix: %zu frames, %zu payload bytes, 4 rate/channel "
+                "combinations x PCM/Opus\n",
+                total_frames, total_payload_bytes);
+}
+
+
 }  // namespace
 
 int main() {
@@ -1857,5 +2062,6 @@ int main() {
     TestPulsePlayback();
 
     TestSession();
+    TestB1MixedMatrix();
     return media_test::Finish("audio");
 }

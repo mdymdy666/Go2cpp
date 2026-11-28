@@ -786,7 +786,7 @@ VP8 594 µs/帧对 vs ffmpeg libvpx 0.48 s/300 = 1600 µs/帧对（0.37×，项�
 |---|---|---|---|
 | DTLS 1.2 | libssl 真实握手（PSK/证书/混合凭据），`media_test_dtls` 518 + `media_test_dtls_handshake` 10,217 checks | 无 OpenSSL 时 **`media_test_dtls_handshake` 不注册**，保留 null 后端 `media_test_dtls`；`go2cpp_media` 仍可链接 | `find_package(OpenSSL)` + `OpenSSL::SSL`（`cmake/Go2CppMedia.cmake:157-164`）；宏 `GO2CPP_MEDIA_HAVE_OPENSSL_DTLS=1` |
 | 视频编解码 | libavcodec：H.264/MJPEG/MPEG-4/VP8，`media_test_video_codec` 4,737 checks | 无 pkg-config libavcodec 时 `video_codec.cpp` 编成桩（`Create*` 返回 nullptr），测试自身 **SKIP（退出码 77）** | `pkg_check_modules(libavcodec libavutil)`（`Go2CppMedia.cmake:174-186`）；宏 `GO2CPP_WITH_FFMPEG=1` |
-| 音频（PCM/µ-law/Opus/RTP） | 全链路 + Pulse smoke，`media_test_audio` **409,355 checks**；ALSA CLI 缺失（`arecord/aplay` 无） | **测试不注册**（`Go2CppMedia.cmake:274-282` 的 WIN32 分支）；`audio.cpp` 的 `_WIN32` 段返回 `kPlatformUnsupported` | 非 WIN32；Pulse/ALSA 为运行期 CLI 探测；Opus 走 dlopen |
+| 音频（PCM/µ-law/Opus/RTP） | 全链路 + Pulse smoke + B-1 混合段，`media_test_audio` **459,401 checks**；ALSA CLI 缺失（`arecord/aplay` 无） | **测试不注册**（`Go2CppMedia.cmake:274-282` 的 WIN32 分支）；`audio.cpp` 的 `_WIN32` 段返回 `kPlatformUnsupported` | 非 WIN32；Pulse/ALSA 为运行期 CLI 探测；Opus 走 dlopen |
 | X11 采集 | XShm 可用（WSLg），`x11-shm` 采集；`media_test_capture` 1,318 checks | 不编译 `capture_x11.cpp`（只剩 `SyntheticCapture`）；X11 采集 API 返回 `kPlatformUnsupported` | `find_path(X11/Xlib.h)` + `XShm.h` + `libX11/libXext`（`Go2CppMedia.cmake:80-95`）；宏 `GO2CPP_MEDIA_HAVE_X11` |
 | SDL2 渲染 | SDL2 ON（`media_test_sdl_render` 需真实窗口）；`HeadlessRenderer` 兜底 | 不探测 SDL2，仅 `HeadlessRenderer`；窗口渲染 API 返回 `kPlatformUnsupported` | `find_path(SDL.h)` + `libSDL2`（`Go2CppMedia.cmake:99-104`）；宏 `GO2CPP_MEDIA_HAVE_SDL2` |
 | ALSA | 无 `arecord/aplay`，ALSA 采集/播放 SKIP（Pulse 路径可跑） | 不编译（`audio.cpp` `_WIN32` 桩） | 运行期 `arecord`/`aplay` 存在性；无编译宏 |
@@ -809,16 +809,42 @@ Linux 侧 = 本机真实运行数字。无 OpenSSL / 无 ffmpeg 的能力降级�
 
 | 项 | ①≥1e6 | ②随机 | ③≥3 场景 | ④混合+变异 | checks |
 |---|---|---|---|---|---|
-| RTCP/RTP | `ParseCompound` **1e6**（累计 500 万块） | 1e4 随机 RTP 头（CSRC 0–15/可选扩展）+ 1e4 随机 RTCP 字段往返 | 单 SR / NACK+BYE+SDES / 恶意截断+坏版本 | 合法 + `length` 翻转交替 1e4 轮，篡改 100% 拒绝；**变异 `duplicate` 判定→红→绿** | **183,534** |
+| RTCP/RTP | `ParseCompound` **1e6**（累计 500 万块）+ **编码 7e6**（SR/RR/SDES/BYE/NACK/PLI/REMB 各 1e6，7e4 回环） | 1e4 随机 RTP 头（CSRC 0–15/可选扩展）+ 1e4 随机 RTCP 字段往返 | 单 SR / NACK+BYE+SDES / 恶意截断+坏版本 / PLI/REMB raw 块 | 合法 + `length` 翻转交替 1e4 轮，篡改 100% 拒绝；**变异 `AppendHeader` length off-by-one→红→绿** | **183,557** |
 | jitter_buffer | 1e6 帧（`test_jitter_buffer.cpp:608`） | 2,000 帧随机乱序/丢包（`:1490`） | 低延迟/高丢包/突发抖动等 12 场景 | `test_media_a2_mixed` 并发+慢消费+断连+部分失败；变异重复判定红 | **17,476** |
-| audio | 1e7 µ-law + 1e6 整帧分片（`:1659`,`:1743`） | 固定种子随机 PCM（`:429`） | 正弦/静音/噪声/Pulse 采集播放 | `TestSession` 同场 Pulse 采集+UDP 回环+分片重组+解码（`:1836` 调用） | **409,355** |
-| SFU | 1e6 帧转发（`test_sfu.cpp:629`） | 3,000 步随机拓扑（`:689`） | 单房间/多房间隔离/级联/退订清理 | 随机拓扑交错 + `test_t4_media_audit` dead-peer/生命周期 | **31,800** |
+| audio | 1e7 µ-law + 1e6 整帧分片（`:1659`,`:1743`） | 固定种子随机 PCM（`:429`） | 正弦/静音/噪声/Pulse 采集播放 | **B-1 专属混合段**：16k/48k × mono/stereo × PCM/Opus 共 1e4 帧（`TestB1MixedMatrix`）+ `TestSession` 同场 Pulse/UDP/重组 | **459,401** |
+| SFU | 1e6 帧转发（`test_sfu.cpp:629`） | 3,000 步随机拓扑（`:689`） | 单房间/多房间隔离/级联/退订清理 | **B-1 专属混合段**：2–4 订阅者 × 3 策略（全转发/选择性/丢包重传）1e3 轮（`TestB1MixedPolicies`）+ 随机拓扑交错 | **103,853** |
 
-合计 **642,165 checks**（`ctest --test-dir .build-media-hi -R 'media_(rtcp|jitter_buffer|audio|sfu)'`），
-0 failures。变异记录：`src/media/jitter_buffer.cpp:720` 的 `ref.seq == packet.seq` 改为 `ref.seq + 1U`
+合计 **764,287 checks**（`.build-media-fast`：`media_test_audio` 459,401 + `media_test_sfu` 103,853 +
+`media_test_rtcp` 183,557 + `media_test_jitter_buffer` 17,476），0 failures。
+变异记录：`src/media/jitter_buffer.cpp:720` 的 `ref.seq == packet.seq` 改为 `ref.seq + 1U`
 → `test_jitter_buffer` 在 `:804-809` 红（重复包被当新包交付）→ 还原后 `OK (17476 checks)`。
 RTCP 的 `consumed != block_bytes` 变异不红（该断言被 `ParseRtcpPacket` 内部长度校验覆盖），
-已在 `media-codec-review-rounds.md` 与本节如实标注，不冒充有效变异。
+已在 `media-codec-review-rounds.md` 与本节如实标注，不冒充有效变异；B-2 的 `AppendHeader` 变异有效（见下）。
+
+**B-1/B-2 专属混合段与编码压测（2026-11-28，HEAD `66572f4`，`.build-media-fast`）**：
+
+- **B-1 audio 专属混合段**（`tests/media/test_audio.cpp` 的 `TestB1MixedMatrix`，新增 206 行）：
+  16 kHz / 48 kHz × 单声道 / 立体声 × PCM / Opus，共 **1e4 帧**（8 组合各 1250 帧）；PCM 逐字节无损
+  （SNR 222.74/225.75/227.51/230.52 dB），Opus 整段 SNR 13.82/9.83/14.41/10.26 dB、PSNR
+  24.40/20.41/24.98/20.84 dB，最佳 lag 104/208/312/624 与 6.5 ms lookahead 一致；逐帧断言输出长度、
+  格式、非静音。`[audio] OK (459,401 checks)`。
+- **B-1 SFU 专属混合段**（`tests/media/test_sfu.cpp` 的 `TestB1MixedPolicies`，新增 216 行）：
+  **1e3 轮 × 2–4 订阅者 × 3 策略**——全转发（8 帧/订阅者，帧序与内容逐字节一致）、选择性（按订阅关系
+  分两条流各 4 帧，断言不串流）、丢包重传（3 帧首片丢失后以同一 frame_id 补发；交付序列 301–308 严格
+  单调、每帧恰好一次、每订阅者恰丢 3 片后补齐）。共 **60,080 次交付**、每轮 32+14k 条断言。
+  `[test_sfu] OK (103,853 checks)`。
+- **B-2 RTCP 编码压测**（`tests/media/test_rtcp.cpp` 的 `TestB2EncodeStress`，新增 162 行）：
+  SR/RR/SDES/BYE/NACK/PLI/REMB 各 **1e6 次编码**（合计 **7e6**），每 100 次抽 1 次
+  「编码 → 单块解析 → 逐字段/逐字节相等」回环（**7e4 回环**，7/7 类 100% 一致）；PLI/REMB 走
+  `RtcpRawPacket`（PT=206，FMT=1/15），未知 PT 块编码不丢字节。`[test_rtcp] OK (183,557 checks)`。
+- **变异（本轮实测）**：`src/media/rtcp_packet.cpp:64` 的 `AppendHeader`
+  `total_bytes / 4U - 1U` → `total_bytes / 4U`（length 多声明 1 个 32 位字）→ 编译通过，
+  `media_test_rtcp` 在 `tests/media/test_rtcp.cpp:252-264` 连续 FAIL（SR length/往返断言）并在复合包段
+  `Segmentation fault`（红）；还原后重编 → `[test_rtcp] OK (183,557 checks)`（绿），
+  `git diff src/media/rtcp_packet.cpp` 为空。
+- **复跑命令**：`cmake -S . -B .build-media-fast -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+  -DGO2CPP_WITH_MEDIA=ON -DGO2CPP_WITH_BENTO=OFF && cmake --build .build-media-fast -j12 &&
+  ctest --test-dir .build-media-fast -R media` → **23/23 passed**（13.85 s）。
 
 ### 12.4 D 正确性（编解码 3 轮 + DTLS 3 轮）
 
