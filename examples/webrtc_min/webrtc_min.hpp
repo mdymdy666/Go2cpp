@@ -2,16 +2,21 @@
 
 /**
  * @file webrtc_min.hpp
- * @brief WebRTC 等价最小端到端管线：信令 → ICE(host) → DTLS 占位 → SRTP → PCM → RTCP/CC。
+ * @brief WebRTC 等价最小端到端管线：信令 → ICE(host) → DTLS 1.2 → SRTP → PCM → RTCP/CC。
  * @details 仅供 demo 与 e2e 测试使用，POSIX only。
  *
  *          数据流（单向媒体）：
- *          - offerer：TCP 发 offer/candidate → 收 answer/candidate → 派生密钥 → 发 50 帧 PCM；
- *          - answerer：TCP 收 offer → 回 answer/candidate → 派生密钥 → 收帧、比对、发 PLI/NACK。
+ *          - offerer（DTLS client，`a=setup:active`）：TCP 发 offer/candidate → 收 answer/candidate
+ *            → DTLS 握手 → RFC 5764 导出 SRTP 密钥 → 发 50 帧 PCM；
+ *          - answerer（DTLS server，`a=setup:passive`）：TCP 收 offer → 回 answer/candidate
+ *            → DTLS 握手 → 导出密钥 → 收帧、比对、发 PLI/NACK。
  *
- *          **复用**：p2p::Candidate 的 host 候选文本、media::SrtpSession（AES128_CM_HMAC_SHA1_80）、
- *          media::SrtpRocState/SrtpReplayWindow、media::ParseCompound/EncodeNackRtcp、media::SrtpHmacSha1。
- *          **占位**：DTLS 握手（TODO T2-1）、SRTCP（TODO T2-3）、GCC（TODO T2-4）。
+ *          **复用**：p2p::Candidate 的 host 候选文本、media::DtlsTransport（T2-1 的 libssl 后端，
+ *          memory BIO）、`SSL_export_keying_material("EXTRACTOR-dtls_srtp")`、media::SrtpSession
+ *          （AES128_CM_HMAC_SHA1_80）、media::SrtpRocState/SrtpReplayWindow、
+ *          media::ParseCompound/EncodeNackRtcp。
+ *          **占位**：SRTCP（TODO T2-3）、GCC（TODO T2-4）。DTLS 已从占位换成真实握手，
+ *          见 `Session::RunDtlsHandshake()`。
  *
  * @author go2cpp contributors
  * @date 2026-11-28
@@ -32,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -39,6 +45,8 @@
 #include <utility>
 #include <vector>
 
+#include "go2cpp/media/dtls_srtp.hpp"
+#include "go2cpp/media/dtls_transport.hpp"
 #include "go2cpp/media/rtcp_packet.hpp"
 #include "go2cpp/media/srtp.hpp"
 #include "go2cpp/p2p/candidate.hpp"
@@ -58,7 +66,15 @@ inline constexpr std::size_t kPcmBytesPerFrame = kSamplesPerFrame * 2;
 inline constexpr std::uint32_t kFixedSsrc = 0x5EED1234;      ///< 媒体 SSRC。
 inline constexpr std::uint32_t kFeedbackSsrc = 0x0BADBEEF;   ///< 反馈 SSRC。
 inline constexpr std::uint16_t kInitialSeq = 1000;           ///< 首帧 RTP 序号。
+/// DTLS-PSK 默认预共享密钥；两端字符串字节必须相同，否则握手失败（不再有「占位派生」）。
 inline constexpr const char* kDefaultPsk = "go2cpp-webrtc-min-psk-v1";
+/// DTLS-PSK identity（RFC 4279 §2）：两端一致，否则服务端 PSK 回调拒绝。
+inline constexpr const char* kDtlsPskIdentity = "go2cpp-webrtc-min";
+/// 本次 demo 协商的 SRTP profile；RFC 5764 §4.1.2 要求实现 80 位标签。
+inline constexpr media::SrtpProtectionProfile kSrtpProfile =
+    media::SrtpProtectionProfile::kAes128CmHmacSha1_80;
+/// DTLS 握手总超时；本地回环握手 < 10 ms，超时说明 PSK 失配/记录损坏。
+inline constexpr int kDtlsHandshakeTimeoutMs = 3000;
 inline constexpr double kPi = 3.14159265358979323846;
 
 enum class Role : std::uint8_t { kOfferer = 0, kAnswerer = 1 };
@@ -76,16 +92,22 @@ struct SessionConfig {
     std::string host = "127.0.0.1";
     std::uint16_t signal_port = 0;   ///< offerer 监听端口；0 = 内核分配。
     std::uint16_t connect_port = 0;  ///< answerer 连接端口。
-    std::string psk = kDefaultPsk;   ///< TODO(T2-1)：DTLS 就绪后删除。
+    std::string psk = kDefaultPsk;   ///< DTLS-PSK 预共享密钥（两端必须一致）。
     int frames = 50;                 ///< 媒体帧数（20 ms/帧）。
     int drop_frame = -1;             ///< 发送端故意跳过的帧下标（模拟丢包）。
     int receive_timeout_ms = 10000;  ///< 接收端总超时。
+    int dtls_handshake_timeout_ms = kDtlsHandshakeTimeoutMs;  ///< DTLS 握手总超时。
     bool verbose = true;
 };
 
 struct SessionResult {
     bool ok = false;
     std::string error;
+    bool dtls_connected = false;    ///< DTLS 1.2 握手是否完成。
+    int dtls_handshake_rounds = 0;  ///< 握手循环轮数（诊断用）。
+    std::string dtls_srtp_key_hex;  ///< RFC 5764 导出材料前 8 字节（hex，双方应相同）。
+    /// 两端 key-first8 hex 的 `memcmp` 返回值（0 = 逐字节相同；-1 = 未比较）。
+    int dtls_key_memcmp = -1;
     int frames_sent = 0;
     int frames_received = 0;
     int frames_decoded = 0;
@@ -254,31 +276,57 @@ inline RtcpFeedback ParseFeedback(const std::vector<std::uint8_t>& datagram) {
 }
 
 // ---------------------------------------------------------------------------
-// 小工具：SRTP 占位密钥派生（TODO(T2-1) 替换为 DTLS exporter）
+// 小工具：DTLS 记录判别 + RFC 5764 §4.2 密钥切分
 // ---------------------------------------------------------------------------
 
-struct SrtpDirectionKeys {
-    std::array<std::uint8_t, 16> master_key{};
-    std::array<std::uint8_t, 14> master_salt{};
-};
+/// 小写 hex（不带分隔符）；用于打印双方导出的密钥前 8 字节。
+inline std::string HexBytes(const std::uint8_t* data, std::size_t size) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(size * 2);
+    for (std::size_t i = 0; i < size; ++i) {
+        hex.push_back(kHex[data[i] >> 4U]);
+        hex.push_back(kHex[data[i] & 0x0FU]);
+    }
+    return hex;
+}
 
-/// 固定 PSK + HMAC-SHA1 派生一个方向（client/server）的 master key/salt。
-/// TODO(T2-1)：DTLS 握手完成后改为 DtlsTransport 的 RFC 5764 ExportSrtpKeys。
-inline SrtpDirectionKeys DerivePlaceholderKeys(const std::string& psk, const char* direction) {
-    const std::string label = std::string("go2cpp-webrtc-min/") + direction;
-    std::array<std::uint8_t, 20> digest{};
-    media::SrtpHmacSha1(reinterpret_cast<const std::uint8_t*>(psk.data()), psk.size(),
-                        reinterpret_cast<const std::uint8_t*>(label.data()), label.size(),
-                        digest.data());
-    SrtpDirectionKeys keys;
-    std::copy(digest.begin(), digest.begin() + 16, keys.master_key.begin());
+inline std::string HexBytes(const std::vector<std::uint8_t>& bytes) {
+    return HexBytes(bytes.data(), bytes.size());
+}
 
-    const std::string salt_label = label + "-salt";
-    media::SrtpHmacSha1(reinterpret_cast<const std::uint8_t*>(psk.data()), psk.size(),
-                        reinterpret_cast<const std::uint8_t*>(salt_label.data()), salt_label.size(),
-                        digest.data());
-    std::copy(digest.begin(), digest.begin() + 14, keys.master_salt.begin());
-    return keys;
+/// 判断一个 UDP 数据报是否是 DTLS 记录（RFC 6347 §4：content_type 20..25、version 0xFE**）。
+/// 握手完成后媒体阶段仍可能收到对端重传的 DTLS 记录，必须交给 DtlsTransport 而不是 SRTP。
+inline bool IsDtlsRecord(const std::vector<std::uint8_t>& datagram) {
+    return datagram.size() >= 13 && datagram[0] >= 20 && datagram[0] <= 25 && datagram[1] == 0xFE;
+}
+
+/**
+ * @brief 按 RFC 5764 §4.2 把 exporter 输出切成四段 SRTP 密钥材料。
+ *
+ * @details 切分顺序固定为 client_key → server_key → client_salt → server_salt，
+ *          与 `media::ExportSrtpKeys` 的实现一致（那个函数从 48 字节 master_secret
+ *          出发；本 demo 直接使用 libssl `SSL_export_keying_material` 的 60 字节
+ *          输出，两者同为 `EXTRACTOR-dtls_srtp` + 无 context，长度由 profile 决定）。
+ *          长度按 profile 计算而不是硬编码 60，避免换 profile 时静默错位。
+ */
+inline bool SplitDtlsSrtpKeyingMaterial(const std::vector<std::uint8_t>& material,
+                                        media::SrtpProtectionProfile profile,
+                                        media::SrtpKeyingMaterial* out) {
+    const std::size_t key = media::SrtpMasterKeyBytes(profile);
+    const std::size_t salt = media::SrtpMasterSaltBytes(profile);
+    if (out == nullptr || material.size() != media::SrtpKeyingMaterialBytes(profile)) {
+        return false;
+    }
+    out->Clear();
+    out->profile = profile;
+    const auto k = static_cast<std::ptrdiff_t>(key);
+    const auto s = static_cast<std::ptrdiff_t>(salt);
+    out->client_write_master_key.assign(material.begin(), material.begin() + k);
+    out->server_write_master_key.assign(material.begin() + k, material.begin() + 2 * k);
+    out->client_write_master_salt.assign(material.begin() + 2 * k, material.begin() + 2 * k + s);
+    out->server_write_master_salt.assign(material.begin() + 2 * k + s, material.end());
+    return out->total_bytes() == material.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -503,10 +551,17 @@ class Session {
         Log("ice", "remote candidate: " + remote_candidate_line_);
         Log("ice", "connected (host pair, STUN binding skipped: TODO T2-2)");
 
+        if (!RunDtlsHandshake(&result)) {
+            return result;
+        }
+        // 双方都完成 DTLS 后再开媒体：用既有 TCP 通道做 barrier，并对比两端导出的
+        // 密钥前 8 字节（hex + memcmp）——不一致说明 exporter/切分有 bug，直接失败。
+        if (!ExchangeDtlsReady(&result)) {
+            return result;
+        }
         if (!InstallSrtp(&result)) {
             return result;
         }
-        Log("srtp", "keys installed profile=AES128_CM_HMAC_SHA1_80 send/recv=client/server by role");
 
         if (config_.role == Role::kOfferer) {
             RunSender(&result);
@@ -637,22 +692,197 @@ class Session {
         return true;
     }
 
+    /// 用 DTLS 导出的密钥安装 SRTP：offerer 发 client_write、收 server_write（反之亦然）。
     bool InstallSrtp(SessionResult* result) {
-        const bool is_offerer = config_.role == Role::kOfferer;
-        const SrtpDirectionKeys client = DerivePlaceholderKeys(config_.psk, "client");
-        const SrtpDirectionKeys server = DerivePlaceholderKeys(config_.psk, "server");
-        const SrtpDirectionKeys& send_keys = is_offerer ? client : server;
-        const SrtpDirectionKeys& recv_keys = is_offerer ? server : client;
-        Log("dtls", "PLACEHOLDER: psk-export (TODO T2-1), is_dtls_client=" +
-                        std::string(is_offerer ? "true" : "false"));
-
-        if (!send_srtp_.SetMasterKey(send_keys.master_key.data(), send_keys.master_key.size(),
-                                     send_keys.master_salt.data(), send_keys.master_salt.size()) ||
-            !recv_srtp_.SetMasterKey(recv_keys.master_key.data(), recv_keys.master_key.size(),
-                                     recv_keys.master_salt.data(), recv_keys.master_salt.size())) {
+        const bool is_client = config_.role == Role::kOfferer;
+        const auto& send_key =
+            is_client ? dtls_keys_.client_write_master_key : dtls_keys_.server_write_master_key;
+        const auto& send_salt =
+            is_client ? dtls_keys_.client_write_master_salt : dtls_keys_.server_write_master_salt;
+        const auto& recv_key =
+            is_client ? dtls_keys_.server_write_master_key : dtls_keys_.client_write_master_key;
+        const auto& recv_salt =
+            is_client ? dtls_keys_.server_write_master_salt : dtls_keys_.client_write_master_salt;
+        if (!send_srtp_.SetMasterKey(send_key.data(), send_key.size(), send_salt.data(),
+                                     send_salt.size()) ||
+            !recv_srtp_.SetMasterKey(recv_key.data(), recv_key.size(), recv_salt.data(),
+                                     recv_salt.size())) {
             result->error = "install srtp keys failed";
             return false;
         }
+        Log("srtp", std::string("keys installed from DTLS exporter, send=") +
+                        (is_client ? "client_write" : "server_write") + " recv=" +
+                        (is_client ? "server_write" : "client_write"));
+        return true;
+    }
+
+    /// 把 memory BIO 里待发的 DTLS 记录全部 sendto 到对端媒体端口。
+    /// `DrainOutgoing` 在队列空时返回 kWrongState；缓冲不足时翻倍重试（不出队）。
+    void FlushDtlsOutgoing() {
+        if (dtls_ == nullptr) {
+            return;
+        }
+        std::vector<std::uint8_t> buffer(2048);
+        for (;;) {
+            std::size_t size = 0;
+            const auto status = dtls_->DrainOutgoing(buffer.data(), buffer.size(), &size);
+            if (status == media::DtlsStatus::kBufferTooSmall && buffer.size() < 65536) {
+                buffer.resize(buffer.size() * 2);
+                continue;
+            }
+            if (status != media::DtlsStatus::kOk) {
+                return;
+            }
+            SendToRemote(std::vector<std::uint8_t>(
+                buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(size)));
+        }
+    }
+
+    /**
+     * @brief 在已打通的 UDP 媒体通道上跑 DTLS 1.2 握手，完成后导出 RFC 5764 密钥。
+     *
+     * @details 角色映射：offerer = DTLS client（SDP `a=setup:active`）、
+     *          answerer = DTLS server（`a=setup:passive`）。两端都用 PSK 模式
+     *          （RFC 4279 + RFC 5489），identity 固定、密钥取 `config_.psk` 的字节。
+     *          握手记录用 memory BIO 搬运：`DrainOutgoing()` → `sendto` 对端媒体端口，
+     *          `recvfrom` → `Receive()`，`Step()` 驱动重传定时器，直到 `kConnected`。
+     *          完成后导出 60 字节 `EXTRACTOR-dtls_srtp`（无 context），按
+     *          RFC 5764 §4.2 切成四段装进 `dtls_keys_`。
+     *
+     * @return true = 已连接且密钥已切分；false = 失败，`result->error` 已填。
+     */
+    bool RunDtlsHandshake(SessionResult* result) {
+        if (!media::DtlsBackendAvailable()) {
+            result->error = "dtls backend unavailable (build without libssl)";
+            return false;
+        }
+        const bool is_client = config_.role == Role::kOfferer;
+        // PSK 的 key 直接取字符串字节（demo 约定）；生产由 G2 提供二进制 PSK。
+        std::vector<std::uint8_t> psk_key(config_.psk.begin(), config_.psk.end());
+        media::DtlsPskCredentials psk{kDtlsPskIdentity, psk_key};
+        media::DtlsConfig dtls_config;
+        dtls_config.role = is_client ? media::DtlsRole::kClient : media::DtlsRole::kServer;
+        dtls_config.srtp_profiles = {kSrtpProfile};
+        dtls_config.psk = &psk;
+        if (media::ValidateDtlsConfig(dtls_config) != media::DtlsStatus::kOk) {
+            result->error = "dtls config invalid (empty psk?)";
+            return false;
+        }
+        dtls_ = media::CreateDtlsTransport();
+        if (dtls_ == nullptr) {
+            result->error = "dtls transport creation failed";
+            return false;
+        }
+        const auto started = dtls_->Start(dtls_config);
+        if (started != media::DtlsStatus::kOk) {
+            result->error = std::string("dtls start failed: ") + media::DtlsStatusName(started);
+            return false;
+        }
+        Log("dtls", std::string("handshake start role=") + (is_client ? "client" : "server") +
+                        " psk-identity=" + kDtlsPskIdentity +
+                        " profile=" + media::SrtpProtectionProfileName(kSrtpProfile));
+
+        const auto deadline =
+            Clock::now() + std::chrono::milliseconds(config_.dtls_handshake_timeout_ms);
+        int rounds = 0;
+        while (Clock::now() < deadline) {
+            FlushDtlsOutgoing();  // ClientHello / ServerHello / Finished 等握手记录
+            if (dtls_->state() == media::DtlsState::kConnected) {
+                break;
+            }
+            if (dtls_->state() == media::DtlsState::kFailed) {
+                result->dtls_handshake_rounds = rounds;
+                result->error = "dtls handshake failed (psk/identity mismatch or bad record)";
+                return false;
+            }
+            std::vector<std::uint8_t> datagram;
+            const int n = RecvDatagram(udp_fd_, &datagram, nullptr, 10);
+            if (n > 0 && IsDtlsRecord(datagram)) {
+                dtls_->Receive(datagram.data(), datagram.size());
+            }
+            dtls_->Step();
+            ++rounds;
+        }
+        result->dtls_handshake_rounds = rounds;
+        if (dtls_->state() != media::DtlsState::kConnected) {
+            result->error = "dtls handshake timeout after " +
+                            std::to_string(config_.dtls_handshake_timeout_ms) + "ms";
+            return false;
+        }
+        FlushDtlsOutgoing();  // client 最后一条 flight（含 Finished）必须在首帧媒体前发出
+
+        std::vector<std::uint8_t> material(media::SrtpKeyingMaterialBytes(kSrtpProfile), 0);
+        const auto exported = dtls_->ExportKeyingMaterial(media::kDtlsSrtpExporterLabel, nullptr, 0,
+                                                          false, material.data(), material.size());
+        if (exported != media::DtlsStatus::kOk) {
+            result->error = std::string("dtls export failed: ") + media::DtlsStatusName(exported);
+            return false;
+        }
+        if (!SplitDtlsSrtpKeyingMaterial(material, kSrtpProfile, &dtls_keys_)) {
+            result->error = "dtls keying material split failed";
+            return false;
+        }
+        result->dtls_connected = true;
+        result->dtls_srtp_key_hex = HexBytes(material.data(), 8);
+        Log("dtls", "handshake complete rounds=" + std::to_string(rounds) +
+                        " srtp-profile=" + media::SrtpProtectionProfileName(dtls_keys_.profile) +
+                        " keying-material=" + std::to_string(material.size()) + "B");
+        Log("dtls",
+            "srtp keys client-key=" + HexBytes(dtls_keys_.client_write_master_key.data(), 8) +
+                " server-key=" + HexBytes(dtls_keys_.server_write_master_key.data(), 8));
+        Log("dtls",
+            "srtp salts client-salt=" + HexBytes(dtls_keys_.client_write_master_salt.data(), 8) +
+                " server-salt=" + HexBytes(dtls_keys_.server_write_master_salt.data(), 8));
+        Log("dtls", "exported EXTRACTOR-dtls_srtp first8=" + result->dtls_srtp_key_hex +
+                        " (RFC 5764 §4.2)");
+        return true;
+    }
+
+    /**
+     * @brief 用既有 TCP 信令做「双方 DTLS 都完成」的 barrier，并对比密钥前 8 字节。
+     *
+     * @details DTLS 没有「对端已 connected」的应用层通知：server 收到 client 的
+     *          Finished 才算完成，而 client 早已 connected。若 client 立即开始发
+     *          SRTP，这些包会落在 server 仍在握手的窗口里（被 IsDtlsRecord 过滤丢弃）。
+     *          这里用已建立的 TCP 连接交换 `{"type":"dtls-ready","key":"<hex>"}`：
+     *          两端都进入媒体阶段后再发第一帧。同时把两端导出的密钥前 8 字节做
+     *          `memcmp`——不一致直接失败，不允许「各用不同密钥静默跑完」。
+     *
+     * @note demo-only：hex 只用于本机自检日志/断言；生产只交换「是否就绪」，
+     *       绝不在信令里传密钥材料。
+     */
+    bool ExchangeDtlsReady(SessionResult* result) {
+        const std::string mine =
+            std::string("{\"type\":\"dtls-ready\",\"key\":\"") + result->dtls_srtp_key_hex + "\"}";
+        std::string peer;
+        if (config_.role == Role::kOfferer) {
+            if (!SendLine(conn_fd_, mine) || !RecvLine(conn_fd_, &peer, 3000)) {
+                result->error = "dtls-ready exchange failed (offerer)";
+                return false;
+            }
+        } else {
+            if (!RecvLine(conn_fd_, &peer, 3000) || !SendLine(conn_fd_, mine)) {
+                result->error = "dtls-ready exchange failed (answerer)";
+                return false;
+            }
+        }
+        const auto peer_key = JsonString(peer, "key");
+        if (!peer_key.has_value() || peer_key->size() != result->dtls_srtp_key_hex.size()) {
+            result->error = "dtls-ready reply malformed: " + peer;
+            return false;
+        }
+        const int memcmp_result =
+            std::memcmp(peer_key->data(), result->dtls_srtp_key_hex.data(), peer_key->size());
+        result->dtls_key_memcmp = memcmp_result;
+        Log("dtls", "peer exported key first8=" + *peer_key +
+                        " local=" + result->dtls_srtp_key_hex +
+                        " memcmp=" + std::to_string(memcmp_result));
+        if (memcmp_result != 0) {
+            result->error = "dtls srtp keying material mismatch (local=" +
+                            result->dtls_srtp_key_hex + " peer=" + *peer_key + ")";
+            return false;
+        }
+        Log("dtls", "both sides exported identical keying material (memcmp==0)");
         return true;
     }
 
@@ -792,6 +1022,14 @@ class Session {
                 }
                 continue;
             }
+            if (IsDtlsRecord(datagram)) {
+                // 握手完成后对端仍可能重传 DTLS 记录（Finished/alert）：交给传输层读掉，
+                // 绝不能计成 SRTP 解保护失败。
+                if (dtls_ != nullptr) {
+                    dtls_->Receive(datagram.data(), datagram.size());
+                }
+                continue;
+            }
             if (datagram.size() < 2 || datagram[1] >= 200) {
                 continue;  // 本端不预期 RTCP，丢弃
             }
@@ -883,6 +1121,10 @@ class Session {
     int udp_fd_ = -1;
     int listen_fd_ = -1;
     int conn_fd_ = -1;
+    /// DTLS 1.2 关联（libssl memory BIO 后端）；握手后保留以读掉残余记录。
+    std::unique_ptr<media::DtlsTransport> dtls_;
+    /// RFC 5764 §4.2 切好的四段密钥（安装到 send/recv 两个 SrtpSession）。
+    media::SrtpKeyingMaterial dtls_keys_;
     media::SrtpSession send_srtp_{media::kAesCm128HmacSha1_80};
     media::SrtpSession recv_srtp_{media::kAesCm128HmacSha1_80};
     media::SrtpRocState roc_state_;

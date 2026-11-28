@@ -1,9 +1,9 @@
 /**
  * @file test_min_e2e.cpp
- * @brief WebRTC 最小管线的端到端测试：双线程真实 TCP 信令 + UDP/SRTP 媒体。
+ * @brief WebRTC 最小管线的端到端测试：双线程真实 TCP 信令 + UDP 上的 DTLS 1.2 + SRTP 媒体。
  * @details 用例：
- *          1. 变异：answerer 用错误 PSK → 全部解保护失败（红）；
- *          2. 还原：默认 PSK → 10/10 帧、逐字节一致、MSE = 0（绿）；
+ *          1. 变异：answerer 用错误 PSK → DTLS 握手失败，双方都没有可用 SRTP 密钥（红）；
+ *          2. 还原：默认 PSK → 10/10 帧、逐字节一致、MSE = 0、两端导出密钥一致（绿）；
  *          3. 丢包：offerer 跳过第 2 帧 → answerer 发 NACK → 重传后仍 10/10。
  *          退出码 0/1；输出 `checks=N failures=M`。
  * @author go2cpp contributors
@@ -73,35 +73,56 @@ Pair RunPair(int frames, int drop_frame, const std::string& answerer_psk, bool v
     return pair;
 }
 
-/// 变异用例（红）：错误 PSK 必须让 SRTP 解保护全部失败。
+/// 变异用例（红）：错误 PSK → DTLS 握手失败，双方都拿不到 SRTP 密钥。
 void CaseMutationWrongPsk() {
     const auto pair = RunPair(10, -1, "wrong-psk", false);
-    std::printf("[case] mutation-wrong-psk: decoded=%d srtp-failures=%d received=%d ok=%d\n",
-                pair.answerer.frames_decoded, pair.answerer.srtp_failures,
-                pair.answerer.frames_received, pair.answerer.ok ? 1 : 0);
-    CHECK(pair.answerer.frames_received > 0);       // 网络到达了
-    CHECK(pair.answerer.frames_decoded == 0);       // 但一帧也解不开
-    CHECK(pair.answerer.srtp_failures > 0);
+    std::printf("[case] mutation-wrong-psk: offerer(ok=%d err=%s) answerer(ok=%d err=%s)\n",
+                pair.offerer.ok ? 1 : 0, pair.offerer.error.c_str(), pair.answerer.ok ? 1 : 0,
+                pair.answerer.error.c_str());
+    CHECK(!pair.offerer.dtls_connected);
+    CHECK(!pair.answerer.dtls_connected);
+    CHECK(!pair.offerer.ok);
     CHECK(!pair.answerer.ok);
+    CHECK(pair.offerer.dtls_srtp_key_hex.empty());
+    CHECK(pair.answerer.dtls_srtp_key_hex.empty());
+    CHECK(pair.offerer.dtls_key_memcmp == -1);  // 从未走到两端密钥比较
+    CHECK(pair.answerer.dtls_key_memcmp == -1);
+    CHECK(pair.offerer.error.find("dtls") != std::string::npos);
+    CHECK(pair.answerer.error.find("dtls") != std::string::npos);
 }
 
-/// 还原用例（绿）：默认 PSK 下 10 帧全收且内容逐字节一致。
+/// 还原用例（绿）：默认 PSK 下 10 帧全收、内容逐字节一致、两端导出密钥相同。
 void CaseBaseline() {
     const auto pair = RunPair(10, -1, go2cpp::webrtc_min::kDefaultPsk, false);
     std::printf("[case] baseline: sent=%d received=%d decoded=%d mismatches=%d mse=%.6f ok=%d/%d\n",
                 pair.offerer.frames_sent, pair.answerer.frames_received,
                 pair.answerer.frames_decoded, pair.answerer.payload_mismatches, pair.answerer.mse,
                 pair.offerer.ok ? 1 : 0, pair.answerer.ok ? 1 : 0);
+    std::printf("[case] baseline: dtls connected=%d/%d rounds=%d/%d key-first8=%s/%s\n",
+                pair.offerer.dtls_connected ? 1 : 0, pair.answerer.dtls_connected ? 1 : 0,
+                pair.offerer.dtls_handshake_rounds, pair.answerer.dtls_handshake_rounds,
+                pair.offerer.dtls_srtp_key_hex.c_str(), pair.answerer.dtls_srtp_key_hex.c_str());
     CHECK(pair.offerer.ok);
     CHECK(pair.answerer.ok);
+    CHECK(pair.offerer.dtls_connected);
+    CHECK(pair.answerer.dtls_connected);
+    CHECK(pair.offerer.dtls_handshake_rounds > 0);
+    CHECK(pair.answerer.dtls_handshake_rounds > 0);
+    CHECK(pair.offerer.dtls_srtp_key_hex.size() == 16U);   // 前 8 字节 = 16 hex
+    CHECK(pair.answerer.dtls_srtp_key_hex.size() == 16U);
+    // Session 内部已用 memcmp 比较过对端 hex；这里再断言两端结果字段一致。
+    CHECK(pair.offerer.dtls_srtp_key_hex == pair.answerer.dtls_srtp_key_hex);
+    CHECK(pair.offerer.dtls_key_memcmp == 0);
+    CHECK(pair.answerer.dtls_key_memcmp == 0);
     CHECK(pair.offerer.frames_sent == 10);
     CHECK(pair.answerer.frames_decoded == 10);
     CHECK(pair.answerer.payload_mismatches == 0);
     CHECK(pair.answerer.mse == 0.0);
+    CHECK(pair.answerer.srtp_failures == 0);
     CHECK(pair.answerer.pli_sent == 1);
 }
 
-/// 丢包用例：NACK 反馈 + 重传后仍然 10/10。
+/// 丢包用例：NACK 反馈 + 重传后仍然 10/10（DTLS 密钥不变）。
 void CaseNackRetransmit() {
     const auto pair = RunPair(10, 2, go2cpp::webrtc_min::kDefaultPsk, false);
     std::printf("[case] nack-retransmit: decoded=%d nack-sent=%d retransmits=%d pli-recv=%d ok=%d\n",
@@ -109,6 +130,11 @@ void CaseNackRetransmit() {
                 pair.offerer.pli_received, pair.answerer.ok ? 1 : 0);
     CHECK(pair.offerer.ok);
     CHECK(pair.answerer.ok);
+    CHECK(pair.offerer.dtls_connected);
+    CHECK(pair.answerer.dtls_connected);
+    CHECK(pair.offerer.dtls_srtp_key_hex == pair.answerer.dtls_srtp_key_hex);
+    CHECK(pair.offerer.dtls_key_memcmp == 0);
+    CHECK(pair.answerer.dtls_key_memcmp == 0);
     CHECK(pair.answerer.frames_decoded == 10);
     CHECK(pair.answerer.payload_mismatches == 0);
     CHECK(pair.answerer.nack_sent >= 1);
@@ -118,7 +144,7 @@ void CaseNackRetransmit() {
 }  // namespace
 
 int main() {
-    std::printf("[webrtc_e2e] start (real TCP signaling + UDP/SRTP media)\n");
+    std::printf("[webrtc_e2e] start (TCP signaling + DTLS 1.2 + UDP/SRTP media)\n");
     CaseMutationWrongPsk();  // 红
     CaseBaseline();          // 绿
     CaseNackRetransmit();    // 反馈环

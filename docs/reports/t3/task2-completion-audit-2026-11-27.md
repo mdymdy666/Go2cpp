@@ -122,7 +122,7 @@
   - 变异：answerer `--psk=wrong-psk` → `decoded=0, srtp-failures=10, result FAIL`（红）；默认 PSK → 10/10（绿）。
 - 判定（占位版）：**端到端 demo 骨架完成**（简化版）；真实 DTLS 握手、公网 ICE、浏览器互通仍未做。
 
-## 6.1 demo 升级：PSK 占位 → 真实 DTLS 1.2 + RFC 5764 密钥导出（2026-11-28，HEAD `af9bd64`）
+## 6.1 demo 升级：PSK 占位 → 真实 DTLS 1.2 + RFC 5764 密钥导出（2026-11-28，HEAD `8c109f3`）
 
 - 变更：删除 `DerivePlaceholderKeys`（PSK + HMAC-SHA1）与全部 `TODO(T2-1)`；新增
   `Session::RunDtlsHandshake()`——用 `media::DtlsTransport`（libssl memory BIO）在 UDP 媒体通道上跑
@@ -132,12 +132,12 @@
   装进两个 `SrtpSession`。新增 `dtls-ready` TCP barrier（server 也完成握手后才发首帧）并交换两端
   导出材料前 8 字节做 `memcmp`；媒体阶段把 DTLS 记录（version `0xFE**`）交给 `DtlsTransport::Receive`，
   不再计入 `srtp_failures`。
-- 验证（独立 `.build-webrtc2`，Release，HEAD `af9bd64` + 本次工作区改动）：
-  - `ctest -R webrtc` → **1/1 passed**（3.48 s），`webrtc_e2e` **checks=32 failures=0**（占位版 17）；
+- 验证（独立 `.build-webrtc2`，Release，HEAD `8c109f3` + 本次工作区改动）：
+  - `ctest -R webrtc` → **1/1 passed**（3.48 s），`webrtc_e2e` **checks=38 failures=0**（占位版 17）；
   - demo 基线 50 帧（`bash examples/webrtc_min/run_demo.sh .build-webrtc2 28501 50`）：两端 exit 0，
     `received 50, decoded 50/50, mismatches=0, srtp-failures=0, mse=0.000000`；
-    两端 `dtls: connected=1 rounds=2`，导出材料前 8 字节均为 `0277023e34e4fcd8`
-    （DTLS random 每次不同，该值仅记录本次运行），日志 `both sides exported identical keying material (memcmp=0)`；
+    两端 `dtls: connected=1 rounds=2`，导出材料前 8 字节均为 `4a9075247fb98274`
+    （DTLS random 每次不同，该值仅记录本次运行），日志 `both sides exported identical keying material (memcmp==0)`；
   - 变异：answerer `--psk=bad` → 双方 `dtls handshake timeout after 3000ms`、`connected=0`、0 帧、
     exit=1（红）；默认 PSK 还原 → 50/50（绿）。
 - 判定：demo 的 DTLS 已从占位变为**真实握手 + RFC 5764 导出**；原「真实 DTLS 未做」一项关闭。

@@ -38,7 +38,7 @@ void PrintUsage(const char* program) {
         "  --port=N       offerer: listen port (0 = ephemeral); answerer: connect port (required)\n"
         "  --frames=N     media frames, default 50 (= 1s @ 20ms)\n"
         "  --drop=N       offerer skips frame N to exercise NACK/retransmit\n"
-        "  --psk=S        PSK for the DTLS placeholder (TODO T2-1)\n"
+        "  --psk=S        DTLS-PSK pre-shared key (both sides must match)\n"
         "  --host=ADDR    default 127.0.0.1\n"
         "  --quiet        suppress per-stage logs\n"
         "  --help\n",
@@ -115,6 +115,8 @@ int main(int argc, char** argv) {
     const auto result = session.Run();
 
     std::printf("=== summary ===\n");
+    std::printf("dtls: connected=%d rounds=%d srtp-key-first8=%s\n", result.dtls_connected ? 1 : 0,
+                result.dtls_handshake_rounds, result.dtls_srtp_key_hex.c_str());
     std::printf("frames sent=%d received=%d decoded=%d mismatches=%d mse=%.6f\n", result.frames_sent,
                 result.frames_received, result.frames_decoded, result.payload_mismatches, result.mse);
     std::printf("srtp failures=%d replay-rejected=%d pli(sent/recv)=%d/%d nack(sent/recv)=%d/%d "

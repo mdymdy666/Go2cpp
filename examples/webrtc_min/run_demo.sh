@@ -4,7 +4,7 @@
 # 用法：bash examples/webrtc_min/run_demo.sh <build-dir> [port] [frames] [drop] [psk]
 #   例：bash examples/webrtc_min/run_demo.sh .build-webrtc 28491 50
 #       bash examples/webrtc_min/run_demo.sh .build-webrtc 28491 10 2      # 模拟丢包 → NACK
-#       bash examples/webrtc_min/run_demo.sh .build-webrtc 28491 10 -1 bad # 变异：错误 PSK（红）
+#       bash examples/webrtc_min/run_demo.sh .build-webrtc 28491 10 -1 bad # 变异：错误 PSK → DTLS 握手失败（红）
 #
 # 退出码：0 = 两端都 PASS；非 0 表示至少一端失败（日志已打印）。
 set -uo pipefail

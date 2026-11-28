@@ -1,15 +1,17 @@
 # WebRTC 等价实现 · 最小端到端 Demo 设计
 
-> 大任务 2 / P0。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `f1edeeb`。
+> 大任务 2 / P0。真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `8c109f3`（T2-1）。
 > 产物：`examples/webrtc_min/`（demo）、`tests/webrtc_e2e/`（测试）。目标「先跑通，再逐步替换」。
 
 ## 1. 范围与边界
 
 - 两个命令行进程（`--role=offerer|answerer`），在 127.0.0.1 上建立会话，单向传输 1 秒 PCM。
-- **复用**：`p2p::Candidate`（host 候选文本格式）、`media::SrtpSession`（AES128_CM_HMAC_SHA1_80）、
-  `media::SrtpReplayWindow`/`SrtpRocState`、`media::ParseCompound`/`EncodeNackRtcp`。
-- **简化/占位**：ICE 连通性检查（跳过 STUN Binding）、DTLS 握手（PSK 派生）、SRTCP（RTCP 明文走 UDP）、
-  GCC（固定码率 + 丢包观测）。每处都有 `TODO(T2-x)` 注释。
+- **复用**：`p2p::Candidate`（host 候选文本格式）、`media::DtlsTransport`（libssl DTLS 1.2 后端）、
+  `media::SrtpSession`（AES128_CM_HMAC_SHA1_80）、`media::SrtpReplayWindow`/`SrtpRocState`、
+  `media::ParseCompound`/`EncodeNackRtcp`。
+- **简化/占位**：ICE 连通性检查（跳过 STUN Binding，TODO T2-2）、SRTCP（RTCP 明文走 UDP，TODO T2-3）、
+  GCC（固定码率 + 丢包观测，TODO T2-4）。**DTLS 已不占位**：真实 DTLS 1.2 握手 + RFC 5764
+  密钥导出（2026-11-28，T2-1 的 `src/media/dtls_openssl.cpp`）。
 
 ## 2. 信令（最小 JSON over TCP，一行一条）
 
@@ -26,6 +28,9 @@ offerer 监听 `127.0.0.1:PORT`；answerer 主动连接。消息只含扁平字�
 - `ufrag/pwd/fingerprint` 打印用于关联日志；简化版不参与 ICE 认证（TODO(T2-2)）。
 - 顺序：offerer 发出 `offer → candidate → end` 后读 3 行；answerer 读到 offer 后发
   `answer → candidate → end` 再读 2 行。全双工、无嵌套，不会死锁。
+- DTLS 完成后再交换一行 `{"type":"dtls-ready","key":"<前 8 字节 hex>"}` 作为 barrier：保证
+  server 也已完成握手才开媒体，同时让两端对导出的密钥做 `memcmp` 自检（demo-only，
+  生产信令只传「是否就绪」、不传密钥材料）。
 
 ## 3. ICE（host only）
 
@@ -40,20 +45,30 @@ offerer 监听 `127.0.0.1:PORT`；answerer 主动连接。消息只含扁平字�
 - demo 1 秒 = 50 帧；e2e 测试 10 帧 = 200 ms。
 - 接收端逐字节比对 `payload == GenerateSineFrame(index)`，并计算 MSE（期望 0）。
 
-## 5. SRTP 密钥来源
+## 5. SRTP 密钥来源（真实 DTLS 1.2 + RFC 5764，2026-11-28）
 
-- **当前（占位）**：固定 PSK `go2cpp-webrtc-min-psk-v1`，用 `media::SrtpHmacSha1(psk, label)` 派生
-  `client_write` / `server_write` 两个方向的 master key(16B) + salt(14B)，再交给 `SrtpSession::SetMasterKey`。
-- 角色约定：offerer = DTLS client（发送用 client_write、接收用 server_write）；answerer 相反。
-- **TODO(T2-1)**：DTLS 就绪后改为 `DtlsTransport` 握手 + RFC 5764 `ExportSrtpKeys`，删除 PSK 常量；
-  变异测试保留「错误 PSK → 解保护失败」作为红/绿开关。
+- **握手**：`media::DtlsTransport`（`src/media/dtls_openssl.cpp`，libssl + memory BIO）在已打通的
+  UDP 媒体五元组上跑 DTLS 1.2；offerer = `a=setup:active`（DTLS client）、answerer =
+  `a=setup:passive`（server），cipher suite `PSK-AES128-GCM-SHA256`。
+- **凭据**：PSK 模式（`DtlsConfig.psk`，RFC 4279/5489）：identity 固定 `go2cpp-webrtc-min`，
+  key 取 `--psk` 字符串的原始字节（默认 `go2cpp-webrtc-min-psk-v1`）。握手失败/超时即判失败，
+  **不存在**静默回退到 HMAC 派生或全零密钥的路径。
+- **导出**：握手完成后 `ExportKeyingMaterial("EXTRACTOR-dtls_srtp", 无 context, 60 字节)`；
+  按 RFC 5764 §4.2 切成 client_key(16) → server_key(16) → client_salt(14) → server_salt(14)，
+  段长按 `media::SrtpMasterKeyBytes/SaltBytes(profile)` 计算，不硬编码 60。
+- **安装**：offerer 发 client_write、收 server_write；answerer 相反，分别装进两个 `SrtpSession`。
+- **自检**：两端把导出材料前 8 字节 hex 经 TCP（`dtls-ready` barrier）交换并 `memcmp`，
+  不一致直接判失败；`[dtls]` 日志打印 client-key/server-key/client-salt/server-salt 前 8 字节。
+  demo 实测两端均为 `4a9075247fb98274…`（逐字节相同）。
 
 ## 6. SRTP 数据面
 
 - 发送：`Protect(rtp, roc, seq)` → UDP；接收：`SrtpRocState::EstimateIndex/Commit` + `Unprotect`，
   认证通过后 `SrtpReplayWindow::Accept`，重复/过旧计入 `replay_rejected`。
 - 认证失败计入 `srtp_failures`，**不**更新 ROC/窗口（避免伪造序号拖走状态）。
-- UDP 载荷按 byte1 分发：`>=200` 视作 RTCP，否则视作 SRTP。
+- UDP 载荷按字节分发：DTLS 记录（`content_type ∈ 20..25` 且 `version == 0xFE**`）交给
+  `DtlsTransport::Receive`（消化握手后残留重传，不计入 SRTP 失败）；`byte1 >= 200` 视作 RTCP；
+  其余视作 SRTP。
 
 ## 7. RTCP 反馈（最小）
 
@@ -71,10 +86,14 @@ offerer 监听 `127.0.0.1:PORT`；answerer 主动连接。消息只含扁平字�
 
 ## 9. 状态打印（demo 每步一行）
 
-`[signal]` → `[ice]` → `[dtls]`（PLACEHOLDER）→ `[srtp]`（profile）→ `[media]`（sent/received/decoded/MSE）→ `[rtcp]`（PLI/NACK/重传）→ `[cc]`（码率/丢包率）。
+`[signal]` → `[ice]` → `[dtls]`（握手开始/完成/密钥 hex/对端 memcmp）→ `[srtp]`（profile 与收发方向）→ `[media]`（sent/received/decoded/MSE）→ `[rtcp]`（PLI/NACK/重传）→ `[cc]`（码率/丢包率）。
 
 ## 10. 测试与变异
 
-- `tests/webrtc_e2e/test_min_e2e.cpp`：同进程双线程，各自 TCP 信令 + UDP 媒体；10 帧全收、逐字节一致、MSE=0。
+- `tests/webrtc_e2e/test_min_e2e.cpp`：同进程双线程，各自 TCP 信令 + UDP DTLS/SRTP；
+  10 帧全收、逐字节一致、MSE=0，并断言两端 `dtls_connected` / 导出的 key-first8 相同。
 - 附加用例：`drop=2` 模拟丢包 → NACK → 重传后仍 10/10（验证反馈环）。
-- 变异：answerer 用错误 PSK → `frames_decoded=0` / `srtp_failures>0`（红）；恢复默认 PSK → 10/10（绿）。
+- 变异（红）：answerer `--psk=wrong-psk` → 双方 `dtls handshake timeout after 3000ms`、
+  `dtls: connected=0`、0 帧、exit=1。还原（绿）：默认 PSK → demo 50/50、e2e 10/10。
+- 当前数字：`ctest -R webrtc` 1/1 passed（3.5 s）；`webrtc_e2e` **38 checks / 0 failures**
+  （占位版为 17 checks，新增 DTLS 连接与密钥一致性断言）。
