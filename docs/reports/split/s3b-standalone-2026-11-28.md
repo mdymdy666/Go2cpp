@@ -45,3 +45,73 @@
 ## 5. 结论
 
 **S3b 达成**：json 已从 Go2Cpp 剪出为**独立可编译运行的项目**——干净目录 `cmake`+`build`+`ctest` 全绿、3 个示例可跑、**零 `go2cpp::` 闭包外引用**。S4（复制到 hash/error/frame/net 等）可按此模板继续。
+
+## 6. 完善结果（2026-11-28 晚，S3b 补做四项）
+
+> 验证环境：WSL2 Ubuntu 24.04 / GCC 13.3 / CMake 3.28.3（Linux）；
+> Windows 11 / MinGW-W64 13.2.0（Brecht Sanders）/ CMake 4.1.0（`MinGW Makefiles`）。
+> 独立项目根：`/UserData/CodexWorkSpace/json-standalone`（Windows 快照 `E:\CodexWorkspace\json-standalone`）。
+
+### 6.1 install / export（`find_package(json)`）
+
+`CMakeLists.txt` 新增 `install(TARGETS json json_header_only EXPORT jsonTargets ...)`
+（`EXPORT_NAME` 固定为 `json` / `header_only`）、`install(DIRECTORY include/)`、
+`install(EXPORT jsonTargets NAMESPACE json::)`、`cmake/jsonConfig.cmake.in` +
+`configure_package_config_file`、`write_basic_package_version_file`（SameMajorVersion）。
+
+验证（WSL）：
+
+```bash
+cmake -S . -B /tmp/json-inst-b -DCMAKE_BUILD_TYPE=Release -DJSON_BUILD_TESTS=OFF -DJSON_BUILD_EXAMPLES=OFF
+cmake --build /tmp/json-inst-b -j4
+cmake --install /tmp/json-inst-b --prefix /tmp/json-inst   # 30 个文件
+```
+
+最小消费者（`find_package(json 1.0 CONFIG REQUIRED)` + `json::json` + `json::header_only`）：
+
+```text
+consumer ok a=1 b=x ok=1 dump={"a":1,"b":"x","nested":{"ok":true}}
+INNER_RC=0
+```
+
+Windows 侧同一流程：install rc=0（30 文件），consumer configure/build/run 均 rc=0。
+
+### 6.2 bench 重跑（独立项目，3×5 轮 / `taskset -c 2`）
+
+| 操作 / 输入 | 本项目中位 | RapidJSON 中位 | 比值 | CV（本项目/对标，3 次范围） |
+|---|---:|---:|---:|---:|
+| parse 77 B | 64.6 ns | 171.3 ns | 0.377× | 0.84–2.65% / 0.27–1.10% |
+| dump 77 B | 203.5 ns | 160.2 ns | 1.263× | 0.58–2.35% / 0.33–3.37% |
+| parse 1 MB | 1.310 ms | 1.570 ms | 0.836× | 0.90–2.27% / 1.44–1.87% |
+| dump 1 MB | 2.047 ms | 1.561 ms | 1.312× | 1.32–5.55% / 1.42–4.78% |
+
+3 次独立进程 × 每次 5 轮，取 3 个进程级中位的中位（抑制单窗口抖动）。
+与 S3a-3（`b69f436`：0.328× / 1.292× / 0.697× / 1.304×）同量级；本项目绝对值
+parse 1 MB 1.310 ms、dump 1 MB 2.047 ms，与主仓表 1.302 / 2.157 ms 接近。
+比值差异主要来自对照侧窗口（本次 RapidJSON parse 1 MB 中位 1.570 ms vs 主仓 1.940 ms），
+**不表示代码回退，两个窗口的绝对数字不混用**。
+
+### 6.3 Windows 独立构建
+
+- 快照：`E:\CodexWorkspace\json-standalone`（复制时排除 `build/`）；
+- 构建：`cmake -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DJSON_BUILD_TESTS=ON -DJSON_BUILD_EXAMPLES=ON`；
+- 结果：configure rc=0 / build rc=0 / `ctest` **4/4 passed**（`test_cross_check`
+  因 Windows 侧缺 nlohmann/rapidjson 头被 CMake 跳过，属预期）+ 3 个示例 rc=0；
+- 失败定性：**0 个功能失败**；唯一未执行项是 `test_cross_check`（环境缺三方头，非代码缺陷）。
+
+### 6.4 `JoinError` / `WalkErrors` 移植
+
+- `include/json/error/legacy.hpp` 由 153 行扩到约 330 行，新增：`ErrorVisitResult` /
+  `ErrorVisitor` / `WalkErrors`、`JoinError`（换行展开嵌套 Join、`UnwrapAll`、`AddError`）、
+  `Join` 工厂、`errors::` 命名空间、`AsMutable` / `errors_is` / `errors_as`；
+- 新增 `tests/test_error_graph.cpp`（7 组测试、约 40 断言），已注册进 CTest；
+- Linux `ctest` **5/5 passed**（含 `test_cross_check`），Windows **4/4 passed**；
+- 变异验证：把 `JoinError::Message` 的换行改为 `" | "` → `test_error_graph` 报
+  **6 个 failure**；还原后 `all checks passed`。
+
+### 6.5 结论
+
+四项完善全部完成：安装/导出可用、bench 已在新窗口重跑、Windows 独立构建全绿、
+错误图 API 已移植并有测试与变异证据。独立项目当前状态 = S3b 主体 + 上述四项；
+风险仅剩「Windows 缺三方头导致 cross_check 跳过」「无 reflect 的 TypeIdOf 回退」等
+已记录项，无新增 P0/P1 问题。
