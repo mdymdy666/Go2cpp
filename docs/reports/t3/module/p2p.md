@@ -734,53 +734,42 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 - **可接受但应文档化**：`Close()` 保留 socket 到析构（D2）、`RebindLocalSocket` 只支持 `kConnected` 直连态、换绑可达性仅验证 send 路径（D5）。
 - **本轮未做**：未跑 ASan/UBSan（`src` 只读 + 限时）；未对 STUN/TURN 做 libFuzzer/oss-fuzz 长跑；未复测 `Close`/`Rebind` 的 fd 计数（可用 `/proc/self/fd` 做 100 次换绑回归，建议下轮加入）。
 
-## T3 B/C/D 补做证据（2026-11-28，HEAD `5985bbb`）
+## T3 B/C/D 补做证据（2026-11-28，HEAD `479ef16`）
 
-> 本文件 §3.2 的 TURN 中继数字来自 legacy `RelayServer`（`turn.hpp`）5 轮基准；本节是
-> RFC 5766 `TurnServer`/`TurnClient`（`turn_rfc.hpp`）的新证据，**口径不同，不可直接比较**。
+> 本节替代旧版「B-1 公网 coturn / B-2 TURN 四类 / C 直连对照 / D 同 agent 三视角」；
+> 旧证据仍保留在 §3.2/§9 与 `p2p-turn-compliance-review.md`。
 
-### B-1 公网 coturn 用例（入库，默认 SKIP）
+### B：ICE/打洞四类（新增，默认跑）
 
-- `tests/p2p/test_turn_public.cpp`：`GO2CPP_TURN_HOST`/`GO2CPP_TURN_PORT` 未设置时打印
-  `[SKIP]` 原因并返回 77（ctest `SKIP_RETURN_CODE 77`）；默认不访问网络，仅显式设置时跑。
-- 实测（coturn `8.148.80.173:30000`，realm=`go2cpp.test`，user=`go2cpp`）：**18 checks /
-  0 failures**；两个独立 allocation（relay 端口 64183/63268）、双向 CreatePermission、
-  Send indication 往返 20/20（RTT 中位 **50.68 ms**，min 45.83 / max 54.45）、
-  ChannelBind+ChannelData 20/20、Refresh/Release 通过。TLS 30001 未配证书，当前不可用。
+`tests/p2p/test_ice_punch_four_class.cpp`（ctest `p2p_test_ice_punch_four_class`）
+**checks=24,299 / failures=0 / 7.0 s**（Release，`.build-p2p-hi`）：
 
-### B-2 四类（默认跑，本地回环）
+- ① **1e6**：`ComputePairPriority` + `AddPair` 1,000,000 次（每 1024 次双查 RFC 8445
+  §6.1.2.3 公式与 G/D tie 位，977 组断言）；checklist 状态机推进 **1,000,000 次事务**
+  （成功 666,666），耗时 AddPair 103.8 ms + checklist 126.1 ms。
+- ② **随机**：100,000 次随机 ICE 操作（注册/发送/成功/失败/Select/Evaluate/提名/角色冲突/
+  checklist），每 1000 步校验 5 条不变量，100 组全过；另 8 组随机 NAT 行为（全锥/受限/
+  端口受限）真实打洞全部成功且双向数据面通过。
+- ③ **≥3 场景**：全锥 NAT、端口受限 NAT 直连打洞成功；对称 NAT 无 relay 连接失败、
+  有 relay 时降级 `RelayServer` 成功并双向收发。
+- ④ **混合+变异**：两对并发打洞 + 一对 50 包后关闭，另一对 200 轮双向往返 200/200；
+  「对称 NAT 失败 + 正常对成功」部分失败并发通过。变异 `src/p2p/ice_pair.cpp:102`
+  tie 位 `g > d` 改 `g < d` → **failures=1954**（公式双查全红）→ 还原 → **0**，
+  `git diff -- src/p2p/ice_pair.cpp` 为空。
 
-`tests/p2p/test_turn_rfc_stress.cpp` **72 checks / 0 failures**（Release，`.build-p2p4`）：
+### C：与 coturn 的 5 维对照
 
-- ① **1e6**：STUN 解析 1,000,000 次（64.4 ns/次，每 1000 次抽样校验 method/klass/txid）+
-  序列化 1,000,000 次（23.9 ns/次，逐字节与基线比对）+ 带 M-I 的 Allocate 编码 100,000 次；
-- ② **随机**：100,000 个随机长度/内容畸形报文（一半伪造 STUN 头）解析
-  accepted=8 / rejected=99,992，不崩溃；再灌 10,000 个畸形包给本地 `TurnServer`，
-  洪泛后仍能完成 Allocate + 数据面往返；
-- ③ **≥3 场景**：全流程（Allocate→Permission→200 包双向→Refresh→Release）、
-  4 客户端并发（各 100 包）、畸形洪泛后恢复；
-- ④ **混合**：慢客户端（30 包 × 15 ms）与快客户端（300 包）并发，快客户端实测
-  56.5 ms 完成；断连（Release 后不转发、不影响其它 allocation）。
+见 `docs/reports/t3/p2p-vs-coturn-2026-11-28.md`。本机 `TurnServer` **4/5 维 CV<5%**：
+Allocate 0.0469 ms/1.71%、中继 169.324 Mbps/2.30%、CPU 26.558 µs/3.02%、
+RSS 4736 KiB/0%；公网 coturn 4.6.1：Allocate 94.815 ms（CV 49.36%，含 2×RTT≈91.8 ms）、
+中继 2.748 Mbps/2.28%、CPU 53.800 µs/5.10%、RSS 4608 KiB；正确性两边 **50/0 vs 50/0**。
+**口径**：非同机、吞吐两端均走 TURN 中继、coturn 服务端 CPU/RSS 不可归因；本机 coturn
+不可装（`sudo -n` 需密码，apt 被拒）。严格「≥2 库 × 5 维」仍缺第 2 个 TURN 实现。
 
-### C 性能（5 轮 + 直连对照）
+### D：三文件交叉独立审查
 
-- 命令：`taskset -c 2 .build-p2p4/go2cpp_bench_turn_rfc 20000 5 512`
-  （`TurnServer`/`TurnClient` ChannelData 中继；对端同进程回环 echo；窗口流控 200 包，
-  避免固定 sleep 节流让完成时间被调度粒度支配）。
-- 结果：中继 **24.058 µs/pkt（20.9 MiB/s），CV 3.123%**；直连 UDP
-  **11.027 µs/pkt（44.7 MiB/s），CV 2.672%**；**中继/直连 = 2.182×**；
-  loadavg 0.97/0.84/0.62（12 核 WSL2，`taskset -c 2`）。
-- 工业对照：公网 coturn 端到端 RTT 中位 **50.68 ms**（B-1，同协议栈）；
-  未做公网吞吐 5 轮（公网抖动不可控、CV 无意义），以本机中继/直连比值 + coturn
-  功能互操作作对照。旧数字（46,774 ns、CV 2.405%）属 legacy `RelayServer` 口径。
-
-### D 正确性审查（3 轮）
-
-- `docs/reports/t3/p2p-turn-compliance-review.md`：23 条 RFC 5766/8656/5389 逐条对照，
-  21 ✅ / 2 条范围裁剪；**P0/P1/P2 = 0，P3 = 3**（TURN over TCP/TLS 未实现、
-  legacy `RelayServer` 命名易混、ALTERNATE-SERVER/443 缺失）。
-- 变异：`turn_rfc.cpp:1035` 的 M-I 校验 key 改为错误值 → `p2p_test_turn_rfc_stress`
-  红（Allocate 全线失败，≥8 条 FAIL）→ 还原 → 72 checks/0 failures；`git diff` 为空。
-- 口径限制：3 轮为同 agent 换视角（控制面/鉴权/数据面），不等价于 3 个不共享上下文
-  的新 agent；与 `audit-p2p-r1..r3` 交叉后仍无 P1。
-
+见 `docs/reports/t3/p2p-review-independent-2026-11-28.md`：R1 `turn_rfc.cpp`（协议/鉴权）、
+R2 `turn_server.cpp`（并发/生命周期）、R3 `stun_message.cpp`（解析安全）；3 轮 ×
+不同文件/检查项，**P0=0 P1=0 P2=0 P3=4**（nonce 不绑定主体、permission 上限无专项断言、
+Start/Stop 未声明线程安全、FINGERPRINT 不校验），均为文档/测试缺口，无新增运行期缺陷。
+局限：仍为同一 agent 换视角，非独立上下文。

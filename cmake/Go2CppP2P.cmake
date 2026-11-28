@@ -106,13 +106,17 @@ if (GO2CPP_WITH_P2P)
         # T3 B 阶段：公网 coturn 互操作；未设置 GO2CPP_TURN_HOST/PORT 时返回 77 SKIP。
         add_executable(p2p_test_turn_public
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_public.cpp)
+        # T3 B 阶段 ICE/打洞四类：1e6 候选配对 + 1e5 随机 + 3 NAT 场景 + 混合。
+        add_executable(p2p_test_ice_punch_four_class
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_ice_punch_four_class.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
                 p2p_test_ice_switchover p2p_test_relay_refresh
                 p2p_test_turn_allocate p2p_test_turn_permission
                 p2p_test_public_api_surface p2p_test_relay_stop
-                p2p_test_turn_rfc_stress p2p_test_turn_public)
+                p2p_test_turn_rfc_stress p2p_test_turn_public
+                p2p_test_ice_punch_four_class)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
