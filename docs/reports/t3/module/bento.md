@@ -719,3 +719,16 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 - 复跑命令：`cmake -S . -B .build-c13 -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_BENTO=ON && cmake --build .build-c13 --target bento_test_link_server -j8 && ./.build-c13/bento_test_link_server`。
 - 未做：未在 Windows 侧跑（UDP 时序用例，Linux 验证）；未跑全量 ctest（按任务约束）。
 
+## B/C 补做（2026-11-28，HEAD `54e939b`）
+
+> 只补 `t2-module-4dim-gap.md §4` 指出的 BWE/帧专项，其余子模块未复测；明细见 `../bento-bc-2026-11-28.md`。
+
+| 维度 | 补做前 | 补做后（证据） |
+|---|---|---|
+| B | BWE 无 4 类专项 | `tests/bento/test_bwe_frame_bc.cpp`：①1e6 ②10 万随机 ③3 场景（稳定/高丢包/突发）④3 流混合+Reset+丢反馈；帧 10 万随机 + 1e6 编解码 + 粘包/半包/坏帧混合 → **106,214 checks / 0 failures** |
+| C | BWE 无 5 轮 CV/对照 | `taskset -c 2` 5 轮：BWE **25.794 ns/次，CV 0.84%**（BBR `OnAck` 1,237.025 ns，**47.96×**）；1 KiB 帧编/解 **62.959 / 60.554 ns，CV 1.89% / 1.96%**（memcpy 12.422 ns → 5.07×/4.87×；protobuf 对照 2.68×/2.52× 引自 `c45-cv`） |
+| 变异 | — | `bwe_gcc.cpp:418` `beta` → 1.0：106,214 checks **2 failures** 红；还原后 **0 failures**，`git diff -- src/bento` 为空 |
+| 裁剪 | — | `bento_core` 独立包 `bento-standalone`（g2cbento）：干净目录 build + **ctest 5/5** + 3 examples；`#include "go2cpp/` = 0（见 `docs/reports/split/bento-standalone-2026-11-28.md`） |
+
+- 复跑：`g++ -std=c++17 -O2 -I include tests/bento/test_bwe_frame_bc.cpp src/bento/net/{bwe_gcc,frame}.cpp src/hash/crc32.cpp -o .build-bento4/bento_bwe_frame_bc && ./.build-bento4/bento_bwe_frame_bc`
+- 边界：新测试未注册进主仓 ctest（`cmake/Go2CppTests.cmake` 为共享文件，本轮无写权限）；Windows 侧未复跑。
