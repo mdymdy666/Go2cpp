@@ -714,3 +714,14 @@ Total Test time (real) =  10.38 sec
 - **变异**：`src/media/jitter_buffer.cpp:720` 重复包判定 `ref.seq == packet.seq` 改为 `packet.seq + 1`
   → 5 条断言（delivered / frames_delivered / packets_duplicate / frames_dropped_incomplete / latencies）红；
   还原后 `OK (60 checks)`。
+
+## C60 测试稳定性：UDP 回环断言去掉顺序假设（2026-11-28，HEAD 3031631）
+
+- **现象**：`media_test_audio` 偶发 **1 failure**（`tests/media/test_audio.cpp:1243: ordered`），其余 409,354 checks 全过；同批官方 `ctest -R media` 其余项全绿。
+- **根因（测试侧，非产品缺陷）**：`TestUdpLoopback`（`tests/media/test_audio.cpp:1194`）在末尾断言 `capture.sequences` **严格递增**。UDP 本身不保证到达顺序（回环通常有序，高负载/调度抖动下仍可能乱序），该断言假设过强，属测试自身 flaky，与 T2-2 编解码改动无关（后者只新增 video codec）。
+- **修复（仅该用例）**：去掉「严格递增」假设，改为校验「收到的序号集合恰好覆盖 `0..kFrames-1` 共 `kFrames=1000` 个连续序号」——允许乱序，不允许丢失，也不允许重复；`kFrames=1000 < 65536` 且 `UdpCapture::sequences` 存 `uint32_t`，无 16 位回绕。负载校验和由「取首个到达包」改为「按序号定位 `seq=0` 的包」比较，同样去掉顺序依赖。
+- **验证（`.build-audfix`，HEAD 3031631）**：
+  - `media_test_audio` 连跑 **10/10 通过**：每次 `[audio] OK (409355 checks)`、0 failures，耗时 3.79–5.77 s（均值 ≈4.0 s）；
+  - `ctest --test-dir .build-audfix -R media` **23/23 passed**（当前注册 23 项 = 原 20 + `media_dtls_handshake` / `media_video_codec` / `a3_media_bench`），连续 6 轮全绿、9.58–10.55 s；首轮构建后曾出现 1 次 `media_capture`（X11 zero-copy 回退）偶发，与本改动无关，单跑与复跑均 23/23；
+  - **变异**：在 `OnUdpPacket` 注入「收到 `seq=500` 即丢弃」模拟产品丢包 → `[FAIL] :1228 packets.size()==kFrames` 与 `[FAIL] :1246 complete`，`[audio] FAILED (409355 checks, 2 failures)`（红）；还原后重建 → `[audio] OK (409355 checks)`（绿）。
+- **未改动**：`src/`、`include/` 与其他测试用例均未触碰。

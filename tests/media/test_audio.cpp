@@ -1230,17 +1230,26 @@ void TestUdpLoopback() {
     MEDIA_CHECK_EQ(sender.datagrams(), static_cast<std::uint64_t>(kFrames));
     MEDIA_CHECK_EQ(sender.failures(), 0U);
     if (!capture.checksums.empty()) {
-        MEDIA_CHECK_EQ(capture.checksums.front(), expected_checksum);
-        // 序号连续递增。
-        bool ordered = true;
-        for (std::size_t i = 1; i < capture.sequences.size(); ++i) {
-            if (static_cast<std::uint16_t>(capture.sequences[i - 1] + 1) !=
-                capture.sequences[i]) {
-                ordered = false;
-                break;
+        // UDP 不保证到达顺序（回环通常有序，高负载下仍可能乱序），因此不断言
+        // 「严格递增」；改校验序号集合恰好覆盖 0..kFrames-1 的 kFrames 个连续序号：
+        // 允许乱序，不允许丢失，也不允许重复。
+        // kFrames = 1000 < 65536 且 capture.sequences 按 uint32 存储，无 16 位回绕。
+        std::vector<std::uint32_t> sorted = capture.sequences;
+        std::sort(sorted.begin(), sorted.end());
+        bool complete = sorted.size() == static_cast<std::size_t>(kFrames);
+        for (std::size_t i = 0; complete && i < sorted.size(); ++i) {
+            if (sorted[i] != static_cast<std::uint32_t>(i)) {
+                complete = false;
             }
         }
-        MEDIA_CHECK(ordered);
+        MEDIA_CHECK(complete);
+        // 负载校验和按序号定位（不依赖到达顺序）：序号 0 的负载须与发送端一致。
+        const auto index0 = std::find(capture.sequences.begin(), capture.sequences.end(),
+                                      static_cast<std::uint32_t>(0));
+        if (index0 != capture.sequences.end()) {
+            const std::size_t pos = static_cast<std::size_t>(index0 - capture.sequences.begin());
+            MEDIA_CHECK_EQ(capture.checksums[pos], expected_checksum);
+        }
     }
     std::printf("       udp packets=%zu datagrams=%llu\n", capture.packets.size(),
                 static_cast<unsigned long long>(receiver.datagrams()));
