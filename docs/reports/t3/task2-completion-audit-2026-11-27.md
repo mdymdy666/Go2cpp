@@ -36,7 +36,7 @@
 |---|---|---|
 | STUN/ICE/TURN/打洞 | `include/go2cpp/p2p/` 14 头 + `src/p2p/` 16 源；RFC 5766 子集、ICE 提名、TCP 打洞、候选切换（`p2p-nat-traversal.md:11-25`） | ✅ |
 | DTLS 握手 | **2026-11-28 T2-1 已关闭**：`src/media/dtls_openssl.cpp` 用 libssl 做 DTLS 1.2 握手（PSK/证书），`SSL_export_keying_material("EXTRACTOR-dtls_srtp")` 导出 60 字节；无 OpenSSL 时回退 null 后端 | ✅ |
-| SRTP/SRTCP | `srtp.cpp:6-8` AES-128-CM + HMAC-SHA1-80（AES-NI+回退）；密钥来自注入，非 DTLS 协商 | ✅/⚠️ |
+| SRTP/SRTCP | `srtp.cpp:6-8` AES-128-CM + HMAC-SHA1-80（AES-NI+回退）；密钥可由调用方注入，demo 已改为 DTLS exporter（见 §6.1） | ✅ |
 | GCC/BWE | `twcc.hpp` + `gcc_controller.cpp` + `bento/net/bwe_gcc.cpp` 517 行（trendline/AIMD 有单测） | ✅ |
 | NACK/RTX/FEC | `rtx.cpp`（RFC 4585/4588）+ `bento/net/fec.cpp` 466 行；XOR FEC 默认关、跨 SFU 未做 | ✅ |
 | jitter buffer | 包级 `JitterBuffer` + `FrameJitterBuffer`；`MediaConfig::jitter=false` | ✅（默认关） |
@@ -102,7 +102,8 @@
 | 7 文档收尾 | 未做 | **完成** | `README.md:1` v1→v2；`09-turn-relay-impl.md` 补「第二遍复核记录（2026-11-28）」 |
 
 - **口径修正**：任务书的「media 19 项 / p2p 10 项」是 11-27 数字；当前 HEAD 注册为 20/11（media 增 `media_t4_audit`；p2p 增 `p2p_test_relay_stop`）。
-- **仍未做**：DTLS 握手（他人修复中）、VP8/H.264 逐帧、公网 TURN、性能第二遍（jitter/STUN/bento frame）。
+- **仍未做**：VP8/H.264 逐帧、公网 TURN 数据面、性能第二遍（jitter/STUN/bento frame）。
+  （DTLS 握手已于 2026-11-28 T2-1 关闭；demo 的 PSK 占位也已在 §6.1 换成真实 DTLS。）
 
 ## 6. 端到端 demo 骨架（2026-11-28，P0 增补）
 
@@ -111,15 +112,36 @@
   - `examples/webrtc_min/main.cpp`（CLI，`--role=offerer|answerer`）、`webrtc_min.hpp`（管线实现）、`run_demo.sh`（双进程复跑）；
   - `tests/webrtc_e2e/test_min_e2e.cpp`（双线程 e2e）；
   - `docs/reports/t3/webrtc-equivalent-design.md`（设计，80 行内）。
-- 管线：JSON-over-TCP 信令 → host 候选（`p2p::Candidate`）→ DTLS 占位（PSK + HMAC-SHA1 派生，`TODO(T2-1)`）
+- 管线（占位版历史，已被 §6.1 取代）：JSON-over-TCP 信令 → host 候选（`p2p::Candidate`）→ DTLS 占位（PSK + HMAC-SHA1 派生，`TODO(T2-1)`）
   → SRTP（`media::SrtpSession`，AES128_CM_HMAC_SHA1_80）→ 8 kHz/16-bit PCM 正弦 → RTCP NACK/PLI
   （`media::EncodeNackRtcp` + 裸 PLI 块）→ 固定码率 128 kbps + 丢包降级打印。
-- 验证（独立 `.build-webrtc`，`GO2CPP_WITH_TLS=OFF`，HEAD `f1edeeb`，2026-11-28）：
+- 验证（占位版，独立 `.build-webrtc`，`GO2CPP_WITH_TLS=OFF`，HEAD `f1edeeb`，2026-11-28）：
   - `ctest -R webrtc` → **1/1 passed**（`webrtc_e2e`，checks=17 failures=0，0.79 s）；
   - demo 基线（50 帧）：两端 exit 0，`decoded 50/50, mismatches=0, mse=0.000000`，PLI sent/recv=1/1；
   - demo 丢包（drop=2）：answerer `NACK sent for 1 seq(s): 1002`，offerer `retransmit seq=1002`，最终 10/10；
   - 变异：answerer `--psk=wrong-psk` → `decoded=0, srtp-failures=10, result FAIL`（红）；默认 PSK → 10/10（绿）。
-- 判定：**端到端 demo 骨架完成**（简化版）；真实 DTLS 握手、公网 ICE、浏览器互通仍未做，§2/§5 的「部分」结论不变。
+- 判定（占位版）：**端到端 demo 骨架完成**（简化版）；真实 DTLS 握手、公网 ICE、浏览器互通仍未做。
+
+## 6.1 demo 升级：PSK 占位 → 真实 DTLS 1.2 + RFC 5764 密钥导出（2026-11-28，HEAD `af9bd64`）
+
+- 变更：删除 `DerivePlaceholderKeys`（PSK + HMAC-SHA1）与全部 `TODO(T2-1)`；新增
+  `Session::RunDtlsHandshake()`——用 `media::DtlsTransport`（libssl memory BIO）在 UDP 媒体通道上跑
+  DTLS 1.2，offerer = DTLS client（`a=setup:active`）、answerer = server（`setup:passive`），PSK 模式
+  （identity 固定，key 取 `--psk` 字节）。握手完成后 `ExportKeyingMaterial("EXTRACTOR-dtls_srtp")`
+  取 60 字节，按 RFC 5764 §4.2 切 client_key/server_key/client_salt/server_salt（段长由 profile 计算），
+  装进两个 `SrtpSession`。新增 `dtls-ready` TCP barrier（server 也完成握手后才发首帧）并交换两端
+  导出材料前 8 字节做 `memcmp`；媒体阶段把 DTLS 记录（version `0xFE**`）交给 `DtlsTransport::Receive`，
+  不再计入 `srtp_failures`。
+- 验证（独立 `.build-webrtc2`，Release，HEAD `af9bd64` + 本次工作区改动）：
+  - `ctest -R webrtc` → **1/1 passed**（3.48 s），`webrtc_e2e` **checks=32 failures=0**（占位版 17）；
+  - demo 基线 50 帧（`bash examples/webrtc_min/run_demo.sh .build-webrtc2 28501 50`）：两端 exit 0，
+    `received 50, decoded 50/50, mismatches=0, srtp-failures=0, mse=0.000000`；
+    两端 `dtls: connected=1 rounds=2`，导出材料前 8 字节均为 `0277023e34e4fcd8`
+    （DTLS random 每次不同，该值仅记录本次运行），日志 `both sides exported identical keying material (memcmp=0)`；
+  - 变异：answerer `--psk=bad` → 双方 `dtls handshake timeout after 3000ms`、`connected=0`、0 帧、
+    exit=1（红）；默认 PSK 还原 → 50/50（绿）。
+- 判定：demo 的 DTLS 已从占位变为**真实握手 + RFC 5764 导出**；原「真实 DTLS 未做」一项关闭。
+  仍未做：公网 ICE 数据面、浏览器互通、SRTCP/GCC。
 
 ## 7. T2-3 公网 TURN 实测（2026-11-28，验证基线 f1edeeb；期间他人提交 5ea2320（webrtc demo），未触及 p2p/turn）
 
@@ -127,3 +149,17 @@
 - 根因：配置 realm 后首包即带 M-I 但缺 NONCE，coturn 对「有 M-I 无 NONCE」回 **400**（非 401/438）；改为 REALM 与 NONCE 齐备才签名（`src/p2p/turn_rfc.cpp:2196`），首包裸请求 → 401 学习 → 带 M-I 重发。
 - 证据：probe → `ALLOCATE_OK relayed=8.148.80.173:55792 ... lifetime=600` + `REFRESH_OK` + `RELEASE_OK`；`.build-turn` 下 `ctest -R 'p2p|turn'` **12/12**；两项变异（key 少冒号 → 401 红；恢复旧 `can_sign` → 400 红）均还原绿。
 - 详见 `docs/reports/t3/t2-3-public-turn-2026-11-28.md`；§6「仍未做：公网 TURN」一项关闭（数据面公网连通仍未验证）。
+
+## 8. T2-4 性能第二遍（2026-11-28，基线 af9bd64）
+
+> 独立 `.build-t24`；`taskset -c 2`、n=5、每项 3 次取中位；详见 `t2-4-perf-round2-2026-11-28.md`。
+
+| 项 | 历史 | 本轮 | 处理 |
+|---|---|---|---|
+| jitter | 1.873× | 1.849× → 试验 1.835×（Ir -0.89%） | 改善 <5%，**回退**，代码 0 变更 |
+| STUN parse | 1.229× | 端到端 **1.054×**（CV 0.54%），历史不复现（RTT 量级差 17×） | 已 ≤1.1×，不改 |
+| bento frame | 2.688×/2.543× | **2.685×/2.530×** | 与历史一致；强制 CRC 口径差（决策保留），不改 |
+
+- 变异：`jitter_buffer.cpp` `occupied=1`→`0` → 7 FAIL（exit 1）；还原 17476 checks OK。
+- 结论：三项均无 ≥5% 可摘收益，§5 未完成清单第 4 项以「实测+回退+归因」关闭；生产代码 0 变更。
+- 遗留：jitter 比值受 bench 口径（go2cpp 每包 Push+Pop vs naive 仅 memcpy）影响，非实现质量差。
