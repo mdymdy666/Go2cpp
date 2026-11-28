@@ -1260,6 +1260,235 @@ void TestStress() {
                 total_blocks, lost_count, request_count, rate_violations);
 }
 
+// ---------------------------------------------------------------------------
+// B2 四类（2026-11-28）：①1e6 解析 ②随机 RTP 头/RTCP ③3 场景 ④混合 + 变异靶
+// ---------------------------------------------------------------------------
+
+/// @brief 随机合法 RTP 包（12B 固定头 + 0–15 CSRC + 可选扩展 + 负载）。
+/// @param rng [in] 固定种子随机源。
+/// @param view [out] 与返回字节一致的**独立期望值**（不经过 Parse，避免同源对照）。
+/// @return 包字节（长度 >= 12）。
+std::vector<std::uint8_t> MakeRandomRtp(Rng* rng, RtpPacketView* view) {
+    const std::uint8_t csrc_count = static_cast<std::uint8_t>(rng->Below(16));
+    const bool has_extension = rng->Below(4) == 0;
+    const std::uint16_t extension_words =
+        has_extension ? static_cast<std::uint16_t>(rng->Below(8)) : 0;
+    const std::size_t header_bytes =
+        12U + 4U * static_cast<std::size_t>(csrc_count) +
+        (has_extension ? 4U + 4U * static_cast<std::size_t>(extension_words) : 0U);
+    std::vector<std::uint8_t> bytes(header_bytes + rng->Below(96));
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = rng->Byte();
+    }
+
+    view->version = 2;
+    view->padding = false;
+    view->extension = has_extension;
+    view->csrc_count = csrc_count;
+    view->marker = rng->Below(2) != 0;
+    view->payload_type = static_cast<std::uint8_t>(rng->Below(128));
+    view->sequence = static_cast<std::uint16_t>(rng->Next());
+    view->timestamp = static_cast<std::uint32_t>(rng->Next());
+    view->ssrc = static_cast<std::uint32_t>(rng->Next());
+    view->csrc_offset = 12U;
+    view->extension_offset = has_extension ? 12U + 4U * csrc_count : header_bytes;
+    view->payload_offset = header_bytes;
+    view->payload_bytes = static_cast<std::int32_t>(bytes.size() - header_bytes);
+    view->extension_profile = has_extension ? 0xBEDEU : 0U;
+    view->extension_words = extension_words;
+
+    bytes[0] = static_cast<std::uint8_t>(0x80U | (has_extension ? 0x10U : 0U) | csrc_count);
+    bytes[1] = static_cast<std::uint8_t>((view->marker ? 0x80U : 0U) |
+                                         (view->payload_type & 0x7FU));
+    bytes[2] = static_cast<std::uint8_t>(view->sequence >> 8U);
+    bytes[3] = static_cast<std::uint8_t>(view->sequence & 0xFFU);
+    bytes[4] = static_cast<std::uint8_t>(view->timestamp >> 24U);
+    bytes[5] = static_cast<std::uint8_t>((view->timestamp >> 16U) & 0xFFU);
+    bytes[6] = static_cast<std::uint8_t>((view->timestamp >> 8U) & 0xFFU);
+    bytes[7] = static_cast<std::uint8_t>(view->timestamp & 0xFFU);
+    bytes[8] = static_cast<std::uint8_t>(view->ssrc >> 24U);
+    bytes[9] = static_cast<std::uint8_t>((view->ssrc >> 16U) & 0xFFU);
+    bytes[10] = static_cast<std::uint8_t>((view->ssrc >> 8U) & 0xFFU);
+    bytes[11] = static_cast<std::uint8_t>(view->ssrc & 0xFFU);
+    if (has_extension) {
+        const std::size_t ext = 12U + 4U * csrc_count;
+        bytes[ext] = 0xBE;
+        bytes[ext + 1U] = 0xDE;
+        bytes[ext + 2U] = static_cast<std::uint8_t>(extension_words >> 8U);
+        bytes[ext + 3U] = static_cast<std::uint8_t>(extension_words & 0xFFU);
+    }
+    return bytes;
+}
+
+void TestB2FourClass() {
+    Rng rng(0xB2C0FFEE2026ULL);
+
+    // ① 1e6 次解析：5 块复合包 + 单块 SR 交替；每 1000 次核对一次结果。
+    const std::vector<RtcpPacket> fixture = MakeFixture();
+    const std::vector<std::uint8_t> compound = EncodeCompound(fixture);
+    const std::vector<std::uint8_t> single_sr =
+        EncodeRtcpPacket(RtcpPacket{MakeSenderReport()});
+    MEDIA_CHECK(!compound.empty());
+    MEDIA_CHECK(!single_sr.empty());
+
+    constexpr std::size_t kParseIters = 1000000;
+    std::size_t compound_ok = 0;
+    std::size_t single_ok = 0;
+    std::uint64_t parsed_blocks = 0;
+    for (std::size_t i = 0; i < kParseIters; ++i) {
+        std::vector<RtcpPacket> blocks;
+        if (ParseCompound(compound.data(), compound.size(), &blocks)) {
+            ++compound_ok;
+            parsed_blocks += blocks.size();
+            if ((i % 1000U) == 0) {
+                MEDIA_CHECK_EQ(blocks.size(), fixture.size());
+                MEDIA_CHECK(blocks == fixture);
+            }
+        }
+        RtcpPacket one;
+        if (ParseRtcpPacket(single_sr.data(), single_sr.size(), &one)) {
+            ++single_ok;
+            if ((i % 1000U) == 0) {
+                MEDIA_CHECK(std::holds_alternative<RtcpSenderReport>(one.body));
+            }
+        }
+    }
+    MEDIA_CHECK_EQ(compound_ok, kParseIters);
+    MEDIA_CHECK_EQ(single_ok, kParseIters);
+    MEDIA_CHECK_EQ(parsed_blocks, static_cast<std::uint64_t>(kParseIters) * fixture.size());
+
+    // ② 随机 RTP 头（CSRC 0–15 / 可选扩展 / 随机 PT/seq/ts/ssrc）1e4 次解析。
+    std::size_t rtp_ok = 0;
+    for (std::size_t i = 0; i < 10000; ++i) {
+        RtpPacketView expected;
+        const std::vector<std::uint8_t> bytes = MakeRandomRtp(&rng, &expected);
+        RtpPacketView parsed;
+        if (!RtpPacketView::Parse(bytes.data(), bytes.size(), &parsed)) {
+            continue;
+        }
+        ++rtp_ok;
+        MEDIA_CHECK_EQ(parsed.version, expected.version);
+        MEDIA_CHECK_EQ(parsed.extension, expected.extension);
+        MEDIA_CHECK_EQ(parsed.csrc_count, expected.csrc_count);
+        MEDIA_CHECK_EQ(parsed.marker, expected.marker);
+        MEDIA_CHECK_EQ(parsed.payload_type, expected.payload_type);
+        MEDIA_CHECK_EQ(parsed.sequence, expected.sequence);
+        MEDIA_CHECK_EQ(parsed.timestamp, expected.timestamp);
+        MEDIA_CHECK_EQ(parsed.ssrc, expected.ssrc);
+        MEDIA_CHECK_EQ(parsed.payload_offset, expected.payload_offset);
+        MEDIA_CHECK_EQ(parsed.payload_bytes, expected.payload_bytes);
+        MEDIA_CHECK_EQ(parsed.extension_words, expected.extension_words);
+    }
+    MEDIA_CHECK_EQ(rtp_ok, std::size_t{10000});
+
+    // ② 随机 RTCP 字段（RC 0–5、随机 SSRC/计数/报告块）1e4 次编码→解析往返。
+    std::size_t rtcp_random_ok = 0;
+    for (std::size_t i = 0; i < 10000; ++i) {
+        RtcpSenderReport sr;
+        sr.sender_ssrc = static_cast<std::uint32_t>(rng.Next());
+        sr.ntp_seconds = static_cast<std::uint32_t>(rng.Next());
+        sr.ntp_fractions = static_cast<std::uint32_t>(rng.Next());
+        sr.rtp_timestamp = static_cast<std::uint32_t>(rng.Next());
+        sr.packet_count = static_cast<std::uint32_t>(rng.Next());
+        sr.octet_count = static_cast<std::uint32_t>(rng.Next());
+        const std::uint32_t block_count = rng.Below(6);
+        for (std::uint32_t b = 0; b < block_count; ++b) {
+            sr.report_blocks.push_back(MakeReportBlock(
+                static_cast<std::uint32_t>(rng.Next()), static_cast<std::uint8_t>(rng.Byte()),
+                static_cast<std::int32_t>(rng.Next() % 1000001U),
+                static_cast<std::uint32_t>(rng.Next()), static_cast<std::uint32_t>(rng.Next()),
+                static_cast<std::uint32_t>(rng.Next()), static_cast<std::uint32_t>(rng.Next())));
+        }
+        const RtcpPacket packet{sr};
+        const std::vector<std::uint8_t> bytes = EncodeRtcpPacket(packet);
+        RtcpPacket parsed;
+        if (!bytes.empty() && ParseRtcpPacket(bytes.data(), bytes.size(), &parsed) &&
+            parsed == packet) {
+            ++rtcp_random_ok;
+        }
+    }
+    MEDIA_CHECK_EQ(rtcp_random_ok, std::size_t{10000});
+
+    // ③ 场景 A 低延迟：单块 SR（无报告块）最小包，必须 1 块解析成功。
+    RtcpSenderReport sr_min = MakeSenderReport();
+    sr_min.report_blocks.clear();
+    const std::vector<std::uint8_t> sr_min_bytes = EncodeRtcpPacket(RtcpPacket{sr_min});
+    MEDIA_CHECK_EQ(sr_min_bytes.size(), std::size_t{28});
+    std::vector<RtcpPacket> scenario_blocks;
+    MEDIA_CHECK(ParseCompound(sr_min_bytes.data(), sr_min_bytes.size(), &scenario_blocks));
+    MEDIA_CHECK_EQ(scenario_blocks.size(), std::size_t{1});
+
+    // ③ 场景 B 高丢包/突发：NACK + BYE + SDES 复合（无 SR/RR），块序与字节都要对。
+    std::vector<RtcpPacket> burst;
+    burst.push_back(RtcpPacket{MakeNack()});
+    burst.push_back(RtcpPacket{MakeBye()});
+    burst.push_back(RtcpPacket{MakeSdes()});
+    const std::vector<std::uint8_t> burst_bytes = EncodeCompound(burst);
+    scenario_blocks.clear();
+    MEDIA_CHECK(ParseCompound(burst_bytes.data(), burst_bytes.size(), &scenario_blocks));
+    MEDIA_CHECK_EQ(scenario_blocks.size(), burst.size());
+    MEDIA_CHECK(scenario_blocks == burst);
+    // 逐块 length 与边界一致（复合包总长必须恰等于各块和）。
+    std::size_t offset = 0;
+    while (offset < burst_bytes.size()) {
+        const std::size_t block =
+            (static_cast<std::size_t>(ReadBe16(burst_bytes.data() + offset + 2U)) + 1U) * 4U;
+        MEDIA_CHECK_GE(block, std::size_t{4});
+        MEDIA_CHECK(block <= burst_bytes.size() - offset);
+        offset += block;
+    }
+    MEDIA_CHECK_EQ(offset, burst_bytes.size());
+
+    // ③ 场景 C 恶意输入：长度越界/版本错/截断/空包，必须全部拒绝。
+    std::vector<std::vector<std::uint8_t>> malformed;
+    {
+        std::vector<std::uint8_t> bad_version = compound;
+        bad_version[0] = static_cast<std::uint8_t>(bad_version[0] & 0x3FU);  // V=0。
+        malformed.push_back(bad_version);
+    }
+    {
+        std::vector<std::uint8_t> bad_length = compound;
+        bad_length[3] = 0xFF;  // 首块 length 远超整包。
+        malformed.push_back(bad_length);
+    }
+    {
+        std::vector<std::uint8_t> truncated(compound.begin(), compound.end() - 4);
+        malformed.push_back(truncated);
+    }
+    malformed.emplace_back();
+    std::size_t rejected = 0;
+    for (const std::vector<std::uint8_t>& bad : malformed) {
+        std::vector<RtcpPacket> out;
+        if (!ParseCompound(bad.data(), bad.size(), &out)) {
+            ++rejected;
+        }
+    }
+    MEDIA_CHECK_EQ(rejected, malformed.size());
+
+    // ④ 混合 + 变异靶：合法复合包与「length 低字节翻转 1 位」交替 1e4 轮。
+    // 变异靶 = `src/media/rtcp_packet.cpp:570` 的 `consumed != block_bytes` 校验：
+    // 删掉它（或放宽块边界）后，被篡改的复合包会被接受 → 本段红。
+    std::size_t mixed_ok = 0;
+    std::size_t tamper_rejected = 0;
+    for (std::size_t i = 0; i < 10000; ++i) {
+        std::vector<RtcpPacket> out;
+        if (ParseCompound(compound.data(), compound.size(), &out) && out == fixture) {
+            ++mixed_ok;
+        }
+        std::vector<std::uint8_t> tampered = compound;
+        tampered[3] = static_cast<std::uint8_t>(tampered[3] ^ 0x01U);
+        std::vector<RtcpPacket> tampered_out;
+        if (!ParseCompound(tampered.data(), tampered.size(), &tampered_out)) {
+            ++tamper_rejected;
+        }
+    }
+    MEDIA_CHECK_EQ(mixed_ok, std::size_t{10000});
+    MEDIA_CHECK_EQ(tamper_rejected, std::size_t{10000});
+    std::printf("[b2] rtcp: 1e6 compound parses (%llu blocks), 1e4 random rtp, "
+                "1e4 random rtcp, 3 scenarios, 1e4 mixed, tamper rejected=%zu\n",
+                static_cast<unsigned long long>(parsed_blocks), tamper_rejected);
+}
+
 }  // namespace
 
 int main() {
@@ -1279,5 +1508,6 @@ int main() {
     TestNackScheduler();
     TestNackSchedulerRetryLimit();
     TestStress();
+    TestB2FourClass();
     return media_test::Finish("test_rtcp");
 }

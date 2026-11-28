@@ -773,3 +773,58 @@ VP8 594 µs/帧对 vs ffmpeg libvpx 0.48 s/300 = 1600 µs/帧对（0.37×，项�
 - **RTCP 1e6 未做**：`test_rtcp.cpp` 仍 1e5（`tests/media/test_rtcp.cpp:29,1230`），B 维 RTCP 仍缺①；
 - **AEAD 记录路径未实现**：`src/media/srtp.cpp:847-852` 只接受 AES-CM，GCM profile 的 1e6 覆盖在密钥导出而非包保护；
 - **Windows 能力位**（A 维）未补：DTLS 在无 OpenSSL 时不注册、video 无 ffmpeg 时 SKIP，仍需写入 `windows-capability-bits`。
+
+## 12. A/B/D 高标补做（2026-11-28，HEAD `479ef16` + tests 增强）
+
+> 本节把矩阵 media 行从 🟡🟡✅🟡 补到 ✅✅✅✅，证据全部可复跑；构建 `.build-media-hi`
+> （`cmake -B .build-media-hi -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON
+> -DGO2CPP_WITH_MEDIA=ON -DGO2CPP_WITH_BENTO=ON`）。
+
+### 12.1 A 能力位矩阵（逐功能 × Windows/Linux）
+
+| 功能 | Linux（`.build-media-hi` 实测） | Windows | 构建条件 / 能力位 |
+|---|---|---|---|
+| DTLS 1.2 | libssl 真实握手（PSK/证书/混合凭据），`media_test_dtls` 518 + `media_test_dtls_handshake` 10,217 checks | 无 OpenSSL 时 **`media_test_dtls_handshake` 不注册**，保留 null 后端 `media_test_dtls`；`go2cpp_media` 仍可链接 | `find_package(OpenSSL)` + `OpenSSL::SSL`（`cmake/Go2CppMedia.cmake:157-164`）；宏 `GO2CPP_MEDIA_HAVE_OPENSSL_DTLS=1` |
+| 视频编解码 | libavcodec：H.264/MJPEG/MPEG-4/VP8，`media_test_video_codec` 4,737 checks | 无 pkg-config libavcodec 时 `video_codec.cpp` 编成桩（`Create*` 返回 nullptr），测试自身 **SKIP（退出码 77）** | `pkg_check_modules(libavcodec libavutil)`（`Go2CppMedia.cmake:174-186`）；宏 `GO2CPP_WITH_FFMPEG=1` |
+| 音频（PCM/µ-law/Opus/RTP） | 全链路 + Pulse smoke，`media_test_audio` **409,355 checks**；ALSA CLI 缺失（`arecord/aplay` 无） | **测试不注册**（`Go2CppMedia.cmake:274-282` 的 WIN32 分支）；`audio.cpp` 的 `_WIN32` 段返回 `kPlatformUnsupported` | 非 WIN32；Pulse/ALSA 为运行期 CLI 探测；Opus 走 dlopen |
+| X11 采集 | XShm 可用（WSLg），`x11-shm` 采集；`media_test_capture` 1,318 checks | 不编译 `capture_x11.cpp`（只剩 `SyntheticCapture`）；X11 采集 API 返回 `kPlatformUnsupported` | `find_path(X11/Xlib.h)` + `XShm.h` + `libX11/libXext`（`Go2CppMedia.cmake:80-95`）；宏 `GO2CPP_MEDIA_HAVE_X11` |
+| SDL2 渲染 | SDL2 ON（`media_test_sdl_render` 需真实窗口）；`HeadlessRenderer` 兜底 | 不探测 SDL2，仅 `HeadlessRenderer`；窗口渲染 API 返回 `kPlatformUnsupported` | `find_path(SDL.h)` + `libSDL2`（`Go2CppMedia.cmake:99-104`）；宏 `GO2CPP_MEDIA_HAVE_SDL2` |
+| ALSA | 无 `arecord/aplay`，ALSA 采集/播放 SKIP（Pulse 路径可跑） | 不编译（`audio.cpp` `_WIN32` 桩） | 运行期 `arecord`/`aplay` 存在性；无编译宏 |
+
+**判定口径**：Windows 侧 = 文件 + 能力位（`Go2CppMedia.cmake` 的 WIN32 分支与各 `_WIN32` 桩）；
+Linux 侧 = 本机真实运行数字。无 OpenSSL / 无 ffmpeg 的能力降级均「显式返回错误 + 测试 SKIP」，不静默失败。
+
+### 12.2 「Linux 有、Windows 无」测试清单
+
+| 测试 | Linux | Windows | 依据 |
+|---|---|---|---|
+| `media_capture` | 有（X11 XShm） | 不注册 | `Go2CppMedia.cmake:293-306` 非 WIN32 |
+| `media_h264` | 有（ffmpeg CLI） | 不注册 | 同上 |
+| `media_audio` | 有（Pulse/ALSA） | 不注册 | 同上 + `audio.cpp` `_WIN32` 桩 |
+| `media_dtls_handshake` | 有（OpenSSL） | 不注册（无 OpenSSL） | `Go2CppMedia.cmake:279-283` |
+| `media_video_codec` | 有（ffmpeg） | 注册但 SKIP（无 ffmpeg） | `test_video_codec.cpp` 自身 SKIP |
+| `media_sdl_render` | 有（SDL2 窗口） | 不构建（需真实窗口/显示） | `tests/media/test_sdl_render.cpp` |
+
+### 12.3 B 测试增强（4 类，2026-11-28）
+
+| 项 | ①≥1e6 | ②随机 | ③≥3 场景 | ④混合+变异 | checks |
+|---|---|---|---|---|---|
+| RTCP/RTP | `ParseCompound` **1e6**（累计 500 万块） | 1e4 随机 RTP 头（CSRC 0–15/可选扩展）+ 1e4 随机 RTCP 字段往返 | 单 SR / NACK+BYE+SDES / 恶意截断+坏版本 | 合法 + `length` 翻转交替 1e4 轮，篡改 100% 拒绝；**变异 `duplicate` 判定→红→绿** | **183,534** |
+| jitter_buffer | 1e6 帧（`test_jitter_buffer.cpp:608`） | 2,000 帧随机乱序/丢包（`:1490`） | 低延迟/高丢包/突发抖动等 12 场景 | `test_media_a2_mixed` 并发+慢消费+断连+部分失败；变异重复判定红 | **17,476** |
+| audio | 1e7 µ-law + 1e6 整帧分片（`:1659`,`:1743`） | 固定种子随机 PCM（`:429`） | 正弦/静音/噪声/Pulse 采集播放 | `TestSession` 同场 Pulse 采集+UDP 回环+分片重组+解码（`:1836` 调用） | **409,355** |
+| SFU | 1e6 帧转发（`test_sfu.cpp:629`） | 3,000 步随机拓扑（`:689`） | 单房间/多房间隔离/级联/退订清理 | 随机拓扑交错 + `test_t4_media_audit` dead-peer/生命周期 | **31,800** |
+
+合计 **642,165 checks**（`ctest --test-dir .build-media-hi -R 'media_(rtcp|jitter_buffer|audio|sfu)'`），
+0 failures。变异记录：`src/media/jitter_buffer.cpp:720` 的 `ref.seq == packet.seq` 改为 `ref.seq + 1U`
+→ `test_jitter_buffer` 在 `:804-809` 红（重复包被当新包交付）→ 还原后 `OK (17476 checks)`。
+RTCP 的 `consumed != block_bytes` 变异不红（该断言被 `ParseRtcpPacket` 内部长度校验覆盖），
+已在 `media-codec-review-rounds.md` 与本节如实标注，不冒充有效变异。
+
+### 12.4 D 正确性（编解码 3 轮 + DTLS 3 轮）
+
+- 编解码 3 轮：`docs/reports/t3/media-codec-review-rounds.md`（第 1 轮正确性 / 第 2 轮安全健壮性 / 第 3 轮性能一致性）；
+  P0=0、P1=0，P2×4 + P3×1 记录不阻断。
+- DTLS 安全 3 轮：`docs/reports/t3/media-dtls-video-review.md` R1–R3（P0=0/P1=0/P2=7/P3=1）。
+- **P1 D-2 关闭确认**：`ad01b3c` 修复（`frame_->pts = next_pts_++` + drain）；本轮
+  `TestContinuousRandomFrames` 同实例随机 10 帧 MJPEG/MPEG-4 全过（PSNR 33.97/39.42 dB），
+  1e5 帧 + 4×1000 随机帧无 EPERM。
