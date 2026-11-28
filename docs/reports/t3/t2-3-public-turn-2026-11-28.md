@@ -26,8 +26,21 @@
 - 本机回环：`.build-turn` 下 `ctest -R 'p2p|turn'` → **12/12 100%**（含 turn_allocate、turn_permission、p2p_cross）。
 - 变异：① long-term key 少一个冒号 → probe `ALLOCATE_FAIL: 401 Unauthorized`（红）；还原 → `ALLOCATE_OK`（绿）；② `can_sign` 退回旧逻辑 → probe `400 Bad Request`（红，精确复现原缺陷）；还原 → 绿。
 
+## 数据面（CreatePermission + Send/Data indication 回环，2026-11-28 补测 @ ed0f2f5）
+
+- 拓扑：本机 WSL 的 `TurnClient`（UDP transport 绑定 `0.0.0.0:0`——绑定 `127.0.0.1` 时无法发往公网）→ 公网 `8.148.80.173:7443`；peer 为**服务器本机**的临时 UDP echo（`python3 /tmp/turn_echo_server.py 19001`，绑定 `0.0.0.0:19001`，原样回显并写 `/tmp/turn_echo.log`），目标取服务器内网 IP `172.18.0.83:19001`（coturn `relay-ip=172.18.0.83`，同机转发不依赖 NAT hairpin）。
+- probe：`/tmp/turn_data_probe.cpp`（链 `.build-p204/libgo2cpp_p2p.so`，`-Iinclude -L.build-p204 -lgo2cpp_p2p`）→ `Allocate` → `CreatePermission(172.18.0.83:19001)` → `SendTo(peer, "TURN-DATA-PROBE-001")` → peer 回显 → `RecvFrom`。
+- 结果（绿，两次复跑一致）：
+  `ALLOCATE_OK relayed=8.148.80.173:56097 mapped=211.69.128.42:42303 lifetime=600` →
+  `PERMISSION_OK target=172.18.0.83:19001` → `SEND_OK bytes=19` →
+  `RECV_OK from=8.148.80.173:19001 bytes=19 payload=TURN-DATA-PROBE-001` → `ROUNDTRIP_OK`。
+- peer 侧独立证据：`/tmp/turn_echo.log` 记录 `recv from 172.18.0.83:56097 b'TURN-DATA-PROBE-001'`——源端口等于本次 allocation 的 relay 端口，载荷逐字节一致；另一轮为 `172.18.0.83:64395`（对应 `relayed=...:64395`）。
+- 变异（红 → 绿）：把 `CreatePermission` 目标改为未授权 IP `172.18.0.99:19001`，`SendTo` 仍发往真实 peer `172.18.0.83:19001` → `RECV_FAIL n=0`（服务端按 permission 静默丢弃，peer 日志无新记录）；还原 `172.18.0.83` → `ROUNDTRIP_OK`。
+- 未测：permission 300 s 过期后的静默丢包（按计划本轮不测，太慢）；`BindChannel`/ChannelData 路径未覆盖（本轮走 Send indication / Data indication）。
+- 基线：`8818e65` 对 `src/p2p/turn_rfc.cpp` 只改 `can_sign` 一行与注释，未触及数据面；库 mtime 早于该提交，但 `ALLOCATE_OK` 已实测证明其含此修复。
+
 ## 未做 / 风险
 
-- 未验证公网数据面（CreatePermission/Send-Data）与 438 nonce 轮换的长期行为；仍只支持 UDP transport。
+- 数据面已测公网 UDP 往返（见上节）；**未测** permission 300 s 过期、ChannelBind/ChannelData 路径与 438 nonce 轮换的长期行为；仍只支持 UDP transport。
 - 风险：首包多一次 401 往返（+1 RTT），符合 RFC 且与 coturn/pion 行为一致；本机 `unauthorized_requests` 断言不受影响。
 - 回滚：还原上述 3 个文件（未提交，工作区改动）；独立构建目录 `.build-turn` 可整目录删除。

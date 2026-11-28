@@ -148,7 +148,8 @@
 - 服务器 `8.148.80.173:7443`（coturn 4.6.1，只读使用）自测 `turnutils_uclient` 20/20；客户端 `TurnClient::Allocate` 连公网返回 400 的缺陷已定位并修复。
 - 根因：配置 realm 后首包即带 M-I 但缺 NONCE，coturn 对「有 M-I 无 NONCE」回 **400**（非 401/438）；改为 REALM 与 NONCE 齐备才签名（`src/p2p/turn_rfc.cpp:2196`），首包裸请求 → 401 学习 → 带 M-I 重发。
 - 证据：probe → `ALLOCATE_OK relayed=8.148.80.173:55792 ... lifetime=600` + `REFRESH_OK` + `RELEASE_OK`；`.build-turn` 下 `ctest -R 'p2p|turn'` **12/12**；两项变异（key 少冒号 → 401 红；恢复旧 `can_sign` → 400 红）均还原绿。
-- 详见 `docs/reports/t3/t2-3-public-turn-2026-11-28.md`；§6「仍未做：公网 TURN」一项关闭（数据面公网连通仍未验证）。
+- **数据面补测（2026-11-28 @ ed0f2f5）**：`CreatePermission(172.18.0.83:19001)` → `SendTo` → 服务器本机 UDP echo 原样回显 → `RecvFrom` 收到同一 19 B 载荷（`ROUNDTRIP_OK`），peer 日志确认源为本次 relay 端口；变异 permission 目标改 `172.18.0.99` → `RECV_FAIL n=0`（红），还原 → 绿。**T2-3 数据面往返完成**；300 s 过期与 ChannelBind 未测。
+- 详见 `docs/reports/t3/t2-3-public-turn-2026-11-28.md`；§6「仍未做：公网 TURN」一项关闭（数据面公网连通已由本轮补测验证）。
 
 ## 8. T2-4 性能第二遍（2026-11-28，基线 af9bd64）
 
