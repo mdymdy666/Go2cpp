@@ -100,12 +100,19 @@ if (GO2CPP_WITH_P2P)
         # 101 个 allocation 覆盖 MinGW select 回退的 FD_SETSIZE(64) 越界写点。
         add_executable(p2p_test_relay_stop
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_relay_stop.cpp)
+        # T3 B 阶段：1e6 编解码 / 1e5 随机畸形报文 / 多场景 / 混合+断连。
+        add_executable(p2p_test_turn_rfc_stress
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_rfc_stress.cpp)
+        # T3 B 阶段：公网 coturn 互操作；未设置 GO2CPP_TURN_HOST/PORT 时返回 77 SKIP。
+        add_executable(p2p_test_turn_public
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p/test_turn_public.cpp)
         foreach(p2p_test IN ITEMS
                 p2p_test_stun p2p_test_p2p p2p_test_tcp_punch
                 p2p_test_p2p_interprocess p2p_test_peer_validation
                 p2p_test_ice_switchover p2p_test_relay_refresh
                 p2p_test_turn_allocate p2p_test_turn_permission
-                p2p_test_public_api_surface p2p_test_relay_stop)
+                p2p_test_public_api_surface p2p_test_relay_stop
+                p2p_test_turn_rfc_stress p2p_test_turn_public)
             target_link_libraries(${p2p_test} PRIVATE go2cpp_p2p)
             target_include_directories(${p2p_test} PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2p)
@@ -131,6 +138,13 @@ if (GO2CPP_WITH_P2P)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_p2p_relay.cpp)
         target_link_libraries(go2cpp_bench_p2p_relay PRIVATE go2cpp_p2p)
         target_compile_options(go2cpp_bench_p2p_relay PRIVATE
+            ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
+
+        # T3 C 阶段：TurnServer/TurnClient 中继吞吐 vs 直连 UDP（5 轮 CV）。
+        add_executable(go2cpp_bench_turn_rfc
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_turn_rfc.cpp)
+        target_link_libraries(go2cpp_bench_turn_rfc PRIVATE go2cpp_p2p)
+        target_compile_options(go2cpp_bench_turn_rfc PRIVATE
             ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
         # 每包固定税压测（1e7 包，真实 UDP 回环）：仅构建，不进 ctest。
