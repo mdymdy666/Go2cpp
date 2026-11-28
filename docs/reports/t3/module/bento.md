@@ -742,3 +742,18 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 | B | 此前只覆盖 BWE/帧 | `tests/bento/test_bento_bc_full.cpp`：7 子模块 × 4 类（①1e6 ②10 万随机 ③≥3 场景 ④混合+变异） | **33,648,043 checks / 0 failures**（9.82 s） |
 | C | 无逐子模块 5 轮 CV | `tests/bento/bench_bento_bc.cpp`，`taskset -c 2` n=5 | 帧头编/解 **1.158 / 2.083 ns**（CV 1.40% / 2.52%）、HTTP 解析 **264.006 ns**（0.29%）、SOCKS5 **78.511 ns**（1.00%）；对照 memcpy64 0.752 ns |
 | 变异 | — | 7 条：protocol/http/ws/omni/peer_hub/socks5/session 各 1 | 红 1–5 failures，还原后全 0；`git diff -- src/bento` 为空 |
+
+### 剩余 4 子模块 B/C 补做（2026-11-28，HEAD `66572f4`）
+
+> keystore / capability / transport / session_table；新增 `tests/bento/test_bento_bc_rest.cpp`，扩展 `tests/bento/bench_bento_bc.cpp`，在 `cmake/Go2CppBento.cmake` 注册 `bento_bc_rest`（Linux，TIMEOUT 300）与 `bento_bench_bc`（EXCLUDE_FROM_ALL + LABELS bench，TIMEOUT 900）。
+
+| 维度 | 缺口 | 补做 | 结果 |
+|---|---|---|---|
+| B | 4 子模块只有普通单测，无 4 类 | keystore：1e5 加载+接受（1e6 次超 10s，按允许的 1e5 口径）+ 2 万随机长度（1..40B，仅 16/32B 合法）+ 3 场景（轮换窗口/窗口 0/失败保留）+ 2 万混合编码与输入变异；capability：1e6 矩阵判定 + 假 /proc、极高 rlimit 阈值的降级/超时预算 + 500 随机配置；transport：1e5 内存单字节往返 + 2000 随机长度 + 半关闭/恰界背压/TCP 重连/Close 幂等 + 混合变异；session_table：1e6 增删查改 + 3000 随机操作 oracle + 租约/上限/RemoveServer 场景 + key/id 变异 | **5,210,669 checks / 0 failures**（ctest 0.26 s） |
+| C | 4 子模块无 5 轮 CV | `bento_bench_bc` 扩展 8 项：keystore 加载/接受/常量时间比较、capability Find/Count、transport 内存往返、session_table 查/增删，`taskset -c 2` 5 轮 | keystore.load_32b **101.079 ns（CV 2.58%）**、accepts **26.857 ns（21.48%）**、ct_equals **26.828 ns（25.24%）**；capability.find **9.986 ns（30.92%）**、count **8.946 ns（21.90%）**；transport.mem_1b_rt **63.742 ns（7.25%）**；session.find_shared **13.770 ns（10.63%）**、add_remove **49.457 ns（23.29%）**；对照 memcpy64 1.238 ns。**CV 偏高**：采样窗口内同机有其它 agent 的构建/测试并发（未独占），中位值在 3 次复测间一致 |
+| 变异 | — | 输入变异：hex 字符替换、密钥位翻转、key 后缀、server_id 篡改、队列超限；另修既有 flaky | 变异输入均未被 Accepts/Find 接受；`tests/bento/test_session_table.cpp:645` 活性断言在 Release 下 reads==0 假失败，加 2s 活性等待后 388/388 通过 |
+| 注册 | 无 ctest 入口 | 见上 | `ctest -R bento`：**64/64 通过**（1 skipped：bento_netem 无 CAP_NET_ADMIN）；`ctest -L bench -N` 含 **bento_bench_bc** |
+| 边界 | — | 编译级变异未做（`src/bento` 目录本轮只读），用输入变异替代；同机并发使 CV 高于既往 0.3–2.5% 水平 | — |
+
+- 复跑：`ctest --test-dir .build-bento-rest -R bento -j4`；`taskset -c 2 .build-bento-rest/bento_bench_bc`。
+- 构建：`cmake -S . -B .build-bento-rest -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BENTO_TESTS=ON -DGO2CPP_BUILD_TESTS=OFF`。

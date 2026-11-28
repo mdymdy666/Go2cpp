@@ -933,6 +933,47 @@ if (GO2CPP_WITH_BENTO)
             set_tests_properties(bento_channel_thread_stress
                 PROPERTIES TIMEOUT 300)
         endif()
+
+        # ------------------------------------------------------------------
+        # 剩余 4 子模块 B/C（keystore/capability/transport/session_table）：
+        # 4 类（百万/十万级 + 随机 + >=3 场景 + 混合+输入变异）。仅 Linux 注册：
+        # 测试源直接包含 POSIX 语义的 TcpTransport 回环用例。
+        # ------------------------------------------------------------------
+        if (NOT WIN32)
+            add_executable(bento_test_bc_rest
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/test_bento_bc_rest.cpp)
+            target_include_directories(bento_test_bc_rest PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
+            target_link_libraries(bento_test_bc_rest PRIVATE
+                go2cpp_bento_transport go2cpp_bento_keystore
+                go2cpp_bento_capability go2cpp_bento)
+            target_compile_options(bento_test_bc_rest PRIVATE
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
+            add_test(NAME bento_bc_rest COMMAND bento_test_bc_rest)
+            set_tests_properties(bento_bc_rest PROPERTIES TIMEOUT 300)
+        endif()
+
+        # B/C 四子模块关键操作 ns/次 + 5 轮 CV：EXCLUDE_FROM_ALL 不进默认构建，
+        # LABELS bench 使 `ctest -L bench` 显式选择；默认 ctest 不跑计时负载。
+        if (TARGET go2cpp_bento_transport AND TARGET go2cpp_bento_keystore
+            AND TARGET go2cpp_bento_capability AND TARGET go2cpp_bento_socks
+            AND TARGET go2cpp_network)
+            add_executable(bento_bench_bc EXCLUDE_FROM_ALL
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento/bench_bento_bc.cpp)
+            target_include_directories(bento_bench_bc PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/bento)
+            target_link_libraries(bento_bench_bc PRIVATE
+                go2cpp_bento_transport go2cpp_bento_keystore
+                go2cpp_bento_capability go2cpp_bento_socks go2cpp_bento
+                go2cpp_network)
+            target_compile_options(bento_bench_bc PRIVATE
+                ${GO2CPP_WARN_FLAGS} ${GO2CPP_WERROR_FLAGS} ${BENTO_OPT_FLAGS})
+            add_test(NAME bento_bench_bc COMMAND bento_bench_bc)
+            set_tests_properties(bento_bench_bc PROPERTIES LABELS bench TIMEOUT 900)
+            if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+                set_tests_properties(bento_bench_bc PROPERTIES EXCLUDE_FROM_ALL TRUE)
+            endif()
+        endif()
     endif()
 
     message(STATUS "Bento transport: ON (tests=${GO2CPP_BENTO_TESTS})")

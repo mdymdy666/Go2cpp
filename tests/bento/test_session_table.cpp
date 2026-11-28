@@ -22,6 +22,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -631,6 +632,14 @@ void TestFindSharedConcurrent() {
                 reads.fetch_add(1, std::memory_order_relaxed);
             }
         });
+    }
+    // 活性等待：300 轮写操作在 Release 下可能快于读线程首次调度，stop 置位
+    // 后 reads==0 会误报失败（快机器上稳定复现）。先等至少一次读取（上限 2s）
+    // 再停止，其余断言语义不变。
+    const auto read_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (reads.load(std::memory_order_acquire) == 0 &&
+           std::chrono::steady_clock::now() < read_deadline) {
+        std::this_thread::yield();
     }
     for (std::uint64_t round = 1; round <= 300; ++round) {
         const std::uint64_t client_id = (round % 4) + 1;
