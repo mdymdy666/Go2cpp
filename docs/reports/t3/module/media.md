@@ -725,3 +725,51 @@ Total Test time (real) =  10.38 sec
   - `ctest --test-dir .build-audfix -R media` **23/23 passed**（当前注册 23 项 = 原 20 + `media_dtls_handshake` / `media_video_codec` / `a3_media_bench`），连续 6 轮全绿、9.58–10.55 s；首轮构建后曾出现 1 次 `media_capture`（X11 zero-copy 回退）偶发，与本改动无关，单跑与复跑均 23/23；
   - **变异**：在 `OnUdpPacket` 注入「收到 `seq=500` 即丢弃」模拟产品丢包 → `[FAIL] :1228 packets.size()==kFrames` 与 `[FAIL] :1246 complete`，`[audio] FAILED (409355 checks, 2 failures)`（红）；还原后重建 → `[audio] OK (409355 checks)`（绿）。
 - **未改动**：`src/`、`include/` 与其他测试用例均未触碰。
+
+## 8. T3 B/C/D 补做（2026-11-28，HEAD `5985bbb`）
+
+> 缺口来源 `docs/reports/t3/t2-module-4dim-gap.md:30`；构建 `.build-media4`（Release/Ninja，media 20 targets）。
+> 本节只覆盖 **DTLS 1.2 + 视频编解码**；RTCP 的 1e6 未补（见 §8.4）。
+
+### 8.1 B 测试增强（DTLS 4/4、video 4/4）
+
+| 类 | DTLS（`tests/media/test_dtls_handshake.cpp`） | video（`tests/media/test_video_codec.cpp`） |
+|---|---|---|
+| ①1e6 | 密钥导出 **1,000,000 次**（4 profile × 25 万，含 2 个 AEAD profile）5.006 s；SRTP AES-CM 记录 **1e6 次** Protect+Unprotect 462 ns/包 | 单帧编解码 **1e5 帧**（H.264 64×48，118.5 µs/帧对，11.8 s）。1e6 需 ~118 s/后端 ×4 > CTest 600 s，按任务允许缩短并记录理由 |
+| ②随机 | **1e4 条**随机/截断/翻位/重放 ClientHello 投递 100 个 server：`connected=0`、无法导出密钥 | **4 后端 × 1e3 随机 I420 帧**：H.264/VP8 全过（PSNR 16.8–51.5 dB）；MJPEG/MPEG-4 每帧重建后 1e3/1e3 全过（缺陷 D-2） |
+| ③≥3 场景 | PSK / 证书 / 指纹不符 / 错误 PSK identity / 错误 key / 篡改 ServerHello / 无对端超时（7 个） | 4 后端 × {64×48,128×96,320×240} × 20 帧，最差 PSNR 42.15 dB |
+| ④混合+变异 | 证书+PSK 同进程先后握手且材料不同；错误 label 导出不同；篡改记录拒绝 | 4 后端轮转；MJPEG q1=47.18 dB vs q31=29.66 dB（δ=17.52 dB） |
+
+验证命令：`taskset -c 3 ./.build-media4/media_test_dtls_handshake` → `OK (10217 checks)`；
+`taskset -c 3 ./.build-media4/media_test_video_codec` → `OK (4707 checks)`。
+
+### 8.2 C 性能（5 轮 + 工业对照）
+
+`taskset -c 2 ./.build-media4/bench_media_bcd dtls|video`（`tests/bench/bench_media_bcd.cpp`）：
+
+| 指标 | 每轮中位（5 轮） | 中位 | CV |
+|---|---|---|---|
+| DTLS PSK 握手（项目 `DtlsTransport`） | 214178 / 215466 / 214299.5 / 215135 / 211298 ns | **220.4 µs/次** | **0.383%** |
+| OpenSSL 裸 `SSL_do_handshake` 对照 | 52669 / 53104.5 / 53550 / 52625.5 / 52882 ns | **52.9 µs/次** | **0.714%** |
+| 项目封装 / OpenSSL 裸 | — | **4.168×** | — |
+| H.264 编+解（320×240） | 973376 / 973983.5 / 973198.5 / 973165.5 / 972136.5 ns | **973.2 µs/帧** | **0.068%** |
+| MJPEG 编+解 | 412083 / 412274.5 / 416758 / 424724 / 459161 ns | **416.8 µs/帧** | **4.652%** |
+| MPEG-4 编+解 | 209833.5 / 209570 / 211829 / 208982 / 209785.5 ns | **209.8 µs/帧** | **0.513%** |
+| VP8 编+解 | 587001.5 / 593619.5 / 593882 / 595164.5 / 594533.5 ns | **593.9 µs/帧** | **0.560%** |
+
+工业对照（ffmpeg 6.1.1 CLI，320×240、300 帧、`-b:v 2M -g 30`，含进程启动/IO 约 30–50 ms）：
+libx264 编码 0.16 s → **533 µs/帧**（含启动），libvpx 编码 0.40 s → **1333 µs/帧**；x264 解码 0.10 s、libvpx 解码 0.08 s。
+本项目 H.264 编+解 973 µs/帧对 vs ffmpeg x264 enc+dec 0.26 s/300 ≈ 867 µs/帧对（1.12×）；
+VP8 594 µs/帧对 vs ffmpeg libvpx 0.48 s/300 = 1600 µs/帧对（0.37×，项目更快，因 ffmpeg 对照含 CLI 固定开销）。
+
+### 8.3 D 正确性
+
+`docs/reports/t3/media-dtls-video-review.md`：DTLS 安全 R1–R3（P0=0/P1=0/P2=7/P3=1）+ 编解码 R4（P0=0/**P1=1**/P2=2）。
+**D-2（P1）**：MJPEG/MPEG-4 同一实例从第 2 帧起 `avcodec_send_frame` 返回 EPERM（随机内容触发），
+每帧重建可隔离；`src/media/video_codec.cpp:415-427` 的 drain 逻辑待修（本轮 `src/` 只读）。
+
+### 8.4 未做 / 风险
+
+- **RTCP 1e6 未做**：`test_rtcp.cpp` 仍 1e5（`tests/media/test_rtcp.cpp:29,1230`），B 维 RTCP 仍缺①；
+- **AEAD 记录路径未实现**：`src/media/srtp.cpp:847-852` 只接受 AES-CM，GCM profile 的 1e6 覆盖在密钥导出而非包保护；
+- **Windows 能力位**（A 维）未补：DTLS 在无 OpenSSL 时不注册、video 无 ffmpeg 时 SKIP，仍需写入 `windows-capability-bits`。
