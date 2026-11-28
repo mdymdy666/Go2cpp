@@ -1004,6 +1004,108 @@ void TestUnknownAttribute420() {
     server.Stop();
 }
 
+/// 在已签名请求的 M-I **之后**追加一个 XOR-PEER-ADDRESS，并同步修正 STUN 头长度。
+/// 用于验证 RFC 5389 §15.4：M-I 之后的属性必须被忽略，不能越权安装 permission。
+/// @note `EncodeTurnCreatePermissionRequest` 把 M-I 放在最后（4 B 头 + 20 B 值），
+///       追加的 XOR-PEER-ADDRESS 值 8 B，天然 4 字节对齐。
+std::vector<std::uint8_t> AppendTrailingPeerAddress(std::vector<std::uint8_t> wire,
+                                                   const Endpoint& peer) {
+    const auto address = peer.AddressBytes();
+    const std::uint16_t port = peer.port();
+    std::array<std::uint8_t, 8> value{};
+    value[0] = 0x00;  // reserved
+    value[1] = 0x01;  // IPv4
+    value[2] = static_cast<std::uint8_t>((port ^ 0x2112U) >> 8U);
+    value[3] = static_cast<std::uint8_t>((port ^ 0x2112U) & 0xFFU);
+    static constexpr std::uint8_t kCookie[4] = {0x21, 0x12, 0xA4, 0x42};
+    for (std::size_t index = 0; index < 4; ++index) {
+        value[4 + index] = static_cast<std::uint8_t>(address[index] ^ kCookie[index]);
+    }
+    wire.push_back(0x00);
+    wire.push_back(0x12);  // XOR-PEER-ADDRESS
+    wire.push_back(0x00);
+    wire.push_back(0x08);
+    wire.insert(wire.end(), value.begin(), value.end());
+    const auto body = static_cast<std::uint16_t>(wire.size() - 20U);
+    wire[2] = static_cast<std::uint8_t>(body >> 8U);
+    wire[3] = static_cast<std::uint8_t>(body & 0xFFU);
+    return wire;
+}
+
+/// 用例 8：M-I 之后的属性必须忽略（RFC 5389 §15.4）。
+///
+/// ## 攻击模型
+/// on-path 攻击者截获合法的 CreatePermission（peer = 127.0.0.1），在
+/// MESSAGE-INTEGRITY 之后追加 XOR-PEER-ADDRESS = 127.0.0.2 并修正 STUN 头
+/// 长度。HMAC 只覆盖 M-I 之前，回填 length 后仍能通过校验——若服务端不忽略
+/// 尾部属性，就会越权为 127.0.0.2 安装 permission。
+///
+/// ## 判别性
+/// 修复前：permissions_created == 2，且 127.0.0.2 的下行包会到达客户端。
+/// 修复后：只安装 127.0.0.1 一条，127.0.0.2 的包被静默丢弃。
+void TestTrailingAttributesAfterIntegrityIgnored() {
+    std::printf("[INFO] === 8. M-I 之后的属性必须忽略（越权 permission） ===\n");
+    TurnServer server(MakeServerConfig());
+    std::string error;
+    P2P_CHECK_MSG(server.Start(&error), error.c_str());
+    if (!server.started()) {
+        return;
+    }
+    UdpTransport transport(LocalTransportConfig());
+    P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+    TurnClient client(&transport, MakeClientConfig(server.listen_endpoint(), kAlice, kAlicePass));
+    P2P_CHECK_MSG(client.Allocate(&error), error.c_str());
+    P2P_CHECK(client.allocated());
+    const Endpoint relayed = client.relayed_endpoint();
+
+    UdpTransport legit_peer(LocalTransportConfig());
+    P2P_CHECK_MSG(legit_peer.Start(&error), error.c_str());
+    UdpTransportConfig attacker_config;
+    attacker_config.bind_endpoint = Endpoint::FromIPv4("127.0.0.2", 0);
+    UdpTransport attacker_peer(attacker_config);
+    P2P_CHECK_MSG(attacker_peer.Start(&error), error.c_str());
+    P2P_CHECK(attacker_peer.LocalEndpoint().AddressString() !=
+              legit_peer.LocalEndpoint().AddressString());
+
+    const std::string nonce = ObtainNonce(transport, server.listen_endpoint(), kAlice);
+    P2P_CHECK_MSG(!nonce.empty(), "没有拿到合法 NONCE");
+    const std::string key = KeyText(kAlice, kAlicePass);
+    auto wire = go2cpp::p2p::EncodeTurnCreatePermissionRequest(
+        go2cpp::p2p::MakeTurnTransactionId(), kAlice, kRealm, nonce,
+        {legit_peer.LocalEndpoint()}, key);
+    P2P_CHECK_MSG(!wire.empty(), "CreatePermission 编码失败");
+    wire = AppendTrailingPeerAddress(std::move(wire), attacker_peer.LocalEndpoint());
+    const auto reply = Exchange(transport, server.listen_endpoint(), wire);
+    P2P_CHECK_MSG(reply.has_value(), "带尾部属性的 CreatePermission 没有响应");
+    if (reply.has_value()) {
+        P2P_CHECK_MSG(reply->message.klass == StunClass::kSuccessResponse,
+                      "合法请求体 + 尾部属性被整体拒绝（应忽略尾部而不是拒绝）");
+    }
+    // 关键断言：只允许 M-I 之前那条 peer 安装 permission。
+    P2P_CHECK_MSG(server.stats().permissions_created == 1,
+                  ("M-I 之后的 XOR-PEER-ADDRESS 被安装了：permissions_created=" +
+                   std::to_string(server.stats().permissions_created)).c_str());
+
+    // 行为验证：127.0.0.2（尾部属性）发包必须被丢弃；127.0.0.1 必须转发。
+    const std::uint8_t probe[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+    P2P_CHECK(attacker_peer.SendTo(relayed, probe, sizeof(probe)));
+    SettleServer();
+    std::uint8_t buffer[64] = {};
+    P2P_CHECK_MSG(client.RecvFrom(nullptr, buffer, sizeof(buffer), 150ms) == 0,
+                  "M-I 之后追加的 peer 越权收到了数据");
+    P2P_CHECK(legit_peer.SendTo(relayed, probe, sizeof(probe)));
+    const int forwarded = client.RecvFrom(nullptr, buffer, sizeof(buffer), 2s);
+    P2P_CHECK_MSG(forwarded == 4, "合法 peer 的下行包没有转发");
+    if (forwarded == 4) {
+        P2P_CHECK(std::memcmp(buffer, probe, sizeof(probe)) == 0);
+    }
+
+    client.Release();
+    legit_peer.Stop();
+    attacker_peer.Stop();
+    server.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -1014,5 +1116,6 @@ int main() {
     TestTwoUsersIsolated();
     TestWrongCredentials441();
     TestUnknownAttribute420();
+    TestTrailingAttributesAfterIntegrityIgnored();
     return p2p_test::Summary("turn_permission");
 }

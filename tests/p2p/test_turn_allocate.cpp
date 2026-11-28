@@ -954,6 +954,166 @@ void TestIPv6Allocate() {
     server.Stop();
 }
 
+/// 用例 13：并发 Refresh + RecvFrom（1e4 数据包）不丢包、不乱序、不崩溃。
+///
+/// ## 判别性
+/// 旧实现里 `Transact()` 与 `RecvFrom()` 共用 `m_recv_buffer` 与同一个读端：
+/// 并发时互相抢包（Refresh 把数据包当垃圾吞掉 → 丢包）且构成数据竞争。
+/// 修复后控制面事务期间数据面暂停读 socket、控制面读到的数据包入队，因此
+/// 1e4 个序号必须全部按序交付，500 次 Refresh 必须全部成功。
+void TestConcurrentRefreshAndRecvFrom() {
+    std::printf("[INFO] === 13. 并发 Refresh + RecvFrom（1e4 包） ===\n");
+    constexpr int kDataPackets = 10000;
+    constexpr int kRefreshCount = 500;
+    constexpr int kFlowWindow = 64;
+
+    TurnServerConfig server_config = MakeServerConfig();
+    server_config.default_lifetime_seconds = 600;
+    server_config.max_lifetime_seconds = 3600;
+    TurnServer server(server_config);
+    std::string error;
+    P2P_CHECK_MSG(server.Start(&error), error.c_str());
+    if (!server.started()) {
+        return;
+    }
+    UdpTransport transport(LocalTransportConfig());
+    P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+    TurnClient client(&transport, MakeClientConfig(server.listen_endpoint(), 600));
+    P2P_CHECK_MSG(client.Allocate(&error), error.c_str());
+    P2P_CHECK(client.allocated());
+    const Endpoint relayed = client.relayed_endpoint();
+    UdpTransport peer(LocalTransportConfig());
+    P2P_CHECK_MSG(peer.Start(&error), error.c_str());
+    P2P_CHECK_MSG(client.CreatePermission(peer.LocalEndpoint(), &error), error.c_str());
+
+    std::atomic<int> delivered{0};
+    std::atomic<bool> abort{false};
+    std::atomic<int> refresh_ok{0};
+    std::atomic<int> refresh_fail{0};
+
+    // 发送线程：按窗口流控，避免回环缓冲被突发流量打爆（丢包不是本用例目标）。
+    std::thread sender([&]() {
+        const Clock::time_point limit = Clock::now() + 10s;
+        for (int seq = 1; seq <= kDataPackets; ++seq) {
+            while (!abort.load() && delivered.load() + kFlowWindow < seq &&
+                   Clock::now() < limit) {
+                std::this_thread::sleep_for(200us);
+            }
+            if (abort.load() || Clock::now() >= limit) {
+                return;
+            }
+            const std::uint8_t payload[4] = {
+                static_cast<std::uint8_t>(static_cast<unsigned>(seq) >> 24U),
+                static_cast<std::uint8_t>(static_cast<unsigned>(seq) >> 16U),
+                static_cast<std::uint8_t>(static_cast<unsigned>(seq) >> 8U),
+                static_cast<std::uint8_t>(static_cast<unsigned>(seq))};
+            if (!peer.SendTo(relayed, payload, sizeof(payload))) {
+                abort.store(true);
+                return;
+            }
+        }
+    });
+    // 续租线程：与接收线程并发，制造「控制面 + 数据面同时读」的场景。
+    std::thread refresher([&]() {
+        std::string refresh_error;
+        for (int index = 0; index < kRefreshCount && !abort.load(); ++index) {
+            if (client.Refresh(600, &refresh_error)) {
+                refresh_ok.fetch_add(1);
+            } else {
+                refresh_fail.fetch_add(1);
+            }
+        }
+    });
+
+    int expected = 1;
+    const Clock::time_point deadline = Clock::now() + 15s;
+    std::uint8_t buffer[64] = {};
+    while (expected <= kDataPackets && Clock::now() < deadline) {
+        const int received = client.RecvFrom(nullptr, buffer, sizeof(buffer), 100ms);
+        if (received <= 0) {
+            continue;
+        }
+        if (received != 4) {
+            P2P_CHECK_MSG(false, "数据面收到的载荷长度不是 4");
+            abort.store(true);
+            break;
+        }
+        const int seq = (static_cast<int>(buffer[0]) << 24) |
+                        (static_cast<int>(buffer[1]) << 16) |
+                        (static_cast<int>(buffer[2]) << 8) | static_cast<int>(buffer[3]);
+        P2P_CHECK_MSG(seq == expected, ("数据包丢失/乱序: 期望 " + std::to_string(expected) +
+                                        " 实际 " + std::to_string(seq)).c_str());
+        if (seq != expected) {
+            abort.store(true);
+            break;
+        }
+        ++expected;
+        delivered.store(expected - 1);
+    }
+    abort.store(true);
+    sender.join();
+    refresher.join();
+
+    P2P_CHECK_MSG(expected == kDataPackets + 1,
+                  ("并发 Receive 丢包: 收到 " + std::to_string(expected - 1) + "/" +
+                   std::to_string(kDataPackets)).c_str());
+    P2P_CHECK_MSG(refresh_fail.load() == 0,
+                  ("并发 Refresh 失败 " + std::to_string(refresh_fail.load()) + " 次").c_str());
+    P2P_CHECK(refresh_ok.load() == kRefreshCount);
+    client.Release();
+    peer.Stop();
+    server.Stop();
+}
+
+/// 用例 14：授予 lifetime 不得低于默认值（RFC 5766 §6.2/§7.2）。
+///
+/// ## 判别性
+/// 请求 1 s / 100 s 时旧实现照抄请求值；RFC 要求
+/// `max(default(600), min(req, max))`。修复后三档分别回 600/600/3600，
+/// 请求 0 走默认值 600。
+void TestGrantedLifetimeFloor() {
+    std::printf("[INFO] === 14. 授予 lifetime 下限（default 600） ===\n");
+    TurnServerConfig server_config = MakeServerConfig();
+    server_config.default_lifetime_seconds = 600;
+    server_config.max_lifetime_seconds = 3600;
+    TurnServer server(server_config);
+    std::string error;
+    P2P_CHECK_MSG(server.Start(&error), error.c_str());
+    if (!server.started()) {
+        return;
+    }
+    struct LifetimeCase {
+        std::uint32_t requested;
+        std::uint32_t expected;
+    };
+    const LifetimeCase cases[] = {{1, 600}, {100, 600}, {3600, 3600}, {0, 600}};
+    for (const LifetimeCase& item : cases) {
+        UdpTransport transport(LocalTransportConfig());
+        P2P_CHECK_MSG(transport.Start(&error), error.c_str());
+        const std::string nonce = ObtainNonce(transport, server.listen_endpoint());
+        P2P_CHECK_MSG(!nonce.empty(), "没有拿到合法 NONCE");
+        const auto reply = Exchange(transport, server.listen_endpoint(),
+                                    AllocateWire(true, 17, item.requested, nonce));
+        P2P_CHECK_MSG(reply.has_value(),
+                      ("lifetime=" + std::to_string(item.requested) + " 的 Allocate 无响应").c_str());
+        if (!reply.has_value()) {
+            continue;
+        }
+        P2P_CHECK(reply->message.klass == StunClass::kSuccessResponse);
+        const auto granted = reply->message.GetU32(go2cpp::p2p::kStunAttributeLifetime);
+        P2P_CHECK_MSG(granted.value_or(0) == item.expected,
+                      ("lifetime 下限不符: 请求 " + std::to_string(item.requested) + " 授予 " +
+                       std::to_string(granted.value_or(0)) + " 期望 " +
+                       std::to_string(item.expected)).c_str());
+        (void)Exchange(transport, server.listen_endpoint(),
+                       go2cpp::p2p::EncodeTurnRefreshRequest(
+                           go2cpp::p2p::MakeTurnTransactionId(), kUser, kRealm, nonce, 0,
+                           KeyText()));
+        transport.Stop();
+    }
+    server.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -968,5 +1128,7 @@ int main() {
     TestAllocationKeyFiveTuple();
     TestTwoServersSameClientFiveTuple();
     TestIPv6Allocate();
+    TestConcurrentRefreshAndRecvFrom();
+    TestGrantedLifetimeFloor();
     return p2p_test::Summary("turn_allocate");
 }

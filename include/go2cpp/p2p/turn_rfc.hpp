@@ -57,6 +57,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -628,6 +629,19 @@ private:
     bool Transact(const std::vector<std::uint8_t>& wire,
                   const std::array<std::uint8_t, kStunTransactionIdSize>& transaction_id,
                   Response* response, std::string* error);
+    /// 控制面事务期间读到的数据面包（数据面 RecvFrom 优先消费，保持到达顺序）。
+    struct PendingDatagram {
+        std::vector<std::uint8_t> bytes;
+        Endpoint source;
+    };
+    /// 解码一个数据面报文：>0 载荷长度；-1 容量不足；-2 非数据面/应丢弃。
+    int DecodeDataPlaneDatagram(const std::uint8_t* data, std::size_t length, Endpoint* peer,
+                                void* buffer, std::size_t capacity);
+    /// 消费控制面暂存的数据面包：0 队列空，>0 交付长度，<0 见 Decode 语义。
+    int DeliverPendingData(Endpoint* peer, void* buffer, std::size_t capacity);
+    /// 把控制面事务读到的数据面包入队（有界，队满丢最旧）。
+    void QueuePendingData(const Endpoint& source, const std::uint8_t* data,
+                          std::size_t length);
     /// 从 401 响应里学习 REALM/NONCE。
     void LearnChallenge(const StunMessage& response);
     /// 用当前 realm 派生 key；realm 为空时返回空串（表示不能签名）。
@@ -645,6 +659,17 @@ private:
     std::atomic<std::uint32_t> m_lifetime_seconds{0};
     mutable std::mutex m_mutex;
     std::vector<std::uint8_t> m_recv_buffer;
+    /// 控制面事务专用接收缓冲：与 `m_recv_buffer` 隔离（P1-2）。
+    std::vector<std::uint8_t> m_control_buffer;
+    /// 读端互斥：同一时刻只允许一个线程调用 transport->RecvFrom。
+    std::mutex m_read_mutex;
+    /// true 表示控制面正在独占读端；数据面在此期间暂停读 socket。
+    std::atomic<bool> m_control_reading{false};
+    /// 写端互斥：SendTo 与 Transact 的请求发送串行。
+    std::mutex m_send_mutex;
+    /// 控制面事务期间读到的数据面包（保持到达顺序，有界）。
+    std::mutex m_pending_mutex;
+    std::deque<PendingDatagram> m_pending_data;
     /// channel 映射（ChannelBind 成功后写入；数据面 SendTo/RecvFrom 只读）。
     mutable std::mutex m_channels_mutex;
     std::unordered_map<std::uint16_t, Endpoint> m_channels;

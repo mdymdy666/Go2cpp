@@ -757,14 +757,19 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
   tie 位 `g > d` 改 `g < d` → **failures=1954**（公式双查全红）→ 还原 → **0**，
   `git diff -- src/p2p/ice_pair.cpp` 为空。
 
-### C：与 coturn 的 5 维对照
+### C：与 coturn 的 5 维对照 + 第 2 库 aiortc（5 维）
 
-见 `docs/reports/t3/p2p-vs-coturn-2026-11-28.md`。本机 `TurnServer` **4/5 维 CV<5%**：
-Allocate 0.0469 ms/1.71%、中继 169.324 Mbps/2.30%、CPU 26.558 µs/3.02%、
-RSS 4736 KiB/0%；公网 coturn 4.6.1：Allocate 94.815 ms（CV 49.36%，含 2×RTT≈91.8 ms）、
-中继 2.748 Mbps/2.28%、CPU 53.800 µs/5.10%、RSS 4608 KiB；正确性两边 **50/0 vs 50/0**。
-**口径**：非同机、吞吐两端均走 TURN 中继、coturn 服务端 CPU/RSS 不可归因；本机 coturn
-不可装（`sudo -n` 需密码，apt 被拒）。严格「≥2 库 × 5 维」仍缺第 2 个 TURN 实现。
+**coturn 4.6.1**：见 `docs/reports/t3/p2p-vs-coturn-2026-11-28.md`。本机 `TurnServer` **4/5 维 CV<5%**：
+Allocate 0.0469 ms/1.71%、中继 169.324 Mbps/2.30%、CPU 26.558 µs/3.02%、RSS 4736 KiB/0%；
+coturn 侧 Allocate 94.815 ms（CV 49.36%，含 2×RTT≈91.8 ms）、中继 2.748 Mbps/2.28%、
+CPU 53.800 µs/5.10%、RSS 4608 KiB；正确性 **50/0 vs 50/0**。
+
+**第 2 库 aiortc 1.17.0（TURN=aioice 0.15.1）**：见 `p2p-vs-second-lib-2026-11-28.md`，同一公网
+coturn、同一窗口：Allocate **96.747 ms/5.48%**、CreatePermission 49.559 ms/7.94%、中继
+**2.606 Mbps/1.17%**（2500/2500 包）、CPU 62.144 µs/3.36%、RSS 60,684 KiB/0%、正确性 **35/0**
+（复跑中位 96.3–96.7 ms / 2.53–2.61 Mbps）。**≥2 工业库 × 5 维已满足**（coturn + aiortc）。
+口径：跨公网、吞吐受 2.7 Mbps 链路上限、CPU/RSS 只含 Python 客户端；同机 coturn 与服务端
+CPU/RSS 归因仍不可得。
 
 ### D：三文件交叉审查 + 独立上下文复核（第 4 轮）
 
@@ -786,3 +791,29 @@ R1 `turn_rfc.cpp`（协议/鉴权）、R2 `turn_server.cpp`（并发/生命周�
 - P3：Allocate 437 检查晚于 400/442、客户端缺 LIFETIME 仍置 allocated、空 ChannelData 丢弃、
   Data indication 未校验 peer permission。
 - 处置：本轮只读审查，P0/P1 **不修**；修法建议见报告 §6。D 维验收结论改为「未达标（P1×2 待修）」。
+
+
+### D-4：第 4 轮独立复核 P1×2 + P2×1 修复（2026-11-28）
+
+- **P1-1（M-I 之后属性未忽略）✅ 已修**：视图以首个 MESSAGE-INTEGRITY 的起始偏移为属性
+  扫描右边界（`include/go2cpp/p2p/stun_message.hpp` `m_attributes_end` +
+  `src/p2p/stun_message.cpp` `ParseStunMessageView`），`attribute_count/attribute_at/find`
+  不再暴露 M-I 及其后属性；`Authenticate` 改用新增 `has_message_integrity()/
+  message_integrity_length()`（`src/p2p/turn_rfc.cpp`）。回归
+  `tests/p2p/test_turn_permission.cpp` 用例 8：合法 CreatePermission 尾部追加
+  XOR-PEER-ADDRESS=127.0.0.2 → 修复后 `permissions_created==1` 且该 IP 下行被丢弃；
+  变异（`attributes_end = length`）→ `permissions_created==2` + 越权数据到达（红）。
+- **P1-2（控制面/数据面共用接收缓冲与读端）✅ 已修**：`Transact` 独占读端
+  （`m_control_reading` + `m_read_mutex` 全程持有）、使用独立 `m_control_buffer`；事务
+  期间读到的数据包按到达顺序入 `m_pending_data`（有界 4096），`RecvFrom` 在事务期间暂停
+  读 socket 并优先消费队列（取读锁前后各消费一次保证顺序），单次 recv 20 ms 分片保证控制
+  面及时拿到读端；写端新增 `m_send_mutex`。回归 `tests/p2p/test_turn_allocate.cpp` 用例
+  13：并发 `Refresh(600)`×500 + `RecvFrom` 收 1e4 包 → **10284 checks / 0 failures**
+  （3.5 s）；变异（控制面丢包）→ 151/10000（红）；TSan（`-fsanitize=thread`，`setarch -R`）
+  **0 报告**。
+- **P2-1（授予 lifetime 下限）✅ 已修**：`GrantedLifetime = max(default, min(req,max))`
+  （`src/p2p/turn_rfc.cpp`）；用例 14 请求 1/100/3600/0 → 授予 600/600/3600/600；变异
+  （删除 default 下限）→ 1→1、100→100（红）。
+- **验证**：`.build-p1` 下 `ctest -R "p2p|turn"` **15/15 通过**（`p2p_test_turn_public`
+  无公网 coturn 环境，显式 SKIP）；D 维结论由「未达标（P1×2 待修）」更新为
+  **P1=0 / P2=0**（P3×4 保留，见审查报告 §1–§4）。

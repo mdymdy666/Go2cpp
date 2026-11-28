@@ -235,7 +235,15 @@ public:
     /// 取第 index 个属性；越界返回 false。
     bool attribute_at(std::size_t index, StunAttributeView* out) const noexcept;
     /// 查找第一个指定类型的属性；不存在返回 false。
+    /// @note MESSAGE-INTEGRITY 及其后的属性不在扫描范围内（RFC 5389 §15.4）；
+    ///       需要判断 M-I 是否存在请用 `has_message_integrity()`。
     bool find(std::uint16_t type, StunAttributeView* out) const noexcept;
+    /// 是否带 MESSAGE-INTEGRITY（该属性不参与 attribute_count/find）。
+    bool has_message_integrity() const noexcept { return m_has_integrity; }
+    /// MESSAGE-INTEGRITY 的值长度（不含 4 B 属性头）；无 M-I 时为 0。
+    std::uint16_t message_integrity_length() const noexcept {
+        return m_integrity_length;
+    }
 
     /// @brief 读取 32 位无符号整数。
     std::optional<std::uint32_t> GetU32(std::uint16_t type) const noexcept;
@@ -258,6 +266,17 @@ private:
     std::uint16_t m_method = kStunMethodBinding;
     StunClass m_klass = StunClass::kRequest;
     const std::uint8_t* m_transaction_id = nullptr;  ///< 指向原始缓冲区内 12 字节。
+    /**
+     * @brief 属性扫描的**右开边界**（首个 MESSAGE-INTEGRITY 属性的起始偏移；
+     *        无 M-I 时为整条消息长度）。
+     * @details RFC 5389 §15.4：MESSAGE-INTEGRITY 之后除 FINGERPRINT 外的属性
+     *          必须忽略（它们不在 HMAC 覆盖范围内，可被 on-path 攻击者追加）。
+     *          `attribute_count()`/`attribute_at()`/`find()` 一律以该边界为准，
+     *          业务层因此永远看不到 M-I 之后的属性。
+     */
+    std::size_t m_attributes_end = 0;
+    bool m_has_integrity = false;                 ///< 是否存在 MESSAGE-INTEGRITY。
+    std::uint16_t m_integrity_length = 0;         ///< M-I 的值长度（不含属性头）。
 };
 
 /// 零拷贝解析：校验头部与属性 TLV 结构，属性指针指向原始缓冲区。

@@ -8,6 +8,7 @@
 > 修复排期。**状态（2026-11-27 口径）**：✅ 已修 / ❌ 仍存 / ⚠️ 待复现。
 > **2026-11-28 追加**：C60 = media UDP 回环测试「序号严格递增」断言过强（测试侧 flaky），已修。
 > **2026-11-28 追加（D-2）**：C61 = media MJPEG/MPEG-4 同一实例连续编码第 2 帧 `avcodec_send_frame` 返回 EPERM；根因是非单调 `pts`（非 drain），已修并补回归。
+> **2026-11-28 追加（p2p D-4）**：C62 = p2p P1-1（M-I 之后的属性未忽略，RFC 5389 §15.4）已修；C63 = p2p P1-2（客户端控制面/数据面共用接收缓冲与读端）+ P2-1（授予 lifetime 未抬到 default 600 s）已修，详见 `docs/reports/t3/p2p-review-independent2-2026-11-28.md` §8。
 
 ## 一、正确性 / 安全
 
@@ -129,6 +130,8 @@
 | C59 | **p2p** | P1：`TurnClient::Allocate` 在「配置了 realm、尚未拿到 NONCE」时首包带 M-I → coturn 4.6.1 回 400 Bad Request（标准 TURN 应先 401 学习 REALM/NONCE 再签名） | `src/p2p/turn_rfc.cpp:2196` | ✅ 已修（`can_sign = !m_realm.empty() && !m_nonce.empty()`；公网 probe ALLOCATE_OK/REFRESH_OK、p2p 12/12、变异红→绿；报告 `t2-3-public-turn-2026-11-28.md`） |
 | C60 | **media** | 测试 flaky（非产品缺陷）：`TestUdpLoopback` 断言 UDP 回环收到的 RTP 序号严格递增，UDP 不保证顺序，高负载下偶发 1 failure（`ordered`，`tests/media/test_audio.cpp:1243`），其余 409,354 checks 全过 | `tests/media/test_audio.cpp:1243` | ✅ 已修（2026-11-28，仅测试侧）：改为序号集合校验（排序后须恰为 `0..kFrames-1`，允许乱序、不允许丢失/重复），负载校验和改按 `seq=0` 定位；`media_test_audio` 连跑 10/10 `OK (409355 checks)`，`ctest -R media` 23/23（连续 6 轮），变异（`OnUdpPacket` 丢 `seq=500`）→ 2 failures 红 → 还原绿。 |
 | C61 | **media** | P1（D-2）：同一 `VideoCodec` 实例连续编码时，MJPEG/MPEG-4 从第 2 帧起 `avcodec_send_frame` 返回 EPERM(-1)；根因是 `Encode` 把调用方 `frame_id` 直接当 `AVFrame.pts`，随机帧的 `(i+1)*2654435761` 经 uint32 回绕后非单调，ffmpeg 6.1 的 mjpeg/mpeg4 编码器拒绝非单调 pts（H.264/VP8 不校验）；`TestRandomFrames` 每帧重建实例掩盖了缺陷 | `src/media/video_codec.cpp:415` | ✅ 已修（2026-11-28）：`frame_->pts = next_pts_++`（内部单调计数）+ send 后 drain 到 EAGAIN/EOF、多包缓存 `pending_`；新增 `TestContinuousRandomFrames`（同实例 10 帧随机，MJPEG/MPEG-4 各 1 条），`.build-d2` **4737 checks / 0 failures**，PSNR 33.97/39.42 dB；变异（pts 改回 frame_id）→ 4719 checks/2 failures 红 → 还原绿。drain-only 变异实测不红（帧内编码器一帧一包），故根因以 pts 为准 |
+| C62 | **p2p** | P1-1（D 维第 4 轮）：`MESSAGE-INTEGRITY` 之后的属性未忽略，on-path 攻击者可在合法 CreatePermission 尾部追加 XOR-PEER-ADDRESS（同步改 length，HMAC 校验时回填为 M-I 末尾）越权安装任意 IP 的 permission（RFC 5389 §15.4 要求除 FINGERPRINT 外一律忽略） | `src/p2p/stun_message.cpp` 视图解析；`src/p2p/turn_rfc.cpp` `HandleCreatePermission` | ✅ 已修（2026-11-28）：视图记录首个 M-I 起始偏移作为属性扫描右边界，`attribute_count/attribute_at/find` 不再暴露 M-I 及其后属性；`Authenticate` 改用 `has_message_integrity()/message_integrity_length()`。用例 8（M-I 后追加 127.0.0.2）→ 修复后 `permissions_created==1` 且越权下行被丢弃；变异（不截断）→ `permissions_created==2` 且越权数据到达（红）。 |
+| C63 | **p2p** | P1-2（D 维第 4 轮）：客户端 `Transact()` 与 `RecvFrom()` 共用 `m_recv_buffer` 与同一个读端，`Refresh` 与 `RecvFrom` 并发时互相抢包（丢数据）+ 数据竞争（UB）；P2-1：`GrantedLifetime` 未抬到 default 600 s（RFC 5766 §6.2/§7.2 要求 `max(default, min(req,max))`） | `src/p2p/turn_rfc.cpp` `Transact`/`RecvFrom`/`GrantedLifetime`；`include/go2cpp/p2p/turn_rfc.hpp` | ✅ 已修（2026-11-28）：`Transact` 独占读端（`m_control_reading` + `m_read_mutex`）+ 独立 `m_control_buffer`，期间数据包按序入 `m_pending_data`（有界），`RecvFrom` 暂停读 socket 并优先消费队列；写端 `m_send_mutex`。并发用例（Refresh×500 + 1e4 包）10284 checks/0 failures、TSan 0 报告；变异（控制面丢包）151/10000 红。lifetime 改为 `max(default, min(req,max))`，用例 14 三档断言；变异（删 default 下限）红。 |
 
 **统计更新**：31 模块共发现正确性/安全问题 **36 条**（P0/需修 6 + P1 11 + P2 12 + P3 7）；
 性能问题 10 项（明确差距 5 + 无基准 5）。
@@ -183,6 +186,8 @@
 | C59 | p2p | ✅ | T2-3 公网 coturn 互操作：首包带 M-I 缺 NONCE 被 coturn 判 400；改为 REALM+NONCE 齐备才签名（turn_rfc.cpp:2196），probe ALLOCATE_OK/REFRESH_OK；变异 key 少冒号→401 红、旧 can_sign→400 红，均还原绿 |
 | C60 | media | ✅ | 测试侧 flaky：UDP 回环不保证顺序，`test_audio.cpp:1243` 的「序号严格递增」断言改为「序号集合恰为 0..999（不丢不重）」；`media_test_audio` 10/10（409355 checks）、`ctest -R media` 23/23 连续 6 轮；变异（丢 `seq=500`）2 红 → 还原绿 |
 | C61 | media | ✅ | D-2：MJPEG/MPEG-4 同实例连续编码第 2 帧 EPERM；根因 = `frame_id` 当 pts 非单调（uint32 回绕），改为内部单调 `next_pts_++` + send 后 drain 到 EAGAIN；`TestContinuousRandomFrames` 10 帧随机全过（PSNR 33.97/39.42 dB），4737 checks 全绿；pts 变异 2 failures 红→绿；drain-only 变异不红（一帧一包） |
+| C62 | p2p | ✅ | D 维 P1-1：M-I 之后属性必须忽略；视图以首个 M-I 为属性边界，`Authenticate` 用专用 M-I 访问器。用例 8 尾部追加 127.0.0.2 → 修复后只装 1 条 permission、越权下行丢弃；变异（不截断）2 红 → 还原绿 |
+| C63 | p2p | ✅ | D 维 P1-2 + P2-1：`Transact` 独占读端 + 独立缓冲 + 数据面包队列，`RecvFrom` 事务期间暂停并优先消费队列；并发 Refresh×500 + 1e4 包 10284 checks/0 failures、TSan 0 报告；变异（丢包）151/10000 红。lifetime = max(default, min(req,max))，1/100/3600/0 → 600/600/3600/600；变异（删下限）红 |
 
 ### 性能（10 项）
 

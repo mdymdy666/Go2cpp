@@ -67,3 +67,18 @@
 
 - 审查 **21 项**：✅ 15、❌ 4（P1×2、P2×1、P3×1）、⚠ 2（P3×3，4.4 含两子项）；**P0=0 / P1=2 / P2=1 / P3=4**，**未达「零 P1」**，D 维不能以既有两份报告结项。
 - 局限：未跑构建/测试与真实注入实验；2.2 为静态推导（RFC 5389 §15.4 要求忽略 M-I 后属性），建议补红绿用例。
+
+
+## 8. 修复结论（2026-11-28，修复 agent 追加）
+
+> §1–§7 的审查结论保留为历史记录；三项缺陷均已修复并给出红→绿与变异证据。
+
+| 缺陷 | 状态 | 修法（file:line） | 验证 |
+|---|---|---|---|
+| P1-1 M-I 之后属性未忽略 | ✅ 已修 | `StunMessageView` 记录首个 MESSAGE-INTEGRITY 的起始偏移（`include/go2cpp/p2p/stun_message.hpp` `m_attributes_end` + `src/p2p/stun_message.cpp` 解析循环），`attribute_count()/attribute_at()/find()` 一律止于 M-I；`Authenticate` 改用新增的 `has_message_integrity()/message_integrity_length()`（M-I 不再出现在属性列表，避免误判「缺少 M-I」） | `tests/p2p/test_turn_permission.cpp` 用例 8：合法 CreatePermission 的 M-I 后追加 XOR-PEER-ADDRESS=127.0.0.2（同步改 length，HMAC 仍通过）→ 修复后 `permissions_created==1`、127.0.0.2 下行被丢弃、127.0.0.1 正常转发；变异（`attributes_end = length`）→ `permissions_created==2` 且越权数据到达（红） |
+| P1-2 Transact/RecvFrom 共用接收缓冲与读端 | ✅ 已修 | `Transact` **独占读端**：置 `m_control_reading` 后全程持有 `m_read_mutex`，使用独立 `m_control_buffer`；事务期间读到的数据包按到达顺序入 `m_pending_data`（有界 4096）。`RecvFrom` 在事务期间暂停读 socket、优先消费队列（取读锁前后各消费一次，避免乱序），单次 recv 20 ms 分片保证控制面及时拿到读端；写端新增 `m_send_mutex` | `tests/p2p/test_turn_allocate.cpp` 用例 13：并发 `Refresh(600)`×500 + `RecvFrom` 接收 1e4 包 → `checks=10284 failures=0`（3.5 s，无丢包/不乱序）；变异（控制面丢弃事务期间数据包）→ 收到 151/10000（红）；TSan（`-fsanitize=thread` + `setarch -R`）**0 报告**（10284 checks 全过） |
+| P2-1 授予 lifetime 未抬到 default(600) | ✅ 已修 | `GrantedLifetime` 改为 `max(default, min(req, max))`（`src/p2p/turn_rfc.cpp`，0 仍走默认值分支） | `tests/p2p/test_turn_allocate.cpp` 用例 14：请求 1/100/3600/0 → 授予 600/600/3600/600；变异（删除 default 下限）→ 1→1、100→100（红） |
+
+验证汇总（`.build-p1`，HEAD `61616f8` + 本地修复）：`ctest -R "p2p|turn"` **15/15 通过**
+（`p2p_test_turn_public` 无公网 coturn 环境，按设计显式 SKIP）；`p2p_test_turn_allocate`
+**10284 checks / 0 failures**、`p2p_test_turn_permission` **267 checks / 0 failures**。

@@ -875,10 +875,11 @@ std::optional<StunMessage> ParseStunMessage(const void* data, std::size_t length
 std::size_t StunMessageView::attribute_count() const noexcept {
     std::size_t count = 0;
     std::size_t offset = kStunHeaderSize;
-    while (offset + 4 <= m_length) {
+    // 边界是「首个 M-I 起点」：M-I 及其后的属性一律不计入（RFC 5389 §15.4）。
+    while (offset + 4 <= m_attributes_end) {
         const std::uint16_t length = ReadU16(m_data + offset + 2);
         offset += 4 + ((static_cast<std::size_t>(length) + 3U) & ~std::size_t{3});
-        if (offset > m_length) {
+        if (offset > m_attributes_end) {
             return count;
         }
         ++count;
@@ -892,10 +893,10 @@ bool StunMessageView::attribute_at(std::size_t index, StunAttributeView* out) co
     }
     std::size_t offset = kStunHeaderSize;
     std::size_t current = 0;
-    while (offset + 4 <= m_length) {
+    while (offset + 4 <= m_attributes_end) {
         const std::uint16_t type = ReadU16(m_data + offset);
         const std::uint16_t length = ReadU16(m_data + offset + 2);
-        if (offset + 4 + length > m_length) {
+        if (offset + 4 + length > m_attributes_end) {
             return false;
         }
         if (current == index) {
@@ -915,10 +916,10 @@ bool StunMessageView::find(std::uint16_t type, StunAttributeView* out) const noe
         return false;
     }
     std::size_t offset = kStunHeaderSize;
-    while (offset + 4 <= m_length) {
+    while (offset + 4 <= m_attributes_end) {
         const std::uint16_t current_type = ReadU16(m_data + offset);
         const std::uint16_t length = ReadU16(m_data + offset + 2);
-        if (offset + 4 + length > m_length) {
+        if (offset + 4 + length > m_attributes_end) {
             return false;
         }
         if (current_type == type) {
@@ -1047,6 +1048,11 @@ std::optional<StunMessageView> ParseStunMessageView(const void* data, std::size_
         return std::nullopt;
     }
     // 严格校验 TLV 结构与 4 字节对齐填充（保持与原解析器一致的拒绝语义）。
+    // 同时记录首个 MESSAGE-INTEGRITY 的起始偏移：RFC 5389 §15.4 规定其后
+    // 除 FINGERPRINT 外的属性必须忽略，业务层只能看到 M-I 之前的属性。
+    std::size_t attributes_end = length;
+    bool integrity_seen = false;
+    std::uint16_t integrity_length = 0;
     std::size_t offset = kStunHeaderSize;
     while (offset < length) {
         if (offset + 4 > length) {
@@ -1055,7 +1061,13 @@ std::optional<StunMessageView> ParseStunMessageView(const void* data, std::size_
             }
             return std::nullopt;
         }
+        const std::uint16_t attribute_type = ReadU16(bytes + offset);
         const std::uint16_t attribute_length = ReadU16(bytes + offset + 2);
+        if (!integrity_seen && attribute_type == kStunAttributeMessageIntegrity) {
+            attributes_end = offset;
+            integrity_seen = true;
+            integrity_length = attribute_length;
+        }
         offset += 4;
         if (attribute_length > length - offset) {
             if (error != nullptr) {
@@ -1079,6 +1091,9 @@ std::optional<StunMessageView> ParseStunMessageView(const void* data, std::size_
     view.m_method = DecodeStunMethod(type);
     view.m_klass = DecodeStunClass(type);
     view.m_transaction_id = bytes + 8;
+    view.m_attributes_end = attributes_end;
+    view.m_has_integrity = integrity_seen;
+    view.m_integrity_length = integrity_length;
     return view;
 }
 

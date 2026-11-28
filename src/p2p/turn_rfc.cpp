@@ -41,6 +41,32 @@ using Clock = std::chrono::steady_clock;
 constexpr int kPollTimeoutMs = 100;
 /// 单个 UDP 数据报上限（含 STUN 头）。
 constexpr std::size_t kMaxDatagramBytes = 65536;
+/// 控制面/数据面交替读同一 socket 的时间片上限：保证控制面事务能在
+/// 有限时间内独占读端（数据面单次 recv 最多阻塞这么久就会让出）。
+constexpr std::chrono::milliseconds kRecvSlice{20};
+/// 控制面事务期间暂存的数据面包上限（有界队列，队满丢最旧）。
+constexpr std::size_t kMaxPendingDataPackets = 4096;
+/// DecodeDataPlaneDatagram 的返回哨兵：容量不足 / 该报文不可交付。
+constexpr int kDataPlaneCapacityError = -1;
+constexpr int kDataPlaneDrop = -2;
+
+/// 判断收到的数据报是否属于数据面载荷（ChannelData 或 Data indication）。
+bool LooksLikeDataPlane(const std::uint8_t* data, std::size_t length) {
+    if (length < 4) {
+        return false;
+    }
+    if (data[0] >= 0x40U && data[0] <= 0x7FU) {
+        const std::size_t payload_length = static_cast<std::size_t>(
+            (static_cast<std::uint16_t>(data[2]) << 8U) | data[3]);
+        return payload_length <= length - 4U;
+    }
+    if (length < kStunHeaderSize) {
+        return false;
+    }
+    const auto view = ParseStunMessageView(data, length);
+    return view.has_value() && view->method() == kTurnMethodData &&
+           view->klass() == StunClass::kIndication;
+}
 
 std::string SocketErrorText(const std::string& what, int error_number) {
     return what + " 失败: " + platform::LastErrorMessage(error_number);
@@ -1013,9 +1039,10 @@ private:
     AuthStatus Authenticate(const StunMessageView& view, const std::uint8_t* raw,
                             std::size_t length, AuthContext* context) {
         // step1: 没有 M-I 的请求一律 401（TURN 不允许匿名中继）。
-        StunAttributeView integrity;
-        if (!view.find(kStunAttributeMessageIntegrity, &integrity) ||
-            integrity.length != kStunMessageIntegritySize) {
+        //        注意：M-I 不参与 view 的属性扫描（RFC 5389 §15.4：其后的
+        //        属性必须忽略），存在性用专门的只读访问器判断。
+        if (!view.has_message_integrity() ||
+            view.message_integrity_length() != kStunMessageIntegritySize) {
             return AuthStatus::kMissingIntegrity;
         }
         // step2: USERNAME/REALM 必须存在；缺任何一个都按「未鉴权」处理。
@@ -1050,12 +1077,17 @@ private:
         return AuthStatus::kOk;
     }
 
-    /// 把请求的 lifetime 请求值收敛到 [1, max_lifetime]；0 表示「用默认值」。
+    /// 把请求的 lifetime 收敛到 [1, max_lifetime]；0 表示「用默认值」。
+    /// RFC 5766 §6.2/§7.2：授予值不得低于默认 lifetime（默认 600 s）。
+    /// 实现为 max(default, min(req, max))：服务端回显短 lifetime 时抬到默认值，
+    /// 否则客户端会以「已被授予」的短租约提前丢流。
     std::uint32_t GrantedLifetime(std::uint32_t requested) const {
-        std::uint32_t value =
-            requested == 0 ? m_config.default_lifetime_seconds : requested;
+        const std::uint32_t default_lifetime =
+            std::max<std::uint32_t>(m_config.default_lifetime_seconds, 1);
+        std::uint32_t value = requested == 0 ? default_lifetime : requested;
         value = std::max<std::uint32_t>(value, 1);
         value = std::min(value, m_config.max_lifetime_seconds);
+        value = std::max(value, default_lifetime);
         return value;
     }
 
@@ -1999,6 +2031,7 @@ TurnServerStats TurnServer::stats() const { return m_impl->stats(); }
 TurnClient::TurnClient(DatagramTransport* transport, TurnClientConfig config)
     : m_transport(transport), m_config(std::move(config)) {
     m_recv_buffer.resize(kMaxDatagramBytes);
+    m_control_buffer.resize(kMaxDatagramBytes);
     m_realm = m_config.realm;
 }
 
@@ -2073,6 +2106,10 @@ void TurnClient::ForgetAllocation() {
  *
  * ## 并发/失败语义
  * - 调用方必须持有 `m_mutex`（控制面串行）；
+ * - **独占读端**：事务期间置 `m_control_reading` 并持 `m_read_mutex`，
+ *   数据面 `RecvFrom` 暂停读 socket，二者不会并发调用 transport->RecvFrom；
+ * - 使用独立的 `m_control_buffer`；事务期间读到的数据面包入 `m_pending_data`，
+ *   由 `RecvFrom` 按到达顺序消费（并发 Refresh 不丢包）；
  * - 超时返回 false 且 `response` 不变；
  * - 零长度/畸形包被丢弃，不会导致死循环（受 deadline 约束）。
  */
@@ -2085,15 +2122,32 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
         }
         return false;
     }
-    // step1: 发送请求。
-    if (!m_transport->SendTo(m_config.server, wire.data(), wire.size())) {
-        if (error != nullptr) {
-            *error = "发送 TURN 请求失败";
+    // step1: 独占读端（P1-2 修复）。控制面与数据面共用同一个 socket：
+    //        先置 m_control_reading 让数据面 RecvFrom 暂停读取，再拿读端互斥量，
+    //        保证本事务期间没有第二个线程调用 transport->RecvFrom。
+    //        guard 覆盖所有提前返回路径；它与 read_lock 的析构顺序保证
+    //        「先解锁、再清标志」。
+    struct ReadOwnerGuard {
+        std::atomic<bool>& flag;
+        ~ReadOwnerGuard() { flag.store(false, std::memory_order_release); }
+    };
+    ReadOwnerGuard read_owner{m_control_reading};
+    m_control_reading.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> read_lock(m_read_mutex);
+    // step2: 发送请求；写端与数据面 SendTo 共用 socket，必须串行。
+    {
+        std::lock_guard<std::mutex> send_lock(m_send_mutex);
+        if (!m_transport->SendTo(m_config.server, wire.data(), wire.size())) {
+            if (error != nullptr) {
+                *error = "发送 TURN 请求失败";
+            }
+            return false;
         }
-        return false;
     }
     m_packets_sent.fetch_add(1);
-    // step2: 在超时窗口内等待匹配响应。
+    // step3: 在超时窗口内等待匹配响应。本事务使用独立的 m_control_buffer，
+    //        绝不复用数据面的 m_recv_buffer；期间读到的数据面包按到达顺序
+    //        入队，事务结束后由 RecvFrom 消费，因此并发 Refresh 不会丢包。
     const Clock::time_point deadline = Clock::now() + m_config.request_timeout;
     while (Clock::now() < deadline) {
         auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
@@ -2101,9 +2155,10 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
         if (remaining.count() < 1) {
             remaining = std::chrono::milliseconds(1);
         }
+        const auto slice = (std::min)(remaining, kRecvSlice);
         Endpoint source;
-        const int received =
-            m_transport->RecvFrom(&source, m_recv_buffer.data(), m_recv_buffer.size(), remaining);
+        const int received = m_transport->RecvFrom(&source, m_control_buffer.data(),
+                                                   m_control_buffer.size(), slice);
         if (received <= 0) {
             // 0 = 本轮超时（回到 while 条件）；<0 = 传输层不可用，直接失败。
             if (received < 0) {
@@ -2114,11 +2169,20 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
         if (source != m_config.server) {
             continue;
         }
+        if (static_cast<std::size_t>(received) < 4U) {
+            continue;
+        }
+        // step4a: 数据面报文（ChannelData / Data indication）入队交给 RecvFrom；
+        //         控制面绝不能把数据包当垃圾丢掉（并发 Refresh 丢包的根因）。
+        if (LooksLikeDataPlane(m_control_buffer.data(), static_cast<std::size_t>(received))) {
+            QueuePendingData(source, m_control_buffer.data(), static_cast<std::size_t>(received));
+            continue;
+        }
         if (static_cast<std::size_t>(received) < kStunHeaderSize) {
             continue;
         }
-        // step3: 只接受本事务的 Success/Error。
-        auto parsed = ParseStunMessage(m_recv_buffer.data(), static_cast<std::size_t>(received));
+        // step4b: 只接受本事务的 Success/Error。
+        auto parsed = ParseStunMessage(m_control_buffer.data(), static_cast<std::size_t>(received));
         if (!parsed.has_value()) {
             continue;
         }
@@ -2129,10 +2193,10 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
             parsed->klass != StunClass::kErrorResponse) {
             continue;
         }
-        // step4: 拷原始线格式与解析结果（M-I 需要线上字节与回填后的 length）。
+        // step5: 拷原始线格式与解析结果（M-I 需要线上字节与回填后的 length）。
         response->message = std::move(*parsed);
-        response->wire.assign(m_recv_buffer.begin(),
-                              m_recv_buffer.begin() + static_cast<std::ptrdiff_t>(received));
+        response->wire.assign(m_control_buffer.begin(),
+                              m_control_buffer.begin() + static_cast<std::ptrdiff_t>(received));
         m_packets_received.fetch_add(1);
         return true;
     }
@@ -2141,7 +2205,6 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
     }
     return false;
 }
-
 /**
  * @brief 申请 relay 端点：可能先走一次 401 挑战，再带 M-I 重发。
  *
@@ -2625,8 +2688,11 @@ bool TurnClient::SendTo(const Endpoint& peer, const void* data, std::size_t leng
     if (wire.empty()) {
         return false;
     }
-    if (!m_transport->SendTo(m_config.server, wire.data(), wire.size())) {
-        return false;
+    {
+        std::lock_guard<std::mutex> send_lock(m_send_mutex);
+        if (!m_transport->SendTo(m_config.server, wire.data(), wire.size())) {
+            return false;
+        }
     }
     m_packets_sent.fetch_add(1);
     return true;
@@ -2650,6 +2716,9 @@ bool TurnClient::SendTo(const Endpoint& peer, const void* data, std::size_t leng
  *
  * ## 并发/失败语义
  * - 允许与 `SendTo` 分属两个线程；同一个 `RecvFrom` 不应并发调用（唯一读端）；
+ * - 控制面 `Transact` 进行期间暂停读 socket，先消费 `m_pending_data` 里由
+ *   控制面代收的数据包（保持到达顺序，不丢包）；单次等待按 20 ms 分片，
+ *   保证控制事务能及时拿到读端且不改变调用方总超时；
  * - `m_channels_mutex` 只在查映射时短暂持有；
  * - 使用成员接收缓冲（非栈上 64KB），超时/错误时不修改调用方缓冲。
  */
@@ -2663,91 +2732,172 @@ int TurnClient::RecvFrom(Endpoint* peer, void* buffer, std::size_t capacity,
     }
     const Clock::time_point deadline = Clock::now() + timeout;
     while (true) {
-        std::chrono::milliseconds wait = timeout;
+        // step1: 先消费控制面事务期间读到的数据包（保持到达顺序，不丢包）。
+        const int pending = DeliverPendingData(peer, buffer, capacity);
+        if (pending == kDataPlaneCapacityError) {
+            return -1;
+        }
+        if (pending > 0) {
+            m_packets_received.fetch_add(1);
+            return pending;
+        }
+        // pending == 0：队列空；kDataPlaneDrop：该包不可交付，继续下一轮。
+        // step2: 计算本次等待片。数据面也按 kRecvSlice 分片，保证控制面事务
+        //        能在有限时间内拿到读端；调用方的总超时语义不变。
+        std::chrono::milliseconds wait = kRecvSlice;
         if (timeout.count() >= 0) {
             const auto remaining =
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
             if (remaining.count() <= 0) {
                 return 0;
             }
-            wait = remaining;
+            wait = (std::min)(remaining, kRecvSlice);
+        }
+        // step3: 控制面正在独占读端：暂停读 socket（数据包留在内核缓冲），
+        //        只做 1 ms 短睡眠；控制事务是毫秒级，不会破坏总超时语义。
+        if (m_control_reading.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        // step4: 取读端并双重检查：与 Transact 互斥，绝不同时调用 RecvFrom。
+        std::unique_lock<std::mutex> read_lock(m_read_mutex, std::defer_lock);
+        if (!read_lock.try_lock()) {
+            // 读端被控制面占用：短睡眠后重试（阻塞等待会破坏总超时语义）。
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (m_control_reading.load(std::memory_order_acquire)) {
+            continue;
+        }
+        // 二次消费：等待读端期间控制面可能已把数据包入队；必须先交付这些
+        // 先到的包，再读 socket，否则「后到的包先交付」会破坏顺序。
+        const int pending_after_lock = DeliverPendingData(peer, buffer, capacity);
+        if (pending_after_lock == kDataPlaneCapacityError) {
+            return -1;
+        }
+        if (pending_after_lock > 0) {
+            m_packets_received.fetch_add(1);
+            return pending_after_lock;
+        }
+        if (pending_after_lock != 0) {
+            continue;  // 该包不可交付（kDataPlaneDrop）：让出读端后继续循环。
         }
         Endpoint source;
         const int received =
             m_transport->RecvFrom(&source, m_recv_buffer.data(), m_recv_buffer.size(), wait);
+        read_lock.unlock();
         if (received <= 0) {
             return received;
         }
         if (source != m_config.server) {
             continue;
         }
-        if (received < 4) {
-            continue;
-        }
-        // step1: ChannelData（首字节 0x40–0x7F）必须在 STUN 头长度检查之前分流：
-        //        一个 4 字节空帧也是合法 ChannelData，不是截断的 STUN 包。
-        const std::uint8_t first = m_recv_buffer[0];
-        if (first >= 0x40U && first <= 0x7FU) {
-            const std::uint16_t channel = static_cast<std::uint16_t>(
-                (static_cast<std::uint16_t>(m_recv_buffer[0]) << 8U) | m_recv_buffer[1]);
-            const std::size_t payload_length = static_cast<std::size_t>(
-                (static_cast<std::uint16_t>(m_recv_buffer[2]) << 8U) | m_recv_buffer[3]);
-            if (payload_length > static_cast<std::size_t>(received) - 4U) {
-                continue;
-            }
-            if (payload_length == 0) {
-                continue;  // 空帧与「超时返回 0」冲突，直接丢弃。
-            }
-            Endpoint bound;
-            {
-                std::lock_guard<std::mutex> lock(m_channels_mutex);
-                const auto entry = m_channels.find(channel);
-                if (entry == m_channels.end()) {
-                    continue;  // 未知 channel（可能是旧绑定）：丢弃继续等。
-                }
-                bound = entry->second;
-            }
-            if (payload_length > capacity) {
-                return -1;
-            }
-            if (buffer != nullptr) {
-                std::memcpy(buffer, m_recv_buffer.data() + 4, payload_length);
-            }
-            if (peer != nullptr) {
-                *peer = bound;
-            }
-            m_packets_received.fetch_add(1);
-            return static_cast<int>(payload_length);
-        }
-        if (static_cast<std::size_t>(received) < kStunHeaderSize) {
-            continue;
-        }
-        // step2: STUN 路径只接受来自 server 的 Data indication。
-        const auto view =
-            ParseStunMessageView(m_recv_buffer.data(), static_cast<std::size_t>(received));
-        if (!view.has_value()) {
-            continue;
-        }
-        if (view->method() != kTurnMethodData ||
-            view->klass() != StunClass::kIndication) {
-            continue;
-        }
-        StunAttributeView data;
-        if (!view->find(kStunAttributeData, &data)) {
-            continue;
-        }
-        if (data.length > capacity) {
+        const int decoded = DecodeDataPlaneDatagram(m_recv_buffer.data(),
+                                                    static_cast<std::size_t>(received), peer,
+                                                    buffer, capacity);
+        if (decoded == kDataPlaneCapacityError) {
             return -1;
         }
-        if (data.length > 0 && buffer != nullptr) {
-            std::memcpy(buffer, data.value, data.length);
+        if (decoded > 0) {
+            m_packets_received.fetch_add(1);
+            return decoded;
         }
-        if (peer != nullptr) {
-            *peer = view->GetAddress(kStunAttributeXorPeerAddress, true).value_or(Endpoint());
-        }
-        m_packets_received.fetch_add(1);
-        return static_cast<int>(data.length);
+        // kDataPlaneDrop：非数据面 / 空帧 / 未知 channel，丢弃继续等。
     }
 }
 
+int TurnClient::DecodeDataPlaneDatagram(const std::uint8_t* data, std::size_t length,
+                                        Endpoint* peer, void* buffer, std::size_t capacity) {
+    if (length < 4) {
+        return kDataPlaneDrop;
+    }
+    // step1: ChannelData（首字节 0x40–0x7F）必须在 STUN 头长度检查之前分流：
+    //        一个 4 字节空帧也是合法 ChannelData，不是截断的 STUN 包。
+    const std::uint8_t first = data[0];
+    if (first >= 0x40U && first <= 0x7FU) {
+        const std::uint16_t channel = static_cast<std::uint16_t>(
+            (static_cast<std::uint16_t>(data[0]) << 8U) | data[1]);
+        const std::size_t payload_length = static_cast<std::size_t>(
+            (static_cast<std::uint16_t>(data[2]) << 8U) | data[3]);
+        if (payload_length > length - 4U) {
+            return kDataPlaneDrop;
+        }
+        if (payload_length == 0) {
+            return kDataPlaneDrop;  // 空帧与「超时返回 0」冲突，直接丢弃。
+        }
+        Endpoint bound;
+        {
+            std::lock_guard<std::mutex> lock(m_channels_mutex);
+            const auto entry = m_channels.find(channel);
+            if (entry == m_channels.end()) {
+                return kDataPlaneDrop;  // 未知 channel（可能是旧绑定）：丢弃。
+            }
+            bound = entry->second;
+        }
+        if (payload_length > capacity) {
+            return kDataPlaneCapacityError;
+        }
+        if (buffer != nullptr) {
+            std::memcpy(buffer, data + 4, payload_length);
+        }
+        if (peer != nullptr) {
+            *peer = bound;
+        }
+        return static_cast<int>(payload_length);
+    }
+    // step2: STUN 路径只接受来自 server 的 Data indication。
+    if (length < kStunHeaderSize) {
+        return kDataPlaneDrop;
+    }
+    const auto view = ParseStunMessageView(data, length);
+    if (!view.has_value() || view->method() != kTurnMethodData ||
+        view->klass() != StunClass::kIndication) {
+        return kDataPlaneDrop;
+    }
+    StunAttributeView attribute;
+    if (!view->find(kStunAttributeData, &attribute)) {
+        return kDataPlaneDrop;
+    }
+    if (attribute.length > capacity) {
+        return kDataPlaneCapacityError;
+    }
+    if (attribute.length == 0) {
+        return kDataPlaneDrop;
+    }
+    if (buffer != nullptr) {
+        std::memcpy(buffer, attribute.value, attribute.length);
+    }
+    if (peer != nullptr) {
+        *peer = view->GetAddress(kStunAttributeXorPeerAddress, true).value_or(Endpoint());
+    }
+    return static_cast<int>(attribute.length);
+}
+
+int TurnClient::DeliverPendingData(Endpoint* peer, void* buffer, std::size_t capacity) {
+    PendingDatagram packet;
+    {
+        std::lock_guard<std::mutex> lock(m_pending_mutex);
+        if (m_pending_data.empty()) {
+            return 0;
+        }
+        packet = std::move(m_pending_data.front());
+        m_pending_data.pop_front();
+    }
+    return DecodeDataPlaneDatagram(packet.bytes.data(), packet.bytes.size(), peer, buffer,
+                                   capacity);
+}
+
+void TurnClient::QueuePendingData(const Endpoint& source, const std::uint8_t* data,
+                                  std::size_t length) {
+    PendingDatagram packet;
+    packet.source = source;
+    packet.bytes.assign(data, data + length);
+    std::lock_guard<std::mutex> lock(m_pending_mutex);
+    // 有界队列：极端「长时间控制事务 + 持续数据流」时丢最旧包，避免内存无界
+    // 增长；正常 Refresh 是毫秒级，4096 包远不会触发。
+    if (m_pending_data.size() >= kMaxPendingDataPackets) {
+        m_pending_data.pop_front();
+    }
+    m_pending_data.push_back(std::move(packet));
+}
 }  // namespace go2cpp::p2p
