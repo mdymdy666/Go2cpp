@@ -2150,13 +2150,15 @@ bool TurnClient::Transact(const std::vector<std::uint8_t>& wire,
  *         false：**不要**发送数据。
  *
  * ## 定位
- * 客户端进入中继态的唯一入口。`realm` 为空时首包不带凭据（无 M-I），
- * 从 401 的 REALM/NONCE 学习后用同一 user/password 重发；这是最小可用的
- * 401 处理，不是完整的 nonce 生命周期协商（无 438/轮换）。
+ * 客户端进入中继态的唯一入口。首包**总是**不带凭据（无 USERNAME/REALM/
+ * NONCE/M-I），从 401 的 REALM/NONCE 学习后才带 M-I 重发；即使配置了
+ * `realm` 也不能提前签名——coturn 对「有 M-I 但无 NONCE」的 Allocate 回
+ * 400（不是 438），这是互操作缺陷的根因。
  *
  * ## 步骤
  * step1. 已分配则幂等返回；缺少 username/password 直接报错（标准 TURN 必需）；
- * step2. 每轮按当前 realm 决定是否签名，构造 Allocate 并 `Transact()`；
+ * step2. 每轮按「REALM 与 NONCE 是否都已知」决定是否签名，构造 Allocate 并
+ *        `Transact()`；
  * step3. Error 响应：401 学习 REALM/NONCE 后重试，其它错误直接失败；
  * step4. Success 响应：校验 M-I、解析 XOR-RELAYED-ADDRESS/XOR-MAPPED-ADDRESS/
  *        LIFETIME，写入成员并置 allocated。
@@ -2187,8 +2189,11 @@ bool TurnClient::Allocate(std::string* error) {
     const int attempts = std::max(1, m_config.allocate_attempts);
     std::string last_error = "未收到响应";
     for (int attempt = 0; attempt < attempts; ++attempt) {
-        // step2: 没有 realm 时发无 M-I 请求，服务端会用 401 挑战。
-        const bool can_sign = !m_realm.empty();
+        // step2: 只有同时持有 REALM 与 NONCE 才签名。coturn 4.6.1 对「带 M-I
+        //        但缺 NONCE」的 Allocate 回 400 Bad Request（不是 438），所以
+        //        「配置了 realm」不能作为签名条件；首包保持无凭据，等 401 挑战
+        //        补齐 NONCE 后再带 M-I 重发（RFC 5766 §4）。
+        const bool can_sign = !m_realm.empty() && !m_nonce.empty();
         const std::string key = can_sign ? DeriveKey(m_realm) : std::string();
         const auto transaction_id = MakeTurnTransactionId();
         std::string encode_error;

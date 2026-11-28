@@ -618,8 +618,9 @@ void TestUnknownUsername() {
         P2P_CHECK(ErrorCodeOf(no_integrity->message) == 401);
     }
     P2P_CHECK(server.allocation_count() == 0);
-    // 5 次 401：mallory 挑战 + mallory 带 M-I + 错误密码挑战 + 错误密码请求
-    // + 无 M-I 请求；alice/bob 的正确凭据走 438（首包 nonce 为空），不计 401。
+    // 此处 5 次 401：mallory 挑战 + mallory 带 M-I + 错误密码挑战 + 错误密码请求
+    // + 无 M-I 请求。alice/bob 在断言之后才发起（首包无凭据 → 401 → 带 M-I），
+    // 不计入此处；注意客户端不能带 M-I 缺 NONCE，否则 coturn 回 400。
     P2P_CHECK(server.stats().unauthorized_requests == 5);
 
     // step4: alice / bob 正确凭据各自成功。

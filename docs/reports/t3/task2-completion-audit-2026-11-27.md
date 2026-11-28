@@ -9,7 +9,7 @@
 | 步骤 | 判定 | 一句话 |
 |---|---|---|
 | 1 源码分析 | **完成** | 10 文件/4,531 行、6 领域全覆盖、7 篇两遍记录 |
-| 2 复现 | **部分** | 组件级 7 项 ✅；DTLS/VP8/H.264 逐帧/公网/互通未做 |
+| 2 复现 | **部分** | 组件级 8 项 ✅（DTLS 于 2026-11-28 T2-1 关闭）；VP8/H.264 逐帧/公网/互通未做 |
 | 3 模块化+两遍 | **部分** | 模块化✅基准✅；性能两遍仅 SRTP；正确性两遍❌ |
 | 4 检验 | **部分** | 全绿数字有；media 抽样 2/18、公网零测试 |
 
@@ -35,7 +35,7 @@
 | 能力 | 证据 | 判定 |
 |---|---|---|
 | STUN/ICE/TURN/打洞 | `include/go2cpp/p2p/` 14 头 + `src/p2p/` 16 源；RFC 5766 子集、ICE 提名、TCP 打洞、候选切换（`p2p-nat-traversal.md:11-25`） | ✅ |
-| DTLS 握手 | `dtls_transport.hpp` 为状态机 + **null 后端骨架**；`dtls_srtp.cpp:1-14` 仅 RFC 5764 §4.2 密钥导出 | ❌ |
+| DTLS 握手 | **2026-11-28 T2-1 已关闭**：`src/media/dtls_openssl.cpp` 用 libssl 做 DTLS 1.2 握手（PSK/证书），`SSL_export_keying_material("EXTRACTOR-dtls_srtp")` 导出 60 字节；无 OpenSSL 时回退 null 后端 | ✅ |
 | SRTP/SRTCP | `srtp.cpp:6-8` AES-128-CM + HMAC-SHA1-80（AES-NI+回退）；密钥来自注入，非 DTLS 协商 | ✅/⚠️ |
 | GCC/BWE | `twcc.hpp` + `gcc_controller.cpp` + `bento/net/bwe_gcc.cpp` 517 行（trendline/AIMD 有单测） | ✅ |
 | NACK/RTX/FEC | `rtx.cpp`（RFC 4585/4588）+ `bento/net/fec.cpp` 466 行；XOR FEC 默认关、跨 SFU 未做 | ✅ |
@@ -44,7 +44,7 @@
 | 公网穿透 | p2p 默认仅 host 候选、同机回环（`module/p2p.md:269`）；09 自认公网端点证明不了 TURN（`09:386-399`）；无公网实测 | ❌ |
 | 浏览器互通 | `webrtc-media.md` §9：「浏览器级互通与真实 DTLS/ICE 数据面仍未验证」 | ❌ |
 
-**判定：部分**——RTP/RTCP/SRTP/NACK/RTX/GCC/Pacer/jitter/SDP/SFU 到「单元+回环」；DTLS、VP8、H.264 逐帧、公网、浏览器互通未落地。
+**判定：部分**——RTP/RTCP/SRTP/DTLS 1.2/NACK/RTX/GCC/Pacer/jitter/SDP/SFU 到「单元+回环」；VP8、H.264 逐帧、公网、浏览器互通未落地。
 
 ## 3. 步骤 3：模块化 + 各两遍（部分）
 
@@ -77,10 +77,10 @@
 | 3 模块化+两遍 | **部分** |
 | 4 检验 | **部分** |
 
-**分开评**：文档侧 9 篇覆盖扎实、7 篇滚了两遍；代码侧只到「RTP/RTCP/SRTP/NACK/RTX/GCC/Pacer/jitter 单元+本机回环」；「真实 DTLS、VP8/H.264 逐帧、公网 ICE/TURN、浏览器互通」四件未做（`webrtc-media.md` §9/§10 自认）。
+**分开评**：文档侧 9 篇覆盖扎实、7 篇滚了两遍；代码侧只到「RTP/RTCP/SRTP/NACK/RTX/GCC/Pacer/jitter 单元+本机回环」；「VP8/H.264 逐帧、公网 ICE/TURN、浏览器互通」三件未做（真实 DTLS 已于 T2-1 关闭）（`webrtc-media.md` §9/§10 自认）。
 
 **未完成清单（可执行；第 5、6、7 项已于 2026-11-28 关闭，见 §6）**：
-1. DTLS 握手：`dtls_transport.hpp` 接 libssl 或自研，替换 null 后端；`media_test_dtls` 加握手用例。
+1. ~~DTLS 握手：`dtls_transport.hpp` 接 libssl 或自研，替换 null 后端；`media_test_dtls` 加握手用例。~~ **✅ 2026-11-28 T2-1 完成**：`src/media/dtls_openssl.cpp` + `tests/media/test_dtls_handshake.cpp`（PSK/证书握手、错误 PSK/篡改/指纹不符、双端 60B 导出一致；91 checks / 0 failures）。
 2. VP8 编解码 + H.264 逐帧封装（当前仅探测，`webrtc-media.md` §10.6）。
 3. 公网 ICE/TURN 实测（需 VPS/凭据；`09:386-399` 自认未证明）。
 4. 性能第二遍：jitter/STUN parse/bento frame 各优化+复测（模板 `28bd237`）。
@@ -120,3 +120,10 @@
   - demo 丢包（drop=2）：answerer `NACK sent for 1 seq(s): 1002`，offerer `retransmit seq=1002`，最终 10/10；
   - 变异：answerer `--psk=wrong-psk` → `decoded=0, srtp-failures=10, result FAIL`（红）；默认 PSK → 10/10（绿）。
 - 判定：**端到端 demo 骨架完成**（简化版）；真实 DTLS 握手、公网 ICE、浏览器互通仍未做，§2/§5 的「部分」结论不变。
+
+## 7. T2-3 公网 TURN 实测（2026-11-28，验证基线 f1edeeb；期间他人提交 5ea2320（webrtc demo），未触及 p2p/turn）
+
+- 服务器 `8.148.80.173:7443`（coturn 4.6.1，只读使用）自测 `turnutils_uclient` 20/20；客户端 `TurnClient::Allocate` 连公网返回 400 的缺陷已定位并修复。
+- 根因：配置 realm 后首包即带 M-I 但缺 NONCE，coturn 对「有 M-I 无 NONCE」回 **400**（非 401/438）；改为 REALM 与 NONCE 齐备才签名（`src/p2p/turn_rfc.cpp:2196`），首包裸请求 → 401 学习 → 带 M-I 重发。
+- 证据：probe → `ALLOCATE_OK relayed=8.148.80.173:55792 ... lifetime=600` + `REFRESH_OK` + `RELEASE_OK`；`.build-turn` 下 `ctest -R 'p2p|turn'` **12/12**；两项变异（key 少冒号 → 401 红；恢复旧 `can_sign` → 400 红）均还原绿。
+- 详见 `docs/reports/t3/t2-3-public-turn-2026-11-28.md`；§6「仍未做：公网 TURN」一项关闭（数据面公网连通仍未验证）。

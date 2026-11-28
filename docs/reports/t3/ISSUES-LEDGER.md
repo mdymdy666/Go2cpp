@@ -123,6 +123,8 @@
 | C34 | **compress** | P2×2（stored LEN 依赖调用方、uint32 偏移 >4GiB 回绕）；P3×2 | 报告 §1 | ✅ 已修（c7578b6；+34 checks） |
 | C35 | **hash** | P2×2（Sum 仅 assert 越界写、Crc32 可绑临时表悬垂） | 报告 §6 | ✅ 已修（543c8e8） |
 | C36 | **math** | P2/P3×7（Max/Min 7.5ns vs fmax 2.2ns、26 函数 out-of-line 1.4×、span 无断言等） | 报告 §1 | ✅ 已修（c8a7412+147a41f） |
+| C58 | **media** | P1：DTLS 只有状态机 + null 后端骨架，`Start()` 恒返回 `kPlatformUnsupported`，无法产生真实握手与 RFC 5764 密钥材料；`a=fingerprint` 无对端证书可比 | `src/media/dtls_transport.cpp`、`include/go2cpp/media/dtls_transport.hpp` | ✅ 已修（2026-11-28 T2-1）：新增 `src/media/dtls_openssl.cpp`（libssl DTLS 1.2，PSK/证书两种认证；`use_srtp` 协商；握手后按 RFC 8122 校验对端证书 SHA-256 指纹；`SSL_export_keying_material("EXTRACTOR-dtls_srtp", 60)` 双端一致）。公开接口不变（`DtlsConfig` 仅追加可选 `psk`/`certificate`，`DtlsTransport` 追加带默认实现的 `DrainOutgoing`）。**证据**：`tests/media/test_dtls_handshake.cpp` **91 checks / 0 failures**（PSK、证书、profile 协商、错误 PSK identity/key、篡改记录、指纹不符、状态错误）；`.build-dtls` `ctest -R 'dtls|media'` **22/22 passed**；变异（仅 client 侧 exporter label 改错）→ 4 failures 红 → 还原绿。无 OpenSSL 构建回退 null 后端（`DtlsBackendAvailable()` 为 false）。 |
+| C59 | **p2p** | P1：`TurnClient::Allocate` 在「配置了 realm、尚未拿到 NONCE」时首包带 M-I → coturn 4.6.1 回 400 Bad Request（标准 TURN 应先 401 学习 REALM/NONCE 再签名） | `src/p2p/turn_rfc.cpp:2196` | ✅ 已修（`can_sign = !m_realm.empty() && !m_nonce.empty()`；公网 probe ALLOCATE_OK/REFRESH_OK、p2p 12/12、变异红→绿；报告 `t2-3-public-turn-2026-11-28.md`） |
 
 **统计更新**：31 模块共发现正确性/安全问题 **36 条**（P0/需修 6 + P1 11 + P2 12 + P3 7）；
 性能问题 10 项（明确差距 5 + 无基准 5）。
@@ -173,6 +175,8 @@
 | C34 | compress | ✅ | c7578b6：stored 块 65535 分块 + 64 位位置（+34 checks，3 变异红） |
 | C35 | hash | ✅ | 543c8e8：SumBufferTooSmall（Release 检查）+ Crc32 临时表重载删除（变异 SIGSEGV/threw 红） |
 | C36 | math | ✅ | c8a7412（37 inline，Max 2.13→1.32ns、Sqrt 0.99× fmax，基准门禁变异红）+ 147a41f（P3 三项） |
+| C58 | media | ✅ | T2-1：新增 libssl DTLS 1.2 后端（PSK/证书握手 + RFC 5764 60B 导出 + RFC 8122 指纹校验）；`media_test_dtls_handshake` 91 checks/0 failures、`ctest -R 'dtls|media'` 22/22、exporter label 单侧变异 4 红→绿；公开接口不变，无 OpenSSL 回退 null 后端 |
+| C59 | p2p | ✅ | T2-3 公网 coturn 互操作：首包带 M-I 缺 NONCE 被 coturn 判 400；改为 REALM+NONCE 齐备才签名（turn_rfc.cpp:2196），probe ALLOCATE_OK/REFRESH_OK；变异 key 少冒号→401 红、旧 can_sign→400 红，均还原绿 |
 
 ### 性能（10 项）
 

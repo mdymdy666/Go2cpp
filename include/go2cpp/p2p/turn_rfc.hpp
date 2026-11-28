@@ -489,10 +489,11 @@ struct TurnClientConfig {
     std::string password;
     /**
      * @brief 已知 REALM；**可为空**。
-     * @details 为空时客户端先发不带 M-I 的 Allocate，从 401 响应里学习
-     *          REALM/NONCE 后用同一 user/password 重发（最多 `allocate_attempts`
-     *          轮）。非空时首包直接带凭据，但仍没有 NONCE：服务端会回
-     *          **438 Stale Nonce** 并签发一个，客户端学习后自动重发。
+     * @details 无论是否配置，客户端首包都不带凭据：先发无 M-I 的 Allocate，
+     *          从 401 响应学习 REALM/NONCE 后才用同一 user/password 重发
+     *          （最多 `allocate_attempts` 轮）。不能提前签名——coturn 4.6.1
+     *          对「带 M-I 但缺 NONCE」的 Allocate 回 **400 Bad Request**
+     *          （不是 438），提前签名会导致标准服务器互操作失败。
      */
     std::string realm;
     /// 请求的 allocation 生命周期（秒）；服务端可回落到更短的值。
