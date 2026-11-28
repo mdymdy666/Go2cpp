@@ -1,4 +1,4 @@
-# WebRTC 源码分析文档（v1）
+# WebRTC 源码分析文档（v2）
 
 > 状态：v1（第一遍，三份） · 建档日期：2026-11-12 · 作者：文档 agent（只读源码，未改任何代码）
 > 真树：WSL `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本）

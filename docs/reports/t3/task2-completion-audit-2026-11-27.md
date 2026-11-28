@@ -79,7 +79,7 @@
 
 **分开评**：文档侧 9 篇覆盖扎实、7 篇滚了两遍；代码侧只到「RTP/RTCP/SRTP/NACK/RTX/GCC/Pacer/jitter 单元+本机回环」；「真实 DTLS、VP8/H.264 逐帧、公网 ICE/TURN、浏览器互通」四件未做（`webrtc-media.md` §9/§10 自认）。
 
-**未完成清单（可执行）**：
+**未完成清单（可执行；第 5、6、7 项已于 2026-11-28 关闭，见 §6）**：
 1. DTLS 握手：`dtls_transport.hpp` 接 libssl 或自研，替换 null 后端；`media_test_dtls` 加握手用例。
 2. VP8 编解码 + H.264 逐帧封装（当前仅探测，`webrtc-media.md` §10.6）。
 3. 公网 ICE/TURN 实测（需 VPS/凭据；`09:386-399` 自认未证明）。
@@ -89,3 +89,34 @@
 7. 文档收尾：`README.md:1` v1→v2；09 补一轮复核。
 
 > 证据边界：未重跑测试/基准；数字均来自上述报告与台账。审查期间工作区仅未跟踪 `scripts/run_tunnel_pair.py`（他人文件，未动）。
+
+## 6. T2-5/6/7 收尾更新（2026-11-28，HEAD f1edeeb）
+
+> 本节关闭 §5「未完成清单」第 5/6/7 项；基线为独立构建 `.build-t267`（Release，`GO2CPP_WITH_MEDIA=ON`/`P2P=ON`），命令可复跑。
+
+| 项 | 原判定 | 现状 | 证据 |
+|---|---|---|---|
+| 5 正确性全量第二轮 | 未做 | **完成（子集）** | media `^media_` 20/20、4.02 s；p2p 11/11、8.27 s；首轮 media_capture 的 WSLg XWayland flaky 已定位（5 次复跑全绿）→ `t2-5-correctness-round2.md` |
+| 6 门禁：netem 可降级 | 未做 | **已有并验证** | `tests/bento/test_netem.sh` 6 条 `exit 77` 降级路径 + `Go2CppBento.cmake:894` `SKIP_RETURN_CODE 77`；`ctest -R netem` → `***Skipped`（no root/CAP_NET_ADMIN），0 failed |
+| 6 门禁：a3 bench 入标签 | 未做 | **完成** | `cmake/Go2CppTests.cmake:2367-2396` 新增 4 条 `LABELS bench` + `EXCLUDE_FROM_ALL`；`ctest -L bench -N` = 4，`ctest -L bench` 4/4（5.32 s）；裸 `ctest` 不跑 |
+| 7 文档收尾 | 未做 | **完成** | `README.md:1` v1→v2；`09-turn-relay-impl.md` 补「第二遍复核记录（2026-11-28）」 |
+
+- **口径修正**：任务书的「media 19 项 / p2p 10 项」是 11-27 数字；当前 HEAD 注册为 20/11（media 增 `media_t4_audit`；p2p 增 `p2p_test_relay_stop`）。
+- **仍未做**：DTLS 握手（他人修复中）、VP8/H.264 逐帧、公网 TURN、性能第二遍（jitter/STUN/bento frame）。
+
+## 6. 端到端 demo 骨架（2026-11-28，P0 增补）
+
+- 触发：用户最高优先「简单版等价实现，端到端可跑」；本节只记录新增 demo/测试，不改变 §1–§5 的审查判定。
+- 产物：
+  - `examples/webrtc_min/main.cpp`（CLI，`--role=offerer|answerer`）、`webrtc_min.hpp`（管线实现）、`run_demo.sh`（双进程复跑）；
+  - `tests/webrtc_e2e/test_min_e2e.cpp`（双线程 e2e）；
+  - `docs/reports/t3/webrtc-equivalent-design.md`（设计，80 行内）。
+- 管线：JSON-over-TCP 信令 → host 候选（`p2p::Candidate`）→ DTLS 占位（PSK + HMAC-SHA1 派生，`TODO(T2-1)`）
+  → SRTP（`media::SrtpSession`，AES128_CM_HMAC_SHA1_80）→ 8 kHz/16-bit PCM 正弦 → RTCP NACK/PLI
+  （`media::EncodeNackRtcp` + 裸 PLI 块）→ 固定码率 128 kbps + 丢包降级打印。
+- 验证（独立 `.build-webrtc`，`GO2CPP_WITH_TLS=OFF`，HEAD `f1edeeb`，2026-11-28）：
+  - `ctest -R webrtc` → **1/1 passed**（`webrtc_e2e`，checks=17 failures=0，0.79 s）；
+  - demo 基线（50 帧）：两端 exit 0，`decoded 50/50, mismatches=0, mse=0.000000`，PLI sent/recv=1/1；
+  - demo 丢包（drop=2）：answerer `NACK sent for 1 seq(s): 1002`，offerer `retransmit seq=1002`，最终 10/10；
+  - 变异：answerer `--psk=wrong-psk` → `decoded=0, srtp-failures=10, result FAIL`（红）；默认 PSK → 10/10（绿）。
+- 判定：**端到端 demo 骨架完成**（简化版）；真实 DTLS 握手、公网 ICE、浏览器互通仍未做，§2/§5 的「部分」结论不变。
