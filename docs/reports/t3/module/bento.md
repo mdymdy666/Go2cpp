@@ -732,3 +732,13 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 
 - 复跑：`g++ -std=c++17 -O2 -I include tests/bento/test_bwe_frame_bc.cpp src/bento/net/{bwe_gcc,frame}.cpp src/hash/crc32.cpp -o .build-bento4/bento_bwe_frame_bc && ./.build-bento4/bento_bwe_frame_bc`
 - 边界：新测试未注册进主仓 ctest（`cmake/Go2CppTests.cmake` 为共享文件，本轮无写权限）；Windows 侧未复跑。
+
+### 全模块 B/C 补做（2026-11-28，HEAD `479ef16`）
+
+> 核心 link/http/ws/omni/peer_hub + socks5/session_control；明细见 `../bento-bc-full-2026-11-28.md`。
+
+| 维度 | 缺口 | 补做 | 结果 |
+|---|---|---|---|
+| B | 此前只覆盖 BWE/帧 | `tests/bento/test_bento_bc_full.cpp`：7 子模块 × 4 类（①1e6 ②10 万随机 ③≥3 场景 ④混合+变异） | **33,648,043 checks / 0 failures**（9.82 s） |
+| C | 无逐子模块 5 轮 CV | `tests/bento/bench_bento_bc.cpp`，`taskset -c 2` n=5 | 帧头编/解 **1.158 / 2.083 ns**（CV 1.40% / 2.52%）、HTTP 解析 **264.006 ns**（0.29%）、SOCKS5 **78.511 ns**（1.00%）；对照 memcpy64 0.752 ns |
+| 变异 | — | 7 条：protocol/http/ws/omni/peer_hub/socks5/session 各 1 | 红 1–5 failures，还原后全 0；`git diff -- src/bento` 为空 |
