@@ -64,6 +64,24 @@ if (GO2CPP_WITH_MEDIA)
     target_link_libraries(go2cpp_media_bento_core PUBLIC Threads::Threads)
     set_target_properties(go2cpp_media_bento_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+    # --- libavcodec（真实视频编解码：H.264 / MJPEG / MPEG-4 / VP8）---
+    # 只链 libavcodec + libavutil；范围转换（limited↔full）是 video_codec.cpp 里的
+    # 自包含整数运算，不需要 libswscale。探测失败时 video_codec.cpp 编译成桩
+    # （Create* 返回 nullptr），测试 SKIP，其余 media 目标不受影响。
+    find_package(PkgConfig QUIET)
+    set(MEDIA_HAVE_FFMPEG FALSE)
+    if (PkgConfig_FOUND)
+        pkg_check_modules(MEDIA_FFMPEG QUIET libavcodec libavutil)
+        if (MEDIA_FFMPEG_FOUND)
+            set(MEDIA_HAVE_FFMPEG TRUE)
+        endif()
+    endif()
+    if (MEDIA_HAVE_FFMPEG)
+        message(STATUS "Media video codec: libavcodec ON (${MEDIA_FFMPEG_LIBRARIES})")
+    else()
+        message(STATUS "Media video codec: libavcodec OFF (video_codec.cpp is a stub; test SKIP)")
+    endif()
+
     # --- X11（采集）---
     find_path(MEDIA_X11_INCLUDE_DIR X11/Xlib.h)
     find_library(MEDIA_X11_LIBRARY X11)
@@ -92,6 +110,9 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/codec.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/codec_delta.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/ffmpeg_codec.cpp
+        # T2-2：libavcodec 真实编解码（H.264/MJPEG/MPEG-4/VP8 的 send_frame 路径）。
+        # 与上面的 ffmpeg_codec.cpp（子进程 H.264 桩）互不影响。
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/media/video_codec.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/capture_synthetic.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/transport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/render.cpp
@@ -155,6 +176,14 @@ if (GO2CPP_WITH_MEDIA)
     # error/IO 依赖，不会把 OpenSSL 带进 media 的链接面）。
     target_link_libraries(go2cpp_media PUBLIC go2cpp_media_bento_core go2cpp_hash
         Threads::Threads)
+
+    # T2-2：libavcodec 只在探测成功时链接/定义宏；PUBLIC 宏让测试能用
+    # `#if GO2CPP_WITH_FFMPEG` 决定「执行」还是 SKIP。
+    if (MEDIA_HAVE_FFMPEG)
+        target_include_directories(go2cpp_media PRIVATE ${MEDIA_FFMPEG_INCLUDE_DIRS})
+        target_link_libraries(go2cpp_media PUBLIC ${MEDIA_FFMPEG_LIBRARIES})
+        target_compile_definitions(go2cpp_media PUBLIC GO2CPP_WITH_FFMPEG=1)
+    endif()
 
     # 信令的 ICE 候选与 P2P 模块互转（candidate.hpp）。P2P 默认 ON；显式关掉时
     # 仍保留纯 SDP/候选逻辑，只是不提供 ToP2PCandidate/FromP2PCandidate。
@@ -227,7 +256,9 @@ if (GO2CPP_WITH_MEDIA)
             media_test_rtx
             media_test_rtcp
             media_test_pacer
-            media_test_t4_audit)
+            media_test_t4_audit
+            # T2-2：真实视频编解码（libavcodec；无 ffmpeg 时测试自身 SKIP）。
+            media_test_video_codec)
 
         add_executable(media_test_frame ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_frame.cpp)
         add_executable(media_test_codec ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_codec.cpp)
@@ -268,6 +299,9 @@ if (GO2CPP_WITH_MEDIA)
         # T4 audit: defect characterization + safety invariants (SRTP replay/ROC, jitter reanchor/truncation, SFU lifecycle, DTLS).
         add_executable(media_test_t4_audit
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_t4_media_audit.cpp)
+        # T2-2：H.264/MJPEG/MPEG-4/VP8 的 10 帧往返 + PSNR + 拒绝路径。
+        add_executable(media_test_video_codec
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_video_codec.cpp)
 
         if (WIN32)
             message(STATUS "Media pipeline: tests exclude capture/h264/audio on Windows (X11/sys-wait/audio runtime unavailable)")
