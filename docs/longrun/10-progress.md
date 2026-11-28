@@ -3573,3 +3573,17 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   `6099e5f7`（json-standalone 完善：install/export + find_package 验证、bench 重跑、Windows MinGW 构建、JoinError 可选）。
 - **现状**：HEAD `61dd8c1`；工作树干净（仅未跟踪 `scripts/run_tunnel_pair.py`）；loadavg **0.08**（极低，适合 bench）。
 - **S4 顺序**：hash → error → frame → net+concurrency（闭包表见 `docs/plans/module-split-plan.md` §2.0.1）。
+
+### 2026-11-28 13:00 S4 完成：5 个独立项目
+
+- **S4 四个模块切割完成**：`hash-standalone`（ctest 1/1、CRC32 20,303/SHA-256 448 MiB/s）、
+  `error-standalone`（ctest 2/2、68,724 checks、深 Join 1M 层 77 ms）、
+  `frame-standalone`（ctest 4/4、2,046,242 codec checks、512/512 单比特变异检出）、
+  `net-standalone`（ctest 5/5、tcp/udp 回显 + 协议解析、`#include "go2cpp/` = 0）。
+- 加 `json-standalone`（S3b + install/bench/Windows/JoinError 完善）共 **5 个独立项目**，
+  全部通过干净目录 `cmake + build + ctest + examples`。
+- 报告：`docs/reports/split/{hash,error,frame,net}-standalone-2026-11-28.md`、`s4-completion-2026-11-28.md`；
+  计划状态：`module-split-plan.md §5`。
+- **遗留（不阻塞）**：net 命名空间收敛（15→4）、各项目 git init + tag、hash/error/frame/net Windows 独立构建、
+  `scripts/run_tunnel_pair.py` 去留。
+- 主仓全量 ctest（378 预期）在跑，作为 goal 最后验证项。
