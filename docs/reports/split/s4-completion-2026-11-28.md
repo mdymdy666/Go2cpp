@@ -36,3 +36,12 @@
 2. 各独立项目 `git init` + `v1.0.0` tag（用户决定）；
 3. 独立项目 Windows 侧仅 json 验证过（hash/error/frame/net 未跑 Windows）；
 4. `scripts/run_tunnel_pair.py` 仍未跟踪（保留/删除）。
+
+## 5. 追加：concurrency-standalone 与 6 库共存验收（2026-11-28 12:15）
+
+- **concurrency-standalone**（用户点名「最复杂的部分」）：53 头 + 16 源 + **14 tests** + 3 examples；
+  命名空间 **`g2cconcurrency`**；`ctest 14/14`（84.61 s）；`nm` 中 `go2cpp::` = **0**。
+- **命名空间隔离**：6 个项目全部改为 g2c 前缀（`g2cjson`/`g2chash`/`g2cerror`/`g2cframe`/`g2cnet`/`g2cconcurrency`），
+  详见 `namespace-g2c-2026-11-28.md`。
+- **6 库 whole-archive 链接**：**rc=0**（combo6 2.0 MB）——此前 `go2cpp::error/legacy` 的 multiple definition 彻底消失。
+- **结论**：**6 个独立项目可同时引入**；S4 从原计划 4 个扩展到 6 个（含最复杂的调度器）。

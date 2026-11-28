@@ -157,3 +157,10 @@ ctest --test-dir build            # 全绿
 2. 各独立项目 `git init` + `v1.0.0` tag（用户决定）；
 3. hash/error/frame/net 的 Windows 独立构建（仅 json 验证过）；
 4. `scripts/run_tunnel_pair.py` 未跟踪（保留/删除待定）。
+
+### 追加（2026-11-28 12:15）：concurrency 独立切割 + g2c 命名
+
+- 用户点名「调度器是最复杂的部分」→ 新增 **concurrency-standalone**（53 头/16 源/14 tests/3 示例，`g2cconcurrency`）；
+- 用户决策「命名空间要修改一下」→ 6 个项目统一为 **g2c 前缀**（`g2cjson`/`g2chash`/`g2cerror`/`g2cframe`/`g2cnet`/`g2cconcurrency`），
+  依据工业界惯例（nlohmann::json、rapidjson:: 的唯一前缀）；
+- **6 库 whole-archive 链接 rc=0**（不再有 multiple definition）；报告：`namespace-g2c-2026-11-28.md`。
