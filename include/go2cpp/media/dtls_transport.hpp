@@ -1,36 +1,46 @@
 /**
  * @file dtls_transport.hpp
- * @brief DTLS 传输骨架：握手状态机、`DtlsTransport` 抽象与 null 后端。
+ * @brief DTLS 传输：握手状态机、`DtlsTransport` 抽象、libssl 后端与 null 后端。
  *
  * ## 为什么存在
- * G6 的最终形态是用 OpenSSL `DTLS_method()` 在现有 UDP socket 上完成握手，
- * 再用 `SSL_export_keying_material("EXTRACTOR-dtls_srtp")` 导出 SRTP 密钥。
- * 但本机验收构建是 `GO2CPP_WITH_TLS=OFF`（`go2cpp_media` 不能链接 libcrypto），
- * 所以本轮先把**调用方与真实后端之间的缝**定下来：
+ * 用 OpenSSL `DTLS_client_method()/DTLS_server_method()` 完成真实 DTLS 1.2
+ * 握手，再用 `SSL_export_keying_material("EXTRACTOR-dtls_srtp")` 导出 SRTP
+ * 密钥。公开接口（`Start/Step/Receive/Send/ExportKeyingMaterial`）保持不变，
+ * 后端由 `CreateDtlsTransport()` 在运行期/编译期选择：
  *
  * - `DtlsState`：`kNew → kConnecting → kConnected | kFailed` 四态；
- * - `DtlsTransport`：非阻塞握手/收发的纯虚接口，调用方（g8 的 SRTP 安装点、
- *   将来的 ICE/传输层）只依赖这个接口；
- * - `NullDtlsTransport`：没有 TLS 后端时的实现，所有操作返回
+ * - `DtlsTransport`：非阻塞握手/收发的纯虚接口，调用方（SRTP 安装点、
+ *   ICE/传输层）只依赖这个接口；
+ * - `NullDtlsTransport`：没有 libssl 时的实现，所有操作返回
  *   `kPlatformUnsupported`，**绝不静默成功**；
- * - `CreateDtlsTransport()`：后端选择点。OpenSSL 可用时返回真实实现，
- *   否则返回 null 实现；调用方不需要条件编译。
+ * - `OpenSslDtlsTransport`（`src/media/dtls_openssl.cpp`，不导出到公开头）：
+ *   libssl 后端，基于 memory BIO 驱动，调用方用 `DrainOutgoing()` 取走待发送
+ *   的 DTLS 记录、用 `Receive()` 投递收到的数据报。
  *
- * ## 与 G2 的衔接
- * `DtlsConfig::local_identity` 指向 `signaling.hpp` 里的 `DtlsIdentity`
- * （证书 DER + RFC 8122 指纹，由 `GetLocalDtlsIdentity()` 提供）。这里只前向
- * 声明 `DtlsIdentity`，避免让「DTLS 传输」反向依赖整个 SDP 头文件。
+ * ## 数据面模型
+ * DTLS 只承载握手（以及 keepalive），**媒体永远不走 DTLS record**：
+ * 握手完成后用 `ExportKeyingMaterial(kDtlsSrtpExporterLabel, 60)` 取
+ * RFC 5764 §4.2 的 key/salt，再交给 `SrtpSession`（RFC 5764 §5.1）。
  *
- * **已知缺口（如实）**：G2 目前只暴露证书 DER 与指纹，私钥仍封装在其进程内
- * `IdentityState` 里；真实 OpenSSL 后端需要 G2 再暴露一个不透明私钥句柄
- * （`EVP_PKEY*` 或等价物）。本轮不改 `signaling.cpp`，因此真实握手未接入。
+ * ## 凭据
+ * 两种模式二选一（`DtlsConfig::psk` / `DtlsConfig::certificate`）：
+ * - **PSK**：`SSL_CTX_set_psk_client_callback` / `psk_server_callback`，
+ *   cipher suite 固定 `PSK-AES128-GCM-SHA256`（DTLS 1.2）；
+ * - **证书**：调用方提供证书链 + 私钥 PEM（测试内生成自签 EC P-256）；
+ *   后端用 `SSL_CTX_use_certificate` / `use_PrivateKey` 装载，握手后按
+ *   RFC 8122 计算对端证书 SHA-256 指纹并与 `remote_fingerprint` 比对。
+ *
+ * **已知缺口（如实）**：G2 的 `DtlsIdentity` 只有证书 DER 与指纹，私钥仍封装
+ * 在其进程内 `IdentityState` 里；本后端不读 `local_identity`（拿不到私钥），
+ * 生产接入需要 G2 再暴露 PEM/`EVP_PKEY*`，或由调用方把同一份证书+私钥以
+ * `DtlsCertificateCredentials` 传入。`local_identity` 字段保留语义不变。
  *
  * ## 本轮边界
- * - **没有** ClientHello/ServerHello、cookie、分片/重传、epoch、证书校验；
- * - **没有** OpenSSL/libssl 依赖（`DtlsBackendAvailable()` 恒为 false）；
- * - 远端指纹的**比对**仍由 G2 的 `VerifyFingerprint()` 完成；本文件的
- *   `DtlsConfig` 只做格式校验，真实后端必须在握手后调用 G2 校验并据此返回
- *   `kFingerprintMismatch`。
+ * - 只支持 **DTLS 1.2**（`Dtlsv1_2`）；DTLS 1.3 的 exporter/HKDF 路径未实现；
+ * - 不实现 cookie 交换（`DTLSv1_listen` 需要 dgram BIO；本后端用
+ *   `SSL_accept` 直接接受 ClientHello，适合已通过 ICE 打通的点对点连接）；
+ * - 指纹校验在握手完成后进行；`remote_fingerprint` 为空**必须**失败
+ *   （`kFingerprintMismatch`），不允许「没指纹就放行」。
  */
 #pragma once
 
@@ -91,6 +101,41 @@ const char* DtlsRoleName(DtlsRole role) noexcept;
 // 配置
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 凭据
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief DTLS-PSK 凭据（RFC 4279 / RFC 5489 的 PSK 模式）。
+ *
+ * @details 两端必须预共享同一份 `key` 且 `identity` 一致：
+ *          - client 把 `identity` 发给 server；
+ *          - server 的 PSK 回调只对**完全相同**的 identity 返回 `key`
+ *            （点对点 WebRTC 场景不需要多用户 PSK 表；identity 不匹配时
+ *            返回 0，OpenSSL 发 `handshake_failure`，不会把密钥交给
+ *            任意 identity）。
+ *
+ *          `key` 为空表示未配置，`ValidateDtlsConfig()` 会拒绝。密钥是**借用**
+ *          视图：`Start()` 返回前复制，调用方可以随后销毁。
+ */
+struct DtlsPskCredentials {
+    std::string identity;           ///< 客户端 PSK identity（任意非空 ASCII 串）。
+    std::vector<std::uint8_t> key;  ///< 预共享密钥原始字节；不可为空。
+};
+
+/**
+ * @brief X.509 证书模式凭据（自签或 CA 签发）。
+ *
+ * @details 证书与私钥都是 PEM 文本（以 NUL 结尾的 C 串也接受，后端按 size 读）。
+ *          测试内生成自签 EC P-256 证书；生产由 G2 提供（见文件头「已知缺口」）。
+ *          后端以 `SSL_VERIFY_NONE` 运行——对端证书的信任不靠 CA 链，而靠
+ *          SDP `a=fingerprint` 的逐字节比对（RFC 8122 / RFC 5763）。
+ */
+struct DtlsCertificateCredentials {
+    std::string certificate_pem;  ///< 证书链 PEM（至少一张证书）。
+    std::string private_key_pem;  ///< 私钥 PEM（PKCS#8 / PKCS#1 / EC 均可）。
+};
+
 /**
  * @brief 启动一次 DTLS 关联所需的全部输入。
  *
@@ -99,7 +144,8 @@ const char* DtlsRoleName(DtlsRole role) noexcept;
  *          - `remote_fingerprint` 来自对端 `a=fingerprint`，交给 G2 校验；
  *          - `srtp_profiles` 来自 `a=use_srtp`（`ParseUseSrtpAttribute`）或本端
  *            默认列表，顺序即偏好；
- *          - `local_identity` 来自 `GetLocalDtlsIdentity()`。
+ *          - `local_identity` 来自 `GetLocalDtlsIdentity()`；
+ *          - `psk` / `certificate` 是本轮新增的**可选**凭据（二选一）。
  */
 struct DtlsConfig {
     DtlsRole role = DtlsRole::kClient;
@@ -112,7 +158,12 @@ struct DtlsConfig {
     std::vector<SrtpProtectionProfile> srtp_profiles;
     /// G2 的本端身份；`nullptr` 表示使用 `GetLocalDtlsIdentity()` 的进程内身份。
     /// 借用指针，调用方保证在 `Start()` 返回前有效（当前实现会复制所需 DER）。
+    /// **注意**：本后端无法从该结构取得私钥，证书模式请填 `certificate`。
     const DtlsIdentity* local_identity = nullptr;
+    /// 可选 PSK 凭据（借用；`Start()` 内复制）。与 `certificate` 互斥。
+    const DtlsPskCredentials* psk = nullptr;
+    /// 可选证书/私钥 PEM（借用；`Start()` 内复制）。与 `psk` 互斥。
+    const DtlsCertificateCredentials* certificate = nullptr;
 };
 
 /**
@@ -229,6 +280,32 @@ class DtlsTransport {
     /// @brief 投递一个收到的 UDP 数据报；无后端返回 `kPlatformUnsupported`。
     virtual DtlsStatus Receive(const std::uint8_t* datagram, std::size_t size) = 0;
 
+    /**
+     * @brief 取出一条后端已生成、等待调用方发到网络的 DTLS 记录。
+     *
+     * @details libssl 的 memory BIO 会把握手输出写进内部 BIO；调用方在
+     *          `Start()`、`Step()`、`Receive()` 之后**循环**调用本方法，直到
+     *          返回 `kWrongState`（队列已空）或 `kBufferTooSmall`（放大缓冲）。
+     *          取出的记录就绪后由调用方按 UDP 数据报发送（`SendTo`）。
+     *
+     *          null 后端（以及没有 libssl 的构建）返回 `kPlatformUnsupported`。
+     *          默认实现即 `kPlatformUnsupported`，已有调用方无需实现。
+     *
+     * @param out [out] 输出缓冲；`capacity>0` 时不可为 `nullptr`。
+     * @param capacity [in] 缓冲字节数；小于队首记录时返回 `kBufferTooSmall`
+     *        且**不出队**。
+     * @param out_size [out] 成功时写入记录字节数；不可为 `nullptr`。
+     * @return `kOk`（取到一条）、`kWrongState`（当前没有待发记录）、
+     *         `kBufferTooSmall`、`kInvalidArgument`、`kPlatformUnsupported`。
+     */
+    virtual DtlsStatus DrainOutgoing(std::uint8_t* out, std::size_t capacity,
+                                     std::size_t* out_size) {
+        (void)out;
+        (void)capacity;
+        (void)out_size;
+        return DtlsStatus::kPlatformUnsupported;
+    }
+
  protected:
     DtlsTransport() = default;
 };
@@ -273,14 +350,16 @@ class NullDtlsTransport final : public DtlsTransport {
 
 /// @brief 当前构建是否包含真实 DTLS 后端（OpenSSL/libssl）。
 ///
-/// @return 目前恒为 `false`：G6 本轮只做骨架；接入 OpenSSL 后由真实后端返回 true。
+/// @return 构建时找到 OpenSSL 且 `GO2CPP_MEDIA_HAVE_OPENSSL_DTLS=1` 时为
+///         `true`（工厂返回 libssl 实现）；否则 `false`（工厂返回 null 实现）。
 bool DtlsBackendAvailable() noexcept;
 
 /**
  * @brief 创建 DTLS 传输实例。
  *
- * @return 后端可用时返回真实实现；否则返回 `NullDtlsTransport`（永不为 `nullptr`）。
- *         调用方**必须**检查 `Start()` 的返回值，不能假设创建成功即可握手。
+ * @return 后端可用时返回 `OpenSslDtlsTransport`；否则返回 `NullDtlsTransport`
+ *         （永不为 `nullptr`）。调用方**必须**检查 `Start()` 的返回值，
+ *         不能假设创建成功即可握手。
  *
  * ## 并发/失败语义
  * 可在任意线程调用；返回对象只能在创建它的线程使用（当前实现无内部线程）。

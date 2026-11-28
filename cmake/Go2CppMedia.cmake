@@ -130,6 +130,19 @@ if (GO2CPP_WITH_MEDIA)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/gcc_controller.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/media/pacer.cpp)
 
+    # T2-1：libssl DTLS 1.2 后端（真实握手 + RFC 5764 导出）。只在 OpenSSL
+    # 可用时编译；没有 OpenSSL 的构建保留 dtls_transport.cpp 的 null 后端，
+    # `DtlsBackendAvailable()` 返回 false，调用方无需条件编译。
+    if (OpenSSL_FOUND AND TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
+        target_sources(go2cpp_media PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/media/dtls_openssl.cpp)
+        target_link_libraries(go2cpp_media PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+        target_compile_definitions(go2cpp_media PUBLIC GO2CPP_MEDIA_HAVE_OPENSSL_DTLS=1)
+        message(STATUS "Media DTLS: libssl backend ON")
+    else()
+        message(STATUS "Media DTLS: libssl backend OFF (null backend)")
+    endif()
+
     target_include_directories(go2cpp_media
         PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -231,6 +244,13 @@ if (GO2CPP_WITH_MEDIA)
         # G6：SRTP 导出（RFC 5764 向量 + 雪崩）、use_srtp 解析、null DTLS 后端。
         add_executable(media_test_dtls
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_dtls.cpp)
+        # T2-1：libssl DTLS 1.2 真实握手（PSK/证书）+ 双端 RFC 5764 密钥导出对拍。
+        # 没有 OpenSSL 时不注册（null 后端路径仍由 media_test_dtls 覆盖）。
+        if (OpenSSL_FOUND AND TARGET OpenSSL::SSL)
+            add_executable(media_test_dtls_handshake
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_dtls_handshake.cpp)
+            list(APPEND MEDIA_TEST_TARGETS media_test_dtls_handshake)
+        endif()
         # G8：SRTP 包保护（RFC 3711 附录 B 向量、篡改拒绝、重放窗口/ROC、1e5 压测）。
         add_executable(media_test_srtp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/media/test_srtp.cpp)

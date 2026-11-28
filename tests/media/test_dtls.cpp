@@ -598,6 +598,27 @@ void TestUseSrtpNegatives() {
 // ---------------------------------------------------------------------------
 
 void TestNullTransport() {
+    if (DtlsBackendAvailable()) {
+        // T2-1 之后默认构建（有 OpenSSL）走真实后端：null 后端的
+        // 「平台不支持」语义不再适用，真实握手路径由 media_test_dtls_handshake
+        // 覆盖；这里只断言工厂选择了真实实现、且配置错误仍显式失败。
+        std::unique_ptr<DtlsTransport> real = CreateDtlsTransport();
+        MEDIA_CHECK(real != nullptr);
+        MEDIA_CHECK(dynamic_cast<NullDtlsTransport*>(real.get()) == nullptr);
+        MEDIA_CHECK_EQ(real->state(), DtlsState::kNew);
+        const DtlsConfig no_credentials = MakeValidConfig();
+        MEDIA_CHECK_EQ(ValidateDtlsConfig(no_credentials), DtlsStatus::kOk);
+        MEDIA_CHECK_EQ(real->Start(no_credentials), DtlsStatus::kInvalidArgument);
+        MEDIA_CHECK_EQ(real->state(), DtlsState::kNew);
+        MEDIA_CHECK_EQ(real->Step(), DtlsStatus::kWrongState);
+        std::size_t drained = 0;
+        std::uint8_t outgoing[16] = {};
+        MEDIA_CHECK_EQ(real->DrainOutgoing(outgoing, sizeof(outgoing), &drained),
+                       DtlsStatus::kWrongState);
+        std::printf("[dtls] libssl backend present; null-backend assertions skipped\n");
+        return;
+    }
+
     MEDIA_CHECK(!DtlsBackendAvailable());
 
     std::unique_ptr<DtlsTransport> transport = CreateDtlsTransport();

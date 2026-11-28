@@ -293,7 +293,14 @@ void TestDtlsValidationBoundaries() {
     MEDIA_CHECK(backend.Start(good) == DtlsStatus::kPlatformUnsupported);
     MEDIA_CHECK(backend.Step() == DtlsStatus::kPlatformUnsupported);
     MEDIA_CHECK(backend.state() == DtlsState::kNew);
-    MEDIA_CHECK(!DtlsBackendAvailable());
+    // T2-1：默认构建有 libssl 后端；工厂选择真实实现，null 实现只在无 OpenSSL 时出现。
+    auto created = CreateDtlsTransport();
+    MEDIA_CHECK(created != nullptr);
+    if (DtlsBackendAvailable()) {
+        MEDIA_CHECK(dynamic_cast<NullDtlsTransport*>(created.get()) == nullptr);
+    } else {
+        MEDIA_CHECK(dynamic_cast<NullDtlsTransport*>(created.get()) != nullptr);
+    }
     std::uint8_t material[32] = {};
     MEDIA_CHECK(backend.ExportKeyingMaterial("", nullptr, 0, false, material, sizeof(material)) ==
                 DtlsStatus::kInvalidArgument);

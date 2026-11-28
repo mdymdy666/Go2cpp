@@ -68,7 +68,7 @@ jitter、degradation）与 SFU/SDP 信令已补齐到「可单测、可回环验
 | 统计 | `stats.hpp` | `stats.cpp` | 标准库 |
 | RTP/RTCP 包 | `rtp_packet.hpp` / `rtcp_packet.hpp` | `rtp_packet.cpp` / `rtcp_packet.cpp` | 标准库 |
 | SRTP/SRTCP | `srtp.hpp` / `srtcp.hpp` | `srtp.cpp` / `srtcp.cpp` | 仓内 `go2cpp_hash`（AES-NI 可选） |
-| DTLS-SRTP | `dtls_srtp.hpp` / `dtls_transport.hpp` | `dtls_srtp.cpp` / `dtls_transport.cpp` | 自包含 SHA-256/HMAC（null 后端骨架） |
+| DTLS-SRTP | `dtls_srtp.hpp` / `dtls_transport.hpp` | `dtls_srtp.cpp` / `dtls_transport.cpp` + `dtls_openssl.cpp` | 自包含 SHA-256/HMAC + libssl（DTLS 1.2 握手，可选） |
 | RTX/NACK | `rtx.hpp` / `rtcp_scheduler.hpp` | `rtx.cpp` / `rtcp_scheduler.cpp` | 标准库 |
 | TWCC/GCC/Pacer | `twcc.hpp` / `gcc_controller.hpp` / `pacer.hpp` | 同名 `.cpp` | Bento `bwe_gcc` 子集 |
 | 抖动/降级 | `jitter_buffer.hpp` / `degradation.hpp` | 同名 `.cpp` | 标准库 |
@@ -248,8 +248,8 @@ SDL2 在 WSLg 下实测可用（`SdlAvailable() == true`）；`SDL_SetHint` 未�
 | WebRTC 组件 | 本模块（2026-11-17） | 差距 |
 |---|---|---|
 | RTP/RTCP | ✅ `UdpRtpTransport`（RTCP mux、SR/RR/NACK、TWCC） | 只支持单 SSRC；未与浏览器互通验证 |
-| SRTP/SRTCP | ✅ `SrtpSession` / `SrtcpSession`（AES-CM + HMAC-SHA1，AES-NI 可选） | 密钥来自注入/测试向量；真实 DTLS 握手未实现 |
-| DTLS | ⚠️ `dtls_transport.hpp` 是状态机 + null 后端骨架；`dtls_srtp.hpp` 做密钥导出 | 无 libssl 握手；`a=fingerprint` 只透传/校验 |
+| SRTP/SRTCP | ✅ `SrtpSession` / `SrtcpSession`（AES-CM + HMAC-SHA1，AES-NI 可选） | 密钥可来自注入/测试向量，也可由 DTLS 1.2 握手导出 |
+| DTLS | ✅ `dtls_transport.hpp`（状态机 + libssl DTLS 1.2 后端，PSK/证书两种认证）；`dtls_srtp.hpp` 做 RFC 5764 导出 | 无 OpenSSL 的构建回退 null 后端；无 DTLS 1.3；浏览器互通未验证 |
 | ICE/STUN/TURN | ⚠️ 媒体层无；`go2cpp::p2p` 提供候选/打洞/中继，`signaling` 做 SDP 交换 | 两者尚未在媒体数据面自动串起来 |
 | GCC/REMB | ✅ TWCC + `GccController` + `Pacer`（5ms 预算） | 无 REMB；pacer 需调用方驱动 |
 | NACK/RTX/FEC | ✅ `NackGenerator` + `RtxCache`；VideoChannel 仍有 XOR FEC（默认关） | 跨 SFU 的 FEC 未实现 |
@@ -258,17 +258,17 @@ SDL2 在 WSLg 下实测可用（`SdlAvailable() == true`）；`SDL_SetHint` 未�
 | SDP 信令 | ✅ `SignalingSession`（offer/answer、ICE 候选、`a=setup`） | 无重协商/rollback；信令通道由上层提供 |
 | SFU | ✅ `SfuRouter` / `SfuPublisher` / `SfuSubscriber` / `SfuCascade` | 无 simulcast/SVC、无背压 |
 
-结论：**协议组件已从「只有自研 VideoChannel」补齐到「RTP/RTCP + SRTP + NACK/RTX
-+ GCC + jitter/degradation + SDP 信令」的单元/回环级别；浏览器级互通与真实
-DTLS/ICE 数据面仍未验证**。
+结论：**协议组件已从「只有自研 VideoChannel」补齐到「RTP/RTCP + SRTP + 真实
+DTLS 1.2 握手（T2-1，2026-11-28）+ NACK/RTX + GCC + jitter/degradation +
+SDP 信令」的单元/回环级别；浏览器级互通与真实 ICE 数据面仍未验证**。
 
 ---
 
 ## 10. 后续（M2 建议）
 
 1. **加密**：SRTP/SRTCP 与密钥导出已落地（`srtp.hpp` / `srtcp.hpp` /
-   `dtls_srtp.hpp`）；**仍缺真实 DTLS handshake**（当前 `dtls_transport.hpp` 是
-   null 后端骨架，不链接 OpenSSL）；
+   `dtls_srtp.hpp`）；**真实 DTLS 1.2 握手已于 2026-11-28（T2-1）落地**
+   （`dtls_transport.hpp` + `dtls_openssl.cpp`，PSK/证书 + RFC 5764 导出）；
 2. **输入回传**：XTEST 注入（WSLg 有 XTEST 扩展）——未做；
 3. **tile/脏矩形**：delta 的宏块 dirty bitmap 已是最小版本；XDamage 驱动未做；
 4. **码率自适应**：`DegradationController` + `GccController`/`Pacer` 已落地；
@@ -326,7 +326,7 @@ include/go2cpp/media/
   transport.hpp pipeline.hpp                UDP + VideoChannel / 端到端管线
   rtp_packet.hpp rtcp_packet.hpp           RTP / RTCP 复合包
   srtp.hpp srtcp.hpp dtls_srtp.hpp         SRTP / SRTCP / 密钥导出
-  dtls_transport.hpp                       DTLS 状态机（null 后端骨架）
+  dtls_transport.hpp                       DTLS 状态机 + libssl 后端入口
   rtx.hpp rtcp_scheduler.hpp               RTX / NACK / RTT 调度
   twcc.hpp gcc_controller.hpp pacer.hpp    TWCC / GCC / 5ms Pacer
   jitter_buffer.hpp degradation.hpp        包级抖动缓冲 / 四档降级
@@ -338,10 +338,10 @@ include/go2cpp/media/
 src/media/
   frame pixel stats codec codec_delta ffmpeg_codec
   capture_x11 capture_synthetic transport render pipeline
-  rtp_packet rtcp_packet srtp srtcp dtls_srtp dtls_transport
+  rtp_packet rtcp_packet srtp srtcp dtls_srtp dtls_transport dtls_openssl
   rtx rtcp_scheduler twcc gcc_controller pacer
   jitter_buffer degradation audio sfu signaling
 
-tests/media/  19 个可执行（17 个 media_test_* + cross + a2_mixed）
+tests/media/  21 个可执行（19 个 media_test_* + cross + a2_mixed）
 cmake/Go2CppMedia.cmake   构建接入（GO2CPP_WITH_MEDIA 默认 OFF）
 ```

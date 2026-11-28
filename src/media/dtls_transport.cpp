@@ -2,12 +2,12 @@
  * @file dtls_transport.cpp
  * @brief DTLS 传输骨架实现：配置校验、状态/错误名与 null 后端。
  *
- * @details 本文件**不包含**任何 TLS 握手代码。真实后端（OpenSSL
- *          `DTLS_method()` + `SSL_export_keying_material`）接入时，只需要：
- *          1. 在 `CreateDtlsTransport()` 里按编译开关返回真实实现；
- *          2. 真实实现复用本文件的 `ValidateDtlsConfig()`；
- *          3. 握手完成后用 G2 的 `VerifyFingerprint()` 校验对端证书，
- *             失败返回 `kFingerprintMismatch` 并把状态置 `kFailed`。
+ * @details 本文件**不包含**任何 TLS 握手代码。真实后端在
+ *          `src/media/dtls_openssl.cpp`（`OpenSslDtlsTransport`），由
+ *          `GO2CPP_MEDIA_HAVE_OPENSSL_DTLS` 编译宏在 `CreateDtlsTransport()`
+ *          里选择；没有 OpenSSL 时退回本文件的 `NullDtlsTransport`。
+ *          真实实现复用这里的 `ValidateDtlsConfig()`，并在握手完成后用
+ *          RFC 8122 指纹校验对端证书，失败返回 `kFingerprintMismatch`。
  *
  * @author go2cpp contributors
  * @date 2026-11-13
@@ -21,6 +21,12 @@
 #include <cstddef>
 
 namespace go2cpp::media {
+
+#if defined(GO2CPP_MEDIA_HAVE_OPENSSL_DTLS) && GO2CPP_MEDIA_HAVE_OPENSSL_DTLS
+/// @brief libssl 后端的工厂（定义在 `src/media/dtls_openssl.cpp`）。
+std::unique_ptr<DtlsTransport> CreateOpenSslDtlsTransport();
+#endif
+
 namespace {
 
 char LowerAscii(char value) noexcept {
@@ -168,6 +174,30 @@ DtlsStatus ValidateDtlsConfig(const DtlsConfig& config) noexcept {
     if (config.local_identity != nullptr && config.local_identity->certificate_der.empty()) {
         return DtlsStatus::kInvalidArgument;
     }
+
+    // step5: 凭据二选一；同时配置 PSK 与证书会让「用哪份凭据」依赖实现细节。
+    if (config.psk != nullptr && config.certificate != nullptr) {
+        return DtlsStatus::kInvalidArgument;
+    }
+    if (config.psk != nullptr) {
+        // PSK 密钥是唯一的认证材料：空 key 等于「不认证」，必须拒绝。
+        // 512 字节上限只为挡住明显误用（RFC 4279 的 PSK 通常 16–64 字节）。
+        if (config.psk->key.empty() || config.psk->key.size() > 512U) {
+            return DtlsStatus::kInvalidArgument;
+        }
+        if (config.psk->identity.empty()) {
+            return DtlsStatus::kInvalidArgument;
+        }
+    }
+    if (config.certificate != nullptr) {
+        // 证书与私钥必须成对出现；PEM 内容由后端在 Start() 时解析并再次校验。
+        if (config.certificate->certificate_pem.empty()) {
+            return DtlsStatus::kInvalidArgument;
+        }
+        if (config.certificate->private_key_pem.empty()) {
+            return DtlsStatus::kInvalidArgument;
+        }
+    }
     return DtlsStatus::kOk;
 }
 
@@ -232,13 +262,22 @@ DtlsStatus NullDtlsTransport::Receive(const std::uint8_t* datagram, std::size_t 
 }
 
 bool DtlsBackendAvailable() noexcept {
-    // G6 本轮只做骨架：真实 OpenSSL 后端接入后改为编译期常量 true。
+#if defined(GO2CPP_MEDIA_HAVE_OPENSSL_DTLS) && GO2CPP_MEDIA_HAVE_OPENSSL_DTLS
+    // 构建期常量：cmake 找到 OpenSSL 时定义该宏；否则为 null 后端。
+    return true;
+#else
     return false;
+#endif
 }
 
 std::unique_ptr<DtlsTransport> CreateDtlsTransport() {
-    // 后端选择点：将来在这里按 GO2CPP_MEDIA_HAVE_OPENSSL_DTLS 分支返回真实实现。
+#if defined(GO2CPP_MEDIA_HAVE_OPENSSL_DTLS) && GO2CPP_MEDIA_HAVE_OPENSSL_DTLS
+    // 真实后端定义在 src/media/dtls_openssl.cpp（只在 OpenSSL 可用时编译）。
+    return CreateOpenSslDtlsTransport();
+#else
+    // 后端选择点：没有 OpenSSL 时返回显式失败的 null 实现。
     return std::make_unique<NullDtlsTransport>();
+#endif
 }
 
 }  // namespace go2cpp::media
