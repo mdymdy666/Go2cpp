@@ -648,6 +648,258 @@ void TestConcurrentMixedScenario() {
     CHECK(frames.size() == 1u && frames[0].type == last_frame.type);
 }
 
+
+// 10. Zero-copy header parse: metadata, error codes, expanded header, no-checksum.
+void TestParseFrameHeader() {
+    std::printf("[extra] zero-copy header parse\n");
+    FrameCodec codec(RdrlSpec());
+    Frame frame;
+    frame.type = 7;
+    frame.flags = 0x1234;
+    frame.payload = {0x11, 0x22, 0x33};
+    const std::vector<std::uint8_t> wire = EncodeOk(codec, frame);
+    CHECK(wire.size() == 12u + 3u + 4u);
+
+    go2cpp::frame::FrameHeader header;
+    Error err;
+    CHECK(go2cpp::frame::ParseFrameHeader(wire.data(), wire.size(), codec.Spec(),
+                                          &header, &err));
+    CHECK(header.type == 7);
+    CHECK(header.flags == 0x1234);
+    CHECK(header.payload_size == 3);
+    CHECK(header.header_len == 12);
+    CHECK(header.frame_bytes == wire.size());
+    CHECK(header.has_checksum);
+
+    // Short input: kInvalidArgument and the output header stays untouched.
+    go2cpp::frame::FrameHeader untouched;
+    untouched.payload_size = 0xAABBCCDDu;
+    CHECK(!go2cpp::frame::ParseFrameHeader(wire.data(), 11, codec.Spec(),
+                                           &untouched, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(untouched.payload_size == 0xAABBCCDDu);
+
+    // Bad magic / bad version / oversized length have distinct codes.
+    std::vector<std::uint8_t> bad(wire);
+    bad[0] ^= 0xFFu;
+    CHECK(!go2cpp::frame::ParseFrameHeader(bad.data(), bad.size(), codec.Spec(),
+                                           &header, &err));
+    CHECK(err.code == ErrorCode::kBadMagic);
+    bad = wire;
+    bad[4] = 2;
+    CHECK(!go2cpp::frame::ParseFrameHeader(bad.data(), bad.size(), codec.Spec(),
+                                           &header, &err));
+    CHECK(err.code == ErrorCode::kBadVersion);
+    bad = wire;
+    bad[8] = 0xFFu;
+    bad[9] = 0xFFu;
+    bad[10] = 0xFFu;
+    bad[11] = 0x7Fu;
+    CHECK(!go2cpp::frame::ParseFrameHeader(bad.data(), bad.size(), codec.Spec(),
+                                           &header, &err));
+    CHECK(err.code == ErrorCode::kLengthExceeded);
+
+    // No-checksum spec: frame_bytes = header + payload, has_checksum == false.
+    FrameSpec raw = RdrlSpec();
+    raw.checksum = nullptr;
+    FrameCodec raw_codec(raw);
+    const std::vector<std::uint8_t> w2 = EncodeOk(raw_codec, frame);
+    CHECK(w2.size() == 12u + 3u);
+    go2cpp::frame::FrameHeader h2;
+    CHECK(go2cpp::frame::ParseFrameHeader(w2.data(), w2.size(), raw, &h2, &err));
+    CHECK(!h2.has_checksum);
+    CHECK(h2.frame_bytes == 15u);
+
+    // Expanded header (header_len = 20) is parsed and counted.
+    FrameSpec wide = RdrlSpec();
+    wide.header_len = 20;
+    FrameCodec wide_codec(wide);
+    const std::vector<std::uint8_t> w3 = EncodeOk(wide_codec, frame);
+    CHECK(w3.size() == 20u + 3u + 4u);
+    go2cpp::frame::FrameHeader h3;
+    CHECK(go2cpp::frame::ParseFrameHeader(w3.data(), w3.size(), wide, &h3, &err));
+    CHECK(h3.header_len == 20u);
+    CHECK(h3.frame_bytes == w3.size());
+
+    // Invalid spec / null header / null data with len == 0.
+    FrameSpec invalid = RdrlSpec();
+    invalid.header_len = 11;
+    CHECK(!go2cpp::frame::ParseFrameHeader(wire.data(), wire.size(), invalid,
+                                           &header, &err));
+    CHECK(err.code == ErrorCode::kInvalidSpec);
+    CHECK(!go2cpp::frame::ParseFrameHeader(wire.data(), wire.size(),
+                                           codec.Spec(), nullptr, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(!go2cpp::frame::ParseFrameHeader(nullptr, 0, codec.Spec(), &header,
+                                           &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+}
+
+// 11. Batch split: zero-copy views, pointer identity, half frame, bad magic,
+//     CRC deferred to VerifyFrame.
+void TestSplitFrames() {
+    std::printf("[extra] zero-copy batch split\n");
+    FrameCodec codec(RdrlSpec());
+    Frame a;
+    a.type = 1;
+    a.payload = {1, 2, 3};
+    Frame b;
+    b.type = 2;
+    b.flags = 9;
+    Frame c;
+    c.type = 3;
+    c.payload = {0xAA, 0xBB};
+    std::vector<std::uint8_t> stream;
+    for (const Frame* f : {&a, &b, &c}) {
+        const std::vector<std::uint8_t> w = EncodeOk(codec, *f);
+        stream.insert(stream.end(), w.begin(), w.end());
+    }
+
+    std::vector<go2cpp::frame::FrameView> views;
+    std::size_t consumed = 0;
+    Error err;
+    CHECK(go2cpp::frame::SplitFrames(stream.data(), stream.size(), codec.Spec(),
+                                     &views, &consumed, &err));
+    CHECK(views.size() == 3u);
+    CHECK(consumed == stream.size());
+    CHECK(views[0].payload == stream.data() + 12);
+    CHECK(views[0].payload_size == 3u);
+    CHECK(views[0].payload[0] == 1 && views[0].payload[2] == 3);
+    CHECK(views[1].header.type == 2 && views[1].header.flags == 9);
+    CHECK(views[1].payload_size == 0u);
+    CHECK(views[2].header.type == 3 && views[2].payload[1] == 0xBB);
+    for (const auto& v : views) {
+        CHECK(go2cpp::frame::VerifyFrame(v, codec.Spec(), &err));
+    }
+
+    // Tamper payload of frame 3: split still succeeds (CRC deferred), verify fails.
+    const std::size_t last_payload_offset =
+        static_cast<std::size_t>(views[2].payload - stream.data());
+    stream[last_payload_offset] ^= 0x01u;
+    views.clear();
+    consumed = 0;
+    CHECK(go2cpp::frame::SplitFrames(stream.data(), stream.size(), codec.Spec(),
+                                     &views, &consumed, &err));
+    CHECK(views.size() == 3u);
+    CHECK(go2cpp::frame::VerifyFrame(views[0], codec.Spec(), &err));
+    CHECK(!go2cpp::frame::VerifyFrame(views[2], codec.Spec(), &err));
+    CHECK(err.code == ErrorCode::kChecksumMismatch);
+
+    // Half frame at the tail: only complete frames are returned, consumed stops.
+    const std::size_t two_frames =
+        views[0].frame_bytes + views[1].frame_bytes;
+    views.clear();
+    consumed = 0;
+    CHECK(go2cpp::frame::SplitFrames(stream.data(), two_frames + 5u,
+                                     codec.Spec(), &views, &consumed, &err));
+    CHECK(views.size() == 2u);
+    CHECK(consumed == two_frames);
+
+    // Bad magic in the second frame: first frame kept, consumed = frame 1 bytes.
+    std::vector<std::uint8_t> broken(stream);
+    broken[views[0].frame_bytes + 1u] ^= 0xFFu;
+    views.clear();
+    consumed = 0;
+    CHECK(!go2cpp::frame::SplitFrames(broken.data(), broken.size(),
+                                      codec.Spec(), &views, &consumed, &err));
+    CHECK(views.size() == 1u);
+    CHECK(consumed == views[0].frame_bytes);
+    CHECK(err.code == ErrorCode::kBadMagic);
+
+    // Empty input and argument checks.
+    views.clear();
+    consumed = 123;
+    CHECK(go2cpp::frame::SplitFrames(nullptr, 0, codec.Spec(), &views,
+                                     &consumed, &err));
+    CHECK(views.empty());
+    CHECK(consumed == 0u);
+    CHECK(!go2cpp::frame::SplitFrames(stream.data(), stream.size(),
+                                      codec.Spec(), nullptr, &consumed, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(!go2cpp::frame::SplitFrames(stream.data(), stream.size(),
+                                      codec.Spec(), &views, nullptr, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+
+    // No-checksum spec: VerifyFrame succeeds even after tampering.
+    FrameSpec raw = RdrlSpec();
+    raw.checksum = nullptr;
+    FrameCodec raw_codec(raw);
+    const std::vector<std::uint8_t> w = EncodeOk(raw_codec, a);
+    std::vector<std::uint8_t> raw_wire(w);
+    raw_wire[12] ^= 0xFFu;
+    views.clear();
+    consumed = 0;
+    CHECK(go2cpp::frame::SplitFrames(raw_wire.data(), raw_wire.size(), raw,
+                                     &views, &consumed, &err));
+    CHECK(views.size() == 1u);
+    CHECK(go2cpp::frame::VerifyFrame(views[0], raw, &err));
+}
+
+// 12. EncodeInto: byte-identical to Encode, no allocation, capacity/parameter errors.
+void TestEncodeInto() {
+    std::printf("[extra] zero-allocation encode\n");
+    FrameCodec codec(RdrlSpec());
+    Frame frame;
+    frame.type = 5;
+    frame.flags = 0x0102;
+    frame.payload = {9, 8, 7, 6};
+    const std::vector<std::uint8_t> ref = EncodeOk(codec, frame);
+
+    std::array<std::uint8_t, 64> out{};
+    Error err;
+    std::size_t written = 0;
+    CHECK(codec.EncodeInto(frame.type, frame.flags, frame.payload.data(),
+                           frame.payload.size(), out.data(), out.size(),
+                           &written, &err));
+    CHECK(written == ref.size());
+    CHECK(std::equal(ref.begin(), ref.end(), out.begin()));
+
+    // Capacity too small: kInvalidArgument, written reset to 0.
+    std::array<std::uint8_t, 8> tiny{};
+    CHECK(!codec.EncodeInto(frame.type, frame.flags, frame.payload.data(),
+                            frame.payload.size(), tiny.data(), tiny.size(),
+                            &written, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(written == 0u);
+
+    // Parameter checks.
+    CHECK(!codec.EncodeInto(frame.type, frame.flags, frame.payload.data(),
+                            frame.payload.size(), nullptr, 64, &written, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(!codec.EncodeInto(frame.type, frame.flags, frame.payload.data(),
+                            frame.payload.size(), out.data(), out.size(),
+                            nullptr, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+    CHECK(!codec.EncodeInto(frame.type, frame.flags, nullptr, 5, out.data(),
+                            out.size(), &written, &err));
+    CHECK(err.code == ErrorCode::kInvalidArgument);
+
+    // Oversized payload: kPayloadTooLarge.
+    std::array<std::uint8_t, 8> big_payload{};
+    CHECK(!codec.EncodeInto(frame.type, frame.flags, big_payload.data(),
+                            65537u, out.data(), out.size(), &written, &err));
+    CHECK(err.code == ErrorCode::kPayloadTooLarge);
+
+    // Empty payload + no checksum: exactly header_len bytes.
+    FrameSpec raw = RdrlSpec();
+    raw.checksum = nullptr;
+    FrameCodec raw_codec(raw);
+    CHECK(raw_codec.EncodeInto(1, 0, nullptr, 0, out.data(), out.size(),
+                               &written, &err));
+    CHECK(written == 12u);
+
+    // Reuse one buffer for two consecutive frames.
+    std::array<std::uint8_t, 128> two{};
+    std::size_t first = 0;
+    std::size_t second = 0;
+    CHECK(codec.EncodeInto(6, 0, frame.payload.data(), 4, two.data(),
+                           two.size(), &first, &err));
+    CHECK(codec.EncodeInto(7, 0, frame.payload.data(), 4, two.data() + first,
+                           two.size() - first, &second, &err));
+    CHECK(first + second == 2u * ref.size());
+    CHECK(two[first + 5] == 7);
+}
+
 }  // namespace
 
 int main() {
@@ -661,6 +913,9 @@ int main() {
     TestErrorValueSemantics();
     TestLengthErrorBoundary();
     TestConcurrentMixedScenario();
+    TestParseFrameHeader();
+    TestSplitFrames();
+    TestEncodeInto();
     std::printf("[frame-extra] checks=%d failures=%d\n", g_checks, g_failures);
     if (g_failures != 0) {
         std::fprintf(stderr, "[frame-extra] FAILED: %d failures\n", g_failures);
