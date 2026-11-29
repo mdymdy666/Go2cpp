@@ -808,3 +808,8 @@ class flat_map {
 };
 
 }  // namespace go2cpp::container
+
+// 统一入口（A/B 接入，2026-11-30）： 小表走 flat_map、大表走
+// robin_hood_map。放在文件末尾是因为 unified_map.hpp 依赖本文件的完整定义；
+// 本 include 只增加别名层，**不改变 flat_map 的任何现有实现**。
+#include "go2cpp/container/unified_map.hpp"
