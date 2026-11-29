@@ -512,6 +512,9 @@ void Counter::EnsureSeries(const char* operation) const {
 }
 
 void Counter::Inc() {
+    /// D1 曾把这一步省掉，导致「带 label 的 Counter 直接 Inc」不再抛异常
+    /// （metrics_test 的期望返回契约被破坏，2026-11-29 全量 ctest 抓到）。
+    EnsureSeries("Inc");
     /// 快路径：单条 `lock xadd`，无 CAS 重试、无分支预测失败的循环。
     const std::uint64_t previous =
         m_value.fetch_add(1, std::memory_order_relaxed);
