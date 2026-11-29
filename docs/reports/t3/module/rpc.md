@@ -776,3 +776,19 @@ D14 `SendSerialized` null UB、D17 `tcp_no_delay` 死字段）。协议编解码
 | 未做项 | `src`/`include` 只读 → 17 条缺陷**只记录不修**；WebSocket 矩阵在 Windows 无 network 时平台不适用；`ServerStream::SendSerialized` 有效流分支、`TcpTransport(SocketHandle)` 直接构造、`ServerStream(sender)` 构造为间接覆盖（3 项，已注明） |
 | 基线 | 开工 `665539a` / `feat/isolated`；审查期间其他并行任务把 HEAD 推进到 `6c88000`，`cmake/Go2CppTests.cmake` 的 RPC 注册块被 `d1cf06d`（network 任务提交）裹挟带入 HEAD（本任务未执行 commit）；`tests/rpc/test_rpc_api_surface.cpp` 仍为 untracked，注册块已加 `NOT EXISTS` 容错，避免干净树配置失败 |
 | 本轮改动 | 本报告（+307 行，§8–§11）、`tests/rpc/test_rpc_api_surface.cpp`（新增，174 checks）、`cmake/Go2CppTests.cmake`（注册 + EXISTS 容错，工作区仍有 diff）；`src/rpc/**`、`include/go2cpp/rpc/**` 未改 |
+
+---
+
+# 追加：2026-11-29 九阶段重滚（rpc-roll9）
+
+- 本轮只做阶段 1–4 + ⑤部分；详情见 `docs/reports/t3/module/rpc-roll9.md`。
+- 缺口 **4.0 → 2.5**：①分层图、③拷贝次数、⑦18 类+物理下限 已闭（✅）；⑤objdump 有当前 HEAD 指令数但缺改造前对照（🟡）；⑥perf、⑮2 库真跑仍缺（❌）。
+- 开发（G2）：`SendFrame`/`SendPayload` 改用 `FrameCodec::EncodeInto` + thread_local wire，每帧少 1 次 `Frame::payload` 整块拷贝；A/B：64 B 1.44×、4 KiB 1.40×、64 KiB 1.30×（CV 0.19–2.15%）。
+- 端到端 1e6：p50 **85.1 µs** / p99 178.6 µs / 10,640 次/s（loadavg 2.00，`.build-rpc9`）；cross **2,728,879 checks / 0 failures**。
+- 变异：删 `protocol.cpp:308` 尾随字节守卫 → `206 checks, 1 failures` → 还原 `206 checks, 0 failures`。
+
+## rpc 15 项矩阵（仅本行，2026-11-29）
+
+| ① | ② | ③ | ④ | ⑤ | ⑥ | ⑦ | ⑧ | ⑨ | ⑩ | ⑪ | ⑫ | ⑬ | ⑭ | ⑮ | 缺口 |
+|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|--:|
+| ✅ | ✅ | ✅ | ✅ | 🟡 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | **2.5** |
