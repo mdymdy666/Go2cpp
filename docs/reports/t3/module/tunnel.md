@@ -253,6 +253,52 @@ A2-2 10 万次随机编解码 × 5 = 500,000 + 截断分支 196；
 > 口径边界（如实）：主测 loadavg 1.22；延迟样本 96 次；WSL2 无 `cpufreq` 不可锁频；
 > 吞吐绝对值不与 11-17 横比（直连基线本轮高 1.76×，属机器状态）。本轮未改任何代码。
 
+### 3.5.1 修复记录：eventfd 唤醒替代轮询（T-04，2026-11-29，`2b91e4a`）
+
+**根因（代码级）**：`detail::MuxFiberStream::Read`（`include/go2cpp/tunnel/server.hpp:361-403`）
+在队列为空时 `FiberRuntime::Sleep(1)` 轮询 `bytes_in()`；协程运行时 worker 以 2 ms `poll`
+超时兜底（`include/go2cpp/concurrency/coroutine.hpp:330`），因此每次 park 实际等 1–2 ms，
+每请求 2–3 次 park → 固定约 6.5 ms。上文原引用 `server.hpp:570-573` 是旧行号
+（FiberRelay 段），真实等待点在 `MuxFiberStream`。
+
+**修复（方案 B：数据到达唤醒，零轮询）**：
+
+- `StreamWake`（`include/go2cpp/tunnel/mux.hpp`）：POSIX `eventfd`；`MuxStream::PushData` /
+  `MarkPeerClosed` / `MarkPeerWriteClosed` / `CloseWithCode` 在入队或置位后写一次计数。
+  唤醒信号在流锁内拷贝 `shared_ptr`、锁外非阻塞 `write`；fd 生命周期由引用计数串行化，
+  无「写已关闭 fd」竞态。
+- `MuxFiberStream::Read`：先 `Drain()`、复查状态，再 `WaitFd(fd(), POLLIN, 1000)`；
+  数据到达立即唤醒，1000 ms 仅作丢唤醒兜底（批量投递中间帧 `notify=false`，末帧必唤醒）。
+- Windows / `eventfd` 创建失败自动退回 1 ms 轮询（`kPollMs=1`），行为与修复前一致。
+- **不改 wire、不改 mux 线程模型**；线程模式的 `MuxStream::Read` 仍走条件变量。
+
+**实测**（`.build-tun-poll`，`taskset -c 2 bench_tunnel 5 4`；同一构建先测修复前、后测修复后，
+同窗口直连/隧道交替，每轮 96 次 64 KiB POST 含建连）：
+
+| 指标 | 修复前 @`94166f8` | 修复后 @`2b91e4a` | 变化 |
+|---|---:|---:|---:|
+| 隧道 p50 | 6.838 ms | **0.520 ms** | −92.4% |
+| 隧道 p99 | 7.446 ms | **1.077 ms** | −85.5% |
+| 直连 p50 / p99 | 0.139 / 0.259 ms | 0.138 / 0.287 ms | 同量级 |
+| 延迟增量（隧道−直连） | 6.699 ms | **0.382 ms** | 17.5× |
+| 与历史增量 1.15 ms 之比 | 5.8× | **0.33×** | D2 ≤2× 达标 |
+| 单连接吞吐 / 4 并发 | 1656 / 1475 MiB/s | 1662 / 1412 MiB/s | 噪声内持平 |
+| 完整性 | 1472 请求 / 0 失败 | 1472 请求 / 0 失败 | — |
+
+- 修复后 p50 复测：0.537（loadavg 1.73）、0.493（0.66）、0.491（1.17）、0.520（5 轮主测）。
+- **CPU**（`/usr/bin/time -v bench_tunnel 2 4`）：修复版 user 0.11 s / sys 1.93 s；
+  2 ms 轮询变异版 user 0.10 s / sys 2.01 s——差异在噪声内，本方案不增加 CPU 占用
+  （空闲流不再每秒千次「原子读 + 定时唤醒」）。
+- **变异（红→绿）**：`MuxFiberStream` 恢复 2 ms 轮询（`if (false && m_wake...)` + `kPollMs=2`）
+  → 隧道 p50 **4.596 ms / p99 11.389 ms**（红）→ 还原 → **0.491 / 0.857 ms**（绿）。
+  变异点即修复点（等待机制），不是无关断言。
+- **功能回归**：`go2cpp_mux_session_test` **159 checks / 0 failures**；
+  `go2cpp_tunnel_test` **5,501,162 checks / 0 failures**（timeout 300，rc=0）。
+
+**口径结论**：按 D2「增量 ≤2× 历史」口径，0.382 ms 为历史 1.15 ms 的 **0.33×，达标**；
+严格「隧道 ≤1.1× 直连」口径未达（3.8×，绝对差 0.38 ms，主要来自每请求多两跳回环 TCP
+建连与协程调度，不是固定轮询）。**R7 的代码缺陷已修复，可关闭**。
+
 ## 4. public API 面
 
 ### 4.1 统计口径与总数
