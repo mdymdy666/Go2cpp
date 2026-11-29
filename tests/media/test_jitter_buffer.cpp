@@ -20,6 +20,7 @@
 #include "go2cpp/media/jitter_buffer.hpp"
 #include "go2cpp/media/stats.hpp"
 #include "media_test_util.hpp"
+#include "../../bench/media/jitter_ref.hpp"
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -1512,6 +1513,296 @@ void TestFrameRandomStress() {
         static_cast<unsigned>(vanished), static_cast<unsigned long long>(violations));
 }
 
+// ---------------------------------------------------------------------------
+// 场景 12：与同功能参考实现（`std::map` 重排窗口）逐包对拍
+// ---------------------------------------------------------------------------
+//
+// 目的：证明 `JitterBuffer` 与 `bench/media/jitter_ref.hpp` 在「期望序号 +
+// 重排窗口 + 迟到计数 + 目标延迟」四个功能维度上**逐包等价**。等价成立后，
+// 两者在同一输入下的 ns/包 比值才是「同功能实现效率比」；历史 1.793× 用的是
+// 无重排/无迟到的 naive 环，属于非同功能口径。
+
+/// @brief 对拍事件：一次 Push（可选）紧接若干次 Pop。
+struct ParityEvent {
+    std::uint32_t seq = 0;       ///< 包序号。
+    std::uint32_t timestamp = 0; ///< 媒体时间戳。
+    std::int64_t arrival_ns = 0; ///< 到达时刻。
+    std::int64_t now_ns = 0;     ///< Pop 使用的当前时刻。
+    bool push = true;            ///< false = 只推进 Pop（模拟该序号未到达）。
+};
+
+/// @brief 对拍轨迹：逐包判定哈希 + 交付计数。
+struct ParityTrace {
+    std::uint64_t hash = 1469598103934665603ULL;
+    std::uint64_t delivered = 0;
+};
+
+/// @brief 把返回码混入对拍哈希（返回码相同才会得到相同轨迹）。
+inline void ParityMix(std::uint64_t* hash, std::uint8_t code) {
+    *hash ^= code;
+    *hash *= 1099511628211ULL;
+}
+
+/// @brief 对拍用的 FNV-1a（与 bench 内部同算法，独立实现避免跨文件依赖）。
+inline std::uint64_t ParityFnv(std::uint64_t hash, const void* data, std::size_t bytes) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < bytes; ++i) {
+        hash ^= p[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+/// @brief 用一个事件流驱动任意缓冲实现，采集逐包轨迹。
+template <typename Buffer>
+ParityTrace DriveParity(Buffer* buffer, const std::vector<ParityEvent>& events,
+                        const std::vector<std::uint8_t>& payload) {
+    ParityTrace trace;
+    JitterPacketView view;
+    for (const ParityEvent& e : events) {
+        if (e.push) {
+            const PushResult pushed =
+                buffer->Push(e.seq, e.timestamp, payload.data(), payload.size(), e.arrival_ns);
+            ParityMix(&trace.hash, static_cast<std::uint8_t>(pushed));
+        }
+        for (int spins = 0; spins < 64; ++spins) {
+            const PopResult popped = buffer->Pop(&view, e.now_ns);
+            ParityMix(&trace.hash, static_cast<std::uint8_t>(popped));
+            if (popped != PopResult::kOk && popped != PopResult::kLateDelivered) {
+                break;
+            }
+            ++trace.delivered;
+            trace.hash = ParityFnv(trace.hash, &view.seq, sizeof(view.seq));
+            const std::size_t bytes = view.bytes < 8 ? view.bytes : 8;
+            trace.hash = ParityFnv(trace.hash, view.data, bytes);
+        }
+    }
+    return trace;
+}
+
+/// @brief 同一事件流喂给 ours 与 ref，逐项断言输出一致。
+void RunParityCase(const char* name, const JitterBufferConfig& config,
+                   const std::vector<ParityEvent>& events, std::size_t payload_bytes) {
+    const std::vector<std::uint8_t> payload = MakePayload(0x51A7U, payload_bytes);
+    JitterBuffer ours(config);
+    go2cpp::media::bench::JitterRefBuffer ref(config);
+    const ParityTrace a = DriveParity(&ours, events, payload);
+    const ParityTrace b = DriveParity(&ref, events, payload);
+
+    // 逐包判定 + 交付顺序（含负载前 8 字节）必须完全相同。
+    MEDIA_CHECK_EQ(a.hash, b.hash);
+    MEDIA_CHECK_EQ(a.delivered, b.delivered);
+
+    // 统计口径逐字段相同（迟到/重复/空洞/覆盖/峰值占用/目标延迟）。
+    const JitterStats sa = ours.Snapshot();
+    const JitterStats sb = ref.Snapshot();
+    MEDIA_CHECK_EQ(sa.received, sb.received);
+    MEDIA_CHECK_EQ(sa.accepted, sb.accepted);
+    MEDIA_CHECK_EQ(sa.delivered, sb.delivered);
+    MEDIA_CHECK_EQ(sa.duplicates, sb.duplicates);
+    MEDIA_CHECK_EQ(sa.dropped_late, sb.dropped_late);
+    MEDIA_CHECK_EQ(sa.late_delivered, sb.late_delivered);
+    MEDIA_CHECK_EQ(sa.reordered, sb.reordered);
+    MEDIA_CHECK_EQ(sa.gap_events, sb.gap_events);
+    MEDIA_CHECK_EQ(sa.lost_packets, sb.lost_packets);
+    MEDIA_CHECK_EQ(sa.overwrites, sb.overwrites);
+    MEDIA_CHECK_EQ(sa.discontinuities, sb.discontinuities);
+    MEDIA_CHECK_EQ(sa.max_buffered, sb.max_buffered);
+    MEDIA_CHECK_EQ(ours.next_seq(), ref.next_seq());
+    MEDIA_CHECK_EQ(sa.target_delay_ns, sb.target_delay_ns);
+    MEDIA_CHECK_EQ(sa.jitter_ns, sb.jitter_ns);
+    std::printf("  [parity:%s] delivered=%llu hash=%016llx lost=%llu late_drop=%llu dup=%llu\n",
+                name, static_cast<unsigned long long>(a.delivered),
+                static_cast<unsigned long long>(a.hash),
+                static_cast<unsigned long long>(sa.lost_packets),
+                static_cast<unsigned long long>(sa.dropped_late),
+                static_cast<unsigned long long>(sa.duplicates));
+}
+
+/// @brief 生成「乱序块」事件流：每 16 包一块，块内固定置换。
+std::vector<ParityEvent> MakeReorderEvents(int blocks, std::int64_t step_ns) {
+    static constexpr int kPerm[16] = {0, 3, 1, 2, 7, 4, 5, 6, 15, 8, 9, 10, 11, 12, 13, 14};
+    std::vector<ParityEvent> events;
+    events.reserve(static_cast<std::size_t>(blocks) * 16U);
+    for (int k = 0; k < blocks; ++k) {
+        for (int s = 0; s < 16; ++s) {
+            const int i = k * 16 + kPerm[s];
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * step_ns;
+            e.now_ns = static_cast<std::int64_t>(i) * step_ns;
+            events.push_back(e);
+        }
+    }
+    return events;
+}
+
+void TestReferenceParity() {
+    std::printf("[reference-parity] JitterBuffer vs std::map reference\n");
+    JitterBufferConfig base;
+    base.capacity = 64;
+    base.max_payload_bytes = 256;
+    base.base_delay_ns = 20 * kMsNs;
+    base.min_delay_ns = 10 * kMsNs;
+    base.max_delay_ns = 400 * kMsNs;
+    base.adaptive = true;
+    base.startup_buffering = true;
+    constexpr std::size_t kBytes = 256;
+
+    // 12-1：顺序流（基线，交付数应等于入队数）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 200; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = static_cast<std::int64_t>(i) * kMsNs;
+            events.push_back(e);
+        }
+        RunParityCase("sequential", base, events, kBytes);
+    }
+
+    // 12-2：块内乱序（重排窗口必须把 0,3,1,2... 还原成 0,1,2,3...）。
+    {
+        const std::vector<ParityEvent> events = MakeReorderEvents(20, kMsNs);
+        RunParityCase("reorder", base, events, kBytes);
+    }
+
+    // 12-3：丢包 + 空洞超时（每 17 包缺 1 个，now 持续推进 1ms）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 300; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.push = (i % 17 != 5);
+            events.push_back(e);
+        }
+        RunParityCase("loss", base, events, kBytes);
+    }
+
+    // 12-4：重复包（每 23 包重发一次，必须幂等丢弃）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 200; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = static_cast<std::int64_t>(i) * kMsNs;
+            events.push_back(e);
+            if (i % 23 == 0) {
+                e.arrival_ns += 1'000;
+                events.push_back(e);
+            }
+        }
+        RunParityCase("duplicate", base, events, kBytes);
+    }
+
+    // 12-5：迟到丢弃——先交付 0..15，再补发 seq=10（已滑过交付点）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 16; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = 100 * kMsNs;
+            events.push_back(e);
+        }
+        ParityEvent late;
+        late.seq = 10;
+        late.timestamp = 10U * 90U;
+        late.arrival_ns = 120 * kMsNs;
+        late.now_ns = 120 * kMsNs;
+        events.push_back(late);
+        RunParityCase("late_drop", base, events, kBytes);
+    }
+
+    // 12-6：迟到补发（deliver_late=true 时进入 8 槽补发队列并优先吐出）。
+    {
+        JitterBufferConfig late_config = base;
+        late_config.deliver_late = true;
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 16; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = 100 * kMsNs;
+            events.push_back(e);
+        }
+        ParityEvent late;
+        late.seq = 10;
+        late.timestamp = 10U * 90U;
+        late.arrival_ns = 120 * kMsNs;
+        late.now_ns = 120 * kMsNs;
+        events.push_back(late);
+        RunParityCase("late_queue", late_config, events, kBytes);
+    }
+
+    // 12-7：序号跳变超过整个窗口（流重启，必须重置后接受）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 8; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = 100 * kMsNs;
+            events.push_back(e);
+        }
+        ParityEvent jump;
+        jump.seq = 5000;
+        jump.timestamp = 5000U * 90U;
+        jump.arrival_ns = 200 * kMsNs;
+        jump.now_ns = 200 * kMsNs;
+        events.push_back(jump);
+        RunParityCase("discontinuity", base, events, kBytes);
+    }
+
+    // 12-8：32 位序号回绕（0xFFFFFF00 起 200 包跨 0）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 200; ++i) {
+            const std::uint32_t seq = 0xFFFFFF00U + static_cast<std::uint32_t>(i);
+            ParityEvent e;
+            e.seq = seq;
+            e.timestamp = static_cast<std::uint32_t>(i) * 90U;
+            e.arrival_ns = static_cast<std::int64_t>(i) * kMsNs;
+            e.now_ns = static_cast<std::int64_t>(i) * kMsNs;
+            events.push_back(e);
+        }
+        RunParityCase("wraparound", base, events, kBytes);
+    }
+
+    // 12-9：固定目标延迟（adaptive=false）下的乱序流。
+    {
+        JitterBufferConfig fixed = base;
+        fixed.adaptive = false;
+        const std::vector<ParityEvent> events = MakeReorderEvents(20, kMsNs);
+        RunParityCase("fixed_delay", fixed, events, kBytes);
+    }
+
+    // 12-10：启动缓冲未到期（now 早于首包 + target_delay 时必须 kEmpty）。
+    {
+        std::vector<ParityEvent> events;
+        for (int i = 0; i < 64; ++i) {
+            ParityEvent e;
+            e.seq = static_cast<std::uint32_t>(i);
+            e.timestamp = e.seq * 90U;
+            e.arrival_ns = 0;
+            e.now_ns = 5 * kMsNs;  // 早于 20ms 目标延迟。
+            events.push_back(e);
+        }
+        RunParityCase("startup", base, events, kBytes);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1535,5 +1826,6 @@ int main() {
     TestFrameRenderTimeAndLate();
     TestFrameBoundaries();
     TestFrameRandomStress();
+    TestReferenceParity();
     return media_test::Finish("jitter_buffer");
 }
