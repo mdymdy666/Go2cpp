@@ -133,6 +133,18 @@ struct MuxConfig {
     /// 配合每流 8 MiB 队列耗尽内存（§8.3 #9）；超限的 `OPEN` 回
     /// `CLOSE(code=1)`。部署方应按内存预算下调。
     std::size_t max_streams = 1024;
+    /// 会话级**入站**排队上限（所有流 recv 队列的字节总和；不含发送侧）。
+    /// `0` 表示不限制；默认 64 MiB。
+    ///
+    /// 这是按流 credit 窗口（yamux 式 `WINDOW_UPDATE`）落地前的会话级硬
+    /// 闸门，只保证「单会话排队内存有界」，不提供发送端减速：
+    /// - `OPEN`：已排队 ≥ 本值时回 `CLOSE(code=1)`、不建流（准入拒绝）；
+    /// - `DATA`：已排队 + 本帧 > 本值时对该流 `FailStream`（回
+    ///   `CLOSE(code=1)`）并丢弃本帧，总量因此不会超过上限。
+    ///
+    /// 慢消费者的处置是「断流」而非「减速」：真正的背压要求发送端按
+    /// 对端消费进度降速，需要新的帧类型与两端协商，列入后续协议版本。
+    std::size_t session_queue_cap = 64U * 1024U * 1024U;
 };
 
 /**
@@ -147,7 +159,7 @@ class MuxStream final : public relay::Stream,
 public:
     using Ptr = std::shared_ptr<MuxStream>;
 
-    ~MuxStream() override = default;
+    ~MuxStream() override;
 
     /// @brief 读取。
     streams::ReadResult Read(char* data, std::size_t size) override;
@@ -169,7 +181,11 @@ public:
     /**
      * @brief 半关闭**本端写方向**：发 `CLOSE(kWriteShutdown)`，此后 `Write`
      *        失败，`Read` 仍可继续接收对端数据。
-     * @return 成功 `nullptr`；幂等；控制帧入队失败时返回错误。
+     * @return 已发出写半关闭返回 true；会话已失效 / 控制帧入队失败返回
+     *         false。幂等（重复调用返回 true）。返回类型与
+     *         `relay::Stream::ShutdownWrite()` 对齐：九阶段 4a（cc7483d）
+     *         起基类为 `bool`，C40 的 `ErrorPtr` 版本与其签名冲突、HEAD
+     *         无法编译，此处按基类语义收口。
      *
      * ## 语义与限制
      * - 对端（新版本）收到后 `peer_write_closed()` 为 true、`Read` 排空后
@@ -179,7 +195,7 @@ public:
      *   服务端混部时响应可能被截断。wire 级半关闭需两端同时升级。
      * - 本方法**不释放流**：收尾仍需调用 `Close()`（或等对端 CLOSE）。
      */
-    ErrorPtr ShutdownWrite();
+    bool ShutdownWrite() override;
 
     /// 流 id（服务端分配）。
     std::uint32_t id() const noexcept { return m_id; }
@@ -426,6 +442,14 @@ public:
     }
     /// 当前活跃流数。
     std::size_t streams_active() const;
+    /// 当前**所有流**接收队列的排队字节总和（会话级 credit 水位；诊断/测试）。
+    std::size_t queued_bytes_total() const noexcept {
+        return m_queued_total.load(std::memory_order_relaxed);
+    }
+    /// 因会话级排队上限（`session_queue_cap`）被拒绝的 `OPEN` 累计数。
+    std::uint64_t opens_rejected_by_credit() const noexcept {
+        return m_opens_rejected.load(std::memory_order_relaxed);
+    }
     /// 累计入站字节（含帧头）。
     std::uint64_t bytes_in() const noexcept {
         return m_bytes_in.load(std::memory_order_relaxed);
@@ -461,6 +485,13 @@ private:
     /// 从表里删除并标记对端关闭 + 发 CLOSE 帧（队列溢出等异常路径）。
     void FailStream(std::uint32_t id, const char* reason);
     void MarkAllStreamsClosed(const char* reason);
+    /// 由 `MuxStream` 在入队/消费/析构时维护会话级水位（friend）。
+    void AddQueuedBytes(std::size_t bytes) noexcept {
+        m_queued_total.fetch_add(bytes, std::memory_order_relaxed);
+    }
+    void SubQueuedBytes(std::size_t bytes) noexcept {
+        m_queued_total.fetch_sub(bytes, std::memory_order_relaxed);
+    }
     static std::int64_t NowMs();
 
     mutable std::mutex m_conn_mutex;
@@ -493,6 +524,10 @@ private:
     std::atomic<std::uint64_t> m_bytes_in{0};
     std::atomic<std::uint64_t> m_bytes_out{0};
     std::atomic<std::uint64_t> m_ping_nonce{1};
+    /// 会话级入站排队水位：所有流 `MuxStream::m_queued_bytes` 之和。
+    std::atomic<std::size_t> m_queued_total{0};
+    /// 因 `session_queue_cap` 被拒绝的 OPEN 计数（诊断/测试）。
+    std::atomic<std::uint64_t> m_opens_rejected{0};
 
     std::thread m_receive_thread;
     std::thread m_heartbeat_thread;

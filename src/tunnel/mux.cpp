@@ -445,6 +445,22 @@ MuxStream::MuxStream(std::weak_ptr<MuxSession> session, std::uint32_t id,
                      std::size_t queue_cap)
     : m_session(std::move(session)), m_id(id), m_queue_cap(queue_cap) {}
 
+MuxStream::~MuxStream() {
+    // 剩余队列字节只能在这里从会话水位扣除：`Close()` / `MarkPeerClosed()`
+    // 之后读线程仍要排空队列（§8.2 #3），提前扣会让水位失真、把「已被
+    // 杀死但内存还在」的流从账面上抹掉，会话级上限随之失效。
+    std::size_t remaining = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        remaining = m_queued_bytes;
+    }
+    if (remaining != 0) {
+        if (const MuxSession::Ptr session = m_session.lock()) {
+            session->SubQueuedBytes(remaining);
+        }
+    }
+}
+
 streams::ReadResult MuxStream::Read(char* data, std::size_t size) {
     if (size == 0) {
         return {0, nullptr};
@@ -477,6 +493,13 @@ streams::ReadResult MuxStream::Read(char* data, std::size_t size) {
             front.erase(front.begin(),
                         front.begin() + static_cast<std::ptrdiff_t>(take));
             m_queued_bytes -= take;
+        }
+    }
+    lock.unlock();
+    // 消费即释放会话级 credit：`DATA` 准入与 `OPEN` 准入都按该水位判定。
+    if (copied != 0) {
+        if (const MuxSession::Ptr session = m_session.lock()) {
+            session->SubQueuedBytes(copied);
         }
     }
     return {copied, nullptr};
@@ -540,18 +563,18 @@ ErrorPtr MuxStream::CloseWithCode(std::uint8_t code) {
     return nullptr;
 }
 
-ErrorPtr MuxStream::ShutdownWrite() {
+bool MuxStream::ShutdownWrite() {
     if (m_closed.load(std::memory_order_acquire)) {
-        return nullptr;  // 已完全关闭，半关闭无意义。
+        return true;  // 已完全关闭：写方向本就关了，幂等。
     }
     bool expected = false;
     if (!m_write_closed.compare_exchange_strong(expected, true,
                                                  std::memory_order_acq_rel)) {
-        return nullptr;  // 幂等。
+        return true;  // 幂等。
     }
     const MuxSession::Ptr session = m_session.lock();
     if (!session) {
-        return NewError("tunnel: session gone");
+        return false;
     }
     // 不置 m_closed、不 RemoveStream、不唤醒读线程：写方向关闭后读方向
     // 仍要工作；对端收到 CLOSE(kWriteShutdown) 后仍可回写数据。
@@ -559,9 +582,13 @@ ErrorPtr MuxStream::ShutdownWrite() {
             session.get(), static_cast<int>(FrameType::kClose),
             MakeClosePayload(
                 m_id, static_cast<std::uint8_t>(CloseCode::kWriteShutdown)))) {
-        return NewError("tunnel: write-shutdown CLOSE enqueue failed");
+        // 返回值只表达「FIN 是否发出」；失败原因进日志（基类契约不允许
+        // 把 ErrorPtr 带回调用方）。
+        GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+            << "write-shutdown CLOSE enqueue failed stream=" << m_id;
+        return false;
     }
-    return nullptr;
+    return true;
 }
 
 bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
@@ -580,6 +607,10 @@ bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
     }
     m_queue.emplace_back(data, data + length);
     m_queued_bytes += length;
+    // 会话级水位：入队即计账（`Read` 消费与析构时扣减）。
+    if (const MuxSession::Ptr session = m_session.lock()) {
+        session->AddQueuedBytes(length);
+    }
     // 统计与 `notify` 无关：批量投递时非末帧也真实入队（此前漏计，导致
     // `bytes_in()` 只是「被唤醒批次」的字节数，与 `bytes_out()` 不可比）。
     m_bytes_in.fetch_add(length, std::memory_order_relaxed);
@@ -1062,6 +1093,24 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
             if (!alive()) {
                 return;
             }
+            // 会话级排队上限（§8.3 #8）：已排队字节到顶时拒绝新 OPEN，
+            // 回 CLOSE(code=1)、不建流、不回调。准入判定与插表分开做：
+            // 与消费并发时最坏短暂多接受一条流，不影响「内存有界」——
+            // 每流仍有 recv_queue_cap，DATA 路径还有下面那道总闸。
+            if (m_config.session_queue_cap != 0 &&
+                m_queued_total.load(std::memory_order_relaxed) >=
+                    m_config.session_queue_cap) {
+                m_opens_rejected.fetch_add(1, std::memory_order_relaxed);
+                GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+                    << "session queue cap reached stream=" << open.stream_id
+                    << " queued="
+                    << m_queued_total.load(std::memory_order_relaxed)
+                    << " cap=" << m_config.session_queue_cap;
+                (void)QueueControlFrame(
+                    this, static_cast<int>(FrameType::kClose),
+                    MakeClosePayload(open.stream_id, 1));
+                return;
+            }
             MuxStream::Ptr stream(new MuxStream(weak_from_this(), open.stream_id,
                                                 m_config.recv_queue_cap));
             bool over_limit = false;
@@ -1143,6 +1192,22 @@ void MuxSession::Dispatch(const frame::Frame& frame, bool notify_data) {
             }
             if (!stream) {
                 // 流已被本端关闭：晚到的数据直接丢弃，不必断开连接。
+                return;
+            }
+            // 会话级入站排队上限：本帧会让总排队越过硬上限时关闭该流并
+            // 丢弃本帧。阈值含本帧长度，所以总量最多等于上限（不会「先
+            // 超再杀」）；被杀的流其已排队字节仍计入，直到读线程排空或
+            // 流析构——账面因此不会低估真实内存。
+            if (m_config.session_queue_cap != 0 &&
+                m_queued_total.load(std::memory_order_relaxed) + data.length >
+                    m_config.session_queue_cap) {
+                GO2CPP_LOG_WARN(GO2CPP_LOG_NAME("tunnel.mux"))
+                    << "session queue cap exceeded stream=" << data.stream_id
+                    << " queued="
+                    << m_queued_total.load(std::memory_order_relaxed)
+                    << " frame=" << data.length
+                    << " cap=" << m_config.session_queue_cap;
+                FailStream(data.stream_id, "session queue cap");
                 return;
             }
             if (!stream->PushData(data.body, data.length, notify_data)) {

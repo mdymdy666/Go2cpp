@@ -452,7 +452,7 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 
 | # | P | 位置 | 缺陷 | 影响 | 建议 |
 |---|---|---|---|---|---|
-| 8 | **P2** | `mux.hpp:121-122`、`mux.cpp:522-524`、`:1049-1054`、`mux_aux.hpp:15-25` | **没有按流 credit 窗口**：每流固定 `recv_queue_cap`（默认 8 MiB），溢出即 `FailStream`（发 CLOSE code=1 并删流）；发送端没有任何减速信号。文件头 `mux.hpp:24-27` 自认「真正的按流窗口留给后续版本」。 | 慢消费者流被直接杀掉（不是背压）；发送端在溢出前可继续灌 8 MiB/流；``max_streams_per_tunnel=256` 时单隧道最坏排队内存 256×8 MiB = **2 GiB**（`server.hpp:79`、`server.cpp:1315-1323`）；但库层 `MuxConfig::max_streams` 默认 **1024**，直接嵌入 `MuxSession` 的调用方最坏 **1024×8 MiB = 8 GiB**。部署方必须按内存预算下调 `max_streams` 或 `recv_queue_cap`，不能按服务端 256 的口径估算库层。 | 实现 yamux 式 `WINDOW_UPDATE`；短期至少加「会话级已排队字节上限」并在超限时拒绝新 OPEN。 |
+| 8 | **P1（会话级内存无界）/ P2（按流减速）** | `mux.hpp` `MuxConfig::session_queue_cap`、`mux.cpp` `Dispatch` kOpen/kData、`MuxStream::PushData/Read/析构` | **无按流 credit 窗口**：每流固定 `recv_queue_cap`（默认 8 MiB），溢出即 `FailStream`；发送端没有逐流减速信号。**2026-11-29 已补会话级总闸**：所有流排队字节之和超过 `session_queue_cap` 时 kOpen 回 `CLOSE(code=1)` 拒绝新流、kData 对该流 `FailStream`，总量不再增长；仍无 `WINDOW_UPDATE`，慢消费者是「断流」而非「减速」。 | 慢消费者流被杀死（不是背压）；**修复前** `max_streams` 默认 1024 × 8 MiB = 8 GiB（服务端 256 流时 2 GiB）可被单会话打爆；**修复后**单会话入站排队硬上限 64 MiB（库层默认），OOM 不可达。剩余影响：超限流被断、多流共享预算会误伤健康流。 | 按流 `WINDOW_UPDATE`（协议 v2）单独立项；总闸已落地，见 §8.3.2。 |
 | 9 | P2 | `mux.cpp:987-999` | `Dispatch` 的 `kOpen` 分支只查 stream_id 唯一，**不查会话内流数上限**；限流完全在服务端 `HandlePublic`（`server.cpp:1315`）与 `TryAcquireRawSlot`（`server.cpp:1429-1452`）。 | 直接嵌入 `MuxSession` 的调用方（客户端侧、测试夹具、后续复用者）可被对端无限开流，每流 8 MiB 队列 → 内存耗尽。 | `MuxConfig` 增加 `max_streams`，`kOpen` 超限回 CLOSE(code=1)。 |
 | 10 | P2 | `mux_aux.hpp:69`（`kMaxControlFrames=1024`）、`mux.cpp:238-241`、调用点 `:504`、`:938`、`:1082` | 控制帧队列满时**静默丢帧**；PONG 丢失可接受，但 **CLOSE 丢失**后对端流只能等 `idle_timeout_ms=90 s` 兜底。 | 队列积压（对端不读）时关闭语义延迟 90 s，流与 fd 悬挂。 | CLOSE 单独高优先级队列，或队列满时同步降级发送；至少记日志/metrics。 |
 
@@ -491,6 +491,57 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 > 修复前卡死 >10 min → 修复后通过；Linux `.build-tunwin` `go2cpp_mux_session_test`
 > 127 checks / 0 failures、`TUNNEL_TEST_ONLY_HALF` 5 checks / 0 failures。
 
+#### 8.3.2 B2 定级与最小实现（M4，2026-11-29）
+
+**定级**：原表判 P2/不修，审计任务判 P1。复核后**拆成两半**：**会话级入站排队
+无上限 = P1**（可被单会话打爆进程内存），**按流 credit 减速 = P2**（协议扩展，
+影响体验不影响内存上界）。
+
+**P1 证据**：`MuxConfig::recv_queue_cap` 默认 8 MiB、`max_streams` 默认 1024
+（`mux.hpp:121-122,140-144`）→ 单会话最坏 **8 GiB**；服务端
+`max_streams_per_tunnel=256` 时也有 **2 GiB**。单流溢出只杀该流，慢消费者 +
+多流灌入（或对端故意 OPEN 后只灌不收）在容器预算内可直接 OOM；OOM 是进程级
+故障，会拖垮同进程所有租户，不是「一条流体验差」。原「不修」的理由（协议
+扩展成本）只对按流窗口成立，对总闸不成立。
+
+**实现（最小可行，未改 wire）**：
+
+- `MuxConfig::session_queue_cap`：默认 **64 MiB**，`0` = 不限制；
+- `MuxSession::m_queued_total`：所有流 recv 队列字节之和，
+  `MuxStream::PushData` 入队时 `AddQueuedBytes`、`Read` 消费与析构时
+  `SubQueuedBytes`（析构才扣剩余：`Close`/`MarkPeerClosed` 后读线程仍要排空
+  队列，§8.2 #3）；
+- `Dispatch` `kOpen`：`queued >= cap` → 回 `CLOSE(code=1)`、不建流、不回调，
+  `opens_rejected_by_credit()` 计数；
+- `Dispatch` `kData`：`queued + 本帧 > cap` → `FailStream`（回 `CLOSE(1)`）并
+  丢弃本帧；阈值含本帧长度，总量**不会超过上限**；
+- 诊断：`MuxSession::queued_bytes_total()`。
+
+**为什么不是停读背压**：接收循环是单线程，停读会同时挡住 PING/PONG/CLOSE，
+对端 90 s 空闲超时会把整会话误杀；要「只暂停数据、不暂停控制帧」必须先有
+按流 credit 的帧类型。总闸选择「超限断流」，语义与既有单流溢出保护一致，
+但触发点提前到会话总量。
+
+**测试**（`go2cpp_mux_session_test`，159 checks / 0 failures）：
+
+- `TestSessionQueueCapStopsSlowStream`：接收端预算 4 帧、灌 8 MiB 且从不读 →
+  水位全程 ≤ 上限、对端收 `CLOSE(code=1)`；
+- `TestSessionQueueCapRejectsOpenThenRecovers`：两流各占一半预算 → 第三条
+  OPEN 被拒（`opens_rejected_by_credit()≥1`）、读空后水位归零、第四条 OPEN
+  成功并回传数据；
+- 变异：DATA 路径有效上限 ×4096（256 KiB → 1 GiB）→ 4 条断言红
+  （`!overflowed`/`rejected`/`close_code`/`<= cap`），还原后 159/0。
+
+**顺带修复（HEAD 编译阻塞）**：`relay::Stream::ShutdownWrite()` 在 cc7483d
+（九阶段 4a）改为返回 `bool`，而 `MuxStream::ShutdownWrite()`（C40）仍返回
+`ErrorPtr`，HEAD 上任何包含 `mux.hpp` 的目标都编译失败（`conflicting return
+type specified for virtual ... ShutdownWrite()`）。本轮把 mux 侧改为
+`bool ShutdownWrite() override`（入队失败记 WARN 并返回 false），测试断言同步
+改为 `MUX_CHECK(local->ShutdownWrite())`；半关闭语义不变。
+
+**未做 / 后续**：按流 `WINDOW_UPDATE`（需要新帧类型 + 版本协商）；
+`recv_queue_cap` 默认 8 MiB 仍偏大，建议随协议 v2 降到 1–2 MiB。
+
 ### 8.4 splice / raw 生命周期
 
 | # | P | 位置 | 缺陷 | 影响 | 建议 |
@@ -524,7 +575,7 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 | 5 | P2 | `SendData` 不查流表，对已关闭/错误 id 写入返回 true（`mux.cpp` `SendData`） | **已修** | `TestSendDataRejectsClosedStream`；变异（删查表）→ `!SendData` 红 | 发送入口按流表判定，流已移除即返回 false；对端不再收到「成功但被丢弃」的 DATA。 |
 | 6 | P3 | `Write` 仅在成功后累加 `m_bytes_out`，`WriteV` 部分写时统计偏小（`mux.cpp`） | **不修** | — | 纯统计偏差，无行为正确性影响；修正需把「部分写失败」整流通告并改 `MuxStream::Write` 返回语义与全部调用方，收益低。 |
 | 7 | P3 | `MakeClosePayload` 忽略 `EncodeClose` 失败（`mux.cpp`） | **不修** | — | `EncodeClose` 只在载荷 >64 KiB 时失败，而 CLOSE 固定 5 字节，实际只有内存分配失败（OOM）能触发；无注入点，加分支不可测且 OOM 下主路径已不可用。 |
-| 8 | P2 | 无按流 credit 窗口，慢消费者被 `FailStream`（`mux.cpp`、`mux_aux.hpp`） | **不修** | — | yamux 式 `WINDOW_UPDATE` 是协议扩展（新帧类型 + 两端协商 + 版本兼容），超出本轮窗口；已由 #9 的 `max_streams` 硬上限把最坏排队内存从「无界」收到 **1024×8 MiB = 8 GiB**（库层默认 1024 流；服务端 `max_streams_per_tunnel=256` 时实际 256×8 MiB = 2 GiB，部署方须按预算下调），建议单独立项做窗口。 |
+| 8 | **P1（会话级）/ P2（按流）** | 无按流 credit 窗口，慢消费者被 `FailStream`；会话级排队无上限（`mux.cpp`、`mux_aux.hpp`） | **部分已修（2026-11-29，M4）**：会话级排队上限 `MuxConfig::session_queue_cap`（默认 64 MiB）——kOpen 超限拒新流、kData 超限杀流；按流 `WINDOW_UPDATE` 未做 | `test_mux_session.cpp` `TestSessionQueueCapStopsSlowStream`（8 MiB 灌单流、接收端不读 → 水位 ≤ 上限、对端 CLOSE(1)）、`TestSessionQueueCapRejectsOpenThenRecovers`（两流各半预算 → 第三条 OPEN 被拒、读空后第四条恢复）；变异（DATA 有效上限 ×4096 ≈ 1 GiB）→ **4 条断言红**（`!overflowed`/`rejected`/`close_code`/`<= cap`），还原绿 159 checks/0 | yamux 式 `WINDOW_UPDATE` 是协议扩展（新帧类型 + 版本协商 + 两端兼容），本轮窗口内不做；总闸把单会话入站排队从「8 GiB 可达」压到 64 MiB 硬上限，代价是超限流被断而非减速（§8.3.2）。 |
 | 9 | P2 | `Dispatch` 的 `kOpen` 不查会话内流数上限（`mux.cpp`） | **已修** | `TestStreamLimitRejectsOpen`（`max_streams=2`，第 3 条 OPEN 被回 CLOSE）；变异（`if (false)`）→ `third_closed` 红 | `MuxConfig` 新增 `max_streams`（默认 1024，0=不限制）；判定与插表同锁，超限回 `CLOSE(code=1)`、不建流不回调。 |
 | 10 | P2 | 控制帧队列满时静默丢 CLOSE，对端只能等 90 s 空闲超时（`mux_aux.hpp`、`mux.cpp`） | **已修** | `TestCloseSurvivesControlQueueOverflow`（白盒，不启动线程）；变异（CLOSE 回普通队列）→ 2 条断言红 | CLOSE 走独立高优先级队列（发送线程绝对优先取）；普通队列满仍丢 PONG；CLOSE 队列满时降级同步发送，**绝不丢 CLOSE**。 |
 | 11 | P2 | `ServeRawStream` 等绑定不监听 `m_stop_ctx`，Stop 最坏 10 s/流（`server.cpp`） | **已修** | `TestRawBindInterruptedByStop`（超时设 10 s，断言 Stop<2 s）；变异（删 stop 分支）→ Stop 9831 ms、断言红 | 取消上下文**不会 notify** 该条件变量，故改 100 ms 分片等待 + 每片查 stop；取消路径回 503（区别于绑定超时的 504）。实测 Stop 9831 ms → 198 ms。 |
@@ -532,7 +583,7 @@ splice 的 **fd 生命周期本身无 UAF**（`SplicePipe` 不拥有 fd，调用
 | 13 | P2 | `SplicePipe::Run` 返回后无条件 `Shutdown`，取消路径可能截断内核缓冲（`server.cpp`） | **不修** | — | 需让 `SplicePipe::Run` 暴露「EOF vs 取消」返回值并引入限时 drain 窗口；fd 由 `TcpConn` 拥有、无 UAF，影响限于关闭瞬间的尾部，风险高于收益。 |
 | 14 | P3 | splice 错误被 `(void)Run(...)` 丢弃（`server.cpp`） | **不修** | — | 纯可观测性，无行为缺陷；注入 splice 失败需 mock fd/错误注入层，成本高于收益。可随 #13 一起做。 |
 
-**统计**：已修 8 条（#1 #2 #3 #5 #9 #10 #11 #12），不修 6 条（#4 #6 #7 #8 #13 #14）；
+**统计**：已修 8 条（#1 #2 #3 #5 #9 #10 #11 #12），部分已修 1 条（#8 会话级上限），不修 5 条（#4 #6 #7 #13 #14）；
 P1 2 条已修（#1 兼容式 wire 级半关闭、#2 CLOSE code 透传），见 8.5.6 补记。任务口径中的「控制队列满丢 CLOSE / raw 停止不受 ctx
 打断 / 按流窗口」在报告原表中分别是 P2 #10、P2 #11/#12、P2 #8；前两者已修，按流窗口不修。
 

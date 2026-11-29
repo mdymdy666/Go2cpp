@@ -153,13 +153,18 @@ struct SessionPair {
     std::vector<MuxStream::Ptr> opened;
 
     bool Connect(std::string* error) {
+        return Connect(MakeConfig(), MakeConfig(), error);
+    }
+
+    /// 指定两端配置连接（§8.3 #8 会话级排队上限用例需要不同的接收预算）。
+    bool Connect(const MuxConfig& server_config, const MuxConfig& client_config,
+                 std::string* error) {
         TcpPair tcp;
         if (!tcp.Open(error)) {
             return false;
         }
-        const MuxConfig config = MakeConfig();
-        client = MuxSession::Create(tcp.client, config);
-        server = MuxSession::Create(tcp.server, config);
+        client = MuxSession::Create(tcp.client, client_config);
+        server = MuxSession::Create(tcp.server, server_config);
         if (!server || !client) {
             *error = "MuxSession::Create returned null";
             return false;
@@ -727,14 +732,14 @@ void TestWriteHalfCloseStillReads() {
         return;
     }
     // 客户端（local）半关闭写方向：发 CLOSE(code=3)，流不释放。
-    MUX_CHECK(local->ShutdownWrite() == nullptr);
+    MUX_CHECK(local->ShutdownWrite());
     MUX_CHECK(local->write_closed());
     MUX_CHECK(!local->peer_closed());
     MUX_CHECK_EQ(pair.client->streams_active(), static_cast<std::size_t>(1));
     const auto rejected = local->Write("x", 1);
     MUX_CHECK_EQ(rejected.count, static_cast<std::size_t>(0));
     MUX_CHECK(rejected.error != nullptr);
-    MUX_CHECK(local->ShutdownWrite() == nullptr);  // 幂等
+    MUX_CHECK(local->ShutdownWrite());  // 幂等
 
     // 服务端：读到 EOF（写方向已关），但流仍存活、仍可回写。
     bool half = false;
@@ -782,6 +787,190 @@ void TestWriteHalfCloseStillReads() {
     pair.Stop();
 }
 
+
+/// 会话级排队上限：慢消费者只让队列涨到上限，不无限增长（§8.3 #8）。
+///
+/// 接收端配置 4 帧的会话预算（单流队列放宽到 8 MiB，确保先触发会话闸门
+/// 而不是单流溢出）。发送端灌 8 MiB 且接收端**从不 Read**：
+/// - 前 4 帧把水位正好推到上限；
+/// - 第 5 帧让「已排队 + 本帧」越界 → 接收端回 CLOSE(code=1) 关闭该流，
+///   丢弃本帧，水位不再上涨；
+/// - 断言全过程中 `queued_bytes_total()` 从未超过上限。
+void TestSessionQueueCapStopsSlowStream() {
+    std::string error;
+    MuxConfig server_config = MakeConfig();
+    MuxConfig client_config = MakeConfig();
+    const std::size_t cap = 4U * go2cpp::tunnel::kMaxDataChunk;
+    client_config.session_queue_cap = cap;
+    client_config.recv_queue_cap = 8U * 1024U * 1024U;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(server_config, client_config, &error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    MuxStream::Ptr sender = pair.server->OpenStream("127.0.0.1", 1);
+    MUX_CHECK(sender != nullptr);
+    if (!sender) {
+        pair.Stop();
+        return;
+    }
+    const std::string payload = Pattern(8U * 1024U * 1024U, 7);
+    std::thread writer([&] {
+        std::size_t written = 0;
+        while (written < payload.size()) {
+            const auto result =
+                sender->Write(payload.data() + written, payload.size() - written);
+            if (result.count == 0) {
+                break;
+            }
+            written += result.count;
+        }
+    });
+    bool overflowed = false;
+    bool rejected = false;
+    for (int waited = 0; waited < 5000; waited += 10) {
+        if (pair.client->queued_bytes_total() > cap) {
+            overflowed = true;
+        }
+        if (sender->peer_closed()) {
+            rejected = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    writer.join();
+    MUX_CHECK(!overflowed);
+    MUX_CHECK(rejected);
+    MUX_CHECK_EQ(static_cast<int>(sender->close_code()),
+                 static_cast<int>(go2cpp::tunnel::CloseCode::kResourceLimit));
+    // 被杀的流在接收端仍持有已排队数据（读线程未读），水位不会瞬间归零，
+    // 但绝不能超过上限。
+    MUX_CHECK(pair.client->queued_bytes_total() <= cap);
+    pair.Stop();
+}
+
+/// ②超限拒绝新 OPEN ③读空后恢复：两条流各占一半预算，第三条被拒；
+/// 消费完再开第四条必须成功（§8.3 #8）。
+void TestSessionQueueCapRejectsOpenThenRecovers() {
+    std::string error;
+    MuxConfig server_config = MakeConfig();
+    MuxConfig client_config = MakeConfig();
+    const std::size_t frame = go2cpp::tunnel::kMaxDataChunk;
+    const std::size_t cap = 4U * frame;
+    client_config.session_queue_cap = cap;
+    client_config.recv_queue_cap = 8U * 1024U * 1024U;
+    SessionPair pair;
+    MUX_CHECK(pair.Connect(server_config, client_config, &error));
+    if (!pair.server || !pair.client) {
+        return;
+    }
+    const std::string first_payload = Pattern(cap / 2U, 11);
+    const std::string second_payload = Pattern(cap / 2U, 13);
+    MuxStream::Ptr first = pair.server->OpenStream("127.0.0.1", 1);
+    MUX_CHECK(first != nullptr);
+    if (!first) {
+        pair.Stop();
+        return;
+    }
+    MUX_CHECK(first->Write(first_payload.data(), first_payload.size()).count ==
+              first_payload.size());
+    bool first_queued = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (pair.client->queued_bytes_total() == cap / 2U) {
+            first_queued = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(first_queued);
+
+    MuxStream::Ptr second = pair.server->OpenStream("127.0.0.1", 2);
+    MUX_CHECK(second != nullptr);
+    if (!second) {
+        pair.Stop();
+        return;
+    }
+    MUX_CHECK(second->Write(second_payload.data(), second_payload.size()).count ==
+              second_payload.size());
+    bool full = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (pair.client->queued_bytes_total() == cap) {
+            full = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(full);
+    MUX_CHECK_EQ(pair.client->queued_bytes_total(), cap);
+
+    // ③ 水位到顶：第三条 OPEN 必须被对端以 CLOSE(code=1) 拒绝。
+    MuxStream::Ptr rejected = pair.server->OpenStream("127.0.0.1", 3);
+    MUX_CHECK(rejected != nullptr);
+    bool refused = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (rejected->peer_closed()) {
+            refused = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(refused);
+    MUX_CHECK_EQ(static_cast<int>(rejected->close_code()),
+                 static_cast<int>(go2cpp::tunnel::CloseCode::kResourceLimit));
+    MUX_CHECK(pair.client->opens_rejected_by_credit() >= 1);
+    // 被拒的流不能进入接收端的 opened 列表。
+    {
+        std::lock_guard<std::mutex> lock(pair.mutex);
+        MUX_CHECK_EQ(pair.opened.size(), static_cast<std::size_t>(2));
+    }
+
+    // ④ 读空两条流 → 水位归零 → 新 OPEN 恢复。
+    MuxStream::Ptr first_recv;
+    MuxStream::Ptr second_recv;
+    {
+        std::lock_guard<std::mutex> lock(pair.mutex);
+        if (pair.opened.size() == 2) {
+            first_recv = pair.opened[0];
+            second_recv = pair.opened[1];
+        }
+    }
+    MUX_CHECK(first_recv != nullptr);
+    MUX_CHECK(second_recv != nullptr);
+    if (!first_recv || !second_recv) {
+        pair.Stop();
+        return;
+    }
+    std::string drained;
+    MUX_CHECK(ReadExact(first_recv, &drained, first_payload.size()));
+    MUX_CHECK(drained == first_payload);
+    MUX_CHECK(ReadExact(second_recv, &drained, second_payload.size()));
+    MUX_CHECK(drained == second_payload);
+    bool drained_zero = false;
+    for (int waited = 0; waited < 3000; waited += 10) {
+        if (pair.client->queued_bytes_total() == 0) {
+            drained_zero = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    MUX_CHECK(drained_zero);
+
+    MuxStream::Ptr recovered = pair.server->OpenStream("127.0.0.1", 4);
+    MUX_CHECK(recovered != nullptr);
+    MuxStream::Ptr recovered_recv = pair.WaitOpened(3, 3000);
+    MUX_CHECK(recovered_recv != nullptr);
+    if (!recovered || !recovered_recv) {
+        pair.Stop();
+        return;
+    }
+    const std::string tail = Pattern(frame, 17);
+    MUX_CHECK(recovered->Write(tail.data(), tail.size()).count == tail.size());
+    std::string echoed;
+    MUX_CHECK(ReadExact(recovered_recv, &echoed, tail.size()));
+    MUX_CHECK(echoed == tail);
+    MUX_CHECK(!recovered->peer_closed());
+    pair.Stop();
+}
 }  // namespace
 
 int main() {
@@ -797,6 +986,8 @@ int main() {
     TestSendDataRejectsClosedStream();
     TestCloseCodePropagates();
     TestWriteHalfCloseStillReads();
+    TestSessionQueueCapStopsSlowStream();
+    TestSessionQueueCapRejectsOpenThenRecovers();
     std::printf("\n[mux-session] checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
