@@ -3592,7 +3592,7 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 
 - **缺口盘点**（`5985bbb`，`t2-module-4dim-gap.md`）：p2p/media 各 4/4 缺（B/C/D），bento 2/4；矩阵旧证据（media.md SRTP 10.964×）已识别。
 - **p2p B/C/D**（`440f211`）：stress 547 行（1e6 解析 64.4 ns、1e6 序列化 23.9 ns、1e5 随机、1e4 畸形、7 场景、混合+变异 → 72 checks/0）；公网 coturn **30000** 18 checks/0（RTT 50.68 ms、ChannelBind 20/20）；C 中继 24.058 µs/pkt CV 3.1% vs 直连 11.027 µs/pkt CV 2.7%（2.182×）；RFC 5766/8656 3 轮审查；变异 M-I → ≥8 FAIL 红→绿。
-- **media B/C/D**（`aed582b`）：DTLS 10,217 checks（1e6 导出 5.0 µs、1e6 SRTP 462 ns）、video 4,707 checks（1e5 帧 118.5 µs、4×3 分辨率最差 42.15 dB）；C DTLS 220.4 µs CV 0.383% vs OpenSSL 52.9 µs（4.168×）、H.264 973.2 µs CV 0.068%；矩阵 media 行删除旧 10.964×。
+- **media B/C/D**（`aed582b`）：DTLS 10,217 checks（1e6 导出 5.0 µs、1e6 SRTP 462 ns）、video 4,707 checks（1e5 帧 118.5 µs、4×3 分辨率最差 42.15 dB）；C DTLS **同口径 A 0.968× / B 1.020×**（`29d4163`；旧 4.168× 是**口径错误**——裸侧 ctx/SSL/BIO 在计时窗口外，`BENCH_OLD_CALIBER=1` 可复现旧口径 3.879×）、H.264 973.2 µs CV 0.068%；矩阵 media 行删除旧 10.964×。
 - **P1 D-2 修复**（`ad01b3c`）：根因是 `AVFrame.pts` 用非单调 frame_id（随机 id 回绕）→ mjpeg/mpeg4 第 2 帧 EPERM；修为内部单调 `next_pts_++` + drain + pending 队列；连续 10 帧随机通过（mjpeg 33.97 dB、mpeg4 39.42 dB）；变异（pts 回退）→ 2 failures 红→绿。
 - **端口切换**：coturn 7443/8443 → **30000/30001**（验证 `ALLOCATE_OK relayed=8.148.80.173:56864`）；服务器文档三处同步。
 - **裁剪启动**：`p2p-standalone`（`g2cp2p`）、`media-standalone`（`g2cmedia`，闭包 p2p+bento_core 勿带 frame）。
