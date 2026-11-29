@@ -3,7 +3,7 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` 核对，不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `4534ed0`（≥`4534ed0`）。
 > 性质：**只读**；未构建、未跑测试/bench、未改代码/测试/矩阵。开工 `git status --short`：`M include/go2cpp/container/flat_map.hpp`（他人）+ 2 个未跟踪文件，未触碰。
 > 方法：只转引现有报告数字并保留其时点；口径冲突一律显式标注，不把「有测试/有 CV/有对照」当作「15 项全过」。
-> 结论：严格按三件套 15 项，**0/32 全过**（`three-piece-audit-2026-11-29.md:71`）；按九阶段/D2 口径，**7 达标 + 9 接近 + 16 部分**（`nine-stage-final-2026-11-30.md:10-12`，但合计 34，见 R3）。**大任务 1 尚未验收通过**。
+> 结论：严格按三件套 15 项，**0/32 全过**（`three-piece-audit-2026-11-29.md:71`）；按九阶段/D2 口径，**7 达标 + 9 接近 + 16（标题）/18（列表）部分**（`nine-stage-final-2026-11-30.md:10-12`，但合计 34，见 R3）。**大任务 1 尚未验收通过**。
 
 ## ① 大任务 1 验收标准 checklist（逐条来源）
 
@@ -18,7 +18,7 @@
 | C7 | 三件套 15 项 | 每模块 15/15：①分层图 ②所有权 ③拷贝 ④扩展点 ⑤objdump ⑥cachegrind ⑦18 类 ⑧L1 ⑨L2 ⑩L3 ⑪L4 ⑫L5 ⑬L6 ⑭CV ⑮2 库 5 维 | `three-piece-audit-2026-11-29.md:9-12`；`nine-stage-final:4` |
 | C8 | 九阶段 | 每模块阶段①–⑤完成；总账 7 达标/9 接近/16 部分 | `nine-stage-final:6-14` |
 | C9 | L1–L6 | L1 API+checks、L2 1e6、L3 10 万 seed、L4 3 场景、L5 混合、L6 变异 | `three-piece-audit:12` |
-| C10 | ⑥⑦⑧⑨ | cachegrind、18 类全表、可运行 example、bench 归档 | `nine-stage-final:38`；`todo-after-nine-stage:33-42` |
+| C10 | ⑥⑦ + 交付 | cachegrind、18 类全表、example、bench 归档（nine-stage 的 ⑧⑨ 注解与三件套 ⑧=L1/⑨=L2 冲突，见 R10） | `nine-stage-final:38`；`todo:33-42` |
 | C11 | 工程交付 | 全量 ctest 全绿 + flaky=0；9 个 standalone 同步九阶段改动 + whole-archive 复验 | `nine-stage-final:54-60`；`todo:6-19` |
 | C12 | 不虚报 | D2 口径调整、L1 缺证据必须写进终局报告；未做模块保持 🟡 | `task1-forced-completion-plan.md:44-46` |
 
@@ -44,11 +44,11 @@
 
 | 模块 | 核心比值（达标证据） | 仍缺项 | 结论 |
 |---|---|---|---|
-| hash | SHA-256 **1.027× OpenSSL / 0.930× Go**，2,282.66 MiB/s CV 0.31%（`hash.md:223-232`） | ⑥ cachegrind（标 L2，`hash.md:204`）；⑧ examples（`:265`） | 1.5 项，核心达标 |
-| compress | 压比 **1.0685×**、16 B **0.958×**（`compress.md:313-322`） | ⑥ 未跑（`:338`）；⑦ 无全表；⑮ 压缩 0.665×/解压 0.726× ❌（`:316-317`）；⑧ example | 3 项，核心部分达标 |
-| kv（=storage） | Put **563.51 ns vs SQLite 660.51**；2 库×5 维（`storage.md:1234-1236`） | 5 轮 CV **11.06/17.85/7.24%**（`nine-stage-final:36`）；⑥ 只 I refs、⑦ 只 5/18（`storage.md:1235`） | 2 项 + CV 超线 |
+| hash | SHA-256 **1.027× OpenSSL / 0.930× Go**，2,282.66 MiB/s CV 0.31%（`hash.md:223-232`） | ⑥ cachegrind（标 L2，`hash.md:204`）；examples（阶段 9，非三件套⑧，`:265`） | 1.5 项，核心达标 |
+| compress | 压比 **1.0685×**、16 B **0.958×**（`compress.md:313-322`） | ⑥ 未跑（`:338`）；⑦ 无全表（待核）；⑮ 压缩 0.665×/解压 0.726× ❌（`:316-317`）；examples（阶段 9） | 3 项，核心部分达标 |
+| kv（矩阵 storage 行，`libgo2cpp_kv.a`；同模块待核，见 R3） | Put **563.51 ns vs SQLite 660.51**；2 库×5 维（`storage.md:1234-1236`） | 5 轮 CV **11.06/17.85/7.24%**（`nine-stage-final:36`）；⑥ 只 I refs、⑦ 只 5/18（`storage.md:1235`） | 2 项 + CV 超线 |
 | logging | **0.543× spdlog / 0.0037× glog**（`logging.md:830-831`） | ④ SinkRegistry、⑦ 后 13 类、⑫ 磁盘满（`:832-833`） | 1.5 项，核心达标 |
-| net | N1 **1.0624×**（`nine-stage-final:24`） | 模块报告**无九阶段节**（`net.md` 仅 248 行，§8 为旧结论）；⑤⑥⑦⑮ 无当前 HEAD 证据 | 4 项，**证据链缺失** |
+| net | N1 **1.0624×**（`nine-stage-final:24`） | 模块报告**无九阶段节**（`net.md` 仅 248 行，§8 为旧结论）；⑤⑥⑦⑮ 未见九阶段证据 | 4 项，**证据链缺失** |
 | network | N1 **1.0987×**（贴线 0.13 pp，`network.md:666-679`） | ⑩ L3、⑪ L4、⑫ L5、⑮ 2 库×5 维均未做（`:670-674`） | 4 项，**仅单点达标** |
 | media(SRTP) | SRTP **0.745× OpenSSL**；jitter 同功能 **0.513×/0.213×**（`media.md:944-969`） | ⑥⑦ 未做；⑩ 10 万种子未做（`:929`）；⑮ 第 2 库为参考实现（`:994`） | 2.5 项，子项达标 |
 
@@ -62,6 +62,49 @@
 | bento 帧 | **2.61×**（对 protobuf；T2 记 2.68/2.52×） | ≤1.1×（D2 ≤2×+计划） | C 超线 | `three-piece-audit:38,94`；`t2-module-4dim-gap:44` |
 | app | **1.947×** | ≤1.1×（D2 ≤2×+计划） | C 超线 | `three-piece-audit:94` |
 | compress 速度 | **0.665× / 0.726×**（即慢 1.50×/1.38×） | ≤1.1× | C 超线 | `compress.md:316-317` |
+
+### 2.4 9 个「接近」模块的缺口（nine-stage 口径）
+
+> 缺口值取 `nine-stage-final:11`；与 three-piece 的 15 项缺口值不可比（rpc 4 vs 2.5、encoding 8.5 vs ~3），见 R11。
+> ⑥⑦ 状态取 `three-piece-audit` 对应行；⑧⑨ 按三件套是 L1/L2（多已达标），example/bench 另计。
+
+| 模块 | 缺口值 | ⑥⑦ 状态 | 其他关键缺口 | 证据 |
+|---|---|---|---|---|
+| error | 1.5 | ⑥🟡 ⑦✅ | ⑭🟡 ⑮🟡 | `three-piece-audit:20` |
+| bufio | 2.0 | ⑥🟡 ⑦🟡 | ④🟡 ⑮🟡 | `:39` |
+| reflect | 2.0 | ⑥❌ ⑦🟡 | ⑮🟡 | `:21` |
+| rpc | 2.5 | ⑥❌ ⑦🟡 | ①③⑤🟡 ⑮❌ | `:49` |
+| math | 2.5 | ⑥❌ ⑦🟡 | ④🟡 ⑫🟡 | `:31` |
+| json | 2.5 | ⑥🟡 ⑦🟡 | ①⑤🟡 ⑮🟡 | `:45` |
+| encoding | ~3 | ⑥❌ ⑦❌ | ①❌ ⑬❌ ⑭❌ ⑮❌ | `:23` |
+| concurrency | 3.5 | ⑥🟡 ⑦✅ | ③④⑧⑭🟡 ⑮❌ | `:18` |
+| media | 4.0 | ⑥❌ ⑦❌ | ④⑩⑪⑮🟡 | `:46` |
+
+### 2.5 18 个「部分」模块的缺口（⑥⑦ + example/bench）
+
+> 共性：⑥ cachegrind 与 ⑦ 18 类全表在 18/18 均未完成（`nine-stage-final:38` 自认）；example/bench 归档基本未做。
+> 缺口值取 `three-piece-audit` 行尾；path 的「13」与逐项统计不符（≈2.0），见 R11。
+
+| 模块 | 缺口值 | ⑥⑦ | example/bench | 其他关键缺口 | 证据 |
+|---|---|---|---|---|---|
+| io | 9 | 全缺 | 缺 | ①③⑤⑬⑭⑮ | `three-piece-audit:19` |
+| tools | 4.5 | 全缺 | 缺 | ①③⑤⑭⑮ | `:22` |
+| platform | 8 | 全缺 | 缺 | ①③⑤⑪⑬⑮ | `:26` |
+| frame | 7 | 全缺 | 缺 | ①⑤⑬⑮ | `:35` |
+| tunnel | 6 | 全缺 | 缺 | ④⑤⑪⑮ | `:44` |
+| debug | 7.5 | 全缺 | 缺 | ①③⑤⑩⑮ | `:29` |
+| app | 3 | 全缺 | 缺 | ③⑮ | `:43` |
+| distributed | 4 | 全缺 | 缺 | ③④⑫⑭⑮ | `:30` |
+| os | 7.5 | 全缺 | 缺 | ①③⑤⑭⑮ | `:32` |
+| path | 13（疑笔误） | ⑥🟡⑦🟡 | 缺 | ④⑮ | `:33` |
+| log | 8.0/15 | ⑥⑭⑮缺 | 缺 | ⑭⑮ | `30-module-matrix:29` |
+| metrics | 5.5 | 全缺 | 缺 | ⑤⑦⑮ | `:41` |
+| config | 10 | 全缺 | 缺 | ③⑭⑮ | `:34` |
+| container | 5.5 | 全缺 | 缺 | ①②③⑤⑭ | `:28` |
+| relay | 4.5 | 全缺 | 缺 | ③⑤⑭ | `:37` |
+| rd_net | 4.5 | ⑥⑮缺 | 缺 | ①③⑦⑭ | `:27` |
+| bento | 6.5 | 全缺 | 缺 | ①②③⑤⑮ | `:38` |
+| storage | 6.5 | 全缺 | 缺 | ④⑩⑭⑮ | `:42` |
 
 ## ③ 必须修清单（阻塞大任务 1 验收）
 
@@ -94,7 +137,7 @@
 | # | 疑点 | 冲突 | 建议 |
 |---|---|---|---|
 | R1 | 指定文件 `docs/reports/t3/t3-module-4dim-gap.md` **不存在** | 最接近 `t2-module-4dim-gap.md` / `t2-4dim-final-2026-11-29.md` | 确认是否改名/记错；本审计用 T2 两文件替代 |
-| R2 | 模块分母 **31/32/33/36** | 矩阵标题 31、汇总 32、表体 33；`module/*.md` 36 个（含 kv/rpc-roll9） | 终局前固定为 33 行（32 模块 + log），kv 归 storage |
+| R2 | 模块分母 **31/32/33/35** | 矩阵标题 31、汇总 32、表体 33；`module/*.md` 35 个（含 kv/rpc-roll9） | 终局前固定为 33 行（32 模块 + log），kv 归 storage |
 | R3 | nine-stage **7+9+18=34** | media 同时列「达标」与「接近」；kv 与 storage 重复 | 重算唯一模块集；media 标「SRTP 子项达标、整模块接近」 |
 | R4 | container 3.53×/3.04× | 最新 2.13–2.56× / iterate 0.81×；TODO B1/B2 仍是旧值 | 以 `container.md:358-365` 为准，更新 TODO |
 | R5 | json dump 1.296× | 已 0.834–0.909×（`3d2dbd6`/`4534ed0`） | 关闭旧值；TODO B3 标完成 |
@@ -102,11 +145,12 @@
 | R7 | tunnel 延迟 6.80 vs 1.44 ms | 是否同为公网/本地？4.7× 超 D2 | 先核口径（同机/同窗口）再判必须修或可接受 |
 | R8 | bento 帧/app 超线 | bento 2.61× vs T2 2.68/2.52×；app 1.947× 无对照基线条目 | 补 5 维表与同窗证据，再判 D2 |
 | R9 | storage「达标（有条件）」 | 同页 CV 11.06/17.85/7.24% 超 5%；best-of-5 是否算 ⑭ | 明确「best-of-N 仅作参考，不替换 5 轮 CV」 |
-| R10 | three-piece 0/32 vs 7 达标 | 前者按 15 项严格口径、后者按 D2 核心比值；**编号①–⑤是两套体系**（九阶段步骤 vs 三件套项） | 终局报告并列两口径，禁止互相替代 |
+| R10 | three-piece 0/32 vs 7 达标 | 前者按 15 项严格口径、后者按 D2 核心比值；**三套编号混用**：九阶段步骤①–⑤、三件套项①–⑮、nine-stage 的 ⑥⑦⑧⑨（其 ⑧⑨ 注为 example/bench，与三件套 ⑧=L1/⑨=L2 冲突） | 终局报告并列两口径并统一编号，禁止互相替代 |
+| R11 | path 缺口 13、encoding 8.5 vs ~3、rpc 4 vs 2.5 | three-piece 表内 path 逐项≈2.0，13 疑笔误；nine-stage 与 three-piece 缺口值口径不同 | 统一按 15 项重算缺口值，path 修正 | `three-piece-audit:33`；`nine-stage-final:11` |
 
 ## ⑥ 建议的下一步顺序
 
 1. **S（先做，1 天内）**：M6 口径裁定 → 更新矩阵分母与 TODO 旧数字（R4–R6）→ storage/config/rd_net 低负载复测（A3）→ net/network 证据节（M1/M3 的文档部分）。
 2. **M（本周）**：tunnel B2 P1（M4，先定级）→ network L3/L4/L5/⑮（M3）→ hash/compress/kv/logging/media 的 ⑥⑦⑧⑨ 补节（M1）。
-3. **L（下周）**：container 单访问布局重构 + 四档复测（M2）→ 裁剪同步 A4–A10 + whole-archive（M5）。
+3. **L（下周）**：container 单访问布局重构 + 四档复测（M2）→ 裁剪同步 A4–A9 + A10 复验（M5）。
 4. **最后**：重跑全量 ctest + 更新终局报告；按 C5/D2 判「核心路径 ≤1.1×」；未达项保留在「已知限制」，不得写成达标。
