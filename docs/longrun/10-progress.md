@@ -3614,3 +3614,16 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
   **p50 1.00×、p99 0.62× 达标**；ns/ev 1.59×、RSS 1.26× 待优化；CV 6.68% 与 libuv 7.97% 同量级=环境共模。
 - **进行中**：io 热路径（ns/ev+RSS）、select2 三期（vtable 直达，目标 65–80 ns）。
 - **规则新增**：禁止 `find /`（WSL 卡 D 状态）；ctest 并发 ≤ -j2（2 核机）；测性能前 loadavg <1.0。
+
+### 2026-11-29 19:50 九阶段重滚进度：18/32 模块（全量 396/396 全绿）
+
+- **已判达标 5 个**：hash（SHA-256 **1.027× OpenSSL / 0.930× Go**）、compress（16 B **0.958× zlib**、压比 **1.0685×**）、
+  kv（有条件：L3 10 万 mismatch=0、L5 kill-9 missing=0）、logging（**0.543× spdlog**、异步 192×）、
+  net（**N1 1.0624×**，旧 1.1136×）。
+- **接近**：error（As 5.2×、HasErrorCode 23.8×，缺口 1.5）、reflect（查找 −64.5%，~2）、rpc（64 B 1.44×，2.5）、
+  encoding（Decode −18.1%，~3）、concurrency（select2 1.48×，3.5）、app（6→3）、distributed（7.5→4.0）。
+- **阶段 1–5 部分**：io（ns/ev 1.03×）、tools（objdump −33.2%）、platform（能力位 16 位）、frame（5 维 0.30×/0.10×）、
+  tunnel（token v2 + 5,501,152 checks）、debug（ASan 1.81–6.30×、LSan 4/5 维 ≤1.1×）。
+- **flaky 清零**：4 个（bento_link_server/math/bento_bench_protocols/os_monitor_interfaces）全部修复，10 连跑 10/10。
+- **全量 ctest 396/396 全绿**；HEAD `80cd518`；残留进程 0。
+- **进行中**：os、path；**剩余 12 模块**（log/metrics/bufio/... + tunnel B2 P1）。
