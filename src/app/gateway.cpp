@@ -83,6 +83,27 @@ std::vector<std::string_view> SplitPath(std::string_view path) {
     return segments;
 }
 
+/// @brief 计算路径段数：与 `SplitPath` 的返回 size 完全一致（含空段、不含末尾空段）。
+std::size_t CountPathSegments(std::string_view path) {
+    if (path.empty()) {
+        return 0;
+    }
+    std::size_t count = 0;
+    std::size_t index = path.front() == '/' ? 1 : 0;
+    while (index <= path.size()) {
+        const std::size_t slash = path.find('/', index);
+        if (slash == std::string_view::npos) {
+            if (index < path.size()) {
+                ++count;
+            }
+            break;
+        }
+        ++count;
+        index = slash + 1;
+    }
+    return count;
+}
+
 /// @brief 大小写不敏感的 ASCII 比较（头名用）。
 bool EqualsIgnoreCase(std::string_view left, std::string_view right) {
     if (left.size() != right.size()) {
@@ -708,6 +729,78 @@ struct Gateway::Impl {
         PathParams params;
     };
 
+    /// @brief 每个 HTTP 方法一份的预建索引；注册期重建，请求期只查表、不分配。
+    /// @details 索引里的 `string_view` 键指向 `RouteEntry::pattern` 的存储，生命周期由
+    ///          `routes` 持有的 `shared_ptr` 保证；任何路由表变更都在写锁内先重建索引，
+    ///          读锁持有者看不到悬垂键（`clear()` 不访问键内容）。
+    struct MethodIndex {
+        /// 静态路由：path 原文 → 桶（桶内按 priority 降序、order 升序）。
+        std::unordered_map<std::string_view, std::vector<std::shared_ptr<RouteEntry>>> statics;
+        /// 参数路由：段数 → 桶（桶内已排序）。
+        std::unordered_map<std::size_t, std::vector<std::shared_ptr<RouteEntry>>> params;
+        /// 通配路由：已排序。
+        std::vector<std::shared_ptr<RouteEntry>> wildcards;
+        /// 自定义 Matcher 路由：已排序。
+        std::vector<std::shared_ptr<RouteEntry>> customs;
+    };
+
+    /// @brief `http::Method` 槽数（Delete..Patch 9 个 + Unknown 兜底槽）。
+    static constexpr std::size_t kMethodSlots = 10;
+
+    /// @brief 方法枚举 → 索引槽；越界值落到最后一槽（与 `Method::Unknown` 对齐）。
+    static std::size_t MethodSlot(http::Method method) noexcept {
+        const std::size_t value = static_cast<std::size_t>(method);
+        return value < kMethodSlots ? value : kMethodSlots - 1;
+    }
+
+    /// @brief 路由表排序：kind 升序（Custom 最高）→ priority 降序 → 注册序升序。
+    static bool RouteLess(const std::shared_ptr<RouteEntry>& left,
+                          const std::shared_ptr<RouteEntry>& right) {
+        const int left_kind = static_cast<int>(left->kind);
+        const int right_kind = static_cast<int>(right->kind);
+        if (left_kind != right_kind) {
+            return left_kind < right_kind;
+        }
+        if (left->priority != right->priority) {
+            return left->priority > right->priority;
+        }
+        return left->order < right->order;
+    }
+
+    /// @brief 重建全部方法索引；**调用方必须持有 `routes_mutex` 写锁**。
+    void RebuildIndexLocked() {
+        std::vector<std::shared_ptr<RouteEntry>> sorted = routes;
+        std::stable_sort(sorted.begin(), sorted.end(), &Impl::RouteLess);
+        for (auto& slot : index_) {
+            slot.statics.clear();
+            slot.params.clear();
+            slot.wildcards.clear();
+            slot.customs.clear();
+        }
+        for (const auto& entry : sorted) {
+            for (std::size_t slot = 0; slot < kMethodSlots; ++slot) {
+                if (!MethodMatches(entry->method_mask, static_cast<http::Method>(slot))) {
+                    continue;
+                }
+                MethodIndex& index = index_[slot];
+                switch (entry->kind) {
+                    case Kind::Custom:
+                        index.customs.push_back(entry);
+                        break;
+                    case Kind::Static:
+                        index.statics[entry->pattern].push_back(entry);
+                        break;
+                    case Kind::Param:
+                        index.params[entry->segments.size()].push_back(entry);
+                        break;
+                    case Kind::Wildcard:
+                        index.wildcards.push_back(entry);
+                        break;
+                }
+            }
+        }
+    }
+
     explicit Impl(Config value) : config(std::move(value)) {}
 
     ~Impl() { Stop(); }
@@ -800,11 +893,13 @@ struct Gateway::Impl {
                     existing->method_mask == entry->method_mask) {
                     entry->order = existing->order;
                     existing = std::move(entry);
+                    RebuildIndexLocked();
                     return Result<void>::Ok();
                 }
             }
             entry->order = next_order++;
             routes.push_back(std::move(entry));
+            RebuildIndexLocked();
         }
         return Result<void>::Ok();
     }
@@ -825,6 +920,7 @@ struct Gateway::Impl {
         std::unique_lock<std::shared_mutex> lock(routes_mutex);
         entry->order = next_order++;
         routes.push_back(std::move(entry));
+        RebuildIndexLocked();
         return Result<void>::Ok();
     }
 
@@ -842,40 +938,48 @@ struct Gateway::Impl {
     }
 
     // ---- 匹配 -------------------------------------------------------------
+    /// @brief 一次路由查找：Custom → 静态 → 参数 → 通配，静态命中路径零堆分配。
+    /// ## 不变量
+    /// - 索引由 `RebuildIndexLocked` 在写锁内维护，查询全程持读锁；
+    /// - 每个桶内已按 (priority 降序, order 升序) 排好，取首个匹配即最优；
+    /// - 静态桶命中直接返回 `front()`，不构造 PathParams（空 map 不分配节点）。
     bool Match(const Request& request, RouteMatch* match) const {
-        std::vector<std::shared_ptr<RouteEntry>> candidates;
-        {
-            std::shared_lock<std::shared_mutex> lock(routes_mutex);
-            candidates.reserve(routes.size());
-            for (const auto& route : routes) {
-                if (MethodMatches(route->method_mask, request.method)) {
-                    candidates.push_back(route);
+        const std::size_t slot = MethodSlot(request.method);
+        std::shared_lock<std::shared_mutex> lock(routes_mutex);
+        const MethodIndex& index = index_[slot];
+        // 1) 自定义 Matcher：业务显式接管，优先级最高。
+        for (const auto& route : index.customs) {
+            PathParams params;
+            if (route->matcher && route->matcher->Match(request, &params)) {
+                match->entry = route;
+                match->params = std::move(params);
+                return true;
+            }
+        }
+        const std::string_view path = request.path_view();
+        // 2) 静态路由：哈希 O(1)，零拷贝（string_view 查 string_view 键）。
+        const auto static_it = index.statics.find(path);
+        if (static_it != index.statics.end() && !static_it->second.empty()) {
+            match->entry = static_it->second.front();
+            return true;
+        }
+        // 3) 参数路由：按段数分桶，桶内顺序尝试；只有这一类会构造 PathParams。
+        const std::size_t segment_count = CountPathSegments(path);
+        const auto param_it = index.params.find(segment_count);
+        if (param_it != index.params.end()) {
+            for (const auto& route : param_it->second) {
+                PathParams params;
+                if (MatchPath(*route, path, &params)) {
+                    match->entry = route;
+                    match->params = std::move(params);
+                    return true;
                 }
             }
         }
-        std::stable_sort(candidates.begin(), candidates.end(),
-                         [](const std::shared_ptr<RouteEntry>& left,
-                            const std::shared_ptr<RouteEntry>& right) {
-                             const int left_kind = static_cast<int>(left->kind);
-                             const int right_kind = static_cast<int>(right->kind);
-                             if (left_kind != right_kind) {
-                                 return left_kind < right_kind;
-                             }
-                             if (left->priority != right->priority) {
-                                 return left->priority > right->priority;
-                             }
-                             return left->order < right->order;
-                         });
-        const std::string_view path = request.path_view();
-        for (const auto& route : candidates) {
+        // 4) 通配路由：桶内按 priority/order 尝试前缀。
+        for (const auto& route : index.wildcards) {
             PathParams params;
-            bool matched = false;
-            if (route->kind == Kind::Custom) {
-                matched = route->matcher && route->matcher->Match(request, &params);
-            } else {
-                matched = MatchPath(*route, path, &params);
-            }
-            if (matched) {
+            if (MatchPath(*route, path, &params)) {
                 match->entry = route;
                 match->params = std::move(params);
                 return true;
@@ -930,8 +1034,7 @@ struct Gateway::Impl {
     }
 
     // ---- 请求分发 ---------------------------------------------------------
-    Response Dispatch(const Request& original) {
-        Request request = original;
+    Response Dispatch(Request request) {
         Response response;
         requests.fetch_add(1, std::memory_order_relaxed);
 
@@ -939,7 +1042,7 @@ struct Gateway::Impl {
         request.header.erase(kAuthHeader);
         request.header.erase(kUserHeader);
 
-        const std::string path = request.path();
+        const std::string_view path = request.path_view();
         std::vector<Middleware> chain = SnapshotMiddlewares();
 
         std::function<Result<void>(Request&, Response&)> tail;
@@ -1385,9 +1488,13 @@ struct Gateway::Impl {
             pending = parser.take_remaining();
 
             // step4: Dispatch 兜底：自定义 handler/中间件 throw 不能穿出 worker 线程。
+            // 请求对象按值移交给 Dispatch：省掉一次整体深拷贝；方法/close 先取出，
+            // 因为移动后的 Request 只剩有效但未指定状态。
             Response response;
+            const http::Method request_method = request.method;
+            const bool request_close = request.close;
             try {
-                response = Dispatch(request);
+                response = Dispatch(std::move(request));
             } catch (const std::exception& error) {
                 internal_errors.fetch_add(1, std::memory_order_relaxed);
                 GO2CPP_LOG_ERROR(GO2CPP_LOG_NAME("app"))
@@ -1404,11 +1511,11 @@ struct Gateway::Impl {
 
             // step5: 只有缓冲里确实还有下一条请求才保持连接，否则关闭；
             // 这样既服务了流水线，又不为「等下一次请求」白占 worker。
-            const bool close_after = request.close || response.close ||
+            const bool close_after = request_close || response.close ||
                                      pending.empty() ||
                                      served + 1 >= kMaxRequestsPerConnection;
             response.close = close_after;
-            const std::string wire = SerializeResponse(request.method, response);
+            const std::string wire = SerializeResponse(request_method, response);
 
             // step6: 写失败说明对端已断；正常写完且需关闭则结束，否则继续流水线。
             if (!WriteAll(connection, wire)) {
@@ -1443,6 +1550,8 @@ struct Gateway::Impl {
 
     mutable std::shared_mutex routes_mutex;
     std::vector<std::shared_ptr<RouteEntry>> routes;
+    /// 每方法一份的预建索引；与 `routes` 同锁维护（写锁内重建，读锁查）。
+    std::array<MethodIndex, kMethodSlots> index_{};
     std::vector<Middleware> middlewares;
     Resolver resolver;
     std::uint64_t next_order{0};
