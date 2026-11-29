@@ -309,6 +309,65 @@ class FastSpscChannel final {
     return FastStatus::kWouldBlock;
   }
 
+  /**
+   * @brief 非阻塞批量发送（仅生产者调用）。
+   *
+   * @details 逐条 `Push`，因此同样只在**单生产者**上下文调用；每条成功后
+   *          `Push` 会对接收等待槽做一次 relaxed 探测，但只有第一条会真正
+   *          唤醒等待者（唤醒后槽位被清空），不会产生 N 次 FUTEX_WAKE。
+   *          满时返回已发送条数（可能为 0），不阻塞、不 park。
+   *
+   * @param values [in] 待发送数组首地址；count > 0 时不可为空，仅在调用期间借用。
+   * @param count [in] 待发送条数；0 表示无操作并返回 0。
+   * @return 实际发送条数；关闭后返回 0。
+   */
+  std::size_t TrySendBatch(const T* values, std::size_t count) {
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      return 0;
+    } else {
+      if (values == nullptr || count == 0) {
+        return 0;
+      }
+      if (m_closed.load(std::memory_order_acquire)) {
+        return 0;
+      }
+      std::size_t sent = 0;
+      while (sent < count) {
+        T value(values[sent]);
+        if (!Push(value)) {
+          break;
+        }
+        ++sent;
+      }
+      return sent;
+    }
+  }
+
+  /**
+   * @brief 非阻塞批量接收（仅消费者调用）。
+   *
+   * @details 逐条 `Pop`；关闭后先排空环内值，排空后返回已取条数（0 表示
+   *          空或已关闭，调用方用 `IsClosed()` 区分）。不阻塞、不 park。
+   *
+   * @param values [out] 接收数组首地址；max_count > 0 时不可为空。
+   * @param max_count [in] 最多接收条数；0 表示无操作并返回 0。
+   * @return 实际取走条数。
+   */
+  std::size_t TryRecvBatch(T* values, std::size_t max_count) {
+    if constexpr (!std::is_move_assignable<T>::value) {
+      return 0;
+    } else {
+      if (values == nullptr || max_count == 0) {
+        return 0;
+      }
+      std::size_t received = 0;
+      while (received < max_count && Pop(values[received])) {
+        ++received;
+      }
+      return received;
+    }
+  }
+
   /** @brief 阻塞发送（仅生产者调用）。 */
   FastStatus Send(T value) {
     for (;;) {
@@ -713,6 +772,138 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
   }
 
   /**
+   * @brief 非阻塞批量发送：每批只做一次 CAS 预留连续槽位。
+   *
+   * ## 与逐条 TrySend 的差异
+   * - 逐条：每个元素一次 `CAS(m_enqueue)` + 一次 `seq.store(release)`；
+   * - 批量：每批一次 `CAS(m_enqueue, pos + n)`，随后按序写入 n 个槽。
+   *   原子 RMW 从 O(n) 降到 O(1)，n 受 `Cap` 与当前空位限制。
+   *
+   * ## 语义约束
+   * - FIFO：批内顺序与环内顺序一致；
+   * - 有阻塞接收者时退回逐条 `TrySend`（每条唤醒一个接收者），避免批量
+   *   入环绕过等待者造成「值在环里、人在睡」；
+   * - `Cap == 0`（rendezvous）同样退回逐条，遇 `kWouldBlock` 即停；
+   * - 关闭后返回 0；已入环的值仍可由接收方排空。
+   *
+   * @param values [in] 待发送数组首地址；count > 0 时不可为空，仅调用期间借用。
+   * @param count [in] 待发送条数；0 表示无操作并返回 0。
+   * @return 实际发送条数；可能小于 count（环满或遇到等待者）。
+   */
+  std::size_t TrySendBatch(const T* values, std::size_t count) {
+    if constexpr (!std::is_copy_constructible<T>::value) {
+      return 0;
+    } else {
+      if (values == nullptr || count == 0) {
+        return 0;
+      }
+      if (m_closed.load(std::memory_order_acquire)) {
+        return 0;
+      }
+      if constexpr (Cap == 0) {
+        std::size_t sent = 0;
+        while (sent < count) {
+          if (TrySend(values[sent]) != FastStatus::kOk) {
+            break;
+          }
+          ++sent;
+        }
+        return sent;
+      } else if (m_waiting_receivers.load(std::memory_order_relaxed) != 0) {
+        std::size_t sent = 0;
+        while (sent < count) {
+          if (TrySend(values[sent]) != FastStatus::kOk) {
+            break;
+          }
+          ++sent;
+        }
+        return sent;
+      } else {
+        std::size_t sent = 0;
+        while (sent < count) {
+          std::size_t chunk = count - sent;
+          if (chunk > Cap) {
+            chunk = Cap;
+          }
+          const std::size_t n = TryEnqueueBatch(values + sent, chunk);
+          sent += n;
+          if (n < chunk) {
+            break;
+          }
+        }
+        if (sent != 0 &&
+            m_waiting_receivers.load(std::memory_order_relaxed) != 0) {
+          WakeOneReceiver();
+        }
+        return sent;
+      }
+    }
+  }
+
+  /**
+   * @brief 非阻塞批量接收：每批只做一次 CAS 预留连续槽位。
+   *
+   * ## 语义
+   * - select 回退值优先（与 `TryRecv` 一致），再按 FIFO 从环取；
+   * - 有阻塞发送者时退回逐条 `TryRecv`：等待者的值不在环里，逐条路径
+   *   负责交接并唤醒发送者，批量路径不能把它们跳过；
+   * - 关闭后先排空环内值；返回值 0 表示空或已关闭，用 `IsClosed()` 区分。
+   *
+   * @param values [out] 接收数组首地址；max_count > 0 时不可为空。
+   * @param max_count [in] 最多接收条数；0 表示无操作并返回 0。
+   * @return 实际取走条数。
+   */
+  std::size_t TryRecvBatch(T* values, std::size_t max_count) {
+    if constexpr (!std::is_move_assignable<T>::value) {
+      return 0;
+    } else {
+      if (values == nullptr || max_count == 0) {
+        return 0;
+      }
+      std::size_t received = 0;
+      if (m_has_rollback.load(std::memory_order_relaxed)) [[unlikely]] {
+        while (received < max_count && TryPopRollback(values[received])) {
+          ++received;
+        }
+      }
+      if constexpr (Cap == 0) {
+        while (received < max_count) {
+          T value{};
+          if (TryRecv(value) != FastStatus::kOk) {
+            break;
+          }
+          values[received++] = std::move(value);
+        }
+      } else if (m_waiting_senders.load(std::memory_order_relaxed) != 0) {
+        while (received < max_count) {
+          T value{};
+          if (TryRecv(value) != FastStatus::kOk) {
+            break;
+          }
+          values[received++] = std::move(value);
+        }
+      } else {
+        while (received < max_count) {
+          std::size_t chunk = max_count - received;
+          if (chunk > Cap) {
+            chunk = Cap;
+          }
+          const std::size_t n = TryDequeueBatch(values + received, chunk);
+          received += n;
+          if (n < chunk) {
+            break;
+          }
+        }
+        if (received != 0 &&
+            m_waiting_senders.load(std::memory_order_relaxed) != 0) {
+          WakeOneSender();
+        }
+      }
+      return received;
+    }
+  }
+
+  /**
    * @brief 阻塞发送：满时先自旋、再 park，直到有空位或通道关闭。
    */
   FastStatus Send(T value) {
@@ -1040,6 +1231,93 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
         return false;  // 空
       } else {
         pos = m_dequeue.load(std::memory_order_relaxed);
+      }
+    }
+  }
+
+  /// @brief 批量入环：一次 CAS 预留 `[pos, pos+n)`，返回实际入环条数。
+  ///
+  /// 前置条件：`Cap > 0` 且调用方已确认没有阻塞接收者（否则应走逐条
+  /// `TrySend`，保证每条唤醒一个等待者）。扫描只读 `seq`，CAS 成功后才
+  /// 写入槽位；任何在扫描期间被其他生产者推进的槽都会让 CAS 失败并重读。
+  std::size_t TryEnqueueBatch(const T* values, std::size_t count) {
+    static_assert(Cap > 0, "TryEnqueueBatch requires Cap > 0");
+    std::size_t pos = m_enqueue.load(std::memory_order_relaxed);
+    for (;;) {
+      std::size_t n = 0;
+      bool advanced = false;
+      for (; n < count; ++n) {
+        const std::size_t p = pos + n;
+        const std::size_t seq =
+            m_buf[Index(p)].seq.load(std::memory_order_acquire);
+        const std::intptr_t diff =
+            static_cast<std::intptr_t>(seq) - static_cast<std::intptr_t>(p);
+        if (diff == 0) {
+          continue;
+        }
+        advanced = diff > 0;
+        break;
+      }
+      if (n == 0) {
+        if (!advanced) {
+          return 0;  // 满
+        }
+        pos = m_enqueue.load(std::memory_order_relaxed);
+        continue;
+      }
+      if (m_enqueue.compare_exchange_weak(pos, pos + n,
+                                          std::memory_order_relaxed,
+                                          std::memory_order_relaxed)) {
+        for (std::size_t i = 0; i < n; ++i) {
+          Slot& slot = m_buf[Index(pos + i)];
+          T copy(values[i]);
+          slot.value.Construct(std::move(copy));
+          slot.seq.store(pos + i + 1, std::memory_order_release);
+        }
+        return n;
+      }
+      // CAS 失败：pos 已被刷新为最新值，重新扫描。
+    }
+  }
+
+  /// @brief 批量出环：一次 CAS 预留 `[pos, pos+n)`，返回实际出环条数。
+  ///
+  /// 前置条件：`Cap > 0` 且没有阻塞发送者（等待者的值不在环里）。
+  std::size_t TryDequeueBatch(T* values, std::size_t max_count) {
+    static_assert(Cap > 0, "TryDequeueBatch requires Cap > 0");
+    std::size_t pos = m_dequeue.load(std::memory_order_relaxed);
+    for (;;) {
+      std::size_t n = 0;
+      bool advanced = false;
+      for (; n < max_count; ++n) {
+        const std::size_t p = pos + n;
+        const std::size_t seq =
+            m_buf[Index(p)].seq.load(std::memory_order_acquire);
+        const std::intptr_t diff = static_cast<std::intptr_t>(seq) -
+                                   static_cast<std::intptr_t>(p + 1);
+        if (diff == 0) {
+          continue;
+        }
+        advanced = diff > 0;
+        break;
+      }
+      if (n == 0) {
+        if (!advanced) {
+          return 0;  // 空
+        }
+        pos = m_dequeue.load(std::memory_order_relaxed);
+        continue;
+      }
+      if (m_dequeue.compare_exchange_weak(pos, pos + n,
+                                          std::memory_order_relaxed,
+                                          std::memory_order_relaxed)) {
+        for (std::size_t i = 0; i < n; ++i) {
+          Slot& slot = m_buf[Index(pos + i)];
+          values[i] = std::move(*slot.value.Ptr());
+          slot.value.Destroy();
+          slot.seq.store(pos + i + Cap, std::memory_order_release);
+        }
+        return n;
       }
     }
   }
