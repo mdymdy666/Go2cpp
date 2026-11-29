@@ -565,10 +565,13 @@ bool Write(const Value& value, std::string* out, const WriterOptions& options) {
   const IJsonCodec* const codec =
       options.codec != nullptr ? options.codec : PluginRegistry::Instance().DefaultCodec();
   // 大文档按「每节点约 10 B」预留，避免 1 MB 输出反复扩容（小文档交给 append
-  // 精确分配，避免为 77 B 预留一大块）。
+  // 精确分配，避免为 77 B 预留一大块）。上限 16 MiB：节点极小的文档（如
+  // `[1,1,...]` 每个节点只写 2 B）不该按 10 B/节点超量预留。
   const std::size_t node_count = doc->ValueCount();
   if (node_count >= 2048) {
-    out->reserve(node_count * 10 + 1024);
+    constexpr std::size_t kReserveCap = 16u * 1024u * 1024u;
+    const std::size_t estimate = node_count * 10 + 1024;
+    out->reserve(estimate < kReserveCap ? estimate : kReserveCap);
   }
   return Serialize(*doc, value.Index(), options, codec, out);
 }
