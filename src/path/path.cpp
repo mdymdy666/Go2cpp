@@ -283,6 +283,40 @@ bool IsAbs(std::string_view path) {
 
 namespace {
 
+/// @brief 判断拼接结果是否已经满足 `Clean` 的不动点，可跳过 Clean 扫描。
+/// @details 只排除 `Clean` 会改写的形态：`//`、`/./`、`/../`、尾随 `/`、
+///          前导 `./`/`../`、尾随 `/.` 或 `/..`。纯字符串扫描，不分配。
+bool IsAlreadyClean(std::string_view s) {
+    if (s.empty()) {
+        return false;  // 空串 Clean 后是 "."，不能跳过
+    }
+    if (s == "/" || s == ".") {
+        return true;
+    }
+    if (s.back() == '/' || (s.size() >= 2 && s[0] == '.' && s[1] == '/') ||
+        (s.size() >= 2 && s[0] == '.' && s[1] == '.' &&
+         (s.size() == 2 || s[2] == '/'))) {
+        return false;
+    }
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '/') {
+            continue;
+        }
+        if (i + 1 < s.size() && s[i + 1] == '/') {
+            return false;  // 连续斜杠
+        }
+        if (i + 1 < s.size() && s[i + 1] == '.') {
+            if (i + 2 == s.size() || s[i + 2] == '/') {
+                return false;  // 尾随 "/." 或 "/./"
+            }
+            if (s[i + 2] == '.' && (i + 3 == s.size() || s[i + 3] == '/')) {
+                return false;  // 尾随 "/.." 或 "/../"
+            }
+        }
+    }
+    return true;
+}
+
 /// `JoinElements` 的共用实现：拼接缓冲 ≤512B 时用栈，超出才堆分配。
 /// @param elems 元素范围（`initializer_list<string_view>` 或 `vector<string>`）。
 /// @note 语义与 Go `path.Join` 一致：跳过空元素、中间空元素留下 `/` 交给 Clean。
@@ -320,7 +354,11 @@ std::string JoinElementsImpl(const Range& elems) {
                 }
             }
         }
-        return Clean(std::string_view(buffer, width));
+        const std::string_view joined(buffer, width);
+        if (IsAlreadyClean(joined)) {
+            return std::string(joined);  // 跳过 Clean：省一次扫描 + 中间层
+        }
+        return Clean(joined);
     }
 
     std::string buffer;
@@ -334,7 +372,11 @@ std::string JoinElementsImpl(const Range& elems) {
             buffer.append(v.data(), v.size());
         }
     }
-    return Clean(buffer);
+    const std::string_view joined(buffer);
+    if (IsAlreadyClean(joined)) {
+        return std::string(joined);
+    }
+    return Clean(joined);
 }
 
 }  // namespace
