@@ -183,5 +183,5 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
   - L3：场景 24 10 万随机操作 seed `0x20261128b0`（`mismatch=0`）；L4：25 场景。
   - L5：`signaled(SIGSEGV)`、`printf hello; exit 3` → `out=hello status=exited(3)`（EOF 先于回收）。
   - 5 维对照：vs libuv spawn **0.72×** / stat **0.96×** / ENOENT **1.02×**；vs Boost.Process spawn **0.97×**；批量/循环 **0.87×**；全部 ≤1.1×，CV <5%。
-  - **未达标**：Boost.Process 无 stat/目录 API，「2 库×5 维」仅 libuv 4/5 + Boost 1/5；⑥ cachegrind 未做（仅 L2）。
+  - **未达标**：Boost.Process 无 stat/目录 API，「2 库×5 维」仅 libuv 4/5 + Boost 1/5；⑥ callgrind 补 Ir（StatPath 47/次、StatManyInDir 115/项、Spawn 407/次父进程侧），无真 PMU。
 - 未做：spawn 1e5（≈100 s）、18 类后 13 类、⑮ Boost 其余 4 维、5 轮以外重复。

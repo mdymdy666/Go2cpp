@@ -80,6 +80,19 @@ monitor/（eBPF/HTTP 快照）        supervisor / pool（策略、配额、重�
 - **无前后对比**：`StatMany*` 是新增符号；旧档 `docs/reports/asm-os.md`（11-07）只有 4 处 `objdump` 关键词、无本 HEAD 数据。
   倍数关系可参考：批量 N 项时 `StatManyInDir` 固定 581 + N 次 libc `fstatat`，`StatPath` 每项 362 指令。
 
+### 2.1 callgrind Ir（⑥ 的替代证据，无 PMU）
+
+`valgrind --tool=callgrind` 跑 `probe_os_ir`（1000 次 `StatPath` + 10×100 项 `StatManyInDir`；另 2 次 spawn）：
+
+| 路径 | 执行 Ir | 口径 |
+|---|--:|---|
+| `StatPath` | **47 / 次** | 函数自身执行指令（静态 362 条中只走到成功路径） |
+| `StatManyInDir` | **115 / 项** | 10 次调用共 1,000 项；含 name 拷贝 + `fstatat` + push |
+| `Process::Spawn` | **407 / 次** | **仅父进程侧**；fork 子进程与 execve 不在父进程统计内（callgrind 限制） |
+
+总 Ir：stat 场景 5,724,372、spawn 场景 5,457,234（含动态链接/启动）。**这是 L2 模拟值，不是 PMU**；
+WSL2 `perf_event_paranoid=2` 下不可得真 PMU，报告按「替代证据」记，不与工业库 Ir 直接比。
+
 ## 3. L1 / L2 / L3
 
 | 等级 | 内容 | 数字 |
@@ -144,5 +157,5 @@ monitor/（eBPF/HTTP 快照）        supervisor / pool（策略、配额、重�
 
 - ⑤ 部分达成：架构 4 项 + 自检 6 项、objdump（5 符号）、L1/L2/L3、L4、L5（崩溃/信号/EOF）、L6 变异、18 类前 5、
   libuv 4 维 + Boost 1 维且 ≤1.1×。
-- **未做**：⑮ 的 Boost 其余 4 维（库无 API）；⑥ cachegrind Ir（时间预算，仅到 L2）；spawn 1e5（≈100 s）；
-  18 类后 13 类；5 轮以外重复（只 5 轮）。
+- **未做**：⑮ 的 Boost 其余 4 维（库无 API）；spawn 1e5（≈100 s）；18 类后 13 类；5 轮以外重复（只 5 轮）。
+  ⑥ 已用 callgrind 补执行 Ir（§2.1），但无真 PMU。
