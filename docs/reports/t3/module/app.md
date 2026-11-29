@@ -680,3 +680,73 @@ ctest --test-dir /tmp/build-def-app -N -R '^app_' | tail -1     # Total Tests: 1
 - 变异点：`src/app/stream_table.cpp:547`（`StreamTable::SendData` 在 `end_stream=true` 时把 `stream.local_closed = true` 改为 `false`：END_STREAM 不再关闭本端发送方向，流停在 `kOpen`）
 - 红：`cd .build-g1app && ctest -R '^app_stream_table$' --output-on-failure` → `tests/app/app_test_stream_table.cpp:115: check failed: stream->state == StreamState::kHalfClosedLocal`（连带 115/116/118/120/121/134/164 共 16 处失败，`[app_test_stream_table] checks=335 failures=16`），`0% tests passed, 1 tests failed out of 1`
 - 还原：`git -c core.autocrlf=false diff --name-only` 为空 → 同一命令 → `100% tests passed, 0 tests failed out of 1`；直接运行 `./app_test_stream_table` → `checks=335 failures=0`
+
+## 12. 九阶段重滚（2026-11-29，阶段 1–4 + ⑤部分）
+
+- **开工 HEAD** `2edb520`（feat/isolated）；本节证据对应 `3a44c0b` 及之前 5 个提交。
+- **构建**：`.build-app9`（Release；`-DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF`；g++ 13.3.0 / Ninja 1.x，WSL2 12 核）。
+- **新增文档**：`docs/research/app-industry.md`（73 行，Spring Boot `SpringApplication.run` / Express `app.use`+`router.handle` / Gin `Engine.addRoute`+`tree.getValue`）、`app-gap.md`（48 行）、`app-roll2.md`（48 行）。
+- **提交**：`441b6ab` 调研 → `33cccee` 差距矩阵 → `6e61188` 二次滚动 → `e42ba5f` 路由索引 → `3a44c0b` 中间件注册表。
+
+### 12.1 架构 4 项（对照 §7 自检 6 条）
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| 分层图 + 依赖方向 | **已补** | `gateway.hpp:6-7` 只依赖 `network/http.hpp` + `network/socket.hpp`；分层：Socket accept/recv → `http::Parser::feed` → `Dispatch` → `Impl::Match`（索引）→ 中间件链 → `Forward`（`http::Client`）→ `SerializeResponse` → `Socket::send`。**方向单一，无反向依赖**；`src/app/*.cpp` 不 include 任何业务协议头 |
+| 所有权 / 借用契约 | **已补** | `Impl::routes` 独占 `shared_ptr<RouteEntry>`（`gateway.cpp:1518` 区）；`RouteEntry::handler` 持 `weak_ptr` 防环（`:819`）；`Match` 返回 `shared_ptr` 拷贝（命中后生命周期延长到 Dispatch 结束）；`Request&`/`Response&` 是借用（handler 不得保存）；索引键 `string_view` 指向 `RouteEntry::pattern`，由 routes 的 shared_ptr 保证存活，写锁内重建 |
+| 扩展点计数 | **已量化** | 新增内置中间件：旧 **4 处**（hpp 声明/Config 字段/cpp 工厂/Create 装配）→ 新 **2 处**（工厂实现 + `Register` 行）；新增路由类型 **1 处**（`Kind` + Match 分支）；新增上游解析策略 **1 处**（`SetResolver`）；新增配置字段 **2 处**（JSON 解析 + RouteSpec） |
+| 注入点 | **4 类** | 路由（`AddRoute`）、中间件（`Use` / `middleware_names`）、Resolver（`SetResolver`）、Decorate（`config.decorate`）；`Config` 快照后运行期不可变（除 routes/middlewares/resolver 三处读写锁保护） |
+
+**自检 6 条**：① 无业务符号泄漏（`grep` 业务名 0 命中）；② 无反向依赖（app → network/logging/platform）；③ 公开 API 0 删除（只增 `MiddlewareRegistry`/`RequestIdMiddleware`/2 个 Config 字段）；④ 默认路径零行为变化（旧字段仍自动安装，顺序不变）；⑤ 线程模型不变（worker + 连接队列）；⑥ 失败语义不变（handler 异常仍 500 + close）。
+
+### 12.2 objdump 指令数（当前 HEAD，`-O3`，`objdump -d -C --no-show-raw-insn`）
+
+| 函数 | 指令数 | 说明 |
+|---|---:|---|
+| `Gateway::Impl::Match(const Request&, RouteMatch*)` | **1069** | 含 Custom matcher 循环、异常展开表 |
+| `Gateway::Impl::Dispatch(Request)` | **2726** | 含中间件链、health 分支、错误兜底 |
+| `Gateway::Impl::RebuildIndexLocked()` | **1314** | 仅注册/热更新路径，不在请求热路径 |
+| `Gateway::Impl::MatchPath(...)` | **443** | 参数/通配路由 |
+
+命令：`objdump -d -C --no-show-raw-insn .build-app9/app_test_gateway > /tmp/gw.asm`，按符号区间 `sed -n 'a,bp' | grep -cE "^ +[0-9a-f]+:"`。
+
+### 12.3 L1–L6
+
+| 层 | 结论 | 证据 |
+|---|---|---|
+| L1 | **214,597 checks / 0 failures** | `./app_test_a2` → `[app_a2] checks=214597 failures=0`；`ctest -R '^app_gateway$'` → 1/1 passed 2.49s |
+| L2 | **1e6 KV 消息 743,965 ops/s** | `[A2][app][①] messages=1000000 batches=15625 ops_per_s=743965 batch_p50_us=83 batch_p99_us=138`（本轮 `.build-app9` 实测；历史 757,056） |
+| L3 | 固定种子 **0xA2C0FFEE2026**，10 万 op | `[A2][app][②] seed=0xA2C0FFEE2026 ops=100000 kv_sent=29921 kv_completed=29921 op_failures=0` |
+| L4 | 8 场景 | test_gateway：路由/中间件洋葱/Resolver/配置热更新/转发/超时/502/健康聚合 |
+| L5 | 混合负载 | `app_load`（ctest，独立 900s 预算） |
+| L6 | **变异红→还原绿** | 变异点 `gateway.cpp` RebuildIndexLocked 的 `case Kind::Static:` 不入索引 → `app_gateway` **11+ FAIL**（鉴权 401/限流 429/504/502/静态命中）→ 还原 → `1/1 passed 2.49s`；`git status` 无残留 |
+
+### 12.4 18 类对照（本轮补前 5 类 + 物理下限）
+
+| # | 类 | 本模块落点 | 本轮证据 | 物理下限 | 差距归因 |
+|---|---|---|---|---|---|
+| 1 | HTTP 请求解析 | `http::Parser::feed`（复用 network） | 未单独计时（跨模块） | 每字节 1 次比较 + 1 次写（~1 cycle/B） | 跨模块，未测 |
+| 2 | 路由匹配（静态） | `Impl::Match` 静态哈希 | 单次 1069 insns（含异常展开；热路径约 1 hash + 1 比较） | ~10–30 cycles（哈希 + 比较） | 缺 1e6 计时 bench |
+| 3 | 路由匹配（参数） | `MatchPath` 段循环 | 443 insns | O(段数) × 1 次比较 | 每请求 `SplitPath` 仍分配 |
+| 4 | 中间件链 | `InvokeChain` 递归 | 每层 1 次 `std::function` 调用 + Next 构造 | M 次间接调用（~5–10 cycles/层） | 每请求快照 vector（B 未改） |
+| 5 | JSON 配置解析 | `JsonParser`（cpp 内） | 未计时 | 每字节 1 次比较（~1 cycle/B） | 无独立 bench |
+| — | 其余 13 类 | KV/流/帧/连接/资源等 | 见 §9 逐 API 与 L1 | — | 未逐类对照 |
+
+### 12.5 拷贝次数：改造前 vs 改造后（静态路由命中，3 中间件）
+
+| 项 | 改造前 | 改造后 |
+|---|---|---|
+| Request 整体拷贝 | 2 次（Dispatch + Forward） | **1 次**（Forward；Dispatch 由 worker `std::move` 移交） |
+| path 字符串拷贝 | 1 次（`request.path()`） | **0**（`path_view()`） |
+| 候选路由 vector | 1 次 vector + N 次 shared_ptr 增删 | **0**（索引直查） |
+| 每请求排序 | `stable_sort` O(N log N) | **0**（注册期预排序） |
+| 中间件快照 vector | 1 次 + M 次 function 拷贝 | 1 次（未改，列入下一步） |
+| tail `std::function` | ≥1 次 | ≥1 次（未改） |
+
+### 12.6 未做项与风险
+
+- **路由 1e6 计时 bench 未做**：`bench/app/` 无独立目标，新增需改 `cmake/Go2CppApp.cmake`（与并行 agent 共享文件），本轮时间预算内未落。
+- **Gin 真源码对照未做**：需拉取 `tree.go` + Go 模块；Express 对照无 node（WSL2 `node: command not found`）。⑮ 仍 ❌。
+- **C 配置事务性热重载未做**：`LoadConfig` 仍是「增量覆盖、失败保留前缀」的非事务语义；`replace` 模式与 `config_version` 未实现。
+- **真 PMU 仍无权限**（`perf_event_paranoid=2`），本轮用 objdump 指令数替代。
+- 风险：路由索引与 `routes` 同锁维护，写锁内重建为 O(N)，热更新 1000 条约 1 次全表排序（一次性，可接受）；回滚方式为 revert `e42ba5f`/`3a44c0b`。
