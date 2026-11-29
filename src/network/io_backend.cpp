@@ -145,9 +145,9 @@ public:
     int wait(BackendEvent* output, std::size_t capacity,
              int timeout_ms) noexcept override {
         if (m_epoll_fd == -1 || output == nullptr || capacity == 0) return -EINVAL;
-        constexpr std::size_t kMaxEvents = 256;
+        constexpr std::size_t kMaxEvents = 1024;
         const int bounded = static_cast<int>(capacity > kMaxEvents ? kMaxEvents : capacity);
-        epoll_event events[kMaxEvents]{};
+        epoll_event events[kMaxEvents];
         int count;
         do { count = ::epoll_wait(m_epoll_fd, events, bounded, timeout_ms); }
         while (count < 0 && errno == EINTR);

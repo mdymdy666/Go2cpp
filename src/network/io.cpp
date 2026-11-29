@@ -2169,7 +2169,7 @@ private:
     }
 
     void poll_loop() noexcept {
-        constexpr int kEventBatch = 256;
+        constexpr int kEventBatch = 1024;
         BackendEvent events[kEventBatch];
         for (;;) {
             {
@@ -2378,7 +2378,7 @@ private:
         } else if (deadline_timeout > 0 && deadline_timeout < effective) {
             effective = deadline_timeout;
         }
-        constexpr std::size_t kConsumerBatch = 256;
+        constexpr std::size_t kConsumerBatch = 1024;
         BackendEvent events[kConsumerBatch];
         std::size_t count = 0;
         {
@@ -2512,7 +2512,7 @@ private:
         } else if (deadline_timeout > 0 && deadline_timeout < effective) {
             effective = deadline_timeout;
         }
-        constexpr int kEventBatch = 256;
+        constexpr int kEventBatch = 1024;
         // 不写 `{}`：epoll_wait 只填充 count 个元素，值初始化会无条件
         // 清零 4KB（每次 poll_once 一次，空转时占主导）。
         BackendEvent events[kEventBatch];
