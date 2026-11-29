@@ -202,4 +202,90 @@ FileStatus SetTimes(const std::string& path, const struct timespec& atime,
 FileStatus StatPath(const std::string& path, struct ::stat* out,
                     bool follow_symlink = true, std::string* error = nullptr);
 
+/**
+ * @brief `StatManyInDir` 的**逐项**结果。
+ *
+ * ## 不变量
+ * - `name` 与输入列表**逐个对应**（含被拒绝的项），调用方可按索引定位；
+ * - `status.ok()` 为 false 时 `info` 未定义（全零初始化，不要读）；
+ * - 某一项失败**不影响**后续项 —— 批量入口只做「逐项错误隔离」，不短路。
+ */
+struct StatBatchEntry final {
+    std::string name;      ///< 输入名原样回传（纯文件名，不含父目录）
+    FileStatus status;     ///< 该项的状态；失败时 `system_error` 是 errno
+    struct ::stat info{};  ///< `status.ok()` 时有效
+};
+
+/**
+ * @brief 同一目录下**批量**取 `struct stat`（一次 `open` + N 次 `fstatat`）。
+ *
+ * ## 为什么需要它
+ *
+ * `StatPath` 每次都要走一遍**绝对路径解析**（`open`/`stat` 内部逐段查目录），
+ * 对一个目录下的 100 个文件就是 100 次重复的目录项查找。本函数把目录**打开一次**，
+ * 用 `fstatat(dirfd, name, ...)` 做相对查找：路径解析从「每项重新解析前缀」降为
+ * 「每项只查最后一段」。libuv 的 `uv_fs_stat` 是「一次 request 一个路径」，
+ * 批量要靠线程池发多次 request；本 API 是同步的、面向同一目录的批量入口，
+ * 两者不是同一层（对照见 `docs/research/os-industry.md` §1.2）。
+ *
+ * ## 语义与安全
+ *
+ * - `dir`：目录路径，空/含内嵌 NUL 返回 `kInvalidArgument`（整体失败）；
+ * - `names`：**纯文件名**。空、含 `/`、`.`、`..`、含内嵌 NUL 的项**逐项**返回
+ *   `kInvalidArgument`，且**不会**触碰目录外路径（防 `../` 逃逸）；
+ * - `out`：非空时**先清空**，随后 `out->size() == names.size()`（清空后 `reserve`）；
+ * - 整体返回值只表示「批量入口是否可执行」：目录打不开 → `kOpenFailed`（带 errno），
+ *   参数非法 → `kInvalidArgument`。**逐项失败不算整体失败**；
+ * - `follow_symlink == false` 时用 `AT_SYMLINK_NOFOLLOW`（`lstat` 语义）。
+ *
+ * @param dir 目录路径。
+ * @param names 纯文件名列表（顺序与结果一一对应）。
+ * @param out 结果列表（**调用方负责传入非空指针**）。
+ * @param follow_symlink 是否跟随符号链接（默认 true）。
+ * @param error 整体失败时写入中文诊断，可为空。
+ * @return 整体状态。
+ * @warning 仍是 **N 次 `fstatat` 系统调用**，不是「一次 syscall 查 N 项」；
+ *          省掉的是 N 次目录前缀解析与 N 次 `open`，性能提升随路径深度增长，
+ *          平坦目录下接近 1×。不要把它宣传成「批量系统调用」。
+ */
+FileStatus StatManyInDir(const std::string& dir, const std::vector<std::string>& names,
+                         std::vector<StatBatchEntry>* out,
+                         bool follow_symlink = true, std::string* error = nullptr);
+
+/**
+ * @brief `StatMany` 的逐项结果（独立路径版）。
+ *
+ * @details `path` 与输入列表逐个对应；`status.ok()` 为 false 时 `info` 未定义。
+ */
+struct StatBatchResult final {
+    std::string path;      ///< 输入路径原样回传
+    FileStatus status;     ///< 该项的状态
+    struct ::stat info{};  ///< `status.ok()` 时有效
+};
+
+/**
+ * @brief 批量取任意路径的 `struct stat`（逐条 `StatPath`，错误隔离、顺序保持）。
+ *
+ * ## 与 `StatManyInDir` 的分工
+ *
+ * - 同一目录下的纯文件名 → 用 `StatManyInDir`（一次 `open`，省前缀解析）；
+ * - 路径彼此无关（不同目录、绝对路径）→ 用本函数（内部逐条 `StatPath`，
+ *   **没有**跨路径优化，价值在 API 收敛 + 错误隔离 + 顺序稳定）。
+ *
+ * ## 语义
+ *
+ * - `paths` 为空 → `out` 清空，返回成功；
+ * - 每个路径独立走 `StatPath` 的校验（空/NUL → `kInvalidArgument`），
+ *   单项失败不中断；整体只可能因 `out == nullptr` 或参数形状非法失败。
+ *
+ * @param paths 路径列表。
+ * @param out 结果列表（**调用方负责传入非空指针**）。
+ * @param follow_symlink 是否跟随符号链接（默认 true）。
+ * @param error 整体失败时写入中文诊断，可为空。
+ * @return 整体状态。
+ */
+FileStatus StatMany(const std::vector<std::string>& paths,
+                    std::vector<StatBatchResult>* out, bool follow_symlink = true,
+                    std::string* error = nullptr);
+
 }  // namespace go2cpp::os

@@ -79,6 +79,25 @@ FileStatus StatPath(const std::string& /*path*/, struct ::stat* /*out*/,
     return Unsupported("os::StatPath", error);
 }
 
+FileStatus StatManyInDir(const std::string& /*dir*/,
+                         const std::vector<std::string>& /*names*/,
+                         std::vector<StatBatchEntry>* out, bool /*follow_symlink*/,
+                         std::string* error) {
+    if (out != nullptr) {
+        out->clear();
+    }
+    return Unsupported("os::StatManyInDir", error);
+}
+
+FileStatus StatMany(const std::vector<std::string>& /*paths*/,
+                    std::vector<StatBatchResult>* out, bool /*follow_symlink*/,
+                    std::string* error) {
+    if (out != nullptr) {
+        out->clear();
+    }
+    return Unsupported("os::StatMany", error);
+}
+
 }  // namespace go2cpp::os
 
 #else
@@ -554,6 +573,99 @@ FileStatus StatPath(const std::string& path, struct ::stat* out, bool follow_sym
     if (result != 0) {
         return Fail(OsError::kIoFailed, errno, error,
                     std::string(follow_symlink ? "stat" : "lstat") + " 失败: " + path);
+    }
+    return FileStatus{};
+}
+
+// ---------------------------------------------------------------------------
+// StatManyInDir / StatMany
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * @brief 是否是可安全传给 `fstatat` 的**纯文件名**。
+ *
+ * @details 拒绝空、`.`、`..`、含 `/`、含内嵌 NUL 的输入。`fstatat(dirfd, name, ...)`
+ *          对 `..` 会真的查到父目录，对 `a/b` 会继续按相对路径解析 —— 两者都能
+ *          越过 `dir` 边界。批量入口拿到的名字通常来自 `readdir`，但**不能假设**
+ *          调用方可信（配置巡检/用户输入都会传进来），所以在入口处一次性拒绝。
+ */
+bool IsPlainFileName(std::string_view name) noexcept {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
+    }
+    return name.find('/') == std::string_view::npos &&
+           name.find('\0') == std::string_view::npos;
+}
+
+}  // namespace
+
+FileStatus StatManyInDir(const std::string& dir, const std::vector<std::string>& names,
+                         std::vector<StatBatchEntry>* out, bool follow_symlink,
+                         std::string* error) {
+    if (out == nullptr) {
+        return Fail(OsError::kInvalidArgument, EINVAL, error,
+                    "StatManyInDir: out 为空指针");
+    }
+    out->clear();
+    if (dir.empty()) {
+        return Fail(OsError::kInvalidArgument, EINVAL, error,
+                    "StatManyInDir: 目录路径为空");
+    }
+    if (detail::ContainsNul(dir)) {
+        return Fail(OsError::kInvalidArgument, EINVAL, error,
+                    "StatManyInDir: 目录路径含内嵌 NUL");
+    }
+
+    // STEP 1: 目录只打开一次。O_CLOEXEC 防子进程继承；O_DIRECTORY 保证不是
+    //         普通文件（否则 fstatat 会按「文件+相对名」解析出意外路径）。
+    const int dir_fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir_fd < 0) {
+        return Fail(OsError::kOpenFailed, errno, error,
+                    "StatManyInDir: open 目录失败: " + dir);
+    }
+
+    // STEP 2: 逐项 fstatat。单项失败只写 entry.status，**不中断**后续项 ——
+    //         这是批量入口与 StatPath 的核心差异（错误隔离），也是调用方
+    //         敢把 100 个名字一次性传进来的前提。
+    out->reserve(names.size());
+    const int flags = follow_symlink ? 0 : AT_SYMLINK_NOFOLLOW;
+    for (const std::string& name : names) {
+        StatBatchEntry entry;
+        entry.name = name;
+        if (!IsPlainFileName(name)) {
+            entry.status.code = OsError::kInvalidArgument;
+            entry.status.system_error = EINVAL;
+        } else if (::fstatat(dir_fd, name.c_str(), &entry.info, flags) != 0) {
+            entry.status.code = OsError::kIoFailed;
+            entry.status.system_error = errno;
+        }
+        out->push_back(std::move(entry));
+    }
+
+    // STEP 3: 关闭目录 fd。close 失败没有补救手段（fstatat 已全部完成），
+    //         不把 close 的错误伪装成批量失败。
+    (void)::close(dir_fd);
+    return FileStatus{};
+}
+
+FileStatus StatMany(const std::vector<std::string>& paths,
+                    std::vector<StatBatchResult>* out, bool follow_symlink,
+                    std::string* error) {
+    if (out == nullptr) {
+        return Fail(OsError::kInvalidArgument, EINVAL, error,
+                    "StatMany: out 为空指针");
+    }
+    out->clear();
+    out->reserve(paths.size());
+    // 逐条复用 StatPath 的校验与 syscall；单项 errno 记录在 result.status，
+    // 不向调用方传 error 文本（批量场景下逐项文本会放大分配）。
+    for (const std::string& path : paths) {
+        StatBatchResult result;
+        result.path = path;
+        result.status = StatPath(path, &result.info, follow_symlink, nullptr);
+        out->push_back(std::move(result));
     }
     return FileStatus{};
 }

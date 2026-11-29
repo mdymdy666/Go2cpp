@@ -1297,6 +1297,91 @@ void ScenarioRandomFileOps100k() {
         kOps, ok_ops, failed_ops, mismatch, close_guard);
 }
 
+// ---------------------------------------------------------------------------
+// 场景 25：批量 stat（StatManyInDir 一次 open + N 次 fstatat；StatMany 独立路径）
+// ---------------------------------------------------------------------------
+void ScenarioStatMany() {
+    std::printf("[statmany] batch stat: one dir open + per-item errors\n");
+    const std::string dir = kTmpDir + "/statmany";
+    ::mkdir(dir.c_str(), 0755);
+    for (int i = 1; i <= 5; ++i) {
+        Check(WriteFile(dir + "/f" + std::to_string(i),
+                        std::string(static_cast<std::size_t>(i), 'x'))
+                  .ok(),
+              "StatMany: create fixture file");
+    }
+    Check(Symlink("f5", dir + "/l1").ok(), "StatMany: create symlink");
+
+    // 1) 混合：成功 + ENOENT + 逃逸/非法名，逐项错误隔离且顺序对应。
+    std::vector<StatBatchEntry> entries;
+    const std::vector<std::string> names = {"f1",  "f2", "missing", "f3",
+                                            "..",  "a/b", ".",       ""};
+    std::string error;
+    Check(StatManyInDir(dir, names, &entries, true, &error).ok(),
+          "StatManyInDir overall failed");
+    Check(entries.size() == names.size(), "StatManyInDir size mismatch");
+    Check(entries[0].name == "f1" && entries[2].name == "missing",
+          "names echoed in order");
+    Check(entries[0].status.ok() && entries[0].info.st_size == 1, "f1 size");
+    Check(entries[1].status.ok() && entries[1].info.st_size == 2, "f2 size");
+    Check(!entries[2].status.ok() && entries[2].status.system_error == ENOENT,
+          "missing ENOENT");
+    Check(entries[3].status.ok() && entries[3].info.st_size == 3,
+          "f3 size (after failure)");
+    Check(S_ISREG(entries[0].info.st_mode), "f1 is regular");
+    Check(S_ISREG(entries[3].info.st_mode), "f3 is regular");
+    Check(entries[4].status.system_error == EINVAL, ".. rejected");
+    Check(entries[5].status.system_error == EINVAL, "a/b rejected");
+    Check(entries[6].status.system_error == EINVAL, ". rejected");
+    Check(entries[7].status.system_error == EINVAL, "empty name rejected");
+    Check(entries[4].info.st_size == 0, "rejected entry info untouched");
+
+    // 2) 符号链接：follow=true 跟到 f5(5B)；follow=false 取链接自身(2B)。
+    std::vector<StatBatchEntry> links;
+    Check(StatManyInDir(dir, {"l1"}, &links, true).ok(), "l1 follow overall");
+    Check(links[0].status.ok() && links[0].info.st_size == 5, "l1 follow size 5");
+    Check(StatManyInDir(dir, {"l1"}, &links, false).ok(), "l1 nofollow overall");
+    Check(links[0].status.ok() && S_ISLNK(links[0].info.st_mode) &&
+              links[0].info.st_size == 2,
+          "l1 nofollow is link size 2");
+    Check(links[0].name == "l1", "link name echoed");
+
+    // 3) 整体失败：目录不存在 / out 为空 / 目录空路径。
+    std::string open_error;
+    const auto missing_dir = StatManyInDir(dir + "/nope", {"f1"}, &entries, true,
+                                           &open_error);
+    Check(!missing_dir.ok() && missing_dir.system_error == ENOENT,
+          "missing dir ENOENT");
+    Check(!open_error.empty(), "missing dir error text");
+    Check(StatManyInDir(dir, {"f1"}, nullptr).system_error == EINVAL,
+          "null out rejected");
+    Check(StatManyInDir("", {"f1"}, &entries).system_error == EINVAL,
+          "empty dir rejected");
+    Check(StatManyInDir(dir, {}, &entries).ok() && entries.empty(),
+          "empty names list");
+
+    // 4) 独立路径批量：顺序保持、单项失败不中断、空列表成功。
+    std::vector<StatBatchResult> results;
+    Check(StatMany({dir + "/f1", dir + "/nope", dir + "/f2"}, &results).ok(),
+          "StatMany overall");
+    Check(results.size() == 3, "StatMany size");
+    Check(results[0].path == dir + "/f1" && results[0].status.ok(),
+          "StatMany first");
+    Check(results[1].status.system_error == ENOENT, "StatMany middle ENOENT");
+    Check(results[2].status.ok() && results[2].info.st_size == 2,
+          "StatMany last after failure");
+    Check(StatMany({}, &results).ok() && results.empty(), "StatMany empty list");
+    Check(StatMany({"", dir + "/f3"}, &results).ok(),
+          "StatMany mixed invalid overall");
+    Check(results[0].status.system_error == EINVAL, "StatMany empty path item");
+    Check(results[1].status.ok() && results[1].info.st_size == 3,
+          "StatMany valid after invalid");
+    Check(StatMany({}, nullptr).system_error == EINVAL,
+          "StatMany null out rejected");
+    std::printf("[statmany] names=%zu results=%zu failures=%d\n", names.size(),
+                results.size(), g_failures);
+}
+
 }  // namespace
 
 int main() {
@@ -1319,6 +1404,8 @@ int main() {
     ScenarioConcurrentPread();
     ScenarioMixedFilePipeline();
     ScenarioRandomFileOps100k();
+    std::printf("[os][场景25] 批量 stat（StatManyInDir/StatMany）\n");
+    ScenarioStatMany();
     std::printf("[os][场景8] 环境变量\n");
     ScenarioEnv();
     std::printf("[os][场景9] Args\n");
