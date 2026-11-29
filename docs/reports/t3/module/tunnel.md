@@ -826,3 +826,15 @@ raw 开关/阈值）。
 - **变异**：`src/tunnel/server.cpp` `RewriteRequestHead` 的 `out += path;` 改为固定
   `"/__mutation__"` → 5 个 checks 中 2 个（`ok_count==5`、`rejected==1`）变红（`failures=2`）；
   还原后 `checks=5 failures=0`。
+
+## 九阶段重滚（2026-11-29，`.build-tun9b` @ `27130b8`）
+
+- **① 调研**：`docs/research/tunnel-industry.md`（frp `pkg/proto/msg.go`/`client/control.go`、ngrok `agent/`、cloudflared `tunnel/`，file:function + URL + 抄/不抄）。
+- **② 差距**：`docs/research/tunnel-gap.md`（6 项已落地逐行核实：mux 批量 `WriteV`、双侧 splice、PSK 挑战、半关闭、控制帧解耦、每流队列；9 项差距按 P1–P3）。
+- **③ 二次滚动**：`docs/research/tunnel-roll2.md`——原计划三项架构里两项已落地，本轮只做 B1（控制面明文 token）。
+- **④ 开发**（`27130b8`）：控制连接 `HELLO.token` 置空（v2），鉴权只走 `kChallenge`/`kAuth`；`GO2CPP_TUNNEL_LEGACY_CONTROL_TOKEN=1` 回退旧行为；数据连接仍发 session id。协议布局/版本不变。
+- **⑤ 三件套①**：`docs/research/tunnel-stage5.md`——架构 4 视角 + 自检 6 项 + objdump 转发路径 **668** 条指令（`SendData` 293 / `Read` 215 / `Write` 160）+ 覆盖前 5 类。
+- **验证**：`timeout 300 ./.build-tun9b/go2cpp_tunnel_test` → **checks=5,501,152 failures=0**（rc=0；含新增 5c）。
+- **变异**：`client.cpp` 控制连接改回明文 → `FAIL test_tunnel.cpp:996: v2.empty()`（failures=1）→ 还原 → 全量绿。
+- **未做**：L1/L2 帧转发 1e6、L3 10 万固定种子、L5 背压、≥2 库×5 维对照（现有 `bench_tunnel` 是 HTTP E2E，不是帧转发；见 stage5 §5，未编造数字）。
+
