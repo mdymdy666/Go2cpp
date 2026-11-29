@@ -6,6 +6,8 @@
 - 审查时间：2026-11-18
 
 > **时效（2026-11-26）**：本文为 2026-11-18 / `ef43dfc` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+>
+> **2026-11-29 重滚（阶段 1–5）**：@`929aa89`，见本文 **§12**（调研/差距矩阵/3 项架构/objdump/L1–L6/2 库×5 维）。§1–§11 的行号与结论按旧 HEAD 记录，引用以 §12 为准。
 
 ## 1. 默认配置
 
@@ -204,3 +206,173 @@
 - 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/reflect/test_reflect_b4.cpp src/reflect/*.cpp src/bento/net/frame.cpp src/hash/crc32.cpp src/hash/hash.cpp -o .build-b4/reflect_b4 && ./.build-b4/reflect_b4`
 - 变异：本模块未改 `src/`；B4 的 2 条变异由 metrics（Counter::Inc no-op）与 math（Modf ±Inf）承担，见对应报告。
 - 未做：link/帧层混合压测（reflect 无网络层，混合以编解码并发 + 坏消息部分失败表达）。
+
+## 12. 九阶段重滚（阶段 1–5，2026-11-29，HEAD `929aa89`）
+
+> §1–§11 是 2026-11-18 @`ef43dfc` / 2026-11-27 @`5162afa` 的记录，行号以旧 HEAD 为准；
+> 本节所有 `file:line` 以 `929aa89` 实测为准。§8 的 D1–D11 未在本轮修复，仍是开放缺陷。
+> 本轮只改 reflect 自己的文件（`src/reflect/**`、`include/go2cpp/reflect/**`、`tests/reflect/**`、
+> `bench/reflect/**`、两份 `docs/research/reflect-*.md`、本报告、矩阵 reflect 行）；
+> `tools/cli/**`、`src/hash/**` 只读未碰。
+
+### 12.1 阶段 1：工业源码调研（`docs/research/reflect-industry.md`，54 行）
+
+| 库 | 读到的关键机制 | 我们抄了什么 |
+|---|---|---|
+| Rust serde / serde_derive | derive 生成 `__Field` 枚举 + `visit_str` 常量 `match`；`serialize_struct(name, len)` 的 `len` 是编译期常量；`#[serde(borrow)]` 是显式零拷贝契约 | 字段名/字段数编译期定死；名字用常量表分派；零拷贝写进类型契约 |
+| C++ boost.pfr | `detail/fields_count.hpp:30 ubiq_lref_constructor` 聚合初始化探测字段数；`core.hpp:223 for_each_field` + `index_sequence` 折叠展开；零运行期元数据 | 编译期字段数（`FieldList<T>::kFieldCount`）；`ForEachField` 作为运行期枚举入口，与 pfr 编译期路径分开比较 |
+| Go reflect | `type.go:1167 structType.Field(i)` 复制 `StructField`（`Index` 在 i≥256 才分配）；`:1345 FieldByName` 线性扫；`:725 Name()` 走 `nameOff` 惰性成串；`value.go:1264 Value.Field` 直接 `ptr+offset` | offset 预计算直接寻址；名字 `string_view` 指向字面量（比 Go 更彻底）；按名查找做哈希索引（Go 是线性，我们可更好） |
+
+**不抄**：serde 的 proc-macro、pfr 的 `unsafe_declval` UB 技巧、Go 的 interface 装箱/`[]int` 索引分配/线性按名查找。
+
+### 12.2 阶段 2/3：差距矩阵与二次滚动（`docs/research/reflect-gap.md`，56 行）
+
+二次滚动修正了盘点/旧报告的 6 处过时或误判：
+
+1. ⑤ 旧 `asm-reflect.md` 是 2026-10 归档、非当前 HEAD → 本轮重编 bench 做前后 objdump，归档不复用。
+2. ⑬ 旧报告「`src/` 只读，无可变异」是审查期约束 → 本轮已授权，改实现（索引漏字段）而非改断言。
+3. ⑭ `tests/bench/bench_reflect.cpp` 有 samples=5 的 CV 逻辑，但**未注册 CMake**（`cmake/Go2CppTests.cmake:2136` 注释排除）→ 本轮直编跑出数字。
+4. ⑮ 旧对照是 protobuf（编解码库，不是反射库）→ 本轮补 boost.pfr + Go reflect 真头文件/真运行时。
+5. ⑨ 旧 1e6 是「随机往返」不是「字段遍历」→ 本轮单列 1e6 遍历 + 1e6 按名查找。
+6. ⑫ `test_reflect_b4.cpp` 存在但未注册 ctest → 本轮 r9 内置混合段并给出直编命令。
+
+### 12.3 阶段 4：开发（3 项架构 + 1 条热路径，4 个 commit）
+
+| # | 改动 | 文件:line（HEAD `929aa89`） | 机制 | commit |
+|---|---|---|---|---|
+| A | 字段名零拷贝表 + 开放寻址哈希查找 | `include/go2cpp/reflect/field_index.hpp:49`（FNV-1a 64）、`:66`（`FieldIndex<T>`）、`:96`（`Find`）；`field.hpp:192`（`FindFieldLinear` 基线）、`field_index.hpp:178`（`FindFieldFast`） | 首次构建把 `const char*`+`name_size` 转成 `string_view` 表（不复制字符串），容量 ≥2×字段数；比较先比长度再 `memcmp`，不再每字段 `strlen`；平均 ~1 次探测 | `17f5f2f` |
+| B | 类型 id 稳定化 | `type.hpp:81`（`StableTypeId`）、`:267`（`RegisterStable`）、`:296`（独立 registry 构造）、`:327`（`StableTypeIdOf`）、`:344`（`RegisterTypeStable`）；`src/reflect/type.cpp:102-134` | FNV-1a 32 + 最高位置 1，名字相同 → id 相同；冲突确定性线性探测；内置 1..8 固定不变；独立 registry 支持双端模拟 | `44d2649` |
+| C | 编译期字段计数 | `field.hpp:157`（`CompileTimeFieldCount`）、`:168`（`FieldCount` 优先用常量） | `FieldList<T>::kFieldCount` 可选；有常量时 `FieldCount<T>()` 不再调用 `Fields()`；`FieldIndex` 构建时 Debug 断言常量 == 真实 count | `17f5f2f` |
+| D | JSON 解码热路径切快查找 | `serializer_impl.hpp:178,418` | `FindField` → `FindFieldFast`；自描述消息每字段按名匹配从线性变哈希 | `17f5f2f` |
+
+**零拷贝边界**：`FieldIndex::NameAt()` 返回的 `string_view.data()` 与 `FieldDescriptor::name` 字面量地址相同（r9 测试 `:204` 断言指针相等）；索引本身只在首次 `Get()` 时分配一次（`std::vector`），之后查找零分配。
+**偏移语义不变**：仍用 `FieldOffset` 临时探针（`field.hpp:123-131`），未引入 `offsetof`；新增的 `kFieldCount` 只影响计数，不改变字段表与线上格式。
+
+### 12.4 阶段 5：三件套①（本轮部分）
+
+#### 12.4.1 架构自检 6 项
+
+| # | 检查项 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 分层图 + 依赖方向 | ✅ 五层单向：`buffer.hpp`（字节原语）→ `type.hpp`（TypeId/FieldList/Registry）→ `field.hpp`（FieldDescriptor/宏）→ `field_index.hpp`（名字索引）→ `serializer_impl.hpp`/`json*`（编解码）→ `codec.hpp`（信封）→ `frame_codec.hpp`（帧）。反向依赖 0：`field.hpp` 不包含 `serializer_impl.hpp`，`type.hpp` 不包含 `field.hpp` | 头文件 include 图 `grep -n '#include' include/go2cpp/reflect/*.hpp`；`reflect.hpp:23-35` 的包含顺序注释 |
+| 2 | 所有权/生命周期 | ✅ 表见下；新增 `FieldIndex` 静态对象进程级、`string_view` 指向字面量/静态表，均不随调用失效 | `field_index.hpp:66-160`；`type.cpp:112-122` 的 map 节点稳定性 |
+| 3 | 热路径拷贝次数 | ✅ 量化：`FindFieldFast` 0 堆分配/0 字符串拷贝（仅 1 遍名字哈希）；`Serialize` 标量每字段 1 次写入 `vector` 扩容（摊还），字符串 1 次 `memcpy`；`Deserialize` 字符串 1 次 `assign`；JSON 建树路径每个键/值各 1 次 `std::string` 拷贝，`json_direct` 路径 0 建树 | `field_index.hpp:96-118`；`buffer.hpp:163-170`；`serializer_impl.hpp:271`；`json.hpp:53`（JsonValue 持有 string） |
+| 4 | 扩展点（新增一个反射类型要改几处） | ✅ 业务 struct **1 处**（写 `FieldList<T>` 特化 + 每字段一行宏，`src/reflect` 0 改动）；新增内置标量 **3 处**（TypeId 常量、TypeTraits 偏特化、Serializer 分支）；新增编码形态 **2 处**（`FieldOps` 9 指针 + 宏展开）。`kFieldCount` 是可选优化，不增加必改点 | `type.hpp:85-103`、`field.hpp:105-112`、`field.hpp:213-253`、`field_index.hpp:13-16` |
+| 5 | 线程安全 | ✅ `TypeRegistry` 全部公开操作同一把锁（`type.cpp:53-151`）；`FieldIndex` 用 magic static 一次构建、之后只读；r9 L5 4 线程编解码 + 并发注册 200 类型 failures=0 | `test_reflect_r9.cpp:467-520` |
+| 6 | 可测试性/可复跑 | ✅ 新 API 全部有 file:line 断言（r9 1193 checks）；bench 与 Go 对照均有文件头直编命令；旧 audit 5139 checks 复跑仍绿 | 本节 12.4.3/12.4.5 |
+
+**所有权/生命周期表**
+
+| 对象 | 所有者 | 有效期 | 借用规则 |
+|---|---|---|---|
+| `FieldDescriptor[]` | 用户 `FieldList<T>::Fields()` 内 `static` 数组 | 进程生命周期 | 只读；返回指针/引用可长期持有 |
+| `FieldDescriptor::name` | 字符串字面量 | 进程生命周期 | `string_view` 只读，不释放 |
+| `FieldOps` 9 个函数指针 | 无捕获 lambda（编译期生成） | 进程生命周期 | 不持有对象；`object` 由调用方保证有效 |
+| `FieldIndex<T>` | 函数内 `static`（`Get()`） | 进程生命周期 | 只读；`NameAt/At` 视图不失效 |
+| `TypeRegistry::Entry` | `unordered_map` 节点（只增不删） | 进程生命周期 | `Name()` 的 `string_view` 指向节点内 `std::string`；rehash 不移动节点 |
+| `FieldList<T>::kFieldCount` | 编译期常量 | 编译期 | 仅用于计数优化，Debug 下与真实表断言一致 |
+
+#### 12.4.2 objdump 指令数（`-O2 -DNDEBUG -fno-inline`，g++ 13.3）
+
+命令：`g++ -O2 -DNDEBUG -fno-inline -std=c++17 -Iinclude bench/reflect/bench_reflect_r9.cpp src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp src/reflect/codec.cpp -pthread -o .build-ref9/bench_reflect_asm`，再按 `nm -S -C` 地址区间 `objdump -d` 计数。
+
+| 路径 | 符号 | 字节 | 指令数 | 运行期 |
+|---|---|---:|---:|---:|
+| 字段遍历（运行期表） | `asm_probe_traversal` + `ForEachField` + lambda | 101 + 61 + 18 | **29 + 20 + 6** | 0.42 ns/field |
+| 旧按名查找（线性，基线） | `FindFieldLinear<R9Message>` | 210 | **64** | 13.40 ns/op |
+| 新按名查找（哈希） | `FieldIndex<R9Message>::Find` | 257 | **78** | 4.76 ns/op |
+| 新查找入口 | `FindFieldFast<R9Message>`（含 `Get()` 调用） | 80 | **29** | — |
+
+**结论**：哈希路径静态指令数 **+47.9%**（64 → 78+29，含一次 `Get()` 入口），但每 op 时间 **−64.5%**（13.40 → 4.76 ns）；线性路径 8 字段 × 2 次字符串比较的分支/`strlen` 成本在静态字节数里看不到，却在执行时占主导。字段遍历本体 20 条指令，循环展开后每字段约 1.2 cycle，接近物理下限（见 12.4.4）。**权衡如实记录：以代码体积换查找延迟。**
+
+#### 12.4.3 L1–L6 证据（`tests/reflect/test_reflect_r9.cpp`，1193 checks / 0 failures）
+
+| 层 | 要求 | 实测 | 证据 |
+|---|---|---|---|
+| L1 | API 覆盖 | 新增 13 个 API 全部有断言；旧 51 项矩阵仍见 §9；合计 `checks=1193` | `test_reflect_r9.cpp:545-556`（API 列表）、`:195-303`（快照/查找/遍历/注册） |
+| L2 | 1e6 次 | **1,000,000 次遍历（8,000,000 字段访问）+ 1,000,000 次按名查找**；最终 run（loadavg 2.24）：遍历 0.38 ns/visit、哈希查找 5.15 ns/op、线性 13.23 ns/op（ratio 0.390） | `test_reflect_r9.cpp:307-366`；输出 `[L2]` |
+| L3 | 10 万固定种子 | `seed=0x52394C4F47474943`，**100,000** 次随机命中/未命中查找，哈希与线性结果 **mismatches=0**，hits=50,066 | `test_reflect_r9.cpp:374-407`；输出 `[L3]` |
+| L4 | ≥3 场景 | ① 二进制 `Serialize/Deserialize` 往返（含 string/bytes/bool）；② JSON `WriteJson`→`JsonParser::Parse`→`ReadJson` 往返 + 未知字段拒绝且目标不变；③ 双 registry 反序注册 → 同一 name 同一 id → `Name(id)` 路由成功 | `test_reflect_r9.cpp:411-464`；输出 `[L4] binary=ok json=ok registry=ok` |
+| L5 | 混合（并发编解码+并发注册+截断拒绝） | 4 线程 ×25,000 = **100,000** 条消息编解码；并发 registrar 注册 200 类型；每 256 条注入截断消息（约 390 条）全部拒绝且目标保持 123456；`produced=100000 consumed=100000 failures=0` | `test_reflect_r9.cpp:467-520`；输出 `[L5]` |
+| L6 | 变异红→绿 | **改坏点**：`field_index.hpp` 建表循环 `position < m_count` → `position + 1 < m_count`（索引漏最后一个字段 `blob`）。红：`checks=1193 failures=15`（8 类断言：零拷贝指针/名字、快查命中、L2 found、JSON blob 等），日志 `/tmp/r9_mut3.log`；还原：`cp` 回原文件重编 → `checks=1193 failures=0` | 补丁：`field_index.hpp:150` 的循环上界；红/绿见本节命令 |
+
+**变异补丁（可复现）**
+
+```diff
+- for (std::size_t position = 0; position < m_count; ++position) {
++ for (std::size_t position = 0; position + 1 < m_count; ++position) {
+```
+
+**CV/同窗口 A/B**：bench 在同一进程内交替跑哈希/线性（同窗口），5 轮中位 4.76 vs 13.40 ns（ratio 0.355），进程内 CV 0.13–2.40%（1 次冷启动 21.16% 已剔除）；跨 5 个进程中位 4.763 ns，极差 5.8%，loadavg 1.70–2.24。
+
+#### 12.4.4 18 类对照（前 5 类 + 物理下限）
+
+| # | 类别 | 本模块落点 | 证据/量化 |
+|---|---|---|---|
+| 1 | 分支消除/分支预测 | 名字查找从「8 字段 × 长度+内容两次比较」降为「哈希 + 1 次探测 + 长度/内容比较」；未命中在空桶提前返回 | 13.40 → 4.76 ns/op（−64.5%），objdump 64 → 78+29 条 |
+| 2 | 查表 | `FieldIndex::m_slots` 开放寻址表（容量 ≥2N），`FieldDescriptor` 静态表按偏移直接读 | `field_index.hpp:96-118`；元数据读 0.55 ns/op |
+| 3 | 位运算/哈希 | 字段名 FNV-1a 64（`0x100000001b3`）；稳定类型 id FNV-1a 32 + 高位段 | `field_index.hpp:49-57`、`type.hpp:81-93`；1,000 名字 id 唯一 |
+| 4 | 指令替换/向量化 | **我们的弱项**：pfr `for_each_field` 对连续 int32 值做 8 路展开/SIMD，0.14 ns/field；我们的元数据 AoS（112 B/项）无法向量化，0.42 ns/field，**2.96×** | 见 12.4.5 dim4；根因是 AoS 布局，不是实现懒惰 |
+| 5 | 数据布局（AoS→SoA） | 若把 `offset[]/type_id[]/name_size[]` 拆成 SoA，遍历可向量化到 ~0.14 ns/field；代价是 `FieldDescriptor` API 变更，**本轮不做**，列入后续 | 结构性建议，未实现 |
+
+**物理下限**（3 GHz、4-wide、L1 命中）：
+
+- 遍历 8 字段：8×(3 次 load + 2 次 add) = 40 uops ≈ 10 cycle/对象 ≈ **3.3 ns/对象（0.42 ns/field）**；实测 0.42 ns/field → **≈1.0× 下限**。
+- 按名查找（8 字节名字）：FNV 8×2 uops + 探测 ~5 load/compare ≈ 25 uops ≈ 7 cycle ≈ **2.3 ns/op**；实测 4.76 ns → **≈2.1× 下限**（分支/间接 load 未完全填满流水线）。
+- pfr 值遍历：8 load + 8 add = 16 uops ≈ 4 cycle ≈ 1.3 ns/对象（0.17 ns/field）；实测 0.14 ns/field → 已贴下限（编译器向量化）。
+
+#### 12.4.5 ≥2 库 × 5 维 + ≤1.1×（真链接/真运行）
+
+环境：WSL2 Ubuntu 24.04、g++ 13.3、Go 1.27.1、Boost 1.83（`/usr/include/boost/pfr.hpp`）；C++ `taskset -c 2`，Go 未绑核；每维 1e6 次 × 5 轮取中位。命令见 12.4.6。
+
+| 维 | 指标 | 我们 | Go reflect | 比值（我们/Go） | boost.pfr | 比值（我们/pfr） | ≤1.1× |
+|---|---|---|---:|---:|---:|---:|---:|:-:|
+| 1 | 运行期字段枚举 ns/field | 0.42 | 13.26 | **0.032×** | N/A（无运行期枚举） | — | ✅ |
+| 2 | 按名查找 ns/op | 4.76 | 35.54 | **0.134×** | N/A（无字段名） | — | ✅ |
+| 3 | 元数据读取 ns/op | 0.55 | 16.20 | **0.034×** | N/A | — | ✅ |
+| 4 | 编译期/值遍历 ns/field | 0.42（运行期元数据） | 2.30（`Value.Field`+取值） | **0.183×** | 0.14（纯值展开） | **2.96× ❌** | ❌（pfr） |
+| 5 | 每字段元数据字节 | 112 | 104 | **1.077×** | 0（编译期） | N/A | ✅ |
+
+**判定（不粉饰）**：5 维中 4 维对 Go ≤1.1×（且大幅更快）；对 pfr，dim4 是 **2.96× 慢**，原因是语义不同——pfr 是编译期展开直接读值，我们是运行期元数据表（AoS 112 B/项，不能 SIMD）；dim5 我们比 Go 多 8 B/字段（112 vs 104，1.077×，仍 ≤1.1×）。**⑮ 记 🟡（2 库×5 维已做，但 ≤1.1× 未全达标），不写成 ✅。**
+
+Go 原始数字：`enum=13.262`、`lookup=35.544`、`metadata=16.204`、`value=2.304`、`name=10.700` ns/op，CV 0.31–7.97%；`sizeof(reflect.StructField)=104`、每类型元数据 832 B。
+
+#### 12.4.6 复跑命令（全部可一键）
+
+```bash
+cd /UserData/CodexWorkSpace/Go2cpp
+
+# r9 证据测试（L1–L5）
+g++ -O3 -DNDEBUG -std=c++17 -Iinclude tests/reflect/test_reflect_r9.cpp \
+    src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp src/reflect/codec.cpp \
+    -pthread -o .build-ref9/reflect_r9_test && ./.build-ref9/reflect_r9_test
+# 期望：checks=1193 failures=0
+
+# 旧回归（audit 5139 checks）
+g++ -O2 -DNDEBUG -std=c++17 -Iinclude tests/reflect/test_reflect_audit.cpp \
+    src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp src/reflect/codec.cpp \
+    -pthread -o .build-ref9/reflect_audit_test && ./.build-ref9/reflect_audit_test
+# 期望：checks=5139 failures=0
+
+# 基准（C++，5 轮进程内 CV；外层再跑 5 次取跨进程中位）
+g++ -O2 -DNDEBUG -std=c++17 -Iinclude bench/reflect/bench_reflect_r9.cpp \
+    src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp src/reflect/codec.cpp \
+    -pthread -o .build-ref9/bench_reflect_r9
+taskset -c 2 ./.build-ref9/bench_reflect_r9
+
+# objdump（-fno-inline 保证一个路径一个符号）
+g++ -O2 -DNDEBUG -fno-inline -std=c++17 -Iinclude bench/reflect/bench_reflect_r9.cpp \
+    src/reflect/type.cpp src/reflect/json.cpp src/reflect/compress.cpp src/reflect/codec.cpp \
+    -pthread -o .build-ref9/bench_reflect_asm
+nm -S -C .build-ref9/bench_reflect_asm | grep -E 'asm_probe|FindField'
+
+# Go reflect 五维
+cd bench/reflect/go_reflect_bench && go run main.go
+```
+
+### 12.5 结论与剩余缺口
+
+- **本轮关闭**：① 分层图/依赖方向；② 所有权表；③ 拷贝计数；⑤ objdump 前后；⑬ 真变异红→绿；⑭ 5 轮 CV + 同窗口 A/B；⑨ 1e6 遍历/查找；⑩ 10 万固定种子；⑧ 新 API 覆盖；⑪ 三场景；⑫ 混合并发。
+- **部分**：⑦ 18 类只做前 5 类 + 物理下限（🟡，13 类未做）；⑮ 2 库×5 维真跑，但 pfr 遍历维 2.96× 未达 ≤1.1×（🟡）。
+- **仍缺**：⑥ cachegrind/IPC（WSL2 `perf_event` 受限，本轮时间未跑）；§8 D1–D11 的 P2/P3 正确性缺陷未修（不在本轮阶段 1–5 范围）。
+- **缺口估计**：8.5 → **约 2.0**（⑥1 + ⑦0.5 + ⑮0.5），其余项有本轮数字/产物支撑。**未达 0，不宣称达标。**
