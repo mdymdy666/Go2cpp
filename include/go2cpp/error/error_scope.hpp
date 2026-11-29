@@ -168,6 +168,45 @@ class ErrorScope final {
     void Clear() noexcept { m_entries.clear(); }
 
     /**
+     * @brief 合并另一上下文取出的条目（跨 Fiber/线程传播的显式入口）。
+     *
+     * @param entries [in] 另一上下文 `TakeAll()` 的结果；所有权移交（按值）。
+     *                空列表不改变本收集器。
+     * @note 只接收**值**（`Entry` 含 `ErrorPtr`），不接收 `ErrorScope&`：
+     *       收集器本身不可跨上下文共享，跨 Fiber 传播必须在边界上显式移交。
+     *       合并保留顺序（本收集器已有条目在前）；空 `error` 条目被丢弃。
+     */
+    void Merge(std::vector<Entry> entries) {
+        if (entries.empty()) {
+            return;
+        }
+        m_entries.reserve(m_entries.size() + entries.size());
+        for (auto& entry : entries) {
+            if (entry.error) {
+                m_entries.push_back(std::move(entry));
+            }
+        }
+    }
+
+    /**
+     * @brief 把若干条目聚合成一个 `JoinError`（多原因上报的便捷入口）。
+     * @param entries [in] 条目列表；借用，不修改。
+     * @return 至少一条非空错误时返回 `JoinError`，否则返回空指针。
+     * @note 聚合后每个错误仍可单独 `As<T>` / `HasErrorCode` 查询；上下文
+     *       标签不进入错误文本（需要时用 `context.hpp` 挂结构化上下文）。
+     */
+    static ErrorPtr JoinEntries(const std::vector<Entry>& entries) {
+        std::vector<ErrorPtr> errors;
+        errors.reserve(entries.size());
+        for (const auto& entry : entries) {
+            if (entry.error) {
+                errors.push_back(entry.error);
+            }
+        }
+        return Join(std::move(errors));
+    }
+
+    /**
      * @brief 返回当前执行上下文的收集器；不存在时创建。
      * @return 引用；生命周期到 Fiber 结束或线程退出，调用方**不要**保存到
      *         其他上下文（跨 Fiber 传递该引用是错误用法）。
