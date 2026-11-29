@@ -3627,3 +3627,14 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **flaky 清零**：4 个（bento_link_server/math/bento_bench_protocols/os_monitor_interfaces）全部修复，10 连跑 10/10。
 - **全量 ctest 396/396 全绿**；HEAD `80cd518`；残留进程 0。
 - **进行中**：os、path；**剩余 12 模块**（log/metrics/bufio/... + tunnel B2 P1）。
+
+### 2026-11-30 10:20 更正：net 不是达标模块（7 → 6）
+
+- 审计发现 `docs/research/net-industry.md`、`net-gap.md`、`net-roll2.md` 三份「net 九阶段材料」
+  内容全部是 `src/network/http.cpp`（**network 模块**），`nine-stage-final` 的「net N1 1.0624×」
+  是 network 数据**误记到 net**。
+- net 模块（`fec_controller`、`reorder_histogram`、`simulated_network`）本轮**未做九阶段滚动**，
+  无 N1 ≤1.1× 对照。
+- 因此 **D2 核心比值实际达标 6 个**：hash、compress、kv、logging、network、media；
+  net 标「L1–L6 就绪、缺 objdump/⑮/N1」。
+- 上条 19:50 记录中的「net N1 1.0624×」保留为历史（当时判断），**以本条为准**。
