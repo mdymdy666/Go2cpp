@@ -99,6 +99,35 @@ TypeId TypeRegistry::RegisterWithId(TypeId id, std::string_view name, std::size_
     return id;
 }
 
+TypeId TypeRegistry::RegisterStable(std::string_view name, std::size_t size) {
+    if (name.empty() || size == 0 || name.size() > kMaxTypeNameBytes) {
+        return kUnknownType;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const std::string key(name);
+    const auto existing = m_by_name.find(key);
+    if (existing != m_by_name.end()) {
+        // 同名幂等：稳定 id 只由名字决定，重复注册必须返回同一个值。
+        return existing->second;
+    }
+    TypeId candidate = StableTypeId(name);
+    for (std::size_t probe = 0; probe < 1024; ++probe) {
+        if (m_by_id.find(candidate) == m_by_id.end()) {
+            Entry entry;
+            entry.name = key;
+            entry.size = size;
+            entry.builtin = false;
+            m_by_id.emplace(candidate, std::move(entry));
+            m_by_name.emplace(key, candidate);
+            return candidate;
+        }
+        // 冲突时确定性线性探测（同一起始哈希 + 同样的占用顺序才能复现；
+        // 冲突极罕见，跨进程一致性由名字再校验兜底）。
+        candidate = candidate == 0xFFFFFFFFu ? kFirstStableType : candidate + 1;
+    }
+    return kUnknownType;
+}
+
 bool TypeRegistry::Find(std::string_view name, TypeId& out) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_by_name.find(std::string(name));

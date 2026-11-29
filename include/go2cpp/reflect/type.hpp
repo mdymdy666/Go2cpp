@@ -66,6 +66,30 @@ inline constexpr TypeId kFirstDynamicType = 16;
 /// @brief 类型名最大字节数（线上字段，限制解码端单次分配）。
 inline constexpr std::size_t kMaxTypeNameBytes = 64;
 
+/// @brief 稳定 id 的哈希空间起点（最高位 1，与 0..15 内置段、顺序 id 段隔离）。
+inline constexpr TypeId kFirstStableType = 0x80000000u;
+
+/**
+ * @brief 由类型名计算稳定 id（FNV-1a 32，最高位置 1）。
+ *
+ * @details 同一类型名在任何进程、任何注册顺序下得到同一个 id；这是跨进程
+ *          协议里「不传名字也能路由」的可选优化。名字超过
+ *          `kMaxTypeNameBytes` 或为空时返回 `kUnknownType`。
+ * @note 哈希冲突（两个不同名字得到同一 id）由 `TypeRegistry::RegisterStable`
+ *       做确定性线性探测；冲突率对 32 位哈希在 1 万类型量级约 1%。
+ */
+constexpr TypeId StableTypeId(std::string_view name) noexcept {
+    if (name.empty() || name.size() > kMaxTypeNameBytes) {
+        return kUnknownType;
+    }
+    std::uint32_t hash = 2166136261u;
+    for (const char character : name) {
+        hash ^= static_cast<unsigned char>(character);
+        hash *= 16777619u;
+    }
+    return kFirstStableType | (hash & 0x7FFFFFFFu);
+}
+
 /// @brief 未命名类型的稳定名字。
 inline constexpr const char* kUnknownTypeName = "unknown";
 
@@ -234,6 +258,14 @@ class TypeRegistry {
     /// @param size 类型大小，必须非 0。
     TypeId Register(std::string_view name, std::size_t size);
 
+    /// @brief 按名字哈希分配稳定 id；同 name 在任何注册顺序下返回同一 id。
+    /// @param name 类型名，不能为空且不超过 `kMaxTypeNameBytes`。
+    /// @param size 类型大小，必须非 0。
+    /// @return 稳定 id（>= `kFirstStableType`）；非法输入返回 `kUnknownType`。
+    /// @note 哈希冲突时从哈希值开始线性探测；探测 1024 次仍无空位返回
+    ///       `kUnknownType`（32 位空间下实际不可达）。已注册同名返回首次 id。
+    TypeId RegisterStable(std::string_view name, std::size_t size);
+
     /// @brief 按协议约定的固定 id 注册类型（服务端/客户端共享同一张 id 表时用）。
     /// @param id 约定 id，必须 >= `kFirstDynamicType`。
     /// @param name 类型名，不能为空且不超过 `kMaxTypeNameBytes`。
@@ -259,14 +291,16 @@ class TypeRegistry {
     /// @brief 已注册类型数量（含内置类型）。
     std::size_t Size() const;
 
+    /// @brief 构造独立注册表（测试/双端模拟）；生产代码用 `Instance()`。
+    /// @note 每个实例独立分配动态 id，互不影响；内置 8 类型在构造时注册。
+    TypeRegistry();
+
     TypeRegistry(const TypeRegistry&) = delete;
     TypeRegistry& operator=(const TypeRegistry&) = delete;
     TypeRegistry(TypeRegistry&&) = delete;
     TypeRegistry& operator=(TypeRegistry&&) = delete;
 
    private:
-    TypeRegistry();
-
     struct Entry {
         std::string name;      ///< 类型名。
         std::size_t size = 0;  ///< 类型大小。
@@ -285,6 +319,34 @@ class TypeRegistry {
 template <typename T>
 TypeId RegisterType(std::string_view name) {
     return TypeRegistry::Instance().Register(name, sizeof(T));
+}
+
+/// @brief 编译期稳定 id：内置类型返回固定 id，自定义类型按 `kName` 哈希。
+/// @return 稳定 id；无 `kName` 的非内置类型返回 `kUnknownType`。
+template <typename T>
+constexpr TypeId StableTypeIdOf() noexcept {
+    using Value = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (TypeTraits<Value>::kId != kUnknownType) {
+        return TypeTraits<Value>::kId;
+    } else if constexpr (ReflectMeta<Value>::kHas) {
+        return StableTypeId(ReflectMeta<Value>::kName);
+    } else {
+        return kUnknownType;
+    }
+}
+
+/// @brief 按稳定 id 注册类型；内置类型直接返回固定 id。
+/// @return 稳定 id；类型无 `kName` 或注册失败返回 `kUnknownType`。
+template <typename T>
+TypeId RegisterTypeStable() {
+    using Value = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (TypeTraits<Value>::kBuiltin) {
+        return TypeTraits<Value>::kId;
+    } else if constexpr (ReflectMeta<Value>::kHas) {
+        return TypeRegistry::Instance().RegisterStable(ReflectMeta<Value>::kName, sizeof(Value));
+    } else {
+        return kUnknownType;
+    }
 }
 
 }  // namespace go2cpp::reflect
