@@ -111,6 +111,40 @@ inline std::uint32_t ByteMask(const signed char* ctrl, signed char needle) noexc
 #endif
 }
 
+/** @brief 返回 ctrl 分组的「满槽」掩码：ctrl >= 0 的字节（排除 empty/deleted/sentinel）。 */
+inline std::uint32_t FullMask(const signed char* ctrl) noexcept {
+#if defined(__SSE2__)
+    const __m128i group =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(ctrl));
+    return static_cast<std::uint32_t>(~_mm_movemask_epi8(group)) & 0xFFFFU;
+#else
+    std::uint32_t mask = 0;
+    for (std::size_t i = 0; i < kWidth; ++i) {
+        if (ctrl[i] >= 0) {
+            mask |= (std::uint32_t{1} << i);
+        }
+    }
+    return mask;
+#endif
+}
+
+/** @brief 一次 16B 加载同时给出「H2 匹配」与「空槽」掩码。 */
+inline void MatchAndEmpty(const signed char* ctrl, signed char h2,
+                          std::uint32_t* match,
+                          std::uint32_t* empty) noexcept {
+#if defined(__SSE2__)
+    const __m128i group =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(ctrl));
+    *match = static_cast<std::uint32_t>(_mm_movemask_epi8(
+        _mm_cmpeq_epi8(group, _mm_set1_epi8(h2))));
+    *empty = static_cast<std::uint32_t>(_mm_movemask_epi8(
+        _mm_cmpeq_epi8(group, _mm_set1_epi8(static_cast<char>(kEmpty)))));
+#else
+    *match = ByteMask(ctrl, h2);
+    *empty = ByteMask(ctrl, kEmpty);
+#endif
+}
+
 /** @brief 掩码最低置位下标（调用方保证 mask != 0）。 */
 inline std::size_t FirstBit(std::uint32_t mask) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
@@ -175,16 +209,21 @@ class flat_map {
         // NOLINTNEXTLINE(google-explicit-constructor)：const 转换构造是有意的。
         basic_iterator(const basic_iterator<OtherConst>& other) noexcept
             : ctrl_(other.ctrl_),
-              slot_(const_cast<value_type*>(other.slot_)) {}
+              slot_(const_cast<value_type*>(other.slot_)),
+              mask_(other.mask_) {}
 
-        reference operator*() const { return *slot_; }
-        pointer operator->() const { return slot_; }
+        reference operator*() const {
+            return slot_[flat_map_detail::FirstBit(mask_)];
+        }
+        pointer operator->() const {
+            return slot_ + flat_map_detail::FirstBit(mask_);
+        }
 
         basic_iterator& operator++() noexcept {
-            do {
-                ++ctrl_;
-                ++slot_;
-            } while (*ctrl_ < 0 && *ctrl_ != flat_map_detail::kSentinel);
+            mask_ = flat_map_detail::ClearLowest(mask_);
+            if (mask_ == 0) {
+                AdvanceGroup();
+            }
             return *this;
         }
 
@@ -206,11 +245,40 @@ class flat_map {
         template <bool OtherConst>
         friend class basic_iterator;
 
-        basic_iterator(ctrl_t* ctrl, pointer slot) noexcept
-            : ctrl_(ctrl), slot_(slot) {}
+        basic_iterator(ctrl_t* ctrl, pointer slot, std::uint32_t mask) noexcept
+            : ctrl_(ctrl), slot_(slot), mask_(mask) {}
+
+        /** @brief 当前元素在 ctrl 中的地址（erase 用）。 */
+        ctrl_t* ElementCtrl() const noexcept {
+            return ctrl_ + flat_map_detail::FirstBit(mask_);
+        }
+
+        /** @brief 当前 group 耗尽：跳到下一个含满槽的 group，或停在哨兵组。 */
+        void AdvanceGroup() noexcept {
+            ctrl_t* group = ctrl_ + flat_map_detail::kWidth;
+            pointer base = slot_ + flat_map_detail::kWidth;
+            for (;;) {
+                const std::uint32_t mask = flat_map_detail::FullMask(group);
+                if (mask != 0) {
+                    ctrl_ = group;
+                    slot_ = base;
+                    mask_ = mask;
+                    return;
+                }
+                if (*group == flat_map_detail::kSentinel) {
+                    ctrl_ = group;
+                    slot_ = base;
+                    mask_ = 0;
+                    return;
+                }
+                group += flat_map_detail::kWidth;
+                base += flat_map_detail::kWidth;
+            }
+        }
 
         ctrl_t* ctrl_ = nullptr;
         pointer slot_ = nullptr;
+        std::uint32_t mask_ = 0;
     };
 
  public:
@@ -265,9 +333,17 @@ class flat_map {
     iterator begin() noexcept { return MakeIterator(FirstFull()); }
     const_iterator begin() const noexcept { return MakeConstIterator(FirstFull()); }
     const_iterator cbegin() const noexcept { return begin(); }
-    iterator end() noexcept { return iterator(EndCtrl(), nullptr); }
+    iterator end() noexcept {
+        ctrl_t* ctrl = EndCtrl();
+        return ctrl == nullptr ? iterator()
+                               : iterator(ctrl, slots_ + slot_count_, 0);
+    }
     const_iterator end() const noexcept {
-        return const_iterator(const_cast<ctrl_t*>(EndCtrl()), nullptr);
+        const ctrl_t* ctrl = EndCtrl();
+        return ctrl == nullptr
+                   ? const_iterator()
+                   : const_iterator(const_cast<ctrl_t*>(ctrl),
+                                    slots_ + slot_count_, 0);
     }
     const_iterator cend() const noexcept { return end(); }
 
@@ -342,7 +418,7 @@ class flat_map {
         }
         iterator next = pos;
         ++next;
-        EraseAt(pos.ctrl_);
+        EraseAt(pos.ElementCtrl());
         return next;
     }
 
@@ -429,12 +505,25 @@ class flat_map {
     }
 
     iterator MakeIterator(ctrl_t* ctrl) noexcept {
-        return ctrl == nullptr ? end() : iterator(ctrl, slots_ + (ctrl - ctrl_));
+        if (ctrl == nullptr) {
+            return end();
+        }
+        const size_type idx = static_cast<size_type>(ctrl - ctrl_);
+        const size_type base = idx & ~(flat_map_detail::kWidth - 1);
+        const std::uint32_t mask = flat_map_detail::FullMask(ctrl_ + base) >>
+                                   (idx - base) << (idx - base);
+        return iterator(ctrl_ + base, slots_ + base, mask);
     }
     const_iterator MakeConstIterator(const ctrl_t* ctrl) const noexcept {
-        return ctrl == nullptr ? end()
-                               : const_iterator(const_cast<ctrl_t*>(ctrl),
-                                                slots_ + (ctrl - ctrl_));
+        if (ctrl == nullptr) {
+            return end();
+        }
+        const size_type idx = static_cast<size_type>(ctrl - ctrl_);
+        const size_type base = idx & ~(flat_map_detail::kWidth - 1);
+        const std::uint32_t mask = flat_map_detail::FullMask(ctrl_ + base) >>
+                                   (idx - base) << (idx - base);
+        return const_iterator(const_cast<ctrl_t*>(ctrl_ + base), slots_ + base,
+                              mask);
     }
 
     /** @brief 分配 slot_count 个槽 + 16 字节哨兵；全部置空。强异常保证。 */
@@ -519,10 +608,9 @@ class flat_map {
         size_type seq = 0;
         while (true) {
             const size_type pos = ProbeSeq(mixed, seq);
-            const ctrl_t* group = ctrl_ + pos;
-            const std::uint32_t match = flat_map_detail::ByteMask(group, h2);
-            const std::uint32_t empty =
-                flat_map_detail::ByteMask(group, flat_map_detail::kEmpty);
+            std::uint32_t match = 0;
+            std::uint32_t empty = 0;
+            flat_map_detail::MatchAndEmpty(ctrl_ + pos, h2, &match, &empty);
             std::uint32_t bits = match;
             while (bits != 0) {
                 const size_type idx = pos + flat_map_detail::FirstBit(bits);
