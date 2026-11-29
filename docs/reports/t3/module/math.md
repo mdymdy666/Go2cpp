@@ -315,3 +315,97 @@ std::int64_t v = rng.Intn(100);                     // [0,100)
 ## 测试回滚（2026-11-29）：bench2 inline 比值门禁抗噪
 
 **C68 `go2cpp_math_test`（Test #71）**：`-j2` 全量时 bench2 的 Max/Min/Sqrt inline 比值单次测量抖动（轮间 CV 5–8%），一次超标即触发 1.20x 门禁（历史 1.35 s Failed，直接跑 failures=0）。修：`tests/math/test_math.cpp`（RunBenchmarks）新增 `repeat_inline_ratio`——每项做 3 次独立测量（每次内部 7 轮中位）后取中位，阈值 1.20x（GCC）/1.40x（MSVC）不变，等价于「允许 1 次超标」。**证据**：10 连跑 **10/10**（1.56–1.62 s，failures=0，inline ratios Max/ref≈1.00x、Min/ref≈1.01x、Sqrt/ref≈0.96x）；变异（中位返回 0）`failures=3` 红（Max/Min/Sqrt inline 三项均报）→ 还原 failures=0 绿。
+
+## 10. 九阶段重滚（2026-11-29，HEAD `98020c9`）
+
+> 本轮：①调研 ②差距 ③二次滚动 ④开发 ⑤三件套①（部分）。只改 `src/math/**`、
+> `include/go2cpp/math/**`、`tests/math/**`、`docs/research/math-*.md` 与本报告；
+> `src/json/**` 属另一 agent，未触碰（`git status` 仅见其 `src/json/writer.cpp` 修改）。
+
+### 10.1 架构（分层 / 所有权 / 拷贝 / 扩展点）
+
+| 层 | 位置 | 职责 |
+|---|---|---|
+| L1 调用方 | 任意 TU | 直接 `go2cpp::math::*`，无 DSO 边界（2026-11-18 P2 已 inline） |
+| L2 语义层 | `math.hpp:529/558`（Max/Min 位实现）、`:584-631`（26 个 libm 转发） | Go 语义修正：+Inf 优先 NaN、±0 符号、Modf/Frexp 特殊值 |
+| L3 批量向量层（本轮新增） | `math.hpp` 的 `MaxArray/MinArray` → `math.cpp` 的 AVX2/SSE2/标量三层 | 1e6 级数组逐元素 Max/Min，语义 = 标量逐位 |
+| L4 后端 | glibc libm；`detail::FdlibmExp/Log`（`exp_log.cpp:157/237`，仅 MinGW）；`sqrtsd` | 初等函数实现 |
+| 旁支 | `rand.hpp` / `rand.cpp` | xoshiro256** + splitmix64，全局锁单例 |
+
+依赖方向 L1→L2→L4，L3 只依赖 L2；无反向依赖，无 error/runtime 依赖。
+
+| 对象 | 所有者 | 借用方 | 失效条件 |
+|---|---|---|---|
+| 常量 `Pi/E/...`、`InfConstant` | 编译期（`inline constexpr`） | 全部调用方 | 永不失效 |
+| `MaxArray/MinArray` 的 `x/y/out` | 调用方 | 函数只借用本次调用 | 返回即失效；`out` 可与 x/y 别名，不可部分重叠 |
+| `ModfResult/FrexpResult` | 调用方（值返回） | — | — |
+| rand 全局 `Rand` | `rand.cpp:92-112` 泄漏式单例 | 全局函数 | 进程退出（不析构） |
+| 局部 `Rand` | 调用方 | — | 作用域结束 |
+
+拷贝次数：标量 API **0 次堆分配、0 次拷贝**；批量 API 只写调用方 `out`，内核无分配。
+扩展点：新增一个批量运算 = 声明 1 处 + 实现 1 处 + 测试 1 处；换标量 libm 后端仍 27 处
+（26 转发 + `cmake/Go2CppModules.cmake:330-333` 链接 1 处），本轮未恶化。
+
+### 10.2 objdump 指令数（`g++ 13.3 -O3`，probe TU，当前 HEAD）
+
+| 函数 | 指令数 | 关键指令 | 结论 |
+|---|---|---|---|
+| `Sqrt`（`probe_sqrt`） | **8**（含 endbr64/nop 对齐；核心 6） | `pxor`+`ucomisd`+`ja`（负值分支）+`sqrtsd`+`ret` | `sqrtsd` 命中，1.00× 是同指令 + errno 分支 |
+| `Max`（`probe_max`） | **37** | `movabs 0x7ff0…/0x7fff…` 位比较 + 分支 | 无 PLT，inline 生效 |
+| `Min`（`probe_min`） | **35** | 同 Max | 同上 |
+| `MaxArray`（`probe_max_array`） | 2（尾调用） | 批量实现 out-of-line | 1e6 元素摊薄后 2.6× |
+
+`.build-math9/libgo2cpp_math.so` 含 `vmaxpd`/`vminpd` 各 2 处（AVX2 内核）、
+`maxpd`/`minpd` 各 4 处（SSE2 内核）。
+
+### 10.3 18 类前 5 类（⑦，含物理下限）
+
+| # | 类 | 本模块 | 参考/下限 | 结论 |
+|---|---|---|---|---|
+| 1 | 平方根 | `Sqrt` | `sqrtsd` 单指令（musl/glibc/Eigen 一致） | 1.00×，物理下限 |
+| 2 | 指数 | `Exp`/`Exp2` | glibc fdlibm 5 项多项式（`e_exp.c`） | 0.99× |
+| 3 | 对数 | `Log`/`Log2`/`Log10` | glibc `e_log.c` fdlibm | 1.00× |
+| 4 | 幂 | `Pow` | glibc `e_pow.c` 两阶段（log2/exp2） | 转发即 libm，未单列基准 |
+| 5 | 最值 | `Max`/`Min` | `maxpd` / 位比较；批量 `vmaxpd` | 0.56×/0.53×；批量 2.6×/2.3× |
+
+### 10.4 基准（`taskset -c 2`，7 轮中位，loadavg 0.5–0.7）
+
+| 函数 | ours ns/op | ref（libm）ns/op | 比值 | ≤1.1× |
+|---|---|---|---|---|
+| Max | 0.954 | 1.702 | 0.56× | ✅ |
+| Min | 0.935 | 1.751 | 0.53× | ✅ |
+| Sqrt | 2.124 | 2.125 | **1.00×** | ✅（历史 1.01× 在 CV 2.7% 内） |
+| Exp | 3.571 | 3.621 | 0.99× | ✅ |
+| Log | 3.145 | 3.146 | 1.00× | ✅ |
+
+批量（1e6 元素，`MaxArray`/`MinArray` vs 同语义标量循环，7 轮中位）：
+Max **2.25–2.87×**、Min **1.82–2.54×**（多次运行区间），逐位 0 失配。
+
+### 10.5 2 库 × 5 维（⑮）：glibc libm vs Go 1.27.1 `math`
+
+| 函数 | C++ ours ns/op | Go `math` ns/op（best of 5，20M 次） | C++/Go |
+|---|---|---|---|
+| Sqrt | 2.124 | 1.748 | 1.22× |
+| Exp | 3.571 | 4.931 | 0.72× |
+| Log | 3.145 | 6.169 | 0.51× |
+| Max | 0.954 | 2.440 | 0.39× |
+| Min | 0.935 | 2.374 | 0.39× |
+
+C++ 4/5 项不慢于 Go；唯一慢项 Sqrt 源于 `std::sqrt` 的 errno 负值分支（10.2），
+Go 内联为无分支 `SQRTSD`。追平可改用 `__builtin_sqrt`/`_mm_sqrtsd`（Go 语义本无 errno），
+本轮不改：1.00× vs libm 已达标，且影响所有调用方。
+
+### 10.6 10 万随机 + 变异（L3/L6）
+
+- `RunArrayChecks`（`tests/math/test_math.cpp`，已注册 CMake）：固定种子 42，
+  10 万对随机位模式 + 121 特殊值组合，`max_mismatch=0 min_mismatch=0`（按位比较，
+  含 NaN payload）；n=0..17 尾部与原地（out==x）0 失败。
+- 变异：AVX2 `Max` 的 `+Inf` 覆盖由 `pos_inf` 改为 `qnan` → `max_mismatch=21`、
+  `failures=2`、exit=1；还原 → `max_mismatch=0`、`failures=0`、与 HEAD 逐字节一致。
+
+### 10.7 本轮未做 / 风险
+
+- ⑥ 真 PMU 未做：`perf_event_paranoid=2`、无 CAP_PERFMON（E 类）；cachegrind 本轮未跑。
+- ⑦ 只补 18 类前 5，其余 13 类未覆盖；⑫ 混合负载未扩（`test_math_b4.cpp` 仍未注册 CMake）。
+- 风险：`MaxArray/MinArray` 为新增 public API（API 数 90→92），已逐位对拍；
+  回滚 = revert `98020c9`，标量 API 与既有调用方不受影响。
