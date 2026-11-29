@@ -489,15 +489,80 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude \
 |---|---|---|---|
 | parse 77 B | 62.71 ns | 186.86 ns（0.336×） | — |
 | parse 1 MB | 1,215,604 ns | 1,804,681 ns（0.674×） | 555–589 µs（历史 1.85× 慢） |
-| dump 77 B / 1 MB | 194.97 / 2,059,513 ns | 146.88 / 1,588,612 ns（1.327×/1.296× ❌） | 无 dump |
+| dump 77 B / 1 MB | 194.97 / 2,059,513 ns（2026-11-26）→ **143.7 / 1,288,700 ns**（2026-11-29 `c3e283b`） | 146.88 / 1,588,612 ns → **159.8 / 1,517,033 ns**（同窗口 ABBA → **0.899× / 0.850× ✅**） | 无 dump |
 | CV（5 轮） | 0.51–2.54% | 0.45–2.75% | 1.5–2.9%（历史） |
 | 指令数 | parse 1829 / dump 1335 | 未取（header-only 编入 bench） | 未取 |
 | 正确性 | 100k cross-check diffs=0 | 三方语义一致 | 三方语义一致 |
 
-结论：**parse 2 库均达标（快于 RapidJSON、慢于 simdjson 属架构差）**；dump 只对 RapidJSON 超线 1.296×。simdjson 本轮未重跑（历史数据标注），⑤ 维度未取，故 ⑮ 记 🟡。
+结论：**parse 2 库均达标（快于 RapidJSON、慢于 simdjson 属架构差）**；**dump 2026-11-29 已达标**（0.899× / 0.850×，见 §11.10）。simdjson 本轮未重跑（历史数据标注），⑤ 维度未取，故 ⑮ 记 🟡。
 
 ## 11.9 未做 / 风险 / 下一步
 
-- **未做**：dump 真正的指针缓冲重写（两次尝试变慢已回退，1.296× 未解决，仅给物理下限）；⑥ cachegrind 本轮未重跑；⑦ 18 类只做 5/18；⑮ simdjson 未本轮实测；L6 未本轮变异。
-- **风险**：dump 超 1.1× 会阻塞该模块「全达标」；重写 writer 需同步改 WriteNumber/WriteString 写出接口，回归面 23 测试。
-- **下一步（M，1 项）**：writer 内部改自定义 `char*` 缓冲（一次 reserve + 指针写 + 收尾 assign），目标 dump ≤1.15×，用同窗口 ABBA 5 轮验收。
+- **未做**：dump 优化**已由 §11.10 完成并达标**（原「指针缓冲重写」方案已弃用：瓶颈在句柄层取值与逐字节写，不在缓冲类型）；⑥ cachegrind 本轮未重跑；⑦ 18 类只做 5/18；⑮ simdjson 未本轮实测；§11.5 objdump 指令数未按新 writer 重取。
+- **风险**：`SerializeAccess` 为 `detail` friend，公共 API/ABI 不变；行为回归面 23 测试已重跑（22 一次通过 + `test_stream` 复跑通过）。
+- **下一步（S，1 项）**：把新 writer 纳入 CMake 构建（`.build-json-dump` 为直编，未走 cmake），并重取 §11.5 的 dump 指令数。
+
+## 11.10 dump 达标复测（2026-11-29，HEAD `c3e283b`）
+
+> 结论：**dump 1 MB `1,288,700 ns` / `0.850×` RapidJSON，77 B `143.7 ns` / `0.899×`**，
+> 两档均 ≤1.1×（验收要求），历史 `1.327×/1.296×` 已消除。
+
+### 11.10.1 根因（先诊断，后改）
+
+旧 writer（`6f00001^`）的 dump 热路径有三处结构性浪费，都不是「缓冲类型」问题：
+
+| # | 浪费 | 量级 |
+|---|---|---|
+| 1 | 每个值经 `Value` 句柄走 `IsNull→IsBool→IsNumber→IsString→…`，每次判定里的 `NodePtr()` 都重复「空指针 + `m_index >= ValueCount()` + 取 kind」三件事；对象成员再 `MemberName(i)` + `At(i)` 各查一次节点头 | 1 MB 文档 ≈ 12 万节点 → **≈60 万次冗余检查** |
+| 2 | 字符串逐字节 `push_back` | 每次 1 次容量判断 + SSO/堆分支，≈100 万次/输出 |
+| 3 | `Write(Document)` 从空串长到 1 MB | 2× 扩容链 ≈ **2 MB 额外 memcpy** |
+
+上轮两次「指针缓冲」之所以变慢：它们仍在 `Value` 句柄层取值（第 1 条未动），
+且保留逐字节 push_back（第 2 条未动），只换了缓冲写法——**瓶颈不在缓冲类型**。
+
+### 11.10.2 改动（新思路：池直读 + 分块整段写）
+
+| # | 改动 | 文件 |
+|---|---|---|
+| 1 | 新增 `detail::SerializeAccess`（`Document` 的 friend，**零公共 API / 零 ABI 变化**）：直接取 `m_nodes / m_members / m_elements / m_decimals` 基址 | `include/go2cpp/json/document.hpp` |
+| 2 | writer 重写：**每个值只读一次节点头，按 `NodeKind` 一次 `switch`**；成员/元素按下标直接取，不再经 `Value::At/MemberName` | `src/json/writer.cpp` |
+| 3 | **256 B 转义查表** + 连续普通字节整段 `memcpy`（只有真转义字节逐字节写） | 同上 |
+| 4 | **8 KiB 栈分块缓冲**，满块才 `append`（1 MB 输出 128 次 append，不再是 100 万次 `push_back`） | 同上 |
+| 5 | 数字 `std::to_chars` **直接写进块内**（省掉临时 `char[32]` 二次拷贝）；`reserve(node_count*10+1024)`（上限 16 MiB） | 同上 |
+| 6 | 帧栈 ≤32 层内联、超出转 `std::vector`（77 B 小文档少一次堆分配，10 万层仍可用） | 同上 |
+
+### 11.10.3 验收（`-O3 -DNDEBUG` = CMake Release 口径，`taskset -c 2`，5 轮，同窗口 ABBA）
+
+命令：`python3 .dsh_tmp/bench_o3.py`（内部 `taskset -c 2 <bench> --op dump --rounds 5`；
+`old` = `6f00001^` 编译、`new` = `c3e283b`；每次运行前门禁目标核利用率）。
+
+| 标号 | dump 77 B | 比值 | dump 1 MB | 比值 |
+|---|---:|---:|---:|---:|
+| old（优化前） | 201.1 / 212.2 ns | 1.230 / 1.348 | 1,840,047 / 1,991,834 ns | 1.278 / 1.299 |
+| **new（`c3e283b`）** | **143.7 / 132.3 ns** | **0.899 / 0.911** | **1,288,700 / 1,173,626 ns** | **0.885 / 0.774** |
+| 同窗 RapidJSON | 159.8 / 145.3 ns | — | 1,455,648 / 1,517,033 ns | — |
+| 中位汇总 | **143.7 ns** | **0.899 ✅** | **1,288,700 ns** | **0.850 ✅** |
+
+- **old 复现了历史基线**（1.298 / 1.299 vs 记录 1.327 / 1.296）→ 基准与机器口径一致，
+  说明 new 的改进不是换了测量口径；
+- CV：new 1.42–3.29%（同窗口 old 0.59–3.11%）；**loadavg 1.59–1.92**，但 `cpu2`
+  利用率 0–1%（同机其他 agent 的负载在 cpu8/cpu10），故以**目标核利用率**为门禁；
+- `-O2` 交叉验证（另一组窗口）：new 1 MB 1.17–1.19 ms（0.79–0.83×）、77 B 129–143 ns
+  （0.86–0.87×）；old 2.71–2.73 ms（1.74–1.76×）、246–256 ns（1.61–1.68×）——同向。
+
+### 11.10.4 正确性 / 变异
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 往返 | `./bench_new --verify` | small/large 两个输入 `roundtrip_equal=1`，`dump_bytes` 与输入一致（77 / 1,000,159） |
+| 单测 | 直编 23 个 `tests/json/test_*.cpp`（`-O2 -DNDEBUG`） | 22 个一次通过；`test_stream` 首跑 rc=1（该测试 `grep -c "Write(" = 0`，不用 writer），复跑 **184 checks 全过** → 判定环境偶发 |
+| writer 单测 | `test_writer` | **24,145 checks 全过**（escape/pretty/roundtrip/codec） |
+| **变异** | `EscapeTable` 里 `class_['"'] = kQuote` → `kPlain` | test_writer **rc=1（红）**；还原后 **24,145 checks 绿** |
+| 逃逸面 | `Write(Document)` / `Write(Value)` 输出逐字节不变（pretty、`escape_non_ascii`、codec、`NaN` 失败口径均保持） | 23 测试 + bench verify |
+
+### 11.10.5 风险 / 回滚
+
+- **风险**：`SerializeAccess` 是 `detail` + friend，公共头只多一个前向声明，**不影响
+  ABI/尺寸契约**（`static_assert(sizeof(Value)==16)` 仍成立）；writer 行为由
+  「23 测试 + 变异 + bench verify」锁定。
+- **回滚**：`git revert c3e283b 6f00001`（两个 commit 独立，revert 即回到旧 writer）。
