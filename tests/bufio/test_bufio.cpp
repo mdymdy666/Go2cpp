@@ -2515,6 +2515,136 @@ void TestB3Mixed() {
     std::printf("[bufio] B3-4 done: slow+disconnect+partial-write+threads ok\n");
 }
 
+// ---------------------------------------------------------------------------
+// 批量行 API（阶段④，2026-11-29）
+// ---------------------------------------------------------------------------
+
+void TestBatchLines() {
+    Announce("Batch: ReadLinesView zero-copy + ReadLines owned");
+
+    // (a) 基本：3 行，视图地址连续且落在同一块缓冲内。
+    {
+        MemorySource source("alpha\nbeta\ngamma\n");
+        Reader<MemorySource> reader(source);
+        std::vector<ByteSpan> lines;
+        const std::size_t count = reader.ReadLinesView(lines);
+        CHECK(count == 3);
+        CHECK(lines.size() == 3);
+        CHECK(AsStringView(lines[0]) == "alpha");
+        CHECK(AsStringView(lines[1]) == "beta");
+        CHECK(AsStringView(lines[2]) == "gamma");
+        // 零拷贝证据：相邻视图首地址相差 = 上一行长度 + 1（'\n'）。
+        CHECK(lines[0].data() + lines[0].size() + 1 == lines[1].data());
+        CHECK(lines[1].data() + lines[1].size() + 1 == lines[2].data());
+        CHECK(reader.Buffered() == 0);
+    }
+
+    // (b) CRLF 与空行。
+    {
+        MemorySource source("a\r\n\r\ncc\r\n");
+        Reader<MemorySource> reader(source);
+        std::vector<ByteSpan> lines;
+        CHECK(reader.ReadLinesView(lines) == 3);
+        CHECK(AsStringView(lines[0]) == "a");
+        CHECK(AsStringView(lines[1]).empty());
+        CHECK(AsStringView(lines[2]) == "cc");
+    }
+
+    // (c) max_lines 限制：只消费前 2 行，剩余数据仍可读。
+    {
+        MemorySource source("a\nb\nc\n");
+        Reader<MemorySource> reader(source);
+        std::vector<ByteSpan> lines;
+        CHECK(reader.ReadLinesView(lines, 2) == 2);
+        CHECK(reader.Buffered() == 2);  // "c\n"
+        lines.clear();
+        CHECK(reader.ReadLinesView(lines) == 1);
+        CHECK(AsStringView(lines[0]) == "c");
+    }
+
+    // (d) 末行无 '\n'：视图只交付完整行，半行留给 ReadLine。
+    {
+        MemorySource source("one\ntwo");
+        Reader<MemorySource> reader(source);
+        std::vector<ByteSpan> lines;
+        CHECK(reader.ReadLinesView(lines) == 1);
+        CHECK(AsStringView(lines[0]) == "one");
+        CHECK(reader.Buffered() == 3);
+        const auto tail = reader.ReadLine();
+        CHECK(tail.ok());
+        CHECK(tail.Value() == "two");
+    }
+
+    // (e) 跨缓冲行：缓冲 8 B、源每次 4 B，"abcd"+"efg\n" 由 fill 补全后
+    //     在交付视图前一次交付（视图有效）。
+    {
+        MemorySource source("abcdefg\n", 4);
+        Reader<MemorySource> reader(source, 8);
+        std::vector<ByteSpan> lines;
+        CHECK(reader.ReadLinesView(lines) == 1);
+        CHECK(AsStringView(lines[0]) == "abcdefg");
+        CHECK(reader.Buffered() == 0);
+    }
+
+    // (f) ReadLines owned：3 行 + 末行无换行，max_lines 分批。
+    {
+        MemorySource source("x\nyy\nzzz");
+        Reader<MemorySource> reader(source);
+        std::vector<std::string> lines;
+        CHECK(reader.ReadLines(lines, 2) == 2);
+        CHECK(lines.size() == 2 && lines[0] == "x" && lines[1] == "yy");
+        CHECK(reader.ReadLines(lines) == 1);
+        CHECK(lines.size() == 1 && lines[0] == "zzz");
+        CHECK(IsEof(reader.Err()));
+    }
+
+    // (g) 1e5 行批量：逐行校验编号，验证批量路径不丢行/不串行。
+    {
+        constexpr int kLines = 100000;
+        std::string text;
+        text.reserve(static_cast<std::size_t>(kLines) * 12);
+        for (int i = 0; i < kLines; ++i) {
+            char buffer[24];
+            const int n = std::snprintf(buffer, sizeof(buffer), "%06d\n", i);
+            text.append(buffer, static_cast<std::size_t>(n));
+        }
+        MemorySource source(text, 4096);
+        Reader<MemorySource> reader(source, 4096);
+        std::vector<ByteSpan> views;
+        int got = 0;
+        int bad = 0;
+        while (got < kLines) {
+            const std::size_t n = reader.ReadLinesView(views, 64);
+            if (n == 0) {
+                // 缓冲内没有完整行：ReadLine 会 fill，处理跨缓冲/末行。
+                const auto line = reader.ReadLine();
+                if (!line.ok()) {
+                    break;
+                }
+                char expect[24];
+                std::snprintf(expect, sizeof(expect), "%06d", got);
+                if (line.Value() != expect) {
+                    ++bad;
+                }
+                ++got;
+                continue;
+            }
+            for (const ByteSpan& view : views) {
+                char expect[24];
+                std::snprintf(expect, sizeof(expect), "%06d", got);
+                if (AsStringView(view) != expect) {
+                    ++bad;
+                }
+                ++got;
+            }
+        }
+        CHECK(got == kLines);
+        CHECK(bad == 0);
+    }
+
+    std::printf("[bufio] Batch lines done\n");
+}
+
 void TestB3GapTests() {
     TestB3MillionLines();
     TestB3Random100k();
@@ -2554,6 +2684,8 @@ int main() {
     ScenarioScannerLargeFile();
     ScenarioChunkedTransfer();
     ScenarioSlowSink();
+
+    TestBatchLines();
 
     TestB3GapTests();
 

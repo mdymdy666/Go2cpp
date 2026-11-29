@@ -477,6 +477,128 @@ public:
     }
 
     /**
+     * @brief 批量读取「当前缓冲内已完整」的多行，零拷贝返回视图（项目扩展，
+     *        Go `bufio.Reader` 无对应 API）。
+     * @param lines 输出：按出现顺序追加，**调用前清空**；视图不含 `\n`，
+     *        行尾 `\r` 已剥离（与 `ReadLine` 一致）。
+     * @param max_lines 本次最多交付行数；`0` 表示不限制（直到当前缓冲
+     *        没有完整行）。
+     * @return 交付的行数；`0` 表示当前缓冲没有以 `\n` 结尾的完整行，
+     *         调用方应改用 `ReadLine()` 处理跨缓冲长行或末行。
+     *
+     * @warning 视图指向内部缓冲，**下一次任何读操作**（`Read`/`Peek`/
+     *          `ReadLine`/`ReadLines*`/`Discard`）后失效；不要跨调用保存。
+     *          与 `Peek`/`ReadSlice` 的失效契约相同。
+     * @note 在交付第一个视图之前会按需 `fill()`（因此能处理跨缓冲的行，
+     *       最长不超过缓冲容量）；**一旦产出视图就不再触发底层读**，避免
+     *       压缩让本次返回的视图失效。缓冲满仍无 `\n` 的超长行返回 `0`，
+     *       由调用方改用 `ReadLine()`。
+     *
+     * ## 步骤
+     * step1. 让 Unread 子状态失效，清空输出并确定本次上限；
+     * step2. 从 `m_r` 开始逐行 `memchr('\n')`：找到一行就压入视图、
+     *        剥离行尾 `\r`、把扫描位置推到 `\n` 之后；
+     * step3. 没有更多完整行或达到 `max_lines` 时停止，一次性推进 `m_r`
+     *        到扫描位置（未交付的半行原样留在缓冲里）。
+     */
+    std::size_t ReadLinesView(std::vector<ByteSpan>& lines,
+                              std::size_t max_lines = 0) {
+        InvalidateUnread();
+        lines.clear();
+        const std::size_t limit =
+            max_lines == 0 ? static_cast<std::size_t>(-1) : max_lines;
+        while (lines.size() < limit) {
+            // step0: 缓冲空则先填一次（此时还没有任何视图，fill 安全）。
+            if (m_r == m_w) {
+                if (m_err) {
+                    break;
+                }
+                fill();
+                if (m_r == m_w) {
+                    break;
+                }
+            }
+            // step1: 扫描当前缓冲内的完整行。
+            std::size_t position = m_r;
+            while (position < m_w && lines.size() < limit) {
+                const std::uint8_t* const start = m_buffer.data() + position;
+                const std::size_t available = m_w - position;
+                const void* const found = std::memchr(start, '\n', available);
+                if (found == nullptr) {
+                    break;
+                }
+                const std::size_t line_end = static_cast<std::size_t>(
+                    static_cast<const std::uint8_t*>(found) - m_buffer.data());
+                std::size_t length = line_end - position;
+                // 与 ReadLine 一致：CRLF 的 '\r' 不进入结果，也不占行长预算。
+                if (length > 0 && m_buffer[line_end - 1] == '\r') {
+                    --length;
+                }
+                lines.emplace_back(m_buffer.data() + position, length);
+                position = line_end + 1;
+            }
+            m_r = position;
+            // step2: 已交付视图就不再 fill（压缩会让视图失效）；否则把
+            //        「跨缓冲的半行」补全后重试一次扫描。
+            if (!lines.empty() || m_err || m_w == m_buffer.size()) {
+                break;
+            }
+            fill();
+            if (m_r == m_w) {
+                break;
+            }
+        }
+        return lines.size();
+    }
+
+    /**
+     * @brief 批量读取多行并交付**拥有的** `std::string`（项目扩展）。
+     * @param lines 输出：按出现顺序追加，**调用前清空**；每行不含 `\n`，
+     *        行尾 `\r` 已剥离。
+     * @param max_lines 本次最多交付行数；`0` 表示读到 EOF 或遇到错误为止。
+     * @return 交付的行数；错误（含 EOF）由 `Err()` 观察，与 `ReadLine`
+     *         的粘性语义一致。
+     *
+     * @details 实现复用 `ReadLinesView()`：缓冲内的完整行走零拷贝视图 +
+     *   一次拷贝构造（省掉逐行 `fill()` 与逐行函数调用开销）；当当前缓冲
+     *   只剩「跨缓冲的半行」或「末行无 `\n`」时，退回一次 `ReadLine()`
+     *   处理该行。超长行按 `ReadLine` 语义最多交付前缀并停止。
+     */
+    std::size_t ReadLines(std::vector<std::string>& lines,
+                          std::size_t max_lines = 0) {
+        lines.clear();
+        const std::size_t limit =
+            max_lines == 0 ? static_cast<std::size_t>(-1) : max_lines;
+        std::vector<ByteSpan> views;
+        while (lines.size() < limit) {
+            const std::size_t got = ReadLinesView(views, limit - lines.size());
+            for (const ByteSpan& view : views) {
+                lines.emplace_back(reinterpret_cast<const char*>(view.data()),
+                                   view.size());
+            }
+            if (lines.size() >= limit) {
+                break;
+            }
+            if (got > 0) {
+                // 上一轮交付了行但没到上限：继续扫描（缓冲里可能还有完整行）。
+                continue;
+            }
+            // 当前缓冲没有完整行：交给 ReadLine 处理跨缓冲行/末行。
+            if (m_err && m_r == m_w) {
+                break;
+            }
+            Result<std::string> line = ReadLine();
+            if (!line.Value().empty()) {
+                lines.push_back(std::move(line).Value());
+            }
+            if (!line.ok()) {
+                break;
+            }
+        }
+        return lines.size();
+    }
+
+    /**
      * @brief 读到分隔符 `delim` 为止，**结果包含分隔符**（对应 Go 的 `ReadString`）。
      * @param delim 分隔字节（`char` 的位模式按 `uint8_t` 比较）。
      * @return 成功时为 `[起点, delim]`；EOF 前无分隔符时返回已读内容 + EOF；
