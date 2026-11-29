@@ -825,7 +825,7 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 
 ## 自适应后端缝合：`flat_map`（小表）→ Boost FCA（大表）（2026-11-30，HEAD `5ae620a`）
 
-> **后续决策（同日）**：本节的自适应双后端已被删除，最终为 Boost FCA 单后端，见文末「最终选择」节。
+> **后续决策**：本节的自适应双后端已被删除；用户最终决定改用 `std::unordered_map`，见文末「最终选择：std::unordered_map」节（Boost FCA 方案已否决）。
 
 > **本节取代上文「统一入口接入：`adaptive_map`」的 `robin_hood_map` 大表后端与 128 Ki 阈值**：
 > `robin_hood_map` 在 100k 公平口径 4.31×，无法满足四档 ≤1.1×；Boost FCA 100k 0.87×、1M 0.68×。
@@ -902,7 +902,7 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 - Boost 是系统头（1.83）未 vendor，无 Boost 环境需回退（`boost_backend.hpp` 是唯一切换点）；
 - 只测 `uint64_t → uint64_t` 与 `int → int`；字符串 key 未做四档 A/B。
 
-## 最终选择：Boost FCA 单后端（2026-11-30，`8e8257e` 之后）
+## （已被推翻）Boost FCA 单后端（2026-11-30，`8e8257e` 之后）
 
 > **决策**：删除上一节的自适应双后端（flat 小表 + FCA 大表 + 64 Ki 迁移），`UnifiedMap` 直接
 > 别名到 `fca_map`（`boost::unordered_flat_map`）。理由：自适应 10k 1.13× 的瓶颈是自研 flat
@@ -1083,3 +1083,47 @@ erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find
   `boost_backend.hpp` 保留；自研头文件独立存在（可编译、可测试、无 Boost），供后续继续优化；
 - 未做（本轮时间盒内不扩范围）：SwissTable 式 ctrl 字节 + SIMD 指纹过滤、闭地址紧凑节点池；
   二者是继续压缩 100k/1M 差距的候选方向，但需重新做四档 A/B。
+
+## 最终选择：std::unordered_map（2026-11-29）
+
+> **决策**：`UnifiedMap<K, V, Hash, Eq>` 直接是 `std::unordered_map<K, V, Hash, Eq>` 的
+> **零包装别名**（`include/go2cpp/container/unified_map.hpp` 只 include `<functional>` 与
+> `<unordered_map>`）。**零依赖 + 语义与 std 完全一致 > 任何性能优势**：别名即同一类型
+> （`static_assert(std::is_same_v<UnifiedMap<int,int>, std::unordered_map<int,int>>)`），
+> 无包装调用、无额外内存、无 Boost/Folly 依赖，rehash 后引用/指针仍有效。
+
+### 否决记录（四档 findshuf 公平口径，比值 = 方案 ÷ std）
+
+| 方案 | 四档（1k / 10k / 100k / 1M） | 实测与否决理由 |
+|---|---|---|
+| Boost FCA / FOA | **0.95 / 0.96 / 0.86 / 0.63** | 四档达标，但引入 Boost 系统头依赖；FOA 是连续槽布局，rehash 后**引用也失效**，语义弱于 std（node-based）——迁移依赖引用稳定的 std 代码会 UB。`boost_backend.hpp` 保留作对照，`unified_map.hpp` 不再 include |
+| Folly F14 | 1.28 / 1.45 / 1.31 / 1.40 | 四档均未达标，且需 Folly 依赖 |
+| 自研 FCA | 1.76 / 1.75 / 5.02 / 1.79 | 无 Boost、实现正确（175,548 checks/0），但四档均未达标（100k 差 5.02×） |
+| Robin Hood | 1M 0.76（达标）/ 100k 4.31 | 100k 档未达标 |
+| SwissTable `flat_map` | 1k / 10k / 1M 达标、100k 1.51 | 100k 档未达标 |
+
+### 性能：四档 1.0×（无优势，但正确性 / 依赖 / 语义三者最优）
+
+- 类型同一性由 `bench/container/bench_unified.cpp` 顶部 `static_assert` 锁定：`unified` 与
+  `std` 两个标签是**同一类型**，因此四档理论比值恒为 1.0×，不存在包装开销；
+- 10 轮双向 A/A（unified 先 / std 先各 5 轮，`taskset -c 2`，loadavg 1.51–1.66，
+  日志 `.build-std-final/bench_unified.log`）：**findshuf 四档 1.001× / 1.003× / 1.004× /
+  1.012×**（≤1.2%，A/A 噪声）；顺序口径 find 1k/10k/100k 0.996× / 1.002× / 0.977×，
+  1M 1.048× 属同类型两套堆布局的顺序噪声；miss 0.985–1.033×；
+- 复跑：`bash bench/container/run_unified.sh`（输出 10 个 `ROUND` + 120 行 `RESULT`）。
+
+### 语义与验证
+
+- selftest：`bash tests/container/run_unified_map_selftest.sh` → Release **181,632 checks /
+  0 failures**、ASan+UBSan **181,632 checks / 0 failures**；覆盖 insert / erase(key) /
+  erase(it)（返回后继）/ find / iterate / `operator[]` / `at`（含越界抛 `std::out_of_range`）/
+  count / reserve / rehash / `bucket_count` / begin/end / const 视图 / 字符串 key / 100k 大表 /
+  2 万步 std 对照；
+- **rehash 后引用稳定**（std 的 node-based 保证）：`rehash(100000)` 后指针与 const 引用
+  仍有效且地址不变（selftest `unified rehash keeps ref` / `ref address stable`）；
+- 零 Boost：`grep -c "boost/" unified_map.hpp` = **0**；只 include `unified_map.hpp` 的 TU
+  用 `g++ -std=c++17 -Iinclude`（**不带** `-I/usr/include/boost`）编译运行 rc=0，
+  `g++ -M` 依赖中 `boost/` = **0** 条，`nm -C` 产物 `boost::` 符号 = **0**；
+  `flat_map.hpp:815` 的 include 指向 std 别名，也不再传递 Boost；
+- 保留对照物（不删除、不在默认路径）：`boost_backend.hpp` / `fca_own.hpp` /
+  `robin_hood_map.hpp` / `flat_map.hpp`，bench 可按需引用。

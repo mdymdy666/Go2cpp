@@ -11,10 +11,19 @@
 #include <cstdio>
 #include <numeric>
 #include <random>
+#include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include "go2cpp/container/unified_map.hpp"
+
+// 零包装锚点：两者必须是同一类型——四档 1.0× 由类型同一性保证，
+// 下面的计时是 A/A 对照（同类型两个标签），差异只反映堆布局/频率噪声。
+static_assert(
+    std::is_same_v<go2cpp::container::UnifiedMap<int, int>,
+                   std::unordered_map<int, int>>,
+    "UnifiedMap must be an alias of std::unordered_map");
 
 namespace {
 
@@ -125,10 +134,18 @@ void RunOne(const char* tag, int n) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // 双向对照：默认 unified 先跑；传 std-first 则 std 先跑。
+    // 每轮两个标签是同一类型（A/A），顺序交替用于抵消「先建表者占优」的堆布局偏差。
+    const bool std_first = argc > 1 && std::string(argv[1]) == "std-first";
     for (int n : {1000, 10000, 100000, 1000000}) {
-        RunOne<go2cpp::container::UnifiedMap<int, int>>("unified", n);
-        RunOne<std::unordered_map<int, int>>("std", n);
+        if (std_first) {
+            RunOne<std::unordered_map<int, int>>("std", n);
+            RunOne<go2cpp::container::UnifiedMap<int, int>>("unified", n);
+        } else {
+            RunOne<go2cpp::container::UnifiedMap<int, int>>("unified", n);
+            RunOne<std::unordered_map<int, int>>("std", n);
+        }
     }
     std::printf("SINK %llu\n", static_cast<unsigned long long>(g_sink));
     return 0;
