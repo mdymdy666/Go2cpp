@@ -32,7 +32,7 @@
 | 21 | os | ✅ | ❌ | ✅ | ✅ | `tests/os/test_os_file.cpp` 场景23 混合（3 并发写者 + 慢读 30µs/槽 + 中途 `Close()` 后读必须 -1 + 缺失文件部分失败），`go2cpp_os_test` failures=0（mixed-os：900 槽 / 450 慢读 / 1 关闭错误）；B2 变异：`File::ReadAt` 关闭检查 `return -1` → `return 0` → 红 → 还原绿 | ②10 万随机（B 阶段 ✅：场景24 10 万随机 syscall 参数/路径 seed 0x20261128b0，ok=37086/预期失败=62914/mismatch=0/关闭后读守卫=12509；变异 超长路径 5000→10 → 12559 failures 红 → 绿 failures=0） |
 | 22 | p2p | ✅ | ✅ | ✅ | ✅ | **B4 2026-11-28 @`479ef16`**：新增 `tests/p2p/test_ice_punch_four_class.cpp`，**checks=24,299 failures=0 7.0s**；① 1e6 `ComputePairPriority`+`AddPair` + 1e6 checklist 事务；② 1e5 随机操作（100 组不变量）+ 8 组随机 NAT 打洞；③ 全锥/端口受限直连 + 对称 relay 回退；④ 2 对并发+中途关闭+部分失败；变异 `ice_pair.cpp:102` tie 位 → **红 1954** → 还原 **绿**；TURN 四类仍为 `test_turn_rfc_stress` 72 checks | — |
 | 23 | path | ✅ | ✅ | ❌ | ✅ | `tests/path/test_path.cpp` `TestMixedPathPipeline`（3 生产者 + 慢消费者 30µs/条 + 消费 400 条后取消 + 非法模式 `[` 识别为 bad_pattern 的部分失败），`go2cpp_path_test` all passed（produced=410/consumed=410/bad_patterns=3/cancelled=1）；B2 变异：`MatchChecked` 非法模式判定去除 → 红 → 还原绿 | ③真实场景 |
-| 24 | platform | ✅ | ✅ | ✅ | ✅ | `tests/platform/test_platform_a2_stress.hpp:206` B1：iterations 100,000→**125,000** → **1,100,000 原语**/0.98 s，A2 checks **1,176,384**/0 fails；`TA:75`(10 万 seed/3 场景/8 线程+变异 3) | — |
+| 24 | platform | ✅ | ✅ | ✅ | ✅ | **重滚 2026-11-29 @`bed9859`**：bench L1/L2 **1e6 对** create+close（2e6 原语，3180–3618 ns/op，138k–157k pairs/s，成功 1e6/1e6）；L3 固定种子 1e5×2 判据 0.8 ns/op；L4 truncate 1e5 + rename 2e4；L5 混合 5e5 1763 ns/op；L6 变异 mask 0xffff→0xff7f failures=1→还原 0；objdump 34/22/11 指令；`TA:75` 保留 | — |
 | 25 | rd_net | ✅ | ✅ | ❌ | ✅ | `tests/rd_net/test_event_loop.cpp` `TestMixedClientsAndDisconnect`（3 client 并发 600 包 + 慢 handler 50µs/包 + 半程 `socket.Close()` + 300 次发送明确失败），`rd_net_test_event_loop` **checks=51 failures=0**（received=1199，fd 6→6）；B2 变异：drain 中 `OnDatagram` 调用条件化 → 红 → 还原绿 | ③真实场景 |
 | 26 | reflect | ✅ | ✅ | ✅ | ✅ | **B4 2026-11-27 @`5162afa`**：`tests/reflect/test_reflect_b4.cpp` **checks=6/0**（530ms）；④ 4 线程 ×25k=10 万消息经容量 256 有界队列 + 慢解码 50µs/100 条 + 200 条坏消息全部拒绝且目标不变 + 8 线程 8 万条串接 consumed 对拍；① `test_reflect_crossplatform.cpp:1296` 1e6 固定种子往返复跑 **checks=29,654/0**；② 同文件 1e6 随机 >10 万；③ `test_reflect_codec.cpp` 6 真实场景 | — |
 | 27 | relay | ✅ | ✅ | ✅ | ✅ | `M/relay.md:113`(1e8 压测/40 轮随机)、`:83`(7 场景)；**B1 2026-11-27**：`tests/relay/test_relay_pipe.cpp:403` TestRandomized 增 **100,000 随机 PipeConfig**（50,134 归一化，全绿）；④ 混合+变异未做（降级） | ✅ B5 2026-11-28 @`f16e4dd`：④ 混合用例 + 变异红绿 |
@@ -61,7 +61,7 @@
 | 模块 | 缺口 | 最小补测方案（复用现有构造） | 工作量 |
 |---|---|---|---|
 | tunnel | ④ | 把已定义的 `tests/tunnel/test_tunnel.cpp:1868` `TestA2Mixed` 接入 `main`，跑通并补 1 个变异（改坏 ACL/半包判定） | S |
-| platform | ① | 现有 90 万原语循环常量加到 `1000000`（`tests/platform/` A2 组），复跑落数字 | S |
+| platform | ① | **已完成 2026-11-29**：bench 1e6 对 create+close + A2 85 万原语；能力位/抽象表/错误码统一（`ecaae1d`/`632520b`） | S |
 | tools | ① | `test_tools_a2` 72 万 → 100 万次（改常量），复跑 | S |
 | media | ④ | 新建 1 个混合用例：2 路并发发送 + 慢渲染 100µs + 中途断连 + 丢包部分失败，复用 `test_transport.cpp` 双端夹具 | M |
 | frame | ②④ | ②`test_frame_codec.cpp` 加 10 万随机长度/载荷（固定种子）；④复用 2 端 codec 做并发+慢+断连混合并加 1 个变异 | M |
