@@ -250,7 +250,16 @@ void TestAggregatorPublishNow() {
     GO2CPP_CHECK(!published.cpus.empty());
     GO2CPP_CHECK(published.mem.total_kb > 0);
     GO2CPP_CHECK(!published.disks.empty());
-    GO2CPP_CHECK(!published.nets.empty());
+    // 环境依赖：容器 / WSL 下 /proc/net/dev 可能只有 lo 或为空；接口名与数量
+    // 不是本用例契约（这里只验证「采集结果能发布」）。非空时校验名称非空，
+    // 为空时明确记录 skip 而不是误报失败。
+    if (published.nets.empty()) {
+        std::puts("[skip] 当前环境未采集到网络接口（/proc/net/dev 无条目）");
+    } else {
+        for (const auto& net : published.nets) {
+            GO2CPP_CHECK(!net.name.empty());
+        }
+    }
 
     Aggregator no_sink(config);
     GO2CPP_CHECK(!no_sink.PublishNow());
