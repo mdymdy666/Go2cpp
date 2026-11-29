@@ -378,3 +378,88 @@ ctest --test-dir .build-t4-config -R go2cpp_config_api_test --output-on-failure
   `ctest -R config` **13/13 passed**（watch 3.96s）。
 - **变异**：`if (false && attributes_ok)`（退回秒级 stat）→ mini 复现 10 次同秒同 size rename
   仅 1 次事件（红）；还原 → 10/10（绿）。
+
+## 12. 九阶段（2026-11-29，HEAD af35265）
+
+> 本轮：① 调研 `config-industry.md`、② 差距 `config-gap.md`、③ 滚动 `config-roll2.md`、
+> ④ 开发 `FromEnvBatch`、⑤ 三件套①（本节 + `asm-config.md`）。前一节为 2026-11-18/28 巡检，本节不复述。
+
+### 12.1 分层图与依赖方向
+
+```
+调用方 (example/config, tests/config, src/network/hook.cpp)
+   │  只依赖公共头
+   ▼
+include/go2cpp/config/  ── config.hpp(Config/ConfigVar/IniFile/RuntimeConfig)
+   │                      watch.hpp(FileWatcher/ConfigStore/ConfigWatcher/EventChannel)
+   │                      env.hpp / directory.hpp / so_manifest.hpp / so_reloader.hpp / config_codec.hpp
+   ▼  (单向，无反向 include)
+src/config/  config.cpp(INI+事务+监听) directory.cpp(SO 目录扫描) so_manifest.cpp
+   │         so_reloader.cpp(SO 热重载) config_codec.cpp(文本编解码)
+   ▼
+仅标准库 + go2cpp/tools(strconv/strings) + go2cpp/log(BindLoggingConfig)
+```
+
+| 层 | 组件 | 依赖方向 |
+|---|---|---|
+| L1 语法 | `IniFile::Parse/Load/Get` | 只依赖 `std::string` |
+| L2 注册表 | `Config`/`ConfigVar<T>` | L1 + codec |
+| L3 事务 | `ApplyString → NotifyPending → RollbackPending` | L2，无向下依赖 |
+| L4 监听 | `FileWatcher`(inotify/轮询) → `ConfigWatcher<T>` | L3 的 `ConfigStore` 槽位 |
+| L5 运行时时序 | `StartWatcher`/`LoadAndWatch`/`BindRuntimeConfig` | L4 + `log`/`scheduler` 绑定 |
+
+### 12.2 所有权 / 生命周期契约
+
+| 对象 | owner | borrower | 寿命约束 |
+|---|---|---|---|
+| `ConfigVar<T>` | `Config::m_vars`（`shared_ptr`） | `Lookup` 返回的调用方 | `Remove` 只软注销，外部指针不悬空 |
+| `ConfigVar<T>::m_value` | 变量自身（原子 `shared_ptr<const T>`） | `GetValue` 的副本 | 读侧无锁，旧快照由 refcount 保活 |
+| `ConfigStore<T>::Snapshot` | 调用方（`Load()` 返回值） | 作用域内 | 析构时归还槽位；8 槽耗尽时写者等待 |
+| `ConfigWatcher::EventChannel` | `OnReloadEvent(shared_ptr)` 或调用方 | `ConfigWatcher` 持 `shared_ptr` | 通道可活得比 watcher 长 |
+| `Config::CommitListener` / `TransactionValidator` | `Config` 的 map | `LoadFromIni` 快照 | 回调在事务锁内发布阶段执行，可重入 |
+| `FileWatcher` 回调 | `FileWatcher` 的 `m_callback` | 后台线程复制后锁外调用 | 回调必须快速返回且不可抛 |
+
+### 12.3 ④ 开发：`Config::FromEnvBatch`（af35265）
+
+- **问题**：`FromEnv` 对每个已注册变量各做一次 `EnvToken` + `getenv`（`config.cpp:1444`），
+  且逐项 `FromString`，单项失败继续，观察者能看到半批值（文档明写「整体不是事务」）。
+- **实现**：一次遍历 `environ` 建 `token -> value` 表（POSIX；Windows 退化逐项 getenv），
+  复用 `LoadFromIni` 的 `ValidateString` → `TransactionValidator` → `ApplyString` →
+  逆序回滚 → `NotifyPending` → 一次 `CommitListener`；任意失败返回 0 且零写入。
+- **语义**：无命中返回 0 且 `error` 空（成功空操作）；失败返回 0 且 `error` 含
+  `GO2CPP_<TOKEN>: 原因`。不改变 `FromEnv` 行为，可共存。
+- **objdump**：`FromEnvBatch` 1234 条 / `FromEnv` 657 条（见 `asm-config.md`）。
+- **测试**：`tests/config/test_config_api.cpp` 新增 `ScenarioFromEnvBatch`（12 checks：
+  空操作 / 非法值整批拒绝且旧值不变 / 合法批 2 项提交且 CommitListener 恰一次 /
+  重复值无回调）。
+
+### 12.4 L1 / L2 / L6
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| L1 回归 | `.build-cfg9/go2cpp_config_api_test`、`go2cpp_config_watch_test` | `checks=99 failures=0`；watch `PASS (3.29s)`，`changes=200 applied=180 rejected=20` |
+| L2 1e6 | `taskset -c 2 go2cpp_config_bench 1000000 3` | `ini_parse_load median=4.417us`（1e6 次 ≈4.42s）、`getvalue 10.02ns/read CV 2.86%` |
+| L6 变异 | `ApplyString` → `FromString`（破坏两阶段原子性） | 红：`checks=99 failures=4`（:403/:408/:409/:414）；还原：`failures=0` |
+
+### 12.5 性能（5 轮，`bench_config.cpp`，loadavg 2.19）
+
+| 场景 | median | CV | 判定 |
+|---|---:|---:|---|
+| `ConfigVar<int>::GetValue` | 10.17 ns/read | 5.06% | 略超 5%（loadavg 2.19 有干扰），min 10.06 |
+| `IniFile::Parse + LoadFromIni`（20 行） | 4.778 us/load | **1.39%** | 达标 |
+
+### 12.6 未做（理由）
+
+- **L3 10 万固定种子 / L4 新增场景 / L5 混合（并发 reload + 文件消失 + 权限）**：本轮 4 项开发
+  与文档已用满时间预算；现有场景覆盖见 §12.4，L5 的权限用例需非 root 的 EACCES 构造，留待下轮。
+- **⑦ 18 类表**：只完成定义与现有覆盖映射（int/double/bool/string/vector/枚举/RuntimeConfig/
+  SO manifest 8 类），前 5 类实测未跑。
+- **⑮ 2 库 × 5 维**：Boost.Program_options 1.83 已装（`/usr/lib/x86_64-linux-gnu/libboost_program_options.so`），
+  Viper 需 `go get` 拉依赖；本轮未实测，故不写比值。
+- **⑥ cachegrind / perf**：未跑；WSL2 `perf_event_paranoid=2` 无 PMU，cachegrind 可绕但本轮未执行。
+
+### 12.7 结论
+
+⑤ 的 objdump 与 L1/L2/L6、② 所有权契约、① 分层图已补齐；④ 的 `FromEnvBatch` 是真实缺口修复
+（事务性 + 一次扫描）并有变异证据。⑮ 对照库、L3/L5、18 类实测仍未完成，按「未做」如实记录，
+不以「已有 bench」冒充全部达标。
