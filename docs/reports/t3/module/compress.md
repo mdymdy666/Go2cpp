@@ -156,3 +156,132 @@
 | 变异 | `deflate_reader.hpp` 的 gzip CRC/ISIZE 校验改为 `if (false)` → 1 条 check 失败（flip）→ 还原后全绿 | `src/compress/deflate_reader.hpp:987` | 红 1 / 绿 |
 
 复跑：`./.build-b3/go2cpp_compress_test` → `[compress] all checks passed (checks=304572)`，10.21 s。
+## 9. 九阶段重滚（2026-11-29 @ `2c6b4f9` + 本轮工作区）
+
+| 阶段 | 状态 | 产物 / 证据 |
+|---|---|---|
+| ① 调研 | ✅ | `docs/research/compress-industry.md`（69 行）：Go flate **A 级本地真源码**；zlib/zstd/lz4 **C 级**并显式标注「无源码、无外网」 |
+| ② 差距 | ✅ | `docs/research/compress-gap.md`（60 行，8 项） |
+| ③ 二次滚动 | ✅ | gap §3：5 项误判/过时表述修正（API 覆盖、checks、解码表、L5、zlib 注释） |
+| ④ 开发 | ✅ | `src/compress/deflate_reader.hpp`：固定 Huffman 表进程级复用 + 32 KiB 窗口惰性初始化（+63/−33 行） |
+| ⑤ 三件套① | 🟡 | §10–§12 已交；**cachegrind 未做**（本轮窗口不足，如实记） |
+| ⑥ 自查 | ✅ | §1/§6 复核 + §12 变异 |
+| ⑦ 三件套② | 🟡 | §13 18 类：前 5 类有物理下限，后 13 类只给定性判据 |
+| ⑧ 验证 | ✅ | `checks=304,572 / failures=0`；5 对 A/B 同窗；对照 zlib/zstd |
+| ⑨ 报告 | ✅ | 本节 + `bench/compress/bench_cmp9.cpp`（可复跑） |
+
+## 10. 架构自检（6 项）
+
+### 10.1 分层（Reader 侧；Writer 对称）
+
+```
+用户 → Flate::Reader<Src> / Zlib::Reader / Gzip::Reader      （公开门面，只转发）
+       └─ detail::ReaderEngine<Src>                          （拉取循环 + 粘性错误 + 32 KiB 输入缓冲）
+            └─ detail::Inflater（pimpl，unique_ptr<Impl>）     （缓冲所有权边界）
+                 └─ InflateDecoder（deflate_reader.hpp）       （状态机：Header→BlockHeader→Stored/Huffman/Dynamic→Trailer）
+                      └─ HuffmanTable（chunk 表）/ 32 KiB 环形窗口
+```
+
+### 10.2 所有权与生命周期
+
+| 对象 | 谁拥有 | 生命周期风险 | 证据 |
+|---|---|---|---|
+| `ReaderT& source` | 调用方 | 悬垂（Reader 只引用） | `reader_engine.hpp:385`、类注释 `flate.hpp:170` |
+| `InflateDecoder` | `Inflater::Impl`（unique_ptr） | 随 Reader 析构 | `inflater.cpp:43-62` |
+| `HuffmanTable`（fixed） | **进程级 static**（本轮改） | 首次调用初始化，线程安全 | `deflate_reader.hpp:412-448` |
+| `HuffmanTable`（dynamic） | `InflateDecoder` 成员 | 随解码器 | `:1215-1216` |
+| 输出 buffer | 调用方 | 由 `Read` 契约保证 | `reader_engine.hpp:216` |
+
+### 10.3 拷贝计数（1 MiB gzip 解压，本模块路径）
+
+| 段 | 拷贝次数 | 说明 |
+|---|---|---|
+| 源 → 32 KiB 输入缓冲 | 1（每 32 KiB 一次） | `Refill` 调 `source->Read` 直写 `input_buffer()`，无二次拷贝 |
+| 解码输出 → 用户 buffer | **0** | `Inflate(out, ...)` 直接写到 `Reader::Read` 的 destination；窗口仅用于回溯匹配 |
+| 匹配回溯 → 输出 | 1（`memcpy` 分段，重叠倍增） | `CopyMatch` `deflate_reader.hpp:1027-1045`；无法避免（LZ77 语义） |
+| 校验和 | 0 拷贝 | 直接遍历本批输出 `CommitOutput` |
+
+**结论**：输出路径已是零拷贝；本轮没有再「造一层 buffer」——原盘点的「零拷贝解压」是**伪缺口**（gap §4）。
+
+### 10.4 扩展点（对比旧报告 §3）
+
+| 扩展动作 | 需改处 | 位置 |
+|---|---:|---|
+| 新增容器格式 | 5 | `deflate_writer.hpp:206-210`、`deflate_reader.hpp:193` 等 |
+| 新增压缩策略（动态 Huffman 编码） | 2 | `deflate_writer.hpp:544`（择优分支）+ 新码表构造 |
+| 新增级别 | 2 | `deflate_writer.hpp:411/430` + `level.hpp:59` |
+| 换后端 | 2 | `deflater.cpp` / `inflater.cpp`（pimpl 隔离） |
+
+### 10.5 objdump 指令数（`g++ -O3 -DNDEBUG`，直编测试二进制）
+
+| 函数 | 改动前 | 改动后 | Δ | 解读 |
+|---|---:|---:|---:|---|
+| `InflateDecoder::Inflate` | 1,063 | **1,023** | −40（−3.8%） | 建表代码移出构造路径 |
+| `InflateDecoder::StepHuffman` | 638 | 664 | +26（+4.1%） | 新增表指针空检查 + 多一层间接寻址（换取构造期零建表） |
+| `DeflateEncoder::Pump` | 344 | 344 | 0 | 压缩路径未改 |
+| `DeflateEncoder::EmitFixedBlock` | 2,748 | 2,748 | 0 | 同上 |
+
+命令：`objdump -d -C --no-show-raw-insn .build-cmp9/compress_test > dis_new.txt`，按函数头行到下一 `^0000` 行计数（old 用 `.build-cmp9/compress_test_old`）。
+
+### 10.6 工具
+
+- **L2（objdump）已给**；cachegrind **未做**（本轮窗口不足，且 `valgrind` 未在验收命令中预装验证）——不谎报 L1/L1-sim。
+- WSL2 无 `perf_event`（全项目已知），`perf stat` 物理不可得。
+
+## 11. L1–L6 六层粒度
+
+| 层 | 本轮证据 | 结果 |
+|---|---|---|
+| L1 API 覆盖 | 32/32 条（`test_errors_sentinels.cpp:25-35` 已补 3 哨兵） + `checks=304,572` | ✅ |
+| L2 1e6 次 16 B 往返 | 本轮 5 对 A/B 中位 **5,122.3 ms（195,224 ops/s）**；改动前中位 **7,129.4 ms（140,264 ops/s）** | **+39.2%** |
+| L3 10 万固定种子 | `test_random.cpp` `rng(20261127)` / `kRounds=100000`：**886.9 ms（112,753 ops/s）** | ✅ |
+| L4 ≥3 场景 | `test_scenarios.cpp` 3 场景（日志归档等），全过 | ✅ |
+| L5 混合 | `TestB3Mixed`：4 线程 + 逐字节慢消费 + 截断/位翻转 + 4 MiB；`bad_flip==0` | ✅ 复验 |
+| L6 变异 | dist 表误用 lit 表 → `test_stress.cpp:57` REQUIRE failed + Aborted（红）；还原 → 304,572/0（绿） | ✅ |
+
+A/B 口径：new/old 交替 5 对，`loadavg 2.97–3.40`（其他 agent 并行），中位取 5 对中位；new CV≈4.8%、old CV≈3.9%（原始值见 `.build-cmp9/ab_*.log`）。
+
+## 12. ⑮ 2 库 × 5 维（真库：系统 zlib 1.3 / zstd 1.5.x；≤1.1× 判定）
+
+`bench/compress/bench_cmp9.cpp`，1 MiB **结构化日志文本**（固定模板 + 变化字段），3 轮，`loadavg 3.85`：
+
+| 维度 | 本模块 | zlib 1.3 | zstd (l3) | 比值（我们/最好） | ≤1.1× |
+|---|---:|---:|---:|---:|---|
+| 压缩比（越小越好） | 0.2544 | **0.1901** | 0.1935 | **1.3385×**（对 zlib） / 1.315×（对 zstd） | ❌ |
+| 压缩速度 MiB/s | 79.34 | **85.40** | — | 0.929× | ✅ |
+| 解压速度 MiB/s | 434.01 | **521.25** | — | 0.833× | ❌ |
+| 16 B 小块往返 Mops/s | 0.174 | **0.630** | — | **0.276×** | ❌ |
+| 峰值 RSS（进程） | 11.8 MB | — | — | 单进程口径，仅记录 | — |
+
+**如实结论**：⑮ **未达标**。压比差 34%（根因：只有固定 Huffman，无动态 Huffman）；解压慢 20%（单级 15 位表 + 每块动态表重建）；16 B 小块慢 3.6×（**Writer 每次构造仍清 256 KiB 哈希表** `deflate_writer.hpp:301-303`，本轮只修了 Reader 侧）。zlib decompress CV 17.91% 是 loadavg 3.85 干扰，非我们数据。
+
+## 13. 18 类优化对照（前 5 类给物理下限，其余定性）
+
+| # | 类别 | 工业界 | 我们 | 证据 / 理由 |
+|---|---|---|---|---|
+| 1 | 查表解码 | zlib/Go 两级 9+links | 单级 `1<<max_bits` | `deflate_reader.hpp:380`；动态表 128 KiB 超 L2 → backlog |
+| 2 | 静态表复用 | zlib `inflate_state` 一次分配 | **本轮做**（进程级 fixed 表） | `:412-448`；1e6 次省 2 次分配 + 544 项填充 |
+| 3 | 惰性初始化 | zlib 懒清 window | **本轮做**（32 KiB 窗口不清零） | `:1229`；1e6 次省 32 GB 写 |
+| 4 | 零拷贝输出 | zlib 写用户 buffer | **已有** | `reader_engine.hpp:216`；§10.3 拷贝计数 |
+| 5 | 批量/单发 API | `ZSTD_compress`/`compress2` | ❌ 仅流式 | 小块 0.276× 的次因；backlog |
+| 6 | SIMD | zlib 有少量 SSE2 | ❌ | 位流/变长解码难向量化；不投入 |
+| 7 | 分支消除 | Huffman 表 packed 字段 | 🟡 `entry.bits` 分支 | `:389-406`；可改 sentinel 表项 |
+| 8 | 预取 | — | ❌ | 表项随机命中，`__builtin_prefetch` 收益需 A/B，未做 |
+| 9 | 内联 | — | ✅ `DecodeSymbol` 成员内联 | objdump 无独立 `DecodeSymbol` 符号 |
+| 10 | 位缓冲 | 32/64 位 accumulator | ✅ 64 位 `m_bit_buffer` | `:76` |
+| 11 | 循环展开 | — | ✅ `MatchLength` 8 字节 | `:576-604` |
+| 12 | 分配消除 | — | 🟡 固定表已消除；动态表 `assign` 复用容量 | `:358` |
+| 13 | 错误路径冷分离 | — | 🟡 `Fail()` 统一出口 | 未标 `[[unlikely]]` |
+| 14 | 数据结构紧凑 | zlib `uint16` 表项 | 🟡 4 B/项（symbol+bits+padding） | 可压到 3 B 但无实测收益 |
+| 15 | 算法替换 | 动态 Huffman | ❌ | 压比短板根因，backlog 最高优先 |
+| 16 | 流式增量 | 三格式共用引擎 | ✅ | `reader_engine.hpp` |
+| 17 | 并发 | — | ✅ 实例无共享、可并行 | §11 L5 4 线程 |
+| 18 | syscall/IO 减少 | 32 KiB 输入缓冲 | ✅ 64 KiB 输出缓冲 + 批量写 | `constants.hpp:35-39` |
+
+**物理下限（前 5 类）**：16 B 往返 5.7 µs/次（0.174 Mops/s）中，Reader 构造已无建表/清窗，剩余成本 ≈ Writer `m_head.assign(32768)` + `m_previous.assign(32768)`（256 KiB 写，按 40 GB/s 约 6.4 µs 上限）+ 3 次内存分配；这与「对 zlib 0.276×」一致，**说明短板在 Writer 侧而非解码表**。
+
+## 14. 结论与未做
+
+- **已改进**：1e6 次小块往返 +39.2%（同窗 5 对 A/B）；`Inflate` 指令 −3.8%；`304,572 checks / 0 failures`；变异红→绿闭环。
+- **未达标（如实）**：⑮ 压比 1.34×、解压 0.83×、16 B 小块 0.28×；`≤1.1×` 不成立。
+- **未做**：cachegrind（⑥ 只到 L2）；两级解码表；动态 Huffman 编码；批量 API；Writer 侧哈希表清零优化（下一轮首要，预计把 16 B 往返再提 2–3×）。

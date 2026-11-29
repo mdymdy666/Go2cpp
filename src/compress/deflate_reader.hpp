@@ -75,11 +75,11 @@ public:
             m_format = Format::kGzip;
             m_ok = true;
         }
-        BuildFixedTables();
+        m_fixed_ok = FixedTablesRef().lit.max_bits > 0 && FixedTablesRef().dist.max_bits > 0;
         Reset();
     }
 
-    bool ok() const noexcept { return m_ok && m_fixed_lit.max_bits > 0; }
+    bool ok() const noexcept { return m_ok && m_fixed_ok; }
 
     /// 复位到「等待新流头部」，清空输入与所有流状态。
     void Reset() {
@@ -89,6 +89,8 @@ public:
         m_bit_buffer = 0;
         m_bits = 0;
         m_phase = Phase::kHeader;
+        m_lit_table = nullptr;
+        m_dist_table = nullptr;
         m_error.reset();
         ResetMemberState();
     }
@@ -409,24 +411,42 @@ private:
         return DecodeResult::kOk;
     }
 
-    void BuildFixedTables() {
-        std::uint8_t lit_lengths[288] = {};
-        for (int symbol = 0; symbol <= 143; ++symbol) {
-            lit_lengths[symbol] = 8;
-        }
-        for (int symbol = 144; symbol <= 255; ++symbol) {
-            lit_lengths[symbol] = 9;
-        }
-        for (int symbol = 256; symbol <= 279; ++symbol) {
-            lit_lengths[symbol] = 7;
-        }
-        for (int symbol = 280; symbol <= 287; ++symbol) {
-            lit_lengths[symbol] = 8;
-        }
-        BuildHuffman(lit_lengths, 288, false, &m_fixed_lit);
-        std::uint8_t dist_lengths[32];
-        std::memset(dist_lengths, 5, sizeof(dist_lengths));
-        BuildHuffman(dist_lengths, 32, false, &m_fixed_dist);
+    struct FixedTables {
+        HuffmanTable lit;
+        HuffmanTable dist;
+    };
+
+    /**
+     * @brief 进程级固定 Huffman 表（RFC 1951 §3.2.6 的常量码长）。
+     *
+     * @details 旧实现把两张表做成实例成员并在每次构造时重建：2 次堆分配 +
+     *   544 项填充。`test_random.cpp` 的 1e6 次小块解压每轮都新建 Reader，
+     *   这部分固定开销被放大 1e6 倍；固定码长是规范常量，天然可共享。
+     *   C++11 函数局部 static 保证只初始化一次且线程安全。
+     */
+    static const FixedTables& FixedTablesRef() {
+        static const FixedTables tables = [] {
+            FixedTables result;
+            std::uint8_t lit_lengths[288] = {};
+            for (int symbol = 0; symbol <= 143; ++symbol) {
+                lit_lengths[symbol] = 8;
+            }
+            for (int symbol = 144; symbol <= 255; ++symbol) {
+                lit_lengths[symbol] = 9;
+            }
+            for (int symbol = 256; symbol <= 279; ++symbol) {
+                lit_lengths[symbol] = 7;
+            }
+            for (int symbol = 280; symbol <= 287; ++symbol) {
+                lit_lengths[symbol] = 8;
+            }
+            BuildHuffman(lit_lengths, 288, false, &result.lit);
+            std::uint8_t dist_lengths[32];
+            std::memset(dist_lengths, 5, sizeof(dist_lengths));
+            BuildHuffman(dist_lengths, 32, false, &result.dist);
+            return result;
+        }();
+        return tables;
     }
 
     // ---------------------------------------------------------------------
@@ -636,8 +656,9 @@ private:
                 return Step::kContinue;
             }
             case 1:
-                m_lit_table = m_fixed_lit;
-                m_dist_table = m_fixed_dist;
+                // 只换指针，不拷贝 544 项表（旧实现每 fixed 块都拷贝一次 vector）。
+                m_lit_table = &FixedTablesRef().lit;
+                m_dist_table = &FixedTablesRef().dist;
                 m_huff_stage = HuffStage::kSymbol;
                 m_block_stage = 0;
                 m_phase = Phase::kHuffman;
@@ -689,6 +710,9 @@ private:
     }
 
     Step StepHuffman(std::uint8_t* out, std::size_t out_size, std::size_t* out_pos) {
+        if (m_lit_table == nullptr || m_dist_table == nullptr) {
+            return Fail(ErrInternal());
+        }
         for (;;) {
             if (m_match_remaining > 0) {
                 const std::size_t available = out_size - *out_pos;
@@ -708,7 +732,7 @@ private:
                 // 消费它，ReaderEngine 会误以为还需要输入而报截断。
                 std::uint16_t symbol = 0;
                 int bits = 0;
-                const DecodeResult result = PeekSymbol(m_lit_table, &symbol, &bits);
+                const DecodeResult result = PeekSymbol(*m_lit_table, &symbol, &bits);
                 if (result == DecodeResult::kOk && symbol == 256) {
                     DropBits(bits);
                     // 必须返回给 StepOnce 重新按 phase 分派；留在本循环里会
@@ -723,7 +747,7 @@ private:
             switch (m_huff_stage) {
                 case HuffStage::kSymbol: {
                     std::uint16_t symbol = 0;
-                    const DecodeResult result = DecodeSymbol(m_lit_table, &symbol);
+                    const DecodeResult result = DecodeSymbol(*m_lit_table, &symbol);
                     if (result == DecodeResult::kNeedInput) {
                         return Step::kNeedInput;
                     }
@@ -769,7 +793,7 @@ private:
                 case HuffStage::kDistanceSymbol: {
                     std::uint16_t distance_symbol = 0;
                     const DecodeResult result =
-                        DecodeSymbol(m_dist_table, &distance_symbol);
+                        DecodeSymbol(*m_dist_table, &distance_symbol);
                     if (result == DecodeResult::kNeedInput) {
                         return Step::kNeedInput;
                     }
@@ -919,17 +943,19 @@ private:
 
     Step FinishDynamicTables() {
         if (!BuildHuffman(m_all_lengths.data(), static_cast<std::size_t>(m_hlit),
-                          false, &m_lit_table)) {
+                          false, &m_dyn_lit)) {
             return Fail(ErrCorrupt());
         }
-        if (m_lit_table.max_bits == 0 || m_all_lengths[256] == 0) {
+        if (m_dyn_lit.max_bits == 0 || m_all_lengths[256] == 0) {
             return Fail(ErrCorrupt());
         }
         if (!BuildHuffman(m_all_lengths.data() + m_hlit,
                           static_cast<std::size_t>(m_hdist), true,
-                          &m_dist_table)) {
+                          &m_dyn_dist)) {
             return Fail(ErrCorrupt());
         }
+        m_lit_table = &m_dyn_lit;
+        m_dist_table = &m_dyn_dist;
         m_huff_stage = HuffStage::kSymbol;
         m_phase = Phase::kHuffman;
         return Step::kContinue;
@@ -1212,10 +1238,11 @@ private:
     std::size_t m_pending_length{0};
     std::size_t m_match_remaining{0};
     std::size_t m_match_distance{0};
-    HuffmanTable m_fixed_lit;
-    HuffmanTable m_fixed_dist;
-    HuffmanTable m_lit_table;
-    HuffmanTable m_dist_table;
+    HuffmanTable m_dyn_lit;                     ///< 动态块 lit 表（唯一需要每块重建的表）
+    HuffmanTable m_dyn_dist;                    ///< 动态块 dist 表
+    const HuffmanTable* m_lit_table{nullptr};   ///< 指向静态 fixed 表或 m_dyn_lit
+    const HuffmanTable* m_dist_table{nullptr};  ///< 指向静态 fixed 表或 m_dyn_dist
+    bool m_fixed_ok{false};                     ///< 进程级固定表已就绪（构造时置位，ok() 读）
 
     // 尾部与校验和
     std::array<std::uint8_t, 8> m_trailer{};
@@ -1228,7 +1255,10 @@ private:
     std::uint64_t m_member_out{0};
 
     // 输出窗口
-    std::array<std::uint8_t, kWindowSize> m_window{};
+    // 故意不做值初始化：32 KiB 清零在 1e6 次「新建 Reader」场景被放大成
+    // 32 GB 写入。窗口只读本成员已写过的位置（distance 由 m_member_out 约束），
+    // 未写区域不会被读；unsigned char 的不确定值读取不构成 UB。
+    std::array<std::uint8_t, kWindowSize> m_window;
     std::size_t m_window_pos{0};
 
     ErrorPtr m_error;
