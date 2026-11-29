@@ -75,6 +75,7 @@ void Report(const char* name, const std::vector<double>& samples) {
 
 }  // namespace
 
+#ifndef GO2CPP_BENCH_INDUSTRY_FRAME
 int main() {
     using namespace go2cpp::bento;
     using go2cpp::bento::app::CapabilityStatus;
@@ -252,3 +253,301 @@ int main() {
     Report("baseline.memcpy64", memcpy64);
     return 0;
 }
+#endif  // GO2CPP_BENCH_INDUSTRY_FRAME
+
+// ===== 同口径工业库帧编解码基准（独立入口）=====
+// 编译：g++ -O3 -DNDEBUG -std=c++20 -Iinclude -DGO2CPP_BENCH_INDUSTRY_FRAME \
+//   tests/bento/bench_bento_bc.cpp src/bento/net/frame.cpp src/hash/crc32.cpp \
+//   -I$HOME/bento11-deps/root/usr/include \
+//   -L$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+//   -Wl,-rpath,$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+//   -lprotobuf -lflatbuffers -lmsgpackc -o /tmp/bench_bento11
+// 运行：taskset -c 2 /tmp/bench_bento11
+
+#ifdef GO2CPP_BENCH_INDUSTRY_FRAME
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include <flatbuffers/flatbuffers.h>
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/io/zero_copy_stream_impl_lite.h>
+#include <msgpack.h>
+
+#include "go2cpp/bento/net/frame.hpp"
+#include "go2cpp/hash/crc32.hpp"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+namespace pbio = google::protobuf::io;
+using go2cpp::bento::net::ComputeFrameChecksum;
+using go2cpp::bento::net::DecodeView;
+using go2cpp::bento::net::EncodeInto;
+using go2cpp::bento::net::Frame;
+using go2cpp::bento::net::FrameStatus;
+using go2cpp::bento::net::FrameView;
+using go2cpp::hash::AsBytes;
+using go2cpp::hash::Crc32;
+using go2cpp::hash::IEEETable;
+
+constexpr std::size_t kPayload = 1024;
+constexpr int kRounds = 5;
+constexpr std::uint64_t kIters = 300000;
+
+volatile std::uint64_t g_sink = 0;
+
+double MedianI(std::vector<double> v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+}
+
+double CvI(const std::vector<double>& v) {
+    double sum = 0;
+    for (double x : v) sum += x;
+    const double mean = sum / static_cast<double>(v.size());
+    double var = 0;
+    for (double x : v) var += (x - mean) * (x - mean);
+    return mean == 0 ? 0 : std::sqrt(var / static_cast<double>(v.size())) / mean * 100.0;
+}
+
+template <typename Fn>
+double MeasureI(Fn fn, std::uint64_t iters) {
+    for (int i = 0; i < 2000; ++i) fn();
+    const auto start = Clock::now();
+    for (std::uint64_t i = 0; i < iters; ++i) fn();
+    const auto end = Clock::now();
+    return static_cast<double>(
+               std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count()) /
+           static_cast<double>(iters);
+}
+
+void RunI(const char* name, const std::vector<double>& samples) {
+    std::printf("RESULT %-30s median_ns=%8.3f cv_pct=%5.2f min_ns=%8.3f max_ns=%8.3f\n", name,
+                MedianI(samples), CvI(samples),
+                *std::min_element(samples.begin(), samples.end()),
+                *std::max_element(samples.begin(), samples.end()));
+}
+
+// protobuf：field 1 = bytes（wire type 2），与 tests/bench/a3_bento_bench.cpp 一致。
+std::size_t PbEncode(const std::string& payload, std::string* out) {
+    pbio::ArrayOutputStream stream(out->data(), static_cast<int>(out->size()));
+    pbio::CodedOutputStream coded(&stream);
+    coded.WriteVarint32((1u << 3) | 2u);
+    coded.WriteVarint32(static_cast<std::uint32_t>(payload.size()));
+    coded.WriteRaw(payload.data(), static_cast<int>(payload.size()));
+    coded.Trim();
+    return static_cast<std::size_t>(coded.ByteCount());
+}
+
+bool PbDecode(const char* data, std::size_t size, std::string* payload) {
+    pbio::ArrayInputStream stream(data, static_cast<int>(size));
+    pbio::CodedInputStream coded(&stream);
+    std::uint32_t tag = 0;
+    std::uint32_t length = 0;
+    if (!coded.ReadVarint32(&tag) || !coded.ReadVarint32(&length)) return false;
+    if (length > payload->size()) payload->resize(length);
+    return coded.ReadRaw(length == 0 ? nullptr : &(*payload)[0], static_cast<int>(length));
+}
+
+}  // namespace
+
+int main() {
+    Frame frame;
+    frame.type = 7;
+    frame.payload.assign(kPayload, 0x5A);
+    std::vector<std::uint8_t> wire(go2cpp::bento::net::kMaxEncodedFrameBytes);
+    std::size_t written = 0;
+    if (!EncodeInto(frame, wire.data(), wire.size(), &written)) return 2;
+
+    std::string pb_payload(kPayload, 'a');
+    std::string pb_wire(2048, '\0');
+    const std::size_t pb_bytes = PbEncode(pb_payload, &pb_wire);
+    std::string pb_decoded(kPayload, '\0');
+
+    flatbuffers::FlatBufferBuilder fbb(2048);
+    {
+        const auto vec = fbb.CreateVector(frame.payload.data(), frame.payload.size());
+        fbb.Finish(vec);
+    }
+    const std::size_t fb_bytes = fbb.GetSize();
+
+    msgpack_sbuffer msbuf;
+    msgpack_sbuffer_init(&msbuf);
+    {
+        msgpack_packer pk;
+        msgpack_packer_init(&pk, &msbuf, msgpack_sbuffer_write);
+        msgpack_pack_str(&pk, kPayload);
+        msgpack_pack_str_body(&pk, frame.payload.data(), kPayload);
+    }
+    const std::size_t mp_bytes = msbuf.size;
+    std::string mp_decoded(kPayload, '\0');
+
+    std::printf("WIRE bento=%zu protobuf=%zu flatbuffers=%zu msgpack=%zu\n", written, pb_bytes,
+                fb_bytes, mp_bytes);
+
+    std::vector<double> bento_enc, bento_dec, bento_crc;
+    std::vector<double> pb_enc, pb_dec, pbcrc_enc, pbcrc_dec;
+    std::vector<double> fb_enc, fb_dec, fbcrc_enc, fbcrc_dec;
+    std::vector<double> mp_enc, mp_dec, mpcrc_enc, mpcrc_dec;
+    std::vector<double> memcpy1k;
+
+    for (int r = 0; r < kRounds; ++r) {
+        bento_enc.push_back(MeasureI(
+            [&] {
+                if (!EncodeInto(frame, wire.data(), wire.size(), &written)) std::abort();
+                g_sink += written;
+            },
+            kIters));
+        bento_dec.push_back(MeasureI(
+            [&] {
+                FrameView view;
+                if (DecodeView(wire.data(), written, &view) != FrameStatus::kOk) std::abort();
+                g_sink += view.payload_bytes;
+            },
+            kIters));
+        bento_crc.push_back(MeasureI(
+            [&] { g_sink += ComputeFrameChecksum(wire.data(), frame.payload.data(), kPayload); },
+            kIters));
+
+        pb_enc.push_back(MeasureI(
+            [&] {
+                g_sink += PbEncode(pb_payload, &pb_wire);
+            },
+            kIters));
+        pb_dec.push_back(MeasureI(
+            [&] {
+                if (!PbDecode(pb_wire.data(), pb_bytes, &pb_decoded)) std::abort();
+                g_sink += pb_decoded.size();
+            },
+            kIters));
+        pbcrc_enc.push_back(MeasureI(
+            [&] {
+                const std::size_t n = PbEncode(pb_payload, &pb_wire);
+                g_sink += Crc32::Update(0, IEEETable, AsBytes(pb_wire.data(), n));
+            },
+            kIters));
+        pbcrc_dec.push_back(MeasureI(
+            [&] {
+                g_sink += Crc32::Update(0, IEEETable, AsBytes(pb_wire.data(), pb_bytes));
+                if (!PbDecode(pb_wire.data(), pb_bytes, &pb_decoded)) std::abort();
+                g_sink += pb_decoded.size();
+            },
+            kIters));
+
+        fb_enc.push_back(MeasureI(
+            [&] {
+                fbb.Clear();
+                const auto vec = fbb.CreateVector(frame.payload.data(), frame.payload.size());
+                fbb.Finish(vec);
+                g_sink += fbb.GetSize();
+            },
+            kIters));
+        fb_dec.push_back(MeasureI(
+            [&] {
+                const auto* v = flatbuffers::GetRoot<flatbuffers::Vector<std::uint8_t>>(
+                    fbb.GetBufferPointer());
+                g_sink += v->size() + v->Get(0);
+            },
+            kIters));
+        fbcrc_enc.push_back(MeasureI(
+            [&] {
+                fbb.Clear();
+                const auto vec = fbb.CreateVector(frame.payload.data(), frame.payload.size());
+                fbb.Finish(vec);
+                g_sink += Crc32::Update(0, IEEETable,
+                                        AsBytes(fbb.GetBufferPointer(), fbb.GetSize()));
+            },
+            kIters));
+        fbcrc_dec.push_back(MeasureI(
+            [&] {
+                g_sink += Crc32::Update(0, IEEETable,
+                                        AsBytes(fbb.GetBufferPointer(), fbb.GetSize()));
+                const auto* v = flatbuffers::GetRoot<flatbuffers::Vector<std::uint8_t>>(
+                    fbb.GetBufferPointer());
+                g_sink += v->size();
+            },
+            kIters));
+
+        mp_enc.push_back(MeasureI(
+            [&] {
+                msgpack_sbuffer_clear(&msbuf);
+                msgpack_packer pk;
+                msgpack_packer_init(&pk, &msbuf, msgpack_sbuffer_write);
+                msgpack_pack_str(&pk, kPayload);
+                msgpack_pack_str_body(&pk, frame.payload.data(), kPayload);
+                g_sink += msbuf.size;
+            },
+            kIters));
+        mp_dec.push_back(MeasureI(
+            [&] {
+                msgpack_unpacked result;
+                msgpack_unpacked_init(&result);
+                if (msgpack_unpack_next(&result, msbuf.data, msbuf.size, nullptr) !=
+                    MSGPACK_UNPACK_SUCCESS) {
+                    std::abort();
+                }
+                std::memcpy(mp_decoded.data(), result.data.via.str.ptr, result.data.via.str.size);
+                msgpack_unpacked_destroy(&result);
+                g_sink += mp_decoded.size();
+            },
+            kIters));
+        mpcrc_enc.push_back(MeasureI(
+            [&] {
+                msgpack_sbuffer_clear(&msbuf);
+                msgpack_packer pk;
+                msgpack_packer_init(&pk, &msbuf, msgpack_sbuffer_write);
+                msgpack_pack_str(&pk, kPayload);
+                msgpack_pack_str_body(&pk, frame.payload.data(), kPayload);
+                g_sink += Crc32::Update(0, IEEETable, AsBytes(msbuf.data, msbuf.size));
+            },
+            kIters));
+        mpcrc_dec.push_back(MeasureI(
+            [&] {
+                g_sink += Crc32::Update(0, IEEETable, AsBytes(msbuf.data, msbuf.size));
+                msgpack_unpacked result;
+                msgpack_unpacked_init(&result);
+                if (msgpack_unpack_next(&result, msbuf.data, msbuf.size, nullptr) !=
+                    MSGPACK_UNPACK_SUCCESS) {
+                    std::abort();
+                }
+                std::memcpy(mp_decoded.data(), result.data.via.str.ptr, result.data.via.str.size);
+                msgpack_unpacked_destroy(&result);
+                g_sink += mp_decoded.size();
+            },
+            kIters));
+
+        memcpy1k.push_back(MeasureI(
+            [&] {
+                std::memcpy(wire.data(), frame.payload.data(), kPayload);
+                g_sink += wire[0];
+            },
+            kIters));
+    }
+
+    RunI("bento_frame_encode_1k", bento_enc);
+    RunI("bento_frame_decode_1k", bento_dec);
+    RunI("bento_crc_only_1k", bento_crc);
+    RunI("protobuf_encode_1k", pb_enc);
+    RunI("protobuf_decode_1k", pb_dec);
+    RunI("protobuf_crc_encode_1k", pbcrc_enc);
+    RunI("protobuf_crc_decode_1k", pbcrc_dec);
+    RunI("flatbuffers_encode_1k", fb_enc);
+    RunI("flatbuffers_decode_1k", fb_dec);
+    RunI("flatbuffers_crc_encode_1k", fbcrc_enc);
+    RunI("flatbuffers_crc_decode_1k", fbcrc_dec);
+    RunI("msgpack_encode_1k", mp_enc);
+    RunI("msgpack_decode_1k", mp_dec);
+    RunI("msgpack_crc_encode_1k", mpcrc_enc);
+    RunI("msgpack_crc_decode_1k", mpcrc_dec);
+    RunI("memcpy_1k", memcpy1k);
+    std::printf("SINK %llu\n", static_cast<unsigned long long>(g_sink));
+    return 0;
+}
+#endif

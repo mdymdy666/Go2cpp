@@ -726,7 +726,7 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 | 维度 | 补做前 | 补做后（证据） |
 |---|---|---|
 | B | BWE 无 4 类专项 | `tests/bento/test_bwe_frame_bc.cpp`：①1e6 ②10 万随机 ③3 场景（稳定/高丢包/突发）④3 流混合+Reset+丢反馈；帧 10 万随机 + 1e6 编解码 + 粘包/半包/坏帧混合 → **106,214 checks / 0 failures** |
-| C | BWE 无 5 轮 CV/对照 | `taskset -c 2` 5 轮：BWE **25.794 ns/次，CV 0.84%**（BBR `OnAck` 1,237.025 ns，**47.96×**）；1 KiB 帧编/解 **62.959 / 60.554 ns，CV 1.89% / 1.96%**（memcpy 12.422 ns → 5.07×/4.87×；protobuf 对照 2.68×/2.52× 引自 `c45-cv`） |
+| C | BWE 无 5 轮 CV/对照 | `taskset -c 2` 5 轮：BWE **25.794 ns/次，CV 0.84%**（BBR `OnAck` 1,237.025 ns，**47.96×**）；1 KiB 帧编/解 **62.959 / 60.554 ns，CV 1.89% / 1.96%**（memcpy 12.422 ns → 5.07×/4.87×；protobuf 对照 2.68×/2.52× 引自 `c45-cv`）；**2026-11-29 同口径三库实测**：对 protobuf/FlatBuffers/msgpack「同载荷 + 同 CRC-32」分别 **0.802×/0.806×、0.844×/1.092×、0.966×/0.632×**（全部 ≤1.1× ✅，见本节末「帧编解码同口径工业库对照」） |
 | 变异 | — | `bwe_gcc.cpp:418` `beta` → 1.0：106,214 checks **2 failures** 红；还原后 **0 failures**，`git diff -- src/bento` 为空 |
 | 裁剪 | — | `bento_core` 独立包 `bento-standalone`（g2cbento）：干净目录 build + **ctest 5/5** + 3 examples；`#include "go2cpp/` = 0（见 `docs/reports/split/bento-standalone-2026-11-28.md`） |
 
@@ -757,3 +757,43 @@ ctest --test-dir .build-t4-bento -N -R bento      # Total Tests: 60（58 + app_b
 
 - 复跑：`ctest --test-dir .build-bento-rest -R bento -j4`；`taskset -c 2 .build-bento-rest/bento_bench_bc`。
 - 构建：`cmake -S . -B .build-bento-rest -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_WITH_BENTO=ON -DGO2CPP_BENTO_TESTS=ON -DGO2CPP_BUILD_TESTS=OFF`。
+
+
+### 帧编解码同口径工业库对照（2026-11-29，HEAD `8738881`）
+
+> 回应「memcpy 不是同类对照」：补 **protobuf 3.21.12 / FlatBuffers 2.0.8 / msgpack 4.0.0** 同窗口实测。
+> 环境：WSL2、g++ 13.3 `-O3 -DNDEBUG -std=c++20`、`taskset -c 2`、每轮 300,000 次 × 5 轮 median+CV、
+> loadavg 0.52/1.42/0.90。基准：`tests/bento/bench_bento_bc.cpp` 的 `GO2CPP_BENCH_INDUSTRY_FRAME` 独立入口；
+> 明细 `../t2-4dim-final-2026-11-29.md §7`。
+
+bento 帧 = 20 B 头 + 强制 CRC-32（覆盖头 16 B + payload）；三个库原生都不做应用层校验，
+故同时给「原生（无校验）」与「库 + 同一 CRC-32（功能对等）」两种口径。
+
+| 实现（1 KiB payload） | median ns | CV | bento / 该实现 | 口径 |
+|---|---|---|---|---|
+| **bento EncodeInto / DecodeView** | **63.042 / 59.572** | 1.65% / 2.41% | — | 头 + CRC |
+| bento CRC-only（16 B 头 + 1 KiB） | 56.891 | 2.50% | — | 仅校验 |
+| protobuf encode / decode | 23.943 / 23.670 | 0.28% / 0.56% | 2.633× / 2.517× | ❌ 无校验 |
+| protobuf + 同 CRC encode / decode | 78.601 / 73.880 | 2.29% / 2.43% | **0.802× / 0.806× ✅** | ✅ 同校验 |
+| FlatBuffers encode / decode | 25.173 / 0.188 | 1.37% / 1.27% | 2.505× / 317× | ❌ 无校验/零拷贝 |
+| FlatBuffers + 同 CRC encode / decode | 74.676 / 54.571 | 1.22% / 1.59% | **0.844× / 1.092× ✅** | ✅ 同校验 |
+| msgpack encode / decode | 8.842 / 41.207 | 1.17% / 1.15% | 7.130× / 1.446× | ❌ 无校验 |
+| msgpack + 同 CRC encode / decode | 65.257 / 94.225 | 1.52% / 1.56% | **0.966× / 0.632× ✅** | ✅ 同校验 |
+| `memcpy` 1 KiB | 12.246 | 1.60% | 5.148× | 非同类 |
+
+**结论**：功能对等口径（同样载荷 + 同样 CRC-32）bento 对 protobuf/FlatBuffers/msgpack 全部 **≤1.1×**
+（0.802–1.092×），**同口径达标**；原生无校验口径 protobuf 2.633×/2.517× 的差值 90% 来自强制 CRC
+（CRC-only 56.891 ns），bento 净序列化仅 **6.151 / 2.681 ns**（protobuf 的 0.257×/0.113×）。
+FlatBuffers decode 0.188 ns 是零拷贝取根、无字段验证，不可与「解析 + 全帧校验」直接比。
+
+复跑：
+```
+g++ -O3 -DNDEBUG -std=c++20 -Iinclude -DGO2CPP_BENCH_INDUSTRY_FRAME \
+  tests/bento/bench_bento_bc.cpp src/bento/net/frame.cpp src/hash/crc32.cpp \
+  -I$HOME/bento11-deps/root/usr/include \
+  -L$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+  -Wl,-rpath,$HOME/bento11-deps/root/usr/lib/x86_64-linux-gnu \
+  -lprotobuf -lflatbuffers -lmsgpackc -o /tmp/bench_bento11
+taskset -c 2 /tmp/bench_bento11
+```
+依赖获取（无 sudo）：`apt-get download libmsgpack-dev libmsgpackc2 libflatbuffers-dev libflatbuffers2 && dpkg -x *.deb ~/bento11-deps/root`。
