@@ -252,3 +252,37 @@ From    include/go2cpp/metrics/prometheus.hpp    test=3
 | ④ 混合+变异 | ✅ | 3 写线程 60,000 次计数+直方图 + 1 慢 scrape（每 50 次 Render sleep 100µs）+ 1 线程 **1,000** 次非法标签元数（部分失败）；render 错误 0。实测 **checks=29 failures=0，0.06s**。变异：`Counter::Inc()` 改 no-op → **5 条断言红、进程非 0 退出**；还原后绿（checks=29/failures=0）。 |
 
 - 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/metrics/test_metrics_b4.cpp src/metrics/metrics.cpp -o .build-b4/metrics_b4 && ./.build-b4/metrics_b4`
+
+## 12. 九阶段重滚 · 阶段 1–4 + ⑤部分（2026-11-29 @`6e17ea6`）
+
+> 基线 `c359751`，分支 `feat/isolated`。文档：`docs/research/metrics-industry.md`（46 行）、
+> `metrics-gap.md`（46 行）、`metrics-roll2.md`（52 行）；三件套①：`docs/reports/t3/asm-metrics.md`。
+> 本轮未碰 `src/log/**`、`tests/log/**`。
+
+| 阶段 | 产出 | commit |
+|---|---|---|
+| ① 调研 | client_golang（`counter.go`/`histogram.go`）/ OTel C++（`sdk/src/metrics`）/ statsd（`stats.js`）文件:函数 + 抄/不抄 | `9837b15` |
+| ② 差距 | 15 维矩阵，6.5 分 → 逐维根因与补法 | `94b4940` |
+| ③ 二次滚动 | 3 波（W1/W2/W3）+ 冻结设计 + 证据计划 | `34b8797` |
+| ④ 开发 | D1 无锁 inc、D2 批量观测、D3 零分配导出 | `328026e` / `27472cc` / `6e17ea6` |
+| ⑤ 三件套① | `asm-metrics.md`：架构 4+自检 6、objdump 3 符号、L1–L6、18 类前 5 | 本 commit |
+
+**开发三项的验证（同机、`taskset -c 2`、5 轮）**：
+
+| 项 | 改动 | 验证 |
+|---|---|---|
+| D1 | `Counter::Add` CAS 循环 → 单次 `fetch_add` + 溢出慢路径 | objdump `Inc` **9 指令/1 条 lock**、`Add` **37 指令/1 lock**；5 轮中位 **1.3748 ns/inc**（CV **2.2%**，728 Mops/s）；b4 8 线程 1e6 **183.22 Mops/s** 终值精确；变异红 **failures=8** → 绿 **0** |
+| D2 | 新增 `Histogram::ObserveBatch`（本地聚合、栈数组） | 1e6 观测：单条 5.2–5.7 ns、批量(64) 3.9–4.2 ns（**1.36–1.42×**）；等价性 35 checks/0（NaN/±Inf/桶/Quantile）；变异由 D1 承担 |
+| D3 | 就地数值格式化 + `Registry::RenderTo` | 渲染输出对 `27472cc` **逐字节相同**（md5 `fc0ebae4…`）；2000 序列 `RenderTo` ×1000 次 **allocs=0**；53.8–54.3 ns/序列、1,160–1,172 MB/s |
+
+**⑤ 覆盖（详见 `asm-metrics.md`）**：L1 `checks=29/0`；L2 1e6（上表）；L3 seed `0x9E75C0DE2026` 10 万、批量/逐条桶逐位相等；
+L4 4 场景（文本/1000 序列/重启/并发）；L5 4 线程 1e6 批量 + 并发抓取、8 线程 inc + 4 线程 Render；
+L6 变异红 8 → 绿 0；18 类前 5 + 物理下限。
+
+**未做（如实）**：
+1. **⑮ 2 库×5 维未达成**——本机无外网（goproxy/proxy.golang.org 全 000），GOMODCACHE 无 client_golang/OTel C++；
+   不写影子实现冒充真库（`asm-metrics.md §9`）。
+2. **⑤ objdump 无前后对比**（仅后值）；18 类仅前 5。
+3. **⑥ 无真 PMU**（WSL2 `perf_event_paranoid=2`），本轮未跑 cachegrind（时间盒）。
+4. **D2 未达 2× 预期**：根因是二分落桶主导，RMW 减少不占主导（1.36–1.42× 为真实值）。
+5. `examples/metrics/` 未加（需改 examples 构建入口，沿用历史结论 P2）；S6 `Attach` 生命周期未修。
