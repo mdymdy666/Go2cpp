@@ -81,9 +81,8 @@ inline constexpr std::size_t kWidth = 16;
 
 /** @brief murmur3 finalizer：把任意 hash 混合到高低位都可用（H1/H2 同源）。 */
 inline std::size_t Mix(std::size_t h) noexcept {
-    h ^= h >> 33;
     h *= 0x9E3779B97F4A7C15ULL;
-    h ^= h >> 29;
+    h ^= h >> 32;
     return h;
 }
 
@@ -213,13 +212,23 @@ class flat_map {
               mask_(other.mask_) {}
 
         reference operator*() const {
-            return slot_[flat_map_detail::FirstBit(mask_)];
+            return mask_ != 0 ? slot_[flat_map_detail::FirstBit(mask_)]
+                              : *slot_;
         }
         pointer operator->() const {
-            return slot_ + flat_map_detail::FirstBit(mask_);
+            return mask_ != 0 ? slot_ + flat_map_detail::FirstBit(mask_)
+                              : slot_;
         }
 
         basic_iterator& operator++() noexcept {
+            if (mask_ == 0) {
+                // 元素模式（find/insert 返回）：逐字节扫描到下一个满槽/哨兵。
+                do {
+                    ++ctrl_;
+                    ++slot_;
+                } while (*ctrl_ < 0 && *ctrl_ != flat_map_detail::kSentinel);
+                return *this;
+            }
             mask_ = flat_map_detail::ClearLowest(mask_);
             if (mask_ == 0) {
                 AdvanceGroup();
@@ -234,10 +243,10 @@ class flat_map {
         }
 
         bool operator==(const basic_iterator& other) const noexcept {
-            return ctrl_ == other.ctrl_;
+            return ElementCtrl() == other.ElementCtrl();
         }
         bool operator!=(const basic_iterator& other) const noexcept {
-            return ctrl_ != other.ctrl_;
+            return ElementCtrl() != other.ElementCtrl();
         }
 
      private:
@@ -250,7 +259,7 @@ class flat_map {
 
         /** @brief 当前元素在 ctrl 中的地址（erase 用）。 */
         ctrl_t* ElementCtrl() const noexcept {
-            return ctrl_ + flat_map_detail::FirstBit(mask_);
+            return mask_ != 0 ? ctrl_ + flat_map_detail::FirstBit(mask_) : ctrl_;
         }
 
         /** @brief 当前 group 耗尽：跳到下一个含满槽的 group，或停在哨兵组。 */
@@ -330,8 +339,10 @@ class flat_map {
         return *this;
     }
 
-    iterator begin() noexcept { return MakeIterator(FirstFull()); }
-    const_iterator begin() const noexcept { return MakeConstIterator(FirstFull()); }
+    iterator begin() noexcept { return MakeGroupIterator(FirstFull()); }
+    const_iterator begin() const noexcept {
+        return MakeGroupIterator(FirstFull());
+    }
     const_iterator cbegin() const noexcept { return begin(); }
     iterator end() noexcept {
         ctrl_t* ctrl = EndCtrl();
@@ -505,6 +516,15 @@ class flat_map {
     }
 
     iterator MakeIterator(ctrl_t* ctrl) noexcept {
+        return ctrl == nullptr ? end()
+                               : iterator(ctrl, slots_ + (ctrl - ctrl_), 0);
+    }
+    const_iterator MakeConstIterator(const ctrl_t* ctrl) const noexcept {
+        return ctrl == nullptr ? end()
+                               : const_iterator(const_cast<ctrl_t*>(ctrl),
+                                                slots_ + (ctrl - ctrl_), 0);
+    }
+    iterator MakeGroupIterator(ctrl_t* ctrl) noexcept {
         if (ctrl == nullptr) {
             return end();
         }
@@ -514,7 +534,7 @@ class flat_map {
                                    (idx - base) << (idx - base);
         return iterator(ctrl_ + base, slots_ + base, mask);
     }
-    const_iterator MakeConstIterator(const ctrl_t* ctrl) const noexcept {
+    const_iterator MakeGroupIterator(const ctrl_t* ctrl) const noexcept {
         if (ctrl == nullptr) {
             return end();
         }
@@ -587,9 +607,9 @@ class flat_map {
         std::swap(eq_, other.eq_);
     }
 
-    /** @brief 探针序列：三角数，模 2^k 为置换。 */
+    /** @brief 探针序列：线性探测（group 内 16 路，组间步进 1）。 */
     size_type ProbeSeq(size_type hash_low, size_type seq) const noexcept {
-        return (hash_low + seq * (seq + 1) / 2) & (slot_count_ - 1);
+        return (hash_low + seq) & (slot_count_ - 1);
     }
 
     /**
