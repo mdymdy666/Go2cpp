@@ -3596,3 +3596,21 @@ stun memcpy 越界防御、_S_IREAD 数字、socketpair 整函数守卫、[[mayb
 - **P1 D-2 修复**（`ad01b3c`）：根因是 `AVFrame.pts` 用非单调 frame_id（随机 id 回绕）→ mjpeg/mpeg4 第 2 帧 EPERM；修为内部单调 `next_pts_++` + drain + pending 队列；连续 10 帧随机通过（mjpeg 33.97 dB、mpeg4 39.42 dB）；变异（pts 回退）→ 2 failures 红→绿。
 - **端口切换**：coturn 7443/8443 → **30000/30001**（验证 `ALLOCATE_OK relayed=8.148.80.173:56864`）；服务器文档三处同步。
 - **裁剪启动**：`p2p-standalone`（`g2cp2p`）、`media-standalone`（`g2cmedia`，闭包 p2p+bento_core 勿带 frame）。
+
+### 2026-11-29 09:45 全模块九阶段重滚启动 + 三项硬成果
+
+- **32 模块三件套盘点：完全达标 0/32**（`9e328d7`）；295 个未达标格已按 **A 没做 101 / B 证据不足 62 / C 不合格 18 / D 理解偏差 76 / E 环境 38** 归因
+  （`f3450ad` 最差 8 模块 120 项、`e4151eb` 其余 24 模块 210 格、`4cb224c` 合并总表）；
+  **⑤⑥⑦（汇编/工具/18 类/物理下限）24/24 全缺**——项目从未用过 perf/objdump/物理下限方法。
+- **三模块 1.1× 全部达标**：bento 帧 protobuf **0.802×**/msgpack 0.966×/FlatBuffers 0.844×（`4367762`）；
+  media DTLS 同口径 **0.968×/1.020×**（`29d4163`，旧 4.168× 是**口径错误**，`BENCH_OLD_CALIBER=1` 可复现）；
+  p2p TURN 同机 coturn **0.900–0.959×**（`8732519`，Docker 跑 coturn 4.19.2）。
+- **Channel 改名 step 3/3 完成**（`bc3cf88`）：`fast_channel.hpp` → `channel_data_plane.hpp`、删 `FastChannel` 别名、
+  `FastChannelLock` → `ChannelLockBaseline`；代码中 `FastChannel` 仅剩 1 处注释（152 处是 `tests/bench/results/**` 历史数据，不可改）。
+- **select2 二期**（同 `bc3cf88`）：136.45 ns（3.54× Go），**物理不可达 1.1× 的决定性证据**——reuse 64.92 ns 中
+  14 个 std::function 占 **52.4%**，剩余 1.68× Go 无编译器内建 select 无法消除。
+- **修复自引入编译红**：`5aa878a` 的 `keepalive` 字段缺聚合初始化 → `-Werror` 打断 9 target；加默认成员初始化器解决。
+- **io 相位锁修复**（`cc2bb22`）：bench 的 writer/worker 分核后 writer 核时 **99.4%**（旧 ~50%），
+  **p50 1.00×、p99 0.62× 达标**；ns/ev 1.59×、RSS 1.26× 待优化；CV 6.68% 与 libuv 7.97% 同量级=环境共模。
+- **进行中**：io 热路径（ns/ev+RSS）、select2 三期（vtable 直达，目标 65–80 ns）。
+- **规则新增**：禁止 `find /`（WSL 卡 D 状态）；ctest 并发 ≤ -j2（2 核机）；测性能前 loadavg <1.0。
