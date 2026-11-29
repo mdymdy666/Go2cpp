@@ -658,3 +658,98 @@ P2 4 项（Release 静默、无连接数上限、WAL 无文件锁、`RegisterSer
 - 变异汇总：`p1_join_rollback`（RUN_EXIT 1）、`p1_register_idcheck`（134）、`p2_renew_restore`（1）、`p1_callback_catch`（134，terminate 复现）；四处还原后统一 `touch` 源文件强制重编（变异脚本 `copy2` 保留 mtime 曾导致一次「未重编的假绿」，已纠正），最终 14/14 通过。
 - 改动范围：`src/distributed/{coordinator,election,lease_session}.cpp`、`include/go2cpp/distributed/{election,lease_session,metrics}.hpp`、`tests/distributed/{test_coordinator_snapshot,test_election}.cpp`、本报告；**未触碰 `include/go2cpp/platform/net_types.hpp`**（他人未提交改动）。
 - 未做项：① 未跑 ASan/TSan（时间预算）；② P2 剩余 6 条与 P3 5 条按上表理由保留；③ 未 commit（按任务纪律）。
+
+---
+
+## 9. 九阶段重滚记录（2026-11-29，HEAD `1442bd4`）
+
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`。
+> 独立构建 `.build-dist9`：`cmake -B .build-dist9 -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF`（configure 7.3s）。
+> 本轮产物：`docs/research/distributed-{industry,gap,roll2}.md`；代码 `include/go2cpp/distributed/coordinator.hpp`、
+> `src/distributed/coordinator_snapshot.cpp`、`tests/distributed/test_coordinator_snapshot.cpp`（快照传输）。
+
+### 9.1 架构自检 6 项
+
+| # | 检查项 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 分层单向依赖 | ✅ | 见下方分层图；facade（registry/lock/election）只 include `coordinator.hpp`/各自头，不 include `transport.hpp`；`coordinator.cpp` 不 include facade |
+| 2 | 依赖无环 | ✅ | 层序 应用 → ICoordinator → Coordinator|transport → 存储；快照/传输不反向引用 facade（`grep -n "#include" src/distributed/*.cpp`） |
+| 3 | 公共头不含实现细节 | ✅ | `Candidate::Impl`、`LeaseSession::State` 均为 pimpl，头文件只有前向声明（`election.hpp:118-125`、`lease_session.hpp:134-140`） |
+| 4 | 扩展点 1 文件可加 | 🟡 | 传输：实现 `ICoordinator` 13 方法（`coordinator.hpp:134-195`）即可；**存储后端无抽象**（新增后端改 10 处，`distributed.md:19` 历史结论，本轮未重构）→ ④ 仍 🟡 |
+| 5 | 错误码单一来源 | ✅ | `types.hpp` 的 `Status` + `StatusName`；本次 `InstallSnapshot` 复用 `kProtocolError`/`kInvalidArgument`/`kUnavailable`，未新增状态 |
+| 6 | 快照兼容性 | ✅ | 格式 `G2CSNP01` v1（`coordinator_snapshot.cpp:78-82`）；`InstallSnapshot` 复用同一 `ParseSnapshot`（`:264`），旧文件/新字节流同路径校验 |
+
+**分层图（本轮新增，补 ①）**
+
+```
+应用层   ServiceRegistry   DistributedLock   LeaderElection      （facade，仅依赖 ICoordinator）
+            │                  │                 │
+接口层   ────── ICoordinator（13 个虚方法：租约/服务/锁/选举/清扫）──────
+            │                                    │
+协调者   Coordinator（内存权威源：租约表 + fencing + epoch + 快照）
+            │
+传输     CoordinatorServer / CoordinatorClient（TCP, transport.cpp）  ｜ 本地直调
+            │
+存储     内存（wal_path=""）｜ WAL（metadata_store，fsync 攒批 64 条/1MiB）｜ 快照（G2CSNP01，原子替换）
+```
+
+**所有权表（补 ②）**
+
+| 对象 | 所有者 | 借用/共享 | 生命周期 |
+|---|---|---|---|
+| `Coordinator`（租约表/索引/`m_fencing`） | 调用方（`shared_ptr` 或引用） | 读路径可并发，写串行于 `m_mutex` | 构造即启动清扫；析构 join |
+| `Candidate` / `Registration` / lock 句柄 | 调用方，**move-only** | 内部 `unique_ptr<Impl>` | 析构 = Leave（停续约 + 释放租约） |
+| `detail::LeaseSession` | 句柄的 `Impl` | 后台线程共享 `shared_ptr<State>` | `Stop()` join；回调异常被吞并计数 |
+| `ExportSnapshot()` 返回值 | **调用方**（按值 string） | — | 调用返回后独立 |
+| `InstallSnapshot(string_view)` 入参 | 调用方 | **仅调用期间有效**（实现内部 `copy` 一次） | 返回后调用方可释放 |
+| 快照文件 | `CoordinatorOptions::snapshot_path` 指定 | 读者看不到半文件（rename 原子） | 进程退出不删 |
+
+### 9.2 ④ 开发：快照传输（commit `1442bd4`）
+
+- `Coordinator::ExportSnapshot()`：持 `m_mutex` 调 `SerializeSnapshotLocked()`，返回 `G2CSNP01` 字节流（含 fencing/租约表/选举 epoch），**不依赖文件系统**。
+- `Coordinator::InstallSnapshot(blob)`：先挡 >64MiB → `ParseSnapshot` 全量校验（魔数/版本/CRC/逐条长度/未知 kind）→ 全部通过后一次提交，`m_fencing`/`epoch`/`m_next_lease` 与内存取 `max`（**只升不降**），**不重建租约持有权**；配置了路径则落盘，失败返回 `kUnavailable`。
+- 测试（`test_coordinator_snapshot.cpp`）：`transfer_install`（源 token=1 → 目标安装后抢锁 token>1、epoch 保持、重复安装幂等）、`transfer_corrupt`（正文翻字节 + 截断 10 字节均 `kProtocolError`，`ExportSnapshot()` 前后字节相等证明内存未变）。
+- 拷贝计数（补 ③）：导出 1 次序列化（`writer.buffer`）+ 安装 1 次入参 `copy` + 解析零拷贝；接收端先校验后安装，无「部分安装」。
+
+### 9.3 ⑤ 三件套①（本轮部分）
+
+**objdump（当前 HEAD `.build-dist9`，`objdump -d -C --no-show-raw-insn libgo2cpp_distributed.so`）**
+
+| 函数 | 指令数 | 说明 |
+|---|--:|---|
+| `MetadataStore::AppendWalLocked` | **724** | 单条事件 append：CRC 拼接 + `lseek` + `write` + `MaybeSyncWalLocked`（`write@plt` 全库 3 处） |
+| `Coordinator::Snapshot`（commit 路径） | **1761** | 全量序列化 + 原子文件写（tmp/fsync/rename） |
+| `Coordinator::SerializeSnapshotLocked` | **2448** | fencing + 租约 + 选举逐条编码 |
+| `Coordinator::JoinElection` | **738** | 选举加入 + 重算 leader + 落盘检查 |
+
+**L1（正确性）**：`ctest --test-dir .build-dist9 -R distributed --output-on-failure` → **14/14 Passed，0 failed，13.39s**（含本轮新增 2 用例；`long` 标签 2 个）。
+
+**L2（1e6）**：独立驱动（`MetadataStore` WAL，`kPeriodic`，64 条/1MiB 攒批）——
+`n=1000000 wall=22.953s ops=43568/s p50=2508ns p99=1146584ns fsyncs=15625 puts=1000000`；`Sync()` 后 `fsyncs=15626`。
+**fsync 次数恰好 = 1e6/64 = 15625**，证明攒批路径生效、无逐条刷盘放大。loadavg 0.73。
+
+**L3（10 万固定种子）**：`distributed_random` 在 L1 中通过（10 万步固定种子，seed 见 `tests/distributed/test_random.cpp`）。
+
+**L4（≥3 场景）**：`distributed_scenarios` 通过（3.69s，7 个 scenario，见 `tests/distributed/test_scenarios.cpp`）。
+
+**L5（混合）**：本轮覆盖「导出 → 坏 CRC 拒绝 → 截断拒绝 → 合法安装 → 幂等重装」链；分区/重连混合未做（见 §9.4）。
+
+**L6（变异）**：`coordinator_snapshot.cpp:285` 把 `if (stored_crc != actual_crc)` 改为 `if (false && ...)` → `transfer_corrupt` 3 条断言红（`check failed: bad.status == Status::kProtocolError` 等，共 7 checks failed）；还原后 `distributed_coordinator_snapshot_test: all cases passed`。
+
+**⑦ 18 类前 5**：
+
+| 类 | 实测/下限 | 证据 |
+|---|---|---|
+| 顺序写 | p50 2508 ns/条（1e6 条） | L2 输出 |
+| 批量 fsync | 15625 次/1e6 条 = 64:1 | 配置 `fsync_interval_records=64` 精确命中 |
+| CRC32 | 快照校验 1 次/安装（2448 指令序列化侧） | objdump + `ParseSnapshot` |
+| 网络 RTT | 1 次 `CoordinatorClient` RPC/操作；物理下限 1 RTT | `distributed_transport` 通过（0.97s） |
+| 定时器 | 清扫默认 10ms/轮；1e6 次写期间清扫不触发丢数据 | `CoordinatorOptions::sweep_interval` |
+
+**⑮ 2 库×5 维**：❌ 未做。需 Go 工具链 + 网络拉 etcd/hashicorp raft 二进制，本轮环境不具备；调研（①）已完成 3 库文件:函数级映射，下轮用「同参数模拟基线」并标注不等价。
+
+### 9.4 未做 / 风险 / 下一步
+
+- **未做**：选举超时随机化（`CandidateOptions::renew_jitter`，时间预算）、跨节点日志批量复制（需 `transport` 新帧）、④ 存储后端抽象（10 处重构）、L5 分区/重连链、⑮ 2 库对照、⑭ 5 轮 CV。
+- **风险**：`ExportSnapshot`/`InstallSnapshot` 为新增公共 API（ABI 变化，已过 14/14 ctest）；安装路径会提升 `m_next_lease`，若误装来源不可信快照可造成编号跳跃（安全边界：快照 CRC + 来源可信，无签名——已在头文件声明）。
+- **下一步**：`feat(distributed): randomized renew jitter`（1 文件 + 1 测试）→ transport `AppendBatch` 帧 → ⑮ 模拟基线。
