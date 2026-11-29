@@ -86,6 +86,15 @@ std::string DescribeInvalidSpec(const FrameSpec& spec) {
     return std::string(buffer);
 }
 
+/// 自由函数用的错误写入（`FrameCodec::SetError` 是私有成员，不能直接调）。
+void SetFreeError(Error* err, ErrorCode code, std::string message) {
+    if (err == nullptr) {
+        return;
+    }
+    err->code = code;
+    err->message = std::move(message);
+}
+
 }  // namespace
 
 std::uint32_t Crc32IeeeFrameChecksum(const std::uint8_t* data,
@@ -184,23 +193,12 @@ bool FrameCodec::Encode(const Frame& frame, std::vector<std::uint8_t>* out,
         return false;
     }
 
-    std::uint8_t* const bytes = out->data();
-    std::memcpy(bytes, m_spec.magic.data(), kMagicBytes);
-    bytes[4] = m_spec.version;
-    bytes[5] = frame.type;
-    StoreLe16(bytes + 6, frame.flags);
-    StoreLe32(bytes + 8, static_cast<std::uint32_t>(payload_bytes));
-    // 扩展区（header_len > 12 时）编码一律写 0；它仍参与校验和，解码端不解释。
-    if (header_len > static_cast<std::size_t>(kMinHeaderLen)) {
-        std::memset(bytes + kMinHeaderLen, 0,
-                    header_len - static_cast<std::size_t>(kMinHeaderLen));
-    }
-    if (payload_bytes != 0) {
-        std::memcpy(bytes + header_len, frame.payload.data(), payload_bytes);
-    }
-    if (m_spec.HasChecksum()) {
-        const std::uint32_t checksum = m_spec.checksum(bytes, header_len + payload_bytes);
-        StoreLe32(bytes + header_len + payload_bytes, checksum);
+    // 字节写入只有一份实现：Encode 负责分配，EncodeInto 负责布局与 CRC。
+    std::size_t written = 0;
+    if (!EncodeInto(frame.type, frame.flags, frame.payload.data(),
+                    payload_bytes, out->data(), total, &written, err)) {
+        out->clear();
+        return false;
     }
     return true;
 }
@@ -400,6 +398,242 @@ bool FrameCodec::ExtractFrame(const std::uint8_t* frame,
     out.flags = LoadLe16(frame + 6);
     out.payload.assign(frame + header_len, frame + header_len + payload_bytes);
     frames->push_back(std::move(out));
+    return true;
+}
+
+
+bool ParseFrameHeader(const std::uint8_t* data, std::size_t len,
+                      const FrameSpec& spec, FrameHeader* header,
+                      Error* err) {
+    if (err != nullptr) {
+        err->Clear();
+    }
+    if (header == nullptr) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "header must not be null");
+        return false;
+    }
+    if (!spec.Valid()) {
+        SetFreeError(err, ErrorCode::kInvalidSpec,
+                     DescribeInvalidSpec(spec));
+        return false;
+    }
+    if (data == nullptr && len != 0) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "data is null but len != 0");
+        return false;
+    }
+    const std::size_t header_len = static_cast<std::size_t>(spec.header_len);
+    if (len < header_len) {
+        char buffer[96] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "need %zu header bytes, got %zu", header_len, len);
+        SetFreeError(err, ErrorCode::kInvalidArgument, buffer);
+        return false;
+    }
+    if (std::memcmp(data, spec.magic.data(), kMagicBytes) != 0) {
+        char got[20] = {};
+        char want[20] = {};
+        FormatMagic(data, got);
+        FormatMagic(spec.magic.data(), want);
+        SetFreeError(err, ErrorCode::kBadMagic,
+                     std::string("bad magic ") + got + ", want " + want);
+        return false;
+    }
+    if (data[4] != spec.version) {
+        char buffer[96] = {};
+        std::snprintf(buffer, sizeof(buffer), "bad version %u, want %u",
+                      static_cast<unsigned>(data[4]),
+                      static_cast<unsigned>(spec.version));
+        SetFreeError(err, ErrorCode::kBadVersion, buffer);
+        return false;
+    }
+    const std::uint32_t length = LoadLe32(data + 8);
+    if (static_cast<std::uint64_t>(length) >
+        static_cast<std::uint64_t>(spec.max_payload)) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "length %u exceeds max_payload %d", length,
+                      spec.max_payload);
+        SetFreeError(err, ErrorCode::kLengthExceeded, buffer);
+        return false;
+    }
+    const std::uint64_t frame_bytes64 =
+        static_cast<std::uint64_t>(spec.header_len) +
+        static_cast<std::uint64_t>(length) +
+        (spec.HasChecksum() ? kChecksumBytes : 0);
+    if (frame_bytes64 > static_cast<std::uint64_t>(kMaxFrameSize)) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "frame %llu bytes exceeds kMaxFrameSize %zu",
+                      static_cast<unsigned long long>(frame_bytes64),
+                      kMaxFrameSize);
+        SetFreeError(err, ErrorCode::kLengthExceeded, buffer);
+        return false;
+    }
+    header->type = data[5];
+    header->flags = LoadLe16(data + 6);
+    header->payload_size = length;
+    header->header_len = header_len;
+    header->frame_bytes = static_cast<std::size_t>(frame_bytes64);
+    header->has_checksum = spec.HasChecksum();
+    return true;
+}
+
+bool SplitFrames(const std::uint8_t* data, std::size_t len,
+                 const FrameSpec& spec, std::vector<FrameView>* views,
+                 std::size_t* consumed, Error* err) {
+    if (err != nullptr) {
+        err->Clear();
+    }
+    if (views == nullptr || consumed == nullptr) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "views/consumed must not be null");
+        return false;
+    }
+    *consumed = 0;
+    if (data == nullptr && len != 0) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "data is null but len != 0");
+        return false;
+    }
+    if (!spec.Valid()) {
+        SetFreeError(err, ErrorCode::kInvalidSpec,
+                     DescribeInvalidSpec(spec));
+        return false;
+    }
+    const std::size_t header_len = static_cast<std::size_t>(spec.header_len);
+    std::size_t pos = 0;
+    while (len - pos >= header_len) {
+        FrameHeader header;
+        if (!ParseFrameHeader(data + pos, len - pos, spec, &header, err)) {
+            *consumed = pos;
+            return false;
+        }
+        if (len - pos < header.frame_bytes) {
+            break;  // 尾部半帧：不接管，交给调用方
+        }
+        FrameView view;
+        view.data = data + pos;
+        view.frame_bytes = header.frame_bytes;
+        view.header = header;
+        view.payload = data + pos + header_len;
+        view.payload_size = header.payload_size;
+        views->push_back(view);
+        pos += header.frame_bytes;
+    }
+    *consumed = pos;
+    return true;
+}
+
+bool VerifyFrame(const FrameView& view, const FrameSpec& spec, Error* err) {
+    if (err != nullptr) {
+        err->Clear();
+    }
+    if (!spec.Valid()) {
+        SetFreeError(err, ErrorCode::kInvalidSpec,
+                     DescribeInvalidSpec(spec));
+        return false;
+    }
+    if (!spec.HasChecksum()) {
+        return true;
+    }
+    if (view.data == nullptr || view.frame_bytes < view.header.header_len) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "frame view is not self-consistent");
+        return false;
+    }
+    const std::size_t header_len = static_cast<std::size_t>(spec.header_len);
+    if (view.frame_bytes < header_len + kChecksumBytes) {
+        SetFreeError(err, ErrorCode::kInvalidArgument,
+                     "frame view is smaller than header + checksum");
+        return false;
+    }
+    const std::size_t payload_bytes =
+        view.frame_bytes - header_len - kChecksumBytes;
+    const std::uint32_t want = LoadLe32(view.data + header_len + payload_bytes);
+    const std::uint32_t got =
+        spec.checksum(view.data, header_len + payload_bytes);
+    if (got != want) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "checksum mismatch: computed 0x%08x, wire 0x%08x", got,
+                      want);
+        SetFreeError(err, ErrorCode::kChecksumMismatch, buffer);
+        return false;
+    }
+    return true;
+}
+
+bool FrameCodec::EncodeInto(std::uint8_t type, std::uint16_t flags,
+                            const std::uint8_t* payload,
+                            std::size_t payload_size, std::uint8_t* out,
+                            std::size_t out_capacity, std::size_t* written,
+                            Error* err) const {
+    if (err != nullptr) {
+        err->Clear();
+    }
+    if (written != nullptr) {
+        *written = 0;
+    }
+    if (out == nullptr || written == nullptr) {
+        SetError(err, ErrorCode::kInvalidArgument,
+                 "out/written must not be null");
+        return false;
+    }
+    if (payload == nullptr && payload_size != 0) {
+        SetError(err, ErrorCode::kInvalidArgument,
+                 "payload is null but payload_size != 0");
+        return false;
+    }
+    if (!m_spec.Valid()) {
+        SetError(err, ErrorCode::kInvalidSpec, DescribeInvalidSpec(m_spec));
+        return false;
+    }
+    if (payload_size > static_cast<std::size_t>(m_spec.max_payload)) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "payload %zu bytes exceeds max_payload %d", payload_size,
+                      m_spec.max_payload);
+        SetError(err, ErrorCode::kPayloadTooLarge, buffer);
+        return false;
+    }
+    const std::size_t header_len = static_cast<std::size_t>(m_spec.header_len);
+    const std::size_t total =
+        header_len + payload_size + (m_spec.HasChecksum() ? kChecksumBytes : 0);
+    if (total > kMaxFrameSize) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "frame %zu bytes exceeds kMaxFrameSize %zu", total,
+                      kMaxFrameSize);
+        SetError(err, ErrorCode::kPayloadTooLarge, buffer);
+        return false;
+    }
+    if (out_capacity < total) {
+        char buffer[128] = {};
+        std::snprintf(buffer, sizeof(buffer),
+                      "out_capacity %zu < frame bytes %zu", out_capacity, total);
+        SetError(err, ErrorCode::kInvalidArgument, buffer);
+        return false;
+    }
+    std::memcpy(out, m_spec.magic.data(), kMagicBytes);
+    out[4] = m_spec.version;
+    out[5] = type;
+    StoreLe16(out + 6, flags);
+    StoreLe32(out + 8, static_cast<std::uint32_t>(payload_size));
+    if (header_len > static_cast<std::size_t>(kMinHeaderLen)) {
+        std::memset(out + kMinHeaderLen, 0,
+                    header_len - static_cast<std::size_t>(kMinHeaderLen));
+    }
+    if (payload_size != 0) {
+        std::memcpy(out + header_len, payload, payload_size);
+    }
+    if (m_spec.HasChecksum()) {
+        const std::uint32_t checksum =
+            m_spec.checksum(out, header_len + payload_size);
+        StoreLe32(out + header_len + payload_size, checksum);
+    }
+    *written = total;
     return true;
 }
 

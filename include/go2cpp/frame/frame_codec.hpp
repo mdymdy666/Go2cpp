@@ -265,6 +265,108 @@ inline FrameSpec MakeFrameSpec(std::array<std::uint8_t, kMagicBytes> magic,
     return spec;
 }
 
+
+/**
+ * @brief 已解析的帧头：只含元数据，不含载荷字节。
+ *
+ * @details `ParseFrameHeader()` 的输出。所有字段都从 `spec.header_len` 字节的
+ *          帧头里直接读出，**不复制载荷、不计算校验和**。
+ */
+struct FrameHeader {
+    /// 上层消息类型（原样搬运）。
+    std::uint8_t type = 0;
+    /// 上层标志位（小端，原样搬运）。
+    std::uint16_t flags = 0;
+    /// 线上 length 字段（载荷字节数）。
+    std::uint32_t payload_size = 0;
+    /// 帧头字节数（= `FrameSpec::header_len`）。
+    std::size_t header_len = 0;
+    /// 整帧字节数（帧头 + 载荷 + 校验和，若启用）。
+    std::size_t frame_bytes = 0;
+    /// 本 spec 是否带帧尾校验和。
+    bool has_checksum = false;
+};
+
+/**
+ * @brief 一帧的只读视图：指向调用方缓冲，**不拥有内存**。
+ *
+ * @details `SplitFrames()` 的输出。生命周期由调用方保证：`data`/`payload`
+ *          指向传给 `SplitFrames()` 的输入缓冲；调用方在下一次复用/释放该缓冲
+ *          前必须用完所有视图。视图不复制载荷，也不校验校验和——需要校验时
+ *          对每个视图调用 `VerifyFrame()`。
+ */
+struct FrameView {
+    /// 整帧起始（= 输入缓冲里的帧边界）。
+    const std::uint8_t* data = nullptr;
+    /// 整帧字节数。
+    std::size_t frame_bytes = 0;
+    /// 解析出的帧头。
+    FrameHeader header;
+    /// 载荷起始（= `data + header.header_len`）。
+    const std::uint8_t* payload = nullptr;
+    /// 载荷字节数（= `header.payload_size`）。
+    std::size_t payload_size = 0;
+};
+
+/**
+ * @brief 只解析帧头（零拷贝、无状态、不校验 CRC）。
+ *
+ * @details 等价于 Redis `processInputBuffer` 的「先定位帧边界」与 gRPC
+ *          `parse_chttp2_stream` 的「先解 9 字节帧头」：只读 `spec.header_len`
+ *          字节，校验 magic/version/length 上界，输出 `FrameHeader`。
+ *          **不做**：载荷复制、CRC 计算、内部缓冲。
+ *
+ * @param data 帧头起始；`len >= spec.header_len`。
+ * @param len 可用字节数；不足 `header_len` 返回 `kInvalidArgument`（调用方应先等数据）。
+ * @param spec 帧格式；非法返回 `kInvalidSpec`。
+ * @param header 输出；成功时写满，失败时保持不变。
+ * @param err 错误出参（可为 `nullptr`，宽松 API 语义同 `Encode`）。
+ * @return 成功 `true`；magic/version/length 畸形或参数错误返回 `false`。
+ */
+bool ParseFrameHeader(const std::uint8_t* data, std::size_t len,
+                      const FrameSpec& spec, FrameHeader* header,
+                      Error* err = nullptr);
+
+/**
+ * @brief 批量切帧：把一段完整输入切成只读视图（零拷贝、无状态、不校验 CRC）。
+ *
+ * @details 对应 Redis 的游标解析（`qbufpos`）与 gRPC 的 slice 遍历：
+ *          - 只推进游标，不搬移、不复制输入；
+ *          - 返回 `*consumed` 个已定界字节；尾部不足一帧的字节**不接管**，
+ *            由调用方保留到下次拼接（流式场景的语义）；
+ *          - 遇到畸形帧返回 `false`，此时 `*views` 里是出错前已定界的帧，
+ *            `*consumed` 指向出错帧的起点（与 `Feed` 的「已解帧仍可信」一致）。
+ *
+ * @note **CRC 不在这里校验**：批量路径只做边界定界，消费方对每个 view 调
+ *       `VerifyFrame()`（`spec.HasChecksum()` 为 false 时恒成功）。
+ *
+ * @param data 输入起始；`len == 0` 时可为 `nullptr`。
+ * @param len 输入字节数。
+ * @param spec 帧格式；非法返回 `kInvalidSpec`。
+ * @param views 输出：**追加**视图（调用方负责清理要复用的容器）。
+ * @param consumed 输出：已定界字节数（0..len）。
+ * @param err 错误出参（可为 `nullptr`）。
+ * @return 成功（含「没有完整帧」）`true`；畸形返回 `false`。
+ */
+bool SplitFrames(const std::uint8_t* data, std::size_t len,
+                 const FrameSpec& spec, std::vector<FrameView>* views,
+                 std::size_t* consumed, Error* err = nullptr);
+
+/**
+ * @brief 校验一个帧视图的 CRC（仅当 `spec.HasChecksum()`）。
+ *
+ * @details 与 `SplitFrames` 配对：定界阶段不碰载荷，消费方在真正使用载荷前
+ *          调一次本函数。`spec.HasChecksum()` 为 false 时直接返回 `true`。
+ *          校验范围与 `ExtractFrame` 完全一致（帧头前 `header_len` + payload）。
+ *
+ * @param view `SplitFrames` 产出的视图（`data`/`frame_bytes` 必须自洽）。
+ * @param spec 帧格式。
+ * @param err 错误出参（可为 `nullptr`）。
+ * @return 校验通过 `true`；不匹配返回 `false` + `kChecksumMismatch`。
+ */
+bool VerifyFrame(const FrameView& view, const FrameSpec& spec,
+                 Error* err = nullptr);
+
 /**
  * @brief 有状态的帧编解码器：编码一帧 / 从字节流里解出完整帧。
  *
@@ -334,6 +436,28 @@ class FrameCodec {
     // TODO(loose-api): 本接口属宽松 API，纳入 docs/modules/loose-api.md §2 清单。
     bool Encode(const Frame& frame, std::vector<std::uint8_t>* out,
                 Error* err = nullptr) const;
+
+    /**
+     * @brief 零分配编码：把一帧直接写进调用方提供的缓冲。
+     *
+     * @details 与 `Encode` 的字节输出逐字节一致，但不经过 `std::vector`：
+     *          没有 `clear()`/`resize()`、没有临时缓冲，适合每条连接一个固定
+     *          发送缓冲（Redis `_addReplyToBuffer` / Kafka `writeHeader` 的形态）。
+     *
+     * @param type 上层消息类型。
+     * @param flags 上层标志位。
+     * @param payload 载荷字节；`payload_size == 0` 时可为 `nullptr`。
+     * @param payload_size 载荷字节数。
+     * @param out 输出缓冲（调用方持有）。
+     * @param out_capacity 输出缓冲容量；不足整帧字节数时返回 `kInvalidArgument`。
+     * @param written 输出：实际写入字节数（失败时置 0）。
+     * @param err 错误出参（可为 `nullptr`）。
+     * @return 成功 `true`。
+     */
+    bool EncodeInto(std::uint8_t type, std::uint16_t flags,
+                    const std::uint8_t* payload, std::size_t payload_size,
+                    std::uint8_t* out, std::size_t out_capacity,
+                    std::size_t* written, Error* err = nullptr) const;
 
     /**
      * @brief 喂入字节，解出所有已完整的帧。
