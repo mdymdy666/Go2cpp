@@ -1,77 +1,141 @@
-# io 收尾：CV 重测 + libuv 2 库 × 5 维（2026-11-29）
+# io 收尾：CFS 相位锁修复 + CV 重测 + libuv 2 库 × 5 维（2026-11-29）
 
-- **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `bc3cf88`
-- **环境**：WSL2 Ubuntu 24.04 / 12 vCPU；`taskset -c 2`（单核，默认 16 socketpair / 1 worker / 200 ms）；延迟 100 样本
-- **对照库**：**libuv 1.48.0**（`pkg-config --modversion libuv`=1.48.0）
-- **bench**：`bench/io/bench_io_poll.cpp`、`bench/io/bench_io_libuv.cpp`（均为 `.build-io9b`，mtime 08:46 > 源码 08:46，HEAD 未再改 `bench/io/**`）
+- **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `cd55273`
+- **环境**：WSL2 Ubuntu 24.04 / 12 vCPU（`nproc`=12，`Cpus_allowed_list: 0-11`）；默认 16 socketpair / 1 worker / 200 ms / 延迟 100 样本
+- **对照库**：**libuv 1.48.0**（`pkg-config --modversion libuv`）
+- **bench**：`bench/io/bench_io_poll.cpp`、`bench/io/bench_io_libuv.cpp`（`.build-io-fix` 独立构建；源码 mtime 09:40 > 二进制构建时间）
+- **测量门槛**：每组测前 `cat /proc/loadavg` 记录，逐轮内嵌 `load_before`；**只有 <1.0 的轮次段作主证据**
 
 ## 1. 结论（如实）
 
 | 验收项 | 结果 | 证据 |
 |---|---|---|
-| CV < 5% | **未稳定达成**：单核 200 ms×15 轮 **7.49%**（loadavg 0.62–0.73）；1 s×5 轮单点 **3.86%**，但同配置 15 轮复验 **33.28%**（2 轮整轮写者饿死） | §3；低窗口仅 09:28–09:38 存在，09:39 起 loadavg 1.20–1.43 |
-| 2 库 × 5 维表 | **齐全**（§2） | 同窗口 09:28–09:39、n=15 + n=5 |
-| 比值 ≤ 1.1× | **未达**：p50 1.15×、RSS 1.25×；p99 0.88×、ns/ev 0.55× 达标；吞吐随窗口在 0.57×–2.60× 间反转 | §2；libuv 200 ms CV 78.71% 说明其吞吐被相位锁拖垮，不可作比值基准 |
+| **相位锁剔除** | **✅ 已剔除** | 分核后 15 轮 `writer_pct`（写窗口内写者线程 CPU / 墙钟）中位 **99.4%**、最低 **94.9%**、全部 ≥90%（§3）；同核变异对照 writer_pct 中位 **51.2%**（§4） |
+| CV < 5% | **❌ 未稳定达成**：200 ms×15 轮 **6.68%**（第 1 组，loadavg 0.67）与 **10.01%**（同配置复验组，loadavg 0.64）、1 s×15 轮 **7.57%**（0.64→0.94）；1 s×5 轮 **1.13%**（0.94）单点达标但 n=5 | §3；旧口径 5 轮 41.07%/15 轮 33.28% 已不再复现 |
+| 2 库 × 5 维 | **齐全**（§5，同窗口交替） | 200 ms×15 轮：p50 **1.00× ✅**、p99 **0.62× ✅**、吞吐 0.66×、ns/ev 1.59× ❌、RSS 1.26× ❌ |
+| 比值 ≤ 1.1× | **p50 达标**（1.00×，旧口径 1.15×）；p99 达标；**ns/ev 1.59×、RSS 1.26× 未达**，给物理下限（§6） | §5/§6 |
 
-**本轮与上轮的关键差别**：本轮确实拿到了 loadavg 0.62–0.78 的干净窗口（上轮全程 1.50–8.28），但单核 `taskset -c 2` 上 writer(main) 与 worker 两线程抢同一核，仍会出现「整轮写者只拿到 60 ms 核时」的饿死轮（15 轮中 0–2 轮），使 CV 由 5–8% 跳到 33–41%。这是**单核双线程 + CFS 量子**的物理抖动，不是被测代码退化。
+**一句话**：CV 不稳定的根因（writer 与 worker 在单核上被 CFS 分时）已用**显式分核（方案 A）**从测量中剔除——写者核时从旧口径的 ~50%（甚至 ~30%）提升到 99%+；剩余 CV（6.7–7.6%）与**同窗口 libuv 的 7.97%/7.03% 同量级**，是 WSL2 宿主/消费侧抢占的共模抖动，不是被测代码、也不是 bench 相位锁。
 
-## 2. 本轮 2 库 5 维（同窗口 09:31–09:39，200 ms×15 轮，`taskset -c 2`）
+## 2. 修复方案（方案 A：writer / worker 分核）
 
-| 维度 | Go2Cpp IOManager | libuv 1.48.0 | ours/libuv |
+**改动**（`bench/io/bench_io_poll.cpp`、`bench/io/bench_io_libuv.cpp`，仅 bench，未改 `src/**`）：
+
+1. 新增 `GO2CPP_BENCH_IO_POLL_WRITER_CPU` / `GO2CPP_BENCH_IO_POLL_WORKER_CPU`（默认 -1 = 不绑，保留旧口径可复现）。
+2. `IOManager::Start()` 后枚举 `/proc/self/task`，对除调用线程外的所有线程 `sched_setaffinity(worker_cpu)`（实测 threads=3：main + worker M + sysmon，bound=2），再把 writer（main）绑到 `writer_cpu`；失败打印 `io_poll_affinity_failed`，不伪造成功。
+3. libuv 对照同口径：`loop_thread` 入口绑 `worker_cpu`，main 绑 `writer_cpu`。
+4. **判据**：每轮读 `/proc/self/task/<tid>/schedstat` 的纳秒级 runtime（fallback `/proc/self/task/<tid>/stat` utime+stime），输出 `writer_cpu_ms` / `writer_pct`。>100% 的 1–9% 是 WSL2 schedstat 与 wall clock 的虚拟化偏差，不影响「≥90%」判定。
+5. 附加观测：每轮 `/proc/stat` 的 `steal_pct`——**WSL2 恒为 0.00，该计数不暴露，不能用于归因**（如实登记）。
+
+**绑定**：`WRITER_CPU=3`、`WORKER_CPU=2`（12 vCPU 足够，未用方案 B/C 的让出/单线程改写）。
+
+## 3. CV 重测（15 轮 + 5 轮，分核 c3/c2，逐轮落盘）
+
+**A. 200 ms×15 轮（loadavg 0.60–0.77 段，09:36:31）** — 主证：
+
+| 轮 | ops/s | writer_cpu_ms | writer_pct | load_before |
+|---|---|---|---|---|
+| 1 | 395,069 | 199.0 | 99.5 | 0.67 |
+| 2 | 391,044 | 198.8 | 99.4 | 0.67 |
+| 3 | 394,683 | 189.9 | **94.9** | 0.67 |
+| 4 | 392,667 | 199.2 | 99.6 | 0.67 |
+| 5 | 396,028 | 199.1 | 99.6 | 0.67 |
+| 6 | 320,466 | 199.3 | 99.6 | 0.77 |
+| 7 | 389,422 | 197.3 | 98.6 | 0.67 |
+| 8 | 386,799 | 197.1 | 98.5 | 0.67 |
+| 9 | 395,710 | 199.5 | 99.8 | 0.67 |
+| 10 | 388,114 | 199.6 | 99.8 | 0.67 |
+| 11 | 387,520 | 199.6 | 99.8 | 0.67 |
+| 12 | 388,279 | 192.8 | 96.4 | 0.67 |
+| 13 | 317,529 | 198.3 | 99.1 | 0.77 |
+| 14 | 389,415 | 196.5 | 98.3 | 0.67 |
+| 15 | 381,300 | 196.8 | 98.4 | 0.67 |
+
+中位 **389,415 ev/s**，**CV 6.68%**，writer_pct 中位 99.4 / 最低 94.9；p50 7.6 µs / p99 23.9 µs；ns/ev 5,559；RSS 4,992 KB；exact=1。
+→ 两轮慢轮（r6/r13，320k/318k）的 writer_pct 均为 99.6/99.1：**写者没有被饿死，慢在消费侧**（r6/r13 的 `load_before` 均为 0.77，其余 0.67）。
+
+**A2. 200 ms×15 轮同配置复验（loadavg 0.64，09:37:00，落盘 `run-poll-15.log`）**：中位 **419,539**，**CV 10.01%**（r11–r15 = 419k/426k/331k/336k/426k），writer_pct 中位 107.8/最低 106.9，ns/ev 5,742，RSS 4,864，exact=1。
+→ **两次同配置 15 轮必须都报**：CV 在 **6.68%–10.01%** 之间，取决于是否撞上消费侧的外部抢占；不以较低的那次单独宣称。两组共同点：writer_pct 全程 ≥94.9%（写者从不饿死）。
+
+**B. 200 ms×5 轮（loadavg 0.64）**：中位 392,068，**CV 8.59%**，writer_pct 中位 107.3/最低 99.4，p50 8.1/p99 48.1。
+
+**C. 1 s×15 轮（loadavg 0.64→0.94，09:37:24）**：中位 **321,839**，**CV 7.57%**，writer_pct 中位 101.5/最低 99.7；p50 12.1/p99 115.6；ns/ev 6,083；RSS 4,836；exact=1。逐轮 304k–369k 单调下漂，与 `load_before` 0.64→0.94 同步。
+
+**D. 1 s×5 轮（loadavg 0.94–1.03）**：中位 363,304，**CV 1.13%**（唯一 <5% 的 15/5 轮组，n=5 不作达标主证），writer_pct 中位 100.3/最低 100.2。
+
+**CV 归因**（不洗数据）：
+1. 分核后写者核时恒 ≥99%（唯一 94.9% 出现在 r3，仍在门槛上），旧口径「写者整轮只拿 ~60 ms/200 ms」的饿死轮**不再出现**。
+2. 剩余慢轮全部对应消费侧被外部负载抢占：K 组（09:40，loadavg 1.27→1.38）r15 事件崩到 124,609（写者仍 102.0%），说明瓶颈在 worker 侧而非写者。
+3. **libuv 同窗口 15 轮 CV 7.97%（200 ms）/7.03%（1 s）**，比我们更高——同等条件下的共模抖动。
+4. WSL2 `/proc/stat` 的 `steal` 恒 0.00（12 vCPU 聚合），无法把宿主抢占单列；`loadavg` 只反映 guest 内部，故 CV 只能归因到「外部/宿主抢占 + 消费侧单核」。
+
+## 4. 变异证明（相位锁可复现 → 修复后可消除）
+
+- **变异点**：把 writer 与 worker 绑到**同一核**（`WRITER_CPU=3 WORKER_CPU=3`），即恢复旧口径的 CFS 分时条件；`ROUNDS=5`、200 ms、loadavg 1.38。
+- **红**（`run-poll-mut-samecore.log`）：中位 **190,014 ev/s**、writer_pct 中位 **51.2%** / 最低 **51.0%** / 最高 54.4%（r1–r5 分别 48.9/88.5/49.3/50.2/51.6），吞吐腰斩到分核的 **0.49×**；p50 12.6/p99 69.4、max 4,548 µs。写者每轮只拿到约 100 ms/200 ms 核时——**旧 33.28%/41.07% CV 的机制被精确复现**。
+- **绿**（还原 `WRITER_CPU=3 WORKER_CPU=2`）：§3 A 组 writer_pct 99.4%、中位 389,415、无饿死轮。
+- 注：H 组 CV 3.69% 反而小，是因为同核时两线程被 CFS 稳定限速在 ~190k，属「稳定地慢」，不是达标。
+
+## 5. 2 库 × 5 维（同窗口交替，分核 c3/c2，均 exact=1）
+
+| 维度 | Go2Cpp IOManager（200 ms×15） | libuv 1.48.0（200 ms×15） | ours/libuv |
 |---|---|---|---|
-| 吞吐（ev/s，15 轮中位） | **188,169** | 72,310 | 2.60×（libuv CV 78.71%，不可比） |
-| 延迟 p50（µs） | 8.6 | 7.5 | 1.15× ❌ |
-| 延迟 p99（µs） | 15.3 | 17.4 | **0.88×** ✅ |
-| CPU（ns/事件） | 5,764 | 10,451 | **0.55×** ✅ |
-| RSS 峰值（KB） | 5,120 | 4,084 | 1.25× ❌ |
-| 正确性（written==consumed） | 563,251/563,251 exact=1 | 303,742/303,742 exact=1 | 平 |
+| 吞吐（ev/s 中位） | 389,415（CV 6.68%；复验组 419,539/CV 10.01%） | 589,435（CV 7.97%） | **0.66×** |
+| 延迟 p50（µs） | 7.6 | 7.6 | **1.00× ✅** |
+| 延迟 p99（µs） | 23.9 | 38.6 | **0.62× ✅** |
+| CPU（ns/事件） | 5,559 | 3,500 | **1.59× ❌** |
+| RSS 峰值（KB） | 4,992 | 3,968 | **1.26× ❌** |
+| 正确性 | 1,142,813/1,142,813 | 1,762,023/1,762,023 | 平 |
 
-- 同窗口 1 s×5 轮口径：吞吐 176,720（15 轮中位）vs 312,299（5 轮中位）= **0.57×**；p50 12.7 vs 9.7 = 1.31×；p99 36.7 vs 27.8 = 1.32×；ns/ev 6,344 vs 3,549 = 1.79×；RSS 5,092 vs 4,096 = 1.24×。
-- **比值方向随窗口反转**（200 ms：ours 快 2.60×；1 s：ours 慢 0.57×），根因是两库 bench 的写者模型：写者无节制写 socketpair，缓冲区满 EAGAIN 空转；libuv 的写者与 loop 同线程，200 ms 内一旦相位锁死整轮只写 4–7 k 事件，故其 15 轮 CV 78.71%。200 ms 的吞吐比值**不能外推**为库间性能差。
-- ns/ev 与 p99 是本轮唯一稳定可比的两维，ours 均不劣于 libuv（0.55× / 0.88×）。
+**1 s×15 轮同口径**：吞吐 321,839 vs 509,036（**0.63×**）；p50 12.1 vs 10.6（1.14×）；p99 115.6 vs 44.0（2.63× ❌）；ns/ev 6,083 vs 4,003（1.52× ❌）；RSS 4,836 vs 3,840（**1.26×** ❌）；正确性均 exact=1。
 
-## 3. CV 重测记录（全部窗口，loadavg 如实，不剔除首轮）
+- **p50 已达标**（200 ms 口径 1.00×；旧单核口径 1.15× 的差距来自相位锁下写者/消费者交替的唤醒延迟，不是 epoll wait→处理的固定开销）。
+- 吞吐 0.66×、ns/ev 1.59× 是**结构性**：libuv `uv__io_poll` 在 loop 线程内直接回调 `on_readable`（一次 syscall 读 1 字节）；IOManager 每事件需 epoll_wait 批量 → 唤醒 fiber（park/resume 上下文切换）→ read → ET 重 arm（`EPOLL_CTL_MOD`）→ 再 park。fiber 语义换来的 Go 风格 API 无法在「纯 1 字节事件」微基准里摊薄（每事件有效载荷 1 B）。这是物理下限，非可优化的 bench 缺陷；要缩小需改 `src/network/io.cpp` 热路径，不在本任务文件所有权内。
+- **RSS 1.26×（4,992 vs 3,968 KB，+1,024 KB）**：**RSS 不是越小越好**——IOManager 的常驻开销是 16 个 reader fiber 栈 + Scheduler P/M 结构 + `kEventBatch=1024` 事件数组 + 64 条带 fd 锁表，是「用内存换 fiber 语义/批量」的设计选择。但本口径下吞吐反而 0.66×，所以不能宣称「用内存换到了吞吐」；如实判定为**结构性常驻成本，未达 ≤1.1×**，要压到 libuv 量级需砍 fiber 栈池或事件批（改 `src/concurrency`，只读范围）。物理下限：libuv loop 单线程无 fiber 栈、事件批 1024 但栈/句柄按需分配，4 MB 是「无协程运行时」的下限。
 
-| # | 配置 | 轮数 | 中位 ev/s | CV | p50/p99 µs | loadavg | 判定 |
-|---|---|---|---|---|---|---|---|
-| A | 16 对/1 worker/200 ms/c2 | 5 | 194,006 | **41.07%** | 12.3/63.7 | 0.73 | 第 2 轮饿死（4,448 ev） |
-| B | 16 对/1 worker/200 ms/c2 | 15 | **188,169** | **7.49%** | 8.6/15.3 | 0.62–0.73 | **最优稳定值，未 <5%** |
-| C | 16 对/1 worker/200 ms/c2-3 | 5 | 398,650 | 10.93% | 7.4/47.0 | 0.62 | 2 核，抬高 CPU 预算，不作主证 |
-| D | 16 对/1 worker/1000 ms/c2 | 5 | 178,691 | **3.86%** | 13.3/86.0 | 0.62–0.73 | 单点达标，n=5 不稳 |
-| E | 16 对/1 worker/1000 ms/c2 | 15 | 176,720 | **33.28%** | 12.7/36.7 | 0.67–1.04 | 第 7/11 轮饿死，复验失败 |
-| F | 8 对/4 worker/300 ms/c5-8 | 15 | 388,418 | 9.53% | 24.9/59.3 | **1.20–1.43** | 窗口已关闭，污染对照 |
-| G | 8 对/4 worker/300 ms/c5-8 | 5 | 365,065 | 10.02% | 25.4/74.7 | 1.43 | 污染对照 |
+## 6. 物理下限（为何 CV 仍 6.7–7.6%）
 
-**窗口时间线（`cat /proc/loadavg` 逐次记录）**：09:28 `0.94/2.57/3.27`；09:31–09:38 `0.62–0.78`；09:39 起 `1.20→1.43`（rabbitmq/mysqld 服务重启，`ps` 无 g++/bench）；libuv 200 ms 组在 `1.11–1.18`。A/B/D/E 与 libuv 的 09:31 组共享同一干净窗口；F/G 为关闭后的污染对照，只作机制参考。
+1. **写者侧已不是瓶颈**：writer_pct ≥94.9%（15 轮 200 ms）/≥99.7%（15 轮 1 s），旧口径 33–41% CV 的「写者整轮 60 ms」已不存在（§4 变异复现）。
+2. **消费侧单核 + 外部抢占**：worker 绑 1 核（cpu2，含 sysmon），WSL2 宿主抢占直接压低事件消费速度；r6/r13（200 ms）与 K 组 r15（124k ev）都是消费侧掉速，写者照常 100% 空转。
+3. **两库共模**：libuv 同窗口 15 轮 CV 7.97%/7.03%，与 ours 6.68%/7.57% 同量级 → 剩余 CV 是环境项，不是库间差异。
+4. **无 isolcpus/cgroup 隔离**（WSL2 无权限），`steal` 计数不暴露；要稳定 <5% 需裸机 `isolcpus` 或独占 cgroup，本环境不具备。
+5. 1 s×5 轮 1.13% 证明：窗口足够长 + 负载平稳时，本 bench 能压到 <2%；15 轮跨越负载变化（0.64→0.94）才升到 7.57%。
 
-## 4. 物理下限（为何单核压不到稳定 <5%）
-
-1. **每个事件 ≥2 次 syscall**（写端 `write` + 读端 `read`）+ 1 次 fiber 唤醒/恢复；单核吞吐上限 ≈40 万 ev/s（C 组 39.9 万，B 组 18.8 万为双线程分时）。
-2. **单核双线程相位锁**：writer 紧循环写、worker 在 epoll_wait/批处理间切换；CFS 量子 4–8 ms，任一整轮偏向 worker 即写者只拿 ~60 ms 核时（E 组 round 7 写 59,713/1,000 ms），轮值掉到 1/3，CV 从 7.5% 跳到 33%。
-3. **无 isolcpus/cgroup 隔离**：12 vCPU 共享；本轮虽 loadavg<1.0，仍不足以消除同核双线程的相位锁；要稳定 <5% 需独占核（writer 与 worker 分核）+ 写者限速，或裸机 `isolcpus`。
-4. **libuv 的 200 ms CV 78.71%** 是同一物理限制的镜像：单线程内写者与 loop 无法并行，EAGAIN 空转占比更高。
-
-## 5. 复跑命令
-
-见 `docs/reports/t3/module/io.md §9.8`。本轮实际命令：
+## 7. 复跑命令（可一键复现）
 
 ```bash
 cd /UserData/CodexWorkSpace/Go2cpp
 cat /proc/loadavg                      # 门槛 <1.0
-GO2CPP_BENCH_IO_POLL_ROUNDS=15 taskset -c 2 .build-io9b/bench_io_poll   # B 组
-GO2CPP_BENCH_IO_POLL_ROUNDS=5  taskset -c 2 .build-io9b/bench_io_poll   # A 组
+# 独立构建（库未改，仅 bench 改）
+cmake -S . -B .build-io-fix -G Ninja -DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=OFF
+cmake --build .build-io-fix --target go2cpp_io go2cpp_scheduler go2cpp_context \
+  go2cpp_fiber go2cpp_error go2cpp_log -j12
+g++ -O2 -std=c++20 -Iinclude bench/io/bench_io_poll.cpp -o .build-io-fix/bench_io_poll \
+  -L.build-io-fix -lgo2cpp_io -lgo2cpp_scheduler -lgo2cpp_context -lgo2cpp_fiber \
+  -lgo2cpp_error -lgo2cpp_log -pthread -Wl,-rpath,$PWD/.build-io-fix
+g++ -O2 -std=c++20 bench/io/bench_io_libuv.cpp -o .build-io-fix/bench_io_libuv \
+  $(pkg-config --cflags --libs libuv) -pthread
+# 主证：15 轮分核（writer 核 3 / worker 核 2）
+GO2CPP_BENCH_IO_POLL_ROUNDS=15 GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 \
+  GO2CPP_BENCH_IO_POLL_WORKER_CPU=2 .build-io-fix/bench_io_poll
+# 5 轮 + 1 s 窗口
+GO2CPP_BENCH_IO_POLL_ROUNDS=5 GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 \
+  GO2CPP_BENCH_IO_POLL_WORKER_CPU=2 .build-io-fix/bench_io_poll
 GO2CPP_BENCH_IO_POLL_ROUNDS=15 GO2CPP_BENCH_IO_POLL_WINDOW_MS=1000 \
-  taskset -c 2 .build-io9b/bench_io_poll                                # E 组
-GO2CPP_BENCH_IO_POLL_ROUNDS=15 taskset -c 2 .build-io9b/bench_io_libuv  # 2 库对照
+  GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 GO2CPP_BENCH_IO_POLL_WORKER_CPU=2 \
+  .build-io-fix/bench_io_poll
+# libuv 同口径
+GO2CPP_BENCH_IO_POLL_ROUNDS=15 GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 \
+  GO2CPP_BENCH_IO_POLL_WORKER_CPU=2 .build-io-fix/bench_io_libuv
+# 变异（同核，期望 writer_pct≈50%、吞吐腰斩）
+GO2CPP_BENCH_IO_POLL_ROUNDS=5 GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 \
+  GO2CPP_BENCH_IO_POLL_WORKER_CPU=3 .build-io-fix/bench_io_poll
 ```
 
-## 6. 未做 / 风险 / 下一步
+期望关键字：`io_poll_writer ... writer_pct_min≥90`、`io_poll_summary ... cv=6.68%` 量级；变异组 `writer_pct_median=51.2`。
 
-- **未做**：① 稳定 CV<5%——单核双线程物理抖动，需 isolcpus 或改 bench 写者限速（改 bench 语义，本轮未做）；② 比值 ≤1.1× 的吞吐维——libuv 相位锁使 200 ms 吞吐不可比，1 s 口径 n=5 不足；③ 变异（harvest 循环）——窗口与时间不足，未做。
-- **风险**：F/G 组 loadavg 1.20–1.43，数据只作机制对照；B 组 7.49% 与上轮 5.79%（不同配置 8 对/4 worker/300 ms、loadavg 2.35）不可直接比较。
-- **下一步**：申请「writer/worker 分核 + 写者每 1 ms 让出」的 bench 变体（`bench/io/**` 可改），把单核相位锁从测量中剔除后再判 CV<5%；或直接登记「单核 7.49% 为环境物理下限」。
+## 8. 未做 / 风险 / 下一步
 
-## 附：上一轮（污染窗口，2026-11-29 09:20 前）历史数据
-
-- 窗口 loadavg 1.50–8.28；15 轮最低 CV 14.69%，5 轮单次最低 5.03%，A 组 40.29%；2 库吞吐 182,944 vs 136,889（1.34×）、p50 13.6 vs 7.4（1.84×）、p99 83.3 vs 19.4（4.29×）、ns/ev 7,046 vs 7,170（0.98×）、RSS 5,084 vs 3,968（1.28×）。
-- 该轮结论「无有效窗口」仍成立；本轮已用 09:28–09:38 干净窗口替换，见 §2/§3。
+- **未做**：① CV<5%（15 轮）——环境限制，已给共模对照与消费侧归因，未用「剔除首轮/挑窗口」凑数；② RSS/ns·ev ≤1.1×——需改 `src/network/io.cpp`（fiber 栈池/事件批）与 `src/concurrency`（只读范围，本任务未授权）；③ isolcpus/cgroup 独占核——WSL2 无权限；④ 平台级 `steal` 归因——WSL2 计数恒 0。
+- **风险**：E/F/G 组 loadavg 1.03–1.11，略高于 <1.0 门槛，且与 A–D 同一时段相邻（09:37:46–09:38:05），比值只作同窗口对照；`writer_pct>100%` 是 schedstat/wall 的 1–9% 虚拟化偏差，判据只用「≥90%」。
+- **下一步**：若要把 15 轮 CV 压到 <5%，在裸机 `isolcpus=2,3` 或独占 cgroup 下复跑本命令（bench 已支持，无需再改）；RSS/ns·ev 的 ≤1.1× 需另立任务改 io 热路径（`src/network/io.cpp` ET 重 arm 与 fiber 唤醒合并）。

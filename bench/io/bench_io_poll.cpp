@@ -8,15 +8,27 @@
 //
 // 口径（对齐三件套要求）：
 //   - 单样本窗口默认 200ms（>=100ms），轮数默认 15（>=5），首轮不剔除；
-//   - `taskset -c 1` 绑核，逐轮记录 loadavg，输出中位数 / 样本 CV；
+//   - 逐轮记录 loadavg，输出中位数 / 样本 CV；
 //   - 延迟阶段：写 1 字节等 1 个事件完成，100 次取 P50/P99（微秒）。
 //
+// 相位锁修复（2026-11-29，方案 A：writer / worker 分核）：
+//   旧口径 `taskset -c 2` 把 writer(main) 与 IOManager worker 压在同一核，
+//   CFS 在两者间分时，15 轮中 0–2 轮写者只拿到 ~60ms/200ms 核时 → CV 从
+//   7.5% 跳到 33–41%。本版用 `sched_setaffinity` 显式分核：
+//     - writer（调用线程）→ GO2CPP_BENCH_IO_POLL_WRITER_CPU；
+//     - IOManager 启动后创建的所有线程 → GO2CPP_BENCH_IO_POLL_WORKER_CPU；
+//   CPU 默认为 -1（不绑，保留旧口径可复现）。逐轮输出写者 CPU 核时占比
+//   `writer_pct`（写窗口内写者线程 CPU 时间 / 写窗口墙钟），分核后应 ≈100%；
+//   `writer_pct` 是「相位锁是否被剔除」的判据（旧口径饿死轮约 30%）。
+//
 // 环境变量：
-//   GO2CPP_BENCH_IO_POLL_PAIRS      socketpair 对数（默认 16）
-//   GO2CPP_BENCH_IO_POLL_WORKERS    Scheduler worker 数（默认 1）
-//   GO2CPP_BENCH_IO_POLL_ROUNDS     吞吐轮数（默认 15）
-//   GO2CPP_BENCH_IO_POLL_WINDOW_MS  单轮窗口毫秒（默认 200）
-//   GO2CPP_BENCH_IO_POLL_LATENCY    延迟采样次数（默认 100，0 跳过）
+//   GO2CPP_BENCH_IO_POLL_PAIRS        socketpair 对数（默认 16）
+//   GO2CPP_BENCH_IO_POLL_WORKERS      Scheduler worker 数（默认 1）
+//   GO2CPP_BENCH_IO_POLL_ROUNDS       吞吐轮数（默认 15）
+//   GO2CPP_BENCH_IO_POLL_WINDOW_MS    单轮窗口毫秒（默认 200）
+//   GO2CPP_BENCH_IO_POLL_LATENCY      延迟采样次数（默认 100，0 跳过）
+//   GO2CPP_BENCH_IO_POLL_WRITER_CPU   writer 线程绑核（默认 -1 = 不绑）
+//   GO2CPP_BENCH_IO_POLL_WORKER_CPU   worker 线程绑核（默认 -1 = 不绑）
 
 #include <algorithm>
 #include <atomic>
@@ -26,7 +38,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -46,6 +60,96 @@ std::size_t env_size(const char* name, std::size_t fallback) {
     const char* raw = std::getenv(name);
     if (raw == nullptr || *raw == '\0') return fallback;
     return static_cast<std::size_t>(std::strtoull(raw, nullptr, 10));
+}
+
+/// 读整数环境变量；默认 -1 表示「不绑核」。
+int env_int(const char* name, int fallback) {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || *raw == '\0') return fallback;
+    return static_cast<int>(std::strtol(raw, nullptr, 10));
+}
+
+long self_tid() { return static_cast<long>(::syscall(SYS_gettid)); }
+
+/// 把 tid（0 = 调用线程）绑到单核；cpu<0 表示不绑（返回 true）。
+bool bind_cpu(const char* what, long tid, int cpu) {
+    if (cpu < 0) return true;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    const int rc = ::sched_setaffinity(
+        tid == 0 ? 0 : static_cast<pid_t>(tid), sizeof(set), &set);
+    if (rc != 0) {
+        std::printf("io_poll_affinity_failed what=%s tid=%ld cpu=%d errno=%d\n",
+                    what, tid, cpu, errno);
+        return false;
+    }
+    return true;
+}
+
+/// 统计 /proc/self/task 下的线程数（含调用线程）。
+std::size_t thread_count() {
+    std::size_t count = 0;
+    DIR* dir = ::opendir("/proc/self/task");
+    if (dir == nullptr) return 0;
+    while (struct dirent* entry = ::readdir(dir)) {
+        if (entry->d_name[0] >= '0' && entry->d_name[0] <= '9') ++count;
+    }
+    ::closedir(dir);
+    return count;
+}
+
+/// 把除调用线程外的所有线程绑到 cpu（IOManager 的 worker / 定时器线程）。
+std::size_t bind_other_threads(int cpu) {
+    if (cpu < 0) return 0;
+    const long self = self_tid();
+    std::size_t bound = 0;
+    DIR* dir = ::opendir("/proc/self/task");
+    if (dir == nullptr) return 0;
+    while (struct dirent* entry = ::readdir(dir)) {
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
+        const long tid = std::strtol(entry->d_name, nullptr, 10);
+        if (tid == self) continue;
+        if (bind_cpu("worker", tid, cpu)) ++bound;
+    }
+    ::closedir(dir);
+    return bound;
+}
+
+/// 调用线程累计 CPU 时间（秒）。优先 /proc/self/task/<tid>/schedstat 的
+/// 纳秒级 runtime（10ms 粒度的 /proc .../stat 无法分辨 200ms 窗口的 90%），
+/// 读不到时回退到 stat 的 utime+stime。
+double thread_cpu_seconds() {
+    const long tid = self_tid();
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%ld/schedstat", tid);
+    std::FILE* sched = std::fopen(path, "r");
+    if (sched != nullptr) {
+        unsigned long long runtime_ns = 0;
+        const int matched = std::fscanf(sched, "%llu", &runtime_ns);
+        std::fclose(sched);
+        if (matched == 1) {
+            return static_cast<double>(runtime_ns) / 1e9;
+        }
+    }
+    std::snprintf(path, sizeof(path), "/proc/self/task/%ld/stat", tid);
+    std::FILE* file = std::fopen(path, "r");
+    if (file == nullptr) return -1.0;
+    char buf[1024];
+    const std::size_t n = std::fread(buf, 1, sizeof(buf) - 1, file);
+    std::fclose(file);
+    buf[n] = '\0';
+    const char* close = std::strrchr(buf, ')');
+    if (close == nullptr) return -1.0;
+    long long utime = 0;
+    long long stime = 0;
+    const int matched = std::sscanf(
+        close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lld %lld",
+        &utime, &stime);
+    if (matched != 2) return -1.0;
+    const long ticks = ::sysconf(_SC_CLK_TCK);
+    return static_cast<double>(utime + stime) /
+           static_cast<double>(ticks > 0 ? ticks : 100);
 }
 
 /// 从 /proc/loadavg 读 1 分钟负载，用于记录同窗口系统噪声。
@@ -81,6 +185,36 @@ long maxrss_kb() {
     struct rusage usage {};
     if (::getrusage(RUSAGE_SELF, &usage) == 0) return usage.ru_maxrss;
     return -1;
+}
+
+struct CpuTotals {
+    unsigned long long total{0};
+    unsigned long long steal{0};
+};
+
+/// 读 /proc/stat 的聚合 cpu 行：total = 前 8 个计数之和（含 steal）。
+/// steal 是 vCPU 被 hypervisor 抢占的时间——WSL2 的 loadavg 只反映 guest
+/// 内部负载，不含宿主抢占，所以 CV 归因必须同时记录 steal 占比。
+CpuTotals read_cpu_totals() {
+    CpuTotals totals;
+    std::FILE* file = std::fopen("/proc/stat", "r");
+    if (file == nullptr) return totals;
+    unsigned long long user = 0;
+    unsigned long long nice = 0;
+    unsigned long long system = 0;
+    unsigned long long idle = 0;
+    unsigned long long iowait = 0;
+    unsigned long long irq = 0;
+    unsigned long long softirq = 0;
+    unsigned long long steal = 0;
+    const int matched = std::fscanf(
+        file, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &user, &nice,
+        &system, &idle, &iowait, &irq, &softirq, &steal);
+    std::fclose(file);
+    if (matched < 8) return totals;
+    totals.total = user + nice + system + idle + iowait + irq + softirq + steal;
+    totals.steal = steal;
+    return totals;
 }
 
 double median(std::vector<double> values) {
@@ -162,6 +296,8 @@ int main() {
         env_size("GO2CPP_BENCH_IO_POLL_WINDOW_MS", 200);
     const std::size_t latency_samples =
         env_size("GO2CPP_BENCH_IO_POLL_LATENCY", 100);
+    const int writer_cpu = env_int("GO2CPP_BENCH_IO_POLL_WRITER_CPU", -1);
+    const int worker_cpu = env_int("GO2CPP_BENCH_IO_POLL_WORKER_CPU", -1);
     if (pairs == 0 || rounds == 0 || window_ms == 0) {
         std::printf("io_poll_bad_config\n");
         return 1;
@@ -192,6 +328,20 @@ int main() {
         std::printf("io_poll_start_failed\n");
         return 1;
     }
+    // 方案 A：writer 与 worker 分核。Start 后线程已创建，等待 20ms 让懒创建
+    // 的辅助线程就绪，再把除调用线程外的全部线程绑到 worker_cpu，最后绑定
+    // writer 自身。绑核失败只打印，不伪造成功。
+    if (writer_cpu >= 0 || worker_cpu >= 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const std::size_t threads_bound = bind_other_threads(worker_cpu);
+    const std::size_t threads_total = thread_count();
+    const bool writer_bound = bind_cpu("writer", 0, writer_cpu);
+    std::printf(
+        "io_poll_affinity writer_cpu=%d worker_cpu=%d threads=%zu bound=%zu "
+        "writer_bound=%d\n",
+        writer_cpu, worker_cpu, threads_total, threads_bound,
+        writer_bound ? 1 : 0);
 
     for (std::size_t i = 0; i < pairs; ++i) {
         manager.Go([&manager, &ctx, i] { reader_loop(manager, ctx, i); });
@@ -214,6 +364,10 @@ int main() {
 
     std::vector<double> throughput;
     throughput.reserve(rounds);
+    std::vector<double> writer_pcts;
+    writer_pcts.reserve(rounds);
+    std::vector<double> steal_pcts;
+    steal_pcts.reserve(rounds);
     const std::size_t throughput_start_consumed =
         ctx.consumed.load(std::memory_order_acquire);
     std::size_t total_written = 0;
@@ -224,6 +378,8 @@ int main() {
             ctx.consumed.load(std::memory_order_acquire);
         std::size_t written = 0;
         const double load_before = read_loadavg();
+        const double write_cpu_begin = thread_cpu_seconds();
+        const CpuTotals stat_begin = read_cpu_totals();
         const auto begin = Clock::now();
         const auto deadline = begin + std::chrono::milliseconds(window_ms);
         // 轮内切片：每片 100ms（>=100ms 的单样本窗口），一轮取切片中位。
@@ -267,6 +423,24 @@ int main() {
             }
         }
         const auto end_of_write = Clock::now();
+        const CpuTotals stat_end = read_cpu_totals();
+        // 写者核时占比：写窗口内 writer 线程的 CPU 时间 / 写窗口墙钟。
+        // 分核后应接近 100%；旧单核口径的饿死轮约 30%（60ms/200ms）。
+        const double write_cpu_s = thread_cpu_seconds() - write_cpu_begin;
+        const double write_wall_s =
+            std::chrono::duration<double>(end_of_write - begin).count();
+        const double writer_pct =
+            (write_cpu_s >= 0.0 && write_wall_s > 0.0)
+                ? write_cpu_s / write_wall_s * 100.0
+                : -1.0;
+        if (writer_pct >= 0.0) writer_pcts.push_back(writer_pct);
+        const unsigned long long stat_total = stat_end.total - stat_begin.total;
+        const double steal_pct =
+            stat_total > 0
+                ? static_cast<double>(stat_end.steal - stat_begin.steal) /
+                      static_cast<double>(stat_total) * 100.0
+                : -1.0;
+        if (steal_pct >= 0.0) steal_pcts.push_back(steal_pct);
         const std::size_t target = start_consumed + written;
         const bool drained =
             wait_consumed(ctx, target, std::chrono::milliseconds(5000));
@@ -279,13 +453,15 @@ int main() {
         std::printf(
             "io_poll_round round=%zu written=%zu consumed=%zu elapsed_ms=%.1f "
             "write_ms=%.1f drained=%d slices=%zu raw_ops_per_sec=%.0f "
-            "ops_per_sec=%.0f load_before=%.2f\n",
+            "ops_per_sec=%.0f writer_cpu_ms=%.1f writer_pct=%.1f "
+            "steal_pct=%.2f load_before=%.2f\n",
             round + 1, written,
             ctx.consumed.load(std::memory_order_acquire) - start_consumed,
             seconds * 1000.0,
             std::chrono::duration<double, std::milli>(end_of_write - begin)
                 .count(),
-            drained ? 1 : 0, slice_ops.size(), raw_ops, ops, load_before);
+            drained ? 1 : 0, slice_ops.size(), raw_ops, ops,
+            write_cpu_s * 1000.0, writer_pct, steal_pct, load_before);
     }
 
     const CpuSample cpu_end = cpu_now();
@@ -295,6 +471,22 @@ int main() {
     const double mid = median(throughput);
     std::printf("io_poll_summary rounds=%zu median_ops_per_sec=%.0f cv=%.2f%%\n",
                 throughput.size(), mid, cv_percent(throughput));
+    std::printf(
+        "io_poll_writer writer_rounds=%zu writer_pct_median=%.1f "
+        "writer_pct_min=%.1f writer_pct_max=%.1f\n",
+        writer_pcts.size(), median(writer_pcts),
+        writer_pcts.empty() ? -1.0
+                            : *std::min_element(writer_pcts.begin(),
+                                                writer_pcts.end()),
+        writer_pcts.empty() ? -1.0
+                            : *std::max_element(writer_pcts.begin(),
+                                                writer_pcts.end()));
+    std::printf(
+        "io_poll_steal steal_pct_median=%.2f steal_pct_max=%.2f\n",
+        median(steal_pcts),
+        steal_pcts.empty() ? -1.0
+                           : *std::max_element(steal_pcts.begin(),
+                                               steal_pcts.end()));
     std::printf(
         "io_poll_resources cpu_user_s=%.6f cpu_sys_s=%.6f wall_s=%.3f "
         "events=%zu ns_per_event=%.1f cpu_pct=%.1f maxrss_kb=%ld\n",

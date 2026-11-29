@@ -7,6 +7,12 @@
 //   - 延迟：写 1 字节 → 等 consumed 递增，100 次取 P50/P99（微秒）；
 //   - 输出吞吐阶段 CPU（getrusage user+sys）、峰值 RSS（VmHWM）、正确性（写=读）。
 //
+// 相位锁同口径（2026-11-29）：与 bench_io_poll.cpp 一样支持显式分核，
+//   GO2CPP_BENCH_IO_POLL_WRITER_CPU 绑 writer(main)，
+//   GO2CPP_BENCH_IO_POLL_WORKER_CPU 绑 loop 线程；默认 -1（不绑）。
+//   逐轮输出 writer_pct（写窗口内 writer 线程 CPU / 写窗口墙钟），
+//   用于证明两库在同样的双线程模型下都不再有 CFS 相位锁。
+//
 // 构建：g++ -O2 -std=c++20 bench/io/bench_io_libuv.cpp -o /tmp/bench_io_libuv \
 //         $(pkg-config --cflags --libs libuv) -pthread
 
@@ -20,7 +26,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -58,6 +66,62 @@ std::size_t env_size(const char* name, std::size_t fallback) {
     const char* raw = std::getenv(name);
     if (raw == nullptr || *raw == '\0') return fallback;
     return static_cast<std::size_t>(std::strtoull(raw, nullptr, 10));
+}
+
+int env_int(const char* name, int fallback) {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || *raw == '\0') return fallback;
+    return static_cast<int>(std::strtol(raw, nullptr, 10));
+}
+
+long self_tid() { return static_cast<long>(::syscall(SYS_gettid)); }
+
+/// 把 tid（0 = 调用线程）绑到单核；cpu<0 表示不绑（返回 true）。
+bool bind_cpu(const char* what, long tid, int cpu) {
+    if (cpu < 0) return true;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    const int rc = ::sched_setaffinity(
+        tid == 0 ? 0 : static_cast<pid_t>(tid), sizeof(set), &set);
+    if (rc != 0) {
+        std::printf("libuv_affinity_failed what=%s tid=%ld cpu=%d errno=%d\n",
+                    what, tid, cpu, errno);
+        return false;
+    }
+    return true;
+}
+
+/// 调用线程累计 CPU 时间（秒）；优先 schedstat 的纳秒 runtime。
+double thread_cpu_seconds() {
+    const long tid = self_tid();
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%ld/schedstat", tid);
+    std::FILE* sched = std::fopen(path, "r");
+    if (sched != nullptr) {
+        unsigned long long runtime_ns = 0;
+        const int matched = std::fscanf(sched, "%llu", &runtime_ns);
+        std::fclose(sched);
+        if (matched == 1) return static_cast<double>(runtime_ns) / 1e9;
+    }
+    std::snprintf(path, sizeof(path), "/proc/self/task/%ld/stat", tid);
+    std::FILE* file = std::fopen(path, "r");
+    if (file == nullptr) return -1.0;
+    char buf[1024];
+    const std::size_t n = std::fread(buf, 1, sizeof(buf) - 1, file);
+    std::fclose(file);
+    buf[n] = '\0';
+    const char* close = std::strrchr(buf, ')');
+    if (close == nullptr) return -1.0;
+    long long utime = 0;
+    long long stime = 0;
+    const int matched = std::sscanf(
+        close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lld %lld",
+        &utime, &stime);
+    if (matched != 2) return -1.0;
+    const long ticks = ::sysconf(_SC_CLK_TCK);
+    return static_cast<double>(utime + stime) /
+           static_cast<double>(ticks > 0 ? ticks : 100);
 }
 
 double read_loadavg() {
@@ -122,6 +186,34 @@ long maxrss_kb() {
     return -1;
 }
 
+struct CpuTotals {
+    unsigned long long total{0};
+    unsigned long long steal{0};
+};
+
+/// /proc/stat 聚合 cpu 行：total = 前 8 个计数之和；steal = vCPU 被宿主抢占。
+CpuTotals read_cpu_totals() {
+    CpuTotals totals;
+    std::FILE* file = std::fopen("/proc/stat", "r");
+    if (file == nullptr) return totals;
+    unsigned long long user = 0;
+    unsigned long long nice = 0;
+    unsigned long long system = 0;
+    unsigned long long idle = 0;
+    unsigned long long iowait = 0;
+    unsigned long long irq = 0;
+    unsigned long long softirq = 0;
+    unsigned long long steal = 0;
+    const int matched = std::fscanf(
+        file, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &user, &nice,
+        &system, &idle, &iowait, &irq, &softirq, &steal);
+    std::fclose(file);
+    if (matched < 8) return totals;
+    totals.total = user + nice + system + idle + iowait + irq + softirq + steal;
+    totals.steal = steal;
+    return totals;
+}
+
 void on_readable(uv_poll_t* handle, int status, int /*events*/) {
     if (status < 0) return;
     auto* slot = static_cast<Slot*>(handle->data);
@@ -140,7 +232,8 @@ void on_stop_async(uv_async_t* handle) {
 }
 
 /// 唯一 loop 线程：注册 uv_poll → 阻塞 uv_run（等价单线程 epoll_wait）→ 清理。
-void loop_thread(LoopState* state) {
+void loop_thread(LoopState* state, int worker_cpu) {
+    (void)bind_cpu("libuv-loop", 0, worker_cpu);
     if (uv_loop_init(&state->loop) != 0) {
         std::printf("libuv_loop_init_failed\n");
         return;
@@ -191,6 +284,8 @@ int main() {
         env_size("GO2CPP_BENCH_IO_POLL_WINDOW_MS", 200);
     const std::size_t latency_samples =
         env_size("GO2CPP_BENCH_IO_POLL_LATENCY", 100);
+    const int writer_cpu = env_int("GO2CPP_BENCH_IO_POLL_WRITER_CPU", -1);
+    const int worker_cpu = env_int("GO2CPP_BENCH_IO_POLL_WORKER_CPU", -1);
     if (pairs == 0 || pairs > kMaxPairs || rounds == 0 || window_ms == 0) {
         std::printf("libuv_poll_bad_config\n");
         return 1;
@@ -212,7 +307,11 @@ int main() {
         (void)::fcntl(fds[1], F_SETFL, flags | O_NONBLOCK);
     }
 
-    std::thread looper(loop_thread, &state);
+    std::thread looper(loop_thread, &state, worker_cpu);
+    // 分核：loop 线程在自身入口绑 worker_cpu；main（writer）在此绑 writer_cpu。
+    const bool writer_bound = bind_cpu("writer", 0, writer_cpu);
+    std::printf("libuv_affinity writer_cpu=%d worker_cpu=%d writer_bound=%d\n",
+                writer_cpu, worker_cpu, writer_bound ? 1 : 0);
     // 预热：每对写 1 字节，等 reader 全部进入 uv_poll 就绪路径。
     {
         std::size_t warm = 0;
@@ -233,6 +332,10 @@ int main() {
 
     std::vector<double> throughput;
     throughput.reserve(rounds);
+    std::vector<double> writer_pcts;
+    writer_pcts.reserve(rounds);
+    std::vector<double> steal_pcts;
+    steal_pcts.reserve(rounds);
     std::size_t total_written = 0;
     const std::size_t throughput_start_consumed =
         ctx.consumed.load(std::memory_order_acquire);
@@ -243,6 +346,8 @@ int main() {
             ctx.consumed.load(std::memory_order_acquire);
         std::size_t written = 0;
         const double load_before = read_loadavg();
+        const double write_cpu_begin = thread_cpu_seconds();
+        const CpuTotals stat_begin = read_cpu_totals();
         const auto begin = Clock::now();
         const auto deadline = begin + std::chrono::milliseconds(window_ms);
         const std::size_t slice_ms = 100;
@@ -282,6 +387,22 @@ int main() {
             }
         }
         const auto end_of_write = Clock::now();
+        const CpuTotals stat_end = read_cpu_totals();
+        const double write_cpu_s = thread_cpu_seconds() - write_cpu_begin;
+        const double write_wall_s =
+            std::chrono::duration<double>(end_of_write - begin).count();
+        const double writer_pct =
+            (write_cpu_s >= 0.0 && write_wall_s > 0.0)
+                ? write_cpu_s / write_wall_s * 100.0
+                : -1.0;
+        if (writer_pct >= 0.0) writer_pcts.push_back(writer_pct);
+        const unsigned long long stat_total = stat_end.total - stat_begin.total;
+        const double steal_pct =
+            stat_total > 0
+                ? static_cast<double>(stat_end.steal - stat_begin.steal) /
+                      static_cast<double>(stat_total) * 100.0
+                : -1.0;
+        if (steal_pct >= 0.0) steal_pcts.push_back(steal_pct);
         const std::size_t target = start_consumed + written;
         const bool drained =
             wait_consumed(ctx, target, std::chrono::milliseconds(2000));
@@ -294,13 +415,15 @@ int main() {
         std::printf(
             "libuv_poll_round round=%zu written=%zu consumed=%zu "
             "elapsed_ms=%.1f write_ms=%.1f drained=%d slices=%zu "
-            "raw_ops_per_sec=%.0f ops_per_sec=%.0f load_before=%.2f\n",
+            "raw_ops_per_sec=%.0f ops_per_sec=%.0f writer_cpu_ms=%.1f "
+            "writer_pct=%.1f steal_pct=%.2f load_before=%.2f\n",
             round + 1, written,
             ctx.consumed.load(std::memory_order_acquire) - start_consumed,
             seconds * 1000.0,
             std::chrono::duration<double, std::milli>(end_of_write - begin)
                 .count(),
-            drained ? 1 : 0, slice_ops.size(), raw_ops, ops, load_before);
+            drained ? 1 : 0, slice_ops.size(), raw_ops, ops,
+            write_cpu_s * 1000.0, writer_pct, steal_pct, load_before);
     }
     const CpuSample cpu_end = cpu_now();
     const double wall_s =
@@ -309,6 +432,22 @@ int main() {
     const double mid = median(throughput);
     std::printf("libuv_poll_summary rounds=%zu median_ops_per_sec=%.0f cv=%.2f%%\n",
                 throughput.size(), mid, cv_percent(throughput));
+    std::printf(
+        "libuv_writer writer_rounds=%zu writer_pct_median=%.1f "
+        "writer_pct_min=%.1f writer_pct_max=%.1f\n",
+        writer_pcts.size(), median(writer_pcts),
+        writer_pcts.empty() ? -1.0
+                            : *std::min_element(writer_pcts.begin(),
+                                                writer_pcts.end()),
+        writer_pcts.empty() ? -1.0
+                            : *std::max_element(writer_pcts.begin(),
+                                                writer_pcts.end()));
+    std::printf(
+        "libuv_steal steal_pct_median=%.2f steal_pct_max=%.2f\n",
+        median(steal_pcts),
+        steal_pcts.empty() ? -1.0
+                           : *std::max_element(steal_pcts.begin(),
+                                               steal_pcts.end()));
 
     const std::size_t throughput_end_consumed = ctx.consumed.load(std::memory_order_acquire);
     std::vector<double> latency_us;
