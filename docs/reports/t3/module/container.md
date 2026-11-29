@@ -825,6 +825,8 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 
 ## 自适应后端缝合：`flat_map`（小表）→ Boost FCA（大表）（2026-11-30，HEAD `5ae620a`）
 
+> **后续决策（同日）**：本节的自适应双后端已被删除，最终为 Boost FCA 单后端，见文末「最终选择」节。
+
 > **本节取代上文「统一入口接入：`adaptive_map`」的 `robin_hood_map` 大表后端与 128 Ki 阈值**：
 > `robin_hood_map` 在 100k 公平口径 4.31×，无法满足四档 ≤1.1×；Boost FCA 100k 0.87×、1M 0.68×。
 > 环境：WSL2 / AMD Ryzen 9 8945HX（L2 1 MiB/核、L3 32 MiB）、g++ 13.3、`-std=c++17 -O2 -DNDEBUG`、
@@ -899,3 +901,60 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
   非标准保证；若换非标准布局的 pair 实现会在编译期失败而不是静默错误；
 - Boost 是系统头（1.83）未 vendor，无 Boost 环境需回退（`boost_backend.hpp` 是唯一切换点）；
 - 只测 `uint64_t → uint64_t` 与 `int → int`；字符串 key 未做四档 A/B。
+
+## 最终选择：Boost FCA 单后端（2026-11-30，`8e8257e` 之后）
+
+> **决策**：删除上一节的自适应双后端（flat 小表 + FCA 大表 + 64 Ki 迁移），`UnifiedMap` 直接
+> 别名到 `fca_map`（`boost::unordered_flat_map`）。理由：自适应 10k 1.13× 的瓶颈是自研 flat
+> 后端本身 1.16×、无法通过调阈值修复；纯 FCA 四档 **1.00/0.99/0.86/0.65** 全达标，且删除
+> 64 Ki 迁移、双迭代器包装、`pair<K,V> ↔ pair<const K,V>` 布局兼容转换等复杂度与失效面。
+> 环境：WSL2 / AMD Ryzen 9 8945HX、g++ 13.3、`-std=c++17 -O2 -DNDEBUG`、`taskset -c 2`；
+> 5 轮，每轮前 `cat /proc/loadavg`（**0.30 / 0.30 / 0.35 / 0.41 / 0.45**，均 <1.5）；
+> 复跑：`bash bench/container/run_adaptive_4way.sh`（日志 `.build-stitch-cnt/final_4way.log`）。
+
+### 四档 A/B（5 轮中位，ns/op；CV = 5 轮总体标准差/均值）
+
+**公平口径 `findshuf`**（验收口径）：
+
+| n | UnifiedMap | std | 纯 flat | 纯 FCA | **unified/std** | flat/std | fca/std | unified vs fca |
+|---|---|---|---|---|---|---|---|---|
+| 1 000 | 1.404 | 1.472 | 1.582 | 1.406 | **0.95** ✅ | 1.07 | 0.96 | -0.1% |
+| 10 000 | 1.552 | 1.614 | 1.754 | 1.543 | **0.96** ✅ | 1.09 | 0.96 | +0.6% |
+| 100 000 | 2.393 | 2.770 | 4.177 | 2.365 | **0.86** ✅ | 1.51 | 0.85 | +1.2% |
+| 1 000 000 | 13.339 | 21.256 | 16.272 | 13.163 | **0.63** ✅ | 0.77 | 0.62 | +1.3% |
+
+CV（unified/std/flat/fca）：1k 2.9/3.7/2.7/2.6%、10k 2.6/1.2/0.5/0.1%、100k 0.5/0.2/1.2/1.5%、
+1M 11.6/4.4/2.6/6.4%（1M 首轮冷启动拉高 CV，中位稳定）。
+
+- **四档全部 ≤1.1×（0.95/0.96/0.86/0.63），10k 由自适应的 1.13× 降到 0.96×**；
+- `unified` 与 `fca` 差异 ≤1.3%（噪声内）→ **别名层零开销**，不再需要包装/内联技巧；
+- 历史 FCA 数据复现：100k 0.87× → 本轮 0.86×；1M 0.68× → 0.63×（同口径、同 key 类型）。
+
+**顺序口径 `find`**（查找序 = 插入序，std 吃节点预取红利，仅参考）：
+1k 0.89×、10k 0.96×、100k 1.13×、1M 3.38×（std 1M 顺序 3.75 ns vs 公平 21.26 ns，5.7× 预取红利）。
+
+**未命中 `miss`**：0.37/0.36/0.35/0.08×，FCA 的 1 次桶访问在 miss 路径优势最大。
+
+### 接口与自测
+
+- `UnifiedMap<K,V,Hash,Eq>` = `fca_map<K,V,Hash,Eq>`，零包装层；`value_type = pair<const K,V>`，
+  key 不可改写、`it->second` 可写；`find/insert/erase/iterate/clear/reserve/rehash` 语义与
+  Boost 一致（`erase(iterator)` 返回后继）；
+- 默认哈希 `std::hash<K>`（与旧统一入口一致；Boost 默认 `boost::hash<K>` 对整数等价）；
+- `tests/container/unified_map_selftest.cpp`：**checks=181 602 failures=0**（Release `-O2` 与
+  ASan+UBSan `-O1 -g` 两档均 0 failures、sanitizer 无报告）；覆盖空表/插入/重复/operator[]/
+  insert_or_assign/try_emplace/find/contains/count/erase(key)/erase(iterator)/iterate/clear/
+  reserve/rehash/100k 大表/字符串 key/const 视图/20 000 步随机对照 std；
+- 编译期锚点：`UnifiedMap<int,int> == boost::unordered_flat_map<int,int,std::hash<int>,…>`、
+  `value_type == pair<const int,int>`、迭代器 `first` 为 `const int&` / `second` 为 `int&`；
+- **变异**：`boost_backend.hpp` 的 `fca_map` → `std::unordered_map`：selftest **编译红**
+  （`static assertion failed: UnifiedMap must alias boost::unordered_flat_map (Boost FCA)`），
+  100k 公平口径 `unified/std` 由 **0.69–0.71 → 0.97–1.00**、绝对 ns 2.45–2.62 → 2.88–3.02
+  （**红**）；还原 → **0.70–0.71（绿）**；复跑 `bench/container/mutation_check.cpp`。
+
+### 未做 / 风险
+
+- 无包装层，`GO2CPP_UNIFIED_FORCE_INLINE` 宏保留但当前不参与任何调用；将来若重新引入包装层
+  必须给 `find/end` 加该属性（双后端时代实测不加时 1M 23.3 ns vs 14.8 ns）；
+- Boost 是系统头（1.83）未 vendor，无 Boost 环境需回退（`boost_backend.hpp` 唯一切换点）；
+- 只测 `uint64_t → uint64_t` 与 `int → int`；字符串 key 只做功能自测，未做四档 A/B。

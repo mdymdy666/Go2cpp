@@ -56,12 +56,9 @@ const std::vector<int>& MissKeysFor(int n) {
     return keys;
 }
 
-bool IsLarge(const go2cpp::container::UnifiedMap<int, int>& map) {
-    return map.is_large_mode();
-}
 template <typename M>
 bool IsLarge(const M&) {
-    return false;
+    return false;  // 单后端后无 large 模式
 }
 
 template <typename Map>
