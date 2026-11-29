@@ -11,7 +11,8 @@
 # 不影响四个 /proc 采集器。
 
 option(GO2CPP_BUILD_OS_MONITOR_TESTS "Build go2cpp::os::monitor tests" ON)
-option(GO2CPP_ENABLE_EBPF "Compile and embed the eBPF programs" ON)
+option(GO2CPP_ENABLE_EBPF
+    "Compile and embed the eBPF programs (pulls in libbpf and libelf)" OFF)
 
 set(GO2CPP_MONITOR_EBPF_AVAILABLE OFF)
 if (GO2CPP_ENABLE_EBPF)
