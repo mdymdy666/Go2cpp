@@ -1085,6 +1085,186 @@ void ScenarioBackpressure() {
     std::printf("[scenario] 背压限流: total=%d bad=%d\n", kTotal, bad.load());
 }
 
+
+// ---------------------------------------------------------------------------
+// 批量 API（M1/M2）：一次 CAS 预留多槽、部分批、关闭排空、等待者回退
+// ---------------------------------------------------------------------------
+
+/// @brief `Channel<T, Cap>` 批量收发：FIFO、部分批、满/空、关闭排空、空指针。
+void TestChannelBatchBasic() {
+    std::printf("[test] TestChannelBatchBasic\n");
+    std::fflush(stdout);
+    Channel<int, 8> channel;
+    const int input[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    CHECK(channel.TrySendBatch(input, 5) == 5U);
+    CHECK(channel.Len() == 5U);
+    // 只剩 3 个空位：部分批必须如实返回 3，且不丢已提交前缀。
+    CHECK(channel.TrySendBatch(input + 5, 7) == 3U);
+    CHECK(channel.Len() == 8U);
+    CHECK(channel.TrySendBatch(input, 1) == 0U);
+    int out[8] = {};
+    CHECK(channel.TryRecvBatch(out, 8) == 8U);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(out[i] == i);
+    }
+    CHECK(channel.Len() == 0U);
+    CHECK(channel.TryRecvBatch(out, 8) == 0U);
+    // 关闭后先排空缓冲，再返回 0；关闭态批量发送拒绝新值。
+    CHECK(channel.TrySendBatch(input, 4) == 4U);
+    channel.Close();
+    CHECK(channel.TrySendBatch(input, 4) == 0U);
+    CHECK(channel.TryRecvBatch(out, 8) == 4U);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(out[i] == i);
+    }
+    CHECK(channel.TryRecvBatch(out, 8) == 0U);
+    CHECK(channel.IsClosed());
+    // 空指针 / 0 条：无操作，不 UB。
+    CHECK(channel.TrySendBatch(nullptr, 4) == 0U);
+    CHECK(channel.TryRecvBatch(out, 0) == 0U);
+}
+
+/// @brief 有阻塞接收者时批量发送回退逐条交接；Cap==0 无接收者返回 0。
+void TestChannelBatchFallback() {
+    std::printf("[test] TestChannelBatchFallback\n");
+    std::fflush(stdout);
+    Channel<int, 0> rendezvous;
+    const int values[3] = {10, 11, 12};
+    CHECK(rendezvous.TrySendBatch(values, 3) == 0U);
+    CHECK(rendezvous.TryRecvBatch(nullptr, 3) == 0U);
+
+    Channel<int, 4> channel;
+    std::atomic<bool> started{false};
+    std::thread receiver([&] {
+        started.store(true, std::memory_order_release);
+        int value = -1;
+        CHECK(channel.Recv(value) == FastStatus::kOk);
+        CHECK(value == 10);
+    });
+    while (!started.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    // 给接收者时间 park（命中回退分支）；即使未 park，语义也必须成立。
+    std::this_thread::sleep_for(20ms);
+    CHECK(channel.TrySendBatch(values, 3) == 3U);
+    receiver.join();
+    // 接收者只取走 1 条，剩余 2 条必须仍在环内且 FIFO。
+    CHECK(channel.Len() == 2U);
+    int out[3] = {};
+    CHECK(channel.TryRecvBatch(out, 3) == 2U);
+    CHECK(out[0] == 11);
+    CHECK(out[1] == 12);
+}
+
+/// @brief SPSC 批量收发：满/空边界、关闭排空、FIFO。
+void TestSpscBatch() {
+    std::printf("[test] TestSpscBatch\n");
+    std::fflush(stdout);
+    FastSpscChannel<int, 16> channel;
+    int input[20] = {};
+    for (int i = 0; i < 20; ++i) {
+        input[i] = i;
+    }
+    CHECK(channel.TrySendBatch(input, 12) == 12U);
+    CHECK(channel.Len() == 12U);
+    CHECK(channel.TrySendBatch(input, 10) == 4U);
+    CHECK(channel.Len() == 16U);
+    CHECK(channel.TrySendBatch(input, 1) == 0U);
+    int out[20] = {};
+    CHECK(channel.TryRecvBatch(out, 4) == 4U);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(out[i] == i);
+    }
+    CHECK(channel.TryRecvBatch(out, 20) == 12U);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(out[i] == 4 + i);
+    }
+    // 第二批只入环了 0..3（容量 16，前 12 条占满），FIFO 接在 4..11 之后。
+    for (int i = 0; i < 4; ++i) {
+        CHECK(out[8 + i] == i);
+    }
+    // 关闭后先排空再返回 0。
+    CHECK(channel.TrySendBatch(input, 3) == 3U);
+    channel.Close();
+    CHECK(channel.TrySendBatch(input, 3) == 0U);
+    CHECK(channel.TryRecvBatch(out, 20) == 3U);
+    CHECK(channel.TryRecvBatch(out, 20) == 0U);
+    CHECK(channel.IsClosed());
+}
+
+/// @brief 4 生产者 × 5000 条 + 2 消费者批量取：总数与和守恒，无丢/重。
+void TestChannelBatchConcurrent() {
+    std::printf("[test] TestChannelBatchConcurrent\n");
+    std::fflush(stdout);
+    constexpr int kProducers = 4;
+    constexpr int kPerProducer = 5000;
+    constexpr int kTotal = kProducers * kPerProducer;
+    Channel<int, 64> channel;
+    std::atomic<int> received_count{0};
+    std::atomic<long long> received_sum{0};
+    std::atomic<bool> producers_done{false};
+    std::vector<std::thread> producers;
+    producers.reserve(kProducers);
+    for (int p = 0; p < kProducers; ++p) {
+        producers.emplace_back([&channel, p] {
+            std::vector<int> buffer(64);
+            for (int i = 0; i < 64; ++i) {
+                buffer[static_cast<std::size_t>(i)] = p * kPerProducer + i;
+            }
+            int sent = 0;
+            while (sent < kPerProducer) {
+                int chunk = kPerProducer - sent;
+                if (chunk > 64) {
+                    chunk = 64;
+                }
+                std::size_t n = channel.TrySendBatch(
+                    buffer.data(), static_cast<std::size_t>(chunk));
+                if (n == 0) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                sent += static_cast<int>(n);
+                for (int i = 0; i < chunk; ++i) {
+                    buffer[static_cast<std::size_t>(i)] = p * kPerProducer + sent + i;
+                }
+            }
+        });
+    }
+    std::vector<std::thread> consumers;
+    consumers.reserve(2);
+    for (int c = 0; c < 2; ++c) {
+        consumers.emplace_back([&] {
+            std::vector<int> buffer(64);
+            for (;;) {
+                std::size_t n = channel.TryRecvBatch(buffer.data(), buffer.size());
+                for (std::size_t i = 0; i < n; ++i) {
+                    CHECK(buffer[i] >= 0 && buffer[i] < kTotal);
+                    received_count.fetch_add(1, std::memory_order_relaxed);
+                    received_sum.fetch_add(buffer[i], std::memory_order_relaxed);
+                }
+                if (n != 0) {
+                    continue;
+                }
+                if (producers_done.load(std::memory_order_acquire) &&
+                    channel.Len() == 0) {
+                    break;
+                }
+                std::this_thread::yield();
+            }
+        });
+    }
+    for (auto& thread : producers) {
+        thread.join();
+    }
+    producers_done.store(true, std::memory_order_release);
+    for (auto& thread : consumers) {
+        thread.join();
+    }
+    CHECK(received_count.load() == kTotal);
+    CHECK(received_sum.load() ==
+          static_cast<long long>(kTotal) * (kTotal - 1) / 2);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1118,6 +1298,10 @@ int main(int argc, char** argv) {
     TestFastChannelMpmc();
     TestFastChannelCloseWakesAll();
     TestSpscThreads();
+    TestChannelBatchBasic();
+    TestChannelBatchFallback();
+    TestSpscBatch();
+    TestChannelBatchConcurrent();
     TestRandomSingleThread();
     TestRandomMultiThreadTry();
     if (!thread_only) {
