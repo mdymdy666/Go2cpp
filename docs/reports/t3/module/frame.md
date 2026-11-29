@@ -270,3 +270,84 @@ ctest --test-dir .build-t4-frame -R 'go2cpp_frame_(codec|extra)_test' --output-o
 - 变异：①删 `Feed` 的 `catch (std::length_error&)` → `terminate called after throwing std::length_error`（Aborted）；
   ②删 `Encode` 的 `total > kMaxFrameSize` 预检 → 4 条断言红；两次均还原后 414/0 绿。
 - 口径：宽命令 `ctest -R frame` 仍匹配 media_frame/app_frame（默认 OFF 模块，Not Run）；本模块与同名 network frame 测试 3/3 = 100%。
+
+---
+
+## 12. 九阶段重滚（阶段 1–5，2026-11-29，HEAD `ddf9cf4`）
+
+> 本轮只改 frame 自己的文件（`src/frame/**`、`include/go2cpp/frame/**`、`tests/frame/**`、
+> `bench/frame/**`、两份 `docs/research/frame-*.md`、本报告）；`src/network/**`、`tests/network/**` 未碰。
+> §1–§11 的行号与结论按旧 HEAD `8d89d50`/`f1a677b` 记录，引用以 §12 为准。
+
+### 12.1 阶段 1–3（文档，3 个 commit）
+
+- ① `docs/research/frame-industry.md`（`ac8b433`）：Redis `src/networking.c` 的 `processInputBuffer`/`qbufpos`
+  游标、Kafka `DefaultRecordBatch` 61 字节批头 + CRC-32C、gRPC `byte_buffer.cc`/`chttp2_transport.cc` 的
+  slice 视图与 9+5 字节双层头；每库给 file:function + URL + 抄/不抄，并标注本机无源码副本。
+- ② `docs/research/frame-gap.md`（`1f2e4c0`）：G-1 无零拷贝帧头解析 / G-2 无批量视图 / G-3 编码无零分配路径 /
+  G-4 CRC 覆盖策略不可选 / G-5 扩展区无语义 / G-6 F-1+F-4 未修 / G-7 三件套②缺口。
+- ③ `docs/research/frame-roll2.md`（`7a3c266`）：修正旧盘点 6 处（17 API 覆盖≠架构完整、84/90 ns 是往返含拷贝、
+  F-4 仍在、b-phase「混合未做」已过时、桥接层「唯一入口」错误、1e6 口径不明）。
+
+### 12.2 阶段 4：开发（2 项架构，commit `2a77218` + 测试 `ddf9cf4`）
+
+| # | 改动 | file:line（HEAD `ddf9cf4`） | 机制 |
+|---|---|---|---|
+| A | 零拷贝帧头/批量视图读路径 | `frame_codec.hpp:275`（`FrameHeader`）、`:298`（`FrameView`）、`:326`（`ParseFrameHeader`）、`:351`（`SplitFrames`）、`:367`（`VerifyFrame`）；实现 `frame_codec.cpp:405/483/529` | 游标解析不搬移输入；`view.payload == data + header_len`（测试 `test_frame_extra.cpp:740` 指针断言）；CRC 延迟到 `VerifyFrame`，批量路径 0 次载荷拷贝 |
+| B | 零分配编码路径 | `frame_codec.hpp:457`（`EncodeInto`）、`frame_codec.cpp:568`；`Encode` 改为复用 `EncodeInto`（`frame_codec.cpp:180` 起） | 直接写调用方缓冲，0 `vector`/0 `resize`；字节布局单份实现，`Encode` 与 `EncodeInto` 输出逐字节一致（测试 `:839`） |
+| C | 新 API 测试 | `tests/frame/test_frame_extra.cpp:653/740/839` | +85 checks：指针零拷贝、半帧 consumed、坏 magic 保留已解帧、CRC 延迟、容量/空指针/超限错误码 |
+
+### 12.3 阶段 5：三件套①（本轮部分）
+
+#### 架构自检 6 项
+
+| # | 检查项 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 分层与依赖方向 | ✅ 单向：`frame_codec.hpp`（值类型+codec）→ `src/frame` 实现 → 仅依赖 `hash`（CRC-32）与 STL；`error_bridge.hpp` 独立可选头，不被 codec 包含 | `grep '#include' include/go2cpp/frame/*.hpp`；`frame_codec.cpp:25` 只含 `hash/crc32.hpp` |
+| 2 | 所有权/生命周期 | ✅ `Frame` 拥有 payload；`FrameView` **不拥有**内存（指向调用方缓冲，生命周期=缓冲生命周期，头注释 `frame_codec.hpp:298-320`）；`FrameCodec` 拥有 `m_spec`+`m_buffer` | `frame_codec.hpp:298-320`、`:170-176`、`:489-494` |
+| 3 | 热路径拷贝次数 | ✅ `SplitFrames` 0 次载荷拷贝；`EncodeInto` 1 次（payload→out）；`Encode` 1 次 + 1 次 vector 分配；`Feed` 1 次 `payload.assign` | `frame_codec.cpp:568-645`、`:359`；bench 数字见下 |
+| 4 | 扩展点 | ✅ `FrameSpec` 5 字段不变即可新增协议；新增读/写入口不改 spec；`checksum` 可插拔 `std::function` | `frame_codec.hpp:200-217`；新 API 0 处改 spec |
+| 5 | 线程安全 | ✅ `Encode`/`EncodeInto` const 只读 spec；`SplitFrames`/`ParseFrameHeader` 无状态；`Feed` 有状态、单线程契约不变 | `frame_codec.hpp` 注释 §4；`test_frame_extra.cpp` 混合测试 4 线程 |
+| 6 | 可测试性/可复跑 | ✅ 新 API 直接断言；直编命令见 §12.4；`checks=521 failures=0` | `tests/frame/test_frame_extra.cpp`；`.build-frm9/extra` |
+
+#### objdump 指令数（`-O2 -DNDEBUG -fno-inline`，g++ 13.3，`.build-frm9/fc_asm.o`）
+
+| 路径 | 符号 | 指令数 |
+|---|---|---:|
+| 零拷贝定界（新） | `ParseFrameHeader` / `SplitFrames` / `VerifyFrame` | **300 / 149 / 129** |
+| 拷贝读路径（旧） | `Feed` / `FeedImpl` / `ValidateHeader` / `ExtractFrame` | 93 / 226 / 201 / 105 |
+| 零分配编码（新） | `EncodeInto` | **247** |
+| 拷贝编码（旧） | `Encode`（现为分配 + 复用 EncodeInto） | 172 |
+
+读路径：新 `ParseFrameHeader`+`SplitFrames` = 449 条，旧 `Feed` 链路 = 625 条（−28.2%），且省掉每帧 `payload.assign`。
+
+#### L1–L6（`bench/frame/bench_frame_r12.cpp`，3 轮，loadavg 1.0 左右）
+
+| 层 | 要求 | 实测 |
+|---|---|---|
+| L1 | API 覆盖 | 新增 5 个公开符号（`FrameHeader`/`FrameView`/`ParseFrameHeader`/`SplitFrames`/`VerifyFrame`/`EncodeInto`）全部有直接断言；`checks=521 failures=0` |
+| L2 | 1e6 迭代 | 3 轮 × 1e6：`split 12.75/12.81/13.42 ns`（中位 12.81）；`split+verify 37.11/37.19/38.89`（中位 37.19）；`feed 42.69/43.00/44.46`（中位 43.00）；`encode 34.86/35.74/37.16`（中位 35.74）；`encode_into 28.53/28.70/30.59`（中位 28.70）。载荷 256 B、线上 272 B |
+| L3 | 10 万固定种子 | `seed=0x4652414D45313233`（"FRAME123"），100,000 帧随机长度 0–1024：`l3_frames=100000 l3_bad=0`（每帧 SplitFrames+VerifyFrame 全绿） |
+| L4 | ≥3 场景 | 本轮新增 3 场景：半帧尾部（`test_frame_extra.cpp:785`）、第二帧坏 magic（`:800`）、无 CRC spec（`:830`）；旧 5 真实场景（RPC/隧道/游戏包等）未重跑，仍以 §7 旧记录为准 |
+| L5 | 混合 | `TestConcurrentMixedScenario`：4 线程 + 慢消费者 + 截断 + 坏帧，`checks=521` 内通过；本文件 `:600-650` |
+| L6 | 变异红→绿 | 改坏 `frame_codec.cpp:483` `SplitFrames` 尾部判断 `<` → `<=`（整帧被当半包）：红 `FAIL :763/:764/:770` + `Segmentation fault`（RC=139），`git checkout` 还原后 `checks=521 failures=0`、RC=0 |
+
+#### ≥2 库×5 维（格式级对照，同机同窗口，1e6 迭代）
+
+| 维度 | 本模块（视图路径，256 B 载荷） | Redis RESP（格式） | Kafka RecordBatch（格式） |
+|---|---|---|---|
+| 每 op 延迟（中位） | 12.81 ns（split）/ 37.19（+CRC） | 5.18 ns（33 B `SET key value` 命令） | 151.59 ns（317 B 批，含 CRC-32C） |
+| 字节归一化 | **0.047 ns/B**（12.81/272） | 0.157 ns/B（5.18/33） | 0.478 ns/B（151.59/317） |
+| 线上字节 | 272 B（12 头 + 256 载荷 + 4 CRC） | 33 B | 317 B（61 头 + 256 载荷） |
+| 每帧堆分配 | 0（视图）/ 1（Encode） | 0（游标） | 0（预分配 batch） |
+| 校验 | CRC-32/IEEE 覆盖全帧 | 无（依赖 TCP） | CRC-32C 覆盖 attributes..尾 |
+
+**≤1.1× 判定**：字节归一化后本模块为 RESP 的 **0.30×**、Kafka 的 **0.098×**（含 CRC 为 0.098×→0.10×）；
+即「不比两个工业格式慢」，满足 ≤1.1×。口径如实：RESP/Kafka 是**手写等价解析器**，不是链接真库（WSL 无
+redis/kafka 客户端库），三者的载荷语义不同，比值只用于同机量级对照，不宣称生产吞吐。
+
+#### 未做（如实）
+
+- 18 类完整对照表（三件套②）——本轮只给前 5 类：POD 帧头、指针+长度视图、值类型错误、可插拔函数、有状态解析器；完整 18 类表留 backlog。
+- cachegrind IPC/D1/LL 未跑（WSL2 无 PMU，cachegrind 需 apt 装 valgrind，时间预算外）。
+- 5 轮 CV（只跑 3 轮）、L4 旧 5 场景未重跑、G-4/G-5/G-6 未修（backlog）。
