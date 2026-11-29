@@ -45,6 +45,9 @@
 #include <cstring>
 #include <ctime>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -563,6 +566,101 @@ private:
     std::string m_buffer;  ///< 待批量写出的文本；Write 追加，刷新时 swap 到局部变量
     std::chrono::steady_clock::time_point m_last_flush;  ///< 上次刷新时间；ShouldFlushLocked 比较，刷新后更新
     std::atomic<std::size_t> m_flush_count{0};  ///< 累计刷新批次数；FlushBatch 递增，诊断接口读取
+};
+
+/**
+ * @brief 异步批量写装饰器：生产线程只入队，后台线程合并写底层 Sink。
+ *
+ * ## 定位
+ * `BufferedSink` 是**同步**批量：写日志的线程自己刷盘。本类把「封批 + 写底层」
+ * 移到专用线程，业务线程的 `Write` 只做一次 `append` + 条件变量通知，慢磁盘 /
+ * 慢下游不会阻塞业务。对应 spdlog 的 `async_logger`，但格式化仍在前端完成
+ * （`LogItemWorker::Submit` 先 `FormatTo`，再把文本交给本类）。
+ *
+ * ## 状态机
+ * 空 -> 累积中 -> 就绪（>= `batch_bytes` / 定时 / `Flush`）-> 写出中 -> 空；
+ * 容量满时按 `OverflowPolicy` 阻塞或丢弃。状态转化表见 `logging.md §11.2`。
+ *
+ * ## 不变量
+ * - 持 `m_mutex` 期间**绝不做 IO**；所有底层调用在 `m_io_mutex` 内、锁外执行；
+ * - `Flush()` 是屏障：返回时此前所有 `Write` 都已交给底层并已 `Flush`；
+ * - 析构先 drain 再 join，不丢尾部；不抛异常；
+ * - 批量写后 `LogRecord` 上下文只保留 `level`/`timestamp_ms`（同 `BufferedSink`
+ *   的 `WriteRaw` 限制）；依赖完整字段的 Sink 不要包本类。
+ */
+class AsyncSink final : public LogSink {
+public:
+    /** @brief 队列满时的策略。 */
+    enum class OverflowPolicy : std::uint8_t {
+        kBlock,      ///< 生产者等待空间，不丢日志（默认）
+        kDropNewest, ///< 丢弃新记录并计入 dropped()，生产者零阻塞
+    };
+
+    /** @brief 异步批量配置。 */
+    struct Config {
+        std::size_t capacity_bytes{1u << 20};  ///< 未写字节配额；0 = 无界
+        std::size_t batch_bytes{64 * 1024};    ///< 单批目标字节数（0 按 64 KiB 处理）
+        std::chrono::milliseconds flush_interval{50};  ///< 定时封批间隔
+        OverflowPolicy overflow{OverflowPolicy::kBlock};  ///< 满了怎么办
+    };
+
+    /**
+     * @brief 创建异步装饰器并启动后台线程。
+     * @param inner 实际写入目标，不能为空。
+     * @param config 队列/批量配置。
+     */
+    AsyncSink(LogSink::ptr inner, Config config);
+    /// @brief 停止后台线程前 drain 全部缓冲（不丢尾部）。
+    ~AsyncSink() override;
+
+    AsyncSink(const AsyncSink&) = delete;
+    AsyncSink& operator=(const AsyncSink&) = delete;
+
+    /// @brief 只入队；达批量阈值时唤醒后台线程。
+    void Write(const LogRecord& record, std::string_view formatted) override;
+    /// @brief 屏障刷新：返回即此前记录已写到底层并已 Flush。
+    void Flush() override;
+    /// @brief 先屏障刷新，再串行转发到底层。
+    bool Reopen() override;
+
+    // ---- 诊断（测试与运行时观测用）----
+    /** @brief 因队列满被丢弃的记录数。 */
+    std::uint64_t dropped() const;
+    /** @brief 对底层 `Write` 的调用次数（批量度 = 写入行数 / 本值）。 */
+    std::uint64_t batches() const;
+    /** @brief 已完成的下层 Flush 次数。 */
+    std::uint64_t flushes() const;
+    /** @brief 当前未写字节数（缓冲 + 待写批次）。 */
+    std::size_t pending_bytes() const;
+    /** @brief 当前配置。 */
+    const Config& config() const noexcept { return m_config; }
+
+private:
+    /// 一个待写批次；`flush_requests` 记录它覆盖了几次 Flush 屏障。
+    struct Batch {
+        std::string bytes;
+        std::uint32_t flush_requests{0};
+    };
+    /// 后台线程主循环：等唤醒 -> 封批 -> 合并 -> 锁外写 -> 回收容量。
+    void WorkerLoop();
+
+    LogSink::ptr m_inner;  ///< 底层 Sink；构造后不变
+    Config m_config;       ///< 配置快照；构造时校准，运行期只读
+    mutable std::mutex m_mutex;  ///< 保护队列/缓冲/统计；持锁不做 IO
+    std::mutex m_io_mutex;       ///< 串行化对 m_inner 的 Write/Flush/Reopen
+    std::condition_variable m_work_cv;   ///< 有批次/停止时唤醒后台线程
+    std::condition_variable m_space_cv;  ///< 批次写出后唤醒阻塞的生产者
+    std::condition_variable m_idle_cv;   ///< Flush 屏障等待
+    std::deque<Batch> m_batches;  ///< 已封批、待写队列
+    std::string m_buffer;         ///< 当前累积缓冲（未达阈值）
+    std::size_t m_pending_bytes{0};  ///< m_buffer + m_batches 的字节总数
+    bool m_stopping{false};       ///< 析构已开始；生产/等待方据此退出
+    std::uint64_t m_dropped{0};          ///< 丢弃计数
+    std::uint64_t m_batches_written{0};  ///< 底层 Write 调用计数
+    std::uint64_t m_flush_requests{0};   ///< 累计 Flush 屏障请求数
+    std::uint64_t m_flushes_done{0};     ///< 已完成屏障数；< 请求数时 Flush 等待
+    LogRecord m_last_record;  ///< 只保留 level/timestamp_ms，供批量写上下文
+    std::thread m_thread;     ///< 后台消费线程
 };
 
 /**

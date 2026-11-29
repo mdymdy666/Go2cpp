@@ -1586,4 +1586,211 @@ std::size_t BufferedSink::BufferedBytes() const noexcept {
     return m_buffer.size();
 }
 
+
+/**
+ * @brief 创建异步装饰器并启动后台线程。
+ *
+ * ## 步骤
+ * step1. 校准配置：`batch_bytes=0` 按 64 KiB，容量不得小于一批，间隔必须为正；
+ * step2. 底层为空是 API 误用：不启动线程，`Write` 直接丢弃（不让线程空转）；
+ * step3. 启动 `WorkerLoop`；构造完成后 `Write` 即可入队。
+ */
+AsyncSink::AsyncSink(LogSink::ptr inner, Config config)
+    : m_inner(std::move(inner)), m_config(config) {
+    if (m_config.batch_bytes == 0) m_config.batch_bytes = 64 * 1024;
+    if (m_config.capacity_bytes != 0 &&
+        m_config.capacity_bytes < m_config.batch_bytes) {
+        m_config.capacity_bytes = m_config.batch_bytes;
+    }
+    if (m_config.flush_interval.count() <= 0) {
+        m_config.flush_interval = std::chrono::milliseconds(50);
+    }
+    if (!m_inner) {
+        m_stopping = true;
+        return;
+    }
+    m_thread = std::thread([this] { WorkerLoop(); });
+}
+
+/**
+ * @brief 析构：置停止标志、唤醒后台线程、join；尾部由 `WorkerLoop` drain。
+ *
+ * ## 步骤
+ * step1. 持锁置 `m_stopping`（之后 `Write` 立即丢弃，不再增长队列）；
+ * step2. 唤醒所有等待者（工作线程 + 可能被容量阻塞的生产者）；
+ * step3. join；`WorkerLoop` 在批次为空且缓冲为空时退出，退出前再 Flush 一次。
+ */
+AsyncSink::~AsyncSink() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stopping = true;
+    }
+    m_work_cv.notify_all();
+    m_space_cv.notify_all();
+    if (m_thread.joinable()) m_thread.join();
+}
+
+/**
+ * @brief 生产路径：只把格式化文本追加到缓冲，达阈值才封批。
+ *
+ * ## 步骤
+ * step1. 持锁；已停止或底层为空则直接返回（不抛异常）；
+ * step2. 容量检查：超配额时按策略阻塞（等 `m_space_cv`）或丢弃（`m_dropped++`）；
+ *        单条大于容量的记录**不阻塞**，直接放行，避免永久等待；
+ * step3. `append` 一次 + 更新 `m_pending_bytes`/`m_last_record`；
+ * step4. 缓冲达到 `batch_bytes` 时整体移入批次队列并唤醒后台线程（锁外不做 IO）。
+ *
+ * ## 为什么 `m_last_record` 只拷两个标量
+ * `LogRecord` 含 4 个 `std::string`；异步路径每条都深拷贝会把生产开销翻倍。
+ * 内置 Sink 只用 `level`（Warn+ 立即刷）与 `timestamp_ms`，其余字段由
+ * `formatted` 承载；需要完整字段的 Sink 不应包本类（类注释已写明）。
+ */
+void AsyncSink::Write(const LogRecord& record, std::string_view formatted) {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_stopping || !m_inner) return;
+    const std::size_t size = formatted.size();
+    const bool oversize = m_config.capacity_bytes != 0 &&
+                          size > m_config.capacity_bytes;
+    if (!oversize && m_config.capacity_bytes != 0 &&
+        m_pending_bytes + size > m_config.capacity_bytes) {
+        if (m_config.overflow == OverflowPolicy::kDropNewest) {
+            ++m_dropped;
+            return;
+        }
+        m_space_cv.wait(lock, [this, size] {
+            return m_stopping || m_pending_bytes + size <= m_config.capacity_bytes;
+        });
+        if (m_stopping || (m_config.capacity_bytes != 0 &&
+                           m_pending_bytes + size > m_config.capacity_bytes)) {
+            ++m_dropped;
+            return;
+        }
+    }
+    m_buffer.append(formatted.data(), formatted.size());
+    m_pending_bytes += size;
+    m_last_record.level = record.level;
+    m_last_record.timestamp_ms = record.timestamp_ms;
+    if (m_buffer.size() >= m_config.batch_bytes) {
+        Batch batch;
+        batch.bytes.swap(m_buffer);
+        m_batches.push_back(std::move(batch));
+        m_work_cv.notify_one();
+    }
+}
+
+/**
+ * @brief Flush 屏障：把当前缓冲封批并等待后台线程处理到本次请求。
+ *
+ * ## 步骤
+ * step1. 持锁把缓冲（可能为空）封成一个带 `flush_requests=1` 的批次；
+ * step2. `target = ++m_flush_requests`，唤醒后台线程；
+ * step3. 等 `m_flushes_done >= target`；后台线程写完该批后在锁外调用底层
+ *        `Flush`，再回锁累加 `m_flushes_done` 并通知，因此本函数返回即已落盘。
+ *
+ * 空缓冲也入队是刻意的：屏障需要一个可被后台线程观察到的「到此为止」标记。
+ */
+void AsyncSink::Flush() {
+    if (!m_thread.joinable()) return;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    Batch batch;
+    batch.bytes.swap(m_buffer);
+    batch.flush_requests = 1;
+    m_batches.push_back(std::move(batch));
+    const std::uint64_t target = ++m_flush_requests;
+    m_work_cv.notify_all();
+    m_idle_cv.wait(lock, [this, target] {
+        return m_flushes_done >= target || m_stopping;
+    });
+}
+
+/**
+ * @brief 先屏障刷新（保证此前数据已落盘），再串行转发 `Reopen` 到底层。
+ */
+bool AsyncSink::Reopen() {
+    Flush();
+    std::lock_guard<std::mutex> io(m_io_mutex);
+    return m_inner ? m_inner->Reopen() : false;
+}
+
+/// @brief 读丢弃计数（诊断）。
+std::uint64_t AsyncSink::dropped() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_dropped;
+}
+
+/// @brief 读底层 Write 调用次数（诊断/批量度）。
+std::uint64_t AsyncSink::batches() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_batches_written;
+}
+
+/// @brief 读已完成屏障数（诊断）。
+std::uint64_t AsyncSink::flushes() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_flushes_done;
+}
+
+/// @brief 读未写字节数（诊断）。
+std::size_t AsyncSink::pending_bytes() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_pending_bytes;
+}
+
+/**
+ * @brief 后台消费循环：定时/阈值封批 -> 合并多批 -> 锁外写 -> 回收容量。
+ *
+ * ## 步骤
+ * step1. 队列与缓冲都空且未停止时，按 `flush_interval` 定时等待；
+ *        `m_work_cv` 被阈值/Flush/停止唤醒时立即返回；
+ * step2. 停止且全部排空 -> 退出循环；退出前在 `m_io_mutex` 内再 Flush 一次；
+ * step3. 非空缓冲封成批次；把批次队列合并到 `4 * batch_bytes` 或队空；
+ *        合并时累加 `flush_requests` 并扣减 `m_pending_bytes`；
+ * step4. 锁外、`m_io_mutex` 内调用底层 `Write`（一次调用写整批）与 `Flush`；
+ * step5. 回锁累加 `m_flushes_done`，通知被容量阻塞的生产者与 Flush 等待者。
+ *
+ * ## 为什么合并上限是 4 批
+ * 无上限时，持续高吞吐会让单次 `Write` 的字符串无限增长（拷贝成本与内存峰值
+ * 不可控）；4 批约 256 KiB，已足够摊薄 syscall，又能让 Flush 及时插入。
+ */
+void AsyncSink::WorkerLoop() {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    for (;;) {
+        if (m_batches.empty() && m_buffer.empty() && !m_stopping) {
+            m_work_cv.wait_for(lock, m_config.flush_interval);
+        }
+        if (m_stopping && m_batches.empty() && m_buffer.empty()) break;
+        if (!m_buffer.empty()) {
+            Batch batch;
+            batch.bytes.swap(m_buffer);
+            m_batches.push_back(std::move(batch));
+        }
+        if (m_batches.empty()) continue;
+        std::string text;
+        std::uint64_t flush_requests = 0;
+        const std::size_t coalesce_limit = m_config.batch_bytes * 4;
+        while (!m_batches.empty() && text.size() < coalesce_limit) {
+            Batch& front = m_batches.front();
+            text += front.bytes;
+            flush_requests += front.flush_requests;
+            m_pending_bytes -= front.bytes.size();
+            m_batches.pop_front();
+        }
+        const LogRecord record = m_last_record;
+        ++m_batches_written;
+        lock.unlock();
+        {
+            std::lock_guard<std::mutex> io(m_io_mutex);
+            if (!text.empty()) m_inner->Write(record, text);
+            if (flush_requests > 0) m_inner->Flush();
+        }
+        lock.lock();
+        if (flush_requests > 0) m_flushes_done += flush_requests;
+        m_space_cv.notify_all();
+        m_idle_cv.notify_all();
+    }
+    lock.unlock();
+    std::lock_guard<std::mutex> io(m_io_mutex);
+    if (m_inner) m_inner->Flush();
+}
+
 }  // namespace go2cpp::log
