@@ -979,6 +979,10 @@ loadavg 1.25 起测；绝对值含每包 FNV 对拍哈希，故高于历史 20.5
 - 环槽用 `seq & (capacity-1)` 做 `O(1)` 寻址，已被 10 场景对拍证明与 `std::map` 版本**逐包等价**
   （含迟到/乱序/32 位回绕）——因此迟到队列不依赖 `O(log n)` 结构，这不是物理必需。
 
+**变异**：把 `PopInternal` 的 `find(KeyOf(m_next_seq))` 改成 `find(KeyOf(m_next_seq + 1U))`（排序键偏移 1）
+→ `media_test_jitter_buffer` **17,646 checks / 43 failures**（10 个场景中 7 个的 hash/delivered/next_seq 不等，
+红）→ 还原 → **17,646 checks / 0 failures**（绿）。变异点即参考实现的「按期望序号取包」逻辑。
+
 ### 10.7 未做与风险（如实）
 
 | 项 | 状态 | 理由 |
