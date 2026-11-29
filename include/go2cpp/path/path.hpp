@@ -193,6 +193,46 @@ struct MatchResult final {
 };
 
 /**
+ * @brief 预编译的 shell 通配符模式：解析/校验一次，可重复匹配。
+ *
+ * @details 典型场景是 Glob 循环或路由表：同一模式对 N 个名字匹配时，不必
+ *          每次重扫模式。构造时把模式分成三类：
+ *          - 纯字面量（不含 `*?[\\`）：退化为一次 `string_view` 比较；
+ *          - 仅含 `*` 的字面量段（`*.cpp`、`src/*.h`）：按段做
+ *            前缀/后缀/不跨 `/` 的查找，避免逐字符回溯；
+ *          - 其它（`?`/`[...]`/转义）：回退到 `MatchChecked` 的通用算法。
+ *
+ *          模式非法（`[` 未闭合、`\\` 结尾）在构造时即确定，可用
+ *          `bad_pattern()` 查询；`Match()` 对非法模式返回 `{false, true}`。
+ *
+ * @note 与 `MatchChecked` 一样只认 `/` 作分隔符；Windows `Filepath` 的
+ *       「`\\` 不是转义符」语义请继续用 `Filepath::MatchChecked`。
+ */
+class CompiledPattern final {
+  public:
+    /// @brief 编译模式；非法模式不抛异常，构造后 `bad_pattern()==true`。
+    explicit CompiledPattern(std::string_view pattern);
+
+    /// @brief 用编译结果匹配 `name`；语义与 `MatchChecked(pattern, name)` 一致。
+    MatchResult Match(std::string_view name) const;
+
+    /// @brief 模式是否非法（构造时已判定）。
+    bool bad_pattern() const noexcept { return m_bad; }
+
+    /// @brief 原始模式（生命周期与本对象相同）。
+    std::string_view pattern() const noexcept { return m_pattern; }
+
+  private:
+    /// 快路径分类：字面量 / 仅含 `*` 的字面量段 / 通用算法。
+    enum class Kind : unsigned char { kLiteral, kGlob, kGeneral };
+
+    std::string m_pattern;               ///< 模式原文（拥有）
+    std::vector<std::string> m_literals; ///< 仅含 `*` 时按 `*` 切分的字面量段
+    Kind m_kind{Kind::kGeneral};         ///< 快路径分类
+    bool m_bad{false};                   ///< 构造时校验出的非法模式
+};
+
+/**
  * @brief shell 通配符匹配（`*`/`?`/`[...]`/`\\` 转义），`/` 不参与 `*`/`?` 的跨度。
  *
  * @details 语法与 Go `path.Match` 完全一致：

@@ -359,4 +359,91 @@ bool Match(std::string_view pattern, std::string_view name) {
     return MatchChecked(pattern, name).matched;
 }
 
+namespace {
+
+/// @brief 仅含 `*` 的模式：按字面量段匹配，`*` 不跨 `/`。
+/// @details 各段均为纯字面量，逐段「最早出现」贪心即最优：越早匹配，剩余
+///          空间越大，不会挤掉后面的段。分隔符检查保证 `*` 不吞 `/`。
+bool MatchStarOnly(std::string_view name,
+                   const std::vector<std::string>& literals) {
+    const std::string& first = literals.front();
+    if (name.size() < first.size() ||
+        name.compare(0, first.size(), first) != 0) {
+        return false;
+    }
+    std::size_t pos = first.size();
+    for (std::size_t i = 1; i + 1 < literals.size(); ++i) {
+        const std::string& lit = literals[i];
+        if (lit.empty()) {
+            continue;
+        }
+        const std::size_t idx = name.find(lit, pos);
+        if (idx == std::string_view::npos) {
+            return false;
+        }
+        // `*` 只能吞非 `/` 字节：字面量之前出现分隔符即失败。
+        if (name.find('/', pos) < idx) {
+            return false;
+        }
+        pos = idx + lit.size();
+    }
+    const std::string& last = literals.back();
+    if (name.size() < pos + last.size()) {
+        return false;
+    }
+    const std::size_t last_start = name.size() - last.size();
+    if (name.compare(last_start, last.size(), last) != 0) {
+        return false;
+    }
+    return name.find('/', pos) >= last_start;
+}
+
+}  // namespace
+
+CompiledPattern::CompiledPattern(std::string_view pattern)
+    : m_pattern(pattern) {
+    // 用空名字跑一遍通用算法：Go 的 failed 标志会在不匹配时继续扫完剩余
+    // 模式，因此这一步同时完成全模式语法校验（尾随 `*` 的早退与 Go 一致）。
+    const MatchResult probe =
+        detail::MatchWithSeparator(m_pattern, std::string_view{}, '/', true);
+    if (probe.bad_pattern) {
+        m_bad = true;
+        return;
+    }
+    if (m_pattern.find_first_of("?[\\") != std::string::npos) {
+        return;  // 需要 ?/字符类/转义：保留通用算法
+    }
+    m_literals.clear();
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t star = m_pattern.find('*', start);
+        if (star == std::string::npos) {
+            m_literals.push_back(m_pattern.substr(start));
+            break;
+        }
+        m_literals.push_back(m_pattern.substr(start, star - start));
+        start = star + 1;
+    }
+    m_kind = m_literals.size() == 1 ? Kind::kLiteral : Kind::kGlob;
+}
+
+MatchResult CompiledPattern::Match(std::string_view name) const {
+    MatchResult result{};
+    if (m_bad) {
+        result.bad_pattern = true;
+        return result;
+    }
+    switch (m_kind) {
+        case Kind::kLiteral:
+            result.matched = name == m_literals.front();
+            return result;
+        case Kind::kGlob:
+            result.matched = MatchStarOnly(name, m_literals);
+            return result;
+        case Kind::kGeneral:
+            return detail::MatchWithSeparator(m_pattern, name, '/', true);
+    }
+    return result;
+}
+
 }  // namespace go2cpp::path

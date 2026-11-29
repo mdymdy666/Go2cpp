@@ -917,6 +917,64 @@ void TestCrossPlatformPaths() {
             "跨平台归一口径", "pkg//sub/./x/../y.md");
 }
 
+/// @brief `CompiledPattern` 与 `MatchChecked` 的语义对拍 + 快路径用例。
+void TestCompiledPattern() {
+    struct CompiledCase final {
+        const char* pattern;
+        const char* name;
+        bool matched;
+        bool bad;
+    };
+    static const CompiledCase kCases[] = {
+        {"*.cpp", "file.cpp", true, false},
+        {"*.cpp", "file.h", false, false},
+        {"*.cpp", "a/b.cpp", false, false},
+        {"*.cpp", ".cpp", true, false},
+        {"src/*.h", "src/a.h", true, false},
+        {"src/*.h", "src/x/y.h", false, false},
+        {"src/*.h", "other/a.h", false, false},
+        {"*", "abc", true, false},
+        {"*", "a/b", false, false},
+        {"*", "", true, false},
+        {"a**b", "ab", true, false},
+        {"*/*.cpp", "a/b.cpp", true, false},
+        {"*/*.cpp", "a/b/c.cpp", false, false},
+        {"a?c", "abc", true, false},
+        {"[a-z]*", "hello", true, false},
+        {"a/b", "a/b", true, false},
+        {"a/b", "a/bc", false, false},
+        {"[", "x", false, true},
+        {"a[", "x", false, true},
+    };
+    for (const auto& c : kCases) {
+        const go2cpp::path::CompiledPattern compiled(c.pattern);
+        const go2cpp::path::MatchResult got = compiled.Match(c.name);
+        const go2cpp::path::MatchResult ref =
+            go2cpp::path::MatchChecked(c.pattern, c.name);
+        const std::string ctx = std::string(c.pattern) + " vs " + c.name;
+        CheckEq(got.matched ? "true" : "false", c.matched ? "true" : "false",
+                "CompiledPattern.matched", ctx);
+        CheckEq(got.bad_pattern ? "true" : "false",
+                c.bad ? "true" : "false", "CompiledPattern.bad_pattern", ctx);
+        CheckEq(compiled.bad_pattern() ? "true" : "false",
+                c.bad ? "true" : "false", "CompiledPattern.bad_pattern()", ctx);
+        CheckEq(got.matched ? "true" : "false",
+                ref.matched ? "true" : "false",
+                "CompiledPattern 对拍 matched", ctx);
+        CheckEq(got.bad_pattern ? "true" : "false",
+                ref.bad_pattern ? "true" : "false",
+                "CompiledPattern 对拍 bad_pattern", ctx);
+    }
+
+    // 1e6 次复用：结果必须与每次重新 Match 一致。
+    const go2cpp::path::CompiledPattern pattern("*.cpp");
+    std::size_t hits = 0;
+    for (int i = 0; i < 1000000; ++i) {
+        hits += pattern.Match("bench_file.cpp").matched ? 1 : 0;
+    }
+    Check(hits == 1000000, "CompiledPattern 1e6 复用结果一致");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -934,6 +992,7 @@ int main(int argc, char** argv) {
     TestSplitExtBaseDirTable();
     TestJoinTable();
     TestMatchTable();
+    TestCompiledPattern();
     TestIsAbs();
     TestRandomProperties();
     RunConformance();
