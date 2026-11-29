@@ -1,6 +1,6 @@
 # 大任务 1 未达标项审计（2026-11-30）
 
-> 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` 核对，不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，HEAD `4534ed0`（≥`4534ed0`）。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` 核对，不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `4534ed0`；写作期间并行提交 `e4ab1c1`（container 交错槽否决）、`ae3126c`（本文件 112 行版被并行提交）、`be6ef87`（本报告终稿）。
 > 性质：**只读**；未构建、未跑测试/bench、未改代码/测试/矩阵。开工 `git status --short`：`M include/go2cpp/container/flat_map.hpp`（他人）+ 2 个未跟踪文件，未触碰。
 > 方法：只转引现有报告数字并保留其时点；口径冲突一律显式标注，不把「有测试/有 CV/有对照」当作「15 项全过」。
 > 结论：严格按三件套 15 项，**0/32 全过**（`three-piece-audit-2026-11-29.md:71`）；按九阶段/D2 口径，**7 达标 + 9 接近 + 16（标题）/18（列表）部分**（`nine-stage-final-2026-11-30.md:10-12`，但合计 34，见 R3）。**大任务 1 尚未验收通过**。
@@ -56,7 +56,7 @@
 
 | 项 | 当前值 | 标准 | 归因 | 证据 |
 |---|---|---|---|---|
-| container find 100k/1M | **2.13× / 2.56×**（1k 1.02×、10k 1.15×） | ≤1.1× | C 超线 | `container.md:358-365` |
+| container find 100k/1M | **2.13× / 2.56×**（1k 1.03×、10k 1.13×；交错槽试验 4.93×/6.37× 已回退） | ≤1.1× | C 超线 | `container.md:358-365,393-461`；`52e50b5` |
 | container iterate | **0.81×** | ≤1.1× | 已达标 | `container.md:303` |
 | tunnel 延迟 p50 | **6.80 vs 1.44 ms（4.7×）** | ≤1.1×（或 ≤2×+计划） | C/D 口径待核 | `five-dim-acceptance-2026-11-27.md:29`；R7 |
 | bento 帧 | **2.61×**（对 protobuf；T2 记 2.68/2.52×） | ≤1.1×（D2 ≤2×+计划） | C 超线 | `three-piece-audit:38,94`；`t2-module-4dim-gap:44` |
@@ -111,7 +111,7 @@
 | # | 模块/项 | 当前值 vs 标准 | 归因 | 成本 | 建议 | 证据 |
 |---|---|---|---|---|---|---|
 | M1 | **7 个达标模块证据链**（net 最重） | 见 2.2；net 无九阶段节，network 仅 N1 | B 证据不足 | M | 必须修：把九阶段数字写回各模块报告；net 补 §9、network 补 L3/L4/L5/⑮ | `net.md:211-224`；`network.md:670-674` |
-| M2 | **container find 100k/1M** | 2.13×/2.56× vs ≤1.1× | C 超线 / A 未实装 | L | 必须修：按 `{ctrl,pad,value}` 单访问布局实装 + 变异 + 四档复测（报告已给方案） | `container.md:393-401` |
+| M2 | **container find 100k/1M** | 2.13×/2.56× vs ≤1.1×；交错槽 4.93×/6.37× 已回退 | C 超线 / A 试过否决 | L | 必须修：交错槽已否决（`52e50b5`），需新单访问方案（9–16 B/槽）+ 变异 + 四档复测；16 B 可能超 L3 | `container.md:393-461`；`e4ab1c1`/`52e50b5` |
 | M3 | **network 非 N1 证据** | ⑩⑪⑫⑮ 未做 | A 未做 | M | 必须修：10 万 seed、3 场景、混合、libuv 运行时 5 维；否则「达标」只有单点 | `network.md:670-674` |
 | M4 | **tunnel B2 credit 窗口** | 无按流 WINDOW_UPDATE；TODO 判 P1 | A 未做 / D 等级冲突 | M | 必须修（按用户/TODO 的 P1）：至少加会话级排队上限 + 拒绝新 OPEN；同时复核 P1/P2 等级 | `todo:47`；`tunnel.md:455,527`（报告判 P2/不修） |
 | M5 | **裁剪同步 A4–A9 + A10 复验** | json/error 已提交、hash 已验未跟踪；余 6 个 standalone 未同步 | A 未做 | L | 必须修（用户明确入 TODO）：A4–A9 逐 standalone 同步 + ctest，A10 whole-archive 复验；A2 报告需先提交 | `todo:6-19`；`dfaf577`/`e65bbea`；split 报告 |
@@ -139,7 +139,7 @@
 | R1 | 指定文件 `docs/reports/t3/t3-module-4dim-gap.md` **不存在** | 最接近 `t2-module-4dim-gap.md` / `t2-4dim-final-2026-11-29.md` | 确认是否改名/记错；本审计用 T2 两文件替代 |
 | R2 | 模块分母 **31/32/33/35** | 矩阵标题 31、汇总 32、表体 33；`module/*.md` 35 个（含 kv/rpc-roll9） | 终局前固定为 33 行（32 模块 + log），kv 归 storage |
 | R3 | nine-stage **7+9+18=34** | media 同时列「达标」与「接近」；kv 与 storage 重复 | 重算唯一模块集；media 标「SRTP 子项达标、整模块接近」 |
-| R4 | container 3.53×/3.04× | 最新 2.13–2.56× / iterate 0.81×；TODO B1/B2 仍是旧值 | 以 `container.md:358-365` 为准，更新 TODO |
+| R4 | container 3.53×/3.04× | 最新 1.03/1.13/2.13/2.56×、iterate 0.81×；交错槽 4.93/6.37× 已回退（`52e50b5`）；TODO B1/B2 仍旧值 | 以 `container.md:358-365,406-461` 为准，更新 TODO |
 | R5 | json dump 1.296× | 已 0.834–0.909×（`3d2dbd6`/`4534ed0`） | 关闭旧值；TODO B3 标完成 |
 | R6 | media jitter 1.793× | 已 0.513×/0.213×（`4c14c56`） | 关闭旧值；TODO B4 标完成 |
 | R7 | tunnel 延迟 6.80 vs 1.44 ms | 是否同为公网/本地？4.7× 超 D2 | 先核口径（同机/同窗口）再判必须修或可接受 |
@@ -152,5 +152,5 @@
 
 1. **S（先做，1 天内）**：M6 口径裁定 → 更新矩阵分母与 TODO 旧数字（R4–R6）→ storage/config/rd_net 低负载复测（A3）→ net/network 证据节（M1/M3 的文档部分）。
 2. **M（本周）**：tunnel B2 P1（M4，先定级）→ network L3/L4/L5/⑮（M3）→ hash/compress/kv/logging/media 的 ⑥⑦⑧⑨ 补节（M1）。
-3. **L（下周）**：container 单访问布局重构 + 四档复测（M2）→ 裁剪同步 A4–A9 + A10 复验（M5）。
+3. **L（下周）**：container 新单访问布局（交错槽已否决）+ 四档复测（M2）→ 裁剪同步 A4–A9 + A10 复验（M5）。
 4. **最后**：重跑全量 ctest + 更新终局报告；按 C5/D2 判「核心路径 ≤1.1×」；未达项保留在「已知限制」，不得写成达标。
