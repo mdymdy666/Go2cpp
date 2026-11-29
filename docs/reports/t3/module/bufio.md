@@ -195,3 +195,76 @@ median=17747.7 MiB/s  best=17844.9  对照 1MiB 单次=18584.3 MiB/s
 | 变异 | `writer.hpp` 的 Flush 短写循环忽略 `result.count` → 4 条 check 失败 → 还原后全绿 | `include/go2cpp/bufio/writer.hpp:232` | 红 4 / 绿 |
 
 复跑：`./.build-b3/go2cpp_bufio_test` → `checks=252801 failures=0`，1.34 s。
+
+---
+
+## 11. 九阶段 1–4 + ⑤（2026-11-29，HEAD `4446033`）
+
+> 独立构建 `.build-buf9`（Release，`GO2CPP_BUILD_TESTS=ON`，g++ 13.3.0）；`taskset -c 2`；loadavg 1.2–3.1。
+> 证据全文：`docs/research/bufio-three-piece.md`；调研/差距/滚动：`bufio-industry.md`、`bufio-gap.md`、`bufio-roll2.md`。
+
+### 11.1 ①–③ 调研、差距、二次滚动
+
+- ① 三库 file:function + URL + 抄/不抄：Go `bufio.go:fill/Read/ReadSlice/ReadLine/Peek` 与 `scan.go:Scan`；
+  Rust `bufreader.rs:fill_buf/consume/read_until` 与 `borrowed_buf.rs`；folly `IOBuf.h:create/clone/coalesce/appendChain`
+  与 `IOBufQueue.h:append`。结论：Peek 已零拷贝，真缺口是批量行与缓冲池（`bufio-industry.md §4`）。
+- ② 15 维矩阵：A 类 ①⑤⑦⑮、B 类 ③④⑬、D 类 ②、E 类 ⑥；修正 rest24 的 3 处旧判（⑩ 已有种子、⑬ 已有 1 条变异、⑤ 不是旧档而是缺失）。
+- ③ 二次滚动决策 D1/D2/D3，明确不做链式 IOBuf 与未初始化读（`bufio-roll2.md §3`）。
+
+### 11.2 ④ 开发（2 项，1 项 1 commit）
+
+| 项 | commit | 内容 | 验证 |
+|---|---|---|---|
+| D1 批量行 | `190282c` | `ReadLinesView`（零拷贝 ByteSpan 视图、memchr 扫多行、CRLF 剥离、交付视图前一次 fill）+ `ReadLines`（owned 批量，跨缓冲/末行回退 `ReadLine`） | `test_bufio.cpp:2522` 新 8 组断言；checks 252,801→252,832 |
+| D2 缓冲池 | `4446033` | `BufferPool`（固定块、LIFO 空闲表、mutex、max_free、alloc/reuse 计数）+ `Reader`/`Writer` 池构造与析构归还（Writer 仍不自动 flush） | `test_bufio.cpp:2652` 复用/Writer/上限/4 线程；checks →**252,861** |
+
+### 11.3 架构 4 层与自检 6 项
+
+`L4 调用方（http/log/rpc）→ L3 Reader/Writer/Scanner/BufferPool → L2 streams 契约/ByteSpan/Result → L1 fd/pipe/socket/内存桩`；
+依赖单向，5 处扩展点（ReaderT/WriterT、SplitFunc、BatchConfig、尺寸构造、WriteBatch SFINAE）。
+6 项自检（分层/依赖/所有权/拷贝/失效边界/扩展点）逐项 ✅，证据见 `bufio-three-piece.md §1–§2`。
+
+### 11.4 ⑤ objdump + cachegrind（当前 HEAD）
+
+| 路径 | 指令数 | cachegrind Ir/op | Dr/op | D1 miss/op | LLd miss/op |
+|---|--:|--:|--:|--:|--:|
+| Read 512 B | **500** | **136.4** | 87.8 | 1.60 | 0.55 |
+| Peek 512 B | **449** | —（未单跑） | — | — | — |
+| ReadLinesView×64 | **823**（12.9/行） | **159.0**/行 | 83.7 | 1.70 | 0.61 |
+
+WSL2 `perf_event_paranoid=2`、无 `CAP_PERFMON`，无真 PMU/IPC；cachegrind 为替代口径（⑥ 记 🟡）。
+
+### 11.5 L1–L6
+
+| 项 | 结果 |
+|---|---|
+| L1 | `./.build-buf9/go2cpp_bufio_test` → **checks=252,861 failures=0**，1.41 s |
+| L2 | 1e6 行写 + 1e6 行读，checksum 一致（`test_bufio.cpp:2312`）；批量行基准 1e6 行 13.70 ns/行 |
+| L3 | 10 万轮固定种子 `20261127`，mismatches=0（`test_bufio.cpp:2366`） |
+| L4 | 6 场景：配置/HTTP/日志/10 万行/分块传输/慢 sink |
+| L5 | 慢读 1 B + 断连 500 B + 部分写 1000 B + 4 线程（`test_bufio.cpp:2402`） |
+| L6 | 变异 `ReadLinesView` 不剥 `\r` → **红 3 条**（`:2548-2550`）→ 还原 → **绿 252,861/0** |
+
+### 11.6 18 类前 5（⑦）
+
+| # | 类别 | 实测（5 轮中位） | 下限/对照 |
+|---|---|---|---|
+| 1 | 顺序块读 1 MiB | **18,839.6 MiB/s** | 内存带宽下限，接近 |
+| 2 | 逐行 ReadLine 1e6 行 | **18.62 ns/行（819.3 MiB/s）** | glibc 6.28 ns/行 → 下限≈6 ns |
+| 3 | 批量行 ReadLinesView×64 | **13.70 ns/行（1,113.5 MiB/s）** | 仍 2.18× glibc |
+| 4 | 大块单次直读 1 MiB | **10,942.7 MiB/s** | 分块路径更高，说明快路径受调用/缓存影响 |
+| 5 | 部分写（≤512 B/次） | 162 次短写，平均 410.4 B/次，66,490 B 全落地 | 无丢失 |
+
+### 11.7 ≥2 库 × 5 维（⑮，Rust 缺工具链）
+
+`rustc`/`cargo` 未安装；第二库用 **glibc `getline`** 替代 Rust `BufReader`（明确非 Rust 实测）。
+同窗口 5 轮、1e6 行×16 B：ours ReadLine **819.3 MiB/s / 18.62 ns/行**，批量 **1,113.5 MiB/s / 13.70 ns/行**；
+Go bufio **629.1 MiB/s / 24.25 ns/行**；glibc getline **2,430.7 MiB/s / 6.28 ns/行**；CV 均 2.85–3.46%（<5%）。
+比值：vs Go **0.77× / 0.57×（达标）**；vs glibc **2.96× / 2.18×（不达标）**。⑮ 如实记 🟡。
+
+### 11.8 结论与未做
+
+- 已消：①（4 层图+依赖表）、②（所有权表）、③（拷贝计数）、⑤（当前 objdump）、⑬（新 API 变异）、⑭（5 轮 CV + 同窗口 A/B）；
+  ⑦ 由 ❌→🟡（前 5 类有实测，未做全 18 类）；⑮ 由 ❌→🟡（2 库 5 维齐，glibc 维超线、Rust 未实测）。
+- 遗留：④ 扩展点 5 处（>1，🟡）；⑥ 无 PMU（🟡）；⑦ 未做全 18 类（🟡）；⑮ glibc 比值超线 + Rust 缺工具链（🟡）。
+- 未做：真 Rust 对照（无工具链/网络）；`ReadLinesView` 批量 memchr 优化（超出预算）；链式 IOBuf（架构风险）。
