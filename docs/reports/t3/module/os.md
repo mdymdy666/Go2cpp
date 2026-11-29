@@ -161,3 +161,7 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
 - **变异**：超长路径长度 `5000` → `10`（越界边界参数被改坏），
   测试红 `failures=12559`；还原后 `failures=0`。
 - **未做**：未改 `os/file.hpp`（模块只读），变异落在测试的边界参数上。
+
+## 测试回滚（2026-11-29）：interfaces 网络接口断言环境容忍
+
+**C69 `go2cpp_os_monitor_interfaces`（Test #11）**：`tests/os/monitor/test_monitor_interfaces.cpp` 原 `GO2CPP_CHECK(!published.nets.empty())` 直接依赖真实网卡列表，容器/精简 netns 下 `/proc/net/dev` 无条目即 0.29 s 失败。修为：非空时逐项校验 `net.name` 非空，为空打印 `[skip] 当前环境未采集到网络接口` 且不计失败（仍要求 `PublishNow()` 成功、host/cpus/mem/disks 有效）。**证据**：10 连跑 **10/10**（0.307–0.310 s/轮）；本机 nets 非空，走名称校验分支。

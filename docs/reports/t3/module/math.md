@@ -311,3 +311,7 @@ std::int64_t v = rng.Intn(100);                     // [0,100)
 | ④ 混合+变异 | ✅ | 新增 `tests/math/test_math_b4.cpp`：8 线程并发全局 `rand::Intn/Float64`，2 线程提前退出；**350,000** 次调用、越界 0；慢观察线程每 100 次 sleep 20µs；`Intn(0)`/`Intn(-1)` **2,000** 次非法参数全部抛异常（部分失败）。实测 **checks=9 failures=0**。变异：`src/math/math.cpp` 的 `Modf(±Inf)` 小数部分改为 `0.0` → 边界断言红（**mismatches=12,737**，进程非 0 退出）；还原后绿（checks=9/failures=0）。 |
 
 - 复跑命令：`g++ -O2 -std=c++17 -pthread -Iinclude tests/math/test_math_b4.cpp src/math/*.cpp -o .build-b4/math_b4 && ./.build-b4/math_b4`
+
+## 测试回滚（2026-11-29）：bench2 inline 比值门禁抗噪
+
+**C68 `go2cpp_math_test`（Test #71）**：`-j2` 全量时 bench2 的 Max/Min/Sqrt inline 比值单次测量抖动（轮间 CV 5–8%），一次超标即触发 1.20x 门禁（历史 1.35 s Failed，直接跑 failures=0）。修：`tests/math/test_math.cpp`（RunBenchmarks）新增 `repeat_inline_ratio`——每项做 3 次独立测量（每次内部 7 轮中位）后取中位，阈值 1.20x（GCC）/1.40x（MSVC）不变，等价于「允许 1 次超标」。**证据**：10 连跑 **10/10**（1.56–1.62 s，failures=0，inline ratios Max/ref≈1.00x、Min/ref≈1.01x、Sqrt/ref≈0.96x）；变异（中位返回 0）`failures=3` 红（Max/Min/Sqrt inline 三项均报）→ 还原 failures=0 绿。

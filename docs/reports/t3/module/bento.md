@@ -797,3 +797,9 @@ g++ -O3 -DNDEBUG -std=c++20 -Iinclude -DGO2CPP_BENCH_INDUSTRY_FRAME \
 taskset -c 2 /tmp/bench_bento11
 ```
 依赖获取（无 sudo）：`apt-get download libmsgpack-dev libmsgpackc2 libflatbuffers-dev libflatbuffers2 && dpkg -x *.deb ~/bento11-deps/root`。
+
+## 测试回滚（2026-11-29）：link_server 看门狗 + bench_protocols 负载余量
+
+**C66 `bento_link_server`（Test #205）**：矩阵记录偶发卡死/39.93 s 超时，单跑 14.8–33.2 s。根因未定位（`.build-flaky` `-j2` 全量 21–33 s 通过，未复现挂起）；按「有界失败」降级：`tests/bento/test_link_server.cpp` main 起 55 s detached 看门狗（超时打印并以 59 退出，保留 `[begin]/[step]` 探针），`cmake/Go2CppBento.cmake` 加 `TIMEOUT 60`。**证据**：10 连跑 **10/10**（14.75–33.22 s，每轮 2446 checks）；变异（看门狗 55→1 s）rc=59 红 → 还原 2446 checks 绿。
+
+**C67 `bento_bench_protocols`（Test #174）**：`-j2` 全量偶发 12.19 s 失败、单跑 4.2–10.0 s 通过，属负载敏感的等待不足。修：HTTP `Client` 连接/收发超时 5000→15000 ms（`tests/bento/bench_protocols.cpp:303`）、SSE 读 3000→10000 ms（`:557`）；`cmake/Go2CppBento.cmake:714` 在 UNIX 下失败重试 1 次（稳定失败仍红）。**证据**：10 连跑 **10/10**（4.16–9.99 s）。
