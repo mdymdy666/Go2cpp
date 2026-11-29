@@ -79,8 +79,10 @@
  * ## 所有权与生命周期
  *
  * `RelayPipe` **不拥有** `a` / `b`，只借用指针；调用方必须保证二者在 `Run`
- * 返回前存活。正常结束时本模块不关闭任何一端（半关闭语义由调用方决定）；
- * 只有以下情况会关闭 Stream：
+ * 返回前存活。正常 EOF 时**只尝试半关闭**：某方向排空后调用目的端
+ * `ShutdownWrite()` 发 FIN（`half_closes + 1`），读方向不受影响；Stream 未实现
+ * 该虚函数（默认返回 false）时回退旧语义——不关闭任何一端。
+ * 只有以下情况会 `Close` 整个 Stream：
  *
  * 1. 某方向写超时/队列停滞 → 只关闭该方向的**目的端**（慢 peer）；
  * 2. 某方向失败且读线程正阻塞在 `Read` 中 → 关闭该方向的**源端**以收回线程；
@@ -152,6 +154,21 @@ public:
 
     /// 底层 fd（诊断 / splice 用）；默认 -1 表示不是内核对象，无法 splice。
     virtual int NativeFd() const noexcept { return -1; }
+
+    /**
+     * @brief 半关闭写方向：向对端发送 FIN，读方向保持可用。
+     *
+     * @details socket 适配层应实现为 `shutdown(fd, SHUT_WR)`（**不是** `Close`）。
+     *          `RelayPipe` 在某方向干净 EOF、且该方向已排空全部数据后调用**目的端**
+     *          的此方法，使对端观察到 EOF 而另一方向仍可继续传输——这才是 TCP
+     *          半关闭语义。返回值只表示「FIN 是否已发出」：
+     * - `true`：目的端写方向已关，读方向仍由本模块的另一方向继续使用；
+     * - `false`（默认）：不支持或发送失败，`RelayPipe` 回退旧行为（不关闭任何端）。
+     *
+     * @note 默认实现返回 `false`，因此已有 Stream 实现的行为完全不变。本方法可能
+     *       与另一方向的 `Read` 并发调用，实现必须线程安全且幂等。
+     */
+    virtual bool ShutdownWrite() { return false; }
 };
 
 /**
@@ -197,6 +214,8 @@ struct PipeStats {
     std::uint64_t dropped = 0;
     /// deadline 事件数（写超时 + 队列停滞），每个方向最多计一次。
     std::uint64_t timeouts = 0;
+    /// 成功传播的半关闭次数（目的端 `ShutdownWrite()` 返回 true），每方向最多一次。
+    std::uint64_t half_closes = 0;
 };
 
 /**
@@ -245,7 +264,7 @@ constexpr bool QueueHasRoom(std::size_t used, std::size_t incoming,
  * ## 不变量
  * - 队列容量始终受 `queue_cap` 约束；
  * - 两个方向各自失败、互不取消；只有 `ctx` 取消才强制关闭两端；
- * - 正常 EOF 不关闭任何 Stream；
+ * - 正常 EOF 只对目的端尝试 `ShutdownWrite()`（半关闭），不 `Close`；
  * - `Run()` 至多成功进入一次。
  */
 class RelayPipe final {

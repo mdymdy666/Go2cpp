@@ -182,6 +182,8 @@ struct RelayPipeState final {
     std::atomic<std::uint64_t> dropped{0};
     /// deadline 事件数（每个方向最多一次）。
     std::atomic<std::uint64_t> timeouts{0};
+    /// 成功传播的半关闭次数（每方向最多一次）。
+    std::atomic<std::uint64_t> half_closes{0};
 
     /// `Run` 是否已经进入过；只允许一次。
     std::atomic<bool> run_started{false};
@@ -236,6 +238,11 @@ struct RelayPipeState final {
     /// 累加丢弃字节。
     void AddDropped(std::size_t bytes) {
         dropped.fetch_add(bytes, std::memory_order_relaxed);
+    }
+
+    /// 累加一次成功传播的半关闭。
+    void AddHalfClose() {
+        half_closes.fetch_add(1, std::memory_order_relaxed);
     }
 
     /// 标记一次写开始；deadline 是绝对时间，chunk 内多次短写共用同一 deadline。
@@ -607,7 +614,7 @@ private:
             }
             if (result.error) {
                 if (Is(result.error, streams::IoEof())) {
-                    m_reader_clean = true;
+                    m_reader_clean.store(true, std::memory_order_release);
                 } else {
                     SetError(Wrap(result.error, m_label + " read"));
                 }
@@ -625,7 +632,10 @@ private:
             }
         }
         if (!m_aborting.load(std::memory_order_acquire)) {
-            m_clean = m_reader_clean;
+            m_clean = m_reader_clean.load(std::memory_order_acquire);
+            if (m_clean) {
+                PropagateHalfClose();
+            }
         }
         m_state->OnDirectionDone();
     }
@@ -720,9 +730,35 @@ private:
             }
         }
         if (!m_aborting.load(std::memory_order_acquire)) {
-            m_clean = m_reader_clean;
+            m_clean = m_reader_clean.load(std::memory_order_acquire);
+            // Pop 返回 false 说明读线程 EOF 后已 Close 队列且剩余 chunk 全部写出，
+            // 此时发 FIN 保证数据先于 FIN 到达对端。
+            if (m_clean) {
+                PropagateHalfClose();
+            }
         }
         m_state->OnDirectionDone();
+    }
+
+    /**
+     * @brief 干净 EOF 后把半关闭传播到目的端。
+     *
+     * @details 前置条件：本方向读线程已看到 EOF（`m_reader_clean`），且已读数据
+     *          全部写满目的端（直通：最后一次写之后；队列：`Pop` 返回 false）。
+     *          调用目的端 `ShutdownWrite()`，成功后 `half_closes + 1`；失败或不支持
+     *          静默回退旧语义（不 `Close`、不报错）——半关闭是增强而非必需。
+     *
+     * ## 并发/失败语义
+     * - 每方向至多调用一次；`ShutdownWrite` 只作用于写方向，不影响另一方向的 `Read`；
+     * - 与看门狗并发 `Close()` 时由 Stream 实现保证幂等。
+     */
+    void PropagateHalfClose() {
+        if (m_to == nullptr) {
+            return;
+        }
+        if (m_to->ShutdownWrite()) {
+            m_state->AddHalfClose();
+        }
     }
 
     /**
@@ -826,7 +862,7 @@ private:
     ErrorPtr m_error;
 
     /// 读线程是否看到干净 EOF；写线程在队列排干后读取。
-    bool m_reader_clean{false};
+    std::atomic<bool> m_reader_clean{false};
     /// 本方向是否干净结束；写线程退出前写入。
     bool m_clean{false};
 
@@ -1014,6 +1050,7 @@ PipeStats RelayPipe::Stats() const {
     stats.b_to_a = state.b_to_a.load(std::memory_order_relaxed);
     stats.dropped = state.dropped.load(std::memory_order_relaxed);
     stats.timeouts = state.timeouts.load(std::memory_order_relaxed);
+    stats.half_closes = state.half_closes.load(std::memory_order_relaxed);
     return stats;
 }
 
