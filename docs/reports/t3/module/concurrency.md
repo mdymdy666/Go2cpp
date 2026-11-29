@@ -899,36 +899,36 @@ Fiber 切换（~40×）与 select（14–35×）。后者是下一轮唯一值�
 
 ---
 
-## 13. Select 性能攻坚（2026-11-29，HEAD ）
+## 13. Select 性能攻坚（2026-11-29，HEAD `5aa878a`）
 
 ### 13.1 结论
 
-| 指标 | 优化前（ 基线， 全量重编） | 优化后（） | Go 1.27.1 同窗口 | 比值 |
+| 指标 | 优化前（`8f414d9` 基线，`.build-conc-sel` 全量重编） | 优化后（`5aa878a`） | Go 1.27.1 同窗口 | 比值 |
 |---|--:|--:|--:|--:|
 | select2（2 case recv，cap2，单线程） | 599.25 ns/op（CV 0.30%） | 138.28 ns/op（CV 0.50%） | 42.64 ns/op | 14.05× → **3.24×** |
 
-- 环境：WSL2、、5 轮中位、loadavg 1.16–1.50；Go 侧  同窗口。
+- 环境：WSL2、`taskset -c 2`、5 轮中位、loadavg 1.16–1.50；Go 侧 `go run bench/concurrency/bench_channel_batch.go` 同窗口。
 - **未达 ≤1.1×**；物理下限分析见 §13.4。不谎报为达标。
 
 ### 13.2 根因与修复
 
-根因：每次  里，每个  有 7 个捕获  的 ；libstdc++ 对非平凡可复制捕获逐个堆分配， 又拷贝一遍 → 每次 Select 约 30 次 malloc/free。
+根因：每次 `Select({RecvCase(a), RecvCase(b)})` 里，每个 `SelectCase` 有 7 个捕获 `shared_ptr` 的 `std::function`；libstdc++ 对非平凡可复制捕获逐个堆分配，`initializer_list → vector<SelectCase>` 又拷贝一遍 → 每次 Select 约 30 次 malloc/free。
 
-修复（ /  / ）：
-1.  单锚点 + lambda 捕获裸指针 → 构造/拷贝零分配；
-2. （项目 C++17，无 ）直接消费  栈数组；
-3.  8 槽内联数组（>8 才溢出 vector）；
-4.  移到 arm 前，probe 命中快路径零分配。
+修复（`select.hpp` / `fast_channel.hpp` / `channel.cpp`）：
+1. `SelectCase::keepalive` 单锚点 + lambda 捕获裸指针 → 构造/拷贝零分配；
+2. `detail::SelectCaseView`（项目 C++17，无 `std::span`）直接消费 `initializer_list` 栈数组；
+3. `SelectLockSet` 8 槽内联数组（>8 才溢出 vector）；
+4. `disarm_notifies.reserve` 移到 arm 前，probe 命中快路径零分配。
 
 ### 13.3 验证 / 变异
 
-- 测试（，）： checks=420455 failures=0； failures=0； failures=0。
-- 变异（跳过 probe 扫描，强制走 arm/阻塞）：select2 **268.95 ns**（较 138.28 退化 1.95×）、 **failures=2**（红）；还原后 **137.25 ns**、failures=0（绿）。
+- 测试（`.build-conc-sel`，`5aa878a`）：`go2cpp_fast_channel_test` checks=420455 failures=0；`go2cpp_select_lockorder_test` failures=0；`go2cpp_fiber_select_test` failures=0。
+- 变异（跳过 probe 扫描，强制走 arm/阻塞）：select2 **268.95 ns**（较 138.28 退化 1.95×）、`test_fast_channel` **failures=2**（红）；还原后 **137.25 ns**、failures=0（绿）。
 
 ### 13.4 未达标原因（物理下限）
 
-Go 的  是单线程「写 cap1 → 本地 select 命中」：无锁竞争、返回  值不分配；C++ 每次命中仍需要 ① 的 channel 自旋锁 + 原子；② 的 （）1 次堆分配；③2 个  共 14 个  的构造/析构。要把 138→<47ns 需给  加 SBO 并给  加 vtable 直达路径（超出本轮 60 分钟预算）。**3.24× 是「无分配构造 + probe 快路径」下的实测值，非物理下限。**
+Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞争、返回 `int` 值不分配；C++ 每次命中仍需要 ①`TryRecv` 的 channel 自旋锁 + 原子；②`SelectProbe::SetValue` 的 `SelectValue`（`make_shared<Holder<T>>`）1 次堆分配；③2 个 `SelectCase` 共 14 个 `std::function` 的构造/析构。要把 138→<47ns 需给 `SelectValue` 加 SBO 并给 `SelectCase` 加 vtable 直达路径（超出本轮 60 分钟预算）。**3.24× 是「无分配构造 + probe 快路径」下的实测值，非物理下限。**
 
 ### 13.5 未做 / 下一步
-- 未做： 小对象内联（省 1 次 malloc/命中）、 vtable 直达（省 14 个 std::function 构造）、select4/close 复测、全量 ctest。
-- 下一步：给  加内联存储（≤8 字节、nothrow move），预计再降 20–30ns；之后复测 select2。
+- 未做：`SelectValue` 小对象内联（省 1 次 malloc/命中）、`SelectCase` vtable 直达（省 14 个 std::function 构造）、select4/close 复测、全量 ctest。
+- 下一步：给 `SelectValue` 加内联存储（≤8 字节、nothrow move），预计再降 20–30ns；之后复测 select2。
