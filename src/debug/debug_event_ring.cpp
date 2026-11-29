@@ -1606,7 +1606,7 @@ thread_local AddressCache t_address_cache;
 
 constexpr std::size_t kAddressCacheMask = 7;
 
-std::size_t AddressCacheSlot(const void* address) noexcept {
+[[maybe_unused]] std::size_t AddressCacheSlot(const void* address) noexcept {
     return (reinterpret_cast<std::uintptr_t>(address) >> 4) & kAddressCacheMask;
 }
 

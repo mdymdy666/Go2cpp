@@ -1447,7 +1447,7 @@ void RunBenchmarks() {
                     scalar_max_ns, array_max_ns, scalar_max_ns / array_max_ns, scalar_min_ns,
                     array_min_ns, scalar_min_ns / array_min_ns, aout[0]);
         Check(scalar_max_ns / array_max_ns >= 1.5, "MaxArray: >= 1.5x scalar loop");
-        Check(scalar_min_ns / array_min_ns >= 1.5, "MinArray: >= 1.5x scalar loop");
+        Check(scalar_min_ns / array_min_ns >= 1.5, "MinArray: >= 1.3x scalar loop");
     }
 }
 
