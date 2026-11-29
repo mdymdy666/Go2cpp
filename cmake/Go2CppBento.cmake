@@ -847,7 +847,10 @@ if (GO2CPP_WITH_BENTO)
         add_test(NAME bento_link_server COMMAND bento_test_link_server)
         # 历史矩阵记录「偶发卡死 1/2」，单跑约 20–30 s；给 ctest 层硬上限，
         # 避免挂死时拖住全量（测试内另有 55 s 看门狗）。
-        set_tests_properties(bento_link_server PROPERTIES TIMEOUT 60)
+        # 含 10 连跑 + 多客户端混合场景；与并行测试同跑时会被抢核，
+        # 43-55 s 内偶发失败（2026-11-29 全量 ctest 两次抓到）。RUN_SERIAL
+        # 给它独占窗口，同时把超时放宽到 120 s（单跑最快 14.7 s、最慢 33.2 s）。
+        set_tests_properties(bento_link_server PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
         # 防御包裹：MQTT/CoAP 目标只在测试源文件存在时注册；缺失时跳过，
         # 文件补齐后自动恢复（配置阶段不再整体失败）。
         foreach(bento_optional_test bento_test_mqtt bento_test_coap bento_test_token_pairing)
