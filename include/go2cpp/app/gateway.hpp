@@ -325,6 +325,44 @@ using DecorateFn = std::function<void(const Request&, Response*)>;
 /// @brief 上游解析器：按请求决定实际上游；返回 Err 时网关回 502。
 using Resolver = std::function<Result<Upstream>(const Request&)>;
 
+/// @brief 中间件工厂：按名字创建中间件（例如从配置读取启用列表）。
+using MiddlewareFactory = std::function<Middleware()>;
+
+/**
+ * @brief 中间件注册表：把「内置中间件」的名字 → 工厂集中到一张表。
+ *
+ * ## 定位
+ * 解决「新增一个内置中间件要改 4 处」：头文件声明、`Config` 字段、`Create` 里
+ * 逐个 `if` 装配、以及文档。用注册表后，`Config::middleware_names` 按名字安装，
+ * 新增内置件只需 1 行 `Register` + 1 个工厂函数（仍是 2 处，但不再动 `Config`
+ * 与 `Create` 的装配分支）。
+ *
+ * ## 组装顺序
+ * `Config::middleware_names` 的数组顺序就是洋葱由外到内的顺序；内置默认顺序
+ * 建议 `access_log` → `rate_limit` → `auth` → 业务中间件。
+ *
+ * ## 线程安全
+ * 注册表本身**不加锁**：约定在 `Gateway::Create` 之前完成注册/读取；`Create`
+ * 会拷贝一份 `Builtins()` 或使用调用方提供的共享表（只读使用）。
+ */
+class MiddlewareRegistry final {
+public:
+    /// @brief 注册一个工厂；同名覆盖（后注册者生效）。
+    void Register(std::string name, MiddlewareFactory factory);
+
+    /// @brief 按名字创建；未注册或工厂为空时返回空 function 并写 `error`。
+    Middleware Create(std::string_view name, std::string* error) const;
+
+    /// @brief 已注册的名字（按注册顺序）。
+    std::vector<std::string> names() const;
+
+    /// @brief 内置注册表：`access_log` / `rate_limit` / `auth` / `request_id`。
+    static MiddlewareRegistry Builtins();
+
+private:
+    std::vector<std::pair<std::string, MiddlewareFactory>> m_entries;
+};
+
 /**
  * @brief 一条注册路由的声明（值对象，`AddRoute` 时快照）。
  */
@@ -369,6 +407,12 @@ struct Config {
     RateLimitFn rate_limit;
     /// 是否自动安装 `AccessLogMiddleware`（默认 sink 输出到 stderr）。
     bool access_log{false};
+    /// 按注册表名字安装的中间件（数组顺序 = 由外到内）；未知名使 `Create` 返回 Err。
+    /// @details 与 `auth`/`rate_limit`/`access_log` 的自动安装可叠加：先装名字列表，
+    ///          再按「日志 → 限流 → 鉴权」装三个旧字段（兼容既有配置）。
+    std::vector<std::string> middleware_names;
+    /// 中间件注册表；为空时使用 `MiddlewareRegistry::Builtins()`。
+    std::shared_ptr<MiddlewareRegistry> middleware_registry;
     /// 最终响应装饰器（所有响应，包括错误响应）。
     DecorateFn decorate;
     /// 初始上游解析器（等价 `SetResolver`）。
@@ -478,5 +522,8 @@ Middleware RateLimitMiddleware(RateLimitFn limiter);
 
 /// @brief 内置访问日志中间件；sink 为空时输出到 stderr。
 Middleware AccessLogMiddleware(AccessLogFn sink = {});
+
+/// @brief 内置请求 ID 中间件：缺失时生成 `X-Request-Id`，并回写到响应头。
+Middleware RequestIdMiddleware();
 
 }  // namespace go2cpp::app::gateway

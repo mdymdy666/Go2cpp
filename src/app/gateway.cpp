@@ -1639,6 +1639,71 @@ Middleware AccessLogMiddleware(AccessLogFn sink) {
     };
 }
 
+// ---- 中间件注册表 ---------------------------------------------------------
+
+Middleware RequestIdMiddleware() {
+    return [](Request& request, Response& response, const Next& next) -> Result<void> {
+        // 客户端自带 ID 时保留；缺失时用进程内单调计数生成，避免引入随机源。
+        if (request.header.get_view("X-Request-Id").empty()) {
+            static std::atomic<std::uint64_t> counter{0};
+            const std::uint64_t id = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+            request.header.set("X-Request-Id", "gw-" + std::to_string(id));
+        }
+        const Result<void> result = next();
+        const std::string_view id = request.header.get_view("X-Request-Id");
+        if (!id.empty() && response.header.get_view("X-Request-Id").empty()) {
+            response.header.set("X-Request-Id", std::string(id));
+        }
+        return result;
+    };
+}
+
+void MiddlewareRegistry::Register(std::string name, MiddlewareFactory factory) {
+    for (auto& entry : m_entries) {
+        if (entry.first == name) {
+            entry.second = std::move(factory);
+            return;
+        }
+    }
+    m_entries.emplace_back(std::move(name), std::move(factory));
+}
+
+Middleware MiddlewareRegistry::Create(std::string_view name, std::string* error) const {
+    for (const auto& entry : m_entries) {
+        if (entry.first == name) {
+            if (!entry.second) {
+                if (error != nullptr) {
+                    *error = "middleware factory is empty: " + std::string(name);
+                }
+                return {};
+            }
+            return entry.second();
+        }
+    }
+    if (error != nullptr) {
+        *error = "unknown middleware: " + std::string(name);
+    }
+    return {};
+}
+
+std::vector<std::string> MiddlewareRegistry::names() const {
+    std::vector<std::string> out;
+    out.reserve(m_entries.size());
+    for (const auto& entry : m_entries) {
+        out.push_back(entry.first);
+    }
+    return out;
+}
+
+MiddlewareRegistry MiddlewareRegistry::Builtins() {
+    MiddlewareRegistry registry;
+    registry.Register("request_id", [] { return RequestIdMiddleware(); });
+    registry.Register("access_log", [] { return AccessLogMiddleware(); });
+    registry.Register("rate_limit", [] { return RateLimitMiddleware({}); });
+    registry.Register("auth", [] { return AuthMiddleware({}); });
+    return registry;
+}
+
 // ---- Gateway 外观 ---------------------------------------------------------
 
 Gateway::Gateway(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
@@ -1657,6 +1722,21 @@ Result<std::unique_ptr<Gateway>> Gateway::Create(Config config) {
     if (config.request_timeout.count() <= 0) {
         config.request_timeout = std::chrono::milliseconds(10000);
     }
+    // 名字列表在监听前解析：未知名必须让 Create 直接失败，不能留下半初始化的监听 socket。
+    const MiddlewareRegistry registry = config.middleware_registry
+                                            ? *config.middleware_registry
+                                            : MiddlewareRegistry::Builtins();
+    std::vector<Middleware> named_middlewares;
+    named_middlewares.reserve(config.middleware_names.size());
+    for (const auto& name : config.middleware_names) {
+        std::string error;
+        Middleware middleware = registry.Create(name, &error);
+        if (!middleware) {
+            return Result<std::unique_ptr<Gateway>>::Err(
+                error.empty() ? ("unknown middleware: " + name) : error);
+        }
+        named_middlewares.push_back(std::move(middleware));
+    }
     const std::string host =
         config.listen_host.empty() ? std::string("0.0.0.0") : config.listen_host;
     net::Socket::Ptr listener = net::ListenTCP(host, config.port);
@@ -1667,6 +1747,10 @@ Result<std::unique_ptr<Gateway>> Gateway::Create(Config config) {
     auto impl = std::make_unique<Impl>(std::move(config));
     impl->listener = listener;
 
+    // 先装配置名字列表（顺序即洋葱由外到内），再装三个旧字段（兼容既有配置）。
+    for (auto& middleware : named_middlewares) {
+        impl->AddMiddleware(std::move(middleware));
+    }
     // 配置注入的内置中间件按「日志(最外) → 限流 → 鉴权 → 业务」的顺序安装。
     if (impl->config.access_log) {
         impl->AddMiddleware(AccessLogMiddleware());

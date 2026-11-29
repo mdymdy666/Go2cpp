@@ -587,6 +587,40 @@ int main() {
     const std::vector<std::string> expected = {"before-1", "before-2", "after-2", "after-1"};
     Check(snapshot == expected, "中间件 before-1→before-2→after-2→after-1");
 
+    // ---- 3b. 中间件注册表 ------------------------------------------------
+    std::printf("\n[3b] 中间件注册表\n");
+    {
+        const MiddlewareRegistry builtins = MiddlewareRegistry::Builtins();
+        const std::vector<std::string> names = builtins.names();
+        Check(names.size() == 4, "Builtins 注册 4 个中间件");
+        Check(std::find(names.begin(), names.end(), "request_id") != names.end(),
+              "Builtins 含 request_id");
+        std::string unknown_error;
+        Check(!builtins.Create("nope", &unknown_error), "未知名返回空工厂");
+        Check(unknown_error.find("unknown middleware") != std::string::npos,
+              "未知名错误信息含 unknown middleware");
+    }
+    {
+        GatewayHarness named;
+        named.config.listen_host = "127.0.0.1";
+        named.config.port = 0;
+        named.config.middleware_names = {"request_id"};
+        if (named.Start()) {
+            const http::Result health = Call(named.gateway->port(), "/health");
+            Check(StatusOf(health) == 200, "注册表中间件下 /health 200");
+            const std::string id =
+                health.response ? health.response->header.get("X-Request-Id")
+                                : std::string();
+            Check(id.rfind("gw-", 0) == 0, "request_id 生成 gw- 前缀并回写响应头");
+        }
+        Config bad_config;
+        bad_config.listen_host = "127.0.0.1";
+        bad_config.port = 0;
+        bad_config.middleware_names = {"does_not_exist"};
+        const Result<std::unique_ptr<Gateway>> created = Gateway::Create(bad_config);
+        Check(!created.ok(), "未知名使 Create 返回 Err");
+    }
+
     // ---- 4. 自定义 Matcher 与 Resolver ----------------------------------
     std::printf("\n[4] 自定义 Matcher 与可插拔 Resolver\n");
     gateway.AddRoute(std::make_shared<TenantMatcher>(),
