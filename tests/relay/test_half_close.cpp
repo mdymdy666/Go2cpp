@@ -185,9 +185,12 @@ void RunHalfCloseScenario(bool expect_fin, bool direct) {
     Check(std::memcmp(buf, "hello", 5) == 0, "forward payload integrity");
 
     if (expect_fin) {
-        Check(WaitPeerReadable(b.peer, 5000) > 0, "b_peer sees FIN");
-        char one = 0;
-        Check(::read(b.peer, &one, 1) == 0, "b_peer reads EOF after FIN");
+        const bool fin_seen = WaitPeerReadable(b.peer, 5000) > 0;
+        Check(fin_seen, "b_peer sees FIN");
+        if (fin_seen) {
+            char one = 0;
+            Check(::read(b.peer, &one, 1) == 0, "b_peer reads EOF after FIN");
+        }
     } else {
         Check(WaitPeerReadable(b.peer, 150) == 0,
               "no FIN without ShutdownWrite (legacy semantics)");
@@ -230,9 +233,12 @@ void TestEmptyStreamFin(bool expect_fin) {
 
     Check(::shutdown(a.peer, SHUT_WR) == 0, "empty: a_peer shuts down write");
     if (expect_fin) {
-        Check(WaitPeerReadable(b.peer, 5000) > 0, "empty: b_peer sees FIN");
-        char one = 0;
-        Check(::read(b.peer, &one, 1) == 0, "empty: b_peer reads EOF");
+        const bool fin_seen = WaitPeerReadable(b.peer, 5000) > 0;
+        Check(fin_seen, "empty: b_peer sees FIN");
+        if (fin_seen) {
+            char one = 0;
+            Check(::read(b.peer, &one, 1) == 0, "empty: b_peer reads EOF");
+        }
     } else {
         Check(WaitPeerReadable(b.peer, 150) == 0, "empty: no FIN");
     }

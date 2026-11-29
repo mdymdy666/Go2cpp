@@ -194,3 +194,47 @@
 - 命令：`cd .build-b1 && ./go2cpp_relay_pipe_test`；`all checks passed`（含 1e8 双向 218 ms / 874.9 MiB/s）。
 - **④ 完成（B 阶段，2026-11-28 @`f16e4dd`，构建 `.build-b56a`）**：`tests/relay/test_relay_pipe.cpp::TestConcurrentMixedFaults`（+176 行）4 条 pipe 同时跑：正常双向 256 KiB、慢 peer（2 KiB/写 + 300 µs 延迟，timeout 充足仍完整）、中途断连（A 转发满 64 KiB 后 Close，Run 失败且已转发字节摘要一致）、部分写失败（sink 只收 100 KiB 后注入错误，`written()==100 KiB` 且前缀摘要一致）；断言 `PipeStats` 与错误传播。`go2cpp_relay_pipe_test` **12 用例全绿，0 failures**（该目标无全局 check 计数器）。
   变异：`src/relay/relay_pipe.cpp:770` 删除 `AddDelivered` 计数，正常/慢 peer 的 `stats.a_to_b` 与新用例 `test_relay_pipe.cpp:900` 红；还原后全绿。
+
+## 11. 九阶段重滚记录（2026-11-29）
+
+> 本轮 HEAD：`37d95d3`（ConnPool）之后；构建 `.build-rly9`（Release，GCC 13.3）；只改 `include/go2cpp/relay/**`、`src/relay/**`、`tests/relay/**`、`docs/research/relay-*.md`、本报告与审计矩阵 relay 行。
+
+### 11.1 架构自检（6 项中的 4 项交付）
+
+| # | 项 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 分层图 | 四层：`Stream` 契约 → `RelayPipe`/`SplicePipe` 数据面 → tunnel 适配 → 调用方；单向依赖（relay 不依赖 tunnel/network） | `relay_pipe.hpp:140-155`、`splice_pipe.hpp:15-31` |
+| 2 | 依赖方向 | `relay_pipe` 只依赖 `go2cpp_error`/`go2cpp_context`；`conn_pool.hpp` 零依赖（header-only） | `cmake/Go2CppRelayPipe.cmake:42-45` |
+| 3 | 数据面/控制面 | 数据面：每方向线程 + 有界队列（或 splice 循环）；控制面：看门狗（deadline）、取消回调、`Run` 生命周期 | `relay_pipe.cpp:166-293` |
+| 4 | 扩展点 | 新增连接池 = 1 个 header、0 处核心改动；新增中继仍需 4 处（头/源/CMake/测试） | `conn_pool.hpp`、`relay.md:34` |
+| 5 | 所有权 | 见 11.2 表 | — |
+| 6 | 拷贝次数 | 见 11.2 表 | — |
+
+### 11.2 所有权与拷贝
+
+| 对象 | 拥有者 | 借用者 | 生命周期 |
+|---|---|---|---|
+| `Stream* a/b` | 调用方 | `RelayPipe` | `Run` 返回前必须存活 |
+| fd | 调用方 | `SplicePipe`（`dup` 自持副本） | 副本在 `Run` 返回时关闭 |
+| 工作线程 | `RelayPipeState`/`Direction` | — | `Run` 返回前 join |
+| chunk | `ChunkQueue` | 写线程 | 出队后释放 |
+| 连接 | `ConnPool`（`shared_ptr`） | `Acquire` 调用方 | 归还或丢弃时释放 |
+
+拷贝：队列模式 2 次/块、direct 1 次/块、splice 0 次（详见 `docs/reports/t3/asm-relay.md` §2）。
+
+### 11.3 三件套① 证据
+
+- **L1**：`relay_pipe` 12 用例全绿（`all checks passed`）；`relay_review` `all passed`；新增 `test_half_close` 52 checks/0 failures；`test_conn_pool` 21/0。
+- **L2**：1e8 双向 254 ms、750.9 MiB/s（本 HEAD、`.build-rly9`）；1e6 为同路径线性外推 ≈2.54 ms（**未单独计时**，见未做）。
+- **L3**：10 万固定种子 `0xB1C0FFEE2026`（`tests/relay/test_relay_pipe.cpp:403`）。
+- **L4**：7 场景（`test_relay_scenarios.cpp`）。
+- **L5**：4 类混合故障（`TestConcurrentMixedFaults`）。
+- **L6 变异**：删除 2 处 `PropagateHalfClose()` 调用 → `checks=49 failures=6`（红）→ 还原 → `checks=52 failures=0`（绿）。
+- **objdump**：`WriteChunk=634`、`DirectLoop=639`、`ReaderLoop=1017`、`SplicePipe::State::Loop=984`、`ShutdownWrite=5`（`docs/reports/t3/asm-relay.md`）。
+- **⑦ 18 类前 5**：内存/拷贝（上表）、系统调用（每块 1 read + 1 write；splice 为 2 splice）、线程（队列模式 4/管道 + 看门狗）、锁/原子（每 chunk 2 次 mutex + 4 次 relaxed 原子）、时间（每 chunk 2 次 `steady_clock::now`）。
+- **未做**：⑥ 真 PMU/cachegrind（WSL2 无权限，E 类）；⑭ 5 轮 CV + 同窗口 A/B；⑮ 2 库×5 维（本机无 frp/HAProxy 源码）；L2 1e6 单独计时。
+
+### 11.4 本轮新增代码
+
+- `Stream::ShutdownWrite()` + `PipeStats::half_closes`（`cc7483d`）：EOF 排空后向目的端发 FIN，反向不受影响；默认 false 保证旧实现零行为变化。
+- `ConnPool`（`37d95d3`）：按 key 复用、per-key/全局上限、惰性空闲超时、可选存活谓词/关闭回调/时钟注入；header-only，不接 tunnel（跨模块所有权）。
