@@ -33,6 +33,7 @@
 #include "go2cpp/metrics/metrics.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cctype>
 #include <cmath>
@@ -876,6 +877,71 @@ void Histogram::Observe(double value) {
     m_bucket_counts[index].fetch_add(1, std::memory_order_relaxed);
     AddDoubleSaturating(m_sum_bits, value);
     m_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * @brief 批量观察（本地聚合后每桶一次 RMW，语义与逐条 `Observe` 等价）。
+ *
+ * ## 步骤
+ * step1. `EnsureSeries()`：带标签的根对象直接拒绝；`n == 0` 直接返回；
+ * step2. 选计数数组：桶数 <= 64 用栈上 `std::array`（零堆分配），否则堆 `vector`；
+ * step3. 单趟扫描：NaN 跳过；二分落桶、本地累加计数/总和/非有限个数；
+ * step4. 写回：每个非空桶一次 `fetch_add`，`DroppedNonFinite` 一次，`Sum` 一次，
+ *        `Count` 一次——原子 RMW 上限为「桶数 + 3」。
+ */
+void Histogram::ObserveBatch(const double* values, std::size_t n) {
+    EnsureSeries("ObserveBatch");
+    if (n == 0) {
+        return;
+    }
+    if (values == nullptr) {
+        throw std::invalid_argument(
+            "go2cpp::metrics::Histogram::ObserveBatch: values is null");
+    }
+    /// step2: 默认 22 桶时全程栈上，无堆分配。
+    constexpr std::size_t kStackBuckets = 64;
+    std::array<std::uint64_t, kStackBuckets> stack_counts{};
+    std::vector<std::uint64_t> heap_counts;
+    std::uint64_t* counts = stack_counts.data();
+    if (m_bucket_count > kStackBuckets) {
+        heap_counts.assign(m_bucket_count, 0);
+        counts = heap_counts.data();
+    } else {
+        std::fill(stack_counts.begin(),
+                  stack_counts.begin() +
+                      static_cast<std::ptrdiff_t>(m_bucket_count),
+                  std::uint64_t{0});
+    }
+    /// step3: 单趟本地聚合。
+    std::uint64_t observed = 0;
+    std::uint64_t non_finite = 0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double value = values[i];
+        if (std::isnan(value)) {
+            continue;
+        }
+        const std::size_t index = BucketIndex(m_family->boundaries, value);
+        ++counts[index];
+        ++observed;
+        if (!std::isfinite(value)) {
+            ++non_finite;
+        }
+        sum += value;
+    }
+    /// step4: 写回；空桶不产生任何原子操作。
+    for (std::size_t i = 0; i < m_bucket_count; ++i) {
+        if (counts[i] != 0) {
+            m_bucket_counts[i].fetch_add(counts[i], std::memory_order_relaxed);
+        }
+    }
+    if (non_finite != 0) {
+        m_dropped_non_finite.fetch_add(non_finite, std::memory_order_relaxed);
+    }
+    if (observed != 0) {
+        AddDoubleSaturating(m_sum_bits, sum);
+        m_count.fetch_add(observed, std::memory_order_relaxed);
+    }
 }
 
 std::uint64_t Histogram::Count() const {

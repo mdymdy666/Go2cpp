@@ -402,6 +402,24 @@ public:
      */
     void Observe(double value);
 
+    /**
+     * @brief 批量观察 `n` 个样本（结果与逐条 `Observe()` 等价）。
+     *
+     * @details 本地聚合后写回：先在计数数组里统计每个桶的样本数，再对每个桶做
+     * **一次** `fetch_add`；`Sum` 在本地累加后一次写入，`Count` 一次加 `n`。
+     * 因此 `n` 次观测的原子 RMW 从 `3n` 降到 `<= 桶数 + 2`。NaN 被跳过且不计入
+     * `Count()`；±Inf 仍落桶、计入 `DroppedNonFinite()`，`Sum` 按 `±DBL_MAX` 饱和。
+     *
+     * @param values 样本数组；`n > 0` 时不得为 `nullptr`（否则抛
+     *               `std::invalid_argument`）
+     * @param n      样本数；`0` 时不做任何事
+     *
+     * @note 浮点求和顺序与逐条调用不同，`Sum()` 可能有 1 ulp 级差异；桶计数与
+     *       `Count()` 逐位相等。同一批内同时出现 `+Inf` 与 `-Inf` 时，饱和结果
+     *       按 `+DBL_MAX` 处理（逐条路径可能得到 `-DBL_MAX`），业务侧不应依赖。
+     */
+    void ObserveBatch(const double* values, std::size_t n);
+
     /** @brief 已观察的样本数（NaN 不计入；±Inf 计入）。 */
     std::uint64_t Count() const;
 
