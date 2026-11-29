@@ -727,7 +727,7 @@ void ExpectAllTrackedReclaimed(const char* scene) {
     std::fflush(stdout);
 }
 
-/// @brief 满环 / 空环 / 部分填充 / Close 后排空 / 单槽特化 / 锁版 / SPSC。
+/// @brief 满环 / 空环 / 部分填充 / Close 后排空 / cap=1 / 锁版 / SPSC。
 void TestChannelDestructorReclaimsElements() {
     std::printf("[test] TestChannelDestructorReclaimsElements\n");
     std::fflush(stdout);
@@ -794,7 +794,7 @@ void TestChannelDestructorReclaimsElements() {
         ExpectAllTrackedReclaimed("FastChannel Close 后剩余 2");
     }
 
-    // 5) 单槽特化 FastChannel<T, 1>：走 FastChannelLock 基类析构路径。
+    // 5) cap=1：2 物理槽 + 1 逻辑容量的主模板路径，析构回收环内元素。
     {
         Tracked::Reset();
         {
@@ -1267,6 +1267,111 @@ void TestChannelBatchConcurrent() {
 
 }  // namespace
 
+// ---- P1 回归：Channel<int,1> 必须能进 RecvCase / SendCase（不能只编译） ----
+void TestChannelCap1Select() {
+    using go2cpp::DefaultCase;
+    using go2cpp::RecvCase;
+    using go2cpp::Select;
+    using go2cpp::SendCase;
+
+    auto a = std::make_shared<Channel<int, 1>>();
+    auto b = std::make_shared<Channel<int, 1>>();
+    CHECK(a->TrySend(11) == FastStatus::kOk);
+    CHECK(b->TrySend(22) == FastStatus::kOk);
+
+    // 1) 两个 RecvCase 同时就绪：编译 + 选中一个 case + 取到对应值。
+    {
+        auto r = Select({RecvCase(a), RecvCase(b)});
+        CHECK(r.selected);
+        CHECK(r.ok);
+        CHECK(r.index == 0 || r.index == 1);
+        const int expected = r.index == 0 ? 11 : 22;
+        auto got = r.Value<int>();
+        CHECK(got.has_value());
+        CHECK(got.has_value() && *got == expected);
+        int drained = 0;
+        if (r.index == 0) {
+            CHECK(b->TryRecv(drained) == FastStatus::kOk && drained == 22);
+            CHECK(a->Len() == 0);
+        } else {
+            CHECK(a->TryRecv(drained) == FastStatus::kOk && drained == 11);
+            CHECK(b->Len() == 0);
+        }
+    }
+
+    // 2) 只有 b 就绪：命中 index 1。
+    {
+        CHECK(b->TrySend(33) == FastStatus::kOk);
+        auto r = Select({RecvCase(a), RecvCase(b)});
+        CHECK(r.selected && r.ok && r.index == 1);
+        auto got = r.Value<int>();
+        CHECK(got.has_value() && *got == 33);
+    }
+
+    // 3) 两个都空 + 超时：阻塞到超时，selected == false。
+    {
+        auto r = Select({RecvCase(a), RecvCase(b)}, {}, 30ms);
+        CHECK(!r.selected);
+    }
+
+    // 4) 容量 1 已满：SendCase 只能走 default；腾空后 SendCase 命中。
+    {
+        CHECK(a->TrySend(44) == FastStatus::kOk);
+        auto full = Select({SendCase(a, 55), DefaultCase()});
+        CHECK(full.selected && full.index == 1);
+        int out = 0;
+        CHECK(a->TryRecv(out) == FastStatus::kOk && out == 44);
+        auto room = Select({SendCase(a, 55), DefaultCase()});
+        CHECK(room.selected && room.ok && room.index == 0);
+        CHECK(a->TryRecv(out) == FastStatus::kOk && out == 55);
+    }
+
+    // 5) 另一线程 Send、主线程阻塞 Select 接收：验证 select 唤醒路径。
+    {
+        std::atomic<bool> started{false};
+        std::thread producer([a, &started] {
+            started.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(10ms);
+            CHECK(a->Send(66) == FastStatus::kOk);
+        });
+        while (!started.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        auto r = Select({RecvCase(a)}, {}, 2s);
+        producer.join();
+        CHECK(r.selected && r.ok && r.index == 0);
+        auto got = r.Value<int>();
+        CHECK(got.has_value() && *got == 66);
+    }
+
+    // 6) cap=1 阻塞 Send：满槽时 sender park，接收方取走后完成交接。
+    {
+        CHECK(a->TrySend(77) == FastStatus::kOk);
+        std::thread producer([a] { CHECK(a->Send(78) == FastStatus::kOk); });
+        int out = 0;
+        CHECK(a->TryRecv(out) == FastStatus::kOk && out == 77);
+        producer.join();
+        CHECK(a->TryRecv(out) == FastStatus::kOk && out == 78);
+    }
+
+    // 7) cap=1 阻塞 Recv：空槽时 receiver park，Send 唤醒并交付。
+    {
+        int out = 0;
+        std::atomic<bool> started{false};
+        std::thread consumer([a, &out, &started] {
+            started.store(true, std::memory_order_release);
+            CHECK(a->Recv(out) == FastStatus::kOk);
+        });
+        while (!started.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(5ms);
+        CHECK(a->Send(79) == FastStatus::kOk);
+        consumer.join();
+        CHECK(out == 79);
+    }
+}
+
 int main(int argc, char** argv) {
     // `--thread-only`：跳过启动 Scheduler/Fiber 的用例，供 run_tsan.sh 使用。
     // Fiber 的自定义栈切换在 TSan 下没有 shadow stack 维护，只会产生假阳性；
@@ -1297,6 +1402,7 @@ int main(int argc, char** argv) {
     TestFastChannelSpscThreads();
     TestFastChannelMpmc();
     TestFastChannelCloseWakesAll();
+    TestChannelCap1Select();
     TestSpscThreads();
     TestChannelBatchBasic();
     TestChannelBatchFallback();

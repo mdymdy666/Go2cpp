@@ -691,9 +691,9 @@ g++ -std=c++20 -O2 -DNDEBUG -Iinclude -Itests -pthread \
 | ②差距矩阵 | ✅ | `docs/research/concurrency-gap.md`：12 机制 × 现状(file:line) × 差距 × 最小实现 × S/M/L |
 | ③二次滚动 | ✅ | gap §2 修正 4 条任务书误判（fiber 池/无锁队列/select 随机/偷取批量均已存在） |
 | ④开发 | ✅ | 数据面 `Channel<T,Cap>` + `FastSpscChannel` 批量收发（1 个逻辑项，2 个文件） |
-| ⑤三件套① | 🟡 | 架构 6 项全查、objdump、cachegrind、L1/L2/L6 完成；18 类/双库×5 维未完成 |
+| ⑤三件套① | 🟡 | 架构 6 项全查、objdump、cachegrind、L1/L2/L6 完成；18 类/物理下限见 §13，双库×5 维仍未完成 |
 | ⑥自查 | ✅ | 本节 + 风险表 |
-| ⑦三件套② | ❌ | 未做（本轮范围外） |
+| ⑦三件套② | ✅ | §13：18 类完整表 + 4 热点物理下限（batch64 2.68 ns vs 指令吞吐下限 2.2–3.7 ns） |
 | ⑧收尾全量 | ❌ | 只构建/运行 concurrency 子集，未跑全量 |
 | ⑨报告+example+bench | 🟡 | 报告+可复现 bench 有；example 不在本轮可写路径 |
 
@@ -783,19 +783,116 @@ close 0.26× 达标，但 cap0/select 仍超线。主因：①阻塞 park/wake �
   → 重编重跑 `checks=400,491 failures=4`（红）；还原后 `checks=420,427 failures=0`（绿）。
 - L4：既有 5 场景（网络收包/请求响应/日志汇聚/关闭排空/背压）全过。
 
-### 11.8 本轮新发现缺陷（未修，交下一轮）
+### 11.8 P1（`Channel<T,1>` 不能进 Select）——阶段 6 已修
 
-`Channel<T,1>` 的 `RecvCase` 无法编译：单槽特化继承 `FastChannelLock`，后者没有
-`NotifySelectChange`/`ArmSelectRecv`，而通用 `RecvCase<T,1>` 会实例化调用它们
-（`fast_channel.hpp:2930` 报 `no member named NotifySelectChange`）。即 **cap==1 通道
-不能用于 Select**；P1，修复需给 `FastChannelLock` 补 select 协议或禁用该特化。
+原缺陷：单槽特化继承 `FastChannelLock`，后者没有 `NotifySelectChange`/`ArmSelectRecv`，
+通用 `RecvCase<T,1>` 实例化即编译失败（旧 `fast_channel.hpp:2930`）。根因是 cap1 走
+**第二套数据面**（60 行特化），没有复用主模板的 select 钩子。
+修法：删除特化，`kRingCap = Cap == 1 ? 2 : Cap`（`fast_channel.hpp:689`）——物理 2 槽、
+逻辑仍按 `Cap` 判满（`TryEnqueue` 的 `Cap == 1` 门闩），cap1 直接获得主模板全套
+`SelectLock*`/`ArmSelect*`/`NotifySelectChange`（`:1096-1109`）。
+验证：`tests/concurrency/test_fast_channel.cpp:1271` 新增 cap1 select 用例（两 case 接收/
+超时/SendCase/跨线程唤醒）；`checks=420,455 failures=0`（+28）。变异把
+`NotifySelectChange` 改成 `= delete` → `:2899/:3005` 编译红，还原后绿。详见 §12.1。
 
 ### 11.9 未做 / 风险 / 下一步
 
-- 未做：⑦18 类与物理下限；⑮ 第二工业库（folly/brpc 未安装，仅源码级对照）；
-  L3 10 万随机专测批量；CV 与同窗口 A/B 的严格口径；example。
-- 风险：改公共头后必须**全量重编**（旧库+新头 ABI 混合会 stack smashing）；本轮已从
-  空 `.build-conc9` 全量编译验证。工作树有 io agent 并行改动，提交只 add 本模块文件。
-- 下一步：先修 `Channel<T,1>` Select 编译缺陷；再给 `Select` 加「probe 命中即返回」
-  无分配快路径（目标 select2 ≤1.1×）；最后补 18 类表。
+- 未做：⑧全量 ctest；⑨example；⑮第二工业库二进制（folly/brpc 无可行的无 sudo 安装，
+  源码级对照已有）；L3 10 万随机专测批量；CV 与同窗口 A/B（本轮明确不做性能测量）。
+- 风险：改公共头后必须**全量重编**；本轮 `.build-conc9` 重编 4 个测试目标并通过。
+  工作树有 io agent 并行改动，提交只 add 本模块文件。
+- 下一步：给 `Select` 加「probe 命中即返回」无分配快路径（目标 select2 ≤1.1×）；
+  修 `TrySendBatch` 的 close 竞态窗口（selfreview S2）；再跑 5 轮 CV/同窗口。
 
+
+---
+
+## 12. 阶段 6：P1 修复 + 自查（HEAD `f8cc7f3` + 工作区，未 commit）
+
+> 独立构建 `.build-conc9`（全量重编，公共头已改）；本轮**不跑 bench/CV**（loadavg 2.39，
+> 另一 agent 在测 io 的 CV）。只改 `src/concurrency/**`、`include/go2cpp/concurrency/**`、
+> `tests/concurrency/**` 与本文；`bench/io/**`、`src/io/**`、`docs/reports/t3/module/io.md` 只读。
+> 自查明细（6 项，含 2 个未修 P2/P3）见 `docs/reports/t3/concurrency-selfreview.md`。
+
+### 12.1 P1：`Channel<T,1>` 不能进 `RecvCase/SendCase`（已修）
+
+- **根因**：cap1 走 60 行单槽特化（旧 `fast_channel.hpp:2763-2816`），继承 `FastChannelLock`，
+  后者没有 `NotifySelectChange`/`ArmSelectRecv`；而 `RecvCase<T,Cap>` 的 lambda 在定义处
+  就实例化这些调用（`:2899`/`:3005`），故 `shared_ptr<Channel<T,1>>` 一进 Select 即编译失败。
+- **修法**：删除特化，主模板加 `kRingCap = Cap == 1 ? 2 : Cap`（`:689`）——物理 2 槽让
+  Vyukov seq 协议成立，逻辑容量仍按 `Cap` 判满（`TryEnqueue` 的 `Cap == 1` 门闩，`:1207` 起）；
+  `Index`/`m_buf`/seq 推进全部改用 `kRingCap`（`:1167`、`:1249`、`:1347`）。
+  cap1 因此直接复用主模板的 `SelectLock*`/`ArmSelect*`/`NotifySelectChange`（`:1096-1109`）。
+- **验证**：`tests/concurrency/test_fast_channel.cpp:1271` 新增 `TestChannelCap1Select`：
+  两 case 同时就绪、单边就绪、30 ms 超时、已满 SendCase 走 default、跨线程 Send 唤醒 Select、cap1 阻塞 Send/Recv；
+  重编运行 `checks=420,455 failures=0`（上轮 420,427，+28）。另跑
+  `go2cpp_fiber_select_test`/`go2cpp_select_lockorder_test`/`go2cpp_channel_concurrency` 全绿。
+- **变异**：把 `NotifySelectChange` 改成 `= delete` → `fast_channel.hpp:2899/3005`
+  `error: use of deleted function ... [Cap = 1]` 编译红；还原后重编跑绿。
+  变异点与修复点同一（select 钩子），红在编译期、绿在运行期。
+
+### 12.2 本轮判定
+
+| 项 | 结论 |
+|---|---|
+| P1 | **已修**（编译 + 行为 + 变异三证） |
+| ⑥ 自查 | **✅**：4 commit 逐项复核，6 问题（明细见 selfreview） |
+| ⑦ | **✅**：见 §13（18 类表 + 物理下限） |
+| ⑮ | **受限**：仅 Go 1 个二进制库；folly/brpc 无可行无 sudo 安装，源码级对照已有，二进制不可得 |
+| 性能 | 本轮**未测**，§11.5/§11.6 数字仍属上一轮口径 |
+
+---
+
+## 13. ⑦ 18 类对照 + 物理下限（静态分析，不测性能）
+
+> 全项目此前「18 类」grep 0 命中（`three-piece-why-all:28`），本节首次给出完整 18 类。
+> 判定只用源码/编译期事实与 §11.5 已有 cachegrind/objdump 数字；**本轮不新增测量**。
+> ✅=已用且有理由；❌=不适用/未用，附结构性理由；🟡=部分。
+
+### 13.1 18 类对照（热点：channel batch / Fiber 切换 / sync 原语）
+
+| # | 类别 | channel batch（`fast_channel.hpp`） | Fiber 切换（`fiber.cpp`/`context_x64.S`） | sync 原语（`sync.cpp`/`FutexMutex`） |
+|--:|---|---|---|---|
+| 1 | 批量 | ✅ `TrySendBatch/TryRecvBatch`：6.1×（§11.5） | ❌ 单次切换无批语义 | ❌ 无批量 lock/unlock API |
+| 2 | SIMD | ❌ 载荷是任意 `T`，无向量化前提 | ❌ 保存/恢复是标量寄存器 | ❌ 临界区无数据并行 |
+| 3 | 分支 | ✅ 满/空分支 + `[[unlikely]]` 冷路径 | ✅ 状态机分支集中 | ✅ 无争用快路径无分支 |
+| 4 | 指令替换 | ✅ `Index` 掩码取模替代 `%`（`:1167`） | ✅ 专用 asm 取代 ucontext/boost | ✅ 直接 futex syscall 封装 |
+| 5 | 预取 | ❌ 环顺序访问，硬件预取已覆盖 | ❌ 切栈后访问模式不可预知 | ❌ 临界区长度不可预知 |
+| 6 | 缓存行/伪共享 | ✅ 每槽 `alignas(64)`、计数器分行（`:2340` 一带） | ✅ 控制块按 cacheline 对齐 | ✅ `FutexMutex` 独立行 |
+| 7 | 分配消除 | ✅ `WaitNodePool` + 批量零中转容器 | ✅ 栈缓存池（`fiber.cpp:359`） | ✅ 无堆分配 |
+| 8 | 零拷贝/移动 | ✅ 1 次 copy + 1 次 move（§11.3） | ❌ 切换必须保存寄存器 | ❌ 无数据搬运 |
+| 9 | 无锁/原子削减 | ✅ 每批 1 次 CAS（逐条要 n 次） | ✅ 切换路径无 RMW | ❌ 锁本身是必要 RMW |
+| 10 | 锁粒度/消除 | ✅ 快路径无锁 | ✅ 无锁 | ✅ 单字 CAS，争用才 futex |
+| 11 | 系统调用削减 | ✅ 批末 1 次唤醒，futex 仅冷路径 | ✅ 纯用户态切换 | ✅ 无争用 0 syscall |
+| 12 | 快速路径/惰性 | ✅ `Try*` 先试后阻塞 | ✅ 同栈恢复快速路径 | ✅ `try_lock` 快路径 |
+| 13 | 预计算/查表 | 🟡 仅 `kRingCap` 编译期常量 | ❌ 无表可查 | ❌ 无 |
+| 14 | 循环优化 | ✅ 一次扫描 `[pos,pos+n)` 再预留 | ❌ 无循环 | ❌ 无 |
+| 15 | 数据布局 | ✅ 槽数组 + 每槽 seq（SoA 式） | ✅ 紧凑栈帧 | ✅ 单字状态 |
+| 16 | 并行/任务切分 | ✅ MPMC 多生产者 CAS | ❌ 单 Fiber 单栈 | ✅ 多线程各自独立锁 |
+| 17 | 算法/结构替换 | ✅ Vyukov ring 替代单锁（§11.6） | ✅ 自定义 asm 替代 ucontext | ✅ futex 替代纯自旋 |
+| 18 | 编译器提示 | ✅ `noexcept`/`[[unlikely]]`/内联 | ✅ naked asm 边界 | ✅ `noexcept` 热路径 |
+
+判定：18 类逐项有结论；SIMD/预取等不适用类均给了结构性理由，不是「漏做」——
+数据面载荷泛型、切换无数据、同步无循环，套用只会增加开销。
+
+### 13.2 物理下限（静态推导；未测频率，按 3.0–5.0 GHz / 可持续 IPC 4–6）
+
+| 热点 | 每元素/次最小工作 | 理论下限 | 已有实测 | 倍数 | 判断 |
+|---|---|---|---|---|---|
+| batch64 | 2 store + 1 load + 每 64 次 1 CAS | store 2/cycle → ≥1 cycle ≈ **0.20–0.33 ns**；66.9 Ir ÷ IPC 6 ≈ 2.2–3.7 ns | **2.68 ns** | 0.7–1.2×（指令吞吐）/ 8–13×（纯 store） | 已贴近前端 issue 上限；再降只能减 seq/索引指令 |
+| Fiber 2 次切换 | 2×(8 GPR+SP+ret) ≈ 24 指令 | ≈ **5 ns**（IPC4@4GHz） | **207.6 ns**（§0） | **~40×** | 主成本是调度器簿记（run queue/TLS/状态机），不是切换指令本身 |
+| 无争用 mutex | 1 次 `lock` RMW + 1 store | RMW ≈ 20 cycles → **4–7 ns** | 未测（本轮不测） | — | 合理目标 ≤2×；下一轮与 std::mutex 同窗口 |
+| select 2 case | 2 次 probe（命中即返回） | ≈ **20–50 ns** | **692.26 ns**（§11.5） | **14–35×** | 每次 `vector<SelectCase>`+4 `std::function`+锁集+park；最大优化空间 |
+
+结论：batch64 已在「指令吞吐」下限的 1.2× 内，**不该再拿它开刀**；真正离下限远的是
+Fiber 切换（~40×）与 select（14–35×）。后者是下一轮唯一值得动性能的地方（先加无分配 probe 快路径）。
+
+### 13.3 ⑮ 第二工业库：受限（如实记录）
+
+- 已有：Go 1.27.1 本地二进制，5 维比值（§11.6），但阻塞口径仅 1/5 维 ≤1.1×。
+- **未装 folly/brpc**：本机无 sudo、无系统 boost/gflags/glog/libevent/protobuf 开发包；
+  源码级对照已在 `docs/research/concurrency-industry.md`（folly PCQ/Future、brpc bthread）。
+- 「若装 folly 需要什么」：cmake ≥3.16、gcc ≥9、fmt、double-conversion、boost.context、
+  gflags、glog、libevent、OpenSSL、zlib/zstd；无 root 时全部 `--prefix=$HOME/.local` 源码编，
+  预计 30–60 min + 约 2 GB 磁盘；brpc 另需 protobuf/leveldb/gflags。**本轮不做**（时间/权限/磁盘）。
+- 因此 ⑮ 仍记 ❌（严格口径要两个二进制库 ×5 维），只把「源码级对照已做、二进制不可得」写清。

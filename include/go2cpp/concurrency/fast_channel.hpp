@@ -677,9 +677,20 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
 
   static constexpr std::size_t kCapacity = Cap;
 
+  /// @brief 物理槽数：`Cap == 1` 用 2 个物理槽承载 1 个逻辑容量。
+  ///
+  /// Vyukov ring 的 seq 协议要求**物理槽数 >= 2**：生产者绕回同一槽之前，
+  /// 消费者至少要有一拍把 `seq` 推到 `pos + 物理槽数`。容量 1 时
+  /// `pos + 1` 同时是「已发布」与「可再写」，两种状态重合会丢值。这里把
+  /// 物理槽扩到 2，逻辑容量仍按 `Cap` 判满（见 `TryEnqueue` 的 Cap==1
+  /// 门闩），从而让 `Channel<T, 1>` 复用主模板数据面与**全套 select 钩子**
+  /// （`SelectLock*`/`ArmSelect*`/`NotifySelectChange`），不再需要单独的
+  /// 单锁特化。
+  static constexpr std::size_t kRingCap = Cap == 1 ? 2 : Cap;
+
   Channel() {
     if constexpr (Cap > 0) {
-      for (std::size_t i = 0; i < Cap; ++i) {
+      for (std::size_t i = 0; i < kRingCap; ++i) {
         m_buf[i].seq.store(i, std::memory_order_relaxed);
       }
     }
@@ -1153,10 +1164,12 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
   };
 
   static constexpr std::size_t Index(std::size_t pos) noexcept {
-    if constexpr ((Cap & (Cap - 1)) == 0) {
-      return pos & (Cap - 1);
+    if constexpr (kRingCap == 0) {
+      return 0;  // 仅 Cap == 0 的空环；该分支不会被实际调用。
+    } else if constexpr ((kRingCap & (kRingCap - 1)) == 0) {
+      return pos & (kRingCap - 1);
     } else {
-      return pos % Cap;
+      return pos % kRingCap;
     }
   }
 
@@ -1188,6 +1201,15 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
     static_assert(Cap > 0, "TryEnqueue requires Cap > 0");
     std::size_t pos = m_enqueue.load(std::memory_order_relaxed);
     for (;;) {
+      // Cap == 1 的物理环有 2 槽：seq 协议本身允许再入一环，必须按逻辑
+      // 容量额外判满，否则第二个元素会绕过 1 槽语义。
+      if constexpr (Cap == 1) {
+        const std::size_t enq = m_enqueue.load(std::memory_order_relaxed);
+        const std::size_t deq = m_dequeue.load(std::memory_order_acquire);
+        if (enq - deq >= Cap) {
+          return false;
+        }
+      }
       Slot& slot = m_buf[Index(pos)];
       const std::size_t seq = slot.seq.load(std::memory_order_acquire);
       const std::intptr_t diff =
@@ -1224,7 +1246,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
                                             std::memory_order_relaxed)) {
           out = std::move(*slot.value.Ptr());
           slot.value.Destroy();
-          slot.seq.store(pos + Cap, std::memory_order_release);
+          slot.seq.store(pos + kRingCap, std::memory_order_release);
           return true;
         }
       } else if (diff < 0) {
@@ -1244,6 +1266,13 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
     static_assert(Cap > 0, "TryEnqueueBatch requires Cap > 0");
     std::size_t pos = m_enqueue.load(std::memory_order_relaxed);
     for (;;) {
+      if constexpr (Cap == 1) {
+        const std::size_t enq = m_enqueue.load(std::memory_order_relaxed);
+        const std::size_t deq = m_dequeue.load(std::memory_order_acquire);
+        if (enq - deq >= Cap) {
+          return 0;
+        }
+      }
       std::size_t n = 0;
       bool advanced = false;
       for (; n < count; ++n) {
@@ -1315,7 +1344,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
           Slot& slot = m_buf[Index(pos + i)];
           values[i] = std::move(*slot.value.Ptr());
           slot.value.Destroy();
-          slot.seq.store(pos + i + Cap, std::memory_order_release);
+          slot.seq.store(pos + i + kRingCap, std::memory_order_release);
         }
         return n;
       }
@@ -2342,7 +2371,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
   detail::WaitQueue<RecvNode> m_receivers;
 
   // 编译期定长 ring。
-  alignas(64) std::array<Slot, Cap> m_buf;
+  alignas(64) std::array<Slot, kRingCap> m_buf;
 };
 
 // ===========================================================================
@@ -2356,8 +2385,8 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
  * `Channel`（Vyukov ring）做同场对照，量化「去掉同一地址 RMW 争用」
  * 带来的收益。语义与 `Channel` 完全一致。
  *
- * 刻意**不声明为 final**：`Channel<T, 1>` 的单槽特化直接继承本类
- * （1 槽容量下 Vyukov ring 的 seq 协议退化，见文件末尾特化注释）。
+ * 保留非 final：测试可直接实例化本类做同场对照；`Channel<T, 1>` 已改为
+ * 「2 物理槽 + 1 逻辑容量」的主模板实现，不再继承本类。
  */
 template <typename T, std::size_t Cap>
 class FastChannelLock {
@@ -2370,7 +2399,7 @@ class FastChannelLock {
   static constexpr std::size_t kCapacity = Cap;
 
   FastChannelLock() = default;
-  // 析构 = Close() + 回收环内元素；`Channel<T, 1>` 特化也走这条路径。
+  // 析构 = Close() + 回收环内元素。
   ~FastChannelLock() noexcept {
     Close();
     DestroyBuffered();
@@ -2757,66 +2786,6 @@ class FastChannelLock {
   detail::WaitQueue<SendNode> m_senders;
   detail::WaitQueue<RecvNode> m_receivers;
   alignas(64) std::array<detail::FastSlot<T>, Cap> m_slots;
-};
-
-// ===========================================================================
-// Channel<T, 1>：单槽特化（Vyukov ring 在 Cap == 1 时协议退化）
-// ===========================================================================
-
-/**
- * @brief `Channel<T, 1>` 特化：单槽容量退化为单锁实现。
- *
- * ## 为什么必须特化（而不是继续用 Vyukov ring）
- *
- * 主模板用「每槽 seq 序号」区分可写/可读：生产者写完后把 seq 置为
- * `pos + 1`，消费者读完后再置为 `pos + Cap`。容量为 1 时
- * `pos + Cap == pos + 1`，两个状态退化成同一个值：
- *
- * - 消费者刚 CAS 推进 `dequeue_pos`、还没读走值时，槽 seq 仍是 `pos + 1`；
- *   生产者下一轮的 `pos' = pos + 1` 看到 `seq == pos'`，判定「可写」，直接
- *   覆盖消费者尚未取走的值（数据竞争 + 丢值）；
- * - 生产者因此永远看不到「满」（`seq < pos` 不会出现），可以无限入队把
- *   seq 推到很远。消费者随后在 `TryDequeue` 的 `diff > 0` 分支里不断把
- *   `pos` 重置回原地，形成**活锁**。实测：producer 连续 TrySend 2000 个
- *   后 `dequeue_pos == 0`、`slot.seq == 2000`，consumer 在
- *   `FastChannel::Recv -> TryDequeue` 永久自旋，`Close()` 也无法把它唤醒
- *   （它根本没走到 park / closed 检查）。
- *
- * Vyukov 队列的协议要求 `Cap >= 2`：生产者绕回同一槽之前，消费者至少有
- * 一步余量发布新 seq。1 槽容量不硬套无锁 ring，直接复用单锁版
- * `FastChannelLock<T, 1>`：锁内「直交 / 入槽 / 出槽」是全序的，不存在 seq
- * 歧义；Close 的唤醒与关闭后排空语义也与主模板一致（先取缓冲，再返回
- * `kClosed`）。
- *
- * ## 语义与主模板的一致性
- *
- * - `TrySend` 满时 `kWouldBlock`、关闭后 `kClosed`；
- * - `Recv` 空时 park，关闭后在排空缓冲的前提下返回 `kClosed`；
- * - `Close` 幂等并唤醒全部等待者（`FastChannelLock::Close` 逐个
- *   `pop_front` + 发布 `kClosed` + futex/scheduler 唤醒）；
- * - `Len()` / `Capacity()` / `IsClosed()` 与主模板同名同义。
- */
-template <typename T>
-class Channel<T, 1> final : public FastChannelLock<T, 1>,
-                            public ChannelBase<Channel<T, 1>, T> {
- public:
-  using Base = FastChannelLock<T, 1>;
-
-  static constexpr std::size_t kCapacity = 1;
-
-  Channel() = default;
-  ~Channel() noexcept { this->Close(); }
-
-  Channel(const Channel&) = delete;
-  Channel& operator=(const Channel&) = delete;
-
-  /// @brief 返回固定容量 1。
-  static constexpr std::size_t Capacity() noexcept { return 1; }
-
-  /// @brief 返回当前队列元素数。
-  std::size_t Len() const noexcept {
-    return const_cast<Base*>(static_cast<const Base*>(this))->Len();
-  }
 };
 
 /**
