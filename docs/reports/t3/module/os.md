@@ -165,3 +165,23 @@ ninja -C .build-p204 go2cpp_os_test          # 只编 os 测试目标，不跑�
 ## 测试回滚（2026-11-29）：interfaces 网络接口断言环境容忍
 
 **C69 `go2cpp_os_monitor_interfaces`（Test #11）**：`tests/os/monitor/test_monitor_interfaces.cpp` 原 `GO2CPP_CHECK(!published.nets.empty())` 直接依赖真实网卡列表，容器/精简 netns 下 `/proc/net/dev` 无条目即 0.29 s 失败。修为：非空时逐项校验 `net.name` 非空，为空打印 `[skip] 当前环境未采集到网络接口` 且不计失败（仍要求 `PublishNow()` 成功、host/cpus/mem/disks 有效）。**证据**：10 连跑 **10/10**（0.307–0.310 s/轮）；本机 nets 非空，走名称校验分支。
+
+## 九阶段重滚（2026-11-29，HEAD `39612ab`）
+
+- ① `docs/research/os-industry.md`（71 行）：libuv `src/unix/process.c`/`fs.c`/`signal.c`、Boost.Process v2、Rust `std/sys/unix/process`，
+  逐 file:function + URL + 抄/不抄；结论：os 已有错误管道/plan/fd 搬移，缺批量 stat、信号表、posix_spawn 快路径。
+- ② `docs/research/os-gap.md`（56 行）：15 维逐条 file:line + 根因；⑤ 由 🟡 改判 ❌（`asm-os.md` 为 11-07 旧档）。
+- ③ `docs/research/os-roll2.md`（78 行）：8 条复核（3 处改判），锁定 ④ `StatMany` 的接口语义/逃逸防护/变异点。
+- ④ `StatManyInDir` + `StatMany`（commit `39612ab`）：`dir.hpp` +86 行、`dir.cpp` +112 行、`test_os_file.cpp` +87 行（场景 25，40 条 Check）。
+  一次 `open` + N 次 `fstatat`；拒绝空/`.`/`..`/含 `/`/NUL 的逃逸名；逐项错误隔离；`AT_SYMLINK_NOFOLLOW`；Windows ENOSYS 桩。
+  **变异**：`AT_SYMLINK_NOFOLLOW` → 0 → `[os] FAILED: l1 nofollow is link size 2` / `failures=1` → 还原 `failures=0`。
+- ⑤ 部分（`docs/reports/t3/asm-os.md`）：
+  - objdump：`Process::Spawn` **610**、`StatPath` **362**、`StatManyInDir` **581**、`StatMany` **396**、`Spawn` **138** 指令；
+    全库 call 点 fork=1 / fstatat=1 / stat=2，execve 走 `syscall(SYS_execve)`。
+  - L1：`go2cpp_os_test` 25 场景 `[os] failures=0`；A2 `checks=134`、`operations=1,189,900`（20.2 s）。
+  - L2：spawn 250 次 **990.34 µs/次 CV 4.62%**；stat 10 万次 **1,111.27 ns CV 1.86%**（5 轮，loadavg 0.27–0.58）。
+  - L3：场景 24 10 万随机操作 seed `0x20261128b0`（`mismatch=0`）；L4：25 场景。
+  - L5：`signaled(SIGSEGV)`、`printf hello; exit 3` → `out=hello status=exited(3)`（EOF 先于回收）。
+  - 5 维对照：vs libuv spawn **0.72×** / stat **0.96×** / ENOENT **1.02×**；vs Boost.Process spawn **0.97×**；批量/循环 **0.87×**；全部 ≤1.1×，CV <5%。
+  - **未达标**：Boost.Process 无 stat/目录 API，「2 库×5 维」仅 libuv 4/5 + Boost 1/5；⑥ cachegrind 未做（仅 L2）。
+- 未做：spawn 1e5（≈100 s）、18 类后 13 类、⑮ Boost 其余 4 维、5 轮以外重复。
