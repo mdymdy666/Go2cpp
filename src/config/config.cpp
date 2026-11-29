@@ -39,6 +39,12 @@
 #include "go2cpp/tools/strconv_core.hpp"
 #include "go2cpp/tools/strings.hpp"
 
+#if !defined(_WIN32)
+extern "C" {
+extern char** environ;  ///< POSIX process environment block; FromEnvBatch scans it once.
+}
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <cctype>
@@ -1456,6 +1462,142 @@ std::size_t Config::FromEnv(const std::string& prefix, std::string* error) {
         ++applied;
     }
     return applied;
+}
+
+std::size_t Config::FromEnvBatch(const std::string& prefix,
+                                 std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    // step1: 前缀与 FromEnv 同规则，两套入口可以混用同一批环境变量。
+    std::string env_prefix = "GO2CPP_";
+    if (!prefix.empty()) {
+        env_prefix += EnvToken(prefix);
+        env_prefix += '_';
+    }
+    // step2: 一次扫描环境块，得到「去掉前缀的 token -> 值」表。token 就是
+    //        EnvToken(完整配置名)，后续匹配是 O(1) 哈希查找而不是 O(N)
+    //        次 getenv；极端情况下重复的键保留第一次出现的值。
+    std::unordered_map<std::string, std::string> env_values;
+    env_values.reserve(64);
+#if !defined(_WIN32)
+    for (char** entry = environ; entry != nullptr && *entry != nullptr;
+         ++entry) {
+        const std::string_view item(*entry);
+        if (item.size() <= env_prefix.size() ||
+            item.compare(0, env_prefix.size(), env_prefix) != 0) {
+            continue;
+        }
+        const auto equals = item.find('=', env_prefix.size());
+        if (equals == std::string_view::npos) {
+            continue;
+        }
+        env_values.emplace(
+            std::string(item.substr(env_prefix.size(),
+                                    equals - env_prefix.size())),
+            std::string(item.substr(equals + 1)));
+    }
+#else
+    // Windows 没有可移植的 `environ` 访问方式：退化为逐变量 getenv，
+    // 只影响扫描成本，不影响下面的事务语义。
+    for (const auto& variable : List()) {
+        if (!variable) continue;
+        const std::string token = EnvToken(variable->name());
+        const auto value = config::GetEnv(env_prefix + token);
+        if (value.has_value()) {
+            env_values.emplace(token, *value);
+        }
+    }
+#endif
+    // step3: 与 LoadFromIni 共用事务锁，环境变量提交与文件事务不会交错。
+    std::unique_lock<std::recursive_mutex> transaction_lock(m_transaction_mutex);
+    const auto variables = List();
+    // step4: 预检阶段只调用 ValidateString（类型/范围/单变量校验器），
+    //        不写任何值；candidates 供跨字段校验器看到完整候选快照。
+    std::vector<std::pair<ConfigVarBase::ptr, std::string>> pending;
+    std::map<std::string, std::string> candidates;
+    for (const auto& variable : variables) {
+        if (!variable) continue;
+        candidates.emplace(variable->name(), variable->ToString());
+        const std::string token = EnvToken(variable->name());
+        const auto found = env_values.find(token);
+        if (found == env_values.end()) continue;
+        std::string validate_error;
+        if (!variable->ValidateString(found->second, &validate_error)) {
+            if (error != nullptr) {
+                *error = env_prefix + token + ": " + validate_error;
+            }
+            return 0;
+        }
+        candidates[variable->name()] = found->second;
+        pending.emplace_back(variable, found->second);
+    }
+    // step5: 跨字段约束与 LoadFromIni 一致：任一项不通过即整批拒绝。
+    std::map<std::uint64_t, TransactionValidator> validators;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        validators = m_transaction_validators;
+    }
+    for (const auto& [id, validator] : validators) {
+        (void)id;
+        if (validator && !validator(candidates, error)) {
+            return 0;
+        }
+    }
+    if (pending.empty()) {
+        return 0;  // 无命中：成功的空操作。
+    }
+    // step6: 两阶段提交：ApplyString 只写暂存值，全部成功后再统一广播；
+    //        写入阶段异常按逆序回滚，发布阶段不再回滚（监听器已看到新值）。
+    std::vector<ConfigVarBase::ptr> applied;
+    applied.reserve(pending.size());
+    bool published = false;
+    try {
+        for (const auto& [variable, text] : pending) {
+            std::string apply_error;
+            if (!variable->ApplyString(text, &apply_error)) {
+                for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
+                    (*it)->RollbackPending();
+                }
+                if (error != nullptr) {
+                    *error = env_prefix + EnvToken(variable->name()) + ": " +
+                             apply_error;
+                }
+                return 0;
+            }
+            if (variable->HasPending()) {
+                applied.push_back(variable);
+            }
+        }
+        published = true;
+        for (const auto& variable : applied) {
+            variable->NotifyPending();
+        }
+        if (!applied.empty()) {
+            std::map<std::uint64_t, CommitListener> listeners;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                listeners = m_commit_listeners;
+            }
+            for (const auto& [id, listener] : listeners) {
+                (void)id;
+                if (!listener) continue;
+                try {
+                    listener(applied);
+                } catch (...) {
+                    // 插件异常不撤销已经提交的配置值。
+                }
+            }
+        }
+        return applied.size();
+    } catch (...) {
+        if (!published) {
+            for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
+                (*it)->RollbackPending();
+            }
+        }
+        throw;
+    }
 }
 
 bool Config::Remove(const std::string& name) {

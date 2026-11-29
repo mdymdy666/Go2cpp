@@ -353,6 +353,72 @@ void ScenarioConfigWatcherSurface() {
     CHECK(!watcher.running());
 }
 
+#if defined(_WIN32)
+void SetTestEnv(const char* name, const char* value) {
+    _putenv_s(name, value);
+}
+void UnsetTestEnv(const char* name) { _putenv_s(name, ""); }
+#else
+void SetTestEnv(const char* name, const char* value) {
+    setenv(name, value, 1);
+}
+void UnsetTestEnv(const char* name) { unsetenv(name); }
+#endif
+
+/// FromEnvBatch: one-pass environment scan with all-or-nothing commit.
+void ScenarioFromEnvBatch() {
+    auto& config = Config::Instance();
+    auto port = config.Lookup<int>("batchenv.port", 8080, "env batch: port");
+    auto name =
+        config.Lookup<std::string>("batchenv.name", "default", "env batch: name");
+    auto retries = config.Lookup<int>("batchenv.retries", 3, "env batch: retries");
+    CHECK(port && name && retries);
+
+    // 1. No matching variables: successful no-op with empty error.
+    std::string error;
+    CHECK(config.FromEnvBatch("", &error) == 0);
+    CHECK(error.empty());
+
+    int commits = 0;
+    std::size_t last_changed = 0;
+    const auto listener_id = config.AddCommitListener(
+        [&commits, &last_changed](
+            const std::vector<go2cpp::config::ConfigVarBase::ptr>& changed) {
+            ++commits;
+            last_changed = changed.size();
+        });
+
+    // 2. All-or-nothing: an invalid port rejects the whole batch.
+    SetTestEnv("GO2CPP_BATCHENV_PORT", "not-a-number");
+    SetTestEnv("GO2CPP_BATCHENV_NAME", "alpha");
+    CHECK(config.FromEnvBatch("", &error) == 0);
+    CHECK(!error.empty());
+    CHECK(error.find("GO2CPP_BATCHENV_PORT") != std::string::npos);
+    CHECK(port->GetValue() == 8080);
+    CHECK(name->GetValue() == "default");
+    CHECK(commits == 0);
+
+    // 3. A valid batch commits both values and fires one commit listener.
+    SetTestEnv("GO2CPP_BATCHENV_PORT", "7070");
+    CHECK(config.FromEnvBatch("", &error) == 2);
+    CHECK(error.empty());
+    CHECK(port->GetValue() == 7070);
+    CHECK(name->GetValue() == "alpha");
+    CHECK(retries->GetValue() == 3);
+    CHECK(commits == 1);
+    CHECK(last_changed == 2);
+
+    // 4. Re-applying identical values is a no-op (no commit callback).
+    CHECK(config.FromEnvBatch("", &error) == 0);
+    CHECK(error.empty());
+    CHECK(commits == 1);
+
+    UnsetTestEnv("GO2CPP_BATCHENV_PORT");
+    UnsetTestEnv("GO2CPP_BATCHENV_NAME");
+    config.DelCommitListener(listener_id);
+    CHECK(config.FromEnvBatch("", &error) == 0);
+}
+
 /// env.hpp read helpers.
 void ScenarioEnvHelpers() {
     CHECK(!GetEnv("GO2CPP_API_TEST_UNSET_VARIABLE").has_value());
@@ -373,6 +439,7 @@ int main() {
     ScenarioEventChannel();
     ScenarioConfigStore();
     ScenarioConfigWatcherSurface();
+    ScenarioFromEnvBatch();
     ScenarioEnvHelpers();
 
     std::printf("checks=%d failures=%d\n", g_checks, g_failures);

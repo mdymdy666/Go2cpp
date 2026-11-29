@@ -568,6 +568,45 @@ public:
      * - 不修改未设置环境变量的项，保留文件/默认值。
      */
     std::size_t FromEnv(const std::string& prefix, std::string* error = nullptr);
+
+    /**
+     * @brief 一次扫描环境块的事务式批量加载（`FromEnv` 的批量/原子版本）。
+     *
+     * @details 与 `FromEnv` 的差异：
+     *          - **一次扫描**：遍历进程环境块一次并按前缀过滤成
+     *            `token -> value` 表，总成本 O(环境项数 + 已注册变量数)，
+     *            而不是每个变量各做一次 `getenv`；
+     *          - **全有或全无**：先对全部命中项做类型/范围预检与跨字段校验，
+     *            任一项失败立即返回，**不写入任何值**；写入走
+     *            `ApplyString` -> `NotifyPending` 两阶段提交，观察者不会
+     *            看到半批环境变量；
+     *          - **一次提交通知**：`AddCommitListener` 注册的回调只收到一次
+     *            调用，参数是本次真正变化的变量（没有变化时不调用）。
+     *
+     *          变量名规则与 `FromEnv` 完全一致：完整名 `module.key` 逐字符
+     *          大写、非字母数字转 `_`，前缀为 `GO2CPP_` 或
+     *          `GO2CPP_<PREFIX>_`。非 POSIX 平台没有 `environ`，退化为逐项
+     *          `getenv`，事务与返回值语义不变。
+     *
+     * @param prefix [in] 环境变量前缀段（规则同 `FromEnv`）；空串表示只加
+     *        `GO2CPP_`。借用，不保存。
+     * @param error [out] 失败项诊断（`环境变量名: 原因`）；成功时写空串。
+     *        可为 nullptr。
+     * @return 实际发布成功的变量数量；**失败返回 0 且 `error` 非空**；
+     *         没有任何命中时返回 0 且 `error` 为空（成功的空操作）。
+     *
+     * ## 并发/失败语义
+     * - 全程持有 `m_transaction_mutex`，与 `LoadFromIni`/`LoadFromFile`
+     *   互斥，不同线程不会交错提交；
+     * - 预检失败时环境值不落地，已有配置值保持原样；
+     * - 提交阶段监听器异常被隔离，不影响事务完成。
+     *
+     * ## 定位
+     * 容器/裸机部署的启动期入口：优先于 `FromEnv` 使用，避免 N 次
+     * `getenv` 以及「部分成功」造成的不可复现配置。
+     */
+    std::size_t FromEnvBatch(const std::string& prefix,
+                             std::string* error = nullptr);
     // 预检所有已注册变量后批量应用 INI 中出现的键；预检、写入与广播在同一个
     // 可重入事务临界区内完成，观察者不会看到半批配置。
     /** @brief 先整体校验、再应用并原子发布 INI 配置。 */
