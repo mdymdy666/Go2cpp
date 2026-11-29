@@ -528,3 +528,56 @@ python3 .dsh_tmp/t3n_api_scan.py   # 临时脚本，任务结束删除
   LD_LIBRARY_PATH=$PWD/.build-b4 ./.build-b4/network_only
   ```
 - 未做：本轮未重放 network 的 2 条历史变异（`TA:76`，属 A2 验收已有记录）；`test_io_a2` 子进程编排需要一个只调用 `run_io_a2_tests()` 的 main，否则子进程会继续跑 `network_a2` 导致父进程等待 pipe EOF 挂起（本轮遇到并已在临时 main 中隔离）。
+
+
+---
+
+## 9. 九阶段重滚（2026-11-29 @ `cd1dbb3` → 本轮，阶段①–④ + ⑤ 部分）
+
+- 真树核对：`git rev-parse --show-toplevel` = `/UserData/CodexWorkSpace/Go2cpp`（非 E: 旧副本），起点 HEAD `cd1dbb3`。
+- 独立构建：`.build-net9`（`-DCMAKE_BUILD_TYPE=Release -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_TLS=OFF -DGO2CPP_WITH_BENTO=OFF`），81 步 exit 0。
+- 阶段①/②/③ 产物：`docs/research/net-industry.md`（62 行）、`net-gap.md`（N1–N7）、`net-roll2.md`（R1–R5）。
+- 阶段④ 两项改动（见 §9.2），阶段⑤ 证据见 §9.3；未完成项见 §9.4。
+
+### 9.1 差距矩阵（N1–N7，节选）
+
+| # | 差距 | 本轮 |
+|---|---|---|
+| N1 | 静态路径 1.1136× nginx（未达 ≤1.1×） | ✅ 1.0624× |
+| N2 | 头部重复校验（解析器 + `Headers::add` 各一遍） | ✅ `add_trusted` |
+| N3 | 每头 4 遍扫描（CRLF/冒号/名/值） | ✅ 2 遍 memchr + 1 遍校验 |
+| N4 | `parse_method` 9 次 `==` 线性链 | ✅ 长度分派 |
+| N5 | 静态路径 4 次 `Header::get()` 构造 string | ✅ `get_view()` |
+| N6 | 批量写 iov（libuv `uv__try_write`） | ❌ 需改 `socket.hpp` 共享面 |
+| N7 | 单轮读预算（libuv `count=32`）/ 16 KiB 读缓冲 | ❌ 缺长头/慢连接证据 |
+
+### 9.2 变更（file:line）
+
+| 改动 | 位置 | 说明 |
+|---|---|---|
+| 头解析单遍化 | `src/network/http.cpp:606-668` | `memchr('\n')` 定行尾（要求前一字节 CR）、行内 `memchr(':')` 定分隔符；删除 `count_newlines` 全块扫描，改 `reserve(size/28+3)` 估算 |
+| 免二次校验 | `include/go2cpp/network/http.hpp`（`add_trusted`/`friend Parser`）+ `src/network/http.cpp:295-306` | 解析器先用 `is_token_char`/`valid_header_value` 校验一次，写入不再走 `add()` 的校验；公共 `add()` 语义不变 |
+| 非法头名语义保持 | `src/network/http.cpp:640-651` | 非 token 头名仍**静默丢弃**（与旧 `add()` 丢弃一致）；含 CR/LF 仍 400 |
+| 方法长度分派 | `src/network/http.cpp:263-291` | 9 次 `==` → 长度 switch（3/4/5/6/7） |
+| 零分配头读取 | `http.hpp` `get_view` + `http.cpp:1826-1865` | `StaticFiles` 的 `If-None-Match`/`If-Modified-Since`/`Range`/`If-Range` 改 `get_view` |
+
+### 9.3 验证（在 `cd1dbb3` + 本轮改动上，`.build-net9`）
+
+- 功能冒烟（18081，curl）：`GET /f1k.bin` 200、`/nope.bin` 404、`If-None-Match` 304、`Range: bytes=0-99` 206、`HEAD` 200、
+  非法头名 `Bad Name: x` 200（静默丢弃，与旧语义一致）。
+- L1/L2 解析（`--parse 1000000`，`taskset -c 2,4`，5 轮中位）：`request_parse` **247.53 ns（CV 5.09%）**、
+  `response_serialize` **106.83 ns（CV 3.19%）**；对照 `c45-cv-2026-11-28.md` 的 272.22 ns/102.30 ns，解析 **−9.1%**，
+  序列化 +4.4%（不同负载窗口，load1 4.84，按同窗口单次测量不作强结论）。
+- N1 A/B（同窗口交替，5 轮 × 20000，`/f1k.bin` 1 KiB）：go2cpp **7857.65 rps（CV 4.52%）** vs nginx **7395.79 rps（CV 1.66%）**
+  → `NET_RATIO go2cpp_over_nginx = 1.0624`，**≤1.1× 达标**（旧记录 1.1136×）。
+- 变异（CTL 头值）：`valid_header_value` 检查改 `if (false)` → 带 `0x01` 头值请求由 `400` 变 `200`（红）；
+  还原后 `400`（绿）。脚本 `wsl bash .dsh_tmp/net9/mutate.sh`（临时，已删）。
+- 函数体积（`nm -C -S .build-net9/libgo2cpp_network.so`，改后）：`Parser::feed_impl` 8360 B、`Response::to_string` 2544 B、
+  `parse_method` 447 B、`Headers::get_view` 133 B；**无改前同机对照**（基线未在同机构建），故只作规模记录。
+
+### 9.4 阶段⑤ 未完成
+
+- L3 10 万固定种子 / L5 混合 / L6 变异矩阵：本轮只做了 CTL 单点变异，未跑固定种子长程与变异矩阵；
+- ≥2 库 × 5 维：libuv 只做了源码调研（`net-industry.md` §2），未做运行时同输入对照（N6/N7 未实现）；
+- objdump 指令数：只给函数体积，未在同机对比改前/改后指令条数；
+- `network_a2`/`io_a2` 未在本轮重跑（属 `go2cpp_tests` 单体，超本轮预算）。
