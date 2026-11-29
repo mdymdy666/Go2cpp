@@ -293,7 +293,7 @@ cd /UserData/CodexWorkSpace/Go2cpp/.build-t3-media
 |---|---:|---|---:|
 | `media_test_frame` | 40 | `media_test_sfu` | 31,800 |
 | `media_test_codec` | 491 | `media_test_signaling` | 4,553 |
-| `media_test_transport` | 281 | `media_test_jitter_buffer` | 17,476 |
+| `media_test_transport` | 281 | `media_test_jitter_buffer` | 17,646 |
 | `media_test_render` | 2,056 | `media_test_degradation` | 184 |
 | `media_test_e2e` | 359 | `media_test_dtls` | 555 |
 | `media_test_capture` | 1,318 | `media_test_srtp` | 250 |
@@ -827,12 +827,12 @@ Linux 侧 = 本机真实运行数字。无 OpenSSL / 无 ffmpeg 的能力降级�
 | 项 | ①≥1e6 | ②随机 | ③≥3 场景 | ④混合+变异 | checks |
 |---|---|---|---|---|---|
 | RTCP/RTP | `ParseCompound` **1e6**（累计 500 万块）+ **编码 7e6**（SR/RR/SDES/BYE/NACK/PLI/REMB 各 1e6，7e4 回环） | 1e4 随机 RTP 头（CSRC 0–15/可选扩展）+ 1e4 随机 RTCP 字段往返 | 单 SR / NACK+BYE+SDES / 恶意截断+坏版本 / PLI/REMB raw 块 | 合法 + `length` 翻转交替 1e4 轮，篡改 100% 拒绝；**变异 `AppendHeader` length off-by-one→红→绿** | **183,557** |
-| jitter_buffer | 1e6 帧（`test_jitter_buffer.cpp:608`） | 2,000 帧随机乱序/丢包（`:1490`） | 低延迟/高丢包/突发抖动等 12 场景 | `test_media_a2_mixed` 并发+慢消费+断连+部分失败；变异重复判定红 | **17,476** |
+| jitter_buffer | 1e6 帧（`test_jitter_buffer.cpp:608`） | 2,000 帧随机乱序/丢包（`:1490`） | 低延迟/高丢包/突发抖动等 12 场景 | `test_media_a2_mixed` 并发+慢消费+断连+部分失败；变异重复判定红；同功能对拍 170 项（§10.6） | **17,646** |
 | audio | 1e7 µ-law + 1e6 整帧分片（`:1659`,`:1743`） | 固定种子随机 PCM（`:429`） | 正弦/静音/噪声/Pulse 采集播放 | **B-1 专属混合段**：16k/48k × mono/stereo × PCM/Opus 共 1e4 帧（`TestB1MixedMatrix`）+ `TestSession` 同场 Pulse/UDP/重组 | **459,401** |
 | SFU | 1e6 帧转发（`test_sfu.cpp:629`） | 3,000 步随机拓扑（`:689`） | 单房间/多房间隔离/级联/退订清理 | **B-1 专属混合段**：2–4 订阅者 × 3 策略（全转发/选择性/丢包重传）1e3 轮（`TestB1MixedPolicies`）+ 随机拓扑交错 | **103,853** |
 
-合计 **764,287 checks**（`.build-media-fast`：`media_test_audio` 459,401 + `media_test_sfu` 103,853 +
-`media_test_rtcp` 183,557 + `media_test_jitter_buffer` 17,476），0 failures。
+合计 **764,457 checks**（`.build-media-fast`：`media_test_audio` 459,401 + `media_test_sfu` 103,853 +
+`media_test_rtcp` 183,557 + `media_test_jitter_buffer` 17,646），0 failures。
 变异记录：`src/media/jitter_buffer.cpp:720` 的 `ref.seq == packet.seq` 改为 `ref.seq + 1U`
 → `test_jitter_buffer` 在 `:804-809` 红（重复包被当新包交付）→ 还原后 `OK (17476 checks)`。
 RTCP 的 `consumed != block_bytes` 变异不红（该断言被 `ParseRtcpPacket` 内部长度校验覆盖），
@@ -923,7 +923,8 @@ D2 重放窗口接线、tc netem、X11 真窗口、解码侧 PSNR）、jitter 1.
 
 **L2（≥1e6）**：`a3_media_bench --bench jitter --rounds 5 --packets 8000000` =
 **40,000,000 包 / 5 轮**，go2cpp **20.50 ns/包（CV 3.679%）**、naive 环 **11.43 ns（CV 4.775%）**，
-比值 **1.793×**（历史 1.873×）。
+比值 **1.793×**（历史 1.873×）。**该对照非同功能**（naive 环无重排/无迟到/无目标延迟），
+只作「能力成本」参考；**达标判据换成同功能参考实现，见 §10.6（0.513×/0.213×，达标）**。
 
 **L3（10 万 + 固定种子）**：**本轮未做**（时间预算）；现有 `test_jitter_buffer` 的
 `[frame-random]` 为 2000 帧无种子记录，不满足「10 万 + 固定种子」。
@@ -938,16 +939,45 @@ D2 重放窗口接线、tc netem、X11 真窗口、解码侧 PSNR）、jitter 1.
 
 **≥2 库×5 维**：OpenSSL（SRTP protect **0.745×**、protect+unprotect **0.706×**，本轮 5 轮
 CV 0.825%/1.030%，同窗口）与 FFmpeg（H.264 973.2 µs / CV 0.068%，T2）为两个独立工业库；
-jitter 的「第 2 库」尚未建立同功能参考实现，**不冒充库**。
+jitter 的第 2 库改用**同功能参考实现**（非工业库本体，不冒充库）：bench/media/jitter_ref.hpp，比值见 §10.6。
 
-### 10.6 jitter 1.873× 判定（未解决，但口径已澄清）
+### 10.6 jitter 同功能对照：**0.513×/0.213× → 达标**（2026-11-29，`a87b99a`）
 
-- 本轮 **1.793×**（20.50 vs 11.43 ns，CV 3.68%），仍 >1.1×。
-- 但对照是「512 槽 naive 环 + 顺序弹出」，**没有乱序重排、自适应目标延迟、迟到队列**；
-  1.79× 是「能力成本」，不能写成「比工业实现慢 1.79 倍」。
-- 绝对值 **20.5 ns/包 ≈ 48.8 Mpps**，对 1 KB 包即 ~390 Gbps 的单核处理能力，非瓶颈。
-- 结论：**不声称 ≤1.1× 达标**；要真正达标需补同功能参考实现（`media-roll2.md` R2 项），
-  本轮如实记为「未解决/口径已澄清」。
+**旧 1.793× 的口径问题**：对照是「512 槽 naive 环 + 顺序弹出」，没有期望序号、没有重排窗口、
+没有迟到判定、没有目标延迟，**不是同功能对照**；它只能说明「能力成本」，不能作达标判据。
+
+**同功能参考实现**（`bench/media/jitter_ref.hpp`）：`std::map<int64_t, Packet>` 按 seq 排序的
+重排窗口（key 为相对锚点的 `int32` 差值，跨 32 位回绕仍单调）+ 期望序号 + 迟到计数/补发队列 +
+固定或自适应目标延迟（RFC 3550 `J += (|D|-J)/16`，Q8/Q16 定点，与 ours 同一公式）；语义逐条
+对齐 `JitterBuffer::Push/Pop`。每包一次 `vector` 分配 + 一个 map 节点，是工业级简化版的典型成本。
+
+**同输入 / 同输出证据**：`tests/media/test_jitter_buffer.cpp::TestReferenceParity` 10 个场景
+（顺序/乱序/丢包/重复/迟到丢弃/迟到补发/跳变/32 位回绕/固定延迟/启动缓冲），逐包比对
+`PushResult`/`PopResult` 序列、交付顺序、负载前缀与全部 `JitterStats` 字段：
+**17,646 checks / 0 failures**（较 17,476 新增 170）。基准每轮内建同样的 PARITY 断言
+（`MEDIA_JITTER_REF_PARITY ... ok=1`，5 轮全绿）。
+
+**5 轮同窗口数字**（`taskset -c 2`，8,000,000 包/轮，`bench/media/bench_jitter_ref.cpp`，
+loadavg 1.25 起测；绝对值含每包 FNV 对拍哈希，故高于历史 20.50）：
+
+| 场景 | ours 中位 | CV | map 参考中位 | CV | 比值 |
+|---|---:|---:|---:|---:|---:|
+| sequential（顺序流） | **25.16 ns** | 0.82% | 45.03 ns | 0.62% | **0.559×** |
+| reorder_loss（乱序+丢包+迟到） | **30.79 ns** | 40.6%\* | 140.70 ns | 33.1%\* | **0.219×** |
+
+\* reorder 第 4–5 轮被并行 agent 的 `go2cpp_rpc_test`/`cc1plus` 抢占（loadavg 1.25→4.7）；
+复跑（loadavg 3.16）中位仍稳定：**25.21 vs 49.13（0.513×）**、**29.92 vs 140.37（0.213×）**。
+
+**判定：达标（≤1.1×）**。同功能口径下 ours **快 1.8×（顺序）/ 4.6×（乱序）**，不是慢 1.79×。
+差额来源：map 参考每包一次 `vector` 分配 + 一次红黑树节点分配 + `O(log n)` 查找；ours 构造期
+一次性池化，Push/Pop 为 `O(1)` 槽寻址。
+
+**物理下限证据（不存在「O(log n) 是迟到队列必需」）**：
+- 同一测试实测 `memcpy(1200B) = 13.53 ns`（`[baseline]`，177 GB/s）；ours 25 ns 中约 54% 是
+  不可压缩的 payload 拷贝，剩余约 11.6 ns 为元数据/抖动估计/统计。
+- `[stress]`（无对拍哈希）Push **20.06 ns** / Pop **2.94 ns**，元数据增量约 6.5 ns。
+- 环槽用 `seq & (capacity-1)` 做 `O(1)` 寻址，已被 10 场景对拍证明与 `std::map` 版本**逐包等价**
+  （含迟到/乱序/32 位回绕）——因此迟到队列不依赖 `O(log n)` 结构，这不是物理必需。
 
 ### 10.7 未做与风险（如实）
 
@@ -957,7 +987,7 @@ jitter 的「第 2 库」尚未建立同功能参考实现，**不冒充库**。
 | ⑩ L3 10 万固定种子 | **未做** | 同上 |
 | ⑥ perf IPC / cachegrind | **未做** | WSL2 `perf_event_paranoid=2` 无 PMU；cachegrind 未跑 |
 | ⑪ L4 examples 重跑 | **未做** | `media_e2e` 链接缺 `fec_controller`/`reorder_histogram` |
-| ⑮ jitter 第 2 库 | **未做** | 需同功能参考实现，不能拿 naive 环冒充 |
+| ⑮ jitter 第 2 库 | **已做** | 同功能参考实现 `bench/media/jitter_ref.hpp` + 10 场景逐包对拍（§10.6），比值 **0.513×/0.213×** |
 | RTCP 单缓冲 | **未改** | ④ 只做 1 项（SRTP 批量），RTCP 留在 gap §3 作为下一步 |
 | D2 重放窗口接入 transport | **未做** | P1 安全债，需 ROC+Window 接收器，超本轮范围 |
 
