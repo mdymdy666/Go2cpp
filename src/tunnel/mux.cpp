@@ -27,6 +27,13 @@
 // 模块内扩展状态（异步控制帧队列 + 发送线程）：见该头文件的设计说明。
 #include "mux_aux.hpp"
 
+#if !defined(_WIN32)
+// 数据到达唤醒（T-04）：eventfd 让协程读者把 `Sleep(1)` 轮询换成
+// `WaitFd(fd, POLLIN)`——见 mux.hpp 的 `StreamWake`。
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -438,6 +445,57 @@ bool WriteFrame(const TcpConn::Ptr& conn, bool with_checksum, FrameType type,
 }
 
 // ============================================================================
+// StreamWake
+// ============================================================================
+
+std::shared_ptr<StreamWake> StreamWake::Create() {
+#if defined(_WIN32)
+    // WSAPoll 只能 poll socket（CreateEvent 不可 poll）：Windows 退回轮询。
+    return nullptr;
+#else
+    const int fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd < 0) {
+        return nullptr;
+    }
+    return std::shared_ptr<StreamWake>(new StreamWake(fd));
+#endif
+}
+
+StreamWake::~StreamWake() {
+#if !defined(_WIN32)
+    if (m_fd >= 0) {
+        (void)::close(m_fd);
+    }
+#endif
+}
+
+void StreamWake::Wake() noexcept {
+#if !defined(_WIN32)
+    if (m_fd < 0) {
+        return;
+    }
+    const std::uint64_t one = 1;
+    // EAGAIN = 计数已满（等待者必然可被唤醒）；其余错误（EBADF 等）不可能
+    // 出现：fd 由本对象独占并在析构中关闭。
+    const ssize_t written = ::write(m_fd, &one, sizeof(one));
+    (void)written;
+#endif
+}
+
+void StreamWake::Drain() noexcept {
+#if !defined(_WIN32)
+    if (m_fd < 0) {
+        return;
+    }
+    std::uint64_t value = 0;
+    // 非阻塞：读到 EAGAIN 为止（计数信号最多 8 字节，一次即可清空）。
+    while (::read(m_fd, &value, sizeof(value)) ==
+           static_cast<ssize_t>(sizeof(value))) {
+    }
+#endif
+}
+
+// ============================================================================
 // MuxStream
 // ============================================================================
 
@@ -537,6 +595,7 @@ ErrorPtr MuxStream::Close() {
 }
 
 ErrorPtr MuxStream::CloseWithCode(std::uint8_t code) {
+    std::shared_ptr<StreamWake> wake;
     {
         // 必须持 `m_mutex` 置位并唤醒：`Read` 在锁内检查谓词后进入等待，
         // 若在锁外 notify，会撞上「谓词已判 false、线程尚未挂上 futex」的
@@ -548,7 +607,11 @@ ErrorPtr MuxStream::CloseWithCode(std::uint8_t code) {
                                               std::memory_order_acq_rel)) {
             return nullptr;
         }
+        wake = m_wake;
         m_cv.notify_all();
+    }
+    if (wake) {
+        wake->Wake();
     }
     // 锁外再做关闭动作：CLOSE 走会话的控制帧队列（非阻塞），不再占着流锁
     // 等最长 30 s 的写超时。此前数据帧已由 `Write` 同步写完，队列与数据帧
@@ -614,20 +677,40 @@ bool MuxStream::PushData(const std::uint8_t* data, std::size_t length,
     // 统计与 `notify` 无关：批量投递时非末帧也真实入队（此前漏计，导致
     // `bytes_in()` 只是「被唤醒批次」的字节数，与 `bytes_out()` 不可比）。
     m_bytes_in.fetch_add(length, std::memory_order_relaxed);
+    // 锁内拷贝唤醒信号：解除关联（SetWake(nullptr)）同样持 `m_mutex`，
+    // 因此这里拿到的一定是「已安装且仍存活」的副本；锁外只做一次非阻塞
+    // eventfd 写，不把等待者的锁序卷进来。
+    const std::shared_ptr<StreamWake> wake = m_wake;
     lock.unlock();
     if (!notify) {
         return true;
     }
     m_cv.notify_one();
+    if (wake) {
+        wake->Wake();
+    }
     return true;
+}
+
+void MuxStream::SetWake(const std::shared_ptr<StreamWake>& wake) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_wake = wake;
 }
 
 void MuxStream::MarkPeerClosed(std::uint8_t code, const char* /*reason*/) {
     // 同 `Close()`：持锁置位 + 唤醒，避免与 `Read` 的谓词检查交错时丢唤醒。
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_peer_close_code.store(code, std::memory_order_relaxed);
-    m_eof.store(true, std::memory_order_release);
-    m_cv.notify_all();
+    std::shared_ptr<StreamWake> wake;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peer_close_code.store(code, std::memory_order_relaxed);
+        m_eof.store(true, std::memory_order_release);
+        wake = m_wake;
+        m_cv.notify_all();
+    }
+    // 协程读者也必须在 EOF 时被唤醒，否则只能等 `kWaitMs` 兜底超时。
+    if (wake) {
+        wake->Wake();
+    }
 }
 
 void MuxStream::MarkPeerClosed(const char* reason) {
@@ -635,11 +718,20 @@ void MuxStream::MarkPeerClosed(const char* reason) {
 }
 
 void MuxStream::MarkPeerWriteClosed(const char* /*reason*/) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_peer_close_code.store(static_cast<std::uint8_t>(CloseCode::kWriteShutdown),
-                            std::memory_order_relaxed);
-    m_peer_write_closed.store(true, std::memory_order_release);
-    m_cv.notify_all();
+    std::shared_ptr<StreamWake> wake;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peer_close_code.store(
+            static_cast<std::uint8_t>(CloseCode::kWriteShutdown),
+            std::memory_order_relaxed);
+        m_peer_write_closed.store(true, std::memory_order_release);
+        wake = m_wake;
+        m_cv.notify_all();
+    }
+    // 写半关闭：读方向排空队列后要返回 EOF，必须唤醒协程读者。
+    if (wake) {
+        wake->Wake();
+    }
 }
 
 // ============================================================================

@@ -356,7 +356,24 @@ private:
 class MuxFiberStream final : public relay::Stream {
 public:
     explicit MuxFiberStream(MuxStream::Ptr stream)
-        : m_stream(std::move(stream)) {}
+        : m_stream(std::move(stream)) {
+        // T-04：安装数据到达唤醒信号（POSIX eventfd）。创建失败（Windows /
+        // fd 耗尽）时退回毫秒轮询，功能不变、延迟与修复前一致。
+        if (m_stream) {
+            m_wake = StreamWake::Create();
+            if (m_wake) {
+                m_stream->SetWake(m_wake);
+            }
+        }
+    }
+
+    ~MuxFiberStream() override {
+        // 先解除关联再释放 eventfd：`SetWake(nullptr)` 返回后 `MuxStream`
+        // 不再持有副本，close 由 shared_ptr 引用计数串行化（见 `StreamWake`）。
+        if (m_stream) {
+            m_stream->SetWake(nullptr);
+        }
+    }
 
     streams::ReadResult Read(char* data, std::size_t size) override {
         for (;;) {
@@ -399,6 +416,22 @@ public:
             if (m_local_closed.load(std::memory_order_acquire)) {
                 return {0, streams::IoEof()};
             }
+            if (m_wake && m_wake->fd() >= 0) {
+                // 零轮询等待：先清计数、再复查一次状态——清计数期间到达的
+                // 数据会被复查看到，复查之后到达的数据会写 eventfd 让
+                // `WaitFd` 立即返回，因此不会丢唤醒。超时（1000 ms）仅作
+                // 兜底：批量投递的中间帧 `notify=false` 不唤醒，但末帧一定
+                // 唤醒；真正失效时最坏退化为修复前的行为。
+                m_wake->Drain();
+                if (m_stream->bytes_in() != received ||
+                    m_stream->peer_closed() ||
+                    m_stream->peer_write_closed() ||
+                    m_local_closed.load(std::memory_order_acquire)) {
+                    continue;
+                }
+                (void)FiberRuntime::WaitFd(m_wake->fd(), POLLIN, kWaitMs);
+                continue;
+            }
             FiberRuntime::Sleep(kPollMs);
         }
     }
@@ -420,12 +453,16 @@ public:
 
     int NativeFd() const noexcept override { return -1; }
 
-    /// 轮询间隔（毫秒）。1 ms 是延迟与 CPU 的折中：mux 层没有「数据到达」
-    /// 回调（mux.cpp 不在本次改动范围），等待方只能定时轮询 `bytes_in()`。
+    /// 无唤醒信号时的兜底轮询间隔（毫秒；Windows / eventfd 创建失败）。
     static constexpr int kPollMs = 1;
+    /// 有唤醒信号时的等待超时（毫秒）。正常路径由 `Wake()` 立即返回，
+    /// 仅丢唤醒时兜底，因此取 1000 而不是修复前的 1–2。
+    static constexpr int kWaitMs = 1000;
 
 private:
     MuxStream::Ptr m_stream;
+    /// 数据到达唤醒信号（POSIX eventfd；Windows 为空）。
+    std::shared_ptr<StreamWake> m_wake;
     std::uint64_t m_consumed = 0;
     /// 本地是否已 Close（由另一个方向的协程调用，必须原子）。
     std::atomic<bool> m_local_closed{false};

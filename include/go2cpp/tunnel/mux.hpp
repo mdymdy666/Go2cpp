@@ -148,6 +148,46 @@ struct MuxConfig {
 };
 
 /**
+ * @brief 流数据到达的唤醒信号（T-04 poll 延迟修复，2026-11-29）。
+ *
+ * @details 协程读者（`detail::MuxFiberStream`）不能用 `condition_variable`
+ *          等数据——那会把整条 worker 线程卡住，所以修复前靠 `Sleep(1/2)`
+ *          轮询 `bytes_in()`，每次等待引入 1–2 ms 固定延迟（每请求 2–3 次
+ *          park，实测额外 6.5 ms）。本类把「入队 / 状态变化」变成可 poll 的
+ *          事件：POSIX 用 `eventfd`（计数信号，非阻塞写），
+ *          `MuxStream::PushData` 等入队成功后 `Wake()`，读者用
+ *          `FiberRuntime::WaitFd(fd(), POLLIN, ...)` 阻塞——数据到达立即
+ *          唤醒，零轮询、不依赖毫秒超时。
+ *
+ * @note **Windows 返回空**：`WaitFd` 在 Windows 上是 `WSAPoll` 且只接受
+ *       socket（`CreateEvent` 无法 poll），因此创建失败、适配层自动退回
+ *       毫秒轮询；Windows 行为与修复前一致。
+ * @note 生命周期由 `shared_ptr` 管理：适配器持有强引用，`MuxStream` 持有
+ *       副本；`Wake()` 与 `~StreamWake()`（close）不会并发——最后一个引用
+ *       释放前 fd 保持有效，因此不存在「写已关闭 fd」的竞态。
+ */
+class StreamWake final {
+public:
+    /// @brief 创建唤醒信号；不可用时返回空（Windows / fd 耗尽）。
+    static std::shared_ptr<StreamWake> Create();
+
+    ~StreamWake();
+    StreamWake(const StreamWake&) = delete;
+    StreamWake& operator=(const StreamWake&) = delete;
+
+    /// @brief 唤醒等待者（非阻塞；计数溢出时忽略，等待者已被唤醒）。
+    void Wake() noexcept;
+    /// @brief 清空待处理唤醒计数（等待前调用，避免旧信号造成忙转）。
+    void Drain() noexcept;
+    /// @brief 可等待的 fd；`<0` 表示不可用。
+    int fd() const noexcept { return m_fd; }
+
+private:
+    explicit StreamWake(int fd) noexcept : m_fd(fd) {}
+    int m_fd = -1;
+};
+
+/**
  * @brief 多路复用中的一条流（对上层就是一个 `relay::Stream`）。
  *
  * @details 生命周期：由 `MuxSession` 的流表和上层（RelayPipe 线程）的
@@ -229,6 +269,15 @@ public:
         return m_bytes_out.load(std::memory_order_relaxed);
     }
 
+    /**
+     * @brief 安装/解除「数据到达唤醒信号」（协程适配层用；线程模式不必）。
+     * @param wake [in] 唤醒信号；传空解除。安装后 `PushData` /
+     *        `MarkPeerClosed` / `MarkPeerWriteClosed` / `Close` 都会唤醒。
+     * @note 解除后仍可能有已拷贝的 `shared_ptr` 在 `Wake()` 中，fd 生命周期
+     *       由引用计数保证，调用方无需额外同步。
+     */
+    void SetWake(const std::shared_ptr<StreamWake>& wake);
+
     // ---- 仅供 MuxSession 调用（接收线程 / 心跳线程） ----
 
     /**
@@ -270,6 +319,8 @@ private:
 
     std::atomic<std::uint64_t> m_bytes_in{0};
     std::atomic<std::uint64_t> m_bytes_out{0};
+    /// 数据到达唤醒信号（协程适配层安装；受 `m_mutex` 保护）。
+    std::shared_ptr<StreamWake> m_wake;
 };
 
 /**
