@@ -90,6 +90,30 @@ func selectTwo(n int) float64 {
 	return float64(time.Since(start).Nanoseconds()) / float64(n)
 }
 
+func selectFour(n int) float64 {
+	var chans [4]chan int
+	for i := range chans {
+		chans[i] = make(chan int, 1)
+	}
+	sum := 0
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		chans[i%4] <- 1
+		select {
+		case v := <-chans[0]:
+			sum += v
+		case v := <-chans[1]:
+			sum += v
+		case v := <-chans[2]:
+			sum += v
+		case v := <-chans[3]:
+			sum += v
+		}
+	}
+	_ = sum
+	return float64(time.Since(start).Nanoseconds()) / float64(n)
+}
+
 func closeDrain(n int) float64 {
 	total := 0
 	start := time.Now()
@@ -112,5 +136,6 @@ func main() {
 	run("cap1024_1p1c", func(n int) float64 { return buffered(1024, n) }, 1_000_000)
 	run("cap0_1p1c", unbuffered, 100_000)
 	run("select2", selectTwo, 100_000)
+	run("select4", selectFour, 100_000)
 	run("close_drain8", closeDrain, 100_000)
 }

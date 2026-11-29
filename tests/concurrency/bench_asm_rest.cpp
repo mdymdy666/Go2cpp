@@ -1,7 +1,7 @@
 /**
  * @file bench_asm_rest.cpp
  * @brief 「并发汇编剩余点」专用微基准：Mutex / ConditionVariable / futex /
- *        Channel / FastChannel / Scheduler 提交。
+ *        Channel / ChannelDataPlane / Scheduler 提交。
  *
  * @date 2026-11-01
  * @copyright MIT License（见项目根目录 LICENSE）
@@ -30,14 +30,14 @@
  * - `futex.wake.empty`：空 FUTEX_WAKE 系统调用 ns（syscall 物理下限）；
  * - `futex.wait.wake`：FUTEX_WAIT→FUTEX_WAKE 完整往返 ns（park 下限）；
  * - `chan.spsc.64`：`Channel<uint64_t>`（容量 64）1P1C ns/op；
- * - `fastchan.spsc.64`：`FastChannel<uint64_t,64>` 1P1C ns/op（点 4 的目标）；
+ * - `fastchan.spsc.64`：`ChannelDataPlane<uint64_t,64>` 1P1C ns/op（点 4 的目标）；
  * - `fastchan.1t`：同一线程 TrySend/TryRecv 交替（隔离锁与环成本）；
  * - `sched.submit`：`Scheduler::spawn` 提交 + 完成墙钟 ns/task（点 5/6/7）。
  *
  * 所有测项都校验结果（序号/计数），任何丢失或乱序都会返回非零。
  */
 #include "go2cpp/channel.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/scheduler.hpp"
 #include "go2cpp/sync.hpp"
 
@@ -294,7 +294,7 @@ void BenchChannelSpsc(std::uint64_t total, std::size_t capacity) {
   Report("chan.spsc.64", Ns(elapsed, total), total);
 }
 
-void BenchFastChannelSpsc(std::uint64_t total) {
+void BenchChannelDataPlaneSpsc(std::uint64_t total) {
   go2cpp::Channel<std::uint64_t, 64> channel;
   std::atomic<bool> go{false};
   std::uint64_t violations = 0;
@@ -329,7 +329,7 @@ void BenchFastChannelSpsc(std::uint64_t total) {
 }
 
 /// 同一线程 TrySend/TryRecv 交替，隔离「CanSpinWait + 锁 + 环」的固定成本。
-void BenchFastChannelSingleThread(std::uint64_t iters) {
+void BenchChannelDataPlaneSingleThread(std::uint64_t iters) {
   go2cpp::Channel<std::uint64_t, 64> channel;
   std::uint64_t sink = 0;
   double best = 1e30;
@@ -417,8 +417,8 @@ int main(int argc, char** argv) {
   }
   if (want("chan")) {
     BenchChannelSpsc(iters, 64);
-    BenchFastChannelSpsc(iters);
-    BenchFastChannelSingleThread(iters);
+    BenchChannelDataPlaneSpsc(iters);
+    BenchChannelDataPlaneSingleThread(iters);
   }
   if (want("sched")) {
     BenchSchedulerSubmit(small, 4);

@@ -2,7 +2,7 @@
 // 供 concurrency 模块 ⑥ 的 Ir/D1/LL 证据（WSL2 无 PMU，cachegrind 为模拟口径）。
 #include <cstdio>
 
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 
 int main() {
   go2cpp::Channel<int, 4096> channel;

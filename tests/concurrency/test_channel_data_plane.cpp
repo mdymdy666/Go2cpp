@@ -1,6 +1,6 @@
 /**
- * @file test_fast_channel.cpp
- * @brief FastChannel / FastSpscChannel 的功能、并发、FIFO、close、随机与
+ * @file test_channel_data_plane.cpp
+ * @brief Channel / FastSpscChannel 的功能、并发、FIFO、close、随机与
  *        Fiber×Thread 四种组合、5 个真实场景测试（独立可执行）。
  *
  * 覆盖矩阵：
@@ -14,12 +14,12 @@
  *
  * 编译（独立，不并入 go2cpp_tests）：
  *   g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Iinclude \
- *       tests/concurrency/test_fast_channel.cpp \
- *       -L.build-bento-wsl -lgo2cpp_runtime ... -o /tmp/test_fast_channel
- * 实际由 CMake target `go2cpp_fast_channel_test` 构建与注册。
+ *       tests/concurrency/test_channel_data_plane.cpp \
+ *       -L.build-bento-wsl -lgo2cpp_runtime ... -o /tmp/test_channel_data_plane
+ * 实际由 CMake target `go2cpp_channel_data_plane_test` 构建与注册。
  */
 
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/scheduler.hpp"
 
 #include <atomic>
@@ -119,7 +119,7 @@ void JoinWithDeadline(std::vector<std::thread>& threads,
         std::this_thread::sleep_for(1ms);
     }
     if (!done()) {
-        std::fprintf(stderr, "[fast-channel] 等待线程结束超时（%lld ms）\n",
+        std::fprintf(stderr, "[channel] 等待线程结束超时（%lld ms）\n",
                      static_cast<long long>(limit.count()));
         std::fflush(stderr);
         std::abort();
@@ -135,8 +135,8 @@ void JoinWithDeadline(std::vector<std::thread>& threads,
 // 1. 功能
 // ---------------------------------------------------------------------------
 
-void TestFastChannelBasics() {
-    std::printf("[test] TestFastChannelBasics\n");
+void TestChannelBasics() {
+    std::printf("[test] TestChannelBasics\n");
     std::fflush(stdout);
     Channel<int, 64> channel;
     CHECK(channel.Capacity() == 64);
@@ -168,8 +168,8 @@ void TestFastChannelBasics() {
     channel.Close();    // 幂等
 }
 
-void TestFastChannelCap0() {
-    std::printf("[test] TestFastChannelCap0\n");
+void TestChannelCap0() {
+    std::printf("[test] TestChannelCap0\n");
     std::fflush(stdout);
     Channel<std::uint64_t, 0> channel;
     std::uint64_t value = 0;
@@ -195,8 +195,8 @@ void TestFastChannelCap0() {
     CHECK(value == 0);
 }
 
-void TestFastChannelLargePayload() {
-    std::printf("[test] TestFastChannelLargePayload\n");
+void TestChannelLargePayload() {
+    std::printf("[test] TestChannelLargePayload\n");
     std::fflush(stdout);
     Channel<std::string, 8> channel;
     CHECK(channel.TrySend(std::string(200, 'x')) == FastStatus::kOk);
@@ -257,8 +257,8 @@ void TestSpscBasics() {
 // 2. 并发正确性
 // ---------------------------------------------------------------------------
 
-void TestFastChannelSpscThreads() {
-    std::printf("[test] TestFastChannelSpscThreads\n");
+void TestChannelSpscThreads() {
+    std::printf("[test] TestChannelSpscThreads\n");
     std::fflush(stdout);
     constexpr int kTotal = 200000;
     Channel<int, 64> channel;
@@ -284,8 +284,8 @@ void TestFastChannelSpscThreads() {
     CHECK(channel.Len() == 0);
 }
 
-void TestFastChannelMpmc() {
-    std::printf("[test] TestFastChannelMpmc\n");
+void TestChannelMpmc() {
+    std::printf("[test] TestChannelMpmc\n");
     std::fflush(stdout);
     constexpr int kProducers = 4;
     constexpr int kConsumers = 3;
@@ -338,8 +338,8 @@ void TestFastChannelMpmc() {
     CHECK(duplicates.load() == 0);
 }
 
-void TestFastChannelCloseWakesAll() {
-    std::printf("[test] TestFastChannelCloseWakesAll\n");
+void TestChannelCloseWakesAll() {
+    std::printf("[test] TestChannelCloseWakesAll\n");
     std::fflush(stdout);
     Channel<int, 0> channel;
     constexpr int kWaiters = 8;
@@ -559,7 +559,7 @@ void TestFiberThreadCombinations() {
     go2cpp::Scheduler scheduler(config);
     scheduler.start();
 
-    // 组合 1：Fiber 生产 → 线程消费（FastChannel cap64）。
+    // 组合 1：Fiber 生产 → 线程消费（Channel cap64）。
     {
         auto channel = std::make_shared<Channel<int, 64>>();
         std::atomic<int> bad{0};
@@ -744,7 +744,7 @@ void TestChannelDestructorReclaimsElements() {
             CHECK(channel.Len() == 8);
             CHECK(Tracked::live.load() == 8);
         }
-        ExpectAllTrackedReclaimed("FastChannel 满环 cap8");
+        ExpectAllTrackedReclaimed("Channel 满环 cap8");
     }
 
     // 2) 空环：没有元素，回收路径必须是无操作。
@@ -754,7 +754,7 @@ void TestChannelDestructorReclaimsElements() {
             Channel<Tracked, 8> channel;
             CHECK(channel.Len() == 0);
         }
-        ExpectAllTrackedReclaimed("FastChannel 空环 cap8");
+        ExpectAllTrackedReclaimed("Channel 空环 cap8");
     }
 
     // 3) 部分填充：入 5 出 2，环内剩 3。
@@ -772,7 +772,7 @@ void TestChannelDestructorReclaimsElements() {
             }
             CHECK(channel.Len() == 3);
         }
-        ExpectAllTrackedReclaimed("FastChannel 部分填充 5/2");
+        ExpectAllTrackedReclaimed("Channel 部分填充 5/2");
     }
 
     // 4) Close 本身不清缓冲（关闭后仍可排空）；剩余 2 个在析构时回收。
@@ -791,7 +791,7 @@ void TestChannelDestructorReclaimsElements() {
             }
             CHECK(channel.Len() == 2);
         }
-        ExpectAllTrackedReclaimed("FastChannel Close 后剩余 2");
+        ExpectAllTrackedReclaimed("Channel Close 后剩余 2");
     }
 
     // 5) cap=1：2 物理槽 + 1 逻辑容量的主模板路径，析构回收环内元素。
@@ -802,20 +802,20 @@ void TestChannelDestructorReclaimsElements() {
             CHECK(channel.TrySend(Tracked{7}) == FastStatus::kOk);
             CHECK(channel.Len() == 1);
         }
-        ExpectAllTrackedReclaimed("FastChannel<T,1> 满槽");
+        ExpectAllTrackedReclaimed("Channel<T,1> 满槽");
     }
 
-    // 6) FastChannelLock 直接使用，cap 3（非 2 次幂，覆盖 Index 取模分支）。
+    // 6) ChannelLockBaseline 直接使用，cap 3（非 2 次幂，覆盖 Index 取模分支）。
     {
         Tracked::Reset();
         {
-            go2cpp::FastChannelLock<Tracked, 3> channel;
+            go2cpp::ChannelLockBaseline<Tracked, 3> channel;
             for (int i = 0; i < 3; ++i) {
                 CHECK(channel.TrySend(Tracked{i}) == FastStatus::kOk);
             }
             CHECK(channel.Len() == 3);
         }
-        ExpectAllTrackedReclaimed("FastChannelLock 满环 cap3");
+        ExpectAllTrackedReclaimed("ChannelLockBaseline 满环 cap3");
     }
 
     // 7) SPSC 满环 cap 4。
@@ -862,7 +862,7 @@ void TestFiberDestructorReclaimsElements() {
     go2cpp::Scheduler scheduler(config);
     scheduler.start();
 
-    // Fiber 内创建并填满 FastChannel，作用域结束时在 Fiber 栈上析构。
+    // Fiber 内创建并填满 Channel，作用域结束时在 Fiber 栈上析构。
     {
         Tracked::Reset();
         auto task = scheduler.spawn([] {
@@ -873,7 +873,7 @@ void TestFiberDestructorReclaimsElements() {
             CHECK(channel.Len() == 4);
         });
         CHECK(task->wait_for(20s));
-        ExpectAllTrackedReclaimed("Fiber 内 FastChannel 满环");
+        ExpectAllTrackedReclaimed("Fiber 内 Channel 满环");
     }
 
     // Fiber 内创建 SPSC 并部分填充。
@@ -1382,7 +1382,7 @@ int main(int argc, char** argv) {
             thread_only = true;
         }
     }
-    std::printf("=== Go2Cpp FastChannel 测试 ===\n");
+    std::printf("=== Go2Cpp Channel 测试 ===\n");
     // 实例化 self()，让 ChannelBase 内的 static_assert 参与本次编译（不增加
     // 运行时 checks）：契约断言若失败，这里就是首个编译错误点。
     {
@@ -1395,13 +1395,13 @@ int main(int argc, char** argv) {
         (void)static_cast<const go2cpp::ContextChannel<int>&>(contract_context)
             .self();
     }
-    TestFastChannelBasics();
-    TestFastChannelCap0();
-    TestFastChannelLargePayload();
+    TestChannelBasics();
+    TestChannelCap0();
+    TestChannelLargePayload();
     TestSpscBasics();
-    TestFastChannelSpscThreads();
-    TestFastChannelMpmc();
-    TestFastChannelCloseWakesAll();
+    TestChannelSpscThreads();
+    TestChannelMpmc();
+    TestChannelCloseWakesAll();
     TestChannelCap1Select();
     TestSpscThreads();
     TestChannelBatchBasic();
@@ -1423,13 +1423,13 @@ int main(int argc, char** argv) {
     ScenarioLogAggregation();
     ScenarioCloseDrain();
     ScenarioBackpressure();
-    std::printf("[fast-channel] checks=%d failures=%d\n",
+    std::printf("[channel] checks=%d failures=%d\n",
                 g_checks.load(), g_failures.load());
     if (g_failures.load() != 0) {
-        std::fprintf(stderr, "[fast-channel] failures=%d\n",
+        std::fprintf(stderr, "[channel] failures=%d\n",
                      g_failures.load());
         return 1;
     }
-    std::printf("[fast-channel] all checks passed\n");
+    std::printf("[channel] all checks passed\n");
     return 0;
 }

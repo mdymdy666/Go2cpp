@@ -11,7 +11,7 @@
 #include "go2cpp/concurrency/context_channel.hpp"
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/future.hpp"
 #include "go2cpp/fiber.hpp"
 

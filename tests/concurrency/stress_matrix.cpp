@@ -12,7 +12,7 @@
  *
  * ## 结构（14 个）
  *
- * 通道类：Channel、FastChannel、Select；
+ * 通道类：Channel、ChannelDataPlane、Select；
  * 等待/调度类：WaitNode（ParkingCondition）、SchedulerPark、FiberSwitch；
  * 锁类：Mutex、CV、WG、RWMutex、SpinMutex；
  * 值类：Context、Error、Future。
@@ -55,7 +55,7 @@
 
 #include "go2cpp/channel.hpp"
 #include "go2cpp/concurrency/core/parking_condition.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/fiber_local.hpp"
 #include "go2cpp/concurrency/locks.hpp"
 #include "go2cpp/concurrency/spin_mutex.hpp"
@@ -162,7 +162,7 @@ const char* ScenarioName(Scenario scenario) {
 
 enum class Structure : int {
     Channel = 0,
-    FastChannel,
+    ChannelDataPlane,
     Select,
     WaitNode,
     SchedulerPark,
@@ -191,7 +191,7 @@ struct StructureInfo {
 // 保证「14 结构 × 10 场景 × 3 轮」在本机可控时间内跑完，报告里记录实际值。
 constexpr std::array<StructureInfo, kStructureCount> kStructures{{
     {Structure::Channel, "Channel", true, 2000000},
-    {Structure::FastChannel, "FastChannel", true, 2000000},
+    {Structure::ChannelDataPlane, "ChannelDataPlane", true, 2000000},
     {Structure::Select, "Select", true, 1000000},
     {Structure::WaitNode, "WaitNode", true, 300000},
     {Structure::SchedulerPark, "SchedulerPark", true, 100000},
@@ -1065,10 +1065,10 @@ void RunChannel(Scenario scenario, long long ops, UnitState& state,
 }
 
 // ===========================================================================
-// FastChannel：10 场景
+// ChannelDataPlane：10 场景
 // ===========================================================================
 
-void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
+void RunChannelDataPlane(Scenario scenario, long long ops, UnitState& state,
                     std::uint64_t& rng) {
     switch (scenario) {
         case Scenario::S1: {
@@ -1087,7 +1087,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     waiter.join();
                     state.Expect(status.load(std::memory_order_acquire) ==
                                      static_cast<int>(FastStatus::kClosed),
-                                 "S1 FastChannel Close 未打断 Recv");
+                                 "S1 ChannelDataPlane Close 未打断 Recv");
                     state.Cancel();
                     // 关闭后状态一致：TrySend/TryRecv 都返回 kClosed。
                     long long ignored = 0;
@@ -1099,12 +1099,12 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     continue;
                 }
                 if (channel->Send(i) != FastStatus::kOk) {
-                    state.Fail("S1 FastChannel Send 失败");
+                    state.Fail("S1 ChannelDataPlane Send 失败");
                     continue;
                 }
                 long long value = 0;
                 if (channel->Recv(value) != FastStatus::kOk || value != i) {
-                    state.Fail("S1 FastChannel FIFO 失败");
+                    state.Fail("S1 ChannelDataPlane FIFO 失败");
                     continue;
                 }
                 state.Ok();
@@ -1124,12 +1124,12 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     break;
                 }
                 if (channel.Send(i) != FastStatus::kOk) {
-                    state.Fail("S2 FastChannel Send 失败");
+                    state.Fail("S2 ChannelDataPlane Send 失败");
                     break;
                 }
                 long long value = 0;
                 if (channel.Recv(value) != FastStatus::kOk || value != i) {
-                    state.Fail("S2 FastChannel 网络混跑 FIFO 破坏");
+                    state.Fail("S2 ChannelDataPlane 网络混跑 FIFO 破坏");
                     break;
                 }
                 state.Ok();
@@ -1137,7 +1137,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             break;
         }
         case Scenario::S3: {
-            // 单令牌环 + FastChannel：f2→t1→t2→f1→f2。
+            // 单令牌环 + ChannelDataPlane：f2→t1→t2→f1→f2。
             Scheduler scheduler(4);
             scheduler.start();
             auto ring =
@@ -1163,14 +1163,14 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     const FastStatus status = in.Recv(received);
                     if (status != FastStatus::kOk || received != expected) {
                         state.Fail(
-                            "S3 FastChannel 环值/顺序错误 status=" +
+                            "S3 ChannelDataPlane 环值/顺序错误 status=" +
                             std::to_string(static_cast<int>(status)) +
                             " got=" + std::to_string(received) +
                             " want=" + std::to_string(expected));
                         return;
                     }
                     if (out.Send(expected + 1) != FastStatus::kOk) {
-                        state.Fail("S3 FastChannel 环 Send 失败");
+                        state.Fail("S3 ChannelDataPlane 环 Send 失败");
                         return;
                     }
                     done.fetch_add(1, std::memory_order_relaxed);
@@ -1184,14 +1184,14 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             std::thread t1([&] { worker(1); });
             std::thread t2([&] { worker(3); });
             if ((*ring)[0].Send(0) != FastStatus::kOk) {
-                state.Fail("S3 FastChannel 种子令牌发送失败");
+                state.Fail("S3 ChannelDataPlane 种子令牌发送失败");
             }
             t1.join();
             t2.join();
-            WaitTasks({task_f1, task_f2}, state, "S3 FastChannel");
+            WaitTasks({task_f1, task_f2}, state, "S3 ChannelDataPlane");
             scheduler.shutdown();
             state.Expect(done.load() == 4 * per_worker,
-                         "S3 FastChannel 环计数不一致");
+                         "S3 ChannelDataPlane 环计数不一致");
             state.Ok(done.load());
             break;
         }
@@ -1214,7 +1214,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     } else if (status == FastStatus::kClosed) {
                         break;
                     } else {
-                        state.Fail("S4 FastChannel Send 非 closed 错误");
+                        state.Fail("S4 ChannelDataPlane Send 非 closed 错误");
                         break;
                     }
                     if ((i & 1023) == 0) {
@@ -1231,7 +1231,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     } else if (status == FastStatus::kClosed) {
                         break;
                     } else {
-                        state.Fail("S4 FastChannel Recv 非 closed 错误");
+                        state.Fail("S4 ChannelDataPlane Recv 非 closed 错误");
                         break;
                     }
                 }
@@ -1240,39 +1240,39 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             consumer.join();
             closer.join();
             state.Expect(consumed.load() == produced.load(),
-                         "S4 FastChannel 关闭竞态丢值");
-            state.Expect(channel->IsClosed(), "S4 FastChannel 未关闭");
+                         "S4 ChannelDataPlane 关闭竞态丢值");
+            state.Expect(channel->IsClosed(), "S4 ChannelDataPlane 未关闭");
             state.Closed();
             state.Ok(std::max<long long>(1, produced.load()));
             break;
         }
         case Scenario::S5: {
-            // 两层 FastChannel 嵌套：外层传索引，内层传值；每 3 层交替。
+            // 两层 ChannelDataPlane 嵌套：外层传索引，内层传值；每 3 层交替。
             Channel<long long, 4> outer;
             Channel<long long, 4> inner;
             for (long long i = 0; i < ops; ++i) {
                 if (outer.Send(i) != FastStatus::kOk) {
-                    state.Fail("S5 FastChannel 外层 Send 失败");
+                    state.Fail("S5 ChannelDataPlane 外层 Send 失败");
                     break;
                 }
                 long long key = 0;
                 if (outer.Recv(key) != FastStatus::kOk || key != i) {
-                    state.Fail("S5 FastChannel 外层值错误");
+                    state.Fail("S5 ChannelDataPlane 外层值错误");
                     break;
                 }
                 if (inner.Send(key) != FastStatus::kOk) {
-                    state.Fail("S5 FastChannel 内层 Send 失败");
+                    state.Fail("S5 ChannelDataPlane 内层 Send 失败");
                     break;
                 }
                 long long value = 0;
                 if (inner.Recv(value) != FastStatus::kOk || value != i) {
-                    state.Fail("S5 FastChannel 内层值错误");
+                    state.Fail("S5 ChannelDataPlane 内层值错误");
                     break;
                 }
                 // 再嵌套一次（同一层重复入队两层）。
                 if (inner.Send(value) != FastStatus::kOk ||
                     inner.Send(value + 1) != FastStatus::kOk) {
-                    state.Fail("S5 FastChannel 批量嵌套 Send 失败");
+                    state.Fail("S5 ChannelDataPlane 批量嵌套 Send 失败");
                     break;
                 }
                 long long first = 0;
@@ -1280,7 +1280,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                 if (inner.Recv(first) != FastStatus::kOk ||
                     inner.Recv(second) != FastStatus::kOk || first != value ||
                     second != value + 1) {
-                    state.Fail("S5 FastChannel 嵌套 FIFO 破坏");
+                    state.Fail("S5 ChannelDataPlane 嵌套 FIFO 破坏");
                     break;
                 }
                 state.Ok();
@@ -1288,7 +1288,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             break;
         }
         case Scenario::S6: {
-            // FastChannel 没有超时接口：用「空通道 TryRecv 立即返回
+            // ChannelDataPlane 没有超时接口：用「空通道 TryRecv 立即返回
             // WouldBlock + 短自旋」近似饥饿模式。不触发 ring 满路径
             // （该路径在压测中出现过停摆，见报告失败项，S8 用单线程
             // 背压单独覆盖）。
@@ -1296,11 +1296,11 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             for (long long i = 0; i < ops; ++i) {
                 long long value = 0;
                 if (channel.TryRecv(value) != FastStatus::kWouldBlock) {
-                    state.Fail("S6 空 FastChannel TryRecv 非 WouldBlock");
+                    state.Fail("S6 空 ChannelDataPlane TryRecv 非 WouldBlock");
                     return;
                 }
                 if (channel.TrySend(i) != FastStatus::kOk) {
-                    state.Fail("S6 FastChannel TrySend 失败");
+                    state.Fail("S6 ChannelDataPlane TrySend 失败");
                     return;
                 }
                 if ((i & 255) == 0) {
@@ -1334,22 +1334,22 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             });
             auto sender = scheduler.spawn([&] {
                 if (channel.Send(7) != FastStatus::kOk) {
-                    state.Fail("S7 FastChannel Send 失败");
+                    state.Fail("S7 ChannelDataPlane Send 失败");
                 }
             });
-            WaitTasks({waiter, sender}, state, "S7 FastChannel");
+            WaitTasks({waiter, sender}, state, "S7 ChannelDataPlane");
             scheduler.shutdown();
             state.Expect(matched.load(std::memory_order_acquire),
-                         "S7 FastChannel 场景 FiberLocal 错误丢失");
+                         "S7 ChannelDataPlane 场景 FiberLocal 错误丢失");
             // 关闭错误：Send 返回 kClosed，无 ErrorPtr 但状态必须区分。
             channel.Close();
             state.Expect(channel.TrySend(1) == FastStatus::kClosed,
-                         "S7 关闭后 FastChannel 状态不一致");
+                         "S7 关闭后 ChannelDataPlane 状态不一致");
             state.Ok(2);
             break;
         }
         case Scenario::S8: {
-            // FastChannel 的多线程背压路径（TrySend 忙等 + TryRecv/Recv）
+            // ChannelDataPlane 的多线程背压路径（TrySend 忙等 + TryRecv/Recv）
             // 在 2026-10-31 压测中被观察到停摆（见报告失败项）；这里用
             // 单线程「快生产 4 个、慢消费 1 个、满即背压」验证不丢/不重/
             // FIFO，并发 Close 由 S4 覆盖。
@@ -1368,7 +1368,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                         ++backpressure;
                         break;
                     } else {
-                        state.Fail("S8 FastChannel 生产返回非预期状态");
+                        state.Fail("S8 ChannelDataPlane 生产返回非预期状态");
                         return;
                     }
                 }
@@ -1376,16 +1376,16 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                 const FastStatus status = channel.TryRecv(value);
                 if (status == FastStatus::kOk) {
                     if (model.empty() || model.front() != value) {
-                        state.Fail("S8 FastChannel 背压 FIFO 破坏");
+                        state.Fail("S8 ChannelDataPlane 背压 FIFO 破坏");
                         return;
                     }
                     model.pop_front();
                     state.Ok();
                 } else if (status == FastStatus::kClosed) {
-                    state.Fail("S8 FastChannel 未关闭却返回 Closed");
+                    state.Fail("S8 ChannelDataPlane 未关闭却返回 Closed");
                     return;
                 } else if (!model.empty()) {
-                    state.Fail("S8 FastChannel 背压模型非空却取不到值");
+                    state.Fail("S8 ChannelDataPlane 背压模型非空却取不到值");
                     return;
                 }
             }
@@ -1393,19 +1393,19 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             long long drained = 0;
             while (channel.TryRecv(value) == FastStatus::kOk) {
                 if (++drained > target + 16) {
-                    state.Fail("S8 FastChannel 排空未终止");
+                    state.Fail("S8 ChannelDataPlane 排空未终止");
                     return;
                 }
                 if (model.empty() || model.front() != value) {
-                    state.Fail("S8 FastChannel 排空 FIFO 破坏");
+                    state.Fail("S8 ChannelDataPlane 排空 FIFO 破坏");
                     return;
                 }
                 model.pop_front();
                 state.Ok();
             }
-            state.Expect(model.empty(), "S8 FastChannel 排空后模型残留");
+            state.Expect(model.empty(), "S8 ChannelDataPlane 排空后模型残留");
             if (target >= 32) {
-                state.Expect(backpressure > 0, "S8 FastChannel 未触发背压");
+                state.Expect(backpressure > 0, "S8 ChannelDataPlane 未触发背压");
             }
             state.Retry();
             break;
@@ -1443,7 +1443,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     } else if (status == FastStatus::kClosed) {
                         return;
                     } else {
-                        state.Fail("S9 FastChannel 消费者错误");
+                        state.Fail("S9 ChannelDataPlane 消费者错误");
                         return;
                     }
                 }
@@ -1454,7 +1454,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             channel->Close();
             consumer.join();
             state.Expect(consumed.load() == produced.load(),
-                         "S9 高负载 FastChannel 丢值");
+                         "S9 高负载 ChannelDataPlane 丢值");
             state.Ok(consumed.load());
             break;
         }
@@ -1480,14 +1480,14 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                         const long long expected = model.front();
                         model.pop_front();
                         if (value != expected) {
-                            state.Fail("S10 FastChannel 模型对拍失败");
+                            state.Fail("S10 ChannelDataPlane 模型对拍失败");
                             break;
                         }
                         state.Ok();
                     } else if (status == FastStatus::kClosed) {
                         closed = true;
                     } else {
-                        state.Fail("S10 FastChannel 模型非空却 WouldBlock");
+                        state.Fail("S10 ChannelDataPlane 模型非空却 WouldBlock");
                         break;
                     }
                 } else if (roll > 95 && !closed) {
@@ -1499,7 +1499,7 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
                     const FastStatus status = channel->TryRecv(value);
                     if (status == FastStatus::kOk) {
                         state.Fail(
-                            "S10 FastChannel 空模型却收到值 i=" +
+                            "S10 ChannelDataPlane 空模型却收到值 i=" +
                             std::to_string(i) + " value=" +
                             std::to_string(value) + " closed=" +
                             std::to_string(closed ? 1 : 0));
@@ -1512,13 +1512,13 @@ void RunFastChannel(Scenario scenario, long long ops, UnitState& state,
             long long value = 0;
             while (channel->TryRecv(value) == FastStatus::kOk) {
                 if (model.empty() || model.front() != value) {
-                    state.Fail("S10 FastChannel 关闭排空对拍失败");
+                    state.Fail("S10 ChannelDataPlane 关闭排空对拍失败");
                     break;
                 }
                 model.pop_front();
                 state.Ok();
             }
-            state.Expect(model.empty(), "S10 FastChannel 排空后模型残留");
+            state.Expect(model.empty(), "S10 ChannelDataPlane 排空后模型残留");
             break;
         }
         case Scenario::Count:
@@ -5294,7 +5294,7 @@ using Runner = void (*)(Scenario, long long, UnitState&, std::uint64_t&);
 Runner RunnerOf(Structure structure) {
     switch (structure) {
         case Structure::Channel: return &RunChannel;
-        case Structure::FastChannel: return &RunFastChannel;
+        case Structure::ChannelDataPlane: return &RunChannelDataPlane;
         case Structure::Select: return &RunSelect;
         case Structure::WaitNode: return &RunWaitNode;
         case Structure::SchedulerPark: return &RunSchedulerPark;

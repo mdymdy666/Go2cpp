@@ -17,7 +17,7 @@
 #   tsan_pc_stress       ParkingCondition futex 丢唤醒专项压测
 #   tsan_select_stress   Select 并发压测：arm -> 等待 -> disarm 与 Send/Close
 #                        对端竞争（P1-② 回归；多通道 disarm 也覆盖）
-#   tsan_fast_channel    test_fast_channel --thread-only：1P1C/4P3C/SPSC/close
+#   tsan_channel_data_plane    test_channel_data_plane --thread-only：1P1C/4P3C/SPSC/close
 #                        唤醒/随机 Try 等纯 std::thread 并发面
 #   tsan_fiber_channel_try
 #                        test_fiber_channel --try-only：只跑不启动 Scheduler 的
@@ -144,8 +144,8 @@ build_test tsan_pc_stress tests/concurrency/test_parking_condition_stress.cpp ||
     { echo "[tsan] tsan_pc_stress build FAILED"; exit 2; }
 build_test tsan_select_stress tests/concurrency/test_select_thread_stress.cpp ||
     { echo "[tsan] tsan_select_stress build FAILED"; exit 2; }
-build_test tsan_fast_channel tests/concurrency/test_fast_channel.cpp ||
-    { echo "[tsan] tsan_fast_channel build FAILED"; exit 2; }
+build_test tsan_channel_data_plane tests/concurrency/test_channel_data_plane.cpp ||
+    { echo "[tsan] tsan_channel_data_plane build FAILED"; exit 2; }
 build_test tsan_fiber_channel_try tests/concurrency/test_fiber_channel.cpp ||
     { echo "[tsan] tsan_fiber_channel_try build FAILED"; exit 2; }
 
@@ -192,7 +192,7 @@ run_test tsan_channel_stress --rounds=1 --msgs="$CHANNEL_MSGS" \
 run_test tsan_primitives
 run_test tsan_pc_stress
 run_test tsan_select_stress
-run_test tsan_fast_channel --thread-only
+run_test tsan_channel_data_plane --thread-only
 run_test tsan_fiber_channel_try --try-only
 
 FAILED=0
@@ -205,7 +205,7 @@ for i in "${!NAMES[@]}"; do
 done
 
 {
-    echo "=== Go2Cpp TSAN report（全库插桩 + channel/select/fast-channel 线程级测试）==="
+    echo "=== Go2Cpp TSAN report（全库插桩 + channel/select/channel-data-plane 线程级测试）==="
     echo "build: $BUILD"
     echo "插桩配置: GO2CPP_DEBUG_DUMP=$DUMP_MODE"
     echo "channel 压测规模: rounds=1 msgs=$CHANNEL_MSGS scenario=all"

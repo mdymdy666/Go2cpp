@@ -4,7 +4,7 @@
  *
  * ## 定位
  *
- * `Channel<T, Cap>`（`fast_channel.hpp`）要同时服务 Fiber 与原生线程，因此
+ * `Channel<T, Cap>`（`channel_data_plane.hpp`）要同时服务 Fiber 与原生线程，因此
  * 数据面需要原子序号、futex 与等待锁。`FiberChannel<T, Cap>` 把使用范围收窄
  * 到**同一个 Scheduler 的同一个 worker 线程**：在该线程内所有收发天然顺序
  * 一致，于是环缓冲只需要普通 `std::size_t` 头尾、等待队列只需要普通链表，
@@ -32,7 +32,7 @@
  * `TrySelect`/`ArmSelectRecv`/`ArmSelectSend`/`DisarmSelect` 及
  * `ArmSelectRecvLocked`/`ArmSelectSendLocked`/`DisarmSelectLocked` 协议方法，
  * 并在文件末尾追加 `RecvCase`/`SendCase` 的 `shared_ptr<FiberChannel<T, Cap>>`
- * 重载（与 `fast_channel.hpp` 中的版本同名同语义）。
+ * 重载（与 `channel_data_plane.hpp` 中的版本同名同语义）。
  *
  * ## 与 `Channel` 的差异（有意的）
  *
@@ -51,7 +51,7 @@
 #pragma once
 
 #include "go2cpp/concurrency/channel_base.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/scheduler/scheduler.hpp"
 #include "go2cpp/concurrency/select.hpp"
 
@@ -1351,7 +1351,7 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
 // Select 支持：`FiberChannel<T, Cap>` 的 RecvCase / SendCase 重载
 // ===========================================================================
 //
-// 与 `fast_channel.hpp` 中 `Channel<T, Cap>` 的版本同名同语义，`SelectCase`
+// 与 `channel_data_plane.hpp` 中 `Channel<T, Cap>` 的版本同名同语义，`SelectCase`
 // 仍是同一个类型、同一套 `Select` 主循环；这里只是多一个通道实现的实例化。
 // 放在本文件末尾：`FastStatus` 与 `FiberChannel` 的完整定义都在这里，
 // `select.hpp` 不能反向包含本文件（否则形成头文件循环）。

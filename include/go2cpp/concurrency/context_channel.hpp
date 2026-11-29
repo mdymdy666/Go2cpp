@@ -614,7 +614,7 @@ class WaitQueue {
 ///
 /// @details 槽位直接放在 TLS 内（固定数组 + 长度），而不是 std::vector：
 /// - vector 的元素缓冲在堆上，线程退出时只析构 vector 自身，槽里的裸指针
-///   永远失去所有者——ASan 实测 fast_channel 因此泄漏 3968 B / 38 次分配
+///   永远失去所有者——ASan 实测 channel_data_plane 因此泄漏 3968 B / 38 次分配
 ///   （泄漏栈即本类 Acquire() 的 new Node()）；
 /// - 槽位在 TLS 内时，即使泄漏检查早于 TLS 析构执行，缓存节点也从 TLS 根
 ///   可达，不会被误判；线程退出时由 LocalPool 的析构函数逐个 delete，真正归还。

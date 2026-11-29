@@ -1,5 +1,5 @@
 /**
- * @file go2cpp/concurrency/fast_channel.hpp —— 数据面通道实现（新 Channel，原 FastChannel）
+ * @file go2cpp/concurrency/channel_data_plane.hpp —— 数据面通道实现（Channel）
  * @brief 数据面极简通道 v2：SPSC 无锁 ring / MPMC Vyukov 无锁 ring / 对照单锁版。
  *
  * 与工作树 v1 的差别（只改热路径，等待协议沿用 context_channel.hpp 的 detail 设施）：
@@ -12,7 +12,7 @@
  *    - 稳态 1P1C 下生产者只碰 enqueue_pos + 自己写的槽，消费者只碰
  *      dequeue_pos + 槽的 seq，**没有同一地址上的 RMW 争用**；
  *    - 满/空才进入「锁 + 等待队列 + park」冷路径（与 v1 相同协议）。
- * 3. `FastChannelLock`：精简单锁对照实现（Go chansend/chanrecv 快路径的
+ * 3. `ChannelLockBaseline`：精简单锁对照实现（Go chansend/chanrecv 快路径的
  *    最小化版本），用于证明无锁 ring 的收益不是靠运气。
  *
  * 四种组合（Fiber↔Fiber、Fiber↔Thread、Thread↔Fiber、Thread↔Thread）共用
@@ -650,7 +650,7 @@ class FastSpscChannel final {
  *
  * 生产者只写 `enqueue_pos` 与自己写的槽，消费者只写 `dequeue_pos` 与槽序号，
  * 两个位置分处不同 cacheline，**没有同一地址的 RMW 争用**；这是它比「单锁
- * 快路径」更快的原因（见 bench 里 `FastChannelLock` 的对照）。
+ * 快路径」更快的原因（见 bench 里 `ChannelLockBaseline` 的对照）。
  *
  * ## 冷路径
  *
@@ -1103,7 +1103,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
   void SelectUnlock() const noexcept { m_wait_lock.unlock(); }
 
   /// @brief arm/disarm 在锁内推进代际后，由 Select 在锁外调用。
-  /// @note fast_channel 没有 `WaitForChange` 代际观察者，空实现即可；
+  /// @note channel_data_plane 没有 `WaitForChange` 代际观察者，空实现即可；
   ///       保留同名接口是为了让 `SelectCase` 的两类通道分支共用同一套
   ///       `Select` 主循环（select.hpp 不区分通道实现）。
   void NotifySelectChange() noexcept {}
@@ -1353,7 +1353,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
 
   // ---- select 等待节点（复用 select.hpp 的 SelectWaitState 协议）--------
   //
-  // fast_channel 的数据面（环/CAS）不持 `m_wait_lock`，因此 select 的
+  // channel_data_plane 的数据面（环/CAS）不持 `m_wait_lock`，因此 select 的
   // 「重验就绪 + 登记等待节点」只能与冷路径互斥。窗口闭合靠三点：
   //   1) arm 在锁内先探测（环/回退/发送者），就绪就 TrySelect；
   //   2) 未就绪才登记 select 节点，登记完在锁内**再探测一次**；
@@ -2375,7 +2375,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
 };
 
 // ===========================================================================
-// FastChannelLock：单锁 MPMC 对照实现
+// ChannelLockBaseline：单锁 MPMC 对照实现
 // ===========================================================================
 
 /**
@@ -2389,7 +2389,7 @@ class Channel final : public ChannelBase<Channel<T, Cap>, T> {
  * 「2 物理槽 + 1 逻辑容量」的主模板实现，不再继承本类。
  */
 template <typename T, std::size_t Cap>
-class FastChannelLock {
+class ChannelLockBaseline {
  public:
   static_assert(std::is_nothrow_move_constructible<T>::value, "");
   static_assert(std::is_nothrow_move_assignable<T>::value, "");
@@ -2398,14 +2398,14 @@ class FastChannelLock {
 
   static constexpr std::size_t kCapacity = Cap;
 
-  FastChannelLock() = default;
+  ChannelLockBaseline() = default;
   // 析构 = Close() + 回收环内元素。
-  ~FastChannelLock() noexcept {
+  ~ChannelLockBaseline() noexcept {
     Close();
     DestroyBuffered();
   }
-  FastChannelLock(const FastChannelLock&) = delete;
-  FastChannelLock& operator=(const FastChannelLock&) = delete;
+  ChannelLockBaseline(const ChannelLockBaseline&) = delete;
+  ChannelLockBaseline& operator=(const ChannelLockBaseline&) = delete;
 
   /// @brief 返回环形缓冲容量（编译期常量）。
   static constexpr std::size_t Capacity() noexcept { return Cap; }
@@ -2787,14 +2787,6 @@ class FastChannelLock {
   detail::WaitQueue<RecvNode> m_receivers;
   alignas(64) std::array<detail::FastSlot<T>, Cap> m_slots;
 };
-
-/**
- * @brief 兼容旧名：`FastChannel<T, Cap>` 等价于 `Channel<T, Cap>`。
- *
- * 保留旧名供既有调用点平滑迁移；新代码应直接使用 `Channel`。
- */
-template <typename T, std::size_t Cap = 0>
-using FastChannel = Channel<T, Cap>;
 
 // ===========================================================================
 // Select 支持：`Channel<T, Cap>` 的 RecvCase / SendCase 重载

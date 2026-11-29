@@ -7,11 +7,12 @@
 > 行号会随提交漂移：下表 `file:line` 以重命名后的树为基线；若与当前树不符，按同行的符号名
 > `git grep -n '<符号>' -- include/go2cpp/concurrency/context_channel.hpp` 定位，不要跨版本抄行号。
 > **命名变更（2026-11-24）**：旧 `Channel<T>` 已重命名为 **`ContextChannel<T>`**（第一步 `3de03b7`）；
-> 旧 `FastChannel<T, Cap>` 已重命名为 **`Channel<T, Cap>`**（第二步 `803731d`），并保留
-> `using FastChannel = Channel<T, Cap>` 兼容别名。转发头 `include/go2cpp/channel.hpp` 现在指向
-> `concurrency/fast_channel.hpp`（新 `Channel` 的公共入口），后者再包含 `context_channel.hpp`。
+> 旧 `FastChannel<T, Cap>` 已重命名为 **`Channel<T, Cap>`**（第二步 `803731d`）；step 3/3
+> （2026-11-29）起兼容别名已删除，实现文件改名为 `channel_data_plane.hpp`。转发头
+> `include/go2cpp/channel.hpp` 现在指向 `concurrency/channel_data_plane.hpp`（新 `Channel`
+> 的公共入口），后者再包含 `context_channel.hpp`。
 > 本文只讲 **`ContextChannel`**；新 `Channel`（原 FastChannel）的容量语义与选型见
-> [`bounded-queue.md`](bounded-queue.md)，逐接口细节见 `include/go2cpp/concurrency/fast_channel.hpp`。
+> [`bounded-queue.md`](bounded-queue.md)，逐接口细节见 `include/go2cpp/concurrency/channel_data_plane.hpp`。
 > 新 `Channel<T, Cap>`（原 FastChannel）的模块文档见 [`channel.md`](channel.md)。
 > 引用约定：文中 `context_channel.hpp:NNN` 指 `include/go2cpp/concurrency/context_channel.hpp`，
 > `channel.cpp:NNN` 指 `src/concurrency/channel.cpp`（`Select` 与错误构造器仍在原文件名下）。
@@ -403,7 +404,7 @@ P2-07 的 `m_change_pending` 补推保证「无观察者期间的变化」不会
 
 ### 5.2.1 2026-11-17 复测（`.build-t3-concurrency`，taskset -c 2,3）
 
-`go2cpp_fast_channel_bench 200000 5` 连跑 3 轮（每轮内部 5 次取中位）。注意该 bench 测的是
+`go2cpp_channel_data_plane_bench 200000 5` 连跑 3 轮（每轮内部 5 次取中位）。注意该 bench 测的是
 **新 `Channel<T, Cap>`（原 FastChannel）**，不是 ContextChannel：
 
 | 场景 | 中位 ns/op | CV（3 轮） |

@@ -1,6 +1,6 @@
 // Go 对照基准：1P1C `chan uint64` 的单条 ns/op。
 //
-// 口径与 C++ 侧 bench_fast_channel.cpp 对齐：
+// 口径与 C++ 侧 bench_channel_data_plane.cpp 对齐：
 //   - 一个生产者 goroutine + 一个消费者 goroutine，逐条收发，逐条校验 FIFO；
 //   - GOMAXPROCS=2，配合 taskset -c 2,3 绑定同一物理核的两个 SMT 线程；
 //   - 每轮重新建 channel，N 轮取中位数。

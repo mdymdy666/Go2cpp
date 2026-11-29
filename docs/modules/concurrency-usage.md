@@ -121,7 +121,7 @@ void EchoOnce(go2cpp::net::Socket& sock) {
 | `std::condition_variable` | `sync::ConditionVariable` | `go2cpp/sync.hpp` | `Wait(Mutex&)` 返回时**必重新持有**锁；`NotifyOne/NotifyAll` |
 | `std::this_thread::sleep_for` | `go2cpp::time::Sleep(d)` | `go2cpp/tools/time.hpp` | 口语称 **fiber::Sleep**；Hook 开启时协作式，否则退化为真睡 |
 | `thread_local T` | `FiberLocal<T>`（别名 `FiberLocalCache<T>`） | `go2cpp/fiber_local.hpp` | 随 G 迁移；Fiber 结束时统一析构；线程上有 TLS fallback |
-| `std::queue + mutex + cv` | `ContextChannel<T>` / `Channel<T,Cap>` / `FastSpscChannel<T,Cap>` | `ContextChannel` 在 `go2cpp/concurrency/context_channel.hpp`；`Channel`/`FastSpscChannel` 在 `go2cpp/concurrency/fast_channel.hpp`（公共入口 `go2cpp/channel.hpp` 转发到后者） | 有界、FIFO；`ContextChannel` 可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
+| `std::queue + mutex + cv` | `ContextChannel<T>` / `Channel<T,Cap>` / `FastSpscChannel<T,Cap>` | `ContextChannel` 在 `go2cpp/concurrency/context_channel.hpp`；`Channel`/`FastSpscChannel` 在 `go2cpp/concurrency/channel_data_plane.hpp`（公共入口 `go2cpp/channel.hpp` 转发到后者） | 有界、FIFO；`ContextChannel` 可 `Select`；`Close` 后 `Recv` 排空再 `kClosed` |
 | 自建线程池 | `Scheduler`（P/M）+ `go()` | `go2cpp/scheduler.hpp` | 任务由运行时调度；不要自己管理 worker 数 |
 | `std::future/promise` | `Future<T>` / `Promise<T>` | `go2cpp/future.hpp` | 只完成一次；Promise 析构发 broken-promise；等待走 park |
 | `std::atomic<T>` | **保持不变** | `<atomic>` | 原子量没有执行体语义，不需要迁移 |

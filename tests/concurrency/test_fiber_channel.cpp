@@ -450,12 +450,12 @@ void TestSelectTimeout() {
 ///        同一个 cases 列表里，命中同一个 SelectResult。
 void TestSelectMixedWithChannel() {
   auto fiber_channel = std::make_shared<FiberChannel<int, 8>>();
-  auto fast_channel = std::make_shared<go2cpp::Channel<int, 8>>();
-  RunInFiber([fiber_channel, fast_channel] {
+  auto channel_data_plane = std::make_shared<go2cpp::Channel<int, 8>>();
+  RunInFiber([fiber_channel, channel_data_plane] {
     CHECK(fiber_channel->TrySend(33) == FastStatus::kOk);
-    CHECK(fast_channel->TrySend(44) == FastStatus::kOk);
+    CHECK(channel_data_plane->TrySend(44) == FastStatus::kOk);
     const SelectResult result = go2cpp::Select(
-        {go2cpp::RecvCase(fiber_channel), go2cpp::RecvCase(fast_channel)});
+        {go2cpp::RecvCase(fiber_channel), go2cpp::RecvCase(channel_data_plane)});
     CHECK(result.selected);
     const auto value = result.Value<int>();
     CHECK(value.has_value());
@@ -869,7 +869,7 @@ int main(int argc, char** argv) {
   // `--try-only`：只跑不启动 Scheduler 的 Try 快路径/随机对拍用例。
   // FiberChannel 的并发面（Fiber park/wake）依赖自定义栈，TSan 下会产生
   // shadow stack 假阳性；run_tsan.sh 只把它作为无 Scheduler 路径的烟测，
-  // 真正的并发 race 检测由 test_select_thread_stress/test_fast_channel 覆盖。
+  // 真正的并发 race 检测由 test_select_thread_stress/test_channel_data_plane 覆盖。
   bool try_only = false;
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--try-only") {

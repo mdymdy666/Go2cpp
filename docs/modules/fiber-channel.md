@@ -146,7 +146,7 @@ FiberChannel<T, Cap>
   （同线程下锁为空操作）、`NotifySelectChange`（空）、`ArmSelectRecv/Send`、
   `DisarmSelect` 及 `*Locked` 版本；
 - 文件末尾追加 `RecvCase`/`SendCase` 的 `shared_ptr<FiberChannel<T,Cap>>`
-  重载，语义与 `fast_channel.hpp` 的版本逐条一致（nil→kNil、closed→kClosed、
+  重载，语义与 `channel_data_plane.hpp` 的版本逐条一致（nil→kNil、closed→kClosed、
   不可复制 T→unsupported）；
 - **arm_locked 协议**：重验 → 就绪则 `TrySelect` 并直接完成 → 否则登记
   select 节点，`*notify=true`；`disarm_locked` 摘除本 state 的全部节点；
@@ -210,7 +210,7 @@ taskset -c 2 ./.build-fcbench/go2cpp_fiber_channel_bench 200000 5
 ```
 
 空载 5 轮（2026-11-27）：`fiber-fc-cap0` **107.97 ns**（CV 1.2%）、`fiber-fc-cap64` **8.89 ns**
-（CV 10.6%）、`fc-try-1T` **3.66 ns**，`bad=0`；与同窗口 `go2cpp_fast_channel_bench` 的
+（CV 10.6%）、`fc-try-1T` **3.66 ns**，`bad=0`；与同窗口 `go2cpp_channel_data_plane_bench` 的
 `fiber-fc-*` 行一致（108.73 / 8.82）。
 
 ## 10. 风险与边界

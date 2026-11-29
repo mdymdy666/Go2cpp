@@ -13,7 +13,7 @@
  * ## 为什么只探测“可调用”
  *
  * 两族通道的状态表达刻意不同：
- * - `Channel<T, Cap>`（`concurrency/fast_channel.hpp`）：
+ * - `Channel<T, Cap>`（`concurrency/channel_data_plane.hpp`）：
  *   `FastStatus Send(T)` / `FastStatus TrySend(T)` /
  *   `FastStatus Recv(T&)` / `FastStatus TryRecv(T&)` / `void Close() noexcept`；
  * - `ContextChannel<T>`（`concurrency/context_channel.hpp`）：

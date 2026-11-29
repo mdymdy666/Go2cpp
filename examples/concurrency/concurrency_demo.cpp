@@ -14,7 +14,7 @@
  */
 #include "go2cpp/channel.hpp"
 #include "go2cpp/context.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/fiber_local.hpp"
 #include "go2cpp/future.hpp"
 #include "go2cpp/scheduler.hpp"
@@ -195,7 +195,7 @@ void DemoFutureContext() {
 // ---------------------------------------------------------------------------
 // 5. FastSpscChannel：单线程快路径，固定容量、FIFO、无丢失
 // ---------------------------------------------------------------------------
-void DemoFastChannel() {
+void DemoChannelDataPlane() {
   std::printf("[5] FastSpscChannel 单线程 TrySend/TryRecv\n");
   go2cpp::FastSpscChannel<std::uint64_t, 64> channel;
   constexpr int kIters = 1000;
@@ -219,7 +219,7 @@ int main() {
   DemoSelect();
   DemoSyncPrimitives();
   DemoFutureContext();
-  DemoFastChannel();
+  DemoChannelDataPlane();
 
   if (g_failed == 0) {
     std::printf("\nconcurrency demo: ALL PASS\n");

@@ -1,42 +1,44 @@
-# 模块文档：Channel<T, Cap>（原 FastChannel）
+# 模块文档：Channel<T, Cap>
 
 > 状态：**现行**（2026-11-24 重命名后）。基线工作树 `/UserData/CodexWorkSpace/Go2cpp`，
 > 分支 `feat/isolated`。
-> 源码：`include/go2cpp/concurrency/fast_channel.hpp`（2,764 行）；公共入口转发头
-> `include/go2cpp/channel.hpp`（第 5 行 include `fast_channel.hpp`）。
-> **命名变更（2026-11-24，`803731d`）**：旧 `FastChannel<T, Cap>` 已重命名为
-> **`Channel<T, Cap>`**，并保留 `using FastChannel = Channel<T, Cap>` 兼容别名。
+> 源码：`include/go2cpp/concurrency/channel_data_plane.hpp`；公共入口转发头
+> `include/go2cpp/channel.hpp`（include `channel_data_plane.hpp`）。
+> **命名变更（2026-11-24，`803731d` + 2026-11-29 step 3/3）**：旧
+> `FastChannel<T, Cap>` 已重命名为 **`Channel<T, Cap>`**；step 3 起**兼容别名已删除**、
+> 实现文件由旧名改名为 `channel_data_plane.hpp`（BREAKING：迁移请改
+> 类型名与 include 路径）。单锁对照类 `ChannelLockBaseline` 同步改名为 `ChannelLockBaseline`。
 > 旧 `Channel<T>`（Go 语义）已重命名为 `ContextChannel<T>`，其文档见
 > [`context-channel.md`](context-channel.md)。
 > 本文只讲新 `Channel`；容量语义、背压与选型见 [`bounded-queue.md`](bounded-queue.md)，
 > 同线程零锁版本见 [`fiber-channel.md`](fiber-channel.md)。
 > 行号会随提交漂移：下表 `file:line` 以当前树为基线；若与当前树不符，按同行的符号名
-> `git grep -n '<符号>' -- include/go2cpp/concurrency/fast_channel.hpp` 定位。
+> `git grep -n '<符号>' -- include/go2cpp/concurrency/channel_data_plane.hpp` 定位。
 
 ## 1. 定位
 
 `Channel<T, Cap>` 是**数据面**通道：容量在编译期固定（`Cap`），槽位随对象内联，
 稳态收发不分配堆内存；面向「固定容量 + 高吞吐 + 不需要 Context 取消/超时」的场景。
-它是原 `FastChannel` 的新名字，不是 Go `chan T` 的完整对应物——Go 的
+它是旧名 `FastChannel` 的新名字（旧名与兼容别名已于 step 3 删除），不是 Go `chan T` 的完整对应物——Go 的
 `Context`/超时/`MakeChannel` 运行期容量语义在 [`context-channel.md`](context-channel.md)。
 
 三套实现同处一个头：
 
 | 类型 | 位置 | 热路径 | 适用 |
 |---|---|---|---|
-| `Channel<T, Cap>` | `fast_channel.hpp:607` | Vyukov 有界 MPMC ring（`Cap > 0`）；`Cap == 0` 为锁内直接交接 | 多生产者/多消费者数据面 |
-| `Channel<T, 1>` | `fast_channel.hpp:2522` | 复用单锁 `FastChannelLock<T, 1>`（Vyukov 队列要求 `Cap >= 2`） | 容量恰为 1 |
-| `FastSpscChannel<T, Cap>` | `fast_channel.hpp:258` | SPSC 无锁 ring | 严格 1 生产者 + 1 消费者 |
+| `Channel<T, Cap>` | `channel_data_plane.hpp:607` | Vyukov 有界 MPMC ring（`Cap > 0`）；`Cap == 0` 为锁内直接交接 | 多生产者/多消费者数据面 |
+| `Channel<T, 1>` | `channel_data_plane.hpp:2522` | 复用单锁 `ChannelLockBaseline<T, 1>`（Vyukov 队列要求 `Cap >= 2`） | 容量恰为 1 |
+| `FastSpscChannel<T, Cap>` | `channel_data_plane.hpp:258` | SPSC 无锁 ring | 严格 1 生产者 + 1 消费者 |
 
 `Channel<T, Cap>` 满足 `channel_base.hpp` 的 `Send/TrySend/Recv/TryRecv/Close` 能力契约
-（`tests/concurrency/test_fast_channel.cpp:39-58` 有编译期 `static_assert`）。
+（`tests/concurrency/test_channel_data_plane.cpp:39-58` 有编译期 `static_assert`）。
 
 ## 2. 容量语义
 
 - `Cap == 0`：**rendezvous**，发送方等到接收方就位才返回，不存元素；
 - `Cap > 0`：**有界 FIFO**，最多缓冲 `Cap` 条；满时 `Send` 先自旋、再 park，
   `TrySend` 立即返回 `kWouldBlock`；
-- `Capacity()` 是编译期常量（`fast_channel.hpp:638`），没有运行期扩容；
+- `Capacity()` 是编译期常量（`channel_data_plane.hpp:638`），没有运行期扩容；
 - `Close()` 只禁止新发送；缓冲中的值仍可被 `Recv` 取完，之后返回 `kClosed`
   （关闭后 `Recv` 写零值，故 `T` 需 nothrow default constructible）。
 
@@ -46,7 +48,7 @@
 
 | API | 位置 | 说明 |
 |---|---|---|
-| `Channel()` / `~Channel()` | `fast_channel.hpp:621`、`:629` | 构造即编译期容量；析构调用 `Close()` 并回收环内元素 |
+| `Channel()` / `~Channel()` | `channel_data_plane.hpp:621`、`:629` | 构造即编译期容量；析构调用 `Close()` 并回收环内元素 |
 | `Capacity()` | `:638` | 返回 `Cap`（编译期常量） |
 | `TrySend(T)` | `:641` | 非阻塞；`kOk` / `kWouldBlock` / `kClosed` |
 | `TryRecv(T&)` | `:664` | 非阻塞；空 `kWouldBlock`；关闭排空后写零值并 `kClosed` |
@@ -56,7 +58,6 @@
 | `IsClosed()` | `:875` | 关闭标记 |
 | `Len()` | `:880` | 当前元素数（瞬时值，不能当流控账本） |
 | `FastStatus` | `:44-53` | `kOk` / `kWouldBlock` / `kClosed` / `kUnsupported`；用 `FastOk(status)` 判成功 |
-| `FastChannel<T, Cap>` | `:2549-2550` | 兼容别名（等价于 `Channel<T, Cap>`） |
 | `RecvCase` / `SendCase` | `:2576`、`:2669` | 新 `Channel` 的 Select 重载 |
 
 注意：`FastStatus` 是枚举，没有成员函数 `Ok()`；判成功用 `FastOk(status)` 或直接比较。
@@ -84,16 +85,16 @@ if (status == go2cpp::FastStatus::kClosed) {
 ```
 
 类型约束：`T` 必须 nothrow move constructible / move assignable /
-default constructible / destructible（`fast_channel.hpp:610-620` 的 `static_assert`）。
+default constructible / destructible（`channel_data_plane.hpp:610-620` 的 `static_assert`）。
 
 ## 5. 测试与基准
 
-- 功能/并发：`tests/concurrency/test_fast_channel.cpp`（`Channel<int, 0/1/4>` 契约、
+- 功能/并发：`tests/concurrency/test_channel_data_plane.cpp`（`Channel<int, 0/1/4>` 契约、
   FIFO、close 排空、1P1C/4P3C、Fiber×Thread 四种组合、5 个真实场景）；
-- 基准：`tests/concurrency/bench_fast_channel.cpp`（`fast-cap0/64/1024`、
+- 基准：`tests/concurrency/bench_channel_data_plane.cpp`（`fast-cap0/64/1024`、
   `fiber-fast-*`、`fast-try-1T`）；2026-11-17 复测数据见
   [`context-channel.md`](context-channel.md) §5.2.1；
-- CMake 目标：`go2cpp_fast_channel_test`、`go2cpp_fast_channel_bench`。
+- CMake 目标：`go2cpp_channel_data_plane_test`、`go2cpp_channel_data_plane_bench`。
 
 ## 6. 相关文档
 
@@ -107,4 +108,5 @@ default constructible / destructible（`fast_channel.hpp:610-620` 的 `static_as
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-29 | step 3/3：删除 `using FastChannel = ...` 兼容别名；实现文件由旧名改为 `channel_data_plane.hpp`；`FastChannelLock` → `ChannelLockBaseline`；测试/基准文件与 CMake target 同步改名（BREAKING） |
 | 2026-11-24 | `FastChannel<T, Cap>` → `Channel<T, Cap>`（`803731d`）；本文新建，承接原 `channel.md` 对新类的内容；原 `channel.md` 重命名为 `context-channel.md`（F8） |

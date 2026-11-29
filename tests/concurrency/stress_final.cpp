@@ -12,7 +12,7 @@
  * - 8 个原生 OS 线程 worker；
  * - 8 个受管 Fiber worker，跑在多 P（默认 4 个 P）Scheduler 上；
  * - 每个 worker 按**加权随机**顺序执行 21 类操作，覆盖：
- *   Channel（cap 0/1/64/1024）、FastChannel（SPSC/MPMC）、Mutex、
+ *   Channel（cap 0/1/64/1024）、ChannelDataPlane（SPSC/MPMC）、Mutex、
  *   ConditionVariable、WaitGroup、RWMutex、SpinMutex、Select（多 case +
  *   default + timeout + 取消）、Context（WithCancel/WithTimeout + 中途取消）、
  *   Error（Fiber-local：M1 产生 → 挂起 → M2 恢复）、网络（socketpair 收发）、
@@ -20,7 +20,7 @@
  *
  * ## 断言（全部是真实计数，不是恒真）
  * - 每类操作计数与目标操作数一致；
- * - 共享 Channel / FastChannel 用「全局唯一序号 + 计数 + 求和」证明
+ * - 共享 Channel / ChannelDataPlane 用「全局唯一序号 + 计数 + 求和」证明
  *   **无丢失、无重复**（值唯一 ⇒ 丢失一个会少 1，重复一个会多 1；一丢一重
  *   必然让和变化）；
  * - 私有 FIFO Channel / SPSC 用严格递增验证器证明 **FIFO 无乱序**；
@@ -69,7 +69,7 @@
 #include "go2cpp/concurrency/context.hpp"
 #include "go2cpp/error/error_fiber.hpp"
 #include "go2cpp/error/error_local.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/fiber.hpp"
 #include "go2cpp/concurrency/rwmutex.hpp"
 #include "go2cpp/concurrency/spin_mutex.hpp"
@@ -163,7 +163,7 @@ enum class OpKind : int {
     kRendezvous,     ///< cap 0 无缓冲 Channel，带超时收发
     kChanFifo,       ///< 私有 FIFO Channel（cap 1/64/1024），严格有序
     kFastSpsc,       ///< 私有 SPSC 无锁环，严格有序
-    kFastMpmc,       ///< 共享 MPMC FastChannel
+    kFastMpmc,       ///< 共享 MPMC ChannelDataPlane
     kMutex,          ///< sync::Mutex 临界区互斥
     kSpin,           ///< sync::SpinMutex 临界区互斥
     kRwRead,         ///< RWMutex 读锁 + 快照一致性
@@ -454,7 +454,7 @@ struct Shared {
     ContextChannelPtr<std::uint64_t> select_chan;  ///< Select 专用（不与计数通道混用）
     ContextChannelPtr<std::uint64_t> select_idle_chan;  ///< 永空通道：触发 after/取消
 
-    // ---- FastChannel ---------------------------------------------------
+    // ---- ChannelDataPlane ---------------------------------------------------
     go2cpp::Channel<std::uint64_t, 1024> fast_mpmc;
 
     // ---- 同步原语 -------------------------------------------------------
@@ -503,7 +503,7 @@ struct Shared {
     std::atomic<std::uint64_t> rendezvous_recv_sum{0};
     std::atomic<std::uint64_t> rendezvous_timeouts{0};
 
-    // ---- 计数：FastChannel MPMC ----------------------------------------
+    // ---- 计数：ChannelDataPlane MPMC ----------------------------------------
     std::atomic<std::uint64_t> mpmc_send_seq{0};
     std::atomic<std::uint64_t> mpmc_sent_count{0};
     std::atomic<std::uint64_t> mpmc_sent_sum{0};
@@ -583,7 +583,7 @@ struct Shared {
  * @brief 死锁看门狗：连续 hang_sec 秒无进展就打印现场并强制退出。
  *
  * 现场包含：每个 shard 的 Mutex 状态字（held / starving / woken / waiters）、
- * CV 等待者、WaitGroup 计数、FastChannel 与 Channel 的 waiters/长度。
+ * CV 等待者、WaitGroup 计数、ChannelDataPlane 与 Channel 的 waiters/长度。
  * 这些是判断「锁泄漏」与「唤醒丢失」的关键证据：`held=false` 而
  * `waiters>0` 就是丢失唤醒；`held=true` 而持有者已退出就是锁泄漏。
  */
@@ -1022,7 +1022,7 @@ void DoFastSpsc(WorkerCtx& c, std::uint64_t r) {
     (void)r;
 }
 
-/** @brief 共享 MPMC FastChannel：满了/空了翻转方向，统计真实交付。 */
+/** @brief 共享 MPMC ChannelDataPlane：满了/空了翻转方向，统计真实交付。 */
 void DoFastMpmc(WorkerCtx& c, std::uint64_t r) {
     Shared& s = *c.shared;
     if ((r & 1) != 0) {
@@ -1817,8 +1817,8 @@ void VerifyRound(Shared& s, const std::vector<WorkerCtx>& ctxs,
                  agg.fifo_violations == 0 && equal, detail);
     }
 
-    // --- 5. FastChannel SPSC / MPMC -----------------------------------
-    AddCheck(&out->checks, "FastChannel(SPSC) 严格 FIFO 且收发配对",
+    // --- 5. ChannelDataPlane SPSC / MPMC -----------------------------------
+    AddCheck(&out->checks, "ChannelDataPlane(SPSC) 严格 FIFO 且收发配对",
              agg.spsc_violations == 0 && agg.spsc_recv == agg.spsc_sent,
              "发送=" + FormatU64(agg.spsc_sent) + " 接收=" +
                  FormatU64(agg.spsc_recv) + " 违例=" +
@@ -1826,7 +1826,7 @@ void VerifyRound(Shared& s, const std::vector<WorkerCtx>& ctxs,
     {
         const std::uint64_t sent = s.mpmc_sent_count.load();
         const std::uint64_t recv = s.mpmc_recv_count.load();
-        AddCheck(&out->checks, "FastChannel(MPMC) 无丢失/无重复",
+        AddCheck(&out->checks, "ChannelDataPlane(MPMC) 无丢失/无重复",
                  sent == recv && s.mpmc_sent_sum.load() == s.mpmc_recv_sum.load(),
                  "发送=" + FormatU64(sent) + " 接收=" + FormatU64(recv) +
                      " 发送和=" + FormatU64(s.mpmc_sent_sum.load()) +

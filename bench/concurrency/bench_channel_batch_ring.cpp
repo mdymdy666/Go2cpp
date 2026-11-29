@@ -5,13 +5,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <thread>
 #include <vector>
 
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/select.hpp"
 
 namespace {
@@ -32,8 +33,23 @@ void Run(const char* name, int n, Fn&& fn) {
   for (int i = 0; i < kRounds; ++i) {
     samples.push_back(fn(n));
   }
-  std::printf("DIM %-14s %10.2f ns/op median=%.2f min=%.2f\n", name,
-              Median(samples), Median(samples), samples.front());
+  double sum = 0.0;
+  for (double sample : samples) {
+    sum += sample;
+  }
+  const double mean = sum / static_cast<double>(samples.size());
+  double variance = 0.0;
+  for (double sample : samples) {
+    variance += (sample - mean) * (sample - mean);
+  }
+  variance /= static_cast<double>(samples.size());
+  const double cv = mean > 0.0 ? std::sqrt(variance) / mean * 100.0 : 0.0;
+  double min_value = samples.front();
+  for (double sample : samples) {
+    min_value = std::min(min_value, sample);
+  }
+  std::printf("DIM %-14s %10.2f ns/op median=%.2f min=%.2f cv=%.2f%%\n",
+              name, Median(samples), Median(samples), min_value, cv);
 }
 
 double BufferedSingle(int n) {
@@ -138,6 +154,47 @@ double SelectTwo(int n) {
          n;
 }
 
+// 复用 case 表：把 14 个 std::function 的构造/析构移出计时循环，用于
+// 拆分「SelectCase 构造」与「probe/锁/值搬运」两段成本（物理下限证据）。
+double SelectTwoReuse(int n) {
+  auto a = std::make_shared<Channel<int, 2>>();
+  auto b = std::make_shared<Channel<int, 2>>();
+  std::vector<SelectCase> cases;
+  cases.reserve(2);
+  cases.push_back(RecvCase(a));
+  cases.push_back(RecvCase(b));
+  const auto start = Clock::now();
+  for (int i = 0; i < n; ++i) {
+    if (i % 2 == 0) {
+      (void)a->TrySend(1);
+    } else {
+      (void)b->TrySend(1);
+    }
+    auto result = Select(cases);
+    (void)result;
+  }
+  return std::chrono::duration<double, std::nano>(Clock::now() - start).count() /
+         n;
+}
+
+double SelectFour(int n) {
+  std::vector<std::shared_ptr<Channel<int, 2>>> channels;
+  channels.reserve(4);
+  for (int i = 0; i < 4; ++i) {
+    channels.push_back(std::make_shared<Channel<int, 2>>());
+  }
+  const auto start = Clock::now();
+  for (int i = 0; i < n; ++i) {
+    (void)channels[static_cast<std::size_t>(i % 4)]->TrySend(1);
+    auto result = Select(std::initializer_list<SelectCase>{
+        RecvCase(channels[0]), RecvCase(channels[1]), RecvCase(channels[2]),
+        RecvCase(channels[3])});
+    (void)result;
+  }
+  return std::chrono::duration<double, std::nano>(Clock::now() - start).count() /
+         n;
+}
+
 double CloseDrain(int n) {
   const auto start = Clock::now();
   int total = 0;
@@ -161,14 +218,21 @@ double CloseDrain(int n) {
 
 int main() {
   const bool fast = std::getenv("CONC_BENCH_FAST") != nullptr;
+  const bool slim = std::getenv("CONC_BENCH_SLIM") != nullptr;
   const int big = fast ? 2000 : 1000000;
   const int small = fast ? 500 : 100000;
   Run("cap64_1p1c", big, BufferedSingle);
-  Run("cap64_trysend", big, BufferedTry64);
-  Run("cap1024_1p1c", big, BufferedSingle);
-  Run("cap0_1p1c", small, Unbuffered);
+  if (!slim) {
+    Run("cap64_trysend", big, BufferedTry64);
+    Run("cap1024_1p1c", big, BufferedSingle);
+    Run("cap0_1p1c", small, Unbuffered);
+  }
   Run("select2", small, SelectTwo);
+  Run("select2_reuse", small, SelectTwoReuse);
+  Run("select4", small, SelectFour);
   Run("close_drain8", small, CloseDrain);
-  Run("batch64_1p1c", big, BufferedBatch64);
+  if (!slim) {
+    Run("batch64_1p1c", big, BufferedBatch64);
+  }
   return 0;
 }

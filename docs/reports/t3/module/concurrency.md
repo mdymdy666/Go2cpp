@@ -1,6 +1,9 @@
 # concurrency 模块三阶段审查（大任务 3 · 重做版）
 
 > 历史报告：文中 `Channel` 为旧名（现 `ContextChannel`），`FastChannel` 现名 `Channel`。
+> **2026-11-29 step 3/3 状态注记**：`FastChannel` 兼容别名已删除、实现文件已由
+> `fast_channel.hpp` 改名为 `channel_data_plane.hpp`、`FastChannelLock` 改名为
+> `ChannelLockBaseline`；本文 `file:line`/文件名是当时快照，查代码请按符号名定位。
 
 > **审查对象**：`src/concurrency/`（15 个实现文件）与 `include/go2cpp/concurrency/`（20 个头文件）。
 > **真树**：`/UserData/CodexWorkSpace/Go2cpp`（不是 `E:\CodexWorkspace\Go2Cpp` 旧副本）。
@@ -932,3 +935,91 @@ Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞
 ### 13.5 未做 / 下一步
 - 未做：`SelectValue` 小对象内联（省 1 次 malloc/命中）、`SelectCase` vtable 直达（省 14 个 std::function 构造）、select4/close 复测、全量 ctest。
 - 下一步：给 `SelectValue` 加内联存储（≤8 字节、nothrow move），预计再降 20–30ns；之后复测 select2。
+
+---
+
+## 14. Select 二期：SelectValue 内联与成本分解（2026-11-29，HEAD `f20e6c2` + 工作树）
+
+### 14.1 结论（同窗口：C++ 与 Go 均在 loadavg 0.98–1.06 测）
+
+| 指标 | 上轮（`5aa878a`） | 本轮（内联后） | Go 1.27.1 同窗口 | 比值 |
+|---|--:|--:|--:|--:|
+| select2（2 case recv，cap2，单线程） | 138.28 ns | **136.45 ns（CV 0.32%）** | 38.56 ns | 3.24× → **3.54×** |
+| select4（4 case recv，cap2，单线程） | 未测 | **238.84 ns（CV 2.71%）** | 80.56 ns | **2.96×** |
+| cap64 1P1C（阻塞 Send/Recv） | 46.72 ns（旧口径） | **559.05 ns（CV 1.78%）** | 19.04 ns | 29.4×（口径见下） |
+| close_drain8（cap8 关闭后排空） | 7.73 ns | **7.77 ns（CV 5.60%）** | 21.01 ns | **0.37×** |
+
+- 环境：WSL2，`taskset -c 2`，每档 5 轮中位，C++/Go 同窗口、loadavg 0.98–1.06；
+  C++ 二进制 `.build-conc-sel2`（Release，独立目录全量重编 concurrency 依赖）。
+- **select2 未达 ≤1.1×（46.9 ns），也未达 <100 ns**；如实记录，不谎报达标。
+- 比值从 3.24× 变成 3.54× 的原因是 **Go 侧本轮同窗口更快**（42.64 → 38.56 ns），
+  C++ 绝对值从 138.28 → 136.45 ns（−1.3%）。
+- cap64 口径差异：本轮 C++ 用 `Channel<int,64>` 的阻塞 `Send`/`Recv`（非 Scheduler 线程走
+  futex 唤醒，stderr 有 WARN），与上轮 §11.5 的 46.72 ns 非阻塞口径**不可直接比**；本轮
+  C++/Go 为同一基准（1P1C），29.4× 反映阻塞路径差距，不是本轮优化目标。
+
+### 14.2 变更（`include/go2cpp/concurrency/select.hpp`）
+
+1. `SelectValue` 增加 ≤8 字节、trivially copyable 值的内联存储（`kInlineSize=8` +
+   `InlineOps` 函数表 + placement new），select 命中路径不再 `make_shared<Holder<T>>`；
+2. 大对象 / 非平凡类型 / move-only 仍走 `shared_ptr<Concept>` 堆路径，
+   `Get/Take/As/ToAny/Type/HasValue` 语义不变；
+3. 复制/移动时内联值深拷贝并清空源视图；`Take` 对内联值直接 move（天然独占）；
+4. 新增 `<new>` 依赖。
+
+### 14.3 关键证据：SelectCase 构造占 select2 的 52%
+
+`select2_reuse`（同一二进制、同一窗口，把 2 个 `SelectCase` 提到循环外，只测
+`Select(cases)`，即去掉「每次调用构造 2 个 case」）：
+
+| 档位 | ns/op | 相对 select2 |
+|---|--:|--:|
+| select2（每轮构造 2 个 case） | 136.45 | 100% |
+| select2_reuse（复用 case 表） | **64.92（CV 0.73%）** | **47.6%** |
+| 差值 = 14 个 `std::function` 构造/析构 + 聚合初始化 + `initializer_list` 展开 | **71.53 ns** | **52.4%** |
+
+### 14.4 物理下限论证：1.1× 不可达，vtable 后 ~1.7× 可达
+
+- 即使把 `SelectCase` 的 10 个 `std::function` 全部换成「函数指针 + void*」vtable 直达
+  （消除 71.53 ns 的构造/析构），剩余 **64.92 ns 仍是 Go 38.56 ns 的 1.68×**；
+- 剩余成本是 C++ 库实现在无编译器支持时无法消除的部分：`TryRecv` 的 channel 自旋锁 +
+  原子、`SelectProbe` 7 字段构造、`std::any` 类型擦除（int 走 SBO 仍要构造/析构）、
+  `SelectResult` 7 字段构造与 `SelectValue` 移动、`SelectImpl` 调用与随机起点；
+- Go 的 `select` 是**编译器生成 case 数组 + `runtime.selectgo` 单函数**处理：编译期已知
+  case 数与类型，无 `std::function`、无 `shared_ptr`、无类型擦除、无 per-call case 物化。
+  因此 **1.1×（≤46.9 ns）在本实现形态下物理不可达**；`<100 ns` 在 vtable 直达后可达
+  （预计 65–80 ns，1.7–2.1×）。
+
+### 14.5 验证
+
+- `.build-conc-sel2`（Release，独立目录，concurrency 依赖全量重编）；命令与结果：
+  `ctest -R "go2cpp_(fast_channel|select_lockorder|fiber_select)_test"` → **3/3 Passed**
+  （2026-11-29 09:08，HEAD `f20e6c2` + 内联改动）。
+- Go 同窗口：`taskset -c 2 go run bench/concurrency/bench_channel_batch.go`
+  （select2 38.56、select4 80.56、cap64 19.04、close 21.01，loadavg 1.06）。
+- 基准：`bench/concurrency/bench_channel_batch_ring.cpp` 新增 `select2_reuse`、`select4`、
+  CV 输出与 `CONC_BENCH_SLIM`；Go 侧新增 `selectFour`。
+
+### 14.6 变异（红 → 绿，已完成）
+
+| 档位 | 变异：禁内联（loadavg 1.06） | 还原：内联（loadavg 0.98） | 变化 |
+|---|--:|--:|--:|
+| select2 | **157.65 ns（CV 0.48%）** | **136.45 ns（CV 0.32%）** | **−13.4%** |
+| select2_reuse | 77.35 ns（CV 1.12%） | 64.92 ns（CV 0.73%） | −16.1% |
+| select4 | 262.34 ns（CV 0.13%） | 238.84 ns（CV 2.71%） | −9.0% |
+| close_drain8 | 8.25 ns（CV 0.29%） | 7.77 ns（CV 5.60%） | −5.8% |
+
+- 变异点：`kInlineEligible` 置 `false`（强制走 `make_shared`）；与修复点同一
+  （`SelectValue::From` 的内联/堆分支），符合「变异点对应修复点」。
+- 变异版重编 `go2cpp_channel` + 重链基准后测红（157.65，较绿退化 15.5%）；还原后重编测绿
+  （136.45）。**红 → 绿成立**。
+- 测试：内联版 `ctest -R "(fast_channel|select_lockorder|fiber_select)_test"` 3/3 Passed。
+
+### 14.7 未做 / 下一步
+
+- 未做：`SelectCase` vtable 直达（需改 `select.hpp` + `src/concurrency/channel.cpp` +
+  `channel_data_plane.hpp` 的 4 个 case 构造；收益上界已由 `select2_reuse` 实测 = −71.5 ns）；
+  并行 agent 正在重命名 `channel_data_plane.hpp`（mtime 09:13），同文件改动会冲突，故本轮未做。
+- 未做：select2 的全量 ctest（只跑 3 个 select 相关测试）。
+- 下一步：等并行重命名任务稳定后，用独立 `.build-conc-sel3` 做 vtable 直达（预计
+  select2 **65–80 ns ≈ 1.7–2.1×**，可达 <100 ns 目标），再补全量 ctest。

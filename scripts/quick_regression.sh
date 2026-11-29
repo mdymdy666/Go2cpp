@@ -9,7 +9,7 @@
 #   scripts/quick_regression.sh --with-ctest [build_dir]
 #
 # 基线（2026-11-27，HEAD 6fb098b）：
-#   go2cpp_fast_channel_test      400361 checks
+#   go2cpp_channel_data_plane_test 400361 checks
 #   go2cpp_fiber_channel_test     337434 checks
 #   go2cpp_kinline_test           377026 checks（insert 区间用例补齐后）
 #   go2cpp_error_deep_join            16 checks（100 万层 Join 不崩）
@@ -35,7 +35,7 @@ fi
 
 # 显示名|二进制相对路径|checks 下限（只允许增加，不允许减少）
 FLOORS="
-go2cpp_fast_channel_test|go2cpp_fast_channel_test|400361
+go2cpp_channel_data_plane_test|go2cpp_channel_data_plane_test|400361
 go2cpp_fiber_channel_test|go2cpp_fiber_channel_test|337434
 go2cpp_kinline_test|go2cpp_kinline_test|377026
 go2cpp_error_deep_join|tests-error/error_deep_join_test|16
@@ -78,10 +78,10 @@ for spec in $FLOORS; do
 done
 
 if [ "$WITH_CTEST" -eq 1 ]; then
-  echo "[ctest] core subset: select|fast_channel|fiber_channel|kinline|sync"
+  echo "[ctest] core subset: select|channel_data_plane|fiber_channel|kinline|sync"
   log=/tmp/quick_regression_ctest.log
   ctest --test-dir "$BUILD" \
-        -R 'select|fast_channel|fiber_channel|kinline|sync' \
+        -R 'select|channel_data_plane|fiber_channel|kinline|sync' \
         --output-on-failure >"$log" 2>&1
   rc=$?
   tail -3 "$log"

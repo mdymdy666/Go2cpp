@@ -14,10 +14,10 @@
  *   退出，不排空队列），已在 `src/concurrency/scheduler.cpp` 的
  *   `shutdown_for` 注释中写明。本测试锁定该语义：立即 shutdown 时任务
  *   允许未执行，但必须全部进入终态；需要全部执行时应先等待任务完成。
- * - **D3**：FastChannel 在 Close 后卡死/丢值。根因有两层：
+ * - **D3**：Channel 在 Close 后卡死/丢值。根因有两层：
  *   1) `Cap == 1` 时 Vyukov ring 的 seq 协议退化（写窗口互相覆盖 + 消费者
  *      `TryDequeue` 活锁，`dequeue_pos` 永远为 0），修复为单槽特化走
- *      `FastChannelLock`；
+ *      `ChannelLockBaseline`；
  *   2) `Recv/TryRecv` 在 `TryDequeue` 失败与读取 `m_closed` 之间 producer
  *      可能刚入环最后一个值再 Close，直接返回 kClosed 会丢掉它；修复为
  *      返回 kClosed 前再排空一次。
@@ -36,7 +36,7 @@
 #include <vector>
 
 #include "go2cpp/channel.hpp"
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/scheduler.hpp"
 
 namespace {
@@ -60,7 +60,7 @@ void Watchdog(int seconds) {
 }
 
 // ---------------------------------------------------------------------------
-// D3：FastChannel / FastSpscChannel 关闭唤醒 + 排空
+// D3：Channel / FastSpscChannel 关闭唤醒 + 排空
 // ---------------------------------------------------------------------------
 
 template <typename ChannelT>
@@ -102,10 +102,10 @@ bool RunD3One(const char* name, int rounds, int count) {
 
 bool RunD3(int rounds, int count) {
     bool ok = true;
-    ok = RunD3One<Channel<int, 0>>("FastChannel<cap=0>", rounds, count) && ok;
-    ok = RunD3One<Channel<int, 1>>("FastChannel<cap=1>", rounds, count) && ok;
-    ok = RunD3One<Channel<int, 2>>("FastChannel<cap=2>", rounds, count) && ok;
-    ok = RunD3One<Channel<int, 64>>("FastChannel<cap=64>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 0>>("Channel<cap=0>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 1>>("Channel<cap=1>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 2>>("Channel<cap=2>", rounds, count) && ok;
+    ok = RunD3One<Channel<int, 64>>("Channel<cap=64>", rounds, count) && ok;
     ok = RunD3One<FastSpscChannel<int, 1>>("FastSpsc<cap=1>", rounds, count) && ok;
     ok = RunD3One<FastSpscChannel<int, 64>>("FastSpsc<cap=64>", rounds, count) && ok;
     return ok;

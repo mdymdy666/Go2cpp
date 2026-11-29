@@ -144,7 +144,7 @@ fi
 JSON_BIN=${JSON_BIN:-"$ROOT/.build-p0-bench/bench_json_vs_simdjson"}
 MATH_BIN=${MATH_BIN:-"$ROOT/.build-p0-bench/bench_math"}
 RELAY_BIN=${RELAY_BIN:-"$ROOT/.build-t4-relay/go2cpp_relay_bench"}
-FAST_BIN=${FAST_BIN:-"$ROOT/.build-p204/go2cpp_fast_channel_bench"}
+FAST_BIN=${FAST_BIN:-"$ROOT/.build-p204/go2cpp_channel_data_plane_bench"}
 
 build_benches() {
     local cxx=${CXX:-g++}

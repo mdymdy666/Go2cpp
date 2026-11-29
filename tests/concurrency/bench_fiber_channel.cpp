@@ -3,15 +3,15 @@
  * @brief FiberChannel 独立基准（1P1C Fiber cap0/cap64 + 单线程 try）。
  *
  * 背景：`docs/reports/t3/module-audit-core-v2.md` P3 指出 FiberChannel 只能
- * 借 `go2cpp_fast_channel_bench` 的 `fiber-fc-*` 行观测，没有独立目标。本
- * 目标把同样的场景拆成独立可执行，口径与 `bench_fast_channel.cpp` 一致：
+ * 借 `go2cpp_channel_data_plane_bench` 的 `fiber-fc-*` 行观测，没有独立目标。本
+ * 目标把同样的场景拆成独立可执行，口径与 `bench_channel_data_plane.cpp` 一致：
  *  - `fiber-fc-cap0` / `fiber-fc-cap64`：两个受管 Fiber 在同一 Scheduler
  *    （1P/1M）上完成 200k 次阻塞 Send/Recv。`FiberChannel` 在构造/首次使用
  *    时绑定 Scheduler 线程，不能跨 Scheduler 复用，因此**每轮新建通道 +
  *    Scheduler**（与 `RunFiberPairFresh` 相同）；
  *  - `fc-try-1T`：单线程 TryRecv+TrySend 交替 200 万次，隔离 ring 固定成本。
  *
- * 输出：主行与 `go2cpp_fast_channel_bench` 同格式
+ * 输出：主行与 `go2cpp_channel_data_plane_bench` 同格式
  * `median/min ns/op bad=`；缩进的 `#` 行额外给出每轮原始样本与样本 CV
  * （总体标准差 / 均值，n 轮），便于脱离 bench-suite 单独记录波动。
  *
@@ -81,7 +81,7 @@ struct Samples {
   }
 };
 
-/// @brief 主行格式与 `go2cpp_fast_channel_bench` 完全一致。
+/// @brief 主行格式与 `go2cpp_channel_data_plane_bench` 完全一致。
 void PrintRow(const char* label, const Samples& samples,
               std::uint64_t bad) {
   std::printf("  %-26s median %8.2f  min %8.2f  ns/op  bad=%llu\n", label,

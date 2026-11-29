@@ -309,10 +309,10 @@ def main():
         benches.append(("msvc", "relay", msvc_dir / "go2cpp_relay_bench.exe", [], single))
     if "fast" in selected:
         benches.append(
-            ("mingw", "fast", mingw_dir / "go2cpp_fast_channel_bench.exe", ["200000", "1"], pair)
+            ("mingw", "fast", mingw_dir / "go2cpp_channel_data_plane_bench.exe", ["200000", "1"], pair)
         )
         benches.append(
-            ("msvc", "fast", msvc_dir / "go2cpp_fast_channel_bench.exe", ["200000", "1"], pair)
+            ("msvc", "fast", msvc_dir / "go2cpp_channel_data_plane_bench.exe", ["200000", "1"], pair)
         )
 
     metrics = {}

@@ -50,6 +50,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <type_traits>
 #include <typeinfo>
@@ -61,7 +62,7 @@ namespace go2cpp {
 
 // 本头只前置声明通道类型：分支构造器是模板，实例化时要求完整定义。
 // `ContextChannelPtr` 原先定义在 context_channel.hpp，随 select 语义一起
-// 迁移到这里，保证 fast_channel.hpp / context_channel.hpp 的包含顺序无关。
+// 迁移到这里，保证 channel_data_plane.hpp / context_channel.hpp 的包含顺序无关。
 template <typename T>
 class ContextChannel;
 template <typename T>
@@ -69,10 +70,10 @@ class SendOnlyChannel;
 template <typename T>
 class RecvOnlyChannel;
 
-// 新数据面 `Channel<T, Cap>`（concurrency/fast_channel.hpp）同样复用本文件的
+// 新数据面 `Channel<T, Cap>`（concurrency/channel_data_plane.hpp）同样复用本文件的
 // `SelectCase` / `Select`：它与 `ContextChannel` 共用同一套
 // `SelectWaitState` / `SelectProbe` / `detail::SelectLockSet` 协议，只是同名
-// 的 `RecvCase`/`SendCase` 重载定义在 fast_channel.hpp（那里有 FastStatus 与
+// 的 `RecvCase`/`SendCase` 重载定义在 channel_data_plane.hpp（那里有 FastStatus 与
 // Channel 的完整定义，本文件不能反向包含它）。**不存在第二套 Select API。**
 
 
@@ -111,6 +112,55 @@ ErrorPtr ChannelNilError() noexcept;
  */
 class SelectValue final {
  private:
+  // ---- 小对象内联存储 -------------------------------------------------
+  // ≤8 字节且 trivially copyable 的值（int / 指针 / 枚举 / 小 POD）直接
+  // 存放在 SelectValue 内部，select 命中路径不再 make_shared，省掉一次
+  // 堆分配与原子引用计数。更大或非平凡类型仍走 shared_ptr<Concept> 堆
+  // 路径，行为与旧实现一致。
+  //
+  // 选 trivially copyable 而不是「nothrow move」：内联对象的复制/移动
+  // 可以安全地按字节完成，SelectValue 的「可复制、可共享」语义不变；
+  // move-only 的小对象仍然走堆路径，避免复制时无法深拷贝。
+  static constexpr std::size_t kInlineSize = 8;
+  static constexpr std::size_t kInlineAlign = 8;
+
+  struct InlineOps {
+    const std::type_info& (*type)() noexcept;
+    std::any (*to_any)(const void*);
+    void (*copy)(void*, const void*) noexcept;
+    void (*move)(void*, void*) noexcept;
+  };
+
+  template <typename T>
+  struct InlineStorage {
+    static const InlineOps& Ops() noexcept {
+      // 每个 T 一份；首次构造后只读。From 只在 case 构造/命中时调用一次，
+      // 一次函数内 static 的初始化守卫开销可忽略。
+      static const InlineOps ops = [] {
+        InlineOps value{};
+        value.type = []() noexcept -> const std::type_info& {
+          return typeid(T);
+        };
+        value.to_any = [](const void* data) -> std::any {
+          return std::any(*static_cast<const T*>(data));
+        };
+        value.copy = [](void* dst, const void* src) noexcept {
+          ::new (dst) T(*static_cast<const T*>(src));
+        };
+        value.move = [](void* dst, void* src) noexcept {
+          ::new (dst) T(std::move(*static_cast<T*>(src)));
+        };
+        return value;
+      }();
+      return ops;
+    }
+  };
+
+  template <typename T>
+  static constexpr bool kInlineEligible =
+      sizeof(T) <= kInlineSize && alignof(T) <= kInlineAlign &&
+      std::is_trivially_copyable<T>::value;
+
   struct Concept {
     virtual ~Concept() = default;
     virtual const std::type_info& Type() const noexcept = 0;
@@ -165,8 +215,14 @@ class SelectValue final {
   static SelectValue From(T&& value) {
     using ValueType = std::decay_t<T>;
     SelectValue result;
-    result.m_value = std::make_shared<Holder<ValueType>>(
-        std::forward<T>(value));
+    if constexpr (kInlineEligible<ValueType>) {
+      result.m_inline_ops = &InlineStorage<ValueType>::Ops();
+      ::new (static_cast<void*>(result.m_inline))
+          ValueType(std::forward<T>(value));
+    } else {
+      result.m_value = std::make_shared<Holder<ValueType>>(
+          std::forward<T>(value));
+    }
     return result;
   }
 
@@ -181,18 +237,29 @@ class SelectValue final {
   }
 
   /// @brief 判断 Value 是否成立。
-  bool HasValue() const noexcept { return static_cast<bool>(m_value); }
+  bool HasValue() const noexcept {
+    return m_inline_ops != nullptr || static_cast<bool>(m_value);
+  }
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return HasValue(); }
 
   /// @brief 返回类型。
   const std::type_info& Type() const noexcept {
+    if (m_inline_ops != nullptr) {
+      return m_inline_ops->type();
+    }
     return m_value ? m_value->Type() : typeid(void);
   }
 
   template <typename T>
   const std::decay_t<T>* Get() const noexcept {
     using ValueType = std::decay_t<T>;
+    if (m_inline_ops != nullptr) {
+      if (m_inline_ops->type() != typeid(ValueType)) {
+        return nullptr;
+      }
+      return static_cast<const ValueType*>(static_cast<const void*>(m_inline));
+    }
     if (!m_value || m_value->Type() != typeid(ValueType)) {
       return nullptr;
     }
@@ -208,6 +275,12 @@ class SelectValue final {
   template <typename T>
   std::decay_t<T>* GetMutable() noexcept {
     using ValueType = std::decay_t<T>;
+    if (m_inline_ops != nullptr) {
+      if (m_inline_ops->type() != typeid(ValueType)) {
+        return nullptr;
+      }
+      return static_cast<ValueType*>(static_cast<void*>(m_inline));
+    }
     if (!m_value || m_value->Type() != typeid(ValueType)) {
       return nullptr;
     }
@@ -252,6 +325,16 @@ class SelectValue final {
   template <typename T>
   std::optional<std::decay_t<T>> Take() {
     using ValueType = std::decay_t<T>;
+    if (m_inline_ops != nullptr) {
+      if (m_inline_ops->type() != typeid(ValueType)) {
+        return std::nullopt;
+      }
+      if constexpr (std::is_move_constructible<ValueType>::value) {
+        return std::move(*static_cast<ValueType*>(static_cast<void*>(m_inline)));
+      } else {
+        return std::nullopt;
+      }
+    }
     if (m_value.use_count() != 1) {
       return std::nullopt;
     }
@@ -287,10 +370,66 @@ class SelectValue final {
 
   // 仅用于兼容旧的 std::any 访问。不可复制对象会返回空 any。
   std::any ToAny() const {
+    if (m_inline_ops != nullptr) {
+      return m_inline_ops->to_any(static_cast<const void*>(m_inline));
+    }
     return m_value ? m_value->ToAny() : std::any{};
   }
 
+  // 内联对象的复制/移动必须显式做 placement new；shared_ptr 路径保持
+  // 引用计数共享语义不变。
+  SelectValue(const SelectValue& other) : m_value(other.m_value) {
+    if (other.m_inline_ops != nullptr) {
+      other.m_inline_ops->copy(m_inline, other.m_inline);
+      m_inline_ops = other.m_inline_ops;
+    }
+  }
+
+  SelectValue(SelectValue&& other) noexcept
+      : m_value(std::move(other.m_value)) {
+    if (other.m_inline_ops != nullptr) {
+      other.m_inline_ops->move(m_inline, other.m_inline);
+      m_inline_ops = other.m_inline_ops;
+      other.m_inline_ops = nullptr;
+    }
+  }
+
+  SelectValue& operator=(const SelectValue& other) {
+    if (this == &other) {
+      return *this;
+    }
+    ResetInline();
+    m_value = other.m_value;
+    if (other.m_inline_ops != nullptr) {
+      other.m_inline_ops->copy(m_inline, other.m_inline);
+      m_inline_ops = other.m_inline_ops;
+    }
+    return *this;
+  }
+
+  SelectValue& operator=(SelectValue&& other) noexcept {
+    if (this == &other) {
+      return *this;
+    }
+    ResetInline();
+    m_value = std::move(other.m_value);
+    if (other.m_inline_ops != nullptr) {
+      other.m_inline_ops->move(m_inline, other.m_inline);
+      m_inline_ops = other.m_inline_ops;
+      other.m_inline_ops = nullptr;
+    }
+    return *this;
+  }
+
+  ~SelectValue() { ResetInline(); }
+
  private:
+  /// @brief 清空内联视图。内联类型全部 trivially destructible，无需析构。
+  void ResetInline() noexcept { m_inline_ops = nullptr; }
+
+  alignas(kInlineAlign) unsigned char m_inline[kInlineSize]{};
+  /// 非空表示 m_inline 里有一个已构造的内联值；空表示走 m_value。
+  const InlineOps* m_inline_ops{nullptr};
   std::shared_ptr<Concept> m_value;
 };
 
@@ -787,7 +926,7 @@ struct SelectCase {
   // std::function 会为每个捕获单独堆分配 —— 一次 RecvCase = 7 次 malloc，
   // select2 快路径因此多付 ~30 次分配。改为「裸指针 + 单个锚点」后，
   // 构造/拷贝 SelectCase 都不再分配（只增加一次引用计数）。
-  std::shared_ptr<void> keepalive;
+  std::shared_ptr<void> keepalive = nullptr;
 
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept {
@@ -932,6 +1071,7 @@ SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
       {},
       {},
       {},
+      {},
       {}};
   result.arm_checked = [raw](
       const std::shared_ptr<detail::SelectWaitState>& state,
@@ -1022,6 +1162,7 @@ SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
           raw->DisarmSelect(state);
         }
       },
+      {},
       {},
       {},
       {},
@@ -1292,6 +1433,7 @@ inline SelectCase DoneCase(const ContextPtr& ctx) {
       {},
       {},
       {},
+      {},
       {}};
 }
 
@@ -1351,6 +1493,7 @@ inline SelectCase AfterCase(std::chrono::steady_clock::time_point deadline) {
           timer->Cancel();
         }
       },
+      {},
       {},
       {},
       {},

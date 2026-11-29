@@ -1731,19 +1731,19 @@ if (GO2CPP_BUILD_BENCHMARKS)
 
 endif()
 
-# ---- FastChannel 数据面通道（新增模块；不改现有 Channel）----
+# ---- Channel 数据面通道（新增模块；不改现有 Channel）----
 # 测试覆盖功能/并发/FIFO/close/随机/Fiber×Thread 四种组合/5 个真实场景；
 # 基准不注册 ctest，由 taskset + 手动运行生成报告数据。
 if (GO2CPP_BUILD_TESTS)
-    add_executable(go2cpp_fast_channel_test
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_fast_channel.cpp)
-    target_link_libraries(go2cpp_fast_channel_test PRIVATE go2cpp_runtime)
-    target_include_directories(go2cpp_fast_channel_test PRIVATE
+    add_executable(go2cpp_channel_data_plane_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/test_channel_data_plane.cpp)
+    target_link_libraries(go2cpp_channel_data_plane_test PRIVATE go2cpp_runtime)
+    target_include_directories(go2cpp_channel_data_plane_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_compile_options(go2cpp_fast_channel_test PRIVATE
+    target_compile_options(go2cpp_channel_data_plane_test PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
-    add_test(NAME go2cpp_fast_channel_test COMMAND go2cpp_fast_channel_test)
-    set_tests_properties(go2cpp_fast_channel_test PROPERTIES TIMEOUT 300)
+    add_test(NAME go2cpp_channel_data_plane_test COMMAND go2cpp_channel_data_plane_test)
+    set_tests_properties(go2cpp_channel_data_plane_test PROPERTIES TIMEOUT 300)
 
     # ---- FiberChannel：同 Scheduler 线程零锁零原子通道（新增模块）----
     # 独立 target + 独立 ctest 用例，不改 go2cpp_tests 源列表；
@@ -1759,14 +1759,14 @@ if (GO2CPP_BUILD_TESTS)
     add_test(NAME go2cpp_fiber_channel_test COMMAND go2cpp_fiber_channel_test)
     set_tests_properties(go2cpp_fiber_channel_test PROPERTIES TIMEOUT 300)
 
-    add_executable(go2cpp_fast_channel_bench
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_fast_channel.cpp)
-    target_link_libraries(go2cpp_fast_channel_bench PRIVATE go2cpp_runtime)
-    target_compile_options(go2cpp_fast_channel_bench PRIVATE
+    add_executable(go2cpp_channel_data_plane_bench
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_channel_data_plane.cpp)
+    target_link_libraries(go2cpp_channel_data_plane_bench PRIVATE go2cpp_runtime)
+    target_compile_options(go2cpp_channel_data_plane_bench PRIVATE
         ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
 
     # FiberChannel 独立 bench（P3）：单独复测 1P1C Fiber cap0/cap64 与
-    # fc-try-1T，不必跑 fast_channel 的全套场景。与上面的 bench 一致，不注册
+    # fc-try-1T，不必跑 channel_data_plane 的全套场景。与上面的 bench 一致，不注册
     # ctest（bench 需要独占机器，手工运行）。
     add_executable(go2cpp_fiber_channel_bench
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/concurrency/bench_fiber_channel.cpp)

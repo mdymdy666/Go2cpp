@@ -64,7 +64,7 @@ namespace {
 void RunSelectHelperCaseTests();
 
 // 新 `Channel<T, Cap>`（cap0/cap64）复用同一套 Select 语义的专项用例。
-void RunFastChannelSelectTests();
+void RunChannelSelectTests();
 
 }  // namespace
 
@@ -643,7 +643,7 @@ void run_channel_tests() {
     RunSelectHelperCaseTests();
 
     // 新 `Channel<T, Cap>` 复用同一套 `Select` 语义（cap0 与 cap64）。
-    RunFastChannelSelectTests();
+    RunChannelSelectTests();
 
     // P2-07: a change published while no generation watcher was registered
     // must be replayed to the next WaitForChange registration; before the fix
@@ -1561,7 +1561,7 @@ void RunConcurrentStress(const std::shared_ptr<C>& channel, int producers,
 
 }  // namespace select_channel_test
 
-void RunFastChannelSelectTests() {
+void RunChannelSelectTests() {
     using namespace go2cpp;
     using select_channel_test::RunConcurrentStress;
     using select_channel_test::RunSuite;

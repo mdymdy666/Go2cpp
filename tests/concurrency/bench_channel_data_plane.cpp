@@ -1,6 +1,6 @@
 /**
- * @file bench_fast_channel.cpp
- * @brief FastChannel / FastSpscChannel 数据面基准（1P1C、单线程快路径、
+ * @file bench_channel_data_plane.cpp
+ * @brief Channel / FastSpscChannel 数据面基准（1P1C、单线程快路径、
  *        Fiber 1P1C），同场对照 Go `chan`（见 tests/concurrency/go_channel_bench.go）。
  *
  * 口径：
@@ -11,17 +11,17 @@
  *    对应 Go 的「两个 goroutine 同 P 交替」场景。
  *  - `单线程快路径`：同一线程 TryRecv+TrySend 交替，隔离锁/ring 的固定成本。
  *
- * 构建（CMake target `go2cpp_fast_channel_bench`）：
- *   cmake --build .build-bento-wsl --target go2cpp_fast_channel_bench -j
+ * 构建（CMake target `go2cpp_channel_data_plane_bench`）：
+ *   cmake --build .build-bento-wsl --target go2cpp_channel_data_plane_bench -j
  * 运行：
- *   taskset -c 2,3 .build-bento-wsl/go2cpp_fast_channel_bench [total] [reps]
+ *   taskset -c 2,3 .build-bento-wsl/go2cpp_channel_data_plane_bench [total] [reps]
  *
  * Go 对照：
  *   cd tests/concurrency && GO111MODULE=off go build -o /tmp/go_channel_bench go_channel_bench.go
  *   for c in 0 64 1024; do taskset -c 2,3 /tmp/go_channel_bench -cap $c -n 200000 -reps 5; done
  */
 
-#include "go2cpp/concurrency/fast_channel.hpp"
+#include "go2cpp/concurrency/channel_data_plane.hpp"
 #include "go2cpp/concurrency/fiber_channel.hpp"
 #include "go2cpp/scheduler.hpp"
 
@@ -275,7 +275,7 @@ int main(int argc, char** argv) {
   const std::uint64_t total =
       argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 200000;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 5;
-  std::printf("=== FastChannel bench: total=%llu reps=%d ===\n",
+  std::printf("=== Channel bench: total=%llu reps=%d ===\n",
               static_cast<unsigned long long>(total), reps);
 
   std::atomic<std::uint64_t> bad{0};
