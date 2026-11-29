@@ -35,6 +35,8 @@
 #pragma once
 
 #include "go2cpp/platform/compiler.hpp"  // GO2CPP_CC_MSVC
+// 动态 Huffman（BTYPE=10）的码表构建：长度受限 canonical 码 + 码长 RLE。
+#include "deflate_huffman.hpp"
 
 #include <algorithm>
 #include <array>
@@ -142,6 +144,14 @@ public:
     /// 排空后释放整字节缓冲；保留未满字节的位缓存与已分配容量。
     void ConsumeBytes() noexcept { m_size = 0; }
 
+    /// 复位到初始状态但**保留已分配容量**（跨流复用，避免每次构造重新分配）。
+    void Reset() noexcept {
+        m_size = 0;
+        m_buffer = 0;
+        m_bits = 0;
+        m_position = 0;
+    }
+
     /// 是否有尚未交给调用方的完整字节。
     bool HasBytes() const noexcept { return m_size != 0; }
 
@@ -181,8 +191,8 @@ private:
         if (next < need) {
             next = need;
         }
-        if (next < 4096U) {
-            next = 4096U;
+        if (next < 256U) {
+            next = 256U;
         }
         m_bytes.resize(next);
     }
@@ -297,12 +307,18 @@ public:
     bool ok() const noexcept { return m_ok; }
 
     void Reset() {
-        m_writer = BitWriter{};
+        // 位写入器只复位位状态，保留字节缓冲容量（跨流复用）。
+        m_writer.Reset();
         m_input.clear();
         m_history.clear();
         m_combined.clear();
-        m_head.assign(kHashSize, kInvalidPosition);
-        m_previous.assign(kWindowSize, kInvalidPosition);
+        // 哈希表**惰性初始化**：16 B 小块走纯字面路径，根本不做 LZ77 匹配，
+        // 因此绝不能在这里 assign 512 KiB（1e6 次 = 512 GB 清零，这是
+        // 16 B 往返 0.276× 的根因）。容量保留（clear 不释放），下次大流
+        // 只需 fill 已有缓冲。
+        m_head.clear();
+        m_previous.clear();
+        m_tables_ready = false;
         m_consumed = 0;
         m_block_start = 0;
         m_header_done = false;
@@ -417,6 +433,8 @@ public:
 
 private:
     static constexpr std::size_t kBlockSize = 32U * 1024U;
+    /// 无历史且块大小不超过该值时走纯字面路径（不做 LZ77、不建哈希表）。
+    static constexpr std::size_t kLiteralOnlyLimit = 1024U;
     static constexpr std::size_t kWindowSize = 32U * 1024U;
     static constexpr std::size_t kWindowMask = kWindowSize - 1U;
     static constexpr int kHashBits = 15;
@@ -440,6 +458,13 @@ private:
     struct Match {
         int length{0};
         StreamPosition position{kInvalidPosition};
+    };
+
+    /// 一个 LZ77 token：literal（distance == 0）或 length/distance 对。
+    /// 固定与动态两种编码都从同一序列重放，保证择优比较的是同一份 token。
+    struct LzToken {
+        std::uint16_t litlen{0};   ///< literal 字节（0..255）或匹配长度（3..258）
+        std::uint32_t distance{0}; ///< 0 表示 literal；否则回退距离（1..32768）
     };
 
     int MaxChain() const noexcept {
@@ -471,6 +496,24 @@ private:
             return 128;
         }
         return 258;
+    }
+
+    /// 惰性建立哈希表：首次真正做 LZ77 时才分配/清零，之后跨块复用。
+    void EnsureTables() {
+        if (m_tables_ready) {
+            return;
+        }
+        if (m_head.size() != kHashSize) {
+            m_head.assign(kHashSize, kInvalidPosition);
+        } else {
+            std::fill(m_head.begin(), m_head.end(), kInvalidPosition);
+        }
+        if (m_previous.size() != kWindowSize) {
+            m_previous.assign(kWindowSize, kInvalidPosition);
+        } else {
+            std::fill(m_previous.begin(), m_previous.end(), kInvalidPosition);
+        }
+        m_tables_ready = true;
     }
 
     void EnsureHeader() {
@@ -542,28 +585,51 @@ private:
             return;
         }
         if (m_huffman_only) {
-            // Huffman-only 不参与「固定 Huffman vs 存储块」的择优：它的语义
-            // 就是只做熵编码，若回退成存储块就名不副实了。
+            // Huffman-only 不参与择优：它的语义就是只做熵编码，若回退成
+            // 存储块就名不副实了。
             EmitFixedBlock(data, size, final);
             return;
         }
         const std::uint64_t start = m_writer.position();
         const BitWriter::Checkpoint checkpoint = m_writer.Save();
-        EmitFixedBlock(data, size, final);
-        const std::uint64_t fixed_bits = m_writer.position() - start;
-        const std::uint64_t padding = (8U - ((start + 3U) & 7U)) & 7U;
         // 存储块按 65535 字节分块：第一块头位与 padding 已计入；后续每块
         // 从字节边界起，固定 3 位块头 + 5 位补齐 + 32 位 LEN/NLEN = 40 位。
-        // size <= 65535 时块数为 1，公式与旧实现完全一致（不改变输出位流）。
+        const std::uint64_t padding = (8U - ((start + 3U) & 7U)) & 7U;
         const std::uint64_t stored_blocks =
-            size == 0 ? 1U
-                      : (static_cast<std::uint64_t>(size) + kMaxStoredBlockSize - 1U) /
-                            kMaxStoredBlockSize;
+            (static_cast<std::uint64_t>(size) + kMaxStoredBlockSize - 1U) /
+            kMaxStoredBlockSize;
         const std::uint64_t stored_bits =
             3U + padding + 32U + 8U * size + (stored_blocks - 1U) * 40U;
-        if (fixed_bits >= stored_bits) {
+        // 小块且无跨块历史：最多 3 字节重复，LZ77 无收益，直接固定块字面量。
+        // 这条路径完全不触碰哈希表，是 16 B 往返不付 512 KiB 清零的关键。
+        if (m_history.empty() && size <= kLiteralOnlyLimit) {
+            EmitFixedBlock(data, size, final);
+            if (m_writer.position() - start >= stored_bits) {
+                m_writer.Restore(checkpoint);
+                EmitStoredBlock(data, size, final);
+            }
+            return;
+        }
+        // 大块：一次 LZ77 生成 token，再在「动态 / 固定 / 存储」三者间择优。
+        // 注意 `Restore` 不回滚已写字节，因此「先探测、后决定」时必须从同一
+        // checkpoint 重新写所选块，不能只回滚位状态（否则会读到被覆盖的字节）。
+        Tokenize(data, size);
+        m_writer.Restore(checkpoint);
+        EmitFixedTokens(final);
+        const std::uint64_t fixed_bits = m_writer.position() - start;
+        m_writer.Restore(checkpoint);
+        std::uint64_t dynamic_bits = ~std::uint64_t{0};
+        if (EmitDynamicTokens(final)) {
+            dynamic_bits = m_writer.position() - start;
+        }
+        const bool use_dynamic = dynamic_bits < fixed_bits;
+        const std::uint64_t best_bits = use_dynamic ? dynamic_bits : fixed_bits;
+        if (best_bits >= stored_bits) {
             m_writer.Restore(checkpoint);
             EmitStoredBlock(data, size, final);
+        } else if (!use_dynamic) {
+            m_writer.Restore(checkpoint);
+            EmitFixedTokens(final);
         }
     }
 
@@ -591,6 +657,17 @@ private:
             EmitSymbol(256);
             return;
         }
+        // 小输入且无跨块历史：不可能有值得的 LZ77 匹配（最多 3 字节重复），
+        // 直接发字面量。跳过哈希表意味着 16 B 流完全不触碰 256 KiB 表，
+        // 与「惰性初始化」配对才能让 1e6 次小块往返不付清零成本。
+        if (m_history.empty() && size <= kLiteralOnlyLimit) {
+            for (std::size_t index = 0; index < size; ++index) {
+                EmitSymbol(data[index]);
+            }
+            EmitSymbol(256);
+            return;
+        }
+        EnsureTables();
         m_combined.clear();
         m_combined.reserve(m_history.size() + size);
         m_combined.insert(m_combined.end(), m_history.begin(), m_history.end());
@@ -623,6 +700,183 @@ private:
             }
         }
         EmitSymbol(256);
+    }
+
+    /// 把当前块 LZ77 化为 token 序列（literal 或 length/distance 对），并
+    /// 更新跨块哈希链。调用前必须已 `EnsureTables()`（由本函数负责）。
+    void Tokenize(const std::uint8_t* data, std::size_t size) {
+        EnsureTables();
+        m_tokens.clear();
+        m_combined.clear();
+        m_combined.reserve(m_history.size() + size);
+        m_combined.insert(m_combined.end(), m_history.begin(), m_history.end());
+        m_combined.insert(m_combined.end(), data, data + size);
+        const std::size_t history_size = m_history.size();
+        const StreamPosition base = m_block_start - history_size;
+        const int max_chain = MaxChain();
+        const int nice_length = NiceLength();
+        std::size_t position = history_size;
+        while (position < m_combined.size()) {
+            const Match match =
+                FindMatch(m_combined, position, base, max_chain, nice_length);
+            if (match.length >= 3) {
+                const StreamPosition absolute =
+                    base + static_cast<StreamPosition>(position);
+                LzToken token;
+                token.litlen = static_cast<std::uint16_t>(match.length);
+                token.distance =
+                    static_cast<std::uint32_t>(absolute - match.position);
+                m_tokens.push_back(token);
+                for (int offset = 0; offset < match.length; ++offset) {
+                    InsertHash(m_combined,
+                               position + static_cast<std::size_t>(offset), base);
+                }
+                position += static_cast<std::size_t>(match.length);
+            } else {
+                LzToken token;
+                token.litlen = m_combined[position];
+                token.distance = 0;
+                m_tokens.push_back(token);
+                InsertHash(m_combined, position, base);
+                ++position;
+            }
+        }
+    }
+
+    /// 用固定 Huffman 码重放 token 序列（BTYPE=01）。
+    void EmitFixedTokens(bool final) {
+        m_writer.PutBits(final ? 1U : 0U, 1);
+        m_writer.PutBits(1U, 2); // BTYPE=01
+        for (const LzToken& token : m_tokens) {
+            if (token.distance == 0) {
+                EmitSymbol(token.litlen);
+            } else {
+                EmitLengthDistance(token.litlen, token.distance);
+            }
+        }
+        EmitSymbol(256);
+    }
+
+    /// 用动态 Huffman 码（BTYPE=10）重放 token 序列：先统计频率、构建
+    /// litlen/dist 码与码长码，再写块头与数据。码表构建失败返回 false
+    /// （调用方回退到固定块，绝不输出非法码表）。
+    bool EmitDynamicTokens(bool final) {
+        std::array<std::uint32_t, kLitLenSymbolCount> lit_freq{};
+        std::array<std::uint32_t, kDistSymbolCount> dist_freq{};
+        for (const LzToken& token : m_tokens) {
+            if (token.distance == 0) {
+                ++lit_freq[static_cast<std::size_t>(token.litlen)];
+            } else {
+                ++lit_freq[static_cast<std::size_t>(
+                    257 + LengthCodeIndex(token.litlen))];
+                ++dist_freq[static_cast<std::size_t>(
+                    DistanceCodeIndex(token.distance))];
+            }
+        }
+        ++lit_freq[256]; // 结束码必须出现
+        std::array<HuffmanCode, kLitLenSymbolCount> lit_codes{};
+        std::array<HuffmanCode, kDistSymbolCount> dist_codes{};
+        if (BuildHuffmanCodes(lit_freq.data(), kLitLenSymbolCount, kMaxHuffmanBits,
+                              lit_codes.data()) == 0) {
+            return false;
+        }
+        if (BuildHuffmanCodes(dist_freq.data(), kDistSymbolCount, kMaxHuffmanBits,
+                              dist_codes.data()) == 0) {
+            return false;
+        }
+        // HLIT/HDIST 裁掉尾部零码长（RFC 允许在 257/1 以上省略）。
+        int hlit = kLitLenSymbolCount;
+        while (hlit > 257 &&
+               lit_codes[static_cast<std::size_t>(hlit - 1)].bits == 0) {
+            --hlit;
+        }
+        int hdist = kDistSymbolCount;
+        while (hdist > 1 &&
+               dist_codes[static_cast<std::size_t>(hdist - 1)].bits == 0) {
+            --hdist;
+        }
+        std::array<std::uint8_t, kLitLenSymbolCount + kDistSymbolCount> lengths{};
+        for (int index = 0; index < hlit; ++index) {
+            lengths[static_cast<std::size_t>(index)] =
+                lit_codes[static_cast<std::size_t>(index)].bits;
+        }
+        for (int index = 0; index < hdist; ++index) {
+            lengths[static_cast<std::size_t>(hlit + index)] =
+                dist_codes[static_cast<std::size_t>(index)].bits;
+        }
+        std::array<CodeLengthItem, kLitLenSymbolCount + kDistSymbolCount> items{};
+        const int item_count = RunLengthEncodeCodeLengths(
+            lengths.data(), hlit + hdist, items.data(),
+            static_cast<int>(items.size()));
+        if (item_count < 0) {
+            return false;
+        }
+        std::array<std::uint32_t, kCodeLengthSymbolCount> cl_freq{};
+        for (int index = 0; index < item_count; ++index) {
+            ++cl_freq[items[static_cast<std::size_t>(index)].symbol];
+        }
+        std::array<HuffmanCode, kCodeLengthSymbolCount> cl_codes{};
+        if (BuildHuffmanCodes(cl_freq.data(), kCodeLengthSymbolCount,
+                              kMaxCodeLengthBits, cl_codes.data()) == 0) {
+            return false;
+        }
+        int hclen = kCodeLengthSymbolCount;
+        while (hclen > 4 &&
+               cl_codes[static_cast<std::size_t>(kCodeLengthOrder[hclen - 1])]
+                       .bits == 0) {
+            --hclen;
+        }
+        m_writer.PutBits(final ? 1U : 0U, 1);
+        m_writer.PutBits(2U, 2); // BTYPE=10
+        m_writer.PutBits(static_cast<std::uint32_t>(hlit - 257), 5);
+        m_writer.PutBits(static_cast<std::uint32_t>(hdist - 1), 5);
+        m_writer.PutBits(static_cast<std::uint32_t>(hclen - 4), 4);
+        for (int index = 0; index < hclen; ++index) {
+            // 码长本身按 3 位原值发送（不是它的 Huffman 码）。
+            m_writer.PutBits(
+                cl_codes[static_cast<std::size_t>(kCodeLengthOrder[index])].bits, 3);
+        }
+        for (int index = 0; index < item_count; ++index) {
+            const CodeLengthItem& item = items[static_cast<std::size_t>(index)];
+            const HuffmanCode& code = cl_codes[item.symbol];
+            m_writer.PutBits(code.code, code.bits);
+            if (item.extra_bits > 0) {
+                m_writer.PutBits(item.extra_value, item.extra_bits);
+            }
+        }
+        for (const LzToken& token : m_tokens) {
+            if (token.distance == 0) {
+                const HuffmanCode& code =
+                    lit_codes[static_cast<std::size_t>(token.litlen)];
+                m_writer.PutBits(code.code, code.bits);
+            } else {
+                const int length_index = LengthCodeIndex(token.litlen);
+                const HuffmanCode& lit =
+                    lit_codes[static_cast<std::size_t>(257 + length_index)];
+                m_writer.PutBits(lit.code, lit.bits);
+                const int length_extra = kLengthExtra[length_index];
+                if (length_extra > 0) {
+                    m_writer.PutBits(
+                        static_cast<std::uint32_t>(
+                            token.litlen - kLengthBase[length_index]),
+                        length_extra);
+                }
+                const int distance_index = DistanceCodeIndex(token.distance);
+                const HuffmanCode& dist =
+                    dist_codes[static_cast<std::size_t>(distance_index)];
+                m_writer.PutBits(dist.code, dist.bits);
+                const int distance_extra = kDistanceExtra[distance_index];
+                if (distance_extra > 0) {
+                    m_writer.PutBits(
+                        static_cast<std::uint32_t>(
+                            token.distance - kDistanceBase[distance_index]),
+                        distance_extra);
+                }
+            }
+        }
+        const HuffmanCode& end = lit_codes[256];
+        m_writer.PutBits(end.code, end.bits);
+        return true;
     }
 
     static std::uint32_t Hash3(const std::uint8_t* data) noexcept {
@@ -727,12 +981,26 @@ private:
         return best;
     }
 
-    void EmitLengthDistance(std::size_t length, std::size_t distance) {
-        int length_index = 28;
-        while (length_index > 0 &&
-               length < static_cast<std::size_t>(kLengthBase[length_index])) {
-            --length_index;
+    /// 长度 → 长度码下标（257 + index）；与 EmitLengthDistance 共用同一映射。
+    static int LengthCodeIndex(std::size_t length) noexcept {
+        int index = 28;
+        while (index > 0 && length < static_cast<std::size_t>(kLengthBase[index])) {
+            --index;
         }
+        return index;
+    }
+
+    /// 距离 → 距离码下标（0..29）。
+    static int DistanceCodeIndex(std::size_t distance) noexcept {
+        int index = 29;
+        while (index > 0 && distance < static_cast<std::size_t>(kDistanceBase[index])) {
+            --index;
+        }
+        return index;
+    }
+
+    void EmitLengthDistance(std::size_t length, std::size_t distance) {
+        const int length_index = LengthCodeIndex(length);
         EmitFixedCode(257 + length_index);
         const int extra = kLengthExtra[length_index];
         if (extra > 0) {
@@ -740,11 +1008,7 @@ private:
                                  length - static_cast<std::size_t>(kLengthBase[length_index])),
                              extra);
         }
-        int distance_index = 29;
-        while (distance_index > 0 &&
-               distance < static_cast<std::size_t>(kDistanceBase[distance_index])) {
-            --distance_index;
-        }
+        const int distance_index = DistanceCodeIndex(distance);
         // 固定 Huffman 的距离码只有 5 位，反转结果可预计算。
         m_writer.PutBits(ReversedDistCodes()[distance_index], 5);
         const int distance_extra = kDistanceExtra[distance_index];
@@ -914,9 +1178,13 @@ private:
     std::vector<std::uint8_t> m_history;
     /// 块内拼接缓冲（history + 当前块），跨块复用避免每次分配。
     std::vector<std::uint8_t> m_combined;
+    /// 当前块的 LZ77 token 序列（literal / length+distance），跨块复用容量。
+    std::vector<LzToken> m_tokens;
     /// 哈希头表与前驱表，跨块持久（位置为流内绝对偏移）。
+    /// 惰性分配：16 B 小块走字面路径，不触碰这两张表。
     std::vector<StreamPosition> m_head;
     std::vector<StreamPosition> m_previous;
+    bool m_tables_ready{false};
     /// 已编码的流内字节数（块起点的绝对偏移基准）；64 位，4 GiB 后不回绕。
     StreamPosition m_consumed{0};
     /// 当前块在流内的绝对起点。

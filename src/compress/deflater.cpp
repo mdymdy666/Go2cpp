@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -41,12 +42,13 @@ constexpr std::size_t kBlockFeedSize = 32U * 1024U;
  * - `produced` 只反映最近一次 `Run` 的产出。
  */
 struct Deflater::Impl {
-    explicit Impl(int level, int window_bits) : encoder(level, window_bits) {
-        output.resize(kOutputBufferSize);
-    }
+    explicit Impl(int level, int window_bits) : encoder(level, window_bits) {}
 
     DeflateEncoder encoder;            ///< 自研 DEFLATE 状态；构造/Reset/Run 使用
-    std::vector<std::uint8_t> output;  ///< 固定 64 KiB 输出缓冲
+    /// 固定 64 KiB 输出缓冲。用 `new[]`（默认初始化）而不是 vector::resize：
+    /// vector::resize 会值初始化整个缓冲（每次构造 64 KiB 写零），而这块
+    /// 内存由 `Drain` 在写入前覆盖，无需清零。1e6 次小块构造省 64 GB 写。
+    std::unique_ptr<std::uint8_t[]> output{new std::uint8_t[kOutputBufferSize]};
     const std::uint8_t* next_in{nullptr}; ///< 未消费输入起点
     std::size_t avail{0};              ///< 未消费输入字节数
     std::size_t produced{0};           ///< 最近一次 Run 的产出
@@ -77,11 +79,11 @@ bool Deflater::Reset() noexcept {
 }
 
 std::uint8_t* Deflater::output() noexcept {
-    return m_impl ? m_impl->output.data() : nullptr;
+    return m_impl ? m_impl->output.get() : nullptr;
 }
 
 std::size_t Deflater::output_capacity() const noexcept {
-    return m_impl ? m_impl->output.size() : 0;
+    return m_impl ? kOutputBufferSize : 0;
 }
 
 std::size_t Deflater::output_size() const noexcept {
@@ -119,8 +121,8 @@ DeflateStatus Deflater::Run(FlushMode mode) noexcept {
     } else if (mode == FlushMode::kFinish && input_drained) {
         m_impl->encoder.Finish();
     }
-    m_impl->produced = m_impl->encoder.Drain(m_impl->output.data(),
-                                             m_impl->output.size());
+    m_impl->produced = m_impl->encoder.Drain(m_impl->output.get(),
+                                             kOutputBufferSize);
     if (mode == FlushMode::kFinish && m_impl->encoder.finished() &&
         !m_impl->encoder.HasPending()) {
         return DeflateStatus::kStreamEnd;

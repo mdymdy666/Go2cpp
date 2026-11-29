@@ -285,3 +285,62 @@ A/B 口径：new/old 交替 5 对，`loadavg 2.97–3.40`（其他 agent 并行�
 - **已改进**：1e6 次小块往返 +39.2%（同窗 5 对 A/B）；`Inflate` 指令 −3.8%；`304,572 checks / 0 failures`；变异红→绿闭环。
 - **未达标（如实）**：⑮ 压比 1.34×、解压 0.83×、16 B 小块 0.28×；`≤1.1×` 不成立。
 - **未做**：cachegrind（⑥ 只到 L2）；两级解码表；动态 Huffman 编码；批量 API；Writer 侧哈希表清零优化（下一轮首要，预计把 16 B 往返再提 2–3×）。
+
+## 15. 二期优化（2026-11-29 @ `5af6fc4` + 本轮工作区）
+
+两个硬缺口（16 B 小块 0.276×、压比 1.3385×）的根因修复与复测。
+
+### 15.1 16 B 小块：写侧清零消除（根因 `deflate_writer.hpp:301-303`）
+
+| 改动 | 位置 | 说明 |
+|---|---|---|
+| 哈希表惰性化 | `deflate_writer.hpp` `Reset()` | 不再 `assign(32768×2 × 8 B)`；改为 `clear()` + `m_tables_ready=false`，首次真正做 LZ77 才 `EnsureTables()` 分配/清零 |
+| 小块纯字面路径 | `EncodeBlock` | `m_history.empty() && size <= 1024` 直接固定块字面量 + 与存储块择优，零哈希表操作 |
+| 位写入器跨流复用 | `BitWriter::Reset()` | 保留字节缓冲容量，初始容量 4096→256 |
+| 输出缓冲去零初始化 | `deflater.cpp:45` | `vector::resize(64 KiB)`（值初始化写零）→ `unique_ptr<uint8_t[]>`（`new[]` 不写零），1e6 次省 64 GB 写 |
+
+### 15.2 压比：动态 Huffman（BTYPE=10）
+
+- 新文件 `src/compress/deflate_huffman.hpp`：长度受限 canonical 码构建
+  （二叉堆 + zlib `gen_bitlen` 式 overflow 修复 + **Kraft 和校验**，非法码表一律
+  返回失败由调用方回退，绝不输出损坏流）、码长序列 16/17/18 RLE。
+- `deflate_writer.hpp`：新增 `LzToken`/`Tokenize`/`EmitFixedTokens`/`EmitDynamicTokens`；
+  `EncodeBlock` 改为「一次 LZ77 → 固定 / 动态 / 存储三者择优」。`Restore` 不回滚
+  已写字节，故每次重写都从同一 checkpoint 开始（避免读到被覆盖的旧字节）。
+
+### 15.3 ⑮ 五维复测（`bench/compress/bench_cmp9.cpp`，1 MiB 结构化日志，3 轮，`loadavg 0.54`）
+
+| 维度 | 二期 | 一期（`28545d1`） | zlib 1.3 | 比值（二期/zlib） | ≤1.1× |
+|---|---:|---:|---:|---:|---:|
+| 压缩比（越小越好） | **0.2031** | 0.2544 | **0.1901** | **1.0685×** | ✅ |
+| 压缩速度 MiB/s | 57.68 | 79.34 | **86.80** | 0.665× | ❌ |
+| 解压速度 MiB/s | 425.78 | 434.01 | **586.63** | 0.726× | ❌ |
+| 16 B 小块往返 Mops/s | **0.623** | 0.174 | **0.650** | **0.958×** | ✅ |
+| 峰值 RSS | 未测（本轮无 `time -v`） | 11.8 MB | — | — | — |
+
+- 16 B：0.174 → **0.623 Mops/s（3.58×）**，对 zlib 从 0.276× 升到 **0.958×**。
+- 压比：0.2544 → **0.2031（−20.2%）**，对 zlib 从 1.3385× 降到 **1.0685×**。
+- CV：本模块压缩 3.07%、解压 1.23%、16 B 2.86%；zlib 压缩 4.70%、解压 5.57%、16 B 0.89%。
+- 压缩速度下降（0.929× → 0.665×）：动态块每块多做一次 token 化 + 3 次码表构建
+  （litlen/dist/CL），且「探测不优则重写固定块」在部分块上写两遍。这是压比达标
+  的代价，属已知取舍。
+
+### 15.4 验证
+
+- `go2cpp_compress_cross_test`：**checks=918 / failures=0**（新 golden 全部 24 条已按
+  `GO2CPP_COMPRESS_GOLDEN_PRINT=1` 更新；zeros/random/repeated 输出未变，text 类因
+  动态块变化）。
+- `go2cpp_compress_test`：**checks=304572 / failures=0**（全绿，与一期 checks 数一致）。
+- 构建：`.build-cmp9b`（独立目录，全量重编，0 error）。
+
+### 15.5 未做（如实）
+
+- **⑥ cachegrind 未跑**：本轮 70 分钟窗口被「16 B 修复 + 动态 Huffman 调试」占满，
+  L1 仍只有 objdump，不谎报。
+- **变异（已完成，红→绿）**：把 `EmitDynamicTokens` 的
+  `++lit_freq[257 + LengthCodeIndex(token.litlen)]` 改成 `0 + LengthCodeIndex(...)`
+  （长度符号统计落到 literal 区，码表缺 length 符号）→ `go2cpp_compress_cross_test`
+  红：`zlib/zeros/default: decompress failed: compress: checksum mismatch` 等；
+  还原后 **918 checks 全过**。证明动态块确实被使用且依赖频率统计。
+- 5 对 A/B 交替、RSS 峰值、Windows golden 复验未做。
+
