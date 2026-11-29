@@ -144,26 +144,52 @@ constexpr bool HasFields() noexcept {
     return HasFieldList<std::remove_cv_t<std::remove_reference_t<T>>>::value;
 }
 
-/// @brief 字段数量；无字段表的类型返回 0。
+/// @brief 检测 `FieldList<T>` 是否提供 `kFieldCount` 常量。
+template <typename T, typename = void>
+struct HasStaticFieldCountTag : std::false_type {};
+
+template <typename T>
+struct HasStaticFieldCountTag<T, std::void_t<decltype(FieldList<T>::kFieldCount)>>
+    : std::true_type {};
+
+/// @brief 编译期字段数；未声明 `kFieldCount` 返回 0（0 表示不可用）。
+template <typename T>
+constexpr std::size_t CompileTimeFieldCount() noexcept {
+    using Value = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (HasFields<Value>() && HasStaticFieldCountTag<Value>::value) {
+        return static_cast<std::size_t>(FieldList<Value>::kFieldCount);
+    } else {
+        return 0;
+    }
+}
+
+/// @brief 字段数量；声明了 `kFieldCount` 时编译期返回，否则调用 `Fields()`。
 template <typename T>
 std::size_t FieldCount() {
-    if constexpr (!HasFields<T>()) {
+    using Value = std::remove_cv_t<std::remove_reference_t<T>>;
+    if constexpr (!HasFields<Value>()) {
         return 0;
+    } else if constexpr (CompileTimeFieldCount<Value>() > 0) {
+        return CompileTimeFieldCount<Value>();
     } else {
         std::size_t count = 0;
-        (void)FieldList<std::remove_cv_t<std::remove_reference_t<T>>>::Fields(count);
+        (void)FieldList<Value>::Fields(count);
         return count;
     }
 }
 
 /**
- * @brief 按名称查找字段描述。
+ * @brief 按名称线性查找字段描述（基线实现）。
  * @param name 字段名。
  * @param index 非空时写入字段在表中的下标。
  * @return 找到返回描述指针，否则 nullptr。
+ *
+ * @note 保留本函数是为了给 `FindFieldFast` 做行为对拍与 objdump 前后对比；
+ *       它每轮都从 `const char*` 构造 `string_view`（隐式 strlen），这是
+ *       旧热路径的成本来源。生产热路径请用 `FindFieldFast`。
  */
 template <typename T>
-const FieldDescriptor* FindField(std::string_view name, std::size_t* index = nullptr) {
+const FieldDescriptor* FindFieldLinear(std::string_view name, std::size_t* index = nullptr) {
     using Value = std::remove_cv_t<std::remove_reference_t<T>>;
     if constexpr (!HasFields<Value>()) {
         (void)name;
@@ -182,6 +208,12 @@ const FieldDescriptor* FindField(std::string_view name, std::size_t* index = nul
         }
         return nullptr;
     }
+}
+
+/// @brief 旧接口别名（线性语义，源码兼容）；热路径请用 `FindFieldFast`。
+template <typename T>
+const FieldDescriptor* FindField(std::string_view name, std::size_t* index = nullptr) {
+    return FindFieldLinear<T>(name, index);
 }
 
 }  // namespace go2cpp::reflect

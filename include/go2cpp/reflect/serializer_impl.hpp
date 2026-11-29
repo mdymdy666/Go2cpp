@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "go2cpp/reflect/field.hpp"
+#include "go2cpp/reflect/field_index.hpp"
 #include "go2cpp/reflect/json.hpp"
 #include "go2cpp/reflect/serializer.hpp"
 #include "go2cpp/reflect/status.hpp"
@@ -174,7 +175,7 @@ CodecStatus DeserializeReflect(Buffer& in, T& value) {
         if (type_id > std::numeric_limits<TypeId>::max()) {
             return CodecStatus::kBadPayload;
         }
-        const FieldDescriptor* local = FindField<T>(name);
+        const FieldDescriptor* local = FindFieldFast<T>(name);
         if (local == nullptr) {
             return CodecStatus::kUnknownField;
         }
@@ -414,7 +415,7 @@ bool ReadJsonReflect(const JsonValue& json, T& value) {
         return false;
     }
     for (const auto& member : json.members) {
-        if (FindField<T>(member.first) == nullptr) {
+        if (FindFieldFast<T>(member.first) == nullptr) {
             return false;
         }
     }

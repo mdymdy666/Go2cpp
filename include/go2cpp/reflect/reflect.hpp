@@ -23,6 +23,7 @@
 #include "go2cpp/reflect/codec.hpp"
 #include "go2cpp/reflect/compress.hpp"
 #include "go2cpp/reflect/field.hpp"
+#include "go2cpp/reflect/field_index.hpp"
 #include "go2cpp/reflect/json.hpp"
 #include "go2cpp/reflect/serializer.hpp"
 #include "go2cpp/reflect/serializer_impl.hpp"
