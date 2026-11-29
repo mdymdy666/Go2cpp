@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #if defined(__linux__)
 #include <dirent.h>
 #endif
@@ -1582,6 +1583,16 @@ void TestLinkMixedSlowPeerAndMidwayDisconnect() {
 }  // namespace
 
 int main() {
+    // 全局看门狗：本测试含多 peer/超时/重连场景，正常单跑约 20–30 s。历史矩阵
+    // 记录过「偶发卡死 1/2」——任何一步卡住都不该拖死整个 ctest：55 s 后打印并
+    // 以失败退出，ctest 侧另有 TIMEOUT 60 作为二道防线。
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(55));
+        std::fprintf(stderr, "[watchdog] bento_link_server 超过 55 s 未完成，强制退出%c", 10);
+        std::fflush(stderr);
+        std::_Exit(59);
+    }).detach();
+
     struct TestCase {
         const char* name;
         void (*run)();
