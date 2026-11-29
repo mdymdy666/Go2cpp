@@ -974,14 +974,17 @@ if (GO2CPP_BUILD_TESTS)
     target_link_libraries(go2cpp_math_test PRIVATE go2cpp_math)
     target_compile_options(go2cpp_math_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_math_test COMMAND go2cpp_math_test)
-    set_tests_properties(go2cpp_math_test PROPERTIES TIMEOUT 300)
+    # 内含 5 轮微基准（nanosecond 级 ns/op）；与并行测试同跑时会被抢占核，
+    # 导致 bench2 段的稳定性断言偶发失败（2026-11-29 全量 ctest 抓到一次）。
+    # RUN_SERIAL 让该测试独占运行窗口，其他测试等它结束。
+    set_tests_properties(go2cpp_math_test PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 
     add_executable(go2cpp_rand_test
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/math/test_rand.cpp)
     target_link_libraries(go2cpp_rand_test PRIVATE go2cpp_rand)
     target_compile_options(go2cpp_rand_test PRIVATE ${GO2CPP_OPT_FLAGS} ${GO2CPP_WARN_FLAGS})
     add_test(NAME go2cpp_rand_test COMMAND go2cpp_rand_test)
-    set_tests_properties(go2cpp_rand_test PROPERTIES TIMEOUT 300)
+    set_tests_properties(go2cpp_rand_test PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 
     # ---- path / path/filepath 模块 ----
     # path 是纯字符串模块，测试不拖入 runtime；filepath 测试走真实文件系统。
