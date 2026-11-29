@@ -533,6 +533,29 @@ class SrtpSession {
                  std::uint16_t seq, std::vector<std::uint8_t>* out) const;
 
     /**
+     * @brief 批量 Protect：一次 AES-128 key schedule + 连续输出缓冲，语义与逐包
+     *        `Protect` 逐字节一致。
+     *
+     * @param rtp_packets [in] `count` 个明文 RTP 包指针（借用，解引用前校验空）。
+     * @param sizes [in] 每包字节数。
+     * @param rocs [in] 每包 ROC。
+     * @param seqs [in] 每包序号；必须等于对应包 RTP 头内 seq。
+     * @param count [in] 包数；0 视为失败（无意义调用）。
+     * @param out [out] 成功时**替换**为所有 SRTP 包首尾相接；失败时保持原值。
+     * @param out_sizes [out] 成功时替换为每包输出字节数（输入 + tag）；失败时保持原值。
+     * @return true = 全部成功；任一包校验失败则整批失败且不写出。
+     *
+     * @details 为什么需要批量：逐包 `Protect` 每包都展开一次 176 字节 key schedule，
+     *          并单独分配输出 vector；批量路径把这两项成本摊到 `count` 个包上。
+     *          加密/认证算法与逐包路径完全相同（AES-CM 同 IV、HMAC-SHA1 同覆盖范围），
+     *          因此输出可直接与逐包结果逐字节对拍。
+     */
+    bool ProtectBatch(const std::uint8_t* const* rtp_packets, const std::size_t* sizes,
+                      const std::uint32_t* rocs, const std::uint16_t* seqs, std::size_t count,
+                      std::vector<std::uint8_t>* out,
+                      std::vector<std::size_t>* out_sizes) const;
+
+    /**
      * @brief `Unprotect` 的指针/输出参数版本；失败时 `out` 保持原值。
      * @param packet [in] SRTP 包；不可为 `nullptr`。
      * @param bytes [in] 包字节数。

@@ -1069,6 +1069,93 @@ void TestStressAndScenarios() {
     std::printf("[srtp] tamper fuzz: 10000 random 1-bit flips, 0 accepted\n");
 }
 
+// ---------------------------------------------------------------------------
+// 11. 批量 Protect 与 ROC 下溢回归（九阶段 ④）
+// ---------------------------------------------------------------------------
+
+std::vector<std::uint8_t> MakeBatchRtpPacket(std::uint16_t seq, std::uint32_t ssrc,
+                                             std::size_t payload_bytes) {
+    std::vector<std::uint8_t> packet(12 + payload_bytes);
+    packet[0] = 0x80;  // V=2, P=0, X=0, CC=0
+    packet[1] = 96;    // PT
+    packet[2] = static_cast<std::uint8_t>(seq >> 8U);
+    packet[3] = static_cast<std::uint8_t>(seq & 0xFFU);
+    packet[8] = static_cast<std::uint8_t>(ssrc >> 24U);
+    packet[9] = static_cast<std::uint8_t>(ssrc >> 16U);
+    packet[10] = static_cast<std::uint8_t>(ssrc >> 8U);
+    packet[11] = static_cast<std::uint8_t>(ssrc & 0xFFU);
+    for (std::size_t i = 0; i < payload_bytes; ++i) {
+        packet[12 + i] = static_cast<std::uint8_t>((i * 7U + seq) & 0xFFU);
+    }
+    return packet;
+}
+
+void TestProtectBatch() {
+    const std::vector<std::uint8_t> master_key = HexToBytes(kMasterKeyHex);
+    const std::vector<std::uint8_t> master_salt = HexToBytes(kMasterSaltHex);
+    SrtpSessionKeys keys;
+    MEDIA_CHECK_EQ(DeriveSrtpSessionKeys(kAesCm128HmacSha1_80, master_key.data(),
+                                         master_key.size(), master_salt.data(),
+                                         master_salt.size(), 0, 0, &keys),
+                   SrtpKdfStatus::kOk);
+    SrtpSession session;
+    MEDIA_CHECK(session.SetSessionKey(keys));
+
+    constexpr std::size_t kCount = 16;
+    std::array<std::vector<std::uint8_t>, kCount> packets;
+    std::array<const std::uint8_t*, kCount> ptrs{};
+    std::array<std::size_t, kCount> sizes{};
+    std::array<std::uint32_t, kCount> rocs{};
+    std::array<std::uint16_t, kCount> seqs{};
+    std::vector<std::uint8_t> single;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        packets[i] =
+            MakeBatchRtpPacket(static_cast<std::uint16_t>(1000 + i), 0x11223344U, 16 + i * 7);
+        ptrs[i] = packets[i].data();
+        sizes[i] = packets[i].size();
+        rocs[i] = 0;
+        seqs[i] = static_cast<std::uint16_t>(1000 + i);
+        const std::vector<std::uint8_t> one = session.Protect(packets[i], 0, seqs[i]);
+        MEDIA_CHECK(!one.empty());
+        single.insert(single.end(), one.begin(), one.end());
+    }
+
+    std::vector<std::uint8_t> batch;
+    std::vector<std::size_t> batch_sizes;
+    MEDIA_CHECK(session.ProtectBatch(ptrs.data(), sizes.data(), rocs.data(), seqs.data(), kCount,
+                                     &batch, &batch_sizes));
+    MEDIA_CHECK_EQ(batch.size(), single.size());
+    MEDIA_CHECK(batch == single);
+    MEDIA_CHECK_EQ(batch_sizes.size(), kCount);
+    std::size_t sum = 0;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        MEDIA_CHECK_EQ(batch_sizes[i], sizes[i] + 10U);
+        sum += batch_sizes[i];
+    }
+    MEDIA_CHECK_EQ(sum, batch.size());
+
+    // 失败语义：第 3 包 seq 与头内不一致 → 整批失败，输出缓冲保持原值。
+    std::vector<std::uint8_t> sentinel{0xAA, 0xBB};
+    std::vector<std::size_t> sentinel_sizes{7};
+    std::array<std::uint16_t, kCount> bad_seqs = seqs;
+    bad_seqs[3] = 9999;
+    MEDIA_CHECK(!session.ProtectBatch(ptrs.data(), sizes.data(), rocs.data(), bad_seqs.data(),
+                                      kCount, &sentinel, &sentinel_sizes));
+    MEDIA_CHECK(sentinel == std::vector<std::uint8_t>({0xAA, 0xBB}));
+    MEDIA_CHECK(sentinel_sizes == std::vector<std::size_t>({7}));
+
+    // D1 回归：roc==0 时收到超前 >0x8000 的包，索引必须是 ROC 0（< 2^16），
+    // 而不是下溢后的 ~2^48。
+    SrtpRocState roc;
+    roc.Reset();
+    (void)roc.Commit(100);
+    const std::uint64_t index = roc.EstimateIndex(static_cast<std::uint16_t>(100 + 40000));
+    MEDIA_CHECK(index < (std::uint64_t{1} << 16));
+    std::printf("[srtp] batch protect: 16 packets identical to per-packet; "
+                "roc==0 lookahead index=%llu\n",
+                static_cast<unsigned long long>(index));
+}
+
 }  // namespace
 
 int main() {
@@ -1084,6 +1171,7 @@ int main() {
     TestIvDependence();
     TestReplayWindow();
     TestRocState();
+    TestProtectBatch();
     TestKeyingMaterialIntegration();
     TestStressAndScenarios();
     return media_test::Finish("test_srtp");

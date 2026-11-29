@@ -761,7 +761,9 @@ std::uint64_t SrtpRocState::EstimateIndex(std::uint16_t seq) const noexcept {
     std::uint32_t v = roc_;
     if (s_l_ < 0x8000U) {
         if (static_cast<std::int32_t>(seq) - static_cast<std::int32_t>(s_l_) > 32768) {
-            v = roc_ - 1U;
+            // RFC 3711 的 (roc-1) 依赖模 2^32 语义，但接收端用它构造 48 位索引时
+            // roc_==0 会下溢成 0xFFFFFFFF（≈2^48），重放窗口随后永久拒绝合法包。
+            v = (roc_ == 0) ? 0U : roc_ - 1U;
         }
     } else {
         if (static_cast<std::int32_t>(s_l_) - 32768 > static_cast<std::int32_t>(seq)) {
@@ -958,6 +960,78 @@ bool SrtpSession::Protect(const std::uint8_t* rtp_packet, std::size_t bytes, std
     SrtpHmacSha1(keys_.auth_key.data(), keys_.auth_key.size(), packet.data(), bytes, mac.data());
     std::memcpy(packet.data() + bytes, mac.data(), tag_length);
     *out = std::move(packet);
+    return true;
+}
+
+bool SrtpSession::ProtectBatch(const std::uint8_t* const* rtp_packets,
+                               const std::size_t* sizes, const std::uint32_t* rocs,
+                               const std::uint16_t* seqs, std::size_t count,
+                               std::vector<std::uint8_t>* out,
+                               std::vector<std::size_t>* out_sizes) const {
+    // 批量路径只省两件事：key schedule 一次展开、输出缓冲一次 reserve。
+    // 语义必须与逐包 Protect 完全一致：先把全部包校验完再写 out，
+    // 失败时 out/out_sizes 保持原值（调用方不会看到半批数据）。
+    if (!has_key_ || out == nullptr || out_sizes == nullptr || count == 0) {
+        return false;
+    }
+    if (rtp_packets == nullptr || sizes == nullptr || rocs == nullptr || seqs == nullptr) {
+        return false;
+    }
+    const std::size_t tag_length = tag_bytes();
+    if (tag_length == 0) {
+        return false;
+    }
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t* packet = rtp_packets[i];
+        if (packet == nullptr) {
+            return false;
+        }
+        std::size_t payload_offset = 0;
+        if (!ParseRtpPayloadOffset(packet, sizes[i], &payload_offset)) {
+            return false;
+        }
+        if (ReadRtpSequence(packet) != seqs[i]) {
+            return false;
+        }
+        if (sizes[i] - payload_offset > kSrtpMaxPayloadBytes) {
+            return false;
+        }
+        total += sizes[i] + tag_length;
+        if (total < sizes[i]) {  // 尺寸和溢出保护（调用方传超大 sizes 时）。
+            return false;
+        }
+    }
+    out->clear();
+    out->reserve(total);
+    out_sizes->clear();
+    out_sizes->reserve(count);
+
+    // 唯一与逐包路径不同的初始化：key schedule 在整个批次内只展开一次。
+    Aes128KeySchedule schedule;
+    Aes128ExpandKey(keys_.cipher_key.data(), &schedule);
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t* packet = rtp_packets[i];
+        const std::size_t bytes = sizes[i];
+        std::size_t payload_offset = 0;
+        (void)ParseRtpPayloadOffset(packet, bytes, &payload_offset);  // 第一遍已校验。
+        out->resize(offset + bytes + tag_length);
+        std::memcpy(out->data() + offset, packet, bytes);
+        std::uint8_t iv[16];
+        FormSrtpIv(keys_, ReadRtpSsrc(packet), rocs[i], seqs[i], iv);
+        const std::size_t payload_bytes = bytes - payload_offset;
+        if (payload_bytes > 0) {
+            Aes128CtrXor(schedule, iv, packet + payload_offset, payload_bytes,
+                         out->data() + offset + payload_offset);
+        }
+        std::array<std::uint8_t, kSrtpFullTagBytes> mac{};
+        SrtpHmacSha1(keys_.auth_key.data(), keys_.auth_key.size(), out->data() + offset, bytes,
+                     mac.data());
+        std::memcpy(out->data() + offset + bytes, mac.data(), tag_length);
+        out_sizes->push_back(bytes + tag_length);
+        offset += bytes + tag_length;
+    }
     return true;
 }
 
