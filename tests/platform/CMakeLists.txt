@@ -120,3 +120,23 @@ endif()
 
 add_test(NAME go2cpp_platform_length_guard_test COMMAND go2cpp_platform_length_guard_test)
 set_tests_properties(go2cpp_platform_length_guard_test PROPERTIES TIMEOUT 120)
+
+# 第四个目标：平台能力位 + 抽象表（2026-11-29，阶段④）。
+# 只依赖头文件（capabilities 无系统依赖；ops 表项都是 inline 函数），
+# 因此不额外编译 src/platform/*.cpp；若未来表项改调非 inline 实现，需在此补源文件。
+add_executable(go2cpp_platform_capabilities_test
+    test_platform_capabilities.cpp)
+
+target_include_directories(go2cpp_platform_capabilities_test PRIVATE ${GO2CPP_ROOT}/include)
+target_compile_options(go2cpp_platform_capabilities_test PRIVATE ${_GO2CPP_TEST_WARN})
+target_link_libraries(go2cpp_platform_capabilities_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(go2cpp_platform_capabilities_test PRIVATE ws2_32 winmm)
+endif()
+
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    target_compile_options(go2cpp_platform_capabilities_test PRIVATE -O2)
+endif()
+
+add_test(NAME go2cpp_platform_capabilities_test COMMAND go2cpp_platform_capabilities_test)
+set_tests_properties(go2cpp_platform_capabilities_test PROPERTIES TIMEOUT 120)
