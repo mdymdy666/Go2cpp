@@ -38,7 +38,7 @@
 
 | 模块 | 项 | 实际 | 原因/物理下限 |
 |---|---|---|---|
-| **container** | find | 公平口径（统一入口 adaptive_map）**1k 1.05× / 10k 1.10× / 100k 1.51× / 1M 0.89×** | 1k/10k/1M 达标（≤1.1×）；100k 4.2×（robin 11.4 vs std 2.65 ns）为 12 B 槽跨 cache line 串行探测链下限（52k/768 KiB 仍 4.2×，原「L2 容量」归因已推翻）；阈值 128 Ki：≤128k 用 flat、1M 用 robin（`container.md` 统一入口节）|
+| **container** | find | 公平口径（统一入口 adaptive_map）**1k 1.05× / 10k 1.10× / 100k 1.51× / 1M 0.89×** | 1k/10k/1M 达标（≤1.1×）；100k 4.2×（robin 11.4 vs std 2.65 ns）为 12 B 槽跨 cache line 串行探测链下限（52k/768 KiB 仍 4.2×，原「L2 容量」归因已推翻）；阈值 128 Ki：≤128k 用 flat、1M 用 robin（`container.md` 统一入口节）；**F14 A/B（2026-11-30，folly v2024.01.15.00，5 轮 loadavg 1.20–1.29）**：`F14FastMap` 公平口径 **1k 1.28× / 10k 1.45× / 100k 1.31× / 1M 1.40×**，100k/1M 均 >1.1× → **不替换 flat_map**（F14 仅 100k 快于 flat，1M 表 25.5 MiB 仍慢 40%），见 `container.md` F14 节 |
 | **container** | iterate | **0.81×** | **已达标**（1.27–1.45 vs 1.64 ns，范围 0.72–0.88）|
 | **rd_net** | bench CV | **7.1%** | 单轮负载高，未做 5 轮 |
 | **storage** | 5 轮 CV | **11.06/17.85/7.24%** | loadavg 1.96–2.73；已给 best-of-5 |

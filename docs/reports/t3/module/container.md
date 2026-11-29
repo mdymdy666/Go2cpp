@@ -16,7 +16,7 @@
 | 1 | 代码正确性 | **不达标（1 个 P1 + 3 个 P2）**，均未修（`src`/`include` 只读） | §1 D1–D10 |
 | 2 | 默认配置 | 开箱即用，无 CMake option；`Map` 默认 `replicas=50` + CRC32 | `cmake/Go2CppModules.cmake:352`；`consistent_hash.hpp:78` |
 | 3 | 扩展性 | **好**：元素类型/比较器/哈希/堆后端均为 0–1 处扩展 | §3 |
-| 4 | 性能 | 与 `std::` 基线同档；heap 78.77 ms（CV 2.21%）；**flat_map 专项：iterate 0.81× 达标；find 1k/10k 1.03×/1.13×、100k/1M 2.16×/3.81×（物理下限，见文末 A/B 节）**；**Robin Hood 专项（文末）：1M 公平口径 0.76× 达标、100k 4.22× 为 L2 容量物理下限** | §4、文末专项节 |
+| 4 | 性能 | 与 `std::` 基线同档；heap 78.77 ms（CV 2.21%）；**flat_map 专项：iterate 0.81× 达标；find 1k/10k 1.03×/1.13×、100k/1M 2.16×/3.81×（物理下限，见文末 A/B 节）**；**Robin Hood 专项（文末）：1M 公平口径 0.76× 达标、100k 4.22× 为 L2 容量物理下限**；**F14 专项（文末）：公平 1.28/1.45/1.31/1.40×，100k/1M 未达标（>1.1×）→ 不替换** | §4、文末专项节 |
 | 5 | public API 覆盖 | **52/52 = 100%**（补测 6 个此前无直接调用的 API） | §5 |
 | 6 | 安全审计 | 无越界/双重释放；1 个 UAF 类（D1）、1 个有符号溢出（D2） | §6 |
 | 7 | 用法/文档 | 用法见 §7；`docs/modules/infra-usage.md` 基线过期，**已复核**（并行验收 15:52 更新为 10 处，与本次实测一致） | §7.2 |
@@ -739,3 +739,86 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
   `flat_map` 换 `fca_map` 即可；删除动作待 `flat_map.hpp` 所有权释放后单独提交。
 - **风险**：Boost 是系统头（1.83），未 vendor；无 Boost 的环境需回退 `flat_map.hpp`
   （`boost_backend.hpp` 是唯一切换点）。
+
+## F14 四档 A/B：`folly::F14FastMap` vs `flat_map` vs `std::unordered_map`（2026-11-30）
+
+> 验证于 `f725a04`；环境：WSL2 / AMD Ryzen 9 8945HX（L1d 32 KiB、L2 1 MiB/核、L3 32 MiB）、
+> g++ 13.3、`-std=c++17 -O3 -DNDEBUG -msse4.2`，`taskset -c 2`；5 轮，每轮前 `cat /proc/loadavg`
+> （实测 1.29/1.26/1.24/1.22/1.20，均 <1.5）；复跑：先跑 `python bench/container/fetch_folly_f14.py` 拉依赖 → `FOLLY_ROOT=/tmp/folly_f14_full bash bench/container/run_f14_ab.sh`
+> （`FOLLY_ROOT` 指向 folly 源码树；本机为 `/tmp/folly_f14_full`）。
+
+### 头文件来源：F14 不是 header-only
+
+用户要求「不用 Boost，用工业最顶尖的 SIMD 哈希表（Folly F14）」做对照。实际接入发现：
+
+- 初始 14 个头不够：`#include <folly/container/F14Map.h>` 直接报缺 `folly/CppAttributes.h`；
+  递归解析后**依赖闭包为 64 个头**（`Portability.h`、`hash/Hash.h`、`lang/Pretty.h`、`memory/Malloc.h` 等）；
+- F14 还依赖**两个 .cpp 符号**：`F14Table.cpp` 的 `kEmptyTagVector` / `F14LinkCheck::check()`，
+  以及 `SafeAssert.cpp` 的 `safe_assert_terminate<>`（后者又拉入 `FileUtilDetail.h` 等文件层依赖）；
+- 故从 github raw 的 **folly v2024.01.15.00** 拉取同版本依赖闭包（64 头 + `F14Table.cpp`），
+  并写 薄断言垫片 `bench/container/f14_safe_assert_shim.cpp`（按 `SafeAssert.h:166` 声明提供等价
+  `abort`，不做格式化输出；bench 的 find 路径不可达）；
+- 最小用例验证：`F14FastMap<uint64_t,uint64_t>`，n=1000 → `size=1000 bucket=1536 find(500)->second=1000 sizeof=24`。
+
+**未 vendor**：判定不替换（见下），故未创建 `third_party/folly/**` 与 `f14_backend.hpp`；
+`/tmp/folly_f14_full` 是一次性构建输入，复跑脚本用 `FOLLY_ROOT` 指向同版本源码树。
+
+### 口径
+
+- 三种实现同进程、同窗口，**逐个建表 → 测两种访问序 → 销毁**；不三表共存：1M 档三表约 95 MB，
+  同时驻留会互相挤占 L3，属于测法污染（首轮试跑 1M CV 达 17.7% 即此因）；
+- 每档 5 轮，轮转实现测量顺序（`(oi+round+si)%3`），均摊建表/预热顺序偏置；
+- 顺序口径 `0..n-1`（插入序）；公平口径固定种子 `mt19937` 洗牌后的 key 序（`findshuf`）；
+- 每 case 约 4 000 万次 `find`（1M 档 40 pass）；5 轮取中位，CV = 标准差/均值。
+
+### 结果（ns/op，5 轮中位）
+
+| n | 口径 | F14 | flat_map | std | F14/std | flat/std | CV F14/flat/std |
+|---|---|---|---|---|---|---|---|
+| 1 000 | find / findshuf | 1.745 / 1.758 | 1.409 / 1.385 | 1.371 / 1.372 | **1.27 / 1.28** | 1.03 / 1.01 | 3.5/4.4/4.2、4.1/4.0/3.8 |
+| 10 000 | find / findshuf | 2.041 / 2.038 | 1.496 / 1.529 | 1.364 / 1.405 | **1.50 / 1.45** | 1.10 / 1.09 | 3.4/3.7/3.2、3.5/2.9/2.7 |
+| 100 000 | find / findshuf | 2.975 / 3.196 | 4.041 / 4.136 | 1.358 / 2.444 | **2.19 / 1.31** | 2.98 / 1.69 | 2.8/3.0/3.3、2.9/3.4/3.7 |
+| 1 000 000 | find / findshuf | 17.356 / 19.840 | 15.054 / 14.715 | 1.902 / 14.206 | **9.13 / 1.40** | 7.92 / 1.04 | 7.5/4.9/10.7、9.7/5.9/5.9 |
+
+### 空间占用（`sizeof` 与实际槽数）
+
+| n | F14 size / bucket | F14 估算 | sizeof(F14) | flat 估算 | std 估算 |
+|---|---|---|---|---|---|
+| 1 000 | 1 000 / 1 536 | 26.1 KiB | **24 B** | 34.0 KiB | 54.9 KiB |
+| 10 000 | 10 000 / 12 288 | 204 KiB | **24 B** | 272 KiB | 549 KiB |
+| 100 000 | 100 000 / 196 608 | **3.19 MiB** | **24 B** | 2.13 MiB | 5.40 MiB |
+| 1 000 000 | 1 000 000 / 1 572 864 | **25.5 MiB** | **24 B** | 34.0 MiB | 53.8 MiB |
+
+- 估算口径：F14 = `bucket_count × (16 B 值 + 1 B tag) = 17 B/槽`；flat = `ceil(cap×8/7) × 17 B`；
+  std = `bucket×8 B + n×48 B`（节点 + malloc 开销）。均为估算，非 RSS 实测。
+- `sizeof(F14FastMap<uint64_t,uint64_t>) == 24 B`：F14FastMap 对 16 B 值选择值内联的
+  `F14ValueMap` 形态（`F14Map.h:1762` 注释：FastMap 在 Value/Vector 间二选一）。
+- F14 的 100k 表（3.19 MiB）**比 flat 的 2.13 MiB 更大**（1.5× 扩容导致 196 608 槽 / 负载 0.51，
+  flat 131 072 槽 / 负载 0.76），却仍比 std 慢 31%。
+
+### 判定：F14 也 >1.1×，不替换
+
+- **100k 公平口径 1.31×、1M 公平口径 1.40×，均 >1.1×** → 按任务判定规则**保留现有 `flat_map`**，
+  不 vendor F14、不加薄封装；
+- F14 只在 **100k 档快于 flat**（3.20 vs 4.14 ns，flat/F14 = 1.29）；1k/10k/1M 都更慢
+  （1.76/2.04/19.84 vs flat 1.39/1.53/14.72）；也就是说「工业最顶尖」并未击败我们已有的 SwissTable 简化版；
+- 顺序口径 F14 100k/1M 为 2.19×/9.13×，比公平口径更难看，但该口径 std 吃「节点分配序 = 访问序」的
+  预取红利（1M std 顺序 1.902 vs 公平 14.206 ns，7.5×），不能作为验收口径；**公平口径的 1.31/1.40 才是结论**；
+- 归因（观察性，未做 perf —— WSL2 无 `perf_event`）：F14 的 chunk 布局（16 值 + 16 tag）随机命中需
+  tag→value 两跳，100k 实际槽数 196 608 使每行有效槽数偏低；1M 表 25.5 MiB 虽小于 L3 32 MiB，
+  但与 4 MiB 洗牌序数组合后接近 L3 容量，未兑现相对 std 的优势；
+- **结论：这是用户要的「工业最顶尖也输」证据**——F14 在 100k/1M 的公平口径分别慢 31%/40%，
+  与 flat_map 的 1.69×/1.04× 相比无替换价值（1M 甚至不如 flat）。
+
+### 变异
+
+无生产代码改动（未替换后端），故无变异；`flat_map_selftest` 复跑输出
+`[flat_map-selftest] checks passed`（exit 0），作为「基线未被本实验改动」的回归证据。
+若将来替换 F14，需按本报告惯例对薄封装做「指向 `std::map` → selftest 红 → 还原绿」。
+
+### 未做
+
+- 未在更大 L3（96 MiB+）或服务器 CPU 复测；F14 的 1M 结论对 L3 容量敏感，可能随硬件变化；
+- 未测插入/删除/迭代（本实验只回答 find）；F14 的 erase/iterate 可能另有优势；
+- 未 vendor F14：判定不替换，避免 64 头 + 2 cpp 的长期维护面；
+- 未用 `-march=native`/AVX-512：F14Mask 只用 16 字节 SSE2 group，AVX 不改变其探测宽度。
