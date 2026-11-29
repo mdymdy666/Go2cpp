@@ -521,9 +521,13 @@ ErrorPtr ChannelNoSchedulerError() noexcept {
  * step6: **拆除与返回** —— 无论从哪条路径返回，都要移除 Context 回调并
  *        disarm 所有 case，保证不泄漏注册节点。
  */
-SelectResult Select(const std::vector<SelectCase>& cases,
-                    const ContextPtr& context,
-                    std::optional<ContextDuration> timeout) {
+namespace detail {
+
+SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
+                        const ContextPtr& context,
+                        std::optional<ContextDuration> timeout) {
+  // 直接消费调用方的栈上数组（initializer_list 的底层数组），不复制 case。
+  const SelectCaseView cases(case_data, case_count);
   GO2CPP_DEBUG_EVENT(kChannelSelectEnter, GO2CPP_DEBUG_BOUND_TASK(),
                      static_cast<std::uint64_t>(cases.size()));
   if (cases.empty()) {
@@ -574,14 +578,13 @@ SelectResult Select(const std::vector<SelectCase>& cases,
     for (const auto& item : cases) {
       select_locks.Add(item.lock_entry);
     }
-    disarm_notifies.reserve(cases.size());
   } catch (...) {
     return {SelectResult::kNoSelection, false, false, {},
             ContextChannelStatus::kInvalid, detail::ValueOperationError()};
   }
 
   const auto disarm = [&select_locks, &disarm_notifies](
-                          const std::vector<SelectCase>& select_cases,
+                          const detail::SelectCaseView& select_cases,
                           const std::shared_ptr<detail::SelectWaitState>& state) noexcept {
     disarm_notifies.clear();
     try {
@@ -758,6 +761,14 @@ SelectResult Select(const std::vector<SelectCase>& cases,
     // - arm 阶段对其它线程是原子的，不存在「一半 case 已登记、另一半还没
     //   登记」的窗口被第三方 select 抢先交接。
     bool has_poll_case = false;
+    // arm/disarm 期间的通知列表必须预留容量（disarm 是 noexcept 且不得分配）。
+    // 放到这里而不是函数入口，是为了让「probe 一次命中」的快路径不分配。
+    try {
+      disarm_notifies.reserve(cases.size());
+    } catch (...) {
+      return {SelectResult::kNoSelection, false, false, {},
+              ContextChannelStatus::kInvalid, detail::ValueOperationError()};
+    }
     auto wait_state = std::make_shared<detail::SelectWaitState>();
     // arm 在锁内推进 generation，通知必须等解锁后统一发出。通知列表复用
     // 函数级 `disarm_notifies`（已预留 cases.size() 个槽位，disarm 也用它），
@@ -1043,6 +1054,14 @@ SelectResult Select(const std::vector<SelectCase>& cases,
               ContextChannelStatus::kTimedOut, ChannelTimeoutError()};
     }
   }
+}
+
+}  // namespace detail
+
+SelectResult Select(const std::vector<SelectCase>& cases,
+                    const ContextPtr& context,
+                    std::optional<ContextDuration> timeout) {
+  return detail::SelectImpl(cases.data(), cases.size(), context, timeout);
 }
 
 }  // namespace go2cpp

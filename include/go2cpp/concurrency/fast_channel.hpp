@@ -2821,9 +2821,12 @@ using FastChannel = Channel<T, Cap>;
  */
 template <typename T, std::size_t Cap>
 SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
+  // 性能：回调只捕获裸指针，生命周期由 keepalive 统一持有（详见
+  // select.hpp 的 SelectCase::keepalive 注释）。
+  Channel<T, Cap>* raw = channel.get();
   SelectCase result;
-  result.probe = [channel] {
-    if (!channel) {
+  result.probe = [raw] {
+    if (raw == nullptr) {
       SelectProbe probe;
       probe.ready = true;
       probe.status = ContextChannelStatus::kNil;
@@ -2831,7 +2834,7 @@ SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
       return probe;
     }
     T value{};
-    const FastStatus status = channel->TryRecv(value);
+    const FastStatus status = raw->TryRecv(value);
     if (status == FastStatus::kWouldBlock) {
       return SelectProbe{};
     }
@@ -2856,26 +2859,26 @@ SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
     }
     return probe;
   };
-  result.arm = [channel](const std::shared_ptr<detail::SelectWaitState>& state,
-                         std::size_t index) {
-    if (channel) {
-      channel->ArmSelectRecv(state, index);
+  result.arm = [raw](const std::shared_ptr<detail::SelectWaitState>& state,
+                     std::size_t index) {
+    if (raw != nullptr) {
+      raw->ArmSelectRecv(state, index);
     }
   };
-  result.disarm = [channel](
+  result.disarm = [raw](
       const std::shared_ptr<detail::SelectWaitState>& state) {
-    if (channel) {
-      channel->DisarmSelect(state);
+    if (raw != nullptr) {
+      raw->DisarmSelect(state);
     }
   };
-  result.arm_checked = [channel](
+  result.arm_checked = [raw](
       const std::shared_ptr<detail::SelectWaitState>& state,
       std::size_t index) {
-    return !channel || channel->ArmSelectRecv(state, index);
+    return raw == nullptr || raw->ArmSelectRecv(state, index);
   };
   result.unsupported = !std::is_copy_constructible<T>::value;
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
         static_cast<const Channel<T, Cap>*>(key)->SelectLock();
       },
@@ -2883,22 +2886,23 @@ SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
         static_cast<const Channel<T, Cap>*>(key)->SelectUnlock();
       }};
   result.arm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state,
-                std::size_t index, bool* notify) {
-        if (!channel) {
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state,
+            std::size_t index, bool* notify) {
+        if (raw == nullptr) {
           return false;
         }
-        return channel->ArmSelectRecvLocked(state, index, notify);
+        return raw->ArmSelectRecvLocked(state, index, notify);
       };
   result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
       };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
+  result.notify_change = [raw] {
+    if (raw != nullptr) {
+      raw->NotifySelectChange();
     }
   };
+  result.keepalive = channel;
   return result;
 }
 
@@ -2915,9 +2919,11 @@ SelectCase RecvCase(const std::shared_ptr<Channel<T, Cap>>& channel) {
 template <typename T, std::size_t Cap>
 SelectCase SendCase(const std::shared_ptr<Channel<T, Cap>>& channel, T value) {
   auto shared_value = std::make_shared<T>(std::move(value));
+  Channel<T, Cap>* raw = channel.get();
+  const T* raw_value = shared_value.get();
   SelectCase result;
-  result.probe = [channel, shared_value] {
-    if (!channel) {
+  result.probe = [raw, raw_value] {
+    if (raw == nullptr) {
       SelectProbe probe;
       probe.ready = true;
       probe.status = ContextChannelStatus::kNil;
@@ -2931,7 +2937,7 @@ SelectCase SendCase(const std::shared_ptr<Channel<T, Cap>>& channel, T value) {
       probe.error = detail::ValueOperationError();
       return probe;
     } else {
-      const FastStatus status = channel->TrySend(*shared_value);
+      const FastStatus status = raw->TrySend(*raw_value);
       if (status == FastStatus::kWouldBlock) {
         return SelectProbe{};
       }
@@ -2952,32 +2958,37 @@ SelectCase SendCase(const std::shared_ptr<Channel<T, Cap>>& channel, T value) {
       return probe;
     }
   };
-  result.arm = [channel, shared_value](
+  result.arm = [raw, raw_value](
                    const std::shared_ptr<detail::SelectWaitState>& state,
                    std::size_t index) {
     if constexpr (std::is_copy_constructible<T>::value) {
-      if (channel) {
-        channel->ArmSelectSend(state, index, *shared_value);
+      if (raw != nullptr) {
+        raw->ArmSelectSend(state, index, *raw_value);
       }
+    } else {
+      (void)raw;
+      (void)raw_value;
+      (void)state;
+      (void)index;
     }
   };
-  result.disarm = [channel](
+  result.disarm = [raw](
       const std::shared_ptr<detail::SelectWaitState>& state) {
-    if (channel) {
-      channel->DisarmSelect(state);
+    if (raw != nullptr) {
+      raw->DisarmSelect(state);
     }
   };
-  result.arm_checked = [channel, shared_value](
+  result.arm_checked = [raw, raw_value](
       const std::shared_ptr<detail::SelectWaitState>& state,
       std::size_t index) {
     if constexpr (std::is_copy_constructible<T>::value) {
-      return !channel || channel->ArmSelectSend(state, index, *shared_value);
+      return raw == nullptr || raw->ArmSelectSend(state, index, *raw_value);
     }
     return true;
   };
   result.unsupported = !std::is_copy_constructible<T>::value;
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
         static_cast<const Channel<T, Cap>*>(key)->SelectLock();
       },
@@ -2985,26 +2996,30 @@ SelectCase SendCase(const std::shared_ptr<Channel<T, Cap>>& channel, T value) {
         static_cast<const Channel<T, Cap>*>(key)->SelectUnlock();
       }};
   result.arm_locked =
-      [channel, shared_value](const std::shared_ptr<detail::SelectWaitState>& state,
-                              std::size_t index, bool* notify) {
+      [raw, raw_value](const std::shared_ptr<detail::SelectWaitState>& state,
+                       std::size_t index, bool* notify) {
         if constexpr (std::is_copy_constructible<T>::value) {
-          if (!channel) {
+          if (raw == nullptr) {
             return false;
           }
-          return channel->ArmSelectSendLocked(state, index, *shared_value,
-                                              notify);
+          return raw->ArmSelectSendLocked(state, index, *raw_value, notify);
         }
         return true;
       };
   result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
       };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
+  result.notify_change = [raw] {
+    if (raw != nullptr) {
+      raw->NotifySelectChange();
     }
   };
+  auto keep =
+      std::make_shared<detail::SendCaseKeepalive<Channel<T, Cap>, T>>();
+  keep->channel = channel;
+  keep->value = shared_value;
+  result.keepalive = keep;
   return result;
 }
 

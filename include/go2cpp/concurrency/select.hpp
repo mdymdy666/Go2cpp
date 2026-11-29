@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -467,6 +468,14 @@ struct SelectCase;
 
 namespace detail {
 
+/// @brief SendCase 的生命周期锚点：同时持有 channel 与待发送值。
+///        发送分支的 probe/arm 只捕获这两个对象的裸指针。
+template <typename ChannelT, typename ValueT>
+struct SendCaseKeepalive {
+  std::shared_ptr<ChannelT> channel;
+  std::shared_ptr<ValueT> value;
+};
+
 // 一个 Select 调用的所有已挂起 case 共享此状态。通道操作在提交传输前必须
 // 先取得它，避免两个就绪通道同时选中同一个调用者。
 class SelectWaitState final {
@@ -625,6 +634,10 @@ struct SelectLockEntry {
 /// 为 noexcept，加锁过程不会抛异常留下「部分持锁」状态。
 class SelectLockSet {
  public:
+  /// @brief 栈上直接容纳的锁数量（常见 select 是 2–4 路，8 足够覆盖）。
+  ///        超过后走堆溢出，行为与旧实现一致。
+  static constexpr std::size_t kInlineCapacity = 8;
+
   SelectLockSet() = default;
   ~SelectLockSet() { Release(); }
   SelectLockSet(const SelectLockSet&) = delete;
@@ -632,30 +645,28 @@ class SelectLockSet {
 
   /// @brief 登记一个 channel 锁；空 entry（nil channel）被忽略。
   void Add(const SelectLockEntry& entry) {
-    if (entry) {
-      m_entries.push_back(entry);
+    if (!entry) {
+      return;
+    }
+    m_prepared = false;
+    if (m_inline_count < kInlineCapacity) {
+      m_inline[m_inline_count++] = entry;
+    } else {
+      m_overflow.push_back(entry);
     }
   }
 
   /// @brief 按 key 排序去重后依次加锁；重复调用是幂等的。
   void Acquire() {
-    if (m_entries.size() == m_locked) {
+    if (!m_prepared) {
+      Prepare();
+    }
+    if (m_locked == m_unique_count) {
       return;
     }
-    std::sort(m_entries.begin(), m_entries.end(),
-              [](const SelectLockEntry& lhs, const SelectLockEntry& rhs) {
-                // P2（core v2）：`const void*` 的 `<` 只是实现定义的全序，
-                // 标准不承诺跨对象比较；std::less 对指针给出严格全序。
-                return std::less<const void*>{}(lhs.key, rhs.key);
-              });
-    m_entries.erase(std::unique(m_entries.begin(), m_entries.end(),
-                                [](const SelectLockEntry& lhs,
-                                   const SelectLockEntry& rhs) {
-                                  return lhs.key == rhs.key;
-                                }),
-                    m_entries.end());
-    for (; m_locked < m_entries.size(); ++m_locked) {
-      m_entries[m_locked].lock(m_entries[m_locked].key);
+    for (; m_locked < m_unique_count; ++m_locked) {
+      const SelectLockEntry& entry = EntryAt(m_locked);
+      entry.lock(entry.key);
     }
   }
 
@@ -663,7 +674,8 @@ class SelectLockSet {
   void Release() noexcept {
     while (m_locked > 0) {
       --m_locked;
-      m_entries[m_locked].unlock(m_entries[m_locked].key);
+      const SelectLockEntry& entry = EntryAt(m_locked);
+      entry.unlock(entry.key);
     }
   }
 
@@ -671,11 +683,59 @@ class SelectLockSet {
   std::size_t LockedCount() const noexcept { return m_locked; }
 
   /// @brief 去重排序后的锁数量（调试与测试用）。
-  std::size_t Size() const { return m_entries.size(); }
+  std::size_t Size() const {
+    if (!m_prepared) {
+      const_cast<SelectLockSet*>(this)->Prepare();
+    }
+    return m_unique_count;
+  }
 
  private:
-  std::vector<SelectLockEntry> m_entries;
+  static bool Less(const SelectLockEntry& lhs, const SelectLockEntry& rhs) {
+    // P2（core v2）：`const void*` 的 `<` 只是实现定义的全序，
+    // 标准不承诺跨对象比较；std::less 对指针给出严格全序。
+    return std::less<const void*>{}(lhs.key, rhs.key);
+  }
+
+  static bool SameKey(const SelectLockEntry& lhs,
+                      const SelectLockEntry& rhs) {
+    return lhs.key == rhs.key;
+  }
+
+  const SelectLockEntry& EntryAt(std::size_t index) const {
+    return m_overflow.empty() ? m_inline[index] : m_heap[index];
+  }
+
+  /// @brief 排序 + 相邻去重（同一 channel 同时出现在两个 case 里时只留一项，
+  ///        ChannelSpinLock 不可重入）。内联路径不分配；只有 >8 路才用堆。
+  void Prepare() {
+    if (m_overflow.empty()) {
+      auto* first = m_inline.data();
+      auto* last = first + m_inline_count;
+      std::sort(first, last, Less);
+      last = std::unique(first, last, SameKey);
+      m_unique_count = static_cast<std::size_t>(last - first);
+    } else {
+      m_heap.clear();
+      m_heap.reserve(m_inline_count + m_overflow.size());
+      m_heap.insert(m_heap.end(), m_inline.begin(),
+                    m_inline.begin() + m_inline_count);
+      m_heap.insert(m_heap.end(), m_overflow.begin(), m_overflow.end());
+      std::sort(m_heap.begin(), m_heap.end(), Less);
+      m_heap.erase(std::unique(m_heap.begin(), m_heap.end(), SameKey),
+                   m_heap.end());
+      m_unique_count = m_heap.size();
+    }
+    m_prepared = true;
+  }
+
+  std::array<SelectLockEntry, kInlineCapacity> m_inline{};
+  std::size_t m_inline_count{0};
+  std::vector<SelectLockEntry> m_overflow;
+  std::vector<SelectLockEntry> m_heap;
+  std::size_t m_unique_count{0};
   std::size_t m_locked{0};
+  bool m_prepared{true};
 };
 
 }  // namespace detail
@@ -722,6 +782,12 @@ struct SelectCase {
       disarm_locked;
   // 锁外通知：arm_locked/disarm_locked 推进 generation 后由 Select 调用。
   std::function<void()> notify_change;
+  // 生命周期锚点：上面各 lambda 只捕获裸指针，对象存活由本字段统一保证。
+  // 旧实现每个 lambda 各自捕获 shared_ptr（非平凡可复制），libstdc++ 的
+  // std::function 会为每个捕获单独堆分配 —— 一次 RecvCase = 7 次 malloc，
+  // select2 快路径因此多付 ~30 次分配。改为「裸指针 + 单个锚点」后，
+  // 构造/拷贝 SelectCase 都不再分配（只增加一次引用计数）。
+  std::shared_ptr<void> keepalive;
 
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept {
@@ -820,16 +886,17 @@ struct SelectResult {
 /// @brief 构造 select 的接收分支。
 template <typename T>
 SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
+  ContextChannel<T>* raw = channel.get();
   SelectCase result{
-      [channel] {
-        if (!channel) {
+      [raw] {
+        if (raw == nullptr) {
           SelectProbe probe;
           probe.ready = true;
           probe.status = ContextChannelStatus::kNil;
           probe.error = ChannelNilError();
           return probe;
         }
-        auto value = channel->TryRecv();
+        auto value = raw->TryRecv();
         if (!value.ready) {
           return SelectProbe{};
         }
@@ -848,15 +915,15 @@ SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
         return probe;
       },
       false,
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state,
-                std::size_t index) {
-        if (channel) {
-          channel->ArmSelectRecv(state, index);
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state,
+            std::size_t index) {
+        if (raw != nullptr) {
+          raw->ArmSelectRecv(state, index);
         }
       },
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        if (channel) {
-          channel->DisarmSelect(state);
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        if (raw != nullptr) {
+          raw->DisarmSelect(state);
         }
       },
       {},
@@ -866,38 +933,38 @@ SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
       {},
       {},
       {}};
-  result.arm_checked = [channel](
+  result.arm_checked = [raw](
       const std::shared_ptr<detail::SelectWaitState>& state,
       std::size_t index) {
-    return !channel || channel->ArmSelectRecv(state, index);
+    return raw == nullptr || raw->ArmSelectRecv(state, index);
   };
-  // 锁集入口：key 用 channel 对象地址，函数指针在 Channel<T> 上实例化。
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
         static_cast<const ContextChannel<T>*>(key)->SelectLock();
       },
       [](const void* key) noexcept {
         static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
       }};
-  result.arm_locked = [channel](
+  result.arm_locked = [raw](
                           const std::shared_ptr<detail::SelectWaitState>& state,
                           std::size_t index, bool* notify) {
-    if (!channel) {
+    if (raw == nullptr) {
       return false;
     }
-    return channel->ArmSelectRecvLocked(state, index, notify);
+    return raw->ArmSelectRecvLocked(state, index, notify);
   };
   result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
       };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
+  result.notify_change = [raw] {
+    if (raw != nullptr) {
+      raw->NotifySelectChange();
     }
   };
   result.unsupported = !std::is_copy_constructible<T>::value;
+  result.keepalive = channel;
   return result;
 }
 /// @brief 构造 select 的发送分支。
@@ -905,8 +972,10 @@ template <typename T>
 SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
   // 失败的 probe 还要保留发送值，因此内建 select 只接受可复制 T。
   auto shared_value = std::make_shared<T>(std::move(value));
+  ContextChannel<T>* raw = channel.get();
+  const T* raw_value = shared_value.get();
   SelectCase result{
-      [channel, shared_value] {
+      [raw, raw_value] {
         if constexpr (!std::is_copy_constructible<T>::value) {
           SelectProbe probe;
           probe.ready = true;
@@ -914,14 +983,14 @@ SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
           probe.error = detail::ValueOperationError();
           return probe;
         } else {
-          if (!channel) {
+          if (raw == nullptr) {
             SelectProbe probe;
             probe.ready = true;
             probe.status = ContextChannelStatus::kNil;
             probe.error = ChannelNilError();
             return probe;
           }
-          auto send_result = channel->TrySend(*shared_value);
+          auto send_result = raw->TrySend(*raw_value);
           if (send_result.status == ContextChannelStatus::kWouldBlock) {
             return SelectProbe{};
           }
@@ -934,22 +1003,23 @@ SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
         }
       },
       false,
-      [channel, shared_value](
+      [raw, raw_value](
           const std::shared_ptr<detail::SelectWaitState>& state,
           std::size_t index) {
         if constexpr (std::is_copy_constructible<T>::value) {
-          if (channel) {
-            channel->ArmSelectSend(state, index, *shared_value);
+          if (raw != nullptr) {
+            raw->ArmSelectSend(state, index, *raw_value);
           }
         } else {
-          (void)channel;
+          (void)raw;
+          (void)raw_value;
           (void)state;
           (void)index;
         }
       },
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        if (channel) {
-          channel->DisarmSelect(state);
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        if (raw != nullptr) {
+          raw->DisarmSelect(state);
         }
       },
       {},
@@ -959,48 +1029,53 @@ SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
       {},
       {},
       {}};
-  result.arm_checked = [channel, shared_value](
+  result.arm_checked = [raw, raw_value](
       const std::shared_ptr<detail::SelectWaitState>& state,
       std::size_t index) {
     (void)state;
     (void)index;
     if constexpr (std::is_copy_constructible<T>::value) {
-      return !channel || channel->ArmSelectSend(state, index, *shared_value);
+      return raw == nullptr || raw->ArmSelectSend(state, index, *raw_value);
     }
     return true;
   };
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
       [](const void* key) noexcept {
         static_cast<const ContextChannel<T>*>(key)->SelectLock();
       },
       [](const void* key) noexcept {
         static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
       }};
-  result.arm_locked = [channel, shared_value](
+  result.arm_locked = [raw, raw_value](
                           const std::shared_ptr<detail::SelectWaitState>& state,
                           std::size_t index, bool* notify) {
     (void)state;
     (void)index;
     (void)notify;
     if constexpr (std::is_copy_constructible<T>::value) {
-      if (!channel) {
+      if (raw == nullptr) {
         return false;
       }
-      return channel->ArmSelectSendLocked(state, index, *shared_value, notify);
+      return raw->ArmSelectSendLocked(state, index, *raw_value, notify);
     }
     return true;
   };
   result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
+      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
+        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
       };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
+  result.notify_change = [raw] {
+    if (raw != nullptr) {
+      raw->NotifySelectChange();
     }
   };
   result.unsupported = !std::is_copy_constructible<T>::value;
+  auto keep = std::make_shared<
+      detail::SendCaseKeepalive<ContextChannel<T>, T>>();
+  keep->channel = channel;
+  keep->value = shared_value;
+  result.keepalive = keep;
   return result;
 }
 /// @brief 构造只接收视图上的 select 接收分支。
@@ -1293,6 +1368,38 @@ inline SelectCase AfterCase(ContextDuration timeout) {
   return AfterCase(detail::SaturatingDeadline(timeout));
 }
 
+namespace detail {
+/// @brief 非拥有、连续存放的一组 SelectCase（C++17 构建没有 std::span）。
+class SelectCaseView {
+ public:
+  SelectCaseView() noexcept = default;
+  SelectCaseView(const SelectCase* data, std::size_t count) noexcept
+      : m_data(data), m_count(count) {}
+
+  const SelectCase* begin() const noexcept { return m_data; }
+  const SelectCase* end() const noexcept { return m_data + m_count; }
+  const SelectCase& operator[](std::size_t index) const noexcept {
+    return m_data[index];
+  }
+  std::size_t size() const noexcept { return m_count; }
+  bool empty() const noexcept { return m_count == 0; }
+  const SelectCase* data() const noexcept { return m_data; }
+
+ private:
+  const SelectCase* m_data{nullptr};
+  std::size_t m_count{0};
+};
+
+/// @brief Select 的实现入口：直接消费调用方栈上的 case 数组，不复制。
+/// @note `std::initializer_list` 的元素本身就是调用方栈上的数组，因此
+///       `Select({...})` 走这里时**零拷贝、零分配**（旧实现会先构造一个
+///       `std::vector<SelectCase>`，把每个 case 的 10 个 std::function 全部
+///       拷贝一遍）。
+SelectResult SelectImpl(const SelectCase* cases, std::size_t count,
+                        const ContextPtr& context,
+                        std::optional<ContextDuration> timeout);
+}  // namespace detail
+
 // 执行多路 select。cases 是候选分支，context 可取消，timeout 是可选相对
 // 超时；返回选中下标、值和状态。没有就绪分支且无 default 时会等待。
 SelectResult Select(const std::vector<SelectCase>& cases,
@@ -1303,7 +1410,7 @@ SelectResult Select(const std::vector<SelectCase>& cases,
 inline SelectResult Select(std::initializer_list<SelectCase> cases,
                            const ContextPtr& context = {},
                            std::optional<ContextDuration> timeout = std::nullopt) {
-  return Select(std::vector<SelectCase>(cases), context, timeout);
+  return detail::SelectImpl(cases.begin(), cases.size(), context, timeout);
 }
 
 }  // namespace go2cpp
