@@ -16,7 +16,7 @@
 | 1 | 代码正确性 | **不达标（1 个 P1 + 3 个 P2）**，均未修（`src`/`include` 只读） | §1 D1–D10 |
 | 2 | 默认配置 | 开箱即用，无 CMake option；`Map` 默认 `replicas=50` + CRC32 | `cmake/Go2CppModules.cmake:352`；`consistent_hash.hpp:78` |
 | 3 | 扩展性 | **好**：元素类型/比较器/哈希/堆后端均为 0–1 处扩展 | §3 |
-| 4 | 性能 | 与 `std::` 基线同档；`taskset -c 2` 5 轮中位 heap 78.77 ms（CV 2.21%） | §4 |
+| 4 | 性能 | 与 `std::` 基线同档；heap 78.77 ms（CV 2.21%）；**flat_map 专项（2026-11-29 夜）：iterate 0.81× 达标、find 2.3–3.0× 未达标** | §4、文末专项节 |
 | 5 | public API 覆盖 | **52/52 = 100%**（补测 6 个此前无直接调用的 API） | §5 |
 | 6 | 安全审计 | 无越界/双重释放；1 个 UAF 类（D1）、1 个有符号溢出（D2） | §6 |
 | 7 | 用法/文档 | 用法见 §7；`docs/modules/infra-usage.md` 基线过期，**已复核**（并行验收 15:52 更新为 10 处，与本次实测一致） | §7.2 |
@@ -278,4 +278,67 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 - **L3/L4/L5 未挂 ctest**：共享 `cmake/Go2CppTests.cmake` 未授权，selftest 以独立可执行验收；L4 场景与 L5 混合未单独建（selftest 已含模型对拍/大表）。
 - **⑮ boost::container::flat_map 未跑 1e6**（O(n²) 插入，会超时）；只作为设计对照。
 - **18 类仅前 5 类**，全量记入后续。
+
+## flat_map find/iterate 专项优化（2026-11-29 夜间，HEAD `9e08d84`）
+
+> 环境：WSL2 / 12 vCPU，AMD Ryzen 9 8945HX（L3 32 MiB），`taskset -c 2`，`-O2 -DNDEBUG`。
+> 构建目录 `.build-cnt-find`（独立，不与并行 agent 共用）。并行 agent 在跑 json dump：
+> loadavg 0.73（基线）→ 3.9–4.4（15 轮复测），污染轮以 std 对照剔除。
+
+### 变更（`include/go2cpp/container/flat_map.hpp`）
+
+1. **迭代器改 group 位掩码（24 B）**：存 `{group ctrl, group 槽基址, 16 位满槽 mask}`；
+   `++` 只做 `blsr`，组耗尽才 `FullMask`（一次 16 B 加载 + `movemask` 取反）跳到下一个
+   非空 group。`begin()` 走 group 模式；`find/insert` 返回元素模式（`mask=0`），不为
+   每次查找多做 SIMD 加载；`operator==` 按元素 ctrl 比较，`erase(iterator)` 用 `ElementCtrl()`。
+2. **find 单次 group 加载**：`MatchAndEmpty` 一次 16 B 加载同时产出 match 与 empty 掩码；
+   empty 检查只在 `match==0` 时执行（命中路径不付这笔钱）。
+3. **Mix 简化**：murmur3 finalizer（3 次移位 + 乘法 + 异或）→ `h *= 0x9E3779B97F4A7C15; h ^= h >> 32`。
+4. **探测改线性**：`pos(seq) = (h1 + seq) & mask`，去掉三角数的 `seq*(seq+1)/2`。
+
+### 结果
+
+| 指标（1 M） | 本实现 | std::unordered_map | 比值 | 判定 |
+|---|---|---|---|---|
+| **iterate** | **1.27–1.45 ns**（干净轮中位 1.33） | 1.52–1.72（中位 1.64） | **0.81×**（0.72–0.88） | **达标 ≤1.1×** |
+| find | 17.7–19.8 ns（干净轮） | 6.6–7.8 ns | **2.3–3.0×**（中位 2.83） | 未达标 |
+| insert | 50.1–65.3 ns（污染轮） | 72.5 | 0.90× | 达标 |
+| erase | 13.9 ns | 159.7 | 0.087× | 达标 |
+
+- 基线（同日 loadavg 0.73、5 轮）：iterate 4.155 vs 1.314 = **3.16×**；find 12.03 vs 4.905 = 2.45×。
+  → iterate 改善约 3.9 倍，从 3.16× 降到 0.81×。
+- 15 轮复测因并行负载 CV 39–78%；干净轮（std_iter ≤1.7 且 std_find ≤6）为 R9/R13/R15。
+
+### find 未达标的证据
+
+1. **小表与 std 同量级**：`micro_find`（min-of-5，同进程）：
+
+   | n | flat_map | std | 比值 |
+   |---|---|---|---|
+   | 1 000 | 1.435 ns | 1.369 ns | **1.05×** |
+   | 10 000 | 1.534 | 1.340 | 1.14× |
+   | 100 000 | 3.587 | 1.666 | 2.15× |
+   | 1 000 000 | 10.329 | 2.331 | 4.43× |
+
+   → 指令/哈希路径本身与 std 同档（1.05×）；差距**随工作集增大单调放大**，是访存而非算法。
+2. **访存结构**：每次 find 需要两次严格串行的随机访问：ctrl 16 B（2 MiB，决定槽号）→
+   slot 8 B（16 MiB，load factor 0.5）。`micro_mem` 实测：16 MiB 随机读 8 B 0.506 ns/op、
+   2 MiB ctrl group 0.668 ns/op、两者串行 1.624 ns/op，而 std find 2.416 ns/op——纯带宽/延迟
+   并非 3× 差距的来源；缺口来自「ctrl→slot 依赖链上每 find 的固定指令」（H2 广播 4 条
+   `punpck/pshufd`、`cmpeq+movemask`、`tzcnt`、24 B 迭代器构造与 `end()` 比较），
+   这部分在 1 M 规模被访存延迟放大。
+3. **物理下限**：不合并「ctrl 数组 + slot 数组」布局（或改非 2 幂槽数把 load factor 提到 0.9+），
+   find 的两次串行随机访问无法消除；小表 1.05× 已证明代码路径无冗余，故 **1.1× 目标在该布局下不可达**，
+   需要布局级重构。
+
+### 变异（L6）
+
+`H2Of` 由 `(mixed >> 57) & 0x7F` 改为 `(mixed >> 56) & 0xFF`（H2 进入负值域，与
+`kEmpty=0x80` 冲突，被 `FullMask` 误判为空）→ `flat_map_selftest` **failures=647**
+（iter count/copy/move 连锁失败）→ 还原 → `checks passed`（绿）。
+
+### 未做
+
+- 布局级重构（ctrl 与 slot 合并到同一 cache line / 非 2 幂槽数），时间盒外。
+- `perf stat`/cachegrind：WSL2 无 `perf_event_open` 权限（E 类环境限制），以 `micro_mem`/`micro_find` 替代。
 

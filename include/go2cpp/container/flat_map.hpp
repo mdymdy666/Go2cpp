@@ -8,8 +8,9 @@
  *            满槽存 **H2**（hash 高位 7 bit，值域 0..127）、尾部 16 字节 `kSentinel=0xFF`；
  *          - **16 slot 分组**：`Group::Match(h2)` 用 SSE2 `cmpeq_epi8 + movemask`
  *            一次筛 16 个候选（无 SSE2 时退化为标量循环，语义一致）；
- *          - **三角数探测**：`pos(seq) = (h1 + seq*(seq+1)/2) & mask`，`mask = slots-1`
- *            且 `slots` 为 2 的幂；三角数模 2^k 是置换，保证探测覆盖所有分组；
+ *          - **线性探测**：`pos(seq) = (h1 + seq) & mask`，`mask = slots-1` 且
+ *            `slots` 为 2 的幂；每次前进 1 个槽，与 16 槽分组加载配合（同组 16 路
+ *            一次筛完），去掉了三角数乘法的每轮开销；
  *          - **尾部哨兵**：group 读取最多到 `slots+15`，ctrl 数组长 `slots+16`，
  *            末尾 16 字节全 `kSentinel`，因此加载永远不越界、迭代器 `++` 永不越界；
  *          - **负载因子 ≤ 7/8**（absl 口径），超过即 2× 扩容；`kDeleted` 占比 > 1/8
@@ -17,10 +18,12 @@
  *
  * ## 迭代器（零开销）
  *
- * `iterator` 只有两个指针 `{ctrl_t*, value_type*}`（16 字节），
- * `static_assert` 平凡可复制；`++` 是 `do { ++ctrl_; ++slot_; } while (*ctrl_ < 0 && *ctrl_ != flat_map_detail::kSentinel);`
- * —— 满槽的 H2 ≥ 0，`kEmpty/kDeleted/kSentinel` 均 < 0，故一条循环同时跳过空槽、
- * 墓碑与尾部哨兵，无需边界分支。`end()` 的 ctrl 指向第一个哨兵。
+ * `iterator` 24 字节：`{ctrl_t* ctrl, value_type* slot, std::uint32_t mask}`，
+ * `static_assert` 平凡可复制。`mask` 是当前 16 槽 group 的「满槽」位（SSE2 符号位
+ * `movemask` 取反，empty/deleted/sentinel 均为负自动排除），`++` 只做 `blsr`；组耗尽
+ * 才重载 16 字节并跳到下一个非空 group。`begin()` 用 group 模式；`find()/insert()`
+ * 返回元素模式（`mask=0`，`++` 退化为逐字节扫描），避免为每次查找多做一次 SIMD 加载；
+ * `end()` 的 ctrl 指向哨兵组。
  *
  * ## 与标准库/工业实现的差异（必须知道）
  *
