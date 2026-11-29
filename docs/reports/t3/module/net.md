@@ -246,3 +246,53 @@ g++ -std=c++17 -O2 -Wall -Wextra -I include tests/net/test_net_api_gaps.cpp \
   （`failures=1`）；还原后全绿。
 - **未做**：未新增网络协议编解码（`net` 模块只有模拟器/FEC/直方图），
   三场景复用 `SimulatedNetwork` 现有 API。
+
+## 9. 九阶段对齐核查（2026-11-30 S 级，HEAD `ae3126c`）
+
+> 本节由大任务 1 审计 S 级补写，只做**证据核对**：未构建、未跑 bench、未改 `src/net`/`include/go2cpp/net`。
+
+### 9.1 材料归属核查（关键）
+
+- `docs/research/net-industry.md`、`net-gap.md`、`net-roll2.md` 三份文件名虽为 `net-*`，正文的「现状对照」全部是
+  `src/network/http.cpp`（2104 行）与 `include/go2cpp/network/http.hpp`，差距项 N1–N7 也全部是 HTTP 解析/静态路径；
+  `module/network.md` §9 明确把这三份列为**本模块 network 的**阶段①②③产物。
+- 因此 `nine-stage-final-2026-11-30.md` 原第 24 行「net | N1 1.0624× | request_parse 247.53 ns」是 **network 数据错记到 net**；
+  `go2cpp::net`（fec_controller / reorder_histogram / simulated_network）**没有**九阶段滚动、**没有** 1.1× 同机对照。
+- 本文不认领该比值；N1 1.0624×（上轮）/ 1.0987×（最新）归 `module/network.md` §9/§10。九阶段总账据此把 net 从「7 达标」移出（改记 6 达标 + 2 微基准就绪）。
+
+### 9.2 net 可对齐九阶段的证据（均见本文件前文）
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| ① 调研真源码 | 🟡 部分 | 无 net 专属工业源码调研；三组件默认值与语义按 WebRTC 对应实现对照（§2），但未取 WebRTC 源码行号 |
+| ② 差距矩阵 | ✅ | §1 的 N1–N7 七项缺陷（2 个 P2 资源型 + 3 个 P2/P3 语义/UB），边界与影响已量化 |
+| ③ 二次滚动 | ⏸ 未做 | N1–N7 全记录不修（`src/net` 只读授权），无滚动轮次 |
+| ④ 架构改动 | ⏸ 未做 | 本模块 src 只读，无代码改动；§3 扩展性为分析而非实装 |
+| ⑤ 三件套① | 🟡 部分 | 架构 4/所有权表未画；objdump 未跑；L1–L6 见 9.3；18 类前 5 未建；变异已做 2 处 |
+
+### 9.3 L1–L6 现状
+
+| 层 | 状态 | 证据 |
+|---|---|---|
+| **L1** API + checks | ✅ | public API 43/43 直接覆盖（§5），`test_net_api_gaps.cpp` 110 checks；simulated 107,187 / fec 100 / reorder 117（HEAD `32f795f` 二进制） |
+| **L2** ≥1e6 | ✅ | FecController 1e6 次 **3.46 ns**（CV 0.95%）、ReorderHistogram 1e6 次 **5.74 ns**（CV 1.9%）、SimulatedNetwork 1e5 对 **73.53 ns**（CV 6.5%）（§4） |
+| **L3** 10 万固定种子 | ✅ | `test_simulated_network` 10 万条 trace + seed 20261108（§2 默认配置）；B 阶段 checks=108,352 含固定种子随机 |
+| **L4** ≥3 场景 | ✅ | 弱网直播（24 帧×30 分片、3% 丢包+抖动+乱序+限速）、30% 突发丢包恢复、协议/队列/带宽边界（§B 阶段补充） |
+| **L5** 混合 | ✅ | B2 ④ `TestMixedConcurrentDisconnect`：3 生产者 4,500 包 + 慢接收 + 内层断连，checks=107,200 / 0（§B2） |
+| **L6** 变异 | ✅（2 处） | ①删除 `++m_stats.dropped_transport` → 红；②场景 1 `loss_rate 0.03→0.0` → 红；均还原绿（§B2/§B 阶段补充） |
+
+### 9.4 未做（如实，每条给理由）
+
+| 项 | 状态 | 理由 |
+|---|---|---|
+| ⑤ objdump 指令数（fec/reorder/sim 三符号） | 未做 | 本次 S 级时间盒只做文档核对，未起构建 |
+| ⑥ cachegrind / L1-sim | 未做 | WSL2 `perf_event_paranoid=2` 无真 PMU；callgrind 未跑（可下轮补） |
+| ⑦ 18 类全表 | 未做 | 现只有 §1 七项缺陷的边界表，未按 18 类展开 |
+| ⑮ ≥2 库×5 维 | 未做 | net 无直接对应工业库（WebRTC FEC/重排为源码级对照，非可跑库）；simulated_network 无同类库，只能与裸语义对照 |
+| 1.1× 端到端比值 | 不适用 | 三组件是库内构件，无 CLI/服务端到端路径；只能给 ns/op 微基准 |
+
+### 9.5 结论
+
+- net **不满足**「D2 核心比值达标」；其价值证据是 L1–L6 齐备 + 微基准（3.46/5.74/73.5 ns），
+  与 `nine-stage-final` 的「6 达标」清单分离，**不得写成 15 项达标或 1.1× 达标**。
+- 若要补齐：objdump（0.5 h）→ ⑮ 用 WebRTC 模块源码级对照（2 h，需说明非运行时库）→ cachegrind（1 h）。

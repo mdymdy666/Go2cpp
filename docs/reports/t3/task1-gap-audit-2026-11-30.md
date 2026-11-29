@@ -3,7 +3,8 @@
 > 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse` 核对，不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`，开工 HEAD `4534ed0`；写作期间并行提交 `e4ab1c1`（container 交错槽否决）、`ae3126c`（本文件 112 行版被并行提交）、`be6ef87`（本报告终稿）。
 > 性质：**只读**；未构建、未跑测试/bench、未改代码/测试/矩阵。开工 `git status --short`：`M include/go2cpp/container/flat_map.hpp`（他人）+ 2 个未跟踪文件，未触碰。
 > 方法：只转引现有报告数字并保留其时点；口径冲突一律显式标注，不把「有测试/有 CV/有对照」当作「15 项全过」。
-> 结论：严格按三件套 15 项，**0/32 全过**（`three-piece-audit-2026-11-29.md:71`）；按九阶段/D2 口径，**7 达标 + 9 接近 + 16（标题）/18（列表）部分**（`nine-stage-final-2026-11-30.md:10-12`，但合计 34，见 R3）。**大任务 1 尚未验收通过**。
+> 结论：严格按三件套 15 项，**0/32 全过**（`three-piece-audit-2026-11-29.md:71`）；按九阶段/D2 口径，**7 达标 + 9 接近 + 16 部分**（`nine-stage-final-2026-11-30.md:10-12`，但合计 34，见 R3）。**大任务 1 尚未验收通过**。
+> **S 级执行（2026-11-30，HEAD `ae3126c` → `7ae9581`）**：R1/R2/R3/R10 已裁定关闭；R4–R6 旧值已在 TODO/终局报告同步；net/network 证据节见 `module/net.md` §9、`module/network.md` §12（net 无九阶段材料，1.0624× 系 network 错记，7 达标更正为 6）。
 
 ## ① 大任务 1 验收标准 checklist（逐条来源）
 
@@ -110,9 +111,9 @@
 
 | # | 模块/项 | 当前值 vs 标准 | 归因 | 成本 | 建议 | 证据 |
 |---|---|---|---|---|---|---|
-| M1 | **7 个达标模块证据链**（net 最重） | 见 2.2；net 无九阶段节，network 仅 N1 | B 证据不足 | M | 必须修：把九阶段数字写回各模块报告；net 补 §9、network 补 L3/L4/L5/⑮ | `net.md:211-224`；`network.md:670-674` |
+| M1 | **7 个达标模块证据链**（net 最重） | 见 2.2；**2026-11-30 核查**：net 无九阶段材料（`net-*` 三份研究实为 network），network 已有 §9/§10 两轮 | B 证据不足 | M | **net §9 已补（归属核查 + L1–L6 + 未做清单）；network §12 已补未做项复核**；剩余 L3/L4/L5/⑮ 归 M3 | `module/net.md` §9；`module/network.md` §12 |
 | M2 | **container find 100k/1M** | 2.13×/2.56× vs ≤1.1×；交错槽 4.93×/6.37× 已回退 | C 超线 / A 试过否决 | L | 必须修：交错槽已否决（`52e50b5`），需新单访问方案（9–16 B/槽）+ 变异 + 四档复测；16 B 可能超 L3 | `container.md:393-461`；`e4ab1c1`/`52e50b5` |
-| M3 | **network 非 N1 证据** | ⑩⑪⑫⑮ 未做 | A 未做 | M | 必须修：10 万 seed、3 场景、混合、libuv 运行时 5 维；否则「达标」只有单点 | `network.md:670-674` |
+| M3 | **network 非 N1 证据** | ⑩⑪⑫⑮ 未做 | A 未做 | M | 必须修：10 万 seed、3 场景、混合、libuv 运行时 5 维；否则「达标」只有单点 | `network.md:670-674`；2026-11-30 复核仍未跑，理由见 `network.md` §12 |
 | M4 | **tunnel B2 credit 窗口** | 无按流 WINDOW_UPDATE；TODO 判 P1 | A 未做 / D 等级冲突 | M | 必须修（按用户/TODO 的 P1）：至少加会话级排队上限 + 拒绝新 OPEN；同时复核 P1/P2 等级 | `todo:47`；`tunnel.md:455,527`（报告判 P2/不修） |
 | M5 | **裁剪同步 A4–A9 + A10 复验** | json/error 已提交、hash 已验未跟踪；余 6 个 standalone 未同步 | A 未做 | L | 必须修（用户明确入 TODO）：A4–A9 逐 standalone 同步 + ctest，A10 whole-archive 复验；A2 报告需先提交 | `todo:6-19`；`dfaf577`/`e65bbea`；split 报告 |
 | M6 | **15 项/矩阵分母口径裁定** | 31/32/33/36 四个分母；15 项 0/32 与「7 达标」混用 | D 标准误解 | S | 必须修：在终局报告固定分母（建议 33 行含 log）、明确「7 达标」是 D2 子项达标而非 15 项全过 | `30-module-matrix.md:1,47`；`three-piece-audit:71`；`nine-stage-final:10-12` |
@@ -136,16 +137,16 @@
 
 | # | 疑点 | 冲突 | 建议 |
 |---|---|---|---|
-| R1 | 指定文件 `docs/reports/t3/t3-module-4dim-gap.md` **不存在** | 最接近 `t2-module-4dim-gap.md` / `t2-4dim-final-2026-11-29.md` | 确认是否改名/记错；本审计用 T2 两文件替代 |
-| R2 | 模块分母 **31/32/33/35** | 矩阵标题 31、汇总 32、表体 33；`module/*.md` 35 个（含 kv/rpc-roll9） | 终局前固定为 33 行（32 模块 + log），kv 归 storage |
-| R3 | nine-stage **7+9+18=34** | media 同时列「达标」与「接近」；kv 与 storage 重复 | 重算唯一模块集；media 标「SRTP 子项达标、整模块接近」 |
-| R4 | container 3.53×/3.04× | 最新 1.03/1.13/2.13/2.56×、iterate 0.81×；交错槽 4.93/6.37× 已回退（`52e50b5`）；TODO B1/B2 仍旧值 | 以 `container.md:358-365,406-461` 为准，更新 TODO |
-| R5 | json dump 1.296× | 已 0.834–0.909×（`3d2dbd6`/`4534ed0`） | 关闭旧值；TODO B3 标完成 |
-| R6 | media jitter 1.793× | 已 0.513×/0.213×（`4c14c56`） | 关闭旧值；TODO B4 标完成 |
+| R1 | 指定文件 `docs/reports/t3/t3-module-4dim-gap.md` **不存在** | **已裁定（2026-11-30）**：以 `docs/reports/t3/t2-module-4dim-gap.md` 与 `docs/reports/t3/t2-4dim-final-2026-11-29.md` 为准；`t3-` 前缀为笔误，本审计 2.3 的转引即来自 T2 两文件 | ✅ 关闭 |
+| R2 | 模块分母 **31/32/33/36** | **已裁定**：固定 **33 行 = 32 模块 + log，kv 归 storage**；`30-module-matrix.md` 标题/注记/汇总与 `nine-stage-final` 注记已统一 | ✅ 关闭 |
+| R3 | nine-stage **7+9+18=34** | **已重算**：唯一模块集 33 = 5 整模块核心比值达标（hash/compress/storage/logging/network）+ 1 子项达标（media，整模块仍接近）+ 2 微基准就绪（net/p2p）+ 8 接近 + 17 部分；旧 34 重复 media/storage 且漏 p2p | ✅ 关闭 |
+| R4 | container 3.53×/3.04× | **已更新（2026-11-30）**：以 `container.md:358-365` 四档（1.02/1.15/2.13/2.56×）+ iterate **0.81×** 为准；TODO B1/B2 已改写 | ✅ 关闭 |
+| R5 | json dump 1.296× | **已更新**：低负载 **0.834×/0.909×**（常规 0.850×/0.899×，`json.md:505-555`；`3d2dbd6`/`4534ed0`）；TODO B3 标完成 | ✅ 关闭 |
+| R6 | media jitter 1.793× | **已更新**：同功能 **0.513×/0.213×**（`media.md:944-969`；`4c14c56`）；旧 1.793× 为非同功能对照，作废；TODO B4 标完成 | ✅ 关闭 |
 | R7 | tunnel 延迟 6.80 vs 1.44 ms | 是否同为公网/本地？4.7× 超 D2 | 先核口径（同机/同窗口）再判必须修或可接受 |
 | R8 | bento 帧/app 超线 | bento 2.61× vs T2 2.68/2.52×；app 1.947× 无对照基线条目 | 补 5 维表与同窗证据，再判 D2 |
 | R9 | storage「达标（有条件）」 | 同页 CV 11.06/17.85/7.24% 超 5%；best-of-5 是否算 ⑭ | 明确「best-of-N 仅作参考，不替换 5 轮 CV」 |
-| R10 | three-piece 0/32 vs 7 达标 | 前者按 15 项严格口径、后者按 D2 核心比值；**三套编号混用**：九阶段步骤①–⑤、三件套项①–⑮、nine-stage 的 ⑥⑦⑧⑨（其 ⑧⑨ 注为 example/bench，与三件套 ⑧=L1/⑨=L2 冲突） | 终局报告并列两口径并统一编号，禁止互相替代 |
+| R10 | three-piece 0/32 vs 7 达标 | **已裁定**：两套编号并列——九阶段①–⑤=步骤、三件套①–⑮=项；「7 达标」（更正后 6）仅指 D2 核心比值子项，≠15 项全过（严格 0/32）；`nine-stage-final` 顶部注记已写死 | ✅ 关闭 |
 | R11 | path 缺口 13、encoding 8.5 vs ~3、rpc 4 vs 2.5 | three-piece 表内 path 逐项≈2.0，13 疑笔误；nine-stage 与 three-piece 缺口值口径不同 | 统一按 15 项重算缺口值，path 修正 | `three-piece-audit:33`；`nine-stage-final:11` |
 
 ## ⑥ 建议的下一步顺序
