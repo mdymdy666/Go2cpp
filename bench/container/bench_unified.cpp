@@ -1,4 +1,5 @@
-// 统一入口（adaptive_map）四档 find A/B：unified vs std::unordered_map。
+// 统一入口 UnifiedMap（**= std::unordered_map 零包装别名**）四档 find A/B。
+// 期望：unified/std 四档比值恒为 1.0×（同一类型，确认无包装开销）。
 // 口径与 bench_robin_hood.cpp 一致：find（插入序，std 吃预取红利）、
 // findshuf（独立洗牌序，公平口径）、miss（未命中）。
 // 四档 1k/10k/100k/1M；每档每口径 20M 次查找。
@@ -58,7 +59,7 @@ const std::vector<int>& MissKeysFor(int n) {
 
 template <typename M>
 bool IsLarge(const M&) {
-    return false;  // 单后端后无 large 模式
+    return false;  // 别名与 std 相同，无 large 模式
 }
 
 template <typename Map>

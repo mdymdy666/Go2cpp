@@ -1,12 +1,13 @@
-// UnifiedMap 自检：**Boost FCA 单后端**（`fca_map` 别名）的全功能覆盖。
-// 覆盖：空表 / insert / 重复插入 / operator[] / insert_or_assign / try_emplace /
-//       find / contains / count / erase(key) / erase(iterator) / iterate / clear /
-//       reserve / rehash / 100k 大表 / 字符串 key / const 视图 / 与 std 随机对照。
+// UnifiedMap 自检：**std::unordered_map 零包装别名**（最终选择）的全功能覆盖。
+// 覆盖：空表 / insert / 重复插入 / operator[] / at / insert_or_assign / try_emplace /
+//       find / count / erase(key) / erase(iterator) / iterate / clear /
+//       reserve / rehash / bucket_count / 100k 大表 / 字符串 key / const 视图 /
+//       与 std 随机对照 / **rehash 后引用稳定**。
 //
 // 编译期锚点（变异时编译变红）：
-//   1) UnifiedMap<int,int> 必须等于 boost::unordered_flat_map<int,int,std::hash<int>,...>；
+//   1) UnifiedMap<int,int> 必须与 std::unordered_map<int,int,std::hash<int>,...> 同一类型；
 //   2) value_type = pair<const K,V>，迭代器 first 只读、second 可写；
-//   3) 不再存在阈值/双后端 API（`is_large_mode` 等已删除，见 unified_map.hpp 文档）。
+//   3) 不再引用 Boost / FCA / flat_map / robin_hood / F14 任一后端。
 //
 // 可复跑（真树根目录）：bash tests/container/run_unified_map_selftest.sh
 // 输出：`[unified] checks=<N> failures=0`。
@@ -17,11 +18,10 @@
 #include <random>
 #include <string>
 #include <type_traits>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-#include <boost/unordered/unordered_flat_map.hpp>
 
 #include "go2cpp/container/unified_map.hpp"
 
@@ -40,16 +40,28 @@ void Check(bool ok, const char* what) {
     }
 }
 
+// std::unordered_map 没有 CheckInvariants；测试侧做 O(n) 自洽检查。
+template <typename M>
+bool AllFindable(const M& m) {
+    std::size_t seen = 0;
+    for (const auto& kv : m) {
+        ++seen;
+        if (m.find(kv.first) == m.end()) {
+            return false;
+        }
+    }
+    return seen == m.size();
+}
+
 using IntMap = go2cpp::container::UnifiedMap<int, int>;
 using StrMap = go2cpp::container::UnifiedMap<std::string, std::string>;
 using U64Map = go2cpp::container::UnifiedMap<std::uint64_t, std::uint64_t>;
 
-// —— 变异锚点 1：单后端必须是 Boost FCA（改回 flat_map/robin/std 即编译失败）。
+// —— 变异锚点 1：UnifiedMap 必须就是 std::unordered_map（换成任何包装类即编译失败）。
 static_assert(
-    std::is_same_v<IntMap::map_type,
-                   boost::unordered_flat_map<int, int, std::hash<int>,
-                                             std::equal_to<int>>>,
-    "UnifiedMap must alias boost::unordered_flat_map (Boost FCA)");
+    std::is_same_v<IntMap,
+                   std::unordered_map<int, int, std::hash<int>, std::equal_to<int>>>,
+    "UnifiedMap must be an alias of std::unordered_map");
 // —— 变异锚点 2：value_type 的 key 是 const（标准语义）。
 static_assert(std::is_same_v<IntMap::value_type, std::pair<const int, int>>,
               "value_type must be pair<const K, V>");
@@ -67,7 +79,7 @@ void TestBasics() {
     Check(m.begin() == m.end(), "empty begin==end");
     Check(m.find(7) == m.end(), "empty find");
     Check(m.erase(7) == 0, "empty erase");
-    Check(!m.contains(7), "empty contains");
+    Check(m.count(7) == 0, "empty count");
 
     for (int i = 0; i < 1000; ++i) {
         auto r = m.insert({i, i * 2});
@@ -77,19 +89,27 @@ void TestBasics() {
     Check(m.size() == 1000, "size 1000");
     Check(m.load_factor() > 0.0F, "load factor");
     Check(m.max_load_factor() > 0.0F, "max load factor");
-    Check(m.capacity() >= 1000, "bucket count");
+    Check(m.bucket_count() >= 1000, "bucket count");
 
     auto dup = m.insert({5, 999});
     Check(!dup.second && dup.first->second == 10, "duplicate keeps old");
 
     Check(m.find(500) != m.end() && m.find(500)->second == 1000, "find value");
-    Check(m.contains(999) && !m.contains(1000), "contains");
+    Check(m.count(999) == 1 && m.count(1000) == 0, "count presence");
     Check(m.count(5) == 1 && m.count(100000) == 0, "count");
 
     m[2000] = 7;
     Check(m.size() == 1001 && m[2000] == 7, "operator[]");
     Check(m[3000] == 0, "operator[] default insert");
     Check(m.size() == 1002, "size after operator[]");
+    Check(m.at(2000) == 7, "at present");
+    bool at_threw = false;
+    try {
+        (void)m.at(999999);
+    } catch (const std::out_of_range&) {
+        at_threw = true;
+    }
+    Check(at_threw, "at missing throws");
     Check(m.erase(3000) == 1, "erase operator[] key");
 
     auto as = m.insert_or_assign(5, 55);
@@ -132,7 +152,7 @@ void TestBasics() {
     // reserve / rehash / clear。
     IntMap r;
     r.reserve(100000);
-    Check(r.capacity() >= 100000, "reserve bucket_count");
+    Check(r.bucket_count() >= 100000, "reserve bucket_count");
     for (int i = 0; i < 100000; ++i) r.insert({i, i});
     Check(r.size() == 100000, "reserve insert size");
     Check(r.load_factor() <= r.max_load_factor(), "load within max");
@@ -150,7 +170,7 @@ void TestLargeMode100k() {
     }
     Check(m.size() == 100000, "100k size");
     Check(m.load_factor() <= m.max_load_factor(), "100k load factor");
-    Check(m.capacity() >= m.size(), "100k bucket count");
+    Check(m.bucket_count() >= m.size(), "100k bucket count");
 
     std::uint64_t sum = 0;
     std::size_t count = 0;
@@ -204,34 +224,27 @@ void TestConstView() {
     Check(m.find(2)->second == 21, "writable value");
 }
 
-// 迭代器语义（任务「迭代器语义验证」）：类型锚点 + begin/end/cbegin/cend +
-// 前置/后置 ++ + operator* 的 pair<const K,V>& + 失效规则。
+// 迭代器语义：类型锚点 + begin/end/cbegin/cend + 前置/后置 ++ +
+// operator* 的 pair<const K,V>& + 失效规则。
 //
-// 失效规则以 Boost 1.83 **实现**为准（ASan 实测，详见 container.md「迭代器语义」）：
+// 失效规则以 C++ 标准（std::unordered_map）为准：
 //   - insert **不触发 rehash**：迭代器/引用均有效（本用例断言）；
-//   - insert 触发 rehash / `rehash()` / `reserve()`：**迭代器与引用全部失效**
-//     （FOA elements 连续数组，rehash 搬移元素并释放旧数组；解引用是 UB，
-//      故本用例只在 reserve 足够大的安全路径上断言有效，不做失效后仍可读的断言）；
-//   - `erase(it)` / `erase(key)`：实现为 `destroy_element + recover_slot`，不搬移
-//     其他元素 → 只失效被删元素，其余迭代器/引用有效（本用例断言）；
+//   - insert 触发 rehash / `rehash()` / `reserve()`：迭代器失效，但
+//     **引用与指针仍然有效**（node-based，node 不搬移；本用例在 UnifiedMap 上断言）；
+//   - `erase(it)` / `erase(key)`：只失效被删元素，其余迭代器/引用有效；
 //   - `clear()`：全部失效。
 //
-// 与 `std::unordered_map` 的差异（逐条）：
-//   | 操作 | Boost FOA（本封装） | std::unordered_map |
-//   |---|---|---|
-//   | insert 不触发 rehash | 不失效 | 不失效 |
-//   | insert 触发 rehash | **迭代器 + 引用都失效** | 迭代器失效，**引用/指针有效** |
-//   | rehash()/reserve() | **迭代器 + 引用都失效** | 迭代器失效，**引用/指针有效** |
-//   | erase(it)/erase(key) | 只失效被删元素（返回后继） | 只失效被删元素（返回后继） |
-//   故 FOA 在「rehash 后引用稳定性」上**弱于 std**：依赖该保证的 std 代码迁移到
-//   本封装会 UB，必须提前 `reserve(n)` 或 rehash 后重新取引用。
+// 与已否决后端的差异：Boost FOA / F14 / SwissTable 在 rehash 后会搬移元素，
+// 引用也失效——这正是 std 最终胜出的语义理由。
 void TestIteratorSemantics() {
     // ---- 编译期锚点：迭代器直接是 Boost 类型；*it 是 pair<const K,V>&；++ 返回引用 ----
-    static_assert(std::is_same_v<IntMap::iterator, IntMap::map_type::iterator>,
-                  "iterator must be the Boost iterator");
-    static_assert(std::is_same_v<IntMap::const_iterator,
-                                 IntMap::map_type::const_iterator>,
-                  "const_iterator must be the Boost const_iterator");
+    static_assert(
+        std::is_same_v<IntMap::iterator, std::unordered_map<int, int>::iterator>,
+        "iterator must be the std::unordered_map iterator");
+    static_assert(
+        std::is_same_v<IntMap::const_iterator,
+                       std::unordered_map<int, int>::const_iterator>,
+        "const_iterator must be the std::unordered_map const_iterator");
     static_assert(
         std::is_same_v<decltype(*std::declval<IntMap::iterator>()),
                        std::pair<const int, int>&>,
@@ -308,7 +321,7 @@ void TestIteratorSemantics() {
               "it erase(it) removes exactly one");
         Check(survivor->first == 40 && *survivor_ref == 40,
               "it erase(it) keeps other iterator/ref");
-        Check(h.CheckInvariants(), "it erase(it) invariants");
+        Check(AllFindable(h), "it erase(it) invariants");
     }
 
     // ---- erase(key)：其他迭代器有效；std 对照（两者都只失效被删元素）----
@@ -337,18 +350,26 @@ void TestIteratorSemantics() {
         Check(it->first == 7 && it->second == 7,
               "it insert w/o rehash keeps iterator");
         Check(ref == &h.find(7)->second, "it insert w/o rehash keeps ref");
-        Check(h.CheckInvariants(), "it insert w/o rehash invariants");
+        Check(AllFindable(h), "it insert w/o rehash invariants");
     }
 
-    // ---- std 对照：rehash 后引用/指针仍有效（node-based 的保证；FOA 无此保证）----
+    // ---- rehash 后引用/指针仍有效（std 的 node-based 保证；已否决的开放寻址后端没有）----
     {
-        std::unordered_map<int, int> s;
-        s.reserve(1000);
-        for (int i = 0; i < 100; ++i) s.insert({i, i});
-        auto it = s.find(7);
+        IntMap h;
+        h.reserve(1000);
+        for (int i = 0; i < 100; ++i) h.insert({i, i});
+        auto it = h.find(7);
         int* ref = &it->second;
-        s.rehash(100000);
-        Check(*ref == 7, "std rehash keeps ref (FOA does not)");
+        const int* cref = &h.find(8)->second;
+        h.rehash(100000);
+        Check(*ref == 7, "unified rehash keeps ref");
+        Check(*cref == 8, "unified rehash keeps const ref");
+        Check(&h.find(7)->second == ref, "unified rehash ref address stable");
+
+        std::unordered_map<int, int> s = h;  // 同一类型，语义必然一致
+        int* sref = &s.find(7)->second;
+        s.rehash(200000);
+        Check(*sref == 7, "std rehash keeps ref");
     }
 
     // ---- erase(it) 循环删全表：返回值必须推进，否则提前退出（变异靶）----
