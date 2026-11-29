@@ -254,3 +254,10 @@ GO2CPP_BENCH_IO_POLL_ROUNDS=15 taskset -c 2 /tmp/bench_io_libuv
 - **2 库（同窗口分核，200 ms×15 + 1 s×15）**：p50 **1.00× ✅**（7.6 vs 7.6，旧口径 1.15× 的差距消失）；p99 **0.62× ✅**（23.9 vs 38.6）；吞吐 0.66×（389,415 vs 589,435，libuv CV 7.97%）；ns/ev **1.59× ❌**（5,559 vs 3,500）；RSS **1.26× ❌**（4,992 vs 3,968 KB）；1 s 口径吞吐 0.63×、p99 2.63×、ns/ev 1.52×、RSS 1.26×。正确性均 exact=1。
 - **CV 未达 <5% 的归因**：① 写者侧已恒 ≥99%，慢轮全部对应消费侧被外部抢占（K 组 loadavg 1.27→1.38 时 r15 事件崩到 124,609，writer_pct 仍 102.0%）；② libuv 同窗口 CV 7.97%/7.03% 与 ours 同量级（共模）；③ WSL2 无 isolcpus/cgroup、`steal` 不暴露。**未用剔除首轮/挑轮次凑数**。
 - **物理下限（比值）**：吞吐/ns·ev 的 0.66×/1.59× 是 fiber 语义成本（每事件 epoll_wait→fiber park/resume→read→ET 重 arm，1 B 载荷摊不薄），要改需动 `src/network/io.cpp` 热路径；RSS +1,024 KB 是 16 fiber 栈 + P/M + `kEventBatch=1024` 数组 + 64 条带锁表的结构性常驻，本口径吞吐反低，**不能宣称「用内存换吞吐」**。详见 `docs/reports/t3/io-vs-libuv-2026-11-29.md`。
+
+### 9.12 热路径优化：ET 重 arm 改为零超时探测 + 公平性限流（2026-11-29 10:35，@ cd55273）
+
+- 改动（仅 src/network/io.cpp）：1) tickle() 只在新增更早 deadline 时打断（旧：任何 deadline 都写 eventfd）；2) pending_read 改粘性（事件唤醒 waiter 后不清）；3) register_wait 用它做零超时 poll 探测，命中直接 kReady 返回，免一次 EPOLL_CTL_MOD + 一次 park/resume；4) kFastWakeLimit=4 限流，达到后强制「入队 + MOD + park」并置 force_rearm（限流路径不探测，不置 force_rearm 会丢唤醒，实测算出 exact=0）。
+- 数字（5 轮、分核 c3/c2、200 ms）：ns/ev 5,559 降到 4,272.9（loadavg 0.53；复验 4,473.9 @0.73）；同窗口 libuv 4,129.6 / 3,515.0，比值 1.03x 达标 / 1.27x 未达；吞吐 0.66x 升到 0.96x；p50 0.61x、p99 0.67x 达标；RSS 4,864 vs 3,712 = 1.31x 未达（fiber 栈池，concurrency 只读）；exact=1。
+- 变异：kFastWakeLimit 4 改成 0，ns/ev 5,469.9 / 419,084 ev/s（红）；恢复 4 后 4,272.9 / 514,220（绿）。
+- 取舍：kFastWakeLimit=8 可达 ns/ev 3,964（0.96x、吞吐 1.00x），但 p99 69.6 us（2.02x）；取 4 保尾部延迟。

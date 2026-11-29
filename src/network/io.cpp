@@ -786,6 +786,8 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
         bool pending_read{false};
         /// @brief 同上，写方向。
         bool pending_write{false};
+        /// @brief 读方向连续「免 MOD/park 快速命中」次数；用于公平性限流。
+        std::uint32_t fast_wakes{0};
     };
 
     using DeadlineOrder = std::multimap<TimePoint, std::uint64_t>;
@@ -1054,6 +1056,10 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
             return {};
         }
         NodePtr node;
+        // 本轮是否新增了「早于已知最近截止」的定时器——只有这种新增才需要
+        // 打断可能正按旧截止时间睡眠的 poller；deadline 更晚时它睡醒后会
+        // 自己重算，无需 eventfd。
+        bool timer_advanced = false;
 
         // step3: 进入 fd 条带锁并二次校验代际；这是 close/dup2 与入队之间的第二个线性化点，防止旧代际回队列。
         int arm_error = 0;
@@ -1147,6 +1153,16 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                 bool consume_pending = event == IOEvent::kRead
                                            ? slot.pending_read
                                            : slot.pending_write;
+                // 公平性限流：连续快速命中达到上限后强制一次「入队 + MOD +
+                // park」，把 worker 让给其他 fiber。限流路径不做探测，因此
+                // 必须 force_rearm：缓冲区若有残留，只有 MOD 会让内核重新
+                // 检查并上报，否则 waiter 会永久 park。
+                if (consume_pending && event == IOEvent::kRead &&
+                    slot.fast_wakes >= kFastWakeLimit) {
+                    consume_pending = false;
+                    slot.fast_wakes = 0;
+                    slot.force_rearm = true;
+                }
                 bool pending_ready = consume_pending;
                 if (consume_pending) {
                     // pending 只是 epoll 的候选提示；FD 可能已被业务线程
@@ -1176,7 +1192,10 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                 }
                 if (consume_pending && pending_ready) {
                     if (event == IOEvent::kRead) {
-                        slot.pending_read = false;
+                        // 粘性 pending：本次探测命中说明缓冲区仍有数据，
+                        // 下一次 wait 应继续探测（否则会退回每事件一次 MOD）。
+                        slot.pending_read = true;
+                        ++slot.fast_wakes;
                     } else {
                         slot.pending_write = false;
                     }
@@ -1194,6 +1213,9 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
                     // 锁顺序：条带 -> 定时器。只有带 deadline 的等待走到这里，
                     // 普通 IO 等待不碰定时器锁。
                     std::lock_guard<std::mutex> timer_lock(m_timer_mutex);
+                    timer_advanced =
+                        m_deadline_order.empty() ||
+                        *deadline < m_deadline_order.begin()->first;
                     const auto order = m_deadline_order.emplace(*deadline, node->id);
                     m_timer_count.fetch_add(1, std::memory_order_release);
                     try {
@@ -1245,7 +1267,7 @@ struct IOManager::State : public std::enable_shared_from_this<State> {
         // 会正常唤醒 poller；无条件 tickle 只会把全部空闲 worker 踢醒再睡
         // 回去 —— 实测每请求 0.93 次 eventfd 写被放大成 10.9 次 epoll_wait
         // 返回和 10.9 次 eventfd read。
-        if (deadline.has_value()) {
+        if (timer_advanced) {
             tickle();
         }
         return node;
@@ -1773,9 +1795,11 @@ private:
             const bool write_ready = error_or_hup || (events & kWriteMask) != 0;
             if (read_ready && (interest & kReadMask) != 0) {
                 if (auto node = take_ready_locked(slot.readers)) {
-                    // readiness 已交给具体 waiter；不要把同一个事件
-                    // 留在 pending 位，避免下一次注册得到伪 ready。
-                    slot.pending_read = false;
+                    // readiness 已交给具体 waiter，但缓冲区可能仍有残留：ET
+                    // 不会为残留再发边沿。保留 pending_read，下一次 wait 先用
+                    // 零超时 poll 确认——命中即可免掉一次 MOD + park；未命中
+                    // 仍走原来的 MOD 重新 arm（安全路径不变）。
+                    slot.pending_read = true;
                     wake.push_back(std::move(node));
                 } else {
                     slot.pending_read = true;
@@ -2690,6 +2714,9 @@ private:
     // expire_timers() 因此分两阶段：先在 m_timer_mutex 内摘取到期节点，释放
     // 之后再逐条带处理，绝不反向嵌套。
     static constexpr std::size_t kSlotStripeCount = 64;
+    // 读方向「免 MOD/park 快速命中」的连续次数上限：达到后强制走一次
+    // 「入队 + MOD + park」，保证长期可读的 fd 不会独占 worker。
+    static constexpr std::uint32_t kFastWakeLimit = 4;
     // alignas(64) 让每条带独占 cacheline：不带对齐时 SlotStripe 约 112 字节，
     // 相邻条带的锁与 map 会共用 cacheline，一个条带的正常写就会 invalidate
     // 另一个条带正在持有的锁，实测会把每请求 CPU 抬高 2 倍以上。

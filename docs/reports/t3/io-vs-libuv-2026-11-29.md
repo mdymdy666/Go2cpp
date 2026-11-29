@@ -139,3 +139,31 @@ GO2CPP_BENCH_IO_POLL_ROUNDS=5 GO2CPP_BENCH_IO_POLL_WRITER_CPU=3 \
 - **未做**：① CV<5%（15 轮）——环境限制，已给共模对照与消费侧归因，未用「剔除首轮/挑窗口」凑数；② RSS/ns·ev ≤1.1×——需改 `src/network/io.cpp`（fiber 栈池/事件批）与 `src/concurrency`（只读范围，本任务未授权）；③ isolcpus/cgroup 独占核——WSL2 无权限；④ 平台级 `steal` 归因——WSL2 计数恒 0。
 - **风险**：E/F/G 组 loadavg 1.03–1.11，略高于 <1.0 门槛，且与 A–D 同一时段相邻（09:37:46–09:38:05），比值只作同窗口对照；`writer_pct>100%` 是 schedstat/wall 的 1–9% 虚拟化偏差，判据只用「≥90%」。
 - **下一步**：若要把 15 轮 CV 压到 <5%，在裸机 `isolcpus=2,3` 或独占 cgroup 下复跑本命令（bench 已支持，无需再改）；RSS/ns·ev 的 ≤1.1× 需另立任务改 io 热路径（`src/network/io.cpp` ET 重 arm 与 fiber 唤醒合并）。
+
+
+## 9. 热路径优化（2026-11-29 09:45–10:35，@ cd55273 + 工作区改动）
+
+改动仅 src/network/io.cpp（未改公共头、未改 include/go2cpp/concurrency/**、未改 bench/io/**）：
+
+1. tickle 条件化（register_wait 末尾）：旧实现「只要带 deadline 就 tickle()」，等于每次 WaitFor(5s) 都写一次 eventfd、把 poller 从 epoll_wait 踢醒再 drain。现在只在「新增 deadline 早于已知最近截止（或定时器表原本为空）」时打断——稳态下新 deadline 最晚，每事件 0 次 eventfd 写 + 0 次空转 epoll_wait 返回。
+2. 粘性 pending_read（process_event_locked）：事件把 waiter 唤醒后不再清 pending_read。缓冲区可能有残留，而 ET 已消费边沿、不会为残留重发；保留提示让下一次 register_wait 先做零超时 poll 探测。
+3. 探测替代 ET 重 arm：探测命中则直接 claim(kReady) 返回，免掉一次 EPOLL_CTL_MOD 与一次 park/resume；未命中则走原 MOD + park 安全路径（不变）。
+4. 公平性限流（kFastWakeLimit = 4 + force_rearm）：同一 fd 连续 4 次「免 park 命中」后强制一次「入队 + MOD + park」，把 worker 让给其他 fiber；该路径不做探测，因此必须置 force_rearm，否则缓冲区残留无人重新上报，waiter 永久 park（实测：漏掉这一步时 round 3 起 16 个 reader 全停、exact=0）。
+
+验证（sched_setaffinity 分核 writer c3 / worker c2、16 对 / 1 worker / 200 ms / 延迟 100 样本）：
+
+| 窗口 | loadavg | 5 轮中位 ev/s | CV | ns/ev | p50/p99 us | RSS KB | exact |
+|---|---|---|---|---|---|---|---|
+| A（主证） | 0.53 | 514,220 | 10.70% | 4,272.9 | 5.4 / 23.0 | 4,836 | 1 |
+| A2 复验 | 0.73 | 565,591 | 13.45% | 4,473.9 | 8.2 / 27.3 | 4,864 | 1 |
+| libuv@A | 0.49 | 538,505 | 1.83% | 4,129.6 | 8.8 / 34.4 | 3,712 | 1 |
+| libuv@A2 | 0.83 | 668,673 | 10.04% | 3,515.0 | 11.5 / 36.1 | 3,712 | 1 |
+
+- ns/ev：5,559 降到 4,273（-23%）；同窗口 libuv 4,130，比值 1.03x，达标（<=1.1x）。高载窗口 A2 为 4,474 vs 3,515 = 1.27x，未达标。两窗口都报，不以低的单独宣称。
+- 吞吐：0.66x 升到 0.96x（A）/ 0.85x（A2）；p50 0.61x/0.71x、p99 0.67x/0.76x，均保持达标。把 kFastWakeLimit 升到 8 时 ns/ev 更低（3,964、0.96x、吞吐 1.00x），但 p99 升到 69.6 us（2.02x），故取 4 兼顾尾部延迟。
+- RSS：4,864 vs 3,712 = 1.31x，未达标（旧口径 1.26x，未改善）。增量仍是 16 个 reader fiber 的栈（默认 64 KiB x N）+ P/M + 事件批数组；栈尺寸在 include/go2cpp/concurrency/**（本任务只读），src/network/io.cpp 没有可回收的常驻大缓冲。本任务没有把内存换成吞吐（吞吐靠调度路径提升），如实判定为 fiber 语义的结构性常驻成本。
+- A2 比值变差的机制：写者因消费者慢而更多 EAGAIN 空转，这部分 CPU 计入 ns/ev，于是「吞吐差 15%」被放大成「ns/ev 差 27%」；A 窗口两库吞吐接近，比值回到 1.03x。
+
+变异（红到绿）：kFastWakeLimit 4 改成 0（等价于禁用快速路径，回到每事件 MOD + park），3 轮中位 419,084 ev/s、ns/ev 5,469.9、p99 23.7、exact=1（红）；恢复 4 后 514,220 ev/s、ns/ev 4,272.9（绿）。变异点即优化点（快速路径开关），无无关断言。
+
+风险/未做：1) 尾部延迟与吞吐此消彼长（limit=8 时 p99 2.02x）；2) 高载窗口比值 1.27x，需裸机 isolcpus 与更长窗口复测；3) RSS 未达 <=1.1x，需改 concurrency 栈池（越权）；4) 仅 5 轮 x 2 窗口，CV 10-13% 大于 libuv 的 1.8-10%，主因是交替慢轮（446k/570k 交替），未做 15 轮。
