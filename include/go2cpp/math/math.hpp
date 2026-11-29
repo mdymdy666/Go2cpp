@@ -101,6 +101,7 @@
 #include "go2cpp/platform/compiler.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -574,6 +575,36 @@ inline double Min(double x, double y) noexcept {
     // step4: 常规比较。
     return x < y ? x : y;
 }
+
+/**
+ * @brief 批量 `Max`：`out[i] = Max(x[i], y[i])`，用于 1e6 级数组/样本归并。
+ *
+ * @details 语义与标量 `Max` **逐位一致**：先 `+Inf`、再 NaN、最后 `±0` 符号位，
+ *          常规比较用 `maxpd`/`vmaxpd`。分三层（不改标量 API）：
+ *            - AVX2（4 double/指令）：GCC/Clang 下用 `target("avx2")` 单独编译，
+ *              运行期 `__builtin_cpu_supports("avx2")` 检测；
+ *            - SSE2（2 double/指令）：x86_64 基线，无需运行期检测；
+ *            - 纯标量回退：非 x86 或未启用向量化时。
+ *          特殊值不靠分支，而是「掩码 + 选择」：`both_zero`/`nan`/`pinf` 三个
+ *          掩码依次覆盖，与标量实现的三步顺序完全相同。
+ *
+ * ## 边界与约定
+ * - `out` 可与 `x` 或 `y` 相同（逐元素读后写）；**不允许**与输入部分重叠。
+ * - `n == 0` 时不读写任何指针（允许传入 `nullptr`）。
+ * - NaN 返回平台 quiet NaN（与标量相同），不承诺 Go 的 payload `0x7FF8000000000001`。
+ *
+ * @param x 左操作数数组（长度 n）。
+ * @param y 右操作数数组（长度 n）。
+ * @param out 输出数组（长度 n，可与 x/y 别名）。
+ * @param n 元素个数。
+ */
+void MaxArray(const double* x, const double* y, double* out, std::size_t n) noexcept;
+
+/**
+ * @brief 批量 `Min`：`out[i] = Min(x[i], y[i])`；语义/别名约定同 `MaxArray`。
+ * @details 覆盖顺序为「先 `-Inf`、再 NaN、最后 `±0` 符号位 OR」，与标量 `Min` 一致。
+ */
+void MinArray(const double* x, const double* y, double* out, std::size_t n) noexcept;
 
 /// @copydoc Floor(double)
 inline double Floor(double x) noexcept { return std::floor(x); }

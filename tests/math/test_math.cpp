@@ -1177,6 +1177,77 @@ inline double LegacyReferenceMin(double x, double y) noexcept {
 /// `Sqrt` 的本地 inline 参照（同样一层 `std::sqrt` 转发）。
 inline double InlineReferenceSqrt(double x) noexcept { return std::sqrt(x); }
 
+/**
+ * @brief 阶段④ 批量接口检查：与标量逐位对拍 + 边界长度 + 原地写入。
+ *
+ * ## 步骤
+ * step1. 固定种子 42 生成 10 万对随机位模式（覆盖 NaN/±Inf/次正规/±0 的位空间）；
+ * step2. 前 121 对注入 11×11 特殊值组合（NaN/±Inf/±0/次正规/最大有限）；
+ * step3. `MaxArray`/`MinArray` 结果与标量 `Max`/`Min` 按位比较（NaN payload 也一致）；
+ * step4. n=0..17 覆盖 SSE2/AVX2 尾部与原地别名（out == x）。
+ */
+void RunArrayChecks() {
+    std::printf("[math][array] 批量 MaxArray/MinArray 逐位对拍\n");
+    constexpr std::size_t kCount = 100000;
+    std::vector<double> x(kCount);
+    std::vector<double> y(kCount);
+    std::vector<double> out(kCount);
+    std::mt19937_64 rng(42);  // 固定种子（L3 口径）
+    for (std::size_t i = 0; i < kCount; ++i) {
+        x[i] = m::Float64frombits(rng());
+        y[i] = m::Float64frombits(rng());
+    }
+    const double specials[] = {m::NaN(),        m::Inf(1),          m::Inf(-1),
+                               0.0,             -0.0,               m::SmallestNonzeroFloat64,
+                               -m::SmallestNonzeroFloat64,          m::MaxFloat64,
+                               -m::MaxFloat64,  1.0,                -1.0};
+    constexpr std::size_t kSpecialCount = sizeof(specials) / sizeof(specials[0]);
+    for (std::size_t i = 0; i < kSpecialCount; ++i) {
+        for (std::size_t j = 0; j < kSpecialCount; ++j) {
+            x[i * kSpecialCount + j] = specials[i];
+            y[i * kSpecialCount + j] = specials[j];
+        }
+    }
+    std::size_t max_mismatch = 0;
+    m::MaxArray(x.data(), y.data(), out.data(), kCount);
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (Bits(out[i]) != Bits(m::Max(x[i], y[i]))) {
+            ++max_mismatch;
+        }
+    }
+    std::size_t min_mismatch = 0;
+    m::MinArray(x.data(), y.data(), out.data(), kCount);
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (Bits(out[i]) != Bits(m::Min(x[i], y[i]))) {
+            ++min_mismatch;
+        }
+    }
+    std::printf("[math][array] 10 万对（含 %zu 特殊值组合）：max_mismatch=%zu min_mismatch=%zu\n",
+                kSpecialCount * kSpecialCount, max_mismatch, min_mismatch);
+    Check(max_mismatch == 0, "MaxArray bit-exact vs Max (100k)");
+    Check(min_mismatch == 0, "MinArray bit-exact vs Min (100k)");
+
+    std::size_t tail_failures = 0;
+    for (std::size_t n = 0; n <= 17; ++n) {
+        std::vector<double> tx(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(n));
+        std::vector<double> ty(y.begin(), y.begin() + static_cast<std::ptrdiff_t>(n));
+        std::vector<double> to(n, 0.0);
+        m::MaxArray(tx.data(), ty.data(), to.data(), n);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (Bits(to[i]) != Bits(m::Max(tx[i], ty[i]))) {
+                ++tail_failures;
+            }
+        }
+        m::MinArray(tx.data(), ty.data(), tx.data(), n);  // out == x（原地）
+        for (std::size_t i = 0; i < n; ++i) {
+            if (Bits(tx[i]) != Bits(m::Min(x[i], ty[i]))) {
+                ++tail_failures;
+            }
+        }
+    }
+    Check(tail_failures == 0, "MaxArray/MinArray: n=0..17 tail + in-place");
+}
+
 void RunBenchmarks() {
     std::printf("[math][bench] 压测：每项 1000 万次，输入预先随机生成（4096 个），"
                 "累加结果防止优化器删除\n");
@@ -1328,6 +1399,56 @@ void RunBenchmarks() {
     Check(sqrt_ratio > 0.0 && sqrt_ratio <= 1.5, "Sqrt vs std::sqrt: ns/op <= 1.5x");
     Check(exp_ratio > 0.0 && exp_ratio <= 1.5, "Exp vs std::exp: ns/op <= 1.5x");
     Check(log_ratio > 0.0 && log_ratio <= 1.5, "Log vs std::log: ns/op <= 1.5x");
+
+    // 阶段④ 批量接口基准：1e6 元素，MaxArray/MinArray vs 同语义逐元素标量循环。
+    // 标量循环就是业务当前写法（inline Max/Min 的 5 分支，GCC -O3 不向量化）；
+    // 比值 = 标量耗时 / 批量耗时，越大越好。7 轮取中位抗调度噪声。
+    {
+        constexpr std::size_t kArrayCount = 1000000;
+        std::vector<double> ax(kArrayCount);
+        std::vector<double> ay(kArrayCount);
+        std::vector<double> aout(kArrayCount);
+        std::mt19937_64 array_rng(0xA11CE5EEDULL);
+        std::uniform_real_distribution<double> array_dist(-1.0e6, 1.0e6);
+        for (std::size_t i = 0; i < kArrayCount; ++i) {
+            ax[i] = array_dist(array_rng);
+            ay[i] = array_dist(array_rng);
+        }
+        const auto time_elements = [&](auto&& fn) {
+            std::vector<double> samples;
+            samples.reserve(7);
+            for (int round = 0; round < 7; ++round) {
+                const auto start = std::chrono::steady_clock::now();
+                fn();
+                const auto stop = std::chrono::steady_clock::now();
+                samples.push_back(
+                    std::chrono::duration<double, std::nano>(stop - start).count() /
+                    static_cast<double>(kArrayCount));
+            }
+            std::sort(samples.begin(), samples.end());
+            return samples[samples.size() / 2];
+        };
+        const double scalar_max_ns = time_elements([&] {
+            for (std::size_t i = 0; i < kArrayCount; ++i) {
+                aout[i] = m::Max(ax[i], ay[i]);
+            }
+        });
+        const double array_max_ns = time_elements(
+            [&] { m::MaxArray(ax.data(), ay.data(), aout.data(), kArrayCount); });
+        const double scalar_min_ns = time_elements([&] {
+            for (std::size_t i = 0; i < kArrayCount; ++i) {
+                aout[i] = m::Min(ax[i], ay[i]);
+            }
+        });
+        const double array_min_ns = time_elements(
+            [&] { m::MinArray(ax.data(), ay.data(), aout.data(), kArrayCount); });
+        std::printf("[math][array] 1e6 元素（7 轮中位）：Max 标量 %.3f ns/元素 vs 批量 %.3f"
+                    "（%.2fx）；Min 标量 %.3f vs 批量 %.3f（%.2fx）；out[0]=%.1f\n",
+                    scalar_max_ns, array_max_ns, scalar_max_ns / array_max_ns, scalar_min_ns,
+                    array_min_ns, scalar_min_ns / array_min_ns, aout[0]);
+        Check(scalar_max_ns / array_max_ns >= 1.5, "MaxArray: >= 1.5x scalar loop");
+        Check(scalar_min_ns / array_min_ns >= 1.5, "MinArray: >= 1.5x scalar loop");
+    }
 }
 
 }  // namespace
@@ -1356,6 +1477,7 @@ int main() {
     RunConstantChecks();
     RunSemanticChecks();
     RunRandomComparisons();
+    RunArrayChecks();
 
     std::printf("[math][scenarios] 真实场景\n");
     ScenarioGeometry();

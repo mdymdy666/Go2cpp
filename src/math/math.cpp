@@ -45,6 +45,17 @@
 #include <cmath>
 #include <limits>
 
+// 批量 Max/Min 的向量内核（阶段④）：x86 上按 SSE2 基线编译，AVX2 用 target
+// attribute 单独编译（运行期检测），其他平台走纯标量回退。
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define GO2CPP_MATH_HAS_SSE2 1
+#endif
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define GO2CPP_MATH_HAS_AVX2 1
+#endif
+
 namespace go2cpp::math {
 
 namespace {
@@ -106,6 +117,170 @@ FrexpResult Frexp(double f) noexcept {
     int exp = 0;
     const double frac = std::frexp(f, &exp);
     return FrexpResult{frac, exp};
+}
+
+// ============================================================================
+// 批量 Max/Min（阶段④，2026-11-29）：SSE2/AVX2 内核 + 标量回退
+//
+// 语义约束：必须与标量 `Max`/`Min` 逐位一致，尤其
+//   - `Max(+Inf, NaN) = +Inf`（+Inf 优先于 NaN，所以 +Inf 掩码最后覆盖）；
+//   - `Max(+0, -0) = +0` / `Min(-0, +0) = -0`（双零时取符号位 AND/OR）；
+//   - NaN 返回 quiet NaN（payload 与标量相同的平台默认值）。
+// `maxpd`/`vmaxpd` 对相等返回第二操作数、对 NaN 返回第二操作数，因此不能单独
+// 使用：先用它们算常规值，再用三个掩码按上面顺序覆盖。
+// ============================================================================
+
+namespace {
+
+#if defined(GO2CPP_MATH_HAS_SSE2)
+/// SSE2 版 `Max` 内核（2 double），覆写顺序与标量 `Max` 相同。
+inline __m128d MaxKernelSse2(__m128d x, __m128d y) noexcept {
+    const __m128d pos_inf = _mm_set1_pd(std::numeric_limits<double>::infinity());
+    const __m128d zero = _mm_setzero_pd();
+    const __m128d both_zero = _mm_and_pd(_mm_cmpeq_pd(x, zero), _mm_cmpeq_pd(y, zero));
+    const __m128d bits_and =
+        _mm_castsi128_pd(_mm_and_si128(_mm_castpd_si128(x), _mm_castpd_si128(y)));
+    __m128d r = _mm_max_pd(x, y);
+    r = _mm_or_pd(_mm_and_pd(both_zero, bits_and), _mm_andnot_pd(both_zero, r));
+    const __m128d nan_mask = _mm_or_pd(_mm_cmpunord_pd(x, x), _mm_cmpunord_pd(y, y));
+    const __m128d qnan = _mm_set1_pd(std::numeric_limits<double>::quiet_NaN());
+    r = _mm_or_pd(_mm_and_pd(nan_mask, qnan), _mm_andnot_pd(nan_mask, r));
+    const __m128d pinf_mask =
+        _mm_or_pd(_mm_cmpeq_pd(x, pos_inf), _mm_cmpeq_pd(y, pos_inf));
+    r = _mm_or_pd(_mm_and_pd(pinf_mask, pos_inf), _mm_andnot_pd(pinf_mask, r));
+    return r;
+}
+
+/// SSE2 版 `Min` 内核（2 double），覆写顺序与标量 `Min` 相同。
+inline __m128d MinKernelSse2(__m128d x, __m128d y) noexcept {
+    const __m128d neg_inf = _mm_set1_pd(-std::numeric_limits<double>::infinity());
+    const __m128d zero = _mm_setzero_pd();
+    const __m128d both_zero = _mm_and_pd(_mm_cmpeq_pd(x, zero), _mm_cmpeq_pd(y, zero));
+    const __m128d bits_or =
+        _mm_castsi128_pd(_mm_or_si128(_mm_castpd_si128(x), _mm_castpd_si128(y)));
+    __m128d r = _mm_min_pd(x, y);
+    r = _mm_or_pd(_mm_and_pd(both_zero, bits_or), _mm_andnot_pd(both_zero, r));
+    const __m128d nan_mask = _mm_or_pd(_mm_cmpunord_pd(x, x), _mm_cmpunord_pd(y, y));
+    const __m128d qnan = _mm_set1_pd(std::numeric_limits<double>::quiet_NaN());
+    r = _mm_or_pd(_mm_and_pd(nan_mask, qnan), _mm_andnot_pd(nan_mask, r));
+    const __m128d ninf_mask =
+        _mm_or_pd(_mm_cmpeq_pd(x, neg_inf), _mm_cmpeq_pd(y, neg_inf));
+    r = _mm_or_pd(_mm_and_pd(ninf_mask, neg_inf), _mm_andnot_pd(ninf_mask, r));
+    return r;
+}
+#endif  // GO2CPP_MATH_HAS_SSE2
+
+#if defined(GO2CPP_MATH_HAS_AVX2)
+/// AVX2 版 `Max` 内核（4 double）。`target("avx2")` 只作用于本函数，不要求全项目 -mavx2。
+__attribute__((target("avx2"))) inline __m256d MaxKernelAvx2(__m256d x, __m256d y) noexcept {
+    const __m256d pos_inf = _mm256_set1_pd(std::numeric_limits<double>::infinity());
+    const __m256d zero = _mm256_setzero_pd();
+    const __m256d both_zero =
+        _mm256_and_pd(_mm256_cmp_pd(x, zero, _CMP_EQ_OQ), _mm256_cmp_pd(y, zero, _CMP_EQ_OQ));
+    const __m256d bits_and = _mm256_castsi256_pd(
+        _mm256_and_si256(_mm256_castpd_si256(x), _mm256_castpd_si256(y)));
+    __m256d r = _mm256_max_pd(x, y);
+    r = _mm256_or_pd(_mm256_and_pd(both_zero, bits_and), _mm256_andnot_pd(both_zero, r));
+    const __m256d nan_mask = _mm256_or_pd(_mm256_cmp_pd(x, x, _CMP_UNORD_Q),
+                                          _mm256_cmp_pd(y, y, _CMP_UNORD_Q));
+    const __m256d qnan = _mm256_set1_pd(std::numeric_limits<double>::quiet_NaN());
+    r = _mm256_or_pd(_mm256_and_pd(nan_mask, qnan), _mm256_andnot_pd(nan_mask, r));
+    const __m256d pinf_mask = _mm256_or_pd(_mm256_cmp_pd(x, pos_inf, _CMP_EQ_OQ),
+                                           _mm256_cmp_pd(y, pos_inf, _CMP_EQ_OQ));
+    r = _mm256_or_pd(_mm256_and_pd(pinf_mask, pos_inf), _mm256_andnot_pd(pinf_mask, r));
+    return r;
+}
+
+/// AVX2 版 `Min` 内核（4 double）。
+__attribute__((target("avx2"))) inline __m256d MinKernelAvx2(__m256d x, __m256d y) noexcept {
+    const __m256d neg_inf = _mm256_set1_pd(-std::numeric_limits<double>::infinity());
+    const __m256d zero = _mm256_setzero_pd();
+    const __m256d both_zero =
+        _mm256_and_pd(_mm256_cmp_pd(x, zero, _CMP_EQ_OQ), _mm256_cmp_pd(y, zero, _CMP_EQ_OQ));
+    const __m256d bits_or = _mm256_castsi256_pd(
+        _mm256_or_si256(_mm256_castpd_si256(x), _mm256_castpd_si256(y)));
+    __m256d r = _mm256_min_pd(x, y);
+    r = _mm256_or_pd(_mm256_and_pd(both_zero, bits_or), _mm256_andnot_pd(both_zero, r));
+    const __m256d nan_mask = _mm256_or_pd(_mm256_cmp_pd(x, x, _CMP_UNORD_Q),
+                                          _mm256_cmp_pd(y, y, _CMP_UNORD_Q));
+    const __m256d qnan = _mm256_set1_pd(std::numeric_limits<double>::quiet_NaN());
+    r = _mm256_or_pd(_mm256_and_pd(nan_mask, qnan), _mm256_andnot_pd(nan_mask, r));
+    const __m256d ninf_mask = _mm256_or_pd(_mm256_cmp_pd(x, neg_inf, _CMP_EQ_OQ),
+                                           _mm256_cmp_pd(y, neg_inf, _CMP_EQ_OQ));
+    r = _mm256_or_pd(_mm256_and_pd(ninf_mask, neg_inf), _mm256_andnot_pd(ninf_mask, r));
+    return r;
+}
+
+/// AVX2 遍历（调用前已确保 CPU 支持且 n ≥ 8），尾部交回标量。
+__attribute__((target("avx2"))) void MaxArrayAvx2(const double* x, const double* y, double* out,
+                                                  std::size_t n) noexcept {
+    std::size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        _mm256_storeu_pd(out + i,
+                         MaxKernelAvx2(_mm256_loadu_pd(x + i), _mm256_loadu_pd(y + i)));
+    }
+    for (; i < n; ++i) {
+        out[i] = Max(x[i], y[i]);
+    }
+}
+
+__attribute__((target("avx2"))) void MinArrayAvx2(const double* x, const double* y, double* out,
+                                                  std::size_t n) noexcept {
+    std::size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        _mm256_storeu_pd(out + i,
+                         MinKernelAvx2(_mm256_loadu_pd(x + i), _mm256_loadu_pd(y + i)));
+    }
+    for (; i < n; ++i) {
+        out[i] = Min(x[i], y[i]);
+    }
+}
+
+/// AVX2 运行期检测（首调用初始化；GCC/Clang 的 CPU 模型内建）。
+bool CpuHasAvx2() noexcept {
+    static const bool has = __builtin_cpu_supports("avx2") != 0;
+    return has;
+}
+#endif  // GO2CPP_MATH_HAS_AVX2
+
+}  // namespace
+
+void MaxArray(const double* x, const double* y, double* out, std::size_t n) noexcept {
+    std::size_t i = 0;
+#if defined(GO2CPP_MATH_HAS_AVX2)
+    if (n >= 8 && CpuHasAvx2()) {
+        MaxArrayAvx2(x, y, out, n);
+        return;
+    }
+#endif
+#if defined(GO2CPP_MATH_HAS_SSE2)
+    for (; i + 2 <= n; i += 2) {
+        _mm_storeu_pd(out + i,
+                      MaxKernelSse2(_mm_loadu_pd(x + i), _mm_loadu_pd(y + i)));
+    }
+#endif
+    for (; i < n; ++i) {
+        out[i] = Max(x[i], y[i]);
+    }
+}
+
+void MinArray(const double* x, const double* y, double* out, std::size_t n) noexcept {
+    std::size_t i = 0;
+#if defined(GO2CPP_MATH_HAS_AVX2)
+    if (n >= 8 && CpuHasAvx2()) {
+        MinArrayAvx2(x, y, out, n);
+        return;
+    }
+#endif
+#if defined(GO2CPP_MATH_HAS_SSE2)
+    for (; i + 2 <= n; i += 2) {
+        _mm_storeu_pd(out + i,
+                      MinKernelSse2(_mm_loadu_pd(x + i), _mm_loadu_pd(y + i)));
+    }
+#endif
+    for (; i < n; ++i) {
+        out[i] = Min(x[i], y[i]);
+    }
 }
 
 }  // namespace go2cpp::math
