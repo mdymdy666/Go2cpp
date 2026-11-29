@@ -1034,3 +1034,52 @@ erase 全档 0.07–0.22（FOA 的 `recover_slot` 无指针链维护）。**find
   （`it erase(it) returns successor`、`it erase(it) removes exactly one`、
   `it erase(it) loop erases all`、`erase all via iterator`）→ 还原 **181,627 checks / 0**（Release
   与 ASan+UBSan 两档均 0 failures、sanitizer 干净），文件 sha256 与变异前一致。
+
+## 自研 FCA 移植尝试（2026-11-29，`e27f413`）
+
+> 用户要求「彻底去掉 Boost 依赖」。按 Boost FCA 的「bitmask + 连续槽」布局自研
+> `include/go2cpp/container/fca_own.hpp`（16 槽/组 + `uint16_t` bitmask + 分组线性探测 +
+> backward-shift 删除 + 负载 0.8），**不包含任何第三方容器头文件**。
+> **结论：实现正确、无 Boost 依赖，但四档 findshuf 未达标（1.76× / 1.75× / 5.02× / 1.79×），
+> 因此 `unified_map` 后端保持 Boost，不切换。**
+
+### 自研实现要点
+
+- `Probe`：`home = MixHash(hash(k)) & (cap-1)`；组内用 `mask & (0xFFFF << off)` 的 `ctz`
+  逐个候选槽比较 key；`~mask` 找第一个空位即未命中；组满则环形进入下一组；
+- 迭代器 `(group, bits)`：`++` = `bits &= bits-1`，空组整段跳过；`erase(it)` 返回删除后的下一个；
+- 删除：清位 + backward-shift（hole 在 home→next 环形路径上才前移；遇到不可移动元素**不能
+  break**，必须继续扫描绕回区段）；
+- 扩容：容量为 2 的幂且是 16 的倍数，组数 = cap/16，负载 0.8。
+
+### 正确性证据
+
+- `tests/container/run_fca_own_selftest.sh`：Release + ASan/UBSan 两档均
+  **175,548 checks / 0 failures**；覆盖 API、迭代器（`erase(it)` 遍历删除、空表、range-for、
+  const 遍历）、`std::unordered_map` 模型对照 3 万步、`std::string` 非平凡 key/value、
+  拷贝/移动/swap、10 万扩容、backward-shift 20 轮随机删除压力；
+- 无 Boost：`grep -n "boost/" include/go2cpp/container/fca_own.hpp` = **0**；`nm -C` 产物
+  无 `boost::` 符号；编译命令只有 `-Iinclude`；
+- 开发期修掉两个真实缺陷（selftest 红 → 绿）：① `Probe` 组循环上限 `groups_` 不足——回绕后
+  还需再扫起始组 `[0, off)`，单组表插入第 17 个元素时覆盖槽 0；② backward-shift 遇到不可
+  移动元素时 `break`，导致绕回区段元素被空槽截断查找路径（`missing key=583`，in_table=1 但
+  probe path 提前遇空）。
+
+### 四档 A/B（`bench/container/run_fca_own_ab.sh`，5 轮中位，`taskset -c 2`，loadavg 1.18–1.30，同进程同窗口）
+
+| n | fca_own (ns) | std (ns) | fca/std | 目标 ≤1.1× |
+|---|---|---|---|---|
+| 1k | 2.37 | 1.35 | **1.759** | ❌ |
+| 10k | 2.70 | 1.54 | **1.754** | ❌ |
+| 100k | 12.70 | 2.53 | **5.021** | ❌ |
+| 1M | 27.31 | 15.23 | **1.794** | ❌ |
+
+### 判定：不切换后端
+
+- 四个档位全部未达标，100k 差距最大（5.0×）。自研布局每次 find 需要「组 mask 读取 + 组内
+  线性探测（0.8 负载平均约 3 次候选比较）」；std 的链式节点在小表全在 L1/L2 且各次 find
+  相互独立（内存级并行高），本实现的探测依赖链更长；
+- 按「不把失败写成通过」：**`unified_map.hpp` 保持 Boost FCA 单后端（`55aa26e` 状态）**，
+  `boost_backend.hpp` 保留；自研头文件独立存在（可编译、可测试、无 Boost），供后续继续优化；
+- 未做（本轮时间盒内不扩范围）：SwissTable 式 ctrl 字节 + SIMD 指纹过滤、闭地址紧凑节点池；
+  二者是继续压缩 100k/1M 差距的候选方向，但需重新做四档 A/B。
