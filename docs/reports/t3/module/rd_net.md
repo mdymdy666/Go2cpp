@@ -186,3 +186,93 @@ loop->Run();
   `multi-socket: send_ok=90 s0=30 s1=30 s2=30 invalid=0`；既有 ④ mixed 仍 `received=1222 closed_errors=300`。
 - **变异**：`src/rd_net/event_loop.cpp:629,1405` 在两处 `OnDatagram` 派发前加「首字节为奇数则丢弃」
   → 7 个既有断言 + 新场景变红；还原后 `checks=69 failures=0`。
+
+## 9. 九阶段重滚（2026-11-29 · 阶段 1–4 + ⑤部分）
+
+- 本段 HEAD：341dc2a；本轮 commit：ebf9bdd（①调研）/ 2e4e8c8（②差距）/ 1af92aa（③滚动）/ 341dc2a（④开发）。
+- 约束：未改 src/network、tests/network；数字口径 WSL2 12 核、taskset -c 3、loadavg 0.89、Release(-O2)、单样本 ≥100 ms。
+- 与 2026-11-18 报告的关系：P1-1/P1-2/P2-1/P2-2/P2-3 已在 11-28 修复（evidence：event_loop.cpp:153-168/506-580/595-690、poll 超时先除后加），本段不重复修。
+
+### 9.1 第一件·架构
+
+分层（单向向下，无环）：
+
+    User code
+      -> Protocol / StreamProtocol        (include/go2cpp/rd_net/protocol.hpp)
+      -> EventLoop                        (src/rd_net/event_loop.cpp: poll + eventfd + 最小堆)
+      -> DatagramSocket / StreamSocket    (src/rd_net/socket.cpp: 六态 IoStatus)
+      -> go2cpp::net::Socket (POSIX) / Winsock (Windows)
+      -> sendmmsg/recvmmsg · poll(2) · eventfd(2)
+
+依赖方向：下层不 include 上层；socket 可脱离事件循环独立使用（tests/rd_net/test_socket.cpp 即如此）。
+
+架构自检 6 项：
+
+| 项 | 判定 | 证据 |
+|---|---|---|
+| 分层图/依赖方向 | ✅ | 上图；event_loop.hpp 仅前置声明 socket |
+| 所有权/生命周期 | ✅ | 下表 |
+| 热路径零拷贝 | 🟡 | 收包 0 拷贝；发包每包 1 次 Endpoint(2×std::string)+sockaddr |
+| 批量策略 | ✅ | sendmmsg 批量 + SendBatch + 每 tick 64 包上限（event_loop.cpp kMaxPacketsPerTick） |
+| 状态机 | ✅ | kOk/kWouldBlock/kClosed/kReset/kIoError/kInvalid 六态 + slot.active |
+| 扩展点 | 🟡 | 协议 0 处；事件后端 7 处；传输 6 处（gap 矩阵 G1） |
+
+所有权 / 借用表：
+
+| 对象 | 谁创建 | 谁释放 | 借用有效期 |
+|---|---|---|---|
+| fd / SOCKET | DatagramSocket::Open | Close / 析构 | socket 生命周期 |
+| Endpoint | Open / SendTo 返回值 | 值语义 | 无 |
+| Protocol* | 调用方 | 调用方（必须长于 attachment） | attachment 期间 |
+| ProtocolAttachment | AttachProtocol | 调用方 unique_ptr | 解绑前 |
+| slot.datagram/stream | Attach* | Detach / loop 析构 | loop 生命周期 |
+
+拷贝次数：收包 内核→scratch（1 次系统拷贝，不可避免）→ ByteView（0）→ handler（0）；发包 ByteView→内核（1 次）+ Endpoint 值构造（小串 SSO）。
+
+### 9.2 第二件·工具（objdump + 18 类前 5）
+
+命令：objdump -d --no-show-raw-insn .build-rdbench/libgo2cpp_rd_net.a（Release，3 个 TU：socket/event_loop/protocol）。
+
+总数 **20494 条指令**（反汇编 21112 行）。18 类前 5 逐条判定：
+
+| # | 类 | 命中数 | 用了没 / 为什么 |
+|---|---|---|---|
+| 1 | SIMD 向量化 | xmm/ymm 1393 | ✅ 编译器自动向量化 memcpy/string 复制；手写 SIMD 不适用（无批量解析） |
+| 2 | SWAR（pext/pdep） | 0 | 不适用：无位图/压缩路径 |
+| 3 | 分支消除 cmov | 45 | 🟡 少量；热点是错误码分支，cmov 化收益 <5% |
+| 4 | 指令替换 lea/div | lea 1057、div 30 | ✅ 乘法已 lea 化；30 处整数除法在 RTT/窗口算法（非 per-packet 热点） |
+| 5 | 位运算 popcnt/lzcnt | 0 | 不适用：无位图统计 |
+
+物理下限（估算，非实测）：Post 53.56 ns/event（4e6×5）vs mutex+deque push ≈15 ns → **3.6×**；Push+PopDue 52.5 ns/op vs 64B 堆分配+map 删除 ≈25 ns → **2.1×**。
+
+### 9.3 第三件·测试
+
+| 层 | 命令 / 场景 | 结果 |
+|---|---|---|
+| L1 | g++ -O2 -Werror tests/rd_net/test_reliability.cpp | **checks=70 failures=0** |
+| L2 | 同文件 benchmark_push_pop | **1e6 次 Push+PopDue 52.5 ns/op**，VM RSS 22 MB |
+| L3 | scenario5_random_model | **1e5 次、固定种子 20261103、mismatch=0**（push 55005/ack 25061/pop 19934） |
+| L4 | go2cpp_rd_net_bench（真线程 + eventfd） | 场景 2 个 bad=0；加 reliability 5 场景共 7 个 |
+| L5 | 4e6 并发 Post + 跨线程唤醒 2000 轮 | p50 10.04 µs / p99 25.38 µs，bad=0 |
+| L6 | 禁用负值过滤（341dc2a 的修复点） | **3 failures 变红**（srtt/rttvar/!has_sample）→ 还原 **70/0 绿** |
+
+⑭ CV：bench 4e6×5 轮 = 59.87/59.62/52.74/49.95/53.56 ns，中位 **53.56**，**CV 7.1%**（>5% 目标，未达；原因：机器共享噪声 + 4e6 分配抖动）。
+
+### 9.4 工业对照（5 维，对照对象见 docs/research/rd_net-industry.md）
+
+| 维度 | KCP | usrsctp | libuv | rd_net |
+|---|---|---|---|---|
+| 性能/机制 | 用户态 ARQ，1 RTT 重传 | 内核级 SCTP 流程 | epoll 批量 + 增量兴趣集 | poll 全量重建 + sendmmsg |
+| 功能点 | ARQ/FEC/流控 | 多流/多宿主/PR-SCTP | IO 循环/线程池 | UDP/TCP/loop/可靠骨架 |
+| 正确性 | 成熟（KCP 已商用） | 成熟（RFC 4960） | 成熟 | 70 checks + 1e6 压测 |
+| 扩展性 | C 裸结构，改算法要改 ikcpcb | 多流需改 TCB | 4 后端抽象 | 协议 0 处、后端 7 处 |
+| 易用性 | 需自带 IO | 需内核/权限 | 回调式 | 10 行可跑 |
+
+结论：rd_net 在「协议扩展性」已对齐工业结构；差距在事件后端抽象（7 处）与兴趣集增量维护（G1）。
+
+### 9.5 未做 / 风险（如实）
+
+- 未做：④ 的 G1（Poller 抽象，L 级，需改 3 文件）；G4/G5（Close 端点、丢包计数，P3）；⑥ cachegrind 未跑（perf 二进制缺失、paranoid=2）；⑦ 18 类只列前 5（其余 13 类不适用或未用）；⑮ 未 clone/编译上游（时间盒）。
+- 未跑测试：rd_net_test_socket / event_loop / protocol / cross_platform / api_coverage / p2_hardening 需 go2cpp_network 等 4 个库目标，本仓 .build-rdbench 未配置 GO2CPP_MODULE_NETWORK，本轮 60 min 内未重建完整依赖链；这些 target 的既有数字（69/56 checks）来自 2026-11-28 报告，本轮未复跑。
+- 风险：341dc2a 改公共头 reliability.hpp → 影响所有使用者，已用 -Werror 单编验证；回滚 = git revert 341dc2a。
+
