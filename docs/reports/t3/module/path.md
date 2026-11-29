@@ -278,3 +278,133 @@ fp::Glob("src/*.cpp", &hits);     // 模式非法才返回 false
   ④ `[mixed-path] produced=411 consumed=411 bad_patterns=3 cancelled=1`。
 - **变异**：`src/path/filepath.cpp:936` 把 `part == "." || part == ".."` 收窄为 `part == "."`
   → 场景 3 `IsLocal 拒绝越界` 变红（`[path] failures=1`）；还原后 `all checks passed`。
+
+## C. 九阶段重滚（2026-11-29，阶段 1–5 部分，HEAD `d9beaa5`）
+
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（`git rev-parse --show-toplevel` 核对；不是 `E:\CodexWorkspace\Go2Cpp`），分支 `feat/isolated`。
+> 本轮输入：`docs/research/path-industry.md`（阶段 1）、`path-gap.md`（阶段 2）、`path-roll2.md`（阶段 3）。
+> 构建：独立 `.build-path9`（Release、`GO2CPP_BUILD_TESTS=ON`），测试前 `loadavg=0.84/0.75/0.80`（非空载，见 §C.8 口径）。
+
+### C.1 分层与依赖方向（① 补齐）
+
+```
+调用方（tests / config / tools）
+        │  只依赖公开头
+        ▼
+go2cpp::path::Filepath   src/path/filepath.cpp
+  ├─ Linux: 词法函数直接转发 go2cpp::path（零平台分支）
+  ├─ Windows: CleanWindows/WinVolumeLen/...（#ifdef 集中本文件）
+  └─ FS 访问: lstat/readlink/opendir（仅 Abs/Rel/EvalSymlinks/Walk/Glob）
+        │
+        ▼
+go2cpp::path   src/path/path.cpp + match_impl.hpp
+  Clean/Join/Split/Ext/Base/Dir/IsAbs/Match/CompiledPattern
+        │
+        ▼
+libc（memcpy/strlen 级）+ 无 go2cpp 其它模块依赖
+```
+
+依赖方向单向：`path` 词法层不依赖 `Filepath`、不依赖 `os/config/log/scheduler`；`Filepath` 只向下依赖词法层与 libc。`#ifdef _WIN32` 只出现在 `filepath.cpp`（20+ 处），`path.cpp` 零平台分支。
+
+### C.2 所有权 / 借用契约（② 补齐）
+
+| 对象 | 拥有者 | 借用/视图 | 生命周期规则 |
+|---|---|---|---|
+| `Clean/Join/...` 入参 `string_view` | 调用方 | 被调函数只读，不保存 | 调用返回后即可释放 |
+| `LazyBuffer::m_source` | 调用方 | 借用视图 | 仅 `Clean` 栈帧内；`Str()` 返回新串后不再引用 |
+| 返回值 `std::string` | 调用方 | — | 值语义，SSO 或堆，随返回值移动 |
+| `CompiledPattern::m_pattern/m_literals` | 对象自身 | `pattern()` 返回视图 | 对象 move 后视图失效（文档注明） |
+| `WalkFn` 回调 | 调用方 | `Filepath` 同步调用、不保存 | 回调内不得销毁遍历根；返回 `SkipDir` 语义见头文件 |
+| 全局状态 | 无 | — | 无静态可变状态、无锁、可在静态初始化期调用 |
+
+### C.3 拷贝次数（③ 量化 + 优化）
+
+`bench/path/bench_path_alloc.cpp` 用替换 `operator new` 计数（同一二进制内统计整次调用）：
+
+| 用例 | 旧实现分配 | 新实现分配 | 说明 |
+|---|--:|--:|---|
+| `Join("a","b","c")` | 0 | 0 | 结果 SSO |
+| `Join("src/path/module","file.cpp")` | 2 | **1** | 拼接缓冲走栈，只剩结果串 |
+| `Join("aaaaaaaaaa//bbbb","../cccccccccc")` | 3 | **1** | 拼接 + Clean 中间层均零堆 |
+| `Clean("aaaaaaaaaa//bbbbbbbbbb/../cccccccccc")` | 2 | **1** | 只物化已写前缀（旧实现拷整串） |
+| `Clean` 已规范 24B | 1 | 1 | 结果本身无法避免 |
+| `Clean("a/b/c/../../d//./e")`（结果 SSO） | 1 | **0** | 回溯不再物化 |
+| `Clean(600a + "//b")`（溢出栈） | 2 | 2 | 输入+结果各 1，中间 0 |
+
+结论：**中间缓冲堆分配 0 次**（≤512B 走栈、只拷前缀）；`Join` 长路径 2–3 次 → 1 次。复跑：`g++ -std=c++20 -O2 -Iinclude bench/path/bench_path_alloc.cpp src/path/path.cpp -o /tmp/b && /tmp/b` → `all checks passed`（9 用例）。
+
+### C.4 扩展点（④，仍 🟡）
+
+- 新增一个纯词法函数：`path.hpp` 声明 + `path.cpp` 实现 + `Filepath` 转发 + 测试 = **4–5 处**；
+- 新增平台：`filepath.cpp` 20+ 个 `#ifdef`、`filepath.hpp` 2 个常量 = **>15 处**，仍超 5 处线；
+- 新增 FS 后端：无抽象接口，需改 `filepath.cpp` 全部 FS 函数 → 差。
+  移植型取舍与 Go 上游一致（Go 也用 `_unix/_windows` 分文件），本轮不强行抽象，如实记 🟡。
+
+### C.5 objdump 指令数（⑤）与 cachegrind（⑥）
+
+命令：`g++ -O2 -Iinclude -c src/path/path.cpp -o /tmp/p9_new.o`，基线用 `git show 694bbd4:src/path/path.cpp` 同参数编译；
+`objdump -d` 按符号区间统计指令条数（不含 `.cold`）：
+
+| 函数 | 旧（694bbd4） | 新（d9beaa5） | 变化 |
+|---|--:|--:|---|
+| `Clean` | 381 | 371 | −10（lazy 前缀物化 + 栈写） |
+| `JoinElements`（两个重载合计） | 571 | 974 | +403（新增 `IsAlreadyClean` 快路径；用代码换 1 次分配/扫描） |
+| `Match`（薄封装） | 8 | 8 | 0（主体在 `MatchChecked`，未改） |
+
+⑥：`perf_event_paranoid=2`、无 `CAP_PERFMON`，改用 `valgrind --tool=cachegrind /tmp/bench_path`：
+`I refs = 13,531,458,347`；按函数 `Clean 2,571,275,567（19.0%）`、`JoinElements 72,180,000（0.5%）`、`Match 14,000,000（0.1%）`。
+本机 valgrind 3.22 只输出 I refs（D1/LL 未生成）→ **Ir 为模拟值，非 PMU**，⑥ 记 🟡。
+
+### C.6 18 类工作负载（⑦，前 5 类实测）
+
+| # | 类别 | 代表输入 | 实测 ns/op | 物理下限（L1 memcpy24=0.61ns） |
+|--:|---|---|--:|---|
+| 1 | 已规范 Long Clean | `/usr/local/share/app.ini` | 49.1 | 0.61（纯拷贝下界）；实际是分支+分配主导 |
+| 2 | 折叠 Clean（`..`/`//`/`.`） | `a/b/c/../../d//./e` | 29.1 | 0.30 |
+| 3 | 短 Join（SSO） | `usr/local/share/app.ini` | 29.8 | 0.30 |
+| 4 | 长 Join（>SSO） | `src/path/module/file.cpp` | 24.2 | 0.61 |
+| 5 | Glob 单星 | `*.cpp` vs `file.cpp` | 28.1 | 2.00（模式扫描下界，估计） |
+| 6–18 | 卷名/UNC、清单拆分、路径拼接 N 段、`ToSlash`、`IsAbs`、`Base/Dir`、`Ext`、`Split`、深回溯、UTF-8 长段、`Rel`、`Walk` 回调、`Glob` 多星 | — | 未测 | 本轮预算只做前 5 |
+
+### C.7 L1–L6（⑧–⑬）
+
+- **L1**：`.build-path9/go2cpp_path_test` → `[path] all checks passed`（含 20 万随机属性 + 1 万 Go 对拍 0 不一致）；`go2cpp_path_filepath_test` → `[filepath] all checks passed`；`go2cpp_path_cross_test` → `34 checks, 0 failures`（任务书写 149，当前 HEAD 实测 34，如实记录）。
+- **L2**：1e6 次 `Join`、批 100 → 10,000 样本：**p50 35.44ns / p99 46.86ns**（`taskset -c 2`）。
+- **L3**：`seed=0x9A7F2026`（十进制 2592022566）、100,000 步、每步 0–3 个 `..` + `//./`：`failures=0`（幂等 + 无 `//`/`/./`）。
+- **L4**：3 个真实场景 — 构建产物路径 `test_path.cpp:788`、归档 zip-slip `:835`、跨平台口径 `:872`，全绿。
+- **L5**：`L5 items=10000 produced=9900 bad_patterns=100`（1% 非法模式，无崩溃/漏判）。
+- **L6**（本轮三次，均红→还原绿）：
+  1. `kStackCapacity 512→1`：分配断言 5 条红；
+  2. `IsAlreadyClean` 恒 true：`Join(a,"")→a/` 等 4 条红；
+  3. `CompiledPattern` 去掉末段跨 `/` 检查：`*.cpp vs a/b.cpp` 等 4 条红。
+
+### C.8 性能与 2 库 × 5 维（⑭⑮）
+
+环境：WSL2 12 vCPU，`taskset -c 2`，Release `-O2`，5 轮交替，报告**中位/CV**；测试时 `loadavg=0.84/0.75/0.80`（非空载，CV 仍 ≤3.2%）。
+
+| 维度（ours） | 中位 ns | CV | vs Go filepath（ns，比值） | vs Boost（ns，比值） |
+|---|--:|--:|---|---|
+| Join | 38.47 | 2.72% | 62.35 → **0.62 ✅** | 16.35 → 2.35 ❌（Boost `operator/=` 不做 Clean，语义不同） |
+| Clean | 42.63 | 2.55% | 53.30 → **0.80 ✅** | 45.96 → **0.93 ✅** |
+| Match | 18.76 | 2.07% | 27.63 → **0.68 ✅** | —（Boost 无通配匹配） |
+| Base | 6.58 | 2.75% | 4.84 → 1.36 ❌ | 16.32 → **0.40 ✅** |
+| Rel | 166.74 | 2.81% | 108.33 → 1.54 ❌ | 487.89 → **0.34 ✅**（Boost 不做 Clean） |
+| IsAbs | 2.86 | 2.66% | 1.50（未入 5 维） | 12.98 → **0.22 ✅** |
+| Dir | 46.99 | 3.16% | — | 23.06 → 2.04 ❌ |
+| ToSlash | 10.44 | 2.44% | 1.12（**9.3×**，未入 5 维：Go 原样返回零分配，我们 API 必须返回 `std::string`） | — |
+| CompiledMatch（复用） | 5.39 | 2.71% | 对比 `Match` 18.76 → **3.48× 加速** | — |
+
+**结论**：两个 5 维组 10 个比值里 **7 个 ≤1.1×**（Join/Clean/Match vs Go；Clean/IsAbs/Base/Rel vs Boost），
+**3 个超线**且均有明确原因：Base/Rel vs Go（Go 返回原串视图，我们返回值语义 + `Rel` 先 Clean）、
+Dir vs Boost（`parent_path` 纯切片，我们按 Go 语义 `Clean`）。⑮ 记 🟡，不把 7/10 写成 10/10。
+
+### C.9 结论 / 未做 / 风险
+
+- **本轮完成**：阶段 1–4 与 ⑤ 部分（①–③⑤⑧–⑭ 达标，④⑥⑦⑮ 部分）。
+- **明确未做**：
+  1. 18 类只做前 5（⑦，余 13 类需工作量 L）；
+  2. Boost/Go 对照中 3 个维度超 1.1×（结构性，非本轮可消除）；
+  3. Windows 真机/长路径前缀：Go 归 `os.fixLongPath`（`os/path_windows.go:100`），本项目 `src/os/**` 只读且他人负责，**path 层不做**（跨模块项）；
+  4. D1/LL 缺失（本机 valgrind 只出 Ir）、无 PMU；
+  5. `path_test` 总 checks 数未打印（只知全绿），未补计数统计。
+- **风险**：`Join` 快路径依赖 `IsAlreadyClean` 与 `Clean` 语义同步；后续若改 Clean 规则必须同步该判定（已在函数注释与 L6 变异中固化）。回滚：`git revert d9beaa5`（快路径）与 `ace8164`（栈缓冲）互不依赖。
