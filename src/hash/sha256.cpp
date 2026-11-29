@@ -580,7 +580,15 @@ void Sha256::Sum(ByteSpan out) const {
     std::memcpy(out.data(), digest, kSize);
 }
 
-std::array<std::uint8_t, Sha256::kSize> Sha256::Digest(ByteSpan data) {
+namespace {
+
+/// @brief 一次性摘要的共用主体：单个消息 → `out[0, 32)`。
+///
+/// @details 与 `Sha256::Digest` 的历史实现等价，只改两处：
+///   - 填充缓冲按实际 `padded`（64 或 128）清零，不再无条件清 128 字节；
+///   - 输出写入调用方缓冲，供 `Digest`（栈数组）与 `DigestMany`（批量输出）复用。
+
+void DigestBytes(ByteSpan data, std::uint8_t* out) noexcept {
     std::uint32_t state[8];
     for (std::size_t i = 0; i < 8; ++i) {
         state[i] = kInitialState[i];
@@ -588,33 +596,56 @@ std::array<std::uint8_t, Sha256::kSize> Sha256::Digest(ByteSpan data) {
 
     const std::uint8_t* bytes = data.data();
     const std::size_t size = data.size();
-    const std::size_t full_blocks = size / kBlockSize;
+    const std::size_t full_blocks = size / Sha256::kBlockSize;
     if (full_blocks != 0) {
         CompressBlocks(state, bytes, full_blocks);
     }
 
     // 尾部：剩余字节 + 0x80 + 0 填充 + 64 位大端比特长度（FIPS 180-4 §5.1.1）。
-    const std::size_t remainder = size - full_blocks * kBlockSize;
-    std::uint8_t tail[128] = {};
+    const std::size_t remainder = size - full_blocks * Sha256::kBlockSize;
+    const std::size_t padded = remainder < 56 ? 64 : 128;
+    std::uint8_t tail[128];
+    std::memset(tail, 0, padded);
     if (remainder != 0) {
-        std::memcpy(tail, bytes + full_blocks * kBlockSize, remainder);
+        std::memcpy(tail, bytes + full_blocks * Sha256::kBlockSize, remainder);
     }
     tail[remainder] = 0x80u;
-    const std::size_t padded = remainder < 56 ? 64 : 128;
     const std::uint64_t bit_length = static_cast<std::uint64_t>(size) * 8u;
     for (std::size_t i = 0; i < 8; ++i) {
         tail[padded - 1 - i] = static_cast<std::uint8_t>(bit_length >> (8 * i));
     }
-    CompressBlocks(state, tail, padded / kBlockSize);
+    CompressBlocks(state, tail, padded / Sha256::kBlockSize);
 
-    std::array<std::uint8_t, kSize> out{};
     for (std::size_t i = 0; i < 8; ++i) {
         out[i * 4 + 0] = static_cast<std::uint8_t>(state[i] >> 24);
         out[i * 4 + 1] = static_cast<std::uint8_t>(state[i] >> 16);
         out[i * 4 + 2] = static_cast<std::uint8_t>(state[i] >> 8);
         out[i * 4 + 3] = static_cast<std::uint8_t>(state[i]);
     }
+}
+
+}  // namespace
+
+std::array<std::uint8_t, Sha256::kSize> Sha256::Digest(ByteSpan data) {
+    std::array<std::uint8_t, kSize> out{};
+    DigestBytes(data, out.data());
     return out;
+}
+
+void Sha256::DigestMany(const ByteSpan* inputs, std::size_t count,
+                        std::uint8_t* out) noexcept {
+    if (count == 0) {
+        return;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+#if GO2CPP_CC_GCC || GO2CPP_CC_CLANG
+        if (i + 2 < count) {
+            // 顺序流：提前 2 条消息（128 B）把下一批数据拉进 L1，掩盖填充/压缩延迟。
+            __builtin_prefetch(inputs[i + 2].data(), 0, 3);
+        }
+#endif
+        DigestBytes(inputs[i], out + i * kSize);
+    }
 }
 
 }  // namespace go2cpp::hash

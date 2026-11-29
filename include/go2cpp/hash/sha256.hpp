@@ -123,6 +123,34 @@ class Sha256 final : public Hash {
      */
     static std::array<std::uint8_t, kSize> Digest(ByteSpan data);
 
+    /**
+     * @brief 批量一次性摘要：对 `inputs[0, count)` 逐条计算，写入 `out` 的连续槽位。
+     *
+     * @param inputs [in] 消息视图数组，每条只读；数组与指向的数据都必须覆盖本调用。
+     *                `count == 0` 时允许为 `nullptr`。
+     * @param count [in] 消息条数；0 表示空批，直接返回。
+     * @param out [out] 输出缓冲，必须可写 `count * kSize` 字节；不得与任何输入重叠。
+     *
+     * @return 无返回值；第 i 条消息的 32 字节摘要写入 `out[i*kSize, (i+1)*kSize)`。
+     *
+     * ## 定位
+     * 批量入口：短消息（≤1 块）高频调用场景（ETag / `key_id` / 去重）用它，
+     * 一次调用摊掉 N 次外部函数调用与重复的填充缓冲初始化。与逐条调用
+     * `Digest` 的输出逐字节一致（`tests/hash/` 对拍）。违约（`out` 为空、
+     * 输入重叠）是未定义行为，本函数不做检查——与 `Digest` 的契约一致。
+     *
+     * ## 步骤
+     * step1. 空批直接返回（允许 `inputs == nullptr`）；
+     * step2. 逐条调用共用主体 `DigestBytes`，并预取后第 2 条消息的起始字节；
+     * step3. 摘要按 `kSize` 步长写入 `out`。
+     *
+     * ## 并发/失败语义
+     * - 无共享状态、无分配、`noexcept`；不同批可在不同线程并发调用；
+     * - 失败模式下不做部分写入的位置保证（违约即 UB，不会抛异常）。
+     */
+    static void DigestMany(const ByteSpan* inputs, std::size_t count,
+                           std::uint8_t* out) noexcept;
+
     /// @brief 当前进程是否启用 SHA-NI 硬件加速（CPUID 只探测一次）。
     /// @note 设置 `GO2CPP_HASH_DISABLE_SHA_NI` 环境变量可强制标量路径（测试用），
     ///       此时返回 false。
