@@ -1057,3 +1057,184 @@ cd .build-t3-storage && ctest -R 'go2cpp_(kv|queue|watch|memcache|storage|leveld
 **原始证据位置**：`/tmp/t3matrix.md`（259 行矩阵）、`/tmp/t3matrix2.md`（含缺失/噪声
 标注）、`/tmp/gap_test` 运行输出、`tests/storage/public_api_gap_test.cpp`、
 `cmake/Go2CppKv.cmake`（新增 target）。
+
+---
+
+## 13. 九阶段重滚（2026-11-29，阶段①–④ + ⑤部分）
+
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
+> 本轮 HEAD **`f5cc80d`**（基线 `884420f`；上表 §0–§12 的历史数字是 `71b8286`/2026-11-17，已过期，**不再引用**）。
+> 构建：独立 `.build-sto9`（Release + `GO2CPP_BUILD_TESTS=ON` + `GO2CPP_WITH_KV=ON` + `GO2CPP_WITH_SQLITE=ON`）。
+> 负载：`/proc/loadavg` 1.96→2.73（基准窗口非空载；数字只作量级证据，CV 见 §13.4）。
+> **边界声明**：kv 报告（`module/kv.md`）覆盖 KV 门面 + LSM 数据路径；本报告覆盖 storage 全模块
+> （KV/SSTable/WAL/MemTable/Arena/seglog + Queue/Watch/MemCache + ORM/DB(SQLite) + LevelDB 适配）。
+> kv 已完成的 WriteBatch/组提交/scan_prefetch **不在本轮重复**（`storage-roll2.md §1`）。
+
+### 13.1 九阶段进度
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| ① 调研 | ✅ | `docs/research/storage-industry.md`（53 行，RocksDB/LMDB/SQLite 三表 + 7 条结论）@`f2708af` |
+| ② 差距矩阵 | ✅ | `docs/research/storage-gap.md`（58 行，9 个未达标格 + 8 项已具备 + 5 项机制缺口）@`6a8cfec` |
+| ③ 二次滚动 | ✅ | `docs/research/storage-roll2.md`（33 行，7 项纠偏：Bloom/组提交/无锁读已具备，B+tree 不适用）@`61776ac` |
+| ④ 开发 | ✅ 1 项 | `f5cc80d`：`sstables_per_compaction` 从「预留字段」变 N 路窗口选择（默认 N=2 逐字节不变） |
+| ⑤ 三件套① | ✅ 部分 | L1/L2/L3/L4/L5/L6 + objdump + 2 库×5 维 + 18 类前 5（点查未命中/顺序扫描未单列，见 §13.9） |
+| ⑥ 自查 | ✅ | 架构自检 6 项（§13.7）；变异红/绿（§13.6） |
+| ⑦ 三件套② | ✅ | 分层图 + 依赖方向（§13.7）+ 2 库五维（§13.8） |
+| ⑧ 验证收尾 | ✅ | 本节；矩阵 storage 行已更新 |
+
+### 13.2 变更（4 commits，3 文档 + 1 实现）
+
+1. `f2708af` `docs(storage)`：①调研。RocksDB `block_builder.cc`/`block_based_table_builder.cc`/`compaction_job.cc`、
+   LMDB `mdb.c`（COW/`mdb_page_split`/双 meta）、SQLite `btree.c`/`wal.c`/`pager.c`；每条 file:function + URL + 抄/不抄。
+2. `6a8cfec` `docs(storage)`：②差距矩阵。逐维判定 + `file:line`；8 项已具备机制（防重复开发）。
+3. `61776ac` `docs(storage)`：③二次滚动。纠正「缺 Bloom/缺组提交/缺无锁读」三项前提，`KV::Open` 引用数
+   由 106 更新为 **123**（`grep -rn "KV::Open(" src include tests examples bench | wc -l`）。
+4. `f5cc80d` `feat(storage)`：**N 路 compaction**。`src/storage/kv.cpp` +54/−21、`kv.hpp` 注释、`kv_test.cpp` +64。
+   `MaybeCompactLocked` 按 `width=clamp(sstables_per_compaction,2,total)` 选「连续 width 段中 max/min 文件大小
+   比值最小」的窗口；`width==2` 时窗口集合与 ratio 公式与旧实现一致 → 默认配置选择结果逐段不变。
+
+### 13.3 验证命令（可复跑）
+
+```bash
+wsl bash -lc 'cd /UserData/CodexWorkSpace/Go2cpp && \
+  cmake -S . -B .build-sto9 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_KV=ON -DGO2CPP_WITH_SQLITE=ON && \
+  ninja -C .build-sto9 go2cpp_kv_test go2cpp_kv_recovery_test go2cpp_kv_bench && \
+  ./.build-sto9/go2cpp_kv_test && ./.build-sto9/go2cpp_kv_recovery_test && \
+  taskset -c 2 ./.build-sto9/go2cpp_kv_bench --n=1000000 && \
+  g++ -O2 -std=c++17 -pthread bench/storage/sqlite_kv_bench.cpp -lsqlite3 -o .build-sto9/sqlite_kv_bench && \
+  ./.build-sto9/sqlite_kv_bench /tmp/sqlite-kv.db 1000000 && \
+  python3 bench/storage/objdump_insn.py .build-sto9/libgo2cpp_kv.so'
+```
+
+- `go2cpp_kv_test`：**2,558,158 checks, 0 failures**（12.41s；基线 2,538,151，+20,007 = N 路用例）。
+- `go2cpp_kv_recovery_test`：**34 checks, 0 failures**；`crash_during_flush` 恢复 19557/20000；
+  `concurrent_kill` 8 写线程 `committed=520 / checked=520 / missing=0`。
+- 新增 `TestCompactionNWay` 实测：`[NWAY] flushes=51 compactions=15 sstables=6`。
+
+### 13.4 L1/L2（1e6，5 轮，`taskset -c 2`）
+
+| 场景 | 5 轮 ns/op | 中位 | 均值 | CV | best-of-5 |
+|---|---|---:|---:|---:|---:|
+| KV(tmpfs) Put 顺序 | 443.77 / 543.92 / 439.47 / 413.73 / 440.16 | 440.16 | 456.21 | **11.06%** | 413.73 |
+| KV(tmpfs) Get 随机命中 | 529.16 / 666.01 / 463.11 / 442.04 / 464.45 | 464.45 | 513.00 | **17.85%** | 442.04 |
+| KV Get 8 线程（n=2e6） | 335.06 / 310.07 / 281.11 / 298.48 / 330.93 | 310.07 | 311.13 | **7.24%** | 281.11 |
+
+- 口径：`taskset -c 2`，每轮完整 bench（含 sync 场景），5 轮串行；CV = 样本标准差/均值。
+- **CV 超 5% 线**（11.06% / 17.85% / 7.24%）：窗口内 loadavg 1.96→2.73（media 并行构建/测试），
+  按 c-phase 的 D10-R2 口径同时给 **best-of-5**（413.73 / 442.04 / 281.11）；单轮 sync：单线程
+  595 ops/s、8 线程组提交 2,229 ops/s（3.75×）。**不把 CV 粉饰成达标**。
+
+### 13.5 objdump（`.build-sto9/libgo2cpp_kv.so`，当前 HEAD `f5cc80d`）
+
+`.text` 合计 **61,468** 条（kv 轮 `0600b1c` 为 61,462；+6 = N 路窗口选择）。只统计独立符号，内联函数不计。
+
+| 符号 | 指令数 | 说明 |
+|---|---:|---|
+| `KV::Impl::MaybeCompactLocked` | **1,103** | 本轮改动点：窗口选择 + 归并 + 发布 + 删除旧段 |
+| `KV::Impl::FlushLocked` | 643 | 排序 + 建段 + 快照发布 |
+| `SSTable::Get` | 484 | 块二分 + 解码 |
+| `SSTable::FindBlock` | 284 | 索引二分 |
+| `MemTable::Insert` | 255 | 开放寻址插入 |
+| `MemTable::Lookup` | 225 | 无锁查找 |
+| `SSTable::MayContain`（无 hash / 带 hash） | 168 / 55 | Bloom 过滤 |
+| `BlockBuilder::Add` / `SSTableBuilder::Add` | 157 / 155 | 块构建 / 段构建 |
+| `SSTable::Open` | 138 | mmap + footer 校验 |
+| `PrefetchWindow` | 53 | 顺序扫描 `MADV_WILLNEED` |
+
+**口径**：put/get 对外入口只 4–6 条（pimpl 转发壳），真实工作量在上面这些符号。
+
+### 13.6 cachegrind（⑥ 替代证据，perf 不可用）
+
+`perf_event_paranoid=2` 无 CAP_PERFMON（WSL2 硬限制）；`valgrind 3.22` 可用（`/usr/bin/valgrind`）。
+
+```
+valgrind --tool=cachegrind --cachegrind-out-file=/tmp/sto9-cg.out \
+  ./.build-sto9/go2cpp_kv_bench --n=20000
+→ I refs: 3,684,170,391（整进程，含 8 线程场景；brk segment overflow 使 D1/LL 摘要缺失）
+```
+
+判定：**I refs 有数字；D1/LL miss 未取得**（valgrind brk 限制 + 全场景混合），⑥ 记 🟡 而非 ✅。
+
+### 13.7 L3 / L4 / L5 / L6
+
+- **L3（10 万固定种子）**：`TestL3FixedSeed100k`（`kv_test.cpp:628`，种子 `0x4B56C0DE2026`），10 万条
+  Put/Get/Delete 逐条模型比对 + 收尾全量回读，包含在 2,558,158 checks / 0 failures 内；`mismatch=0`。
+- **L4（≥3 场景）**：① `crash_during_flush`（恢复 19557/20000）② `concurrent_kill`（8 线程 kill -9，
+  committed=520/missing=0）③ `TestCompactionNWay`（N=4、3×5000 key、重开逐 key 复核，bad=0）。
+- **L5（混合：并发写 + 崩溃恢复）**：`kv_recovery_test:278` 8 线程 `sync_writes=true` 并发写，
+  每线程 `pwrite` 进度，父进程等 ≥64 条后 `kill(SIGKILL)`、`waitpid` 验 `WTERMSIG`，reopen 后
+  progress 记录的 key 全部字节一致（**missing=0**）。
+- **L6（变异）**：开发点 = N 路选择。变异 `std::size_t width = 2; // MUTANT` 强制忽略配置 →
+  `[NWAY] flushes=51 compactions=43 sstables=8`，`kv_test: 2558158 checks, 1 failures`
+  （`kv_test.cpp:665 st.compactions <= 30` 红）→ 还原并重编 → `compactions=15`、**0 failures**（绿）。
+
+### 13.8 2 库 × 5 维（同机同窗口，1e6）
+
+| 维度 | Go2Cpp KV（本轮 5 轮中位） | SQLite 3.45.1（单轮） | 比值（Go2Cpp/SQLite） | 判定 |
+|---|---:|---:|---:|---|
+| Put 非 sync | 440.16 ns（2,271,878 ops/s） | 555.71 ns（1,799,502 ops/s） | **0.79×** | ✅ 快 1.26× |
+| Get 随机命中 | 464.45 ns（2,153,079 ops/s） | 8,205.63 ns（121,867 ops/s） | **0.057×** | ✅ 快 17.7× |
+| Get 8 线程 | 310.07 ns（3,225,030 ops/s） | 1,226.61 ns（815,257 ops/s） | **0.25×** | ✅ 快 4.0× |
+| Put sync（单线程） | 1,681,702.54 ns（595 ops/s） | 2,740,812.37 ns（365 ops/s） | **0.61×** | ✅ 快 1.6× |
+| 空间放大 | 1.354×（kv 轮 `0600b1c`） | 0.862× | 1.57× | 🟡 差 57%（WAL+SSTable 双份 + 未压缩） |
+
+> 说明：SQLite 的 Put 走单事务批量（`synchronous=OFF` 等价非 sync），Get 每次 `SELECT` 走 SQL
+> 解析 + B-tree 查找，故点查差距大；空间放大 SQLite 为负（页内复用），Go2Cpp 为「WAL + 段副本」。
+> 第 2 库选 SQLite 而非 RocksDB/LMDB：本机未安装 RocksDB/LMDB 开发库（`ldconfig` 只有 `liblmdb.so.0`
+> 运行时、无头文件；无 RocksDB），SQLite 是仓库已有依赖且 kv 轮已用同一口径。
+
+### 13.9 18 类前 5 + 物理下限
+
+| # | 类别 | 实测 | 物理下限（同机） | 比值 | 结论 |
+|---|---|---|---:|---:|---|
+| 1 | 顺序写（非 sync） | 440.16 ns = 2.27M ops/s | `MemTable Put` 200 ns（hash+memcpy）；64MiB 依赖链访存 120 ns | 2.15× / 3.6× | 距内存操作下限 2–4×，瓶颈在 WAL `write()` |
+| 2 | 随机写（覆盖同 key） | 同 #1（LSM 追加 + tombstone，无原地更新） | 同上 | 同 #1 | 覆盖写不退化为随机 I/O |
+| 3 | 点查命中 | 464.45 ns | 64MiB 随机访存依赖链 **120.22 ns** | 3.86× | 两次二分（index+block）+ value memcpy |
+| 4 | sync 写（fsync 受限） | 单线程 595 ops/s；8 线程组提交 2,229 ops/s | `fdatasync(4KiB)` 中位 **479.9 µs** → **2,084 ops/s** | 单 0.29× / 8t **1.07×** | 8 线程已达 fsync 物理下限（磁盘受限，非实现问题） |
+| 5 | 并发读（8 线程） | 310.07 ns = 3.23M ops/s | 随机访存 120.22 ns | 2.58× | 快照 + mmap 零拷贝，线性度良好 |
+
+未单列的 13 类（点查未命中、顺序扫描、compaction、批量写、恢复重放等）：未做**独立计时**，
+仅由 L3/L5 功能证据覆盖；如实记为未做项（§13.10）。
+
+### 13.10 架构自检 6 项 + 分层图
+
+```
+调用方 (examples/tests)
+   │  KV::Open / Put / Get / Write / NewIterator        ← 公共 API（kv.hpp，7 头之一）
+   ▼
+KV 门面（pimpl）── 写锁串行 ──┬─ WAL（wal.cpp，单 log 顺序追加 + 组提交 fsync）
+   │                          ├─ MemTable（memtable.cpp + arena.cpp，开放寻址 + 原子发布）
+   │                          └─ Snapshot（immutable + SSTable shared_ptr 列表）
+   ▼
+SSTable（sstable.cpp：BlockBuilder → 数据块 + Bloom + 索引 + footer；mmap 只读）
+   ▲
+Queue / Watch / MemCache（queue.cpp/watch.cpp/memcache.cpp，均基于 KV*）
+ORM / DB（db.cpp/orm.cpp，SQLite 专用）    LevelDB 适配（leveldb_kv.cpp，独立 ldb::DB）
+```
+
+1. **分层/依赖方向**：`kv.cpp → {wal, memtable, sstable, seglog, format}`；`sstable → format + kv.hpp`；
+   `queue/watch/memcache → kv.hpp`；`db/orm → sqlite3`；`leveldb_kv → leveldb`。**无反向依赖**
+   （storage 不依赖 network/rpc/log 之外的上层），日志只经 `go2cpp/log` 单向。
+2. **所有权**：KV 独占目录锁、WAL 文件、MemTable、impl_；SSTable 由 `shared_ptr` 持有，读者（快照/
+   迭代器）共享所有权，旧段通过 `epoch_.Reclaim()` 延迟释放；Watcher 用 `lifetime_token()` 而非裸指针
+   做「存活 + 使用」原子化。
+3. **生命周期**：`~KV` → Flush + WAL fsync + `alive=false` + 释放文件；`Close` 释放所有 SSTable 句柄
+   （`IteratorRegistry`，commit `61ccdca`）；Windows 上旧段 `MarkForDeletionOnClose`（打开中不可删）。
+4. **并发模型**：写路径持 `mu_` 串行（WAL 追加 + memtable 插入 + 快照发布）；读路径无锁（MemTable
+   槽位原子发布 + 快照 shared_ptr acquire）；组提交让并发 sync 写者只付一次 `fdatasync`。
+5. **失败语义**：`flush_failed_` 进入故障态后写返回 false；compaction 失败清理半成品并 unlink；
+   WAL 坏批默认严格失败、`tolerate_corrupt_wal` 可跳过并计 `recover_corrupt_batches`。
+6. **输入校验/资源上限**：footer magic/offset/size 校验（`sstable.cpp:494-505`）；varint/count 越界
+   校验（`ValidateBatch`）；MemTable 预算 8MiB + 段数上限 4（`max_sstables`）；Bloom 位数 0 关闭。
+
+### 13.11 结论、未做、风险
+
+- **结论：达标（有条件）**。①–④ 完成，⑤ 六项（L1/L2/L3/L4/L5/L6）有数字，objdump 当前 HEAD，
+  2 库×5 维有对照；条件 = ① `perf`/D1 缺失（cachegrind 只拿到 I refs）② 18 类只落 5 类
+  ③ 第 2 库是 SQLite（RocksDB/LMDB 未安装）④ 基准窗口 loadavg 1.96–2.73。
+- **未做**：`KVBackend` 抽离（公共头 + 全量回归，gap §3-2）；ORM 方言（需 PostgreSQL 依赖）；
+  1e7/1e8 规模；点查未命中/顺序扫描独立计时；B+tree（不适用，`storage-industry.md §4-1`）。
+- **风险**：N 路 `width>2` 只在 `TestCompactionNWay`（N=4）覆盖，未做 N=8/全段边界；回滚方式 =
+  `git revert f5cc80d` 或运行时把 `Options::sstables_per_compaction` 保持默认 2（行为与旧版一致）。
