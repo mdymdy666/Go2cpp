@@ -389,3 +389,115 @@ g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude \
 > 本文档 §3-2 提到的 `go2cpp::reflect::kDecimalType` 残留表述已不适用：S3a 后 json 侧常量统一为
 > `go2cpp::json::core::kDecimalType`（=9）与 `go2cpp::json::k*Type`；`reflect::` 只保留在
 > `include/go2cpp/json/type_id.hpp` 适配层内部。验证见 `docs/reports/split/json-deps.md` §9（json 20/20 通过）。
+
+---
+
+# 九阶段重滚（阶段 1–4 + ⑤ 部分，2026-11-29）
+
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（不是旧副本），分支 `feat/isolated`，起点 HEAD `37ed83a`，本轮提交 `8c7ec50`/`507ac1d`/`60d652b`/`1de391f`。
+> 独立构建 `.build-json9`（Release，`GO2CPP_BUILD_TESTS=ON`），taskset -c 2，loadavg 0.62–0.98。
+
+## 11.1 ① 调研（`docs/research/json-industry.md`，8c7ec50）
+
+三库 file:function + URL + 抄/不抄：simdjson `json_structural_indexer.h`（64 B 分类+伪结构清除，不抄 padding/两阶段）、RapidJSON `reader.h:466/806`（in-situ 零拷贝，不抄递归）、nlohmann `json.hpp:97/4082`（SAX 分层，不抄每值堆分配）。结论：parse 已领先，dump 是唯一超线项，根因 `WriteString` 逐字节。
+
+## 11.2 ② 差距矩阵 / ③ 二次滚动（`json-gap.md`/`json-roll2.md`，507ac1d/60d652b）
+
+8 个未达标项重判：A 类 3（①⑤⑦）、B 类 3（②③⑥）、D 类 1（⑮）、🟡 1（⑫）。修正 rest24 两处误判：⑤ 是「根本没有」不是旧档；⑮ 是「2 库已有、5 维未成矩阵」。
+
+## 11.3 分层图与依赖方向（① 补图）
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ config.hpp（ParserConfig/Policy）  plugins.hpp（IAllocator/IJsonCodec）│
+└───────────────┬──────────────────────────────┬───────────────┘
+                │ 配置                          │ 插件
+        ┌───────▼────────┐            ┌────────▼────────┐
+        │ scan.hpp/scan.cpp│  AVX2 分类 │ sax.hpp（SAX/NDJSON）│
+        │ （结构索引，独立）│           └────────┬────────┘
+        └───────┬────────┘                     │
+        ┌───────▼──────────────┐               │
+        │ parser.hpp/.cpp       │◄──────────────┘ 共用 scanner_detail
+        │ BasicParser<Policy>   │
+        └───────┬──────────────┘
+                │ 写 arena
+        ┌───────▼──────────────┐        ┌──────────────┐
+        │ document.hpp（五池）   │◄───────│ value.hpp（句柄）│
+        └───────┬──────────────┘        └──────┬───────┘
+                │                              │
+        ┌───────▼──────────────────────────────▼───────┐
+        │ writer.cpp（迭代 Write，显式帧栈）             │
+        └──────────────────────────────────────────────┘
+```
+依赖方向：config/plugins → sax/scan（叶子）→ parser → document/value → writer；**无反向依赖**，scan 不被 parser 强制依赖（parser 自带 SSE2 `ScanPlainRun`，scan.cpp 供独立 API/测试）。
+
+## 11.4 所有权/借用契约（②）与拷贝计数（③）
+
+| 对象 | owner | borrower | 寿命/规则 | file:line |
+|---|---|---|---|---|
+| `Document` arena | Document | Node/Member/数组索引/Decimal | 析构归还；GrowPools 搬迁后旧指针失效 | document.hpp:568-611 |
+| `core::Text` | Document 字符串池 或 调用方输入 | `Value::AsText()` | `Borrow` 指向输入，输入必须活过 Document | text.hpp:55-81 |
+| `Value` | 不拥有 | Document | 弱句柄，Document 析构后失效 | value.hpp |
+| SAX 回调 view | 输入 或 parser scratch | `SaxHandler` | **仅回调内有效**（scratch 复用） | sax.hpp:35-38 |
+| `IAllocator` | 调用方 | Document | 必须比 Document 活得久，`SetAllocator` 仅解析前 | document.hpp:252-265 |
+
+| 路径 | 拷贝次数 | 证据 |
+|---|---:|---|
+| parse 无转义字符串 | **0**（借用输入） | parser.hpp:676-691 `Text::Borrow` |
+| parse 含转义字符串 | 1（解码入池） | parser.cpp:111 `ParseStringSlow` |
+| parse 对象键 | 0（`string_view` 视图） | parser.hpp:695-713 `ParseStringView` |
+| dump 字符串 | 1（写入输出缓冲，必要） | writer.cpp `WriteString` |
+
+## 11.5 objdump 指令数（⑤，HEAD `1de391f` 的 `libgo2cpp_json.so`）
+
+| 函数 | 指令数 |
+|---|---:|
+| `BasicParser<InlinePolicy>::ParseInternalBody<false,false>`（parse 主路径） | **1829** |
+| `Write(Value)` + 匿名 `WriteValue`（dump 主路径） | **636 + 699 = 1335** |
+| `Write(Document)`（入口） | 22 |
+| `Scanner::ParseStringSlow`（转义慢路径） | 413 |
+
+命令：`objdump -d --no-show-raw-insn -C .build-json9/base/libgo2cpp_json.so.0.9.0`（awk/python 分段计数）。**只有当前 HEAD 一组**（dump 优化已回退，无有效前后差异），故 ⑤ 仍记 🟡。
+
+## 11.6 三件套①验收（L1–L6）
+
+| 层 | 命令 | 结果 |
+|---|---|---|
+| L1 | `ctest --test-dir .build-json9 -R json_test` | **23/23 passed**，1.33 s |
+| L2 1e6 | `go2cpp_json_test_scenarios` | **1e6 parses 0.035 s（28,457,614 ops/s）failures=0** |
+| L3 10 万 | `go2cpp_json_test_cross_check` | **docs=100000 parsed_ok=100000 checks=230000 diffs=0** |
+| L4 场景 | scenarios B3-1..B3-4 + 23 测试 | 小对象/1MB/慢流/部分失败/4 线程 全 PASS |
+| L5 混合 | scenarios B3-4 | **4 threads + partial failures + 1MB + slow stream ok** |
+| L6 变异 | 本轮未做（见 §11.9） | 已有 2026-11-27 变异（parser.cpp:94 红 10→绿） |
+| NDJSON | `go2cpp_json_test_sax` | **100k 行 VmRSS 3968→3968 KiB（growth 0）** |
+
+## 11.7 18 类对照（前 5 类实测 + 物理下限）
+
+| # | 类 | 规模 | 实测 | 下限/说明 |
+|---|---|---|---:|---|
+| 1 | DOM parse 小文档 | 77 B | 62.71 ns（CV 0.98%） | 下限≈1 次 memcpy+栈帧，≈20 ns |
+| 2 | DOM parse 大文档 | 1,000,159 B | 1,215,604 ns | 4.06 cycles/B @3.5GHz；simdjson 理论 1–2 |
+| 3 | dump 小文档 | 77 B | 194.97 ns | 77 B 输出，≈1 store/B |
+| 4 | dump 大文档 | 1,000,159 B | 2,059,513 ns | 2.06 ns/B，物理下限 memcpy 0.05 ms |
+| 5 | NDJSON SAX | 100k 行 | 0 KiB 增长 | 内存下限=深度+单行 |
+
+其余 13 类（转义、Unicode、数字边界、错误族、深嵌套、并发、流式、Pointer、插件、Decimal、只读视图、反射、基准）留待下一轮，判 🟡。
+
+## 11.8 2 库 × 5 维（RapidJSON 1.1.0 / simdjson 3.6.4）
+
+| 维度 | go2cpp | RapidJSON | simdjson |
+|---|---|---|---|
+| parse 77 B | 62.71 ns | 186.86 ns（0.336×） | — |
+| parse 1 MB | 1,215,604 ns | 1,804,681 ns（0.674×） | 555–589 µs（历史 1.85× 慢） |
+| dump 77 B / 1 MB | 194.97 / 2,059,513 ns | 146.88 / 1,588,612 ns（1.327×/1.296× ❌） | 无 dump |
+| CV（5 轮） | 0.51–2.54% | 0.45–2.75% | 1.5–2.9%（历史） |
+| 指令数 | parse 1829 / dump 1335 | 未取（header-only 编入 bench） | 未取 |
+| 正确性 | 100k cross-check diffs=0 | 三方语义一致 | 三方语义一致 |
+
+结论：**parse 2 库均达标（快于 RapidJSON、慢于 simdjson 属架构差）**；dump 只对 RapidJSON 超线 1.296×。simdjson 本轮未重跑（历史数据标注），⑤ 维度未取，故 ⑮ 记 🟡。
+
+## 11.9 未做 / 风险 / 下一步
+
+- **未做**：dump 真正的指针缓冲重写（两次尝试变慢已回退，1.296× 未解决，仅给物理下限）；⑥ cachegrind 本轮未重跑；⑦ 18 类只做 5/18；⑮ simdjson 未本轮实测；L6 未本轮变异。
+- **风险**：dump 超 1.1× 会阻塞该模块「全达标」；重写 writer 需同步改 WriteNumber/WriteString 写出接口，回归面 23 测试。
+- **下一步（M，1 项）**：writer 内部改自定义 `char*` 缓冲（一次 reserve + 指针写 + 收尾 assign），目标 dump ≤1.15×，用同窗口 ABBA 5 轮验收。
