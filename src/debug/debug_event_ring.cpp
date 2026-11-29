@@ -1577,11 +1577,38 @@ struct ResourceRegistry {
     std::vector<ResourceInfo> entries; ///< 按 id 升序，含墓碑
     std::unordered_map<const void*, ResourceId> by_address; ///< 仅存活条目
     std::atomic<std::uint64_t> next_id{1};
+    /// 注册表版本：任何写操作在锁内递增（release）；读路径据此校验 TLS 缓存。
+    std::atomic<std::uint64_t> version{1};
     std::size_t dead_count{0}; ///< entries 中已注销条目数（受 mutex 保护）
 };
 
 /// owner 断言失败计数（只有 GO2CPP_DEBUG_OWNER_ASSERT 递增）。
 std::atomic<std::uint64_t> g_owner_violations{0};
+
+
+/// 地址 -> 资源 id 的线程本地直接映射缓存（8 项，无锁无分配）。
+///
+/// 命中条件：条目版本 == Registry().version。写操作（注册/注销/回收/重置）
+/// 在锁内递增 version，因此注销后的旧 id 不会长期命中；地址复用同样因版本
+/// 变化而失效。缓存只存 id，不存 ResourceInfo，避免悬垂字符串/指针。
+struct AddressCacheEntry {
+    std::uint64_t version{0};
+    const void* address{nullptr};
+    ResourceId id{0};
+    bool valid{false};
+};
+
+struct AddressCache {
+    AddressCacheEntry entries[8];
+};
+
+thread_local AddressCache t_address_cache;
+
+constexpr std::size_t kAddressCacheMask = 7;
+
+std::size_t AddressCacheSlot(const void* address) noexcept {
+    return (reinterpret_cast<std::uintptr_t>(address) >> 4) & kAddressCacheMask;
+}
 
 [[maybe_unused]] ResourceRegistry& Registry() {
     static ResourceRegistry* registry = new ResourceRegistry();
@@ -1737,6 +1764,7 @@ ResourceId RegisterResource(ResourceKind kind, const void* address,
                            }),
             registry.entries.end());
         registry.dead_count = 0;
+        registry.version.fetch_add(1, std::memory_order_release);
         if (registry.entries.size() >= kMaxResourceEntries) {
             return kInvalidResourceId;
         }
@@ -1757,6 +1785,7 @@ ResourceId RegisterResource(ResourceKind kind, const void* address,
     }
     registry.entries.push_back(info);
     registry.by_address[address] = id;
+    registry.version.fetch_add(1, std::memory_order_release);
     return id;
 #else
     (void)kind;
@@ -1785,6 +1814,7 @@ void UnregisterResource(ResourceId id) noexcept {
         entry.destroyed_ts_ns = NowNs();
         registry.by_address.erase(entry.address);
         ++registry.dead_count;
+        registry.version.fetch_add(1, std::memory_order_release);
         return;
     }
 #else
@@ -1811,6 +1841,7 @@ void UnregisterResourceByAddress(const void* address) noexcept {
             entry.destroyed_seq = EventRing::PublishedEvents();
             entry.destroyed_ts_ns = NowNs();
             ++registry.dead_count;
+        registry.version.fetch_add(1, std::memory_order_release);
             break;
         }
     }
@@ -1871,9 +1902,26 @@ ResourceId FindResourceByAddress(const void* address) noexcept {
         return kInvalidResourceId;
     }
     ResourceRegistry& registry = Registry();
-    std::shared_lock<std::shared_mutex> lock(registry.mutex);
-    const auto it = registry.by_address.find(address);
-    return it == registry.by_address.end() ? kInvalidResourceId : it->second;
+    const std::uint64_t version =
+        registry.version.load(std::memory_order_acquire);
+    AddressCacheEntry& slot =
+        t_address_cache.entries[AddressCacheSlot(address)];
+    if (slot.valid && slot.version == version && slot.address == address) {
+        return slot.id;
+    }
+    ResourceId id = kInvalidResourceId;
+    {
+        std::shared_lock<std::shared_mutex> lock(registry.mutex);
+        const auto it = registry.by_address.find(address);
+        if (it != registry.by_address.end()) {
+            id = it->second;
+        }
+    }
+    slot.version = version;
+    slot.address = address;
+    slot.id = id;
+    slot.valid = true;
+    return id;
 #else
     (void)address;
     return kInvalidResourceId;
@@ -1913,6 +1961,7 @@ void ResetResourceRegistry() noexcept {
     registry.entries.clear();
     registry.by_address.clear();
     registry.next_id.store(1, std::memory_order_relaxed);
+    registry.version.store(1, std::memory_order_release);
 #endif
 }
 
