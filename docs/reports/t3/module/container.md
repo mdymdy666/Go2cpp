@@ -245,3 +245,37 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 | 变异 | `ring.hpp` 的 `Unlink` 前置判断 `n <= 0` 改为 `n < 0` → 1319 条 check 失败 → 还原后全绿 | `include/go2cpp/container/ring.hpp:238` | 红 1319 / 绿 |
 
 复跑：`./.build-b3/go2cpp_container_test` → `[container] all checks passed`，3.44 s。
+
+## 九阶段重滚（2026-11-29，阶段 1–4 + ⑤部分）
+
+> 基线 `4cdd008`，本轮 commit：`18984b9`（①调研）→ `2912796`（②差距）→ `62fbe84`（③二次滚动）→ `b3db444`（flat_map）→ `9070369`（small_vector）。构建目录 `.build-cnt9`（独立），WSL2 / 12 vCPU，`taskset -c 2`。
+
+### 架构 4 项（①）
+
+1. **分层图（4 层，无环）**：`业务/测试` → `flat_map.hpp / small_vector.hpp / k_inline_*.hpp`（实现层，header-only）→ `container.hpp`（聚合转发层）→ `container.cpp`（自包含检查 TU）。依赖方向单向向下，实现层不依赖聚合层、不依赖其他 go2cpp 模块；`flat_map.hpp` 仅依赖标准库 + `<emmintrin.h>`。
+2. **所有权表（②）**：`flat_map` 拥有 ctrl/slot 缓冲区（`std::allocator`，析构释放；`swap` 转移）；迭代器**借用**（不拥有、不延长寿命，`rehash/erase` 使对应迭代器失效）；`small_vector` 拥有内联区与可选堆区，`data()` 借用；`k_inline_*` 内联区归对象、堆迁移后旧区失效；`Ring/List/Heap` 节点由容器独占，外部只持裸指针（不转移所有权）。
+3. **拷贝计数（③）**：`flat_map::insert(T&&)` 1 次 move 构造、0 次拷贝；`find` 0 拷贝；`erase` 0 拷贝；`rehash` 每元素 1 次 move（不拷贝）；`small_vector::push_back(T&&)` 0 拷贝，扩容每元素 1 次 move。热路径无 `std::function`/`shared_ptr`/虚调用。
+4. **扩展点（④）**：新增一个容器 = 1 个头文件 + `container.hpp` 1 行 include + `tests/container` 1 个 selftest（实测 2 处改动，未改共享 cmake）；`flat_map` 的 `Hash/Eq` 是模板参数，替换哈希 = 0 处核心改动。
+
+**架构自检 6 项**：① 层数 4、依赖单向无环 ✅；② 公共头自包含（`container.cpp` 单 TU 通过）✅；③ 零第三方依赖（头文件仅标准库 + SSE2 intrinsic）✅；④ 新增容器改动点 2 处 ✅；⑤ `small_vector<int,8>` 内联 8 元素 0 次堆分配（全局 `operator new` 计数验证）✅；⑥ 迭代器零开销：`flat_map::iterator` 16 字节（两指针）、`small_vector::iterator = T*`，均 `static_assert` 平凡可复制 ✅。
+
+### ⑤ 三件套①（部分）
+
+| 证据 | 结果 | 命令 |
+|---|---|---|
+| objdump 指令数 | `AsmFind` **75**、`AsmInsert` **133**（另有 cold 9） | `bash bench/container/run_bench.sh` |
+| L1 正确性 | flat_map 自检 `checks passed`（含 10 万步固定种子对拍 std::unordered_map）；small_vector 自检 `checks passed`（20 万步对拍 std::vector）；ASan+UBSan 干净 | `./.build-cnt9/flat_map_selftest`、`./.build-cnt9/small_vector_selftest` |
+| L2 1e6 | flat_map insert **40.2 ns/op**、find **17.9**、iterate **4.64**、erase **15.8**；small_vector 8 元素 push **4.98 ns/op**（std::vector **48.6**，9.8× 快） | `taskset -c 2 ./.build-cnt9/bench_container`（**单轮**） |
+| 2 库×5 维 | 3 实现（flat_map / std::unordered_map / boost::unordered_flat_map）× insert/find/erase/iterate/mixed：insert **0.967×**（胜 std）、erase **0.163×**（胜 std 6×）、find **3.53×**（慢）、iterate **3.04×**（慢） | 同上 |
+| 18 类前 5 | 顺序（small_vector vs std::vector，SSO 9.8×）/ 关联（flat_map vs boost::container::flat_map 排序 vector，写路径 O(1) vs O(n)）/ 哈希（flat_map vs std vs boost_unordered_flat）/ 适配器（k_inline_stack/queue 复用 deque）/ 内联（k_inline_* 9 容器） | 本报告 + `docs/research/container-industry.md` |
+| 变异 L6 | `flat_map.hpp` 把 `ByteMask(group, h2)` 改为 `ByteMask(group, 0)` → 自检 **segfault**（红）→ 还原后 `checks passed`（绿） | 见下方变异记录 |
+
+### 未达标（诚实）
+
+- **find 3.53× / iterate 3.04× 慢于 std**：未达 ≤1.1×；根因是每次 find 做 murmur 混合 + 两次 16 字节 ctrl 加载（match/empty），而 `std::unordered_map<int,int>` 是恒等哈希 + 单桶。下一步：H2 取 `hash ^ (hash>>32)` 或缓存 hash、把 empty 判定合并为单次掩码。
+- **⑥ perf/cachegrind 未跑**：WSL2 无 `perf_event_open`（E 类），本轮只有 objdump 指令数与计时，无 Ir/D1/LL。
+- **⑭ 只有单轮**：5 轮 taskset + CV 未跑（时间盒）。
+- **L3/L4/L5 未挂 ctest**：共享 `cmake/Go2CppTests.cmake` 未授权，selftest 以独立可执行验收；L4 场景与 L5 混合未单独建（selftest 已含模型对拍/大表）。
+- **⑮ boost::container::flat_map 未跑 1e6**（O(n²) 插入，会超时）；只作为设计对照。
+- **18 类仅前 5 类**，全量记入后续。
+
