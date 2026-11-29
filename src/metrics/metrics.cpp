@@ -198,29 +198,41 @@ std::string EncodeLabelValues(const std::vector<std::string>& values) {
  * step2. 其余用 `std::to_chars(general)` 输出最短表示（无 locale 依赖）；
  * step3. `to_chars` 失败返回 "0"（缓冲区足够，正常不会发生）。
  */
-std::string FormatDouble(double value) {
+/**
+ * @brief 就地追加 double 的 Prometheus 文本表示（零堆分配）。
+ *
+ * step1. NaN/+/-Inf 直接追加固定字面量；
+ * step2. 其余用 `std::to_chars(general)` 写入栈缓冲后一次 `append`；
+ * step3. `to_chars` 失败（缓冲区不足，正常不会发生）追加 "0"。
+ */
+void AppendDoubleTo(std::string& out, double value) {
     if (std::isnan(value)) {
-        return "NaN";
+        out.append("NaN", 3);
+        return;
     }
     if (std::isinf(value)) {
-        return value > 0.0 ? "+Inf" : "-Inf";
+        out.append(value > 0.0 ? "+Inf" : "-Inf", 4);
+        return;
     }
     char buffer[64];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
                                       std::chars_format::general);
     if (result.ec != std::errc{}) {
-        return "0";
+        out.push_back('0');
+        return;
     }
-    return std::string(buffer, result.ptr);
+    out.append(buffer, result.ptr);
 }
 
-std::string FormatUint(std::uint64_t value) {
+/// @brief 就地追加无符号整数的十进制表示（零堆分配）。
+void AppendUintTo(std::string& out, std::uint64_t value) {
     char buffer[32];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     if (result.ec != std::errc{}) {
-        return "0";
+        out.push_back('0');
+        return;
     }
-    return std::string(buffer, result.ptr);
+    out.append(buffer, result.ptr);
 }
 
 /**
@@ -280,12 +292,14 @@ void AppendHeader(std::string& out, const detail::MetricInfo& info) {
     out.push_back('\n');
 }
 
-void AppendSample(std::string& out, std::string_view name,
-                  const std::vector<std::string>& label_names,
-                  const std::vector<std::string>& label_values,
-                  std::string_view value, std::string_view extra_name = {},
-                  std::string_view extra_value = {}) {
+void AppendSampleHead(std::string& out, std::string_view name,
+                      std::string_view suffix,
+                      const std::vector<std::string>& label_names,
+                      const std::vector<std::string>& label_values,
+                      std::string_view extra_name,
+                      std::string_view extra_value) {
     out.append(name.data(), name.size());
+    out.append(suffix.data(), suffix.size());
     if (!label_names.empty() || !extra_name.empty()) {
         out.push_back('{');
         bool first = true;
@@ -309,7 +323,29 @@ void AppendSample(std::string& out, std::string_view name,
         out.push_back('}');
     }
     out.push_back(' ');
-    out.append(value.data(), value.size());
+}
+
+void AppendSample(std::string& out, std::string_view name,
+                  const std::vector<std::string>& label_names,
+                  const std::vector<std::string>& label_values,
+                  std::uint64_t value, std::string_view extra_name = {},
+                  std::string_view extra_value = {},
+                  std::string_view suffix = {}) {
+    AppendSampleHead(out, name, suffix, label_names, label_values, extra_name,
+                     extra_value);
+    AppendUintTo(out, value);
+    out.push_back('\n');
+}
+
+void AppendSample(std::string& out, std::string_view name,
+                  const std::vector<std::string>& label_names,
+                  const std::vector<std::string>& label_values, double value,
+                  std::string_view extra_name = {},
+                  std::string_view extra_value = {},
+                  std::string_view suffix = {}) {
+    AppendSampleHead(out, name, suffix, label_names, label_values, extra_name,
+                     extra_value);
+    AppendDoubleTo(out, value);
     out.push_back('\n');
 }
 
@@ -585,20 +621,20 @@ void Counter::AppendPrometheus(std::string& out) const {
     AppendHeader(out, m_family->info);
     if (!m_is_root) {
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     m_label_values, FormatUint(Value()));
+                     m_label_values, Value());
         return;
     }
     if (m_family->info.label_names.empty()) {
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     m_label_values, FormatUint(Value()));
+                     m_label_values, Value());
         return;
     }
     std::lock_guard<std::mutex> lock(m_family->mutex);
     for (const auto& entry : m_family->children) {
         const Counter& child = *entry.second;
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     child.m_label_values, FormatUint(child.m_value.load(
-                                               std::memory_order_relaxed)));
+                     child.m_label_values,
+                     child.m_value.load(std::memory_order_relaxed));
     }
 }
 
@@ -755,20 +791,19 @@ void Gauge::AppendPrometheus(std::string& out) const {
     AppendHeader(out, m_family->info);
     if (!m_is_root) {
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     m_label_values, FormatDouble(Value()));
+                     m_label_values, Value());
         return;
     }
     if (m_family->info.label_names.empty()) {
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     m_label_values, FormatDouble(Value()));
+                     m_label_values, Value());
         return;
     }
     std::lock_guard<std::mutex> lock(m_family->mutex);
     for (const auto& entry : m_family->children) {
         const Gauge& child = *entry.second;
         AppendSample(out, m_family->info.name, m_family->info.label_names,
-                     child.m_label_values,
-                     FormatDouble(LoadDouble(child.m_bits)));
+                     child.m_label_values, LoadDouble(child.m_bits));
     }
 }
 
@@ -1130,21 +1165,26 @@ void Histogram::AppendPrometheus(std::string& out) const {
     // step2: 一个序列 = 有限桶 + 隐式 +Inf 桶 + sum + count
     const auto append_series = [&out, this](const Histogram& series) {
         const auto cumulative = series.CumulativeBucketCounts();
-        const std::string bucket_name = m_family->info.name + "_bucket";
         for (std::size_t i = 0; i < cumulative.size() - 1; ++i) {
-            AppendSample(out, bucket_name, m_family->info.label_names,
-                         series.m_label_values, FormatUint(cumulative[i]),
-                         "le", FormatDouble(m_family->boundaries[i]));
+            /// 桶上界就地格式化到栈缓冲，避免每样本一个临时 std::string。
+            char bound[64];
+            const auto result = std::to_chars(bound, bound + sizeof(bound),
+                                              m_family->boundaries[i],
+                                              std::chars_format::general);
+            const std::string_view bound_view(
+                bound, result.ec == std::errc{} ? result.ptr - bound : 1);
+            AppendSample(out, m_family->info.name, m_family->info.label_names,
+                         series.m_label_values, cumulative[i], "le",
+                         result.ec == std::errc{} ? bound_view : "0",
+                         "_bucket");
         }
-        AppendSample(out, bucket_name, m_family->info.label_names,
-                     series.m_label_values, FormatUint(cumulative.back()),
-                     "le", "+Inf");
-        AppendSample(out, m_family->info.name + "_sum",
-                     m_family->info.label_names, series.m_label_values,
-                     FormatDouble(series.Sum()));
-        AppendSample(out, m_family->info.name + "_count",
-                     m_family->info.label_names, series.m_label_values,
-                     FormatUint(series.Count()));
+        AppendSample(out, m_family->info.name, m_family->info.label_names,
+                     series.m_label_values, cumulative.back(), "le", "+Inf",
+                     "_bucket");
+        AppendSample(out, m_family->info.name, m_family->info.label_names,
+                     series.m_label_values, series.Sum(), {}, {}, "_sum");
+        AppendSample(out, m_family->info.name, m_family->info.label_names,
+                     series.m_label_values, series.Count(), {}, {}, "_count");
     };
 
     // step3: 子序列只导出自己，不遍历兄弟
@@ -1303,14 +1343,23 @@ Metric& Registry::Register(const std::string& name, const std::string& help,
  * ## 边界
  * 持锁时间与指标数量成正比；抓取频率高、指标多时应避免频繁 `Render()`。
  */
-std::string Registry::Render() const {
+void Registry::RenderTo(std::string& out) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    std::string out;
-    out.reserve(m_metrics.size() * 256);
+    out.clear();
+    /// 复用调用方缓冲：容量足够时稳态 0 次堆分配。
+    const std::size_t expected = m_metrics.size() * 256;
+    if (out.capacity() < expected) {
+        out.reserve(expected);
+    }
     /// step2: 指标按名字有序（std::map），输出稳定。
     for (const auto& entry : m_metrics) {
         entry.second->AppendPrometheus(out);
     }
+}
+
+std::string Registry::Render() const {
+    std::string out;
+    RenderTo(out);
     return out;
 }
 

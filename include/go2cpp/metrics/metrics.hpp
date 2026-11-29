@@ -558,6 +558,15 @@ public:
     /** @brief 渲染全部指标为 Prometheus 文本格式。 */
     std::string Render() const;
 
+    /**
+     * @brief 渲染到调用方缓冲（稳态零堆分配）。
+     *
+     * @details 先 `clear()` 再按需 `reserve()`：循环抓取时复用同一 `std::string`
+     * 的容量，配合导出路径的就地数值格式化（`AppendUintTo`/`AppendDoubleTo`），
+     * 稳态每次渲染的堆分配为 **0**。输出字节与 `Render()` 完全一致。
+     */
+    void RenderTo(std::string& out) const;
+
     /** @brief 已注册的指标族数量（按名字计）。 */
     std::size_t Size() const;
 
