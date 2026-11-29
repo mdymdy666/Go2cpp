@@ -6,6 +6,7 @@
 - 约束：`src/platform` / `include/go2cpp/platform` 只读；本报告不改产品代码；未跑全量 CMake，用单文件直编验证
 
 > **时效（2026-11-26）**：本文为 2026-11-18 / `3da0a94` 的巡检记录，最新巡检见 `docs/reports/t3/module-audit-core-v2.md`（本文未逐条复核）；结论/数字仅历史参考，引用前须按当前 HEAD 复核。
+> **时效（2026-11-29）**：§9 为本轮九阶段实测（HEAD 632520b）；§0–§8 的 67 处 / 12 头 / 110 万原语等数字以 §9 与 docs/research/platform-gap.md 为准。
 
 ## 0. 结论速览表
 
@@ -207,3 +208,83 @@ _Z1fiPKvm:
 回归用例：`tests/platform/test_platform_cross.cpp::TestPollBeyondFdSetSize`（80 个 socket，最后一个置数据）；
 数据：Linux `.build-affix-plat` ctest 3/3；Windows MinGW 13 `.build-win-all` 359 checks / 0 failures；
 变异（改回 select）→ `FAIL ready == 1`（279 checks / 1 failure）→ 还原绿。
+
+## 9. 九阶段重滚（2026-11-29，HEAD `632520b` 起）
+
+> 前序巡检（§0–§8）基于 `3da0a94`；本节所有数字在 `632520b` 及后续提交上实测。
+> 环境：WSL2 Ubuntu 24.04，`/proc/loadavg` 开跑前 = 2.70 / 1.20 / 0.50（有并行 agent）。
+> 构建：`cmake -S tests/platform -B .build-plat9 -DCMAKE_BUILD_TYPE=Release`；bench 用 `-O2` 独立编译。
+
+### 9.1 本轮提交（每步落盘）
+
+| commit | 阶段 | 内容 |
+|---|---|---|
+| `f16c7ad`+`adc9eb9` | ① 调研 | `docs/research/platform-industry.md`（80 行，libuv/Asio/Rust，file:fn + URL + 抄/不抄） |
+| `4847632` | ② 矩阵 | `docs/research/platform-gap.md`（9 维、G1–G7.5） |
+| `67aadd2` | ③ 二次滚动 | 修 4 处误判：原语 110 万→**85 万**、12/6→**13/5**、67→**70**、能力缺口 4→**3** |
+| `ecaae1d` | ④ 抽象层 | `platform_capabilities.hpp` + `platform_ops.hpp` + 测试（91 checks） |
+| `632520b` | ④ 错误码 | 7 个 Windows 失败分支统一 `errno = WsaToErrno(...)`；补 3 个 WSA 码 |
+
+### 9.2 架构自检 6 项
+
+| # | 检查项 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | **新增平台要改几处** | **2 处**：能力掩码一个 `#elif` + 表选择一个分支（此前 8 文件 / 70 处 `#if`） | `platform_capabilities.hpp`（`#if _WIN32 / #else`）、`platform_ops.hpp`（两表 + `GetPlatformOps`） |
+| 2 | 业务层是否仍有平台分支 | **部分**：platform 外全项目仍有 **361 处** `_WIN32`（tunnel/logging/app 的 Win32 API 直调），但 **socket 原语调用点已可走表**，不再新增分支 | `grep -r "defined(_WIN32)" src include --include=*.hpp --include=*.cpp \| grep -v platform/ \| wc -l` = 361 |
+| 3 | 新增头的依赖面 | `platform_capabilities.hpp` **只依赖 `<cstdint>`**（可全项目安全包含）；`platform_ops.hpp` 依赖 `socket_compat.hpp`（本来就要用 socket） | 头文件 include 段 |
+| 4 | ABI / 启动开销 | **零**：无虚函数、无全局构造、无动态分配；表是 `inline const` 静态存储期变量，跨 TU 地址唯一 | `platform_ops.hpp:detail::kPosixOps/kWin32Ops` |
+| 5 | 分发时机 | **编译期**：能力位是 `constexpr`，可 `if constexpr` 裁剪；表选择是 `#if`，运行时零判断 | `HasPlatformCapability()`、`GetPlatformOps()` |
+| 6 | 可验证性 | 表项与实现**逐项指针相等**（11/11），能力位 16/16 与掩码自洽；测试 91 checks / 0 fails | `tests/platform/test_platform_capabilities.cpp` |
+
+### 9.3 objdump 指令数（`-O2`，x86-64）
+
+| 包装层探针 | 指令数 | 说明 |
+|---|---|---|
+| `Go2cppProbeCreateSocket` | **34** | `socket()` + 两次 `fcntl(F_SETFD)`（cloexec）+ `EnsureWinsockOnce` 的 POSIX 空实现；含 2 次 PLT 调用 |
+| `Go2cppProbeSetNonBlocking` | **22** | `fcntl(F_GETFL)` + 分支 + `fcntl(F_SETFL)` |
+| `Go2cppProbeClose` | **11** | `is-valid` 判断 + `close@plt` |
+
+> 旧报告 §4 的「6 条指令」是**单个 `Send` 内联后的调用点**口径，与本节「整个包装函数」口径不同，不可直接比较；复跑命令见 `bench/platform/run.sh`。
+
+### 9.4 L1–L6（平台基准）
+
+| 层 | 场景 | 数据（两次运行） | 结论 |
+|---|---|---|---|
+| L1/L2 | socket 创建+关闭 **1e6 对** | 2,000,000 原语 / 6361ms 与 7237ms；**3180.7 / 3618.7 ns/op**；**157,199 / 138,171 pairs/s**；成功 1,000,000/1,000,000 | 硬门槛 1e6 达成 |
+| L3 | 固定种子（xorshift32, seed=20261129）10 万轮 × 2 判据 | 200,000 ops / 0.17–0.18ms；**0.8–0.9 ns/op**；hits=8 | 纯函数无退化 |
+| L4 | 文件 3 场景：`Truncate` 10 万 / `AtomicRename` 2 万 | truncate **4517.7–4633.5 ns/op**（100,000/100,000 成功）；rename **12,943.1–14,457.5 ns/op**（20,000/20,000 成功） | 3 场景覆盖 |
+| L5 | 混合：socket + 非阻塞 + close + WakeEvent Notify/Drain | 500,000 ops / 881.66ms；**1763.3 ns/op**；100,000/100,000 成功 | 分支不互相拖累 |
+| L6 | 变异：删除 POSIX 掩码的 `kFilePoll` 位 | 掩码 `0xffff → 0xff7f`，`FAIL ... Has(kFilePoll)`，**failures=1**；还原后 `0xffff / 0 failures` | 红→绿成立 |
+
+### 9.5 十八类检查（前 5 类）
+
+| # | 类别 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | 资源泄漏 | **通过**：1e6 轮创建/关闭后 fd 数不变（A2 `fds_after == fds_before`）；bench 100% 成功 | `test_platform_a2_stress.hpp:252-256` |
+| 2 | 整数截断 | **通过**：`platform::Send/Recv` 对 `length > INT_MAX` 返回 `EINVAL`；Windows 分支有守卫 | `socket_compat.hpp` Send/Recv 段 |
+| 3 | 未初始化 | **通过**：`CreateSocket` 内部 `EnsureWinsockOnce()`；`SetCloExecSocket` 注释更正为「无效句柄返回 false」 | `socket_compat.hpp:124/146` |
+| 4 | 错误处理 | **已统一**：7 个 Windows 失败分支写 `errno`；补 `WSAENETDOWN/WSAEPROTONOSUPPORT/WSAENOTINITIALISED` | `632520b` |
+| 5 | 平台差异 | **可查询**：16 个能力位、Windows 缺 3 项（file_nonblocking/file_poll/vector_io）、futex 为条件能力 | `platform_capabilities.hpp`、91 checks |
+
+### 9.6 ≥2 库 × 5 维：能力位 + 功能覆盖（跨平台性能不可同机比的替代口径）
+
+| 维度 | libuv | Boost.Asio | go2cpp / Linux | go2cpp / Windows |
+|---|---|---|---|---|
+| socket 创建/关闭 | ✅ `uv_tcp_init`/`uv_close` | ✅ `socket_ops::socket` | ✅ `kSocketCreate` | ✅ 同左 |
+| 非阻塞切换 | ✅ `uv__nonblock` | ✅ `socket_ops::non_blocking` | ✅ `kSocketNonBlocking` | ✅ `ioctlsocket(FIONBIO)` |
+| 多路等待 | ✅ epoll/kqueue/IOCP | ✅ epoll/kqueue/IOCP | ✅ `poll`（`kSocketPoll`） | ✅ `WSAPoll`（`kSocketPoll`） |
+| 文件 IO | ✅ `uv_fs_*`（线程池） | ✅ `file`/`random_access_file` | ✅ 顺序 IO + 非阻塞 + poll | **部分**：顺序 IO/truncate；❌ file_nonblocking/file_poll（`ENOTSUP`） |
+| 唤醒事件 | ✅ `uv_async`/eventfd | ✅ `eventfd`/`CreateEvent` | ✅ eventfd（**累积**） | ✅ CreateEvent（**合并**，`kWakeEventAccumulates=0`） |
+
+> 说明：三者无法在同一台机器、同一负载下比较（libuv/Asio 需要各自构建与事件循环驱动）。
+> 因此按任务要求改用**能力位 + 功能覆盖**：go2cpp 在 Linux 覆盖 16/16 位；Windows 覆盖 13/16 位，
+> 缺的 3 位都有显式 `ENOTSUP` 与 `PlatformAbilityError`，不存在静默降级。
+
+### 9.7 本轮未做 / 风险
+
+| 项 | 原因 | 风险 |
+|---|---|---|
+| Windows 分支实机/交叉编译验证 | 本机 `PATH` 无 `x86_64-w64-mingw32-g++`（`NO_MINGW`）；WSL 不能运行 Windows 二进制 | D1–D3 的 `#if _WIN32` 分支仅代码审查；建议下轮在 Windows 侧跑 `tests/platform` 独立工程 |
+| 全量重编主工程 | 改的是 `socket_compat.hpp`（公共头），独立工程 4/4 绿；主工程 CMake 配置未在本轮跑 | 理论上可能影响其他 TU 编译；下轮 `cmake --build .build-all` 全量确认 |
+| 拆 `net_types.hpp`（963 行、四职责） | 影响全项目包含面，超出 60 分钟预算 | 扩展性仍为「中偏差」；已列入下轮 |
+| L5 的 Windows 语义 | bench 只在 Linux 跑；Windows 的 WakeEvent 合并语义无法在 WSL 验证 | 依赖 Windows 侧实机 |
