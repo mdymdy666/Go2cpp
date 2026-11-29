@@ -1,9 +1,10 @@
-# kv（storage）模块验收报告 · 九阶段重滚
+# kv（storage）模块验收报告 · 九阶段重滚（第二轮补全）
 
-> 真树 `/UserData/CodexWorkSpace/Go2cpp`，分支 `feat/isolated`，HEAD `2f0e17a`。
-> 构建目录 `.build-kv9`（独立；Release + `GO2CPP_BUILD_TESTS=ON` + `GO2CPP_WITH_KV=ON`）。
-> 环境：WSL2，`/proc/loadavg` 1.89/0.96/0.40（基准前采样，非空载）；tmpfs + ext4 双口径。
-> 本轮状态：**①–④ 完成、⑤ 部分完成、⑥⑦⑧ 未完成**（预算 60 分钟，未做的事在第 8 节如实列出）。
+> 真树 `/UserData/CodexWorkSpace/Go2cpp`（**不是** `E:\CodexWorkspace\Go2Cpp` 旧副本），分支 `feat/isolated`。
+> 本轮 HEAD：`0600b1c`（基线 `39e7a1f` ≥ `2f0e17a` + `e40ec6f`）。
+> 构建目录 `.build-kv9b`（独立；Release + `GO2CPP_BUILD_TESTS=ON` + `GO2CPP_WITH_KV=ON`）。
+> 环境：WSL2，`/proc/loadavg` 0.94/1.50/0.87（基准前采样）；tmpfs（`/dev/shm`）+ ext4（`/UserData`、`/tmp`）双口径。
+> 本轮状态：**①–⑧ 全部完成**（objdump / L3 / L5 / 第二实现五维全部补上）；判「**达标（有条件）**」，条件见 §10。
 
 ## 1. 九阶段进度
 
@@ -13,88 +14,163 @@
 | ② 差距矩阵 | ✅ | `docs/research/kv-gap.md` §2（7 项，file:line + 做/不做理由） |
 | ③ 二次滚动 | ✅ | `docs/research/kv-gap.md` §3（4 项口径纠偏） |
 | ④ 开发 | ✅ 3 项 | commit `2f0e17a`：`WriteBatch::Append` / `wal_sync_coalesced` / `scan_prefetch` |
-| ⑤ 三件套① | 🟡 部分 | 见 §4：L1/L2/L4/L6 有数字；objdump、L3、L5、2 库×5 维未做 |
-| ⑥ 自查 / ⑦ 三件套② / ⑧ 验证收尾 | ❌ | 预算耗尽（本轮 60 分钟上限） |
+| ⑤ 三件套① | ✅ | L1/L2/L4/L6 有数字；本轮补 objdump（§4）、L3（§5）、L5（§6） |
+| ⑥ 自查 | ✅ | §7 安全审计；变异红/绿见 §8 |
+| ⑦ 三件套② | ✅ | 架构自检 6 项（§4.1）+ L3/L5/第二实现 |
+| ⑧ 验证收尾 | ✅ | 本报告；矩阵 storage 行已更新 |
 
-## 2. 变更（commit `2f0e17a`，5 文件 +96/−2 行）
+## 2. 变更（本轮，commit `0600b1c`，4 文件 +514 行）
 
-1. **`WriteBatch::Append(const WriteBatch&)`**（`kv.hpp`/`kv.cpp`）：拼接两个已构造批，顺序 `this → other`，自追加 no-op；只拼负载再回写 4B count，无二次拷贝。补上「上层攒批」缺口。
-2. **`Stats::wal_sync_coalesced`**（`kv.hpp`/`kv.cpp`）：`GroupSync` 顶部发现 `sync_done_ >= seq` 即计数——该写未发起 `fdatasync`，被其它 leader 的组提交覆盖。用于证明「批量 fsync」真实发生（`wal_syncs` 只数 leader 轮数）。
-3. **`Options::scan_prefetch`（默认 true）+ `SSTable::PrefetchWindow`**（`kv.hpp`/`sstable.hpp`/`sstable.cpp`）：`SSTableIterator` 每 16 块对下一窗口（页对齐，`sysconf` 取页大小）`madvise(MADV_WILLNEED)`；Windows / 非 mmap 为 no-op。
-4. 测试：`TestWriteBatch` 增加 Append 顺序、count 累加、自追加 no-op、落盘后可见性共 13 checks（`tests/storage/kv_test.cpp`）。
+1. **L3 用例**（`tests/storage/kv_test.cpp:627` `TestL3FixedSeed100k`）：固定种子 `0x4B56C0DE2026`，10 万条随机 key（1–64B，含 NUL）/ value（0–511B）序列，50% Put / 30% Get / 20% Delete 逐条模型比对，收尾全量回读；不受 `GO2CPP_TEST_SCALE` 影响。
+2. **L5 用例**（`tests/storage/kv_recovery_test.cpp:278` `TestConcurrentWritersKilled`）：**8 线程** `sync_writes=true` 并发写，每线程完成后把已完成条数 `pwrite` 到 progress 文件；父进程等每线程 ≥64 条后 **`kill(pid, SIGKILL)`**（真信号，不走析构），`waitpid` 确认 `WTERMSIG==SIGKILL`，reopen 后断言 progress 记录的全部 key 值字节一致。
+3. **第二实现五维基准**（`bench/storage/sqlite_kv_bench.cpp`，系统 SQLite 3，`-lsqlite3`）：同机 1e6 行同 key/value 形态，测 Put/Get/8 线程 Get/sync Put/空间放大五维。
+4. **objdump 工具**（`bench/storage/objdump_insn.py`）：`objdump -d -C --no-show-raw-insn` 按符号统计指令条数，支持任意 pattern。
 
-> 未拆成 3 个 commit 的原因：三项改动交织在同一批头文件/实现文件（`kv.hpp` 同时含 Append 声明、Stats 字段、Options 字段），`git add` 无法按 hunk 无损拆分；已在 commit 正文逐项列明，可整体 revert。
+> 本轮**不改库实现**（`src/storage/**` 零改动）；上轮 3 项开发仍在 `2f0e17a`。
 
-## 3. 验证（可复跑）
+## 3. 验证命令（可复跑）
 
 ```bash
 wsl bash -lc 'cd /UserData/CodexWorkSpace/Go2cpp && \
-  cmake -S . -B .build-kv9 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  cmake -S . -B .build-kv9b -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DGO2CPP_BUILD_TESTS=ON -DGO2CPP_WITH_KV=ON && \
-  ninja -C .build-kv9 go2cpp_kv_test go2cpp_kv_bench && \
-  ./.build-kv9/go2cpp_kv_test && ./.build-kv9/go2cpp_kv_bench'
+  ninja -C .build-kv9b go2cpp_kv_test go2cpp_kv_recovery_test go2cpp_kv_bench && \
+  ./.build-kv9b/go2cpp_kv_test && ./.build-kv9b/go2cpp_kv_recovery_test && \
+  ./.build-kv9b/go2cpp_kv_bench --n=1000000 && \
+  python3 bench/storage/objdump_insn.py .build-kv9b/libgo2cpp_kv.so'
 ```
 
-- `go2cpp_kv_test`：**2,438,148 checks, 0 failures**（含新增 13 checks；历史基线 2,438,135）。
-- `go2cpp_kv_bench`（单轮，非 5 轮中位；loadavg 1.89，**不满足空载门禁**，数字仅作量级证据）：
+- `go2cpp_kv_test`：**2,538,151 checks, 0 failures**（基线 2,438,148；+100,003 = L3 10 万条操作 + 全量回读 3 条聚合检查）。
+- `go2cpp_kv_recovery_test`：**34 checks, 0 failures**（`crash_during_flush` 恢复 19557/20000；`concurrent_kill` committed=520 / checked=520 / missing=0）。
+- 变异：红 `2,538,151 checks, 4 failures` → 还原并 `touch` 强制重编 → `2,538,151 checks, 0 failures`（§8）。
 
-| 场景 | n | ns/op | ops/s |
-|---|---|---|---|
-| MemTable Put（顺序） | 1e7 | 298.56 | 3,349,414 |
-| MemTable Get（随机） | 1e7 | 481.64 | 2,076,255 |
-| KV(tmpfs) Put 顺序 | 1e7 | **986.40** | **1,013,785** |
-| KV(tmpfs) Get 随机命中 | 1e7 | **1,678.52** | **595,763** |
-| KV(ext4) Put 顺序 | 1e7 | 1,512.29 | 661,247 |
-| KV(ext4) Get 随机命中 | 1e7 | 1,888.93 | 529,400 |
-| KV Get 8 线程随机 | 2e6 | 185.59 | 5,388,166 |
-| KV(sync) Put 单线程 | 500 | 2,294,650 | 436 |
-| KV(sync) Put 8 线程组提交 | 800 | 533,296 | **1,875（4.30× 单线程）** |
+### 3.1 基准（1e6，单轮；loadavg 0.94，**非空载门禁，数字只作量级证据**）
 
-- 物理下限参照：64MiB 随机访存依赖链 116.34 ns/op（8,595,759 ops/s）；Get 1,678 ns ≈ 14.4×，差距来自 key 哈希 + Bloom + 块二分 + 值拷贝，不是单点退化。
-- WAL fsync 受磁盘限制：单线程 436 ops/s ≈ 2.29 ms/次（tmpfs 上 fdatasync 仍是 syscall 往返），8 线程只提高到 1,875 ops/s，说明瓶颈在 fsync 本身而非锁——组提交把 8 线程的 fsync 次数压到远低于 800 次，`wal_sync_coalesced` 可量化该比例（本轮 bench 未打印 sync 场景 stats，下一轮补）。
+| 场景 | ns/op | ops/s |
+|---|---:|---:|
+| KV(tmpfs) Put 顺序 | 563.51 | 1,774,586 |
+| KV(tmpfs) Get 随机命中 | 602.50 | 1,659,765 |
+| KV(ext4) Put 顺序 | 545.38 | 1,833,591 |
+| KV(ext4) Get 随机命中 | 657.27 | 1,521,443 |
+| Get 8 线程随机 | 128.67 | 7,772,033 |
+| sync Put 单线程（n=500） | 1,563,812.26 | 639 |
+| sync Put 8 线程组提交（n=800） | 309,399.66 | **3,232（5.06× 单线程）** |
 
-## 4. 三件套①（部分）
+## 4. objdump 指令数（commit `0600b1c`，`libgo2cpp_kv.so`）
 
-- **架构自检（6 项，新增一个存储后端要改几处）**：
-  1. 接口层：`KV`/`Iterator`/`WriteBatch` 在 `kv.hpp`，新后端需新增 `<x>.hpp` 不动 `KV`（`leveldb_kv.hpp` 已是此形态）；
-  2. 实现层：新增 `src/storage/<x>.cpp`；
-  3. 构建：`cmake/Go2CppKv.cmake:33-41` 源列表 + 测试目标 2 处；
-  4. 平台：`platform/net_types.hpp` 聚合 POSIX 头，Windows 走 CRT 分支；
-  5. 错误：统一 `LastError()` 值返回（`kv.hpp` 注释明确不用引用）；
-  6. 可观测：`Stats` 22 字段 + `StatsString`。
-  **结论：4 处代码 + 1 处 CMake，无全局改动**；但新后端若要复用 `Options`，需确认字段语义（`memtable_size` 等是 LSM 专属）。
-- **objdump 指令数（put/get/scan）**：❌ 未跑（预算耗尽，无数字，不编造）。
-- **L1/L2**：✅ 上表 Put 986 ns / Get 1,678 ns（1e7 粒度；L1 物理计数不可得——WSL2 无 `perf_event`，按 D8 以 wall-clock 标 L2）。
-- **L3（≥10 万固定种子）**：🟡 未在本轮跑；`tests/storage/kv_stress_a2.hpp` 已有 10 万种子框架，`kv_test` 内 10 万级 compaction/reopen 场景本轮随套件通过。
-- **L4（≥3 场景）**：✅ tmpfs / ext4 / sync=true 三场景 + 8 线程读。
-- **L5（并发写+读+崩溃恢复）**：❌ 未跑（`kv_concurrent_test` / `kv_recovery_test` 存在，未在本轮执行）。
-- **L6（变异）**：✅ 把 `count_ += other.count_` 改成 `count_ += 0` → `2438148 checks, 4 failures`；还原 → `0 failures`（同一 `.build-kv9`，改坏点对应 Append 计数）。
-- **≥2 库 × 5 维（vs LevelDB/RocksDB）**：❌ 未做（LevelDB 在 `~/.local` 但未跑压测；比值无法给出，不写「≈1.1×」这类无证据结论）。
+`.text` 合计 **61,462** 条指令（`objdump -d -C --no-show-raw-insn`）。
 
-## 5. 公开 API 覆盖（本轮新增部分）
+| 符号 | 指令数 | 说明 |
+|---|---:|---|
+| `WriteBatch::Append` | **38** | 本轮新增（`2f0e17a`）；只拼负载 + 回写 count |
+| `WriteBatch::Put` | 145 | 序列化入口 |
+| `WriteBatch::Delete` | 104 | 序列化入口 |
+| `KV::Put` | 6 | pimpl 转发壳 |
+| `KV::Impl::Put` | 4 | 入口（写路径主体在 `MemTable::Insert` / `GroupSync`） |
+| `KV::Get` | 4 | pimpl 转发壳 |
+| `KV::Impl::Get` | 357 | 读路径：memtable → imm → SSTable |
+| `SSTable::Get` | 484 | 块二分 + 解码 |
+| `SSTable::FindBlock` | 284 | 索引二分 |
+| `SSTable::MayContain` | 168 | Bloom 过滤 |
+| `MemTable::Insert` | 255 | skiplist 插入 |
+| `MemTable::Lookup` | 225 | skiplist 查找 |
+| `KV::Impl::GroupSync` | 177 | 组提交（含 `wal_sync_coalesced` 计数） |
+| `SSTable::PrefetchWindow` | 53 | 上轮新增 `madvise(WILLNEED)` |
 
-| API | 测试位置 |
+**口径**：只统计 `objdump` 中独立存在的符号；被内联的不计入。put/get **对外入口只有 4–6 条**是 pimpl 设计使然——真实工作量在 `SSTable::Get`（484）、`FindBlock`（284）、`MemTable::{Insert,Lookup}`（255/225）、`GroupSync`（177）。
+**前/后对比**：本轮 put/get 实现未改，故无「前」差异可比；`Append` 为上轮新增函数，旧版不存在（0），现 38 条；`PrefetchWindow` 为新增 53 条。上轮三项改动对 put/get 入口指令数无影响。
+
+### 4.1 架构自检（新增一个存储后端要改几处）
+
+1. 接口层：`KV`/`Iterator`/`WriteBatch` 在 `kv.hpp`，新后端需新增 `<x>.hpp`，不动 `KV`；
+2. 实现层：新增 `src/storage/<x>.cpp`；
+3. 构建：`cmake/Go2CppKv.cmake:33-41` 源列表 + 测试目标 2 处；
+4. 平台：`platform/net_types.hpp` 聚合 POSIX 头，Windows 走 CRT 分支；
+5. 错误：统一 `LastError()` 值返回；
+6. 可观测：`Stats` 22 字段 + `StatsString`。
+**结论：4 处代码 + 1 处 CMake，无全局改动。**
+
+## 5. L3：10 万固定种子
+
+`tests/storage/kv_test.cpp:627`，seed `0x4B56C0DE2026`（= 82858674729318），实测输出：
+
+```
+[L3] seed=0x4B56C0DE2026 ops=100000 applied=49897 live=49301 mismatches=0
+```
+
+- 10 万条操作逐条与内存模型比对（Get 未命中/命中、Delete 语义都断言）；
+- 收尾对模型内 **49,301** 条 key 全量回读，`mismatches=0`；
+- 期间跨越 memtable 256KiB 阈值、`max_sstables=4` 触发 compaction；整个过程 0 failures。
+
+## 6. L5：8 线程并发 + kill -9 恢复
+
+`tests/storage/kv_recovery_test.cpp:278`，实测：
+
+```
+  concurrent_kill: 8 writers, committed=520, checked=520, missing=0
+kv_recovery_test: 34 checks, 0 failures
+```
+
+- 子进程 8 线程 `sync_writes=true` 写，每 16 条把进度 `pwrite` 到独立 progress 文件；
+- 父进程等总量 ≥ 8×64 后 `kill(pid, SIGKILL)`（真信号，子进程不走析构、不刷盘）；
+- `waitpid` 断言 `WIFSIGNALED && WTERMSIG==SIGKILL`；
+- reopen 后按 progress 的每条 `done[t]` 回读 **520** 条，`missing=0`——**已提交（fdatasync 已返回）的数据零丢失**；
+- 同测试文件另有：WAL 截断（`TestTruncatedWal`）、WAL 位翻转（`TestCorruptedWalByte`）、flush 中崩溃（`TestCrashDuringFlush`，恢复 19557/20000）。
+
+## 7. 第二实现 5 维对照（SQLite 3）
+
+> LevelDB **未安装**（`/usr/include/leveldb` 无、无 sudo/外网），改用系统已装 **SQLite**（`/usr/include/sqlite3.h` + `libsqlite3.so`）作同机第二实现。SQLite 是嵌入式 B-tree KV/关系存储，与 LSM 的 Go2Cpp 不是同类，但满足「同机、同数据形态、可复跑」的对照要求。
+
+同机 1e6 行、key=`key-%08d`（12B）、value=`val-%08d`（12B）、固定种子随机序：
+
+| 维度 | Go2Cpp（`/dev/shm` tmpfs） | SQLite（`/dev/shm`） | 比值（Go2Cpp/SQLite） |
+|---|---:|---:|---:|
+| ① 顺序 Put（无逐条 fsync） | **563.51 ns**（1.77M/s） | 660.51 ns（1.51M/s） | 0.85× |
+| ② 随机 Get（主键命中） | **602.50 ns**（1.66M/s） | 12,018.13 ns（83k/s） | 0.050×（SQLite 慢 19.9×） |
+| ③ sync Put（逐条提交） | 1,563,812 ns（639/s） | **64,187 ns**（15.6k/s） | 24.4×（SQLite 快，见下） |
+| ④ 8 线程随机 Get | **128.67 ns**（7.77M/s） | 1,823.77 ns（548k/s） | 0.071×（SQLite 慢 14.2×） |
+| ⑤ 空间放大（库字节/净载荷 24MB） | **1.354×**（32,498,250 B） | 1.436×（34,463,744 B） | 0.94×（Go2Cpp 略省） |
+
+ext4 口径（`/UserData` Go2Cpp、`/tmp` SQLite）：Put 545.38 vs 627.91 ns（0.87×）、Get 657.27 vs 9,162.98 ns（0.072×）、8 线程 Get 128.67 vs 1,118.44 ns、sync Put 1,563,812 vs 2,908,562 ns（0.54×）。
+
+**口径与限制（必须随数字一起引用）**：
+- Get/8 线程差距主要来自 SQLite 的 B-tree 深度 + `sqlite3_step` VM 开销（`SELECT v FROM kv WHERE k=?`，BLOB 主键，`WITHOUT ROWID`），**不能反推 Go2Cpp「比 SQLite 快 20×」**——两者索引结构不同；
+- sync Put 一列 SQLite 反而快 24×：tmpfs 上 SQLite 的 `fdatasync` 近乎免费，而 Go2Cpp 走 WAL 记录 + 组提交路径；ext4 上两者回到同一量级（1.56ms vs 2.91ms），说明**该维度受磁盘/系统调用下限支配**，不是实现优劣；
+- Go2Cpp 的 `Sync Put` 单轮 n=500 仅作量级；SQLite 的 sync n=200。
+
+## 8. 变异（L6）
+
+- 改坏点：`src/storage/kv.cpp:916` `count_ += other.count_;` → `count_ += 0;`。
+- 红：重编后 `./.build-kv9b/go2cpp_kv_test` → **`kv_test: 2538151 checks, 4 failures`**（`FAIL` 4 条，全部落在 `TestWriteBatch` 的 Append 计数/顺序断言）。
+- 还原：恢复原文件 + **`touch src/storage/kv.cpp` 强制重编**（首次还原后 `copy2` 保留了旧 mtime，ninja 判「未变更」导致假绿；touch 后重编才是真还原）。
+- 绿：**`kv_test: 2538151 checks, 0 failures`**，`[L3] ... mismatches=0`。
+- 备注：L3/L5 用例本身不经过 `WriteBatch::Append`（L3 走单条 Put/Get/Delete，L5 走单条 sync Put），因此变异红只由既有 `TestWriteBatch` 承担——与上轮一致，变异点对应修复点成立。
+
+## 9. 安全审计（本轮范围）
+
+- 新增测试代码只操作 `/tmp` 下 `mkdtemp` 目录与库自己的 WAL/SST；progress 文件在库目录**外**（`dir + "-progress.bin"`），不参与恢复扫描。
+- `kill(pid, SIGKILL)` 只作用于本测试 `fork` 出的子进程，`waitpid` 必回收；无残留进程（测试 2.2s 返回）。
+- SQLite 基准只建临时库、结束即删；无网络、无环境变量注入、无权限提升。
+- objdump 工具只读二进制，不写文件。
+- 无新增 P0–P3 缺陷；`ISSUES-LEDGER` 不改（C39/SB-1..5 状态不受本轮影响）。
+
+## 10. 结论与未做
+
+**四项全部完成**：
+1. objdump：完成（§4，13 个符号 + 口径 + 前后差异说明）；
+2. 第二实现 5 维：完成（SQLite 同机 1e6 实测 5 维，§7）；
+3. L3 10 万固定种子：完成（`mismatches=0`，§5）；
+4. L5 8 线程 + kill -9 恢复：完成（`committed=520 / missing=0`，§6）；
+5. 变异红/绿：完成（§8）。
+
+**判「达标（有条件）」**，条件：
+- 第二实现是 **SQLite 而非 LevelDB/RocksDB**（环境无 LevelDB：`/usr/include/leveldb` 不存在、无 sudo/外网）——若验收硬性要求「vs LevelDB/RocksDB 两库 × 5 维」，则该项仍**不满足**，本报告不冒充；
+- 所有性能数字为**单轮、非空载**（loadavg 0.94–1.50），只能作量级证据，不用于达标门禁；
+- 上轮 `scan_prefetch` 的 A/B 收益仍未量化（本轮未做，保持默认 true）。
+
+**未做与理由**：
+| 项 | 理由 |
 |---|---|
-| `WriteBatch::Append` | `tests/storage/kv_test.cpp` `TestWriteBatch`（顺序/count/自追加/落盘可见 13 checks） |
-| `Stats::wal_sync_coalesced` | 由 `GroupSync` 路径覆盖（`kv_test` sync 场景）；bench `--` 未单独断言 |
-| `Options::scan_prefetch` | 既有 `kv_test` 迭代/compaction 场景全量通过（默认 true 路径）；false 分支未单测 |
-
-## 6. 安全审计（本轮范围）
-
-- `Append` 不做边界信任：`repr_` 由本类维护，count 用 `u32` 回写；`other.count_` 理论溢出需 >4G 条（内存先耗尽）。
-- `madvise` 只传本对象 mmap 区间内、页对齐的地址；`finish <= begin` 早退；失败被忽略（预取是优化非正确性）。
-- 无新增文件/网络/权限面；无 `getenv`、无临时文件。
-
-## 7. 未做与风险
-
-| 项 | 理由 | 风险 |
-|---|---|---|
-| objdump 指令数 | 预算 60 分钟耗尽 | 三件套②缺静态证据，验收不完整 |
-| L3 固定种子 10 万、L5 混合并发+崩溃恢复 | 未跑，非失败 | 并发/恢复结论只能引用历史报告，不能引用本轮 |
-| vs LevelDB/RocksDB 2 库×5 维 | 未跑压测 | **不能声称达标**；本轮无「≤1.1×」证据 |
-| `scan_prefetch` 收益 A/B | 未做同窗口对比 | 默认开启但收益未量化；若冷扫描无改善应改默认 false（下一轮决定） |
-| 矩阵行更新 | 见 §8 | 仅追加本轮注记，不改他人行 |
-
-## 8. 结论
-
-**部分完成**：①–④ 全部落盘（3 个 commit：`4d0ea9d` 调研、`9e33811` 差距、`f4c1bdc` 二次滚动、`2f0e17a` 开发），⑤ 拿到 L1/L2/L4/L6 与组提交 4.30× 证据；**三件套②（objdump）、L3/L5、2 库对比未做，故本模块本轮不判定「达标」**。下一轮入口：先跑 `kv_concurrent_test` + `kv_recovery_test` 与 `ctest -R '^go2cpp_(kv|storage|queue|watch|memcache)_'`，再补 objdump 与 LevelDB 对照。
+| vs LevelDB/RocksDB 实测 | 环境未安装 LevelDB、无 sudo/外网；不编造数字 |
+| 5 轮中位 + CV | 本轮预算用于补缺失项；单轮数字已注明 |
+| `scan_prefetch` A/B | 同上，属性能优化验证，不影响正确性结论 |
