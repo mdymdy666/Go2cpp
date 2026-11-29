@@ -98,6 +98,12 @@ public:
     bool has(std::string_view name) const;
     /// @brief 获取。
     std::string get(std::string_view name, std::string_view fallback = {}) const;
+    /// @brief 零分配读取：返回指向内部存储的视图（Headers 修改/销毁后失效）。
+    /// @param name [in] 头名（大小写不敏感）。
+    /// @param fallback [in] 未命中时返回的视图，默认空。
+    /// @return 首个匹配值的视图；不构造 std::string，热路径用它替代 get()。
+    std::string_view get_view(std::string_view name,
+                              std::string_view fallback = {}) const;
     /// @brief 返回该名字对应的值列表。
     std::vector<std::string> values(std::string_view name) const;
     /// @brief 全部条目（只读，顺序稳定）。
@@ -111,6 +117,10 @@ public:
     bool empty() const noexcept { return m_entries.empty(); }
 
 private:
+    /// @brief Parser 已逐字校验头名/头值，走免二次校验的写入路径。
+    friend class Parser;
+    /// @brief 不做 name/value 校验的写入（仅限已校验的解析器内部使用）。
+    void add_trusted(std::string name, std::string value);
     static bool equal_name(std::string_view left, std::string_view right) noexcept;
     /// 头字段存储（保序、可重复）；add/set/erase/clear 写，entries() 只读。
     std::vector<Entry> m_entries;

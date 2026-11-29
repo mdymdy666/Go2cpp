@@ -51,14 +51,14 @@ bool equal_ci(std::string_view left, std::string_view right) {
         if (std::tolower(static_cast<unsigned char>(left[i])) != std::tolower(static_cast<unsigned char>(right[i]))) return false;
     return true;
 }
+bool is_token_char(unsigned char c) noexcept {
+    return std::isalnum(c) || c == '!' || c == '#' || c == '$' || c == '%' ||
+           c == '&' || c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' ||
+           c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+}
 bool valid_header_name(std::string_view value) noexcept {
     if (value.empty()) return false;
-    for (unsigned char c : value) {
-        const bool token = std::isalnum(c) || c == '!' || c == '#' || c == '$' ||
-            c == '%' || c == '&' || c == '\'' || c == '*' || c == '+' || c == '-' ||
-            c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
-        if (!token) return false;
-    }
+    for (unsigned char c : value) if (!is_token_char(c)) return false;
     return true;
 }
 bool valid_header_value(std::string_view value) noexcept {
@@ -111,19 +111,6 @@ bool has_connection_token(const Headers& headers, std::string_view wanted) {
         }
     }
     return false;
-}
-/// 统计 \n 个数（glibc memchr 走向量化路径，~32 B/cycle）。
-std::size_t count_newlines(const char* data, std::size_t size) noexcept {
-    std::size_t count = 0;
-    const char* cursor = data;
-    const char* const end = data + size;
-    while (cursor < end) {
-        const void* found = std::memchr(cursor, '\n', static_cast<std::size_t>(end - cursor));
-        if (found == nullptr) break;
-        ++count;
-        cursor = static_cast<const char*>(found) + 1;
-    }
-    return count;
 }
 std::string_view trim_view(std::string_view value) noexcept {
     while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.remove_prefix(1);
@@ -261,15 +248,31 @@ std::string method_name(Method method) {
     case Method::Patch: return "PATCH"; default: return ""; }
 }
 Method parse_method(std::string_view value) {
-    if (value == "DELETE") return Method::Delete;
-    if (value == "GET") return Method::Get;
-    if (value == "HEAD") return Method::Head;
-    if (value == "POST") return Method::Post;
-    if (value == "PUT") return Method::Put;
-    if (value == "CONNECT") return Method::Connect;
-    if (value == "OPTIONS") return Method::Options;
-    if (value == "TRACE") return Method::Trace;
-    if (value == "PATCH") return Method::Patch;
+    // 先按长度分派再做常量比较（nginx ngx_http_parse.c:169 同思路）：
+    // 原来 9 次 string_view == 是线性链，未知方法要走满 9 次。
+    switch (value.size()) {
+    case 3:
+        if (value == "GET") return Method::Get;
+        if (value == "PUT") return Method::Put;
+        break;
+    case 4:
+        if (value == "HEAD") return Method::Head;
+        if (value == "POST") return Method::Post;
+        break;
+    case 5:
+        if (value == "TRACE") return Method::Trace;
+        if (value == "PATCH") return Method::Patch;
+        break;
+    case 6:
+        if (value == "DELETE") return Method::Delete;
+        break;
+    case 7:
+        if (value == "CONNECT") return Method::Connect;
+        if (value == "OPTIONS") return Method::Options;
+        break;
+    default:
+        break;
+    }
     return Method::Unknown;
 }
 std::string_view status_text_view(Status status) noexcept {
@@ -294,6 +297,17 @@ void Headers::add(std::string name, std::string value) {
     // 否则业务字符串中的 CRLF 会造成响应拆分或请求走私。
     if (!valid_header_name(name) || !valid_header_value(value)) return;
     m_entries.emplace_back(std::move(name), std::move(value));
+}
+void Headers::add_trusted(std::string name, std::string value) {
+    // 只允许 Parser 调用：解析器已用 is_token_char / valid_header_value 对
+    // 同一份字节做过校验，这里再校验一遍就是每头白扫两次（N2）。
+    m_entries.emplace_back(std::move(name), std::move(value));
+}
+std::string_view Headers::get_view(std::string_view name,
+                                   std::string_view fallback) const {
+    for (const auto& item : m_entries)
+        if (equal_name(item.first, name)) return item.second;
+    return fallback;
 }
 void Headers::set(std::string name, std::string value) { erase(name); add(std::move(name), std::move(value)); }
 bool Headers::erase(std::string_view name) { const auto old = m_entries.size(); m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(), [&](const Entry& item) { return equal_name(item.first, name); }), m_entries.end()); return old != m_entries.size(); }
@@ -597,25 +611,58 @@ ParseResult Parser::feed_impl(std::string_view bytes, bool response, Request* re
     if (response) { result->header.clear(); result->trailer.clear(); }
     else { request->header.clear(); request->trailer.clear(); }
     bool has_transfer_encoding = false;
-    // 每个头都要 emplace_back：先按 CRLF 计数预留，消除 vector 扩容与搬移。
+    // 每头 emplace_back 前按字节数估算预留（上限 96）：原实现先 count_newlines()
+    // 全块扫一遍求精确行数，等于每请求白扫一次头部；估算对常见 4–16 头不扩容。
     {
-        const auto header_lines = count_newlines(header_block.data(), header_block.size());
-        if (response) result->header.reserve(header_lines);
-        else request->header.reserve(header_lines);
+        const auto estimate = std::min<std::size_t>(header_block.size() / 28 + 3, 96);
+        if (response) result->header.reserve(estimate);
+        else request->header.reserve(estimate);
     }
+    const char* const header_data = header_block.data();
     for (std::size_t offset = line_end + 2; offset < header_block.size();) {
-        const auto found_end = header_block.find("\r\n", offset);
-        const auto end = found_end == std::string_view::npos ? header_block.size() : found_end;
-        const auto colon = header_block.find(':', offset);
-        if (colon == std::string_view::npos || colon >= end || colon == offset)
+        // 单遍扫描（nginx 状态机 + memchr 的结合）：memchr('\n') 定位行尾，
+        // 要求前一字节是 CR（RFC 7230 CRLF）；行内 memchr(':') 找字段分隔符。
+        // 原实现每头 4 遍扫描（find CRLF、find 冒号、find_first_of 校验名、
+        // 逐字节校验值），现为 2 遍 memchr + 1 遍 token/CTL 校验。
+        const char* const line_start = header_data + offset;
+        const void* nl_raw = std::memchr(line_start, '\n',
+                                         header_block.size() - offset);
+        std::size_t end = header_block.size();
+        bool has_crlf = false;
+        if (nl_raw != nullptr) {
+            const char* nl = static_cast<const char*>(nl_raw);
+            if (nl > line_start && nl[-1] == '\r') {
+                end = static_cast<std::size_t>(nl - header_data) - 1;
+                has_crlf = true;
+            }
+        }
+        const void* colon_raw = std::memchr(line_start, ':',
+                                            (end > offset ? end - offset : 0));
+        if (colon_raw == nullptr)
+            return {ParseState::Error, bytes.size(), "invalid header"};
+        const auto colon = static_cast<std::size_t>(
+            static_cast<const char*>(colon_raw) - header_data);
+        if (colon == offset)
             return {ParseState::Error, bytes.size(), "invalid header"};
         const std::string_view name = header_block.substr(offset, colon - offset);
         const std::string_view value = trim_view(header_block.substr(colon + 1, end - colon - 1));
-        if (name.find_first_of("\r\n") != std::string_view::npos)
+        // 头名分类一次完成：CR/LF → 协议错误；非 token → 按原 add() 语义静默丢弃；
+        // 合法 → 直接 add_trusted（不再进 add() 的二次校验）。
+        int name_class = 1;
+        for (const unsigned char c : name) {
+            if (c == '\r' || c == '\n') { name_class = -1; break; }
+            if (!is_token_char(c)) { name_class = 0; break; }
+        }
+        if (name_class < 0)
             return {ParseState::Error, bytes.size(), "invalid header name"};
-        for (const unsigned char c : value)
-            if (c < 0x20U && c != '\t')
-                return {ParseState::Error, bytes.size(), "invalid header value"};
+        if (!valid_header_value(value))
+            return {ParseState::Error, bytes.size(), "invalid header value"};
+        if (name_class == 0) {
+            // 非法头名：等价于原 Headers::add 的静默丢弃，仍继续解析后续头。
+            if (!has_crlf) break;
+            offset = end + 2;
+            continue;
+        }
         if (equal_ci(name, "Content-Length")) {
             std::size_t parsed = 0;
             if (!parse_size(value, parsed) || (has_length && parsed != content_length))
@@ -628,9 +675,9 @@ ParseResult Parser::feed_impl(std::string_view bytes, bool response, Request* re
                 return {ParseState::Error, bytes.size(), "unsupported transfer encoding"};
             has_transfer_encoding = true;
         }
-        if (response) result->header.add(std::string(name), std::string(value));
-        else request->header.add(std::string(name), std::string(value));
-        if (found_end == std::string_view::npos) break;
+        if (response) result->header.add_trusted(std::string(name), std::string(value));
+        else request->header.add_trusted(std::string(name), std::string(value));
+        if (!has_crlf) break;
         offset = end + 2;
     }
     if (chunked && has_length) return {ParseState::Error, bytes.size(), "content length with chunked"};
@@ -1827,9 +1874,8 @@ bool StaticFiles::serve(const Request& request, Response* response) const {
 
     // 条件请求：If-None-Match 优先于 If-Modified-Since（RFC 7232 §6）。
     if (m_options.enable_etag) {
-        const std::string if_none_match = request.header.get("If-None-Match");
-        if (!if_none_match.empty() &&
-            (std::string_view(if_none_match) == etag || if_none_match == "*")) {
+        const std::string_view if_none_match = request.header.get_view("If-None-Match");
+        if (!if_none_match.empty() && (if_none_match == etag || if_none_match == "*")) {
             *response = Response{};
             response->status = Status::NotModified;
             response->header.set("ETag", std::string(etag));
@@ -1840,7 +1886,8 @@ bool StaticFiles::serve(const Request& request, Response* response) const {
         }
     }
     if (m_options.enable_last_modified) {
-        const std::string if_modified_since = request.header.get("If-Modified-Since");
+        const std::string_view if_modified_since =
+            request.header.get_view("If-Modified-Since");
         std::chrono::system_clock::time_point since;
         if (!if_modified_since.empty() &&
             parse_http_time(if_modified_since, since) &&
@@ -1857,12 +1904,11 @@ bool StaticFiles::serve(const Request& request, Response* response) const {
     std::uint64_t length = file_size;
     Status code = Status::OK;
     if (m_options.enable_range) {
-        const std::string range = request.header.get("Range");
+        const std::string_view range = request.header.get_view("Range");
         if (!range.empty()) {
             // If-Range：只支持 ETag 形式；不匹配时按 RFC 忽略 Range 返回全量。
-            const std::string if_range = request.header.get("If-Range");
-            const bool range_applies =
-                if_range.empty() || std::string_view(if_range) == etag;
+            const std::string_view if_range = request.header.get_view("If-Range");
+            const bool range_applies = if_range.empty() || if_range == etag;
             if (range_applies) {
                 std::uint64_t first = 0;
                 std::uint64_t ranged_length = 0;
