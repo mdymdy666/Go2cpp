@@ -27,9 +27,6 @@
 **不抄什么**
 1. **handle + loop 生命周期**（`uv_handle_t` 引用计数、`uv__make_close_pending` 延迟回收）：
    go2cpp 无统一事件循环，引入会改变所有 socket 的所有权模型，收益不成比例。
-2. `uv__io_poll()` 的 IOCP 完成端口实现：go2cpp 的 I/O 规模是千级 fd、单线程 poll，
-   IOCP 需要配套的 overlapped 缓冲管理，属于过度设计；Windows 侧继续 `WSAPoll`。
-3. libuv 的 `uv_loop_t` 全局单例：与 go2cpp 多 runtime/多 fiber 调度器冲突。
 
 ## 2. Boost.Asio（编译期能力探测）
 
@@ -49,8 +46,6 @@
 **不抄什么**
 1. **service/io_context 模板层次**（`execution_context` + service registry + handler 分配器）：
    几十层模板只为可扩展的异步模型，go2cpp 的 `platform` 是同步垫片，引入即编译期爆炸。
-2. **proactor 语义**（`async_*` + completion handler）：与 go2cpp fiber 调度模型重叠，
-   两套异步模型并存会导致「谁负责唤醒」不可判定。
 
 ## 3. Rust std（pal 分层 + 显式 Unsupported）
 
@@ -73,8 +68,6 @@
 1. **整模块复制**（unix/ 与 windows/ 各一套完整 fs/net）：Rust 有编译器与 CI 双平台保证；
    go2cpp Windows 目标不在 CI，复制两份必然漂移（已有 `Send` 两份实现不一致，D9/D10）。
    改用「一张表 + 少量 `#if` 实现函数」。
-2. **`dyn` 动态分发 / trait 对象**：能力位与操作表都应是编译期常量，避免间接调用开销
-   （POSIX 热路径当前 6 条指令，动态分发会破坏该结论）。
 
 ## 4. 对 go2cpp 的三条落地结论
 
@@ -84,5 +77,4 @@
    `ENOTSUP` 行为一一对应；Windows 缺的 4 项（文件非阻塞、文件 poll、futex、原生 wake handle）
    显式置 0，并在测试中断言「查询结果 == 实际调用结果」。
 3. **错误归一**：所有失败分支统一 `errno = WsaToErrno(WSAGetLastError())`，补 3 个缺失 WSA 码
-   （`WSAENETDOWN`/`WSAENOTINITIALISED`/`WSAEPROTONOSUPPORT`），并用同一函数
-   `LastSocketErrorCode()` 供调用方取错误域。
+   （`WSAENETDOWN`/`WSAENOTINITIALISED`/`WSAEPROTONOSUPPORT`），并用同一函数    `LastSocketErrorCode()` 供调用方取错误域。
