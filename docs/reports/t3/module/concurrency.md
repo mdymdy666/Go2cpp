@@ -1023,3 +1023,52 @@ Go 的 `select2` 是单线程「写 cap1 → 本地 select 命中」：无锁竞
 - 未做：select2 的全量 ctest（只跑 3 个 select 相关测试）。
 - 下一步：等并行重命名任务稳定后，用独立 `.build-conc-sel3` 做 vtable 直达（预计
   select2 **65–80 ns ≈ 1.7–2.1×**，可达 <100 ns 目标），再补全量 ctest。
+
+## 15. P0：SendCase vtable ctx 类型不匹配 → 多核 select 40s 超时（2026-11-29）
+
+### 15.1 现象与复现
+
+- 命令：`timeout 60 ./.build-conc-vt/go2cpp_select_lockorder_test`（12 核 WSL2）。
+- 修复前：`[FAIL] L2 native 反向 select：超过 40 秒未完成`，
+  `elapsed=41.96 user=0.06 sys=0.03`；单核 `taskset -c 0` 0.32s 正常。
+- **用户态 CPU ≈ 0**：线程阻塞在 futex，不是自旋活锁。
+
+### 15.2 根因（L2）
+
+- vtable 的 8 个函数统一用 `void* ctx`：接收 case 的 ctx 是 `ChannelT*`，
+  **发送 case 的 ctx 是 `SendCaseContext<ChannelT, ValueT>*`**（`{channel*, value*}`）。
+- 三个发送工厂（`select.hpp` 的 ContextChannel、`channel_data_plane.hpp` 的
+  Channel、`fiber_channel.hpp` 的 FiberChannel）的发送表项里，`disarm` /
+  `disarm_locked` / `notify_change` 却填了 `SelectDisarm<ChannelT>` /
+  `SelectDisarmLocked<ChannelT>` / `SelectNotifyChange<ChannelT>` —— 它们把 ctx
+  直接 `static_cast<ChannelT*>`，即把 `{channel*, value*}` 当成 channel 对象。
+- 仅 `ContextChannel::NotifySelectChange()` 非空（`NotifyChange()`）：在假 this 上
+  读 `m_change_waiters`（垃圾非零）→ 对未构造的 `m_change_mutex` 执行
+  `lock_guard` → futex 永久等待（无人解锁）→ 40s 看门狗。单核因 `make_shared`
+  复用块内容不同而不复现；「临时禁用 notify_change 后 41s→0.13s」与之一致。
+- 同时 `disarm` 的假 this 使等待节点摘除失配（丢唤醒/UAF 风险）。
+
+### 15.3 修法
+
+- 新增 `SelectSendDisarm` / `SelectSendDisarmLocked` / `SelectSendNotifyChange`
+  （从 `SendCaseContext` 取 channel），三个发送工厂的上述 3 项改用它；表仍是
+  编译期 `static constexpr`，快路径零成本。
+- 顺带修 `kAfterCaseVTable` 漏装 `AfterCaseArm`（AfterCase 只探测、从不排程，
+  T6 等用例回归）。
+
+### 15.4 验证（`.build-conc-vt`，Release，2026-11-29）
+
+- lockorder 多核 **0.24–0.26s**（修复前 41.96s timeout）、单核 0.32s，`failures=0`。
+- `go2cpp_fiber_select_test` failures=0；`go2cpp_channel_data_plane_test`
+  checks=420455/failures=0；`go2cpp_channel_concurrency` all checks passed；
+  `go2cpp_fiber_channel_test` checks=337434/failures=0；
+  `GO2CPP_TEST_FILTER=concurrency ./go2cpp_tests` all checks passed。
+- select2 **57.22 ns（CV 1.19%）**、复测 **58.13 ns（CV 0.83%）**
+  （`CONC_BENCH_SLIM=1`、`taskset -c 2`、5 轮中位，loadavg 1.6–1.7），≤80 ns 达标。
+
+### 15.5 变异（红 → 绿）
+
+| 步骤 | 操作 | 结果 |
+|---|---|---|
+| 红 | ContextChannel 发送表项 `notify_change` 改回 `SelectNotifyChange<ChannelT>` | `[FAIL] L2 … 超过 40 秒`，elapsed=41.78s |
+| 绿 | 还原为 `SelectSendNotifyChange<ChannelT,T>` | failures=0，elapsed=0.26s |

@@ -18,6 +18,23 @@
 
 namespace {
 
+// vtable 直达后 SelectCase 不再暴露 arm/disarm 成员；测试统一走静态表，
+// 与 src/concurrency/channel.cpp 的调用点保持同一套上下文约定。
+void ArmCase(const go2cpp::SelectCase& select_case,
+             const std::shared_ptr<go2cpp::detail::SelectWaitState>& state,
+             std::size_t index) {
+    if (select_case.vtable != nullptr && select_case.vtable->arm != nullptr) {
+        select_case.vtable->arm(select_case.ctx, state, index);
+    }
+}
+
+void DisarmCase(const go2cpp::SelectCase& select_case,
+                const std::shared_ptr<go2cpp::detail::SelectWaitState>& state) {
+    if (select_case.vtable != nullptr && select_case.vtable->disarm != nullptr) {
+        select_case.vtable->disarm(select_case.ctx, state);
+    }
+}
+
 template <typename T, typename = void>
 struct has_send : std::false_type {};
 
@@ -58,6 +75,23 @@ static_assert(
 }  // namespace
 
 namespace {
+
+namespace {
+
+go2cpp::SelectProbe FailingArmProbe(void*) { return go2cpp::SelectProbe{}; }
+
+bool FailingArmChecked(
+    void*, const std::shared_ptr<go2cpp::detail::SelectWaitState>&,
+    std::size_t) {
+  return false;
+}
+
+// 注册失败路径的静态表：probe 恒未就绪、arm_checked 恒失败。
+constexpr go2cpp::detail::SelectCaseVTable kFailingArmVTable{
+    &FailingArmProbe, nullptr, nullptr, &FailingArmChecked,
+    nullptr,          nullptr, nullptr, nullptr};
+
+}  // namespace
 
 // 定义在本文件末尾（同一个匿名命名空间）。保持"测试只改一个文件"的约定：
 // DoneCase / AfterCase 的场景与既有 channel 用例共享同一个模块与同一个 ctest 项。
@@ -200,11 +234,7 @@ void run_channel_tests() {
     // 注册等待节点失败时必须立即返回错误，不能在没有任何已注册事件的
     // 状态下永久等待。
     SelectCase failing_arm;
-    failing_arm.probe = [] { return SelectProbe{}; };
-    failing_arm.arm_checked =
-        [](const std::shared_ptr<detail::SelectWaitState>&, std::size_t) {
-            return false;
-        };
+    failing_arm.vtable = &kFailingArmVTable;
     const auto failed_select = Select({failing_arm});
     GO2CPP_CHECK(!failed_select.selected &&
                  failed_select.status == ContextChannelStatus::kInvalid);
@@ -914,13 +944,13 @@ void SelectHelperT9DoneCaseRepeated() {
 
     auto live = WithCancel(Background());
     const SelectCase live_done = DoneCase(live.first);
-    std::vector<std::shared_ptr<detail::SelectWaitState>> kept;
+    std::vector<std::shared_ptr<go2cpp::detail::SelectWaitState>> kept;
     kept.reserve(64);
     const auto arm_start = SteadyClock::now();
     for (int i = 0; i < 10000; ++i) {
         auto state = std::make_shared<detail::SelectWaitState>();
-        live_done.arm(state, 0);
-        live_done.disarm(state);
+        ArmCase(live_done, state, 0);
+        DisarmCase(live_done, state);
         if (i >= 10000 - 64) {
             kept.push_back(std::move(state));
         }
@@ -949,11 +979,11 @@ void SelectHelperT10AfterCaseRepeated() {
     const auto start = SteadyClock::now();
     for (int i = 0; i < 10000; ++i) {
         auto state = std::make_shared<detail::SelectWaitState>();
-        after.arm(state, 0);
+        ArmCase(after, state, 0);
         if (i == 0) {
             armed_visible = timers.PendingCount() >= baseline + 1;
         }
-        after.disarm(state);
+        DisarmCase(after, state);
         if (i == 0) {
             disarmed_visible = timers.PendingCount() <= baseline;
         }
@@ -1032,8 +1062,8 @@ void SelectHelperB3HundredThousandTimers() {
         auto state = std::make_shared<detail::SelectWaitState>();
         const SelectCase after =
             AfterCase(SteadyClock::now() + std::chrono::seconds(5));
-        after.arm(state, 0);
-        after.disarm(state);
+        ArmCase(after, state, 0);
+        DisarmCase(after, state);
     }
     const double elapsed = ElapsedMs(start);
     GO2CPP_CHECK(timers.PendingCount() <= baseline);

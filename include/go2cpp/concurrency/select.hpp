@@ -560,11 +560,15 @@ std::shared_ptr<const SelectCaster> SelectCaster::Create(Function&& function) {
 
 /** @brief Select case 试探结果，包含可选类型擦除值。 */
 struct SelectProbe {
+  // 压缩布局：status 提前、两个布尔位紧随其后；std::any value 只服务
+  // `SetAny` 这条旧兼容路径，内建 case 的快路径（SetValue）不再碰它 ——
+  // 一次 select2 因此省掉两次 std::any 赋值/移动/析构。
+  ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
   bool ready{false};
   bool ok{false};
+  /// @brief 兼容旧式 std::any 值；快路径不填充，SelectResult 构造时按需生成。
   std::any value;
   SelectValue typed_value;
-  ContextChannelStatus status{ContextChannelStatus::kWouldBlock};
   ErrorPtr error;
 
   /// @brief 把任意外部值写入 select 的发送槽；类型不可用时返回 false。
@@ -572,14 +576,8 @@ struct SelectProbe {
   bool SetValue(T&& input) noexcept {
     try {
       typed_value = SelectValue::From(std::forward<T>(input));
-      try {
-        value = typed_value.ToAny();
-      } catch (...) {
-        value.reset();
-      }
       return typed_value.HasValue();
     } catch (...) {
-      value.reset();
       typed_value = {};
       return false;
     }
@@ -588,7 +586,7 @@ struct SelectProbe {
   /// @brief 从 std::any 写入 select 的发送槽；失败返回 false。
   bool SetAny(std::any input) noexcept {
     try {
-      typed_value = SelectValue::FromAny(std::move(input));
+      typed_value = SelectValue::FromAny(input);
       try {
         value = typed_value.ToAny();
       } catch (...) {
@@ -607,13 +605,216 @@ struct SelectCase;
 
 namespace detail {
 
-/// @brief SendCase 的生命周期锚点：同时持有 channel 与待发送值。
-///        发送分支的 probe/arm 只捕获这两个对象的裸指针。
+/// @brief SendCase 的上下文：通道与待发送值裸指针（生命周期由 keepalive 持有）。
+template <typename ChannelT, typename ValueT>
+struct SendCaseContext {
+  ChannelT* channel{nullptr};
+  const ValueT* value{nullptr};
+};
+
+/// @brief SendCase 的生命周期锚点：持有 channel、待发送值和裸指针上下文。
 template <typename ChannelT, typename ValueT>
 struct SendCaseKeepalive {
   std::shared_ptr<ChannelT> channel;
-  std::shared_ptr<ValueT> value;
+  /// @brief 待发送值内嵌，省掉一次 make_shared 与一次引用计数。
+  ValueT value{};
+  SendCaseContext<ChannelT, ValueT> context;
 };
+
+class SelectWaitState;
+
+/// @brief SelectCase 的静态虚表（每个 case 类型 × 每个 T 一份 constexpr 表）。
+///
+/// ## 为什么不用 std::function
+/// 一次 `select2` 需要构造/析构 14 个 `std::function`（2 个 RecvCase × 7 个
+/// 回调）；`bc3cf88` 实测该成本 71.5 ns / 136.5 ns（52.4%）。改成「静态表 +
+/// void* 上下文」后，case 构造只剩 2 次指针写 + 1 次 keepalive 引用计数，
+/// 快路径上不再有任何类型擦除对象需要构造或析构。
+///
+/// ## 为什么是函数指针而不是继续用 lambda
+/// 无捕获 lambda 的调用与函数指针等价，但 lambda 存进 `std::function` 会触发
+/// 类型擦除对象构造；直接存函数指针则连这层对象都没有。静态表在编译期
+/// 常量初始化（`static constexpr`），运行期零初始化开销。
+struct SelectCaseVTable {
+  SelectProbe (*probe)(void* ctx);
+  void (*arm)(void* ctx, const std::shared_ptr<SelectWaitState>& state,
+              std::size_t index);
+  void (*disarm)(void* ctx, const std::shared_ptr<SelectWaitState>& state);
+  bool (*arm_checked)(void* ctx, const std::shared_ptr<SelectWaitState>& state,
+                      std::size_t index);
+  SelectProbe (*cancel_probe)(void* ctx);
+  bool (*arm_locked)(void* ctx, const std::shared_ptr<SelectWaitState>& state,
+                     std::size_t index, bool* notify);
+  bool (*disarm_locked)(void* ctx,
+                        const std::shared_ptr<SelectWaitState>& state);
+  void (*notify_change)(void* ctx);
+};
+
+/// @brief 把 SelectValue 转成兼容 std::any；失败时返回空 any。
+inline std::any SelectValueToAny(const SelectValue& value) noexcept {
+  try {
+    return value.ToAny();
+  } catch (...) {
+    return {};
+  }
+}
+
+// ---- 三种通道实现共享的 arm/disarm/notify 转发器 ---------------------
+// `ContextChannel<T>` / `Channel<T, Cap>` / `FiberChannel<T, Cap>` 都提供
+// 同名成员，因此同一组模板即可生成各自静态表项，避免三份重复代码。
+template <typename ChannelT>
+inline void SelectArmRecv(void* ctx,
+                          const std::shared_ptr<SelectWaitState>& state,
+                          std::size_t index) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  if (channel != nullptr) {
+    channel->ArmSelectRecv(state, index);
+  }
+}
+
+template <typename ChannelT>
+inline void SelectDisarm(void* ctx,
+                         const std::shared_ptr<SelectWaitState>& state) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  if (channel != nullptr) {
+    channel->DisarmSelect(state);
+  }
+}
+
+template <typename ChannelT>
+inline bool SelectArmRecvChecked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state,
+    std::size_t index) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  return channel == nullptr || channel->ArmSelectRecv(state, index);
+}
+
+template <typename ChannelT>
+inline bool SelectArmRecvLocked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state,
+    std::size_t index, bool* notify) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  if (channel == nullptr) {
+    return false;
+  }
+  return channel->ArmSelectRecvLocked(state, index, notify);
+}
+
+template <typename ChannelT>
+inline bool SelectDisarmLocked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  return channel != nullptr && channel->DisarmSelectLocked(state);
+}
+
+template <typename ChannelT>
+inline void SelectNotifyChange(void* ctx) {
+  auto* channel = static_cast<ChannelT*>(ctx);
+  if (channel != nullptr) {
+    channel->NotifySelectChange();
+  }
+}
+
+// ---- 发送 case 的接入转发器 -----------------------------------------
+// 发送 case 的 `ctx` 是 `SendCaseContext<ChannelT, ValueT>`（内含 channel 与
+// 待发送值两个裸指针），只有 probe/arm 系列按这个类型解引用。disarm/notify
+// 若沿用接收 case 的 `SelectDisarm<ChannelT>` / `SelectNotifyChange<ChannelT>`
+// （把 ctx 直接 `static_cast<ChannelT*>`），就是把 `{channel*, value*}`
+// 解释成 channel 对象：在假 this 上操作通道锁与代际观察者，轻则拆不掉等待
+// 节点（丢唤醒），重则在未构造的 `m_change_mutex` 上 futex 永久等待
+// （实测多核 L2 反向 select 因此 40s 超时、单核因内存布局不同而不复现）。
+// 这里与 `SelectArmSend*` 保持同一套上下文约定，三个通道工厂共用。
+// 记录：tests/concurrency/test_select_lockorder.cpp L2。
+
+/// @brief 发送 case 的 disarm（ctx 为 SendCaseContext，不是 channel）。
+template <typename ChannelT, typename ValueT>
+inline void SelectSendDisarm(void* ctx,
+                             const std::shared_ptr<SelectWaitState>& state) {
+  auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+  if (send != nullptr && send->channel != nullptr) {
+    send->channel->DisarmSelect(state);
+  }
+}
+
+/// @brief 发送 case 的持锁 disarm，返回是否推进了代际。
+template <typename ChannelT, typename ValueT>
+inline bool SelectSendDisarmLocked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state) {
+  auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+  return send != nullptr && send->channel != nullptr &&
+         send->channel->DisarmSelectLocked(state);
+}
+
+/// @brief 发送 case 的代际通知（锁外调用）。
+template <typename ChannelT, typename ValueT>
+inline void SelectSendNotifyChange(void* ctx) {
+  auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+  if (send != nullptr && send->channel != nullptr) {
+    send->channel->NotifySelectChange();
+  }
+}
+
+template <typename ChannelT, typename ValueT>
+inline void SelectArmSend(void* ctx,
+                          const std::shared_ptr<SelectWaitState>& state,
+                          std::size_t index) {
+  if constexpr (std::is_copy_constructible<ValueT>::value) {
+    auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+    if (send->channel != nullptr) {
+      send->channel->ArmSelectSend(state, index, *send->value);
+    }
+  } else {
+    (void)ctx;
+    (void)state;
+    (void)index;
+  }
+}
+
+template <typename ChannelT, typename ValueT>
+inline bool SelectArmSendChecked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state,
+    std::size_t index) {
+  if constexpr (std::is_copy_constructible<ValueT>::value) {
+    auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+    return send->channel == nullptr ||
+           send->channel->ArmSelectSend(state, index, *send->value);
+  } else {
+    (void)ctx;
+    (void)state;
+    (void)index;
+    return true;
+  }
+}
+
+template <typename ChannelT, typename ValueT>
+inline bool SelectArmSendLocked(
+    void* ctx, const std::shared_ptr<SelectWaitState>& state,
+    std::size_t index, bool* notify) {
+  if constexpr (std::is_copy_constructible<ValueT>::value) {
+    auto* send = static_cast<SendCaseContext<ChannelT, ValueT>*>(ctx);
+    if (send->channel == nullptr) {
+      return false;
+    }
+    return send->channel->ArmSelectSendLocked(state, index, *send->value,
+                                              notify);
+  } else {
+    (void)ctx;
+    (void)state;
+    (void)index;
+    (void)notify;
+    return true;
+  }
+}
+
+template <typename ChannelT>
+inline void SelectChannelLock(const void* key) noexcept {
+  static_cast<const ChannelT*>(key)->SelectLock();
+}
+
+template <typename ChannelT>
+inline void SelectChannelUnlock(const void* key) noexcept {
+  static_cast<const ChannelT*>(key)->SelectUnlock();
+}
 
 // 一个 Select 调用的所有已挂起 case 共享此状态。通道操作在提交传输前必须
 // 先取得它，避免两个就绪通道同时选中同一个调用者。
@@ -890,48 +1091,46 @@ using ContextChannelPtr = std::shared_ptr<ContextChannel<T>>;
  * 显式报告当前值类型不满足内建通道 select 的约束。
  */
 struct SelectCase {
-  /// @brief 内部实现细节，见实现。
-  std::function<SelectProbe()> probe;
-  bool is_default{false};
-  std::function<void(const std::shared_ptr<detail::SelectWaitState>&,
-                     std::size_t)>
-      arm;
-  std::function<void(const std::shared_ptr<detail::SelectWaitState>&)> disarm;
-  // 内建 Channel Select 对不可复制 T 先显式拒绝，避免 arm 失败后永久等待。
-  // 独立 SelectValue 仍可承载 move-only 值。
-  bool unsupported{false};
-  // 可选的带结果注册器。false 表示注册失败；若此时 wait_state 已经
-  // 被其他 case 选中，则 Select 会继续清理而不是把它误判为错误。
-  std::function<bool(const std::shared_ptr<detail::SelectWaitState>&,
-                     std::size_t)>
-      arm_checked;
-  // 可选的「无副作用取消探测」：仅 DoneCase 使用。ctx 已结束时返回
-  // CancelledProbe；Select 在回滚（Cancel）之前会重试它，避免循环里
-  // 因 arm 过的 case 被跳过而漏掉取消分支。
-  std::function<SelectProbe()> cancel_probe;
-  // 内建 channel case 的 select 锁集入口与无锁版 arm/disarm。
-  // Select 主循环按 SelectLockKey 全序一次性持有整组锁（Go selectgo 的
-  // sellock），再调用 arm_locked，使「重验就绪 + 登记等待节点」在锁集内
-  // 原子完成；非 channel case（DoneCase/AfterCase）不参与 channel 锁序。
+  /// @brief 静态虚表；nullptr 表示空 case。
+  const detail::SelectCaseVTable* vtable{nullptr};
+  /// @brief 虚表函数的上下文（case 数据裸地址），生命周期由 keepalive 保证。
+  void* ctx{nullptr};
+  /// @brief 内建 channel case 的 select 锁集入口（非模板主循环用它加锁）。
   detail::SelectLockEntry lock_entry;
-  std::function<bool(const std::shared_ptr<detail::SelectWaitState>&,
-                     std::size_t, bool*)>
-      arm_locked;
-  std::function<bool(const std::shared_ptr<detail::SelectWaitState>&)>
-      disarm_locked;
-  // 锁外通知：arm_locked/disarm_locked 推进 generation 后由 Select 调用。
-  std::function<void()> notify_change;
-  // 生命周期锚点：上面各 lambda 只捕获裸指针，对象存活由本字段统一保证。
-  // 旧实现每个 lambda 各自捕获 shared_ptr（非平凡可复制），libstdc++ 的
-  // std::function 会为每个捕获单独堆分配 —— 一次 RecvCase = 7 次 malloc，
-  // select2 快路径因此多付 ~30 次分配。改为「裸指针 + 单个锚点」后，
-  // 构造/拷贝 SelectCase 都不再分配（只增加一次引用计数）。
-  std::shared_ptr<void> keepalive = nullptr;
+  /// @brief 生命周期锚点：vtable 函数只使用裸指针，对象存活由本字段保证。
+  std::shared_ptr<void> keepalive{nullptr};
+  bool is_default{false};
+  bool unsupported{false};
+
+  bool HasProbe() const noexcept {
+    return vtable != nullptr && vtable->probe != nullptr;
+  }
+  bool HasArm() const noexcept {
+    return vtable != nullptr && vtable->arm != nullptr;
+  }
+  bool HasArmChecked() const noexcept {
+    return vtable != nullptr && vtable->arm_checked != nullptr;
+  }
+  bool HasCancelProbe() const noexcept {
+    return vtable != nullptr && vtable->cancel_probe != nullptr;
+  }
+  bool HasArmLocked() const noexcept {
+    return vtable != nullptr && vtable->arm_locked != nullptr;
+  }
+  bool HasDisarmLocked() const noexcept {
+    return vtable != nullptr && vtable->disarm_locked != nullptr;
+  }
+  bool HasDisarm() const noexcept {
+    return vtable != nullptr && vtable->disarm != nullptr;
+  }
+  bool HasNotifyChange() const noexcept {
+    return vtable != nullptr && vtable->notify_change != nullptr;
+  }
 
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept {
-    return static_cast<bool>(probe) || is_default || static_cast<bool>(arm) ||
-           static_cast<bool>(arm_checked) || unsupported;
+    return HasProbe() || is_default || HasArm() || HasArmChecked() ||
+           unsupported;
   }
 };
 
@@ -964,6 +1163,21 @@ struct SelectResult {
         status(result_status),
         error(std::move(result_error)),
         typed_value(std::move(result_typed_value)) {}
+
+  /// @brief 从 probe 一次搬入（快路径）：probe 阶段不再构造 std::any，
+  ///        只有真正返回给用户时才生成一次，保持 `SelectResult::value`
+  ///        对旧代码可见（inline 小值无堆分配）。
+  SelectResult(std::size_t result_index, bool result_selected, bool result_ok,
+               SelectProbe&& probe)
+      : index(result_index),
+        selected(result_selected),
+        ok(result_ok),
+        value(probe.value.has_value()
+                  ? std::move(probe.value)
+                  : detail::SelectValueToAny(probe.typed_value)),
+        status(probe.status),
+        error(std::move(probe.error)),
+        typed_value(std::move(probe.typed_value)) {}
 
   /// @brief 是否有效（可用于 if 判断）。
   explicit operator bool() const noexcept { return selected; }
@@ -1022,87 +1236,92 @@ struct SelectResult {
   }
 };
 
+namespace detail {
+
+// ---- ContextChannel<T> 的 select case 静态表项 ----------------------
+template <typename T>
+inline SelectProbe ContextRecvProbe(void* ctx) {
+  auto* raw = static_cast<ContextChannel<T>*>(ctx);
+  if (raw == nullptr) {
+    SelectProbe probe;
+    probe.ready = true;
+    probe.status = ContextChannelStatus::kNil;
+    probe.error = ChannelNilError();
+    return probe;
+  }
+  auto value = raw->TryRecv();
+  if (!value.ready) {
+    return SelectProbe{};
+  }
+  SelectProbe probe;
+  probe.ready = true;
+  probe.ok = value.ok;
+  probe.status = value.status;
+  probe.error = value.error;
+  if (value.value.has_value()) {
+    if (!probe.SetValue(std::move(*value.value))) {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kInvalid;
+      probe.error = ValueOperationError();
+    }
+  }
+  return probe;
+}
+
+template <typename T>
+inline SelectProbe ContextSendProbe(void* ctx) {
+  auto* send = static_cast<SendCaseContext<ContextChannel<T>, T>*>(ctx);
+  if constexpr (!std::is_copy_constructible<T>::value) {
+    SelectProbe probe;
+    probe.ready = true;
+    probe.status = ContextChannelStatus::kInvalid;
+    probe.error = ValueOperationError();
+    return probe;
+  } else {
+    if (send->channel == nullptr) {
+      SelectProbe probe;
+      probe.ready = true;
+      probe.status = ContextChannelStatus::kNil;
+      probe.error = ChannelNilError();
+      return probe;
+    }
+    auto send_result = send->channel->TrySend(*send->value);
+    if (send_result.status == ContextChannelStatus::kWouldBlock) {
+      return SelectProbe{};
+    }
+    SelectProbe probe;
+    probe.ready = true;
+    probe.ok = send_result.Ok();
+    probe.status = send_result.status;
+    probe.error = send_result.error;
+    return probe;
+  }
+}
+
+}  // namespace detail
+
 /// @brief 构造 select 的接收分支。
 template <typename T>
 SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
+  using ChannelT = ContextChannel<T>;
+  // 每个 T 一份静态表：常量初始化，运行期零构造成本。
+  static constexpr detail::SelectCaseVTable kVTable = {
+      &detail::ContextRecvProbe<T>,
+      &detail::SelectArmRecv<ChannelT>,
+      &detail::SelectDisarm<ChannelT>,
+      &detail::SelectArmRecvChecked<ChannelT>,
+      nullptr,
+      &detail::SelectArmRecvLocked<ChannelT>,
+      &detail::SelectDisarmLocked<ChannelT>,
+      &detail::SelectNotifyChange<ChannelT>};
   ContextChannel<T>* raw = channel.get();
-  SelectCase result{
-      [raw] {
-        if (raw == nullptr) {
-          SelectProbe probe;
-          probe.ready = true;
-          probe.status = ContextChannelStatus::kNil;
-          probe.error = ChannelNilError();
-          return probe;
-        }
-        auto value = raw->TryRecv();
-        if (!value.ready) {
-          return SelectProbe{};
-        }
-        SelectProbe probe;
-        probe.ready = true;
-        probe.ok = value.ok;
-        probe.status = value.status;
-        probe.error = value.error;
-        if (value.value.has_value()) {
-          if (!probe.SetValue(std::move(*value.value))) {
-            probe.ready = true;
-            probe.status = ContextChannelStatus::kInvalid;
-            probe.error = detail::ValueOperationError();
-          }
-        }
-        return probe;
-      },
-      false,
-      [raw](const std::shared_ptr<detail::SelectWaitState>& state,
-            std::size_t index) {
-        if (raw != nullptr) {
-          raw->ArmSelectRecv(state, index);
-        }
-      },
-      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
-        if (raw != nullptr) {
-          raw->DisarmSelect(state);
-        }
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {}};
-  result.arm_checked = [raw](
-      const std::shared_ptr<detail::SelectWaitState>& state,
-      std::size_t index) {
-    return raw == nullptr || raw->ArmSelectRecv(state, index);
-  };
+  SelectCase result;
+  result.vtable = &kVTable;
+  result.ctx = raw;
   result.lock_entry = detail::SelectLockEntry{
       raw != nullptr ? raw->SelectLockKey() : nullptr,
-      [](const void* key) noexcept {
-        static_cast<const ContextChannel<T>*>(key)->SelectLock();
-      },
-      [](const void* key) noexcept {
-        static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
-      }};
-  result.arm_locked = [raw](
-                          const std::shared_ptr<detail::SelectWaitState>& state,
-                          std::size_t index, bool* notify) {
-    if (raw == nullptr) {
-      return false;
-    }
-    return raw->ArmSelectRecvLocked(state, index, notify);
-  };
-  result.disarm_locked =
-      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
-      };
-  result.notify_change = [raw] {
-    if (raw != nullptr) {
-      raw->NotifySelectChange();
-    }
-  };
+      &detail::SelectChannelLock<ChannelT>,
+      &detail::SelectChannelUnlock<ChannelT>};
   result.unsupported = !std::is_copy_constructible<T>::value;
   result.keepalive = channel;
   return result;
@@ -1110,113 +1329,32 @@ SelectCase RecvCase(const ContextChannelPtr<T>& channel) {
 /// @brief 构造 select 的发送分支。
 template <typename T>
 SelectCase SendCase(const ContextChannelPtr<T>& channel, T value) {
-  // 失败的 probe 还要保留发送值，因此内建 select 只接受可复制 T。
-  auto shared_value = std::make_shared<T>(std::move(value));
+  using ChannelT = ContextChannel<T>;
+  static constexpr detail::SelectCaseVTable kVTable = {
+      &detail::ContextSendProbe<T>,
+      &detail::SelectArmSend<ChannelT, T>,
+      &detail::SelectSendDisarm<ChannelT, T>,
+      &detail::SelectArmSendChecked<ChannelT, T>,
+      nullptr,
+      &detail::SelectArmSendLocked<ChannelT, T>,
+      &detail::SelectSendDisarmLocked<ChannelT, T>,
+      &detail::SelectSendNotifyChange<ChannelT, T>};
+  // 值内嵌在锚点里：一次 make_shared 同时锚定通道与待发送值。
+  auto keep = std::make_shared<detail::SendCaseKeepalive<ChannelT, T>>();
+  keep->channel = channel;
+  keep->value = std::move(value);
+  keep->context.channel = channel.get();
+  keep->context.value = &keep->value;
   ContextChannel<T>* raw = channel.get();
-  const T* raw_value = shared_value.get();
-  SelectCase result{
-      [raw, raw_value] {
-        if constexpr (!std::is_copy_constructible<T>::value) {
-          SelectProbe probe;
-          probe.ready = true;
-          probe.status = ContextChannelStatus::kInvalid;
-          probe.error = detail::ValueOperationError();
-          return probe;
-        } else {
-          if (raw == nullptr) {
-            SelectProbe probe;
-            probe.ready = true;
-            probe.status = ContextChannelStatus::kNil;
-            probe.error = ChannelNilError();
-            return probe;
-          }
-          auto send_result = raw->TrySend(*raw_value);
-          if (send_result.status == ContextChannelStatus::kWouldBlock) {
-            return SelectProbe{};
-          }
-          SelectProbe probe;
-          probe.ready = true;
-          probe.ok = send_result.Ok();
-          probe.status = send_result.status;
-          probe.error = send_result.error;
-          return probe;
-        }
-      },
-      false,
-      [raw, raw_value](
-          const std::shared_ptr<detail::SelectWaitState>& state,
-          std::size_t index) {
-        if constexpr (std::is_copy_constructible<T>::value) {
-          if (raw != nullptr) {
-            raw->ArmSelectSend(state, index, *raw_value);
-          }
-        } else {
-          (void)raw;
-          (void)raw_value;
-          (void)state;
-          (void)index;
-        }
-      },
-      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
-        if (raw != nullptr) {
-          raw->DisarmSelect(state);
-        }
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {}};
-  result.arm_checked = [raw, raw_value](
-      const std::shared_ptr<detail::SelectWaitState>& state,
-      std::size_t index) {
-    (void)state;
-    (void)index;
-    if constexpr (std::is_copy_constructible<T>::value) {
-      return raw == nullptr || raw->ArmSelectSend(state, index, *raw_value);
-    }
-    return true;
-  };
+  SelectCase result;
+  result.vtable = &kVTable;
+  result.ctx = &keep->context;
   result.lock_entry = detail::SelectLockEntry{
       raw != nullptr ? raw->SelectLockKey() : nullptr,
-      [](const void* key) noexcept {
-        static_cast<const ContextChannel<T>*>(key)->SelectLock();
-      },
-      [](const void* key) noexcept {
-        static_cast<const ContextChannel<T>*>(key)->SelectUnlock();
-      }};
-  result.arm_locked = [raw, raw_value](
-                          const std::shared_ptr<detail::SelectWaitState>& state,
-                          std::size_t index, bool* notify) {
-    (void)state;
-    (void)index;
-    (void)notify;
-    if constexpr (std::is_copy_constructible<T>::value) {
-      if (raw == nullptr) {
-        return false;
-      }
-      return raw->ArmSelectSendLocked(state, index, *raw_value, notify);
-    }
-    return true;
-  };
-  result.disarm_locked =
-      [raw](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return raw != nullptr ? raw->DisarmSelectLocked(state) : false;
-      };
-  result.notify_change = [raw] {
-    if (raw != nullptr) {
-      raw->NotifySelectChange();
-    }
-  };
+      &detail::SelectChannelLock<ChannelT>,
+      &detail::SelectChannelUnlock<ChannelT>};
   result.unsupported = !std::is_copy_constructible<T>::value;
-  auto keep = std::make_shared<
-      detail::SendCaseKeepalive<ContextChannel<T>, T>>();
-  keep->channel = channel;
-  keep->value = shared_value;
-  result.keepalive = keep;
+  result.keepalive = std::move(keep);
   return result;
 }
 /// @brief 构造只接收视图上的 select 接收分支。
@@ -1231,25 +1369,29 @@ SelectCase SendCase(const SendOnlyChannel<T>& channel, T value) {
   return SendCase(channel.m_channel, std::move(value));
 }
 
+namespace detail {
+
+/// @brief DefaultCase 的静态表项：只有 probe，恒返回就绪。
+inline SelectProbe DefaultCaseProbe(void* /*ctx*/) {
+  SelectProbe probe;
+  probe.ready = true;
+  probe.ok = true;
+  probe.status = ContextChannelStatus::kReady;
+  return probe;
+}
+
+inline constexpr SelectCaseVTable kDefaultCaseVTable{
+    &DefaultCaseProbe, nullptr, nullptr, nullptr,
+    nullptr,           nullptr, nullptr, nullptr};
+
+}  // namespace detail
+
 /// @brief 构造 select 的 default 分支，无就绪分支时立即命中。
 inline SelectCase DefaultCase() {
-  return SelectCase{[] {
-                      SelectProbe probe;
-                      probe.ready = true;
-                      probe.ok = true;
-                      probe.status = ContextChannelStatus::kReady;
-                      return probe;
-                    },
-                    true,
-                    {},
-                    {},
-                    {},
-                    {},
-                    {},
-                    {},
-                    {},
-                    {},
-                    {}};
+  SelectCase result;
+  result.vtable = &detail::kDefaultCaseVTable;
+  result.is_default = true;
+  return result;
 }
 
 namespace detail {
@@ -1382,59 +1524,77 @@ inline SelectProbe TimerFiredProbe() {
  * @param ctx [in] 取消上下文；可为空（对齐 Go 的 nil channel，永远不就绪）。
  * @return 带 probe/arm/disarm 的 SelectCase；disarm 必须与 arm 成对调用，否则泄漏 Done 回调。
  */
+namespace detail {
+
+/// @brief DoneCase 的上下文：取消上下文 + arm/disarm 登记表。
+struct DoneCaseState {
+  ContextPtr context;
+  std::shared_ptr<SelectCaseRegistry> registry;
+};
+
+inline SelectProbe DoneCaseProbe(void* ctx) {
+  auto* state = static_cast<DoneCaseState*>(ctx);
+  if (state->context && state->context->IsDone()) {
+    return CancelledProbe(state->context);
+  }
+  return SelectProbe{};
+}
+
+inline void DoneCaseArm(void* ctx,
+                        const std::shared_ptr<SelectWaitState>& wait_state,
+                        std::size_t index) {
+  auto* state = static_cast<DoneCaseState*>(ctx);
+  // step2.1: Select 重试会复用同一个 wait_state，先清掉上一轮残留的 id，
+  //          否则旧回调既不会被触发也不会被移除。
+  const auto previous = state->registry->TakeCallback(wait_state.get());
+  if (state->context && previous != 0) {
+    state->context->Done().RemoveCallback(previous);
+  }
+  if (!state->context) {
+    return;
+  }
+  // step2.2: 回调在 Done 完成时由 Signal 在锁外调用，且 Done 状态先发布，
+  //          所以这里读 ctx->Err() 拿到的一定是最终原因。
+  const ContextPtr context = state->context;
+  const auto id = context->Done().AddCallback([context, wait_state, index] {
+    try {
+      (void)wait_state->TrySelect(index, CancelledProbe(context));
+    } catch (...) {
+      // 回调只负责唤醒；构造失败时 Select 侧另有错误返回路径。
+    }
+  });
+  if (id != 0) {
+    state->registry->StoreCallback(wait_state.get(), id);
+  }
+}
+
+inline void DoneCaseDisarm(
+    void* ctx, const std::shared_ptr<SelectWaitState>& wait_state) {
+  auto* state = static_cast<DoneCaseState*>(ctx);
+  const auto id = state->registry->TakeCallback(wait_state.get());
+  if (state->context && id != 0) {
+    state->context->Done().RemoveCallback(id);
+  }
+}
+
+/// @brief 无副作用取消探测：与 probe 同一份语义。
+inline SelectProbe DoneCaseCancelProbe(void* ctx) { return DoneCaseProbe(ctx); }
+
+inline constexpr SelectCaseVTable kDoneCaseVTable{
+    &DoneCaseProbe,       &DoneCaseArm, &DoneCaseDisarm,      nullptr,
+    &DoneCaseCancelProbe, nullptr,      nullptr,              nullptr};
+
+}  // namespace detail
+
 inline SelectCase DoneCase(const ContextPtr& ctx) {
-  auto registry = std::make_shared<detail::SelectCaseRegistry>();
-  return SelectCase{
-      [ctx] {
-        if (ctx && ctx->IsDone()) {
-          return detail::CancelledProbe(ctx);
-        }
-        return SelectProbe{};
-      },
-      false,
-      [ctx, registry](const std::shared_ptr<detail::SelectWaitState>& state,
-                      std::size_t index) {
-        // step2.1: Select 重试会复用同一个 wait_state，先清掉上一轮残留的 id，
-        //          否则旧回调既不会被触发也不会被移除。
-        const auto previous = registry->TakeCallback(state.get());
-        if (ctx && previous != 0) {
-          ctx->Done().RemoveCallback(previous);
-        }
-        if (!ctx) {
-          return;
-        }
-        // step2.2: 回调在 Done 完成时由 Signal 在锁外调用，且 Done 状态先发布，
-        //          所以这里读 ctx->Err() 拿到的一定是最终原因。
-        const auto id = ctx->Done().AddCallback([ctx, state, index] {
-          try {
-            (void)state->TrySelect(index, detail::CancelledProbe(ctx));
-          } catch (...) {
-            // 回调只负责唤醒；构造失败时 Select 侧另有错误返回路径。
-          }
-        });
-        if (id != 0) {
-          registry->StoreCallback(state.get(), id);
-        }
-      },
-      [ctx, registry](const std::shared_ptr<detail::SelectWaitState>& state) {
-        const auto id = registry->TakeCallback(state.get());
-        if (ctx && id != 0) {
-          ctx->Done().RemoveCallback(id);
-        }
-      },
-      {},
-      {},
-      [ctx] {
-        if (ctx && ctx->IsDone()) {
-          return detail::CancelledProbe(ctx);
-        }
-        return SelectProbe{};
-      },
-      {},
-      {},
-      {},
-      {},
-      {}};
+  auto state = std::make_shared<detail::DoneCaseState>();
+  state->context = ctx;
+  state->registry = std::make_shared<detail::SelectCaseRegistry>();
+  SelectCase result;
+  result.vtable = &detail::kDoneCaseVTable;
+  result.ctx = state.get();
+  result.keepalive = std::move(state);
+  return result;
 }
 
 /**
@@ -1460,47 +1620,67 @@ inline SelectCase DoneCase(const ContextPtr& ctx) {
  * @param deadline [in] 绝对触发时刻（steady_clock 时间轴）。
  * @return 定时器 SelectCase；过去时刻在 probe 阶段即就绪，不会排程定时器。
  */
+namespace detail {
+
+/// @brief AfterCase 的上下文：绝对截止时刻 + 定时器登记表。
+struct AfterCaseState {
+  ContextTimePoint deadline{};
+  std::shared_ptr<SelectCaseRegistry> registry;
+};
+
+inline SelectProbe AfterCaseProbe(void* ctx) {
+  auto* state = static_cast<AfterCaseState*>(ctx);
+  if (std::chrono::steady_clock::now() >= state->deadline) {
+    return TimerFiredProbe();
+  }
+  return SelectProbe{};
+}
+
+inline void AfterCaseArm(void* ctx,
+                         const std::shared_ptr<SelectWaitState>& wait_state,
+                         std::size_t index) {
+  auto* state = static_cast<AfterCaseState*>(ctx);
+  // step2.1: Select 重试复用 wait_state，先把上一轮没撤掉的定时器取消。
+  if (auto previous = state->registry->TakeTimer(wait_state.get())) {
+    previous->Cancel();
+  }
+  // step2.2: Timer 必须由 shared_ptr 持有到 disarm；局部变量析构即取消。
+  auto timer = std::make_shared<core::Timer>(
+      core::TimerService::Default().Schedule(state->deadline,
+                                             [wait_state, index] {
+                                               try {
+                                                 (void)wait_state->TrySelect(
+                                                     index, TimerFiredProbe());
+                                               } catch (...) {
+                                                 // 已由其他分支获胜。
+                                               }
+                                             }));
+  state->registry->StoreTimer(wait_state.get(), std::move(timer));
+}
+
+inline void AfterCaseDisarm(
+    void* ctx, const std::shared_ptr<SelectWaitState>& wait_state) {
+  auto* state = static_cast<AfterCaseState*>(ctx);
+  if (auto timer = state->registry->TakeTimer(wait_state.get())) {
+    timer->Cancel();
+  }
+}
+
+inline constexpr SelectCaseVTable kAfterCaseVTable{
+    &AfterCaseProbe, &AfterCaseArm, &AfterCaseDisarm, nullptr,
+    nullptr,         nullptr,       nullptr,          nullptr};
+
+}  // namespace detail
+
 inline SelectCase AfterCase(std::chrono::steady_clock::time_point deadline) {
-  auto registry = std::make_shared<detail::SelectCaseRegistry>();
-  return SelectCase{
-      [deadline] {
-        if (std::chrono::steady_clock::now() >= deadline) {
-          return detail::TimerFiredProbe();
-        }
-        return SelectProbe{};
-      },
-      false,
-      [deadline, registry](
-          const std::shared_ptr<detail::SelectWaitState>& state,
-          std::size_t index) {
-        // step2.1: Select 重试复用 wait_state，先把上一轮没撤掉的定时器取消。
-        if (auto previous = registry->TakeTimer(state.get())) {
-          previous->Cancel();
-        }
-        // step2.2: Timer 必须由 shared_ptr 持有到 disarm；局部变量析构即取消。
-        auto timer = std::make_shared<core::Timer>(
-            core::TimerService::Default().Schedule(deadline, [state, index] {
-              try {
-                (void)state->TrySelect(index, detail::TimerFiredProbe());
-              } catch (...) {
-                // 唤醒失败说明本次 select 已由其他分支获胜，无需额外处理。
-              }
-            }));
-        registry->StoreTimer(state.get(), std::move(timer));
-      },
-      [registry](const std::shared_ptr<detail::SelectWaitState>& state) {
-        if (auto timer = registry->TakeTimer(state.get())) {
-          timer->Cancel();
-        }
-      },
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {},
-      {}};
+  auto state = std::make_shared<detail::AfterCaseState>();
+  state->deadline = deadline;
+  state->registry = std::make_shared<detail::SelectCaseRegistry>();
+  SelectCase result;
+  result.vtable = &detail::kAfterCaseVTable;
+  result.ctx = state.get();
+  result.keepalive = std::move(state);
+  return result;
 }
 
 /** @brief `AfterCase` 的相对时长版本，等价 Go 的 `time.After(d)`。

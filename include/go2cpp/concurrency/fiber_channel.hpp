@@ -1366,86 +1366,70 @@ class FiberChannel final : public ChannelBase<FiberChannel<T, Cap>, T> {
  *       `arm_locked`/`disarm_locked` 登记/摘除 select 等待节点；不可复制
  *       `T` 显式标记 `unsupported`。
  */
+namespace detail {
+
+// ---- FiberChannel<T, Cap> 的 select case 静态表项 -------------------
 template <typename T, std::size_t Cap>
-SelectCase RecvCase(const std::shared_ptr<FiberChannel<T, Cap>>& channel) {
-  SelectCase result;
-  result.probe = [channel] {
-    if (!channel) {
-      SelectProbe probe;
-      probe.ready = true;
-      probe.status = ContextChannelStatus::kNil;
-      probe.error = ChannelNilError();
-      return probe;
-    }
-    T value{};
-    const FastStatus status = channel->TryRecv(value);
-    if (status == FastStatus::kWouldBlock) {
-      return SelectProbe{};
-    }
+inline SelectProbe FiberRecvProbe(void* ctx) {
+  auto* raw = static_cast<FiberChannel<T, Cap>*>(ctx);
+  if (raw == nullptr) {
     SelectProbe probe;
     probe.ready = true;
-    if (status == FastStatus::kOk) {
-      probe.ok = true;
-      probe.status = ContextChannelStatus::kReady;
-      if (!probe.SetValue(std::move(value))) {
-        probe.ok = false;
-        probe.status = ContextChannelStatus::kInvalid;
-        probe.error = detail::ValueOperationError();
-      }
-    } else if (status == FastStatus::kClosed) {
-      probe.ok = false;
-      probe.status = ContextChannelStatus::kClosed;
-      probe.error = ChannelClosedError();
-    } else {
-      probe.ok = false;
-      probe.status = ContextChannelStatus::kNoScheduler;
-      probe.error = ChannelNoSchedulerError();
-    }
+    probe.status = ContextChannelStatus::kNil;
+    probe.error = ChannelNilError();
     return probe;
-  };
-  result.arm = [channel](const std::shared_ptr<detail::SelectWaitState>& state,
-                         std::size_t index) {
-    if (channel) {
-      channel->ArmSelectRecv(state, index);
+  }
+  T value{};
+  const FastStatus status = raw->TryRecv(value);
+  if (status == FastStatus::kWouldBlock) {
+    return SelectProbe{};
+  }
+  SelectProbe probe;
+  probe.ready = true;
+  if (status == FastStatus::kOk) {
+    probe.ok = true;
+    probe.status = ContextChannelStatus::kReady;
+    if (!probe.SetValue(std::move(value))) {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kInvalid;
+      probe.error = ValueOperationError();
     }
-  };
-  result.disarm = [channel](
-      const std::shared_ptr<detail::SelectWaitState>& state) {
-    if (channel) {
-      channel->DisarmSelect(state);
-    }
-  };
-  result.arm_checked = [channel](
-      const std::shared_ptr<detail::SelectWaitState>& state,
-      std::size_t index) {
-    return !channel || channel->ArmSelectRecv(state, index);
-  };
-  result.unsupported = !std::is_copy_constructible<T>::value;
+  } else if (status == FastStatus::kClosed) {
+    probe.ok = false;
+    probe.status = ContextChannelStatus::kClosed;
+    probe.error = ChannelClosedError();
+  } else {
+    probe.ok = false;
+    probe.status = ContextChannelStatus::kNoScheduler;
+    probe.error = ChannelNoSchedulerError();
+  }
+  return probe;
+}
+
+}  // namespace detail
+
+template <typename T, std::size_t Cap>
+SelectCase RecvCase(const std::shared_ptr<FiberChannel<T, Cap>>& channel) {
+  using ChannelT = FiberChannel<T, Cap>;
+  static constexpr detail::SelectCaseVTable kVTable = {
+      &detail::FiberRecvProbe<T, Cap>,
+      &detail::SelectArmRecv<ChannelT>,
+      &detail::SelectDisarm<ChannelT>,
+      &detail::SelectArmRecvChecked<ChannelT>,
+      nullptr,
+      &detail::SelectArmRecvLocked<ChannelT>,
+      &detail::SelectDisarmLocked<ChannelT>,
+      &detail::SelectNotifyChange<ChannelT>};
+  FiberChannel<T, Cap>* raw = channel.get();
+  SelectCase result;
+  result.vtable = &kVTable;
+  result.ctx = raw;
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
-      [](const void* key) noexcept {
-        static_cast<const FiberChannel<T, Cap>*>(key)->SelectLock();
-      },
-      [](const void* key) noexcept {
-        static_cast<const FiberChannel<T, Cap>*>(key)->SelectUnlock();
-      }};
-  result.arm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state,
-                std::size_t index, bool* notify) {
-        if (!channel) {
-          return false;
-        }
-        return channel->ArmSelectRecvLocked(state, index, notify);
-      };
-  result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
-      };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
-    }
-  };
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
+      &detail::SelectChannelLock<ChannelT>,
+      &detail::SelectChannelUnlock<ChannelT>};
+  result.unsupported = !std::is_copy_constructible<T>::value;
+  result.keepalive = channel;
   return result;
 }
 
@@ -1457,101 +1441,78 @@ SelectCase RecvCase(const std::shared_ptr<FiberChannel<T, Cap>>& channel) {
  *                SendCase 一致）。
  * @return 统一 `SelectCase`；可直接传给 `Select(...)`。
  */
+namespace detail {
+
+// ---- FiberChannel<T, Cap> 的 select 发送表项 -----------------------
+template <typename T, std::size_t Cap>
+inline SelectProbe FiberSendProbe(void* ctx) {
+  auto* send = static_cast<SendCaseContext<FiberChannel<T, Cap>, T>*>(ctx);
+  if (send->channel == nullptr) {
+    SelectProbe probe;
+    probe.ready = true;
+    probe.status = ContextChannelStatus::kNil;
+    probe.error = ChannelNilError();
+    return probe;
+  }
+  if constexpr (!std::is_copy_constructible<T>::value) {
+    SelectProbe probe;
+    probe.ready = true;
+    probe.status = ContextChannelStatus::kInvalid;
+    probe.error = ValueOperationError();
+    return probe;
+  } else {
+    const FastStatus status = send->channel->TrySend(*send->value);
+    if (status == FastStatus::kWouldBlock) {
+      return SelectProbe{};
+    }
+    SelectProbe probe;
+    probe.ready = true;
+    if (status == FastStatus::kOk) {
+      probe.ok = true;
+      probe.status = ContextChannelStatus::kReady;
+    } else if (status == FastStatus::kClosed) {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kClosed;
+      probe.error = ChannelClosedError();
+    } else {
+      probe.ok = false;
+      probe.status = ContextChannelStatus::kNoScheduler;
+      probe.error = ChannelNoSchedulerError();
+    }
+    return probe;
+  }
+}
+
+}  // namespace detail
+
 template <typename T, std::size_t Cap>
 SelectCase SendCase(const std::shared_ptr<FiberChannel<T, Cap>>& channel,
                     T value) {
-  auto shared_value = std::make_shared<T>(std::move(value));
+  using ChannelT = FiberChannel<T, Cap>;
+  static constexpr detail::SelectCaseVTable kVTable = {
+      &detail::FiberSendProbe<T, Cap>,
+      &detail::SelectArmSend<ChannelT, T>,
+      &detail::SelectSendDisarm<ChannelT, T>,
+      &detail::SelectArmSendChecked<ChannelT, T>,
+      nullptr,
+      &detail::SelectArmSendLocked<ChannelT, T>,
+      &detail::SelectSendDisarmLocked<ChannelT, T>,
+      &detail::SelectSendNotifyChange<ChannelT, T>};
+  auto keep = std::make_shared<detail::SendCaseKeepalive<ChannelT, T>>();
+  keep->channel = channel;
+  keep->value = std::move(value);
+  keep->context.channel = channel.get();
+  keep->context.value = &keep->value;
+  FiberChannel<T, Cap>* raw = channel.get();
   SelectCase result;
-  result.probe = [channel, shared_value] {
-    if (!channel) {
-      SelectProbe probe;
-      probe.ready = true;
-      probe.status = ContextChannelStatus::kNil;
-      probe.error = ChannelNilError();
-      return probe;
-    }
-    if constexpr (!std::is_copy_constructible<T>::value) {
-      SelectProbe probe;
-      probe.ready = true;
-      probe.status = ContextChannelStatus::kInvalid;
-      probe.error = detail::ValueOperationError();
-      return probe;
-    } else {
-      const FastStatus status = channel->TrySend(*shared_value);
-      if (status == FastStatus::kWouldBlock) {
-        return SelectProbe{};
-      }
-      SelectProbe probe;
-      probe.ready = true;
-      if (status == FastStatus::kOk) {
-        probe.ok = true;
-        probe.status = ContextChannelStatus::kReady;
-      } else if (status == FastStatus::kClosed) {
-        probe.ok = false;
-        probe.status = ContextChannelStatus::kClosed;
-        probe.error = ChannelClosedError();
-      } else {
-        probe.ok = false;
-        probe.status = ContextChannelStatus::kNoScheduler;
-        probe.error = ChannelNoSchedulerError();
-      }
-      return probe;
-    }
-  };
-  result.arm = [channel, shared_value](
-                   const std::shared_ptr<detail::SelectWaitState>& state,
-                   std::size_t index) {
-    if constexpr (std::is_copy_constructible<T>::value) {
-      if (channel) {
-        channel->ArmSelectSend(state, index, *shared_value);
-      }
-    }
-  };
-  result.disarm = [channel](
-      const std::shared_ptr<detail::SelectWaitState>& state) {
-    if (channel) {
-      channel->DisarmSelect(state);
-    }
-  };
-  result.arm_checked = [channel, shared_value](
-      const std::shared_ptr<detail::SelectWaitState>& state,
-      std::size_t index) {
-    if constexpr (std::is_copy_constructible<T>::value) {
-      return !channel || channel->ArmSelectSend(state, index, *shared_value);
-    }
-    return true;
-  };
-  result.unsupported = !std::is_copy_constructible<T>::value;
+  result.vtable = &kVTable;
+  result.ctx = &keep->context;
   result.lock_entry = detail::SelectLockEntry{
-      channel ? channel->SelectLockKey() : nullptr,
-      [](const void* key) noexcept {
-        static_cast<const FiberChannel<T, Cap>*>(key)->SelectLock();
-      },
-      [](const void* key) noexcept {
-        static_cast<const FiberChannel<T, Cap>*>(key)->SelectUnlock();
-      }};
-  result.arm_locked =
-      [channel, shared_value](const std::shared_ptr<detail::SelectWaitState>&
-                                  state,
-                              std::size_t index, bool* notify) {
-        if constexpr (std::is_copy_constructible<T>::value) {
-          if (!channel) {
-            return false;
-          }
-          return channel->ArmSelectSendLocked(state, index, *shared_value,
-                                              notify);
-        }
-        return true;
-      };
-  result.disarm_locked =
-      [channel](const std::shared_ptr<detail::SelectWaitState>& state) {
-        return channel ? channel->DisarmSelectLocked(state) : false;
-      };
-  result.notify_change = [channel] {
-    if (channel) {
-      channel->NotifySelectChange();
-    }
-  };
+      raw != nullptr ? raw->SelectLockKey() : nullptr,
+      &detail::SelectChannelLock<ChannelT>,
+      &detail::SelectChannelUnlock<ChannelT>};
+  result.unsupported = !std::is_copy_constructible<T>::value;
+  result.keepalive = std::move(keep);
   return result;
 }
 

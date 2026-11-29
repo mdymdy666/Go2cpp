@@ -546,9 +546,9 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
     }
     has_default = has_default || item.is_default;
     has_usable_case = has_usable_case || item.is_default ||
-                      static_cast<bool>(item.probe) ||
-                      static_cast<bool>(item.arm) ||
-                      static_cast<bool>(item.arm_checked);
+                      item.HasProbe() ||
+                      item.HasArm() ||
+                      item.HasArmChecked();
   }
   if (!has_usable_case) {
     return {SelectResult::kNoSelection, false, false, {},
@@ -573,7 +573,7 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
   // 指针入栈，不再有 push_back/reserve 等可抛点。否则 disarm 抛异常会留下
   // 指向已返回 Select 的等待节点，后续 Wake 即 UAF。
   detail::SelectLockSet select_locks;
-  std::vector<const std::function<void()>*> disarm_notifies;
+  std::vector<const SelectCase*> disarm_notifies;
   try {
     for (const auto& item : cases) {
       select_locks.Add(item.lock_entry);
@@ -594,35 +594,35 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       // 后续节点清理，否则会留下悬空等待节点。
     }
     for (const auto& item : select_cases) {
-      if (!item.disarm_locked) {
+      if (!item.HasDisarmLocked()) {
         continue;
       }
       bool changed = false;
       try {
-        changed = item.disarm_locked(state);
+        changed = item.vtable->disarm_locked(item.ctx, state);
       } catch (...) {
         // 与单 case 版本一致：一个 case 的清理失败不能阻止其余清理。
         changed = false;
       }
-      if (changed && item.notify_change) {
-        disarm_notifies.push_back(&item.notify_change);
+      if (changed && item.HasNotifyChange()) {
+        disarm_notifies.push_back(&item);
       }
     }
     select_locks.Release();
     for (const auto* notify : disarm_notifies) {
       try {
-        (*notify)();
+        notify->vtable->notify_change(notify->ctx);
       } catch (...) {
         // Disarm 只负责清理；通知观察者失败不能阻止其余清理。
       }
     }
     for (const auto& item : select_cases) {
-      if (item.disarm_locked) {
+      if (item.HasDisarmLocked()) {
         continue;
       }
-      if (item.disarm) {
+      if (item.HasDisarm()) {
         try {
-          item.disarm(state);
+          item.vtable->disarm(item.ctx, state);
         } catch (...) {
           // Disarm 只负责清理。用户提供的 case 不能阻止其余 channel 注册项
           // 被移除。
@@ -641,19 +641,13 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       return std::nullopt;
     }
     for (std::size_t index = 0; index < cases.size(); ++index) {
-      if (!cases[index].cancel_probe) {
+      if (!cases[index].HasCancelProbe()) {
         continue;
       }
       try {
-        auto probe = cases[index].cancel_probe();
+        auto probe = cases[index].vtable->cancel_probe(cases[index].ctx);
         if (probe.ready) {
-          return SelectResult{index,
-                              true,
-                              probe.ok,
-                              std::move(probe.value),
-                              probe.status,
-                              std::move(probe.error),
-                              std::move(probe.typed_value)};
+          return SelectResult{index, true, probe.ok, std::move(probe)};
         }
       } catch (...) {
         // 取消探测只影响回滚路径；构造失败按未选中处理。
@@ -682,12 +676,12 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
     SelectProbe deferred_probe;
     for (std::size_t n = 0; n < cases.size(); ++n) {
       const std::size_t index = (offset + n) % cases.size();
-      if (cases[index].is_default || !cases[index].probe) {
+      if (cases[index].is_default || !cases[index].HasProbe()) {
         continue;
       }
       SelectProbe probe;
       try {
-        probe = cases[index].probe();
+        probe = cases[index].vtable->probe(cases[index].ctx);
       } catch (...) {
         return {SelectResult::kNoSelection, false, false, {},
                 ContextChannelStatus::kInvalid, detail::ValueOperationError()};
@@ -699,8 +693,7 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
         // 传输已经发生（有值 / 发送成功），必须立刻返回。
         GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                            static_cast<std::uint64_t>(index));
-        return {index, true, probe.ok, std::move(probe.value), probe.status,
-                std::move(probe.error), std::move(probe.typed_value)};
+        return {index, true, probe.ok, std::move(probe)};
       }
       // closed / nil / invalid / cancelled：无副作用，延后到扫描结束。
       if (deferred_index == SelectResult::kNoSelection) {
@@ -711,10 +704,7 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
     if (deferred_index != SelectResult::kNoSelection) {
       GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                          static_cast<std::uint64_t>(deferred_index));
-      return {deferred_index, true, deferred_probe.ok,
-              std::move(deferred_probe.value), deferred_probe.status,
-              std::move(deferred_probe.error),
-              std::move(deferred_probe.typed_value)};
+      return {deferred_index, true, deferred_probe.ok, std::move(deferred_probe)};
     }
 
     // 已就绪的 channel 操作与取消之间存在竞争，语义与 Go 的 select 一致。
@@ -777,14 +767,14 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       {
         select_locks.Acquire();
         for (std::size_t index = 0; index < cases.size(); ++index) {
-          if (!cases[index].arm_locked) {
+          if (!cases[index].HasArmLocked()) {
             continue;
           }
           bool notify = false;
           const bool armed =
-              cases[index].arm_locked(wait_state, index, &notify);
-          if (notify && cases[index].notify_change) {
-            disarm_notifies.push_back(&cases[index].notify_change);
+              cases[index].vtable->arm_locked(cases[index].ctx, wait_state, index, &notify);
+          if (notify && cases[index].HasNotifyChange()) {
+            disarm_notifies.push_back(&cases[index]);
           }
           if (!armed && !wait_state->IsSelected()) {
             throw std::runtime_error(
@@ -796,7 +786,7 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       // 锁外通知：arm 在锁内推进了 generation，唤醒 WaitForChange 观察者。
       for (const auto* notify : disarm_notifies) {
         try {
-          (*notify)();
+          notify->vtable->notify_change(notify->ctx);
         } catch (...) {
           // 观察者通知失败不能阻止后续 arm/清理。
         }
@@ -805,12 +795,12 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       // 非 channel case（DoneCase/AfterCase/用户自定义）按原顺序 arm，
       // 它们各自管理外部事件源，不参与 channel 锁序。
       for (std::size_t index = 0; index < cases.size(); ++index) {
-        if (cases[index].arm_locked) {
+        if (cases[index].HasArmLocked()) {
           continue;
         }
-        if (!cases[index].arm && !cases[index].arm_checked) {
+        if (!cases[index].HasArm() && !cases[index].HasArmChecked()) {
           has_poll_case = has_poll_case ||
-                          (!cases[index].is_default && cases[index].probe);
+                          (!cases[index].is_default && cases[index].HasProbe());
           continue;
         }
         if (wait_state->IsSelected()) {
@@ -819,10 +809,10 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
           break;
         }
         bool armed = true;
-        if (cases[index].arm_checked) {
-          armed = cases[index].arm_checked(wait_state, index);
+        if (cases[index].HasArmChecked()) {
+          armed = cases[index].vtable->arm_checked(cases[index].ctx, wait_state, index);
         } else {
-          cases[index].arm(wait_state, index);
+          cases[index].vtable->arm(cases[index].ctx, wait_state, index);
         }
         if (!armed && !wait_state->IsSelected()) {
           throw std::runtime_error("channel select case registration failed");
@@ -832,7 +822,7 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       select_locks.Release();
       for (const auto* notify : disarm_notifies) {
         try {
-          (*notify)();
+          notify->vtable->notify_change(notify->ctx);
         } catch (...) {
           // 通知失败不能阻止回滚。
         }
@@ -861,13 +851,8 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
     };
     if (take_selected()) {
       disarm(cases, wait_state);
-      return {selected_index,
-              selected_probe.ready,
-              selected_probe.ok,
-              std::move(selected_probe.value),
-              selected_probe.status,
-              std::move(selected_probe.error),
-              std::move(selected_probe.typed_value)};
+      return {selected_index, selected_probe.ready, selected_probe.ok,
+              std::move(selected_probe)};
     }
     if (take_failed) {
       wait_state->Cancel();
@@ -918,14 +903,14 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       // 已挂起的 channel case 不能再次轮询：TryRecv/TrySend 可能消耗一次
       // 传输，却没有发布共享选择状态。
       for (std::size_t index = 0; index < cases.size(); ++index) {
-        if (cases[index].is_default || cases[index].arm ||
-            cases[index].arm_checked ||
-            !cases[index].probe) {
+        if (cases[index].is_default || cases[index].HasArm() ||
+            cases[index].HasArmChecked() ||
+            !cases[index].HasProbe()) {
           continue;
         }
         SelectProbe probe;
         try {
-          probe = cases[index].probe();
+          probe = cases[index].vtable->probe(cases[index].ctx);
         } catch (...) {
           remove_callback();
           wait_state->Cancel();
@@ -988,11 +973,11 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
       bool cancel_probe_selected = false;
       if (context && context->IsDone()) {
         for (std::size_t index = 0; index < cases.size(); ++index) {
-          if (!cases[index].cancel_probe) {
+          if (!cases[index].HasCancelProbe()) {
             continue;
           }
           try {
-            auto probe = cases[index].cancel_probe();
+            auto probe = cases[index].vtable->cancel_probe(cases[index].ctx);
             if (probe.ready &&
                 wait_state->TrySelect(index, std::move(probe))) {
               cancel_probe_selected = true;
@@ -1023,13 +1008,8 @@ SelectResult SelectImpl(const SelectCase* case_data, std::size_t case_count,
     if (channel_selected) {
       GO2CPP_DEBUG_EVENT(kChannelSelect, GO2CPP_DEBUG_BOUND_TASK(),
                          static_cast<std::uint64_t>(selected_index));
-      return {selected_index,
-              selected_probe.ready,
-              selected_probe.ok,
-              std::move(selected_probe.value),
-              selected_probe.status,
-              std::move(selected_probe.error),
-              std::move(selected_probe.typed_value)};
+      return {selected_index, selected_probe.ready, selected_probe.ok,
+              std::move(selected_probe)};
     }
     if (context && context->IsDone()) {
       if (auto cancelled = take_cancelled_case()) {
