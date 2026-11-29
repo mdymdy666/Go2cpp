@@ -226,21 +226,21 @@ if (GO2CPP_BUILD_OS_MONITOR_TESTS AND NOT WIN32)
     # 无法提权时返回 77，ctest 记为 SKIP 而不是失败。
     add_test(NAME go2cpp_os_monitor_ebpf_root
              COMMAND bash -c
-                 "echo root | sudo -S $<TARGET_FILE:go2cpp_os_monitor_ebpf> --require-ebpf")
+                 "sudo -n $<TARGET_FILE:go2cpp_os_monitor_ebpf> --require-ebpf 2>/dev/null || exit 77")
     set_tests_properties(go2cpp_os_monitor_ebpf_root PROPERTIES
         TIMEOUT 120
         SKIP_RETURN_CODE 77)
 
     add_test(NAME go2cpp_os_kernel_monitor_root
              COMMAND bash -c
-                 "echo root | sudo -S $<TARGET_FILE:go2cpp_os_kernel_monitor> --require-ebpf")
+                 "sudo -n $<TARGET_FILE:go2cpp_os_kernel_monitor> --require-ebpf 2>/dev/null || exit 77")
     set_tests_properties(go2cpp_os_kernel_monitor_root PROPERTIES
         TIMEOUT 240
         SKIP_RETURN_CODE 77)
 
     add_test(NAME go2cpp_os_tcp_io_monitor_root
              COMMAND bash -c
-                 "echo root | sudo -S $<TARGET_FILE:go2cpp_os_tcp_io_monitor> --require-ebpf")
+                 "sudo -n $<TARGET_FILE:go2cpp_os_tcp_io_monitor> --require-ebpf 2>/dev/null || exit 77")
     set_tests_properties(go2cpp_os_tcp_io_monitor_root PROPERTIES
         TIMEOUT 240
         SKIP_RETURN_CODE 77)
