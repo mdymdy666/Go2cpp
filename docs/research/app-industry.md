@@ -62,7 +62,7 @@
 | # | 结论 | 落点 | 预期收益 |
 |---|---|---|---|
 | A | 注册期建索引、请求期查表；静态路由哈希 O(1)，参数路由按段数分桶，通配按前缀长度降序 | `gateway.cpp` 新增 `RouteIndex` | 路由匹配 1e6 从 O(N log N)/请求 → O(1) 平均、零候选 vector |
-| B | 中间件注册表：内置中间件按名字注册一次，`Config.middlewares` 按名装配；新增内置件只改 1 处 | `gateway.hpp/.cpp` 新增 `MiddlewareRegistry` | 新增中间件改 4 处 → 1 处 |
+| B | 中间件注册表：内置中间件按名字注册一次，`Config.middlewares` 按名装配；新增内置件改 2 处 | `gateway.hpp/.cpp` 新增 `MiddlewareRegistry` | 新增中间件改 4 处 → 2 处 |
 | C | 配置热重载：`LoadConfig` 支持 `replace` 原子替换 + 失败回滚 + `config_version`；重载失败旧表不变 | `gateway.cpp` | 从「增量覆盖、非事务」→ 事务性热重载 |
 
 ## 5. 不抄清单（明确决策）
