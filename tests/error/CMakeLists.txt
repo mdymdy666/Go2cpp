@@ -268,3 +268,34 @@ target_link_libraries(error_deep_join_test PRIVATE Threads::Threads)
 
 add_test(NAME error_deep_join COMMAND error_deep_join_test)
 set_tests_properties(error_deep_join PROPERTIES TIMEOUT 300)
+
+# ---------------------------------------------------------------------------
+# 2026-11-29 九阶段重滚（error）：context / As 快路径 / 深链展开 / 跨上下文合并。
+# ---------------------------------------------------------------------------
+add_executable(error_context_test test_error_context.cpp)
+target_include_directories(error_context_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_context_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+target_link_libraries(error_context_test PRIVATE Threads::Threads)
+add_test(NAME error_context COMMAND error_context_test)
+set_tests_properties(error_context PROPERTIES TIMEOUT 120)
+
+add_executable(error_as_fastpath_test test_error_as_fastpath.cpp)
+target_include_directories(error_as_fastpath_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_as_fastpath_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+target_link_libraries(error_as_fastpath_test PRIVATE Threads::Threads)
+add_test(NAME error_as_fastpath COMMAND error_as_fastpath_test)
+set_tests_properties(error_as_fastpath PROPERTIES TIMEOUT 300)
+
+add_executable(error_deep_expand_test test_error_deep_expand.cpp)
+target_include_directories(error_deep_expand_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_deep_expand_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+target_link_libraries(error_deep_expand_test PRIVATE Threads::Threads)
+add_test(NAME error_deep_expand COMMAND error_deep_expand_test)
+set_tests_properties(error_deep_expand PROPERTIES TIMEOUT 300)
+
+add_executable(error_scope_merge_test test_error_scope_merge.cpp)
+target_include_directories(error_scope_merge_test PRIVATE ${GO2CPP_ERROR_INCLUDE_DIR})
+target_compile_options(error_scope_merge_test PRIVATE ${GO2CPP_TEST_WARN_FLAGS})
+target_link_libraries(error_scope_merge_test PRIVATE Threads::Threads)
+add_test(NAME error_scope_merge COMMAND error_scope_merge_test)
+set_tests_properties(error_scope_merge PROPERTIES TIMEOUT 120)
