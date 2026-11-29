@@ -291,6 +291,48 @@ public:
      */
     Outcome Snapshot();
 
+    /**
+     * @brief 导出当前内存状态为快照字节流（格式与磁盘快照同为 `G2CSNP01`）。
+     *
+     * ## 定位
+     * 跨节点**快照传输**的发送侧：新节点/落后节点从 leader 拉一份全量水位，
+     * 无需共享文件系统。对应 etcd `MsgSnap` / hashicorp `FSM.Snapshot` 的
+     * 「字节流 + 版本 + CRC」形态，但**不重建租约持有权**（接收侧只合并
+     * fencing/epoch/next_lease）。
+     *
+     * ## 并发
+     * 持 `m_mutex` 序列化，与读并发安全；阻塞时间与快照大小成正比
+     * （≤64MiB 上限，见 `Snapshot()`）。
+     *
+     * @return 合法快照字节；空协调者也会返回带魔数/CRC 的空快照。
+     */
+    std::string ExportSnapshot() const;
+
+    /**
+     * @brief 安装外部快照字节（`ExportSnapshot()` 的产物）。
+     *
+     * ## 语义（只升不降）
+     * step1. 先整体校验：长度上限、魔数、版本、尾部 CRC、逐条长度——
+     *        任一失败返回 `kProtocolError`，**内存状态保持调用前**；
+     * step2. 全部通过后一次提交：`m_fencing`/选举 `epoch`/`m_next_lease`
+     *        与内存取较大值（与 `Restore()` 同一条合并规则）；
+     * step3. 若配置了快照路径且 `snapshot_on_write`，把更高水位落盘，
+     *        失败返回 `kUnavailable`（内存已提升，但重启会回退，调用方
+     *        必须当作失败处理）。
+     *
+     * ## 不变量
+     * - 不重建租约表：安装后旧持有者一律视为失效，客户端重新抢锁会拿到
+     *   `旧 token + 1`；
+     * - 幂等：同一字节流重复安装结果不变；
+     * - 成功安装会解除 `healthy()==false` 的降级（与 `Reload()` 一致：
+     *   外部全量状态是损坏快照之后的唯一恢复来源）。
+     *
+     * @param blob `ExportSnapshot()` 返回的字节流。
+     * @return `kOk`；`kProtocolError`（校验失败）；`kInvalidArgument`
+     *         （超过 64MiB 上限）；`kUnavailable`（落盘失败）。
+     */
+    Outcome InstallSnapshot(std::string_view blob);
+
     /// @brief 加载是否成功（构造期或最近一次 `Reload()`；未启用快照恒为 true）。
     bool healthy() const noexcept {
         return !m_degraded.load(std::memory_order_acquire);

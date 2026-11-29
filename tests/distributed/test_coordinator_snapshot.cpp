@@ -479,6 +479,46 @@ void TestJoinElectionRenewRollbackOnPersistFailure() {
  * 租约的索引（服务发现看不到、m_leases 里仍是幽灵）。这里直接验证回滚
  * 辅助函数：索引指向 42 时，租约 7 的回滚必须返回 false 且不删除。
  */
+void TestSnapshotTransferInstall() {
+    go2cpp_tests::announce("coordinator_snapshot.transfer_install");
+    Coordinator source(MakeOptions(""));
+    GO2CPP_CHECK(AcquireToken(source, "lock/transfer", "node-a") == 1);
+    const auto joined = source.JoinElection("election/transfer", "node-a", Duration(60000));
+    GO2CPP_REQUIRE(joined.ok());
+    const std::uint64_t epoch = joined.value.epoch;
+    const std::string blob = source.ExportSnapshot();
+    GO2CPP_CHECK(blob.size() > 20);
+
+    Coordinator target(MakeOptions(""));
+    GO2CPP_CHECK(target.InstallSnapshot(blob).ok());
+    // 安装后新抢锁必须拿到「快照 token + 1」，证明 fencing 水位已提升。
+    const auto acquired = target.AcquireLock("lock/transfer", "node-b", Duration(60000));
+    GO2CPP_REQUIRE(acquired.ok());
+    GO2CPP_CHECK(acquired.value.fencing > 1);
+    const auto state = target.QueryElection("election/transfer");
+    GO2CPP_CHECK(state.epoch >= epoch);
+    // 幂等：重复安装同一字节流不影响结果。
+    GO2CPP_CHECK(target.InstallSnapshot(blob).ok());
+}
+
+void TestSnapshotTransferRejectsCorrupt() {
+    go2cpp_tests::announce("coordinator_snapshot.transfer_corrupt");
+    Coordinator source(MakeOptions(""));
+    GO2CPP_CHECK(AcquireToken(source, "lock/x", "node-a") == 1);
+    std::string blob = source.ExportSnapshot();
+    blob[blob.size() / 2] ^= 0xFF;  // 破坏正文：CRC 必失败。
+    Coordinator target(MakeOptions(""));
+    GO2CPP_CHECK(AcquireToken(target, "lock/y", "node-b") == 1);
+    const std::string before = target.ExportSnapshot();
+    const auto bad = target.InstallSnapshot(blob);
+    GO2CPP_CHECK(!bad.ok());
+    GO2CPP_CHECK(bad.status == Status::kProtocolError);
+    GO2CPP_CHECK(target.ExportSnapshot() == before);
+    // 截断在头部就失败，且内存仍不变。
+    GO2CPP_CHECK(!target.InstallSnapshot(blob.substr(0, 10)).ok());
+    GO2CPP_CHECK(target.ExportSnapshot() == before);
+}
+
 void TestRollbackEraseChecksLeaseId() {
     go2cpp_tests::announce("coordinator_snapshot.rollback_erase_lease_id");
     std::unordered_map<std::string, std::unordered_map<std::string, LeaseId>> services;
@@ -511,6 +551,8 @@ int main() {
     TestJoinElectionRollbackOnPersistFailure();
     TestJoinElectionRenewRollbackOnPersistFailure();
     TestRollbackEraseChecksLeaseId();
+    TestSnapshotTransferInstall();
+    TestSnapshotTransferRejectsCorrupt();
 
     const int failures = go2cpp_tests::g_failures.load();
     if (failures != 0) {

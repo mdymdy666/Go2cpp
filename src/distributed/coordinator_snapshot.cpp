@@ -550,4 +550,48 @@ Outcome Coordinator::PersistAfterWrite() {
     return Snapshot();
 }
 
+std::string Coordinator::ExportSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return SerializeSnapshotLocked();
+}
+
+Outcome Coordinator::InstallSnapshot(std::string_view blob) {
+    // 上限先挡：解析前就拒绝 >64MiB 的输入，避免对不可信长度做分配/遍历。
+    if (blob.size() > kMaxSnapshotBytes) {
+        return Outcome::Failure(Status::kInvalidArgument,
+                                "snapshot too large (" + std::to_string(blob.size()) +
+                                    " bytes > " + std::to_string(kMaxSnapshotBytes) + ")");
+    }
+    // ParseSnapshot 需要整块 string；这是安装路径唯一一次整体拷贝（导出侧
+    // 是 SerializeSnapshotLocked 的 writer.buffer）。计数见报告「拷贝次数」：
+    // 导出 1 次（序列化）+ 安装 1 次（入参）+ 解析零拷贝。
+    const std::string copy(blob);
+    std::string error;
+    ParsedSnapshot parsed;
+    if (!ParseSnapshot(copy, &parsed, &error)) {
+        return Outcome::Failure(Status::kProtocolError, error);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto &[key, token] : parsed.fencing) {
+            std::uint64_t &slot = m_fencing[key];
+            slot = std::max(slot, token);
+        }
+        for (const auto &[name, epoch] : parsed.epochs) {
+            std::uint64_t &slot = m_elections[name].epoch;
+            slot = std::max(slot, epoch);
+        }
+        m_next_lease = std::max(m_next_lease, parsed.max_lease_id + 1);
+        m_dirty = true;
+        // 与 Reload() 一致：成功拿到一份完整外部状态即解除降级。
+        m_degraded.store(false, std::memory_order_release);
+        m_load_error.clear();
+    }
+    // 只升不降的结果必须落到本地快照，否则重启会退回更小水位。
+    if (!m_options.snapshot_path.empty() && m_options.snapshot_on_write) {
+        return PersistAfterWrite();
+    }
+    return Outcome::Success();
+}
+
 } // namespace go2cpp::distributed
