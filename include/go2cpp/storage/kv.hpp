@@ -32,9 +32,9 @@ struct Options {
   // 4KB：块内顺序扫描（有序，可提前退出）比 16KB 块的二分更快——后者
   // 每次比较都跳到新的 cache line（实测 1e7 读 1915ns vs 4KB 的 ~700ns）。
   std::size_t block_size = 4096;
-  // 【预留，当前实现不读取】Compaction 一次合并的段数。
-  // 现有实现固定挑「大小最接近的相邻两段」合并（见 kv.cpp MaybeCompactLocked），
-  // 设为其他值不会改变行为；保留该字段是为了将来支持 N 路合并，避免 API 变动。
+  // Compaction 一次合并的段数（N 路）：在连续 N 段窗口里挑「大小最接近」
+  // 的窗口合并（见 kv.cpp MaybeCompactLocked）。0/1 按 2 处理，大于当前段数
+  // 时合并全部段。默认 2：每段只在遇到同量级邻居时重写，写放大 O(log N)。
   std::size_t sstables_per_compaction = 2;
   // SSTable 段数超过该值时触发一次合并。段数决定每次 Get 的 Bloom 检查
   // 次数与写放大：2 段读最快但 compaction 太频繁（Put 慢 2x），取 4 折中。

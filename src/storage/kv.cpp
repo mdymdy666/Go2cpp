@@ -1722,32 +1722,48 @@ void KV::Impl::MaybeCompactLocked() {
     return;
   }
   const std::size_t total = cur->sstables.size();
-  // 选「大小最接近的相邻两段」合并：每段只在遇到同量级邻居时才重写，单字节
-  // 重写 O(log N) 次。旧实现固定取最旧两段，最旧的大段会被之后每个新段反复
-  // 重写——1e7 条实测 17.7 GiB / 写放大 36x / Put 163k/s。
-  std::size_t first = total - 2;
+  // 合并宽度 = Options::sstables_per_compaction（默认 2）。窗口必须是「连续
+  // width 段」：每段只在遇到同量级邻居时才重写，单字节重写 O(log N) 次；
+  // 旧实现固定取最旧两段，最旧的大段会被之后每个新段反复重写——1e7 条实测
+  // 17.7 GiB / 写放大 36x / Put 163k/s。
+  // clamp：0/1 视为 2（保持历史行为），> total 退化为「合并全部段」（只有
+  // 此时才允许丢 tombstone）。width==2 时窗口集合与旧实现完全一致、ratio
+  // 公式也一致，因此默认配置下选择结果逐段不变。
+  std::size_t width = opt_.sstables_per_compaction;
+  if (width < 2) {
+    width = 2;
+  }
+  if (width > total) {
+    width = total;
+  }
+  // 窗口均衡度 = 窗口内最大文件大小 / 最小文件大小（越小越接近同量级）。
+  std::size_t first = total - width;
   std::uint64_t best_ratio = ~static_cast<std::uint64_t>(0);
-  for (std::size_t i = total; i > 1; --i) {
-    const std::uint64_t a = cur->sstables[i - 2]->file_size();
-    const std::uint64_t b = cur->sstables[i - 1]->file_size();
-    const std::uint64_t hi = a > b ? a : b;
-    const std::uint64_t lo = a > b ? b : a;
+  for (std::size_t i = total; i >= width; --i) {
+    std::uint64_t hi = 0;
+    std::uint64_t lo = ~static_cast<std::uint64_t>(0);
+    for (std::size_t j = i - width; j < i; ++j) {
+      const std::uint64_t sz = cur->sstables[j]->file_size();
+      hi = sz > hi ? sz : hi;
+      lo = sz < lo ? sz : lo;
+    }
     const std::uint64_t ratio =
         lo == 0 ? ~static_cast<std::uint64_t>(0) : (hi * 1024) / lo;
     if (ratio < best_ratio) {
       best_ratio = ratio;
-      first = i - 2;
+      first = i - width;
     }
   }
   std::vector<std::shared_ptr<SSTable>> inputs(
       cur->sstables.begin() + static_cast<std::ptrdiff_t>(first),
-      cur->sstables.begin() + static_cast<std::ptrdiff_t>(first) + 2);
+      cur->sstables.begin() + static_cast<std::ptrdiff_t>(first) +
+          static_cast<std::ptrdiff_t>(width));
 
   const std::uint64_t no = next_file_no_++;
   const std::string path = PathFor(no, "sst");
-  // 合并输出段继承「被合并段中最新者」的逻辑序号：它替换
-  // [first, first+2) 后仍处于同一逻辑位置（比 first-1 旧、比 first+1
-  // 新）。文件号单调递增，不能用来判断新旧。
+  // 合并输出段继承窗口最老段（inputs[0]）的逻辑序号：它替换
+  // [first, first+width) 后仍处于同一逻辑位置（比 first-1 旧、比原
+  // first+width 新）。文件号单调递增，不能用来判断新旧。
   SSTableBuilder builder(opt_, path, inputs[0]->logical_seq());
   if (!builder.Open()) {
     SetError("open compaction output failed: " + path);
@@ -1829,11 +1845,13 @@ void KV::Impl::MaybeCompactLocked() {
 
   auto next =
       std::make_unique<Snapshot>(*snapshot_.load(std::memory_order_acquire));
-  // 原地替换 [first, first+2) 为新段：合并只发生在相邻段之间，新旧顺序不变
-  // （新段仍比更旧的段新，比更新的段旧）。
+  // 原地替换 [first, first+width) 为新段：合并只发生在相邻段之间，新旧顺序
+  // 不变（新段仍比更旧的段新，比更新的段旧）。
   next->sstables[first] = std::move(table);
-  next->sstables.erase(next->sstables.begin() +
-                       static_cast<std::ptrdiff_t>(first) + 1);
+  next->sstables.erase(
+      next->sstables.begin() + static_cast<std::ptrdiff_t>(first) + 1,
+      next->sstables.begin() + static_cast<std::ptrdiff_t>(first) +
+          static_cast<std::ptrdiff_t>(width));
   PublishSnapshot(std::move(next));
   // 旧文件删除：不删会让目录里的 .sst 随合并次数无限增长（实测 2.6 万）。
   // 两条路径语义不同（WindowsCantDo）：

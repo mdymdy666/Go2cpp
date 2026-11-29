@@ -625,6 +625,69 @@ void TestOptionsVariants() {
   }
 }
 
+void TestCompactionNWay() {
+  // 阶段④：Options::sstables_per_compaction 从「预留字段」变为实际生效。
+  // N=4 + max_sstables=8：多次 flush 后必须发生合并，段数压回上限内，且
+  // 三个版本的数据全部指向最新值；重开后逐 key 复核（footer logical_seq /
+  // 快照发布 / 旧段删除三条路径同时被覆盖）。
+  const std::string dir = go2cpp_test::MakeTempDir("comp-nway");
+  CHECK(!dir.empty());
+  if (dir.empty()) {
+    return;
+  }
+  Options opt;
+  opt.memtable_size = 16 * 1024;
+  opt.block_size = 512;
+  opt.max_sstables = 8;
+  opt.sstables_per_compaction = 4;
+  {
+    auto db = KV::Open(dir, opt);
+    CHECK(db != nullptr);
+    if (!db) {
+      return;
+    }
+    for (int ver = 0; ver < 3; ++ver) {
+      const std::string suffix = "#" + std::to_string(ver);
+      for (int i = 0; i < 5000; ++i) {
+        CHECK(db->Put(Key(i), Value(i) + suffix));
+      }
+      db->Flush();
+    }
+    const auto st = db->GetStats();
+    // N=4 时一次合并净减 3 段：约 (flush 总数 - max_sstables) / 3 次合并；
+    // 若选择器退回固定 2 段，合并次数约 ×3（实验值 50+），本上界即失败。
+    // 实测值打印出来供报告引用（避免「只看绿不看数」）。
+    std::printf("[NWAY] flushes=%llu compactions=%llu sstables=%llu\n",
+                static_cast<unsigned long long>(st.memtable_flushes),
+                static_cast<unsigned long long>(st.compactions),
+                static_cast<unsigned long long>(st.sstable_count));
+    CHECK(st.compactions >= 1);
+    CHECK(st.compactions <= 30);
+    CHECK(st.sstable_count <= opt.max_sstables);
+    for (int i = 0; i < 5000; ++i) {
+      std::string v;
+      CHECK(db->Get(Key(i), &v) && v == Value(i) + "#2");
+    }
+    db.reset();
+  }
+  {
+    auto db = KV::Open(dir, opt);
+    CHECK(db != nullptr);
+    if (db) {
+      int bad = 0;
+      for (int i = 0; i < 5000; ++i) {
+        std::string v;
+        if (!db->Get(Key(i), &v) || v != Value(i) + "#2") {
+          ++bad;
+        }
+      }
+      CHECK(bad == 0);
+      db.reset();
+    }
+  }
+  std::filesystem::remove_all(dir);
+}
+
 void TestL3FixedSeed100k() {
   // L3（三件套①）：10 万条固定种子随机序列，Put/Get/Delete 逐条与内存模型比对，
   // 收尾再全量回读。种子写死 0x4B56C0DE2026（= 82858674729318），失败可原地复现；
@@ -872,6 +935,7 @@ int main() {
   TestClosedState();
   TestCloseReleasesSSTableHandles();
   TestOptionsVariants();
+  TestCompactionNWay();
   TestLazyIterator();
   // S-1（P1）：坏 WAL batch 的严格 / 容错恢复。
   TestCorruptWalBatchTolerance();
