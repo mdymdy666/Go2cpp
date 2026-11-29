@@ -12,9 +12,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <filesystem>
+#include <random>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #if defined(__linux__)
@@ -622,6 +625,75 @@ void TestOptionsVariants() {
   }
 }
 
+void TestL3FixedSeed100k() {
+  // L3（三件套①）：10 万条固定种子随机序列，Put/Get/Delete 逐条与内存模型比对，
+  // 收尾再全量回读。种子写死 0x4B56C0DE2026（= 82858674729318），失败可原地复现；
+  // 规模不受 GO2CPP_TEST_SCALE / GO2CPP_TEST_SEED 影响，保证恒为 100000。
+  constexpr std::uint64_t kL3Seed = 0x4B56C0DE2026ull;
+  constexpr int kN = 100000;
+  std::mt19937_64 rng(kL3Seed);
+  const std::string dir = go2cpp_test::MakeTempDir("kv-l3-seed");
+  CHECK(!dir.empty());
+  if (dir.empty()) {
+    return;
+  }
+  Options opt;
+  opt.memtable_size = 256 * 1024;
+  opt.block_size = 1024;
+  opt.max_sstables = 4;
+  auto db = KV::Open(dir, opt);
+  CHECK(db != nullptr);
+  if (!db) {
+    std::filesystem::remove_all(dir);
+    return;
+  }
+
+  std::unordered_map<std::string, std::string> model;
+  int applied = 0;
+  int mismatches = 0;
+  for (int i = 0; i < kN; ++i) {
+    const std::uint64_t dice = rng() % 100;
+    const std::size_t klen = 1 + static_cast<std::size_t>(rng() % 64);
+    std::string key(klen, '\0');
+    for (std::size_t j = 0; j < klen; ++j) {
+      key[j] = static_cast<char>(rng() & 0xFF);
+    }
+    if (dice < 50) {
+      const std::size_t vlen = static_cast<std::size_t>(rng() % 512);
+      std::string value(vlen, '\0');
+      for (std::size_t j = 0; j < vlen; ++j) {
+        value[j] = static_cast<char>(rng() & 0xFF);
+      }
+      CHECK(db->Put(key, value));
+      model[key] = value;
+      ++applied;
+    } else if (dice < 80) {
+      std::string got;
+      const auto it = model.find(key);
+      if (it == model.end()) {
+        CHECK(!db->Get(key, &got));
+      } else {
+        CHECK(db->Get(key, &got) && got == it->second);
+      }
+    } else {
+      CHECK(db->Delete(key));
+      model.erase(key);
+    }
+  }
+  for (const auto& entry : model) {
+    std::string got;
+    if (!db->Get(entry.first, &got) || got != entry.second) {
+      ++mismatches;
+    }
+  }
+  CHECK(mismatches == 0);
+  std::printf("[L3] seed=0x%llX ops=%d applied=%d live=%zu mismatches=%d\n",
+              static_cast<unsigned long long>(kL3Seed), kN, applied,
+              model.size(), mismatches);
+  db.reset();
+  std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 /**
@@ -803,6 +875,8 @@ int main() {
   TestLazyIterator();
   // S-1（P1）：坏 WAL batch 的严格 / 容错恢复。
   TestCorruptWalBatchTolerance();
+  // L3：10 万固定种子 0x4B56C0DE2026 随机序列全量比对。
+  TestL3FixedSeed100k();
   // A2：大数据量 / 随机 / 三场景；各用例自行打印 [A2] 结果行。
   for (const auto& a2 : go2cpp_test::kv_a2::RunSerialScenarios()) {
     g_checks += a2.checks;

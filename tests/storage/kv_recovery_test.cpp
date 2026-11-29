@@ -17,8 +17,10 @@ int main() {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -272,6 +274,134 @@ void TestCrashDuringFlush() {
   std::filesystem::remove_all(dir);
 }
 
+
+void TestConcurrentWritersKilled() {
+  // L5：8 线程并发写（sync_writes=true，Put 返回即表示该条已 fdatasync）+
+  // 父进程 kill -9 真杀子进程；重开后断言「progress 已记录完成」的每条 key
+  // 都在且值字节一致——即已提交数据零丢失。
+  constexpr int kThreads = 8;
+  constexpr int kPerThread = 100000;
+  const std::string dir = go2cpp_test::MakeTempDir("crash_conc");
+  CHECK(!dir.empty());
+  if (dir.empty()) {
+    return;
+  }
+  const std::string progress = dir + "-progress.bin";
+  const int fd = ::open(progress.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+  CHECK(fd >= 0);
+  if (fd < 0) {
+    std::filesystem::remove_all(dir);
+    return;
+  }
+  const std::uint32_t zero[kThreads] = {0};
+  CHECK(::pwrite(fd, zero, sizeof(zero), 0) == static_cast<ssize_t>(sizeof(zero)));
+
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    Options opt;
+    opt.sync_writes = true;
+    opt.memtable_size = 1024 * 1024;
+    auto db = KV::Open(dir, opt);
+    if (!db) {
+      ::_exit(2);
+    }
+    std::vector<std::thread> writers;
+    for (int t = 0; t < kThreads; ++t) {
+      writers.emplace_back([&, t] {
+        for (int i = 0; i < kPerThread; ++i) {
+          if (!db->Put(Key(t * 1000000 + i), Value(i))) {
+            ::_exit(3);
+          }
+          if ((i % 16) == 0) {
+            const std::uint32_t done = static_cast<std::uint32_t>(i + 1);
+            ::pwrite(fd, &done, sizeof(done), static_cast<off_t>(t) * 8);
+          }
+        }
+        ::_exit(0);
+      });
+    }
+    for (auto& w : writers) {
+      w.join();
+    }
+    ::_exit(0);
+  }
+
+  std::uint32_t done[kThreads] = {0};
+  bool progress_ok = false;
+  for (int spin = 0; spin < 3000; ++spin) {
+    std::uint64_t total = 0;
+    for (int t = 0; t < kThreads; ++t) {
+      std::uint32_t v = 0;
+      if (::pread(fd, &v, sizeof(v), static_cast<off_t>(t) * 8) ==
+          static_cast<ssize_t>(sizeof(v))) {
+        done[t] = v;
+      }
+      total += done[t];
+    }
+    // 每线程至少 64 条已提交再杀，避免只覆盖 8 条导致证据过弱。
+    if (total >= static_cast<std::uint64_t>(kThreads) * 64) {
+      progress_ok = true;
+      break;
+    }
+    ::usleep(2000);
+  }
+  CHECK(progress_ok);
+  CHECK(::kill(pid, SIGKILL) == 0);
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+  CHECK(WIFSIGNALED(status));
+  if (WIFSIGNALED(status)) {
+    CHECK(WTERMSIG(status) == SIGKILL);
+  }
+  ::close(fd);
+
+  std::uint64_t committed = 0;
+  {
+    const int rfd = ::open(progress.c_str(), O_RDONLY);
+    CHECK(rfd >= 0);
+    if (rfd >= 0) {
+      for (int t = 0; t < kThreads; ++t) {
+        std::uint32_t v = 0;
+        if (::pread(rfd, &v, sizeof(v), static_cast<off_t>(t) * 8) ==
+            static_cast<ssize_t>(sizeof(v))) {
+          done[t] = v;
+        }
+        committed += done[t];
+      }
+      ::close(rfd);
+    }
+  }
+  CHECK(committed > 0);
+
+  auto db = KV::Open(dir);
+  CHECK(db != nullptr);
+  if (db) {
+    std::uint64_t missing = 0;
+    std::uint64_t checked = 0;
+    for (int t = 0; t < kThreads; ++t) {
+      for (std::uint32_t i = 0; i < done[t]; ++i) {
+        std::string v;
+        ++checked;
+        if (!db->Get(Key(t * 1000000 + static_cast<int>(i)), &v) ||
+            v != Value(static_cast<int>(i))) {
+          ++missing;
+        }
+      }
+    }
+    CHECK(missing == 0);
+    CHECK(checked == committed);
+    std::printf(
+        "  concurrent_kill: %d writers, committed=%llu, checked=%llu, "
+        "missing=%llu\n",
+        kThreads, static_cast<unsigned long long>(committed),
+        static_cast<unsigned long long>(checked),
+        static_cast<unsigned long long>(missing));
+    db->Close();
+  }
+  std::filesystem::remove_all(dir);
+  std::filesystem::remove(progress);
+}
+
 }  // namespace
 
 int main() {
@@ -279,6 +409,7 @@ int main() {
   TestTruncatedWal();
   TestCorruptedWalByte();
   TestCrashDuringFlush();
+  TestConcurrentWritersKilled();
   std::printf("kv_recovery_test: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures == 0 ? 0 : 1;
