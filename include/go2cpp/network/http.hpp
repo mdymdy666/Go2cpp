@@ -245,6 +245,13 @@ public:
                     std::string attributes = {});
     /// @brief 把响应标记为重定向到指定位置。
     void redirect(std::string location, Status code = Status::Found);
+    /**
+     * @brief 把响应序列化写入调用方缓冲，复用容量以避免每请求一次堆分配。
+     * @param out [in,out] 目标缓冲；调用方拥有，本函数先 clear，容量足够时不重新分配。
+     * @param head_request [in] 为真时只回头（HEAD 语义），但仍计算 Content-Length。
+     * @note 输出字节与 `to_string(head_request)` 完全一致；version 非法时 out 为空。
+     */
+    void to_string_into(std::string& out, bool head_request = false) const;
     /// @brief 返回文本表示。
     std::string to_string(bool head_request = false) const;
 };

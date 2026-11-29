@@ -360,14 +360,14 @@ std::string Request::to_string() const {
 }
 void Response::set_cookie(std::string name, std::string value, std::string attributes) { std::string result = std::move(name) + "=" + std::move(value); if (!attributes.empty()) result += "; " + attributes; header.add("Set-Cookie", std::move(result)); }
 void Response::redirect(std::string location, Status code) { status = code; header.set("Location", std::move(location)); }
-std::string Response::to_string(bool head_request) const {
-    if (!valid_http_version_token(version)) return {};
+void Response::to_string_into(std::string& out, bool head_request) const {
+    out.clear();
+    if (!valid_http_version_token(version)) return;
     const int code = static_cast<int>(status);
     const bool body_forbidden = (code >= 100 && code < 200) || code == 204 || code == 304;
     const auto& entries = header.entries();
     // 直接拼接到一个 string：原实现用 ostringstream，每个响应要构造流对象、
     // 逐字段格式化再 str() 复制一次，是 HTTP 服务端每请求最大的一笔固定开销。
-    std::string out;
     out.reserve(version.size() + 48 + body.size() + entries.size() * 40);
     out.append(version);
     out.push_back(' ');
@@ -421,6 +421,11 @@ std::string Response::to_string(bool head_request) const {
     out.append("\r\n");
     // 文件体走 sendfile(2)，绝不拷贝进内存；HEAD 只回头。
     if (!head_request && !body_forbidden && !file) out.append(body);
+}
+
+std::string Response::to_string(bool head_request) const {
+    std::string out;
+    to_string_into(out, head_request);
     return out;
 }
 
@@ -2059,6 +2064,9 @@ void Server::serve_connection(net::Socket::Ptr connection, std::size_t max_reque
     // 接收缓冲移出循环且不做零初始化：recv 会覆盖 [0, transferred)，
     // 只有这段会被读取。原来每请求一次 8 KB 栈清零（rep stos）。
     std::array<char, 8192> buffer;
+    // 响应序列化缓冲：跨请求复用容量（单调到该连接最大响应），省掉每请求
+    // 一次 std::string 堆分配（1 KiB 静态路径约 220–260 B）。
+    std::string wire;
     // step2: keep-alive 主循环，单连接串行处理，上限 max_requests。
     for (std::size_t i = 0; i < max_requests && !m_stopped.load(std::memory_order_acquire); ++i) {
         // 每个请求一份读预算：覆盖 keep-alive 空闲 + 半包重试，不是每次 recv 重置。
@@ -2120,7 +2128,7 @@ void Server::serve_connection(net::Socket::Ptr connection, std::size_t max_reque
                 << "), closing connection after explicit Connection: close";
         }
         // step5: 写响应头；文件体走 sendfile(2)（HEAD 只回头）。
-        const auto wire = response.to_string(request.method == Method::Head);
+        response.to_string_into(wire, request.method == Method::Head);
         const auto write_deadline =
             std::chrono::steady_clock::now() + write_timeout;
         int header_flags = 0;
