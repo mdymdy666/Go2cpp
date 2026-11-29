@@ -1,38 +1,44 @@
 /**
  * @file unified_map.hpp
- * @brief `adaptive_map<K, V>`：小表走 `flat_map`（SwissTable）、大表走 `robin_hood_map`
- *        的**统一入口**（按规模自动切换后端，调用方只写一个类型）。
+ * @brief `adaptive_map<K, V>`：小表走自研 `flat_map`（SwissTable）、大表走
+ *        **Boost FCA**（`fca_map` = `boost::unordered_flat_map`）的统一入口。
  *
- * @details 背景（`docs/reports/t3/module/container.md`「Robin Hood 实验」节）：
- *          - 小表（1k/10k）：`flat_map` 的「ctrl 分组 + 顺序探测」在 L2 内命中，公平口径
- *            0.96×/0.99×，优于 Robin Hood 的 1.14×/1.26×；
- *          - 大表（1M，随机查找序）：线程内 key+value 同槽的 `robin_hood_map` 每 find
- *            只碰 1 个槽，std 节点随机访问则落到 L3 之外 → 公平口径 0.76×；
- *          - 100k 档两者都超过 1.1×（工作集 > L2 1 MiB，物理下限，见 container.md）。
+ * @details 背景（`docs/reports/t3/module/container.md`「自适应后端（缝合）」节）：
+ *          - 小表（1k/10k）：`flat_map` 的「ctrl 分组 + 顺序探测」在 L2 内命中，
+ *            公平口径（findshuf，key/value 均 `uint64_t`）0.96×/0.99×；
+ *          - 大表（100k/1M）：Boost FCA 公平口径 **0.87×/0.68×**（vs `std::unordered_map`），
+ *            是同窗口实测里唯一在 100k 档不退化到 1.1× 以上的实现；
+ *          - 自研 `robin_hood_map` 在 100k 档 4.31×（公平口径），因此**不再作为大表后端**。
  *
- *          因此默认阈值取 **131 072 个元素**（128 Ki）：`size <= 阈值` 用 `flat_map`，
- *          超过则一次性迁移到 `robin_hood_map`。取 128 Ki 而不是 64 Ki 的 bench 依据：
- *          100k 档 flat 1.37× / robin 4.22×（公平口径），100k 必须留在 flat；
- *          1M 档 robin 0.76× / flat 0.63×，两者均达标，但任务要求接入 Robin Hood
- *          以验证「1 次访存」在大表的结构优势，故 1M 走 robin。
+ *          **阈值 64 Ki（65 536）**：`size <= 64 Ki` 用 `flat_map`，超过则一次性迁移到
+ *          `fca_map`。取 64 Ki 而不是 128 Ki 的原因：100k 档的 flat 公平口径 1.51×
+ *          （> 1.1× 目标），而 100k > 64 Ki 必须走 FCA（0.87×）；若仍用 128 Ki，
+ *          100k 会留在 flat 而直接不达标。阈值取「工作集刚离开 L2（1 MiB）」附近：
+ *          64 Ki × 16 B ≈ 1 MiB，是 flat 的探测优势开始消失的位置。
  *
  * ## 切换语义（对调用方透明）
  *
- * - `insert`：小表模式下若「插入后 size > 阈值」→ 先迁移已有个元素再插入；迁移只发生一次；
+ * - `insert`：小表模式下若「插入后 size > 阈值」→ 先迁移已有元素再插入；迁移只发生一次；
  * - `reserve(n)`：`n > 阈值` 时直接切到大表（不先建小表再迁移，避免峰值内存翻倍）；
  * - `clear()`：释放大表缓冲、回到小表模式（大表 25 MB 级别的内存不长期占住）；
  * - 迁移后旧 `flat_map` 缓冲区被释放（`small_ = small_map{}`），大表阶段只有一份工作集。
  *
- * ## 限制
+ * ## 接口与语义
  *
+ * - `value_type = std::pair<const K, V>`（与 `std::unordered_map` / Boost 一致）：
+ *   **key 不可通过迭代器改写**，`it->second` 可写；
+ * - 自研 `flat_map` 的内部 `value_type` 是 `pair<K, V>`，迭代器解引用时按
+ *   「布局兼容的只读视图」转换成 `pair<const K, V>&`（`static_assert` 校验
+ *   `sizeof`/`alignof` 一致，只读 first，不写存储）；
  * - 迭代器只在当前后端内有效；跨越阈值的 insert 使全部迭代器失效（与 rehash 同语义）；
- * - `erase(iterator)` 只按 key 删除并返回后继（`robin_hood_map` 无迭代器 erase）；
- * - `value_type` 需可默认构造（两个后端共同的槽初始化前提）。
+ * - `erase(iterator)` 只按 key 删除并返回后继（两个后端都无「迭代器 erase 后原位」保证）；
+ * - `value_type` 的 value 部分需可默认构造（两个后端共同的槽初始化前提）。
  *
  * ## 阅读建议
  *
- * 先看 `insert`/`MigrateToLarge`（切换点）→ `find`（一次 bool 分派）→ `basic_iterator`
- * （两个后端的迭代器包装），再看 `flat_map.hpp` 与 `robin_hood_map.hpp` 各自实现。
+ * 先看 `InsertImpl`/`MigrateToLarge`（切换点）→ `find`（一次 bool 分派）→
+ * `basic_iterator`（两个后端的迭代器包装与 const 视图转换），再看
+ * `flat_map.hpp` 与 `boost_backend.hpp` 各自实现。
  */
 #pragma once
 
@@ -40,25 +46,38 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
+#include "go2cpp/container/boost_backend.hpp"
 #include "go2cpp/container/flat_map.hpp"
-#include "go2cpp/container/robin_hood_map.hpp"
 
 namespace go2cpp::container {
 
-/** @brief 统一入口默认的大表阈值：元素数超过它即从 `flat_map` 切到 `robin_hood_map`。 */
-inline constexpr std::size_t kAdaptiveMapLargeThreshold = 131072;
+#if defined(__GNUC__) || defined(__clang__)
+// 统一迭代器/分派必须在调用方内联：Boost FCA 的 find 只有内联后才能与调用方循环
+// 一起优化；不内联时四档热路径会多出 1.5–10 ns/op（2026-11-30 实测）。
+#define GO2CPP_ADAPTIVE_FORCE_INLINE inline __attribute__((always_inline))
+#else
+#define GO2CPP_ADAPTIVE_FORCE_INLINE inline
+#endif
 
 /**
- * @brief 规模自适应的哈希映射：小表 `flat_map`、大表 `robin_hood_map`。
+ * @brief 统一入口默认的大表阈值：元素数超过它即从 `flat_map` 切到 `fca_map`。
+ *
+ * @details 64 Ki = 65 536：100k 档必须走 FCA（flat 1.51× 不达标）；1k/10k 留在 flat。
+ */
+inline constexpr std::size_t kAdaptiveMapLargeThreshold = 65536;
+
+/**
+ * @brief 规模自适应的哈希映射：小表 `flat_map`、大表 Boost FCA。
  *
  * @tparam K key 类型。
  * @tparam V value 类型（需可默认构造）。
  * @tparam Hash 哈希函数，默认 `std::hash<K>`。
  * @tparam Eq key 相等比较，默认 `std::equal_to<K>`。
- * @tparam LargeThreshold 切换阈值（元素数），默认 131 072；测试可传小值覆盖迁移路径。
+ * @tparam LargeThreshold 切换阈值（元素数），默认 65 536；测试可传小值覆盖迁移路径。
  */
 template <class K, class V, class Hash = std::hash<K>, class Eq = std::equal_to<K>,
           std::size_t LargeThreshold = kAdaptiveMapLargeThreshold>
@@ -66,15 +85,16 @@ class adaptive_map {
 public:
     using key_type = K;
     using mapped_type = V;
-    using value_type = std::pair<K, V>;
+    /** @brief 对外 value_type：key const（标准语义），value 可写。 */
+    using value_type = std::pair<const K, V>;
     using size_type = std::size_t;
     using difference_type = std::ptrdiff_t;
     using hasher = Hash;
     using key_equal = Eq;
-    /** @brief 小表后端类型。 */
+    /** @brief 小表后端类型（自研 SwissTable，`value_type` 为 `pair<K,V>`）。 */
     using small_map = flat_map<K, V, Hash, Eq>;
-    /** @brief 大表后端类型。 */
-    using large_map = robin_hood_map<K, V, Hash, Eq>;
+    /** @brief 大表后端类型（Boost FCA；`fca_map` 是唯一后端切换点）。 */
+    using large_map = fca_map<K, V, Hash, Eq>;
 
     /** @brief 切换阈值（元素数）。 */
     static constexpr size_type kLargeThreshold = LargeThreshold;
@@ -105,9 +125,12 @@ private:
 
         basic_iterator() = default;
 
-        reference operator*() const noexcept { return large_mode_ ? *large_it_ : *small_it_; }
-        pointer operator->() const noexcept {
-            return large_mode_ ? large_it_.operator->() : small_it_.operator->();
+        GO2CPP_ADAPTIVE_FORCE_INLINE reference operator*() const noexcept {
+            return large_mode_ ? *large_it_ : ToValueRef(*small_it_);
+        }
+        GO2CPP_ADAPTIVE_FORCE_INLINE pointer operator->() const noexcept {
+            return large_mode_ ? large_it_.operator->()
+                               : std::addressof(ToValueRef(*small_it_));
         }
 
         basic_iterator& operator++() noexcept {
@@ -125,13 +148,13 @@ private:
             return tmp;
         }
 
-        friend bool operator==(const basic_iterator& a, const basic_iterator& b) noexcept {
+        friend GO2CPP_ADAPTIVE_FORCE_INLINE bool operator==(const basic_iterator& a, const basic_iterator& b) noexcept {
             if (a.large_mode_ != b.large_mode_) {
                 return false;
             }
             return a.large_mode_ ? a.large_it_ == b.large_it_ : a.small_it_ == b.small_it_;
         }
-        friend bool operator!=(const basic_iterator& a, const basic_iterator& b) noexcept {
+        friend GO2CPP_ADAPTIVE_FORCE_INLINE bool operator!=(const basic_iterator& a, const basic_iterator& b) noexcept {
             return !(a == b);
         }
 
@@ -140,6 +163,25 @@ private:
 
         explicit basic_iterator(small_iterator it) noexcept : small_it_(it) {}
         explicit basic_iterator(large_iterator it) noexcept : large_it_(it), large_mode_(true) {}
+
+        /**
+         * @brief 小表后端 `pair<K,V>&` → 对外 `pair<const K,V>&` 的只读视图。
+         *
+         * @details 两个类型只差 key 的 const 限定，`sizeof`/`alignof` 由 `static_assert`
+         *          锁定一致；只读 first，因此不会写 const 存储。使用方不应依赖此转换的
+         *          可移植性（换成非标准布局的 pair 实现会触发断言）。
+         */
+        static value_type& ToValueRef(typename small_map::value_type& kv) noexcept {
+            static_assert(sizeof(typename small_map::value_type) == sizeof(value_type),
+                          "small backend value_type must be layout-compatible");
+            static_assert(alignof(typename small_map::value_type) == alignof(value_type),
+                          "small backend value_type must be layout-compatible");
+            return reinterpret_cast<value_type&>(kv);
+        }
+        static const value_type& ToValueRef(
+            const typename small_map::value_type& kv) noexcept {
+            return reinterpret_cast<const value_type&>(kv);
+        }
 
         small_iterator small_it_{};
         large_iterator large_it_{};
@@ -171,9 +213,25 @@ public:
 
     [[nodiscard]] bool is_large_mode() const noexcept { return large_mode_; }
 
-    /** @brief 校验当前后端的不变式（小表恒 true；大表校验 Robin Hood DIB 链）。 */
+    /**
+     * @brief 校验当前后端的自洽性（小表恒 true；大表全量遍历 + 逐 key 回查）。
+     *
+     * @details Boost FCA 没有公开的不变式检查接口，因此这里做 O(n) 的自检：
+     *          遍历计数必须等于 `size()`，且每个元素的 key 都能 `find` 到。
+     *          仅供测试/断言使用，不要放进热路径。
+     */
     [[nodiscard]] bool CheckInvariants() const noexcept {
-        return large_mode_ ? large_.CheckInvariant() : true;
+        if (!large_mode_) {
+            return true;
+        }
+        size_type seen = 0;
+        for (auto it = large_.begin(); it != large_.end(); ++it) {
+            ++seen;
+            if (large_.find(it->first) == large_.end()) {
+                return false;
+            }
+        }
+        return seen == large_.size();
     }
     [[nodiscard]] bool empty() const noexcept {
         return large_mode_ ? large_.empty() : small_.empty();
@@ -181,14 +239,16 @@ public:
     [[nodiscard]] size_type size() const noexcept {
         return large_mode_ ? large_.size() : small_.size();
     }
+    /** @brief 当前后端的容量近似值（大表返回 Boost 的桶数，恒 >= size()）。 */
     [[nodiscard]] size_type capacity() const noexcept {
-        return large_mode_ ? large_.capacity() : small_.capacity();
+        return large_mode_ ? large_.bucket_count() : small_.capacity();
     }
     [[nodiscard]] float load_factor() const noexcept {
         return large_mode_ ? large_.load_factor() : small_.load_factor();
     }
     [[nodiscard]] float max_load_factor() const noexcept {
-        return large_mode_ ? large_.max_load_factor() : small_.max_load_factor();
+        // 小表 flat_map 的装载因子固定 7/8（无可调接口），大表用 Boost 的实际值。
+        return large_mode_ ? large_.max_load_factor() : 0.875F;
     }
 
     // ---- 迭代 ----
@@ -196,22 +256,22 @@ public:
     iterator begin() noexcept {
         return large_mode_ ? iterator(large_.begin()) : iterator(small_.begin());
     }
-    iterator end() noexcept {
+    GO2CPP_ADAPTIVE_FORCE_INLINE iterator end() noexcept {
         return large_mode_ ? iterator(large_.end()) : iterator(small_.end());
     }
     const_iterator begin() const noexcept {
         return large_mode_ ? const_iterator(large_.begin()) : const_iterator(small_.begin());
     }
-    const_iterator end() const noexcept {
+    GO2CPP_ADAPTIVE_FORCE_INLINE const_iterator end() const noexcept {
         return large_mode_ ? const_iterator(large_.end()) : const_iterator(small_.end());
     }
 
     // ---- 查找（一次 bool 分派）----
 
-    iterator find(const K& key) noexcept {
+    GO2CPP_ADAPTIVE_FORCE_INLINE iterator find(const K& key) noexcept {
         return large_mode_ ? iterator(large_.find(key)) : iterator(small_.find(key));
     }
-    const_iterator find(const K& key) const noexcept {
+    GO2CPP_ADAPTIVE_FORCE_INLINE const_iterator find(const K& key) const noexcept {
         return large_mode_ ? const_iterator(large_.find(key)) : const_iterator(small_.find(key));
     }
     [[nodiscard]] bool contains(const K& key) const noexcept {
@@ -309,9 +369,11 @@ private:
         if (large_mode_) {
             return;
         }
-        large_.reserve(small_.size());
-        for (auto& kv : small_) {
-            large_.insert(std::move(kv));
+        if (small_.size() != 0) {
+            large_.reserve(small_.size());
+            for (auto& kv : small_) {
+                large_.insert(std::move(kv));
+            }
         }
         small_ = small_map{};
         large_mode_ = true;

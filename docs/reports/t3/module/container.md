@@ -822,3 +822,80 @@ std::string owner = shards.Get("user:42");  // 空环返回 ""
 - 未测插入/删除/迭代（本实验只回答 find）；F14 的 erase/iterate 可能另有优势；
 - 未 vendor F14：判定不替换，避免 64 头 + 2 cpp 的长期维护面；
 - 未用 `-march=native`/AVX-512：F14Mask 只用 16 字节 SSE2 group，AVX 不改变其探测宽度。
+
+## 自适应后端缝合：`flat_map`（小表）→ Boost FCA（大表）（2026-11-30，HEAD `5ae620a`）
+
+> **本节取代上文「统一入口接入：`adaptive_map`」的 `robin_hood_map` 大表后端与 128 Ki 阈值**：
+> `robin_hood_map` 在 100k 公平口径 4.31×，无法满足四档 ≤1.1×；Boost FCA 100k 0.87×、1M 0.68×。
+> 环境：WSL2 / AMD Ryzen 9 8945HX（L2 1 MiB/核、L3 32 MiB）、g++ 13.3、`-std=c++17 -O2 -DNDEBUG`、
+> `taskset -c 2`；5 轮，每轮前 `cat /proc/loadavg`（**0.48 / 0.60 / 0.63 / 0.66 / 0.69**，均 <1.5）；
+> 复跑：`bash bench/container/run_adaptive_4way.sh`（日志 `.build-stitch-cnt/adaptive_4way.log`）。
+
+### 设计：阈值 64 Ki，大表后端换 `fca_map`
+
+- `include/go2cpp/container/unified_map.hpp`：`large_map = fca_map<K,V,Hash,Eq>`（`boost_backend.hpp`
+  的唯一切换点，不再 include `robin_hood_map.hpp`）；`kAdaptiveMapLargeThreshold = 65536`；
+- **为什么必须 64 Ki**：100k 档平表（flat）公平口径本轮 **1.70×**（历史 1.51–1.53×），而 100k > 64 Ki
+  必须走 FCA（**0.86×**）；若沿用 128 Ki，100k 落在 flat → 直接不达标（这正是旧阈值的错误）；
+- **64 Ki 的物理含义**：`64 Ki × 16 B ≈ 1 MiB` = 本机 L2/核容量，flat 的 ctrl 探测优势在离开 L2 后消失；
+- `value_type = std::pair<const K, V>`（与 std/Boost 一致，key 不可改写）：自研 `flat_map` 内部是
+  `pair<K,V>`，迭代器解引用时按「布局兼容只读视图」转换（`static_assert` 锁定 `sizeof`/`alignof`）；
+- **强制内联**（`__attribute__((always_inline))`）用于 `find`/`end`/`operator*`/`operator->`/`==`：
+  Boost FCA 的 find 只有内联进调用方循环才能被优化；不加时首轮 1k adaptive 2.815 ns、1M 公平 23.26 ns，
+  加后 1.436 ns / 14.78 ns（**1M 差 58%**，这是本轮最大的性能坑）。
+
+### 四档 A/B（5 轮中位，ns/op；CV = 5 轮总体标准差/均值）
+
+**公平口径 `findshuf`**（查找序与插入序无关；验收口径）：
+
+| n | adaptive | std | 纯 flat | 纯 FCA | **adaptive/std** | flat/std | fca/std | CV(ad/std/flat/fca) |
+|---|---|---|---|---|---|---|---|---|
+| 1 000 | 1.518 | 1.426 | 1.773 | 1.421 | **1.06** ✅ | 1.24 | 1.00 | 4.2/6.3/8.7/6.3% |
+| 10 000 | 1.800 | 1.590 | 1.837 | 1.577 | **1.13** ⚠️ | 1.16 | 0.99 | 6.1/6.1/6.0/6.2% |
+| 100 000 | 2.813 | 2.824 | 4.799 | 2.433 | **1.00** ✅ | 1.70 | 0.86 | 6.5/5.6/5.1/6.8% |
+| 1 000 000 | 16.233 | 21.526 | 20.183 | 14.083 | **0.75** ✅ | 0.94 | 0.65 | 9.9/12.1/5.9/6.6% |
+
+**顺序口径 `find`**（查找序 = 插入序，std 吃节点预取红利，仅作参考）：
+
+| n | adaptive | std | 纯 flat | 纯 FCA | adaptive/std | flat/std | fca/std |
+|---|---|---|---|---|---|---|---|
+| 1 000 | 1.513 | 1.407 | 1.618 | 1.411 | 1.08 | 1.15 | 1.00 |
+| 10 000 | 1.862 | 1.444 | 1.796 | 1.555 | 1.29 | 1.24 | 1.08 |
+| 100 000 | 3.057 | 1.752 | 4.397 | 2.211 | 1.74 | 2.51 | 1.26 |
+| 1 000 000 | 17.649 | 2.917 | 19.458 | 12.555 | 6.05 | 6.67 | 4.30 |
+
+- **1k / 100k / 1M 达标（1.06/1.00/0.75，均 ≤1.1×）**；10k **1.13×，边界未达（超 0.03）**；
+- 10k 的根因是 **flat 后端本身 1.16×**，不是统一包装：adaptive(1.800) 比纯 flat(1.837) 还快 2%，
+  包装开销在小表可忽略；纯 FCA 在 10k 为 0.99×；
+- 阈值对照实验（`bench/container/threshold_check.cpp`，10k 走 FCA 的 8 Ki 阈值，5 次）：
+  **1.19–1.24×，反而更慢**（三表共存测法、迁移后扩容），故**不改默认阈值**；10k 若必须达标，
+  只能小表直接改用 FCA（但放弃自适应设计）；
+- 100k 从旧后端的 1.51×（flat）/4.31×（robin）降到 **1.00×**，是本轮缝合的核心收益。
+
+### 切换开销（迁移时机）
+
+- `MIGRATE_NS`（64 Ki 小表已满、插入第 65 537 个元素的那一次 insert）：5 轮
+  **1 465 804 / 1 462 154 / 1 775 975 / 1 416 416 / 1 290 463 ns，中位 1.46 ms**；
+  即 64 Ki 元素搬入 FCA + 释放 flat 缓冲的一次性成本（≈ 22 ns/元素）；
+- `reserve(n > 64 Ki)` 直接切大表，可完全绕过迁移；迁移只发生一次，之后不再切换。
+
+### 自测与变异
+
+- `tests/container/unified_map_selftest.cpp`：**checks=179 657 failures=0**（Release `-O2` 与
+  ASan+UBSan `-O1 -g` 两档均 0 failures，sanitizer 无报告）；覆盖 16 阈值迁移、64 Ki 边界
+  （65536 小表 / 65537 大表）、100k 大表 insert/find/erase/iterate/再插入/clear、`reserve` 直接大表、
+  20 000 步随机对照、字符串 key；复跑 `bash tests/container/run_unified_map_selftest.sh`；
+- 编译期锚点：`large_map == boost::unordered_flat_map`、`kLargeThreshold == 65536`、
+  `value_type == pair<const int,int>`、迭代器 `first` 为 `const int&` / `second` 为 `int&`；
+- **变异**：`kAdaptiveMapLargeThreshold 65536 → 131072`（旧错误阈值）→ 100k `large=0`（落回 flat）、
+  `adaptive/std = 1.660 / 1.720 / 1.720`（3 次，**红**）；还原 65536 → `large=1`、
+  `1.032 / 1.035 / 1.050`（3 次，**绿**，复跑 `bench/container/mutation_check.cpp`）。
+
+### 未做 / 风险
+
+- **10k 档 1.13× 未达 ≤1.1×**（差 0.03，CV 6.1%）：保留 64 Ki 设计，不通过改阈值掩盖；可选方案
+  是小表直接 FCA（四档 1.00/0.99/0.86/0.65 全达标）或接受该边界；
+- 小表迭代器的 `pair<K,V> → pair<const K,V>` 是布局兼容 `reinterpret_cast`（有 static_assert 兜底），
+  非标准保证；若换非标准布局的 pair 实现会在编译期失败而不是静默错误；
+- Boost 是系统头（1.83）未 vendor，无 Boost 环境需回退（`boost_backend.hpp` 是唯一切换点）；
+- 只测 `uint64_t → uint64_t` 与 `int → int`；字符串 key 未做四档 A/B。
