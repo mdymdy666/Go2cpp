@@ -207,7 +207,8 @@ RoundResult RunRound(const Endpoint& server, bool local_mode, int alloc_iteratio
     RoundResult result;
     const double cpu_begin = CpuUs();
     std::string error;
-    const int alloc_count = local_mode ? 200 : 20;
+    const int alloc_count = alloc_iterations > 0 ? alloc_iterations
+                                   : (local_mode ? 200 : 20);
     double alloc_total_ms = 0.0;
     int alloc_ok = 0;
     for (int index = 0; index < alloc_count; ++index) {
@@ -310,6 +311,8 @@ RoundResult RunRound(const Endpoint& server, bool local_mode, int alloc_iteratio
 int main(int argc, char** argv) {
     bool local_mode = false;
     int rounds = 5;
+    int packets = -1;
+    int alloc_arg = -1;
     std::string server_text;
     for (int index = 1; index < argc; ++index) {
         const std::string arg = argv[index];
@@ -317,6 +320,10 @@ int main(int argc, char** argv) {
             local_mode = true;
         } else if (arg == "--rounds" && index + 1 < argc) {
             rounds = std::atoi(argv[++index]);
+        } else if (arg == "--packets" && index + 1 < argc) {
+            packets = std::atoi(argv[++index]);
+        } else if (arg == "--allocs" && index + 1 < argc) {
+            alloc_arg = std::atoi(argv[++index]);
         } else if (arg == "--server" && index + 1 < argc) {
             server_text = argv[++index];
         }
@@ -352,13 +359,18 @@ int main(int argc, char** argv) {
         }
         server = *parsed;
     }
-    const int packets = local_mode ? 2000 : 500;
-    std::printf("[INFO] mode=%s server=%s rounds=%d packets=%d payload=%dB\n",
+    if (packets <= 0) {
+        packets = local_mode ? 2000 : 500;
+    }
+    if (alloc_arg <= 0) {
+        alloc_arg = local_mode ? 200 : 20;
+    }
+    std::printf("[INFO] mode=%s server=%s rounds=%d packets=%d allocs=%d payload=%dB\n",
                 local_mode ? "local-turn-server" : "coturn", server.ToString().c_str(), rounds,
-                packets, kPayloadBytes);
+                packets, alloc_arg, kPayloadBytes);
 
     // 预热 1 轮（不计入）。
-    (void)RunRound(server, local_mode, 0, packets, local_server.get());
+    (void)RunRound(server, local_mode, alloc_arg, packets, local_server.get());
     std::vector<double> allocs;
     std::vector<double> relays;
     std::vector<double> cpus;
@@ -366,7 +378,7 @@ int main(int argc, char** argv) {
     int checks = 0;
     int failures = 0;
     for (int round = 0; round < rounds; ++round) {
-        const RoundResult result = RunRound(server, local_mode, 0, packets, local_server.get());
+        const RoundResult result = RunRound(server, local_mode, alloc_arg, packets, local_server.get());
         allocs.push_back(result.alloc_ms);
         relays.push_back(result.relay_mbps);
         cpus.push_back(result.cpu_us_per_op);

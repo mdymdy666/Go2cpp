@@ -759,6 +759,29 @@ python3 scripts/scan_public_api.py --max 400 | head -1     # public_methods=2969
 
 ### C：与 coturn 的 5 维对照 + 第 2 库 aiortc（5 维）
 
+### C-0：同机 coturn 对照（2026-11-29，HEAD `8738881`）——1.1× 判据
+
+> 旧 C 节的 coturn 数字是**跨公网**（8.148.80.173:30000），RTT≈91.8 ms 主导，不能作为
+> 「TURN 中继 vs coturn 中继」的 1.1× 判据。本轮用本机 Docker 补齐**同机同协议**对照。
+
+**环境**：WSL2 12 vCPU；`coturn/coturn:latest`（4.19.2）`--network host`
+`--listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --min-port=49152 --max-port=65535`
+`--allow-loopback-peers --lt-cred-mech --no-tls --stateless-nonce=false`；客户端
+`taskset -c 2`；`tests/p2p/bench_turn_vs_coturn.cpp` 同一二进制、512 B 载荷、5 轮。
+
+| 档位 | 本机 µs/pkt（CV） | coturn µs/pkt（CV） | 时间比 | 本机 Allocate | coturn Allocate | 正确性 |
+|---|---|---|---|---|---|---|
+| 500 包 / 20 alloc | 25.97（4.21%） | 27.08（3.24%） | **0.959×** | 0.0524 ms | 0.4504 ms | 50/0 vs 50/0 |
+| 2,000 包 / 200 alloc | 23.20（1.95%） | 25.34（3.99%） | **0.915×** | 0.0461 ms | 0.3664 ms | 50/0 vs 50/0 |
+| 20,000 包 / 200 alloc | 23.43（1.38%） | 26.03（2.71%） | **0.900×** | 0.0471 ms | 0.3573 ms | 50/0 vs 50/0 |
+
+交替单轮 3 组：24.90/25.45/25.38 vs 27.11/26.99/27.14 µs → **0.918/0.943/0.936**。
+**最坏 0.959× ≤ 1.1×**；Allocate 快 7.6–8.6×；cpu_us_op 26.1（含服务端）vs 19.7–20.6
+（仅客户端，不同口径）；RSS 4732 vs 4608 KiB（同前，不同口径；coturn 容器另计 30.4 MiB）。
+复跑命令：`taskset -c 2 .build-p2p-hi/p2p_bench_turn_vs_coturn --local --rounds 5`、
+`--packets 2000 --allocs 200`；对 coturn 同参数加 `--server 127.0.0.1:3478`（需先起容器，见上）。
+
+
 **coturn 4.6.1**：见 `docs/reports/t3/p2p-vs-coturn-2026-11-28.md`。本机 `TurnServer` **4/5 维 CV<5%**：
 Allocate 0.0469 ms/1.71%、中继 169.324 Mbps/2.30%、CPU 26.558 µs/3.02%、RSS 4736 KiB/0%；
 coturn 侧 Allocate 94.815 ms（CV 49.36%，含 2×RTT≈91.8 ms）、中继 2.748 Mbps/2.28%、

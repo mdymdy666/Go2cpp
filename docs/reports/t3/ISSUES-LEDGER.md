@@ -188,6 +188,7 @@
 | C61 | media | ✅ | D-2：MJPEG/MPEG-4 同实例连续编码第 2 帧 EPERM；根因 = `frame_id` 当 pts 非单调（uint32 回绕），改为内部单调 `next_pts_++` + send 后 drain 到 EAGAIN；`TestContinuousRandomFrames` 10 帧随机全过（PSNR 33.97/39.42 dB），4737 checks 全绿；pts 变异 2 failures 红→绿；drain-only 变异不红（一帧一包） |
 | C62 | p2p | ✅ | D 维 P1-1：M-I 之后属性必须忽略；视图以首个 M-I 为属性边界，`Authenticate` 用专用 M-I 访问器。用例 8 尾部追加 127.0.0.2 → 修复后只装 1 条 permission、越权下行丢弃；变异（不截断）2 红 → 还原绿 |
 | C63 | p2p | ✅ | D 维 P1-2 + P2-1：`Transact` 独占读端 + 独立缓冲 + 数据面包队列，`RecvFrom` 事务期间暂停并优先消费队列；并发 Refresh×500 + 1e4 包 10284 checks/0 failures、TSan 0 报告；变异（丢包）151/10000 红。lifetime = max(default, min(req,max))，1/100/3600/0 → 600/600/3600/600；变异（删下限）红 |
+| C64 | p2p | ✅ | T2 性能：同机 coturn 对照落地（Docker coturn 4.19.2 @127.0.0.1:3478，`--allow-loopback-peers`）；bench 增 `--packets/--allocs` 统一口径；本机中继 **0.900–0.959×** coturn（≤1.1 ✅）、Allocate 7.9× 快、正确性 200/0；跨机差 211–265× 系 RTT |
 
 ### 性能（10 项）
 
@@ -196,7 +197,7 @@
 | P1 | json | ✅ 已复测（快路径收益） | A/B 影子头文件（删 `case '['`，真树 `git diff` 空）：对象内标量数组 **78.4 vs 163.7 ns/op（2.09×，-52%）**；load 0.54、n=5×ABBA、CV 0.3–1.2%；顶层数组对照 73.7 vs 72.1（无差异）。注：与 simdjson 的绝对差距（132.05 vs 63.33）本次未重测 |
 | P2 | bento | ✅ 已复测（帧比值） | `a3_bento_bench --frame`：bento encode 69.97 / decode 65.06 ns，protobuf 24.47 / 24.91，**比值 2.74×/2.61×**（历史 2.69×/2.54×）；load 0.54、n=3、跨进程 CV≈2.6%。注：本行原指 S2 WS/HTTP 1.516×（bento.md §3.4），本次未覆盖 |
 | P3 | concurrency | ✅ 已闭环（归因） | fiber 207.60 ns（+9%）——CV 4.6%、历史 190ns；WSL2 共享 vCPU 归因（无代码修复动作；需空载专机才能再判） |
-| P4 | p2p | ✅ 已闭环（归因） | 绝对值 -3~13%——比值 1.0385×/4.444× 同向，WSL2 无锁频归因（记录） |
+| P4 | p2p | ✅ 已闭环（同机 coturn 对照） | 2026-11-29 同机 coturn 4.19.2（Docker loopback）：中继 23.20–25.97 µs/pkt vs 25.34–27.08 µs → **0.900–0.959×（≤1.1 ✅）**；Allocate 0.0461 ms vs 0.3664 ms（7.9×）；20,000 包档 CV 1.38%/2.71%；跨机旧值 94.815 ms/2.748 Mbps 为 RTT 主导（211–265×），不可比 |
 | P5 | app | ✅ 已闭环（归因+交接） | +14.6%——朴素对照同比慢 14.6%、比值 1.9473 保持（环境归因）；app 整体随**大任务 5** 重新验收 |
 | B1 | network | ✅ | `go2cpp_bench_net_protocols`：ws-send 137174.78 msg/s（CV 1.46%）、sse-parse 2210.35 MB/s（CV 2.27%）、h2-headers 722.24 ns/op（CV 2.09%）、h2-data 50.07 ns/op（CV 1.83%）；N=200000、n=3、taskset -c 2、loadavg 1.57/0.87/1.02；network.md §3.4 |
 | B2 | config | ✅ | `go2cpp_config_bench`：GetValue 9.90 ns/read（CV 2.12%）、20 行 INI Parse+LoadFromIni 4.296 µs（CV 3.53%）；5 轮、taskset -c 2、loadavg 0.81；config.md §4.1（HEAD eb0be48 + 工作区，未提交） |
