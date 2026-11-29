@@ -475,24 +475,29 @@ void Counter::EnsureSeries(const char* operation) const {
 }
 
 void Counter::Inc() {
-    Add(1);
+    /// 快路径：单条 `lock xadd`，无 CAS 重试、无分支预测失败的循环。
+    const std::uint64_t previous =
+        m_value.fetch_add(1, std::memory_order_relaxed);
+    /// 只有「加 1 前已是 UINT64_MAX」这一个值需要饱和写回（每 2^64 次至多一次）。
+    if (previous == std::numeric_limits<std::uint64_t>::max()) {
+        m_value.store(std::numeric_limits<std::uint64_t>::max(),
+                      std::memory_order_relaxed);
+    }
 }
 
 void Counter::Add(std::uint64_t n) {
     EnsureSeries("Add");
-    // 计数场景不需要与其他内存操作同步；relaxed 的 CAS 循环仍然保证
-    // 每次加法原子且不丢更新。溢出时饱和到 UINT64_MAX 而非回绕：
-    // Prometheus counter 必须单调，回绕会让 rate/alert 出现负值。
-    std::uint64_t current = m_value.load(std::memory_order_relaxed);
-    for (;;) {
-        const std::uint64_t next =
-            n > std::numeric_limits<std::uint64_t>::max() - current
-                ? std::numeric_limits<std::uint64_t>::max()
-                : current + n;
-        if (m_value.compare_exchange_weak(current, next,
-                                          std::memory_order_relaxed)) {
-            return;
-        }
+    if (n == 0) {
+        return;
+    }
+    /// step1: 快路径——单次原子加，硬件保证不丢更新。
+    const std::uint64_t previous =
+        m_value.fetch_add(n, std::memory_order_relaxed);
+    /// step2: 慢路径——仅当 `previous + n` 溢出（fetch_add 已回绕）时写回上限，
+    /// 恢复「饱和到 UINT64_MAX、不回绕」契约；非溢出路径永远不执行此分支。
+    if (previous > std::numeric_limits<std::uint64_t>::max() - n) {
+        m_value.store(std::numeric_limits<std::uint64_t>::max(),
+                      std::memory_order_relaxed);
     }
 }
 

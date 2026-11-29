@@ -228,7 +228,8 @@ public:
      * @brief 加 n（饱和到 `UINT64_MAX`，不回绕）。
      *
      * Prometheus counter 要求单调递增；`value + n` 溢出时保持上限而非回绕，
-     * 避免 alert 因回绕失效。CAS 循环保证并发下不丢更新。
+     * 避免 alert 因回绕失效。快路径为单次 `fetch_add(relaxed)`；只有返回值
+     * 表明溢出时才写回上限（慢路径），并发下不丢更新。
      */
     void Add(std::uint64_t n);
 
